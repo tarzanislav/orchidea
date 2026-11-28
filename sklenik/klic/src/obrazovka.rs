@@ -81,6 +81,8 @@ pub struct Stav<'a> {
     pub supis: &'a Supis,
     /// Za koľko sekúnd od zapnutia jadra bol systém pripravený.
     pub pripravene_s: Option<f64>,
+    /// A11: zariadenie je server zberača meraní (`rola=zberac`) – obrazovka to povie.
+    pub server_zberaca: bool,
     /// Verzia SKLENÍKA na karte (dátum a odtlačok zostavenia).
     pub verzia: &'a str,
     /// Ako dlho beží systém od zapnutia (sekundy) – hodiny pre skúšky teploty.
@@ -316,6 +318,13 @@ pub fn nakresli_s_opisom(
             let (velkost, hrubka) = zmesti(pismo, meno, sirka_mena, 2.2 * v, v * 0.16, 0.5);
             let meno = pismo.skrat(meno, sirka_mena, velkost, hrubka);
             p.text(pismo, &meno, m, y, velkost, hrubka, TEXT);
+        }
+        None if s.server_zberaca => {
+            let t = j.t("Server zberača meraní", "Server sběrače měření", "Measurement collector server");
+            opis.borrow_mut().push(t.to_string());
+            let (velkost, hrubka) = zmesti(pismo, t, sirka_mena, 2.2 * v, v * 0.16, 0.5);
+            let t = pismo.skrat(t, sirka_mena, velkost, hrubka);
+            p.text(pismo, &t, m, y, velkost, hrubka, TEXT);
         }
         None => {
             let t = j.t(
@@ -732,11 +741,19 @@ pub fn nakresli_s_opisom(
     let maly = 0.75 * v;
     let yp = vyska as f32 - mv;
     p.text(pismo, &pismo.skrat(paticka, pravy - m, maly, h * 0.8), m, yp, maly, h * 0.8, farba_paticky);
-    let co_dalej = j.t(
-        "ORCHIDEA OS beží správne. Programy ORCHIDEA pribudnú v ďalšej verzii.",
-        "ORCHIDEA OS běží správně. Programy ORCHIDEA přibudou v další verzi.",
-        "ORCHIDEA OS is running. ORCHIDEA programs will come in a later version.",
-    );
+    let co_dalej = if s.server_zberaca {
+        j.t(
+            "Server zberača meraní beží – zbiera merania krabičiek, sieť ostáva zapnutá.",
+            "Server sběrače měření běží – sbírá měření krabiček, síť zůstává zapnutá.",
+            "Measurement collector server is running – network stays on.",
+        )
+    } else {
+        j.t(
+            "ORCHIDEA OS beží správne. Programy ORCHIDEA pribudnú v ďalšej verzii.",
+            "ORCHIDEA OS běží správně. Programy ORCHIDEA přibudou v další verzi.",
+            "ORCHIDEA OS is running. ORCHIDEA programs will come in a later version.",
+        )
+    };
     p.text(
         pismo,
         &pismo.skrat(co_dalej, pravy - m, maly, h * 0.8),
@@ -988,6 +1005,7 @@ mod skusky {
             strop: 70.0,
             supis,
             pripravene_s: Some(2.4),
+            server_zberaca: false,
             verzia: "19. 11. 2026 · f26272c",
             bezi_s: 754,
             meranie_karty: &MeranieKarty::Hotovo(22.4, 1830.0),

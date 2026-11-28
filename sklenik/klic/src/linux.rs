@@ -3627,6 +3627,7 @@ pub fn spusti() {
             podpatie_bolo,
             supis: &supis,
             pripravene_s: pripravene,
+            server_zberaca: n.is_some_and(crate::server_zberaca::je_server),
             verzia: crate::VERZIA,
             bezi_s,
             meranie_karty: &meranie_karty,
