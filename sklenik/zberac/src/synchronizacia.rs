@@ -424,8 +424,14 @@ fn rovnaky_zaciatok_server_miestny<S: Server>(
 mod skusky {
     use super::*;
 
+    /// Dočasný priečinok (WASI nemá `temp_dir` ani číslo procesu – skúšky vo WebAssembly píšu do `.`).
     fn docasny(meno: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("orchidea-zrkadlo-{meno}-{}", std::process::id()));
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let d = zaklad.join(format!("orchidea-synchronizacia-{meno}-{n}"));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
