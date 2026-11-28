@@ -469,7 +469,9 @@ mod skusky {
         }
         assert!(vynechat("orchidea-zberac.exe") && vynechat("_aktualizacia/zberac-windows-x86_64/a"));
         assert!(!vynechat("_aktualizacia/klic-aarch64/popis.txt"));
-        assert!(vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init"));
+        assert!(
+            vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init")
+        );
     }
 
     #[test]
