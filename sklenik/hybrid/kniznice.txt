@@ -1,0 +1,27 @@
+# Knižnice, ktoré potrebuje aplikácia Flutter pre Linux (GTK 3) s prehrávaním media_kit (libmpv) – zoznam z rozboru
+# zostavy pre arm64 (28. 11. 2026). Kontrola v CI: každá musí byť v obraze; glibc aspoň 2.38.
+libgtk-3.so.0
+libgdk-3.so.0
+libgdk_pixbuf-2.0.so.0
+libgio-2.0.so.0
+libglib-2.0.so.0
+libgobject-2.0.so.0
+libatk-1.0.so.0
+libcairo.so.2
+libcairo-gobject.so.2
+libpango-1.0.so.0
+libpangocairo-1.0.so.0
+libharfbuzz.so.0
+libfontconfig.so.1
+libepoxy.so.0
+libwayland-client.so.0
+libwayland-egl.so.1
+libmpv.so.2
+libsecret-1.so.0
+libcurl.so.4
+libz.so.1
+libstdc++.so.6
+libgcc_s.so.1
+libEGL.so.1
+libGLESv2.so.2
+libgbm.so.1

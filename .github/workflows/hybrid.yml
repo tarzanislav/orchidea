@@ -1,0 +1,44 @@
+# Hybridný obraz (cieľ B, vlákno F, claude/hybrid-s2.md): druhý oddiel s Debianom 13 „trixie“ arm64 pre cudzie
+# aplikácie (IPTVnator, súkromné doplnky vlastníka – tie sa do obrazu nikdy nedávajú). Zostaví koreň Debianu
+# a obraz squashfs, overí glibc ≥ 2.38, knižnice aplikácií Flutter + media_kit, Weston, Mesa a FFmpeg.
+name: Hybridný obraz – Debian 13 arm64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sklenik/hybrid/**"
+      - ".github/workflows/hybrid.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hybrid-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  debian:
+    name: Debian 13 arm64 – koreň a squashfs
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nástroje (mmdebstrap, squashfs, kľúče archívu Debianu)
+        run: sh nastroje/balicky.sh mmdebstrap squashfs-tools debian-archive-keyring
+      - name: Zostavenie koreňa Debianu 13 a obrazu squashfs
+        run: sudo sh sklenik/hybrid/zostav.sh vystup
+      - name: Kontrola obrazu
+        run: |
+          sudo python3 sklenik/hybrid/kontrola.py vystup/koren sklenik/hybrid/kniznice.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "- koreň $(sudo du -sh vystup/koren | cut -f1), squashfs $(du -h vystup/hybrid-debian13-arm64.sqfs | cut -f1), balíkov $(wc -l < vystup/balicky-verzie.txt)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hybrid-debian13-arm64
+          path: |
+            vystup/hybrid-debian13-arm64.sqfs
+            vystup/balicky-verzie.txt
+          retention-days: 7

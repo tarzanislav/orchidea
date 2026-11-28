@@ -118,6 +118,12 @@ jobs:
           for riadok in CONFIG_DRM_VC4=y CONFIG_DRM_VC4_HDMI_CEC=y; do
             grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (obraz R190)"; exit 1; }
           done
+          # hybridný obraz (vlákno F): squashfs, overlay a uinput priamo v jadre na 64-bitových RPi
+          case "${{ matrix.id }}" in v8*)
+            for riadok in CONFIG_SQUASHFS=y CONFIG_SQUASHFS_ZSTD=y CONFIG_OVERLAY_FS=y CONFIG_INPUT_UINPUT=y CONFIG_USER_NS=y CONFIG_MEMCG=y; do
+              grep -qxF "$riadok" "jadro-vystup/jadro-${{ matrix.id }}.config" || { echo "❌ $riadok chýba v jadre (hybridný obraz)"; exit 1; }
+            done ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: jadro-${{ matrix.id }}

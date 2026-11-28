@@ -1,0 +1,29 @@
+# Hybridný obraz – balíky Debianu 13 „trixie“ arm64 (vlákno F, claude/hybrid-s2.md). Jeden balík na riadok.
+# Obrazovka: Wayland v režime kiosku (Weston, kiosk-shell), Mesa (vc4 – RPi 3 B+, v3d – RPi 4/5, panfrost – Mali-G31)
+weston
+seatd
+libegl1
+libgles2
+libgbm1
+libegl-mesa0
+libgl1-mesa-dri
+mesa-libgallium
+# rozhranie aplikácií Flutter pre Linux (GTK 3) a prehrávanie cez mpv (media_kit)
+libgtk-3-0t64
+libmpv2
+libepoxy0
+libwayland-client0
+libwayland-egl1
+# úložisko tajomstiev (Secret Service cez D-Bus) – prihlásenie aplikácií
+libsecret-1-0
+gnome-keyring
+dbus-daemon
+dbus-user-session
+# sieť, certifikáty, písma, jazyky
+libcurl4t64
+ca-certificates
+fontconfig
+fonts-dejavu-core
+locales
+# používateľ aplikácií (useradd)
+passwd
