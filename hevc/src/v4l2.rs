@@ -10,6 +10,14 @@
 //!
 //! [`PripravaV4l2`] prijíma jednotky NAL v poradí toku a vracia obrazy pripravené na dekódovanie a udalosti
 //! výstupu – klient už nerobí žiadny rozbor syntaxe ani správu referencií.
+//!
+//! **Identifikátor obrazu** (`u64`, R1 od 28. 11. 2026): pri [`PripravaV4l2::nal_s_id`] je to `id` paketu (R5a),
+//! v ktorom bol prvý rez obrazu – ten istý v [`ObrazV4l2::id`], `dpb[i].timestamp`, [`UdalostV4l2::Vystup`] a
+//! [`UdalostV4l2::Uvolni`]; klient ho dá ako časovú značku buffera OUTPUT a jadro ju prenesie na CAPTURE. Obraz
+//! vytvorený za chýbajúcu referenciu ([`UdalostV4l2::Vytvor`]) nemá paket – dostane [`VYTVORENY`] | vnútorné číslo.
+//! Pri [`PripravaV4l2::nal`] je identifikátor vnútorné číslo obrazu zo [`SpravaObrazov`] (ako doteraz).
+
+use std::collections::HashMap;
 
 use crate::nal::{HlavickaNal, rbsp, typ};
 use crate::obrazy::{Referencia, SpravaObrazov, Udalost};
@@ -20,6 +28,10 @@ use orchidea_jadro::{Chyba, Vysledok};
 
 /// Najviac obrazov v pamäti dekodéra (V4L2_HEVC_DPB_ENTRIES_NUM_MAX).
 pub const DPB_MAX: usize = 16;
+
+/// Najvyšší bit identifikátora obrazu vytvoreného za chýbajúcu referenciu pri [`PripravaV4l2::nal_s_id`] –
+/// nezrazí sa s `id` paketu (R5a čísluje od 1 nahor).
+pub const VYTVORENY: u64 = 1 << 63;
 
 // Príznaky V4L2_HEVC_SPS_FLAG_*
 pub const SPS_FLAG_SEPARATE_COLOUR_PLANE: u64 = 1 << 0;
@@ -136,7 +148,7 @@ pub struct MaticaV4l2 {
     pub scaling_list_dc_coef_32x32: [u8; 2],
 }
 
-/// `struct v4l2_hevc_dpb_entry`. `timestamp` = identifikátor obrazu zo [`SpravaObrazov`]; klient ho môže priamo
+/// `struct v4l2_hevc_dpb_entry`. `timestamp` = identifikátor obrazu (pozri popis modulu); klient ho môže priamo
 /// použiť ako časovú značku vyrovnávacej pamäte (časová značka OUTPUT buffera sa prenesie na CAPTURE buffer).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DpbV4l2 {
@@ -431,8 +443,8 @@ pub fn posun_s_ochranou(telo: &[u8], rbsp_posun: usize) -> usize {
 /// Obraz pripravený na hardvérové dekódovanie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObrazV4l2 {
-    /// identifikátor obrazu (= `timestamp` v `dpb` neskorších obrazov)
-    pub id: u32,
+    /// identifikátor obrazu (= `timestamp` v `dpb` neskorších obrazov; pri `nal_s_id` = `id` paketu)
+    pub id: u64,
     pub parametre: ParametreDekodovania,
     /// jednotky NAL segmentov rezov (2-bajtová hlavička NAL + telo s ochrannými bajtmi, bez štartovacieho kódu)
     pub rezy_nal: Vec<Vec<u8>>,
@@ -444,21 +456,11 @@ pub enum UdalostV4l2 {
     /// dekódovať obraz (poslať ovládacie prvky a rezy jednou požiadavkou request API)
     Dekoduj(Box<ObrazV4l2>),
     /// chýbajúci referenčný obraz (poškodený tok) – klient pripraví vyrovnávaciu pamäť (sivý obraz) s týmto id
-    Vytvor { id: u32, poc: i32 },
+    Vytvor { id: u64, poc: i32 },
     /// vydať obraz `id` na displej (v poradí zobrazenia)
-    Vystup(u32),
+    Vystup(u64),
     /// vyrovnávacia pamäť obrazu `id` sa smie použiť znova
-    Uvolni(u32),
-}
-
-impl From<Udalost> for UdalostV4l2 {
-    fn from(u: Udalost) -> Self {
-        match u {
-            Udalost::Vytvor { id, poc } => UdalostV4l2::Vytvor { id, poc },
-            Udalost::Vystup(id) => UdalostV4l2::Vystup(id),
-            Udalost::Uvolni(id) => UdalostV4l2::Uvolni(id),
-        }
-    }
+    Uvolni(u64),
 }
 
 /// Príprava ovládacích prvkov V4L2 z toku jednotiek NAL.
@@ -473,6 +475,10 @@ pub struct PripravaV4l2 {
     dpb_id: Vec<u32>,
     /// obraz sa preskakuje (RASL po náhodnom prístupe)
     preskakuje: bool,
+    /// vnútorné číslo obrazu → identifikátor pre klienta (pri `nal_s_id`); uvoľnený obraz sa odstráni
+    vonkajsie: HashMap<u32, u64>,
+    /// `id` paketu práve spracúvanej jednotky NAL (`nal_s_id`), inak `None`
+    id_paketu: Option<u64>,
 }
 
 impl PripravaV4l2 {
@@ -480,18 +486,64 @@ impl PripravaV4l2 {
         PripravaV4l2 { sady: Sady::nove(), ..Default::default() }
     }
 
+    /// Identifikátor obrazu pre klienta: z `vonkajsie`, inak vnútorné číslo (pri `nal`).
+    fn von(&self, vnutorne: u32) -> u64 {
+        self.vonkajsie.get(&vnutorne).copied().unwrap_or(u64::from(vnutorne))
+    }
+
+    /// Udalosť správy obrazov s identifikátorom pre klienta (po `Uvolni` sa priradenie zabudne).
+    fn preved(&mut self, u: Udalost) -> UdalostV4l2 {
+        match u {
+            Udalost::Vytvor { id, poc } => {
+                // obraz za chýbajúcu referenciu nemá paket
+                if self.id_paketu.is_some() {
+                    self.vonkajsie.insert(id, VYTVORENY | u64::from(id));
+                }
+                UdalostV4l2::Vytvor { id: self.von(id), poc }
+            }
+            Udalost::Vystup(id) => UdalostV4l2::Vystup(self.von(id)),
+            Udalost::Uvolni(id) => {
+                let v = self.von(id);
+                self.vonkajsie.remove(&id);
+                UdalostV4l2::Uvolni(v)
+            }
+        }
+    }
+
+    fn preved_vsetky(&mut self, zoznam: Vec<Udalost>, udalosti: &mut Vec<UdalostV4l2>) {
+        for u in zoznam {
+            let u = self.preved(u);
+            udalosti.push(u);
+        }
+    }
+
     fn ukonci(&mut self, udalosti: &mut Vec<UdalostV4l2>) {
         if let Some(o) = self.aktualny.take() {
             udalosti.push(UdalostV4l2::Dekoduj(Box::new(o)));
             if let Some(sps) = &self.sps_obrazu {
-                udalosti.extend(self.sprava.ukonci_obraz(sps).into_iter().map(UdalostV4l2::from));
+                let z = self.sprava.ukonci_obraz(sps);
+                self.preved_vsetky(z, udalosti);
             }
         }
         self.nezavisla = None;
     }
 
-    /// Spracuje jednu jednotku NAL (bez štartovacieho kódu, s hlavičkou NAL).
+    /// Spracuje jednu jednotku NAL (bez štartovacieho kódu, s hlavičkou NAL); identifikátor obrazu je vnútorné
+    /// číslo zo [`SpravaObrazov`].
     pub fn nal(&mut self, nal: &[u8]) -> Vysledok<Vec<UdalostV4l2>> {
+        self.id_paketu = None;
+        self.spracuj(nal)
+    }
+
+    /// Ako [`PripravaV4l2::nal`], ale obraz, ktorého prvý rez je v tejto jednotke, dostane identifikátor `id` –
+    /// `id` paketu R5a (prístupovej jednotky), z ktorého jednotka pochádza. Všetky jednotky NAL toku treba dávať
+    /// cez `nal_s_id` (alebo všetky cez `nal`).
+    pub fn nal_s_id(&mut self, nal: &[u8], id: u64) -> Vysledok<Vec<UdalostV4l2>> {
+        self.id_paketu = Some(id);
+        self.spracuj(nal)
+    }
+
+    fn spracuj(&mut self, nal: &[u8]) -> Vysledok<Vec<UdalostV4l2>> {
         let mut udalosti = Vec::new();
         let h = HlavickaNal::citaj(nal)?;
         if h.vrstva != 0 {
@@ -508,7 +560,8 @@ impl PripravaV4l2 {
             }
             typ::EOB => {
                 self.ukonci(&mut udalosti);
-                udalosti.extend(self.sprava.koniec_toku().into_iter().map(UdalostV4l2::from));
+                let z = self.sprava.koniec_toku();
+                self.preved_vsetky(z, &mut udalosti);
             }
             typ::AUD => self.ukonci(&mut udalosti),
             t if t <= 9 || (16..=21).contains(&t) => {
@@ -523,9 +576,12 @@ impl PripravaV4l2 {
                 let (sps, pps) = (sps.clone(), pps.clone());
                 if prvy {
                     let z = self.sprava.zacni_obraz(&rez, &sps)?;
-                    udalosti.extend(z.udalosti.iter().copied().map(UdalostV4l2::from));
+                    self.preved_vsetky(z.udalosti.clone(), &mut udalosti);
                     self.preskakuje = z.preskocit;
                     if !z.preskocit {
+                        if let Some(id) = self.id_paketu {
+                            self.vonkajsie.insert(z.id, id);
+                        }
                         self.zacni_obraz(
                             &rez,
                             &sps,
@@ -560,7 +616,8 @@ impl PripravaV4l2 {
     pub fn koniec(&mut self) -> Vec<UdalostV4l2> {
         let mut udalosti = Vec::new();
         self.ukonci(&mut udalosti);
-        udalosti.extend(self.sprava.vyprazdni().into_iter().map(UdalostV4l2::from));
+        let z = self.sprava.vyprazdni();
+        self.preved_vsetky(z, &mut udalosti);
         udalosti
     }
 
@@ -600,7 +657,7 @@ impl PripravaV4l2 {
         for o in self.sprava.obrazy().iter().filter(|o| o.referencia != Referencia::Nie).take(DPB_MAX) {
             let i = self.dpb_id.len();
             d.dpb[i] = DpbV4l2 {
-                timestamp: o.id as u64,
+                timestamp: self.von(o.id),
                 flags: if o.referencia == Referencia::Dlhodoba { DPB_ENTRY_LONG_TERM_REFERENCE } else { 0 },
                 field_pic: 0,
                 pic_order_cnt_val: o.poc,
@@ -623,7 +680,7 @@ impl PripravaV4l2 {
         d.num_poc_st_curr_after = s.st_po.len().min(DPB_MAX) as u8;
         d.num_poc_lt_curr = s.lt.len().min(DPB_MAX) as u8;
         self.aktualny = Some(ObrazV4l2 {
-            id,
+            id: self.von(id),
             parametre: ParametreDekodovania {
                 sps: sps_v4l2(sps),
                 pps: pps_v4l2(pps),
