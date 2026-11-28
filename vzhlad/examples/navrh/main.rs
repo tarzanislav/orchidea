@@ -78,15 +78,12 @@ fn main() {
         uloz(&lyra::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("lyra_{v}.png"));
         uloz(&tv::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("tv_{v}.png"));
     }
-    // domovská obrazovka TV krabičky – Mozaika (vybraná; na TV len tmavé témy): farebné pozadie, atmosféra filmu, najväčšie
-    // písmo; prvé spustenie Počasia, šetrič; koncepty 1 a 3 ostávajú na porovnanie
+    // domovská obrazovka TV (Domov): návrhy 1 a 3 na porovnanie a Mozaika pri najväčšom písme (po radoch); vybraný
+    // návrh 2 Mozaika, prvé spustenie Počasia a šetrič kreslí program (`cargo run -p orchidea-tv --example navrh`)
     let st = StupnicaTv::REFERENCNA;
-    for c in ['1', '2', '3'] {
+    for c in ['1', '3'] {
         uloz(&domov::obrazovka(&NOC, c, 1.0, &st, &foto).p, &var, &format!("domov_{c}.png"));
     }
-    uloz(&domov::obrazovka(&NOC, '4', 1.0, &st, &foto).p, &var, "domov_2_atmosfera.png");
-    uloz(&domov::obrazovka(&NOC, 'p', 1.0, &st, &foto).p, &var, "domov_pocasie_prve_spustenie.png");
-    uloz(&domov::obrazovka(&NOC, 's', 1.0, &st, &foto).p, &var, "domov_setric.png");
     let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
     uloz(&domov::obrazovka(&NOC, '2', 1.0, &najvacsie, &foto).p, &var, "domov_2_najvacsie_pismo.png");
     // to isté TV A so zameraním na Informácie – akcent ide so zameraním, Prehrať ostane neutrálne

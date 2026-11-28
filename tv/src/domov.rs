@@ -25,57 +25,83 @@ pub fn panely() -> [Obdlznik; 6] {
     miery::panely_mozaiky().map(|(x, y, w, h)| Obdlznik::novy(x, y, w, h))
 }
 
+/// Veľkosť ikony aplikácie na Domove (body).
+pub const IKONA_APLIKACIE: f32 = 128.0;
+
+/// Ikona aplikácie č. `i` (0–7, dva rady po štyroch) v paneli Aplikácie a šírka jej bunky (pre popis).
+pub fn bunka_aplikacie(i: usize) -> (Obdlznik, f32) {
+    let ap = panely()[0];
+    let bunka = (ap.w - 64.0) / 4.0;
+    let (r, c) = (i / 4, i % 4);
+    let x = ap.x + 32.0 + c as f32 * bunka + (bunka - IKONA_APLIKACIE) / 2.0;
+    let y = ap.y + 92.0 + r as f32 * (IKONA_APLIKACIE + 88.0);
+    (Obdlznik::novy(x, y, IKONA_APLIKACIE, IKONA_APLIKACIE), bunka)
+}
+
+/// Karty Pokračovať: veľká a dve menšie.
+pub fn karty_pokracovania() -> [Obdlznik; 3] {
+    let pk = panely()[3];
+    let (vw, vh) = (532.0, 300.0);
+    let vy = pk.y + 92.0;
+    let (mw, mh) = (pk.w - 64.0 - vw - 32.0, (vh - 24.0) / 2.0);
+    [
+        Obdlznik::novy(pk.x + 32.0, vy, vw, vh),
+        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy, mw, mh),
+        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy + mh + 24.0, mw, mh),
+    ]
+}
+
+/// Položka č. `i` (mriežka 2 × 2, ikona 44 bodov s popisom vpravo) v paneli `panel` (Zdroje, Systém).
+fn polozka_v_paneli(panel: Obdlznik, i: usize) -> Obdlznik {
+    let (r, c) = (i / 2, i % 2);
+    Obdlznik::novy(panel.x + 32.0 + c as f32 * 292.0, panel.y + 84.0 + r as f32 * 56.0, 260.0, 44.0)
+}
+
+/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje.
+pub fn polozka_zdroja(i: usize) -> Obdlznik {
+    polozka_v_paneli(panely()[4], i)
+}
+
+/// Položky Systému: Nastavenia, Stav krabičky, Aktualizácie.
+pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
+    [Aplikacia::Nastavenia, Aplikacia::StavKrabicky, Aplikacia::Aktualizacie];
+
+/// Položka Systému č. `i`.
+pub fn polozka_systemu(i: usize) -> Obdlznik {
+    polozka_v_paneli(panely()[5], i)
+}
+
+/// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.
+pub fn tlacidlo_vypnut() -> Obdlznik {
+    let sy = panely()[5];
+    Obdlznik::novy(sy.x + sy.w - 32.0 - 200.0, sy.y + 26.0, 200.0, 40.0)
+}
+
 /// Prvky Domova a ich polohy pre údaje `u` (bežná veľkosť písma).
 pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
-    let [ap, _dn, po, pk, zd, sy] = panely();
     let mut v = Vec::new();
     // Aplikácie: 2 rady po 4 bunkách – najviac 6 aplikácií, potom „Všetky“ a „Pridať modul“
     let mut bunky: Vec<PrvokDomova> =
         u.aplikacie.iter().take(6).map(|a| PrvokDomova::Aplikacia(*a)).collect();
     bunky.push(PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie));
     bunky.push(PrvokDomova::PridatModul);
-    let (ikona, bunka) = (128.0, (ap.w - 64.0) / 4.0);
     for (i, p) in bunky.into_iter().enumerate() {
-        let (r, c) = (i / 4, i % 4);
-        let x = ap.x + 32.0 + c as f32 * bunka + (bunka - ikona) / 2.0;
-        v.push((p, Obdlznik::novy(x, ap.y + 92.0 + r as f32 * (ikona + 88.0), ikona, ikona)));
+        v.push((p, bunka_aplikacie(i).0));
     }
-    v.push((PrvokDomova::Pocasie, po));
-    // Pokračovať: veľká karta a dve menšie
-    let (vw, vh) = (532.0, 300.0);
-    let vy = pk.y + 92.0;
-    let (mw, mh) = (pk.w - 64.0 - vw - 32.0, (vh - 24.0) / 2.0);
-    let karty = [
-        Obdlznik::novy(pk.x + 32.0, vy, vw, vh),
-        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy, mw, mh),
-        Obdlznik::novy(pk.x + 32.0 + vw + 32.0, vy + mh + 24.0, mw, mh),
-    ];
-    for (i, k) in karty.iter().enumerate().take(u.pokracovanie.len()) {
+    v.push((PrvokDomova::Pocasie, panely()[2]));
+    for (i, k) in karty_pokracovania().iter().enumerate().take(u.pokracovanie.len()) {
         v.push((PrvokDomova::Pokracovat(i), *k));
     }
     // Zdroje 2 × 2 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
     for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
         if u.zdroje.iter().any(|(z, pripojeny)| z == d && *pripojeny) {
-            let (r, c) = (i / 2, i % 2);
-            v.push((
-                PrvokDomova::Zdroj(*d),
-                Obdlznik::novy(zd.x + 32.0 + c as f32 * 292.0, zd.y + 84.0 + r as f32 * 56.0, 260.0, 44.0),
-            ));
+            v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(i)));
         }
     }
-    // Systém: Nastavenia, Stav krabičky, Aktualizácie; Vypnúť samostatne vpravo hore
-    for (i, a) in [Aplikacia::Nastavenia, Aplikacia::StavKrabicky, Aplikacia::Aktualizacie].iter().enumerate()
-    {
-        let (r, c) = (i / 2, i % 2);
-        v.push((
-            PrvokDomova::System(*a),
-            Obdlznik::novy(sy.x + 32.0 + c as f32 * 292.0, sy.y + 84.0 + r as f32 * 56.0, 260.0, 44.0),
-        ));
+    for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
+        v.push((PrvokDomova::System(*a), polozka_systemu(i)));
     }
-    v.push((
-        PrvokDomova::System(Aplikacia::Vypnut),
-        Obdlznik::novy(sy.x + sy.w - 32.0 - 160.0, sy.y + 26.0, 160.0, 40.0),
-    ));
+    v.push((PrvokDomova::System(Aplikacia::Vypnut), tlacidlo_vypnut()));
     v
 }
 
@@ -103,6 +129,11 @@ impl Domov {
         self.prvky.iter().position(|(p, _)| *p == PrvokDomova::Pokracovat(0)).unwrap_or(0)
     }
 
+    /// Bez počasia (pozadie okna prvého spustenia Počasia).
+    pub(crate) fn zrus_pocasie(&mut self) {
+        self.udaje.pocasie = None;
+    }
+
     pub fn udaje(&self) -> &UdajeDomova {
         &self.udaje
     }
@@ -127,7 +158,15 @@ impl Domov {
         )
     }
 
-    fn zamer(&mut self, i: usize) -> Akcia {
+    /// Zameria prvok `p` (napr. po návrate z aplikácie na jej ikonu); `Akcia::Nic`, ak na Domove nie je.
+    pub fn zamer(&mut self, p: PrvokDomova) -> Akcia {
+        match self.prvky.iter().position(|(q, _)| *q == p) {
+            Some(i) => self.zamer_index(i),
+            None => Akcia::Nic,
+        }
+    }
+
+    fn zamer_index(&mut self, i: usize) -> Akcia {
         if i == self.zameranie {
             return Akcia::Nic;
         }
@@ -173,7 +212,7 @@ impl Domov {
         };
         if let Some(s) = smer {
             return match navigacia::dalsi(&obdlzniky, self.zameranie, s) {
-                Some(i) => self.zamer(i),
+                Some(i) => self.zamer_index(i),
                 None => Akcia::Nic,
             };
         }
@@ -190,7 +229,7 @@ impl Domov {
             },
             Kluc::Domov => {
                 let p = self.predvolene();
-                self.zamer(p)
+                self.zamer_index(p)
             }
             _ => Akcia::Nic,
         }
@@ -200,7 +239,7 @@ impl Domov {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::udalosti::{Cas, Datum, Pokracovanie};
+    use crate::udalosti::{Cas, Datum, Meniny, Pokracovanie};
     use orchidea_vzhlad::miery::{TV_OKRAJ_X, TV_OKRAJ_Y};
 
     fn udaje() -> UdajeDomova {
@@ -208,8 +247,7 @@ mod skusky {
         UdajeDomova {
             cas: Cas { hodina: 20, minuta: 45 },
             datum: Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
-            meniny_sk: vec!["Ondrej".into(), "Andrej".into()],
-            meniny_cz: vec!["Ondřej".into()],
+            meniny: vec![Meniny { krajina: "SK".into(), mena: vec!["Ondrej".into(), "Andrej".into()] }],
             pocasie: None,
             pokracovanie: vec![p("Svetlo nad jazerom"), p("Mestá v daždi"), p("Polárna noc")],
             zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, true)).collect(),

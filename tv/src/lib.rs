@@ -4,7 +4,8 @@
 //! Rozhranie pre správcu systému (KLÍČ, úlohy A8 a A14): KLÍČ posiela [`Udalost`] – kláves ovládača ([`Kluc`],
 //! z CEC alebo IR), údaje Domova ([`UdajeDomova`]: čas, dátum, meniny, počasie, pokračovanie, zdroje) – a dostane
 //! [`Akcia`]: čo prekresliť a čo má systém urobiť (spustiť aplikáciu, pokračovať vo filme, vypnúť …). Obraz pre KMS
-//! kreslí táto knižnica (balík `vzhlad`); KLÍČ ho len zobrazí.
+//! kreslí táto knižnica ([`kreslenie`], prvky z balíka `vzhlad`); KLÍČ ho len zobrazí. Texty v troch jazykoch
+//! (čeština predvolená, slovenčina, angličtina) idú cez katalóg [`texty`].
 //!
 //! **Chladný systém:** obrazovka nemá vlastný časovač ani animáciu v nečinnosti – mení sa len po udalosti; akcia
 //! hovorí, či a ktorú oblasť treba prekresliť (hodiny raz za minútu = len panel Dnes).
@@ -13,7 +14,9 @@
 //! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
 
 pub mod domov;
+pub mod kreslenie;
 pub mod navigacia;
+pub mod texty;
 pub mod udalosti;
 
 pub use domov::{Domov, PrvokDomova};

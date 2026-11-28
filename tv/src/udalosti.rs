@@ -37,15 +37,13 @@ pub struct Datum {
 }
 
 /// Stav počasia (zjednodušený z kódu služby – prevod robí A14).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StavPocasia {
-    Jasno,
-    Polojasno,
-    Zamracene,
-    Hmla,
-    Dazd,
-    Sneh,
-    Burka,
+pub use orchidea_vzhlad::prvky_tv::StavPocasia;
+
+/// Meniny jednej krajiny – kód krajiny („CZ“, „SK“; prázdny pri anglických podobách) a mená v poradí kalendára.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Meniny {
+    pub krajina: String,
+    pub mena: Vec<String>,
 }
 
 /// Jeden deň predpovede.
@@ -103,13 +101,13 @@ impl DruhZdroja {
 }
 
 /// Údaje Domova od systému (A14). Mená v meninách dodá kalendár mien (A); jazyk textov rieši lokalizácia (R9).
+/// Texty z údajov (názvy filmov, obec, mená) sa zobrazia tak, ako prišli.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UdajeDomova {
     pub cas: Cas,
     pub datum: Datum,
-    /// meniny podľa slovenského a českého kalendára
-    pub meniny_sk: Vec<String>,
-    pub meniny_cz: Vec<String>,
+    /// meniny v poradí podľa voľby kalendára mien (lokalizácia, R9) – prvá skupina sa zobrazí bez krajiny
+    pub meniny: Vec<Meniny>,
     /// `None` = miesto nie je zadané → výzva „Počasie – nastaviť“
     pub pocasie: Option<Pocasie>,
     pub pokracovanie: Vec<Pokracovanie>,

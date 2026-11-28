@@ -12,4 +12,8 @@ authors.workspace = true
 vrstva = 3
 
 [dependencies]
+orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
+
+[lints]
+workspace = true

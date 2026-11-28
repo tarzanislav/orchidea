@@ -1,0 +1,63 @@
+//! Obrázky domovskej obrazovky TV (Domov) z programu obrazovky – vybraný návrh 2, mozaika dlaždíc (Mozaika),
+//! prvé spustenie Počasia a šetrič. Kreslí ich ten istý kód, ktorý pobeží na krabičke.
+//!
+//! `cargo run --release -p orchidea-tv --example navrh [priečinok]` (predvolený `vzhlad/navrh/varianty`).
+
+#[path = "../../../vzhlad/examples/navrh/obrazky.rs"]
+#[allow(dead_code)]
+mod obrazky;
+mod ukazka;
+
+use orchidea_pismo::Platno;
+use orchidea_tv::kreslenie::{self, Vzhlad};
+use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Domov, Kluc, Udalost};
+use orchidea_vzhlad::miery::StupnicaTv;
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::NOC;
+use std::path::Path;
+
+fn uloz(p: &Platno, priecinok: &Path, meno: &str) {
+    let cesta = priecinok.join(meno);
+    std::fs::write(&cesta, p.png()).expect("zápis obrázka");
+    println!("{} ({} × {})", cesta.display(), p.sirka, p.vyska);
+}
+
+fn main() {
+    let var =
+        std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "vzhlad/navrh/varianty".into()));
+    std::fs::create_dir_all(&var).expect("priečinok");
+    let vzhlad = |pozadie, jazyk| Vzhlad { tema: &NOC, stupnica: StupnicaTv::REFERENCNA, pozadie, jazyk };
+    // obrázky návrhu po slovensky (ako doteraz) a Mozaika aj v češtine (predvolená) a angličtine
+    for (j, meno) in [
+        (Jazyk::Slovencina, "domov_2.png"),
+        (Jazyk::Cestina, "domov_2_cs.png"),
+        (Jazyk::Anglictina, "domov_2_en.png"),
+    ] {
+        let d = Domov::novy(ukazka::udaje(j, true, 1.0));
+        uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
+    }
+    let sk = Jazyk::Slovencina;
+    let d = Domov::novy(ukazka::udaje(sk, true, 1.0));
+    uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Atmosfera, sk), 1.0).p, &var, "domov_2_atmosfera.png");
+    // zameranie na aplikácii LÝRA (o rad vyššie) – ukážka pohybu ovládačom
+    let mut d2 = Domov::novy(ukazka::udaje(sk, true, 1.0));
+    d2.udalost(Udalost::Kluc(Kluc::Hore));
+    uloz(
+        &kreslenie::domov(&d2, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
+        &var,
+        "domov_2_zameranie_hore.png",
+    );
+    let bez = Domov::novy(ukazka::udaje(sk, false, 1.0));
+    let k = kreslenie::prve_spustenie_pocasia(
+        &bez,
+        &vzhlad(PozadieDomova::Farebne, sk),
+        1.0,
+        &ukazka::KRAJE,
+        &ukazka::OBCE,
+        0,
+        0,
+    );
+    uloz(&k.p, &var, "domov_pocasie_prve_spustenie.png");
+    uloz(&kreslenie::setric(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p, &var, "domov_setric.png");
+}

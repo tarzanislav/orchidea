@@ -156,6 +156,24 @@ pub fn kontrola(t: &Tema) -> Vec<Par> {
     v
 }
 
+/// Požadovaný kontrast pre jedno meranie nakreslenej obrazovky (`None` = výnimka: vypnutý prvok): grafika 3 : 1,
+/// text 4,5 : 1 (veľký 3 : 1 – na TV od rezu TV nadpis), v téme s vysokým kontrastom 7 : 1 (veľký 4,5 : 1).
+pub fn pozadovany_kontrast(t: &crate::tema::Tema, m: &crate::kreslic::Meranie, tv: bool) -> Option<f64> {
+    if m.farba == t.text_vypnuty {
+        return None;
+    }
+    if m.ikona {
+        return Some(3.0);
+    }
+    let velky = if tv { m.velkost >= crate::miery::TV_NADPIS.velkost } else { m.velkost >= 17.0 };
+    Some(match (t.vysoky_kontrast, velky) {
+        (false, false) => 4.5,
+        (false, true) => 3.0,
+        (true, false) => 7.0,
+        (true, true) => 4.5,
+    })
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

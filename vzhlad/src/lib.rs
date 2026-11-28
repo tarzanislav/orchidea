@@ -23,6 +23,7 @@ pub mod kontrast;
 pub mod kreslic;
 pub mod miery;
 pub mod prvky;
+pub mod prvky_tv;
 pub mod tema;
 pub mod znak;
 

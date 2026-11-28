@@ -13,8 +13,8 @@
 //! najsvetlejšie (najtmavšie) miesto, nie priemer.
 //!
 //! Na x86-64 (CI): 6 tém × 3 varianty × 3 obrazovky (prehliadač a editor fotografií (Pohľad), prehrávač médií LÝRA,
-//! obrazovka TV krabičky) = 54 obrazoviek a domovská obrazovka TV krabičky (3 koncepty, prvé spustenie Počasia,
-//! šetrič) v každej téme.
+//! obrazovka TV krabičky) = 54 obrazoviek a návrhy domovskej obrazovky TV (1, 3, po radoch) v každej téme;
+//! vybranú Mozaiku, prvé spustenie Počasia a šetrič meria program obrazovky (balík `tv`, `tests/domov.rs`).
 
 #![allow(clippy::too_many_arguments, dead_code)]
 
@@ -30,24 +30,12 @@ mod pohlad;
 mod tv;
 
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
-use orchidea_vzhlad::miery::{StupnicaTv, TV_NADPIS};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::tema::{LAN, NOC, TEMY, Tema};
 
 /// Požadované minimum pre jedno meranie (`None` = výnimka: vypnutý prvok).
 fn minimum(t: &Tema, m: &Meranie, tv: bool) -> Option<f64> {
-    if m.farba == t.text_vypnuty {
-        return None;
-    }
-    if m.ikona {
-        return Some(3.0);
-    }
-    let velky = if tv { m.velkost >= TV_NADPIS.velkost } else { m.velkost >= 17.0 };
-    Some(match (t.vysoky_kontrast, velky) {
-        (false, false) => 4.5,
-        (false, true) => 3.0,
-        (true, false) => 7.0,
-        (true, true) => 4.5,
-    })
+    orchidea_vzhlad::kontrast::pozadovany_kontrast(t, m, tv)
 }
 
 /// Jedna obrazovka na meranie: meno, téma, či je to TV, kreslenie.
@@ -112,9 +100,11 @@ fn text_a_ikony_na_obrazovkach_splnaju_kontrast() {
                 ));
             }
         }
-        // domovská obrazovka TV krabičky – koncepty, prvé spustenie Počasia, šetrič
+        // domovská obrazovka TV – návrhy 1, 3 a usporiadanie po radoch (Mozaiku, prvé spustenie Počasia a šetrič
+        // meria balík `tv`)
         for t in TEMY {
-            for c in ['1', '2', '3', '4', 'p', 's'] {
+            // usporiadanie po radoch na pozadí Domova len v tmavých témach (na Domove TV len tmavé – vlastník 12:43)
+            for c in ['1', '2', '3'].into_iter().filter(|c| *c != '2' || t.tmava) {
                 let f = &foto;
                 pripady.push((
                     format!("domov_{c} ({})", t.meno),
