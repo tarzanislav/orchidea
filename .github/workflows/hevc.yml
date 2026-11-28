@@ -22,6 +22,10 @@ on:
         description: "Porovnanie A/B na ARM64 behúni: commit základu – celý alebo skrátený odtlačok z main (prázdne = bez porovnania)"
         required: false
         default: ""
+      vlakna:
+        description: "Porovnanie A/B: počty vlákien oddelené medzerou (behúň má 4 jadrá)"
+        required: false
+        default: "1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -185,6 +189,7 @@ jobs:
         shell: bash
         env:
           ZAKLAD: ${{ inputs.porovnaj }}
+          VLAKNA: ${{ inputs.vlakna }}
         run: |
           # ten istý behúň, rovnaké prekladové voľby ako balík pre dosky, behy A a B sa striedajú (menej šumu);
           # serverové jadro nie je Cortex-A53 – rozhoduje meranie na doske, toto len zachytí veľké zmeny
@@ -201,18 +206,21 @@ jobs:
             -p orchidea-hevc-dekoder --example hevc_meranie --target-dir "$GITHUB_WORKSPACE/target-zaklad")
           a=target-zaklad/release/examples/hevc_meranie
           n="$b/hevc_meranie"
-          echo "### HEVC – porovnanie A/B na ARM64 behúni: A = $ZAKLAD, B = ${GITHUB_SHA::7} (1 vlákno, obr./s)" \
+          echo "### HEVC – porovnanie A/B na ARM64 behúni: A = $ZAKLAD, B = ${GITHUB_SHA::7} (obr./s, $(nproc) jadrá)" \
             >> "$GITHUB_STEP_SUMMARY"
           for tok in film1080_tazky film1080; do
             f="$b/toky/$tok.hevc"
-            for k in 1 2 3 4 5; do
-              for v in A B; do
-                p=$a; [ "$v" = B ] && p=$n
-                echo "$v $("$p" --rychlost --vlakna 1 "$f" | grep -oE 'obr_s=[0-9.]+' | cut -d= -f2)" >> "/tmp/ab_$tok.txt"
+            for vl in ${VLAKNA:-1}; do
+              for k in 1 2 3 4 5; do
+                for v in A B; do
+                  p=$a; [ "$v" = B ] && p=$n
+                  echo "$v $("$p" --rychlost --vlakna "$vl" "$f" | grep -oE 'obr_s=[0-9.]+' | cut -d= -f2)" \
+                    >> "/tmp/ab_${tok}_$vl.txt"
+                done
               done
+              sort -k1,1 -k2,2n "/tmp/ab_${tok}_$vl.txt" | awk -v t="$tok" -v vl="$vl" '{h[$1]=h[$1]" "$2}
+                END { for (v in h) printf "- %s, %s vl. – %s: %s\n", t, vl, v, h[v] }' | tee -a "$GITHUB_STEP_SUMMARY"
             done
-            sort -k1,1 -k2,2n "/tmp/ab_$tok.txt" | awk -v t="$tok" '{h[$1]=h[$1]" "$2; c[$1]++; s[$1]=s[$1]","$2}
-              END { for (v in h) printf "- %s %s: %s\n", t, v, h[v] }' | tee -a "$GITHUB_STEP_SUMMARY"
             for v in A B; do
               p=$a; [ "$v" = B ] && p=$n
               echo "**$tok $v – etapy (1 vlákno)**" >> "$GITHUB_STEP_SUMMARY"
