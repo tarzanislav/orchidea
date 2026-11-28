@@ -331,6 +331,11 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
     }
     // server → PC
     for (c, &dv) in &vzdialene {
+        // čo PC nesynchronizuje, nesťahuje ani zo staršieho servera (28. 11. 2026: server 70c86f6 ponúkal
+        // _aktualizacia/…, PC ho nemá v zozname → „má 2963960 B, nie 0 B“ zastavilo synchronizáciu)
+        if vynechat(c) {
+            continue;
+        }
         let miestna = match c.as_str() {
             DENNIK => DENNIK_SERVERA,
             PREHLAD => PREHLAD_SERVERA,

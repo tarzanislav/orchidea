@@ -251,6 +251,11 @@ pub fn obnov_pomocne(ponuky: &Ponuky) -> Vec<String> {
 /// `ciel`, ak tam chýbajú alebo sa líšia od popisu. Bežiaci program sa len premenuje (Windows to dovolí).
 pub fn obnov_pomocne_v(ponuky: &Ponuky, arch: &str, ciel: &Path, vlastne: &str) -> Vec<String> {
     let Ok(Some((b, d))) = ponuky.balik("zberac", arch) else { return Vec::new() };
+    // balík starší ako bežiaci zberač pomocné programy nevracia späť (28. 11. 2026: zberač 95141f8 spustený ručne,
+    // v _aktualizacia ostal balík 751d76f → sadic.exe sa vrátil na 751d76f)
+    if b.cas < vlastny_cas() {
+        return Vec::new();
+    }
     let mut zmeny = Vec::new();
     for s in &b.subory {
         let zberac = s.cesta.starts_with("orchidea-zberac");
