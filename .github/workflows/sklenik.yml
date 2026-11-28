@@ -162,6 +162,12 @@ jobs:
           cargo build --locked --release -p orchidea-hevc-dekoder --example hevc_meranie --target ${{ matrix.ciel }}
           cp "target/${{ matrix.ciel }}/release/examples/hevc_meranie" klic-vystup/hevc_meranie
           file klic-vystup/hevc_meranie
+          # A11: server zberača meraní (rola=zberac, RPi č. 7 – 64-bit) – ten istý zberač ako na PC
+          if [ "${{ matrix.id }}" = v8 ]; then
+            cargo build --locked --release -p sklenik-zberac --target ${{ matrix.ciel }}
+            cp "target/${{ matrix.ciel }}/release/orchidea-zberac" klic-vystup/orchidea-zberac
+            file klic-vystup/orchidea-zberac
+          fi
       - name: R165 – skúšobné video KLÍČA overené nezávislým dekodérom (FFmpeg) bit po bite
         if: matrix.id == 'v8'
         run: |
@@ -211,6 +217,7 @@ jobs:
           mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc"
           cp klic-vystup/klic "$b/init"
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
+          cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
           cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -637,6 +644,8 @@ jobs:
           for v in 6 7 8; do
             dalsie="usr/bin/hevc_meranie=klic/klic-v$v/hevc_meranie"
             for t in klic/klic-v8/hevc/*.hevc; do dalsie="$dalsie usr/share/orchidea/hevc/$(basename "$t")=$t"; done
+            # A11: server zberača len v 64-bitovom systéme (RPi 3 B+ č. 7)
+            [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/klic-v8/orchidea-zberac"
             python3 nastroje/initramfs.py "klic/klic-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie
           done
           cp firmver/* jadra/*.dtb jadra/*.img jadra/*.config boot/

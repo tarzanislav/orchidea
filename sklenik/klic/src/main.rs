@@ -83,6 +83,8 @@ mod aktualizacia;
 #[cfg(target_os = "linux")]
 mod internet;
 #[cfg(target_os = "linux")]
+mod server_zberaca;
+#[cfg(target_os = "linux")]
 mod zvuk;
 // R230: cesta zvuku na kartách ASoC s prepínačmi (Amlogic)
 #[cfg(target_os = "linux")]

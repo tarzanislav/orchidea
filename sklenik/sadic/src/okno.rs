@@ -322,6 +322,8 @@ const ID_SCHEMA: i32 = 125;
 const ID_MENOVKA: i32 = 126;
 const ID_UPLNE: i32 = 127;
 const ID_SUCET: i32 = 128;
+/// A11: rola karty – server zberača meraní (RPi č. 7).
+const ID_ZBERAC: i32 = 129;
 
 const SIRKA: i32 = 600;
 const VYSKA: i32 = 600;
@@ -356,6 +358,7 @@ const VSETKY: &[i32] = &[
     ID_WIFI,
     ID_HESLO,
     ID_JAZYK,
+    ID_ZBERAC,
     ID_ZAPIS,
     ID_PRIEBEH,
     ID_STAV,
@@ -396,6 +399,7 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (ID_HESLO, 150, 356, 426, 28),
     (214, 24, 394, 120, 24),
     (ID_JAZYK, 150, 390, 220, 200),
+    (ID_ZBERAC, 386, 392, 190, 24),
     (ID_ZAPIS, 24, 438, 552, 46),
     (ID_PRIEBEH, 24, 496, 552, 12),
     (ID_STAV, 24, 516, 552, 44),
@@ -745,6 +749,7 @@ fn zamkni(s: &Stav, pracuje: bool) {
         ID_WIFI,
         ID_HESLO,
         ID_JAZYK,
+        ID_ZBERAC,
         ID_ROZSIRENE,
         ID_ULOHA,
         ID_ISO_VYBER,
@@ -927,6 +932,11 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
     if !heslo.is_empty() {
         arg.push(format!("wifi_heslo={heslo}"));
     }
+    // A11: karta pre server zberača meraní (RPi č. 7) – zariadenie nemeria, len zbiera merania krabičiek
+    let server = zaskrtnute(s, ID_ZBERAC);
+    if server {
+        arg.push("rola=zberac".into());
+    }
     let nastavenie =
         Nastavenie::z_argumentov(arg.iter().map(String::as_str)).map_err(|e| format!("Nastavenie: {e}"))?;
     let mut zhrnutie = format!(
@@ -938,9 +948,14 @@ fn priprav(s: &Stav) -> Result<Priprava, String> {
         zhrnutie += &format!("  (upravené z „{}“)", meno_text.trim());
     }
     zhrnutie += &format!(
-        "\nWi-Fi: {}\nJazyk: {}\n\nPokračovať?",
+        "\nWi-Fi: {}\nJazyk: {}{}\n\nPokračovať?",
         if wifi.is_empty() { "–" } else { &wifi },
-        JAZYKY[j].0
+        JAZYKY[j].0,
+        if server {
+            "\nRola: server zberača meraní (zariadenie nemeria, zbiera merania krabičiek)"
+        } else {
+            ""
+        }
     );
     Ok(Priprava { obraz: obraz.display().to_string(), disk, nastavenie, zhrnutie })
 }
@@ -1688,6 +1703,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
             _ => 0,
         };
         SendMessageW(jazyk, CB_SETCURSEL, predvoleny, 0);
+        prvok_novy(hwnd, "BUTTON", "Server zberača meraní", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
         prvok_novy(hwnd, "BUTTON", "Zapísať", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
         let pb = prvok_novy(hwnd, "msctls_progress32", "", 0, 0, ID_PRIEBEH);
         SendMessageW(pb, PBM_SETRANGE32, 0, 1000);

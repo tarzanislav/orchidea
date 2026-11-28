@@ -2181,6 +2181,7 @@ pub fn spusti() {
     let hevc_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut hevc_spustene = false;
     let mut internet_spusteny = false;
+    let mut server_spusteny = false;
     // R244: vlákna skúšok (video, zvuk, HEVC) – záverečný záznam rýchlej skúšky počká, kým dobehnú
     let mut skusky: Vec<std::thread::JoinHandle<()>> = Vec::new();
     // R247: zberač meraní zapnutý (alebo ohlásené, že karta nemá kľúč)
@@ -2674,6 +2675,19 @@ pub fn spusti() {
         if pid1 && !skuska && !internet_spusteny && nastavenie.is_some() && novinka(&nastavenie, "internet") {
             internet_spusteny = true;
             crate::internet::spusti(hlas);
+        }
+        // A11: rola server zberača meraní (RPi č. 7) – zberač na tejto krabičke, karta pripojená na zápis
+        if pid1
+            && !skuska
+            && !server_spusteny
+            && let Some((disk, n)) = nastavenie.as_ref()
+            && crate::server_zberaca::je_server(n)
+        {
+            server_spusteny = true;
+            match crate::zaznam::najdi_nosice(Some(disk.trim_start_matches("/dev/"))).into_iter().next() {
+                Some(nosic) => crate::server_zberaca::spusti(&nosic.oddiel, n.zberac, hlas),
+                None => hlas("server zberača: karta na zápis sa nenašla"),
+            }
         }
         // R247: zberač meraní – karta s kľúčom domácnosti (zapísaná ORCHIDEA Zapisovačom od R247)
         if pid1
@@ -3290,9 +3304,9 @@ pub fn spusti() {
             // hneď po zapnutí hlbokého spánku, keď sa ešte zapisoval posledný záznam pokusu (stratil sa)
             let meranie_dobehlo = merania.as_ref().is_none_or(|m| match m.stav() {
                 obrazovka::Samomeranie::Hotove { .. } => true,
-                obrazovka::Samomeranie::Pripravuje => {
-                    nastavenie.as_ref().is_some_and(|(_, n)| n.meranie == Some(false))
-                }
+                obrazovka::Samomeranie::Pripravuje => nastavenie
+                    .as_ref()
+                    .is_some_and(|(_, n)| n.meranie == Some(false) || crate::server_zberaca::je_server(n)),
                 _ => false,
             });
             let chce_spanok = pid1
@@ -3414,7 +3428,10 @@ pub fn spusti() {
         let pamat_bezi = pamat_vysledok.is_none();
         // R122: samomeranie začne, keď je systém pripravený – skúška pamäte a meranie karty (ktoré procesor
         // na chvíľu zaťažia) sú hotové, takže meranie teploty neovplyvnia
-        let vypnute = nastavenie.as_ref().is_some_and(|(_, n)| n.meranie == Some(false));
+        // A11: server zberača nemeria
+        let vypnute = nastavenie
+            .as_ref()
+            .is_some_and(|(_, n)| n.meranie == Some(false) || crate::server_zberaca::je_server(n));
         // R160: na TV krabičke s vlastným ovládačom obrazu sa namiesto 30-minútového merania robí tepelný
         // pokus (9 fáz po 15 min); R199: sám raz na každom zariadení, `pokus=ano` vždy, `pokus=nie` nikdy
         if tv

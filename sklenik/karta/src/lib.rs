@@ -244,6 +244,9 @@ pub fn citaj_subor(z: &mut (impl Read + Seek), cesta: &str) -> Result<Vec<u8>, S
 /// krabička je oproti plastovej o ~20 °C chladnejšia (meranie 21. 11. 2026).
 pub const RADA_UMIESTNENIE: &str = "Aby zariadenie zostalo chladné: postavte ho zvislo, nie nad radiátor a aspoň 10 cm od zdrojov tepla (radiátor, slnko, iné zariadenia); kovová krabička chladí lepšie než plastová.";
 
+/// A11: povolené roly zariadenia (`rola=` v SKLENIK.TXT).
+pub const ROLY: [&str; 1] = ["zberac"];
+
 /// Nastavenie zariadenia.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Nastavenie {
@@ -256,6 +259,8 @@ pub struct Nastavenie {
     /// R247: kľúč domácnosti pre zberač meraní (LOVEC ZBERAČ) – Zapisovač ho dá na každú kartu, ktorú zapíše
     /// na tomto počítači; krabička ním šifruje výsledky pre zberač v miestnej sieti.
     pub zberac: Option<[u8; 32]>,
+    /// A11: rola zariadenia – `zberac` = server zberača meraní (RPi č. 7): nemeria, prijíma merania krabičiek.
+    pub rola: Option<String>,
 }
 
 /// Hodnota áno/nie (`ano`, `áno`, `1`, `zapnute` / `nie`, `0`, `vypnute`).
@@ -286,9 +291,10 @@ impl Nastavenie {
                             .ok_or_else(|| "meranie: ano alebo nie".to_string())?,
                     )
                 }
+                "rola" => n.rola = v,
                 _ => {
                     return Err(format!(
-                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie)"
+                        "neznáme nastavenie „{k}“ (povolené: meno, wifi, wifi_heslo, jazyk, meranie, rola)"
                     ));
                 }
             }
@@ -326,6 +332,11 @@ impl Nastavenie {
         {
             return Err("jazyk: kód ako sk, en, cs".into());
         }
+        if let Some(r) = &self.rola
+            && !ROLY.contains(&r.as_str())
+        {
+            return Err(format!("rola: jedna z {}", ROLY.join(", ")));
+        }
         Ok(())
     }
 
@@ -354,6 +365,9 @@ impl Nastavenie {
             t += "zberac=";
             t.extend(k.iter().map(|b| format!("{b:02x}")));
             t += "\n";
+        }
+        if let Some(r) = &self.rola {
+            t += &format!("rola={r}\n");
         }
         t += &blok_prepinacov();
         t
@@ -397,6 +411,8 @@ pub struct NastavenieZariadenia {
     pub izba: Option<i32>,
     /// R247: kľúč domácnosti pre zberač meraní (`zberac=` – 64 šestnástkových znakov).
     pub zberac: Option<[u8; 32]>,
+    /// A11: rola zariadenia (`rola=zberac` – server zberača meraní).
+    pub rola: Option<String>,
 }
 
 /// R183 – blok prepínačov do SKLENIK.TXT (píše ho SADIČ a doplní ho aj KLÍČ, ak chýba): všetko zapnuté,
@@ -509,6 +525,8 @@ impl NastavenieZariadenia {
                 {
                     n.jazyk = Some(v.to_ascii_lowercase())
                 }
+                "rola" if ROLY.contains(&v) => n.rola = Some(v.to_string()),
+                "rola" => upozornenia.push(format!("riadok {}: rola má byť {}", i + 1, ROLY.join(" alebo "))),
                 "meranie" => match ano_nie(v) {
                     Some(m) => n.meranie = Some(m),
                     None => upozornenia.push(format!("riadok {}: meranie má byť ano alebo nie", i + 1)),
@@ -884,12 +902,21 @@ mod skusky {
     #[test]
     fn r247_kluc_zberaca_na_karte() {
         let k: [u8; 32] = core::array::from_fn(|i| (i * 11) as u8);
-        let n = Nastavenie { meno: Some("odroid-tv".into()), zberac: Some(k), ..Nastavenie::default() };
+        let n = Nastavenie {
+            meno: Some("odroid-tv".into()),
+            zberac: Some(k),
+            rola: Some("zberac".into()),
+            ..Nastavenie::default()
+        };
         let t = n.text();
         let (z, upozornenia) = NastavenieZariadenia::z_textu(&t);
         assert!(upozornenia.is_empty(), "{upozornenia:?}");
         assert_eq!(z.zberac, Some(k));
         assert_eq!(z.meno.as_deref(), Some("odroid-tv"));
+        assert_eq!(z.rola.as_deref(), Some("zberac"), "A11: rola servera zberača");
+        let (z, upozornenia) = NastavenieZariadenia::z_textu("rola=tlaciaren");
+        assert_eq!((z.rola, upozornenia.len()), (None, 1));
+        assert!(Nastavenie { rola: Some("iny".into()), ..Nastavenie::default() }.over().is_err());
         let (z, upozornenia) = NastavenieZariadenia::z_textu("zberac=12ab");
         assert_eq!(z.zberac, None);
         assert_eq!(upozornenia.len(), 1);
@@ -916,6 +943,7 @@ mod skusky {
             jazyk: Some("sk".into()),
             meranie: Some(false),
             zberac: None,
+            rola: None,
         };
         let mut text = n.text();
         assert!(text.contains("meranie=nie\n"));

@@ -79,7 +79,7 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   sadic napal-obraz <obraz.iso> <súbor.img> <MB> [mbr|gpt] [exfat]  ISO „napálené“ do súboru obrazu
   sadic skontroluj <disk> [uplne]                falošná kapacita, chybné miesta, rýchlosť; potom naformátuje
 
-  nastavenie: meno=… wifi=… wifi_heslo=… jazyk=… meranie=ano/nie   (heslo sa neukladá, len kľúč WPA)
+  nastavenie: meno=… wifi=… wifi_heslo=… jazyk=… meranie=ano/nie rola=zberac   (heslo sa neukladá, len kľúč WPA)
   voľby formátovania: auto|fat32|exfat  mbr|gpt  menovka=…  klaster=32K  uplne (vynuluje celý disk)
   sucet=…   kontrolný súčet SHA-256 zo stránky distribúcie – pred napálením sa overí
   --potvrdzujem <disk>   potvrdenie bez otázky (napr. v skriptoch)";
