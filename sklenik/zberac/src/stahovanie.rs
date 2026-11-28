@@ -1,8 +1,8 @@
 //! Zberač meraní si sám sťahuje nové vydania z GitHubu (vlastník 28. 11. 2026, 20:47: „súhlasím, aby sa
 //! pripájal a sťahoval, ale nič neodosielal“).
 //!
-//! Každé [`KAZDYCH`] (2 min) sa zberač (PC aj server zberača na RPi č. 7) opýta GitHubu na vydania `aktualizacia-klic`
-//! (systém v pamäti krabičiek) a na PC aj `aktualizacia-zberac` (zberač a Zapisovač pre Windows). Odosiela sa len
+//! Každé [`KAZDYCH`] (2 min) sa server zberača (RPi č. 7, Linux) opýta GitHubu na vydanie `aktualizacia-klic`
+//! (systém v pamäti krabičiek). **Zberač vo Windows nesťahuje nič** ([`vydania`]). Odosiela sa len
 //! požiadavka HTTP GET na verejnú adresu vydania – **žiadne údaje, žiadne merania, žiadne identifikátory**.
 //!
 //! 1. Požiadavka bez nasledovania presmerovania: GitHub odpovie presmerovaním na úložisko súborov; adresa (bez
@@ -41,7 +41,8 @@ pub const KLIC: Vydanie = Vydanie {
     subor: "aktualizacia-klic-aarch64.tar.gz",
     priecinok: "klic-aarch64",
 };
-/// Zberač a Zapisovač pre Windows – len PC.
+/// Zberač a Zapisovač pre Windows – sťahuje ho len skúška v CI ([`vydania`]).
+#[cfg_attr(not(test), expect(dead_code))]
 pub const ZBERAC_WINDOWS: Vydanie = Vydanie {
     znacka: "aktualizacia-zberac",
     subor: "aktualizacia-zberac-windows.tar.gz",
@@ -54,9 +55,12 @@ impl Vydanie {
     }
 }
 
-/// Vydania, ktoré tento zberač sťahuje.
+/// Vydania, ktoré tento zberač sťahuje: **len server zberača (Linux)**. Zberač vo Windows nesťahuje nič – antivírus
+/// na PC vlastníka (28. 11. 2026, 22:25) vyhodnotil zberač, ktorý po sieti prijímal programy, ako škodlivý a zmazal
+/// ho; program pre Windows, ktorý si sám sťahuje a vymieňa spustiteľné súbory, by vyzeral rovnako. PC dostáva
+/// balíky ako doteraz (E).
 pub fn vydania() -> Vec<Vydanie> {
-    if cfg!(windows) { vec![KLIC, ZBERAC_WINDOWS] } else { vec![KLIC] }
+    if cfg!(windows) { Vec::new() } else { vec![KLIC] }
 }
 
 // ---------------------------------------------------------------- gzip a tar (vlastný kód)
@@ -432,7 +436,8 @@ mod skusky {
     #[ignore = "potrebuje internet"]
     fn skutocne_vydanie_z_githubu() {
         let d = docasny("github");
-        for v in vydania() {
+        // skúška v CI sťahuje obe vydania aj vo Windows (vlastné HTTPS, BCryptGenRandom) – na PC vlastníka nie
+        for v in [KLIC, ZBERAC_WINDOWS] {
             let t = std::time::Instant::now();
             match skontroluj(&v, &d) {
                 // vydanie sa práve vymieňa (CI ho zmazalo a vytvára nové) – nie je to chyba sťahovania

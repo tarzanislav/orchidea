@@ -426,7 +426,7 @@ fn main() {
         });
     }
     // A11: nové vydania z GitHubu si zberač stiahne sám (len sťahuje, nič neodosiela – vlastník 28. 11. 2026)
-    if std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() {
+    if std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() && !stahovanie::vydania().is_empty() {
         stahovanie::spusti(priecinok.clone(), hlas_sieti.clone());
     }
     match aktualizacia::vlastny_cas() {
@@ -524,15 +524,13 @@ mod skusky {
         std::fs::write(dp.join("_aktualizacia").join("klic-aarch64").join("popis.txt"), "popis").unwrap();
         let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce: synchronizacia::Nonce::default() };
         let v = synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
-        assert!(v.stiahnute_b > 0 && v.nahrate_b == 5, "{v:?}");
+        // balíky aktualizácie sa neprenášajú (antivírus na PC, 28. 11. 2026)
+        assert!(v.stiahnute_b > 0 && v.nahrate_b == 0, "{v:?}");
         let zaznamy: Vec<_> =
             synchronizacia::zoznam(&dp).into_keys().filter(|c| c.ends_with("zaznamy.txt")).collect();
         assert_eq!(zaznamy.len(), 1, "{zaznamy:?}");
         assert_eq!(std::fs::read_to_string(dp.join(&zaznamy[0])).unwrap(), "meranie 0\n");
-        assert_eq!(
-            std::fs::read_to_string(ds.join("_aktualizacia/klic-aarch64/popis.txt")).unwrap(),
-            "popis"
-        );
+        assert!(!ds.join("_aktualizacia").exists(), "balíky aktualizácie sa neprenášajú");
         // cudzí kľúč – server neodpovie overene
         let mut cudzi =
             synchronizacia::SietovyServer { adresa, kluc: [1; 32], nonce: synchronizacia::Nonce::default() };

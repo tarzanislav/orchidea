@@ -353,7 +353,7 @@ jobs:
           target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
-      - name: A11 – zberač si sám stiahne vydania z GitHubu vo Windows (vlastné HTTPS, BCryptGenRandom) – nič neodosiela
+      - name: A11 – vlastné HTTPS vo Windows (BCryptGenRandom) – stiahnutie vydaní z GitHubu len v CI (zberač na PC nesťahuje nič)
         shell: bash
         run: |
           set -o pipefail

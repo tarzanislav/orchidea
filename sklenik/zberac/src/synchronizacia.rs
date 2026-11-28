@@ -4,7 +4,7 @@
 //!
 //! Server (RPi č. 7, `--server`) prijíma merania krabičiek. Záložný zberač na PC ho nájde (vlastné hľadanie
 //! [`HLADAM_SERVER`] – krabičky ho neposielajú), **krabičkám vtedy neodpovedá** a priečinky si zosynchronizuje:
-//! čo má server navyše, stiahne; čo má PC navyše (prijaté, kým server nebežal, balíky aktualizácie), nahrá.
+//! čo má server navyše, stiahne; čo má PC navyše (prijaté, kým server nebežal), nahrá. Balíky aktualizácie nie.
 //! Súbory meraní len pribúdajú na konci, preto sa prenáša len chýbajúci koniec – po kontrole odtlačku BLAKE3
 //! spoločného začiatku. Ak sa začiatky líšia (obe strany prijali niečo iné), nič sa neprepíše: druhá verzia sa
 //! uloží vedľa s príponou (`.zo-servera`, `.z-pc`). **Nič sa nemaže.**
@@ -41,13 +41,15 @@ pub fn bezpecna(c: &str) -> bool {
         && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
 }
 
-/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, zberač pre Windows).
+/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, balíky aktualizácie).
+///
+/// **Balíky aktualizácie (`_aktualizacia/`) sa medzi PC a serverom neprenášajú** (28. 11. 2026, 22:25): antivírus
+/// na PC vyhodnotil zberač, ktorý po sieti prijímal programy (`init`, `orchidea-zberac` zo servera), ako škodlivý
+/// a zmazal ho. Server si balíky sťahuje z GitHubu sám, PC ich dostáva ako doteraz (E).
 fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
     [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
-        || cesta.starts_with("_aktualizacia/zberac-")
-        // A11: pracovné súbory sťahovania z GitHubu (.nove-…, .predosla-…, .stiahnute.txt) – každý zberač má vlastné
-        || cesta.starts_with("_aktualizacia/.")
+        || cesta.starts_with("_aktualizacia/")
         // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
 }
@@ -361,7 +363,7 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
             }
         }
     }
-    // PC → server (merania prijaté, kým server nebežal; balíky aktualizácie – popis.txt vždy posledný)
+    // PC → server (merania prijaté, kým server nebežal)
     let mut na_server: Vec<(&String, u64)> = miestne
         .iter()
         .filter(|(c, _)| {
@@ -470,7 +472,9 @@ mod skusky {
             assert!(!bezpecna(zla), "{zla:?}");
         }
         assert!(vynechat("orchidea-zberac.exe") && vynechat("_aktualizacia/zberac-windows-x86_64/a"));
-        assert!(!vynechat("_aktualizacia/klic-aarch64/popis.txt"));
+        assert!(
+            vynechat("_aktualizacia/klic-aarch64/popis.txt") && vynechat("_aktualizacia/klic-aarch64/init")
+        );
         assert!(vynechat("VIDEO-BEZI.TXT") && vynechat("JADRA-SPANOK.TXT") && !vynechat("_prehlad.txt"));
         assert!(!vynechat("01 ODROID C4 (x)/A.TXT"));
         assert!(
@@ -524,7 +528,7 @@ mod skusky {
             "vlastný denník PC"
         );
         assert_eq!(fs::read_to_string(srv.join("_dennik-zberaca.txt")).unwrap(), "server denník\n");
-        assert_eq!(fs::read_to_string(srv.join("_aktualizacia/klic-aarch64/popis.txt")).unwrap(), "popis");
+        assert!(!srv.join("_aktualizacia").exists(), "balíky aktualizácie sa neprenášajú");
         assert!(!srv.join("orchidea-zberac.exe").exists(), "programy sa neprenášajú");
         // konflikt: nič sa neprepísalo, obe verzie sú na oboch stranách
         assert_eq!(fs::read_to_string(pc.join("05 RPi 400/k/zaznamy.txt")).unwrap(), "pc B\n");
