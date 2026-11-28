@@ -240,6 +240,9 @@ jobs:
         run: |
           # FFmpeg len zapisuje súbory (kodéry); dekóduje vlastný kód ORCHIDEE – odtlačok výstupu porovná KLÍČ na doske
           python3 media/nastroje/meranie_subory.py klic-vystup/zvuk 30
+          # neutrálna prípona: prenos k zberaču (počítač vlastníka) menil súbory .mp3 a .flac (E 28. 11., 7243280231);
+          # media_meranie rozpozná formát podľa obsahu, nie podľa mena
+          for f in klic-vystup/zvuk/*; do mv "$f" "$f.zvuk"; done
           : > /tmp/odtlacky
           echo "### Samomeranie dekódovania zvuku (R6) – súbory a odtlačky pre krabičky" >> "$GITHUB_STEP_SUMMARY"
           for f in klic-vystup/zvuk/*; do

@@ -36,6 +36,15 @@ pub fn subory(priecinok: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Neutrálna prípona skúšobných súborov v balíku (prenos k zberaču menil súbory `.mp3` a `.flac` – E 28. 11.);
+/// formát rozpozná `media_meranie` podľa obsahu.
+pub const PRIPONA: &str = ".zvuk";
+
+/// Meno pre ľudí: `hudba.flac.zvuk` → `hudba.flac`.
+pub fn meno(subor: &str) -> &str {
+    subor.strip_suffix(PRIPONA).unwrap_or(subor)
+}
+
 /// Odtlačky z CI: meno súboru → BLAKE3 (64 hex).
 pub fn odtlacky_ci(text: &str) -> HashMap<String, String> {
     text.lines()
@@ -134,14 +143,14 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
         subory.len()
     ));
     for s in subory {
-        let meno = s.file_name().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
+        let subor = s.file_name().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
         ochlad();
         let b = spusti_beh(
             program,
             &["--tempo".into(), TEMPO_S.into(), s.to_string_lossy().to_string()],
             strop_behu,
         );
-        pridaj(popis(&meno, &b, ci.get(&meno).map(String::as_str)));
+        pridaj(popis(meno(&subor), &b, ci.get(&subor).map(String::as_str)));
         for r in &b.vystup {
             pridaj(format!("    {r}"));
         }
@@ -185,6 +194,7 @@ VYSLEDOK stav=ok chyby=0
             beh("MEDIA_MERANIE verzia=1 subor=x\nVYSLEDOK stav=chyba chyby=1\nCHYBA paket 3: zlý rámec\n");
         assert_eq!(popis("x", &zly, None), "x: CHYBA – paket 3: zlý rámec");
         assert_eq!(frekvencia("48000"), "48 kHz");
+        assert_eq!((meno("hudba.flac.zvuk"), meno("film51.mkv")), ("hudba.flac", "film51.mkv"));
     }
 
     #[test]
