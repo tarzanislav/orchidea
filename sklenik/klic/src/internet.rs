@@ -154,7 +154,9 @@ fn kabel(meno: &str) -> bool {
 /// `/etc/resolv.conf` v systéme v pamäti: servery DNS z prenájmu pre programy, ktoré prekladajú mená cez knižnicu C
 /// (server zberača meraní – sťahovanie vydaní z GitHubu, A11; hybridný obraz si ho preberie). Chyba sa len oznámi.
 fn zapis_resolv(dns: &[std::net::Ipv4Addr]) {
-    if dns.is_empty() {
+    // len ako proces 1 (krabička): skúška R268 v CI beží v sieťovom priestore so súborovým systémom behúňa – zápis
+    // tam prepísal /etc/resolv.conf behúňa a ďalšie kroky stratili preklad mien (beh 29a7bc0, úloha visela 66 min)
+    if dns.is_empty() || std::process::id() != 1 {
         return;
     }
     let text: String = dns.iter().map(|a| format!("nameserver {a}\n")).collect();
