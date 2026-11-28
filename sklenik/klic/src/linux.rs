@@ -2351,9 +2351,12 @@ pub fn spusti() {
                     tok_pamate = None;
                 }
                 // R159: sieť podľa potreby – prenos za posledný krok rozhodne o gigabite
+                // A11: server zberača nie – plná rýchlosť stále (RPi č. 7 28. 11. 2026: 10 Mb/s po 5 min pokoja;
+                // každá zmena rýchlosti preruší linku na 1–3 s, server má byť rýchly a stále dostupný)
                 if tv
                     && periferie_teraz == Some(true)
                     && novinka(&nastavenie, "siet")
+                    && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
                     && let Some(r) = supis.siet.iter().find(|r| !r.bezdrotove && r.spojenie == Some(true))
                 {
                     let cesta = format!("/sys/class/net/{}/statistics", r.meno);
