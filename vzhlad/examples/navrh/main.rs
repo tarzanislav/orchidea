@@ -18,7 +18,7 @@ mod tv;
 
 use orchidea_pismo::Platno;
 use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::miery::StupnicaTv;
 use orchidea_vzhlad::tema::{LAN, NOC, TEMY};
 use std::path::Path;
 
@@ -78,14 +78,12 @@ fn main() {
         uloz(&lyra::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("lyra_{v}.png"));
         uloz(&tv::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("tv_{v}.png"));
     }
-    // domovská obrazovka TV (Domov): návrhy 1 a 3 na porovnanie a Mozaika pri najväčšom písme (po radoch); vybraný
-    // návrh 2 Mozaika, prvé spustenie Počasia a šetrič kreslí program (`cargo run -p orchidea-tv --example navrh`)
+    // domovská obrazovka TV (Domov): návrhy 1 a 3 na porovnanie; vybraný návrh 2 Mozaika (aj po radoch pri väčšom
+    // písme), prvé spustenie Počasia a šetrič kreslí program (`cargo run -p orchidea-tv --example navrh`)
     let st = StupnicaTv::REFERENCNA;
     for c in ['1', '3'] {
         uloz(&domov::obrazovka(&NOC, c, 1.0, &st, &foto).p, &var, &format!("domov_{c}.png"));
     }
-    let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
-    uloz(&domov::obrazovka(&NOC, '2', 1.0, &najvacsie, &foto).p, &var, "domov_2_najvacsie_pismo.png");
     // to isté TV A so zameraním na Informácie – akcent ide so zameraním, Prehrať ostane neutrálne
     uloz(&tv::obrazovka_so_zameranim(&NOC, 'a', 1.0, &foto, 1).p, &var, "tv_a_zameranie.png");
     let k = tv::obrazovka(&NOC, 'a', 2.0, &foto);
