@@ -162,6 +162,39 @@ impl Zoznam {
         Ok(z)
     }
 
+    /// A11: zlúči zoznam z druhého zberača (server ↔ PC) – doplní zariadenia s neznámou MAC adresou (číslo
+    /// ponechá, ak je voľné, inak ďalšie); existujúce riadky (aj názvy, ktoré prepísal vlastník) nemení. Vráti počet
+    /// doplnených.
+    pub fn zluc(&self, text: &str) -> io::Result<usize> {
+        let _g = self.zapis.lock();
+        let mut polozky = self.polozky();
+        let mut doplnok = String::new();
+        for z in citaj(text) {
+            if polozky.iter().any(|p| p.mac == z.mac) {
+                continue;
+            }
+            let cislo = if polozky.iter().any(|p| p.cislo == z.cislo) {
+                polozky.iter().map(|p| p.cislo).max().unwrap_or(0) + 1
+            } else {
+                z.cislo
+            };
+            let nove = Zariadenie { cislo, ..z };
+            doplnok += &riadok(&nove);
+            polozky.push(nove);
+        }
+        if !doplnok.is_empty() {
+            let mut text = fs::read_to_string(&self.cesta).unwrap_or_default();
+            if text.trim().is_empty() {
+                text = HLAVICKA.to_string();
+            }
+            if !text.ends_with('\n') {
+                text += "\r\n";
+            }
+            fs::write(&self.cesta, text + &doplnok)?;
+        }
+        Ok(doplnok.lines().count())
+    }
+
     pub fn polozky(&self) -> Vec<Zariadenie> {
         citaj(&fs::read_to_string(&self.cesta).unwrap_or_default())
     }

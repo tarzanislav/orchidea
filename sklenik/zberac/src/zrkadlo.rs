@@ -1,0 +1,542 @@
+//! Server zberača meraní a zrkadlo na PC (úloha A11, projektový dokument `claude/server-zberaca.md`).
+//!
+//! Server (RPi č. 7, `--server`) prijíma merania krabičiek. Zberač na PC ho nájde (vlastné hľadanie
+//! [`HLADAM_SERVER`] – krabičky ho neposielajú), **krabičkám vtedy neodpovedá** a priečinky si zosynchronizuje:
+//! čo má server navyše, stiahne; čo má PC navyše (prijaté, kým server nebežal, balíky aktualizácie), nahrá.
+//! Súbory meraní len pribúdajú na konci, preto sa prenáša len chýbajúci koniec – po kontrole odtlačku BLAKE3
+//! spoločného začiatku. Ak sa začiatky líšia (obe strany prijali niečo iné), nič sa neprepíše: druhá verzia sa
+//! uloží vedľa s príponou (`.zo-servera`, `.z-pc`). **Nič sa nemaže.**
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sklenik_korene::zber::{self, Sprava};
+
+/// Hľadanie servera zberača (posiela len zberač na PC).
+pub const HLADAM_SERVER: &str = "ORCHIDEA-ZBERAC-SERVER? 1";
+/// Odpoveď servera: `ORCHIDEA-ZBERAC-SERVER 1 <port prenosu>`.
+pub const SOM_SERVER: &str = "ORCHIDEA-ZBERAC-SERVER 1";
+/// Najväčší kus súboru v jednom rámci.
+pub const KUS: usize = 1 << 20;
+const DENNIK: &str = "_dennik-zberaca.txt";
+const PREHLAD: &str = "_prehlad.txt";
+/// Na PC sa denník a prehľad servera ukladajú pod inými menami (každý zberač má svoje).
+const DENNIK_SERVERA: &str = "_dennik-servera.txt";
+const PREHLAD_SERVERA: &str = "_prehlad-servera.txt";
+
+/// Bezpečná relatívna cesta v priečinku MERANIA (oddeľovač `/`; mená krabičiek a meraní majú medzery a diakritiku).
+pub fn bezpecna(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= 400
+        && !c.starts_with('/')
+        && !c.contains('\\')
+        && !c.contains(':')
+        && c.split('/').all(|k| !k.is_empty() && k != "." && k != ".." && !k.chars().any(char::is_control))
+}
+
+/// Súbory, ktoré sa nesynchronizujú (programy a ich zálohy, rozpísané súbory, zberač pre Windows).
+fn vynechat(cesta: &str) -> bool {
+    let meno = cesta.rsplit('/').next().unwrap_or("");
+    [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
+        || cesta.starts_with("_aktualizacia/zberac-")
+}
+
+/// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
+pub fn zoznam(koren: &Path) -> BTreeMap<String, u64> {
+    fn prejdi(d: &Path, pred: &str, hlbka: usize, v: &mut BTreeMap<String, u64>) {
+        let Ok(it) = fs::read_dir(d) else { return };
+        for e in it.flatten() {
+            let meno = e.file_name().to_string_lossy().to_string();
+            let cesta = if pred.is_empty() { meno } else { format!("{pred}/{meno}") };
+            match e.file_type() {
+                Ok(t) if t.is_dir() && hlbka < 6 => prejdi(&e.path(), &cesta, hlbka + 1, v),
+                Ok(t) if t.is_file() && !vynechat(&cesta) && bezpecna(&cesta) => {
+                    v.insert(cesta, e.metadata().map(|m| m.len()).unwrap_or(0));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut v = BTreeMap::new();
+    prejdi(koren, "", 0, &mut v);
+    v
+}
+
+fn cesta_v(koren: &Path, c: &str) -> PathBuf {
+    c.split('/').fold(koren.to_path_buf(), |p, k| p.join(k))
+}
+
+/// Odtlačok prvých `po` bajtov súboru (BLAKE3, šestnástkovo).
+pub fn odtlacok_zaciatku(koren: &Path, c: &str, po: u64) -> io::Result<String> {
+    let mut f = fs::File::open(cesta_v(koren, c))?;
+    let mut d = Vec::new();
+    (&mut f).take(po).read_to_end(&mut d)?;
+    if (d.len() as u64) < po {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "súbor je kratší"));
+    }
+    Ok(sklenik_korene::aktualizacia::odtlacok(&d).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Kus súboru `[od, od + kolko)` (najviac [`KUS`]).
+pub fn kus(koren: &Path, c: &str, od: u64, kolko: usize) -> io::Result<Vec<u8>> {
+    let mut f = fs::File::open(cesta_v(koren, c))?;
+    f.seek(SeekFrom::Start(od))?;
+    let mut d = Vec::new();
+    f.take(kolko.min(KUS) as u64).read_to_end(&mut d)?;
+    Ok(d)
+}
+
+/// Pripojí `data` na koniec súboru, ak má presne `od` bajtov (inak chyba – nič sa neprepíše).
+pub fn pripoj(koren: &Path, c: &str, od: u64, data: &[u8]) -> io::Result<()> {
+    let p = cesta_v(koren, c);
+    let dlzka = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    if dlzka != od {
+        return Err(io::Error::other(format!("{c}: má {dlzka} B, nie {od} B")));
+    }
+    if let Some(d) = p.parent() {
+        fs::create_dir_all(d)?;
+    }
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(&p)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// Odpoveď servera na žiadosti zrkadla, ktoré vracajú bajty (`zoznam`, `subor`, `odtlacok`).
+pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
+    let c = s.pole("cesta").unwrap_or("");
+    let cislo = |k: &str| s.pole(k).and_then(|x| x.parse::<u64>().ok()).ok_or(format!("chýba {k}"));
+    match s.pole("ziadost") {
+        Some("zoznam") => {
+            Ok(zoznam(koren).iter().map(|(c, v)| format!("{v}\t{c}\n")).collect::<String>().into_bytes())
+        }
+        Some("subor") if bezpecna(c) && !vynechat(c) => {
+            kus(koren, c, cislo("od")?, cislo("kolko")? as usize).map_err(|e| e.to_string())
+        }
+        Some("odtlacok") if bezpecna(c) => {
+            odtlacok_zaciatku(koren, c, cislo("po")?).map(String::into_bytes).map_err(|e| e.to_string())
+        }
+        _ => Err("neplatná žiadosť zrkadla".into()),
+    }
+}
+
+/// Nahratie od zrkadla (len na serveri): koniec súboru, alebo zoznam zariadení na zlúčenie.
+pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava) -> Result<String, String> {
+    let c = s.pole("cesta").unwrap_or("");
+    if c == crate::zoznam::SUBOR {
+        let n = zoznam_zariadeni.zluc(&String::from_utf8_lossy(&s.obsah)).map_err(|e| e.to_string())?;
+        return Ok(format!("ok zlucenych={n}"));
+    }
+    if !bezpecna(c) || vynechat(c) || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c) {
+        return Err(format!("cesta {c} sa nenahráva"));
+    }
+    let od = s.pole("od").and_then(|x| x.parse().ok()).ok_or("chýba od")?;
+    pripoj(koren, c, od, &s.obsah).map_err(|e| e.to_string())?;
+    Ok("ok".into())
+}
+
+/// Jedinečné nonce pre rámce zrkadla: náhodný základ z operačného systému (kľúče hašovania `RandomState`) + počítadlo.
+pub struct Nonce {
+    zaklad: [u8; 12],
+    pocitadlo: u64,
+}
+
+impl Default for Nonce {
+    fn default() -> Self {
+        let mut zaklad = [0u8; 12];
+        for (i, kus) in zaklad.chunks_mut(6).enumerate() {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(i);
+            h.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos(),
+            );
+            kus.copy_from_slice(&h.finish().to_le_bytes()[..6]);
+        }
+        Nonce { zaklad, pocitadlo: 0 }
+    }
+}
+
+impl Nonce {
+    pub fn dalsi(&mut self) -> [u8; 12] {
+        self.pocitadlo += 1;
+        let mut n = self.zaklad;
+        for (x, b) in n[4..].iter_mut().zip(self.pocitadlo.to_le_bytes()) {
+            *x ^= b;
+        }
+        n
+    }
+}
+
+/// Výsledok jednej synchronizácie.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Vysledok {
+    pub stiahnute_b: u64,
+    pub nahrate_b: u64,
+    pub suborov: usize,
+    pub konflikty: Vec<String>,
+}
+
+/// Spojenie zrkadla so serverom (vymeniteľné v skúškach).
+pub trait Server {
+    fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String>;
+    fn text(&mut self, s: &Sprava) -> Result<String, String>;
+}
+
+/// Skutočný server cez sieť (rámce overené kľúčom domácnosti).
+pub struct SietovyServer {
+    pub adresa: SocketAddr,
+    pub kluc: [u8; 32],
+    pub nonce: Nonce,
+}
+
+impl Server for SietovyServer {
+    fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String> {
+        zber::poziadaj(self.adresa, &self.kluc, &self.nonce.dalsi(), s, Duration::from_secs(30))
+    }
+    fn text(&mut self, s: &Sprava) -> Result<String, String> {
+        zber::posli(self.adresa, &self.kluc, &self.nonce.dalsi(), s, Duration::from_secs(30))
+    }
+}
+
+/// Nájde server zberača: hľadanie [`HLADAM_SERVER`] na všetky `ciele` (PC: `ff02::1` na každom rozhraní),
+/// prvá odpoveď [`SOM_SERVER`] dá adresu prenosu (odosielateľ odpovede s portom z nej).
+pub fn najdi_server(ciele: &[SocketAddr], cakaj: Duration) -> Option<SocketAddr> {
+    let s = std::net::UdpSocket::bind("[::]:0").or_else(|_| std::net::UdpSocket::bind("0.0.0.0:0")).ok()?;
+    s.set_read_timeout(Some(cakaj)).ok()?;
+    for c in ciele {
+        let _ = s.send_to(HLADAM_SERVER.as_bytes(), c);
+    }
+    let koniec = std::time::Instant::now() + cakaj;
+    let mut b = [0u8; 128];
+    while std::time::Instant::now() < koniec {
+        let Ok((n, mut od)) = s.recv_from(&mut b) else { break };
+        if let Some(port) = std::str::from_utf8(&b[..n])
+            .ok()
+            .and_then(|t| t.strip_prefix(SOM_SERVER))
+            .and_then(|z| z.trim().parse::<u16>().ok())
+        {
+            od.set_port(port);
+            return Some(od);
+        }
+    }
+    None
+}
+
+/// Ciele hľadania servera na PC: `ff02::1` (všetky uzly miestnej linky) na rozhraniach 1–32 – Windows aj Linux
+/// potrebujú pri adrese miestnej linky číslo rozhrania; neexistujúce rozhrania vrátia chybu a preskočia sa.
+pub fn ciele_hladania(port: u16) -> Vec<SocketAddr> {
+    let vsetky = std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+    (1..=32).map(|i| SocketAddr::V6(std::net::SocketAddrV6::new(vsetky, port, 0, i))).collect()
+}
+
+fn ziadost(z: &str) -> Sprava {
+    Sprava::nova().s("ziadost", z)
+}
+
+/// Stiahne zo servera `[od, do_)` súboru `c` a pripojí ho k miestnemu súboru `miestna`.
+fn stiahni<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    c: &str,
+    miestna: &str,
+    od: u64,
+    do_: u64,
+) -> Result<u64, String> {
+    let mut pos = od;
+    while pos < do_ {
+        let kolko = ((do_ - pos) as usize).min(KUS);
+        let d = sv.bajty(
+            &ziadost("subor").s("cesta", c).s("od", &pos.to_string()).s("kolko", &kolko.to_string()),
+        )?;
+        if d.is_empty() {
+            return Err(format!("{c}: server vrátil prázdny kus"));
+        }
+        pripoj(koren, miestna, pos, &d).map_err(|e| e.to_string())?;
+        pos += d.len() as u64;
+    }
+    Ok(pos - od)
+}
+
+/// Nahrá na server `[od, do_)` miestneho súboru `miestna` ako `c`.
+fn nahraj_na<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    miestna: &str,
+    c: &str,
+    od: u64,
+    do_: u64,
+) -> Result<u64, String> {
+    let mut pos = od;
+    while pos < do_ {
+        let d = kus(koren, miestna, pos, ((do_ - pos) as usize).min(KUS)).map_err(|e| e.to_string())?;
+        if d.is_empty() {
+            break;
+        }
+        let r = sv.text(&ziadost("nahraj").s("cesta", c).s("od", &pos.to_string()).s_obsahom(d.clone()))?;
+        if !r.starts_with("ok") {
+            return Err(format!("{c}: {r}"));
+        }
+        pos += d.len() as u64;
+    }
+    Ok(pos - od)
+}
+
+/// Rovnaký začiatok dĺžky `po` na oboch stranách?
+fn rovnaky_zaciatok<S: Server>(sv: &mut S, koren: &Path, c: &str, po: u64) -> Result<bool, String> {
+    if po == 0 {
+        return Ok(true);
+    }
+    let vzdialeny = sv.bajty(&ziadost("odtlacok").s("cesta", c).s("po", &po.to_string()))?;
+    let miestny = odtlacok_zaciatku(koren, c, po).map_err(|e| e.to_string())?;
+    Ok(vzdialeny == miestny.as_bytes())
+}
+
+/// Obojsmerná synchronizácia priečinka MERANIA na PC (`koren`) so serverom.
+pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, String> {
+    let mut v = Vysledok::default();
+    let mut konflikt = std::collections::BTreeSet::new();
+    let text = String::from_utf8(sv.bajty(&ziadost("zoznam"))?).map_err(|_| "zoznam nie je text")?;
+    let vzdialene: BTreeMap<String, u64> = text
+        .lines()
+        .filter_map(|r| r.split_once('\t'))
+        .filter_map(|(d, c)| Some((c.to_string(), d.parse().ok()?)))
+        .filter(|(c, _)| bezpecna(c))
+        .collect();
+    let miestne = zoznam(koren);
+    // zoznam zariadení: zlúčiť oboma smermi (čísla krabičiek ostanú rovnaké)
+    if let Some(&d) = vzdialene.get(crate::zoznam::SUBOR) {
+        let t = String::from_utf8_lossy(&stiahni_cele(sv, crate::zoznam::SUBOR, d)?).to_string();
+        crate::zoznam::Zoznam::otvor(koren).and_then(|z| z.zluc(&t)).map_err(|e| e.to_string())?;
+    }
+    if let Ok(t) = fs::read(koren.join(crate::zoznam::SUBOR)) {
+        let r = sv.text(&ziadost("nahraj").s("cesta", crate::zoznam::SUBOR).s_obsahom(t))?;
+        if !r.starts_with("ok") {
+            v.konflikty.push(format!("{}: {r}", crate::zoznam::SUBOR));
+        }
+    }
+    // server → PC
+    for (c, &dv) in &vzdialene {
+        let miestna = match c.as_str() {
+            DENNIK => DENNIK_SERVERA,
+            PREHLAD => PREHLAD_SERVERA,
+            x if x == crate::zoznam::SUBOR || x.ends_with(".z-pc") => continue,
+            x => x,
+        };
+        let dm = miestne.get(miestna).copied().unwrap_or(0);
+        if dv <= dm && miestna == c {
+            continue;
+        }
+        if dv > dm {
+            if miestna != c || rovnaky_zaciatok(sv, koren, c, dm)? {
+                if miestna != c && !rovnaky_zaciatok_server_miestny(sv, koren, c, miestna, dm)? {
+                    // denník servera sa po 4 MiB začína odznova – vtedy začneme aj my novú kópiu
+                    let _ =
+                        fs::rename(cesta_v(koren, miestna), cesta_v(koren, &format!("{miestna}.stary-{dm}")));
+                    v.stiahnute_b += stiahni(sv, koren, c, miestna, 0, dv)?;
+                } else {
+                    v.stiahnute_b += stiahni(sv, koren, c, miestna, dm, dv)?;
+                }
+                v.suborov += 1;
+            } else {
+                let vedla = format!("{c}.zo-servera");
+                let _ = fs::remove_file(cesta_v(koren, &vedla).with_extension("cast"));
+                if !miestne.contains_key(&vedla) {
+                    v.stiahnute_b += stiahni(sv, koren, c, &vedla, 0, dv)?;
+                }
+                v.konflikty.push(format!("{c}: iný začiatok – verzia servera uložená ako {vedla}"));
+                konflikt.insert(c.clone());
+            }
+        }
+    }
+    // PC → server (merania prijaté, kým server nebežal; balíky aktualizácie – popis.txt vždy posledný)
+    let mut na_server: Vec<(&String, u64)> = miestne
+        .iter()
+        .filter(|(c, _)| {
+            ![DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA, crate::zoznam::SUBOR].contains(&c.as_str())
+                && !c.contains(".stary-")
+                && !c.ends_with(".zo-servera")
+        })
+        .map(|(c, &d)| (c, d))
+        .collect();
+    na_server.sort_by_key(|(c, _)| c.ends_with("/popis.txt"));
+    for (c, dm) in na_server {
+        let dv = vzdialene.get(c.as_str()).copied().unwrap_or(0);
+        if dm <= dv && !konflikt.contains(c) {
+            continue;
+        }
+        if !konflikt.contains(c) && (dv == 0 || rovnaky_zaciatok(sv, koren, c, dv)?) {
+            v.nahrate_b += nahraj_na(sv, koren, c, c, dv, dm)?;
+            v.suborov += 1;
+        } else {
+            let vedla = format!("{c}.z-pc");
+            if !vzdialene.contains_key(&vedla) {
+                v.nahrate_b += nahraj_na(sv, koren, c, &vedla, 0, dm)?;
+            }
+            if !konflikt.contains(c) {
+                v.konflikty.push(format!("{c}: iný začiatok – verzia PC nahratá ako {vedla}"));
+            }
+        }
+    }
+    Ok(v)
+}
+
+fn stiahni_cele<S: Server>(sv: &mut S, c: &str, d: u64) -> Result<Vec<u8>, String> {
+    let mut v = Vec::new();
+    while (v.len() as u64) < d {
+        let k = sv.bajty(
+            &ziadost("subor").s("cesta", c).s("od", &v.len().to_string()).s("kolko", &KUS.to_string()),
+        )?;
+        if k.is_empty() {
+            break;
+        }
+        v.extend(k);
+    }
+    Ok(v)
+}
+
+/// Denník a prehľad servera majú na PC iné meno – začiatok sa porovná so začiatkom miestnej kópie.
+fn rovnaky_zaciatok_server_miestny<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    c: &str,
+    miestna: &str,
+    po: u64,
+) -> Result<bool, String> {
+    if po == 0 {
+        return Ok(true);
+    }
+    let vzdialeny = sv.bajty(&ziadost("odtlacok").s("cesta", c).s("po", &po.to_string()));
+    let Ok(vzdialeny) = vzdialeny else { return Ok(false) };
+    let miestny = odtlacok_zaciatku(koren, miestna, po).map_err(|e| e.to_string())?;
+    Ok(vzdialeny == miestny.as_bytes())
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn docasny(meno: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("orchidea-zrkadlo-{meno}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Server priamo nad priečinkom (bez siete) – rovnaké funkcie ako v `siet::obsluz`.
+    struct Miestny {
+        koren: PathBuf,
+        zoznam: crate::zoznam::Zoznam,
+    }
+    impl Server for Miestny {
+        fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String> {
+            odpoved_bajty(&self.koren, s)
+        }
+        fn text(&mut self, s: &Sprava) -> Result<String, String> {
+            nahraj(&self.koren, &self.zoznam, s)
+        }
+    }
+
+    fn zapis(koren: &Path, c: &str, t: &str) {
+        let p = cesta_v(koren, c);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, t).unwrap();
+    }
+
+    #[test]
+    fn cesty() {
+        assert!(bezpecna(
+            "03 RPi 3 B+ kovový chladič (b8-27-eb-00-00-03)/2026-11-28 10-00 a5036cc/zaznamy.txt"
+        ));
+        for zla in ["", "/etc/passwd", "a/../b", "a//b", "C:/x", "a\\b", "./a", "a/\u{1}"] {
+            assert!(!bezpecna(zla), "{zla:?}");
+        }
+        assert!(vynechat("orchidea-zberac.exe") && vynechat("_aktualizacia/zberac-windows-x86_64/a"));
+        assert!(!vynechat("_aktualizacia/klic-aarch64/popis.txt"));
+    }
+
+    #[test]
+    fn nonce_sa_neopakuje() {
+        let mut n = Nonce::default();
+        let mut videne = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            assert!(videne.insert(n.dalsi()));
+        }
+        assert_ne!(Nonce::default().dalsi(), Nonce::default().dalsi(), "iný náhodný základ");
+    }
+
+    #[test]
+    fn obojsmerne_bez_straty() {
+        let (pc, srv) = (docasny("pc"), docasny("srv"));
+        let m = "01 ODROID C4 (02-00-00-00-00-01)/2026-11-28 12-00 a5036cc";
+        // server prijal merania, PC má staršiu časť toho istého súboru a vlastné meranie z výpadku servera
+        zapis(&srv, &format!("{m}/zaznamy.txt"), "zaznam 0\nzaznam 1\n");
+        zapis(&pc, &format!("{m}/zaznamy.txt"), "zaznam 0\n");
+        zapis(&pc, "02 X96 Max Plus (46-00-00-00-00-02)/2026-11-28 13-00 a5036cc/zaznamy.txt", "x96\n");
+        zapis(&srv, "_prehlad.txt", "server prehľad\n");
+        zapis(&srv, "_dennik-zberaca.txt", "server denník\n");
+        zapis(&pc, "_dennik-zberaca.txt", "pc denník\n");
+        zapis(&pc, "_aktualizacia/klic-aarch64/init", "INIT");
+        zapis(&pc, "_aktualizacia/klic-aarch64/popis.txt", "popis");
+        zapis(&pc, "orchidea-zberac.exe", "MZ");
+        // iný začiatok na oboch stranách (každá strana prijala niečo iné)
+        zapis(&srv, "05 RPi 400/k/zaznamy.txt", "server A\n");
+        zapis(&pc, "05 RPi 400/k/zaznamy.txt", "pc B\n");
+        let zoznam = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = Miestny { koren: srv.clone(), zoznam };
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!(fs::read_to_string(pc.join(m).join("zaznamy.txt")).unwrap(), "zaznam 0\nzaznam 1\n");
+        assert_eq!(
+            fs::read_to_string(
+                srv.join("02 X96 Max Plus (46-00-00-00-00-02)/2026-11-28 13-00 a5036cc/zaznamy.txt")
+            )
+            .unwrap(),
+            "x96\n"
+        );
+        assert_eq!(fs::read_to_string(pc.join("_prehlad-servera.txt")).unwrap(), "server prehľad\n");
+        assert_eq!(fs::read_to_string(pc.join("_dennik-servera.txt")).unwrap(), "server denník\n");
+        assert_eq!(
+            fs::read_to_string(pc.join("_dennik-zberaca.txt")).unwrap(),
+            "pc denník\n",
+            "vlastný denník PC"
+        );
+        assert_eq!(fs::read_to_string(srv.join("_dennik-zberaca.txt")).unwrap(), "server denník\n");
+        assert_eq!(fs::read_to_string(srv.join("_aktualizacia/klic-aarch64/popis.txt")).unwrap(), "popis");
+        assert!(!srv.join("orchidea-zberac.exe").exists(), "programy sa neprenášajú");
+        // konflikt: nič sa neprepísalo, obe verzie sú na oboch stranách
+        assert_eq!(fs::read_to_string(pc.join("05 RPi 400/k/zaznamy.txt")).unwrap(), "pc B\n");
+        assert_eq!(fs::read_to_string(pc.join("05 RPi 400/k/zaznamy.txt.zo-servera")).unwrap(), "server A\n");
+        assert_eq!(fs::read_to_string(srv.join("05 RPi 400/k/zaznamy.txt")).unwrap(), "server A\n");
+        assert_eq!(fs::read_to_string(srv.join("05 RPi 400/k/zaznamy.txt.z-pc")).unwrap(), "pc B\n");
+        assert_eq!(v.konflikty.len(), 1, "{v:?}");
+        // druhá synchronizácia nič neprenesie; potom server prijme ďalší záznam a PC si stiahne len koniec
+        let v2 = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!((v2.stiahnute_b, v2.nahrate_b), (0, 0), "{v2:?}");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(srv.join(m).join("zaznamy.txt"))
+            .unwrap()
+            .write_all(b"zaznam 2\n")
+            .unwrap();
+        let v3 = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!(v3.stiahnute_b, 9);
+        assert_eq!(
+            fs::read_to_string(pc.join(m).join("zaznamy.txt")).unwrap(),
+            "zaznam 0\nzaznam 1\nzaznam 2\n"
+        );
+        // zrkadlo nesmie zapisovať mimo priečinka
+        let zla = Sprava::nova()
+            .s("ziadost", "nahraj")
+            .s("cesta", "../von.txt")
+            .s("od", "0")
+            .s_obsahom(b"x".to_vec());
+        assert!(nahraj(&srv, &sv.zoznam, &zla).is_err());
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+}

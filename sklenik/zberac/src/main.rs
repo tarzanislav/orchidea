@@ -17,6 +17,7 @@ mod aktualizacia;
 mod siet;
 mod sklad;
 mod zoznam;
+mod zrkadlo;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -233,6 +234,7 @@ fn main() {
     let mut n = siet::Nastavenie::default();
     let mut priecinok = None;
     let mut spustanie = true;
+    let mut server = false;
     let mut i = 0;
     while i < arg.len() {
         match arg[i].as_str() {
@@ -241,6 +243,11 @@ fn main() {
                 i += 1;
             }
             "--bez-spustania" => spustanie = false,
+            // A11: server zberača (RPi č. 7 – spúšťa ho správca systému s priečinkom na karte)
+            "--server" => {
+                server = true;
+                spustanie = false;
+            }
             "--adresa" if i + 1 < arg.len() => {
                 n.adresa = arg[i + 1].parse().unwrap_or(n.adresa);
                 i += 1;
@@ -326,7 +333,56 @@ fn main() {
             let h = hlas.clone();
             move |t: &str| h(t)
         }),
+        server,
+        server_nazive: Default::default(),
     });
+    if server {
+        hlas(&format!(
+            "rola: server zberača (A11) – odpovedá krabičkám aj zrkadlu na PC · priečinok {}",
+            priecinok.display()
+        ));
+    } else {
+        // A11: zberač na PC hľadá server; kým beží, krabičkám neodpovedá a priečinok si s ním synchronizuje
+        let z = z.clone();
+        let hlas = hlas.clone();
+        let port = n.port_hladania;
+        let _ = std::thread::Builder::new().name("zrkadlo".into()).spawn(move || {
+            let mut nonce = zrkadlo::Nonce::default();
+            let mut neuspechy = 0u32;
+            loop {
+                match zrkadlo::najdi_server(&zrkadlo::ciele_hladania(port), std::time::Duration::from_secs(3)) {
+                    Some(adresa) => {
+                        neuspechy = 0;
+                        if !z.server_nazive.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            hlas(&format!("server zberača beží ({adresa}) – PC je zrkadlo, krabičkám odpovedá server"));
+                        }
+                        if let Some(kluc) = (z.kluc)() {
+                            let mut sv = zrkadlo::SietovyServer { adresa, kluc, nonce };
+                            match zrkadlo::synchronizuj(&mut sv, &z.sklad.koren) {
+                                Ok(v) if v.stiahnute_b + v.nahrate_b > 0 || !v.konflikty.is_empty() => hlas(&format!(
+                                    "synchronizácia so serverom: stiahnuté {} kB, nahraté {} kB, súborov {}{}",
+                                    v.stiahnute_b.div_ceil(1024),
+                                    v.nahrate_b.div_ceil(1024),
+                                    v.suborov,
+                                    v.konflikty.iter().map(|k| format!(" · {k}")).collect::<String>()
+                                )),
+                                Ok(_) => {}
+                                Err(e) => hlas(&format!("synchronizácia so serverom zlyhala: {e}")),
+                            }
+                            nonce = sv.nonce;
+                        }
+                    }
+                    None => {
+                        neuspechy += 1;
+                        if neuspechy == 3 && z.server_nazive.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                            hlas("server zberača neodpovedá – krabičkám odpovedá znova PC");
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        });
+    }
     let hlas_sieti = hlas.clone();
     // R264 (F3): zberač sa sám vymení za novší z _aktualizacia (kontrola pri štarte a každú minútu)
     {
@@ -405,6 +461,56 @@ mod skusky {
         d
     }
 
+    /// A11: zrkadlo na PC nájde server (vlastné hľadanie), krabičke odpovedá len server, synchronizácia cez sieť
+    /// overená kľúčom domácnosti; s cudzím kľúčom server nič nevydá.
+    #[test]
+    fn server_a_zrkadlo_cez_slucku() {
+        let (ds, dp) = (docasny("server"), docasny("pc"));
+        let kluc = [9u8; 32];
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&ds).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&ds),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 11, 28, 13, 0, 0),
+            hlas: Box::new(|_| {}),
+            server: true,
+            server_nazive: Default::default(),
+        });
+        let Some((a, h, p)) = na_slucke(z) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = zrkadlo::najdi_server(&[SocketAddr::from((a, h))], Duration::from_secs(3)).unwrap();
+        assert_eq!(adresa.port(), p);
+        // krabička pošle záznam serveru
+        let s = Sprava::nova()
+            .s("zariadenie", "Hardkernel ODROID-C4")
+            .s("meno", "odroid-tv")
+            .s("mac", "02:00:00:00:00:01")
+            .s("verzia", "a11")
+            .s("beh", "beh-1")
+            .s("zaznam", "0")
+            .s_obsahom(b"meranie 0\n".to_vec());
+        let ok = zber::posli(adresa, &kluc, &[1; 12], &s, Duration::from_secs(3)).unwrap();
+        assert!(ok.starts_with("ok"), "{ok}");
+        std::fs::create_dir_all(dp.join("_aktualizacia").join("klic-aarch64")).unwrap();
+        std::fs::write(dp.join("_aktualizacia").join("klic-aarch64").join("popis.txt"), "popis").unwrap();
+        let mut sv = zrkadlo::SietovyServer { adresa, kluc, nonce: zrkadlo::Nonce::default() };
+        let v = zrkadlo::synchronizuj(&mut sv, &dp).unwrap();
+        assert!(v.stiahnute_b > 0 && v.nahrate_b == 5, "{v:?}");
+        let zaznamy: Vec<_> =
+            zrkadlo::zoznam(&dp).into_keys().filter(|c| c.ends_with("zaznamy.txt")).collect();
+        assert_eq!(zaznamy.len(), 1, "{zaznamy:?}");
+        assert_eq!(std::fs::read_to_string(dp.join(&zaznamy[0])).unwrap(), "meranie 0\n");
+        assert_eq!(
+            std::fs::read_to_string(ds.join("_aktualizacia/klic-aarch64/popis.txt")).unwrap(),
+            "popis"
+        );
+        // cudzí kľúč – server neodpovie overene
+        let mut cudzi = zrkadlo::SietovyServer { adresa, kluc: [1; 32], nonce: zrkadlo::Nonce::default() };
+        assert!(zrkadlo::synchronizuj(&mut cudzi, &dp).is_err());
+    }
+
     #[test]
     fn utc_datum() {
         let c = utc();
@@ -423,6 +529,8 @@ mod skusky {
             kluc: Box::new(move || Some(kluc)),
             cas: || (2026, 11, 27, 17, 6, 0),
             hlas: Box::new(|_| {}),
+            server: false,
+            server_nazive: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -477,6 +585,8 @@ mod skusky {
             kluc: Box::new(move || Some(kluc)),
             cas: || (2026, 11, 27, 23, 30, 0),
             hlas: Box::new(|_| {}),
+            server: false,
+            server_nazive: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
