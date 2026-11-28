@@ -16,8 +16,8 @@
 mod aktualizacia;
 mod siet;
 mod sklad;
+mod synchronizacia;
 mod zoznam;
-mod zrkadlo;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -338,27 +338,27 @@ fn main() {
     });
     if server {
         hlas(&format!(
-            "rola: server zberača (A11) – odpovedá krabičkám aj zrkadlu na PC · priečinok {}",
+            "rola: server zberača (A11) – odpovedá krabičkám aj záložnému zberaču na PC · priečinok {}",
             priecinok.display()
         ));
     } else {
-        // A11: zberač na PC hľadá server; kým beží, krabičkám neodpovedá a priečinok si s ním synchronizuje
+        // A11: záložný zberač (zrkadlo) na PC hľadá server; kým beží, krabičkám neodpovedá a priečinok si s ním synchronizuje
         let z = z.clone();
         let hlas = hlas.clone();
         let port = n.port_hladania;
-        let _ = std::thread::Builder::new().name("zrkadlo".into()).spawn(move || {
-            let mut nonce = zrkadlo::Nonce::default();
+        let _ = std::thread::Builder::new().name("synchronizacia".into()).spawn(move || {
+            let mut nonce = synchronizacia::Nonce::default();
             let mut neuspechy = 0u32;
             loop {
-                match zrkadlo::najdi_server(&zrkadlo::ciele_hladania(port), std::time::Duration::from_secs(3)) {
+                match synchronizacia::najdi_server(&synchronizacia::ciele_hladania(port), std::time::Duration::from_secs(3)) {
                     Some(adresa) => {
                         neuspechy = 0;
                         if !z.server_nazive.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            hlas(&format!("server zberača beží ({adresa}) – PC je zrkadlo, krabičkám odpovedá server"));
+                            hlas(&format!("server zberača beží ({adresa}) – PC je záložný zberač (zrkadlo), krabičkám odpovedá server"));
                         }
                         if let Some(kluc) = (z.kluc)() {
-                            let mut sv = zrkadlo::SietovyServer { adresa, kluc, nonce };
-                            match zrkadlo::synchronizuj(&mut sv, &z.sklad.koren) {
+                            let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce };
+                            match synchronizacia::synchronizuj(&mut sv, &z.sklad.koren) {
                                 Ok(v) if v.stiahnute_b + v.nahrate_b > 0 || !v.konflikty.is_empty() => hlas(&format!(
                                     "synchronizácia so serverom: stiahnuté {} kB, nahraté {} kB, súborov {}{}",
                                     v.stiahnute_b.div_ceil(1024),
@@ -461,10 +461,10 @@ mod skusky {
         d
     }
 
-    /// A11: zrkadlo na PC nájde server (vlastné hľadanie), krabičke odpovedá len server, synchronizácia cez sieť
+    /// A11: záložný zberač na PC nájde server (vlastné hľadanie), krabičke odpovedá len server, synchronizácia cez sieť
     /// overená kľúčom domácnosti; s cudzím kľúčom server nič nevydá.
     #[test]
-    fn server_a_zrkadlo_cez_slucku() {
+    fn server_a_zalozny_zberac_cez_slucku() {
         let (ds, dp) = (docasny("server"), docasny("pc"));
         let kluc = [9u8; 32];
         let z = Arc::new(siet::Zberac {
@@ -480,7 +480,8 @@ mod skusky {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
             return;
         };
-        let adresa = zrkadlo::najdi_server(&[SocketAddr::from((a, h))], Duration::from_secs(3)).unwrap();
+        let adresa =
+            synchronizacia::najdi_server(&[SocketAddr::from((a, h))], Duration::from_secs(3)).unwrap();
         assert_eq!(adresa.port(), p);
         // krabička pošle záznam serveru
         let s = Sprava::nova()
@@ -495,11 +496,11 @@ mod skusky {
         assert!(ok.starts_with("ok"), "{ok}");
         std::fs::create_dir_all(dp.join("_aktualizacia").join("klic-aarch64")).unwrap();
         std::fs::write(dp.join("_aktualizacia").join("klic-aarch64").join("popis.txt"), "popis").unwrap();
-        let mut sv = zrkadlo::SietovyServer { adresa, kluc, nonce: zrkadlo::Nonce::default() };
-        let v = zrkadlo::synchronizuj(&mut sv, &dp).unwrap();
+        let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce: synchronizacia::Nonce::default() };
+        let v = synchronizacia::synchronizuj(&mut sv, &dp).unwrap();
         assert!(v.stiahnute_b > 0 && v.nahrate_b == 5, "{v:?}");
         let zaznamy: Vec<_> =
-            zrkadlo::zoznam(&dp).into_keys().filter(|c| c.ends_with("zaznamy.txt")).collect();
+            synchronizacia::zoznam(&dp).into_keys().filter(|c| c.ends_with("zaznamy.txt")).collect();
         assert_eq!(zaznamy.len(), 1, "{zaznamy:?}");
         assert_eq!(std::fs::read_to_string(dp.join(&zaznamy[0])).unwrap(), "meranie 0\n");
         assert_eq!(
@@ -507,8 +508,9 @@ mod skusky {
             "popis"
         );
         // cudzí kľúč – server neodpovie overene
-        let mut cudzi = zrkadlo::SietovyServer { adresa, kluc: [1; 32], nonce: zrkadlo::Nonce::default() };
-        assert!(zrkadlo::synchronizuj(&mut cudzi, &dp).is_err());
+        let mut cudzi =
+            synchronizacia::SietovyServer { adresa, kluc: [1; 32], nonce: synchronizacia::Nonce::default() };
+        assert!(synchronizacia::synchronizuj(&mut cudzi, &dp).is_err());
     }
 
     #[test]

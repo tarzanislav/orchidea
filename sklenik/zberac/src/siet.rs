@@ -36,7 +36,7 @@ pub struct Zberac {
     pub kluc: Box<dyn Fn() -> Option<[u8; 32]> + Send + Sync>,
     pub cas: fn() -> Cas,
     pub hlas: Box<dyn Fn(&str) + Send + Sync>,
-    /// A11: tento zberač je server (RPi č. 7) – odpovedá aj zrkadlu na PC a prijíma od neho súbory.
+    /// A11: tento zberač je server (RPi č. 7) – odpovedá aj záložnému zberaču (zrkadlo) na PC a prijíma od neho súbory.
     pub server: bool,
     /// A11 (PC): server beží – krabičkám neodpovedá PC, ale server (na krabičky odpovedá vždy len jeden).
     pub server_nazive: std::sync::atomic::AtomicBool,
@@ -71,10 +71,12 @@ pub fn spusti(z: Arc<Zberac>, n: &Nastavenie) -> std::io::Result<(u16, u16)> {
         loop {
             let Ok((d, od)) = udp.recv_from(&mut b) else { continue };
             let server_nazive = z_hladanie.server_nazive.load(std::sync::atomic::Ordering::Relaxed);
-            if b[..d].starts_with(crate::zrkadlo::HLADAM_SERVER.as_bytes()) {
+            if b[..d].starts_with(crate::synchronizacia::HLADAM_SERVER.as_bytes()) {
                 if z_hladanie.server {
-                    let _ =
-                        udp.send_to(format!("{} {port_prenosu}", crate::zrkadlo::SOM_SERVER).as_bytes(), od);
+                    let _ = udp.send_to(
+                        format!("{} {port_prenosu}", crate::synchronizacia::SOM_SERVER).as_bytes(),
+                        od,
+                    );
                 }
             } else if b[..d].starts_with(zber::HLADAM.as_bytes()) && (z_hladanie.server || !server_nazive) {
                 let _ = udp.send_to(format!("{} {port_prenosu}", zber::SOM).as_bytes(), od);
@@ -182,17 +184,17 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
             }
             Some("ponuka") => (zber::odpoved(&kluc, &nonce, &format!("ok{}", ponuka(z, &sprava))), None),
-            // A11: zrkadlo na PC sa synchronizuje so serverom
+            // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom
             Some("zoznam" | "subor" | "odtlacok") if z.server => {
-                let r = crate::zrkadlo::odpoved_bajty(&z.sklad.koren, &sprava);
+                let r = crate::synchronizacia::odpoved_bajty(&z.sklad.koren, &sprava);
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), None)
             }
             Some("nahraj") if z.server => {
-                match crate::zrkadlo::nahraj(&z.sklad.koren, &z.sklad.zoznam, &sprava) {
+                match crate::synchronizacia::nahraj(&z.sklad.koren, &z.sklad.zoznam, &sprava) {
                     Ok(t) => (zber::odpoved(&kluc, &nonce, &t), None),
                     Err(e) => (
                         zber::odpoved(&kluc, &nonce, &format!("chyba {e}")),
-                        Some(format!("{od}: zrkadlo – {e}")),
+                        Some(format!("{od}: záložný zberač – {e}")),
                     ),
                 }
             }

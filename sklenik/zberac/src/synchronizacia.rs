@@ -1,6 +1,8 @@
-//! Server zberača meraní a zrkadlo na PC (úloha A11, projektový dokument `claude/server-zberaca.md`).
+//! Synchronizácia meraní medzi serverom zberača a záložným zberačom na PC (zrkadlo) – úloha A11, projektový
+//! dokument `claude/server-zberaca.md`. Pojmy podľa `terminologia.md`: **server zberača meraní** (RPi č. 7),
+//! **záložný zberač (zrkadlo)** na PC, **synchronizácia meraní**.
 //!
-//! Server (RPi č. 7, `--server`) prijíma merania krabičiek. Zberač na PC ho nájde (vlastné hľadanie
+//! Server (RPi č. 7, `--server`) prijíma merania krabičiek. Záložný zberač na PC ho nájde (vlastné hľadanie
 //! [`HLADAM_SERVER`] – krabičky ho neposielajú), **krabičkám vtedy neodpovedá** a priečinky si zosynchronizuje:
 //! čo má server navyše, stiahne; čo má PC navyše (prijaté, kým server nebežal, balíky aktualizácie), nahrá.
 //! Súbory meraní len pribúdajú na konci, preto sa prenáša len chýbajúci koniec – po kontrole odtlačku BLAKE3
@@ -17,7 +19,7 @@ use std::time::Duration;
 
 use sklenik_korene::zber::{self, Sprava};
 
-/// Hľadanie servera zberača (posiela len zberač na PC).
+/// Hľadanie servera zberača (posiela len záložný zberač na PC).
 pub const HLADAM_SERVER: &str = "ORCHIDEA-ZBERAC-SERVER? 1";
 /// Odpoveď servera: `ORCHIDEA-ZBERAC-SERVER 1 <port prenosu>`.
 pub const SOM_SERVER: &str = "ORCHIDEA-ZBERAC-SERVER 1";
@@ -106,7 +108,7 @@ pub fn pripoj(koren: &Path, c: &str, od: u64, data: &[u8]) -> io::Result<()> {
     f.sync_all()
 }
 
-/// Odpoveď servera na žiadosti zrkadla, ktoré vracajú bajty (`zoznam`, `subor`, `odtlacok`).
+/// Odpoveď servera na žiadosti záložného zberača, ktoré vracajú bajty (`zoznam`, `subor`, `odtlacok`).
 pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
     let c = s.pole("cesta").unwrap_or("");
     let cislo = |k: &str| s.pole(k).and_then(|x| x.parse::<u64>().ok()).ok_or(format!("chýba {k}"));
@@ -120,11 +122,11 @@ pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
         Some("odtlacok") if bezpecna(c) => {
             odtlacok_zaciatku(koren, c, cislo("po")?).map(String::into_bytes).map_err(|e| e.to_string())
         }
-        _ => Err("neplatná žiadosť zrkadla".into()),
+        _ => Err("neplatná žiadosť záložného zberača".into()),
     }
 }
 
-/// Nahratie od zrkadla (len na serveri): koniec súboru, alebo zoznam zariadení na zlúčenie.
+/// Nahratie od záložného zberača (len na serveri): koniec súboru, alebo zoznam zariadení na zlúčenie.
 pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava) -> Result<String, String> {
     let c = s.pole("cesta").unwrap_or("");
     if c == crate::zoznam::SUBOR {
@@ -139,7 +141,7 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
     Ok("ok".into())
 }
 
-/// Jedinečné nonce pre rámce zrkadla: náhodný základ z operačného systému (kľúče hašovania `RandomState`) + počítadlo.
+/// Jedinečné nonce pre rámce záložného zberača: náhodný základ z operačného systému (kľúče hašovania `RandomState`) + počítadlo.
 pub struct Nonce {
     zaklad: [u8; 12],
     pocitadlo: u64,
@@ -183,7 +185,7 @@ pub struct Vysledok {
     pub konflikty: Vec<String>,
 }
 
-/// Spojenie zrkadla so serverom (vymeniteľné v skúškach).
+/// Spojenie záložného zberača so serverom (vymeniteľné v skúškach).
 pub trait Server {
     fn bajty(&mut self, s: &Sprava) -> Result<Vec<u8>, String>;
     fn text(&mut self, s: &Sprava) -> Result<String, String>;
@@ -530,7 +532,7 @@ mod skusky {
             fs::read_to_string(pc.join(m).join("zaznamy.txt")).unwrap(),
             "zaznam 0\nzaznam 1\nzaznam 2\n"
         );
-        // zrkadlo nesmie zapisovať mimo priečinka
+        // záložný zberač nesmie zapisovať mimo priečinka
         let zla = Sprava::nova()
             .s("ziadost", "nahraj")
             .s("cesta", "../von.txt")
