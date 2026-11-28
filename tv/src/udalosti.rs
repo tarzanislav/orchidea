@@ -125,6 +125,8 @@ pub enum Udalost {
     Minuta(Cas, Datum),
     /// nové údaje Domova (počasie, pokračovanie, zdroje, aplikácie)
     Udaje(Box<UdajeDomova>),
+    /// nová stupnica TV – iný televízor (EDID) alebo voľba „veľkosť písma“; nad mierkou 1,2 usporiadanie po radoch
+    Obrazovka(orchidea_vzhlad::miery::StupnicaTv),
 }
 
 /// Čo má systém urobiť po udalosti.

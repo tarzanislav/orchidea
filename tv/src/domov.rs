@@ -1,10 +1,17 @@
-//! Domovská obrazovka TV (Domov) – mozaika dlaždíc (Mozaika): rozloženie prvkov, zameranie a odozva na udalosti.
-//! Rozloženie je to isté ako v návrhu (`vzhlad/examples/navrh/domov.rs`, obrázok `varianty/domov_2.png`).
+//! Domovská obrazovka TV (Domov): rozloženie prvkov, zameranie a odozva na udalosti.
+//!
+//! Dve usporiadania podľa stupnice TV: **mozaika dlaždíc (Mozaika)** pri menšom a bežnom písme (mierka do 1,2;
+//! rozloženie ako v návrhu `varianty/domov_2.png`) a **po radoch** pri väčšom a najväčšom písme – hlavička (hodiny,
+//! dátum, meniny, počasie) a skupiny Aplikácie, Pokračovať, Zdroje, Systém v mriežke so zalomením; obrazovka sa
+//! posunie nadol, keď zameraný rad nie je celý v bezpečnej ploche.
 
 use crate::navigacia::{self, Obdlznik, Smer};
+use crate::texty::Text;
 use crate::udalosti::{Akcia, DruhZdroja, Kluc, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
-use orchidea_vzhlad::miery;
+use orchidea_vzhlad::kreslic::Kreslic;
+use orchidea_vzhlad::miery::{self, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::rez_hodin;
 
 /// Prvok Domova, na ktorý sa dá zamerať.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,11 +112,190 @@ pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
     v
 }
 
+/// Usporiadanie Domova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Usporiadanie {
+    /// mozaika dlaždíc (menšie a bežné písmo)
+    Mozaika,
+    /// po radoch (väčšie a najväčšie písmo)
+    Riadky,
+}
+
+/// Nad touto mierkou stupnice sa Domov usporiada po radoch.
+pub const MIERKA_RIADKOV: f32 = 1.2;
+
+impl Usporiadanie {
+    pub fn pre(st: &StupnicaTv) -> Usporiadanie {
+        if st.mierka > MIERKA_RIADKOV { Usporiadanie::Riadky } else { Usporiadanie::Mozaika }
+    }
+}
+
+/// Rozloženie po radoch – polohy na celej „stránke“ (pred posunom obrazovky nadol), body 1920 × 1080.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RozlozenieRiadkov {
+    /// základné čiary hodín, dátumu, menín a riadku s obcou a zdrojom počasia
+    pub zaklad_hodin: f32,
+    pub zaklad_datumu: f32,
+    pub zaklad_menin: f32,
+    pub zaklad_zdroja: f32,
+    /// blok počasia v hlavičke (prvok Počasie)
+    pub pocasie: Obdlznik,
+    /// nadpisy skupín: kľúč textu, základná čiara, rad
+    pub nadpisy: Vec<(Text, f32, usize)>,
+    /// šírka bunky ikony (popis pod ikonou)
+    pub bunka: f32,
+    /// rady: horný a dolný okraj (s nadpisom a popismi; rad 0 = hlavička)
+    pub riadky: Vec<(f32, f32)>,
+    /// prvky na zameranie: prvok, poloha, rad
+    pub prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
+    /// všetky zdroje vrátane nepripojených (kreslia sa tlmene): druh, poloha, rad
+    pub zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
+}
+
+/// Stavba rozloženia po radoch – skupina s nadpisom a radmi prvkov pod sebou.
+struct Stavba {
+    st: StupnicaTv,
+    nadpisy: Vec<(Text, f32, usize)>,
+    riadky: Vec<(f32, f32)>,
+    prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
+    zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
+    y: f32,
+}
+
+impl Stavba {
+    /// Skupina: nadpis nad prvým radom, rady prvkov (y v obdĺžnikoch sa doplní); `nad` a `pod` – miesto nad prvkom
+    /// (zväčšenie pri zameraní) a pod ním (popisy, rámik).
+    fn skupina(&mut self, nadpis: Text, rady: Vec<Vec<(PrvokDomova, bool, Obdlznik)>>, nad: f32, pod: f32) {
+        let r = |b: f32| self.st.rozmer(b);
+        for (i, rad) in rady.into_iter().enumerate() {
+            let cislo = self.riadky.len();
+            let horny = self.y;
+            if i == 0 {
+                self.nadpisy.push((nadpis, self.y + self.st.text.velkost, cislo));
+                self.y += self.st.text.velkost + r(28.0);
+            }
+            let iy = self.y + nad;
+            let mut vyska: f32 = 0.0;
+            for (p, zameratelny, o) in rad {
+                let o = Obdlznik::novy(o.x, iy, o.w, o.h);
+                vyska = vyska.max(o.h);
+                if let PrvokDomova::Zdroj(d) = p {
+                    self.zdroje.push((d, o, cislo));
+                }
+                if zameratelny {
+                    self.prvky.push((p, o, cislo));
+                }
+            }
+            self.y = iy + vyska + pod;
+            self.riadky.push((horny, self.y));
+            self.y += r(32.0);
+        }
+        self.y += r(16.0);
+    }
+}
+
+/// Rozloženie po radoch pre údaje `u` a stupnicu `st`.
+pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov {
+    let r = |b: f32| st.rozmer(b);
+    let (xl, xp, yh) = (TV_OKRAJ_X, W - TV_OKRAJ_X, TV_OKRAJ_Y);
+    let hodiny = rez_hodin(st, 1.5);
+    let zaklad_hodin = yh + r(8.0) + hodiny.velkost;
+    let sirka_hodin = Kreslic::novy(1.0, 1.0, 1.0, 0).sirka_cisel("00:00", hodiny);
+    let px = xl + sirka_hodin + r(48.0);
+    let ph = (hodiny.velkost + r(16.0)).max(st.nadpis.velkost + st.popis.velkost + r(40.0));
+    let pocasie = Obdlznik::novy(px, yh, xp - px, ph);
+    let zaklad_datumu = (yh + ph).max(zaklad_hodin) + r(24.0) + st.text.velkost;
+    let zaklad_menin = zaklad_datumu + r(16.0) + st.popis.velkost;
+    let zaklad_zdroja = zaklad_menin + r(16.0) + st.popis.velkost;
+    let mut z = Stavba {
+        st: *st,
+        nadpisy: Vec::new(),
+        riadky: vec![(yh, zaklad_zdroja + r(12.0))],
+        prvky: vec![(PrvokDomova::Pocasie, pocasie, 0)],
+        zdroje: Vec::new(),
+        y: zaklad_zdroja + r(12.0) + r(40.0),
+    };
+    let bunka = r(208.0);
+    let v_rade = (((xp - xl) / bunka).floor() as usize).max(1);
+    // Aplikácie: najviac 6, potom „Všetky“ a „Pridať modul“
+    let mut aplikacie: Vec<(PrvokDomova, bool)> =
+        u.aplikacie.iter().take(6).map(|a| (PrvokDomova::Aplikacia(*a), true)).collect();
+    aplikacie.push((PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie), true));
+    aplikacie.push((PrvokDomova::PridatModul, true));
+    let ikony = |polozky: &[(PrvokDomova, bool)], s: f32| -> Vec<Vec<(PrvokDomova, bool, Obdlznik)>> {
+        polozky
+            .chunks(v_rade)
+            .map(|rad| {
+                rad.iter()
+                    .enumerate()
+                    .map(|(c, (p, ok))| {
+                        (*p, *ok, Obdlznik::novy(xl + c as f32 * bunka + (bunka - s) / 2.0, 0.0, s, s))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    // pod ikonou dva riadky popisu (zameraná ikona má popis nižšie – pod rámikom)
+    let popisy = 28.0 + 2.0 * st.popis.velkost + 12.0 + 0.4 * st.popis.velkost;
+    z.skupina(Text::Aplikacie, ikony(&aplikacie, r(144.0)), 8.0, popisy);
+    // Pokračovať – karty 16 : 9 (zameraná je o 5 % väčšia a má rámik)
+    if !u.pokracovanie.is_empty() {
+        let (kw, kh, km) = (r(320.0), r(180.0), r(32.0));
+        let v_rade_kariet = ((((xp - xl) + km) / (kw + km)).floor() as usize).max(1);
+        let rezerva = kh * (miery::TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + 12.0;
+        let karty: Vec<Vec<(PrvokDomova, bool, Obdlznik)>> = (0..u.pokracovanie.len())
+            .collect::<Vec<_>>()
+            .chunks(v_rade_kariet)
+            .map(|rad| {
+                rad.iter()
+                    .enumerate()
+                    .map(|(c, i)| {
+                        (
+                            PrvokDomova::Pokracovat(*i),
+                            true,
+                            Obdlznik::novy(xl + c as f32 * (kw + km), 0.0, kw, kh),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        z.skupina(Text::PokracovatVPozerani, karty, rezerva, rezerva);
+    }
+    let zdroje: Vec<(PrvokDomova, bool)> = DruhZdroja::VSETKY
+        .iter()
+        .map(|d| (PrvokDomova::Zdroj(*d), u.zdroje.iter().any(|(q, p)| q == d && *p)))
+        .collect();
+    z.skupina(Text::Zdroje, ikony(&zdroje, r(96.0)), 8.0, popisy);
+    let mut system: Vec<(PrvokDomova, bool)> =
+        POLOZKY_SYSTEMU.iter().map(|a| (PrvokDomova::System(*a), true)).collect();
+    system.push((PrvokDomova::System(Aplikacia::Vypnut), true));
+    z.skupina(Text::System, ikony(&system, r(96.0)), 8.0, popisy);
+    let Stavba { nadpisy, riadky, prvky, zdroje, .. } = z;
+    RozlozenieRiadkov {
+        zaklad_hodin,
+        zaklad_datumu,
+        zaklad_menin,
+        zaklad_zdroja,
+        pocasie,
+        nadpisy,
+        bunka,
+        riadky,
+        prvky,
+        zdroje,
+    }
+}
+
 /// Stav Domova: údaje, rozloženie a zameranie.
 #[derive(Debug, Clone)]
 pub struct Domov {
     udaje: UdajeDomova,
+    stupnica: StupnicaTv,
+    riadky: Option<RozlozenieRiadkov>,
+    /// polohy na obrazovke (po posune nadol)
     prvky: Vec<(PrvokDomova, Obdlznik)>,
+    /// polohy na stránke a číslo radu (pri Mozaike rad 0)
+    strana: Vec<(Obdlznik, usize)>,
+    posun: f32,
     zameranie: usize,
 }
 
@@ -117,12 +303,80 @@ pub struct Domov {
 const OKRAJ_PREKRESLENIA: f32 = 40.0;
 
 impl Domov {
-    /// Domov s údajmi `u`; zameranie na prvej karte Pokračovať, inak na prvej aplikácii.
+    /// Domov s údajmi `u` pri bežnom písme (referenčná stupnica); zameranie na prvej karte Pokračovať, inak na
+    /// prvej aplikácii.
     pub fn novy(u: UdajeDomova) -> Domov {
-        let prvky = rozlozenie(&u);
-        let mut d = Domov { udaje: u, prvky, zameranie: 0 };
-        d.zameranie = d.predvolene();
+        Domov::so_stupnicou(u, StupnicaTv::REFERENCNA)
+    }
+
+    /// Domov so stupnicou TV `st` (z EDID a voľby „veľkosť písma“) – nad mierkou 1,2 usporiadanie po radoch.
+    pub fn so_stupnicou(u: UdajeDomova, st: StupnicaTv) -> Domov {
+        let mut d = Domov {
+            udaje: u,
+            stupnica: st,
+            riadky: None,
+            prvky: Vec::new(),
+            strana: Vec::new(),
+            posun: 0.0,
+            zameranie: 0,
+        };
+        d.rozloz(None);
         d
+    }
+
+    /// Nové rozloženie (údaje, stupnica); zameranie ostane na prvku `predtym`, ak ešte je.
+    fn rozloz(&mut self, predtym: Option<PrvokDomova>) {
+        let polozky: Vec<(PrvokDomova, Obdlznik, usize)> = match Usporiadanie::pre(&self.stupnica) {
+            Usporiadanie::Mozaika => {
+                self.riadky = None;
+                rozlozenie(&self.udaje).into_iter().map(|(p, o)| (p, o, 0)).collect()
+            }
+            Usporiadanie::Riadky => {
+                let r = rozlozenie_riadkov(&self.udaje, &self.stupnica);
+                let v = r.prvky.clone();
+                self.riadky = Some(r);
+                v
+            }
+        };
+        self.strana = polozky.iter().map(|(_, o, r)| (*o, *r)).collect();
+        self.prvky = polozky.iter().map(|(p, o, _)| (*p, *o)).collect();
+        self.zameranie = predtym
+            .and_then(|p| self.prvky.iter().position(|(q, _)| *q == p))
+            .unwrap_or_else(|| self.predvolene());
+        self.posun = self.posun_pre(self.zameranie);
+        self.premietni();
+    }
+
+    /// Posun obrazovky nadol pre zameranie `i`: 0, keď je jeho rad celý v bezpečnej ploche, inak rad hore.
+    fn posun_pre(&self, i: usize) -> f32 {
+        let Some(r) = &self.riadky else { return 0.0 };
+        let (horny, dolny) = r.riadky[self.strana[i].1];
+        if dolny <= H - TV_OKRAJ_Y { 0.0 } else { horny - TV_OKRAJ_Y }
+    }
+
+    fn premietni(&mut self) {
+        for (i, (o, _)) in self.strana.iter().enumerate() {
+            self.prvky[i].1 = Obdlznik::novy(o.x, o.y - self.posun, o.w, o.h);
+        }
+    }
+
+    /// Usporiadanie (Mozaika alebo po radoch).
+    pub fn usporiadanie(&self) -> Usporiadanie {
+        Usporiadanie::pre(&self.stupnica)
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    /// Rozloženie po radoch (len pri väčšom písme).
+    pub fn rozlozenie_riadkov(&self) -> Option<&RozlozenieRiadkov> {
+        self.riadky.as_ref()
+    }
+
+    /// Posun obrazovky nadol (body; pri Mozaike 0).
+    pub fn posun(&self) -> f32 {
+        self.posun
     }
 
     fn predvolene(&self) -> usize {
@@ -170,6 +424,14 @@ impl Domov {
         if i == self.zameranie {
             return Akcia::Nic;
         }
+        let posun = self.posun_pre(i);
+        if posun != self.posun {
+            // obrazovka sa posunie – prekreslí sa celá
+            self.zameranie = i;
+            self.posun = posun;
+            self.premietni();
+            return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+        }
         let oblast = self.oblast_zamerania(self.zameranie).spoj(&self.oblast_zamerania(i));
         self.zameranie = i;
         Akcia::Prekresli(oblast)
@@ -185,7 +447,14 @@ impl Domov {
                 }
                 self.udaje.cas = cas;
                 self.udaje.datum = datum;
-                Akcia::Prekresli(panely()[1])
+                match &self.riadky {
+                    None => Akcia::Prekresli(panely()[1]),
+                    // po radoch: hlavička, len keď je na obrazovke
+                    Some(r) if self.posun == 0.0 => {
+                        Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, r.riadky[0].1))
+                    }
+                    Some(_) => Akcia::Nic,
+                }
             }
             Udalost::Udaje(nove) => {
                 if *nove == self.udaje {
@@ -193,9 +462,16 @@ impl Domov {
                 }
                 let predtym = self.zamerany();
                 self.udaje = *nove;
-                self.prvky = rozlozenie(&self.udaje);
-                self.zameranie =
-                    self.prvky.iter().position(|(p, _)| *p == predtym).unwrap_or_else(|| self.predvolene());
+                self.rozloz(Some(predtym));
+                Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+            }
+            Udalost::Obrazovka(st) => {
+                if st == self.stupnica {
+                    return Akcia::Nic;
+                }
+                let predtym = self.zamerany();
+                self.stupnica = st;
+                self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
             }
         }
@@ -272,24 +548,66 @@ mod skusky {
 
     #[test]
     fn kazdy_prvok_je_dosiahnutelny_sipkami() {
-        let d = Domov::novy(udaje());
-        let o: Vec<Obdlznik> = d.prvky().iter().map(|(_, o)| *o).collect();
-        let mut videny = vec![false; o.len()];
-        let mut front = vec![d.zameranie];
-        videny[d.zameranie] = true;
-        while let Some(i) = front.pop() {
-            for s in [Smer::Hore, Smer::Dole, Smer::Vlavo, Smer::Vpravo] {
-                if let Some(j) = navigacia::dalsi(&o, i, s)
-                    && !videny[j]
-                {
-                    videny[j] = true;
-                    front.push(j);
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        for v in VelkostPisma::VSETKY {
+            let d = Domov::so_stupnicou(udaje(), StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v)));
+            let o: Vec<Obdlznik> = d.prvky().iter().map(|(_, o)| *o).collect();
+            let mut videny = vec![false; o.len()];
+            let mut front = vec![d.zameranie];
+            videny[d.zameranie] = true;
+            while let Some(i) = front.pop() {
+                for s in [Smer::Hore, Smer::Dole, Smer::Vlavo, Smer::Vpravo] {
+                    if let Some(j) = navigacia::dalsi(&o, i, s)
+                        && !videny[j]
+                    {
+                        videny[j] = true;
+                        front.push(j);
+                    }
                 }
             }
+            let nedosiahnute: Vec<_> =
+                d.prvky().iter().zip(&videny).filter(|(_, v)| !**v).map(|(p, _)| p.0).collect();
+            assert!(nedosiahnute.is_empty(), "{}: nedosiahnuteľné: {nedosiahnute:?}", v.text());
         }
-        let nedosiahnute: Vec<_> =
-            d.prvky().iter().zip(&videny).filter(|(_, v)| !**v).map(|(p, _)| p.0).collect();
-        assert!(nedosiahnute.is_empty(), "nedosiahnuteľné: {nedosiahnute:?}");
+    }
+
+    #[test]
+    fn po_radoch_kazdy_prvok_dosiahnutelny_a_posun_obrazovky() {
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
+        let mut d = Domov::so_stupnicou(udaje(), st);
+        assert_eq!(d.usporiadanie(), Usporiadanie::Riadky);
+        // zameranie na prvej karte Pokračovať – jej rad je celý na obrazovke
+        let o = d.prvky()[d.zameranie].1;
+        assert!(o.y >= TV_OKRAJ_Y && o.y + o.h <= H - TV_OKRAJ_Y, "{o:?}");
+        d.zamer(PrvokDomova::Pocasie);
+        assert_eq!(d.posun(), 0.0);
+        // šípkou nadol sa dá prejsť až na Vypnúť; obrazovka sa cestou posunie a zameraný prvok je vždy celý viditeľný
+        let mut videne = vec![d.zamerany()];
+        for _ in 0..40 {
+            let a = stlac(&mut d, Kluc::Dole);
+            let o = d.prvky()[d.zameranie].1;
+            assert!(o.y >= TV_OKRAJ_Y && o.y + o.h <= H - TV_OKRAJ_Y, "{:?} {o:?}", d.zamerany());
+            if a == Akcia::Nic {
+                break;
+            }
+            videne.push(d.zamerany());
+        }
+        assert!(d.posun() > 0.0, "obrazovka sa neposunula");
+        assert!(videne.iter().any(|p| matches!(p, PrvokDomova::System(_))), "{videne:?}");
+        // nahor späť na Počasie v hlavičke – posun 0
+        for _ in 0..40 {
+            if stlac(&mut d, Kluc::Hore) == Akcia::Nic {
+                break;
+            }
+        }
+        assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
+        assert_eq!(d.posun(), 0.0);
+        // zmena stupnice na bežné písmo – Mozaika, zameranie ostane
+        d.zamer(PrvokDomova::Aplikacia(Aplikacia::Fotografie));
+        assert!(matches!(d.udalost(Udalost::Obrazovka(StupnicaTv::REFERENCNA)), Akcia::Prekresli(_)));
+        assert_eq!(d.usporiadanie(), Usporiadanie::Mozaika);
+        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Fotografie));
     }
 
     #[test]

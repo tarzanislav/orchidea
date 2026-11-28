@@ -2,11 +2,12 @@
 //!
 //! - **kontrast** každého textu a ikony voči tomu, čo je naozaj pod nimi (WCAG 2.2; Tŕň 7 : 1), na oboch
 //!   pozadiach, v okne prvého spustenia Počasia a v šetriči – na Domove TV len tmavé témy (vlastník 12:43);
-//! - **čitateľnosť a bezpečná plocha**: text v bezpečnej ploche (EBU R 95) a nie menší ako popis stupnice pri menšom
-//!   a bežnom písme;
+//! - **čitateľnosť a bezpečná plocha**: text v bezpečnej ploche (EBU R 95) a nie menší ako popis stupnice pri každej
+//!   voľbe „veľkosť písma“ (pri väčšom písme usporiadanie po radoch);
 //! - **nič nepresahuje**: text, ktorý zasahuje do panela, je celý vnútri s okrajom 12 bodov; texty sa neprekrývajú
 //!   a žiadny text nezasahuje do cudzieho prvku (dlhší preklad nevojde do susednej položky);
-//! - **zameranie**: pri zameraní každého prvku je na obrazovke práve jeden rámik a akcentová plocha len v ňom.
+//! - **zameranie**: pri zameraní každého prvku je na obrazovke práve jeden rámik a akcentová plocha len v ňom; pri
+//!   najväčšom písme sa obrazovka posunie tak, že zameraný prvok je celý v bezpečnej ploche.
 //!
 //! Mimo x86-64 (ARM, Raspberry Pi) len téma Noc a čeština – chladný systém aj pri skúškach.
 
@@ -17,7 +18,7 @@ mod obrazky;
 #[path = "../examples/navrh/ukazka.rs"]
 mod ukazka;
 
-use orchidea_tv::domov::panely;
+use orchidea_tv::domov::{Usporiadanie, panely};
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::navigacia::Obdlznik;
 use orchidea_tv::texty::Jazyk;
@@ -38,8 +39,12 @@ fn jazyky() -> Vec<Jazyk> {
     if PLNE { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cestina] }
 }
 
-fn vzhlad(t: &Tema, st: StupnicaTv, pozadie: PozadieDomova, jazyk: Jazyk) -> Vzhlad<'_> {
-    Vzhlad { tema: t, stupnica: st, pozadie, jazyk }
+fn vzhlad(t: &Tema, pozadie: PozadieDomova, jazyk: Jazyk) -> Vzhlad<'_> {
+    Vzhlad { tema: t, pozadie, jazyk }
+}
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
 }
 
 fn zmeraj(kresli: impl FnOnce() -> Kreslic) -> (Kreslic, Vec<Meranie>) {
@@ -68,12 +73,24 @@ fn kontrast_na_domove_v_kazdej_tmavej_teme_a_jazyku() {
         for j in jazyky() {
             for p in [PozadieDomova::Farebne, PozadieDomova::Atmosfera] {
                 let d = Domov::novy(ukazka::udaje(j, true, 1.0));
-                let v = vzhlad(t, StupnicaTv::REFERENCNA, p, j);
+                let v = vzhlad(t, p, j);
                 let (_, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
                 pocet += m.len();
                 over_kontrast(&format!("domov {p:?} {} {}", t.meno, j.kod()), t, &m, &mut chyby);
             }
-            let v = vzhlad(t, StupnicaTv::REFERENCNA, PozadieDomova::Farebne, j);
+            // väčšie písmo – usporiadanie po radoch
+            for vp in [VelkostPisma::Vacsie, VelkostPisma::Najvacsie] {
+                let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), stupnica(vp));
+                let (_, m) = zmeraj(|| kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, j), 1.0));
+                pocet += m.len();
+                over_kontrast(
+                    &format!("domov po radoch {} {} {}", vp.text(), t.meno, j.kod()),
+                    t,
+                    &m,
+                    &mut chyby,
+                );
+            }
+            let v = vzhlad(t, PozadieDomova::Farebne, j);
             let bez = Domov::novy(ukazka::udaje(j, false, 1.0));
             let (_, m) = zmeraj(|| {
                 kreslenie::prve_spustenie_pocasia(&bez, &v, 1.0, &ukazka::KRAJE, &ukazka::OBCE, 0, 0)
@@ -98,18 +115,20 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
     let velkosti: Vec<VelkostPisma> =
         if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Bezne] };
     for vp in velkosti {
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
-        if st.mierka > 1.2 {
-            // väčšie písmo – usporiadanie po radoch (ďalšia úloha), Mozaika sa nekreslí
-            continue;
-        }
-        for j in jazyky() {
-            let d = Domov::novy(ukazka::udaje(j, true, 1.0));
-            let (_, merania) =
-                zmeraj(|| kreslenie::domov(&d, &vzhlad(&NOC, st, PozadieDomova::Farebne, j), 1.0));
-            let meno = format!("{} {}", vp.text(), j.kod());
+        let st = stupnica(vp);
+        let mozaika = Usporiadanie::pre(&st) == Usporiadanie::Mozaika;
+        // po radoch dva stavy: obrazovka hore (zameranie na Počasí) a posunutá (zameranie na Pokračovať)
+        let stavy: &[Option<PrvokDomova>] =
+            if mozaika { &[None] } else { &[Some(PrvokDomova::Pocasie), None] };
+        for (j, stav) in jazyky().into_iter().flat_map(|j| stavy.iter().map(move |s| (j, *s))) {
+            let mut d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+            if let Some(p) = stav {
+                d.zamer(p);
+            }
+            let (_, merania) = zmeraj(|| kreslenie::domov(&d, &vzhlad(&NOC, PozadieDomova::Farebne, j), 1.0));
+            let meno = format!("{} {} posun {}", vp.text(), j.kod(), d.posun());
             let texty: Vec<&Meranie> = merania.iter().filter(|m| !m.ikona).collect();
-            assert!(texty.len() > 20, "{meno}: málo textov");
+            assert!(texty.len() > if mozaika { 20 } else { 4 }, "{meno}: málo textov ({})", texty.len());
             for m in &texty {
                 let r = (m.x, m.y, m.w, m.h);
                 assert!(
@@ -121,7 +140,7 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
                     m.co
                 );
                 assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
-                for p in panely() {
+                for p in panely().into_iter().filter(|_| mozaika) {
                     if prekryva(r, &p) {
                         let o = 12.0;
                         assert!(
@@ -185,35 +204,44 @@ fn oblasti(p: &orchidea_pismo::Platno, f: u32) -> Vec<(usize, usize, usize, usiz
 #[test]
 fn pri_zamerani_kazdeho_prvku_je_prave_jeden_ramik() {
     let t = &NOC;
-    let mut d = Domov::novy(ukazka::udaje(Jazyk::Cestina, true, 1.0));
-    let prvky: Vec<PrvokDomova> = d.prvky().iter().map(|(p, _)| *p).collect();
-    let prvky = if PLNE { prvky } else { prvky.into_iter().take(3).collect() };
-    for p in prvky {
-        d.zamer(p);
-        assert_eq!(d.zamerany(), p);
-        let k = kreslenie::domov(
-            &d,
-            &vzhlad(t, StupnicaTv::REFERENCNA, PozadieDomova::Farebne, Jazyk::Cestina),
-            1.0,
-        );
-        let ramiky: Vec<_> =
-            oblasti(&k.p, t.zameranie).into_iter().filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 40).collect();
-        assert_eq!(ramiky.len(), 1, "{p:?}: rámikov zamerania {}", ramiky.len());
-        let r = ramiky[0];
-        // rámik je okolo zameraného prvku
-        let o = d.prvky().iter().find(|(q, _)| *q == p).unwrap().1;
-        assert!(
-            (r.0 as f32) < o.x + o.w && (r.2 as f32) > o.x && (r.1 as f32) < o.y + o.h && (r.3 as f32) > o.y,
-            "{p:?}: rámik {r:?} nie je pri prvku {o:?}"
-        );
-        for a in oblasti(&k.p, t.akcent)
-            .into_iter()
-            .filter(|a| a.3 - a.1 + 1 >= 56 && a.4 * 2 >= (a.2 - a.0 + 1) * (a.3 - a.1 + 1))
-        {
+    let velkosti =
+        if PLNE { vec![VelkostPisma::Bezne, VelkostPisma::Najvacsie] } else { vec![VelkostPisma::Bezne] };
+    for vp in velkosti {
+        let mut d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Cestina, true, 1.0), stupnica(vp));
+        let prvky: Vec<PrvokDomova> = d.prvky().iter().map(|(p, _)| *p).collect();
+        let prvky = if PLNE { prvky } else { prvky.into_iter().take(3).collect() };
+        for p in prvky {
+            d.zamer(p);
+            assert_eq!(d.zamerany(), p);
+            // zameraný prvok je celý v bezpečnej ploche (obrazovka sa posunula)
+            let o = d.prvky().iter().find(|(q, _)| *q == p).unwrap().1;
             assert!(
-                a.0 > r.0 && a.1 > r.1 && a.2 < r.2 && a.3 < r.3,
-                "{p:?}: akcent {a:?} mimo rámika {r:?}"
+                o.y >= TV_OKRAJ_Y && o.y + o.h <= 1080.0 - TV_OKRAJ_Y,
+                "{p:?} {o:?} mimo bezpečnej plochy"
             );
+            let k = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Cestina), 1.0);
+            let ramiky: Vec<_> = oblasti(&k.p, t.zameranie)
+                .into_iter()
+                .filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 40)
+                .collect();
+            assert_eq!(ramiky.len(), 1, "{} {p:?}: rámikov zamerania {}", vp.text(), ramiky.len());
+            let r = ramiky[0];
+            assert!(
+                (r.0 as f32) < o.x + o.w
+                    && (r.2 as f32) > o.x
+                    && (r.1 as f32) < o.y + o.h
+                    && (r.3 as f32) > o.y,
+                "{p:?}: rámik {r:?} nie je pri prvku {o:?}"
+            );
+            for a in oblasti(&k.p, t.akcent)
+                .into_iter()
+                .filter(|a| a.3 - a.1 + 1 >= 56 && a.4 * 2 >= (a.2 - a.0 + 1) * (a.3 - a.1 + 1))
+            {
+                assert!(
+                    a.0 > r.0 && a.1 > r.1 && a.2 < r.2 && a.3 < r.3,
+                    "{p:?}: akcent {a:?} mimo rámika {r:?}"
+                );
+            }
         }
     }
 }

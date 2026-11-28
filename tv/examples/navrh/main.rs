@@ -12,7 +12,7 @@ use orchidea_pismo::Platno;
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, Kluc, Udalost};
-use orchidea_vzhlad::miery::StupnicaTv;
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use orchidea_vzhlad::prvky_tv::PozadieDomova;
 use orchidea_vzhlad::tema::NOC;
 use std::path::Path;
@@ -27,7 +27,7 @@ fn main() {
     let var =
         std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "vzhlad/navrh/varianty".into()));
     std::fs::create_dir_all(&var).expect("priečinok");
-    let vzhlad = |pozadie, jazyk| Vzhlad { tema: &NOC, stupnica: StupnicaTv::REFERENCNA, pozadie, jazyk };
+    let vzhlad = |pozadie, jazyk| Vzhlad { tema: &NOC, pozadie, jazyk };
     // obrázky návrhu po slovensky (ako doteraz) a Mozaika aj v češtine (predvolená) a angličtine
     for (j, meno) in [
         (Jazyk::Slovencina, "domov_2.png"),
@@ -60,4 +60,18 @@ fn main() {
     );
     uloz(&k.p, &var, "domov_pocasie_prve_spustenie.png");
     uloz(&kreslenie::setric(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p, &var, "domov_setric.png");
+    // najväčšie písmo (50″ z 5 m) – usporiadanie po radoch; po zameraní Systému sa obrazovka posunie nadol
+    let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
+    for (j, meno) in [(sk, "domov_2_najvacsie_pismo.png"), (Jazyk::Cestina, "domov_2_najvacsie_pismo_cs.png")]
+    {
+        let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), najvacsie);
+        uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
+    }
+    let mut d = Domov::so_stupnicou(ukazka::udaje(sk, true, 1.0), najvacsie);
+    d.zamer(orchidea_tv::PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Nastavenia));
+    uloz(
+        &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
+        &var,
+        "domov_2_najvacsie_pismo_posun.png",
+    );
 }
