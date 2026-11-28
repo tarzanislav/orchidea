@@ -162,6 +162,34 @@ impl Kreslic {
         }
     }
 
+    /// Mäkký vrhnutý tieň **len mimo** zaobleného obdĺžnika (pod polopriehľadným panelom by tieň zašpinil sklo):
+    /// tvar posunutý o `posun_y` nadol, tieň slabne na dĺžke `rozsah`; `sila` = krytie čiernej pri tvare. Svetlo
+    /// zhora – rovnaké ako pri ikonách. V programe sa vykreslí raz (chladný systém).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tien_mimo(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, posun_y: f32, rozsah: f32, sila: u8) {
+        let m = self.mierka;
+        let (x, y, w, h, r, dy, roz) = (x * m, y * m, w * m, h * m, r * m, posun_y * m, rozsah * m);
+        let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let r = r.min(hx).min(hy);
+        let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
+        for py in ((y - roz).floor() as i32).max(0)..((y + h + dy + roz).ceil() as i32).min(sh) {
+            for px in ((x - roz).floor() as i32).max(0)..((x + w + roz).ceil() as i32).min(sw) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
+                if mimo <= 0.0 {
+                    continue;
+                }
+                let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
+                let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
+                let a = (sila as f32 * v * mimo).round() as u8;
+                if a > 0 {
+                    let i = py as usize * self.p.sirka + px as usize;
+                    self.p.body[i] = zmiesaj(self.p.body[i], 0x000000, a);
+                }
+            }
+        }
+    }
+
     /// Tenký svetlý lem na vnútornom okraji zaobleného obdĺžnika, ktorý zhora slabne do stratena – svetlo dopadá
     /// zhora (hĺbka len tieňovaním, bez 3D modelu). `a_hore` = krytie pri hornom okraji.
     #[allow(clippy::too_many_arguments)]

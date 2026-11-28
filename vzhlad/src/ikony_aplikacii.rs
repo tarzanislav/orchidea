@@ -170,7 +170,7 @@ pub fn kresli(k: &mut Kreslic, a: Aplikacia, x: f32, y: f32, s: f32, zdvihnuta: 
     let r = s * 0.24;
     // mäkký vrhnutý tieň: vrstvy čiernej s malým krytím, posunuté nadol
     let (posun, rozsah, sila) =
-        if zdvihnuta { (s * 0.09, s * 0.16, 6.0) } else { (s * 0.045, s * 0.09, 6.0) };
+        if zdvihnuta { (s * 0.10, s * 0.18, 7.0) } else { (s * 0.05, s * 0.105, 7.0) };
     let n = (rozsah.round() as usize).clamp(3, 24);
     for i in 0..n {
         let e = rozsah * (1.0 - i as f32 / n as f32);

@@ -365,6 +365,8 @@ fn pozadie_domova(k: &mut Kreslic, t: &Tema, variant: char, foto: &Obr) {
         let min = if t.vysoky_kontrast { 7.0 } else { 4.5 } * 1.2;
         let a = k.potrebna_clona(0.0, 0.0, W, H, t.text_druhy, zaklad, min);
         k.clona(0.0, 0.0, W, H, zaklad, a.max(150));
+        // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
+        k.clona(0.0, 0.0, W, H, 0x000000, 20);
         return;
     }
     k.obdlznik_s_prechodom(0.0, 0.0, W, H, 0.0, zaklad, tmavsi);
@@ -389,11 +391,15 @@ fn pozadie_domova(k: &mut Kreslic, t: &Tema, variant: char, foto: &Obr) {
             }
         }
     }
+    // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
+    k.clona(0.0, 0.0, W, H, 0x000000, 20);
 }
 
 /// Panel ako jemné sklo (nie sivá plocha): mierne svetlejšia výplň s nádychom pozadia a svetlý lem hore.
 fn panel(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32, h: f32, nadpis: Option<&str>, st: &StupnicaTv) {
     let r = 24.0;
+    // mäkký tieň pod panelom (svetlo zhora zľava ako pri ikonách) – blok leží nad pozadím
+    k.tien_mimo(x, y, w, h, r, 10.0, 28.0, if t.tmava { 90 } else { 40 });
     if t.tmava {
         k.obdlznik_a(x, y, w, h, r, 0xFFFFFF, if t.vysoky_kontrast { 14.0 } else { 12.0 });
     } else {
