@@ -379,13 +379,29 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
         if dm <= dv && !konflikt.contains(c) {
             continue;
         }
+        // súbor, ktorý server odmietne („chyba …“ – napr. starší zberač na PC posiela, čo novší server neberie),
+        // sa preskočí; ostatné sa prenesú (28. 11. 2026: VIDEO-BEZI.TXT zastavil celú synchronizáciu)
+        let odmietnuty = |e: &String, cesta: &str| e.starts_with(&format!("{cesta}: chyba"));
         if !konflikt.contains(c) && (dv == 0 || rovnaky_zaciatok(sv, koren, c, dv)?) {
-            v.nahrate_b += nahraj_na(sv, koren, c, c, dv, dm)?;
-            v.suborov += 1;
+            match nahraj_na(sv, koren, c, c, dv, dm) {
+                Ok(b) => {
+                    v.nahrate_b += b;
+                    v.suborov += 1;
+                }
+                Err(e) if odmietnuty(&e, c) => v.konflikty.push(format!("{e} – preskočené")),
+                Err(e) => return Err(e),
+            }
         } else {
             let vedla = format!("{c}.z-pc");
             if !vzdialene.contains_key(&vedla) {
-                v.nahrate_b += nahraj_na(sv, koren, c, &vedla, 0, dm)?;
+                match nahraj_na(sv, koren, c, &vedla, 0, dm) {
+                    Ok(b) => v.nahrate_b += b,
+                    Err(e) if odmietnuty(&e, &vedla) => {
+                        v.konflikty.push(format!("{e} – preskočené"));
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             if !konflikt.contains(c) {
                 v.konflikty.push(format!("{c}: iný začiatok – verzia PC nahratá ako {vedla}"));
