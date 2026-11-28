@@ -162,6 +162,10 @@ jobs:
           cargo build --locked --release -p orchidea-hevc-dekoder --example hevc_meranie --target ${{ matrix.ciel }}
           cp "target/${{ matrix.ciel }}/release/examples/hevc_meranie" klic-vystup/hevc_meranie
           file klic-vystup/hevc_meranie
+          # A13, R6: samomeranie dekódovania zvuku (prúd D, media_meranie) pre ten istý procesor
+          cargo build --locked --release -p orchidea-media --example media_meranie --target ${{ matrix.ciel }}
+          cp "target/${{ matrix.ciel }}/release/examples/media_meranie" klic-vystup/media_meranie
+          file klic-vystup/media_meranie
           # A11: server zberača meraní (rola=zberac, RPi č. 7 – 64-bit) – ten istý zberač ako na PC
           if [ "${{ matrix.id }}" = v8 ]; then
             cargo build --locked --release -p sklenik-zberac --target ${{ matrix.ciel }}
@@ -210,13 +214,32 @@ jobs:
             echo "- $(basename "$t"): $v" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "$v" | grep -q 'stav=ok' && echo "$v" | grep -q 'sei_nezhoda=0'
           done
+      - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
+        if: matrix.id == 'v8'
+        run: |
+          # FFmpeg len zapisuje súbory (kodéry); dekóduje vlastný kód ORCHIDEE – odtlačok výstupu porovná KLÍČ na doske
+          python3 media/nastroje/meranie_subory.py klic-vystup/zvuk 30
+          : > /tmp/odtlacky
+          echo "### Samomeranie dekódovania zvuku (R6) – súbory a odtlačky pre krabičky" >> "$GITHUB_STEP_SUMMARY"
+          for f in klic-vystup/zvuk/*; do
+            v=$(klic-vystup/media_meranie --opakovani 1 --tempo 0 "$f")
+            echo "$v" | grep -q '^VYSLEDOK stav=ok'
+            o=$(echo "$v" | grep '^ODTLACOK' | grep -oE 'blake3=[0-9a-f]{64}' | cut -d= -f2)
+            test -n "$o"
+            echo "$(basename "$f") $o" >> /tmp/odtlacky
+            echo "- $(basename "$f") ($(stat -c %s "$f") B): $(echo "$v" | grep '^RYCHLOST')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          mv /tmp/odtlacky klic-vystup/zvuk/ODTLACKY.TXT
+          cat klic-vystup/zvuk/ODTLACKY.TXT
       - name: R264 – balík aktualizácie po sieti (zberač ho rozošle krabičkám bez napaľovania karty)
         if: matrix.id == 'v8'
         run: |
           b=aktualizacia/klic-aarch64
-          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc"
+          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc" "$b/usr/share/orchidea/zvuk"
           cp klic-vystup/klic "$b/init"
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
+          cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
+          cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
           cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
@@ -644,6 +667,9 @@ jobs:
           for v in 6 7 8; do
             dalsie="usr/bin/hevc_meranie=klic/klic-v$v/hevc_meranie"
             for t in klic/klic-v8/hevc/*.hevc; do dalsie="$dalsie usr/share/orchidea/hevc/$(basename "$t")=$t"; done
+            # A13, R6: samomeranie dekódovania zvuku (prúd D) – program pre procesor karty, súbory a odtlačky z úlohy v8
+            dalsie="$dalsie usr/bin/media_meranie=klic/klic-v$v/media_meranie"
+            for t in klic/klic-v8/zvuk/*; do dalsie="$dalsie usr/share/orchidea/zvuk/$(basename "$t")=$t"; done
             # A11: server zberača len v 64-bitovom systéme (RPi 3 B+ č. 7)
             [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/klic-v8/orchidea-zberac"
             python3 nastroje/initramfs.py "klic/klic-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie

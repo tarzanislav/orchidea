@@ -41,6 +41,8 @@ pub struct Beh {
     /// Žiadosť B (#20, d377ce9): riadky `PROFIL_SPOLU`, `PROFIL`, `PROFIL_NEDOSTUPNY` (profil po funkciách,
     /// `--profil`) – odovzdávajú sa bez zmeny
     pub profil: Vec<String>,
+    /// A13: všetky neprázdne riadky štandardného výstupu bez zmeny (R6 `media_meranie` – rozoberá prúd D)
+    pub vystup: Vec<String>,
 }
 
 impl Beh {
@@ -81,7 +83,7 @@ pub fn rozober(vystup: &str) -> Beh {
     b
 }
 
-fn teplota() -> Option<f64> {
+pub(crate) fn teplota() -> Option<f64> {
     let t = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok()?;
     t.trim().parse::<f64>().ok().map(|m| m / 1000.0)
 }
@@ -92,7 +94,7 @@ fn takt_mhz() -> Option<u32> {
 }
 
 /// Počká, kým doska vychladne (najviac 5 minút); vráti teplotu na začiatku behu.
-fn ochlad() -> Option<f64> {
+pub(crate) fn ochlad() -> Option<f64> {
     let od = Instant::now();
     loop {
         let t = teplota();
@@ -104,7 +106,7 @@ fn ochlad() -> Option<f64> {
 }
 
 /// Spustí program s argumentmi, sleduje teplotu a takt; pri `strop_behu` alebo po čase ho ukončí.
-fn spusti_beh(program: &Path, argumenty: &[String], strop_behu: f64) -> Beh {
+pub(crate) fn spusti_beh(program: &Path, argumenty: &[String], strop_behu: f64) -> Beh {
     let mut potomok = match Command::new(program)
         .args(argumenty)
         .stdin(Stdio::null())
@@ -160,7 +162,9 @@ fn spusti_beh(program: &Path, argumenty: &[String], strop_behu: f64) -> Beh {
             Err(_) => break,
         }
     }
-    let mut b = rozober(&citac.join().unwrap_or_default());
+    let text = citac.join().unwrap_or_default();
+    let mut b = rozober(&text);
+    b.vystup = text.lines().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).collect();
     let chyby = citac_chyb.join().unwrap_or_default();
     if b.vysledok.is_empty() && b.chyba.is_none() && prerusene.is_none() {
         let prvy = chyby.lines().next().unwrap_or("bez výsledku").to_string();
@@ -349,13 +353,28 @@ fn jadra_procesora() -> Option<usize> {
     (n > 0).then_some(n)
 }
 
+/// Spustí meranie vo vlastnom vlákne: najprv dekodér HEVC (R223), potom samomeranie dekódovania zvuku (R6, A13) –
+/// za sebou, nie súčasne (teplo a súbeh by merania skreslili).
 pub fn spusti(
     strop_regulatora: f64,
     riadky: Arc<Mutex<Vec<String>>>,
+    riadky_zvuku: Arc<Mutex<Vec<String>>>,
     hlas: fn(&str),
     citanie_obrazu: fn() -> Option<u32>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        meraj_hevc(strop_regulatora, &riadky, hlas, citanie_obrazu);
+        crate::media_meranie::meraj(strop_regulatora + 5.0, &riadky_zvuku, hlas);
+    })
+}
+
+fn meraj_hevc(
+    strop_regulatora: f64,
+    riadky: &Arc<Mutex<Vec<String>>>,
+    hlas: fn(&str),
+    citanie_obrazu: fn() -> Option<u32>,
+) {
+    {
         let pridaj = |r: String| {
             hlas(&format!("HEVC (R223): {r}"));
             if let Ok(mut v) = riadky.lock() {
@@ -516,7 +535,7 @@ pub fn spusti(
         }
         drop(takt);
         pridaj("meranie HEVC hotové".into());
-    })
+    }
 }
 
 fn vysledok_s_teplotou(b: &Beh) -> String {

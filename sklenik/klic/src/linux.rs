@@ -2179,6 +2179,8 @@ pub fn spusti() {
     let video_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     // R223: meranie vlastného dekodéra HEVC (spolu s prvým pokusom na zariadení)
     let hevc_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    // A13, R6: samomeranie dekódovania zvuku (prúd D) – po meraní HEVC v tom istom vlákne
+    let meranie_zvuku_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut hevc_spustene = false;
     let mut internet_spusteny = false;
     let mut server_spusteny = false;
@@ -2888,7 +2890,8 @@ pub fn spusti() {
             && novinka(&nastavenie, "hevc_meranie")
             && hore >= 90.0
             && nastavenie.is_some()
-            && Path::new(crate::hevc_meranie::PROGRAM).exists()
+            && (Path::new(crate::hevc_meranie::PROGRAM).exists()
+                || Path::new(crate::media_meranie::PROGRAM).exists())
         {
             hevc_spustene = true;
             let n = nastavenie.as_ref().map(|(_, n)| n);
@@ -2900,6 +2903,7 @@ pub fn spusti() {
                 skusky.push(crate::hevc_meranie::spusti(
                     profil.strop,
                     hevc_riadky.clone(),
+                    meranie_zvuku_riadky.clone(),
                     hlas,
                     citanie_obrazu_mb_s,
                 ));
@@ -3648,6 +3652,14 @@ pub fn spusti() {
                         && !v.is_empty()
                     {
                         text += &nadpis("HEVC – VLASTNÝ DEKODÉR (R223)");
+                        for r in v.iter() {
+                            text += &format!("  {r}{NL}");
+                        }
+                    }
+                    if let Ok(v) = meranie_zvuku_riadky.lock()
+                        && !v.is_empty()
+                    {
+                        text += &nadpis("ZVUK – SAMOMERANIE DEKÓDOVANIA (R6, prúd D)");
                         for r in v.iter() {
                             text += &format!("  {r}{NL}");
                         }
