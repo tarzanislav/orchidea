@@ -1,6 +1,7 @@
 # Hybridný obraz (cieľ B, vlákno F, claude/hybrid-s2.md): druhý oddiel s Debianom 13 „trixie“ arm64 pre cudzie
 # aplikácie (IPTVnator, súkromné doplnky vlastníka – tie sa do obrazu nikdy nedávajú). Zostaví koreň Debianu
-# a obraz squashfs, overí glibc ≥ 2.38, knižnice aplikácií Flutter + media_kit, Weston, Mesa a FFmpeg.
+# a obraz squashfs, overí glibc ≥ 2.38, knižnice aplikácií Flutter + media_kit, Weston, Mesa a FFmpeg
+# a skúškou grafiky (skuska.sh) dokáže, že Weston, klient EGL/GLES2 a GTK 3 s OpenGL v koreni naozaj kreslia.
 name: Hybridný obraz – Debian 13 arm64
 
 on:
@@ -23,6 +24,9 @@ jobs:
     name: Debian 13 arm64 – koreň a squashfs
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash   # bash -eo pipefail: chyba pred „| tee“ zhodí krok (bez toho ju tee zakryje)
     steps:
       - uses: actions/checkout@v4
       - name: Nástroje (mmdebstrap, squashfs, kľúče archívu Debianu)
@@ -35,6 +39,10 @@ jobs:
           {
             echo "- koreň $(sudo du -sh vystup/koren | cut -f1), squashfs $(du -h vystup/hybrid-debian13-arm64.sqfs | cut -f1), balíkov $(wc -l < vystup/balicky-verzie.txt)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Skúška grafiky (Weston bez obrazovky, EGL/GLES2, GTK 3 + GL – Mesa llvmpipe)
+        # skúšobné balíky len v prekrytí overlayfs nad koreňom; obraz squashfs je už hotový a nemení sa
+        timeout-minutes: 15
+        run: sudo sh sklenik/hybrid/skuska.sh vystup | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: hybrid-debian13-arm64
