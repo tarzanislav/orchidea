@@ -2385,7 +2385,11 @@ pub fn spusti() {
                 // R191: sieť zatiaľ nič nepotrebuje (SKLENÍK nemá sieťové služby) – spí aj s káblom
                 // R247: zberač meraní práve posiela – sieť je potrebná a spiaci čip siete sa zobudí hneď
                 // R268: internet hľadá alebo obnovuje adresu – čip siete sa zobudí tiež
-                let zber_treba = crate::zber::treba_siet() || crate::internet::treba_siet();
+                // A11: server zberača meraní potrebuje sieť stále (RPi č. 7 28. 11. 2026, 21:48: čip siete zaspal
+                // 3 min po štarte a server prestal odpovedať záložnému zberaču aj krabičkám)
+                let zber_treba = crate::zber::treba_siet()
+                    || crate::internet::treba_siet()
+                    || nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
                 let siet_potrebna = !(novinka(&nastavenie, "siet_spi") && siet_spi_faza) || zber_treba;
                 if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "siet") {
                     for r in supis.siet.iter().filter(|r| !r.bezdrotove && !siet_chyby.contains(&r.meno)) {
