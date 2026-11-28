@@ -245,7 +245,7 @@ fn zapis_na(
         PRIPOJNY_BOD,
         "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<Zapisane> {
@@ -337,7 +337,7 @@ pub fn poistka(n: &Nosic, meno: &str, co: Poistka) -> Result<bool, String> {
         BOD,
         "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<bool> {
@@ -370,7 +370,7 @@ pub fn subor_merani(n: &Nosic, meno: &str, append: Option<&str>) -> Result<Optio
         BOD,
         "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<Option<String>> {
@@ -410,7 +410,7 @@ pub fn uprav_v_koreni(
         BOD,
         "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<(Option<String>, String)> {

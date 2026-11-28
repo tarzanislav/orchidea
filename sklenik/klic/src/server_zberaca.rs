@@ -38,7 +38,7 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
         BOD,
         "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     ) {
         hlas(&format!("server zberača: karta sa nedá pripojiť na zápis ({e})"));
         return;

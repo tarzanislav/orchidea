@@ -60,6 +60,10 @@ pub const MS_NOSUID: c_ulong = 2;
 pub const MS_NODEV: c_ulong = 4;
 pub const MS_NOEXEC: c_ulong = 8;
 pub const MS_NOATIME: c_ulong = 1024;
+/// Voľby pripojenia oddielu FAT karty: zápis hneď (`flush`) a dlhé mená v UTF-8 (`utf8`) – bez `utf8` jadro prekladá
+/// mená cez ISO 8859-1 a súbor s „č“, „ľ“, „ž“ … sa nedá vytvoriť (EINVAL; server zberača 28. 11. 2026: priečinok
+/// „03 RPi 3 B+ kovový chladič“).
+pub const VOLBY_FAT: &str = "flush,utf8";
 
 const RB_POWER_OFF: c_int = 0x4321_fedc_u32 as c_int;
 const RB_AUTOBOOT: c_int = 0x0123_4567;

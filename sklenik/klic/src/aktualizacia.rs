@@ -249,7 +249,7 @@ fn pripoj_s(n: &zaznam::Nosic, priznaky: std::ffi::c_ulong) -> Result<(), String
         BOD,
         "vfat",
         priznaky | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        "flush",
+        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie {}: {e}", n.oddiel))
 }

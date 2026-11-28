@@ -2844,9 +2844,11 @@ pub fn spusti() {
                 }
             }
         }
+        // A11: server zberača skúšku videa nerobí (poistka VIDEO-BEZI.TXT by vznikla v priečinku zberača)
         if pid1
             && !skuska
             && !video_spustene
+            && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
             && novinka(&nastavenie, "dekoder")
             && hore >= 20.0
             && (nastavenie.is_some() || hore >= 60.0)

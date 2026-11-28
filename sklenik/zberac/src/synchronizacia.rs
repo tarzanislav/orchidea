@@ -48,6 +48,8 @@ fn vynechat(cesta: &str) -> bool {
         || cesta.starts_with("_aktualizacia/zberac-")
         // A11: pracovné súbory sťahovania z GitHubu (.nove-…, .predosla-…, .stiahnute.txt) – každý zberač má vlastné
         || cesta.starts_with("_aktualizacia/.")
+        // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
+        || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
 }
 
 /// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
@@ -469,6 +471,8 @@ mod skusky {
         }
         assert!(vynechat("orchidea-zberac.exe") && vynechat("_aktualizacia/zberac-windows-x86_64/a"));
         assert!(!vynechat("_aktualizacia/klic-aarch64/popis.txt"));
+        assert!(vynechat("VIDEO-BEZI.TXT") && vynechat("JADRA-SPANOK.TXT") && !vynechat("_prehlad.txt"));
+        assert!(!vynechat("01 ODROID C4 (x)/A.TXT"));
         assert!(
             vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init")
         );
