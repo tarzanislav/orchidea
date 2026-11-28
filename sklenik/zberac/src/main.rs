@@ -17,6 +17,7 @@ mod aktualizacia;
 mod siet;
 mod sklad;
 mod spojenia;
+mod stahovanie;
 mod synchronizacia;
 mod zoznam;
 
@@ -423,6 +424,10 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
         });
+    }
+    // A11: nové vydania z GitHubu si zberač stiahne sám (len sťahuje, nič neodosiela – vlastník 28. 11. 2026)
+    if std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() {
+        stahovanie::spusti(priecinok.clone(), hlas_sieti.clone());
     }
     match aktualizacia::vlastny_cas() {
         0 => {}

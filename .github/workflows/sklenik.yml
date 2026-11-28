@@ -177,6 +177,10 @@ jobs:
             cargo build --locked --release -p sklenik-zberac --target ${{ matrix.ciel }}
             cp "target/${{ matrix.ciel }}/release/orchidea-zberac" klic-vystup/orchidea-zberac
             file klic-vystup/orchidea-zberac
+            # A11: server zberača si sám stiahne vydanie z GitHubu (vlastné HTTPS, gzip, tar, BLAKE3) – nič neodosiela
+            set -o pipefail
+            cargo test --locked --release -p sklenik-zberac --target ${{ matrix.ciel }} -- --ignored --nocapture skutocne_vydanie_z_githubu \
+              | grep -E "stiahnuté|zatiaľ|test result" | sed 's/^/- A11 (aarch64): /' | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - name: R165 – skúšobné video KLÍČA overené nezávislým dekodérom (FFmpeg) bit po bite
         if: matrix.id == 'v8'

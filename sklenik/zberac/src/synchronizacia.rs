@@ -46,6 +46,8 @@ fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
     [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
         || cesta.starts_with("_aktualizacia/zberac-")
+        // A11: pracovné súbory sťahovania z GitHubu (.nove-…, .predosla-…, .stiahnute.txt) – každý zberač má vlastné
+        || cesta.starts_with("_aktualizacia/.")
 }
 
 /// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
@@ -467,6 +469,7 @@ mod skusky {
         }
         assert!(vynechat("orchidea-zberac.exe") && vynechat("_aktualizacia/zberac-windows-x86_64/a"));
         assert!(!vynechat("_aktualizacia/klic-aarch64/popis.txt"));
+        assert!(vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init"));
     }
 
     #[test]

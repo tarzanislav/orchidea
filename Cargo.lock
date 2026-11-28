@@ -157,5 +157,7 @@ dependencies = [
 name = "sklenik-zberac"
 version = "0.1.0"
 dependencies = [
+ "orchidea-formaty",
+ "orchidea-siet",
  "sklenik-korene",
 ]

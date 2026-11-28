@@ -585,11 +585,38 @@ impl Write for Prud {
 
 /// Náhoda z jadra pre kľúče TLS (Linux, macOS, BSD) – celá vopred; bez nej sa spojenie nenadviaže (nikdy nie
 /// predvídateľný kľúč).
-fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
+#[cfg(not(windows))]
+pub fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
     use std::io::Read as _;
     let mut b = vec![0u8; n];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(b)
+}
+
+/// Náhoda zo systému Windows (`BCryptGenRandom` so systémovým generátorom – CNG, FIPS 140) pre kľúče TLS.
+#[cfg(windows)]
+pub fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(algoritmus: *mut core::ffi::c_void, b: *mut u8, n: u32, priznaky: u32) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    let mut b = vec![0u8; n];
+    // SAFETY: vyrovnávacia pamäť má dĺžku n; bez algoritmu sa použije systémový generátor (príznak 2).
+    let r = unsafe {
+        BCryptGenRandom(core::ptr::null_mut(), b.as_mut_ptr(), n as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    };
+    if r != 0 {
+        return Err(io::Error::other(format!("BCryptGenRandom 0x{r:08x}")));
+    }
+    Ok(b)
+}
+
+/// Preklad mena prekladačom systému (knižnica C: `/etc/resolv.conf`, vo Windows služba DNS) – pre programy mimo
+/// správcu systému (zberač meraní na PC a na serveri).
+pub fn preloz_systemom(meno: &str) -> io::Result<Vec<IpAddr>> {
+    use std::net::ToSocketAddrs as _;
+    Ok((meno, 0).to_socket_addrs()?.map(|a| a.ip()).collect())
 }
 
 /// Otázka DNS cez UDP so zásuvkou spojenou len so serverom (odpoveď od iného sa neprijme).
@@ -615,52 +642,74 @@ pub fn stiahni(
     nahoda: &mut dyn FnMut() -> u16,
     nastavenie: Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
+    let mut preloz = |meno: &str| {
+        prekladac.preloz(meno, dns::Typ::A, teraz, &mut otazka_udp, nahoda).map_err(Chyba::Preklad)
+    };
+    stiahni_s(adresa, navyse, &mut preloz, nastavenie)
+}
+
+/// Ako [`stiahni`], ale mená prekladá `preloz` (napr. [`preloz_systemom`] mimo správcu systému).
+pub fn stiahni_s(
+    adresa: &str,
+    navyse: &[(&str, &str)],
+    preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
+    nastavenie: Nastavenie<'_>,
+) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
     let mut url = Url::rozober(adresa)?;
     for _ in 0..=nastavenie.presmerovani {
-        let adresy: Vec<IpAddr> = match url.hostitel.parse::<IpAddr>() {
-            Ok(a) => vec![a],
-            Err(_) => prekladac
-                .preloz(&url.hostitel, dns::Typ::A, teraz, &mut otazka_udp, nahoda)
-                .map_err(Chyba::Preklad)?,
-        };
-        let mut posledna = io::Error::new(io::ErrorKind::NotFound, "bez adresy");
-        let mut spojenie = None;
-        for a in adresy {
-            match TcpStream::connect_timeout(&SocketAddr::new(a, url.port), nastavenie.cakanie) {
-                Ok(s) => {
-                    spojenie = Some(s);
-                    break;
-                }
-                Err(e) => posledna = e,
-            }
-        }
-        let s = spojenie.ok_or(Chyba::Spojenie(posledna))?;
-        s.set_read_timeout(Some(nastavenie.cakanie))?;
-        s.set_write_timeout(Some(nastavenie.cakanie))?;
-        let prud = if url.zabezpecene {
-            let overenie = nastavenie.overenie.ok_or_else(|| Chyba::Zabezpecene(url.to_string()))?;
-            // ClientHello potrebuje 3 × 32 B: tajný kľúč X25519, náhodná hodnota, legacy_session_id
-            let mut zasoba = nahoda_jadra(96)?.into_iter();
-            let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
-            let t = crate::tls::nadviaz(s, &url.hostitel, overenie, &mut nahoda).map_err(Chyba::Tls)?;
-            Prud::Tls(Box::new(t))
-        } else {
-            Prud::Tcp(s)
-        };
-        // po výmene TLS platí pre čítanie a zápis limit nečinnosti
-        let tcp = match &prud {
-            Prud::Tcp(t) => t,
-            Prud::Tls(t) => t.prud(),
-        };
-        tcp.set_read_timeout(Some(nastavenie.necinnost))?;
-        tcp.set_write_timeout(Some(nastavenie.necinnost))?;
-        let o = ziadaj(prud, &url, navyse)?;
+        let o = ziadaj_raz(&url, navyse, preloz, &nastavenie)?;
         match (o.hlavicka.stav, o.hlavicka.pole("location")) {
             (301 | 302 | 303 | 307 | 308, Some(kam)) => url = url.spoj(kam)?,
             _ => return Ok(o),
         }
     }
     Err(Chyba::PrilisVelaPresmerovani)
+}
+
+/// Jedna požiadavka GET bez nasledovania presmerovania (odpoveď 3xx sa vráti, napr. na zistenie nového vydania
+/// podľa adresy v poli `Location` bez sťahovania súboru).
+pub fn ziadaj_raz(
+    url: &Url,
+    navyse: &[(&str, &str)],
+    preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
+    nastavenie: &Nastavenie<'_>,
+) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
+    let adresy: Vec<IpAddr> = match url.hostitel.parse::<IpAddr>() {
+        Ok(a) => vec![a],
+        Err(_) => preloz(&url.hostitel)?,
+    };
+    let mut posledna = io::Error::new(io::ErrorKind::NotFound, "bez adresy");
+    let mut spojenie = None;
+    for a in adresy {
+        match TcpStream::connect_timeout(&SocketAddr::new(a, url.port), nastavenie.cakanie) {
+            Ok(s) => {
+                spojenie = Some(s);
+                break;
+            }
+            Err(e) => posledna = e,
+        }
+    }
+    let s = spojenie.ok_or(Chyba::Spojenie(posledna))?;
+    s.set_read_timeout(Some(nastavenie.cakanie))?;
+    s.set_write_timeout(Some(nastavenie.cakanie))?;
+    let prud = if url.zabezpecene {
+        let overenie = nastavenie.overenie.ok_or_else(|| Chyba::Zabezpecene(url.to_string()))?;
+        // ClientHello potrebuje 3 × 32 B: tajný kľúč X25519, náhodná hodnota, legacy_session_id
+        let mut zasoba = nahoda_jadra(96)?.into_iter();
+        let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
+        let t = crate::tls::nadviaz(s, &url.hostitel, overenie, &mut nahoda).map_err(Chyba::Tls)?;
+        Prud::Tls(Box::new(t))
+    } else {
+        Prud::Tcp(s)
+    };
+    // po výmene TLS platí pre čítanie a zápis limit nečinnosti
+    let tcp = match &prud {
+        Prud::Tcp(t) => t,
+        Prud::Tls(t) => t.prud(),
+    };
+    tcp.set_read_timeout(Some(nastavenie.necinnost))?;
+    tcp.set_write_timeout(Some(nastavenie.necinnost))?;
+    ziadaj(prud, url, navyse)
 }
 
 #[cfg(test)]

@@ -151,6 +151,19 @@ fn kabel(meno: &str) -> bool {
     std::fs::read_to_string(format!("/sys/class/net/{meno}/carrier")).is_ok_and(|t| t.trim() == "1")
 }
 
+/// `/etc/resolv.conf` v systéme v pamäti: servery DNS z prenájmu pre programy, ktoré prekladajú mená cez knižnicu C
+/// (server zberača meraní – sťahovanie vydaní z GitHubu, A11; hybridný obraz si ho preberie). Chyba sa len oznámi.
+fn zapis_resolv(dns: &[std::net::Ipv4Addr]) {
+    if dns.is_empty() {
+        return;
+    }
+    let text: String = dns.iter().map(|a| format!("nameserver {a}\n")).collect();
+    let _ = std::fs::create_dir_all("/etc");
+    if let Err(e) = std::fs::write("/etc/resolv.conf", text) {
+        crate::linux::hlas(&format!("internet (R268): /etc/resolv.conf sa nedá zapísať ({e})"));
+    }
+}
+
 /// Je rozhranie vypnuté (bez príznaku IFF_UP)? Tak uspáva čip siete správca systému (R191) – na rozdiel od
 /// odpojeného kábla, pri ktorom rozhranie ostáva zapnuté.
 fn uspane(meno: &str) -> bool {
@@ -358,6 +371,7 @@ impl Rozhranie {
                             zmen(|s| s.chyba = Some(format!("trasa sa nenastavila ({e})")));
                         }
                     }
+                    zapis_resolv(&p.dns);
                     novy = Some(p);
                 }
                 dhcp::Akcia::Odober(p) => {
