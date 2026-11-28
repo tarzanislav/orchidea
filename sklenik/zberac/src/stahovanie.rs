@@ -1,7 +1,7 @@
 //! Zberač meraní si sám sťahuje nové vydania z GitHubu (vlastník 28. 11. 2026, 20:47: „súhlasím, aby sa
 //! pripájal a sťahoval, ale nič neodosielal“).
 //!
-//! Raz za [`KAZDYCH`] sa zberač (PC aj server zberača na RPi č. 7) opýta GitHubu na vydania `aktualizacia-klic`
+//! Každé [`KAZDYCH`] (2 min) sa zberač (PC aj server zberača na RPi č. 7) opýta GitHubu na vydania `aktualizacia-klic`
 //! (systém v pamäti krabičiek) a na PC aj `aktualizacia-zberac` (zberač a Zapisovač pre Windows). Odosiela sa len
 //! požiadavka HTTP GET na verejnú adresu vydania – **žiadne údaje, žiadne merania, žiadne identifikátory**.
 //!
@@ -18,8 +18,8 @@ use sklenik_korene::aktualizacia;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Ako často sa zberač pýta na nové vydanie.
-pub const KAZDYCH: Duration = Duration::from_secs(10 * 60);
+/// Ako často sa zberač pýta na nové vydanie (jedna malá požiadavka – súbor sa sťahuje len pri novom vydaní).
+pub const KAZDYCH: Duration = Duration::from_secs(2 * 60);
 /// Najväčší balík (rozbalený aj zbalený) – ochrana pamäte.
 const NAJVIAC: usize = 256 * 1024 * 1024;
 const REPOZITAR: &str = "https://github.com/tarzanislav/orchidea/releases/download";

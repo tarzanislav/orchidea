@@ -46,8 +46,9 @@ pub const NAJVIAC_POKUSOV: u32 = 2;
 const LEHOTA_POTVRDENIA: Duration = Duration::from_secs(15 * 60);
 /// Do kedy musí hlavná slučka novej verzie prevziať strážny časovač (dovtedy ho kŕmi pomocné vlákno).
 const PREVZATIE_STRAZCU: Duration = Duration::from_secs(180);
-/// Ako často sa nečinná krabička opýta zberača na novú verziu.
-pub const KONTROLA_PONUKY: Duration = Duration::from_secs(5 * 60);
+/// Ako často sa nečinná krabička opýta zberača na novú verziu (vlastník 28. 11. 2026: čo najrýchlejšie; otázka je
+/// jedna malá správa v miestnej sieti, zberač odpovedá z pamäte – bez vplyvu na teplotu).
+pub const KONTROLA_PONUKY: Duration = Duration::from_secs(60);
 /// Koľko zlyhaných verzií si stav pamätá.
 const PAMATAJ_ZLYHANE: usize = 16;
 

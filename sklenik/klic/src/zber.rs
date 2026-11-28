@@ -256,7 +256,7 @@ fn nonce() -> Option<[u8; 12]> {
 fn vlakno() {
     let _ = crate::sys::nizka_priorita();
     let mut pauza = Duration::ZERO;
-    // R264: nová verzia na skúške sa ozve hneď; po meraní sa krabička pýta na novú verziu každých 5 min
+    // R264: nová verzia na skúške sa ozve hneď; po meraní sa krabička pýta na novú verziu každú minútu
     let mut dalsia_otazka = Instant::now();
     loop {
         // čaká na správu (alebo na koniec pauzy po neúspechu)
