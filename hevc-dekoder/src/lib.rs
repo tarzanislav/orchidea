@@ -37,6 +37,7 @@ pub mod cabac;
 pub mod etapy;
 pub mod filtre;
 pub mod geometria;
+mod planovac;
 pub mod pohyb;
 mod prepinac;
 pub mod statistika;

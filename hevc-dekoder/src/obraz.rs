@@ -189,7 +189,13 @@ impl RovinaPasov {
             Some(p) => p,
             None => {
                 let _m = crate::etapy::meraj(crate::etapy::Etapa::CakanieRef);
-                self.pasy[i].wait()
+                // povolenie dekódovať prenechá iným obrazom (crate::planovac), kým sa čaká
+                let znovu = crate::planovac::pred_cakanim();
+                let p = self.pasy[i].wait();
+                if znovu {
+                    crate::planovac::po_cakani();
+                }
+                p
             }
         }
     }

@@ -7,6 +7,7 @@ use super::transformacia::FaktorySkalovania;
 use crate::etapy::{self, Etapa};
 use crate::filtre::RezFiltra;
 use crate::geometria::Geometria;
+use crate::planovac::{Planovac, Ucast};
 use crate::vzorka::TypVzorky;
 use orchidea_hevc::nal::typ;
 use orchidea_hevc::obrazy::Udalost;
@@ -258,7 +259,7 @@ impl Dekoder {
             }
             None => u,
         };
-        vykonaj(u, &mut self.rezerva_stavu, &self.spolocne);
+        vykonaj(u, &mut self.rezerva_stavu, &self.spolocne, None);
     }
 
     fn nal_vnutorne(&mut self, nal: &[u8]) -> Vysledok<()> {
@@ -497,8 +498,11 @@ fn spusti_vlakna(n: usize, spolocne: &Arc<Spolocne>) -> Option<Vlakna> {
     let (odoslat, prijat) = sync_channel::<Uloha>(n);
     let prijat: Arc<Mutex<Receiver<Uloha>>> = Arc::new(Mutex::new(prijat));
     let mut vlakna = Vec::with_capacity(n);
+    // viac vlákien ako jadier: naraz dekóduje najviac `jadra` obrazov, starší majú prednosť (planovac)
+    let jadra = std::thread::available_parallelism().map_or(1, |j| j.get());
+    let planovac = (n > jadra).then(|| Arc::new(Planovac::novy(jadra)));
     for i in 0..n {
-        let (prijat, spolocne) = (prijat.clone(), spolocne.clone());
+        let (prijat, spolocne, planovac) = (prijat.clone(), spolocne.clone(), planovac.clone());
         let v = std::thread::Builder::new().name(format!("hevc-{i}")).spawn(move || {
             let mut rezerva = None;
             loop {
@@ -508,7 +512,7 @@ fn spusti_vlakna(n: usize, spolocne: &Arc<Spolocne>) -> Option<Vlakna> {
                     zamkni(&prijat).recv()
                 };
                 match u {
-                    Ok(u) => vykonaj(u, &mut rezerva, &spolocne),
+                    Ok(u) => vykonaj(u, &mut rezerva, &spolocne, planovac.as_ref()),
                     Err(_) => break,
                 }
             }
@@ -536,9 +540,19 @@ impl Drop for Strazca<'_> {
 }
 
 /// Dekódovanie obrazu (všetky segmenty rezov, filtre, zverejnenie) a overenie odtlačku.
-fn vykonaj(u: Uloha, rezerva: &mut Option<StavObrazu>, spolocne: &Spolocne) {
+fn vykonaj(
+    u: Uloha,
+    rezerva: &mut Option<StavObrazu>,
+    spolocne: &Spolocne,
+    planovac: Option<&Arc<Planovac>>,
+) {
     let meranie = etapy::meraj(Etapa::Ostatne);
     let strazca = Strazca { ciel: &u.ciel, spolocne };
+    // povolenie dekódovať (len pri viac vláknach ako jadier) – vráti sa na konci aj pri panike
+    let ucast = planovac.map(|p| {
+        let _m = etapy::meraj(Etapa::CakanieRef);
+        Ucast::zacni(p, u.poradie)
+    });
     let chyby = match std::panic::catch_unwind(AssertUnwindSafe(|| dekoduj_obraz(&u, rezerva))) {
         Ok(chyby) => chyby,
         Err(_) => {
@@ -568,6 +582,7 @@ fn vykonaj(u: Uloha, rezerva: &mut Option<StavObrazu>, spolocne: &Spolocne) {
     }
     drop(s);
     drop(meranie);
+    drop(ucast);
     // súčty etáp tohto vlákna do spoločných (pred započítaním úlohy, aby ich koniec() videl)
     etapy::vyprazdni();
     drop(strazca);

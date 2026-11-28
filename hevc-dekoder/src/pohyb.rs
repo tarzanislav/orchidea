@@ -99,7 +99,12 @@ impl PoleKolPasov {
             Some(p) => p,
             None => {
                 let _m = crate::etapy::meraj(crate::etapy::Etapa::CakanieRef);
-                self.pasy[i].wait()
+                let znovu = crate::planovac::pred_cakanim();
+                let p = self.pasy[i].wait();
+                if znovu {
+                    crate::planovac::po_cakani();
+                }
+                p
             }
         };
         pas.get((by - i * self.riadkov_pasu) * self.sirka16 + bx)

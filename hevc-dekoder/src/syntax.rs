@@ -188,6 +188,8 @@ impl StavObrazu {
         if self.celych_riadkov > n0 {
             self.posun(self.celych_riadkov, false);
         }
+        // po každom CTB: starší obraz čakajúci na povolenie dostane prednosť (crate::planovac; len čítanie atomic)
+        crate::planovac::bod_prepnutia();
     }
 
     /// Koniec obrazu: filtre a zverejnenie všetkých zostávajúcich riadkov CTB.
