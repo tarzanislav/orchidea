@@ -349,9 +349,15 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
             x if x == crate::zoznam::SUBOR || x.ends_with(".z-pc") => continue,
             x => x,
         };
-        let dm = miestne.get(miestna).copied().unwrap_or(0);
+        let mut dm = miestne.get(miestna).copied().unwrap_or(0);
         if dv <= dm && miestna == c {
             continue;
+        }
+        // denník alebo prehľad servera kratší ako kópia na PC = server začal odznova (nová karta, 29. 11. 2026) –
+        // doterajšia kópia ostane ako .stary-<dĺžka>, stiahne sa nová
+        if miestna != c && dv < dm {
+            let _ = fs::rename(cesta_v(koren, miestna), cesta_v(koren, &format!("{miestna}.stary-{dm}")));
+            dm = 0;
         }
         if dv > dm {
             if miestna != c || rovnaky_zaciatok(sv, koren, c, dm)? {
