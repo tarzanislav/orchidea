@@ -19,8 +19,10 @@ mmdebstrap --variant=minbase --arch=arm64 --components=main \
   --dpkgopt='path-include=/usr/share/locale/cs/*' \
   --dpkgopt='path-include=/usr/share/locale/sk/*' \
   --dpkgopt='path-include=/usr/share/locale/en*' \
+  --dpkgopt='path-include=/usr/share/locale/locale.alias' \
   --customize-hook='printf "cs_CZ.UTF-8 UTF-8\nsk_SK.UTF-8 UTF-8\nen_GB.UTF-8 UTF-8\n" > "$1/etc/locale.gen"' \
   --customize-hook='chroot "$1" locale-gen' \
+  --customize-hook='chroot "$1" sh -c "for g in render input; do getent group \$g >/dev/null || groupadd -r \$g; done"' \
   --customize-hook='chroot "$1" useradd -m -u 1000 -G video,render,input,audio -s /usr/sbin/nologin aplikacia' \
   --customize-hook='rm -f "$1/etc/resolv.conf" "$1/etc/hostname"; : > "$1/etc/machine-id"' \
   trixie "$koren" http://deb.debian.org/debian
