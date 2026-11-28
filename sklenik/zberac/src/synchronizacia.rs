@@ -136,7 +136,11 @@ pub fn odpoved_bajty(koren: &Path, s: &Sprava) -> Result<Vec<u8>, String> {
 pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava) -> Result<String, String> {
     let c = s.pole("cesta").unwrap_or("");
     if c == crate::zoznam::SUBOR {
-        let n = zoznam_zariadeni.zluc(&String::from_utf8_lossy(&s.obsah)).map_err(|e| e.to_string())?;
+        // A11: čísla a názvy z PC platia; priečinky, ktoré server očísloval inak, sa premenujú (obsah sa zlúči)
+        let n = zoznam_zariadeni.prevezmi(&String::from_utf8_lossy(&s.obsah)).map_err(|e| e.to_string())?;
+        if n > 0 {
+            crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky());
+        }
         return Ok(format!("ok zlucenych={n}"));
     }
     if !bezpecna(c) || vynechat(c) || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c) {
@@ -321,7 +325,10 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
     // zoznam zariadení: zlúčiť oboma smermi (čísla krabičiek ostanú rovnaké)
     if let Some(&d) = vzdialene.get(crate::zoznam::SUBOR) {
         let t = String::from_utf8_lossy(&stiahni_cele(sv, crate::zoznam::SUBOR, d)?).to_string();
-        crate::zoznam::Zoznam::otvor(koren).and_then(|z| z.zluc(&t)).map_err(|e| e.to_string())?;
+        let z = crate::zoznam::Zoznam::otvor(koren).map_err(|e| e.to_string())?;
+        z.zluc(&t).map_err(|e| e.to_string())?;
+        // priečinky so starým číslom alebo názvom (aj stiahnuté zo servera, ktorý očísloval inak) → podľa zoznamu PC
+        crate::sklad::premenuj(koren, &z.polozky());
     }
     if let Ok(t) = fs::read(koren.join(crate::zoznam::SUBOR)) {
         let r = sv.text(&ziadost("nahraj").s("cesta", crate::zoznam::SUBOR).s_obsahom(t))?;

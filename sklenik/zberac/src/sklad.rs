@@ -82,27 +82,7 @@ impl Sklad {
     /// R254: staré priečinky zariadení `model (aa_bb_cc_dd_ee_ff)` (R247) premenuje na `01 názov (aa-bb-…)`.
     /// Vráti počet premenovaných.
     pub fn premenuj_podla_zoznamu(&self) -> usize {
-        let polozky = self.zoznam.polozky();
-        let mut n = 0;
-        for z in fs::read_dir(&self.koren).into_iter().flatten().flatten() {
-            let meno = z.file_name().to_string_lossy().to_string();
-            let Some(vnutri) = meno.strip_suffix(')').and_then(|m| m.rsplit_once('(')).map(|(_, v)| v) else {
-                continue;
-            };
-            // R254: MAC adresa; R258: aj sériové číslo (RPi 3 B+ 27. 11. – správy bez MAC, priečinok podľa čísla)
-            let zar = match (crate::zoznam::mac(vnutri), crate::zoznam::seriove(vnutri)) {
-                (Some(mac), _) => polozky.iter().find(|p| p.mac == mac),
-                (None, Some(s)) => polozky.iter().find(|p| p.seriove.as_deref() == Some(s.as_str())),
-                _ => None,
-            };
-            let Some(zar) = zar else { continue };
-            let nove = self.koren.join(zar.priecinok());
-            if z.path().is_dir() && z.path() != nove && !nove.exists() && fs::rename(z.path(), &nove).is_ok()
-            {
-                n += 1;
-            }
-        }
-        n
+        premenuj(&self.koren, &self.zoznam.polozky())
     }
 
     /// MAC adresa krabičky zo správy: pole `mac` (R254), staršie karty ju posielali ako `id` (bez sériového čísla).
@@ -262,6 +242,51 @@ impl Sklad {
     }
 }
 
+/// Presunie obsah priečinka `z` do `ciel` bez prepisovania: čo v cieli chýba, presunie; zhodné priečinky zlúči;
+/// súbor, ktorý v cieli už je, nechá na mieste. Prázdny `z` nakoniec odstráni (dáta sa nemažú).
+fn zluc_priecinok(z: &Path, ciel: &Path) -> bool {
+    let mut presunute = false;
+    for e in fs::read_dir(z).into_iter().flatten().flatten() {
+        let (zdroj, kam) = (e.path(), ciel.join(e.file_name()));
+        if !kam.exists() {
+            presunute |= fs::rename(&zdroj, &kam).is_ok();
+        } else if zdroj.is_dir() && kam.is_dir() {
+            presunute |= zluc_priecinok(&zdroj, &kam);
+        }
+    }
+    let _ = fs::remove_dir(z);
+    presunute
+}
+
+/// R254: priečinky zariadení podľa zoznamu – starý tvar (R247), iné číslo alebo názov (A11: server očísloval krabičky
+/// skôr, než dostal zoznam z PC) sa premenuje na `01 názov (aa-bb-…)`; ak cieľ už je, obsah sa zlúči.
+pub fn premenuj(koren: &Path, polozky: &[crate::zoznam::Zariadenie]) -> usize {
+    let mut n = 0;
+    for z in fs::read_dir(koren).into_iter().flatten().flatten() {
+        let meno = z.file_name().to_string_lossy().to_string();
+        let Some(vnutri) = meno.strip_suffix(')').and_then(|m| m.rsplit_once('(')).map(|(_, v)| v) else {
+            continue;
+        };
+        // R254: MAC adresa; R258: aj sériové číslo (RPi 3 B+ 27. 11. – správy bez MAC, priečinok podľa čísla)
+        let zar = match (crate::zoznam::mac(vnutri), crate::zoznam::seriove(vnutri)) {
+            (Some(mac), _) => polozky.iter().find(|p| p.mac == mac),
+            (None, Some(s)) => polozky.iter().find(|p| p.seriove.as_deref() == Some(s.as_str())),
+            _ => None,
+        };
+        let Some(zar) = zar else { continue };
+        let nove = koren.join(zar.priecinok());
+        if !z.path().is_dir() || z.path() == nove {
+            continue;
+        }
+        if !nove.exists() {
+            n += usize::from(fs::rename(z.path(), &nove).is_ok());
+        } else if zluc_priecinok(&z.path(), &nove) {
+            n += 1;
+        }
+    }
+    n
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -289,6 +314,35 @@ mod skusky {
             .s("subor", "01-Hardkernel-ODROID-C4-SD.txt")
             .s("zaznam", zaznam)
             .s_obsahom(obsah.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn priecinok_s_inym_cislom_sa_zluci_podla_zoznamu() {
+        let d = docasny("zluc");
+        let zle = d.join("01 Amediatech X96 Max Plus (46-00-00-00-00-02)");
+        let dobre = d.join("02 X96 Max Plus (46-00-00-00-00-02)");
+        fs::create_dir_all(zle.join("2026-11-29 00-05 63feb51")).unwrap();
+        fs::create_dir_all(zle.join("2026-11-28 12-00 a5036cc")).unwrap();
+        fs::create_dir_all(dobre.join("2026-11-28 12-00 a5036cc")).unwrap();
+        fs::write(zle.join("2026-11-29 00-05 63feb51/12.txt"), "nove").unwrap();
+        fs::write(zle.join("2026-11-28 12-00 a5036cc/a.txt"), "server").unwrap();
+        fs::write(zle.join("2026-11-28 12-00 a5036cc/b.txt"), "len server").unwrap();
+        fs::write(dobre.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
+        let zoznam = crate::zoznam::citaj("2 | 46:00:00:00:00:02 | X96 Max Plus\n");
+        assert_eq!(premenuj(&d, &zoznam), 1);
+        assert_eq!(fs::read_to_string(dobre.join("2026-11-29 00-05 63feb51/12.txt")).unwrap(), "nove");
+        assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/b.txt")).unwrap(), "len server");
+        assert_eq!(
+            fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(),
+            "pc",
+            "neprepísané"
+        );
+        assert_eq!(
+            fs::read_to_string(zle.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(),
+            "server",
+            "nič nezmazané"
+        );
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

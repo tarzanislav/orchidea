@@ -195,6 +195,38 @@ impl Zoznam {
         Ok(doplnok.lines().count())
     }
 
+    /// A11 (len server): prevezme zoznam zo záložného zberača na PC – **čísla a názvy z PC platia** (vlastník ich
+    /// upravuje na PC). Zariadenie, ktoré server pridal sám skôr, než dostal zoznam z PC, dostane číslo a názov z PC;
+    /// zariadenie, ktoré PC nepozná, ostane (pri zhodnom čísle dostane ďalšie voľné). Vráti počet zmenených riadkov.
+    /// (28. 11. 2026: server s novou kartou očísloval krabičky sám – X96 ako 01 namiesto 02.)
+    pub fn prevezmi(&self, text: &str) -> io::Result<usize> {
+        let _g = self.zapis.lock();
+        let pc = citaj(text);
+        if pc.is_empty() {
+            return Ok(0);
+        }
+        let stare = self.polozky();
+        let mut nove = pc.clone();
+        let mut zmien = pc.iter().filter(|p| !stare.contains(p)).count();
+        for z in &stare {
+            if nove.iter().any(|p| p.mac == z.mac) {
+                continue;
+            }
+            let cislo = if nove.iter().any(|p| p.cislo == z.cislo) {
+                zmien += 1;
+                nove.iter().map(|p| p.cislo).max().unwrap_or(0) + 1
+            } else {
+                z.cislo
+            };
+            nove.push(Zariadenie { cislo, ..z.clone() });
+        }
+        if zmien > 0 {
+            nove.sort_by_key(|z| z.cislo);
+            fs::write(&self.cesta, nove.iter().fold(HLAVICKA.to_string(), |t, z| t + &riadok(z)))?;
+        }
+        Ok(zmien)
+    }
+
     pub fn polozky(&self) -> Vec<Zariadenie> {
         citaj(&fs::read_to_string(&self.cesta).unwrap_or_default())
     }
@@ -224,6 +256,39 @@ impl Zoznam {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn server_prevezme_cisla_z_pc() {
+        // vo WebAssembly (WASI) v pracovnom priečinku – temp_dir tam nie je
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
+        let n =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = zaklad.join(format!("orchidea-zoznam-prevezmi-{n}"));
+        fs::create_dir_all(&d).unwrap();
+        // server s novou kartou: X96 prišla prvá (01), potom server sám (02)
+        fs::write(
+            d.join(SUBOR),
+            format!(
+                "{HLAVICKA}1 | 46:00:00:00:00:02 | Amediatech X96\r\n2 | b8:27:eb:00:00:07 | RPi server\r\n"
+            ),
+        )
+        .unwrap();
+        let z = Zoznam { cesta: d.join(SUBOR), zapis: Mutex::new(()) };
+        let pc = "1 | 00:1e:06:00:00:01 | ODROID C4\n2 | 46:00:00:00:00:02 | X96 Max Plus\n";
+        assert!(z.prevezmi(pc).unwrap() > 0);
+        let p = z.polozky();
+        assert_eq!(
+            p.iter().find(|x| x.mac == "46:00:00:00:00:02").map(|x| (x.cislo, x.nazov.as_str())),
+            Some((2, "X96 Max Plus"))
+        );
+        assert_eq!(
+            p.iter().find(|x| x.mac == "b8:27:eb:00:00:07").map(|x| x.cislo),
+            Some(3),
+            "server dostal voľné číslo"
+        );
+        assert_eq!(z.prevezmi(pc).unwrap(), 0, "druhýkrát nič");
+        let _ = fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn mac_v_roznych_zapisoch() {
