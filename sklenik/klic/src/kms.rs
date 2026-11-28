@@ -412,6 +412,32 @@ fn meno(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned()
 }
 
+/// Vlastnosti objektu KMS: meno → (číslo vlastnosti, hodnota).
+fn vlastnosti_fd(fd: i32, obj: u32, typ: u32) -> io::Result<HashMap<String, (u32, u64)>> {
+    let mut v = VlastnostiObjektu { obj_id: obj, obj_type: typ, ..VlastnostiObjektu::default() };
+    sys::ioctl_struct(fd, OBJ_GETPROPERTIES, &mut v)?;
+    let mut ids = vec![0u32; v.count_props as usize];
+    let mut hodnoty = vec![0u64; v.count_props as usize];
+    let mut v2 = VlastnostiObjektu {
+        props_ptr: sys::adresa(&mut ids),
+        prop_values_ptr: sys::adresa(&mut hodnoty),
+        count_props: ids.len() as u32,
+        obj_id: obj,
+        obj_type: typ,
+        pad: 0,
+    };
+    sys::ioctl_struct(fd, OBJ_GETPROPERTIES, &mut v2)?;
+    let n = (v2.count_props as usize).min(ids.len());
+    let mut mapa = HashMap::new();
+    for i in 0..n {
+        let mut p = Vlastnost { prop_id: ids[i], ..Vlastnost::default() };
+        if sys::ioctl_struct(fd, GETPROPERTY, &mut p).is_ok() {
+            mapa.insert(meno(&p.name), (ids[i], hodnoty[i]));
+        }
+    }
+    Ok(mapa)
+}
+
 impl Kms {
     /// Otvorí prvú grafickú kartu s pripojeným výstupom (card0 – card3: grafický procesor môže mať vlastnú
     /// kartu bez výstupov). Chyba = KLÍČ ostane pri `/dev/fb0`.
@@ -453,7 +479,17 @@ impl Kms {
             ..Zdroje::default()
         };
         sys::ioctl_struct(fd, GETRESOURCES, &mut z2)?;
-        for &k in konektory.iter().take(z2.count_connectors as usize) {
+        konektory.truncate((z2.count_connectors as usize).min(konektory.len()));
+        // hdmi_force_hotplug: firmvér hlási HDMI-A-1 ako pripojený aj bez monitora (RPi 400 č. 5 kreslil na prázdny
+        // výstup 1024×768, monitor bol na HDMI-A-2 – 28. 11. 2026) – prednosť má výstup s popisom monitora (EDID)
+        konektory.sort_by_cached_key(|&k| {
+            // GETCONNECTOR najprv zistí monitor (jadro pri tom prečíta EDID), potom sa číta vlastnosť EDID
+            let mut kon = Konektor { connector_id: k, ..Konektor::default() };
+            let edid = sys::ioctl_struct(fd, GETCONNECTOR, &mut kon).is_ok()
+                && vlastnosti_fd(fd, k, OBJ_CONNECTOR).is_ok_and(|m| m.get("EDID").is_some_and(|v| v.1 != 0));
+            !edid
+        });
+        for &k in &konektory {
             let mut kon = Konektor { connector_id: k, ..Konektor::default() };
             sys::ioctl_struct(fd, GETCONNECTOR, &mut kon)?;
             if kon.connection != 1 || kon.count_modes == 0 {
@@ -510,28 +546,7 @@ impl Kms {
 
     /// Vlastnosti objektu: meno → (id, hodnota).
     fn vlastnosti(&self, obj: u32, typ: u32) -> io::Result<HashMap<String, (u32, u64)>> {
-        let mut v = VlastnostiObjektu { obj_id: obj, obj_type: typ, ..VlastnostiObjektu::default() };
-        sys::ioctl_struct(self.fd(), OBJ_GETPROPERTIES, &mut v)?;
-        let mut ids = vec![0u32; v.count_props as usize];
-        let mut hodnoty = vec![0u64; v.count_props as usize];
-        let mut v2 = VlastnostiObjektu {
-            props_ptr: sys::adresa(&mut ids),
-            prop_values_ptr: sys::adresa(&mut hodnoty),
-            count_props: ids.len() as u32,
-            obj_id: obj,
-            obj_type: typ,
-            pad: 0,
-        };
-        sys::ioctl_struct(self.fd(), OBJ_GETPROPERTIES, &mut v2)?;
-        let n = (v2.count_props as usize).min(ids.len());
-        let mut mapa = HashMap::new();
-        for i in 0..n {
-            let mut p = Vlastnost { prop_id: ids[i], ..Vlastnost::default() };
-            if sys::ioctl_struct(self.fd(), GETPROPERTY, &mut p).is_ok() {
-                mapa.insert(meno(&p.name), (ids[i], hodnoty[i]));
-            }
-        }
-        Ok(mapa)
+        vlastnosti_fd(self.fd(), obj, typ)
     }
 
     fn najdi_roviny(&mut self, maska_crtc: u32) -> io::Result<()> {

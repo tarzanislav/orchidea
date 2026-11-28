@@ -33,6 +33,8 @@ const CAKANIE_NA_ODPOVED: Duration = Duration::from_secs(2);
 struct Stav {
     rozhranie: Option<String>,
     kabel: Option<bool>,
+    /// Čip siete úmyselne spí (R191: rozhranie vypnuté správcom systému, sieť práve nič nepotrebuje).
+    spi: bool,
     dhcp: String,
     prenajom: Option<dhcp::Prenajom>,
     preklad: Option<String>,
@@ -55,7 +57,8 @@ pub fn popis() -> String {
     let mut t = format!("{r}: ");
     t += match s.kabel {
         Some(true) => "kábel ✓",
-        Some(false) => "kábel odpojený (alebo čip siete spí)",
+        Some(false) if s.spi => "čip siete spí (chladný systém, R191)",
+        Some(false) => "kábel odpojený",
         None => "kábel ?",
     };
     t += &format!(" · {}", s.dhcp);
@@ -146,6 +149,27 @@ fn mac_z_textu(t: &str) -> Option<[u8; 6]> {
 
 fn kabel(meno: &str) -> bool {
     std::fs::read_to_string(format!("/sys/class/net/{meno}/carrier")).is_ok_and(|t| t.trim() == "1")
+}
+
+/// Je rozhranie vypnuté (bez príznaku IFF_UP)? Tak uspáva čip siete správca systému (R191) – na rozdiel od
+/// odpojeného kábla, pri ktorom rozhranie ostáva zapnuté.
+fn uspane(meno: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{meno}/flags"))
+        .ok()
+        .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|f| f & 1 == 0)
+}
+
+/// Text stavu DHCP: pri úmyselne spiacom čipe siete prenájom platí ďalej (po zobudení sa adresa overí,
+/// RFC 2131 3.2) – „kábel odpojený“ by v zázname merania klamal.
+fn popis_dhcp(klient: &dhcp::Klient, spi: bool) -> String {
+    match (spi, klient.stav(), klient.prenajom()) {
+        (true, dhcp::Stav::Odpojene, Some(p)) => {
+            format!("adresa {}/{} – po zobudení čipu siete sa overí", p.adresa, p.predpona)
+        }
+        (true, dhcp::Stav::Odpojene, None) => "bez adresy – čip siete spí".into(),
+        _ => klient.popis(),
+    }
 }
 
 // ---- rtnetlink (RFC 3549; uapi linux/netlink.h, rtnetlink.h, if_addr.h) – kódovanie je čisté a skúšané ----
@@ -573,7 +597,8 @@ fn vlakno(hlas: fn(&str)) {
         zmen(|s| {
             s.rozhranie = Some(r.meno.clone());
             s.kabel = Some(pripojene);
-            s.dhcp = klient.popis();
+            s.spi = !pripojene && uspane(&r.meno);
+            s.dhcp = popis_dhcp(&klient, s.spi);
             s.prenajom = klient.prenajom().cloned();
             s.ziada_siet = ziada;
             if let Some(o) = klient.odmietnutie() {

@@ -183,10 +183,13 @@ impl Supis {
         for vystup in polozky(&drm).into_iter().filter(|n| n.starts_with("card") && n.contains('-')) {
             if citaj(drm.join(&vystup).join("status")).as_deref() == Some("connected") {
                 let meno = vystup.split_once('-').map_or(vystup.clone(), |(_, v)| v.to_string());
-                if s.monitor.is_none() {
+                let edid_bajtov = fs::read(drm.join(&vystup).join("edid")).map_or(0, |b| b.len());
+                // hdmi_force_hotplug: firmvér hlási HDMI-A-1 ako pripojený aj bez monitora (RPi 400 č. 5 má
+                // falošný monitor na HDMI-A-2, 28. 11. 2026) – prednosť má výstup s popisom monitora (EDID)
+                if s.monitor.as_ref().is_none_or(|m| m.edid_bajtov == 0 && edid_bajtov > 0) {
                     s.monitor = Some(Monitor {
                         vystup: meno.clone(),
-                        edid_bajtov: fs::read(drm.join(&vystup).join("edid")).map_or(0, |b| b.len()),
+                        edid_bajtov,
                         najlepsi_rezim: citaj(drm.join(&vystup).join("modes"))
                             .and_then(|m| m.lines().next().map(|r| r.trim().to_string()))
                             .filter(|r| !r.is_empty()),
@@ -601,6 +604,21 @@ mod skusky {
         let m = p.monitor.expect("monitor");
         assert_eq!((m.vystup.as_str(), m.edid_bajtov), ("HDMI-A-1", 256));
         assert_eq!(m.najlepsi_rezim.as_deref(), Some("1920x1080"));
+    }
+
+    /// RPi 400 č. 5 (28. 11. 2026): HDMI-A-1 „pripojený“ len vďaka hdmi_force_hotplug, monitor je na HDMI-A-2.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn monitor_na_druhom_vystupe() {
+        let s = Strom::novy("drm2");
+        s.subor("sys/class/drm/card1-HDMI-A-1/status", "connected")
+            .subor("sys/class/drm/card1-HDMI-A-1/modes", "1024x768\n800x600")
+            .subor("sys/class/drm/card1-HDMI-A-2/status", "connected")
+            .subor("sys/class/drm/card1-HDMI-A-2/edid", &"x".repeat(255))
+            .subor("sys/class/drm/card1-HDMI-A-2/modes", "1920x1080\n1280x720");
+        let p = Supis::nacitaj_so_slovom(&s.0, 64);
+        let m = p.monitor.expect("monitor");
+        assert_eq!((m.vystup.as_str(), m.najlepsi_rezim.as_deref()), ("HDMI-A-2", Some("1920x1080")));
     }
 
     #[test]
