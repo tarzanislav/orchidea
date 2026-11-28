@@ -24,12 +24,20 @@ use std::time::SystemTime;
 /// Podpriečinok MERANIA s balíkmi.
 pub const PRIECINOK: &str = "_aktualizacia";
 
+/// Súbor mladší ako toto sa po overení nepamätá (kopírovanie balíka môže ešte bežať).
+const CERSTVY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Cesta súboru → (čas zmeny, veľkosť, odtlačok obsahu).
+type Odtlacky = HashMap<PathBuf, (SystemTime, u64, [u8; 32])>;
+
 /// Balíky v priečinku `_aktualizacia`.
 #[derive(Debug)]
 pub struct Ponuky {
     koren: PathBuf,
-    /// Overené súbory: cesta → (čas zmeny, veľkosť, odtlačok sedí).
-    overene: Mutex<HashMap<PathBuf, (SystemTime, u64, bool)>>,
+    /// Prepočítané odtlačky súborov: cesta → (čas zmeny, veľkosť, odtlačok obsahu). Pamätá sa odtlačok, nie
+    /// výsledok porovnania – nový popis sa tak porovná s tým istým súborom správne (chyba E 28. 11.: kontrola
+    /// medzi zápisom nového programu a nového popisu si zapamätala „nesedí“ a nový popis už nič nezmenil).
+    overene: Mutex<Odtlacky>,
     /// Komu už bola ktorá verzia ponúknutá (aby okno neopakovalo ten istý riadok).
     ponuknute: Mutex<HashSet<(String, String)>>,
 }
@@ -57,7 +65,8 @@ impl Ponuky {
         cesta.split('/').fold(priecinok.to_path_buf(), |p, k| p.join(k))
     }
 
-    /// Sedí súbor s popisom? Výsledok sa pamätá, kým sa súbor nezmení.
+    /// Sedí súbor s popisom? Odtlačok súboru sa pamätá, kým sa súbor nezmení. Súbor zmenený pred menej ako
+    /// [`CERSTVY`] sa nepamätá – kopírovanie môže ešte bežať (veľkosť už sedí, obsah ešte nie).
     fn over(&self, subor: &Path, s: &aktualizacia::Subor) -> bool {
         let Ok(m) = std::fs::metadata(subor) else { return false };
         let zmena = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -65,18 +74,22 @@ impl Ponuky {
             return false;
         }
         if let Ok(o) = self.overene.lock()
-            && let Some(&(z, v, ok)) = o.get(subor)
+            && let Some(&(z, v, odt)) = o.get(subor)
             && z == zmena
             && v == m.len()
         {
-            return ok;
+            return odt == s.odtlacok;
         }
-        let ok = std::fs::read(subor)
-            .is_ok_and(|d| d.len() as u64 == s.velkost && aktualizacia::odtlacok(&d) == s.odtlacok);
-        if let Ok(mut o) = self.overene.lock() {
-            o.insert(subor.to_path_buf(), (zmena, m.len(), ok));
+        let Ok(d) = std::fs::read(subor) else { return false };
+        if d.len() as u64 != s.velkost {
+            return false;
         }
-        ok
+        let odt = aktualizacia::odtlacok(&d);
+        let usadeny = SystemTime::now().duration_since(zmena).is_ok_and(|t| t >= CERSTVY);
+        if usadeny && let Ok(mut o) = self.overene.lock() {
+            o.insert(subor.to_path_buf(), (zmena, m.len(), odt));
+        }
+        odt == s.odtlacok
     }
 
     /// Balík `druh`-`arch`: `Ok(None)` – žiadny nie je; chyba – popis alebo súbory nesedia (neponúka sa).
@@ -305,6 +318,37 @@ mod skusky {
         assert_eq!(std::fs::read(ciel.join("sadic.stary")).unwrap(), b"ZAPISOVAC-1");
         let _ = std::fs::remove_dir_all(&m);
         let _ = std::fs::remove_dir_all(&ciel);
+    }
+
+    /// Chyba E 28. 11.: kontrola prebehla medzi zápisom nového programu (rovnaká veľkosť) a nového popisu.
+    /// Nový popis musí platiť hneď – zapamätaný je odtlačok súboru, nie výsledok „nesedí“.
+    #[test]
+    fn novy_popis_po_kontrole_uprostred_kopirovania() {
+        let m = docasny("poradie");
+        let p = Ponuky::novy(&m);
+        let d = p.priecinok("zberac", "windows-x86_64").unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("orchidea-zberac.exe");
+        let stary_cas = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::write(&exe, b"STARY-1").unwrap();
+        aktualizacia::zbal_priecinok(&d, "zberac", "windows-x86_64", "1111111", 1).unwrap();
+        // nový program (rovnaká veľkosť) je už zapísaný, popis ešte starý
+        std::fs::write(&exe, b"NOVY--2").unwrap();
+        std::fs::File::options().write(true).open(&exe).unwrap().set_modified(stary_cas).unwrap();
+        assert!(p.balik("zberac", "windows-x86_64").is_err(), "starý popis s novým programom nesedí");
+        // nový popis (súbor sa už nemení)
+        let popis = aktualizacia::Balik::z_textu(&std::fs::read_to_string(d.join(POPIS)).unwrap()).unwrap();
+        assert_eq!(popis.verzia, "1111111");
+        aktualizacia::zbal_priecinok(&d, "zberac", "windows-x86_64", "2222222", 2).unwrap();
+        std::fs::File::options().write(true).open(&exe).unwrap().set_modified(stary_cas).unwrap();
+        let (b, _) = p.balik("zberac", "windows-x86_64").unwrap().expect("nový popis platí");
+        assert_eq!(b.verzia, "2222222");
+        // čerstvo zapísaný súbor sa nepamätá: zmena obsahu bez zmeny času a veľkosti sa ešte prejaví
+        std::fs::write(d.join("sadic.exe"), b"Z1").unwrap();
+        aktualizacia::zbal_priecinok(&d, "zberac", "windows-x86_64", "3333333", 3).unwrap();
+        assert!(p.balik("zberac", "windows-x86_64").unwrap().is_some());
+        assert!(!p.overene.lock().unwrap().contains_key(&d.join("sadic.exe")), "čerstvý súbor sa nepamätá");
+        let _ = std::fs::remove_dir_all(&m);
     }
 
     #[test]
