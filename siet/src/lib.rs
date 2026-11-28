@@ -23,6 +23,7 @@
 
 pub mod dhcp;
 pub mod dns;
+pub mod dns_sprostredkovatel;
 pub mod http;
 pub mod korene;
 pub mod sntp;

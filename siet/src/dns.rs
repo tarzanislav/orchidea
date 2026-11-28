@@ -231,6 +231,41 @@ fn negativne_ttl(d: &[u8], autority: &[Zaznam]) -> u32 {
         .min(NAJDLHSIE_NEGATIVNE_TTL)
 }
 
+/// Hybridný obraz (vlákno F; vlastník 28. 11. 2026: „nech nikde neposiela nič – ani pri havárii“): domény
+/// hlásení pádov a meraní výkonu cudzích aplikácií (Sentry), ktoré miestny sprostredkovateľ prekladu nepreloží.
+pub const BLOKOVANE_HLASENIA: &[&str] = &["sentry.io", "sentry-cdn.com", "sentry.dev"];
+
+/// Patrí meno pod niektorú doménu zoznamu (doména sama alebo jej poddoména, bez ohľadu na veľkosť písmen)?
+pub fn blokovane(meno: &str, zoznam: &[&str]) -> bool {
+    let m = meno.trim_end_matches('.').to_ascii_lowercase();
+    zoznam.iter().any(|d| {
+        let d = d.trim_end_matches('.').to_ascii_lowercase();
+        m == d || m.strip_suffix(&d).is_some_and(|z| z.ends_with('.'))
+    })
+}
+
+/// Otázka od klienta (RFC 1035 4.1): číslo, meno a typ prvej otázky. Len otázky (QR = 0, OPCODE 0) s jednou otázkou.
+pub fn otazka_klienta(d: &[u8]) -> Result<(u16, String, u16), Chyba> {
+    let zle = || Chyba::Poskodena("otázka klienta");
+    if d.len() < 12 || d[2] & 0xF8 != 0 || u16_na(d, 4)? != 1 {
+        return Err(zle());
+    }
+    let (meno, i) = citaj_meno(d, 12)?;
+    Ok((u16_na(d, 0)?, meno, u16_na(d, i)?))
+}
+
+/// Odpoveď „meno neexistuje“ (NXDOMAIN, RCODE 3) na otázku `d`: rovnaké číslo a otázka, žiadne záznamy (ani OPT).
+pub fn odpoved_nxdomain(d: &[u8]) -> Result<Vec<u8>, Chyba> {
+    otazka_klienta(d)?;
+    let (_, i) = citaj_meno(d, 12)?;
+    let koniec = i + 4;
+    let mut v = d.get(..koniec).ok_or(Chyba::PrilisKratka)?.to_vec();
+    v[2] = 0x80 | (d[2] & 0x01); // QR = 1, OPCODE 0, RD ako v otázke
+    v[3] = 0x80 | 3; // RA = 1, RCODE = NXDOMAIN
+    v[6..12].fill(0); // ANCOUNT, NSCOUNT, ARCOUNT
+    Ok(v)
+}
+
 /// Prečíta odpoveď na otázku (`id`, `meno`, `typ`). Chyba = odpoveď sa zahodí a čaká sa ďalej (alebo iný server).
 pub fn precitaj(d: &[u8], id: u16, meno: &str, typ: Typ) -> Result<Odpoved, Chyba> {
     let pytane = normalizuj(meno)?;
