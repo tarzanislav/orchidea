@@ -22,6 +22,7 @@ orchidea-teplo.workspace = true
 orchidea-zariadenie.workspace = true
 sklenik-karta.workspace = true
 sklenik-korene.workspace = true
+orchidea-kryptografia.workspace = true
 
 [lints]
 workspace = true

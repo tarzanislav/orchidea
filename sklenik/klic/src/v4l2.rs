@@ -10,7 +10,7 @@
 //! systémoch sa modul neprekladá.
 
 use crate::sys;
-use crate::video::{Obraz, porovnaj};
+use crate::video::{Obraz, OdtlackyToku, porovnaj};
 use std::ffi::c_ulong;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -509,6 +509,107 @@ fn priprav_vystupy(fd: i32) -> io::Result<Vystupy> {
     })
 }
 
+/// Porovnanie jednej dekódovanej snímky s čakaným výsledkom.
+pub struct Porovnanie {
+    pub presna: bool,
+    /// R225: najbližšia čakaná snímka a miera rozdielu (body alebo rady makroblokov)
+    pub najblizsi: (usize, usize),
+    /// popis prvej chyby (len pri `podrobne`)
+    pub chyba: Option<String>,
+}
+
+/// Čakaný výsledok skúšky: presne známe obrazy vlastných tokov alebo odtlačky snímok od rozhodcu (A13, x264).
+pub trait Cakane {
+    fn rozmer(&self) -> (usize, usize);
+    fn pocet(&self) -> usize;
+    fn porovnaj(&self, i: usize, y: &[u8], cb: &[u8], cr: &[u8], podrobne: bool) -> Porovnanie;
+}
+
+impl Cakane for OdtlackyToku {
+    fn rozmer(&self) -> (usize, usize) {
+        (self.sirka, self.vyska)
+    }
+    fn pocet(&self) -> usize {
+        self.snimky.len()
+    }
+    fn porovnaj(&self, i: usize, y: &[u8], cb: &[u8], cr: &[u8], podrobne: bool) -> Porovnanie {
+        let (presna, najblizsi, chyba) = self.porovnaj_snimku(i, y, cb, cr, podrobne);
+        Porovnanie { presna, najblizsi, chyba }
+    }
+}
+
+impl Cakane for [Obraz] {
+    fn rozmer(&self) -> (usize, usize) {
+        (self[0].sirka, self[0].vyska)
+    }
+    fn pocet(&self) -> usize {
+        self.len()
+    }
+    fn porovnaj(&self, i: usize, y: &[u8], cb: &[u8], cr: &[u8], podrobne: bool) -> Porovnanie {
+        let cakane = self;
+        let c = &cakane[i];
+        let (chyb, prva) = porovnaj(c, y, cb, cr);
+        // R225: najbližší vzor (pri zhode vlastný index)
+        let najblizsi = if chyb == 0 {
+            (i, 0)
+        } else {
+            cakane
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.sirka == c.sirka && o.vyska == c.vyska)
+                .map(|(k, o)| (k, porovnaj(o, y, cb, cr).0))
+                .min_by_key(|&(_, n)| n)
+                .unwrap_or((i, chyb))
+        };
+        if chyb == 0 || !podrobne {
+            return Porovnanie { presna: chyb == 0, najblizsi, chyba: None };
+        }
+        // R225: ako vyzerá chybná snímka – nezapísaná (samé 0/255) alebo iný obsah
+        let n = y.len().max(1) as f64;
+        let priemer = y.iter().map(|&b| b as f64).sum::<f64>() / n;
+        let nuly = y.iter().filter(|&&b| b == 0).count() as f64 / n * 100.0;
+        let plne = y.iter().filter(|&&b| b == 255).count() as f64 / n * 100.0;
+        let riadkov_ok = (0..c.vyska)
+            .take_while(|&r| {
+                y.get(r * c.sirka..(r + 1) * c.sirka) == Some(&c.y[r * c.sirka..(r + 1) * c.sirka])
+            })
+            .count();
+        // R237: ktoré riadky v rámci makrobloku sú chybné (Y 0–15, Cb 0–7)
+        let zle_y = crate::video::chybne_riadky_bloku(&c.y, y, c.sirka, 16);
+        let zle_cb = crate::video::chybne_riadky_bloku(&c.cb, cb, c.sirka / 2, 8);
+        // R237: pôvod prvých chybných riadkov jasu (stará snímka? posunutý riadok? stála hodnota?)
+        let povod: Vec<String> = (0..c.vyska.min(y.len() / c.sirka.max(1)))
+            .filter(|&r| y[r * c.sirka..(r + 1) * c.sirka] != c.y[r * c.sirka..(r + 1) * c.sirka])
+            .take(6)
+            .map(|r| {
+                let p = crate::video::povod_riadku(cakane, &y[r * c.sirka..(r + 1) * c.sirka]);
+                format!("r{r}={p}")
+            })
+            .collect();
+        // R239: ukážka prvého chybného riadka jasu – 8 bodov od prvého rozdielu (čakané → prišlo)
+        let ukazka = (0..c.vyska.min(y.len() / c.sirka.max(1)))
+            .find_map(|r| {
+                let (zr, sr) = (&c.y[r * c.sirka..(r + 1) * c.sirka], &y[r * c.sirka..(r + 1) * c.sirka]);
+                let st = (0..c.sirka).find(|&i| zr[i] != sr[i])?;
+                let k = (st + 8).min(c.sirka);
+                let cisla = |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+                Some(format!("r{r} s{st}: {} → {}", cisla(&zr[st..k]), cisla(&sr[st..k])))
+            })
+            .unwrap_or_default();
+        let chyba = prva.map(|(rov, r, s, a, b)| {
+            format!(
+                "snímka {} {rov} riadok {r} stĺpec {s}: {a} → {b} ({chyb} bodov; Y priemer {priemer:.0}, \
+                 nuly {nuly:.0} %, 255 {plne:.0} %, presných riadkov zhora {riadkov_ok}; chybné riadky \
+                 makroblokov Y {zle_y}, Cb {zle_cb}; pôvod riadkov (táto = s{}) {}; ukážka {ukazka}",
+                i + 1,
+                i + 1,
+                povod.join(" "),
+            )
+        });
+        Porovnanie { presna: false, najblizsi, chyba }
+    }
+}
+
 /// Skúška dekodéra: pošle prístupové jednotky `jednotky` (formát `fourcc`) a porovná vrátené snímky so
 /// vzorom `cakane` bit po bite. Najviac `limit` času; dekodér sa vždy zastaví a uvoľní.
 pub fn skus(
@@ -519,9 +620,22 @@ pub fn skus(
     limit: Duration,
     po_udalosti: bool,
 ) -> io::Result<Vysledok> {
+    skus_s(cesta, fourcc, jednotky, cakane, limit, po_udalosti)
+}
+
+/// Skúška dekodéra s ľubovoľným čakaným výsledkom (vzory alebo odtlačky snímok).
+pub fn skus_s<C: Cakane + ?Sized>(
+    cesta: &str,
+    fourcc: u32,
+    jednotky: &[Vec<u8>],
+    cakane: &C,
+    limit: Duration,
+    po_udalosti: bool,
+) -> io::Result<Vysledok> {
     let subor = otvor(cesta)?;
     let fd = subor.as_raw_fd();
-    let (sirka, vyska) = (cakane[0].sirka as u32, cakane[0].vyska as u32);
+    let (sirka, vyska) = cakane.rozmer();
+    let (sirka, vyska) = (sirka as u32, vyska as u32);
     let najvacsia = jednotky.iter().map(|j| j.len()).max().unwrap_or(0) as u32;
 
     // vstup: komprimovaný tok, jedna rovina
@@ -562,7 +676,7 @@ pub fn skus(
     let mut prud_vstupu = false;
     let mut chyba: Option<io::Error> = None;
 
-    'hlavna: while start.elapsed() < limit && v.snimok < cakane.len() {
+    'hlavna: while start.elapsed() < limit && v.snimok < cakane.pocet() {
         // tok do dekodéra – kým sú voľné buffre
         while dalsia < jednotky.len() {
             let Some(i) = volne.pop() else { break };
@@ -649,7 +763,7 @@ pub fn skus(
                         }
                     }
                 }
-                if u.typ == UDALOST_EOS && v.snimok >= cakane.len() {
+                if u.typ == UDALOST_EOS && v.snimok >= cakane.pocet() {
                     break 'hlavna;
                 }
             }
@@ -672,81 +786,20 @@ pub fn skus(
                 let posledny = priznaky & BUF_POSLEDNY != 0;
                 let buf = &mut vy.bufy[i as usize];
                 let obsah = buf.dlzky[0] > 0 && priznaky & BUF_CHYBA == 0;
-                if obsah && v.snimok < cakane.len() {
+                if obsah && v.snimok < cakane.pocet() {
                     v.rozmer = (vy.sirka, vy.vyska);
-                    let c = &cakane[v.snimok];
-                    let (y, cb, cr) =
-                        rozbal_nv12(buf, c.sirka, c.vyska, vy.riadok_y as usize, vy.riadok_uv as usize);
-                    let (chyb, prva) = porovnaj(c, &y, &cb, &cr);
-                    // R225: najbližší vzor (pri zhode vlastný index)
-                    let najblizsi = if chyb == 0 {
-                        (v.snimok, 0)
-                    } else {
-                        cakane
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, o)| o.sirka == c.sirka && o.vyska == c.vyska)
-                            .map(|(k, o)| (k, porovnaj(o, &y, &cb, &cr).0))
-                            .min_by_key(|&(_, n)| n)
-                            .unwrap_or((v.snimok, chyb))
-                    };
+                    let (cs, cv) = cakane.rozmer();
+                    let (y, cb, cr) = rozbal_nv12(buf, cs, cv, vy.riadok_y as usize, vy.riadok_uv as usize);
+                    let p = cakane.porovnaj(v.snimok, &y, &cb, &cr, v.prva_chyba.is_none());
                     if v.poradie.len() < 16 {
-                        v.poradie.push((najblizsi.0, najblizsi.1, cas));
+                        v.poradie.push((p.najblizsi.0, p.najblizsi.1, cas));
                     }
-                    if chyb == 0 {
+                    if p.presna {
                         v.presnych += 1;
                     } else if v.prva_chyba.is_none() {
-                        // R225: ako vyzerá chybná snímka – nezapísaná (samé 0/255) alebo iný obsah
-                        let n = y.len().max(1) as f64;
-                        let priemer = y.iter().map(|&b| b as f64).sum::<f64>() / n;
-                        let nuly = y.iter().filter(|&&b| b == 0).count() as f64 / n * 100.0;
-                        let plne = y.iter().filter(|&&b| b == 255).count() as f64 / n * 100.0;
-                        let riadkov_ok = (0..c.vyska)
-                            .take_while(|&r| {
-                                y[r * c.sirka..(r + 1) * c.sirka] == c.y[r * c.sirka..(r + 1) * c.sirka]
-                            })
-                            .count();
-                        // R237: ktoré riadky v rámci makrobloku sú chybné (Y 0–15, Cb 0–7)
-                        let zle_y = crate::video::chybne_riadky_bloku(&c.y, &y, c.sirka, 16);
-                        let zle_cb = crate::video::chybne_riadky_bloku(&c.cb, &cb, c.sirka / 2, 8);
-                        // R237: pôvod prvých chybných riadkov jasu (stará snímka? posunutý riadok? stála hodnota?)
-                        let povod: Vec<String> = (0..c.vyska.min(y.len() / c.sirka.max(1)))
-                            .filter(|&r| {
-                                y[r * c.sirka..(r + 1) * c.sirka] != c.y[r * c.sirka..(r + 1) * c.sirka]
-                            })
-                            .take(6)
-                            .map(|r| {
-                                let p =
-                                    crate::video::povod_riadku(cakane, &y[r * c.sirka..(r + 1) * c.sirka]);
-                                format!("r{r}={p}")
-                            })
-                            .collect();
-                        // R239: ukážka prvého chybného riadka jasu – 8 bodov od prvého rozdielu (čakané → prišlo)
-                        let ukazka = (0..c.vyska.min(y.len() / c.sirka.max(1)))
-                            .find_map(|r| {
-                                let (zr, sr) = (
-                                    &c.y[r * c.sirka..(r + 1) * c.sirka],
-                                    &y[r * c.sirka..(r + 1) * c.sirka],
-                                );
-                                let st = (0..c.sirka).find(|&i| zr[i] != sr[i])?;
-                                let k = (st + 8).min(c.sirka);
-                                let cisla =
-                                    |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-                                Some(format!("r{r} s{st}: {} → {}", cisla(&zr[st..k]), cisla(&sr[st..k])))
-                            })
-                            .unwrap_or_default();
-                        v.prva_chyba = prva.map(|(rov, r, s, a, b)| {
-                            format!(
-                                "snímka {} {rov} riadok {r} stĺpec {s}: {a} → {b} ({chyb} bodov; Y priemer {priemer:.0}, \
-                                 nuly {nuly:.0} %, 255 {plne:.0} %, presných riadkov zhora {riadkov_ok}; chybné riadky \
-                                 makroblokov Y {zle_y}, Cb {zle_cb}; pôvod riadkov (táto = s{}) {}; ukážka {ukazka}; riadok Y {} B, UV {} B)",
-                                v.snimok + 1,
-                                v.snimok + 1,
-                                povod.join(" "),
-                                vy.riadok_y,
-                                vy.riadok_uv
-                            )
-                        });
+                        v.prva_chyba = p
+                            .chyba
+                            .map(|c| format!("{c}; riadok Y {} B, UV {} B)", vy.riadok_y, vy.riadok_uv));
                     }
                     v.snimok += 1;
                     v.ms = start.elapsed().as_millis() as u64;

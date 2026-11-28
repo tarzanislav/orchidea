@@ -896,6 +896,187 @@ pub fn hevc_gop(snimky: &[Obraz], gop: usize, snimok_za_s: Option<u32>) -> (Vec<
     (toky.s_koncom_hevc(), cakane)
 }
 
+/// A13 (žiadosť B, #20): prístupové jednotky skutočného toku H.264 v tvare Annex B – jedna jednotka = jeden
+/// buffer dekodéra (meson-vdec priraďuje časové značky podľa posunu v toku). Nová jednotka začína oddeľovačom (AUD),
+/// SPS, PPS alebo SEI za obrazom, alebo rezom s `first_mb_in_slice` = 0 (H.264 7.4.1.2.3). Štartovacie kódy ostávajú.
+pub fn jednotky_h264(tok: &[u8]) -> Vec<Vec<u8>> {
+    // začiatky jednotiek NAL (pozícia štartovacieho kódu vrátane prípadnej nuly navyše, pozícia hlavičky NAL)
+    let mut nal: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i + 3 <= tok.len() {
+        if tok[i] == 0 && tok[i + 1] == 0 && tok[i + 2] == 1 {
+            let zac = if i > 0 && tok[i - 1] == 0 { i - 1 } else { i };
+            nal.push((zac, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut jednotky: Vec<Vec<u8>> = Vec::new();
+    let mut teraz: Vec<u8> = Vec::new();
+    let mut ma_obraz = false;
+    for (k, &(zac, hlavicka)) in nal.iter().enumerate() {
+        let koniec = nal.get(k + 1).map_or(tok.len(), |n| n.0);
+        let Some(&h) = tok.get(hlavicka) else { continue };
+        let typ = h & 0x1F;
+        let rez = typ == 1 || typ == 5;
+        // first_mb_in_slice je ue(v) na začiatku hlavičky rezu: hodnota 0 = prvý bit 1
+        let prvy_rez = rez && tok.get(hlavicka + 1).is_some_and(|b| b & 0x80 != 0);
+        let novy = ma_obraz && (matches!(typ, 6..=9) || prvy_rez);
+        if novy {
+            jednotky.push(std::mem::take(&mut teraz));
+            ma_obraz = false;
+        }
+        teraz.extend_from_slice(&tok[zac..koniec]);
+        ma_obraz |= rez;
+    }
+    if !teraz.is_empty() {
+        jednotky.push(teraz);
+    }
+    jednotky
+}
+
+/// A13: toky x264 v priečinku – dvojice (`<meno>.h264`, `<meno>.odtlacky`), zoradené podľa mena.
+pub fn toky_x264(priecinok: &std::path::Path) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    let mut v: Vec<_> = std::fs::read_dir(priecinok)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|z| z.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "h264"))
+        .map(|p| (p.clone(), p.with_extension("odtlacky")))
+        .filter(|(_, o)| o.exists())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Odtlačok snímky: SHA-256 celej snímky (Y, Cb, Cr za sebou bez zarovnania – ako `rawvideo yuv420p` z FFmpeg)
+/// a 8 bajtov SHA-256 každého radu makroblokov (16 riadkov Y, 8 riadkov Cb a Cr).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OdtlacokSnimky {
+    pub cely: Vec<u8>,
+    pub rady: Vec<Vec<u8>>,
+}
+
+/// A13: čakané odtlačky snímok skutočného toku – počíta ich CI z dekódovania nezávislým dekodérom (FFmpeg,
+/// `nastroje/odtlacky_h264.py`), na doske sa porovnajú s výstupom hardvérového dekodéra.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OdtlackyToku {
+    pub sirka: usize,
+    pub vyska: usize,
+    pub snimky: Vec<OdtlacokSnimky>,
+}
+
+fn hex(t: &str) -> Option<Vec<u8>> {
+    if !t.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..t.len()).step_by(2).map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Odtlačok dekódovanej snímky (roviny bez zarovnania riadkov).
+pub fn odtlacok_snimky(y: &[u8], cb: &[u8], cr: &[u8], sirka: usize, vyska: usize) -> OdtlacokSnimky {
+    use orchidea_kryptografia::Odtlacok;
+    use orchidea_kryptografia::sha2::Sha256;
+    let mut h = Sha256::novy();
+    for r in [y, cb, cr] {
+        h.pridaj(r);
+    }
+    let cely = h.hotovo();
+    let cs = sirka / 2;
+    let rady = (0..vyska.div_ceil(16))
+        .map(|r| {
+            let mut h = Sha256::novy();
+            let (y0, y1) = (r * 16 * sirka, ((r + 1) * 16).min(vyska) * sirka);
+            h.pridaj(y.get(y0..y1.min(y.len())).unwrap_or_default());
+            let (c0, c1) = (r * 8 * cs, ((r + 1) * 8).min(vyska / 2) * cs);
+            for rov in [cb, cr] {
+                h.pridaj(rov.get(c0..c1.min(rov.len())).unwrap_or_default());
+            }
+            h.hotovo()[..8].to_vec()
+        })
+        .collect();
+    OdtlacokSnimky { cely, rady }
+}
+
+/// Zoznam čísel ako úseky: [0, 1, 2, 3, 17] → „0–3, 17“.
+fn useky(v: &[usize]) -> String {
+    let mut t: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        t.push(if j > i { format!("{}–{}", v[i], v[j]) } else { v[i].to_string() });
+        i = j + 1;
+    }
+    t.join(", ")
+}
+
+impl OdtlackyToku {
+    /// Text z CI: riadok `ROZMER <šírka> <výška>`, potom pre každú snímku `<SHA-256 snímky> <8 B radu 0> …` (hex).
+    pub fn z_textu(t: &str) -> Option<OdtlackyToku> {
+        let mut riadky = t.lines().map(str::trim).filter(|r| !r.is_empty());
+        let mut r = riadky.next()?.split_whitespace();
+        if r.next()? != "ROZMER" {
+            return None;
+        }
+        let (sirka, vyska) = (r.next()?.parse().ok()?, r.next()?.parse().ok()?);
+        let mut snimky = Vec::new();
+        for riadok in riadky {
+            let mut c = riadok.split_whitespace();
+            let cely = hex(c.next()?).filter(|h| h.len() == 32)?;
+            let rady: Vec<Vec<u8>> = c.map(|x| hex(x).filter(|h| h.len() == 8)).collect::<Option<_>>()?;
+            if rady.len() != usize::div_ceil(vyska, 16) {
+                return None;
+            }
+            snimky.push(OdtlacokSnimky { cely, rady });
+        }
+        (sirka > 0 && vyska > 0 && !snimky.is_empty()).then_some(OdtlackyToku { sirka, vyska, snimky })
+    }
+
+    /// Porovnanie dekódovanej snímky `i`: (presná, (najbližšia snímka, rozdielnych radov), popis chyby).
+    pub fn porovnaj_snimku(
+        &self,
+        i: usize,
+        y: &[u8],
+        cb: &[u8],
+        cr: &[u8],
+        podrobne: bool,
+    ) -> (bool, (usize, usize), Option<String>) {
+        let o = odtlacok_snimky(y, cb, cr, self.sirka, self.vyska);
+        let Some(c) = self.snimky.get(i) else { return (false, (i, o.rady.len()), None) };
+        if o.cely == c.cely {
+            return (true, (i, 0), None);
+        }
+        let zle: Vec<usize> = (0..c.rady.len()).filter(|&r| o.rady.get(r) != c.rady.get(r)).collect();
+        // R225: iná snímka toku presne (poradie výstupu)?
+        let najblizsi = self.snimky.iter().position(|s| s.cely == o.cely).map_or((i, zle.len()), |j| (j, 0));
+        let chyba = podrobne.then(|| {
+            let n = y.len().max(1) as f64;
+            let priemer = y.iter().map(|&b| b as f64).sum::<f64>() / n;
+            let nuly = y.iter().filter(|&&b| b == 0).count() as f64 / n * 100.0;
+            let plne = y.iter().filter(|&&b| b == 255).count() as f64 / n * 100.0;
+            format!(
+                "snímka {}: odtlačok ≠ FFmpeg ({} z {} radov makroblokov s rozdielom: {}{}; Y priemer {priemer:.0}, \
+                 nuly {nuly:.0} %, 255 {plne:.0} %",
+                i + 1,
+                zle.len(),
+                c.rady.len(),
+                useky(&zle),
+                if najblizsi.1 == 0 && najblizsi.0 != i {
+                    format!("; presne zodpovedá snímke {} toku", najblizsi.0 + 1)
+                } else {
+                    String::new()
+                }
+            )
+        });
+        (false, najblizsi, chyba)
+    }
+}
+
 #[cfg(test)]
 mod testy {
     #[test]
@@ -932,6 +1113,81 @@ mod testy {
     }
 
     use super::*;
+
+    /// A13: rozdelenie toku x264 na prístupové jednotky (SPS+PPS+IDR, potom rezy; druhý rez obrazu ostáva v jednotke).
+    #[test]
+    fn jednotky_h264_ako_x264() {
+        let mut t = Vec::new();
+        for n in [
+            &[0, 0, 0, 1, 0x67, 0x64, 0x00][..],
+            &[0, 0, 0, 1, 0x68, 0xEE],
+            &[0, 0, 1, 0x06, 0x05],
+            &[0, 0, 1, 0x65, 0x88, 0x84],
+            &[0, 0, 0, 1, 0x41, 0x9A, 0x01],
+            &[0, 0, 1, 0x41, 0x00, 0x5A],
+            &[0, 0, 0, 1, 0x09, 0xF0],
+            &[0, 0, 1, 0x01, 0x9E, 0x02],
+        ] {
+            t.extend_from_slice(n);
+        }
+        let j = jednotky_h264(&t);
+        assert_eq!(j.len(), 3, "{j:02x?}");
+        assert_eq!(
+            j[0],
+            [
+                0, 0, 0, 1, 0x67, 0x64, 0x00, 0, 0, 0, 1, 0x68, 0xEE, 0, 0, 1, 0x06, 0x05, 0, 0, 1, 0x65,
+                0x88, 0x84
+            ]
+        );
+        assert_eq!(
+            j[1],
+            [0, 0, 0, 1, 0x41, 0x9A, 0x01, 0, 0, 1, 0x41, 0x00, 0x5A],
+            "2. rez toho istého obrazu"
+        );
+        assert_eq!(j[2], [0, 0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x01, 0x9E, 0x02]);
+        assert_eq!(j.concat(), t, "nič sa nestratí");
+    }
+
+    /// A13: odtlačky od CI – presná snímka, chybné rady makroblokov, prehodené poradie.
+    #[test]
+    fn odtlacky_snimok_a_rady_makroblokov() {
+        let (s, v) = (32, 40); // 3 rady makroblokov, posledný neúplný (8 riadkov)
+        let a = vzor(s, v, 0);
+        let b = vzor(s, v, 1);
+        let text = |o: &[&Obraz]| {
+            let mut t = format!("ROZMER {s} {v}\n");
+            for x in o {
+                let h = odtlacok_snimky(&x.y, &x.cb, &x.cr, s, v);
+                let hx = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+                t += &format!(
+                    "{} {}\n",
+                    hx(&h.cely),
+                    h.rady.iter().map(|r| hx(r)).collect::<Vec<_>>().join(" ")
+                );
+            }
+            t
+        };
+        let o = OdtlackyToku::z_textu(&text(&[&a, &b])).expect("text CI");
+        assert_eq!((o.sirka, o.vyska, o.snimky.len(), o.snimky[0].rady.len()), (32, 40, 2, 3));
+        assert_eq!(o.porovnaj_snimku(0, &a.y, &a.cb, &a.cr, true), (true, (0, 0), None));
+        let mut zla = a.clone();
+        zla.y[17 * s + 3] ^= 1; // rad makroblokov 1
+        zla.cb[18 * 16 + 2] ^= 1; // Cb riadok 18 = rad makroblokov 2 (neúplný)
+        let (ok, najbl, chyba) = o.porovnaj_snimku(0, &zla.y, &zla.cb, &zla.cr, true);
+        assert_eq!((ok, najbl), (false, (0, 2)));
+        assert!(
+            chyba
+                .as_deref()
+                .is_some_and(|c| c
+                    .starts_with("snímka 1: odtlačok ≠ FFmpeg (2 z 3 radov makroblokov s rozdielom: 1–2;")),
+            "{chyba:?}"
+        );
+        let (ok, najbl, chyba) = o.porovnaj_snimku(0, &b.y, &b.cb, &b.cr, true);
+        assert_eq!((ok, najbl), (false, (1, 0)));
+        assert!(chyba.is_some_and(|c| c.contains("presne zodpovedá snímke 2 toku")));
+        assert_eq!(useky(&[0, 1, 2, 3, 17, 19, 20]), "0–3, 17, 19–20");
+        assert!(OdtlackyToku::z_textu("ROZMER 32 40\nzz\n").is_none());
+    }
 
     #[test]
     fn exp_golomb_a_ochrana_pred_emulaciou() {

@@ -722,6 +722,9 @@ fn rychlost_siete(mbs: u32) -> String {
 /// skúška nedobehla (krabička zamrzla alebo sa reštartovala) – skúška sa vynechá, aby sa štart nezacyklil.
 #[cfg(target_pointer_width = "64")]
 const POISTKA_VIDEA: &str = "VIDEO-BEZI.TXT";
+/// A13: skutočné toky H.264 z x264 a odtlačky ich snímok z CI (`<meno>.h264` + `<meno>.odtlacky`).
+#[cfg(target_pointer_width = "64")]
+const TOKY_H264: &str = "/usr/share/orchidea/h264";
 
 /// R244: tepelný pokus (9 fáz po 15 min, 2 h 15 min) robí karta sama len vtedy, keď ho táto verzia potrebuje
 /// (zmena chladu, ovládačov obrazu alebo periférií) – inak **rýchla skúška**: video, zvuk, HEVC a záverečný záznam
@@ -857,6 +860,54 @@ fn spusti_skusku_videa(
                     let nove = jadro.as_mut().map(kmsg_nove).unwrap_or_default();
                     let vynechane = nove.len().saturating_sub(40);
                     for r in nove.into_iter().take(40) {
+                        pridaj(format!("  jadro: {r}"));
+                    }
+                    if vynechane > 0 {
+                        pridaj(format!("  jadro: … a ďalších {vynechane} hlásení"));
+                    }
+                }
+            }
+            // A13 (žiadosť B, #20): skutočné toky x264 (High, B-snímky, CABAC, odblokovanie) – každá snímka proti
+            // odtlačku z dekódovania nezávislým dekodérom v CI; ukáže prvú chybnú snímku a rady makroblokov s rozdielom
+            if d.vie(v4l2::H264) {
+                for (tok, odt) in video::toky_x264(Path::new(TOKY_H264)) {
+                    let meno = tok.file_stem().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
+                    let (Ok(data), Some(cakane)) = (
+                        fs::read(&tok),
+                        fs::read_to_string(&odt).ok().and_then(|t| video::OdtlackyToku::z_textu(&t)),
+                    ) else {
+                        pridaj(format!("H.264 x264 {meno}: súbor toku alebo odtlačkov sa nedá prečítať"));
+                        continue;
+                    };
+                    let jednotky = video::jednotky_h264(&data);
+                    pridaj(format!(
+                        "H.264 x264 {meno} {}×{}: skúška – {} snímok, {} prístupových jednotiek ({} B), odtlačky \
+                         snímok z FFmpeg",
+                        cakane.sirka,
+                        cakane.vyska,
+                        cakane.snimky.len(),
+                        jednotky.len(),
+                        data.len()
+                    ));
+                    let mut jadro = kmsg_od_konca();
+                    let ladenie = ladenie_vdec(true);
+                    match v4l2::skus_s(
+                        &d.cesta,
+                        v4l2::H264,
+                        &jednotky,
+                        &cakane,
+                        Duration::from_secs(30),
+                        true,
+                    ) {
+                        Ok(v) => pridaj(format!("H.264 x264 {meno}: {}", v.popis(cakane.snimky.len()))),
+                        Err(e) => pridaj(format!("H.264 x264 {meno}: chyba – {e}")),
+                    }
+                    if ladenie {
+                        ladenie_vdec(false);
+                    }
+                    let nove = jadro.as_mut().map(kmsg_nove).unwrap_or_default();
+                    let vynechane = nove.len().saturating_sub(20);
+                    for r in nove.into_iter().take(20) {
                         pridaj(format!("  jadro: {r}"));
                     }
                     if vynechane > 0 {
