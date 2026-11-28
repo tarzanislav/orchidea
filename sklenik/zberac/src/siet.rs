@@ -40,6 +40,8 @@ pub struct Zberac {
     pub server: bool,
     /// A11 (PC): server beží – krabičkám neodpovedá PC, ale server (na krabičky odpovedá vždy len jeden).
     pub server_nazive: std::sync::atomic::AtomicBool,
+    /// A3: posledné spojenie každej krabičky (hlásenie krabičky, ktorá sa dlho neozvala).
+    pub spojenia: crate::spojenia::Spojenia,
 }
 
 impl std::fmt::Debug for Zberac {
@@ -176,6 +178,15 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 return;
             }
         };
+        // A3: krabička sa ozvala (nie záložný zberač na PC pri synchronizácii)
+        if !matches!(sprava.pole("ziadost"), Some("zoznam" | "subor" | "odtlacok" | "nahraj")) {
+            let kto = z.sklad.kto(&sprava);
+            let cas = crate::sklad::cas_text((z.cas)());
+            if let Some(t) = z.spojenia.ozvala_sa(&kto, std::time::Instant::now(), &cas) {
+                let _ = z.sklad.zapis_do_prehladu(&format!("{cas} · {t}"));
+                (z.hlas)(&t);
+            }
+        }
         // R264: žiadosti o aktualizáciu sa neukladajú ako záznamy
         let (ramec, popis) = match sprava.pole("ziadost") {
             Some("popis" | "kus") => {

@@ -16,6 +16,7 @@
 mod aktualizacia;
 mod siet;
 mod sklad;
+mod spojenia;
 mod synchronizacia;
 mod zoznam;
 
@@ -335,7 +336,26 @@ fn main() {
         }),
         server,
         server_nazive: Default::default(),
+        spojenia: Default::default(),
     });
+    // A3: správy o spojení – raz za minútu ohlási krabičku, ktorá sa neozvala 30 min (každú raz)
+    {
+        let (z, hlas) = (z.clone(), hlas.clone());
+        let _ = std::thread::Builder::new().name("spojenia".into()).spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                let teraz = std::time::Instant::now();
+                if !z.server && z.server_nazive.load(std::sync::atomic::Ordering::Relaxed) {
+                    z.spojenia.posun_vsetky(teraz);
+                    continue;
+                }
+                for t in z.spojenia.chybajuce(teraz, spojenia::TICHO) {
+                    let _ = z.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z.cas)())));
+                    hlas(&t);
+                }
+            }
+        });
+    }
     if server {
         hlas(&format!(
             "rola: server zberača (A11) – odpovedá krabičkám aj záložnému zberaču na PC · priečinok {}",
@@ -475,6 +495,7 @@ mod skusky {
             hlas: Box::new(|_| {}),
             server: true,
             server_nazive: Default::default(),
+            spojenia: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -533,6 +554,7 @@ mod skusky {
             hlas: Box::new(|_| {}),
             server: false,
             server_nazive: Default::default(),
+            spojenia: Default::default(),
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -589,6 +611,7 @@ mod skusky {
             hlas: Box::new(|_| {}),
             server: false,
             server_nazive: Default::default(),
+            spojenia: Default::default(),
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
