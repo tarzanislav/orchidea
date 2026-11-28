@@ -2748,6 +2748,9 @@ pub fn spusti() {
                 Some(nosic) => crate::server_zberaca::spusti(&nosic.oddiel, n.zberac, hlas),
                 None => hlas("server zberača: karta na zápis sa nenašla"),
             }
+            // R264: server nemeria, takže meranie nikdy nedobehne – na nové verzie sa pýta hneď (vlastného zberača)
+            // (28. 11. 2026: krabičky 01–06 dostali 457a024 o 22:49, server ostal na 70c86f6)
+            crate::aktualizacia::meranie_hotove();
         }
         // R247: zberač meraní – karta s kľúčom domácnosti (zapísaná ORCHIDEA Zapisovačom od R247)
         if pid1

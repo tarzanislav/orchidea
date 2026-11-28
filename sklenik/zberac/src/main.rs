@@ -32,15 +32,55 @@ fn cas() -> sklad::Cas {
     }
     #[cfg(not(windows))]
     {
-        utc()
+        // server zberača (RPi č. 7): stredoeurópsky čas ako PC vlastníka – denník servera sa s denníkom PC zhoduje
+        let s = unix_s();
+        z_unix(s + stredoeuropsky_posun_s(s))
     }
 }
 
-/// Čas UTC zo systémových hodín (mimo Windows – skúšky).
 #[cfg_attr(windows, allow(dead_code))]
+fn unix_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Posun stredoeurópskeho času voči UTC (s): SEČ +1 h, letný čas SELČ +2 h od poslednej nedele v marci 1:00 UTC do
+/// poslednej nedele v októbri 1:00 UTC (smernica 2000/84/ES). Hodiny pred nastavením zo siete (rok 1970) bez posunu.
+#[cfg_attr(windows, allow(dead_code))]
+fn stredoeuropsky_posun_s(s: u64) -> u64 {
+    let (r, ..) = z_unix(s);
+    if r < 2000 {
+        return 0;
+    }
+    // posledná nedeľa mesiaca m (31 dní) o 1:00 UTC v sekundách od 1970
+    let posledna_nedela = |m: u32| -> u64 {
+        let d31 = dni_od_1970(r, m, 31);
+        let den_tyzdna = (d31 + 4).rem_euclid(7); // 1. 1. 1970 bol štvrtok (4), nedeľa = 0
+        ((d31 - den_tyzdna) * 86_400 + 3600) as u64
+    };
+    if s >= posledna_nedela(3) && s < posledna_nedela(10) { 7200 } else { 3600 }
+}
+
+/// Počet dní od 1. 1. 1970 (algoritmus H. Hinnanta „days from civil“).
+#[cfg_attr(windows, allow(dead_code))]
+fn dni_od_1970(r: i32, m: u32, d: u32) -> i64 {
+    let r = i64::from(r) - i64::from(m <= 2);
+    let era = r.div_euclid(400);
+    let yoe = r - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Čas UTC zo systémových hodín (skúšky).
+#[cfg_attr(not(test), allow(dead_code))]
 fn utc() -> sklad::Cas {
-    let s =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    z_unix(unix_s())
+}
+
+/// Občiansky dátum a čas zo sekúnd od 1970.
+#[cfg_attr(windows, allow(dead_code))]
+fn z_unix(s: u64) -> sklad::Cas {
     let (dni, sek) = ((s / 86_400) as i64, s % 86_400);
     // občiansky dátum z počtu dní (algoritmus H. Hinnanta, „days from civil“ naopak)
     let z = dni + 719_468;
@@ -535,6 +575,21 @@ mod skusky {
         let mut cudzi =
             synchronizacia::SietovyServer { adresa, kluc: [1; 32], nonce: synchronizacia::Nonce::default() };
         assert!(synchronizacia::synchronizuj(&mut cudzi, &dp).is_err());
+    }
+
+    #[test]
+    fn stredoeuropsky_cas() {
+        // 28. 11. 2026 21:22:22 UTC → 22:22:22 SEČ; 29. 3. 2026 (posledná nedeľa marca) 1:00 UTC → SELČ
+        assert_eq!(z_unix(1_795_900_942 + stredoeuropsky_posun_s(1_795_900_942)), (2026, 11, 28, 22, 22, 22));
+        assert_eq!(dni_od_1970(2026, 3, 29), 20_541);
+        let zmena = 20_541 * 86_400 + 3600;
+        assert_eq!(stredoeuropsky_posun_s(zmena - 1), 3600);
+        assert_eq!(stredoeuropsky_posun_s(zmena), 7200);
+        // 25. 10. 2026 (posledná nedeľa októbra) 1:00 UTC → späť SEČ
+        let spat = dni_od_1970(2026, 10, 25) as u64 * 86_400 + 3600;
+        assert_eq!((stredoeuropsky_posun_s(spat - 1), stredoeuropsky_posun_s(spat)), (7200, 3600));
+        assert_eq!(stredoeuropsky_posun_s(2), 0, "hodiny pred nastavením zo siete");
+        assert_eq!(z_unix(0), (1970, 1, 1, 0, 0, 0));
     }
 
     #[test]
