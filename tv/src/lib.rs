@@ -1,0 +1,20 @@
+//! Obrazovka TV krabičky – **domovská obrazovka TV (Domov)** v usporiadaní mozaika dlaždíc (Mozaika, výber vlastníka
+//! 28. 11. 2026) a **model ovládania diaľkovým ovládačom**.
+//!
+//! Rozhranie pre správcu systému (KLÍČ, úlohy A8 a A14): KLÍČ posiela [`Udalost`] – kláves ovládača ([`Kluc`],
+//! z CEC alebo IR), údaje Domova ([`UdajeDomova`]: čas, dátum, meniny, počasie, pokračovanie, zdroje) – a dostane
+//! [`Akcia`]: čo prekresliť a čo má systém urobiť (spustiť aplikáciu, pokračovať vo filme, vypnúť …). Obraz pre KMS
+//! kreslí táto knižnica (balík `vzhlad`); KLÍČ ho len zobrazí.
+//!
+//! **Chladný systém:** obrazovka nemá vlastný časovač ani animáciu v nečinnosti – mení sa len po udalosti; akcia
+//! hovorí, či a ktorú oblasť treba prekresliť (hodiny raz za minútu = len panel Dnes).
+//!
+//! Pohyb zamerania je **priestorový** ([`navigacia`]): šípka vyberie najbližší prvok v danom smere podľa polohy na
+//! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
+
+pub mod domov;
+pub mod navigacia;
+pub mod udalosti;
+
+pub use domov::{Domov, PrvokDomova};
+pub use udalosti::{Akcia, Kluc, UdajeDomova, Udalost};

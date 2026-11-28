@@ -1,0 +1,15 @@
+[package]
+name = "orchidea-tv"
+description = "Obrazovka TV krabičky – domovská obrazovka TV (Domov) a model ovládania diaľkovým ovládačom; rozhranie pre správcu systému ORCHIDEA OS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 3
+
+[dependencies]
+orchidea-vzhlad.workspace = true

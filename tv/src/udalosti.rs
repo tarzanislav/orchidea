@@ -1,0 +1,151 @@
+//! Udalosti od správcu systému (KLÍČ) pre obrazovku TV a akcie, ktoré obrazovka vráti.
+
+use crate::navigacia::Obdlznik;
+use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
+
+/// Kláves diaľkového ovládača. Prevod z CEC (príkazy User Control Pressed) a z IR robí KLÍČ (úloha A8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kluc {
+    Hore,
+    Dole,
+    Vlavo,
+    Vpravo,
+    /// potvrdiť (OK, Select)
+    Ok,
+    /// späť (návrat na predošlú obrazovku)
+    Spat,
+    /// domov (domovská obrazovka TV)
+    Domov,
+    /// ponuka (Menu)
+    Ponuka,
+}
+
+/// Miestny čas (z hodín systému, SNTP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cas {
+    pub hodina: u8,
+    pub minuta: u8,
+}
+
+/// Dátum; `den_v_tyzdni` 1 = pondelok … 7 = nedeľa (ISO 8601).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Datum {
+    pub rok: u16,
+    pub mesiac: u8,
+    pub den: u8,
+    pub den_v_tyzdni: u8,
+}
+
+/// Stav počasia (zjednodušený z kódu služby – prevod robí A14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StavPocasia {
+    Jasno,
+    Polojasno,
+    Zamracene,
+    Hmla,
+    Dazd,
+    Sneh,
+    Burka,
+}
+
+/// Jeden deň predpovede.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DenPredpovede {
+    pub den_v_tyzdni: u8,
+    pub stav: StavPocasia,
+    pub max_c: i16,
+    pub min_c: i16,
+}
+
+/// Počasie pre zvolenú obec (len ak používateľ zadal miesto – inak sa nič neposiela).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pocasie {
+    pub obec: String,
+    pub teplota_c: i16,
+    pub stav: StavPocasia,
+    pub predpoved: Vec<DenPredpovede>,
+}
+
+/// Rozpozeraný film alebo diel – karta „Pokračovať v pozeraní“.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pokracovanie {
+    pub nazov: String,
+    /// pozretá časť 0–1
+    pub postup: f32,
+    /// zostávajúci čas v sekundách
+    pub zostava_s: u32,
+    /// náhľad – snímka z videa (0xRRGGBB, šírka, výška); `None` = náhľad ešte nie je
+    pub nahlad: Option<(Vec<u32>, usize, usize)>,
+}
+
+/// Zdroj médií.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DruhZdroja {
+    UsbKluc,
+    Karta,
+    DomacaSiet,
+    Stiahnute,
+}
+
+impl DruhZdroja {
+    pub const VSETKY: [DruhZdroja; 4] =
+        [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::DomacaSiet, DruhZdroja::Stiahnute];
+
+    /// Ikona zdroja.
+    pub fn ikona(self) -> Aplikacia {
+        match self {
+            DruhZdroja::UsbKluc => Aplikacia::UsbKluc,
+            DruhZdroja::Karta => Aplikacia::Karta,
+            DruhZdroja::DomacaSiet => Aplikacia::DomacaSiet,
+            DruhZdroja::Stiahnute => Aplikacia::Stiahnute,
+        }
+    }
+}
+
+/// Údaje Domova od systému (A14). Mená v meninách dodá kalendár mien (A); jazyk textov rieši lokalizácia (R9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UdajeDomova {
+    pub cas: Cas,
+    pub datum: Datum,
+    /// meniny podľa slovenského a českého kalendára
+    pub meniny_sk: Vec<String>,
+    pub meniny_cz: Vec<String>,
+    /// `None` = miesto nie je zadané → výzva „Počasie – nastaviť“
+    pub pocasie: Option<Pocasie>,
+    pub pokracovanie: Vec<Pokracovanie>,
+    /// pripojené zdroje (nepripojené sa zobrazia tlmene a nedajú sa otvoriť)
+    pub zdroje: Vec<(DruhZdroja, bool)>,
+    /// nainštalované aplikácie v poradí na Domove (bez „Všetky“ – tú pridá obrazovka)
+    pub aplikacie: Vec<Aplikacia>,
+}
+
+/// Udalosť pre obrazovku TV.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Udalost {
+    Kluc(Kluc),
+    /// nová minúta (KLÍČ posiela raz za minútu – obrazovka nemá vlastný časovač)
+    Minuta(Cas, Datum),
+    /// nové údaje Domova (počasie, pokračovanie, zdroje, aplikácie)
+    Udaje(Box<UdajeDomova>),
+}
+
+/// Čo má systém urobiť po udalosti.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Akcia {
+    /// nič sa nezmenilo – neprekresľovať (chladný systém)
+    Nic,
+    /// prekresliť oblasť obrazovky (body 1920 × 1080; pri 4K × 2)
+    Prekresli(Obdlznik),
+    /// spustiť aplikáciu (LÝRA, živá TV, fotografie, … aj Nastavenia, Stav krabičky, Aktualizácie)
+    Spusti(Aplikacia),
+    /// pokračovať v pozeraní položky `i` z `UdajeDomova::pokracovanie`
+    Pokracuj(usize),
+    OtvorZdroj(DruhZdroja),
+    /// zoznam všetkých aplikácií
+    VsetkyAplikacie,
+    /// výber miesta pre počasie (prvé spustenie) alebo podrobnosti počasia
+    Pocasie,
+    PridatModul,
+    /// vypnúť – KLÍČ sa opýta na potvrdenie, potom TV do pohotovosti cez CEC
+    Vypnut,
+}

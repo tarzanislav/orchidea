@@ -101,6 +101,13 @@ name = "orchidea-teplo"
 version = "0.1.0"
 
 [[package]]
+name = "orchidea-tv"
+version = "0.1.0"
+dependencies = [
+ "orchidea-vzhlad",
+]
+
+[[package]]
 name = "orchidea-vzhlad"
 version = "0.1.0"
 dependencies = [

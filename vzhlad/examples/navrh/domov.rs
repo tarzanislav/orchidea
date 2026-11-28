@@ -420,26 +420,8 @@ fn polozka_vedla(k: &mut Kreslic, t: &Tema, a: Aplikacia, x: f32, y: f32, s: f32
     k.text(a.meno(), x + s + 14.0, zakladna_v_strede(y, s, rez), rez, t.text);
 }
 
-/// Rozloženie Mozaiky (body): panely Aplikácie, Dnes, Počasie, Pokračovať, Zdroje, Systém – jeden zdroj pre
-/// kreslenie aj skúšku „text vnútri panelov“.
-pub fn panely_mozaiky() -> [(f32, f32, f32, f32); 6] {
-    let g = 24.0;
-    let pravy_w = 640.0;
-    let lavy_w = XP - XL - g - pravy_w;
-    let px = XL + lavy_w + g;
-    let (ah, dh) = (528.0, 248.0);
-    let ky = YH + ah + g;
-    let kh = YD - ky;
-    let zh = (kh - g) / 2.0;
-    [
-        (XL, YH, lavy_w, ah),
-        (px, YH, pravy_w, dh),
-        (px, YH + dh + g, pravy_w, ah - dh - g),
-        (XL, ky, lavy_w, kh),
-        (px, ky, pravy_w, zh),
-        (px, ky + zh + g, pravy_w, zh),
-    ]
-}
+/// Rozloženie Mozaiky (body) – z `miery`, ten istý zdroj ako program obrazovky TV.
+pub use orchidea_vzhlad::miery::panely_mozaiky;
 
 const APLIKACIE_MOZAIKY: [Aplikacia; 7] = [
     Aplikacia::Lyra,

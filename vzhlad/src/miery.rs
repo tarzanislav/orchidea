@@ -228,6 +228,29 @@ pub fn na_mriezke(x: f32) -> bool {
     (x / MRIEZKA - (x / MRIEZKA).round()).abs() < 1e-4
 }
 
+/// Domovská obrazovka TV (Domov), návrh 2 – mozaika dlaždíc (Mozaika): panely Aplikácie, Dnes, Počasie, Pokračovať,
+/// Zdroje, Systém ako (x, y, šírka, výška) v bodoch 1920 × 1080 pri bežnej veľkosti písma. Jeden zdroj pre návrh
+/// (`examples/navrh/domov.rs`) aj program obrazovky (balík `tv`).
+pub fn panely_mozaiky() -> [(f32, f32, f32, f32); 6] {
+    let (xl, xp, yh, yd) = (TV_OKRAJ_X, 1920.0 - TV_OKRAJ_X, TV_OKRAJ_Y, 1080.0 - TV_OKRAJ_Y);
+    let g = 24.0;
+    let pravy_w = 640.0;
+    let lavy_w = xp - xl - g - pravy_w;
+    let px = xl + lavy_w + g;
+    let (ah, dh) = (528.0, 248.0);
+    let ky = yh + ah + g;
+    let kh = yd - ky;
+    let zh = (kh - g) / 2.0;
+    [
+        (xl, yh, lavy_w, ah),
+        (px, yh, pravy_w, dh),
+        (px, yh + dh + g, pravy_w, ah - dh - g),
+        (xl, ky, lavy_w, kh),
+        (px, ky, pravy_w, zh),
+        (px, ky + zh + g, pravy_w, zh),
+    ]
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
