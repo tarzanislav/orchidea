@@ -1089,17 +1089,61 @@ fn stav_jadra() -> String {
         &cmdline,
         Path::new("/dev/loop-control").exists(),
         Path::new("/dev/uinput").exists(),
+        pamat_cgroup2(),
     )
 }
 
-fn stav_jadra_z(fs_jadra: &str, cgroups: &str, cmdline: &str, loop_ok: bool, uinput: bool) -> String {
+/// Radič pamäti v cgroup v2 (ten používa hybrid, R403): `memory` v `cgroup.controllers` koreňa. Od jadra 6.11
+/// `/proc/cgroups` ukazuje len radiče pre cgroup v1 – bez `CONFIG_MEMCG_V1` tam pamäť vôbec nie je, hoci v2 ju má
+/// (03 RPi 3 B+ kovový chladič 29. 11. 2026: „✗ (nie je)“ pri `cgroup_enable=memory`). KLÍČ cgroup v2 inak
+/// nepripája – na chvíľu ho pripojí len na čítanie. `None` = cgroup v2 nie je.
+fn pamat_cgroup2() -> Option<bool> {
+    let citaj = |koren: &str| {
+        fs::read_to_string(format!("{koren}/cgroup.controllers"))
+            .ok()
+            .map(|t| t.split_whitespace().any(|r| r == "memory"))
+    };
+    if let Some(b) = citaj("/sys/fs/cgroup") {
+        return Some(b);
+    }
+    let bod = "/run/sklenik/cgroup-stav";
+    fs::create_dir_all(bod).ok()?;
+    let v = sys::pripoj_volby(
+        "cgroup2",
+        bod,
+        "cgroup2",
+        sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC,
+        None,
+    )
+    .ok()
+    .and_then(|_| {
+        let v = citaj(bod);
+        if sys::odpoj_s(bod, false).is_err() {
+            let _ = sys::odpoj_s(bod, true);
+        }
+        v
+    });
+    let _ = fs::remove_dir(bod);
+    v
+}
+
+fn stav_jadra_z(
+    fs_jadra: &str,
+    cgroups: &str,
+    cmdline: &str,
+    loop_ok: bool,
+    uinput: bool,
+    pamat_v2: Option<bool>,
+) -> String {
     let ma = |t: &str| fs_jadra.lines().any(|r| r.split_whitespace().last() == Some(t));
-    // /proc/cgroups: „memory <hierarchia> <počet> <zapnutý>“
-    let pamat = cgroups
-        .lines()
-        .find(|r| r.split_whitespace().next() == Some("memory"))
-        .and_then(|r| r.split_whitespace().nth(3))
-        .map(|z| z == "1");
+    // cgroup v2 rozhoduje; inak /proc/cgroups (jadrá pred 6.11): „memory <hierarchia> <počet> <zapnutý>“
+    let pamat = pamat_v2.or_else(|| {
+        cgroups
+            .lines()
+            .find(|r| r.split_whitespace().next() == Some("memory"))
+            .and_then(|r| r.split_whitespace().nth(3))
+            .map(|z| z == "1")
+    });
     let z = |b: bool| if b { "✓" } else { "✗" };
     format!(
         "hybrid – jadro: squashfs {} overlay {} ext4 {} loop {} uinput {} pamäť cgroup {}{}",
@@ -1882,6 +1926,13 @@ impl Riadenie {
             h = pred;
         }
         h.append(&mut self.hlasenia_cec);
+        // hybrid beží po HOTOVÉ merania – do záznamu sa jeho riadky nedostanú, preto aj zberaču (denník servera,
+        // `_prehlad.txt`; súkromná sieť domácnosti) – ako film A6. Jednotlivé zablokované otázky DNS nie, len súčet.
+        for (t, _) in &h {
+            if pre_zberaca(t) {
+                crate::zber::hlasenie(t);
+            }
+        }
         (krok, h)
     }
 
@@ -2385,6 +2436,12 @@ fn je_fat32(s: &[u8; 512]) -> bool {
     s[510] == 0x55 && s[511] == 0xAA && &s[82..90] == b"FAT32   "
 }
 
+/// Riadok hybridu aj pre zberača? Áno okrem jednotlivých zablokovaných otázok DNS (môže ich byť veľa – súčet príde
+/// na konci v riadku sprostredkovateľa DNS).
+fn pre_zberaca(t: &str) -> bool {
+    !t.contains("zablokované (hlásenia pádov):")
+}
+
 /// Priebeh prípravy pre obrazovku (vlákno prípravy → hlavná slučka).
 type Priebeh = Arc<std::sync::Mutex<Vec<String>>>;
 
@@ -2838,14 +2895,18 @@ mod skusky {
     fn riadok_o_jadre() {
         let fsj = "nodev\tsysfs\nnodev\ttmpfs\n\text4\n\tsquashfs\nnodev\toverlay\n";
         let cg = "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpu\t0\t1\t1\nmemory\t0\t1\t0\n";
-        let t = stav_jadra_z(fsj, cg, "console=tty1 rdinit=/init", true, false);
+        let t = stav_jadra_z(fsj, cg, "console=tty1 rdinit=/init", true, false, None);
         assert_eq!(t, "hybrid – jadro: squashfs ✓ overlay ✓ ext4 ✓ loop ✓ uinput ✗ pamäť cgroup ✗ (vypnutý)");
-        let t = stav_jadra_z("", "memory\t0\t1\t1\n", "panic=5 cgroup_enable=memory", false, true);
+        let t = stav_jadra_z("", "memory\t0\t1\t1\n", "panic=5 cgroup_enable=memory", false, true, None);
         assert!(
             t.contains("squashfs ✗") && t.contains("pamäť cgroup ✓") && t.ends_with("(karta 2ddf4df+)"),
             "{t}"
         );
-        assert!(stav_jadra_z("", "", "", false, false).contains("pamäť cgroup ✗ (nie je)"));
+        assert!(stav_jadra_z("", "", "", false, false, None).contains("pamäť cgroup ✗ (nie je)"));
+        // jadro 6.11+ bez CONFIG_MEMCG_V1: /proc/cgroups pamäť nemá, cgroup v2 áno (03 RPi 3 B+ 29. 11.)
+        let bez_v1 = "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpu\t0\t1\t1\n";
+        assert!(stav_jadra_z("", bez_v1, "", true, true, Some(true)).contains("pamäť cgroup ✓"));
+        assert!(stav_jadra_z("", cg, "", true, true, Some(false)).contains("pamäť cgroup ✗ (vypnutý)"));
     }
 
     #[test]
@@ -2917,6 +2978,13 @@ mod skusky {
         let k = nastavenie_loop(3, Path::new(&dlhe), false);
         assert_eq!(k.info.file_name[63], 0, "meno ukončené nulou");
         assert_eq!(k.info.flags & LO_FLAGS_READ_ONLY, 0);
+    }
+
+    #[test]
+    fn riadky_pre_zberaca() {
+        assert!(pre_zberaca("hybrid: sprostredkovateľ DNS: zablokované 6, preposlané 1, bez odpovede 0"));
+        assert!(pre_zberaca("hybrid: pamäť hybridu: najviac 338 MB"));
+        assert!(!pre_zberaca(&format!("hybrid: {}", Sprava::ZablokovaneDns("sentry.io".into()).popis())));
     }
 
     #[test]
