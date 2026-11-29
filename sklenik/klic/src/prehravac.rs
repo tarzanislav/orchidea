@@ -23,7 +23,7 @@
 //! ```text
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
-//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> stav=ok|chyba
+//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
 
@@ -69,6 +69,11 @@ pub struct Vysledok {
     /// A8: príkazy ovládača počas filmu.
     pub pauz: u32,
     pub posunov: u32,
+    /// Rozbor A6 (X96 29. 11.: zobrazených 526 z ~700): snímky zahodené hneď pri príchode z dekodéra (plná fronta,
+    /// pred cieľom posunu), udalosti obnovenia displeja, obnovenia bez novej snímky, chyby zápisu na rovinu.
+    pub zahodenych: u64,
+    pub obnoveni: u64,
+    pub bez_snimky: u64,
 }
 
 impl Vysledok {
@@ -76,7 +81,8 @@ impl Vysledok {
         let t = |x: Option<f64>| x.map_or("?".into(), |t| format!("{t:.1}"));
         format!(
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
-             opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} stav={stav}",
+             opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
+             zahodenych={} obnoveni={} bez_snimky={} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -91,6 +97,9 @@ impl Vysledok {
             self.zmien_zdroja,
             t(self.teplota.0),
             t(self.teplota.1),
+            self.zahodenych,
+            self.obnoveni,
+            self.bez_snimky,
         )
     }
 }
@@ -483,7 +492,10 @@ fn slucka(
                         PrijatieSnimky::Caka => {
                             drzane.insert(id, index);
                         }
-                        PrijatieSnimky::Zahod => d.vrat(index).map_err(|e| format!("dekodér: {e}"))?,
+                        PrijatieSnimky::Zahod => {
+                            v.zahodenych += 1;
+                            d.vrat(index).map_err(|e| format!("dekodér: {e}"))?
+                        }
                     }
                 }
                 UdalostDekodera::Chybna => v.chybnych += 1,
@@ -497,6 +509,7 @@ fn slucka(
         }
         if let Some(u) = udalosti.last() {
             posledna_udalost = Instant::now();
+            v.obnoveni += udalosti.len() as u64;
             if udalosti.iter().any(|u| u.prepnutie)
                 && let Some((_, nahradena)) = prepinana.take()
             {
@@ -529,7 +542,10 @@ fn slucka(
                         obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
                     }
                 },
-                _ => obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?,
+                _ => {
+                    v.bez_snimky += 1;
+                    obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?
+                }
             }
         } else if posledna_udalost.elapsed() > Duration::from_secs(2) {
             // obrazovka 2 s nehlási obnovenie (vypnutý výstup, zaseknuté prepnutie) – znova požiadať
@@ -811,7 +827,8 @@ mod skusky {
         assert_eq!(
             v.riadok("ok"),
             "FILM_VYSLEDOK cas_s=20.0 prvy_obraz_ms=180 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 \
-             opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 stav=ok"
+             opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 \
+             zahodenych=0 obnoveni=0 bez_snimky=0 stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
