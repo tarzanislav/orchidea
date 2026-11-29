@@ -685,7 +685,7 @@ jobs:
         shell: bash
         run: |
           kod=0
-          python3 -I sklenik/zberac/nastroje/over_export.py "$RUNNER_TEMP/export" > vysledok.md || kod=$?
+          python3 sklenik/zberac/nastroje/over_export.py "$RUNNER_TEMP/export" > vysledok.md || kod=$?
           tee -a "$GITHUB_STEP_SUMMARY" < vysledok.md
           exit $kod
 
