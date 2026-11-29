@@ -1,0 +1,113 @@
+# R278: karta ORCHIDEA OS s hybridným obrazom v JEDNOM súbore ZIP (vlastník 29. 11. 2026, 18:02 – „aby som kartu
+# napálil jedným razom“). Zoberie obraz karty z posledného úspešného behu karty na main (sklenik-rpi) a hybridný
+# obraz z posledného úspešného behu hybridu (hybrid-debian13-arm64), na prvý oddiel dá HYBRID.TXT a všetko zabalí
+# do artefaktu „sklenik-rpi-hybrid“:
+#   sklenik-rpi.img                   – obraz karty (Zapisovač ho zapíše a overí)
+#   HYBRID/debian13-arm64.sqfs        – Zapisovač ho po zápise skopíruje na nový druhý oddiel ORCHIDEA (R274, R278)
+#   HYBRID/balicky-verzie.txt         – verzie balíkov Debianu v obraze
+# Pred nahraním to isté urobí kód Zapisovača na riedkom disku 64 GB (sklenik-sadic, karta_s_hybridom_zo_zip)
+# a nezávislí rozhodcovia skontrolujú výsledok (sfdisk, fsck.fat, mtools, ovládač vfat jadra behúňa).
+# Hybridný obraz (Debian, GPL) ide len do artefaktu na 7 dní – verejné vydanie čaká na rozhodnutie vlastníka (Q2).
+name: Karta s hybridom – jeden ZIP (R278)
+
+on:
+  workflow_dispatch:
+    inputs:
+      program:
+        description: "HYBRID.TXT – program= (cesta v hybride); prázdne = bez HYBRID.TXT (hybrid sa nespustí sám)"
+        default: "/usr/bin/weston-simple-egl"
+        required: false
+  workflow_run:
+    workflows:
+      - "ORCHIDEA OS – univerzálna karta (Raspberry Pi, Odroid C4, TV krabičky)"
+      - "Hybridný obraz – Debian 13 arm64"
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: karta-hybrid
+  cancel-in-progress: true
+
+jobs:
+  zip:
+    name: R278 – karta s hybridom (obraz + HYBRID/ na druhý oddiel)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROGRAM: ${{ github.event_name == 'workflow_dispatch' && inputs.program || '/usr/bin/weston-simple-egl' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nástroje (mtools – nezávislá kontrola)
+        run: sudo apt-get install -y -q mtools > /dev/null
+      - name: Posledná úspešná karta a hybrid z main
+        run: |
+          posledny() {
+            gh run list -R "$GITHUB_REPOSITORY" --workflow "$1" --branch main --status success --limit 1 \
+              --json databaseId -q '.[0].databaseId'
+          }
+          karta=$(posledny sklenik.yml)
+          hybrid=$(posledny hybrid.yml)
+          test -n "$karta" && test -n "$hybrid"
+          gh run download "$karta" -R "$GITHUB_REPOSITORY" -n sklenik-rpi -D stiahnute/karta
+          gh run download "$hybrid" -R "$GITHUB_REPOSITORY" -n hybrid-debian13-arm64 -D stiahnute/hybrid
+          mkdir -p vystup/HYBRID
+          mv "$(find stiahnute/karta -name sklenik-rpi.img | head -1)" vystup/sklenik-rpi.img
+          mv "$(find stiahnute/hybrid -name 'hybrid-debian13-arm64.sqfs' | head -1)" vystup/HYBRID/debian13-arm64.sqfs
+          v=$(find stiahnute/hybrid -name balicky-verzie.txt | head -1)
+          [ -n "$v" ] && mv "$v" vystup/HYBRID/balicky-verzie.txt
+          {
+            echo "### R278 – karta s hybridom"
+            echo "- karta: beh [$karta](https://github.com/$GITHUB_REPOSITORY/actions/runs/$karta)"
+            echo "- hybrid: beh [$hybrid](https://github.com/$GITHUB_REPOSITORY/actions/runs/$hybrid)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: HYBRID.TXT na prvý oddiel karty
+        run: |
+          # prvý oddiel začína na sektore 8192 (sklenik.yml); HYBRID.TXT ostáva na prvom oddiele (R420)
+          if [ -n "$PROGRAM" ]; then
+            printf '# R278 – karta s hybridom: KLÍČ po štarte spustí tento program v hybride (obrazovku prevezme Weston)\nprogram=%s\n' \
+              "$PROGRAM" > HYBRID.TXT
+            mcopy -o -i vystup/sklenik-rpi.img@@$((8192 * 512)) HYBRID.TXT ::HYBRID.TXT
+            echo "- HYBRID.TXT: program=$PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          mdir -i vystup/sklenik-rpi.img@@$((8192 * 512)) :: | tail -3
+          ls -la vystup vystup/HYBRID
+      - name: Zabalenie ako artefakt CI (ZIP) – rovnaké mená, aké uvidí Zapisovač
+        run: cd vystup && zip -q -1 -r ../karta-hybrid.zip sklenik-rpi.img HYBRID && ls -la ../karta-hybrid.zip
+      - name: Kód Zapisovača na riedkom disku 64 GB + nezávislá kontrola
+        run: |
+          rustup toolchain install
+          d="$PWD/disk64.img"
+          SADIC_ZIP="$PWD/karta-hybrid.zip" SADIC_DISK="$d" SADIC_DISK_B=64000000000 \
+            cargo test --locked --release -p sklenik-sadic -- --ignored --nocapture karta_s_hybridom_zo_zip \
+            | grep -E "^KARTA|test result: ok. 1"
+          sfdisk -l "$d" | tail -2
+          st=$(sfdisk -d "$d" | sed -n 's/.*disk64.img2 : start= *\([0-9]*\),.*/\1/p')
+          test -n "$st"
+          o=$((st * 512))
+          minfo -i "$d@@$o" :: | grep -E 'disk label="ORCHIDEA   "'
+          l=$(sudo losetup -o "$o" -f --show "$d")
+          sudo fsck.fat -n "$l" | tail -1
+          sudo mkdir -p /mnt/r278 && sudo mount -t vfat -o ro "$l" /mnt/r278
+          cmp /mnt/r278/HYBRID/debian13-arm64.sqfs vystup/HYBRID/debian13-arm64.sqfs
+          [ ! -f vystup/HYBRID/balicky-verzie.txt ] || cmp /mnt/r278/HYBRID/balicky-verzie.txt vystup/HYBRID/balicky-verzie.txt
+          sudo umount /mnt/r278 && sudo losetup -d "$l"
+          echo "- druhý oddiel od sektora $st: fsck.fat bez chýb, hybridný obraz po bajtoch zhodný (jadro vfat)" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sklenik-rpi-hybrid
+          path: |
+            vystup/sklenik-rpi.img
+            vystup/HYBRID/
+          retention-days: 7
+          compression-level: 1

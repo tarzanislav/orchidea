@@ -444,6 +444,63 @@ pub fn priprav_obraz(cesta: &Path) -> io::Result<(PathBuf, bool)> {
     Ok((docasny, true))
 }
 
+/// Zapisovač s hlásením priebehu (hotové, spolu).
+struct SPriebehom<'a, W: Write + ?Sized> {
+    w: &'a mut W,
+    hotovo: u64,
+    spolu: u64,
+    priebeh: &'a mut dyn FnMut(u64, u64),
+}
+
+impl<W: Write + ?Sized> Write for SPriebehom<'_, W> {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let n = self.w.write(b)?;
+        self.hotovo += n as u64;
+        (self.priebeh)(self.hotovo, self.spolu);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.w.flush()
+    }
+}
+
+/// R278: ak je `obraz` ZIP so súbormi pod `HYBRID/` (karta s hybridným obrazom, karta-hybrid.yml), skopíruje ich
+/// na čerstvo vytvorený druhý oddiel `z` (KORENE – dlhé mená, súvislo, obe FAT) a overí CRC-32 každého súboru.
+/// Vráti počet súborov a bajtov; `None`, keď ZIP nie je alebo v ňom nie je `HYBRID/`.
+pub fn kopiruj_hybrid<D: Read + Write + Seek>(
+    disk: &mut D,
+    z: &sklenik_korene::oddiel::Zaznam,
+    obraz: &Path,
+    unix_s: i64,
+    priebeh: &mut dyn FnMut(u64, u64),
+) -> Result<Option<(usize, u64)>, String> {
+    use sklenik_korene::oddiel::{SuborNaOddiel, zapis_subory};
+    let mut f = File::open(obraz).map_err(|e| e.to_string())?;
+    let mut znacka = [0u8; 4];
+    if f.read(&mut znacka).map_err(|e| e.to_string())? != 4 || znacka != *b"PK\x03\x04" {
+        return Ok(None);
+    }
+    let vybrane: Vec<Polozka> = polozky(&mut f)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|p| p.meno.starts_with("HYBRID/") && !p.meno.ends_with('/'))
+        .collect();
+    if vybrane.is_empty() {
+        return Ok(None);
+    }
+    let subory: Vec<SuborNaOddiel> =
+        vybrane.iter().map(|p| SuborNaOddiel { cesta: p.meno.clone(), dlzka: p.velkost }).collect();
+    let spolu: u64 = subory.iter().map(|s| s.dlzka).sum();
+    let mut hotovo = 0u64;
+    let b = zapis_subory(disk, z, unix_s, &subory, &mut |i, w| {
+        let mut s = SPriebehom { w, hotovo, spolu, priebeh: &mut *priebeh };
+        let r = rozbal(&mut f, &vybrane[i], &mut s).map(|_| ());
+        hotovo = s.hotovo;
+        r
+    })?;
+    Ok(Some((subory.len(), b)))
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -462,6 +519,35 @@ mod skusky {
     }
 
     const DYNAMICKE: &str = "6360646266616563e7e0e4e2e6e1e5e3171014121611151397909492969195935750545256515553d7d0d4d2d6d1d5d33730343236313533b7b0b4b2b6b1b5b37770747276717573f7f0f4f2f6f1f5f30f080c0a0e090d0b8f888c8a8e898d8b4f484c4a4e494d4bcfc8cccacec9cdcb2f282c2a2e292d2bafa8acaaaea9adab6f686c6a6e696d6befe8eceaeee9edeb9f3071d2e42953a74d9f3173d6ec3973e7cd5fb070d1e2254b972d5fb172d5ea356bd7addfb071d3e62d5bb76ddfb173d7ee3d7bf7ed3f70f0d0e123478f1d3f71f2d4e93367cf9dbf70f1d2e52b57af5dbf71f3d6ed3b77efdd7ff0f0d1e3274f9f3d7ff1f2d5eb376fdfbdfff0f1d3e72f5fbf7dfff1f3d7ef3f7ffffd6718f5ffc8f6ff281805a360148c8251300a46c1281805a360148c8251300a46c1281805a380e620d8dbc7d5ef70afb7c2a386c90ace193989297987572a040564ea298c4a8d4a8d4a8d4a61950200";
+
+    /// R278: karta s hybridom z jedného ZIP-u tak ako v Zapisovači – obraz na začiatok riedkeho disku, druhý
+    /// oddiel (KORENE) a súbory `HYBRID/` naň; CI potom skontroluje fsck.fat, mtools a jadro (karta-hybrid.yml).
+    #[test]
+    #[ignore]
+    fn karta_s_hybridom_zo_zip() {
+        use sklenik_korene::oddiel;
+        let (Ok(z), Ok(d)) = (std::env::var("SADIC_ZIP"), std::env::var("SADIC_DISK")) else { return };
+        let velkost: u64 = std::env::var("SADIC_DISK_B").map_or(64_000_000_000, |v| v.parse().unwrap());
+        let mut f = File::open(&z).unwrap();
+        let zoznam = polozky(&mut f).unwrap();
+        let mut disk =
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&d).unwrap();
+        disk.set_len(velkost).unwrap();
+        let p = vyber_obraz(&zoznam).unwrap().clone();
+        rozbal(&mut f, &p, &mut disk).unwrap();
+        let zaznam = oddiel::vytvor(&mut disk, velkost / 512, 0x2780_0001, oddiel::MENOVKA_KARTY, &mut |d| {
+            d.sync_all()
+        })
+        .unwrap();
+        let mut posledny = (0, 0);
+        let (suborov, n) =
+            kopiruj_hybrid(&mut disk, &zaznam, Path::new(&z), 1_795_966_920, &mut |h, n| posledny = (h, n))
+                .unwrap()
+                .expect("v ZIP-e nie je priečinok HYBRID/");
+        assert_eq!(posledny, (n, n), "priebeh skončil na 100 %");
+        disk.sync_all().unwrap();
+        println!("KARTA obraz={} p2_zaciatok={} suborov={suborov} bajtov={n}", p.meno, zaznam.zaciatok);
+    }
 
     #[test]
     fn crc32_kontrolna_hodnota() {

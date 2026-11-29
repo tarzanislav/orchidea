@@ -332,6 +332,8 @@ pub enum Faza {
     Formatovanie,
     SkuskaZapis,
     SkuskaCitanie,
+    /// R278: súbory zo ZIP-u karty (napr. hybridný obraz) na druhý oddiel.
+    Kopirovanie,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -347,6 +349,7 @@ impl Faza {
             Faza::Formatovanie => "formátovanie",
             Faza::SkuskaZapis => "skúšobný zápis",
             Faza::SkuskaCitanie => "kontrola čítaním",
+            Faza::Kopirovanie => "kopírovanie na druhý oddiel",
         }
     }
 }
@@ -569,8 +572,17 @@ mod platforma {
         let skutocny = h2.dokonci();
         // R274: na karte ORCHIDEA OS druhý oddiel FAT32 „ORCHIDEA“ cez zvyšok karty (hybridný obraz, merania servera)
         // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
-        let druhy =
+        let mut druhy =
             (u.zapisovat && orchidea && skutocny == ocakavany).then(|| druhy_oddiel(&mut zariadenie, &d));
+        // R278: ZIP karty môže niesť aj súbory pre druhý oddiel (priečinok HYBRID/ – hybridný obraz); skopírujú sa
+        // na čerstvý druhý oddiel – kartu s hybridom tak vlastník zapíše jedným zápisom (29. 11. 2026, 18:02)
+        if let Some((text, Some(z))) = druhy.as_mut() {
+            let k = kopiruj_na_druhy(&mut zariadenie, z, std::path::Path::new(u.obraz), priebeh);
+            if !k.is_empty() {
+                *text += &format!(" · {k}");
+            }
+        }
+        let druhy = druhy.map(|(t, _)| t);
         if u.zapisovat {
             zariadenie.ohlas_nove_oddiely();
         }
@@ -628,19 +640,53 @@ mod platforma {
     }
 
     /// R274: druhý oddiel FAT32 `ORCHIDEA` za prvým oddielom karty (spoločný kód s KLÍČom – KORENE). Vráti popis
-    /// do zoznamu zapísaných kariet; chyba nezhodí zápis karty (obraz je už zapísaný a overený).
-    fn druhy_oddiel(zariadenie: &mut Disk, d: &InfoDisku) -> String {
+    /// do zoznamu zapísaných kariet a záznam oddielu; chyba nezhodí zápis karty (obraz je už zapísaný a overený).
+    fn druhy_oddiel(
+        zariadenie: &mut Disk,
+        d: &InfoDisku,
+    ) -> (String, Option<sklenik_korene::oddiel::Zaznam>) {
         use sklenik_korene::oddiel;
         if zariadenie.sektor != 512 {
-            return format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
+            return (format!("druhý oddiel nie – sektor {} B", zariadenie.sektor), None);
         }
         let cislo = oddiely::teraz() as u32;
         let mut p = DiskPrudom { d: zariadenie, poz: 0 };
         match oddiel::vytvor(&mut p, d.velkost / oddiel::SEKTOR, cislo, oddiel::MENOVKA_KARTY, &mut |p| {
             p.d.dokonci()
         }) {
-            Ok(z) => format!("druhý oddiel ORCHIDEA {}", disk::velkost(u64::from(z.dlzka) * oddiel::SEKTOR)),
-            Err(e) => format!("druhý oddiel nie – {e}"),
+            Ok(z) => (
+                format!("druhý oddiel ORCHIDEA {}", disk::velkost(u64::from(z.dlzka) * oddiel::SEKTOR)),
+                Some(z),
+            ),
+            Err(e) => (format!("druhý oddiel nie – {e}"), None),
+        }
+    }
+
+    /// R278: súbory pod `HYBRID/` zo ZIP-u obrazu na čerstvý druhý oddiel ([`zip::kopiruj_hybrid`]). Vráti popis
+    /// do zoznamu kariet; bez ZIP-u alebo bez takých súborov prázdny text.
+    fn kopiruj_na_druhy(
+        zariadenie: &mut Disk,
+        z: &sklenik_korene::oddiel::Zaznam,
+        obraz: &std::path::Path,
+        priebeh: &mut dyn FnMut(Faza, u64, u64),
+    ) -> String {
+        let vysledok = {
+            let mut p = DiskPrudom { d: &mut *zariadenie, poz: 0 };
+            zip::kopiruj_hybrid(&mut p, z, obraz, oddiely::teraz() as i64, &mut |h, n| {
+                priebeh(Faza::Kopirovanie, h, n)
+            })
+        };
+        let _ = zariadenie.dokonci();
+        match vysledok {
+            Ok(None) => String::new(),
+            Ok(Some((n, b))) => {
+                format!(
+                    "na druhý oddiel {n} {}, {}",
+                    if n == 1 { "súbor" } else { "súbory" },
+                    disk::velkost(b)
+                )
+            }
+            Err(e) => format!("súbory na druhý oddiel nie – {e}"),
         }
     }
 

@@ -975,6 +975,7 @@ fn text_fazy(f: Faza) -> &'static str {
         Faza::Formatovanie => "Formátujem…",
         Faza::SkuskaZapis => "Skúšobný zápis…",
         Faza::SkuskaCitanie => "Kontrola čítaním…",
+        Faza::Kopirovanie => "Kopírujem hybridný obraz na druhý oddiel…",
     }
 }
 
