@@ -266,6 +266,7 @@ unsafe extern "system" {
     fn SetWindowPos(h: Hwnd, za: Hwnd, x: i32, y: i32, w: i32, v: i32, priznaky: u32) -> i32;
     fn MoveWindow(h: Hwnd, x: i32, y: i32, w: i32, v: i32, prekresli: i32) -> i32;
     fn SetTimer(h: Hwnd, id: usize, ms: u32, f: *const c_void) -> usize;
+    fn KillTimer(h: Hwnd, id: usize) -> i32;
     fn GetSysColorBrush(index: i32) -> isize;
     fn GetSysColor(index: i32) -> u32;
     fn FindWindowW(trieda: *const u16, nazov: *const u16) -> Hwnd;
@@ -617,6 +618,10 @@ struct Stav {
     pas: Option<(String, Option<String>)>,
     v_oblasti: bool,
     bublina: bool,
+    /// R272: ikona odobratá pred inštaláciou novej verzie (proces sa o chvíľu zavrie) – kedy.
+    ikona_pred_instalaciou: Option<Instant>,
+    /// Ikona sa po neúspešnej výmene vrátila – v tomto behu sa už neodoberá (neblikala by).
+    ikona_vratena: bool,
     zoznamy: HashMap<i32, Vec<Vec<String>>>,
     stlpce: HashMap<i32, Vec<(String, i32)>>,
     texty: HashMap<i32, String>,
@@ -1595,6 +1600,35 @@ fn odober_ikonu(s: &mut Stav) {
     }
 }
 
+/// Časovač inštalácie (R272): kým inštalácia čaká, každých 250 ms.
+const CASOVAC_INSTALACIE: usize = 2;
+
+/// R272: inštaláciu novej verzie robí vlákno samoaktualizácie a proces potom ukončí – ikona pri hodinách by ostala
+/// ako „duch“ vedľa ikony novej verzie. Keď inštalácia začne, ikona sa odoberie; ak sa zberač do 10 s nezavrel
+/// (výmena sa nespustila), vráti sa.
+fn sleduj_instalaciu(s: &mut Stav) {
+    if !crate::aktualizacia::ziadost_instalacie() {
+        // SAFETY: časovač nášho okna (zrušenie neexistujúceho nevadí).
+        unsafe { KillTimer(s.hwnd, CASOVAC_INSTALACIE) };
+        return;
+    }
+    // SAFETY: časovač nášho okna (nastavenie znova len obnoví interval).
+    unsafe { SetTimer(s.hwnd, CASOVAC_INSTALACIE, 250, std::ptr::null()) };
+    let instaluje = crate::aktualizacia::stav_instalacie().is_some_and(|t| t.starts_with("inštalujem"));
+    match s.ikona_pred_instalaciou {
+        None if instaluje && s.v_oblasti && !s.ikona_vratena => {
+            odober_ikonu(s);
+            s.ikona_pred_instalaciou = Some(Instant::now());
+        }
+        Some(c) if c.elapsed().as_secs() >= 10 => {
+            s.ikona_pred_instalaciou = None;
+            s.ikona_vratena = true;
+            pridaj_ikonu(s);
+        }
+        _ => {}
+    }
+}
+
 /// Krížik: okno sa skryje, zberač beží ďalej (prvýkrát bublina pri hodinách).
 fn skry(s: &mut Stav) {
     // SAFETY: naše okno.
@@ -1799,12 +1833,21 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             0
         }
         WM_TIMER => {
-            if wp == 9 {
-                println!("okno: ❌ skúška okna nedobehla včas");
-                // SAFETY: koniec skúšky.
-                unsafe { PostQuitMessage(3) };
-            } else {
-                s_stavom(|s| obnov(s, false));
+            match wp {
+                9 => {
+                    println!("okno: ❌ skúška okna nedobehla včas");
+                    // SAFETY: koniec skúšky.
+                    unsafe { PostQuitMessage(3) };
+                }
+                CASOVAC_INSTALACIE => {
+                    s_stavom(sleduj_instalaciu);
+                }
+                _ => {
+                    s_stavom(|s| {
+                        sleduj_instalaciu(s);
+                        obnov(s, false)
+                    });
+                }
             }
             0
         }
@@ -2167,6 +2210,8 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 pas: None,
                 v_oblasti: false,
                 bublina: false,
+                ikona_pred_instalaciou: None,
+                ikona_vratena: false,
                 zoznamy: HashMap::new(),
                 stlpce: HashMap::new(),
                 texty: HashMap::new(),
