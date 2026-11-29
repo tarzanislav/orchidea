@@ -1,9 +1,9 @@
 # F6 (R417): IPTVnator pre skúšku hybridu v CI – oficiálny balík .deb pre arm64 z vydaní projektu na GitHube
 # (MIT; meno a logo sú ochranná známka autora – preto ho ORCHIDEA ďalej nešíri: v CI sa stiahne len na skúšku
 # a nikam sa nenahrá, na krabičku ho vlastník skopíruje sám z oficiálneho vydania do HYBRID/doplnky/).
-# sha256 prázdny = overí sa len podľa súhrnu, ktorý zverejňuje GitHub pri vydaní (digest); po prvom behu sa doplní.
+# sha256 – overený behom CI 46257333066 (zhodný so súhrnom, ktorý GitHub zverejňuje pri vydaní); CI overí oboje.
 repozitar=4gray/iptvnator
 verzia=0.25.0
 subor=iptvnator-0.25.0-linux-arm64.deb
-sha256=
+sha256=dc65f6b95e01d06d17e45dc6434a38a9d9ba4d1588234cc2a3d59f60087477d4
 program=/opt/IPTVnator/iptvnator
