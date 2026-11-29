@@ -24,13 +24,13 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+mod export;
 #[cfg(any(windows, test))]
 mod farby;
 #[cfg(any(windows, test))]
 mod grafy;
 #[cfg(any(windows, test))]
 mod namaha;
-mod export;
 #[cfg(windows)]
 mod okno;
 mod prehlad;
