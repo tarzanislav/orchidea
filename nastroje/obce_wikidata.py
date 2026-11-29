@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """A14: miestny zoznam krajov a obcí Slovenska a Česka so súradnicami pre počasie na domovskej obrazovke TV.
 
-Zdroj: Wikidata (licencia CC0 – voľné dielo), dotaz SPARQL: obce s kódom LAU 2 (P782, 12 znakov „SK…“, „CZ…“ –
-okresy majú kratší kód), súradnicami (P625) a krajom (P131 → územie s kódom ISO 3166-2 „SK-xx“, resp. „CZ-xx“,
-P300; Praha je obec aj kraj zároveň); bez zaniknutých (P576). Rovnaké meno v jednom kraji dostane okres v zátvorke.
+Zdroj: Wikidata (licencia CC0 – voľné dielo), dotaz SPARQL po krajoch: obce s kódom LAU (P782, „SK…“, „CZ…“; okresy
+majú tiež kód LAU – vynechajú sa podľa mena), súradnicami (P625) a krajom (P131 → kraj s kódom ISO 3166-2, P300;
+Praha je obec aj kraj zároveň); bez zaniknutých (P576). Rovnaké meno v jednom kraji dostane okres v zátvorke.
 Súradnice sa zaokrúhlia na 0,1° (~10 km) – presnejšie miesto sa nikam neposiela ani neukladá (súkromie,
 rozhodnutie vlastníka 28. 11. 2026 10:43).
 
@@ -35,16 +35,20 @@ SELECT ?kraj ?iso ?nazovKraja WHERE {
 }
 """
 
-# obce (LAU 2 – 12 znakov) jedného kraja (položka Wikidata) – po krajoch, aby dotaz Wikidata stihla (spoločný dotaz
+# obce (s kódom LAU) jedného kraja (položka Wikidata) – po krajoch, aby dotaz Wikidata stihla (spoločný dotaz
 # pre celé Česko končil 29. 11. 2026 opakovane 504)
 DOTAZ = """
-SELECT ?obec ?lau ?nazov ?suradnice WHERE {
+SELECT ?obec ?lau ?nazov ?suradnice ?nazovOkresu WHERE {
   ?obec wdt:P131+ wd:%(iso)s .
   ?obec wdt:P782 ?lau .
-  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
+  FILTER(STRSTARTS(?lau, "%(K)s"))
   ?obec wdt:P625 ?suradnice .
   FILTER NOT EXISTS { ?obec wdt:P576 [] }
   ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
+  OPTIONAL {
+    ?obec wdt:P131 ?okres . ?okres rdfs:label ?nazovOkresu .
+    FILTER(LANG(?nazovOkresu) = "%(j)s" && STRSTARTS(LCASE(?nazovOkresu), "okres "))
+  }
 }
 """
 
@@ -52,19 +56,11 @@ SELECT ?obec ?lau ?nazov ?suradnice WHERE {
 DOTAZ_OBEC_KRAJ = """
 SELECT ?obec ?lau ?nazov ?iso ?suradnice WHERE {
   ?obec wdt:P782 ?lau ; wdt:P300 ?iso ; wdt:P625 ?suradnice .
-  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
+  FILTER(STRSTARTS(?lau, "%(K)s"))
   ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
 }
 """
 
-# okresy (LAU 1 – 6 znakov; obec patrí do okresu podľa prvých 6 znakov svojho kódu LAU 2)
-DOTAZ_OKRESY = """
-SELECT ?lau ?nazov WHERE {
-  ?x wdt:P782 ?lau .
-  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 6)
-  ?x rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
-}
-"""
 
 # ozajstné kraje (vyššie územné celky SK – ISO 3166-2 SK-BC…SK-ZI; kraje CZ – CZ-10…CZ-80 alebo CZ-PR…CZ-ZL, nie
 # okresy CZ-xxx) a najmenší počet obcí, pod ktorým sa zoznam nezapíše (neúplná odpoveď Wikidata)
@@ -102,7 +98,6 @@ def main():
     riadky = set()
     pocty = {}
     for krajina, jazyk, kraje in (("SK", "sk", KRAJE_SK), ("CZ", "cs", KRAJE_CZ)):
-        okresy = {b["lau"]["value"]: b["nazov"]["value"] for b in dotaz(krajina, jazyk, DOTAZ_OKRESY)}
         obce = {}
         # kraje: položka Wikidata → meno (jeden kraj môže mať číselný aj písmenový kód – raz)
         polozky = {}
@@ -123,7 +118,10 @@ def main():
                 lat, lon = suradnice(b["suradnice"]["value"])
             except ValueError:
                 continue
-            okres = okresy.get(b["lau"]["value"][:6], "")
+            okres = b.get("nazovOkresu", {}).get("value", "")
+            # kód LAU majú aj okresy – tie nie sú obce
+            if b["nazov"]["value"].lower().startswith("okres "):
+                continue
             # jedna obec = jeden kraj (pri viacerých súradniciach prvá)
             obce.setdefault(b["obec"]["value"], (kraj, b["nazov"]["value"], lat, lon, okres))
         # rovnaké meno v jednom kraji → okres v zátvorke (napr. „Bezděkov (okres Klatovy)“)
