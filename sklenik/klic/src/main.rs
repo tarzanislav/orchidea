@@ -86,6 +86,7 @@ mod internet;
 #[cfg(target_os = "linux")]
 mod server_zberaca;
 // R271: druhý oddiel karty servera zberača pre merania
+#[cfg(target_os = "linux")]
 mod oddiel_merani;
 #[cfg(target_os = "linux")]
 mod zvuk;

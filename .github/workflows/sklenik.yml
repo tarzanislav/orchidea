@@ -315,11 +315,10 @@ jobs:
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
           cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
-          # R270/R271 PRECHOD (DOČASNE, 29. 11. 2026): karta servera zberača je plná (oddiel FAT 256 MiB, starý server
-          # drží tri balíky naraz). Kým server nemá R271 (vlastný druhý oddiel MERANIA na zvyšku karty), musí sa balík
-          # zmestiť do pár MB: len programy a skúšobný film A6, bez tokov HEVC, H.264 a zvuku (~11 MB namiesto
-          # 31,5 MB). Krabičky jeden cyklus nemerajú dekódovanie; po potvrdení servera sa PRECHOD=0 vráti.
-          PRECHOD=1
+          # R270/R271 PRECHOD: 29. 11. 2026 bol na jeden cyklus balík len s programami a filmom A6 (karta servera bola
+          # plná). Server od 12:58 píše na druhý oddiel MERANIA (1c0d2d9) – PRECHOD=0, celý balík. PRECHOD=1 len keby
+          # sa niekedy znova musel zmestiť starý server na plnej karte.
+          PRECHOD=0
           if [ "$PRECHOD" = 0 ]; then
             cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
             cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
