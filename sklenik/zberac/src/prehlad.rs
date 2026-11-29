@@ -210,10 +210,12 @@ pub struct ZapisanaKarta {
     pub meno: String,
     pub zberac: bool,
     pub odtlacok: String,
+    /// Koniec riadku od R274 (Zapisovač 29. 11.): „ORCHIDEA 59.5 GB“ alebo „nie – …“; starší riadok – prázdne.
+    pub druhy_oddiel: String,
 }
 
 /// Riadky `cas_unix=<s> · disk <číslo> (<model>, <zbernica>, <veľkosť>) · obraz <súbor> · meno <meno> · zberac áno|nie
-/// · odtlacok <hex>` – najnovšie prvé; chybné riadky sa preskočia.
+/// · odtlacok <hex>[ · druhý oddiel …]` – najnovšie prvé; chybné riadky sa preskočia.
 pub fn citaj_zapisane(text: &str) -> Vec<ZapisanaKarta> {
     let mut v: Vec<ZapisanaKarta> = text
         .lines()
@@ -233,6 +235,8 @@ pub fn citaj_zapisane(text: &str) -> Vec<ZapisanaKarta> {
                     k.zberac = x.trim() == "áno";
                 } else if let Some(x) = c.strip_prefix("odtlacok ") {
                     k.odtlacok = x.trim().into();
+                } else if let Some(x) = c.strip_prefix("druhý oddiel ") {
+                    k.druhy_oddiel = x.trim().into();
                 }
             }
             k.cas_unix = cas?;
@@ -241,6 +245,135 @@ pub fn citaj_zapisane(text: &str) -> Vec<ZapisanaKarta> {
         .collect();
     v.sort_by_key(|k| std::cmp::Reverse(k.cas_unix));
     v
+}
+
+/// Disk zapísanej karty pre ľudí (pripomienka vlastníka 29. 11.): „3 (Generic STORAGE DEVICE, USB, 62.3 GB)“ →
+/// „SD karta v čítačke kariet · 62,3 GB“; iný disk „Skúšobný disk · USB · 32,0 GB“. Pôvodný opis ostáva v tipe.
+pub fn popis_disku(disk: &str) -> String {
+    let vnutri = disk.split_once('(').and_then(|(_, x)| x.rsplit_once(')')).map(|(x, _)| x);
+    let Some(mut casti) = vnutri.map(|v| v.rsplitn(3, ", ")) else { return disk.trim().into() };
+    let (Some(velkost), Some(zbernica), Some(model)) = (casti.next(), casti.next(), casti.next()) else {
+        return disk.trim().into();
+    };
+    let (velkost, zbernica, model) = (ciarka(velkost.trim()), zbernica.trim(), model.trim());
+    let m = model.to_lowercase();
+    let slova: Vec<&str> = m.split(|c: char| !c.is_alphanumeric()).collect();
+    let citacka = ["storage device", "card reader", "card-reader", "cardreader", "reader"]
+        .iter()
+        .any(|x| m.contains(x))
+        || slova.iter().any(|s| matches!(*s, "sd" | "sdhc" | "sdxc" | "microsd" | "mmc"));
+    if citacka {
+        format!("SD karta v čítačke kariet · {velkost}")
+    } else if matches!(zbernica, "SD karta" | "MMC") {
+        format!("SD karta · {velkost}")
+    } else {
+        format!("{model} · {zbernica} · {velkost}")
+    }
+}
+
+/// Stĺpec „Druhý oddiel“: „ORCHIDEA 59.5 GB“ → „ORCHIDEA · 59,5 GB“, „nie – …“ ostane, starší riadok „–“.
+pub fn popis_druheho_oddielu(t: &str) -> String {
+    let t = t.trim();
+    if t.is_empty() {
+        return "–".into();
+    }
+    match t.strip_prefix("ORCHIDEA ") {
+        Some(v) => format!("ORCHIDEA · {}", ciarka(v.trim())),
+        None => ciarka(t),
+    }
+}
+
+// R275: verzie zo súboru `_verzie.txt` (server ho zapisuje do priečinka meraní, synchronizuje sa na PC) –
+// odtlačok a čas zostavenia (s od 1970). Okno ich načíta pri zmene súboru ([`nastav_verzie`]).
+thread_local! {
+    static VERZIE: std::cell::RefCell<Vec<(String, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Riadky `odtlačok | čas zostavenia | druh` (komentáre `#` a chybné riadky sa preskočia).
+pub fn rozober_verzie(text: &str) -> Vec<(String, u64)> {
+    text.lines()
+        .filter(|r| !r.trim_start().starts_with('#'))
+        .filter_map(|r| {
+            let mut c = r.split('|').map(str::trim);
+            let odtlacok = c.next().filter(|o| o.len() >= 7 && o.chars().all(|z| z.is_ascii_hexdigit()))?;
+            let cas = c.next()?.parse::<u64>().ok().filter(|&s| s > 0)?;
+            Some((odtlacok.to_ascii_lowercase(), cas))
+        })
+        .collect()
+}
+
+/// Nastaví verzie okna z textu `_verzie.txt`; `vlastna` – odtlačok a čas zostavenia tohto zberača (ak je známy).
+pub fn nastav_verzie(text: &str, vlastna: Option<(&str, u64)>) {
+    let mut v = rozober_verzie(text);
+    if let Some((o, c)) = vlastna.filter(|x| x.1 > 0 && x.0.len() >= 7) {
+        v.push((o.to_ascii_lowercase(), c));
+    }
+    VERZIE.with(|x| *x.borrow_mut() = v);
+}
+
+/// Čas zostavenia verzie podľa odtlačku (zhoda prvých 7 znakov – krátky aj dlhý odtlačok).
+fn cas_verzie(odtlacok: &str) -> Option<u64> {
+    let o = odtlacok.trim().to_ascii_lowercase();
+    if o.len() < 7 {
+        return None;
+    }
+    VERZIE.with(|v| {
+        v.borrow().iter().find(|(k, _)| k.starts_with(&o) || o.starts_with(k.as_str())).map(|x| x.1)
+    })
+}
+
+/// „29. 11. 16:42“ (miestny čas SEČ/SELČ), iný rok aj s rokom.
+fn datum_verzie(s: u64) -> String {
+    let c = miestny(s);
+    if c.0 == miestny(teraz_s()).0 {
+        format!("{}. {}. {:02}:{:02}", c.2, c.1, c.3, c.4)
+    } else {
+        format!("{}. {}. {} {:02}:{:02}", c.2, c.1, c.0, c.3, c.4)
+    }
+}
+
+/// Verzia pre človeka (R275, vlastník 29. 11. 17:29) – **jediné miesto**, kadiaľ idú všetky zobrazenia verzie
+/// v okne: dátum a čas zostavenia „29. 11. 16:42“; neznámy odtlačok ostane odtlačkom.
+pub fn popis_verzie(odtlacok: &str) -> String {
+    cas_verzie(odtlacok).map_or_else(|| odtlacok.trim().to_string(), datum_verzie)
+}
+
+/// Verzia s odtlačkom v zátvorke, kde je miesto (karta aktualizácií): „29. 11. 16:42 (2bd901c)“.
+pub fn popis_verzie_s_odtlackom(odtlacok: &str) -> String {
+    match cas_verzie(odtlacok) {
+        Some(s) => format!("{} ({})", datum_verzie(s), odtlacok.trim()),
+        None => odtlacok.trim().to_string(),
+    }
+}
+
+/// Číslo zariadenia zo začiatku mena „03 RPi 3 B+ kovový chladič“ (farba zariadenia v okne).
+pub fn cislo_zariadenia(meno: &str) -> Option<u32> {
+    let (c, zvysok) = meno.trim_start().split_once(' ')?;
+    (c.len() >= 2 && c.len() <= 3 && c.chars().all(|z| z.is_ascii_digit()) && !zvysok.trim().is_empty())
+        .then(|| c.parse().ok())
+        .flatten()
+}
+
+// ---------------------------------------------------------------- nastavenie zberača (zberac.txt)
+
+/// Riadok nastavenia zberača `kluc=hodnota` (súbor `%APPDATA%\ORCHIDEA\zberac.txt`).
+pub fn hodnota_nastavenia<'a>(text: &'a str, kluc: &str) -> Option<&'a str> {
+    text.lines().find_map(|r| r.trim().strip_prefix(kluc)?.strip_prefix('=')).map(str::trim)
+}
+
+/// Text nastavenia s riadkom `kluc=hodnota` – starý riadok toho kľúča sa nahradí, ostatné riadky (napr.
+/// `priecinok=`) ostanú bez zmeny.
+pub fn s_nastavenim(text: &str, kluc: &str, hodnota: &str) -> String {
+    let mut v: Vec<String> = text
+        .lines()
+        .filter(|r| r.trim().strip_prefix(kluc).is_none_or(|x| !x.starts_with('=')))
+        .map(String::from)
+        .collect();
+    while v.last().is_some_and(|r| r.trim().is_empty()) {
+        v.pop();
+    }
+    v.push(format!("{kluc}={hodnota}"));
+    v.join("\n") + "\n"
 }
 
 /// Skrátený odtlačok (prvých 12 znakov).
@@ -456,7 +589,9 @@ pub struct Meranie {
     pub zaznam: Option<PathBuf>,
 }
 
-/// Meno priečinka merania → (začiatok, verzia).
+/// Meno priečinka merania → (začiatok, odtlačok verzie). Za časom je verzia, ako ju poslala krabička (staršia
+/// „1c0d2d9“, od R275 „29. 11. 2026 17_12 · 7a74fa5“), potom môže byť „ – poznámka“ a „ (2)“; odtlačok je
+/// posledné slovo verzie.
 pub fn rozober_meno_merania(meno: &str) -> Option<(Cas, String)> {
     let b = meno.as_bytes();
     if b.len() < 16 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b'-' {
@@ -464,7 +599,13 @@ pub fn rozober_meno_merania(meno: &str) -> Option<(Cas, String)> {
     }
     let c = |od: usize, po: usize| meno.get(od..po)?.parse::<u32>().ok();
     let cas = (meno.get(0..4)?.parse().ok()?, c(5, 7)?, c(8, 10)?, c(11, 13)?, c(14, 16)?, 0);
-    let verzia = meno.get(16..).and_then(prve_slovo).unwrap_or("?");
+    let mut zvysok = meno.get(16..).unwrap_or("").trim();
+    if let Some((pred, n)) = zvysok.rsplit_once(" (")
+        && n.strip_suffix(')').is_some_and(|n| !n.is_empty() && n.chars().all(|z| z.is_ascii_digit()))
+    {
+        zvysok = pred;
+    }
+    let verzia = zvysok.split(" – ").next().unwrap_or("").split_whitespace().last().unwrap_or("?");
     Some((cas, verzia.into()))
 }
 
@@ -686,6 +827,116 @@ pub fn ukazovatele(zaznam: &str) -> Vec<String> {
     v
 }
 
+// ---------------------------------------------------------------- karta Grafy: rozbor záznamu
+
+/// Číslo zo záznamu (bodka aj čiarka): „41.0“, „32,9“.
+fn cislo(t: &str) -> Option<f64> {
+    let t = t.trim().replace(',', ".");
+    let v: f64 = t.parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// Čas krivky `m:ss` alebo `h:mm:ss` (ako `samomeranie::cas`) → sekundy.
+fn sekundy_krivky(t: &str) -> Option<u32> {
+    let c: Vec<u32> = t.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    match c[..] {
+        [m, s] if s < 60 => Some(m * 60 + s),
+        [h, m, s] if m < 60 && s < 60 => Some(h * 3600 + m * 60 + s),
+        _ => None,
+    }
+}
+
+/// Krivka teploty záznamu (sekundy od začiatku merania, °C) z tabuľky „KRIVKA TEPLOTY“ samomerania
+/// (`samomeranie::tabulka` – riadok `    0:32    37.0 °C   100 %   1400 /   600 MHz …`, platí posledná tabuľka).
+/// Záznam bez tabuľky: body z riadku súhrnu „teplota: 0. min 41.0 · 3. min 44.5 °C“. Bod bez snímača („–“) chýba.
+pub fn krivka_teploty(zaznam: &str) -> Vec<(u32, f64)> {
+    let riadky: Vec<&str> = zaznam.lines().map(str::trim).collect();
+    if let Some(i) = riadky.iter().rposition(|r| r.contains("KRIVKA TEPLOTY")) {
+        let mut v = Vec::new();
+        for r in riadky[i + 1..].iter().skip_while(|r| r.starts_with("čas")) {
+            let mut slova = r.split_whitespace();
+            let Some(s) = slova.next().and_then(sekundy_krivky) else { break };
+            if let Some(c) = slova.next().and_then(cislo) {
+                v.push((s, c));
+            }
+        }
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    let Some(r) = riadky.iter().rev().find(|r| r.starts_with("teplota: ")) else { return Vec::new() };
+    let slova: Vec<&str> = r.split_whitespace().collect();
+    slova
+        .windows(3)
+        .filter(|w| w[1] == "min")
+        .filter_map(|w| Some((w[0].strip_suffix('.')?.parse::<u32>().ok()? * 60, cislo(w[2])?)))
+        .collect()
+}
+
+/// Čo potrebujú grafy z jedného záznamu merania.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RozborZaznamu {
+    pub krivka: Vec<(u32, f64)>,
+    /// Najvyššia teplota merania (súhrn „najvyššia 57.0 °C“, inak najvyšší bod krivky).
+    pub najvyssia: Option<f64>,
+    /// HEVC 1080p, 4 vlákna (obr./s) – pri menej jadrách posledná rýchlosť v riadku.
+    pub hevc_1080: Option<f64>,
+}
+
+/// Rozbor záznamu pre karty Výsledky a Grafy.
+pub fn rozbor_zaznamu(zaznam: &str) -> RozborZaznamu {
+    let krivka = krivka_teploty(zaznam);
+    let riadky: Vec<&str> = zaznam.lines().map(str::trim).collect();
+    let najvyssia = riadky
+        .iter()
+        .rev()
+        .find_map(|r| r.strip_prefix("najvyššia ").and_then(|x| prve_slovo(x)).and_then(cislo))
+        .or_else(|| krivka.iter().map(|b| b.1).reduce(f64::max));
+    let hevc_1080 = riadky
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("film1080 ") && r.contains("bitová zhoda"))
+        .and_then(|r| {
+            slovo_za(r, "4 vlákna ").or_else(|| {
+                r.split(" · ")
+                    .filter(|c| c.ends_with(" obr./s"))
+                    .last()
+                    .and_then(|c| c.split_whitespace().rev().nth(1))
+            })
+        })
+        .and_then(cislo);
+    RozborZaznamu { krivka, najvyssia, hevc_1080 }
+}
+
+// ---------------------------------------------------------------- karta 4: denník pre ľudí
+
+/// Čas riadku denníka: „12:57:11“ dnes, inak „28. 11. 12:57:11“; neplatný čas (hodiny ešte nenastavené) „–“.
+pub fn cas_dennika(c: Cas, dnes: Den) -> String {
+    if !platny(c) {
+        "–".into()
+    } else if den(c) == dnes {
+        format!("{:02}:{:02}:{:02}", c.3, c.4, c.5)
+    } else {
+        format!("{}. {}. {:02}:{:02}:{:02}", c.2, c.1, c.3, c.4, c.5)
+    }
+}
+
+/// Text riadku denníka s menom krabičky ako „NN Názov“ (zo zoznamu zariadení) namiesto „01 Amediatech X96 Max
+/// Plus (02-00-00-00-00-01)“ – okno nikde neukazuje model z jadra ani MAC adresu. Riadok bez krabičky ostane.
+pub fn ludsky_riadok(t: &str, zoznam: &[Zariadenie]) -> String {
+    for oddelovac in ["): ", ") · "] {
+        if let Some((kto, zvysok)) = t.split_once(oddelovac) {
+            let kto = format!("{kto})");
+            let vnutri = kto.rsplit_once(" (").map(|(_, x)| x.trim_end_matches(')')).unwrap_or("");
+            if crate::zoznam::mac(vnutri).is_some() || crate::zoznam::seriove(vnutri).is_some() {
+                let sep = &oddelovac[1..];
+                return format!("{}{sep}{zvysok}", meno_krabicky(&kto, zoznam));
+            }
+        }
+    }
+    t.into()
+}
+
 // ---------------------------------------------------------------- karta 3: hlásenia krabičiek
 
 /// Hlásenie krabičky z prehľadu (`_prehlad.txt`, `_prehlad-servera.txt`).
@@ -703,24 +954,33 @@ fn riadok_prehladu(r: &str) -> Option<(Cas, &str, &str)> {
     Some((cas, kto, text.trim_end()))
 }
 
-/// Výsledok filmu pre ľudí z `FILM_VYSLEDOK cas_s=… zobrazenych=… stav=ok`.
+/// Výsledok filmu pre ľudí z `FILM_VYSLEDOK cas_s=… zobrazenych=… stav=ok` – dvojice kľúč=hodnota v ľubovoľnom
+/// poradí; nové polia (od 29. 11. `zahodenych`, `obnoveni`, `bez_snimky`) sa ukážu, ak sú v riadku.
 pub fn popis_filmu(t: &str) -> String {
     let Some(i) = t.find("FILM_VYSLEDOK") else { return t.into() };
     let pole = |k: &str| {
         t[i..].split_whitespace().find_map(|x| x.split_once('=').filter(|(a, _)| *a == k).map(|(_, b)| b))
     };
     let p = |k: &str| pole(k).unwrap_or("?");
-    format!(
-        "{}prehrávanie {} s · zobrazených {} z {} · vynechaných {} · chybných {} · teplota {} °C · stav {}",
-        &t[..i],
-        ciarka(p("cas_s")),
-        p("zobrazenych"),
-        p("paketov"),
-        p("vynechanych"),
-        p("chybnych"),
-        ciarka(p("teplota")).replace('-', " – "),
-        p("stav"),
-    )
+    let z = match pole("dekodovanych") {
+        Some(d) => format!("zobrazených {} z {d} dekódovaných", p("zobrazenych")),
+        None => format!("zobrazených {} z {}", p("zobrazenych"), p("paketov")),
+    };
+    let mut c = vec![format!("prehrávanie {} s", ciarka(p("cas_s"))), z];
+    for (k, nazov) in [
+        ("vynechanych", "vynechaných"),
+        ("chybnych", "chybných"),
+        ("zahodenych", "zahodených"),
+        ("obnoveni", "obnovení"),
+        ("bez_snimky", "bez snímky"),
+    ] {
+        if let Some(v) = pole(k) {
+            c.push(format!("{nazov} {v}"));
+        }
+    }
+    c.push(format!("teplota {} °C", ciarka(p("teplota")).replace('-', " – ")));
+    c.push(format!("stav {}", p("stav")));
+    format!("{}{}", &t[..i], c.join(" · "))
 }
 
 /// Posledné hlásenia krabičiek o skúške filmu (A6) a Domove (A8): pre každú krabičku posledný riadok filmu, posledný
@@ -981,7 +1241,22 @@ mod skusky {
             ("sklenik-rpi.img", "dielna", true)
         );
         assert!(!v[0].zberac);
+        assert_eq!(v[1].druhy_oddiel, "", "starší riadok bez druhého oddielu");
         assert_eq!(skrat(&v[1].odtlacok, 12), "0123456789ab…");
+        // R274: koniec riadku „ · druhý oddiel …“
+        let r = "cas_unix=5 · disk 3 (Generic STORAGE DEVICE, USB, 62.3 GB) · obraz o.img · meno – · zberac áno · \
+                 odtlacok ab · druhý oddiel ORCHIDEA 59.5 GB\r\n\
+                 cas_unix=4 · disk 3 (X, USB, 8.0 GB) · obraz o.img · meno – · zberac áno · odtlacok ab · druhý oddiel \
+                 nie – sektor 4096 B\r\n";
+        let v = citaj_zapisane(r);
+        assert_eq!(
+            (v[0].druhy_oddiel.as_str(), v[1].druhy_oddiel.as_str()),
+            ("ORCHIDEA 59.5 GB", "nie – sektor 4096 B")
+        );
+        assert_eq!(popis_druheho_oddielu(&v[0].druhy_oddiel), "ORCHIDEA · 59,5 GB");
+        assert_eq!(popis_druheho_oddielu(&v[1].druhy_oddiel), "nie – sektor 4096 B");
+        assert_eq!(popis_druheho_oddielu(""), "–");
+        assert_eq!(v[0].odtlacok, "ab");
         assert_eq!(skrat("ff", 12), "ff");
     }
 
@@ -1195,10 +1470,21 @@ ORCHIDEA OS – samomeranie č. 5 · záznam 3. minúty
         );
         assert_eq!(
             popis_filmu(&h[2].text),
-            "film (A6): prehrávanie 20,0 s · zobrazených 479 z 480 · vynechaných 1 · chybných 0 · teplota 45,1 – 48,0 °C · \
-             stav ok"
+            "film (A6): prehrávanie 20,0 s · zobrazených 479 z 480 dekódovaných · vynechaných 1 · chybných 0 · teplota \
+             45,1 – 48,0 °C · stav ok"
         );
         assert_eq!(popis_filmu("TV (A8): x"), "TV (A8): x");
+        // od 29. 11. tri nové polia pred „stav=“; poradie polí nevadí, starý riadok bez „dekodovanych“ tiež nie
+        let novy = "film (A6): FILM_VYSLEDOK stav=ok cas_s=20.0 paketov=480 dekodovanych=478 zobrazenych=470 \
+                    vynechanych=8 chybnych=0 teplota=41.2-43.0 zahodenych=2 obnoveni=1190 bez_snimky=3";
+        assert_eq!(
+            popis_filmu(novy),
+            "film (A6): prehrávanie 20,0 s · zobrazených 470 z 478 dekódovaných · vynechaných 8 · chybných 0 · \
+             zahodených 2 · obnovení 1190 · bez snímky 3 · teplota 41,2 – 43,0 °C · stav ok"
+        );
+        assert!(
+            popis_filmu("FILM_VYSLEDOK paketov=10 zobrazenych=9 stav=chyba").contains("zobrazených 9 z 10 ·")
+        );
     }
 
     #[test]
@@ -1251,6 +1537,134 @@ ORCHIDEA OS – samomeranie č. 5 · záznam 3. minúty
         fs::remove_file(&c).unwrap();
         assert!(s.obnov(&c, 100) && s.text.is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn verzie_pre_cloveka() {
+        // R275: `_verzie.txt` zo servera; 1795962671 = 29. 11. 2026 14:31:11 UTC = 15:31 SEČ
+        let t = "# ORCHIDEA – verzie (R275): odtlačok | čas zostavenia (s od 1970, UTC) | druh balíka\r\n\
+                 2bd901c | 1795962671 | klic\r\nzlý riadok\r\n7a74fa5 | 0 | zberac\r\n";
+        assert_eq!(rozober_verzie(t), vec![("2bd901c".into(), 1_795_962_671)]);
+        nastav_verzie(t, Some(("abcdef1234567890", 1_795_966_000)));
+        let rok = miestny(teraz_s()).0;
+        let datum =
+            |d: &str| if rok == 2026 { d.to_string() } else { d.replacen(". 11. ", ". 11. 2026 ", 1) };
+        assert_eq!(popis_verzie("2bd901c"), datum("29. 11. 15:31"));
+        assert_eq!(popis_verzie("2BD901C0123"), datum("29. 11. 15:31"), "dlhý odtlačok");
+        assert_eq!(popis_verzie_s_odtlackom("2bd901c"), datum("29. 11. 15:31") + " (2bd901c)");
+        assert_eq!(popis_verzie("abcdef1"), datum("29. 11. 16:26"), "vlastná verzia zberača");
+        assert_eq!(popis_verzie(" 1c0d2d9 "), "1c0d2d9", "neznámy odtlačok ostane");
+        assert_eq!(popis_verzie_s_odtlackom("1c0d2d9"), "1c0d2d9");
+        assert_eq!(popis_verzie("7a74fa5"), "7a74fa5", "čas 0 sa neberie");
+        assert_eq!(popis_verzie("vyvojova"), "vyvojova");
+        nastav_verzie("", None);
+        assert_eq!(popis_verzie("2bd901c"), "2bd901c");
+        // priečinok merania novej verzie KLÍČA (R275) – odtlačok je posledné slovo verzie
+        assert_eq!(
+            rozober_meno_merania("2026-11-29 17-30 29. 11. 2026 17_12 · 7a74fa5 – ventilátor (2)"),
+            Some(((2026, 11, 29, 17, 30, 0), "7a74fa5".into()))
+        );
+        assert_eq!(rozober_meno_merania("2026-11-29 17-30 29. 11. 2026 · 7a74fa5").unwrap().1, "7a74fa5");
+        assert_eq!(rozober_meno_merania("2026-11-29 13-00 1c0d2d9 – ventilátor").unwrap().1, "1c0d2d9");
+        assert_eq!(rozober_meno_merania("2026-11-29 13-00").unwrap().1, "?");
+    }
+
+    #[test]
+    fn disk_verzia_a_cislo_zariadenia() {
+        assert_eq!(
+            popis_disku("3 (Generic STORAGE DEVICE, USB, 62.3 GB)"),
+            "SD karta v čítačke kariet · 62,3 GB"
+        );
+        assert_eq!(
+            popis_disku("5 (Mass Storage Card Reader, USB, 31.9 GB)"),
+            "SD karta v čítačke kariet · 31,9 GB"
+        );
+        assert_eq!(popis_disku("2 (Generic- SD/MMC, USB, 15.9 GB)"), "SD karta v čítačke kariet · 15,9 GB");
+        assert_eq!(popis_disku("4 (Ľubovoľná karta, SD karta, 64.0 GB)"), "SD karta · 64,0 GB");
+        // „SSD“ nie je SD karta
+        assert_eq!(popis_disku("6 (Samsung SSD 970, USB, 500.1 GB)"), "Samsung SSD 970 · USB · 500,1 GB");
+        assert_eq!(popis_disku("3 (Skúšobný disk, USB, 32,0 GB)"), "Skúšobný disk · USB · 32,0 GB");
+        assert_eq!(popis_disku("3 (model, s čiarkou, USB, 8.0 GB)"), "model, s čiarkou · USB · 8,0 GB");
+        assert_eq!(popis_disku("nezmysel"), "nezmysel");
+        assert_eq!(cislo_zariadenia("03 RPi 3 B+ kovový chladič"), Some(3));
+        assert_eq!(cislo_zariadenia("12 Nová"), Some(12));
+        assert_eq!(cislo_zariadenia("zberač na tomto PC"), None);
+        assert_eq!(cislo_zariadenia("GitHub"), None);
+        assert_eq!(cislo_zariadenia("2026 hodín"), None);
+        assert_eq!(cislo_zariadenia("01"), None);
+    }
+
+    #[test]
+    fn nastavenie_temy_nepokazi_priecinok() {
+        let t = "# ORCHIDEA – zberač meraní (R247)\npriecinok=C:\\x\\MERANIA\n";
+        assert_eq!(hodnota_nastavenia(t, "tema"), None);
+        let t2 = s_nastavenim(t, "tema", "svetla");
+        assert_eq!(t2, "# ORCHIDEA – zberač meraní (R247)\npriecinok=C:\\x\\MERANIA\ntema=svetla\n");
+        assert_eq!(hodnota_nastavenia(&t2, "tema"), Some("svetla"));
+        assert_eq!(hodnota_nastavenia(&t2, "priecinok"), Some("C:\\x\\MERANIA"));
+        let t3 = s_nastavenim(&t2, "tema", "tmava");
+        assert_eq!(t3.matches("tema=").count(), 1);
+        assert_eq!(hodnota_nastavenia(&t3, "tema"), Some("tmava"));
+        assert!(t3.contains("priecinok=C:"));
+        // kľúč, ktorý je len začiatkom iného kľúča, sa nemení
+        let t4 = s_nastavenim("temata=x\r\n", "tema", "tmava");
+        assert_eq!(t4, "temata=x\ntema=tmava\n");
+        assert_eq!(s_nastavenim("", "tema", "tmava"), "tema=tmava\n");
+    }
+
+    #[test]
+    fn krivka_teploty_zo_zaznamu() {
+        // tvar `samomeranie::tabulka` – vymyslené hodnoty; súhrn za tabuľkou krivku neukončí
+        let z = "teplota: 0. min 30.0 · 3. min 31.0 °C\n\
+                 ── KRIVKA TEPLOTY (každých 30 s) ──────\n\
+                 \x20   čas     teplota   výkon  takt (strop/skutočný)  vyťaženie   okolie\n\
+                 \x20   0:00    36.5 °C    59 %   1100 /   600 MHz       4 %          –\n\
+                 \x20   0:32    37.0 °C   100 %   1400 /   600 MHz       0 %          –\n\
+                 \x20   1:00       –      100 %   1400 /   600 MHz       1 %          –\n\
+                 \x20   2:01    40.8 °C   100 %   1400 /  1400 MHz      85 %          –\n\
+                 \x20 1:02:05   41,5 °C   100 %   1400 /  1400 MHz      85 %    31.0 °C\n\
+                 ── SÚHRN MERANIA ──────\n\
+                 \x20 teplota: 0. min 36.5 · 3. min 40.8 °C\n\
+                 \x20 najvyššia 41.5 °C (v 1:02:05) · najnižšia 36.5 °C\n";
+        assert_eq!(krivka_teploty(z), vec![(0, 36.5), (32, 37.0), (121, 40.8), (3725, 41.5)]);
+        // bez tabuľky – míľniky zo súhrnu (posledný riadok „teplota:“)
+        assert_eq!(krivka_teploty("  teplota: 0. min 41.0 · 3. min 44.5 °C\n"), vec![(0, 41.0), (180, 44.5)]);
+        assert!(krivka_teploty("nič").is_empty());
+        let r = rozbor_zaznamu(z);
+        assert_eq!(r.najvyssia, Some(41.5));
+        assert_eq!(r.hevc_1080, None);
+        let r = rozbor_zaznamu(ZAZNAM);
+        assert_eq!((r.najvyssia, r.hevc_1080), (Some(57.0), Some(32.9)));
+        assert_eq!(r.krivka, vec![(0, 51.7), (180, 54.6)]);
+        // bez súhrnu: najvyššia z krivky; HEVC na 2 jadrách – posledná rýchlosť
+        let r = rozbor_zaznamu(
+            "── KRIVKA TEPLOTY\n 0:00 40.0 °C\n 0:30 42.5 °C\n 1:00 41.0 °C\n\
+             \x20 film1080 1920×1080: bitová zhoda ✓ · 1 vlákno 11,0 obr./s · 2 vlákna 20,4 obr./s · štart 36,5 °C\n",
+        );
+        assert_eq!((r.najvyssia, r.hevc_1080), (Some(42.5), Some(20.4)));
+    }
+
+    #[test]
+    fn dennik_pre_ludi() {
+        let z = zoznam();
+        assert_eq!(
+            ludsky_riadok(
+                "01 Amediatech X96 Max Plus (02-00-00-00-00-01): aktualizácia 1c0d2d9 potvrdená",
+                &z
+            ),
+            "01 ODROID C4: aktualizácia 1c0d2d9 potvrdená"
+        );
+        assert_eq!(
+            ludsky_riadok("03 RPi 3 B+ (0000000000000003) · 1a2b · 17 kB do 20-RPi.txt", &z),
+            "03 RPi 3 B+ · 1a2b · 17 kB do 20-RPi.txt"
+        );
+        assert_eq!(ludsky_riadok("09 Neznáma (02-00-00-00-00-09): ponúkam", &z), "09 Neznáma: ponúkam");
+        let t = "synchronizácia so serverom zlyhala: časový limit (R247): x";
+        assert_eq!(ludsky_riadok(t, &z), t);
+        assert!(!ludsky_riadok("02 X (02-00-00-00-00-02): a", &z).contains("02-00"), "MAC sa nikde neukáže");
+        assert_eq!(cas_dennika((2026, 11, 29, 9, 5, 7), (2026, 11, 29)), "09:05:07");
+        assert_eq!(cas_dennika((2026, 11, 28, 9, 5, 7), (2026, 11, 29)), "28. 11. 09:05:07");
+        assert_eq!(cas_dennika((1970, 1, 1, 0, 0, 4), (2026, 11, 29)), "–");
     }
 
     #[test]

@@ -1,27 +1,43 @@
-//! Okno zberača meraní pre Windows 11 – štyri karty: **Obrazy kariet a aktualizácie**, **Merania teraz**,
-//! **Výsledky meraní**, **Denník a štatistiky**. Nad kartami pás novej verzie zberača (R272: „Nainštalovať teraz“).
+//! Okno zberača meraní pre Windows 11 – päť kariet: **Obrazy kariet a aktualizácie**, **Merania teraz**,
+//! **Výsledky meraní**, **Grafy**, **Denník a štatistiky**. Nad kartami pás novej verzie zberača (R272:
+//! „Nainštalovať teraz“), dole riadok stavu a prepínač vzhľadu **Tmavý / Svetlý**.
+//!
+//! Vzhľad (pripomienky vlastníka 29. 11.): tmavý (nočný) režim je predvolený, voľba sa uloží do nastavenia zberača
+//! (`zberac.txt`, riadok `tema=tmava|svetla`). Farby sú z témy ORCHIDEE (modul `farby` – rovnaké ako na TV),
+//! tmavý titulok okna cez DWM. Tabuľky kreslí Windows, farby a písmo bunky určuje okno (vlastné kreslenie
+//! zoznamov a ich hlavičiek), karty, tlačidlá a prepínače kreslí okno samo. Každá krabička má svoju farbu
+//! (prúžok na začiatku riadku, štvorček pri mene, farebná hlavička stĺpca), udalosti sú farebné: chyba červeno
+//! a tučne, potvrdené a HOTOVÉ zeleno, inštalácia zberača modro, film A6 fialovo. Karta Grafy kreslí kresličom
+//! ORCHIDEE do bitmapy (modul `grafy`).
 //!
 //! Krížik okno len skryje do oblasti oznámení (ikona pri hodinách); zberač beží ďalej vo vláknach. Ponuka ikony:
 //! „Otvoriť okno“, „Ukončiť zberač…“ (s potvrdením). Spustenie po prihlásení (`--skryte`) – rovno do oblasti oznámení.
 //! Obsah sa obnovuje sám každých 5 s, len kým je okno vidieť; súbory sa čítajú znova len pri zmene veľkosti alebo
-//! času. Údaje pripravuje modul `prehlad` (čistá logika, skúšky na Linuxe) – okno ich len ukazuje.
+//! času. Údaje pripravujú moduly `prehlad`, `farby` a `grafy` (čistá logika, skúšky na Linuxe) – okno ich len ukazuje.
 //!
-//! Vlastné väzby na user32, gdi32, comctl32, shell32 a kernel32 (prvky okna Windows – platforma) podľa vzoru
-//! ORCHIDEA Zapisovača (`sklenik/sadic/src/okno.rs`). Okno nič neodosiela a nič nemaže; v priečinku MERANIA len
-//! číta – jediný zápis je súbor spotreby limitu (`_spotreba-limitu.txt`, synchronizácia ho neprenáša).
+//! Vlastné väzby na user32, gdi32, comctl32, shell32, kernel32, dwmapi a uxtheme (prvky okna Windows – platforma)
+//! podľa vzoru ORCHIDEA Zapisovača (`sklenik/sadic/src/okno.rs`). Okno nič neodosiela a nič nemaže; v priečinku
+//! MERANIA len číta – zapisuje len súbor spotreby limitu (`_spotreba-limitu.txt`, synchronizácia ho neprenáša)
+//! a v priečinku nastavenia riadok `tema=` v `zberac.txt`.
+//!
+//! Kreslenie (WM_PAINT, WM_DRAWITEM, NM_CUSTOMDRAW, hlavičky) číta len stav vzhľadu `VZHLAD` a obraz grafu `GRAF`,
+//! nikdy stav okna `STAV` – Windows posiela správy kreslenia aj počas obnovy obsahu (stav je vtedy požičaný).
 //!
 //! Skúška v CI: premenná `ZBERAC_SKUSKA_OKNA=<priečinok>` – okno prvého spustenia sa vyplní samo, potom sa prejdú
-//! všetky karty, uloží sa spotreba, skúsi sa krížik a výsledok sa vypíše (`okno: ✅ …`).
+//! všetky karty aj grafy, vzhľad tmavý a svetlý, uloží sa spotreba, skúsi sa krížik a výsledok sa vypíše (`okno: ✅ …`).
 
 #![allow(unsafe_code)]
 
+use crate::farby::{self, Paleta, Styl, Ton, colorref};
+use crate::grafy;
 use crate::prehlad::{self, Sledovany};
+use orchidea_pismo::Farba;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Instant, SystemTime};
 
 type Hwnd = isize;
@@ -58,7 +74,7 @@ struct Msg {
 }
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 struct Rect {
     l: i32,
     t: i32,
@@ -66,11 +82,24 @@ struct Rect {
     b: i32,
 }
 
+impl Rect {
+    fn obsahuje(&self, x: i32, y: i32) -> bool {
+        x >= self.l && x < self.r && y >= self.t && y < self.b
+    }
+}
+
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Bod {
     x: i32,
     y: i32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Velkost {
+    w: i32,
+    h: i32,
 }
 
 #[allow(dead_code)]
@@ -82,6 +111,12 @@ struct PaintStruct {
     obnov: i32,
     prirastok: i32,
     rezerva: [u8; 32],
+}
+
+impl PaintStruct {
+    fn nova() -> PaintStruct {
+        PaintStruct { hdc: 0, zmaz: 0, rc: Rect::default(), obnov: 0, prirastok: 0, rezerva: [0; 32] }
+    }
 }
 
 #[allow(dead_code)]
@@ -106,6 +141,26 @@ struct BitmapInfo {
     farieb: u32,
     dolezitych: u32,
     farby: [u32; 1],
+}
+
+impl BitmapInfo {
+    /// 32-bitová bitmapa zhora nadol (body 0x00RRGGBB = poradie B, G, R v pamäti).
+    fn rgb32(sirka: i32, vyska: i32) -> BitmapInfo {
+        BitmapInfo {
+            velkost: 40,
+            sirka,
+            vyska: -vyska,
+            roviny: 1,
+            bitov: 32,
+            kompresia: 0,
+            velkost_obrazu: 0,
+            xppm: 0,
+            yppm: 0,
+            farieb: 0,
+            dolezitych: 0,
+            farby: [0],
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -157,6 +212,75 @@ struct Nmhdr {
     kod: u32,
 }
 
+/// NMCUSTOMDRAW.
+#[allow(dead_code)]
+#[repr(C)]
+struct NmCustomDraw {
+    hdr: Nmhdr,
+    stadium: u32,
+    hdc: isize,
+    rc: Rect,
+    polozka: usize,
+    stav_polozky: u32,
+    param: isize,
+}
+
+/// Začiatok NMLVCUSTOMDRAW (ďalšie polia okno nepoužíva).
+#[allow(dead_code)]
+#[repr(C)]
+struct NmLvCustomDraw {
+    nmcd: NmCustomDraw,
+    farba_textu: u32,
+    farba_pozadia: u32,
+    podpolozka: i32,
+}
+
+/// NMLVGETINFOTIPW.
+#[allow(dead_code)]
+#[repr(C)]
+struct NmLvGetInfoTip {
+    hdr: Nmhdr,
+    priznaky: u32,
+    text: *mut u16,
+    max: i32,
+    polozka: i32,
+    podpolozka: i32,
+    param: isize,
+}
+
+/// Začiatok NMLVKEYDOWN (kláves hneď za NMHDR).
+#[allow(dead_code)]
+#[repr(C)]
+struct NmLvKeyDown {
+    hdr: Nmhdr,
+    kluc: u16,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct DrawItemStruct {
+    typ: u32,
+    id: u32,
+    polozka: u32,
+    akcia: u32,
+    stav: u32,
+    hwnd: Hwnd,
+    hdc: isize,
+    rc: Rect,
+    data: usize,
+}
+
+#[allow(dead_code)]
+#[repr(C)]
+struct MeasureItemStruct {
+    typ: u32,
+    id: u32,
+    polozka: u32,
+    sirka: u32,
+    vyska: u32,
+    data: usize,
+}
+
 #[allow(dead_code)]
 #[repr(C)]
 struct LvColumnW {
@@ -195,18 +319,6 @@ struct LvItemW {
 
 #[allow(dead_code)]
 #[repr(C)]
-struct TcItemW {
-    maska: u32,
-    stav: u32,
-    maska_stavu: u32,
-    text: *mut u16,
-    max: i32,
-    obrazok: i32,
-    param: isize,
-}
-
-#[allow(dead_code)]
-#[repr(C)]
 struct MinMaxInfo {
     rezerva: Bod,
     max_velkost: Bod,
@@ -233,6 +345,8 @@ unsafe extern "system" {
         param: *mut c_void,
     ) -> Hwnd;
     fn DefWindowProcW(h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+    fn CallWindowProcW(povodna: isize, h: Hwnd, m: u32, w: usize, l: isize) -> isize;
+    fn SetWindowLongPtrW(h: Hwnd, index: i32, hodnota: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, h: Hwnd, od: u32, po: u32) -> i32;
     fn IsDialogMessageW(h: Hwnd, msg: *mut Msg) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
@@ -251,13 +365,20 @@ unsafe extern "system" {
     fn GetWindowTextW(h: Hwnd, buf: *mut u16, max: i32) -> i32;
     fn GetWindowTextLengthW(h: Hwnd) -> i32;
     fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd;
+    fn GetDlgCtrlID(h: Hwnd) -> i32;
+    fn GetParent(h: Hwnd) -> Hwnd;
     fn EnableWindow(h: Hwnd, zapni: i32) -> i32;
     fn LoadCursorW(inst: isize, meno: *const u16) -> isize;
     fn BeginPaint(h: Hwnd, ps: *mut PaintStruct) -> isize;
     fn EndPaint(h: Hwnd, ps: *const PaintStruct) -> i32;
     fn FillRect(hdc: isize, r: *const Rect, stetec: isize) -> i32;
+    fn FrameRect(hdc: isize, r: *const Rect, stetec: isize) -> i32;
+    fn DrawTextW(hdc: isize, text: *const u16, n: i32, r: *mut Rect, format: u32) -> i32;
+    fn GetDC(h: Hwnd) -> isize;
+    fn ReleaseDC(h: Hwnd, hdc: isize) -> i32;
     fn GetClientRect(h: Hwnd, r: *mut Rect) -> i32;
     fn InvalidateRect(h: Hwnd, r: *const Rect, zmaz: i32) -> i32;
+    fn RedrawWindow(h: Hwnd, r: *const Rect, oblast: isize, priznaky: u32) -> i32;
     fn SetProcessDpiAwarenessContext(k: isize) -> i32;
     fn GetDpiForWindow(h: Hwnd) -> u32;
     fn GetDpiForSystem() -> u32;
@@ -267,8 +388,7 @@ unsafe extern "system" {
     fn MoveWindow(h: Hwnd, x: i32, y: i32, w: i32, v: i32, prekresli: i32) -> i32;
     fn SetTimer(h: Hwnd, id: usize, ms: u32, f: *const c_void) -> usize;
     fn KillTimer(h: Hwnd, id: usize) -> i32;
-    fn GetSysColorBrush(index: i32) -> isize;
-    fn GetSysColor(index: i32) -> u32;
+    fn GetKeyState(kluc: i32) -> i16;
     fn FindWindowW(trieda: *const u16, nazov: *const u16) -> Hwnd;
     fn RegisterWindowMessageW(meno: *const u16) -> u32;
     fn CreatePopupMenu() -> isize;
@@ -287,6 +407,10 @@ unsafe extern "system" {
     fn GetCursorPos(b: *mut Bod) -> i32;
     fn CreateIconIndirect(i: *const IconInfo) -> isize;
     fn DestroyIcon(i: isize) -> i32;
+    fn OpenClipboard(h: Hwnd) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, h: isize) -> isize;
+    fn CloseClipboard() -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -308,6 +432,7 @@ unsafe extern "system" {
         meno: *const u16,
     ) -> isize;
     fn DeleteObject(o: isize) -> i32;
+    fn SelectObject(hdc: isize, o: isize) -> isize;
     fn CreateDIBSection(
         hdc: isize,
         bmi: *const BitmapInfo,
@@ -316,10 +441,26 @@ unsafe extern "system" {
         sekcia: isize,
         posun: u32,
     ) -> isize;
+    fn SetDIBitsToDevice(
+        hdc: isize,
+        x: i32,
+        y: i32,
+        w: u32,
+        v: u32,
+        sx: i32,
+        sy: i32,
+        start: u32,
+        riadky: u32,
+        bity: *const c_void,
+        bmi: *const BitmapInfo,
+        pouzitie: u32,
+    ) -> i32;
     fn CreateBitmap(w: i32, h: i32, roviny: u32, bitov: u32, data: *const c_void) -> isize;
     fn CreateSolidBrush(farba: u32) -> isize;
     fn SetTextColor(hdc: isize, farba: u32) -> u32;
     fn SetBkColor(hdc: isize, farba: u32) -> u32;
+    fn SetBkMode(hdc: isize, rezim: i32) -> i32;
+    fn GetTextExtentPoint32W(hdc: isize, text: *const u16, n: i32, v: *mut Velkost) -> i32;
 }
 
 #[link(name = "comctl32")]
@@ -355,6 +496,20 @@ unsafe extern "system" {
         priznaky: u32,
         vzor: isize,
     ) -> isize;
+    fn GlobalAlloc(priznaky: u32, bajtov: usize) -> isize;
+    fn GlobalLock(h: isize) -> *mut c_void;
+    fn GlobalUnlock(h: isize) -> i32;
+    fn GlobalFree(h: isize) -> isize;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(h: Hwnd, atribut: u32, hodnota: *const c_void, velkost: u32) -> i32;
+}
+
+#[link(name = "uxtheme")]
+unsafe extern "system" {
+    fn SetWindowTheme(h: Hwnd, aplikacia: *const u16, zoznam: *const u16) -> i32;
 }
 
 // štýly a správy Windows
@@ -362,7 +517,6 @@ const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_CAPTION: u32 = 0x00C0_0000;
 const WS_SYSMENU: u32 = 0x0008_0000;
 const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 const WS_CHILD: u32 = 0x4000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const WS_TABSTOP: u32 = 0x0001_0000;
@@ -378,9 +532,12 @@ const ES_READONLY: u32 = 0x800;
 const ES_NUMBER: u32 = 0x2000;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_ENDELLIPSIS: u32 = 0x4000;
+const SS_OWNERDRAW: u32 = 0xD;
 const BS_DEFPUSHBUTTON: u32 = 0x1;
-const BS_AUTORADIOBUTTON: u32 = 0x9;
+const BS_OWNERDRAW: u32 = 0xB;
 const CBS_DROPDOWNLIST: u32 = 0x3;
+const CBS_OWNERDRAWFIXED: u32 = 0x10;
+const CBS_HASSTRINGS: u32 = 0x200;
 const LVS_REPORT: u32 = 0x1;
 const LVS_SINGLESEL: u32 = 0x4;
 const LVS_SHOWSELALWAYS: u32 = 0x8;
@@ -391,15 +548,21 @@ const WM_SIZE: u32 = 0x5;
 const WM_SETREDRAW: u32 = 0xB;
 const WM_PAINT: u32 = 0xF;
 const WM_CLOSE: u32 = 0x10;
+const WM_ERASEBKGND: u32 = 0x14;
 const WM_GETMINMAXINFO: u32 = 0x24;
+const WM_DRAWITEM: u32 = 0x2B;
+const WM_MEASUREITEM: u32 = 0x2C;
 const WM_SETFONT: u32 = 0x30;
 const WM_NOTIFY: u32 = 0x4E;
 const WM_CONTEXTMENU: u32 = 0x7B;
 const WM_SETICON: u32 = 0x80;
+const WM_KEYDOWN: u32 = 0x100;
 const WM_COMMAND: u32 = 0x111;
 const WM_TIMER: u32 = 0x113;
-const WM_VSCROLL: u32 = 0x115;
+const WM_CTLCOLOREDIT: u32 = 0x133;
+const WM_CTLCOLORLISTBOX: u32 = 0x134;
 const WM_CTLCOLORSTATIC: u32 = 0x138;
+const WM_LBUTTONDOWN: u32 = 0x201;
 const WM_LBUTTONUP: u32 = 0x202;
 const WM_LBUTTONDBLCLK: u32 = 0x203;
 const WM_RBUTTONUP: u32 = 0x205;
@@ -411,24 +574,30 @@ const WM_IKONA: u32 = WM_APP + 1;
 const WM_UKAZ: u32 = WM_APP + 2;
 /// Skúška okna v CI.
 const WM_SKUSKA: u32 = WM_APP + 3;
-const SB_BOTTOM: usize = 7;
-const EM_SETSEL: u32 = 0xB1;
-const EM_SCROLLCARET: u32 = 0xB7;
+/// Nakresliť graf znova (zmena veľkosti, údajov, vzhľadu).
+const WM_GRAF: u32 = WM_APP + 4;
 const EM_LIMITTEXT: u32 = 0xC5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_CHANGE: usize = 0x300;
-const BM_GETCHECK: u32 = 0xF0;
-const BM_SETCHECK: u32 = 0xF1;
+const BN_DOUBLECLICKED: usize = 5;
 const CB_ADDSTRING: u32 = 0x143;
 const CB_GETCURSEL: u32 = 0x147;
 const CB_RESETCONTENT: u32 = 0x14B;
 const CB_SETCURSEL: u32 = 0x14E;
+const LVM_GETBKCOLOR: u32 = 0x1000;
+const LVM_SETBKCOLOR: u32 = 0x1001;
 const LVM_GETITEMCOUNT: u32 = 0x1004;
 const LVM_DELETEALLITEMS: u32 = 0x1009;
 const LVM_GETNEXTITEM: u32 = 0x100C;
+const LVM_GETITEMRECT: u32 = 0x100E;
+const LVM_ENSUREVISIBLE: u32 = 0x1013;
 const LVM_DELETECOLUMN: u32 = 0x101C;
 const LVM_SETCOLUMNWIDTH: u32 = 0x101E;
+const LVM_GETHEADER: u32 = 0x101F;
+const LVM_SETTEXTCOLOR: u32 = 0x1024;
+const LVM_SETTEXTBKCOLOR: u32 = 0x1026;
 const LVM_SETITEMSTATE: u32 = 0x102B;
+const LVM_GETITEMSTATE: u32 = 0x102C;
 const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
 const LVM_INSERTITEMW: u32 = 0x104D;
 const LVM_INSERTCOLUMNW: u32 = 0x1061;
@@ -442,17 +611,53 @@ const LVCF_FMT: u32 = 0x1;
 const LVCF_WIDTH: u32 = 0x2;
 const LVCF_TEXT: u32 = 0x4;
 const LVCF_SUBITEM: u32 = 0x8;
-const LVS_EX_GRIDLINES: isize = 0x1;
 const LVS_EX_FULLROWSELECT: isize = 0x20;
+const LVS_EX_INFOTIP: isize = 0x400;
 const LVS_EX_LABELTIP: isize = 0x4000;
 const LVS_EX_DOUBLEBUFFER: isize = 0x1_0000;
-const TCM_GETCURSEL: u32 = 0x130B;
-const TCM_SETCURSEL: u32 = 0x130C;
-const TCM_ADJUSTRECT: u32 = 0x1328;
-const TCM_INSERTITEMW: u32 = 0x133E;
-const TCIF_TEXT: u32 = 0x1;
-const TCN_SELCHANGE: u32 = -551i32 as u32;
+const LVIR_BOUNDS: i32 = 0;
+const HDM_GETITEMCOUNT: u32 = 0x1200;
+const HDM_GETITEMRECT: u32 = 0x1207;
 const NM_DBLCLK: u32 = -3i32 as u32;
+const NM_CUSTOMDRAW: u32 = -12i32 as u32;
+const LVN_KEYDOWN: u32 = -155i32 as u32;
+const LVN_GETINFOTIPW: u32 = -158i32 as u32;
+const CDDS_PREPAINT: u32 = 0x1;
+const CDDS_ITEMPREPAINT: u32 = 0x1_0001;
+const CDDS_ITEMPOSTPAINT: u32 = 0x1_0002;
+const CDDS_SUBITEM: u32 = 0x2_0000;
+const CDRF_DODEFAULT: isize = 0;
+const CDRF_NEWFONT: isize = 0x2;
+const CDRF_NOTIFYPOSTPAINT: isize = 0x10;
+const CDRF_NOTIFYITEMDRAW: isize = 0x20;
+const CDRF_NOTIFYSUBITEMDRAW: isize = 0x20;
+const CDIS_SELECTED: u32 = 0x1;
+const CDIS_FOCUS: u32 = 0x10;
+const ODT_COMBOBOX: u32 = 3;
+const ODT_BUTTON: u32 = 4;
+const ODT_STATIC: u32 = 5;
+const ODS_SELECTED: u32 = 0x1;
+const ODS_DISABLED: u32 = 0x4;
+const ODS_FOCUS: u32 = 0x10;
+const DT_CENTER: u32 = 0x1;
+const DT_VCENTER: u32 = 0x4;
+const DT_SINGLELINE: u32 = 0x20;
+const DT_NOPREFIX: u32 = 0x800;
+const DT_END_ELLIPSIS: u32 = 0x8000;
+const RDW_INVALIDATE: u32 = 0x1;
+const RDW_ERASE: u32 = 0x4;
+const RDW_ALLCHILDREN: u32 = 0x80;
+const RDW_FRAME: u32 = 0x400;
+const GWLP_WNDPROC: i32 = -4;
+const CF_UNICODETEXT: u32 = 13;
+const GMEM_MOVEABLE: u32 = 0x2;
+const VK_TAB: usize = 0x9;
+const VK_SHIFT: i32 = 0x10;
+const VK_CONTROL: i32 = 0x11;
+const VK_PRIOR: usize = 0x21;
+const VK_NEXT: usize = 0x22;
+/// DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1 a novšie; staršie 19).
+const DWMWA_TMAVY_TITULOK: u32 = 20;
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;
 const NIM_DELETE: u32 = 2;
@@ -470,11 +675,8 @@ const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const SW_SHOWNORMAL: i32 = 1;
-const SWP_NOSIZE: u32 = 0x1;
-const SWP_NOMOVE: u32 = 0x2;
 const SWP_NOZORDER: u32 = 0x4;
 const SWP_NOACTIVATE: u32 = 0x10;
-const HWND_BOTTOM: Hwnd = 1;
 const MB_OK: u32 = 0x0;
 const MB_YESNO: u32 = 0x4;
 const MB_ICONERROR: u32 = 0x10;
@@ -485,18 +687,16 @@ const IDOK: i32 = 1;
 const IDCANCEL: i32 = 2;
 const IDYES: i32 = 6;
 const COLOR_WINDOW: i32 = 5;
-const COLOR_GRAYTEXT: i32 = 17;
 const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
-/// Pozadie pásu novej verzie (svetlozelené, COLORREF 0x00BBGGRR).
-const FARBA_PASU: u32 = 0x00E1_F5E6;
 
 // prvky okna – stále viditeľné
-const ID_TAB: i32 = 100;
 const ID_PAS_TEXT: i32 = 101;
 const ID_PAS_RADA: i32 = 102;
 const ID_PAS_TLACIDLO: i32 = 103;
 const ID_STAV: i32 = 104;
+const ID_TEMA_TMAVA: i32 = 106;
+const ID_TEMA_SVETLA: i32 = 107;
 // karta 1 – Obrazy kariet a aktualizácie
 const ID_K1_NADPIS: i32 = 110;
 const ID_K1_KARTY: i32 = 111;
@@ -514,7 +714,7 @@ const ID_K3_VYBER: i32 = 133;
 const ID_K3_OTVOR: i32 = 134;
 const ID_K3_NADPIS2: i32 = 135;
 const ID_K3_HLASENIA: i32 = 136;
-// karta 4 – Denník a štatistiky
+// karta 5 – Denník a štatistiky
 const ID_K4_ZBERAC: i32 = 140;
 const ID_K4_SERVER: i32 = 141;
 const ID_K4_HLADAJ_POPIS: i32 = 142;
@@ -529,12 +729,15 @@ const ID_K4_SP_POLE: i32 = 150;
 const ID_K4_SP_PERCENTO: i32 = 151;
 const ID_K4_SP_ULOZ: i32 = 152;
 const ID_K4_SP_ZOZNAM: i32 = 153;
+// karta 4 – Grafy: prepínače (161 + poradie v `grafy::DRUHY`) a plocha grafu
+const ID_K5_DRUH: i32 = 161;
+const ID_K5_GRAF: i32 = 170;
 // ponuka ikony
 const PONUKA_OTVOR: i32 = 1;
 const PONUKA_KONIEC: i32 = 2;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
-const PRVKY_KARIET: [i32; 28] = [
+const PRVKY_KARIET: [i32; 34] = [
     ID_K1_NADPIS,
     ID_K1_KARTY,
     ID_K1_NADPIS2,
@@ -563,23 +766,59 @@ const PRVKY_KARIET: [i32; 28] = [
     ID_K4_SP_PERCENTO,
     ID_K4_SP_ULOZ,
     ID_K4_SP_ZOZNAM,
+    ID_K5_DRUH,
+    ID_K5_DRUH + 1,
+    ID_K5_DRUH + 2,
+    ID_K5_DRUH + 3,
+    ID_K5_DRUH + 4,
+    ID_K5_GRAF,
+];
+
+/// Zoznamy (ListView) okna.
+const ZOZNAMY: [i32; 7] =
+    [ID_K1_KARTY, ID_K1_AKT, ID_K2_MERANIA, ID_K3_VYSLEDKY, ID_K3_HLASENIA, ID_K4_DENNIK, ID_K4_STAT];
+
+/// Prvky s rámikom, ktorý kreslí okno (zoznamy, polia, graf).
+const S_RAMIKOM: [i32; 11] = [
+    ID_K1_KARTY,
+    ID_K1_AKT,
+    ID_K2_MERANIA,
+    ID_K3_VYSLEDKY,
+    ID_K3_HLASENIA,
+    ID_K4_DENNIK,
+    ID_K4_STAT,
+    ID_K4_HLADAJ,
+    ID_K4_SP_POLE,
+    ID_K4_SP_ZOZNAM,
+    ID_K5_GRAF,
 ];
 
 /// Názvy kariet.
-const KARTY: [&str; 4] =
-    ["Obrazy kariet a aktualizácie", "Merania teraz", "Výsledky meraní", "Denník a štatistiky"];
+const KARTY: [&str; 5] =
+    ["Obrazy kariet a aktualizácie", "Merania teraz", "Výsledky meraní", "Grafy", "Denník a štatistiky"];
+const KARTA_GRAFY: usize = 3;
+const KARTA_DENNIK: usize = 4;
 
 /// Trieda hlavného okna (podľa nej druhé spustenie nájde bežiaci zberač).
 const TRIEDA: &str = "OrchideaZberacOkno";
 const TRIEDA_PRIECINKA: &str = "OrchideaZberacPriecinok";
+const TRIEDA_GRAFU: &str = "OrchideaZberacGraf";
 const NAZOV_SPRAV: &str = "ORCHIDEA – zberač meraní";
+
+/// Písma okna (index do `Vzhlad::fonty`).
+const F_BEZNE: usize = 0;
+const F_TUCNE: usize = 1;
+const F_KURZIVA: usize = 2;
+const F_TUCNA_KURZIVA: usize = 3;
+const F_PEVNE: usize = 4;
 
 fn karta_prvku(id: i32) -> Option<usize> {
     match id {
         110..=119 => Some(0),
         120..=129 => Some(1),
         130..=139 => Some(2),
-        140..=159 => Some(3),
+        160..=179 => Some(KARTA_GRAFY),
+        140..=159 => Some(KARTA_DENNIK),
         _ => None,
     }
 }
@@ -606,12 +845,31 @@ pub struct Udaje {
 /// Veľkosť a čas zmeny súboru.
 type Znamka = Option<(u64, SystemTime)>;
 
+/// Riadok denníka pre ľudí: čas, text („NN Názov“ namiesto MAC), krabička.
+type RiadokDennika = (String, String, Option<u32>);
+
+/// Obsah jedného zoznamu: texty buniek, ich vzhľad, krabička riadku (prúžok) a tip riadku.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Tabulka {
+    riadky: Vec<Vec<String>>,
+    styly: Vec<Vec<Styl>>,
+    zariadenia: Vec<Option<u32>>,
+    tipy: Vec<String>,
+}
+
+impl Tabulka {
+    fn pridaj(&mut self, bunky: Vec<String>, styly: Vec<Styl>, zariadenie: Option<u32>, tip: String) {
+        self.riadky.push(bunky);
+        self.styly.push(styly);
+        self.zariadenia.push(zariadenie);
+        self.tipy.push(tip);
+    }
+}
+
 struct Stav {
     hwnd: Hwnd,
     u: Udaje,
     dpi: u32,
-    /// Písma: bežné, tučné, pevnej šírky.
-    fonty: Vec<isize>,
     ikony: (isize, isize),
     karta: usize,
     /// Pás novej verzie: (verzia, stav inštalácie).
@@ -622,7 +880,7 @@ struct Stav {
     ikona_pred_instalaciou: Option<Instant>,
     /// Ikona sa po neúspešnej výmene vrátila – v tomto behu sa už neodoberá (neblikala by).
     ikona_vratena: bool,
-    zoznamy: HashMap<i32, Vec<Vec<String>>>,
+    zoznamy: HashMap<i32, Tabulka>,
     stlpce: HashMap<i32, Vec<(String, i32)>>,
     texty: HashMap<i32, String>,
     zapisane: Sledovany,
@@ -630,28 +888,130 @@ struct Stav {
     dennik_servera: Sledovany,
     prehlad: Sledovany,
     prehlad_servera: Sledovany,
-    /// Riadky aktualizácií (`None` – denník sa zmenil, prepočítať).
-    aktualizacie: Option<Vec<Vec<String>>>,
+    verzie: Sledovany,
+    /// Udalosti aktualizácií (`None` – denník sa zmenil, prepočítať).
+    akt: Option<Vec<prehlad::Aktualizacia>>,
+    /// Denník pre ľudí (`None` – zmenil sa): (denník servera?, riadky).
+    dennik: Option<(bool, Vec<RiadokDennika>)>,
+    dennik_servera_vybrany: bool,
     /// Ukazovatele záznamov podľa súboru (prepočítajú sa len pri zmene veľkosti alebo času).
     zaznamy: HashMap<PathBuf, (Znamka, Vec<String>)>,
+    /// Rozbor záznamov pre grafy (podľa súboru).
+    rozbory: HashMap<PathBuf, (Znamka, prehlad::RozborZaznamu)>,
     merania_cesty: Vec<PathBuf>,
     zaznamy_k3: Vec<(String, PathBuf)>,
     statistika_cas: Option<Instant>,
+    grafy_cas: Option<Instant>,
+    grafy: grafy::Udaje,
+    graf: grafy::Druh,
+    /// Tmavý vzhľad (predvolený).
+    tmava: bool,
+    /// Výsledok nastavenia tmavého titulku (HRESULT, 0 = áno).
+    titulok: i32,
     zaciatok_s: u64,
     skuska: bool,
+}
+
+/// Čo potrebuje kreslenie – mimo stavu okna (kreslí sa aj vtedy, keď je stav okna požičaný).
+#[derive(Debug)]
+struct Vzhlad {
+    p: Paleta,
+    dpi: u32,
+    stetce: HashMap<Farba, isize>,
+    fonty: [isize; 5],
+    karta: usize,
+    /// Plochy záložiek kariet (na kliknutie a kreslenie).
+    karty: Vec<Rect>,
+    /// Výška pásu novej verzie (0 – pás nie je).
+    pas: i32,
+    /// Pás kariet.
+    pas_kariet: Rect,
+    /// Zapnuté prepínače (vlastné kreslenie).
+    zapnute: HashSet<i32>,
+    zoznamy: HashMap<i32, StylZoznamu>,
+    /// Karta 1: krabičky teraz (číslo, „NN Názov – verzia“).
+    cipy: Vec<(Option<u32>, String)>,
+    /// Karta 3: položky výberu krabičky.
+    combo: Vec<(Option<u32>, String)>,
+    /// Prvky s rámikom a ich poloha (rámik kreslí okno).
+    ramiky: Vec<(i32, Rect)>,
+}
+
+/// Vzhľad jedného zoznamu pre kreslenie.
+#[derive(Debug, Clone, Default)]
+struct StylZoznamu {
+    styly: Vec<Vec<Styl>>,
+    riadky: Vec<Option<u32>>,
+    /// krabička stĺpca (farebná hlavička a jemné podfarbenie)
+    stlpce: Vec<Option<u32>>,
+    hlavicky: Vec<String>,
+    tipy: Vec<String>,
+}
+
+impl Vzhlad {
+    fn novy(tmava: bool) -> Vzhlad {
+        Vzhlad {
+            p: farby::paleta(tmava),
+            dpi: 96,
+            stetce: HashMap::new(),
+            fonty: [0; 5],
+            karta: 0,
+            karty: Vec::new(),
+            pas: 0,
+            pas_kariet: Rect::default(),
+            zapnute: HashSet::new(),
+            zoznamy: HashMap::new(),
+            cipy: Vec::new(),
+            combo: Vec::new(),
+            ramiky: Vec::new(),
+        }
+    }
+
+    /// Štetec farby (vytvorí sa raz, žije do zmeny vzhľadu).
+    fn stetec(&mut self, f: Farba) -> isize {
+        // SAFETY: CreateSolidBrush nemá predpoklady; štetec zmažeme pri zmene vzhľadu alebo na konci.
+        *self.stetce.entry(f).or_insert_with(|| unsafe { CreateSolidBrush(colorref(f)) })
+    }
+
+    fn zmaz_stetce(&mut self) {
+        for (_, s) in self.stetce.drain() {
+            // SAFETY: štetec sme vytvorili my; prvky si ho pri ďalšom kreslení vyžiadajú znova.
+            unsafe { DeleteObject(s) };
+        }
+    }
+
+    fn k(&self, v: i32) -> i32 {
+        skaluj(v, self.dpi)
+    }
 }
 
 thread_local! {
     static STAV: RefCell<Option<Stav>> = const { RefCell::new(None) };
     static VYSLEDOK_PRIECINKA: Cell<Option<Option<String>>> = const { Cell::new(None) };
+    static VZHLAD: RefCell<Vzhlad> = RefCell::new(Vzhlad::novy(true));
+    /// Nakreslený graf: (veľkosť plochy, pre ktorú je nakreslený, obraz).
+    static GRAF: RefCell<((i32, i32), orchidea_pismo::Platno)> =
+        RefCell::new(((-1, -1), orchidea_pismo::Platno::nove(0, 0, 0)));
+    /// Pôvodné procedúry hlavičiek zoznamov (vlastné kreslenie hlavičky): hlavička → (procedúra, zoznam).
+    static HLAVICKY: RefCell<HashMap<Hwnd, (isize, i32)>> = RefCell::new(HashMap::new());
 }
 
-/// Štetec pásu a správa „TaskbarCreated“ (čítajú sa pri kreslení bez požičania stavu okna).
-static STETEC_PASU: AtomicIsize = AtomicIsize::new(0);
+/// Správa „TaskbarCreated“ (čítajú sa pri kreslení bez požičania stavu okna).
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// Žiadosť o nakreslenie grafu už čaká vo fronte správ.
+static GRAF_CAKA: AtomicBool = AtomicBool::new(false);
 
 fn s_stavom<T>(f: impl FnOnce(&mut Stav) -> T) -> Option<T> {
     STAV.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
+}
+
+/// Stav vzhľadu – vnútri sa nesmie volať nič, čo posiela správy oknám.
+fn s_vzhladom<T>(f: impl FnOnce(&mut Vzhlad) -> T) -> Option<T> {
+    VZHLAD.with(|v| v.try_borrow_mut().ok().map(|mut v| f(&mut v)))
+}
+
+fn paleta() -> Paleta {
+    s_vzhladom(|v| v.p).unwrap_or_else(|| farby::paleta(true))
 }
 
 fn prvok(hwnd: Hwnd, id: i32) -> Hwnd {
@@ -725,8 +1085,8 @@ fn priprav() {
         // SAFETY: obyčajné volania Win32 pri štarte; štruktúra žije počas volania.
         unsafe {
             SetProcessDpiAwarenessContext(-4);
-            // zoznamy (ListView), karty (Tab), štandardné prvky
-            InitCommonControlsEx(&InitCommonControls { velkost: 8, triedy: 0x1 | 0x8 | 0x4000 | 0xFF });
+            // zoznamy (ListView), štandardné prvky
+            InitCommonControlsEx(&InitCommonControls { velkost: 8, triedy: 0x1 | 0x4000 | 0xFF });
         }
     });
 }
@@ -746,10 +1106,27 @@ pub fn ukaz_beziaci() -> bool {
     true
 }
 
-fn pismo(meno: &str, velkost: i32, hrubka: i32, dpi: u32) -> isize {
+fn pismo(meno: &str, velkost: i32, hrubka: i32, kurziva: bool, dpi: u32) -> isize {
     let m = w(meno);
     // SAFETY: parametre sú čísla, meno je reťazec ukončený nulou.
-    unsafe { CreateFontW(-skaluj(velkost, dpi), 0, 0, 0, hrubka, 0, 0, 0, 1, 0, 0, 5, 0, m.as_ptr()) }
+    unsafe {
+        CreateFontW(
+            -skaluj(velkost, dpi),
+            0,
+            0,
+            0,
+            hrubka,
+            u32::from(kurziva),
+            0,
+            0,
+            1,
+            0,
+            0,
+            5,
+            0,
+            m.as_ptr(),
+        )
+    }
 }
 
 fn prvok_novy(rodic: Hwnd, trieda: &str, text: &str, styl: u32, ex: u32, id: i32) -> Hwnd {
@@ -777,20 +1154,8 @@ fn prvok_novy(rodic: Hwnd, trieda: &str, text: &str, styl: u32, ex: u32, id: i32
 fn vytvor_ikonu(n: i32) -> isize {
     let n = n.clamp(16, 256);
     let body = prehlad::ikona(n as usize);
-    let bmi = BitmapInfo {
-        velkost: 40,
-        sirka: n,
-        vyska: -n,
-        roviny: 1,
-        bitov: 32,
-        kompresia: 0,
-        velkost_obrazu: 0,
-        xppm: 0,
-        yppm: 0,
-        farieb: 0,
-        dolezitych: 0,
-        farby: [0],
-    };
+    let mut bmi = BitmapInfo::rgb32(n, n);
+    bmi.vyska = -n;
     // maska: riadky zarovnané na 16 bitov, nuly (priehľadnosť určuje alfa)
     let maska = vec![0u8; (n as usize).div_ceil(16) * 2 * n as usize];
     // SAFETY: CreateDIBSection vráti pamäť n×n×4 B, do ktorej zapíšeme presne n×n bodov; bitmapy po vytvorení
@@ -896,7 +1261,7 @@ pub fn opytaj_priecinok(predvoleny: &Path) -> Option<PathBuf> {
         if hwnd == 0 {
             return Some(predvoleny.to_path_buf());
         }
-        let font = pismo("Segoe UI", 15, 400, dpi);
+        let font = pismo("Segoe UI", 15, 400, false, dpi);
         let prvky = [
             (
                 prvok_novy(
@@ -953,11 +1318,506 @@ pub fn opytaj_priecinok(predvoleny: &Path) -> Option<PathBuf> {
     Some(if t.is_empty() { predvoleny.to_path_buf() } else { PathBuf::from(t) })
 }
 
+// ---------------------------------------------------------------- vzhľad: tmavý / svetlý
+
+/// Súbor nastavenia zberača (`%APPDATA%\ORCHIDEA\zberac.txt`).
+fn subor_nastavenia() -> Option<PathBuf> {
+    sklenik_korene::zber::priecinok_nastavenia().map(|p| p.join("zberac.txt"))
+}
+
+/// Uložený vzhľad: `tema=svetla` – svetlý, inak (aj bez riadku) tmavý.
+fn nacitaj_temu() -> bool {
+    let t = subor_nastavenia().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    prehlad::hodnota_nastavenia(&t, "tema") != Some("svetla")
+}
+
+/// Zapíše riadok `tema=` do nastavenia (ostatné riadky, aj `priecinok=`, ostanú).
+fn uloz_temu(tmava: bool) -> std::io::Result<()> {
+    let p = subor_nastavenia().ok_or_else(|| std::io::Error::other("priečinok nastavenia nie je známy"))?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let t = std::fs::read_to_string(&p).unwrap_or_default();
+    std::fs::write(&p, prehlad::s_nastavenim(&t, "tema", if tmava { "tmava" } else { "svetla" }))
+}
+
+/// Téma prvku Windows (posuvníky, rámik výberu): tmavá „DarkMode_*“, inak predvolená.
+fn tema_prvku(h: Hwnd, tmava: bool, druh: &str) {
+    let meno = w(&format!("DarkMode_{druh}"));
+    // SAFETY: reťazec žije počas volania; nulový ukazovateľ = predvolená téma prvku.
+    unsafe { SetWindowTheme(h, if tmava { meno.as_ptr() } else { std::ptr::null() }, std::ptr::null()) };
+}
+
+/// Použije vzhľad (tmavý / svetlý) na celé okno: titulok, farby zoznamov, témy prvkov, prekreslenie, graf.
+fn pouzi_temu(s: &mut Stav) {
+    let tmava = s.tmava;
+    let p = s_vzhladom(|v| {
+        v.zmaz_stetce();
+        v.p = farby::paleta(tmava);
+        v.zapnute.retain(|&id| id != ID_TEMA_TMAVA && id != ID_TEMA_SVETLA);
+        v.zapnute.insert(if tmava { ID_TEMA_TMAVA } else { ID_TEMA_SVETLA });
+        v.p
+    })
+    .unwrap_or_else(|| farby::paleta(tmava));
+    let hodnota = i32::from(tmava);
+    // SAFETY: ukazovateľ na hodnotu žije počas volania; staršie Windows 10 poznajú atribút 19.
+    s.titulok = unsafe {
+        let v = &hodnota as *const i32 as *const c_void;
+        let r = DwmSetWindowAttribute(s.hwnd, DWMWA_TMAVY_TITULOK, v, 4);
+        if r != 0 { DwmSetWindowAttribute(s.hwnd, DWMWA_TMAVY_TITULOK - 1, v, 4) } else { r }
+    };
+    for id in ZOZNAMY {
+        let h = prvok(s.hwnd, id);
+        posli(h, LVM_SETBKCOLOR, 0, colorref(p.zoznam) as isize);
+        posli(h, LVM_SETTEXTBKCOLOR, 0, colorref(p.zoznam) as isize);
+        posli(h, LVM_SETTEXTCOLOR, 0, colorref(p.text) as isize);
+        tema_prvku(h, tmava, "Explorer");
+    }
+    for id in [ID_K4_HLADAJ, ID_K4_SP_POLE, ID_K4_SP_ZOZNAM] {
+        tema_prvku(prvok(s.hwnd, id), tmava, "Explorer");
+    }
+    tema_prvku(prvok(s.hwnd, ID_K3_VYBER), tmava, "CFD");
+    // SAFETY: naše okno – prekresliť všetko vrátane rámu a prvkov.
+    unsafe {
+        RedrawWindow(s.hwnd, std::ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME)
+    };
+    vykresli_graf(s);
+}
+
+/// Prepnutie vzhľadu tlačidlom – uloží sa do nastavenia zberača.
+fn prepni_temu(s: &mut Stav, tmava: bool) {
+    if s.tmava == tmava {
+        return;
+    }
+    s.tmava = tmava;
+    if let Err(e) = uloz_temu(tmava) {
+        (s.u.zberac.hlas)(&format!("vzhľad okna sa nepodarilo uložiť: {e}"));
+    }
+    pouzi_temu(s);
+}
+
+// ---------------------------------------------------------------- kreslenie
+
+fn vypln(hdc: isize, r: &Rect, stetec: isize) {
+    // SAFETY: hdc a štetec sú platné počas kreslenia.
+    unsafe { FillRect(hdc, r, stetec) };
+}
+
+/// Text do obdĺžnika (jeden riadok, „…“ na konci ak sa nezmestí).
+fn napis(hdc: isize, t: &str, r: &Rect, font: isize, f: Farba, zarovnanie: u32) {
+    let mut x = w(t);
+    let mut r = *r;
+    // SAFETY: hdc platné počas kreslenia; reťazec ukončený nulou žije počas volania; pôvodné písmo sa vráti.
+    unsafe {
+        let stare = SelectObject(hdc, font);
+        SetBkMode(hdc, 1);
+        SetTextColor(hdc, colorref(f));
+        DrawTextW(
+            hdc,
+            x.as_mut_ptr(),
+            -1,
+            &mut r,
+            zarovnanie | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(hdc, stare);
+    }
+}
+
+/// Šírka textu v bodoch obrazovky.
+fn sirka_textu(hdc: isize, t: &str, font: isize) -> i32 {
+    let x: Vec<u16> = t.encode_utf16().collect();
+    let mut v = Velkost::default();
+    // SAFETY: hdc platné; pôvodné písmo sa vráti.
+    unsafe {
+        let stare = SelectObject(hdc, font);
+        GetTextExtentPoint32W(hdc, x.as_ptr(), x.len() as i32, &mut v);
+        SelectObject(hdc, stare);
+    }
+    v.w
+}
+
+/// Hlavné okno: pozadie, pás novej verzie, pás kariet a rámiky zoznamov a polí.
+fn kresli_okno(hwnd: Hwnd, hdc: isize) {
+    let mut klient = Rect::default();
+    // SAFETY: platné okno.
+    unsafe { GetClientRect(hwnd, &mut klient) };
+    let karty_text: Vec<String> = KARTY.iter().map(|k| k.to_string()).collect();
+    s_vzhladom(|v| {
+        let p = v.p;
+        let okno = v.stetec(p.okno);
+        vypln(hdc, &klient, okno);
+        if v.pas > 0 {
+            let pas = v.stetec(p.pas);
+            vypln(hdc, &Rect { b: v.pas, ..klient }, pas);
+        }
+        // karty: vybraná tučne s akcentom pod textom, ostatné sivé
+        let ciara = v.stetec(p.okraj);
+        let pk = v.pas_kariet;
+        vypln(hdc, &Rect { t: pk.b - v.k(1), ..pk }, ciara);
+        let akcent = v.stetec(p.akcent);
+        for (i, r) in v.karty.iter().enumerate() {
+            let vybrana = i == v.karta;
+            let font = v.fonty[if vybrana { F_TUCNE } else { F_BEZNE }];
+            let f = if vybrana { p.text } else { p.text_druhy };
+            napis(hdc, &karty_text[i], r, font, f, DT_CENTER);
+            if vybrana {
+                vypln(hdc, &Rect { l: r.l + v.k(6), r: r.r - v.k(6), t: r.b - v.k(3), b: r.b }, akcent);
+            }
+        }
+        // rámiky viditeľných zoznamov a polí (hranica prvku 3 : 1)
+        let ramik = v.stetec(p.okraj_silny);
+        for (id, r) in &v.ramiky {
+            if karta_prvku(*id) == Some(v.karta) {
+                let o = Rect { l: r.l - 1, t: r.t - 1, r: r.r + 1, b: r.b + 1 };
+                // SAFETY: hdc a štetec platné počas kreslenia.
+                unsafe { FrameRect(hdc, &o, ramik) };
+            }
+        }
+    });
+}
+
+/// Farby statických textov a polí (WM_CTLCOLOR*): vráti štetec pozadia.
+fn farba_prvku(m: u32, hdc: isize, h: Hwnd) -> isize {
+    // SAFETY: GetDlgCtrlID nemá predpoklady.
+    let id = unsafe { GetDlgCtrlID(h) };
+    s_vzhladom(|v| {
+        let p = v.p;
+        let (popredie, pozadie) = match (m, id) {
+            (_, ID_PAS_TEXT | ID_PAS_RADA) => (p.text, p.pas),
+            (_, ID_STAV) => (p.text_druhy, p.okno),
+            (WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX, _) => (p.text, p.pole),
+            (_, ID_K4_SP_ZOZNAM) => (p.text, p.zoznam),
+            _ => (p.text, p.okno),
+        };
+        // SAFETY: hdc patrí kresleniu prvku.
+        unsafe {
+            SetTextColor(hdc, colorref(popredie));
+            SetBkColor(hdc, colorref(pozadie));
+        }
+        v.stetec(pozadie)
+    })
+    .unwrap_or(0)
+}
+
+/// Vlastné kreslenie tlačidiel a prepínačov, krabičiek pri karte 1 a položiek výberu krabičky.
+fn kresli_prvok(d: &DrawItemStruct) {
+    match d.typ {
+        ODT_BUTTON => {
+            let t = text(d.hwnd);
+            s_vzhladom(|v| {
+                let p = v.p;
+                let id = d.id as i32;
+                let zapnuty = v.zapnute.contains(&id);
+                let hlavne = id == ID_PAS_TLACIDLO;
+                let (pozadie, popredie, font) = if d.stav & ODS_DISABLED != 0 {
+                    (p.tlacidlo, p.text_vypnuty, F_BEZNE)
+                } else if zapnuty || hlavne {
+                    (p.akcent, p.akcent_text, F_TUCNE)
+                } else if d.stav & ODS_SELECTED != 0 {
+                    (p.tlacidlo_stlacene, p.text, F_BEZNE)
+                } else {
+                    (p.tlacidlo, p.text, F_BEZNE)
+                };
+                let (b, o) = (v.stetec(pozadie), v.stetec(if zapnuty { p.akcent } else { p.okraj_silny }));
+                vypln(d.hdc, &d.rc, b);
+                // SAFETY: hdc a štetec platné počas kreslenia.
+                unsafe { FrameRect(d.hdc, &d.rc, o) };
+                if d.stav & ODS_FOCUS != 0 {
+                    let z = v.stetec(p.zameranie);
+                    let k = v.k(2);
+                    for i in 0..k {
+                        let r = Rect {
+                            l: d.rc.l + 1 + i,
+                            t: d.rc.t + 1 + i,
+                            r: d.rc.r - 1 - i,
+                            b: d.rc.b - 1 - i,
+                        };
+                        // SAFETY: ako vyššie.
+                        unsafe { FrameRect(d.hdc, &r, z) };
+                    }
+                }
+                napis(d.hdc, &t, &d.rc, v.fonty[font], popredie, DT_CENTER);
+            });
+        }
+        ODT_STATIC => {
+            s_vzhladom(|v| kresli_cipy(v, d));
+        }
+        ODT_COMBOBOX => {
+            s_vzhladom(|v| {
+                let p = v.p;
+                let vybrana = d.stav & ODS_SELECTED != 0;
+                let b = v.stetec(if vybrana { p.vyber } else { p.pole });
+                vypln(d.hdc, &d.rc, b);
+                if let Some((c, t)) = v.combo.get(d.polozka as usize).cloned() {
+                    let mut x = d.rc.l + v.k(6);
+                    if let Some(c) = c {
+                        let s = v.stetec(p.zariadenie(c));
+                        let m = v.k(10);
+                        let y = (d.rc.t + d.rc.b - m) / 2;
+                        vypln(d.hdc, &Rect { l: x, t: y, r: x + m, b: y + m }, s);
+                        x += m + v.k(8);
+                    }
+                    napis(d.hdc, &t, &Rect { l: x, ..d.rc }, v.fonty[F_BEZNE], p.text, 0);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Karta 1 – krabičky teraz: štvorček farby krabičky a „NN Názov – verzia“, zalomené na šírku.
+fn kresli_cipy(v: &mut Vzhlad, d: &DrawItemStruct) {
+    let p = v.p;
+    let b = v.stetec(p.okno);
+    vypln(d.hdc, &d.rc, b);
+    let riadok = v.k(21);
+    let (mut x, mut y) = (d.rc.l, d.rc.t);
+    let uvod = if v.cipy.is_empty() {
+        "Krabičky teraz: zoznam zariadení je zatiaľ prázdny"
+    } else {
+        "Krabičky teraz (verzia z posledného merania):"
+    };
+    let sw = sirka_textu(d.hdc, uvod, v.fonty[F_BEZNE]);
+    napis(d.hdc, uvod, &Rect { l: x, t: y, r: x + sw + 2, b: y + riadok }, v.fonty[F_BEZNE], p.text_druhy, 0);
+    x += sw + v.k(14);
+    for (c, t) in v.cipy.clone() {
+        let m = v.k(10);
+        let sirka = m + v.k(6) + sirka_textu(d.hdc, &t, v.fonty[F_BEZNE]) + v.k(18);
+        if x + sirka > d.rc.r && x > d.rc.l {
+            x = d.rc.l;
+            y += riadok;
+        }
+        if let Some(c) = c {
+            let s = v.stetec(p.zariadenie(c));
+            let ys = y + (riadok - m) / 2;
+            vypln(d.hdc, &Rect { l: x, t: ys, r: x + m, b: ys + m }, s);
+        }
+        let r = Rect { l: x + m + v.k(6), t: y, r: (x + sirka).min(d.rc.r), b: y + riadok };
+        napis(d.hdc, &t, &r, v.fonty[F_BEZNE], p.text, 0);
+        x += sirka;
+    }
+}
+
+/// Vlastné kreslenie riadkov zoznamu (NM_CUSTOMDRAW): farba a písmo bunky, zebra, vybraný riadok, podfarbenie
+/// stĺpca krabičky a prúžok farby krabičky na začiatku riadku.
+fn kresli_zoznam(id: i32, lp: isize) -> isize {
+    // SAFETY: lp ukazuje na NMLVCUSTOMDRAW odosielateľa (dokumentácia NM_CUSTOMDRAW pre ListView), platí počas
+    // spracovania; meníme len polia, ktoré dokumentácia dovoľuje meniť.
+    let cd = unsafe { &mut *(lp as *mut NmLvCustomDraw) };
+    let h = cd.nmcd.hdr.od;
+    match cd.nmcd.stadium {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            // výber kreslí okno samo (farby témy), nie Windows
+            cd.nmcd.stav_polozky &= !(CDIS_SELECTED | CDIS_FOCUS);
+            CDRF_NOTIFYSUBITEMDRAW | CDRF_NOTIFYPOSTPAINT
+        }
+        s if s == CDDS_ITEMPREPAINT | CDDS_SUBITEM => {
+            cd.nmcd.stav_polozky &= !(CDIS_SELECTED | CDIS_FOCUS);
+            let riadok = cd.nmcd.polozka;
+            let stlpec = cd.podpolozka.max(0) as usize;
+            let vybrany =
+                posli(h, LVM_GETITEMSTATE, riadok, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
+            let hodnoty = s_vzhladom(|v| {
+                let p = v.p;
+                let z = v.zoznamy.get(&id);
+                let styl = z.and_then(|z| z.styly.get(riadok)?.get(stlpec).copied()).unwrap_or_default();
+                let zebra = riadok % 2 == 1;
+                let pozadie = match z.and_then(|z| z.stlpce.get(stlpec).copied().flatten()) {
+                    _ if vybrany => p.vyber,
+                    Some(c) => p.odtien(c, zebra),
+                    None if zebra => p.zebra,
+                    None => p.zoznam,
+                };
+                let font = match (styl.tucne, styl.kurziva) {
+                    (false, false) => F_BEZNE,
+                    (true, false) => F_TUCNE,
+                    (false, true) => F_KURZIVA,
+                    (true, true) => F_TUCNA_KURZIVA,
+                };
+                (p.farba(styl.ton), pozadie, v.fonty[font])
+            });
+            if let Some((popredie, pozadie, font)) = hodnoty {
+                cd.farba_textu = colorref(popredie);
+                cd.farba_pozadia = colorref(pozadie);
+                // SAFETY: hdc patrí kresleniu zoznamu; písmo žije, kým žije okno (CDRF_NEWFONT).
+                unsafe { SelectObject(cd.nmcd.hdc, font) };
+            }
+            CDRF_NEWFONT
+        }
+        CDDS_ITEMPOSTPAINT => {
+            let riadok = cd.nmcd.polozka;
+            let zariadenie = s_vzhladom(|v| {
+                v.zoznamy.get(&id).and_then(|z| z.riadky.get(riadok).copied().flatten()).map(|c| {
+                    let f = v.p.zariadenie(c);
+                    (v.stetec(f), v.k(4))
+                })
+            })
+            .flatten();
+            if let Some((stetec, sirka)) = zariadenie {
+                let mut r = Rect { l: LVIR_BOUNDS, ..Rect::default() };
+                if posli(h, LVM_GETITEMRECT, riadok, &mut r as *mut Rect as isize) != 0 {
+                    vypln(cd.nmcd.hdc, &Rect { r: r.l + sirka, ..r }, stetec);
+                }
+            }
+            CDRF_DODEFAULT
+        }
+        _ => CDRF_DODEFAULT,
+    }
+}
+
+/// Hlavička zoznamu – kreslí ju okno celú (tmavá aj svetlá, farebný prúžok stĺpca krabičky).
+fn kresli_hlavicku(h: Hwnd, zoznam: i32) {
+    let mut ps = PaintStruct::nova();
+    // SAFETY: BeginPaint/EndPaint v páre; správy hlavičke idú jej pôvodnej procedúre.
+    unsafe {
+        let hdc = BeginPaint(h, &mut ps);
+        let mut klient = Rect::default();
+        GetClientRect(h, &mut klient);
+        let n = SendMessageW(h, HDM_GETITEMCOUNT, 0, 0).max(0) as usize;
+        let mut obdlzniky = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut r = Rect::default();
+            SendMessageW(h, HDM_GETITEMRECT, i, &mut r as *mut Rect as isize);
+            obdlzniky.push(r);
+        }
+        s_vzhladom(|v| {
+            let p = v.p;
+            let b = v.stetec(p.hlavicka);
+            vypln(hdc, &klient, b);
+            let z = v.zoznamy.get(&zoznam).cloned().unwrap_or_default();
+            for (i, r) in obdlzniky.iter().enumerate() {
+                let krabicka = z.stlpce.get(i).copied().flatten();
+                if let Some(c) = krabicka {
+                    let s = v.stetec(p.zariadenie(c));
+                    vypln(hdc, &Rect { b: r.t + v.k(4), ..*r }, s);
+                }
+                let t = z.hlavicky.get(i).cloned().unwrap_or_default();
+                let rt = Rect { l: r.l + v.k(7), r: r.r - v.k(4), t: r.t + v.k(2), ..*r };
+                let f = if krabicka.is_some() { p.text } else { p.text_druhy };
+                napis(hdc, &t, &rt, v.fonty[F_TUCNE], f, 0);
+                let o = v.stetec(p.okraj);
+                vypln(hdc, &Rect { l: r.r - 1, ..*r }, o);
+            }
+            let o = v.stetec(p.okraj_silny);
+            vypln(hdc, &Rect { t: klient.b - 1, ..klient }, o);
+        });
+        EndPaint(h, &ps);
+    }
+}
+
+extern "system" fn hlavicka_proc(h: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
+    let (povodna, zoznam) = HLAVICKY.with(|x| x.borrow().get(&h).copied()).unwrap_or((0, 0));
+    match m {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            kresli_hlavicku(h, zoznam);
+            0
+        }
+        // SAFETY: ostatné správy spracuje pôvodná procedúra hlavičky (bez nej Windows).
+        _ if povodna != 0 => unsafe { CallWindowProcW(povodna, h, m, wp, lp) },
+        // SAFETY: ako vyššie.
+        _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+}
+
+/// Plocha grafu: skopíruje nakreslený obraz; ak je pre inú veľkosť, požiada o nové nakreslenie (raz).
+extern "system" fn graf_proc(h: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
+    match m {
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps = PaintStruct::nova();
+            // SAFETY: BeginPaint/EndPaint v páre; obraz grafu žije počas kopírovania.
+            unsafe {
+                let hdc = BeginPaint(h, &mut ps);
+                let mut r = Rect::default();
+                GetClientRect(h, &mut r);
+                let hotovo = GRAF.with(|g| {
+                    let g = g.try_borrow().ok()?;
+                    let (pre, obraz) = (&g.0, &g.1);
+                    if *pre != (r.r, r.b) || obraz.body.is_empty() {
+                        return None;
+                    }
+                    let bmi = BitmapInfo::rgb32(obraz.sirka as i32, obraz.vyska as i32);
+                    SetDIBitsToDevice(
+                        hdc,
+                        0,
+                        0,
+                        obraz.sirka as u32,
+                        obraz.vyska as u32,
+                        0,
+                        0,
+                        0,
+                        obraz.vyska as u32,
+                        obraz.body.as_ptr() as *const c_void,
+                        &bmi,
+                        0,
+                    );
+                    Some(())
+                });
+                if hotovo.is_none() {
+                    if let Some(b) = s_vzhladom(|v| v.stetec(v.p.zoznam)) {
+                        vypln(hdc, &r, b);
+                    }
+                    poziadaj_graf(GetParent(h));
+                }
+                EndPaint(h, &ps);
+            }
+            0
+        }
+        WM_SIZE => {
+            // SAFETY: rodič je hlavné okno.
+            poziadaj_graf(unsafe { GetParent(h) });
+            0
+        }
+        // SAFETY: ostatné správy spracuje Windows.
+        _ => unsafe { DefWindowProcW(h, m, wp, lp) },
+    }
+}
+
+/// Žiadosť o nakreslenie grafu (raz vo fronte správ – nikdy nie v slučke).
+fn poziadaj_graf(hlavne: Hwnd) {
+    if !GRAF_CAKA.swap(true, Ordering::Relaxed) {
+        // SAFETY: správa nášmu oknu.
+        unsafe { PostMessageW(hlavne, WM_GRAF, 0, 0) };
+    }
+}
+
+/// Nakreslí vybraný graf pre súčasnú veľkosť plochy (len keď je karta Grafy vidieť, inak neskôr).
+fn vykresli_graf(s: &mut Stav) {
+    GRAF_CAKA.store(false, Ordering::Relaxed);
+    let h = prvok(s.hwnd, ID_K5_GRAF);
+    let mut r = Rect::default();
+    // SAFETY: náš prvok.
+    unsafe { GetClientRect(h, &mut r) };
+    if s.karta != KARTA_GRAFY || r.r <= 0 || r.b <= 0 {
+        GRAF.with(|g| g.borrow_mut().0 = (-1, -1));
+        return;
+    }
+    let mierka = s.dpi.max(96) as f32 / 96.0;
+    let obraz = grafy::kresli(s.graf, &s.grafy, &paleta(), r.r as f32 / mierka, r.b as f32 / mierka, mierka);
+    GRAF.with(|g| *g.borrow_mut() = ((r.r, r.b), obraz));
+    // SAFETY: náš prvok – prekresliť (bez mazania pozadia, obraz pokryje všetko).
+    unsafe { InvalidateRect(h, std::ptr::null(), 0) };
+}
+
 // ---------------------------------------------------------------- zoznamy (ListView)
 
 /// Stĺpce zoznamu: prvých `ponechaj` stĺpcov ostane (stĺpec 0 sa podľa dokumentácie zmazať nedá), ostatné sa
-/// zmažú a vložia znova podľa `stlpce`.
-fn nastav_stlpce(h: Hwnd, stlpce: &[(String, i32)], dpi: u32, ponechaj: usize) {
+/// zmažú a vložia znova podľa `stlpce`. `zariadenia` – krabička stĺpca (farebná hlavička).
+fn nastav_stlpce(
+    h: Hwnd,
+    id: i32,
+    stlpce: &[(String, i32)],
+    zariadenia: Vec<Option<u32>>,
+    dpi: u32,
+    ponechaj: usize,
+) {
+    s_vzhladom(|v| {
+        let z = v.zoznamy.entry(id).or_default();
+        z.hlavicky = stlpce.iter().map(|x| x.0.clone()).collect();
+        z.stlpce = zariadenia;
+    });
     while posli(h, LVM_DELETECOLUMN, ponechaj, 0) != 0 {}
     for (i, (nazov, sirka)) in stlpce.iter().enumerate().skip(ponechaj) {
         let mut t = w(nazov);
@@ -976,6 +1836,8 @@ fn nastav_stlpce(h: Hwnd, stlpce: &[(String, i32)], dpi: u32, ponechaj: usize) {
         };
         posli(h, LVM_INSERTCOLUMNW, i, &c as *const LvColumnW as isize);
     }
+    // SAFETY: náš prvok – prekresliť hlavičku.
+    unsafe { InvalidateRect(posli(h, LVM_GETHEADER, 0, 0), std::ptr::null(), 1) };
 }
 
 fn polozka(podpolozka: i32, polozka: i32, text: &mut [u16]) -> LvItemW {
@@ -1003,26 +1865,33 @@ fn vybrany_riadok(h: Hwnd) -> Option<usize> {
     (i >= 0).then_some(i as usize)
 }
 
-/// Naplní zoznam riadkami – len keď sa zmenili (výber ostane).
-fn napln(s: &mut Stav, id: i32, riadky: Vec<Vec<String>>) {
-    if s.zoznamy.get(&id) == Some(&riadky) {
-        return;
+/// Naplní zoznam – len keď sa zmenil (výber ostane); vráti `true`, ak sa zmenil.
+fn napln(s: &mut Stav, id: i32, t: Tabulka) -> bool {
+    if s.zoznamy.get(&id) == Some(&t) {
+        return false;
     }
+    // vzhľad buniek skôr než texty (kreslenie číta vzhľad podľa indexu)
+    s_vzhladom(|v| {
+        let z = v.zoznamy.entry(id).or_default();
+        z.styly = t.styly.clone();
+        z.riadky = t.zariadenia.clone();
+        z.tipy = t.tipy.clone();
+    });
     let h = prvok(s.hwnd, id);
     let vyber = vybrany_riadok(h);
     posli(h, WM_SETREDRAW, 0, 0);
     posli(h, LVM_DELETEALLITEMS, 0, 0);
-    for (i, r) in riadky.iter().enumerate() {
+    for (i, r) in t.riadky.iter().enumerate() {
         for (j, bunka) in r.iter().enumerate() {
-            let mut t = w(bunka);
-            let p = polozka(j as i32, i as i32, &mut t);
+            let mut x = w(bunka);
+            let p = polozka(j as i32, i as i32, &mut x);
             let sprava = if j == 0 { LVM_INSERTITEMW } else { LVM_SETITEMTEXTW };
             posli(h, sprava, i, &p as *const LvItemW as isize);
         }
     }
-    if let Some(v) = vyber.filter(|&v| v < riadky.len()) {
-        let mut t = [0u16; 1];
-        let mut p = polozka(0, v as i32, &mut t);
+    if let Some(v) = vyber.filter(|&v| v < t.riadky.len()) {
+        let mut x = [0u16; 1];
+        let mut p = polozka(0, v as i32, &mut x);
         p.maska = LVIF_STATE;
         p.stav = LVIS_SELECTED;
         p.maska_stavu = LVIS_SELECTED;
@@ -1031,7 +1900,37 @@ fn napln(s: &mut Stav, id: i32, riadky: Vec<Vec<String>>) {
     posli(h, WM_SETREDRAW, 1, 0);
     // SAFETY: náš prvok.
     unsafe { InvalidateRect(h, std::ptr::null(), 1) };
-    s.zoznamy.insert(id, riadky);
+    s.zoznamy.insert(id, t);
+    true
+}
+
+/// Šírky stĺpcov podľa obsahu (tučné písmo – nič sa zbytočne neoreže), od `najmenej` po `najviac` bodov.
+fn prisposob_sirky(s: &Stav, id: i32, najmenej: i32, najviac: i32) {
+    let Some(t) = s.zoznamy.get(&id) else { return };
+    let h = prvok(s.hwnd, id);
+    let hlavicky: Vec<String> =
+        s.stlpce.get(&id).map(|x| x.iter().map(|c| c.0.clone()).collect()).unwrap_or_default();
+    let Some(font) = s_vzhladom(|v| v.fonty[F_TUCNE]) else { return };
+    let k = |v: i32| skaluj(v, s.dpi);
+    // SAFETY: DC zoznamu len na meranie textu, hneď sa vráti.
+    let sirky: Vec<i32> = unsafe {
+        let hdc = GetDC(h);
+        let v = (0..hlavicky.len())
+            .map(|j| {
+                std::iter::once(hlavicky[j].as_str())
+                    .chain(t.riadky.iter().filter_map(|r| r.get(j).map(String::as_str)))
+                    .map(|x| sirka_textu(hdc, x, font))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        ReleaseDC(h, hdc);
+        v
+    };
+    for (j, sirka) in sirky.into_iter().enumerate() {
+        let sirka = (sirka + k(22)).clamp(k(najmenej), k(najviac));
+        posli(h, LVM_SETCOLUMNWIDTH, j, sirka as isize);
+    }
 }
 
 fn bunka(h: Hwnd, riadok: usize, stlpec: i32) -> String {
@@ -1055,6 +1954,47 @@ fn nastav_ak_iny(s: &mut Stav, id: i32, t: String) -> bool {
     true
 }
 
+/// Vybrané riadky zoznamu do schránky (Ctrl+C) – bunky oddelené tabulátorom.
+fn kopiruj_vyber(hwnd: Hwnd, h: Hwnd) {
+    let stlpcov = s_stavom(|s| s.stlpce.get(&(unsafe { GetDlgCtrlID(h) })).map_or(1, Vec::len)).unwrap_or(1);
+    let mut riadky = Vec::new();
+    let mut i = usize::MAX;
+    loop {
+        let n = posli(h, LVM_GETNEXTITEM, i, LVNI_SELECTED as isize);
+        if n < 0 {
+            break;
+        }
+        i = n as usize;
+        riadky.push((0..stlpcov as i32).map(|j| bunka(h, i, j)).collect::<Vec<_>>().join("\t"));
+    }
+    if riadky.is_empty() {
+        return;
+    }
+    let u: Vec<u16> = riadky.join("\r\n").encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: schránku otvárame a zatvárame tu; pamäť GlobalAlloc má presne u.len() znakov; po SetClipboardData
+    // patrí schránke (pri chybe ju uvoľníme).
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return;
+        }
+        EmptyClipboard();
+        let g = GlobalAlloc(GMEM_MOVEABLE, u.len() * 2);
+        if g != 0 {
+            let p = GlobalLock(g) as *mut u16;
+            if p.is_null() {
+                GlobalFree(g);
+            } else {
+                std::ptr::copy_nonoverlapping(u.as_ptr(), p, u.len());
+                GlobalUnlock(g);
+                if SetClipboardData(CF_UNICODETEXT, g) == 0 {
+                    GlobalFree(g);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+}
+
 // ---------------------------------------------------------------- rozloženie
 
 fn rozloz(s: &mut Stav) {
@@ -1064,9 +2004,13 @@ fn rozloz(s: &mut Stav) {
     let k = |v: i32| skaluj(v, s.dpi);
     let (sirka, vyska) = (r.r, r.b);
     let h = s.hwnd;
-    let mv = |id: i32, x: i32, y: i32, sw: i32, sv: i32| {
-        // SAFETY: náš prvok.
-        unsafe { MoveWindow(prvok(h, id), x, y, sw.max(1), sv.max(1), 1) };
+    let mut ramiky = Vec::new();
+    let mut mv = |id: i32, x: i32, y: i32, sw: i32, sv: i32| {
+        // SAFETY: náš prvok; prekreslí sa raz na konci (RedrawWindow) – nie počas požičaného stavu.
+        unsafe { MoveWindow(prvok(h, id), x, y, sw.max(1), sv.max(1), 0) };
+        if S_RAMIKOM.contains(&id) {
+            ramiky.push((id, Rect { l: x, t: y, r: x + sw.max(1), b: y + sv.max(1) }));
+        }
     };
     let mut hore = 0;
     let pas = s.pas.is_some();
@@ -1080,43 +2024,70 @@ fn rozloz(s: &mut Stav) {
         mv(ID_PAS_TLACIDLO, sirka - k(224), k(12), k(210), k(34));
         hore = k(58);
     }
-    let stav_v = k(24);
-    mv(ID_STAV, k(10), vyska - stav_v + k(3), sirka - k(20), k(18));
-    let (tx, ty, tw, tv) = (k(6), hore + k(6), sirka - k(12), vyska - hore - k(6) - stav_v);
-    mv(ID_TAB, tx, ty, tw, tv);
-    let mut a = Rect { l: 0, t: 0, r: tw, b: tv };
-    posli(prvok(h, ID_TAB), TCM_ADJUSTRECT, 0, &mut a as *mut Rect as isize);
-    let (px, py, pw, pv) = (tx + a.l + k(8), ty + a.t + k(8), a.r - a.l - k(16), a.b - a.t - k(16));
+    // pás kariet (kreslí ho okno)
+    let vyska_kariet = k(36);
+    let pas_kariet = Rect { l: 0, t: hore, r: sirka, b: hore + vyska_kariet };
+    let karty = s_vzhladom(|v| v.fonty[F_TUCNE]).map(|font| {
+        // SAFETY: DC okna len na meranie textu, hneď sa vráti.
+        unsafe {
+            let hdc = GetDC(h);
+            let mut x = k(10);
+            let v: Vec<Rect> = KARTY
+                .iter()
+                .map(|t| {
+                    let sw = sirka_textu(hdc, t, font) + k(28);
+                    let r = Rect { l: x, t: hore + k(4), r: x + sw, b: hore + vyska_kariet };
+                    x += sw;
+                    r
+                })
+                .collect();
+            ReleaseDC(h, hdc);
+            v
+        }
+    });
+    // riadok stavu a prepínač vzhľadu
+    let stav_v = k(34);
+    let ys = vyska - stav_v;
+    mv(ID_STAV, k(12), ys + k(9), sirka - k(220), k(18));
+    mv(ID_TEMA_TMAVA, sirka - k(190), ys + k(4), k(86), k(26));
+    mv(ID_TEMA_SVETLA, sirka - k(100), ys + k(4), k(86), k(26));
+    let (px, py, pw, pv) =
+        (k(14), hore + vyska_kariet + k(12), sirka - k(28), ys - (hore + vyska_kariet + k(12)) - k(4));
     // karta 1
     let nad = k(22);
-    let h1 = ((pv - nad - k(10) - nad - k(46)) * 2 / 5).max(k(60));
+    let h1 = ((pv - nad - k(10) - nad - k(52)) * 2 / 5).max(k(60));
     mv(ID_K1_NADPIS, px, py, pw, nad);
     mv(ID_K1_KARTY, px, py + nad + k(2), pw, h1);
-    let y2 = py + nad + k(2) + h1 + k(10);
+    let y2 = py + nad + k(2) + h1 + k(12);
     mv(ID_K1_NADPIS2, px, y2, pw, nad);
-    mv(ID_K1_TERAZ, px, y2 + nad, pw, k(42));
-    mv(ID_K1_AKT, px, y2 + nad + k(44), pw, py + pv - (y2 + nad + k(44)));
+    mv(ID_K1_TERAZ, px, y2 + nad, pw, k(44));
+    mv(ID_K1_AKT, px, y2 + nad + k(48), pw, py + pv - (y2 + nad + k(48)));
     // karta 2
     mv(ID_K2_NADPIS, px, py, pw, nad);
     mv(ID_K2_MERANIA, px, py + nad + k(2), pw, pv - nad - k(2));
     // karta 3
-    let h3 = ((pv - nad - k(44) - nad) * 3 / 5).max(k(120));
+    let h3 = ((pv - nad - k(46) - nad) * 3 / 5).max(k(120));
     mv(ID_K3_NADPIS, px, py, pw, nad);
     mv(ID_K3_VYSLEDKY, px, py + nad + k(2), pw, h3);
-    let y3 = py + nad + k(2) + h3 + k(8);
+    let y3 = py + nad + k(2) + h3 + k(10);
     mv(ID_K3_POPIS, px, y3 + k(4), k(70), k(22));
-    mv(ID_K3_VYBER, px + k(72), y3, k(280), k(260));
-    mv(ID_K3_OTVOR, px + k(362), y3 - k(2), k(200), k(30));
-    mv(ID_K3_NADPIS2, px, y3 + k(36), pw, nad);
-    mv(ID_K3_HLASENIA, px, y3 + k(36) + nad, pw, py + pv - (y3 + k(36) + nad));
-    // karta 4: vľavo denník, vpravo štatistiky a spotreba
+    mv(ID_K3_VYBER, px + k(72), y3, k(320), k(300));
+    mv(ID_K3_OTVOR, px + k(402), y3 - k(1), k(200), k(30));
+    mv(ID_K3_NADPIS2, px, y3 + k(38), pw, nad);
+    mv(ID_K3_HLASENIA, px, y3 + k(38) + nad, pw, py + pv - (y3 + k(38) + nad));
+    // karta 4 – Grafy: prepínače a plocha grafu
+    for i in 0..grafy::DRUHY.len() as i32 {
+        mv(ID_K5_DRUH + i, px + i * k(164), py, k(158), k(30));
+    }
+    mv(ID_K5_GRAF, px, py + k(40), pw, pv - k(40));
+    // karta 5 – Denník a štatistiky: vľavo denník, vpravo štatistiky a spotreba
     let lw = pw * 3 / 5 - k(8);
     let (rx, rw) = (px + lw + k(16), pw - lw - k(16));
-    mv(ID_K4_ZBERAC, px, py, k(150), k(24));
-    mv(ID_K4_SERVER, px + k(154), py, k(150), k(24));
-    mv(ID_K4_HLADAJ_POPIS, px + k(312), py + k(3), k(52), k(22));
-    mv(ID_K4_HLADAJ, px + k(366), py, lw - k(366), k(26));
-    mv(ID_K4_DENNIK, px, py + k(32), lw, pv - k(32));
+    mv(ID_K4_ZBERAC, px, py, k(140), k(28));
+    mv(ID_K4_SERVER, px + k(144), py, k(140), k(28));
+    mv(ID_K4_HLADAJ_POPIS, px + k(296), py + k(4), k(52), k(22));
+    mv(ID_K4_HLADAJ, px + k(350), py + k(1), lw - k(350), k(26));
+    mv(ID_K4_DENNIK, px, py + k(36), lw, pv - k(36));
     let hs = (pv * 9 / 20).max(k(120));
     mv(ID_K4_NADPIS_STAT, rx, py, rw, nad);
     mv(ID_K4_STAT, rx, py + nad + k(2), rw, hs);
@@ -1125,45 +2096,83 @@ fn rozloz(s: &mut Stav) {
     mv(ID_K4_NADPIS_SP, rx, y4 + k(46), rw, nad);
     let y5 = y4 + k(46) + nad + k(4);
     mv(ID_K4_SP_POPIS, rx, y5 + k(3), k(134), k(22));
-    mv(ID_K4_SP_POLE, rx + k(136), y5, k(56), k(26));
+    mv(ID_K4_SP_POLE, rx + k(136), y5 + k(1), k(56), k(24));
     mv(ID_K4_SP_PERCENTO, rx + k(196), y5 + k(3), k(20), k(22));
     mv(ID_K4_SP_ULOZ, rx + k(220), y5 - k(2), k(100), k(30));
-    mv(ID_K4_SP_ZOZNAM, rx, y5 + k(34), rw, py + pv - (y5 + k(34)));
-    // SAFETY: naše okno – prekresliť pás.
-    unsafe { InvalidateRect(h, std::ptr::null(), 1) };
+    mv(ID_K4_SP_ZOZNAM, rx, y5 + k(36), rw, py + pv - (y5 + k(36)));
+    s_vzhladom(|v| {
+        v.pas = hore;
+        v.pas_kariet = pas_kariet;
+        if let Some(karty) = karty {
+            v.karty = karty;
+        }
+        v.ramiky = ramiky;
+    });
+    // SAFETY: naše okno – prekresliť všetko naraz (asynchrónne).
+    unsafe { RedrawWindow(h, std::ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN) };
 }
 
 fn vytvor_fonty(s: &mut Stav) {
-    for f in s.fonty.drain(..) {
-        // SAFETY: písmo sme vytvorili my a už sa nepoužíva.
-        unsafe { DeleteObject(f) };
-    }
-    s.fonty = vec![
-        pismo("Segoe UI", 15, 400, s.dpi),
-        pismo("Segoe UI", 15, 600, s.dpi),
-        pismo("Consolas", 14, 400, s.dpi),
+    let dpi = s.dpi;
+    let fonty = [
+        pismo("Segoe UI", 15, 400, false, dpi),
+        pismo("Segoe UI", 15, 600, false, dpi),
+        pismo("Segoe UI", 15, 400, true, dpi),
+        pismo("Segoe UI", 15, 600, true, dpi),
+        pismo("Consolas", 14, 400, false, dpi),
     ];
-    for id in [ID_TAB, ID_PAS_TEXT, ID_PAS_RADA, ID_PAS_TLACIDLO, ID_STAV].into_iter().chain(PRVKY_KARIET) {
+    let stare = s_vzhladom(|v| {
+        v.dpi = dpi;
+        std::mem::replace(&mut v.fonty, fonty)
+    })
+    .unwrap_or([0; 5]);
+    for id in [ID_PAS_TEXT, ID_PAS_RADA, ID_PAS_TLACIDLO, ID_STAV, ID_TEMA_TMAVA, ID_TEMA_SVETLA]
+        .into_iter()
+        .chain(PRVKY_KARIET)
+    {
         let f = match id {
             ID_PAS_TEXT | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS | ID_K3_NADPIS2
-            | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP => s.fonty[1],
-            ID_K4_DENNIK | ID_K3_HLASENIA | ID_K4_SP_ZOZNAM => s.fonty[2],
-            _ => s.fonty[0],
+            | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP => fonty[F_TUCNE],
+            ID_K4_SP_ZOZNAM => fonty[F_PEVNE],
+            _ => fonty[F_BEZNE],
         };
         posli(prvok(s.hwnd, id), WM_SETFONT, f as usize, 1);
+    }
+    for f in stare {
+        if f != 0 {
+            // SAFETY: staré písmo už žiadny prvok nepoužíva (všetky dostali nové).
+            unsafe { DeleteObject(f) };
+        }
     }
 }
 
 /// Zobrazí prvky vybranej karty, ostatné skryje, a hneď ju obnoví.
 fn prepni(s: &mut Stav, karta: usize) {
-    s.karta = karta.min(3);
-    posli(prvok(s.hwnd, ID_TAB), TCM_SETCURSEL, s.karta, 0);
+    s.karta = karta.min(KARTY.len() - 1);
+    s_vzhladom(|v| v.karta = s.karta);
     for id in PRVKY_KARIET {
         let ukaz = karta_prvku(id) == Some(s.karta);
         // SAFETY: náš prvok.
         unsafe { ShowWindow(prvok(s.hwnd, id), if ukaz { SW_SHOW } else { SW_HIDE }) };
     }
+    // SAFETY: naše okno – pás kariet a rámiky.
+    unsafe { InvalidateRect(s.hwnd, std::ptr::null(), 1) };
     obnov(s, true);
+    if s.karta == KARTA_GRAFY {
+        vykresli_graf(s);
+    }
+}
+
+/// Prepínač zo skupiny (vlastné kreslenie): zapne `id`, ostatné zo `skupina` vypne.
+fn zapni(hwnd: Hwnd, skupina: &[i32], id: i32) {
+    s_vzhladom(|v| {
+        v.zapnute.retain(|x| !skupina.contains(x));
+        v.zapnute.insert(id);
+    });
+    for &x in skupina {
+        // SAFETY: náš prvok – prekresliť.
+        unsafe { InvalidateRect(prvok(hwnd, x), std::ptr::null(), 0) };
+    }
 }
 
 // ---------------------------------------------------------------- obsah kariet
@@ -1172,18 +2181,51 @@ fn dnes() -> prehlad::Den {
     prehlad::den(prehlad::miestny(prehlad::teraz_s()))
 }
 
-/// Obnoví súbory denníkov a prehľadov; vráti `true`, ak sa denník zmenil.
+/// Obnoví súbory denníkov a prehľadov; vráti `true`, ak sa denník alebo zoznam verzií zmenil.
 fn obnov_subory(s: &mut Stav) -> bool {
     let k = s.u.koren.clone();
     let a = s.dennik_zberaca.obnov(&k.join("_dennik-zberaca.txt"), 2 << 20);
     let b = s.dennik_servera.obnov(&k.join(prehlad::DENNIK_SERVERA), 2 << 20);
     s.prehlad.obnov(&k.join(crate::sklad::PREHLAD), 1 << 20);
     s.prehlad_servera.obnov(&k.join(prehlad::PREHLAD_SERVERA), 1 << 20);
-    a || b
+    let v = s.verzie.obnov(&k.join(crate::stahovanie::VERZIE), 1 << 20);
+    if v {
+        let vlastna = crate::aktualizacia::vlastna_verzia();
+        prehlad::nastav_verzie(&s.verzie.text, Some((&vlastna, crate::aktualizacia::vlastny_cas())));
+        s.zoznamy.clear();
+        s.zaznamy_k3.clear();
+        s.texty.clear();
+    }
+    if a || b {
+        s.dennik = None;
+    }
+    a || b || v
 }
 
 fn zoznam(s: &Stav) -> Vec<crate::zoznam::Zariadenie> {
     s.u.zberac.sklad.zoznam.polozky()
+}
+
+/// „NN Názov“ zo zoznamu zariadení (`_zariadenia.txt`) – nikdy model z jadra ani MAC.
+fn meno(z: &crate::zoznam::Zariadenie) -> String {
+    format!("{:02} {}", z.cislo, z.nazov)
+}
+
+/// Krabička podľa mena „NN …“ (len číslo zo zoznamu zariadení).
+fn krabicka_mena(t: &str, polozky: &[crate::zoznam::Zariadenie]) -> Option<u32> {
+    prehlad::cislo_zariadenia(t).filter(|c| polozky.iter().any(|z| z.cislo == *c))
+}
+
+/// Udalosti aktualizácií (prepočítajú sa po zmene denníkov).
+fn aktualizacie(s: &mut Stav) -> &Vec<prehlad::Aktualizacia> {
+    if s.akt.is_none() {
+        let polozky = zoznam(s);
+        s.akt = Some(prehlad::aktualizacie(
+            &[(s.dennik_servera.text.as_str(), false), (s.dennik_zberaca.text.as_str(), true)],
+            &polozky,
+        ));
+    }
+    s.akt.get_or_insert_with(Vec::new)
 }
 
 fn obnov_k1(s: &mut Stav) {
@@ -1191,93 +2233,148 @@ fn obnov_k1(s: &mut Stav) {
     if let Some(p) = sklenik_korene::zber::priecinok_nastavenia() {
         s.zapisane.obnov(&p.join(prehlad::ZAPISANE), 4 << 20);
     }
-    let karty: Vec<Vec<String>> = prehlad::citaj_zapisane(&s.zapisane.text)
-        .into_iter()
-        .take(500)
-        .map(|k| {
+    let mut karty = Tabulka::default();
+    for k in prehlad::citaj_zapisane(&s.zapisane.text).into_iter().take(500) {
+        let druhy = prehlad::popis_druheho_oddielu(&k.druhy_oddiel);
+        let styl_druheho =
+            if k.druhy_oddiel.starts_with("ORCHIDEA") { Styl::BEZNY } else { Styl::CHYBA_HODNOTY };
+        let tip = format!(
+            "Disk: {}\nOdtlačok obrazu: {}{}",
+            k.disk,
+            k.odtlacok,
+            if k.druhy_oddiel.is_empty() {
+                String::new()
+            } else {
+                format!("\nDruhý oddiel: {}", k.druhy_oddiel)
+            }
+        );
+        karty.pridaj(
             vec![
                 prehlad::datum_a_cas(prehlad::miestny(k.cas_unix)),
-                k.disk,
+                prehlad::popis_disku(&k.disk),
                 k.obraz,
                 k.meno,
                 if k.zberac { "áno" } else { "nie" }.into(),
                 prehlad::skrat(&k.odtlacok, 12),
-            ]
-        })
-        .collect();
-    napln(s, ID_K1_KARTY, karty);
-    let polozky = zoznam(s);
-    if s.aktualizacie.is_none() {
-        let akt = prehlad::aktualizacie(
-            &[(s.dennik_servera.text.as_str(), false), (s.dennik_zberaca.text.as_str(), true)],
-            &polozky,
-        );
-        s.aktualizacie = Some(
-            akt.into_iter()
-                .take(500)
-                .map(|a| {
-                    let cas = if a.cas.0 < 2000 {
-                        "–".into()
-                    } else if a.odhad_casu {
-                        format!("≈ {}", prehlad::kedy(a.cas, dnes))
-                    } else {
-                        prehlad::kedy(a.cas, dnes)
-                    };
-                    vec![cas, a.krabicka, a.z_verzie, a.na_verziu, a.stav.text().into(), a.poznamka]
-                })
-                .collect(),
+                druhy,
+            ],
+            vec![Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, styl_druheho],
+            None,
+            tip,
         );
     }
-    let riadky = s.aktualizacie.clone().unwrap_or_default();
-    napln(s, ID_K1_AKT, riadky);
-    let teraz: Vec<String> = polozky
+    napln(s, ID_K1_KARTY, karty);
+    let polozky = zoznam(s);
+    let mut akt = Tabulka::default();
+    for a in aktualizacie(s).clone().into_iter().take(500) {
+        let cas = if a.cas.0 < 2000 {
+            "–".into()
+        } else if a.odhad_casu {
+            format!("≈ {}", prehlad::kedy(a.cas, dnes))
+        } else {
+            prehlad::kedy(a.cas, dnes)
+        };
+        let ton = match a.stav {
+            prehlad::StavAktualizacie::Potvrdena => Ton::Uspech,
+            prehlad::StavAktualizacie::Zlyhala => Ton::Chyba,
+            prehlad::StavAktualizacie::Pripravena | prehlad::StavAktualizacie::Instaluje
+                if a.krabicka == prehlad::ZBERAC_NA_PC =>
+            {
+                Ton::Info
+            }
+            _ => Ton::Bezny,
+        };
+        let styl = Styl::ton(ton);
+        let tip = format!(
+            "{} · {} → {} · {}{}",
+            a.krabicka,
+            if a.z_verzie.is_empty() { "?" } else { &a.z_verzie },
+            if a.na_verziu.is_empty() { "?" } else { &a.na_verziu },
+            a.stav.text(),
+            if a.poznamka.is_empty() { String::new() } else { format!("\n{}", a.poznamka) }
+        );
+        let zariadenie = krabicka_mena(&a.krabicka, &polozky);
+        akt.pridaj(
+            vec![
+                cas,
+                a.krabicka,
+                prehlad::popis_verzie_s_odtlackom(&a.z_verzie),
+                prehlad::popis_verzie_s_odtlackom(&a.na_verziu),
+                a.stav.text().into(),
+                a.poznamka,
+            ],
+            vec![Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, styl, styl],
+            zariadenie,
+            tip,
+        );
+    }
+    napln(s, ID_K1_AKT, akt);
+    let cipy: Vec<(Option<u32>, String)> = polozky
         .iter()
         .map(|z| {
             let verzia = prehlad::merania_zariadenia(&s.u.koren, z)
                 .last()
                 .and_then(|p| p.file_name().map(|m| m.to_string_lossy().into_owned()))
-                .and_then(|m| prehlad::rozober_meno_merania(&m).map(|(_, v)| v))
+                .and_then(|m| prehlad::rozober_meno_merania(&m).map(|(_, v)| prehlad::popis_verzie(&v)))
                 .unwrap_or_else(|| "bez merania".into());
-            format!("{:02} {} – {verzia}", z.cislo, z.nazov)
+            (Some(z.cislo), format!("{} – {verzia}", meno(z)))
         })
         .collect();
-    let t = if teraz.is_empty() {
+    let t = if cipy.is_empty() {
         "Krabičky teraz: zoznam zariadení je zatiaľ prázdny".into()
     } else {
-        format!("Krabičky teraz (verzia z posledného merania):   {}", teraz.join("   ·   "))
+        format!(
+            "Krabičky teraz (verzia z posledného merania):   {}",
+            cipy.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join("   ·   ")
+        )
     };
+    s_vzhladom(|v| v.cipy = cipy);
     nastav_ak_iny(s, ID_K1_TERAZ, t);
 }
 
 fn obnov_k2(s: &mut Stav) {
     let teraz = prehlad::teraz_s();
     let dnes = dnes();
-    let mut riadky = Vec::new();
+    let mut t = Tabulka::default();
     let mut cesty = Vec::new();
     for z in zoznam(s) {
         let posledne =
             prehlad::merania_zariadenia(&s.u.koren, &z).last().and_then(|p| prehlad::nacitaj_meranie(p));
         match posledne {
             Some(m) => {
-                riadky.push(vec![
-                    format!("{:02}", z.cislo),
-                    z.nazov.clone(),
-                    m.verzia.clone(),
-                    prehlad::kedy(m.zaciatok, dnes),
-                    prehlad::stav_merania(&m, teraz),
-                    prehlad::velkost(m.velkost),
-                ]);
+                let stav = prehlad::stav_merania(&m, teraz);
+                let styl = if stav.starts_with("začaté") {
+                    Styl::CHYBA_HODNOTY
+                } else {
+                    farby::styl_udalosti(&stav)
+                };
+                t.pridaj(
+                    vec![
+                        meno(&z),
+                        prehlad::popis_verzie(&m.verzia),
+                        prehlad::kedy(m.zaciatok, dnes),
+                        stav,
+                        prehlad::velkost(m.velkost),
+                    ],
+                    vec![Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, styl, Styl::BEZNY],
+                    Some(z.cislo),
+                    format!("{} · verzia {} · {}", meno(&z), m.verzia, m.priecinok.display()),
+                );
                 cesty.push(m.priecinok);
             }
             None => {
-                riadky.push(vec![
-                    format!("{:02}", z.cislo),
-                    z.nazov.clone(),
-                    "–".into(),
-                    "–".into(),
-                    "zatiaľ bez merania".into(),
-                    "–".into(),
-                ]);
+                t.pridaj(
+                    vec![meno(&z), "–".into(), "–".into(), "zatiaľ bez merania".into(), "–".into()],
+                    vec![
+                        Styl::BEZNY,
+                        Styl::CHYBA_HODNOTY,
+                        Styl::CHYBA_HODNOTY,
+                        Styl::CHYBA_HODNOTY,
+                        Styl::CHYBA_HODNOTY,
+                    ],
+                    Some(z.cislo),
+                    meno(&z),
+                );
                 cesty.push(s.u.koren.join(z.priecinok()));
             }
         }
@@ -1298,34 +2395,44 @@ fn obnov_k2(s: &mut Stav) {
         (None, true) => "beží · denník servera zatiaľ neprišiel".into(),
         (None, false) => "neodpovedá (denník servera zatiaľ neprišiel)".into(),
     };
-    riadky.push(vec![
-        "–".into(),
-        "server zberača meraní".into(),
-        verzia_srv,
-        spustenie.map_or("–".into(), |c| prehlad::kedy(c, dnes)),
-        stav_srv,
-        "–".into(),
-    ]);
+    let styl_srv = farby::styl_udalosti(&stav_srv);
+    t.pridaj(
+        vec![
+            "server zberača meraní".into(),
+            prehlad::popis_verzie(&verzia_srv),
+            spustenie.map_or("–".into(), |c| prehlad::kedy(c, dnes)),
+            stav_srv,
+            "–".into(),
+        ],
+        vec![Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, styl_srv, Styl::CHYBA_HODNOTY],
+        None,
+        format!("server zberača meraní · verzia {verzia_srv}"),
+    );
     cesty.push(s.u.koren.clone());
     // zberač na tomto PC
     let synchronizacia = prehlad::posledny_cas(&s.dennik_zberaca.text, Some("synchronizácia so serverom:"));
     let sync = synchronizacia.map_or("synchronizácia zatiaľ nebola".into(), |c| {
         format!("posledná synchronizácia {} ({})", prehlad::kedy(c, dnes), pred_min(c))
     });
-    riadky.push(vec![
-        "–".into(),
-        "zberač na tomto PC".into(),
-        crate::aktualizacia::vlastna_verzia(),
-        prehlad::kedy(prehlad::miestny(s.zaciatok_s), dnes),
-        if nazive {
-            format!("záložný zberač (zrkadlo) – krabičkám odpovedá server · {sync}")
-        } else {
-            format!("odpovedá krabičkám sám (server nebeží) · {sync}")
-        },
-        "–".into(),
-    ]);
+    let vlastna = crate::aktualizacia::vlastna_verzia();
+    t.pridaj(
+        vec![
+            "zberač na tomto PC".into(),
+            prehlad::popis_verzie(&vlastna),
+            prehlad::kedy(prehlad::miestny(s.zaciatok_s), dnes),
+            if nazive {
+                format!("záložný zberač (zrkadlo) – krabičkám odpovedá server · {sync}")
+            } else {
+                format!("odpovedá krabičkám sám (server nebeží) · {sync}")
+            },
+            "–".into(),
+        ],
+        vec![Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::BEZNY, Styl::CHYBA_HODNOTY],
+        None,
+        format!("zberač na tomto PC · verzia {vlastna}"),
+    );
     cesty.push(s.u.koren.clone());
-    napln(s, ID_K2_MERANIA, riadky);
+    napln(s, ID_K2_MERANIA, t);
     s.merania_cesty = cesty;
 }
 
@@ -1347,30 +2454,34 @@ fn obnov_k3(s: &mut Stav) {
     let polozky = zoznam(s);
     // posledné dokončené meranie každej krabičky
     let mut stlpce = vec![("Ukazovateľ".to_string(), 190)];
+    let mut krabicky = vec![None];
     let mut hodnoty: Vec<Vec<String>> = Vec::new();
+    let mut verzie: Vec<String> = Vec::new();
     let mut zaznamy = Vec::new();
     for z in &polozky {
-        let meno = format!("{:02} {}", z.cislo, z.nazov);
         let hotove = prehlad::merania_zariadenia(&s.u.koren, z)
             .iter()
             .rev()
             .filter_map(|p| prehlad::nacitaj_meranie(p))
             .find(|m| m.hotove.is_some());
-        stlpce.push((meno.clone(), 175));
+        stlpce.push((meno(z), 175));
+        krabicky.push(Some(z.cislo));
         let mut v = Vec::with_capacity(prehlad::UKAZOVATELE.len() + 1);
         match hotove {
             Some(m) => {
-                v.push(format!("{} · {}", prehlad::kedy(m.zaciatok, dnes), m.verzia));
+                v.push(format!("{} · {}", prehlad::kedy(m.zaciatok, dnes), prehlad::popis_verzie(&m.verzia)));
+                verzie.push(prehlad::popis_verzie_s_odtlackom(&m.verzia));
                 match &m.zaznam {
                     Some(p) => {
                         v.extend(ukazovatele_zaznamu(s, p));
-                        zaznamy.push((meno, p.clone()));
+                        zaznamy.push((Some(z.cislo), meno(z), p.clone()));
                     }
                     None => v.extend(prehlad::UKAZOVATELE.iter().map(|_| "–".to_string())),
                 }
             }
             None => {
                 v.push("bez dokončeného merania".into());
+                verzie.push("–".into());
                 v.extend(prehlad::UKAZOVATELE.iter().map(|_| "–".to_string()));
             }
         }
@@ -1381,88 +2492,198 @@ fn obnov_k3(s: &mut Stav) {
         let h = prvok(s.hwnd, ID_K3_VYSLEDKY);
         posli(h, LVM_DELETEALLITEMS, 0, 0);
         let ponechaj = usize::from(s.stlpce.contains_key(&ID_K3_VYSLEDKY));
-        nastav_stlpce(h, &stlpce, s.dpi, ponechaj);
-        s.stlpce.insert(ID_K3_VYSLEDKY, stlpce);
+        nastav_stlpce(h, ID_K3_VYSLEDKY, &stlpce, krabicky, s.dpi, ponechaj);
+        s.stlpce.insert(ID_K3_VYSLEDKY, stlpce.clone());
     }
-    let riadky: Vec<Vec<String>> = std::iter::once("Meranie (začiatok · verzia)")
-        .chain(prehlad::UKAZOVATELE)
-        .enumerate()
-        .map(|(i, nazov)| {
-            std::iter::once(nazov.to_string())
-                .chain(hodnoty.iter().map(|v| v.get(i).cloned().unwrap_or_default()))
-                .collect()
-        })
-        .collect();
-    napln(s, ID_K3_VYSLEDKY, riadky);
+    let mut t = Tabulka::default();
+    for (i, nazov) in std::iter::once("Meranie (začiatok · verzia)").chain(prehlad::UKAZOVATELE).enumerate()
+    {
+        let bunky: Vec<String> = hodnoty.iter().map(|v| v.get(i).cloned().unwrap_or_default()).collect();
+        let najlepsia = if nazov.starts_with("HEVC") { farby::najlepsia(&bunky) } else { None };
+        let mut styly = vec![Styl::TUCNE];
+        styly.extend(bunky.iter().enumerate().map(|(j, b)| {
+            if i == 0 {
+                if farby::bez_hodnoty(b) { Styl::CHYBA_HODNOTY } else { Styl::BEZNY }
+            } else {
+                farby::styl_vysledku(nazov, b, najlepsia == Some(j))
+            }
+        }));
+        let tip = std::iter::once(nazov.to_string())
+            .chain(stlpce.iter().skip(1).zip(&bunky).enumerate().map(|(j, ((m, _), b))| {
+                if i == 0 {
+                    format!("{m}: {} · {}", b, verzie.get(j).map_or("", String::as_str))
+                } else {
+                    format!("{m}: {b}")
+                }
+            }))
+            .collect::<Vec<_>>()
+            .join("\n");
+        t.pridaj(std::iter::once(nazov.to_string()).chain(bunky).collect(), styly, None, tip);
+    }
+    if napln(s, ID_K3_VYSLEDKY, t) {
+        prisposob_sirky(s, ID_K3_VYSLEDKY, 150, 420);
+    }
     // výber krabičky pre „Otvoriť celý záznam“
-    if s.zaznamy_k3.iter().map(|x| &x.0).ne(zaznamy.iter().map(|x| &x.0)) {
+    if s.zaznamy_k3.iter().map(|x| &x.0).ne(zaznamy.iter().map(|x| &x.1)) {
         let h = prvok(s.hwnd, ID_K3_VYBER);
         let stary = posli(h, CB_GETCURSEL, 0, 0).max(0) as usize;
+        s_vzhladom(|v| v.combo = zaznamy.iter().map(|x| (x.0, x.1.clone())).collect());
         posli(h, CB_RESETCONTENT, 0, 0);
-        for (meno, _) in &zaznamy {
-            let t = w(meno);
+        for (_, m, _) in &zaznamy {
+            let t = w(m);
             posli(h, CB_ADDSTRING, 0, t.as_ptr() as isize);
         }
         if !zaznamy.is_empty() {
             posli(h, CB_SETCURSEL, stary.min(zaznamy.len() - 1), 0);
         }
     }
-    s.zaznamy_k3 = zaznamy;
+    s.zaznamy_k3 = zaznamy.into_iter().map(|x| (x.1, x.2)).collect();
     // hlásenia krabičiek (film A6, Domov A8)
     let hlasenia =
         prehlad::hlasenia_krabiciek(&[s.prehlad.text.as_str(), s.prehlad_servera.text.as_str()], &polozky);
-    let mut t = String::new();
-    let mut posledna = String::new();
+    let mut t = Tabulka::default();
     for h in &hlasenia {
-        if h.krabicka != posledna {
-            t += &format!("{}\r\n", h.krabicka);
-            posledna = h.krabicka.clone();
+        let popis = prehlad::popis_filmu(&h.text);
+        let styl = farby::styl_udalosti(&h.text);
+        t.pridaj(
+            vec![h.krabicka.clone(), prehlad::kedy(h.cas, dnes), popis.clone()],
+            vec![Styl::BEZNY, Styl::BEZNY, styl],
+            krabicka_mena(&h.krabicka, &polozky),
+            format!("{} · {}\n{popis}", h.krabicka, prehlad::kedy(h.cas, dnes)),
+        );
+    }
+    if t.riadky.is_empty() {
+        t.pridaj(
+            vec![
+                String::new(),
+                String::new(),
+                "Zatiaľ žiadne hlásenia o skúške filmu (A6) ani o Domove (A8).".into(),
+            ],
+            vec![Styl::BEZNY, Styl::BEZNY, Styl::CHYBA_HODNOTY],
+            None,
+            String::new(),
+        );
+    }
+    napln(s, ID_K3_HLASENIA, t);
+}
+
+/// Rozbor záznamu pre grafy (prečíta sa len pri zmene veľkosti alebo času súboru).
+fn rozbor_zaznamu(s: &mut Stav, p: &Path) -> prehlad::RozborZaznamu {
+    let znamka = std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+    if let Some((z, r)) = s.rozbory.get(p)
+        && *z == znamka
+    {
+        return r.clone();
+    }
+    let t = std::fs::read(p).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
+    let r = prehlad::rozbor_zaznamu(&t);
+    s.rozbory.insert(p.to_path_buf(), (znamka, r.clone()));
+    r
+}
+
+/// Karta Grafy: údaje najviac raz za 30 s (prechádzajú všetky merania); pri zmene sa graf nakreslí znova.
+fn obnov_grafy(s: &mut Stav, vynut: bool) {
+    if !vynut && s.grafy_cas.is_some_and(|c| c.elapsed().as_secs() < 30) {
+        return;
+    }
+    s.grafy_cas = Some(Instant::now());
+    let mut zariadenia = Vec::new();
+    for z in zoznam(s) {
+        let mut merania = Vec::new();
+        for p in prehlad::merania_zariadenia(&s.u.koren, &z) {
+            let Some(m) = prehlad::nacitaj_meranie(&p) else { continue };
+            let rozbor = match (&m.hotove, &m.zaznam) {
+                (Some(_), Some(zaznam)) => Some(rozbor_zaznamu(s, zaznam)),
+                _ => None,
+            };
+            merania.push(grafy::MeranieGrafu {
+                zaciatok: m.zaciatok,
+                verzia: m.verzia,
+                hotove: m.hotove.is_some(),
+                rozbor,
+            });
         }
-        t += &format!("    {}   {}\r\n", prehlad::kedy(h.cas, dnes), prehlad::popis_filmu(&h.text));
+        zariadenia.push(grafy::ZariadenieGrafu { cislo: z.cislo, meno: meno(&z), merania });
     }
-    if t.is_empty() {
-        t = "Zatiaľ žiadne hlásenia o skúške filmu (A6) ani o Domove (A8).".into();
+    let potvrdene: Vec<crate::sklad::Cas> = aktualizacie(s)
+        .iter()
+        .filter(|a| a.stav == prehlad::StavAktualizacie::Potvrdena && a.cas.0 >= 2000)
+        .map(|a| a.cas)
+        .collect();
+    let u = grafy::zostav(&zariadenia, dnes(), &potvrdene);
+    if u != s.grafy {
+        s.grafy = u;
+        vykresli_graf(s);
     }
-    nastav_ak_iny(s, ID_K3_HLASENIA, t);
 }
 
-fn zaskrtnute(s: &Stav, id: i32) -> bool {
-    posli(prvok(s.hwnd, id), BM_GETCHECK, 0, 0) == 1
-}
-
-/// Denník (zberača alebo servera) s filtrom – posledných 1000 riadkov, najnovšie dole, posun na koniec.
+/// Denník (zberača alebo servera) pre ľudí s filtrom – posledných 1000 riadkov, najnovšie dole, posun na koniec.
 fn obnov_dennik(s: &mut Stav) {
-    let server = zaskrtnute(s, ID_K4_SERVER);
-    let hladaj = text(prvok(s.hwnd, ID_K4_HLADAJ));
-    let pamat;
-    let zdroj: &str = if server {
-        &s.dennik_servera.text
-    } else if s.dennik_zberaca.text.is_empty() {
-        // denník sa nedá čítať (alebo ešte nie je) – riadky tohto behu z pamäte
-        pamat = crate::POSLEDNE_RIADKY
-            .lock()
-            .map(|r| r.iter().cloned().collect::<Vec<_>>().join("\n"))
-            .unwrap_or_default();
-        &pamat
-    } else {
-        &s.dennik_zberaca.text
-    };
-    let riadky = prehlad::filtruj(zdroj.lines(), &hladaj, 1000);
-    let t = if riadky.is_empty() {
-        if hladaj.trim().is_empty() {
-            "(denník je zatiaľ prázdny)".into()
+    let server = s.dennik_servera_vybrany;
+    let hladaj = prehlad::bez_diakritiky(text(prvok(s.hwnd, ID_K4_HLADAJ)).trim());
+    // riadky z pamäte (denník sa nedá čítať) sa menia bez zmeny súboru – vtedy vždy znova
+    let z_pamate = !server && s.dennik_zberaca.text.is_empty();
+    if z_pamate || s.dennik.as_ref().is_none_or(|d| d.0 != server) {
+        let polozky = zoznam(s);
+        let dnes = dnes();
+        let pamat;
+        let zdroj: &str = if server {
+            &s.dennik_servera.text
+        } else if s.dennik_zberaca.text.is_empty() {
+            // denník sa nedá čítať (alebo ešte nie je) – riadky tohto behu z pamäte
+            pamat = crate::POSLEDNE_RIADKY
+                .lock()
+                .map(|r| r.iter().cloned().collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default();
+            &pamat
         } else {
-            format!("(žiadny riadok s „{}“)", hladaj.trim())
+            &s.dennik_zberaca.text
+        };
+        let riadky = zdroj
+            .lines()
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| match prehlad::riadok_dennika(r) {
+                Some((c, t)) => {
+                    let t = prehlad::ludsky_riadok(t, &polozky);
+                    let z = krabicka_mena(&t, &polozky);
+                    (prehlad::cas_dennika(c, dnes), t, z)
+                }
+                None => (String::new(), r.trim_end().to_string(), None),
+            })
+            .collect();
+        s.dennik = Some((server, riadky));
+    }
+    let mut t = Tabulka::default();
+    if let Some((_, riadky)) = &s.dennik {
+        let mut vybrane: Vec<&RiadokDennika> = riadky
+            .iter()
+            .rev()
+            .filter(|r| {
+                hladaj.is_empty() || prehlad::bez_diakritiky(&format!("{} {}", r.0, r.1)).contains(&hladaj)
+            })
+            .take(1000)
+            .collect();
+        vybrane.reverse();
+        for (cas, riadok, z) in vybrane {
+            t.pridaj(
+                vec![cas.clone(), riadok.clone()],
+                vec![Styl { ton: Ton::Druhy, ..Styl::BEZNY }, farby::styl_udalosti(riadok)],
+                *z,
+                format!("{cas}  {riadok}"),
+            );
         }
-    } else {
-        riadky.join("\r\n")
-    };
-    if nastav_ak_iny(s, ID_K4_DENNIK, t) {
-        let h = prvok(s.hwnd, ID_K4_DENNIK);
-        let n = posli(h, 0x000E, 0, 0).max(0) as usize; // WM_GETTEXTLENGTH
-        posli(h, EM_SETSEL, n, n as isize);
-        posli(h, EM_SCROLLCARET, 0, 0);
-        posli(h, WM_VSCROLL, SB_BOTTOM, 0);
+    }
+    if t.riadky.is_empty() {
+        let prazdny = if hladaj.is_empty() {
+            "(denník je zatiaľ prázdny)".to_string()
+        } else {
+            format!("(žiadny riadok s „{}“)", text(prvok(s.hwnd, ID_K4_HLADAJ)).trim())
+        };
+        t.pridaj(vec![String::new(), prazdny], vec![Styl::BEZNY, Styl::CHYBA_HODNOTY], None, String::new());
+    }
+    let n = t.riadky.len();
+    if napln(s, ID_K4_DENNIK, t) {
+        posli(prvok(s.hwnd, ID_K4_DENNIK), LVM_ENSUREVISIBLE, n - 1, 0);
     }
 }
 
@@ -1473,20 +2694,23 @@ fn obnov_k4(s: &mut Stav, vynut: bool) {
         s.statistika_cas = Some(Instant::now());
         let dnes = dnes();
         let polozky = zoznam(s);
-        let riadky = polozky
-            .iter()
-            .map(|z| {
-                let st = prehlad::statistika(&prehlad::merania_zariadenia(&s.u.koren, z), dnes);
+        let mut t = Tabulka::default();
+        for z in &polozky {
+            let st = prehlad::statistika(&prehlad::merania_zariadenia(&s.u.koren, z), dnes);
+            t.pridaj(
                 vec![
-                    format!("{:02} {}", z.cislo, z.nazov),
+                    meno(z),
                     st.spolu.to_string(),
                     st.dnes.to_string(),
                     st.hotovych.to_string(),
                     prehlad::velkost(st.objem),
-                ]
-            })
-            .collect();
-        napln(s, ID_K4_STAT, riadky);
+                ],
+                vec![Styl::BEZNY; 5],
+                Some(z.cislo),
+                meno(z),
+            );
+        }
+        napln(s, ID_K4_STAT, t);
         let d = prehlad::dnes_v_dennikoch(
             &[s.dennik_zberaca.text.as_str(), s.dennik_servera.text.as_str()],
             dnes,
@@ -1512,6 +2736,7 @@ fn obnov_pas(s: &mut Stav) {
     }
     let zmena_vysky = pas.is_some() != s.pas.is_some();
     if let Some((v, stav)) = &pas {
+        let v = prehlad::popis_verzie_s_odtlackom(v);
         nastav_text(prvok(s.hwnd, ID_PAS_TEXT), &format!("Nová verzia zberača {v} je pripravená."));
         let rada = match stav {
             Some(t) => format!("Stav: {t}"),
@@ -1535,12 +2760,13 @@ fn obnov(s: &mut Stav, vynut: bool) {
     }
     obnov_pas(s);
     if obnov_subory(s) {
-        s.aktualizacie = None;
+        s.akt = None;
     }
     match s.karta {
         0 => obnov_k1(s),
         1 => obnov_k2(s),
         2 => obnov_k3(s),
+        KARTA_GRAFY => obnov_grafy(s, vynut),
         _ => obnov_k4(s, vynut),
     }
     let c = crate::cas();
@@ -1736,13 +2962,34 @@ fn otvor(hwnd: Hwnd, program: &str, parameter: Option<&Path>) {
     };
 }
 
+/// Zdroj denníka (vlastné prepínače „Denník zberača“ / „Denník servera“).
+fn vyber_dennik(s: &mut Stav, server: bool) {
+    s.dennik_servera_vybrany = server;
+    zapni(s.hwnd, &[ID_K4_ZBERAC, ID_K4_SERVER], if server { ID_K4_SERVER } else { ID_K4_ZBERAC });
+    obnov_dennik(s);
+}
+
+/// Vybraný graf (prepínače karty Grafy).
+fn vyber_graf(s: &mut Stav, i: usize) {
+    let Some((druh, _)) = grafy::DRUHY.get(i) else { return };
+    s.graf = *druh;
+    let skupina: Vec<i32> = (0..grafy::DRUHY.len() as i32).map(|j| ID_K5_DRUH + j).collect();
+    zapni(s.hwnd, &skupina, ID_K5_DRUH + i as i32);
+    vykresli_graf(s);
+}
+
 fn prikaz(hwnd: Hwnd, id: i32, kod: usize) {
-    match (id, kod) {
-        (ID_PAS_TLACIDLO, 0) => {
+    // vlastné tlačidlá posielajú pri rýchlom druhom kliknutí „dvojklik“ – je to tiež kliknutie
+    let klik = kod == 0 || kod == BN_DOUBLECLICKED;
+    match id {
+        ID_PAS_TLACIDLO if klik => {
             crate::aktualizacia::ziadaj_instalaciu();
             s_stavom(obnov_pas);
         }
-        (ID_K3_OTVOR, 0) => {
+        ID_TEMA_TMAVA | ID_TEMA_SVETLA if klik => {
+            s_stavom(|s| prepni_temu(s, id == ID_TEMA_TMAVA));
+        }
+        ID_K3_OTVOR if klik => {
             let p = s_stavom(|s| {
                 let i = posli(prvok(s.hwnd, ID_K3_VYBER), CB_GETCURSEL, 0, 0);
                 usize::try_from(i).ok().and_then(|i| s.zaznamy_k3.get(i)).map(|x| x.1.clone())
@@ -1755,81 +3002,125 @@ fn prikaz(hwnd: Hwnd, id: i32, kod: usize) {
                 }
             }
         }
-        (ID_K4_ZBERAC | ID_K4_SERVER, 0) | (ID_K4_HLADAJ, EN_CHANGE) => {
+        ID_K4_ZBERAC | ID_K4_SERVER if klik => {
+            s_stavom(|s| vyber_dennik(s, id == ID_K4_SERVER));
+        }
+        ID_K4_HLADAJ if kod == EN_CHANGE => {
             s_stavom(obnov_dennik);
         }
-        (ID_K4_SP_ULOZ, 0) => {
+        ID_K4_SP_ULOZ if klik => {
             if let Some(Err(e)) = s_stavom(uloz_spotrebu) {
                 sprava(hwnd, &e, MB_OK | MB_ICONWARNING);
             }
+        }
+        i if klik && (ID_K5_DRUH..ID_K5_DRUH + grafy::DRUHY.len() as i32).contains(&i) => {
+            s_stavom(|s| vyber_graf(s, (i - ID_K5_DRUH) as usize));
         }
         _ => {}
     }
 }
 
-fn oznam(hwnd: Hwnd, n: &Nmhdr) {
-    if n.kod == TCN_SELCHANGE && n.od == prvok(hwnd, ID_TAB) {
-        let k = posli(n.od, TCM_GETCURSEL, 0, 0).max(0) as usize;
-        s_stavom(|s| prepni(s, k));
-    } else if n.kod == NM_DBLCLK && n.od == prvok(hwnd, ID_K2_MERANIA) {
-        let p = s_stavom(|s| {
-            vybrany_riadok(prvok(s.hwnd, ID_K2_MERANIA)).and_then(|i| s.merania_cesty.get(i).cloned())
-        })
-        .flatten();
-        if let Some(p) = p {
-            otvor(hwnd, &p.display().to_string(), None);
+/// Oznámenia prvkov (WM_NOTIFY): vlastné kreslenie zoznamov, tipy, Ctrl+C, dvojklik na meranie.
+fn oznam(hwnd: Hwnd, lp: isize) -> isize {
+    // SAFETY: lp ukazuje na NMHDR odosielateľa (dokumentácia WM_NOTIFY), platí počas spracovania.
+    let n = unsafe { &*(lp as *const Nmhdr) };
+    let id = n.id as i32;
+    if !ZOZNAMY.contains(&id) {
+        return 0;
+    }
+    match n.kod {
+        NM_CUSTOMDRAW => kresli_zoznam(id, lp),
+        LVN_GETINFOTIPW => {
+            // SAFETY: lp ukazuje na NMLVGETINFOTIPW; do pszText zapíšeme najviac cchTextMax znakov s nulou.
+            unsafe {
+                let t = &mut *(lp as *mut NmLvGetInfoTip);
+                let tip = s_vzhladom(|v| {
+                    v.zoznamy.get(&id).and_then(|z| z.tipy.get(t.polozka.max(0) as usize).cloned())
+                })
+                .flatten()
+                .filter(|x| !x.is_empty());
+                if let Some(tip) = tip
+                    && !t.text.is_null()
+                    && t.max > 1
+                {
+                    let u: Vec<u16> = tip.encode_utf16().take(t.max as usize - 1).collect();
+                    std::ptr::copy_nonoverlapping(u.as_ptr(), t.text, u.len());
+                    *t.text.add(u.len()) = 0;
+                }
+            }
+            0
         }
+        LVN_KEYDOWN => {
+            // SAFETY: lp ukazuje na NMLVKEYDOWN.
+            let kluc = unsafe { (*(lp as *const NmLvKeyDown)).kluc };
+            // SAFETY: GetKeyState nemá predpoklady.
+            if kluc == u16::from(b'C') && unsafe { GetKeyState(VK_CONTROL) } < 0 {
+                kopiruj_vyber(hwnd, n.od);
+            }
+            0
+        }
+        NM_DBLCLK if id == ID_K2_MERANIA => {
+            let p = s_stavom(|s| {
+                vybrany_riadok(prvok(s.hwnd, ID_K2_MERANIA)).and_then(|i| s.merania_cesty.get(i).cloned())
+            })
+            .flatten();
+            if let Some(p) = p {
+                otvor(hwnd, &p.display().to_string(), None);
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// Klik na pás kariet.
+fn klik_na_karty(lp: isize) {
+    let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
+    let karta = s_vzhladom(|v| v.karty.iter().position(|r| r.obsahuje(x, y))).flatten();
+    if let Some(k) = karta {
+        s_stavom(|s| prepni(s, k));
     }
 }
 
 extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
     match m {
+        WM_ERASEBKGND => 1,
         WM_PAINT => {
-            let mut ps = PaintStruct {
-                hdc: 0,
-                zmaz: 0,
-                rc: Rect::default(),
-                obnov: 0,
-                prirastok: 0,
-                rezerva: [0; 32],
-            };
-            // SAFETY: BeginPaint/EndPaint v páre; štetec pásu žije, kým žije okno.
+            let mut ps = PaintStruct::nova();
+            // SAFETY: BeginPaint/EndPaint v páre.
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
-                let pas = s_stavom(|s| s.pas.is_some().then(|| skaluj(58, s.dpi))).flatten();
-                if let Some(v) = pas {
-                    let mut r = Rect::default();
-                    GetClientRect(hwnd, &mut r);
-                    r.b = v;
-                    FillRect(hdc, &r, STETEC_PASU.load(Ordering::Relaxed));
-                }
+                kresli_okno(hwnd, hdc);
                 EndPaint(hwnd, &ps);
             }
             0
         }
-        WM_CTLCOLORSTATIC => {
-            let hdc = wp as isize;
-            // SAFETY: hdc patrí kresleniu prvku; vrátime štetec, ktorý žije, kým žije okno (alebo systémový).
+        WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => farba_prvku(m, wp as isize, lp),
+        WM_DRAWITEM => {
+            // SAFETY: lp ukazuje na DRAWITEMSTRUCT (dokumentácia WM_DRAWITEM), platí počas spracovania.
+            kresli_prvok(unsafe { &*(lp as *const DrawItemStruct) });
+            1
+        }
+        WM_MEASUREITEM => {
+            // SAFETY: lp ukazuje na MEASUREITEMSTRUCT (výber krabičky s vlastným kreslením); GetDpiForWindow nemá
+            // predpoklady.
             unsafe {
-                if lp == prvok(hwnd, ID_PAS_TEXT) || lp == prvok(hwnd, ID_PAS_RADA) {
-                    SetBkColor(hdc, FARBA_PASU);
-                    return STETEC_PASU.load(Ordering::Relaxed);
-                }
-                if lp == prvok(hwnd, ID_STAV) {
-                    SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
-                }
-                SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
-                GetSysColorBrush(COLOR_WINDOW)
+                let mi = &mut *(lp as *mut MeasureItemStruct);
+                mi.vyska = skaluj(24, GetDpiForWindow(hwnd).max(96)) as u32;
             }
+            1
+        }
+        WM_LBUTTONDOWN => {
+            klik_na_karty(lp);
+            0
         }
         WM_COMMAND => {
             prikaz(hwnd, (wp & 0xFFFF) as i32, (wp >> 16) & 0xFFFF);
             0
         }
-        WM_NOTIFY => {
-            // SAFETY: lp ukazuje na NMHDR odosielateľa (dokumentácia WM_NOTIFY), platí počas spracovania.
-            let n = unsafe { &*(lp as *const Nmhdr) };
-            oznam(hwnd, n);
+        WM_NOTIFY => oznam(hwnd, lp),
+        WM_GRAF => {
+            s_stavom(vykresli_graf);
             0
         }
         WM_TIMER => {
@@ -1880,7 +3171,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             unsafe {
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 let mm = &mut *(lp as *mut MinMaxInfo);
-                mm.min_sledovanie = Bod { x: skaluj(820, dpi), y: skaluj(560, dpi) };
+                mm.min_sledovanie = Bod { x: skaluj(860, dpi), y: skaluj(580, dpi) };
             }
             0
         }
@@ -1898,7 +3189,9 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                         posli(prvok(s.hwnd, id), LVM_SETCOLUMNWIDTH, i, skaluj(*sirka, s.dpi) as isize);
                     }
                 }
+                s.zoznamy.remove(&ID_K3_VYSLEDKY);
                 rozloz(s);
+                obnov(s, true);
             });
             0
         }
@@ -1927,7 +3220,15 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
 
 // ---------------------------------------------------------------- skúška v CI
 
-/// Prejde všetky karty, uloží spotrebu, skúsi hľadanie a krížik; vypíše výsledok a ukončí slučku (0 = v poriadku).
+/// Vzhľad bunky zoznamu (skúška).
+fn styl_bunky(id: i32, riadok: usize, stlpec: usize) -> Styl {
+    s_vzhladom(|v| v.zoznamy.get(&id).and_then(|z| z.styly.get(riadok)?.get(stlpec).copied()))
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Prejde všetky karty aj grafy, vzhľad tmavý a svetlý, uloží spotrebu, skúsi hľadanie a krížik; vypíše výsledok
+/// a ukončí slučku (0 = v poriadku).
 fn skuska(hwnd: Hwnd) {
     let mut chyby = 0;
     let mut over = |ok: bool, t: String| {
@@ -1935,12 +3236,34 @@ fn skuska(hwnd: Hwnd) {
         chyby += usize::from(!ok);
     };
     let zoznam_hwnd = |id: i32| prvok(hwnd, id);
+    // vzhľad: tmavý predvolený
+    let p = paleta();
+    over(p.tmava && s_stavom(|s| s.tmava) == Some(true), "vzhľad – tmavý režim predvolený (téma Noc)".into());
+    let bk = posli(zoznam_hwnd(ID_K1_AKT), LVM_GETBKCOLOR, 0, 0) as u32;
+    over(
+        bk == colorref(p.zoznam),
+        format!("vzhľad – pozadie tabuliek #{:06X} (COLORREF {bk:06X})", p.zoznam),
+    );
+    let titulok = s_stavom(|s| s.titulok).unwrap_or(-1);
+    println!(
+        "okno: titulok okna tmavý: {}",
+        if titulok == 0 { "áno".into() } else { format!("nie (0x{titulok:08X})") }
+    );
     // karta 1
     s_stavom(|s| prepni(s, 0));
     let (k, a) = (zoznam_hwnd(ID_K1_KARTY), zoznam_hwnd(ID_K1_AKT));
     over(
         pocet(k) > 0,
         format!("karta 1 – zapísané karty {}: {} · {}", pocet(k), bunka(k, 0, 2), bunka(k, 0, 3)),
+    );
+    for i in 0..pocet(k) {
+        println!("okno: karta 1 – disk: {} · druhý oddiel: {}", bunka(k, i, 1), bunka(k, i, 6));
+    }
+    over(
+        (0..pocet(k)).any(|i| {
+            bunka(k, i, 1) == "SD karta v čítačke kariet · 62,3 GB" && bunka(k, i, 6) == "ORCHIDEA · 59,5 GB"
+        }),
+        "karta 1 – SD karta v čítačke kariet a druhý oddiel ORCHIDEA".into(),
     );
     over(
         pocet(a) > 0,
@@ -1953,6 +3276,11 @@ fn skuska(hwnd: Hwnd) {
             bunka(a, 0, 4)
         ),
     );
+    let potvrdena = (0..pocet(a)).find(|&i| bunka(a, i, 4) == "potvrdená");
+    over(
+        potvrdena.is_some_and(|i| styl_bunky(ID_K1_AKT, i, 4).ton == Ton::Uspech),
+        "karta 1 – farby udalostí: potvrdená zelená".into(),
+    );
     let t = text(zoznam_hwnd(ID_K1_TERAZ));
     over(t.starts_with("Krabičky teraz"), format!("karta 1 – {t}"));
     // karta 2
@@ -1960,59 +3288,136 @@ fn skuska(hwnd: Hwnd) {
     let m = zoznam_hwnd(ID_K2_MERANIA);
     for i in 0..pocet(m) {
         println!(
-            "okno: karta 2 – {} {} · {} · {} · {}",
+            "okno: karta 2 – {} · {} · {} · {}",
             bunka(m, i, 0),
             bunka(m, i, 1),
-            bunka(m, i, 2),
-            bunka(m, i, 4),
-            bunka(m, i, 5)
+            bunka(m, i, 3),
+            bunka(m, i, 4)
         );
     }
     over(pocet(m) >= 3, format!("karta 2 – riadkov {}", pocet(m)));
+    let bez_spravy = (0..pocet(m)).find(|&i| bunka(m, i, 3).starts_with("bez správy"));
+    over(
+        bez_spravy.is_some_and(|i| styl_bunky(ID_K2_MERANIA, i, 3) == Styl::ton(Ton::Chyba)),
+        "karta 2 – „bez správy“ červeno a tučne".into(),
+    );
     // karta 3
     s_stavom(|s| prepni(s, 2));
     let v = zoznam_hwnd(ID_K3_VYSLEDKY);
     for i in 0..pocet(v) {
-        println!("okno: karta 3 – {}: {}", bunka(v, i, 0), bunka(v, i, 1));
+        println!("okno: karta 3 – {}: {} | {}", bunka(v, i, 0), bunka(v, i, 1), bunka(v, i, 2));
     }
     over(pocet(v) == prehlad::UKAZOVATELE.len() + 1, format!("karta 3 – riadkov {}", pocet(v)));
-    let h = text(zoznam_hwnd(ID_K3_HLASENIA));
-    over(!h.is_empty(), format!("karta 3 – hlásenia: {}", h.lines().nth(1).unwrap_or("").trim()));
-    // karta 4: denník, hľadanie, štatistika, spotreba
-    s_stavom(|s| prepni(s, 3));
-    let d = text(zoznam_hwnd(ID_K4_DENNIK));
-    over(d.lines().count() > 0, format!("karta 4 – denník zberača {} riadkov", d.lines().count()));
+    let hevc = (0..pocet(v)).find(|&i| bunka(v, i, 0) == "HEVC 1080p, 4 vlákna");
+    if let Some(i) = hevc {
+        let (a, b) = (styl_bunky(ID_K3_VYSLEDKY, i, 1), styl_bunky(ID_K3_VYSLEDKY, i, 2));
+        over(
+            a.tucne != b.tucne && a.ton == Ton::Uspech,
+            format!("karta 3 – najlepší výkon HEVC tučne ({} / {})", a.tucne, b.tucne),
+        );
+    }
+    let najvyssia = (0..pocet(v)).find(|&i| bunka(v, i, 0) == "Teplota najvyššia");
+    over(
+        najvyssia.is_some_and(|i| styl_bunky(ID_K3_VYSLEDKY, i, 1).ton == Ton::Uspech),
+        format!(
+            "karta 3 – teplota pod 50 °C zelená: {}",
+            najvyssia.map_or(String::new(), |i| bunka(v, i, 1))
+        ),
+    );
+    over(styl_bunky(ID_K3_VYSLEDKY, 1, 0).tucne, "karta 3 – názvy ukazovateľov tučne".into());
+    let hl = zoznam_hwnd(ID_K3_HLASENIA);
+    over(
+        pocet(hl) > 0 && !bunka(hl, 0, 2).is_empty(),
+        format!("karta 3 – hlásenia: {} · {}", bunka(hl, 0, 0), bunka(hl, 0, 2)),
+    );
+    // karta Grafy: každý graf nakreslený, čiary oboch krabičiek vo farbe krabičky
+    s_stavom(|s| prepni(s, KARTA_GRAFY));
+    for (i, (druh, nazov)) in grafy::DRUHY.iter().enumerate() {
+        prikaz(hwnd, ID_K5_DRUH + i as i32, 0);
+        let mut r = Rect::default();
+        // SAFETY: náš prvok.
+        unsafe { GetClientRect(zoznam_hwnd(ID_K5_GRAF), &mut r) };
+        let (pre, body) = GRAF.with(|g| {
+            let g = g.borrow();
+            (g.0, [1, 2].map(|c| grafy::body_farby(&g.1, paleta().zariadenie(c))))
+        });
+        let ma = s_stavom(|s| grafy::ma_udaje(*druh, &s.grafy)).unwrap_or(false);
+        let ok =
+            pre == (r.r, r.b) && r.r > 0 && ma && (*druh == grafy::Druh::Hevc || body.iter().all(|&n| n > 0));
+        over(
+            ok,
+            format!(
+                "karta Grafy – {nazov}: {}×{} bodov, farba 01 {} bodov, farba 02 {} bodov",
+                pre.0, pre.1, body[0], body[1]
+            ),
+        );
+    }
+    let krivky = s_stavom(|s| {
+        s.grafy.krivky.iter().map(|r| format!("{} ({} bodov)", r.meno, r.body.len())).collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    over(krivky.len() >= 2, format!("karta Grafy – krivky teploty: {}", krivky.join(", ")));
+    // karta 5: denník, hľadanie, štatistika, spotreba
+    s_stavom(|s| prepni(s, KARTA_DENNIK));
+    let d = zoznam_hwnd(ID_K4_DENNIK);
+    over(pocet(d) > 0, format!("karta 5 – denník zberača {} riadkov", pocet(d)));
     nastav_text(zoznam_hwnd(ID_K4_HLADAJ), "zlyhala");
     s_stavom(obnov_dennik);
-    let d = text(zoznam_hwnd(ID_K4_DENNIK));
     over(
-        d.lines().all(|r| r.contains("zlyhala")),
-        format!("karta 4 – hľadanie „zlyhala“: {} riadkov", d.lines().count()),
+        pocet(d) > 0 && (0..pocet(d)).all(|i| bunka(d, i, 1).contains("zlyhala")),
+        format!("karta 5 – hľadanie „zlyhala“: {} riadkov", pocet(d)),
+    );
+    over(
+        styl_bunky(ID_K4_DENNIK, 0, 1) == Styl::ton(Ton::Chyba),
+        "karta 5 – riadok so zlyhaním červeno a tučne".into(),
     );
     nastav_text(zoznam_hwnd(ID_K4_HLADAJ), "");
-    posli(zoznam_hwnd(ID_K4_ZBERAC), BM_SETCHECK, 0, 0);
-    posli(zoznam_hwnd(ID_K4_SERVER), BM_SETCHECK, 1, 0);
-    s_stavom(obnov_dennik);
-    let d = text(zoznam_hwnd(ID_K4_DENNIK));
-    over(d.lines().count() > 0, format!("karta 4 – denník servera {} riadkov", d.lines().count()));
+    prikaz(hwnd, ID_K4_SERVER, 0);
+    over(
+        pocet(d) > 0,
+        format!("karta 5 – denník servera {} riadkov: {}", pocet(d), bunka(d, pocet(d).saturating_sub(1), 1)),
+    );
+    let mac = (0..pocet(d)).any(|i| bunka(d, i, 1).contains("02-00-00-00-00-0"));
+    over(!mac, "karta 5 – denník bez MAC adries (krabičky ako „NN Názov“)".into());
+    prikaz(hwnd, ID_K4_ZBERAC, 0);
     let st = zoznam_hwnd(ID_K4_STAT);
     over(
         pocet(st) > 0,
-        format!("karta 4 – štatistika {}: {} meraní {}", pocet(st), bunka(st, 0, 0), bunka(st, 0, 1)),
+        format!("karta 5 – štatistika {}: {} meraní {}", pocet(st), bunka(st, 0, 0), bunka(st, 0, 1)),
     );
-    println!("okno: karta 4 – {}", text(zoznam_hwnd(ID_K4_DNES)));
+    println!("okno: karta 5 – {}", text(zoznam_hwnd(ID_K4_DNES)));
     nastav_text(zoznam_hwnd(ID_K4_SP_POLE), "37");
     let r = s_stavom(uloz_spotrebu);
     over(
         matches!(&r, Some(Ok(t)) if t.ends_with("týždeň 37 %")),
-        format!("karta 4 – spotreba uložená: {r:?}"),
+        format!("karta 5 – spotreba uložená: {r:?}"),
     );
     nastav_text(zoznam_hwnd(ID_K4_SP_POLE), "150");
     let r = s_stavom(uloz_spotrebu);
-    over(matches!(r, Some(Err(_))), "karta 4 – 150 % odmietnuté".into());
+    over(matches!(r, Some(Err(_))), "karta 5 – 150 % odmietnuté".into());
     over(
         text(zoznam_hwnd(ID_K4_SP_ZOZNAM)).contains("týždeň 37 %"),
-        "karta 4 – uložená spotreba je v zozname".into(),
+        "karta 5 – uložená spotreba je v zozname".into(),
+    );
+    // vzhľad: svetlý a späť tmavý – uloží sa do nastavenia, priečinok ostane
+    let nastavenie = || subor_nastavenia().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    prikaz(hwnd, ID_TEMA_SVETLA, 0);
+    let svetla = farby::paleta(false);
+    let bk = posli(zoznam_hwnd(ID_K4_DENNIK), LVM_GETBKCOLOR, 0, 0) as u32;
+    let n = nastavenie();
+    over(
+        bk == colorref(svetla.zoznam)
+            && prehlad::hodnota_nastavenia(&n, "tema") == Some("svetla")
+            && n.contains("priecinok="),
+        format!("vzhľad – svetlý: pozadie #{:06X}, uložené tema=svetla, priecinok ostal", svetla.zoznam),
+    );
+    s_stavom(|s| prepni(s, KARTA_GRAFY));
+    let body = GRAF.with(|g| grafy::body_farby(&g.borrow().1, svetla.zariadenie(1)));
+    over(body > 0, format!("vzhľad – graf vo svetlom režime: farba 01 {body} bodov"));
+    prikaz(hwnd, ID_TEMA_TMAVA, 0);
+    over(
+        prehlad::hodnota_nastavenia(&nastavenie(), "tema") == Some("tmava") && paleta().tmava,
+        "vzhľad – späť tmavý, uložené tema=tmava".into(),
     );
     // pás novej verzie a krížik
     // SAFETY: naše okno a prvky.
@@ -2038,11 +3443,48 @@ fn skuska(hwnd: Hwnd) {
 
 // ---------------------------------------------------------------- hlavné okno
 
+/// Zoznam (ListView) s vlastným kreslením riadkov a hlavičky.
+fn zoznam_novy(hwnd: Hwnd, id: i32, jeden_vyber: bool) -> Hwnd {
+    let h = prvok_novy(
+        hwnd,
+        "SysListView32",
+        "",
+        WS_TABSTOP
+            | LVS_REPORT
+            | LVS_SHOWSELALWAYS
+            | LVS_NOSORTHEADER
+            | if jeden_vyber { LVS_SINGLESEL } else { 0 },
+        0,
+        id,
+    );
+    posli(
+        h,
+        LVM_SETEXTENDEDLISTVIEWSTYLE,
+        0,
+        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP,
+    );
+    let hlavicka = posli(h, LVM_GETHEADER, 0, 0);
+    if hlavicka != 0 {
+        // SAFETY: hlavička je náš prvok; pôvodnú procedúru si zapamätáme a voláme pre ostatné správy.
+        let povodna =
+            unsafe { SetWindowLongPtrW(hlavicka, GWLP_WNDPROC, hlavicka_proc as *const () as isize) };
+        HLAVICKY.with(|x| x.borrow_mut().insert(hlavicka, (povodna, id)));
+    }
+    h
+}
+
+/// Tlačidlo s vlastným kreslením (farby témy).
+fn tlacidlo(hwnd: Hwnd, text: &str, id: i32, styl: u32) -> Hwnd {
+    prvok_novy(hwnd, "BUTTON", text, WS_TABSTOP | BS_OWNERDRAW | styl, 0, id)
+}
+
 /// Otvorí okno zberača a vráti sa po „Ukončiť zberač…“ (návratový kód programu). `None` – okno sa nepodarilo
 /// vytvoriť (zberač beží ďalej bez okna).
 pub fn spusti(u: Udaje) -> Option<i32> {
     priprav();
     let skuska = std::env::var_os("ZBERAC_SKUSKA_OKNA").is_some();
+    let tmava = nacitaj_temu();
+    s_vzhladom(|v| *v = Vzhlad::novy(tmava));
     // SAFETY: obyčajné volania Win32; reťazce a štruktúry žijú počas volaní.
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
@@ -2052,6 +3494,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             vytvor_ikonu(GetSystemMetricsForDpi(SM_CXICON, dpi)),
             vytvor_ikonu(GetSystemMetricsForDpi(SM_CXSMICON, dpi)),
         );
+        let kurzor = LoadCursorW(0, 32512usize as *const u16);
         let wc = WndClassExW {
             velkost: std::mem::size_of::<WndClassExW>() as u32,
             styl: 0,
@@ -2060,18 +3503,25 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             wnd_extra: 0,
             instancia: inst,
             ikona: ikony.0,
-            kurzor: LoadCursorW(0, 32512usize as *const u16),
-            pozadie: (COLOR_WINDOW + 1) as isize,
+            kurzor,
+            pozadie: 0,
             menu: std::ptr::null(),
             meno_triedy: trieda.as_ptr(),
             ikona_mala: ikony.1,
         };
         RegisterClassExW(&wc);
+        let trieda_grafu = w(TRIEDA_GRAFU);
+        RegisterClassExW(&WndClassExW {
+            proc_: Some(graf_proc),
+            ikona: 0,
+            ikona_mala: 0,
+            meno_triedy: trieda_grafu.as_ptr(),
+            ..wc
+        });
         let tb = w("TaskbarCreated");
         TASKBAR_CREATED.store(RegisterWindowMessageW(tb.as_ptr()), Ordering::Relaxed);
-        STETEC_PASU.store(CreateSolidBrush(FARBA_PASU), Ordering::Relaxed);
         let styl = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-        let mut r = Rect { l: 0, t: 0, r: skaluj(1040, dpi), b: skaluj(700, dpi) };
+        let mut r = Rect { l: 0, t: 0, r: skaluj(1100, dpi), b: skaluj(720, dpi) };
         AdjustWindowRectExForDpi(&mut r, styl, 0, WS_EX_CONTROLPARENT, dpi);
         let nazov = w(&u.nazov);
         let hwnd = CreateWindowExW(
@@ -2092,109 +3542,77 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             return None;
         }
         let dpi = GetDpiForWindow(hwnd).max(96);
-        // karty (prvá – ostatné prvky ležia nad ňou)
-        let tab = prvok_novy(hwnd, "SysTabControl32", "", WS_CLIPSIBLINGS | WS_TABSTOP, 0, ID_TAB);
-        for (i, nazov) in KARTY.iter().enumerate() {
-            let mut t = w(nazov);
-            let k = TcItemW {
-                maska: TCIF_TEXT,
-                stav: 0,
-                maska_stavu: 0,
-                text: t.as_mut_ptr(),
-                max: 0,
-                obrazok: 0,
-                param: 0,
-            };
-            SendMessageW(tab, TCM_INSERTITEMW, i, &k as *const TcItemW as isize);
-        }
-        // pás novej verzie a riadok stavu
+        // pás novej verzie, riadok stavu, prepínač vzhľadu
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_PAS_TEXT);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_PAS_RADA);
-        prvok_novy(hwnd, "BUTTON", "Nainštalovať teraz", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_PAS_TLACIDLO);
+        tlacidlo(hwnd, "Nainštalovať teraz", ID_PAS_TLACIDLO, 0);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_STAV);
+        tlacidlo(hwnd, "Tmavý", ID_TEMA_TMAVA, WS_GROUP);
+        tlacidlo(hwnd, "Svetlý", ID_TEMA_SVETLA, 0);
         let nadpis = |id: i32, t: &str| prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX | SS_ENDELLIPSIS, 0, id);
-        let zoznam_novy = |id: i32| {
-            let h = prvok_novy(
-                hwnd,
-                "SysListView32",
-                "",
-                WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
-                WS_EX_CLIENTEDGE,
-                id,
-            );
-            SendMessageW(
-                h,
-                LVM_SETEXTENDEDLISTVIEWSTYLE,
-                0,
-                LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP,
-            );
-            h
-        };
-        let citanie = |id: i32| {
-            prvok_novy(
-                hwnd,
-                "EDIT",
-                "",
-                WS_TABSTOP
-                    | WS_VSCROLL
-                    | WS_HSCROLL
-                    | ES_MULTILINE
-                    | ES_READONLY
-                    | ES_AUTOVSCROLL
-                    | ES_AUTOHSCROLL,
-                WS_EX_CLIENTEDGE,
-                id,
-            )
-        };
         // karta 1
         nadpis(ID_K1_NADPIS, "Zapísané karty (ORCHIDEA Zapisovač) – najnovšie hore");
-        zoznam_novy(ID_K1_KARTY);
+        zoznam_novy(hwnd, ID_K1_KARTY, true);
         nadpis(ID_K1_NADPIS2, "Aktualizácie po sieti (denník servera a zberača) – najnovšie hore");
-        prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_K1_TERAZ);
-        zoznam_novy(ID_K1_AKT);
+        prvok_novy(hwnd, "STATIC", "", SS_OWNERDRAW, 0, ID_K1_TERAZ);
+        zoznam_novy(hwnd, ID_K1_AKT, true);
         // karta 2
         nadpis(ID_K2_NADPIS, "Merania krabičiek teraz – dvojklik na riadok otvorí priečinok merania");
-        zoznam_novy(ID_K2_MERANIA);
+        zoznam_novy(hwnd, ID_K2_MERANIA, true);
         // karta 3
         nadpis(ID_K3_NADPIS, "Posledné dokončené meranie (HOTOVÉ) každej krabičky");
-        zoznam_novy(ID_K3_VYSLEDKY);
+        zoznam_novy(hwnd, ID_K3_VYSLEDKY, true);
         prvok_novy(hwnd, "STATIC", "Krabička:", SS_NOPREFIX, 0, ID_K3_POPIS);
-        prvok_novy(hwnd, "COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, ID_K3_VYBER);
-        prvok_novy(hwnd, "BUTTON", "Otvoriť celý záznam", WS_TABSTOP, 0, ID_K3_OTVOR);
+        prvok_novy(
+            hwnd,
+            "COMBOBOX",
+            "",
+            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+            0,
+            ID_K3_VYBER,
+        );
+        tlacidlo(hwnd, "Otvoriť celý záznam", ID_K3_OTVOR, 0);
         nadpis(
             ID_K3_NADPIS2,
             "Hlásenia krabičiek – skúška filmu (A6) a Domov (A8), posledné pre každú krabičku",
         );
-        citanie(ID_K3_HLASENIA);
-        // karta 4
-        prvok_novy(
-            hwnd,
-            "BUTTON",
-            "Denník zberača",
-            WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-            0,
-            ID_K4_ZBERAC,
-        );
-        prvok_novy(hwnd, "BUTTON", "Denník servera", WS_TABSTOP | BS_AUTORADIOBUTTON, 0, ID_K4_SERVER);
-        SendMessageW(prvok(hwnd, ID_K4_ZBERAC), BM_SETCHECK, 1, 0);
+        zoznam_novy(hwnd, ID_K3_HLASENIA, true);
+        // karta Grafy
+        for (i, (_, nazov)) in grafy::DRUHY.iter().enumerate() {
+            tlacidlo(hwnd, nazov, ID_K5_DRUH + i as i32, if i == 0 { WS_GROUP } else { 0 });
+        }
+        prvok_novy(hwnd, TRIEDA_GRAFU, "", 0, 0, ID_K5_GRAF);
+        // karta Denník a štatistiky
+        tlacidlo(hwnd, "Denník zberača", ID_K4_ZBERAC, WS_GROUP);
+        tlacidlo(hwnd, "Denník servera", ID_K4_SERVER, 0);
         prvok_novy(hwnd, "STATIC", "Hľadať:", SS_NOPREFIX | WS_GROUP, 0, ID_K4_HLADAJ_POPIS);
-        let hl = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, ID_K4_HLADAJ);
+        let hl = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL, 0, ID_K4_HLADAJ);
         let n = w("napr. zlyhala, potvrdená, 02 X96 …");
         SendMessageW(hl, EM_SETCUEBANNER, 0, n.as_ptr() as isize);
-        let dennik = citanie(ID_K4_DENNIK);
-        SendMessageW(dennik, EM_LIMITTEXT, 0, 0);
+        zoznam_novy(hwnd, ID_K4_DENNIK, false);
         nadpis(ID_K4_NADPIS_STAT, "Štatistiky meraní");
-        zoznam_novy(ID_K4_STAT);
+        zoznam_novy(hwnd, ID_K4_STAT, true);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_K4_DNES);
         nadpis(ID_K4_NADPIS_SP, "Spotreba limitu (pre vlákno A – ostáva len na tomto PC)");
         prvok_novy(hwnd, "STATIC", "Týždenná spotreba:", SS_NOPREFIX, 0, ID_K4_SP_POPIS);
-        let sp = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_NUMBER, WS_EX_CLIENTEDGE, ID_K4_SP_POLE);
+        let sp = prvok_novy(hwnd, "EDIT", "", WS_TABSTOP | ES_NUMBER, 0, ID_K4_SP_POLE);
         SendMessageW(sp, EM_LIMITTEXT, 3, 0);
         prvok_novy(hwnd, "STATIC", "%", SS_NOPREFIX, 0, ID_K4_SP_PERCENTO);
-        prvok_novy(hwnd, "BUTTON", "Uložiť", WS_TABSTOP, 0, ID_K4_SP_ULOZ);
-        citanie(ID_K4_SP_ZOZNAM);
-        // karty pod všetkými prvkami
-        SetWindowPos(tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        tlacidlo(hwnd, "Uložiť", ID_K4_SP_ULOZ, 0);
+        prvok_novy(
+            hwnd,
+            "EDIT",
+            "",
+            WS_TABSTOP
+                | WS_VSCROLL
+                | WS_HSCROLL
+                | ES_MULTILINE
+                | ES_READONLY
+                | ES_AUTOVSCROLL
+                | ES_AUTOHSCROLL,
+            0,
+            ID_K4_SP_ZOZNAM,
+        );
         SendMessageW(hwnd, WM_SETICON, 1, ikony.0);
         SendMessageW(hwnd, WM_SETICON, 0, ikony.1);
         let zaciatok_s = prehlad::teraz_s();
@@ -2204,7 +3622,6 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 hwnd,
                 u,
                 dpi,
-                fonty: Vec::new(),
                 ikony,
                 karta: 0,
                 pas: None,
@@ -2220,61 +3637,77 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 dennik_servera: Sledovany::default(),
                 prehlad: Sledovany::default(),
                 prehlad_servera: Sledovany::default(),
-                aktualizacie: None,
+                verzie: Sledovany::default(),
+                akt: None,
+                dennik: None,
+                dennik_servera_vybrany: false,
                 zaznamy: HashMap::new(),
+                rozbory: HashMap::new(),
                 merania_cesty: Vec::new(),
                 zaznamy_k3: Vec::new(),
                 statistika_cas: None,
+                grafy_cas: None,
+                grafy: grafy::Udaje::default(),
+                graf: grafy::DRUHY[0].0,
+                tmava,
+                titulok: -1,
                 zaciatok_s,
                 skuska,
             })
         });
         s_stavom(|s| {
-            let stlpce: [(i32, &[(&str, i32)]); 4] = [
+            let stlpce: [(i32, &[(&str, i32)]); 6] = [
                 (
                     ID_K1_KARTY,
                     &[
                         ("Čas", 130),
-                        ("Disk", 300),
-                        ("Obraz", 220),
-                        ("Meno", 120),
+                        ("Disk", 250),
+                        ("Obraz", 200),
+                        ("Meno", 110),
                         ("Zberač", 60),
-                        ("Odtlačok", 120),
+                        ("Odtlačok", 115),
+                        ("Druhý oddiel", 150),
                     ],
                 ),
                 (
                     ID_K1_AKT,
                     &[
                         ("Čas", 110),
-                        ("Krabička", 210),
-                        ("Z verzie", 80),
-                        ("Na verziu", 80),
-                        ("Stav", 140),
-                        ("Poznámka", 330),
+                        ("Krabička", 200),
+                        ("Z verzie", 150),
+                        ("Na verziu", 150),
+                        ("Stav", 130),
+                        ("Poznámka", 300),
                     ],
                 ),
                 (
                     ID_K2_MERANIA,
                     &[
-                        ("Č.", 40),
-                        ("Krabička", 220),
-                        ("Verzia", 80),
+                        ("Krabička", 230),
+                        ("Verzia", 110),
                         ("Začiatok merania", 130),
-                        ("Stav", 420),
+                        ("Stav", 440),
                         ("Veľkosť", 80),
                     ],
                 ),
+                (ID_K3_HLASENIA, &[("Krabička", 200), ("Čas", 100), ("Hlásenie", 900)]),
+                (ID_K4_DENNIK, &[("Čas", 125), ("Riadok denníka", 2400)]),
                 (
                     ID_K4_STAT,
-                    &[("Krabička", 170), ("Meraní", 60), ("Dnes", 50), ("HOTOVÉ", 65), ("Objem", 75)],
+                    &[("Krabička", 190), ("Meraní", 60), ("Dnes", 50), ("HOTOVÉ", 65), ("Objem", 75)],
                 ),
             ];
+            vytvor_fonty(s);
             for (id, st) in stlpce {
                 let st: Vec<(String, i32)> = st.iter().map(|(n, w)| (n.to_string(), *w)).collect();
-                nastav_stlpce(prvok(s.hwnd, id), &st, s.dpi, 0);
+                nastav_stlpce(prvok(s.hwnd, id), id, &st, vec![None; st.len()], s.dpi, 0);
                 s.stlpce.insert(id, st);
             }
-            vytvor_fonty(s);
+            s_vzhladom(|v| {
+                v.zapnute.insert(ID_K4_ZBERAC);
+                v.zapnute.insert(ID_K5_DRUH);
+            });
+            pouzi_temu(s);
             rozloz(s);
             pridaj_ikonu(s);
             prepni(s, 0);
@@ -2298,6 +3731,15 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 }
                 break;
             }
+            // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown/PageUp – ďalšia / predošlá karta
+            if msg.sprava == WM_KEYDOWN
+                && matches!(msg.wparam, VK_TAB | VK_PRIOR | VK_NEXT)
+                && GetKeyState(VK_CONTROL) < 0
+            {
+                let spat = msg.wparam == VK_PRIOR || (msg.wparam == VK_TAB && GetKeyState(VK_SHIFT) < 0);
+                s_stavom(|s| prepni(s, (s.karta + if spat { KARTY.len() - 1 } else { 1 }) % KARTY.len()));
+                continue;
+            }
             if IsDialogMessageW(hwnd, &mut msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -2308,11 +3750,16 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 && let Some(mut s) = s.take()
             {
                 odober_ikonu(&mut s);
-                for f in s.fonty.drain(..) {
-                    DeleteObject(f);
-                }
                 DestroyIcon(s.ikony.0);
                 DestroyIcon(s.ikony.1);
+            }
+        });
+        s_vzhladom(|v| {
+            v.zmaz_stetce();
+            for f in v.fonty {
+                if f != 0 {
+                    DeleteObject(f);
+                }
             }
         });
         Some(kod)
