@@ -827,6 +827,187 @@ pub fn ukazovatele(zaznam: &str) -> Vec<String> {
     v
 }
 
+// ---------------------------------------------------------------- karta 3: hodnotenie krabičky
+
+/// Celkové hodnotenie krabičky (vlastník 29. 11. 17:39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Hodnotenie {
+    Super,
+    Vynikajuce,
+    Dobre,
+    Zle,
+}
+
+impl Hodnotenie {
+    pub fn text(self) -> &'static str {
+        match self {
+            Hodnotenie::Super => "Super",
+            Hodnotenie::Vynikajuce => "Vynikajúce",
+            Hodnotenie::Dobre => "Dobré",
+            Hodnotenie::Zle => "Zlé",
+        }
+    }
+}
+
+/// Snímková frekvencia filmu – výkon dekódovania sa porovnáva s ňou.
+pub const FILM_OBR_S: f64 = 24.0;
+/// Priemer stupňov pre „Super“ a „Vynikajúce“.
+pub const PRIEMER_SUPER: f64 = 2.75;
+pub const PRIEMER_VYNIKAJUCE: f64 = 2.4;
+/// Podiel zobrazených snímok filmu A6 pre stupeň 3 a 2.
+pub const FILM_PLYNULY: f64 = 0.95;
+pub const FILM_TAKMER: f64 = 0.8;
+
+/// Posudok krabičky: celkové hodnotenie, veta „Prečo“ a jednotlivé kritériá (stupeň 3 výborné, 2 dobré,
+/// 1 slabšie, 0 zlé; text pre človeka).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Posudok {
+    /// `None` – nie je čo hodnotiť (bez dokončeného merania)
+    pub hodnotenie: Option<Hodnotenie>,
+    pub preco: String,
+    pub kriteria: Vec<(u8, String)>,
+}
+
+/// Desatinné číslo s čiarkou na jedno miesto („1,9“).
+fn jedno_miesto(v: f64) -> String {
+    format!("{v:.1}").replace('.', ",")
+}
+
+/// Kritérium výkonu HEVC (obr./s a zhoda) voči filmu 24 obr./s.
+fn kriterium_hevc(nazov: &str, bunka: &str) -> Option<(u8, String)> {
+    if bunka.contains('✗') {
+        return Some((0, format!("chybné dekódovanie {nazov}")));
+    }
+    let v = bunka.split_whitespace().next().and_then(cislo)?;
+    let pomer = jedno_miesto(v / FILM_OBR_S);
+    Some(if v >= 2.0 * FILM_OBR_S {
+        (3, format!("{nazov} {pomer}× rýchlejšie než film (2× rezerva)"))
+    } else if v >= FILM_OBR_S {
+        (2, format!("{nazov} {pomer}× rýchlejšie než film – stačí"))
+    } else {
+        (1, format!("{nazov} na plynulý film nestačí ({pomer}× filmu)"))
+    })
+}
+
+/// Hodnotenie krabičky podľa pravidiel z ukazovateľov posledného dokončeného merania ([`ukazovatele`]) a
+/// posledného výsledku filmu A6 (`FILM_VYSLEDOK …` z prehľadu). Chýbajúci údaj sa nepočíta.
+pub fn posudok(u: &[String], film: Option<&str>) -> Posudok {
+    let bunka = |i: usize| u.get(i).map(String::as_str).filter(|x| !x.trim().is_empty() && *x != "–");
+    let mut k: Vec<(u8, String)> = Vec::new();
+    let mut poznamky: Vec<String> = Vec::new();
+    // teplota najvyššia
+    if let Some(c) = bunka(2).and_then(|b| b.split_whitespace().next()).and_then(cislo) {
+        let c0 = format!("{c:.0}");
+        k.push(if c < 50.0 {
+            (3, format!("chladná (najviac {c0} °C)"))
+        } else if c < 60.0 {
+            (2, format!("mierne teplá (najviac {c0} °C)"))
+        } else if c < 70.0 {
+            (1, format!("teplá (najviac {c0} °C)"))
+        } else {
+            (0, format!("prehrieva sa – nad stropom 70 °C ({c0} °C)"))
+        });
+    }
+    // HEVC
+    k.extend(bunka(6).and_then(|b| kriterium_hevc("HEVC 1080p", b)));
+    k.extend(bunka(7).and_then(|b| kriterium_hevc("HEVC 720p", b)));
+    // H.264 hardvér: „n z m skúšok presne“
+    match bunka(8) {
+        Some("dekodér nenájdený") => poznamky.push("hardvérový H.264 zatiaľ nie".into()),
+        Some(b) => {
+            let mut s = b.split_whitespace();
+            if let (Some(n), Some(m)) =
+                (s.next().and_then(|x| x.parse::<u32>().ok()), s.nth(1).and_then(|x| x.parse::<u32>().ok()))
+                && m > 0
+            {
+                k.push(if n == m {
+                    (3, format!("hardvérový H.264 všetkých {m} skúšok presne"))
+                } else if 2 * n >= m {
+                    (2, format!("hardvérový H.264 {n} z {m} skúšok presne"))
+                } else {
+                    (1, format!("hardvérový H.264 len {n} z {m} skúšok presne"))
+                });
+            }
+        }
+        None => {}
+    }
+    // zvuk HDMI: „podtečení 0 · takt …“
+    if let Some(n) = bunka(9).and_then(|b| slovo_za(b, "podtečení ")).and_then(|x| x.parse::<u32>().ok()) {
+        k.push(if n == 0 {
+            (3, "zvuk bez výpadkov".into())
+        } else {
+            (0, format!("výpadky zvuku ({n}×)"))
+        });
+    }
+    // chyby jadra: „žiadne“ / „2 (pozri celý záznam)“
+    match bunka(11) {
+        Some("žiadne") => k.push((3, "jadro bez chýb".into())),
+        Some(b) => {
+            if let Some(n) = b.split_whitespace().next().and_then(|x| x.parse::<u32>().ok()) {
+                k.push(if n <= 3 {
+                    (2, format!("pár hlásení jadra ({n})"))
+                } else {
+                    (1, format!("veľa hlásení jadra ({n})"))
+                });
+            }
+        }
+        None => {}
+    }
+    // film A6
+    if let Some(f) = film.and_then(|f| f.find("FILM_VYSLEDOK").map(|i| &f[i..])) {
+        let pole = |kl: &str| {
+            f.split_whitespace().find_map(|x| x.split_once('=').filter(|(a, _)| *a == kl).map(|(_, b)| b))
+        };
+        let cele = |kl: &str| pole(kl).and_then(|x| x.parse::<f64>().ok());
+        let zobrazenych = cele("zobrazenych");
+        let z_koľkých = cele("dekodovanych").or_else(|| cele("paketov")).filter(|&x| x > 0.0);
+        match (pole("stav"), zobrazenych.zip(z_koľkých)) {
+            (Some("ok"), Some((z, d))) => {
+                let podiel = z / d;
+                let pct = format!("{:.0}", podiel * 100.0);
+                k.push(if podiel >= FILM_PLYNULY {
+                    (3, format!("film A6 plynulý ({pct} % snímok)"))
+                } else if podiel >= FILM_TAKMER {
+                    (2, format!("film A6 takmer plynulý ({pct} % snímok)"))
+                } else {
+                    (1, format!("prehrávanie trhá – {pct} % snímok"))
+                });
+            }
+            (Some("ok"), None) => {}
+            (Some(_), _) => k.push((0, "film A6 zlyhal".into())),
+            (None, _) => {}
+        }
+    }
+    if k.is_empty() {
+        return Posudok { hodnotenie: None, preco: poznamky.join(", "), kriteria: k };
+    }
+    let priemer = k.iter().map(|x| f64::from(x.0)).sum::<f64>() / k.len() as f64;
+    let najhorsi = k.iter().map(|x| x.0).min().unwrap_or(3);
+    let hodnotenie = if najhorsi == 0 {
+        Hodnotenie::Zle
+    } else if najhorsi == 1 {
+        Hodnotenie::Dobre
+    } else if priemer >= PRIEMER_SUPER {
+        Hodnotenie::Super
+    } else if priemer >= PRIEMER_VYNIKAJUCE {
+        Hodnotenie::Vynikajuce
+    } else {
+        Hodnotenie::Dobre
+    };
+    let mut silne: Vec<&str> = k.iter().filter(|x| x.0 == 3).map(|x| x.1.as_str()).collect();
+    silne.extend(k.iter().filter(|x| x.0 == 2).map(|x| x.1.as_str()));
+    silne.extend(poznamky.iter().map(String::as_str));
+    let slabe: Vec<&str> = k.iter().filter(|x| x.0 <= 1).map(|x| x.1.as_str()).collect();
+    let mut preco = silne.join(", ");
+    if !slabe.is_empty() {
+        if !preco.is_empty() {
+            preco += "; ";
+        }
+        preco += &format!("slabšie: {}", slabe.join(", "));
+    }
+    Posudok { hodnotenie: Some(hodnotenie), preco, kriteria: k }
+}
+
 // ---------------------------------------------------------------- karta Grafy: rozbor záznamu
 
 /// Číslo zo záznamu (bodka aj čiarka): „41.0“, „32,9“.
@@ -1537,6 +1718,80 @@ ORCHIDEA OS – samomeranie č. 5 · záznam 3. minúty
         fs::remove_file(&c).unwrap();
         assert!(s.obnov(&c, 100) && s.text.is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hodnotenie_krabicky() {
+        let u = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // všetko výborné – Super
+        let super_ = u(&[
+            "Meranie",
+            "2 (posledný 3. minúty)",
+            "40,0 → 43,0 °C",
+            "43,0 °C (v 2:00)",
+            "–",
+            "–",
+            "–",
+            "50,0 obr./s · zhoda ✓",
+            "60,0 obr./s · zhoda ✓",
+            "3 z 3 skúšok presne",
+            "podtečení 0 · takt 48000 Hz",
+            "–",
+            "žiadne",
+        ]);
+        let p =
+            posudok(&super_[1..], Some("film (A6): FILM_VYSLEDOK dekodovanych=480 zobrazenych=479 stav=ok"));
+        assert_eq!(p.hodnotenie, Some(Hodnotenie::Super));
+        assert!(
+            p.preco.starts_with("chladná (najviac 43 °C), HEVC 1080p 2,1× rýchlejšie než film (2× rezerva)"),
+            "{}",
+            p.preco
+        );
+        assert!(
+            p.preco.contains("film A6 plynulý (100 % snímok)") && !p.preco.contains("slabšie"),
+            "{}",
+            p.preco
+        );
+        // príklad vlastníka: HEVC 1,9×, H.264 len 8 zo 14 – najviac Dobré
+        let mut v = super_[1..].to_vec();
+        v[6] = "45,6 obr./s · zhoda ✓".into();
+        v[8] = "8 z 14 skúšok presne".into();
+        let p = posudok(&v, None);
+        assert_eq!(p.hodnotenie, Some(Hodnotenie::Vynikajuce), "{p:?}");
+        assert!(p.preco.contains("HEVC 1080p 1,9× rýchlejšie než film – stačí"), "{}", p.preco);
+        assert!(p.preco.contains("hardvérový H.264 8 z 14 skúšok presne"), "{}", p.preco);
+        v[8] = "6 z 14 skúšok presne".into();
+        let p = posudok(&v, None);
+        assert_eq!(p.hodnotenie, Some(Hodnotenie::Dobre), "stupeň 1 – najviac Dobré");
+        assert!(p.preco.ends_with("; slabšie: hardvérový H.264 len 6 z 14 skúšok presne"), "{}", p.preco);
+        // prehrievanie, chybné dekódovanie, výpadky zvuku, zlyhaný film – Zlé
+        for (i, t) in
+            [(2, "71,0 °C (v 2:00)"), (6, "30,0 obr./s · zhoda ✗"), (9, "podtečení 3 · takt 48000 Hz")]
+        {
+            let mut v = super_[1..].to_vec();
+            v[i] = t.into();
+            assert_eq!(posudok(&v, None).hodnotenie, Some(Hodnotenie::Zle), "{t}");
+        }
+        let p = posudok(&super_[1..], Some("FILM_VYSLEDOK zobrazenych=10 paketov=480 stav=chyba"));
+        assert_eq!(p.hodnotenie, Some(Hodnotenie::Zle));
+        assert!(p.preco.contains("slabšie: film A6 zlyhal"));
+        let p = posudok(&super_[1..], Some("FILM_VYSLEDOK paketov=480 zobrazenych=300 stav=ok"));
+        assert!(p.preco.contains("prehrávanie trhá – 62 % snímok"), "{}", p.preco);
+        // RPi bez hardvérového dekodéra: nehodnotí sa, len poznámka; chyby jadra 2 → 2
+        let mut v = super_[1..].to_vec();
+        v[8] = "dekodér nenájdený".into();
+        v[11] = "2 (pozri celý záznam)".into();
+        let p = posudok(&v, None);
+        assert!(p.kriteria.iter().all(|k| !k.1.contains("H.264")));
+        assert!(
+            p.preco.contains("pár hlásení jadra (2)") && p.preco.contains("hardvérový H.264 zatiaľ nie"),
+            "{}",
+            p.preco
+        );
+        // bez merania – nič
+        let prazdne = vec!["–".to_string(); UKAZOVATELE.len()];
+        assert_eq!(posudok(&prazdne, None), Posudok::default());
+        assert_eq!(Hodnotenie::Vynikajuce.text(), "Vynikajúce");
     }
 
     #[test]

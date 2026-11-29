@@ -28,6 +28,8 @@ mod aktualizacia;
 mod farby;
 #[cfg(any(windows, test))]
 mod grafy;
+#[cfg(any(windows, test))]
+mod namaha;
 #[cfg(windows)]
 mod okno;
 #[cfg(any(windows, test))]

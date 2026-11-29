@@ -41,8 +41,10 @@ pub enum Ton {
     Druhy,
     /// chyba, zlyhanie, „No space“, „bez správy“, teplota od stropu 70 °C
     Chyba,
-    /// aktualizácia potvrdená, HOTOVÉ, ✓, teplota pod 50 °C
+    /// aktualizácia potvrdená, HOTOVÉ, ✓, teplota pod 50 °C, hodnotenie „Super“
     Uspech,
+    /// hodnotenie „Vynikajúce“ (druhý odtieň zelenej)
+    Vynikajuce,
     /// inštalácia zberača (modrá)
     Info,
     /// skúška filmu A6 (fialová)
@@ -102,6 +104,7 @@ pub struct Paleta {
     pub pas: Farba,
     pub chyba: Farba,
     pub uspech: Farba,
+    pub vynikajuce: Farba,
     pub info: Farba,
     pub film: Farba,
     pub jantar: Farba,
@@ -137,6 +140,7 @@ pub fn paleta(tmava: bool) -> Paleta {
             pas: zmiesaj(t.plocha, t.uspech, 0x2A),
             chyba: 0xFF877D,
             uspech: t.uspech,
+            vynikajuce: 0x9ED46A,
             info: 0x63AEFF,
             film: t.akcent_v_texte,
             jantar: t.hviezda,
@@ -167,6 +171,7 @@ pub fn paleta(tmava: bool) -> Paleta {
             pas: zmiesaj(zoznam, uspech, 0x22),
             chyba: 0x9F211A,
             uspech,
+            vynikajuce: 0x376010,
             info: 0x1B5299,
             film: t.akcent_v_texte,
             jantar: 0x724B05,
@@ -183,6 +188,7 @@ impl Paleta {
             Ton::Druhy => self.text_druhy,
             Ton::Chyba => self.chyba,
             Ton::Uspech => self.uspech,
+            Ton::Vynikajuce => self.vynikajuce,
             Ton::Info => self.info,
             Ton::Film => self.film,
             Ton::Jantar => self.jantar,
@@ -256,6 +262,20 @@ pub fn ton_udalosti(t: &str) -> Ton {
 /// Vzhľad textu udalosti (chyba tučne).
 pub fn styl_udalosti(t: &str) -> Styl {
     Styl::ton(ton_udalosti(t))
+}
+
+// ---------------------------------------------------------------- hodnotenie krabičky
+
+/// Vzhľad hodnotenia (karta 3): Super a Vynikajúce dva odtiene zelenej, Dobré modro, Zlé červeno – vždy tučne.
+pub fn styl_hodnotenia(h: crate::prehlad::Hodnotenie) -> Styl {
+    use crate::prehlad::Hodnotenie as H;
+    let ton = match h {
+        H::Super => Ton::Uspech,
+        H::Vynikajuce => Ton::Vynikajuce,
+        H::Dobre => Ton::Info,
+        H::Zle => Ton::Chyba,
+    };
+    Styl { ton, tucne: true, kurziva: false }
 }
 
 // ---------------------------------------------------------------- teplota a výsledky
@@ -364,6 +384,7 @@ mod skusky {
                 ("sivý text", p.text_druhy),
                 ("chyba", p.chyba),
                 ("úspech", p.uspech),
+                ("vynikajúce", p.vynikajuce),
                 ("inštalácia", p.info),
                 ("film", p.film),
                 ("jantárová", p.jantar),
@@ -454,6 +475,18 @@ mod skusky {
         }
         assert!(styl_udalosti("zlyhala").tucne, "chyba tučne");
         assert!(!styl_udalosti("potvrdená").tucne);
+    }
+
+    #[test]
+    fn hodnotenie_ma_vlastne_farby() {
+        use crate::prehlad::Hodnotenie as H;
+        let tony = [H::Super, H::Vynikajuce, H::Dobre, H::Zle].map(|h| styl_hodnotenia(h).ton);
+        assert_eq!(tony, [Ton::Uspech, Ton::Vynikajuce, Ton::Info, Ton::Chyba]);
+        for p in obe() {
+            let (a, b) = (lab(p.uspech), lab(p.vynikajuce));
+            let de = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt();
+            assert!(de >= 20.0, "{}: Super a Vynikajúce ΔE {de:.1}", p.tema.druh);
+        }
     }
 
     #[test]
