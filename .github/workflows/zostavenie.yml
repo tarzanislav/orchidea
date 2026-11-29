@@ -357,15 +357,18 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
-      - name: Okno zberača – prvé spustenie, 4 karty, krížik do oblasti oznámení, spotreba limitu (vymyslené údaje)
+      - name: Okno zberača – prvé spustenie, 5 kariet a grafy, tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |
           set -o pipefail
           t="$(cygpath -u "$RUNNER_TEMP")/okno-zberaca"; rm -rf "$t"
           m="$t/merania"; n="$t/nastavenie"
-          k1="$m/01 Skusobna krabicka (02-00-00-00-00-01)/2026-11-29 12-00 abc1234"
-          k2="$m/02 Druha krabicka (02-00-00-00-00-02)/2026-11-29 13-00 def5678"
-          mkdir -p "$k1" "$k2" "$n"
+          # dnešný dátum – grafy ukazujú posledných 14 dní
+          d="$(date +%Y-%m-%d)"
+          k1="$m/01 Skusobna krabicka (02-00-00-00-00-01)/$d 12-00 abc1234"
+          k2s="$m/02 Druha krabicka (02-00-00-00-00-02)/$d 11-00 abc1234"
+          k2="$m/02 Druha krabicka (02-00-00-00-00-02)/$d 13-00 def5678"
+          mkdir -p "$k1" "$k2s" "$k2" "$n"
           printf '%s\r\n' '# Zoznam zariadení (HERBÁR) – skúšobný' '1 | 02:00:00:00:00:01 | Skusobna krabicka' \
             '2 | 02:00:00:00:00:02 | Druha krabicka' > "$m/_zariadenia.txt"
           printf '%s\n' '══════' 'ORCHIDEA OS – samomeranie č. 1 · záznam 0. minúty' \
@@ -374,10 +377,34 @@ jobs:
             '  film1080 1920×1080: bitová zhoda ✓ (MD5 v SEI 96/96) · 1 vlákno 11,0 obr./s · 4 vlákna 32,9 obr./s' \
             '  film720 1280×720: bitová zhoda ✓ (MD5 v SEI 96/96) · 4 vlákna 54,4 obr./s' \
             '  pcmC0D0p (x): tón 1 kHz: 48000 Hz · podtečení 0 · nameraný takt 48000 Hz (1410 bodov)' \
+            '── KRIVKA TEPLOTY (každých 30 s) ──────' \
+            '    čas     teplota   výkon  takt (strop/skutočný)  vyťaženie   okolie' \
+            '    0:00    41.0 °C   100 %   1400 /   600 MHz       4 %          –' \
+            '    0:30    41.8 °C   100 %   1400 /  1400 MHz      60 %          –' \
+            '    1:00    42.6 °C   100 %   1400 /  1400 MHz      85 %          –' \
+            '    1:30    43.4 °C   100 %   1400 /  1400 MHz      85 %          –' \
+            '    2:00    45.0 °C   100 %   1400 /  1400 MHz      90 %          –' \
+            '    2:30    44.8 °C   100 %   1400 /  1400 MHz      40 %          –' \
+            '    3:00    44.5 °C   100 %   1400 /  1400 MHz      20 %    24.0 °C' \
+            '── SÚHRN MERANIA ──────' \
             '  teplota: 0. min 41.0 · 3. min 44.5 °C' '  najvyššia 45.0 °C (v 2:00) · najnižšia 40.5 °C' > "$k1/01-skuska.txt"
-          printf 'meranie dobehlo (HOTOVÉ) 2026-11-29 12:05\r\n' > "$k1/HOTOVE.txt"
+          printf 'meranie dobehlo (HOTOVÉ) %s 12:05\r\n' "$d" > "$k1/HOTOVE.txt"
+          printf '%s\n' 'ORCHIDEA OS – samomeranie č. 3 · záznam 3. minúty' \
+            '  film1080 1920×1080: bitová zhoda ✓ (MD5 v SEI 96/96) · 1 vlákno 7,0 obr./s · 4 vlákna 21,5 obr./s' \
+            '── KRIVKA TEPLOTY (každých 30 s) ──────' \
+            '    čas     teplota   výkon  takt (strop/skutočný)  vyťaženie   okolie' \
+            '    0:00    52.0 °C    63 %   1200 /  1000 MHz      12 %          –' \
+            '    1:00    56.5 °C   100 %   1908 /  1908 MHz      90 %          –' \
+            '    2:00    60.4 °C   100 %   1908 /  1908 MHz      95 %          –' \
+            '    3:00    61.0 °C    94 %   1800 /  1800 MHz      60 %          –' \
+            '── SÚHRN MERANIA ──────' \
+            '  teplota: 0. min 52.0 · 3. min 61.0 °C' '  najvyššia 61.0 °C (v 3:00) · najnižšia 52.0 °C' > "$k2s/03-skuska.txt"
+          printf 'meranie dobehlo (HOTOVÉ) %s 11:05\r\n' "$d" > "$k2s/HOTOVE.txt"
           printf 'ORCHIDEA OS – samomeranie č. 2 · záznam 0. minúty\n' > "$k2/02-skuska.txt"
           touch -d '2 hours ago' "$k2/02-skuska.txt"
+          # R275: verzie pre človeka (def5678 = 29. 11. 2026 14:31:11 UTC); abc1234 v zozname nie je – ostane odtlačkom
+          printf '%s\r\n' '# ORCHIDEA – verzie (R275): odtlačok | čas zostavenia (s od 1970, UTC) | druh balíka' \
+            'def5678 | 1795962671 | klic' > "$m/_verzie.txt"
           printf '%s\r\n' '2026-11-29 12:57:11  GitHub: nové vydanie aktualizacia-klic → def5678 stiahnuté a overené – ponúkam krabičkám' \
             '2026-11-29 12:57:22  01 Skusobna krabicka (02-00-00-00-00-01): ponúkam aktualizáciu abc1234 → def5678 (10.4 MB, R264)' \
             '2026-11-29 12:58:00  01 Skusobna krabicka (02-00-00-00-00-01): aktualizácia def5678 potvrdená (beží, zberač odpovedá)' \
@@ -385,9 +412,10 @@ jobs:
             > "$m/_dennik-servera.txt"
           printf '%s\r\n' '2026-11-29 12:00:00  synchronizácia so serverom: stiahnuté 2 kB, nahraté 0 kB, súborov 2' \
             '2026-11-29 12:01:00  synchronizácia so serverom zlyhala: časový limit' > "$m/_dennik-zberaca.txt"
-          printf '%s\r\n' '2026-11-29 13:41 · 01 Skusobna krabicka (02-00-00-00-00-01) · film (A6): FILM_VYSLEDOK cas_s=20.0 paketov=480 zobrazenych=479 vynechanych=1 chybnych=0 teplota=45.1-48.0 stav=ok' \
+          printf '%s\r\n' '2026-11-29 13:41 · 01 Skusobna krabicka (02-00-00-00-00-01) · film (A6): FILM_VYSLEDOK cas_s=20.0 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 chybnych=0 teplota=45.1-48.0 zahodenych=0 obnoveni=1200 bez_snimky=1 stav=ok' \
             > "$m/_prehlad.txt"
-          printf 'cas_unix=1795900942 · disk 3 (Skúšobný disk, USB, 32,0 GB) · obraz sklenik-skuska.img · meno dielna · zberac áno · odtlacok 0123456789abcdef\r\n' \
+          printf '%s\r\n' 'cas_unix=1795900942 · disk 3 (Skúšobný disk, USB, 32,0 GB) · obraz sklenik-skuska.img · meno dielna · zberac áno · odtlacok 0123456789abcdef' \
+            'cas_unix=1795800000 · disk 4 (Generic STORAGE DEVICE, USB, 62.3 GB) · obraz sklenik-skuska.img · meno – · zberac áno · odtlacok fedcba9876543210 · druhý oddiel ORCHIDEA 59.5 GB' \
             > "$n/zapisane.txt"
           # prvé spustenie bez zberac.txt: okno priečinka sa vyplní samo; --bez-spustania – nič do priečinka Po spustení
           kod=0
@@ -395,16 +423,27 @@ jobs:
             timeout 180 target/release/orchidea-zberac.exe --bez-spustania 2>&1) || kod=$?
           echo "$vystup"
           echo "$vystup" | grep "^okno:" | sed 's/^/- /' | { echo "### Okno zberača (Windows)"; cat; } >> "$GITHUB_STEP_SUMMARY"
-          for o in 'okno: prvé spustenie – priečinok' 'okno: ✅ karta 1 – zapísané karty 1: sklenik-skuska.img · dielna' \
-                   'okno: ✅ karta 1 – aktualizácie' 'okno: karta 2 – 01 Skusobna krabicka · abc1234 · hotové' \
-                   'okno: karta 2 – 02 Druha krabicka · def5678 · bez správy od' \
-                   'okno: karta 3 – HEVC 1080p, 4 vlákna: 32,9 obr./s · zhoda ✓' 'okno: ✅ karta 3 – hlásenia' \
-                   'okno: ✅ karta 4 – spotreba uložená' 'okno: ✅ krížik – okno skryté' 'okno: ✅ skúška okna prešla'; do
+          for o in 'okno: prvé spustenie – priečinok' 'okno: ✅ vzhľad – tmavý režim predvolený' 'okno: ✅ vzhľad – pozadie tabuliek' \
+                   'okno: ✅ karta 1 – zapísané karty 2: sklenik-skuska.img · dielna' \
+                   'okno: ✅ karta 1 – SD karta v čítačke kariet a druhý oddiel ORCHIDEA' \
+                   'okno: ✅ karta 1 – aktualizácie' 'okno: ✅ karta 1 – farby udalostí: potvrdená zelená' \
+                   'okno: karta 2 – 01 Skusobna krabicka · abc1234 · hotové' \
+                   'okno: karta 2 – 02 Druha krabicka · 29. 11. ' 'okno: ✅ karta 2 – „bez správy“ červeno a tučne' \
+                   'okno: karta 3 – HEVC 1080p, 4 vlákna: 32,9 obr./s · zhoda ✓' 'okno: ✅ karta 3 – najlepší výkon HEVC tučne' \
+                   'okno: ✅ karta 3 – teplota pod 50 °C zelená' 'okno: ✅ karta 3 – hlásenia' \
+                   'okno: ✅ karta Grafy – Teplota merania' 'okno: ✅ karta Grafy – Najvyššia teplota' \
+                   'okno: ✅ karta Grafy – Výkon HEVC 1080p' 'okno: ✅ karta Grafy – Aktivita' 'okno: ✅ karta Grafy – Všetky štyri' \
+                   'okno: ✅ karta Grafy – krivky teploty: 01 Skusobna krabicka (7 bodov), 02 Druha krabicka (4 bodov)' \
+                   'okno: ✅ karta 5 – hľadanie „zlyhala“' 'okno: ✅ karta 5 – riadok so zlyhaním červeno a tučne' \
+                   'okno: ✅ karta 5 – denník bez MAC adries' 'okno: ✅ karta 5 – spotreba uložená' \
+                   'okno: ✅ vzhľad – svetlý' 'okno: ✅ vzhľad – graf vo svetlom režime' 'okno: ✅ vzhľad – späť tmavý' \
+                   'okno: ✅ krížik – okno skryté' 'okno: ✅ skúška okna prešla'; do
             echo "$vystup" | grep -qF "$o" || { echo "::error::okno zberača: chýba „$o“"; exit 1; }
           done
           [ "$kod" = 0 ] || { echo "::error::okno zberača skončilo s kódom $kod"; exit 1; }
           grep -q 'týždeň 37 %' "$m/_spotreba-limitu.txt" || { echo "::error::spotreba limitu sa neuložila"; exit 1; }
           grep -q "priecinok=" "$n/zberac.txt" || { echo "::error::priečinok z prvého spustenia sa neuložil"; exit 1; }
+          grep -q "tema=tmava" "$n/zberac.txt" || { echo "::error::vzhľad okna sa neuložil (tema=)"; exit 1; }
       - name: A11 – vlastné HTTPS vo Windows (BCryptGenRandom) – stiahnutie vydaní z GitHubu len v CI (zberač na PC nesťahuje nič)
         shell: bash
         run: |

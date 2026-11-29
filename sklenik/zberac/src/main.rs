@@ -24,6 +24,10 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+#[cfg(any(windows, test))]
+mod farby;
+#[cfg(any(windows, test))]
+mod grafy;
 #[cfg(windows)]
 mod okno;
 #[cfg(any(windows, test))]
@@ -210,7 +214,14 @@ fn uloz_priecinok(p: &std::path::Path) -> std::io::Result<()> {
     if let Some(d) = s.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(s, format!("# ORCHIDEA – zberač meraní (R247)\npriecinok={}\n", p.display()))
+    // ostatné riadky (vzhľad okna `tema=`) ostanú
+    let ostatne: String = std::fs::read_to_string(&s)
+        .unwrap_or_default()
+        .lines()
+        .filter(|r| !r.starts_with("priecinok=") && !r.starts_with('#') && !r.trim().is_empty())
+        .map(|r| format!("{r}\n"))
+        .collect();
+    std::fs::write(s, format!("# ORCHIDEA – zberač meraní (R247)\npriecinok={}\n{ostatne}", p.display()))
 }
 
 fn predvoleny_priecinok() -> PathBuf {

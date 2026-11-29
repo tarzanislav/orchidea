@@ -161,6 +161,8 @@ name = "sklenik-zberac"
 version = "0.1.0"
 dependencies = [
  "orchidea-formaty",
+ "orchidea-pismo",
  "orchidea-siet",
+ "orchidea-vzhlad",
  "sklenik-korene",
 ]
