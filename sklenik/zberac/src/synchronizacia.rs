@@ -50,6 +50,8 @@ fn vynechat(cesta: &str) -> bool {
     let meno = cesta.rsplit('/').next().unwrap_or("");
     [".exe", ".stary", ".nainstalovane", ".tmp", ".cast"].iter().any(|p| meno.ends_with(p))
         || cesta.starts_with("_aktualizacia/")
+        // spotreba limitu z okna zberača patrí len tomuto PC – na server ani späť (vlastník 29. 11. 2026)
+        || cesta == crate::sklad::SPOTREBA_LIMITU
         // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
         // v koreni MERANIA sa prenášajú len súbory zberača (`_…`) a priečinky krabičiek („NN názov (adresa)“);
@@ -744,6 +746,35 @@ mod skusky {
             .s("od", "0")
             .s_obsahom(b"x".to_vec());
         assert!(nahraj(&srv, &sv.zoznam, &zla).is_err());
+        let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
+    }
+    /// Spotreba limitu (okno zberača) sa nikam neprenáša: PC ju na server nenahrá, zo servera sa nestiahne a server
+    /// ju nevydá ani neprijme.
+    #[test]
+    fn spotreba_limitu_sa_neprenasa() {
+        let (pc, srv) = (docasny("pc-spotreba"), docasny("srv-spotreba"));
+        let s = crate::sklad::SPOTREBA_LIMITU;
+        zapis(&pc, s, "2026-11-29 13:45  týždeň 37 %\r\n");
+        zapis(&srv, s, "2026-11-29 13:00  týždeň 99 %\r\n");
+        zapis(&pc, "_prehlad.txt", "pc\n");
+        assert!(vynechat(s) && !zoznam(&pc).contains_key(s));
+        let zoznam_srv = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = Miestny { koren: srv.clone(), zoznam: zoznam_srv };
+        synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!(
+            fs::read_to_string(pc.join(s)).unwrap(),
+            "2026-11-29 13:45  týždeň 37 %\r\n",
+            "PC – nezmenené"
+        );
+        assert_eq!(
+            fs::read_to_string(srv.join(s)).unwrap(),
+            "2026-11-29 13:00  týždeň 99 %\r\n",
+            "server – nezmenené"
+        );
+        let vydaj = ziadost("subor").s("cesta", s).s("od", "0").s("kolko", "100");
+        assert!(odpoved_bajty(&srv, &vydaj).is_err(), "server ju nevydá");
+        let nahraj_ju = ziadost("nahraj").s("cesta", s).s("od", "0").s_obsahom(b"x".to_vec());
+        assert!(nahraj(&srv, &sv.zoznam, &nahraj_ju).is_err(), "server ju neprijme");
         let _ = (fs::remove_dir_all(&pc), fs::remove_dir_all(&srv));
     }
 }
