@@ -12,14 +12,17 @@
 //!   (chladnejšie, R158).
 //! - **Žiadna kópia obrazu:** procesor snímku nečíta ani nekopíruje – dekodér zapisuje do pamäte, ktorú číta obvod
 //!   obrazu. Procesor len rozoberá kontajner a odovzdáva pakety (~1 MB/s pri bežnom filme).
-//! - **Hodiny:** bez zvuku (A6) monotónne hodiny od prvej snímky z časov obnovenia DRM; so zvukom (A7) hodiny zo
-//!   zvuku – rozhodne jadro prehrávania (R5d, L6).
+//! - **Zvuk (A7):** schopnosti televízora z EDID (CTA-861) a výstupu ALSA → jadro prehrávania vyberie cestu (PCM,
+//!   prevod na stereo); zápis bez blokovania, buffer ~0,5 s dopĺňaný pri polovici; na RPi podrámce IEC 60958.
+//! - **Hodiny:** so zvukom hodiny zo zvuku (meranie oneskorenia zariadenia, R5c), bez zvuku monotónne hodiny od
+//!   prvej snímky z časov obnovenia DRM – rozhodne jadro prehrávania (R5d, L6).
 //! - **Oddelený proces** (`klic --prehraj`, spúšťa ho KLÍČ cez `/proc/self/exe` ako hybrid, R400): chyba alebo pád
 //!   pri cudzom súbore nikdy nezastaví správcu systému (proces 1) ani strážny časovač.
 //!
 //! Výstup na stdout – riadky v pevnom tvare (rozoberá ich KLÍČ a E v prehľade):
 //! ```text
-//! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v>
+//! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
+//! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
@@ -27,10 +30,12 @@
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
-use orchidea_media::kontajner;
+use crate::zvuk::film::{PrudZvuku, VystupZvuku};
+use orchidea_media::kontajner::{self, Kontajner};
 use orchidea_media::limity::Limity;
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea};
+use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
 use std::collections::HashMap;
 use std::path::Path;
@@ -92,6 +97,43 @@ pub fn fourcc(tok: TokVidea) -> Option<u32> {
         TokVidea::H264 => Some(v4l2::H264),
         TokVidea::Hevc => Some(v4l2::HEVC),
         _ => None,
+    }
+}
+
+/// Schopnosti HDMI bez zvuku (televízor bez zvuku alebo výstup nejde) – jadro prehrávania potom ide len s obrazom
+/// a s monotónnymi hodinami od prvej snímky.
+fn bez_zvuku() -> SchopnostiHdmi {
+    SchopnostiHdmi {
+        formaty: Vec::new(),
+        max_kanalov: 0,
+        frekvencie: Vec::new(),
+        max_bitov: 0,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: None,
+    }
+}
+
+/// A7: zvuk televízora (EDID) ∩ výstup ALSA. Priechod AC-3/E-AC-3 zatiaľ nie (overí sa na televízore, T3).
+fn schopnosti_zvuku(obrazovka: &Kms) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
+    let Some(tv) = obrazovka.edid().as_deref().and_then(crate::zvuk::film::zvuk_z_edid) else {
+        return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into());
+    };
+    match crate::zvuk::film::najdi_vystup() {
+        Ok(vy) => {
+            let s = SchopnostiHdmi {
+                formaty: vy.formaty.clone(),
+                max_kanalov: tv.lpcm_kanalov.min(vy.max_kanalov),
+                frekvencie: tv.frekvencie.iter().copied().filter(|f| vy.frekvencie.contains(f)).collect(),
+                max_bitov: tv.max_bitov,
+                priechod_ac3: false,
+                priechod_eac3: false,
+                oneskorenie_tv_ns: tv.oneskorenie_ms.map(|ms| ms as i64 * 1_000_000),
+            };
+            let popis = format!("{}({})", vy.zariadenie, vy.meno);
+            (s, Some(vy), popis)
+        }
+        Err(e) => (bez_zvuku(), None, format!("nie({e})")),
     }
 }
 
@@ -158,31 +200,22 @@ fn prehraj_vnutro(
     start: Instant,
     v: &mut Vysledok,
 ) -> Result<(), String> {
-    let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
-    let k = kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))?;
-    // A6: obraz bez zvuku (A7 doplní schopnosti HDMI z EDID a zapisovač ALSA) – jadro prehrávania potom ide
-    // s monotónnymi hodinami od prvej snímky
-    let schopnosti = SchopnostiHdmi {
-        formaty: Vec::new(),
-        max_kanalov: 0,
-        frekvencie: Vec::new(),
-        max_bitov: 0,
-        priechod_ac3: false,
-        priechod_eac3: false,
-        oneskorenie_tv_ns: None,
+    let otvor_kontajner = || -> Result<Box<dyn Kontajner>, String> {
+        let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
+        kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
     };
-    let mut p =
-        Prehravanie::otvor(k, &schopnosti, &VolbyPrehravania::default()).map_err(|e| e.to_string())?;
-    let info = p.info().clone();
-    let video = info.video.clone().ok_or_else(|| {
-        format!(
-            "súbor nemá video pre hardvérový dekodér ({})",
-            info.chyba_videa.as_deref().unwrap_or("bez stopy")
-        )
-    })?;
-    let fourcc =
-        fourcc(video.tok).ok_or_else(|| format!("tok {:?} zatiaľ nejde (len H.264 a HEVC)", video.tok))?;
-    let par = video.parametre.ok_or("video bez rozmerov")?;
+    let k = otvor_kontajner()?;
+    // video z kontajnera (rozmery a frekvencia pre režim obrazovky) ešte pred jadrom prehrávania: zvuk na RPi sa dá
+    // otvoriť až keď beží obraz (R229) a jadro prehrávania potrebuje schopnosti zvuku
+    let stopa_videa = k
+        .stopy()
+        .iter()
+        .find(|s| s.druh == DruhStopy::Video && TokVidea::z_kodeku(&s.kodek).and_then(fourcc).is_some())
+        .cloned()
+        .ok_or("súbor nemá video H.264 ani HEVC pre hardvérový dekodér")?;
+    let tok = TokVidea::z_kodeku(&stopa_videa.kodek).ok_or("kodek videa")?;
+    let fourcc = fourcc(tok).ok_or("kodek videa")?;
+    let par = stopa_videa.video.ok_or("video bez rozmerov")?;
     let (vw, vh) = (par.sirka, par.vyska);
     let zobrazene = par.zobrazena_sirka.zip(par.zobrazena_vyska);
     let fps = par.snimkova_frekvencia.map(|z| z.ako_f64());
@@ -199,11 +232,36 @@ fn prehraj_vnutro(
     obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
     let (rezim, perioda) = obrazovka.nastaveny_rezim().ok_or("režim sa nenastavil")?;
     let ciel = kms::umiestnenie((vw, vh), zobrazene, (rezim.sirka as u32, rezim.vyska as u32));
+
+    // A7: zvuk – schopnosti televízora a výstupu, potom jadro prehrávania vyberie cestu
+    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku(&obrazovka);
+    let volby = VolbyPrehravania::default();
+    let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
+    let mut zvuk = None;
+    match (p.info().zvuk.clone(), vystup.as_ref()) {
+        (Some(z), Some(vy)) => match PrudZvuku::otvor(&vy.zariadenie, &z.nastavenie) {
+            Ok(pz) => {
+                popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, pz.popis());
+                zvuk = Some(pz);
+            }
+            Err(e) => {
+                // výstup sa nedal otvoriť – znova bez zvuku (jadro prehrávania by inak čakalo na hodiny zo zvuku)
+                popis_zvuku = format!("nie({e})");
+                p = Prehravanie::otvor(otvor_kontajner()?, &bez_zvuku(), &volby)
+                    .map_err(|e| e.to_string())?;
+            }
+        },
+        (None, Some(_)) => {
+            popis_zvuku =
+                format!("nie({})", p.info().chyba_zvuku.clone().unwrap_or_else(|| "súbor bez zvuku".into()));
+        }
+        _ => {}
+    }
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
-         ciel={},{},{}x{} monotonne={}",
+         ciel={},{},{}x{} monotonne={} zvuk={}",
         subor.file_name().map(|m| m.to_string_lossy()).unwrap_or_default(),
-        info.format.meno(),
+        p.info().format.meno(),
         v4l2::nazov(fourcc),
         fps.map_or("?".into(), |f| format!("{f:.3}")),
         dekoder.ovladac,
@@ -215,11 +273,37 @@ fn prehraj_vnutro(
         ciel.2,
         ciel.3,
         if obrazovka.monotonne_casy() { "ano" } else { "nie" },
+        popis_zvuku.replace(' ', "_"),
     ));
 
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     let mut snimky = Snimky { kms: Vec::new() };
-    let r = slucka(&mut p, &mut d, &mut obrazovka, &mut snimky, (vw, vh), ciel, perioda, najviac, start, v);
+    let mut stat = StatZvuku::default();
+    let r = slucka(
+        &mut p,
+        &mut d,
+        &mut obrazovka,
+        &mut snimky,
+        &mut zvuk,
+        &mut stat,
+        (vw, vh),
+        ciel,
+        perioda,
+        najviac,
+        start,
+        v,
+    );
+    if let (Some(z), Some(vy)) = (zvuk.as_ref(), vystup.as_ref()) {
+        hlas(&format!(
+            "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
+            vy.zariadenie,
+            z.popis().replace(' ', "_"),
+            z.zapisanych,
+            z.podteceni,
+            stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64
+        ));
+    }
+    drop(zvuk);
     // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
     let _ = obrazovka.vypni_video();
     snimky.zrus(&obrazovka);
@@ -234,12 +318,20 @@ fn prehraj_vnutro(
     r
 }
 
+/// Štatistika zvuku počas prehrávania.
+#[derive(Default)]
+struct StatZvuku {
+    oneskorenie_max: i64,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn slucka(
     p: &mut Prehravanie,
     d: &mut PrudDekodera,
     obrazovka: &mut Kms,
     snimky: &mut Snimky,
+    zvuk: &mut Option<PrudZvuku>,
+    stat: &mut StatZvuku,
     zdroj: (u32, u32),
     ciel: (u32, u32, u32, u32),
     perioda: i64,
@@ -253,6 +345,9 @@ fn slucka(
     let mut prepinana: Option<(u64, Option<u64>)> = None;
     let mut koniec_toku = false;
     let mut koniec_dekodera = false;
+    // blok zvuku, ktorý sa celý nezmestil do zariadenia (bajty a koľko z nich je už zapísaných)
+    let mut cakajuci: Option<(Vec<u8>, usize)> = None;
+    let mut posledne_meranie = Instant::now();
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
     let mut posledna_udalost = Instant::now();
     loop {
@@ -366,16 +461,58 @@ fn slucka(
             prepinana = None;
             obrazovka.cakaj_na_obnovu().map_err(|e| format!("obrazovka neodpovedá: {e}"))?;
         }
-        // 4. koniec: dekodér vydal poslednú snímku a obrazovka už ukazuje poslednú (drží len ju)
-        if koniec_dekodera && prepinana.is_none() && drzane.len() <= 1 {
+        // 4. zvuk (A7): dopĺňať, kým sa zmestí; meranie oneskorenia po zápise a aspoň 4× za sekundu (R5c)
+        if let Some(z) = zvuk.as_mut() {
+            let mut zapisane = false;
+            for _ in 0..64 {
+                if cakajuci.is_none() {
+                    match p.dalsi_zvuk() {
+                        Ok(Some(b)) => cakajuci = Some((b.data, 0)),
+                        Ok(None) => break,
+                        Err(_) => {
+                            v.chybnych += 1;
+                            continue;
+                        }
+                    }
+                }
+                let Some((data, od)) = cakajuci.as_mut() else { break };
+                let n = z.zapis(&data[*od..]).map_err(|e| format!("zvuk: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                zapisane = true;
+                *od += n * z.bajtov_na_ramec();
+                if *od + z.bajtov_na_ramec() > data.len() {
+                    cakajuci = None;
+                }
+            }
+            if (zapisane || posledne_meranie.elapsed() >= Duration::from_millis(250))
+                && let Some(m) = z.meranie()
+            {
+                stat.oneskorenie_max = stat.oneskorenie_max.max(m.oneskorenie_ramcov as i64);
+                p.meranie_zvuku(m);
+                posledne_meranie = Instant::now();
+            }
+        }
+        // 5. koniec: dekodér vydal poslednú snímku, obrazovka ukazuje poslednú (drží len ju) a zvuk je odovzdaný;
+        // potom sa zvuk v zariadení dohrá (najviac 3 s)
+        let zvuk_hotovy = zvuk.is_none() || (cakajuci.is_none() && p.stav(sys::monotonny_ns()).koniec_zvuku);
+        if koniec_dekodera && prepinana.is_none() && drzane.len() <= 1 && zvuk_hotovy {
+            if let Some(z) = zvuk.as_ref() {
+                let t = Instant::now();
+                while z.oneskorenie().is_some_and(|d| d > 0) && t.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             return Ok(());
         }
-        // 5. čakanie na dekodér alebo obrazovku (najviac 100 ms – kontrola času)
-        let r = sys::cakaj_na_viac(
-            &[(d.fd(), POLLIN | POLLOUT | POLLPRI), (obrazovka.fd_udalosti(), POLLIN)],
-            100,
-        )
-        .map_err(|e| format!("čakanie: {e}"))?;
+        // 6. čakanie na dekodér, obrazovku alebo miesto vo zvuku (najviac 100 ms – kontrola času); zvuk len keď
+        // čaká blok (inak by zariadenie s voľným miestom budilo naprázdno)
+        let mut fds = vec![(d.fd(), POLLIN | POLLOUT | POLLPRI), (obrazovka.fd_udalosti(), POLLIN)];
+        if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
+            fds.push((z.fd(), POLLOUT));
+        }
+        let r = sys::cakaj_na_viac(&fds, 100).map_err(|e| format!("čakanie: {e}"))?;
         // dekodér bez snímok hlási chybu hneď (žiadny buffer v rade) – nečakať naprázdno v slučke
         if r[0] & POLLERR != 0 && r[1] == 0 {
             std::thread::sleep(Duration::from_millis(5));
@@ -651,6 +788,111 @@ mod skusky {
         assert_eq!(st.vynechanych, 0, "pri obnove podľa videa sa nevynecháva");
         assert!(st.zobrazenych + 2 >= paketov, "zobrazených {} z {paketov}", st.zobrazenych);
         assert!(st.najvacsia_odchylka_ns < perioda / 2, "odchýlka nástupu pod pol periódy");
+    }
+
+    /// To isté so zvukom (FLAC 48 kHz stereo → PCM pre HDMI): simulované zariadenie ALSA – buffer 0,5 s s dopĺňaním
+    /// pri polovici, takt 48 kHz o +120 ppm rýchlejší ako systém (skutočný kryštál), meranie oneskorenia po zápise.
+    /// Hodiny prehrávania idú zo zvuku – overí, že obraz ide za zvukom bez vynechania a bez trhania.
+    #[test]
+    #[ignore]
+    fn film_bez_hardveru_so_zvukom() {
+        use orchidea_media::r5::{FormatVzoriekHdmi, MeranieZvuku};
+        use std::cmp::Reverse;
+        use std::collections::{BinaryHeap, HashSet};
+        let Ok(cesta) = std::env::var("SKLENIK_FILM") else { return };
+        let k = kontajner::otvor(SuborovyZdroj::otvor(&cesta).unwrap(), Limity::default()).unwrap();
+        let hdmi = SchopnostiHdmi {
+            formaty: vec![FormatVzoriekHdmi::Iec958PodramecLe],
+            max_kanalov: 2,
+            frekvencie: vec![32_000, 44_100, 48_000],
+            max_bitov: 16,
+            priechod_ac3: false,
+            priechod_eac3: false,
+            oneskorenie_tv_ns: None,
+        };
+        let mut p = Prehravanie::otvor(k, &hdmi, &VolbyPrehravania::default()).unwrap();
+        let z = p.info().zvuk.clone().expect("zvuk");
+        assert_eq!((z.nastavenie.frekvencia, z.nastavenie.kanalov), (48_000, 2));
+        let na_ramec = 2 * 4;
+        let perioda = 41_708_234i64;
+        let (buffer, takt) = (24_000u64, 48_000.0 * (1.0 + 120e-6));
+        let mut t = 1_000_000_000i64;
+        let (mut zapisanych, mut zaciatok_zvuku): (u64, Option<i64>) = (0, None);
+        let mut v_dekoderi: BinaryHeap<Reverse<(i64, u64)>> = BinaryHeap::new();
+        let mut drzane: HashSet<u64> = HashSet::new();
+        let (mut paketov, mut obnov, mut podteceni) = (0u64, 0u64, 0u64);
+        let mut koniec_toku = false;
+        let prehrane = |t: i64, z: Option<i64>| z.map_or(0, |z| ((t - z).max(0) as f64 * takt / 1e9) as u64);
+        while obnov < 2000 {
+            while !koniec_toku && v_dekoderi.len() < 4 {
+                match p.dalsi_paket_videa().unwrap() {
+                    Some(pv) => {
+                        paketov += 1;
+                        v_dekoderi.push(Reverse((pv.pts_ns.unwrap_or(0), pv.id)));
+                    }
+                    None => {
+                        koniec_toku = p.stav(t).koniec_videa;
+                        break;
+                    }
+                }
+            }
+            while drzane.len() < 8 && (v_dekoderi.len() >= 3 || (koniec_toku && !v_dekoderi.is_empty())) {
+                let Reverse((_, id)) = v_dekoderi.pop().unwrap();
+                if p.snimka(id) == PrijatieSnimky::Caka {
+                    drzane.insert(id);
+                }
+            }
+            // zariadenie zvuku: dopĺňanie, keď je voľná aspoň polovica buffra
+            let hrane = prehrane(t, zaciatok_zvuku);
+            if zaciatok_zvuku.is_some() && hrane > zapisanych {
+                podteceni += 1;
+            }
+            if zapisanych.saturating_sub(hrane) <= buffer / 2 {
+                while zapisanych.saturating_sub(prehrane(t, zaciatok_zvuku)) < buffer {
+                    let Some(b) = p.dalsi_zvuk().unwrap() else { break };
+                    assert_eq!(b.data.len() % na_ramec, 0);
+                    zaciatok_zvuku.get_or_insert(t);
+                    zapisanych += b.ramcov as u64;
+                    let hrane = prehrane(t, zaciatok_zvuku);
+                    p.meranie_zvuku(MeranieZvuku {
+                        odovzdanych_ramcov: zapisanych,
+                        oneskorenie_ramcov: zapisanych.saturating_sub(hrane),
+                        monotonny_ns: t,
+                    });
+                }
+            }
+            let vyber = p.obnova(Obnova { monotonny_ns: t + perioda, perioda_ns: perioda });
+            for id in &vyber.vynechane {
+                drzane.remove(id);
+            }
+            if let Some(n) = vyber.nahradena {
+                drzane.remove(&n);
+            }
+            t += perioda;
+            obnov += 1;
+            let st = p.stav(t);
+            if koniec_toku && v_dekoderi.is_empty() && drzane.len() <= 1 && st.koniec_zvuku {
+                break;
+            }
+        }
+        let st = p.stav(t);
+        let s = st.synchronizacia;
+        println!(
+            "FILM_SIMULACIA_ZVUK paketov={paketov} obnoveni={obnov} zobrazenych={} vynechanych={} opakovanych={} \
+             skratenych={} odchylka_ms={:.2}/{:.2} zvuk_ramcov={zapisanych} podteceni={podteceni} skokov_hodin={}",
+            s.zobrazenych,
+            s.vynechanych,
+            s.opakovanych,
+            s.skratenych,
+            s.priemerna_odchylka_ns() as f64 / 1e6,
+            s.najvacsia_odchylka_ns as f64 / 1e6,
+            st.skokov_hodin,
+        );
+        assert!(zapisanych > 32 * 48_000 * 99 / 100, "celý zvuk: {zapisanych} rámcov");
+        assert_eq!(podteceni, 0);
+        assert!(s.zobrazenych + 2 >= paketov, "zobrazených {} z {paketov}", s.zobrazenych);
+        assert!(s.vynechanych <= 1, "{} vynechaných", s.vynechanych);
+        assert!(s.najvacsia_odchylka_ns < perioda, "odchýlka nástupu pod periódu");
     }
 
     #[test]

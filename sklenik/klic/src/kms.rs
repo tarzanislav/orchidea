@@ -881,6 +881,18 @@ struct CakanieObnovy {
 }
 
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+/// `struct drm_mode_get_blob`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Blob {
+    blob_id: u32,
+    length: u32,
+    data: u64,
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const GETPROPBLOB: std::ffi::c_ulong = iowr(0xAC, 16);
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 const GEM_CLOSE: std::ffi::c_ulong = iow(0x09, 8);
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 const PRIME_FD_TO_HANDLE: std::ffi::c_ulong = iowr(0x2E, 12);
@@ -1031,6 +1043,21 @@ pub fn umiestnenie(
 
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 impl Kms {
+    /// EDID pripojeného televízora (vlastnosť konektora) – A7: zvuk televízora (CTA-861).
+    pub fn edid(&self) -> Option<Vec<u8>> {
+        let id = self.vlastnosti(self.konektor, OBJ_CONNECTOR).ok()?.get("EDID")?.1 as u32;
+        if id == 0 {
+            return None;
+        }
+        let mut b = Blob { blob_id: id, ..Blob::default() };
+        sys::ioctl_struct(self.fd(), GETPROPBLOB, &mut b).ok()?;
+        let mut data = vec![0u8; b.length as usize];
+        let mut b2 = Blob { blob_id: id, length: data.len() as u32, data: sys::adresa(&mut data) };
+        sys::ioctl_struct(self.fd(), GETPROPBLOB, &mut b2).ok()?;
+        data.truncate(b2.length as usize);
+        Some(data)
+    }
+
     /// Má karta rovinu videa NV12 so všetkými vlastnosťami?
     pub fn video_mozne(&self) -> bool {
         self.ids_videa.is_some()
@@ -1269,6 +1296,8 @@ mod skusky {
         assert_eq!(size_of::<PrimeRukovat>(), 12);
         assert_eq!(size_of::<ZavriGem>(), 8);
         assert_eq!(size_of::<CakanieObnovy>(), 24);
+        assert_eq!(size_of::<Blob>(), 16);
+        assert_eq!(GETPROPBLOB, 0xC010_64AC);
         // DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_WAIT_VBLANK (64-bitové jadro)
         assert_eq!(PRIME_FD_TO_HANDLE, 0xC00C_642E);
         assert_eq!(GEM_CLOSE, 0x4008_6409);

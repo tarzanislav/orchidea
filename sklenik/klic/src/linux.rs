@@ -4923,7 +4923,7 @@ fn konektor_vc4(meno_karty: &str) -> Option<String> {
 
 /// R263: stav konektora HDMI zvukovej karty vc4 (`vc4hdmiN` → `card*-HDMI-A-(N+1)`), napr. „connected“ alebo
 /// „disconnected“; `None` pre iné karty alebo bez ovládača KMS.
-fn stav_portu_hdmi_vc4(meno_karty: &str) -> Option<String> {
+pub(crate) fn stav_portu_hdmi_vc4(meno_karty: &str) -> Option<String> {
     let konektor = konektor_vc4(meno_karty)?;
     fs::read_dir("/sys/class/drm")
         .ok()?
