@@ -20,6 +20,7 @@ use super::interpolacia::{
     zvislo_medzi_skalarne, zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
 };
 use super::obraz::Vzorka;
+use super::transformacia::{BAZY_DCT4, BAZY_DST4, NEPARNE_8, NEPARNE_16, NEPARNE_32};
 use core::arch::aarch64::*;
 
 /// Načíta 16 bajtov od `zdroj[i]`; ak za `i` nie je 16 bajtov, cez dočasné pole doplnené nulami (koniec oblasti).
@@ -880,6 +881,218 @@ pub fn sao_pasmo(
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Spätná transformácia a rekonštrukcia (8.6.2, 8.6.4.2, 8.6.7) pre 8 bitov
+// ---------------------------------------------------------------------------------------------------------
+
+/// Toto jadro existuje (pozri [`rekonstruuj_tb`]).
+pub const MA_TRANSFORMACIU: bool = true;
+
+/// 4 bázy po 4 polohách od `b[0]`.
+#[inline(always)]
+fn baza4(b: &[i16]) -> int16x4_t {
+    assert!(b.len() >= 4);
+    // SAFETY: b má aspoň 4 prvky.
+    unsafe { vld1_s16(b.as_ptr()) }
+}
+
+/// Obráti poradie 4 dráh (motýlik: poloha N − 1 − i).
+#[inline(always)]
+fn obrat(v: int32x4_t) -> int32x4_t {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let r = vrev64q_s32(v);
+        vextq_s32::<2>(r, r)
+    }
+}
+
+/// 1D transformácia 4 bodov s bázami `b`: Σ_k c(k) · b[k][0 … 3] pre k < `pocet` (≥ 1).
+#[inline(always)]
+fn tr4(b: &[[i16; 4]; 4], c: &impl Fn(usize) -> i16, pocet: usize) -> int32x4_t {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let mut s = vmull_n_s16(baza4(&b[0]), c(0));
+        for k in 1..pocet.min(4) {
+            s = vmlal_n_s16(s, baza4(&b[k]), c(k));
+        }
+        s
+    }
+}
+
+/// 1D DCT 8 bodov (polohy 0 … 7 vo `v[0]`, `v[1]`): párne koeficienty → DCT 4, nepárne s bázami 4 · (2m + 1),
+/// motýlik ako v `transformacia` (súčty v i32 ako tam – výsledok je bitovo rovnaký).
+#[inline(always)]
+fn dct8(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let e = tr4(&BAZY_DCT4, &|k| c(2 * k), pocet.div_ceil(2));
+        let mut o = vdupq_n_s32(0);
+        for m in 0..pocet / 2 {
+            o = vmlal_n_s16(o, baza4(&NEPARNE_8[m]), c(2 * m + 1));
+        }
+        v[0] = vaddq_s32(e, o);
+        v[1] = obrat(vsubq_s32(e, o));
+    }
+}
+
+/// 1D DCT 16 bodov (`v[0 … 3]`); nulový nepárny koeficient sa preskočí.
+#[inline(always)]
+fn dct16(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let mut e = [vdupq_n_s32(0); 8];
+        dct8(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
+        let (mut o0, mut o1) = (vdupq_n_s32(0), vdupq_n_s32(0));
+        for m in 0..pocet / 2 {
+            let k = c(2 * m + 1);
+            if k != 0 {
+                o0 = vmlal_n_s16(o0, baza4(&NEPARNE_16[m][0..]), k);
+                o1 = vmlal_n_s16(o1, baza4(&NEPARNE_16[m][4..]), k);
+            }
+        }
+        v[0] = vaddq_s32(e[0], o0);
+        v[1] = vaddq_s32(e[1], o1);
+        v[2] = obrat(vsubq_s32(e[1], o1));
+        v[3] = obrat(vsubq_s32(e[0], o0));
+    }
+}
+
+/// 1D DCT 32 bodov (`v[0 … 7]`); nulový nepárny koeficient sa preskočí.
+#[inline(always)]
+fn dct32(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let mut e = [vdupq_n_s32(0); 8];
+        dct16(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
+        let mut o = [vdupq_n_s32(0); 4];
+        for m in 0..pocet / 2 {
+            let k = c(2 * m + 1);
+            if k != 0 {
+                for j in 0..4 {
+                    o[j] = vmlal_n_s16(o[j], baza4(&NEPARNE_32[m][4 * j..]), k);
+                }
+            }
+        }
+        for j in 0..4 {
+            v[j] = vaddq_s32(e[j], o[j]);
+            v[7 - j] = obrat(vsubq_s32(e[j], o[j]));
+        }
+    }
+}
+
+/// 1D transformácia N bodov (DST len pre N = 4) do `v[0 … N/4 − 1]`.
+#[inline(always)]
+fn tr_1d<const N: usize>(dst: bool, c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+    match N {
+        4 => v[0] = tr4(if dst { &BAZY_DST4 } else { &BAZY_DCT4 }, c, pocet),
+        8 => dct8(c, pocet, v),
+        16 => dct16(c, pocet, v),
+        _ => dct32(c, pocet, v),
+    }
+}
+
+/// Rezíduá riadka z výsledku 2. stupňa: (r + 2048) >> 12 (bdShift = 20 − 8) – SQRSHRN #12; skutočná hodnota
+/// je v i16 (|r| ≤ 32 · 90 · 32 767), nasýtenie teda nič nemení.
+#[inline(always)]
+fn rezidua_riadka<const N: usize>(v: &[int32x4_t; 8]) -> [int16x4_t; 8] {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let mut r = [vdup_n_s16(0); 8];
+        for j in 0..N / 4 {
+            r[j] = vqrshrn_n_s32::<12>(v[j]);
+        }
+        r
+    }
+}
+
+/// Clip1(predikcia + rezíduum) pre N vzoriek riadka (8.6.7): UXTL, SQADD, SQXTUN.
+#[inline(always)]
+fn pripocitaj<const N: usize>(riadok: &mut [Vzorka], r: &[int16x4_t; 8]) {
+    // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
+    unsafe {
+        assert!(riadok.len() >= N);
+        if N == 4 {
+            let p = nacitaj_u8x8(&riadok[..4], 0);
+            let s = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(p)), vcombine_s16(r[0], r[0]));
+            uloz4_u8(riadok, 0, vqmovun_s16(s));
+            return;
+        }
+        for j in (0..N / 4).step_by(2) {
+            // SAFETY: 4j + 8 ≤ N ≤ riadok.len().
+            let p = unsafe { vld1_u8(riadok.as_ptr().add(4 * j)) };
+            let s = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(p)), vcombine_s16(r[j], r[j + 1]));
+            // SAFETY: ako vyššie.
+            unsafe { vst1_u8(riadok.as_mut_ptr().add(4 * j), vqmovun_s16(s)) };
+        }
+    }
+}
+
+/// Blok N × N (ako `transformacia::rekonstruuj_tb_skalarne`).
+#[inline(always)]
+fn rekonstruuj_n<const N: usize>(
+    d: &[i16],
+    dst: bool,
+    max_x: usize,
+    max_y: usize,
+    ciel: &mut [Vzorka],
+    krok: usize,
+) {
+    // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
+    unsafe {
+        assert!(d.len() >= N * N && max_x < N && max_y < N && ciel.len() >= (N - 1) * krok + N);
+        let mut v = [vdupq_n_s32(0); 8];
+        if !dst && max_y == 0 {
+            // len prvý riadok koeficientov: všetky riadky g sú rovnaké, g[x] = Clip3((64 · d[x] + 64) >> 7),
+            // teda aj rezíduá všetkých riadkov
+            let g = |k: usize| ((64 * i32::from(d[k]) + 64) >> 7).clamp(-32768, 32767) as i16;
+            tr_1d::<N>(false, &g, max_x + 1, &mut v);
+            let r = rezidua_riadka::<N>(&v);
+            for y in 0..N {
+                pripocitaj::<N>(&mut ciel[y * krok..], &r);
+            }
+            return;
+        }
+        // 1. stupeň: stĺpce x ≤ max_x (vstup d[k][x] = d[k · N + x]), (e + 64) >> 7 s orezaním (SQRSHRN #7),
+        // uložené transponovane: gt[x][y]
+        let mut gt = [[0i16; N]; N];
+        for x in 0..=max_x {
+            tr_1d::<N>(dst, &|k| d[k * N + x], max_y + 1, &mut v);
+            for j in 0..N / 4 {
+                let ciel_g = &mut gt[x][4 * j..4 * j + 4];
+                // SAFETY: ciel_g má 4 prvky.
+                unsafe { vst1_s16(ciel_g.as_mut_ptr(), vqrshrn_n_s32::<7>(v[j])) };
+            }
+        }
+        // 2. stupeň: riadky y (vstup g[y][k] = gt[k][y], k ≤ max_x) a pripočítanie k predikcii
+        for y in 0..N {
+            tr_1d::<N>(dst, &|k| gt[k][y], max_x + 1, &mut v);
+            pripocitaj::<N>(&mut ciel[y * krok..], &rezidua_riadka::<N>(&v));
+        }
+    }
+}
+
+/// Spätná transformácia už spätne kvantovaných koeficientov `d` (raster 2^`log2_n` × 2^`log2_n`, nenulové len
+/// v 0 … `max_x` × 0 … `max_y`) a pripočítanie rezíduí k predikcii v `ciel` (riadok y od `ciel[y · krok]`) pre
+/// 8 bitov – bitovo ako `transformacia::rekonstruuj_tb_skalarne`. Obe 1D transformácie počítajú všetky polohy
+/// naraz v dráhach (SMLAL s bázou ako vektorom), stĺpce prvého stupňa sa ukladajú transponovane, takže druhý
+/// stupeň číta koeficienty riadka priamo – bez transpozície.
+pub fn rekonstruuj_tb(
+    d: &[i16],
+    log2_n: u32,
+    dst: bool,
+    max_x: usize,
+    max_y: usize,
+    ciel: &mut [Vzorka],
+    krok: usize,
+) {
+    match log2_n {
+        2 => rekonstruuj_n::<4>(d, dst, max_x, max_y, ciel, krok),
+        3 => rekonstruuj_n::<8>(d, false, max_x, max_y, ciel, krok),
+        4 => rekonstruuj_n::<16>(d, false, max_x, max_y, ciel, krok),
+        _ => rekonstruuj_n::<32>(d, false, max_x, max_y, ciel, krok),
+    }
+}
+
 #[cfg(test)]
 mod testy {
     use super::*;
@@ -888,6 +1101,42 @@ mod testy {
     const JAS: [[i16; 8]; 3] =
         [[-1, 4, -10, 58, 17, -5, 1, 0], [-1, 4, -11, 40, 40, -11, 4, -1], [0, 1, -5, 17, 58, -10, 4, -1]];
     const FARBA: [[i16; 4]; 3] = [[-2, 58, 10, -2], [-4, 36, 36, -4], [-2, 10, 58, -2]];
+
+    #[test]
+    fn rekonstrukcia_rovnako_ako_skalarne() {
+        use super::super::transformacia::rekonstruuj_tb_skalarne;
+        let mut n = Nahoda::zo_semienka(0x7f4a_11c3);
+        for pokus in 0..60_000 {
+            let log2_n = 2 + (pokus % 4) as u32;
+            let velkost = 1usize << log2_n;
+            let dst = log2_n == 2 && n.dalsie() & 1 == 0;
+            // často riedke bloky (malé max_x, max_y), niekedy plné a krajné hodnoty
+            let max_x = (n.dalsie() as usize % velkost) >> (n.dalsie() % 3);
+            let max_y = if n.dalsie().is_multiple_of(4) {
+                0
+            } else {
+                (n.dalsie() as usize % velkost) >> (n.dalsie() % 3)
+            };
+            let mut d = vec![0i16; velkost * velkost];
+            let druh = n.dalsie() % 4;
+            for y in 0..=max_y {
+                for x in 0..=max_x {
+                    let h = n.dalsie();
+                    d[y * velkost + x] = match druh {
+                        0 => [i16::MIN, i16::MAX, 0, -1][(h % 4) as usize],
+                        1 if !h.is_multiple_of(3) => 0,
+                        _ => ((h % 2001) as i32 - 1000) as i16,
+                    };
+                }
+            }
+            let krok = velkost + (n.dalsie() % 5) as usize;
+            let pred = bajty(&mut n, (velkost - 1) * krok + velkost);
+            let (mut a, mut b) = (pred.clone(), pred);
+            rekonstruuj_tb(&d, log2_n, dst, max_x, max_y, &mut a, krok);
+            rekonstruuj_tb_skalarne(&d, log2_n, dst, max_x, max_y, &mut b, krok);
+            assert_eq!(a, b, "N={velkost} dst={dst} max=({max_x}, {max_y}) pokus {pokus}");
+        }
+    }
 
     fn bajty(n: &mut Nahoda, dlzka: usize) -> Vec<u8> {
         (0..dlzka).map(|_| (n.dalsie() & 0xff) as u8).collect()

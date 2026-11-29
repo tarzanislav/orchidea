@@ -116,9 +116,31 @@ const fn neparne_bazy<const P: usize>(krok: usize) -> [[i16; P]; P] {
 }
 
 const NEPARNE_4: [[i16; 2]; 2] = neparne_bazy::<2>(8);
-const NEPARNE_8: [[i16; 4]; 4] = neparne_bazy::<4>(4);
-const NEPARNE_16: [[i16; 8]; 8] = neparne_bazy::<8>(2);
-const NEPARNE_32: [[i16; 16]; 16] = neparne_bazy::<16>(1);
+pub(crate) const NEPARNE_8: [[i16; 4]; 4] = neparne_bazy::<4>(4);
+pub(crate) const NEPARNE_16: [[i16; 8]; 8] = neparne_bazy::<8>(2);
+pub(crate) const NEPARNE_32: [[i16; 16]; 16] = neparne_bazy::<16>(1);
+
+/// Bázy 4-bodových transformácií v i16 (riadok k = báza koeficientu k na polohách 0 … 3) pre jadrá SIMD:
+/// DCT (bázy 0, 8, 16, 24 matice 32 × 32) alebo DST-VII.
+#[allow(dead_code)] // len jadrá NEON (8 bitov, aarch64)
+const fn bazy4(dst: bool) -> [[i16; 4]; 4] {
+    let mut t = [[0i16; 4]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut i = 0;
+        while i < 4 {
+            t[k][i] = if dst { MATICA_DST[k][i] } else { MATICA_DCT[8 * k][i] } as i16;
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+}
+
+#[allow(dead_code)]
+pub(crate) const BAZY_DCT4: [[i16; 4]; 4] = bazy4(false);
+#[allow(dead_code)]
+pub(crate) const BAZY_DST4: [[i16; 4]; 4] = bazy4(true);
 
 /// levelScale[qP % 6] (8.6.3).
 const MIERKA_UROVNE: [i32; 6] = [40, 45, 51, 57, 64, 72];
@@ -244,6 +266,13 @@ pub fn rekonstruuj(
     ciel: &mut [Vzorka],
     krok: usize,
 ) {
+    // 8 bitov s transformáciou: jadro SIMD (NEON na aarch64) po spätnom kvantovaní
+    if super::simd::MA_TRANSFORMACIU && p.bitova_hlbka == 8 && !p.obchadzanie && !p.preskocenie {
+        kvantuj_spat(koef, 1 << p.log2_n, max_x, max_y, p);
+        let dst = p.log2_n == 2 && p.jas && p.intra;
+        super::simd::rekonstruuj_tb(koef, p.log2_n, dst, max_x, max_y, ciel, krok);
+        return;
+    }
     // Clip1 (8.6.7): recSamples = Clip1(predSamples + resSamples)
     let max_vzorka = (1i32 << p.bitova_hlbka) - 1;
     rezidua(koef, max_x, max_y, p, |y, rez| {
@@ -252,6 +281,31 @@ pub fn rekonstruuj(
             *v = (i32::from(*v) + r).clamp(0, max_vzorka) as Vzorka;
         }
     });
+}
+
+/// Skalárny vzor jadra SIMD `rekonstruuj_tb` (8 bitov): spätná DCT alebo DST 4 × 4 už spätne kvantovaných
+/// koeficientov `d` bloku 2^`log2_n` a pripočítanie rezíduí (bdShift = 12) s orezaním na 0 … 255.
+#[allow(dead_code)] // len skúška jadra NEON
+pub(crate) fn rekonstruuj_tb_skalarne(
+    d: &[i16],
+    log2_n: u32,
+    dst: bool,
+    max_x: usize,
+    max_y: usize,
+    ciel: &mut [Vzorka],
+    krok: usize,
+) {
+    let zapis = |y: usize, rez: &[i32]| {
+        for (v, &r) in ciel[y * krok..y * krok + rez.len()].iter_mut().zip(rez) {
+            *v = (i32::from(*v) + r).clamp(0, 255) as Vzorka;
+        }
+    };
+    match log2_n {
+        2 => transformuj::<4>(d, max_x, max_y, dst, 12, zapis),
+        3 => transformuj::<8>(d, max_x, max_y, false, 12, zapis),
+        4 => transformuj::<16>(d, max_x, max_y, false, 12, zapis),
+        _ => transformuj::<32>(d, max_x, max_y, false, 12, zapis),
+    }
 }
 
 /// Rezíduá bloku (8.6.2): pre každý riadok y, ktorý môže mať nenulové rezíduá, zavolá `zapis(y, rez)`, kde
