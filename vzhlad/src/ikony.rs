@@ -42,10 +42,23 @@ pub enum Ikona {
     Hviezda,
     /// neobsadená hviezda hodnotenia – obrys (stav sa rozlíši tvarom, nielen farbou)
     HviezdaPrazdna,
+    CelaObrazovka,
+    Spat10,
+    Dopredu10,
+    ZvukovaStopa,
+    Stlmit,
+    UsbKluc,
+    Priblizit,
+    Oddialit,
+    Odstranit,
+    Ponuka,
+    Retaz,
+    NaSirku,
+    NaVysku,
 }
 
 /// Všetky ikony (na list dizajnového systému a skúšky).
-pub const VSETKY: [Ikona; 35] = [
+pub const VSETKY: [Ikona; 48] = [
     Ikona::Otvorit,
     Ikona::OtocVlavo,
     Ikona::OtocVpravo,
@@ -81,6 +94,19 @@ pub const VSETKY: [Ikona; 35] = [
     Ikona::Tema,
     Ikona::Hviezda,
     Ikona::HviezdaPrazdna,
+    Ikona::CelaObrazovka,
+    Ikona::Spat10,
+    Ikona::Dopredu10,
+    Ikona::ZvukovaStopa,
+    Ikona::Stlmit,
+    Ikona::UsbKluc,
+    Ikona::Priblizit,
+    Ikona::Oddialit,
+    Ikona::Odstranit,
+    Ikona::Ponuka,
+    Ikona::Retaz,
+    Ikona::NaSirku,
+    Ikona::NaVysku,
 ];
 
 /// Lomená čiara – body na mriežke 20 × 20.
@@ -110,6 +136,20 @@ fn hviezda(k: f32) -> Tah {
             (10.0 + r * u.cos(), 10.6 + r * u.sin())
         })
         .collect()
+}
+
+/// Ohniviek reťaze – „kapsula“ okolo úsečky A–B s polomerom `r`.
+fn kapsula(a: (f32, f32), b: (f32, f32), r: f32) -> Tah {
+    let uhol = (b.1 - a.1).atan2(b.0 - a.0).to_degrees();
+    let mut t = obluk(b.0, b.1, r, uhol - 90.0, uhol + 90.0);
+    t.extend(obluk(a.0, a.1, r, uhol + 90.0, uhol + 270.0));
+    t.push(t[0]);
+    t
+}
+
+/// Číslica 10 do stredu kruhovej šípky (jednotka a nula).
+fn desat() -> Vec<Tah> {
+    vec![vec![(7.6, 8.8), (8.6, 8.0), (8.6, 13.2)], obluk(12.0, 10.6, 2.0, 0.0, 360.0)]
 }
 
 /// Bodka (krátky ťah – okrúhly koniec spraví bod).
@@ -156,6 +196,19 @@ impl Ikona {
             Ikona::Tema => "Téma vzhľadu",
             Ikona::Hviezda => "Hodnotenie",
             Ikona::HviezdaPrazdna => "Bez hodnotenia",
+            Ikona::CelaObrazovka => "Celá obrazovka",
+            Ikona::Spat10 => "O 10 s späť",
+            Ikona::Dopredu10 => "O 10 s dopredu",
+            Ikona::ZvukovaStopa => "Zvuková stopa",
+            Ikona::Stlmit => "Stlmiť",
+            Ikona::UsbKluc => "USB kľúč",
+            Ikona::Priblizit => "Priblížiť",
+            Ikona::Oddialit => "Oddialiť",
+            Ikona::Odstranit => "Odstrániť",
+            Ikona::Ponuka => "Ponuka",
+            Ikona::Retaz => "Zachovať pomer strán",
+            Ikona::NaSirku => "Na šírku",
+            Ikona::NaVysku => "Na výšku",
         }
     }
 
@@ -325,6 +378,81 @@ impl Ikona {
                 bodka(3.5, 14.5),
             ],
             Ikona::Tema => vec![obluk(10.0, 10.0, 7.5, 0.0, 360.0)],
+            // štyri rohy – obraz sa roztiahne do rohov obrazovky
+            Ikona::CelaObrazovka => vec![
+                vec![(3.0, 7.5), (3.0, 3.5), (7.0, 3.5)],
+                vec![(13.0, 3.5), (17.0, 3.5), (17.0, 7.5)],
+                vec![(17.0, 12.5), (17.0, 16.5), (13.0, 16.5)],
+                vec![(7.0, 16.5), (3.0, 16.5), (3.0, 12.5)],
+            ],
+            // kruhová šípka proti smeru hodinových ručičiek s číslom 10 (Dopredu10 je jej presné zrkadlo)
+            Ikona::Spat10 => {
+                let mut v =
+                    vec![obluk(10.0, 10.5, 7.0, -100.0, 200.0), vec![(1.8, 5.3), (3.4, 8.6), (6.8, 7.4)]];
+                v.extend(desat());
+                v
+            }
+            Ikona::Dopredu10 => {
+                let mut v =
+                    vec![obluk(10.0, 10.5, 7.0, -20.0, 280.0), vec![(18.2, 5.3), (16.6, 8.6), (13.2, 7.4)]];
+                v.extend(desat());
+                v
+            }
+            // bublina reči s vlnou zvuku – výber jazyka zvukovej stopy
+            Ikona::ZvukovaStopa => vec![
+                vec![
+                    (4.5, 3.5),
+                    (15.5, 3.5),
+                    (17.5, 5.5),
+                    (17.5, 12.0),
+                    (15.5, 14.0),
+                    (8.5, 14.0),
+                    (4.5, 17.5),
+                ],
+                vec![(4.5, 17.5), (4.5, 14.0), (2.5, 12.0), (2.5, 5.5), (4.5, 3.5)],
+                vec![(6.5, 8.0), (6.5, 9.5)],
+                vec![(8.8, 6.5), (8.8, 11.0)],
+                vec![(11.2, 7.3), (11.2, 10.2)],
+                vec![(13.5, 6.0), (13.5, 11.5)],
+            ],
+            Ikona::Stlmit => vec![
+                vec![(3.0, 7.5), (6.0, 7.5), (10.0, 4.0), (10.0, 16.0), (6.0, 12.5), (3.0, 12.5), (3.0, 7.5)],
+                vec![(12.5, 7.5), (17.5, 12.5)],
+                vec![(17.5, 7.5), (12.5, 12.5)],
+            ],
+            Ikona::UsbKluc => vec![
+                vec![(6.0, 9.0), (14.0, 9.0), (14.0, 18.0), (6.0, 18.0), (6.0, 9.0)],
+                obdlznik(7.5, 2.5, 12.5, 9.0),
+                bodka(9.0, 5.5),
+                bodka(11.0, 5.5),
+            ],
+            Ikona::Priblizit => vec![
+                obluk(8.5, 8.5, 5.5, 0.0, 360.0),
+                vec![(12.5, 12.5), (17.0, 17.0)],
+                vec![(6.0, 8.5), (11.0, 8.5)],
+                vec![(8.5, 6.0), (8.5, 11.0)],
+            ],
+            Ikona::Oddialit => {
+                vec![
+                    obluk(8.5, 8.5, 5.5, 0.0, 360.0),
+                    vec![(12.5, 12.5), (17.0, 17.0)],
+                    vec![(6.0, 8.5), (11.0, 8.5)],
+                ]
+            }
+            Ikona::Odstranit => vec![
+                vec![(3.0, 5.5), (17.0, 5.5)],
+                vec![(7.5, 5.5), (7.5, 3.0), (12.5, 3.0), (12.5, 5.5)],
+                vec![(4.8, 5.5), (5.8, 17.0), (14.2, 17.0), (15.2, 5.5)],
+                vec![(8.5, 8.5), (8.5, 14.0)],
+                vec![(11.5, 8.5), (11.5, 14.0)],
+            ],
+            Ikona::Ponuka => vec![bodka(4.5, 10.0), bodka(10.0, 10.0), bodka(15.5, 10.0)],
+            // dve ohnivká reťaze – šírka a výška sa menia spolu
+            Ikona::Retaz => {
+                vec![kapsula((4.6, 15.4), (8.4, 11.6), 2.6), kapsula((11.6, 8.4), (15.4, 4.6), 2.6)]
+            }
+            Ikona::NaSirku => vec![obdlznik(2.5, 5.5, 17.5, 14.5)],
+            Ikona::NaVysku => vec![obdlznik(5.5, 2.5, 14.5, 17.5)],
             // obrys o polovicu ťahu dnu – vonkajší okraj sedí s plnou hviezdou
             Ikona::HviezdaPrazdna => {
                 let mut b = hviezda(1.0 - 0.85 / 8.0);
@@ -384,6 +512,7 @@ mod skusky {
             b
         };
         assert_eq!(body(Ikona::Znova, false), body(Ikona::Vratit, true));
+        assert_eq!(body(Ikona::Dopredu10, false).len(), body(Ikona::Spat10, true).len());
     }
 
     #[test]

@@ -253,6 +253,10 @@ pub fn prvky_list(t: &Tema, m: f32) -> Kreslic {
                     prvky::prepinac(&mut k, t, stav, x, y + 6.0, false);
                     prvky::prepinac(&mut k, t, stav, x + 56.0, y + 6.0, true);
                 }
+                // pole nemá stav „stlačený“
+                7 if stav == Stav::Stlaceny => {
+                    k.text("–", x + 8.0, y + 24.0, TEXT, t.text_druhy);
+                }
                 7 => prvky::pole(&mut k, t, stav, x, y + 2.0, 180.0, "6000", "bodov"),
                 _ => prvky::posuvnik(&mut k, t, stav, x, y - 2.0, 196.0, "Kontrast", "+20", 0.2, true),
             }
@@ -283,7 +287,9 @@ pub fn prvky_list(t: &Tema, m: f32) -> Kreslic {
 /// List ikon na mriežke 20 × 20 (v mierke 1 : 1) a zväčšené ikony s mriežkou.
 pub fn ikony(m: f32) -> Kreslic {
     let t = &NOC;
-    let (w, h) = (1440.0, 760.0);
+    let (stlpce, cw, ch) = (9, 150.0, 92.0);
+    let rady = VSETKY.len().div_ceil(stlpce);
+    let (w, h) = (1440.0, 116.0 + rady as f32 * ch + 24.0 + 236.0);
     let mut k = Kreslic::novy(w, h, m, t.plocha);
     hlavicka(
         &mut k,
@@ -291,7 +297,6 @@ pub fn ikony(m: f32) -> Kreslic {
         "Ikony – jedna mriežka 20 × 20 bodov, jeden ťah 1,7 bodu",
         "Živá plocha 2,5–17,5; okrúhle konce; vyplnené len Prehrať, hviezda a polovica témy; neobsadená hviezda je obrys. Popis je zároveň text bubliny.",
     );
-    let (stlpce, cw, ch) = (9, 150.0, 92.0);
     for (i, ik) in VSETKY.iter().enumerate() {
         let (r, c) = (i / stlpce, i % stlpce);
         let (x, y) = (40.0 + c as f32 * cw, 116.0 + r as f32 * ch);
@@ -300,7 +305,7 @@ pub fn ikony(m: f32) -> Kreslic {
         k.text(ik.meno(), x, y + 60.0, POPIS, t.text_druhy);
     }
     // zväčšené s mriežkou
-    let y = 116.0 + 4.0 * ch + 24.0;
+    let y = 116.0 + rady as f32 * ch + 24.0;
     k.text("Zväčšené 6 × s mriežkou a živou plochou", 40.0, y, TEXT_SILNY, t.text);
     for (i, ik) in
         [Ikona::Orezat, Ikona::Prehrat, Ikona::Nastavenia, Ikona::Fotka, Ikona::Hudba, Ikona::Hviezda]

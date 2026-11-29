@@ -100,6 +100,16 @@ fn text_a_ikony_na_obrazovkach_splnaju_kontrast() {
                 ));
             }
         }
+        // vybraný Pohľad A v režime orezania
+        for t in TEMY {
+            let f = &foto;
+            pripady.push((
+                format!("pohlad_a_orezanie ({})", t.meno),
+                t,
+                false,
+                Box::new(move || pohlad::obrazovka(t, 'o', 1.0, f)),
+            ));
+        }
         // domovská obrazovka TV – návrhy 1, 3 a usporiadanie po radoch (Mozaiku, prvé spustenie Počasia a šetrič
         // meria balík `tv`)
         for t in TEMY {

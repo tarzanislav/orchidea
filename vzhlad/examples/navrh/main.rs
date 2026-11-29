@@ -78,6 +78,8 @@ fn main() {
         uloz(&lyra::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("lyra_{v}.png"));
         uloz(&tv::obrazovka(&NOC, v, 1.0, &foto).p, &var, &format!("tv_{v}.png"));
     }
+    // vybraný Pohľad A v režime orezania (orezanie z variantu B)
+    uloz(&pohlad::obrazovka(&NOC, 'o', 1.0, &foto).p, &var, "pohlad_a_orezanie.png");
     // domovská obrazovka TV (Domov): návrhy 1 a 3 na porovnanie; vybraný návrh 2 Mozaika (aj po radoch pri väčšom
     // písme), prvé spustenie Počasia a šetrič kreslí program (`cargo run -p orchidea-tv --example navrh`)
     let st = StupnicaTv::REFERENCNA;

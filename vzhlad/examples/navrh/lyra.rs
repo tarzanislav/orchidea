@@ -71,14 +71,11 @@ fn horna_lista(k: &mut Kreslic, t: &Tema) {
     );
 }
 
-/// Časová os s kapitolami a načítanou časťou; `hraje` 0–1.
+/// Časová os; `hraje` 0–1. Bez kapitol a načítanej časti – pri skladbe zo súboru nemajú význam a bez vysvetlenia
+/// mätú (kritika B13). Čas jednotne: uplynulý vľavo, zostávajúci „-3:14“ vpravo (kliknutím sa prepne na celkový).
 fn casova_os(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32, hraje: f32, cas: (&str, &str)) {
     k.obdlznik(x, y, w, STOPA, 2.0, t.prvok_stlaceny);
-    k.obdlznik(x, y, w * 0.64, STOPA, 2.0, zmiesaj(t.prvok_stlaceny, t.text_druhy, 90));
     k.obdlznik(x, y, w * hraje, STOPA, 2.0, t.akcent);
-    for z in [0.21f32, 0.55, 0.8] {
-        k.obdlznik(x + (w * z).round() - 1.0, y - 3.0, 2.0, STOPA + 6.0, 1.0, t.okolie);
-    }
     k.kruh(x + w * hraje, y + 2.0, 7.0, t.text);
     k.cisla(cas.0, x, y + 24.0, POPIS, t.text_druhy);
     k.cisla_vpravo(cas.1, x + w, y + 24.0, POPIS, t.text_druhy);
@@ -323,10 +320,13 @@ fn variant_b(k: &mut Kreslic, t: &Tema, foto: &Obr) {
         t.text_druhy,
     );
     let mut cx = gx + gw;
-    for (i, s) in ["Podľa roku", "Podľa interpreta", "Naposledy pridané"].iter().enumerate().rev() {
+    // triedenie (kritika B18: aj Podľa názvu)
+    for (i, s) in
+        ["Podľa názvu", "Podľa roku", "Podľa interpreta", "Naposledy pridané"].iter().enumerate().rev()
+    {
         let w = k.sirka(s, TEXT) + 24.0;
         cx -= w;
-        prvky::stitok(k, t, Stav::Bezny, cx, gy - 4.0, s, i == 2, STITOK);
+        prvky::stitok(k, t, Stav::Bezny, cx, gy - 4.0, s, i == 3, STITOK);
         cx -= 8.0;
     }
     let stlpce = 5;
@@ -376,7 +376,7 @@ fn variant_b(k: &mut Kreslic, t: &Tema, foto: &Obr) {
     ovladanie(k, t, W / 2.0, my + 32.0, 44.0);
     casova_os(k, t, W / 2.0 - 260.0, my + 64.0, 520.0, 0.38, ("", ""));
     k.cisla_vpravo("1:58", W / 2.0 - 272.0, my + 69.0, POPIS, t.text_druhy);
-    k.cisla("5:12", W / 2.0 + 272.0, my + 69.0, POPIS, t.text_druhy);
+    k.cisla("-3:14", W / 2.0 + 272.0, my + 69.0, POPIS, t.text_druhy);
     hlasitost(k, t, W - 24.0 - 200.0, my + 36.0);
 }
 

@@ -94,9 +94,11 @@ pub fn tlacidlo(
     if t.vysoky_kontrast && druh != Druh::Ikona {
         k.ram_dnu(x, y, w, h, R_MALE, 1.0, t.okraj_silny);
     }
-    if vybrane && stav != Stav::Vypnuty {
-        // zapnutý nástroj: okrem farby aj tvar (pásik dole) – rozlíšiteľné aj pri poruche farbocitu
-        k.obdlznik(x + w / 2.0 - 7.0, y + h - 4.0, 14.0, 2.0, 1.0, t.akcent_v_texte);
+    if vybrane {
+        // zapnutý nástroj: okrem farby aj tvar (pásik dole) – rozlíšiteľné aj pri poruche farbocitu; pásik ostane
+        // aj vo vypnutom stave (tlmený), aby sa stav nestratil
+        let f = if stav == Stav::Vypnuty { t.text_vypnuty } else { t.akcent_v_texte };
+        k.obdlznik(x + w / 2.0 - 7.0, y + h - 4.0, 14.0, 2.0, 1.0, f);
     }
     match (ikona, text) {
         (Some(i), None) => k.ikona(i, x + (w - ik) / 2.0, y + (h - ik) / 2.0, ik, popredie),
@@ -216,22 +218,20 @@ pub fn stitok(
     w
 }
 
-/// Pole s hodnotou a jednotkou (šírka `w`, výška `POLE`).
+/// Pole s hodnotou a jednotkou (šírka `w`, výška `POLE`). Zameranie ako pri tlačidlách – rámik s medzerou (rovnako
+/// pri myši, klávesnici aj ovládači) a kurzor; stav „stlačený“ pole nemá (kreslí sa ako pod myšou).
 #[allow(clippy::too_many_arguments)]
 pub fn pole(k: &mut Kreslic, t: &Tema, stav: Stav, x: f32, y: f32, w: f32, hodnota: &str, jednotka: &str) {
     let vyp = stav == Stav::Vypnuty;
-    k.obdlznik(x, y, w, POLE, R_MALE, if stav == Stav::PodMysou { t.prvok_pod_mysou } else { t.prvok });
-    let okraj = match stav {
-        Stav::Zamerany | Stav::Stlaceny => t.akcent,
-        Stav::Vypnuty => t.okraj,
-        _ => t.okraj_silny,
-    };
-    k.ram_dnu(x, y, w, POLE, R_MALE, if stav == Stav::Zamerany { 2.0 } else { 1.0 }, okraj);
+    let pod_mysou = matches!(stav, Stav::PodMysou | Stav::Stlaceny);
+    k.obdlznik(x, y, w, POLE, R_MALE, if pod_mysou { t.prvok_pod_mysou } else { t.prvok });
+    k.ram_dnu(x, y, w, POLE, R_MALE, 1.0, if vyp { t.okraj } else { t.okraj_silny });
     let z = zakladna_v_strede(y, POLE, TEXT);
     let koniec = k.cisla(hodnota, x + 10.0, z, TEXT, if vyp { t.text_vypnuty } else { t.text });
-    if stav == Stav::Zamerany || stav == Stav::Stlaceny {
-        // kurzor na konci textu
+    if stav == Stav::Zamerany {
+        // kurzor na konci textu a rámik zamerania
         k.obdlznik(koniec + 2.0, y + 8.0, 1.5, POLE - 16.0, 0.0, t.akcent_v_texte);
+        zameranie(k, t, x, y, w, POLE, R_MALE);
     }
     k.text_vpravo(jednotka, x + w - 10.0, z, POPIS, if vyp { t.text_vypnuty } else { t.text_druhy });
 }

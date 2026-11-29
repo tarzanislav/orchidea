@@ -151,12 +151,7 @@ fn panel_uprav(k: &mut Kreslic, t: &Tema, f: &Obr, x: f32, y: f32, w: f32, kompa
     y = oddelovac(k, t, x, y, w);
     if !kompaktny {
         y = hlavicka_sekcie(k, t, "Veľkosť", None, x, y, w);
-        let pw = (w - 8.0) / 2.0;
-        for (i, (m, v)) in [("Šírka", "6000"), ("Výška", "4000")].iter().enumerate() {
-            let px = x + i as f32 * (pw + 8.0);
-            k.text(m, px, y + 11.0, POPIS, t.text_druhy);
-            prvky::pole(k, t, Stav::Bezny, px, y + 18.0, pw, v, "bodov");
-        }
+        rozmery(k, t, x, y, w, ("6000", "4000"));
         y += 18.0 + POLE + 12.0;
         prvky::tlacidlo(
             k,
@@ -183,6 +178,28 @@ fn panel_uprav(k: &mut Kreslic, t: &Tema, f: &Obr, x: f32, y: f32, w: f32, kompa
         y = hlavicka_sekcie(k, t, "Údaje", None, x, y, w);
         udaje(k, t, x, y, w);
     }
+}
+
+/// Šírka a výška s tlačidlom reťaze medzi nimi (zapnutá = pomer strán sa zachová) – kritika B16.
+fn rozmery(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32, (sirka, vyska): (&str, &str)) {
+    let pw = (w - 2.0 * 6.0 - POLE) / 2.0;
+    k.text("Šírka", x, y + 11.0, POPIS, t.text_druhy);
+    prvky::pole(k, t, Stav::Bezny, x, y + 18.0, pw, sirka, "bodov");
+    prvky::tlacidlo(
+        k,
+        t,
+        Druh::Ikona,
+        Stav::Bezny,
+        true,
+        x + pw + 6.0,
+        y + 18.0,
+        POLE,
+        Some(Ikona::Retaz),
+        None,
+    );
+    let vx = x + pw + 6.0 + POLE + 6.0;
+    k.text("Výška", vx, y + 11.0, POPIS, t.text_druhy);
+    prvky::pole(k, t, Stav::Bezny, vx, y + 18.0, pw, vyska, "bodov");
 }
 
 fn pas_nahladov(k: &mut Kreslic, t: &Tema, f: &Obr, x: f32, y: f32, w: f32, h: f32) {
@@ -216,9 +233,9 @@ fn ovladanie_priblizenia(k: &mut Kreslic, t: &Tema, cx: f32, y: f32) {
     k.obdlznik(x, y, w, 36.0, 18.0, t.plocha_vyssia);
     k.ram_dnu(x, y, w, 36.0, 18.0, 1.0, t.okraj);
     let z = zakladna_v_strede(y, 36.0, TEXT);
-    k.text_v_strede("-", x + 4.0, 28.0, z, TEXT_SILNY, t.text);
+    k.ikona(Ikona::Oddialit, x + 10.0, y + 8.0, 20.0, t.text);
     k.cisla(" 24 %", x + 36.0, z, TEXT_SILNY, t.text);
-    k.text_v_strede("+", x + 96.0, 28.0, z, TEXT_SILNY, t.text);
+    k.ikona(Ikona::Priblizit, x + 100.0, y + 8.0, 20.0, t.text);
     k.obdlznik(x + 132.0, y + 8.0, 1.0, 20.0, 0.0, t.okraj);
     k.text("Prispôsobiť", x + 144.0, z, TEXT, t.text_druhy);
 }
@@ -237,16 +254,19 @@ fn skupiny_nastrojov(orezanie_vybrane: bool) -> Vec<Vec<(Ikona, bool)>> {
     ]
 }
 
-/// Variant A – schválený smer, dotiahnutý: lišta, panel úprav, pás náhľadov.
-fn variant_a(k: &mut Kreslic, t: &Tema, f: &Obr) {
+/// Variant A – schválený smer, dotiahnutý: lišta, panel úprav, pás náhľadov. S `orezanie` režim orezania z variantu
+/// B (výber vlákne v A – rozhodnutie vlastníka 28. 11.): nástroj Orezať zapnutý, výber na fotke, panel orezania.
+fn variant_a(k: &mut Kreslic, t: &Tema, f: &Obr, orezanie: bool) {
     let (pas, px) = (96.0, W - PANEL);
     k.obdlznik(0.0, 0.0, W, LISTA, 0.0, t.plocha);
     k.obdlznik(0.0, LISTA - 1.0, W, 1.0, 0.0, t.okraj);
     logo(k, t, 16.0, 16.0);
-    k.text("zapad_slnka.jpg", 48.0, 23.0, TEXT_SILNY, t.text);
-    k.cisla("6000 × 4000 · JPEG · 24 %", 48.0, 40.0, POPIS, t.text_druhy);
+    // značka neuložených úprav pri názve (kritika B16; bublina „Neuložené úpravy“); priblíženie len dole pri fotke
+    let e = k.text("zapad_slnka.jpg", 48.0, 23.0, TEXT_SILNY, t.text);
+    k.kruh(e + 9.0, 18.5, 4.0, t.akcent_v_texte);
+    k.cisla("6000 × 4000 · JPEG", 48.0, 40.0, POPIS, t.text_druhy);
     // nástroje v strede plochy fotky
-    let skupiny = skupiny_nastrojov(false);
+    let skupiny = skupiny_nastrojov(orezanie);
     let n: usize = skupiny.iter().map(|s| s.len()).sum();
     let sirka = n as f32 * (TLACIDLO + 4.0) - 4.0 + (skupiny.len() - 1) as f32 * 25.0;
     let mut x = ((px - sirka) / 2.0).round();
@@ -298,13 +318,101 @@ fn variant_a(k: &mut Kreslic, t: &Tema, f: &Obr) {
         None,
     );
     // plocha fotky
-    fotka_v_ploche(k, t, f, 0.0, LISTA, px, H - LISTA - pas - 40.0, 40.0);
+    let (ox, oy, ow, oh) = fotka_v_ploche(k, t, f, 0.0, LISTA, px, H - LISTA - pas - 40.0, 40.0);
+    if orezanie {
+        vyber_orezania(k, ox, oy, ow, oh);
+    }
     ovladanie_priblizenia(k, t, px / 2.0, H - pas - 16.0 - 36.0);
     pas_nahladov(k, t, f, 0.0, H - pas, px, pas);
     // panel
     k.obdlznik(px, LISTA, PANEL, H - LISTA, 0.0, t.plocha);
     k.obdlznik(px, LISTA, 1.0, H - LISTA, 0.0, t.okraj);
-    panel_uprav(k, t, f, px + 20.0, LISTA + 20.0, PANEL - 40.0, false);
+    if orezanie {
+        panel_orezania(k, t, px + 20.0, LISTA + 20.0, PANEL - 40.0);
+    } else {
+        panel_uprav(k, t, f, px + 20.0, LISTA + 20.0, PANEL - 40.0, false);
+    }
+}
+
+/// Výber orezania na fotke: zatemnené okolie, tretiny, rohy a **úchopy v strede hrán** (kritika B15 – ťahá sa aj za
+/// hrany, tak to musí byť vidieť) a rozmer výberu.
+fn vyber_orezania(k: &mut Kreslic, ox: f32, oy: f32, ow: f32, oh: f32) {
+    let (sx, sy, sw, sh) =
+        ((ox + ow * 0.16).round(), (oy + oh * 0.12).round(), (ow * 0.62).round(), (oh * 0.62).round());
+    k.clona(ox, oy, ow, sy - oy, 0x000000, 140);
+    k.clona(ox, sy + sh, ow, oy + oh - sy - sh, 0x000000, 140);
+    k.clona(ox, sy, sx - ox, sh, 0x000000, 140);
+    k.clona(sx + sw, sy, ox + ow - sx - sw, sh, 0x000000, 140);
+    for j in 1..3 {
+        k.obdlznik_a(sx + (sw * j as f32 / 3.0).round(), sy, 1.0, sh, 0.0, 0xFFFFFF, 90.0);
+        k.obdlznik_a(sx, sy + (sh * j as f32 / 3.0).round(), sw, 1.0, 0.0, 0xFFFFFF, 90.0);
+    }
+    k.ram_dnu(sx, sy, sw, sh, 0.0, 1.0, 0xFFFFFF);
+    for (cx, cy) in [(sx, sy), (sx + sw, sy), (sx, sy + sh), (sx + sw, sy + sh)] {
+        let (dx, dy) = (if cx > sx { -1.0 } else { 1.0 }, if cy > sy { -1.0 } else { 1.0 });
+        k.ciara((cx, cy), (cx + dx * 20.0, cy), 4.0, 0xFFFFFF);
+        k.ciara((cx, cy), (cx, cy + dy * 20.0), 4.0, 0xFFFFFF);
+    }
+    let (mx, my) = (sx + sw / 2.0, sy + sh / 2.0);
+    for ((ax, ay), (bx, by)) in [
+        ((mx - 12.0, sy), (mx + 12.0, sy)),
+        ((mx - 12.0, sy + sh), (mx + 12.0, sy + sh)),
+        ((sx, my - 12.0), (sx, my + 12.0)),
+        ((sx + sw, my - 12.0), (sx + sw, my + 12.0)),
+    ] {
+        k.ciara((ax, ay), (bx, by), 4.0, 0xFFFFFF);
+    }
+    let s = "3600 × 2400";
+    let tw = k.sirka_cisel(s, TEXT_SILNY) + 20.0;
+    k.obdlznik_a(sx + 8.0, sy + 8.0, tw, 24.0, 12.0, 0x000000, 170.0);
+    k.cisla(s, sx + 18.0, zakladna_v_strede(sy + 8.0, 24.0, TEXT_SILNY), TEXT_SILNY, 0xFFFFFF);
+}
+
+/// Panel orezania (z variantu B, upravený podľa kritiky B15): pomer strán vrátane **Pôvodný**, prepínač **na šírku /
+/// na výšku** (nie „Otočiť“ – pletie sa s otočením fotky), rozmer s reťazou, **Bezstratovo ako prepínač**.
+fn panel_orezania(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32) {
+    let mut y = hlavicka_sekcie(k, t, "Pomer strán", None, x, y, w);
+    // na šírku / na výšku – dve ikonové tlačidlá vpravo v hlavičke, zapnuté má pásik
+    let by = y - 16.0 - TLACIDLO_MALE + 4.0;
+    for (i, (ik, zap)) in [(Ikona::NaSirku, true), (Ikona::NaVysku, false)].iter().enumerate() {
+        let bx = x + w - (2 - i) as f32 * (TLACIDLO_MALE + 4.0) + 4.0;
+        prvky::tlacidlo(k, t, Druh::Ikona, Stav::Bezny, *zap, bx, by, TLACIDLO_MALE, Some(*ik), None);
+    }
+    let mut cx = x;
+    for (i, p) in ["Voľný", "Pôvodný", "1:1", "4:3", "3:2", "16:9"].iter().enumerate() {
+        let sw = k.sirka(p, TEXT) + 24.0;
+        if cx + sw > x + w {
+            cx = x;
+            y += STITOK + 6.0;
+        }
+        cx += prvky::stitok(k, t, Stav::Bezny, cx, y, p, i == 4, STITOK) + 6.0;
+    }
+    y += STITOK;
+    y = oddelovac(k, t, x, y, w);
+    y = hlavicka_sekcie(k, t, "Rozmer výberu", None, x, y, w);
+    rozmery(k, t, x, y, w, ("3600", "2400"));
+    y += 18.0 + POLE + 16.0;
+    y = oddelovac(k, t, x, y, w);
+    // Bezstratovo – prepínač (dá sa vypnúť)
+    k.text("Bezstratovo", x, y + 14.0, TEXT_SILNY, t.text);
+    k.text("prichytí sa k mriežke 16 × 16", x, y + 32.0, POPIS, t.text_druhy);
+    prvky::prepinac(k, t, Stav::Bezny, x + w - 40.0, y + 6.0, true);
+    y += 44.0 + 20.0;
+    let bw = prvky::tlacidlo(k, t, Druh::Hlavne, Stav::Bezny, false, x, y, TLACIDLO, None, Some("Orezať"));
+    prvky::tlacidlo(k, t, Druh::Druhe, Stav::Bezny, false, x + bw + 8.0, y, TLACIDLO, None, Some("Zrušiť"));
+    y += TLACIDLO + 20.0;
+    for (r, kl) in [
+        ("Nakresliť výber", "ťahať ľavým"),
+        ("Posunúť fotku", "ťahať pravým"),
+        ("Orezať", "Enter"),
+        ("Zrušiť", "Esc"),
+    ] {
+        k.text(r, x, y + 12.0, POPIS, t.text_druhy);
+        let kw = k.sirka(kl, POPIS) + 12.0;
+        k.obdlznik(x + w - kw, y - 1.0, kw, 18.0, 4.0, t.prvok);
+        k.text(kl, x + w - kw + 6.0, y + 12.0, POPIS, t.text);
+        y += 24.0;
+    }
 }
 
 /// Variant B – nástroje vo zvislom páse vľavo, panel so záložkami; zobrazený režim orezania.
@@ -370,26 +478,7 @@ fn variant_b(k: &mut Kreslic, t: &Tema, f: &Obr) {
     );
     // fotka a orezanie
     let (ox, oy, ow, oh) = fotka_v_ploche(k, t, f, pas_l, lista, px - pas_l, H - lista, 56.0);
-    let (sx, sy, sw, sh) =
-        ((ox + ow * 0.16).round(), (oy + oh * 0.12).round(), (ow * 0.62).round(), (oh * 0.62).round());
-    k.clona(ox, oy, ow, sy - oy, 0x000000, 140);
-    k.clona(ox, sy + sh, ow, oy + oh - sy - sh, 0x000000, 140);
-    k.clona(ox, sy, sx - ox, sh, 0x000000, 140);
-    k.clona(sx + sw, sy, ox + ow - sx - sw, sh, 0x000000, 140);
-    for j in 1..3 {
-        k.obdlznik_a(sx + (sw * j as f32 / 3.0).round(), sy, 1.0, sh, 0.0, 0xFFFFFF, 90.0);
-        k.obdlznik_a(sx, sy + (sh * j as f32 / 3.0).round(), sw, 1.0, 0.0, 0xFFFFFF, 90.0);
-    }
-    k.ram_dnu(sx, sy, sw, sh, 0.0, 1.0, 0xFFFFFF);
-    for (cx, cy) in [(sx, sy), (sx + sw, sy), (sx, sy + sh), (sx + sw, sy + sh)] {
-        let (dx, dy) = (if cx > sx { -1.0 } else { 1.0 }, if cy > sy { -1.0 } else { 1.0 });
-        k.ciara((cx, cy), (cx + dx * 20.0, cy), 4.0, 0xFFFFFF);
-        k.ciara((cx, cy), (cx, cy + dy * 20.0), 4.0, 0xFFFFFF);
-    }
-    let s = "3600 × 2400";
-    let tw = k.sirka_cisel(s, TEXT_SILNY) + 20.0;
-    k.obdlznik_a(sx + 8.0, sy + 8.0, tw, 24.0, 12.0, 0x000000, 170.0);
-    k.cisla(s, sx + 18.0, zakladna_v_strede(sy + 8.0, 24.0, TEXT_SILNY), TEXT_SILNY, 0xFFFFFF);
+    vyber_orezania(k, ox, oy, ow, oh);
     // panel so záložkami
     k.obdlznik(px, lista, PANEL, H - lista, 0.0, t.plocha);
     k.obdlznik(px, lista, 1.0, H - lista, 0.0, t.okraj);
@@ -421,12 +510,7 @@ fn variant_b(k: &mut Kreslic, t: &Tema, f: &Obr) {
     y += STITOK;
     y = oddelovac(k, t, x, y, w);
     y = hlavicka_sekcie(k, t, "Rozmer výberu", None, x, y, w);
-    let pw = (w - 8.0) / 2.0;
-    for (i, (m, v)) in [("Šírka", "3600"), ("Výška", "2400")].iter().enumerate() {
-        let qx = x + i as f32 * (pw + 8.0);
-        k.text(m, qx, y + 11.0, POPIS, t.text_druhy);
-        prvky::pole(k, t, Stav::Bezny, qx, y + 18.0, pw, v, "bodov");
-    }
+    rozmery(k, t, x, y, w, ("3600", "2400"));
     y += 18.0 + POLE + 16.0;
     k.obdlznik(x, y, w, 48.0, R, zmiesaj(t.prvok, t.uspech, 28));
     k.kruh(x + 16.0, y + 17.0, 4.0, t.uspech);
@@ -533,7 +617,8 @@ pub fn obrazovka(t: &Tema, v: char, m: f32, f: &Obr) -> Kreslic {
     match v {
         'b' => variant_b(&mut k, t, f),
         'c' => variant_c(&mut k, t, f),
-        _ => variant_a(&mut k, t, f),
+        'o' => variant_a(&mut k, t, f, true),
+        _ => variant_a(&mut k, t, f, false),
     }
     k
 }
