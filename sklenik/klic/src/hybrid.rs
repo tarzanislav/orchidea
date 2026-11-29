@@ -938,11 +938,15 @@ fn bit_masky(maska: &str, sirka_slova: u32, cislo: u32) -> bool {
 /// libinput): klávesnica = klávesy ESC … D (kódy 1–31), myš = relatívny pohyb X, Y a ľavé tlačidlo, ostatné
 /// s klávesmi (diaľkový ovládač IR, CEC cez uinput) = klávesy. `None` = libinput ho nemá brať.
 fn udev_vlastnosti(ev: &str, key: &str, rel: &str, sirka: u32) -> Option<Vec<&'static str>> {
-    const EV_KEY: u32 = 1;
     const EV_REL: u32 = 2;
     const BTN_LEFT: u32 = 0x110;
+    const EV_KEY: u32 = 1;
     let ma_kluce = bit_masky(ev, sirka, EV_KEY);
-    let klavesnica = ma_kluce && (1..32).all(|k| bit_masky(key, sirka, k));
+    // R412: aj diaľkový ovládač (IR cez rc-core) so šípkami a Enter/OK je pre libinput klávesnica – inak by ho
+    // Weston možno nevzal (udev ho označí len ID_INPUT_KEY)
+    let sipky = [103, 105, 106, 108].iter().all(|&k| bit_masky(key, sirka, k));
+    let potvrdenie = bit_masky(key, sirka, 28) || bit_masky(key, sirka, 352);
+    let klavesnica = ma_kluce && ((1..32).all(|k| bit_masky(key, sirka, k)) || (sipky && potvrdenie));
     let mys = bit_masky(ev, sirka, EV_REL)
         && bit_masky(rel, sirka, 0)
         && bit_masky(rel, sirka, 1)
@@ -1535,6 +1539,9 @@ enum Faza {
 #[derive(Debug, Default)]
 pub struct Riadenie {
     faza: Faza,
+    klavesnica: Option<Klavesnica>,
+    domov: std::collections::VecDeque<Instant>,
+    hlasenia_cec: Vec<(String, bool)>,
 }
 
 impl Riadenie {
@@ -1604,15 +1611,29 @@ impl Riadenie {
                     (Faza::Hotovo, Krok::Nic)
                 }
             },
-            Faza::Spusta(n) => match Beh::spusti(&n) {
-                Ok(b) => (Faza::Bezi(b), Krok::Nic),
-                Err(e) => {
-                    odpoj_nosic();
-                    crate::aktualizacia::hybrid_bezi(false);
-                    h.push((format!("hybrid: pomocník sa nespustil – {e}"), true));
-                    (Faza::Hotovo, Krok::ObnovObrazovku)
+            Faza::Spusta(n) => {
+                // F4: klávesnica uinput pred pomocníkom – jej uzol musí byť v /dev pri kopírovaní do hybridu
+                match Klavesnica::vytvor() {
+                    Ok((k, e)) => {
+                        h.push((format!("hybrid: ovládač TV (CEC) → klávesnica {e}"), false));
+                        self.klavesnica = Some(k);
+                    }
+                    Err(e) => h.push((
+                        format!("hybrid: klávesnica uinput sa nevytvorila ({e}) – ovládač TV nepôjde"),
+                        true,
+                    )),
                 }
-            },
+                match Beh::spusti(&n) {
+                    Ok(b) => (Faza::Bezi(b), Krok::Nic),
+                    Err(e) => {
+                        self.klavesnica = None;
+                        odpoj_nosic();
+                        crate::aktualizacia::hybrid_bezi(false);
+                        h.push((format!("hybrid: pomocník sa nespustil – {e}"), true));
+                        (Faza::Hotovo, Krok::ObnovObrazovku)
+                    }
+                }
+            }
             Faza::Bezi(mut b) => {
                 let mut koniec = None;
                 for s in b.spravy() {
@@ -1624,6 +1645,8 @@ impl Riadenie {
                 match koniec {
                     Some(k) => {
                         drop(b);
+                        self.klavesnica = None;
+                        self.domov.clear();
                         odpoj_nosic();
                         crate::aktualizacia::hybrid_bezi(false);
                         h.push((k, true));
@@ -1635,8 +1658,181 @@ impl Riadenie {
             Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
         };
         self.faza = faza;
+        h.append(&mut self.hlasenia_cec);
         (krok, h)
     }
+
+    /// F4 (R412, R413): tlačidlo ovládača TV cez CEC počas hybridu – aplikácii ako kláves; Domov 3× do 3 s (aj
+    /// podržaný) = koniec hybridu. Mimo hybridu nič.
+    pub fn tlacidlo_cec(&mut self, kod: u8) {
+        let Faza::Bezi(b) = &mut self.faza else { return };
+        if kod == 0x09 {
+            let teraz = Instant::now();
+            self.domov.push_back(teraz);
+            while self.domov.front().is_some_and(|t| teraz.duration_since(*t) > DOMOV_OKNO) {
+                self.domov.pop_front();
+            }
+            if self.domov.len() >= DOMOV_STLACENI {
+                self.domov.clear();
+                b.ukonci();
+                self.hlasenia_cec.push(("hybrid: tlačidlo Domov – ukončujem aplikáciu".into(), false));
+            }
+            return;
+        }
+        if let (Some(k), Some(kl)) = (kluc_z_cec(kod), self.klavesnica.as_mut())
+            && let Err(e) = kl.stlac(k)
+        {
+            self.hlasenia_cec.push((format!("hybrid: kláves {k} sa neposlal ({e})"), false));
+        }
+    }
+
+    /// R414: televízor zaspal (CEC) počas hybridu – aplikácii pauza (nie koniec; vlákno A 29. 11.).
+    pub fn tv_spi(&mut self) {
+        if matches!(self.faza, Faza::Bezi(_))
+            && let Some(kl) = self.klavesnica.as_mut()
+            && kl.stlac(KEY_PAUSECD).is_ok()
+        {
+            self.hlasenia_cec.push(("hybrid: televízor zaspal – aplikácii pauza".into(), false));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// F4: diaľkový ovládač televízora (CEC) → virtuálna klávesnica uinput pre aplikáciu (R412–R414)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Meno virtuálnej klávesnice (vidno ho v hybride v /proc/bus/input/devices).
+pub const MENO_KLAVESNICE: &str = "ORCHIDEA ovladac TV";
+const UI_SET_EVBIT: c_ulong = 0x4004_5564;
+const UI_SET_KEYBIT: c_ulong = 0x4004_5565;
+const UI_DEV_SETUP: c_ulong = 0x405C_5503;
+const UI_DEV_CREATE: c_ulong = 0x5501;
+const UI_DEV_DESTROY: c_ulong = 0x5502;
+const UI_GET_SYSNAME_64: c_ulong = 0x8040_552C;
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+pub const KEY_PAUSECD: u16 = 201;
+
+/// `struct uinput_setup` (linux/uinput.h)
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UinputSetup {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+    name: [u8; 80],
+    ff_effects_max: u32,
+}
+
+/// R412: tlačidlo ovládača TV (kód „User Control“ z normy HDMI-CEC 1.4, tabuľka UI command) → kláves Linuxu
+/// (`linux/input-event-codes.h`). Domov (Root Menu, 0x09) sa aplikácii neposiela – dlhé Domov ukončí hybrid (R413).
+pub fn kluc_z_cec(kod: u8) -> Option<u16> {
+    Some(match kod {
+        0x00 => 28,                               // Select → Enter
+        0x01 => 103,                              // hore
+        0x02 => 108,                              // dole
+        0x03 => 105,                              // vľavo
+        0x04 => 106,                              // vpravo
+        0x0D => 1,                                // Exit (Späť) → Escape
+        0x20 => 11,                               // 0
+        0x21..=0x29 => u16::from(kod - 0x20) + 1, // 1–9 → KEY_1 (2) … KEY_9 (10)
+        0x30 => 104,                              // kanál hore → Page Up
+        0x31 => 109,                              // kanál dole → Page Down
+        0x41 => 115,                              // hlasitosť +
+        0x42 => 114,                              // hlasitosť −
+        0x43 => 113,                              // stlmiť
+        0x44 => 200,                              // Play → KEY_PLAYCD
+        0x45 => 166,                              // Stop → KEY_STOPCD
+        0x46 => KEY_PAUSECD,                      // Pause
+        0x48 => 168,                              // pretáčanie späť
+        0x49 => 208,                              // pretáčanie dopredu
+        0x4B => 163,                              // ďalší
+        0x4C => 165,                              // predošlý
+        0x61 => 164,                              // Play/Pause
+        _ => return None,
+    })
+}
+
+/// R413: Domov (Root Menu) 3× do 3 s – podržané tlačidlo televízor opakuje, preto to platí aj pre dlhé stlačenie –
+/// ukončí aplikáciu (SIGTERM, po 5 s SIGKILL, R407).
+const DOMOV_STLACENI: usize = 3;
+const DOMOV_OKNO: Duration = Duration::from_secs(3);
+
+/// Virtuálna klávesnica uinput (uinput(4) – vlastný klient): vzniká pred hybridom, aby jej `input/event*` bolo v /dev
+/// hybridu aj v databáze udev; zánik = zariadenie zmizne.
+#[derive(Debug)]
+struct Klavesnica {
+    f: File,
+}
+
+impl Klavesnica {
+    /// Vytvorí klávesnicu (klávesy 1–255 – libinput ju vezme ako klávesnicu) a počká na jej `/dev/input/eventN`.
+    fn vytvor() -> io::Result<(Klavesnica, String)> {
+        let f = OpenOptions::new().write(true).open("/dev/uinput")?;
+        let fd = f.as_raw_fd();
+        sys::ioctl_cislo(fd, UI_SET_EVBIT, c_ulong::from(EV_KEY))?;
+        for k in 1..=255u16 {
+            sys::ioctl_cislo(fd, UI_SET_KEYBIT, c_ulong::from(k))?;
+        }
+        let mut nastavenie = UinputSetup {
+            bustype: 0x06,   // BUS_VIRTUAL
+            vendor: 0x4F52,  // „OR“
+            product: 0x4344, // „CD“
+            version: 1,
+            name: [0; 80],
+            ff_effects_max: 0,
+        };
+        nastavenie.name[..MENO_KLAVESNICE.len()].copy_from_slice(MENO_KLAVESNICE.as_bytes());
+        sys::ioctl_struct(fd, UI_DEV_SETUP, &mut nastavenie)?;
+        sys::ioctl_cislo(fd, UI_DEV_CREATE, 0)?;
+        let k = Klavesnica { f };
+        let mut meno = [0u8; 64];
+        sys::ioctl_struct(fd, UI_GET_SYSNAME_64, &mut meno)?;
+        let vstup = String::from_utf8_lossy(meno.split(|&b| b == 0).next().unwrap_or(&[])).into_owned();
+        // jadro vytvorí inputN/eventN a uzol v /dev asynchrónne – najviac 2 s
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_secs(2) {
+            let udalost = fs::read_dir(format!("/sys/devices/virtual/input/{vstup}"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .find(|m| m.starts_with("event"));
+            if let Some(e) = udalost
+                && Path::new("/dev/input").join(&e).exists()
+            {
+                return Ok((k, e));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err(io::Error::other(format!("uinput {vstup}: /dev/input/event* sa neobjavil")))
+    }
+
+    /// Stlačí a pustí kláves (CEC hlási len stlačenie).
+    fn stlac(&mut self, kluc: u16) -> io::Result<()> {
+        let mut b = Vec::with_capacity(96);
+        for (typ, kod, hodnota) in [(EV_KEY, kluc, 1), (EV_SYN, 0, 0), (EV_KEY, kluc, 0), (EV_SYN, 0, 0)] {
+            b.extend(udalost_vstupu(typ, kod, hodnota));
+        }
+        self.f.write_all(&b)
+    }
+}
+
+impl Drop for Klavesnica {
+    fn drop(&mut self) {
+        let _ = sys::ioctl_cislo(self.f.as_raw_fd(), UI_DEV_DESTROY, 0);
+    }
+}
+
+/// `struct input_event`: čas (jadro ho pri zápise do uinput nahradí vlastným) + typ, kód, hodnota; čas má šírku
+/// `long` jadra (24 B na 64-bitovom, 16 B na 32-bitovom).
+fn udalost_vstupu(typ: u16, kod: u16, hodnota: i32) -> Vec<u8> {
+    let mut v = vec![0u8; 2 * (usize::BITS as usize / 8)];
+    v.extend(typ.to_ne_bytes());
+    v.extend(kod.to_ne_bytes());
+    v.extend(hodnota.to_ne_bytes());
+    v
 }
 
 fn odpoj_nosic() {
@@ -1728,6 +1924,7 @@ fn priprav_z_nosica(spustaci: &str) -> Result<Option<Nastavenie>, String> {
 pub fn skuska(argumenty: &[String]) -> i32 {
     let mut n = Nastavenie::novy("", Vec::new());
     let mut koniec_po: Option<Duration> = None;
+    let mut s_klavesnicou = false;
     let mut najviac = Duration::from_secs(600);
     let mut i = argumenty.iter().position(|a| a == "--hybrid").map_or(argumenty.len(), |p| p + 1);
     let chyba = |t: &str| -> i32 {
@@ -1781,6 +1978,10 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 n.zaznam = true;
                 true
             }
+            "--klavesnica" => {
+                s_klavesnicou = true;
+                true
+            }
             _ => false,
         };
         if !ok {
@@ -1792,13 +1993,36 @@ pub fn skuska(argumenty: &[String]) -> i32 {
         return chyba("treba --obraz a program za „--“");
     }
     let od = Instant::now();
+    // F4: klávesnica uinput ako pri ovládači TV; po „beží“ pošle každých 0,5 s šípku dole (skúška v hybride ju číta)
+    let mut klavesnica = None;
+    if s_klavesnicou {
+        match Klavesnica::vytvor() {
+            Ok((k, e)) => {
+                println!("[{:6.1} s] klávesnica uinput {e} ({MENO_KLAVESNICE})", od.elapsed().as_secs_f64());
+                klavesnica = Some(k);
+            }
+            Err(e) => return chyba(&format!("klávesnica uinput: {e}")),
+        }
+    }
+    let mut bezi_od: Option<Instant> = None;
+    let mut posledny_kluc = Instant::now();
     let mut beh = match Beh::spusti(&n) {
         Ok(b) => b,
         Err(e) => return chyba(&format!("pomocník sa nespustil: {e}")),
     };
     let mut ziadost = false;
     loop {
-        if let Some(s) = beh.cakaj(Duration::from_millis(500)) {
+        if let Some(k) = klavesnica.as_mut()
+            && bezi_od.is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+            && posledny_kluc.elapsed() >= Duration::from_millis(500)
+        {
+            posledny_kluc = Instant::now();
+            let _ = k.stlac(kluc_z_cec(0x02).unwrap_or(108));
+        }
+        if let Some(s) = beh.cakaj(Duration::from_millis(if klavesnica.is_some() { 100 } else { 500 })) {
+            if s == Sprava::Bezi {
+                bezi_od = Some(Instant::now());
+            }
             println!("[{:6.1} s] {}", od.elapsed().as_secs_f64(), s.popis());
             if let Sprava::Koniec { kod, .. } = s {
                 match beh.pockaj_na_pomocnika() {
@@ -1961,7 +2185,7 @@ mod skusky {
         }
         let maska: Vec<String> = slova.iter().rev().map(|w| format!("{w:x}")).collect();
         let v = udev_vlastnosti("3", &maska.join(" "), "0", 64).unwrap();
-        assert_eq!(v, ["ID_INPUT", "ID_INPUT_KEY"]);
+        assert_eq!(v, ["ID_INPUT", "ID_INPUT_KEYBOARD", "ID_INPUT_KEY"], "R412: ovládač so šípkami a OK");
         // 32-bitové jadro: rovnaká klávesnica po 32 bitoch
         assert!(
             bit_masky("fffffffe 0", 32, 33) && !bit_masky("fffffffe 0", 32, 32) && !bit_masky("1", 32, 40)
@@ -2046,6 +2270,29 @@ mod skusky {
         assert!(matches!(r.faza, Faza::Hotovo));
         assert!(kroky.iter().all(|(k, h)| *k == Krok::Nic && h.is_empty()), "{kroky:?}");
         let _ = fs::remove_file(&cesta);
+    }
+
+    #[test]
+    fn tlacidla_cec_na_klavesy() {
+        assert_eq!(kluc_z_cec(0x00), Some(28), "Select → Enter");
+        assert_eq!(
+            [0x01, 0x02, 0x03, 0x04].map(kluc_z_cec),
+            [Some(103), Some(108), Some(105), Some(106)],
+            "šípky"
+        );
+        assert_eq!(kluc_z_cec(0x0D), Some(1), "Exit (Späť) → Escape");
+        assert_eq!(kluc_z_cec(0x20), Some(11), "0");
+        assert_eq!(kluc_z_cec(0x21), Some(2), "1");
+        assert_eq!(kluc_z_cec(0x29), Some(10), "9");
+        assert_eq!(kluc_z_cec(0x46), Some(KEY_PAUSECD));
+        assert_eq!(kluc_z_cec(0x09), None, "Domov sa aplikácii neposiela (R413)");
+        assert_eq!(kluc_z_cec(0x7F), None);
+        assert!(
+            (0..=255u8).filter_map(kluc_z_cec).all(|k| (1..=255).contains(&k)),
+            "všetky v rozsahu klávesnice"
+        );
+        assert_eq!(udalost_vstupu(EV_KEY, 108, 1).len(), if usize::BITS == 64 { 24 } else { 16 });
+        assert_eq!(std::mem::size_of::<UinputSetup>(), 92);
     }
 
     #[test]

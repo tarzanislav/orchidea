@@ -4305,6 +4305,12 @@ pub fn spusti() {
                 // R181: správy z televízora – ovládač TV a výber vstupu krabičky ju zobudia, vypnutý TV ju uspí
                 if let Some(c) = cec.as_mut() {
                     for ud in c.prijmi(cec_obraz == Some(StavObrazu::Zapnuty)) {
+                        // F4 (R412–R414): počas hybridu tlačidlá ovládača TV dostane aplikácia (uinput)
+                        match &ud {
+                            cec::Udalost::Tlacidlo(k) => hybrid.tlacidlo_cec(*k),
+                            cec::Udalost::TvSpi => hybrid.tv_spi(),
+                            _ => {}
+                        }
                         match ud {
                             cec::Udalost::Tlacidlo(_) | cec::Udalost::ChceMa => {
                                 posledna_aktivita = Instant::now();

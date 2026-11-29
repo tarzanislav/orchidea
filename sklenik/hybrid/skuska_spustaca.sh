@@ -108,6 +108,18 @@ if [ "$kod" -eq 0 ] && ma "kódom 137 (na žiadosť)" && [ "$trvanie" -ge 8 ] &&
 else zle "aplikácia ignoruje SIGTERM: kód $kod, $trvanie s; $(grep 'aplikácia skončila' "$zaznam")"; fi
 upratane tvrdohlava || true
 
+# --- 6. F4: klávesnica uinput (ovládač TV cez CEC) – kláves príde aplikácii v hybride -------------------------
+modprobe uinput 2> /dev/null || true
+if [ -c /dev/uinput ]; then
+  beh klavesnica 90 --klavesnica --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh klavesnica
+  if [ "$kod" -eq 0 ] && ma "^OK: kláves z ovládača TV prišiel"; then
+    dobre "ovládač TV → klávesnica uinput → aplikácia v hybride: $(grep -o 'klávesnica uinput event[0-9]*' "$zaznam" | head -n1), databáza udev ako klávesnica, kláves prišiel"
+  else zle "klávesnica uinput: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)' "$zaznam" | tr '\n' ' ')"; fi
+  upratane klavesnica || true
+else
+  riadok "- ⚪ klávesnica uinput: behúň nemá /dev/uinput – preskočené"
+fi
+
 # --- 5. obsadený port 53 → hybrid sa nespustí (R404) ------------------------------------------------------------
 python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 53)); time.sleep(120)' &
 drzi=$!

@@ -4,11 +4,28 @@
 # Beží ako používateľ aplikacia v zlúčenom koreni a overí: izoláciu (R402), blokovanie hlásení pádov a preklad
 # ostatných mien (R404), súkromie (R405), D-Bus a zväzok kľúčov, domov z dátového obrazu (R406), na koniec
 # kreslenie GTK 3 + GL cez Weston (ako aplikácie Flutter). Fázy: bez-dat · zapis (1. beh s dátovým obrazom) ·
-# citaj (2. beh – domov a zväzok kľúčov prežili). Kód 0 = všetko v poriadku.
+# citaj (2. beh – domov a zväzok kľúčov prežili) · klavesnica (F4 – uinput). Kód 0 = všetko v poriadku.
 faza=${1:-bez-dat}
 chyby=0
 dobre() { echo "OK: $*"; }
 zle() { echo "CHYBA: $*"; chyby=$((chyby + 1)); }
+
+# --- F4: klávesnica uinput (ovládač TV cez CEC) – `klic --hybrid --klavesnica` posiela šípku dole --------------
+if [ "$faza" = klavesnica ]; then
+  e=$(awk '/^N: Name=/ { n = ($0 ~ /ORCHIDEA ovladac TV/) } /^H: Handlers=/ && n { for (i = 1; i <= NF; i++) if ($i ~ /^event/) print $i }' /proc/bus/input/devices | head -n 1)
+  if [ -n "$e" ] && [ -c "/dev/input/$e" ]; then dobre "klávesnica ovládača TV v hybride: /dev/input/$e ($(ls -l "/dev/input/$e" | cut -d' ' -f1,3,4))"
+  else zle "klávesnica ovládača TV v hybride chýba ($e)"; fi
+  cislo=$(cat "/sys/class/input/$e/dev" 2> /dev/null)
+  if grep -q '^E:ID_INPUT_KEYBOARD=1$' "/run/udev/data/c$cislo" 2> /dev/null; then dobre "databáza udev: $e je klávesnica"
+  else zle "databáza udev pre $e ($cislo): $(tr '\n' ' ' < "/run/udev/data/c$cislo" 2> /dev/null)"; fi
+  # evdev vráti celé udalosti (24 B na 64-bitovom jadre) – jedno čítanie s dostatočnou vyrovnávacou pamäťou
+  bajtov=$(timeout 5 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
+  if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
+  else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
+  if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
+  [ "$chyby" -eq 0 ]
+  exit
+fi
 
 # --- izolácia (R402) --------------------------------------------------------------------------------------------
 if [ "$(id -u)" = 1000 ] && [ "$(id -g)" = 1000 ]; then dobre "používateľ: $(id)"; else zle "používateľ: $(id)"; fi
