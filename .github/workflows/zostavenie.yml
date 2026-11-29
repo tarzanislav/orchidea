@@ -357,7 +357,7 @@ jobs:
           tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
-      - name: Okno zberača – prvé spustenie, 5 kariet a grafy, tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
+      - name: Okno zberača – prvé spustenie, 6 kariet (grafy, server zberača), tmavý a svetlý vzhľad, krížik, spotreba limitu (vymyslené údaje)
         shell: bash
         run: |
           set -o pipefail
@@ -417,6 +417,15 @@ jobs:
           printf '%s\r\n' 'cas_unix=1795900942 · disk 3 (Skúšobný disk, USB, 32,0 GB) · obraz sklenik-skuska.img · meno dielna · zberac áno · odtlacok 0123456789abcdef' \
             'cas_unix=1795800000 · disk 4 (Generic STORAGE DEVICE, USB, 62.3 GB) · obraz sklenik-skuska.img · meno – · zberac áno · odtlacok fedcba9876543210 · druhý oddiel ORCHIDEA 59.5 GB' \
             > "$n/zapisane.txt"
+          # R277: dohľad servera – 40 minút pred teraz, každá desiata so sťahovaním z GitHubu (špička)
+          mkdir -p "$m/_server"
+          for i in $(seq 40 -1 1); do
+            f="$m/_server/$(date -d "-$i min" +%Y-%m-%d).txt"
+            [ -f "$f" ] || printf '# ORCHIDEA – dohľad servera zberača (R277): skúšobný\n' > "$f"
+            if [ $((i % 10)) = 0 ]; then cpu=35.0; st=25000; tp=47.0; else cpu=2.0; st=0; tp=41.0; fi
+            printf '%s interval_s=60 cpu=%s uzivatel=1.0 jadro=1.0 iowait=0.2 zberac_ms=%s v_stahovanie=%s v_prenos=300 v_kratke_spojenia=50 klic_ms=10 jadro_ms=5 siet_prijate_kb=4 siet_odoslane_kb=2 karta_citanie_kb=0 karta_zapis_kb=48 teplota=%s takt_mhz=600 pamat_volna_mb=412\n' \
+              "$(date -d "-$i min" +%H:%M)" "$cpu" $((st + 350)) "$st" "$tp" >> "$f"
+          done
           # prvé spustenie bez zberac.txt: okno priečinka sa vyplní samo; --bez-spustania – nič do priečinka Po spustení
           kod=0
           vystup=$(ORCHIDEA_NASTAVENIE="$(cygpath -w "$n")" ORCHIDEA_BEZ_GITHUBU=1 ZBERAC_SKUSKA_OKNA="$(cygpath -w "$m")" \
@@ -431,11 +440,14 @@ jobs:
                    'okno: karta 2 – 02 Druha krabicka · 29. 11. ' 'okno: ✅ karta 2 – „bez správy“ červeno a tučne' \
                    'okno: karta 3 – HEVC 1080p, 4 vlákna: 32,9 obr./s · zhoda ✓' 'okno: ✅ karta 3 – najlepší výkon HEVC tučne' \
                    'okno: ✅ karta 3 – teplota pod 50 °C zelená' 'okno: ✅ karta 3 – hlásenia' \
+                   'okno: ✅ karta 3 – hodnotenie: 01 Super, 02 Dobré' \
                    'okno: ✅ karta Grafy – Teplota merania' 'okno: ✅ karta Grafy – Najvyššia teplota' \
                    'okno: ✅ karta Grafy – Výkon HEVC 1080p' 'okno: ✅ karta Grafy – Aktivita' 'okno: ✅ karta Grafy – Všetky štyri' \
                    'okno: ✅ karta Grafy – krivky teploty: 01 Skusobna krabicka (7 bodov), 02 Druha krabicka (4 bodov)' \
-                   'okno: ✅ karta 5 – hľadanie „zlyhala“' 'okno: ✅ karta 5 – riadok so zlyhaním červeno a tučne' \
-                   'okno: ✅ karta 5 – denník bez MAC adries' 'okno: ✅ karta 5 – spotreba uložená' \
+                   'okno: ✅ karta Server – zhrnutie pre človeka' \
+                   'okno: ✅ karta Server – najväčšia námaha hore: sťahovanie z GitHubu' 'okno: ✅ karta Server – graf 24 h' \
+                   'okno: ✅ karta Denník – hľadanie „zlyhala“' 'okno: ✅ karta Denník – riadok so zlyhaním červeno a tučne' \
+                   'okno: ✅ karta Denník – denník bez MAC adries' 'okno: ✅ karta Denník – spotreba uložená' \
                    'okno: ✅ vzhľad – svetlý' 'okno: ✅ vzhľad – graf vo svetlom režime' 'okno: ✅ vzhľad – späť tmavý' \
                    'okno: ✅ krížik – okno skryté' 'okno: ✅ skúška okna prešla'; do
             echo "$vystup" | grep -qF "$o" || { echo "::error::okno zberača: chýba „$o“"; exit 1; }

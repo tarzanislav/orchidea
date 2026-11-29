@@ -571,6 +571,77 @@ fn stlpce(k: &mut Kreslic, p: &Paleta, g: &Mriezka, rady: &[Rad], spolu: &[f64],
     }
 }
 
+// ---------------------------------------------------------------- karta Server zberača
+
+/// Body dohľadu servera za 24 h: (hodiny pred teraz – záporné, vyťaženie %, teplota °C, sieť kB za minútu).
+pub type BodServera = (f64, f64, Option<f64>, f64);
+
+/// Graf servera za 24 h: tri panely pod sebou so spoločnou osou času (vyťaženie procesora, teplota s cieľom
+/// a stropom, sieť) – každý so svojou jedinou osou y; dlhšia medzera v údajoch (> 5 min) čiaru preruší.
+pub fn kresli_server(body: &[BodServera], p: &Paleta, w: f32, h: f32, mierka: f32) -> Platno {
+    kreslic_server(body, p, w, h, mierka).p
+}
+
+/// Ako [`kresli_server`], vráti celý kreslič (skúšky).
+pub fn kreslic_server(body: &[BodServera], p: &Paleta, w: f32, h: f32, mierka: f32) -> Kreslic {
+    let mut k = Kreslic::novy(w.max(1.0), h.max(1.0), mierka, p.zoznam);
+    let tretina = h / 3.0;
+    let popisy: Vec<(f64, String)> = (0..=4)
+        .map(|i| {
+            let x = -24.0 + 6.0 * f64::from(i);
+            (x, if i == 4 { "teraz".to_string() } else { format!("pred {} h", -x) })
+        })
+        .collect();
+    let rady: [(&str, Vec<(f64, f64)>); 3] = [
+        ("Vyťaženie procesora servera (% celého procesora, 24 h)", body.iter().map(|b| (b.0, b.1)).collect()),
+        ("Teplota servera (°C, 24 h)", body.iter().filter_map(|b| Some((b.0, b.2?))).collect()),
+        ("Sieť servera (kB za minútu, 24 h)", body.iter().map(|b| (b.0, b.3)).collect()),
+    ];
+    for (i, (nadpis, rad)) in rady.iter().enumerate() {
+        let o = Obd { x: 0.0, y: tretina * i as f32, w, h: tretina };
+        let y = o.y + OKRAJ + NADPIS.velkost;
+        let nad = skrat(&k, nadpis, NADPIS, o.w - 2.0 * OKRAJ);
+        k.text(&nad, o.x + OKRAJ, y, NADPIS, p.text);
+        let spodok = o.y + o.h - OKRAJ - POPIS.velkost - 4.0;
+        let plocha = Obd { x: o.x + OKRAJ, y: y + 12.0, w: o.w - 2.0 * OKRAJ, h: spodok - y - 12.0 };
+        if plocha.h < 24.0 || plocha.w < 60.0 {
+            continue;
+        }
+        if rad.is_empty() {
+            let t = "zatiaľ bez údajov – server ich začne zapisovať po aktualizácii";
+            k.text_v_strede(t, plocha.x, plocha.w, plocha.y + plocha.h / 2.0, POPIS, p.text_druhy);
+            continue;
+        }
+        let (lo, hi) = rad.iter().fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v.1), b.max(v.1)));
+        let mierka_y = if i == 1 {
+            rozsah_teploty(&[Rad { cislo: 0, meno: String::new(), body: rad.clone() }])
+        } else {
+            let (_, po, krok) = mierka_osi(0.0, hi.max(lo).max(1.0) * 1.1, 4);
+            (0.0, po, krok)
+        };
+        let g = os(&mut k, p, plocha, mierka_y, (-24.0, 0.0), &popisy, 4.0);
+        if i == 1 {
+            pasma_teploty(&mut k, p, &g, (mierka_y.0, mierka_y.1));
+        }
+        let f = p.zariadenia[i];
+        for w2 in rad.windows(2) {
+            if w2[1].0 - w2[0].0 <= 5.0 / 60.0 {
+                k.ciara(g.bod(w2[0].0, w2[0].1), g.bod(w2[1].0, w2[1].1), 2.0, f);
+            }
+        }
+        if rad.len() <= 24 {
+            for &(x, y) in rad {
+                let b = g.bod(x, y);
+                k.kruh(b.0, b.1, 3.0, f);
+            }
+        }
+        if i == 1 {
+            popisy_hranic(&mut k, p, &g, (mierka_y.0, mierka_y.1));
+        }
+    }
+    k
+}
+
 /// Podiel bodov obrazu presne vo farbe `f` (skúšky – čiara je nakreslená).
 pub fn body_farby(p: &Platno, f: Farba) -> usize {
     p.body.iter().filter(|&&b| b == f).count()
@@ -749,6 +820,36 @@ mod skusky {
                 assert!(pomer(p.text_druhy, farba_pasma(&p, strop)) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn graf_servera() {
+        let body: Vec<BodServera> = (0..120)
+            .map(|i| {
+                (
+                    -2.0 + f64::from(i) / 60.0,
+                    2.0 + f64::from(i % 30),
+                    Some(40.0 + f64::from(i % 30) * 0.3),
+                    6.0,
+                )
+            })
+            .collect();
+        for p in [paleta(true), paleta(false)] {
+            orchidea_vzhlad::kreslic::merat_kontrast(true);
+            let k = kreslic_server(&body, &p, 700.0, 520.0, 1.0);
+            orchidea_vzhlad::kreslic::merat_kontrast(false);
+            for i in 0..3 {
+                assert!(body_farby(&k.p, p.zariadenia[i]) > 20, "{}: rad {i}", p.tema.druh);
+            }
+            for m in k.merania.iter().flatten() {
+                assert!(m.percentil_2 >= 4.5, "{}: „{}“ {:.2} : 1", p.tema.druh, m.co, m.percentil_2);
+            }
+        }
+        orchidea_vzhlad::kreslic::merat_kontrast(true);
+        let k = kreslic_server(&[], &paleta(true), 700.0, 520.0, 1.0);
+        orchidea_vzhlad::kreslic::merat_kontrast(false);
+        let texty: Vec<&str> = k.merania.iter().flatten().map(|m| m.co.as_str()).collect();
+        assert_eq!(texty.iter().filter(|t| t.starts_with("zatiaľ bez údajov")).count(), 3, "{texty:?}");
     }
 
     #[test]

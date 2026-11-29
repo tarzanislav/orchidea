@@ -30,6 +30,7 @@
 
 use crate::farby::{self, Paleta, Styl, Ton, colorref};
 use crate::grafy;
+use crate::namaha;
 use crate::prehlad::{self, Sledovany};
 use orchidea_pismo::Farba;
 use std::cell::{Cell, RefCell};
@@ -714,7 +715,8 @@ const ID_K3_VYBER: i32 = 133;
 const ID_K3_OTVOR: i32 = 134;
 const ID_K3_NADPIS2: i32 = 135;
 const ID_K3_HLASENIA: i32 = 136;
-// karta 5 – Denník a štatistiky
+const ID_K3_POZNAMKA: i32 = 137;
+// karta Denník a štatistiky
 const ID_K4_ZBERAC: i32 = 140;
 const ID_K4_SERVER: i32 = 141;
 const ID_K4_HLADAJ_POPIS: i32 = 142;
@@ -732,12 +734,20 @@ const ID_K4_SP_ZOZNAM: i32 = 153;
 // karta 4 – Grafy: prepínače (161 + poradie v `grafy::DRUHY`) a plocha grafu
 const ID_K5_DRUH: i32 = 161;
 const ID_K5_GRAF: i32 = 170;
+// karta Server zberača: zhrnutie, námaha činností, súvislosti, graf 24 h
+const ID_K6_NADPIS: i32 = 180;
+const ID_K6_ZHRNUTIE: i32 = 181;
+const ID_K6_NADPIS_NAM: i32 = 182;
+const ID_K6_NAMAHA: i32 = 183;
+const ID_K6_NADPIS_SUV: i32 = 184;
+const ID_K6_SUVIS: i32 = 185;
+const ID_K6_GRAF: i32 = 186;
 // ponuka ikony
 const PONUKA_OTVOR: i32 = 1;
 const PONUKA_KONIEC: i32 = 2;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
-const PRVKY_KARIET: [i32; 34] = [
+const PRVKY_KARIET: [i32; 42] = [
     ID_K1_NADPIS,
     ID_K1_KARTY,
     ID_K1_NADPIS2,
@@ -752,6 +762,7 @@ const PRVKY_KARIET: [i32; 34] = [
     ID_K3_OTVOR,
     ID_K3_NADPIS2,
     ID_K3_HLASENIA,
+    ID_K3_POZNAMKA,
     ID_K4_ZBERAC,
     ID_K4_SERVER,
     ID_K4_HLADAJ_POPIS,
@@ -772,6 +783,13 @@ const PRVKY_KARIET: [i32; 34] = [
     ID_K5_DRUH + 3,
     ID_K5_DRUH + 4,
     ID_K5_GRAF,
+    ID_K6_NADPIS,
+    ID_K6_ZHRNUTIE,
+    ID_K6_NADPIS_NAM,
+    ID_K6_NAMAHA,
+    ID_K6_NADPIS_SUV,
+    ID_K6_SUVIS,
+    ID_K6_GRAF,
 ];
 
 /// Zoznamy (ListView) okna.
@@ -779,7 +797,7 @@ const ZOZNAMY: [i32; 7] =
     [ID_K1_KARTY, ID_K1_AKT, ID_K2_MERANIA, ID_K3_VYSLEDKY, ID_K3_HLASENIA, ID_K4_DENNIK, ID_K4_STAT];
 
 /// Prvky s rámikom, ktorý kreslí okno (zoznamy, polia, graf).
-const S_RAMIKOM: [i32; 11] = [
+const S_RAMIKOM: [i32; 14] = [
     ID_K1_KARTY,
     ID_K1_AKT,
     ID_K2_MERANIA,
@@ -791,13 +809,23 @@ const S_RAMIKOM: [i32; 11] = [
     ID_K4_SP_POLE,
     ID_K4_SP_ZOZNAM,
     ID_K5_GRAF,
+    ID_K6_NAMAHA,
+    ID_K6_SUVIS,
+    ID_K6_GRAF,
 ];
 
 /// Názvy kariet.
-const KARTY: [&str; 5] =
-    ["Obrazy kariet a aktualizácie", "Merania teraz", "Výsledky meraní", "Grafy", "Denník a štatistiky"];
+const KARTY: [&str; 6] = [
+    "Obrazy kariet a aktualizácie",
+    "Merania teraz",
+    "Výsledky meraní",
+    "Grafy",
+    "Server zberača",
+    "Denník a štatistiky",
+];
 const KARTA_GRAFY: usize = 3;
-const KARTA_DENNIK: usize = 4;
+const KARTA_SERVER: usize = 4;
+const KARTA_DENNIK: usize = 5;
 
 /// Trieda hlavného okna (podľa nej druhé spustenie nájde bežiaci zberač).
 const TRIEDA: &str = "OrchideaZberacOkno";
@@ -818,6 +846,7 @@ fn karta_prvku(id: i32) -> Option<usize> {
         120..=129 => Some(1),
         130..=139 => Some(2),
         160..=179 => Some(KARTA_GRAFY),
+        180..=199 => Some(KARTA_SERVER),
         140..=159 => Some(KARTA_DENNIK),
         _ => None,
     }
@@ -844,6 +873,9 @@ pub struct Udaje {
 
 /// Veľkosť a čas zmeny súboru.
 type Znamka = Option<(u64, SystemTime)>;
+
+/// Nakreslený graf: veľkosť plochy, pre ktorú je nakreslený, a obraz.
+type ObrazGrafu = ((i32, i32), orchidea_pismo::Platno);
 
 /// Riadok denníka pre ľudí: čas, text („NN Názov“ namiesto MAC), krabička.
 type RiadokDennika = (String, String, Option<u32>);
@@ -904,6 +936,10 @@ struct Stav {
     grafy_cas: Option<Instant>,
     grafy: grafy::Udaje,
     graf: grafy::Druh,
+    /// Karta Server zberača: súbory dohľadu (podľa súboru), rozbor, kedy naposledy.
+    server_subory: HashMap<PathBuf, (Znamka, Vec<namaha::Minuta>)>,
+    server: namaha::Rozbor,
+    server_cas: Option<Instant>,
     /// Tmavý vzhľad (predvolený).
     tmava: bool,
     /// Výsledok nastavenia tmavého titulku (HRESULT, 0 = áno).
@@ -989,9 +1025,8 @@ thread_local! {
     static STAV: RefCell<Option<Stav>> = const { RefCell::new(None) };
     static VYSLEDOK_PRIECINKA: Cell<Option<Option<String>>> = const { Cell::new(None) };
     static VZHLAD: RefCell<Vzhlad> = RefCell::new(Vzhlad::novy(true));
-    /// Nakreslený graf: (veľkosť plochy, pre ktorú je nakreslený, obraz).
-    static GRAF: RefCell<((i32, i32), orchidea_pismo::Platno)> =
-        RefCell::new(((-1, -1), orchidea_pismo::Platno::nove(0, 0, 0)));
+    /// Nakreslené grafy podľa prvku: (veľkosť plochy, pre ktorú je nakreslený, obraz).
+    static GRAF: RefCell<HashMap<i32, ObrazGrafu>> = RefCell::new(HashMap::new());
     /// Pôvodné procedúry hlavičiek zoznamov (vlastné kreslenie hlavičky): hlavička → (procedúra, zoznam).
     static HLAVICKY: RefCell<HashMap<Hwnd, (isize, i32)>> = RefCell::new(HashMap::new());
 }
@@ -1377,6 +1412,7 @@ fn pouzi_temu(s: &mut Stav) {
         tema_prvku(prvok(s.hwnd, id), tmava, "Explorer");
     }
     tema_prvku(prvok(s.hwnd, ID_K3_VYBER), tmava, "CFD");
+    GRAF.with(|g| g.borrow_mut().clear());
     // SAFETY: naše okno – prekresliť všetko vrátane rámu a prvkov.
     unsafe {
         RedrawWindow(s.hwnd, std::ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME)
@@ -1484,9 +1520,9 @@ fn farba_prvku(m: u32, hdc: isize, h: Hwnd) -> isize {
         let p = v.p;
         let (popredie, pozadie) = match (m, id) {
             (_, ID_PAS_TEXT | ID_PAS_RADA) => (p.text, p.pas),
-            (_, ID_STAV) => (p.text_druhy, p.okno),
+            (_, ID_STAV | ID_K3_POZNAMKA) => (p.text_druhy, p.okno),
             (WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX, _) => (p.text, p.pole),
-            (_, ID_K4_SP_ZOZNAM) => (p.text, p.zoznam),
+            (_, ID_K4_SP_ZOZNAM | ID_K6_ZHRNUTIE) => (p.text, p.zoznam),
             _ => (p.text, p.okno),
         };
         // SAFETY: hdc patrí kresleniu prvku.
@@ -1732,9 +1768,10 @@ extern "system" fn graf_proc(h: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
                 let hdc = BeginPaint(h, &mut ps);
                 let mut r = Rect::default();
                 GetClientRect(h, &mut r);
+                let id = GetDlgCtrlID(h);
                 let hotovo = GRAF.with(|g| {
                     let g = g.try_borrow().ok()?;
-                    let (pre, obraz) = (&g.0, &g.1);
+                    let (pre, obraz) = g.get(&id)?;
                     if *pre != (r.r, r.b) || obraz.body.is_empty() {
                         return None;
                     }
@@ -1783,20 +1820,30 @@ fn poziadaj_graf(hlavne: Hwnd) {
     }
 }
 
-/// Nakreslí vybraný graf pre súčasnú veľkosť plochy (len keď je karta Grafy vidieť, inak neskôr).
+/// Nakreslí graf viditeľnej karty (Grafy alebo Server zberača) pre súčasnú veľkosť plochy; graf neviditeľnej
+/// karty sa nakreslí, až keď sa karta ukáže.
 fn vykresli_graf(s: &mut Stav) {
     GRAF_CAKA.store(false, Ordering::Relaxed);
-    let h = prvok(s.hwnd, ID_K5_GRAF);
+    let id = match s.karta {
+        KARTA_GRAFY => ID_K5_GRAF,
+        KARTA_SERVER => ID_K6_GRAF,
+        _ => return,
+    };
+    let h = prvok(s.hwnd, id);
     let mut r = Rect::default();
     // SAFETY: náš prvok.
     unsafe { GetClientRect(h, &mut r) };
-    if s.karta != KARTA_GRAFY || r.r <= 0 || r.b <= 0 {
-        GRAF.with(|g| g.borrow_mut().0 = (-1, -1));
+    if r.r <= 0 || r.b <= 0 {
         return;
     }
     let mierka = s.dpi.max(96) as f32 / 96.0;
-    let obraz = grafy::kresli(s.graf, &s.grafy, &paleta(), r.r as f32 / mierka, r.b as f32 / mierka, mierka);
-    GRAF.with(|g| *g.borrow_mut() = ((r.r, r.b), obraz));
+    let (w, v) = (r.r as f32 / mierka, r.b as f32 / mierka);
+    let obraz = if id == ID_K5_GRAF {
+        grafy::kresli(s.graf, &s.grafy, &paleta(), w, v, mierka)
+    } else {
+        grafy::kresli_server(&s.server.body_24h, &paleta(), w, v, mierka)
+    };
+    GRAF.with(|g| g.borrow_mut().insert(id, ((r.r, r.b), obraz)));
     // SAFETY: náš prvok – prekresliť (bez mazania pozadia, obraz pokryje všetko).
     unsafe { InvalidateRect(h, std::ptr::null(), 0) };
 }
@@ -2066,10 +2113,11 @@ fn rozloz(s: &mut Stav) {
     mv(ID_K2_NADPIS, px, py, pw, nad);
     mv(ID_K2_MERANIA, px, py + nad + k(2), pw, pv - nad - k(2));
     // karta 3
-    let h3 = ((pv - nad - k(46) - nad) * 3 / 5).max(k(120));
+    let h3 = ((pv - nad - k(46) - nad - k(22)) * 3 / 5).max(k(120));
     mv(ID_K3_NADPIS, px, py, pw, nad);
     mv(ID_K3_VYSLEDKY, px, py + nad + k(2), pw, h3);
-    let y3 = py + nad + k(2) + h3 + k(10);
+    mv(ID_K3_POZNAMKA, px, py + nad + k(2) + h3 + k(4), pw, k(18));
+    let y3 = py + nad + k(2) + h3 + k(30);
     mv(ID_K3_POPIS, px, y3 + k(4), k(70), k(22));
     mv(ID_K3_VYBER, px + k(72), y3, k(320), k(300));
     mv(ID_K3_OTVOR, px + k(402), y3 - k(1), k(200), k(30));
@@ -2080,7 +2128,20 @@ fn rozloz(s: &mut Stav) {
         mv(ID_K5_DRUH + i, px + i * k(164), py, k(158), k(30));
     }
     mv(ID_K5_GRAF, px, py + k(40), pw, pv - k(40));
-    // karta 5 – Denník a štatistiky: vľavo denník, vpravo štatistiky a spotreba
+    // karta Server zberača: hore zhrnutie, vľavo námaha a súvislosti, vpravo graf 24 h
+    let hz = k(104);
+    mv(ID_K6_NADPIS, px, py, pw, nad);
+    mv(ID_K6_ZHRNUTIE, px, py + nad + k(2), pw, hz);
+    let y6 = py + nad + k(2) + hz + k(10);
+    let lw6 = pw * 9 / 20;
+    let zvysok = py + pv - y6;
+    let hn = (zvysok - 2 * nad - k(10)) / 2;
+    mv(ID_K6_NADPIS_NAM, px, y6, lw6, nad);
+    mv(ID_K6_NAMAHA, px, y6 + nad + k(2), lw6, hn);
+    mv(ID_K6_NADPIS_SUV, px, y6 + nad + hn + k(10), lw6, nad);
+    mv(ID_K6_SUVIS, px, y6 + 2 * nad + hn + k(12), lw6, py + pv - (y6 + 2 * nad + hn + k(12)));
+    mv(ID_K6_GRAF, px + lw6 + k(14), y6, pw - lw6 - k(14), zvysok);
+    // karta Denník a štatistiky: vľavo denník, vpravo štatistiky a spotreba
     let lw = pw * 3 / 5 - k(8);
     let (rx, rw) = (px + lw + k(16), pw - lw - k(16));
     mv(ID_K4_ZBERAC, px, py, k(140), k(28));
@@ -2132,7 +2193,9 @@ fn vytvor_fonty(s: &mut Stav) {
     {
         let f = match id {
             ID_PAS_TEXT | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS | ID_K3_NADPIS2
-            | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP => fonty[F_TUCNE],
+            | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP | ID_K6_NADPIS | ID_K6_NADPIS_NAM | ID_K6_NADPIS_SUV => {
+                fonty[F_TUCNE]
+            }
             ID_K4_SP_ZOZNAM => fonty[F_PEVNE],
             _ => fonty[F_BEZNE],
         };
@@ -2158,7 +2221,7 @@ fn prepni(s: &mut Stav, karta: usize) {
     // SAFETY: naše okno – pás kariet a rámiky.
     unsafe { InvalidateRect(s.hwnd, std::ptr::null(), 1) };
     obnov(s, true);
-    if s.karta == KARTA_GRAFY {
+    if s.karta == KARTA_GRAFY || s.karta == KARTA_SERVER {
         vykresli_graf(s);
     }
 }
@@ -2452,6 +2515,8 @@ fn ukazovatele_zaznamu(s: &mut Stav, p: &Path) -> Vec<String> {
 fn obnov_k3(s: &mut Stav) {
     let dnes = dnes();
     let polozky = zoznam(s);
+    let hlasenia =
+        prehlad::hlasenia_krabiciek(&[s.prehlad.text.as_str(), s.prehlad_servera.text.as_str()], &polozky);
     // posledné dokončené meranie každej krabičky
     let mut stlpce = vec![("Ukazovateľ".to_string(), 190)];
     let mut krabicky = vec![None];
@@ -2520,6 +2585,51 @@ fn obnov_k3(s: &mut Stav) {
             .join("\n");
         t.pridaj(std::iter::once(nazov.to_string()).chain(bunky).collect(), styly, None, tip);
     }
+    // hodnotenie a „Prečo“ (pravidlá v prehlad::posudok; krabička bez dokončeného merania „–“)
+    let posudky: Vec<Option<prehlad::Posudok>> = polozky
+        .iter()
+        .zip(&hodnoty)
+        .map(|(z, v)| {
+            if v.first().is_none_or(|x| farby::bez_hodnoty(x)) {
+                return None;
+            }
+            let film = hlasenia
+                .iter()
+                .rfind(|h| h.krabicka == meno(z) && h.text.contains("FILM_VYSLEDOK"))
+                .map(|h| h.text.as_str());
+            Some(prehlad::posudok(&v[1..], film)).filter(|p| p.hodnotenie.is_some())
+        })
+        .collect();
+    let mut riadok_h = vec!["Hodnotenie".to_string()];
+    let mut styly_h = vec![Styl::TUCNE];
+    let mut riadok_p = vec!["Prečo".to_string()];
+    let mut styly_p = vec![Styl::TUCNE];
+    for p in &posudky {
+        match p.as_ref().and_then(|p| p.hodnotenie.map(|h| (h, p))) {
+            Some((h, p)) => {
+                riadok_h.push(h.text().into());
+                styly_h.push(farby::styl_hodnotenia(h));
+                riadok_p.push(p.preco.clone());
+                styly_p.push(Styl::BEZNY);
+            }
+            None => {
+                for (r, st) in [(&mut riadok_h, &mut styly_h), (&mut riadok_p, &mut styly_p)] {
+                    r.push("–".into());
+                    st.push(Styl::CHYBA_HODNOTY);
+                }
+            }
+        }
+    }
+    let tip = |nazov: &str, r: &[String]| {
+        std::iter::once(nazov.to_string())
+            .chain(stlpce.iter().skip(1).zip(&r[1..]).map(|((m, _), b)| format!("{m}: {b}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let tip_h = tip("Hodnotenie (automatické podľa pravidiel – nie je to meranie)", &riadok_h);
+    let tip_p = tip("Prečo", &riadok_p);
+    t.pridaj(riadok_h, styly_h, None, tip_h);
+    t.pridaj(riadok_p, styly_p, None, tip_p);
     if napln(s, ID_K3_VYSLEDKY, t) {
         prisposob_sirky(s, ID_K3_VYSLEDKY, 150, 420);
     }
@@ -2539,8 +2649,6 @@ fn obnov_k3(s: &mut Stav) {
     }
     s.zaznamy_k3 = zaznamy.into_iter().map(|x| (x.1, x.2)).collect();
     // hlásenia krabičiek (film A6, Domov A8)
-    let hlasenia =
-        prehlad::hlasenia_krabiciek(&[s.prehlad.text.as_str(), s.prehlad_servera.text.as_str()], &polozky);
     let mut t = Tabulka::default();
     for h in &hlasenia {
         let popis = prehlad::popis_filmu(&h.text);
@@ -2613,6 +2721,180 @@ fn obnov_grafy(s: &mut Stav, vynut: bool) {
     let u = grafy::zostav(&zariadenia, dnes(), &potvrdene);
     if u != s.grafy {
         s.grafy = u;
+        vykresli_graf(s);
+    }
+}
+
+/// Čas procesora pre ľudí: „850 ms“, „12,3 s“, „4,2 min“, „1,5 h“.
+fn cas_procesora(ms: f64) -> String {
+    let c = |v: f64| format!("{v:.1}").replace('.', ",");
+    if ms < 1000.0 {
+        format!("{ms:.0} ms")
+    } else if ms < 60_000.0 {
+        format!("{} s", c(ms / 1000.0))
+    } else if ms < 3_600_000.0 {
+        format!("{} min", c(ms / 60_000.0))
+    } else {
+        format!("{} h", c(ms / 3_600_000.0))
+    }
+}
+
+/// Karta Server zberača: súbory dohľadu posledných 7 dní (`_server\RRRR-MM-DD.txt`) najviac raz za minútu;
+/// zhrnutie, námaha činností, súvislosti a graf 24 h.
+fn obnov_server(s: &mut Stav, vynut: bool) {
+    if !vynut && s.server_cas.is_some_and(|c| c.elapsed().as_secs() < 60) {
+        return;
+    }
+    s.server_cas = Some(Instant::now());
+    let teraz = prehlad::miestny(prehlad::teraz_s());
+    let najstarsi = crate::dni_od_1970(teraz.0, teraz.1, teraz.2) - 7;
+    let priecinok = s.u.koren.join(namaha::PRIECINOK);
+    let mut subory: Vec<(prehlad::Den, PathBuf)> = std::fs::read_dir(&priecinok)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let d = namaha::den_suboru(&e.file_name().to_string_lossy())?;
+            (crate::dni_od_1970(d.0, d.1, d.2) >= najstarsi).then(|| (d, e.path()))
+        })
+        .collect();
+    subory.sort();
+    s.server_subory.retain(|p, _| subory.iter().any(|x| &x.1 == p));
+    let mut minuty = Vec::new();
+    for (den, p) in &subory {
+        let znamka =
+            std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+        if s.server_subory.get(p).is_none_or(|x| x.0 != znamka) {
+            let text = prehlad::citaj_koniec(p, 8 << 20).unwrap_or_default();
+            s.server_subory.insert(p.clone(), (znamka, namaha::rozober_den(*den, &text)));
+        }
+        if let Some((_, m)) = s.server_subory.get(p) {
+            minuty.extend(m.iter().cloned());
+        }
+    }
+    let r = namaha::rozbor(&minuty, teraz);
+    let (vety, zlepsit) = namaha::zhrnutie(&r);
+    let mut zhrnutie = vety.join(" ");
+    if !zlepsit.is_empty() {
+        zhrnutie += &format!("\r\n\r\nDá sa zlepšiť: {}.", zlepsit.join("; "));
+    } else if r.minut_7d > 0 {
+        zhrnutie += "\r\n\r\nDá sa zlepšiť: podľa pravidiel nič – žiadny prah nie je prekročený.";
+    }
+    nastav_ak_iny(s, ID_K6_ZHRNUTIE, zhrnutie);
+    // námaha činností: 24 h a 7 dní (najväčšia hore)
+    let mut cinnosti: Vec<String> = r.namaha_24h.iter().map(|n| n.cinnost.clone()).collect();
+    for n in &r.namaha_7d {
+        if !cinnosti.contains(&n.cinnost) {
+            cinnosti.push(n.cinnost.clone());
+        }
+    }
+    let mut t = Tabulka::default();
+    for (i, c) in cinnosti.iter().enumerate() {
+        let (a, b) =
+            (r.namaha_24h.iter().find(|n| &n.cinnost == c), r.namaha_7d.iter().find(|n| &n.cinnost == c));
+        let pct = |n: Option<&namaha::Namaha>| {
+            n.map_or("–".into(), |n| format!("{:.1} %", n.podiel).replace('.', ","))
+        };
+        let ms = |n: Option<&namaha::Namaha>| n.map_or("–".into(), |n| cas_procesora(n.ms));
+        let styl = if i == 0 { Styl::TUCNE } else { Styl::BEZNY };
+        t.pridaj(
+            vec![namaha::nazov_cinnosti(c), pct(a), ms(a), pct(b), ms(b)],
+            vec![styl; 5],
+            None,
+            format!("{} – {c}", namaha::nazov_cinnosti(c)),
+        );
+    }
+    if t.riadky.is_empty() {
+        t.pridaj(
+            vec!["zatiaľ bez údajov – server ich začne zapisovať po aktualizácii".into()],
+            vec![Styl::CHYBA_HODNOTY],
+            None,
+            String::new(),
+        );
+    }
+    napln(s, ID_K6_NAMAHA, t);
+    // súvislosti
+    let c1 = |v: f64| format!("{v:.1}").replace('.', ",");
+    let mut t = Tabulka::default();
+    let mut riadok = |nazov: &str, hodnota: String, styl: Styl| {
+        t.pridaj(
+            vec![nazov.into(), hodnota.clone()],
+            vec![Styl::TUCNE, styl],
+            None,
+            format!("{nazov}: {hodnota}"),
+        );
+    };
+    if r.minut_7d == 0 {
+        riadok(
+            "Údaje",
+            "zatiaľ bez údajov – server ich začne zapisovať po aktualizácii".into(),
+            Styl::CHYBA_HODNOTY,
+        );
+    } else {
+        riadok("Minút údajov", format!("{} za 24 h · {} za 7 dní", r.minut_24h, r.minut_7d), Styl::BEZNY);
+        riadok(
+            "Vyťaženie procesora (24 h)",
+            format!("priemer {} %, najviac {:.0} %", c1(r.cpu_priemer), r.cpu_max),
+            Styl::BEZNY,
+        );
+        let pricina = r
+            .priciny_spiciek
+            .iter()
+            .map(|(c, n)| format!("{} {n}×", namaha::nazov_cinnosti(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        riadok(
+            &format!("Špičky nad {:.0} % (24 h)", namaha::SPICKA_CPU),
+            if r.spicky == 0 {
+                "žiadne".into()
+            } else {
+                format!("{} min – príčina: {pricina}", r.spicky)
+            },
+            if r.spicky == 0 { Styl::ton(Ton::Uspech) } else { Styl::BEZNY },
+        );
+        riadok(
+            "Čakanie na kartu (iowait)",
+            format!("priemer {} %", c1(r.iowait_priemer)),
+            if r.iowait_priemer > namaha::IOWAIT_VELA { Styl::ton(Ton::Chyba) } else { Styl::BEZNY },
+        );
+        riadok(
+            "Teplota (24 h)",
+            match (r.teplota_priemer, r.teplota_max) {
+                (Some(a), Some(m)) => format!("priemer {:.0} °C, najviac {} °C", a, c1(m)),
+                _ => "–".into(),
+            },
+            r.teplota_max.map_or(Styl::CHYBA_HODNOTY, farby::styl_teploty),
+        );
+        riadok(
+            "Teplota a záťaž",
+            match r.korelacia {
+                Some(k) if k >= namaha::KORELACIA_SILNA => {
+                    format!("r = {:.2} – teplota sleduje záťaž", k).replace('.', ",")
+                }
+                Some(k) => format!("r = {:.2} – takmer nesúvisia", k).replace('.', ","),
+                None => "– (málo údajov)".into(),
+            },
+            Styl::BEZNY,
+        );
+        riadok(
+            "Zápis na kartu",
+            format!("{} MB za deň", c1(r.zapis_mb_den)),
+            if r.zapis_mb_den > namaha::ZAPIS_VELA_MB_DEN { Styl::ton(Ton::Jantar) } else { Styl::BEZNY },
+        );
+        riadok("Sieť", format!("{} MB za deň", c1(r.siet_mb_den)), Styl::BEZNY);
+        riadok(
+            "Voľná pamäť (najmenej, 7 dní)",
+            r.pamat_min_mb.map_or("–".into(), |p| format!("{p:.0} MB")),
+            if r.pamat_min_mb.is_some_and(|p| p < namaha::PAMAT_MALO_MB) {
+                Styl::ton(Ton::Chyba)
+            } else {
+                Styl::BEZNY
+            },
+        );
+    }
+    napln(s, ID_K6_SUVIS, t);
+    if r != s.server {
+        s.server = r;
         vykresli_graf(s);
     }
 }
@@ -2767,6 +3049,7 @@ fn obnov(s: &mut Stav, vynut: bool) {
         1 => obnov_k2(s),
         2 => obnov_k3(s),
         KARTA_GRAFY => obnov_grafy(s, vynut),
+        KARTA_SERVER => obnov_server(s, vynut),
         _ => obnov_k4(s, vynut),
     }
     let c = crate::cas();
@@ -3171,7 +3454,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
             unsafe {
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 let mm = &mut *(lp as *mut MinMaxInfo);
-                mm.min_sledovanie = Bod { x: skaluj(860, dpi), y: skaluj(580, dpi) };
+                mm.min_sledovanie = Bod { x: skaluj(940, dpi), y: skaluj(600, dpi) };
             }
             0
         }
@@ -3307,7 +3590,16 @@ fn skuska(hwnd: Hwnd) {
     for i in 0..pocet(v) {
         println!("okno: karta 3 – {}: {} | {}", bunka(v, i, 0), bunka(v, i, 1), bunka(v, i, 2));
     }
-    over(pocet(v) == prehlad::UKAZOVATELE.len() + 1, format!("karta 3 – riadkov {}", pocet(v)));
+    over(pocet(v) == prehlad::UKAZOVATELE.len() + 3, format!("karta 3 – riadkov {}", pocet(v)));
+    let hodnotenie = (0..pocet(v)).find(|&i| bunka(v, i, 0) == "Hodnotenie");
+    if let Some(i) = hodnotenie {
+        let (a, b) = (bunka(v, i, 1), bunka(v, i, 2));
+        over(
+            a == "Super"
+                && styl_bunky(ID_K3_VYSLEDKY, i, 1) == farby::styl_hodnotenia(prehlad::Hodnotenie::Super),
+            format!("karta 3 – hodnotenie: 01 {a}, 02 {b} · prečo 01: {}", bunka(v, i + 1, 1)),
+        );
+    }
     let hevc = (0..pocet(v)).find(|&i| bunka(v, i, 0) == "HEVC 1080p, 4 vlákna");
     if let Some(i) = hevc {
         let (a, b) = (styl_bunky(ID_K3_VYSLEDKY, i, 1), styl_bunky(ID_K3_VYSLEDKY, i, 2));
@@ -3339,7 +3631,8 @@ fn skuska(hwnd: Hwnd) {
         unsafe { GetClientRect(zoznam_hwnd(ID_K5_GRAF), &mut r) };
         let (pre, body) = GRAF.with(|g| {
             let g = g.borrow();
-            (g.0, [1, 2].map(|c| grafy::body_farby(&g.1, paleta().zariadenie(c))))
+            let Some((pre, obraz)) = g.get(&ID_K5_GRAF) else { return ((-1, -1), [0, 0]) };
+            (*pre, [1, 2].map(|c| grafy::body_farby(obraz, paleta().zariadenie(c))))
         });
         let ma = s_stavom(|s| grafy::ma_udaje(*druh, &s.grafy)).unwrap_or(false);
         let ok =
@@ -3357,47 +3650,82 @@ fn skuska(hwnd: Hwnd) {
     })
     .unwrap_or_default();
     over(krivky.len() >= 2, format!("karta Grafy – krivky teploty: {}", krivky.join(", ")));
-    // karta 5: denník, hľadanie, štatistika, spotreba
+    // karta Server zberača: zhrnutie, námaha, súvislosti, graf 24 h
+    s_stavom(|s| prepni(s, KARTA_SERVER));
+    let zhrnutie = text(zoznam_hwnd(ID_K6_ZHRNUTIE));
+    println!("okno: karta Server – zhrnutie: {}", zhrnutie.replace("\r\n", " "));
+    over(zhrnutie.starts_with("Najviac námahy: "), "karta Server – zhrnutie pre človeka".into());
+    let nm = zoznam_hwnd(ID_K6_NAMAHA);
+    for i in 0..pocet(nm) {
+        println!(
+            "okno: karta Server – námaha: {} · {} · {}",
+            bunka(nm, i, 0),
+            bunka(nm, i, 1),
+            bunka(nm, i, 2)
+        );
+    }
+    over(
+        pocet(nm) > 0 && bunka(nm, 0, 0) == "sťahovanie z GitHubu",
+        format!("karta Server – najväčšia námaha hore: {}", bunka(nm, 0, 0)),
+    );
+    let sv = zoznam_hwnd(ID_K6_SUVIS);
+    for i in 0..pocet(sv) {
+        println!("okno: karta Server – {}: {}", bunka(sv, i, 0), bunka(sv, i, 1));
+    }
+    let (pre, body) = GRAF.with(|g| {
+        let g = g.borrow();
+        let Some((pre, obraz)) = g.get(&ID_K6_GRAF) else { return ((-1, -1), 0) };
+        (*pre, grafy::body_farby(obraz, paleta().zariadenia[0]))
+    });
+    over(
+        pre.0 > 0 && body > 0,
+        format!("karta Server – graf 24 h: {}×{} bodov, čiara vyťaženia {body} bodov", pre.0, pre.1),
+    );
+    // karta Denník: denník, hľadanie, štatistika, spotreba
     s_stavom(|s| prepni(s, KARTA_DENNIK));
     let d = zoznam_hwnd(ID_K4_DENNIK);
-    over(pocet(d) > 0, format!("karta 5 – denník zberača {} riadkov", pocet(d)));
+    over(pocet(d) > 0, format!("karta Denník – denník zberača {} riadkov", pocet(d)));
     nastav_text(zoznam_hwnd(ID_K4_HLADAJ), "zlyhala");
     s_stavom(obnov_dennik);
     over(
         pocet(d) > 0 && (0..pocet(d)).all(|i| bunka(d, i, 1).contains("zlyhala")),
-        format!("karta 5 – hľadanie „zlyhala“: {} riadkov", pocet(d)),
+        format!("karta Denník – hľadanie „zlyhala“: {} riadkov", pocet(d)),
     );
     over(
         styl_bunky(ID_K4_DENNIK, 0, 1) == Styl::ton(Ton::Chyba),
-        "karta 5 – riadok so zlyhaním červeno a tučne".into(),
+        "karta Denník – riadok so zlyhaním červeno a tučne".into(),
     );
     nastav_text(zoznam_hwnd(ID_K4_HLADAJ), "");
     prikaz(hwnd, ID_K4_SERVER, 0);
     over(
         pocet(d) > 0,
-        format!("karta 5 – denník servera {} riadkov: {}", pocet(d), bunka(d, pocet(d).saturating_sub(1), 1)),
+        format!(
+            "karta Denník – denník servera {} riadkov: {}",
+            pocet(d),
+            bunka(d, pocet(d).saturating_sub(1), 1)
+        ),
     );
     let mac = (0..pocet(d)).any(|i| bunka(d, i, 1).contains("02-00-00-00-00-0"));
-    over(!mac, "karta 5 – denník bez MAC adries (krabičky ako „NN Názov“)".into());
+    over(!mac, "karta Denník – denník bez MAC adries (krabičky ako „NN Názov“)".into());
     prikaz(hwnd, ID_K4_ZBERAC, 0);
     let st = zoznam_hwnd(ID_K4_STAT);
     over(
         pocet(st) > 0,
-        format!("karta 5 – štatistika {}: {} meraní {}", pocet(st), bunka(st, 0, 0), bunka(st, 0, 1)),
+        format!("karta Denník – štatistika {}: {} meraní {}", pocet(st), bunka(st, 0, 0), bunka(st, 0, 1)),
     );
-    println!("okno: karta 5 – {}", text(zoznam_hwnd(ID_K4_DNES)));
+    println!("okno: karta Denník – {}", text(zoznam_hwnd(ID_K4_DNES)));
     nastav_text(zoznam_hwnd(ID_K4_SP_POLE), "37");
     let r = s_stavom(uloz_spotrebu);
     over(
         matches!(&r, Some(Ok(t)) if t.ends_with("týždeň 37 %")),
-        format!("karta 5 – spotreba uložená: {r:?}"),
+        format!("karta Denník – spotreba uložená: {r:?}"),
     );
     nastav_text(zoznam_hwnd(ID_K4_SP_POLE), "150");
     let r = s_stavom(uloz_spotrebu);
-    over(matches!(r, Some(Err(_))), "karta 5 – 150 % odmietnuté".into());
+    over(matches!(r, Some(Err(_))), "karta Denník – 150 % odmietnuté".into());
     over(
         text(zoznam_hwnd(ID_K4_SP_ZOZNAM)).contains("týždeň 37 %"),
-        "karta 5 – uložená spotreba je v zozname".into(),
+        "karta Denník – uložená spotreba je v zozname".into(),
     );
     // vzhľad: svetlý a späť tmavý – uloží sa do nastavenia, priečinok ostane
     let nastavenie = || subor_nastavenia().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
@@ -3412,7 +3740,8 @@ fn skuska(hwnd: Hwnd) {
         format!("vzhľad – svetlý: pozadie #{:06X}, uložené tema=svetla, priecinok ostal", svetla.zoznam),
     );
     s_stavom(|s| prepni(s, KARTA_GRAFY));
-    let body = GRAF.with(|g| grafy::body_farby(&g.borrow().1, svetla.zariadenie(1)));
+    let body = GRAF
+        .with(|g| g.borrow().get(&ID_K5_GRAF).map_or(0, |x| grafy::body_farby(&x.1, svetla.zariadenie(1))));
     over(body > 0, format!("vzhľad – graf vo svetlom režime: farba 01 {body} bodov"));
     prikaz(hwnd, ID_TEMA_TMAVA, 0);
     over(
@@ -3521,7 +3850,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         let tb = w("TaskbarCreated");
         TASKBAR_CREATED.store(RegisterWindowMessageW(tb.as_ptr()), Ordering::Relaxed);
         let styl = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-        let mut r = Rect { l: 0, t: 0, r: skaluj(1100, dpi), b: skaluj(720, dpi) };
+        let mut r = Rect { l: 0, t: 0, r: skaluj(1160, dpi), b: skaluj(740, dpi) };
         AdjustWindowRectExForDpi(&mut r, styl, 0, WS_EX_CONTROLPARENT, dpi);
         let nazov = w(&u.nazov);
         let hwnd = CreateWindowExW(
@@ -3562,6 +3891,15 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         // karta 3
         nadpis(ID_K3_NADPIS, "Posledné dokončené meranie (HOTOVÉ) každej krabičky");
         zoznam_novy(hwnd, ID_K3_VYSLEDKY, true);
+        prvok_novy(
+            hwnd,
+            "STATIC",
+            "Hodnotenie je automatické podľa pravidiel (teplota, výkon, zhoda, zvuk, chyby) – nie je to meranie. \
+             Celý text „Prečo“ ukáže tip nad riadkom alebo Ctrl+C.",
+            SS_NOPREFIX | SS_ENDELLIPSIS,
+            0,
+            ID_K3_POZNAMKA,
+        );
         prvok_novy(hwnd, "STATIC", "Krabička:", SS_NOPREFIX, 0, ID_K3_POPIS);
         prvok_novy(
             hwnd,
@@ -3582,6 +3920,14 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             tlacidlo(hwnd, nazov, ID_K5_DRUH + i as i32, if i == 0 { WS_GROUP } else { 0 });
         }
         prvok_novy(hwnd, TRIEDA_GRAFU, "", 0, 0, ID_K5_GRAF);
+        // karta Server zberača
+        nadpis(ID_K6_NADPIS, "Zhrnutie pre človeka – automatický rozbor podľa pravidiel (nie je to meranie)");
+        prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_K6_ZHRNUTIE);
+        nadpis(ID_K6_NADPIS_NAM, "Námaha činností – čas procesora zberača na serveri");
+        zoznam_novy(hwnd, ID_K6_NAMAHA, true);
+        nadpis(ID_K6_NADPIS_SUV, "Súvislosti");
+        zoznam_novy(hwnd, ID_K6_SUVIS, true);
+        prvok_novy(hwnd, TRIEDA_GRAFU, "", 0, 0, ID_K6_GRAF);
         // karta Denník a štatistiky
         tlacidlo(hwnd, "Denník zberača", ID_K4_ZBERAC, WS_GROUP);
         tlacidlo(hwnd, "Denník servera", ID_K4_SERVER, 0);
@@ -3649,6 +3995,9 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 grafy_cas: None,
                 grafy: grafy::Udaje::default(),
                 graf: grafy::DRUHY[0].0,
+                server_subory: HashMap::new(),
+                server: namaha::Rozbor::default(),
+                server_cas: None,
                 tmava,
                 titulok: -1,
                 zaciatok_s,
@@ -3656,7 +4005,18 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             })
         });
         s_stavom(|s| {
-            let stlpce: [(i32, &[(&str, i32)]); 6] = [
+            let stlpce: [(i32, &[(&str, i32)]); 8] = [
+                (
+                    ID_K6_NAMAHA,
+                    &[
+                        ("Činnosť", 210),
+                        ("24 h – podiel", 95),
+                        ("24 h – procesor", 105),
+                        ("7 dní – podiel", 95),
+                        ("7 dní – procesor", 105),
+                    ],
+                ),
+                (ID_K6_SUVIS, &[("Ukazovateľ", 200), ("Hodnota", 420)]),
                 (
                     ID_K1_KARTY,
                     &[
