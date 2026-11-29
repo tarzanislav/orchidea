@@ -517,7 +517,7 @@ fn main() {
                 // chvíli (nebeží synchronizácia, krabičky 30 s mlčia); inak počká a skúsi o 5 s
                 if cfg!(windows) && aktualizacia::pripravena_verzia(&z.ponuky).is_some() {
                     if pri_starte && !aktualizacia::ziadost_instalacie() {
-                        aktualizacia::ziadaj_instalaciu();
+                        aktualizacia::ziadaj_pri_starte();
                     }
                     if aktualizacia::ziadost_instalacie()
                         && aktualizacia::bezpecna_chvila()

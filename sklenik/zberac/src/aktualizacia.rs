@@ -414,6 +414,8 @@ mod skusky {
 /// - Inštalácia sa spustí po kliknutí ([`ziadaj_instalaciu`]) alebo pri štarte, **len v bezpečnej chvíli**
 ///   ([`bezpecna_chvila`]): nebeží synchronizácia a žiadna krabička neposlala správu posledných 30 s.
 static ZIADOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Inštaláciu žiadal používateľ kliknutím v okne (nová verzia sa otvorí s oknom).
+static KLIKNUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SYNCHRONIZACIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Čas poslednej správy krabičky (sekundy od 1970), 0 = žiadna.
 static POSLEDNA_SPRAVA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -473,9 +475,22 @@ pub fn pripravena_verzia(ponuky: &Ponuky) -> Option<String> {
 }
 
 /// Okno: používateľ klikol na „Nainštalovať teraz“ – zberač sa vymení v najbližšej bezpečnej chvíli.
+#[cfg_attr(not(windows), allow(dead_code))] // volá okno zberača (len Windows)
 pub fn ziadaj_instalaciu() {
+    KLIKNUTE.store(true, std::sync::atomic::Ordering::Relaxed);
+    ziadaj_pri_starte();
+}
+
+/// Pri štarte zberača: pripravená verzia sa nainštaluje v najbližšej bezpečnej chvíli (bez kliknutia – nová
+/// verzia sa potom spustí rovnako ako táto, napr. skrytá po prihlásení).
+pub fn ziadaj_pri_starte() {
     ZIADOST.store(true, std::sync::atomic::Ordering::Relaxed);
     nastav_stav(Some("inštalácia novej verzie čaká na vhodnú chvíľu (keď neprebieha prenos)".into()));
+}
+
+/// Argumenty nového zberača: rovnaké ako tohto, po kliknutí v okne bez `--skryte` (používateľ chce okno vidieť).
+fn argumenty_noveho(argumenty: impl Iterator<Item = String>, kliknute: bool) -> Vec<String> {
+    argumenty.filter(|a| !(kliknute && a == "--skryte")).collect()
 }
 
 /// Žiada sa inštalácia (kliknutím)?
@@ -542,7 +557,8 @@ pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Result<(), String> {
         exe.parent().ok_or("priečinok zberača")?.to_path_buf(),
         exe.file_name().ok_or("meno zberača")?.to_string_lossy().to_string(),
     );
-    let argumenty: Vec<String> = std::env::args().skip(1).collect();
+    let argumenty =
+        argumenty_noveho(std::env::args().skip(1), KLIKNUTE.load(std::sync::atomic::Ordering::Relaxed));
     let skript = priecinok.join(SKRIPT_VYMENY);
     std::fs::write(&skript, skript_vymeny(std::process::id(), &meno, &novy, &argumenty))
         .map_err(|e| format!("príkazový súbor výmeny sa nedá zapísať: {e}"))?;
@@ -599,6 +615,13 @@ mod r272 {
         assert!(t.contains("start \"\" \"orchidea-zberac.exe\" \"--priecinok\" \"D:\\M\"\r\n"));
         assert!(!t.contains("timeout"), "timeout bez konzoly nefunguje");
         assert!(t.lines().all(|r| !r.is_empty()));
+    }
+
+    #[test]
+    fn po_kliknuti_nova_verzia_s_oknom() {
+        let a = || ["--skryte".to_string(), "--priecinok".into(), "D:\\M".into()].into_iter();
+        assert_eq!(argumenty_noveho(a(), false), vec!["--skryte", "--priecinok", "D:\\M"]);
+        assert_eq!(argumenty_noveho(a(), true), vec!["--priecinok", "D:\\M"]);
     }
 
     #[test]
