@@ -3594,8 +3594,11 @@ pub fn spusti() {
                 if film.bezi() || krok == crate::prehravac::Krok::ObnovObrazovku {
                     posledna_aktivita = Instant::now();
                 }
+                // výsledok skúšky prehráva až po HOTOVÉ merania – do záznamu sa nedostane, preto aj zberaču
+                // (riadok v denníku servera a v _prehlad.txt na PC)
                 for t in hlasenia {
                     hlas(&t);
+                    crate::zber::hlasenie(&t);
                 }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
@@ -3619,6 +3622,7 @@ pub fn spusti() {
                 let (krok, hlasenia) = tv_domov.krok(smie_tv);
                 for t in hlasenia {
                     hlas(&t);
+                    crate::zber::hlasenie(&t);
                 }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
