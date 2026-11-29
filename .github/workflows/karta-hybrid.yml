@@ -85,25 +85,9 @@ jobs:
       - name: Kód Zapisovača na riedkom disku 64 GB + nezávislá kontrola
         run: |
           rustup toolchain install
-          d="$PWD/disk64.img"
-          SADIC_ZIP="$PWD/karta-hybrid.zip" SADIC_DISK="$d" SADIC_DISK_B=64000000000 \
-            cargo test --locked --release -p sklenik-sadic -- --ignored --nocapture karta_s_hybridom_zo_zip \
-            | grep -E "^KARTA|test result: ok. 1"
-          sfdisk -l "$d" | tail -2
-          st=$(sfdisk -d "$d" | sed -n 's/.*disk64.img2 : start= *\([0-9]*\),.*/\1/p')
-          test -n "$st"
-          o=$((st * 512))
-          minfo -i "$d@@$o" :: | grep -E 'disk label="ORCHIDEA   "'
-          l=$(sudo losetup -o "$o" -f --show "$d")
-          sudo fsck.fat -n "$l" | tail -1
-          sudo mkdir -p /mnt/r278 && sudo mount -t vfat -o ro "$l" /mnt/r278
-          cmp /mnt/r278/HYBRID/debian13-arm64.sqfs vystup/HYBRID/debian13-arm64.sqfs
-          [ ! -f vystup/HYBRID/balicky-verzie.txt ] || cmp /mnt/r278/HYBRID/balicky-verzie.txt vystup/HYBRID/balicky-verzie.txt
-          sudo umount /mnt/r278 && sudo losetup -d "$l"
-          echo "- druhý oddiel od sektora $st: fsck.fat bez chýb, hybridný obraz po bajtoch zhodný (jadro vfat)" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-          rm -f "$d"
+          bash nastroje/kontrola_karty_hybrid.sh "$PWD/karta-hybrid.zip" vystup/HYBRID "ZIP z behu"
       - uses: actions/upload-artifact@v4
+        id: nahranie
         with:
           name: sklenik-rpi-hybrid
           path: |
@@ -111,3 +95,8 @@ jobs:
             vystup/HYBRID/
           retention-days: 7
           compression-level: 1
+      - name: Skutočný artefakt z GitHubu (presne ten ZIP, ktorý stiahne vlastník) cez kód Zapisovača
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.nahranie.outputs.artifact-id }}/zip" > artefakt.zip
+          unzip -l artefakt.zip | tee -a "$GITHUB_STEP_SUMMARY"
+          bash nastroje/kontrola_karty_hybrid.sh "$PWD/artefakt.zip" vystup/HYBRID "artefakt sklenik-rpi-hybrid z GitHubu"

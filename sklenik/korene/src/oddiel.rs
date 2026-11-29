@@ -254,12 +254,28 @@ pub fn vytvor<D: Read + Write + Seek>(
     menovka: &[u8; 11],
     synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
 ) -> Result<Zaznam, String> {
+    vytvor_s(disk, sektorov, cislo_zvazku, menovka, &mut |_, _| {}, synchronizuj)
+}
+
+/// Ako [`vytvor`], ale `pred_tabulkou` dostane naformátovaný oddiel **skôr, než sa zapíše záznam do tabuľky
+/// oddielov** – súbory (napr. hybridný obraz, R278) sa tak zapíšu, kým oddiel nikto nevidí: Windows ho nepripojí
+/// a nič doň nezapíše skôr (29. 11. 2026: karta s prázdnym druhým oddielom, len System Volume Information).
+pub fn vytvor_s<D: Read + Write + Seek>(
+    disk: &mut D,
+    sektorov: u64,
+    cislo_zvazku: u32,
+    menovka: &[u8; 11],
+    pred_tabulkou: &mut dyn FnMut(&mut D, &Zaznam),
+    synchronizuj: &mut dyn FnMut(&mut D) -> io::Result<()>,
+) -> Result<Zaznam, String> {
     let mbr = citaj_sektor(disk, 0).map_err(|e| format!("čítanie sektora 0: {e}"))?;
     let z = novy_oddiel(&mbr, sektorov)?;
     let f = rozvrh(u64::from(z.dlzka), z.zaciatok)?;
     naformatuj(disk, u64::from(z.zaciatok) * SEKTOR, &f, cislo_zvazku, menovka)
         .and_then(|()| synchronizuj(disk))
         .map_err(|e| format!("zápis FAT32: {e}"))?;
+    pred_tabulkou(disk, &z);
+    synchronizuj(disk).map_err(|e| format!("zápis súborov: {e}"))?;
     // sektor 0 sa znova prečíta tesne pred zápisom – zapíše sa len doplnený záznam
     let mbr2 = citaj_sektor(disk, 0).map_err(|e| format!("čítanie sektora 0: {e}"))?;
     if mbr2 != mbr {
@@ -449,14 +465,15 @@ fn dos_cas(unix_s: i64) -> (u16, u16) {
 /// R278: zapíše `subory` na **čerstvo vytvorený** druhý oddiel ([`vytvor`] – koreňový priečinok len s menovkou):
 /// priečinky (jeden klaster), súbory súvislo za sebou od klastra 3, reťaze v oboch FAT, dlhé mená VFAT, FSInfo.
 /// Obsah `i`-teho súboru zapíše `obsah(i, zapisovac)` (presne `dlzka` bajtov). Disk sa zapisuje po celých
-/// sektoroch. Vráti zapísané bajty súborov.
+/// sektoroch. Priečinky, obe FAT a FSInfo sa po zápise prečítajú späť a porovnajú. Vráti posun začiatku každého
+/// súboru na disku v bajtoch (súvislé údaje; prázdny súbor 0).
 pub fn zapis_subory<D: Read + Write + Seek>(
     disk: &mut D,
     z: &Zaznam,
     unix_s: i64,
     subory: &[SuborNaOddiel],
     obsah: &mut dyn FnMut(usize, &mut dyn Write) -> io::Result<()>,
-) -> Result<u64, String> {
+) -> Result<Vec<u64>, String> {
     let f = rozvrh(u64::from(z.dlzka), z.zaciatok)?;
     let zaklad = u64::from(z.zaciatok) * SEKTOR;
     let klaster_b = u64::from(f.na_klaster) * SEKTOR;
@@ -490,7 +507,8 @@ pub fn zapis_subory<D: Read + Write + Seek>(
         return Err("súbory sa na druhý oddiel nezmestia".into());
     }
     // obsah súborov
-    let mut spolu = 0;
+    let mut posuny = vec![0u64; subory.len()];
+    let mut na_kontrolu: Vec<(u64, Vec<u8>)> = Vec::new();
     for (i, s) in subory.iter().enumerate() {
         if s.dlzka == 0 {
             continue;
@@ -502,7 +520,7 @@ pub fn zapis_subory<D: Read + Write + Seek>(
             return Err(format!("{}: zapísaných {} B z {}", s.cesta, w.zapisane, s.dlzka));
         }
         w.vyprazdni(true).map_err(|e| format!("{}: {e}", s.cesta))?;
-        spolu += s.dlzka;
+        posuny[i] = posun(klaster_suboru[i]);
     }
     // tabuľky FAT: 0 médium, 1 a 2 (koreň) koniec, priečinky koniec, súbory reťaz
     let mut fat = vec![0u32; dalsi as usize];
@@ -525,6 +543,7 @@ pub fn zapis_subory<D: Read + Write + Seek>(
         disk.seek(SeekFrom::Start(t))
             .and_then(|_| disk.write_all(&fat_b))
             .map_err(|e| format!("FAT: {e}"))?;
+        na_kontrolu.push((t, fat_b.clone()));
     }
     // priečinky: koreň (klaster 2, menovka) a podpriečinky
     let cas = dos_cas(unix_s);
@@ -569,6 +588,7 @@ pub fn zapis_subory<D: Read + Write + Seek>(
         disk.seek(SeekFrom::Start(posun(klaster)))
             .and_then(|_| disk.write_all(&b))
             .map_err(|e| format!("priečinok: {e}"))?;
+        na_kontrolu.push((posun(klaster), b));
     }
     // FSInfo: voľné klastre a ďalší voľný
     let mut fi = fsinfo(&f);
@@ -578,9 +598,20 @@ pub fn zapis_subory<D: Read + Write + Seek>(
         disk.seek(SeekFrom::Start(zaklad + s * SEKTOR))
             .and_then(|_| disk.write_all(&fi))
             .map_err(|e| format!("FSInfo: {e}"))?;
+        na_kontrolu.push((zaklad + s * SEKTOR, fi.to_vec()));
     }
     disk.flush().map_err(|e| e.to_string())?;
-    Ok(spolu)
+    // kontrola čítaním: tabuľky FAT, priečinky a FSInfo musia byť na disku presne tak, ako sa zapísali
+    for (kde, ocakavane) in &na_kontrolu {
+        let mut b = vec![0u8; ocakavane.len()];
+        disk.seek(SeekFrom::Start(*kde))
+            .and_then(|_| disk.read_exact(&mut b))
+            .map_err(|e| format!("kontrola čítaním: {e}"))?;
+        if b != *ocakavane {
+            return Err(format!("kontrola čítaním: na {} MiB je iný obsah, než sa zapísal", kde >> 20));
+        }
+    }
+    Ok(posuny)
 }
 
 /// Menovka zväzku zo zavádzacieho sektora oddielu (pre záznam menovky v koreni).
@@ -683,7 +714,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(sync, 2, "synchronizácia po FAT32 a po tabuľke");
+        assert_eq!(sync, 3, "synchronizácia po FAT32, po súboroch (pred tabuľkou) a po tabuľke");
         let posun = u64::from(z.zaciatok) * 512;
         let f = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
         assert_eq!(disk.citaj(posun, 512), zavadzaci_sektor(&f, 7, MENOVKA_KARTY));
@@ -730,12 +761,12 @@ mod tests {
         ];
         let obsah =
             |i: usize, n: u64| -> Vec<u8> { (0..n).map(|j| ((j * 7 + i as u64 * 13) % 251) as u8).collect() };
-        let spolu = zapis_subory(&mut f, &z, 1_795_966_920, &subory, &mut |i, w| {
+        let posuny = zapis_subory(&mut f, &z, 1_795_966_920, &subory, &mut |i, w| {
             w.write_all(&obsah(i, subory[i].dlzka))
         })
         .unwrap();
         f.sync_all().unwrap();
-        println!("SUBORY spolu={spolu}");
+        println!("SUBORY spolu={} posuny={posuny:?}", subory.iter().map(|s| s.dlzka).sum::<u64>());
         if let Ok(d) = std::env::var("SKLENIK_ODDIEL_VZORY") {
             for (i, s) in subory.iter().enumerate() {
                 let p = std::path::Path::new(&d).join(s.cesta.replace('/', "__"));
@@ -801,6 +832,27 @@ mod tests {
     }
 
     #[test]
+    fn subory_pred_zaznamom_v_tabulke() {
+        // R278: kým sa zapisujú súbory, druhý oddiel ešte nie je v tabuľke (Windows ho nepripojí)
+        let sektorov: u64 = 4_194_304 + 532_480 + 8192;
+        let mut disk = Riedky::default();
+        disk.zapis(0, &mbr_karty());
+        let mut videne = None;
+        let z = vytvor_s(
+            &mut disk,
+            sektorov,
+            7,
+            MENOVKA_KARTY,
+            &mut |d, _| videne = Some(citaj_sektor(d, 0).unwrap()[462..478].to_vec()),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(videne, Some(vec![0u8; 16]), "počas zápisu súborov je záznam 2 v tabuľke prázdny");
+        assert_ne!(citaj_sektor(&mut disk, 0).unwrap()[462..478], [0u8; 16]);
+        assert_eq!(z.zaciatok, 532_480);
+    }
+
+    #[test]
     fn kratke_a_dlhe_mena() {
         assert!(je_kratke("HYBRID") && je_kratke("README.TXT") && !je_kratke("debian13-arm64.sqfs"));
         assert_eq!(&kratke_meno("HYBRID", &[]), b"HYBRID     ");
@@ -826,11 +878,11 @@ mod tests {
             SuborNaOddiel { cesta: "HYBRID/debian13-arm64.sqfs".into(), dlzka: 10_000 },
             SuborNaOddiel { cesta: "HYBRID/prazdny.txt".into(), dlzka: 0 },
         ];
-        let n = zapis_subory(&mut disk, &z, 0, &subory, &mut |i, w| {
+        let posuny = zapis_subory(&mut disk, &z, 0, &subory, &mut |i, w| {
             w.write_all(&vec![i as u8 + 1; subory[i].dlzka as usize])
         })
         .unwrap();
-        assert_eq!(n, 10_000);
+        assert_eq!(posuny[1], 0, "prázdny súbor nemá údaje");
         let f = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
         let data = u64::from(z.zaciatok) * 512 + u64::from(f.data()) * 512;
         let kb = u64::from(f.na_klaster) * 512;

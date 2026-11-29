@@ -1226,8 +1226,19 @@ fn hotovo(hwnd: Hwnd) {
         }
         let t = match (&r, s.druh_prace) {
             (Some(Ok(_)), 0) => {
-                "✓ Hotovo – karta je zapísaná a overená. Môžete ju vybrať a vložiť do Raspberry Pi."
-                    .to_string()
+                // R278: výsledok druhého oddielu a hybridného obrazu priamo v okne (vlastník 29. 11. 2026)
+                let druhy = platforma::DRUHY_ODDIEL.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+                if druhy.contains("NESKOPÍROVAL") {
+                    format!(
+                        "⚠ Karta je zapísaná a overená, ale {}",
+                        druhy.rsplit(" · ").next().unwrap_or(&druhy)
+                    )
+                } else if druhy.contains("hybridný obraz") {
+                    format!("✓ Hotovo – karta aj hybridný obraz sú zapísané a overené. ({druhy})")
+                } else {
+                    "✓ Hotovo – karta je zapísaná a overená. Môžete ju vybrať a vložiť do Raspberry Pi."
+                        .to_string()
+                }
             }
             (Some(Ok(t)), _) => format!("✓ {}", t.lines().next().unwrap_or("Hotovo.")),
             (Some(Err(e)), _) => format!("✗ {}", e.lines().next().unwrap_or("chyba")),
