@@ -3585,8 +3585,12 @@ pub fn spusti() {
             // A6: skúška prehrávania filmu – na TV krabičkách, keď nebeží hybrid; obrazovku preberie prehrávač
             #[cfg(target_pointer_width = "64")]
             {
+                // R273: na Odroide C4 zatiaľ nie – 29. 11. 2026 po HOTOVÉ merania (12:28, a77f37f – prvá verzia
+                // so skúškou filmu) sa Odroid odmlčal a do večera sa neozval (hypotéza: zamrznutie pri prehrávaní);
+                // X96 (ten istý čip) skúšku prešiel (15:27, stav=ok). Kým sa príčina nezmeria, film len na X96.
                 let smie_film = smie_zaklad
                     && tv
+                    && !model.contains("ODROID-C4")
                     && !hybrid.bezi()
                     && !tv_domov.bezi()
                     && novinka(&nastavenie, "dekoder");
