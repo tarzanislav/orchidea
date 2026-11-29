@@ -707,6 +707,39 @@ jobs:
           done
           echo "### ✅ Vydanie aktualizacia-zberac: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # fáza 3 okna zberača: export zostáv vlastným kódom; cudzie programy len ako nezávislí rozhodcovia
+  export-zberaca:
+    name: Zberač – export zostáv (CSV, XLSX, DOCX, HTML, PDF) – nezávislí rozhodcovia
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Rozhodcovia (openpyxl, python-docx; qpdf, poppler)
+        run: |
+          python3 -m pip install --user --break-system-packages openpyxl python-docx
+          sh nastroje/balicky.sh qpdf poppler-utils
+      - name: Zostavy – vymyslená a z vymysleného priečinka MERANIA (skúška export_subory) a príkaz --export
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/export"; rm -rf "$d"; mkdir -p "$d"
+          ORCHIDEA_EXPORT="$d" cargo test --locked -p sklenik-zberac -- --ignored --nocapture export_subory
+          cargo build --locked -p sklenik-zberac
+          for f in csv xlsx docx html pdf; do
+            target/debug/orchidea-zberac --export "$f" "$d/prikaz.$f" --priecinok "$d/MERANIA"
+          done
+          # neznámy formát musí skončiť chybou
+          if target/debug/orchidea-zberac --export odt "$d/x.odt" --priecinok "$d/MERANIA"; then
+            echo "::error::neznámy formát neskončil chybou"; exit 1
+          fi
+      - name: Overenie rozhodcami
+        shell: bash
+        run: |
+          kod=0
+          python3 -I sklenik/zberac/nastroje/over_export.py "$RUNNER_TEMP/export" > vysledok.md || kod=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < vysledok.md
+          exit $kod
+
   formaty:
     name: Obrazové formáty – nezávislé overenie a dlhý fuzzer (R211)
     runs-on: ubuntu-latest
