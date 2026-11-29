@@ -4,7 +4,8 @@
 # Beží ako používateľ aplikacia v zlúčenom koreni a overí: izoláciu (R402), blokovanie hlásení pádov a preklad
 # ostatných mien (R404), súkromie (R405), D-Bus a zväzok kľúčov, domov z dátového obrazu (R406), na koniec
 # kreslenie GTK 3 + GL cez Weston (ako aplikácie Flutter). Fázy: bez-dat · zapis (1. beh s dátovým obrazom) ·
-# citaj (2. beh – domov a zväzok kľúčov prežili) · klavesnica (F4 – uinput). Kód 0 = všetko v poriadku.
+# citaj (2. beh – domov a zväzok kľúčov prežili) · klavesnica (F4 – uinput) · electron <program> (F6 – IPTVnator
+# z doplnku: knižnice, sandbox Chromia, okno, pamäť). Kód 0 = všetko v poriadku.
 faza=${1:-bez-dat}
 chyby=0
 dobre() { echo "OK: $*"; }
@@ -22,6 +23,72 @@ if [ "$faza" = klavesnica ]; then
   bajtov=$(timeout 5 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
   if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
   else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
+  if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
+  [ "$chyby" -eq 0 ]
+  exit
+fi
+
+# --- F6: IPTVnator (Electron 43 – Chromium) zo súkromného doplnku ---------------------------------------------
+if [ "$faza" = electron ]; then
+  program=${2:?program}
+  if [ -x "$program" ]; then dobre "program z doplnku je v hybride (vrstva dátového obrazu, R419)"
+  else zle "program z doplnku chýba: $program"; fi
+  chyba=$(ldd "$program" 2>&1 | awk '/not found/ { print $1 }' | tr '\n' ' ')
+  if [ -z "$chyba" ]; then dobre "všetky knižnice programu sú v obraze (ldd)"; else zle "chýbajú knižnice: $chyba"; fi
+  if unshare -Ur true 2> /dev/null; then dobre "nový menný priestor používateľa (sandbox Chromia, R418)"
+  else zle "menný priestor používateľa: $(unshare -Ur true 2>&1)"; fi
+  log=/tmp/aplikacia/electron.log
+  zac=$(date +%s)
+  # nástroje vývojára Chromia na porte 9222 len na skúšku v CI (na krabičke nikdy)
+  "$program" --ozone-platform=wayland --remote-debugging-port=9222 --enable-logging=stderr > "$log" 2>&1 &
+  e=$!
+  okno=$(python3 -I - << 'PY'
+import json, time, urllib.request
+koniec = time.time() + 120
+while time.time() < koniec:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2) as o:
+            stranky = [s for s in json.load(o) if s.get("type") == "page"]
+        if stranky and stranky[0].get("title"):
+            with urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=2) as o:
+                v = json.load(o)
+            s = stranky[0]
+            print(f"{s['title']} | {s.get('url', '').split('#')[0][-60:]} | {v.get('Browser', '?')}")
+            break
+    except Exception:
+        pass
+    time.sleep(1)
+PY
+)
+  if [ -n "$okno" ] && kill -0 "$e" 2> /dev/null; then
+    dobre "okno aplikácie za $(( $(date +%s) - zac )) s: ${okno%% | *} (Wayland, Weston kiosk)"
+    echo "INFO: stránka a prehliadač: ${okno#* | }"
+  else
+    zle "okno aplikácie sa neobjavilo do 120 s (proces $(kill -0 "$e" 2> /dev/null && echo beží || echo skončil))"
+  fi
+  sleep 15
+  # procesy Chromia: vykresľovač v sandboxe mennými priestormi je vo vnorenom priestore PID (NSpid s 2 číslami –
+  # status je čitateľný aj pri procesoch bez výpisu pamäte, ktoré sandbox Chromia nastavuje)
+  vykreslovace=0; v_sandboxe=0; pss=0
+  for p in /proc/[0-9]*; do
+    c=$(tr '\0' ' ' < "$p/cmdline" 2> /dev/null) || continue
+    case "$c" in "$program"*) ;; *) continue;; esac
+    k=$(awk '/^Pss:/ { print $2 }' "$p/smaps_rollup" 2> /dev/null)
+    pss=$((pss + ${k:-0}))
+    case "$c" in *--type=renderer*)
+      vykreslovace=$((vykreslovace + 1))
+      if awk '/^NSpid:/ && NF > 2 { n = 1 } END { exit !n }' "$p/status" 2> /dev/null; then v_sandboxe=$((v_sandboxe + 1)); fi;;
+    esac
+  done
+  if [ "$vykreslovace" -ge 1 ] && [ "$v_sandboxe" -eq "$vykreslovace" ]; then
+    dobre "sandbox Chromia: $v_sandboxe z $vykreslovace vykresľovačov vo vlastných menných priestoroch"
+  else zle "sandbox Chromia: v sandboxe $v_sandboxe z $vykreslovace vykresľovačov"; fi
+  if grep -qiE 'no usable sandbox|sandbox.*(fail|error)' "$log"; then zle "sandbox v zázname: $(grep -iE 'sandbox' "$log" | head -n 2 | tr '\n' ' ')"; fi
+  echo "INFO: pamäť procesov aplikácie po 15 s: súčet PSS $((pss / 1024)) MB (len procesy, ktoré sa dajú čítať)"
+  grep -iE 'gpu|egl|gl_|vaapi|wayland' "$log" | grep -viE 'debugger' | head -n 4 | sed 's/^/INFO: záznam: /' | cut -c1-200
+  kill "$e" 2> /dev/null
+  i=0; while kill -0 "$e" 2> /dev/null && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+  if kill -0 "$e" 2> /dev/null; then zle "aplikácia neskončila do 10 s po SIGTERM"; kill -9 "$e"; else dobre "aplikácia skončila po SIGTERM"; fi
   if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
   [ "$chyby" -eq 0 ]
   exit
@@ -46,6 +113,9 @@ if touch /skuska-korena 2>/dev/null; then zle "koreň je pre aplikáciu zapisova
 if grep -q ' /sys sysfs ro' /proc/self/mounts; then dobre "/sys len na čítanie"; else zle "/sys: $(grep ' /sys ' /proc/self/mounts)"; fi
 if awk '$2 == "/" { print $4 }' /proc/self/mounts | grep -q nosuid; then dobre "koreň nosuid, nodev"; else zle "koreň bez nosuid"; fi
 if [ "$(pwd)" = /tmp/aplikacia ]; then dobre "aktuálny priečinok /tmp/aplikacia (tmpfs)"; else zle "aktuálny priečinok $(pwd)"; fi
+# R418: koreň presunutý na „/“ (nie chroot) – nový menný priestor používateľa ide (sandbox Chromia/Electronu)
+if unshare -Ur true 2> /dev/null; then dobre "nový menný priestor používateľa je možný (R418)"
+else zle "nový menný priestor používateľa: $(unshare -Ur true 2>&1)"; fi
 
 # databáza udev pre libinput (F4): každý zapísaný vstup má ID_INPUT a je čitateľný pre aplikáciu
 udev=0

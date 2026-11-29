@@ -5,14 +5,19 @@
 #   2. dátový obraz ext4: vytvorí ho spúšťač (R415), zápis a ďalší štart (domov a zväzok kľúčov prežijú),
 #   3. koniec na žiadosť (SIGTERM aplikácii), 4. aplikácia ignoruje SIGTERM (po 5 s SIGKILL),
 #   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
+#   6. klávesnica uinput (F4), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena),
+#   8. IPTVnator (F6, R417) – oficiálny balík .deb ako súkromný doplnok: knižnice, sandbox Chromia (R418), okno,
 # a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
-# Použitie: sudo sh sklenik/hybrid/skuska_spustaca.sh <výstup zostav.sh> <program klic> <skúšobná vrstva>
+# Použitie: sudo sh sklenik/hybrid/skuska_spustaca.sh <výstup zostav.sh> <program klic> <skúšobná vrstva> \
+#            [<priečinok s balíkom IPTVnator> <cesta programu v balíku>]
 #   → správa v Markdowne na štandardný výstup, záznamy behov na chybový výstup; chyba = kód 1.
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "skuska_spustaca.sh: treba root" >&2; exit 1; }
 vystup=$(cd "${1:?výstupný priečinok}" && pwd)
 klic=$(realpath "${2:?program klic}")
 vrstva=$(realpath "${3:?skúšobná vrstva}")
+iptv=${4:+$(realpath "$4")}
+iptv_program=${5:-}
 obraz="$vystup/hybrid-debian13-arm64.sqfs"
 pracovny="$vystup/spustac"
 rm -rf "$pracovny"
@@ -50,6 +55,9 @@ upratane() {
   if ss -Hlun 'sport = :53' | grep -q '127\.0\.0\.1:53'; then zvysky="$zvysky port53"; fi
   for p in /proc/[0-9]*; do
     case "$(readlink "$p/root" 2>/dev/null)" in /run/sklenik/hybrid*) zvysky="$zvysky proces${p#/proc/}";; esac
+    # R418: relácia má koreň presunutý na „/“ vo vlastnom priestore pripojení – proces hybridu poznať podľa
+    # vnoreného priestoru PID (riadok NSpid s dvoma a viac číslami; behúň iné kontajnery nemá)
+    if awk '/^NSpid:/ && NF > 2 { n = 1 } END { exit !n }' "$p/status" 2> /dev/null; then zvysky="$zvysky proces${p#/proc/}"; fi
   done
   if [ -d /run/sklenik/hybrid ]; then zvysky="$zvysky priečinok"; fi
   if [ -z "$zvysky" ]; then return 0; fi
@@ -140,6 +148,37 @@ if [ "$k1" -eq 0 ] && [ "$r1" -ge 1 ] && [ "$n1" -ge 1 ] && [ "$kod" -eq 0 ] && 
   dobre "súkromný doplnok (.deb → vrstva dátového obrazu, dpkg-deb z obrazu): rozbalený, ďalší štart bez zmeny, v hybride /opt beží"
 else zle "súkromný doplnok: kód $k1/$kod, rozbalené $n1, výstup $r1; $(grep -E 'doplnk|POZOR' "$zaznam" | tr '\n' ' ')"; fi
 upratane doplnky-2 || true
+# R419: druhý balík pribudne a prvý zmizne – rozbalí sa len nový, starý priečinok sa zmaže
+mkdir -p "$pracovny/balik/opt/doplnok2"
+mv "$pracovny/balik/opt/doplnok/ahoj.sh" "$pracovny/balik/opt/doplnok2/ahoj.sh"
+rmdir "$pracovny/balik/opt/doplnok"
+sed -i 's/^Package: .*/Package: orchidea-skusobny-doplnok2/' "$pracovny/balik/DEBIAN/control"
+rm -f "$dp/doplnok.deb"
+dpkg-deb --build -Zxz "$pracovny/balik" "$dp/doplnok2.deb" > /dev/null
+beh doplnky-3 120 --data "$data" --doplnky "$dp" --zaznam -- /bin/sh -c '/opt/doplnok2/ahoj.sh; [ ! -e /opt/doplnok ] && echo stary-zmizol'
+if [ "$kod" -eq 0 ] && ma "súkromné doplnky: rozbalené 1, odstránené 1" && ma "^doplnok-1$" && ma "^stary-zmizol$"; then
+  dobre "doplnky po balíkoch (R419): nový balík rozbalený, odobratý zmizol z dátového obrazu aj z hybridu"
+else zle "doplnky po balíkoch: kód $kod; $(grep -E 'doplnk|POZOR|zmizol' "$zaznam" | tr '\n' ' ')"; fi
+upratane doplnky-3 || true
+
+# --- 8. F6 (R417–R419): IPTVnator (Electron 43) – oficiálny balík .deb ako súkromný doplnok -------------------
+if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1; then
+  idata="$pracovny/data-iptvnator.img"
+  rm -f "$idata"
+  beh iptvnator 420 --data "$idata" --data-mb 1024 --doplnky "$iptv" --zaznam -- \
+    /bin/sh /opt/skuska/skuska_hybrid.sh electron "$iptv_program"
+  if [ "$kod" -eq 0 ] && ma "^VÝSLEDOK: OK"; then
+    dobre "IPTVnator (Electron) v hybride ($trvanie s): $(grep -c '^OK: ' "$zaznam") kontrol v poriadku"
+  else
+    zle "IPTVnator: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)|POZOR' "$zaznam" | tr '\n' ' ')"
+  fi
+  grep -E '^(OK|INFO): ' "$zaznam" | sed -e 's/^OK: /  - /' -e 's/^INFO: /  - ℹ️ /' >> "$suhrn" || true
+  grep -o -e 'súkromné doplnky: rozbalené.*' -e 'pamäť hybridu: .*' "$zaznam" | sed 's/^/  - ℹ️ /' >> "$suhrn" || true
+  upratane iptvnator || true
+  rm -f "$idata"
+else
+  riadok "- ⚪ IPTVnator: balík nie je zadaný – preskočené"
+fi
 
 # --- 5. obsadený port 53 → hybrid sa nespustí (R404) ------------------------------------------------------------
 python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 53)); time.sleep(120)' &

@@ -4,6 +4,7 @@
 # a skúškou grafiky (skuska.sh) dokáže, že Weston, klient EGL/GLES2 a GTK 3 s OpenGL v koreni naozaj kreslia.
 # F3: spúšťač hybridu v správcovi systému (KLÍČ, sklenik/klic/src/hybrid.rs) spustí aplikáciu v obraze – izolácia,
 # blokovanie hlásení pádov, zväzok kľúčov, dátový obraz, koniec a upratanie (skuska_spustaca.sh).
+# F6: IPTVnator z oficiálneho vydania ako súkromný doplnok – stiahne sa len na skúšku, do artefaktu nejde (R417).
 name: Hybridný obraz – Debian 13 arm64
 
 on:
@@ -54,11 +55,36 @@ jobs:
         run: rustup toolchain install && rustup show
       - name: Správca systému (KLÍČ) pre arm64
         run: cargo build --locked --release -p sklenik-klic
-      - name: Spúšťač hybridu v správcovi systému (KLÍČ) – F3
-        timeout-minutes: 20
+      - name: IPTVnator – oficiálny balík arm64 len na skúšku (F6, R417 – nikam sa nenahrá)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          eval "$(grep -E '^[a-z0-9]+=[A-Za-z0-9./_-]*$' sklenik/hybrid/iptvnator.txt)"
+          mkdir -p vystup/iptvnator
+          gh release download "v$verzia" -R "$repozitar" -p "$subor" -D vystup/iptvnator --clobber
+          sucet=$(sha256sum "vystup/iptvnator/$subor" | cut -d' ' -f1)
+          digest=$(gh api "repos/$repozitar/releases/tags/v$verzia" --jq ".assets[] | select(.name == \"$subor\") | .digest")
+          echo "sha256 $sucet · GitHub: ${digest:-žiadny} · iptvnator.txt: ${sha256:-prázdny}"
+          if [ -n "$digest" ] && [ "$digest" != "sha256:$sucet" ]; then echo "súhrn nesedí s GitHubom"; exit 1; fi
+          if [ -n "$sha256" ] && [ "$sha256" != "$sucet" ]; then echo "súhrn nesedí s iptvnator.txt"; exit 1; fi
+          if [ -z "$digest" ] && [ -z "$sha256" ]; then echo "súhrn sa nedá overiť"; exit 1; fi
+          dpkg-deb -c "vystup/iptvnator/$subor" > vystup/iptvnator-obsah.txt
+          grep -q " \.$program\$" vystup/iptvnator-obsah.txt || { echo "v balíku nie je $program"; exit 1; }
+          echo "IPTVNATOR_PROGRAM=$program" >> "$GITHUB_ENV"
+          {
+            echo "### IPTVnator $verzia (oficiálny balík arm64, len skúška)"
+            echo "- sha256 \`$sucet\` (overený: ${digest:+GitHub }${sha256:+iptvnator.txt})"
+            echo "- $(dpkg-deb -f "vystup/iptvnator/$subor" Installed-Size) KiB po rozbalení, $(du -h "vystup/iptvnator/$subor" | cut -f1) balík"
+            echo "- závislosti: $(dpkg-deb -f "vystup/iptvnator/$subor" Depends)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Spúšťač hybridu v správcovi systému (KLÍČ) – F3 až F6
+        timeout-minutes: 30
+        run: |
+          # behúň Ubuntu 24.04 obmedzuje menné priestory používateľa cez AppArmor; ORCHIDEA OS AppArmor nemá –
+          # skúška má vidieť to isté jadro ako krabička (sandbox Chromia, R418)
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           sudo sh sklenik/hybrid/skuska_spustaca.sh vystup target/release/klic vystup/vrstva-skuska \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            vystup/iptvnator "$IPTVNATOR_PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: hybrid-debian13-arm64

@@ -9,8 +9,8 @@
 //!    │ (strážca teploty, strážny        ├─ vlastné /dev, /sys len na čítanie, /run, /tmp, domov z dátového obrazu
 //!    │  časovač, merania)                ├─ sprostredkovateľ DNS 127.0.0.1:53 (hlásenia pádov sa nepreložia)
 //!    │                                   ├─ cgroup v2 `orchidea-hybrid` (limit pamäti)
-//!    │                                   └─▶ klic --hybrid-relacia (proces 1 nového priestoru PID; chroot,
-//!    │                                        uid 1000) → dbus-daemon → gnome-keyring → Weston kiosk → aplikácia
+//!    │                                   └─▶ klic --hybrid-relacia (proces 1 nového priestoru PID; koreň presunutý
+//!    │                                        na „/“, uid 1000) → dbus-daemon → gnome-keyring → Weston kiosk → aplikácia
 //!    └── správy: krok, pozor, beží, dns, pamäť, aplikácia, koniec
 //! ```
 //!
@@ -19,9 +19,11 @@
 //!   ďalej; riadenie a stav idú dvoma rúrami (zatvorená rúra riadenia = koniec hybridu).
 //! - **R401** vrstvy: obraz squashfs (súbor → zariadenie loop len na čítanie, AUTOCLEAR, priame čítanie bez
 //!   dvojitej vyrovnávacej pamäte; oddiel → priamo; priečinok → bind), nad ním ďalšie vrstvy len na čítanie
-//!   (súkromné doplnky – priečinok `vrstva/` dátového obrazu, F5; skúšobná vrstva v CI), zmeny v tmpfs;
+//!   (súkromné doplnky – každý balík vo vlastnom priečinku `doplnky/` dátového obrazu, R419; skúšobná vrstva
+//!   v CI), zmeny v tmpfs;
 //!   všetko `nosuid`, `nodev`.
-//! - **R402** izolácia: menné priestory pripojení, mien (meno `orchidea`), IPC a procesov; sieť zdieľaná; chroot;
+//! - **R402** izolácia: menné priestory pripojení, mien (meno `orchidea`), IPC a procesov; sieť zdieľaná; koreň
+//!   presunutý na „/“ (R418);
 //!   uid/gid 1000 a skupiny video, render, input, audio z obrazu; `no_new_privs`; **vlastné /dev** (tmpfs) len
 //!   s grafikou, vstupmi, zvukom, dekodérmi videa a `dma_heap` – **žiadne karty, USB kľúče ani vnútorná pamäť X96**;
 //!   vlastný /proc (len procesy hybridu), /sys len na čítanie.
@@ -38,6 +40,12 @@
 //!   10 s zabije reláciu (jadro zruší celý priestor PID); odpojenie v opačnom poradí, cgroup sa zmaže.
 //! - **R408** prvé zapojenie len cez `klic --hybrid …` (CI, ručná skúška) – hlavná slučka KLÍČA (pozastavenie
 //!   meraní a kreslenia, KMS, zvuk, ponuka na domovskej obrazovke TV (Domov)) v ďalšom kroku s vláknom A.
+//! - **R418** relácia má vlastný priestor pripojení a koreň hybridu presunie na „/“ (`mount --move` ako switch_root)
+//!   namiesto chrootu – v chroote jadro nedovolí nový menný priestor používateľa a sandbox Chromia (Electron –
+//!   IPTVnator) by nefungoval.
+//! - **R419** súkromné doplnky (R416) po balíkoch: každý balík vo vlastnom priečinku `doplnky/<kľúč>` dátového
+//!   obrazu (kľúč z mena, veľkosti a času – meno sa nikam nepíše), nový balík sa rozbalí sám, odobratý zmizne;
+//!   pred rozbalením sa overí miesto (`Installed-Size`).
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -121,7 +129,7 @@ pub struct Nastavenie {
     pub data: Option<PathBuf>,
     /// R415: keď dátový obraz ešte nie je, vytvorí sa s touto veľkosťou (MiB)
     pub data_mb: Option<u32>,
-    /// R416: priečinok súkromných doplnkov (balíky .deb) – rozbalia sa do `vrstva/` dátového obrazu
+    /// R416/R419: priečinok súkromných doplnkov (balíky .deb) – každý sa rozbalí do `doplnky/<kľúč>` dátového obrazu
     pub doplnky: Option<PathBuf>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
@@ -521,7 +529,7 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
     let ro = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV;
     let mut nizsie = Vec::new();
 
-    // dátový obraz (domov, heslo zväzku, súkromné doplnky vo `vrstva/`)
+    // dátový obraz (domov, heslo zväzku, súkromné doplnky v `doplnky/`)
     // obraz najprv – z neho je aj nástroj na vytvorenie dátového obrazu (R415)
     let kde = pripoj_obraz(&n.obraz, &z("obraz"), "squashfs", ro)?;
     posli(&Sprava::Krok(format!("obraz pripojený ({kde})")));
@@ -545,16 +553,17 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         heslo = Some(heslo_zvazku(Path::new(&z("data/.orchidea/heslo-zvazku")))?);
         if let Some(dp) = n.doplnky.as_ref().filter(|d| d.is_dir()) {
             match nainstaluj_doplnky(dp, &z("data"), &z("obraz")) {
-                Ok(Some(pocet)) => {
-                    posli(&Sprava::Krok(format!("súkromné doplnky: rozbalené {pocet} (R416)")))
+                Ok((0, 0)) => posli(&Sprava::Krok("súkromné doplnky: bez zmeny".into())),
+                Ok((r, o)) => {
+                    posli(&Sprava::Krok(format!("súkromné doplnky: rozbalené {r}, odstránené {o} (R419)")))
                 }
-                Ok(None) => posli(&Sprava::Krok("súkromné doplnky: bez zmeny".into())),
-                Err(e) => posli(&Sprava::Pozor(format!("súkromné doplnky: {e} – ostáva predošlá vrstva"))),
+                Err(e) => posli(&Sprava::Pozor(format!("súkromné doplnky: {e} – ostávajú predošlé"))),
             }
         }
-        if Path::new(&z("data/vrstva")).is_dir() {
-            nizsie.push(z("data/vrstva"));
-            posli(&Sprava::Krok("súkromné doplnky z dátového obrazu (vrstva)".into()));
+        let doplnky = vrstvy_doplnkov(&z("data"));
+        if !doplnky.is_empty() {
+            posli(&Sprava::Krok(format!("súkromné doplnky z dátového obrazu: {} vrstiev", doplnky.len())));
+            nizsie.extend(doplnky);
         }
     }
     for (i, v) in n.vrstvy.iter().enumerate() {
@@ -1476,6 +1485,12 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
     {
         posli(&Sprava::Pozor(format!("presun do cgroup: {e}")));
     }
+    // R418: vlastný priestor pripojení relácie (kópia priestoru pomocníka) a koreň hybridu presunutý na „/“
+    // (`mount --move` + chroot „.“ ako switch_root) – nie len chroot: v chroote jadro nedovolí nový menný priestor
+    // používateľa (EPERM) a sandbox Chromia/Electronu (IPTVnator, F6) by nefungoval. Pomocník svoje pripojenia
+    // nevidí zmenené a upratuje ich vo svojom priestore; priestor relácie zanikne s jej posledným procesom.
+    sys::oddel_priestory(sys::CLONE_NEWNS)?;
+    sys::pripoj_volby("none", "/", "", sys::MS_REC | sys::MS_PRIVATE, None)?;
     sys::pripoj_volby(
         "proc",
         &format!("{koren}/proc"),
@@ -1483,7 +1498,9 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC,
         None,
     )?;
-    std::os::unix::fs::chroot(&koren)?;
+    std::env::set_current_dir(&koren)?;
+    sys::pripoj_volby(&koren, "/", "", sys::MS_MOVE, None)?;
+    std::os::unix::fs::chroot(".")?;
     std::env::set_current_dir("/")?;
     let gid: u32 = hodnota(r, "gid").and_then(|g| g.parse().ok()).unwrap_or(UID);
     let skupiny: Vec<u32> = hodnoty(r, "skupina").filter_map(|s| s.parse().ok()).collect();
@@ -1908,51 +1925,125 @@ impl Riadenie {
 /// Priečinok súkromných doplnkov na nosiči (vlastník ho naplní sám – nikdy cez GitHub).
 pub const DOPLNKY_NA_NOSICI: &str = "HYBRID/doplnky";
 
-/// Podpis priečinka doplnkov: meno, veľkosť a čas zmeny každého balíka `.deb` (zoradené). Rovnaký podpis = netreba
-/// znova rozbaľovať.
-fn podpis_doplnkov(priecinok: &Path) -> io::Result<(String, Vec<PathBuf>)> {
+/// R419: kľúč balíka – FNV-1a 64 z riadka „meno\tveľkosť\tčas zmeny“ (16 číslic hex). Zmenený balík (iná veľkosť
+/// alebo čas) dostane nový kľúč; meno balíka sa nikam nepíše (ani do dátového obrazu).
+fn kluc_doplnku(meno: &str, velkost: u64, cas: i64) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{meno}\t{velkost}\t{cas}").bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// R416/R419: balíky `.deb` v priečinku doplnkov (zoradené podľa mena) s kľúčmi.
+fn doplnky_v_priecinku(priecinok: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut balicky: Vec<PathBuf> = fs::read_dir(priecinok)?
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("deb")) && p.is_file())
         .collect();
     balicky.sort();
-    let mut t = String::new();
-    for b in &balicky {
-        let m = fs::metadata(b)?;
+    let mut v = Vec::new();
+    for b in balicky {
+        let m = fs::metadata(&b)?;
         let meno = b.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
-        t.push_str(&format!("{meno}\t{}\t{}\n", m.len(), m.mtime()));
+        v.push((kluc_doplnku(&meno, m.len(), m.mtime()), b));
     }
-    Ok((t, balicky))
+    Ok(v)
 }
 
-/// R416: nové alebo zmenené balíky rozbalí (`dpkg-deb -x` z obrazu Debianu v chroote obrazu – schválená výnimka
-/// hybridu) do novej `vrstva/` dátového obrazu; stará vrstva sa nahradí celá. Beží v priestore pripojení pomocníka
-/// pred priestorom PID. Vráti počet rozbalených balíkov (`None` = bez zmeny). Mená balíkov sa nikam nepíšu.
-fn nainstaluj_doplnky(priecinok: &Path, data: &str, obraz: &str) -> io::Result<Option<usize>> {
-    let (podpis, balicky) = podpis_doplnkov(priecinok)?;
-    let subor_podpisu = format!("{data}/.orchidea/doplnky.txt");
-    if fs::read_to_string(&subor_podpisu).ok().as_deref() == Some(podpis.as_str()) {
-        return Ok(None);
+/// R419: vrstvy súkromných doplnkov v dátovom obraze – `doplnky/<kľúč>` (bez nedokončených `.novy`), zoradené;
+/// a ak ešte ostal, starý spoločný priečinok `vrstva/` (R416).
+fn vrstvy_doplnkov(data: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(format!("{data}/doplnky"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .filter(|m| je_kluc_doplnku(m))
+                .map(|m| format!("{data}/doplnky/{m}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    if Path::new(&format!("{data}/vrstva")).is_dir() {
+        v.push(format!("{data}/vrstva"));
     }
-    let novy = format!("{data}/vrstva.novy");
-    if Path::new(&novy).exists() {
-        fs::remove_dir_all(&novy)?;
+    v
+}
+
+fn je_kluc_doplnku(m: &str) -> bool {
+    m.len() == 16 && m.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Rezerva voľného miesta v dátovom obraze po rozbalení doplnku (nastavenia, moduly a zväzok kľúčov aplikácií).
+const REZERVA_DOPLNKOV: u64 = 32 * 1024 * 1024;
+
+/// R416/R419: zosúladí doplnky v dátovom obraze s priečinkom doplnkov na nosiči – nový alebo zmenený balík rozbalí
+/// (`dpkg-deb -x` z obrazu Debianu v chroote obrazu – schválená výnimka hybridu) do vlastného priečinka
+/// `doplnky/<kľúč>`, priečinky balíkov, ktoré na nosiči už nie sú, zmaže. Pred rozbalením overí miesto podľa
+/// `Installed-Size`; balík, ktorý sa nezmestí alebo nerozbalí, preskočí s upozornením (ostatné pokračujú). Beží
+/// v priestore pripojení pomocníka pred priestorom PID. Vráti (rozbalené, odstránené). Mená balíkov sa nikam nepíšu.
+fn nainstaluj_doplnky(priecinok: &Path, data: &str, obraz: &str) -> io::Result<(usize, usize)> {
+    let balicky = doplnky_v_priecinku(priecinok)?;
+    let ciel = format!("{data}/doplnky");
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(&ciel)?;
+    // R416 → R419: spoločná vrstva sa nahradí vrstvami po balíkoch (rozbalia sa nižšie znova)
+    for stare in ["vrstva", "vrstva.novy", "vrstva.stara"] {
+        let c = format!("{data}/{stare}");
+        if Path::new(&c).exists() {
+            fs::remove_dir_all(&c)?;
+        }
     }
-    fs::DirBuilder::new().mode(0o755).create(&novy)?;
+    let _ = fs::remove_file(format!("{data}/.orchidea/doplnky.txt"));
+    let mut odstranene = 0;
+    for e in fs::read_dir(&ciel)?.flatten() {
+        let m = e.file_name().to_string_lossy().into_owned();
+        if !balicky.iter().any(|(k, _)| *k == m) {
+            if je_kluc_doplnku(&m) {
+                odstranene += 1;
+            }
+            let p = e.path();
+            if p.is_dir() { fs::remove_dir_all(&p)? } else { fs::remove_file(&p)? }
+        }
+    }
+    let chybaju: Vec<(usize, &String, &PathBuf)> = balicky
+        .iter()
+        .enumerate()
+        .filter(|(_, (k, _))| !Path::new(&format!("{ciel}/{k}")).is_dir())
+        .map(|(i, (k, b))| (i + 1, k, b))
+        .collect();
+    if chybaju.is_empty() {
+        if odstranene > 0 {
+            sys::zapis_vyrovnavacie();
+        }
+        return Ok((0, odstranene));
+    }
     // chroot obrazu: cieľ do /mnt, balíky do /media (len na čítanie), /tmp v pamäti, /dev zo správcu systému
     let pripojenia = [
-        (novy.clone(), format!("{obraz}/mnt"), sys::MS_BIND, None),
+        (ciel.clone(), format!("{obraz}/mnt"), sys::MS_BIND, None),
         (cesta_text(priecinok)?, format!("{obraz}/media"), sys::MS_BIND, None),
         ("tmpfs".into(), format!("{obraz}/tmp"), sys::MS_NOSUID | sys::MS_NODEV, Some("mode=1777,size=64m")),
         ("/dev".into(), format!("{obraz}/dev"), sys::MS_BIND | sys::MS_REC, None),
     ];
+    let dpkg = |argumenty: &[&str]| -> io::Result<std::process::Output> {
+        Command::new("/proc/self/exe")
+            .args(["--hybrid-chroot", obraz, "--", "/usr/bin/dpkg-deb"])
+            .args(argumenty)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    };
     let mut pripojene: Vec<String> = Vec::new();
+    let mut rozbalene = 0;
     let vysledok = (|| -> io::Result<()> {
-        for (zdroj, ciel, priznaky, volby) in &pripojenia {
+        for (zdroj, ciel_p, priznaky, volby) in &pripojenia {
             let typ = if zdroj == "tmpfs" { "tmpfs" } else { "" };
-            sys::pripoj_volby(zdroj, ciel, typ, *priznaky, *volby)?;
-            pripojene.push(ciel.clone());
+            sys::pripoj_volby(zdroj, ciel_p, typ, *priznaky, *volby)?;
+            pripojene.push(ciel_p.clone());
         }
         sys::pripoj_volby(
             "none",
@@ -1961,20 +2052,34 @@ fn nainstaluj_doplnky(priecinok: &Path, data: &str, obraz: &str) -> io::Result<O
             MS_REMOUNT | sys::MS_BIND | sys::MS_RDONLY,
             None,
         )?;
-        for (i, b) in balicky.iter().enumerate() {
+        for (c, k, b) in &chybaju {
             let meno = b.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
-            let st = Command::new("/proc/self/exe")
-                .args(["--hybrid-chroot", obraz, "--", "/usr/bin/dpkg-deb", "-x"])
-                .arg(format!("/media/{meno}"))
-                .arg("/mnt")
-                .env_clear()
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?;
-            if !st.success() {
-                return Err(io::Error::other(format!("súkromný doplnok č. {} sa nerozbalil ({st})", i + 1)));
+            let subor = format!("/media/{meno}");
+            // miesto: Installed-Size (KiB) + 10 % na bloky súborového systému + rezerva
+            let treba = dpkg(&["-f", &subor, "Installed-Size"])
+                .ok()
+                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+                .map(|kib| kib * 1024 / 10 * 11);
+            if let (Some(t), Ok(volne)) = (treba, sys::volne_bajty(&ciel))
+                && t + REZERVA_DOPLNKOV > volne
+            {
+                posli(&Sprava::Pozor(format!(
+                    "súkromný doplnok č. {c}: treba ~{} MiB, v dátovom obraze voľných {} MiB – preskočený \
+                     (väčší dátový obraz: data_mb= v HYBRID.TXT a zmazať HYBRID/data.img)",
+                    (t + REZERVA_DOPLNKOV) >> 20,
+                    volne >> 20
+                )));
+                continue;
+            }
+            let novy = format!("{ciel}/{k}.novy");
+            fs::DirBuilder::new().mode(0o755).create(&novy)?;
+            let ok = dpkg(&["-x", &subor, &format!("/mnt/{k}.novy")]).is_ok_and(|o| o.status.success());
+            if ok {
+                fs::rename(&novy, format!("{ciel}/{k}"))?;
+                rozbalene += 1;
+            } else {
+                let _ = fs::remove_dir_all(&novy);
+                posli(&Sprava::Pozor(format!("súkromný doplnok č. {c} sa nerozbalil – preskočený")));
             }
         }
         Ok(())
@@ -1984,21 +2089,9 @@ fn nainstaluj_doplnky(priecinok: &Path, data: &str, obraz: &str) -> io::Result<O
             let _ = sys::odpoj_s(c, true);
         }
     }
-    vysledok.inspect_err(|_| {
-        let _ = fs::remove_dir_all(&novy);
-    })?;
-    let stara = format!("{data}/vrstva");
-    let zaloha = format!("{data}/vrstva.stara");
-    if Path::new(&stara).exists() {
-        fs::rename(&stara, &zaloha)?;
-    }
-    fs::rename(&novy, &stara)?;
-    if Path::new(&zaloha).exists() {
-        fs::remove_dir_all(&zaloha)?;
-    }
-    fs::write(&subor_podpisu, &podpis)?;
     sys::zapis_vyrovnavacie();
-    Ok(Some(balicky.len()))
+    vysledok?;
+    Ok((rozbalene, odstranene))
 }
 
 /// `klic --hybrid-chroot <koreň> -- program …` – pomocný proces: chroot do koreňa a nahradí sa programom (R416).
@@ -2784,5 +2877,41 @@ mod skusky {
         let k = nastavenie_loop(3, Path::new(&dlhe), false);
         assert_eq!(k.info.file_name[63], 0, "meno ukončené nulou");
         assert_eq!(k.info.flags & LO_FLAGS_READ_ONLY, 0);
+    }
+
+    #[test]
+    fn doplnky_po_balikoch() {
+        // R419: kľúč je stály, mení sa s veľkosťou aj časom, meno z neho nevidno
+        let k = kluc_doplnku("balik.deb", 1234, 1_700_000_000);
+        assert_eq!(k, kluc_doplnku("balik.deb", 1234, 1_700_000_000));
+        assert_ne!(k, kluc_doplnku("balik.deb", 1235, 1_700_000_000));
+        assert_ne!(k, kluc_doplnku("balik.deb", 1234, 1_700_000_001));
+        assert_ne!(k, kluc_doplnku("iny.deb", 1234, 1_700_000_000));
+        assert!(je_kluc_doplnku(&k) && !k.contains("balik"));
+        assert!(!je_kluc_doplnku(&format!("{k}.novy")));
+        assert!(!je_kluc_doplnku("vrstva"));
+        // vrstvy z dátového obrazu: len hotové priečinky s kľúčom, zoradené; starý spoločný priečinok R416 na koniec
+        let d = std::env::temp_dir().join(format!("hybrid-doplnky-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for p in [
+            "doplnky/ffffffffffffffff",
+            "doplnky/0000000000000001",
+            "doplnky/0000000000000002.novy",
+            "vrstva",
+        ] {
+            fs::create_dir_all(d.join(p)).unwrap();
+        }
+        fs::write(d.join("doplnky/00000000000000aa"), b"subor").unwrap();
+        let t = d.to_str().unwrap();
+        assert_eq!(
+            vrstvy_doplnkov(t),
+            vec![
+                format!("{t}/doplnky/0000000000000001"),
+                format!("{t}/doplnky/ffffffffffffffff"),
+                format!("{t}/vrstva")
+            ]
+        );
+        fs::remove_dir_all(&d).unwrap();
+        assert!(vrstvy_doplnkov(t).is_empty());
     }
 }

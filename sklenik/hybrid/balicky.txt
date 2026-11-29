@@ -32,3 +32,22 @@ locales
 passwd
 # dátový obraz ext4 vytvára spúšťač hybridu nástrojom mke2fs (R415)
 e2fsprogs
+# F6 (R417): knižnice, ktoré načítava Electron 43 (Chromium) – IPTVnator; samotný IPTVnator sa do obrazu nedáva
+# (ochranná známka – vlastník ho pridá ako súkromný doplnok z oficiálneho vydania, R419)
+libnss3
+libasound2t64
+libcups2t64
+libatk-bridge2.0-0t64
+libxkbcommon0
+libxcomposite1
+libxdamage1
+libxrandr2
+libxss1
+libxtst6
+libnotify4
+libdrm2
+libexpat1
+libuuid1
+libudev1
+# prehrávač mpv – IPTVnator ho spúšťa ako vonkajší prehrávač (vlastné okno vo Westone, video hardvérom v4l2m2m)
+mpv

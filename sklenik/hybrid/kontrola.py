@@ -51,6 +51,13 @@ def main():
     print(f"- {'✅' if mke2fs and zavadzac else '❌'} mke2fs a zavádzač glibc (dátový obraz, R415)")
     if not (mke2fs and zavadzac):
         chyby.append("mke2fs")
+    # F6: prehrávač mpv (IPTVnator ho spúšťa ako vonkajší prehrávač) a unshare (skúška menného priestoru
+    # používateľa – sandbox Chromia, R418)
+    for prog in ("mpv", "unshare"):
+        je = os.path.isfile(os.path.join(koren, "usr/bin", prog))
+        print(f"- {'✅' if je else '❌'} {prog}")
+        if not je:
+            chyby.append(prog)
     # Mesa
     dri = sorted(os.path.basename(p) for p in glob.glob(os.path.join(lib, "dri/*_dri.so")))
     for o in ("vc4", "v3d", "panfrost"):

@@ -813,6 +813,8 @@ pub const CLONE_NEWPID: c_int = 0x2000_0000;
 pub const MS_BIND: c_ulong = 4096;
 pub const MS_REC: c_ulong = 16384;
 pub const MS_PRIVATE: c_ulong = 1 << 18;
+/// R418: presun pripojenia inam (`mount --move`) – relácia hybridu ním položí koreň hybridu na „/“ (ako switch_root).
+pub const MS_MOVE: c_ulong = 8192;
 /// Signály (rovnaké čísla na ARM, ARM64 aj x86-64).
 pub const SIGKILL: c_int = 9;
 pub const SIGTERM: c_int = 15;
