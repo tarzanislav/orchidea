@@ -252,10 +252,20 @@ fn zluc_priecinok(z: &Path, ciel: &Path) -> bool {
             presunute |= fs::rename(&zdroj, &kam).is_ok();
         } else if zdroj.is_dir() && kam.is_dir() {
             presunute |= zluc_priecinok(&zdroj, &kam);
+        } else if zdroj.is_file() && rovnaky_obsah(&zdroj, &kam) {
+            // bajt po bajte rovnaká kópia (29. 11. 2026: zdvojené priečinky sa medzi PC a serverom vracali) –
+            // dáta ostávajú v cieli, odstráni sa len nadbytočná kópia
+            presunute |= fs::remove_file(&zdroj).is_ok();
         }
     }
     let _ = fs::remove_dir(z);
     presunute
+}
+
+/// Majú dva súbory rovnaký obsah (dĺžka a potom bajty)?
+fn rovnaky_obsah(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    ma.len() == mb.len() && matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// R254: priečinky zariadení podľa zoznamu – starý tvar (R247), iné číslo alebo názov (A11: server očísloval krabičky
@@ -340,8 +350,13 @@ mod skusky {
         assert_eq!(
             fs::read_to_string(zle.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(),
             "server",
-            "nič nezmazané"
+            "iný obsah ostal"
         );
+        // rovnaká kópia v oboch → nadbytočná zmizne; keď je všetko v cieli, zmizne aj zdvojený priečinok
+        fs::write(zle.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
+        premenuj(&d, &zoznam);
+        assert!(!zle.exists(), "zdvojený priečinok s rovnakými kópiami zmizol");
+        assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(), "pc");
         let _ = fs::remove_dir_all(&d);
     }
 

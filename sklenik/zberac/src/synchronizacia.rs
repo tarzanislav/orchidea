@@ -52,6 +52,10 @@ fn vynechat(cesta: &str) -> bool {
         || cesta.starts_with("_aktualizacia/")
         // A11: riadiace súbory správcu systému na karte servera (VIDEO-BEZI.TXT, JADRA-SPANOK.TXT …) – patria karte
         || (!cesta.contains('/') && meno.ends_with(".TXT") && meno == meno.to_uppercase())
+        // v koreni MERANIA sa prenášajú len súbory zberača (`_…`) a priečinky krabičiek („NN názov (adresa)“);
+        // iné (stiahnuté a rozbalené balíky a pod. – 29. 11. 2026 sa po zmazaní na PC vrátili zo servera) nie
+        || (!cesta.contains('/') && !meno.starts_with('_'))
+        || cesta.split_once('/').is_some_and(|(prvy, _)| !prvy.starts_with('_') && !prvy.contains('('))
 }
 
 /// Všetky súbory priečinka MERANIA: cesta (oddeľovač `/`) → veľkosť.
@@ -138,9 +142,8 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
     if c == crate::zoznam::SUBOR {
         // A11: čísla a názvy z PC platia; priečinky, ktoré server očísloval inak, sa premenujú (obsah sa zlúči)
         let n = zoznam_zariadeni.prevezmi(&String::from_utf8_lossy(&s.obsah)).map_err(|e| e.to_string())?;
-        if n > 0 {
-            crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky());
-        }
+        // vždy – priečinky so starým číslom mohli prísť aj zo staršieho zberača na PC
+        crate::sklad::premenuj(koren, &zoznam_zariadeni.polozky());
         return Ok(format!("ok zlucenych={n}"));
     }
     if !bezpecna(c) || vynechat(c) || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c) {
@@ -510,6 +513,9 @@ mod skusky {
             vynechat("_aktualizacia/klic-aarch64/popis.txt") && vynechat("_aktualizacia/klic-aarch64/init")
         );
         assert!(vynechat("VIDEO-BEZI.TXT") && vynechat("JADRA-SPANOK.TXT") && !vynechat("_prehlad.txt"));
+        assert!(vynechat("popis.txt") && vynechat("aktualizacia-zberac-windows.tar.gz"));
+        assert!(vynechat("aktualizacia-zberac-windows/zberac-windows-x86_64/popis.txt"));
+        assert!(!vynechat("02 X96 Max Plus (46-00-00-00-00-02)/2026-11-29 00-05 63feb51/12.txt"));
         assert!(!vynechat("01 ODROID C4 (x)/A.TXT"));
         assert!(
             vynechat("_aktualizacia/.stiahnute.txt") && vynechat("_aktualizacia/.predosla-klic-aarch64/init")
@@ -541,8 +547,8 @@ mod skusky {
         zapis(&pc, "_aktualizacia/klic-aarch64/popis.txt", "popis");
         zapis(&pc, "orchidea-zberac.exe", "MZ");
         // iný začiatok na oboch stranách (každá strana prijala niečo iné)
-        zapis(&srv, "05 RPi 400/k/zaznamy.txt", "server A\n");
-        zapis(&pc, "05 RPi 400/k/zaznamy.txt", "pc B\n");
+        zapis(&srv, "05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt", "server A\n");
+        zapis(&pc, "05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt", "pc B\n");
         let zoznam = crate::zoznam::Zoznam::otvor(&srv).unwrap();
         let mut sv = Miestny { koren: srv.clone(), zoznam };
         let v = synchronizuj(&mut sv, &pc).unwrap();
@@ -565,10 +571,22 @@ mod skusky {
         assert!(!srv.join("_aktualizacia").exists(), "balíky aktualizácie sa neprenášajú");
         assert!(!srv.join("orchidea-zberac.exe").exists(), "programy sa neprenášajú");
         // konflikt: nič sa neprepísalo, obe verzie sú na oboch stranách
-        assert_eq!(fs::read_to_string(pc.join("05 RPi 400/k/zaznamy.txt")).unwrap(), "pc B\n");
-        assert_eq!(fs::read_to_string(pc.join("05 RPi 400/k/zaznamy.txt.zo-servera")).unwrap(), "server A\n");
-        assert_eq!(fs::read_to_string(srv.join("05 RPi 400/k/zaznamy.txt")).unwrap(), "server A\n");
-        assert_eq!(fs::read_to_string(srv.join("05 RPi 400/k/zaznamy.txt.z-pc")).unwrap(), "pc B\n");
+        assert_eq!(
+            fs::read_to_string(pc.join("05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt")).unwrap(),
+            "pc B\n"
+        );
+        assert_eq!(
+            fs::read_to_string(pc.join("05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt.zo-servera")).unwrap(),
+            "server A\n"
+        );
+        assert_eq!(
+            fs::read_to_string(srv.join("05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt")).unwrap(),
+            "server A\n"
+        );
+        assert_eq!(
+            fs::read_to_string(srv.join("05 RPi 400 (e4-00-00-00-00-05)/k/zaznamy.txt.z-pc")).unwrap(),
+            "pc B\n"
+        );
         assert_eq!(v.konflikty.len(), 1, "{v:?}");
         // druhá synchronizácia nič neprenesie; potom server prijme ďalší záznam a PC si stiahne len koniec
         let v2 = synchronizuj(&mut sv, &pc).unwrap();
