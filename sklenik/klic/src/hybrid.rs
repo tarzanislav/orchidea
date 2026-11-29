@@ -1051,6 +1051,49 @@ fn priprav_dev(dev: &str, group: &str) -> io::Result<usize> {
     Ok(pocet)
 }
 
+/// Čo má jadro pre hybrid (riadok do záznamu): súborové systémy, loop, uinput, radič pamäti cgroup.
+fn stav_jadra() -> String {
+    let fs_jadra = fs::read_to_string("/proc/filesystems").unwrap_or_default();
+    let cgroups = fs::read_to_string("/proc/cgroups").unwrap_or_default();
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    stav_jadra_z(
+        &fs_jadra,
+        &cgroups,
+        &cmdline,
+        Path::new("/dev/loop-control").exists(),
+        Path::new("/dev/uinput").exists(),
+    )
+}
+
+fn stav_jadra_z(fs_jadra: &str, cgroups: &str, cmdline: &str, loop_ok: bool, uinput: bool) -> String {
+    let ma = |t: &str| fs_jadra.lines().any(|r| r.split_whitespace().last() == Some(t));
+    // /proc/cgroups: „memory <hierarchia> <počet> <zapnutý>“
+    let pamat = cgroups
+        .lines()
+        .find(|r| r.split_whitespace().next() == Some("memory"))
+        .and_then(|r| r.split_whitespace().nth(3))
+        .map(|z| z == "1");
+    let z = |b: bool| if b { "✓" } else { "✗" };
+    format!(
+        "hybrid – jadro: squashfs {} overlay {} ext4 {} loop {} uinput {} pamäť cgroup {}{}",
+        z(ma("squashfs")),
+        z(ma("overlay")),
+        z(ma("ext4")),
+        z(loop_ok),
+        z(uinput),
+        match pamat {
+            Some(true) => "✓",
+            Some(false) => "✗ (vypnutý)",
+            None => "✗ (nie je)",
+        },
+        if cmdline.contains("cgroup_enable=memory") {
+            " · cmdline cgroup_enable=memory (karta 2ddf4df+)"
+        } else {
+            ""
+        }
+    )
+}
+
 /// Bitová maska zo sysfs (`capabilities/key`: šestnástkové slová od najvyššieho, oddelené medzerou; slovo má šírku
 /// `long` jadra) → je bit `cislo` nastavený?
 fn bit_masky(maska: &str, sirka_slova: u32, cislo: u32) -> bool {
@@ -1670,6 +1713,7 @@ enum Faza {
 #[derive(Debug, Default)]
 pub struct Riadenie {
     faza: Faza,
+    jadro_ohlasene: bool,
     priebeh: Priebeh,
     klavesnica: Option<Klavesnica>,
     domov: std::collections::VecDeque<Instant>,
@@ -1698,6 +1742,11 @@ impl Riadenie {
     /// (text, aj na obrazovku).
     pub fn krok(&mut self, smie: bool, spustaci: Option<&str>) -> (Krok, Vec<(String, bool)>) {
         let mut h: Vec<(String, bool)> = Vec::new();
+        if !self.jadro_ohlasene {
+            // raz za štart do záznamu: má jadro karty všetko pre hybrid? (F7 – overenie verzie karty bez nej)
+            self.jadro_ohlasene = true;
+            h.push((stav_jadra(), false));
+        }
         let faza = std::mem::take(&mut self.faza);
         let (faza, krok) = match faza {
             Faza::Caka => match spustaci.filter(|_| smie).map(str::to_string) {
@@ -2424,6 +2473,12 @@ mod skusky {
     #[test]
     fn riadenie_bez_povolenia_nic_nerobi() {
         let mut r = Riadenie::nove();
+        let (k, h) = r.krok(false, None);
+        assert_eq!(k, Krok::Nic);
+        assert!(
+            h.len() == 1 && h[0].0.starts_with("hybrid – jadro:") && !h[0].1,
+            "raz riadok o jadre: {h:?}"
+        );
         for _ in 0..3 {
             assert_eq!(r.krok(false, Some("/dev/neexistuje")), (Krok::Nic, Vec::new()));
             assert_eq!(r.krok(true, None), (Krok::Nic, Vec::new()));
@@ -2456,6 +2511,7 @@ mod skusky {
         assert!(sklenik_karta::citaj_nastavenie(&mut f).is_ok(), "skúšobná karta má SKLENIK.TXT");
         assert_eq!(priprav_z_nosica(cesta.to_str().unwrap(), &Priebeh::default()), Ok(None));
         let mut r = Riadenie::nove();
+        r.krok(false, None); // riadok o jadre
         let mut kroky = Vec::new();
         for _ in 0..400 {
             kroky.push(r.krok(true, cesta.to_str()));
@@ -2504,6 +2560,20 @@ mod skusky {
         #[cfg(target_pointer_width = "64")]
         assert!(sys::volne_bajty("/").unwrap() > 0, "statvfs");
         assert!(sys::volne_bajty("/neexistuje-hybrid").is_err());
+    }
+
+    #[test]
+    fn riadok_o_jadre() {
+        let fsj = "nodev\tsysfs\nnodev\ttmpfs\n\text4\n\tsquashfs\nnodev\toverlay\n";
+        let cg = "#subsys_name\thierarchy\tnum_cgroups\tenabled\ncpu\t0\t1\t1\nmemory\t0\t1\t0\n";
+        let t = stav_jadra_z(fsj, cg, "console=tty1 rdinit=/init", true, false);
+        assert_eq!(t, "hybrid – jadro: squashfs ✓ overlay ✓ ext4 ✓ loop ✓ uinput ✗ pamäť cgroup ✗ (vypnutý)");
+        let t = stav_jadra_z("", "memory\t0\t1\t1\n", "panic=5 cgroup_enable=memory", false, true);
+        assert!(
+            t.contains("squashfs ✗") && t.contains("pamäť cgroup ✓") && t.ends_with("(karta 2ddf4df+)"),
+            "{t}"
+        );
+        assert!(stav_jadra_z("", "", "", false, false).contains("pamäť cgroup ✗ (nie je)"));
     }
 
     #[test]
