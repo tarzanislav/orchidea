@@ -990,3 +990,31 @@ pub fn novy_deskriptor(fd: c_int) -> io::Result<std::fs::File> {
     // SAFETY: deskriptor práve vrátilo jadro tomuto procesu a nikto iný ho nevlastní.
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
+
+/// Hybrid (R415): voľné miesto pre bežného používateľa na súborovom systéme s cestou `cesta` (bajty) – `statvfs(3)`.
+/// Hybrid je len na 64-bitových krabičkách; tam majú glibc aj musl prvých päť polí `struct statvfs` po 8 B
+/// (f_bsize, f_frsize, f_blocks, f_bfree, f_bavail). Na 32-bitových systémoch `Unsupported`.
+pub fn volne_bajty(cesta: &str) -> io::Result<u64> {
+    #[cfg(target_pointer_width = "64")]
+    {
+        unsafe extern "C" {
+            fn statvfs(cesta: *const c_char, vysledok: *mut u64) -> c_int;
+        }
+        let c = cstr(cesta)?;
+        // struct statvfs má na 64-bitových systémoch 112 B (glibc) alebo menej – 32 slov stačí s rezervou
+        let mut b = [0u64; 32];
+        // SAFETY: platný C reťazec a vyrovnávacia pamäť väčšia ako struct statvfs, obe žijú počas volania.
+        if unsafe { statvfs(c.as_ptr(), b.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(b[1].saturating_mul(b[4]))
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        let _ = cesta;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "voľné miesto zisťuje hybrid len na 64-bitových systémoch",
+        ))
+    }
+}

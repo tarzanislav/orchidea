@@ -525,7 +525,9 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         {
             posli(&Sprava::Krok(format!("vytváram dátový obraz {mb} MiB (raz – prvý štart)")));
             let od = Instant::now();
-            vytvor_datovy_obraz(d, mb, &z("obraz"))?;
+            vytvor_datovy_obraz(d, mb, &z("obraz"), &|p| {
+                posli(&Sprava::Krok(format!("dátový obraz: {p} %")))
+            })?;
             posli(&Sprava::Krok(format!("dátový obraz vytvorený za {:.0} s", od.elapsed().as_secs_f64())));
         }
         let kde = pripoj_obraz(d, &z("data"), "ext4", sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOATIME)?;
@@ -682,7 +684,7 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
 /// R415 (F5): dátový obraz ext4 – raz, pri prvom štarte: súbor `mb` MiB (FAT nemá riedke súbory – jadro nový
 /// priestor vynuluje) a súborový systém nástrojom `mke2fs` z obrazu Debianu (schválená výnimka hybridu), spusteným
 /// zavádzačom z obrazu – ORCHIDEA OS knižnice glibc nemá. Dočasné meno, premenovanie až po úspechu.
-fn vytvor_datovy_obraz(subor: &Path, mb: u32, obraz: &str) -> io::Result<()> {
+fn vytvor_datovy_obraz(subor: &Path, mb: u32, obraz: &str, priebeh: &dyn Fn(u32)) -> io::Result<()> {
     let (trojica, zavadzac) = match std::env::consts::ARCH {
         "x86_64" => ("x86_64-linux-gnu", "ld-linux-x86-64.so.2"),
         _ => ("aarch64-linux-gnu", "ld-linux-aarch64.so.1"),
@@ -700,8 +702,20 @@ fn vytvor_datovy_obraz(subor: &Path, mb: u32, obraz: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("v obraze chýba mke2fs (balík e2fsprogs)"))?;
     let docasny = subor.with_extension("novy");
     let vysledok = (|| -> io::Result<()> {
-        let f = File::create(&docasny)?;
-        f.set_len(u64::from(mb) * 1024 * 1024)?;
+        // nuly po 16 MiB s priebehom (FAT nemá riedke súbory – rovnaký zápis by urobilo aj jadro, len bez priebehu)
+        let mut f = File::create(&docasny)?;
+        let kus = vec![0u8; 16 << 20];
+        let kusov = mb.div_ceil(16);
+        let mut posledne = 0;
+        for i in 0..kusov {
+            let zvysok = (u64::from(mb) << 20) - u64::from(i) * (16 << 20);
+            f.write_all(&kus[..zvysok.min(16 << 20) as usize])?;
+            let percent = (i + 1) * 100 / kusov;
+            if percent >= posledne + 10 {
+                posledne = percent - percent % 10;
+                priebeh(posledne);
+            }
+        }
         f.sync_all()?;
         drop(f);
         let von = Command::new(&zavadzac)
@@ -714,13 +728,23 @@ fn vytvor_datovy_obraz(subor: &Path, mb: u32, obraz: &str) -> io::Result<()> {
             .env_clear()
             .env("MKE2FS_CONFIG", format!("{obraz}/etc/mke2fs.conf"))
             .stdin(Stdio::null())
-            .output()?;
-        if !von.status.success() {
-            return Err(io::Error::other(format!(
-                "mke2fs: {} {}",
-                von.status,
-                String::from_utf8_lossy(&von.stderr).trim()
-            )));
+            .output();
+        match von {
+            Ok(v) if !v.status.success() => {
+                return Err(io::Error::other(format!(
+                    "mke2fs: {} {}",
+                    v.status,
+                    String::from_utf8_lossy(&v.stderr).trim()
+                )));
+            }
+            Ok(_) => {}
+            // správca systému ako PID 1 zbiera všetky ukončené procesy (zber procesov) – mke2fs mohol zozbierať
+            // on; výsledok sa potom overí podľa superbloku ext4
+            Err(e) if e.raw_os_error() == Some(10) => {}
+            Err(e) => return Err(e),
+        }
+        if !je_ext4(&docasny) {
+            return Err(io::Error::other("mke2fs: dátový obraz nemá superblok ext4"));
         }
         fs::rename(&docasny, subor)?;
         sys::zapis_vyrovnavacie();
@@ -730,6 +754,33 @@ fn vytvor_datovy_obraz(subor: &Path, mb: u32, obraz: &str) -> io::Result<()> {
         let _ = fs::remove_file(&docasny);
     }
     vysledok
+}
+
+/// Má súbor superblok ext4 (magické číslo 0xEF53 na posune 1024 + 56)?
+fn je_ext4(subor: &Path) -> bool {
+    use std::os::unix::fs::FileExt;
+    let mut m = [0u8; 2];
+    File::open(subor).and_then(|f| f.read_exact_at(&mut m, 1080)).is_ok() && m == [0x53, 0xEF]
+}
+
+/// R415 (vlákno A 29. 11.): veľkosť nového dátového obrazu (MiB) podľa voľného miesta na nosiči – predvolene 1 GiB,
+/// pri menej ako 2 GiB voľného miesta polovica voľného, nikdy pod 256 MiB; 64 MiB ostáva voľných.
+fn velkost_data_mb(volne_mb: u64, ziadane: Option<u32>) -> Result<u32, String> {
+    const NAJMENEJ: u64 = 256;
+    const REZERVA: u64 = 64;
+    if volne_mb < NAJMENEJ + REZERVA {
+        return Err(format!(
+            "na nosiči je len {volne_mb} MiB voľného miesta – dátový obraz potrebuje aspoň {NAJMENEJ} MiB"
+        ));
+    }
+    match ziadane {
+        Some(m) if u64::from(m) + REZERVA > volne_mb => {
+            Err(format!("data_mb={m} sa na nosič nezmestí (voľných {volne_mb} MiB)"))
+        }
+        Some(m) => Ok(m),
+        None if volne_mb >= 2048 => Ok(DATA_MB),
+        None => Ok((volne_mb / 2).clamp(NAJMENEJ, u64::from(DATA_MB)) as u32),
+    }
 }
 
 /// Pripojí obraz: priečinok → bind len na čítanie, blokové zariadenie → priamo, súbor → zariadenie loop (R401).
@@ -1590,6 +1641,8 @@ pub const SUBOR_HYBRID: &str = "HYBRID.TXT";
 /// R409: obraz a dátový obraz na prvom oddiele nosiča (na X96 na USB kľúči – vnútorná pamäť nedotknutá).
 pub const OBRAZ_NA_NOSICI: &str = "HYBRID/debian13-arm64.sqfs";
 pub const DATA_NA_NOSICI: &str = "HYBRID/data.img";
+/// Obraz pripojený na chvíľu pri vytváraní dátového obrazu (v priestore KLÍČA).
+const OBRAZ_BOD: &str = "/run/karta-hybrid-obraz";
 /// R415: predvolená veľkosť nového dátového obrazu (MiB) – S2 ~40 MB, nastavenia, moduly a vyrovnávacia pamäť.
 const DATA_MB: u32 = 1024;
 
@@ -1617,6 +1670,7 @@ enum Faza {
 #[derive(Debug, Default)]
 pub struct Riadenie {
     faza: Faza,
+    priebeh: Priebeh,
     klavesnica: Option<Klavesnica>,
     domov: std::collections::VecDeque<Instant>,
     hlasenia_cec: Vec<(String, bool)>,
@@ -1641,13 +1695,16 @@ impl Riadenie {
         let (faza, krok) = match faza {
             Faza::Caka => match spustaci.filter(|_| smie).map(str::to_string) {
                 // čítanie karty mimo hlavnej slučky (R215 – zaseknutá karta nezastaví strážny časovač)
-                Some(z) => match std::thread::Builder::new()
-                    .name("hybrid-priprava".into())
-                    .spawn(move || priprav_z_nosica(&z))
-                {
-                    Ok(v) => (Faza::Pripravuje(v), Krok::Nic),
-                    Err(_) => (Faza::Hotovo, Krok::Nic),
-                },
+                Some(z) => {
+                    let p = self.priebeh.clone();
+                    let vlakno = std::thread::Builder::new()
+                        .name("hybrid-priprava".into())
+                        .spawn(move || priprav_z_nosica(&z, &p));
+                    match vlakno {
+                        Ok(v) => (Faza::Pripravuje(v), Krok::Nic),
+                        Err(_) => (Faza::Hotovo, Krok::Nic),
+                    }
+                }
                 None => (Faza::Caka, Krok::Nic),
             },
             Faza::Pripravuje(v) if !v.is_finished() => (Faza::Pripravuje(v), Krok::Nic),
@@ -1727,6 +1784,12 @@ impl Riadenie {
             Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
         };
         self.faza = faza;
+        if let Ok(mut p) = self.priebeh.lock() {
+            // priebeh prípravy (dátový obraz) na obrazovku – pred ostatnými hláseniami tohto kroku
+            let mut pred: Vec<(String, bool)> = p.drain(..).map(|t| (t, true)).collect();
+            pred.append(&mut h);
+            h = pred;
+        }
         h.append(&mut self.hlasenia_cec);
         (krok, h)
     }
@@ -1953,7 +2016,6 @@ fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
         }
     }
     let p = program.ok_or(format!("{SUBOR_HYBRID}: chýba program=/cesta/v/hybride"))?;
-    n.data_mb = n.data_mb.or(Some(DATA_MB));
     n.program = std::iter::once(p).chain(argumenty).collect();
     n.do_textu().map_err(|e| format!("{SUBOR_HYBRID}: {e}"))?;
     Ok(n)
@@ -1961,7 +2023,7 @@ fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
 
 /// Príprava vo vlákne: HYBRID.TXT priamo z oddielu FAT (bez pripojenia – na kartu sa nič nezapíše, keď súbor nie je),
 /// potom pripojenie prvého oddielu spúšťacieho nosiča na čítanie aj zápis (dátový obraz) a kontrola obrazu.
-fn priprav_z_nosica(spustaci: &str) -> Result<Option<Nastavenie>, String> {
+fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastavenie>, String> {
     let mut f = File::open(spustaci).map_err(|e| format!("{spustaci}: {e}"))?;
     let Ok(text) = sklenik_karta::citaj_subor(&mut f, SUBOR_HYBRID) else { return Ok(None) };
     drop(f);
@@ -1987,9 +2049,52 @@ fn priprav_z_nosica(spustaci: &str) -> Result<Option<Nastavenie>, String> {
         return Err(format!("na nosiči ({}) chýba {OBRAZ_NA_NOSICI}", nosic.popis));
     }
     n.obraz = obraz;
-    // R415: dátový obraz vždy – keď ešte nie je, pomocník ho vytvorí (data_mb)
-    n.data = Some(Path::new(NOSIC).join(DATA_NA_NOSICI));
+    // R415: dátový obraz vždy; keď ešte nie je, vytvorí sa tu – obrazovka ešte patrí KLÍČU, takže ukáže priebeh
+    let data = Path::new(NOSIC).join(DATA_NA_NOSICI);
+    if !data.exists()
+        && let Err(e) = vytvor_pred_hybridom(&n, &data, priebeh)
+    {
+        odpoj_nosic();
+        return Err(e);
+    }
+    n.data = Some(data);
+    n.data_mb = None;
     Ok(Some(n))
+}
+
+/// Priebeh prípravy pre obrazovku (vlákno prípravy → hlavná slučka).
+type Priebeh = Arc<std::sync::Mutex<Vec<String>>>;
+
+fn hlas_priebeh(p: &Priebeh, t: String) {
+    if let Ok(mut v) = p.lock() {
+        v.push(t);
+    }
+}
+
+/// Dátový obraz pred hybridom: veľkosť podľa voľného miesta, obraz squashfs na chvíľu pripojený (mke2fs je v ňom).
+fn vytvor_pred_hybridom(n: &Nastavenie, data: &Path, priebeh: &Priebeh) -> Result<(), String> {
+    let volne = sys::volne_bajty(NOSIC).map(|b| b >> 20).unwrap_or(u64::MAX);
+    let mb = velkost_data_mb(volne, n.data_mb)?;
+    hlas_priebeh(
+        priebeh,
+        format!("hybrid: pripravujem dátový obraz {mb} MiB (raz – prvý štart, chvíľu to potrvá)"),
+    );
+    fs::create_dir_all(OBRAZ_BOD).map_err(|e| format!("{OBRAZ_BOD}: {e}"))?;
+    pripoj_cez_loop(&n.obraz, OBRAZ_BOD, "squashfs", sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV, true)
+        .map_err(|e| format!("obraz {OBRAZ_NA_NOSICI}: {e}"))?;
+    let od = Instant::now();
+    let v = vytvor_datovy_obraz(data, mb, OBRAZ_BOD, &|p| {
+        hlas_priebeh(priebeh, format!("hybrid: pripravujem dátový obraz: {p} %"))
+    });
+    if sys::odpoj(OBRAZ_BOD).is_err() {
+        let _ = sys::odpoj_s(OBRAZ_BOD, true);
+    }
+    v.map_err(|e| format!("dátový obraz sa nevytvoril: {e}"))?;
+    hlas_priebeh(
+        priebeh,
+        format!("hybrid: dátový obraz {mb} MiB pripravený za {:.0} s", od.elapsed().as_secs_f64()),
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2286,7 +2391,7 @@ mod skusky {
         assert_eq!(n.prostredie, [("GDK_GL".to_string(), "gles".to_string())]);
         assert_eq!(n.obrazovka, Obrazovka::Drm { sirka: 1280, vyska: 720 });
         assert_eq!((n.jazyk.as_str(), n.karta_zvuku, n.zaznam), ("sk_SK.UTF-8", Some(1), false));
-        assert_eq!(n.data_mb, Some(DATA_MB), "R415: predvolená veľkosť nového dátového obrazu");
+        assert_eq!(n.data_mb, None, "R415: veľkosť podľa voľného miesta (velkost_data_mb)");
         assert_eq!(nastavenie_z_hybrid_txt("program=/a\ndata_mb=2048\n").unwrap().data_mb, Some(2048));
         let p = nastavenie_z_hybrid_txt("program=/a/b\r\n").unwrap();
         assert_eq!(
@@ -2342,7 +2447,7 @@ mod skusky {
         fs::write(&cesta, &obraz).unwrap();
         let mut f = File::open(&cesta).unwrap();
         assert!(sklenik_karta::citaj_nastavenie(&mut f).is_ok(), "skúšobná karta má SKLENIK.TXT");
-        assert_eq!(priprav_z_nosica(cesta.to_str().unwrap()), Ok(None));
+        assert_eq!(priprav_z_nosica(cesta.to_str().unwrap(), &Priebeh::default()), Ok(None));
         let mut r = Riadenie::nove();
         let mut kroky = Vec::new();
         for _ in 0..400 {
@@ -2378,6 +2483,20 @@ mod skusky {
         );
         assert_eq!(udalost_vstupu(EV_KEY, 108, 1).len(), if usize::BITS == 64 { 24 } else { 16 });
         assert_eq!(std::mem::size_of::<UinputSetup>(), 92);
+    }
+
+    #[test]
+    fn velkost_noveho_datoveho_obrazu() {
+        assert_eq!(velkost_data_mb(50_000, None), Ok(1024));
+        assert_eq!(velkost_data_mb(2048, None), Ok(1024));
+        assert_eq!(velkost_data_mb(1500, None), Ok(750), "menej ako 2 GiB → polovica");
+        assert_eq!(velkost_data_mb(400, None), Ok(256), "nikdy pod 256 MiB");
+        assert!(velkost_data_mb(300, None).is_err(), "256 + rezerva 64 sa nezmestí");
+        assert_eq!(velkost_data_mb(50_000, Some(3000)), Ok(3000));
+        assert!(velkost_data_mb(1000, Some(3000)).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(sys::volne_bajty("/").unwrap() > 0, "statvfs");
+        assert!(sys::volne_bajty("/neexistuje-hybrid").is_err());
     }
 
     #[test]
