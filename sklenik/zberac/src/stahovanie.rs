@@ -11,8 +11,9 @@
 //! 2. Inak sa stiahne `.tar.gz` (vlastné HTTPS – `orchidea_siet::tls`, overenie cez zoznam autorít Mozilla), rozbalí sa
 //!    vlastným kódom (gzip podľa RFC 1952 + DEFLATE z `orchidea-formaty`, CRC-32; tar ustar/GNU), do dočasného
 //!    priečinka `_aktualizacia/.nove-<balík>` a **každý súbor sa overí proti `popis.txt` (BLAKE3)** – až potom sa
-//!    priečinok vymení naraz (premenovaním). Starší balík ostane ako `.predosla-<balík>`.
-//! 3. Krabičkám sa nový balík ponúkne ako doteraz (R264); zberač pre Windows sa vymení sám.
+//!    priečinok vymení naraz (premenovaním). Starší balík ostane ako `.predosla-<balík>` – do ďalšieho sťahovania
+//!    (R270: pred zápisom nového sa uvoľní, na karte sú najviac dva balíky).
+//! 3. Krabičkám sa nový balík ponúkne ako doteraz (R264); zberač pre Windows nová verzia len ohlási (R269).
 
 use sklenik_korene::aktualizacia;
 use std::path::{Path, PathBuf};
@@ -273,6 +274,14 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
     let gz = stiahni_subor(v, &o)?;
     let tar = rozbal_gzip(&gz)?;
     let nove: PathBuf = akt.join(format!(".nove-{}", v.priecinok));
+    // R270: miesto na karte servera – oddiel FAT má 256 MiB (29. 11. 2026 od 08:01 „No space left on device“ pri
+    // treťom balíku). Starší balík (.predosla-…) je len záloha výmeny, uvoľní sa ešte pred zápisom nového: na karte sú
+    // tak najviac dva balíky naraz (bežný a nový), nikdy tri. Nedokončený nový z prerušeného pokusu tiež preč.
+    let predosla = akt.join(format!(".predosla-{}", v.priecinok));
+    if ciel.exists() {
+        let _ = std::fs::remove_dir_all(&predosla);
+    }
+    let _ = std::fs::remove_dir_all(&nove);
     let b = match rozbal_a_over(&tar, v, &nove) {
         Ok(b) => b,
         Err(e) => {
@@ -281,7 +290,6 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
         }
     };
     // výmena naraz: starý balík → .predosla-…, nový na jeho miesto
-    let predosla = akt.join(format!(".predosla-{}", v.priecinok));
     if ciel.exists() {
         let _ = std::fs::remove_dir_all(&predosla);
         std::fs::rename(&ciel, &predosla).map_err(|e| format!("výmena balíka: {e}"))?;

@@ -295,7 +295,13 @@ jobs:
           cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
           cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
-          cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
+          # R270 (DOČASNE, 29. 11. 2026): karta servera zberača je plná (oddiel FAT 256 MiB) a starý server drží tri
+          # balíky naraz – kým nemá kód R270 (uvoľní starší balík pred stiahnutím), musí sa nový balík zmestiť ako
+          # e0f6713. Dva najväčšie toky HEVC (8 MB) preto na jeden cyklus von; po potvrdení servera sa vrátia.
+          for t in klic-vystup/hevc/*.hevc; do
+            case "$(basename "$t")" in film1080_tazky.hevc|film1080_10b.hevc) continue ;; esac
+            cp "$t" "$b/usr/share/orchidea/hevc/"
+          done
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
