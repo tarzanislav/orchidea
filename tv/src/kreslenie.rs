@@ -11,6 +11,7 @@ use crate::domov::{
     polozka_systemu, polozka_zdroja, tlacidlo_vypnut,
 };
 use crate::navigacia::Obdlznik;
+use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
 use crate::texty::{self, Jazyk, Text};
 use crate::udalosti::{Cas, DruhZdroja, Pocasie};
 use orchidea_pismo::zmiesaj;
@@ -346,74 +347,126 @@ fn cas(c: Cas) -> String {
     format!("{:02}:{:02}", c.hodina, c.minuta)
 }
 
-/// Prvé spustenie Počasia: Domov bez počasia pod tmavou clonou a okno s textom o súkromí a výberom kraj → obec
-/// z miestneho zoznamu (pri výbere sa nič neposiela). `kraj` – vybraný kraj, `obec` – zameraná obec.
-pub fn prve_spustenie_pocasia(
-    d: &Domov,
-    v: &Vzhlad,
-    mierka: f32,
-    kraje: &[&str],
-    obce: &[&str],
-    kraj: usize,
-    obec: usize,
-) -> Kreslic {
+/// Prvé spustenie Počasia: Domov bez počasia pod tmavou clonou a okno [`OknoPocasia`] – text o súkromí a výber
+/// kraj → obec z miestneho zoznamu (pri výbere sa nič neposiela). Rozmery okna podľa stupnice TV, najviac bezpečná
+/// plocha; pri väčšom písme v dvoch krokoch (najprv text, potom zoznamy).
+pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPocasia) -> Kreslic {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let r = |b: f32| st.rozmer(b);
     let mut k = Kreslic::novy(W, H, mierka, t.okolie);
     prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
     let mut bez = d.clone();
     bez.zrus_pocasie();
     kresli_obsah(&mut k, &bez, v);
     k.clona(0.0, 0.0, W, H, CLONA_OBRAZU, 200);
-    let (w, h) = (1120.0, 900.0);
-    let (x, y) = ((W - w) / 2.0, 90.0);
+    // Domov pod tmavou clonou nie je na čítanie – meria sa len okno
+    if let Some(m) = k.merania.as_mut() {
+        m.clear();
+    }
+    let (w, h) = (r(1120.0).min(W - 2.0 * TV_OKRAJ_X), r(900.0).min(H - 2.0 * TV_OKRAJ_Y));
+    let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
+    let p = r(56.0);
     k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));
     k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
-    prvky_tv::pocasie(&mut k, StavPocasia::Polojasno, x + 48.0, y + 28.0, 88.0, t.text, t.hviezda);
-    k.text(texty::text(j, Text::Pocasie), x + 160.0, y + 72.0 + st.nadpis.velkost / 2.0, st.nadpis, t.text);
-    let mut ty = y + 176.0;
-    for r in prvky_tv::zalom(&k, texty::text(j, Text::PocasieSukromie), w - 112.0, st.popis) {
-        k.text(&r, x + 56.0, ty, st.popis, t.text);
-        ty += st.popis.velkost + 18.0;
-    }
-    // výber kraj → obec (ovládačom pohodlnejší ako písanie)
-    let (lx, lw) = (x + 56.0, 440.0);
-    let (ox, ow) = (lx + lw + 32.0, w - 112.0 - lw - 32.0);
-    let hy = ty + 12.0;
-    k.text(texty::text(j, Text::Kraj), lx, hy, st.popis, t.text_druhy);
-    k.text(texty::text(j, Text::Obec), ox, hy, st.popis, t.text_druhy);
-    let rh = 52.0;
-    let riadkov = ((y + h - 56.0 - 72.0 - 24.0 - 56.0 - hy - 20.0) / rh).floor().max(1.0) as usize;
-    for i in 0..riadkov.min(kraje.len().max(obce.len())) {
-        let ry = hy + 20.0 + i as f32 * rh;
-        if i == kraj {
-            // vybraný kraj – neutrálne; zameraná obec – akcent a rámik (akcent = zameranie)
-            k.obdlznik(lx, ry, lw, rh - 8.0, R, t.prvok_pod_mysou);
-        }
-        if i == obec {
-            k.obdlznik(ox, ry, ow, rh - 8.0, R, t.akcent);
-            zameranie(&mut k, t, ox, ry, ow, rh - 8.0, R);
-        }
-        if let Some(kr) = kraje.get(i) {
-            k.text(kr, lx + 20.0, zakladna_v_strede(ry, rh - 8.0, st.popis), st.popis, t.text);
-        }
-        if let Some(ob) = obce.get(i) {
-            let f = if i == obec { t.akcent_text } else { t.text };
-            k.text(ob, ox + 20.0, zakladna_v_strede(ry, rh - 8.0, st.popis), st.popis, f);
+    prvky_tv::pocasie(
+        &mut k,
+        StavPocasia::Polojasno,
+        x + p - r(8.0),
+        y + r(28.0),
+        r(88.0),
+        t.text,
+        t.hviezda,
+    );
+    let nadpis_y = y + r(72.0) + st.nadpis.velkost / 2.0;
+    k.text(texty::text(j, Text::Pocasie), x + r(160.0), nadpis_y, st.nadpis, t.text);
+    let mut ty = y + r(176.0);
+    if okno.krok_sukromie() || !okno.dva_kroky() {
+        for riadok in prvky_tv::zalom(&k, texty::text(j, Text::PocasieSukromie), w - 2.0 * p, st.popis) {
+            k.text(&riadok, x + p, ty, st.popis, t.text);
+            ty += st.popis.velkost + r(18.0);
         }
     }
-    let zdroj_y = y + h - 56.0 - 72.0 - 24.0;
-    k.text(texty::text(j, Text::ZdrojPocasia), x + 56.0, zdroj_y, st.popis, t.text_druhy);
-    // tlačidlá – neutrálne (zameranie je v zozname obcí)
-    let by = y + h - 56.0 - 72.0;
-    let mut bx = x + 56.0;
-    for s in [Text::ZadatMiesto, Text::BezPocasia] {
-        let s = texty::text(j, s);
-        let bw = k.sirka(s, st.text) + 80.0;
-        k.obdlznik(bx, by, bw, 72.0, R_VELKE, t.prvok_pod_mysou);
-        k.text(s, bx + 40.0, zakladna_v_strede(by, 72.0, st.text), st.text, t.text);
-        bx += bw + 32.0;
+    let zdroj_y = y + h - p - r(72.0) - r(24.0);
+    if okno.zoznamy() {
+        kresli_zoznamy(
+            &mut k,
+            t,
+            st,
+            j,
+            okno,
+            x + p,
+            w - 2.0 * p,
+            ty + r(12.0),
+            zdroj_y - r(24.0) - st.popis.velkost,
+        );
+    }
+    // zdroj údajov pri zoznamoch (v prvom kroku je Open-Meteo menované v texte – pri väčšom písme by sa nezmestil)
+    if okno.zoznamy() {
+        k.text(texty::text(j, Text::ZdrojPocasia), x + p, zdroj_y, st.popis, t.text_druhy);
+    }
+    // tlačidlá – zamerané má akcent a rámik, inak neutrálne
+    let (by, bh) = (y + h - p - r(72.0), r(72.0));
+    let mut bx = x + p;
+    for (tx, z) in
+        [(Text::ZadatMiesto, ZameranieOkna::ZadatMiesto), (Text::BezPocasia, ZameranieOkna::BezPocasia)]
+    {
+        let s = texty::text(j, tx);
+        let bw = k.sirka(s, st.text) + r(80.0);
+        let zamerane = okno.zameranie() == z;
+        k.obdlznik(bx, by, bw, bh, R_VELKE, if zamerane { t.akcent } else { t.prvok_pod_mysou });
+        let f = if zamerane { t.akcent_text } else { t.text };
+        k.text(s, bx + r(40.0), zakladna_v_strede(by, bh, st.text), st.text, f);
+        if zamerane {
+            zameranie(&mut k, t, bx, by, bw, bh, R_VELKE);
+        }
+        bx += bw + r(32.0);
     }
     k
+}
+
+/// Zoznamy kraj a obec od `hore` po `dole` (základná čiara nadpisov stĺpcov je `hore`).
+#[allow(clippy::too_many_arguments)]
+fn kresli_zoznamy(
+    k: &mut Kreslic,
+    t: &Tema,
+    st: &StupnicaTv,
+    j: Jazyk,
+    okno: &OknoPocasia,
+    x: f32,
+    w: f32,
+    hore: f32,
+    dole: f32,
+) {
+    let r = |b: f32| st.rozmer(b);
+    let (lw, medzera) = (r(440.0).min(w * 0.45), r(32.0));
+    let (ox, ow) = (x + lw + medzera, w - lw - medzera);
+    k.text(texty::text(j, Text::Kraj), x, hore, st.popis, t.text_druhy);
+    k.text(texty::text(j, Text::Obec), ox, hore, st.popis, t.text_druhy);
+    let rh = r(52.0).max(st.popis.velkost + r(24.0));
+    let zaciatok = hore + r(20.0);
+    let riadkov = (((dole - zaciatok) / rh).floor() as usize).max(1);
+    let (kraj, obec) = okno.vyber();
+    let z = okno.zameranie();
+    let stlpec = |k: &mut Kreslic, polozky: &[String], vybrana: usize, zamerany: bool, sx: f32, sw: f32| {
+        let prvy = prvy_viditelny(vybrana, polozky.len(), riadkov);
+        for (i, text) in polozky.iter().enumerate().skip(prvy).take(riadkov) {
+            let ry = zaciatok + (i - prvy) as f32 * rh;
+            let (vh, je_vybrana) = (rh - r(8.0), i == vybrana);
+            if je_vybrana {
+                k.obdlznik(sx, ry, sw, vh, R, if zamerany { t.akcent } else { t.prvok_pod_mysou });
+            }
+            let f = if je_vybrana && zamerany { t.akcent_text } else { t.text };
+            k.text(text, sx + r(20.0), zakladna_v_strede(ry, vh, st.popis), st.popis, f);
+            if je_vybrana && zamerany {
+                zameranie(k, t, sx, ry, sw, vh, R);
+            }
+        }
+    };
+    let mena: Vec<String> = okno.kraje().iter().map(|k| k.kraj.clone()).collect();
+    stlpec(k, &mena, kraj, z == ZameranieOkna::Kraje, x, lw);
+    if let Some(kr) = okno.kraje().get(kraj) {
+        stlpec(k, &kr.obce, obec, z == ZameranieOkna::Obce, ox, ow);
+    }
 }
 
 /// Posun šetriča proti vypáleniu OLED: 9 polôh v mriežke ±8 bodov, mení sa každú minútu.

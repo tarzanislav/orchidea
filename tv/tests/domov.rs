@@ -18,9 +18,11 @@ mod obrazky;
 #[path = "../examples/navrh/ukazka.rs"]
 mod ukazka;
 
+use orchidea_tv::Kluc;
 use orchidea_tv::domov::{Usporiadanie, panely};
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::navigacia::Obdlznik;
+use orchidea_tv::pocasie::OknoPocasia;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, PrvokDomova};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -93,7 +95,7 @@ fn kontrast_na_domove_v_kazdej_tmavej_teme_a_jazyku() {
             let v = vzhlad(t, PozadieDomova::Farebne, j);
             let bez = Domov::novy(ukazka::udaje(j, false, 1.0));
             let (_, m) = zmeraj(|| {
-                kreslenie::prve_spustenie_pocasia(&bez, &v, 1.0, &ukazka::KRAJE, &ukazka::OBCE, 0, 0)
+                kreslenie::prve_spustenie_pocasia(&bez, &v, 1.0, &OknoPocasia::nove(ukazka::kraje(), false))
             });
             pocet += m.len();
             over_kontrast(&format!("prvé spustenie Počasia {} {}", t.meno, j.kod()), t, &m, &mut chyby);
@@ -171,6 +173,102 @@ fn text_je_citatelny_v_bezpecnej_ploche_a_nic_nepresahuje() {
             }
         }
     }
+}
+
+/// Okno prvého spustenia Počasia a šetrič pri každej voľbe „veľkosť písma“ a v každom jazyku: text v bezpečnej
+/// ploche, nie menší ako popis, texty okna vnútri okna a bez prekrytia, kontrast; v okne práve jeden rámik
+/// zamerania v každom stave (zoznam krajov, obcí, tlačidlá; pri väčšom písme oba kroky).
+#[test]
+fn okno_pocasia_a_setric_pri_kazdej_velkosti_pisma() {
+    let velkosti: Vec<VelkostPisma> =
+        if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        // všetky jazyky pri bežnom a najväčšom písme, inak čeština (chladný systém aj pri skúškach)
+        let js = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
+            jazyky()
+        } else {
+            vec![Jazyk::Cestina]
+        };
+        for j in js {
+            let bez = Domov::so_stupnicou(ukazka::udaje(j, false, 1.0), st);
+            let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+            let dva_kroky = bez.usporiadanie() == Usporiadanie::Riadky;
+            let mut okno = OknoPocasia::nove(ukazka::kraje(), dva_kroky);
+            // stavy: (krok 1), zoznam krajov, obce (posun v dlhom zozname), tlačidlo Zadať miesto
+            let mut stavy = Vec::new();
+            if dva_kroky {
+                stavy.push(okno.clone());
+                okno.kluc(Kluc::Ok);
+            }
+            stavy.push(okno.clone());
+            okno.kluc(Kluc::Ok);
+            for _ in 0..6 {
+                okno.kluc(Kluc::Dole);
+            }
+            stavy.push(okno.clone());
+            okno.kluc(Kluc::Ok);
+            stavy.push(okno.clone());
+            for (i, o) in stavy.iter().enumerate() {
+                let meno = format!("okno Počasia {} {} stav {i}", vp.text(), j.kod());
+                let (k, merania) = zmeraj(|| kreslenie::prve_spustenie_pocasia(&bez, &v, 1.0, o));
+                // merajú sa len texty okna (Domov pod tmavou clonou nie je na čítanie)
+                let okno_textov: Vec<&Meranie> = merania.iter().filter(|m| !m.ikona).collect();
+                let w = st.rozmer(1120.0).min(1920.0 - 2.0 * TV_OKRAJ_X);
+                let h = st.rozmer(900.0).min(1080.0 - 2.0 * TV_OKRAJ_Y);
+                let (x, y) = ((1920.0 - w) / 2.0, (1080.0 - h) / 2.0);
+                let vnutri = |m: &Meranie| m.x >= x && m.x + m.w <= x + w && m.y >= y && m.y + m.h <= y + h;
+                assert!(okno_textov.iter().all(|m| vnutri(m)), "{meno}: text mimo okna");
+                let v_okne: Vec<&&Meranie> = okno_textov.iter().collect();
+                assert!(v_okne.len() >= 4, "{meno}: málo textov v okne ({})", v_okne.len());
+                for m in &v_okne {
+                    let o = 16.0;
+                    assert!(
+                        m.x >= x + o && m.x + m.w <= x + w - o && m.y >= y + o && m.y + m.h <= y + h - o,
+                        "{meno}: „{}“ pri okraji okna",
+                        m.co
+                    );
+                    assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                }
+                for (a, m) in v_okne.iter().enumerate() {
+                    for n in &v_okne[a + 1..] {
+                        let ob = Obdlznik::novy(n.x, n.y, n.w, n.h);
+                        assert!(
+                            !prekryva((m.x, m.y, m.w, m.h), &ob),
+                            "{meno}: „{}“ sa prekrýva s „{}“",
+                            m.co,
+                            n.co
+                        );
+                    }
+                }
+                let kopie: Vec<Meranie> = v_okne.iter().map(|m| (**m).clone()).collect();
+                over_kontrast(&meno, &NOC, &kopie, &mut chyby);
+                let ramiky: Vec<_> = oblasti(&k.p, NOC.zameranie)
+                    .into_iter()
+                    .filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 20)
+                    .collect();
+                assert_eq!(ramiky.len(), 1, "{meno}: rámikov zamerania {}", ramiky.len());
+            }
+            // šetrič – text v bezpečnej ploche a nie menší ako popis
+            let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+            let (_, merania) = zmeraj(|| kreslenie::setric(&d, &v, 1.0));
+            for m in merania.iter().filter(|m| !m.ikona) {
+                assert!(
+                    m.x >= TV_OKRAJ_X - 8.5
+                        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 8.5
+                        && m.y >= TV_OKRAJ_Y - 8.5
+                        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 8.5,
+                    "šetrič {} {}: „{}“ mimo bezpečnej plochy",
+                    vp.text(),
+                    j.kod(),
+                    m.co
+                );
+                assert!(m.velkost + 1e-3 >= st.popis.velkost, "šetrič: „{}“ menší ako popis", m.co);
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
 
 /// Súvislé oblasti bodov presne farby `f` (4-susednosť): (x0, y0, x1, y1, počet).

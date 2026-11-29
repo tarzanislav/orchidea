@@ -16,6 +16,7 @@
 pub mod domov;
 pub mod kreslenie;
 pub mod navigacia;
+pub mod pocasie;
 pub mod texty;
 pub mod udalosti;
 

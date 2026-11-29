@@ -10,6 +10,7 @@ mod ukazka;
 
 use orchidea_pismo::Platno;
 use orchidea_tv::kreslenie::{self, Vzhlad};
+use orchidea_tv::pocasie::OknoPocasia;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Domov, Kluc, Udalost};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
@@ -49,15 +50,9 @@ fn main() {
         "domov_2_zameranie_hore.png",
     );
     let bez = Domov::novy(ukazka::udaje(sk, false, 1.0));
-    let k = kreslenie::prve_spustenie_pocasia(
-        &bez,
-        &vzhlad(PozadieDomova::Farebne, sk),
-        1.0,
-        &ukazka::KRAJE,
-        &ukazka::OBCE,
-        0,
-        0,
-    );
+    let mut okno = OknoPocasia::nove(ukazka::kraje(), false);
+    okno.kluc(Kluc::Ok); // kraj Bratislavský → obce
+    let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
     uloz(&k.p, &var, "domov_pocasie_prve_spustenie.png");
     uloz(&kreslenie::setric(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p, &var, "domov_setric.png");
     // najväčšie písmo (50″ z 5 m) – usporiadanie po radoch; po zameraní Systému sa obrazovka posunie nadol
@@ -67,6 +62,14 @@ fn main() {
         let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), najvacsie);
         uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
     }
+    // okno Počasia pri najväčšom písme – dva kroky (text o súkromí, potom zoznamy)
+    let bez = Domov::so_stupnicou(ukazka::udaje(sk, false, 1.0), najvacsie);
+    let mut okno = OknoPocasia::nove(ukazka::kraje(), true);
+    let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
+    uloz(&k.p, &var, "domov_pocasie_najvacsie_pismo_1.png");
+    okno.kluc(Kluc::Ok);
+    let k = kreslenie::prve_spustenie_pocasia(&bez, &vzhlad(PozadieDomova::Farebne, sk), 1.0, &okno);
+    uloz(&k.p, &var, "domov_pocasie_najvacsie_pismo_2.png");
     let mut d = Domov::so_stupnicou(ukazka::udaje(sk, true, 1.0), najvacsie);
     d.zamer(orchidea_tv::PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Nastavenia));
     uloz(

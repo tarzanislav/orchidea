@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use crate::obrazky::plagat;
+use orchidea_tv::pocasie::KrajObce;
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::udalosti::{
     Cas, Datum, DenPredpovede, DruhZdroja, Meniny, Pocasie, Pokracovanie, StavPocasia, UdajeDomova,
@@ -65,6 +66,21 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
     }
 }
 
-/// Kraje a obce pre okno prvého spustenia Počasia (miestny zoznam v krabičke).
-pub const KRAJE: [&str; 5] = ["Bratislavský", "Trnavský", "Trenčiansky", "Nitriansky", "Žilinský"];
-pub const OBCE: [&str; 5] = ["Bratislava", "Bernolákovo", "Malacky", "Pezinok", "Senec"];
+/// Kraje a obce pre okno prvého spustenia Počasia (miestny zoznam v krabičke – ukážka, skutočný dodá systém).
+pub fn kraje() -> Vec<KrajObce> {
+    let k =
+        |n: &str, o: &[&str]| KrajObce { kraj: n.into(), obce: o.iter().map(|s| s.to_string()).collect() };
+    vec![
+        k(
+            "Bratislavský",
+            &["Bratislava", "Bernolákovo", "Malacky", "Pezinok", "Senec", "Stupava", "Svätý Jur", "Modra"],
+        ),
+        k("Trnavský", &["Trnava", "Hlohovec", "Piešťany", "Senica", "Skalica"]),
+        k("Trenčiansky", &["Trenčín", "Nové Mesto nad Váhom", "Prievidza", "Púchov"]),
+        k("Nitriansky", &["Nitra", "Komárno", "Levice", "Nové Zámky"]),
+        k("Žilinský", &["Žilina", "Martin", "Liptovský Mikuláš", "Ružomberok"]),
+        k("Banskobystrický", &["Banská Bystrica", "Zvolen", "Lučenec"]),
+        k("Prešovský", &["Prešov", "Poprad", "Bardejov"]),
+        k("Košický", &["Košice", "Michalovce", "Spišská Nová Ves"]),
+    ]
+}
