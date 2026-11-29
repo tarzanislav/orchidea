@@ -1093,6 +1093,45 @@ pub fn rekonstruuj_tb(
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Prednačítanie riadkov referencie (len rada pamäťovému systému – výsledok dekódovania nemení)
+// ---------------------------------------------------------------------------------------------------------
+
+/// Toto jadro existuje (pozri [`prednacitaj_riadky`]).
+pub const MA_PREDNACITANIE: bool = true;
+
+/// PRFM PLDL1KEEP na adresu `p`.
+#[inline(always)]
+fn prfm(p: *const Vzorka) {
+    // SAFETY: PRFM je len rada pamäťovému systému – nečíta do registra, nemení pamäť ani príznaky a nevyvolá
+    // výnimku ani pri neplatnej adrese (ARM ARM, C6.2.248); adresa je navyše z platného rezu.
+    unsafe {
+        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
+    };
+}
+
+/// Prednačíta prvých `dlzka` vzoriek každého riadka (riadky referenčnej oblasti bloku). Cortex-A53 je in-order:
+/// pri čítaní riadkov po jednom čaká na každý chýbajúci riadok vyrovnávacej pamäte zvlášť; rady PRFM pre celú
+/// oblasť vopred nechajú pamäť načítavať viac riadkov naraz.
+#[inline]
+pub fn prednacitaj_riadky(riadky: &[&[Vzorka]], dlzka: usize) {
+    if dlzka == 0 {
+        return;
+    }
+    for r in riadky {
+        if r.is_empty() {
+            continue;
+        }
+        let posledna = (dlzka - 1).min(r.len() - 1);
+        let (a, b) = (&r[0] as *const Vzorka, &r[posledna] as *const Vzorka);
+        prfm(a);
+        // druhý riadok vyrovnávacej pamäte (64 B), ak ho oblasť zasahuje
+        if (a as usize) >> 6 != (b as usize) >> 6 {
+            prfm(b);
+        }
+    }
+}
+
 #[cfg(test)]
 mod testy {
     use super::*;

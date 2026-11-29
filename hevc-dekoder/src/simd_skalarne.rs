@@ -152,3 +152,9 @@ pub fn rekonstruuj_tb(
 ) {
     unreachable!("HEVC: jadro transformácie bez SIMD sa nevolá (MA_TRANSFORMACIU = false)");
 }
+
+/// Prednačítanie riadkov referencie tu nie je (rada procesoru – výsledok by nezmenila).
+pub const MA_PREDNACITANIE: bool = false;
+
+#[inline]
+pub fn prednacitaj_riadky(_riadky: &[&[Vzorka]], _dlzka: usize) {}
