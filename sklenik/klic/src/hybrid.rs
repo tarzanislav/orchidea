@@ -46,6 +46,8 @@
 //! - **R419** súkromné doplnky (R416) po balíkoch: každý balík vo vlastnom priečinku `doplnky/<kľúč>` dátového
 //!   obrazu (kľúč z mena, veľkosti a času – meno sa nikam nepíše), nový balík sa rozbalí sám, odobratý zmizne;
 //!   pred rozbalením sa overí miesto (`Installed-Size`).
+//! - **R420** `HYBRID/` (obraz, dátový obraz, doplnky) sa hľadá najprv na 2.–4. oddiele FAT32 spúšťacieho disku
+//!   (prvý oddiel má 256 MiB), potom na prvom; `HYBRID.TXT` ostáva na prvom oddiele.
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -2316,20 +2318,35 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
         .find(|x| x.oddiel.starts_with(disk))
         .ok_or(format!("prvý oddiel FAT spúšťacieho disku {disk} sa nenašiel"))?;
     fs::create_dir_all(NOSIC).map_err(|e| format!("{NOSIC}: {e}"))?;
-    sys::pripoj_s_volbami(
-        &format!("/dev/{}", nosic.oddiel),
-        NOSIC,
-        "vfat",
-        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
-    )
-    .map_err(|e| format!("pripojenie {}: {e}", nosic.oddiel))?;
-    let obraz = Path::new(NOSIC).join(OBRAZ_NA_NOSICI);
-    if !obraz.is_file() {
+    // R420: `HYBRID/` najprv na veľkom oddiele FAT32 za prvým (2.–4. oddiel toho istého disku – prvý oddiel má
+    // 256 MiB a obraz s dátovým obrazom sa naň nezmestí), potom na prvom oddiele (R409)
+    let mut hladane = Vec::new();
+    let mut najdene = None;
+    for (oddiel, popis) in oddiely_pre_hybrid(disk, &nosic) {
+        if sys::pripoj_s_volbami(
+            &format!("/dev/{oddiel}"),
+            NOSIC,
+            "vfat",
+            sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+            sys::VOLBY_FAT,
+        )
+        .is_err()
+        {
+            hladane.push(format!("{popis} (nepripojený)"));
+            continue;
+        }
+        if Path::new(NOSIC).join(OBRAZ_NA_NOSICI).is_file() {
+            najdene = Some(popis);
+            break;
+        }
         odpoj_nosic();
-        return Err(format!("na nosiči ({}) chýba {OBRAZ_NA_NOSICI}", nosic.popis));
+        hladane.push(popis);
     }
-    n.obraz = obraz;
+    let Some(kde) = najdene else {
+        return Err(format!("chýba {OBRAZ_NA_NOSICI} (hľadané: {})", hladane.join(", ")));
+    };
+    hlas_priebeh(priebeh, format!("hybrid: obraz na nosiči – {kde}"));
+    n.obraz = Path::new(NOSIC).join(OBRAZ_NA_NOSICI);
     // R415: dátový obraz vždy; keď ešte nie je, vytvorí sa tu – obrazovka ešte patrí KLÍČU, takže ukáže priebeh
     let data = Path::new(NOSIC).join(DATA_NA_NOSICI);
     if !data.exists()
@@ -2343,6 +2360,29 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
     let doplnky = Path::new(NOSIC).join(DOPLNKY_NA_NOSICI);
     n.doplnky = doplnky.is_dir().then_some(doplnky);
     Ok(Some(n))
+}
+
+/// R420: oddiely spúšťacieho disku, kde sa hľadá `HYBRID/` – (zariadenie, popis pre obrazovku). Najprv 2.–4.
+/// oddiel so súborovým systémom FAT32 (veľký oddiel cez zvyšok karty, ktorý vlastník vidí vo Windows – zakladá ho
+/// vlákno A ako oddiel meraní servera, R271), nakoniec prvý oddiel FAT (R409). Iné disky nikdy.
+fn oddiely_pre_hybrid(disk: &str, prvy: &crate::zaznam::Nosic) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    for c in 2..=4 {
+        let o = crate::oddiel_merani::meno_oddielu(disk, c);
+        let fat32 = File::open(format!("/dev/{o}"))
+            .and_then(|mut f| crate::oddiel_merani::citaj_sektor(&mut f, 0))
+            .is_ok_and(|s| je_fat32(&s));
+        if fat32 {
+            v.push((o, format!("{}, {c}. oddiel", prvy.popis)));
+        }
+    }
+    v.push((prvy.oddiel.clone(), format!("{}, 1. oddiel", prvy.popis)));
+    v
+}
+
+/// Zavádzací sektor FAT32: podpis 0x55AA a typ „FAT32   “ v rozšírenom bloku parametrov (posun 82, fatgen103).
+fn je_fat32(s: &[u8; 512]) -> bool {
+    s[510] == 0x55 && s[511] == 0xAA && &s[82..90] == b"FAT32   "
 }
 
 /// Priebeh prípravy pre obrazovku (vlákno prípravy → hlavná slučka).
@@ -2877,6 +2917,19 @@ mod skusky {
         let k = nastavenie_loop(3, Path::new(&dlhe), false);
         assert_eq!(k.info.file_name[63], 0, "meno ukončené nulou");
         assert_eq!(k.info.flags & LO_FLAGS_READ_ONLY, 0);
+    }
+
+    #[test]
+    fn oddiel_fat32_pre_hybrid() {
+        let mut s = [0u8; 512];
+        assert!(!je_fat32(&s));
+        s[82..90].copy_from_slice(b"FAT32   ");
+        assert!(!je_fat32(&s), "bez podpisu 0x55AA");
+        s[510] = 0x55;
+        s[511] = 0xAA;
+        assert!(je_fat32(&s));
+        s[82..90].copy_from_slice(b"FAT16   ");
+        assert!(!je_fat32(&s));
     }
 
     #[test]
