@@ -25,21 +25,36 @@ import urllib.request
 KONCOVY_BOD = "https://query.wikidata.org/sparql"
 AGENT = "ORCHIDEA-obce/1.0 (https://github.com/tarzanislav/orchidea; nastroje/obce_wikidata.py)"
 
+# obce (LAU 2 – 12 znakov) s krajom cez P131+ (kraj = územie s kódom ISO 3166-2)
 DOTAZ = """
-SELECT ?obec ?nazov ?kraj ?nazovKraja ?iso ?suradnice ?nazovOkresu WHERE {
+SELECT ?obec ?lau ?nazov ?nazovKraja ?iso ?suradnice WHERE {
   ?obec wdt:P782 ?lau .
   FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
   FILTER NOT EXISTS { ?obec wdt:P576 [] }
   ?obec wdt:P625 ?suradnice .
-  { ?obec wdt:P131+ ?kraj . } UNION { BIND(?obec AS ?kraj) }
+  ?obec wdt:P131+ ?kraj .
   ?kraj wdt:P300 ?iso .
   FILTER(REGEX(?iso, "^%(K)s-[0-9A-Z]{2}$"))
   ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
   ?kraj rdfs:label ?nazovKraja . FILTER(LANG(?nazovKraja) = "%(j)s")
-  OPTIONAL {
-    ?obec wdt:P131 ?okres . ?okres rdfs:label ?nazovOkresu .
-    FILTER(LANG(?nazovOkresu) = "%(j)s" && REGEX(?nazovOkresu, "^[Oo]kres "))
-  }
+}
+"""
+
+# obec, ktorá je sama krajom (Praha – CZ-10)
+DOTAZ_OBEC_KRAJ = """
+SELECT ?obec ?lau ?nazov ?iso ?suradnice WHERE {
+  ?obec wdt:P782 ?lau ; wdt:P300 ?iso ; wdt:P625 ?suradnice .
+  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
+  ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
+}
+"""
+
+# okresy (LAU 1 – 6 znakov; obec patrí do okresu podľa prvých 6 znakov svojho kódu LAU 2)
+DOTAZ_OKRESY = """
+SELECT ?lau ?nazov WHERE {
+  ?x wdt:P782 ?lau .
+  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 6)
+  ?x rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
 }
 """
 
@@ -48,8 +63,8 @@ KRAJE_SK = {"SK-BC", "SK-BL", "SK-KI", "SK-NI", "SK-PV", "SK-TA", "SK-TC", "SK-Z
 KRAJE_CZ = {f"CZ-{k}" for k in ("10", "20", "31", "32", "41", "42", "51", "52", "53", "63", "64", "71", "72", "80")}
 
 
-def dotaz(krajina: str, jazyk: str):
-    q = DOTAZ % {"K": krajina, "j": jazyk}
+def dotaz(krajina: str, jazyk: str, sablona: str = DOTAZ):
+    q = sablona % {"K": krajina, "j": jazyk}
     url = KONCOVY_BOD + "?" + urllib.parse.urlencode({"query": q, "format": "json"})
     req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/sparql-results+json"})
     for pokus in range(4):
@@ -74,17 +89,20 @@ def main():
     riadky = set()
     pocty = {}
     for krajina, jazyk, kraje in (("SK", "sk", KRAJE_SK), ("CZ", "cs", KRAJE_CZ)):
+        okresy = {b["lau"]["value"]: b["nazov"]["value"] for b in dotaz(krajina, jazyk, DOTAZ_OKRESY)}
         obce = {}
-        for b in dotaz(krajina, jazyk):
-            if b["iso"]["value"] not in kraje:
-                continue
+        vysledky = [(b, b["nazovKraja"]["value"]) for b in dotaz(krajina, jazyk) if b["iso"]["value"] in kraje]
+        vysledky += [
+            (b, b["nazov"]["value"]) for b in dotaz(krajina, jazyk, DOTAZ_OBEC_KRAJ) if b["iso"]["value"] in kraje
+        ]
+        for b, kraj in vysledky:
             try:
                 lat, lon = suradnice(b["suradnice"]["value"])
             except ValueError:
                 continue
+            okres = okresy.get(b["lau"]["value"][:6], "")
             # jedna obec = jeden kraj (pri viacerých súradniciach prvá)
-            okres = b.get("nazovOkresu", {}).get("value", "")
-            obce.setdefault(b["obec"]["value"], (b["nazovKraja"]["value"], b["nazov"]["value"], lat, lon, okres))
+            obce.setdefault(b["obec"]["value"], (kraj, b["nazov"]["value"], lat, lon, okres))
         # rovnaké meno v jednom kraji → okres v zátvorke (napr. „Bezděkov (okres Klatovy)“)
         pocet = {}
         for kraj, nazov, *_ in obce.values():
