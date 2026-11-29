@@ -338,6 +338,16 @@ pub fn popis_verzie(odtlacok: &str) -> String {
     cas_verzie(odtlacok).map_or_else(|| odtlacok.trim().to_string(), datum_verzie)
 }
 
+/// Verzia tohto zberača pre nadpis okna (vlastník 29. 11. 20:26 – „0.1.0 · 1927798“ nič nehovorí): čas zostavenia
+/// je v programe (z CI), netreba `_verzie.txt` – „29. 11. 2026 19:30 (1927798)“; bez času len odtlačok.
+pub fn vlastna_verzia_pre_cloveka(odtlacok: &str, cas_s: u64) -> String {
+    if cas_s == 0 {
+        return odtlacok.trim().to_string();
+    }
+    let c = miestny(cas_s);
+    format!("{}. {}. {} {:02}:{:02} ({})", c.2, c.1, c.0, c.3, c.4, odtlacok.trim())
+}
+
 /// Verzia s odtlačkom v zátvorke, kde je miesto (karta aktualizácií): „29. 11. 16:42 (2bd901c)“.
 pub fn popis_verzie_s_odtlackom(odtlacok: &str) -> String {
     match cas_verzie(odtlacok) {
@@ -1365,6 +1375,16 @@ pub fn ikona(n: usize) -> Vec<u32> {
 
 #[cfg(test)]
 mod skusky {
+    #[test]
+    fn vlastna_verzia_v_nadpise() {
+        // 1795977029 s = 29. 11. 2026 18:30:29 UTC = 19:30 SEČ
+        assert_eq!(
+            super::vlastna_verzia_pre_cloveka("1927798", 1_795_977_029),
+            "29. 11. 2026 19:30 (1927798)"
+        );
+        assert_eq!(super::vlastna_verzia_pre_cloveka("vyvojova", 0), "vyvojova");
+    }
+
     use super::*;
 
     fn docasny(meno: &str) -> PathBuf {

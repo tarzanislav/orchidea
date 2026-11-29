@@ -598,7 +598,13 @@ fn main() {
     if s_oknom {
         let u = okno::Udaje {
             koren: priecinok.clone(),
-            nazov: format!("ORCHIDEA – zberač meraní · verzia {}{zostavenie}", env!("CARGO_PKG_VERSION")),
+            nazov: format!(
+                "ORCHIDEA – zberač meraní · verzia {}",
+                prehlad::vlastna_verzia_pre_cloveka(
+                    &aktualizacia::vlastna_verzia(),
+                    aktualizacia::vlastny_cas()
+                )
+            ),
             zberac: z_okno,
             skryte,
         };
