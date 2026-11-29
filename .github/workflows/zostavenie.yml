@@ -599,7 +599,7 @@ jobs:
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-zberac"; sleep $(( (pokus - 1) * 20 )); }
             gh release create aktualizacia-zberac aktualizacia-zberac-windows.tar.gz --prerelease --target "$GITHUB_SHA" \
               --title "Zberač meraní ORCHIDEA ${GITHUB_SHA::7}" \
-              --notes "R264 – zberač meraní pre Windows: priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia (zberač sa vymení sám)." && break
+              --notes "R264 – zberač meraní pre Windows: priečinok zberac-windows-x86_64 patrí do MERANIA\\_aktualizacia; vo Windows zberač len ohlási novú verziu, výmenu urobí človek (R269 – antivírus)." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie aktualizacia-zberac: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"

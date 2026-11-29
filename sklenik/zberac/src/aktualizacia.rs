@@ -175,6 +175,7 @@ pub fn vlastna_arch() -> String {
 
 /// F3: ak je v `_aktualizacia\zberac-<systém>-<procesor>` novší zberač, vymení tento program a spustí nový
 /// (s rovnakými argumentmi). Vráti popis, čo sa stalo (`None` – nič nové). Pri úspechu sa proces ukončí.
+/// **R269: vo Windows len ohlási, že nová verzia je pripravená** – výmenu urobí človek (antivírus, 29. 11. 2026).
 pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     let arch = vlastna_arch();
     let b = match ponuky.balik("zberac", &arch) {
@@ -200,6 +201,17 @@ pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     let novy = std::fs::read(Ponuky::cesta_suboru(&d, &s.cesta)).ok()?;
     if aktualizacia::odtlacok(&novy) != s.odtlacok {
         return Some("aktualizácia zberača: súbor nesedí s popisom".into());
+    }
+    // R269: vo Windows sa zberač sám nevymieňa – antivírus vlastníka 28. 11. a 29. 11. 2026 po výmene (premenovanie
+    // seba, zápis a spustenie programu) zmazal nový aj starý zberač. Výmenu robí človek (skopíruje jeden súbor).
+    if cfg!(windows) {
+        return Some(format!(
+            "aktualizácia zberača: nová verzia {} je pripravená v {} – vo Windows sa zberač sám nevymieňa \
+             (antivírus); vymeňte ručne: zatvorte toto okno, skopírujte odtiaľ {exe_meno} do priečinka MERANIA \
+             a spustite ho",
+            b.verzia,
+            d.display()
+        ));
     }
     let exe = std::env::current_exe().ok()?;
     let stary = exe.with_extension("stary");
