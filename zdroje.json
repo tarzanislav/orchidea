@@ -351,6 +351,14 @@
       "kde": "sklenik/hybrid/ (zostav.sh, balicky.txt, kontrola.py), CI .github/workflows/hybrid.yml – druhý oddiel karty, nie súčasť ORCHIDEA OS ani KLÍČA",
       "ucel": "cieľ B pred Vianocami (schválený vlastníkom 28. 11. 2026 09:55, povinný 12:58): spúšťanie cudzích aplikácií pre Linux arm64 (IPTVnator, súkromné doplnky vlastníka) pod správcom systému (KLÍČ); ORCHIDEA OS a jej kód ostávajú vlastné",
       "posudenie_charty": "všeobecný slobodný operačný systém bez vojenského účelu; oddelený od vlastného kódu; súkromné doplnky vlastníka sa do obrazu ani repozitára nedávajú; hlásenia pádov cudzích aplikácií blokuje KLÍČ (vlastník 28. 11. 2026 19:47)"
+    },
+    {
+      "meno": "Wikidata – obce a kraje Slovenska a Česka (názvy, kódy LAU, súradnice)",
+      "trieda": "B",
+      "licencia": "CC0 1.0 (voľné dielo) – dáta",
+      "kde": "sklenik/klic/data/obce-sk-cz.tsv (krajina, kraj, obec, súradnice zaokrúhlené na 0,1°), vytvára nastroje/obce_wikidata.py v CI (.github/workflows/udaje-domova.yml); dátum a počty v hlavičke súboru",
+      "ucel": "A14: výber miesta pre počasie na domovskej obrazovke TV (kraj → obec) bez odosielania čohokoľvek von; rozhodnutie vlastníka 28. 11. 2026 10:43 (miesto zadá používateľ pri prvom spustení, nič von pred súhlasom)",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz a spracovanie vlastným nástrojom"
     }
   ],
   "triedy": {
