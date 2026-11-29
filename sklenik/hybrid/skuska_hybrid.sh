@@ -30,6 +30,15 @@ if grep -q ' /sys sysfs ro' /proc/self/mounts; then dobre "/sys len na čítanie
 if awk '$2 == "/" { print $4 }' /proc/self/mounts | grep -q nosuid; then dobre "koreň nosuid, nodev"; else zle "koreň bez nosuid"; fi
 if [ "$(pwd)" = /tmp/aplikacia ]; then dobre "aktuálny priečinok /tmp/aplikacia (tmpfs)"; else zle "aktuálny priečinok $(pwd)"; fi
 
+# databáza udev pre libinput (F4): každý zapísaný vstup má ID_INPUT a je čitateľný pre aplikáciu
+udev=0
+for f in /run/udev/data/c13:*; do
+  [ -e "$f" ] || continue
+  udev=$((udev + 1))
+  if ! grep -q '^E:ID_INPUT=1$' "$f"; then zle "databáza udev $f bez ID_INPUT"; fi
+done
+dobre "databáza udev pre Weston: $udev vstupov ($(ls /dev/input 2> /dev/null | tr '\n' ' '))"
+
 # --- nič von (R404) ---------------------------------------------------------------------------------------------
 if [ "$(grep -c '^nameserver' /etc/resolv.conf)" = 1 ] && grep -q '^nameserver 127.0.0.1$' /etc/resolv.conf; then
   dobre "resolv.conf → 127.0.0.1"

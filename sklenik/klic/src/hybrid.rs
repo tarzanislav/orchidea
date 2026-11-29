@@ -559,6 +559,11 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         skupiny.zariadeni,
         skupiny.doplnkove
     )));
+    let vstupy: Vec<String> = skupiny.vstupy.iter().map(|(m, v)| format!("{m} {v}")).collect();
+    posli(&Sprava::Krok(format!(
+        "vstupy pre Weston (databáza udev): {}",
+        if vstupy.is_empty() { "žiadne".into() } else { vstupy.join(", ") }
+    )));
 
     let cgroup = priprav_cgroup(pamat_kb);
     let heslo = match heslo {
@@ -783,6 +788,8 @@ struct Skupiny {
     gid: u32,
     doplnkove: Vec<u32>,
     zariadeni: usize,
+    /// vstupy v databáze udev: (meno, vlastnosti) – napr. ("event0", "ID_INPUT_KEYBOARD")
+    vstupy: Vec<(String, String)>,
 }
 
 /// Súbory v /etc, /sys, vlastné /dev, /run, /tmp, domov, weston.ini a asound.conf v zlúčenom koreni.
@@ -815,6 +822,7 @@ fn priprav_koren(n: &Nastavenie, koren: &str) -> io::Result<Skupiny> {
     fs::DirBuilder::new().mode(0o700).create(k(BEH))?;
     chown(k(BEH), Some(UID), Some(UID))?;
     sys::pripoj_volby("tmpfs", &k("/tmp"), "tmpfs", nosuid, Some("mode=1777,size=25%"))?;
+    let vstupy = zapis_udev_databazu(&k("/run/udev/data"));
     if n.data.is_some() {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(k(DOMOV))?;
         sys::pripoj_volby(&format!("{ZAKLAD}/data/domov"), &k(DOMOV), "", sys::MS_BIND, None)?;
@@ -824,7 +832,7 @@ fn priprav_koren(n: &Nastavenie, koren: &str) -> io::Result<Skupiny> {
         zapis_subor(&k(&format!("{BEH}/weston.ini")), &ini)?;
         chown(k(&format!("{BEH}/weston.ini")), Some(UID), Some(UID))?;
     }
-    Ok(Skupiny { gid: gid(POUZIVATEL).unwrap_or(UID), doplnkove, zariadeni })
+    Ok(Skupiny { gid: gid(POUZIVATEL).unwrap_or(UID), doplnkove, zariadeni, vstupy })
 }
 
 fn zapis_subor(cesta: &str, obsah: &str) -> io::Result<()> {
@@ -925,6 +933,75 @@ fn priprav_dev(dev: &str, group: &str) -> io::Result<usize> {
         Some("mode=1777,size=10%"),
     )?;
     Ok(pocet)
+}
+
+/// Bitová maska zo sysfs (`capabilities/key`: šestnástkové slová od najvyššieho, oddelené medzerou; slovo má šírku
+/// `long` jadra) → je bit `cislo` nastavený?
+fn bit_masky(maska: &str, sirka_slova: u32, cislo: u32) -> bool {
+    let slova: Vec<&str> = maska.split_whitespace().collect();
+    let (index, bit) = ((cislo / sirka_slova) as usize, cislo % sirka_slova);
+    slova.len() > index
+        && u64::from_str_radix(slova[slova.len() - 1 - index], 16).is_ok_and(|w| w >> bit & 1 == 1)
+}
+
+/// Vlastnosti udev vstupného zariadenia podľa jeho schopností (ako `input_id` systemd-udevd, len to, čo potrebuje
+/// libinput): klávesnica = klávesy ESC … D (kódy 1–31), myš = relatívny pohyb X, Y a ľavé tlačidlo, ostatné
+/// s klávesmi (diaľkový ovládač IR, CEC cez uinput) = klávesy. `None` = libinput ho nemá brať.
+fn udev_vlastnosti(ev: &str, key: &str, rel: &str, sirka: u32) -> Option<Vec<&'static str>> {
+    const EV_KEY: u32 = 1;
+    const EV_REL: u32 = 2;
+    const BTN_LEFT: u32 = 0x110;
+    let ma_kluce = bit_masky(ev, sirka, EV_KEY);
+    let klavesnica = ma_kluce && (1..32).all(|k| bit_masky(key, sirka, k));
+    let mys = bit_masky(ev, sirka, EV_REL)
+        && bit_masky(rel, sirka, 0)
+        && bit_masky(rel, sirka, 1)
+        && bit_masky(key, sirka, BTN_LEFT);
+    let kluce = ma_kluce && (1..0x100).any(|k| bit_masky(key, sirka, k));
+    let mut v = vec!["ID_INPUT"];
+    if klavesnica {
+        v.push("ID_INPUT_KEYBOARD");
+    }
+    if kluce {
+        v.push("ID_INPUT_KEY");
+    }
+    if mys {
+        v.push("ID_INPUT_MOUSE");
+    }
+    (v.len() > 1).then_some(v)
+}
+
+/// Databáza udev pre vstupy hybridu (F4 – ORCHIDEA OS nemá démona udev, libinput však berie len zariadenia
+/// s `ID_INPUT`): pre každé `input/event*` v /dev hybridu súbor `c<hlavné>:<vedľajšie>` s vlastnosťami. Vráti
+/// zapísané vstupy pre záznam.
+fn zapis_udev_databazu(priecinok: &str) -> Vec<(String, String)> {
+    let mut zapisane = Vec::new();
+    let Ok(it) = fs::read_dir("/sys/class/input") else { return zapisane };
+    let mut mena: Vec<String> = it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    mena.sort();
+    for meno in mena.into_iter().filter(|m| m.starts_with("event")) {
+        let z = Path::new("/sys/class/input").join(&meno);
+        let citaj = |s: &str| fs::read_to_string(z.join(s)).unwrap_or_default();
+        let cislo = citaj("dev").trim().to_string();
+        let (ev, key, rel) = (
+            citaj("device/capabilities/ev"),
+            citaj("device/capabilities/key"),
+            citaj("device/capabilities/rel"),
+        );
+        let Some(vlastnosti) = udev_vlastnosti(&ev, &key, &rel, usize::BITS) else { continue };
+        if cislo.split_once(':').is_none() || fs::create_dir_all(priecinok).is_err() {
+            continue;
+        }
+        let mut t = String::from("I:1\n");
+        for v in &vlastnosti {
+            t.push_str(&format!("E:{v}=1\n"));
+        }
+        t.push_str("V:1\n");
+        if fs::write(format!("{priecinok}/c{cislo}"), t).is_ok() {
+            zapisane.push((meno, vlastnosti[1..].join("+")));
+        }
+    }
+    zapisane
 }
 
 /// Pripojené konektory DRM (`card0-HDMI-A-1` → `HDMI-A-1`).
@@ -1658,6 +1735,33 @@ mod skusky {
         ] {
             assert_eq!(pravidlo_zariadenia(nie), None, "{nie}");
         }
+    }
+
+    #[test]
+    fn databaza_udev_pre_vstupy() {
+        // 64-bitové jadro: klávesnica USB (EV_SYN, EV_KEY, EV_MSC, EV_LED, EV_REP = 0x120013)
+        let klav = "1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe";
+        let v = udev_vlastnosti("120013", klav, "0", 64).unwrap();
+        assert_eq!(v, ["ID_INPUT", "ID_INPUT_KEYBOARD", "ID_INPUT_KEY"]);
+        // myš: EV_KEY, EV_REL; REL_X, REL_Y, REL_WHEEL; BTN_LEFT, BTN_RIGHT, BTN_MIDDLE
+        let v = udev_vlastnosti("17", "70000 0 0 0 0", "143", 64).unwrap();
+        assert_eq!(v, ["ID_INPUT", "ID_INPUT_MOUSE"]);
+        // diaľkový ovládač IR (rc-core): len niektoré klávesy – šípky (103, 105, 106, 108), OK (352), Späť (158)
+        let mut slova = [0u64; 6];
+        for k in [103u32, 105, 106, 108, 158, 352, 28] {
+            slova[(k / 64) as usize] |= 1 << (k % 64);
+        }
+        let maska: Vec<String> = slova.iter().rev().map(|w| format!("{w:x}")).collect();
+        let v = udev_vlastnosti("3", &maska.join(" "), "0", 64).unwrap();
+        assert_eq!(v, ["ID_INPUT", "ID_INPUT_KEY"]);
+        // 32-bitové jadro: rovnaká klávesnica po 32 bitoch
+        assert!(
+            bit_masky("fffffffe 0", 32, 33) && !bit_masky("fffffffe 0", 32, 32) && !bit_masky("1", 32, 40)
+        );
+        // tlačidlo napájania bez klávesov z rozsahu 1–255 okrem KEY_POWER (116) → kláves; nič → None
+        assert_eq!(udev_vlastnosti("3", "10000000000000 0", "0", 64).unwrap(), ["ID_INPUT", "ID_INPUT_KEY"]);
+        assert_eq!(udev_vlastnosti("1", "0", "0", 64), None);
+        assert_eq!(udev_vlastnosti("", "", "", 64), None);
     }
 
     #[test]

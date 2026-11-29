@@ -73,7 +73,7 @@ else zle "sprostredkovateľ DNS: zablokovaných otázok $blok"; fi
 if ma "cgroup orchidea-hybrid: memory.high" && ma "pamäť hybridu: najviac"; then
   dobre "$(grep -o 'cgroup orchidea-hybrid: .*' "$zaznam"); $(grep -o 'pamäť hybridu: .*' "$zaznam" | tail -n1)"
 else zle "cgroup a limit pamäti: $(grep -o 'POZOR: .*cgroup.*' "$zaznam" | head -n1)"; fi
-grep -o 'koreň pripravený .*' "$zaznam" | sed 's/^/- ℹ️ /' >> "$suhrn" || true
+grep -o -e 'koreň pripravený .*' -e 'vstupy pre Weston .*' "$zaznam" | sed 's/^/- ℹ️ /' >> "$suhrn" || true
 upratane plny || true
 
 # --- 2. dátový obraz: zápis a ďalší štart -----------------------------------------------------------------------
