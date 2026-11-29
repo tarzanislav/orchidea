@@ -173,6 +173,82 @@ fn filmy_na_usb() -> Result<Vec<PathBuf>, String> {
     Err(if chyby.is_empty() { "USB kľúč nenájdený".into() } else { chyby.join("; ") })
 }
 
+/// A14: kraje a obce SK a CZ so súradnicami (Wikidata, CC0 – `nastroje/obce_wikidata.py`, `zdroje.json`).
+const OBCE: &str = include_str!("../data/obce-sk-cz.tsv");
+
+/// Poradie písmen v abecede (čeština a slovenčina spolu): samostatné písmená č, ř, š, ž, ľ, ĺ, ŕ, ä, ô a „ch“
+/// za „h“; samohlásky s dĺžňom a ď, ť, ň, ě, ů sa na prvej úrovni radia ako základné písmeno (ČSN 97 6030,
+/// STN 01 0181 – zjednodušene, rovnaké pre oba jazyky).
+pub fn kluc_abecedy(t: &str) -> Vec<u16> {
+    const PORADIE: &str = "aäbcčdefghijklľmnoôpqrřsštuvwxyzž";
+    let mut v = Vec::new();
+    let mut z = t.chars().flat_map(char::to_lowercase).peekable();
+    while let Some(c) = z.next() {
+        let zakladne = match c {
+            'á' => 'a',
+            'é' | 'ě' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ů' => 'u',
+            'ý' => 'y',
+            'ď' => 'd',
+            'ť' => 't',
+            'ň' => 'n',
+            'ĺ' => 'l',
+            'ŕ' => 'r',
+            x => x,
+        };
+        if zakladne == 'c' && z.peek() == Some(&'h') {
+            z.next();
+            // „ch“ hneď za „h“
+            v.push(PORADIE.chars().position(|p| p == 'h').unwrap_or(0) as u16 * 2 + 1);
+            continue;
+        }
+        v.push(match PORADIE.chars().position(|p| p == zakladne) {
+            Some(i) => i as u16 * 2,
+            None if c.is_ascii_digit() => 200 + c as u16,
+            None => 1000 + (c as u32).min(60_000) as u16,
+        });
+    }
+    v
+}
+
+/// Kraje a obce na výber miesta (Domov → Počasie): kraje krajiny jazyka prostredia najprv (čeština → CZ, inak SK
+/// najprv), kraje aj obce podľa abecedy.
+pub fn kraje_obce(jazyk: orchidea_tv::texty::Jazyk) -> Vec<orchidea_tv::pocasie::KrajObce> {
+    kraje_obce_z(OBCE, jazyk)
+}
+
+fn kraje_obce_z(data: &str, jazyk: orchidea_tv::texty::Jazyk) -> Vec<orchidea_tv::pocasie::KrajObce> {
+    use std::collections::BTreeMap;
+    let prva = if jazyk == orchidea_tv::texty::Jazyk::Cestina { "CZ" } else { "SK" };
+    let mut kraje: BTreeMap<(bool, Vec<u16>, String), Vec<String>> = BTreeMap::new();
+    for r in data.lines().filter(|r| !r.starts_with('#')) {
+        let mut c = r.split('\t');
+        let (Some(krajina), Some(kraj), Some(obec)) = (c.next(), c.next(), c.next()) else { continue };
+        kraje
+            .entry((krajina != prva, kluc_abecedy(kraj), kraj.to_string()))
+            .or_default()
+            .push(obec.to_string());
+    }
+    kraje
+        .into_iter()
+        .map(|((_, _, kraj), mut obce)| {
+            obce.sort_by_cached_key(|o| kluc_abecedy(o));
+            orchidea_tv::pocasie::KrajObce { kraj, obce }
+        })
+        .collect()
+}
+
+/// Súradnice obce (šírka, dĺžka; zaokrúhlené na 0,1°) – pre službu počasia až po súhlase používateľa.
+pub fn suradnice(kraj: &str, obec: &str) -> Option<(f32, f32)> {
+    OBCE.lines().filter(|r| !r.starts_with('#')).find_map(|r| {
+        let c: Vec<&str> = r.split('\t').collect();
+        (c.len() >= 5 && c[1] == kraj && c[2] == obec)
+            .then(|| Some((c[3].parse().ok()?, c[4].parse().ok()?)))?
+    })
+}
+
 /// Údaje Domova pre tento okamih (A14 doplní meniny, počasie a pokračovanie; zatiaľ hodiny, zdroje a aplikácie).
 fn udaje() -> UdajeDomova {
     let teraz = std::time::SystemTime::now()
@@ -219,6 +295,16 @@ impl Obrazovka {
     /// Nakreslí Domov a prenesie ho do obrazového buffra (XRGB8888 – farby 0xRRGGBB sú v pamäti rovnako).
     fn kresli(&mut self, d: &Domov, v: &Vzhlad) {
         let k = kreslenie::domov(d, v, self.mierka);
+        self.prenes(&k);
+    }
+
+    /// Okno výberu miesta pre Počasie nad Domovom (A14).
+    fn kresli_pocasie(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
+        let k = kreslenie::prve_spustenie_pocasia(d, v, self.mierka, w);
+        self.prenes(&k);
+    }
+
+    fn prenes(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
         let Some((pamat, riadok, w, h, _)) = self.kms.pamat() else { return };
         let (w, h) = (w as usize, h as usize);
         let (pw, ph) = (k.p.sirka, k.p.vyska);
@@ -265,10 +351,38 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
     let mut d = Domov::so_stupnicou(udaje(), st);
     o.kresli(&d, &v);
     let mut minuta = udaje().cas;
+    // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
+    // (súkromie; služba počasia až po súhlase v okne, A14 ďalej)
+    let mut okno: Option<orchidea_tv::pocasie::OknoPocasia> = None;
     loop {
         match tlacidla.recv_timeout(Duration::from_secs(5)) {
             Ok(t) => {
                 let Some(k) = kluc_domova(t) else { continue };
+                if let Some(w) = okno.as_mut() {
+                    use orchidea_tv::pocasie::VysledokOkna;
+                    match w.kluc(k) {
+                        VysledokOkna::Nic => {}
+                        VysledokOkna::Prekresli => o.kresli_pocasie(&d, &v, w),
+                        VysledokOkna::Zadane { kraj, obec } => {
+                            let kraj_obce = &w.kraje()[kraj];
+                            // A14 ďalej: súradnice → služba počasia (HTTPS, R7) po súhlase v okne
+                            let miesto =
+                                kraj_obce.obce.get(obec).and_then(|ob| suradnice(&kraj_obce.kraj, ob));
+                            println!(
+                                "TV počasie: miesto zadané ({})",
+                                if miesto.is_some() { "súradnice 0,1°" } else { "bez súradníc" }
+                            );
+                            okno = None;
+                            o.kresli(&d, &v);
+                        }
+                        VysledokOkna::BezPocasia => {
+                            println!("TV počasie: bez počasia");
+                            okno = None;
+                            o.kresli(&d, &v);
+                        }
+                    }
+                    continue;
+                }
                 match d.udalost(Udalost::Kluc(k)) {
                     Akcia::Nic => {}
                     Akcia::OtvorZdroj(DruhZdroja::UsbKluc) => {
@@ -289,6 +403,12 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
                         println!("VYPNUT");
                     }
                     Akcia::Prekresli(_) => o.kresli(&d, &v),
+                    Akcia::Pocasie => {
+                        let dva_kroky = d.usporiadanie() == orchidea_tv::domov::Usporiadanie::Riadky;
+                        let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
+                        o.kresli_pocasie(&d, &v, &w);
+                        okno = Some(w);
+                    }
                     a => {
                         println!("TV akcia {a:?} – zatiaľ nie je (A8 ďalej)");
                         o.kresli(&d, &v);
@@ -513,6 +633,38 @@ mod skusky {
         assert_eq!(kluc_domova(Tlacidlo::Ok), Some(Kluc::Ok));
         assert_eq!(kluc_domova(Tlacidlo::Ponuka), Some(Kluc::Ponuka));
         assert_eq!(kluc_domova(Tlacidlo::HlasitostHore), None);
+    }
+
+    #[test]
+    fn abeceda_a_kraje() {
+        let mut m =
+            vec!["Žilina", "Chrudim", "Hronec", "Čadca", "Cerová", "Adamov", "Ábelová", "Ihľany", "Ďurkov"];
+        m.sort_by_cached_key(|o| kluc_abecedy(o));
+        assert_eq!(
+            m,
+            vec!["Ábelová", "Adamov", "Cerová", "Čadca", "Ďurkov", "Hronec", "Chrudim", "Ihľany", "Žilina"]
+        );
+        let data = "# hlavička\nCZ\tZlínský kraj\tZlín\t49.2\t17.7\nSK\tŽilinský kraj\tŽilina\t49.2\t18.7\n\
+                    CZ\tJihomoravský kraj\tBrno\t49.2\t16.6\nCZ\tJihomoravský kraj\tAdamov\t49.3\t16.7\n";
+        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Cestina);
+        let mena: Vec<&str> = k.iter().map(|k| k.kraj.as_str()).collect();
+        assert_eq!(mena, vec!["Jihomoravský kraj", "Zlínský kraj", "Žilinský kraj"]);
+        assert_eq!(k[0].obce, vec!["Adamov", "Brno"]);
+        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Slovencina);
+        assert_eq!(k[0].kraj, "Žilinský kraj", "po slovensky najprv slovenské kraje");
+    }
+
+    #[test]
+    fn zoznam_obci_v_programe() {
+        let k = kraje_obce(orchidea_tv::texty::Jazyk::Cestina);
+        assert_eq!(k.len(), 22, "8 krajov SK a 14 krajov CZ (s Prahou)");
+        let obci: usize = k.iter().map(|k| k.obce.len()).sum();
+        assert!((8_000..10_000).contains(&obci), "{obci} obcí");
+        assert!(k.iter().any(|k| k.obce.iter().any(|o| o == "Praha")));
+        let (lat, lon) = suradnice("Bratislavský kraj", "Bratislava")
+            .or(suradnice("Bratislavský kraj", "Petržalka"))
+            .unwrap();
+        assert!((47.9..48.4).contains(&lat) && (16.9..17.3).contains(&lon));
     }
 
     #[test]
