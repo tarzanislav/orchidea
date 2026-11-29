@@ -149,6 +149,11 @@ pub fn nahraj(koren: &Path, zoznam_zariadeni: &crate::zoznam::Zoznam, s: &Sprava
     if !bezpecna(c) || vynechat(c) || [DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA].contains(&c) {
         return Err(format!("cesta {c} sa nenahráva"));
     }
+    // zdvojený priečinok krabičky (iné číslo alebo názov než v zozname) sa neprenáša – starší zberač na PC by ho inak
+    // nahrával stále znova (29. 11. 2026)
+    if crate::sklad::zdvojeny(c, &zoznam_zariadeni.polozky()) {
+        return Err(format!("cesta {c} je v zdvojenom priečinku – nenahráva sa"));
+    }
     let od = s.pole("od").and_then(|x| x.parse().ok()).ok_or("chýba od")?;
     pripoj(koren, c, od, &s.obsah).map_err(|e| e.to_string())?;
     Ok("ok".into())
@@ -324,7 +329,6 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
         .filter_map(|(d, c)| Some((c.to_string(), d.parse().ok()?)))
         .filter(|(c, _)| bezpecna(c))
         .collect();
-    let miestne = zoznam(koren);
     // zoznam zariadení: zlúčiť oboma smermi (čísla krabičiek ostanú rovnaké)
     if let Some(&d) = vzdialene.get(crate::zoznam::SUBOR) {
         let t = String::from_utf8_lossy(&stiahni_cele(sv, crate::zoznam::SUBOR, d)?).to_string();
@@ -333,6 +337,12 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
         // priečinky so starým číslom alebo názvom (aj stiahnuté zo servera, ktorý očísloval inak) → podľa zoznamu PC
         crate::sklad::premenuj(koren, &z.polozky());
     }
+    // zdvojené priečinky krabičiek (iné číslo alebo názov než v zozname) sa neprenášajú ani jedným smerom – po zmazaní
+    // vlastníkom sa nevrátia; synchronizácia nič nemaže (pravidlo vlastníka pre ZBER_MERANI)
+    let polozky = crate::zoznam::Zoznam::otvor(koren).map(|z| z.polozky()).unwrap_or_default();
+    let zdvojeny = |c: &str| crate::sklad::zdvojeny(c, &polozky);
+    // až po premenovaní podľa zoznamu – presunuté merania sa prenesú pod správnou cestou
+    let miestne = zoznam(koren);
     if let Ok(t) = fs::read(koren.join(crate::zoznam::SUBOR)) {
         let r = sv.text(&ziadost("nahraj").s("cesta", crate::zoznam::SUBOR).s_obsahom(t))?;
         if !r.starts_with("ok") {
@@ -343,7 +353,7 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
     for (c, &dv) in &vzdialene {
         // čo PC nesynchronizuje, nesťahuje ani zo staršieho servera (28. 11. 2026: server 70c86f6 ponúkal
         // _aktualizacia/…, PC ho nemá v zozname → „má 2963960 B, nie 0 B“ zastavilo synchronizáciu)
-        if vynechat(c) {
+        if vynechat(c) || zdvojeny(c) {
             continue;
         }
         let miestna = match c.as_str() {
@@ -391,6 +401,7 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
             ![DENNIK, PREHLAD, DENNIK_SERVERA, PREHLAD_SERVERA, crate::zoznam::SUBOR].contains(&c.as_str())
                 && !c.contains(".stary-")
                 && !c.ends_with(".zo-servera")
+                && !zdvojeny(c)
         })
         .map(|(c, &d)| (c, d))
         .collect();
@@ -530,6 +541,51 @@ mod skusky {
             assert!(videne.insert(n.dalsi()));
         }
         assert_ne!(Nonce::default().dalsi(), Nonce::default().dalsi(), "iný náhodný základ");
+    }
+
+    /// Zdvojené priečinky (server v noci 29. 11. 2026 očísloval krabičky sám) sa po zmazaní vlastníkom na PC vrátili
+    /// zo servera. Synchronizácia ich teraz neprenáša ani jedným smerom a nič nemaže; čo bolo len v zdvojenom
+    /// priečinku na PC, sa presunie do správneho a prenesie sa.
+    #[test]
+    fn zdvojene_priecinky_sa_neprenasaju_a_nic_sa_nemaze() {
+        let (pc, srv) = (docasny("pc-zdvoj"), docasny("srv-zdvoj"));
+        let dobre = "02 X96 Max Plus (46-00-00-00-00-02)";
+        let zle = "01 Amediatech X96 Max Plus (46-00-00-00-00-02)";
+        zapis(&pc, crate::zoznam::SUBOR, "2 | 46:00:00:00:00:02 | X96 Max Plus\n");
+        zapis(&pc, &format!("{dobre}/k/a.txt"), "x\n");
+        zapis(&srv, &format!("{dobre}/k/a.txt"), "x\n");
+        // na serveri ostala kópia v zdvojenom priečinku; vlastník ju na PC zmazal
+        zapis(&srv, &format!("{zle}/k/a.txt"), "x\n");
+        // na PC je zdvojený priečinok s meraním, ktoré inde nie je
+        zapis(&pc, &format!("{zle}/m/c.txt"), "len v zdvojenom\n");
+        let zoznam = crate::zoznam::Zoznam::otvor(&srv).unwrap();
+        let mut sv = Miestny { koren: srv.clone(), zoznam };
+        let v = synchronizuj(&mut sv, &pc).unwrap();
+        assert!(!pc.join(zle).join("k/a.txt").exists(), "zdvojený priečinok sa zo servera nevrátil: {v:?}");
+        assert_eq!(
+            fs::read_to_string(srv.join(zle).join("k/a.txt")).unwrap(),
+            "x\n",
+            "na serveri nič nezmazané"
+        );
+        assert_eq!(
+            fs::read_to_string(pc.join(dobre).join("m/c.txt")).unwrap(),
+            "len v zdvojenom\n",
+            "presunuté"
+        );
+        assert_eq!(
+            fs::read_to_string(srv.join(dobre).join("m/c.txt")).unwrap(),
+            "len v zdvojenom\n",
+            "prenesené"
+        );
+        assert!(!srv.join(zle).join("m/c.txt").exists(), "do zdvojeného priečinka na serveri nič");
+        // starší zberač na PC by zdvojený priečinok nahrával – server ho odmietne
+        let s = ziadost("nahraj").s("cesta", &format!("{zle}/k/b.txt")).s("od", "0").s_obsahom(b"y".to_vec());
+        assert!(nahraj(&srv, &sv.zoznam, &s).is_err());
+        // druhá synchronizácia nič neprenesie
+        let v2 = synchronizuj(&mut sv, &pc).unwrap();
+        assert_eq!((v2.stiahnute_b, v2.nahrate_b), (0, 0), "{v2:?}");
+        let _ = fs::remove_dir_all(&pc);
+        let _ = fs::remove_dir_all(&srv);
     }
 
     #[test]
