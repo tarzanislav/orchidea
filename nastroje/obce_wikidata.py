@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A14: miestny zoznam krajov a obcí Slovenska a Česka so súradnicami pre počasie na domovskej obrazovke TV.
 
-Zdroj: Wikidata (licencia CC0 – voľné dielo), dotaz SPARQL: obce s kódom LAU (P782, „SK…“, „CZ…“), súradnicami
-(P625) a krajom (P131 → územie s kódom ISO 3166-2 „SK-xx“, resp. „CZ-xx“, P300); bez zaniknutých (P576).
+Zdroj: Wikidata (licencia CC0 – voľné dielo), dotaz SPARQL: obce s kódom LAU 2 (P782, 12 znakov „SK…“, „CZ…“ –
+okresy majú kratší kód), súradnicami (P625) a krajom (P131 → územie s kódom ISO 3166-2 „SK-xx“, resp. „CZ-xx“,
+P300; Praha je obec aj kraj zároveň); bez zaniknutých (P576). Rovnaké meno v jednom kraji dostane okres v zátvorke.
 Súradnice sa zaokrúhlia na 0,1° (~10 km) – presnejšie miesto sa nikam neposiela ani neukladá (súkromie,
 rozhodnutie vlastníka 28. 11. 2026 10:43).
 
@@ -25,16 +26,20 @@ KONCOVY_BOD = "https://query.wikidata.org/sparql"
 AGENT = "ORCHIDEA-obce/1.0 (https://github.com/tarzanislav/orchidea; nastroje/obce_wikidata.py)"
 
 DOTAZ = """
-SELECT ?obec ?nazov ?kraj ?nazovKraja ?iso ?suradnice WHERE {
+SELECT ?obec ?nazov ?kraj ?nazovKraja ?iso ?suradnice ?nazovOkresu WHERE {
   ?obec wdt:P782 ?lau .
-  FILTER(STRSTARTS(?lau, "%(K)s"))
+  FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
   FILTER NOT EXISTS { ?obec wdt:P576 [] }
   ?obec wdt:P625 ?suradnice .
-  ?obec wdt:P131+ ?kraj .
+  { ?obec wdt:P131+ ?kraj . } UNION { BIND(?obec AS ?kraj) }
   ?kraj wdt:P300 ?iso .
   FILTER(REGEX(?iso, "^%(K)s-[0-9A-Z]{2}$"))
   ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
   ?kraj rdfs:label ?nazovKraja . FILTER(LANG(?nazovKraja) = "%(j)s")
+  OPTIONAL {
+    ?obec wdt:P131 ?okres . ?okres rdfs:label ?nazovOkresu .
+    FILTER(LANG(?nazovOkresu) = "%(j)s" && REGEX(?nazovOkresu, "^[Oo]kres "))
+  }
 }
 """
 
@@ -78,8 +83,15 @@ def main():
             except ValueError:
                 continue
             # jedna obec = jeden kraj (pri viacerých súradniciach prvá)
-            obce.setdefault(b["obec"]["value"], (b["nazovKraja"]["value"], b["nazov"]["value"], lat, lon))
-        for kraj, nazov, lat, lon in obce.values():
+            okres = b.get("nazovOkresu", {}).get("value", "")
+            obce.setdefault(b["obec"]["value"], (b["nazovKraja"]["value"], b["nazov"]["value"], lat, lon, okres))
+        # rovnaké meno v jednom kraji → okres v zátvorke (napr. „Bezděkov (okres Klatovy)“)
+        pocet = {}
+        for kraj, nazov, *_ in obce.values():
+            pocet[(kraj, nazov)] = pocet.get((kraj, nazov), 0) + 1
+        for kraj, nazov, lat, lon, okres in obce.values():
+            if pocet[(kraj, nazov)] > 1 and okres:
+                nazov = f"{nazov} ({okres[0].lower() + okres[1:]})"
             riadky.add((krajina, kraj, nazov, f"{lat:.1f}", f"{lon:.1f}"))
         pocty[krajina] = (len(obce), len({o[0] for o in obce.values()}))
     with open(sys.argv[1], "w", encoding="utf-8") as f:
