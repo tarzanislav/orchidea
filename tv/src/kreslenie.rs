@@ -14,7 +14,7 @@ use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::{Cas, DruhZdroja, Pocasie};
-use orchidea_pismo::zmiesaj;
+use orchidea_pismo::{Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -39,62 +39,177 @@ fn nahlad(d: &Domov, i: usize) -> Option<Obrazok<'_>> {
     d.udaje().pokracovanie.get(i)?.nahlad.as_ref().map(|(body, w, h)| Obrazok { body, w: *w, h: *h })
 }
 
-/// Domovská obrazovka TV v mierke `mierka` (1 = 1920 × 1080, 2 = 4K).
-pub fn domov(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
-    let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
-    // pozadie 2: atmosféra zameraného filmu (alebo prvého v rade, keď zameranie nie je na karte)
-    let film = match d.zamerany() {
+/// Statický podklad Domova (pozadie a pri Mozaike sklenené panely s nadpismi) – kreslí sa raz a uloží; pri zmene
+/// zamerania sa naň nakreslia len prvky v oblasti ([`oblast`]) – chladný systém.
+#[derive(Debug)]
+pub struct Podklad {
+    k: Kreslic,
+    zaklad: Vec<u32>,
+    kluc: KlucPodkladu,
+}
+
+/// Od čoho podklad závisí – pri zmene sa nakreslí znova.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct KlucPodkladu {
+    tema: &'static str,
+    pozadie: PozadieDomova,
+    film: usize,
+    jazyk: Jazyk,
+    mierka: f32,
+    stupnica: f32,
+    riadky: bool,
+}
+
+/// Film pre pozadie 2 (atmosféra): zameraná karta, inak prvá.
+fn film(d: &Domov) -> usize {
+    match d.zamerany() {
         PrvokDomova::Pokracovat(i) => i,
         _ => 0,
-    };
-    prvky_tv::pozadie_domova(&mut k, v.tema, v.pozadie, nahlad(d, film));
-    kresli_obsah(&mut k, d, v);
-    k
+    }
+}
+
+fn kluc_podkladu(d: &Domov, v: &Vzhlad, mierka: f32) -> KlucPodkladu {
+    KlucPodkladu {
+        tema: v.tema.meno,
+        pozadie: v.pozadie,
+        // pri farebnom pozadí film nehrá rolu
+        film: if v.pozadie == PozadieDomova::Atmosfera { film(d) } else { 0 },
+        jazyk: v.jazyk,
+        mierka,
+        stupnica: d.stupnica().mierka,
+        riadky: d.usporiadanie() == Usporiadanie::Riadky,
+    }
+}
+
+/// Nakreslí statický podklad Domova v mierke `mierka` (1 = 1920 × 1080, 2 = 4K).
+pub fn podklad(d: &Domov, v: &Vzhlad, mierka: f32) -> Podklad {
+    let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+    prvky_tv::pozadie_domova(&mut k, v.tema, v.pozadie, nahlad(d, film(d)));
+    if d.usporiadanie() == Usporiadanie::Mozaika {
+        mozaika_podklad(&mut k, d, v);
+    }
+    let zaklad = k.p.body.clone();
+    Podklad { k, zaklad, kluc: kluc_podkladu(d, v, mierka) }
+}
+
+/// Domovská obrazovka TV celá v mierke `mierka` (1 = 1920 × 1080, 2 = 4K).
+pub fn domov(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
+    let mut p = podklad(d, v, mierka);
+    kresli_obsah_v(&mut p.k, d, v, &|_| true);
+    p.k
+}
+
+/// Prekreslí len oblasť `o` (z `Akcia::Prekresli`, body) na uložený podklad a vráti **skutočne prekreslený
+/// obdĺžnik** (body) a jeho obraz. Keď sa podklad musel nakresliť znova (iná téma, jazyk, stupnica alebo film
+/// v pozadí 2), vráti celú obrazovku. Výrez je bod po bode rovnaký ako ten istý kus z [`domov`].
+pub fn oblast(d: &Domov, v: &Vzhlad, p: &mut Podklad, o: Obdlznik) -> (Obdlznik, Platno) {
+    let mierka = p.kluc.mierka;
+    let mut o = o;
+    if kluc_podkladu(d, v, mierka) != p.kluc {
+        *p = podklad(d, v, mierka);
+        o = Obdlznik::novy(0.0, 0.0, W, H);
+    } else {
+        p.k.p.body.copy_from_slice(&p.zaklad);
+    }
+    kresli_obsah_v(&mut p.k, d, v, &|r: Obdlznik| {
+        r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y
+    });
+    // výrez v bodoch plátna (zaokrúhlený von)
+    let (pw, ph) = (p.k.p.sirka, p.k.p.vyska);
+    let x0 = ((o.x * mierka).floor().max(0.0) as usize).min(pw);
+    let y0 = ((o.y * mierka).floor().max(0.0) as usize).min(ph);
+    let x1 = (((o.x + o.w) * mierka).ceil().max(0.0) as usize).min(pw);
+    let y1 = (((o.y + o.h) * mierka).ceil().max(0.0) as usize).min(ph);
+    let mut vyrez = Platno::nove(x1 - x0, y1 - y0, 0);
+    for r in y0..y1 {
+        vyrez.body[(r - y0) * (x1 - x0)..(r - y0 + 1) * (x1 - x0)]
+            .copy_from_slice(&p.k.p.body[r * pw + x0..r * pw + x1]);
+    }
+    let skutocna = Obdlznik::novy(
+        x0 as f32 / mierka,
+        y0 as f32 / mierka,
+        (x1 - x0) as f32 / mierka,
+        (y1 - y0) as f32 / mierka,
+    );
+    (skutocna, vyrez)
 }
 
 fn kresli_obsah(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
+    if d.usporiadanie() == Usporiadanie::Mozaika {
+        mozaika_podklad(k, d, v);
+    }
+    kresli_obsah_v(k, d, v, &|_| true);
+}
+
+/// Obsah Domova (bez podkladu) – len prvky, ktorých rozsah splní `vidno`.
+fn kresli_obsah_v(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlznik) -> bool) {
     match d.usporiadanie() {
-        Usporiadanie::Mozaika => kresli_mozaiku(k, d, v),
+        Usporiadanie::Mozaika => kresli_mozaiku(k, d, v, vidno),
+        // po radoch sa pri posune prekresľuje celé – kreslí sa všetko
         Usporiadanie::Riadky => kresli_riadky(k, d, v),
     }
 }
 
-fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
+/// Podklad Mozaiky: sklenené panely s nadpismi.
+fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
+    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let nadpisy = [
+        Some("domov.aplikacie"),
+        None,
+        None,
+        Some("domov.pokracovat"),
+        Some("domov.zdroje"),
+        Some("domov.system"),
+    ];
+    for (p, n) in panely().iter().zip(nadpisy) {
+        prvky_tv::panel(k, t, p.x, p.y, p.w, p.h, n.map(|n| texty::text(j, n)), st.text);
+    }
+}
+
+fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlznik) -> bool) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let u = d.udaje();
-    let [ap, dn, po, pk, zd, sy] = panely();
+    let [_, dn, po, _, _, _] = panely();
     let zamerany = d.zamerany();
+    let rozsah = |p: PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p).map(|i| d.rozsah(i));
     // Aplikácie
-    prvky_tv::panel(k, t, ap.x, ap.y, ap.w, ap.h, Some(texty::text(j, "domov.aplikacie")), st.text);
     for (i, (p, o)) in d.prvky().iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).enumerate() {
         let PrvokDomova::Aplikacia(a) = p else { continue };
+        if !rozsah(*p).is_some_and(vidno) {
+            continue;
+        }
         let (_, bunka) = bunka_aplikacie(i);
         let popis = texty::aplikacia(j, *a);
         prvky_tv::aplikacia(k, t, *a, popis, o.x, o.y, o.w, bunka, st.popis, *p == zamerany, None);
     }
-    if let Some((_, o)) = d.prvky().iter().find(|(p, _)| *p == PrvokDomova::PridatModul) {
+    if let Some((_, o)) = d.prvky().iter().find(|(p, _)| *p == PrvokDomova::PridatModul)
+        && rozsah(PrvokDomova::PridatModul).is_some_and(vidno)
+    {
         pridat_modul(k, t, st, j, *o, bunka_aplikacie(7).1, zamerany == PrvokDomova::PridatModul);
     }
-    // Dnes
-    prvky_tv::panel(k, t, dn.x, dn.y, dn.w, dn.h, None, st.text);
-    znak::kresli(k, Znak::Orchidea, t, dn.x + dn.w - 32.0 - 48.0, dn.y + 32.0, 48.0);
-    let hodiny = rez_hodin(st, 1.4);
-    k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
-    let datum = texty::datum(j, u.datum);
-    k.text(&datum, dn.x + 32.0, dn.y + 32.0 + hodiny.velkost + 24.0 + st.text.velkost, st.text, t.text);
-    if let Some(m) = texty::meniny(j, &u.meniny) {
-        k.text(&m, dn.x + 32.0, dn.y + dn.h - 28.0, st.popis, t.text_druhy);
+    // Dnes (prekreslí sa raz za minútu)
+    if vidno(dn) {
+        znak::kresli(k, Znak::Orchidea, t, dn.x + dn.w - 32.0 - 48.0, dn.y + 32.0, 48.0);
+        let hodiny = rez_hodin(st, 1.4);
+        k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
+        let datum = texty::datum(j, u.datum);
+        k.text(&datum, dn.x + 32.0, dn.y + 32.0 + hodiny.velkost + 24.0 + st.text.velkost, st.text, t.text);
+        if let Some(m) = texty::meniny(j, &u.meniny) {
+            k.text(&m, dn.x + 32.0, dn.y + dn.h - 28.0, st.popis, t.text_druhy);
+        }
     }
     // Počasie
-    prvky_tv::panel(k, t, po.x, po.y, po.w, po.h, None, st.text);
-    pocasie(k, t, st, j, u.pocasie.as_ref(), po);
-    if zamerany == PrvokDomova::Pocasie {
-        zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
+    if rozsah(PrvokDomova::Pocasie).is_some_and(vidno) {
+        pocasie(k, t, st, j, u.pocasie.as_ref(), po);
+        if zamerany == PrvokDomova::Pocasie {
+            zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
+        }
     }
     // Pokračovať
-    prvky_tv::panel(k, t, pk.x, pk.y, pk.w, pk.h, Some(texty::text(j, "domov.pokracovat")), st.text);
     for (p, o) in d.prvky() {
-        if let PrvokDomova::Pokracovat(i) = p {
+        if let PrvokDomova::Pokracovat(i) = p
+            && rozsah(*p).is_some_and(vidno)
+        {
             let f = &u.pokracovanie[*i];
             let rez = if *i == 0 { st.text } else { st.popis };
             let z = *p == zamerany;
@@ -102,26 +217,32 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         }
     }
     // Zdroje – nepripojené tlmene (nedajú sa zamerať)
-    prvky_tv::panel(k, t, zd.x, zd.y, zd.w, zd.h, Some(texty::text(j, "domov.zdroje")), st.text);
     for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
         let o = polozka_zdroja(i);
+        if !vidno(Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)) {
+            continue;
+        }
         let pripojeny = u.zdroje.iter().any(|(z, p)| z == dz && *p);
         let z = zamerany == PrvokDomova::Zdroj(*dz);
         let popis = texty::aplikacia(j, dz.ikona());
         prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
     }
     // Systém; Vypnúť vpravo hore, obsah zarovnaný vpravo
-    prvky_tv::panel(k, t, sy.x, sy.y, sy.w, sy.h, Some(texty::text(j, "domov.system")), st.text);
     for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
         let o = polozka_systemu(i);
+        if !rozsah(PrvokDomova::System(*a)).is_some_and(vidno) {
+            continue;
+        }
         let z = zamerany == PrvokDomova::System(*a);
         prvky_tv::polozka_vedla(k, t, *a, texty::aplikacia(j, *a), o.x, o.y, o.h, st.popis, z, false);
     }
-    let o = tlacidlo_vypnut();
-    let popis = texty::aplikacia(j, Aplikacia::Vypnut);
-    let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
-    let z = zamerany == PrvokDomova::System(Aplikacia::Vypnut);
-    prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
+    if rozsah(PrvokDomova::System(Aplikacia::Vypnut)).is_some_and(vidno) {
+        let o = tlacidlo_vypnut();
+        let popis = texty::aplikacia(j, Aplikacia::Vypnut);
+        let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
+        let z = zamerany == PrvokDomova::System(Aplikacia::Vypnut);
+        prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
+    }
 }
 
 /// Usporiadanie po radoch (väčšie písmo): hlavička, nadpisy skupín a prvky; rad, ktorý nie je celý v bezpečnej

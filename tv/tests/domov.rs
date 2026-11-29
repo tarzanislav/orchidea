@@ -343,3 +343,71 @@ fn pri_zamerani_kazdeho_prvku_je_prave_jeden_ramik() {
         }
     }
 }
+
+/// Prekresľovanie len zmenenej časti (chladný systém): po každom klávese sa zmenia len body v oblasti
+/// `Akcia::Prekresli` a `kreslenie::oblast` dá v nej bod po bode ten istý obraz ako celé kreslenie.
+#[test]
+fn prekreslenie_len_zmenenej_oblasti() {
+    use orchidea_tv::udalosti::{Cas, Udalost};
+    use orchidea_tv::{Akcia, Kluc};
+    let pozadia = if PLNE {
+        vec![PozadieDomova::Farebne, PozadieDomova::Atmosfera]
+    } else {
+        vec![PozadieDomova::Farebne]
+    };
+    for pozadie in pozadia {
+        let mut d = Domov::novy(ukazka::udaje(Jazyk::Cs, true, 1.0));
+        let v = vzhlad(&NOC, pozadie, Jazyk::Cs);
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let mut pred = kreslenie::domov(&d, &v, 1.0).p;
+        let datum = d.udaje().datum;
+        let mut udalosti: Vec<Udalost> = [
+            Kluc::Vpravo,
+            Kluc::Hore,
+            Kluc::Vpravo,
+            Kluc::Dole,
+            Kluc::Vpravo,
+            Kluc::Dole,
+            Kluc::Vlavo,
+            Kluc::Domov,
+        ]
+        .into_iter()
+        .map(Udalost::Kluc)
+        .collect();
+        udalosti.push(Udalost::Minuta(Cas { hodina: 20, minuta: 46 }, datum));
+        for (n, e) in udalosti.into_iter().enumerate() {
+            let a = d.udalost(e.clone());
+            let po = kreslenie::domov(&d, &v, 1.0).p;
+            let meno = format!("{pozadie:?} krok {n} {e:?} → {:?}", d.zamerany());
+            match a {
+                Akcia::Nic => assert!(pred == po, "{meno}: Nic, ale obraz sa zmenil"),
+                Akcia::Prekresli(o) => {
+                    let (r, vyrez) = kreslenie::oblast(&d, &v, &mut p, o);
+                    // zmenené body ležia v skutočne prekreslenej oblasti
+                    for (i, (a, b)) in pred.body.iter().zip(&po.body).enumerate() {
+                        if a != b {
+                            let (x, y) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+                            assert!(
+                                x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h,
+                                "{meno}: zmenený bod ({x}, {y}) mimo oblasti {r:?}"
+                            );
+                        }
+                    }
+                    // výrez = ten istý kus celej obrazovky
+                    let (x0, y0) = (r.x as usize, r.y as usize);
+                    for yy in 0..vyrez.vyska {
+                        let riadok =
+                            &po.body[(y0 + yy) * po.sirka + x0..(y0 + yy) * po.sirka + x0 + vyrez.sirka];
+                        assert!(
+                            riadok == &vyrez.body[yy * vyrez.sirka..(yy + 1) * vyrez.sirka],
+                            "{meno}: výrez sa líši v riadku {}",
+                            y0 + yy
+                        );
+                    }
+                }
+                _ => {}
+            }
+            pred = po;
+        }
+    }
+}

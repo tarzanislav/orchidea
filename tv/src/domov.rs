@@ -304,8 +304,13 @@ pub struct Domov {
     zameranie: usize,
 }
 
-/// Okraj okolo prvku, ktorý sa pri zmene zamerania prekreslí (rámik 4 + odstup 4 + zväčšenie 5 % + tieň).
-const OKRAJ_PREKRESLENIA: f32 = 40.0;
+/// Rozsah ikony s popisom pod ňou (bunka `bunka`, rez popisu `popis`): zväčšenie pri zameraní, rámik, tieň zdvihnutej
+/// ikony a dva riadky popisu (pod zameranou ikonou nižšie).
+fn rozsah_ikony(o: Obdlznik, bunka: f32, popis: f32) -> Obdlznik {
+    let x = o.x + o.w / 2.0 - bunka / 2.0 - 4.0;
+    let h = 24.0 + o.w + 28.0 + 2.0 * popis + 12.0 + 0.4 * popis + 24.0;
+    Obdlznik::novy(x, o.y - 24.0, bunka + 8.0, h)
+}
 
 impl Domov {
     /// Domov s údajmi `u` pri bežnom písme (referenčná stupnica); zameranie na prvej karte Pokračovať, inak na
@@ -407,14 +412,30 @@ impl Domov {
         self.prvky[self.zameranie].0
     }
 
-    fn oblast_zamerania(&self, i: usize) -> Obdlznik {
-        let o = self.prvky[i].1;
-        Obdlznik::novy(
-            o.x - OKRAJ_PREKRESLENIA,
-            o.y - OKRAJ_PREKRESLENIA,
-            o.w + 2.0 * OKRAJ_PREKRESLENIA,
-            o.h + 2.0 * OKRAJ_PREKRESLENIA,
-        )
+    /// Rozsah prvku `i` na obrazovke (body): všetko, čo prvok nakreslí – popis, zväčšenie pri zameraní, rámik, tieň.
+    /// Z toho je oblasť `Akcia::Prekresli` aj výber prvkov pri kreslení výrezu (`kreslenie::oblast`).
+    pub fn rozsah(&self, i: usize) -> Obdlznik {
+        let (p, o) = self.prvky[i];
+        let popis = self.stupnica.popis.velkost;
+        let rozsir = |o: Obdlznik, d: f32| Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d);
+        let riadky = self.riadky.as_ref();
+        match (p, riadky) {
+            (PrvokDomova::Pocasie, _) => rozsir(o, 24.0),
+            (PrvokDomova::Pokracovat(_), _) => rozsir(o, 56.0),
+            // po radoch má každá ikona popis pod sebou
+            (_, Some(r)) => rozsah_ikony(o, r.bunka, popis),
+            (PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul, None) => {
+                rozsah_ikony(o, bunka_aplikacie(0).1, popis)
+            }
+            // Vypnúť – obsah zarovnaný vpravo, dlhší preklad siaha doľava
+            (PrvokDomova::System(Aplikacia::Vypnut), None) => {
+                Obdlznik::novy(o.x - 140.0, o.y - 16.0, o.w + 156.0, o.h + 32.0)
+            }
+            // ikona s popisom vpravo (Zdroje, Systém) – po susednú bunku a rámik okolo popisu
+            (PrvokDomova::Zdroj(_) | PrvokDomova::System(_), None) => {
+                Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)
+            }
+        }
     }
 
     /// Zameria prvok `p` (napr. po návrate z aplikácie na jej ikonu); `Akcia::Nic`, ak na Domove nie je.
@@ -437,7 +458,7 @@ impl Domov {
             self.premietni();
             return Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
         }
-        let oblast = self.oblast_zamerania(self.zameranie).spoj(&self.oblast_zamerania(i));
+        let oblast = self.rozsah(self.zameranie).spoj(&self.rozsah(i));
         self.zameranie = i;
         Akcia::Prekresli(oblast)
     }
