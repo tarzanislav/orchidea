@@ -128,6 +128,9 @@ fn main() {
     match argumenty.get(1).map(String::as_str) {
         Some("--hybrid-pomocnik") => std::process::exit(hybrid::pomocnik()),
         Some("--hybrid-relacia") => std::process::exit(hybrid::relacia()),
+        Some("--hybrid-chroot") if std::process::id() != 1 => {
+            std::process::exit(hybrid::chroot_a_spusti(&argumenty))
+        }
         Some("--hybrid") if std::process::id() != 1 => std::process::exit(hybrid::skuska(&argumenty)),
         // A6: prehrávač filmu (KLÍČ ho spúšťa cez /proc/self/exe; aj ručne `klic --prehraj <súbor> [--sekund N]`)
         #[cfg(target_pointer_width = "64")]

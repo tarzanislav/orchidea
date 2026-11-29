@@ -121,6 +121,8 @@ pub struct Nastavenie {
     pub data: Option<PathBuf>,
     /// R415: keď dátový obraz ešte nie je, vytvorí sa s touto veľkosťou (MiB)
     pub data_mb: Option<u32>,
+    /// R416: priečinok súkromných doplnkov (balíky .deb) – rozbalia sa do `vrstva/` dátového obrazu
+    pub doplnky: Option<PathBuf>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -142,6 +144,7 @@ impl Nastavenie {
             vrstvy: Vec::new(),
             data: None,
             data_mb: None,
+            doplnky: None,
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -161,6 +164,9 @@ impl Nastavenie {
         }
         if let Some(mb) = self.data_mb {
             r.push(("data_mb", mb.to_string()));
+        }
+        if let Some(d) = &self.doplnky {
+            r.push(("doplnky", cesta_text(d)?));
         }
         for p in &self.program {
             r.push(("program", p.clone()));
@@ -190,6 +196,7 @@ impl Nastavenie {
                 "data_mb" => {
                     n.data_mb = Some(v.parse().map_err(|_| format!("zlá veľkosť dátového obrazu „{v}“"))?)
                 }
+                "doplnky" => n.doplnky = Some(v.into()),
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -536,6 +543,15 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         chown(z("data/domov"), Some(UID), Some(UID))?;
         fs::DirBuilder::new().mode(0o700).recursive(true).create(z("data/.orchidea"))?;
         heslo = Some(heslo_zvazku(Path::new(&z("data/.orchidea/heslo-zvazku")))?);
+        if let Some(dp) = n.doplnky.as_ref().filter(|d| d.is_dir()) {
+            match nainstaluj_doplnky(dp, &z("data"), &z("obraz")) {
+                Ok(Some(pocet)) => {
+                    posli(&Sprava::Krok(format!("súkromné doplnky: rozbalené {pocet} (R416)")))
+                }
+                Ok(None) => posli(&Sprava::Krok("súkromné doplnky: bez zmeny".into())),
+                Err(e) => posli(&Sprava::Pozor(format!("súkromné doplnky: {e} – ostáva predošlá vrstva"))),
+            }
+        }
         if Path::new(&z("data/vrstva")).is_dir() {
             nizsie.push(z("data/vrstva"));
             posli(&Sprava::Krok("súkromné doplnky z dátového obrazu (vrstva)".into()));
@@ -1886,6 +1902,122 @@ impl Riadenie {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// F5: súkromné doplnky – balíky z HYBRID/doplnky/ na nosiči do vrstvy dátového obrazu (R416)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Priečinok súkromných doplnkov na nosiči (vlastník ho naplní sám – nikdy cez GitHub).
+pub const DOPLNKY_NA_NOSICI: &str = "HYBRID/doplnky";
+
+/// Podpis priečinka doplnkov: meno, veľkosť a čas zmeny každého balíka `.deb` (zoradené). Rovnaký podpis = netreba
+/// znova rozbaľovať.
+fn podpis_doplnkov(priecinok: &Path) -> io::Result<(String, Vec<PathBuf>)> {
+    let mut balicky: Vec<PathBuf> = fs::read_dir(priecinok)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("deb")) && p.is_file())
+        .collect();
+    balicky.sort();
+    let mut t = String::new();
+    for b in &balicky {
+        let m = fs::metadata(b)?;
+        let meno = b.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+        t.push_str(&format!("{meno}\t{}\t{}\n", m.len(), m.mtime()));
+    }
+    Ok((t, balicky))
+}
+
+/// R416: nové alebo zmenené balíky rozbalí (`dpkg-deb -x` z obrazu Debianu v chroote obrazu – schválená výnimka
+/// hybridu) do novej `vrstva/` dátového obrazu; stará vrstva sa nahradí celá. Beží v priestore pripojení pomocníka
+/// pred priestorom PID. Vráti počet rozbalených balíkov (`None` = bez zmeny). Mená balíkov sa nikam nepíšu.
+fn nainstaluj_doplnky(priecinok: &Path, data: &str, obraz: &str) -> io::Result<Option<usize>> {
+    let (podpis, balicky) = podpis_doplnkov(priecinok)?;
+    let subor_podpisu = format!("{data}/.orchidea/doplnky.txt");
+    if fs::read_to_string(&subor_podpisu).ok().as_deref() == Some(podpis.as_str()) {
+        return Ok(None);
+    }
+    let novy = format!("{data}/vrstva.novy");
+    if Path::new(&novy).exists() {
+        fs::remove_dir_all(&novy)?;
+    }
+    fs::DirBuilder::new().mode(0o755).create(&novy)?;
+    // chroot obrazu: cieľ do /mnt, balíky do /media (len na čítanie), /tmp v pamäti, /dev zo správcu systému
+    let pripojenia = [
+        (novy.clone(), format!("{obraz}/mnt"), sys::MS_BIND, None),
+        (cesta_text(priecinok)?, format!("{obraz}/media"), sys::MS_BIND, None),
+        ("tmpfs".into(), format!("{obraz}/tmp"), sys::MS_NOSUID | sys::MS_NODEV, Some("mode=1777,size=64m")),
+        ("/dev".into(), format!("{obraz}/dev"), sys::MS_BIND | sys::MS_REC, None),
+    ];
+    let mut pripojene: Vec<String> = Vec::new();
+    let vysledok = (|| -> io::Result<()> {
+        for (zdroj, ciel, priznaky, volby) in &pripojenia {
+            let typ = if zdroj == "tmpfs" { "tmpfs" } else { "" };
+            sys::pripoj_volby(zdroj, ciel, typ, *priznaky, *volby)?;
+            pripojene.push(ciel.clone());
+        }
+        sys::pripoj_volby(
+            "none",
+            &format!("{obraz}/media"),
+            "",
+            MS_REMOUNT | sys::MS_BIND | sys::MS_RDONLY,
+            None,
+        )?;
+        for (i, b) in balicky.iter().enumerate() {
+            let meno = b.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+            let st = Command::new("/proc/self/exe")
+                .args(["--hybrid-chroot", obraz, "--", "/usr/bin/dpkg-deb", "-x"])
+                .arg(format!("/media/{meno}"))
+                .arg("/mnt")
+                .env_clear()
+                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !st.success() {
+                return Err(io::Error::other(format!("súkromný doplnok č. {} sa nerozbalil ({st})", i + 1)));
+            }
+        }
+        Ok(())
+    })();
+    for c in pripojene.iter().rev() {
+        if sys::odpoj_s(c, false).is_err() {
+            let _ = sys::odpoj_s(c, true);
+        }
+    }
+    vysledok.inspect_err(|_| {
+        let _ = fs::remove_dir_all(&novy);
+    })?;
+    let stara = format!("{data}/vrstva");
+    let zaloha = format!("{data}/vrstva.stara");
+    if Path::new(&stara).exists() {
+        fs::rename(&stara, &zaloha)?;
+    }
+    fs::rename(&novy, &stara)?;
+    if Path::new(&zaloha).exists() {
+        fs::remove_dir_all(&zaloha)?;
+    }
+    fs::write(&subor_podpisu, &podpis)?;
+    sys::zapis_vyrovnavacie();
+    Ok(Some(balicky.len()))
+}
+
+/// `klic --hybrid-chroot <koreň> -- program …` – pomocný proces: chroot do koreňa a nahradí sa programom (R416).
+pub fn chroot_a_spusti(argumenty: &[String]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    let Some(i) = argumenty.iter().position(|a| a == "--") else { return 2 };
+    let (Some(koren), Some(program)) = (argumenty.get(2), argumenty.get(i + 1)) else { return 2 };
+    if sys::ucinny_pouzivatel() != 0
+        || std::os::unix::fs::chroot(koren).is_err()
+        || std::env::set_current_dir("/").is_err()
+    {
+        return 125;
+    }
+    let e = Command::new(program).args(&argumenty[i + 2..]).exec();
+    eprintln!("klic --hybrid-chroot: {program}: {e}");
+    127
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // F4: diaľkový ovládač televízora (CEC) → virtuálna klávesnica uinput pre aplikáciu (R412–R414)
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -2115,6 +2247,8 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
     }
     n.data = Some(data);
     n.data_mb = None;
+    let doplnky = Path::new(NOSIC).join(DOPLNKY_NA_NOSICI);
+    n.doplnky = doplnky.is_dir().then_some(doplnky);
     Ok(Some(n))
 }
 
@@ -2157,7 +2291,7 @@ fn vytvor_pred_hybridom(n: &Nastavenie, data: &Path, priebeh: &Priebeh) -> Resul
 // `klic --hybrid` – skúška v CI a ručné spustenie (R408)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// `klic --hybrid --obraz <súbor> [--vrstva <súbor|priečinok>]… [--data <súbor> [--data-mb N]] [--bez-obrazovky ŠxV |
+/// `klic --hybrid --obraz <súbor> [--vrstva <súbor|priečinok>]… [--data <súbor> [--data-mb N] [--doplnky <priečinok>]] [--bez-obrazovky ŠxV |
 /// --obrazovka ŠxV] [--jazyk L] [--zvuk N] [--env K=V]… [--zaznam] [--koniec-po S] [--najviac S] -- program …`
 ///
 /// Vypíše správy hybridu a vráti 0, ak aplikácia skončila kódom 0 (pri `--koniec-po` aj po ukončení na žiadosť).
@@ -2196,6 +2330,10 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 true
             }),
             "--data-mb" => s_hodnotou(&mut |v| v.parse().map(|mb| n.data_mb = Some(mb)).is_ok()),
+            "--doplnky" => s_hodnotou(&mut |v| {
+                n.doplnky = Some(v.into());
+                true
+            }),
             "--bez-obrazovky" | "--obrazovka" => s_hodnotou(&mut |v| {
                 let Some((sirka, vyska)) = rozmer_z_textu(&v) else { return false };
                 n.obrazovka = if a == "--obrazovka" {
@@ -2300,6 +2438,7 @@ mod skusky {
         n.vrstvy = vec!["/tmp/vrstva".into()];
         n.data = Some("/karta/HYBRID/data.img".into());
         n.data_mb = Some(512);
+        n.doplnky = Some("/karta/HYBRID/doplnky".into());
         n.prostredie = vec![("GDK_GL".into(), "gles".into()), ("A".into(), "b=c".into())];
         n.obrazovka = Obrazovka::BezObrazovky { sirka: 1280, vyska: 720 };
         n.karta_zvuku = Some(1);

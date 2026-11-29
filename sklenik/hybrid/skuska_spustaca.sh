@@ -123,6 +123,24 @@ else
   riadok "- ⚪ klávesnica uinput: behúň nemá /dev/uinput – preskočené"
 fi
 
+# --- 7. R416: súkromný doplnok – skúšobný balík .deb z priečinka doplnkov do vrstvy dátového obrazu ------------
+dp="$pracovny/doplnky"
+rm -rf "$pracovny/balik" "$dp"
+mkdir -p "$pracovny/balik/DEBIAN" "$pracovny/balik/opt/doplnok" "$dp"
+printf 'Package: orchidea-skusobny-doplnok\nVersion: 1.0\nArchitecture: all\nMaintainer: ORCHIDEA <noreply@anthropic.com>\nDescription: skusobny doplnok hybridu\n' \
+  > "$pracovny/balik/DEBIAN/control"
+printf '#!/bin/sh\necho "doplnok-%s"\n' 1 > "$pracovny/balik/opt/doplnok/ahoj.sh"
+chmod 755 "$pracovny/balik/opt/doplnok/ahoj.sh"
+dpkg-deb --build -Zxz "$pracovny/balik" "$dp/doplnok.deb" > /dev/null
+beh doplnky-1 120 --data "$data" --doplnky "$dp" --zaznam -- /opt/doplnok/ahoj.sh
+k1=$kod; r1=$(grep -c '^doplnok-1$' "$zaznam" || true); n1=$(grep -c 'súkromné doplnky: rozbalené 1' "$zaznam" || true)
+upratane doplnky-1 || true
+beh doplnky-2 120 --data "$data" --doplnky "$dp" --zaznam -- /opt/doplnok/ahoj.sh
+if [ "$k1" -eq 0 ] && [ "$r1" -ge 1 ] && [ "$n1" -ge 1 ] && [ "$kod" -eq 0 ] && ma "súkromné doplnky: bez zmeny" && ma "^doplnok-1$"; then
+  dobre "súkromný doplnok (.deb → vrstva dátového obrazu, dpkg-deb z obrazu): rozbalený, ďalší štart bez zmeny, v hybride /opt beží"
+else zle "súkromný doplnok: kód $k1/$kod, rozbalené $n1, výstup $r1; $(grep -E 'doplnk|POZOR' "$zaznam" | tr '\n' ' ')"; fi
+upratane doplnky-2 || true
+
 # --- 5. obsadený port 53 → hybrid sa nespustí (R404) ------------------------------------------------------------
 python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 53)); time.sleep(120)' &
 drzi=$!
