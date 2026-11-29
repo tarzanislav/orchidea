@@ -1682,6 +1682,8 @@ impl Riadenie {
     }
 
     /// A8: rozhodnutie o hybride je za nami (bez HYBRID.TXT, alebo hybrid skončil) – Domov TV môže začať.
+    // Domov TV je len na 64-bitových krabičkách (linux.rs) – na 32-bitových sa nepoužíva
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn hotovo(&self) -> bool {
         matches!(self.faza, Faza::Hotovo)
     }
