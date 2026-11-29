@@ -359,7 +359,6 @@ pub struct Beh {
     pomocnik: Child,
     riadenie: Option<ChildStdin>,
     spravy: mpsc::Receiver<Sprava>,
-    skoncil: bool,
 }
 
 impl Beh {
@@ -396,32 +395,23 @@ impl Beh {
                 let _ = tx.send(Sprava::Koniec { kod: -1, dovod: "pomocník skončil bez správy".into() });
             }
         })?;
-        Ok(Beh { pomocnik, riadenie, spravy, skoncil: false })
+        Ok(Beh { pomocnik, riadenie, spravy })
     }
 
     /// Nové správy bez čakania.
     pub fn spravy(&mut self) -> Vec<Sprava> {
-        let v: Vec<Sprava> = self.spravy.try_iter().collect();
-        self.skoncil |= v.iter().any(|s| matches!(s, Sprava::Koniec { .. }));
-        v
+        self.spravy.try_iter().collect()
     }
 
     /// Počká na ďalšiu správu najviac `cas`.
     pub fn cakaj(&mut self, cas: Duration) -> Option<Sprava> {
-        let s = self.spravy.recv_timeout(cas).ok();
-        self.skoncil |= matches!(s, Some(Sprava::Koniec { .. }));
-        s
+        self.spravy.recv_timeout(cas).ok()
     }
 
     /// Počká, kým pomocník naozaj skončí (len mimo PID 1 – tam ho zozbiera hlavná slučka).
     pub fn pockaj_na_pomocnika(&mut self) -> io::Result<std::process::ExitStatus> {
         self.riadenie.take();
         self.pomocnik.wait()
-    }
-
-    /// Prišla už správa „koniec“?
-    pub fn skoncil(&self) -> bool {
-        self.skoncil
     }
 
     /// Požiada o koniec (R407): aplikácia dostane SIGTERM, po 5 s všetko SIGKILL; potom príde správa „koniec“.
@@ -1510,6 +1500,224 @@ fn koniec_zaznamu(cesta: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Riadenie z hlavnej slučky správcu systému (R409–R411) – dočasne podľa súboru HYBRID.TXT na nosiči
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Bod pripojenia prvého oddielu (FAT) spúšťacieho nosiča počas hybridu (len v priestore KLÍČA).
+const NOSIC: &str = "/run/karta-hybrid";
+/// R409: súbor na prvom oddiele nosiča, ktorý hybrid spúšťa (dočasne – kým v KLÍČI nie je domovská obrazovka TV).
+pub const SUBOR_HYBRID: &str = "HYBRID.TXT";
+/// R409: obraz a dátový obraz na prvom oddiele nosiča (na X96 na USB kľúči – vnútorná pamäť nedotknutá).
+pub const OBRAZ_NA_NOSICI: &str = "HYBRID/debian13-arm64.sqfs";
+pub const DATA_NA_NOSICI: &str = "HYBRID/data.img";
+
+/// Čo má hlavná slučka urobiť s obrazovkou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Krok {
+    Nic,
+    /// zavrieť vlastnú obrazovku (DRM master preberie Weston) – hybrid sa spustí v ďalšom kroku
+    UvolniObrazovku,
+    /// hybrid skončil – znova otvoriť obrazovku a prekresliť
+    ObnovObrazovku,
+}
+
+#[derive(Debug, Default)]
+enum Faza {
+    #[default]
+    Caka,
+    Pripravuje(std::thread::JoinHandle<Result<Option<Nastavenie>, String>>),
+    Spusta(Box<Nastavenie>),
+    Bezi(Beh),
+    Hotovo,
+}
+
+/// Riadenie hybridu z hlavnej slučky: raz za štart, až keď smie (R409, R410). Bez súboru HYBRID.TXT sa nestane nič.
+#[derive(Debug, Default)]
+pub struct Riadenie {
+    faza: Faza,
+}
+
+impl Riadenie {
+    pub fn nove() -> Riadenie {
+        Riadenie::default()
+    }
+
+    /// Obrazovka a vstupy patria hybridu – hlavná slučka obrazovku neotvára, vstupy nesleduje a sieť nechá bdieť.
+    pub fn bezi(&self) -> bool {
+        matches!(self.faza, Faza::Spusta(_) | Faza::Bezi(_))
+    }
+
+    /// Jeden krok z hlavnej slučky. `smie` = proces 1, meranie dobehlo, skúšky nebežia, žiadny tepelný pokus, nie
+    /// server zberača (R410); `spustaci` = zariadenie s nastavením karty. Vráti, čo urobiť s obrazovkou, a hlásenia
+    /// (text, aj na obrazovku).
+    pub fn krok(&mut self, smie: bool, spustaci: Option<&str>) -> (Krok, Vec<(String, bool)>) {
+        let mut h: Vec<(String, bool)> = Vec::new();
+        let faza = std::mem::take(&mut self.faza);
+        let (faza, krok) = match faza {
+            Faza::Caka => match spustaci.filter(|_| smie).map(str::to_string) {
+                // čítanie karty mimo hlavnej slučky (R215 – zaseknutá karta nezastaví strážny časovač)
+                Some(z) => match std::thread::Builder::new()
+                    .name("hybrid-priprava".into())
+                    .spawn(move || priprav_z_nosica(&z))
+                {
+                    Ok(v) => (Faza::Pripravuje(v), Krok::Nic),
+                    Err(_) => (Faza::Hotovo, Krok::Nic),
+                },
+                None => (Faza::Caka, Krok::Nic),
+            },
+            Faza::Pripravuje(v) if !v.is_finished() => (Faza::Pripravuje(v), Krok::Nic),
+            Faza::Pripravuje(v) => match v.join() {
+                Ok(Ok(None)) => (Faza::Hotovo, Krok::Nic), // bez HYBRID.TXT – krabička ako doteraz
+                Ok(Ok(Some(n))) if !smie => {
+                    odpoj_nosic();
+                    h.push((
+                        format!(
+                            "hybrid ({}): nespustený – medzitým začalo meranie alebo skúška",
+                            n.program[0]
+                        ),
+                        true,
+                    ));
+                    (Faza::Hotovo, Krok::Nic)
+                }
+                Ok(Ok(Some(n))) if !crate::aktualizacia::hybrid_bezi(true) => {
+                    odpoj_nosic();
+                    h.push((
+                        format!(
+                            "hybrid ({}): nespustený – krabička reštartuje do novej verzie",
+                            n.program[0]
+                        ),
+                        true,
+                    ));
+                    (Faza::Hotovo, Krok::Nic)
+                }
+                Ok(Ok(Some(n))) => {
+                    h.push((format!("hybrid: spúšťam {} (obrazovku preberá Weston)", n.program[0]), false));
+                    (Faza::Spusta(Box::new(n)), Krok::UvolniObrazovku)
+                }
+                Ok(Err(e)) => {
+                    h.push((format!("hybrid: nespustený – {e}"), true));
+                    (Faza::Hotovo, Krok::Nic)
+                }
+                Err(_) => {
+                    odpoj_nosic();
+                    h.push(("hybrid: príprava zlyhala".into(), true));
+                    (Faza::Hotovo, Krok::Nic)
+                }
+            },
+            Faza::Spusta(n) => match Beh::spusti(&n) {
+                Ok(b) => (Faza::Bezi(b), Krok::Nic),
+                Err(e) => {
+                    odpoj_nosic();
+                    crate::aktualizacia::hybrid_bezi(false);
+                    h.push((format!("hybrid: pomocník sa nespustil – {e}"), true));
+                    (Faza::Hotovo, Krok::ObnovObrazovku)
+                }
+            },
+            Faza::Bezi(mut b) => {
+                let mut koniec = None;
+                for s in b.spravy() {
+                    h.push((format!("hybrid: {}", s.popis()), false));
+                    if let Sprava::Koniec { .. } = &s {
+                        koniec = Some(s.popis());
+                    }
+                }
+                match koniec {
+                    Some(k) => {
+                        drop(b);
+                        odpoj_nosic();
+                        crate::aktualizacia::hybrid_bezi(false);
+                        h.push((k, true));
+                        (Faza::Hotovo, Krok::ObnovObrazovku)
+                    }
+                    None => (Faza::Bezi(b), Krok::Nic),
+                }
+            }
+            Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
+        };
+        self.faza = faza;
+        (krok, h)
+    }
+}
+
+fn odpoj_nosic() {
+    if sys::odpoj(NOSIC).is_err() {
+        let _ = sys::odpoj_s(NOSIC, true);
+    }
+    sys::zapis_vyrovnavacie();
+}
+
+/// R409: HYBRID.TXT – `program=` (cesta v hybride, povinné), `argument=` a `env=MENO=hodnota` (opakovateľné),
+/// `obrazovka=ŠxV` (predvolené 1920x1080), `jazyk=`, `zvuk=` (číslo karty ALSA); `#` = poznámka.
+fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
+    let mut n = Nastavenie::novy("", Vec::new());
+    let mut program = None;
+    let mut argumenty = Vec::new();
+    for (i, r) in text.lines().enumerate() {
+        let r = r.trim().trim_start_matches('\u{feff}');
+        if r.is_empty() || r.starts_with('#') {
+            continue;
+        }
+        let (k, v) = r.split_once('=').ok_or(format!("{SUBOR_HYBRID}, riadok {}: chýba „=“", i + 1))?;
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "program" if v.starts_with('/') => program = Some(v.to_string()),
+            "argument" => argumenty.push(v.to_string()),
+            "env" => {
+                n.prostredie.push(premenna(v).map_err(|e| format!("{SUBOR_HYBRID}, riadok {}: {e}", i + 1))?)
+            }
+            "obrazovka" => {
+                let (sirka, vyska) =
+                    rozmer_z_textu(v).ok_or(format!("{SUBOR_HYBRID}: zlá obrazovka „{v}“"))?;
+                n.obrazovka = Obrazovka::Drm { sirka, vyska };
+            }
+            "jazyk" if !v.is_empty() => n.jazyk = v.to_string(),
+            "zvuk" => {
+                n.karta_zvuku =
+                    Some(v.parse().map_err(|_| format!("{SUBOR_HYBRID}: zlá zvuková karta „{v}“"))?)
+            }
+            _ => return Err(format!("{SUBOR_HYBRID}, riadok {}: neznáme alebo zlé „{k}“", i + 1)),
+        }
+    }
+    let p = program.ok_or(format!("{SUBOR_HYBRID}: chýba program=/cesta/v/hybride"))?;
+    n.program = std::iter::once(p).chain(argumenty).collect();
+    n.do_textu().map_err(|e| format!("{SUBOR_HYBRID}: {e}"))?;
+    Ok(n)
+}
+
+/// Príprava vo vlákne: HYBRID.TXT priamo z oddielu FAT (bez pripojenia – na kartu sa nič nezapíše, keď súbor nie je),
+/// potom pripojenie prvého oddielu spúšťacieho nosiča na čítanie aj zápis (dátový obraz) a kontrola obrazu.
+fn priprav_z_nosica(spustaci: &str) -> Result<Option<Nastavenie>, String> {
+    let mut f = File::open(spustaci).map_err(|e| format!("{spustaci}: {e}"))?;
+    let Ok(text) = sklenik_karta::citaj_subor(&mut f, SUBOR_HYBRID) else { return Ok(None) };
+    drop(f);
+    let mut n = nastavenie_z_hybrid_txt(&String::from_utf8_lossy(&text))?;
+    let disk = spustaci.trim_start_matches("/dev/");
+    // len spúšťací nosič (na X96 USB kľúč) – nikdy iný disk, napr. vnútorná pamäť TV krabičky
+    let nosic = crate::zaznam::najdi_nosice(Some(disk))
+        .into_iter()
+        .find(|x| x.oddiel.starts_with(disk))
+        .ok_or(format!("prvý oddiel FAT spúšťacieho disku {disk} sa nenašiel"))?;
+    fs::create_dir_all(NOSIC).map_err(|e| format!("{NOSIC}: {e}"))?;
+    sys::pripoj_s_volbami(
+        &format!("/dev/{}", nosic.oddiel),
+        NOSIC,
+        "vfat",
+        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+        sys::VOLBY_FAT,
+    )
+    .map_err(|e| format!("pripojenie {}: {e}", nosic.oddiel))?;
+    let obraz = Path::new(NOSIC).join(OBRAZ_NA_NOSICI);
+    if !obraz.is_file() {
+        odpoj_nosic();
+        return Err(format!("na nosiči ({}) chýba {OBRAZ_NA_NOSICI}", nosic.popis));
+    }
+    n.obraz = obraz;
+    let data = Path::new(NOSIC).join(DATA_NA_NOSICI);
+    n.data = data.is_file().then_some(data);
+    Ok(Some(n))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // `klic --hybrid` – skúška v CI a ručné spustenie (R408)
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1762,6 +1970,82 @@ mod skusky {
         assert_eq!(udev_vlastnosti("3", "10000000000000 0", "0", 64).unwrap(), ["ID_INPUT", "ID_INPUT_KEY"]);
         assert_eq!(udev_vlastnosti("1", "0", "0", 64), None);
         assert_eq!(udev_vlastnosti("", "", "", 64), None);
+    }
+
+    #[test]
+    fn subor_hybrid_txt() {
+        let t = "\u{feff}# hybrid\nprogram=/opt/aplikacia/spust\nargument=--cela-obrazovka\nargument=x=y\n\
+                 env=GDK_GL=gles\nobrazovka=1280x720\njazyk=sk_SK.UTF-8\nzvuk=1\n\n";
+        let n = nastavenie_z_hybrid_txt(t).unwrap();
+        assert_eq!(n.program, ["/opt/aplikacia/spust", "--cela-obrazovka", "x=y"]);
+        assert_eq!(n.prostredie, [("GDK_GL".to_string(), "gles".to_string())]);
+        assert_eq!(n.obrazovka, Obrazovka::Drm { sirka: 1280, vyska: 720 });
+        assert_eq!((n.jazyk.as_str(), n.karta_zvuku, n.zaznam), ("sk_SK.UTF-8", Some(1), false));
+        let p = nastavenie_z_hybrid_txt("program=/a/b\r\n").unwrap();
+        assert_eq!(
+            (p.obrazovka, p.jazyk.as_str()),
+            (Obrazovka::Drm { sirka: 1920, vyska: 1080 }, "cs_CZ.UTF-8")
+        );
+        for zle in [
+            "",
+            "# nic\n",
+            "program=relativna/cesta\n",
+            "program=/a\nnieco=1\n",
+            "program=/a\nzvuk=x\n",
+            "program=/a\nobrazovka=velka\n",
+            "program=/a\nenv=ZLE MENO=1\n",
+            "program\n",
+        ] {
+            assert!(nastavenie_z_hybrid_txt(zle).is_err(), "{zle:?}");
+        }
+    }
+
+    #[test]
+    fn riadenie_bez_povolenia_nic_nerobi() {
+        let mut r = Riadenie::nove();
+        for _ in 0..3 {
+            assert_eq!(r.krok(false, Some("/dev/neexistuje")), (Krok::Nic, Vec::new()));
+            assert_eq!(r.krok(true, None), (Krok::Nic, Vec::new()));
+        }
+        assert!(!r.bezi());
+        // povolené, ale zariadenie nie je → príprava skončí chybou, obrazovka to povie, ďalej nič
+        assert_eq!(r.krok(true, Some("/dev/neexistuje-hybrid")).0, Krok::Nic);
+        let mut hlasenia = Vec::new();
+        for _ in 0..200 {
+            let (k, h) = r.krok(true, Some("/dev/neexistuje-hybrid"));
+            assert_eq!(k, Krok::Nic);
+            hlasenia.extend(h);
+            if !hlasenia.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(hlasenia.iter().any(|(t, obr)| *obr && t.starts_with("hybrid: nespustený")), "{hlasenia:?}");
+        assert!(!r.bezi());
+        assert_eq!(r.krok(true, Some("/dev/neexistuje-hybrid")), (Krok::Nic, Vec::new()), "raz za štart");
+    }
+
+    /// Všetky krabičky bez HYBRID.TXT: z karty sa len prečíta adresár (nič sa nepripojí ani nezapíše) → nič.
+    #[test]
+    fn karta_bez_hybrid_txt() {
+        let obraz = sklenik_karta::skusobny_obraz(40);
+        let cesta = std::env::temp_dir().join(format!("hybrid-karta-{}.img", std::process::id()));
+        fs::write(&cesta, &obraz).unwrap();
+        let mut f = File::open(&cesta).unwrap();
+        assert!(sklenik_karta::citaj_nastavenie(&mut f).is_ok(), "skúšobná karta má SKLENIK.TXT");
+        assert_eq!(priprav_z_nosica(cesta.to_str().unwrap()), Ok(None));
+        let mut r = Riadenie::nove();
+        let mut kroky = Vec::new();
+        for _ in 0..400 {
+            kroky.push(r.krok(true, cesta.to_str()));
+            if matches!(r.faza, Faza::Hotovo) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(r.faza, Faza::Hotovo));
+        assert!(kroky.iter().all(|(k, h)| *k == Krok::Nic && h.is_empty()), "{kroky:?}");
+        let _ = fs::remove_file(&cesta);
     }
 
     #[test]

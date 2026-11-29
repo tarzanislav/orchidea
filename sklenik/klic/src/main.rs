@@ -98,7 +98,6 @@ mod vcio;
 mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
-#[allow(dead_code)] // rozhranie Beh pre hlavnú slučku sa zapojí v ďalšom kroku (R408)
 mod hybrid;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.

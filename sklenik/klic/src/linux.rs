@@ -2249,6 +2249,8 @@ pub fn spusti() {
     let mut dalsi_krok = Instant::now();
     let mut posledny_supis = Instant::now();
     let mut udalost = false;
+    // vlákno F (R409–R411): hybridný obraz – cudzia aplikácia zo súboru HYBRID.TXT na nosiči (dočasne do Domova)
+    let mut hybrid = crate::hybrid::Riadenie::nove();
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -2357,6 +2359,7 @@ pub fn spusti() {
                     && periferie_teraz == Some(true)
                     && novinka(&nastavenie, "siet")
                     && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
+                    && !hybrid.bezi()
                     && let Some(r) = supis.siet.iter().find(|r| !r.bezdrotove && r.spojenie == Some(true))
                 {
                     let cesta = format!("/sys/class/net/{}/statistics", r.meno);
@@ -2392,6 +2395,7 @@ pub fn spusti() {
                 // 3 min po štarte a server prestal odpovedať záložnému zberaču aj krabičkám)
                 let zber_treba = crate::zber::treba_siet()
                     || crate::internet::treba_siet()
+                    || hybrid.bezi()
                     || nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
                 let siet_potrebna = !(novinka(&nastavenie, "siet_spi") && siet_spi_faza) || zber_treba;
                 if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "siet") {
@@ -2581,7 +2585,7 @@ pub fn spusti() {
                     siet_chyby = zapni_siet();
                 }
                 // obrazovka sa môže objaviť až po štarte (ovládač grafiky Odroidu) alebo zmeniť rozlíšenie
-                if !len_sledovanie && novy.obrazovky != supis.obrazovky {
+                if !len_sledovanie && novy.obrazovky != supis.obrazovky && !hybrid.bezi() {
                     // zhasnutý obraz: televízor v pohotovosti môže hlásiť odpojenie – znova sa otvorí až po prebudení
                     if displej.as_ref().is_some_and(|d| d.je_kms() && d.stav_obrazu() != StavObrazu::Zapnuty)
                     {
@@ -3125,7 +3129,7 @@ pub fn spusti() {
                 okolie.prekalibruj();
             }
             // obraz sa po prebudení znova otvorí, ak sa medzitým zmenil televízor
-            if r.stav == StavObrazu::Zapnuty && obrazovka_zmenena {
+            if r.stav == StavObrazu::Zapnuty && obrazovka_zmenena && !hybrid.bezi() {
                 obrazovka_zmenena = false;
                 drop(displej.take());
                 displej = otvor_displej(tv, r.obraz, ostry_obraz(&nastavenie));
@@ -3539,6 +3543,64 @@ pub fn spusti() {
             m.skusky_bezia(skusky_bezia);
         }
         regulator.nastav_naplno(skusky_bezia);
+        // vlákno F (R409–R411): hybridný obraz z HYBRID.TXT – až keď meranie a skúšky dobehli, nie počas tepelného
+        // pokusu ani na serveri zberača. Strážca teploty, strážny časovač a zber procesov bežia ďalej; počas
+        // hybridu sa krabička nepýta na aktualizácie ani nereštartuje (aktualizacia::hybrid_bezi).
+        {
+            let meranie_dobehlo = merania.as_ref().is_none_or(|m| match m.stav() {
+                obrazovka::Samomeranie::Hotove { .. } => true,
+                obrazovka::Samomeranie::Pripravuje => {
+                    nastavenie.as_ref().is_some_and(|(_, n)| n.meranie == Some(false))
+                }
+                _ => false,
+            });
+            let smie = pid1
+                && !skuska
+                && !len_sledovanie
+                && hore >= 60.0
+                && meranie_dobehlo
+                && !skusky_bezia
+                && !(pokus && faza_teraz.is_some())
+                && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+            let (krok, hlasenia) = hybrid.krok(smie, nastavenie.as_ref().map(|(c, _)| c.as_str()));
+            // vstupy počas hybridu číta aplikácia, nie KLÍČ – krabička je v činnosti (inak by zhasínanie po
+            // nečinnosti vypínalo obraz cez CEC alebo celú krabičku uprostred filmu)
+            if hybrid.bezi() || krok == crate::hybrid::Krok::ObnovObrazovku {
+                posledna_aktivita = Instant::now();
+            }
+            for (t, na_obrazovku) in hlasenia {
+                hlas(&t);
+                if na_obrazovku {
+                    kmsg.zoznam.push(t);
+                    prekreslit = true;
+                }
+            }
+            match krok {
+                crate::hybrid::Krok::UvolniObrazovku => {
+                    // DRM master preberie Weston – vlastníkom obrazu je len prvý otvárajúci
+                    drop(displej.take());
+                    obraz_teraz = None;
+                    // dátový obraz môže byť na USB kľúči – do konca behu nespí (R159: zápis do spiaceho kľúča zlyhal)
+                    if !usb_spanok_zakazany {
+                        usb_spanok_zakazany = true;
+                        usb_spanok_od = None;
+                        usb_nastavene = chlad::nastav_spanok_usb(Path::new("/"), false, USB_SPANOK_MS);
+                    }
+                    // sieť naplno – zmena rýchlosti počas prehrávania by prerušila linku na 1–3 s
+                    for r in supis.siet.iter().filter(|r| tv && !r.bezdrotove && r.spojenie == Some(true)) {
+                        let _ = sys::ethernet_rychlost(&r.meno, 1000);
+                    }
+                }
+                crate::hybrid::Krok::ObnovObrazovku => {
+                    displej = otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie));
+                    obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
+                    alr = SietPodlaPotreby::nova();
+                    alr_vzorka = None;
+                    prekreslit = true;
+                }
+                crate::hybrid::Krok::Nic => {}
+            }
+        }
         let merania_teraz = merania.as_mut().filter(|_| !vypnute);
         if let Some(m) = merania_teraz {
             if let Some(sprava) = m.dokonci() {
@@ -4218,8 +4280,11 @@ pub fn spusti() {
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
-                let (bola, vstup, _, stlacene) =
-                    u.cakaj_so_vstupmi(cakat.as_millis() as u64, &vstupy.fds(), &ine);
+                let (bola, vstup, _, stlacene) = u.cakaj_so_vstupmi(
+                    cakat.as_millis() as u64,
+                    &if hybrid.bezi() { Vec::new() } else { vstupy.fds() },
+                    &ine,
+                );
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
                     posledna_aktivita = Instant::now();

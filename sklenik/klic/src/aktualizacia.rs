@@ -591,16 +591,37 @@ static ODMIETNUTE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Meranie dobehlo (HOTOVÉ) – krabička smie reštartovať do novej verzie a pýta sa na ponuky.
 static NECINNA: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicBool = AtomicBool::new(false);
+/// Vlákno F (R410): beží hybridný obraz – krabička sa na ponuky nepýta, nesťahuje ani nereštartuje.
+static HYBRID: AtomicBool = AtomicBool::new(false);
+
+/// Vlákno F (R410): začiatok (`true`) a koniec (`false`) hybridného obrazu. Pri začiatku `false` = hybrid sa nesmie
+/// spustiť – reštart do novej verzie už beží. Po konci sa odložený reštart dokončí.
+pub fn hybrid_bezi(bezi: bool) -> bool {
+    HYBRID.store(bezi, Ordering::SeqCst);
+    if bezi && RESTART.load(Ordering::SeqCst) {
+        HYBRID.store(false, Ordering::SeqCst);
+        return false;
+    }
+    if !bezi {
+        restartuj_ak_mozno();
+    }
+    true
+}
 
 /// Má sa krabička sama pýtať zberača na novú verziu? (po meraní, a nová verzia hneď po štarte)
 pub fn pytat_sa() -> bool {
-    NECINNA.load(Ordering::Relaxed)
-        || (matches!(rezim(), Rezim::NaSkuske { .. }) && !POTVRDENE.load(Ordering::Relaxed))
+    !HYBRID.load(Ordering::SeqCst)
+        && (NECINNA.load(Ordering::Relaxed)
+            || (matches!(rezim(), Rezim::NaSkuske { .. }) && !POTVRDENE.load(Ordering::Relaxed)))
 }
 
 /// Zberač ponúka verziu `v` – stiahne ju vo vlastnom vlákne (raz naraz), až keď meranie dobehlo (sťahovanie
 /// a zápis na kartu nesmú ovplyvniť meranie; po HOTOVÉ sa krabička na ponuku opýta sama).
 pub fn ponuka(v: &str) {
+    // R410: počas hybridného obrazu nič – zberač ponúkne znova po jeho konci
+    if HYBRID.load(Ordering::SeqCst) {
+        return;
+    }
     let bezi = match rezim() {
         Rezim::NaSkuske { verzia, .. } | Rezim::Potvrdena(verzia) => verzia,
         Rezim::ZKarty => String::new(),
@@ -747,13 +768,19 @@ pub fn meranie_hotove() {
 pub fn restartuj_ak_mozno() {
     let Some(v) = PRIPRAVENA.lock().ok().and_then(|p| p.clone()) else { return };
     if !NECINNA.load(Ordering::Relaxed)
+        || HYBRID.load(Ordering::SeqCst)
         || !crate::zber::rad_prazdny()
-        || RESTART.swap(true, Ordering::Relaxed)
+        || RESTART.swap(true, Ordering::SeqCst)
     {
         return;
     }
     let _ = std::thread::Builder::new().name("restart".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
+        // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false))
+        if HYBRID.load(Ordering::SeqCst) {
+            RESTART.store(false, Ordering::SeqCst);
+            return;
+        }
         hlas(&format!("aktualizácia (R264): reštart do verzie {v}"));
         std::thread::sleep(Duration::from_secs(1));
         let _ = sys::vypni(true);
