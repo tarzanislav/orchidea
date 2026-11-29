@@ -2251,6 +2251,11 @@ pub fn spusti() {
     let mut udalost = false;
     // vlákno F (R409–R411): hybridný obraz – cudzia aplikácia zo súboru HYBRID.TXT na nosiči (dočasne do Domova)
     let mut hybrid = crate::hybrid::Riadenie::nove();
+    // A6: skúška prehrávania filmu (obraz na KMS bez kopírovania) – raz po štarte, v samostatnom procese
+    #[cfg(target_pointer_width = "64")]
+    let mut film = crate::prehravac::Riadenie::nove();
+    #[cfg(not(target_pointer_width = "64"))]
+    let film = BezFilmu;
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -2585,7 +2590,7 @@ pub fn spusti() {
                     siet_chyby = zapni_siet();
                 }
                 // obrazovka sa môže objaviť až po štarte (ovládač grafiky Odroidu) alebo zmeniť rozlíšenie
-                if !len_sledovanie && novy.obrazovky != supis.obrazovky && !hybrid.bezi() {
+                if !len_sledovanie && novy.obrazovky != supis.obrazovky && !hybrid.bezi() && !film.bezi() {
                     // zhasnutý obraz: televízor v pohotovosti môže hlásiť odpojenie – znova sa otvorí až po prebudení
                     if displej.as_ref().is_some_and(|d| d.je_kms() && d.stav_obrazu() != StavObrazu::Zapnuty)
                     {
@@ -3129,7 +3134,7 @@ pub fn spusti() {
                 okolie.prekalibruj();
             }
             // obraz sa po prebudení znova otvorí, ak sa medzitým zmenil televízor
-            if r.stav == StavObrazu::Zapnuty && obrazovka_zmenena && !hybrid.bezi() {
+            if r.stav == StavObrazu::Zapnuty && obrazovka_zmenena && !hybrid.bezi() && !film.bezi() {
                 obrazovka_zmenena = false;
                 drop(displej.take());
                 displej = otvor_displej(tv, r.obraz, ostry_obraz(&nastavenie));
@@ -3554,7 +3559,7 @@ pub fn spusti() {
                 }
                 _ => false,
             });
-            let smie = pid1
+            let smie_zaklad = pid1
                 && !skuska
                 && !len_sledovanie
                 && hore >= 60.0
@@ -3562,6 +3567,32 @@ pub fn spusti() {
                 && !skusky_bezia
                 && !(pokus && faza_teraz.is_some())
                 && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+            // A6: skúška prehrávania filmu – na TV krabičkách, keď nebeží hybrid; obrazovku preberie prehrávač
+            #[cfg(target_pointer_width = "64")]
+            {
+                let smie_film = smie_zaklad && tv && !hybrid.bezi() && novinka(&nastavenie, "dekoder");
+                let (krok, hlasenia) = film.krok(smie_film);
+                if film.bezi() || krok == crate::prehravac::Krok::ObnovObrazovku {
+                    posledna_aktivita = Instant::now();
+                }
+                for t in hlasenia {
+                    hlas(&t);
+                }
+                match krok {
+                    crate::prehravac::Krok::UvolniObrazovku => {
+                        drop(displej.take());
+                        obraz_teraz = None;
+                    }
+                    crate::prehravac::Krok::ObnovObrazovku => {
+                        displej = otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie));
+                        obraz_teraz =
+                            displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
+                        prekreslit = true;
+                    }
+                    crate::prehravac::Krok::Nic => {}
+                }
+            }
+            let smie = smie_zaklad && !film.bezi();
             let (krok, hlasenia) = hybrid.krok(smie, nastavenie.as_ref().map(|(c, _)| c.as_str()));
             // vstupy počas hybridu číta aplikácia, nie KLÍČ – krabička je v činnosti (inak by zhasínanie po
             // nečinnosti vypínalo obraz cez CEC alebo celú krabičku uprostred filmu)
@@ -4337,6 +4368,17 @@ pub fn spusti() {
                 false
             }
         };
+    }
+}
+
+/// A6: na 32-bitových systémoch prehrávač filmu nie je (klient V4L2 je len pre 64-bitové jadro).
+#[cfg(not(target_pointer_width = "64"))]
+struct BezFilmu;
+
+#[cfg(not(target_pointer_width = "64"))]
+impl BezFilmu {
+    fn bezi(&self) -> bool {
+        false
     }
 }
 

@@ -243,6 +243,25 @@ jobs:
             echo "- $(basename "$t"): $(stat -c %s "$t") B, $(($(wc -l < "${t%.h264}.odtlacky") - 1)) snímok, $(head -1 "${t%.h264}.odtlacky")" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      - name: A6 – skúšobný film pre prehrávač na krabičke (H.264 High 1080p 23,976 snímok/s + FLAC, Matroska)
+        if: matrix.id == 'v8'
+        run: |
+          mkdir -p klic-vystup/film
+          # FFmpeg len zapisuje súbor (kodér x264, multiplexor Matroska); prehráva vlastný kód ORCHIDEE
+          # (jadro prehrávania LÝRA R5d → dekodér V4L2 → dmabuf → rovina videa KMS) – výsledok zbiera zberač meraní
+          # malý (~1 MB – systém v pamäti a prenos na 6 krabičiek): skúša cestu obrazu a synchronizáciu, nie výkon
+          # dekodéra (ten merajú toky x264 a x265 vyššie)
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=size=1920x1080:rate=24000/1001" \
+            -f lavfi -i "sine=frequency=1000:sample_rate=48000" -t 32 \
+            -c:v libx264 -preset fast -profile:v high -crf 28 -g 48 -pix_fmt yuv420p -c:a flac -ac 2 \
+            klic-vystup/film/film_a6.mkv
+          echo "- A6: skúšobný film film_a6.mkv – $(stat -c %s klic-vystup/film/film_a6.mkv) B" | tee -a "$GITHUB_STEP_SUMMARY"
+          ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate,channels \
+            -of compact klic-vystup/film/film_a6.mkv | tee -a "$GITHUB_STEP_SUMMARY"
+          # ten istý súbor cez jadro prehrávania LÝRA so simulovaným dekodérom a displejom 23,976 Hz (bez hardvéru)
+          set -o pipefail
+          SKLENIK_FILM=klic-vystup/film/film_a6.mkv cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
+            -- --ignored --nocapture film_bez_hardveru | grep -E "^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'
         run: |
@@ -267,12 +286,14 @@ jobs:
         if: matrix.id == 'v8'
         run: |
           b=aktualizacia/klic-aarch64
-          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc" "$b/usr/share/orchidea/zvuk" "$b/usr/share/orchidea/h264"
+          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc" "$b/usr/share/orchidea/zvuk" "$b/usr/share/orchidea/h264" \
+            "$b/usr/share/orchidea/film"
           cp klic-vystup/klic "$b/init"
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
           cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
           cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
+          cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
           cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
@@ -705,6 +726,8 @@ jobs:
             for t in klic/klic-v8/zvuk/*; do dalsie="$dalsie usr/share/orchidea/zvuk/$(basename "$t")=$t"; done
             # A13 (žiadosť B): toky x264 a odtlačky snímok pre skúšku hardvérového dekodéra H.264
             for t in klic/klic-v8/h264/*; do dalsie="$dalsie usr/share/orchidea/h264/$(basename "$t")=$t"; done
+            # A6: skúšobný film pre prehrávač (len 64-bitový systém – klient V4L2 a prehrávač sú len tam)
+            [ "$v" = 8 ] && for t in klic/klic-v8/film/*; do dalsie="$dalsie usr/share/orchidea/film/$(basename "$t")=$t"; done
             # A11: server zberača len v 64-bitovom systéme (RPi 3 B+ č. 7)
             [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/klic-v8/orchidea-zberac"
             python3 nastroje/initramfs.py "klic/klic-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie

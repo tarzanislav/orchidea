@@ -406,6 +406,28 @@ pub struct Kms {
     pub stav: StavObrazu,
     /// Čierny obraz bez roviny ovládač nedovolil – použije sa malý čierny buffer (5× zväčšený).
     cierny_cez_buffer: bool,
+    /// A6: poradie CRTC v zozname karty (pre čakanie na obnovenie – `WAIT_VBLANK`).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pipe: u32,
+    /// A6: vlastnosti roviny videa (NV12).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    ids_videa: Option<IdsRoviny>,
+    /// A6: priehľadný buffer hlavnej roviny (ARGB8888 s alfou 0), keď ju ovládač pri videu nedovolí vypnúť.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    priehladny: Option<Buffer>,
+    /// A6: prvá snímka videa už je na rovine (ďalšie menia len snímku).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    video_zapnute: bool,
+}
+
+/// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[derive(Default, Clone, Copy)]
+struct IdsRoviny {
+    fb_id: u32,
+    crtc_id: u32,
+    src: [u32; 4],
+    dst: [u32; 4],
 }
 
 fn meno(b: &[u8]) -> String {
@@ -532,6 +554,10 @@ impl Kms {
                 cierny: None,
                 stav: StavObrazu::Zapnuty,
                 cierny_cez_buffer: false,
+                pipe: ci as u32,
+                ids_videa: None,
+                priehladny: None,
+                video_zapnute: false,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -601,6 +627,19 @@ impl Kms {
             src: [id(&r, "SRC_X")?, id(&r, "SRC_Y")?, id(&r, "SRC_W")?, id(&r, "SRC_H")?],
             dst: [id(&r, "CRTC_X")?, id(&r, "CRTC_Y")?, id(&r, "CRTC_W")?, id(&r, "CRTC_H")?],
         };
+        // A6: rovina videa – keď jej chýba niektorá vlastnosť, video ide bez nej (nie chyba obrazovky)
+        if let Some(v) = self.video {
+            let m = self.vlastnosti(v, OBJ_PLANE)?;
+            let vsetky = || -> io::Result<IdsRoviny> {
+                Ok(IdsRoviny {
+                    fb_id: id(&m, "FB_ID")?,
+                    crtc_id: id(&m, "CRTC_ID")?,
+                    src: [id(&m, "SRC_X")?, id(&m, "SRC_Y")?, id(&m, "SRC_W")?, id(&m, "SRC_H")?],
+                    dst: [id(&m, "CRTC_X")?, id(&m, "CRTC_Y")?, id(&m, "CRTC_W")?, id(&m, "CRTC_H")?],
+                })
+            };
+            self.ids_videa = vsetky().ok();
+        }
         Ok(())
     }
 
@@ -610,6 +649,10 @@ impl Kms {
     }
 
     fn novy_buffer(&self, k: Kreslenie) -> io::Result<Buffer> {
+        self.novy_buffer_f(k, k.format())
+    }
+
+    fn novy_buffer_f(&self, k: Kreslenie, format: u32) -> io::Result<Buffer> {
         let fd = self.fd();
         let mut d = HlupyBuffer { height: k.vyska, width: k.sirka, bpp: k.bitov, ..HlupyBuffer::default() };
         sys::ioctl_struct(fd, CREATE_DUMB, &mut d)?;
@@ -620,7 +663,7 @@ impl Kms {
         let mut f = Snimka2 {
             width: k.sirka,
             height: k.vyska,
-            pixel_format: k.format(),
+            pixel_format: format,
             handles: [d.handle, 0, 0, 0],
             pitches: [d.pitch, 0, 0, 0],
             ..Snimka2::default()
@@ -639,7 +682,7 @@ impl Kms {
             sirka: k.sirka,
             vyska: k.vyska,
             riadok: d.pitch,
-            format: k.format(),
+            format,
             mapa,
         };
         b.mapa.bajty().fill(0);
@@ -801,8 +844,385 @@ impl Kms {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// A6 – obraz filmu na KMS bez kopírovania: snímky NV12 z dekodéra (dmabuf) priamo na rovinu videa, obnova podľa
+// videa, udalosti obnovenia displeja (časy pre hodiny prehrávania R5c).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `struct drm_prime_handle`
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct PrimeRukovat {
+    handle: u32,
+    flags: u32,
+    fd: i32,
+}
+
+/// `struct drm_gem_close`
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ZavriGem {
+    handle: u32,
+    pad: u32,
+}
+
+/// `union drm_wait_vblank` na 64-bitovom jadre (žiadosť: typ, poradie, signál; odpoveď: typ, poradie, sekundy,
+/// mikrosekundy) – 24 bajtov.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CakanieObnovy {
+    typ: u32,
+    poradie: u32,
+    sekundy: i64,
+    mikrosekundy: i64,
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const GEM_CLOSE: std::ffi::c_ulong = iow(0x09, 8);
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const PRIME_FD_TO_HANDLE: std::ffi::c_ulong = iowr(0x2E, 12);
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const WAIT_VBLANK: std::ffi::c_ulong = iowr(0x3A, 24);
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const CAP_TIMESTAMP_MONOTONIC: u64 = 6;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const PAGE_FLIP_EVENT: u32 = 0x01;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const ATOMIC_NONBLOCK: u32 = 0x0200;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const VBLANK_RELATIVE: u32 = 0x1;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const VBLANK_EVENT: u32 = 0x0400_0000;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const VBLANK_HIGH_CRTC_SHIFT: u32 = 1;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const VBLANK_HIGH_CRTC_MASK: u32 = 0x3e;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const UDALOST_OBNOVA: u32 = 1;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const UDALOST_PREPNUTIE: u32 = 2;
+/// Formát s alfou pre priehľadnú hlavnú rovinu nad videom.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub const ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+
+/// Snímka videa ako obrazový buffer KMS (dmabuf z dekodéra – žiadna kópia).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[derive(Debug)]
+pub struct SnimkaKms {
+    pub fb: u32,
+    rukovate: Vec<u32>,
+}
+
+/// Udalosť displeja: obnovenie (z `WAIT_VBLANK`) alebo dokončené prepnutie snímky.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UdalostObrazu {
+    pub prepnutie: bool,
+    /// Čas obnovenia (CLOCK_MONOTONIC, ns).
+    pub cas_ns: i64,
+    pub poradie: u32,
+}
+
+/// Rozoberie udalosti prečítané z karty (`struct drm_event` + `drm_event_vblank`); neznáme preskočí.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rozober_udalosti(b: &[u8]) -> Vec<UdalostObrazu> {
+    let u32_z = |i: usize| b.get(i..i + 4).map(|x| u32::from_ne_bytes([x[0], x[1], x[2], x[3]]));
+    let mut v = Vec::new();
+    let mut i = 0;
+    while let (Some(typ), Some(dlzka)) = (u32_z(i), u32_z(i + 4)) {
+        let dlzka = dlzka as usize;
+        if dlzka < 8 || i + dlzka > b.len() {
+            break;
+        }
+        if (typ == UDALOST_OBNOVA || typ == UDALOST_PREPNUTIE)
+            && dlzka >= 32
+            && let (Some(s), Some(us), Some(p)) = (u32_z(i + 16), u32_z(i + 20), u32_z(i + 24))
+        {
+            v.push(UdalostObrazu {
+                prepnutie: typ == UDALOST_PREPNUTIE,
+                cas_ns: s as i64 * 1_000_000_000 + us as i64 * 1000,
+                poradie: p,
+            });
+        }
+        i += dlzka;
+    }
+    v
+}
+
+/// Perióda obnovenia režimu v ns (takt bodov a celkové rozmery riadku a obrazu).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn perioda_ns(m: &ModeInfo) -> i64 {
+    let body = m.htotal as i64 * m.vtotal as i64;
+    if m.clock == 0 || body == 0 {
+        return 1_000_000_000 / m.vrefresh.max(1) as i64;
+    }
+    // clock v kHz: perióda = body / (clock · 1000) s → ns
+    body * 1_000_000 / m.clock as i64
+}
+
+/// Obnova podľa videa (A6): režim pre film so snímkovou frekvenciou `fps` a rozmermi videa. Len zo zoznamu
+/// televízora, nikdy 4K (chladný systém – meranie +23 °C) a nikdy prekladaný. Rozlíšenie: 1920 × 1080, potom
+/// 1280 × 720, potom najväčšie do Full HD. Obnova: presne `fps` (23,976 ≠ 24 – inak by sa raz za 42 s opakovala
+/// snímka), potom násobok (2×, 3× …), pri rovnakom výsledku nižšia (menej prenosov z pamäte, chladnejšie).
+/// Bez známej frekvencie alebo bez zhody: najnižšia obnova od 50 Hz (plynulý pohyb), inak chladný výber.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn rezim_pre_video(rezimy: &[Rezim], fps: Option<f64>) -> Option<usize> {
+    let bezne = |r: &Rezim| !r.prekladany && r.obnova >= 23.0 && r.obnova <= 61.0 && r.vyska <= 1080;
+    let rozmer = [(1920u16, 1080u16), (1280, 720)]
+        .into_iter()
+        .find(|&(w, h)| rezimy.iter().any(|r| bezne(r) && r.sirka == w && r.vyska == h))
+        .or_else(|| {
+            rezimy
+                .iter()
+                .filter(|r| bezne(r))
+                .max_by_key(|r| r.sirka as u32 * r.vyska as u32)
+                .map(|r| (r.sirka, r.vyska))
+        })?;
+    let kandidati: Vec<(usize, &Rezim)> =
+        rezimy.iter().enumerate().filter(|(_, r)| bezne(r) && (r.sirka, r.vyska) == rozmer).collect();
+    // relatívna odchýlka obnovy od najbližšieho násobku fps (1000 ppm = 0,1 % – 24 vs 23,976 už nesedí)
+    let zhoda = |r: &Rezim, f: f64| {
+        let k = (r.obnova / f).round().max(1.0);
+        ((r.obnova - k * f).abs() / (k * f) * 1e6, k)
+    };
+    if let Some(f) = fps.filter(|f| *f > 1.0) {
+        let najlepsi = kandidati
+            .iter()
+            .filter_map(|&(i, r)| {
+                let (ppm, k) = zhoda(r, f);
+                (ppm < 300.0 && k <= 3.0).then_some((i, k, ppm))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+        if let Some((i, _, _)) = najlepsi {
+            return Some(i);
+        }
+    }
+    kandidati
+        .iter()
+        .filter(|(_, r)| r.obnova >= 49.0)
+        .min_by(|a, b| a.1.obnova.total_cmp(&b.1.obnova))
+        .map(|&(i, _)| i)
+        .or_else(|| vyber_rezim(rezimy, Ciel::Chladny))
+}
+
+/// Kam na obrazovke dať video (A6): celé video v strede so zachovaným pomerom strán (čierne pruhy), pomer podľa
+/// rozmeru na zobrazenie z kontajnera (anamorfné video). Vráti (x, y, šírka, výška) v bodoch režimu, párne čísla
+/// (NV12 má farbu na každom druhom bode).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn umiestnenie(
+    video: (u32, u32),
+    zobrazene: Option<(u32, u32)>,
+    obrazovka: (u32, u32),
+) -> (u32, u32, u32, u32) {
+    let (vw, vh) = zobrazene.filter(|&(w, h)| w > 0 && h > 0).unwrap_or(video);
+    let (ow, oh) = obrazovka;
+    if vw == 0 || vh == 0 || ow == 0 || oh == 0 {
+        return (0, 0, ow, oh);
+    }
+    // šírka pri plnej výške; ak sa nezmestí, plná šírka
+    let w_pri_h = (oh as u64 * vw as u64 / vh as u64) as u32;
+    let (w, h) = if w_pri_h <= ow { (w_pri_h, oh) } else { (ow, (ow as u64 * vh as u64 / vw as u64) as u32) };
+    let (w, h) = (w & !1, h & !1);
+    (((ow - w) / 2) & !1, ((oh - h) / 2) & !1, w, h)
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+impl Kms {
+    /// Má karta rovinu videa NV12 so všetkými vlastnosťami?
+    pub fn video_mozne(&self) -> bool {
+        self.ids_videa.is_some()
+    }
+
+    /// Deskriptor karty na čakanie (poll – udalosti obnovenia a prepnutia).
+    pub fn fd_udalosti(&self) -> i32 {
+        self.fd()
+    }
+
+    /// Nastavený režim a jeho perióda obnovenia (ns).
+    pub fn nastaveny_rezim(&self) -> Option<(Rezim, i64)> {
+        self.rezim.map(|i| (Rezim::z(&self.rezimy[i]), perioda_ns(&self.rezimy[i])))
+    }
+
+    /// Dáva jadro časy udalostí v monotónnom čase (CLOCK_MONOTONIC)? Inak sa nedajú porovnať so zvukom.
+    pub fn monotonne_casy(&self) -> bool {
+        let mut c = Schopnost { schopnost: CAP_TIMESTAMP_MONOTONIC, hodnota: 0 };
+        sys::ioctl_struct(self.fd(), GET_CAP, &mut c).is_ok() && c.hodnota == 1
+    }
+
+    /// Snímka NV12 z dekodéra ako buffer KMS: `roviny` = (dmabuf, posun, riadok v bajtoch) pre jas a farbu
+    /// (dva dmabuf pri NV12M, jeden s posunom pri NV12). Nič sa nekopíruje.
+    pub fn snimka_nv12(&self, roviny: [(i32, u32, u32); 2], sirka: u32, vyska: u32) -> io::Result<SnimkaKms> {
+        let fd = self.fd();
+        let mut rukovate: Vec<u32> = Vec::new();
+        let mut h = [0u32; 2];
+        for (i, &(dmabuf, _, _)) in roviny.iter().enumerate() {
+            let mut p = PrimeRukovat { fd: dmabuf, ..PrimeRukovat::default() };
+            if let Err(e) = sys::ioctl_struct(fd, PRIME_FD_TO_HANDLE, &mut p) {
+                self.zavri_rukovate(&rukovate);
+                return Err(e);
+            }
+            h[i] = p.handle;
+            // ten istý dmabuf = tá istá rukoväť (zatvára sa raz)
+            if !rukovate.contains(&p.handle) {
+                rukovate.push(p.handle);
+            }
+        }
+        let mut f = Snimka2 {
+            width: sirka,
+            height: vyska,
+            pixel_format: NV12,
+            handles: [h[0], h[1], 0, 0],
+            pitches: [roviny[0].2, roviny[1].2, 0, 0],
+            offsets: [roviny[0].1, roviny[1].1, 0, 0],
+            ..Snimka2::default()
+        };
+        if let Err(e) = sys::ioctl_struct(fd, ADDFB2, &mut f) {
+            self.zavri_rukovate(&rukovate);
+            return Err(e);
+        }
+        Ok(SnimkaKms { fb: f.fb_id, rukovate })
+    }
+
+    fn zavri_rukovate(&self, rukovate: &[u32]) {
+        for &r in rukovate {
+            let _ = sys::ioctl_struct(self.fd(), GEM_CLOSE, &mut ZavriGem { handle: r, pad: 0 });
+        }
+    }
+
+    /// Zruší snímku (až keď nie je na obrazovke ani v prepínaní).
+    pub fn zrus_snimku(&self, s: SnimkaKms) {
+        let _ = sys::ioctl_struct(self.fd(), RMFB, &mut Rukovat { handle: s.fb });
+        self.zavri_rukovate(&s.rukovate);
+    }
+
+    /// Nastaví režim pre film (obnova podľa videa) s čiernou hlavnou rovinou; video príde snímkou.
+    pub fn nastav_pre_video(&mut self, rezim: usize) -> io::Result<()> {
+        let r = Rezim::z(self.rezimy.get(rezim).ok_or_else(|| io::Error::other("neznámy režim"))?);
+        // malé čierne plátno – hlavná rovina pod videom (alebo vypnutá) sa takmer nečíta
+        let k =
+            Kreslenie { sirka: (r.sirka as u32).div_ceil(4), vyska: (r.vyska as u32).div_ceil(4), bitov: 16 };
+        self.video_zapnute = false;
+        self.nastav(rezim, k)
+    }
+
+    /// Zobrazí snímku na rovine videa od najbližšieho obnovenia; `zdroj` = viditeľná časť snímky (šírka,
+    /// výška), `ciel` = (x, y, šírka, výška) na obrazovke. Neblokuje – keď je prepnutie hotové, karta pošle
+    /// udalosť (`udalosti`). Prvá snímka hlavnú rovinu vypne (alebo spriehľadní), ďalšie menia len snímku.
+    pub fn zobraz_snimku(
+        &mut self,
+        fb: u32,
+        zdroj: (u32, u32),
+        ciel: (u32, u32, u32, u32),
+    ) -> io::Result<()> {
+        let v = self.ids_videa.ok_or_else(|| io::Error::other("karta nemá rovinu videa"))?;
+        let video = self.video.unwrap_or(0);
+        let rovina_videa = vec![
+            (v.fb_id, fb as u64),
+            (v.crtc_id, self.crtc as u64),
+            (v.src[0], 0),
+            (v.src[1], 0),
+            (v.src[2], (zdroj.0 as u64) << 16),
+            (v.src[3], (zdroj.1 as u64) << 16),
+            (v.dst[0], ciel.0 as u64),
+            (v.dst[1], ciel.1 as u64),
+            (v.dst[2], ciel.2 as u64),
+            (v.dst[3], ciel.3 as u64),
+        ];
+        if self.video_zapnute {
+            return self.uplatni_s(&[(video, vec![(v.fb_id, fb as u64)])], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT);
+        }
+        let i = self.ids;
+        let m = self.rezimy[self.rezim.ok_or_else(|| io::Error::other("režim nie je nastavený"))?];
+        // 1. hlavná rovina vypnutá (Amlogic: rovina OSD je nad videom – musí zmiznúť)
+        let bez_hlavnej =
+            vec![(video, rovina_videa.clone()), (self.rovina, vec![(i.fb_id, 0), (i.crtc_id, 0)])];
+        if self.vyskusaj(&bez_hlavnej) {
+            self.uplatni_s(&bez_hlavnej, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
+            self.video_zapnute = true;
+            return Ok(());
+        }
+        // 2. hlavná rovina priehľadná (ARGB8888, alfa 0, malý buffer zväčšený na celý režim)
+        if self.formaty.contains(&ARGB8888) && self.priehladny.is_none() {
+            let k = Kreslenie {
+                sirka: (m.hdisplay as u32).div_ceil(4),
+                vyska: (m.vdisplay as u32).div_ceil(4),
+                bitov: 32,
+            };
+            self.priehladny = self.novy_buffer_f(k, ARGB8888).ok();
+        }
+        if let Some(p) = self.priehladny.as_ref() {
+            let s_priehladnou = vec![(video, rovina_videa.clone()), (self.rovina, self.rovina_s(p, &m))];
+            if self.vyskusaj(&s_priehladnou) {
+                self.uplatni_s(&s_priehladnou, ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
+                self.video_zapnute = true;
+                return Ok(());
+            }
+        }
+        // 3. len rovina videa (Raspberry Pi: video je nad hlavnou rovinou)
+        self.uplatni_s(&[(video, rovina_videa)], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
+        self.video_zapnute = true;
+        Ok(())
+    }
+
+    /// Vypne rovinu videa (koniec filmu) – snímky sa potom dajú zrušiť.
+    pub fn vypni_video(&mut self) -> io::Result<()> {
+        let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
+        self.video_zapnute = false;
+        self.uplatni_s(&[(video, vec![(v.fb_id, 0), (v.crtc_id, 0)])], 0)
+    }
+
+    /// Požiada o udalosť pri najbližšom obnovení displeja (keď sa snímka nemení, iné hodiny prehrávanie nemá).
+    pub fn cakaj_na_obnovu(&self) -> io::Result<()> {
+        let typ =
+            VBLANK_RELATIVE | VBLANK_EVENT | ((self.pipe << VBLANK_HIGH_CRTC_SHIFT) & VBLANK_HIGH_CRTC_MASK);
+        let mut c = CakanieObnovy { typ, poradie: 1, ..CakanieObnovy::default() };
+        sys::ioctl_struct(self.fd(), WAIT_VBLANK, &mut c)
+    }
+
+    /// Prečíta čakajúce udalosti (volať, keď poll hlási čítanie – inak by čítanie čakalo).
+    pub fn udalosti(&mut self) -> io::Result<Vec<UdalostObrazu>> {
+        use std::io::Read;
+        let mut b = [0u8; 1024];
+        let n = self.karta.read(&mut b)?;
+        Ok(rozober_udalosti(&b[..n]))
+    }
+
+    fn vyskusaj(&self, zmeny: &[(u32, Vec<(u32, u64)>)]) -> bool {
+        self.atomicky(zmeny, ATOMIC_TEST_ONLY).is_ok()
+    }
+
+    /// Atómové nastavenie bez skúšky nanečisto (snímky videa – skúša sa len prvá).
+    fn uplatni_s(&self, zmeny: &[(u32, Vec<(u32, u64)>)], priznaky: u32) -> io::Result<()> {
+        self.atomicky(zmeny, priznaky)
+    }
+
+    fn atomicky(&self, zmeny: &[(u32, Vec<(u32, u64)>)], priznaky: u32) -> io::Result<()> {
+        let mut objekty: Vec<u32> = zmeny.iter().map(|z| z.0).collect();
+        let mut pocty: Vec<u32> = zmeny.iter().map(|z| z.1.len() as u32).collect();
+        let mut ids: Vec<u32> = zmeny.iter().flat_map(|z| z.1.iter().map(|v| v.0)).collect();
+        let mut hodnoty: Vec<u64> = zmeny.iter().flat_map(|z| z.1.iter().map(|v| v.1)).collect();
+        let mut a = Atomicky {
+            flags: priznaky,
+            count_objs: objekty.len() as u32,
+            objs_ptr: sys::adresa(&mut objekty),
+            count_props_ptr: sys::adresa(&mut pocty),
+            props_ptr: sys::adresa(&mut ids),
+            prop_values_ptr: sys::adresa(&mut hodnoty),
+            reserved: 0,
+            user_data: 0,
+        };
+        sys::ioctl_struct(self.fd(), ATOMIC, &mut a)
+    }
+}
+
 impl Drop for Kms {
     fn drop(&mut self) {
+        if let Some(b) = self.priehladny.take() {
+            self.zrus_buffer(b);
+        }
         if let Some(b) = self.buffer.take() {
             self.zrus_buffer(b);
         }
@@ -842,6 +1262,111 @@ mod skusky {
 
     fn r(w: u16, h: u16, hz: f64, takt: u32) -> Rezim {
         Rezim { sirka: w, vyska: h, obnova: hz, takt_khz: takt, prekladany: false, preferovany: false }
+    }
+
+    #[test]
+    fn a6_struktury_a_volania_ako_v_jadre() {
+        assert_eq!(size_of::<PrimeRukovat>(), 12);
+        assert_eq!(size_of::<ZavriGem>(), 8);
+        assert_eq!(size_of::<CakanieObnovy>(), 24);
+        // DRM_IOCTL_PRIME_FD_TO_HANDLE, DRM_IOCTL_GEM_CLOSE, DRM_IOCTL_WAIT_VBLANK (64-bitové jadro)
+        assert_eq!(PRIME_FD_TO_HANDLE, 0xC00C_642E);
+        assert_eq!(GEM_CLOSE, 0x4008_6409);
+        assert_eq!(WAIT_VBLANK, 0xC018_643A);
+        assert_eq!(NV12, 0x3231_564E);
+        assert_eq!(ARGB8888, 0x3432_5241);
+    }
+
+    #[test]
+    fn a6_udalosti_displeja() {
+        // dve udalosti za sebou: obnovenie (1) a dokončené prepnutie (2), po 32 B
+        let mut b = Vec::new();
+        for (typ, s, us, por) in [(1u32, 100u32, 500_000u32, 7u32), (2, 100, 541_708, 8)] {
+            b.extend_from_slice(&typ.to_ne_bytes());
+            b.extend_from_slice(&32u32.to_ne_bytes());
+            b.extend_from_slice(&0u64.to_ne_bytes());
+            b.extend_from_slice(&s.to_ne_bytes());
+            b.extend_from_slice(&us.to_ne_bytes());
+            b.extend_from_slice(&por.to_ne_bytes());
+            b.extend_from_slice(&0u32.to_ne_bytes());
+        }
+        // neznáma udalosť (typ 0x8000_0000) sa preskočí, orezaný koniec nevadí
+        b.extend_from_slice(&0x8000_0000u32.to_ne_bytes());
+        b.extend_from_slice(&12u32.to_ne_bytes());
+        b.extend_from_slice(&[0; 4]);
+        b.extend_from_slice(&[1, 0, 0]);
+        let u = rozober_udalosti(&b);
+        assert_eq!(u.len(), 2);
+        assert_eq!(u[0], UdalostObrazu { prepnutie: false, cas_ns: 100_500_000_000, poradie: 7 });
+        assert_eq!(u[1], UdalostObrazu { prepnutie: true, cas_ns: 100_541_708_000, poradie: 8 });
+        assert!(rozober_udalosti(&[]).is_empty());
+    }
+
+    #[test]
+    fn a6_perioda_rezimu() {
+        // CTA-861: 1080p24 = 74,25 MHz, 2750 × 1125; 1080p23,976 = 74,176 MHz; 1080p60 = 148,5 MHz, 2200 × 1125
+        let m =
+            |clock, htotal, vtotal| ModeInfo { clock, htotal, vtotal, vrefresh: 60, ..ModeInfo::default() };
+        assert_eq!(perioda_ns(&m(74250, 2750, 1125)), 41_666_666);
+        assert_eq!(perioda_ns(&m(74176, 2750, 1125)), 41_708_234);
+        assert_eq!(perioda_ns(&m(148500, 2200, 1125)), 16_666_666);
+        assert_eq!(perioda_ns(&m(0, 0, 0)), 16_666_666);
+    }
+
+    #[test]
+    fn a6_obnova_podla_videa() {
+        let mut tv = vec![
+            r(3840, 2160, 23.976, 296703),
+            r(1920, 1080, 60.0, 148500),
+            r(1920, 1080, 59.94, 148352),
+            r(1920, 1080, 50.0, 148500),
+            r(1920, 1080, 30.0, 74250),
+            r(1920, 1080, 25.0, 74250),
+            r(1920, 1080, 24.0, 74250),
+            r(1920, 1080, 23.976, 74176),
+            r(1280, 720, 60.0, 74250),
+        ];
+        tv[0].preferovany = true;
+        let f = |c: f64, m: f64| Some(c / m);
+        assert_eq!(
+            rezim_pre_video(&tv, f(24000.0, 1001.0)),
+            Some(7),
+            "film 23,976 → 1080p23,976, nie 24 ani 4K"
+        );
+        assert_eq!(rezim_pre_video(&tv, Some(24.0)), Some(6));
+        assert_eq!(rezim_pre_video(&tv, Some(25.0)), Some(5), "PAL 25 → 25 Hz, nie 50");
+        assert_eq!(
+            rezim_pre_video(&tv, f(30000.0, 1001.0)),
+            Some(2),
+            "29,97 → 59,94 (30 Hz je o 0,1 % inde)"
+        );
+        assert_eq!(rezim_pre_video(&tv, Some(50.0)), Some(3));
+        assert_eq!(rezim_pre_video(&tv, f(60000.0, 1001.0)), Some(2));
+        // bez frekvencie: najnižšia od 50 Hz
+        assert_eq!(rezim_pre_video(&tv, None), Some(3));
+        // televízor bez 23,976: 24 je o 0,1 % inde → nie; 2× ani 3× nie je → najnižšia od 50 Hz
+        let bez = vec![r(1920, 1080, 60.0, 148500), r(1920, 1080, 24.0, 74250), r(1920, 1080, 50.0, 148500)];
+        assert_eq!(rezim_pre_video(&bez, f(24000.0, 1001.0)), Some(2));
+        // len 720p
+        assert_eq!(
+            rezim_pre_video(&[r(1280, 720, 50.0, 74250), r(1280, 720, 60.0, 74250)], Some(25.0)),
+            Some(0)
+        );
+        assert_eq!(rezim_pre_video(&[], Some(25.0)), None);
+    }
+
+    #[test]
+    fn a6_umiestnenie_videa() {
+        assert_eq!(umiestnenie((1920, 1080), None, (1920, 1080)), (0, 0, 1920, 1080));
+        // 2,39 : 1 film na 16 : 9 – pruhy hore a dole
+        assert_eq!(umiestnenie((1920, 804), None, (1920, 1080)), (0, 138, 1920, 804));
+        // 4 : 3 na 16 : 9 – pruhy vľavo a vpravo
+        assert_eq!(umiestnenie((1440, 1080), None, (1920, 1080)), (240, 0, 1440, 1080));
+        // anamorfné DVD 720 × 576 zobrazené ako 1024 × 576 na 1280 × 720
+        assert_eq!(umiestnenie((720, 576), Some((1024, 576)), (1280, 720)), (0, 0, 1280, 720));
+        // malé video sa zväčší na celú výšku
+        assert_eq!(umiestnenie((320, 240), None, (1920, 1080)), (240, 0, 1440, 1080));
+        assert_eq!(umiestnenie((0, 0), None, (1920, 1080)), (0, 0, 1920, 1080));
     }
 
     #[test]

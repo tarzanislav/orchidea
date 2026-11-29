@@ -99,6 +99,9 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
+// A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod prehravac;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -120,6 +123,9 @@ fn main() {
         Some("--hybrid-pomocnik") => std::process::exit(hybrid::pomocnik()),
         Some("--hybrid-relacia") => std::process::exit(hybrid::relacia()),
         Some("--hybrid") if std::process::id() != 1 => std::process::exit(hybrid::skuska(&argumenty)),
+        // A6: prehrávač filmu (KLÍČ ho spúšťa cez /proc/self/exe; aj ručne `klic --prehraj <súbor> [--sekund N]`)
+        #[cfg(target_pointer_width = "64")]
+        Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),
         _ => {}
     }
     linux::spusti();

@@ -369,12 +369,16 @@ fn mapuj(fd: i32, typ: u32, pocet: u32, rovin: usize) -> io::Result<Vec<Buf>> {
 }
 
 fn zarad(fd: i32, typ: u32, index: u32, buf: &Buf, pouzite: &[u32], cas_us: i64) -> io::Result<()> {
+    zarad_dlzky(fd, typ, index, &buf.dlzky, pouzite, cas_us)
+}
+
+fn zarad_dlzky(fd: i32, typ: u32, index: u32, dlzky: &[u32], pouzite: &[u32], cas_us: i64) -> io::Result<()> {
     let mut roviny = [Rovina::default(); 4];
-    for (i, r) in roviny.iter_mut().enumerate().take(buf.dlzky.len()) {
-        r.dlzka = buf.dlzky[i];
+    for (i, r) in roviny.iter_mut().enumerate().take(dlzky.len()) {
+        r.dlzka = dlzky[i];
         r.pouzite = pouzite.get(i).copied().unwrap_or(0);
     }
-    let n = buf.dlzky.len();
+    let n = dlzky.len();
     let mut b = Buffer {
         index,
         typ,
@@ -855,4 +859,321 @@ fn rozbal_nv12(
         }
     }
     (y, cb, cr)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// A6 – prúd dekodéra na prehrávanie filmu: pakety R5a (z jadra prehrávania LÝRA, R5d) do OUTPUT, snímky NV12
+// z CAPTURE ako dmabuf priamo na rovinu videa KMS – procesor obraz nekopíruje ani nečíta. Neblokuje: všetko
+// riadi udalostná slučka prehrávača (poll na deskriptore).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `struct v4l2_exportbuffer`
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Export {
+    typ: u32,
+    index: u32,
+    rovina: u32,
+    priznaky: u32,
+    fd: i32,
+    rezerva: [u32; 11],
+}
+
+const EXPBUF: c_ulong = io(RW, 16, size_of::<Export>());
+/// dmabuf len na čítanie, zatvorí sa pri exec (O_RDONLY | O_CLOEXEC)
+const EXPORT_PRIZNAKY: u32 = 0o2_000_000;
+
+/// Čo sa stalo v dekodéri (z `PrudDekodera::spracuj`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdalostDekodera {
+    /// Dekodér rozobral tok (rozmery, počet snímok) – volajúci zruší staré snímky (obrazovka) a zavolá
+    /// `priprav_snimky`.
+    ZmenaZdroja,
+    /// Dekódovaná snímka v bufferi `index` s časovou značkou `id` (z paketu R5a).
+    Snimka { index: u32, id: u64 },
+    /// Chybná alebo prázdna snímka – už je späť v dekodéri.
+    Chybna,
+    /// Posledná snímka po `koniec_toku` – nič ďalšie nepríde.
+    Koniec,
+}
+
+/// Snímky dekodéra (CAPTURE) ako dmabuf.
+pub struct SnimkyDekodera {
+    /// Rozmery buffra (výška môže byť zarovnaná, napr. 1088).
+    pub sirka: u32,
+    pub vyska: u32,
+    pub fourcc: u32,
+    pub rovin: usize,
+    /// Dĺžka riadku jasu a farby v bajtoch.
+    pub riadok: [u32; 2],
+    dlzky: Vec<Vec<u32>>,
+    dmabuf: Vec<Vec<File>>,
+}
+
+impl SnimkyDekodera {
+    pub fn pocet(&self) -> usize {
+        self.dmabuf.len()
+    }
+
+    /// (dmabuf, posun, riadok) jasu a farby snímky `i` pre KMS: NV12M = dva dmabuf, NV12 = jeden s posunom.
+    pub fn roviny_kms(&self, i: usize) -> Option<[(i32, u32, u32); 2]> {
+        let d = self.dmabuf.get(i)?;
+        Some(if self.rovin >= 2 && d.len() >= 2 {
+            [(d[0].as_raw_fd(), 0, self.riadok[0]), (d[1].as_raw_fd(), 0, self.riadok[1])]
+        } else {
+            let y = d.first()?.as_raw_fd();
+            [(y, 0, self.riadok[0]), (y, self.riadok[0] * self.vyska, self.riadok[1])]
+        })
+    }
+}
+
+/// Stavový dekodér (meson-vdec, bcm2835-codec) ako prúd pre prehrávanie.
+pub struct PrudDekodera {
+    subor: File,
+    vstupy: Vec<Buf>,
+    volne: Vec<u32>,
+    prud_vstupu: bool,
+    vstup_od: Option<Instant>,
+    snimky: Option<SnimkyDekodera>,
+    zastaveny: bool,
+    /// Dekodér neohlásil zmenu zdroja do 1 s – snímky pripravené aj tak (R246).
+    pub bez_udalosti: bool,
+    /// Koľkokrát dekodér ohlásil zmenu zdroja.
+    pub zmien: u32,
+}
+
+impl PrudDekodera {
+    /// Otvorí dekodér `cesta` pre tok `fourcc` (H264, HEVC) s rozmermi videa z kontajnera (len odhad – skutočné
+    /// povie dekodér zmenou zdroja). Buffre toku: 4 × aspoň 2 MiB (kľúčová snímka Blu-ray má do ~1,5 MB).
+    pub fn otvor(cesta: &str, fourcc: u32, sirka: u32, vyska: u32) -> io::Result<PrudDekodera> {
+        let subor = otvor(cesta)?;
+        let fd = subor.as_raw_fd();
+        let mut f = Format { typ: VSTUP, _vypln: 0, mp: FormatObrazu::default(), zvysok: [0; 8] };
+        f.mp.sirka = sirka;
+        f.mp.vyska = vyska;
+        f.mp.fourcc = fourcc;
+        f.mp.pocet_rovin = 1;
+        f.mp.roviny[0].velkost = (sirka * vyska * 3 / 4).max(2 << 20);
+        sys::ioctl_struct(fd, S_FMT, &mut f)?;
+        if f.mp.fourcc != fourcc {
+            return Err(io::Error::other(format!("dekodér neprijal tok {}", nazov(fourcc))));
+        }
+        let mut f = Format { typ: VYSTUP, _vypln: 0, mp: FormatObrazu::default(), zvysok: [0; 8] };
+        f.mp.sirka = sirka;
+        f.mp.vyska = vyska;
+        f.mp.fourcc = NV12M;
+        f.mp.pocet_rovin = 2;
+        sys::ioctl_struct(fd, S_FMT, &mut f)?;
+        for typ in [UDALOST_ZMENA_ZDROJA, UDALOST_EOS] {
+            let mut o = Odber { typ, ..Default::default() };
+            sys::ioctl_struct(fd, SUBSCRIBE_EVENT, &mut o)?;
+        }
+        let pocet = ziadaj(fd, VSTUP, 4)?;
+        let vstupy = mapuj(fd, VSTUP, pocet, 1)?;
+        Ok(PrudDekodera {
+            subor,
+            vstupy,
+            volne: (0..pocet).rev().collect(),
+            prud_vstupu: false,
+            vstup_od: None,
+            snimky: None,
+            zastaveny: false,
+            bez_udalosti: false,
+            zmien: 0,
+        })
+    }
+
+    /// Deskriptor na čakanie: POLLIN (snímka), POLLOUT (voľný buffer toku), POLLPRI (udalosť).
+    pub fn fd(&self) -> i32 {
+        self.subor.as_raw_fd()
+    }
+
+    pub fn snimky(&self) -> Option<&SnimkyDekodera> {
+        self.snimky.as_ref()
+    }
+
+    /// Voľný buffer toku (index a pamäť) – ostáva voľný, kým sa nezavolá `posli`.
+    pub fn volny_vstup(&mut self) -> Option<(u32, &mut [u8])> {
+        let i = *self.volne.last()?;
+        Some((i, self.vstupy[i as usize].mapy[0].bajty()))
+    }
+
+    /// Pošle `dlzka` bajtov z buffra `i` s časovou značkou `id` (R5a – dekodér ju skopíruje k snímke).
+    pub fn posli(&mut self, i: u32, dlzka: usize, id: u64) -> io::Result<()> {
+        let fd = self.fd();
+        let buf = &self.vstupy[i as usize];
+        if dlzka > buf.dlzky[0] as usize {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "paket je väčší ako buffer dekodéra"));
+        }
+        zarad(fd, VSTUP, i, buf, &[dlzka as u32], id as i64)?;
+        self.volne.retain(|&x| x != i);
+        if !self.prud_vstupu {
+            prud(fd, VSTUP, true)?;
+            self.prud_vstupu = true;
+            self.vstup_od = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// Koniec toku: dekodér vydá zvyšné snímky, posledná nesie príznak (→ `UdalostDekodera::Koniec`).
+    /// Až keď bežia snímky (R246 – inak ovládač príkaz ignoruje); inak sa zavolá znova neskôr.
+    pub fn koniec_toku(&mut self) -> bool {
+        if self.zastaveny {
+            return true;
+        }
+        if !self.prud_vstupu || self.snimky.is_none() {
+            return false;
+        }
+        let mut p = PrikazDekodera { prikaz: PRIKAZ_STOP, ..Default::default() };
+        self.zastaveny = sys::ioctl_struct(self.fd(), DECODER_CMD, &mut p).is_ok();
+        self.zastaveny
+    }
+
+    /// Spracuje, čo dekodér hlási (volať pri každom prebudení – neblokuje).
+    pub fn spracuj(&mut self) -> io::Result<Vec<UdalostDekodera>> {
+        let fd = self.fd();
+        let mut v = Vec::new();
+        let mut u = Udalost {
+            typ: 0,
+            _vypln: 0,
+            data: [0; 8],
+            cakajuce: 0,
+            poradie: 0,
+            cas_s: 0,
+            cas_ns: 0,
+            id: 0,
+            rezerva: [0; 8],
+            _vypln2: 0,
+        };
+        while sys::ioctl_raz(fd, DQEVENT, &mut u).is_ok() {
+            if u.typ == UDALOST_ZMENA_ZDROJA {
+                self.zmien += 1;
+                if !v.contains(&UdalostDekodera::ZmenaZdroja) {
+                    v.push(UdalostDekodera::ZmenaZdroja);
+                }
+            }
+        }
+        // R246: dekodér zmenu zdroja do 1 s neohlásil – snímky aj tak
+        if self.snimky.is_none()
+            && !v.contains(&UdalostDekodera::ZmenaZdroja)
+            && self.vstup_od.is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            self.bez_udalosti = true;
+            v.push(UdalostDekodera::ZmenaZdroja);
+        }
+        while let Some((i, _, _, _)) = vyber(fd, VSTUP, 1)? {
+            if !self.volne.contains(&i) {
+                self.volne.push(i);
+            }
+        }
+        if let Some(s) = self.snimky.as_ref() {
+            while let Some((i, priznaky, pouzite, cas)) = vyber(fd, VYSTUP, s.rovin)? {
+                let posledny = priznaky & BUF_POSLEDNY != 0;
+                if pouzite[0] > 0 && priznaky & BUF_CHYBA == 0 {
+                    v.push(UdalostDekodera::Snimka { index: i, id: cas.max(0) as u64 });
+                } else if !posledny {
+                    zarad_dlzky(fd, VYSTUP, i, &s.dlzky[i as usize], &[], 0)?;
+                    v.push(UdalostDekodera::Chybna);
+                }
+                if posledny {
+                    v.push(UdalostDekodera::Koniec);
+                    break;
+                }
+            }
+        }
+        Ok(v)
+    }
+
+    /// Pripraví snímky podľa toho, čo dekodér rozobral (po `ZmenaZdroja`; staré snímky musí volajúci najprv
+    /// stiahnuť z obrazovky a zrušiť). Počet: najmenej, koľko dekodér žiada, + 3 (zobrazená, prepínaná a jedna
+    /// čakajúca), najviac 12 (1080p NV12 = 3 MB na snímku z pamäte CMA).
+    pub fn priprav_snimky(&mut self) -> io::Result<()> {
+        let fd = self.fd();
+        if self.snimky.take().is_some() {
+            let _ = prud(fd, VYSTUP, false);
+            let _ = ziadaj(fd, VYSTUP, 0);
+        }
+        let f = format(fd, VYSTUP)?;
+        let mut min = Ovladanie { id: MIN_BUFFROV_VYSTUPU, hodnota: 0 };
+        let min = if sys::ioctl_struct(fd, G_CTRL, &mut min).is_ok() { min.hodnota.max(1) as u32 } else { 2 };
+        let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))?;
+        let rovin = (f.mp.pocet_rovin as usize).clamp(1, 2);
+        let mut dlzky = Vec::new();
+        let mut dmabuf = Vec::new();
+        for index in 0..pocet {
+            let mut roviny = [Rovina::default(); 4];
+            let mut b = Buffer {
+                index,
+                typ: VYSTUP,
+                pamat: MMAP,
+                roviny: sys::adresa(&mut roviny[..rovin]),
+                pocet_rovin: rovin as u32,
+                ..Default::default()
+            };
+            sys::ioctl_struct(fd, QUERYBUF, &mut b)?;
+            dlzky.push(roviny[..rovin].iter().map(|r| r.dlzka).collect::<Vec<u32>>());
+            let mut d = Vec::new();
+            for rovina in 0..rovin as u32 {
+                let mut e =
+                    Export { typ: VYSTUP, index, rovina, priznaky: EXPORT_PRIZNAKY, ..Default::default() };
+                sys::ioctl_struct(fd, EXPBUF, &mut e)?;
+                d.push(sys::novy_deskriptor(e.fd)?);
+            }
+            dmabuf.push(d);
+        }
+        for (i, d) in dlzky.iter().enumerate() {
+            zarad_dlzky(fd, VYSTUP, i as u32, d, &[], 0)?;
+        }
+        prud(fd, VYSTUP, true)?;
+        self.snimky = Some(SnimkyDekodera {
+            sirka: f.mp.sirka,
+            vyska: f.mp.vyska,
+            fourcc: f.mp.fourcc,
+            rovin,
+            riadok: [f.mp.roviny[0].riadok.max(f.mp.sirka), f.mp.roviny[1].riadok.max(f.mp.sirka)],
+            dlzky,
+            dmabuf,
+        });
+        Ok(())
+    }
+
+    /// Vráti snímku `index` dekodéru (po zobrazení alebo vynechaní).
+    pub fn vrat(&mut self, index: u32) -> io::Result<()> {
+        let Some(s) = self.snimky.as_ref() else { return Ok(()) };
+        let Some(d) = s.dlzky.get(index as usize) else { return Ok(()) };
+        zarad_dlzky(self.fd(), VYSTUP, index, d, &[], 0)
+    }
+}
+
+impl Drop for PrudDekodera {
+    fn drop(&mut self) {
+        let fd = self.fd();
+        let _ = prud(fd, VSTUP, false);
+        let _ = prud(fd, VYSTUP, false);
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn struktury_a_volania_ako_v_jadre() {
+        // include/uapi/linux/videodev2.h, 64-bitové jadro
+        assert_eq!(size_of::<Format>(), 208);
+        assert_eq!(size_of::<Buffer>(), 88);
+        assert_eq!(size_of::<Rovina>(), 64);
+        assert_eq!(size_of::<Ziadost>(), 20);
+        assert_eq!(size_of::<Udalost>(), 136);
+        assert_eq!(size_of::<Export>(), 64);
+        assert_eq!(size_of::<PrikazDekodera>(), 72);
+        assert_eq!(QBUF, 0xC058_560F);
+        assert_eq!(DQBUF, 0xC058_5611);
+        assert_eq!(EXPBUF, 0xC040_5610);
+        assert_eq!(S_FMT, 0xC0D0_5605);
+        assert_eq!(REQBUFS, 0xC014_5608);
+        assert_eq!(DQEVENT, 0x8088_5659);
+        assert_eq!(DECODER_CMD, 0xC048_5660);
+        assert_eq!(STREAMON, 0x4004_5612);
+    }
 }

@@ -23,6 +23,8 @@ orchidea-zariadenie.workspace = true
 sklenik-karta.workspace = true
 sklenik-korene.workspace = true
 orchidea-kryptografia.workspace = true
+# A6: jadro prehrávania LÝRA (R5d) pre prehrávač filmu (`prehravac.rs`)
+orchidea-media.workspace = true
 
 [lints]
 workspace = true

@@ -933,3 +933,60 @@ pub fn ioctl_cislo(fd: c_int, poziadavka: c_ulong, argument: c_ulong) -> io::Res
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Prehrávanie filmu (A6, A7 – `prehravac.rs`): monotónny čas, čakanie na viac zariadení naraz, deskriptory
+// z ovládačov (dmabuf). Len doplnené funkcie – nič vyššie sa nemení.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A6: monotónny čas systému v ns (CLOCK_MONOTONIC) – ten istý čas, aký dávajú udalosti obnovenia DRM a časové
+/// značky ALSA; `Instant` ho von nedá. Priamo jadro (64-bitové sekundy aj na 32-bitovom ARM – `clock_gettime64`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn monotonny_ns() -> i64 {
+    #[cfg(target_arch = "aarch64")]
+    const CISLO: std::ffi::c_long = 113;
+    #[cfg(target_arch = "arm")]
+    const CISLO: std::ffi::c_long = 403;
+    #[cfg(target_arch = "x86_64")]
+    const CISLO: std::ffi::c_long = 228;
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
+    {
+        return 0;
+    }
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64"))]
+    {
+        // struct __kernel_timespec: 64-bitové sekundy a nanosekundy
+        let mut ts: [i64; 2] = [0, 0];
+        // SAFETY: CLOCK_MONOTONIC (1) a ukazovateľ na platnú štruktúru 16 B, ktorá žije počas volania.
+        if unsafe { syscall(CISLO, 1 as std::ffi::c_long, ts.as_mut_ptr()) } < 0 {
+            return 0;
+        }
+        ts[0].saturating_mul(1_000_000_000).saturating_add(ts[1])
+    }
+}
+
+/// A6: čaká na udalosti viacerých deskriptorov naraz – (deskriptor, udalosti POLLIN 1 | POLLPRI 2 | POLLOUT 4)
+/// najviac `ms` milisekúnd; vráti, čo nastalo pri každom (všetky 0 = vypršal čas alebo prerušenie signálom).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn cakaj_na_viac(fds: &[(c_int, i16)], ms: u64) -> io::Result<Vec<i16>> {
+    let mut p: Vec<PollFd> = fds.iter().map(|&(fd, udalosti)| PollFd { fd, udalosti, vratene: 0 }).collect();
+    let ms = ms.min(i32::MAX as u64) as c_int;
+    // SAFETY: p je platné pole struct pollfd s dĺžkou p.len(), žije počas volania.
+    let n = unsafe { poll(p.as_mut_ptr(), p.len() as c_ulong, ms) };
+    if n < 0 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(4) { Ok(vec![0; fds.len()]) } else { Err(e) };
+    }
+    Ok(p.iter().map(|x| x.vratene).collect())
+}
+
+/// A6: prevezme deskriptor, ktorý práve vytvoril ovládač (dmabuf z `VIDIOC_EXPBUF`) – zatvorí sa so súborom.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn novy_deskriptor(fd: c_int) -> io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    if fd < 0 {
+        return Err(io::Error::other("ovládač nevrátil deskriptor"));
+    }
+    // SAFETY: deskriptor práve vrátilo jadro tomuto procesu a nikto iný ho nevlastní.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
