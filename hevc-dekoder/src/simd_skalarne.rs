@@ -136,3 +136,19 @@ pub fn odblokuj_jas(
 ) -> bool {
     false
 }
+
+/// Jadro spätnej transformácie a rekonštrukcie tu nie je – `transformacia` počíta skalárne.
+pub const MA_TRANSFORMACIU: bool = false;
+
+#[inline]
+pub fn rekonstruuj_tb(
+    _d: &[i16],
+    _log2_n: u32,
+    _dst: bool,
+    _max_x: usize,
+    _max_y: usize,
+    _ciel: &mut [Vzorka],
+    _krok: usize,
+) {
+    unreachable!("HEVC: jadro transformácie bez SIMD sa nevolá (MA_TRANSFORMACIU = false)");
+}
