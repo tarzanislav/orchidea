@@ -132,6 +132,7 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
         if mv[0] & maska == 0 && mv[1] & maska == 0 {
             let sx = x + (mv[0] >> log2_jemnost);
             let sy = y + (mv[1] >> log2_jemnost);
+            prednacitaj_oblast(rovina, sx, sy, w, h);
             kopiruj_s_orezanim(rovina, sx, sy, w, h, ciel, krok);
             return;
         }
@@ -144,6 +145,10 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
         // 8 bitov, predvolené váženie: posledný stupeň filtra zapíše priamo vzorky (váženie v ňom, bez prechodu
         // cez medzivýsledky); pri dvoch referenciách prvá ide do medzivýsledkov ako doteraz
         let spojene = vahy.is_none() && bitova_hlbka == 8;
+        // dve referencie: oblasť druhej sa načítava, kým sa počíta prvá
+        if let (Some(_), Some(r1)) = (ref0, ref1) {
+            prednacitaj_referenciu(jas, r1, blok);
+        }
         match (ref0, ref1) {
             (Some(r0), Some(r1)) if spojene => {
                 interpoluj_zlozku(jas, r0, blok, 8, Ciel::Medzi(&mut pred0[..n]), medzi, okraj);
@@ -373,6 +378,7 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
     let riadky = &mut zoznam[..sh];
     if sx >= 0 && sx as usize + sw <= rovina.sirka() {
         rovina.riadky_od(sy, sx as usize, riadky);
+        super::simd::prednacitaj_riadky(riadky, sw);
     } else {
         kopiruj_s_orezanim(rovina, sx, sy, sw, sh, okraj, sw);
         let okraj: &'a [Vzorka] = okraj;
@@ -381,6 +387,35 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
         }
     }
     riadky
+}
+
+/// Prednačítanie oblasti zdroja bloku `blok` z referencie (vektor `mv`) – tá istá oblasť ako v [`interpoluj`].
+fn prednacitaj_referenciu<Z: Zdroj + ?Sized>(jas: bool, (rovina, mv): (&Z, [i32; 2]), blok: Blok) {
+    if !super::simd::MA_PREDNACITANIE {
+        return;
+    }
+    let (n, log2_jemnost) = if jas { (8, 2) } else { (4, 3) };
+    let maska = (1 << log2_jemnost) - 1;
+    let pred_okraj = n as i32 / 2 - 1;
+    let (x_int, y_int) = (blok.x + (mv[0] >> log2_jemnost), blok.y + (mv[1] >> log2_jemnost));
+    let (sx, sw) = if mv[0] & maska != 0 { (x_int - pred_okraj, blok.w + n - 1) } else { (x_int, blok.w) };
+    let (sy, sh) = if mv[1] & maska != 0 { (y_int - pred_okraj, blok.h + n - 1) } else { (y_int, blok.h) };
+    prednacitaj_oblast(rovina, sx, sy, sw, sh);
+}
+
+/// Prednačítanie riadkov oblasti `sw` × `sh` z (`sx`, `sy`), stĺpce orezané do roviny (riadky mimo roviny
+/// nahradí okrajový riadok ako pri čítaní). Len rada procesoru – výsledok nemení.
+fn prednacitaj_oblast<Z: Zdroj + ?Sized>(rovina: &Z, sx: i32, sy: i32, sw: usize, sh: usize) {
+    if !super::simd::MA_PREDNACITANIE || sw == 0 || sh == 0 || sh > MAX_RIADKOV {
+        return;
+    }
+    let sirka = rovina.sirka() as i32;
+    let x0 = sx.clamp(0, sirka - 1);
+    let x1 = (sx + sw as i32 - 1).clamp(x0, sirka - 1);
+    let mut zoznam: [&[Vzorka]; MAX_RIADKOV] = [&[]; MAX_RIADKOV];
+    let riadky = &mut zoznam[..sh];
+    rovina.riadky_od(sy, x0 as usize, riadky);
+    super::simd::prednacitaj_riadky(riadky, (x1 - x0 + 1) as usize);
 }
 
 /// Kópia oblasti `sw` × `sh` z (`sx`, `sy`) do `ciel` (riadok j na `[j * krok..]`) s orezaním súradníc
