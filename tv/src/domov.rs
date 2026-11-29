@@ -6,7 +6,6 @@
 //! posunie nadol, keď zameraný rad nie je celý v bezpečnej ploche.
 
 use crate::navigacia::{self, Obdlznik, Smer};
-use crate::texty::Text;
 use crate::udalosti::{Akcia, DruhZdroja, Kluc, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::kreslic::Kreslic;
@@ -140,8 +139,8 @@ pub struct RozlozenieRiadkov {
     pub zaklad_zdroja: f32,
     /// blok počasia v hlavičke (prvok Počasie)
     pub pocasie: Obdlznik,
-    /// nadpisy skupín: kľúč textu, základná čiara, rad
-    pub nadpisy: Vec<(Text, f32, usize)>,
+    /// nadpisy skupín: kľúč textu (R9), základná čiara, rad
+    pub nadpisy: Vec<(&'static str, f32, usize)>,
     /// šírka bunky ikony (popis pod ikonou)
     pub bunka: f32,
     /// rady: horný a dolný okraj (s nadpisom a popismi; rad 0 = hlavička)
@@ -155,7 +154,7 @@ pub struct RozlozenieRiadkov {
 /// Stavba rozloženia po radoch – skupina s nadpisom a radmi prvkov pod sebou.
 struct Stavba {
     st: StupnicaTv,
-    nadpisy: Vec<(Text, f32, usize)>,
+    nadpisy: Vec<(&'static str, f32, usize)>,
     riadky: Vec<(f32, f32)>,
     prvky: Vec<(PrvokDomova, Obdlznik, usize)>,
     zdroje: Vec<(DruhZdroja, Obdlznik, usize)>,
@@ -165,7 +164,13 @@ struct Stavba {
 impl Stavba {
     /// Skupina: nadpis nad prvým radom, rady prvkov (y v obdĺžnikoch sa doplní); `nad` a `pod` – miesto nad prvkom
     /// (zväčšenie pri zameraní) a pod ním (popisy, rámik).
-    fn skupina(&mut self, nadpis: Text, rady: Vec<Vec<(PrvokDomova, bool, Obdlznik)>>, nad: f32, pod: f32) {
+    fn skupina(
+        &mut self,
+        nadpis: &'static str,
+        rady: Vec<Vec<(PrvokDomova, bool, Obdlznik)>>,
+        nad: f32,
+        pod: f32,
+    ) {
         let r = |b: f32| self.st.rozmer(b);
         for (i, rad) in rady.into_iter().enumerate() {
             let cislo = self.riadky.len();
@@ -237,7 +242,7 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
     };
     // pod ikonou dva riadky popisu (zameraná ikona má popis nižšie – pod rámikom)
     let popisy = 28.0 + 2.0 * st.popis.velkost + 12.0 + 0.4 * st.popis.velkost;
-    z.skupina(Text::Aplikacie, ikony(&aplikacie, r(144.0)), 8.0, popisy);
+    z.skupina("domov.aplikacie", ikony(&aplikacie, r(144.0)), 8.0, popisy);
     // Pokračovať – karty 16 : 9 (zameraná je o 5 % väčšia a má rámik)
     if !u.pokracovanie.is_empty() {
         let (kw, kh, km) = (r(320.0), r(180.0), r(32.0));
@@ -259,17 +264,17 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
                     .collect()
             })
             .collect();
-        z.skupina(Text::PokracovatVPozerani, karty, rezerva, rezerva);
+        z.skupina("domov.pokracovat", karty, rezerva, rezerva);
     }
     let zdroje: Vec<(PrvokDomova, bool)> = DruhZdroja::VSETKY
         .iter()
         .map(|d| (PrvokDomova::Zdroj(*d), u.zdroje.iter().any(|(q, p)| q == d && *p)))
         .collect();
-    z.skupina(Text::Zdroje, ikony(&zdroje, r(96.0)), 8.0, popisy);
+    z.skupina("domov.zdroje", ikony(&zdroje, r(96.0)), 8.0, popisy);
     let mut system: Vec<(PrvokDomova, bool)> =
         POLOZKY_SYSTEMU.iter().map(|a| (PrvokDomova::System(*a), true)).collect();
     system.push((PrvokDomova::System(Aplikacia::Vypnut), true));
-    z.skupina(Text::System, ikony(&system, r(96.0)), 8.0, popisy);
+    z.skupina("domov.system", ikony(&system, r(96.0)), 8.0, popisy);
     let Stavba { nadpisy, riadky, prvky, zdroje, .. } = z;
     RozlozenieRiadkov {
         zaklad_hodin,

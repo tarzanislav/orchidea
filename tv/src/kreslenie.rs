@@ -12,7 +12,7 @@ use crate::domov::{
 };
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
-use crate::texty::{self, Jazyk, Text};
+use crate::texty::{self, Jazyk};
 use crate::udalosti::{Cas, DruhZdroja, Pocasie};
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
@@ -65,7 +65,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let [ap, dn, po, pk, zd, sy] = panely();
     let zamerany = d.zamerany();
     // Aplikácie
-    prvky_tv::panel(k, t, ap.x, ap.y, ap.w, ap.h, Some(texty::text(j, Text::Aplikacie)), st.text);
+    prvky_tv::panel(k, t, ap.x, ap.y, ap.w, ap.h, Some(texty::text(j, "domov.aplikacie")), st.text);
     for (i, (p, o)) in d.prvky().iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).enumerate() {
         let PrvokDomova::Aplikacia(a) = p else { continue };
         let (_, bunka) = bunka_aplikacie(i);
@@ -92,7 +92,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
     }
     // Pokračovať
-    prvky_tv::panel(k, t, pk.x, pk.y, pk.w, pk.h, Some(texty::text(j, Text::PokracovatVPozerani)), st.text);
+    prvky_tv::panel(k, t, pk.x, pk.y, pk.w, pk.h, Some(texty::text(j, "domov.pokracovat")), st.text);
     for (p, o) in d.prvky() {
         if let PrvokDomova::Pokracovat(i) = p {
             let f = &u.pokracovanie[*i];
@@ -102,7 +102,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         }
     }
     // Zdroje – nepripojené tlmene (nedajú sa zamerať)
-    prvky_tv::panel(k, t, zd.x, zd.y, zd.w, zd.h, Some(texty::text(j, Text::Zdroje)), st.text);
+    prvky_tv::panel(k, t, zd.x, zd.y, zd.w, zd.h, Some(texty::text(j, "domov.zdroje")), st.text);
     for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
         let o = polozka_zdroja(i);
         let pripojeny = u.zdroje.iter().any(|(z, p)| z == dz && *p);
@@ -111,7 +111,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
     }
     // Systém; Vypnúť vpravo hore, obsah zarovnaný vpravo
-    prvky_tv::panel(k, t, sy.x, sy.y, sy.w, sy.h, Some(texty::text(j, Text::System)), st.text);
+    prvky_tv::panel(k, t, sy.x, sy.y, sy.w, sy.h, Some(texty::text(j, "domov.system")), st.text);
     for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
         let o = polozka_systemu(i);
         let z = zamerany == PrvokDomova::System(*a);
@@ -152,13 +152,13 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
             k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
         }
         if let Some(p) = &u.pocasie {
-            let zdroj = format!("{} · {}", p.obec, texty::text(j, Text::ZdrojPocasiaKratko));
+            let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
             k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
         }
     }
     for (tx, z, rad) in &r.nadpisy {
         if cely(*rad) {
-            k.text(texty::text(j, *tx), TV_OKRAJ_X, z - posun, st.text, t.text);
+            k.text(texty::text(j, tx), TV_OKRAJ_X, z - posun, st.text, t.text);
         }
     }
     let tlmit = |k: &mut Kreslic, o: &Obdlznik| {
@@ -239,9 +239,9 @@ fn pocasie_v_hlavicke(
     let tz = po.y + r(8.0) + st.nadpis.velkost;
     let Some(p) = p else {
         prvky_tv::pocasie(k, StavPocasia::Zamracene, po.x, po.y + r(4.0), ik, t.text_druhy, t.text_druhy);
-        k.text(texty::text(j, Text::Pocasie), po.x + ik + r(16.0), tz, st.nadpis, t.text);
+        k.text(texty::text(j, "pocasie.nadpis"), po.x + ik + r(16.0), tz, st.nadpis, t.text);
         let y = tz + st.popis.velkost + r(16.0);
-        k.text(texty::text(j, Text::PocasieNastavit), po.x + ik + r(16.0), y, st.popis, t.text_druhy);
+        k.text(texty::text(j, "pocasie.nastavit"), po.x + ik + r(16.0), y, st.popis, t.text_druhy);
         return;
     };
     prvky_tv::pocasie(k, p.stav, po.x, po.y + r(4.0), ik, t.text, t.hviezda);
@@ -288,7 +288,7 @@ fn pridat_modul(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, o: Obdlzni
     if z {
         zameranie(k, t, x, y, s, s, s * 0.24);
     }
-    let popis = texty::text(j, Text::PridatModul);
+    let popis = texty::text(j, "domov.pridat_modul");
     for (i, r) in prvky_tv::dva_riadky(k, popis, bunka - 8.0, st.popis).iter().enumerate() {
         let sw = k.sirka(r, st.popis);
         let zakladna =
@@ -310,14 +310,14 @@ fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: Option<&Poca
             t.text_druhy,
         );
         k.text(
-            texty::text(j, Text::Pocasie),
+            texty::text(j, "pocasie.nadpis"),
             po.x + 128.0,
             po.y + 24.0 + st.nadpis.velkost,
             st.nadpis,
             t.text,
         );
         let y = po.y + 24.0 + st.nadpis.velkost + 40.0;
-        k.text(texty::text(j, Text::PocasieNastavit), po.x + 128.0, y, st.popis, t.text_druhy);
+        k.text(texty::text(j, "pocasie.nastavit"), po.x + 128.0, y, st.popis, t.text_druhy);
         return;
     };
     prvky_tv::pocasie(k, p.stav, po.x + 24.0, po.y + 12.0, 88.0, t.text, t.hviezda);
@@ -339,7 +339,7 @@ fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: Option<&Poca
         let x2 = k.text(dt, x + 52.0, z, st.popis, t.text_druhy) + 10.0;
         x = k.cisla(&tt, x2, z, st.popis, t.text) + 36.0;
     }
-    k.text(texty::text(j, Text::ZdrojPocasiaKratko), po.x + 32.0, po.y + po.h - 28.0, st.popis, t.text_druhy);
+    k.text(texty::text(j, "pocasie.zdroj_kratko"), po.x + 32.0, po.y + po.h - 28.0, st.popis, t.text_druhy);
 }
 
 /// Čas „20:45“ (24-hodinový vo všetkých jazykoch).
@@ -378,10 +378,12 @@ pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPoc
         t.hviezda,
     );
     let nadpis_y = y + r(72.0) + st.nadpis.velkost / 2.0;
-    k.text(texty::text(j, Text::Pocasie), x + r(160.0), nadpis_y, st.nadpis, t.text);
+    k.text(texty::text(j, "pocasie.nadpis"), x + r(160.0), nadpis_y, st.nadpis, t.text);
     let mut ty = y + r(176.0);
     if okno.krok_sukromie() || !okno.dva_kroky() {
-        for riadok in prvky_tv::zalom(&k, texty::text(j, Text::PocasieSukromie), w - 2.0 * p, st.popis) {
+        for riadok in
+            prvky_tv::zalom(&k, texty::text(j, "pocasie.prve_spustenie.sukromie"), w - 2.0 * p, st.popis)
+        {
             k.text(&riadok, x + p, ty, st.popis, t.text);
             ty += st.popis.velkost + r(18.0);
         }
@@ -402,14 +404,15 @@ pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPoc
     }
     // zdroj údajov pri zoznamoch (v prvom kroku je Open-Meteo menované v texte – pri väčšom písme by sa nezmestil)
     if okno.zoznamy() {
-        k.text(texty::text(j, Text::ZdrojPocasia), x + p, zdroj_y, st.popis, t.text_druhy);
+        k.text(texty::text(j, "pocasie.zdroj"), x + p, zdroj_y, st.popis, t.text_druhy);
     }
     // tlačidlá – zamerané má akcent a rámik, inak neutrálne
     let (by, bh) = (y + h - p - r(72.0), r(72.0));
     let mut bx = x + p;
-    for (tx, z) in
-        [(Text::ZadatMiesto, ZameranieOkna::ZadatMiesto), (Text::BezPocasia, ZameranieOkna::BezPocasia)]
-    {
+    for (tx, z) in [
+        ("pocasie.prve_spustenie.zadat_miesto", ZameranieOkna::ZadatMiesto),
+        ("pocasie.prve_spustenie.bez_pocasia", ZameranieOkna::BezPocasia),
+    ] {
         let s = texty::text(j, tx);
         let bw = k.sirka(s, st.text) + r(80.0);
         let zamerane = okno.zameranie() == z;
@@ -440,8 +443,8 @@ fn kresli_zoznamy(
     let r = |b: f32| st.rozmer(b);
     let (lw, medzera) = (r(440.0).min(w * 0.45), r(32.0));
     let (ox, ow) = (x + lw + medzera, w - lw - medzera);
-    k.text(texty::text(j, Text::Kraj), x, hore, st.popis, t.text_druhy);
-    k.text(texty::text(j, Text::Obec), ox, hore, st.popis, t.text_druhy);
+    k.text(texty::text(j, "pocasie.prve_spustenie.kraj"), x, hore, st.popis, t.text_druhy);
+    k.text(texty::text(j, "pocasie.prve_spustenie.obec"), ox, hore, st.popis, t.text_druhy);
     let rh = r(52.0).max(st.popis.velkost + r(24.0));
     let zaciatok = hore + r(20.0);
     let riadkov = (((dole - zaciatok) / rh).floor() as usize).max(1);

@@ -18,6 +18,11 @@ pub enum Kluc {
     Domov,
     /// ponuka (Menu)
     Ponuka,
+    /// o stranu vyššie / nižšie v zozname (CH+ / CH−, Page Up / Page Down)
+    StranaHore,
+    StranaDole,
+    /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
+    Cislica(u8),
 }
 
 /// Miestny čas (z hodín systému, SNTP).

@@ -1,8 +1,10 @@
-//! Katalóg textov domovskej obrazovky TV (Domov) – čeština (predvolená), slovenčina, angličtina.
+//! Katalóg textov obrazovky TV – čeština (predvolená), slovenčina, angličtina – v tvare rozhrania **R9**
+//! (`rozhrania.md`, dohodnuté s A 29. 11. 2026): kľúč = malé písmená bez diakritiky, úseky oddelené bodkou, prvý úsek
+//! = obrazovka (`domov.aplikacie`, `pocasie.prve_spustenie.kraj`); `text(Jazyk, kľúč)`, s parametrami
+//! `text_s(Jazyk, kľúč, &[("meno", hodnota)])`.
 //!
-//! **Dočasne tu**, kým nebude balík `lokalizacia` (rozhranie R9, A16): potom sa katalóg presunie tam a táto knižnica
-//! bude brať texty z neho. V kreslení sa texty nepíšu napevno – len cez kľúče [`Text`] a funkcie tohto modulu.
-//! Úplnosť zaručuje prekladač (každý kľúč má vetvu pre každý jazyk); skúška overuje neprázdne texty.
+//! **Dočasne tu**, kým nebude balík `lokalizacia` (A16) – presun bude len zmena cesty. V kreslení sa texty nepíšu
+//! napevno, len kľúče; skúška overí, že každý kľúč použitý v kóde balíka je v katalógu vo všetkých troch jazykoch.
 
 use crate::udalosti::{Datum, Meniny};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
@@ -12,247 +14,226 @@ use orchidea_vzhlad::prvky_tv::StavPocasia;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Jazyk {
     #[default]
-    Cestina,
-    Slovencina,
-    Anglictina,
+    Cs,
+    Sk,
+    En,
 }
 
+#[allow(non_upper_case_globals)]
 impl Jazyk {
-    pub const VSETKY: [Jazyk; 3] = [Jazyk::Cestina, Jazyk::Slovencina, Jazyk::Anglictina];
+    pub const VSETKY: [Jazyk; 3] = [Jazyk::Cs, Jazyk::Sk, Jazyk::En];
+    /// Prechodné mená z prvej verzie (používa KLÍČ) – po presune do balíka `lokalizacia` sa odstránia.
+    pub const Cestina: Jazyk = Jazyk::Cs;
+    pub const Slovencina: Jazyk = Jazyk::Sk;
+    pub const Anglictina: Jazyk = Jazyk::En;
 
     /// Kód jazyka podľa ISO 639-1.
     pub fn kod(self) -> &'static str {
         match self {
-            Jazyk::Cestina => "cs",
-            Jazyk::Slovencina => "sk",
-            Jazyk::Anglictina => "en",
+            Jazyk::Cs => "cs",
+            Jazyk::Sk => "sk",
+            Jazyk::En => "en",
         }
     }
 }
 
-/// Kľúč textu domovskej obrazovky TV.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Text {
-    Aplikacie,
-    PokracovatVPozerani,
-    Zdroje,
-    System,
-    PridatModul,
-    Pocasie,
-    PocasieNastavit,
-    /// krátky zdroj údajov v paneli Počasie
-    ZdrojPocasiaKratko,
-    /// zdroj údajov v okne prvého spustenia
-    ZdrojPocasia,
-    /// predpona menín („Meniny:“, „Svátek:“, „Name day:“)
-    Meniny,
-    /// text o súkromí v okne prvého spustenia Počasia
-    PocasieSukromie,
-    Kraj,
-    Obec,
-    ZadatMiesto,
-    BezPocasia,
+/// Katalóg: kľúč, čeština, slovenčina, angličtina.
+const KATALOG: &[(&str, &str, &str, &str)] = &[
+    // domovská obrazovka TV
+    ("domov.aplikacie", "Aplikace", "Aplikácie", "Apps"),
+    ("domov.pokracovat", "Pokračovat ve sledování", "Pokračovať v pozeraní", "Continue watching"),
+    ("domov.zdroje", "Zdroje", "Zdroje", "Sources"),
+    ("domov.system", "Systém", "Systém", "System"),
+    ("domov.pridat_modul", "Přidat modul", "Pridať modul", "Add module"),
+    ("domov.meniny", "Svátek: {mena}", "Meniny: {mena}", "Name day: {mena}"),
+    // dátum na Domove (bez roka)
+    (
+        "datum.domov",
+        "{den_tyzdna} {den}. {mesiac}",
+        "{den_tyzdna} {den}. {mesiac}",
+        "{den_tyzdna} {den} {mesiac}",
+    ),
+    ("datum.den.1", "pondělí", "pondelok", "Monday"),
+    ("datum.den.2", "úterý", "utorok", "Tuesday"),
+    ("datum.den.3", "středa", "streda", "Wednesday"),
+    ("datum.den.4", "čtvrtek", "štvrtok", "Thursday"),
+    ("datum.den.5", "pátek", "piatok", "Friday"),
+    ("datum.den.6", "sobota", "sobota", "Saturday"),
+    ("datum.den.7", "neděle", "nedeľa", "Sunday"),
+    ("datum.den_kratko.1", "po", "po", "Mon"),
+    ("datum.den_kratko.2", "út", "ut", "Tue"),
+    ("datum.den_kratko.3", "st", "st", "Wed"),
+    ("datum.den_kratko.4", "čt", "št", "Thu"),
+    ("datum.den_kratko.5", "pá", "pi", "Fri"),
+    ("datum.den_kratko.6", "so", "so", "Sat"),
+    ("datum.den_kratko.7", "ne", "ne", "Sun"),
+    // mesiac v druhom páde (po čísle dňa)
+    ("datum.mesiac.1", "ledna", "januára", "January"),
+    ("datum.mesiac.2", "února", "februára", "February"),
+    ("datum.mesiac.3", "března", "marca", "March"),
+    ("datum.mesiac.4", "dubna", "apríla", "April"),
+    ("datum.mesiac.5", "května", "mája", "May"),
+    ("datum.mesiac.6", "června", "júna", "June"),
+    ("datum.mesiac.7", "července", "júla", "July"),
+    ("datum.mesiac.8", "srpna", "augusta", "August"),
+    ("datum.mesiac.9", "září", "septembra", "September"),
+    ("datum.mesiac.10", "října", "októbra", "October"),
+    ("datum.mesiac.11", "listopadu", "novembra", "November"),
+    ("datum.mesiac.12", "prosince", "decembra", "December"),
+    // aplikácie a položky Domova
+    ("aplikacia.lyra", "LÝRA", "LÝRA", "LÝRA"),
+    ("aplikacia.ziva_tv", "Živá TV", "Živá TV", "Live TV"),
+    ("aplikacia.fotografie", "Fotografie", "Fotografie", "Photos"),
+    ("aplikacia.subory", "Soubory", "Súbory", "Files"),
+    ("aplikacia.web", "Web", "Web", "Web"),
+    ("aplikacia.server_medii", "Server médií", "Server médií", "Media server"),
+    ("aplikacia.doplnok", "Doplněk", "Doplnok", "Add-on"),
+    ("aplikacia.nastavenia", "Nastavení", "Nastavenia", "Settings"),
+    ("aplikacia.stav_krabicky", "Stav krabičky", "Stav krabičky", "Box status"),
+    ("aplikacia.aktualizacie", "Aktualizace", "Aktualizácie", "Updates"),
+    ("aplikacia.usb_kluc", "USB klíč", "USB kľúč", "USB stick"),
+    ("aplikacia.karta", "Karta", "Karta", "SD card"),
+    ("aplikacia.domaca_siet", "Domácí síť", "Domáca sieť", "Network"),
+    ("aplikacia.stiahnute", "Staženo", "Stiahnuté", "Downloads"),
+    ("aplikacia.vypnut", "Vypnout", "Vypnúť", "Power off"),
+    ("aplikacia.vsetky", "Všechny", "Všetky", "All apps"),
+    // počasie
+    ("pocasie.nadpis", "Počasí", "Počasie", "Weather"),
+    (
+        "pocasie.nastavit",
+        "nastaví se výběrem místa",
+        "nastaví sa výberom miesta",
+        "set up by choosing a place",
+    ),
+    (
+        "pocasie.zdroj_kratko",
+        "Open-Meteo.com · CC BY 4.0",
+        "Open-Meteo.com · CC BY 4.0",
+        "Open-Meteo.com · CC BY 4.0",
+    ),
+    (
+        "pocasie.zdroj",
+        "Data: Open-Meteo.com (CC BY 4.0)",
+        "Údaje: Open-Meteo.com (CC BY 4.0)",
+        "Data: Open-Meteo.com (CC BY 4.0)",
+    ),
+    ("pocasie.stav.jasno", "jasno", "jasno", "clear"),
+    ("pocasie.stav.polojasno", "polojasno", "polojasno", "partly cloudy"),
+    ("pocasie.stav.zamracene", "zataženo", "zamračené", "cloudy"),
+    ("pocasie.stav.hmla", "mlha", "hmla", "fog"),
+    ("pocasie.stav.dazd", "déšť", "dážď", "rain"),
+    ("pocasie.stav.sneh", "sníh", "sneh", "snow"),
+    ("pocasie.stav.burka", "bouřka", "búrka", "thunderstorm"),
+    // okno prvého spustenia Počasia
+    (
+        "pocasie.prve_spustenie.sukromie",
+        "Kvůli počasí krabička pošle službě Open-Meteo jen přibližnou polohu obce (asi 10 km), jednou za hodinu, bez \
+         označení krabičky. Seznam obcí je v krabičce – při výběru se nic neposílá. Bez místa se počasí nezobrazí; \
+         zapnout ho můžeš později v Nastavení.",
+        "Pre počasie krabička pošle službe Open-Meteo len približnú polohu obce (asi 10 km), raz za hodinu, bez \
+         označenia krabičky. Zoznam obcí je v krabičke – pri výbere sa nič neposiela. Bez miesta sa počasie \
+         nezobrazí; zapnúť ho môžeš neskôr v Nastaveniach.",
+        "For the weather, the box sends Open-Meteo only the approximate location of the municipality (about 10 km), \
+         once an hour, without identifying the box. The list of municipalities is stored in the box – nothing is sent \
+         while you choose. Without a place, no weather is shown; you can turn it on later in Settings.",
+    ),
+    ("pocasie.prve_spustenie.kraj", "Kraj", "Kraj", "Region"),
+    ("pocasie.prve_spustenie.obec", "Obec", "Obec", "Municipality"),
+    ("pocasie.prve_spustenie.zadat_miesto", "Zadat místo", "Zadať miesto", "Set place"),
+    ("pocasie.prve_spustenie.bez_pocasia", "Bez počasí", "Bez počasia", "No weather"),
+];
+
+/// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
+pub fn text(j: Jazyk, kluc: &str) -> &'static str {
+    match KATALOG.iter().find(|(k, ..)| *k == kluc) {
+        Some((_, cs, sk, en)) => match j {
+            Jazyk::Cs => cs,
+            Jazyk::Sk => sk,
+            Jazyk::En => en,
+        },
+        None => {
+            debug_assert!(false, "chýba kľúč textu {kluc}");
+            "?"
+        }
+    }
 }
 
-impl Text {
-    pub const VSETKY: [Text; 15] = [
-        Text::Aplikacie,
-        Text::PokracovatVPozerani,
-        Text::Zdroje,
-        Text::System,
-        Text::PridatModul,
-        Text::Pocasie,
-        Text::PocasieNastavit,
-        Text::ZdrojPocasiaKratko,
-        Text::ZdrojPocasia,
-        Text::Meniny,
-        Text::PocasieSukromie,
-        Text::Kraj,
-        Text::Obec,
-        Text::ZadatMiesto,
-        Text::BezPocasia,
-    ];
+/// Text s parametrami: `{meno}` sa nahradí hodnotou.
+pub fn text_s(j: Jazyk, kluc: &str, parametre: &[(&str, &str)]) -> String {
+    let mut s = text(j, kluc).to_string();
+    for (meno, hodnota) in parametre {
+        s = s.replace(&format!("{{{meno}}}"), hodnota);
+    }
+    s
 }
 
-/// Text pre kľúč `t` v jazyku `j`.
-pub fn text(j: Jazyk, t: Text) -> &'static str {
-    use Jazyk::*;
-    match (t, j) {
-        (Text::Aplikacie, Cestina) => "Aplikace",
-        (Text::Aplikacie, Slovencina) => "Aplikácie",
-        (Text::Aplikacie, Anglictina) => "Apps",
-        (Text::PokracovatVPozerani, Cestina) => "Pokračovat ve sledování",
-        (Text::PokracovatVPozerani, Slovencina) => "Pokračovať v pozeraní",
-        (Text::PokracovatVPozerani, Anglictina) => "Continue watching",
-        (Text::Zdroje, Cestina | Slovencina) => "Zdroje",
-        (Text::Zdroje, Anglictina) => "Sources",
-        (Text::System, Cestina | Slovencina) => "Systém",
-        (Text::System, Anglictina) => "System",
-        (Text::PridatModul, Cestina) => "Přidat modul",
-        (Text::PridatModul, Slovencina) => "Pridať modul",
-        (Text::PridatModul, Anglictina) => "Add module",
-        (Text::Pocasie, Cestina) => "Počasí",
-        (Text::Pocasie, Slovencina) => "Počasie",
-        (Text::Pocasie, Anglictina) => "Weather",
-        (Text::PocasieNastavit, Cestina) => "nastaví se výběrem místa",
-        (Text::PocasieNastavit, Slovencina) => "nastaví sa výberom miesta",
-        (Text::PocasieNastavit, Anglictina) => "set up by choosing a place",
-        (Text::ZdrojPocasiaKratko, _) => "Open-Meteo.com · CC BY 4.0",
-        (Text::ZdrojPocasia, Cestina) => "Data: Open-Meteo.com (CC BY 4.0)",
-        (Text::ZdrojPocasia, Slovencina) => "Údaje: Open-Meteo.com (CC BY 4.0)",
-        (Text::ZdrojPocasia, Anglictina) => "Data: Open-Meteo.com (CC BY 4.0)",
-        (Text::Meniny, Cestina) => "Svátek:",
-        (Text::Meniny, Slovencina) => "Meniny:",
-        (Text::Meniny, Anglictina) => "Name day:",
-        (Text::PocasieSukromie, Cestina) => {
-            "Kvůli počasí krabička pošle službě Open-Meteo jen přibližnou polohu obce (asi 10 km), jednou za \
-             hodinu, bez označení krabičky. Seznam obcí je v krabičce – při výběru se nic neposílá. Bez místa se \
-             počasí nezobrazí; zapnout ho můžeš později v Nastavení."
-        }
-        (Text::PocasieSukromie, Slovencina) => {
-            "Pre počasie krabička pošle službe Open-Meteo len približnú polohu obce (asi 10 km), raz za hodinu, \
-             bez označenia krabičky. Zoznam obcí je v krabičke – pri výbere sa nič neposiela. Bez miesta sa počasie \
-             nezobrazí; zapnúť ho môžeš neskôr v Nastaveniach."
-        }
-        (Text::PocasieSukromie, Anglictina) => {
-            "For the weather, the box sends Open-Meteo only the approximate location of the municipality (about \
-             10 km), once an hour, without identifying the box. The list of municipalities is stored in the box – \
-             nothing is sent while you choose. Without a place, no weather is shown; you can turn it on later in \
-             Settings."
-        }
-        (Text::Kraj, Cestina | Slovencina) => "Kraj",
-        (Text::Kraj, Anglictina) => "Region",
-        (Text::Obec, Cestina | Slovencina) => "Obec",
-        (Text::Obec, Anglictina) => "Municipality",
-        (Text::ZadatMiesto, Cestina) => "Zadat místo",
-        (Text::ZadatMiesto, Slovencina) => "Zadať miesto",
-        (Text::ZadatMiesto, Anglictina) => "Set place",
-        (Text::BezPocasia, Cestina) => "Bez počasí",
-        (Text::BezPocasia, Slovencina) => "Bez počasia",
-        (Text::BezPocasia, Anglictina) => "No weather",
+/// Kľúč mena aplikácie alebo položky na Domove.
+pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
+    match a {
+        Aplikacia::Lyra => "aplikacia.lyra",
+        Aplikacia::ZivaTv => "aplikacia.ziva_tv",
+        Aplikacia::Fotografie => "aplikacia.fotografie",
+        Aplikacia::Subory => "aplikacia.subory",
+        Aplikacia::WebovyPrehliadac => "aplikacia.web",
+        Aplikacia::MedialnyServer => "aplikacia.server_medii",
+        Aplikacia::Doplnok => "aplikacia.doplnok",
+        Aplikacia::Nastavenia => "aplikacia.nastavenia",
+        Aplikacia::StavKrabicky => "aplikacia.stav_krabicky",
+        Aplikacia::Aktualizacie => "aplikacia.aktualizacie",
+        Aplikacia::UsbKluc => "aplikacia.usb_kluc",
+        Aplikacia::Karta => "aplikacia.karta",
+        Aplikacia::DomacaSiet => "aplikacia.domaca_siet",
+        Aplikacia::Stiahnute => "aplikacia.stiahnute",
+        Aplikacia::Vypnut => "aplikacia.vypnut",
+        Aplikacia::VsetkyAplikacie => "aplikacia.vsetky",
     }
 }
 
 /// Meno aplikácie alebo položky na Domove.
 pub fn aplikacia(j: Jazyk, a: Aplikacia) -> &'static str {
-    use Jazyk::*;
-    match (a, j) {
-        (Aplikacia::Lyra, _) => "LÝRA",
-        (Aplikacia::ZivaTv, Cestina | Slovencina) => "Živá TV",
-        (Aplikacia::ZivaTv, Anglictina) => "Live TV",
-        (Aplikacia::Fotografie, Cestina | Slovencina) => "Fotografie",
-        (Aplikacia::Fotografie, Anglictina) => "Photos",
-        (Aplikacia::Subory, Cestina) => "Soubory",
-        (Aplikacia::Subory, Slovencina) => "Súbory",
-        (Aplikacia::Subory, Anglictina) => "Files",
-        (Aplikacia::WebovyPrehliadac, _) => "Web",
-        (Aplikacia::MedialnyServer, Cestina | Slovencina) => "Server médií",
-        (Aplikacia::MedialnyServer, Anglictina) => "Media server",
-        (Aplikacia::Doplnok, Cestina) => "Doplněk",
-        (Aplikacia::Doplnok, Slovencina) => "Doplnok",
-        (Aplikacia::Doplnok, Anglictina) => "Add-on",
-        (Aplikacia::Nastavenia, Cestina) => "Nastavení",
-        (Aplikacia::Nastavenia, Slovencina) => "Nastavenia",
-        (Aplikacia::Nastavenia, Anglictina) => "Settings",
-        (Aplikacia::StavKrabicky, Cestina | Slovencina) => "Stav krabičky",
-        (Aplikacia::StavKrabicky, Anglictina) => "Box status",
-        (Aplikacia::Aktualizacie, Cestina) => "Aktualizace",
-        (Aplikacia::Aktualizacie, Slovencina) => "Aktualizácie",
-        (Aplikacia::Aktualizacie, Anglictina) => "Updates",
-        (Aplikacia::UsbKluc, Cestina) => "USB klíč",
-        (Aplikacia::UsbKluc, Slovencina) => "USB kľúč",
-        (Aplikacia::UsbKluc, Anglictina) => "USB stick",
-        (Aplikacia::Karta, Cestina | Slovencina) => "Karta",
-        (Aplikacia::Karta, Anglictina) => "SD card",
-        (Aplikacia::DomacaSiet, Cestina) => "Domácí síť",
-        (Aplikacia::DomacaSiet, Slovencina) => "Domáca sieť",
-        (Aplikacia::DomacaSiet, Anglictina) => "Network",
-        (Aplikacia::Stiahnute, Cestina) => "Staženo",
-        (Aplikacia::Stiahnute, Slovencina) => "Stiahnuté",
-        (Aplikacia::Stiahnute, Anglictina) => "Downloads",
-        (Aplikacia::Vypnut, Cestina) => "Vypnout",
-        (Aplikacia::Vypnut, Slovencina) => "Vypnúť",
-        (Aplikacia::Vypnut, Anglictina) => "Power off",
-        (Aplikacia::VsetkyAplikacie, Cestina) => "Všechny",
-        (Aplikacia::VsetkyAplikacie, Slovencina) => "Všetky",
-        (Aplikacia::VsetkyAplikacie, Anglictina) => "All apps",
-    }
+    text(j, kluc_aplikacie(a))
 }
 
 /// Stav počasia slovom.
 pub fn stav_pocasia(j: Jazyk, s: StavPocasia) -> &'static str {
-    use Jazyk::*;
-    use StavPocasia::*;
-    match (s, j) {
-        (Jasno, Cestina | Slovencina) => "jasno",
-        (Jasno, Anglictina) => "clear",
-        (Polojasno, Cestina | Slovencina) => "polojasno",
-        (Polojasno, Anglictina) => "partly cloudy",
-        (Zamracene, Cestina) => "zataženo",
-        (Zamracene, Slovencina) => "zamračené",
-        (Zamracene, Anglictina) => "cloudy",
-        (Hmla, Cestina) => "mlha",
-        (Hmla, Slovencina) => "hmla",
-        (Hmla, Anglictina) => "fog",
-        (Dazd, Cestina) => "déšť",
-        (Dazd, Slovencina) => "dážď",
-        (Dazd, Anglictina) => "rain",
-        (Sneh, Cestina) => "sníh",
-        (Sneh, Slovencina) => "sneh",
-        (Sneh, Anglictina) => "snow",
-        (Burka, Cestina) => "bouřka",
-        (Burka, Slovencina) => "búrka",
-        (Burka, Anglictina) => "thunderstorm",
-    }
+    text(
+        j,
+        match s {
+            StavPocasia::Jasno => "pocasie.stav.jasno",
+            StavPocasia::Polojasno => "pocasie.stav.polojasno",
+            StavPocasia::Zamracene => "pocasie.stav.zamracene",
+            StavPocasia::Hmla => "pocasie.stav.hmla",
+            StavPocasia::Dazd => "pocasie.stav.dazd",
+            StavPocasia::Sneh => "pocasie.stav.sneh",
+            StavPocasia::Burka => "pocasie.stav.burka",
+        },
+    )
 }
 
-const DNI_CS: [&str; 7] = ["pondělí", "úterý", "středa", "čtvrtek", "pátek", "sobota", "neděle"];
-const DNI_SK: [&str; 7] = ["pondelok", "utorok", "streda", "štvrtok", "piatok", "sobota", "nedeľa"];
-const DNI_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const DNI_KRATKO_CS: [&str; 7] = ["po", "út", "st", "čt", "pá", "so", "ne"];
-const DNI_KRATKO_SK: [&str; 7] = ["po", "ut", "st", "št", "pi", "so", "ne"];
-const DNI_KRATKO_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MESIACE_CS: [&str; 12] = [
-    "ledna",
-    "února",
-    "března",
-    "dubna",
-    "května",
-    "června",
-    "července",
-    "srpna",
-    "září",
-    "října",
-    "listopadu",
-    "prosince",
+const DNI: [&str; 7] =
+    ["datum.den.1", "datum.den.2", "datum.den.3", "datum.den.4", "datum.den.5", "datum.den.6", "datum.den.7"];
+const DNI_KRATKO: [&str; 7] = [
+    "datum.den_kratko.1",
+    "datum.den_kratko.2",
+    "datum.den_kratko.3",
+    "datum.den_kratko.4",
+    "datum.den_kratko.5",
+    "datum.den_kratko.6",
+    "datum.den_kratko.7",
 ];
-const MESIACE_SK: [&str; 12] = [
-    "januára",
-    "februára",
-    "marca",
-    "apríla",
-    "mája",
-    "júna",
-    "júla",
-    "augusta",
-    "septembra",
-    "októbra",
-    "novembra",
-    "decembra",
-];
-const MESIACE_EN: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+const MESIACE: [&str; 12] = [
+    "datum.mesiac.1",
+    "datum.mesiac.2",
+    "datum.mesiac.3",
+    "datum.mesiac.4",
+    "datum.mesiac.5",
+    "datum.mesiac.6",
+    "datum.mesiac.7",
+    "datum.mesiac.8",
+    "datum.mesiac.9",
+    "datum.mesiac.10",
+    "datum.mesiac.11",
+    "datum.mesiac.12",
 ];
 
 fn den_index(d: u8) -> usize {
@@ -261,22 +242,15 @@ fn den_index(d: u8) -> usize {
 
 /// Skratka dňa v týždni (1 = pondelok … 7 = nedeľa).
 pub fn den_kratko(j: Jazyk, den_v_tyzdni: u8) -> &'static str {
-    let i = den_index(den_v_tyzdni);
-    match j {
-        Jazyk::Cestina => DNI_KRATKO_CS[i],
-        Jazyk::Slovencina => DNI_KRATKO_SK[i],
-        Jazyk::Anglictina => DNI_KRATKO_EN[i],
-    }
+    text(j, DNI_KRATKO[den_index(den_v_tyzdni)])
 }
 
 /// Dátum na Domove bez roka: „pondělí 30. listopadu“, „pondelok 30. novembra“, „Monday 30 November“.
 pub fn datum(j: Jazyk, d: Datum) -> String {
-    let (i, m) = (den_index(d.den_v_tyzdni), (d.mesiac.clamp(1, 12) - 1) as usize);
-    match j {
-        Jazyk::Cestina => format!("{} {}. {}", DNI_CS[i], d.den, MESIACE_CS[m]),
-        Jazyk::Slovencina => format!("{} {}. {}", DNI_SK[i], d.den, MESIACE_SK[m]),
-        Jazyk::Anglictina => format!("{} {} {}", DNI_EN[i], d.den, MESIACE_EN[m]),
-    }
+    let den = d.den.to_string();
+    let mesiac = text(j, MESIACE[(d.mesiac.clamp(1, 12) - 1) as usize]);
+    let den_tyzdna = text(j, DNI[den_index(d.den_v_tyzdni)]);
+    text_s(j, "datum.domov", &[("den_tyzdna", den_tyzdna), ("den", &den), ("mesiac", mesiac)])
 }
 
 /// Riadok menín: prvá skupina bez krajiny, ďalšie s krajinou („Svátek: Ondřej · SK Ondrej, Andrej“). Poradie
@@ -284,11 +258,11 @@ pub fn datum(j: Jazyk, d: Datum) -> String {
 pub fn meniny(j: Jazyk, m: &[Meniny]) -> Option<String> {
     let mut casti = m.iter().filter(|s| !s.mena.is_empty());
     let prva = casti.next()?;
-    let mut s = format!("{} {}", text(j, Text::Meniny), prva.mena.join(", "));
+    let mut mena = prva.mena.join(", ");
     for c in casti {
-        s.push_str(&format!(" · {} {}", c.krajina, c.mena.join(", ")));
+        mena.push_str(&format!(" · {} {}", c.krajina, c.mena.join(", ")));
     }
-    Some(s)
+    Some(text_s(j, "domov.meniny", &[("mena", &mena)]))
 }
 
 /// Teplota „2 °C“ (spojovník namiesto znamienka mínus, kým ho písmo STONKA nemá – úloha C3).
@@ -306,42 +280,69 @@ mod skusky {
     use super::*;
 
     #[test]
-    fn kazdy_text_je_v_kazdom_jazyku() {
-        for j in Jazyk::VSETKY {
-            for t in Text::VSETKY {
-                assert!(!text(j, t).trim().is_empty(), "{t:?} {j:?}");
-            }
-            for a in orchidea_vzhlad::ikony_aplikacii::VSETKY {
-                assert!(!aplikacia(j, a).is_empty(), "{a:?} {j:?}");
-            }
-            for s in StavPocasia::VSETKY {
-                assert!(!stav_pocasia(j, s).is_empty());
+    fn katalog_je_uplny_a_kluce_v_tvare_r9() {
+        for (i, (k, cs, sk, en)) in KATALOG.iter().enumerate() {
+            assert!(!cs.trim().is_empty() && !sk.trim().is_empty() && !en.trim().is_empty(), "{k}");
+            assert!(
+                k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'),
+                "{k}"
+            );
+            assert!(k.contains('.'), "{k}: prvý úsek je obrazovka");
+            assert!(KATALOG[i + 1..].iter().all(|(d, ..)| d != k), "{k} dvakrát");
+            // parametre sú vo všetkých jazykoch rovnaké
+            let par = |s: &str| {
+                let mut v: Vec<String> =
+                    s.split('{').skip(1).filter_map(|p| p.split('}').next()).map(String::from).collect();
+                v.sort();
+                v
+            };
+            assert!(par(cs) == par(sk) && par(cs) == par(en), "{k}: parametre sa líšia");
+        }
+    }
+
+    /// Každý kľúč napísaný v kóde balíka (reťazec v tvare kľúča) je v katalógu.
+    #[test]
+    fn kazdy_kluc_z_kodu_je_v_katalogu() {
+        let zdroje = [include_str!("kreslenie.rs"), include_str!("domov.rs"), include_str!("pocasie.rs")];
+        let mut pocet = 0;
+        for z in zdroje {
+            for cast in z.split('"').skip(1).step_by(2) {
+                let kluc_tvar = cast.contains('.')
+                    && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
+                    && ["domov.", "pocasie.", "aplikacia.", "datum."].iter().any(|p| cast.starts_with(p));
+                if kluc_tvar {
+                    pocet += 1;
+                    assert!(KATALOG.iter().any(|(k, ..)| *k == cast), "kľúč {cast} chýba v katalógu");
+                }
             }
         }
-        // slovenské mená aplikácií sú tie isté ako v návrhu (vzhlad)
+        assert!(pocet >= 10, "málo kľúčov v kóde: {pocet}");
         for a in orchidea_vzhlad::ikony_aplikacii::VSETKY {
-            assert_eq!(aplikacia(Jazyk::Slovencina, a), a.meno());
+            assert_ne!(aplikacia(Jazyk::Cs, a), "?");
+            // slovenské mená aplikácií sú tie isté ako v návrhu (vzhlad)
+            assert_eq!(aplikacia(Jazyk::Sk, a), a.meno());
+        }
+        for s in StavPocasia::VSETKY {
+            assert_ne!(stav_pocasia(Jazyk::En, s), "?");
         }
     }
 
     #[test]
     fn datum_a_meniny() {
         let d = Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 };
-        assert_eq!(datum(Jazyk::Cestina, d), "pondělí 30. listopadu");
-        assert_eq!(datum(Jazyk::Slovencina, d), "pondelok 30. novembra");
-        assert_eq!(datum(Jazyk::Anglictina, d), "Monday 30 November");
+        assert_eq!(datum(Jazyk::Cs, d), "pondělí 30. listopadu");
+        assert_eq!(datum(Jazyk::Sk, d), "pondelok 30. novembra");
+        assert_eq!(datum(Jazyk::En, d), "Monday 30 November");
         let m = |k: &str, v: &[&str]| Meniny {
             krajina: k.into(),
             mena: v.iter().map(|s| s.to_string()).collect(),
         };
         let cs = [m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])];
-        assert_eq!(meniny(Jazyk::Cestina, &cs).unwrap(), "Svátek: Ondřej · SK Ondrej, Andrej");
-        assert_eq!(
-            meniny(Jazyk::Anglictina, &[m("", &["Andrew (Ondřej)"])]).unwrap(),
-            "Name day: Andrew (Ondřej)"
-        );
-        assert_eq!(meniny(Jazyk::Slovencina, &[]), None);
-        assert_eq!(den_kratko(Jazyk::Cestina, 2), "út");
+        assert_eq!(meniny(Jazyk::Cs, &cs).unwrap(), "Svátek: Ondřej · SK Ondrej, Andrej");
+        assert_eq!(meniny(Jazyk::En, &[m("", &["Andrew (Ondřej)"])]).unwrap(), "Name day: Andrew (Ondřej)");
+        assert_eq!(meniny(Jazyk::Sk, &[]), None);
+        assert_eq!(den_kratko(Jazyk::Cs, 2), "út");
         assert_eq!(teploty(4, -1), "4°/-1°");
+        assert_eq!(Jazyk::Cestina, Jazyk::Cs);
     }
 }
