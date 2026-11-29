@@ -2255,7 +2255,7 @@ pub fn spusti() {
     #[cfg(target_pointer_width = "64")]
     let mut film = crate::prehravac::Riadenie::nove();
     #[cfg(not(target_pointer_width = "64"))]
-    let film = BezFilmu;
+    let mut film = BezFilmu;
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -4311,11 +4311,15 @@ pub fn spusti() {
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
-                let (bola, vstup, _, stlacene) = u.cakaj_so_vstupmi(
+                let (bola, vstup, _, stlacene, klavesy) = u.cakaj_so_vstupmi(
                     cakat.as_millis() as u64,
                     &if hybrid.bezi() { Vec::new() } else { vstupy.fds() },
                     &ine,
                 );
+                // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
+                for k in klavesy {
+                    film.klaves(k);
+                }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
                     posledna_aktivita = Instant::now();
@@ -4338,7 +4342,10 @@ pub fn spusti() {
                     for ud in c.prijmi(cec_obraz == Some(StavObrazu::Zapnuty)) {
                         // F4 (R412–R414): počas hybridu tlačidlá ovládača TV dostane aplikácia (uinput)
                         match &ud {
-                            cec::Udalost::Tlacidlo(k) => hybrid.tlacidlo_cec(*k),
+                            cec::Udalost::Tlacidlo(k) => {
+                                hybrid.tlacidlo_cec(*k);
+                                film.tlacidlo_cec(*k);
+                            }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),
                             _ => {}
                         }
@@ -4380,6 +4387,8 @@ impl BezFilmu {
     fn bezi(&self) -> bool {
         false
     }
+    fn klaves(&mut self, _kod: u16) {}
+    fn tlacidlo_cec(&mut self, _kod: u8) {}
 }
 
 /// Čo ukazujú kontrolky klávesnice v slepom režime (R119).

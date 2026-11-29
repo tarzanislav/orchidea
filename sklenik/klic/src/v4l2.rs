@@ -215,6 +215,7 @@ const BUF_POSLEDNY: u32 = 0x0010_0000;
 const BUF_CHYBA: u32 = 0x40;
 const MIN_BUFFROV_VYSTUPU: u32 = 0x0098_0927;
 const PRIKAZ_STOP: u32 = 1;
+const PRIKAZ_START: u32 = 0;
 
 /// Kód formátu (fourcc) zo štyroch znakov.
 pub const fn fourcc(k: &[u8; 4]) -> u32 {
@@ -1134,6 +1135,24 @@ impl PrudDekodera {
             dlzky,
             dmabuf,
         });
+        Ok(())
+    }
+
+    /// Posun v súbore (A8): tok sa preruší – všetky buffre toku späť (STREAMOFF), dekodér zabudne rozpracované;
+    /// ďalší paket (s `prerusenie` a sadami parametrov, R5a) ho znova spustí. Po koncovom príkaze sa dekodér
+    /// znova naštartuje (V4L2_DEC_CMD_START). Snímky (CAPTURE) ostávajú – tie, ktoré drží volajúci, vráti sám.
+    pub fn vyprazdni(&mut self) -> io::Result<()> {
+        let fd = self.fd();
+        if self.prud_vstupu {
+            prud(fd, VSTUP, false)?;
+            self.prud_vstupu = false;
+        }
+        self.volne = (0..self.vstupy.len() as u32).rev().collect();
+        if self.zastaveny {
+            let mut p = PrikazDekodera { prikaz: PRIKAZ_START, ..Default::default() };
+            let _ = sys::ioctl_struct(fd, DECODER_CMD, &mut p);
+            self.zastaveny = false;
+        }
         Ok(())
     }
 

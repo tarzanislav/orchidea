@@ -99,6 +99,9 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
+// A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
+mod ovladac;
 // A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac;

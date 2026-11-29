@@ -529,6 +529,7 @@ pub mod film {
 
     const HW_REFINE: c_ulong = io(CITAJ_PIS, 0x10, size_of::<HwParams>());
     const DROP: c_ulong = io(0, 0x43, 0);
+    const PAUSE: c_ulong = io(PIS, 0x45, size_of::<i32>());
 
     /// Zvuk televízora z EDID (CTA-861-G, 7.5.2 – krátke popisy zvuku; bez nich príznak „základný zvuk“ =
     /// 2 kanály LPCM 32, 44,1 a 48 kHz, 16 bitov).
@@ -833,6 +834,21 @@ pub mod film {
             Ok(0)
         }
 
+        /// Pauza zariadenia (A8); `false` = ovládač pauzu nevie (vtedy prehrávač po pauze posunie na to isté miesto).
+        pub fn pauza(&mut self, zapni: bool) -> bool {
+            let mut v: i32 = zapni as i32;
+            sys::ioctl_raz(self.subor.as_raw_fd(), PAUSE, &mut v).is_ok()
+        }
+
+        /// Posun (A8): zahodí nezahraté rámce a pripraví zariadenie znova; ďalšie merania rátajú rámce od nuly (R5d).
+        pub fn zahod(&mut self) {
+            let fd = self.subor.as_raw_fd();
+            let mut nic = 0u32;
+            let _ = sys::ioctl_raz(fd, DROP, &mut nic);
+            let _ = sys::ioctl_raz(fd, PREPARE, &mut nic);
+            self.zapisanych = 0;
+        }
+
         /// Rámce v zariadení, ktoré ešte nezazneli.
         pub fn oneskorenie(&self) -> Option<i64> {
             let mut d: std::ffi::c_long = 0;
@@ -904,6 +920,7 @@ pub mod film {
             assert_eq!(WRITEI, 0x4018_4150);
             assert_eq!(DELAY, 0x8008_4121);
             assert_eq!(DROP, 0x0000_4143);
+            assert_eq!(PAUSE, 0x4004_4145);
         }
     }
 }

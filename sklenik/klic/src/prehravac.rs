@@ -28,10 +28,11 @@
 //! ```
 
 use crate::kms::{self, Kms, SnimkaKms};
+use crate::ovladac::Prikaz;
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
-use orchidea_media::kontajner::{self, Kontajner};
+use orchidea_media::kontajner::{self, Kontajner, Posun};
 use orchidea_media::limity::Limity;
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea};
@@ -65,6 +66,9 @@ pub struct Vysledok {
     pub chybnych: u64,
     pub zmien_zdroja: u32,
     pub teplota: (Option<f64>, Option<f64>),
+    /// A8: príkazy ovládača počas filmu.
+    pub pauz: u32,
+    pub posunov: u32,
 }
 
 impl Vysledok {
@@ -165,7 +169,20 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         .map(Duration::from_secs);
     // R169: KLÍČ zväčšil toleranciu časovačov – prehrávač potrebuje presné budenie (obnovenie displeja)
     sys::tolerancia_casovacov(50_000);
-    match prehraj(Path::new(subor), najviac, &|riadok| println!("{riadok}")) {
+    // A8: príkazy ovládača od správcu systému – riadky na štandardnom vstupe (`ovladac::riadok`)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
+        use std::io::BufRead;
+        for r in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(p) = crate::ovladac::z_riadku(&r)
+                && tx.send(p).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut prikazy = || rx.try_recv().ok();
+    match prehraj(Path::new(subor), najviac, &|riadok| println!("{riadok}"), &mut prikazy) {
         (v, Ok(())) => {
             println!("{}", v.riadok("ok"));
             0
@@ -184,10 +201,11 @@ pub fn prehraj(
     subor: &Path,
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
 ) -> (Vysledok, Result<(), String>) {
     let start = Instant::now();
     let mut v = Vysledok { teplota: (crate::hevc_meranie::teplota(), None), ..Vysledok::default() };
-    let r = prehraj_vnutro(subor, najviac, hlas, start, &mut v);
+    let r = prehraj_vnutro(subor, najviac, hlas, prikazy, start, &mut v);
     v.cas_s = start.elapsed().as_secs_f64();
     v.teplota.1 = crate::hevc_meranie::teplota();
     (v, r)
@@ -197,6 +215,7 @@ fn prehraj_vnutro(
     subor: &Path,
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
     start: Instant,
     v: &mut Vysledok,
 ) -> Result<(), String> {
@@ -286,6 +305,7 @@ fn prehraj_vnutro(
         &mut snimky,
         &mut zvuk,
         &mut stat,
+        prikazy,
         (vw, vh),
         ciel,
         perioda,
@@ -332,6 +352,7 @@ fn slucka(
     snimky: &mut Snimky,
     zvuk: &mut Option<PrudZvuku>,
     stat: &mut StatZvuku,
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
     zdroj: (u32, u32),
     ciel: (u32, u32, u32, u32),
     perioda: i64,
@@ -350,9 +371,64 @@ fn slucka(
     let mut posledne_meranie = Instant::now();
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
     let mut posledna_udalost = Instant::now();
+    // pauza zariadenia zvuku, ktoré pauzu nevie: po pokračovaní posun na to isté miesto
+    let mut pauza_bez_zvuku: Option<i64> = None;
     loop {
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
+        }
+        // 0. príkazy ovládača (A8)
+        while let Some(pr) = prikazy() {
+            let t = sys::monotonny_ns();
+            let st = p.stav(t);
+            let pr = match pr {
+                Prikaz::PauzaAleboPokracuj if st.pauza => Prikaz::Pokracuj,
+                Prikaz::PauzaAleboPokracuj => Prikaz::Pauza,
+                x => x,
+            };
+            let posun_na = match pr {
+                Prikaz::Stop => return Ok(()),
+                Prikaz::Pauza if !st.pauza => {
+                    p.pauza(t);
+                    v.pauz += 1;
+                    if let Some(z) = zvuk.as_mut()
+                        && !z.pauza(true)
+                    {
+                        pauza_bez_zvuku = st.cas_ns;
+                    }
+                    None
+                }
+                Prikaz::Pokracuj if st.pauza => {
+                    p.pokracuj(t);
+                    match pauza_bez_zvuku.take() {
+                        Some(c) => Some(c),
+                        None => {
+                            if let Some(z) = zvuk.as_mut() {
+                                z.pauza(false);
+                            }
+                            None
+                        }
+                    }
+                }
+                Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
+                _ => None,
+            };
+            if let Some(ciel_ns) = posun_na {
+                let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
+                v.posunov += 1;
+                for id in r.uvolni {
+                    if let Some(i) = drzane.remove(&id) {
+                        d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
+                    }
+                }
+                d.vyprazdni().map_err(|e| format!("dekodér (posun): {e}"))?;
+                if let Some(z) = zvuk.as_mut() {
+                    z.zahod();
+                }
+                cakajuci = None;
+                koniec_toku = false;
+                koniec_dekodera = false;
+            }
         }
         // 1. pakety do dekodéra – kým má voľné buffre
         while !koniec_toku && let Some((i, pamat)) = d.volny_vstup() {
@@ -549,6 +625,8 @@ enum Faza {
         pid: u32,
         riadky: std::sync::mpsc::Receiver<String>,
         od: Instant,
+        /// A8: príkazy ovládača prehrávaču (riadky na jeho štandardný vstup).
+        prikazy: Option<std::process::ChildStdin>,
     },
     /// Prehrávač skončil – obrazovka sa vezme späť o chvíľu (jadro ju uvoľní až po zavretí všetkých jeho súborov;
     /// koniec výstupu môže prísť skôr).
@@ -596,14 +674,16 @@ impl Riadenie {
                 }
             },
             Faza::Uvolnena => match spusti_prehravac() {
-                Ok((pid, riadky)) => (Faza::Bezi { pid, riadky, od: Instant::now() }, Krok::Nic),
+                Ok((pid, riadky, prikazy)) => {
+                    (Faza::Bezi { pid, riadky, od: Instant::now(), prikazy: Some(prikazy) }, Krok::Nic)
+                }
                 Err(e) => {
                     crate::aktualizacia::hybrid_bezi(false);
                     h.push(format!("film (A6): prehrávač sa nespustil – {e}"));
                     (Faza::Hotovo, Krok::ObnovObrazovku)
                 }
             },
-            Faza::Bezi { pid, riadky, od } => {
+            Faza::Bezi { pid, riadky, od, prikazy } => {
                 let mut koniec = false;
                 loop {
                     match riadky.try_recv() {
@@ -626,7 +706,7 @@ impl Riadenie {
                 if koniec {
                     (Faza::Konci { od: Instant::now() }, Krok::Nic)
                 } else {
-                    (Faza::Bezi { pid, riadky, od }, Krok::Nic)
+                    (Faza::Bezi { pid, riadky, od, prikazy }, Krok::Nic)
                 }
             }
             Faza::Konci { od } if od.elapsed() < Duration::from_millis(500) => {
@@ -643,6 +723,31 @@ impl Riadenie {
     }
 }
 
+impl Riadenie {
+    /// A8: tlačidlo ovládača televízora (CEC) počas filmu.
+    pub fn tlacidlo_cec(&mut self, kod: u8) {
+        if let Some(t) = crate::ovladac::z_cec(kod) {
+            self.tlacidlo(t);
+        }
+    }
+
+    /// A8: kláves diaľkového ovládača IR alebo klávesnice (`KEY_*`) počas filmu.
+    pub fn klaves(&mut self, kod: u16) {
+        if let Some(t) = crate::ovladac::z_klavesu(kod) {
+            self.tlacidlo(t);
+        }
+    }
+
+    fn tlacidlo(&mut self, t: crate::ovladac::Tlacidlo) {
+        use std::io::Write;
+        if let Faza::Bezi { prikazy: Some(v), .. } = &mut self.faza
+            && let Some(p) = crate::ovladac::prikaz_filmu(t)
+        {
+            let _ = writeln!(v, "{}", crate::ovladac::riadok(p));
+        }
+    }
+}
+
 /// Je čím prehrávať? Skúšobný film v systéme v pamäti a dekodér pre jeho tok.
 fn pripravena_skuska() -> Result<(), String> {
     if !Path::new(SKUSOBNY_FILM).is_file() {
@@ -656,17 +761,20 @@ fn pripravena_skuska() -> Result<(), String> {
 }
 
 /// Spustí `klic --prehraj` ako samostatný proces; riadky jeho výstupu chodia cez kanál (koniec = odpojený kanál).
-fn spusti_prehravac() -> std::io::Result<(u32, std::sync::mpsc::Receiver<String>)> {
+type Prehravac = (u32, std::sync::mpsc::Receiver<String>, std::process::ChildStdin);
+
+fn spusti_prehravac() -> std::io::Result<Prehravac> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     let mut dieta = Command::new("/proc/self/exe")
         .args(["--prehraj", SKUSOBNY_FILM, "--sekund", &SKUSKA_S.to_string()])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let pid = dieta.id();
     let vystup = dieta.stdout.take().ok_or_else(|| std::io::Error::other("bez výstupu"))?;
+    let vstup = dieta.stdin.take().ok_or_else(|| std::io::Error::other("bez vstupu"))?;
     let (tx, rx) = std::sync::mpsc::channel();
     // proces po skončení pozbiera zber procesov správcu systému (R154) – tu sa naň nečaká
     std::thread::Builder::new().name("prehravac-vystup".into()).spawn(move || {
@@ -676,7 +784,7 @@ fn spusti_prehravac() -> std::io::Result<(u32, std::sync::mpsc::Receiver<String>
             }
         }
     })?;
-    Ok((pid, rx))
+    Ok((pid, rx, vstup))
 }
 
 /// Štvorznak NV12 v jednej rovine (bcm2835-codec).
