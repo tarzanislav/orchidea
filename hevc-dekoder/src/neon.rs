@@ -80,18 +80,37 @@ fn znamienka_hevc<const N: usize>(koef: &[i16; N]) -> bool {
         && koef.iter().zip(zaporne).all(|(&c, &z)| c.unsigned_abs() <= 255 && if z { c <= 0 } else { c >= 0 })
 }
 
+/// Koeficienty filtra interpolácie pripravené raz na blok (pred slučkou riadkov). Pri vzore znamienok HEVC
+/// ([`znamienka_hevc`]) aj |c| ako 8-bitové vektory: UMLAL/UMLSL nemajú pre 8 bitov tvar s prvkom vektora, bez
+/// prípravy by prekladač skladal 8 vektorov v každom riadku znova (načítanie, zmena znamienka, DUP).
+#[derive(Clone, Copy)]
+pub struct Filter<'a, const N: usize> {
+    pub koef: &'a [i16; N],
+    u8_cesta: bool,
+    abs: [uint8x8_t; N],
+}
+
+/// Pripraví koeficienty filtra pre jadrá interpolácie (pozri [`Filter`]).
+#[inline(always)]
+pub fn filter<const N: usize>(koef: &[i16; N]) -> Filter<'_, N> {
+    // SAFETY: len aritmetika v registroch.
+    let abs = std::array::from_fn(|k| unsafe { vdup_n_u8(koef[k].unsigned_abs() as u8) });
+    Filter { koef, u8_cesta: znamienka_hevc(koef), abs }
+}
+
 /// Súčet vodorovného filtra N bodov pre 8 dráh zo 16 vzoriek `v` (dráha j = Σ_k koef[k] · v[j + k], i16).
-/// `u8_cesta` (koeficienty podľa [`znamienka_hevc`]): násobenie priamo 8-bitových vzoriek s |c| (UMULL, UMLAL,
+/// Pri vzore znamienok HEVC ([`Filter`]): násobenie priamo 8-bitových vzoriek s |c| (UMULL, UMLAL,
 /// UMLSL na 64-bitových vektoroch, posuny EXT tiež 64-bitové) – na Cortex-A53 bez rozširovania na 16 bitov
 /// a bez 128-bitových posunov; súčet sa počíta modulo 2^16, skutočná hodnota (−6 120 … 22 440) je v i16, teda
 /// výsledok je bitovo rovnaký. Inak rozšírenie na i16 a násobenie so znamienkom.
 #[inline(always)]
-fn vodorovne_drahy<const N: usize>(v: uint8x16_t, koef: &[i16; N], u8_cesta: bool) -> int16x8_t {
+fn vodorovne_drahy<const N: usize>(v: uint8x16_t, f: &Filter<'_, N>) -> int16x8_t {
+    let koef = f.koef;
     // SAFETY: len aritmetika v registroch.
     unsafe {
-        if u8_cesta {
+        if f.u8_cesta {
             let (lo, hi) = (vget_low_u8(v), vget_high_u8(v));
-            let k = |i: usize| vdup_n_u8(koef[i % N].unsigned_abs() as u8);
+            let k = |i: usize| f.abs[i % N];
             let s = if N == 8 {
                 let mut s = vmull_u8(vext_u8::<3>(lo, hi), k(3));
                 s = vmlal_u8(s, vext_u8::<4>(lo, hi), k(4));
@@ -128,57 +147,55 @@ fn vodorovne_drahy<const N: usize>(v: uint8x16_t, koef: &[i16; N], u8_cesta: boo
 /// Vodorovný filter N bodov (N = 4 alebo 8) pre 8 bitov: `ciel[i] = Σ_k koef[k] · zdroj[i + k] − odcitaj`
 /// v i16 modulo 2^16 (ako [`vodorovne8_skalarne`]). Po 8 vzorkách, zvyšok 4 vzoriek (farba blokov 8 × 8) tiež
 /// vektorom, menej ako 4 skalárne. `zdroj` môže byť dlhší ako w + N − 1 (zvyšok roviny) – číta sa priamo.
-pub fn vodorovne8<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
+pub fn vodorovne8<const N: usize>(zdroj: &[Vzorka], f: &Filter<'_, N>, ciel: &mut [i16], odcitaj: i16) {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
         let odc = vdupq_n_s16(odcitaj);
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), f);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1q_s16(ciel.as_mut_ptr().add(i), vsubq_s16(s, odc)) };
             i += 8;
         }
         if i + 4 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), f);
             // SAFETY: i + 4 ≤ w = ciel.len() – zapíšu sa 4 hodnoty.
             unsafe { vst1_s16(ciel.as_mut_ptr().add(i), vget_low_s16(vsubq_s16(s, odc))) };
             i += 4;
         }
         if i < w {
-            vodorovne8_skalarne(&zdroj[i..], koef, &mut ciel[i..], odcitaj);
+            vodorovne8_skalarne(&zdroj[i..], f.koef, &mut ciel[i..], odcitaj);
         }
     }
 }
 
 /// Zvislý filter N bodov zo vzoriek pre 8 bitov: `ciel[i] = Σ_k koef[k] · riadky[k][i] − odcitaj` v i16
 /// modulo 2^16 (ako [`zvislo8_skalarne`]); zvyšok 4 vzoriek vektorom, menej ako 4 skalárne.
-pub fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
+pub fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], f: &Filter<'_, N>, ciel: &mut [i16], odcitaj: i16) {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w), "HEVC: krátky riadok zdroja");
         let odc = vdupq_n_s16(odcitaj);
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = zvislo_drahy(riadky, koef, i, false, u8_cesta);
+            let s = zvislo_drahy(riadky, f, i, false);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1q_s16(ciel.as_mut_ptr().add(i), vsubq_s16(s, odc)) };
             i += 8;
         }
         if i + 4 <= w {
-            let s = zvislo_drahy(riadky, koef, i, true, u8_cesta);
+            let s = zvislo_drahy(riadky, f, i, true);
             // SAFETY: i + 4 ≤ w = ciel.len() – zapíšu sa 4 hodnoty.
             unsafe { vst1_s16(ciel.as_mut_ptr().add(i), vget_low_s16(vsubq_s16(s, odc))) };
             i += 4;
         }
         if i < w {
             let zvysok: [&[Vzorka]; N] = std::array::from_fn(|k| &riadky[k][i..]);
-            zvislo8_skalarne(&zvysok, koef, &mut ciel[i..], odcitaj);
+            zvislo8_skalarne(&zvysok, f.koef, &mut ciel[i..], odcitaj);
         }
     }
 }
@@ -342,52 +359,55 @@ fn nacitaj_pred(pred0: &[i16], i: usize, styri: bool) -> int16x8_t {
 }
 
 /// Jedna referencia, vodorovný filter (ako [`vodorovne8_jedna_skalarne`]).
-pub fn vodorovne8_jedna<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut [Vzorka]) {
+pub fn vodorovne8_jedna<const N: usize>(zdroj: &[Vzorka], f: &Filter<'_, N>, ciel: &mut [Vzorka]) {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), f);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), vqrshrun_n_s16::<6>(s)) };
             i += 8;
         }
         if i + 4 <= w {
-            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta)));
+            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(vodorovne_drahy(nacitaj_u8x16(zdroj, i), f)));
             i += 4;
         }
         if i < w {
-            vodorovne8_jedna_skalarne(&zdroj[i..], koef, &mut ciel[i..]);
+            vodorovne8_jedna_skalarne(&zdroj[i..], f.koef, &mut ciel[i..]);
         }
     }
 }
 
 /// Dve referencie, vodorovný filter druhej (ako [`vodorovne8_dve_skalarne`]).
-pub fn vodorovne8_dve<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], pred0: &[i16], ciel: &mut [Vzorka]) {
+pub fn vodorovne8_dve<const N: usize>(
+    zdroj: &[Vzorka],
+    f: &Filter<'_, N>,
+    pred0: &[i16],
+    ciel: &mut [Vzorka],
+) {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1 && pred0.len() >= w, "HEVC: krátky riadok zdroja");
         let posun = vdupq_n_s16(8192);
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta), posun);
+            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), f), posun);
             let v = dve_i16(nacitaj_pred(pred0, i, false), q);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), v) };
             i += 8;
         }
         if i + 4 <= w {
-            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta), posun);
+            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), f), posun);
             uloz4_u8(ciel, i, dve_i16(nacitaj_pred(pred0, i, true), q));
             i += 4;
         }
         if i < w {
-            vodorovne8_dve_skalarne(&zdroj[i..], koef, &pred0[i..w], &mut ciel[i..]);
+            vodorovne8_dve_skalarne(&zdroj[i..], f.koef, &pred0[i..w], &mut ciel[i..]);
         }
     }
 }
@@ -397,10 +417,9 @@ pub fn vodorovne8_dve<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], pred0: 
 #[inline(always)]
 fn zvislo_drahy<const N: usize>(
     riadky: &[&[Vzorka]; N],
-    koef: &[i16; N],
+    f: &Filter<'_, N>,
     i: usize,
     styri: bool,
-    u8_cesta: bool,
 ) -> int16x8_t {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
@@ -413,11 +432,11 @@ fn zvislo_drahy<const N: usize>(
                 unsafe { vld1_u8(riadky[k].as_ptr().add(i)) }
             }
         };
-        if u8_cesta {
+        if f.u8_cesta {
             // ako vodorovne_drahy: 8-bitové vzorky × |c| (UMLAL / UMLSL podľa vzoru znamienok), súčet modulo 2^16
             let mut s = vdupq_n_u16(0);
             for k in 0..N {
-                let c = vdup_n_u8(koef[k].unsigned_abs() as u8);
+                let c = f.abs[k];
                 let zaporny = if N == 8 { matches!(k, 0 | 2 | 5 | 7) } else { matches!(k, 0 | 3) };
                 s = if zaporny { vmlsl_u8(s, nacitaj(k), c) } else { vmlal_u8(s, nacitaj(k), c) };
             }
@@ -425,33 +444,32 @@ fn zvislo_drahy<const N: usize>(
         }
         let mut s = vdupq_n_s16(0);
         for k in 0..N {
-            s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(nacitaj(k))), koef[k]);
+            s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(nacitaj(k))), f.koef[k]);
         }
         s
     }
 }
 
 /// Jedna referencia, zvislý filter zo vzoriek (ako [`zvislo8_jedna_skalarne`]).
-pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &mut [Vzorka]) {
+pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], f: &Filter<'_, N>, ciel: &mut [Vzorka]) {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w), "HEVC: krátky riadok zdroja");
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = zvislo_drahy(riadky, koef, i, false, u8_cesta);
+            let s = zvislo_drahy(riadky, f, i, false);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), vqrshrun_n_s16::<6>(s)) };
             i += 8;
         }
         if i + 4 <= w {
-            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(zvislo_drahy(riadky, koef, i, true, u8_cesta)));
+            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(zvislo_drahy(riadky, f, i, true)));
             i += 4;
         }
         if i < w {
             let zvysok: [&[Vzorka]; N] = std::array::from_fn(|k| &riadky[k][i..]);
-            zvislo8_jedna_skalarne(&zvysok, koef, &mut ciel[i..]);
+            zvislo8_jedna_skalarne(&zvysok, f.koef, &mut ciel[i..]);
         }
     }
 }
@@ -459,7 +477,7 @@ pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], c
 /// Dve referencie, zvislý filter zo vzoriek pre druhú (ako [`zvislo8_dve_skalarne`]).
 pub fn zvislo8_dve<const N: usize>(
     riadky: &[&[Vzorka]; N],
-    koef: &[i16; N],
+    f: &Filter<'_, N>,
     pred0: &[i16],
     ciel: &mut [Vzorka],
 ) {
@@ -468,23 +486,22 @@ pub fn zvislo8_dve<const N: usize>(
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w) && pred0.len() >= w, "HEVC: krátky riadok zdroja");
         let posun = vdupq_n_s16(8192);
-        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, false, u8_cesta), posun);
+            let q = vaddq_s16(zvislo_drahy(riadky, f, i, false), posun);
             let v = dve_i16(nacitaj_pred(pred0, i, false), q);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), v) };
             i += 8;
         }
         if i + 4 <= w {
-            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, true, u8_cesta), posun);
+            let q = vaddq_s16(zvislo_drahy(riadky, f, i, true), posun);
             uloz4_u8(ciel, i, dve_i16(nacitaj_pred(pred0, i, true), q));
             i += 4;
         }
         if i < w {
             let zvysok: [&[Vzorka]; N] = std::array::from_fn(|k| &riadky[k][i..]);
-            zvislo8_dve_skalarne(&zvysok, koef, &pred0[i..w], &mut ciel[i..]);
+            zvislo8_dve_skalarne(&zvysok, f.koef, &pred0[i..w], &mut ciel[i..]);
         }
     }
 }
@@ -888,7 +905,7 @@ mod testy {
                 let z = bajty(n, w + N - 1 + navyse);
                 let odcitaj = if n.dalsie() & 1 == 0 { 0 } else { 8192 };
                 let (mut a, mut b) = (vec![0i16; w], vec![0i16; w]);
-                vodorovne8(&z, koef, &mut a, odcitaj);
+                vodorovne8(&z, &filter(koef), &mut a, odcitaj);
                 vodorovne8_skalarne(&z, koef, &mut b, odcitaj);
                 assert_eq!(a, b, "vodorovne N={N} w={w}");
 
@@ -900,7 +917,7 @@ mod testy {
                     })
                     .collect();
                 let r: [&[u8]; N] = std::array::from_fn(|k| riadky[k].as_slice());
-                zvislo8(&r, koef, &mut a, odcitaj);
+                zvislo8(&r, &filter(koef), &mut a, odcitaj);
                 zvislo8_skalarne(&r, koef, &mut b, odcitaj);
                 assert_eq!(a, b, "zvislo N={N} w={w}");
 
@@ -918,16 +935,16 @@ mod testy {
                 // spojené s predvoleným vážením (jedna aj dve referencie, aj celočíselný vektor)
                 let p0 = i16ky(n, w);
                 let (mut c, mut d) = (vec![0u8; w], vec![0u8; w]);
-                vodorovne8_jedna(&z, koef, &mut c);
+                vodorovne8_jedna(&z, &filter(koef), &mut c);
                 vodorovne8_jedna_skalarne(&z, koef, &mut d);
                 assert_eq!(c, d, "vodorovne jedna N={N} w={w}");
-                vodorovne8_dve(&z, koef, &p0, &mut c);
+                vodorovne8_dve(&z, &filter(koef), &p0, &mut c);
                 vodorovne8_dve_skalarne(&z, koef, &p0, &mut d);
                 assert_eq!(c, d, "vodorovne dve N={N} w={w}");
-                zvislo8_jedna(&r, koef, &mut c);
+                zvislo8_jedna(&r, &filter(koef), &mut c);
                 zvislo8_jedna_skalarne(&r, koef, &mut d);
                 assert_eq!(c, d, "zvislo jedna N={N} w={w}");
-                zvislo8_dve(&r, koef, &p0, &mut c);
+                zvislo8_dve(&r, &filter(koef), &p0, &mut c);
                 zvislo8_dve_skalarne(&r, koef, &p0, &mut d);
                 assert_eq!(c, d, "zvislo dve N={N} w={w}");
                 // medzivýsledky prvého stupňa pri 8 bitoch ležia v −6 120 … 22 440 – v tomto rozsahu sa predSamples
