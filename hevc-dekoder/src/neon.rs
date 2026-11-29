@@ -1093,62 +1093,17 @@ pub fn rekonstruuj_tb(
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Prednačítanie riadkov referencie (len rada pamäťovému systému – výsledok dekódovania nemení)
-// ---------------------------------------------------------------------------------------------------------
+// Prednačítanie riadkov referencie: spoločné pre 8 aj 10 bitov (`crate::prednacitanie`).
+pub const MA_PREDNACITANIE: bool = crate::prednacitanie::MA;
 
-/// Toto jadro existuje (pozri [`prednacitaj_riadky`]).
-pub const MA_PREDNACITANIE: bool = true;
-
-/// PRFM PLDL1KEEP na adresu `p`.
-#[inline(always)]
-fn prfm(p: *const Vzorka) {
-    // SAFETY: PRFM je len rada pamäťovému systému – nečíta do registra, nemení pamäť ani príznaky a nevyvolá
-    // výnimku ani pri neplatnej adrese (ARM ARM, C6.2.248); adresa je navyše z platného rezu.
-    unsafe {
-        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
-    };
-}
-
-/// Prednačíta `riadkov` riadkov po `dlzka` vzoriek od stĺpca `od` z pásu `data` s krokom `krok` (pozri
-/// [`prednacitaj_riadky`]).
 #[inline]
 pub fn prednacitaj_pas(data: &[Vzorka], krok: usize, od: usize, dlzka: usize, riadkov: usize) {
-    if dlzka == 0 || riadkov == 0 {
-        return;
-    }
-    let posledny = (riadkov - 1) * krok + od + dlzka - 1;
-    assert!(posledny < data.len());
-    for j in 0..riadkov {
-        let a = &data[j * krok + od] as *const Vzorka;
-        let b = &data[j * krok + od + dlzka - 1] as *const Vzorka;
-        prfm(a);
-        if (a as usize) >> 6 != (b as usize) >> 6 {
-            prfm(b);
-        }
-    }
+    crate::prednacitanie::pas(data, krok, od, dlzka, riadkov);
 }
 
-/// Prednačíta prvých `dlzka` vzoriek každého riadka (riadky referenčnej oblasti bloku). Cortex-A53 je in-order:
-/// pri čítaní riadkov po jednom čaká na každý chýbajúci riadok vyrovnávacej pamäte zvlášť; rady PRFM pre celú
-/// oblasť vopred nechajú pamäť načítavať viac riadkov naraz.
 #[inline]
 pub fn prednacitaj_riadky(riadky: &[&[Vzorka]], dlzka: usize) {
-    if dlzka == 0 {
-        return;
-    }
-    for r in riadky {
-        if r.is_empty() {
-            continue;
-        }
-        let posledna = (dlzka - 1).min(r.len() - 1);
-        let (a, b) = (&r[0] as *const Vzorka, &r[posledna] as *const Vzorka);
-        prfm(a);
-        // druhý riadok vyrovnávacej pamäte (64 B), ak ho oblasť zasahuje
-        if (a as usize) >> 6 != (b as usize) >> 6 {
-            prfm(b);
-        }
-    }
+    crate::prednacitanie::riadky(riadky, dlzka);
 }
 
 #[cfg(test)]

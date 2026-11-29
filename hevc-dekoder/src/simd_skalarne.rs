@@ -153,11 +153,16 @@ pub fn rekonstruuj_tb(
     unreachable!("HEVC: jadro transformácie bez SIMD sa nevolá (MA_TRANSFORMACIU = false)");
 }
 
-/// Prednačítanie riadkov referencie tu nie je (rada procesoru – výsledok by nezmenila).
-pub const MA_PREDNACITANIE: bool = false;
+/// Prednačítanie riadkov referencie: spoločné pre 8 aj 10 bitov (`crate::prednacitanie`; na aarch64 PRFM aj
+/// pre 10 bitov, inde prázdne).
+pub const MA_PREDNACITANIE: bool = crate::prednacitanie::MA;
 
 #[inline]
-pub fn prednacitaj_riadky(_riadky: &[&[Vzorka]], _dlzka: usize) {}
+pub fn prednacitaj_riadky(riadky: &[&[Vzorka]], dlzka: usize) {
+    crate::prednacitanie::riadky(riadky, dlzka);
+}
 
 #[inline]
-pub fn prednacitaj_pas(_data: &[Vzorka], _krok: usize, _od: usize, _dlzka: usize, _riadkov: usize) {}
+pub fn prednacitaj_pas(data: &[Vzorka], krok: usize, od: usize, dlzka: usize, riadkov: usize) {
+    crate::prednacitanie::pas(data, krok, od, dlzka, riadkov);
+}
