@@ -45,6 +45,12 @@ def main():
     print(f"- {'✅' if kiosk and weston else '❌'} Weston s kiosk-shell")
     if not (kiosk and weston):
         chyby.append("weston")
+    # R415: dátový obraz vytvára spúšťač nástrojom mke2fs z obrazu (zavádzač glibc z obrazu)
+    mke2fs = os.path.isfile(os.path.join(koren, "usr/sbin/mke2fs")) or os.path.isfile(os.path.join(koren, "sbin/mke2fs"))
+    zavadzac = os.path.isfile(os.path.join(koren, "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"))
+    print(f"- {'✅' if mke2fs and zavadzac else '❌'} mke2fs a zavádzač glibc (dátový obraz, R415)")
+    if not (mke2fs and zavadzac):
+        chyby.append("mke2fs")
     # Mesa
     dri = sorted(os.path.basename(p) for p in glob.glob(os.path.join(lib, "dri/*_dri.so")))
     for o in ("vc4", "v3d", "panfrost"):

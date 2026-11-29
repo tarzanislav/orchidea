@@ -2,7 +2,7 @@
 # Hybridný obraz – skúška spúšťača hybridu v správcovi systému (KLÍČ) v CI (vlákno F, F3, R400–R408).
 # Spustí `klic --hybrid` nad obrazom squashfs zo zostav.sh a skúšobnou vrstvou zo skuska.sh (VRSTVA=…) a overí:
 #   1. celý beh bez dátového obrazu – skuska_hybrid.sh vnútri (izolácia, DNS, súkromie, zväzok kľúčov, GTK + GL),
-#   2. dátový obraz ext4: zápis a ďalší štart (domov a zväzok kľúčov prežijú),
+#   2. dátový obraz ext4: vytvorí ho spúšťač (R415), zápis a ďalší štart (domov a zväzok kľúčov prežijú),
 #   3. koniec na žiadosť (SIGTERM aplikácii), 4. aplikácia ignoruje SIGTERM (po 5 s SIGKILL),
 #   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
 # a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
@@ -77,13 +77,16 @@ grep -o -e 'koreň pripravený .*' -e 'vstupy pre Weston .*' "$zaznam" | sed 's/
 upratane plny || true
 
 # --- 2. dátový obraz: zápis a ďalší štart -----------------------------------------------------------------------
+# R415: dátový obraz ešte nie je – vytvorí ho spúšťač (mke2fs z obrazu), druhý štart ho len pripojí
 data="$pracovny/data.img"
-truncate -s 128M "$data"
-mkfs.ext4 -q -F -L orchidea-data "$data"
-beh data-zapis 240 --data "$data" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh zapis
+rm -f "$data"
+beh data-zapis 240 --data "$data" --data-mb 128 --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh zapis
 k1=$kod; v1=$(grep -c '^VÝSLEDOK: OK' "$zaznam" || true)
+if ma "dátový obraz vytvorený za" && [ "$(stat -c %s "$data" 2> /dev/null)" = $((128 * 1024 * 1024)) ]; then
+  dobre "dátový obraz vytvoril spúšťač: $(grep -o 'dátový obraz vytvorený za [0-9]* s' "$zaznam") (128 MiB, mke2fs z obrazu)"
+else zle "vytvorenie dátového obrazu: $(grep -E 'dátový obraz|mke2fs|nespustil' "$zaznam" | tr '\n' ' ')"; fi
 upratane data-zapis || true
-beh data-citaj 240 --data "$data" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh citaj
+beh data-citaj 240 --data "$data" --data-mb 128 --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh citaj
 if [ "$k1" -eq 0 ] && [ "$v1" -eq 1 ] && [ "$kod" -eq 0 ] && ma "^OK: domov aj zväzok kľúčov prežili"; then
   dobre "dátový obraz ext4 (loop): domov a zväzok kľúčov prežili ďalší štart hybridu"
 else

@@ -30,3 +30,5 @@ fonts-dejavu-core
 locales
 # používateľ aplikácií (useradd)
 passwd
+# dátový obraz ext4 vytvára spúšťač hybridu nástrojom mke2fs (R415)
+e2fsprogs
