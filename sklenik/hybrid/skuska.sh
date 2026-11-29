@@ -4,8 +4,10 @@
 # (cesta aplikácií Flutter pre Linux). Behúň CI nemá grafický čip, preto Mesa kreslí softvérovo (llvmpipe).
 # Skúšobné balíky (Python s GObject, ukážky Mesa) idú len do prekrytia overlayfs nad koreňom: obraz squashfs
 # je v tej chvíli hotový a koreň ostáva nedotknutý. Spúšťať po zostav.sh (koreň vystup/koren).
-# Použitie: sudo sh sklenik/hybrid/skuska.sh <výstupný priečinok zostav.sh>
+# Použitie: sudo [VRSTVA=<priečinok>] sh sklenik/hybrid/skuska.sh <výstupný priečinok zostav.sh>
 #   → správa v Markdowne na štandardný výstup, podrobnosti na chybový výstup; chyba = kód 1.
+#   VRSTVA: po úspešnej skúške sa horná vrstva prekrytia (skúšobné balíky a skripty) presunie sem – skúška spúšťača
+#   hybridu v správcovi systému (KLÍČ, skuska_spustaca.sh, F3) ju použije ako skúšobnú vrstvu nad obrazom.
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "skuska.sh: treba root (chroot, mount)" >&2; exit 1; }
 vystup=$(cd "${1:?výstupný priečinok}" && pwd)
@@ -15,7 +17,7 @@ pracovny="$vystup/skuska"       # horná vrstva, pracovný priečinok overlayfs,
 k="$pracovny/koren"             # zlúčený koreň (obraz + skúšobné balíky)
 beh="/run/user/1000"            # XDG_RUNTIME_DIR používateľa aplikacia (tmpfs, 0700)
 suhrn="$pracovny/suhrn.md"
-skusobne="python3-gi gir1.2-gtk-3.0 mesa-utils"
+skusobne="python3-gi gir1.2-gtk-3.0 mesa-utils libsecret-tools"
 zaciatok=$(date +%s)
 weston_pid=""
 chyby=0
@@ -50,8 +52,16 @@ upratat() {
     [ "$kod" -ne 0 ] && [ "$chyby" -eq 0 ] && riadok "- ❌ skúška prerušená (kód $kod) – pozri záznam kroku"
     cat "$suhrn"
   fi
-  # zlúčený koreň už nie je pripojený → horná vrstva sa dá bezpečne zmazať (nikdy nie cez pripojenia)
-  if ! mountpoint -q "$k" 2>/dev/null; then rm -rf --one-file-system "$pracovny/horna" "$pracovny/praca"; fi
+  # zlúčený koreň už nie je pripojený → horná vrstva sa dá bezpečne presunúť alebo zmazať (nikdy nie cez pripojenia)
+  if ! mountpoint -q "$k" 2>/dev/null; then
+    if [ "$kod" -eq 0 ] && [ -n "${VRSTVA:-}" ]; then
+      rm -rf --one-file-system "$VRSTVA" "$pracovny/horna/var/cache/apt/archives"/*.deb
+      mv "$pracovny/horna" "$VRSTVA"
+      rm -rf --one-file-system "$pracovny/praca"
+    else
+      rm -rf --one-file-system "$pracovny/horna" "$pracovny/praca"
+    fi
+  fi
   exit "$kod"
 }
 
@@ -101,6 +111,7 @@ done
 po=$(ako_root dpkg-query -W -f='${Package}\n' | wc -l)
 install -d -m 0755 "$k/opt/skuska"
 install -m 0644 "$tu/skuska_gtk_gl.py" "$k/opt/skuska/skuska_gtk_gl.py"
+install -m 0755 "$tu/skuska_hybrid.sh" "$k/opt/skuska/skuska_hybrid.sh"
 
 # --- používateľ aplikacia: číselné skupiny z obrazu (video, render, input, audio) -------------------------------
 skupiny=$(awk -F: '$1=="video"||$1=="render"||$1=="input"||$1=="audio"{printf "%s%s", s, $3; s=","}' "$k/etc/group")

@@ -1,0 +1,1733 @@
+//! # Spúšťač hybridného obrazu (vlákno F, úloha F3 – `claude/hybrid-s2.md` 3.6)
+//!
+//! Hybridný obraz = ORCHIDEA OS s pribaleným oddielom knižníc (Debian 13 arm64) pre cudzie aplikácie: rovnaké jadro,
+//! správca systému (KLÍČ) ostáva procesom 1 a aplikáciu spúšťa sám. Tento modul je celý spúšťač:
+//!
+//! ```text
+//! správca systému (KLÍČ, PID 1) ──rúry──▶ klic --hybrid-pomocnik (root; vlastný priestor pripojení, UTS, IPC)
+//!    │ hlavná slučka beží ďalej          ├─ obraz squashfs (vlastný klient loop) + vrstvy + zmeny v tmpfs = overlay
+//!    │ (strážca teploty, strážny        ├─ vlastné /dev, /sys len na čítanie, /run, /tmp, domov z dátového obrazu
+//!    │  časovač, merania)                ├─ sprostredkovateľ DNS 127.0.0.1:53 (hlásenia pádov sa nepreložia)
+//!    │                                   ├─ cgroup v2 `orchidea-hybrid` (limit pamäti)
+//!    │                                   └─▶ klic --hybrid-relacia (proces 1 nového priestoru PID; chroot,
+//!    │                                        uid 1000) → dbus-daemon → gnome-keyring → Weston kiosk → aplikácia
+//!    └── správy: krok, pozor, beží, dns, pamäť, aplikácia, koniec
+//! ```
+//!
+//! Rozhodnutia vlákna F (R400–R408, `claude/hybrid-s2.md` časť 6):
+//! - **R400** spúšťač sú pomocné procesy samotného KLÍČA (`/proc/self/exe`) – KLÍČ nič nečaká, hlavná slučka beží
+//!   ďalej; riadenie a stav idú dvoma rúrami (zatvorená rúra riadenia = koniec hybridu).
+//! - **R401** vrstvy: obraz squashfs (súbor → zariadenie loop len na čítanie, AUTOCLEAR, priame čítanie bez
+//!   dvojitej vyrovnávacej pamäte; oddiel → priamo; priečinok → bind), nad ním ďalšie vrstvy len na čítanie
+//!   (súkromné doplnky – priečinok `vrstva/` dátového obrazu, F5; skúšobná vrstva v CI), zmeny v tmpfs;
+//!   všetko `nosuid`, `nodev`.
+//! - **R402** izolácia: menné priestory pripojení, mien (meno `orchidea`), IPC a procesov; sieť zdieľaná; chroot;
+//!   uid/gid 1000 a skupiny video, render, input, audio z obrazu; `no_new_privs`; **vlastné /dev** (tmpfs) len
+//!   s grafikou, vstupmi, zvukom, dekodérmi videa a `dma_heap` – **žiadne karty, USB kľúče ani vnútorná pamäť X96**;
+//!   vlastný /proc (len procesy hybridu), /sys len na čítanie.
+//! - **R403** cgroup v2 `orchidea-hybrid`: `memory.high` 80 %, `memory.max` 90 % pamäte, `memory.oom.group`
+//!   (pri nedostatku pamäti skončí celý hybrid naraz, KLÍČ nie) – hodnoty sú hypotéza, zmeria F7.
+//! - **R404** nič von: sprostredkovateľ DNS beží v pomocníkovi; **bez neho sa hybrid nespustí**; `/etc/resolv.conf`
+//!   → `127.0.0.1`; v zázname len zablokované domény hlásení pádov a počty (mená ostatných domén nie).
+//! - **R405** súkromie: nové náhodné `/etc/machine-id` pri každom štarte; výstup aplikácie do tmpfs (nie do záznamu
+//!   KLÍČA), heslo zväzku kľúčov v dátovom obraze mimo domova (root, 0600).
+//! - **R406** reťaz: D-Bus (relácia) → gnome-keyring (len tajomstvá, odomknutý heslom zariadenia) → Weston
+//!   v režime kiosku (DRM, `require-input=false`, výstup 1920×1080; v CI bez obrazovky) → aplikácia s aktuálnym
+//!   priečinkom `/tmp/aplikacia` na tmpfs (lokálne hlásenia pádov sa zahodia).
+//! - **R407** koniec: aplikácia skončí alebo KLÍČ požiada → SIGTERM aplikácii, po 5 s SIGKILL všetkým; pomocník po
+//!   10 s zabije reláciu (jadro zruší celý priestor PID); odpojenie v opačnom poradí, cgroup sa zmaže.
+//! - **R408** prvé zapojenie len cez `klic --hybrid …` (CI, ručná skúška) – hlavná slučka KLÍČA (pozastavenie
+//!   meraní a kreslenia, KMS, zvuk, ponuka na domovskej obrazovke TV (Domov)) v ďalšom kroku s vláknom A.
+
+use crate::sys;
+use std::ffi::{c_int, c_ulong};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+/// Pracovný priečinok pomocníka – pripojenia sú len v jeho priestore, v priestore KLÍČA ostane prázdny priečinok.
+const ZAKLAD: &str = "/run/sklenik/hybrid";
+const UID: u32 = 1000;
+const POUZIVATEL: &str = "aplikacia";
+const DOMOV: &str = "/home/aplikacia";
+const BEH: &str = "/run/user/1000";
+const WAYLAND: &str = "wayland-1";
+const MENO: &str = "orchidea";
+const CGROUP: &str = "orchidea-hybrid";
+const ADRESA_DNS: &str = "127.0.0.1:53";
+/// Aktuálny priečinok aplikácie (tmpfs) – databáza hlásení pádov sa po skončení zahodí (3.6, 3.9).
+const PRIECINOK_APLIKACIE: &str = "/tmp/aplikacia";
+/// R407: aplikácia dostane SIGTERM, po tomto čase všetko SIGKILL.
+const CAS_NA_UKONCENIE: Duration = Duration::from_secs(5);
+/// R407: pomocník po žiadosti o koniec počká na reláciu najviac toľko, potom ju zabije.
+const CAS_NA_RELACIU: Duration = Duration::from_secs(10);
+const MS_REMOUNT: c_ulong = 32;
+const NAJVIAC_NASTAVENIA: usize = 64 * 1024;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Nastavenie a správy
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Obrazovka hybridu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obrazovka {
+    /// Weston na KMS (krabička) – výstup HDMI v tomto režime.
+    Drm { sirka: u32, vyska: u32 },
+    /// Weston bez obrazovky (CI) – kreslí do pamäte.
+    BezObrazovky { sirka: u32, vyska: u32 },
+}
+
+impl Obrazovka {
+    fn do_textu(self) -> String {
+        match self {
+            Obrazovka::Drm { sirka, vyska } => format!("drm {sirka}x{vyska}"),
+            Obrazovka::BezObrazovky { sirka, vyska } => format!("bez {sirka}x{vyska}"),
+        }
+    }
+
+    fn z_textu(t: &str) -> Option<Obrazovka> {
+        let (druh, rozmer) = t.split_once(' ')?;
+        let (sirka, vyska) = rozmer_z_textu(rozmer)?;
+        match druh {
+            "drm" => Some(Obrazovka::Drm { sirka, vyska }),
+            "bez" => Some(Obrazovka::BezObrazovky { sirka, vyska }),
+            _ => None,
+        }
+    }
+}
+
+/// „1920x1080“ → (1920, 1080); rozmer 64–8192.
+pub fn rozmer_z_textu(t: &str) -> Option<(u32, u32)> {
+    let (s, v) = t.split_once('x')?;
+    let (s, v) = (s.parse::<u32>().ok()?, v.parse::<u32>().ok()?);
+    ((64..=8192).contains(&s) && (64..=8192).contains(&v)).then_some((s, v))
+}
+
+/// Čo a ako spustiť (od volajúceho – hlavná slučka KLÍČA alebo `klic --hybrid`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nastavenie {
+    /// obraz squashfs (súbor, oddiel alebo priečinok)
+    pub obraz: PathBuf,
+    /// ďalšie vrstvy len na čítanie nad obrazom (prvá je najvyššie)
+    pub vrstvy: Vec<PathBuf>,
+    /// dátový obraz ext4 (domov, nastavenia, súkromné doplnky – F5); `None` = domov len v pamäti
+    pub data: Option<PathBuf>,
+    /// program aplikácie (cesta v hybride) a jeho argumenty
+    pub program: Vec<String>,
+    /// ďalšie premenné prostredia aplikácie
+    pub prostredie: Vec<(String, String)>,
+    pub obrazovka: Obrazovka,
+    /// jazyk a znaková sada aplikácie (`LANG`)
+    pub jazyk: String,
+    /// číslo zvukovej karty HDMI (ALSA) – predvolené zariadenie aplikácie
+    pub karta_zvuku: Option<u32>,
+    /// výstup pomocníka, Westonu a aplikácie na chybový výstup (CI); inak sa zahodí (súkromie, R405)
+    pub zaznam: bool,
+}
+
+impl Nastavenie {
+    /// Predvolené: krabička (DRM 1920×1080), čeština (predvolený jazyk obrazovky TV), bez dátového obrazu.
+    pub fn novy(obraz: impl Into<PathBuf>, program: Vec<String>) -> Nastavenie {
+        Nastavenie {
+            obraz: obraz.into(),
+            vrstvy: Vec::new(),
+            data: None,
+            program,
+            prostredie: Vec::new(),
+            obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
+            jazyk: "cs_CZ.UTF-8".into(),
+            karta_zvuku: None,
+            zaznam: false,
+        }
+    }
+
+    fn do_textu(&self) -> io::Result<String> {
+        let mut r: Vec<(&str, String)> = vec![("obraz", cesta_text(&self.obraz)?)];
+        for v in &self.vrstvy {
+            r.push(("vrstva", cesta_text(v)?));
+        }
+        if let Some(d) = &self.data {
+            r.push(("data", cesta_text(d)?));
+        }
+        for p in &self.program {
+            r.push(("program", p.clone()));
+        }
+        for (k, v) in &self.prostredie {
+            r.push(("env", format!("{k}={v}")));
+        }
+        r.push(("obrazovka", self.obrazovka.do_textu()));
+        r.push(("jazyk", self.jazyk.clone()));
+        if let Some(k) = self.karta_zvuku {
+            r.push(("zvuk", k.to_string()));
+        }
+        if self.zaznam {
+            r.push(("zaznam", "1".into()));
+        }
+        riadky_do_textu(&r)
+    }
+
+    fn z_textu(t: &str) -> Result<Nastavenie, String> {
+        let mut n = Nastavenie::novy("", Vec::new());
+        let mut obraz = None;
+        for (k, v) in riadky_z_textu(t) {
+            match k.as_str() {
+                "obraz" => obraz = Some(PathBuf::from(v)),
+                "vrstva" => n.vrstvy.push(v.into()),
+                "data" => n.data = Some(v.into()),
+                "program" => n.program.push(v),
+                "env" => n.prostredie.push(premenna(&v)?),
+                "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
+                "jazyk" => n.jazyk = v,
+                "zvuk" => n.karta_zvuku = Some(v.parse().map_err(|_| format!("zlá zvuková karta „{v}“"))?),
+                "zaznam" => n.zaznam = v == "1",
+                _ => return Err(format!("neznáma položka nastavenia „{k}“")),
+            }
+        }
+        n.obraz = obraz.ok_or("chýba obraz")?;
+        if n.program.is_empty() {
+            return Err("chýba program aplikácie".into());
+        }
+        Ok(n)
+    }
+}
+
+fn premenna(v: &str) -> Result<(String, String), String> {
+    let (k, h) = v.split_once('=').ok_or(format!("premenná bez „=“: {v}"))?;
+    if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Err(format!("zlé meno premennej „{k}“"));
+    }
+    Ok((k.into(), h.into()))
+}
+
+fn cesta_text(p: &Path) -> io::Result<String> {
+    p.to_str().map(str::to_string).ok_or_else(|| neplatne("cesta nie je v UTF-8"))
+}
+
+fn neplatne(co: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, co.to_string())
+}
+
+/// Riadky `kľúč=hodnota` a prázdny riadok na konci (koniec nastavenia v rúre). Hodnota nesmie mať nový riadok.
+fn riadky_do_textu(r: &[(&str, String)]) -> io::Result<String> {
+    let mut t = String::new();
+    for (k, v) in r {
+        if v.contains(['\n', '\r', '\0']) {
+            return Err(neplatne("hodnota nastavenia obsahuje nový riadok alebo nulu"));
+        }
+        t.push_str(&format!("{k}={v}\n"));
+    }
+    t.push('\n');
+    Ok(t)
+}
+
+fn riadky_z_textu(t: &str) -> Vec<(String, String)> {
+    t.lines()
+        .filter(|r| !r.is_empty())
+        .map(|r| match r.split_once('=') {
+            Some((k, v)) => (k.to_string(), v.to_string()),
+            None => (r.to_string(), String::new()),
+        })
+        .collect()
+}
+
+/// Prečíta nastavenie z rúry po bajtoch až po prázdny riadok – nič za ním (riadenie) nezostane vo vyrovnávacej pamäti.
+fn precitaj_nastavenie(f: &mut File) -> io::Result<String> {
+    let mut b = Vec::new();
+    let mut z = [0u8; 1];
+    while !b.ends_with(b"\n\n") {
+        if b.len() > NAJVIAC_NASTAVENIA {
+            return Err(neplatne("nastavenie je príliš dlhé"));
+        }
+        if f.read(&mut z)? == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "nastavenie sa skončilo predčasne"));
+        }
+        if b.is_empty() && z[0] == b'\n' {
+            continue;
+        }
+        b.push(z[0]);
+    }
+    String::from_utf8(b).map_err(|_| neplatne("nastavenie nie je v UTF-8"))
+}
+
+/// Správa od pomocníka a relácie (jeden riadok textu).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sprava {
+    /// postup štartu (pre záznam)
+    Krok(String),
+    /// niečo nefunguje naplno, hybrid beží ďalej
+    Pozor(String),
+    /// aplikácia beží
+    Bezi,
+    /// zablokovaná otázka na doménu hlásení pádov (súkromný záznam – R404)
+    ZablokovaneDns(String),
+    /// súčty sprostredkovateľa DNS na konci
+    Dns { zablokovane: u64, preposlane: u64, bez_odpovede: u64 },
+    /// najviac použitej pamäti hybridu (bajty) a počet zásahov pri nedostatku pamäti
+    Pamat { najviac: u64, oom: u64 },
+    /// aplikácia skončila s kódom (128 + signál); `poziadane` = na žiadosť KLÍČA
+    Aplikacia { kod: i32, poziadane: bool },
+    /// pomocník skončil – po tejto správe už nič nepríde
+    Koniec { kod: i32, dovod: String },
+}
+
+impl Sprava {
+    fn do_riadka(&self) -> String {
+        let jeden = |s: &str| s.replace(['\n', '\r'], " ");
+        match self {
+            Sprava::Krok(t) => format!("krok {}", jeden(t)),
+            Sprava::Pozor(t) => format!("pozor {}", jeden(t)),
+            Sprava::Bezi => "bezi".into(),
+            Sprava::ZablokovaneDns(d) => format!("dns-blok {}", jeden(d)),
+            Sprava::Dns { zablokovane, preposlane, bez_odpovede } => {
+                format!("dns {zablokovane} {preposlane} {bez_odpovede}")
+            }
+            Sprava::Pamat { najviac, oom } => format!("pamat {najviac} {oom}"),
+            Sprava::Aplikacia { kod, poziadane } => format!("aplikacia {kod} {}", u8::from(*poziadane)),
+            Sprava::Koniec { kod, dovod } => format!("koniec {kod} {}", jeden(dovod)),
+        }
+    }
+
+    fn z_riadka(r: &str) -> Option<Sprava> {
+        let (druh, zvysok) = r.split_once(' ').unwrap_or((r, ""));
+        let cisla: Vec<i64> = zvysok.split(' ').filter_map(|c| c.parse().ok()).collect();
+        Some(match druh {
+            "krok" => Sprava::Krok(zvysok.into()),
+            "pozor" => Sprava::Pozor(zvysok.into()),
+            "bezi" => Sprava::Bezi,
+            "dns-blok" => Sprava::ZablokovaneDns(zvysok.into()),
+            "dns" if cisla.len() == 3 => Sprava::Dns {
+                zablokovane: cisla[0] as u64,
+                preposlane: cisla[1] as u64,
+                bez_odpovede: cisla[2] as u64,
+            },
+            "pamat" if cisla.len() == 2 => Sprava::Pamat { najviac: cisla[0] as u64, oom: cisla[1] as u64 },
+            "aplikacia" if cisla.len() == 2 => {
+                Sprava::Aplikacia { kod: cisla[0] as i32, poziadane: cisla[1] == 1 }
+            }
+            "koniec" => {
+                let (kod, dovod) = zvysok.split_once(' ').unwrap_or((zvysok, ""));
+                Sprava::Koniec { kod: kod.parse().ok()?, dovod: dovod.into() }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Text pre záznam správcu systému a pre CI.
+    pub fn popis(&self) -> String {
+        match self {
+            Sprava::Krok(t) => t.clone(),
+            Sprava::Pozor(t) => format!("POZOR: {t}"),
+            Sprava::Bezi => "aplikácia beží".into(),
+            Sprava::ZablokovaneDns(d) => format!("zablokované (hlásenia pádov): {d}"),
+            Sprava::Dns { zablokovane, preposlane, bez_odpovede } => format!(
+                "sprostredkovateľ DNS: zablokované {zablokovane}, preposlané {preposlane}, bez odpovede {bez_odpovede}"
+            ),
+            Sprava::Pamat { najviac, oom } => format!(
+                "pamäť hybridu: najviac {} MB{}",
+                najviac / (1024 * 1024),
+                if *oom > 0 { format!(", nedostatok pamäti {oom}×") } else { String::new() }
+            ),
+            Sprava::Aplikacia { kod, poziadane } => {
+                format!("aplikácia skončila kódom {kod}{}", if *poziadane { " (na žiadosť)" } else { "" })
+            }
+            Sprava::Koniec { kod, dovod } => format!("hybrid skončil (kód {kod}): {dovod}"),
+        }
+    }
+}
+
+fn posli(s: &Sprava) {
+    // jeden riadok naraz – Stdout je LineWriter, zápis do rúry ≤ PIPE_BUF je celistvý
+    let mut o = io::stdout().lock();
+    let _ = writeln!(o, "{}", s.do_riadka());
+    let _ = o.flush();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Strana správcu systému (KLÍČ): spustenie, správy, koniec – nič neblokuje
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Bežiaci hybrid. Zánik = žiadosť o koniec (zatvorí sa rúra riadenia).
+#[derive(Debug)]
+pub struct Beh {
+    pomocnik: Child,
+    riadenie: Option<ChildStdin>,
+    spravy: mpsc::Receiver<Sprava>,
+    skoncil: bool,
+}
+
+impl Beh {
+    /// Spustí pomocníka (`/proc/self/exe --hybrid-pomocnik`) a odovzdá mu nastavenie. Vráti hneď.
+    pub fn spusti(n: &Nastavenie) -> io::Result<Beh> {
+        let text = n.do_textu()?;
+        let mut pomocnik = Command::new("/proc/self/exe")
+            .arg("--hybrid-pomocnik")
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(if n.zaznam { Stdio::inherit() } else { Stdio::null() })
+            .spawn()?;
+        let mut riadenie = pomocnik.stdin.take();
+        if let Some(r) = riadenie.as_mut() {
+            r.write_all(text.as_bytes())?;
+            r.flush()?;
+        }
+        let vystup = pomocnik.stdout.take().ok_or_else(|| io::Error::other("bez výstupu pomocníka"))?;
+        let (tx, spravy) = mpsc::channel();
+        std::thread::Builder::new().name("hybrid-spravy".into()).spawn(move || {
+            let mut koniec = false;
+            for r in BufReader::new(vystup).lines() {
+                let Ok(r) = r else { break };
+                if let Some(s) = Sprava::z_riadka(&r) {
+                    koniec |= matches!(s, Sprava::Koniec { .. });
+                    if tx.send(s).is_err() {
+                        return;
+                    }
+                }
+            }
+            if !koniec {
+                let _ = tx.send(Sprava::Koniec { kod: -1, dovod: "pomocník skončil bez správy".into() });
+            }
+        })?;
+        Ok(Beh { pomocnik, riadenie, spravy, skoncil: false })
+    }
+
+    /// Nové správy bez čakania.
+    pub fn spravy(&mut self) -> Vec<Sprava> {
+        let v: Vec<Sprava> = self.spravy.try_iter().collect();
+        self.skoncil |= v.iter().any(|s| matches!(s, Sprava::Koniec { .. }));
+        v
+    }
+
+    /// Počká na ďalšiu správu najviac `cas`.
+    pub fn cakaj(&mut self, cas: Duration) -> Option<Sprava> {
+        let s = self.spravy.recv_timeout(cas).ok();
+        self.skoncil |= matches!(s, Some(Sprava::Koniec { .. }));
+        s
+    }
+
+    /// Počká, kým pomocník naozaj skončí (len mimo PID 1 – tam ho zozbiera hlavná slučka).
+    pub fn pockaj_na_pomocnika(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.riadenie.take();
+        self.pomocnik.wait()
+    }
+
+    /// Prišla už správa „koniec“?
+    pub fn skoncil(&self) -> bool {
+        self.skoncil
+    }
+
+    /// Požiada o koniec (R407): aplikácia dostane SIGTERM, po 5 s všetko SIGKILL; potom príde správa „koniec“.
+    pub fn ukonci(&mut self) {
+        if let Some(mut r) = self.riadenie.take() {
+            let _ = r.write_all(b"koniec\n");
+        }
+    }
+}
+
+impl Drop for Beh {
+    fn drop(&mut self) {
+        self.ukonci();
+        // ako PID 1 ho môže zozbierať aj hlavná slučka (zber procesov) – chyba ECHILD je tu v poriadku
+        let _ = self.pomocnik.try_wait();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pomocník: priestory, pripojenia, DNS, cgroup, relácia, upratanie
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `klic --hybrid-pomocnik` – nastavenie na štandardnom vstupe, správy na štandardný výstup.
+pub fn pomocnik() -> i32 {
+    let vysledok = (|| -> io::Result<i32> {
+        let mut vstup = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        let n = Nastavenie::z_textu(&precitaj_nastavenie(&mut vstup)?).map_err(|e| neplatne(&e))?;
+        beh_pomocnika(&n, vstup)
+    })();
+    match vysledok {
+        Ok(kod) => kod,
+        Err(e) => {
+            posli(&Sprava::Koniec { kod: -1, dovod: format!("hybrid sa nespustil: {e}") });
+            1
+        }
+    }
+}
+
+fn beh_pomocnika(n: &Nastavenie, mut vstup: File) -> io::Result<i32> {
+    if sys::ucinny_pouzivatel() != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "pomocník hybridu potrebuje práva roota",
+        ));
+    }
+    let _ = sys::skonci_s_rodicom();
+    over_jadro(n.data.is_some())?;
+    // vlákno DNS ešte pred novým priestorom PID: po unshare(CLONE_NEWPID) jadro nové vlákna nedovolí (EINVAL –
+    // vlákno by bolo v inom priestore PID než zvyšok procesu); vlákno ostáva v priestore pripojení KLÍČA, sieť je
+    // spoločná
+    let dns = Dns::spusti()?;
+    // vlastné priestory pripojení, mien a IPC; prvý potomok (relácia) bude procesom 1 nového priestoru PID
+    sys::oddel_priestory(sys::CLONE_NEWNS | sys::CLONE_NEWUTS | sys::CLONE_NEWIPC | sys::CLONE_NEWPID)?;
+    sys::nastav_meno(MENO)?;
+    sys::pripoj_volby("none", "/", "", sys::MS_REC | sys::MS_PRIVATE, None)?;
+    let vysledok = pripravene_a_spustene(n, &mut vstup, &dns);
+    // správa „koniec“ až po odpojení – KLÍČ po nej smie hneď spustiť ďalší hybrid
+    for p in odpoj_pod(ZAKLAD) {
+        posli(&Sprava::Pozor(p));
+    }
+    let _ = fs::remove_dir(ZAKLAD);
+    let (kod, dovod, v_poriadku) = vysledok?;
+    posli(&Sprava::Koniec { kod, dovod });
+    Ok(if v_poriadku { 0 } else { 1 })
+}
+
+fn over_jadro(data: bool) -> io::Result<()> {
+    let fs_jadra = fs::read_to_string("/proc/filesystems").unwrap_or_default();
+    let ma = |t: &str| fs_jadra.lines().any(|r| r.split_whitespace().last() == Some(t));
+    let mut chyba: Vec<&str> =
+        ["squashfs", "overlay", "tmpfs", "devpts"].into_iter().filter(|t| !ma(t)).collect();
+    if data && !ma("ext4") {
+        chyba.push("ext4");
+    }
+    if chyba.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("jadro nemá súborové systémy {}", chyba.join(", "))))
+    }
+}
+
+/// Pripojenia, koreň, cgroup, DNS, relácia a čakanie na ňu → (kód aplikácie, dôvod konca, v poriadku).
+fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Result<(i32, String, bool)> {
+    let pamat_kb = celkova_pamat_kb().unwrap_or(1024 * 1024);
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(ZAKLAD)?;
+    sys::pripoj_volby("tmpfs", ZAKLAD, "tmpfs", sys::MS_NOSUID | sys::MS_NODEV, Some("mode=0755,size=40%"))?;
+    let z = |s: &str| format!("{ZAKLAD}/{s}");
+    for d in ["obraz", "zmeny/horna", "zmeny/praca", "koren", "data"] {
+        fs::DirBuilder::new().recursive(true).mode(0o755).create(z(d))?;
+    }
+    let ro = sys::MS_RDONLY | sys::MS_NOSUID | sys::MS_NODEV;
+    let mut nizsie = Vec::new();
+
+    // dátový obraz (domov, heslo zväzku, súkromné doplnky vo `vrstva/`)
+    let mut heslo = None;
+    if let Some(d) = &n.data {
+        let kde = pripoj_obraz(d, &z("data"), "ext4", sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOATIME)?;
+        posli(&Sprava::Krok(format!("dátový obraz pripojený ({kde})")));
+        fs::DirBuilder::new().mode(0o700).recursive(true).create(z("data/domov"))?;
+        chown(z("data/domov"), Some(UID), Some(UID))?;
+        fs::DirBuilder::new().mode(0o700).recursive(true).create(z("data/.orchidea"))?;
+        heslo = Some(heslo_zvazku(Path::new(&z("data/.orchidea/heslo-zvazku")))?);
+        if Path::new(&z("data/vrstva")).is_dir() {
+            nizsie.push(z("data/vrstva"));
+            posli(&Sprava::Krok("súkromné doplnky z dátového obrazu (vrstva)".into()));
+        }
+    }
+    for (i, v) in n.vrstvy.iter().enumerate() {
+        let ciel = z(&format!("vrstva{i}"));
+        fs::DirBuilder::new().mode(0o755).create(&ciel)?;
+        let kde = pripoj_obraz(v, &ciel, "squashfs", ro)?;
+        posli(&Sprava::Krok(format!("vrstva {} pripojená ({kde})", i + 1)));
+        nizsie.push(ciel);
+    }
+    let kde = pripoj_obraz(&n.obraz, &z("obraz"), "squashfs", ro)?;
+    posli(&Sprava::Krok(format!("obraz pripojený ({kde})")));
+    nizsie.push(z("obraz"));
+    let koren = z("koren");
+    sys::pripoj_volby(
+        "overlay",
+        &koren,
+        "overlay",
+        sys::MS_NOSUID | sys::MS_NODEV,
+        Some(&format!(
+            "lowerdir={},upperdir={},workdir={}",
+            nizsie.join(":"),
+            z("zmeny/horna"),
+            z("zmeny/praca")
+        )),
+    )?;
+    let skupiny = priprav_koren(n, &koren)?;
+    posli(&Sprava::Krok(format!(
+        "koreň pripravený (vrstiev {}, /dev: {} zariadení, skupiny {:?})",
+        nizsie.len(),
+        skupiny.zariadeni,
+        skupiny.doplnkove
+    )));
+
+    let cgroup = priprav_cgroup(pamat_kb);
+    let heslo = match heslo {
+        Some(h) => h,
+        None => nahodne_hex(32)?,
+    };
+
+    let mut relacia = Command::new("/proc/self/exe")
+        .arg("--hybrid-relacia")
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut do_relacie = relacia.stdin.take().ok_or_else(|| io::Error::other("bez vstupu relácie"))?;
+    let mut r: Vec<(&str, String)> = vec![("koren", koren.clone()), ("gid", skupiny.gid.to_string())];
+    if let Some(c) = &cgroup {
+        r.push(("cgroup", c.clone()));
+    }
+    for s in &skupiny.doplnkove {
+        r.push(("skupina", s.to_string()));
+    }
+    for p in &n.program {
+        r.push(("program", p.clone()));
+    }
+    for (k, v) in &n.prostredie {
+        r.push(("env", format!("{k}={v}")));
+    }
+    r.push(("obrazovka", n.obrazovka.do_textu()));
+    r.push(("jazyk", n.jazyk.clone()));
+    r.push(("zaznam", u8::from(n.zaznam).to_string()));
+    r.push(("heslo", heslo));
+    do_relacie.write_all(riadky_do_textu(&r)?.as_bytes())?;
+    do_relacie.flush()?;
+
+    // čakanie na správy relácie a na žiadosť o koniec – bez budenia, kým sa nič nedeje
+    let mut od_relacie = relacia.stdout.take().ok_or_else(|| io::Error::other("bez výstupu relácie"))?;
+    let mut do_relacie = Some(do_relacie);
+    let mut riadenie_otvorene = true;
+    let mut termin: Option<Instant> = None;
+    let mut zvysok = Vec::new();
+    let mut aplikacia: Option<(i32, bool)> = None;
+    loop {
+        let mut fds = vec![od_relacie.as_raw_fd()];
+        if riadenie_otvorene {
+            fds.push(vstup.as_raw_fd());
+        }
+        let cakanie = termin.map(|t| t.saturating_duration_since(Instant::now()).as_millis() as u64);
+        let pripravene = sys::cakaj_na_citanie(&fds, cakanie)?;
+        if pripravene.get(1) == Some(&true) {
+            let mut b = [0u8; 256];
+            let m = vstup.read(&mut b).unwrap_or(0);
+            if m == 0 || b[..m].windows(6).any(|w| w == b"koniec") {
+                riadenie_otvorene = false;
+                if let Some(mut d) = do_relacie.take() {
+                    let _ = d.write_all(b"koniec\n");
+                }
+                termin = Some(Instant::now() + CAS_NA_RELACIU);
+            }
+        }
+        if pripravene[0] {
+            let mut b = [0u8; 4096];
+            let m = od_relacie.read(&mut b).unwrap_or(0);
+            if m == 0 {
+                break; // relácia skončila (alebo zavrela výstup)
+            }
+            zvysok.extend_from_slice(&b[..m]);
+            while let Some(i) = zvysok.iter().position(|&c| c == b'\n') {
+                let riadok: Vec<u8> = zvysok.drain(..=i).collect();
+                let riadok = String::from_utf8_lossy(&riadok[..riadok.len() - 1]).into_owned();
+                if let Some(s) = Sprava::z_riadka(&riadok) {
+                    if let Sprava::Aplikacia { kod, poziadane } = s {
+                        aplikacia = Some((kod, poziadane));
+                    }
+                    if !matches!(s, Sprava::Koniec { .. }) {
+                        posli(&s);
+                    }
+                }
+            }
+        }
+        if termin.is_some_and(|t| Instant::now() >= t) {
+            posli(&Sprava::Pozor(format!("relácia neskončila do {} s – SIGKILL", CAS_NA_RELACIU.as_secs())));
+            let _ = sys::posli_signal(relacia.id() as i32, sys::SIGKILL);
+            termin = None;
+        }
+    }
+    let stav = relacia.wait()?;
+    drop(do_relacie);
+    if let Some(c) = &cgroup {
+        if let Some(p) = pamat_cgroup(c) {
+            posli(&p);
+        }
+        zmaz_cgroup(c);
+    }
+    posli(&dns.sucty());
+    let (kod, dovod) = match aplikacia {
+        Some((kod, true)) => (kod, "ukončené na žiadosť".to_string()),
+        Some((kod, false)) => (kod, "aplikácia skončila".to_string()),
+        None => (-1, format!("relácia skončila bez aplikácie ({stav})")),
+    };
+    Ok((kod, dovod, kod == 0 || aplikacia.is_some_and(|a| a.1)))
+}
+
+/// Pripojí obraz: priečinok → bind len na čítanie, blokové zariadenie → priamo, súbor → zariadenie loop (R401).
+fn pripoj_obraz(zdroj: &Path, ciel: &str, typ: &str, priznaky: c_ulong) -> io::Result<String> {
+    let m = fs::metadata(zdroj).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", zdroj.display())))?;
+    let ro = priznaky & sys::MS_RDONLY != 0;
+    let zdroj_t = cesta_text(zdroj)?;
+    if m.is_dir() {
+        // bez MS_REC: vrstva je jeden súborový systém, pripojenia pod ňou do hybridu nepatria
+        sys::pripoj_volby(&zdroj_t, ciel, "", sys::MS_BIND, None)?;
+        sys::pripoj_volby("none", ciel, "", MS_REMOUNT | sys::MS_BIND | priznaky, None)?;
+        Ok("priečinok".into())
+    } else if m.file_type().is_block_device() {
+        sys::pripoj_volby(&zdroj_t, ciel, typ, priznaky, None)?;
+        Ok(format!("oddiel, {typ}"))
+    } else {
+        let zariadenie = pripoj_cez_loop(zdroj, ciel, typ, priznaky, ro)?;
+        Ok(format!("{zariadenie}, {typ}"))
+    }
+}
+
+/// `struct loop_info64` (linux/loop.h)
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LoopInfo64 {
+    device: u64,
+    inode: u64,
+    rdevice: u64,
+    offset: u64,
+    sizelimit: u64,
+    number: u32,
+    encrypt_type: u32,
+    encrypt_key_size: u32,
+    flags: u32,
+    file_name: [u8; 64],
+    crypt_name: [u8; 64],
+    encrypt_key: [u8; 32],
+    init: [u64; 2],
+}
+
+/// `struct loop_config` (linux/loop.h, LOOP_CONFIGURE od jadra 5.8 – pripojenie súboru jedným volaním)
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LoopConfig {
+    fd: u32,
+    block_size: u32,
+    info: LoopInfo64,
+    reserved: [u64; 8],
+}
+
+const LOOP_CTL_GET_FREE: c_ulong = 0x4C82;
+const LOOP_CONFIGURE: c_ulong = 0x4C0A;
+const LO_FLAGS_READ_ONLY: u32 = 1;
+const LO_FLAGS_AUTOCLEAR: u32 = 4;
+const LO_FLAGS_DIRECT_IO: u32 = 16;
+
+fn nastavenie_loop(fd: c_int, subor: &Path, ro: bool) -> LoopConfig {
+    let mut meno = [0u8; 64];
+    let m = subor.as_os_str().as_encoded_bytes();
+    let m = &m[m.len().saturating_sub(63)..];
+    meno[..m.len()].copy_from_slice(m);
+    LoopConfig {
+        fd: fd as u32,
+        block_size: 0,
+        info: LoopInfo64 {
+            device: 0,
+            inode: 0,
+            rdevice: 0,
+            offset: 0,
+            sizelimit: 0,
+            number: 0,
+            encrypt_type: 0,
+            encrypt_key_size: 0,
+            // AUTOCLEAR: zariadenie zanikne pri poslednom odpojení; DIRECT_IO: bez druhej kópie v pamäti (1 GB RPi)
+            flags: LO_FLAGS_AUTOCLEAR | LO_FLAGS_DIRECT_IO | if ro { LO_FLAGS_READ_ONLY } else { 0 },
+            file_name: meno,
+            crypt_name: [0; 64],
+            encrypt_key: [0; 32],
+            init: [0; 2],
+        },
+        reserved: [0; 8],
+    }
+}
+
+/// Vlastný klient zariadenia loop (loop(4)): voľné zariadenie, LOOP_CONFIGURE, pripojenie. Kým je pripojené,
+/// drží ho jadro; po odpojení zanikne samo (AUTOCLEAR).
+fn pripoj_cez_loop(subor: &Path, ciel: &str, typ: &str, priznaky: c_ulong, ro: bool) -> io::Result<String> {
+    let zaloha = OpenOptions::new().read(true).write(!ro).open(subor)?;
+    let ovladac =
+        OpenOptions::new().read(true).write(true).open("/dev/loop-control").map_err(|e| {
+            io::Error::new(e.kind(), format!("/dev/loop-control (zariadenie loop v jadre): {e}"))
+        })?;
+    let mut posledna = io::Error::other("žiadne voľné zariadenie loop");
+    for _ in 0..8 {
+        let cislo = sys::ioctl_cislo(ovladac.as_raw_fd(), LOOP_CTL_GET_FREE, 0)?;
+        let cesta = format!("/dev/loop{cislo}");
+        let zariadenie = match OpenOptions::new().read(true).write(!ro).open(&cesta) {
+            Ok(f) => f,
+            Err(e) => {
+                posledna = e;
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+        };
+        let mut k = nastavenie_loop(zaloha.as_raw_fd(), subor, ro);
+        match sys::ioctl_struct(zariadenie.as_raw_fd(), LOOP_CONFIGURE, &mut k) {
+            Ok(()) => {
+                // pripojiť, kým je zariadenie otvorené – inak by ho AUTOCLEAR hneď zrušil
+                sys::pripoj_volby(&cesta, ciel, typ, priznaky, None)?;
+                return Ok(format!("loop{cislo}"));
+            }
+            Err(e) if e.raw_os_error() == Some(16) => posledna = e, // EBUSY – medzitým ho vzal niekto iný
+            Err(e) => return Err(io::Error::new(e.kind(), format!("LOOP_CONFIGURE {cesta}: {e}"))),
+        }
+    }
+    Err(posledna)
+}
+
+#[derive(Debug)]
+struct Skupiny {
+    gid: u32,
+    doplnkove: Vec<u32>,
+    zariadeni: usize,
+}
+
+/// Súbory v /etc, /sys, vlastné /dev, /run, /tmp, domov, weston.ini a asound.conf v zlúčenom koreni.
+fn priprav_koren(n: &Nastavenie, koren: &str) -> io::Result<Skupiny> {
+    let k = |s: &str| format!("{koren}{s}");
+    let skupiny_txt = fs::read_to_string(k("/etc/group")).unwrap_or_default();
+    let gid = |meno: &str| gid_skupiny(&skupiny_txt, meno);
+    let doplnkove: Vec<u32> = ["video", "render", "input", "audio"].iter().filter_map(|m| gid(m)).collect();
+
+    // /etc – v hornej vrstve (tmpfs), obraz ostáva nedotknutý
+    zapis_subor(&k("/etc/resolv.conf"), "nameserver 127.0.0.1\noptions timeout:2 attempts:2\n")?;
+    zapis_subor(&k("/etc/hostname"), &format!("{MENO}\n"))?;
+    zapis_subor(
+        &k("/etc/hosts"),
+        &format!("127.0.0.1\tlocalhost\n127.0.1.1\t{MENO}\n::1\tlocalhost ip6-localhost\n"),
+    )?;
+    zapis_subor(&k("/etc/machine-id"), &format!("{}\n", nahodne_hex(16)?))?;
+    if let Some(karta) = n.karta_zvuku {
+        zapis_subor(
+            &k("/etc/asound.conf"),
+            &format!("defaults.pcm.card {karta}\ndefaults.ctl.card {karta}\n"),
+        )?;
+    }
+
+    let nosuid = sys::MS_NOSUID | sys::MS_NODEV;
+    sys::pripoj_volby("sysfs", &k("/sys"), "sysfs", nosuid | sys::MS_NOEXEC | sys::MS_RDONLY, None)?;
+    let zariadeni = priprav_dev(&k("/dev"), &skupiny_txt)?;
+    sys::pripoj_volby("tmpfs", &k("/run"), "tmpfs", nosuid, Some("mode=0755,size=10%"))?;
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(k("/run/user"))?;
+    fs::DirBuilder::new().mode(0o700).create(k(BEH))?;
+    chown(k(BEH), Some(UID), Some(UID))?;
+    sys::pripoj_volby("tmpfs", &k("/tmp"), "tmpfs", nosuid, Some("mode=1777,size=25%"))?;
+    if n.data.is_some() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(k(DOMOV))?;
+        sys::pripoj_volby(&format!("{ZAKLAD}/data/domov"), &k(DOMOV), "", sys::MS_BIND, None)?;
+    }
+    if let Obrazovka::Drm { sirka, vyska } = n.obrazovka {
+        let ini = weston_ini(&pripojene_konektory(), sirka, vyska);
+        zapis_subor(&k(&format!("{BEH}/weston.ini")), &ini)?;
+        chown(k(&format!("{BEH}/weston.ini")), Some(UID), Some(UID))?;
+    }
+    Ok(Skupiny { gid: gid(POUZIVATEL).unwrap_or(UID), doplnkove, zariadeni })
+}
+
+fn zapis_subor(cesta: &str, obsah: &str) -> io::Result<()> {
+    // v obraze môže byť odkaz (napr. resolv.conf → /run/…) – nahradí sa obyčajným súborom
+    if fs::symlink_metadata(cesta).is_ok() {
+        fs::remove_file(cesta)?;
+    }
+    fs::write(cesta, obsah)?;
+    fs::set_permissions(cesta, fs::Permissions::from_mode(0o644))
+}
+
+/// Číslo skupiny z `/etc/group`.
+fn gid_skupiny(group: &str, meno: &str) -> Option<u32> {
+    group.lines().find_map(|r| {
+        let mut c = r.split(':');
+        (c.next()? == meno).then_some(())?;
+        c.nth(1)?.parse().ok()
+    })
+}
+
+/// Ktoré zariadenia správcu systému dostane hybrid (R402) – skupina a práva; `None` = nie (karty, USB kľúče,
+/// vnútorná pamäť, uinput a CEC patria len KLÍČU).
+fn pravidlo_zariadenia(cesta: &str) -> Option<(&'static str, u32)> {
+    let meno = cesta.rsplit('/').next().unwrap_or(cesta);
+    match cesta.split_once('/').map_or(("", cesta), |(d, _)| (d, meno)) {
+        ("", "null" | "zero" | "full" | "random" | "urandom" | "tty") => Some(("root", 0o666)),
+        ("dri", m) if m.starts_with("card") => Some(("video", 0o660)),
+        ("dri", m) if m.starts_with("renderD") => Some(("render", 0o660)),
+        ("input", m) if m.starts_with("event") => Some(("input", 0o660)),
+        ("snd", m) if m.starts_with("pcmC") || m.starts_with("controlC") || m == "timer" => {
+            Some(("audio", 0o660))
+        }
+        ("dma_heap", _) => Some(("video", 0o660)),
+        ("", m)
+            if (m.starts_with("video") || m.starts_with("media"))
+                && m[5..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some(("video", 0o660))
+        }
+        _ => None,
+    }
+}
+
+/// Vlastné /dev hybridu: tmpfs, len vybrané znakové zariadenia (kópia čísel zo správcu systému), pts, shm, odkazy.
+fn priprav_dev(dev: &str, group: &str) -> io::Result<usize> {
+    sys::pripoj_volby("tmpfs", dev, "tmpfs", sys::MS_NOSUID | sys::MS_NOEXEC, Some("mode=0755,size=1m"))?;
+    let mut pocet = 0;
+    let mut kandidati: Vec<String> = Vec::new();
+    for priecinok in ["", "dri", "input", "snd", "dma_heap"] {
+        let Ok(it) = fs::read_dir(Path::new("/dev").join(priecinok)) else { continue };
+        for e in it.flatten() {
+            let meno = e.file_name().to_string_lossy().into_owned();
+            kandidati.push(if priecinok.is_empty() { meno } else { format!("{priecinok}/{meno}") });
+        }
+    }
+    kandidati.sort();
+    for rel in kandidati {
+        let Some((skupina, rezim)) = pravidlo_zariadenia(&rel) else { continue };
+        let Ok(m) = fs::symlink_metadata(Path::new("/dev").join(&rel)) else { continue };
+        if !m.file_type().is_char_device() {
+            continue; // nikdy nie blokové zariadenia
+        }
+        let ciel = format!("{dev}/{rel}");
+        if let Some(p) = Path::new(&ciel).parent() {
+            fs::DirBuilder::new().recursive(true).mode(0o755).create(p)?;
+        }
+        sys::vytvor_zariadenie(&ciel, 0o020000 | rezim, m.rdev())?;
+        let g = if skupina == "root" { Some(0) } else { gid_skupiny(group, skupina) };
+        chown(&ciel, Some(0), g)?;
+        fs::set_permissions(&ciel, fs::Permissions::from_mode(rezim))?;
+        pocet += 1;
+    }
+    for (odkaz, ciel) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+        ("ptmx", "pts/ptmx"),
+    ] {
+        symlink(ciel, format!("{dev}/{odkaz}"))?;
+    }
+    for d in ["pts", "shm"] {
+        fs::DirBuilder::new().mode(0o755).create(format!("{dev}/{d}"))?;
+    }
+    let tty = gid_skupiny(group, "tty").unwrap_or(5);
+    sys::pripoj_volby(
+        "devpts",
+        &format!("{dev}/pts"),
+        "devpts",
+        sys::MS_NOSUID | sys::MS_NOEXEC,
+        Some(&format!("newinstance,ptmxmode=0666,mode=0620,gid={tty}")),
+    )?;
+    sys::pripoj_volby(
+        "tmpfs",
+        &format!("{dev}/shm"),
+        "tmpfs",
+        sys::MS_NOSUID | sys::MS_NODEV,
+        Some("mode=1777,size=10%"),
+    )?;
+    Ok(pocet)
+}
+
+/// Pripojené konektory DRM (`card0-HDMI-A-1` → `HDMI-A-1`).
+fn pripojene_konektory() -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let meno = e.file_name().to_string_lossy().into_owned();
+            let konektor = meno.split_once('-').filter(|(k, _)| k.starts_with("card"))?.1.to_string();
+            let stav = fs::read_to_string(e.path().join("status")).ok()?;
+            (stav.trim() == "connected").then_some(konektor)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// weston.ini (R406): bez uspávania, bez povinného vstupu (krabička na falošnom monitore nemá klávesnicu),
+/// výstup v danom režime na každom pripojenom konektore.
+fn weston_ini(konektory: &[String], sirka: u32, vyska: u32) -> String {
+    let mut t = String::from("[core]\nidle-time=0\nrequire-input=false\n");
+    for k in konektory {
+        t.push_str(&format!("\n[output]\nname={k}\nmode={sirka}x{vyska}\n"));
+    }
+    t
+}
+
+fn celkova_pamat_kb() -> Option<u64> {
+    let t = fs::read_to_string("/proc/meminfo").ok()?;
+    pamat_z_meminfo(&t)
+}
+
+fn pamat_z_meminfo(t: &str) -> Option<u64> {
+    t.lines().find_map(|r| r.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?.trim().parse().ok())
+}
+
+/// R403: (memory.high, memory.max) v bajtoch – 80 % a 90 % pamäte (hypotéza, F7).
+fn limity_pamate(pamat_kb: u64) -> (u64, u64) {
+    let b = pamat_kb * 1024;
+    (b / 10 * 8, b / 10 * 9)
+}
+
+/// cgroup v2 hybridu (R403). `None` = cgroup nie je k dispozícii (hybrid beží aj tak, s upozornením).
+fn priprav_cgroup(pamat_kb: u64) -> Option<String> {
+    let mut koren = "/sys/fs/cgroup".to_string();
+    if !Path::new(&koren).join("cgroup.controllers").exists() {
+        koren = format!("{ZAKLAD}/cg");
+        let _ = fs::create_dir_all(&koren);
+        if let Err(e) = sys::pripoj_volby(
+            "cgroup2",
+            &koren,
+            "cgroup2",
+            sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC,
+            None,
+        ) {
+            posli(&Sprava::Pozor(format!("cgroup v2 nie je ({e}) – hybrid bez limitu pamäti")));
+            return None;
+        }
+    }
+    let c = format!("{koren}/{CGROUP}");
+    let _ = fs::remove_dir(&c); // prázdna zo zrušeného behu
+    if let Err(e) = fs::create_dir(&c) {
+        posli(&Sprava::Pozor(format!("cgroup {CGROUP} sa nedá vytvoriť ({e}) – hybrid bez limitu pamäti")));
+        return None;
+    }
+    let radice = fs::read_to_string(format!("{koren}/cgroup.subtree_control")).unwrap_or_default();
+    if !radice.split_whitespace().any(|r| r == "memory")
+        && let Err(e) = fs::write(format!("{koren}/cgroup.subtree_control"), "+memory")
+    {
+        let dostupne = fs::read_to_string(format!("{koren}/cgroup.controllers")).unwrap_or_default();
+        posli(&Sprava::Pozor(format!(
+            "radič pamäti cgroup sa nedá zapnúť ({e}; dostupné: {}) – hybrid bez limitu pamäti",
+            dostupne.trim()
+        )));
+        return Some(c);
+    }
+    let (high, max) = limity_pamate(pamat_kb);
+    for (subor, hodnota) in
+        [("memory.high", high.to_string()), ("memory.max", max.to_string()), ("memory.oom.group", "1".into())]
+    {
+        if let Err(e) = fs::write(format!("{c}/{subor}"), &hodnota) {
+            posli(&Sprava::Pozor(format!("cgroup {subor}: {e}")));
+        }
+    }
+    posli(&Sprava::Krok(format!(
+        "cgroup {CGROUP}: memory.high {} MB, memory.max {} MB",
+        high / (1024 * 1024),
+        max / (1024 * 1024)
+    )));
+    Some(c)
+}
+
+/// Najviac použitej pamäti a zásahy pri nedostatku pamäti (`None` bez radiča pamäti).
+fn pamat_cgroup(c: &str) -> Option<Sprava> {
+    let najviac = fs::read_to_string(format!("{c}/memory.peak")).ok()?.trim().parse().ok()?;
+    let udalosti = fs::read_to_string(format!("{c}/memory.events")).unwrap_or_default();
+    let oom = udalosti.lines().find_map(|r| r.strip_prefix("oom_kill ")?.trim().parse().ok()).unwrap_or(0);
+    Some(Sprava::Pamat { najviac, oom })
+}
+
+fn zmaz_cgroup(c: &str) {
+    // procesy sú preč (relácia bola v priestore PID procesom 1), jadro však cgroup uvoľňuje s malým oneskorením
+    for _ in 0..40 {
+        if fs::remove_dir(c).is_ok() || !Path::new(c).exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    posli(&Sprava::Pozor(format!("cgroup {CGROUP} sa nepodarilo zmazať")));
+}
+
+/// Heslo zväzku kľúčov zariadenia (R405): náhodné pri prvom štarte, v dátovom obraze mimo domova (root, 0600).
+fn heslo_zvazku(subor: &Path) -> io::Result<String> {
+    if let Ok(h) = fs::read_to_string(subor) {
+        let h = h.trim();
+        if h.len() >= 32 {
+            return Ok(h.to_string());
+        }
+    }
+    let h = nahodne_hex(32)?;
+    let mut f = OpenOptions::new().write(true).create(true).truncate(true).open(subor)?;
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    f.write_all(h.as_bytes())?;
+    f.sync_all()?;
+    Ok(h)
+}
+
+fn nahodne_hex(bajtov: usize) -> io::Result<String> {
+    let mut b = vec![0u8; bajtov];
+    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Body pripojenia pod `predpona` v poradí pripojenia (/proc/self/mountinfo, pole 5, s escape `\040` …).
+fn body_pod(mountinfo: &str, predpona: &str) -> Vec<String> {
+    mountinfo
+        .lines()
+        .filter_map(|r| r.split(' ').nth(4))
+        .map(odescapuj)
+        .filter(|b| b == predpona || b.starts_with(&format!("{predpona}/")))
+        .collect()
+}
+
+fn odescapuj(t: &str) -> String {
+    let b = t.as_bytes();
+    let mut v = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
+            v.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            v.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&v).into_owned()
+}
+
+/// Odpojí všetko pod `predpona` v opačnom poradí pripojenia; vráti upozornenia.
+fn odpoj_pod(predpona: &str) -> Vec<String> {
+    let mut pozor = Vec::new();
+    let body = body_pod(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(), predpona);
+    for b in body.iter().rev() {
+        if let Err(e) = sys::odpoj_s(b, false)
+            && sys::odpoj_s(b, true).is_err()
+        {
+            pozor.push(format!("odpojenie {b}: {e}"));
+        }
+    }
+    pozor
+}
+
+/// Sprostredkovateľ DNS hybridu (R404) – vlákno pomocníka; počty pre súkromný záznam.
+#[derive(Debug)]
+struct Dns {
+    zablokovane: Arc<AtomicU64>,
+    preposlane: Arc<AtomicU64>,
+    bez_odpovede: Arc<AtomicU64>,
+}
+
+impl Dns {
+    fn spusti() -> io::Result<Dns> {
+        use orchidea_siet::dns::BLOKOVANE_HLASENIA;
+        use orchidea_siet::dns_sprostredkovatel::{Sprostredkovatel, Udalost};
+        let horne = horne_servery(&fs::read_to_string("/etc/resolv.conf").unwrap_or_default());
+        let adresa: SocketAddr = ADRESA_DNS.parse().map_err(|_| neplatne("adresa DNS"))?;
+        let s = Sprostredkovatel::novy(adresa, horne.clone(), BLOKOVANE_HLASENIA).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("sprostredkovateľ DNS {ADRESA_DNS} sa nespustil ({e}) – bez neho nič"),
+            )
+        })?;
+        if horne.is_empty() {
+            posli(&Sprava::Pozor("bez horného servera DNS (z DHCP) – preklad mien nebude fungovať".into()));
+        }
+        posli(&Sprava::Krok(format!(
+            "sprostredkovateľ DNS {ADRESA_DNS} (horných serverov {}, blokované: {})",
+            horne.len(),
+            BLOKOVANE_HLASENIA.join(", ")
+        )));
+        let d = Dns { zablokovane: Arc::default(), preposlane: Arc::default(), bez_odpovede: Arc::default() };
+        let (z, p, b) = (d.zablokovane.clone(), d.preposlane.clone(), d.bez_odpovede.clone());
+        std::thread::Builder::new().name("hybrid-dns".into()).spawn(move || {
+            loop {
+                match s.obsluz_jednu() {
+                    Ok(Udalost::Zablokovane(meno)) => {
+                        z.fetch_add(1, Ordering::Relaxed);
+                        posli(&Sprava::ZablokovaneDns(meno));
+                    }
+                    Ok(Udalost::Preposlane(_)) => {
+                        p.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(Udalost::BezOdpovede(_)) => {
+                        b.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(Udalost::ZlaOtazka) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        })?;
+        Ok(d)
+    }
+
+    fn sucty(&self) -> Sprava {
+        Sprava::Dns {
+            zablokovane: self.zablokovane.load(Ordering::Relaxed),
+            preposlane: self.preposlane.load(Ordering::Relaxed),
+            bez_odpovede: self.bez_odpovede.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Horné servery DNS zo `/etc/resolv.conf` správcu systému (z DHCP) – bez vlastnej adresy 127.0.0.1 (slučka).
+fn horne_servery(resolv: &str) -> Vec<SocketAddr> {
+    resolv
+        .lines()
+        .filter_map(|r| r.trim().strip_prefix("nameserver"))
+        .filter_map(|a| a.trim().parse::<IpAddr>().ok())
+        .filter(|a| a.to_string() != "127.0.0.1" && !a.is_unspecified())
+        .map(|a| SocketAddr::new(a, 53))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Relácia: proces 1 nového priestoru PID – chroot, uid 1000, D-Bus, zväzok kľúčov, Weston, aplikácia
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `klic --hybrid-relacia` – spúšťa ju len pomocník.
+pub fn relacia() -> i32 {
+    let vysledok = (|| -> io::Result<i32> {
+        let mut vstup = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        let text = precitaj_nastavenie(&mut vstup)?;
+        beh_relacie(&riadky_z_textu(&text), vstup)
+    })();
+    match vysledok {
+        Ok(kod) => kod,
+        Err(e) => {
+            posli(&Sprava::Pozor(format!("relácia: {e}")));
+            posli(&Sprava::Aplikacia { kod: -1, poziadane: false });
+            1
+        }
+    }
+}
+
+fn hodnota<'a>(r: &'a [(String, String)], k: &str) -> Option<&'a str> {
+    r.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+}
+
+fn hodnoty<'a>(r: &'a [(String, String)], k: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    r.iter().filter(move |(a, _)| a == k).map(|(_, v)| v.as_str())
+}
+
+/// Surový stav `waitpid` → kód ukončenia (signál = 128 + číslo).
+fn kod_ukoncenia(stav: i32) -> i32 {
+    let signal = stav & 0x7f;
+    if signal == 0 {
+        (stav >> 8) & 0xff
+    } else if signal != 0x7f {
+        128 + signal
+    } else {
+        -1
+    }
+}
+
+fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
+    let koren = hodnota(r, "koren").ok_or_else(|| neplatne("chýba koreň"))?.to_string();
+    // ako prvé (ešte root): do cgroup hybridu – všetky ďalšie procesy budú v nej
+    if let Some(c) = hodnota(r, "cgroup")
+        && let Err(e) = fs::write(format!("{c}/cgroup.procs"), "0")
+    {
+        posli(&Sprava::Pozor(format!("presun do cgroup: {e}")));
+    }
+    sys::pripoj_volby(
+        "proc",
+        &format!("{koren}/proc"),
+        "proc",
+        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC,
+        None,
+    )?;
+    std::os::unix::fs::chroot(&koren)?;
+    std::env::set_current_dir("/")?;
+    let gid: u32 = hodnota(r, "gid").and_then(|g| g.parse().ok()).unwrap_or(UID);
+    let skupiny: Vec<u32> = hodnoty(r, "skupina").filter_map(|s| s.parse().ok()).collect();
+    sys::zniz_prava(UID, gid, &skupiny)?;
+    let zaznam = hodnota(r, "zaznam") == Some("1");
+    let obrazovka = hodnota(r, "obrazovka")
+        .and_then(Obrazovka::z_textu)
+        .unwrap_or(Obrazovka::Drm { sirka: 1920, vyska: 1080 });
+    let program: Vec<&str> = hodnoty(r, "program").collect();
+    let heslo = hodnota(r, "heslo").unwrap_or("").to_string();
+    fs::DirBuilder::new().mode(0o700).create(PRIECINOK_APLIKACIE)?;
+
+    let mut env: Vec<(String, String)> = vec![
+        ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
+        ("HOME".into(), DOMOV.into()),
+        ("USER".into(), POUZIVATEL.into()),
+        ("LOGNAME".into(), POUZIVATEL.into()),
+        ("LANG".into(), hodnota(r, "jazyk").unwrap_or("C.UTF-8").into()),
+        ("XDG_RUNTIME_DIR".into(), BEH.into()),
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+        ("WAYLAND_DISPLAY".into(), WAYLAND.into()),
+        ("DBUS_SESSION_BUS_ADDRESS".into(), format!("unix:path={BEH}/bus")),
+        ("GDK_BACKEND".into(), "wayland".into()),
+        ("NO_AT_BRIDGE".into(), "1".into()),
+        ("GSETTINGS_BACKEND".into(), "memory".into()),
+    ];
+    if matches!(obrazovka, Obrazovka::Drm { .. }) {
+        // hypotéza 3.3: libseat bez správcu sedenia – Weston otvorí zariadenia sám (skupiny video, input)
+        env.push(("LIBSEAT_BACKEND".into(), "noop".into()));
+    }
+    for p in hodnoty(r, "env") {
+        if let Some((k, v)) = p.split_once('=') {
+            env.retain(|(a, _)| a != k);
+            env.push((k.into(), v.into()));
+        }
+    }
+    // výstup procesu: CI → chybový výstup; krabička → súbor v tmpfs (zahodí sa, R405); nikdy nie rúra správ
+    let zaznam_do = |meno: &str| -> io::Result<(Stdio, Stdio)> {
+        let f = if zaznam {
+            File::from(io::stderr().as_fd().try_clone_to_owned()?)
+        } else {
+            File::create(format!("{BEH}/{meno}.log"))?
+        };
+        Ok((Stdio::from(f.try_clone()?), Stdio::from(f)))
+    };
+    let spusti = |prog: &str, argumenty: &[&str], meno: &str| -> io::Result<Child> {
+        let (von, chyby) = zaznam_do(meno)?;
+        Command::new(prog)
+            .args(argumenty)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .current_dir(DOMOV)
+            .stdin(Stdio::null())
+            .stdout(von)
+            .stderr(chyby)
+            .spawn()
+            .map_err(|e| io::Error::new(e.kind(), format!("{prog}: {e}")))
+    };
+
+    let bus = format!("--address=unix:path={BEH}/bus");
+    let dbus = spusti("/usr/bin/dbus-daemon", &["--session", "--nofork", "--nopidfile", &bus], "dbus")?;
+    if pockaj_na(&format!("{BEH}/bus"), Duration::from_secs(10)) {
+        posli(&Sprava::Krok("D-Bus relácie pripravený".into()));
+    } else {
+        posli(&Sprava::Pozor("D-Bus relácie sa nespustil".into()));
+    }
+    let mut zvazok = Command::new("/usr/bin/gnome-keyring-daemon")
+        .args(["--foreground", "--components=secrets", "--unlock"])
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(DOMOV)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(zaznam_do("keyring")?.1)
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("gnome-keyring-daemon: {e}")))?;
+    if let Some(mut s) = zvazok.stdin.take() {
+        let _ = s.write_all(heslo.as_bytes()); // zatvorením vstupu je heslo celé
+    }
+    if pockaj_na(&format!("{BEH}/keyring/control"), Duration::from_secs(5)) {
+        posli(&Sprava::Krok("zväzok kľúčov (Secret Service) pripravený".into()));
+    } else {
+        posli(&Sprava::Pozor("zväzok kľúčov sa nespustil – prihlásenia aplikácie sa neuložia".into()));
+    }
+
+    let mut weston_arg: Vec<String> = vec![
+        "--shell=kiosk".into(),
+        format!("--socket={WAYLAND}"),
+        "--idle-time=0".into(),
+        format!("--log={BEH}/weston.log"),
+    ];
+    match obrazovka {
+        Obrazovka::Drm { .. } => {
+            weston_arg.push("--backend=drm".into());
+            weston_arg.push(format!("--config={BEH}/weston.ini"));
+        }
+        Obrazovka::BezObrazovky { sirka, vyska } => {
+            weston_arg.extend(["--backend=headless".into(), "--renderer=gl".into(), "--no-config".into()]);
+            weston_arg.extend([format!("--width={sirka}"), format!("--height={vyska}")]);
+        }
+    }
+    let weston_arg: Vec<&str> = weston_arg.iter().map(String::as_str).collect();
+    let weston = spusti("/usr/bin/weston", &weston_arg, "weston-vystup")?;
+    if !pockaj_na(&format!("{BEH}/{WAYLAND}"), Duration::from_secs(20)) {
+        posli(&Sprava::Pozor(format!("Weston nenabehol: {}", koniec_zaznamu(&format!("{BEH}/weston.log")))));
+        let _ = sys::posli_signal(-1, sys::SIGKILL);
+        posli(&Sprava::Aplikacia { kod: -1, poziadane: false });
+        return Ok(1);
+    }
+    posli(&Sprava::Krok("Weston v režime kiosku pripravený".into()));
+
+    let (prvy, ostatne) = program.split_first().ok_or_else(|| neplatne("chýba program"))?;
+    let (von, chyby) = zaznam_do("aplikacia")?;
+    let aplikacia = Command::new(prvy)
+        .args(ostatne)
+        .env_clear()
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .current_dir(PRIECINOK_APLIKACIE)
+        .stdin(Stdio::null())
+        .stdout(von)
+        .stderr(chyby)
+        .spawn();
+    let aplikacia = match aplikacia {
+        Ok(a) => a.id() as i32,
+        Err(e) => {
+            posli(&Sprava::Pozor(format!("aplikácia {prvy} sa nespustila: {e}")));
+            ukonci_vsetko();
+            posli(&Sprava::Aplikacia { kod: 127, poziadane: false });
+            return Ok(127);
+        }
+    };
+    posli(&Sprava::Bezi);
+
+    // žiadosť o koniec (alebo zánik pomocníka = koniec vstupu) → SIGTERM aplikácii, po 5 s SIGKILL všetkým
+    let poziadane = Arc::new(AtomicBool::new(false));
+    let p = poziadane.clone();
+    let mut vstup = vstup;
+    std::thread::Builder::new().name("hybrid-riadenie".into()).spawn(move || {
+        let mut b = [0u8; 64];
+        let _ = vstup.read(&mut b);
+        p.store(true, Ordering::SeqCst);
+        let _ = sys::posli_signal(aplikacia, sys::SIGTERM);
+        std::thread::sleep(CAS_NA_UKONCENIE);
+        let _ = sys::posli_signal(-1, sys::SIGKILL);
+    })?;
+    let (dbus, weston) = (dbus.id() as i32, weston.id() as i32);
+    let kod = loop {
+        match sys::cakaj_na_potomka(true) {
+            Ok(Some((pid, stav))) if pid == aplikacia => break kod_ukoncenia(stav),
+            Ok(Some((pid, _))) if pid == weston && !poziadane.load(Ordering::SeqCst) => {
+                posli(&Sprava::Pozor(format!(
+                    "Weston skončil: {}",
+                    koniec_zaznamu(&format!("{BEH}/weston.log"))
+                )));
+                let _ = sys::posli_signal(aplikacia, sys::SIGTERM);
+            }
+            Ok(Some((pid, _))) if pid == dbus && !poziadane.load(Ordering::SeqCst) => {
+                posli(&Sprava::Pozor("D-Bus relácie skončil".into()))
+            }
+            Ok(_) => {}
+            Err(_) => break -1,
+        }
+    };
+    posli(&Sprava::Aplikacia { kod, poziadane: poziadane.load(Ordering::SeqCst) });
+    ukonci_vsetko();
+    Ok(if kod < 0 { 1 } else { kod.min(255) })
+}
+
+/// Ostatné procesy hybridu: SIGTERM, najviac 5 s, potom SIGKILL a zozbierať všetko (R407).
+fn ukonci_vsetko() {
+    let _ = sys::posli_signal(-1, sys::SIGTERM);
+    let od = Instant::now();
+    loop {
+        match sys::cakaj_na_potomka(false) {
+            Ok(Some(_)) => continue,
+            Ok(None) if od.elapsed() < CAS_NA_UKONCENIE => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = sys::posli_signal(-1, sys::SIGKILL);
+                while let Ok(Some(_)) = sys::cakaj_na_potomka(true) {}
+                return;
+            }
+            Err(_) => return, // žiadny potomok
+        }
+    }
+}
+
+/// Počká, kým vznikne súbor alebo soket (len pri štarte, krátke kroky).
+fn pockaj_na(cesta: &str, najviac: Duration) -> bool {
+    let od = Instant::now();
+    while od.elapsed() < najviac {
+        if Path::new(cesta).exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn koniec_zaznamu(cesta: &str) -> String {
+    let t = fs::read_to_string(cesta).unwrap_or_default();
+    let r: Vec<&str> = t.lines().filter(|r| !r.trim().is_empty()).collect();
+    r[r.len().saturating_sub(6)..].join(" | ")
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// `klic --hybrid` – skúška v CI a ručné spustenie (R408)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `klic --hybrid --obraz <súbor> [--vrstva <súbor|priečinok>]… [--data <súbor>] [--bez-obrazovky ŠxV |
+/// --obrazovka ŠxV] [--jazyk L] [--zvuk N] [--env K=V]… [--zaznam] [--koniec-po S] [--najviac S] -- program …`
+///
+/// Vypíše správy hybridu a vráti 0, ak aplikácia skončila kódom 0 (pri `--koniec-po` aj po ukončení na žiadosť).
+pub fn skuska(argumenty: &[String]) -> i32 {
+    let mut n = Nastavenie::novy("", Vec::new());
+    let mut koniec_po: Option<Duration> = None;
+    let mut najviac = Duration::from_secs(600);
+    let mut i = argumenty.iter().position(|a| a == "--hybrid").map_or(argumenty.len(), |p| p + 1);
+    let chyba = |t: &str| -> i32 {
+        eprintln!("klic --hybrid: {t}");
+        2
+    };
+    while i < argumenty.len() {
+        let a = argumenty[i].as_str();
+        let dalsi = argumenty.get(i + 1).cloned();
+        let mut s_hodnotou = |f: &mut dyn FnMut(String) -> bool| -> bool {
+            i += 1;
+            dalsi.clone().is_some_and(f)
+        };
+        let ok = match a {
+            "--" => {
+                n.program = argumenty[i + 1..].to_vec();
+                break;
+            }
+            "--obraz" => s_hodnotou(&mut |v| {
+                n.obraz = v.into();
+                true
+            }),
+            "--vrstva" => s_hodnotou(&mut |v| {
+                n.vrstvy.push(v.into());
+                true
+            }),
+            "--data" => s_hodnotou(&mut |v| {
+                n.data = Some(v.into());
+                true
+            }),
+            "--bez-obrazovky" | "--obrazovka" => s_hodnotou(&mut |v| {
+                let Some((sirka, vyska)) = rozmer_z_textu(&v) else { return false };
+                n.obrazovka = if a == "--obrazovka" {
+                    Obrazovka::Drm { sirka, vyska }
+                } else {
+                    Obrazovka::BezObrazovky { sirka, vyska }
+                };
+                true
+            }),
+            "--jazyk" => s_hodnotou(&mut |v| {
+                n.jazyk = v;
+                true
+            }),
+            "--zvuk" => s_hodnotou(&mut |v| v.parse().map(|k| n.karta_zvuku = Some(k)).is_ok()),
+            "--env" => s_hodnotou(&mut |v| premenna(&v).map(|p| n.prostredie.push(p)).is_ok()),
+            "--koniec-po" => {
+                s_hodnotou(&mut |v| v.parse().map(|s| koniec_po = Some(Duration::from_secs(s))).is_ok())
+            }
+            "--najviac" => s_hodnotou(&mut |v| v.parse().map(|s| najviac = Duration::from_secs(s)).is_ok()),
+            "--zaznam" => {
+                n.zaznam = true;
+                true
+            }
+            _ => false,
+        };
+        if !ok {
+            return chyba(&format!("zlý argument „{a}“"));
+        }
+        i += 1;
+    }
+    if n.obraz.as_os_str().is_empty() || n.program.is_empty() {
+        return chyba("treba --obraz a program za „--“");
+    }
+    let od = Instant::now();
+    let mut beh = match Beh::spusti(&n) {
+        Ok(b) => b,
+        Err(e) => return chyba(&format!("pomocník sa nespustil: {e}")),
+    };
+    let mut ziadost = false;
+    loop {
+        if let Some(s) = beh.cakaj(Duration::from_millis(500)) {
+            println!("[{:6.1} s] {}", od.elapsed().as_secs_f64(), s.popis());
+            if let Sprava::Koniec { kod, .. } = s {
+                match beh.pockaj_na_pomocnika() {
+                    Ok(st) => println!("[{:6.1} s] pomocník skončil ({st})", od.elapsed().as_secs_f64()),
+                    Err(e) => println!("[{:6.1} s] pomocník: {e}", od.elapsed().as_secs_f64()),
+                }
+                break if kod == 0 || (ziadost && koniec_po.is_some()) { 0 } else { 1 };
+            }
+        }
+        let cas = od.elapsed();
+        if !ziadost && (koniec_po.is_some_and(|k| cas >= k) || cas >= najviac) {
+            println!(
+                "[{:6.1} s] žiadosť o koniec{}",
+                cas.as_secs_f64(),
+                if cas >= najviac { " (časový limit)" } else { "" }
+            );
+            ziadost = true;
+            beh.ukonci();
+            if cas >= najviac {
+                koniec_po = None; // limit = chyba
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn nastavenie_tam_a_spat() {
+        let mut n =
+            Nastavenie::novy("/karta/HYBRID/debian13-arm64.sqfs", vec!["/usr/bin/app".into(), "-x".into()]);
+        n.vrstvy = vec!["/tmp/vrstva".into()];
+        n.data = Some("/karta/HYBRID/data.img".into());
+        n.prostredie = vec![("GDK_GL".into(), "gles".into()), ("A".into(), "b=c".into())];
+        n.obrazovka = Obrazovka::BezObrazovky { sirka: 1280, vyska: 720 };
+        n.karta_zvuku = Some(1);
+        n.zaznam = true;
+        let t = n.do_textu().unwrap();
+        assert!(t.ends_with("\n\n"));
+        assert_eq!(Nastavenie::z_textu(&t).unwrap(), n);
+        let mut zle = n.clone();
+        zle.program.push("a\nb".into());
+        assert!(zle.do_textu().is_err(), "nový riadok v hodnote by rozbil rúru");
+        assert!(Nastavenie::z_textu("program=/x\n\n").is_err(), "bez obrazu");
+        assert!(Nastavenie::z_textu("obraz=/x\n\n").is_err(), "bez programu");
+        assert!(Nastavenie::z_textu("obraz=/x\nprogram=/y\nnieco=1\n\n").is_err());
+        assert!(Nastavenie::z_textu("obraz=/x\nprogram=/y\nenv=ZLE MENO=1\n\n").is_err());
+    }
+
+    #[test]
+    fn citanie_nastavenia_po_bajtoch() {
+        use std::os::unix::net::UnixStream;
+        let (mut a, b) = UnixStream::pair().unwrap();
+        a.write_all(b"obraz=/x\nprogram=/y\n\nkoniec\n").unwrap();
+        let mut f = File::from(std::os::fd::OwnedFd::from(b));
+        assert_eq!(precitaj_nastavenie(&mut f).unwrap(), "obraz=/x\nprogram=/y\n\n");
+        let mut zvysok = [0u8; 7];
+        f.read_exact(&mut zvysok).unwrap();
+        assert_eq!(&zvysok, b"koniec\n", "riadenie za nastavením ostalo v rúre");
+    }
+
+    #[test]
+    fn spravy_tam_a_spat() {
+        for s in [
+            Sprava::Krok("obraz pripojený (loop0, squashfs)".into()),
+            Sprava::Pozor("cgroup".into()),
+            Sprava::Bezi,
+            Sprava::ZablokovaneDns("o1.ingest.de.sentry.io".into()),
+            Sprava::Dns { zablokovane: 3, preposlane: 120, bez_odpovede: 1 },
+            Sprava::Pamat { najviac: 512 << 20, oom: 0 },
+            Sprava::Aplikacia { kod: 143, poziadane: true },
+            Sprava::Koniec { kod: 0, dovod: "aplikácia skončila".into() },
+            Sprava::Koniec { kod: -1, dovod: String::new() },
+        ] {
+            assert_eq!(Sprava::z_riadka(&s.do_riadka()), Some(s.clone()), "{s:?}");
+        }
+        assert_eq!(Sprava::z_riadka("nieco"), None);
+        assert_eq!(Sprava::z_riadka("dns 1 2"), None);
+        assert_eq!(Sprava::Krok("a\nb".into()).do_riadka(), "krok a b");
+    }
+
+    #[test]
+    fn rozmery_a_obrazovka() {
+        assert_eq!(rozmer_z_textu("1920x1080"), Some((1920, 1080)));
+        assert_eq!(rozmer_z_textu("10x10"), None);
+        assert_eq!(rozmer_z_textu("1920"), None);
+        let o = Obrazovka::Drm { sirka: 1920, vyska: 1080 };
+        assert_eq!(Obrazovka::z_textu(&o.do_textu()), Some(o));
+        assert_eq!(Obrazovka::z_textu("vga 640x480"), None);
+    }
+
+    #[test]
+    fn skupiny_z_etc_group() {
+        let g =
+            "root:x:0:\ntty:x:5:\nvideo:x:44:\naudio:x:29:\ninput:x:995:\nrender:x:994:\naplikacia:x:1000:\n";
+        assert_eq!(gid_skupiny(g, "video"), Some(44));
+        assert_eq!(gid_skupiny(g, "render"), Some(994));
+        assert_eq!(gid_skupiny(g, "aplikacia"), Some(1000));
+        assert_eq!(gid_skupiny(g, "vid"), None);
+        assert_eq!(gid_skupiny("zle", "zle"), None);
+    }
+
+    #[test]
+    fn zariadenia_hybridu() {
+        assert_eq!(pravidlo_zariadenia("null"), Some(("root", 0o666)));
+        assert_eq!(pravidlo_zariadenia("dri/card0"), Some(("video", 0o660)));
+        assert_eq!(pravidlo_zariadenia("dri/renderD128"), Some(("render", 0o660)));
+        assert_eq!(pravidlo_zariadenia("input/event3"), Some(("input", 0o660)));
+        assert_eq!(pravidlo_zariadenia("snd/pcmC0D0p"), Some(("audio", 0o660)));
+        assert_eq!(pravidlo_zariadenia("snd/controlC0"), Some(("audio", 0o660)));
+        assert_eq!(pravidlo_zariadenia("video10"), Some(("video", 0o660)));
+        assert_eq!(pravidlo_zariadenia("media0"), Some(("video", 0o660)));
+        assert_eq!(pravidlo_zariadenia("dma_heap/linux,cma"), Some(("video", 0o660)));
+        // R402: nikdy úložiská, uinput, CEC, konzola, pamäť
+        for nie in [
+            "mmcblk0",
+            "mmcblk0p1",
+            "mmcblk1boot0",
+            "sda",
+            "sda1",
+            "loop0",
+            "loop-control",
+            "nvme0n1",
+            "uinput",
+            "cec0",
+            "mem",
+            "kmsg",
+            "tty1",
+            "console",
+            "fb0",
+            "watchdog",
+            "i2c-1",
+            "input/mice",
+            "videos",
+            "mediax",
+            "vchiq",
+            "gpiochip0",
+            "hidraw0",
+            "snd/seq",
+        ] {
+            assert_eq!(pravidlo_zariadenia(nie), None, "{nie}");
+        }
+    }
+
+    #[test]
+    fn weston_ini_pre_konektory() {
+        let t = weston_ini(&["HDMI-A-1".into(), "HDMI-A-2".into()], 1920, 1080);
+        assert!(t.starts_with("[core]\nidle-time=0\nrequire-input=false\n"));
+        assert_eq!(t.matches("[output]").count(), 2);
+        assert!(t.contains("name=HDMI-A-2\nmode=1920x1080\n"));
+        assert_eq!(weston_ini(&[], 1280, 720).matches("[output]").count(), 0);
+    }
+
+    #[test]
+    fn pamat_a_limity() {
+        let m = "MemTotal:         927232 kB\nMemFree:          100 kB\n";
+        assert_eq!(pamat_z_meminfo(m), Some(927232));
+        assert_eq!(pamat_z_meminfo("nic"), None);
+        let (h, x) = limity_pamate(1_000_000);
+        assert_eq!((h, x), (819_200_000, 921_600_000));
+        assert!(h < x);
+    }
+
+    #[test]
+    fn horne_servery_bez_slucky() {
+        let r = "# z DHCP\nnameserver 192.168.1.1\nnameserver 127.0.0.1\nnameserver 2001:db8::1\nnameserver fe80::1%eth0\n\
+                 nameserver 127.0.0.53\nnameserver 0.0.0.0\nsearch lan\n";
+        let h: Vec<String> = horne_servery(r).iter().map(|a| a.to_string()).collect();
+        assert_eq!(h, ["192.168.1.1:53", "[2001:db8::1]:53", "127.0.0.53:53"]);
+    }
+
+    #[test]
+    fn body_pripojenia() {
+        let m = "22 1 0:21 / / rw - ext4 /dev/root rw\n\
+                 40 22 0:40 / /run/sklenik/hybrid rw - tmpfs tmpfs rw\n\
+                 41 40 7:0 / /run/sklenik/hybrid/obraz ro - squashfs /dev/loop0 ro\n\
+                 42 40 0:41 / /run/sklenik/hybrid/koren rw - overlay overlay rw\n\
+                 43 42 0:42 / /run/sklenik/hybrid/koren/home/m\\040n rw - ext4 /dev/loop1 rw\n\
+                 44 22 0:43 / /run/sklenik/hybridx rw - tmpfs tmpfs rw\n";
+        assert_eq!(
+            body_pod(m, "/run/sklenik/hybrid"),
+            [
+                "/run/sklenik/hybrid",
+                "/run/sklenik/hybrid/obraz",
+                "/run/sklenik/hybrid/koren",
+                "/run/sklenik/hybrid/koren/home/m n"
+            ]
+        );
+        assert_eq!(odescapuj("a\\134b\\011"), "a\\b\t");
+        assert_eq!(odescapuj("koniec\\04"), "koniec\\04");
+    }
+
+    #[test]
+    fn kody_ukoncenia() {
+        assert_eq!(kod_ukoncenia(0), 0);
+        assert_eq!(kod_ukoncenia(3 << 8), 3);
+        assert_eq!(kod_ukoncenia(15), 143, "SIGTERM");
+        assert_eq!(kod_ukoncenia(9 | 0x80), 137, "SIGKILL s výpisom pamäte");
+        assert_eq!(kod_ukoncenia(0x137f), -1, "zastavený");
+    }
+
+    #[test]
+    fn struktura_loop_ako_v_jadre() {
+        assert_eq!(std::mem::size_of::<LoopInfo64>(), 232);
+        assert_eq!(std::mem::size_of::<LoopConfig>(), 304);
+        let k = nastavenie_loop(7, Path::new("/karta/HYBRID/debian13-arm64.sqfs"), true);
+        assert_eq!(k.fd, 7);
+        assert_eq!(k.info.flags, LO_FLAGS_AUTOCLEAR | LO_FLAGS_DIRECT_IO | LO_FLAGS_READ_ONLY);
+        assert!(k.info.file_name.starts_with(b"/karta/HYBRID/"));
+        let dlhe = format!("/{}/obraz.sqfs", "a".repeat(100));
+        let k = nastavenie_loop(3, Path::new(&dlhe), false);
+        assert_eq!(k.info.file_name[63], 0, "meno ukončené nulou");
+        assert_eq!(k.info.flags & LO_FLAGS_READ_ONLY, 0);
+    }
+}

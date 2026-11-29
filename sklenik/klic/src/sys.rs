@@ -778,3 +778,158 @@ pub fn nastav_cas(cas: std::time::Duration) -> io::Result<()> {
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Hybridný obraz (vlákno F, F3 – `hybrid.rs`): menné priestory, zníženie práv, vlastné /dev, zariadenia loop,
+// signály a čakanie na procesy. Len doplnené funkcie – nič vyššie sa nemení.
+// ---------------------------------------------------------------------------------------------------------------
+
+unsafe extern "C" {
+    fn unshare(priznaky: c_int) -> c_int;
+    fn setgroups(pocet: usize, skupiny: *const u32) -> c_int;
+    fn setresgid(r: u32, e: u32, s: u32) -> c_int;
+    fn setresuid(r: u32, e: u32, s: u32) -> c_int;
+    fn geteuid() -> u32;
+    fn kill(pid: c_int, signal: c_int) -> c_int;
+    fn mknod(cesta: *const c_char, rezim: u32, zariadenie: u64) -> c_int;
+}
+
+/// Nový menný priestor pripojení (mount), mien (UTS), IPC a procesov (PID) – `unshare(2)`.
+pub const CLONE_NEWNS: c_int = 0x0002_0000;
+pub const CLONE_NEWUTS: c_int = 0x0400_0000;
+pub const CLONE_NEWIPC: c_int = 0x0800_0000;
+pub const CLONE_NEWPID: c_int = 0x2000_0000;
+/// Ďalšie príznaky `mount(2)`: pripojenie priečinka inde, rekurzívne, súkromné (bez šírenia do iných priestorov).
+pub const MS_BIND: c_ulong = 4096;
+pub const MS_REC: c_ulong = 16384;
+pub const MS_PRIVATE: c_ulong = 1 << 18;
+/// Signály (rovnaké čísla na ARM, ARM64 aj x86-64).
+pub const SIGKILL: c_int = 9;
+pub const SIGTERM: c_int = 15;
+
+/// Hybrid (F3): volajúci proces dostane nové menné priestory podľa `priznaky` (`CLONE_NEW*`). Pri `CLONE_NEWPID`
+/// sa presunie až prvý nový potomok – ten bude v novom priestore procesom 1.
+pub fn oddel_priestory(priznaky: c_int) -> io::Result<()> {
+    // SAFETY: obyčajné volanie jadra s celým číslom.
+    if unsafe { unshare(priznaky) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Hybrid (F3): pripojí súborový systém s voľbami a ľubovoľnými príznakmi; `zdroj` môže byť prázdny (zmena šírenia).
+pub fn pripoj_volby(
+    zdroj: &str,
+    ciel: &str,
+    typ: &str,
+    priznaky: c_ulong,
+    volby: Option<&str>,
+) -> io::Result<()> {
+    let (z, c, t) = (cstr(zdroj)?, cstr(ciel)?, cstr(typ)?);
+    let v = volby.map(cstr).transpose()?;
+    let data = v.as_ref().map_or(std::ptr::null(), |v| v.as_ptr() as *const c_void);
+    // SAFETY: všetky reťazce sú platné C reťazce žijúce počas volania; data je NULL alebo text ukončený nulou.
+    let r = unsafe { mount(z.as_ptr(), c.as_ptr(), t.as_ptr(), priznaky, data) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Hybrid (F3): odpojí súborový systém; `lenivo` = MNT_DETACH (odpojí hneď, uvoľní, až ho nikto nepoužíva).
+pub fn odpoj_s(ciel: &str, lenivo: bool) -> io::Result<()> {
+    const MNT_DETACH: c_int = 2;
+    let c = cstr(ciel)?;
+    // SAFETY: platný C reťazec žijúci počas volania; príznak je konštanta jadra.
+    if unsafe { umount2(c.as_ptr(), if lenivo { MNT_DETACH } else { 0 }) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Hybrid (F3): trvalé zníženie práv volajúceho procesu – doplnkové skupiny, skupina a používateľ (všetky tri
+/// identity: skutočná, účinná, uložená), potom `no_new_privs` (ani program so setuid už práva nezíska).
+pub fn zniz_prava(uid: u32, gid: u32, skupiny: &[u32]) -> io::Result<()> {
+    const PR_SET_NO_NEW_PRIVS: c_int = 38;
+    // SAFETY: ukazovateľ a dĺžka pochádzajú z platného rezu; ostatné sú celé čísla. Poradie: skupiny a gid, kým má
+    // proces ešte práva roota, nakoniec uid.
+    unsafe {
+        if setgroups(skupiny.len(), skupiny.as_ptr()) != 0
+            || setresgid(gid, gid, gid) != 0
+            || setresuid(uid, uid, uid) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if prctl(PR_SET_NO_NEW_PRIVS, 1 as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Hybrid (F3): keď skončí rodič, jadro tomuto procesu pošle SIGKILL (pomocník nesmie prežiť správcu systému).
+pub fn skonci_s_rodicom() -> io::Result<()> {
+    const PR_SET_PDEATHSIG: c_int = 1;
+    // SAFETY: prctl s celými číslami.
+    if unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Účinný používateľ procesu (0 = root).
+pub fn ucinny_pouzivatel() -> u32 {
+    // SAFETY: geteuid nemá parametre a nezlyhá.
+    unsafe { geteuid() }
+}
+
+/// Hybrid (F3): pošle signál procesu `pid` (pri `-1` všetkým procesom, ktorým smie – v novom priestore PID všetkým
+/// okrem seba).
+pub fn posli_signal(pid: i32, signal: c_int) -> io::Result<()> {
+    // SAFETY: obyčajné volanie jadra s celými číslami.
+    if unsafe { kill(pid, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Hybrid (F3): počká na ukončenie ľubovoľného potomka (`blokovat = false` – len zistí). `Ok(Some((pid, stav)))` =
+/// potomok skončil (surový stav `waitpid`), `Ok(None)` = žiadny ešte neskončil, chyba ECHILD (10) = žiadny potomok
+/// už nie je.
+pub fn cakaj_na_potomka(blokovat: bool) -> io::Result<Option<(i32, i32)>> {
+    loop {
+        let mut stav: c_int = 0;
+        // SAFETY: stav je platná premenná; volby sú konštanty jadra.
+        let pid = unsafe { waitpid(-1, &mut stav, if blokovat { 0 } else { WNOHANG }) };
+        if pid > 0 {
+            return Ok(Some((pid, stav)));
+        }
+        if pid == 0 {
+            return Ok(None);
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(4) {
+            return Err(e); // ECHILD alebo iná chyba; EINTR (4) – prerušené signálom, znova
+        }
+    }
+}
+
+/// Hybrid (F3): vytvorí súbor zariadenia (`rezim` = typ a práva, napr. `0o020660` znakové; `zariadenie` = `st_rdev`
+/// zo zariadenia správcu systému – kódovanie dev_t knižnice C).
+pub fn vytvor_zariadenie(cesta: &str, rezim: u32, zariadenie: u64) -> io::Result<()> {
+    let c = cstr(cesta)?;
+    // SAFETY: platný C reťazec žijúci počas volania; ostatné sú celé čísla.
+    if unsafe { mknod(c.as_ptr(), rezim, zariadenie) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Hybrid (F3): ioctl s celým číslom ako argumentom; vráti výsledok volania (napr. číslo voľného zariadenia loop).
+pub fn ioctl_cislo(fd: c_int, poziadavka: c_ulong, argument: c_ulong) -> io::Result<c_int> {
+    loop {
+        // SAFETY: argument sa odovzdáva hodnotou (nie ukazovateľ); deskriptor kontroluje jadro.
+        let r = unsafe { ioctl(fd, poziadavka, argument) };
+        if r >= 0 {
+            return Ok(r);
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(4) {
+            return Err(e);
+        }
+    }
+}

@@ -2,6 +2,8 @@
 # aplikácie (IPTVnator, súkromné doplnky vlastníka – tie sa do obrazu nikdy nedávajú). Zostaví koreň Debianu
 # a obraz squashfs, overí glibc ≥ 2.38, knižnice aplikácií Flutter + media_kit, Weston, Mesa a FFmpeg
 # a skúškou grafiky (skuska.sh) dokáže, že Weston, klient EGL/GLES2 a GTK 3 s OpenGL v koreni naozaj kreslia.
+# F3: spúšťač hybridu v správcovi systému (KLÍČ, sklenik/klic/src/hybrid.rs) spustí aplikáciu v obraze – izolácia,
+# blokovanie hlásení pádov, zväzok kľúčov, dátový obraz, koniec a upratanie (skuska_spustaca.sh).
 name: Hybridný obraz – Debian 13 arm64
 
 on:
@@ -9,6 +11,10 @@ on:
     branches: [main]
     paths:
       - "sklenik/hybrid/**"
+      - "sklenik/klic/src/hybrid.rs"
+      - "sklenik/klic/src/main.rs"
+      - "siet/src/dns.rs"
+      - "siet/src/dns_sprostredkovatel.rs"
       - ".github/workflows/hybrid.yml"
   workflow_dispatch:
 
@@ -42,7 +48,17 @@ jobs:
       - name: Skúška grafiky (Weston bez obrazovky, EGL/GLES2, GTK 3 + GL – Mesa llvmpipe)
         # skúšobné balíky len v prekrytí overlayfs nad koreňom; obraz squashfs je už hotový a nemení sa
         timeout-minutes: 15
-        run: sudo sh sklenik/hybrid/skuska.sh vystup | tee -a "$GITHUB_STEP_SUMMARY"
+        # VRSTVA: horná vrstva prekrytia (skúšobné balíky a skripty) ostane pre skúšku spúšťača
+        run: sudo VRSTVA=vystup/vrstva-skuska sh sklenik/hybrid/skuska.sh vystup | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Správca systému (KLÍČ) pre arm64
+        run: cargo build --locked --release -p sklenik-klic
+      - name: Spúšťač hybridu v správcovi systému (KLÍČ) – F3
+        timeout-minutes: 20
+        run: |
+          sudo sh sklenik/hybrid/skuska_spustaca.sh vystup target/release/klic vystup/vrstva-skuska \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: hybrid-debian13-arm64

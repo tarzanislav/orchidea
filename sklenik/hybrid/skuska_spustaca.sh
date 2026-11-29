@@ -1,0 +1,124 @@
+#!/bin/sh
+# Hybridný obraz – skúška spúšťača hybridu v správcovi systému (KLÍČ) v CI (vlákno F, F3, R400–R408).
+# Spustí `klic --hybrid` nad obrazom squashfs zo zostav.sh a skúšobnou vrstvou zo skuska.sh (VRSTVA=…) a overí:
+#   1. celý beh bez dátového obrazu – skuska_hybrid.sh vnútri (izolácia, DNS, súkromie, zväzok kľúčov, GTK + GL),
+#   2. dátový obraz ext4: zápis a ďalší štart (domov a zväzok kľúčov prežijú),
+#   3. koniec na žiadosť (SIGTERM aplikácii), 4. aplikácia ignoruje SIGTERM (po 5 s SIGKILL),
+#   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
+# a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
+# Použitie: sudo sh sklenik/hybrid/skuska_spustaca.sh <výstup zostav.sh> <program klic> <skúšobná vrstva>
+#   → správa v Markdowne na štandardný výstup, záznamy behov na chybový výstup; chyba = kód 1.
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "skuska_spustaca.sh: treba root" >&2; exit 1; }
+vystup=$(cd "${1:?výstupný priečinok}" && pwd)
+klic=$(realpath "${2:?program klic}")
+vrstva=$(realpath "${3:?skúšobná vrstva}")
+obraz="$vystup/hybrid-debian13-arm64.sqfs"
+pracovny="$vystup/spustac"
+rm -rf "$pracovny"
+mkdir -p "$pracovny"
+suhrn="$pracovny/suhrn.md"
+: > "$suhrn"
+chyby=0
+[ -f "$obraz" ] || { echo "chýba $obraz" >&2; exit 1; }
+[ -f "$vrstva/opt/skuska/skuska_hybrid.sh" ] || { echo "skúšobná vrstva bez skuska_hybrid.sh: $vrstva" >&2; exit 1; }
+
+riadok() { echo "$*" >> "$suhrn"; }
+dobre() { riadok "- ✅ $*"; }
+zle() { chyby=$((chyby + 1)); riadok "- ❌ $*"; }
+
+# beh <meno> <najdlhšie s> [argumenty klic --hybrid …] → $kod, $trvanie, záznam $pracovny/<meno>.txt
+beh() {
+  meno=$1; najdlhsie=$2; shift 2
+  zaznam="$pracovny/$meno.txt"
+  zac=$(date +%s)
+  kod=0
+  timeout -k 10 "$najdlhsie" "$klic" --hybrid --obraz "$obraz" --vrstva "$vrstva" --bez-obrazovky 1280x720 \
+    --env LIBGL_ALWAYS_SOFTWARE=1 --env GALLIUM_DRIVER=llvmpipe "$@" > "$zaznam" 2>&1 || kod=$?
+  trvanie=$(( $(date +%s) - zac ))
+  { echo "::group::hybrid – $meno (kód $kod, $trvanie s)"; cat "$zaznam"; echo "::endgroup::"; } >&2
+}
+
+# upratane <meno> – po behu nesmie ostať nič (R407)
+upratane() {
+  zvysky=""
+  if grep -q " /run/sklenik/hybrid" /proc/self/mountinfo; then zvysky="$zvysky pripojenia"; fi
+  i=0   # AUTOCLEAR uvoľní zariadenie loop asynchrónne (jadro 5.17+) – chvíľu počkať
+  while [ -n "$(losetup -j "$obraz")" ] && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+  if [ -n "$(losetup -j "$obraz")" ]; then zvysky="$zvysky loop($(losetup -j "$obraz" | cut -d: -f1))"; fi
+  if [ -d /sys/fs/cgroup/orchidea-hybrid ]; then zvysky="$zvysky cgroup"; fi
+  if ss -Hlun 'sport = :53' | grep -q '127\.0\.0\.1:53'; then zvysky="$zvysky port53"; fi
+  for p in /proc/[0-9]*; do
+    case "$(readlink "$p/root" 2>/dev/null)" in /run/sklenik/hybrid*) zvysky="$zvysky proces${p#/proc/}";; esac
+  done
+  if [ -d /run/sklenik/hybrid ]; then zvysky="$zvysky priečinok"; fi
+  if [ -z "$zvysky" ]; then return 0; fi
+  zle "$1: po behu ostalo:$zvysky"
+  return 1
+}
+
+ma() { grep -q -- "$1" "$zaznam"; }
+
+# --- 1. celý beh bez dátového obrazu ---------------------------------------------------------------------------
+beh plny 240 --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh bez-dat
+if [ "$kod" -eq 0 ] && ma "^VÝSLEDOK: OK"; then
+  dobre "celý beh ($trvanie s): $(grep -c '^OK: ' "$zaznam") kontrol vnútri hybridu v poriadku – izolácia, DNS, súkromie, zväzok kľúčov, GTK 3 + GL cez Weston"
+else
+  zle "celý beh: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)' "$zaznam" | tr '\n' ' ')$(grep 'hybrid skončil' "$zaznam" | tail -n1)"
+fi
+grep -E '^OK: ' "$zaznam" | sed 's/^OK: /  - /' >> "$suhrn" || true
+blok=$(grep -c 'zablokované (hlásenia pádov)' "$zaznam" || true)
+if [ "$blok" -ge 3 ]; then dobre "sprostredkovateľ DNS zablokoval $blok otázok na hlásenia pádov; $(grep -o 'sprostredkovateľ DNS: .*' "$zaznam" | tail -n1)"
+else zle "sprostredkovateľ DNS: zablokovaných otázok $blok"; fi
+if ma "cgroup orchidea-hybrid: memory.high" && ma "pamäť hybridu: najviac"; then
+  dobre "$(grep -o 'cgroup orchidea-hybrid: .*' "$zaznam"); $(grep -o 'pamäť hybridu: .*' "$zaznam" | tail -n1)"
+else zle "cgroup a limit pamäti: $(grep -o 'POZOR: .*cgroup.*' "$zaznam" | head -n1)"; fi
+grep -o 'koreň pripravený .*' "$zaznam" | sed 's/^/- ℹ️ /' >> "$suhrn" || true
+upratane plny || true
+
+# --- 2. dátový obraz: zápis a ďalší štart -----------------------------------------------------------------------
+data="$pracovny/data.img"
+truncate -s 128M "$data"
+mkfs.ext4 -q -F -L orchidea-data "$data"
+beh data-zapis 240 --data "$data" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh zapis
+k1=$kod; v1=$(grep -c '^VÝSLEDOK: OK' "$zaznam" || true)
+upratane data-zapis || true
+beh data-citaj 240 --data "$data" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh citaj
+if [ "$k1" -eq 0 ] && [ "$v1" -eq 1 ] && [ "$kod" -eq 0 ] && ma "^OK: domov aj zväzok kľúčov prežili"; then
+  dobre "dátový obraz ext4 (loop): domov a zväzok kľúčov prežili ďalší štart hybridu"
+else
+  zle "dátový obraz: zápis kód $k1, čítanie kód $kod; $(grep -E '^CHYBA' "$zaznam" | tr '\n' ' ')"
+fi
+upratane data-citaj || true
+heslo=$(debugfs -R "stat /.orchidea/heslo-zvazku" "$data" 2>/dev/null | grep -oE 'Mode: +[0-9]+' | grep -oE '[0-9]+$' || true)
+if [ "$heslo" = 0600 ]; then dobre "heslo zväzku kľúčov v dátovom obraze mimo domova (root, 0600)"
+else zle "heslo zväzku kľúčov: práva '$heslo'"; fi
+
+# --- 3. koniec na žiadosť ---------------------------------------------------------------------------------------
+beh koniec 60 --koniec-po 4 -- /bin/sleep 600
+if [ "$kod" -eq 0 ] && ma "kódom 143 (na žiadosť)" && [ "$trvanie" -lt 20 ]; then
+  dobre "koniec na žiadosť: aplikácia dostala SIGTERM, hybrid skončil za $trvanie s"
+else zle "koniec na žiadosť: kód $kod, $trvanie s; $(grep 'aplikácia skončila' "$zaznam")"; fi
+upratane koniec || true
+
+# --- 4. aplikácia ignoruje SIGTERM ------------------------------------------------------------------------------
+beh tvrdohlava 60 --koniec-po 4 -- /bin/sh -c 'trap "" TERM; while :; do sleep 1; done'
+if [ "$kod" -eq 0 ] && ma "kódom 137 (na žiadosť)" && [ "$trvanie" -ge 8 ] && [ "$trvanie" -lt 25 ]; then
+  dobre "aplikácia ignoruje SIGTERM: po 5 s SIGKILL, hybrid skončil za $trvanie s"
+else zle "aplikácia ignoruje SIGTERM: kód $kod, $trvanie s; $(grep 'aplikácia skončila' "$zaznam")"; fi
+upratane tvrdohlava || true
+
+# --- 5. obsadený port 53 → hybrid sa nespustí (R404) ------------------------------------------------------------
+python3 -I -c 'import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 53)); time.sleep(120)' &
+drzi=$!
+sleep 1
+beh port53 60 -- /bin/sleep 600
+kill "$drzi" 2>/dev/null || true
+wait "$drzi" 2>/dev/null || true
+if [ "$kod" -ne 0 ] && ma "sprostredkovateľ DNS 127.0.0.1:53 sa nespustil" && ! ma "aplikácia beží"; then
+  dobre "obsadený port 53: hybrid sa nespustil (bez sprostredkovateľa DNS nič von)"
+else zle "obsadený port 53: kód $kod; $(tail -n 2 "$zaznam" | tr '\n' ' ')"; fi
+upratane port53 || true
+
+{ echo "### Spúšťač hybridu v správcovi systému (KLÍČ) – F3"; cat "$suhrn"; }
+[ "$chyby" -eq 0 ]

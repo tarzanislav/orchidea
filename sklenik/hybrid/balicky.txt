@@ -8,6 +8,9 @@ libgbm1
 libegl-mesa0
 libgl1-mesa-dri
 mesa-libgallium
+# OpenGL (nie ES) cez glvnd – GDK s kontextom OpenGL ho načíta cez libepoxy; výslovne (F2b: bez neho GTK 3 spadne)
+libgl1
+libopengl0
 # rozhranie aplikácií Flutter pre Linux (GTK 3) a prehrávanie cez mpv (media_kit)
 libgtk-3-0t64
 libmpv2

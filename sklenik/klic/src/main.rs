@@ -96,6 +96,10 @@ mod vcio;
 // R198: chladný pokoj – nižšie napätie čipu RPi 2/3 len v pokoji, s poistkou
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pokoj;
+// vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // rozhranie Beh pre hlavnú slučku sa zapojí v ďalšom kroku (R408)
+mod hybrid;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -110,6 +114,14 @@ fn main() {
     let argumenty: Vec<String> = std::env::args().collect();
     if argumenty.iter().any(|a| a == "--internet") {
         std::process::exit(internet::skuska(&argumenty));
+    }
+    // vlákno F (R400, R408): pomocné procesy hybridu (spúšťa ich KLÍČ sám cez /proc/self/exe) a skúška
+    // `klic --hybrid …` – len ako prvý argument
+    match argumenty.get(1).map(String::as_str) {
+        Some("--hybrid-pomocnik") => std::process::exit(hybrid::pomocnik()),
+        Some("--hybrid-relacia") => std::process::exit(hybrid::relacia()),
+        Some("--hybrid") if std::process::id() != 1 => std::process::exit(hybrid::skuska(&argumenty)),
+        _ => {}
     }
     linux::spusti();
 }
