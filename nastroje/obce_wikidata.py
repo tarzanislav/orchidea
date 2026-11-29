@@ -25,18 +25,18 @@ import urllib.request
 KONCOVY_BOD = "https://query.wikidata.org/sparql"
 AGENT = "ORCHIDEA-obce/1.0 (https://github.com/tarzanislav/orchidea; nastroje/obce_wikidata.py)"
 
-# obce (LAU 2 – 12 znakov) s krajom cez P131+ (kraj = územie s kódom ISO 3166-2)
+# obce (LAU 2 – 12 znakov) jedného kraja (ISO 3166-2) – po krajoch, aby dotaz Wikidata stihla (spoločný dotaz
+# pre celé Česko končil 29. 11. 2026 opakovane 504)
 DOTAZ = """
-SELECT ?obec ?lau ?nazov ?nazovKraja ?iso ?suradnice WHERE {
+SELECT ?obec ?lau ?nazov ?nazovKraja ?suradnice WHERE {
+  ?kraj wdt:P300 "%(iso)s" .
+  ?kraj rdfs:label ?nazovKraja . FILTER(LANG(?nazovKraja) = "%(j)s")
+  ?obec wdt:P131+ ?kraj .
   ?obec wdt:P782 ?lau .
   FILTER(STRSTARTS(?lau, "%(K)s") && STRLEN(?lau) = 12)
-  FILTER NOT EXISTS { ?obec wdt:P576 [] }
   ?obec wdt:P625 ?suradnice .
-  ?obec wdt:P131+ ?kraj .
-  ?kraj wdt:P300 ?iso .
-  FILTER(REGEX(?iso, "^%(K)s-[0-9A-Z]{2}$"))
+  FILTER NOT EXISTS { ?obec wdt:P576 [] }
   ?obec rdfs:label ?nazov . FILTER(LANG(?nazov) = "%(j)s")
-  ?kraj rdfs:label ?nazovKraja . FILTER(LANG(?nazovKraja) = "%(j)s")
 }
 """
 
@@ -63,8 +63,9 @@ KRAJE_SK = {"SK-BC", "SK-BL", "SK-KI", "SK-NI", "SK-PV", "SK-TA", "SK-TC", "SK-Z
 KRAJE_CZ = {f"CZ-{k}" for k in ("10", "20", "31", "32", "41", "42", "51", "52", "53", "63", "64", "71", "72", "80")}
 
 
-def dotaz(krajina: str, jazyk: str, sablona: str = DOTAZ):
-    q = sablona % {"K": krajina, "j": jazyk}
+def dotaz(krajina: str, jazyk: str, sablona: str, iso: str = ""):
+    q = sablona % {"K": krajina, "j": jazyk, "iso": iso}
+    time.sleep(2)
     url = KONCOVY_BOD + "?" + urllib.parse.urlencode({"query": q, "format": "json"})
     req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/sparql-results+json"})
     for pokus in range(4):
@@ -72,9 +73,9 @@ def dotaz(krajina: str, jazyk: str, sablona: str = DOTAZ):
             with urllib.request.urlopen(req, timeout=180) as r:
                 return json.load(r)["results"]["bindings"]
         except Exception as e:  # noqa: BLE001 – zopakovať (Wikidata občas preťažená)
-            print(f"{krajina}: pokus {pokus + 1} zlyhal: {e}", file=sys.stderr)
+            print(f"{krajina} {iso or sablona.split()[1]}: pokus {pokus + 1} zlyhal: {e}", file=sys.stderr)
             time.sleep(10 * (pokus + 1))
-    raise SystemExit(f"{krajina}: Wikidata neodpovedá")
+    raise SystemExit(f"{krajina} {iso}: Wikidata neodpovedá")
 
 
 def suradnice(wkt: str):
@@ -91,7 +92,9 @@ def main():
     for krajina, jazyk, kraje in (("SK", "sk", KRAJE_SK), ("CZ", "cs", KRAJE_CZ)):
         okresy = {b["lau"]["value"]: b["nazov"]["value"] for b in dotaz(krajina, jazyk, DOTAZ_OKRESY)}
         obce = {}
-        vysledky = [(b, b["nazovKraja"]["value"]) for b in dotaz(krajina, jazyk) if b["iso"]["value"] in kraje]
+        vysledky = []
+        for iso in sorted(kraje):
+            vysledky += [(b, b["nazovKraja"]["value"]) for b in dotaz(krajina, jazyk, DOTAZ, iso)]
         vysledky += [
             (b, b["nazov"]["value"]) for b in dotaz(krajina, jazyk, DOTAZ_OBEC_KRAJ) if b["iso"]["value"] in kraje
         ]
