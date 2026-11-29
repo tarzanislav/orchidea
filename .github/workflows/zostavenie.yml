@@ -350,9 +350,61 @@ jobs:
           b=aktualizacia/zberac-windows-x86_64
           # R265: aj ORCHIDEA Zapisovač – zberač ho udrží aktuálny vedľa seba
           mkdir -p "$b" && cp target/release/orchidea-zberac.exe target/release/sadic.exe "$b/"
-          target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          # zberač je program s oknom (podsystém GUI) – výstup príkazu presmerovaný do súboru musí ostať celý
+          t="$(cygpath -u "$RUNNER_TEMP")"
+          target/release/orchidea-zberac.exe --balik "$b" zberac windows-x86_64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > "$t/balik-popis.txt"
+          cmp "$t/balik-popis.txt" "$b/popis.txt" || { echo "::error::--balik: výstup sa nezhoduje s popis.txt (podsystém GUI)"; exit 1; }
+          tee -a "$GITHUB_STEP_SUMMARY" < "$t/balik-popis.txt"
       - name: Zberač meraní – prenos cez slučku IPv6 vo Windows (R247)
         run: cargo test --locked --release -p sklenik-zberac -p sklenik-korene
+      - name: Okno zberača – prvé spustenie, 4 karty, krížik do oblasti oznámení, spotreba limitu (vymyslené údaje)
+        shell: bash
+        run: |
+          set -o pipefail
+          t="$(cygpath -u "$RUNNER_TEMP")/okno-zberaca"; rm -rf "$t"
+          m="$t/merania"; n="$t/nastavenie"
+          k1="$m/01 Skusobna krabicka (02-00-00-00-00-01)/2026-11-29 12-00 abc1234"
+          k2="$m/02 Druha krabicka (02-00-00-00-00-02)/2026-11-29 13-00 def5678"
+          mkdir -p "$k1" "$k2" "$n"
+          printf '%s\r\n' '# Zoznam zariadení (HERBÁR) – skúšobný' '1 | 02:00:00:00:00:01 | Skusobna krabicka' \
+            '2 | 02:00:00:00:00:02 | Druha krabicka' > "$m/_zariadenia.txt"
+          printf '%s\n' '══════' 'ORCHIDEA OS – samomeranie č. 1 · záznam 0. minúty' \
+            '  teplota 41.0 °C · cieľ 60 °C, strop 70 °C · úroveň 21/21 · jadrá 4 · strop taktu 1400 MHz · výkon 100 %' \
+            'ORCHIDEA OS – samomeranie č. 1 · záznam 3. minúty' \
+            '  film1080 1920×1080: bitová zhoda ✓ (MD5 v SEI 96/96) · 1 vlákno 11,0 obr./s · 4 vlákna 32,9 obr./s' \
+            '  film720 1280×720: bitová zhoda ✓ (MD5 v SEI 96/96) · 4 vlákna 54,4 obr./s' \
+            '  pcmC0D0p (x): tón 1 kHz: 48000 Hz · podtečení 0 · nameraný takt 48000 Hz (1410 bodov)' \
+            '  teplota: 0. min 41.0 · 3. min 44.5 °C' '  najvyššia 45.0 °C (v 2:00) · najnižšia 40.5 °C' > "$k1/01-skuska.txt"
+          printf 'meranie dobehlo (HOTOVÉ) 2026-11-29 12:05\r\n' > "$k1/HOTOVE.txt"
+          printf 'ORCHIDEA OS – samomeranie č. 2 · záznam 0. minúty\n' > "$k2/02-skuska.txt"
+          touch -d '2 hours ago' "$k2/02-skuska.txt"
+          printf '%s\r\n' '2026-11-29 12:57:11  GitHub: nové vydanie aktualizacia-klic → def5678 stiahnuté a overené – ponúkam krabičkám' \
+            '2026-11-29 12:57:22  01 Skusobna krabicka (02-00-00-00-00-01): ponúkam aktualizáciu abc1234 → def5678 (10.4 MB, R264)' \
+            '2026-11-29 12:58:00  01 Skusobna krabicka (02-00-00-00-00-01): aktualizácia def5678 potvrdená (beží, zberač odpovedá)' \
+            '2026-11-29 12:58:41  zberač spustený · verzia 0.1.0 · def5678 · priečinok /x · zariadení v zozname 2 · kľúč domácnosti ✓' \
+            > "$m/_dennik-servera.txt"
+          printf '%s\r\n' '2026-11-29 12:00:00  synchronizácia so serverom: stiahnuté 2 kB, nahraté 0 kB, súborov 2' \
+            '2026-11-29 12:01:00  synchronizácia so serverom zlyhala: časový limit' > "$m/_dennik-zberaca.txt"
+          printf '%s\r\n' '2026-11-29 13:41 · 01 Skusobna krabicka (02-00-00-00-00-01) · film (A6): FILM_VYSLEDOK cas_s=20.0 paketov=480 zobrazenych=479 vynechanych=1 chybnych=0 teplota=45.1-48.0 stav=ok' \
+            > "$m/_prehlad.txt"
+          printf 'cas_unix=1795900942 · disk 3 (Skúšobný disk, USB, 32,0 GB) · obraz sklenik-skuska.img · meno dielna · zberac áno · odtlacok 0123456789abcdef\r\n' \
+            > "$n/zapisane.txt"
+          # prvé spustenie bez zberac.txt: okno priečinka sa vyplní samo; --bez-spustania – nič do priečinka Po spustení
+          kod=0
+          vystup=$(ORCHIDEA_NASTAVENIE="$(cygpath -w "$n")" ORCHIDEA_BEZ_GITHUBU=1 ZBERAC_SKUSKA_OKNA="$(cygpath -w "$m")" \
+            timeout 180 target/release/orchidea-zberac.exe --bez-spustania 2>&1) || kod=$?
+          echo "$vystup"
+          echo "$vystup" | grep "^okno:" | sed 's/^/- /' | { echo "### Okno zberača (Windows)"; cat; } >> "$GITHUB_STEP_SUMMARY"
+          for o in 'okno: prvé spustenie – priečinok' 'okno: ✅ karta 1 – zapísané karty 1: sklenik-skuska.img · dielna' \
+                   'okno: ✅ karta 1 – aktualizácie' 'okno: karta 2 – 01 Skusobna krabicka · abc1234 · hotové' \
+                   'okno: karta 2 – 02 Druha krabicka · def5678 · bez správy od' \
+                   'okno: karta 3 – HEVC 1080p, 4 vlákna: 32,9 obr./s · zhoda ✓' 'okno: ✅ karta 3 – hlásenia' \
+                   'okno: ✅ karta 4 – spotreba uložená' 'okno: ✅ krížik – okno skryté' 'okno: ✅ skúška okna prešla'; do
+            echo "$vystup" | grep -qF "$o" || { echo "::error::okno zberača: chýba „$o“"; exit 1; }
+          done
+          [ "$kod" = 0 ] || { echo "::error::okno zberača skončilo s kódom $kod"; exit 1; }
+          grep -q 'týždeň 37 %' "$m/_spotreba-limitu.txt" || { echo "::error::spotreba limitu sa neuložila"; exit 1; }
+          grep -q "priecinok=" "$n/zberac.txt" || { echo "::error::priečinok z prvého spustenia sa neuložil"; exit 1; }
       - name: A11 – vlastné HTTPS vo Windows (BCryptGenRandom) – stiahnutie vydaní z GitHubu len v CI (zberač na PC nesťahuje nič)
         shell: bash
         run: |
