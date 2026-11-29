@@ -151,7 +151,9 @@ jobs:
       - name: Zostavenie a skúšky na emulovanom procesore ${{ matrix.cpu }}
         run: |
           # verzia na obrazovke: dátum a odtlačok zostavenia (aby bolo vidieť, ktorá karta beží)
-          export SKLENIK_VERZIA="$(date -u +'%-d. %-m. %Y') · ${GITHUB_SHA::7}"
+          # R275: verzia pre človeka = dátum a čas zostavenia (čas commitu, SEČ/SELČ) – vlastník 29. 11. 2026, 17:29;
+          # krátky odtlačok ostáva posledným slovom (zberač a aktualizácie ho berú odtiaľ)
+          export SKLENIK_VERZIA="$(TZ=Europe/Bratislava git show -s --date=format-local:'%-d. %-m. %Y %H:%M' --format=%cd HEAD) · ${GITHUB_SHA::7}"
           # R264: čas commitu – krabička nikdy neprejde aktualizáciou na starší balík
           export ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)"
           T=$(echo "${{ matrix.ciel }}" | tr 'a-z-' 'A-Z_')

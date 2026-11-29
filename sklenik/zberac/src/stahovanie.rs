@@ -300,7 +300,31 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
     zoznam.retain(|(z, _)| z != v.znacka);
     zoznam.push((v.znacka.to_string(), cislo));
     uloz_stiahnute(&akt, &zoznam);
+    zapis_verziu(koren, &b.verzia, b.cas, &b.druh);
     Ok(Some(b.verzia))
+}
+
+/// R275: zoznam verzií pre človeka (`_verzie.txt` v priečinku meraní – synchronizuje sa na PC): krátky odtlačok,
+/// čas zostavenia (s od 1970) a druh balíka. Okno zberača z neho ukáže verziu ako dátum a čas zostavenia
+/// („29. 11. 16:42“) – vlastník 29. 11. 2026, 17:29. Každá verzia raz.
+pub const VERZIE: &str = "_verzie.txt";
+
+pub fn zapis_verziu(koren: &Path, verzia: &str, cas: u64, druh: &str) {
+    let p = koren.join(VERZIE);
+    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    if text.lines().any(|r| r.split(" | ").next() == Some(verzia)) {
+        return;
+    }
+    let mut novy = if text.is_empty() {
+        "# ORCHIDEA – verzie (R275): odtlačok | čas zostavenia (s od 1970, UTC) | druh balíka\r\n".to_string()
+    } else {
+        text
+    };
+    if !novy.ends_with('\n') {
+        novy += "\r\n";
+    }
+    novy += &format!("{verzia} | {cas} | {druh}\r\n");
+    let _ = std::fs::write(&p, novy);
 }
 
 /// Stála kontrola vo vlastnom vlákne: prvá po 30 s, potom každých [`KAZDYCH`]; rovnaká chyba sa ohlási len raz.
@@ -344,6 +368,30 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
 
 #[cfg(test)]
 mod skusky {
+
+    #[test]
+    fn r275_zoznam_verzii_kazda_raz() {
+        let d =
+            if cfg!(target_family = "wasm") { std::path::PathBuf::from(".") } else { std::env::temp_dir() }
+                .join(format!(
+                    "orchidea-r275-{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |t| t.as_nanos())
+                ));
+        std::fs::create_dir_all(&d).unwrap();
+        super::zapis_verziu(&d, "2bd901c", 1_795_962_671, "klic");
+        super::zapis_verziu(&d, "2bd901c", 1_795_962_671, "zberac");
+        super::zapis_verziu(&d, "7a74fa5", 1_795_966_000, "zberac");
+        let t = std::fs::read_to_string(d.join(super::VERZIE)).unwrap();
+        assert!(t.starts_with("# ORCHIDEA"));
+        assert_eq!(
+            t.lines().filter(|r| !r.starts_with('#')).collect::<Vec<_>>(),
+            ["2bd901c | 1795962671 | klic", "7a74fa5 | 1795966000 | zberac"]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     use super::*;
 
     /// Archív tar s jedným súborom (hlavička ustar so správnym súčtom).
