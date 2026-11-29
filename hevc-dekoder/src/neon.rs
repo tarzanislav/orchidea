@@ -162,24 +162,16 @@ pub fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w), "HEVC: krátky riadok zdroja");
         let odc = vdupq_n_s16(odcitaj);
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let mut s = vdupq_n_s16(0);
-            for k in 0..N {
-                // SAFETY: i + 8 ≤ w ≤ riadky[k].len().
-                let v = unsafe { vld1_u8(riadky[k].as_ptr().add(i)) };
-                s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(v)), koef[k]);
-            }
+            let s = zvislo_drahy(riadky, koef, i, false, u8_cesta);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1q_s16(ciel.as_mut_ptr().add(i), vsubq_s16(s, odc)) };
             i += 8;
         }
         if i + 4 <= w {
-            let mut s = vdupq_n_s16(0);
-            for k in 0..N {
-                let v = nacitaj_u8x8(riadky[k], i);
-                s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(v)), koef[k]);
-            }
+            let s = zvislo_drahy(riadky, koef, i, true, u8_cesta);
             // SAFETY: i + 4 ≤ w = ciel.len() – zapíšu sa 4 hodnoty.
             unsafe { vst1_s16(ciel.as_mut_ptr().add(i), vget_low_s16(vsubq_s16(s, odc))) };
             i += 4;
@@ -408,19 +400,32 @@ fn zvislo_drahy<const N: usize>(
     koef: &[i16; N],
     i: usize,
     styri: bool,
+    u8_cesta: bool,
 ) -> int16x8_t {
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
-        let mut s = vdupq_n_s16(0);
-        for k in 0..N {
-            let v = if styri {
+        let nacitaj = |k: usize| {
+            if styri {
                 nacitaj_u8x8(riadky[k], i)
             } else {
                 assert!(i + 8 <= riadky[k].len());
                 // SAFETY: i + 8 ≤ riadky[k].len().
                 unsafe { vld1_u8(riadky[k].as_ptr().add(i)) }
-            };
-            s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(v)), koef[k]);
+            }
+        };
+        if u8_cesta {
+            // ako vodorovne_drahy: 8-bitové vzorky × |c| (UMLAL / UMLSL podľa vzoru znamienok), súčet modulo 2^16
+            let mut s = vdupq_n_u16(0);
+            for k in 0..N {
+                let c = vdup_n_u8(koef[k].unsigned_abs() as u8);
+                let zaporny = if N == 8 { matches!(k, 0 | 2 | 5 | 7) } else { matches!(k, 0 | 3) };
+                s = if zaporny { vmlsl_u8(s, nacitaj(k), c) } else { vmlal_u8(s, nacitaj(k), c) };
+            }
+            return vreinterpretq_s16_u16(s);
+        }
+        let mut s = vdupq_n_s16(0);
+        for k in 0..N {
+            s = vmlaq_n_s16(s, vreinterpretq_s16_u16(vmovl_u8(nacitaj(k))), koef[k]);
         }
         s
     }
@@ -432,15 +437,16 @@ pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], c
     unsafe {
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w), "HEVC: krátky riadok zdroja");
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = zvislo_drahy(riadky, koef, i, false);
+            let s = zvislo_drahy(riadky, koef, i, false, u8_cesta);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), vqrshrun_n_s16::<6>(s)) };
             i += 8;
         }
         if i + 4 <= w {
-            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(zvislo_drahy(riadky, koef, i, true)));
+            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(zvislo_drahy(riadky, koef, i, true, u8_cesta)));
             i += 4;
         }
         if i < w {
@@ -462,16 +468,17 @@ pub fn zvislo8_dve<const N: usize>(
         let w = ciel.len();
         assert!(riadky.iter().all(|r| r.len() >= w) && pred0.len() >= w, "HEVC: krátky riadok zdroja");
         let posun = vdupq_n_s16(8192);
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, false), posun);
+            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, false, u8_cesta), posun);
             let v = dve_i16(nacitaj_pred(pred0, i, false), q);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), v) };
             i += 8;
         }
         if i + 4 <= w {
-            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, true), posun);
+            let q = vaddq_s16(zvislo_drahy(riadky, koef, i, true, u8_cesta), posun);
             uloz4_u8(ciel, i, dve_i16(nacitaj_pred(pred0, i, true), q));
             i += 4;
         }
