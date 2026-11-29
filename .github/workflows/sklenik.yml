@@ -260,7 +260,7 @@ jobs:
             -of compact klic-vystup/film/film_a6.mkv | tee -a "$GITHUB_STEP_SUMMARY"
           # ten istý súbor cez jadro prehrávania LÝRA so simulovaným dekodérom a displejom 23,976 Hz (bez hardvéru)
           set -o pipefail
-          SKLENIK_FILM=klic-vystup/film/film_a6.mkv cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
+          SKLENIK_FILM="$PWD/klic-vystup/film/film_a6.mkv" cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
             -- --ignored --nocapture film_bez_hardveru | grep -E "^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'
