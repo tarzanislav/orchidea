@@ -351,6 +351,72 @@ impl Pismo {
     }
 }
 
+/// Kus ťahu znaku na vektorové kreslenie (PDF, SVG) – v jednotkách výšky veľkého písmena, os y nahor, počiatok
+/// na ľavom konci základnej čiary. Oblúky ostávajú oblúkmi (kreslič ich nahradí krivkami, napr. Bézierovými).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kus {
+    /// Začiatok novej lomenej čiary v bode (x, y).
+    Zaciatok(f32, f32),
+    /// Úsečka z posledného bodu do bodu (x, y).
+    Usecka(f32, f32),
+    /// Oblúk elipsy (začína novú čiaru): stred (`sx`, `sy`), polosi `rx`, `ry`, od uhla `od` po uhol `po`
+    /// (stupne, proti smeru hodinových ručičiek – rovnako ako zápis `O` v tabuľke znakov).
+    Obluk { sx: f32, sy: f32, rx: f32, ry: f32, od: f32, po: f32 },
+}
+
+/// Zápis ťahov (`M`, `L`, `O`) → kusy bez rozkladu oblúkov.
+fn kusy_zapisu(zapis: &str, posun: Bod) -> Vec<Kus> {
+    let t: Vec<&str> = zapis.split_whitespace().collect();
+    let cislo = |i: usize| -> f32 { t.get(i).and_then(|s| s.parse().ok()).unwrap_or(0.0) };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        match t[i] {
+            "M" => {
+                out.push(Kus::Zaciatok(cislo(i + 1) + posun[0], cislo(i + 2) + posun[1]));
+                i += 3;
+            }
+            "L" => {
+                let (x, y) = (cislo(i + 1) + posun[0], cislo(i + 2) + posun[1]);
+                out.push(if out.is_empty() { Kus::Zaciatok(x, y) } else { Kus::Usecka(x, y) });
+                i += 3;
+            }
+            "O" => {
+                out.push(Kus::Obluk {
+                    sx: cislo(i + 1) + posun[0],
+                    sy: cislo(i + 2) + posun[1],
+                    rx: cislo(i + 3),
+                    ry: cislo(i + 4),
+                    od: cislo(i + 5),
+                    po: cislo(i + 6),
+                });
+                i += 7;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+impl Pismo {
+    /// Šírka kresby znaku a jeho ťahy ako úsečky a oblúky – na vektorové kreslenie (PDF, SVG) v ľubovoľnej
+    /// veľkosti. Neznámy znak je „?“. Posun pera za znakom je rovnaký ako pri kreslení na plátno ([`Pismo::posun`]).
+    pub fn kusy(&self, c: char) -> (f32, Vec<Kus>) {
+        let c = if self.ma(c) { c } else { '?' };
+        if let Some(&(_, sirka, zapis)) = ZNAKY.iter().find(|z| z.0 == c) {
+            return (sirka, kusy_zapisu(zapis, [0.0, 0.0]));
+        }
+        match SKLADANE.iter().find(|z| z.0 == c) {
+            Some(&(_, zaklad, znamienko, x, y, navyse)) => {
+                let (sirka, mut v) = self.kusy(zaklad);
+                v.extend(kusy_zapisu(znamienko, [x.unwrap_or(sirka / 2.0), y]));
+                (sirka + navyse, v)
+            }
+            None => (0.0, Vec::new()),
+        }
+    }
+}
+
 /// Vzdialenosť bodu od úsečky.
 fn vzdialenost(p: Bod, a: Bod, b: Bod) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -550,6 +616,45 @@ mod skusky {
         let mut p = Platno::nove(400, 60, 0);
         p.text(&pismo, "aaaa", 0.0, 40.0, 20.0, 2.0, 0xFFFFFF);
         assert_eq!(pismo.v_pamati(), 1, "rovnaký znak sa kreslí len raz");
+    }
+
+    /// Vektorové kusy (PDF, SVG) opisujú ten istý znak ako ťahy na plátno: oblúky rozložené rovnako ako pri
+    /// kreslení dajú tie isté body a šírka je rovnaká.
+    #[test]
+    fn vektorove_kusy_su_rovnake_ako_tahy() {
+        let pismo = Pismo::stonka();
+        for c in ABECEDA.chars().chain(['€']) {
+            let (sirka, kusy) = pismo.kusy(c);
+            let z = pismo.znak(c);
+            assert_eq!(sirka, z.sirka, "šírka {c}");
+            let mut ciary: Vec<Vec<Bod>> = Vec::new();
+            for k in kusy {
+                match k {
+                    Kus::Zaciatok(x, y) => ciary.push(vec![[x, y]]),
+                    Kus::Usecka(x, y) => ciary.last_mut().unwrap().push([x, y]),
+                    Kus::Obluk { sx, sy, rx, ry, od, po } => {
+                        let n = (((po - od).abs() / 7.5).ceil() as usize).max(2);
+                        ciary.push(
+                            (0..=n)
+                                .map(|k| {
+                                    let u = (od + (po - od) * k as f32 / n as f32).to_radians();
+                                    [sx + rx * u.cos(), sy + ry * u.sin()]
+                                })
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            // poradie sčítania posunu znamienka je iné – zhoda na zaokrúhlenie
+            let blizko = |a: &[Bod], b: &[Bod]| {
+                a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-5)
+            };
+            assert!(
+                ciary.len() == z.tahy.len() && ciary.iter().zip(&z.tahy).all(|(a, b)| blizko(a, b)),
+                "ťahy {c}"
+            );
+        }
+        assert!(matches!(pismo.kusy('O').1[..], [Kus::Obluk { od: 0.0, po: 360.0, .. }]));
     }
 
     #[test]

@@ -24,9 +24,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod aktualizacia;
+mod export;
 #[cfg(windows)]
 mod okno;
-#[cfg(any(windows, test))]
 mod prehlad;
 mod siet;
 mod sklad;
@@ -307,6 +307,12 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    // fáza 3: zostava „Výsledky meraní“ do CSV, XLSX, DOCX, HTML alebo PDF (z priečinka MERANIA sa len číta)
+    if arg.first().map(String::as_str) == Some("--export") {
+        #[cfg(windows)]
+        okno::pripoj_konzolu();
+        std::process::exit(export::prikaz(&arg[1..]));
     }
     let mut n = siet::Nastavenie::default();
     let mut priecinok = None;
