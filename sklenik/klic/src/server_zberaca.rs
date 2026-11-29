@@ -84,6 +84,12 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
             },
             None => na_karte,
         };
+        // R277: dohľad servera – námaha činností raz za minútu do MERANIA/_server/
+        let disk = fs::canonicalize(format!("/sys/class/block/{oddiel}"))
+            .ok()
+            .and_then(|p| p.parent().and_then(|d| d.file_name()).map(|m| m.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "mmcblk0".into());
+        crate::dohlad_servera::spusti(priecinok.clone(), disk);
         let mut pauza = Duration::from_secs(10);
         loop {
             let zaciatok = std::time::Instant::now();
@@ -94,7 +100,13 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .spawn()
+                .and_then(|mut c| {
+                    crate::dohlad_servera::PID_ZBERACA.store(c.id(), std::sync::atomic::Ordering::Relaxed);
+                    let s = c.wait();
+                    crate::dohlad_servera::PID_ZBERACA.store(0, std::sync::atomic::Ordering::Relaxed);
+                    s
+                });
             hlas(&format!("server zberača skončil ({stav:?}) – spustím ho znova o {} s", pauza.as_secs()));
             // beh dlhší ako hodina = nie opakovaný pád → krátka pauza znova
             pauza = if zaciatok.elapsed() > Duration::from_secs(3600) {

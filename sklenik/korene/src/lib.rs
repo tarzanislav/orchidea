@@ -12,6 +12,8 @@
 #![deny(unsafe_code)]
 
 pub mod aktualizacia;
+/// Miestny čas SEČ/SELČ (R277).
+pub mod cas;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.
 pub mod oddiel;
 mod pole;
