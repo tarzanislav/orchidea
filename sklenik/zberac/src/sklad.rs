@@ -242,10 +242,11 @@ impl Sklad {
     }
 }
 
-/// Presunie obsah priečinka `z` do `ciel` bez prepisovania: čo v cieli chýba, presunie; zhodné priečinky zlúči;
-/// súbor, ktorý v cieli už je, nechá na mieste. Prázdny `z` nakoniec odstráni. **Nič sa nemaže** (pravidlo vlastníka
-/// pre ZBER_MERANI, platí aj pre kartu servera): rovnaká kópia ostane v zdvojenom priečinku – synchronizácia ho
-/// obchádza ([`zdvojeny`]) a vlastník ho môže zmazať sám.
+/// Presunie obsah zdvojeného priečinka `z` do správneho `ciel` bez prepisovania: čo v cieli chýba, presunie; zhodné
+/// priečinky zlúči. **Rozhodnutie vlastníka 29. 11. 2026, 10:23 („nech zdvojené adresáre zmaže server“) – jediná
+/// výnimka z pravidla „v ZBER_MERANI sa nič nemaže“:** súbor, ktorý je v cieli bajt po bajte rovnaký, sa zo
+/// zdvojeného priečinka odstráni (dáta ostávajú v správnom priečinku); prázdny zdvojený priečinok zmizne. Súbor
+/// s iným obsahom ostane na mieste. Platí len pre zdvojené priečinky známych krabičiek ([`premenuj`]), nič iné.
 fn zluc_priecinok(z: &Path, ciel: &Path) -> bool {
     let mut presunute = false;
     for e in fs::read_dir(z).into_iter().flatten().flatten() {
@@ -254,10 +255,18 @@ fn zluc_priecinok(z: &Path, ciel: &Path) -> bool {
             presunute |= fs::rename(&zdroj, &kam).is_ok();
         } else if zdroj.is_dir() && kam.is_dir() {
             presunute |= zluc_priecinok(&zdroj, &kam);
+        } else if zdroj.is_file() && kam.is_file() && rovnaky_obsah(&zdroj, &kam) {
+            presunute |= fs::remove_file(&zdroj).is_ok();
         }
     }
     let _ = fs::remove_dir(z);
     presunute
+}
+
+/// Majú dva súbory rovnaký obsah (dĺžka, potom bajt po bajte)?
+fn rovnaky_obsah(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else { return false };
+    ma.len() == mb.len() && matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Zariadenie zo zoznamu, ktorému patrí priečinok s menom `… (adresa)` – podľa MAC (R254) alebo sériového čísla (R258).
@@ -356,20 +365,17 @@ mod skusky {
             "server",
             "iný obsah ostal"
         );
-        // rovnaká kópia v oboch → nič sa nemaže (pravidlo vlastníka); zdvojený priečinok ostane a synchronizácia ho
-        // obchádza
-        fs::write(zle.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
-        premenuj(&d, &zoznam);
-        assert_eq!(
-            fs::read_to_string(zle.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(),
-            "pc",
-            "nič nezmazané"
-        );
-        assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(), "pc");
+        // synchronizácia zdvojený priečinok obchádza
         assert!(zdvojeny(
             "01 Amediatech X96 Max Plus (46-00-00-00-00-02)/2026-11-28 12-00 a5036cc/a.txt",
             &zoznam
         ));
+        // rozhodnutie vlastníka 29. 11. 10:23: rovnaká kópia zo zdvojeného priečinka zmizne, potom aj priečinok;
+        // dáta ostanú v správnom priečinku
+        fs::write(zle.join("2026-11-28 12-00 a5036cc/a.txt"), "pc").unwrap();
+        premenuj(&d, &zoznam);
+        assert!(!zle.exists(), "zdvojený priečinok s rovnakými kópiami zmizol");
+        assert_eq!(fs::read_to_string(dobre.join("2026-11-28 12-00 a5036cc/a.txt")).unwrap(), "pc");
         assert!(!zdvojeny("02 X96 Max Plus (46-00-00-00-00-02)/2026-11-28 12-00 a5036cc/a.txt", &zoznam));
         assert!(
             !zdvojeny("09 Neznáma krabička (46-00-00-00-00-09)/x.txt", &zoznam),

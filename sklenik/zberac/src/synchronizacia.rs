@@ -337,8 +337,9 @@ pub fn synchronizuj<S: Server>(sv: &mut S, koren: &Path) -> Result<Vysledok, Str
         // priečinky so starým číslom alebo názvom (aj stiahnuté zo servera, ktorý očísloval inak) → podľa zoznamu PC
         crate::sklad::premenuj(koren, &z.polozky());
     }
-    // zdvojené priečinky krabičiek (iné číslo alebo názov než v zozname) sa neprenášajú ani jedným smerom – po zmazaní
-    // vlastníkom sa nevrátia; synchronizácia nič nemaže (pravidlo vlastníka pre ZBER_MERANI)
+    // zdvojené priečinky krabičiek (iné číslo alebo názov než v zozname) sa neprenášajú ani jedným smerom; rovnaké
+    // kópie z nich odstráni zlúčenie (`sklad::premenuj` – rozhodnutie vlastníka 29. 11. 10:23), samotná
+    // synchronizácia nič nemaže
     let polozky = crate::zoznam::Zoznam::otvor(koren).map(|z| z.polozky()).unwrap_or_default();
     let zdvojeny = |c: &str| crate::sklad::zdvojeny(c, &polozky);
     // až po premenovaní podľa zoznamu – presunuté merania sa prenesú pod správnou cestou
@@ -544,8 +545,8 @@ mod skusky {
     }
 
     /// Zdvojené priečinky (server v noci 29. 11. 2026 očísloval krabičky sám) sa po zmazaní vlastníkom na PC vrátili
-    /// zo servera. Synchronizácia ich teraz neprenáša ani jedným smerom a nič nemaže; čo bolo len v zdvojenom
-    /// priečinku na PC, sa presunie do správneho a prenesie sa.
+    /// zo servera. Synchronizácia ich teraz neprenáša ani jedným smerom; rovnaké kópie odstráni zlúčenie na serveri
+    /// aj na PC (rozhodnutie vlastníka 29. 11. 10:23); čo bolo len v zdvojenom priečinku, sa presunie do správneho.
     #[test]
     fn zdvojene_priecinky_sa_neprenasaju_a_nic_sa_nemaze() {
         let (pc, srv) = (docasny("pc-zdvoj"), docasny("srv-zdvoj"));
@@ -562,11 +563,9 @@ mod skusky {
         let mut sv = Miestny { koren: srv.clone(), zoznam };
         let v = synchronizuj(&mut sv, &pc).unwrap();
         assert!(!pc.join(zle).join("k/a.txt").exists(), "zdvojený priečinok sa zo servera nevrátil: {v:?}");
-        assert_eq!(
-            fs::read_to_string(srv.join(zle).join("k/a.txt")).unwrap(),
-            "x\n",
-            "na serveri nič nezmazané"
-        );
+        // server po zozname z PC rovnakú kópiu odstránil, zdvojený priečinok zmizol, dáta ostali
+        assert!(!srv.join(zle).join("k/a.txt").exists(), "rovnaká kópia na serveri odstránená");
+        assert_eq!(fs::read_to_string(srv.join(dobre).join("k/a.txt")).unwrap(), "x\n", "dáta ostali");
         assert_eq!(
             fs::read_to_string(pc.join(dobre).join("m/c.txt")).unwrap(),
             "len v zdvojenom\n",
