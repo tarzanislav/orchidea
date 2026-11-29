@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 
 /// Súbor prehľadu v koreni priečinka MERANIA.
 pub const PREHLAD: &str = "_prehlad.txt";
+/// Spotreba limitu (zapisuje ju vlastník v okne zberača pre vlákno A) – v koreni MERANIA, **len na tomto PC**:
+/// synchronizácia ju neprenáša na server ani späť.
+pub const SPOTREBA_LIMITU: &str = "_spotreba-limitu.txt";
 
 /// Čas pre mená priečinkov a prehľad (rok, mesiac, deň, hodina, minúta, sekunda).
 pub type Cas = (i32, u32, u32, u32, u32, u32);
