@@ -1681,6 +1681,11 @@ impl Riadenie {
         Riadenie::default()
     }
 
+    /// A8: rozhodnutie o hybride je za nami (bez HYBRID.TXT, alebo hybrid skončil) – Domov TV môže začať.
+    pub fn hotovo(&self) -> bool {
+        matches!(self.faza, Faza::Hotovo)
+    }
+
     /// Obrazovka a vstupy patria hybridu – hlavná slučka obrazovku neotvára, vstupy nesleduje a sieť nechá bdieť.
     pub fn bezi(&self) -> bool {
         matches!(self.faza, Faza::Spusta(_) | Faza::Bezi(_))

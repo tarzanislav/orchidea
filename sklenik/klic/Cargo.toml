@@ -9,7 +9,9 @@ repository.workspace = true
 authors.workspace = true
 
 [package.metadata.orchidea]
-vrstva = 2
+# A8 (29. 11. 2026): profil ORCHIDEA OS – správca systému skladá schopnosti (vrstva 2) aj ateliéry (vrstva 3:
+# obrazovka TV `orchidea-tv`), preto vrstva 4
+vrstva = 4
 
 [[bin]]
 name = "klic"
@@ -25,6 +27,9 @@ sklenik-korene.workspace = true
 orchidea-kryptografia.workspace = true
 # A6: jadro prehrávania LÝRA (R5d) pre prehrávač filmu (`prehravac.rs`)
 orchidea-media.workspace = true
+# A8: domovská obrazovka TV (vlákno C) – kreslí ju KLÍČ v samostatnom procese `klic --tv`
+orchidea-tv.workspace = true
+orchidea-vzhlad.workspace = true
 
 [lints]
 workspace = true

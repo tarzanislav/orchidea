@@ -105,6 +105,9 @@ mod ovladac;
 // A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac;
+// A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod tv_obrazovka;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -129,6 +132,8 @@ fn main() {
         // A6: prehrávač filmu (KLÍČ ho spúšťa cez /proc/self/exe; aj ručne `klic --prehraj <súbor> [--sekund N]`)
         #[cfg(target_pointer_width = "64")]
         Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),
+        #[cfg(target_pointer_width = "64")]
+        Some("--tv") if std::process::id() != 1 => std::process::exit(tv_obrazovka::prikaz()),
         _ => {}
     }
     linux::spusti();

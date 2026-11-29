@@ -403,6 +403,8 @@ pub struct NastavenieZariadenia {
     pub novinky: Option<bool>,
     /// R184 – dlhý test hardvéru (~3 h): skúška videa, tepelný pokus, záťaž jadier a pamäte, chladnutie.
     pub dlhy_test: Option<bool>,
+    /// A8 – domovská obrazovka TV (Domov) namiesto stavovej obrazovky (`domov=ano`); predvolené nie.
+    pub domov: Option<bool>,
     /// Novinky vypnuté jednotlivo (kľúče z [`NOVINKY`]).
     pub vypnute: Vec<String>,
     /// R195 – teplota v izbe pri štarte (°C) z teplomera: presné okolie a vlastný ohrev (bez nej ich KLÍČ
@@ -432,7 +434,9 @@ pub fn blok_prepinacov() -> String {
          # hľadanie chyby: novinky=nie vypne všetky novinky naraz, inak každá zvlášť\n\
          novinky=ano\n\
          # teplota v izbe pri štarte z teplomera (°C), napr. izba=24,5 – presné okolie; prázdne = odhad KLÍČA\n\
-         izba=\n",
+         izba=\n\
+         # domovská obrazovka TV (Domov) s ovládačom namiesto stavovej obrazovky – skúšobne (A8)\n\
+         domov=nie\n",
     );
     for (k, popis) in NOVINKY {
         t += &format!("# {popis}\n{k}=ano\n");
@@ -549,6 +553,10 @@ impl NastavenieZariadenia {
                 "dlhy_test" => match ano_nie(v) {
                     Some(m) => n.dlhy_test = Some(m),
                     None => upozornenia.push(format!("riadok {}: dlhy_test má byť ano alebo nie", i + 1)),
+                },
+                "domov" => match ano_nie(v) {
+                    Some(m) => n.domov = Some(m),
+                    None => upozornenia.push(format!("riadok {}: domov má byť ano alebo nie", i + 1)),
                 },
                 "novinky" => match ano_nie(v) {
                     Some(m) => n.novinky = Some(m),

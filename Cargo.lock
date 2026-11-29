@@ -132,6 +132,8 @@ dependencies = [
  "orchidea-pismo",
  "orchidea-siet",
  "orchidea-teplo",
+ "orchidea-tv",
+ "orchidea-vzhlad",
  "orchidea-zariadenie",
  "sklenik-karta",
  "sklenik-korene",

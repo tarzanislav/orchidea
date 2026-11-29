@@ -2256,6 +2256,11 @@ pub fn spusti() {
     let mut film = crate::prehravac::Riadenie::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut film = BezFilmu;
+    // A8: domovská obrazovka TV (Domov) – `domov=ano` v SKLENIK.TXT, samostatný proces `klic --tv`
+    #[cfg(target_pointer_width = "64")]
+    let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
+    #[cfg(not(target_pointer_width = "64"))]
+    let mut tv_domov = BezFilmu;
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -2590,7 +2595,12 @@ pub fn spusti() {
                     siet_chyby = zapni_siet();
                 }
                 // obrazovka sa môže objaviť až po štarte (ovládač grafiky Odroidu) alebo zmeniť rozlíšenie
-                if !len_sledovanie && novy.obrazovky != supis.obrazovky && !hybrid.bezi() && !film.bezi() {
+                if !len_sledovanie
+                    && novy.obrazovky != supis.obrazovky
+                    && !hybrid.bezi()
+                    && !film.bezi()
+                    && !tv_domov.bezi()
+                {
                     // zhasnutý obraz: televízor v pohotovosti môže hlásiť odpojenie – znova sa otvorí až po prebudení
                     if displej.as_ref().is_some_and(|d| d.je_kms() && d.stav_obrazu() != StavObrazu::Zapnuty)
                     {
@@ -3134,7 +3144,12 @@ pub fn spusti() {
                 okolie.prekalibruj();
             }
             // obraz sa po prebudení znova otvorí, ak sa medzitým zmenil televízor
-            if r.stav == StavObrazu::Zapnuty && obrazovka_zmenena && !hybrid.bezi() && !film.bezi() {
+            if r.stav == StavObrazu::Zapnuty
+                && obrazovka_zmenena
+                && !hybrid.bezi()
+                && !film.bezi()
+                && !tv_domov.bezi()
+            {
                 obrazovka_zmenena = false;
                 drop(displej.take());
                 displej = otvor_displej(tv, r.obraz, ostry_obraz(&nastavenie));
@@ -3570,7 +3585,11 @@ pub fn spusti() {
             // A6: skúška prehrávania filmu – na TV krabičkách, keď nebeží hybrid; obrazovku preberie prehrávač
             #[cfg(target_pointer_width = "64")]
             {
-                let smie_film = smie_zaklad && tv && !hybrid.bezi() && novinka(&nastavenie, "dekoder");
+                let smie_film = smie_zaklad
+                    && tv
+                    && !hybrid.bezi()
+                    && !tv_domov.bezi()
+                    && novinka(&nastavenie, "dekoder");
                 let (krok, hlasenia) = film.krok(smie_film);
                 if film.bezi() || krok == crate::prehravac::Krok::ObnovObrazovku {
                     posledna_aktivita = Instant::now();
@@ -3592,7 +3611,30 @@ pub fn spusti() {
                     crate::prehravac::Krok::Nic => {}
                 }
             }
-            let smie = smie_zaklad && !film.bezi();
+            // A8: Domov – až keď je za nami skúška prehrávania aj hybrid (HYBRID.TXT má prednosť)
+            #[cfg(target_pointer_width = "64")]
+            {
+                let domov = nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
+                let smie_tv = smie_zaklad && tv && domov && !film.bezi() && !hybrid.bezi() && hybrid.hotovo();
+                let (krok, hlasenia) = tv_domov.krok(smie_tv);
+                for t in hlasenia {
+                    hlas(&t);
+                }
+                match krok {
+                    crate::prehravac::Krok::UvolniObrazovku => {
+                        drop(displej.take());
+                        obraz_teraz = None;
+                    }
+                    crate::prehravac::Krok::ObnovObrazovku => {
+                        displej = otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie));
+                        obraz_teraz =
+                            displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
+                        prekreslit = true;
+                    }
+                    crate::prehravac::Krok::Nic => {}
+                }
+            }
+            let smie = smie_zaklad && !film.bezi() && !tv_domov.bezi();
             let (krok, hlasenia) = hybrid.krok(smie, nastavenie.as_ref().map(|(c, _)| c.as_str()));
             // vstupy počas hybridu číta aplikácia, nie KLÍČ – krabička je v činnosti (inak by zhasínanie po
             // nečinnosti vypínalo obraz cez CEC alebo celú krabičku uprostred filmu)
@@ -4319,6 +4361,7 @@ pub fn spusti() {
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 for k in klavesy {
                     film.klaves(k);
+                    tv_domov.klaves(k);
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
@@ -4345,6 +4388,7 @@ pub fn spusti() {
                             cec::Udalost::Tlacidlo(k) => {
                                 hybrid.tlacidlo_cec(*k);
                                 film.tlacidlo_cec(*k);
+                                tv_domov.tlacidlo_cec(*k);
                             }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),
                             _ => {}
