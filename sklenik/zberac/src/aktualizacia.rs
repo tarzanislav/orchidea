@@ -484,7 +484,7 @@ pub fn ziadost_instalacie() -> bool {
 }
 
 /// Krátky text o inštalácii pre okno (`None` – nič sa nedeje).
-#[allow(dead_code)] // volá okno zberača (vetva zberac-okno)
+#[cfg_attr(not(windows), allow(dead_code))] // volá okno zberača (len Windows)
 pub fn stav_instalacie() -> Option<String> {
     STAV.lock().ok().and_then(|s| s.clone())
 }

@@ -2,18 +2,32 @@
 //! ORCHIDEA OS v miestnej sieti; ukladá ich do priečinka MERANIA, ktorý číta aj relácia A.
 //!
 //! R253: okno nikdy nezastaví prenos – krabička dostane potvrdenie skôr, než sa vypíše riadok, riadky píše
-//! samostatné vlákno a „Rýchla úprava“ okna (zastavuje výpis pri označení textu) je vypnutá.
+//! samostatné vlákno.
 //!
-//! Prvé spustenie sa opýta na priečinok MERANIA a zapne spúšťanie po prihlásení (Windows). Kľúč domácnosti
-//! vytvorí ORCHIDEA Zapisovač pri prvom zápise karty – zberač ho číta pri každom spojení.
+//! **Windows: okno so štyrmi kartami** (modul `okno`, údaje z modulu `prehlad`) namiesto čierneho okna konzoly –
+//! program je v podsystéme GUI. Krížik okno len skryje do oblasti oznámení (ikona pri hodinách), zberač beží
+//! ďalej vo vláknach. Príkazy z príkazového riadka (`--balik`, `--server`) píšu do okna príkazového riadka,
+//! presmerovanie (`> popis.txt`, rúra v CI) funguje ako doteraz. Druhé spustenie len ukáže okno bežiaceho zberača.
+//!
+//! Prvé spustenie sa opýta na priečinok MERANIA (Windows v okne) a zapne spúšťanie po prihlásení (Windows, rovno
+//! do oblasti oznámení). Kľúč domácnosti vytvorí ORCHIDEA Zapisovač pri prvom zápise karty – zberač ho číta pri
+//! každom spojení.
 //!
 //! Príkazy: `orchidea-zberac` · `orchidea-zberac --priecinok <cesta>` · `--bez-spustania` (nezapne spúšťanie po
-//! prihlásení) · `--adresa <ipv6> --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor>
-//! <verzia> <čas>` (R264: zapíše `popis.txt` balíka aktualizácie – nástroj CI).
+//! prihlásení) · `--skryte` (Windows: len ikona v oblasti oznámení – spustenie po prihlásení) · `--adresa <ipv6>
+//! --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor> <verzia> <čas>` (R264: zapíše
+//! `popis.txt` balíka aktualizácie – nástroj CI).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 
+// Windows: program s oknom – pri spustení dvojklikom bez čierneho okna konzoly (skúšky ostávajú v konzole)
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod aktualizacia;
+#[cfg(windows)]
+mod okno;
+#[cfg(any(windows, test))]
+mod prehlad;
 mod siet;
 mod sklad;
 mod spojenia;
@@ -113,30 +127,9 @@ mod windows {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetLocalTime(cas: *mut SystemTime);
-        fn GetStdHandle(ktory: u32) -> *mut core::ffi::c_void;
-        fn GetConsoleMode(konzola: *mut core::ffi::c_void, rezim: *mut u32) -> i32;
-        fn SetConsoleMode(konzola: *mut core::ffi::c_void, rezim: u32) -> i32;
     }
 
-    /// R253: vypne v okne „Rýchlu úpravu“ (QuickEdit). Kým je v okne s ňou označený text, Windows zastaví každý
-    /// výpis programu – zberač by stál. Kopírovať z okna ide aj potom (ponuka okna → Upraviť → Označiť).
-    pub fn vypni_rychlu_upravu() -> bool {
-        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
-        const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
-        const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
-        // SAFETY: GetStdHandle nemá predpoklady; neplatný alebo nulový úchyt GetConsoleMode odmietne (vráti 0).
-        let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-        if h.is_null() || h as isize == -1 {
-            return false;
-        }
-        let mut rezim = 0u32;
-        // SAFETY: úchyt je zo systému, premenná pre režim žije počas volania.
-        if unsafe { GetConsoleMode(h, &mut rezim) } == 0 {
-            return false;
-        }
-        // SAFETY: ten istý úchyt konzoly; nový režim len bez Rýchlej úpravy.
-        unsafe { SetConsoleMode(h, (rezim & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS) != 0 }
-    }
+    // R253 „Rýchla úprava“ konzoly (zastavovala výpis) odpadla: zberač vo Windows už konzolu nemá (okno, podsystém GUI)
 
     pub fn miestny_cas() -> crate::sklad::Cas {
         let mut c = SystemTime::default();
@@ -150,6 +143,9 @@ mod windows {
 const DENNIK: &str = "_dennik-zberaca.txt";
 /// Pri tejto veľkosti sa denník presunie do `_dennik-zberaca-stary.txt` (ostane jeden starší).
 const DENNIK_NAJVIAC_B: u64 = 4 << 20;
+/// Posledné riadky denníka v pamäti (najviac 1000) – okno ich ukáže, aj keď sa denník nedá zapísať.
+static POSLEDNE_RIADKY: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 
 /// Otvorí denník na pripisovanie; príliš veľký najprv presunie.
 fn otvor_dennik(cesta: &std::path::Path) -> Option<std::fs::File> {
@@ -171,9 +167,15 @@ fn hlasatel(dennik: Option<PathBuf>) -> impl Fn(&str) + Send + Sync + 'static {
         // chyba zápisu do okna (println! by pri nej spadol) sa ticho preskočí – prenos beží ďalej
         for (c, t) in rx {
             let _ = writeln!(std::io::stdout(), "{:02}:{:02}:{:02}  {t}", c.3, c.4, c.5);
+            let riadok = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {t}", c.0, c.1, c.2, c.3, c.4, c.5);
+            if let Ok(mut p) = POSLEDNE_RIADKY.lock() {
+                if p.len() >= 1000 {
+                    p.pop_front();
+                }
+                p.push_back(riadok.clone());
+            }
             if let Some(f) = subor.as_mut() {
-                let riadok =
-                    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}  {t}\r\n", c.0, c.1, c.2, c.3, c.4, c.5);
+                let riadok = riadok + "\r\n";
                 if f.write_all(riadok.as_bytes()).is_ok() {
                     let _ = f.flush();
                     zapisane += riadok.len() as u64;
@@ -234,11 +236,12 @@ fn subor_spustania() -> Option<PathBuf> {
     )
 }
 
-/// Windows: zberač sa spustí sám po prihlásení (príkaz v priečinku Po spustení, minimalizované okno).
+/// Windows: zberač sa spustí sám po prihlásení (príkaz v priečinku Po spustení) – rovno do oblasti oznámení
+/// (`--skryte`, okno sa otvorí ikonou pri hodinách).
 fn zapni_spustanie() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let p = subor_spustania()?;
-    let text = format!("@echo off\r\nstart \"ORCHIDEA zberac\" /min \"{}\"\r\n", exe.display());
+    let text = format!("@echo off\r\nstart \"ORCHIDEA zberac\" \"{}\" --skryte\r\n", exe.display());
     if std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
         return Some(p);
     }
@@ -246,10 +249,42 @@ fn zapni_spustanie() -> Option<PathBuf> {
     Some(p)
 }
 
-fn main() {
+/// Chyba pred štartom: do príkazového riadka a vo Windows (okno) aj ako správa – zberač bez konzoly by inak skončil
+/// potichu.
+fn koniec_s_chybou(s_oknom: bool, t: &str) -> ! {
+    eprintln!("{t}");
     #[cfg(windows)]
-    windows::vypni_rychlu_upravu();
+    if s_oknom {
+        okno::chyba(t);
+    }
+    let _ = s_oknom;
+    std::process::exit(1)
+}
+
+/// Prvé spustenie: priečinok MERANIA – vo Windows v okne, inde v príkazovom riadku. `None` – používateľ zrušil.
+fn opytaj_priecinok(s_oknom: bool) -> Option<PathBuf> {
+    let d = predvoleny_priecinok();
+    #[cfg(windows)]
+    if s_oknom {
+        return okno::opytaj_priecinok(&d);
+    }
+    let _ = s_oknom;
+    print!("Priečinok pre výsledky meraní (Enter = {}): ", d.display());
+    let _ = std::io::stdout().flush();
+    let mut r = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut r);
+    let r = r.trim().trim_matches('"');
+    Some(if r.is_empty() { d } else { PathBuf::from(r) })
+}
+
+fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
+    // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
+    let s_oknom = cfg!(windows) && !arg.iter().any(|a| a == "--balik" || a == "--server");
+    #[cfg(windows)]
+    if !s_oknom {
+        okno::pripoj_konzolu();
+    }
     // R264: zostavenie balíka aktualizácie (CI)
     if arg.first().map(String::as_str) == Some("--balik") {
         let [_, priecinok, druh, arch, verzia, cas] = &arg[..] else {
@@ -277,6 +312,7 @@ fn main() {
     let mut priecinok = None;
     let mut spustanie = true;
     let mut server = false;
+    let mut skryte = false;
     let mut i = 0;
     while i < arg.len() {
         match arg[i].as_str() {
@@ -285,6 +321,8 @@ fn main() {
                 i += 1;
             }
             "--bez-spustania" => spustanie = false,
+            // spustenie po prihlásení (Windows): len ikona v oblasti oznámení
+            "--skryte" => skryte = true,
             // A11: server zberača (RPi č. 7 – spúšťa ho správca systému s priečinkom na karte)
             "--server" => {
                 server = true;
@@ -299,10 +337,10 @@ fn main() {
                 n.port_prenosu = arg[i + 2].parse().unwrap_or(n.port_prenosu);
                 i += 2;
             }
-            ine => {
-                eprintln!("neznámy príkaz „{ine}“ – pozri orchidea-zberac --priecinok <cesta>");
-                std::process::exit(1);
-            }
+            ine => koniec_s_chybou(
+                s_oknom,
+                &format!("neznámy príkaz „{ine}“ – pozri orchidea-zberac --priecinok <cesta>"),
+            ),
         }
         i += 1;
     }
@@ -310,18 +348,16 @@ fn main() {
     let zostavenie =
         option_env!("GITHUB_SHA").map(|c| format!(" · {}", &c[..c.len().min(7)])).unwrap_or_default();
     println!("ORCHIDEA – zberač meraní (LOVEC ZBERAČ) · verzia {}{zostavenie}", env!("CARGO_PKG_VERSION"));
+    // druhé spustenie (dvojklik, keď zberač už beží): len ukáže okno bežiaceho zberača. Nový zberač po inštalácii
+    // (R272) sa spúšťa až po skončení starého; nástupca samoaktualizácie (F3) okno nehľadá.
+    #[cfg(windows)]
+    if s_oknom && std::env::var_os(aktualizacia::NASLEDNIK).is_none() && okno::ukaz_beziaci() {
+        std::process::exit(0);
+    }
     let prvy = nacitaj_priecinok().is_none();
     let priecinok = match priecinok.or_else(nacitaj_priecinok) {
         Some(p) => p,
-        None => {
-            let d = predvoleny_priecinok();
-            print!("Priečinok pre výsledky meraní (Enter = {}): ", d.display());
-            let _ = std::io::stdout().flush();
-            let mut r = String::new();
-            let _ = std::io::stdin().lock().read_line(&mut r);
-            let r = r.trim().trim_matches('"');
-            if r.is_empty() { d } else { PathBuf::from(r) }
-        }
+        None => opytaj_priecinok(s_oknom).unwrap_or_else(|| std::process::exit(0)),
     };
     if let Err(e) = uloz_priecinok(&priecinok) {
         eprintln!("nastavenie sa nepodarilo uložiť: {e}");
@@ -329,10 +365,7 @@ fn main() {
     let ponuky = aktualizacia::Ponuky::novy(&priecinok);
     let sklad = match sklad::Sklad::novy(&priecinok) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("priečinok {} sa nedá použiť: {e}", priecinok.display());
-            std::process::exit(1);
-        }
+        Err(e) => koniec_s_chybou(s_oknom, &format!("priečinok {} sa nedá použiť: {e}", priecinok.display())),
     };
     if prvy && spustanie {
         match zapni_spustanie() {
@@ -520,6 +553,8 @@ fn main() {
             aktualizacia::PRIECINOK
         ),
     }
+    #[cfg(windows)]
+    let z_okno = z.clone();
     match siet::spusti(z, &n) {
         Ok((h, p)) => {
             println!(
@@ -528,12 +563,37 @@ fn main() {
             hlas_sieti(&format!("čakám na krabičky (hľadanie UDP {h}, prenos TCP {p}) · denník {DENNIK}"));
         }
         Err(e) => {
-            eprintln!("zberač sa nespustil: {e} (beží už iný zberač?)");
             hlas_sieti(&format!("zberač sa nespustil: {e} (beží už iný zberač?)"));
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            std::process::exit(1);
+            std::thread::sleep(std::time::Duration::from_secs(if s_oknom { 1 } else { 5 }));
+            koniec_s_chybou(
+                s_oknom,
+                &format!(
+                    "Zberač meraní sa nespustil: {e}.\n\nBeží už iný zberač (napríklad starší v čiernom okne)? Zatvorte \
+                     ho a spustite tento znova."
+                ),
+            );
         }
     }
+    // Windows: okno v hlavnom vlákne; zberač beží ďalej vo vláknach (krížik okno len skryje)
+    #[cfg(windows)]
+    if s_oknom {
+        let u = okno::Udaje {
+            koren: priecinok.clone(),
+            nazov: format!("ORCHIDEA – zberač meraní · verzia {}{zostavenie}", env!("CARGO_PKG_VERSION")),
+            zberac: z_okno,
+            skryte,
+        };
+        match okno::spusti(u) {
+            Some(kod) => {
+                hlas_sieti("zberač ukončený z okna (Ukončiť zberač…)");
+                // riadok ešte do denníka (vlákno hlásateľa)
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                std::process::exit(kod);
+            }
+            None => hlas_sieti("okno zberača sa nepodarilo otvoriť – zberač beží ďalej bez okna"),
+        }
+    }
+    let _ = skryte;
     loop {
         std::thread::park();
     }
