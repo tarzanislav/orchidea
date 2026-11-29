@@ -1110,6 +1110,25 @@ fn prfm(p: *const Vzorka) {
     };
 }
 
+/// Prednačíta `riadkov` riadkov po `dlzka` vzoriek od stĺpca `od` z pásu `data` s krokom `krok` (pozri
+/// [`prednacitaj_riadky`]).
+#[inline]
+pub fn prednacitaj_pas(data: &[Vzorka], krok: usize, od: usize, dlzka: usize, riadkov: usize) {
+    if dlzka == 0 || riadkov == 0 {
+        return;
+    }
+    let posledny = (riadkov - 1) * krok + od + dlzka - 1;
+    assert!(posledny < data.len());
+    for j in 0..riadkov {
+        let a = &data[j * krok + od] as *const Vzorka;
+        let b = &data[j * krok + od + dlzka - 1] as *const Vzorka;
+        prfm(a);
+        if (a as usize) >> 6 != (b as usize) >> 6 {
+            prfm(b);
+        }
+    }
+}
+
 /// Prednačíta prvých `dlzka` vzoriek každého riadka (riadky referenčnej oblasti bloku). Cortex-A53 je in-order:
 /// pri čítaní riadkov po jednom čaká na každý chýbajúci riadok vyrovnávacej pamäte zvlášť; rady PRFM pre celú
 /// oblasť vopred nechajú pamäť načítavať viac riadkov naraz.

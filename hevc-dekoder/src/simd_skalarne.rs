@@ -158,3 +158,6 @@ pub const MA_PREDNACITANIE: bool = false;
 
 #[inline]
 pub fn prednacitaj_riadky(_riadky: &[&[Vzorka]], _dlzka: usize) {}
+
+#[inline]
+pub fn prednacitaj_pas(_data: &[Vzorka], _krok: usize, _od: usize, _dlzka: usize, _riadkov: usize) {}

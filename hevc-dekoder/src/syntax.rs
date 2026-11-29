@@ -1214,6 +1214,19 @@ impl<'a> DekoderRezu<'a> {
 
     /// Medzisnímková predikcia vzoriek PB (8.5.3.3).
     fn medzisnimkova(&mut self, x: usize, y: usize, w: usize, h: usize, p: PohybPu) {
+        // prednačítanie oblastí všetkých zložiek a referencií vopred (jas, potom farba) – len rada procesoru
+        for c in 0..3 {
+            let (sx, sy, sw, sh) = if c == 0 { (x, y, w, h) } else { (x / 2, y / 2, w / 2, h / 2) };
+            for lx in 0..2 {
+                let r = p.pred(lx).then(|| {
+                    (
+                        &self.refs.obrazy[lx][p.ref_idx[lx] as usize].obraz.roviny[c],
+                        [p.mv[lx][0] as i32, p.mv[lx][1] as i32],
+                    )
+                });
+                interpolacia::prednacitaj_blok(c == 0, r, sx as i32, sy as i32, sw, sh);
+            }
+        }
         for c in 0..3 {
             let (sx, sy, sw, sh) = if c == 0 { (x, y, w, h) } else { (x / 2, y / 2, w / 2, h / 2) };
             let vahy = self.vahy(&p, c);
