@@ -97,6 +97,11 @@ jobs:
           compression-level: 1
       - name: Skutočný artefakt z GitHubu (presne ten ZIP, ktorý stiahne vlastník) cez kód Zapisovača
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.nahranie.outputs.artifact-id }}/zip" > artefakt.zip
+          # hneď po nahraní GitHub artefakt ešte nemusí vydať (HTTP 404, beh 46296468443) – skúsi sa až 6× po 15 s
+          for pokus in 1 2 3 4 5 6; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.nahranie.outputs.artifact-id }}/zip" > artefakt.zip && break
+            [ "$pokus" -eq 6 ] && exit 1
+            sleep 15
+          done
           unzip -l artefakt.zip | tee -a "$GITHUB_STEP_SUMMARY"
           bash nastroje/kontrola_karty_hybrid.sh "$PWD/artefakt.zip" vystup/HYBRID "artefakt sklenik-rpi-hybrid z GitHubu"
