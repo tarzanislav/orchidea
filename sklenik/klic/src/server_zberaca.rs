@@ -122,50 +122,7 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
 
 /// R271: nájde alebo vytvorí druhý oddiel karty s menovkou `MERANIA` a pripojí ho; `None` = ostáva prvý oddiel.
 fn oddiel_merani_pripoj(oddiel: &str, hlas: fn(&str)) -> Option<PathBuf> {
-    let disk = fs::canonicalize(format!("/sys/class/block/{oddiel}"))
-        .ok()?
-        .parent()?
-        .file_name()?
-        .to_string_lossy()
-        .to_string();
-    let druhy = oddiel_merani::meno_oddielu(&disk, 2);
-    if !Path::new("/sys/class/block").join(&druhy).exists() {
-        let sektorov: u64 =
-            fs::read_to_string(format!("/sys/block/{disk}/size")).ok()?.trim().parse().ok()?;
-        let mut d = match fs::OpenOptions::new().read(true).write(true).open(format!("/dev/{disk}")) {
-            Ok(d) => d,
-            Err(e) => {
-                hlas(&format!("server zberača: karta sa nedá otvoriť na vytvorenie oddielu meraní ({e})"));
-                return None;
-            }
-        };
-        let cislo = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0x4F52_4348, |t| t.as_secs() as u32);
-        let z = match oddiel_merani::vytvor(&mut d, sektorov, cislo, oddiel_merani::MENOVKA, &mut |d| {
-            d.sync_all()
-        }) {
-            Ok(z) => z,
-            Err(e) => {
-                hlas(&format!("server zberača: druhý oddiel karty sa nevytvoril – {e}"));
-                return None;
-            }
-        };
-        let mib = (u64::from(z.dlzka) * oddiel_merani::SEKTOR) >> 20;
-        hlas(&format!("server zberača: vytvorený druhý oddiel karty MERANIA (FAT32, {mib} MiB) – R271"));
-        let s = oddiel_merani::SEKTOR;
-        if let Err(e) = sys::pridaj_oddiel(&d, 2, u64::from(z.zaciatok) * s, u64::from(z.dlzka) * s) {
-            hlas(&format!("server zberača: jadro uvidí nový oddiel až po reštarte ({e})"));
-            return None;
-        }
-        // uzol zariadenia vytvorí devtmpfs hneď po ohlásení oddielu
-        for _ in 0..30 {
-            if Path::new(&format!("/dev/{druhy}")).exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    let druhy = oddiel_merani::zaisti_druhy(oddiel, oddiel_merani::MENOVKA, hlas)?;
     // len náš oddiel: zavádzací sektor FAT32 s menovkou MERANIA (server) alebo ORCHIDEA (Zapisovač, R274)
     let zs = fs::File::open(format!("/dev/{druhy}")).and_then(|mut f| oddiel_merani::citaj_sektor(&mut f, 0));
     if !zs.as_ref().is_ok_and(oddiel_merani::je_nas_zvazok) {

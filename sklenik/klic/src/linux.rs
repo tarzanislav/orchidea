@@ -71,6 +71,12 @@ pub(crate) fn hlas(sprava: &str) {
     }
 }
 
+/// Riadok na obrazovku a do denníka jadra (`hlas`) aj zberaču ako hlásenie (denník servera, `_prehlad.txt`).
+fn hlas_aj_zberacu(sprava: &str) {
+    hlas(sprava);
+    crate::zber::hlasenie(sprava);
+}
+
 /// R238: riadok len do záznamníka pádov (nie na obrazovku ani do merania) – tep hlavnej slučky raz za minútu.
 /// Po zamrznutí a reštarte ukáže, čo KLÍČ robil v posledných minútach (či slučka žila, či stál zápis).
 fn tep(sprava: &str) {
@@ -2235,6 +2241,8 @@ pub fn spusti() {
     let mut hevc_spustene = false;
     let mut internet_spusteny = false;
     let mut server_spusteny = false;
+    // R279: druhý oddiel karty na krabičkách – raz za štart, po dobehnutí merania
+    let mut druhy_oddiel_skuseny = false;
     // R244: vlákna skúšok (video, zvuk, HEVC) – záverečný záznam rýchlej skúšky počká, kým dobehnú
     let mut skusky: Vec<std::thread::JoinHandle<()>> = Vec::new();
     // R247: zberač meraní zapnutý (alebo ohlásené, že karta nemá kľúč)
@@ -3616,6 +3624,27 @@ pub fn spusti() {
                         prekreslit = true;
                     }
                     crate::prehravac::Krok::Nic => {}
+                }
+            }
+            // R279: druhý oddiel karty ORCHIDEA aj na krabičkách (vlastník 29. 11. 2026, 18:07–18:08: „nech sa
+            // automatizujú úlohy“) – po dobehnutí merania (zápis ~16 MB nesmie ovplyvniť meranie), vo vlákne, len na
+            // spúšťacom disku (na X96 USB kľúč – nikdy vnútorná pamäť). Server ho robí sám pri štarte (R271).
+            if smie_zaklad
+                && !druhy_oddiel_skuseny
+                && let Some((disk, _)) = nastavenie.as_ref()
+            {
+                druhy_oddiel_skuseny = true;
+                let disk = disk.trim_start_matches("/dev/").to_string();
+                if let Some(nosic) =
+                    crate::zaznam::najdi_nosice(Some(&disk)).into_iter().find(|x| x.oddiel.starts_with(&disk))
+                {
+                    let _ = std::thread::Builder::new().name("druhy-oddiel".into()).spawn(move || {
+                        let _ = crate::oddiel_merani::zaisti_druhy(
+                            &nosic.oddiel,
+                            crate::oddiel_merani::MENOVKA_KARTY,
+                            hlas_aj_zberacu,
+                        );
+                    });
                 }
             }
             // A8: Domov – až keď je za nami skúška prehrávania aj hybrid (HYBRID.TXT má prednosť)
