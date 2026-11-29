@@ -410,6 +410,7 @@ fn main() {
         let _ = std::thread::Builder::new().name("synchronizacia".into()).spawn(move || {
             let mut nonce = synchronizacia::Nonce::default();
             let mut neuspechy = 0u32;
+            let mut chyba_prevzatia = String::new();
             loop {
                 match synchronizacia::najdi_server(&synchronizacia::ciele_hladania(port), std::time::Duration::from_secs(3)) {
                     Some(adresa) => {
@@ -419,6 +420,8 @@ fn main() {
                         }
                         if let Some(kluc) = (z.kluc)() {
                             let mut sv = synchronizacia::SietovyServer { adresa, kluc, nonce };
+                            // R272: počas prenosu sa zberač nevymení
+                            aktualizacia::synchronizacia_bezi(true);
                             match synchronizacia::synchronizuj(&mut sv, &z.sklad.koren) {
                                 Ok(v) if v.stiahnute_b + v.nahrate_b > 0 || !v.konflikty.is_empty() => hlas(&format!(
                                     "synchronizácia so serverom: stiahnuté {} kB, nahraté {} kB, súborov {}{}",
@@ -430,6 +433,31 @@ fn main() {
                                 Ok(_) => {}
                                 Err(e) => hlas(&format!("synchronizácia so serverom zlyhala: {e}")),
                             }
+                            // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia kliknutím
+                            // v okne alebo pri ďalšom spustení)
+                            if cfg!(windows) {
+                                match synchronizacia::prevezmi_zberac(
+                                    &mut sv,
+                                    &z.sklad.koren,
+                                    &aktualizacia::vlastna_arch(),
+                                    &aktualizacia::vlastna_verzia(),
+                                    aktualizacia::vlastny_cas(),
+                                ) {
+                                    Ok(Some(v)) => {
+                                        chyba_prevzatia.clear();
+                                        hlas(&format!(
+                                            "nová verzia zberača {v} prevzatá zo servera a overená – nainštaluje sa kliknutím v okne alebo pri ďalšom spustení"
+                                        ))
+                                    }
+                                    Ok(None) => chyba_prevzatia.clear(),
+                                    Err(e) if e != chyba_prevzatia => {
+                                        hlas(&format!("nová verzia zberača sa zo servera neprevzala: {e}"));
+                                        chyba_prevzatia = e;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            aktualizacia::synchronizacia_bezi(false);
                             nonce = sv.nonce;
                         }
                     }
@@ -450,7 +478,22 @@ fn main() {
         let z = z.clone();
         let _ = std::thread::Builder::new().name("samoaktualizacia".into()).spawn(move || {
             let mut posledne = String::new();
+            let mut pri_starte = true;
             loop {
+                // R272 (Windows): nová verzia sa nainštaluje po kliknutí v okne alebo pri štarte – len v bezpečnej
+                // chvíli (nebeží synchronizácia, krabičky 30 s mlčia); inak počká a skúsi o 5 s
+                if cfg!(windows) && aktualizacia::pripravena_verzia(&z.ponuky).is_some() {
+                    if pri_starte && !aktualizacia::ziadost_instalacie() {
+                        aktualizacia::ziadaj_instalaciu();
+                    }
+                    if aktualizacia::ziadost_instalacie()
+                        && aktualizacia::bezpecna_chvila()
+                        && let Err(e) = aktualizacia::nainstaluj(&z.ponuky, &*hlas)
+                    {
+                        hlas(&format!("aktualizácia zberača: {e}"));
+                    }
+                }
+                pri_starte = false;
                 if let Some(t) = aktualizacia::vymen_sa(&z.ponuky, &*hlas)
                     && t != posledne
                 {
@@ -461,7 +504,8 @@ fn main() {
                 for t in aktualizacia::obnov_pomocne(&z.ponuky) {
                     hlas(&t);
                 }
-                std::thread::sleep(std::time::Duration::from_secs(60));
+                let cakaj = if aktualizacia::ziadost_instalacie() { 5 } else { 60 };
+                std::thread::sleep(std::time::Duration::from_secs(cakaj));
             }
         });
     }
@@ -729,6 +773,65 @@ mod skusky {
                 .contains("aktualizácia f00d123 potvrdená")
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R272: zberač na PC si zo servera prevezme novší balík zberača pre Windows (popis, súbory po kusoch, overenie
+    /// BLAKE3, výmena priečinka); rovnakú verziu druhý raz nesťahuje; krabičke sa tým nič neponúka.
+    #[test]
+    fn r272_pc_prevezme_zberac_zo_servera() {
+        use sklenik_korene::aktualizacia as balik;
+        let (ds, dp) = (docasny("r272-server"), docasny("r272-pc"));
+        std::fs::create_dir_all(&dp).unwrap();
+        let kluc = [7u8; 32];
+        let ponuky = aktualizacia::Ponuky::novy(&ds);
+        let b = ponuky.priecinok("zberac", "windows-x86_64").unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let exe: Vec<u8> = (0..(balik::KUS_B + 4321)).map(|i| (i * 13 % 251) as u8).collect();
+        std::fs::write(b.join("orchidea-zberac.exe"), &exe).unwrap();
+        std::fs::write(b.join("sadic.exe"), b"SADIC").unwrap();
+        balik::zbal_priecinok(&b, "zberac", "windows-x86_64", "beef123", 5_000).unwrap();
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&ds).unwrap(),
+            ponuky,
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 11, 29, 14, 0, 0),
+            hlas: Box::new(|_| {}),
+            server: true,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+        });
+        let Some((a, _, p)) = na_slucke(z) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let mut sv = synchronizacia::SietovyServer {
+            adresa: SocketAddr::from((a, p)),
+            kluc,
+            nonce: synchronizacia::Nonce::default(),
+        };
+        let v = synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "abc0001", 1_000).unwrap();
+        assert_eq!(v.as_deref(), Some("beef123"));
+        let ciel = dp.join("_aktualizacia").join("zberac-windows-x86_64");
+        assert_eq!(std::fs::read(ciel.join("orchidea-zberac.exe")).unwrap(), exe);
+        assert_eq!(std::fs::read(ciel.join("sadic.exe")).unwrap(), b"SADIC");
+        // balík na PC je platný (Ponuky ho overí) a ponúka sa ako pripravený
+        let pc = aktualizacia::Ponuky::novy(&dp);
+        assert_eq!(pc.balik("zberac", "windows-x86_64").unwrap().unwrap().0.verzia, "beef123");
+        // druhý raz nič (už je), aktuálna verzia na PC nič, iná architektúra nič
+        assert_eq!(
+            synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "abc0001", 1_000).unwrap(),
+            None
+        );
+        assert_eq!(
+            synchronizacia::prevezmi_zberac(&mut sv, &dp, "windows-x86_64", "beef123", 5_000).unwrap(),
+            None
+        );
+        assert_eq!(
+            synchronizacia::prevezmi_zberac(&mut sv, &dp, "linux-x86_64", "abc0001", 1_000).unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&ds);
+        let _ = std::fs::remove_dir_all(&dp);
     }
 
     /// R266: denník – riadok s dátumom hneď v súbore; príliš veľký sa presunie do staršieho. Vo WebAssembly

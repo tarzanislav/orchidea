@@ -475,6 +475,85 @@ fn rovnaky_zaciatok_server_miestny<S: Server>(
     Ok(vzdialeny == miestny.as_bytes())
 }
 
+// ---------------------------------------------------------------- R272: nový zberač pre Windows zo servera
+
+/// Zberač na PC si zo servera prevezme novšiu verziu zberača (balík `zberac-<arch>` – zberač a Zapisovač), ak ju
+/// server má: popis, potom súbory po kusoch do `_aktualizacia\.nove-zberac-<arch>\`, každý overený BLAKE3 podľa
+/// popisu, nakoniec výmena priečinka naraz (predošlý balík ostane ako `.predosla-…` do ďalšej výmeny). Nič sa
+/// nespúšťa – inštaláciu urobí [`crate::aktualizacia::nainstaluj`]. Vráti verziu, ak sa prevzala nová.
+pub fn prevezmi_zberac<S: Server>(
+    sv: &mut S,
+    koren: &Path,
+    arch: &str,
+    verzia: &str,
+    cas: u64,
+) -> Result<Option<String>, String> {
+    use sklenik_korene::aktualizacia::{Balik, KUS_B, POPIS, odtlacok};
+    let t =
+        sv.text(&ziadost("ponuka-zberaca").s("arch", arch).s("verzia", verzia).s("cas", &cas.to_string()))?;
+    let Some(nova) = t.strip_prefix("ok nova=").map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    let ciel = akt.join(format!("zberac-{arch}"));
+    // rovnaká verzia už je v priečinku (prevzatá skôr, čaká na inštaláciu)
+    if fs::read_to_string(ciel.join(POPIS))
+        .ok()
+        .and_then(|t| Balik::z_textu(&t).ok())
+        .is_some_and(|b| b.verzia == nova)
+    {
+        return Ok(None);
+    }
+    let popis = sv.bajty(&ziadost("popis-zberaca").s("arch", arch).s("nova", nova))?;
+    let text = String::from_utf8(popis.clone()).map_err(|_| "popis nie je text")?;
+    let b = Balik::z_textu(&text)?;
+    if b.druh != "zberac" || b.arch != arch || b.verzia != nova {
+        return Err(format!("server poslal iný balík ({}-{} {})", b.druh, b.arch, b.verzia));
+    }
+    let nove = akt.join(format!(".nove-zberac-{arch}"));
+    let _ = fs::remove_dir_all(&nove);
+    fs::create_dir_all(&nove).map_err(|e| e.to_string())?;
+    for s in &b.subory {
+        if s.cesta.split('/').any(|k| k.is_empty() || k == "." || k == ".." || k.contains(['\\', ':'])) {
+            return Err(format!("nebezpečná cesta v popise: {}", s.cesta));
+        }
+        let mut d = Vec::with_capacity(s.velkost as usize);
+        while (d.len() as u64) < s.velkost {
+            let kus = sv.bajty(
+                &ziadost("kus-zberaca")
+                    .s("arch", arch)
+                    .s("nova", nova)
+                    .s("subor", &s.cesta)
+                    .s("od", &d.len().to_string())
+                    .s("kolko", &KUS_B.to_string()),
+            )?;
+            if kus.is_empty() {
+                return Err(format!("{}: server poslal prázdny kus", s.cesta));
+            }
+            d.extend_from_slice(&kus);
+        }
+        if d.len() as u64 != s.velkost || odtlacok(&d) != s.odtlacok {
+            return Err(format!("{}: nesedí s popisom", s.cesta));
+        }
+        let p = s.cesta.split('/').fold(nove.clone(), |p, k| p.join(k));
+        if let Some(r) = p.parent() {
+            fs::create_dir_all(r).map_err(|e| e.to_string())?;
+        }
+        fs::write(&p, &d).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    fs::write(nove.join(POPIS), &popis).map_err(|e| e.to_string())?;
+    let predosla = akt.join(format!(".predosla-zberac-{arch}"));
+    let _ = fs::remove_dir_all(&predosla);
+    if ciel.exists() {
+        fs::rename(&ciel, &predosla).map_err(|e| format!("výmena balíka: {e}"))?;
+    }
+    if let Err(e) = fs::rename(&nove, &ciel) {
+        let _ = fs::rename(&predosla, &ciel);
+        return Err(format!("výmena balíka: {e}"));
+    }
+    Ok(Some(nova.to_string()))
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

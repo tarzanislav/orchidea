@@ -175,7 +175,7 @@ pub fn vlastna_arch() -> String {
 
 /// F3: ak je v `_aktualizacia\zberac-<systém>-<procesor>` novší zberač, vymení tento program a spustí nový
 /// (s rovnakými argumentmi). Vráti popis, čo sa stalo (`None` – nič nové). Pri úspechu sa proces ukončí.
-/// **R269: vo Windows len ohlási, že nová verzia je pripravená** – výmenu urobí človek (antivírus, 29. 11. 2026).
+/// **Vo Windows len ohlási, že nová verzia je pripravená** (R269) – nainštaluje ju [`nainstaluj`] (R272).
 pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     let arch = vlastna_arch();
     let b = match ponuky.balik("zberac", &arch) {
@@ -202,15 +202,13 @@ pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     if aktualizacia::odtlacok(&novy) != s.odtlacok {
         return Some("aktualizácia zberača: súbor nesedí s popisom".into());
     }
-    // R269: vo Windows sa zberač sám nevymieňa – antivírus vlastníka 28. 11. a 29. 11. 2026 po výmene (premenovanie
-    // seba, zápis a spustenie programu) zmazal nový aj starý zberač. Výmenu robí človek (skopíruje jeden súbor).
+    // R269/R272: vo Windows sa zberač nevymieňa sám od seba – nainštaluje sa kliknutím v okne alebo pri ďalšom
+    // spustení ([`nainstaluj`]); tu sa len ohlási
     if cfg!(windows) {
         return Some(format!(
-            "aktualizácia zberača: nová verzia {} je pripravená v {} – vo Windows sa zberač sám nevymieňa \
-             (antivírus); vymeňte ručne: zatvorte toto okno, skopírujte odtiaľ {exe_meno} do priečinka MERANIA \
-             a spustite ho",
-            b.verzia,
-            d.display()
+            "aktualizácia zberača: nová verzia {} je pripravená – nainštaluje sa kliknutím v okne alebo pri \
+             ďalšom spustení zberača",
+            b.verzia
         ));
     }
     let exe = std::env::current_exe().ok()?;
@@ -398,5 +396,216 @@ mod skusky {
         assert!(p.ponuka("klic", "aarch64", "0000000", 50).is_none());
         assert!(p.priecinok("..", "x").is_none() && p.priecinok("klic", "a/b").is_none());
         let _ = std::fs::remove_dir_all(&m);
+    }
+}
+
+// ---------------------------------------------------------------- R272: aktualizácia zberača vo Windows
+
+/// Vlastník 29. 11. 2026, 13:37–13:39: „treba vyriešiť aj update zberača … v okne sa zobrazí nová verzia
+/// a kliknutím sa nainštaluje; ak nekliknem, tak pri ďalšom spustení sa nainštaluje; dá pozor, aby neprerušilo
+/// komunikáciu s krabičkami“.
+///
+/// - Novú verziu stiahne server zberača z GitHubu (vydanie `aktualizacia-zberac`) a PC si ju pri synchronizácii
+///   prevezme zo servera ([`crate::synchronizacia::prevezmi_zberac`], overené BLAKE3).
+/// - Výmenu nerobí bežiaci zberač (premenovanie seba, zápis a spustenie programu – to antivírus 28. a 29. 11.
+///   vyhodnotil ako škodlivé), ale **príkazový súbor `orchidea-zberac-vymena.cmd`**, ktorý zberač napíše vedľa
+///   seba: počká, kým sa zberač zavrie, starý program skopíruje na `.stary`, nový na jeho miesto (pri chybe vráti
+///   starý) a spustí ho.
+/// - Inštalácia sa spustí po kliknutí ([`ziadaj_instalaciu`]) alebo pri štarte, **len v bezpečnej chvíli**
+///   ([`bezpecna_chvila`]): nebeží synchronizácia a žiadna krabička neposlala správu posledných 30 s.
+static ZIADOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SYNCHRONIZACIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Čas poslednej správy krabičky (sekundy od 1970), 0 = žiadna.
+static POSLEDNA_SPRAVA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STAV: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ticho od poslednej správy krabičky, kým sa smie zberač vymeniť.
+const TICHO_PRED_VYMENOU: u64 = 30;
+/// Príkazový súbor výmeny vedľa zberača.
+pub const SKRIPT_VYMENY: &str = "orchidea-zberac-vymena.cmd";
+
+fn teraz_s() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs())
+}
+
+/// Krabička práve poslala správu (volá siet.rs pri každom rámci od krabičky).
+pub fn zaznamenaj_spravu_krabicky() {
+    POSLEDNA_SPRAVA.store(teraz_s(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Synchronizácia so serverom začína (`true`) alebo skončila (`false`).
+pub fn synchronizacia_bezi(bezi: bool) {
+    SYNCHRONIZACIA.store(bezi, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Smie sa zberač teraz na pár sekúnd zavrieť? Nebeží synchronizácia a krabičky mlčia aspoň 30 s.
+pub fn bezpecna_chvila() -> bool {
+    bezpecna(
+        SYNCHRONIZACIA.load(std::sync::atomic::Ordering::Relaxed),
+        POSLEDNA_SPRAVA.load(std::sync::atomic::Ordering::Relaxed),
+        teraz_s(),
+    )
+}
+
+fn bezpecna(synchronizacia: bool, posledna_sprava: u64, teraz: u64) -> bool {
+    !synchronizacia && teraz.saturating_sub(posledna_sprava) >= TICHO_PRED_VYMENOU
+}
+
+/// Novší overený zberač pripravený na inštaláciu: (balík, nový program).
+fn pripraveny(ponuky: &Ponuky) -> Option<(Balik, PathBuf)> {
+    let (b, d) = ponuky.balik("zberac", &vlastna_arch()).ok()??;
+    if !b.novsi_ako(&vlastna_verzia(), vlastny_cas()) {
+        return None;
+    }
+    // ochrana pred slučkou (rovnaká ako vo vymen_sa): táto verzia už bola nainštalovaná, a predsa beží iná
+    if std::fs::read_to_string(d.join(".nainstalovane")).is_ok_and(|t| t.trim() == b.verzia) {
+        return None;
+    }
+    let exe = if cfg!(windows) { "orchidea-zberac.exe" } else { "orchidea-zberac" };
+    let s = b.subor(exe)?;
+    let p = Ponuky::cesta_suboru(&d, &s.cesta);
+    Some((b, p))
+}
+
+/// Verzia novšieho overeného zberača pripraveného na inštaláciu (okno ju ukáže s tlačidlom).
+pub fn pripravena_verzia(ponuky: &Ponuky) -> Option<String> {
+    pripraveny(ponuky).map(|(b, _)| b.verzia)
+}
+
+/// Okno: používateľ klikol na „Nainštalovať teraz“ – zberač sa vymení v najbližšej bezpečnej chvíli.
+pub fn ziadaj_instalaciu() {
+    ZIADOST.store(true, std::sync::atomic::Ordering::Relaxed);
+    nastav_stav(Some("inštalácia novej verzie čaká na vhodnú chvíľu (keď neprebieha prenos)".into()));
+}
+
+/// Žiada sa inštalácia (kliknutím)?
+pub fn ziadost_instalacie() -> bool {
+    ZIADOST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Krátky text o inštalácii pre okno (`None` – nič sa nedeje).
+#[allow(dead_code)] // volá okno zberača (vetva zberac-okno)
+pub fn stav_instalacie() -> Option<String> {
+    STAV.lock().ok().and_then(|s| s.clone())
+}
+
+fn nastav_stav(t: Option<String>) {
+    if let Ok(mut s) = STAV.lock() {
+        *s = t;
+    }
+}
+
+/// Text príkazového súboru výmeny (Windows `cmd`). Pracuje v priečinku zberača (`%~dp0`), čaká na skončenie
+/// procesu `pid`, starý program skopíruje na `.stary`, `novy` na `exe_meno`; ak kopírovanie zlyhá, vráti starý.
+/// Spánok cez `ping` (príkaz `timeout` bez konzoly nefunguje).
+pub fn skript_vymeny(pid: u32, exe_meno: &str, novy: &Path, argumenty: &[String]) -> String {
+    let stary = Path::new(exe_meno).with_extension("stary");
+    let stary = stary.display();
+    let args: String = argumenty.iter().map(|a| format!(" \"{}\"", a.replace('"', ""))).collect();
+    let novy = novy.display();
+    format!(
+        "@echo off\r\n\
+         chcp 65001 >nul\r\n\
+         rem ORCHIDEA – výmena zberača meraní (R272). Napísal ju zberač pred zavretím; po výmene sa zmaže sama.\r\n\
+         cd /d \"%~dp0\"\r\n\
+         set /a pokus=0\r\n\
+         :cakaj\r\n\
+         tasklist /FI \"PID eq {pid}\" /NH | find \" {pid} \" >nul || goto vymen\r\n\
+         set /a pokus+=1\r\n\
+         if %pokus% geq 60 goto vymen\r\n\
+         ping -n 2 127.0.0.1 >nul\r\n\
+         goto cakaj\r\n\
+         :vymen\r\n\
+         copy /y \"{exe_meno}\" \"{stary}\" >nul\r\n\
+         copy /y \"{novy}\" \"{exe_meno}\" >nul || copy /y \"{stary}\" \"{exe_meno}\" >nul\r\n\
+         start \"\" \"{exe_meno}\"{args}\r\n\
+         (goto) 2>nul & del \"%~f0\"\r\n"
+    )
+}
+
+/// Nainštaluje pripravenú verziu: overí program, napíše príkazový súbor výmeny, spustí ho a **ukončí tento
+/// proces** (vráti sa len pri chybe). Vo Windows cez `cmd`; inde ako doteraz ([`vymen_sa`]).
+pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Result<(), String> {
+    let (b, novy) = pripraveny(ponuky).ok_or("nová verzia nie je pripravená")?;
+    let s = b
+        .subor(if cfg!(windows) { "orchidea-zberac.exe" } else { "orchidea-zberac" })
+        .ok_or("bez programu")?;
+    let d = std::fs::read(&novy).map_err(|e| format!("nový program sa nedá prečítať: {e}"))?;
+    if aktualizacia::odtlacok(&d) != s.odtlacok {
+        return Err("nový program nesedí s popisom – neinštaluje sa".into());
+    }
+    if !cfg!(windows) {
+        return vymen_sa(ponuky, hlas).map_or(Ok(()), Err);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (priecinok, meno) = (
+        exe.parent().ok_or("priečinok zberača")?.to_path_buf(),
+        exe.file_name().ok_or("meno zberača")?.to_string_lossy().to_string(),
+    );
+    let argumenty: Vec<String> = std::env::args().skip(1).collect();
+    let skript = priecinok.join(SKRIPT_VYMENY);
+    std::fs::write(&skript, skript_vymeny(std::process::id(), &meno, &novy, &argumenty))
+        .map_err(|e| format!("príkazový súbor výmeny sa nedá zapísať: {e}"))?;
+    if let Some(dd) = novy.parent() {
+        let _ = std::fs::write(dd.join(".nainstalovane"), format!("{}\n", b.verzia));
+    }
+    hlas(&format!(
+        "zberač sa aktualizuje: {} → {} – zavrie sa a o pár sekúnd sa spustí nová verzia",
+        vlastna_verzia(),
+        b.verzia
+    ));
+    nastav_stav(Some(format!("inštalujem verziu {} – zberač sa na pár sekúnd zavrie", b.verzia)));
+    spusti_skript(&skript).map_err(|e| format!("výmena sa nespustila: {e}"))?;
+    // riadok denníka sa ešte zapíše (vlákno okna), potom koniec – príkazový súbor čaká na tento proces
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+fn spusti_skript(skript: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP – bez okna konzoly, beží aj po skončení zberača
+    std::process::Command::new("cmd")
+        .arg("/c")
+        .arg(skript)
+        .creation_flags(0x0800_0000 | 0x0000_0200)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(not(windows))]
+fn spusti_skript(_: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("len Windows"))
+}
+
+#[cfg(test)]
+mod r272 {
+    use super::*;
+
+    #[test]
+    fn skript_vymeny_caka_kopiruje_a_vrati_stary_pri_chybe() {
+        let t = skript_vymeny(
+            4242,
+            "orchidea-zberac.exe",
+            Path::new(r"D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe"),
+            &["--priecinok".into(), r"D:\M".into()],
+        );
+        assert!(t.starts_with("@echo off\r\nchcp 65001"));
+        assert!(t.contains("tasklist /FI \"PID eq 4242\" /NH | find \" 4242 \""));
+        assert!(t.contains("copy /y \"orchidea-zberac.exe\" \"orchidea-zberac.stary\""));
+        assert!(t.contains(
+            r#"copy /y "D:\M\_aktualizacia\zberac-windows-x86_64\orchidea-zberac.exe" "orchidea-zberac.exe" >nul || copy /y "orchidea-zberac.stary" "orchidea-zberac.exe""#
+        ));
+        assert!(t.contains("start \"\" \"orchidea-zberac.exe\" \"--priecinok\" \"D:\\M\"\r\n"));
+        assert!(!t.contains("timeout"), "timeout bez konzoly nefunguje");
+        assert!(t.lines().all(|r| !r.is_empty()));
+    }
+
+    #[test]
+    fn bezpecna_chvila_len_bez_prenosu_a_po_tichu() {
+        assert!(!bezpecna(true, 0, 1_000), "beží synchronizácia");
+        assert!(!bezpecna(false, 990, 1_000), "krabička poslala správu pred 10 s");
+        assert!(bezpecna(false, 969, 1_000));
+        assert!(bezpecna(false, 0, 1_000), "žiadna správa od štartu");
     }
 }

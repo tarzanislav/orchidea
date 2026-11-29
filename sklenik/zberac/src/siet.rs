@@ -179,7 +179,20 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             }
         };
         // A3: krabička sa ozvala (nie záložný zberač na PC pri synchronizácii)
-        if !matches!(sprava.pole("ziadost"), Some("zoznam" | "subor" | "odtlacok" | "nahraj")) {
+        if !matches!(
+            sprava.pole("ziadost"),
+            Some(
+                "zoznam"
+                    | "subor"
+                    | "odtlacok"
+                    | "nahraj"
+                    | "ponuka-zberaca"
+                    | "popis-zberaca"
+                    | "kus-zberaca"
+            )
+        ) {
+            // R272: zberač sa nevymení, kým krabičky posielajú
+            crate::aktualizacia::zaznamenaj_spravu_krabicky();
             let kto = z.sklad.kto(&sprava);
             let cas = crate::sklad::cas_text((z.cas)());
             if let Some(t) = z.spojenia.ozvala_sa(&kto, std::time::Instant::now(), &cas) {
@@ -198,6 +211,27 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom
             Some("zoznam" | "subor" | "odtlacok") if z.server => {
                 let r = crate::synchronizacia::odpoved_bajty(&z.sklad.koren, &sprava);
+                (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), None)
+            }
+            // R272: zberač na PC si zo servera prevezme novú verziu zberača pre Windows
+            Some("ponuka-zberaca") if z.server => {
+                let (arch, verzia) = (sprava.pole("arch").unwrap_or(""), sprava.pole("verzia").unwrap_or(""));
+                let cas = sprava.pole("cas").and_then(|c| c.parse().ok()).unwrap_or(0);
+                let t = z
+                    .ponuky
+                    .ponuka("zberac", arch, verzia, cas)
+                    .map_or("ok".into(), |b| format!("ok nova={}", b.verzia));
+                (zber::odpoved(&kluc, &nonce, &t), None)
+            }
+            Some("popis-zberaca" | "kus-zberaca") if z.server => {
+                let (arch, verzia) = (sprava.pole("arch").unwrap_or(""), sprava.pole("nova").unwrap_or(""));
+                let r = if sprava.pole("ziadost") == Some("popis-zberaca") {
+                    z.ponuky.popis("zberac", arch, verzia)
+                } else {
+                    let od = sprava.pole("od").and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let kolko = sprava.pole("kolko").and_then(|x| x.parse().ok()).unwrap_or(0);
+                    z.ponuky.kus("zberac", arch, verzia, sprava.pole("subor").unwrap_or(""), od, kolko)
+                };
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), None)
             }
             Some("nahraj") if z.server => {

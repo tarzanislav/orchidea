@@ -42,8 +42,7 @@ pub const KLIC: Vydanie = Vydanie {
     subor: "aktualizacia-klic-aarch64.tar.gz",
     priecinok: "klic-aarch64",
 };
-/// Zberač a Zapisovač pre Windows – sťahuje ho len skúška v CI ([`vydania`]).
-#[cfg_attr(not(test), expect(dead_code))]
+/// Zberač a Zapisovač pre Windows – stiahne ho server a zberač na PC si ho prevezme zo servera (R272).
 pub const ZBERAC_WINDOWS: Vydanie = Vydanie {
     znacka: "aktualizacia-zberac",
     subor: "aktualizacia-zberac-windows.tar.gz",
@@ -56,12 +55,12 @@ impl Vydanie {
     }
 }
 
-/// Vydania, ktoré tento zberač sťahuje: **len server zberača (Linux)**. Zberač vo Windows nesťahuje nič – antivírus
-/// na PC vlastníka (28. 11. 2026, 22:25) vyhodnotil zberač, ktorý po sieti prijímal programy, ako škodlivý a zmazal
-/// ho; program pre Windows, ktorý si sám sťahuje a vymieňa spustiteľné súbory, by vyzeral rovnako. PC dostáva
-/// balíky ako doteraz (E).
+/// Vydania, ktoré tento zberač sťahuje: **len server zberača (Linux)** – systém krabičiek a od R272 aj zberač pre
+/// Windows (PC si ho prevezme zo servera pri synchronizácii a nainštaluje kliknutím v okne alebo pri štarte).
+/// Zberač vo Windows z GitHubu nesťahuje nič (antivírus vlastníka 28. 11. 2026; od 29. 11. má priečinok meraní
+/// a zberač medzi výnimkami).
 pub fn vydania() -> Vec<Vydanie> {
-    if cfg!(windows) { Vec::new() } else { vec![KLIC] }
+    if cfg!(windows) { Vec::new() } else { vec![KLIC, ZBERAC_WINDOWS] }
 }
 
 // ---------------------------------------------------------------- gzip a tar (vlastný kód)
@@ -318,7 +317,7 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
                             "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {}",
                             v.znacka,
                             if v.priecinok.starts_with("zberac") {
-                                "zberač sa vymení sám"
+                                "zberač na PC si ho prevezme (inštalácia kliknutím v okne, R272)"
                             } else {
                                 "ponúkam krabičkám"
                             }
