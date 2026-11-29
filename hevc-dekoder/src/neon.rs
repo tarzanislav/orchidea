@@ -67,11 +67,48 @@ fn uloz4_u8(ciel: &mut [u8], i: usize, v: uint8x8_t) {
     ciel[i..i + 4].copy_from_slice(&t[..4]);
 }
 
-/// Súčet vodorovného filtra N bodov pre 8 dráh zo 16 vzoriek `v` (dráha j = Σ_k koef[k] · v[j + k], i16).
+/// Koeficienty majú znamienka ako všetky filtre interpolácie HEVC (8.5.3.3.3.1, tabuľky 8-11 a 8-12): jas
+/// [−, +, −, +, +, −, +, −], farba [−, +, +, −] (nula sa smie na ktoromkoľvek mieste) a |c| ≤ 255.
 #[inline(always)]
-fn vodorovne_drahy<const N: usize>(v: uint8x16_t, koef: &[i16; N]) -> int16x8_t {
+fn znamienka_hevc<const N: usize>(koef: &[i16; N]) -> bool {
+    let zaporne: &[bool] = if N == 8 {
+        &[true, false, true, false, false, true, false, true]
+    } else {
+        &[true, false, false, true]
+    };
+    N == zaporne.len()
+        && koef.iter().zip(zaporne).all(|(&c, &z)| c.unsigned_abs() <= 255 && if z { c <= 0 } else { c >= 0 })
+}
+
+/// Súčet vodorovného filtra N bodov pre 8 dráh zo 16 vzoriek `v` (dráha j = Σ_k koef[k] · v[j + k], i16).
+/// `u8_cesta` (koeficienty podľa [`znamienka_hevc`]): násobenie priamo 8-bitových vzoriek s |c| (UMULL, UMLAL,
+/// UMLSL na 64-bitových vektoroch, posuny EXT tiež 64-bitové) – na Cortex-A53 bez rozširovania na 16 bitov
+/// a bez 128-bitových posunov; súčet sa počíta modulo 2^16, skutočná hodnota (−6 120 … 22 440) je v i16, teda
+/// výsledok je bitovo rovnaký. Inak rozšírenie na i16 a násobenie so znamienkom.
+#[inline(always)]
+fn vodorovne_drahy<const N: usize>(v: uint8x16_t, koef: &[i16; N], u8_cesta: bool) -> int16x8_t {
     // SAFETY: len aritmetika v registroch.
     unsafe {
+        if u8_cesta {
+            let (lo, hi) = (vget_low_u8(v), vget_high_u8(v));
+            let k = |i: usize| vdup_n_u8(koef[i % N].unsigned_abs() as u8);
+            let s = if N == 8 {
+                let mut s = vmull_u8(vext_u8::<3>(lo, hi), k(3));
+                s = vmlal_u8(s, vext_u8::<4>(lo, hi), k(4));
+                s = vmlal_u8(s, vext_u8::<1>(lo, hi), k(1));
+                s = vmlal_u8(s, vext_u8::<6>(lo, hi), k(6));
+                s = vmlsl_u8(s, lo, k(0));
+                s = vmlsl_u8(s, vext_u8::<2>(lo, hi), k(2));
+                s = vmlsl_u8(s, vext_u8::<5>(lo, hi), k(5));
+                vmlsl_u8(s, vext_u8::<7>(lo, hi), k(7))
+            } else {
+                let mut s = vmull_u8(vext_u8::<1>(lo, hi), k(1));
+                s = vmlal_u8(s, vext_u8::<2>(lo, hi), k(2));
+                s = vmlsl_u8(s, lo, k(0));
+                vmlsl_u8(s, vext_u8::<3>(lo, hi), k(3))
+            };
+            return vreinterpretq_s16_u16(s);
+        }
         let (a, b) =
             (vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v))), vreinterpretq_s16_u16(vmovl_high_u8(v)));
         let mut s = vmulq_n_s16(a, koef[0]);
@@ -97,15 +134,16 @@ pub fn vodorovne8<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut 
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
         let odc = vdupq_n_s16(odcitaj);
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1q_s16(ciel.as_mut_ptr().add(i), vsubq_s16(s, odc)) };
             i += 8;
         }
         if i + 4 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
             // SAFETY: i + 4 ≤ w = ciel.len() – zapíšu sa 4 hodnoty.
             unsafe { vst1_s16(ciel.as_mut_ptr().add(i), vget_low_s16(vsubq_s16(s, odc))) };
             i += 4;
@@ -317,15 +355,16 @@ pub fn vodorovne8_jedna<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel:
     unsafe {
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef);
+            let s = vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), vqrshrun_n_s16::<6>(s)) };
             i += 8;
         }
         if i + 4 <= w {
-            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef)));
+            uloz4_u8(ciel, i, vqrshrun_n_s16::<6>(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta)));
             i += 4;
         }
         if i < w {
@@ -341,16 +380,17 @@ pub fn vodorovne8_dve<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], pred0: 
         let w = ciel.len();
         assert!(N <= 8 && zdroj.len() >= w + N - 1 && pred0.len() >= w, "HEVC: krátky riadok zdroja");
         let posun = vdupq_n_s16(8192);
+        let u8_cesta = znamienka_hevc(koef);
         let mut i = 0;
         while i + 8 <= w {
-            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef), posun);
+            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta), posun);
             let v = dve_i16(nacitaj_pred(pred0, i, false), q);
             // SAFETY: i + 8 ≤ w = ciel.len().
             unsafe { vst1_u8(ciel.as_mut_ptr().add(i), v) };
             i += 8;
         }
         if i + 4 <= w {
-            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef), posun);
+            let q = vaddq_s16(vodorovne_drahy(nacitaj_u8x16(zdroj, i), koef, u8_cesta), posun);
             uloz4_u8(ciel, i, dve_i16(nacitaj_pred(pred0, i, true), q));
             i += 4;
         }
@@ -999,6 +1039,10 @@ mod testy {
         for k in &FARBA {
             skus_filter(&mut n, k);
         }
+        // koeficienty mimo vzoru znamienok HEVC – cesta s rozšírením na 16 bitov
+        skus_filter(&mut n, &[1, 4, -11, 40, 40, -11, 4, -1]);
+        skus_filter(&mut n, &[2, 58, 10, -2]);
+        assert!(!znamienka_hevc(&[1i16, 4, -11, 40, 40, -11, 4, -1]) && znamienka_hevc(&JAS[2]));
         for w in [1, 2, 3, 4, 5, 7, 8, 12, 16, 32, 64] {
             for _ in 0..50 {
                 let (p0, p1) = (i16ky(&mut n, w), i16ky(&mut n, w));
