@@ -130,7 +130,9 @@ fn oddiel_merani_pripoj(oddiel: &str, hlas: fn(&str)) -> Option<PathBuf> {
         let cislo = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x4F52_4348, |t| t.as_secs() as u32);
-        let z = match oddiel_merani::vytvor(&mut d, sektorov, cislo, &mut |d| d.sync_all()) {
+        let z = match oddiel_merani::vytvor(&mut d, sektorov, cislo, oddiel_merani::MENOVKA, &mut |d| {
+            d.sync_all()
+        }) {
             Ok(z) => z,
             Err(e) => {
                 hlas(&format!("server zberača: druhý oddiel karty sa nevytvoril – {e}"));
@@ -152,10 +154,12 @@ fn oddiel_merani_pripoj(oddiel: &str, hlas: fn(&str)) -> Option<PathBuf> {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    // len náš oddiel: zavádzací sektor FAT32 s menovkou MERANIA
+    // len náš oddiel: zavádzací sektor FAT32 s menovkou MERANIA (server) alebo ORCHIDEA (Zapisovač, R274)
     let zs = fs::File::open(format!("/dev/{druhy}")).and_then(|mut f| oddiel_merani::citaj_sektor(&mut f, 0));
-    if !zs.as_ref().is_ok_and(|s| &s[71..82] == oddiel_merani::MENOVKA && &s[82..90] == b"FAT32   ") {
-        hlas(&format!("server zberača: {druhy} nie je oddiel MERANIA – merania ostávajú na prvom oddiele"));
+    if !zs.as_ref().is_ok_and(oddiel_merani::je_nas_zvazok) {
+        hlas(&format!(
+            "server zberača: {druhy} nie je oddiel MERANIA/ORCHIDEA – merania ostávajú na prvom oddiele"
+        ));
         return None;
     }
     let _ = fs::create_dir_all(BOD_MERANI);

@@ -567,6 +567,10 @@ mod platforma {
             priebeh(Faza::Overenie, posun, dlzka);
         }
         let skutocny = h2.dokonci();
+        // R274: na karte ORCHIDEA OS druhý oddiel FAT32 „ORCHIDEA“ cez zvyšok karty (hybridný obraz, merania servera)
+        // – až po úspešnom overení obrazu a pred tým, ako Windows znovu prečíta tabuľku oddielov
+        let druhy =
+            (u.zapisovat && orchidea && skutocny == ocakavany).then(|| druhy_oddiel(&mut zariadenie, &d));
         if u.zapisovat {
             zariadenie.ohlas_nove_oddiely();
         }
@@ -579,9 +583,65 @@ mod platforma {
             ));
         }
         if u.zapisovat && orchidea {
-            zapis_do_zoznamu(u, &d, &nastavenie, &ocakavany.to_string());
+            zapis_do_zoznamu(u, &d, &nastavenie, &ocakavany.to_string(), druhy.as_deref());
         }
         Ok(ocakavany.to_string())
+    }
+
+    /// Disk Windows ako `Read + Write + Seek` pre spoločný kód druhého oddielu (KORENE) – zápisy a čítania sú po
+    /// celých sektoroch (512 B), poloha sa len pamätá.
+    struct DiskPrudom<'a> {
+        d: &'a mut Disk,
+        poz: u64,
+    }
+
+    impl std::io::Read for DiskPrudom<'_> {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.d.citaj(self.poz, b)?;
+            self.poz += b.len() as u64;
+            Ok(b.len())
+        }
+    }
+
+    impl std::io::Write for DiskPrudom<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if b.len() % 512 != 0 {
+                return Err(std::io::Error::other("zápis nie je po celých sektoroch"));
+            }
+            self.d.zapis(self.poz, b)?;
+            self.poz += b.len() as u64;
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Seek for DiskPrudom<'_> {
+        fn seek(&mut self, p: std::io::SeekFrom) -> std::io::Result<u64> {
+            match p {
+                std::io::SeekFrom::Start(n) => self.poz = n,
+                _ => return Err(std::io::Error::other("len od začiatku")),
+            }
+            Ok(self.poz)
+        }
+    }
+
+    /// R274: druhý oddiel FAT32 `ORCHIDEA` za prvým oddielom karty (spoločný kód s KLÍČom – KORENE). Vráti popis
+    /// do zoznamu zapísaných kariet; chyba nezhodí zápis karty (obraz je už zapísaný a overený).
+    fn druhy_oddiel(zariadenie: &mut Disk, d: &InfoDisku) -> String {
+        use sklenik_korene::oddiel;
+        if zariadenie.sektor != 512 {
+            return format!("druhý oddiel nie – sektor {} B", zariadenie.sektor);
+        }
+        let cislo = oddiely::teraz() as u32;
+        let mut p = DiskPrudom { d: zariadenie, poz: 0 };
+        match oddiel::vytvor(&mut p, d.velkost / oddiel::SEKTOR, cislo, oddiel::MENOVKA_KARTY, &mut |p| {
+            p.d.dokonci()
+        }) {
+            Ok(z) => format!("druhý oddiel ORCHIDEA {}", disk::velkost(u64::from(z.dlzka) * oddiel::SEKTOR)),
+            Err(e) => format!("druhý oddiel nie – {e}"),
+        }
     }
 
     /// R247: kľúč domácnosti (zberač meraní) – uložený, alebo pri zápise nový zo systémového generátora.
@@ -599,7 +659,7 @@ mod platforma {
 
     /// R247: zoznam zapísaných kariet (`%APPDATA%\ORCHIDEA\zapisane.txt`) – zberač a relácia A z neho vedia,
     /// čo je na ktorej karte (obraz, meno, odtlačok), aj keď sa krabička ešte neozvala.
-    fn zapis_do_zoznamu(u: &Uloha, d: &InfoDisku, n: &Nastavenie, odtlacok: &str) {
+    fn zapis_do_zoznamu(u: &Uloha, d: &InfoDisku, n: &Nastavenie, odtlacok: &str, druhy: Option<&str>) {
         let Some(p) = sklenik_korene::zber::priecinok_nastavenia() else { return };
         let _ = std::fs::create_dir_all(&p);
         let cas = std::time::SystemTime::now()
@@ -608,7 +668,7 @@ mod platforma {
             .unwrap_or(0);
         let obraz = std::path::Path::new(u.obraz).file_name().map(|m| m.to_string_lossy().to_string());
         let riadok = format!(
-            "cas_unix={cas} · disk {} ({}, {}, {}) · obraz {} · meno {} · zberac {} · odtlacok {odtlacok}\r\n",
+            "cas_unix={cas} · disk {} ({}, {}, {}) · obraz {} · meno {} · zberac {} · odtlacok {odtlacok}{}\r\n",
             u.disk,
             d.model,
             d.zbernica.popis(),
@@ -616,6 +676,7 @@ mod platforma {
             obraz.unwrap_or_default(),
             n.meno.as_deref().unwrap_or("–"),
             if n.zberac.is_some() { "áno" } else { "nie" },
+            druhy.map(|t| format!(" · {t}")).unwrap_or_default(),
         );
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p.join("zapisane.txt"))
         {

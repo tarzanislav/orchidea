@@ -270,13 +270,13 @@ jobs:
           sudo apt-get install -y -q mtools > /dev/null
           for s in 8388608 124735488; do
             o="$PWD/oddiel-$s.img"
-            SKLENIK_ODDIEL_OBRAZ="$o" SKLENIK_ODDIEL_SEKTOROV=$s cargo test --locked --release -p sklenik-klic \
-              --target ${{ matrix.ciel }} -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|test result"
+            SKLENIK_ODDIEL_OBRAZ="$o" SKLENIK_ODDIEL_SEKTOROV=$s cargo test --locked --release -p sklenik-korene \
+              -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|test result"
             sfdisk -l "$o" | tail -3
             sfdisk -d "$o" | grep -q "start=      532480, .*type=c" || { echo "druhý oddiel nie je od 532480"; exit 1; }
             l=$(sudo losetup -o $((532480 * 512)) -f --show "$o")
             sudo fsck.fat -n "$l"
-            minfo -i "$o@@$((532480 * 512))" :: | grep -E 'disk label="MERANIA    "'
+            minfo -i "$o@@$((532480 * 512))" :: | grep -E 'disk label="ORCHIDEA   "'
             sudo mkdir -p /mnt/r271 && sudo mount -t vfat "$l" /mnt/r271
             echo skuska | sudo tee /mnt/r271/skuska.txt > /dev/null && sudo umount /mnt/r271
             sudo fsck.fat -n "$l" | tail -1
