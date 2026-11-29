@@ -1030,3 +1030,50 @@ pub fn volne_bajty(cesta: &str) -> io::Result<u64> {
         ))
     }
 }
+
+// ---------------------------------------------------------------- R271: oddiel meraní servera zberača
+
+/// `struct blkpg_partition` (`include/uapi/linux/blkpg.h`): začiatok a dĺžka v bajtoch, číslo oddielu.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct OddielBlkpg {
+    zaciatok: i64,
+    dlzka: i64,
+    cislo: c_int,
+    meno_zariadenia: [u8; 64],
+    meno_zvazku: [u8; 64],
+}
+
+/// `struct blkpg_ioctl_arg`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ArgBlkpg {
+    op: c_int,
+    priznaky: c_int,
+    dlzka_dat: c_int,
+    data: *mut c_void,
+}
+
+/// `BLKPG` = `_IO(0x12, 105)`.
+const BLKPG: c_ulong = 0x1269;
+const BLKPG_ADD_PARTITION: c_int = 1;
+
+/// Ohlási jadru nový oddiel disku (BLKPG_ADD_PARTITION) bez opätovného čítania celej tabuľky – funguje aj pri
+/// pripojenom prvom oddiele. Začiatok a dĺžka v bajtoch.
+pub fn pridaj_oddiel(disk: &std::fs::File, cislo: u32, zaciatok: u64, dlzka: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut o = OddielBlkpg {
+        zaciatok: zaciatok as i64,
+        dlzka: dlzka as i64,
+        cislo: cislo as c_int,
+        meno_zariadenia: [0; 64],
+        meno_zvazku: [0; 64],
+    };
+    let mut a = ArgBlkpg {
+        op: BLKPG_ADD_PARTITION,
+        priznaky: 0,
+        dlzka_dat: size_of::<OddielBlkpg>() as c_int,
+        data: &mut o as *mut OddielBlkpg as *mut c_void,
+    };
+    ioctl_struct(disk.as_raw_fd(), BLKPG, &mut a)
+}

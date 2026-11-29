@@ -85,6 +85,8 @@ mod aktualizacia;
 mod internet;
 #[cfg(target_os = "linux")]
 mod server_zberaca;
+// R271: druhý oddiel karty servera zberača pre merania
+mod oddiel_merani;
 #[cfg(target_os = "linux")]
 mod zvuk;
 // R230: cesta zvuku na kartách ASoC s prepínačmi (Amlogic)

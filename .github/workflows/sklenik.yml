@@ -262,6 +262,28 @@ jobs:
           set -o pipefail
           SKLENIK_FILM="$PWD/klic-vystup/film/film_a6.mkv" cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
             -- --ignored --nocapture film_bez_hardveru | grep -E "^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: R271 – druhý oddiel karty servera zberača (MERANIA) na obraze karty, nezávislá kontrola
+        if: matrix.id == 'v8'
+        run: |
+          # KLÍČ zapíše FAT32 a záznam MBR do riedkeho obrazu karty (4 GiB a 64 GB); sfdisk, fsck.fat a mtools sú
+          # nezávislí rozhodcovia (cudzie programy len v CI), oddiel sa pripojí jadrom behúňa a zapíše sa doň súbor
+          sudo apt-get install -y -q mtools > /dev/null
+          for s in 8388608 124735488; do
+            o="$PWD/oddiel-$s.img"
+            SKLENIK_ODDIEL_OBRAZ="$o" SKLENIK_ODDIEL_SEKTOROV=$s cargo test --locked --release -p sklenik-klic \
+              --target ${{ matrix.ciel }} -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|test result"
+            sfdisk -l "$o" | tail -3
+            sfdisk -d "$o" | grep -q "start=      532480, .*type=c" || { echo "druhý oddiel nie je od 532480"; exit 1; }
+            l=$(sudo losetup -o $((532480 * 512)) -f --show "$o")
+            sudo fsck.fat -n "$l"
+            minfo -i "$o@@$((532480 * 512))" :: | grep -E 'disk label="MERANIA    "'
+            sudo mkdir -p /mnt/r271 && sudo mount -t vfat "$l" /mnt/r271
+            echo skuska | sudo tee /mnt/r271/skuska.txt > /dev/null && sudo umount /mnt/r271
+            sudo fsck.fat -n "$l" | tail -1
+            sudo losetup -d "$l"
+            echo "- R271: obraz $s sektorov – $(sfdisk -l "$o" | tail -1 | tr -s ' ') · fsck.fat bez chýb" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -f "$o"
+          done
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'
         run: |
@@ -291,17 +313,18 @@ jobs:
           cp klic-vystup/klic "$b/init"
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
-          cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
-          cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
-          cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
-          # R270 (DOČASNE, 29. 11. 2026): karta servera zberača je plná (oddiel FAT 256 MiB) a starý server drží tri
-          # balíky naraz – kým nemá kód R270 (uvoľní starší balík pred stiahnutím), musí sa nový balík zmestiť ako
-          # e0f6713. Dva najväčšie toky HEVC (8 MB) preto na jeden cyklus von; po potvrdení servera sa vrátia.
-          for t in klic-vystup/hevc/*.hevc; do
-            case "$(basename "$t")" in film1080_tazky.hevc|film1080_10b.hevc) continue ;; esac
-            cp "$t" "$b/usr/share/orchidea/hevc/"
-          done
+          cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
+          # R270/R271 PRECHOD (DOČASNE, 29. 11. 2026): karta servera zberača je plná (oddiel FAT 256 MiB, starý server
+          # drží tri balíky naraz). Kým server nemá R271 (vlastný druhý oddiel MERANIA na zvyšku karty), musí sa balík
+          # zmestiť do pár MB: len programy a skúšobný film A6, bez tokov HEVC, H.264 a zvuku (~11 MB namiesto
+          # 31,5 MB). Krabičky jeden cyklus nemerajú dekódovanie; po potvrdení servera sa PRECHOD=0 vráti.
+          PRECHOD=1
+          if [ "$PRECHOD" = 0 ]; then
+            cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
+            cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
+            cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
+          fi
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
