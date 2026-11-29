@@ -286,7 +286,8 @@ fn interpoluj<const N: usize, Z: Zdroj + ?Sized>(
             }
         },
         (_, 0) => {
-            let f = &filtre[fx];
+            // koeficienty pripravené raz na blok (NEON: |c| ako 8-bitové vektory)
+            let f = &super::simd::filter(&filtre[fx]);
             match ciel {
                 Ciel::Medzi(pred) => {
                     for (p, r) in pred[..w * h].chunks_exact_mut(w).zip(riadky) {
@@ -306,7 +307,7 @@ fn interpoluj<const N: usize, Z: Zdroj + ?Sized>(
             }
         }
         (0, _) => {
-            let f = &filtre[fy];
+            let f = &super::simd::filter(&filtre[fy]);
             match ciel {
                 Ciel::Medzi(pred) => {
                     for (j, p) in pred[..w * h].chunks_exact_mut(w).enumerate() {
@@ -329,8 +330,9 @@ fn interpoluj<const N: usize, Z: Zdroj + ?Sized>(
         _ => {
             // temp[n] pre riadky yInt − 3 … yInt + 4 (jas), ich zvislý filter >> shift2
             let medzi = &mut medzi[..sh * w];
+            let fv = super::simd::filter(&filtre[fx]);
             for (m, r) in medzi.chunks_exact_mut(w).zip(riadky) {
-                riadok_vodorovne(r, &filtre[fx], m, shift1, 0);
+                riadok_vodorovne(r, &fv, m, shift1, 0);
             }
             let f = &filtre[fy];
             let m_riadkov = |j: usize| -> [&[i16]; N] { std::array::from_fn(|k| &medzi[(j + k) * w..][..w]) };
@@ -423,18 +425,18 @@ fn riadok_cely(zdroj: &[Vzorka], ciel: &mut [i16], shift3: u32) {
 #[allow(clippy::needless_range_loop)]
 fn riadok_vodorovne<const N: usize>(
     zdroj: &[Vzorka],
-    koef: &[i16; N],
+    f: &super::simd::Filter<'_, N>,
     ciel: &mut [i16],
     shift1: u32,
     odcitaj: i32,
 ) {
-    let w = ciel.len();
+    let (w, koef) = (ciel.len(), f.koef);
     // zdroj nechaný dlhší (zvyšok roviny): NEON z neho číta 16 vzoriek naraz bez kópie; počíta sa len w + N − 1
     assert!(zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
     if shift1 == 0 {
         // 8 bitov: výsledok (aj s odčítaním 8192) leží v −14 312 … 22 440, teda v i16 – počítanie v i16
         // modulo 2^16 je presné a vektor má 8 dráh namiesto 4
-        vodorovne8(zdroj, koef, ciel, odcitaj as i16);
+        vodorovne8(zdroj, f, ciel, odcitaj as i16);
     } else {
         for i in 0..w {
             let mut s = 0;
@@ -451,17 +453,17 @@ fn riadok_vodorovne<const N: usize>(
 #[allow(clippy::needless_range_loop)]
 fn riadok_zvislo<const N: usize>(
     zdroj: &[&[Vzorka]],
-    koef: &[i16; N],
+    f: &super::simd::Filter<'_, N>,
     ciel: &mut [i16],
     shift1: u32,
     odcitaj: i32,
 ) {
-    let w = ciel.len();
+    let (w, koef) = (ciel.len(), f.koef);
     // riadky nechané dlhšie (zvyšok riadka roviny) – NEON číta po 8 vzorkách aj pri užšom bloku bez kópie
     let riadky: [&[Vzorka]; N] = std::array::from_fn(|k| zdroj[k]);
     if shift1 == 0 {
         // 8 bitov: presné v i16 (pozri riadok_vodorovne)
-        zvislo8(&riadky, koef, ciel, odcitaj as i16);
+        zvislo8(&riadky, f, ciel, odcitaj as i16);
     } else {
         for i in 0..w {
             let mut s = 0;
@@ -535,12 +537,22 @@ pub(crate) fn zvislo_medzi_skalarne<const N: usize>(riadky: &[&[i16]; N], koef: 
 }
 
 // jadrá podľa typu vzorky a procesora: ručné NEON (8 bitov, aarch64) alebo skalárne (modul `simd` nadradeného modulu)
-fn vodorovne8<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
-    super::simd::vodorovne8(zdroj, koef, ciel, odcitaj);
+fn vodorovne8<const N: usize>(
+    zdroj: &[Vzorka],
+    f: &super::simd::Filter<'_, N>,
+    ciel: &mut [i16],
+    odcitaj: i16,
+) {
+    super::simd::vodorovne8(zdroj, f, ciel, odcitaj);
 }
 
-fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
-    super::simd::zvislo8(riadky, koef, ciel, odcitaj);
+fn zvislo8<const N: usize>(
+    riadky: &[&[Vzorka]; N],
+    f: &super::simd::Filter<'_, N>,
+    ciel: &mut [i16],
+    odcitaj: i16,
+) {
+    super::simd::zvislo8(riadky, f, ciel, odcitaj);
 }
 
 fn zvislo_medzi<const N: usize>(riadky: &[&[i16]; N], koef: &[i16; N], ciel: &mut [i16]) {

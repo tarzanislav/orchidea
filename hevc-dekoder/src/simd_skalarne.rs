@@ -9,14 +9,25 @@ use super::interpolacia::{
 };
 use super::obraz::Vzorka;
 
-#[inline]
-pub fn vodorovne8<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
-    vodorovne8_skalarne(zdroj, koef, ciel, odcitaj);
+/// Koeficienty filtra interpolácie (rovnaké rozhranie ako `neon::Filter`; tu bez prípravy).
+#[derive(Clone, Copy)]
+pub struct Filter<'a, const N: usize> {
+    pub koef: &'a [i16; N],
 }
 
 #[inline]
-pub fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &mut [i16], odcitaj: i16) {
-    zvislo8_skalarne(riadky, koef, ciel, odcitaj);
+pub fn filter<const N: usize>(koef: &[i16; N]) -> Filter<'_, N> {
+    Filter { koef }
+}
+
+#[inline]
+pub fn vodorovne8<const N: usize>(zdroj: &[Vzorka], f: &Filter<'_, N>, ciel: &mut [i16], odcitaj: i16) {
+    vodorovne8_skalarne(zdroj, f.koef, ciel, odcitaj);
+}
+
+#[inline]
+pub fn zvislo8<const N: usize>(riadky: &[&[Vzorka]; N], f: &Filter<'_, N>, ciel: &mut [i16], odcitaj: i16) {
+    zvislo8_skalarne(riadky, f.koef, ciel, odcitaj);
 }
 
 #[inline]
@@ -37,28 +48,33 @@ pub fn predvolene_jedna(pred: &[i16], ciel: &mut [Vzorka], pridaj: i32, shift: u
 // spojené posledný stupeň filtra a predvolené váženie (8 bitov) – priamo skalárne vzory z `interpolacia`
 
 #[inline]
-pub fn vodorovne8_jedna<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], ciel: &mut [Vzorka]) {
-    vodorovne8_jedna_skalarne(zdroj, koef, ciel);
+pub fn vodorovne8_jedna<const N: usize>(zdroj: &[Vzorka], f: &Filter<'_, N>, ciel: &mut [Vzorka]) {
+    vodorovne8_jedna_skalarne(zdroj, f.koef, ciel);
 }
 
 #[inline]
-pub fn vodorovne8_dve<const N: usize>(zdroj: &[Vzorka], koef: &[i16; N], pred0: &[i16], ciel: &mut [Vzorka]) {
-    vodorovne8_dve_skalarne(zdroj, koef, pred0, ciel);
+pub fn vodorovne8_dve<const N: usize>(
+    zdroj: &[Vzorka],
+    f: &Filter<'_, N>,
+    pred0: &[i16],
+    ciel: &mut [Vzorka],
+) {
+    vodorovne8_dve_skalarne(zdroj, f.koef, pred0, ciel);
 }
 
 #[inline]
-pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], koef: &[i16; N], ciel: &mut [Vzorka]) {
-    zvislo8_jedna_skalarne(riadky, koef, ciel);
+pub fn zvislo8_jedna<const N: usize>(riadky: &[&[Vzorka]; N], f: &Filter<'_, N>, ciel: &mut [Vzorka]) {
+    zvislo8_jedna_skalarne(riadky, f.koef, ciel);
 }
 
 #[inline]
 pub fn zvislo8_dve<const N: usize>(
     riadky: &[&[Vzorka]; N],
-    koef: &[i16; N],
+    f: &Filter<'_, N>,
     pred0: &[i16],
     ciel: &mut [Vzorka],
 ) {
-    zvislo8_dve_skalarne(riadky, koef, pred0, ciel);
+    zvislo8_dve_skalarne(riadky, f.koef, pred0, ciel);
 }
 
 #[inline]
