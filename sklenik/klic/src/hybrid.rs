@@ -50,6 +50,8 @@
 //!   (prvý oddiel má 256 MiB), potom na prvom; `HYBRID.TXT` ostáva na prvom oddiele.
 //! - **R421** `program=doplnok` v `HYBRID.TXT`: program aplikácie z riadka `Exec` súboru `.desktop` súkromného
 //!   doplnku (pri viacerých doplnkoch `doplnok=<časť mena balíka>`) – vlastník cestu programu nemusí poznať.
+//! - **R422** riadky hybridu aj do `HYBRID/zaznam.txt` na nosiči (čas od štartu a UTC) – skúška pri TV býva bez
+//!   siete; bez mien a ciest (R405).
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -1816,6 +1818,8 @@ pub struct Riadenie {
     klavesnica: Option<Klavesnica>,
     domov: std::collections::VecDeque<Instant>,
     hlasenia_cec: Vec<(String, bool)>,
+    /// R422: riadky, ktoré ešte čakajú na zápis do `HYBRID/zaznam.txt` (nosič ešte nie je pripojený)
+    na_nosic: Vec<String>,
 }
 
 impl Riadenie {
@@ -1840,6 +1844,8 @@ impl Riadenie {
     /// (text, aj na obrazovku).
     pub fn krok(&mut self, smie: bool, spustaci: Option<&str>) -> (Krok, Vec<(String, bool)>) {
         let mut h: Vec<(String, bool)> = Vec::new();
+        // nosič sa odpojí až na konci kroku – po zápise riadkov do HYBRID/zaznam.txt (R422)
+        let mut odpojit = false;
         if !self.jadro_ohlasene {
             // raz za štart do záznamu: má jadro karty všetko pre hybrid? (F7 – overenie verzie karty bez nej)
             self.jadro_ohlasene = true;
@@ -1865,12 +1871,12 @@ impl Riadenie {
             Faza::Pripravuje(v) => match v.join() {
                 Ok(Ok(None)) => (Faza::Hotovo, Krok::Nic), // bez HYBRID.TXT – krabička ako doteraz
                 Ok(Ok(Some(_))) if !smie => {
-                    odpoj_nosic();
+                    odpojit = true;
                     h.push(("hybrid: nespustený – medzitým začalo meranie alebo skúška".to_string(), true));
                     (Faza::Hotovo, Krok::Nic)
                 }
                 Ok(Ok(Some(_))) if !crate::aktualizacia::hybrid_bezi(true) => {
-                    odpoj_nosic();
+                    odpojit = true;
                     h.push(("hybrid: nespustený – krabička reštartuje do novej verzie".to_string(), true));
                     (Faza::Hotovo, Krok::Nic)
                 }
@@ -1886,7 +1892,7 @@ impl Riadenie {
                     (Faza::Hotovo, Krok::Nic)
                 }
                 Err(_) => {
-                    odpoj_nosic();
+                    odpojit = true;
                     h.push(("hybrid: príprava zlyhala".into(), true));
                     (Faza::Hotovo, Krok::Nic)
                 }
@@ -1907,7 +1913,7 @@ impl Riadenie {
                     Ok(b) => (Faza::Bezi(b), Krok::Nic),
                     Err(e) => {
                         self.klavesnica = None;
-                        odpoj_nosic();
+                        odpojit = true;
                         crate::aktualizacia::hybrid_bezi(false);
                         h.push((format!("hybrid: pomocník sa nespustil – {e}"), true));
                         (Faza::Hotovo, Krok::ObnovObrazovku)
@@ -1927,7 +1933,7 @@ impl Riadenie {
                         drop(b);
                         self.klavesnica = None;
                         self.domov.clear();
-                        odpoj_nosic();
+                        odpojit = true;
                         crate::aktualizacia::hybrid_bezi(false);
                         h.push((k, true));
                         (Faza::Hotovo, Krok::ObnovObrazovku)
@@ -1950,7 +1956,17 @@ impl Riadenie {
         for (t, _) in &h {
             if pre_zberaca(t) {
                 crate::zber::hlasenie(t);
+                self.na_nosic.push(t.clone());
             }
+        }
+        // R422: aj na kartu – skúška na TV býva bez siete a riadky by sa k zberaču nedostali
+        if zapis_na_nosic(&self.na_nosic) {
+            self.na_nosic.clear();
+        } else if self.na_nosic.len() > ZAZNAM_CAKA_NAJVIAC {
+            self.na_nosic.drain(..self.na_nosic.len() - ZAZNAM_CAKA_NAJVIAC);
+        }
+        if odpojit {
+            odpoj_nosic();
         }
         (krok, h)
     }
@@ -2640,6 +2656,71 @@ fn pre_zberaca(t: &str) -> bool {
     !t.contains("zablokované (hlásenia pádov):")
 }
 
+/// R422: záznam hybridu aj na nosiči (druhý oddiel karty, R420) – čitateľný na počítači, keď krabička pri TV nemá
+/// sieť. Bez mien a ciest (riadky ako pre zberača, R405).
+const ZAZNAM_NA_NOSICI: &str = "HYBRID/zaznam.txt";
+const ZAZNAM_STARY: &str = "HYBRID/zaznam-stary.txt";
+const ZAZNAM_NAJVIAC_B: u64 = 1 << 20;
+/// Koľko riadkov počká na pripojenie nosiča (pred prípravou hybridu; krabičky bez HYBRID.TXT ich nezapíšu nikdy).
+const ZAZNAM_CAKA_NAJVIAC: usize = 64;
+
+/// R422: pripíše riadky do `HYBRID/zaznam.txt`, ak je nosič hybridu pripojený (inak `false`). Nad 1 MiB sa súbor
+/// premenuje na `zaznam-stary.txt`. Riadky končia CR LF (Poznámkový blok vo Windows).
+fn zapis_na_nosic(riadky: &[String]) -> bool {
+    if riadky.is_empty() {
+        return true;
+    }
+    let nosic = Path::new(NOSIC);
+    if !nosic.join("HYBRID").is_dir() {
+        return false;
+    }
+    let subor = nosic.join(ZAZNAM_NA_NOSICI);
+    if fs::metadata(&subor).is_ok_and(|m| m.len() > ZAZNAM_NAJVIAC_B) {
+        let _ = fs::rename(&subor, nosic.join(ZAZNAM_STARY));
+    }
+    let cas = cas_zaznamu(
+        fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split('.').next()?.parse().ok()),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()),
+    );
+    let text: String = riadky.iter().map(|r| format!("{cas}  {r}\r\n")).collect();
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&subor)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .is_ok()
+}
+
+/// Čas riadka záznamu: od štartu krabičky a UTC, ak hodiny bežia (SNTP; bez siete pri TV hodiny RPi nemajú čas –
+/// potom len čas od štartu).
+fn cas_zaznamu(od_startu_s: Option<u64>, unix_s: Option<u64>) -> String {
+    let start = od_startu_s.map_or("?".into(), |s| format!("+{}", crate::samomeranie::cas(s)));
+    match unix_s.filter(|&s| s >= 1_735_689_600) {
+        // od 1. 1. 2025 – inak hodiny ešte nemajú čas
+        Some(s) => {
+            let (r, m, d) = datum_z_dni((s / 86_400) as i64);
+            let t = s % 86_400;
+            format!("{start} {r:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", t / 3600, t / 60 % 60, t % 60)
+        }
+        None => start,
+    }
+}
+
+/// Dátum (rok, mesiac, deň) z počtu dní od 1. 1. 1970 v gregoriánskom kalendári – výpočet cez 400-ročné cykly
+/// (H. Hinnant, „chrono-Compatible Low-Level Date Algorithms“, algoritmus civil_from_days).
+fn datum_z_dni(dni: i64) -> (i64, u32, u32) {
+    let z = dni + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let r = yoe + era * 400 + i64::from(m <= 2);
+    (r, m, d)
+}
+
 /// Priebeh prípravy pre obrazovku (vlákno prípravy → hlavná slučka).
 type Priebeh = Arc<std::sync::Mutex<Vec<String>>>;
 
@@ -3199,6 +3280,20 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn cas_v_zazname_na_nosici() {
+        assert_eq!(datum_z_dni(0), (1970, 1, 1));
+        assert_eq!(datum_z_dni(11_016), (2000, 2, 29));
+        assert_eq!(datum_z_dni(20_422), (2025, 11, 30));
+        assert_eq!(datum_z_dni(20_787), (2026, 11, 30));
+        assert_eq!(datum_z_dni(-1), (1969, 12, 31));
+        // 30. 11. 2026 17:31:05 UTC = 1 796 059 865
+        assert_eq!(cas_zaznamu(Some(754), Some(1_796_059_865)), "+12:34 2026-11-30 17:31:05 UTC");
+        // hodiny bez času (bez siete) a bez /proc/uptime
+        assert_eq!(cas_zaznamu(Some(3_725), Some(86_400)), "+1:02:05");
+        assert_eq!(cas_zaznamu(None, None), "?");
     }
 
     #[test]
