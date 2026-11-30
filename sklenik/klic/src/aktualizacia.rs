@@ -608,6 +608,10 @@ pub fn hybrid_bezi(bezi: bool) -> bool {
     true
 }
 
+/// Posledná chyba sťahovania alebo zápisu (verzia, kedy) – tú istú verziu skúsi znova až po [`ZNOVA_PO_CHYBE`].
+static ZLYHANIE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+const ZNOVA_PO_CHYBE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Má sa krabička sama pýtať zberača na novú verziu? (po meraní, a nová verzia hneď po štarte)
 pub fn pytat_sa() -> bool {
     !HYBRID.load(Ordering::SeqCst)
@@ -627,6 +631,14 @@ pub fn ponuka(v: &str) {
         Rezim::ZKarty => String::new(),
     };
     if !balik::platna_verzia(v) || v == verzia() || v == bezi || !NECINNA.load(Ordering::Relaxed) {
+        return;
+    }
+    // po chybe tú istú verziu skúsi znova až o 5 min (zberač ju ponúka pri každom spojení – X96 29. 11. 20:34:
+    // hlásenie „skúsi sa znova o 5 min“ chodilo každú minútu)
+    if ZLYHANIE
+        .lock()
+        .is_ok_and(|z| z.as_ref().is_some_and(|(x, kedy)| x == v && kedy.elapsed() < ZNOVA_PO_CHYBE))
+    {
         return;
     }
     if PRIPRAVENA.lock().is_ok_and(|p| p.as_deref() == Some(v))
@@ -667,7 +679,10 @@ pub fn ponuka(v: &str) {
                 ));
             }
             Err(e) => {
-                hlas(&format!("aktualizácia (R264): verzia {v} – {e} (skúsi sa znova pri ďalšej ponuke)"));
+                if let Ok(mut z) = ZLYHANIE.lock() {
+                    *z = Some((v.clone(), Instant::now()));
+                }
+                hlas(&format!("aktualizácia (R264): verzia {v} – {e} (skúsi sa znova o 5 min)"));
                 crate::zber::hlasenie(&format!("aktualizácia {v} zlyhala: {e} (skúsi sa znova o 5 min)"));
             }
         }
