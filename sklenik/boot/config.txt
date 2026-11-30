@@ -43,7 +43,10 @@ gpu_mem=32
 arm_64bit=1
 kernel=kernel8.img
 initramfs initramfs8.cpio.gz followkernel
-gpu_mem=32
+# A6/F7 (30. 11. 2026, 03 RPi 3 B+ kovový chladič): s 32 MB hardvérový dekodér H.264 (bcm2835-codec) nedal ani
+# jednu snímku (paketov=4 dekodovanych=0) a prehrávač hybridu spadol; s 128 MB film beží – dekodér potrebuje
+# pamäť grafického jadra (zvyšok RAM ostáva systému)
+gpu_mem=128
 dtoverlay=disable-bt
 dtoverlay=disable-wifi
 [pi3+]
