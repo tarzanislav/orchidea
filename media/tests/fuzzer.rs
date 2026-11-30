@@ -1189,7 +1189,14 @@ fn zivy_ts() {
     use orchidea_media::zivy::ZivyZdroj;
     use spolocne::ts::typicky;
     let mut n = nahoda(28);
-    let zaklady = [typicky(188, 2, 126_000).0, typicky(192, 2, (1 << 33) - 90_000).0];
+    // MPEG-TS, M2TS a internetové rádio MP3 (rámce 417/418 B, ID3v2 na začiatku)
+    let mut mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+    for k in 0..300u32 {
+        let vypln = k % 3 == 0;
+        mp3.extend([0xFF, 0xFB, 0x90 | if vypln { 2 } else { 0 }, 0x44]);
+        mp3.extend((4..if vypln { 418 } else { 417 }).map(|i| (i as u32 * 31 + k * 7) as u8));
+    }
+    let zaklady = [typicky(188, 2, 126_000).0, typicky(192, 2, (1 << 33) - 90_000).0, mp3];
     let mut otvorenych = 0;
     for i in 0..pocet_pokusov() / 20 {
         let d = zmutuj(&zaklady[i % zaklady.len()], &mut n);
@@ -1218,4 +1225,22 @@ fn zivy_ts() {
         }
     }
     assert!(otvorenych > pocet_pokusov() / 80, "{otvorenych}");
+    // metaúdaje ICY: náhodný interval a náhodné bajty po náhodných kúskoch – nič nespadne, zvuk ≤ vstup
+    for _ in 0..pocet_pokusov() / 20 {
+        let interval = 1 + n.mensie_ako(3000) as usize;
+        let mut o = orchidea_media::icy::OddelovacIcy::novy(interval).unwrap();
+        let z = ZivyZdroj::novy(64 << 10);
+        let d: Vec<u8> = (0..n.mensie_ako(60_000)).map(|_| n.mensie_ako(256) as u8).collect();
+        let mut i = 0;
+        while i < d.len() {
+            let k = (1 + n.mensie_ako(5000) as usize).min(d.len() - i).min(z.volne());
+            assert_eq!(o.pridaj(&d[i..i + k], &z), k);
+            i += k;
+            let _ = (o.zmena(), o.nazov());
+            if z.volne() == 0 {
+                orchidea_media::ZdrojBajtov::uvolni_pred(&*z, z.prijatych());
+            }
+        }
+        assert!(z.prijatych() <= d.len() as u64);
+    }
 }

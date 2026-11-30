@@ -145,22 +145,35 @@ pub trait Kontajner: std::fmt::Debug {
     }
 }
 
-/// Otvorí **živý prúd** zo siete (IPTV, D5) podľa obsahu doteraz prijatých údajov. Podporovaný je MPEG-TS
-/// (súvislý prúd aj segmenty HLS za sebou); iný formát → chyba `Chybajuce`. Otvoriť, keď je v okne aspoň
-/// ≈ 1 MiB ([`crate::zivy::ZivyZdroj::v_okne`]) alebo prúd skončil.
+/// Otvorí **živý prúd** zo siete (IPTV a internetové rádio, D5) podľa obsahu doteraz prijatých údajov.
+/// Podporovaný je MPEG-TS (súvislý prúd aj segmenty HLS za sebou) a MPEG audio (MP3, MP2; aj so značkou
+/// ID3v2 na začiatku); iný formát → chyba `Chybajuce`. Otvoriť, keď je v okne aspoň ≈ 1 MiB
+/// ([`crate::zivy::ZivyZdroj::v_okne`]) alebo prúd skončil.
 pub fn otvor_zivy(
     zdroj: std::sync::Arc<crate::zivy::ZivyZdroj>,
     limity: Limity,
 ) -> Vysledok<Box<dyn Kontajner>> {
-    let mut zaciatok = vec![0u8; 1024];
-    let n = zdroj.citaj_na(zdroj.dlzka().saturating_sub(zdroj.v_okne() as u64), &mut zaciatok)?;
-    zaciatok.truncate(n);
+    let od = zdroj.dlzka().saturating_sub(zdroj.v_okne() as u64);
+    let citaj = |p: u64| -> Vysledok<Vec<u8>> {
+        let mut d = vec![0u8; 1024];
+        let n = zdroj.citaj_na(p, &mut d)?;
+        d.truncate(n);
+        Ok(d)
+    };
+    let mut zaciatok = citaj(od)?;
+    if zaciatok.len() >= 10 && zaciatok.starts_with(b"ID3") {
+        let v = zaciatok[6..10].iter().fold(0u64, |x, &b| (x << 7) | (b & 0x7F) as u64);
+        zaciatok = citaj(od + 10 + v + if zaciatok[5] & 0x10 != 0 { 10 } else { 0 })?;
+    }
     match rozpoznaj(&zaciatok) {
         Some(FormatKontajnera::MpegTs { .. }) => Ok(Box::new(crate::ts::Ts::otvor_zivy(zdroj, limity)?)),
+        Some(FormatKontajnera::MpegAudio) => {
+            Ok(Box::new(crate::mpa_subor::SuborMpa::otvor_zivy(zdroj, limity)?))
+        }
         Some(f) => {
             Err(Chyba::Chybajuce(format!("živý prúd vo formáte {} zatiaľ nie je podporovaný", f.meno())))
         }
-        None => Err(Chyba::PoskodeneData("živý prúd: neznámy formát (nie MPEG-TS)".into())),
+        None => Err(Chyba::PoskodeneData("živý prúd: neznámy formát (nie MPEG-TS ani MPEG audio)".into())),
     }
 }
 

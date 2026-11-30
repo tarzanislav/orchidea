@@ -11,6 +11,9 @@
 //!   nedekóduje. Dekodéru sa odovzdajú **všetky** zvukové rámce (aj celé orezané) – zásobník bitov a prekrytie.
 //! - **Posun:** podľa TOC (VBR) alebo podľa priemernej dĺžky rámca (CBR); poloha sa spresní na platný rámec.
 //!   Čas po posune je odhad podľa čísla rámca (formát nemá časové značky) – pri CBR presný, pri VBR ± rámec.
+//! - **Živý prúd** ([`SuborMpa::otvor_zivy`], internetové rádio MP3/MP2 cez HTTP, D5): bez značiek na konci,
+//!   trvania a posunu; neúplný rámec na konci prijatých údajov = čakanie na ďalšie (nie poškodenie), rámec
+//!   po strate synchronizácie sa prijme až s overenou ďalšou hlavičkou; prečítané sa uvoľní.
 
 use crate::cas::{na_ns, z_ns, zakladna_z_frekvencie};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
@@ -133,6 +136,19 @@ pub struct SuborMpa<Z> {
     vzorka: u64,
     prerusenie: bool,
     znacky: Option<Znacky>,
+    /// živý prúd zo siete ([`crate::zivy::ZivyZdroj`])
+    zivy: bool,
+    /// posledné „nič“ znamenalo čakanie na údaje
+    cakam: bool,
+    /// poloha, pred ktorou sa naposledy uvoľnilo
+    uvolnene: u64,
+    /// živý prúd: kandidát na rámec, ktorého ďalšia hlavička ešte neprišla (hľadanie čaká na ňom)
+    cakat_na: Option<u64>,
+    /// rámec na `p` sa prijme až po overení ďalšou hlavičkou (hľadanie od `p` vrátane)
+    overit: bool,
+    /// strata synchronizácie: poloha a vzorka, kde začala (odhad stratených rámcov naraz, aj keď živý prúd
+    /// hľadá po kúskoch)
+    strata: Option<(u64, u64)>,
 }
 
 fn rozlozenie(kanalov: u8) -> RozlozenieKanalov {
@@ -141,18 +157,28 @@ fn rozlozenie(kanalov: u8) -> RozlozenieKanalov {
 
 impl<Z: ZdrojBajtov> SuborMpa<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<SuborMpa<Z>> {
-        let mut c = Citac::novy(zdroj, Citac::<Z>::PREDVOLENA_DAVKA);
+        Self::otvor_s(zdroj, limity, false)
+    }
+
+    /// Živý prúd (internetové rádio): zdroj rastie ([`ZdrojBajtov::rastie`]); otvoriť, keď je prijatých aspoň
+    /// niekoľko rámcov (prvý sa overí ďalšou hlavičkou).
+    pub fn otvor_zivy(zdroj: Z, limity: Limity) -> Vysledok<SuborMpa<Z>> {
+        Self::otvor_s(zdroj, limity, true)
+    }
+
+    fn otvor_s(zdroj: Z, limity: Limity, zivy: bool) -> Vysledok<SuborMpa<Z>> {
+        let mut c = Citac::novy(zdroj, if zivy { 64 << 10 } else { Citac::<Z>::PREDVOLENA_DAVKA });
         let dlzka = c.dlzka();
         let mut koniec = dlzka;
-        // značky: ID3v2 (začiatok) má prednosť pred APEv2 a ID3v1 (koniec)
+        // značky: ID3v2 (začiatok) má prednosť pred APEv2 a ID3v1 (koniec); živý prúd koniec nemá
         let mut na_konci = Znacky::nove();
         let mut id3v1 = None;
-        if koniec >= 128 && c.bajty(koniec - 128, 3)? == b"TAG" {
+        if !zivy && koniec >= 128 && c.bajty(koniec - 128, 3)? == b"TAG" {
             id3v1 = znacky::id3v1(c.bajty(koniec - 128, 128)?);
             koniec -= 128;
         }
         // APEv2: päta 32 B „APETAGEX“, veľkosť značky (bez hlavičky) na posune 12, vlajka hlavičky v bite 31
-        if koniec >= 32 && c.bajty(koniec - 32, 8)? == b"APETAGEX" {
+        if !zivy && koniec >= 32 && c.bajty(koniec - 32, 8)? == b"APETAGEX" {
             let p = c.bajty(koniec - 32, 32)?.to_vec();
             let velkost = u32::from_le_bytes([p[12], p[13], p[14], p[15]]) as u64;
             let s_hlavickou = u32::from_le_bytes([p[20], p[21], p[22], p[23]]) & (1 << 31) != 0;
@@ -197,6 +223,12 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
             vzorka: 0,
             prerusenie: true,
             znacky: (!vsetky.je_prazdne()).then_some(vsetky),
+            zivy,
+            cakam: false,
+            uvolnene: 0,
+            cakat_na: None,
+            overit: false,
+            strata: None,
         };
         let (q, h) = s
             .hladaj_ramec(za_id3, koniec.min(za_id3.saturating_add(NAJVIAC_HLADANIA)))?
@@ -220,7 +252,7 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
             if h.vrstva == 3 && info.oneskorenie.is_some() {
                 s.orez_zaciatok = info.oneskorenie.unwrap_or(0) as u64 + ONESKORENIE_DEKODERA;
             }
-            if let Some(n) = info.ramcov {
+            if let Some(n) = info.ramcov.filter(|_| !zivy) {
                 let surove = n as u64 * s.vzoriek_ramca;
                 let vypln = info.vypln.map_or(0, |v| (v as u64).saturating_sub(ONESKORENIE_DEKODERA));
                 s.celkom = Some(surove.saturating_sub(s.orez_zaciatok + vypln));
@@ -253,6 +285,15 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
     }
 
     /// Najbližší rámec od `od`, za ktorým nasleduje ďalšia zhodná hlavička (alebo koniec súboru).
+    /// Živý prúd čaká na údaje: všetko pred `p` sa uvoľní, aby sa okno zdroja nezaplnilo.
+    fn cakaj(&mut self, rastie: bool) {
+        self.cakam = rastie;
+        if rastie && self.p > self.uvolnene {
+            self.uvolnene = self.p;
+            self.c.zdroj().uvolni_pred(self.p);
+        }
+    }
+
     fn hladaj_ramec(&mut self, od: u64, do_: u64) -> Vysledok<Option<(u64, HlavickaRamca)>> {
         const KUS: usize = 64 << 10;
         let mut p = od;
@@ -270,6 +311,11 @@ impl<Z: ZdrojBajtov> SuborMpa<Z> {
                 let q = p + i as u64;
                 let dalsi = q + h.dlzka as u64;
                 if dalsi + 4 > self.koniec {
+                    if self.zivy && self.c.zdroj().rastie() {
+                        // ďalšia hlavička ešte neprišla – overí sa, keď príde
+                        self.cakat_na = Some(q);
+                        return Ok(None);
+                    }
                     if dalsi <= self.koniec {
                         return Ok(Some((q, h)));
                     }
@@ -321,6 +367,9 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
     }
 
     fn trvanie_ns(&self) -> Option<i64> {
+        if self.zivy {
+            return None;
+        }
         let vzoriek = match self.celkom {
             Some(c) => c,
             None => {
@@ -331,32 +380,72 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
         na_ns(vzoriek as i64, self.stopy[0].zakladna)
     }
 
+    fn caka_na_udaje(&self) -> bool {
+        self.zivy && self.cakam && self.c.zdroj().rastie()
+    }
+
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         loop {
+            let rastie = self.zivy && self.c.zdroj().rastie();
+            if self.zivy {
+                self.koniec = self.c.dlzka();
+                // prečítané uvoľniť po 64 KiB (všetko ďalšie čítanie je od `p` ďalej)
+                if self.p >= self.uvolnene + (64 << 10) {
+                    self.uvolnene = self.p;
+                    self.c.zdroj().uvolni_pred(self.p);
+                }
+            }
             if self.p + 4 > self.koniec {
+                self.cakaj(rastie);
                 return Ok(None);
             }
             let p = self.p;
             let hlava = self.c.bajty(p, 4)?.to_vec();
-            match mpeg_audio(&hlava) {
+            let hlavicka = if self.overit { None } else { mpeg_audio(&hlava) };
+            match hlavicka {
                 Some(h) if p + h.dlzka as u64 <= self.koniec => {
                     let data = self.c.presne(p, h.dlzka)?.to_vec();
                     self.p = p + h.dlzka as u64;
                     let mut paket = self.paket(p, data, self.vzorka);
                     paket.prerusenie = std::mem::take(&mut self.prerusenie);
                     self.vzorka += h.vzoriek as u64;
+                    self.cakam = false;
                     return Ok(Some(paket));
+                }
+                // živý prúd: rámec ešte nie je celý prijatý
+                Some(_) if rastie => {
+                    self.cakaj(true);
+                    return Ok(None);
                 }
                 _ => {
                     // poškodenie alebo neúplný posledný rámec: ďalší platný rámec
                     self.prerusenie = true;
                     let do_ = self.koniec.min(p.saturating_add(NAJVIAC_HLADANIA));
-                    match self.hladaj_ramec(p + 1, do_)? {
+                    self.cakat_na = None;
+                    let od = if std::mem::take(&mut self.overit) { p } else { p + 1 };
+                    let (p0, v0) = *self.strata.get_or_insert((p, self.vzorka));
+                    match self.hladaj_ramec(od, do_)? {
                         Some((q, _)) => {
                             // stratené rámce: odhad podľa priemernej dĺžky (časová os ostane súvislá)
-                            let stratenych = ((q - p) as f64 / self.priemer_ramca).round() as u64;
-                            self.vzorka += stratenych * self.vzoriek_ramca;
+                            let stratenych = ((q - p0) as f64 / self.priemer_ramca).round() as u64;
+                            self.vzorka = v0 + stratenych * self.vzoriek_ramca;
                             self.p = q;
+                            self.strata = None;
+                        }
+                        None if rastie => {
+                            // živý prúd: čakať na kandidátovi, inak na posledných 3 B (môžu byť začiatkom hlavičky)
+                            let q = match self.cakat_na.take() {
+                                Some(q) => q,
+                                None if do_ < self.koniec => do_,
+                                None => self.koniec.saturating_sub(3).max(od),
+                            };
+                            self.p = q;
+                            self.overit = true;
+                            if q == do_ && do_ < self.koniec {
+                                continue;
+                            }
+                            self.cakaj(true);
+                            return Ok(None);
                         }
                         None => {
                             self.p = self.koniec;
@@ -369,6 +458,9 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
     }
 
     fn posun(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {
+        if self.zivy {
+            return Err(Chyba::Chybajuce("živý prúd MPEG audio – posun v čase nie je možný".into()));
+        }
         let zakladna = self.stopy[0].zakladna;
         let ciel = z_ns(ciel_ns.max(0), zakladna).unwrap_or(0).max(0) as u64 + self.orez_zaciatok;
         let mut ramec = ciel / self.vzoriek_ramca;
@@ -410,6 +502,8 @@ impl<Z: ZdrojBajtov> Kontajner for SuborMpa<Z> {
         self.p = q;
         self.vzorka = cislo * self.vzoriek_ramca;
         self.prerusenie = true;
+        self.strata = None;
+        self.overit = false;
         let cas = (self.vzorka).saturating_sub(self.orez_zaciatok);
         Ok(na_ns(cas as i64, zakladna).unwrap_or(0))
     }

@@ -33,6 +33,7 @@ pub mod flac_subor;
 pub mod hdmi;
 pub mod hls;
 pub mod hodiny;
+pub mod icy;
 pub(crate) mod json;
 pub mod kontajner;
 pub mod limity;

@@ -103,7 +103,14 @@ VARIANTY = [
     ("surovy_ac3_32k", "ac3", ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=32000:duration=3", "-ac", "2",
                                 "-c:a", "ac3"]),
     ("surovy_eac3", "eac3", ZVUK + ["-c:a", "eac3"]),
+    # surové MPEG audio (`media::mpa_subor`, aj internetové rádio D5): bez hlavičky Xing, so značkou ID3v2 od FFmpeg
+    ("surovy_mp3_cbr", "mp3", ZVUK44 + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0"]),
+    ("surovy_mp3_vbr", "mp3", ZVUK + ["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0"]),
+    ("surovy_mp2", "mp2", ZVUK + ["-c:a", "mp2", "-b:a", "192k"]),
 ]
+
+# formáty, ktoré LÝRA vie čítať aj ako živý prúd zo siete (D5) – `media_pakety --zivo` musí dať to isté ako súbor
+ZIVE = (".ts", ".m2ts", ".mp3", ".mp2")
 
 
 def ffmpeg(vystup, argumenty):
@@ -136,8 +143,9 @@ def rozhodca(cesta):
             "md5": p.get("data_hash", "").split(":")[-1],
         })
     kodeky = {s["index"]: s.get("codec_name", "") for s in j.get("streams", [])}
-    if cesta.endswith((".ac3", ".eac3")):
-        # surový tok: náš čas je v 1/frekvencia (presne z počtu vzoriek), FFmpeg v time_base prúdu (1/90 000)
+    if cesta.endswith((".ac3", ".eac3", ".mp3", ".mp2")):
+        # surový tok: náš čas je v 1/frekvencia (presne z počtu vzoriek), FFmpeg v time_base prúdu
+        # (AC-3: 1/90 000, MPEG audio: 1/14 112 000)
         for s in j.get("streams", []):
             cit, men = (int(x) for x in s["time_base"].split("/"))
             f = int(s["sample_rate"])
@@ -149,8 +157,8 @@ def rozhodca(cesta):
     return pakety, pcm, kodeky
 
 
-def nas(cesta):
-    r = subprocess.run([PROGRAM, cesta], capture_output=True, text=True)
+def nas(cesta, *argumenty):
+    r = subprocess.run([PROGRAM, cesta, *argumenty], capture_output=True, text=True)
     pakety, stopy, citani, toky = [], 0, None, {}
     for riadok in r.stdout.splitlines():
         slova = riadok.split()
@@ -180,6 +188,7 @@ def porovnaj(meno, cesta):
     try:
         ocak, pcm, kodeky = rozhodca(cesta)
         moje, stopy, citani, toky = nas(cesta)
+        zo_suboru = moje
         pcm_zhoda = []
         for i in sorted(pcm):
             md5, n = tok_rozhodcu(cesta, i)
@@ -271,6 +280,17 @@ def porovnaj(meno, cesta):
         if trvani_zo_suboru:
             poznamky.append(f"stopa {stopa}: trvanie {trvani_zo_suboru} paketov zo súboru = odstup k ďalšiemu paketu (FFmpeg: dĺžka rámca)")
     poznamky.extend(pcm_zhoda)
+    if cesta.endswith(ZIVE):
+        # živý prúd (D5): ten istý súbor po náhodných kúskoch cez živý zdroj – pakety musia byť tie isté
+        try:
+            zive = nas(cesta, "--zivo")[0]
+            if zive == zo_suboru:
+                poznamky.append(f"živý prúd po kúskoch = súbor ({len(zive)} paketov)")
+            else:
+                i = next((i for i, (a, b) in enumerate(zip(zive, zo_suboru)) if a != b), min(len(zive), len(zo_suboru)))
+                nezhody.append(f"živý prúd: paketov {len(zive)}, súbor {len(zo_suboru)}, prvý rozdiel na pakete {i}")
+        except Exception as e:  # noqa: BLE001
+            nezhody.append(f"živý prúd: {e}")
     stav = "✅ bit po bite" if not nezhody else "❌ " + "; ".join(nezhody[:5])
     if poznamky:
         stav += " – " + "; ".join(poznamky)

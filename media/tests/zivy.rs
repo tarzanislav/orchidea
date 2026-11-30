@@ -213,3 +213,113 @@ fn dve_nespojitosti_po_kuskoch() {
         }
     }
 }
+
+/// Prúd MPEG-1 vrstvy III 128 kb/s 44,1 kHz (rámce 417/418 B, výplň ako kodér) s náhodným obsahom; voliteľne
+/// značka ID3v2 na začiatku a „smetie“ medzi rámcami (strata synchronizácie).
+fn mp3_prud(ramcov: usize, id3: bool, smetie: &[usize], semienko: u64) -> Vec<u8> {
+    let mut r = Lcg(semienko);
+    let mut d = Vec::new();
+    if id3 {
+        d.extend_from_slice(b"ID3\x04\x00\x00\x00\x00\x00\x14");
+        d.extend_from_slice(b"TIT2\x00\x00\x00\x0a\x00\x00\x03Radio 1\x00\x00");
+    }
+    for k in 0..ramcov {
+        if smetie.contains(&k) {
+            // smetie aj s falošnými synchronizačnými bajtmi
+            for i in 0..(700 + r.dalsi(3000) as usize) {
+                d.push(if i % 97 == 0 { 0xFF } else { r.dalsi(256) as u8 });
+            }
+        }
+        let vypln = (k * 3) % 49 >= 48 - 2; // približne ako 128 kb/s pri 44,1 kHz
+        let mut ramec = vec![0xFF, 0xFB, 0x90 | if vypln { 2 } else { 0 }, 0x44];
+        ramec.extend((4..if vypln { 418 } else { 417 }).map(|_| r.dalsi(256) as u8));
+        d.extend(ramec);
+    }
+    d
+}
+
+fn mp3_zo_suboru(d: &[u8]) -> Vec<Paket> {
+    let mut m = kontajner::otvor(PametovyZdroj::novy(d.to_vec()), Limity::default()).unwrap();
+    std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect()
+}
+
+/// Internetové rádio MP3 po kúskoch: tie isté pakety (obsah, čas, prerušenie) ako zo súboru – aj so značkou
+/// ID3v2 na začiatku a so stratou synchronizácie (smetie s falošnými 0xFF) na hraniciach aj uprostred kúskov.
+#[test]
+fn zivy_mp3_po_kuskoch_ako_subor() {
+    for (id3, smetie) in [(false, vec![]), (true, vec![]), (true, vec![5, 77, 78, 400])] {
+        let d = mp3_prud(600, id3, &smetie, 11);
+        let ocakavane = mp3_zo_suboru(&d);
+        // rámec 77 medzi dvoma blokmi smetia nemá za sebou platnú hlavičku – neoverí sa a vynechá (aj v súbore)
+        let (ramcov, preruseni) = if smetie.is_empty() { (600, 1) } else { (599, 4) };
+        assert_eq!(ocakavane.len(), ramcov);
+        assert_eq!(ocakavane.iter().filter(|p| p.prerusenie).count(), preruseni, "súbor: prerušenia");
+        for (najviac_kus, semienko) in [(1u64, 1u64), (417, 2), (2000, 3), (40_000, 4)] {
+            let (pakety, v_okne, _) = zivo(&d, 64 << 10, najviac_kus, semienko);
+            assert_eq!(
+                pakety.len(),
+                ocakavane.len(),
+                "ID3 {id3}, smetie {smetie:?}, kúsky do {najviac_kus} B"
+            );
+            for (i, (a, b)) in pakety.iter().zip(&ocakavane).enumerate() {
+                assert_eq!(a, b, "paket {i}, ID3 {id3}, smetie {smetie:?}, kúsky do {najviac_kus} B");
+            }
+            assert!(v_okne <= 64 << 10);
+        }
+    }
+}
+
+/// Telo odpovede s metaúdajmi ICY (`icy-metaint`) → oddeľovač → živý zdroj → čítačka MP3: pakety ako zo
+/// súboru bez metaúdajov, názvy skladieb v poradí.
+#[test]
+fn internetove_radio_icy() {
+    use orchidea_media::icy::OddelovacIcy;
+    let zvuk = mp3_prud(500, false, &[], 12);
+    let ocakavane = mp3_zo_suboru(&zvuk);
+    let interval = 16_000;
+    let mut telo = Vec::new();
+    for (k, kus) in zvuk.chunks(interval).enumerate() {
+        telo.extend_from_slice(kus);
+        if kus.len() == interval {
+            let text = match k {
+                2 => "StreamTitle='Interpret – Prvá';StreamUrl='';".to_string(),
+                6 => "StreamTitle='Druhá';".to_string(),
+                _ => String::new(),
+            };
+            let l = text.len().div_ceil(16);
+            telo.push(l as u8);
+            telo.extend_from_slice(text.as_bytes());
+            telo.extend(std::iter::repeat_n(0u8, 16 * l - text.len()));
+        }
+    }
+    let z = ZivyZdroj::novy(64 << 10);
+    let mut icy = OddelovacIcy::novy(interval).unwrap();
+    let mut r = Lcg(9);
+    let mut prijate = 0;
+    let mut posli = |z: &ZivyZdroj, icy: &mut OddelovacIcy| {
+        // KLÍČ: zo spojenia najviac toľko, koľko je voľné v okne
+        let k = (1 + r.dalsi(5000) as usize).min(telo.len() - prijate).min(z.volne());
+        assert_eq!(icy.pridaj(&telo[prijate..prijate + k], z), k);
+        prijate += k;
+        if prijate == telo.len() {
+            z.ukonci();
+        }
+    };
+    while z.v_okne() < 32 << 10 {
+        posli(&z, &mut icy);
+    }
+    let mut m = kontajner::otvor_zivy(z.clone(), Limity::default()).unwrap();
+    let (mut pakety, mut nazvy) = (Vec::new(), Vec::new());
+    loop {
+        match m.dalsi_paket().unwrap() {
+            Some(p) => pakety.push(p),
+            None if m.caka_na_udaje() => posli(&z, &mut icy),
+            None => break,
+        }
+        if icy.zmena() {
+            nazvy.push(icy.nazov().unwrap().to_string());
+        }
+    }
+    assert_eq!(pakety, ocakavane);
+    assert_eq!(nazvy, ["Interpret – Prvá", "Druhá"]);
+}
