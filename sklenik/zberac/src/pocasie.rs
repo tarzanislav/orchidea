@@ -569,7 +569,9 @@ mod skusky {
 
     #[test]
     fn najnovsie_z_priecinka() {
-        let d = std::env::temp_dir().join(format!("orchidea-pocasie-{}", std::process::id()));
+        // WebAssembly (skúšky v CI) nemá dočasný priečinok systému – priečinok skúšky v aktuálnom
+        let zaklad = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
+        let d = zaklad.join(format!("orchidea-pocasie-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(PRIECINOK)).unwrap();
         std::fs::write(d.join(PRIECINOK).join("2026-11-29.txt"), "# h\n23:45 teraz teplota=-1\n").unwrap();
