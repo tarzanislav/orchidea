@@ -1,6 +1,7 @@
 //! Počasie pre Prehľad okna zberača (R276; vlastník 29. 11. 2026 17:29 „áno“, obec 30. 11. 10:38).
 //!
-//! **Server zberača je jediný bod do internetu:** každých 30 min sa opýta služby Open-Meteo (údaje CC BY 4.0) na
+//! **Server zberača je jediný bod do internetu:** 5× denne (ráno, naobed, poobede, večer, v noci – vlastník 30. 11.
+//! 2026 10:52 „netreba toľkokrát“) sa opýta služby Open-Meteo (údaje CC BY 4.0) na
 //! počasie pre obec z `_poloha.txt` – súradnice zaokrúhlené na 0,1° (~10 km) sú jediné údaje, ktoré odídu von. Výsledok
 //! pripíše ako jeden riadok do `_pocasie/RRRR-MM-DD.txt` v priečinku meraní – súbor len rastie, preto sa bez
 //! konfliktov synchronizuje na PC (A11, „nič sa nemaže“). Okno zberača ukáže posledný riadok.
@@ -23,8 +24,18 @@ use std::time::Duration;
 pub const POLOHA: &str = "_poloha.txt";
 /// Priečinok s riadkami počasia (deň = súbor).
 pub const PRIECINOK: &str = "_pocasie";
-/// Ako často sa server pýta (Open-Meteo obnovuje údaje každých 15 min; 30 min stačí a šetrí server).
-const KAZDYCH: Duration = Duration::from_secs(30 * 60);
+/// Kedy sa server pýta (miestny čas): ráno, naobed, poobede, večer, v noci (vlastník 30. 11. 2026 10:52).
+pub const CASY: [(u32, u32); 5] = [(6, 0), (12, 0), (15, 0), (18, 0), (22, 0)];
+/// Po chybe ďalší pokus o 30 min (kým nepríde ďalší čas z [`CASY`]).
+const PO_CHYBE: Duration = Duration::from_secs(30 * 60);
+
+/// Posledný čas z [`CASY`], ktorý už nastal (`dni` od 1970, index); pred 6:00 posledný čas včerajška.
+pub fn posledny_cas(dni: i64, h: u32, mi: u32) -> (i64, usize) {
+    match CASY.iter().rposition(|&c| c <= (h, mi)) {
+        Some(i) => (dni, i),
+        None => (dni - 1, CASY.len() - 1),
+    }
+}
 /// Zdroj údajov – uvádza sa pri zobrazení (licencia CC BY 4.0).
 pub const ZDROJ: &str = "Open-Meteo.com (CC BY 4.0)";
 
@@ -435,16 +446,27 @@ fn stiahni(p: &Poloha) -> Result<String, String> {
     riadok_z_odpovede(&String::from_utf8_lossy(&b))
 }
 
-/// Server zberača: každých 30 min počasie pre `_poloha.txt` → `_pocasie/RRRR-MM-DD.txt`. Bez polohy nič
-/// neposiela. Chyba sa zapíše do denníka len pri zmene (nie každých 30 min tá istá).
+/// Server zberača: počasie pre `_poloha.txt` → `_pocasie/RRRR-MM-DD.txt` v časoch [`CASY`] (a hneď po štarte, ak
+/// posledný čas ešte nemá údaje). Bez polohy nič neposiela. Chyba sa zapíše do denníka len pri zmene.
 pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) {
     let _ = std::thread::Builder::new().name("pocasie".into()).spawn(move || {
         let mut posledna_chyba = String::new();
+        // po reštarte servera (aktualizácie) sa znova nepýta, ak posledný čas už má údaje v súbore
+        let mut hotovy: Option<(i64, usize)> = najnovsie(&koren).and_then(|(den, p)| {
+            let mut d = den.split('-').filter_map(|x| x.parse::<u32>().ok());
+            let (r, m, dd) = (d.next()?, d.next()?, d.next()?);
+            let (h, mi) = p.cas.split_once(':')?;
+            Some(posledny_cas(crate::dni_od_1970(r as i32, m, dd), h.parse().ok()?, mi.parse().ok()?))
+        });
+        let mut pokus: Option<std::time::Instant> = None;
         std::thread::sleep(Duration::from_secs(20));
         loop {
+            let c = crate::cas();
+            let teraz = posledny_cas(crate::dni_od_1970(c.0, c.1, c.2), c.3, c.4);
+            let na_rade = hotovy != Some(teraz) && pokus.is_none_or(|t| t.elapsed() >= PO_CHYBE);
             let text = std::fs::read_to_string(koren.join(POLOHA)).unwrap_or_default();
-            if let Some(p) = poloha(&text) {
-                let c = crate::cas();
+            if let (true, Some(p)) = (na_rade, poloha(&text)) {
+                pokus = Some(std::time::Instant::now());
                 match stiahni(&p) {
                     Ok(r) => {
                         let d = koren.join(PRIECINOK);
@@ -456,12 +478,14 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
                             if novy {
                                 let _ = writeln!(
                                     f,
-                                    "# ORCHIDEA – počasie (R276) pre obec {} (~10 km), zdroj {ZDROJ}; riadok každých 30 min",
+                                    "# ORCHIDEA – počasie (R276) pre obec {} (~10 km), zdroj {ZDROJ}; riadok 5× denne",
                                     p.obec
                                 );
                             }
                             let _ = writeln!(f, "{:02}:{:02} {r}", c.3, c.4);
                         }
+                        hotovy = Some(teraz);
+                        pokus = None;
                         if !posledna_chyba.is_empty() {
                             hlas(&format!("počasie: znova funguje ({})", p.obec));
                             posledna_chyba.clear();
@@ -469,13 +493,13 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
                     }
                     Err(e) => {
                         if e != posledna_chyba {
-                            hlas(&format!("počasie: {e} (skúsi sa znova o 30 min)"));
+                            hlas(&format!("počasie: {e} (ďalší pokus o 30 min)"));
                             posledna_chyba = e;
                         }
                     }
                 }
             }
-            std::thread::sleep(KAZDYCH);
+            std::thread::sleep(Duration::from_secs(60));
         }
     });
 }
@@ -523,6 +547,14 @@ mod skusky {
         assert_eq!(json(r#"{"a":[true,false,null,-1.5e2]}"#).unwrap().kluc("a").unwrap().pole().len(), 4);
         // hlboké vnorenie sa odmietne (ochrana zásobníka)
         assert!(json(&"[".repeat(100)).is_none());
+    }
+
+    #[test]
+    fn casy_dna() {
+        assert_eq!(posledny_cas(100, 5, 59), (99, 4), "pred 6:00 platí včerajšia noc");
+        assert_eq!(posledny_cas(100, 6, 0), (100, 0));
+        assert_eq!(posledny_cas(100, 14, 59), (100, 1));
+        assert_eq!(posledny_cas(100, 23, 30), (100, 4));
     }
 
     #[test]

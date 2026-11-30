@@ -3086,10 +3086,14 @@ fn obnov_prehlad(s: &mut Stav) {
                     String::new(),
                 );
             }
-            let stare =
-                if den != dnes_iso { " · ⚠ staré – server zberača sa dnes ešte neozval" } else { "" };
+            // pred 7:00 platí ešte nočné počasie zo včerajška (prvé ranné je o 6:00)
+            let stare = if den != dnes_iso && c.3 >= 7 {
+                " · ⚠ staré – server zberača sa dnes ešte neozval"
+            } else {
+                ""
+            };
             format!(
-                "Údaje: {} · {} · stiahol server zberača o {} (každých 30 min){stare}",
+                "Údaje: {} · {} · stiahol server zberača o {} (ráno, naobed, poobede, večer, v noci){stare}",
                 crate::pocasie::ZDROJ,
                 poloha.as_ref().map_or("obec –".into(), |p| format!("obec {} (~10 km)", p.obec)),
                 p.cas
@@ -3099,7 +3103,7 @@ fn obnov_prehlad(s: &mut Stav) {
             let (a, b) = match &poloha {
                 Some(p) => (
                     format!("počasie pre obec {} ešte nie je", p.obec),
-                    "server zberača ho stiahne do 30 minút (po aktualizácii na verziu s počasím)".to_string(),
+                    "server zberača ho stiahne do pár minút po aktualizácii na verziu s počasím".to_string(),
                 ),
                 None => (
                     "obec nie je nastavená".to_string(),
