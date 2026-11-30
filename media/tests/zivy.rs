@@ -114,3 +114,102 @@ fn jadro_prehravania_na_zivom_prude_neskonci() {
     assert!(!s.caka_na_udaje && s.koniec_videa, "{s:?}");
     assert_eq!(vsetkych, 150, "6 s × 25 snímok");
 }
+
+/// Dva segmenty s iným základom času za sebou s nespojitosťou (HLS `EXT-X-DISCONTINUITY`, RFC 8216 §4.3.2.3):
+/// pred hranicou pakety ako zo súboru, za ňou tie isté pakety posunuté o jednu konštantu tak, že časová os
+/// nadviaže na koniec času pred hranicou; prvý paket každej stopy za hranicou nesie `prerusenie`.
+#[test]
+fn nespojitost_hls_nadviaze_cas() {
+    for druhy_start in [900_000_000u64, 9_000, (1 << 33) - 45_000] {
+        let (a, _) = typicky(188, 3, 126_000);
+        let (b, _) = typicky(188, 3, druhy_start);
+        let (pa, pb) = (zo_suboru(&a), zo_suboru(&b));
+        let z = ZivyZdroj::novy(1 << 20);
+        assert_eq!(z.pridaj(&a), a.len());
+        z.nespojitost();
+        z.nespojitost(); // dvakrát na tom istom mieste = jedna nespojitosť
+        assert_eq!(z.pridaj(&b), b.len());
+        z.ukonci();
+        let mut m = kontajner::otvor_zivy(z.clone(), Limity::default()).unwrap();
+        let vsetky: Vec<Paket> = std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect();
+        assert_eq!(vsetky.len(), pa.len() + pb.len(), "štart {druhy_start}");
+        let (pred, za) = vsetky.split_at(pa.len());
+        assert_eq!(pred, &pa[..], "pred hranicou ako súbor");
+        let delta = za[0].pts.unwrap() - pb[0].pts.unwrap();
+        for (x, y) in za.iter().zip(&pb) {
+            assert_eq!(x.pts.map(|t| t - delta), y.pts, "štart {druhy_start}");
+            assert_eq!(x.dts.map(|t| t - delta), y.dts);
+            assert_eq!((&x.data, x.stopa, x.klucovy, x.trvanie), (&y.data, y.stopa, y.klucovy, y.trvanie));
+        }
+        // súvislá os: žiadna stopa necúvne, aspoň jedna nadviaže presne na svoj koniec
+        let mut presne = 0;
+        for stopa in 0..m.stopy().len() {
+            let koniec =
+                pred.iter().filter(|p| p.stopa == stopa).filter_map(|p| Some(p.pts? + p.trvanie?)).max();
+            let zaciatok = za.iter().filter(|p| p.stopa == stopa).filter_map(|p| p.pts).min();
+            if let (Some(k), Some(z)) = (koniec, zaciatok) {
+                assert!(z >= k, "stopa {stopa}: začiatok za hranicou {z} < koniec pred ňou {k}");
+                presne += (z == k) as u32;
+            }
+        }
+        assert!(presne >= 1, "štart {druhy_start}: žiadna stopa nenadviazala presne");
+        for stopa in 0..m.stopy().len() {
+            if let Some(p) = za.iter().find(|p| p.stopa == stopa) {
+                assert!(p.prerusenie, "stopa {stopa}: prvý paket za hranicou má prerušenie");
+            }
+        }
+    }
+}
+
+/// Tri segmenty s dvoma nespojitosťami po náhodných kúskoch cez malé okno (čítačka čaká na údaje):
+/// každá stopa má časy rastúce bez cúvania a pakety (obsah, poradie) sú ako zo súborov za sebou.
+#[test]
+fn dve_nespojitosti_po_kuskoch() {
+    let segmenty =
+        [typicky(188, 2, 126_000).0, typicky(188, 2, 45_000).0, typicky(188, 2, (1 << 33) - 30_000).0];
+    let ocak: Vec<Paket> = segmenty.iter().flat_map(|d| zo_suboru(d)).collect();
+    for semienko in [1u64, 2, 3] {
+        let mut n = Lcg(semienko);
+        let z = ZivyZdroj::novy(64 << 10);
+        let (mut seg, mut odoslane) = (0usize, 0usize);
+        let mut posli = |z: &ZivyZdroj, n: &mut Lcg| {
+            while seg < segmenty.len() && z.volne() > 0 {
+                if odoslane == segmenty[seg].len() {
+                    seg += 1;
+                    odoslane = 0;
+                    if seg < segmenty.len() {
+                        z.nespojitost();
+                    }
+                    continue;
+                }
+                let kus = (1 + n.dalsi(20_000) as usize).min(segmenty[seg].len() - odoslane).min(z.volne());
+                odoslane += z.pridaj(&segmenty[seg][odoslane..odoslane + kus]);
+                if n.dalsi(3) == 0 {
+                    break;
+                }
+            }
+            if seg == segmenty.len() {
+                z.ukonci();
+            }
+        };
+        posli(&z, &mut n);
+        let mut m = kontajner::otvor_zivy(z.clone(), Limity::default()).unwrap();
+        let mut vsetky = Vec::new();
+        loop {
+            match m.dalsi_paket().unwrap() {
+                Some(p) => vsetky.push(p),
+                None if m.caka_na_udaje() => posli(&z, &mut n),
+                None => break,
+            }
+        }
+        assert_eq!(vsetky.len(), ocak.len(), "semienko {semienko}");
+        for (a, b) in vsetky.iter().zip(&ocak) {
+            assert_eq!((&a.data, a.stopa, a.klucovy), (&b.data, b.stopa, b.klucovy));
+        }
+        for stopa in 0..m.stopy().len() {
+            let casy: Vec<i64> =
+                vsetky.iter().filter(|p| p.stopa == stopa).filter_map(|p| p.dts.or(p.pts)).collect();
+            assert!(casy.windows(2).all(|w| w[0] < w[1]), "stopa {stopa}: čas necúva");
+        }
+    }
+}

@@ -1208,6 +1208,9 @@ fn zivy_ts() {
                     }
                     let kus = (1 + n.mensie_ako(9000) as usize).min(d.len() - odoslane).min(z.volne());
                     assert!(kus > 0, "okno plné, hoci čítačka čaká");
+                    if n.mensie_ako(8) == 0 {
+                        z.nespojitost(); // hranica segmentu HLS s EXT-X-DISCONTINUITY na náhodnom mieste
+                    }
                     odoslane += z.pridaj(&d[odoslane..odoslane + kus]);
                 }
                 _ => break,

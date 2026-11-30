@@ -8,6 +8,9 @@
 //! **Chladne a s obmedzenou pamäťou:** okno má najväčšiu veľkosť; čo čítačka prečítala, sa uvoľní
 //! ([`ZdrojBajtov::uvolni_pred`]). Plné okno = **spätný tlak**: [`ZivyZdroj::volne`] je 0, KLÍČ prestane čítať
 //! zo spojenia a TCP spomalí odosielateľa – nič sa nestratí a nič nebeží naprázdno.
+//!
+//! **Nespojitosť** ([`ZivyZdroj::nespojitost`]): pred segmentom HLS s `EXT-X-DISCONTINUITY` (RFC 8216 §4.3.2.3)
+//! alebo po stratených segmentoch KLÍČ ohlási hranicu; čítačka za ňou nadviaže časovú os.
 
 use crate::zdroj::ZdrojBajtov;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -24,6 +27,8 @@ struct Vnutro {
     data: VecDeque<u8>,
     koniec_toku: bool,
     najviac: usize,
+    /// Polohy nespojitostí (hranice segmentov HLS s `EXT-X-DISCONTINUITY`).
+    nespojitosti: VecDeque<u64>,
 }
 
 /// Živý zdroj bajtov (zdieľaný: `Arc` – jednu kópiu dopĺňa systém, druhú číta kontajner).
@@ -67,6 +72,17 @@ impl ZivyZdroj {
         let n = bajty.len().min(v.najviac.saturating_sub(v.data.len()));
         v.data.extend(&bajty[..n]);
         n
+    }
+
+    /// Ďalšie pridané bajty začínajú **nespojitosťou** – segment HLS s `EXT-X-DISCONTINUITY` (RFC 8216 §4.3.2.3)
+    /// alebo medzera po stratených segmentoch (`Aktualizacia::preskocenych`). Čítačka pred ňou dokončí rozpracované
+    /// pakety, nadviaže časovú os (prvý čas za hranicou = koniec času pred ňou) a označí `prerusenie`.
+    pub fn nespojitost(&self) {
+        let mut v = self.zamkni();
+        let p = v.zaciatok + v.data.len() as u64;
+        if v.nespojitosti.back() != Some(&p) {
+            v.nespojitosti.push_back(p);
+        }
     }
 
     /// Prúd skončil (spojenie zatvorené, posledný segment) – čítačka dočíta zvyšok a ohlási koniec.
@@ -133,7 +149,15 @@ impl ZdrojBajtov for ZivyZdroj {
             let n = usize::try_from(pozicia - v.zaciatok).unwrap_or(usize::MAX).min(v.data.len());
             v.data.drain(..n);
             v.zaciatok += n as u64;
+            let z = v.zaciatok;
+            while v.nespojitosti.front().is_some_and(|&m| m < z) {
+                v.nespojitosti.pop_front();
+            }
         }
+    }
+
+    fn dalsia_nespojitost(&self, od: u64) -> Option<u64> {
+        self.zamkni().nespojitosti.iter().copied().find(|&m| m >= od)
     }
 }
 

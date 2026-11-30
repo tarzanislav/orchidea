@@ -97,10 +97,15 @@ fn main() {
     }
 }
 
-/// Segmenty za sebou do živého zdroja po náhodných kúskoch; pakety ako `media_pakety`.
+/// Segmenty za sebou do živého zdroja po náhodných kúskoch; pakety ako `media_pakety`. Pred segmentom
+/// s `EXT-X-DISCONTINUITY` sa ohlási nespojitosť ([`ZivyZdroj::nespojitost`]) – kúsky ju nikdy neprekročia.
 fn prehraj(m: &hls::MedialnyZoznam) {
     let mut prud = Vec::new();
+    let mut hranice = Vec::new();
     for s in &m.segmenty {
+        if s.nespojitost && !prud.is_empty() {
+            hranice.push(prud.len());
+        }
         let d = std::fs::read(&s.adresa).unwrap_or_else(|e| chyba(format!("{}: {e}", s.adresa)));
         let d = match s.rozsah {
             Some((n, o)) => {
@@ -117,9 +122,23 @@ fn prehraj(m: &hls::MedialnyZoznam) {
         1 + ((lcg >> 33) % 65536) as usize
     };
     let mut odoslane = 0;
+    let mut h = 0;
+    // najviac `d` bajtov, nie cez najbližšiu hranicu nespojitosti (na nej ju ohlási)
+    let mut posli = |z: &ZivyZdroj, odoslane: &mut usize, d: usize| {
+        while h < hranice.len() && hranice[h] == *odoslane {
+            z.nespojitost();
+            h += 1;
+        }
+        let po = hranice.get(h).copied().unwrap_or(prud.len());
+        let d = d.min(po - *odoslane).min(z.volne());
+        *odoslane += z.pridaj(&prud[*odoslane..*odoslane + d]);
+        d
+    };
     while odoslane < prud.len() && z.v_okne() < 1 << 20 {
-        let k = kus().min(prud.len() - odoslane).min(z.volne());
-        odoslane += z.pridaj(&prud[odoslane..odoslane + k]);
+        let k = kus();
+        if posli(&z, &mut odoslane, k) == 0 && z.volne() == 0 {
+            break;
+        }
     }
     if odoslane == prud.len() {
         z.ukonci();
@@ -158,11 +177,11 @@ fn prehraj(m: &hls::MedialnyZoznam) {
                     z.ukonci();
                     continue;
                 }
-                let d = kus().min(prud.len() - odoslane).min(z.volne());
-                if d == 0 {
+                if z.volne() == 0 {
                     chyba("okno plné, hoci čítačka čaká");
                 }
-                odoslane += z.pridaj(&prud[odoslane..odoslane + d]);
+                let k = kus();
+                posli(&z, &mut odoslane, k);
                 najviac = najviac.max(z.v_okne());
             }
             Ok(None) => break,

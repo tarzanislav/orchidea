@@ -13,7 +13,10 @@
 //! - **poškodenie**: stratená synchronizácia → hľadanie troch synchronizačných bajtov za sebou; chyba
 //!   kontinuity, transport_error_indicator a nespojitosť → `prerusenie` na ďalšom pakete stopy,
 //! - **posun**: delenie intervalu podľa PTS referenčnej stopy (video, inak prvá stopa) a kľúčový PES pred
-//!   cieľom; **trvanie** = posledný PTS − prvý PTS (koniec súboru sa prehľadá).
+//!   cieľom; **trvanie** = posledný PTS − prvý PTS (koniec súboru sa prehľadá),
+//! - **živý prúd** ([`Ts::otvor_zivy`]): bez posunu a trvania; na hranici nespojitosti zdroja (segment HLS
+//!   s `EXT-X-DISCONTINUITY`) sa dokončia rozpracované pakety, stav stôp sa vynuluje (`prerusenie`) a časy
+//!   za hranicou sa posunú jednou konštantou tak, aby žiadna stopa necúvla a súhra obrazu a zvuku ostala.
 
 use crate::cas::{Rozbalenie33, na_ns, z_ns, zakladna_90k};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
@@ -330,7 +333,29 @@ pub struct Ts<Z> {
     uvolnovat: bool,
     /// Poloha, po ktorú sa naposledy uvoľnilo.
     uvolnene: u64,
+    /// Živý prúd: posun časov za nespojitosťami (tiky 90 kHz) – časová os ostáva súvislá.
+    posun_casu: i64,
+    /// Koniec času (čas + trvanie, už posunutý) vydaných paketov každej stopy.
+    koniec_stop: Vec<Option<i64>>,
+    /// Nespracovaná hranica nespojitosti – pakety za ňou čakajú vo fronte, kým sa neurčí posun.
+    hranica: Option<Hranica>,
+    /// Nespojitosti zdroja pred touto polohou sú spracované.
+    nespojitost_od: u64,
 }
+
+/// Hranica nespojitosti živého prúdu, za ktorou sa ešte neurčil posun času.
+#[derive(Debug, Clone, Copy)]
+struct Hranica {
+    /// Koľko paketov na začiatku fronty je ešte spred hranice (vydajú sa so starým posunom).
+    pred: usize,
+    /// Poloha hranice v prúde.
+    poloha: u64,
+    /// Dĺžka fronty pri poslednom neúspešnom pokuse o určenie posunu (znova sa skúša až s novým paketom).
+    overene: usize,
+}
+
+/// Ako ďaleko za hranicou nespojitosti sa najviac čaká na prvé pakety všetkých stôp obrazu a zvuku.
+const ZA_HRANICOU: u64 = 1 << 20;
 
 impl<Z: ZdrojBajtov> Ts<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<Ts<Z>> {
@@ -369,6 +394,10 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             zivy,
             uvolnovat: false,
             uvolnene: 0,
+            posun_casu: 0,
+            koniec_stop: Vec::new(),
+            hranica: None,
+            nespojitost_od: 0,
         };
         t.zisti_velkost()?;
         t.nacitaj_psi()?;
@@ -686,6 +715,95 @@ impl<Z: ZdrojBajtov> Ts<Z> {
         for s in &mut self.stav {
             s.vynuluj(rozbalit_od);
         }
+        // živý prúd: nespojitosti od začiatku znova (skúšobné čítanie pri otvorení sa vracia na začiatok)
+        self.posun_casu = 0;
+        self.koniec_stop.clear();
+        self.hranica = None;
+        self.nespojitost_od = 0;
+    }
+
+    /// Hranica nespojitosti živého prúdu ([`crate::zivy::ZivyZdroj::nespojitost`]): dokončí rozpracované pakety
+    /// (vydajú sa ešte so starým posunom) a vynuluje stav stôp (rozbalenie časov, PES, rámce zvuku) s príznakom
+    /// `prerusenie`. Posun času za hranicou určí [`Ts::rozhodni`].
+    fn nespojitost(&mut self) -> Vysledok<()> {
+        if self.hranica.is_some() {
+            self.rozhodni(true);
+        }
+        for i in 0..self.stopy.len() {
+            self.dokonci_pes(i)?;
+            if ramce::ma_ramcovanie(&self.stopy[i].kodek) {
+                self.vyrez_ramce(i, true);
+            }
+        }
+        for s in &mut self.stav {
+            s.vynuluj(None);
+        }
+        self.hranica = Some(Hranica { pred: self.fronta.len(), poloha: self.p, overene: 0 });
+        Ok(())
+    }
+
+    /// Určí posun času za hranicou nespojitosti, keď sú vydané všetky pakety spred nej a za ňou prišiel paket
+    /// každej stopy obrazu a zvuku, ktorá mala pakety pred ňou (alebo `nasilu`, alebo prešlo [`ZA_HRANICOU`]
+    /// bajtov). Posun = najväčší z rozdielov (koniec stopy pred hranicou − najmenší čas stopy za ňou): čas žiadnej
+    /// stopy necúvne, aspoň jedna nadviaže bez medzery a vzájomná poloha stôp za hranicou (súhra obrazu a zvuku)
+    /// ostane presne podľa prúdu (RFC 8216 §4.3.2.3: za nespojitosťou môže byť iná časová os).
+    fn rozhodni(&mut self, nasilu: bool) -> bool {
+        let Some(h) = self.hranica else { return true };
+        if h.pred > 0 {
+            return false;
+        }
+        let n = self.stopy.len().max(self.koniec_stop.len());
+        let mut prvy = vec![None::<i64>; n];
+        for p in &self.fronta {
+            if let Some(t) = p.pts.or(p.dts)
+                && let Some(e) = prvy.get_mut(p.stopa)
+            {
+                *e = Some(e.map_or(t, |x| x.min(t)));
+            }
+        }
+        let koniec = |s: usize| self.koniec_stop.get(s).copied().flatten();
+        let chyba_stopa = (0..self.stopy.len()).any(|s| {
+            matches!(self.stopy[s].druh, DruhStopy::Video | DruhStopy::Zvuk)
+                && koniec(s).is_some()
+                && prvy[s].is_none()
+        });
+        if chyba_stopa && !nasilu && self.p < h.poloha + ZA_HRANICOU {
+            self.hranica = Some(Hranica { overene: self.fronta.len(), ..h });
+            return false;
+        }
+        let posun = (0..n).filter_map(|s| Some(koniec(s)? - prvy[s]?)).max().or_else(|| {
+            let k = self.koniec_stop.iter().flatten().max()?;
+            Some(k - prvy.iter().flatten().min()?)
+        });
+        if let Some(v) = posun {
+            self.posun_casu = v;
+        }
+        self.hranica = None;
+        true
+    }
+
+    /// Ďalší paket z fronty, ktorý sa smie vydať (pri nespracovanej hranici len pakety spred nej); živý prúd:
+    /// posunie čas a zapamätá koniec času stopy.
+    fn vydaj(&mut self) -> Option<Paket> {
+        if let Some(h) = self.hranica.as_mut() {
+            if h.pred == 0 {
+                return None;
+            }
+            h.pred -= 1;
+        }
+        let mut p = self.fronta.pop_front()?;
+        if self.zivy {
+            p.pts = p.pts.map(|t| t + self.posun_casu);
+            p.dts = p.dts.map(|t| t + self.posun_casu);
+            if let Some(t) = p.pts.or(p.dts) {
+                if self.koniec_stop.len() <= p.stopa {
+                    self.koniec_stop.resize(p.stopa + 1, None);
+                }
+                let e = &mut self.koniec_stop[p.stopa];
+                *e = (*e).max(Some(t + p.trvanie.unwrap_or(0)));
+            }
+        }
+        Some(p)
     }
 
     /// Spracuje transportný paket v `self.pak` na polohe `poz`.
@@ -1116,11 +1234,33 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         loop {
-            if let Some(p) = self.fronta.pop_front() {
+            if let Some(p) = self.vydaj() {
                 return Ok(Some(p));
             }
+            let skusit = self.hranica.is_some_and(|h| {
+                h.pred == 0
+                    && !self.fronta.is_empty()
+                    && (self.fronta.len() != h.overene || self.p >= h.poloha + ZA_HRANICOU)
+            });
+            if skusit && self.rozhodni(false) {
+                continue;
+            }
             if self.skoncene {
+                if self.hranica.is_some() {
+                    self.rozhodni(true);
+                    if !self.fronta.is_empty() {
+                        continue;
+                    }
+                }
                 return Ok(None);
+            }
+            if self.zivy
+                && let Some(m) = self.c.zdroj().dalsia_nespojitost(self.nespojitost_od)
+                && m <= self.p
+            {
+                self.nespojitost_od = m + 1;
+                self.nespojitost()?;
+                continue;
             }
             match self.dalsi_ts()? {
                 Some(poz) => {
@@ -1153,7 +1293,8 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
     }
 
     fn caka_na_udaje(&self) -> bool {
-        self.zivy && !self.skoncene && self.fronta.is_empty() && self.c.zdroj().rastie()
+        let nic_na_vydanie = self.fronta.is_empty() || self.hranica.is_some_and(|h| h.pred == 0);
+        self.zivy && !self.skoncene && nic_na_vydanie && self.c.zdroj().rastie()
     }
 
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {

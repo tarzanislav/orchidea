@@ -26,6 +26,12 @@ pub trait ZdrojBajtov: std::fmt::Debug {
     /// Čítačka už nebude čítať pred polohou `pozicia` – živý zdroj môže uvoľniť pamäť (súbor nič nerobí).
     fn uvolni_pred(&self, _pozicia: u64) {}
 
+    /// Prvá **nespojitosť** prúdu na polohe ≥ `od` (živý zdroj – hranica segmentu HLS s `EXT-X-DISCONTINUITY`,
+    /// RFC 8216 §4.3.2.3): od nej môžu mať časové značky iný základ. Súbor: `None`.
+    fn dalsia_nespojitost(&self, _od: u64) -> Option<u64> {
+        None
+    }
+
     /// Prečíta presne `ciel.len()` bajtov od `pozicia`, inak chyba (skrátený súbor).
     fn citaj_presne(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<()> {
         let mut hotovo = 0;
@@ -72,6 +78,9 @@ impl<Z: ZdrojBajtov + ?Sized> ZdrojBajtov for std::sync::Arc<Z> {
     }
     fn uvolni_pred(&self, pozicia: u64) {
         (**self).uvolni_pred(pozicia)
+    }
+    fn dalsia_nespojitost(&self, od: u64) -> Option<u64> {
+        (**self).dalsia_nespojitost(od)
     }
 }
 

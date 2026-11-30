@@ -2,14 +2,17 @@
 """Nezávislý rozhodca pre zoznamy HLS a živý prúd (D5, RFC 8216).
 
 FFmpeg (muxer hls – nezávislý zapisovač) vytvorí zoznamy a segmenty: VOD s MPEG-TS (MP2, AAC), jeden súbor
-s úsekmi (EXT-X-BYTERANGE), hlavný zoznam s dvoma variantmi a segmenty fMP4 (EXT-X-MAP). Overí sa:
+s úsekmi (EXT-X-BYTERANGE), hlavný zoznam s dvoma variantmi, segmenty fMP4 (EXT-X-MAP) a dva samostatné
+zoznamy s inou časovou osou, ktoré tento skript spojí cez EXT-X-DISCONTINUITY (RFC 8216 §4.3.2.3). Overí sa:
 
 1. **rozbor zoznamu** (`media_hls`) proti jednoduchému samostatnému rozboru textu v tomto skripte – počet a
    poradie segmentov, trvania EXTINF, adresy, úseky, mapa, varianty (šírka pásma, rozlíšenie, kodeky);
 2. **pakety** – segmenty za sebou idú po náhodných kúskoch cez živý zdroj (`ZivyZdroj`) do čítačky MPEG-TS;
    každý paket (čas, kľúčovosť, veľkosť, MD5 obsahu) sa porovná s **ffprobe** na tých istých bajtoch
    spojených do jedného súboru;
-3. **výber variantu** podľa obrazovky.
+3. **výber variantu** podľa obrazovky;
+4. **nespojitosť** – pred hranicou pakety bit po bite ako ffprobe na prvej časti, za ňou ako ffprobe na druhej
+   časti posunuté o jednu konštantu pre všetky stopy; čas žiadnej stopy necúvne a aspoň jedna nadviaže presne.
 
 Použitie: over_hls.py <program media_hls> <pracovný priečinok>
 """
@@ -42,7 +45,7 @@ def rozbor_textu(cesta):
     seg, var = [], []
     prve = 0
     trvanie = rozsah = mapa = None
-    koniec = 0
+    koniec = nesp = 0
     for r in riadky:
         if m := re.match(r"#EXT-X-MEDIA-SEQUENCE:(\d+)$", r):
             prve = int(m.group(1))
@@ -57,6 +60,8 @@ def rozbor_textu(cesta):
             mapa = m.group(1)
         elif r == "#EXT-X-ENDLIST":
             koniec = 1
+        elif r == "#EXT-X-DISCONTINUITY":
+            nesp = 1
         elif m := re.match(r"#EXT-X-STREAM-INF:(.*)$", r):
             a = m.group(1)
             sirka = re.search(r"(?:^|,)BANDWIDTH=(\d+)", a)
@@ -69,12 +74,13 @@ def rozbor_textu(cesta):
             if var and var[-1]["adresa"] is None:
                 var[-1]["adresa"] = adresa
                 continue
-            s = {"cislo": prve + len(seg), "trvanie": trvanie, "adresa": adresa,
+            s = {"cislo": prve + len(seg), "trvanie": trvanie, "adresa": adresa, "nespojitost": nesp,
                  "mapa": os.path.join(os.path.dirname(cesta), mapa) if mapa else "-"}
             if rozsah:
                 s["n"], s["o"] = rozsah
             seg.append(s)
             trvanie = rozsah = None
+            nesp = 0
     return seg, var, koniec
 
 
@@ -99,7 +105,8 @@ def nas(cesta, *argumenty):
         elif slova[0] == "PAKET":
             cislo = lambda k: None if pole[k] == "-" else int(pole[k])
             vystup["pakety"].append({"stopa": int(pole["stopa"]), "pts": cislo("pts"), "dts": cislo("dts"),
-                                     "kluc": pole["kluc"] == "1", "velkost": int(pole["velkost"]), "md5": pole["md5"]})
+                                     "trvanie": cislo("trvanie"), "kluc": pole["kluc"] == "1",
+                                     "velkost": int(pole["velkost"]), "md5": pole["md5"]})
         elif slova[0] == "VYSLEDOK":
             vystup["vysledok"] = pole
     if r.returncode != 0:
@@ -124,7 +131,7 @@ def over_segmenty(meno, cesta, n):
         nezhody.append(f"zoznam {z}, rozbor textu {len(seg)} segmentov, koniec {koniec}")
     for a, b in zip(moje["segmenty"], seg):
         ocak = {"cislo": str(b["cislo"]), "trvanie_ns": str(b["trvanie"]), "adresa": b["adresa"], "mapa": b["mapa"],
-                "rozsah": f"{b['n']}@{b['o']}" if "n" in b else "-"}
+                "rozsah": f"{b['n']}@{b['o']}" if "n" in b else "-", "nespojitost": str(b["nespojitost"])}
         for k, v in ocak.items():
             if a.get(k) != v:
                 nezhody.append(f"segment {b['cislo']} {k}: náš {a.get(k)}, text {v}")
@@ -133,14 +140,19 @@ def over_segmenty(meno, cesta, n):
     return seg, moje, nezhody
 
 
-def porovnaj_pakety(seg, moje):
-    """Rozhodca: ffprobe na bajtoch segmentov spojených za sebou (rovnako ako ich dostal živý zdroj)."""
-    spojene = os.path.join(os.path.dirname(seg[0]["adresa"]), "_spojene.ts")
+def spoj_a_rozhodni(seg, meno="_spojene.ts"):
+    """ffprobe na bajtoch segmentov spojených za sebou (rovnako ako ich dostal živý zdroj)."""
+    spojene = os.path.join(os.path.dirname(seg[0]["adresa"]), meno)
     with open(spojene, "wb") as f:
         for s in seg:
             d = open(s["adresa"], "rb").read()
             f.write(d[s["o"]:s["o"] + s["n"]] if "n" in s else d)
-    ocak = rozhodca_paketov(spojene)
+    return rozhodca_paketov(spojene)
+
+
+def porovnaj_pakety(seg, moje):
+    """Rozhodca: ffprobe na bajtoch segmentov spojených za sebou (rovnako ako ich dostal živý zdroj)."""
+    ocak = spoj_a_rozhodni(seg)
     nezhody = []
     for stopa in sorted({p["stopa"] for p in ocak} | {p["stopa"] for p in moje}):
         a_s = [p for p in moje if p["stopa"] == stopa]
@@ -239,12 +251,86 @@ def hlavny():
         RIADKY.append(f"| {meno} | – | – | – | ❌ {e} |")
 
 
+def nespojitost():
+    """Dve časti s inou časovou osou (druhá -output_ts_offset 5000 s) spojené cez EXT-X-DISCONTINUITY."""
+    meno = "hls_nespojitost"
+    p = os.path.join(PRIECINOK, meno)
+    try:
+        casti = []
+        for cast, posun in (("a", "0"), ("b", "5000")):
+            ffmpeg(os.path.join(p, cast), OBRAZ + ["-t", "8"] + H264 +
+                   ["-c:a", "mp2", "-output_ts_offset", posun, "-f", "hls", "-hls_time", "4", "-hls_list_size", "0",
+                    "-hls_playlist_type", "vod", "-hls_segment_filename", "seg%03d.ts", "index.m3u8"])
+            riadky = open(os.path.join(p, cast, "index.m3u8"), encoding="utf-8").read().splitlines()
+            casti.append(riadky)
+        ciel = max(int(r.split(":")[1]) for c in casti for r in c if r.startswith("#EXT-X-TARGETDURATION:"))
+        text = ["#EXTM3U", "#EXT-X-VERSION:3", f"#EXT-X-TARGETDURATION:{ciel}", "#EXT-X-MEDIA-SEQUENCE:0",
+                "#EXT-X-PLAYLIST-TYPE:VOD"]
+        for cast, riadky in zip("ab", casti):
+            if cast == "b":
+                text.append("#EXT-X-DISCONTINUITY")
+            for r in riadky:
+                if r.startswith("#EXTINF:"):
+                    text.append(r)
+                elif r and not r.startswith("#"):
+                    text.append(f"{cast}/{r}")
+        text.append("#EXT-X-ENDLIST")
+        cesta = os.path.join(p, "index.m3u8")
+        open(cesta, "w", encoding="utf-8").write("\n".join(text) + "\n")
+        seg, moje, nezhody = over_segmenty(meno, cesta, 4)
+        hranica = next(i for i, s in enumerate(seg) if s["nespojitost"])
+        a = spoj_a_rozhodni(seg[:hranica], "_a.ts")
+        b = spoj_a_rozhodni(seg[hranica:], "_b.ts")
+        pakety = moje["pakety"]
+        posun = None
+        presne = 0
+        for stopa in sorted({x["stopa"] for x in a + b + pakety}):
+            m_s = [x for x in pakety if x["stopa"] == stopa]
+            a_s = [x for x in a if x["stopa"] == stopa]
+            b_s = [x for x in b if x["stopa"] == stopa]
+            if len(m_s) != len(a_s) + len(b_s):
+                nezhody.append(f"stopa {stopa}: paketov {len(m_s)}, rozhodca {len(a_s)} + {len(b_s)}")
+                continue
+            for i, (x, y) in enumerate(zip(m_s, a_s + b_s)):
+                za = i >= len(a_s)
+                if za and posun is None and x["pts"] is not None and y["pts"] is not None:
+                    posun = x["pts"] - y["pts"]
+                d = posun if za else 0
+                for k in ("pts", "dts", "kluc", "velkost", "md5"):
+                    v = y[k] + d if k in ("pts", "dts") and y[k] is not None and d is not None else y[k]
+                    if x[k] != v and not (k == "dts" and (x[k] is None or y[k] is None)):
+                        nezhody.append(f"stopa {stopa} paket {i} {k}: náš {x[k]}, rozhodca {v}"
+                                       + (" (za hranicou, posun)" if za else ""))
+                if len(nezhody) > 5:
+                    break
+            koniec = max((x["pts"] + x["trvanie"] for x in m_s[:len(a_s)]
+                          if x["pts"] is not None and x["trvanie"] is not None), default=None)
+            zaciatok = min((x["pts"] for x in m_s[len(a_s):] if x["pts"] is not None), default=None)
+            if koniec is not None and zaciatok is not None:
+                if zaciatok < koniec:
+                    nezhody.append(f"stopa {stopa}: za hranicou {zaciatok} < koniec pred ňou {koniec} (cúvnutie)")
+                presne += zaciatok == koniec
+        if not presne:
+            nezhody.append("žiadna stopa nenadviazala presne na svoj koniec")
+        stav = (f"✅ pred hranicou bit po bite, za ňou posun {posun} tikov pre všetky stopy, čas necúva"
+                if not nezhody else "❌ " + "; ".join(nezhody[:5]))
+        v = moje["vysledok"]
+        RIADKY.append(f"| {meno} | {len(seg)} | {len(a) + len(b)} | {v.get('najviac_v_okne')} B, čakaní "
+                      f"{v.get('cakani')} | {stav} |")
+        if nezhody:
+            CHYBY.append(f"{meno}: " + "; ".join(nezhody[:5]))
+    except Exception as e:  # noqa: BLE001
+        CHYBY.append(f"{meno}: {e}")
+        RIADKY.append(f"| {meno} | – | – | – | ❌ {e} |")
+
+
 def main():
     vod("hls_ts_mp2", ["-c:a", "mp2", "-b:a", "192k"], [])
     vod("hls_ts_aac", ["-c:a", "aac", "-b:a", "128k"], ["-hls_flags", "independent_segments"])
     vod("hls_jeden_subor_useky", ["-c:a", "mp2"], ["-hls_flags", "single_file"], segmentovy_subor=None)
     fmp4()
     hlavny()
+    nespojitost()
     print("| zoznam | segmentov | paketov | okno živého zdroja | výsledok |")
     print("|---|---|---|---|---|")
     for r in RIADKY:
