@@ -89,7 +89,7 @@ pub fn priprav(korene: &[PathBuf], doplnky: &Path) -> Result<Pripravene, String>
             continue;
         }
         std::fs::copy(p, &c).map_err(|e| format!("Kopírovanie doplnku na kartu zlyhalo: {e}"))?;
-        std::fs::File::open(&c).and_then(|f| f.sync_all()).map_err(|e| format!("Zápis na kartu: {e}"))?;
+        dopis_na_disk(&c).map_err(|e| format!("Zápis na kartu: {e}"))?;
         skopirovanych += 1;
     }
     let mut t = String::from(
@@ -103,9 +103,15 @@ pub fn priprav(korene: &[PathBuf], doplnky: &Path) -> Result<Pripravene, String>
     }
     let subor = prvy.join("HYBRID.TXT");
     std::fs::write(&subor, t)
-        .and_then(|()| std::fs::File::open(&subor)?.sync_all())
+        .and_then(|()| dopis_na_disk(&subor))
         .map_err(|e| format!("HYBRID.TXT sa nedá zapísať na kartu: {e}"))?;
     Ok(Pripravene { balikov: baliky.len(), skopirovanych, bajtov, prvy_oddiel: prvy, druhy_oddiel: druhy })
+}
+
+/// Dopíše súbor z vyrovnávacej pamäte systému na kartu. Vo Windows `FlushFileBuffers` potrebuje rúčku s právom
+/// zápisu – rúčka len na čítanie (`File::open`) vráti „Access is denied“ (zmerané v CI Windows, 30. 11., 658a4f1).
+fn dopis_na_disk(subor: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(subor)?.sync_all()
 }
 
 fn chyba_doplnkov(doplnky: &Path) -> String {
