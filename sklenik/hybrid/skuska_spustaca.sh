@@ -5,7 +5,8 @@
 #   2. dátový obraz ext4: vytvorí ho spúšťač (R415), zápis a ďalší štart (domov a zväzok kľúčov prežijú),
 #   3. koniec na žiadosť (SIGTERM aplikácii), 4. aplikácia ignoruje SIGTERM (po 5 s SIGKILL),
 #   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
-#   6. klávesnica uinput (F4), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena),
+#   6. klávesnica uinput (F4), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena;
+#      R421 program=doplnok),
 #   8. IPTVnator (F6, R417) – oficiálny balík .deb ako súkromný doplnok: knižnice, sandbox Chromia (R418), okno,
 # a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
 # Použitie: sudo sh sklenik/hybrid/skuska_spustaca.sh <výstup zostav.sh> <program klic> <skúšobná vrstva> \
@@ -152,6 +153,10 @@ upratane doplnky-2 || true
 mkdir -p "$pracovny/balik/opt/doplnok2"
 mv "$pracovny/balik/opt/doplnok/ahoj.sh" "$pracovny/balik/opt/doplnok2/ahoj.sh"
 rmdir "$pracovny/balik/opt/doplnok"
+# R421: súbor .desktop – program=doplnok ho nájde (Exec s úvodzovkami a kódom poľa)
+mkdir -p "$pracovny/balik/usr/share/applications"
+printf '[Desktop Entry]\nType=Application\nName=Skúšobný doplnok\nExec="/opt/doplnok2/ahoj.sh" %%U\n' \
+  > "$pracovny/balik/usr/share/applications/skusobny-doplnok.desktop"
 sed -i 's/^Package: .*/Package: orchidea-skusobny-doplnok2/' "$pracovny/balik/DEBIAN/control"
 rm -f "$dp/doplnok.deb"
 dpkg-deb --build -Zxz "$pracovny/balik" "$dp/doplnok2.deb" > /dev/null
@@ -160,6 +165,12 @@ if [ "$kod" -eq 0 ] && ma "súkromné doplnky: rozbalené 1, odstránené 1" && 
   dobre "doplnky po balíkoch (R419): nový balík rozbalený, odobratý zmizol z dátového obrazu aj z hybridu"
 else zle "doplnky po balíkoch: kód $kod; $(grep -E 'doplnk|POZOR|zmizol' "$zaznam" | tr '\n' ' ')"; fi
 upratane doplnky-3 || true
+# R421: program=doplnok – program zo súboru .desktop doplnku (cesta sa nezadáva)
+beh doplnky-4 120 --data "$data" --doplnky "$dp" --zaznam -- doplnok
+if [ "$kod" -eq 0 ] && ma "program z doplnku č. 1" && ma "^doplnok-1$"; then
+  dobre "program=doplnok (R421): program zo súboru .desktop doplnku spustený"
+else zle "program=doplnok: kód $kod; $(grep -E 'doplnk|POZOR|hybrid skončil' "$zaznam" | tr '\n' ' ')"; fi
+upratane doplnky-4 || true
 
 # --- 8. F6 (R417–R419): IPTVnator (Electron 43) – oficiálny balík .deb ako súkromný doplnok -------------------
 if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1; then

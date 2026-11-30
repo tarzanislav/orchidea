@@ -48,6 +48,8 @@
 //!   pred rozbalením sa overí miesto (`Installed-Size`).
 //! - **R420** `HYBRID/` (obraz, dátový obraz, doplnky) sa hľadá najprv na 2.–4. oddiele FAT32 spúšťacieho disku
 //!   (prvý oddiel má 256 MiB), potom na prvom; `HYBRID.TXT` ostáva na prvom oddiele.
+//! - **R421** `program=doplnok` v `HYBRID.TXT`: program aplikácie z riadka `Exec` súboru `.desktop` súkromného
+//!   doplnku (pri viacerých doplnkoch `doplnok=<časť mena balíka>`) – vlastník cestu programu nemusí poznať.
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -133,6 +135,8 @@ pub struct Nastavenie {
     pub data_mb: Option<u32>,
     /// R416/R419: priečinok súkromných doplnkov (balíky .deb) – každý sa rozbalí do `doplnky/<kľúč>` dátového obrazu
     pub doplnky: Option<PathBuf>,
+    /// R421: `program=doplnok` – ktorý doplnok (časť mena balíka .deb, bez ohľadu na veľké písmená), keď ich je viac
+    pub doplnok: Option<String>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -155,6 +159,7 @@ impl Nastavenie {
             data: None,
             data_mb: None,
             doplnky: None,
+            doplnok: None,
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -177,6 +182,9 @@ impl Nastavenie {
         }
         if let Some(d) = &self.doplnky {
             r.push(("doplnky", cesta_text(d)?));
+        }
+        if let Some(d) = &self.doplnok {
+            r.push(("doplnok", d.clone()));
         }
         for p in &self.program {
             r.push(("program", p.clone()));
@@ -207,6 +215,7 @@ impl Nastavenie {
                     n.data_mb = Some(v.parse().map_err(|_| format!("zlá veľkosť dátového obrazu „{v}“"))?)
                 }
                 "doplnky" => n.doplnky = Some(v.into()),
+                "doplnok" => n.doplnok = Some(v),
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -602,6 +611,16 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         if vstupy.is_empty() { "žiadne".into() } else { vstupy.join(", ") }
     )));
 
+    // R421: program z doplnku – riadok Exec súboru .desktop (cesta sa nikam nepíše, R405)
+    let program = if n.program.first().map(String::as_str) == Some(PROGRAM_Z_DOPLNKU) {
+        let (c, mut p) = program_z_doplnku(&z("data"), n.doplnky.as_deref(), n.doplnok.as_deref(), &koren)
+            .map_err(io::Error::other)?;
+        posli(&Sprava::Krok(format!("program z doplnku č. {c} (súbor .desktop, R421)")));
+        p.extend(n.program[1..].iter().cloned());
+        p
+    } else {
+        n.program.clone()
+    };
     let cgroup = priprav_cgroup(pamat_kb);
     let heslo = match heslo {
         Some(h) => h,
@@ -627,7 +646,7 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
     for s in &skupiny.doplnkove {
         r.push(("skupina", s.to_string()));
     }
-    for p in &n.program {
+    for p in &program {
         r.push(("program", p.clone()));
     }
     for (k, v) in &n.prostredie {
@@ -1978,6 +1997,183 @@ impl Riadenie {
 /// Priečinok súkromných doplnkov na nosiči (vlastník ho naplní sám – nikdy cez GitHub).
 pub const DOPLNKY_NA_NOSICI: &str = "HYBRID/doplnky";
 
+/// R421: `program=doplnok` v HYBRID.TXT – program sa vezme z riadka `Exec` súboru `.desktop` súkromného doplnku
+/// (`usr/share/applications/*.desktop`), takže vlastník cestu programu nemusí poznať a nikde sa nepíše.
+const PROGRAM_Z_DOPLNKU: &str = "doplnok";
+
+/// R421: program a argumenty zo súboru .desktop v doplnkoch dátového obrazu. Doplnky z priečinka na nosiči (podľa
+/// mena balíka, ak je zadané `doplnok=`), inak všetky vrstvy doplnkov. Vráti (poradové číslo doplnku, argv).
+fn program_z_doplnku(
+    data: &str,
+    priecinok: Option<&Path>,
+    vyber: Option<&str>,
+    koren: &str,
+) -> Result<(usize, Vec<String>), String> {
+    let mut vrstvy: Vec<(usize, String)> = match priecinok.filter(|p| p.is_dir()) {
+        Some(p) => doplnky_v_priecinku(p)
+            .map_err(|e| format!("doplnky: {e}"))?
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (_, b))| {
+                vyber.is_none_or(|v| {
+                    b.file_name()
+                        .is_some_and(|m| m.to_string_lossy().to_lowercase().contains(&v.to_lowercase()))
+                })
+            })
+            .map(|(i, (k, _))| (i + 1, format!("{data}/doplnky/{k}")))
+            .collect(),
+        None => vrstvy_doplnkov(data).into_iter().enumerate().map(|(i, v)| (i + 1, v)).collect(),
+    };
+    vrstvy.retain(|(_, v)| Path::new(v).is_dir());
+    let mut aplikacie = Vec::new();
+    for (c, v) in &vrstvy {
+        let mut subory: Vec<PathBuf> = fs::read_dir(format!("{v}/usr/share/applications"))
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "desktop"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        subory.sort();
+        if let Some(argv) =
+            subory.iter().find_map(|f| fs::read_to_string(f).ok().and_then(|t| exec_z_desktop(&t)))
+        {
+            aplikacie.push((*c, argv));
+        }
+    }
+    let (c, mut argv) = match aplikacie.len() {
+        0 => {
+            return Err(format!(
+                "program=doplnok: v súkromných doplnkoch{} nie je aplikácia (súbor .desktop) – zadajte program=/cesta",
+                if vyber.is_some() { " (podľa doplnok=)" } else { "" }
+            ));
+        }
+        1 => aplikacie.remove(0),
+        n => {
+            return Err(format!(
+                "program=doplnok: v súkromných doplnkoch je {n} aplikácií – doplňte do HYBRID.TXT riadok \
+                 doplnok=<časť mena balíka>"
+            ));
+        }
+    };
+    // program bez cesty: hľadať v koreni hybridu (overlay so všetkými vrstvami)
+    if !argv[0].starts_with('/') {
+        let najdeny = ["/usr/local/bin", "/usr/bin", "/bin", "/usr/games"]
+            .iter()
+            .map(|d| format!("{d}/{}", argv[0]))
+            .find(|p| Path::new(&format!("{koren}{p}")).is_file());
+        argv[0] =
+            najdeny.ok_or(format!("program z doplnku č. {c} sa v hybride nenašiel (Exec bez cesty)"))?;
+    }
+    if !Path::new(&format!("{koren}{}", argv[0])).is_file() {
+        return Err(format!("program z doplnku č. {c} sa v hybride nenašiel – zadajte program=/cesta"));
+    }
+    Ok((c, argv))
+}
+
+/// R421: riadok `Exec` zo skupiny `[Desktop Entry]` (Desktop Entry Specification 1.5): len `Type=Application`,
+/// nie `NoDisplay`/`Hidden`; najprv všeobecné úniky reťazca (`\s`, `\n`, `\t`, `\r`, `\\`), potom delenie na
+/// argumenty s úvodzovkami (v nich `\"`, `` \` ``, `\$`, `\\`); kódy polí (`%f`, `%U` …) preč, `%%` → `%`.
+fn exec_z_desktop(text: &str) -> Option<Vec<String>> {
+    let mut v_skupine = false;
+    let (mut exec, mut aplikacia, mut skryta) = (None, false, false);
+    for r in text.lines() {
+        let r = r.trim();
+        if r.starts_with('[') {
+            v_skupine = r == "[Desktop Entry]";
+            continue;
+        }
+        if !v_skupine {
+            continue;
+        }
+        let Some((k, h)) = r.split_once('=') else { continue };
+        match k.trim() {
+            "Exec" => exec = Some(h.trim().to_string()),
+            "Type" => aplikacia = h.trim() == "Application",
+            "NoDisplay" | "Hidden" => skryta |= h.trim() == "true",
+            _ => {}
+        }
+    }
+    let exec = exec.filter(|_| aplikacia && !skryta)?;
+    // všeobecné úniky hodnoty typu reťazec
+    let mut hodnota = String::new();
+    let mut z = exec.chars();
+    while let Some(c) = z.next() {
+        if c == '\\' {
+            match z.next() {
+                Some('s') => hodnota.push(' '),
+                Some('n') => hodnota.push('\n'),
+                Some('t') => hodnota.push('\t'),
+                Some('r') => hodnota.push('\r'),
+                Some(d) => {
+                    if d != '\\' {
+                        hodnota.push('\\');
+                    }
+                    hodnota.push(d);
+                }
+                None => hodnota.push('\\'),
+            }
+        } else {
+            hodnota.push(c);
+        }
+    }
+    // argumenty
+    let mut argv: Vec<String> = Vec::new();
+    let mut a = String::new();
+    let (mut v_uvodzovkach, mut je) = (false, false);
+    let mut z = hodnota.chars().peekable();
+    while let Some(c) = z.next() {
+        match c {
+            '"' => {
+                v_uvodzovkach = !v_uvodzovkach;
+                je = true;
+            }
+            '\\' if v_uvodzovkach && matches!(z.peek(), Some('"' | '`' | '$' | '\\')) => {
+                a.push(z.next().unwrap_or('\\'));
+            }
+            ' ' | '\t' if !v_uvodzovkach => {
+                if je {
+                    argv.push(std::mem::take(&mut a));
+                    je = false;
+                }
+            }
+            _ => {
+                a.push(c);
+                je = true;
+            }
+        }
+    }
+    if v_uvodzovkach {
+        return None;
+    }
+    if je {
+        argv.push(a);
+    }
+    // kódy polí: samostatný kód preč, %% → %, iné kódy v argumente preč
+    let argv: Vec<String> = argv
+        .into_iter()
+        .filter(|x| !(x.len() == 2 && x.starts_with('%') && x != "%%"))
+        .map(|x| {
+            let mut o = String::new();
+            let mut z = x.chars();
+            while let Some(c) = z.next() {
+                if c == '%' {
+                    if let Some(d) = z.next()
+                        && d == '%'
+                    {
+                        o.push('%');
+                    }
+                } else {
+                    o.push(c);
+                }
+            }
+            o
+        })
+        .collect();
+    (!argv.is_empty() && !argv[0].is_empty()).then_some(argv)
+}
+
 /// R419: kľúč balíka – FNV-1a 64 z riadka „meno\tveľkosť\tčas zmeny“ (16 číslic hex). Zmenený balík (iná veľkosť
 /// alebo čas) dostane nový kľúč; meno balíka sa nikam nepíše (ani do dátového obrazu).
 fn kluc_doplnku(meno: &str, velkost: u64, cas: i64) -> String {
@@ -2323,7 +2519,8 @@ fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
         let (k, v) = r.split_once('=').ok_or(format!("{SUBOR_HYBRID}, riadok {}: chýba „=“", i + 1))?;
         let (k, v) = (k.trim(), v.trim());
         match k {
-            "program" if v.starts_with('/') => program = Some(v.to_string()),
+            "program" if v.starts_with('/') || v == PROGRAM_Z_DOPLNKU => program = Some(v.to_string()),
+            "doplnok" if !v.is_empty() => n.doplnok = Some(v.to_string()),
             "argument" => argumenty.push(v.to_string()),
             "env" => {
                 n.prostredie.push(premenna(v).map_err(|e| format!("{SUBOR_HYBRID}, riadok {}: {e}", i + 1))?)
@@ -2349,7 +2546,8 @@ fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
             _ => return Err(format!("{SUBOR_HYBRID}, riadok {}: neznáme alebo zlé „{k}“", i + 1)),
         }
     }
-    let p = program.ok_or(format!("{SUBOR_HYBRID}: chýba program=/cesta/v/hybride"))?;
+    let p =
+        program.ok_or(format!("{SUBOR_HYBRID}: chýba program=/cesta/v/hybride (alebo program=doplnok)"))?;
     n.program = std::iter::once(p).chain(argumenty).collect();
     n.do_textu().map_err(|e| format!("{SUBOR_HYBRID}: {e}"))?;
     Ok(n)
@@ -2978,6 +3176,29 @@ mod skusky {
         let k = nastavenie_loop(3, Path::new(&dlhe), false);
         assert_eq!(k.info.file_name[63], 0, "meno ukončené nulou");
         assert_eq!(k.info.flags & LO_FLAGS_READ_ONLY, 0);
+    }
+
+    #[test]
+    fn program_zo_suboru_desktop() {
+        let d = |t: &str| exec_z_desktop(&format!("[Desktop Entry]\nType=Application\nName=X\n{t}\n"));
+        assert_eq!(d("Exec=/opt/a/b %U").unwrap(), ["/opt/a/b"]);
+        assert_eq!(d("Exec=\"/opt/A B/c\" --x=y %F").unwrap(), ["/opt/A B/c", "--x=y"]);
+        assert_eq!(d("Exec=prog --pct=50%% -f %f").unwrap(), ["prog", "--pct=50%", "-f"]);
+        // \s je všeobecný únik – medzera sa potom delí ako každá iná (špecifikácia: úniky pred úvodzovkami)
+        assert_eq!(d(r#"Exec="/a/b\\"c" d\se"#).unwrap(), [r#"/a/b"c"#, "d", "e"]);
+        assert!(d("Exec=\"/neuzavrete").is_none());
+        assert!(d("Exec=").is_none());
+        // iná skupina, iný typ, skrytá aplikácia
+        assert!(exec_z_desktop("[Desktop Action nove]\nExec=/x\n").is_none());
+        assert!(exec_z_desktop("[Desktop Entry]\nType=Link\nExec=/x\n").is_none());
+        assert!(exec_z_desktop("[Desktop Entry]\nType=Application\nNoDisplay=true\nExec=/x\n").is_none());
+        let t = "[Desktop Entry]\nType=Application\nExec=/hlavny\n[Desktop Action a]\nExec=/akcia\n";
+        assert_eq!(exec_z_desktop(t).unwrap(), ["/hlavny"]);
+        // HYBRID.TXT
+        let n = nastavenie_z_hybrid_txt("program=doplnok\ndoplnok=balik\nargument=--x\n").unwrap();
+        assert_eq!(n.program, ["doplnok", "--x"]);
+        assert_eq!(n.doplnok.as_deref(), Some("balik"));
+        assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
     }
 
     #[test]
