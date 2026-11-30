@@ -482,6 +482,39 @@ unsafe extern "system" {
     ) -> isize;
 }
 
+/// Dialóg „Uložiť ako“ (comdlg32, OPENFILENAMEW) – export zostáv (vlastník 29. 11.: export do PDF, Excelu, Wordu).
+#[repr(C)]
+struct OpenFileNameW {
+    velkost: u32,
+    vlastnik: Hwnd,
+    instancia: isize,
+    filter: *const u16,
+    vlastny_filter: *mut u16,
+    max_vlastny: u32,
+    index_filtra: u32,
+    subor: *mut u16,
+    max_subor: u32,
+    nazov_suboru: *mut u16,
+    max_nazov: u32,
+    pociatocny: *const u16,
+    nadpis: *const u16,
+    priznaky: u32,
+    posun_suboru: u16,
+    posun_pripony: u16,
+    pripona: *const u16,
+    data: isize,
+    hak: *const std::ffi::c_void,
+    sablona: *const u16,
+    rezerva_ptr: *mut std::ffi::c_void,
+    rezerva: u32,
+    priznaky_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+unsafe extern "system" {
+    fn GetSaveFileNameW(o: *mut OpenFileNameW) -> i32;
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(meno: *const u16) -> isize;
@@ -698,6 +731,7 @@ const ID_PAS_TLACIDLO: i32 = 103;
 const ID_STAV: i32 = 104;
 const ID_TEMA_TMAVA: i32 = 106;
 const ID_TEMA_SVETLA: i32 = 107;
+const ID_EXPORT: i32 = 108;
 // karta 1 – Obrazy kariet a aktualizácie
 const ID_K1_NADPIS: i32 = 110;
 const ID_K1_KARTY: i32 = 111;
@@ -2095,7 +2129,8 @@ fn rozloz(s: &mut Stav) {
     // riadok stavu a prepínač vzhľadu
     let stav_v = k(34);
     let ys = vyska - stav_v;
-    mv(ID_STAV, k(12), ys + k(9), sirka - k(220), k(18));
+    mv(ID_STAV, k(12), ys + k(9), sirka - k(340), k(18));
+    mv(ID_EXPORT, sirka - k(316), ys + k(4), k(116), k(26));
     mv(ID_TEMA_TMAVA, sirka - k(190), ys + k(4), k(86), k(26));
     mv(ID_TEMA_SVETLA, sirka - k(100), ys + k(4), k(86), k(26));
     let (px, py, pw, pv) =
@@ -2187,7 +2222,7 @@ fn vytvor_fonty(s: &mut Stav) {
         std::mem::replace(&mut v.fonty, fonty)
     })
     .unwrap_or([0; 5]);
-    for id in [ID_PAS_TEXT, ID_PAS_RADA, ID_PAS_TLACIDLO, ID_STAV, ID_TEMA_TMAVA, ID_TEMA_SVETLA]
+    for id in [ID_PAS_TEXT, ID_PAS_RADA, ID_PAS_TLACIDLO, ID_STAV, ID_TEMA_TMAVA, ID_TEMA_SVETLA, ID_EXPORT]
         .into_iter()
         .chain(PRVKY_KARIET)
     {
@@ -3229,6 +3264,85 @@ fn uloz_spotrebu(s: &mut Stav) -> Result<String, String> {
     Ok(prehlad::riadok_spotreby(c, n).trim_end().to_string())
 }
 
+/// Tlačidlo „Exportovať…“: dialóg „Uložiť ako“ (PDF, Excel, Word, webová stránka, CSV) → zostava meraní
+/// (`export::uloz_zostavu`, vlastný kód) → ponuka otvoriť súbor.
+fn exportuj(hwnd: Hwnd, koren: &Path) {
+    use crate::export::Format;
+    const FORMATY: [(&str, &str); 5] = [
+        ("PDF (*.pdf)", "pdf"),
+        ("Excel (*.xlsx)", "xlsx"),
+        ("Word (*.docx)", "docx"),
+        ("Webová stránka (*.html)", "html"),
+        ("CSV – tabuľka (*.csv)", "csv"),
+    ];
+    let mut filter: Vec<u16> = Vec::new();
+    for (popis, pripona) in FORMATY {
+        filter.extend(popis.encode_utf16().chain([0]));
+        filter.extend(format!("*.{pripona}").encode_utf16().chain([0]));
+    }
+    filter.push(0);
+    let c = prehlad::miestny(prehlad::teraz_s());
+    let mut buf = [0u16; 1024];
+    let predvolene: Vec<u16> =
+        format!("ORCHIDEA merania {}-{:02}-{:02}.pdf", c.0, c.1, c.2).encode_utf16().collect();
+    buf[..predvolene.len()].copy_from_slice(&predvolene);
+    let (nadpis, pripona) = (w("Exportovať zostavu meraní"), w("pdf"));
+    let mut o = OpenFileNameW {
+        velkost: std::mem::size_of::<OpenFileNameW>() as u32,
+        vlastnik: hwnd,
+        instancia: 0,
+        filter: filter.as_ptr(),
+        vlastny_filter: std::ptr::null_mut(),
+        max_vlastny: 0,
+        index_filtra: 1,
+        subor: buf.as_mut_ptr(),
+        max_subor: buf.len() as u32,
+        nazov_suboru: std::ptr::null_mut(),
+        max_nazov: 0,
+        pociatocny: std::ptr::null(),
+        nadpis: nadpis.as_ptr(),
+        // prepísať len so súhlasom, bez „len na čítanie“, nemeniť aktuálny priečinok, cesta musí byť, nový vzhľad
+        priznaky: 0x2 | 0x4 | 0x8 | 0x800 | 0x8_0000,
+        posun_suboru: 0,
+        posun_pripony: 0,
+        pripona: pripona.as_ptr(),
+        data: 0,
+        hak: std::ptr::null(),
+        sablona: std::ptr::null(),
+        rezerva_ptr: std::ptr::null_mut(),
+        rezerva: 0,
+        priznaky_ex: 0,
+    };
+    // SAFETY: štruktúra a vyrovnávacie pamäte žijú počas modálneho dialógu.
+    if unsafe { GetSaveFileNameW(&mut o) } == 0 {
+        return;
+    }
+    let n = buf.iter().position(|&z| z == 0).unwrap_or(buf.len());
+    let mut ciel = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    if Format::z_cesty(&ciel).is_none() {
+        let i = (o.index_filtra.max(1) as usize - 1).min(FORMATY.len() - 1);
+        let mut s = ciel.into_os_string();
+        s.push(format!(".{}", FORMATY[i].1));
+        ciel = PathBuf::from(s);
+    }
+    match crate::export::uloz_zostavu(koren, &ciel) {
+        Ok((f, bajtov)) => {
+            let t = format!(
+                "Zostava meraní je uložená ({}, {} kB):\n{}\n\nOtvoriť ju teraz?",
+                f.pripona().to_uppercase(),
+                bajtov.div_ceil(1024),
+                ciel.display()
+            );
+            if sprava(hwnd, &t, MB_YESNO) == 6 {
+                otvor(hwnd, &ciel.to_string_lossy(), None);
+            }
+        }
+        Err(e) => {
+            sprava(hwnd, &format!("Export sa nepodaril: {e}"), MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
 fn otvor(hwnd: Hwnd, program: &str, parameter: Option<&Path>) {
     let (op, p) = (w("open"), w(program));
     let par = parameter.map(|x| w(&format!("\"{}\"", x.display())));
@@ -3271,6 +3385,11 @@ fn prikaz(hwnd: Hwnd, id: i32, kod: usize) {
         }
         ID_TEMA_TMAVA | ID_TEMA_SVETLA if klik => {
             s_stavom(|s| prepni_temu(s, id == ID_TEMA_TMAVA));
+        }
+        ID_EXPORT if klik => {
+            if let Some(koren) = s_stavom(|s| s.u.koren.clone()) {
+                exportuj(hwnd, &koren);
+            }
         }
         ID_K3_OTVOR if klik => {
             let p = s_stavom(|s| {
@@ -3878,6 +3997,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_STAV);
         tlacidlo(hwnd, "Tmavý", ID_TEMA_TMAVA, WS_GROUP);
         tlacidlo(hwnd, "Svetlý", ID_TEMA_SVETLA, 0);
+        tlacidlo(hwnd, "Exportovať…", ID_EXPORT, 0);
         let nadpis = |id: i32, t: &str| prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX | SS_ENDELLIPSIS, 0, id);
         // karta 1
         nadpis(ID_K1_NADPIS, "Zapísané karty (ORCHIDEA Zapisovač) – najnovšie hore");
