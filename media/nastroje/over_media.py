@@ -110,7 +110,7 @@ VARIANTY = [
 ]
 
 # formáty, ktoré LÝRA vie čítať aj ako živý prúd zo siete (D5) – `media_pakety --zivo` musí dať to isté ako súbor
-ZIVE = (".ts", ".m2ts", ".mp3", ".mp2")
+ZIVE = (".ts", ".m2ts", ".mp3", ".mp2", ".mp4", ".m4a", ".mov")
 
 
 def ffmpeg(vystup, argumenty):
@@ -290,7 +290,10 @@ def porovnaj(meno, cesta):
                 i = next((i for i, (a, b) in enumerate(zip(zive, zo_suboru)) if a != b), min(len(zive), len(zo_suboru)))
                 nezhody.append(f"živý prúd: paketov {len(zive)}, súbor {len(zo_suboru)}, prvý rozdiel na pakete {i}")
         except Exception as e:  # noqa: BLE001
-            nezhody.append(f"živý prúd: {e}")
+            if cesta.endswith((".mp4", ".m4a", ".mov")) and "moov" in str(e):
+                poznamky.append("živo nie – moov za údajmi (taký súbor ide len zo súboru alebo cez Range)")
+            else:
+                nezhody.append(f"živý prúd: {e}")
     stav = "✅ bit po bite" if not nezhody else "❌ " + "; ".join(nezhody[:5])
     if poznamky:
         stav += " – " + "; ".join(poznamky)

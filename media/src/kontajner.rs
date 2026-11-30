@@ -146,8 +146,9 @@ pub trait Kontajner: std::fmt::Debug {
 }
 
 /// Otvorí **živý prúd** zo siete (IPTV a internetové rádio, D5) podľa obsahu doteraz prijatých údajov.
-/// Podporovaný je MPEG-TS (súvislý prúd aj segmenty HLS za sebou) a MPEG audio (MP3, MP2; aj so značkou
-/// ID3v2 na začiatku); iný formát → chyba `Chybajuce`. Otvoriť, keď je v okne aspoň ≈ 1 MiB
+/// Podporovaný je MPEG-TS (súvislý prúd aj segmenty HLS za sebou), MPEG audio (MP3, MP2; aj so značkou ID3v2
+/// na začiatku) a fragmentované MP4 (segmenty fMP4 v HLS za inicializáciou; `moov` pred vzorkami); iný formát →
+/// chyba `Chybajuce`. Otvoriť, keď je v okne aspoň ≈ 1 MiB
 /// ([`crate::zivy::ZivyZdroj::v_okne`]) alebo prúd skončil.
 pub fn otvor_zivy(
     zdroj: std::sync::Arc<crate::zivy::ZivyZdroj>,
@@ -169,6 +170,9 @@ pub fn otvor_zivy(
         Some(FormatKontajnera::MpegTs { .. }) => Ok(Box::new(crate::ts::Ts::otvor_zivy(zdroj, limity)?)),
         Some(FormatKontajnera::MpegAudio) => {
             Ok(Box::new(crate::mpa_subor::SuborMpa::otvor_zivy(zdroj, limity)?))
+        }
+        Some(FormatKontajnera::Mp4 | FormatKontajnera::QuickTime) => {
+            Ok(Box::new(crate::mp4::Mp4::otvor_zivy(zdroj, limity)?))
         }
         Some(f) => {
             Err(Chyba::Chybajuce(format!("živý prúd vo formáte {} zatiaľ nie je podporovaný", f.meno())))

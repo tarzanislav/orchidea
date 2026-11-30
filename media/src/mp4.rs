@@ -9,6 +9,9 @@
 //! - Fragmentované MP4: `mvex/trex`, `moof/traf` (`tfhd`, `tfdt`, `trun`), dáta vzhľadom na `moof` alebo základ.
 //! - PCM v QuickTime (`twos`, `sowt`, `in24`, `in32`, `fl32`, `fl64`, `raw `, `lpcm`) a ISO `ipcm`/`fpcm` – vzorky jedného
 //!   kúska sa zlúčia do paketov ≈ 20 ms (nie po jednej vzorke).
+//! - **Živý prúd** ([`Mp4::otvor_zivy`], segmenty fMP4 v HLS – RFC 8216 §3.3, D5): inicializácia (`moov` s `mvex`)
+//!   a za ňou `moof` + `mdat`; bez trvania a posunu; neúplný `moof` alebo údaje vzorky = čakanie na ďalšie bajty,
+//!   prečítané sa uvoľní. `moov` musí prísť pred vzorkami (súbor s `moov` na konci živo nejde).
 
 use crate::cas::{na_ns, z_ns, zakladna_z_frekvencie};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
@@ -334,11 +337,27 @@ pub struct Mp4<Z> {
     fronta: VecDeque<VzorkaFragmentu>,
     koniec: u64,
     znacky: Option<Znacky>,
+    /// živý prúd zo siete ([`crate::zivy::ZivyZdroj`])
+    zivy: bool,
+    /// posledné „nič“ znamenalo čakanie na údaje
+    cakam: bool,
+    /// poloha, pred ktorou sa naposledy uvoľnilo
+    uvolnene: u64,
 }
 
 impl<Z: ZdrojBajtov> Mp4<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<Mp4<Z>> {
-        let c = Citac::novy(zdroj, Citac::<Z>::PREDVOLENA_DAVKA);
+        Self::otvor_s(zdroj, limity, false)
+    }
+
+    /// Živý prúd (segmenty fMP4 v HLS za sebou s inicializáciou na začiatku): zdroj rastie; otvoriť, keď je
+    /// prijatý celý `moov`.
+    pub fn otvor_zivy(zdroj: Z, limity: Limity) -> Vysledok<Mp4<Z>> {
+        Self::otvor_s(zdroj, limity, true)
+    }
+
+    fn otvor_s(zdroj: Z, limity: Limity, zivy: bool) -> Vysledok<Mp4<Z>> {
+        let c = Citac::novy(zdroj, if zivy { 64 << 10 } else { Citac::<Z>::PREDVOLENA_DAVKA });
         let koniec = c.dlzka();
         let mut m = Mp4 {
             c,
@@ -352,6 +371,9 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             fronta: VecDeque::new(),
             koniec,
             znacky: None,
+            zivy,
+            cakam: false,
+            uvolnene: 0,
         };
         let mut p = 0u64;
         let mut moov = None;
@@ -363,7 +385,10 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             if boxov > 100_000 {
                 return Err(Chyba::Limit("MP4: príliš veľa boxov najvyššej úrovne".into()));
             }
-            let (typ, hlava, velkost) = m.hlavicka_boxu(p)?;
+            let Some((typ, hlava, velkost)) = m.hlavicka_boxu(p)? else { break };
+            if zivy && p + velkost > koniec && &typ == b"moov" {
+                return Err(Chyba::Chybajuce("MP4: živý prúd – box moov ešte nie je celý prijatý".into()));
+            }
             match &typ {
                 b"ftyp" => {
                     ftyp = true;
@@ -380,6 +405,11 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                 _ => {}
             }
             p = p.saturating_add(velkost);
+            // živý prúd: za inicializáciou idú fragmenty – ďalej sa nehľadá
+            if zivy && moov.is_some() {
+                prvy_moof = Some(p);
+                break;
+            }
         }
         if !ftyp {
             m.format = FormatKontajnera::QuickTime;
@@ -398,20 +428,69 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         &self.c
     }
 
-    /// Typ, dĺžka hlavičky a celková veľkosť boxu na `p` (veľkosť 0 = po koniec súboru).
-    fn hlavicka_boxu(&mut self, p: u64) -> Vysledok<([u8; 4], u64, u64)> {
+    /// Typ, dĺžka hlavičky a celková veľkosť boxu na `p` (veľkosť 0 = po koniec súboru). Živý prúd: `None`, keď
+    /// hlavička ešte nie je celá; box smie presahovať doteraz prijaté údaje (veľkosť 0 je chyba).
+    fn hlavicka_boxu(&mut self, p: u64) -> Vysledok<Option<([u8; 4], u64, u64)>> {
+        if self.zivy && p + 8 > self.koniec {
+            return Ok(None);
+        }
         let h = self.c.presne(p, 8)?.to_vec();
         let typ = [h[4], h[5], h[6], h[7]];
         let v = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+        if self.zivy && v == 1 && p + 16 > self.koniec {
+            return Ok(None);
+        }
         let (hlava, velkost) = match v {
+            0 if self.zivy => return Err(chyba("živý prúd – box s veľkosťou 0 (po koniec) nemá koniec")),
             0 => (8, self.koniec - p),
             1 => (16, u64::from_be_bytes(self.c.presne(p + 8, 8)?.try_into().unwrap_or([0; 8]))),
             _ => (8, v),
         };
-        if velkost < hlava || velkost > self.koniec - p {
+        if velkost < hlava || (!self.zivy && velkost > self.koniec - p) {
             return Err(chyba(format!("box {} na {p} presahuje súbor", meno_typu(typ))));
         }
-        Ok((typ, hlava, velkost))
+        Ok(Some((typ, hlava, velkost)))
+    }
+
+    /// Živý prúd: preskočí hlavičky `mdat` za prečítaným `moof`, kým ďalšia vzorka fronty leží za nimi – inak by
+    /// uvoľňovanie stálo na začiatku `mdat` a väčší `mdat` ako okno by prúd zasekol.
+    fn preskoc_mdat(&mut self) -> Vysledok<()> {
+        while let Some(v) = self.fronta.front()
+            && self.p_fragmentov < v.poloha
+        {
+            let poloha = v.poloha;
+            match self.hlavicka_boxu(self.p_fragmentov)? {
+                Some((t, _, velkost)) if &t == b"mdat" && self.p_fragmentov + velkost >= poloha => {
+                    self.p_fragmentov += velkost;
+                }
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// Živý prúd čaká na údaje: uvoľní všetko pred prvou ešte potrebnou polohou.
+    fn cakaj(&mut self) {
+        self.cakam = self.zivy && self.c.zdroj().rastie();
+        if self.cakam {
+            // pri súbore bez fragmentov p_fragmentov nič neznamená (vzorky sú len v tabuľkách)
+            let mut p = if self.fragmentovane { self.p_fragmentov } else { u64::MAX };
+            if let Some(v) = self.fronta.front() {
+                p = p.min(v.poloha);
+            }
+            for s in &self.stav {
+                if s.dalsia < s.pocet
+                    && let Some(q) = s.t.poloha(s.dalsia)
+                {
+                    p = p.min(q);
+                }
+            }
+            // aj keď sa poloha nezmenila: za preskočeným veľkým boxom treba uvoľňovať aj nové údaje
+            if p >= self.uvolnene && p != u64::MAX {
+                self.uvolnene = p;
+                self.c.zdroj().uvolni_pred(p);
+            }
+        }
     }
 
     fn citaj_moov(&mut self, moov: &[u8]) -> Vysledok<()> {
@@ -649,7 +728,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
     }
 
     /// Paket zo vzorky tabuliek stopy `ix` (PCM: zlúčené vzorky jedného kúska).
-    fn paket_z_tabuliek(&mut self, ix: usize) -> Vysledok<Paket> {
+    fn paket_z_tabuliek(&mut self, ix: usize) -> Vysledok<Option<Paket>> {
         let s = &self.stav[ix];
         let i = s.dalsia;
         let poloha = s.t.poloha(i).ok_or_else(|| chyba("vzorka mimo tabuliek"))?;
@@ -664,7 +743,10 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         let klucovy = s.t.klucova(i);
         let dts = (dts.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
         let pts = dts.saturating_add(s.t.cts_posun(i));
-        let zostava = self.koniec.saturating_sub(poloha);
+        if self.zivy && poloha + velkost > self.c.dlzka() {
+            return Ok(None); // údaje vzorky ešte neprišli
+        }
+        let zostava = if self.zivy { velkost } else { self.koniec.saturating_sub(poloha) };
         let dlzka = self.limity.over_paket(velkost, zostava)?;
         let data = self.c.presne(poloha, dlzka)?.to_vec();
         // zvuk pred začiatkom úpravy (media_time v elst – oneskorenie kodéra) sa neprehrá: orezanie začiatku
@@ -681,7 +763,7 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
         };
         let s = &mut self.stav[ix];
         s.dalsia += n;
-        Ok(Paket {
+        Ok(Some(Paket {
             stopa: ix,
             data,
             pts: Some(pts),
@@ -692,14 +774,23 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
             orezat_zaciatok,
             orezat_koniec: 0,
             pozicia: poloha,
-        })
+        }))
     }
 
-    /// Prečíta ďalší `moof` do fronty vzoriek; `false` = už nie sú.
+    /// Prečíta ďalší `moof` do fronty vzoriek; `false` = už nie sú (živý prúd: alebo ešte nie sú celé).
     fn dalsi_fragment(&mut self) -> Vysledok<bool> {
+        if self.zivy {
+            self.koniec = self.c.dlzka();
+        }
         while self.p_fragmentov + 8 <= self.koniec {
             let p = self.p_fragmentov;
-            let (typ, hlava, velkost) = self.hlavicka_boxu(p)?;
+            let Some((typ, hlava, velkost)) = self.hlavicka_boxu(p)? else { return Ok(false) };
+            if self.zivy && &typ == b"moof" && p + velkost > self.koniec {
+                if self.c.zdroj().najviac_v_okne().is_some_and(|o| velkost > o) {
+                    return Err(chyba(format!("živý prúd – moof {velkost} B je väčší ako okno zdroja")));
+                }
+                return Ok(false); // moof ešte nie je celý
+            }
             self.p_fragmentov = p + velkost;
             if &typ != b"moof" {
                 continue;
@@ -1067,36 +1158,83 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
     }
 
     fn trvanie_ns(&self) -> Option<i64> {
-        self.trvanie_ns
+        if self.zivy { None } else { self.trvanie_ns }
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         // 1. vzorky z tabuliek: stopa, ktorej ďalšia vzorka je v súbore najskôr
-        let mut najlepsia: Option<(u64, usize)> = None;
-        for (ix, s) in self.stav.iter().enumerate() {
-            if s.dalsia < s.pocet
-                && let Some(p) = s.t.poloha(s.dalsia)
-                && najlepsia.is_none_or(|(q, _)| p < q)
-            {
-                najlepsia = Some((p, ix));
+        loop {
+            let mut najlepsia: Option<(u64, usize)> = None;
+            for (ix, s) in self.stav.iter().enumerate() {
+                if s.dalsia < s.pocet
+                    && let Some(p) = s.t.poloha(s.dalsia)
+                    && najlepsia.is_none_or(|(q, _)| p < q)
+                {
+                    najlepsia = Some((p, ix));
+                }
             }
-        }
-        if let Some((_, ix)) = najlepsia {
-            return self.paket_z_tabuliek(ix).map(Some);
+            let Some((poloha, ix)) = najlepsia else { break };
+            let p = self.paket_z_tabuliek(ix)?;
+            if p.is_none() {
+                self.cakaj();
+                // vzorka, ktorá sa do okna nikdy nezmestí (poškodené tabuľky), sa vynechá
+                let s = &mut self.stav[ix];
+                let koniec_vzorky = poloha.saturating_add(s.t.velkost(s.dalsia) as u64);
+                if let Some(o) = self.c.zdroj().najviac_v_okne()
+                    && koniec_vzorky > self.uvolnene.saturating_add(o)
+                {
+                    s.dalsia += 1;
+                    s.prerusenie = true;
+                    continue;
+                }
+            } else {
+                self.cakam = false;
+            }
+            return Ok(p);
         }
         // 2. fragmenty
         if !self.fragmentovane {
             return Ok(None);
         }
         loop {
+            if self.zivy {
+                self.koniec = self.c.dlzka();
+                self.preskoc_mdat()?;
+            }
+            if self.zivy
+                && let Some(v) = self.fronta.front()
+                && v.poloha + v.velkost as u64 > self.c.dlzka()
+            {
+                let koniec_vzorky = v.poloha + v.velkost as u64;
+                self.cakaj(); // údaje vzorky (mdat) ešte neprišli
+                // vzorka, ktorá sa do okna nikdy nezmestí (poškodené údaje), sa vynechá
+                if let Some(o) = self.c.zdroj().najviac_v_okne()
+                    && koniec_vzorky > self.uvolnene.saturating_add(o)
+                    && let Some(v) = self.fronta.pop_front()
+                {
+                    self.stav[v.stopa].prerusenie = true;
+                    continue;
+                }
+                return Ok(None);
+            }
             if let Some(v) = self.fronta.pop_front() {
                 let s = &mut self.stav[v.stopa];
                 let dts = (v.dts.min(i64::MAX as u64) as i64).saturating_add(s.posun_uprav);
                 let pts = dts.saturating_add(v.posun);
                 let prerusenie = std::mem::take(&mut s.prerusenie);
-                let zostava = self.koniec.saturating_sub(v.poloha);
+                let zostava = if self.zivy { v.velkost as u64 } else { self.koniec.saturating_sub(v.poloha) };
                 let n = self.limity.over_paket(v.velkost as u64, zostava)?;
                 let data = self.c.presne(v.poloha, n)?.to_vec();
+                self.cakam = false;
+                if self.zivy && v.poloha >= self.uvolnene + (64 << 10) {
+                    let q = self
+                        .fronta
+                        .front()
+                        .map_or(v.poloha, |w| w.poloha.min(v.poloha))
+                        .min(self.p_fragmentov);
+                    self.uvolnene = q;
+                    self.c.zdroj().uvolni_pred(q);
+                }
                 return Ok(Some(Paket {
                     stopa: v.stopa,
                     data,
@@ -1111,12 +1249,20 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
                 }));
             }
             if !self.dalsi_fragment()? {
+                self.cakaj();
                 return Ok(None);
             }
         }
     }
 
+    fn caka_na_udaje(&self) -> bool {
+        self.zivy && self.cakam && self.c.zdroj().rastie()
+    }
+
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        if self.zivy {
+            return Err(Chyba::Chybajuce("živý prúd MP4 – posun v čase nie je možný".into()));
+        }
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
             Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),
@@ -1132,7 +1278,7 @@ impl<Z: ZdrojBajtov> Kontajner for Mp4<Z> {
             }
             self.p_fragmentov = 0;
             while self.p_fragmentov + 8 <= self.koniec {
-                let (t, _, v) = self.hlavicka_boxu(self.p_fragmentov)?;
+                let Some((t, _, v)) = self.hlavicka_boxu(self.p_fragmentov)? else { break };
                 if &t == b"moof" {
                     break;
                 }

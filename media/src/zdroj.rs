@@ -32,6 +32,11 @@ pub trait ZdrojBajtov: std::fmt::Debug {
         None
     }
 
+    /// Najviac bajtov, ktoré živý zdroj naraz drží (okno) – čo je väčšie, sa nikdy celé neprijme. Súbor: `None`.
+    fn najviac_v_okne(&self) -> Option<u64> {
+        None
+    }
+
     /// Prečíta presne `ciel.len()` bajtov od `pozicia`, inak chyba (skrátený súbor).
     fn citaj_presne(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<()> {
         let mut hotovo = 0;
@@ -81,6 +86,9 @@ impl<Z: ZdrojBajtov + ?Sized> ZdrojBajtov for std::sync::Arc<Z> {
     }
     fn dalsia_nespojitost(&self, od: u64) -> Option<u64> {
         (**self).dalsia_nespojitost(od)
+    }
+    fn najviac_v_okne(&self) -> Option<u64> {
+        (**self).najviac_v_okne()
     }
 }
 

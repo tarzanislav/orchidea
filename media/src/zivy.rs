@@ -159,6 +159,10 @@ impl ZdrojBajtov for ZivyZdroj {
     fn dalsia_nespojitost(&self, od: u64) -> Option<u64> {
         self.zamkni().nespojitosti.iter().copied().find(|&m| m >= od)
     }
+
+    fn najviac_v_okne(&self) -> Option<u64> {
+        Some(self.zamkni().najviac as u64)
+    }
 }
 
 #[cfg(test)]

@@ -152,7 +152,10 @@ def spoj_a_rozhodni(seg, meno="_spojene.ts"):
 
 def porovnaj_pakety(seg, moje):
     """Rozhodca: ffprobe na bajtoch segmentov spojených za sebou (rovnako ako ich dostal živý zdroj)."""
-    ocak = spoj_a_rozhodni(seg)
+    return porovnaj_zoznam(spoj_a_rozhodni(seg), moje)
+
+
+def porovnaj_zoznam(ocak, moje):
     nezhody = []
     for stopa in sorted({p["stopa"] for p in ocak} | {p["stopa"] for p in moje}):
         a_s = [p for p in moje if p["stopa"] == stopa]
@@ -195,10 +198,22 @@ def fmp4():
         ffmpeg(p, OBRAZ + ["-t", "12"] + H264 + ["-c:a", "aac", "-f", "hls", "-hls_time", "4", "-hls_list_size", "0",
                                               "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", "index.m3u8"])
         seg, moje, nezhody = over_segmenty(meno, os.path.join(p, "index.m3u8"), 3)
+        pocet = "–"
         if all(s["mapa"] == "-" for s in seg):
             nezhody.append("FFmpeg nenapísal EXT-X-MAP")
-        stav = "✅ zoznam ako text (EXT-X-MAP); pakety fMP4 zatiaľ nie" if not nezhody else "❌ " + "; ".join(nezhody[:5])
-        RIADKY.append(f"| {meno} | {len(seg)} | – | – | {stav} |")
+        else:
+            # rozhodca: ffprobe na inicializácii a segmentoch za sebou (to isté dostal živý zdroj)
+            spojene = os.path.join(p, "_spojene.mp4")
+            with open(spojene, "wb") as f:
+                f.write(open(seg[0]["mapa"], "rb").read())
+                for s in seg:
+                    f.write(open(s["adresa"], "rb").read())
+            pocet, n2 = porovnaj_zoznam(rozhodca_paketov(spojene), moje["pakety"])
+            nezhody += n2
+        v = moje["vysledok"]
+        stav = ("✅ zoznam ako text (EXT-X-MAP), pakety fMP4 cez živý zdroj bit po bite" if not nezhody
+                else "❌ " + "; ".join(nezhody[:5]))
+        RIADKY.append(f"| {meno} | {len(seg)} | {pocet} | {v.get('najviac_v_okne')} B, čakaní {v.get('cakani')} | {stav} |")
         if nezhody:
             CHYBY.append(f"{meno}: " + "; ".join(nezhody[:5]))
     except Exception as e:  # noqa: BLE001

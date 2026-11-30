@@ -323,3 +323,60 @@ fn internetove_radio_icy() {
     assert_eq!(pakety, ocakavane);
     assert_eq!(nazvy, ["Interpret – Prvá", "Druhá"]);
 }
+
+/// Segmenty fMP4 (HLS s EXT-X-MAP): inicializácia a fragmenty po kúskoch cez okno 64 KiB – aj keď je jeden `mdat`
+/// väčší ako okno (150 kB), pakety sú tie isté ako zo súboru a okno sa nezaplní.
+#[test]
+fn zivy_fmp4_po_kuskoch_ako_subor() {
+    for velkost in [10usize, 30_000] {
+        let d = spolocne::mp4::fragmentovany_s(40, velkost);
+        let mut m = kontajner::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+        let ocakavane: Vec<Paket> = std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect();
+        assert_eq!(ocakavane.len(), 200);
+        for (najviac_kus, semienko) in [(1u64, 1u64), (500, 2), (9000, 3), (70_000, 4)] {
+            let (pakety, v_okne, _) = zivo(&d, 64 << 10, najviac_kus, semienko);
+            assert_eq!(pakety, ocakavane, "vzorky {velkost} B, kúsky do {najviac_kus} B");
+            assert!(v_okne <= 64 << 10);
+        }
+    }
+}
+
+/// MP4 s `moov` na začiatku a vzorkami v tabuľkách (rýchly štart) živo po kúskoch: tie isté pakety ako súbor,
+/// okno 64 KiB sa nezaplní; `moov` na konci živo nejde (chyba pri otvorení).
+#[test]
+fn zivy_mp4_s_tabulkami() {
+    use spolocne::mp4::{StopaMp4, avc1, subor};
+    // 300 snímok po 1,5 – 2,5 kB (mdat ≈ 600 kB, moov malý)
+    let v: Vec<(Vec<u8>, u32, i32, bool)> = (0..300u32)
+        .map(|k| (vec![(k % 251) as u8; 1500 + (k as usize * 37) % 1000], 512, 0, k % 25 == 0))
+        .collect();
+    let stopa = |moov_na_konci: bool| {
+        subor(
+            &[StopaMp4 {
+                id: 1,
+                video: true,
+                mierka: 12800,
+                vzorky: v.clone(),
+                vzoriek_v_kusku: 5,
+                uprava: None,
+                zaznam: avc1(),
+            }],
+            moov_na_konci,
+            false,
+            false,
+        )
+    };
+    let d = stopa(false);
+    assert!(d.len() > 500 << 10, "{}", d.len());
+    let mut m = kontajner::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+    let ocakavane: Vec<Paket> = std::iter::from_fn(|| m.dalsi_paket().unwrap()).collect();
+    for (najviac_kus, semienko) in [(1u64, 1u64), (3000, 2), (50_000, 3)] {
+        let (pakety, v_okne, _) = zivo(&d, 64 << 10, najviac_kus, semienko);
+        assert_eq!(pakety, ocakavane, "kúsky do {najviac_kus} B");
+        assert!(v_okne <= 64 << 10);
+    }
+    let na_konci = stopa(true);
+    let z = ZivyZdroj::novy(64 << 10);
+    z.pridaj(&na_konci[..64 << 10]);
+    assert!(kontajner::otvor_zivy(z, Limity::default()).is_err());
+}

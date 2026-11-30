@@ -217,6 +217,11 @@ pub fn typicky(sekund: u32, moov_na_konci: bool, co64: bool) -> Vec<u8> {
 /// Fragmentované MP4: moov s mvex/trex a prázdnymi tabuľkami, potom `n` fragmentov (moof + mdat) po 5 vzorkách
 /// jednej videostopy (trvanie 512, prvá vzorka fragmentu kľúčová, údaje vzhľadom na moof).
 pub fn fragmentovany(n: u32) -> Vec<u8> {
+    fragmentovany_s(n, 10)
+}
+
+/// Ako [`fragmentovany`], vzorky po `velkost` … `velkost + 4` B (veľký `mdat` – skúška okna živého prúdu).
+pub fn fragmentovany_s(n: u32, velkost: usize) -> Vec<u8> {
     let ftyp = bx(b"ftyp", b"iso6\0\0\x02\0iso6cmfc");
     let prazdne = |t: &[u8; 4], extra: &[u32]| plny(t, 0, 0, &u32s(extra));
     let (zt, zz) = avc1();
@@ -249,7 +254,7 @@ pub fn fragmentovany(n: u32) -> Vec<u8> {
     );
     let mut out = [ftyp, moov].concat();
     for f in 0..n {
-        let vzorky: Vec<Vec<u8>> = (0..5).map(|k| vec![(f * 5 + k) as u8; 10 + k as usize]).collect();
+        let vzorky: Vec<Vec<u8>> = (0..5).map(|k| vec![(f * 5 + k) as u8; velkost + k as usize]).collect();
         // trun: data-offset, first-sample-flags, veľkosti
         let trun_telo = |offset: u32| {
             let mut t = u32s(&[5, offset, 0]);

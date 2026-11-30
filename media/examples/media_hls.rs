@@ -85,13 +85,6 @@ fn main() {
                     s.adresa
                 );
             }
-            if m.segmenty.iter().any(|s| s.inicializacia.is_some()) {
-                println!(
-                    "VYSLEDOK paketov=0 segmentov={} poznamka=fMP4_segmenty_zatial_len_rozbor",
-                    m.segmenty.len()
-                );
-                return;
-            }
             prehraj(&m);
         }
     }
@@ -102,9 +95,29 @@ fn main() {
 fn prehraj(m: &hls::MedialnyZoznam) {
     let mut prud = Vec::new();
     let mut hranice = Vec::new();
+    let mut mapa: Option<&hls::Inicializacia> = None;
     for s in &m.segmenty {
         if s.nespojitost && !prud.is_empty() {
             hranice.push(prud.len());
+        }
+        // fMP4 (EXT-X-MAP): inicializácia raz pred prvým segmentom; iná inicializácia = nový prúd (KLÍČ otvorí znova)
+        if let Some(i) = &s.inicializacia {
+            match mapa {
+                None => {
+                    let d = std::fs::read(&i.adresa).unwrap_or_else(|e| chyba(format!("{}: {e}", i.adresa)));
+                    let d = match i.rozsah {
+                        Some((n, o)) => d
+                            .get(o as usize..(o + n) as usize)
+                            .unwrap_or_else(|| chyba("rozsah mapy mimo súboru"))
+                            .to_vec(),
+                        None => d,
+                    };
+                    prud.extend(d);
+                    mapa = Some(i);
+                }
+                Some(a) if a == i => {}
+                Some(_) => chyba("zmena EXT-X-MAP uprostred zoznamu – v tejto skúške nie"),
+            }
         }
         let d = std::fs::read(&s.adresa).unwrap_or_else(|e| chyba(format!("{}: {e}", s.adresa)));
         let d = match s.rozsah {
