@@ -175,11 +175,35 @@ pub fn riadok(a: &Pohlad, b: &Pohlad, s: f64, cas: &str, stav: &str) -> String {
     )
 }
 
+/// Teplota procesora (°C).
+fn teplota() -> Option<f64> {
+    citaj("/sys/class/thermal/thermal_zone0/temp").trim().parse::<f64>().ok().map(|c| c / 1000.0)
+}
+
+/// R281 (vlastník 30. 11. 2026 9:48): upozornenie, keď je server zberača teplejší ako [`PRAH_UPOZORNENIA`] –
+/// raz pri prekročení (riadok do denníka servera, okno zberača ho ukáže červeno), po vychladnutí pod
+/// [`PRAH_VYCHLADNUTIA`] (rozdiel, aby sa hlásenie neopakovalo pri teplote okolo prahu) raz „vychladol“.
+pub const PRAH_UPOZORNENIA: f64 = 55.0;
+pub const PRAH_VYCHLADNUTIA: f64 = 52.0;
+
+fn upozornenie(teplota: f64, upozornene: &mut bool) -> Option<String> {
+    let c = format!("{teplota:.1}").replace('.', ",");
+    if !*upozornene && teplota > PRAH_UPOZORNENIA {
+        *upozornene = true;
+        Some(format!("UPOZORNENIE: server zberača je teplý – {c} °C (prah {PRAH_UPOZORNENIA:.0} °C)"))
+    } else if *upozornene && teplota < PRAH_VYCHLADNUTIA {
+        *upozornene = false;
+        Some(format!("server zberača vychladol – {c} °C"))
+    } else {
+        None
+    }
+}
+
 /// Teplota, takt a voľná pamäť – ` teplota=41.2 takt_mhz=600 pamat_volna_mb=412`.
 fn stav() -> String {
     let mut t = String::new();
-    if let Ok(c) = citaj("/sys/class/thermal/thermal_zone0/temp").trim().parse::<f64>() {
-        t += &format!(" teplota={:.1}", c / 1000.0);
+    if let Some(c) = teplota() {
+        t += &format!(" teplota={c:.1}");
     }
     if let Ok(k) = citaj("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").trim().parse::<u64>() {
         t += &format!(" takt_mhz={}", k / 1000);
@@ -205,8 +229,13 @@ pub fn spusti(merania: PathBuf, disk: String) {
     let _ = std::thread::Builder::new().name("dohlad-servera".into()).spawn(move || {
         let mut a = pohlad(&disk);
         let mut od = Instant::now();
+        let mut upozornene = false;
         loop {
             std::thread::sleep(KAZDYCH);
+            if let Some(t) = teplota().and_then(|t| upozornenie(t, &mut upozornene)) {
+                crate::linux::hlas(&format!("dohľad servera: {t}"));
+                crate::zber::hlasenie(&t);
+            }
             let b = pohlad(&disk);
             let s = od.elapsed().as_secs_f64();
             od = Instant::now();
@@ -237,6 +266,20 @@ pub fn spusti(merania: PathBuf, disk: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upozornenie_na_teplotu() {
+        let mut u = false;
+        assert_eq!(super::upozornenie(46.2, &mut u), None);
+        assert_eq!(
+            super::upozornenie(55.4, &mut u).as_deref(),
+            Some("UPOZORNENIE: server zberača je teplý – 55,4 °C (prah 55 °C)")
+        );
+        assert_eq!(super::upozornenie(57.0, &mut u), None, "len raz");
+        assert_eq!(super::upozornenie(53.0, &mut u), None, "medzi prahmi nič");
+        assert_eq!(super::upozornenie(51.9, &mut u).as_deref(), Some("server zberača vychladol – 51,9 °C"));
+        assert!(!u);
+    }
+
     use super::*;
 
     #[test]

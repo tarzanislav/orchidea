@@ -240,7 +240,7 @@ pub fn colorref(f: Farba) -> u32 {
 pub fn ton_udalosti(t: &str) -> Ton {
     let m = t.to_lowercase();
     let je = |slova: &[&str]| slova.iter().any(|s| m.contains(s));
-    if je(&crate::prehlad::ZNAKY_CHYBY) || je(&["bez správy", "neodpovedá", "stav=chyba"]) {
+    if je(&crate::prehlad::ZNAKY_CHYBY) || je(&["bez správy", "neodpovedá", "stav=chyba", "upozornenie"]) {
         Ton::Chyba
     } else if je(&[
         "zberač sa aktualizuje",
@@ -250,7 +250,7 @@ pub fn ton_udalosti(t: &str) -> Ton {
         "inštalujem",
     ]) {
         Ton::Info
-    } else if je(&["potvrdená", "hotové", "beží nová verzia", "meranie dobehlo"]) {
+    } else if je(&["potvrdená", "hotové", "beží nová verzia", "meranie dobehlo", "vychladol"]) {
         Ton::Uspech
     } else if je(&["film (a6)", "film_vysledok", "skúška prehrávania"]) {
         Ton::Film
