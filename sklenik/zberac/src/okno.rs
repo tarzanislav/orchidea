@@ -776,12 +776,29 @@ const ID_K6_NAMAHA: i32 = 183;
 const ID_K6_NADPIS_SUV: i32 = 184;
 const ID_K6_SUVIS: i32 = 185;
 const ID_K6_GRAF: i32 = 186;
+// karta Prehľad (R276 – vlastník 29. 11.: počasie, dátum, čas, súhrn čo sa urobilo a čo sa chystá)
+const ID_K0_DATUM: i32 = 200;
+const ID_K0_NADPIS_POC: i32 = 201;
+const ID_K0_POCASIE: i32 = 202;
+const ID_K0_ZDROJ: i32 = 203;
+const ID_K0_NADPIS_DNES: i32 = 204;
+const ID_K0_DNES: i32 = 205;
+const ID_K0_NADPIS_PLAN: i32 = 206;
+const ID_K0_PLAN: i32 = 207;
 // ponuka ikony
 const PONUKA_OTVOR: i32 = 1;
 const PONUKA_KONIEC: i32 = 2;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
-const PRVKY_KARIET: [i32; 42] = [
+const PRVKY_KARIET: [i32; 50] = [
+    ID_K0_DATUM,
+    ID_K0_NADPIS_POC,
+    ID_K0_POCASIE,
+    ID_K0_ZDROJ,
+    ID_K0_NADPIS_DNES,
+    ID_K0_DNES,
+    ID_K0_NADPIS_PLAN,
+    ID_K0_PLAN,
     ID_K1_NADPIS,
     ID_K1_KARTY,
     ID_K1_NADPIS2,
@@ -827,11 +844,22 @@ const PRVKY_KARIET: [i32; 42] = [
 ];
 
 /// Zoznamy (ListView) okna.
-const ZOZNAMY: [i32; 7] =
-    [ID_K1_KARTY, ID_K1_AKT, ID_K2_MERANIA, ID_K3_VYSLEDKY, ID_K3_HLASENIA, ID_K4_DENNIK, ID_K4_STAT];
+const ZOZNAMY: [i32; 9] = [
+    ID_K0_POCASIE,
+    ID_K0_DNES,
+    ID_K1_KARTY,
+    ID_K1_AKT,
+    ID_K2_MERANIA,
+    ID_K3_VYSLEDKY,
+    ID_K3_HLASENIA,
+    ID_K4_DENNIK,
+    ID_K4_STAT,
+];
 
 /// Prvky s rámikom, ktorý kreslí okno (zoznamy, polia, graf).
-const S_RAMIKOM: [i32; 14] = [
+const S_RAMIKOM: [i32; 16] = [
+    ID_K0_POCASIE,
+    ID_K0_DNES,
     ID_K1_KARTY,
     ID_K1_AKT,
     ID_K2_MERANIA,
@@ -849,7 +877,8 @@ const S_RAMIKOM: [i32; 14] = [
 ];
 
 /// Názvy kariet.
-const KARTY: [&str; 6] = [
+const KARTY: [&str; 7] = [
+    "Prehľad",
     "Obrazy kariet a aktualizácie",
     "Merania teraz",
     "Výsledky meraní",
@@ -857,9 +886,13 @@ const KARTY: [&str; 6] = [
     "Server zberača",
     "Denník a štatistiky",
 ];
-const KARTA_GRAFY: usize = 3;
-const KARTA_SERVER: usize = 4;
-const KARTA_DENNIK: usize = 5;
+const KARTA_PREHLAD: usize = 0;
+const KARTA_OBRAZY: usize = 1;
+const KARTA_MERANIA: usize = 2;
+const KARTA_VYSLEDKY: usize = 3;
+const KARTA_GRAFY: usize = 4;
+const KARTA_SERVER: usize = 5;
+const KARTA_DENNIK: usize = 6;
 
 /// Trieda hlavného okna (podľa nej druhé spustenie nájde bežiaci zberač).
 const TRIEDA: &str = "OrchideaZberacOkno";
@@ -876,9 +909,10 @@ const F_PEVNE: usize = 4;
 
 fn karta_prvku(id: i32) -> Option<usize> {
     match id {
-        110..=119 => Some(0),
-        120..=129 => Some(1),
-        130..=139 => Some(2),
+        200..=209 => Some(KARTA_PREHLAD),
+        110..=119 => Some(KARTA_OBRAZY),
+        120..=129 => Some(KARTA_MERANIA),
+        130..=139 => Some(KARTA_VYSLEDKY),
         160..=179 => Some(KARTA_GRAFY),
         180..=199 => Some(KARTA_SERVER),
         140..=159 => Some(KARTA_DENNIK),
@@ -974,6 +1008,8 @@ struct Stav {
     server_subory: HashMap<PathBuf, (Znamka, Vec<namaha::Minuta>)>,
     server: namaha::Rozbor,
     server_cas: Option<Instant>,
+    /// Prehľad: posledné načítanie štatistík a počasia (raz za minútu – čítajú priečinky).
+    prehlad_cas: Option<Instant>,
     /// Tmavý vzhľad (predvolený).
     tmava: bool,
     /// Výsledok nastavenia tmavého titulku (HRESULT, 0 = áno).
@@ -1554,7 +1590,7 @@ fn farba_prvku(m: u32, hdc: isize, h: Hwnd) -> isize {
         let p = v.p;
         let (popredie, pozadie) = match (m, id) {
             (_, ID_PAS_TEXT | ID_PAS_RADA) => (p.text, p.pas),
-            (_, ID_STAV | ID_K3_POZNAMKA) => (p.text_druhy, p.okno),
+            (_, ID_STAV | ID_K3_POZNAMKA | ID_K0_ZDROJ) => (p.text_druhy, p.okno),
             (WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX, _) => (p.text, p.pole),
             (_, ID_K4_SP_ZOZNAM | ID_K6_ZHRNUTIE) => (p.text, p.zoznam),
             _ => (p.text, p.okno),
@@ -2147,6 +2183,20 @@ fn rozloz(s: &mut Stav) {
     // karta 2
     mv(ID_K2_NADPIS, px, py, pw, nad);
     mv(ID_K2_MERANIA, px, py + nad + k(2), pw, pv - nad - k(2));
+    // karta Prehľad: hore dátum a čas; vľavo počasie a čo sa chystá, vpravo dnes v systéme
+    mv(ID_K0_DATUM, px, py, pw, k(26));
+    let y0 = py + k(34);
+    let lw0 = pw * 11 / 20;
+    let (rx0, rw0) = (px + lw0 + k(16), pw - lw0 - k(16));
+    let hp = k(150);
+    mv(ID_K0_NADPIS_POC, px, y0, lw0, nad);
+    mv(ID_K0_POCASIE, px, y0 + nad + k(2), lw0, hp);
+    mv(ID_K0_ZDROJ, px, y0 + nad + k(6) + hp, lw0, k(18));
+    let yp = y0 + nad + hp + k(34);
+    mv(ID_K0_NADPIS_PLAN, px, yp, lw0, nad);
+    mv(ID_K0_PLAN, px, yp + nad + k(2), lw0, py + pv - (yp + nad + k(2)));
+    mv(ID_K0_NADPIS_DNES, rx0, y0, rw0, nad);
+    mv(ID_K0_DNES, rx0, y0 + nad + k(2), rw0, py + pv - (y0 + nad + k(2)));
     // karta 3
     let h3 = ((pv - nad - k(46) - nad - k(22)) * 3 / 5).max(k(120));
     mv(ID_K3_NADPIS, px, py, pw, nad);
@@ -2227,7 +2277,8 @@ fn vytvor_fonty(s: &mut Stav) {
         .chain(PRVKY_KARIET)
     {
         let f = match id {
-            ID_PAS_TEXT | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS | ID_K3_NADPIS2
+            ID_PAS_TEXT | ID_K0_DATUM | ID_K0_NADPIS_POC | ID_K0_NADPIS_DNES | ID_K0_NADPIS_PLAN
+            | ID_K1_NADPIS | ID_K1_NADPIS2 | ID_K2_NADPIS | ID_K3_NADPIS | ID_K3_NADPIS2
             | ID_K4_NADPIS_STAT | ID_K4_NADPIS_SP | ID_K6_NADPIS | ID_K6_NADPIS_NAM | ID_K6_NADPIS_SUV => {
                 fonty[F_TUCNE]
             }
@@ -2934,6 +2985,227 @@ fn obnov_server(s: &mut Stav, vynut: bool) {
     }
 }
 
+/// Dátum pre človeka: „pondelok 30. novembra 2026“.
+fn dlhy_datum(r: i32, m: u32, d: u32) -> String {
+    const DNI: [&str; 7] = ["pondelok", "utorok", "streda", "štvrtok", "piatok", "sobota", "nedeľa"];
+    const MESIACE: [&str; 12] = [
+        "januára",
+        "februára",
+        "marca",
+        "apríla",
+        "mája",
+        "júna",
+        "júla",
+        "augusta",
+        "septembra",
+        "októbra",
+        "novembra",
+        "decembra",
+    ];
+    // 1. 1. 1970 bol štvrtok (index 3 od pondelka)
+    let den = DNI[(crate::dni_od_1970(r, m, d) + 3).rem_euclid(7) as usize];
+    format!("{den} {d}. {} {r}", MESIACE[(m.clamp(1, 12) - 1) as usize])
+}
+
+/// Číslo s desatinnou čiarkou (bez „,0“).
+fn sk_cislo(x: f64) -> String {
+    let t = format!("{x:.1}").replace('.', ",");
+    t.strip_suffix(",0").map_or(t.clone(), str::to_string).replace('-', "−")
+}
+
+/// Karta Prehľad (R276): dátum a čas, počasie zo servera, dnes v systéme, súhrn od vlákien.
+fn obnov_prehlad(s: &mut Stav) {
+    let c = crate::cas();
+    nastav_ak_iny(s, ID_K0_DATUM, format!("{} · {:02}:{:02}", dlhy_datum(c.0, c.1, c.2), c.3, c.4));
+    if s.prehlad_cas.is_some_and(|t| t.elapsed().as_secs() < 60) {
+        return;
+    }
+    s.prehlad_cas = Some(Instant::now());
+    // počasie: posledný riadok zo servera zberača
+    let poloha = crate::pocasie::poloha(
+        &std::fs::read_to_string(s.u.koren.join(crate::pocasie::POLOHA)).unwrap_or_default(),
+    );
+    let mut t = Tabulka::default();
+    let dnes_iso = format!("{:04}-{:02}-{:02}", c.0, c.1, c.2);
+    let zdroj = match crate::pocasie::najnovsie(&s.u.koren) {
+        Some((den, p)) => {
+            let kod = |k: Option<u8>| k.map_or("–", crate::pocasie::popis_kodu).to_string();
+            let tep = |x: Option<f64>| x.map_or("–".into(), |x| format!("{} °C", sk_cislo(x)));
+            let ton = |k: Option<u8>| match k {
+                Some(0..=2) => Ton::Jantar,
+                Some(45..=67 | 80..=82 | 95..=99) => Ton::Info,
+                Some(71..=77 | 85 | 86) => Ton::Vynikajuce,
+                _ => Ton::Bezny,
+            };
+            let mut vietor = Vec::new();
+            if let Some(v) = p.teraz.vietor_kmh {
+                vietor.push(format!("vietor {} km/h", sk_cislo(v)));
+            }
+            if let Some(v) = p.teraz.vlhkost {
+                vietor.push(format!("vlhkosť {} %", sk_cislo(v)));
+            }
+            t.pridaj(
+                vec![
+                    format!("teraz ({})", p.cas),
+                    kod(p.teraz.kod),
+                    tep(p.teraz.teplota),
+                    String::new(),
+                    vietor.join(" · "),
+                ],
+                vec![Styl::TUCNE, Styl::ton(ton(p.teraz.kod)), Styl::TUCNE, Styl::BEZNY, Styl::BEZNY],
+                None,
+                String::new(),
+            );
+            for d in &p.dni {
+                let kedy = if d.datum == dnes_iso {
+                    "dnes".to_string()
+                } else {
+                    let mut x = d.datum.split('-').filter_map(|v| v.parse::<u32>().ok());
+                    match (x.next(), x.next(), x.next()) {
+                        (Some(r), Some(m), Some(dd)) => {
+                            let dl = dlhy_datum(r as i32, m, dd);
+                            format!("{} {dd}. {m}.", dl.split(' ').next().unwrap_or(""))
+                        }
+                        _ => d.datum.clone(),
+                    }
+                };
+                let teploty = match (d.min, d.max) {
+                    (Some(a), Some(b)) => format!("{} až {} °C", sk_cislo(a), sk_cislo(b)),
+                    _ => "–".into(),
+                };
+                let zrazky = d.zrazky_mm.map_or("–".into(), |z| format!("{} mm", sk_cislo(z)));
+                let slnko = if d.vychod.is_empty() {
+                    String::new()
+                } else {
+                    format!("východ {} · západ {}", d.vychod, d.zapad)
+                };
+                t.pridaj(
+                    vec![kedy, kod(d.kod), teploty, zrazky, slnko],
+                    vec![Styl::BEZNY, Styl::ton(ton(d.kod)), Styl::BEZNY, Styl::BEZNY, Styl::ton(Ton::Druhy)],
+                    None,
+                    String::new(),
+                );
+            }
+            let stare =
+                if den != dnes_iso { " · ⚠ staré – server zberača sa dnes ešte neozval" } else { "" };
+            format!(
+                "Údaje: {} · {} · stiahol server zberača o {} (každých 30 min){stare}",
+                crate::pocasie::ZDROJ,
+                poloha.as_ref().map_or("obec –".into(), |p| format!("obec {} (~10 km)", p.obec)),
+                p.cas
+            )
+        }
+        None => {
+            let (a, b) = match &poloha {
+                Some(p) => (
+                    format!("počasie pre obec {} ešte nie je", p.obec),
+                    "server zberača ho stiahne do 30 minút (po aktualizácii na verziu s počasím)".to_string(),
+                ),
+                None => (
+                    "obec nie je nastavená".to_string(),
+                    format!("v priečinku meraní chýba {}", crate::pocasie::POLOHA),
+                ),
+            };
+            t.pridaj(
+                vec!["–".into(), a, String::new(), String::new(), b],
+                vec![Styl::BEZNY, Styl::ton(Ton::Druhy), Styl::BEZNY, Styl::BEZNY, Styl::ton(Ton::Druhy)],
+                None,
+                String::new(),
+            );
+            format!("Údaje: {} – pýta sa len server zberača", crate::pocasie::ZDROJ)
+        }
+    };
+    napln(s, ID_K0_POCASIE, t);
+    nastav_ak_iny(s, ID_K0_ZDROJ, zdroj);
+    // dnes v systéme
+    obnov_server(s, false);
+    let polozky = zoznam(s);
+    let den = dnes();
+    let (mut merani, mut hotovych) = (0, 0);
+    for z in &polozky {
+        let st = prehlad::statistika(&prehlad::merania_zariadenia(&s.u.koren, z), den);
+        merani += st.dnes;
+        hotovych += st.hotovych.min(st.dnes);
+    }
+    let d = prehlad::dnes_v_dennikoch(
+        &[s.dennik_zberaca.text.as_str(), s.dennik_servera.text.as_str()],
+        den,
+        &polozky,
+    );
+    let mut t = Tabulka::default();
+    let riadok = |t: &mut Tabulka, co: &str, stav: String, ton: Ton| {
+        t.pridaj(vec![co.into(), stav], vec![Styl::TUCNE, Styl::ton(ton)], None, String::new());
+    };
+    riadok(&mut t, "Krabičky v zozname", format!("{} zariadení", polozky.len()), Ton::Bezny);
+    riadok(&mut t, "Merania dnes", format!("{merani} (dokončených {hotovych})"), Ton::Bezny);
+    riadok(
+        &mut t,
+        "Aktualizácie dnes",
+        format!("{} potvrdených", d.potvrdenych),
+        if d.potvrdenych > 0 { Ton::Uspech } else { Ton::Bezny },
+    );
+    riadok(
+        &mut t,
+        "Chyby v denníkoch dnes",
+        if d.chyb == 0 {
+            "žiadne".into()
+        } else {
+            format!("{} riadkov – pozri kartu Denník a štatistiky", d.chyb)
+        },
+        if d.chyb == 0 { Ton::Uspech } else { Ton::Chyba },
+    );
+    let teraz_t = s.server.body_24h.last().and_then(|b| b.2);
+    let tep_servera = match (teraz_t, s.server.teplota_max) {
+        (Some(a), Some(b)) => format!("teraz {} °C · najviac za 24 h {} °C", sk_cislo(a), sk_cislo(b)),
+        (None, Some(b)) => format!("najviac za 24 h {} °C", sk_cislo(b)),
+        _ => "zatiaľ bez údajov".into(),
+    };
+    let horuci = teraz_t.is_some_and(|x| x > 55.0);
+    riadok(&mut t, "Server zberača – teplota", tep_servera, if horuci { Ton::Chyba } else { Ton::Bezny });
+    let upozornenie =
+        s.dennik_servera.text.lines().rev().filter(|r| r.starts_with(&dnes_iso)).find_map(|r| {
+            let i = r.find("UPOZORNENIE").or_else(|| r.find("server zberača vychladol"))?;
+            Some(format!("{} {}", r.get(11..16).unwrap_or(""), &r[i..]))
+        });
+    if let Some(u) = upozornenie {
+        let ton = if u.contains("UPOZORNENIE") { Ton::Chyba } else { Ton::Uspech };
+        riadok(&mut t, "Upozornenie servera", u, ton);
+    }
+    riadok(
+        &mut t,
+        "Zberač na tomto PC",
+        prehlad::vlastna_verzia_pre_cloveka(
+            &crate::aktualizacia::vlastna_verzia(),
+            crate::aktualizacia::vlastny_cas(),
+        ),
+        Ton::Bezny,
+    );
+    napln(s, ID_K0_DNES, t);
+    // súhrn od vlákien: najnovší súbor v _suhrn (píše vlákno E pri prehľade 7:30 a 19:30, A na konci fázy)
+    let suhrn = najnovsi_suhrn(&s.u.koren).unwrap_or_else(|| {
+        "Súhrn zatiaľ nie je. Píše ho vlákno E pri prehľade o 7:30 a 19:30 a vlákno A na konci fázy práce \
+         (priečinok _suhrn v priečinku meraní)."
+            .into()
+    });
+    nastav_ak_iny(s, ID_K0_PLAN, suhrn);
+}
+
+/// Najnovší súhrn `_suhrn/RRRR-MM-DD HH-MM.txt` (riadky s CRLF pre okno), najviac 4 kB.
+fn najnovsi_suhrn(koren: &Path) -> Option<String> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(koren.join("_suhrn"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    v.sort();
+    let p = v.last()?;
+    let t = std::fs::read_to_string(p).ok()?;
+    let mut t: String = t.chars().take(4000).collect();
+    t = t.replace("\r\n", "\n").replace('\n', "\r\n");
+    Some(format!("{}\r\n\r\n({})", t.trim_end(), p.file_stem()?.to_string_lossy()))
+}
+
 /// Denník (zberača alebo servera) pre ľudí s filtrom – posledných 1000 riadkov, najnovšie dole, posun na koniec.
 fn obnov_dennik(s: &mut Stav) {
     let server = s.dennik_servera_vybrany;
@@ -3080,9 +3352,10 @@ fn obnov(s: &mut Stav, vynut: bool) {
         s.akt = None;
     }
     match s.karta {
-        0 => obnov_k1(s),
-        1 => obnov_k2(s),
-        2 => obnov_k3(s),
+        KARTA_PREHLAD => obnov_prehlad(s),
+        KARTA_OBRAZY => obnov_k1(s),
+        KARTA_MERANIA => obnov_k2(s),
+        KARTA_VYSLEDKY => obnov_k3(s),
         KARTA_GRAFY => obnov_grafy(s, vynut),
         KARTA_SERVER => obnov_server(s, vynut),
         _ => obnov_k4(s, vynut),
@@ -3651,8 +3924,19 @@ fn skuska(hwnd: Hwnd) {
         "okno: titulok okna tmavý: {}",
         if titulok == 0 { "áno".into() } else { format!("nie (0x{titulok:08X})") }
     );
+    // karta Prehľad
+    s_stavom(|s| prepni(s, KARTA_PREHLAD));
+    let datum = text(zoznam_hwnd(ID_K0_DATUM));
+    over(datum.contains(" 20") && datum.contains(':'), format!("karta Prehľad – {datum}"));
+    let pc = zoznam_hwnd(ID_K0_POCASIE);
+    over(pocet(pc) > 0, format!("karta Prehľad – počasie: {} | {}", bunka(pc, 0, 0), bunka(pc, 0, 1)));
+    let dn = zoznam_hwnd(ID_K0_DNES);
+    over(
+        pocet(dn) >= 5,
+        format!("karta Prehľad – dnes {} riadkov: {} = {}", pocet(dn), bunka(dn, 0, 0), bunka(dn, 0, 1)),
+    );
     // karta 1
-    s_stavom(|s| prepni(s, 0));
+    s_stavom(|s| prepni(s, KARTA_OBRAZY));
     let (k, a) = (zoznam_hwnd(ID_K1_KARTY), zoznam_hwnd(ID_K1_AKT));
     over(
         pocet(k) > 0,
@@ -3686,7 +3970,7 @@ fn skuska(hwnd: Hwnd) {
     let t = text(zoznam_hwnd(ID_K1_TERAZ));
     over(t.starts_with("Krabičky teraz"), format!("karta 1 – {t}"));
     // karta 2
-    s_stavom(|s| prepni(s, 1));
+    s_stavom(|s| prepni(s, KARTA_MERANIA));
     let m = zoznam_hwnd(ID_K2_MERANIA);
     for i in 0..pocet(m) {
         println!(
@@ -3704,7 +3988,7 @@ fn skuska(hwnd: Hwnd) {
         "karta 2 – „bez správy“ červeno a tučne".into(),
     );
     // karta 3
-    s_stavom(|s| prepni(s, 2));
+    s_stavom(|s| prepni(s, KARTA_VYSLEDKY));
     let v = zoznam_hwnd(ID_K3_VYSLEDKY);
     for i in 0..pocet(v) {
         println!("okno: karta 3 – {}: {} | {}", bunka(v, i, 0), bunka(v, i, 1), bunka(v, i, 2));
@@ -3999,6 +4283,15 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         tlacidlo(hwnd, "Svetlý", ID_TEMA_SVETLA, 0);
         tlacidlo(hwnd, "Exportovať…", ID_EXPORT, 0);
         let nadpis = |id: i32, t: &str| prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX | SS_ENDELLIPSIS, 0, id);
+        // karta Prehľad
+        nadpis(ID_K0_DATUM, "");
+        nadpis(ID_K0_NADPIS_POC, "Počasie");
+        zoznam_novy(hwnd, ID_K0_POCASIE, true);
+        prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX | SS_ENDELLIPSIS, 0, ID_K0_ZDROJ);
+        nadpis(ID_K0_NADPIS_PLAN, "Čo sa urobilo a čo sa chystá");
+        prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_K0_PLAN);
+        nadpis(ID_K0_NADPIS_DNES, "Dnes v systéme");
+        zoznam_novy(hwnd, ID_K0_DNES, true);
         // karta 1
         nadpis(ID_K1_NADPIS, "Zapísané karty (ORCHIDEA Zapisovač) – najnovšie hore");
         zoznam_novy(hwnd, ID_K1_KARTY, true);
@@ -4118,6 +4411,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
                 server_subory: HashMap::new(),
                 server: namaha::Rozbor::default(),
                 server_cas: None,
+                prehlad_cas: None,
                 tmava,
                 titulok: -1,
                 zaciatok_s,
@@ -4125,7 +4419,18 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             })
         });
         s_stavom(|s| {
-            let stlpce: [(i32, &[(&str, i32)]); 8] = [
+            let stlpce: [(i32, &[(&str, i32)]); 10] = [
+                (
+                    ID_K0_POCASIE,
+                    &[
+                        ("Kedy", 150),
+                        ("Počasie", 170),
+                        ("Teplota", 120),
+                        ("Zrážky", 80),
+                        ("Vietor a slnko", 230),
+                    ],
+                ),
+                (ID_K0_DNES, &[("Čo", 200), ("Stav", 420)]),
                 (
                     ID_K6_NAMAHA,
                     &[
