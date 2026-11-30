@@ -15,7 +15,7 @@
 
 #[path = "../../vzhlad/examples/navrh/obrazky.rs"]
 mod obrazky;
-#[path = "../examples/navrh/ukazka.rs"]
+#[path = "../examples/navrh_domova/ukazka.rs"]
 mod ukazka;
 
 use orchidea_tv::Kluc;

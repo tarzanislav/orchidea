@@ -1,6 +1,6 @@
 //! Domovská obrazovka TV (Domov) – návrhy na porovnanie: 1 a 3 a usporiadanie po radoch pri väčšom písme.
 //! **Vybraný návrh 2 – mozaika dlaždíc (Mozaika)**, prvé spustenie Počasia a šetrič kreslí program obrazovky TV
-//! (balík `tv`, `cargo run --release -p orchidea-tv --example navrh`) – spoločné prvky sú v `vzhlad::prvky_tv`.
+//! (balík `tv`, `cargo run --release -p orchidea-tv --example navrh_domova`) – spoločné prvky sú v `vzhlad::prvky_tv`.
 //!
 //! 1 **Panoráma** – informačný pás hore (veľké hodiny, dátum, meniny, počasie), pod ním rady; pri väčšom písme
 //!   (mierka nad 1,2) aj usporiadanie Mozaiky.

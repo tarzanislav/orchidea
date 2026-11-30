@@ -1,7 +1,7 @@
 //! Obrázky domovskej obrazovky TV (Domov) z programu obrazovky – vybraný návrh 2, mozaika dlaždíc (Mozaika),
 //! prvé spustenie Počasia a šetrič. Kreslí ich ten istý kód, ktorý pobeží na krabičke.
 //!
-//! `cargo run --release -p orchidea-tv --example navrh [priečinok]` (predvolený `vzhlad/navrh/varianty`).
+//! `cargo run --release -p orchidea-tv --example navrh_domova [priečinok]` (predvolený `vzhlad/navrh/varianty`).
 
 #[path = "../../../vzhlad/examples/navrh/obrazky.rs"]
 #[allow(dead_code)]
