@@ -102,6 +102,7 @@ pub fn rozober_den(den: Den, text: &str) -> Vec<Minuta> {
 pub fn nazov_cinnosti(k: &str) -> String {
     match k {
         "stahovanie" => "sťahovanie z GitHubu".into(),
+        "pocasie" => "počasie (Open-Meteo)".into(),
         "prenos" => "prenos ku krabičkám a PC".into(),
         "hladanie" => "odpovede na hľadanie".into(),
         "dennik" => "zápis denníka".into(),

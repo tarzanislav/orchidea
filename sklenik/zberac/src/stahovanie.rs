@@ -201,7 +201,7 @@ pub fn cislo_vydania(location: &str) -> String {
 
 // ---------------------------------------------------------------- sieť
 
-fn nastavenie<'a>(
+pub(crate) fn nastavenie<'a>(
     overenie: &'a orchidea_siet::x509::Overenie,
     presmerovani: usize,
 ) -> orchidea_siet::http::Nastavenie<'a> {
@@ -213,12 +213,12 @@ fn nastavenie<'a>(
     }
 }
 
-fn preloz(meno: &str) -> Result<Vec<std::net::IpAddr>, orchidea_siet::http::Chyba> {
+pub(crate) fn preloz(meno: &str) -> Result<Vec<std::net::IpAddr>, orchidea_siet::http::Chyba> {
     orchidea_siet::http::preloz_systemom(meno).map_err(orchidea_siet::http::Chyba::Spojenie)
 }
 
 /// Overenie servera: zoznam autorít Mozilla a čas systému.
-fn overenie() -> orchidea_siet::x509::Overenie {
+pub(crate) fn overenie() -> orchidea_siet::x509::Overenie {
     let teraz =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     orchidea_siet::x509::Overenie::mozilla(teraz).0

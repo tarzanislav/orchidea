@@ -29,6 +29,7 @@ const KAZDYCH: Duration = Duration::from_secs(60);
 pub fn cinnost(meno_vlakna: &str) -> &'static str {
     match meno_vlakna {
         "stahovanie" => "stahovanie",
+        "pocasie" => "pocasie",
         "prenos" | "spojenie" => "prenos",
         "hladanie" => "hladanie",
         "okno" => "dennik",

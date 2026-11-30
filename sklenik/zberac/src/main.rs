@@ -33,6 +33,7 @@ mod grafy;
 mod namaha;
 #[cfg(windows)]
 mod okno;
+mod pocasie;
 mod prehlad;
 mod siet;
 mod sklad;
@@ -564,6 +565,11 @@ fn main() {
     // A11: nové vydania z GitHubu si zberač stiahne sám (len sťahuje, nič neodosiela – vlastník 28. 11. 2026)
     if std::env::var_os("ORCHIDEA_BEZ_GITHUBU").is_none() && !stahovanie::vydania().is_empty() {
         stahovanie::spusti(priecinok.clone(), hlas_sieti.clone());
+        // R276: počasie pre Prehľad okna – pýta sa len server zberača (jediný bod do internetu), PC ho dostane
+        // synchronizáciou
+        if !cfg!(windows) {
+            pocasie::spusti(priecinok.clone(), hlas_sieti.clone());
+        }
     }
     match aktualizacia::vlastny_cas() {
         0 => {}
