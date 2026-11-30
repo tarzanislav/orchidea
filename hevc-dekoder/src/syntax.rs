@@ -1215,7 +1215,7 @@ impl<'a> DekoderRezu<'a> {
     /// Medzisnímková predikcia vzoriek PB (8.5.3.3).
     fn medzisnimkova(&mut self, x: usize, y: usize, w: usize, h: usize, p: PohybPu) {
         // prednačítanie oblastí všetkých zložiek a referencií vopred (jas, potom farba) – len rada procesoru
-        for c in 0..3 {
+        for c in 0..3 * usize::from(crate::pokus::prednacitat_vopred()) {
             let (sx, sy, sw, sh) = if c == 0 { (x, y, w, h) } else { (x / 2, y / 2, w / 2, h / 2) };
             for lx in 0..2 {
                 let r = p.pred(lx).then(|| {

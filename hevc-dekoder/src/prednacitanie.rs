@@ -12,17 +12,21 @@ pub(crate) const MA: bool = cfg!(target_arch = "aarch64");
 /// Veľkosť riadka vyrovnávacej pamäte (Cortex-A53/A55/A72/A76: 64 B).
 const RIADOK_VP: usize = 64;
 
-/// PRFM PLDL1KEEP na adresu `p`.
+/// PRFM PLDL1KEEP (alebo PLDL2KEEP – pokus, `crate::pokus`) na adresu `p`.
 #[inline(always)]
-fn prfm<T>(p: *const T) {
+fn prfm<T>(p: *const T, l2: bool) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: PRFM je len rada pamäťovému systému – nečíta do registra, nemení pamäť ani príznaky a nevyvolá
     // výnimku ani pri neplatnej adrese (ARM ARM, C6.2.248).
     unsafe {
-        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
+        if l2 {
+            core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
+        } else {
+            core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
+        }
     };
     #[cfg(not(target_arch = "aarch64"))]
-    let _ = p;
+    let _ = (p, l2);
 }
 
 /// Všetky riadky vyrovnávacej pamäte, ktoré zasahuje rez `r`.
@@ -31,8 +35,9 @@ fn rez<T>(r: &[T]) {
     let Some(posledny) = r.last() else { return };
     let a = r.as_ptr();
     let (od, po) = (a as usize / RIADOK_VP, posledny as *const T as usize / RIADOK_VP);
+    let l2 = crate::pokus::do_l2();
     for i in 0..=po - od {
-        prfm(a.wrapping_byte_add(i * RIADOK_VP));
+        prfm(a.wrapping_byte_add(i * RIADOK_VP), l2);
     }
 }
 

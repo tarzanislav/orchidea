@@ -38,6 +38,7 @@ pub mod etapy;
 pub mod filtre;
 pub mod geometria;
 pub mod pohyb;
+pub mod pokus;
 mod prednacitanie;
 mod prepinac;
 pub mod statistika;

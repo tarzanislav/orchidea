@@ -1,11 +1,14 @@
 //! Meranie vlastného dekodéra HEVC pre iný program (rozhranie R4 v `ORCHIDEA/rozhrania.md`): jeden súbor .hevc
 //! (Annex B) → na štandardný výstup riadky v pevnom tvare, ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] <súbor.hevc>`
+//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--varianty V,V… [--opakovani K]] <súbor.hevc>`
 //! - `--vlakna N` – počet vlákien dekódovania (predvolene počet jadier, najviac 8),
 //! - `--rychlost` – bez MD5 obrazov a bez overovania SEI (čisté dekódovanie ako pri prehrávaní),
 //! - `--etapy` – rozpis času po etapách (riadky `CAS`); meranie samo stojí niekoľko % času,
-//! - `--profil` – profil po funkciách hlavného vlákna (riadky `PROFIL`, Linux aarch64 a x86-64; s `--vlakna 1`).
+//! - `--profil` – profil po funkciách hlavného vlákna (riadky `PROFIL`, Linux aarch64 a x86-64; s `--vlakna 1`),
+//! - `--varianty V,V…` – porovnanie A/B pokusných variantov dekodéra (`orchidea_hevc_dekoder::pokus`) na doske:
+//!   K-krát (`--opakovani`, predvolene 3) za sebou každý variant v režime `rychlost`, pred každým behom chlad pod
+//!   60 °C (najviac 120 s čakania); riadky `VARIANT` a na konci `VARIANT_SPOLU` (medián) – iné riadky nie sú.
 //!
 //! Výstup (každý riadok začína kľúčovým slovom, polia `meno=hodnota` oddelené medzerou):
 //! ```text
@@ -18,6 +21,8 @@
 //! PROFIL_SPOLU vzoriek=<n> stratene=<n> frekvencia=<Hz>                 (len s --profil)
 //! PROFIL vzoriek=<n> podiel=<x.y> symbol=<meno>                        (najviac 40 riadkov, od najväčšieho)
 //! PROFIL_NEDOSTUPNY dovod=<text>                                       (profil sa nedal spustiť)
+//! VARIANT v=<v> opakovanie=<k> obrazov=<n> obr_s=<x.y> teplota_start=<x.y|?> chyby=<n>   (len s --varianty)
+//! VARIANT_SPOLU v=<v> median_obr_s=<x.y> min_obr_s=<x.y> max_obr_s=<x.y> behov=<k>       (len s --varianty)
 //! ```
 //! `symbol` je zakódované meno funkcie (Rust v0, `_R…`; čitateľné cez `c++filt`); adresy mimo funkcií programu
 //! nesú meno mapovania s `?` (napr. `?libc.so.6` – memset, memcpy); vzorkuje sa len používateľský priestor.
@@ -44,12 +49,66 @@ use std::time::Instant;
 mod profil;
 
 fn pouzitie() -> ! {
-    eprintln!("použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] <súbor.hevc>");
+    eprintln!(
+        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--varianty V,V… [--opakovani K]] <súbor.hevc>"
+    );
     std::process::exit(2);
+}
+
+/// Teplota čipu v °C (Linux, prvá tepelná zóna), ak sa dá prečítať.
+fn teplota() -> Option<f64> {
+    let t = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp").ok()?;
+    t.trim().parse::<f64>().ok().map(|m| m / 1000.0)
+}
+
+/// Porovnanie A/B variantov (`--varianty`): striedavo K behov každého variantu, chlad pod 60 °C pred behom.
+fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: usize) -> ! {
+    let mut vysledky: Vec<Vec<f64>> = vec![Vec::new(); varianty.len()];
+    let mut chyba = false;
+    for k in 0..opakovani {
+        for (i, &v) in varianty.iter().enumerate() {
+            // chladný systém: doska vychladne pod 60 °C (najviac 120 s)
+            for _ in 0..120 {
+                if teplota().is_none_or(|t| t < 60.0) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            let t0 = teplota().map_or("?".to_string(), |t| format!("{t:.1}"));
+            orchidea_hevc_dekoder::pokus::nastav(v);
+            let mut d = Dekoder::na_prehravanie().s_vlaknami(n_vlakien);
+            let start = Instant::now();
+            let mut obrazov = 0usize;
+            for j in jednotky_annex_b(data) {
+                obrazov += d.nal(j).len();
+            }
+            obrazov += d.koniec().len();
+            let cas = start.elapsed().as_secs_f64();
+            let obr_s = obrazov as f64 / cas.max(1e-9);
+            let chyby = d.statistika.chyby.len();
+            chyba |= chyby > 0;
+            println!(
+                "VARIANT v={v} opakovanie={k} obrazov={obrazov} obr_s={obr_s:.1} teplota_start={t0} chyby={chyby}"
+            );
+            vysledky[i].push(obr_s);
+        }
+    }
+    orchidea_hevc_dekoder::pokus::nastav(0);
+    for (&v, r) in varianty.iter().zip(&mut vysledky) {
+        r.sort_by(f64::total_cmp);
+        let (min, max) = (r.first().copied().unwrap_or(0.0), r.last().copied().unwrap_or(0.0));
+        println!(
+            "VARIANT_SPOLU v={v} median_obr_s={:.1} min_obr_s={min:.1} max_obr_s={max:.1} behov={}",
+            r.get(r.len() / 2).copied().unwrap_or(0.0),
+            r.len()
+        );
+    }
+    std::process::exit(i32::from(chyba));
 }
 
 fn main() {
     let (mut vlakna, mut rychlost, mut etapy, mut profiluj, mut subor) = (None, false, false, false, None);
+    let (mut varianty, mut opakovani): (Option<Vec<u8>>, usize) = (None, 3);
     let mut argumenty = std::env::args().skip(1);
     while let Some(a) = argumenty.next() {
         match a.as_str() {
@@ -60,6 +119,16 @@ fn main() {
             "--rychlost" => rychlost = true,
             "--etapy" => etapy = true,
             "--profil" => profiluj = true,
+            "--varianty" => {
+                let v: Option<Vec<u8>> = argumenty
+                    .next()
+                    .and_then(|v| v.split(',').map(|x| x.trim().parse::<u8>().ok()).collect());
+                varianty = Some(v.filter(|v| !v.is_empty()).unwrap_or_else(|| pouzitie()));
+            }
+            "--opakovani" => {
+                let n = argumenty.next().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0);
+                opakovani = n.unwrap_or_else(|| pouzitie());
+            }
             _ if subor.is_none() && !a.starts_with("--") => subor = Some(a),
             _ => pouzitie(),
         }
@@ -78,6 +147,10 @@ fn main() {
     // R4: bez --vlakna počet jadier (najviac 8) – výslovne, dekodér má inak vlastný predvolený počet
     let n_vlakien =
         vlakna.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+    if let Some(v) = varianty {
+        println!("HEVC_MERANIE verzia=1 subor={} vlakna={n_vlakien} rezim=varianty", meno.replace(' ', "_"));
+        porovnaj_varianty(&data, n_vlakien, &v, opakovani);
+    }
     let d = if rychlost { Dekoder::na_prehravanie() } else { Dekoder::novy() };
     let mut d = d.s_vlaknami(n_vlakien);
     println!(

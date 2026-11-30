@@ -132,6 +132,9 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
         if mv[0] & maska == 0 && mv[1] & maska == 0 {
             let sx = x + (mv[0] >> log2_jemnost);
             let sy = y + (mv[1] >> log2_jemnost);
+            if crate::pokus::prednacitat_pri_citani() {
+                prednacitaj_oblast(rovina, sx, sy, w, h);
+            }
             kopiruj_s_orezanim(rovina, sx, sy, w, h, ciel, krok);
             return;
         }
@@ -370,6 +373,9 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
     okraj: &'a mut [Vzorka],
     zoznam: &'b mut [&'a [Vzorka]; MAX_RIADKOV],
 ) -> &'b [&'a [Vzorka]] {
+    if crate::pokus::prednacitat_pri_citani() {
+        prednacitaj_oblast(rovina, sx, sy, sw, sh);
+    }
     let riadky = &mut zoznam[..sh];
     if sx >= 0 && sx as usize + sw <= rovina.sirka() {
         rovina.riadky_od(sy, sx as usize, riadky);
@@ -411,7 +417,7 @@ pub fn prednacitaj_blok<Z: Zdroj + ?Sized>(
 /// Prednačítanie riadkov oblasti `sw` × `sh` z (`sx`, `sy`), stĺpce orezané do roviny (riadky mimo roviny
 /// nahradí okrajový riadok ako pri čítaní). Len rada procesoru – výsledok nemení.
 fn prednacitaj_oblast<Z: Zdroj + ?Sized>(rovina: &Z, sx: i32, sy: i32, sw: usize, sh: usize) {
-    if sh > MAX_RIADKOV {
+    if !super::simd::MA_PREDNACITANIE || sh > MAX_RIADKOV {
         return;
     }
     let (sirka, vyska) = (rovina.sirka() as i32, rovina.vyska() as i32);
