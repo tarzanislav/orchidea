@@ -1718,15 +1718,19 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
     let kod = loop {
         match sys::cakaj_na_potomka(true) {
             Ok(Some((pid, stav))) if pid == aplikacia => break kod_ukoncenia(stav),
-            Ok(Some((pid, _))) if pid == weston && !poziadane.load(Ordering::SeqCst) => {
+            Ok(Some((pid, stav))) if pid == weston && !poziadane.load(Ordering::SeqCst) => {
+                // F7 30. 11.: Weston skončil po kliknutí myšou a weston.log nič nepovedal – stav z waitpid (kód
+                // alebo signál) a aj koniec jeho výstupu (sem píše knižnica C a obsluha pádu)
                 posli(&Sprava::Pozor(format!(
-                    "Weston skončil: {}",
-                    koniec_zaznamu(&format!("{BEH}/weston.log"))
+                    "Weston skončil {}: záznam: {} · výstup: {}",
+                    popis_stavu(stav),
+                    koniec_zaznamu_n(&format!("{BEH}/weston.log"), 12),
+                    koniec_zaznamu_n(&format!("{BEH}/weston-vystup.log"), 8)
                 )));
                 let _ = sys::posli_signal(aplikacia, sys::SIGTERM);
             }
-            Ok(Some((pid, _))) if pid == dbus && !poziadane.load(Ordering::SeqCst) => {
-                posli(&Sprava::Pozor("D-Bus relácie skončil".into()))
+            Ok(Some((pid, stav))) if pid == dbus && !poziadane.load(Ordering::SeqCst) => {
+                posli(&Sprava::Pozor(format!("D-Bus relácie skončil {}", popis_stavu(stav))))
             }
             Ok(_) => {}
             Err(_) => break -1,
@@ -1768,9 +1772,43 @@ fn pockaj_na(cesta: &str, najviac: Duration) -> bool {
 }
 
 fn koniec_zaznamu(cesta: &str) -> String {
-    let t = fs::read_to_string(cesta).unwrap_or_default();
-    let r: Vec<&str> = t.lines().filter(|r| !r.trim().is_empty()).collect();
-    r[r.len().saturating_sub(6)..].join(" | ")
+    koniec_zaznamu_n(cesta, 6)
+}
+
+/// Posledných `n` neprázdnych riadkov súboru (bez zalomenia – jeden riadok správy).
+fn koniec_zaznamu_n(cesta: &str, n: usize) -> String {
+    let t = fs::read(cesta).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let r: Vec<&str> = t.lines().map(str::trim_end).filter(|r| !r.trim().is_empty()).collect();
+    if r.is_empty() {
+        return "(prázdny)".into();
+    }
+    r[r.len().saturating_sub(n)..].join(" | ")
+}
+
+/// Stav z waitpid po slovensky: „kódom N“, „signálom 11 (SIGSEGV), výpis pamäte“ …
+fn popis_stavu(stav: i32) -> String {
+    let signal = stav & 0x7f;
+    if signal == 0 {
+        format!("kódom {}", (stav >> 8) & 0xff)
+    } else if signal != 0x7f {
+        let meno = match signal {
+            1 => " (SIGHUP)",
+            2 => " (SIGINT)",
+            3 => " (SIGQUIT)",
+            4 => " (SIGILL)",
+            6 => " (SIGABRT)",
+            7 => " (SIGBUS)",
+            8 => " (SIGFPE)",
+            9 => " (SIGKILL)",
+            11 => " (SIGSEGV)",
+            13 => " (SIGPIPE)",
+            15 => " (SIGTERM)",
+            _ => "",
+        };
+        format!("signálom {signal}{meno}{}", if stav & 0x80 != 0 { ", výpis pamäte" } else { "" })
+    } else {
+        "– zastavený".into()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3280,6 +3318,22 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn stav_procesu_po_slovensky() {
+        assert_eq!(popis_stavu(0), "kódom 0");
+        assert_eq!(popis_stavu(1 << 8), "kódom 1");
+        assert_eq!(popis_stavu(11), "signálom 11 (SIGSEGV)");
+        assert_eq!(popis_stavu(0x80 | 6), "signálom 6 (SIGABRT), výpis pamäte");
+        assert_eq!(popis_stavu(9), "signálom 9 (SIGKILL)");
+        assert_eq!(popis_stavu(0x137f), "– zastavený");
+        let d = std::env::temp_dir().join(format!("hybrid-koniec-{}", std::process::id()));
+        fs::write(&d, "a\n\nb\nc  \n").unwrap();
+        assert_eq!(koniec_zaznamu_n(d.to_str().unwrap(), 2), "b | c");
+        assert_eq!(koniec_zaznamu_n(d.to_str().unwrap(), 9), "a | b | c");
+        fs::remove_file(&d).unwrap();
+        assert_eq!(koniec_zaznamu_n(d.to_str().unwrap(), 2), "(prázdny)");
     }
 
     #[test]
