@@ -1055,7 +1055,19 @@ fn prehravanie_stroj() {
                 let _ = p.snimka(v.id);
                 let _ = p.snimka(v.id.wrapping_add(n.mensie_ako(3)));
             }
-            let _ = p.obnova(Obnova { monotonny_ns: t, perioda_ns: 16_666_667 });
+            let v = p.obnova(Obnova { monotonny_ns: t, perioda_ns: 16_666_667 });
+            // zobrazenie sa občas nepodarí (R5d, vyber_neprijaty) – aj s cudzím výberom
+            match n.mensie_ako(5) {
+                0 => {
+                    let _ = p.vyber_neprijaty(&v);
+                }
+                1 => {
+                    let mut iny = v.clone();
+                    iny.zobraz = iny.zobraz.map(|id| id.wrapping_add(1));
+                    let _ = p.vyber_neprijaty(&iny);
+                }
+                _ => {}
+            }
             if let Ok(Some(z)) = p.dalsi_zvuk() {
                 odovzdanych += z.ramcov as u64;
                 p.meranie_zvuku(MeranieZvuku {

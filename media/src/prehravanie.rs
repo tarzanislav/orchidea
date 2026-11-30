@@ -142,6 +142,16 @@ pub struct Posunute {
     pub uvolni: Vec<u64>,
 }
 
+/// Stav jadra pred výberom snímky, ktorý sa dá vrátiť (zobrazenie sa nepodarilo).
+#[derive(Debug)]
+struct ZalohaVyberu {
+    zobraz: u64,
+    pts: i64,
+    nahradena: Option<u64>,
+    prva_snimka: bool,
+    sync: Synchronizacia,
+}
+
 #[derive(Debug)]
 struct Video {
     index: usize,
@@ -193,6 +203,8 @@ pub struct Prehravanie {
     caka_od: Option<i64>,
     /// Prvá snímka po začiatku alebo posune sa ukáže hneď (ešte pred hodinami) – používateľ vidí cieľ posunu.
     prva_snimka: bool,
+    /// Stav pred posledným výberom snímky – pre [`Prehravanie::vyber_neprijaty`].
+    zaloha: Option<ZalohaVyberu>,
     stav: StavPrehravania,
 }
 
@@ -345,6 +357,7 @@ impl Prehravanie {
             caka_na_obraz,
             caka_od: None,
             prva_snimka: true,
+            zaloha: None,
             // stopa, ktorá v súbore nie je (alebo nejde), je hneď na konci
             stav: StavPrehravania {
                 koniec_videa: !ma_video,
@@ -452,11 +465,18 @@ impl Prehravanie {
         let Some(h) = self.hodiny.as_ref() else {
             // hodiny ešte nebežia (zvuk sa spúšťa): prvá snímka sa ukáže hneď, ďalšie čakajú na hodiny
             if self.prva_snimka
-                && let Some(&(_, id)) = v.cakajuce.first()
+                && let Some(&(pts, id)) = v.cakajuce.first()
             {
                 v.cakajuce.remove(0);
                 self.prva_snimka = false;
                 let nahradena = v.zobrazena.replace(id);
+                self.zaloha = Some(ZalohaVyberu {
+                    zobraz: id,
+                    pts,
+                    nahradena,
+                    prva_snimka: true,
+                    sync: self.sync.clone(),
+                });
                 return VyberSnimky { zobraz: Some(id), vynechane: Vec::new(), nahradena };
             }
             return VyberSnimky::default();
@@ -465,13 +485,40 @@ impl Prehravanie {
             return VyberSnimky::default();
         }
         let fronta: Vec<i64> = v.cakajuce.iter().map(|&(t, _)| t).collect();
+        let pred = self.sync.clone();
         let r = self.sync.obnova(h, o, &fronta);
         let Some(i) = r.zobraz else { return VyberSnimky::default() };
-        self.prva_snimka = false;
-        let vybrane: Vec<u64> = v.cakajuce.drain(..=i).map(|(_, id)| id).collect();
+        let prva_snimka = std::mem::replace(&mut self.prva_snimka, false);
+        let vybrane: Vec<(i64, u64)> = v.cakajuce.drain(..=i).collect();
         let (vynechane, zobraz) = vybrane.split_at(r.vynechat.min(vybrane.len() - 1));
-        let nahradena = v.zobrazena.replace(zobraz[0]);
-        VyberSnimky { zobraz: Some(zobraz[0]), vynechane: vynechane.to_vec(), nahradena }
+        let (pts, id) = zobraz[0];
+        let nahradena = v.zobrazena.replace(id);
+        self.zaloha = Some(ZalohaVyberu { zobraz: id, pts, nahradena, prva_snimka, sync: pred });
+        VyberSnimky { zobraz: Some(id), vynechane: vynechane.iter().map(|&(_, id)| id).collect(), nahradena }
+    }
+
+    /// Zobrazenie posledného výberu z [`Prehravanie::obnova`] sa **nepodarilo** (prepnutie zlyhalo, snímka nemá
+    /// rámec displeja, alebo predošlé prepnutie ešte nie je dokončené): stav jadra sa vráti ako pred výberom –
+    /// `zobraz` sa vráti medzi čakajúce snímky (systém ju ďalej drží a dostane ju znova), `nahradena` ostane
+    /// zobrazená (systém ju neuvoľní), hodiny a štatistika synchronizácie ako pred výberom. `vynechane` systém
+    /// uvoľní aj tak (tie sa už nezobrazia). Vráti `false`, ak `vyber` nie je posledný výber s `zobraz` (nič sa
+    /// nezmení) – napríklad po posune alebo pri výbere bez novej snímky.
+    pub fn vyber_neprijaty(&mut self, vyber: &VyberSnimky) -> bool {
+        let Some(v) = self.video.as_mut() else { return false };
+        let sedi = self
+            .zaloha
+            .as_ref()
+            .is_some_and(|z| vyber.zobraz == Some(z.zobraz) && vyber.nahradena == z.nahradena);
+        if !sedi || v.zobrazena != vyber.zobraz {
+            return false;
+        }
+        let Some(z) = self.zaloha.take() else { return false };
+        v.zobrazena = z.nahradena;
+        let i = v.cakajuce.partition_point(|&(t, _)| t <= z.pts);
+        v.cakajuce.insert(i, (z.pts, z.zobraz));
+        self.prva_snimka = z.prva_snimka;
+        self.sync = z.sync;
+        true
     }
 
     /// Ďalší blok zvuku pre zariadenie HDMI (R5b); `None` = koniec zvuku (alebo čítanie čaká na odobratie videa).
@@ -569,6 +616,7 @@ impl Prehravanie {
         self.stav.koniec_zvuku = self.zvuk.is_none();
         self.ciel_ns = (sposob == Posun::Presny).then_some(ciel_ns);
         self.sync.prerusenie();
+        self.zaloha = None;
         self.caka_na_obraz = self.video.is_some();
         self.caka_od = None;
         self.prva_snimka = true;
@@ -777,6 +825,10 @@ mod skusky {
         koniec_zvuku: bool,
         drzane: usize,
         najviac_drzanych: usize,
+        /// Každý n-tý výber so snímkou sa „nepodarí zobraziť“ ([`Prehravanie::vyber_neprijaty`]).
+        odmietni_kazdy: Option<u64>,
+        vyberov: u64,
+        odmietnutych: u64,
     }
 
     impl Simulacia {
@@ -794,6 +846,9 @@ mod skusky {
                 koniec_zvuku: false,
                 drzane: 0,
                 najviac_drzanych: 0,
+                odmietni_kazdy: None,
+                vyberov: 0,
+                odmietnutych: 0,
             }
         }
 
@@ -870,9 +925,18 @@ mod skusky {
                     }
                 }
                 let v = self.p.obnova(Obnova { monotonny_ns: self.t, perioda_ns: perioda });
-                self.drzane -= v.vynechane.len() + v.nahradena.is_some() as usize;
+                // vynechané sa uvoľnia vždy; nahradená až po úspešnom prepnutí
+                self.drzane -= v.vynechane.len();
                 if let Some(id) = v.zobraz {
-                    self.zobrazene.push(id);
+                    self.vyberov += 1;
+                    if self.odmietni_kazdy.is_some_and(|n| self.vyberov.is_multiple_of(n)) {
+                        assert!(self.p.vyber_neprijaty(&v), "výber sa má dať vrátiť");
+                        assert!(!self.p.vyber_neprijaty(&v), "druhýkrát nie");
+                        self.odmietnutych += 1;
+                    } else {
+                        self.drzane -= v.nahradena.is_some() as usize;
+                        self.zobrazene.push(id);
+                    }
                 }
                 self.t += perioda;
             }
@@ -941,6 +1005,48 @@ mod skusky {
         s.bez(0.5, Some(0.0));
         assert_eq!(s.p.stav(s.t).cas_ns.unwrap(), t1);
         assert!(s.p.stav(s.t).pauza);
+    }
+
+    /// Zobrazenie sa občas nepodarí (zlyhané prepnutie, chýbajúci rámec, prepnutie ešte čaká – A6 na X96):
+    /// po `vyber_neprijaty` sa nestratí žiadna snímka ani buffer CAPTURE a film dobehne do konca.
+    #[test]
+    fn neprijaty_vyber_nic_nestrati() {
+        for n in [2, 3, 7] {
+            let p =
+                Prehravanie::otvor(Box::new(Umely::novy(true, true)), &hdmi(), &VolbyPrehravania::default())
+                    .unwrap();
+            let mut s = Simulacia::nova(p);
+            s.odmietni_kazdy = Some(n);
+            s.bez(12.0, None);
+            let poradie = s.poradove();
+            assert!(s.odmietnutych > 20, "odmietnutých {}", s.odmietnutych);
+            // každá zobrazená snímka raz a v poradí; neskorá sa smie vynechať, ale nestratí sa buffer
+            assert!(poradie.windows(2).all(|w| w[1] > w[0]), "n = {n}: {poradie:?}");
+            assert_eq!(*poradie.last().unwrap(), SNIMOK as u32 - 1, "n = {n}: posledná snímka");
+            let st = s.p.stav(s.t);
+            assert!(st.koniec_videa, "n = {n}: film dobehol");
+            assert_eq!(
+                poradie.len() as u64 + st.synchronizacia.vynechanych,
+                SNIMOK as u64,
+                "n = {n}: zobrazené + vynechané = všetky"
+            );
+            assert!(s.drzane <= 1, "n = {n}: drží sa {} snímok – únik", s.drzane);
+            assert!(s.najviac_drzanych <= 8);
+            if n == 7 {
+                assert_eq!(poradie.len(), SNIMOK as usize, "pri každom 7. odmietnutí sa nič nevynechá");
+            }
+        }
+        // výber bez snímky a po posune sa vrátiť nedá
+        let mut p =
+            Prehravanie::otvor(Box::new(Umely::novy(false, true)), &hdmi(), &VolbyPrehravania::default())
+                .unwrap();
+        assert!(!p.vyber_neprijaty(&VyberSnimky::default()));
+        let id = p.dalsi_paket_videa().unwrap().unwrap().id;
+        assert_eq!(p.snimka(id), PrijatieSnimky::Caka);
+        let v = p.obnova(Obnova { monotonny_ns: 1, perioda_ns: 16_666_667 });
+        assert_eq!(v.zobraz, Some(id));
+        p.posun(0, Posun::KlucovyPred).unwrap();
+        assert!(!p.vyber_neprijaty(&v));
     }
 
     #[test]
