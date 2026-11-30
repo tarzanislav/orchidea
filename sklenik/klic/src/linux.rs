@@ -2167,6 +2167,9 @@ pub fn spusti() {
     let mut usb_spanok_zakazany = false;
     // R191: koľko zariadení stromu USB smie spať a stav času spánku pri zapnutí
     let mut usb_strom = 0usize;
+    // R191 počas hybridu: klávesnica a myš bdia (03 RPi 3 B+ 30. 11.: lacná USB klávesnica sa z uspania po 4 s
+    // nezobudila, ale odpojila – nový event už hybrid nevidí; s `usb_strom=nie` písanie išlo)
+    let mut usb_strom_hybrid = false;
     let mut usb_strom_od: Option<(u64, u64)> = None;
     // R192: zariadenia priamo na koreňovom porte – keď spia, radič USB neposiela mikrorámce
     let mut usb_zbernica_od: Option<(u64, u64)> = None;
@@ -2637,7 +2640,7 @@ pub fn spusti() {
                 if tv && periferie_teraz == Some(true) {
                     usb_nastavene =
                         chlad::nastav_spanok_usb(Path::new("/"), !usb_spanok_zakazany, USB_SPANOK_MS);
-                    if novinka(&nastavenie, "usb_strom") && usb_strom_po_starte {
+                    if novinka(&nastavenie, "usb_strom") && usb_strom_po_starte && !usb_strom_hybrid {
                         usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), true);
                     }
                 }
@@ -2810,7 +2813,7 @@ pub fn spusti() {
         // R239: strom USB smie spať od 20. s po štarte
         if !usb_strom_po_starte && hore >= 20.0 {
             usb_strom_po_starte = true;
-            if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "usb_strom") {
+            if tv && periferie_teraz == Some(true) && novinka(&nastavenie, "usb_strom") && !usb_strom_hybrid {
                 usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), true);
                 usb_strom_od = chlad::cas_spanku_usb_stromu(Path::new("/"));
                 usb_zbernica_od = chlad::cas_spanku_zbernice_usb(Path::new("/"));
@@ -3328,7 +3331,10 @@ pub fn spusti() {
                 if novinka(&nastavenie, "usb_strom") {
                     // R239: Odroid 27. 11. – USB kľúč za rozbočovačom VL817 sa pri štarte vôbec neohlásil; strom
                     // USB spal od 1,6 s. Rozbočovače smú spať až od 20. s (potom ich prebudí nové zariadenie).
-                    usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), p && usb_strom_po_starte);
+                    usb_strom = chlad::nastav_spanok_usb_stromu(
+                        Path::new("/"),
+                        p && usb_strom_po_starte && !usb_strom_hybrid,
+                    );
                     usb_strom_od = if p { chlad::cas_spanku_usb_stromu(Path::new("/")) } else { None };
                     usb_zbernica_od = if p { chlad::cas_spanku_zbernice_usb(Path::new("/")) } else { None };
                     usb_koren_od = if p { chlad::cas_spanku_korenov_usb(Path::new("/")) } else { None };
@@ -3696,12 +3702,24 @@ pub fn spusti() {
                         usb_spanok_od = None;
                         usb_nastavene = chlad::nastav_spanok_usb(Path::new("/"), false, USB_SPANOK_MS);
                     }
+                    // klávesnica, myš a ovládač USB nespia do konca hybridu (R191 – uspanie HID by ich odpojilo)
+                    usb_strom_hybrid = true;
+                    usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), false);
+                    hlas("hybrid: zariadenia USB (klávesnica, myš) bdia do konca hybridu (R191)");
                     // sieť naplno – zmena rýchlosti počas prehrávania by prerušila linku na 1–3 s
                     for r in supis.siet.iter().filter(|r| tv && !r.bezdrotove && r.spojenie == Some(true)) {
                         let _ = sys::ethernet_rychlost(&r.meno, 1000);
                     }
                 }
                 crate::hybrid::Krok::ObnovObrazovku => {
+                    usb_strom_hybrid = false;
+                    if tv
+                        && periferie_teraz == Some(true)
+                        && novinka(&nastavenie, "usb_strom")
+                        && usb_strom_po_starte
+                    {
+                        usb_strom = chlad::nastav_spanok_usb_stromu(Path::new("/"), true);
+                    }
                     displej = otvor_displej(tv, ciel_obrazu(&nastavenie), ostry_obraz(&nastavenie));
                     obraz_teraz = displej.as_ref().filter(|d| d.je_kms()).map(|_| ciel_obrazu(&nastavenie));
                     alr = SietPodlaPotreby::nova();
