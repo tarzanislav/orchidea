@@ -24,6 +24,8 @@ const CHLADNA: f64 = 60.0;
 const CAKANIE_NA_CHLAD: Duration = Duration::from_secs(300);
 /// Jeden beh najviac (pomalé zariadenie, 1080p jedným vláknom).
 const NAJDLHSI_BEH: Duration = Duration::from_secs(240);
+/// Varianty prednačítania (žiadosť B) len na chladnej doske – teplota čipu po ochladení najviac toľko °C.
+const VARIANTY_DO: f64 = 45.0;
 
 /// Výsledok jedného behu programu.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -530,6 +532,55 @@ fn meraj_hevc(
                 ));
                 for r in &b.profil {
                     pridaj(format!("    {r}"));
+                }
+                // Žiadosť B (#20, 30. 11. 2026 11:51): varianty prednačítania A/B priamo na Cortex-A53 – len RPi 3 B+,
+                // ktorá je v pokoji chladná (03 kovový chladič ~38 °C; 04 v plaste ~50 °C by pri 60 °C znižovala takt
+                // a varianty by čakali). Riadky VARIANT a VARIANT_SPOLU bez zmeny pre B.
+                let rpi3 = std::fs::read_to_string("/proc/device-tree/model")
+                    .is_ok_and(|m| m.contains("Raspberry Pi 3"));
+                if rpi3 && (meno.contains("tazky") || meno.contains("10b")) {
+                    match ochlad() {
+                        Some(t) if t <= VARIANTY_DO => {
+                            let b = spusti_beh(
+                                program,
+                                &[
+                                    "--vlakna".into(),
+                                    "6".into(),
+                                    "--varianty".into(),
+                                    "0,1,2,3,4".into(),
+                                    "--opakovani".into(),
+                                    "3".into(),
+                                    tok.to_string_lossy().to_string(),
+                                ],
+                                strop_behu,
+                            );
+                            let varianty: Vec<&String> =
+                                b.vystup.iter().filter(|r| r.starts_with("VARIANT")).collect();
+                            let spolu = varianty.iter().filter(|r| r.starts_with("VARIANT_SPOLU")).count();
+                            pridaj(format!(
+                                "{meno} varianty prednačítania (žiadosť B), 6 vl., štart {} °C: {}",
+                                cislo(&format!("{t:.1}")),
+                                if spolu > 0 {
+                                    format!("{spolu} variantov")
+                                } else {
+                                    format!(
+                                        "bez riadkov VARIANT_SPOLU ({})",
+                                        b.chyba
+                                            .as_deref()
+                                            .or(b.prerusene.as_deref())
+                                            .unwrap_or("program bez --varianty?")
+                                    )
+                                }
+                            ));
+                            for r in varianty {
+                                pridaj(format!("    {r}"));
+                            }
+                        }
+                        t => pridaj(format!(
+                            "{meno} varianty prednačítania (žiadosť B): vynechané – čip {} °C (> {VARIANTY_DO:.0} °C)",
+                            t.map_or("?".into(), |t| cislo(&format!("{t:.1}")))
+                        )),
+                    }
                 }
             }
         }
