@@ -236,6 +236,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(meno: *const u16) -> isize;
+    fn GetDriveTypeW(koren: *const u16) -> u32;
     fn GetUserDefaultUILanguage() -> u16;
     fn GetConsoleProcessList(zoznam: *mut u32, pocet: u32) -> u32;
     fn FreeConsole() -> i32;
@@ -324,6 +325,8 @@ const ID_UPLNE: i32 = 127;
 const ID_SUCET: i32 = 128;
 /// A11: rola karty – server zberača meraní (RPi č. 7).
 const ID_ZBERAC: i32 = 129;
+/// Pripraviť hybrid: súkromné doplnky z priečinka DOPLNKY a HYBRID.TXT na pripojenú kartu (vlastník 30. 11. 2026).
+const ID_HYBRID: i32 = 130;
 
 const SIRKA: i32 = 600;
 const VYSKA: i32 = 600;
@@ -360,6 +363,7 @@ const VSETKY: &[i32] = &[
     ID_JAZYK,
     ID_ZBERAC,
     ID_ZAPIS,
+    ID_HYBRID,
     ID_PRIEBEH,
     ID_STAV,
     ID_PATA,
@@ -400,7 +404,8 @@ const ROZLOZENIE: &[(i32, i32, i32, i32, i32)] = &[
     (214, 24, 394, 120, 24),
     (ID_JAZYK, 150, 390, 220, 200),
     (ID_ZBERAC, 386, 392, 190, 24),
-    (ID_ZAPIS, 24, 438, 552, 46),
+    (ID_ZAPIS, 24, 438, 396, 46),
+    (ID_HYBRID, 428, 438, 148, 46),
     (ID_PRIEBEH, 24, 496, 552, 12),
     (ID_STAV, 24, 516, 552, 44),
     (ID_PATA, 24, 568, 430, 22),
@@ -1135,6 +1140,40 @@ fn priprav_rozsirenu(s: &Stav) -> Result<(Praca, String), String> {
     }
 }
 
+/// Tlačidlo „Pripraviť hybrid“: súkromné doplnky z priečinka DOPLNKY vedľa Zapisovača a HYBRID.TXT na pripojenú
+/// kartu ORCHIDEA s hybridom (`hybrid_karta`). Disky sa hľadajú medzi vymeniteľnými a pevnými (čítačky kariet).
+fn klik_hybrid(hwnd: Hwnd) {
+    if s_stavom(|s| s.pracuje).unwrap_or(false) {
+        return;
+    }
+    let doplnky = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(crate::hybrid_karta::DOPLNKY)))
+        .unwrap_or_else(|| PathBuf::from(crate::hybrid_karta::DOPLNKY));
+    let _ = std::fs::create_dir_all(&doplnky);
+    let korene: Vec<PathBuf> = (b'C'..=b'Z')
+        .map(|p| format!("{}:\\", p as char))
+        .filter(|r| {
+            let k = w(r);
+            // SAFETY: k je reťazec ukončený nulou.
+            matches!(unsafe { GetDriveTypeW(k.as_ptr()) }, 2 | 3)
+        })
+        .map(PathBuf::from)
+        .collect();
+    nastav_text(prvok(hwnd, ID_STAV), "Pripravujem hybrid – kopírujem súkromné doplnky na kartu…");
+    match crate::hybrid_karta::priprav(&korene, &doplnky) {
+        Ok(p) => {
+            let t = crate::hybrid_karta::popis(&p);
+            nastav_text(prvok(hwnd, ID_STAV), &t);
+            sprava(hwnd, &t, MB_ICONINFORMATION);
+        }
+        Err(e) => {
+            nastav_text(prvok(hwnd, ID_STAV), e.lines().next().unwrap_or(&e));
+            sprava(hwnd, &e, MB_ICONWARNING);
+        }
+    }
+}
+
 fn klik_zapis(hwnd: Hwnd) {
     // ak práca beží, tlačidlo zápis ruší
     let pracuje = s_stavom(|s| s.pracuje).unwrap_or(false);
@@ -1397,6 +1436,7 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                     s_stavom(nacitaj_disky);
                 }
                 (ID_ZAPIS, 0) => klik_zapis(hwnd),
+                (ID_HYBRID, 0) => klik_hybrid(hwnd),
                 _ => {}
             }
             0
@@ -1717,6 +1757,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         SendMessageW(jazyk, CB_SETCURSEL, predvoleny, 0);
         prvok_novy(hwnd, "BUTTON", "Server zberača meraní", WS_TABSTOP | BS_AUTOCHECKBOX, 0, ID_ZBERAC);
         prvok_novy(hwnd, "BUTTON", "Zapísať", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, ID_ZAPIS);
+        prvok_novy(hwnd, "BUTTON", "Pripraviť hybrid", WS_TABSTOP, 0, ID_HYBRID);
         let pb = prvok_novy(hwnd, "msctls_progress32", "", 0, 0, ID_PRIEBEH);
         SendMessageW(pb, PBM_SETRANGE32, 0, 1000);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_STAV);

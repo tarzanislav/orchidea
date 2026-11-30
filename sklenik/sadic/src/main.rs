@@ -28,6 +28,9 @@ mod fat32;
 mod formatuj;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hfsplus;
+/// „Pripraviť hybrid“ – súkromné doplnky a HYBRID.TXT na kartu jedným kliknutím (vlastník 30. 11. 2026).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod hybrid_karta;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod iso;
 #[cfg_attr(not(windows), allow(dead_code))]
