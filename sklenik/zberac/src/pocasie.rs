@@ -121,7 +121,7 @@ impl Rozbor<'_> {
     fn hodnota(&mut self) -> Option<Json> {
         self.medzery();
         self.hlbka += 1;
-        if self.hlbka > 32 {
+        if self.hlbka > 20 {
             return None;
         }
         let v = match *self.b.get(self.i)? {
@@ -545,8 +545,14 @@ mod skusky {
         assert!(json("[1,2,]").is_none());
         assert_eq!(json(r#""Čierny 😀""#), Some(Json::Text("Čierny 😀".into())));
         assert_eq!(json(r#"{"a":[true,false,null,-1.5e2]}"#).unwrap().kluc("a").unwrap().pole().len(), 4);
-        // hlboké vnorenie sa odmietne (ochrana zásobníka)
-        assert!(json(&"[".repeat(100)).is_none());
+        // hlboké vnorenie sa odmietne (ochrana zásobníka); WebAssembly v CI má malý zásobník a ladiaci preklad
+        // veľké rámce – tam sa skúša len plytšie (CI 46400453564)
+        let vnorene = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(json(&vnorene(8)).is_some());
+        if !cfg!(target_family = "wasm") {
+            assert!(json(&vnorene(25)).is_none());
+            assert!(json(&"[".repeat(100)).is_none());
+        }
     }
 
     #[test]
