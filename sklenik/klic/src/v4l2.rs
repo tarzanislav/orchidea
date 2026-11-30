@@ -224,6 +224,8 @@ pub const fn fourcc(k: &[u8; 4]) -> u32 {
 pub const H264: u32 = fourcc(b"H264");
 pub const HEVC: u32 = fourcc(b"HEVC");
 pub const NV12M: u32 = fourcc(b"NM12");
+/// NV12 v jednej rovine (farba hneď za jasom).
+pub const NV12: u32 = fourcc(b"NV12");
 
 /// Kód formátu ako text (napr. „H264“, „VP90“).
 pub fn nazov(f: u32) -> String {
@@ -430,6 +432,23 @@ fn format(fd: i32, typ: u32) -> io::Result<Format> {
     let mut f = Format { typ, _vypln: 0, mp: FormatObrazu::default(), zvysok: [0; 8] };
     sys::ioctl_struct(fd, G_FMT, &mut f)?;
     Ok(f)
+}
+
+/// Snímky dekodéra v NV12, ktoré obrazovka zobrazí bez kópie: najprv dve roviny (NV12M – meson-vdec), potom jedna
+/// rovina (NV12 – bcm2835-codec NV12M nevie a ponechal by si YU12; RPi 3 B+ 30. 11. 2026: „dekodér dáva YU12 –
+/// obrazovka chce NV12“). Vráti formát, ktorý dekodér prijal (ak ani jeden, jeho vlastný).
+fn nastav_nv12(fd: i32, sirka: u32, vyska: u32) -> io::Result<Format> {
+    for (fourcc, rovin) in [(NV12M, 2), (NV12, 1)] {
+        let mut f = Format { typ: VYSTUP, _vypln: 0, mp: FormatObrazu::default(), zvysok: [0; 8] };
+        f.mp.sirka = sirka;
+        f.mp.vyska = vyska;
+        f.mp.fourcc = fourcc;
+        f.mp.pocet_rovin = rovin;
+        if sys::ioctl_struct(fd, S_FMT, &mut f).is_ok() && f.mp.fourcc == fourcc {
+            return Ok(f);
+        }
+    }
+    format(fd, VYSTUP)
 }
 
 /// Výsledok skúšky dekodéra.
@@ -959,12 +978,7 @@ impl PrudDekodera {
         if f.mp.fourcc != fourcc {
             return Err(io::Error::other(format!("dekodér neprijal tok {}", nazov(fourcc))));
         }
-        let mut f = Format { typ: VYSTUP, _vypln: 0, mp: FormatObrazu::default(), zvysok: [0; 8] };
-        f.mp.sirka = sirka;
-        f.mp.vyska = vyska;
-        f.mp.fourcc = NV12M;
-        f.mp.pocet_rovin = 2;
-        sys::ioctl_struct(fd, S_FMT, &mut f)?;
+        nastav_nv12(fd, sirka, vyska)?;
         for typ in [UDALOST_ZMENA_ZDROJA, UDALOST_EOS] {
             let mut o = Odber { typ, ..Default::default() };
             sys::ioctl_struct(fd, SUBSCRIBE_EVENT, &mut o)?;
@@ -1094,7 +1108,11 @@ impl PrudDekodera {
             let _ = prud(fd, VYSTUP, false);
             let _ = ziadaj(fd, VYSTUP, 0);
         }
-        let f = format(fd, VYSTUP)?;
+        let mut f = format(fd, VYSTUP)?;
+        if f.mp.fourcc != NV12M && f.mp.fourcc != NV12 {
+            // po zmene zdroja niektoré dekodéry (bcm2835-codec) vrátia predvolený formát – znova NV12 v novom rozmere
+            f = nastav_nv12(fd, f.mp.sirka, f.mp.vyska)?;
+        }
         let mut min = Ovladanie { id: MIN_BUFFROV_VYSTUPU, hodnota: 0 };
         let min = if sys::ioctl_struct(fd, G_CTRL, &mut min).is_ok() { min.hodnota.max(1) as u32 } else { 2 };
         let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))?;

@@ -23,7 +23,7 @@
 //! ```text
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
-//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> stav=ok|chyba
+//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
 
@@ -74,6 +74,9 @@ pub struct Vysledok {
     pub zahodenych: u64,
     pub obnoveni: u64,
     pub bez_snimky: u64,
+    /// Z `zahodenych`: dekodér vrátil snímku s časovou značkou, ktorá už čaká alebo je na obrazovke (X96 30. 11.:
+    /// zahodených ≈ obnovení bez snímky – hypotéza: meson-vdec opakuje značku, iná snímka potom chýba).
+    pub dvojitych: u64,
 }
 
 impl Vysledok {
@@ -82,7 +85,7 @@ impl Vysledok {
         format!(
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
              opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
-             zahodenych={} obnoveni={} bez_snimky={} stav={stav}",
+             zahodenych={} obnoveni={} bez_snimky={} dvojitych={} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -100,6 +103,7 @@ impl Vysledok {
             self.zahodenych,
             self.obnoveni,
             self.bez_snimky,
+            self.dvojitych,
         )
     }
 }
@@ -494,6 +498,9 @@ fn slucka(
                         }
                         PrijatieSnimky::Zahod => {
                             v.zahodenych += 1;
+                            if drzane.contains_key(&id) {
+                                v.dvojitych += 1;
+                            }
                             d.vrat(index).map_err(|e| format!("dekodér: {e}"))?
                         }
                     }
@@ -804,7 +811,7 @@ fn spusti_prehravac() -> std::io::Result<Prehravac> {
 }
 
 /// Štvorznak NV12 v jednej rovine (bcm2835-codec).
-const NV12_V4L2: u32 = v4l2::fourcc(b"NV12");
+const NV12_V4L2: u32 = v4l2::NV12;
 
 #[cfg(test)]
 mod skusky {
@@ -828,7 +835,7 @@ mod skusky {
             v.riadok("ok"),
             "FILM_VYSLEDOK cas_s=20.0 prvy_obraz_ms=180 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 \
              opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 \
-             zahodenych=0 obnoveni=0 bez_snimky=0 stav=ok"
+             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
