@@ -906,88 +906,141 @@ fn obrat(v: int32x4_t) -> int32x4_t {
     }
 }
 
-/// 1D transformácia 4 bodov s bázami `b`: Σ_k c(k) · b[k][0 … 3] pre k < `pocet` (≥ 1).
+/// `acc[l] += b · c[l]` pre dráhy l < L (SMLAL s prvkom vektora – koeficienty L stĺpcov alebo riadkov naraz
+/// v jednom vektore, bez presunu každého koeficientu z celočíselného registra).
 #[inline(always)]
-fn tr4(b: &[[i16; 4]; 4], c: &impl Fn(usize) -> i16, pocet: usize) -> int32x4_t {
+fn mac_l<const L: usize>(acc: &mut [int32x4_t; L], b: int16x4_t, c: int16x4_t) {
     // SAFETY: len aritmetika v registroch.
     unsafe {
-        let mut s = vmull_n_s16(baza4(&b[0]), c(0));
-        for k in 1..pocet.min(4) {
-            s = vmlal_n_s16(s, baza4(&b[k]), c(k));
+        for (l, a) in acc.iter_mut().enumerate() {
+            *a = match l {
+                0 => vmlal_lane_s16::<0>(*a, b, c),
+                1 => vmlal_lane_s16::<1>(*a, b, c),
+                2 => vmlal_lane_s16::<2>(*a, b, c),
+                _ => vmlal_lane_s16::<3>(*a, b, c),
+            };
         }
-        s
     }
 }
 
-/// 1D DCT 8 bodov (polohy 0 … 7 vo `v[0]`, `v[1]`): párne koeficienty → DCT 4, nepárne s bázami 4 · (2m + 1),
-/// motýlik ako v `transformacia` (súčty v i32 ako tam – výsledok je bitovo rovnaký).
+/// Sú koeficienty všetkých L dráh nulové?
 #[inline(always)]
-fn dct8(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+fn nulove<const L: usize>(c: int16x4_t) -> bool {
+    // SAFETY: len aritmetika v registroch.
+    let v = unsafe { vget_lane_u64::<0>(vreinterpret_u64_s16(c)) };
+    v & (u64::MAX >> (64 - 16 * L)) == 0
+}
+
+/// 1D transformácia 4 bodov s bázami `b` pre L dráh: Σ_k c(k)[l] · b[k][0 … 3] pre k < `pocet` (≥ 1).
+#[inline(always)]
+fn tr4<const L: usize>(b: &[[i16; 4]; 4], c: &impl Fn(usize) -> int16x4_t, pocet: usize) -> [int32x4_t; L] {
+    // SAFETY: len aritmetika v registroch.
+    let mut s = [unsafe { vdupq_n_s32(0) }; L];
+    for k in 0..pocet.min(4) {
+        mac_l(&mut s, baza4(&b[k]), c(k));
+    }
+    s
+}
+
+/// 1D DCT 8 bodov pre L dráh (polohy 0 … 7 vo `v[l][0]`, `v[l][1]`): párne koeficienty → DCT 4, nepárne
+/// s bázami 4 · (2m + 1), motýlik ako v `transformacia` (súčty v i32 ako tam – výsledok je bitovo rovnaký).
+#[inline(always)]
+fn dct8<const L: usize>(c: &impl Fn(usize) -> int16x4_t, pocet: usize, v: &mut [[int32x4_t; 8]; L]) {
     // SAFETY: len aritmetika v registroch.
     unsafe {
-        let e = tr4(&BAZY_DCT4, &|k| c(2 * k), pocet.div_ceil(2));
-        let mut o = vdupq_n_s32(0);
+        let e = tr4::<L>(&BAZY_DCT4, &|k| c(2 * k), pocet.div_ceil(2));
+        let mut o = [vdupq_n_s32(0); L];
         for m in 0..pocet / 2 {
-            o = vmlal_n_s16(o, baza4(&NEPARNE_8[m]), c(2 * m + 1));
+            mac_l(&mut o, baza4(&NEPARNE_8[m]), c(2 * m + 1));
         }
-        v[0] = vaddq_s32(e, o);
-        v[1] = obrat(vsubq_s32(e, o));
+        for l in 0..L {
+            v[l][0] = vaddq_s32(e[l], o[l]);
+            v[l][1] = obrat(vsubq_s32(e[l], o[l]));
+        }
     }
 }
 
-/// 1D DCT 16 bodov (`v[0 … 3]`); nulový nepárny koeficient sa preskočí.
+/// 1D DCT 16 bodov pre L dráh (`v[l][0 … 3]`); nulové nepárne koeficienty (všetkých dráh) sa preskočia.
 #[inline(always)]
-fn dct16(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+fn dct16<const L: usize>(c: &impl Fn(usize) -> int16x4_t, pocet: usize, v: &mut [[int32x4_t; 8]; L]) {
     // SAFETY: len aritmetika v registroch.
     unsafe {
-        let mut e = [vdupq_n_s32(0); 8];
-        dct8(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
-        let (mut o0, mut o1) = (vdupq_n_s32(0), vdupq_n_s32(0));
+        let mut e = [[vdupq_n_s32(0); 8]; L];
+        dct8::<L>(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
+        let (mut o0, mut o1) = ([vdupq_n_s32(0); L], [vdupq_n_s32(0); L]);
         for m in 0..pocet / 2 {
             let k = c(2 * m + 1);
-            if k != 0 {
-                o0 = vmlal_n_s16(o0, baza4(&NEPARNE_16[m][0..]), k);
-                o1 = vmlal_n_s16(o1, baza4(&NEPARNE_16[m][4..]), k);
+            if !nulove::<L>(k) {
+                mac_l(&mut o0, baza4(&NEPARNE_16[m][0..]), k);
+                mac_l(&mut o1, baza4(&NEPARNE_16[m][4..]), k);
             }
         }
-        v[0] = vaddq_s32(e[0], o0);
-        v[1] = vaddq_s32(e[1], o1);
-        v[2] = obrat(vsubq_s32(e[1], o1));
-        v[3] = obrat(vsubq_s32(e[0], o0));
+        for l in 0..L {
+            v[l][0] = vaddq_s32(e[l][0], o0[l]);
+            v[l][1] = vaddq_s32(e[l][1], o1[l]);
+            v[l][2] = obrat(vsubq_s32(e[l][1], o1[l]));
+            v[l][3] = obrat(vsubq_s32(e[l][0], o0[l]));
+        }
     }
 }
 
-/// 1D DCT 32 bodov (`v[0 … 7]`); nulový nepárny koeficient sa preskočí.
+/// 1D DCT 32 bodov pre L dráh (`v[l][0 … 7]`); nulové nepárne koeficienty (všetkých dráh) sa preskočia.
 #[inline(always)]
-fn dct32(c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+fn dct32<const L: usize>(c: &impl Fn(usize) -> int16x4_t, pocet: usize, v: &mut [[int32x4_t; 8]; L]) {
     // SAFETY: len aritmetika v registroch.
     unsafe {
-        let mut e = [vdupq_n_s32(0); 8];
-        dct16(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
-        let mut o = [vdupq_n_s32(0); 4];
+        let mut e = [[vdupq_n_s32(0); 8]; L];
+        dct16::<L>(&|k| c(2 * k), pocet.div_ceil(2), &mut e);
+        let mut o = [[vdupq_n_s32(0); L]; 4];
         for m in 0..pocet / 2 {
             let k = c(2 * m + 1);
-            if k != 0 {
-                for j in 0..4 {
-                    o[j] = vmlal_n_s16(o[j], baza4(&NEPARNE_32[m][4 * j..]), k);
+            if !nulove::<L>(k) {
+                for (j, oj) in o.iter_mut().enumerate() {
+                    mac_l(oj, baza4(&NEPARNE_32[m][4 * j..]), k);
                 }
             }
         }
-        for j in 0..4 {
-            v[j] = vaddq_s32(e[j], o[j]);
-            v[7 - j] = obrat(vsubq_s32(e[j], o[j]));
+        for l in 0..L {
+            for j in 0..4 {
+                v[l][j] = vaddq_s32(e[l][j], o[j][l]);
+                v[l][7 - j] = obrat(vsubq_s32(e[l][j], o[j][l]));
+            }
         }
     }
 }
 
-/// 1D transformácia N bodov (DST len pre N = 4) do `v[0 … N/4 − 1]`.
+/// 1D transformácia N bodov (DST len pre N = 4) pre L dráh do `v[l][0 … N/4 − 1]`.
 #[inline(always)]
-fn tr_1d<const N: usize>(dst: bool, c: &impl Fn(usize) -> i16, pocet: usize, v: &mut [int32x4_t; 8]) {
+fn tr_1d<const N: usize, const L: usize>(
+    dst: bool,
+    c: &impl Fn(usize) -> int16x4_t,
+    pocet: usize,
+    v: &mut [[int32x4_t; 8]; L],
+) {
     match N {
-        4 => v[0] = tr4(if dst { &BAZY_DST4 } else { &BAZY_DCT4 }, c, pocet),
-        8 => dct8(c, pocet, v),
-        16 => dct16(c, pocet, v),
-        _ => dct32(c, pocet, v),
+        4 => {
+            let s = tr4::<L>(if dst { &BAZY_DST4 } else { &BAZY_DCT4 }, c, pocet);
+            for l in 0..L {
+                v[l][0] = s[l];
+            }
+        }
+        8 => dct8::<L>(c, pocet, v),
+        16 => dct16::<L>(c, pocet, v),
+        _ => dct32::<L>(c, pocet, v),
+    }
+}
+
+/// L susedných i16 od `z[0]` ako dráhy vektora (ostatné dráhy 0); `z` má aspoň L prvkov.
+#[inline(always)]
+fn nacitaj_l<const L: usize>(z: &[i16]) -> int16x4_t {
+    assert!(z.len() >= L);
+    // SAFETY: z má aspoň L prvkov; pri L < 4 sa číta len L prvkov.
+    unsafe {
+        match L {
+            4 => vld1_s16(z.as_ptr()),
+            2 => vld1_lane_s16::<1>(z.as_ptr().add(1), vld1_lane_s16::<0>(z.as_ptr(), vdup_n_s16(0))),
+            _ => vld1_lane_s16::<0>(z.as_ptr(), vdup_n_s16(0)),
+        }
     }
 }
 
@@ -1027,9 +1080,10 @@ fn pripocitaj<const N: usize>(riadok: &mut [Vzorka], r: &[int16x4_t; 8]) {
     }
 }
 
-/// Blok N × N (ako `transformacia::rekonstruuj_tb_skalarne`).
+/// Blok N × N (ako `transformacia::rekonstruuj_tb_skalarne`); L stĺpcov (1. stupeň) a L riadkov (2. stupeň)
+/// naraz – pri N = 32 dva (registre: 2 × 8 výsledkov + 4 × 2 nepárnych súčtov).
 #[inline(always)]
-fn rekonstruuj_n<const N: usize>(
+fn rekonstruuj_n<const N: usize, const L: usize>(
     d: &[i16],
     dst: bool,
     max_x: usize,
@@ -1040,33 +1094,40 @@ fn rekonstruuj_n<const N: usize>(
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         assert!(d.len() >= N * N && max_x < N && max_y < N && ciel.len() >= (N - 1) * krok + N);
-        let mut v = [vdupq_n_s32(0); 8];
+        assert!(N.is_multiple_of(L));
         if !dst && max_y == 0 {
             // len prvý riadok koeficientov: všetky riadky g sú rovnaké, g[x] = Clip3((64 · d[x] + 64) >> 7),
             // teda aj rezíduá všetkých riadkov
-            let g = |k: usize| ((64 * i32::from(d[k]) + 64) >> 7).clamp(-32768, 32767) as i16;
-            tr_1d::<N>(false, &g, max_x + 1, &mut v);
-            let r = rezidua_riadka::<N>(&v);
+            let g = |k: usize| vdup_n_s16(((64 * i32::from(d[k]) + 64) >> 7).clamp(-32768, 32767) as i16);
+            let mut v = [[vdupq_n_s32(0); 8]; 1];
+            tr_1d::<N, 1>(false, &g, max_x + 1, &mut v);
+            let r = rezidua_riadka::<N>(&v[0]);
             for y in 0..N {
                 pripocitaj::<N>(&mut ciel[y * krok..], &r);
             }
             return;
         }
-        // 1. stupeň: stĺpce x ≤ max_x (vstup d[k][x] = d[k · N + x]), (e + 64) >> 7 s orezaním (SQRSHRN #7),
-        // uložené transponovane: gt[x][y]
+        let mut v = [[vdupq_n_s32(0); 8]; L];
+        // 1. stupeň: stĺpce x0 … x0 + L − 1 (koeficient k = d[k · N + x0 …] – L dráh jedným načítaním),
+        // (e + 64) >> 7 s orezaním (SQRSHRN #7), uložené transponovane: gt[x][y]; stĺpce za max_x v poslednej
+        // skupine majú nulové koeficienty (g = 0), druhý stupeň ich nečíta
         let mut gt = [[0i16; N]; N];
-        for x in 0..=max_x {
-            tr_1d::<N>(dst, &|k| d[k * N + x], max_y + 1, &mut v);
-            for j in 0..N / 4 {
-                let ciel_g = &mut gt[x][4 * j..4 * j + 4];
-                // SAFETY: ciel_g má 4 prvky.
-                unsafe { vst1_s16(ciel_g.as_mut_ptr(), vqrshrn_n_s32::<7>(v[j])) };
+        for x0 in (0..=max_x).step_by(L) {
+            tr_1d::<N, L>(dst, &|k| nacitaj_l::<L>(&d[k * N + x0..]), max_y + 1, &mut v);
+            for l in 0..L {
+                for j in 0..N / 4 {
+                    let ciel_g = &mut gt[x0 + l][4 * j..4 * j + 4];
+                    // SAFETY: ciel_g má 4 prvky.
+                    unsafe { vst1_s16(ciel_g.as_mut_ptr(), vqrshrn_n_s32::<7>(v[l][j])) };
+                }
             }
         }
-        // 2. stupeň: riadky y (vstup g[y][k] = gt[k][y], k ≤ max_x) a pripočítanie k predikcii
-        for y in 0..N {
-            tr_1d::<N>(dst, &|k| gt[k][y], max_x + 1, &mut v);
-            pripocitaj::<N>(&mut ciel[y * krok..], &rezidua_riadka::<N>(&v));
+        // 2. stupeň: riadky y0 … y0 + L − 1 (koeficient k = gt[k][y0 …], k ≤ max_x) a pripočítanie k predikcii
+        for y0 in (0..N).step_by(L) {
+            tr_1d::<N, L>(dst, &|k| nacitaj_l::<L>(&gt[k][y0..]), max_x + 1, &mut v);
+            for l in 0..L {
+                pripocitaj::<N>(&mut ciel[(y0 + l) * krok..], &rezidua_riadka::<N>(&v[l]));
+            }
         }
     }
 }
@@ -1086,10 +1147,10 @@ pub fn rekonstruuj_tb(
     krok: usize,
 ) {
     match log2_n {
-        2 => rekonstruuj_n::<4>(d, dst, max_x, max_y, ciel, krok),
-        3 => rekonstruuj_n::<8>(d, false, max_x, max_y, ciel, krok),
-        4 => rekonstruuj_n::<16>(d, false, max_x, max_y, ciel, krok),
-        _ => rekonstruuj_n::<32>(d, false, max_x, max_y, ciel, krok),
+        2 => rekonstruuj_n::<4, 4>(d, dst, max_x, max_y, ciel, krok),
+        3 => rekonstruuj_n::<8, 4>(d, false, max_x, max_y, ciel, krok),
+        4 => rekonstruuj_n::<16, 4>(d, false, max_x, max_y, ciel, krok),
+        _ => rekonstruuj_n::<32, 2>(d, false, max_x, max_y, ciel, krok),
     }
 }
 
