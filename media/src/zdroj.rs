@@ -17,6 +17,15 @@ pub trait ZdrojBajtov: std::fmt::Debug {
     /// Prečíta najviac `ciel.len()` bajtov od `pozicia`; vráti počet prečítaných (0 = koniec alebo za koncom).
     fn citaj_na(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<usize>;
 
+    /// Zdroj ešte rastie (živý prúd, [`crate::zivy::ZivyZdroj`]): `dlzka()` je len doteraz prijatá časť a koniec
+    /// údajov neznamená koniec prúdu. Súbor a pamäť: `false`.
+    fn rastie(&self) -> bool {
+        false
+    }
+
+    /// Čítačka už nebude čítať pred polohou `pozicia` – živý zdroj môže uvoľniť pamäť (súbor nič nerobí).
+    fn uvolni_pred(&self, _pozicia: u64) {}
+
     /// Prečíta presne `ciel.len()` bajtov od `pozicia`, inak chyba (skrátený súbor).
     fn citaj_presne(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<()> {
         let mut hotovo = 0;
@@ -57,6 +66,12 @@ impl<Z: ZdrojBajtov + ?Sized> ZdrojBajtov for std::sync::Arc<Z> {
     }
     fn citaj_na(&self, pozicia: u64, ciel: &mut [u8]) -> Vysledok<usize> {
         (**self).citaj_na(pozicia, ciel)
+    }
+    fn rastie(&self) -> bool {
+        (**self).rastie()
+    }
+    fn uvolni_pred(&self, pozicia: u64) {
+        (**self).uvolni_pred(pozicia)
     }
 }
 

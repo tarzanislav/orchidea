@@ -126,8 +126,15 @@ pub trait Kontajner: std::fmt::Debug {
     /// Trvanie v ns, ak je známe.
     fn trvanie_ns(&self) -> Option<i64>;
 
-    /// Ďalší paket v poradí súboru (prekladané stopy); `None` = koniec.
+    /// Ďalší paket v poradí súboru (prekladané stopy); `None` = koniec – pri živom prúde môže znamenať aj
+    /// „zatiaľ nič“, rozlíši to [`Kontajner::caka_na_udaje`].
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>>;
+
+    /// Posledné `None` z [`Kontajner::dalsi_paket`] nie je koniec: živý prúd čaká na ďalšie údaje zo siete
+    /// ([`crate::zivy::ZivyZdroj`]). Súbor vždy `false`.
+    fn caka_na_udaje(&self) -> bool {
+        false
+    }
 
     /// Posun na čas v ns (časová os média); vráti čas prvého kľúčového paketu, od ktorého čítanie pokračuje.
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64>;
@@ -135,6 +142,25 @@ pub trait Kontajner: std::fmt::Debug {
     /// Značky súboru (názov, interpret, album, ReplayGain …), ak ich formát má a súbor ich obsahuje.
     fn znacky(&self) -> Option<&crate::znacky::Znacky> {
         None
+    }
+}
+
+/// Otvorí **živý prúd** zo siete (IPTV, D5) podľa obsahu doteraz prijatých údajov. Podporovaný je MPEG-TS
+/// (súvislý prúd aj segmenty HLS za sebou); iný formát → chyba `Chybajuce`. Otvoriť, keď je v okne aspoň
+/// ≈ 1 MiB ([`crate::zivy::ZivyZdroj::v_okne`]) alebo prúd skončil.
+pub fn otvor_zivy(
+    zdroj: std::sync::Arc<crate::zivy::ZivyZdroj>,
+    limity: Limity,
+) -> Vysledok<Box<dyn Kontajner>> {
+    let mut zaciatok = vec![0u8; 1024];
+    let n = zdroj.citaj_na(zdroj.dlzka().saturating_sub(zdroj.v_okne() as u64), &mut zaciatok)?;
+    zaciatok.truncate(n);
+    match rozpoznaj(&zaciatok) {
+        Some(FormatKontajnera::MpegTs { .. }) => Ok(Box::new(crate::ts::Ts::otvor_zivy(zdroj, limity)?)),
+        Some(f) => {
+            Err(Chyba::Chybajuce(format!("živý prúd vo formáte {} zatiaľ nie je podporovaný", f.meno())))
+        }
+        None => Err(Chyba::PoskodeneData("živý prúd: neznámy formát (nie MPEG-TS)".into())),
     }
 }
 

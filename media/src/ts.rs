@@ -324,11 +324,31 @@ pub struct Ts<Z> {
     prvy_pts: Option<i64>,
     trvanie_ns: Option<i64>,
     skoncene: bool,
+    /// Živý prúd ([`Ts::otvor_zivy`]): koniec údajov = čakať, bez trvania a posunu.
+    zivy: bool,
+    /// Živý prúd po otvorení – prečítané údaje sa uvoľňujú v zdroji.
+    uvolnovat: bool,
+    /// Poloha, po ktorú sa naposledy uvoľnilo.
+    uvolnene: u64,
 }
 
 impl<Z: ZdrojBajtov> Ts<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<Ts<Z>> {
-        let c = Citac::novy(zdroj, Citac::<Z>::PREDVOLENA_DAVKA);
+        Ts::otvor_s(zdroj, limity, false)
+    }
+
+    /// Otvorí **živý prúd** (IPTV cez HTTP, segmenty HLS za sebou – [`crate::zivy::ZivyZdroj`]): PAT a PMT
+    /// a parametre stôp sa zistia z údajov, ktoré už prišli (KLÍČ má otvoriť, keď je v okne aspoň ≈ 1 MiB alebo
+    /// prúd skončil); trvanie nie je, posun nejde. Koniec doterajších údajov nie je koniec prúdu –
+    /// [`Kontajner::dalsi_paket`] vráti `None` a [`Kontajner::caka_na_udaje`] `true`, kým zdroj rastie.
+    pub fn otvor_zivy(zdroj: Z, limity: Limity) -> Vysledok<Ts<Z>> {
+        Ts::otvor_s(zdroj, limity, true)
+    }
+
+    fn otvor_s(zdroj: Z, limity: Limity, zivy: bool) -> Vysledok<Ts<Z>> {
+        // živý prúd: malé dávky – okno rastie po kúskoch zo siete
+        let davka = if zivy { 64 << 10 } else { Citac::<Z>::PREDVOLENA_DAVKA };
+        let c = Citac::novy(zdroj, davka);
         let koniec = c.dlzka();
         let mut t = Ts {
             c,
@@ -346,11 +366,18 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             prvy_pts: None,
             trvanie_ns: None,
             skoncene: false,
+            zivy,
+            uvolnovat: false,
+            uvolnene: 0,
         };
         t.zisti_velkost()?;
         t.nacitaj_psi()?;
         t.skusobne_citanie()?;
-        t.zisti_trvanie()?;
+        if zivy {
+            t.uvolnovat = true;
+        } else {
+            t.zisti_trvanie()?;
+        }
         Ok(t)
     }
 
@@ -377,6 +404,9 @@ impl<Z: ZdrojBajtov> Ts<Z> {
     /// synchronizačné bajty za sebou a označí prerušenie všetkých stôp.
     fn dalsi_ts(&mut self) -> Vysledok<Option<u64>> {
         let v = self.velkost as usize;
+        if self.zivy {
+            self.koniec = self.c.dlzka();
+        }
         loop {
             if self.p.saturating_add(self.velkost) > self.koniec {
                 return Ok(None);
@@ -1093,7 +1123,22 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
                 return Ok(None);
             }
             match self.dalsi_ts()? {
-                Some(poz) => self.spracuj_ts(poz)?,
+                Some(poz) => {
+                    self.spracuj_ts(poz)?;
+                    // živý prúd: prečítané uvoľniť po 64 KiB (rezerva dvoch paketov – dalsi_ts číta aj ďalší)
+                    if self.uvolnovat && self.p >= self.uvolnene + (64 << 10) {
+                        self.uvolnene = self.p.saturating_sub(2 * self.velkost);
+                        self.c.zdroj().uvolni_pred(self.uvolnene);
+                    }
+                }
+                None if self.zivy && self.c.zdroj().rastie() => {
+                    // čaká na údaje zo siete; všetko prečítané sa uvoľní, aby sa okno nezaplnilo
+                    if self.uvolnovat {
+                        self.uvolnene = self.p.saturating_sub(2 * self.velkost);
+                        self.c.zdroj().uvolni_pred(self.uvolnene);
+                    }
+                    return Ok(None);
+                }
                 None => {
                     for i in 0..self.stopy.len() {
                         self.dokonci_pes(i)?;
@@ -1107,7 +1152,14 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
         }
     }
 
+    fn caka_na_udaje(&self) -> bool {
+        self.zivy && !self.skoncene && self.fronta.is_empty() && self.c.zdroj().rastie()
+    }
+
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        if self.zivy {
+            return Err(Chyba::Chybajuce("živý prúd MPEG-TS – posun v čase nie je možný".into()));
+        }
         let predbeh = match sposob {
             Posun::KlucovyPred => 0,
             Posun::Presny => self.stopy.iter().map(|s| s.predbeh_posunu_ns).max().unwrap_or(0),

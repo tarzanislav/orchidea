@@ -129,6 +129,8 @@ pub struct StavPrehravania {
     pub chybnych_paketov_videa: u64,
     /// Snímky, ktoré dekodér vrátil s neznámou časovou značkou (pred posunom) – uvoľnené.
     pub neznamych_snimok: u64,
+    /// Živý prúd čaká na údaje zo siete (na zobrazenie „načítava sa“ v LÝRE).
+    pub caka_na_udaje: bool,
 }
 
 /// Výsledok posunu.
@@ -369,7 +371,8 @@ impl Prehravanie {
                 return Ok(());
             }
             let Some(p) = self.k.dalsi_paket()? else {
-                self.koniec_suboru = true;
+                // živý prúd bez nových údajov nie je koniec – pokračuje sa pri ďalšej udalosti (nečaká sa)
+                self.koniec_suboru = !self.k.caka_na_udaje();
                 return Ok(());
             };
             if let Some(v) = self.video.as_mut().filter(|v| v.index == p.stopa) {
@@ -597,6 +600,7 @@ impl Prehravanie {
         s.pauza = self.pauza;
         s.synchronizacia = *self.sync.statistika();
         s.skokov_hodin = self.hodiny.as_ref().map_or(0, |h| h.skokov());
+        s.caka_na_udaje = self.k.caka_na_udaje();
         s
     }
 }
