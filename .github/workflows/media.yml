@@ -6,6 +6,7 @@ name: Médiá – kontajnery, FLAC, rozhodca a dlhý fuzzer (LÝRA)
 # - FLAC: MD5 dekódovania sa rovná MD5 v STREAMINFO (sada IETF CELLAR, kodéry flac a FFmpeg),
 # - značky a ReplayGain (ID3v1, ID3v2.2–2.4, APEv2, Vorbis comment, Matroska, MP4) proti ffprobe,
 # - jadro prehrávania LÝRY (R5d): skutočné súbory so simulovaným systémom – snímky, zvuk, priechod, posun,
+# - IPTV (D5): zoznamy HLS z FFmpeg (RFC 8216) a ich segmenty cez živý zdroj po kúskoch proti ffprobe,
 # - samomeranie `media_meranie` (R6): cena dekódovania a rovnaký odtlačok výstupu na x86-64, AArch64, ARMv7, ARMv6,
 # - dlhý fuzzer čítačiek a dekodérov (R211) s viacerými semienkami.
 on:
@@ -44,7 +45,7 @@ jobs:
       - name: Rozhodcovia (FFmpeg, MKVToolNix, metaflac)
         run: sh nastroje/balicky.sh ffmpeg mkvtoolnix flac python3-numpy
       - name: Zostavenie
-        run: cargo build --locked --release -p orchidea-media --example media_pakety --example media_hdmi --example media_opus --example media_mpa --example media_ac3 --example media_prehravanie
+        run: cargo build --locked --release -p orchidea-media --example media_pakety --example media_hdmi --example media_opus --example media_mpa --example media_ac3 --example media_prehravanie --example media_hls
       - name: Porovnanie paketov s rozhodcom (a dekódovanie Ogg Opus/FLAC proti FFmpeg)
         shell: bash
         run: |
@@ -118,6 +119,11 @@ jobs:
         run: |
           echo "### Médiá – jadro prehrávania LÝRY (R5d)" >> "$GITHUB_STEP_SUMMARY"
           python3 media/nastroje/over_prehravanie.py target/release/examples/media_prehravanie "$RUNNER_TEMP/prehravanie" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: IPTV (D5) – zoznamy HLS (RFC 8216) z FFmpeg a segmenty cez živý zdroj proti ffprobe
+        shell: bash
+        run: |
+          echo "### Médiá – IPTV: zoznamy HLS a živý prúd (D5)" >> "$GITHUB_STEP_SUMMARY"
+          python3 media/nastroje/over_hls.py target/release/examples/media_hls "$RUNNER_TEMP/hls" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Značky a ReplayGain (LÝRA) – ID3v1, ID3v2.2–2.4, APEv2, Vorbis comment, Matroska, MP4 proti ffprobe
         shell: bash
         run: |

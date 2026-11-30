@@ -1079,3 +1079,128 @@ fn prehravanie_stroj() {
     }
     assert!(otvorenych > 0, "stroj sa musí otvoriť aspoň pre časť súborov");
 }
+
+/// Zoznamy M3U a HLS (D5): mutované zoznamy staníc a zoznamy RFC 8216 – rozbor, výber variantu a sledovanie
+/// živého zoznamu nikdy nespadnú; odkazy RFC 3986 tiež.
+#[test]
+fn zoznamy_m3u_a_hls() {
+    use orchidea_media::hls::{self, Hls, MoznostiPrehravania, SledovanieHls};
+    use orchidea_media::{m3u, odkaz};
+    let mut n = nahoda(26);
+    let zaklady: Vec<Vec<u8>> = vec![
+        b"#EXTM3U url-tvg=\"e.xml\"\n#EXTINF:-1 tvg-id=\"a\" tvg-logo=\"l.png\" group-title=\"S, T\" catchup-days=\"3\",A\nhttp://h/1.ts\n#EXTGRP:G\n#EXTVLCOPT:http-user-agent=U\n#EXTINF:0,B\n../b.m3u8\n".to_vec(),
+        b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"10@0\"\n#EXTINF:6.006,a\n#EXT-X-BYTERANGE:100@10\nv.mp4\n#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0x0102\n#EXTINF:5,\n#EXT-X-BYTERANGE:50\nv.mp4\n#EXT-X-START:TIME-OFFSET=-3.5,PRECISE=YES\n".to_vec(),
+        b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"sk\",LANGUAGE=\"sk\",DEFAULT=YES,URI=\"a.m3u8\",CHANNELS=\"6\"\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=960x540,CODECS=\"avc1.4d401f,mp4a.40.2\",AUDIO=\"a\",FRAME-RATE=25.000\nsd.m3u8\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,URI=\"i.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"hvc1.2.4.L153,ec-3\"\nhd.m3u8\n".to_vec(),
+    ];
+    let m = MoznostiPrehravania {
+        najvacsie_rozlisenie: Some((1920, 1080)),
+        najvacsia_sirka_pasma: Some(4_000_000),
+        kodeky: vec![Kodek::H264, Kodek::Hevc, Kodek::Ac3],
+    };
+    let mut sledovanie = SledovanieHls::nove();
+    let mut rozobranych = 0;
+    for i in 0..pocet_pokusov() {
+        let d = if i % 10 == 0 { bajty(&mut n, 600) } else { zmutuj(&zaklady[i % zaklady.len()], &mut n) };
+        let Ok(t) = m3u::dekoduj(&d) else { continue };
+        let _ = m3u::druh(&t.text);
+        if let Ok(z) = m3u::rozober_stanice(&t.text, "http://h/z/list.m3u") {
+            for s in &z.stanice {
+                let _ = odkaz::bez_hesla(&s.adresa);
+            }
+            let _ = z.skupiny();
+        }
+        match hls::rozober(&t.text, "https://c/k/index.m3u8") {
+            Ok(Hls::Hlavny(h)) => {
+                rozobranych += 1;
+                if let Some(v) = hls::vyber_variant(&h, &m) {
+                    assert!(v < h.varianty.len());
+                }
+            }
+            Ok(Hls::Medialny(z)) => {
+                rozobranych += 1;
+                let prvy = z.prvy_segment();
+                assert!(z.segmenty.is_empty() || prvy < z.segmenty.len());
+                let a = sledovanie.spracuj(&z);
+                assert!(a.nove.len() <= z.segmenty.len());
+            }
+            Err(_) => {}
+        }
+        let r = String::from_utf8_lossy(&d[..d.len().min(80)]).into_owned();
+        let _ = odkaz::rozlis("http://a/b/c/d;p?q", &r);
+        let _ = odkaz::rozlis(&r, "../x/./y?z#w");
+    }
+    assert!(rozobranych > pocet_pokusov() / 20, "mutácie musia často ostať platné ({rozobranych})");
+}
+
+/// Xtream (D5): mutované odpovede JSON – rozbor účtu, kategórií a staníc nikdy nespadne; hlboké vnorenie
+/// a veľké čísla sú chyba alebo hodnota, nie pád.
+#[test]
+fn xtream_json() {
+    use orchidea_media::xtream::{self, PrihlasenieXtream};
+    let mut n = nahoda(27);
+    let zaklady: Vec<Vec<u8>> = vec![
+        br#"{"user_info":{"auth":1,"status":"Active","exp_date":"1798761600","max_connections":"2","allowed_output_formats":["m3u8","ts"],"message":"\u00e1\ud834\udd1e"},"server_info":{"url":"h","port":"8080","https_port":8443,"server_protocol":"http","timezone":"Europe/Bratislava"}}"#.to_vec(),
+        br#"[{"category_id":"1","category_name":"Spravy","parent_id":0},{"category_id":2,"category_name":"Sport","parent_id":"1"}]"#.to_vec(),
+        br#"[{"num":1,"name":"J HD","stream_type":"live","stream_id":101,"stream_icon":"http://l/j.png","epg_channel_id":"j.sk","category_id":"1","category_ids":[1,2],"tv_archive":1,"tv_archive_duration":"7","direct_source":""},{"num":"2","name":"D","stream_id":"102","tv_archive":0}]"#.to_vec(),
+    ];
+    let p = PrihlasenieXtream::nove("http://h:8080", "m", "h");
+    let mut rozobranych = 0;
+    for i in 0..pocet_pokusov() {
+        let d = match i % 12 {
+            0 => bajty(&mut n, 300),
+            1 => {
+                let h = n.mensie_ako(200) as usize;
+                format!("{}1{}", "[".repeat(h), "]".repeat(h)).into_bytes()
+            }
+            _ => zmutuj(&zaklady[i % zaklady.len()], &mut n),
+        };
+        if let Ok(u) = xtream::rozober_ucet(&d) {
+            rozobranych += 1;
+            let _ = u.pripona();
+        }
+        if let Ok(k) = xtream::rozober_kategorie(&d)
+            && let Ok(s) = xtream::rozober_stanice(&d)
+        {
+            for s in &s {
+                let _ = s.do_stanice(&p, "ts", &k);
+            }
+        }
+    }
+    assert!(rozobranych > 0);
+}
+
+/// Živý MPEG-TS (D5): mutovaný prúd po náhodných kúskoch cez okno so spätným tlakom – čítanie nikdy nespadne
+/// ani sa nezasekne (okno sa vždy uvoľní alebo prúd skončí).
+#[test]
+fn zivy_ts() {
+    use orchidea_media::kontajner;
+    use orchidea_media::zivy::ZivyZdroj;
+    use spolocne::ts::typicky;
+    let mut n = nahoda(28);
+    let zaklady = [typicky(188, 2, 126_000).0, typicky(192, 2, (1 << 33) - 90_000).0];
+    let mut otvorenych = 0;
+    for i in 0..pocet_pokusov() / 20 {
+        let d = zmutuj(&zaklady[i % zaklady.len()], &mut n);
+        let z = ZivyZdroj::novy(64 << 10);
+        let mut odoslane = z.pridaj(&d[..d.len().min(24 << 10)]);
+        let Ok(mut k) = kontajner::otvor_zivy(z.clone(), prisne()) else { continue };
+        otvorenych += 1;
+        let stopy = k.stopy().len();
+        for _ in 0..20_000 {
+            match k.dalsi_paket() {
+                Ok(Some(p)) => assert!(p.stopa < stopy),
+                Ok(None) if k.caka_na_udaje() => {
+                    if odoslane == d.len() {
+                        z.ukonci();
+                        continue;
+                    }
+                    let kus = (1 + n.mensie_ako(9000) as usize).min(d.len() - odoslane).min(z.volne());
+                    assert!(kus > 0, "okno plné, hoci čítačka čaká");
+                    odoslane += z.pridaj(&d[odoslane..odoslane + kus]);
+                }
+                _ => break,
+            }
+        }
+    }
+    assert!(otvorenych > pocet_pokusov() / 80, "{otvorenych}");
+}
