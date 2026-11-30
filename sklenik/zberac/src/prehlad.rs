@@ -237,6 +237,12 @@ pub fn citaj_zapisane(text: &str) -> Vec<ZapisanaKarta> {
                     k.odtlacok = x.trim().into();
                 } else if let Some(x) = c.strip_prefix("druhý oddiel ") {
                     k.druhy_oddiel = x.trim().into();
+                } else if ["hybridný obraz", "HYBRIDNÝ OBRAZ", "na druhý oddiel", "súbory na druhý oddiel"]
+                    .iter()
+                    .any(|z| c.trim().starts_with(z))
+                {
+                    // R278: výsledok kopírovania hybridného obrazu (Zapisovač 9e174b5 a od 40f95c2) – k druhému oddielu
+                    k.druhy_oddiel = format!("{} · {}", k.druhy_oddiel, c.trim());
                 }
             }
             k.cas_unix = cas?;
@@ -277,9 +283,15 @@ pub fn popis_druheho_oddielu(t: &str) -> String {
     if t.is_empty() {
         return "–".into();
     }
-    match t.strip_prefix("ORCHIDEA ") {
+    // R278: „ORCHIDEA 62.0 GB · hybridný obraz: 2 súbory …“ – veľkosť s čiarkou, výsledok hybridu ostane, ako je
+    let (oddiel, hybrid) = t.split_once(" · ").map_or((t, None), |(a, b)| (a, Some(b)));
+    let oddiel = match oddiel.strip_prefix("ORCHIDEA ") {
         Some(v) => format!("ORCHIDEA · {}", ciarka(v.trim())),
-        None => ciarka(t),
+        None => ciarka(oddiel),
+    };
+    match hybrid {
+        Some(h) => format!("{oddiel} · {h}"),
+        None => oddiel,
     }
 }
 
@@ -1457,6 +1469,17 @@ mod skusky {
         assert_eq!(popis_druheho_oddielu(&v[0].druhy_oddiel), "ORCHIDEA · 59,5 GB");
         assert_eq!(popis_druheho_oddielu(&v[1].druhy_oddiel), "nie – sektor 4096 B");
         assert_eq!(popis_druheho_oddielu(""), "–");
+        // R278: výsledok hybridného obrazu za druhým oddielom
+        let r = "cas_unix=6 · disk 3 (X, USB, 62.3 GB) · obraz k.zip · meno – · zberac áno · odtlacok ab · druhý oddiel \
+                 ORCHIDEA 62.0 GB · hybridný obraz: 2 súbory na druhom oddiele, 224 MB, skontrolované čítaním\r\n\
+                 cas_unix=5 · disk 3 (X, USB, 62.3 GB) · obraz k.zip · meno – · zberac áno · odtlacok ab · druhý oddiel \
+                 ORCHIDEA 62.0 GB · súbory na druhý oddiel nie – HYBRID/a.sqfs: Access is denied. (os error 5)\r\n";
+        let v = citaj_zapisane(r);
+        assert_eq!(
+            popis_druheho_oddielu(&v[0].druhy_oddiel),
+            "ORCHIDEA · 62,0 GB · hybridný obraz: 2 súbory na druhom oddiele, 224 MB, skontrolované čítaním"
+        );
+        assert!(popis_druheho_oddielu(&v[1].druhy_oddiel).ends_with("(os error 5)"));
         assert_eq!(v[0].odtlacok, "ab");
         assert_eq!(skrat("ff", 12), "ff");
     }
