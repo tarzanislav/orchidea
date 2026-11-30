@@ -928,9 +928,26 @@ pub struct SnimkyDekodera {
     pub riadok: [u32; 2],
     dlzky: Vec<Vec<u32>>,
     dmabuf: Vec<Vec<File>>,
+    /// Najmenej buffrov snímok podľa dekodéra (V4L2_CID_MIN_BUFFERS_FOR_CAPTURE).
+    pub min_buffrov: u32,
 }
 
 impl SnimkyDekodera {
+    /// Popis pre záznam (A6 – rozbor dekodéra bez TV): formát, rozmer, roviny, riadok, počet a veľkosť buffrov.
+    pub fn popis(&self) -> String {
+        format!(
+            "snimky={} {}x{} rovin={} riadok={} buffrov={} min={} velkost={}",
+            nazov(self.fourcc),
+            self.sirka,
+            self.vyska,
+            self.rovin,
+            self.riadok[0],
+            self.dlzky.len(),
+            self.min_buffrov,
+            self.dlzky.first().map_or(0, |d| d.iter().sum::<u32>())
+        )
+    }
+
     pub fn pocet(&self) -> usize {
         self.dmabuf.len()
     }
@@ -1115,6 +1132,7 @@ impl PrudDekodera {
         }
         let mut min = Ovladanie { id: MIN_BUFFROV_VYSTUPU, hodnota: 0 };
         let min = if sys::ioctl_struct(fd, G_CTRL, &mut min).is_ok() { min.hodnota.max(1) as u32 } else { 2 };
+        let min_buffrov = min;
         let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))?;
         let rovin = (f.mp.pocet_rovin as usize).clamp(1, 2);
         let mut dlzky = Vec::new();
@@ -1152,6 +1170,7 @@ impl PrudDekodera {
             riadok: [f.mp.roviny[0].riadok.max(f.mp.sirka), f.mp.roviny[1].riadok.max(f.mp.sirka)],
             dlzky,
             dmabuf,
+            min_buffrov,
         });
         Ok(())
     }

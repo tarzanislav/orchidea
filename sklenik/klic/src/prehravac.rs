@@ -23,7 +23,7 @@
 //! ```text
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
-//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> stav=ok|chyba
+//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> premapovanych=<n> preskocenych=<n> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
 
@@ -75,8 +75,15 @@ pub struct Vysledok {
     pub obnoveni: u64,
     pub bez_snimky: u64,
     /// Z `zahodenych`: dekodér vrátil snímku s časovou značkou, ktorá už čaká alebo je na obrazovke (X96 30. 11.:
-    /// zahodených ≈ obnovení bez snímky – hypotéza: meson-vdec opakuje značku, iná snímka potom chýba).
+    /// zahodených ≈ obnovení bez snímky – hypotéza: meson-vdec opakuje značku, iná snímka potom chýba). Zmerané
+    /// 30. 11. 10:02: 0 → hypotéza neplatí.
     pub dvojitych: u64,
+    /// Snímky, ktoré dekodér vrátil so značkou, ktorá nepatrí žiadnemu paketu v dekodéri (neznáma, stará alebo už
+    /// vrátená) – priradená najstaršiemu paketu v dekodéri podľa času zobrazenia (stavový dekodér vracia snímky
+    /// v poradí zobrazenia). Hypotéza X96 30. 11.: takto sa zahadzovala každá 4. snímka.
+    pub premapovanych: u64,
+    /// Pakety, za ktoré dekodér snímku nevrátil (v zozname paketov v dekodéri ich bolo viac ako 64).
+    pub preskocenych: u64,
 }
 
 impl Vysledok {
@@ -85,7 +92,7 @@ impl Vysledok {
         format!(
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
              opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
-             zahodenych={} obnoveni={} bez_snimky={} dvojitych={} stav={stav}",
+             zahodenych={} obnoveni={} bez_snimky={} dvojitych={} premapovanych={} preskocenych={} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -104,6 +111,8 @@ impl Vysledok {
             self.obnoveni,
             self.bez_snimky,
             self.dvojitych,
+            self.premapovanych,
+            self.preskocenych,
         )
     }
 }
@@ -375,6 +384,9 @@ fn slucka(
 ) -> Result<(), String> {
     // id snímky (časová značka paketu) → index buffra CAPTURE, kým ju drží jadro prehrávania alebo obrazovka
     let mut drzane: HashMap<u64, u32> = HashMap::new();
+    // pakety v dekodéri: (čas zobrazenia, id) a id → čas – na priradenie snímok s neznámou značkou (A6, X96)
+    let mut v_dekoderi: std::collections::BTreeSet<(i64, u64)> = std::collections::BTreeSet::new();
+    let mut cas_paketu: HashMap<u64, i64> = HashMap::new();
     // prepínaná snímka (id) a snímka, ktorú nahradí – uvoľní sa až po dokončení prepnutia
     let mut prepinana: Option<(u64, Option<u64>)> = None;
     let mut koniec_toku = false;
@@ -435,6 +447,8 @@ fn slucka(
                     }
                 }
                 d.vyprazdni().map_err(|e| format!("dekodér (posun): {e}"))?;
+                v_dekoderi.clear();
+                cas_paketu.clear();
                 if let Some(z) = zvuk.as_mut() {
                     z.zahod();
                 }
@@ -455,6 +469,9 @@ fn slucka(
                     d.posli(i, pv.data.len(), pv.id)
                         .map_err(|e| format!("dekodér (paket {}): {e}", pv.id))?;
                     v.paketov += 1;
+                    let pts = pv.pts_ns.unwrap_or(i64::MAX);
+                    v_dekoderi.insert((pts, pv.id));
+                    cas_paketu.insert(pv.id, pts);
                 }
                 Ok(None) => {
                     koniec_toku = p.stav(sys::monotonny_ns()).koniec_videa;
@@ -478,6 +495,7 @@ fn slucka(
                     prepinana = None;
                     d.priprav_snimky().map_err(|e| format!("snímky dekodéra: {e}"))?;
                     let s = d.snimky().ok_or("dekodér bez snímok")?;
+                    println!("FILM_DEKODER zmena_zdroja={} {}", v.zmien_zdroja + 1, s.popis());
                     if s.fourcc != v4l2::NV12M && s.fourcc != NV12_V4L2 {
                         return Err(format!("dekodér dáva {} – obrazovka chce NV12", v4l2::nazov(s.fourcc)));
                     }
@@ -492,6 +510,26 @@ fn slucka(
                 }
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
+                    // značka patrí paketu v dekodéri → ten; inak najstarší paket v dekodéri (poradie zobrazenia)
+                    let (id, pts) = match cas_paketu.remove(&id) {
+                        Some(pts) => (id, pts),
+                        None => match v_dekoderi.first().copied() {
+                            Some((pts, nove)) => {
+                                cas_paketu.remove(&nove);
+                                v.premapovanych += 1;
+                                (nove, pts)
+                            }
+                            None => (id, i64::MIN),
+                        },
+                    };
+                    v_dekoderi.remove(&(pts, id));
+                    // pakety, za ktoré dekodér snímku nevrátil, sa nehromadia: najviac 64 (najstaršie preč)
+                    while v_dekoderi.len() > 64 {
+                        if let Some((_, i)) = v_dekoderi.pop_first() {
+                            cas_paketu.remove(&i);
+                            v.preskocenych += 1;
+                        }
+                    }
                     match p.snimka(id) {
                         PrijatieSnimky::Caka => {
                             drzane.insert(id, index);
@@ -835,7 +873,7 @@ mod skusky {
             v.riadok("ok"),
             "FILM_VYSLEDOK cas_s=20.0 prvy_obraz_ms=180 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 \
              opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 \
-             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 stav=ok"
+             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 premapovanych=0 preskocenych=0 stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
