@@ -94,7 +94,8 @@ PY
   echo "INFO: Weston: $(grep -iE 'GL renderer|pixman|cursor|drm-device|Output .* enabled' /run/user/1000/weston.log | head -n 4 | sed 's/^\[[^]]*\] //' | tr '\n' ' ' | cut -c1-300)"
   # F7 (d): ponúka Weston rozhrania pre klávesnicu na obrazovke? GTK 3 a Flutter používajú text-input v3
   if command -v wayland-info > /dev/null; then
-    echo "INFO: Weston – rozhrania na písanie: $(wayland-info 2> /dev/null | grep -oE "'?(zwp_text_input_manager_v[0-9]|zwp_input_method_v[0-9]|zwp_input_method_manager_v[0-9]|zwp_virtual_keyboard_manager_v[0-9]|wl_text_input_manager)'?" | tr -d "'" | sort -u | tr '\n' ' ')"
+    wayland-info > /tmp/aplikacia/wayland-info.txt 2>&1
+    echo "INFO: Weston – rozhrania: $(grep -c 'interface:' /tmp/aplikacia/wayland-info.txt); na písanie: $(grep -oE "(text_input|input_method|virtual_keyboard)[a-z_]*v[0-9]+" /tmp/aplikacia/wayland-info.txt | sort -u | tr '\n' ' ')$(grep -q 'interface:' /tmp/aplikacia/wayland-info.txt || head -n 2 /tmp/aplikacia/wayland-info.txt | tr '\n' ' ')"
   fi
   kill "$g" 2> /dev/null
   wait "$g" 2> /dev/null
