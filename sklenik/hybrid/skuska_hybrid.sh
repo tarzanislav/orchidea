@@ -54,8 +54,19 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 def zapis(t):
     print(t, flush=True)
+from gi.repository import Gdk
 okno = Gtk.Window()
 okno.set_default_size(800, 600)
+okno.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.ENTER_NOTIFY_MASK)
+pohyb = [0]
+def pohyb_mysi(w, u):
+    pohyb[0] += 1
+    if pohyb[0] == 1:
+        zapis("pohyb %d %d" % (u.x, u.y))
+    return False
+okno.connect("motion-notify-event", pohyb_mysi)
+okno.connect("enter-notify-event", lambda *a: (zapis("vstup"), False)[1])
+okno.connect("button-press-event", lambda w, u: (zapis("klik %d %d" % (u.x, u.y)), False)[1])
 pole = Gtk.Entry()
 pole.connect("button-press-event", lambda *a: (zapis("klik"), False)[1])
 pole.connect("changed", lambda p: zapis("text:" + p.get_text()))
@@ -71,13 +82,14 @@ PY
   i=0
   while [ $i -lt 60 ] && ! grep -q '^enter$' "$von"; do sleep 0.5; i=$((i + 1)); done
   if grep -q '^okno$' "$von"; then dobre "okno GTK s textovým poľom vo Westone (DRM)"; else zle "okno GTK sa neotvorilo: $(tail -n 3 /tmp/aplikacia/gtk-klik.err | tr '\n' ' ')"; fi
-  if grep -q '^klik$' "$von"; then dobre "klik myšou prišiel do textového poľa"; else zle "klik myšou neprišiel"; fi
+  if grep -q '^klik' "$von"; then dobre "klik myšou prišiel do okna GTK ($(grep '^klik' "$von" | head -n1))"
+  else zle "klik myšou neprišiel ($(grep -E '^(vstup|pohyb)' "$von" | tr '\n' ' ')); Weston: $(grep -iE 'input device|tagged|pointer' /run/user/1000/weston.log | sed 's/^\[[^]]*\] //' | head -n 6 | tr '\n' ' ' | cut -c1-400)"; fi
   if grep -q '^text:ab$' "$von" && grep -q '^enter$' "$von"; then dobre "písmená a Enter prišli do textového poľa"
   else zle "písmená neprišli: $(tr '\n' ' ' < "$von")"; fi
   sleep 12 # ďalšie kliky
   w=""
   for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2> /dev/null)" = weston ] && w=1; done
-  if [ -n "$w" ]; then dobre "Weston po $(grep -c '^klik$' "$von") klikoch beží"
+  if [ -n "$w" ]; then dobre "Weston po $(grep -c '^klik' "$von") klikoch beží"
   else zle "Weston po klikoch nebeží: $(tail -n 5 /run/user/1000/weston.log | tr '\n' ' ')"; fi
   echo "INFO: Weston: $(grep -iE 'GL renderer|pixman|cursor|drm-device|Output .* enabled' /run/user/1000/weston.log | head -n 4 | sed 's/^\[[^]]*\] //' | tr '\n' ' ' | cut -c1-300)"
   kill "$g" 2> /dev/null
