@@ -92,6 +92,10 @@ PY
   if [ -n "$w" ]; then dobre "Weston po $(grep -c '^klik' "$von") klikoch beží"
   else zle "Weston po klikoch nebeží: $(tail -n 5 /run/user/1000/weston.log | tr '\n' ' ')"; fi
   echo "INFO: Weston: $(grep -iE 'GL renderer|pixman|cursor|drm-device|Output .* enabled' /run/user/1000/weston.log | head -n 4 | sed 's/^\[[^]]*\] //' | tr '\n' ' ' | cut -c1-300)"
+  # F7 (d): ponúka Weston rozhrania pre klávesnicu na obrazovke? GTK 3 a Flutter používajú text-input v3
+  if command -v wayland-info > /dev/null; then
+    echo "INFO: Weston – rozhrania na písanie: $(wayland-info 2> /dev/null | grep -oE "'?(zwp_text_input_manager_v[0-9]|zwp_input_method_v[0-9]|zwp_input_method_manager_v[0-9]|zwp_virtual_keyboard_manager_v[0-9]|wl_text_input_manager)'?" | tr -d "'" | sort -u | tr '\n' ' ')"
+  fi
   kill "$g" 2> /dev/null
   wait "$g" 2> /dev/null
   if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
