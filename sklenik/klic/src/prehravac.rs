@@ -23,7 +23,7 @@
 //! ```text
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
-//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> stav=ok|chyba
+//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
 
@@ -78,13 +78,19 @@ pub struct Vysledok {
     /// zahodených ≈ obnovení bez snímky – hypotéza: meson-vdec opakuje značku, iná snímka potom chýba). Zmerané
     /// 30. 11. 10:02: 0 → hypotéza neplatí.
     pub dvojitych: u64,
-    /// Snímky, ktoré dekodér vrátil so značkou, ktorá nepatrí žiadnemu paketu v dekodéri (neznáma, stará alebo už
-    /// vrátená). Len meranie – priradenie najstaršiemu paketu (df03d28) zastavilo dekodér X96 (vrátené).
+    /// Snímky, ktoré dekodér vrátil so značkou, ktorá nepatrí žiadnemu paketu, za ktorý snímka ešte neprišla
+    /// (už vrátená alebo neznáma) – priradené najstaršiemu takému paketu podľa času zobrazenia (stavový dekodér vracia
+    /// snímky v poradí zobrazenia). **Oprava 1. 12. (A):** do 1. 12. zoznam paketov orezával najstaršie nad 64 – práve
+    /// tie, ktoré mali prísť ďalej; preto `neznamych` ≈ všetky snímky aj na RPi 3 (689 zobrazených) a priradenie
+    /// v df03d28 dávalo snímkam čas o ~64 paketov dopredu (zastavenie X96 na 38 snímkach). Rozbor X96 bol chybný.
     pub premapovanych: u64,
-    /// Prvých 6 takých snímok „vrátená značka→najstarší paket v dekodéri“ (vzor chyby dekodéra).
+    /// Prvých 6 takých snímok „vrátená značka→priradený paket“ (vzor chyby dekodéra).
     pub priklady_neznamych: Vec<String>,
-    /// Pakety, za ktoré dekodér snímku nevrátil (v zozname paketov v dekodéri ich bolo viac ako 64).
+    /// Pakety, za ktoré dekodér snímku nevrátil (o viac ako 1 s starší ako vrátená snímka, alebo nad 512 v zozname).
     pub preskocenych: u64,
+    /// Výbery jadra prehrávania, ktoré sa nepodarilo zobraziť (chyba prepnutia, snímka bez rámca) – stav jadra sa
+    /// vrátil ako pred výberom (`Prehravanie::vyber_neprijaty`, D 30. 11.), nič sa nestratí.
+    pub neprijatych: u64,
 }
 
 impl Vysledok {
@@ -93,7 +99,8 @@ impl Vysledok {
         format!(
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
              opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
-             zahodenych={} obnoveni={} bez_snimky={} dvojitych={} neznamych={} preskocenych={} priklady={} stav={stav}",
+             zahodenych={} obnoveni={} bez_snimky={} dvojitych={} neznamych={} preskocenych={} priklady={} \
+             neprijatych={} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -119,6 +126,7 @@ impl Vysledok {
             } else {
                 self.priklady_neznamych.join(",")
             },
+            self.neprijatych,
         )
     }
 }
@@ -478,6 +486,12 @@ fn slucka(
                     let pts = pv.pts_ns.unwrap_or(i64::MAX);
                     v_dekoderi.insert((pts, pv.id));
                     cas_paketu.insert(pv.id, pts);
+                    while v_dekoderi.len() > 512 {
+                        if let Some((_, i)) = v_dekoderi.pop_first() {
+                            cas_paketu.remove(&i);
+                            v.preskocenych += 1;
+                        }
+                    }
                 }
                 Ok(None) => {
                     koniec_toku = p.stav(sys::monotonny_ns()).koniec_videa;
@@ -516,27 +530,34 @@ fn slucka(
                 }
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
-                    // diagnostika (df03d28 → zmerané 30. 11. 12:07: priradenie najstaršiemu paketu zastavilo dekodér X96,
-                    // 38 snímok – vrátené): značka, ktorá nepatrí paketu v dekodéri, sa len spočíta a prvých 6 sa zapíše
-                    // ako „vrátená→najstaršia v dekodéri“; jadro prehrávania ju zahodí ako doteraz
-                    match cas_paketu.remove(&id) {
+                    // A6 (1. 12.): značka paketu, za ktorý snímka ešte neprišla → ten; inak (značka už vrátená alebo
+                    // neznáma – X96: zahodených 166 z 703, RPi 3: 0) patrí snímka najstaršiemu čakajúcemu paketu podľa
+                    // času zobrazenia (stavový dekodér vracia snímky v poradí zobrazenia, jeden paket = jedna snímka)
+                    let id = match cas_paketu.remove(&id) {
                         Some(pts) => {
                             v_dekoderi.remove(&(pts, id));
-                        }
-                        None => {
-                            v.premapovanych += 1;
-                            if v.priklady_neznamych.len() < 6 {
-                                let najstarsi = v_dekoderi.first().map_or(-1, |&(_, i)| i as i64);
-                                v.priklady_neznamych.push(format!("{id}→{najstarsi}"));
+                            // pakety o viac ako 1 s staršie snímku už nedostanú (dekodér ich zahodil)
+                            while let Some(&(t, i)) = v_dekoderi.first()
+                                && t < pts.saturating_sub(1_000_000_000)
+                            {
+                                v_dekoderi.pop_first();
+                                cas_paketu.remove(&i);
+                                v.preskocenych += 1;
                             }
+                            id
                         }
-                    }
-                    while v_dekoderi.len() > 64 {
-                        if let Some((_, i)) = v_dekoderi.pop_first() {
-                            cas_paketu.remove(&i);
-                            v.preskocenych += 1;
-                        }
-                    }
+                        None => match v_dekoderi.pop_first() {
+                            Some((_, najstarsi)) => {
+                                cas_paketu.remove(&najstarsi);
+                                v.premapovanych += 1;
+                                if v.priklady_neznamych.len() < 6 {
+                                    v.priklady_neznamych.push(format!("{id}→{najstarsi}"));
+                                }
+                                najstarsi
+                            }
+                            None => id,
+                        },
+                    };
                     match p.snimka(id) {
                         PrijatieSnimky::Caka => {
                             drzane.insert(id, index);
@@ -572,8 +593,8 @@ fn slucka(
             }
             let o = Obnova { monotonny_ns: u.cas_ns + perioda, perioda_ns: perioda };
             let vyber = p.obnova(o);
-            for id in vyber.vynechane {
-                if let Some(i) = drzane.remove(&id) {
+            for id in &vyber.vynechane {
+                if let Some(i) = drzane.remove(id) {
                     d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
                 }
             }
@@ -588,14 +609,22 @@ fn slucka(
                     Ok(()) => prepinana = Some((z, vyber.nahradena)),
                     Err(e) => {
                         v.chybnych += 1;
+                        // jadro si myslí, že `z` je na obrazovke – vrátiť ho späť (inak by sa `nahradena` uvoľnila
+                        // z obrazovky a `z` by ostal držaný naveky)
+                        if p.vyber_neprijaty(&vyber) {
+                            v.neprijatych += 1;
+                        }
                         if v.prvy_obraz_ms.is_none() {
                             return Err(format!("snímka na rovinu videa: {e}"));
                         }
                         obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
                     }
                 },
-                _ => {
+                (z, _) => {
                     v.bez_snimky += 1;
+                    if z.is_some() && p.vyber_neprijaty(&vyber) {
+                        v.neprijatych += 1;
+                    }
                     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?
                 }
             }
@@ -880,7 +909,7 @@ mod skusky {
             v.riadok("ok"),
             "FILM_VYSLEDOK cas_s=20.0 prvy_obraz_ms=180 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 \
              opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 \
-             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- stav=ok"
+             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- neprijatych=0 stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
