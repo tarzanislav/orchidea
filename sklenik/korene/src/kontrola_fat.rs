@@ -5,9 +5,11 @@
 //!
 //! Dôvod (1. 12. 2026, vlastník 22:31): Windows po vypnutí krabičky počas hybridu ponúkol „Skenovať a opraviť“
 //! kartu – vlastník chce kontrolu všetkých kariet na diaľku. KLÍČ ju robí pri každom štarte, výsledok ide zberaču.
-//! Nič sa nezapisuje.
+//! [`skontroluj`] nič nezapisuje; [`oprav_znacky`] zmaže len značku nečistého odpojenia, a to iba vtedy, keď je
+//! tabuľka FAT overená ako bez chýb (vlastník 1. 12. 23:53: „aby sa karty, ak sú tam chyby, opravili na samotných
+//! krabičkách“ – krok 1; opravy reťazcí a stratených klastrov podľa adresárov sú krok 2).
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 /// Najväčšia tabuľka FAT, ktorá sa ešte celá prečíta (väčšie – len zavádzací sektor a značky).
 pub const NAJVIAC_FAT_B: u64 = 64 << 20;
@@ -197,6 +199,50 @@ pub fn skontroluj<D: Read + Seek>(d: &mut D) -> io::Result<Vysledok> {
     Ok(v)
 }
 
+/// Zmaže značku nečistého odpojenia (bit 0 bajtu stavu v zavádzacom sektore a bit „čisté odpojenie“ v zázname 1
+/// oboch kópií FAT), ale **len** keď je tabuľka FAT prečítaná celá, kópie sa zhodujú a nie sú v nej chybné
+/// odkazy. Značka chýb disku (Windows) ostáva. Oddiel nesmie byť pripojený (to stráži volajúci). `Ok(true)` =
+/// zapísané a overené novým čítaním, `Ok(false)` = nebolo čo zmazať alebo sa nesmie (výsledok kontroly je pri
+/// nej).
+pub fn oprav_znacky<D: Read + Write + Seek>(d: &mut D) -> io::Result<(bool, Vysledok)> {
+    let v = skontroluj(d)?;
+    if !v.necisty() || v.chyba() || v.kopie_rozdiel.is_none() {
+        return Ok((false, v));
+    }
+    let mut bs = [0u8; 512];
+    d.seek(SeekFrom::Start(0))?;
+    d.read_exact(&mut bs)?;
+    let bajtov = u16_le(&bs, 11);
+    let vyhradene = u16_le(&bs, 14);
+    let kopii = u64::from(bs[16]);
+    let fat_sektorov = if u16_le(&bs, 22) != 0 { u16_le(&bs, 22) } else { u32_le(&bs, 36) };
+    let fat32 = v.typ == "FAT32";
+    if v.stav_necisty {
+        let o = if fat32 { 0x41 } else { 0x25 };
+        bs[o] &= !1;
+        d.seek(SeekFrom::Start(0))?;
+        d.write_all(&bs)?;
+    }
+    if v.fat_necisty {
+        for k in 0..kopii {
+            let zac = (vyhradene + k * fat_sektorov) * bajtov;
+            let mut z = [0u8; 8];
+            d.seek(SeekFrom::Start(zac))?;
+            d.read_exact(&mut z)?;
+            if fat32 {
+                z[7] |= 0x08; // 0x0800_0000 ClnShutBitMask
+            } else {
+                z[3] |= 0x80; // 0x8000
+            }
+            d.seek(SeekFrom::Start(zac))?;
+            d.write_all(&z)?;
+        }
+    }
+    d.flush()?;
+    let po = skontroluj(d)?;
+    Ok((!po.necisty(), po))
+}
+
 /// Krátky popis pre záznam: „FAT32 ✓“, „FAT32 · nečisto odpojený (tabuľka FAT bez chýb)“,
 /// „FAT32 · POZOR: kópie FAT sa líšia (12 B)“ …; `necisty_pri_pripojeni` – jadro hlásilo pri pripojení nečisté
 /// odpojenie (pripojený oddiel má značku stavu nastavenú vždy, tá sa potom nehodnotí).
@@ -291,6 +337,30 @@ mod skusky {
         }
         let v = skontroluj(&mut Cursor::new(b)).unwrap();
         assert!(!v.chyba() && v.chybnych_klastrov == 1, "{v:?}");
+    }
+
+    #[test]
+    fn oprava_len_znacky_a_len_bez_chyb() {
+        let (mut b, f) = obraz();
+        let fat1 = 32 * 512;
+        let fat2 = fat1 + (u64::from(f.fat_sektorov) * SEKTOR) as usize;
+        b[0x41] |= 1;
+        b[fat1 + 7] &= !0x08;
+        b[fat2 + 7] &= !0x08;
+        let povodne = b.clone();
+        let mut d = Cursor::new(b);
+        let (ok, v) = oprav_znacky(&mut d).unwrap();
+        assert!(ok && !v.necisty() && !v.chyba(), "{v:?}");
+        let b = d.into_inner();
+        // zmenili sa presne tri bajty
+        assert_eq!(b.iter().zip(&povodne).filter(|(x, y)| x != y).count(), 3);
+        assert!(!oprav_znacky(&mut Cursor::new(b.clone())).unwrap().0); // nič na opravu
+        // s chybným odkazom sa nezapisuje nič
+        let mut zle = povodne.clone();
+        zle[fat1 + 12..fat1 + 16].copy_from_slice(&0x0FFF_FF00u32.to_le_bytes());
+        let mut d = Cursor::new(zle.clone());
+        assert!(!oprav_znacky(&mut d).unwrap().0);
+        assert_eq!(d.into_inner(), zle);
     }
 
     #[test]

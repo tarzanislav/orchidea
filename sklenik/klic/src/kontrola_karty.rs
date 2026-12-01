@@ -1,6 +1,12 @@
 //! Kontrola karty pri štarte (1. 12. 2026, vlastník 22:31: „daj skontrolovať kartu … pri všetkých kartách“): po
 //! dobehnutí merania, vo vlákne, len čítaním – oddiely FAT spúšťacieho nosiča (1.–4. oddiel) podľa
-//! [`sklenik_korene::kontrola_fat`]. Jeden riadok do záznamu a zberaču. Nič sa nezapisuje ani neopravuje.
+//! [`sklenik_korene::kontrola_fat`]. Jeden riadok do záznamu a zberaču.
+//!
+//! **Oprava, krok 1 (vlastník 1. 12. 23:53):** oddiel, ktorý **nie je pripojený**, má len značku nečistého
+//! odpojenia a jeho tabuľka FAT je overená ako bez chýb (kópie zhodné, žiadne odkazy mimo) → značka sa zmaže
+//! ([`kontrola_fat::oprav_znacky`]: 1–3 bajty). Zariadenie sa otvára výlučne (`O_EXCL` – pripojený oddiel jadro
+//! nepustí) a hybrid s pripájaním nosiča počká na [`ZAPIS`]. Vstavaná pamäť (eMMC – napr. X96) sa nikdy nemení.
+//! Skutočné chyby (reťazce, stratené klastre) zatiaľ len hlási – krok 2.
 //!
 //! Pripojený oddiel na zápis má v zavádzacom sektore značku stavu nastavenú vždy (Linux ju nastaví pri pripojení
 //! a zmaže pri odpojení) – vtedy rozhoduje hlásenie jadra pri pripojení „Volume was not properly unmounted“.
@@ -9,7 +15,15 @@ use sklenik_korene::kontrola_fat::{self, Vysledok};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// Zámok zápisu na oddiely nosiča: oprava značky ho drží počas overenia a zápisu (~1 s), hybrid pri pripájaní
+/// nosiča (R420) – aby sa oddiel nepripojil uprostred opravy.
+pub static ZAPIS: Mutex<()> = Mutex::new(());
+
+/// `O_EXCL` pre blokové zariadenie: otvorenie zlyhá (EBUSY), ak je oddiel pripojený.
+const O_EXCL: i32 = 0o200;
 
 /// Je `/dev/<oddiel>` pripojený na zápis? (`/proc/mounts`)
 fn pripojeny_na_zapis(mounts: &str, oddiel: &str) -> bool {
@@ -58,8 +72,25 @@ fn skontroluj_oddiel(oddiel: &str) -> Option<std::io::Result<Vysledok>> {
     fat.then(|| kontrola_fat::skontroluj(&mut f))
 }
 
-/// Riadok kontroly nosiča `disk` (napr. `mmcblk0`, `sda`); `popis` – „SD karta“, „USB kľúč“.
+/// Krok 1 opravy: zmaže značku nečistého odpojenia nepripojeného oddielu bez chýb. Vráti výsledok po oprave.
+fn oprav_znacku(oddiel: &str) -> Result<Vysledok, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let _z = ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(O_EXCL)
+        .open(format!("/dev/{oddiel}"))
+        .map_err(|e| format!("výlučné otvorenie: {e}"))?;
+    let (ok, v) = kontrola_fat::oprav_znacky(&mut f).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| format!("zápis na kartu: {e}"))?;
+    if ok { Ok(v) } else { Err("značka ostala (tabuľka FAT nie je overená bez chýb)".into()) }
+}
+
+/// Riadok kontroly nosiča `disk` (napr. `mmcblk0`, `sda`); `popis` – „SD karta“, „USB kľúč“, „vstavaná eMMC“.
 pub fn riadok(disk: &str, popis: &str) -> String {
+    // nikdy nič nezapisovať do vstavanej pamäte (X96 – pokyny projektu)
+    let smie_opravit = !popis.contains("eMMC");
     let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     let kmsg = kmsg_od_startu();
     let mut casti = Vec::new();
@@ -82,6 +113,19 @@ pub fn riadok(disk: &str, popis: &str) -> String {
                 chyba = true;
                 casti.push(format!("{c}. oddiel: POZOR – nedá sa prečítať ({e})"));
             }
+            Some(Ok(x)) if !rw && smie_opravit && x.necisty() && !x.chyba() => match oprav_znacku(&o) {
+                Ok(po) => casti.push(format!(
+                    "{c}. oddiel {} (opravené: značka nečistého odpojenia zmazaná, tabuľka FAT bez chýb)",
+                    kontrola_fat::popis(&po, false, false)
+                )),
+                Err(e) => {
+                    necisty = true;
+                    casti.push(format!(
+                        "{c}. oddiel {} (oprava nešla: {e})",
+                        kontrola_fat::popis(&x, false, false)
+                    ));
+                }
+            },
             Some(Ok(x)) => {
                 let pri_pripojeni = necisty_pri_pripojeni(&kmsg, &o);
                 chyba |= x.chyba();

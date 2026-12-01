@@ -3178,6 +3178,8 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
     // 256 MiB a obraz s dátovým obrazom sa naň nezmestí), potom na prvom oddiele (R409)
     let mut hladane = Vec::new();
     let mut najdene = None;
+    // kontrola karty môže práve mazať značku nečistého odpojenia na oddiele (≈ 1 s) – počkať
+    let zapis = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
     for (oddiel, popis) in oddiely_pre_hybrid(disk, &nosic) {
         if sys::pripoj_s_volbami(
             &format!("/dev/{oddiel}"),
@@ -3198,6 +3200,7 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
         odpoj_nosic();
         hladane.push(popis);
     }
+    drop(zapis);
     let Some(kde) = najdene else {
         return Err(format!("chýba {OBRAZ_NA_NOSICI} (hľadané: {})", hladane.join(", ")));
     };
