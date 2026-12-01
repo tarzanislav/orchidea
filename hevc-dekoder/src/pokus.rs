@@ -7,7 +7,7 @@
 //! - 0 – každá referencia tesne pred čítaním (oblasť interpolácie / kópia), do L1 (PRFM PLDL1KEEP),
 //! - 1 – bez prednačítania,
 //! - 2 – všetky zložky a referencie PB vopred (medzisnímková predikcia), do L1,
-//! - ostatné – ako 0 (voľné pre ďalší pokus).
+//! - ostatné – ako 0 (voľné pre ďalší pokus; `hevc_meranie --varianty` ich preskočí, pozri [`POCET`]).
 //!
 //! **Zmerané (03 RPi 3 B+ kovový chladič, 30. 11. 15:45 a 22:00, 6 vlákien, 2 × 3 striedavé behy, E #21
 //! 7302960707):** `film1080_tazky` pri čítaní do L1 **23,9 / 24,0** obr./s (mediány), vopred do L1 23,5 / 23,8,
@@ -15,6 +15,10 @@
 //! čítaní 20,6 / 20,7, vopred 20,6 / 20,5, bez 20,3 / 20,3. Prednačítanie do L2 (PLDL2KEEP) bolo horšie – odstránené.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Počet zmysluplných variantov súčasného pokusu (0 … POCET − 1); `hevc_meranie --varianty` ostatné preskočí –
+/// riadok merania na doske môže ostať rovnaký a nové behy sa nemerajú zbytočne (chladný systém).
+pub const POCET: u8 = 3;
 
 static VARIANT: AtomicU8 = AtomicU8::new(0);
 

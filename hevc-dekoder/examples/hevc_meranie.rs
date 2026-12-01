@@ -8,7 +8,8 @@
 //! - `--profil` – profil po funkciách hlavného vlákna (riadky `PROFIL`, Linux aarch64 a x86-64; s `--vlakna 1`),
 //! - `--varianty V,V…` – porovnanie A/B pokusných variantov dekodéra (`orchidea_hevc_dekoder::pokus`) na doske:
 //!   K-krát (`--opakovani`, predvolene 3) za sebou každý variant v režime `rychlost`, pred každým behom chlad pod
-//!   60 °C (najviac 120 s čakania); riadky `VARIANT` a na konci `VARIANT_SPOLU` (medián) – iné riadky nie sú.
+//!   60 °C (najviac 120 s čakania); riadky `VARIANT` a na konci `VARIANT_SPOLU` (medián) – iné riadky nie sú;
+//!   varianty od `pokus::POCET` vyššie sa preskočia.
 //!
 //! Výstup (každý riadok začína kľúčovým slovom, polia `meno=hodnota` oddelené medzerou):
 //! ```text
@@ -63,6 +64,10 @@ fn teplota() -> Option<f64> {
 
 /// Porovnanie A/B variantov (`--varianty`): striedavo K behov každého variantu, chlad pod 60 °C pred behom.
 fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: usize) -> ! {
+    // varianty mimo súčasného pokusu sa preskočia (rovnaké ako 0 – zbytočné behy by len hriali dosku)
+    let varianty: Vec<u8> =
+        varianty.iter().copied().filter(|&v| v < orchidea_hevc_dekoder::pokus::POCET).collect();
+    let varianty = &varianty[..];
     let mut vysledky: Vec<Vec<f64>> = vec![Vec::new(); varianty.len()];
     let mut chyba = false;
     for k in 0..opakovani {
