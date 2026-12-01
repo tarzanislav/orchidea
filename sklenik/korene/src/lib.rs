@@ -14,6 +14,8 @@
 pub mod aktualizacia;
 /// Miestny čas SEČ/SELČ (R277).
 pub mod cas;
+/// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
+pub mod kontrola_fat;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.
 pub mod oddiel;
 mod pole;

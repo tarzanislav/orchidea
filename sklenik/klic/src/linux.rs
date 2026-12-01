@@ -3670,6 +3670,8 @@ pub fn spusti() {
                     crate::zaznam::najdi_nosice(Some(&disk)).into_iter().find(|x| x.oddiel.starts_with(&disk))
                 {
                     let _ = std::thread::Builder::new().name("druhy-oddiel".into()).spawn(move || {
+                        // kontrola karty len čítaním (1. 12. 2026) – pred prípadným zakladaním druhého oddielu
+                        hlas_aj_zberacu(&crate::kontrola_karty::riadok(&disk, &nosic.popis));
                         let _ = crate::oddiel_merani::zaisti_druhy(
                             &nosic.oddiel,
                             crate::oddiel_merani::MENOVKA_KARTY,

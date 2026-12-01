@@ -87,6 +87,8 @@ mod internet;
 mod server_zberaca;
 // R271: druhý oddiel karty servera zberača pre merania
 #[cfg(target_os = "linux")]
+mod kontrola_karty;
+#[cfg(target_os = "linux")]
 mod oddiel_merani;
 // R277: dohľad servera zberača – námaha činností raz za minútu
 #[cfg(target_os = "linux")]
