@@ -188,7 +188,7 @@ for c in /sys/class/drm/card[0-9]*; do
   case "$(readlink -f "$c")" in *vkms*) karta=$(basename "$c");; esac
 done
 if [ -n "$karta" ] && [ -c /dev/uinput ]; then
-  beh klik-drm 120 --obrazovka 1024x768 --weston "--drm-device=$karta" --weston --renderer=pixman --mys --zaznam -- \
+  beh klik-drm 120 --obrazovka 1024x768 --weston "--drm-device=$karta" --weston --renderer=pixman --sms --env SKUSKA_SMS=1 --zaznam -- \
     /bin/sh /opt/skuska/skuska_hybrid.sh klik
   if [ "$kod" -eq 0 ] && ma "^VÝSLEDOK: OK" && ! ma "Weston skončil"; then
     dobre "Weston DRM ($karta, pixman) + myš a klávesnica uinput: $(grep -c '^OK: ' "$zaznam") kontrol v poriadku, Weston po klikoch beží"

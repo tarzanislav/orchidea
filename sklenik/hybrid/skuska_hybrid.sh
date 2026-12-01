@@ -87,6 +87,11 @@ PY
   if grep -q '^text:ab$' "$von" && grep -q '^enter$' "$von"; then dobre "písmená a Enter prišli do textového poľa"
   else zle "písmená neprišli: $(tr '\n' ' ' < "$von")"; fi
   sleep 12 # ďalšie kliky
+  # R424: písanie číslicami ovládača (skúška --sms): po „ab“ pribudne „Ad@“ (Shift, mazanie predošlého znaku)
+  if [ -n "${SKUSKA_SMS:-}" ]; then
+    if [ "$(grep '^text:' "$von" | tail -n 1)" = "text:abAd@" ]; then dobre "písanie číslicami ovládača: abAd@ v textovom poli (R424)"
+    else zle "písanie číslicami ovládača: $(grep '^text:' "$von" | tail -n 4 | tr '\n' ' ')"; fi
+  fi
   w=""
   for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2> /dev/null)" = weston ] && w=1; done
   if [ -n "$w" ]; then dobre "Weston po $(grep -c '^klik' "$von") klikoch beží"

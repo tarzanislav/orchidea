@@ -55,6 +55,8 @@
 //! - **R423** v hybride len virtuálne vstupy: KLÍČ vytvorí klávesnicu a myš uinput (aj pre CEC), fyzické
 //!   klávesnice, myši a IR chytí výhradne (EVIOCGRAB) a ich udalosti do nej prepošle (inotify na `/dev/input` –
 //!   aj zariadenia zapojené za behu); /dev a databáza udev hybridu majú len virtuálne zariadenie.
+//! - **R424** písanie číslicami ovládača TV ako SMS: Modré (F1) prepne režim, rovnaká číslica do 1 s mení znak
+//!   (zmaže predošlý), Späť maže; len ASCII (rozloženie US) – prihlásenie v aplikácii bez USB klávesnice.
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -1996,6 +1998,8 @@ pub struct Riadenie {
     jadro_ohlasene: bool,
     priebeh: Priebeh,
     klavesnica: Option<Klavesnica>,
+    /// R424: písanie číslicami ovládača TV (ako SMS) – prepína Modré tlačidlo (F1)
+    pisanie: PisanieSms,
     domov: std::collections::VecDeque<Instant>,
     hlasenia_cec: Vec<(String, bool)>,
     /// R422: riadky, ktoré ešte čakajú na zápis do `HYBRID/zaznam.txt` (nosič ešte nie je pripojený)
@@ -2128,6 +2132,7 @@ impl Riadenie {
                         self.preposielanie = None; // najprv pustiť fyzické vstupy, potom zrušiť virtuálne
                         self.klavesnica = None;
                         self.domov.clear();
+                        self.pisanie = PisanieSms::default();
                         odpojit = true;
                         crate::aktualizacia::hybrid_bezi(false);
                         h.push((k, true));
@@ -2186,6 +2191,21 @@ impl Riadenie {
             }
             return;
         }
+        // R424: písanie číslicami ovládača – Modré (F1) prepína, v režime písania číslice píšu písmená
+        if let Some(klavesy) = self.pisanie.tlacidlo(kod, Instant::now()) {
+            if kod == CEC_MODRE {
+                let t = if self.pisanie.zapnute { "zapnuté (Modré ho vypne)" } else { "vypnuté" };
+                self.hlasenia_cec.push((format!("hybrid: písanie číslicami ovládača {t} (R424)"), false));
+            }
+            if let Some(kl) = self.klavesnica.as_mut() {
+                for (k, shift) in klavesy {
+                    if let Err(e) = kl.napis(k, shift) {
+                        self.hlasenia_cec.push((format!("hybrid: kláves {k} sa neposlal ({e})"), false));
+                    }
+                }
+            }
+            return;
+        }
         if let (Some(k), Some(kl)) = (kluc_z_cec(kod), self.klavesnica.as_mut())
             && let Err(e) = kl.stlac(k)
         {
@@ -2202,6 +2222,106 @@ impl Riadenie {
             self.hlasenia_cec.push(("hybrid: televízor zaspal – aplikácii pauza".into(), false));
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// R424: písanie číslicami ovládača TV (ako SMS na tlačidlovom telefóne)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// CEC UI command F1 (Blue) – HDMI-CEC 1.4, tabuľka „User Control Codes“.
+const CEC_MODRE: u8 = 0x71;
+const KEY_BACKSPACE: u16 = 14;
+const KEY_LEFTSHIFT: u16 = 42;
+/// Do koľkých ms ďalšie stlačenie tej istej číslice mení písmeno (inak je písmeno potvrdené a začína ďalšie).
+const SMS_OKNO: Duration = Duration::from_millis(1000);
+
+/// Znaky pod číslicami 0–9 (rozloženie ITU-T E.161, potom číslica a veľké písmená; len ASCII).
+const SMS_ZNAKY: [&str; 10] = [
+    " 0",
+    ".,-_@/:!?1",
+    "abc2ABC",
+    "def3DEF",
+    "ghi4GHI",
+    "jkl5JKL",
+    "mno6MNO",
+    "pqrs7PQRS",
+    "tuv8TUV",
+    "wxyz9WXYZ",
+];
+
+/// R424: stav písania číslicami – zapnuté, posledná číslica a čas, poradie znaku v jej cykle.
+#[derive(Debug, Default)]
+struct PisanieSms {
+    zapnute: bool,
+    posledna: Option<(u8, Instant)>,
+    index: usize,
+}
+
+impl PisanieSms {
+    /// Tlačidlo CEC → klávesy na poslanie (kód, Shift), alebo `None` = bežné spracovanie (`kluc_z_cec`).
+    /// Rovnaká číslica do 1 s: zmaže predošlý znak a napíše ďalší z cyklu (písmeno je hneď vidieť v aplikácii).
+    fn tlacidlo(&mut self, kod: u8, teraz: Instant) -> Option<Vec<(u16, bool)>> {
+        if kod == CEC_MODRE {
+            self.zapnute = !self.zapnute;
+            self.posledna = None;
+            return Some(Vec::new());
+        }
+        if !self.zapnute {
+            return None;
+        }
+        match kod {
+            0x20..=0x29 => {
+                let c = kod - 0x20;
+                let znaky: Vec<char> = SMS_ZNAKY[usize::from(c)].chars().collect();
+                let opakovanie =
+                    self.posledna.is_some_and(|(p, t)| p == c && teraz.duration_since(t) < SMS_OKNO);
+                let mut von = Vec::new();
+                if opakovanie {
+                    self.index = (self.index + 1) % znaky.len();
+                    von.push((KEY_BACKSPACE, false));
+                } else {
+                    self.index = 0;
+                }
+                self.posledna = Some((c, teraz));
+                von.extend(klaves_znaku(znaky[self.index]));
+                Some(von)
+            }
+            // Exit / Späť – zmazať znak
+            0x0D => {
+                self.posledna = None;
+                Some(vec![(KEY_BACKSPACE, false)])
+            }
+            _ => {
+                self.posledna = None;
+                None
+            }
+        }
+    }
+}
+
+/// Znak ASCII → kláves Linuxu (input-event-codes.h) a Shift podľa rozloženia US (predvolené v xkb Westonu).
+fn klaves_znaku(z: char) -> Option<(u16, bool)> {
+    const PISMENA: [u16; 26] = [
+        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21,
+        44,
+    ];
+    Some(match z {
+        'a'..='z' => (PISMENA[(z as u8 - b'a') as usize], false),
+        'A'..='Z' => (PISMENA[(z as u8 - b'A') as usize], true),
+        '1'..='9' => (u16::from(z as u8 - b'1') + 2, false),
+        '0' => (11, false),
+        ' ' => (57, false),
+        '.' => (52, false),
+        ',' => (51, false),
+        '-' => (12, false),
+        '_' => (12, true),
+        '@' => (3, true),
+        '/' => (53, false),
+        ':' => (39, true),
+        '!' => (2, true),
+        '?' => (53, true),
+        _ => return None,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2707,6 +2827,20 @@ impl Klavesnica {
             std::thread::sleep(Duration::from_millis(20));
         }
         Err(io::Error::other(format!("uinput {vstup}: /dev/input/event* sa neobjavil")))
+    }
+
+    /// R424: kláves, s Shiftom (veľké písmeno, @, _, :, !, ?) alebo bez.
+    fn napis(&mut self, kluc: u16, shift: bool) -> io::Result<()> {
+        let mut u = Vec::new();
+        if shift {
+            u.push((EV_KEY, KEY_LEFTSHIFT, 1));
+        }
+        u.extend([(EV_KEY, kluc, 1), (EV_SYN, 0, 0), (EV_KEY, kluc, 0)]);
+        if shift {
+            u.push((EV_KEY, KEY_LEFTSHIFT, 0));
+        }
+        u.push((EV_SYN, 0, 0));
+        self.posli(&u)
     }
 
     /// Zapíše udalosti (typ, kód, hodnota) naraz – skúška myši v CI (F7 b).
@@ -3225,6 +3359,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     let mut n = Nastavenie::novy("", Vec::new());
     let mut koniec_po: Option<Duration> = None;
     let mut s_mysou = false;
+    let mut s_sms = false;
     let mut s_fyzickou = false;
     let mut s_klavesnicou = false;
     let mut najviac = Duration::from_secs(600);
@@ -3297,6 +3432,11 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 s_mysou = true;
                 true
             }
+            "--sms" => {
+                s_mysou = true;
+                s_sms = true;
+                true
+            }
             "--weston" => s_hodnotou(&mut |v| {
                 n.weston.push(v);
                 true
@@ -3362,6 +3502,27 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 for kl in [30u16, 48, 28] {
                     let _ = k.stlac(kl); // a, b, Enter
                 }
+            }
+            if kliknutia == 1 && s_sms {
+                // R424: Modré, 5× 2 (a b c 2 A), po 1,2 s 3 (d), po 1,2 s 5× 1 (. , - _ @), Modré → „Ad@“
+                let mut p = PisanieSms::default();
+                let mut tlac = |k: &mut Klavesnica, kod: u8, pauza: u64| {
+                    for (kl, shift) in p.tlacidlo(kod, Instant::now()).unwrap_or_default() {
+                        let _ = k.napis(kl, shift);
+                    }
+                    std::thread::sleep(Duration::from_millis(pauza));
+                };
+                tlac(k, CEC_MODRE, 100);
+                for _ in 0..5 {
+                    tlac(k, 0x22, 150);
+                }
+                std::thread::sleep(Duration::from_millis(1100));
+                tlac(k, 0x23, 1200);
+                for _ in 0..5 {
+                    tlac(k, 0x21, 150);
+                }
+                tlac(k, CEC_MODRE, 0);
+                println!("[{:6.1} s] písanie číslicami ovládača: Ad@ (R424)", od.elapsed().as_secs_f64());
             }
             kliknutia += 1;
             println!("[{:6.1} s] myš: klik {kliknutia}", od.elapsed().as_secs_f64());
@@ -3812,6 +3973,48 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn pisanie_cislicami_ovladaca() {
+        let t0 = Instant::now();
+        let ms = |m: u64| t0 + Duration::from_millis(m);
+        let mut p = PisanieSms::default();
+        // bez režimu písania sa číslice spracúvajú ako doteraz
+        assert_eq!(p.tlacidlo(0x22, ms(0)), None);
+        assert_eq!(p.tlacidlo(CEC_MODRE, ms(0)), Some(vec![]));
+        assert!(p.zapnute);
+        // 2 → a; 2 do 1 s → zmazať + b; 2 → c
+        assert_eq!(p.tlacidlo(0x22, ms(100)), Some(vec![(30, false)]));
+        assert_eq!(p.tlacidlo(0x22, ms(600)), Some(vec![(KEY_BACKSPACE, false), (48, false)]));
+        assert_eq!(p.tlacidlo(0x22, ms(1200)), Some(vec![(KEY_BACKSPACE, false), (46, false)]));
+        // po 1 s nové písmeno: 2 → a
+        assert_eq!(p.tlacidlo(0x22, ms(2500)), Some(vec![(30, false)]));
+        // iná číslica hneď: 3 → d
+        assert_eq!(p.tlacidlo(0x23, ms(2600)), Some(vec![(32, false)]));
+        // cyklus dokola: 0 → medzera, 0, medzera
+        assert_eq!(p.tlacidlo(0x20, ms(4000)), Some(vec![(57, false)]));
+        assert_eq!(p.tlacidlo(0x20, ms(4100)), Some(vec![(KEY_BACKSPACE, false), (11, false)]));
+        assert_eq!(p.tlacidlo(0x20, ms(4200)), Some(vec![(KEY_BACKSPACE, false), (57, false)]));
+        // veľké písmeno: 2× 4 r. – a, b, c, 2, A
+        for (i, m) in [5000, 5100, 5200, 5300].iter().enumerate() {
+            assert!(p.tlacidlo(0x22, ms(*m)).is_some(), "{i}");
+        }
+        assert_eq!(p.tlacidlo(0x22, ms(5400)), Some(vec![(KEY_BACKSPACE, false), (30, true)]));
+        // Späť = zmazať; šípka = bežné spracovanie
+        assert_eq!(p.tlacidlo(0x0D, ms(6000)), Some(vec![(KEY_BACKSPACE, false)]));
+        assert_eq!(p.tlacidlo(0x01, ms(6100)), None);
+        // Modré vypne
+        assert_eq!(p.tlacidlo(CEC_MODRE, ms(7000)), Some(vec![]));
+        assert_eq!(p.tlacidlo(0x22, ms(7100)), None);
+        // každý znak v tabuľke má kláves
+        for z in SMS_ZNAKY.iter().flat_map(|z| z.chars()) {
+            assert!(klaves_znaku(z).is_some(), "{z}");
+        }
+        assert_eq!(klaves_znaku('@'), Some((3, true)));
+        assert_eq!(klaves_znaku('9'), Some((10, false)));
+        assert_eq!(klaves_znaku('z'), Some((44, false)));
+        assert_eq!(klaves_znaku('š'), None);
     }
 
     #[test]
