@@ -375,6 +375,12 @@ impl Prehravanie {
         &self.info
     }
 
+    /// Značky kontajnera (názov, interpret, obal …). Živý prúd ich môže meniť – Ogg z Icecastu pri každom novom
+    /// článku (názov skladby); LÝRA ich porovná, keď paket zvuku nesie `prerusenie` alebo pri zobrazení času.
+    pub fn znacky(&self) -> Option<&crate::znacky::Znacky> {
+        self.k.znacky()
+    }
+
     /// Číta pakety kontajnera, kým fronta žiadanej stopy nie je neprázdna. Pakety druhej stopy idú do jej fronty;
     /// ak by tá prerástla limit (zlé prekladanie v súbore), čítanie sa zastaví – druhá stopa sa najprv odoberie.
     fn napln(&mut self, chce_video: bool) -> Vysledok<()> {
