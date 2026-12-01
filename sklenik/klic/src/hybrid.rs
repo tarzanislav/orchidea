@@ -52,6 +52,9 @@
 //!   doplnku (pri viacerých doplnkoch `doplnok=<časť mena balíka>`) – vlastník cestu programu nemusí poznať.
 //! - **R422** riadky hybridu aj do `HYBRID/zaznam.txt` na nosiči (čas od štartu a UTC) – skúška pri TV býva bez
 //!   siete; bez mien a ciest (R405).
+//! - **R423** v hybride len virtuálne vstupy: KLÍČ vytvorí klávesnicu a myš uinput (aj pre CEC), fyzické
+//!   klávesnice, myši a IR chytí výhradne (EVIOCGRAB) a ich udalosti do nej prepošle (inotify na `/dev/input` –
+//!   aj zariadenia zapojené za behu); /dev a databáza udev hybridu majú len virtuálne zariadenie.
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -59,11 +62,13 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, chown, symlink};
+use std::os::unix::fs::{
+    DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, symlink,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Pracovný priečinok pomocníka – pripojenia sú len v jeho priestore, v priestore KLÍČA ostane prázdny priečinok.
@@ -139,6 +144,8 @@ pub struct Nastavenie {
     pub doplnky: Option<PathBuf>,
     /// R421: `program=doplnok` – ktorý doplnok (časť mena balíka .deb, bez ohľadu na veľké písmená), keď ich je viac
     pub doplnok: Option<String>,
+    /// R423: vstupy hybridu len tieto `eventN` (virtuálne zariadenie s preposielaním); prázdne = všetky
+    pub vstupy: Vec<String>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -162,6 +169,7 @@ impl Nastavenie {
             data_mb: None,
             doplnky: None,
             doplnok: None,
+            vstupy: Vec::new(),
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -187,6 +195,9 @@ impl Nastavenie {
         }
         if let Some(d) = &self.doplnok {
             r.push(("doplnok", d.clone()));
+        }
+        for v in &self.vstupy {
+            r.push(("vstup", v.clone()));
         }
         for p in &self.program {
             r.push(("program", p.clone()));
@@ -218,6 +229,7 @@ impl Nastavenie {
                 }
                 "doplnky" => n.doplnky = Some(v.into()),
                 "doplnok" => n.doplnok = Some(v),
+                "vstup" => n.vstupy.push(v),
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -999,13 +1011,13 @@ fn priprav_koren(n: &Nastavenie, koren: &str) -> io::Result<Skupiny> {
 
     let nosuid = sys::MS_NOSUID | sys::MS_NODEV;
     sys::pripoj_volby("sysfs", &k("/sys"), "sysfs", nosuid | sys::MS_NOEXEC | sys::MS_RDONLY, None)?;
-    let zariadeni = priprav_dev(&k("/dev"), &skupiny_txt)?;
+    let zariadeni = priprav_dev(&k("/dev"), &skupiny_txt, &n.vstupy)?;
     sys::pripoj_volby("tmpfs", &k("/run"), "tmpfs", nosuid, Some("mode=0755,size=10%"))?;
     fs::DirBuilder::new().recursive(true).mode(0o755).create(k("/run/user"))?;
     fs::DirBuilder::new().mode(0o700).create(k(BEH))?;
     chown(k(BEH), Some(UID), Some(UID))?;
     sys::pripoj_volby("tmpfs", &k("/tmp"), "tmpfs", nosuid, Some("mode=1777,size=25%"))?;
-    let vstupy = zapis_udev_databazu(&k("/run/udev/data"));
+    let vstupy = zapis_udev_databazu(&k("/run/udev/data"), &n.vstupy);
     if n.data.is_some() {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(k(DOMOV))?;
         sys::pripoj_volby(&format!("{ZAKLAD}/data/domov"), &k(DOMOV), "", sys::MS_BIND, None)?;
@@ -1060,7 +1072,7 @@ fn pravidlo_zariadenia(cesta: &str) -> Option<(&'static str, u32)> {
 }
 
 /// Vlastné /dev hybridu: tmpfs, len vybrané znakové zariadenia (kópia čísel zo správcu systému), pts, shm, odkazy.
-fn priprav_dev(dev: &str, group: &str) -> io::Result<usize> {
+fn priprav_dev(dev: &str, group: &str, vstupy: &[String]) -> io::Result<usize> {
     sys::pripoj_volby("tmpfs", dev, "tmpfs", sys::MS_NOSUID | sys::MS_NOEXEC, Some("mode=0755,size=1m"))?;
     let mut pocet = 0;
     let mut kandidati: Vec<String> = Vec::new();
@@ -1074,6 +1086,13 @@ fn priprav_dev(dev: &str, group: &str) -> io::Result<usize> {
     kandidati.sort();
     for rel in kandidati {
         let Some((skupina, rezim)) = pravidlo_zariadenia(&rel) else { continue };
+        // R423: s preposielaním len virtuálne zariadenie – fyzické vstupy má KLÍČ výhradne
+        if let Some(e) = rel.strip_prefix("input/")
+            && !vstupy.is_empty()
+            && !vstupy.iter().any(|v| v == e)
+        {
+            continue;
+        }
         let Ok(m) = fs::symlink_metadata(Path::new("/dev").join(&rel)) else { continue };
         if !m.file_type().is_char_device() {
             continue; // nikdy nie blokové zariadenia
@@ -1248,12 +1267,12 @@ fn udev_vlastnosti(ev: &str, key: &str, rel: &str, sirka: u32) -> Option<Vec<&'s
 /// Databáza udev pre vstupy hybridu (F4 – ORCHIDEA OS nemá démona udev, libinput však berie len zariadenia
 /// s `ID_INPUT`): pre každé `input/event*` v /dev hybridu súbor `c<hlavné>:<vedľajšie>` s vlastnosťami. Vráti
 /// zapísané vstupy pre záznam.
-fn zapis_udev_databazu(priecinok: &str) -> Vec<(String, String)> {
+fn zapis_udev_databazu(priecinok: &str, len: &[String]) -> Vec<(String, String)> {
     let mut zapisane = Vec::new();
     let Ok(it) = fs::read_dir("/sys/class/input") else { return zapisane };
     let mut mena: Vec<String> = it.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     mena.sort();
-    for meno in mena.into_iter().filter(|m| m.starts_with("event")) {
+    for meno in mena.into_iter().filter(|m| m.starts_with("event") && (len.is_empty() || len.contains(m))) {
         let z = Path::new("/sys/class/input").join(&meno);
         let citaj = |s: &str| fs::read_to_string(z.join(s)).unwrap_or_default();
         let cislo = citaj("dev").trim().to_string();
@@ -1969,6 +1988,8 @@ pub struct Riadenie {
     hlasenia_cec: Vec<(String, bool)>,
     /// R422: riadky, ktoré ešte čakajú na zápis do `HYBRID/zaznam.txt` (nosič ešte nie je pripojený)
     na_nosic: Vec<String>,
+    /// R423: preposielanie fyzických vstupov do virtuálnej klávesnice a myši počas hybridu
+    preposielanie: Option<Preposielanie>,
 }
 
 impl Riadenie {
@@ -2046,11 +2067,22 @@ impl Riadenie {
                     (Faza::Hotovo, Krok::Nic)
                 }
             },
-            Faza::Spusta(n) => {
+            Faza::Spusta(mut n) => {
                 // F4: klávesnica uinput pred pomocníkom – jej uzol musí byť v /dev pri kopírovaní do hybridu
                 match Klavesnica::vytvor() {
                     Ok((k, e)) => {
-                        h.push((format!("hybrid: ovládač TV (CEC) → klávesnica {e}"), false));
+                        h.push((format!("hybrid: ovládač TV (CEC) → klávesnica a myš {e}"), false));
+                        // R423: fyzické vstupy preposiela KLÍČ – v hybride len toto zariadenie
+                        match k.f.try_clone().and_then(|c| Preposielanie::spusti(c, e.clone())) {
+                            Ok(p) => {
+                                n.vstupy = vec![e];
+                                self.preposielanie = Some(p);
+                            }
+                            Err(e) => h.push((
+                                format!("hybrid: preposielanie vstupov sa nespustilo ({e}) – vstupy priamo"),
+                                false,
+                            )),
+                        }
                         self.klavesnica = Some(k);
                     }
                     Err(e) => h.push((
@@ -2061,6 +2093,7 @@ impl Riadenie {
                 match Beh::spusti(&n) {
                     Ok(b) => (Faza::Bezi(b), Krok::Nic),
                     Err(e) => {
+                        self.preposielanie = None;
                         self.klavesnica = None;
                         odpojit = true;
                         crate::aktualizacia::hybrid_bezi(false);
@@ -2080,6 +2113,7 @@ impl Riadenie {
                 match koniec {
                     Some(k) => {
                         drop(b);
+                        self.preposielanie = None; // najprv pustiť fyzické vstupy, potom zrušiť virtuálne
                         self.klavesnica = None;
                         self.domov.clear();
                         odpojit = true;
@@ -2100,6 +2134,9 @@ impl Riadenie {
             h = pred;
         }
         h.append(&mut self.hlasenia_cec);
+        if let Some(p) = &self.preposielanie {
+            h.extend(p.hlasenia().into_iter().map(|t| (format!("hybrid: {t}"), false)));
+        }
         // hybrid beží po HOTOVÉ merania – do záznamu sa jeho riadky nedostanú, preto aj zberaču (denník servera,
         // `_prehlad.txt`; súkromná sieť domácnosti) – ako film A6. Jednotlivé zablokované otázky DNS nie, len súčet.
         for (t, _) in &h {
@@ -2538,7 +2575,20 @@ const UI_DEV_DESTROY: c_ulong = 0x5502;
 const UI_GET_SYSNAME_64: c_ulong = 0x8040_552C;
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
+const EV_REL: u16 = 2;
 pub const KEY_PAUSECD: u16 = 201;
+const UI_SET_RELBIT: c_ulong = 0x4004_5566;
+/// EVIOCGRAB – výhradné čítanie vstupného zariadenia (input.h, _IOW('E', 0x90, int)).
+const EVIOCGRAB: c_ulong = 0x4004_4590;
+/// R423: relatívne osi myši – X, Y, HWHEEL, WHEEL, WHEEL_HI_RES, HWHEEL_HI_RES (input-event-codes.h).
+const OSI_MYSI: [u16; 6] = [0, 1, 6, 8, 11, 12];
+
+/// R423: kláves, ktorý virtuálne zariadenie má a KLÍČ ho prepošle: klávesnica 1–255, tlačidlá myši 0x110–0x117
+/// a „multimediálne“ klávesy diaľkových ovládačov 0x160–0x2bf (KEY_OK, KEY_INFO, kanály …). Nie tlačidlá
+/// joystickov, tabletov a dotykových plôch (0x120–0x15f, 0x2c0–) – libinput by zariadenie zaradil inak.
+fn je_kluc_preposielany(k: u16) -> bool {
+    matches!(k, 1..=0xff | 0x110..=0x117 | 0x160..=0x2bf)
+}
 
 /// `struct uinput_setup` (linux/uinput.h)
 #[repr(C)]
@@ -2594,13 +2644,23 @@ struct Klavesnica {
 }
 
 impl Klavesnica {
-    /// Vytvorí klávesnicu (klávesy 1–255 – libinput ju vezme ako klávesnicu) a počká na jej `/dev/input/eventN`.
+    /// Vytvorí klávesnicu ovládača TV a počká na jej `/dev/input/eventN`.
     fn vytvor() -> io::Result<(Klavesnica, String)> {
+        Klavesnica::vytvor_s_menom(MENO_KLAVESNICE)
+    }
+
+    /// R423: klávesnica a myš v jednom (klávesy z `je_kluc_preposielany`, tlačidlá a osi myši) – libinput ju vezme
+    /// ako klávesnicu aj ukazovateľ; doň KLÍČ preposiela aj fyzické vstupy. Iné meno = skúšobné zariadenie v CI.
+    fn vytvor_s_menom(meno: &str) -> io::Result<(Klavesnica, String)> {
         let f = OpenOptions::new().write(true).open("/dev/uinput")?;
         let fd = f.as_raw_fd();
         sys::ioctl_cislo(fd, UI_SET_EVBIT, c_ulong::from(EV_KEY))?;
-        for k in 1..=255u16 {
+        for k in (1..=0x2ffu16).filter(|&k| je_kluc_preposielany(k)) {
             sys::ioctl_cislo(fd, UI_SET_KEYBIT, c_ulong::from(k))?;
+        }
+        sys::ioctl_cislo(fd, UI_SET_EVBIT, c_ulong::from(EV_REL))?;
+        for o in OSI_MYSI {
+            sys::ioctl_cislo(fd, UI_SET_RELBIT, c_ulong::from(o))?;
         }
         let mut nastavenie = UinputSetup {
             bustype: 0x06,   // BUS_VIRTUAL
@@ -2610,7 +2670,8 @@ impl Klavesnica {
             name: [0; 80],
             ff_effects_max: 0,
         };
-        nastavenie.name[..MENO_KLAVESNICE.len()].copy_from_slice(MENO_KLAVESNICE.as_bytes());
+        let m = &meno.as_bytes()[..meno.len().min(79)];
+        nastavenie.name[..m.len()].copy_from_slice(m);
         sys::ioctl_struct(fd, UI_DEV_SETUP, &mut nastavenie)?;
         sys::ioctl_cislo(fd, UI_DEV_CREATE, 0)?;
         let k = Klavesnica { f };
@@ -2650,6 +2711,235 @@ impl Drop for Klavesnica {
     fn drop(&mut self) {
         let _ = sys::ioctl_cislo(self.f.as_raw_fd(), UI_DEV_DESTROY, 0);
     }
+}
+
+/// R423: v hybride len virtuálne vstupy – fyzické klávesnice, myši a IR KLÍČ chytí výhradne (EVIOCGRAB) a ich
+/// udalosti prepošle do virtuálnej klávesnice a myši. Libinput v hybride vidí stále to isté zariadenie, preto
+/// funguje aj zariadenie zapojené za behu (libinput bez démona udev o nových zariadeniach nevie). Vlákno čaká
+/// v poll() – bez vstupov nič nerobí (chladný systém). Mená zariadení sa nepíšu (len eventN a druh).
+#[derive(Debug)]
+struct Preposielanie {
+    stop: Option<std::io::PipeWriter>,
+    vlakno: Option<std::thread::JoinHandle<()>>,
+    hlasenia: Arc<Mutex<Vec<String>>>,
+}
+
+impl Preposielanie {
+    /// `ciel` = zápis do virtuálneho zariadenia, `vlastny` = jeho eventN (nepreposiela sa sám do seba).
+    fn spusti(ciel: File, vlastny: String) -> io::Result<Preposielanie> {
+        const IN_ATTRIB: u32 = 0x4;
+        const IN_CREATE: u32 = 0x100;
+        const IN_DELETE: u32 = 0x200;
+        let (citac, pisac) = std::io::pipe()?;
+        let sledovanie = sys::sleduj_priecinok("/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB)?;
+        let hlasenia = Arc::new(Mutex::new(Vec::new()));
+        let h = hlasenia.clone();
+        let vlakno = std::thread::Builder::new()
+            .name("hybrid-vstupy".into())
+            .spawn(move || preposielaj(ciel, &vlastny, citac, sledovanie, &h))?;
+        Ok(Preposielanie { stop: Some(pisac), vlakno: Some(vlakno), hlasenia })
+    }
+
+    fn hlasenia(&self) -> Vec<String> {
+        self.hlasenia.lock().map(|mut h| std::mem::take(&mut *h)).unwrap_or_default()
+    }
+}
+
+impl Drop for Preposielanie {
+    fn drop(&mut self) {
+        drop(self.stop.take()); // zatvorená rúra = koniec vlákna; zariadenia sa pustia (zatvorením)
+        if let Some(v) = self.vlakno.take() {
+            let _ = v.join();
+        }
+    }
+}
+
+/// Fyzické zariadenie, ktoré KLÍČ práve preposiela: eventN, otvorený súbor (výhradne) a stlačené klávesy (pri
+/// vytiahnutí sa pustia, aby v aplikácii neostali „visieť“).
+struct Fyzicke {
+    meno: String,
+    f: File,
+    stlacene: std::collections::BTreeSet<u16>,
+}
+
+/// Veľkosť `struct input_event` (čas má šírku `long` jadra).
+const UDALOST_B: usize = 2 * (usize::BITS as usize / 8) + 8;
+
+fn preposielaj(
+    mut ciel: File,
+    vlastny: &str,
+    stop: std::io::PipeReader,
+    mut sledovanie: File,
+    hlasenia: &Mutex<Vec<String>>,
+) {
+    let hlas = |t: String| {
+        if let Ok(mut h) = hlasenia.lock() {
+            h.push(t);
+        }
+    };
+    let mut zariadenia: Vec<Fyzicke> = Vec::new();
+    let mut odmietnute: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut buf = vec![0u8; UDALOST_B * 64];
+    let mut obnov = true;
+    loop {
+        if obnov {
+            obnov = false;
+            zosulad_vstupy(&mut zariadenia, &mut odmietnute, vlastny, &mut ciel, &hlas);
+        }
+        let mut fds = vec![stop.as_raw_fd(), sledovanie.as_raw_fd()];
+        fds.extend(zariadenia.iter().map(|z| z.f.as_raw_fd()));
+        let Ok(pripravene) = sys::cakaj_na_citanie(&fds, None) else { break };
+        if pripravene[0] {
+            break;
+        }
+        if pripravene[1] {
+            while matches!(sledovanie.read(&mut buf), Ok(n) if n > 0) {}
+            obnov = true;
+        }
+        let mut odpojene = Vec::new();
+        for (i, z) in zariadenia.iter_mut().enumerate() {
+            if !pripravene[2 + i] {
+                continue;
+            }
+            match z.f.read(&mut buf) {
+                Ok(0) => odpojene.push(i),
+                Ok(n) => {
+                    let von = filtruj_udalosti(&buf[..n - n % UDALOST_B], &mut z.stlacene);
+                    if !von.is_empty() {
+                        let _ = ciel.write_all(&von);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => odpojene.push(i), // ENODEV – zariadenie vytiahnuté
+            }
+        }
+        for i in odpojene.into_iter().rev() {
+            let z = zariadenia.remove(i);
+            pusti_klavesy(&mut ciel, &z.stlacene);
+            hlas(format!("vstup {} odpojený", z.meno));
+            obnov = true;
+        }
+    }
+    for z in &zariadenia {
+        pusti_klavesy(&mut ciel, &z.stlacene);
+    }
+}
+
+/// Zosúladí preposielané zariadenia s `/dev/input`: nové klávesnice, myši a ovládače chytí, zmiznuté odoberie.
+fn zosulad_vstupy(
+    zariadenia: &mut Vec<Fyzicke>,
+    odmietnute: &mut std::collections::BTreeSet<String>,
+    vlastny: &str,
+    ciel: &mut File,
+    hlas: &dyn Fn(String),
+) {
+    let mut mena: Vec<String> = fs::read_dir("/dev/input")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|m| m.starts_with("event"))
+                .collect()
+        })
+        .unwrap_or_default();
+    mena.sort();
+    zariadenia.retain(|z| {
+        let je = mena.contains(&z.meno);
+        if !je {
+            pusti_klavesy(ciel, &z.stlacene);
+            hlas(format!("vstup {} odpojený", z.meno));
+        }
+        je
+    });
+    odmietnute.retain(|m| mena.contains(m));
+    for m in mena {
+        if m == vlastny || odmietnute.contains(&m) || zariadenia.iter().any(|z| z.meno == m) {
+            continue;
+        }
+        let sys_cesta = Path::new("/sys/class/input").join(&m).join("device/capabilities");
+        let citaj = |s: &str| fs::read_to_string(sys_cesta.join(s)).unwrap_or_default();
+        let Some(druh) = druh_vstupu(&citaj("ev"), &citaj("key"), &citaj("rel"), usize::BITS) else {
+            odmietnute.insert(m);
+            continue;
+        };
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(0o4000) // O_NONBLOCK
+            .open(Path::new("/dev/input").join(&m));
+        let Ok(f) = f else { continue }; // uzol ešte nemá práva – ďalšia udalosť inotify
+        if sys::ioctl_cislo(f.as_raw_fd(), EVIOCGRAB, 1).is_err() {
+            odmietnute.insert(m.clone());
+            hlas(format!("vstup {m} ({druh}) má iný program výhradne – nepreposiela sa"));
+            continue;
+        }
+        hlas(format!("vstup {m} ({druh}) → hybrid"));
+        zariadenia.push(Fyzicke { meno: m, f, stlacene: std::collections::BTreeSet::new() });
+    }
+}
+
+/// Druh vstupu, ktorý sa preposiela (klávesnica / myš / ovládač), alebo `None` (dotyková plocha, joystick, iné).
+fn druh_vstupu(ev: &str, key: &str, rel: &str, sirka: u32) -> Option<&'static str> {
+    let ma = |maska: &str, b: u32| bit_masky(maska, sirka, b);
+    let mys = ma(ev, u32::from(EV_REL)) && ma(rel, 0) && ma(rel, 1);
+    let kluce = ma(ev, u32::from(EV_KEY)) && (1..0x100).any(|k| ma(key, k));
+    let absolutne = ma(ev, 3); // EV_ABS – dotyk, tablet, joystick: osi sa do myši nedajú previesť
+    match (kluce, mys, absolutne) {
+        (_, true, _) => Some(if kluce { "klávesnica a myš" } else { "myš" }),
+        (true, false, false) => Some(if (1..32).all(|k| ma(key, k)) { "klávesnica" } else { "ovládač" }),
+        _ => None,
+    }
+}
+
+/// R423: z prečítaných udalostí nechá len klávesy a tlačidlá, ktoré virtuálne zariadenie má, relatívne osi myši
+/// a SYN_REPORT za nimi; opakovanie klávesu (hodnota 2) zahodí – opakuje si ho Wayland sám. Sleduje stlačené.
+fn filtruj_udalosti(b: &[u8], stlacene: &mut std::collections::BTreeSet<u16>) -> Vec<u8> {
+    let w = usize::BITS as usize / 8;
+    let mut von = Vec::new();
+    let mut nieco = false;
+    for u in b.chunks_exact(UDALOST_B) {
+        let typ = u16::from_ne_bytes([u[2 * w], u[2 * w + 1]]);
+        let kod = u16::from_ne_bytes([u[2 * w + 2], u[2 * w + 3]]);
+        let hodnota = i32::from_ne_bytes([u[2 * w + 4], u[2 * w + 5], u[2 * w + 6], u[2 * w + 7]]);
+        let nechat = match typ {
+            EV_SYN => {
+                let n = kod == 0 && nieco;
+                if n {
+                    nieco = false;
+                }
+                n
+            }
+            EV_KEY if je_kluc_preposielany(kod) && (hodnota == 0 || hodnota == 1) => {
+                if hodnota == 1 {
+                    stlacene.insert(kod);
+                } else {
+                    stlacene.remove(&kod);
+                }
+                nieco = true;
+                true
+            }
+            EV_REL if OSI_MYSI.contains(&kod) => {
+                nieco = true;
+                true
+            }
+            _ => false,
+        };
+        if nechat {
+            von.extend(udalost_vstupu(typ, kod, hodnota));
+        }
+    }
+    von
+}
+
+/// Pustí stlačené klávesy (zariadenie vytiahnuté alebo koniec preposielania).
+fn pusti_klavesy(ciel: &mut File, stlacene: &std::collections::BTreeSet<u16>) {
+    if stlacene.is_empty() {
+        return;
+    }
+    let mut b = Vec::new();
+    for &k in stlacene {
+        b.extend(udalost_vstupu(EV_KEY, k, 0));
+    }
+    b.extend(udalost_vstupu(EV_SYN, 0, 0));
+    let _ = ciel.write_all(&b);
 }
 
 /// `struct input_event`: čas (jadro ho pri zápise do uinput nahradí vlastným) + typ, kód, hodnota; čas má šírku
@@ -2916,6 +3206,7 @@ fn vytvor_pred_hybridom(n: &Nastavenie, data: &Path, priebeh: &Priebeh) -> Resul
 pub fn skuska(argumenty: &[String]) -> i32 {
     let mut n = Nastavenie::novy("", Vec::new());
     let mut koniec_po: Option<Duration> = None;
+    let mut s_fyzickou = false;
     let mut s_klavesnicou = false;
     let mut najviac = Duration::from_secs(600);
     let mut i = argumenty.iter().position(|a| a == "--hybrid").map_or(argumenty.len(), |p| p + 1);
@@ -2979,6 +3270,10 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 s_klavesnicou = true;
                 true
             }
+            "--fyzicka" => {
+                s_fyzickou = true;
+                true
+            }
             _ => false,
         };
         if !ok {
@@ -2992,15 +3287,25 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     let od = Instant::now();
     // F4: klávesnica uinput ako pri ovládači TV; po „beží“ pošle každých 0,5 s šípku dole (skúška v hybride ju číta)
     let mut klavesnica = None;
-    if s_klavesnicou {
+    let mut preposielanie = None;
+    if s_klavesnicou || s_fyzickou {
         match Klavesnica::vytvor() {
             Ok((k, e)) => {
                 println!("[{:6.1} s] klávesnica uinput {e} ({MENO_KLAVESNICE})", od.elapsed().as_secs_f64());
+                if s_fyzickou {
+                    // R423: preposielanie ako v KLÍČI; skúšobná „fyzická“ klávesnica vznikne až za behu hybridu
+                    match k.f.try_clone().and_then(|c| Preposielanie::spusti(c, e.clone())) {
+                        Ok(p) => preposielanie = Some(p),
+                        Err(e) => return chyba(&format!("preposielanie vstupov: {e}")),
+                    }
+                    n.vstupy = vec![e];
+                }
                 klavesnica = Some(k);
             }
             Err(e) => return chyba(&format!("klávesnica uinput: {e}")),
         }
     }
+    let mut fyzicka: Option<Klavesnica> = None;
     let mut bezi_od: Option<Instant> = None;
     let mut posledny_kluc = Instant::now();
     let mut beh = match Beh::spusti(&n) {
@@ -3009,7 +3314,33 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     };
     let mut ziadost = false;
     loop {
-        if let Some(k) = klavesnica.as_mut()
+        if s_fyzickou {
+            // R423: zapojenie za behu – 3 s po štarte aplikácie nové zariadenie, potom z neho šípka dole každých 0,5 s
+            if fyzicka.is_none() && bezi_od.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+                match Klavesnica::vytvor_s_menom("ORCHIDEA skuska fyzicka") {
+                    Ok((k, e)) => {
+                        println!(
+                            "[{:6.1} s] skúšobná fyzická klávesnica {e} (za behu)",
+                            od.elapsed().as_secs_f64()
+                        );
+                        fyzicka = Some(k);
+                    }
+                    Err(e) => return chyba(&format!("skúšobná klávesnica: {e}")),
+                }
+            }
+            if let Some(k) = fyzicka.as_mut()
+                && bezi_od.is_some_and(|t| t.elapsed() < Duration::from_secs(20))
+                && posledny_kluc.elapsed() >= Duration::from_millis(500)
+            {
+                posledny_kluc = Instant::now();
+                let _ = k.stlac(kluc_z_cec(0x02).unwrap_or(108));
+            }
+            if let Some(p) = &preposielanie {
+                for t in p.hlasenia() {
+                    println!("[{:6.1} s] {t}", od.elapsed().as_secs_f64());
+                }
+            }
+        } else if let Some(k) = klavesnica.as_mut()
             && bezi_od.is_some_and(|t| t.elapsed() < Duration::from_secs(20))
             && posledny_kluc.elapsed() >= Duration::from_millis(500)
         {
@@ -3429,6 +3760,43 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn preposielanie_vstupov() {
+        // klávesy, ktoré virtuálne zariadenie má
+        assert!(je_kluc_preposielany(1) && je_kluc_preposielany(28) && je_kluc_preposielany(0xff));
+        assert!(je_kluc_preposielany(0x110) && je_kluc_preposielany(0x160)); // BTN_LEFT, KEY_OK
+        assert!(!je_kluc_preposielany(0) && !je_kluc_preposielany(0x120) && !je_kluc_preposielany(0x14a));
+        assert!(!je_kluc_preposielany(0x2c0) && !je_kluc_preposielany(0x300));
+        // druh: maska z /sys (šestnástkové slová od najvyššieho), šírka 64 bitov
+        let w = 64;
+        let kl_key = "0 0 0 fffffffffffffffe"; // klávesy 1–63
+        assert_eq!(druh_vstupu("120013", kl_key, "0", w), Some("klávesnica"));
+        assert_eq!(druh_vstupu("17", "70000 0 0 0 0", "103", w), Some("myš")); // EV_KEY+REL, BTN_LEFT…, X Y WHEEL
+        assert_eq!(druh_vstupu("17", kl_key, "3", w), Some("klávesnica a myš"));
+        assert_eq!(druh_vstupu("3", "10000000 0", "0", w), Some("ovládač")); // len jeden kláves (92)
+        assert_eq!(druh_vstupu("b", "400 0 0 0 0 0", "0", w), None); // dotyková plocha (EV_ABS, BTN_TOUCH)
+        assert_eq!(druh_vstupu("1", "0", "0", w), None);
+        // filter: kláves, opakovanie (2) preč, osi myši, SYN len po niečom; stlačené sa sledujú
+        let mut v = Vec::new();
+        for (t, k, h) in
+            [(4, 4, 30), (1, 30, 1), (0, 0, 0), (1, 30, 2), (0, 0, 0), (2, 0, 5), (2, 9, 1), (0, 0, 0)]
+        {
+            v.extend(udalost_vstupu(t, k, h));
+        }
+        let mut stlacene = std::collections::BTreeSet::new();
+        let von = filtruj_udalosti(&v, &mut stlacene);
+        let mut cakane = Vec::new();
+        for (t, k, h) in [(1, 30, 1), (0, 0, 0), (2, 0, 5), (0, 0, 0)] {
+            cakane.extend(udalost_vstupu(t, k, h));
+        }
+        assert_eq!(von, cakane);
+        assert_eq!(stlacene.iter().copied().collect::<Vec<_>>(), vec![30]);
+        let pustene =
+            filtruj_udalosti(&[udalost_vstupu(1, 30, 0), udalost_vstupu(0, 0, 0)].concat(), &mut stlacene);
+        assert_eq!(pustene.len(), 2 * UDALOST_B);
+        assert!(stlacene.is_empty());
     }
 
     #[test]

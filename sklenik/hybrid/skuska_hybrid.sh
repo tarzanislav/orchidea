@@ -12,7 +12,14 @@ dobre() { echo "OK: $*"; }
 zle() { echo "CHYBA: $*"; chyby=$((chyby + 1)); }
 
 # --- F4: klávesnica uinput (ovládač TV cez CEC) – `klic --hybrid --klavesnica` posiela šípku dole --------------
-if [ "$faza" = klavesnica ]; then
+# R423 (fáza fyzicka): v /dev hybridu len virtuálne zariadenie; kláves príde zo skúšobnej klávesnice zapojenej až
+# za behu – preposiela ho KLÍČ (výhradné čítanie fyzického zariadenia a zápis do virtuálneho)
+if [ "$faza" = klavesnica ] || [ "$faza" = fyzicka ]; then
+  if [ "$faza" = fyzicka ]; then
+    uzly=$(ls /dev/input 2> /dev/null | grep -c '^event')
+    if [ "$uzly" -eq 1 ]; then dobre "v /dev hybridu je len virtuálne vstupné zariadenie (R423)"
+    else zle "v /dev hybridu je $uzly vstupných zariadení: $(ls /dev/input | tr '\n' ' ')"; fi
+  fi
   e=$(awk '/^N: Name=/ { n = ($0 ~ /ORCHIDEA ovladac TV/) } /^H: Handlers=/ && n { for (i = 1; i <= NF; i++) if ($i ~ /^event/) print $i }' /proc/bus/input/devices | head -n 1)
   if [ -n "$e" ] && [ -c "/dev/input/$e" ]; then dobre "klávesnica ovládača TV v hybride: /dev/input/$e ($(ls -l "/dev/input/$e" | cut -d' ' -f1,3,4))"
   else zle "klávesnica ovládača TV v hybride chýba ($e)"; fi
@@ -20,9 +27,17 @@ if [ "$faza" = klavesnica ]; then
   if grep -q '^E:ID_INPUT_KEYBOARD=1$' "/run/udev/data/c$cislo" 2> /dev/null; then dobre "databáza udev: $e je klávesnica"
   else zle "databáza udev pre $e ($cislo): $(tr '\n' ' ' < "/run/udev/data/c$cislo" 2> /dev/null)"; fi
   # evdev vráti celé udalosti (24 B na 64-bitovom jadre) – jedno čítanie s dostatočnou vyrovnávacou pamäťou
-  bajtov=$(timeout 5 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
-  if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
-  else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
+  if [ "$faza" = fyzicka ]; then
+    if grep -q '^E:ID_INPUT_MOUSE=1$' "/run/udev/data/c$cislo" 2> /dev/null; then dobre "databáza udev: $e je aj myš"
+    else zle "databáza udev: $e nie je myš"; fi
+    bajtov=$(timeout 12 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
+    if [ "$bajtov" -ge 16 ]; then dobre "kláves z klávesnice zapojenej za behu prišiel aplikácii (preposlal KLÍČ)"
+    else zle "kláves z klávesnice zapojenej za behu neprišiel ($bajtov B)"; fi
+  else
+    bajtov=$(timeout 5 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
+    if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
+    else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
+  fi
   if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
   [ "$chyby" -eq 0 ]
   exit

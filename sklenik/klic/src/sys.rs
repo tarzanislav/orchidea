@@ -1077,3 +1077,29 @@ pub fn pridaj_oddiel(disk: &std::fs::File, cislo: u32, zaciatok: u64, dlzka: u64
     };
     ioctl_struct(disk.as_raw_fd(), BLKPG, &mut a)
 }
+
+unsafe extern "C" {
+    fn inotify_init1(priznaky: c_int) -> c_int;
+    fn inotify_add_watch(fd: c_int, cesta: *const c_char, maska: u32) -> c_int;
+}
+
+/// R423 (hybrid): sledovanie priečinka cez inotify(7) – `maska` napr. IN_CREATE | IN_DELETE | IN_ATTRIB.
+/// Deskriptor je neblokujúci (IN_NONBLOCK) a zavrie sa so súborom; udalosti stačí prečítať a zahodiť.
+pub fn sleduj_priecinok(cesta: &str, maska: u32) -> io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    const IN_NONBLOCK: c_int = 0o4000;
+    const IN_CLOEXEC: c_int = 0o2000000;
+    // SAFETY: len príznaky; vráti nový deskriptor alebo -1.
+    let fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd je náš platný deskriptor; odteraz ho vlastní len File (zavrie ho aj pri chybe nižšie).
+    let f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let c = cstr(cesta)?;
+    // SAFETY: platný C reťazec žijúci počas volania.
+    if unsafe { inotify_add_watch(fd, c.as_ptr(), maska) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(f)
+}

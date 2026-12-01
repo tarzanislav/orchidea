@@ -5,7 +5,7 @@
 #   2. dátový obraz ext4: vytvorí ho spúšťač (R415), zápis a ďalší štart (domov a zväzok kľúčov prežijú),
 #   3. koniec na žiadosť (SIGTERM aplikácii), 4. aplikácia ignoruje SIGTERM (po 5 s SIGKILL),
 #   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
-#   6. klávesnica uinput (F4), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena;
+#   6. klávesnica uinput (F4) a vstupy zapojené za behu (R423), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena;
 #      R421 program=doplnok),
 #   8. IPTVnator (F6, R417) – oficiálny balík .deb ako súkromný doplnok: knižnice, sandbox Chromia (R418), okno,
 # a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
@@ -128,6 +128,12 @@ if [ -c /dev/uinput ]; then
     dobre "ovládač TV → klávesnica uinput → aplikácia v hybride: $(grep -o 'klávesnica uinput event[0-9]*' "$zaznam" | head -n1), databáza udev ako klávesnica, kláves prišiel"
   else zle "klávesnica uinput: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)' "$zaznam" | tr '\n' ' ')"; fi
   upratane klavesnica || true
+  # R423: fyzické vstupy preposiela KLÍČ – klávesnica zapojená za behu, v hybride len virtuálne zariadenie
+  beh fyzicka 90 --fyzicka --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh fyzicka
+  if [ "$kod" -eq 0 ] && ma "^OK: kláves z klávesnice zapojenej za behu prišiel"; then
+    dobre "vstupy za behu (R423): klávesnica zapojená po štarte aplikácie → KLÍČ ju chytí a prepošle, v hybride len virtuálne zariadenie (klávesnica aj myš)"
+  else zle "vstupy za behu: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)|vstup event' "$zaznam" | tr '\n' ' ')"; fi
+  upratane fyzicka || true
 else
   riadok "- ⚪ klávesnica uinput: behúň nemá /dev/uinput – preskočené"
 fi
