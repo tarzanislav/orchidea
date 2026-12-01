@@ -391,8 +391,8 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
 
 /// Prednačítanie oblasti zdroja, z ktorej [`predikuj`] bude čítať blok `w` × `h` na (`x`, `y`) zložky (jas alebo
 /// farba) z referencie `r` (rovina, vektor) – len rada procesoru, výsledok nemení. Volá sa pre všetky zložky
-/// a referencie PB vopred (jas, potom farba): Cortex-A53 je in-order a bez toho čaká na každý chýbajúci riadok
-/// referencie zvlášť (meranie RPi 3 B+ 29. 11.: prednačítanie +2 až +4 %).
+/// a referencie PB vopred (jas, potom farba) – len pokus (variant 2, `crate::pokus`); predvolene sa prednačíta
+/// každá referencia tesne pred čítaním (porovnanie na RPi 3 B+ 30. 11.: o 1–2 % rýchlejšie).
 pub fn prednacitaj_blok<Z: Zdroj + ?Sized>(
     jas: bool,
     r: Option<(&Z, [i32; 2])>,

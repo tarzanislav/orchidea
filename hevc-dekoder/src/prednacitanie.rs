@@ -1,7 +1,7 @@
 //! Prednačítanie riadkov referencie do vyrovnávacej pamäte – len rada pamäťovému systému, výsledok dekódovania
 //! nemení. Cortex-A53 (RPi 3 B+) je in-order: pri čítaní oblasti bloku po riadkoch čaká na každý chýbajúci riadok
 //! vyrovnávacej pamäte zvlášť; rady PRFM pre celú oblasť vopred nechajú pamäť načítavať viac riadkov naraz
-//! (meranie RPi 3 B+ 29. 11. 2026: +2 až +4 % pri 8 bitoch). Spoločné pre 8 aj 10 bitov (typ vzorky `T`).
+//! (meranie RPi 3 B+ 29. 11. 2026: +2 až +4 % pri 8 bitoch; spôsob podľa porovnania na doske – `crate::pokus`). Spoločné pre 8 aj 10 bitov (typ vzorky `T`).
 //! Na aarch64 jediné `unsafe` mimo modulu `neon`: inštrukcia PRFM.
 
 #![cfg_attr(target_arch = "aarch64", allow(unsafe_code))]
@@ -12,21 +12,17 @@ pub(crate) const MA: bool = cfg!(target_arch = "aarch64");
 /// Veľkosť riadka vyrovnávacej pamäte (Cortex-A53/A55/A72/A76: 64 B).
 const RIADOK_VP: usize = 64;
 
-/// PRFM PLDL1KEEP (alebo PLDL2KEEP – pokus, `crate::pokus`) na adresu `p`.
+/// PRFM PLDL1KEEP na adresu `p` (do L2 – PLDL2KEEP – bolo na RPi 3 B+ pomalšie, pozri `crate::pokus`).
 #[inline(always)]
-fn prfm<T>(p: *const T, l2: bool) {
+fn prfm<T>(p: *const T) {
     #[cfg(target_arch = "aarch64")]
     // SAFETY: PRFM je len rada pamäťovému systému – nečíta do registra, nemení pamäť ani príznaky a nevyvolá
     // výnimku ani pri neplatnej adrese (ARM ARM, C6.2.248).
     unsafe {
-        if l2 {
-            core::arch::asm!("prfm pldl2keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
-        } else {
-            core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
-        }
+        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, preserves_flags, readonly))
     };
     #[cfg(not(target_arch = "aarch64"))]
-    let _ = (p, l2);
+    let _ = p;
 }
 
 /// Všetky riadky vyrovnávacej pamäte, ktoré zasahuje rez `r`.
@@ -35,9 +31,8 @@ fn rez<T>(r: &[T]) {
     let Some(posledny) = r.last() else { return };
     let a = r.as_ptr();
     let (od, po) = (a as usize / RIADOK_VP, posledny as *const T as usize / RIADOK_VP);
-    let l2 = crate::pokus::do_l2();
     for i in 0..=po - od {
-        prfm(a.wrapping_byte_add(i * RIADOK_VP), l2);
+        prfm(a.wrapping_byte_add(i * RIADOK_VP));
     }
 }
 
