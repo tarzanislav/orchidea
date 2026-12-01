@@ -376,9 +376,24 @@ def zretazeny_ogg():
                 nezhody.append(f"čas nenadväzuje: prvá vzorka {prvy['pts'] + prvy['orezat_zaciatok']}, koniec {koniec}")
             if prvy["orezat_zaciatok"] != -b[0]["pts"]:
                 nezhody.append(f"pre-skip druhého článku {prvy['orezat_zaciatok']} ≠ {-b[0]['pts']}")
+        # jadro prehrávania: zvuk zreťazeného živého prúdu = zvuk článkov zvlášť, bit po bite (dekodér sa na hranici
+        # vynuluje, pre-skip druhého článku sa oreže)
+        prehravanie = os.path.join(os.path.dirname(PROGRAM), "media_prehravanie")
+        zvuk = ""
+        if os.path.exists(prehravanie):
+            pcm = []
+            for c, volby in ((casti[0], []), (casti[1], []), (spolu, ["--zivo"])):
+                von = c + ".pcm"
+                subprocess.run([prehravanie, *volby, "--zvuk-do", von, c], capture_output=True, check=True)
+                pcm.append(open(von, "rb").read())
+            if pcm[0] + pcm[1] != pcm[2]:
+                nezhody.append(f"zvuk jadra prehrávania: {len(pcm[2])} B, články {len(pcm[0])} + {len(pcm[1])} B "
+                               "– nie bit po bite")
+            else:
+                zvuk = f"; zvuk jadra prehrávania = články zvlášť bit po bite ({len(pcm[2])} B)"
     except Exception as e:  # noqa: BLE001
         nezhody.append(str(e))
-    stav = ("✅ články bit po bite ako ich súbory, čas nadväzuje presne (pre-skip orezaný)" if not nezhody
+    stav = (f"✅ články bit po bite ako ich súbory, čas nadväzuje presne (pre-skip orezaný){zvuk}" if not nezhody
             else "❌ " + "; ".join(nezhody[:5]))
     if nezhody:
         CHYBY.append(f"{meno}: " + "; ".join(nezhody[:5]))

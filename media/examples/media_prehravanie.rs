@@ -1,11 +1,15 @@
 //! Prehranie súboru jadrom prehrávania LÝRY (R5d, `media::prehravanie`) so simulovaným systémom – nástroj rozhodcu
 //! `media/nastroje/over_prehravanie.py` a vzor pre udalostnú slučku KLÍČA (prúd A).
 //!
-//! Použitie: `media_prehravanie [--hz N] [--priechod] [--kanalov N] [--posun SEKUND] <súbor>`
+//! Použitie: `media_prehravanie [--hz N] [--priechod] [--kanalov N] [--posun SEKUND] [--zivo] [--zvuk-do SÚBOR]
+//! <súbor>`
 //! - `--hz N` – obnovovacia frekvencia displeja (predvolene 60; kryštál displeja −60 ppm),
 //! - `--priechod` – televízor vie AC-3 a E-AC-3 (priechod IEC 61937),
 //! - `--kanalov N` – najviac kanálov LPCM televízora (predvolene 2 – viac kanálov sa zmieša na stereo),
-//! - `--posun S` – po 2 s presný posun na S sekúnd a prehranie do konca.
+//! - `--posun S` – po 2 s presný posun na S sekúnd a prehranie do konca,
+//! - `--zivo` – súbor ako živý prúd (`kontajner::otvor_zivy`; celý prijatý vopred – overuje sa správanie živých
+//!   čítačiek, napr. zreťazený Ogg, nie čakanie na sieť),
+//! - `--zvuk-do SÚBOR` – zapíše bajty zvuku pre HDMI (rozhodca zreťazeného Ogg ich porovná s článkami zvlášť).
 //!
 //! Simulovaný systém: dekodér videa so 4 buffermi OUTPUT a 8 CAPTURE, oneskorenie 2 obnovenia, vracia snímky
 //! **v poradí zobrazenia** (preusporiadanie do 4 snímok – snímky B); zariadenie zvuku 0,5 s s kryštálom +120 ppm,
@@ -29,7 +33,10 @@ use orchidea_media::{Limity, Posun, SuborovyZdroj, otvor};
 use std::collections::{HashMap, VecDeque};
 
 fn pouzitie() -> ! {
-    eprintln!("použitie: media_prehravanie [--hz N] [--priechod] [--kanalov N] [--posun SEKUND] <súbor>");
+    eprintln!(
+        "použitie: media_prehravanie [--hz N] [--priechod] [--kanalov N] [--posun SEKUND] [--zivo] [--zvuk-do SÚBOR] \
+         <súbor>"
+    );
     std::process::exit(2);
 }
 
@@ -56,6 +63,7 @@ struct Sim {
     ramcov: u64,
     bajtov: u64,
     md5: Md5,
+    zvuk_do: Option<std::fs::File>,
     prvy_zvuk: Option<i64>,
     koniec_zvuku: bool,
     zvuk_ide: bool,
@@ -119,6 +127,10 @@ impl Sim {
                         self.ramcov += z.ramcov as u64;
                         self.bajtov += z.data.len() as u64;
                         self.md5.pridaj(&z.data);
+                        if let Some(f) = self.zvuk_do.as_mut() {
+                            use std::io::Write;
+                            f.write_all(&z.data).expect("zápis zvuku");
+                        }
                         self.odovzdanych += z.ramcov as u64;
                     }
                     Ok(None) => {
@@ -172,6 +184,7 @@ impl Sim {
 
 fn main() {
     let (mut hz, mut priechod, mut kanalov, mut posun, mut subor) = (60.0f64, false, 2u8, None, None);
+    let (mut zivo, mut zvuk_do) = (false, None::<String>);
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
@@ -193,12 +206,24 @@ fn main() {
             "--posun" => {
                 posun = Some(a.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or_else(|| pouzitie()))
             }
+            "--zivo" => zivo = true,
+            "--zvuk-do" => zvuk_do = Some(a.next().unwrap_or_else(|| pouzitie())),
             _ if subor.is_none() && !x.starts_with("--") => subor = Some(x),
             _ => pouzitie(),
         }
     }
     let Some(subor) = subor else { pouzitie() };
-    let k = match SuborovyZdroj::otvor(&subor).and_then(|z| otvor(z, Limity::default())) {
+    let otvorene = if zivo {
+        std::fs::read(&subor).map_err(|e| orchidea_jadro::Chyba::Chybajuce(e.to_string())).and_then(|d| {
+            let z = orchidea_media::zivy::ZivyZdroj::novy(d.len().max(64 << 10));
+            z.pridaj(&d);
+            z.ukonci();
+            orchidea_media::kontajner::otvor_zivy(z, Limity::default())
+        })
+    } else {
+        SuborovyZdroj::otvor(&subor).and_then(|z| otvor(z, Limity::default()))
+    };
+    let k = match otvorene {
         Ok(k) => k,
         Err(e) => {
             println!("VYSLEDOK stav=chyba");
@@ -262,6 +287,7 @@ fn main() {
         ramcov: 0,
         bajtov: 0,
         md5: Md5::novy(),
+        zvuk_do: zvuk_do.map(|c| std::fs::File::create(c).expect("súbor pre zvuk")),
         prvy_zvuk: None,
         koniec_zvuku: i.zvuk.is_none(),
         zvuk_ide: false,
