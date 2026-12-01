@@ -714,6 +714,25 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
     }
     let stav = relacia.wait()?;
     drop(do_relacie);
+    // F7 (e), (f): výstup aplikácie je súkromný (R405) – do záznamu len slovo hwdec prehrávača mpv; pri páde
+    // (signál) koniec výstupu len do dátového obrazu (root 0600), nikam inam
+    if let Ok(b) = fs::read(format!("{koren}{BEH}/aplikacia.log")) {
+        let t = String::from_utf8_lossy(&b);
+        if let Some(h) = hwdec_z_vystupu(&t) {
+            posli(&Sprava::Krok(format!("prehrávač mpv: hwdec {h}")));
+        }
+        if let Some((kod, false)) = aplikacia
+            && kod >= 128
+        {
+            match zapis_pad(&z("data"), kod, &t) {
+                Ok(()) => posli(&Sprava::Pozor(format!(
+                    "aplikácia spadla ({}) – koniec jej výstupu súkromne v dátovom obraze (.orchidea/{PAD})",
+                    popis_stavu(kod - 128)
+                ))),
+                Err(e) => posli(&Sprava::Pozor(format!("záznam pádu aplikácie sa nezapísal: {e}"))),
+            }
+        }
+    }
     if let Some(c) = &cgroup {
         if let Some(p) = pamat_cgroup(c) {
             posli(&p);
@@ -1678,6 +1697,11 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
         return Ok(1);
     }
     posli(&Sprava::Krok("Weston v režime kiosku pripravený".into()));
+    // F7 (f): čím kreslí Weston (vc4/v3d/panfrost alebo softvér llvmpipe) – z jeho záznamu, nie súkromné
+    posli(&Sprava::Krok(format!(
+        "Weston kreslí: {}",
+        vykreslovac_westonu(&fs::read_to_string(format!("{BEH}/weston.log")).unwrap_or_default())
+    )));
 
     let (prvy, ostatne) = program.split_first().ok_or_else(|| neplatne("chýba program"))?;
     let (von, chyby) = zaznam_do("aplikacia")?;
@@ -1701,6 +1725,25 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
         }
     };
     posli(&Sprava::Bezi);
+    // F7 (f): po 20 s – má aplikácia otvorené GPU (renderD/card)? Bez neho kreslí softvérovo (hypotéza: llvmpipe)
+    let _ = std::thread::Builder::new().name("hybrid-gpu".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        let fd: Vec<String> = fs::read_dir(format!("/proc/{aplikacia}/fd"))
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| fs::read_link(e.path()).ok())
+                    .map(|c| c.display().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        match gpu_v_deskriptoroch(&fd) {
+            Some(z) => posli(&Sprava::Krok(format!("aplikácia po 20 s kreslí cez GPU ({z} otvorené)"))),
+            None if !fd.is_empty() => posli(&Sprava::Pozor(
+                "aplikácia po 20 s nemá otvorené GPU – kreslí softvérovo (hypotéza: llvmpipe)".into(),
+            )),
+            None => {} // aplikácia už nebeží
+        }
+    });
 
     // žiadosť o koniec (alebo zánik pomocníka = koniec vstupu) → SIGTERM aplikácii, po 5 s SIGKILL všetkým
     let poziadane = Arc::new(AtomicBool::new(false));
@@ -1773,6 +1816,74 @@ fn pockaj_na(cesta: &str, najviac: Duration) -> bool {
 
 fn koniec_zaznamu(cesta: &str) -> String {
     koniec_zaznamu_n(cesta, 6)
+}
+
+/// F7 (e): súbor posledného pádu aplikácie v `.orchidea/` dátového obrazu (súkromný, root 0600).
+const PAD: &str = "posledny-pad.txt";
+
+/// F7 (e): pri páde aplikácie (kód ≥ 128 = signál) koniec jej výstupu – len do dátového obrazu (mimo domova, root
+/// 0600), nikdy do záznamu ani zberaču (R405); A ho prečíta s vlastníkom.
+fn zapis_pad(data: &str, kod: i32, vystup: &str) -> io::Result<()> {
+    let riadky: Vec<&str> = vystup.lines().collect();
+    let koniec = riadky[riadky.len().saturating_sub(40)..].join("\n");
+    let cas = cas_zaznamu(
+        fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split('.').next()?.parse().ok()),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs()),
+    );
+    let text = format!(
+        "ORCHIDEA hybrid – posledný pád aplikácie (súkromné – len v dátovom obraze)\nčas: {cas}\n\
+         ukončenie: kódom {kod} = {}\nposledných 40 riadkov výstupu aplikácie:\n{koniec}\n",
+        popis_stavu(kod - 128)
+    );
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(format!("{data}/.orchidea"))?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(format!("{data}/.orchidea/{PAD}"))?;
+    f.set_permissions(fs::Permissions::from_mode(0o600))?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
+}
+
+/// F7 (f): zvolené hardvérové dekódovanie mpv z výstupu aplikácie – len slovo („v4l2m2m-copy“, „no“), nič iné.
+fn hwdec_z_vystupu(t: &str) -> Option<String> {
+    let hw = t.rmatch_indices("hardware decoding (").next().and_then(|(i, z)| {
+        let zvysok = &t[i + z.len()..];
+        let slovo = &zvysok[..zvysok.find(')')?];
+        (!slovo.is_empty()
+            && slovo.len() <= 32
+            && slovo.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .then(|| slovo.to_string())
+    });
+    let sw = t.rfind("software decoding");
+    match (hw, sw) {
+        (Some(h), Some(s)) if t.rfind("hardware decoding (").is_some_and(|i| i > s) => Some(h),
+        (Some(_), Some(_)) | (None, Some(_)) => Some("no".into()),
+        (Some(h), None) => Some(h),
+        (None, None) => None,
+    }
+}
+
+/// F7 (f): vykresľovač Westonu z jeho záznamu – riadky „GL renderer:“ a „GL version:“ (bez časovej značky).
+fn vykreslovac_westonu(zaznam: &str) -> String {
+    let hodnota = |kluc: &str| {
+        zaznam.lines().rev().find_map(|r| r.find(kluc).map(|i| r[i + kluc.len()..].trim().to_string()))
+    };
+    match (hodnota("GL renderer:"), hodnota("GL version:")) {
+        (Some(r), Some(v)) => format!("{r} · {v}"),
+        (Some(r), None) => r,
+        _ if zaznam.contains("pixman") => "softvér pixman (bez GL)".into(),
+        _ => "nezistené (v záznamu Westonu chýba „GL renderer“)".into(),
+    }
+}
+
+/// F7 (f): zariadenie GPU medzi otvorenými súbormi procesu (`/dev/dri/renderD*` alebo `card*`).
+fn gpu_v_deskriptoroch(fd: &[String]) -> Option<String> {
+    fd.iter()
+        .filter_map(|c| c.strip_prefix("/dev/dri/"))
+        .find(|m| m.starts_with("renderD") || m.starts_with("card"))
+        .map(str::to_string)
 }
 
 /// Posledných `n` neprázdnych riadkov súboru (bez zalomenia – jeden riadok správy).
@@ -3318,6 +3429,42 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn vystup_aplikacie_a_westonu() {
+        let w = "[21:05:12.3] Using rendering device: /dev/dri/renderD128\n[21:05:12.4] GL version: OpenGL ES 2.0 \
+                 Mesa 25.0.7\n[21:05:12.4] GL vendor: Broadcom\n[21:05:12.4] GL renderer: VC4 V3D 2.1\n";
+        assert_eq!(vykreslovac_westonu(w), "VC4 V3D 2.1 · OpenGL ES 2.0 Mesa 25.0.7");
+        assert_eq!(vykreslovac_westonu("Using pixman renderer\n"), "softvér pixman (bez GL)");
+        assert!(vykreslovac_westonu("").starts_with("nezistené"));
+        assert_eq!(
+            hwdec_z_vystupu("x\n[vd] Using hardware decoding (v4l2m2m-copy).\n"),
+            Some("v4l2m2m-copy".into())
+        );
+        assert_eq!(hwdec_z_vystupu("[vd] Using software decoding.\n"), Some("no".into()));
+        assert_eq!(
+            hwdec_z_vystupu("Using software decoding.\nUsing hardware decoding (drm-copy).\n"),
+            Some("drm-copy".into())
+        );
+        assert_eq!(hwdec_z_vystupu("Using hardware decoding (zlé meno / cesta).\n"), None);
+        assert_eq!(hwdec_z_vystupu("nič\n"), None);
+        let fd = ["/dev/null".to_string(), "socket:[123]".into(), "/dev/dri/renderD128".into()];
+        assert_eq!(gpu_v_deskriptoroch(&fd), Some("renderD128".into()));
+        assert_eq!(gpu_v_deskriptoroch(&fd[..2]), None);
+        // pád: súkromný súbor 0600, posledných 40 riadkov
+        let d = std::env::temp_dir().join(format!("hybrid-pad-{}", std::process::id()));
+        let vystup: String = (1..=50).map(|i| format!("riadok {i}\n")).collect();
+        zapis_pad(d.to_str().unwrap(), 139, &vystup).unwrap();
+        let f = d.join(".orchidea").join(PAD);
+        let t = fs::read_to_string(&f).unwrap();
+        assert!(
+            t.contains("kódom 139 = signálom 11 (SIGSEGV)")
+                && t.contains("riadok 11\n")
+                && !t.contains("riadok 10\n")
+        );
+        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

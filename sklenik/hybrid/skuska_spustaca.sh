@@ -184,7 +184,8 @@ if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1
     zle "IPTVnator: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)|POZOR' "$zaznam" | tr '\n' ' ')"
   fi
   grep -E '^(OK|INFO): ' "$zaznam" | sed -e 's/^OK: /  - /' -e 's/^INFO: /  - ℹ️ /' >> "$suhrn" || true
-  grep -o -e 'súkromné doplnky: rozbalené.*' -e 'pamäť hybridu: .*' "$zaznam" | sed 's/^/  - ℹ️ /' >> "$suhrn" || true
+  grep -o -e 'súkromné doplnky: rozbalené.*' -e 'pamäť hybridu: .*' -e 'Weston kreslí: .*' -e 'aplikácia po 20 s .*' \
+    "$zaznam" | sed 's/^/  - ℹ️ /' >> "$suhrn" || true
   upratane iptvnator || true
   rm -f "$idata"
 else
