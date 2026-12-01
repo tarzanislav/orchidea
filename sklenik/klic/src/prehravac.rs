@@ -411,6 +411,8 @@ fn slucka(
     // pakety v dekodéri: (čas zobrazenia, id) a id → čas – na priradenie snímok s neznámou značkou (A6, X96)
     let mut v_dekoderi: std::collections::BTreeSet<(i64, u64)> = std::collections::BTreeSet::new();
     let mut cas_paketu: HashMap<u64, i64> = HashMap::new();
+    let mut najviac_v_dekoderi = 64usize;
+    let mut posledna_snimka = Instant::now();
     // prepínaná snímka (id) a snímka, ktorú nahradí – uvoľní sa až po dokončení prepnutia
     let mut prepinana: Option<(u64, Option<u64>)> = None;
     let mut koniec_toku = false;
@@ -481,8 +483,21 @@ fn slucka(
                 koniec_dekodera = false;
             }
         }
-        // 1. pakety do dekodéra – kým má voľné buffre
-        while !koniec_toku && let Some((i, pamat)) = d.volny_vstup() {
+        // 1. pakety do dekodéra – kým má voľné buffre a čakajúcich je menej ako `najviac_v_dekoderi`
+        // (X96 1. 12. 16:23: meson-vdec vráti buffer toku hneď po skopírovaní do vlastného kruhu → prehrávač mu
+        // poslal skoro celý súbor naraz a zoznam čakajúcich nad 512 odhodil 156 najstarších paketov); keď dekodér
+        // 0,5 s nič nevráti a čaká viac paketov, hranica sa zvýši (dekodér, ktorý ich na prvú snímku potrebuje viac)
+        if v_dekoderi.len() >= najviac_v_dekoderi
+            && posledna_snimka.elapsed() > Duration::from_millis(500)
+            && najviac_v_dekoderi < 512
+        {
+            najviac_v_dekoderi += 16;
+            posledna_snimka = Instant::now();
+        }
+        while !koniec_toku
+            && v_dekoderi.len() < najviac_v_dekoderi
+            && let Some((i, pamat)) = d.volny_vstup()
+        {
             match p.dalsi_paket_videa() {
                 Ok(Some(pv)) => {
                     if pv.data.len() > pamat.len() {
@@ -540,6 +555,7 @@ fn slucka(
                 }
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
+                    posledna_snimka = Instant::now();
                     // A6 (1. 12.): značka paketu, za ktorý snímka ešte neprišla → ten; inak (značka už vrátená alebo
                     // neznáma – X96: zahodených 166 z 703, RPi 3: 0) patrí snímka najstaršiemu čakajúcemu paketu podľa
                     // času zobrazenia (stavový dekodér vracia snímky v poradí zobrazenia, jeden paket = jedna snímka)
@@ -691,7 +707,9 @@ fn slucka(
         }
         // 6. čakanie na dekodér, obrazovku alebo miesto vo zvuku (najviac 100 ms – kontrola času); zvuk len keď
         // čaká blok (inak by zariadenie s voľným miestom budilo naprázdno)
-        let mut fds = vec![(d.fd(), POLLIN | POLLOUT | POLLPRI), (obrazovka.fd_udalosti(), POLLIN)];
+        // voľný buffer toku budí len vtedy, keď je čo poslať (inak by poll vracal hneď – zbytočné teplo)
+        let tok = if koniec_toku || v_dekoderi.len() >= najviac_v_dekoderi { 0 } else { POLLOUT };
+        let mut fds = vec![(d.fd(), POLLIN | POLLPRI | tok), (obrazovka.fd_udalosti(), POLLIN)];
         if let Some(z) = zvuk.as_ref().filter(|_| cakajuci.is_some()) {
             fds.push((z.fd(), POLLOUT));
         }
