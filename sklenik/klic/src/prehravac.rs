@@ -23,7 +23,7 @@
 //! ```text
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
-//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> stav=ok|chyba
+//! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! ```
 
@@ -91,6 +91,9 @@ pub struct Vysledok {
     /// Výbery jadra prehrávania, ktoré sa nepodarilo zobraziť (chyba prepnutia, snímka bez rámca) – stav jadra sa
     /// vrátil ako pred výberom (`Prehravanie::vyber_neprijaty`, D 30. 11.), nič sa nestratí.
     pub neprijatych: u64,
+    /// Od ktorej vrátenej snímky (poradové číslo) sa značkám dekodéra neverí a každá snímka patrí najstaršiemu
+    /// čakajúcemu paketu (X96 1. 12. 12:24, e43b2b1: od ~90. snímky vracia meson-vdec značky o 17–37 paketov staré).
+    pub poradie_od: Option<u64>,
 }
 
 impl Vysledok {
@@ -100,7 +103,7 @@ impl Vysledok {
             "FILM_VYSLEDOK cas_s={:.1} prvy_obraz_ms={} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
              opakovanych={} skratenych={} odchylka_ms={:.1}/{:.1} chybnych={} zmien_zdroja={} teplota={}-{} \
              zahodenych={} obnoveni={} bez_snimky={} dvojitych={} neznamych={} preskocenych={} priklady={} \
-             neprijatych={} stav={stav}",
+             neprijatych={} poradie_od={} stav={stav}",
             self.cas_s,
             self.prvy_obraz_ms.map_or("-".into(), |m| m.to_string()),
             self.paketov,
@@ -127,6 +130,7 @@ impl Vysledok {
                 self.priklady_neznamych.join(",")
             },
             self.neprijatych,
+            self.poradie_od.map_or("-".into(), |n| n.to_string()),
         )
     }
 }
@@ -533,8 +537,12 @@ fn slucka(
                     // A6 (1. 12.): značka paketu, za ktorý snímka ešte neprišla → ten; inak (značka už vrátená alebo
                     // neznáma – X96: zahodených 166 z 703, RPi 3: 0) patrí snímka najstaršiemu čakajúcemu paketu podľa
                     // času zobrazenia (stavový dekodér vracia snímky v poradí zobrazenia, jeden paket = jedna snímka)
-                    let id = match cas_paketu.remove(&id) {
+                    // X96 (1. 12. 12:24): po prvej neznámej značke sú ďalšie značky meson-vdec nespoľahlivé (aj tie,
+                    // čo náhodou patria čakajúcemu paketu – čistenie podľa nich odhodilo 159 paketov) → odvtedy každá
+                    // snímka najstaršiemu čakajúcemu paketu bez ohľadu na značku
+                    let id = match cas_paketu.get(&id).copied().filter(|_| v.poradie_od.is_none()) {
                         Some(pts) => {
+                            cas_paketu.remove(&id);
                             v_dekoderi.remove(&(pts, id));
                             // pakety o viac ako 1 s staršie snímku už nedostanú (dekodér ich zahodil)
                             while let Some(&(t, i)) = v_dekoderi.first()
@@ -549,9 +557,12 @@ fn slucka(
                         None => match v_dekoderi.pop_first() {
                             Some((_, najstarsi)) => {
                                 cas_paketu.remove(&najstarsi);
-                                v.premapovanych += 1;
-                                if v.priklady_neznamych.len() < 6 {
-                                    v.priklady_neznamych.push(format!("{id}→{najstarsi}"));
+                                v.poradie_od.get_or_insert(v.dekodovanych);
+                                if najstarsi != id {
+                                    v.premapovanych += 1;
+                                    if v.priklady_neznamych.len() < 6 {
+                                        v.priklady_neznamych.push(format!("{id}→{najstarsi}"));
+                                    }
                                 }
                                 najstarsi
                             }
@@ -909,7 +920,7 @@ mod skusky {
             v.riadok("ok"),
             "FILM_VYSLEDOK cas_s=20.0 prvy_obraz_ms=180 paketov=480 dekodovanych=480 zobrazenych=479 vynechanych=1 \
              opakovanych=0 skratenych=0 odchylka_ms=0.4/2.1 chybnych=0 zmien_zdroja=0 teplota=41.2-43.0 \
-             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- neprijatych=0 stav=ok"
+             zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- neprijatych=0 poradie_od=- stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
