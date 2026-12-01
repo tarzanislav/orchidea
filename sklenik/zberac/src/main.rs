@@ -436,6 +436,8 @@ fn main() {
     {
         let (z, hlas) = (z.clone(), hlas.clone());
         let _ = std::thread::Builder::new().name("spojenia".into()).spawn(move || {
+            // stav spojení pre okno na PC (_spojenia.txt): posledný zapísaný text a kedy
+            let mut stav: Option<(String, std::time::Instant)> = None;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
                 let teraz = std::time::Instant::now();
@@ -446,6 +448,21 @@ fn main() {
                 for t in z.spojenia.chybajuce(teraz, spojenia::TICHO) {
                     let _ = z.sklad.zapis_do_prehladu(&format!("{} · {t}", sklad::cas_text((z.cas)())));
                     hlas(&t);
+                }
+                if z.server {
+                    let (ticho, sledovanych) = z.spojenia.ticho(teraz, spojenia::TICHO);
+                    let p = spojenia::popis(&ticho, sledovanych);
+                    if stav.as_ref().is_none_or(|(s, kedy)| *s != p || kedy.elapsed() >= spojenia::OBNOVA) {
+                        let riadok = format!("{} · {p}\r\n", sklad::cas_text((z.cas)()));
+                        let zapisane = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(z.sklad.koren.join(spojenia::SUBOR))
+                            .and_then(|mut f| std::io::Write::write_all(&mut f, riadok.as_bytes()));
+                        if zapisane.is_ok() {
+                            stav = Some((p, teraz));
+                        }
+                    }
                 }
             }
         });

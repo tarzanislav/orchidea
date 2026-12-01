@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 /// Ticho, po ktorom zberač krabičku ohlási (6 vynechaných otázok na novú verziu).
 pub const TICHO: Duration = Duration::from_secs(30 * 60);
 
+/// Stav spojení pre okno na PC (karta Prehľad, 1. 12. 2026): server pri každej zmene a aspoň každých
+/// [`OBNOVA`] pripíše riadok `RRRR-MM-DD HH:MM · spojenie: …`. Súbor sa len predlžuje – synchronizácia (A11)
+/// prenáša prírastky. Dôvod: súhrn vlákna E z 19:35 ukazoval o 23:47 ešte „03 sa neozýva“ – okno potrebuje živý stav.
+pub const SUBOR: &str = "_spojenia.txt";
+/// Najdlhšia pauza medzi riadkami stavu spojení (aj bez zmeny).
+pub const OBNOVA: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Clone)]
 struct Stav {
     posledne: Instant,
@@ -62,6 +69,18 @@ impl Spojenia {
         v
     }
 
+    /// Krabičky ticho aspoň `ticho` (kto, naposledy – zoradené) a počet sledovaných krabičiek.
+    pub fn ticho(&self, teraz: Instant, ticho: Duration) -> (Vec<(String, String)>, usize) {
+        let Ok(m) = self.mapa.lock() else { return (Vec::new(), 0) };
+        let mut v: Vec<(String, String)> = m
+            .iter()
+            .filter(|(_, s)| teraz.saturating_duration_since(s.posledne) >= ticho)
+            .map(|(kto, s)| (kto.clone(), s.cas.clone()))
+            .collect();
+        v.sort();
+        (v, m.len())
+    }
+
     /// Záložný zberač na PC, kým beží server: krabičkám odpovedá server, čakanie sa nepočíta (inak by PC po
     /// 30 min ohlásilo všetky krabičky).
     pub fn posun_vsetky(&self, teraz: Instant) {
@@ -72,6 +91,64 @@ impl Spojenia {
             }
         }
     }
+}
+
+/// Riadok stavu spojení (bez času): všetky v poriadku, alebo zoznam krabičiek bez spojenia aj s časom.
+pub fn popis(ticho: &[(String, String)], sledovanych: usize) -> String {
+    if ticho.is_empty() {
+        return format!("spojenie: všetky sledované krabičky ({sledovanych}) sa ozvali do 30 min");
+    }
+    let v: Vec<String> = ticho.iter().map(|(kto, cas)| format!("{kto} od {}", ludsky(cas))).collect();
+    format!("spojenie: bez spojenia {}", v.join(" · "))
+}
+
+/// „2026-11-30 17:31“ → „30. 11. 17:31“ (iný text ostane).
+fn ludsky(cas: &str) -> String {
+    let d: Vec<&str> = cas.get(..10).unwrap_or("").split('-').collect();
+    match (d.as_slice(), cas.get(11..16)) {
+        ([_, m, den], Some(hm)) => match (m.parse::<u32>(), den.parse::<u32>()) {
+            (Ok(m), Ok(den)) => format!("{den}. {m}. {hm}"),
+            _ => cas.to_string(),
+        },
+        _ => cas.to_string(),
+    }
+}
+
+/// Minúty od času `RRRR-MM-DD HH:MM` (aj `RRRR-MM-DD HH-MM` z mena súboru) po `teraz` (rok, mesiac, deň, hodina,
+/// minúta – miestny čas); `None`, ak sa čas nedá prečítať.
+#[cfg_attr(not(windows), allow(dead_code))] // okno Prehľad (len Windows)
+pub fn minut_od(cas: &str, teraz: (i32, u32, u32, u32, u32)) -> Option<i64> {
+    let r: i32 = cas.get(0..4)?.parse().ok()?;
+    let m: u32 = cas.get(5..7)?.parse().ok()?;
+    let d: u32 = cas.get(8..10)?.parse().ok()?;
+    let h: i64 = cas.get(11..13)?.parse().ok()?;
+    let mi: i64 = cas.get(14..16)?.parse().ok()?;
+    let tam = sklenik_korene::cas::dni_z_datumu(r, m, d) * 1440 + h * 60 + mi;
+    let tu = sklenik_korene::cas::dni_z_datumu(teraz.0, teraz.1, teraz.2) * 1440
+        + i64::from(teraz.3) * 60
+        + i64::from(teraz.4);
+    Some(tu - tam)
+}
+
+/// „pred 4 h 12 min“, „pred 7 min“, „práve teraz“.
+#[cfg_attr(not(windows), allow(dead_code))] // okno Prehľad (len Windows)
+pub fn pred(minut: i64) -> String {
+    match minut {
+        ..=0 => "práve teraz".into(),
+        1..=59 => format!("pred {minut} min"),
+        _ if minut % 60 == 0 => format!("pred {} h", minut / 60),
+        _ => format!("pred {} h {} min", minut / 60, minut % 60),
+    }
+}
+
+/// Posledný stav spojení zo súboru [`SUBOR`]: (čas `RRRR-MM-DD HH:MM`, text za „spojenie: “).
+#[cfg_attr(not(windows), allow(dead_code))] // okno Prehľad (len Windows)
+pub fn posledny(text: &str) -> Option<(&str, &str)> {
+    text.lines().rev().find_map(|r| {
+        let (cas, zvysok) = r.split_once(" · ")?;
+        let t = zvysok.strip_prefix("spojenie: ")?;
+        (cas.len() == 16).then_some((cas, t.trim_end()))
+    })
 }
 
 #[cfg(test)]
@@ -104,5 +181,31 @@ mod skusky {
         s.posun_vsetky(min(100));
         assert!(s.chybajuce(min(120), TICHO).is_empty());
         assert_eq!(s.chybajuce(min(131), TICHO).len(), 2);
+    }
+
+    #[test]
+    fn stav_spojeni_pre_okno() {
+        let s = Spojenia::default();
+        let t0 = Instant::now();
+        let min = |m: u64| t0 + Duration::from_secs(m * 60);
+        s.ozvala_sa("03 RPi 3 B+ kovový chladič", t0, "2026-11-30 17:31");
+        s.ozvala_sa("05 RPi 400", min(20), "2026-11-30 17:51");
+        let (t, n) = s.ticho(min(25), TICHO);
+        assert_eq!(popis(&t, n), "spojenie: všetky sledované krabičky (2) sa ozvali do 30 min");
+        let (t, n) = s.ticho(min(31), TICHO);
+        assert_eq!(popis(&t, n), "spojenie: bez spojenia 03 RPi 3 B+ kovový chladič od 30. 11. 17:31");
+        let text = format!("2026-11-30 17:55 · {}\r\n2026-11-30 18:02 · {}\r\n", popis(&[], 2), popis(&t, n));
+        assert_eq!(
+            posledny(&text),
+            Some(("2026-11-30 18:02", "bez spojenia 03 RPi 3 B+ kovový chladič od 30. 11. 17:31"))
+        );
+        assert_eq!(posledny("nič\n"), None);
+        assert_eq!(minut_od("2026-11-30 19:35", (2026, 11, 30, 23, 47)), Some(252));
+        assert_eq!(minut_od("2026-11-30 19-35", (2026, 12, 1, 7, 35)), Some(720));
+        assert_eq!(minut_od("zlé", (2026, 12, 1, 7, 35)), None);
+        assert_eq!(pred(252), "pred 4 h 12 min");
+        assert_eq!(pred(120), "pred 2 h");
+        assert_eq!(pred(7), "pred 7 min");
+        assert_eq!(pred(0), "práve teraz");
     }
 }

@@ -3141,6 +3141,32 @@ fn obnov_prehlad(s: &mut Stav) {
         t.pridaj(vec![co.into(), stav], vec![Styl::TUCNE, Styl::ton(ton)], None, String::new());
     };
     riadok(&mut t, "Krabičky v zozname", format!("{} zariadení", polozky.len()), Ton::Bezny);
+    // živý stav spojení zo servera (_spojenia.txt, 1. 12. 2026) – súhrn vlákna E pod tabuľkou môže byť starý
+    let spoj = std::fs::read(s.u.koren.join(crate::spojenia::SUBOR))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(4096)..]).to_string());
+    let teraz5 = (c.0, c.1, c.2, c.3, c.4);
+    let (text_sp, ton_sp) = match spoj.as_deref().and_then(crate::spojenia::posledny) {
+        None => ("zatiaľ bez údajov – posiela ich server zberača (od verzie 1. 12.)".to_string(), Ton::Druhy),
+        Some((kedy, stav)) => {
+            let vek = crate::spojenia::minut_od(kedy, teraz5);
+            let hm = kedy.get(11..16).unwrap_or("");
+            if vek.is_none_or(|m| m > 20) {
+                (
+                    format!(
+                        "⚠ server zberača neposlal stav od {kedy} ({})",
+                        vek.map_or("?".into(), crate::spojenia::pred)
+                    ),
+                    Ton::Chyba,
+                )
+            } else if let Some(k) = stav.strip_prefix("bez spojenia ") {
+                (format!("{k} (stav {hm})"), Ton::Chyba)
+            } else {
+                (format!("žiadna – {stav} (stav {hm})"), Ton::Uspech)
+            }
+        }
+    };
+    riadok(&mut t, "Krabičky bez spojenia", text_sp, ton_sp);
     riadok(&mut t, "Merania dnes", format!("{merani} (dokončených {hotovych})"), Ton::Bezny);
     riadok(
         &mut t,
@@ -3186,7 +3212,7 @@ fn obnov_prehlad(s: &mut Stav) {
     );
     napln(s, ID_K0_DNES, t);
     // súhrn od vlákien: najnovší súbor v _suhrn (píše vlákno E pri prehľade 7:30 a 19:30, A na konci fázy)
-    let suhrn = najnovsi_suhrn(&s.u.koren).unwrap_or_else(|| {
+    let suhrn = najnovsi_suhrn(&s.u.koren, (c.0, c.1, c.2, c.3, c.4)).unwrap_or_else(|| {
         "Súhrn zatiaľ nie je. Píše ho vlákno E pri prehľade o 7:30 a 19:30 a vlákno A na konci fázy práce \
          (priečinok _suhrn v priečinku meraní)."
             .into()
@@ -3194,8 +3220,9 @@ fn obnov_prehlad(s: &mut Stav) {
     nastav_ak_iny(s, ID_K0_PLAN, suhrn);
 }
 
-/// Najnovší súhrn `_suhrn/RRRR-MM-DD HH-MM.txt` (riadky s CRLF pre okno), najviac 4 kB.
-fn najnovsi_suhrn(koren: &Path) -> Option<String> {
+/// Najnovší súhrn `_suhrn/RRRR-MM-DD HH-MM.txt` (riadky s CRLF pre okno), najviac 4 kB. Hore výrazne čas a vek
+/// súhrnu (1. 12. 2026: súhrn z 19:35 ukazoval o 23:47 „03 sa neozýva“, hoci 03 bežala od 19:47).
+fn najnovsi_suhrn(koren: &Path, teraz: (i32, u32, u32, u32, u32)) -> Option<String> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(koren.join("_suhrn"))
         .ok()?
         .flatten()
@@ -3207,7 +3234,28 @@ fn najnovsi_suhrn(koren: &Path) -> Option<String> {
     let t = std::fs::read_to_string(p).ok()?;
     let mut t: String = t.chars().take(4000).collect();
     t = t.replace("\r\n", "\n").replace('\n', "\r\n");
-    Some(format!("{}\r\n\r\n({})", t.trim_end(), p.file_stem()?.to_string_lossy()))
+    let meno = p.file_stem()?.to_string_lossy().to_string();
+    Some(format!("{}\r\n\r\n{}", hlavicka_suhrnu(&meno, teraz), t.trim_end()))
+}
+
+/// Hlavička súhrnu: „Súhrn z 30. 11. 19:35 (pred 4 h 12 min)“; po 3 h aj upozornenie, že je starý.
+fn hlavicka_suhrnu(meno: &str, teraz: (i32, u32, u32, u32, u32)) -> String {
+    let cas = meno.get(..16).map(|x| format!("{}:{}", &x[..13], &x[14..])).unwrap_or_default();
+    let ludsky = match (
+        cas.get(5..7).and_then(|m| m.parse::<u32>().ok()),
+        cas.get(8..10).and_then(|d| d.parse::<u32>().ok()),
+    ) {
+        (Some(m), Some(d)) => format!("{d}. {m}. {}", cas.get(11..16).unwrap_or("")),
+        _ => meno.to_string(),
+    };
+    match crate::spojenia::minut_od(&cas, teraz) {
+        Some(v) if v > 180 => format!(
+            "⚠ Súhrn z {ludsky} ({}) – môže byť zastaraný; živý stav je vpravo v tabuľke Dnes v systéme.",
+            crate::spojenia::pred(v)
+        ),
+        Some(v) => format!("Súhrn z {ludsky} ({})", crate::spojenia::pred(v)),
+        None => format!("Súhrn {meno}"),
+    }
 }
 
 /// Denník (zberača alebo servera) pre ľudí s filtrom – posledných 1000 riadkov, najnovšie dole, posun na koniec.
@@ -3938,6 +3986,11 @@ fn skuska(hwnd: Hwnd) {
     over(
         pocet(dn) >= 5,
         format!("karta Prehľad – dnes {} riadkov: {} = {}", pocet(dn), bunka(dn, 0, 0), bunka(dn, 0, 1)),
+    );
+    let spoj = (0..pocet(dn)).find(|&i| bunka(dn, i, 0) == "Krabičky bez spojenia");
+    over(
+        spoj.is_some(),
+        format!("karta Prehľad – bez spojenia: {}", spoj.map_or("riadok chýba".into(), |i| bunka(dn, i, 1))),
     );
     // karta 1
     s_stavom(|s| prepni(s, KARTA_OBRAZY));
