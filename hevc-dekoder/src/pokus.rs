@@ -7,6 +7,10 @@
 //! - 0 – každá referencia tesne pred čítaním (oblasť interpolácie / kópia), do L1 (PRFM PLDL1KEEP),
 //! - 1 – bez prednačítania,
 //! - 2 – všetky zložky a referencie PB vopred (medzisnímková predikcia), do L1,
+//!
+//! Pokus SAO (1. 12., rozhodnutie A – menej prenosov pamäte):
+//! - 3 – SAO riadka CTB po riadkoch vzoriek naprieč obrazom (súvislé čítanie aj zápis) a pás bez nulovania
+//!   vopred (`sao::sao_riadok_po_riadkoch`); prednačítanie ako 0,
 //! - ostatné – ako 0 (voľné pre ďalší pokus; `hevc_meranie --varianty` ich preskočí, pozri [`POCET`]).
 //!
 //! **Zmerané (03 RPi 3 B+ kovový chladič, 30. 11. 15:45 a 22:00, 6 vlákien, 2 × 3 striedavé behy, E #21
@@ -18,7 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Počet zmysluplných variantov súčasného pokusu (0 … POCET − 1); `hevc_meranie --varianty` ostatné preskočí –
 /// riadok merania na doske môže ostať rovnaký a nové behy sa nemerajú zbytočne (chladný systém).
-pub const POCET: u8 = 3;
+pub const POCET: u8 = 4;
 
 static VARIANT: AtomicU8 = AtomicU8::new(0);
 
@@ -37,6 +41,12 @@ pub fn variant() -> u8 {
 #[inline(always)]
 pub(crate) fn prednacitat_vopred() -> bool {
     variant() == 2
+}
+
+/// SAO po riadkoch vzoriek (variant 3)?
+#[inline(always)]
+pub(crate) fn sao_po_riadkoch() -> bool {
+    variant() == 3
 }
 
 /// Prednačítať každú referenciu tesne pred čítaním (predvolené; nie pri variante 1 a 2)?

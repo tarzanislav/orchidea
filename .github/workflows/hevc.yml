@@ -130,6 +130,18 @@ jobs:
             exit 1
           }
           tail -n 1 jedno.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bitová zhoda pokusných variantov (modul pokus, porovnanie A/B na doske)
+        shell: bash
+        env:
+          ORCHIDEA_HEVC_PRISNE: "1"
+        run: |
+          # varianty 1 … POCET − 1 (pokus.rs) musia byť bitovo rovnaké ako predvolený – inak sa na doske nesmú merať
+          pocet=$(sed -n 's/^pub const POCET: u8 = \([0-9]*\);/\1/p' hevc-dekoder/src/pokus.rs)
+          for v in $(seq 1 $((pocet - 1))); do
+            ORCHIDEA_HEVC_VARIANT=$v cargo run --locked --release -q -p orchidea-hevc-dekoder --example hevc_dekoduj -- \
+              toky > variant.txt || { cat variant.txt; echo "variant $v: NEZHODA"; exit 1; }
+            echo "variant $v: $(tail -n 1 variant.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: Rýchlosť dekódovania (H5)
         shell: bash
         env:

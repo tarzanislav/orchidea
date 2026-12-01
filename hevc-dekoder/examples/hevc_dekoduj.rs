@@ -5,7 +5,8 @@
 //! Spustenie: `cargo run --release -p orchidea-hevc-dekoder --example hevc_dekoduj -- <súbor alebo priečinok>…`
 //! Premenné: `ORCHIDEA_HEVC_YUV=<priečinok>` zapíše výstup YUV, `ORCHIDEA_HEVC_PRISNE=1` vráti chybu pri
 //! akejkoľvek nezhode či neoverenom toku v profile (CI), `ORCHIDEA_HEVC_RYCHLOST=1` meria čisté dekódovanie (bez overovania MD5) – ako
-//! pri prehrávaní, `ORCHIDEA_HEVC_VLAKNA=<n>` počet vlákien dekódovania (predvolene počet jadier).
+//! pri prehrávaní, `ORCHIDEA_HEVC_VLAKNA=<n>` počet vlákien dekódovania (predvolene počet jadier),
+//! `ORCHIDEA_HEVC_VARIANT=<v>` pokusný variant dekodéra (`orchidea_hevc_dekoder::pokus`; bitová zhoda platí pre každý).
 
 use orchidea_hevc::jednotky_annex_b;
 use orchidea_hevc::odtlacok::{Md5, hex};
@@ -89,6 +90,10 @@ fn main() {
     let prisne = std::env::var_os("ORCHIDEA_HEVC_PRISNE").is_some();
     let rychlost = std::env::var_os("ORCHIDEA_HEVC_RYCHLOST").is_some();
     let vlakna = std::env::var("ORCHIDEA_HEVC_VLAKNA").ok().and_then(|v| v.parse::<usize>().ok());
+    // pokusný variant dekodéra (orchidea_hevc_dekoder::pokus) – bitová zhoda sa overuje aj pre varianty
+    if let Some(v) = std::env::var("ORCHIDEA_HEVC_VARIANT").ok().and_then(|v| v.parse::<u8>().ok()) {
+        orchidea_hevc_dekoder::pokus::nastav(v);
+    }
     println!("| Tok | obrazov | MD5 SEI zhoda | nezhoda | bez SEI | výstup YUV | obr./s | poznámka |");
     println!("|---|---|---|---|---|---|---|---|");
     let (mut presnych, mut zlych, mut mimo, mut neoverenych) = (0usize, 0usize, 0usize, 0usize);

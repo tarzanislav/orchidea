@@ -75,55 +75,127 @@ pub fn sao_riadok(
     info: &InfoObrazu,
     ry: usize,
 ) {
-    let velkost = 1usize << info.log2_ctb;
-    let (sirka_y, vyska_y) = (vstup.sirka(), vstup.vyska());
-    {
-        for rx in 0..info.sirka_ctb {
-            let p = &ctb[ry * info.sirka_ctb + rx];
-            // dostupnosť susedných CTB podľa rezov a dlaždíc – len ak ju niektorá zložka potrebuje
-            let dost_ctb = if p.typ.contains(&2) { dostupnost_ctb(info, rx, ry) } else { [[false; 3]; 3] };
-            // bloky bez_filtra stačí hľadať, ak sa niektorá zložka CTB mení
-            let (lx0, ly0) = (rx * velkost, ry * velkost);
-            let (lx1, ly1) = ((lx0 + velkost).min(sirka_y), (ly0 + velkost).min(vyska_y));
-            let bez = p.typ.iter().any(|&t| t == 1 || t == 2)
-                && lx0 < lx1
-                && ly0 < ly1
-                && ctb_ma_bez_filtra(mapy, lx0, ly0, lx1, ly1);
-            for (c, ciel) in ciele.iter_mut().enumerate() {
-                // 4:2:0: CTB farby má polovičné rozmery (nCtbSw = CtbSizeY / SubWidthC)
-                let podvz = u32::from(c > 0);
-                let rovina = &vstup.roviny[c];
-                let vel = velkost >> podvz;
-                let (x0, y0) = (rx * vel, ry * vel);
-                let o = Oblast { x0, y0, x1: (x0 + vel).min(rovina.sirka), y1: (y0 + vel).min(rovina.vyska) };
-                if o.x0 >= o.x1 || o.y0 >= o.y1 {
-                    continue;
+    for rx in 0..info.sirka_ctb {
+        let ulohy = ulohy_ctb(vstup, ctb, mapy, info, rx, ry);
+        for (c, (ciel, u)) in ciele.iter_mut().zip(&ulohy).enumerate() {
+            let Some(u) = u else { continue };
+            let krok = ciel.krok;
+            let od = (u.oblast.y0 - ciel.od_riadka) * krok + u.oblast.x0;
+            sao_ctb_zlozky(&vstup.roviny[c], &mut ciel.data[od..], krok, u);
+        }
+    }
+}
+
+/// SAO riadka CTB `ry` ako [`sao_riadok`], ale po riadkoch vzoriek naprieč celou šírkou obrazu (pokus
+/// `crate::pokus::sao_po_riadkoch`): čítanie vstupu aj zápis výstupu idú súvisle (namiesto blokov 64 × 64
+/// s krokom šírky obrazu) a nový pás sa nenuluje celý vopred – každý riadok sa doplní tesne pred zápisom (ostáva
+/// vo vyrovnávacej pamäti L1). `pasy[c]` dostane riadky `riadky[c]` zložky c (šírka roviny) za sebou.
+pub fn sao_riadok_po_riadkoch(
+    vstup: &Obraz,
+    pasy: &mut [Vec<Vzorka>; 3],
+    riadky: &[std::ops::Range<usize>; 3],
+    ctb: &[SaoCtb],
+    mapy: &MapyFiltra,
+    info: &InfoObrazu,
+    ry: usize,
+) {
+    let ulohy: Vec<[Option<UlohaCtb>; 3]> =
+        (0..info.sirka_ctb).map(|rx| ulohy_ctb(vstup, ctb, mapy, info, rx, ry)).collect();
+    for c in 0..3 {
+        let rovina = &vstup.roviny[c];
+        let pas = &mut pasy[c];
+        pas.clear();
+        pas.reserve(riadky[c].len() * rovina.sirka);
+        for y in riadky[c].clone() {
+            let zaciatok = pas.len();
+            pas.resize(zaciatok + rovina.sirka, 0);
+            let riadok = &mut pas[zaciatok..];
+            for u in ulohy.iter().filter_map(|u| u[c].as_ref()) {
+                let o = u.oblast;
+                if (o.y0..o.y1).contains(&y) {
+                    sao_ctb_riadok(rovina, &mut riadok[o.x0..o.x1], u, y);
                 }
-                let mut dost = dost_ctb;
-                if p.typ[c] == 2 {
-                    // okraj obrazu v súradniciach roviny
-                    for riadok in &mut dost {
-                        riadok[0] &= o.x0 > 0;
-                        riadok[2] &= o.x1 < rovina.sirka;
-                    }
-                    dost[0] = dost[0].map(|d| d && o.y0 > 0);
-                    dost[2] = dost[2].map(|d| d && o.y1 < rovina.vyska);
-                }
-                let uloha = UlohaCtb {
-                    oblast: o,
-                    typ: p.typ[c],
-                    posuny: p.posuny[c],
-                    pasmo: p.pasmo[c],
-                    trieda: p.trieda[c],
-                    dost,
-                    bitova_hlbka: if c == 0 { vstup.bitova_hlbka } else { vstup.bitova_hlbka_farby },
-                    bez_filtra: if bez { Some((mapy, 2 - podvz)) } else { None },
-                };
-                let krok = ciel.krok;
-                let od = (y0 - ciel.od_riadka) * krok + x0;
-                sao_ctb_zlozky(rovina, &mut ciel.data[od..], krok, &uloha);
             }
         }
+    }
+}
+
+/// Úlohy SAO jedného CTB (rx, ry) pre zložky 0 … 2 (None, ak CTB v zložke nemá vzorky).
+fn ulohy_ctb<'a>(
+    vstup: &Obraz,
+    ctb: &[SaoCtb],
+    mapy: &'a MapyFiltra,
+    info: &InfoObrazu,
+    rx: usize,
+    ry: usize,
+) -> [Option<UlohaCtb<'a>>; 3] {
+    let velkost = 1usize << info.log2_ctb;
+    let (sirka_y, vyska_y) = (vstup.sirka(), vstup.vyska());
+    let p = &ctb[ry * info.sirka_ctb + rx];
+    // dostupnosť susedných CTB podľa rezov a dlaždíc – len ak ju niektorá zložka potrebuje
+    let dost_ctb = if p.typ.contains(&2) { dostupnost_ctb(info, rx, ry) } else { [[false; 3]; 3] };
+    // bloky bez_filtra stačí hľadať, ak sa niektorá zložka CTB mení
+    let (lx0, ly0) = (rx * velkost, ry * velkost);
+    let (lx1, ly1) = ((lx0 + velkost).min(sirka_y), (ly0 + velkost).min(vyska_y));
+    let bez = p.typ.iter().any(|&t| t == 1 || t == 2)
+        && lx0 < lx1
+        && ly0 < ly1
+        && ctb_ma_bez_filtra(mapy, lx0, ly0, lx1, ly1);
+    std::array::from_fn(|c| {
+        // 4:2:0: CTB farby má polovičné rozmery (nCtbSw = CtbSizeY / SubWidthC)
+        let podvz = u32::from(c > 0);
+        let rovina = &vstup.roviny[c];
+        let vel = velkost >> podvz;
+        let (x0, y0) = (rx * vel, ry * vel);
+        let o = Oblast { x0, y0, x1: (x0 + vel).min(rovina.sirka), y1: (y0 + vel).min(rovina.vyska) };
+        if o.x0 >= o.x1 || o.y0 >= o.y1 {
+            return None;
+        }
+        let mut dost = dost_ctb;
+        if p.typ[c] == 2 {
+            // okraj obrazu v súradniciach roviny
+            for riadok in &mut dost {
+                riadok[0] &= o.x0 > 0;
+                riadok[2] &= o.x1 < rovina.sirka;
+            }
+            dost[0] = dost[0].map(|d| d && o.y0 > 0);
+            dost[2] = dost[2].map(|d| d && o.y1 < rovina.vyska);
+        }
+        Some(UlohaCtb {
+            oblast: o,
+            typ: p.typ[c],
+            posuny: p.posuny[c],
+            pasmo: p.pasmo[c],
+            trieda: p.trieda[c],
+            dost,
+            bitova_hlbka: if c == 0 { vstup.bitova_hlbka } else { vstup.bitova_hlbka_farby },
+            bez_filtra: if bez { Some((mapy, 2 - podvz)) } else { None },
+        })
+    })
+}
+
+/// Riadok `y` (súradnica roviny) jedného CTB jednej zložky do `riadok` (šírka CTB) – ako [`sao_ctb_zlozky`].
+fn sao_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
+    let o = u.oblast;
+    let w = o.x1 - o.x0;
+    let z = y * vstup.krok + o.x0;
+    match u.typ {
+        1 => pasmo_riadok(
+            riadok,
+            &vstup.data[z..z + w],
+            &TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka),
+        ),
+        2 => hrana_ctb_riadok(vstup, riadok, u, y),
+        _ => {
+            // SaoTypeIdx = 0: vzorky sa nemenia
+            riadok.copy_from_slice(&vstup.data[z..z + w]);
+            return;
+        }
+    }
+    if let Some((mapy, log2_bloku)) = u.bez_filtra {
+        let o1 = Oblast { y0: y, y1: y + 1, ..o };
+        // ako obnov_bez_filtra pre jeden riadok (ciel začína riadkom y, krok nehrá rolu)
+        obnov_bez_filtra(vstup, riadok, w, o1, mapy, log2_bloku);
     }
 }
 
@@ -369,41 +441,47 @@ fn hrana_okraj(vstup: &Rovina, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], ma
 fn hrana_ctb(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
     let o = u.oblast;
     let (w, h) = (o.x1 - o.x0, o.y1 - o.y0);
+    for j in 0..h {
+        hrana_ctb_riadok(vstup, &mut ciel[j * krok..j * krok + w], u, o.y0 + j);
+    }
+}
+
+/// Hranový posun riadka `y` (súradnica roviny) jedného CTB do `riadok` (šírka CTB) – pozri [`hrana_ctb`].
+#[inline]
+fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
+    let o = u.oblast;
+    let w = o.x1 - o.x0;
     let t = tabulka_hrany(u.posuny);
     let max = ((1i32 << u.bitova_hlbka) - 1) as i16;
     let [(ha, va), (hb, vb)] = SMERY[usize::from(u.trieda & 3)];
     let kv = vstup.krok;
     // index stĺpca do `dost` pre dx = −1, 0, 1
     let sx = |dx: isize| (dx + 1) as usize;
-    for j in 0..h {
-        let y = o.y0 + j;
-        let (ya, yb) = (y as isize + va, y as isize + vb);
-        let (pa, pb) = (poloha(ya, o.y0, o.y1), poloha(yb, o.y0, o.y1));
-        let riadok = &mut ciel[j * krok..j * krok + w];
-        let zs = y * kv;
-        let cely = u.dost[pa][1] && u.dost[pb][1] && u.dost[pa][sx(ha)] && u.dost[pb][sx(hb)];
-        if cely {
-            // susedia na x0 − 1 a x1 existujú (dostupnosť zahŕňa okraj obrazu)
-            let za = (ya as usize * kv + o.x0).wrapping_add_signed(ha);
-            let zb = (yb as usize * kv + o.x0).wrapping_add_signed(hb);
-            hrana_riadok(riadok, &vstup.data[zs + o.x0..], &vstup.data[za..], &vstup.data[zb..], t, max);
-            continue;
+    let (ya, yb) = (y as isize + va, y as isize + vb);
+    let (pa, pb) = (poloha(ya, o.y0, o.y1), poloha(yb, o.y0, o.y1));
+    let zs = y * kv;
+    let cely = u.dost[pa][1] && u.dost[pb][1] && u.dost[pa][sx(ha)] && u.dost[pb][sx(hb)];
+    if cely {
+        // susedia na x0 − 1 a x1 existujú (dostupnosť zahŕňa okraj obrazu)
+        let za = (ya as usize * kv + o.x0).wrapping_add_signed(ha);
+        let zb = (yb as usize * kv + o.x0).wrapping_add_signed(hb);
+        hrana_riadok(riadok, &vstup.data[zs + o.x0..], &vstup.data[za..], &vstup.data[zb..], t, max);
+        return;
+    }
+    if w > 2 {
+        let (xs, n) = (o.x0 + 1, w - 2);
+        let vnutro = &mut riadok[1..1 + n];
+        if u.dost[pa][1] && u.dost[pb][1] {
+            let za = (ya as usize * kv + xs).wrapping_add_signed(ha);
+            let zb = (yb as usize * kv + xs).wrapping_add_signed(hb);
+            hrana_riadok(vnutro, &vstup.data[zs + xs..], &vstup.data[za..], &vstup.data[zb..], t, max);
+        } else {
+            vnutro.copy_from_slice(&vstup.data[zs + xs..zs + xs + n]);
         }
-        if w > 2 {
-            let (xs, n) = (o.x0 + 1, w - 2);
-            let vnutro = &mut riadok[1..1 + n];
-            if u.dost[pa][1] && u.dost[pb][1] {
-                let za = (ya as usize * kv + xs).wrapping_add_signed(ha);
-                let zb = (yb as usize * kv + xs).wrapping_add_signed(hb);
-                hrana_riadok(vnutro, &vstup.data[zs + xs..], &vstup.data[za..], &vstup.data[zb..], t, max);
-            } else {
-                vnutro.copy_from_slice(&vstup.data[zs + xs..zs + xs + n]);
-            }
-        }
-        riadok[0] = hrana_okraj(vstup, o.x0, y, u, t, max);
-        if w > 1 {
-            riadok[w - 1] = hrana_okraj(vstup, o.x1 - 1, y, u, t, max);
-        }
+    }
+    riadok[0] = hrana_okraj(vstup, o.x0, y, u, t, max);
+    if w > 1 {
+        riadok[w - 1] = hrana_okraj(vstup, o.x1 - 1, y, u, t, max);
     }
 }
 
@@ -621,6 +699,27 @@ mod testy {
     fn over(vstup: &Obraz, ctb: &[SaoCtb], mapy: &MapyFiltra, info: &InfoObrazu, popis: &str) -> Obraz {
         let vysledok = spusti(vstup, ctb, mapy, info);
         porovnaj(&vysledok, &rozhodca(vstup, ctb, mapy, info), vstup, popis);
+        // pokus: SAO po riadkoch vzoriek dáva po riadkoch CTB to isté
+        let vel = 1usize << info.log2_ctb;
+        for ry in 0..info.vyska_ctb {
+            let riadky: [std::ops::Range<usize>; 3] = std::array::from_fn(|c| {
+                let (v, r) = (vel >> usize::from(c > 0), &vstup.roviny[c]);
+                (ry * v).min(r.vyska)..((ry + 1) * v).min(r.vyska)
+            });
+            let mut pasy = [Vec::new(), Vec::new(), Vec::new()];
+            sao_riadok_po_riadkoch(vstup, &mut pasy, &riadky, ctb, mapy, info, ry);
+            for (c, pas) in pasy.iter().enumerate() {
+                let r = &vysledok.roviny[c];
+                assert_eq!(pas.len(), riadky[c].len() * r.sirka, "{popis}: po riadkoch, dĺžka pásu {c}");
+                for (i, y) in riadky[c].clone().enumerate() {
+                    assert_eq!(
+                        &pas[i * r.sirka..(i + 1) * r.sirka],
+                        &r.data[y * r.krok..y * r.krok + r.sirka],
+                        "{popis}: po riadkoch, zložka {c}, riadok {y}"
+                    );
+                }
+            }
+        }
         vysledok
     }
 

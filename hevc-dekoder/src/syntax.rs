@@ -238,6 +238,32 @@ impl StavObrazu {
             }
             return;
         }
+        if crate::pokus::sao_po_riadkoch() {
+            // pokus: SAO po riadkoch vzoriek naprieč obrazom, pás sa nenuluje celý vopred
+            let riadky = std::array::from_fn(|c| {
+                let rp = &ciel.roviny[c];
+                if r < rp.pocet_pasov() { rp.riadky_pasu(r) } else { 0..0 }
+            });
+            let mut pasy = [Vec::new(), Vec::new(), Vec::new()];
+            {
+                let _m = etapy::meraj(Etapa::Sao);
+                sao::sao_riadok_po_riadkoch(
+                    &self.obraz,
+                    &mut pasy,
+                    &riadky,
+                    &self.sao,
+                    &self.mapy,
+                    &self.info,
+                    r,
+                );
+            }
+            for (i, d) in pasy.into_iter().enumerate() {
+                if r < ciel.roviny[i].pocet_pasov() {
+                    ciel.roviny[i].zverejni(r, d.into_boxed_slice());
+                }
+            }
+            return;
+        }
         let pas = |rp: &RovinaPasov| {
             if r < rp.pocet_pasov() { vec![0; rp.riadky_pasu(r).len() * rp.sirka] } else { Vec::new() }
         };
