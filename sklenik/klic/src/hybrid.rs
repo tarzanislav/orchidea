@@ -146,6 +146,8 @@ pub struct Nastavenie {
     pub doplnok: Option<String>,
     /// R423: vstupy hybridu len tieto `eventN` (virtuálne zariadenie s preposielaním); prázdne = všetky
     pub vstupy: Vec<String>,
+    /// F7 (b): ďalšie argumenty Westonu (napr. `--drm-device=card0`, `--renderer=pixman`) – skúška v CI
+    pub weston: Vec<String>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -170,6 +172,7 @@ impl Nastavenie {
             doplnky: None,
             doplnok: None,
             vstupy: Vec::new(),
+            weston: Vec::new(),
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -198,6 +201,9 @@ impl Nastavenie {
         }
         for v in &self.vstupy {
             r.push(("vstup", v.clone()));
+        }
+        for w in &self.weston {
+            r.push(("weston", w.clone()));
         }
         for p in &self.program {
             r.push(("program", p.clone()));
@@ -230,6 +236,7 @@ impl Nastavenie {
                 "doplnky" => n.doplnky = Some(v.into()),
                 "doplnok" => n.doplnok = Some(v),
                 "vstup" => n.vstupy.push(v),
+                "weston" => n.weston.push(v),
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -667,6 +674,9 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         r.push(("env", format!("{k}={v}")));
     }
     r.push(("obrazovka", n.obrazovka.do_textu()));
+    for w in &n.weston {
+        r.push(("weston", w.clone()));
+    }
     r.push(("jazyk", n.jazyk.clone()));
     r.push(("zaznam", u8::from(n.zaznam).to_string()));
     r.push(("heslo", heslo));
@@ -1707,6 +1717,8 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
             weston_arg.extend([format!("--width={sirka}"), format!("--height={vyska}")]);
         }
     }
+    // F7 (b): ďalšie argumenty (skúška DRM vo virtuálnej obrazovke vkms v CI) – len voľby začínajúce „--“
+    weston_arg.extend(hodnoty(r, "weston").filter(|w| w.starts_with("--")).map(str::to_string));
     let weston_arg: Vec<&str> = weston_arg.iter().map(String::as_str).collect();
     let weston = spusti("/usr/bin/weston", &weston_arg, "weston-vystup")?;
     if !pockaj_na(&format!("{BEH}/{WAYLAND}"), Duration::from_secs(20)) {
@@ -2697,6 +2709,12 @@ impl Klavesnica {
         Err(io::Error::other(format!("uinput {vstup}: /dev/input/event* sa neobjavil")))
     }
 
+    /// Zapíše udalosti (typ, kód, hodnota) naraz – skúška myši v CI (F7 b).
+    fn posli(&mut self, udalosti: &[(u16, u16, i32)]) -> io::Result<()> {
+        let b: Vec<u8> = udalosti.iter().flat_map(|&(t, k, h)| udalost_vstupu(t, k, h)).collect();
+        self.f.write_all(&b)
+    }
+
     /// Stlačí a pustí kláves (CEC hlási len stlačenie).
     fn stlac(&mut self, kluc: u16) -> io::Result<()> {
         let mut b = Vec::with_capacity(96);
@@ -3206,6 +3224,7 @@ fn vytvor_pred_hybridom(n: &Nastavenie, data: &Path, priebeh: &Priebeh) -> Resul
 pub fn skuska(argumenty: &[String]) -> i32 {
     let mut n = Nastavenie::novy("", Vec::new());
     let mut koniec_po: Option<Duration> = None;
+    let mut s_mysou = false;
     let mut s_fyzickou = false;
     let mut s_klavesnicou = false;
     let mut najviac = Duration::from_secs(600);
@@ -3274,6 +3293,14 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 s_fyzickou = true;
                 true
             }
+            "--mys" => {
+                s_mysou = true;
+                true
+            }
+            "--weston" => s_hodnotou(&mut |v| {
+                n.weston.push(v);
+                true
+            }),
             _ => false,
         };
         if !ok {
@@ -3288,7 +3315,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     // F4: klávesnica uinput ako pri ovládači TV; po „beží“ pošle každých 0,5 s šípku dole (skúška v hybride ju číta)
     let mut klavesnica = None;
     let mut preposielanie = None;
-    if s_klavesnicou || s_fyzickou {
+    if s_klavesnicou || s_fyzickou || s_mysou {
         match Klavesnica::vytvor() {
             Ok((k, e)) => {
                 println!("[{:6.1} s] klávesnica uinput {e} ({MENO_KLAVESNICE})", od.elapsed().as_secs_f64());
@@ -3313,7 +3340,32 @@ pub fn skuska(argumenty: &[String]) -> i32 {
         Err(e) => return chyba(&format!("pomocník sa nespustil: {e}")),
     };
     let mut ziadost = false;
+    let mut kliknutia = 0u32;
     loop {
+        // F7 (b): myš – 5 s po štarte aplikácie posun do stredu obrazovky, klik a písmená; potom klik každé 2 s
+        if s_mysou
+            && let Some(k) = klavesnica.as_mut()
+            && bezi_od
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(5) + Duration::from_secs(2) * kliknutia)
+            && kliknutia < 8
+        {
+            if kliknutia == 0 {
+                for _ in 0..20 {
+                    let _ = k.posli(&[(EV_REL, 0, 25), (EV_REL, 1, 18), (EV_SYN, 0, 0)]);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let _ = k.posli(&[(EV_KEY, 0x110, 1), (EV_SYN, 0, 0)]);
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = k.posli(&[(EV_KEY, 0x110, 0), (EV_SYN, 0, 0)]);
+            if kliknutia == 0 {
+                for kl in [30u16, 48, 28] {
+                    let _ = k.stlac(kl); // a, b, Enter
+                }
+            }
+            kliknutia += 1;
+            println!("[{:6.1} s] myš: klik {kliknutia}", od.elapsed().as_secs_f64());
+        }
         if s_fyzickou {
             // R423: zapojenie za behu – 3 s po štarte aplikácie nové zariadenie, potom z neho šípka dole každých 0,5 s
             if fyzicka.is_none() && bezi_od.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {

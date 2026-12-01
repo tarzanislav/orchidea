@@ -7,7 +7,7 @@
 #   5. obsadený port 53 → hybrid sa nespustí (R404: bez sprostredkovateľa DNS nič),
 #   6. klávesnica uinput (F4) a vstupy zapojené za behu (R423), 7. súkromné doplnky po balíkoch (R416, R419 – pridanie, bez zmeny, výmena;
 #      R421 program=doplnok),
-#   8. IPTVnator (F6, R417) – oficiálny balík .deb ako súkromný doplnok: knižnice, sandbox Chromia (R418), okno,
+#   9. Weston DRM nad vkms + myš (F7 b), 8. IPTVnator (F6, R417) – oficiálny balík .deb ako súkromný doplnok: knižnice, sandbox Chromia (R418), okno,
 # a po každom behu upratanie: žiadne pripojenia, zariadenia loop, cgroup, port 53 ani procesy hybridu.
 # Použitie: sudo sh sklenik/hybrid/skuska_spustaca.sh <výstup zostav.sh> <program klic> <skúšobná vrstva> \
 #            [<priečinok s balíkom IPTVnator> <cesta programu v balíku>]
@@ -177,6 +177,32 @@ if [ "$kod" -eq 0 ] && ma "program z doplnku č. 1" && ma "^doplnok-1$"; then
   dobre "program=doplnok (R421): program zo súboru .desktop doplnku spustený"
 else zle "program=doplnok: kód $kod; $(grep -E 'doplnk|POZOR|hybrid skončil' "$zaznam" | tr '\n' ' ')"; fi
 upratane doplnky-4 || true
+
+# --- 9. F7 (b): Weston DRM nad virtuálnou obrazovkou vkms + myš a klávesnica uinput – klik do okna GTK -------
+# (03 RPi 3 B+ kovový chladič 30. 11.: po kliknutí myšou Weston skončil). Bez obrazovky libinput vstupy nečíta,
+# preto vkms; najprv vykresľovač pixman (vstupy a kurzor), potom GL (llvmpipe cez GBM – ako na krabičke, len info).
+modprobe vkms 2> /dev/null || true
+karta=""
+for c in /sys/class/drm/card[0-9]*; do
+  case "$(readlink -f "$c")" in *vkms*) karta=$(basename "$c");; esac
+done
+if [ -n "$karta" ] && [ -c /dev/uinput ]; then
+  beh klik-drm 120 --obrazovka 1024x768 --weston "--drm-device=$karta" --weston --renderer=pixman --mys --zaznam -- \
+    /bin/sh /opt/skuska/skuska_hybrid.sh klik
+  if [ "$kod" -eq 0 ] && ma "^VÝSLEDOK: OK" && ! ma "Weston skončil"; then
+    dobre "Weston DRM ($karta, pixman) + myš a klávesnica uinput: $(grep -c '^OK: ' "$zaznam") kontrol v poriadku, Weston po klikoch beží"
+  else
+    zle "Weston DRM + myš: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)|Weston skončil|Weston nenabehol' "$zaznam" | tr '\n' ' ' | cut -c1-600)"
+  fi
+  grep -E '^INFO: Weston' "$zaznam" | sed 's/^INFO: /  - ℹ️ /' >> "$suhrn" || true
+  upratane klik-drm || true
+  beh klik-drm-gl 120 --obrazovka 1024x768 --weston "--drm-device=$karta" --mys --zaznam -- \
+    /bin/sh /opt/skuska/skuska_hybrid.sh klik
+  riadok "  - ℹ️ to isté s vykresľovačom GL: kód $kod; $(grep -E '^(VÝSLEDOK)|Weston skončil|Weston nenabehol|Weston kreslí' "$zaznam" | tr '\n' ' ' | cut -c1-500)"
+  upratane klik-drm-gl || true
+else
+  riadok "- ⚪ Weston DRM + myš: behúň nemá vkms alebo /dev/uinput – preskočené"
+fi
 
 # --- 8. F6 (R417–R419): IPTVnator (Electron 43) – oficiálny balík .deb ako súkromný doplnok -------------------
 if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1; then

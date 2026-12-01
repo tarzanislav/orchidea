@@ -5,7 +5,8 @@
 # ostatných mien (R404), súkromie (R405), D-Bus a zväzok kľúčov, domov z dátového obrazu (R406), na koniec
 # kreslenie GTK 3 + GL cez Weston (ako aplikácie Flutter). Fázy: bez-dat · zapis (1. beh s dátovým obrazom) ·
 # citaj (2. beh – domov a zväzok kľúčov prežili) · klavesnica (F4 – uinput) · electron <program> (F6 – IPTVnator
-# z doplnku: knižnice, sandbox Chromia, okno, pamäť). Kód 0 = všetko v poriadku.
+# z doplnku: knižnice, sandbox Chromia, okno, pamäť) · klik (F7 b – Weston DRM, myš a klávesnica do okna GTK).
+# Kód 0 = všetko v poriadku.
 faza=${1:-bez-dat}
 chyby=0
 dobre() { echo "OK: $*"; }
@@ -38,6 +39,49 @@ if [ "$faza" = klavesnica ] || [ "$faza" = fyzicka ]; then
     if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
     else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
   fi
+  if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
+  [ "$chyby" -eq 0 ]
+  exit
+fi
+
+# --- F7 (b): Weston DRM (virtuálna obrazovka vkms) – klik myšou a písmená do okna GTK s textovým poľom ----------
+# `klic --hybrid --mys` 5 s po štarte posunie myš do stredu, klikne, napíše „ab“ + Enter, potom klikne každé 2 s
+if [ "$faza" = klik ]; then
+  von=/tmp/aplikacia/gtk-klik.txt
+  python3 -I - > "$von" 2> /tmp/aplikacia/gtk-klik.err << 'PY' &
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+def zapis(t):
+    print(t, flush=True)
+okno = Gtk.Window()
+okno.set_default_size(800, 600)
+pole = Gtk.Entry()
+pole.connect("button-press-event", lambda *a: (zapis("klik"), False)[1])
+pole.connect("changed", lambda p: zapis("text:" + p.get_text()))
+pole.connect("activate", lambda p: zapis("enter"))
+okno.add(pole)
+okno.connect("destroy", Gtk.main_quit)
+okno.show_all()
+zapis("okno")
+GLib.timeout_add_seconds(30, Gtk.main_quit)
+Gtk.main()
+PY
+  g=$!
+  i=0
+  while [ $i -lt 60 ] && ! grep -q '^enter$' "$von"; do sleep 0.5; i=$((i + 1)); done
+  if grep -q '^okno$' "$von"; then dobre "okno GTK s textovým poľom vo Westone (DRM)"; else zle "okno GTK sa neotvorilo: $(tail -n 3 /tmp/aplikacia/gtk-klik.err | tr '\n' ' ')"; fi
+  if grep -q '^klik$' "$von"; then dobre "klik myšou prišiel do textového poľa"; else zle "klik myšou neprišiel"; fi
+  if grep -q '^text:ab$' "$von" && grep -q '^enter$' "$von"; then dobre "písmená a Enter prišli do textového poľa"
+  else zle "písmená neprišli: $(tr '\n' ' ' < "$von")"; fi
+  sleep 12 # ďalšie kliky
+  w=""
+  for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2> /dev/null)" = weston ] && w=1; done
+  if [ -n "$w" ]; then dobre "Weston po $(grep -c '^klik$' "$von") klikoch beží"
+  else zle "Weston po klikoch nebeží: $(tail -n 5 /run/user/1000/weston.log | tr '\n' ' ')"; fi
+  echo "INFO: Weston: $(grep -iE 'GL renderer|pixman|cursor|drm-device|Output .* enabled' /run/user/1000/weston.log | head -n 4 | sed 's/^\[[^]]*\] //' | tr '\n' ' ' | cut -c1-300)"
+  kill "$g" 2> /dev/null
+  wait "$g" 2> /dev/null
   if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
   [ "$chyby" -eq 0 ]
   exit
