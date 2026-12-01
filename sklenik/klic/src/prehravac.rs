@@ -86,13 +86,14 @@ pub struct Vysledok {
     pub premapovanych: u64,
     /// Prvých 6 takých snímok „vrátená značka→priradený paket“ (vzor chyby dekodéra).
     pub priklady_neznamych: Vec<String>,
-    /// Pakety, za ktoré dekodér snímku nevrátil (o viac ako 1 s starší ako vrátená snímka, alebo nad 512 v zozname).
+    /// Pakety, za ktoré dekodér snímku nevrátil (nad 512 v zozname čakajúcich).
     pub preskocenych: u64,
     /// Výbery jadra prehrávania, ktoré sa nepodarilo zobraziť (chyba prepnutia, snímka bez rámca) – stav jadra sa
     /// vrátil ako pred výberom (`Prehravanie::vyber_neprijaty`, D 30. 11.), nič sa nestratí.
     pub neprijatych: u64,
     /// Od ktorej vrátenej snímky (poradové číslo) sa značkám dekodéra neverí a každá snímka patrí najstaršiemu
-    /// čakajúcemu paketu (X96 1. 12. 12:24, e43b2b1: od ~90. snímky vracia meson-vdec značky o 17–37 paketov staré).
+    /// čakajúcemu paketu (X96 1. 12. 12:24, e43b2b1: od ~90. snímky vracia meson-vdec značky o 17–37 paketov staré;
+    /// pre meson-vdec od 0).
     pub poradie_od: Option<u64>,
 }
 
@@ -336,6 +337,11 @@ fn prehraj_vnutro(
     ));
 
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
+    // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
+    // pred prvou neznámou značkou aj značku o ~157 paketov dopredu (preskocenych=157, dekodovanych 546 zo ~700)
+    if dekoder.ovladac == "meson-vdec" {
+        v.poradie_od = Some(0);
+    }
     let mut snimky = Snimky { kms: Vec::new() };
     let mut stat = StatZvuku::default();
     let r = slucka(
@@ -542,16 +548,9 @@ fn slucka(
                     // snímka najstaršiemu čakajúcemu paketu bez ohľadu na značku
                     let id = match cas_paketu.get(&id).copied().filter(|_| v.poradie_od.is_none()) {
                         Some(pts) => {
+                            // bez čistenia starších paketov podľa značky – zlá značka by ich odhodila (X96 1. 12.)
                             cas_paketu.remove(&id);
                             v_dekoderi.remove(&(pts, id));
-                            // pakety o viac ako 1 s staršie snímku už nedostanú (dekodér ich zahodil)
-                            while let Some(&(t, i)) = v_dekoderi.first()
-                                && t < pts.saturating_sub(1_000_000_000)
-                            {
-                                v_dekoderi.pop_first();
-                                cas_paketu.remove(&i);
-                                v.preskocenych += 1;
-                            }
                             id
                         }
                         None => match v_dekoderi.pop_first() {
