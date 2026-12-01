@@ -174,6 +174,9 @@ struct Zvuk {
     fronta: VecDeque<Paket>,
     bajtov: usize,
     blok: BlokZvuku,
+    /// dekodér už dekódoval – ďalší paket s `prerusenie` (nespojitosť živého prúdu, nový článok Ogg, strata
+    /// synchronizácie) ho vynuluje; prvý paket nie (pre-skip na začiatku toku zahodí dekodér sám)
+    dekodoval: bool,
 }
 
 /// Dekodér HEVC/H.264 drží len niekoľko snímok; viac odoslaných `id` netreba pamätať.
@@ -328,6 +331,7 @@ impl Prehravanie {
                         fronta: VecDeque::new(),
                         bajtov: 0,
                         blok: BlokZvuku::f32(f, r),
+                        dekodoval: false,
                     });
                     break;
                 }
@@ -544,6 +548,10 @@ impl Prehravanie {
                     }
                 },
                 Some(d) => {
+                    if p.prerusenie && z.dekodoval {
+                        d.reset();
+                    }
+                    z.dekodoval = true;
                     if d.dekoduj(&p, &mut z.blok).is_err() {
                         self.stav.chybnych_paketov_zvuku += 1;
                         continue;

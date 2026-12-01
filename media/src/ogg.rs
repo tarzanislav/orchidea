@@ -17,7 +17,13 @@
 //!   paketu by vyžadovalo rozbor hlavičky setup).
 //! - **Posun:** delenie intervalu podľa polohy na stránku s najväčšou granule ≤ cieľ (RFC 7845 §6), predbeh 80 ms
 //!   dá dekodér (`predbeh_ns`). Trvanie z granule poslednej stránky.
-//! - Zreťazené toky (nový BOS po EOS) sa zatiaľ čítajú len po koniec prvého článku.
+//! - Zreťazené toky (nový BOS po EOS) sa zo súboru zatiaľ čítajú len po koniec prvého článku.
+//! - **Živý prúd** ([`Ogg::otvor_zivy`], internetové rádio Opus a FLAC cez HTTP – Icecast, D5): bez trvania
+//!   a posunu; neúplná stránka na konci prijatých údajov = čakanie (nie poškodenie). **Zreťazenie** (RFC 3533 §4:
+//!   za EOS nový BOS – Icecast ho pošle pri zmene skladby): ak je stopa jedna a nový článok má ten istý kodek
+//!   a parametre zvuku, pokračuje tá istá stopa – hlavičky článku sa prečítajú (OpusTags → nové značky,
+//!   napr. názov skladby), prvý paket má `prerusenie` (dekodér sa vynuluje), pre-skip nového článku sa oreže
+//!   cez `orezat_zaciatok` a čas nadviaže na koniec predošlého článku. Iný kodek alebo parametre = koniec prúdu.
 
 use crate::cas::{na_ns, z_ns, zakladna_z_frekvencie};
 use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
@@ -110,6 +116,13 @@ struct StavStopy {
     streaminfo: Option<crate::flac::StreamInfo>,
     koniec: bool,
     prerusenie: bool,
+    /// živý prúd, zreťazenie: posun času článku (tiky stopy) a pozícia, od ktorej zvuk článku platí (pred ňou
+    /// pre-skip – oreže sa); `None` pri prvom článku (pre-skip zahodí dekodér sám)
+    posun_retazca: i64,
+    platne_od: Option<i64>,
+    novy_retazec: bool,
+    /// koniec času (tiky, po posune) naposledy vydaného paketu
+    koniec_casu: Option<i64>,
 }
 
 /// Čítačka súboru Ogg.
@@ -128,6 +141,22 @@ pub struct Ogg<Z> {
     fronta: VecDeque<Paket>,
     /// po posune: pakety ukončené na prvej stránke sa zahodia, pozícia = jej granule
     po_posune: bool,
+    /// živý prúd zo siete ([`crate::zivy::ZivyZdroj`])
+    zivy: bool,
+    /// posledné „nič“ znamenalo čakanie na údaje
+    cakam: bool,
+    /// poloha, pred ktorou sa naposledy uvoľnilo
+    uvolnene: u64,
+}
+
+/// Nová stopa z prvého paketu stránky BOS (pred pridaním).
+struct NovaStopa {
+    druh: Druh,
+    hlaviciek: usize,
+    stopa: Stopa,
+    predskok: i64,
+    viac_prudov: bool,
+    streaminfo: Option<crate::flac::StreamInfo>,
 }
 
 /// Počet vzoriek (48 kHz) paketu Opus podľa TOC (RFC 6716 §3); pri viacerých prúdoch rozhoduje prvý prúd
@@ -139,7 +168,16 @@ fn vzoriek_opus(d: &[u8], viac_prudov: bool) -> Option<i64> {
 
 impl<Z: ZdrojBajtov> Ogg<Z> {
     pub fn otvor(zdroj: Z, limity: Limity) -> Vysledok<Ogg<Z>> {
-        let c = Citac::novy(zdroj, Citac::<Z>::PREDVOLENA_DAVKA);
+        Self::otvor_s(zdroj, limity, false)
+    }
+
+    /// Živý prúd (internetové rádio Ogg Opus alebo FLAC): zdroj rastie; otvoriť, keď sú prijaté hlavičky.
+    pub fn otvor_zivy(zdroj: Z, limity: Limity) -> Vysledok<Ogg<Z>> {
+        Self::otvor_s(zdroj, limity, true)
+    }
+
+    fn otvor_s(zdroj: Z, limity: Limity, zivy: bool) -> Vysledok<Ogg<Z>> {
+        let c = Citac::novy(zdroj, if zivy { 64 << 10 } else { Citac::<Z>::PREDVOLENA_DAVKA });
         let koniec = c.dlzka();
         let mut o = Ogg {
             c,
@@ -153,10 +191,92 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             koniec,
             fronta: VecDeque::new(),
             po_posune: false,
+            zivy,
+            cakam: false,
+            uvolnene: 0,
         };
         o.citaj_hlavicky()?;
-        o.trvanie_ns = o.zisti_trvanie();
+        if !zivy {
+            o.trvanie_ns = o.zisti_trvanie();
+        }
         Ok(o)
+    }
+
+    /// Živý prúd: ďalšia celá platná stránka od `self.p`; `None` = čakať na údaje (`self.p` ostane na mieste,
+    /// kde môže začínať stránka). Keď zdroj už nerastie, ako súbor.
+    fn ziva_stranka(&mut self) -> Vysledok<Option<Stranka>> {
+        self.koniec = self.c.dlzka();
+        if !self.c.zdroj().rastie() {
+            return self.dalsia_stranka(self.p);
+        }
+        let mut p = self.p;
+        loop {
+            if p + 27 > self.koniec {
+                self.p = p;
+                return Ok(None);
+            }
+            let h = self.c.bajty(p, 27)?.to_vec();
+            if &h[..4] == b"OggS" && h[4] == 0 {
+                let n = h[26] as u64;
+                if p + 27 + n > self.koniec {
+                    self.p = p;
+                    return Ok(None);
+                }
+                let dlzka = 27 + n + self.c.bajty(p + 27, n as usize)?.iter().map(|&x| x as u64).sum::<u64>();
+                if p + dlzka > self.koniec {
+                    self.p = p; // stránka ešte nie je celá
+                    return Ok(None);
+                }
+                if let Some(s) = self.stranka_na(p)? {
+                    return Ok(Some(s));
+                }
+            }
+            let okno = self.c.bajty(p + 1, 64 * 1024)?.to_vec();
+            match okno.windows(4).position(|w| w == b"OggS") {
+                Some(i) => p += 1 + i as u64,
+                None if okno.len() == 64 * 1024 => p += okno.len() as u64 - 2,
+                None => {
+                    // posledné 3 B môžu byť začiatkom „OggS“
+                    self.p = (p + 1).max(self.koniec.saturating_sub(3));
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Živý prúd čaká na údaje: uvoľní prečítané (rozpracované pakety sú skopírované).
+    fn cakaj(&mut self) {
+        self.cakam = self.zivy && self.c.zdroj().rastie();
+        if self.cakam && self.p > self.uvolnene {
+            self.uvolnene = self.p;
+            self.c.zdroj().uvolni_pred(self.p);
+        }
+    }
+
+    /// Živý prúd: nový článok zreťazeného toku (BOS s novým sériovým číslom). Pokračuje tá istá stopa, ak je
+    /// jediná a nový článok má rovnaký kodek a parametre zvuku; `false` = koniec prúdu.
+    fn novy_retazec(&mut self, s: &Stranka) -> Vysledok<bool> {
+        if self.stopy.len() != 1 {
+            return Ok(false);
+        }
+        let Some(n) = self.rozober_bos(s)? else { return Ok(false) };
+        let st = &mut self.stav[0];
+        if n.druh != st.druh || n.druh == Druh::Vorbis || n.stopa.zvuk != self.stopy[0].zvuk {
+            return Ok(false);
+        }
+        st.serial = s.serial;
+        st.hlaviciek = n.hlaviciek;
+        st.rozpracovany = None;
+        st.poradie = None;
+        st.pozicia = None;
+        st.predskok = n.predskok;
+        st.viac_prudov = n.viac_prudov;
+        st.streaminfo = n.streaminfo;
+        st.koniec = false;
+        st.prerusenie = true;
+        st.novy_retazec = true;
+        self.znacky = None; // značky nového článku (OpusTags, VORBIS_COMMENT)
+        Ok(true)
     }
 
     /// Stránka presne na polohe `p` s platným CRC; `None` = nie je tam platná stránka.
@@ -251,9 +371,39 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
     }
 
     fn nova_stopa(&mut self, s: &Stranka) -> Vysledok<()> {
+        let Some(NovaStopa { druh, hlaviciek, mut stopa, predskok, viac_prudov, streaminfo }) =
+            self.rozober_bos(s)?
+        else {
+            return Ok(()); // iný kodek (Theora, Skeleton …) – stopa sa vynechá
+        };
+        self.limity.over_stopy(self.stopy.len() + 1)?;
+        stopa.predvolena = self.stopy.is_empty();
+        self.stopy.push(stopa);
+        self.stav.push(StavStopy {
+            serial: s.serial,
+            druh,
+            hlaviciek,
+            rozpracovany: None,
+            poradie: None,
+            pozicia: None,
+            predskok,
+            viac_prudov,
+            streaminfo,
+            koniec: false,
+            prerusenie: true,
+            posun_retazca: 0,
+            platne_od: None,
+            novy_retazec: false,
+            koniec_casu: None,
+        });
+        Ok(())
+    }
+
+    /// Stopa z prvého paketu stránky BOS; `None` = iný kodek.
+    fn rozober_bos(&self, s: &Stranka) -> Vysledok<Option<NovaStopa>> {
         let prvy = s.data.get(..s.segmenty.first().map_or(0, |&n| n as usize)).unwrap_or_default();
         let (mut predskok, mut viac_prudov, mut streaminfo) = (0i64, false, None);
-        let (druh, hlaviciek, mut stopa) = if prvy.starts_with(b"OpusHead") {
+        let (druh, hlaviciek, stopa) = if prvy.starts_with(b"OpusHead") {
             let h = crate::opus::dekoder::HlavickaOpus::z_konfiguracie(prvy, 2)?;
             let mut st = Stopa::nova(
                 s.serial as u64,
@@ -300,25 +450,9 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             });
             (Druh::Vorbis, 3, st)
         } else {
-            return Ok(()); // iný kodek (Theora, Skeleton …) – stopa sa vynechá
+            return Ok(None);
         };
-        self.limity.over_stopy(self.stopy.len() + 1)?;
-        stopa.predvolena = self.stopy.is_empty();
-        self.stopy.push(stopa);
-        self.stav.push(StavStopy {
-            serial: s.serial,
-            druh,
-            hlaviciek,
-            rozpracovany: None,
-            poradie: None,
-            pozicia: None,
-            predskok,
-            viac_prudov,
-            streaminfo,
-            koniec: false,
-            prerusenie: true,
-        });
-        Ok(())
+        Ok(Some(NovaStopa { druh, hlaviciek, stopa, predskok, viac_prudov, streaminfo }))
     }
 
     /// Hlavičkový paket: značky z OpusTags, komentára Vorbis a blokov metadát FLAC (VORBIS_COMMENT, PICTURE).
@@ -419,7 +553,13 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
             && let Some(sucet) = sucet
         {
             // prvá zvuková stránka: počiatočná pozícia spätne od granule; menšia granule → 0 (RFC 7845 §4)
-            st.pozicia = Some(if s.granula >= sucet { s.granula - sucet } else { 0 });
+            let p0 = if s.granula >= sucet { s.granula - sucet } else { 0 };
+            st.pozicia = Some(p0);
+            if std::mem::take(&mut st.novy_retazec) {
+                // nový článok živého prúdu: zvuk platí od p0 (pred ním pre-skip), čas nadviaže na koniec predošlého
+                st.platne_od = Some(p0);
+                st.posun_retazca = st.koniec_casu.map_or(0, |k| k - p0);
+            }
         }
         // stránka EOS s granule menšou ako koniec posledného paketu: orezanie konca od posledného paketu
         let mut nadbytok = match (s.eos, st.pozicia, sucet) {
@@ -435,15 +575,20 @@ impl<Z: ZdrojBajtov> Ogg<Z> {
         let mut poz = st.pozicia;
         for (((data, pozicia), t), o) in pakety.into_iter().zip(trvania).zip(orezania) {
             let pts = poz.map(|p| p - st.predskok);
+            // zreťazený článok: pre-skip (časť pred `platne_od`) sa oreže, dekodér sa vynuloval
+            let orez = match (st.platne_od, pts, t) {
+                (Some(od), Some(p), Some(t)) => (od - p).clamp(0, t),
+                _ => 0,
+            };
             self.fronta.push_back(Paket {
                 stopa: ix,
                 data,
-                pts,
+                pts: pts.map(|p| p + st.posun_retazca),
                 dts: None,
                 trvanie: t,
                 klucovy: true,
                 prerusenie: std::mem::take(&mut st.prerusenie),
-                orezat_zaciatok: 0,
+                orezat_zaciatok: orez as u32,
                 orezat_koniec: o as u32,
                 pozicia,
             });
@@ -516,23 +661,58 @@ impl<Z: ZdrojBajtov> Kontajner for Ogg<Z> {
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
         loop {
             if let Some(p) = self.fronta.pop_front() {
+                if let (Some(t), Some(d)) = (p.pts, p.trvanie) {
+                    let k = &mut self.stav[p.stopa].koniec_casu;
+                    *k = (*k).max(Some(t + d - p.orezat_koniec as i64));
+                }
+                self.cakam = false;
                 return Ok(Some(p));
             }
-            if self.stav.iter().all(|s| s.koniec) {
+            // živý prúd: po EOS môže prísť ďalší článok – koniec určí až koniec zdroja
+            if !self.zivy && self.stav.iter().all(|s| s.koniec) {
                 return Ok(None);
             }
-            let Some(s) = self.dalsia_stranka(self.p)? else { return Ok(None) };
+            let stranka = if self.zivy { self.ziva_stranka()? } else { self.dalsia_stranka(self.p)? };
+            let Some(s) = stranka else {
+                self.cakaj();
+                return Ok(None);
+            };
             self.p = s.pozicia + s.dlzka as u64;
-            if s.bos && self.stav.iter().all(|t| t.serial != s.serial) {
-                return Ok(None); // ďalší článok zreťazeného toku – zatiaľ koniec
+            if self.zivy && self.p >= self.uvolnene + (64 << 10) {
+                self.uvolnene = self.p;
+                self.c.zdroj().uvolni_pred(self.p);
+            }
+            if s.bos
+                && self.stav.iter().all(|t| t.serial != s.serial)
+                && !(self.zivy && self.novy_retazec(&s)?)
+            {
+                return Ok(None); // ďalší článok zreťazeného toku – zo súboru zatiaľ koniec
+            }
+            // hlavičky nového článku živého prúdu
+            if let Some(ix) = self.stav.iter().position(|t| t.serial == s.serial)
+                && self.stav[ix].hlaviciek > 0
+            {
+                for (paket, _) in self.pakety_stranky(ix, &s) {
+                    if self.stav[ix].hlaviciek > 0 {
+                        self.hlavickovy_paket(ix, &paket);
+                    }
+                }
+                continue;
             }
             self.spracuj_stranku(&s);
         }
     }
 
+    fn caka_na_udaje(&self) -> bool {
+        self.zivy && self.cakam && self.c.zdroj().rastie()
+    }
+
     /// Posun delením intervalu na stránku prvej stopy s najväčšou granule ≤ cieľ (RFC 7845 §6); pri
     /// `Posun::Presny` o predbeh stopy skôr. Vráti čas prvého paketu za posunom.
     fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        if self.zivy {
+            return Err(Chyba::Chybajuce("živý prúd Ogg – posun v čase nie je možný".into()));
+        }
         let ciel_ns = match sposob {
             Posun::Presny => ciel_ns - self.stopy[0].predbeh_posunu_ns,
             _ => ciel_ns,
@@ -608,13 +788,23 @@ mod skusky {
 
     /// Celé pakety (každý < 255·k + 255 B) na jednej stránke.
     fn stranka_paketov(priznaky: u8, granula: i64, poradie: u32, pakety: &[Vec<u8>]) -> Vec<u8> {
+        stranka_paketov_s(7, priznaky, granula, poradie, pakety)
+    }
+
+    fn stranka_paketov_s(
+        serial: u32,
+        priznaky: u8,
+        granula: i64,
+        poradie: u32,
+        pakety: &[Vec<u8>],
+    ) -> Vec<u8> {
         let (mut seg, mut data) = (Vec::new(), Vec::new());
         for p in pakety {
             seg.extend(std::iter::repeat_n(255u8, p.len() / 255));
             seg.push((p.len() % 255) as u8);
             data.extend(p);
         }
-        stranka(priznaky, granula, 7, poradie, &seg, &data)
+        stranka(priznaky, granula, serial, poradie, &seg, &data)
     }
 
     fn opus_head(predskok: u16) -> Vec<u8> {
@@ -716,5 +906,99 @@ mod skusky {
         // pred začiatok: od prvej zvukovej stránky
         o.posun(0, Posun::Presny).unwrap();
         assert_eq!(o.dalsi_paket().unwrap().unwrap().pts, Some(-312));
+    }
+
+    /// Živý prúd po kúskoch (okno 64 KiB, čítačka čaká na údaje); otvorí sa po prvých `otvor_po` bajtoch.
+    fn zivo(
+        d: &[u8],
+        kusok: usize,
+        otvor_po: usize,
+    ) -> (Vec<Paket>, Ogg<std::sync::Arc<crate::zivy::ZivyZdroj>>) {
+        let z = crate::zivy::ZivyZdroj::novy(64 << 10);
+        let mut odoslane = 0;
+        let posli = |z: &crate::zivy::ZivyZdroj, odoslane: &mut usize| {
+            let k = kusok.min(d.len() - *odoslane).min(z.volne());
+            *odoslane += z.pridaj(&d[*odoslane..*odoslane + k]);
+            if *odoslane == d.len() {
+                z.ukonci();
+            }
+        };
+        while odoslane < otvor_po.min(d.len()) {
+            posli(&z, &mut odoslane);
+        }
+        let mut o = Ogg::otvor_zivy(z.clone(), Limity::default()).unwrap();
+        assert_eq!(o.trvanie_ns(), None);
+        let mut p = Vec::new();
+        loop {
+            match o.dalsi_paket().unwrap() {
+                Some(x) => p.push(x),
+                None if o.caka_na_udaje() => {
+                    assert!(z.volne() > 0, "okno plné, hoci čítačka čaká");
+                    posli(&z, &mut odoslane)
+                }
+                None => break,
+            }
+        }
+        (p, o)
+    }
+
+    #[test]
+    fn zivy_prud_ako_subor() {
+        let mut d = subor();
+        // paket, ktorý v sebe nesie celú platnú stránku Ogg (napr. vložený súbor): kým vonkajšia stránka nie je
+        // celá, vnorená sa nesmie prijať ako stránka prúdu
+        let vnoreny: Vec<u8> = [&[0xF8u8][..], &stranka_paketov(0, 99_999, 5, &[paket(42)])].concat();
+        d = d[..d.len() - stranka_paketov(4, 5760 + 960 + 500, 4, &[paket(7), paket(8)]).len()].to_vec();
+        d.extend(stranka_paketov(0, 5760 + 960, 4, &[vnoreny.clone(), paket(43)]));
+        d.extend(stranka_paketov(4, 5760 + 1920 + 500, 5, &[paket(7), paket(8)]));
+        // smetie s „OggS“ na konci – po kúskoch to isté ako zo súboru
+        d.extend(b"xxOggSzz");
+        let ocak = vsetky(&mut Ogg::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap());
+        assert!(ocak.iter().any(|p| p.data == vnoreny), "súbor: vnorená stránka je obsah paketu");
+        for kusok in [1, 5, 27, 100, 10_000] {
+            let (p, mut o) = zivo(&d, kusok, 200);
+            assert_eq!(p, ocak, "kúsky po {kusok} B");
+            assert!(o.posun(0, Posun::KlucovyPred).is_err());
+        }
+    }
+
+    /// Icecast: pri zmene skladby nový článok (EOS, potom BOS s iným sériovým číslom a novými OpusTags).
+    #[test]
+    fn zivy_zretazenie_nadviaze_cas_a_znacky() {
+        let mut d = subor(); // článok 1: koniec 6908 (7 × 960 − 312 + 960 − 460)
+        let mut tagy = b"OpusTags".to_vec();
+        tagy.extend(1u32.to_le_bytes());
+        tagy.push(b'x');
+        tagy.extend(1u32.to_le_bytes());
+        let t = "TITLE=Druhá";
+        tagy.extend((t.len() as u32).to_le_bytes());
+        tagy.extend(t.as_bytes());
+        d.extend(stranka_paketov_s(9, 2, 0, 0, &[opus_head(120)]));
+        d.extend(stranka_paketov_s(9, 0, 0, 1, &[tagy]));
+        d.extend(stranka_paketov_s(9, 0, 2880, 2, &[paket(11), paket(12), paket(13)]));
+        d.extend(stranka_paketov_s(9, 4, 5760, 3, &[paket(14), paket(15), paket(16)]));
+        // článok 3 so stereom – iné parametre zvuku → koniec prúdu
+        let mut stereo = opus_head(0);
+        stereo[9] = 2;
+        d.extend(stranka_paketov_s(11, 2, 0, 0, &[stereo]));
+        d.extend(stranka_paketov_s(11, 0, 0, 1, &[opus_tags()]));
+        d.extend(stranka_paketov_s(11, 4, 960, 2, &[paket(21)]));
+        for kusok in [1, 33, 4096] {
+            let (p, o) = zivo(&d, kusok, 150);
+            assert_eq!(p.len(), 8 + 6, "kúsky po {kusok} B");
+            let druhy = &p[8..];
+            assert_eq!(
+                druhy.iter().map(|x| x.pts.unwrap()).collect::<Vec<_>>(),
+                (0..6).map(|k| 6908 + k * 960 - 120).collect::<Vec<_>>()
+            );
+            assert_eq!(druhy[0].orezat_zaciatok, 120, "pre-skip nového článku");
+            assert!(druhy[1..].iter().all(|x| x.orezat_zaciatok == 0 && !x.prerusenie));
+            assert!(druhy[0].prerusenie);
+            assert_eq!(druhy[0].data, paket(11));
+            assert_eq!(o.znacky().and_then(|z| z.hodnota("TITLE")), Some("Druhá"));
+            // prvý článok ako zo súboru
+            let ocak = vsetky(&mut Ogg::otvor(PametovyZdroj::novy(subor()), Limity::default()).unwrap());
+            assert_eq!(&p[..8], &ocak[..]);
+        }
     }
 }

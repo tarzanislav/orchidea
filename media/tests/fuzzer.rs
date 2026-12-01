@@ -1189,7 +1189,7 @@ fn zivy_ts() {
     use orchidea_media::zivy::ZivyZdroj;
     use spolocne::ts::typicky;
     let mut n = nahoda(28);
-    // MPEG-TS, M2TS, internetové rádio MP3 (rámce 417/418 B, ID3v2 na začiatku) a fMP4
+    // MPEG-TS, M2TS, internetové rádio MP3 (rámce 417/418 B, ID3v2 na začiatku), fMP4 a Ogg
     let mut mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
     for k in 0..300u32 {
         let vypln = k % 3 == 0;
@@ -1201,6 +1201,8 @@ fn zivy_ts() {
         typicky(192, 2, (1 << 33) - 90_000).0,
         mp3,
         spolocne::mp4::fragmentovany_s(8, 3000), // segmenty fMP4 v HLS
+        // internetové rádio Ogg Opus, dva články za sebou (Icecast)
+        [subor_ogg(&mut n, 40), subor_ogg(&mut n, 30)].concat(),
     ];
     let mut otvorenych = 0;
     for i in 0..pocet_pokusov() / 20 {

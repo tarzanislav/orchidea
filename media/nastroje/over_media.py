@@ -110,7 +110,7 @@ VARIANTY = [
 ]
 
 # formáty, ktoré LÝRA vie čítať aj ako živý prúd zo siete (D5) – `media_pakety --zivo` musí dať to isté ako súbor
-ZIVE = (".ts", ".m2ts", ".mp3", ".mp2", ".mp4", ".m4a", ".mov")
+ZIVE = (".ts", ".m2ts", ".mp3", ".mp2", ".mp4", ".m4a", ".mov", ".opus", ".oga", ".ogg")
 
 
 def ffmpeg(vystup, argumenty):
@@ -172,7 +172,8 @@ def nas(cesta, *argumenty):
             pakety.append({"stopa": int(pole["stopa"]), "pts": cislo("pts"), "dts": cislo("dts"),
                            "trvanie": cislo("trvanie"),
                            "kluc": pole["kluc"] == "1", "velkost": int(pole["velkost"]), "md5": pole["md5"],
-                           "blok": pole.get("blok"), "zaciatok": pole.get("zaciatok", "")})
+                           "blok": pole.get("blok"), "zaciatok": pole.get("zaciatok", ""),
+                           "orezat": int(pole.get("orezat", 0)), "orezat_zaciatok": int(pole.get("orezat_zaciatok", 0))})
         elif slova[0] == "TOK":
             toky[int(pole["index"])] = (pole["md5"], int(pole["bajtov"]))
         elif slova[0] == "VYSLEDOK":
@@ -331,6 +332,59 @@ def dekodovanie_ogg(subory):
               f"{'bitovo zhodné' if snr == math.inf else f'{snr:.1f} dB'} | {'✅' if ok else '❌'} |")
 
 
+def zretazeny_ogg():
+    """Internetové rádio (Icecast): dva súbory Ogg Opus z FFmpeg s iným sériovým číslom spojené za sebou (RFC 3533
+    §4 – zreťazenie). Živo: prvý článok ako jeho súbor, druhý ako jeho súbor (obsah bit po bite) s časom posunutým
+    o jednu konštantu tak, že prvá vzorka za pre-skip nadviaže presne na koniec prvého článku."""
+    meno = "ogg_opus_zretazeny (živo)"
+    casti = []
+    # 30 s + 20 s pri 128 kb/s ≈ 0,8 MB – viac ako okno 256 KiB, teda naozaj po kúskoch počas čítania
+    for i, (f, n) in enumerate(((440, 30), (660, 20))):
+        cesta = os.path.join(PRAC, f"zretazeny_{i}.opus")
+        ok, chyba = ffmpeg(cesta, ["-f", "lavfi", "-i", f"sine=frequency={f}:sample_rate=48000:duration={n}",
+                                   "-c:a", "libopus", "-b:a", "128k", "-metadata", f"title=Skladba {i + 1}",
+                                   "-serial_offset", str(1000 * (i + 1))])
+        if not ok:
+            RIADKY.append(f"| {meno} | – | – | ⏭ zapisovač FFmpeg nevie ({chyba}) |")
+            return
+        casti.append(cesta)
+    spolu = os.path.join(PRAC, "zretazeny.opus")
+    with open(spolu, "wb") as f:
+        for c in casti:
+            f.write(open(c, "rb").read())
+    nezhody = []
+    try:
+        a, b = (nas(c)[0] for c in casti)
+        zive = nas(spolu, "--zivo")[0]
+        if len(zive) != len(a) + len(b):
+            nezhody.append(f"paketov {len(zive)}, články {len(a)} + {len(b)}")
+        elif zive[:len(a)] != a:
+            nezhody.append("prvý článok sa líši od svojho súboru")
+        else:
+            koniec = a[-1]["pts"] + a[-1]["trvanie"] - a[-1]["orezat"]
+            posun = zive[len(a)]["pts"] - b[0]["pts"]
+            for i, (x, y) in enumerate(zip(zive[len(a):], b)):
+                for k in ("md5", "velkost", "trvanie", "orezat"):
+                    if x[k] != y[k]:
+                        nezhody.append(f"druhý článok, paket {i} {k}: {x[k]} × {y[k]}")
+                if x["pts"] - y["pts"] != posun:
+                    nezhody.append(f"druhý článok, paket {i}: posun času {x['pts'] - y['pts']} ≠ {posun}")
+                if len(nezhody) > 5:
+                    break
+            prvy = zive[len(a)]
+            if prvy["pts"] + prvy["orezat_zaciatok"] != koniec:
+                nezhody.append(f"čas nenadväzuje: prvá vzorka {prvy['pts'] + prvy['orezat_zaciatok']}, koniec {koniec}")
+            if prvy["orezat_zaciatok"] != -b[0]["pts"]:
+                nezhody.append(f"pre-skip druhého článku {prvy['orezat_zaciatok']} ≠ {-b[0]['pts']}")
+    except Exception as e:  # noqa: BLE001
+        nezhody.append(str(e))
+    stav = ("✅ články bit po bite ako ich súbory, čas nadväzuje presne (pre-skip orezaný)" if not nezhody
+            else "❌ " + "; ".join(nezhody[:5]))
+    if nezhody:
+        CHYBY.append(f"{meno}: " + "; ".join(nezhody[:5]))
+    RIADKY.append(f"| {meno} | 1 | {len(zive) if not nezhody else '–'} | {stav} |")
+
+
 def main():
     mkvmerge = shutil.which("mkvmerge")
     na_dekodovanie = []
@@ -348,6 +402,7 @@ def main():
             r = subprocess.run([mkvmerge, "-q", "-o", druhy, cesta], capture_output=True, text=True)
             if r.returncode in (0, 1):
                 porovnaj(f"{meno} (mkvmerge)", druhy)
+    zretazeny_ogg()
     print("| Súbor | Stôp | Paketov | Zhoda s rozhodcom (ffprobe) |")
     print("|---|---|---|---|")
     print("\n".join(RIADKY))

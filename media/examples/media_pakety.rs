@@ -87,7 +87,7 @@ fn main() {
                 }
                 let md5: String = h.vysledok().iter().map(|b| format!("{b:02x}")).collect();
                 println!(
-                    "PAKET stopa={} pts={} dts={} trvanie={} kluc={} velkost={} orezat={} blok={} zaciatok={} md5={md5}",
+                    "PAKET stopa={} pts={} dts={} trvanie={} kluc={} velkost={} orezat={} orezat_zaciatok={} blok={} zaciatok={} md5={md5}",
                     p.stopa,
                     cas(p.pts),
                     cas(p.dts),
@@ -95,6 +95,7 @@ fn main() {
                     p.klucovy as u8,
                     p.data.len(),
                     p.orezat_koniec,
+                    p.orezat_zaciatok,
                     p.pozicia,
                     p.data.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()
                 );
