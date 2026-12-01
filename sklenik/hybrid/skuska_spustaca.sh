@@ -184,6 +184,7 @@ upratane doplnky-4 || true
 modprobe vkms 2> /dev/null || true
 karta=""
 for c in /sys/class/drm/card[0-9]*; do
+  case "$(basename "$c")" in *-*) continue;; esac # konektory (card0-Virtual-1) nie
   case "$(readlink -f "$c")" in *vkms*) karta=$(basename "$c");; esac
 done
 if [ -n "$karta" ] && [ -c /dev/uinput ]; then
