@@ -79,6 +79,14 @@ jobs:
             echo "- $(dpkg-deb -f "$d/$subor" Installed-Size) KiB po rozbalení, $(du -h "$d/$subor" | cut -f1) balík"
             echo "- závislosti: $(dpkg-deb -f "$d/$subor" Depends)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Virtuálna obrazovka vkms pre Weston DRM (F7 b – len zistenie, nezlyhá)
+        continue-on-error: true
+        run: |
+          uname -r
+          sudo modprobe vkms 2>&1 || echo "modul vkms nie je"
+          ls -l /dev/dri 2>&1 || true
+          for c in /sys/class/drm/card*-*; do [ -e "$c/status" ] && echo "$c: $(cat "$c/status")"; done 2>/dev/null || true
+          { echo "### vkms (F7 b)"; echo "- jadro $(uname -r); /dev/dri: $(ls /dev/dri 2>/dev/null | tr '\n' ' ')"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Spúšťač hybridu v správcovi systému (KLÍČ) – F3 až F6
         timeout-minutes: 30
         run: |
