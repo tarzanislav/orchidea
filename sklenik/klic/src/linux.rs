@@ -2262,6 +2262,8 @@ pub fn spusti() {
     let mut udalost = false;
     // vlákno F (R409–R411): hybridný obraz – cudzia aplikácia zo súboru HYBRID.TXT na nosiči (dočasne do Domova)
     let mut hybrid = crate::hybrid::Riadenie::nove();
+    // F7 (1. 12.): riadok strážcu počas hybridu – kedy naposledy a od kedy hybrid beží
+    let mut strazca_hybridu: Option<(Instant, Instant)> = None;
     // A6: skúška prehrávania filmu (obraz na KMS bez kopírovania) – raz po štarte, v samostatnom procese
     #[cfg(target_pointer_width = "64")]
     let mut film = crate::prehravac::Riadenie::nove();
@@ -2579,6 +2581,29 @@ pub fn spusti() {
             // R122: bod krivky teploty – z hodnôt, ktoré strážca práve odčítal (nič sa nemeria navyše)
             if let Some(m) = merania.as_mut() {
                 m.bod(teplota, uroven.vykon, uroven.takt_khz / 1000, v, stav_okolia.okolie);
+            }
+            // F7 (03 RPi 3 B+ 30. 11.: filmy H.264 v aplikácii trhané aj v HD) – počas hybridu riadok strážcu do
+            // záznamu a zberaču: prvých 10 min každých 30 s, potom každých 5 min; ukáže takt, jadrá a vyťaženie
+            if hybrid.bezi() {
+                let teraz = Instant::now();
+                let (od, posledny) =
+                    *strazca_hybridu.get_or_insert((teraz, teraz - Duration::from_secs(3600)));
+                let krok = if od.elapsed() < Duration::from_secs(600) { 30 } else { 300 };
+                if posledny.elapsed() >= Duration::from_secs(krok) {
+                    strazca_hybridu = Some((od, teraz));
+                    let r = riadok_strazcu_hybridu(
+                        od.elapsed().as_secs(),
+                        teplota,
+                        &uroven,
+                        crate::zaznam::takt_mhz(),
+                        v,
+                        regulator.zaparkovane(),
+                    );
+                    hlas(&r);
+                    crate::zber::hlasenie(&r);
+                }
+            } else {
+                strazca_hybridu = None;
             }
             // v pokoji sa strážca prebúdza zriedkavejšie
             let pokoj = teplota.unwrap_or(0.0) < regulator.profil().ciel - 10.0;
@@ -5261,5 +5286,45 @@ mod skusky {
         assert!(varovanie_jadra("4,2,2,-;random: warning").is_some_and(|t| t.contains("varovanie")));
         let dlhy = format!("3,5,5,-;usb {}", "x".repeat(200));
         assert_eq!(dolezite_hlasenie(&dlhy, 4).map(|t| t.chars().count()), Some(101));
+    }
+}
+
+/// Riadok strážcu počas hybridu (F7): čas od štartu, teplota, výkon a strop taktu od strážcu, skutočný takt,
+/// povolené jadrá, vyťaženie celého procesora; „ZAPARKOVANÉ“, ak strážca jadrá zaparkoval (R161).
+fn riadok_strazcu_hybridu(
+    bezi_s: u64,
+    teplota: Option<f64>,
+    u: &Uroven,
+    takt_mhz: Option<u32>,
+    vytazenie: Option<f64>,
+    zaparkovane: bool,
+) -> String {
+    format!(
+        "hybrid: strážca {} – teplota {} · výkon {:.0} % · takt {} / {} MHz · jadrá {} · vyťaženie {}{}",
+        samomeranie::cas(bezi_s),
+        teplota.map_or("–".into(), |t| format!("{t:.1} °C")),
+        u.vykon * 100.0,
+        u.takt_khz / 1000,
+        takt_mhz.map_or("–".into(), |m| m.to_string()),
+        u.jadra,
+        vytazenie.map_or("–".into(), |v| format!("{:.0} %", v * 100.0)),
+        if zaparkovane { " · ZAPARKOVANÉ" } else { "" }
+    )
+}
+
+#[cfg(test)]
+mod skusky_strazcu_hybridu {
+    use super::*;
+
+    #[test]
+    fn riadok_strazcu_pocas_hybridu() {
+        let u = Uroven { jadra: 1, takt_khz: 600_000, prikon: 0.2, vykon: 0.25 };
+        let r = riadok_strazcu_hybridu(95, Some(41.26), &u, Some(600), Some(0.97), true);
+        assert_eq!(
+            r,
+            "hybrid: strážca 1:35 – teplota 41.3 °C · výkon 25 % · takt 600 / 600 MHz · jadrá 1 · vyťaženie 97 % · ZAPARKOVANÉ"
+        );
+        let r = riadok_strazcu_hybridu(30, None, &u, None, None, false);
+        assert!(r.ends_with("takt 600 / – MHz · jadrá 1 · vyťaženie –"), "{r}");
     }
 }
