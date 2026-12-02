@@ -53,12 +53,13 @@ impl Spojenia {
     /// Krabička známa zo skladu sa sleduje aj bez správy od štartu zberača (2. 12. 2026: 04 RPi 3 B+ plastová
     /// krabička mlčala od 3:48, server sa o 9:24 vymenil a stav spojení ju potom vôbec nezahŕňal). `pred` = koľko
     /// pred `teraz` sa ozvala naposledy (z denníka), `cas` = ten čas pre ľudí. Ak sa už ozvala, nič nezmení.
-    pub fn ocakavaj(&self, kto: &str, teraz: Instant, pred: Duration, cas: &str) {
+    /// `hlasena` = ticho už ohlásil predošlý zberač (druhé hlásenie po výmene servera netreba).
+    pub fn ocakavaj(&self, kto: &str, teraz: Instant, pred: Duration, cas: &str, hlasena: bool) {
         if let Ok(mut m) = self.mapa.lock() {
             m.entry(kto.to_string()).or_insert(Stav {
                 posledne: teraz.checked_sub(pred).unwrap_or(teraz),
                 cas: cas.to_string(),
-                hlasena: false,
+                hlasena,
             });
         }
     }
@@ -142,12 +143,29 @@ pub fn minut_od(cas: &str, teraz: (i32, u32, u32, u32, u32)) -> Option<i64> {
     Some(tu - tam)
 }
 
-/// Čas `RRRR-MM-DD HH:MM` posledného riadku denníka (`RRRR-MM-DD HH:MM:SS  kto …`), ktorý spomína `kto`.
-pub fn posledny_cas_v_denniku(dennik: &str, kto: &str) -> Option<String> {
-    dennik.lines().rev().find(|r| r.get(21..).is_some_and(|z| z.starts_with(kto))).and_then(|r| {
+/// Čas `RRRR-MM-DD HH:MM` posledného riadku denníka (`RRRR-MM-DD HH:MM:SS  kto …`), ktorý spomína `kto` a je
+/// skutočným spojením krabičky, a či je ticho už ohlásené. Vlastné hlásenia A3 („kto: neozvala sa …“) nie sú
+/// spojenie (2. 12. 2026: server po výmene bral hlásenie z 12:22 ako posledné spojenie 04 RPi 3 B+ plastová
+/// krabička, hoci mlčala od 3:48) – ak je hlásenie posledným riadkom krabičky, ticho je už ohlásené a druhé
+/// hlásenie po výmene servera netreba. Bez skutočného spojenia v denníku (starší denník odložený) sa vezme čas
+/// „naposledy …“ z posledného hlásenia.
+pub fn posledny_cas_v_denniku(dennik: &str, kto: &str) -> Option<(String, bool)> {
+    let cas = |r: &str| {
         let c = r.get(..16)?;
         (c.as_bytes().get(4) == Some(&b'-') && c.as_bytes().get(13) == Some(&b':')).then(|| c.to_string())
-    })
+    };
+    let mut hlasenie: Option<&str> = None;
+    for r in dennik.lines().rev() {
+        let Some(zvysok) = r.get(21..).and_then(|z| z.strip_prefix(kto)) else { continue };
+        if zvysok.starts_with(": neozvala sa ") {
+            hlasenie.get_or_insert(r);
+            continue;
+        }
+        return cas(r).map(|c| (c, hlasenie.is_some()));
+    }
+    let r = hlasenie?;
+    let za = r.split_once("(naposledy ")?.1;
+    cas(za).map(|c| (c, true))
 }
 
 /// „pred 4 h 12 min“, „pred 7 min“, „práve teraz“.
@@ -224,15 +242,33 @@ mod skusky {
         assert_eq!(minut_od("2026-11-30 19-35", (2026, 12, 1, 7, 35)), Some(720));
         assert_eq!(minut_od("zlé", (2026, 12, 1, 7, 35)), None);
         let d = "2026-12-02 03:48:36  04 RPi 3 B+ (b8) · 16 kB\n2026-12-02 09:24:42  05 RPi 400 (e4): x\n";
-        assert_eq!(posledny_cas_v_denniku(d, "04 RPi 3 B+ (b8)").as_deref(), Some("2026-12-02 03:48"));
+        assert_eq!(posledny_cas_v_denniku(d, "04 RPi 3 B+ (b8)"), Some(("2026-12-02 03:48".into(), false)));
         assert_eq!(posledny_cas_v_denniku(d, "06 RPi 5"), None);
+        // vlastné hlásenia A3 nie sú spojenie (server 2. 12.: „od 12:22“, „od 13:09“ namiesto „od 3:48“)
+        let h = |c: &str, n: &str| {
+            format!("{c}:00  04 RPi 3 B+ (b8): neozvala sa 61 min (naposledy {n}) – je … (A3)\n")
+        };
+        let d2 = format!(
+            "{d}{}{}{}",
+            h("2026-12-02 04:18", "2026-12-02 03:48"),
+            h("2026-12-02 12:22", "2026-12-02 04:18"),
+            h("2026-12-02 13:09", "2026-12-02 12:22")
+        );
+        assert_eq!(posledny_cas_v_denniku(&d2, "04 RPi 3 B+ (b8)"), Some(("2026-12-02 03:48".into(), true)));
+        let d3 = format!("{d2}2026-12-02 14:50:01  04 RPi 3 B+ (b8) · 16 kB\n");
+        assert_eq!(posledny_cas_v_denniku(&d3, "04 RPi 3 B+ (b8)"), Some(("2026-12-02 14:50".into(), false)));
+        // starší denník odložený – len hlásenie: čas „naposledy“ z neho
+        assert_eq!(
+            posledny_cas_v_denniku(&h("2026-12-02 04:18", "2026-12-02 03:48"), "04 RPi 3 B+ (b8)"),
+            Some(("2026-12-02 03:48".into(), true))
+        );
         let s = Spojenia::default();
         let t = Instant::now() + Duration::from_secs(7200);
-        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48");
+        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48", false);
         let (ticho, n) = s.ticho(t, TICHO);
         assert_eq!((ticho.len(), n), (1, 1));
         s.ozvala_sa("04 RPi 3 B+ (b8)", t, "2026-12-02 09:30");
-        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48");
+        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48", false);
         assert_eq!(s.ticho(t, TICHO).0.len(), 0);
         assert_eq!(pred(252), "pred 4 h 12 min");
         assert_eq!(pred(120), "pred 2 h");
