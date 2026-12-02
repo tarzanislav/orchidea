@@ -18,6 +18,13 @@ name = "lyra-sledovanie"
 version = "0.1.0"
 
 [[package]]
+name = "lyra-zvuk"
+version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+]
+
+[[package]]
 name = "orchidea-dlazdice"
 version = "0.1.0"
 dependencies = [

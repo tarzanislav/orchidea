@@ -1,0 +1,19 @@
+[package]
+name = "lyra-zvuk"
+description = "Výstup zvuku ALSA pre LÝRU – vlastný zápis do zvukovej karty cez rozhranie jadra Linuxu bez knižníc (prevzaté z KLÍČA, R226–R263)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# zariadenie (ako orchidea-zariadenie): rozhranie jadra Linuxu, nad ním prehrávače (lyra-mpv, neskôr KLÍČ)
+vrstva = 2
+
+[dependencies]
+orchidea-media.workspace = true
+
+[lints]
+workspace = true

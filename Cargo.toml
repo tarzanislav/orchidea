@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "tv", "hevc", "hevc-dekoder", "media", "siet", "kryptografia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie"]
+members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "tv", "hevc", "hevc-dekoder", "media", "siet", "kryptografia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk"]
 
 [workspace.package]
 version = "0.1.0"
