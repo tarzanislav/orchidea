@@ -439,6 +439,11 @@ fn kopiruj_s_orezanim<Z: Zdroj + ?Sized>(
 
 /// Celočíselná poloha (8.5.3.3.3.2): predSample = vzorka << shift3; zapíše predSample − 8192.
 fn riadok_cely(zdroj: &[Vzorka], ciel: &mut [i16], shift3: u32) {
+    super::simd::cely(zdroj, ciel, shift3);
+}
+
+/// Skalárny vzor [`riadok_cely`] (rozhodca jadier SIMD).
+pub(crate) fn cely_skalarne(zdroj: &[Vzorka], ciel: &mut [i16], shift3: u32) {
     let zdroj = &zdroj[..ciel.len()];
     for (c, &v) in ciel.iter_mut().zip(zdroj) {
         *c = (((v as i32) << shift3) - POSUN_MEDZI) as i16;
@@ -447,7 +452,6 @@ fn riadok_cely(zdroj: &[Vzorka], ciel: &mut [i16], shift3: u32) {
 
 /// Vodorovný filter jedného riadka (N bodov): `ciel[i] = ((Σ_k koef[k] · zdroj[i + k]) >> shift1) − odcitaj`.
 /// `zdroj[0]` je vzorka xInt − (N/2 − 1) prvej vzorky riadka; treba w + N − 1 vzoriek.
-#[allow(clippy::needless_range_loop)]
 fn riadok_vodorovne<const N: usize>(
     zdroj: &[Vzorka],
     f: &super::simd::Filter<'_, N>,
@@ -455,7 +459,7 @@ fn riadok_vodorovne<const N: usize>(
     shift1: u32,
     odcitaj: i32,
 ) {
-    let (w, koef) = (ciel.len(), f.koef);
+    let w = ciel.len();
     // zdroj nechaný dlhší (zvyšok roviny): NEON z neho číta 16 vzoriek naraz bez kópie; počíta sa len w + N − 1
     assert!(zdroj.len() >= w + N - 1, "HEVC: krátky riadok zdroja");
     if shift1 == 0 {
@@ -463,19 +467,32 @@ fn riadok_vodorovne<const N: usize>(
         // modulo 2^16 je presné a vektor má 8 dráh namiesto 4
         vodorovne8(zdroj, f, ciel, odcitaj as i16);
     } else {
-        for i in 0..w {
-            let mut s = 0;
-            for k in 0..N {
-                s += koef[k] as i32 * zdroj[i + k] as i32;
-            }
-            ciel[i] = ((s >> shift1) - odcitaj) as i16;
+        // 9 … 12 bitov: súčet v i32 (pri 10 bitoch −16 368 … 81 840)
+        super::simd::vodorovne_hlbka(zdroj, f, ciel, shift1, odcitaj);
+    }
+}
+
+/// Skalárny vzor vodorovného filtra pre shift1 > 0 (rozhodca jadier SIMD): `ciel[i] = ((Σ_k koef[k] ·
+/// zdroj[i + k]) >> shift1) − odcitaj`, súčet v i32, výsledok skrátený na i16.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn vodorovne_hlbka_skalarne<const N: usize>(
+    zdroj: &[Vzorka],
+    koef: &[i16; N],
+    ciel: &mut [i16],
+    shift1: u32,
+    odcitaj: i32,
+) {
+    for i in 0..ciel.len() {
+        let mut s = 0;
+        for k in 0..N {
+            s += koef[k] as i32 * zdroj[i + k] as i32;
         }
+        ciel[i] = ((s >> shift1) - odcitaj) as i16;
     }
 }
 
 /// Zvislý filter jedného riadka zo vzoriek (N bodov): `ciel[i] = ((Σ_k koef[k] · R_k[i]) >> shift1) − odcitaj`,
 /// kde R_k je `zdroj[k]` (riadok 0 = yInt − (N/2 − 1)).
-#[allow(clippy::needless_range_loop)]
 fn riadok_zvislo<const N: usize>(
     zdroj: &[&[Vzorka]],
     f: &super::simd::Filter<'_, N>,
@@ -483,20 +500,32 @@ fn riadok_zvislo<const N: usize>(
     shift1: u32,
     odcitaj: i32,
 ) {
-    let (w, koef) = (ciel.len(), f.koef);
     // riadky nechané dlhšie (zvyšok riadka roviny) – NEON číta po 8 vzorkách aj pri užšom bloku bez kópie
     let riadky: [&[Vzorka]; N] = std::array::from_fn(|k| zdroj[k]);
     if shift1 == 0 {
         // 8 bitov: presné v i16 (pozri riadok_vodorovne)
         zvislo8(&riadky, f, ciel, odcitaj as i16);
     } else {
-        for i in 0..w {
-            let mut s = 0;
-            for k in 0..N {
-                s += koef[k] as i32 * riadky[k][i] as i32;
-            }
-            ciel[i] = ((s >> shift1) - odcitaj) as i16;
+        super::simd::zvislo_hlbka(&riadky, f, ciel, shift1, odcitaj);
+    }
+}
+
+/// Skalárny vzor zvislého filtra zo vzoriek pre shift1 > 0 (rozhodca jadier SIMD): `ciel[i] = ((Σ_k koef[k] ·
+/// riadky[k][i]) >> shift1) − odcitaj`, súčet v i32, výsledok skrátený na i16.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn zvislo_hlbka_skalarne<const N: usize>(
+    riadky: &[&[Vzorka]; N],
+    koef: &[i16; N],
+    ciel: &mut [i16],
+    shift1: u32,
+    odcitaj: i32,
+) {
+    for i in 0..ciel.len() {
+        let mut s = 0;
+        for k in 0..N {
+            s += koef[k] as i32 * riadky[k][i] as i32;
         }
+        ciel[i] = ((s >> shift1) - odcitaj) as i16;
     }
 }
 

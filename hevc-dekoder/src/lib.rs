@@ -23,8 +23,9 @@
 //! - [`transformacia`] – spätné kvantovanie a transformácie (8.6),
 //! - [`interpolacia`] – interpolácia vzoriek a vážená predikcia (8.5.3.3),
 //! - [`filtre`], [`odblokovanie`], [`sao`] – filtre v slučke (8.7),
-//! - `neon` (len aarch64) – ručné NEON jadrá pre 8 bitov, `neon_transformacia` – spätná transformácia v NEON
-//!   pre 8 aj 10 bitov; jediné miesta s `unsafe` okrem inštrukcie PRFM v `prednacitanie`.
+//! - `neon` (len aarch64) – ručné NEON jadrá pre 8 bitov, `neon_u16` – interpolácia a váženie pre vzorky u16
+//!   (Main 10), `neon_transformacia` – spätná transformácia pre 8 aj 10 bitov; jediné miesta s `unsafe` okrem
+//!   inštrukcie PRFM v `prednacitanie`.
 //!
 //! **8 a 10 bitov:** moduly so vzorkami (obraz, predikcia, transformácie, filtre, syntax, dekóder obrazu) sa
 //! prekladajú dvakrát – [`b8`] so vzorkou `u8` (profil Main) a [`b16`] so vzorkou `u16` (Main 10, aj rôzna hĺbka
@@ -40,6 +41,8 @@ pub mod filtre;
 pub mod geometria;
 #[cfg(target_arch = "aarch64")]
 mod neon_transformacia;
+#[cfg(target_arch = "aarch64")]
+mod neon_u16;
 pub mod pohyb;
 pub mod pokus;
 mod prednacitanie;

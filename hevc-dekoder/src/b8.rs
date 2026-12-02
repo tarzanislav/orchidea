@@ -17,7 +17,7 @@ pub mod odblokovanie;
 pub mod sao;
 #[cfg(target_arch = "aarch64")]
 #[path = "neon.rs"]
-mod simd;
+pub(crate) mod simd; // druhý stupeň interpolácie (i16) používa aj `b16` na aarch64
 #[cfg(not(target_arch = "aarch64"))]
 #[path = "simd_skalarne.rs"]
 mod simd;

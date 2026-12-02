@@ -15,9 +15,10 @@
 #![allow(unsafe_code, unused_unsafe, clippy::needless_range_loop)]
 
 use super::interpolacia::{
-    cely_dve_skalarne, predvolene_dve_skalarne, predvolene_jedna_skalarne, vodorovne8_dve_skalarne,
-    vodorovne8_jedna_skalarne, vodorovne8_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne,
-    zvislo_medzi_skalarne, zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
+    cely_dve_skalarne, cely_skalarne, predvolene_dve_skalarne, predvolene_jedna_skalarne,
+    vodorovne_hlbka_skalarne, vodorovne8_dve_skalarne, vodorovne8_jedna_skalarne, vodorovne8_skalarne,
+    zvislo_hlbka_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne, zvislo_medzi_skalarne,
+    zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
 };
 use super::obraz::Vzorka;
 use core::arch::aarch64::*;
@@ -878,6 +879,37 @@ pub fn sao_pasmo(
         }
         i
     }
+}
+
+// Prvý stupeň filtra pre shift1 > 0 a celočíselná poloha: 8 bitov má shift1 = 0 (jadrá vyššie), teda tu len
+// skalárne vzory (rozhranie ako pre 10 bitov v `neon16`); celočíselnú polohu (vzorka << 6) − 8192 vektorizuje
+// prekladač sám.
+
+#[inline]
+pub fn vodorovne_hlbka<const N: usize>(
+    zdroj: &[Vzorka],
+    f: &Filter<'_, N>,
+    ciel: &mut [i16],
+    shift1: u32,
+    odcitaj: i32,
+) {
+    vodorovne_hlbka_skalarne(zdroj, f.koef, ciel, shift1, odcitaj);
+}
+
+#[inline]
+pub fn zvislo_hlbka<const N: usize>(
+    riadky: &[&[Vzorka]; N],
+    f: &Filter<'_, N>,
+    ciel: &mut [i16],
+    shift1: u32,
+    odcitaj: i32,
+) {
+    zvislo_hlbka_skalarne(riadky, f.koef, ciel, shift1, odcitaj);
+}
+
+#[inline]
+pub fn cely(zdroj: &[Vzorka], ciel: &mut [i16], shift3: u32) {
+    cely_skalarne(zdroj, ciel, shift3);
 }
 
 // ---------------------------------------------------------------------------------------------------------
