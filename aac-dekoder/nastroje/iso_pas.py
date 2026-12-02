@@ -14,6 +14,7 @@ Použitie:
                                            do $GITHUB_OUTPUT zapíše ok=1, ak sa stiahlo všetko
 Nedostupná sieť nie je chyba (návratový kód 0, výsledok je v súhrne). Len štandardná knižnica Pythonu.
 """
+import concurrent.futures
 import hashlib
 import html.parser
 import io
@@ -242,12 +243,27 @@ def zoznam(cesta_zoznamu):
     for _, u in subory:
         p = os.path.splitext(meno(u))[1].lower() or "(bez prípony)"
         vysl["pripony"][p] = vysl["pripony"].get(p, 0) + 1
-    # voľné súbory AAC-LC a vzory rovnakého mena; ZIP sa prezrie, len ak voľné toky nie sú
+    # voľné toky AAC-LC a k nim vzory PCM rovnakého mena (ostatné súbory al* sa len spočítajú);
+    # ZIP sa prezrie, len ak voľné toky nie sú
+    al = [(k, u) for k, u in subory if AAC_LC.match(meno(u))]
+    vysl["al_pripony"] = {}
+    for _, u in al:
+        p = os.path.splitext(meno(u))[1].lower() or "(bez prípony)"
+        vysl["al_pripony"][p] = vysl["al_pripony"].get(p, 0) + 1
+    adresare = {}
     for k, u in subory:
-        if AAC_LC.match(meno(u)):
-            c = bezpecna_cesta(urllib.parse.unquote(u[len(k):]))
-            if c:
-                vysl["vyber"].append({"url": u, "cesta": c})
+        d = urllib.parse.unquote(u[len(k):]).rsplit("/", 1)[0] if "/" in u[len(k):] else "."
+        adresare[d] = adresare.get(d, 0) + 1
+    vysl["adresare"] = sorted(adresare.items(), key=lambda x: -x[1])[:40]
+    toky = [(k, u) for k, u in al if meno(u).lower().endswith(TOKY)]
+    kmene = {os.path.splitext(meno(u))[0].lower() for _, u in toky}
+    vzory = [(k, u) for k, u in al if meno(u).lower().endswith((".wav", ".pcm"))
+             and os.path.splitext(meno(u))[0].lower() in kmene]
+    vysl["vzory_ine"] = sum(1 for _, u in al if meno(u).lower().endswith((".wav", ".pcm"))) - len(vzory)
+    for k, u in toky + vzory:
+        c = bezpecna_cesta(urllib.parse.unquote(u[len(k):]))
+        if c:
+            vysl["vyber"].append({"url": u, "cesta": c})
     if not vysl["vyber"]:
         for _, u in subory:
             if not u.lower().endswith(".zip") or time.monotonic() > stat["koniec"]:
@@ -269,9 +285,11 @@ def zoznam(cesta_zoznamu):
                 except (OSError, zipfile.BadZipFile, ValueError) as e:
                     a["chyba"] = str(e)[:160]
             vysl["archivy"].append(a)
-    for v in vysl["vyber"]:
-        if "velkost" not in v and len(vysl["vyber"]) <= 400:
-            v["velkost"] = velkost_a_rozsah(v["url"])[0]
+    bez_velkosti = [v for v in vysl["vyber"] if "velkost" not in v]
+    if len(bez_velkosti) <= 2000:
+        with concurrent.futures.ThreadPoolExecutor(8) as ex:
+            for v, (n, _, _) in zip(bez_velkosti, ex.map(lambda x: velkost_a_rozsah(x["url"]), bez_velkosti)):
+                v["velkost"] = n
     vysl["adresarov"], vysl["nedokoncene"], vysl["chyby"] = stat["adresarov"], stat.get("nedokoncene"), stat["chyby"]
     with open(cesta_zoznamu, "w") as s:
         json.dump(vysl, s, ensure_ascii=False, indent=1)
@@ -301,14 +319,26 @@ def suhrn_zoznamu(v):
               f"{', ' + a['chyba'] if a['chyba'] else ''}")
     vyber = v["vyber"]
     toky = [x for x in vyber if x["cesta"].lower().endswith(TOKY)]
-    vzory = [x for x in vyber if x["cesta"].lower().endswith((".wav", ".pcm", ".raw"))]
+    vzory = {os.path.splitext(os.path.basename(x["cesta"]))[0].lower() for x in vyber
+             if x["cesta"].lower().endswith((".wav", ".pcm"))}
     spolu = sum(max(0, x.get("velkost") or 0) for x in vyber)
-    print(f"- **AAC-LC (`al<nastavenie>_<fs>`)**: súborov {len(vyber)} – tokov {len(toky)}, vzorov PCM {len(vzory)}, "
-          f"iných {len(vyber) - len(toky) - len(vzory)}; spolu {mib(spolu)}")
-    if vyber:
-        print("\n<details><summary>mená (najviac 60)</summary>\n\n```")
-        for x in vyber[:60]:
-            print(f"{x['cesta']}  {x.get('velkost', '?')} B")
+    if v.get("al_pripony"):
+        print("- súbory `al*` podľa prípony: " + ", ".join(f"{p} {n}" for p, n in
+                                                          sorted(v["al_pripony"].items(), key=lambda x: -x[1])))
+    print(f"- **výber AAC-LC (`al<nastavenie>_<fs>`) na stiahnutie**: tokov {len(toky)}, z nich so vzorom PCM rovnakého "
+          f"mena {sum(1 for x in toky if os.path.splitext(os.path.basename(x['cesta']))[0].lower() in vzory)}; "
+          f"spolu {len(vyber)} súborov, {mib(spolu)}; ďalších vzorov `al*` (iné mená, nesťahujú sa): "
+          f"{v.get('vzory_ine', 0)}")
+    if v.get("adresare"):
+        print("\n<details><summary>adresáre (súborov)</summary>\n\n```")
+        for d, n in v["adresare"]:
+            print(f"{n:6d}  {d}")
+        print("```\n</details>")
+    if toky:
+        print("\n<details><summary>toky AAC-LC (veľkosť; * = má vzor PCM rovnakého mena)</summary>\n\n```")
+        for x in toky:
+            k = os.path.splitext(os.path.basename(x["cesta"]))[0].lower()
+            print(f"{'*' if k in vzory else ' '} {x['cesta']}  {x.get('velkost', '?')} B")
         print("```\n</details>")
     if v["chyby"]:
         print(f"- chyby prehľadávania ({len(v['chyby'])}): " + "; ".join(v["chyby"][:5]))
@@ -322,51 +352,66 @@ def suhrn_zoznamu(v):
         print("```\n</details>")
 
 
+def stiahni_jeden(x, ciel, koniec):
+    """Jeden súbor (alebo člen ZIP) do cieľa; 2 pokusy. Vráti (bajtov, chyba)."""
+    cesta = os.path.join(ciel, x["cesta"])
+    if time.monotonic() > koniec:
+        return 0, f"{x['cesta']}: časový limit"
+    os.makedirs(os.path.dirname(cesta) or ".", exist_ok=True)
+    chyba = ""
+    for _ in range(2):
+        try:
+            if "clen" in x:
+                with zipfile.ZipFile(HttpSubor(x["url"], x["zip_velkost"])) as zf, zf.open(x["clen"]) as z, \
+                        open(cesta, "wb") as s:
+                    while b := z.read(BLOK):
+                        s.write(b)
+            else:
+                req = urllib.request.Request(x["url"], headers=HLAVICKY)
+                with urllib.request.urlopen(req, timeout=120) as o, open(cesta, "wb") as s:
+                    while b := o.read(BLOK):
+                        s.write(b)
+            n = os.path.getsize(cesta)
+            if x.get("velkost") not in (None, -1, n):
+                raise OSError(f"veľkosť {n} ≠ {x['velkost']}")
+            return n, ""
+        except (OSError, zipfile.BadZipFile, urllib.error.URLError, ValueError) as e:
+            chyba = f"{x['cesta']}: {str(e)[:120]}"
+            if os.path.exists(cesta):
+                os.remove(cesta)
+    return 0, chyba
+
+
 def stiahni(cesta_zoznamu, ciel):
     with open(cesta_zoznamu) as s:
         v = json.load(s)
     vyber = v.get("vyber", [])
     os.makedirs(ciel, exist_ok=True)
-    spolu, chyby, pocet, zipy = 0, [], 0, {}
-    koniec = time.monotonic() + 1200
+    spolu, chyby, pocet = 0, [], 0
+    if sum(max(0, x.get("velkost") or 0) for x in vyber) > MAX_BAJTOV:
+        print(f"- výber je väčší ako {mib(MAX_BAJTOV)} – sťahujú sa len toky a vzory do limitu")
+    koniec = time.monotonic() + 1500
+    zaciatok = time.monotonic()
+    # toky sú vo výbere pred vzormi; najviac MAX_BAJTOV spolu (podľa veľkostí zo zoznamu)
+    davka, odhad = [], 0
     for x in vyber:
-        cesta = os.path.join(ciel, x["cesta"])
-        if time.monotonic() > koniec or spolu > MAX_BAJTOV:
-            chyby.append(f"{x['cesta']}: limit času alebo veľkosti")
+        odhad += max(0, x.get("velkost") or 0)
+        if odhad > MAX_BAJTOV:
+            chyby.append(f"{x['cesta']}: limit veľkosti")
             continue
-        os.makedirs(os.path.dirname(cesta) or ".", exist_ok=True)
-        try:
-            if "clen" in x:
-                if x["url"] not in zipy:
-                    zipy[x["url"]] = zipfile.ZipFile(HttpSubor(x["url"], x["zip_velkost"]))
-                with zipy[x["url"]].open(x["clen"]) as z, open(cesta, "wb") as s:
-                    while True:
-                        b = z.read(BLOK)
-                        if not b:
-                            break
-                        s.write(b)
+        davka.append(x)
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        for n, chyba in ex.map(lambda x: stiahni_jeden(x, ciel, koniec), davka):
+            if chyba:
+                chyby.append(chyba)
             else:
-                req = urllib.request.Request(x["url"], headers=HLAVICKY)
-                with urllib.request.urlopen(req, timeout=120) as o, open(cesta, "wb") as s:
-                    while True:
-                        b = o.read(BLOK)
-                        if not b:
-                            break
-                        s.write(b)
-            n = os.path.getsize(cesta)
-            if x.get("velkost") not in (None, -1, n):
-                raise OSError(f"veľkosť {n} ≠ {x['velkost']}")
-            spolu += n
-            pocet += 1
-        except (OSError, zipfile.BadZipFile, urllib.error.URLError, ValueError) as e:
-            chyby.append(f"{x['cesta']}: {str(e)[:120]}")
-            if os.path.exists(cesta):
-                os.remove(cesta)
+                spolu += n
+                pocet += 1
     with open(os.path.join(ciel, "ZOZNAM.txt"), "w") as s:
         for x in vyber:
             s.write(f"{x['cesta']}\n")
     print(f"- stiahnuté (len do pamäte behúňa, nie do repozitára ani artefaktov): {pocet} z {len(vyber)} súborov, "
-          f"{mib(spolu)}")
+          f"{mib(spolu)} za {time.monotonic() - zaciatok:.0f} s")
     if chyby:
         print(f"- chyby sťahovania ({len(chyby)}): " + "; ".join(chyby[:5]))
     zapis_vystup(ok="1" if not chyby and pocet else "0")

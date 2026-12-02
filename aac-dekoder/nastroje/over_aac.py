@@ -711,7 +711,7 @@ def iso(adresar):
     print("| tok | formát | fs | kanálov | vzor | FFmpeg proti vzoru (posun, K) | náš: vzoriek, posun | RMS / max [LSB] "
           "| K | výsledok |")
     print("|---|---|---|---|---|---|---|---|---|---|")
-    limit = time.monotonic() + 240
+    limit = time.monotonic() + 360
     for t in toky:
         meno = os.path.basename(t)
         if time.monotonic() > limit:
