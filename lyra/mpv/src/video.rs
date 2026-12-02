@@ -15,7 +15,6 @@ use crate::klient::{Spatne, zamkni};
 use orchidea_media::r5::PaketVidea;
 use sklenik_kreslenie::farby::{Norma, na_rgb};
 use sklenik_kreslenie::gl::SnimkaNv12;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -496,7 +495,7 @@ mod v4l2 {
     use crate::abi::sys::MapaDmabuf;
     use orchidea_media::r5::TokVidea;
     use sklenik_v4l2::{PrudDekodera, UdalostDekodera};
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeSet, HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     /// Namapované roviny jednej snímky (buffer CAPTURE): jas a farba (môže byť ten istý dmabuf s posunom).
