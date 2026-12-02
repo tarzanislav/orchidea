@@ -5,7 +5,8 @@
 # ostatných mien (R404), súkromie (R405), D-Bus a zväzok kľúčov, domov z dátového obrazu (R406), na koniec
 # kreslenie GTK 3 + GL cez Weston (ako aplikácie Flutter). Fázy: bez-dat · zapis (1. beh s dátovým obrazom) ·
 # citaj (2. beh – domov a zväzok kľúčov prežili) · klavesnica (F4 – uinput) · electron <program> (F6 – IPTVnator
-# z doplnku: knižnice, sandbox Chromia, okno, pamäť) · klik (F7 b – Weston DRM, myš a klávesnica do okna GTK).
+# z doplnku: knižnice, sandbox Chromia, okno, pamäť) · klik (F7 b – Weston DRM, myš a klávesnica do okna GTK) ·
+# lyra, lyra-debian (R426 – knižnica prehrávača).
 # Kód 0 = všetko v poriadku.
 faza=${1:-bez-dat}
 chyby=0
@@ -38,6 +39,56 @@ if [ "$faza" = klavesnica ] || [ "$faza" = fyzicka ]; then
     bajtov=$(timeout 5 dd if="/dev/input/$e" bs=96 count=1 2> /dev/null | wc -c)
     if [ "$bajtov" -ge 16 ]; then dobre "kláves z ovládača TV prišiel aplikácii (uid 1000, skupina input)"
     else zle "kláves z ovládača TV neprišiel ($bajtov B)"; fi
+  fi
+  if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
+  [ "$chyby" -eq 0 ]
+  exit
+fi
+
+# --- R426: knižnica prehrávača – `klic --hybrid --lyra <atrapa>`: všetky mená libmpv aj LIBMPV_LIBRARY_PATH vedú
+# k jednému súboru (v procese jediná libmpv) s hodnotou atrapy 2.999; bez --lyra (lyra-debian) libmpv Debianu
+if [ "$faza" = lyra ] || [ "$faza" = lyra-debian ]; then
+  von=/tmp/aplikacia/lyra.txt
+  python3 - > "$von" 2>&1 << 'PY'
+import ctypes, os
+def mapy():
+    s = set()
+    for r in open("/proc/self/maps"):
+        p = r.split(None, 5)
+        if len(p) == 6 and "libmpv" in p[5]:
+            s.add((p[3], p[4], p[5].strip()))
+    return s
+nacitane = []
+for meno in ["libmpv.so.2", "libmpv.so", "libmpv.so.1", os.environ.get("LIBMPV_LIBRARY_PATH", "")]:
+    if not meno:
+        continue
+    try:
+        ctypes.CDLL(meno)
+        nacitane.append(meno)
+    except OSError:
+        print("nenacitane", meno)
+m = mapy()
+f = ctypes.CDLL("libmpv.so.2").mpv_client_api_version
+f.restype = ctypes.c_ulong
+v = f()
+print("nacitane", " ".join(nacitane))
+print("subory", len({(d, i) for d, i, _ in m}), " ".join(sorted({c for _, _, c in m})))
+print("api", "%d.%d" % (v >> 16, v & 0xffff))
+print("env", os.environ.get("LIBMPV_LIBRARY_PATH", "-"))
+PY
+  cat "$von"
+  api=$(sed -n 's/^api //p' "$von")
+  if [ "$faza" = lyra ]; then
+    if [ "$(sed -n 's/^nacitane //p' "$von")" = "libmpv.so.2 libmpv.so libmpv.so.1 /usr/lib/aarch64-linux-gnu/libmpv.so.2" ]; then
+      dobre "libmpv.so.2, libmpv.so, libmpv.so.1 aj LIBMPV_LIBRARY_PATH sa načítali"
+    else zle "načítanie mien libmpv: $(tr '\n' ' ' < "$von")"; fi
+    if [ "$(sed -n 's/^subory \([0-9]*\).*/\1/p' "$von")" = 1 ]; then dobre "v procese jediná libmpv: $(sed -n 's/^subory 1 //p' "$von")"
+    else zle "v procese viac knižníc libmpv: $(sed -n 's/^subory //p' "$von")"; fi
+    if [ "$api" = 2.999 ]; then dobre "mpv_client_api_version = 2.999 – knižnica LÝRA (atrapa), nie Debian"
+    else zle "mpv_client_api_version = $api – nie je to atrapa LÝRA"; fi
+  else
+    if [ -n "$api" ] && [ "$api" != 2.999 ]; then dobre "bez --lyra: libmpv Debianu (API $api), LIBMPV_LIBRARY_PATH $(sed -n 's/^env //p' "$von")"
+    else zle "bez --lyra: $(tr '\n' ' ' < "$von")"; fi
   fi
   if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
   [ "$chyby" -eq 0 ]

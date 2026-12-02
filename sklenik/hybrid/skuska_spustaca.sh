@@ -212,6 +212,21 @@ else
   riadok "- ⚪ Weston DRM + myš: behúň nemá vkms alebo /dev/uinput – preskočené"
 fi
 
+# --- 7c. R426: knižnica prehrávača LÝRA – atrapa (vlastný kód C) cez vrstvu navrchu, potom bez nej (Debian) -------
+if command -v gcc > /dev/null; then
+  mkdir -p "$pracovny/lyra"
+  gcc -shared -fPIC -O2 -Wl,-soname,libmpv.so.2 -o "$pracovny/lyra/libmpv.so.2" "$(dirname "$0")/atrapa_libmpv.c"
+  beh lyra 120 --lyra "$pracovny/lyra/libmpv.so.2" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh lyra
+  if [ "$kod" -eq 0 ] && ma "prehrávač: LÝRA (atrapa CI)"; then
+    dobre "prehrávač LÝRA (R426): libmpv.so.2, libmpv.so, libmpv.so.1 a LIBMPV_LIBRARY_PATH = jeden súbor, API atrapy 2.999"
+  else zle "prehrávač LÝRA (R426): kód $kod; $(grep -E 'prehrávač|CHYBA|libmpv' "$zaznam" | tr '\n' ' ' | cut -c1-500)"; fi
+  beh lyra-debian 120 --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh lyra-debian
+  if [ "$kod" -eq 0 ] && ma "prehrávač: Debian"; then dobre "bez prehravac=lyra: libmpv Debianu ($(grep -o 'API [0-9.]*' "$zaznam" | head -n 1))"
+  else zle "bez prehravac=lyra: kód $kod; $(grep -E 'prehrávač|CHYBA' "$zaznam" | tr '\n' ' ' | cut -c1-400)"; fi
+else
+  riadok "- ⚪ prehrávač LÝRA (R426): na behúni nie je gcc – preskočené"
+fi
+
 # --- 8. F6 (R417–R419): IPTVnator (Electron 43) – oficiálny balík .deb ako súkromný doplnok -------------------
 if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1; then
   idata="$pracovny/data-iptvnator.img"
