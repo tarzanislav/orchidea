@@ -132,9 +132,7 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
         if mv[0] & maska == 0 && mv[1] & maska == 0 {
             let sx = x + (mv[0] >> log2_jemnost);
             let sy = y + (mv[1] >> log2_jemnost);
-            if crate::pokus::prednacitat_pri_citani() {
-                prednacitaj_oblast(rovina, sx, sy, w, h);
-            }
+            prednacitaj_oblast(rovina, sx, sy, w, h);
             kopiruj_s_orezanim(rovina, sx, sy, w, h, ciel, krok);
             return;
         }
@@ -373,9 +371,7 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
     okraj: &'a mut [Vzorka],
     zoznam: &'b mut [&'a [Vzorka]; MAX_RIADKOV],
 ) -> &'b [&'a [Vzorka]] {
-    if crate::pokus::prednacitat_pri_citani() {
-        prednacitaj_oblast(rovina, sx, sy, sw, sh);
-    }
+    prednacitaj_oblast(rovina, sx, sy, sw, sh);
     let riadky = &mut zoznam[..sh];
     if sx >= 0 && sx as usize + sw <= rovina.sirka() {
         rovina.riadky_od(sy, sx as usize, riadky);
@@ -387,31 +383,6 @@ fn oblast<'a, 'b, Z: Zdroj + ?Sized>(
         }
     }
     riadky
-}
-
-/// Prednačítanie oblasti zdroja, z ktorej [`predikuj`] bude čítať blok `w` × `h` na (`x`, `y`) zložky (jas alebo
-/// farba) z referencie `r` (rovina, vektor) – len rada procesoru, výsledok nemení. Volá sa pre všetky zložky
-/// a referencie PB vopred (jas, potom farba) – len pokus (variant 2, `crate::pokus`); predvolene sa prednačíta
-/// každá referencia tesne pred čítaním (porovnanie na RPi 3 B+ 30. 11.: o 1–2 % rýchlejšie).
-pub fn prednacitaj_blok<Z: Zdroj + ?Sized>(
-    jas: bool,
-    r: Option<(&Z, [i32; 2])>,
-    x: i32,
-    y: i32,
-    w: usize,
-    h: usize,
-) {
-    let Some((rovina, mv)) = r else { return };
-    if !super::simd::MA_PREDNACITANIE || w == 0 || h == 0 {
-        return;
-    }
-    let (n, log2_jemnost) = if jas { (8, 2) } else { (4, 3) };
-    let maska = (1 << log2_jemnost) - 1;
-    let pred_okraj = n as i32 / 2 - 1;
-    let (x_int, y_int) = (x + (mv[0] >> log2_jemnost), y + (mv[1] >> log2_jemnost));
-    let (sx, sw) = if mv[0] & maska != 0 { (x_int - pred_okraj, w + n - 1) } else { (x_int, w) };
-    let (sy, sh) = if mv[1] & maska != 0 { (y_int - pred_okraj, h + n - 1) } else { (y_int, h) };
-    prednacitaj_oblast(rovina, sx, sy, sw, sh);
 }
 
 /// Prednačítanie riadkov oblasti `sw` × `sh` z (`sx`, `sy`), stĺpce orezané do roviny (riadky mimo roviny

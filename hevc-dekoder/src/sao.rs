@@ -86,40 +86,6 @@ pub fn sao_riadok(
     }
 }
 
-/// SAO riadka CTB `ry` ako [`sao_riadok`], ale po riadkoch vzoriek naprieč celou šírkou obrazu (pokus
-/// `crate::pokus::sao_po_riadkoch`): čítanie vstupu aj zápis výstupu idú súvisle (namiesto blokov 64 × 64
-/// s krokom šírky obrazu) a nový pás sa nenuluje celý vopred – každý riadok sa doplní tesne pred zápisom (ostáva
-/// vo vyrovnávacej pamäti L1). `pasy[c]` dostane riadky `riadky[c]` zložky c (šírka roviny) za sebou.
-pub fn sao_riadok_po_riadkoch(
-    vstup: &Obraz,
-    pasy: &mut [Vec<Vzorka>; 3],
-    riadky: &[std::ops::Range<usize>; 3],
-    ctb: &[SaoCtb],
-    mapy: &MapyFiltra,
-    info: &InfoObrazu,
-    ry: usize,
-) {
-    let ulohy: Vec<[Option<UlohaCtb>; 3]> =
-        (0..info.sirka_ctb).map(|rx| ulohy_ctb(vstup, ctb, mapy, info, rx, ry)).collect();
-    for c in 0..3 {
-        let rovina = &vstup.roviny[c];
-        let pas = &mut pasy[c];
-        pas.clear();
-        pas.reserve(riadky[c].len() * rovina.sirka);
-        for y in riadky[c].clone() {
-            let zaciatok = pas.len();
-            pas.resize(zaciatok + rovina.sirka, 0);
-            let riadok = &mut pas[zaciatok..];
-            for u in ulohy.iter().filter_map(|u| u[c].as_ref()) {
-                let o = u.oblast;
-                if (o.y0..o.y1).contains(&y) {
-                    sao_ctb_riadok(rovina, &mut riadok[o.x0..o.x1], u, y);
-                }
-            }
-        }
-    }
-}
-
 /// Úlohy SAO jedného CTB (rx, ry) pre zložky 0 … 2 (None, ak CTB v zložke nemá vzorky).
 fn ulohy_ctb<'a>(
     vstup: &Obraz,
@@ -172,31 +138,6 @@ fn ulohy_ctb<'a>(
             bez_filtra: if bez { Some((mapy, 2 - podvz)) } else { None },
         })
     })
-}
-
-/// Riadok `y` (súradnica roviny) jedného CTB jednej zložky do `riadok` (šírka CTB) – ako [`sao_ctb_zlozky`].
-fn sao_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
-    let o = u.oblast;
-    let w = o.x1 - o.x0;
-    let z = y * vstup.krok + o.x0;
-    match u.typ {
-        1 => pasmo_riadok(
-            riadok,
-            &vstup.data[z..z + w],
-            &TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka),
-        ),
-        2 => hrana_ctb_riadok(vstup, riadok, u, y),
-        _ => {
-            // SaoTypeIdx = 0: vzorky sa nemenia
-            riadok.copy_from_slice(&vstup.data[z..z + w]);
-            return;
-        }
-    }
-    if let Some((mapy, log2_bloku)) = u.bez_filtra {
-        let o1 = Oblast { y0: y, y1: y + 1, ..o };
-        // ako obnov_bez_filtra pre jeden riadok (ciel začína riadkom y, krok nehrá rolu)
-        obnov_bez_filtra(vstup, riadok, w, o1, mapy, log2_bloku);
-    }
 }
 
 /// Obdĺžnik vzoriek jedného CTB v súradniciach roviny: stĺpce `x0 … x1 − 1`, riadky `y0 … y1 − 1` (už orezaný
@@ -699,27 +640,6 @@ mod testy {
     fn over(vstup: &Obraz, ctb: &[SaoCtb], mapy: &MapyFiltra, info: &InfoObrazu, popis: &str) -> Obraz {
         let vysledok = spusti(vstup, ctb, mapy, info);
         porovnaj(&vysledok, &rozhodca(vstup, ctb, mapy, info), vstup, popis);
-        // pokus: SAO po riadkoch vzoriek dáva po riadkoch CTB to isté
-        let vel = 1usize << info.log2_ctb;
-        for ry in 0..info.vyska_ctb {
-            let riadky: [std::ops::Range<usize>; 3] = std::array::from_fn(|c| {
-                let (v, r) = (vel >> usize::from(c > 0), &vstup.roviny[c]);
-                (ry * v).min(r.vyska)..((ry + 1) * v).min(r.vyska)
-            });
-            let mut pasy = [Vec::new(), Vec::new(), Vec::new()];
-            sao_riadok_po_riadkoch(vstup, &mut pasy, &riadky, ctb, mapy, info, ry);
-            for (c, pas) in pasy.iter().enumerate() {
-                let r = &vysledok.roviny[c];
-                assert_eq!(pas.len(), riadky[c].len() * r.sirka, "{popis}: po riadkoch, dĺžka pásu {c}");
-                for (i, y) in riadky[c].clone().enumerate() {
-                    assert_eq!(
-                        &pas[i * r.sirka..(i + 1) * r.sirka],
-                        &r.data[y * r.krok..y * r.krok + r.sirka],
-                        "{popis}: po riadkoch, zložka {c}, riadok {y}"
-                    );
-                }
-            }
-        }
         vysledok
     }
 
