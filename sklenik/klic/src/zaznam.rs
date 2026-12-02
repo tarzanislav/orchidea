@@ -240,12 +240,10 @@ fn zapis_na(
 ) -> Result<Zapisane, String> {
     let zaciatok = Instant::now();
     let _ = fs::create_dir_all(PRIPOJNY_BOD);
-    sys::pripoj_s_volbami(
+    crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{}", n.oddiel),
         PRIPOJNY_BOD,
-        "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<Zapisane> {
@@ -332,12 +330,10 @@ pub enum Poistka<'a> {
 pub fn poistka(n: &Nosic, meno: &str, co: Poistka) -> Result<bool, String> {
     const BOD: &str = "/run/karta-poistka";
     let _ = fs::create_dir_all(BOD);
-    sys::pripoj_s_volbami(
+    crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{}", n.oddiel),
         BOD,
-        "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<bool> {
@@ -365,12 +361,10 @@ pub fn poistka(n: &Nosic, meno: &str, co: Poistka) -> Result<bool, String> {
 pub fn subor_merani(n: &Nosic, meno: &str, append: Option<&str>) -> Result<Option<String>, String> {
     const BOD: &str = "/run/karta-pokusy";
     let _ = fs::create_dir_all(BOD);
-    sys::pripoj_s_volbami(
+    crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{}", n.oddiel),
         BOD,
-        "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<Option<String>> {
@@ -405,12 +399,10 @@ pub fn uprav_v_koreni(
 ) -> Result<(Option<String>, String), String> {
     const BOD: &str = "/run/karta-koren";
     let _ = fs::create_dir_all(BOD);
-    sys::pripoj_s_volbami(
+    crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{}", n.oddiel),
         BOD,
-        "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie: {e}"))?;
     let vysledok = (|| -> std::io::Result<(Option<String>, String)> {

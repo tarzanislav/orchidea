@@ -244,12 +244,10 @@ pub fn nastav_spustaci(disk: Option<String>) {
 
 fn pripoj_s(n: &zaznam::Nosic, priznaky: std::ffi::c_ulong) -> Result<(), String> {
     let _ = fs::create_dir_all(BOD);
-    sys::pripoj_s_volbami(
+    crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{}", n.oddiel),
         BOD,
-        "vfat",
         priznaky | sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     )
     .map_err(|e| format!("pripojenie {}: {e}", n.oddiel))
 }

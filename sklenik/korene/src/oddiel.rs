@@ -403,7 +403,7 @@ fn kratke_meno(meno: &str, pouzite: &[[u8; 11]]) -> [u8; 11] {
 }
 
 /// Kontrolný súčet krátkeho mena pre dlhé meno (fatgen103).
-fn sucet_mena(m: &[u8; 11]) -> u8 {
+pub(crate) fn sucet_mena(m: &[u8; 11]) -> u8 {
     m.iter().fold(0u8, |s, &c| s.rotate_right(1).wrapping_add(c))
 }
 

@@ -1,8 +1,10 @@
 //! A11: rola **server zberača meraní** (`rola=zberac` v SKLENIK.TXT, RPi č. 7) – projektový dokument
 //! `claude/server-zberaca.md`.
 //!
-//! Správca systému (KLÍČ) pripojí oddiel FAT karty natrvalo (zberač zapisuje každý záznam s `fsync`), kľúč
-//! domácnosti z nastavenia karty dá zberaču do súboru v `/run` (tmpfs) a spustí `orchidea-zberac --server`.
+//! Správca systému (KLÍČ) kartu najprv skontroluje (2. 12. 2026 – [`crate::kontrola_karty`], raz za štart, pred
+//! pripojením; nepripojené oddiely s chybami opraví podľa rovnakých pravidiel ako na krabičkách), potom pripojí
+//! oddiel FAT karty natrvalo (zberač zapisuje každý záznam s `fsync`), kľúč domácnosti z nastavenia karty dá
+//! zberaču do súboru v `/run` (tmpfs) a spustí `orchidea-zberac --server`.
 //! Po páde ho spustí znova (10 s, potom dlhšie – najviac 5 min). Zariadenie v tejto role nemeria.
 //!
 //! **R271:** merania a balíky aktualizácie sú na **druhom oddiele karty `MERANIA`** (zvyšok karty – prvý oddiel má
@@ -45,17 +47,6 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
         hlas("server zberača: program zberača v systéme chýba (starší systém – počkajte na aktualizáciu)");
         return;
     }
-    let _ = std::fs::create_dir_all(BOD);
-    if let Err(e) = sys::pripoj_s_volbami(
-        &format!("/dev/{oddiel}"),
-        BOD,
-        "vfat",
-        sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
-    ) {
-        hlas(&format!("server zberača: karta sa nedá pripojiť na zápis ({e})"));
-        return;
-    }
     let text = format!("{}\n", sklenik_korene::zber::kluc_do_textu(&kluc));
     if let Err(e) = std::fs::create_dir_all(NASTAVENIE)
         .and_then(|_| std::fs::write(Path::new(NASTAVENIE).join("zberac-kluc.txt"), text))
@@ -65,6 +56,18 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
     }
     let oddiel = oddiel.to_string();
     let _ = std::thread::Builder::new().name("server-zberaca".into()).spawn(move || {
+        // kontrola karty aj na serveri (2. 12. 2026) – raz za štart, kým nie je pripojený žiadny oddiel karty, aby
+        // sa dala aj oprava podľa rovnakých pravidiel ako na krabičkách (cesta R279 tu nebeží – server nemeria)
+        kontrola_karty(&oddiel, hlas);
+        let _ = std::fs::create_dir_all(BOD);
+        if let Err(e) = crate::kontrola_karty::pripoj_fat(
+            &format!("/dev/{oddiel}"),
+            BOD,
+            sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
+        ) {
+            hlas(&format!("server zberača: karta sa nedá pripojiť na zápis ({e})"));
+            return;
+        }
         let na_karte = Path::new(BOD).join(crate::samomeranie::PRIECINOK);
         let priecinok = match oddiel_merani_pripoj(&oddiel, hlas) {
             Some(bod) => match prenes_merania(&na_karte, &bod.join(crate::samomeranie::PRIECINOK)) {
@@ -120,6 +123,18 @@ pub fn spusti(oddiel: &str, kluc: Option<[u8; 32]>, hlas: fn(&str)) {
     hlas("server zberača spustený (A11) – zariadenie nemeria, zbiera merania krabičiek");
 }
 
+/// Kontrola karty servera ([`crate::kontrola_karty`]): všetky oddiely FAT disku prvého oddielu `oddiel`, oprava len
+/// nepripojených. Riadok do záznamu (`hlas`) aj zberaču ako hlásenie (denník servera, `_prehlad.txt`).
+fn kontrola_karty(oddiel: &str, hlas: fn(&str)) {
+    let Some(disk) = oddiel_merani::disk_oddielu(oddiel) else {
+        hlas(&format!("kontrola karty servera: disk oddielu {oddiel} sa nenašiel"));
+        return;
+    };
+    let r = crate::kontrola_karty::riadok(&disk, crate::zaznam::druh_disku(&disk).0);
+    hlas(&r);
+    crate::zber::hlasenie(&r);
+}
+
 /// R271: nájde alebo vytvorí druhý oddiel karty s menovkou `MERANIA` a pripojí ho; `None` = ostáva prvý oddiel.
 fn oddiel_merani_pripoj(oddiel: &str, hlas: fn(&str)) -> Option<PathBuf> {
     let druhy = oddiel_merani::zaisti_druhy(oddiel, oddiel_merani::MENOVKA, hlas)?;
@@ -132,12 +147,10 @@ fn oddiel_merani_pripoj(oddiel: &str, hlas: fn(&str)) -> Option<PathBuf> {
         return None;
     }
     let _ = fs::create_dir_all(BOD_MERANI);
-    if let Err(e) = sys::pripoj_s_volbami(
+    if let Err(e) = crate::kontrola_karty::pripoj_fat(
         &format!("/dev/{druhy}"),
         BOD_MERANI,
-        "vfat",
         sys::MS_NOSUID | sys::MS_NODEV | sys::MS_NOEXEC | sys::MS_NOATIME,
-        sys::VOLBY_FAT,
     ) {
         hlas(&format!("server zberača: oddiel MERANIA sa nedá pripojiť ({e})"));
         return None;

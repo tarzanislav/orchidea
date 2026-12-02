@@ -7,7 +7,9 @@
 //! kartu – vlastník chce kontrolu všetkých kariet na diaľku. KLÍČ ju robí pri každom štarte, výsledok ide zberaču.
 //! [`skontroluj`] nič nezapisuje; [`oprav_znacky`] zmaže len značku nečistého odpojenia, a to iba vtedy, keď je
 //! tabuľka FAT overená ako bez chýb (vlastník 1. 12. 23:53: „aby sa karty, ak sú tam chyby, opravili na samotných
-//! krabičkách“ – krok 1; opravy reťazcí a stratených klastrov podľa adresárov sú krok 2).
+//! krabičkách“ – krok 1). Krok 2 – úplná kontrola podľa stromu priečinkov a oprava reťazí, stratených klastrov
+//! a kópií FAT – je [`crate::oprava_fat`]; KLÍČ od 2. 12. 2026 opravuje len cez [`crate::oprava_fat::oprav`]
+//! (značku zmaže tiež, keď je súborový systém bez chýb).
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -51,57 +53,204 @@ impl Vysledok {
     }
 }
 
-fn u16_le(b: &[u8], i: usize) -> u64 {
+pub(crate) fn u16_le(b: &[u8], i: usize) -> u64 {
     u64::from(u16::from_le_bytes([b[i], b[i + 1]]))
 }
-fn u32_le(b: &[u8], i: usize) -> u64 {
+pub(crate) fn u32_le(b: &[u8], i: usize) -> u64 {
     u64::from(u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]))
+}
+
+/// Rozloženie oddielu FAT podľa bloku parametrov v zavádzacom sektore (BPB, fatgen103 s. 7–14). Posuny sú
+/// v bajtoch od začiatku oddielu. Spoločné pre kontrolu len čítaním a úplnú kontrolu s opravou
+/// ([`crate::oprava_fat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Geometria {
+    /// „FAT12“, „FAT16“ alebo „FAT32“ (podľa počtu klastrov).
+    pub typ: &'static str,
+    /// Bitov na záznam tabuľky FAT: 12, 16 alebo 32 (z nich platných 28).
+    pub sirka: u32,
+    /// Bajtov na sektor.
+    pub bajtov: u64,
+    pub na_klaster: u64,
+    pub vyhradene: u64,
+    /// Počet kópií tabuľky FAT.
+    pub kopii: u64,
+    pub fat_sektorov: u64,
+    /// Záznamov pevného koreňového priečinka (FAT12/16; FAT32 0).
+    pub koren_zaznamov: u64,
+    /// Klastrov dátovej oblasti (platné čísla klastrov 2 až `klastrov + 1`).
+    pub klastrov: u64,
+    /// Prvý sektor dátovej oblasti.
+    pub data_od: u64,
+    /// FAT32: ExtFlags bit 7 = 0 – všetky kópie FAT sa zrkadlia (FAT12/16 vždy).
+    pub zrkadlenie: bool,
+    /// FAT32: prvý klaster koreňového priečinka (BPB_RootClus).
+    pub koren_klaster: u64,
+    /// FAT32: sektor FSInfo (BPB_FSInfo), 0 = nie je.
+    pub fsinfo: u64,
+    /// Blok parametrov má tvar FAT32 (BPB_FATSz16 = 0 a BPB_RootEntCnt = 0) – podľa toho rozhoduje jadro Linux.
+    pub bpb_fat32: bool,
+}
+
+impl Geometria {
+    /// Prečíta blok parametrov zo zavádzacieho sektora; chyba = nie je to platný oddiel FAT.
+    pub fn zo_sektora(bs: &[u8; 512]) -> io::Result<Geometria> {
+        let zle = |t: &str| io::Error::new(io::ErrorKind::InvalidData, t.to_string());
+        if bs[510..512] != [0x55, 0xAA] {
+            return Err(zle("zavádzací sektor bez podpisu 0x55AA"));
+        }
+        let bajtov = u16_le(bs, 11);
+        let na_klaster = u64::from(bs[13]);
+        let vyhradene = u16_le(bs, 14);
+        let kopii = u64::from(bs[16]);
+        let koren_zaznamov = u16_le(bs, 17);
+        let spolu16 = u16_le(bs, 19);
+        let fat16_sektorov = u16_le(bs, 22);
+        let spolu32 = u32_le(bs, 32);
+        if !matches!(bajtov, 512 | 1024 | 2048 | 4096) || na_klaster == 0 || !na_klaster.is_power_of_two() {
+            return Err(zle("neplatný blok parametrov (BPB)"));
+        }
+        if kopii == 0 || vyhradene == 0 {
+            return Err(zle("neplatný blok parametrov (počet FAT alebo vyhradených sektorov)"));
+        }
+        let fat_sektorov = if fat16_sektorov != 0 { fat16_sektorov } else { u32_le(bs, 36) };
+        let sektorov = if spolu16 != 0 { spolu16 } else { spolu32 };
+        let koren_sektorov = (koren_zaznamov * 32).div_ceil(bajtov);
+        let data_od = vyhradene + kopii * fat_sektorov + koren_sektorov;
+        if fat_sektorov == 0 || sektorov <= data_od {
+            return Err(zle("neplatný blok parametrov (veľkosť FAT alebo oddielu)"));
+        }
+        let klastrov = (sektorov - data_od) / na_klaster;
+        // fatgen103 s. 14: typ určuje len počet klastrov
+        let (typ, sirka) = match klastrov {
+            0..4085 => ("FAT12", 12u32),
+            4085..65525 => ("FAT16", 16),
+            _ => ("FAT32", 32),
+        };
+        Ok(Geometria {
+            typ,
+            sirka,
+            bajtov,
+            na_klaster,
+            vyhradene,
+            kopii,
+            fat_sektorov,
+            koren_zaznamov,
+            klastrov,
+            data_od,
+            zrkadlenie: sirka != 32 || u16_le(bs, 40) & 0x80 == 0,
+            koren_klaster: if sirka == 32 { u32_le(bs, 44) & 0x0FFF_FFFF } else { 0 },
+            fsinfo: if sirka == 32 { u16_le(bs, 48) } else { 0 },
+            bpb_fat32: fat16_sektorov == 0 && koren_zaznamov == 0,
+        })
+    }
+    /// Bajtov na klaster.
+    pub fn klaster_b(&self) -> u64 {
+        self.na_klaster * self.bajtov
+    }
+    /// Bajtov jednej tabuľky FAT.
+    pub fn fat_b(&self) -> u64 {
+        self.fat_sektorov * self.bajtov
+    }
+    /// Začiatok `k`-tej kópie tabuľky FAT (od 0).
+    pub fn fat_od(&self, k: u64) -> u64 {
+        (self.vyhradene + k * self.fat_sektorov) * self.bajtov
+    }
+    /// Začiatok pevného koreňového priečinka (FAT12/16).
+    pub fn koren_od(&self) -> u64 {
+        self.fat_od(self.kopii)
+    }
+    /// Začiatok klastra `k` (k ≥ 2).
+    pub fn klaster_od(&self, k: u64) -> u64 {
+        self.data_od * self.bajtov + (k - 2) * self.klaster_b()
+    }
+    /// Je `k` číslo klastra dátovej oblasti?
+    pub fn platny(&self, k: u64) -> bool {
+        (2..self.klastrov + 2).contains(&k)
+    }
+    /// Hodnota „chybný klaster“ (fatgen103 s. 16).
+    pub fn chybny(&self) -> u64 {
+        match self.sirka {
+            12 => 0xFF7,
+            16 => 0xFFF7,
+            _ => 0x0FFF_FFF7,
+        }
+    }
+    /// Najmenšia hodnota „koniec reťaze“ (EOC).
+    pub fn koniec_od(&self) -> u64 {
+        self.chybny() + 1
+    }
+    /// Hodnota konca reťaze, ktorá sa zapisuje.
+    pub fn koniec(&self) -> u64 {
+        self.chybny() + 8
+    }
+    /// Posun bajtu stavu (BS_Reserved1) v zavádzacom sektore: FAT32 0x41, FAT12/16 0x25.
+    pub fn stav_bajt(&self) -> usize {
+        if self.sirka == 32 { 0x41 } else { 0x25 }
+    }
+    /// Bajtov na začiatku tabuľky FAT pred záznamom 2 (záznamy 0 a 1 – médium a značky).
+    pub fn od_zaznamu_2(&self) -> usize {
+        match self.sirka {
+            12 => 3,
+            16 => 4,
+            _ => 8,
+        }
+    }
+    /// Záznamov, ktoré tabuľka FAT naozaj má (najviac `klastrov + 2`).
+    pub fn zaznamov(&self) -> u64 {
+        (self.fat_b() * 8 / u64::from(self.sirka)).min(self.klastrov + 2)
+    }
+}
+
+/// Záznam `i` tabuľky FAT `fat` so šírkou `sirka` (FAT32: len dolných 28 bitov, fatgen103 s. 16).
+pub(crate) fn zaznam_fat(sirka: u32, fat: &[u8], i: u64) -> u64 {
+    match sirka {
+        12 => {
+            let o = (i + i / 2) as usize;
+            let v = u16_le(fat, o);
+            if i.is_multiple_of(2) { v & 0xFFF } else { v >> 4 }
+        }
+        16 => u16_le(fat, (i * 2) as usize),
+        _ => u32_le(fat, (i * 4) as usize) & 0x0FFF_FFFF,
+    }
+}
+
+/// Zapíše záznam `i` tabuľky FAT; FAT12 zachová susedný polbajt, FAT32 horné 4 bity (fatgen103 s. 16: „pri
+/// zápise sa musia zachovať“).
+pub(crate) fn nastav_fat(sirka: u32, fat: &mut [u8], i: u64, v: u64) {
+    match sirka {
+        12 => {
+            let o = (i + i / 2) as usize;
+            let v = (v & 0xFFF) as u16;
+            if i.is_multiple_of(2) {
+                fat[o] = v as u8;
+                fat[o + 1] = (fat[o + 1] & 0xF0) | (v >> 8) as u8;
+            } else {
+                fat[o] = (fat[o] & 0x0F) | ((v & 0x0F) << 4) as u8;
+                fat[o + 1] = (v >> 4) as u8;
+            }
+        }
+        16 => fat[(i * 2) as usize..(i * 2) as usize + 2].copy_from_slice(&(v as u16).to_le_bytes()),
+        _ => {
+            let o = (i * 4) as usize;
+            let stare = u32_le(fat, o) as u32;
+            let nove = (stare & 0xF000_0000) | (v as u32 & 0x0FFF_FFFF);
+            fat[o..o + 4].copy_from_slice(&nove.to_le_bytes());
+        }
+    }
 }
 
 /// Skontroluje oddiel FAT na začiatku `d` (zavádzací sektor na pozícii 0) len čítaním.
 pub fn skontroluj<D: Read + Seek>(d: &mut D) -> io::Result<Vysledok> {
-    let zle = |t: &str| io::Error::new(io::ErrorKind::InvalidData, t.to_string());
     let mut bs = [0u8; 512];
     d.seek(SeekFrom::Start(0))?;
     d.read_exact(&mut bs)?;
-    if bs[510..512] != [0x55, 0xAA] {
-        return Err(zle("zavádzací sektor bez podpisu 0x55AA"));
-    }
-    let bajtov = u16_le(&bs, 11);
-    let na_klaster = u64::from(bs[13]);
-    let vyhradene = u16_le(&bs, 14);
-    let kopii = u64::from(bs[16]);
-    let koren_zaznamov = u16_le(&bs, 17);
-    let spolu16 = u16_le(&bs, 19);
-    let fat16_sektorov = u16_le(&bs, 22);
-    let spolu32 = u32_le(&bs, 32);
-    if !matches!(bajtov, 512 | 1024 | 2048 | 4096) || na_klaster == 0 || !na_klaster.is_power_of_two() {
-        return Err(zle("neplatný blok parametrov (BPB)"));
-    }
-    if kopii == 0 || vyhradene == 0 {
-        return Err(zle("neplatný blok parametrov (počet FAT alebo vyhradených sektorov)"));
-    }
-    let fat_sektorov = if fat16_sektorov != 0 { fat16_sektorov } else { u32_le(&bs, 36) };
-    let sektorov = if spolu16 != 0 { spolu16 } else { spolu32 };
-    let koren_sektorov = (koren_zaznamov * 32).div_ceil(bajtov);
-    let data_od = vyhradene + kopii * fat_sektorov + koren_sektorov;
-    if fat_sektorov == 0 || sektorov <= data_od {
-        return Err(zle("neplatný blok parametrov (veľkosť FAT alebo oddielu)"));
-    }
-    let klastrov = (sektorov - data_od) / na_klaster;
-    // fatgen103 s. 14: typ určuje len počet klastrov
-    let (typ, sirka) = match klastrov {
-        0..4085 => ("FAT12", 12u32),
-        4085..65525 => ("FAT16", 16),
-        _ => ("FAT32", 32),
-    };
-    // bajt stavu (BS_Reserved1): FAT32 posun 0x41, FAT12/16 posun 0x25
-    let stav_necisty = bs[if sirka == 32 { 0x41 } else { 0x25 }] & 1 != 0;
-    // FAT32: ExtFlags bit 7 = zrkadlenie vypnuté (aktívna len jedna kópia)
-    let zrkadlenie = sirka != 32 || u16_le(&bs, 40) & 0x80 == 0;
-    let fat_b = fat_sektorov * bajtov;
+    let g = Geometria::zo_sektora(&bs)?;
+    let (bajtov, vyhradene, sirka) = (g.bajtov, g.vyhradene, g.sirka);
+    let stav_necisty = bs[g.stav_bajt()] & 1 != 0;
+    let fat_b = g.fat_b();
     let fsinfo_volnych = if sirka == 32 {
-        let s = u16_le(&bs, 48);
+        let s = g.fsinfo;
         let mut fi = [0u8; 512];
         if s != 0
             && s < vyhradene
@@ -117,26 +266,10 @@ pub fn skontroluj<D: Read + Seek>(d: &mut D) -> io::Result<Vysledok> {
     } else {
         None
     };
-
-    let zaznam = |fat: &[u8], i: u64| -> u64 {
-        match sirka {
-            12 => {
-                let o = (i + i / 2) as usize;
-                let v = u16_le(fat, o);
-                if i.is_multiple_of(2) { v & 0xFFF } else { v >> 4 }
-            }
-            16 => u16_le(fat, (i * 2) as usize),
-            _ => u32_le(fat, (i * 4) as usize) & 0x0FFF_FFFF,
-        }
-    };
-    let (chybny, koniec_od) = match sirka {
-        12 => (0xFF7, 0xFF8),
-        16 => (0xFFF7, 0xFFF8),
-        _ => (0x0FFF_FFF7, 0x0FFF_FFF8),
-    };
+    let (chybny, koniec_od) = (g.chybny(), g.koniec_od());
 
     let mut v = Vysledok {
-        typ,
+        typ: g.typ,
         stav_necisty,
         fat_necisty: false,
         fat_chyby_disku: false,
@@ -144,7 +277,7 @@ pub fn skontroluj<D: Read + Seek>(d: &mut D) -> io::Result<Vysledok> {
         chybnych_odkazov: 0,
         chybnych_klastrov: 0,
         volnych: None,
-        klaster_b: na_klaster * bajtov,
+        klaster_b: g.klaster_b(),
         fsinfo_volnych,
     };
     // záznam 1 (fatgen103 s. 18) – stačí začiatok prvej tabuľky
@@ -171,28 +304,23 @@ pub fn skontroluj<D: Read + Seek>(d: &mut D) -> io::Result<Vysledok> {
     d.seek(SeekFrom::Start(vyhradene * bajtov))?;
     d.read_exact(&mut fat)?;
     // záznamy 2 až klastrov + 1 (koľko ich tabuľka naozaj má)
-    let zaznamov = (fat_b * 8 / u64::from(sirka)).min(klastrov + 2);
     let mut volnych = 0u64;
-    for i in 2..zaznamov {
-        let z = zaznam(&fat, i);
+    for i in 2..g.zaznamov() {
+        let z = zaznam_fat(sirka, &fat, i);
         if z == 0 {
             volnych += 1;
         } else if z == chybny {
             v.chybnych_klastrov += 1;
-        } else if z < koniec_od && (z < 2 || z >= klastrov + 2) {
+        } else if z < koniec_od && !g.platny(z) {
             v.chybnych_odkazov += 1;
         }
     }
     v.volnych = Some(volnych);
-    if kopii >= 2 && zrkadlenie {
+    if g.kopii >= 2 && g.zrkadlenie {
         // od záznamu 2 – záznam 1 (značky) smie byť v kópiách rôzny
-        let od = match sirka {
-            12 => 3usize,
-            16 => 4,
-            _ => 8,
-        };
+        let od = g.od_zaznamu_2();
         let mut druha = vec![0u8; fat_b as usize];
-        d.seek(SeekFrom::Start((vyhradene + fat_sektorov) * bajtov))?;
+        d.seek(SeekFrom::Start(g.fat_od(1)))?;
         d.read_exact(&mut druha)?;
         v.kopie_rozdiel = Some(fat[od..].iter().zip(&druha[od..]).filter(|(a, b)| a != b).count() as u64);
     }

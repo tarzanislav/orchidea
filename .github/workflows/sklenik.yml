@@ -289,6 +289,58 @@ jobs:
             echo "- R271: obraz $s sektorov – $(sfdisk -l "$o" | tail -1 | tr -s ' ') · fsck.fat bez chýb" | tee -a "$GITHUB_STEP_SUMMARY"
             rm -f "$o"
           done
+      - name: Kontrola karty, krok 2 – oprava FAT na poškodených obrazoch a na slučke s oddielmi, nezávislý rozhodca fsck.fat
+        if: matrix.id == 'v8'
+        run: |
+          # KORENE vytvoria obrazy FAT12/16/32 vlastným formátovačom a zapisovačom (R271, R278), náhodne ich poškodia
+          # (stále semienko) a opravia (oprava_fat). fsck.fat (dosfstools) je len nezávislý rozhodca v CI – v produkte
+          # sa cudzí program nepoužíva: pôvodný obraz bez chýb, poškodený s chybami, opravený bez chýb.
+          sh nastroje/balicky.sh dosfstools
+          set -o pipefail
+          d="$PWD/fat-oprava" && rm -rf "$d" && mkdir "$d"
+          SKLENIK_FAT_OBRAZY="$d" cargo test --locked --release -p sklenik-korene -- --ignored --nocapture obrazy_pre_fsck \
+            | grep -E "^FAT_OBRAZ|test result" | cut -c1-400
+          n=0
+          for o in "$d"/*-opraveny.img; do
+            z="${o%-opraveny.img}" && m="$(basename "$z")"
+            fsck.fat -n "$z-povodny.img" > /tmp/fsck.txt 2>&1 || { cat /tmp/fsck.txt; echo "::error::$m: pôvodný obraz nie je podľa fsck.fat bez chýb"; exit 1; }
+            if fsck.fat -n "$z-poskodeny.img" > /tmp/fsck.txt 2>&1; then cat /tmp/fsck.txt; echo "::error::$m: fsck.fat v poškodenom obraze chybu nevidí"; exit 1; fi
+            fsck.fat -n "$o" > /tmp/fsck.txt 2>&1 || { cat /tmp/fsck.txt; echo "::error::$m: po oprave KORENÍ hlási fsck.fat chyby"; exit 1; }
+            n=$((n + 1))
+          done
+          echo "- Kontrola karty, krok 2: $n poškodených obrazov FAT12/16/32 opravených – fsck.fat -n: pôvodné aj opravené bez chýb, poškodené s chybami" | tee -a "$GITHUB_STEP_SUMMARY"
+          # KLÍČ na skutočnom blokovom zariadení (slučka s oddielmi, ako karta): 1. a 2. oddiel sa opravia, 3. (stratený
+          # neprázdny priečinok – poistka) sa nesmie zmeniť, 4. je pripojený len na čítanie – výlučné otvorenie zlyhá
+          obrazy=("$d/fat16-00-poskodeny.img" "$d/fat32z-00-poskodeny.img" "$d/odmietnuty-poskodeny.img" "$d/fat12-01-poskodeny.img")
+          k="$PWD/karta-oprava.img" && zac=2048 && tab="" && starty=()
+          for i in "${!obrazy[@]}"; do
+            s=$(( $(stat -c %s "${obrazy[$i]}") / 512 ))
+            starty[$i]=$zac && tab="${tab}start=${zac}, size=${s}, type=c"$'\n'
+            zac=$(( (zac + s + 2047) / 2048 * 2048 ))
+          done
+          rm -f "$k" && truncate -s $(( (zac + 2048) * 512 )) "$k"
+          printf 'label: dos\n%s' "$tab" | sfdisk -q "$k"
+          for i in "${!obrazy[@]}"; do
+            dd if="${obrazy[$i]}" of="$k" bs=4M seek=$(( ${starty[$i]} * 512 )) oflag=seek_bytes conv=notrunc,sparse status=none
+          done
+          l=$(sudo losetup -P -f --show "$k")
+          sudo udevadm settle || true
+          for i in 1 2 3 4; do test -b "${l}p$i" || { echo "::error::oddiel ${l}p$i chýba"; exit 1; }; done
+          sudo chmod a+rw "${l}p1" "${l}p2" "${l}p3" "${l}p4"
+          sudo mkdir -p /mnt/karta-ro && sudo mount -t vfat -o ro "${l}p4" /mnt/karta-ro
+          r=$(SKLENIK_KARTA_DISK="$(basename "$l")" cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
+            -- --ignored --nocapture riadok_na_skutocnom_disku | grep "^KARTA")
+          echo "$r"
+          sudo umount /mnt/karta-ro
+          echo "$r" | grep -q "1. oddiel FAT16 ✓ · voľných [0-9]* MB (opravené: " || { echo "::error::1. oddiel sa neopravil"; exit 1; }
+          echo "$r" | grep -q "2. oddiel FAT32 ✓ · voľných [0-9]* MB (opravené: " || { echo "::error::2. oddiel sa neopravil"; exit 1; }
+          echo "$r" | grep -q "3. oddiel FAT16 · POZOR: .*(oprava sa nerobí: stratený neprázdny priečinok" || { echo "::error::3. oddiel – poistka"; exit 1; }
+          echo "$r" | grep -q "4. oddiel FAT12 · POZOR: .*(oprava nešla: výlučné otvorenie" || { echo "::error::4. oddiel – pripojený"; exit 1; }
+          sudo fsck.fat -n "${l}p1" && sudo fsck.fat -n "${l}p2"
+          sudo cmp "${l}p3" "${obrazy[2]}" && sudo cmp "${l}p4" "${obrazy[3]}"
+          sudo losetup -d "$l"
+          echo "- Kontrola karty, krok 2 na slučke s oddielmi: 2 oddiely opravené (fsck.fat bez chýb), poistka a pripojený oddiel bez zmeny" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -rf "$d" "$k"
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'
         run: |

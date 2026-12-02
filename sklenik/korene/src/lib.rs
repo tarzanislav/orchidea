@@ -18,6 +18,8 @@ pub mod cas;
 pub mod kontrola_fat;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.
 pub mod oddiel;
+/// Úplná kontrola FAT podľa stromu priečinkov a opatrná oprava (krok 2, 2. 12. 2026).
+pub mod oprava_fat;
 mod pole;
 pub mod zber;
 
