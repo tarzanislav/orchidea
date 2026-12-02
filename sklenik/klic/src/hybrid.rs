@@ -829,6 +829,10 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         }
         // F7 (2) 2. 12.: len počty riadkov o dekodéri a čakaní (nič z textu – R405)
         posli(&Sprava::Krok(pocty_vo_vystupe(&t)));
+        // F8 (A7, 2. 12.): riadky výstupu zvuku našej knižnice LÝRA – náš kód, nie text aplikácie
+        for r in riadky_zvuku_lyra(&t) {
+            posli(&Sprava::Krok(format!("prehrávač LÝRA – {r}")));
+        }
         if let Some((kod, false)) = aplikacia
             && kod >= 128
         {
@@ -1964,14 +1968,26 @@ fn dozor_aplikacie(aplikacia: i32, vlastne: &[i32]) {
         let cpu: u64 = procesy.iter().map(|p| cas_procesora_ns(*p)).sum();
         let stlacenia: u32 = vstupy.iter_mut().map(|f| stlacenia_v(f, &mut buf)).sum();
         for v in procesy.iter().flat_map(|p| dekodery_procesu(*p)) {
-            if dekodery.insert(v.clone()) {
-                let meno = fs::read_to_string(format!("/sys/class/video4linux/{v}/name"))
+            if !dekodery.insert(v.clone()) {
+                continue;
+            }
+            if let Some(pcm) = v.strip_prefix("snd/") {
+                // 2. 12.: zvuk do karty (pcmCxDyp) – prehrávač naozaj hrá, nie virtuálny zvuk
+                let karta = pcm.strip_prefix("pcmC").and_then(|x| x.split('D').next()).unwrap_or("?");
+                let meno = fs::read_to_string(format!("/proc/asound/card{karta}/id"))
                     .map(|m| format!(" ({})", m.trim()))
                     .unwrap_or_default();
                 posli(&Sprava::Krok(format!(
-                    "aplikácia otvorila dekodér videa {v}{meno} – prehrávač dekóduje hardvérom"
+                    "aplikácia otvorila zvuk {pcm}{meno} – zvuk ide do zvukovej karty"
                 )));
+                continue;
             }
+            let meno = fs::read_to_string(format!("/sys/class/video4linux/{v}/name"))
+                .map(|m| format!(" ({})", m.trim()))
+                .unwrap_or_default();
+            posli(&Sprava::Krok(format!(
+                "aplikácia otvorila dekodér videa {v}{meno} – prehrávač dekóduje hardvérom"
+            )));
         }
         let predosly = okno.back().map(|z| z.1);
         okno.push_back((teraz, cpu, stlacenia));
@@ -2046,17 +2062,25 @@ fn cas_zo_stat(t: &str) -> u64 {
     (tik(11) + tik(12)) * 10_000_000
 }
 
-/// Otvorené uzly V4L2 procesu (`video10` …) – dekodér videa v práci.
+/// Otvorené uzly V4L2 (`video10` …) a prehrávania zvuku (`snd/pcmC0D0p`) procesu – dekodér videa a zvuk v práci.
 fn dekodery_procesu(pid: i32) -> Vec<String> {
     fs::read_dir(format!("/proc/{pid}/fd"))
         .map(|d| {
             d.flatten()
                 .filter_map(|e| fs::read_link(e.path()).ok())
                 .filter_map(|c| c.to_str()?.strip_prefix("/dev/").map(str::to_string))
-                .filter(|m| m.starts_with("video") && m[5..].bytes().all(|b| b.is_ascii_digit()))
+                .filter(|m| je_sledovane_zariadenie(m))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `videoN` (V4L2) alebo `snd/pcmCxDyp` (prehrávanie zvuku, nie nahrávanie `…c`).
+fn je_sledovane_zariadenie(m: &str) -> bool {
+    if let Some(c) = m.strip_prefix("video") {
+        return !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit());
+    }
+    m.strip_prefix("snd/pcmC").is_some_and(|x| x.ends_with('p') && x.contains('D'))
 }
 
 /// Stlačenia (EV_KEY s hodnotou 1) prečítané zo vstupu bez čakania.
@@ -2157,6 +2181,27 @@ fn hwdec_z_vystupu(t: &str) -> Option<String> {
         (Some(h), None) => Some(h),
         (None, None) => None,
     }
+}
+
+/// F8 (A7): riadky `[lyra-mpv] … ao: zvuk: …` z výstupu aplikácie – výstup zvuku našej knižnice LÝRA (zariadenie,
+/// frekvencia, kanály alebo dôvod virtuálneho zvuku); bez opakovaní, najviac 6, každý najviac 200 znakov. Iné
+/// riadky aplikácie nie (R405).
+fn riadky_zvuku_lyra(t: &str) -> Vec<String> {
+    let mut von: Vec<String> = Vec::new();
+    for r in t.lines() {
+        let Some(z) = r.trim().strip_prefix("[lyra-mpv] ") else { continue };
+        if !z.contains(" ao: zvuk:") {
+            continue;
+        }
+        let z: String = z.chars().take(200).collect();
+        if !von.contains(&z) {
+            von.push(z);
+        }
+        if von.len() >= 6 {
+            break;
+        }
+    }
+    von
 }
 
 /// F7 (2): počty riadkov výstupu aplikácie so slovami o dekodéri a čakaní (bez veľkých písmen) – len čísla.
@@ -4956,6 +5001,19 @@ mod skusky {
             vyber_zo_zaznamu("a\nweston: ../libweston/x.c:12: f: Assertion `y' failed.\nb\nc\nd\n", 1),
             "5 riadkov: weston: ../libweston/x.c:12: f: Assertion `y' failed. | … | d"
         );
+        // F8: riadky zvuku LÝRA z výstupu aplikácie, iné nie
+        let v = "app: tajne\n[lyra-mpv] info ao: zvuk: ALSA pcmC0D0p (vc4hdmi), 48000 Hz, 2 kan.\n[lyra-mpv] info vd: nieco\n  [lyra-mpv] info ao: zvuk: ALSA pcmC0D0p (vc4hdmi), 48000 Hz, 2 kan.\n[lyra-mpv] error ao: zvuk: zápis zvuku zlyhal (EIO) – ďalej bez zvuku\n";
+        assert_eq!(
+            riadky_zvuku_lyra(v),
+            [
+                "info ao: zvuk: ALSA pcmC0D0p (vc4hdmi), 48000 Hz, 2 kan.",
+                "error ao: zvuk: zápis zvuku zlyhal (EIO) – ďalej bez zvuku"
+            ]
+        );
+        assert!(riadky_zvuku_lyra("app: zvuk: nič\n").is_empty());
+        assert!(je_sledovane_zariadenie("video10") && je_sledovane_zariadenie("snd/pcmC0D0p"));
+        assert!(!je_sledovane_zariadenie("snd/pcmC0D0c") && !je_sledovane_zariadenie("snd/controlC0"));
+        assert!(!je_sledovane_zariadenie("video") && !je_sledovane_zariadenie("dri/card0"));
         // (2) počty vo výstupe aplikácie
         assert_eq!(
             pocty_vo_vystupe(
