@@ -52,9 +52,10 @@ dekodérov AAC sa nečíta. Len štandardná knižnica Pythonu (aj FFT na zarovn
   ako u FFmpeg (konvencia vzorov ISO – s oneskorením kodéra alebo bez neho – sa tak zmeria, nehádže sa).
 
 **Sada**: 1, 2 a 6 kanálov pri 7,35–96 kHz (všetkých 13 frekvencií kodéra) v ADTS; nástroje (krátke okná pri
-8/44,1/48/96 kHz, TNS, PNS, intensity, M/S, kodéry fast/twoloop/ANMR, PCE pri 2.1/6.1/5.1, konfigurácie 3.0, 4.0,
+8/44,1/48/96 kHz, TNS, PNS, intensity, M/S, kodéry fast a twoloop, PCE pri 2.1/6.1/5.1, konfigurácie 3.0, 4.0,
 5.0, 7.1, ADTS MPEG-2, nízky a vysoký tok, ticho, prebudenie nad ±1,0); kontajnery ADTS, M4A, MPEG-TS s ADTS,
-MPEG-TS s LATM, LOAS/LATM (StreamMuxConfig každých 20 rámcov aj v každom); informatívne Main a LTP (mimo AAC-LC).
+MPEG-TS s LATM, LOAS/LATM (StreamMuxConfig každých 20 rámcov aj v každom). Kodér ANMR a informatívne Main a LTP
+(mimo AAC-LC) len vtedy, ak ich kodér ešte má – FFmpeg 6.1 áno, FFmpeg 8.0 (Ubuntu 26.04 v CI) už nie (⏭).
 
 Použitie: `over_aac.py <aac_pcm | -> <pracovný adresár> [--iso <adresár tokov>] [--media <media_mpa>]`
 Návratový kód 0 = všetko sedí alebo sa preskočilo; 1 = nezhoda alebo chyba rozhodcu. Výstup je Markdown pre súhrn CI.
@@ -666,7 +667,8 @@ def nastroje_kodera(riadky):
     print("| nástroj | voľba v kodéri | tok s nástrojom sa líši od toku bez neho | pokrytie z aac_pcm (riadok s nástrojom) |")
     print("|---|---|---|---|")
     for meno, volba, s, bez, kluc in NASTROJE:
-        ma = "–" if volba is None else ("áno" if volba in pomoc else "nie")
+        hladaj = "anmr" if "ANMR" in meno else volba
+        ma = "–" if volba is None else ("áno" if hladaj in pomoc else "nie")
         rs, rb = z.get(s), z.get(bez) if bez else None
         if rs is None or "generovanie" in rs:
             ucinok = "tok sa nevytvoril" + (f" ({rs['generovanie'][:80]})" if rs else "")

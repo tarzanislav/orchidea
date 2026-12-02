@@ -39,10 +39,11 @@ MAX_ADRESAROV = 2500
 MAX_CAS = 300
 MAX_BAJTOV = 3 * 2 ** 30
 BLOK = 1 << 20
+KONECNA = {}
 
 
 def ziskaj(url, rozsah=None, hlava=False, timeout=40):
-    """GET/HEAD s 3 pokusmi → (stav | None, hlavičky, telo, chyba)."""
+    """GET/HEAD s 3 pokusmi → (stav | None, hlavičky, telo, chyba); konečná adresa po presmerovaní v KONECNA[url]."""
     h = dict(HLAVICKY)
     if rozsah:
         h["Range"] = f"bytes={rozsah[0]}-{rozsah[1]}"
@@ -51,6 +52,7 @@ def ziskaj(url, rozsah=None, hlava=False, timeout=40):
         try:
             req = urllib.request.Request(url, headers=h, method="HEAD" if hlava else "GET")
             with urllib.request.urlopen(req, timeout=timeout) as o:
+                KONECNA[url] = o.geturl()
                 return o.status, o.headers, b"" if hlava else o.read(), ""
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 404, 410, 416):
@@ -66,16 +68,29 @@ def ziskaj(url, rozsah=None, hlava=False, timeout=40):
 class Odkazy(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
-        self.odkazy = []
+        self.odkazy, self.titul, self._v_titule = [], "", False
 
     def handle_starttag(self, tag, attrs):
         if tag == "a":
             self.odkazy += [v for k, v in attrs if k == "href" and v]
+        self._v_titule = tag == "title"
+
+    def handle_data(self, data):
+        if self._v_titule:
+            self.titul += data.strip()
+
+    def handle_endtag(self, tag):
+        self._v_titule = False
+
+
+def rozbor(url, telo):
+    p = Odkazy()
+    p.feed(telo.decode("utf-8", "replace"))
+    return p
 
 
 def odkazy(url, telo):
-    p = Odkazy()
-    p.feed(telo.decode("utf-8", "replace"))
+    p = rozbor(url, telo)
     vysl = []
     for h in p.odkazy:
         if h.startswith(("?", "#", "mailto:", "javascript:")):
@@ -90,24 +105,39 @@ def meno(url):
     return urllib.parse.unquote(url.rstrip("/").rsplit("/", 1)[-1])
 
 
+def je_html(hl):
+    return "html" in (hl.get("Content-Type", "") if hl else "").lower()
+
+
 def prehladaj(koren, stat):
-    """Prehľadanie výpisu adresárov do šírky; vráti zoznam adries súborov pod koreňom."""
+    """Prehľadanie výpisu adresárov do šírky; vráti zoznam adries súborov pod koreňom. Odkaz bez lomky a bez
+    prípony môže byť adresár (niektoré servery lomku nepíšu) – rozhodne HEAD podľa typu obsahu."""
     fronta, videne, subory = [koren], {koren}, []
     while fronta and stat["adresarov"] < MAX_ADRESAROV and time.monotonic() < stat["koniec"]:
         url = fronta.pop(0)
+        if not url.endswith("/"):
+            stav, hl, _, chyba = ziskaj(url, hlava=True)
+            if stav != 200 or not je_html(hl):
+                subory.append(url)
+                continue
         stav, hl, telo, chyba = ziskaj(url)
         stat["adresarov"] += 1
+        konecna = KONECNA.get(url, url)
         if stav != 200:
             stat["chyby"].append(f"{url}: {stav or chyba}")
             continue
-        if "html" not in (hl.get("Content-Type", "") if hl else "").lower():
+        if not je_html(hl):
             subory.append(url.rstrip("/"))
             continue
-        for u in odkazy(url, telo):
+        if not konecna.startswith(koren.rstrip("/")):
+            stat["chyby"].append(f"{url}: presmerované na {konecna}")
+            continue
+        for u in odkazy(konecna, telo):
             if not u.startswith(koren) or u in videne:
                 continue
             videne.add(u)
-            (fronta if u.endswith("/") else subory).append(u)
+            bez_pripony = "." not in meno(u)
+            (fronta if u.endswith("/") or bez_pripony else subory).append(u)
     stat["nedokoncene"] = stat.get("nedokoncene", False) or bool(fronta)
     return subory
 
@@ -164,6 +194,18 @@ def bezpecna_cesta(cesta):
     return None if c.startswith("..") or os.path.isabs(c) else c
 
 
+def popis_stranky(url, stav, hl, telo, chyba):
+    """Na rozbor, čo server naozaj vracia: konečná adresa, typ, veľkosť, titul a ukážka odkazov."""
+    d = {"url": url, "stav": stav or chyba, "konecna": KONECNA.get(url, url),
+         "typ": (hl.get("Content-Type", "") if hl else ""), "bajtov": len(telo or b"")}
+    if stav == 200 and je_html(hl):
+        p = rozbor(url, telo)
+        d["titul"] = p.titul[:120]
+        d["odkazov"] = len(p.odkazy)
+        d["ukazka"] = list(dict.fromkeys(p.odkazy))[:25]
+    return d
+
+
 def mib(n):
     return f"{n / 2 ** 20:.1f} MiB"
 
@@ -178,8 +220,9 @@ def zapis_vystup(**hodnoty):
 def zoznam(cesta_zoznamu):
     stat = {"adresarov": 0, "chyby": [], "koniec": time.monotonic() + MAX_CAS}
     vysl = {"pas": None, "suvisiace": [], "korene": [], "subory": 0, "pripony": {}, "vyber": [], "archivy": []}
-    stav, _, telo, chyba = ziskaj(PAS)
+    stav, hl, telo, chyba = ziskaj(PAS)
     vysl["pas"] = stav or chyba
+    vysl["stranky"] = [popis_stranky(PAS, stav, hl, telo, chyba)]
     korene = list(KANDIDATI)
     if stav == 200:
         for u in odkazy(PAS, telo):
@@ -190,8 +233,9 @@ def zoznam(cesta_zoznamu):
                     korene.insert(0, u)
     subory = []
     for k in korene:
-        stav, _, _, chyba = ziskaj(k, hlava=True)
+        stav, hl, telo, chyba = ziskaj(k)
         vysl["korene"].append({"url": k, "stav": stav or chyba})
+        vysl["stranky"].append(popis_stranky(k, stav, hl, telo, chyba))
         if stav == 200:
             subory += [(k, u) for u in prehladaj(k, stat)]
     vysl["subory"] = len(subory)
@@ -268,6 +312,14 @@ def suhrn_zoznamu(v):
         print("```\n</details>")
     if v["chyby"]:
         print(f"- chyby prehľadávania ({len(v['chyby'])}): " + "; ".join(v["chyby"][:5]))
+    if v.get("stranky"):
+        print("\n<details><summary>čo vracia server (konečná adresa, typ, titul, ukážka odkazov)</summary>\n\n```")
+        for d in v["stranky"]:
+            print(f"{d['url']}\n  stav {d['stav']}, konečná {d['konecna']}, {d['typ']}, {d['bajtov']} B"
+                  + (f", titul „{d.get('titul', '')}“, odkazov {d.get('odkazov', 0)}" if "odkazov" in d else ""))
+            for o in d.get("ukazka", []):
+                print(f"    {o[:150]}")
+        print("```\n</details>")
 
 
 def stiahni(cesta_zoznamu, ciel):
