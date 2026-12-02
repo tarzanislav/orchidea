@@ -381,6 +381,17 @@ jobs:
             cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
             cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
           fi
+          # R428: knižnice prehrávača LÝRA pre hybrid (Debian 13 arm64, glibc) – natívne na tomto bežci ARM64, z toho
+          # istého commitu ako KLÍČ; v systéme krabičky stačí prehravac=lyra|sledovanie v HYBRID.TXT (nič na nosič)
+          ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)" cargo build --locked --release -p lyra-mpv -p lyra-sledovanie
+          mkdir -p "$b/usr/lib/orchidea/lyra"
+          cp target/release/libmpv.so "$b/usr/lib/orchidea/lyra/libmpv.so.2"
+          cp target/release/libmpv_sledovanie.so "$b/usr/lib/orchidea/lyra/sledovanie.so.2"
+          for k in "$b"/usr/lib/orchidea/lyra/*.so.2; do
+            readelf -h "$k" | grep -qE 'Machine:.*AArch64' || { echo "::error::$k nie je AArch64"; exit 1; }
+            readelf -d "$k" | grep -qE 'SONAME.*\[libmpv\.so\.2\]' || { echo "::error::$k nemá soname libmpv.so.2"; exit 1; }
+          done
+          strings "$b/usr/lib/orchidea/lyra/libmpv.so.2" | grep -m1 'ORCHIDEA-LYRA-VERZIA: ' | tee -a "$GITHUB_STEP_SUMMARY"
           cargo run --locked --release -q -p sklenik-zberac -- --balik "$b" klic aarch64 "${GITHUB_SHA::7}" "$(git show -s --format=%ct HEAD)" > /tmp/popis.txt
           { echo "### Balík aktualizácie klic-aarch64 (R264) – ${GITHUB_SHA::7}"; echo '```'; cat /tmp/popis.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

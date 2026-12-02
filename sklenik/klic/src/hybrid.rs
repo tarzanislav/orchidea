@@ -55,6 +55,10 @@
 //! - **R423** v hybride len virtuálne vstupy: KLÍČ vytvorí klávesnicu a myš uinput (aj pre CEC), fyzické
 //!   klávesnice, myši a IR chytí výhradne (EVIOCGRAB) a ich udalosti do nej prepošle (inotify na `/dev/input` –
 //!   aj zariadenia zapojené za behu); /dev a databáza udev hybridu majú len virtuálne zariadenie.
+//! - **R428** knižnice R426/R427 nesie aj balík aktualizácie KLÍČA (`/usr/lib/orchidea/lyra/libmpv.so.2`,
+//!   `sledovanie.so.2` – zostavené z toho istého commitu ako KLÍČ): stačí riadok `prehravac=` v `HYBRID.TXT`,
+//!   vlastník nič nekopíruje. Prednosť má kópia v systéme krabičky (vždy čerstvá), súbor na nosiči len keď v
+//!   systéme chýba (starší KLÍČ z karty).
 //! - **R427** `prehravac=sledovanie`: sledovacia libmpv (E1, D) ako R426, skutočná libmpv Debianu vo vrstve na
 //!   `lyra-debian/libmpv.so.2`, záznam mien volaní po konci na nosič (`HYBRID/sledovanie-libmpv.txt`).
 //! - **R426** knižnica prehrávača: `prehravac=lyra` → vrstva navrchu s `HYBRID/lyra/libmpv.so.2` (náš kód, F8) pod
@@ -2745,6 +2749,22 @@ struct VrstvaLyra {
 
 /// R427: sledovacia libmpv na nosiči (E1 – vlákno D, artefakt CI `lyra-sledovanie-aarch64`).
 pub const SLEDOVANIE_NA_NOSICI: &str = "HYBRID/lyra/sledovanie.so.2";
+/// R428: knižnica LÝRA v systéme krabičky (balík aktualizácie KLÍČA, `.github/workflows/sklenik.yml`).
+pub const LYRA_V_SYSTEME: &str = "/usr/lib/orchidea/lyra/libmpv.so.2";
+/// R428: sledovacia libmpv v systéme krabičky.
+pub const SLEDOVANIE_V_SYSTEME: &str = "/usr/lib/orchidea/lyra/sledovanie.so.2";
+
+/// R428: ktorú knižnicu prehrávača použiť – kópiu v systéme krabičky (z toho istého zostavenia ako KLÍČ), inak
+/// súbor na nosiči; (cesta, odkiaľ – pre riadok na obrazovke). `None` = nie je ani jedna (použije sa Debian).
+fn vyber_kniznicu_lyra(v_systeme: &Path, na_nosici: &Path) -> Option<(PathBuf, &'static str)> {
+    if v_systeme.is_file() {
+        Some((v_systeme.to_path_buf(), "zo systému krabičky"))
+    } else if na_nosici.is_file() {
+        Some((na_nosici.to_path_buf(), "z nosiča"))
+    } else {
+        None
+    }
+}
 /// R427: záznam sledovania v hybride (v `/run/user/1000`) a na nosiči (vedľa priečinka `lyra/`).
 const ZAZNAM_SLEDOVANIA: &str = "lyra-sledovanie.txt";
 const ZAZNAM_SLEDOVANIA_NA_NOSICI: &str = "sledovanie-libmpv.txt";
@@ -3856,18 +3876,26 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
     n.data_mb = None;
     let doplnky = Path::new(NOSIC).join(DOPLNKY_NA_NOSICI);
     n.doplnky = doplnky.is_dir().then_some(doplnky);
-    // R426, R427: prehravac=lyra|sledovanie – knižnica z nosiča; keď chýba, Debian (spúšťač to oznámi riadkom
-    // prehrávača)
+    // R426, R427, R428: prehravac=lyra|sledovanie – knižnica zo systému krabičky, inak z nosiča; keď nie je ani
+    // jedna, Debian (spúšťač to oznámi riadkom prehrávača)
     if let Some(rel) = n.lyra.take() {
-        let l = Path::new(NOSIC).join(&rel);
-        if l.is_file() {
-            n.lyra = Some(l);
-        } else {
-            hlas_priebeh(
-                priebeh,
-                format!("hybrid: POZOR – prehravac=…, ale chýba {} – použije sa Debian", rel.display()),
-            );
-            n.sledovanie = false;
+        let v_systeme = Path::new(if n.sledovanie { SLEDOVANIE_V_SYSTEME } else { LYRA_V_SYSTEME });
+        match vyber_kniznicu_lyra(v_systeme, &Path::new(NOSIC).join(&rel)) {
+            Some((l, odkial)) => {
+                hlas_priebeh(priebeh, format!("hybrid: knižnica prehrávača {odkial}"));
+                n.lyra = Some(l);
+            }
+            None => {
+                hlas_priebeh(
+                    priebeh,
+                    format!(
+                        "hybrid: POZOR – prehravac=…, ale knižnica nie je v systéme krabičky ani na nosiči ({}) – \
+                         použije sa Debian",
+                        rel.display()
+                    ),
+                );
+                n.sledovanie = false;
+            }
         }
     }
     Ok(Some(n))
@@ -4797,6 +4825,16 @@ mod skusky {
         assert_eq!(n.lyra.as_deref(), Some(Path::new(SLEDOVANIE_NA_NOSICI)));
         assert_eq!(Nastavenie::z_textu(&n.do_textu().unwrap()).unwrap(), n);
         assert!(!nastavenie_z_hybrid_txt("program=/a\nprehravac=lyra\n").unwrap().sledovanie);
+        // R428: kópia v systéme krabičky má prednosť pred nosičom
+        let d = std::env::temp_dir().join(format!("r428-{}", std::process::id()));
+        let (sys, nos) = (d.join("system.so.2"), d.join("nosic.so.2"));
+        let _ = fs::create_dir_all(&d);
+        assert_eq!(vyber_kniznicu_lyra(&sys, &nos), None);
+        fs::write(&nos, b"n").unwrap();
+        assert_eq!(vyber_kniznicu_lyra(&sys, &nos), Some((nos.clone(), "z nosiča")));
+        fs::write(&sys, b"s").unwrap();
+        assert_eq!(vyber_kniznicu_lyra(&sys, &nos), Some((sys.clone(), "zo systému krabičky")));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
