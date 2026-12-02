@@ -1,0 +1,245 @@
+//! **Konfigurácia dekodéra** – `AudioSpecificConfig` (MP4 `esds`, Matroska `CodecPrivate`, LATM) a hlavička ADTS.
+//!
+//! Zdroje: N2203 (FCD 14496-3, 1998 – R-AAC-1) pre `AudioSpecificConfig` a `GASpecificConfig`; RFC 6416 §7.3
+//! a RFC 3640 (prenos v RTP, popis polí); signalizácia SBR a PS (HE-AAC – v N2203 ešte nie je) podľa
+//! verejných 3GPP TS 26.401/26.402 **[H – overiť]**. Hlavička ADTS je rovnaká ako v `media::ramce`.
+//!
+//! Typy objektov (audioObjectType): 1 Main, 2 LC, 3 SSR, 4 LTP, 5 SBR, 29 PS; dekodér zatiaľ cieli na LC (2),
+//! s SBR/PS (D4d, D4e) ako rozšírením LC.
+
+use crate::bity::Bity;
+use orchidea_jadro::{Chyba, Vysledok};
+
+/// Vzorkovacie frekvencie podľa indexu 0–12 (13–14 vyhradené, 15 = frekvencia zapísaná za indexom).
+pub const FREKVENCIE: [u32; 13] =
+    [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
+
+/// Typ objektu AAC Low Complexity.
+pub const AOT_LC: u8 = 2;
+/// Typ objektu SBR (HE-AAC v1, explicitná signalizácia).
+pub const AOT_SBR: u8 = 5;
+/// Typ objektu PS (HE-AAC v2, explicitná signalizácia).
+pub const AOT_PS: u8 = 29;
+
+/// Konfigurácia dekodéra AAC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KonfiguraciaAac {
+    /// typ objektu jadra (AAC-LC = 2; pri explicitnom SBR/PS typ pod nimi)
+    pub typ_objektu: u8,
+    /// index frekvencie jadra (15 = frekvencia mimo tabuľky)
+    pub index_frekvencie: u8,
+    /// vzorkovacia frekvencia jadra (Hz)
+    pub frekvencia: u32,
+    /// channelConfiguration (0 = rozloženie v `program_config_element`)
+    pub konfiguracia_kanalov: u8,
+    /// `frameLengthFlag`: 960 namiesto 1024 vzoriek v rámci
+    pub ramec_960: bool,
+    /// SBR: `Some(výstupná frekvencia)` pri explicitnej alebo spätne kompatibilnej signalizácii
+    pub sbr: Option<u32>,
+    /// PS signalizované
+    pub ps: bool,
+}
+
+impl KonfiguraciaAac {
+    /// Počet kanálov podľa channelConfiguration (1–7; 7 = 8 kanálov 7.1); 0 = PCE (zatiaľ neznáme).
+    pub fn kanalov(&self) -> Option<u8> {
+        match self.konfiguracia_kanalov {
+            1..=6 => Some(self.konfiguracia_kanalov),
+            7 => Some(8),
+            _ => None,
+        }
+    }
+
+    /// Vzoriek na kanál v rámci jadra (1024 alebo 960).
+    pub fn vzoriek_ramca(&self) -> usize {
+        if self.ramec_960 { 960 } else { 1024 }
+    }
+
+    /// Z hlavičky ADTS (aspoň 7 bajtov): profil + 1 = typ objektu (ADTS nesie len Main, LC, SSR, LTP).
+    pub fn z_adts(h: &[u8]) -> Vysledok<KonfiguraciaAac> {
+        if h.len() < 7 || h[0] != 0xFF || h[1] & 0xF6 != 0xF0 {
+            return Err(Chyba::PoskodeneData("ADTS: chýba synchronizácia".into()));
+        }
+        let profil = h[2] >> 6;
+        let index = (h[2] >> 2) & 0xF;
+        let kanaly = ((h[2] & 1) << 2) | (h[3] >> 6);
+        let frekvencia = *FREKVENCIE
+            .get(index as usize)
+            .ok_or_else(|| Chyba::PoskodeneData(format!("ADTS: index frekvencie {index}")))?;
+        Ok(KonfiguraciaAac {
+            typ_objektu: profil + 1,
+            index_frekvencie: index,
+            frekvencia,
+            konfiguracia_kanalov: kanaly,
+            ramec_960: false,
+            sbr: None,
+            ps: false,
+        })
+    }
+
+    /// `AudioSpecificConfig`.
+    pub fn z_asc(d: &[u8]) -> Vysledok<KonfiguraciaAac> {
+        let mut b = Bity::nove(d);
+        let mut typ = typ_objektu(&mut b)?;
+        let (index, frekvencia) = citaj_frekvenciu(&mut b)?;
+        let konfiguracia_kanalov = b.citaj(4)? as u8;
+        let mut sbr = None;
+        let mut ps = false;
+        if typ == AOT_SBR || typ == AOT_PS {
+            // explicitná signalizácia (hierarchická): frekvencia výstupu SBR, potom typ jadra
+            ps = typ == AOT_PS;
+            sbr = Some(citaj_frekvenciu(&mut b)?.1);
+            typ = typ_objektu(&mut b)?;
+        }
+        let mut k = KonfiguraciaAac {
+            typ_objektu: typ,
+            index_frekvencie: index,
+            frekvencia,
+            konfiguracia_kanalov,
+            ramec_960: false,
+            sbr,
+            ps,
+        };
+        match typ {
+            1..=4 | 6 | 7 | 17 | 19..=23 => {
+                // GASpecificConfig
+                k.ramec_960 = b.bit()?;
+                if b.bit()? {
+                    b.preskoc(14)?; // coreCoderDelay
+                }
+                let rozsirenie = b.bit()?;
+                if konfiguracia_kanalov == 0 {
+                    return Err(Chyba::Chybajuce(
+                        "AAC: rozloženie kanálov v program_config_element (D4b-1, syntax N2203) zatiaľ nie"
+                            .into(),
+                    ));
+                }
+                if typ == 6 || typ == 20 {
+                    b.preskoc(3)?; // layerNr
+                }
+                if rozsirenie {
+                    if typ == 22 {
+                        b.preskoc(16)?;
+                    }
+                    if matches!(typ, 17 | 19 | 20 | 23) {
+                        b.preskoc(3)?;
+                    }
+                    b.preskoc(1)?; // extensionFlag3
+                }
+            }
+            t => return Err(Chyba::MimoRozsahu(format!("AAC: typ objektu {t} nie je AAC (GA)"))),
+        }
+        if matches!(typ, 17 | 19..=27 | 39) {
+            b.preskoc(2)?; // epConfig
+        }
+        // spätne kompatibilná signalizácia SBR/PS za konfiguráciou jadra (syncExtensionType 0x2B7, 0x548) [H]
+        if sbr.is_none() && b.zostava() >= 16 && b.pozri(11)? == 0x2B7 {
+            b.preskoc(11)?;
+            if typ_objektu(&mut b)? == AOT_SBR && b.bit()? {
+                k.sbr = Some(citaj_frekvenciu(&mut b)?.1);
+                if b.zostava() >= 12 && b.citaj(11)? == 0x548 {
+                    k.ps = b.bit()?;
+                }
+            }
+        }
+        Ok(k)
+    }
+}
+
+/// `GetAudioObjectType()`: 5 bitov, 31 = 32 + ďalších 6 bitov.
+fn typ_objektu(b: &mut Bity) -> Vysledok<u8> {
+    let t = b.citaj(5)? as u8;
+    Ok(if t == 31 { 32 + b.citaj(6)? as u8 } else { t })
+}
+
+/// Index frekvencie a frekvencia (index 15 = 24-bitová frekvencia za ním).
+fn citaj_frekvenciu(b: &mut Bity) -> Vysledok<(u8, u32)> {
+    let i = b.citaj(4)? as u8;
+    let f = match i {
+        15 => b.citaj(24)?,
+        13 | 14 => return Err(Chyba::PoskodeneData(format!("AAC: vyhradený index frekvencie {i}"))),
+        _ => FREKVENCIE[i as usize],
+    };
+    if f == 0 {
+        return Err(Chyba::PoskodeneData("AAC: frekvencia 0".into()));
+    }
+    Ok((i, f))
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// Zapisovač bitov pre skúšky.
+    fn bity(polia: &[(u32, u32)]) -> Vec<u8> {
+        let mut v = Vec::new();
+        let mut n = 0usize;
+        for &(hodnota, sirka) in polia {
+            for i in (0..sirka).rev() {
+                if n.is_multiple_of(8) {
+                    v.push(0);
+                }
+                *v.last_mut().unwrap() |= (((hodnota >> i) & 1) as u8) << (7 - n % 8);
+                n += 1;
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn asc_lc_stereo_44k() {
+        // 0x12 0x10: LC, 44,1 kHz, 2 kanály, GASpecificConfig 000 (RFC 6416, príklady konfigurácie)
+        let k = KonfiguraciaAac::z_asc(&[0x12, 0x10]).unwrap();
+        assert_eq!((k.typ_objektu, k.frekvencia, k.kanalov(), k.vzoriek_ramca()), (2, 44_100, Some(2), 1024));
+        assert_eq!((k.sbr, k.ps), (None, false));
+        let k = KonfiguraciaAac::z_asc(&bity(&[(2, 5), (3, 4), (1, 4), (1, 1), (0, 1), (0, 1)])).unwrap();
+        assert_eq!((k.frekvencia, k.kanalov(), k.vzoriek_ramca()), (48_000, Some(1), 960));
+        let k = KonfiguraciaAac::z_asc(&bity(&[(2, 5), (15, 4), (37_800, 24), (7, 4), (0, 3)])).unwrap();
+        assert_eq!((k.index_frekvencie, k.frekvencia, k.kanalov()), (15, 37_800, Some(8)));
+    }
+
+    #[test]
+    fn asc_he_aac() {
+        // explicitná: SBR (5), jadro 24 kHz stereo, výstup 48 kHz, jadro LC
+        let k = KonfiguraciaAac::z_asc(&bity(&[(5, 5), (6, 4), (2, 4), (3, 4), (2, 5), (0, 3)])).unwrap();
+        assert_eq!((k.typ_objektu, k.frekvencia, k.sbr, k.ps), (2, 24_000, Some(48_000), false));
+        let k = KonfiguraciaAac::z_asc(&bity(&[(29, 5), (6, 4), (1, 4), (3, 4), (2, 5), (0, 3)])).unwrap();
+        assert_eq!((k.kanalov(), k.sbr, k.ps), (Some(1), Some(48_000), true));
+        // spätne kompatibilná: LC 22,05 kHz + 0x2B7, SBR, 44,1 kHz, 0x548, PS
+        let k = KonfiguraciaAac::z_asc(&bity(&[
+            (2, 5),
+            (7, 4),
+            (2, 4),
+            (0, 3),
+            (0x2B7, 11),
+            (5, 5),
+            (1, 1),
+            (4, 4),
+            (0x548, 11),
+            (1, 1),
+        ]))
+        .unwrap();
+        assert_eq!((k.typ_objektu, k.frekvencia, k.sbr, k.ps), (2, 22_050, Some(44_100), true));
+    }
+
+    #[test]
+    fn asc_chyby_a_adts() {
+        assert!(KonfiguraciaAac::z_asc(&[0x12]).is_err(), "krátke");
+        assert!(
+            KonfiguraciaAac::z_asc(&bity(&[(2, 5), (13, 4), (2, 4), (0, 3)])).is_err(),
+            "vyhradený index"
+        );
+        assert!(matches!(
+            KonfiguraciaAac::z_asc(&bity(&[(2, 5), (4, 4), (0, 4), (0, 3), (0, 8)])),
+            Err(Chyba::Chybajuce(_))
+        ));
+        assert!(matches!(
+            KonfiguraciaAac::z_asc(&bity(&[(8, 5), (4, 4), (2, 4), (0, 3)])),
+            Err(Chyba::MimoRozsahu(_))
+        ));
+        // ADTS: MPEG-4, LC, 48 kHz, 2 kanály
+        let k = KonfiguraciaAac::z_adts(&[0xFF, 0xF1, 0x4C, 0x80, 0x2E, 0x7F, 0xFC]).unwrap();
+        assert_eq!((k.typ_objektu, k.frekvencia, k.kanalov()), (2, 48_000, Some(2)));
+        assert!(KonfiguraciaAac::z_adts(&[0xFF, 0xF1, 0x4C]).is_err());
+    }
+}
