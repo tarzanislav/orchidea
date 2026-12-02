@@ -19,6 +19,10 @@ pub mod obraz;
 pub mod odblokovanie;
 #[path = "sao.rs"]
 pub mod sao;
+#[cfg(target_arch = "aarch64")]
+#[path = "neon16.rs"]
+mod simd;
+#[cfg(not(target_arch = "aarch64"))]
 #[path = "simd_skalarne.rs"]
 mod simd;
 #[path = "syntax.rs"]

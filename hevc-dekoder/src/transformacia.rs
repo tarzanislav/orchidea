@@ -266,8 +266,9 @@ pub fn rekonstruuj(
     ciel: &mut [Vzorka],
     krok: usize,
 ) {
-    // 8 bitov s transformáciou: jadro SIMD (NEON na aarch64) po spätnom kvantovaní
-    if super::simd::MA_TRANSFORMACIU && p.bitova_hlbka == 8 && !p.obchadzanie && !p.preskocenie {
+    // hĺbka s jadrom SIMD (NEON na aarch64: 8 bitov v `b8`, 10 bitov v `b16`) s transformáciou: jadro po
+    // spätnom kvantovaní
+    if super::simd::HLBKA_TRANSFORMACIE == p.bitova_hlbka && !p.obchadzanie && !p.preskocenie {
         kvantuj_spat(koef, 1 << p.log2_n, max_x, max_y, p);
         let dst = p.log2_n == 2 && p.jas && p.intra;
         super::simd::rekonstruuj_tb(koef, p.log2_n, dst, max_x, max_y, ciel, krok);
@@ -305,6 +306,28 @@ pub(crate) fn rekonstruuj_tb_skalarne(
         3 => transformuj::<8>(d, max_x, max_y, false, 12, zapis),
         4 => transformuj::<16>(d, max_x, max_y, false, 12, zapis),
         _ => transformuj::<32>(d, max_x, max_y, false, 12, zapis),
+    }
+}
+
+/// Skalárny vzor spoločného jadra NEON pre ľubovoľnú hĺbku: spätná DCT alebo DST 4 × 4 už spätne kvantovaných
+/// koeficientov s bdShift = 20 − `bitova_hlbka`; rezíduá riadkov odovzdá `zapis` (skúška
+/// `neon_transformacia`).
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) fn transformuj_skalarne(
+    d: &[i16],
+    log2_n: u32,
+    dst: bool,
+    max_x: usize,
+    max_y: usize,
+    bitova_hlbka: u32,
+    zapis: impl FnMut(usize, &[i32]),
+) {
+    let posun = 20 - bitova_hlbka;
+    match log2_n {
+        2 => transformuj::<4>(d, max_x, max_y, dst, posun, zapis),
+        3 => transformuj::<8>(d, max_x, max_y, false, posun, zapis),
+        4 => transformuj::<16>(d, max_x, max_y, false, posun, zapis),
+        _ => transformuj::<32>(d, max_x, max_y, false, posun, zapis),
     }
 }
 

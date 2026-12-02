@@ -137,8 +137,8 @@ pub fn odblokuj_jas(
     false
 }
 
-/// Jadro spätnej transformácie a rekonštrukcie tu nie je – `transformacia` počíta skalárne.
-pub const MA_TRANSFORMACIU: bool = false;
+/// Jadro spätnej transformácie a rekonštrukcie tu nie je pre žiadnu hĺbku – `transformacia` počíta skalárne.
+pub const HLBKA_TRANSFORMACIE: u32 = 0;
 
 #[inline]
 pub fn rekonstruuj_tb(
@@ -150,7 +150,7 @@ pub fn rekonstruuj_tb(
     _ciel: &mut [Vzorka],
     _krok: usize,
 ) {
-    unreachable!("HEVC: jadro transformácie bez SIMD sa nevolá (MA_TRANSFORMACIU = false)");
+    unreachable!("HEVC: jadro transformácie bez SIMD sa nevolá (HLBKA_TRANSFORMACIE = 0)");
 }
 
 /// Prednačítanie riadkov referencie: spoločné pre 8 aj 10 bitov (`crate::prednacitanie`; na aarch64 PRFM aj
