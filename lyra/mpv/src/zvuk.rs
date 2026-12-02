@@ -321,8 +321,10 @@ impl SkutocnyZvuk {
         t.saturating_sub(t0) > z0 + 1_000_000_000
     }
 
-    /// Pauza (A8). `false` = ovládač pauzu nevie – volajúci po pokračovaní posunie na to isté miesto (ako KLÍČ).
-    /// Zariadenie, ktoré ešte nehrá (menej ako perióda) alebo už dohralo, netreba zastavovať.
+    /// Pauza (A8). `false` = ovládač pauzu nevie – volajúci po pokračovaní posunie na to isté miesto (ako KLÍČ);
+    /// nezahraté rámce sa vtedy hneď zahodia, aby zvuk stíchol pri stlačení pauzy (inak by dohral buffer a po
+    /// pokračovaní by sa jeho kúsok zopakoval). Zariadenie, ktoré ešte nehrá (menej ako perióda) alebo už dohralo,
+    /// netreba zastavovať.
     pub(crate) fn pauza(&mut self, zapni: bool) -> bool {
         if !zapni {
             if std::mem::take(&mut self.pauznute) {
@@ -335,6 +337,9 @@ impl SkutocnyZvuk {
             return true;
         }
         self.pauznute = self.z.pauza(true);
+        if !self.pauznute {
+            self.reset();
+        }
         self.pauznute
     }
 
@@ -896,6 +901,11 @@ mod skusky {
         let mut b = zvuk(false);
         b.dopln(&mut Zdroj::novy(30), false, false, 1.0).unwrap();
         assert!(!b.pauza(true));
+        assert_eq!(
+            b.z.oneskorenie(),
+            Some(0),
+            "bez pauzy ovládača sa nezahraté rámce zahodia – zvuk stíchne"
+        );
         // posun: zariadenie prázdne, nový začiatok z prvého bloku po posune
         z.reset();
         assert!(!z.zacal());
