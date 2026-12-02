@@ -11,8 +11,13 @@
 //! Rovnaké ako v [`banka`](crate::banka): dlhé okno má 1024 koeficientov; pri EIGHT_SHORT je okno `w`
 //! v `spektrum[128·w … 128·w + 127]` (poradie po oknách – syntax ho vráti z prekladania v toku).
 //! Okná sa delia na **skupiny** ([`SkupinyOkien`]); údaje o pásmach (kniha, škálovací faktor, maska M/S) sú
-//! v plochom poli `[skupina · max_sfb + pásmo]`. Pásmo `sfb` skupiny `g` tvoria v každom okne skupiny
-//! koeficienty `hranice[sfb] … hranice[sfb + 1] − 1`. Nad `max_sfb` je spektrum nulové.
+//! v plochom poli `[skupina · krok + pásmo]` – `krok` je `max_sfb` alebo pevná šírka poľa syntaxe (napr. 51
+//! pre polia `8 × 51`, [`Rozlozenie::s_krokom`]). Pásmo `sfb` skupiny `g` tvoria v každom okne skupiny
+//! koeficienty `swb_offset[sfb] … swb_offset[sfb + 1] − 1`. Nad `max_sfb` je spektrum nulové.
+//!
+//! **Zo syntaxe** (prúd D, #20 7348032076): `Rozlozenie::nove(SkupinyOkien::pre_sekvenciu(sekvencia,
+//! dĺžky skupín)?, swb_offset, max_sfb)?.s_krokom(51)?`, knihy a škálovacie faktory `8 × 51` →
+//! [`pasma_z_knih`], kvanty `[i32; 1024]` po oknách → [`inverzne_kvantuj`].
 //!
 //! # Poradie krokov dekodéra (jeden rámec) \[H\]
 //! 1. [`inverzne_kvantuj`] – každý kanál (pásma šumu a intenzity ostanú nulové),
@@ -59,7 +64,7 @@ pub use stereo::{MsMaska, intenzitne_stereo, ms_stereo, stereo};
 pub use sum::{GeneratorSumu, POSUN_SUMU, dopln_sum, dopln_sum_par};
 pub use tns::{FilterTns, LimityTns, OknoTns, tns};
 
-use crate::banka::{DLZKA_RAMCA, KRATKE_OKNO, POCET_KRATKYCH};
+use crate::banka::{DLZKA_RAMCA, KRATKE_OKNO, POCET_KRATKYCH, SekvenciaOkien};
 use core::fmt;
 use core::ops::Range;
 use orchidea_jadro::matematika;
@@ -79,7 +84,16 @@ pub enum ChybaSpektra {
     ZleHranice,
     /// Dĺžky skupín okien nie sú 1 + … = 8 (krátke okná).
     ZleSkupiny,
-    /// Pole údajov o pásmach je kratšie, ako treba (`skupiny × max_sfb`, alebo počet okien TNS).
+    /// `max_sfb` je väčšie ako počet pásiem tabuľky alebo krok poľa je menší ako `max_sfb`.
+    ZleMaxSfb {
+        /// `max_sfb` z toku.
+        max_sfb: usize,
+        /// Počet pásiem tabuľky (`num_swb`) alebo krok poľa.
+        hranica: usize,
+    },
+    /// Rezervovaná kniha (12) alebo číslo knihy nad 15.
+    ZlaKniha(u8),
+    /// Pole údajov o pásmach je kratšie, ako treba (`(skupiny − 1) · krok + max_sfb`, alebo počet okien TNS).
     KratkePole {
         /// Potrebná dĺžka.
         ocakavane: usize,
@@ -110,6 +124,10 @@ impl fmt::Display for ChybaSpektra {
         match self {
             ChybaSpektra::ZleHranice => write!(f, "AAC: zlé hranice pásiem"),
             ChybaSpektra::ZleSkupiny => write!(f, "AAC: zlé skupiny okien"),
+            ChybaSpektra::ZleMaxSfb { max_sfb, hranica } => {
+                write!(f, "AAC: max_sfb {max_sfb} je nad {hranica}")
+            }
+            ChybaSpektra::ZlaKniha(k) => write!(f, "AAC: rezervovaná kniha {k}"),
             ChybaSpektra::KratkePole { ocakavane, skutocne } => {
                 write!(f, "AAC: krátke pole údajov ({skutocne} namiesto {ocakavane})")
             }
@@ -160,6 +178,16 @@ impl SkupinyOkien {
         Ok(s)
     }
 
+    /// Podľa sekvencie okien: EIGHT_SHORT → [`SkupinyOkien::kratke`] s `dlzky`, inak
+    /// [`SkupinyOkien::dlhe`] (`dlzky` sa vtedy nečítajú).
+    pub fn pre_sekvenciu(sekvencia: SekvenciaOkien, dlzky: &[u8]) -> Result<SkupinyOkien, ChybaSpektra> {
+        if sekvencia == SekvenciaOkien::OsemKratkych {
+            SkupinyOkien::kratke(dlzky)
+        } else {
+            Ok(SkupinyOkien::dlhe())
+        }
+    }
+
     /// EIGHT_SHORT bez zoskupenia: 8 skupín po jednom okne.
     pub const fn osem_samostatnych() -> SkupinyOkien {
         SkupinyOkien { pocet: 8, dlzky: [1; POCET_KRATKYCH], kratke: true }
@@ -191,27 +219,46 @@ impl SkupinyOkien {
     }
 }
 
-/// Rozloženie spektra jedného kanála: skupiny okien a hranice kódovaných pásiem
-/// `hranice = swb_offset[0 ..= max_sfb]` (pre dlhé alebo krátke okno podľa skupín).
+/// Rozloženie spektra jedného kanála: skupiny okien, tabuľka `swb_offset` (pre dĺžku okna podľa skupín,
+/// `num_swb + 1` hodnôt), `max_sfb` a krok polí údajov o pásmach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rozlozenie<'a> {
     skupiny: SkupinyOkien,
-    hranice: &'a [u16],
+    tabulka: &'a [u16],
+    max_sfb: usize,
+    krok: usize,
 }
 
 impl<'a> Rozlozenie<'a> {
-    /// Overí hranice: aspoň jedna hodnota, neklesajú a posledná nepresahuje dĺžku okna.
-    pub fn nove(skupiny: SkupinyOkien, hranice: &'a [u16]) -> Result<Rozlozenie<'a>, ChybaSpektra> {
-        let posledna = *hranice.last().ok_or(ChybaSpektra::ZleHranice)?;
-        if hranice.windows(2).any(|d| d[1] < d[0]) || posledna as usize > skupiny.dlzka_okna() {
+    /// Overí tabuľku (aspoň jedna hodnota, neklesá, posledná nepresahuje dĺžku okna) a `max_sfb ≤ num_swb`.
+    /// Krok polí údajov je `max_sfb` (zmení ho [`Rozlozenie::s_krokom`]).
+    pub fn nove(
+        skupiny: SkupinyOkien,
+        swb_offset: &'a [u16],
+        max_sfb: usize,
+    ) -> Result<Rozlozenie<'a>, ChybaSpektra> {
+        let posledna = *swb_offset.last().ok_or(ChybaSpektra::ZleHranice)?;
+        if swb_offset.windows(2).any(|d| d[1] < d[0]) || posledna as usize > skupiny.dlzka_okna() {
             return Err(ChybaSpektra::ZleHranice);
         }
-        Ok(Rozlozenie { skupiny, hranice })
+        let num_swb = swb_offset.len() - 1;
+        if max_sfb > num_swb {
+            return Err(ChybaSpektra::ZleMaxSfb { max_sfb, hranica: num_swb });
+        }
+        Ok(Rozlozenie { skupiny, tabulka: swb_offset, max_sfb, krok: max_sfb })
     }
 
-    /// Dlhé okno s hranicami `swb_offset[0 ..= max_sfb]`.
-    pub fn dlhe(hranice: &'a [u16]) -> Result<Rozlozenie<'a>, ChybaSpektra> {
-        Rozlozenie::nove(SkupinyOkien::dlhe(), hranice)
+    /// Dlhé okno s tabuľkou `swb_offset` a `max_sfb`.
+    pub fn dlhe(swb_offset: &'a [u16], max_sfb: usize) -> Result<Rozlozenie<'a>, ChybaSpektra> {
+        Rozlozenie::nove(SkupinyOkien::dlhe(), swb_offset, max_sfb)
+    }
+
+    /// Polia údajov o pásmach majú krok `krok ≥ max_sfb` na skupinu (napr. 51 pri poliach `8 × 51`).
+    pub fn s_krokom(self, krok: usize) -> Result<Rozlozenie<'a>, ChybaSpektra> {
+        if krok < self.max_sfb {
+            return Err(ChybaSpektra::ZleMaxSfb { max_sfb: self.max_sfb, hranica: krok });
+        }
+        Ok(Rozlozenie { krok, ..self })
     }
 
     /// Skupiny okien.
@@ -219,19 +266,34 @@ impl<'a> Rozlozenie<'a> {
         self.skupiny
     }
 
-    /// Hranice kódovaných pásiem.
+    /// Hranice kódovaných pásiem `swb_offset[0 ..= max_sfb]`.
     pub fn hranice(&self) -> &'a [u16] {
-        self.hranice
+        &self.tabulka[..=self.max_sfb]
+    }
+
+    /// Celá tabuľka `swb_offset` (`num_swb + 1` hodnôt).
+    pub fn tabulka(&self) -> &'a [u16] {
+        self.tabulka
     }
 
     /// Počet kódovaných pásiem (`max_sfb`).
     pub fn pocet_pasiem(&self) -> usize {
-        self.hranice.len() - 1
+        self.max_sfb
     }
 
-    /// Dĺžka polí údajov o pásmach: `skupiny × max_sfb`.
+    /// Počet pásiem okna pri tejto vzorkovacej frekvencii (`num_swb`).
+    pub fn pocet_pasiem_okna(&self) -> usize {
+        self.tabulka.len() - 1
+    }
+
+    /// Krok polí údajov o pásmach (prvky na skupinu).
+    pub fn krok(&self) -> usize {
+        self.krok
+    }
+
+    /// Najmenšia dĺžka polí údajov o pásmach: `(skupiny − 1) · krok + max_sfb` (0 pri `max_sfb = 0`).
     pub fn pocet_udajov(&self) -> usize {
-        self.skupiny.pocet() * self.pocet_pasiem()
+        if self.max_sfb == 0 { 0 } else { (self.skupiny.pocet() - 1) * self.krok + self.max_sfb }
     }
 
     /// Overí, že pole údajov o pásmach má aspoň [`Rozlozenie::pocet_udajov`] prvkov.
@@ -240,22 +302,47 @@ impl<'a> Rozlozenie<'a> {
         if dlzka < ocakavane { Err(ChybaSpektra::KratkePole { ocakavane, skutocne: dlzka }) } else { Ok(()) }
     }
 
-    /// Prejde všetky pásma všetkých okien: `f(index údaju [g · max_sfb + sfb], rozsah koeficientov)`.
+    /// Index údaju pásma `sfb` skupiny `g`: `g · krok + sfb`.
+    pub fn index(&self, g: usize, sfb: usize) -> usize {
+        g * self.krok + sfb
+    }
+
+    /// Prejde všetky pásma všetkých okien: `f(index údaju, rozsah koeficientov)`.
     /// Poradie: skupina, okno v skupine, pásmo.
     pub(crate) fn pre_kazde(&self, mut f: impl FnMut(usize, Range<usize>)) {
-        let pasiem = self.pocet_pasiem();
         let dlzka = self.skupiny.dlzka_okna();
         let mut okno = 0;
         for (g, &n) in self.skupiny.dlzky().iter().enumerate() {
             for _ in 0..n {
                 let zaklad = okno * dlzka;
-                for (sfb, d) in self.hranice.windows(2).enumerate() {
-                    f(g * pasiem + sfb, zaklad + d[0] as usize..zaklad + d[1] as usize);
+                for (sfb, d) in self.hranice().windows(2).enumerate() {
+                    f(self.index(g, sfb), zaklad + d[0] as usize..zaklad + d[1] as usize);
                 }
                 okno += 1;
             }
         }
     }
+}
+
+/// Druhy pásiem z polí syntaxe: `knihy[i]` a `hodnoty[i]` (škálovací faktor, poloha intenzity alebo
+/// energia šumu) pre `i = g · krok + sfb`, `sfb < max_sfb` → `pasma[i]` ([`Pasmo::z_knihy`]). Ostatné
+/// prvky `pasma` sa nemenia. Chyba pri knihe 12 alebo nad 15 v kódovanom pásme.
+pub fn pasma_z_knih(
+    rozlozenie: &Rozlozenie<'_>,
+    knihy: &[u8],
+    hodnoty: &[i16],
+    pasma: &mut [Pasmo],
+) -> Result<(), ChybaSpektra> {
+    rozlozenie.over_dlzku(knihy.len())?;
+    rozlozenie.over_dlzku(hodnoty.len())?;
+    rozlozenie.over_dlzku(pasma.len())?;
+    for g in 0..rozlozenie.skupiny().pocet() {
+        for sfb in 0..rozlozenie.pocet_pasiem() {
+            let i = rozlozenie.index(g, sfb);
+            pasma[i] = Pasmo::z_knihy(knihy[i], hodnoty[i]).ok_or(ChybaSpektra::ZlaKniha(knihy[i]))?;
+        }
+    }
+    Ok(())
 }
 
 /// Druh pásma jedného kanála (z knihy v `section_data` a hodnoty z `scale_factor_data`).

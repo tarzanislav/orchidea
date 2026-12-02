@@ -53,8 +53,8 @@ fn main() {
     let realny_cas_ns = DLZKA_RAMCA as f64 / 48_000.0 * 1e9;
     let hd = hranice(1024);
     let hk = hranice(128);
-    let dlhe = Rozlozenie::dlhe(&hd).unwrap();
-    let kratke = Rozlozenie::nove(SkupinyOkien::kratke(&[3, 1, 4]).unwrap(), &hk).unwrap();
+    let dlhe = Rozlozenie::dlhe(&hd, hd.len() - 1).unwrap();
+    let kratke = Rozlozenie::nove(SkupinyOkien::kratke(&[3, 1, 4]).unwrap(), &hk, hk.len() - 1).unwrap();
 
     let mut q = [0i32; DLZKA_RAMCA];
     for v in q.iter_mut() {
@@ -91,8 +91,8 @@ fn main() {
     };
     let okno_dlhe = [jeden(filter(12, 40))];
     let okna_kratke = [jeden(filter(7, 18)); 8];
-    let num_swb_d = hd.len() - 1;
-    let num_swb_k = hk.len() - 1;
+    let num_swb_d = dlhe.pocet_pasiem_okna();
+    let num_swb_k = kratke.pocet_pasiem_okna();
 
     println!(
         "| AAC nástroje spektra (D4b-2) – {} | ns/rámec | rámcov/s | jadro na kanál 48 kHz |",
@@ -130,13 +130,13 @@ fn main() {
     riadok("PNS, celé spektrum šum", ns);
     let ns = meraj(ramcov, || {
         l.copy_from_slice(&l0);
-        tns(&mut l, &dlhe, num_swb_d, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
+        tns(&mut l, &dlhe, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
         black_box(&l);
     });
     riadok("TNS dlhé okno, rád 12, 1024 čiar (s obnovením vstupu)", ns);
     let ns = meraj(ramcov, || {
         l.copy_from_slice(&l0);
-        tns(&mut l, &kratke, num_swb_k, LimityTns::lc_kratke(num_swb_k as u16), &okna_kratke).unwrap();
+        tns(&mut l, &kratke, LimityTns::lc_kratke(num_swb_k as u16), &okna_kratke).unwrap();
         black_box(&l);
     });
     riadok("TNS 8 krátkych, rád 7 (s obnovením vstupu)", ns);
@@ -146,8 +146,8 @@ fn main() {
         dopln_sum_par(&mut l, &mut p, &dlhe, &pasma_d, &prave, MsMaska::Pasma(&ms), &mut gl, &mut gp)
             .unwrap();
         stereo(&mut l, &mut p, &dlhe, &pasma_d, &prave, MsMaska::Pasma(&ms)).unwrap();
-        tns(&mut l, &dlhe, num_swb_d, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
-        tns(&mut p, &dlhe, num_swb_d, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
+        tns(&mut l, &dlhe, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
+        tns(&mut p, &dlhe, LimityTns::lc_dlhe(num_swb_d as u16), &okno_dlhe).unwrap();
         black_box((&l, &p));
     });
     riadok("celý reťazec páru (2 × kvantizácia, PNS, stereo, 2 × TNS)", ns);

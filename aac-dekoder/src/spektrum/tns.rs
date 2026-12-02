@@ -211,13 +211,11 @@ pub fn lpc_filtra(
     Ok(rad)
 }
 
-/// TNS jedného kanála: `okna` má 1 prvok (dlhé okno) alebo 8 (EIGHT_SHORT, po oknách).
-/// `pocet_pasiem_okna` je `num_swb` (počet pásiem okna pri tejto vzorkovacej frekvencii) – odtiaľ idú
-/// úseky filtrov nadol \[H\]; `rozlozenie` dáva hranice do `max_sfb`.
+/// TNS jedného kanála: `okna` má 1 prvok (dlhé okno) alebo 8 (EIGHT_SHORT, po oknách). Úseky filtrov idú
+/// nadol od `num_swb` ([`Rozlozenie::pocet_pasiem_okna`]) \[H\], hranice sa berú do `max_sfb`.
 pub fn tns(
     spektrum: &mut [f32; DLZKA_RAMCA],
     rozlozenie: &Rozlozenie<'_>,
-    pocet_pasiem_okna: usize,
     limity: LimityTns,
     okna: &[OknoTns],
 ) -> Result<(), ChybaSpektra> {
@@ -236,7 +234,7 @@ pub fn tns(
             return Err(ChybaSpektra::TnsFiltrov(okno.pocet_filtrov));
         }
         let zaklad = w * dlzka_okna;
-        let mut spodok = pocet_pasiem_okna;
+        let mut spodok = rozlozenie.pocet_pasiem_okna();
         for filter in &okno.filtre[..pocet] {
             let vrch = spodok;
             spodok = vrch.saturating_sub(filter.dlzka as usize);

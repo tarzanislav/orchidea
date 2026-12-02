@@ -67,14 +67,36 @@ fn relativna_chyba(a: &[f32], b: &[f64]) -> f64 {
 
 #[test]
 fn rozlozenie_overi_hranice_a_skupiny() {
-    assert_eq!(Rozlozenie::dlhe(&[]), Err(ChybaSpektra::ZleHranice));
-    assert_eq!(Rozlozenie::dlhe(&[0, 8, 4]), Err(ChybaSpektra::ZleHranice));
-    assert_eq!(Rozlozenie::dlhe(&[0, 1025]), Err(ChybaSpektra::ZleHranice));
-    assert!(Rozlozenie::dlhe(&[0, 1024]).is_ok());
-    assert!(Rozlozenie::dlhe(&[0]).is_ok_and(|r| r.pocet_pasiem() == 0 && r.pocet_udajov() == 0));
+    assert_eq!(Rozlozenie::dlhe(&[], 0), Err(ChybaSpektra::ZleHranice));
+    assert_eq!(Rozlozenie::dlhe(&[0, 8, 4], 1), Err(ChybaSpektra::ZleHranice));
+    assert_eq!(Rozlozenie::dlhe(&[0, 1025], 1), Err(ChybaSpektra::ZleHranice));
+    assert!(Rozlozenie::dlhe(&[0, 1024], 1).is_ok());
+    assert!(Rozlozenie::dlhe(&[0], 0).is_ok_and(|r| r.pocet_pasiem() == 0 && r.pocet_udajov() == 0));
+    assert_eq!(Rozlozenie::dlhe(&[0, 4, 8], 3), Err(ChybaSpektra::ZleMaxSfb { max_sfb: 3, hranica: 2 }));
+    // celá tabuľka, max_sfb a krok polí syntaxe 8 × 51
+    let r = Rozlozenie::dlhe(&[0, 4, 8, 16], 2).unwrap();
+    assert_eq!(
+        (r.hranice(), r.tabulka(), r.pocet_pasiem(), r.pocet_pasiem_okna()),
+        (&[0, 4, 8][..], &[0, 4, 8, 16][..], 2, 3)
+    );
+    assert_eq!(r.s_krokom(1), Err(ChybaSpektra::ZleMaxSfb { max_sfb: 2, hranica: 1 }));
+    assert!(r.s_krokom(51).is_ok_and(|r| r.krok() == 51 && r.pocet_udajov() == 2 && r.index(0, 1) == 1));
     let kratke = SkupinyOkien::kratke(&[3, 1, 4]).unwrap();
-    assert_eq!(Rozlozenie::nove(kratke, &[0, 4, 129]), Err(ChybaSpektra::ZleHranice));
-    assert!(Rozlozenie::nove(kratke, &[0, 4, 128]).is_ok_and(|r| r.pocet_udajov() == 6));
+    assert_eq!(Rozlozenie::nove(kratke, &[0, 4, 129], 2), Err(ChybaSpektra::ZleHranice));
+    assert!(Rozlozenie::nove(kratke, &[0, 4, 128], 2).is_ok_and(|r| r.pocet_udajov() == 6));
+    let r = Rozlozenie::nove(kratke, &[0, 4, 128], 2).unwrap().s_krokom(51).unwrap();
+    assert_eq!((r.pocet_udajov(), r.index(2, 1)), (2 * 51 + 2, 103));
+    assert_eq!(
+        SkupinyOkien::pre_sekvenciu(crate::banka::SekvenciaOkien::OsemKratkych, &[3, 1, 4]),
+        Ok(kratke)
+    );
+    for s in [
+        crate::banka::SekvenciaOkien::LenDlhe,
+        crate::banka::SekvenciaOkien::DlheStart,
+        crate::banka::SekvenciaOkien::DlheStop,
+    ] {
+        assert_eq!(SkupinyOkien::pre_sekvenciu(s, &[]), Ok(SkupinyOkien::dlhe()));
+    }
     assert_eq!(SkupinyOkien::kratke(&[]), Err(ChybaSpektra::ZleSkupiny));
     assert_eq!(SkupinyOkien::kratke(&[4, 3]), Err(ChybaSpektra::ZleSkupiny));
     assert_eq!(SkupinyOkien::kratke(&[4, 0, 4]), Err(ChybaSpektra::ZleSkupiny));
@@ -94,7 +116,7 @@ fn pasma_pokryju_kazdy_koeficient_raz() {
         (SkupinyOkien::osem_samostatnych(), 128),
     ] {
         let h = hranice(dlzka);
-        let r = Rozlozenie::nove(skupiny, &h).unwrap();
+        let r = Rozlozenie::nove(skupiny, &h, h.len() - 1).unwrap();
         let mut pocty = [0u8; DLZKA_RAMCA];
         let mut indexy = Vec::new();
         r.pre_kazde(|i, rozsah| {
@@ -125,6 +147,82 @@ fn knihy_na_druh_pasma() {
     assert_eq!(Pasmo::z_knihy(14, 5), Some(Pasmo::Intenzita { poloha: 5, protifaza: true }));
     assert_eq!(Pasmo::z_knihy(15, -5), Some(Pasmo::Intenzita { poloha: -5, protifaza: false }));
     assert_eq!(Pasmo::z_knihy(16, 0), None);
+}
+
+#[test]
+fn pasma_z_poli_syntaxe_8_x_51() {
+    // polia syntaxe [8 × 51]: kniha a hodnota po skupine a pásme; mimo max_sfb smie byť čokoľvek
+    let skupiny = SkupinyOkien::kratke(&[5, 3]).unwrap();
+    let h = hranice(128);
+    let r = Rozlozenie::nove(skupiny, &h, 4).unwrap().s_krokom(51).unwrap();
+    let mut knihy = [12u8; 8 * 51];
+    let mut hodnoty = [0i16; 8 * 51];
+    for (b, (k, v)) in [(0u8, 0i16), (11, 120), (13, 95), (15, -3)].into_iter().enumerate() {
+        for g in 0..2 {
+            knihy[r.index(g, b)] = k;
+            hodnoty[r.index(g, b)] = v + g as i16;
+        }
+    }
+    let mut pasma = [Pasmo::Nulove; 8 * 51];
+    pasma_z_knih(&r, &knihy, &hodnoty, &mut pasma).unwrap();
+    assert_eq!(
+        &pasma[51..55],
+        &[
+            Pasmo::Nulove,
+            Pasmo::Normalne { sf: 121 },
+            Pasmo::Sum { energia: 96 },
+            Pasmo::Intenzita { poloha: -2, protifaza: false }
+        ]
+    );
+    assert_eq!(pasma[4], Pasmo::Nulove, "mimo max_sfb sa nemení");
+    knihy[r.index(1, 3)] = 12;
+    assert_eq!(pasma_z_knih(&r, &knihy, &hodnoty, &mut pasma), Err(ChybaSpektra::ZlaKniha(12)));
+    assert_eq!(
+        pasma_z_knih(&r, &knihy[..50], &hodnoty, &mut pasma),
+        Err(ChybaSpektra::KratkePole { ocakavane: 55, skutocne: 50 })
+    );
+}
+
+#[test]
+fn krok_poli_nemeni_vysledok() {
+    // rovnaké údaje v kompaktnom poli (krok max_sfb) a v poli 8 × 51 → bitovo rovnaký výsledok
+    let mut lcg = Lcg(77);
+    let skupiny = SkupinyOkien::kratke(&[2, 3, 3]).unwrap();
+    let h = hranice(128);
+    let max_sfb = h.len() - 3;
+    let kompakt = Rozlozenie::nove(skupiny, &h, max_sfb).unwrap();
+    let siroke = kompakt.s_krokom(51).unwrap();
+    let mut pk = vec![Pasmo::Nulove; kompakt.pocet_udajov()];
+    let mut ps = vec![Pasmo::Nulove; 8 * 51];
+    let mut pp = vec![Pasmo::Nulove; 8 * 51];
+    let mut ms_k = vec![false; kompakt.pocet_udajov()];
+    let mut ms_s = vec![false; 8 * 51];
+    for g in 0..3 {
+        for b in 0..max_sfb {
+            let pasmo = nahodne_pasmo(&mut lcg, true);
+            pk[kompakt.index(g, b)] = pasmo;
+            ps[siroke.index(g, b)] = pasmo;
+            let bit = lcg.pod(2) == 0;
+            ms_k[kompakt.index(g, b)] = bit;
+            ms_s[siroke.index(g, b)] = bit;
+            pp[siroke.index(g, b)] = Pasmo::Sum { energia: 100 };
+        }
+    }
+    let ppk: Vec<Pasmo> = pk.iter().map(|_| Pasmo::Sum { energia: 100 }).collect();
+    let mut q = Box::new([0i32; DLZKA_RAMCA]);
+    for v in q.iter_mut() {
+        *v = lcg.pod(41) as i32 - 20;
+    }
+    let mut vysledky = Vec::new();
+    for (r, pasma, prave, ms) in [(&kompakt, &pk, &ppk, &ms_k), (&siroke, &ps, &pp, &ms_s)] {
+        let (mut l, mut p) = (nove_spektrum(), nove_spektrum());
+        let (mut gl, mut gp) = (GeneratorSumu::pre_kanal(0), GeneratorSumu::pre_kanal(1));
+        inverzne_kvantuj(&q, r, pasma, &mut l).unwrap();
+        dopln_sum_par(&mut l, &mut p, r, pasma, prave, MsMaska::Pasma(ms), &mut gl, &mut gp).unwrap();
+        stereo(&mut l, &mut p, r, pasma, prave, MsMaska::Pasma(ms)).unwrap();
+        vysledky.push((l, p));
+    }
+    assert_eq!(vysledky[0], vysledky[1]);
 }
 
 // ───────────────────────────── inverzná kvantizácia ─────────────────────────────
@@ -164,7 +262,7 @@ fn presne_hodnoty_kvantizacie() {
     assert_eq!(zisk(101), mocnina_stvrtiny(1));
 
     let h = [0u16, 4, 8, 12];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let pasma = [Pasmo::Normalne { sf: 100 }, Pasmo::Normalne { sf: 104 }, Pasmo::Sum { energia: 100 }];
     let mut q = Box::new([0i32; DLZKA_RAMCA]);
     q[..12].copy_from_slice(&[1, -8, 27, 0, 1, 1, -1, 8, 5, 5, 5, 5]);
@@ -190,7 +288,7 @@ fn tabulka_4_3_v_celom_rozsahu() {
 #[test]
 fn velky_kvant_je_chyba() {
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let pasma = vec![Pasmo::Normalne { sf: 100 }; r.pocet_udajov()];
     let mut q = Box::new([0i32; DLZKA_RAMCA]);
     let mut x = nove_spektrum();
@@ -220,7 +318,7 @@ fn kvantovanie_t403_tam_a_spat() {
     let mut lcg = Lcg(11);
     // každé q → x̂ → kvantovač kodéra vráti to isté q
     let h = [0u16, 1024];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     for sf in [0, 37, 100, 137, 255] {
         let pasma = [Pasmo::Normalne { sf }];
         let mut x = nove_spektrum();
@@ -239,7 +337,7 @@ fn kvantovanie_t403_tam_a_spat() {
     }
     // náhodné x kodéra: chyba v kvantovanej oblasti je v (−0,5946; 0,4054], x̂ = vzorec v f64
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     for _ in 0..20 {
         let pasma: Vec<Pasmo> =
             (0..r.pocet_pasiem()).map(|_| Pasmo::Normalne { sf: 40 + lcg.pod(180) as i16 }).collect();
@@ -276,7 +374,7 @@ fn kvantovanie_t403_tam_a_spat() {
 fn kvantizacia_v_skupinach_kratkych_okien() {
     let skupiny = SkupinyOkien::kratke(&[3, 1, 4]).unwrap();
     let h = [0u16, 4, 16, 40];
-    let r = Rozlozenie::nove(skupiny, &h).unwrap();
+    let r = Rozlozenie::nove(skupiny, &h, h.len() - 1).unwrap();
     // skupina g, pásmo b: sf = 100 + 4·(3g + b) → zisk 2^(3g + b)
     let pasma: Vec<Pasmo> =
         (0..3).flat_map(|g| (0..3).map(move |b| Pasmo::Normalne { sf: 100 + 4 * (3 * g + b) })).collect();
@@ -302,7 +400,7 @@ fn kvantizacia_v_skupinach_kratkych_okien() {
 #[test]
 fn ms_presne_a_tam_a_spat() {
     let h = [0u16, 2, 4, 8];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let pasma = [Pasmo::Normalne { sf: 100 }; 3];
     // kodér T403: M = (L + R)/2, S = (L − R)/2
     let (mut l, mut p) = (nove_spektrum(), nove_spektrum());
@@ -325,7 +423,7 @@ fn ms_presne_a_tam_a_spat() {
     // náhodné spektrá, M/S všade
     let mut lcg = Lcg(5);
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let pasma = vec![Pasmo::Normalne { sf: 100 }; r.pocet_udajov()];
     let (mut l, mut p) = (nove_spektrum(), nove_spektrum());
     let lv: Vec<f64> = (0..DLZKA_RAMCA).map(|_| lcg.v_rozsahu(-3e4, 3e4)).collect();
@@ -345,7 +443,7 @@ fn ms_presne_a_tam_a_spat() {
 #[test]
 fn ms_vynecha_sum_a_intenzitu() {
     let h = [0u16, 1, 2, 3, 4];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let lave =
         [Pasmo::Normalne { sf: 0 }, Pasmo::Sum { energia: 0 }, Pasmo::Normalne { sf: 0 }, Pasmo::Nulove];
     let prave = [
@@ -372,7 +470,7 @@ fn ms_vynecha_sum_a_intenzitu() {
 #[test]
 fn intenzita_presne_hodnoty() {
     let h = [0u16, 2, 4, 6, 8, 10, 12];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let prave = [
         Pasmo::Intenzita { poloha: 0, protifaza: false },
         Pasmo::Intenzita { poloha: 4, protifaza: false },
@@ -405,7 +503,7 @@ fn intenzita_kodera_tam_a_spat() {
     // kodér: R = c·L v pásme, poloha = round(2·log2(E_L/E_R)) = round(−4·log2|c|), protifáza pri c < 0
     let mut lcg = Lcg(9);
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let mut l = nove_spektrum();
     for x in l.iter_mut() {
         *x = lcg.v_rozsahu(-1e4, 1e4) as f32;
@@ -457,7 +555,7 @@ fn energia(x: &[f32]) -> f64 {
 fn sum_ma_prenesenu_energiu() {
     let mut lcg = Lcg(3);
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     for _ in 0..10 {
         let pasma: Vec<Pasmo> = (0..r.pocet_pasiem())
             .map(|_| match lcg.pod(3) {
@@ -493,7 +591,7 @@ fn sum_ma_prenesenu_energiu() {
 fn sum_v_skupine_po_oknach() {
     let skupiny = SkupinyOkien::kratke(&[3, 5]).unwrap();
     let h = [0u16, 8, 24];
-    let r = Rozlozenie::nove(skupiny, &h).unwrap();
+    let r = Rozlozenie::nove(skupiny, &h, h.len() - 1).unwrap();
     let pasma = [Pasmo::Sum { energia: 120 }, Pasmo::Nulove, Pasmo::Nulove, Pasmo::Sum { energia: 80 }];
     let mut x = nove_spektrum();
     dopln_sum(&mut x, &r, &pasma, &mut GeneratorSumu::default()).unwrap();
@@ -513,7 +611,7 @@ fn sum_v_skupine_po_oknach() {
 #[test]
 fn korelovany_sum_paru() {
     let h = [0u16, 16, 48, 64];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let lave = [Pasmo::Sum { energia: 110 }, Pasmo::Sum { energia: 100 }, Pasmo::Normalne { sf: 100 }];
     let prave = [Pasmo::Sum { energia: 90 }, Pasmo::Sum { energia: 100 }, Pasmo::Sum { energia: 100 }];
     let bity = [true, false, true];
@@ -782,7 +880,7 @@ fn tns_kodera_tam_a_spat_dlhe_okno() {
     let num_swb = h.len() - 1;
     assert_eq!(num_swb, 40);
     let max_sfb = 36;
-    let r = Rozlozenie::dlhe(&h[..=max_sfb]).unwrap();
+    let r = Rozlozenie::dlhe(&h, max_sfb).unwrap();
     let limity = LimityTns::lc_dlhe(31);
     for (pokus, nadol) in [false, true, false, true].into_iter().enumerate() {
         let mut x = nove_spektrum();
@@ -798,7 +896,7 @@ fn tns_kodera_tam_a_spat_dlhe_okno() {
             okno.filtre[f] = FilterTns { dlzka, ..koduj_usek(&mut x[a..b], rady[f], 4, nadol) };
         }
         let rezidua = x.clone();
-        tns(&mut x, &r, num_swb, limity, &[okno]).unwrap();
+        tns(&mut x, &r, limity, &[okno]).unwrap();
         let vzor: Vec<f64> = povodne.iter().map(|&v| v as f64).collect();
         let chyba = relativna_chyba(&x[..], &vzor);
         assert!(chyba < 1e-5, "TNS tam a späť: relatívna chyba {chyba:e}");
@@ -816,7 +914,7 @@ fn tns_kodera_tam_a_spat_kratke_okna() {
     let h = hranice(128);
     let num_swb = h.len() - 1;
     let skupiny = SkupinyOkien::kratke(&[2, 2, 4]).unwrap();
-    let r = Rozlozenie::nove(skupiny, &h).unwrap();
+    let r = Rozlozenie::nove(skupiny, &h, h.len() - 1).unwrap();
     let limity = LimityTns::lc(skupiny, num_swb as u16);
     assert_eq!(limity, LimityTns::lc_kratke(num_swb as u16));
     let mut x = nove_spektrum();
@@ -843,7 +941,7 @@ fn tns_kodera_tam_a_spat_kratke_okna() {
             ],
         };
     }
-    tns(&mut x, &r, num_swb, limity, &okna).unwrap();
+    tns(&mut x, &r, limity, &okna).unwrap();
     let vzor: Vec<f64> = povodne.iter().map(|&v| v as f64).collect();
     assert!(relativna_chyba(&x[..], &vzor) < 1e-5);
     assert_eq!(&x[640..768], &povodne[640..768], "okno 5 bez TNS");
@@ -853,7 +951,7 @@ fn tns_kodera_tam_a_spat_kratke_okna() {
 fn tns_kompresia_koeficientov() {
     // rád 3 s indexmi {−4 … 3} pri 4-bitovom rozlíšení: s kompresiou 3 bity, výsledok rovnaký
     let h = [0u16, 64];
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let indexy = [3i8, -4, 1];
     let mut vysledky = Vec::new();
     for kompresia in [false, true] {
@@ -864,7 +962,7 @@ fn tns_kompresia_koeficientov() {
             *c = bity_indexu(i, 4 - kompresia as u8);
         }
         let okno = OknoTns { rozlisenie: 4, pocet_filtrov: 1, filtre: [filter; 3] };
-        tns(&mut x, &r, 1, LimityTns::lc_dlhe(64), &[okno]).unwrap();
+        tns(&mut x, &r, LimityTns::lc_dlhe(64), &[okno]).unwrap();
         vysledky.push(x);
     }
     assert_eq!(vysledky[0], vysledky[1]);
@@ -878,23 +976,23 @@ fn tns_kompresia_koeficientov() {
 #[test]
 fn tns_chyby_toku() {
     let h = hranice(1024);
-    let r = Rozlozenie::dlhe(&h).unwrap();
+    let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
     let mut x = nove_spektrum();
     let limity = LimityTns::lc_dlhe(40);
     let mut okno = OknoTns { pocet_filtrov: 1, ..OknoTns::default() };
     okno.filtre[0] = FilterTns { dlzka: 10, rad: 13, ..FilterTns::default() };
-    assert_eq!(tns(&mut x, &r, 49, limity, &[okno]), Err(ChybaSpektra::TnsRad { rad: 13, max: 12 }));
+    assert_eq!(tns(&mut x, &r, limity, &[okno]), Err(ChybaSpektra::TnsRad { rad: 13, max: 12 }));
     okno.filtre[0].rad = 12;
-    assert_eq!(tns(&mut x, &r, 49, limity, &[okno]), Ok(()));
+    assert_eq!(tns(&mut x, &r, limity, &[okno]), Ok(()));
     okno.pocet_filtrov = 4;
-    assert_eq!(tns(&mut x, &r, 49, limity, &[okno]), Err(ChybaSpektra::TnsFiltrov(4)));
+    assert_eq!(tns(&mut x, &r, limity, &[okno]), Err(ChybaSpektra::TnsFiltrov(4)));
     okno.pocet_filtrov = 1;
     okno.rozlisenie = 5;
-    assert_eq!(tns(&mut x, &r, 49, limity, &[okno]), Err(ChybaSpektra::TnsRozlisenie(5)));
-    assert_eq!(tns(&mut x, &r, 49, limity, &[]), Err(ChybaSpektra::KratkePole { ocakavane: 1, skutocne: 0 }));
-    let kratke = Rozlozenie::nove(SkupinyOkien::osem_samostatnych(), &[0, 128]).unwrap();
+    assert_eq!(tns(&mut x, &r, limity, &[okno]), Err(ChybaSpektra::TnsRozlisenie(5)));
+    assert_eq!(tns(&mut x, &r, limity, &[]), Err(ChybaSpektra::KratkePole { ocakavane: 1, skutocne: 0 }));
+    let kratke = Rozlozenie::nove(SkupinyOkien::osem_samostatnych(), &[0, 128], 1).unwrap();
     let o = OknoTns { pocet_filtrov: 2, ..OknoTns::default() };
-    assert_eq!(tns(&mut x, &kratke, 14, LimityTns::lc_kratke(14), &[o; 8]), Err(ChybaSpektra::TnsFiltrov(2)));
+    assert_eq!(tns(&mut x, &kratke, LimityTns::lc_kratke(14), &[o; 8]), Err(ChybaSpektra::TnsFiltrov(2)));
     assert_eq!(OknoTns::rozlisenie_z_bitu(0), 3);
     assert_eq!(OknoTns::rozlisenie_z_bitu(1), 4);
 }
@@ -955,7 +1053,11 @@ fn ziadny_pad_na_nahodnych_vstupoch() {
         if platne || lcg.pod(2) == 0 {
             h.sort_unstable();
         }
-        let Ok(r) = Rozlozenie::nove(skupiny, &h) else { continue };
+        let max_sfb =
+            if platne { h.len().saturating_sub(1 + lcg.pod(3) as usize) } else { lcg.pod(70) as usize };
+        let Ok(r) = Rozlozenie::nove(skupiny, &h, max_sfb) else { continue };
+        let krok = max_sfb + if lcg.pod(2) == 0 { 0 } else { lcg.pod(20) as usize };
+        let Ok(r) = r.s_krokom(krok) else { continue };
         let kratsie = (!platne && lcg.pod(4) == 0) as usize;
         let n = (r.pocet_udajov() + lcg.pod(3) as usize).saturating_sub(kratsie);
         let lave: Vec<Pasmo> = (0..n).map(|_| nahodne_pasmo(&mut lcg, platne)).collect();
@@ -1001,6 +1103,6 @@ fn ziadny_pad_na_nahodnych_vstupoch() {
             max_pasiem: lcg.pod(80) as u16,
         };
         let pocet_okien = if lcg.pod(4) == 0 { lcg.pod(8) as usize } else { 8 };
-        let _ = tns(&mut l, &r, lcg.pod(300) as usize, limity, &okna[..pocet_okien]);
+        let _ = tns(&mut l, &r, limity, &okna[..pocet_okien]);
     }
 }

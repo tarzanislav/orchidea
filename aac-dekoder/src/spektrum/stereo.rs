@@ -23,7 +23,7 @@ pub enum MsMaska<'a> {
     /// `ms_mask_present = 0` – M/S sa nepoužíva.
     #[default]
     Ziadna,
-    /// `ms_mask_present = 1` – bit na pásmo, pole `[g · max_sfb + sfb]`.
+    /// `ms_mask_present = 1` – bit na pásmo, pole `[g · krok + sfb]` ([`Rozlozenie::index`]).
     Pasma(&'a [bool]),
     /// `ms_mask_present = 2` – M/S vo všetkých pásmach.
     Vsetky,
@@ -41,7 +41,7 @@ impl<'a> MsMaska<'a> {
         }
     }
 
-    /// Je M/S zapnuté v pásme `i` (`g · max_sfb + sfb`)?
+    /// Je M/S zapnuté v pásme `i` (`g · krok + sfb`)?
     pub fn pouzite(&self, i: usize) -> bool {
         match self {
             MsMaska::Ziadna => false,

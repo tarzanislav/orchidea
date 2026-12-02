@@ -53,7 +53,7 @@ pub fn zisk(sf: i32) -> f32 {
 
 /// Inverzná kvantizácia jedného kanála: `kvanty` (po oknách, ako `spektrum`) → `spektrum`.
 ///
-/// `pasma[g · max_sfb + sfb]` udáva druh pásma; pásma [`Pasmo::Normalne`] sa vynásobia ziskom, všetky
+/// `pasma[g · krok + sfb]` udáva druh pásma; pásma [`Pasmo::Normalne`] sa vynásobia ziskom, všetky
 /// ostatné (nulové, šum, intenzita) a koeficienty nad `max_sfb` sú 0 – šum a intenzitu doplnia
 /// [`dopln_sum`](super::dopln_sum) a [`stereo`](super::stereo()). Chyba pri `|q| > 8191`.
 pub fn inverzne_kvantuj(
