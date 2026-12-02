@@ -714,6 +714,16 @@ impl<Z: ZdrojBajtov> Mp4<Z> {
                 }
             }
         }
+        // snímková frekvencia videa z `stts` (žiadosť A5, bod 2): trvanie behu s najviac vzorkami – mierka/trvanie,
+        // prichytená k typickej hodnote (ako `DefaultDuration` v Matroske), inak presný zlomok mierky
+        if let Some(v) = stopa.video.as_mut()
+            && v.snimkova_frekvencia.is_none()
+            && let Some(&(_, trvanie)) = stav.t.stts.iter().filter(|r| r.1 > 0).max_by_key(|r| r.0)
+        {
+            let ns = (trvanie as i128 * 1_000_000_000 / mierka.max(1) as i128) as i64;
+            v.snimkova_frekvencia = crate::cas::typicka_frekvencia(ns)
+                .or_else(|| orchidea_jadro::Zlomok::novy(mierka as i64, trvanie as u64).ok());
+        }
         Ok(Some((stopa, stav)))
     }
 

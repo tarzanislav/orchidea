@@ -623,6 +623,7 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             let hotovo = self.stopy.iter().enumerate().all(|(i, s)| {
                 videne[i]
                     && (s.druh != DruhStopy::Zvuk || s.zvuk.is_some() || !ramce::ma_ramcovanie(&s.kodek))
+                    && (s.druh != DruhStopy::Video || s.video.is_some() || !ma_parametre_v_toku(&s.kodek))
             });
             if hotovo {
                 break;
@@ -637,6 +638,14 @@ impl<Z: ZdrojBajtov> Ts<Z> {
                         zobrazenie = Some(zobrazenie.map_or(t, |x| x.min(t)));
                     }
                     videne[p.stopa] = true;
+                    // rozmery a frekvencia videa zo sady parametrov v toku (TS ich v hlavičke nemá)
+                    let st = &mut self.stopy[p.stopa];
+                    if st.druh == DruhStopy::Video
+                        && st.video.is_none()
+                        && let Some(v) = crate::sps::z_annex_b(&st.kodek, &p.data)
+                    {
+                        st.video = Some(v);
+                    }
                 }
                 None => break,
             }
@@ -1341,6 +1350,11 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
         self.c.nastav_davku(davka);
         r
     }
+}
+
+/// Kodek videa, ktorého rozmery a frekvencia sú v sadách parametrov toku (`sps::z_annex_b`).
+fn ma_parametre_v_toku(k: &Kodek) -> bool {
+    matches!(k, Kodek::H264 | Kodek::Hevc | Kodek::Mpeg2Video)
 }
 
 #[cfg(test)]
