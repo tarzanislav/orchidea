@@ -80,6 +80,75 @@ jobs:
           { echo "### KRESLENIE (F8) – OpenGL ES v Mesa – ${{ matrix.meno }}"; echo '```'
             grep -h -E '^KRESLENIE (EGL|GL_RENDERER|GL_VERSION|GL_SHADING|najv|SÚHRN)' /tmp/kreslenie-es2.txt /tmp/kreslenie-es3.txt
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # F8: LÝRA ako libmpv.so.2 (lyra-mpv) – hotová knižnica otvorená cez dlopen ako aplikácia: postup volaní
+      # media_kit (inventár #23) so softvérovým kreslením a s kreslením OpenGL ES do rámca v Mesa (ES 2.0 ako vc4,
+      # ES 3.x ako Panfrost). Potom mpv z distribúcie (libmpv2) ako nezávislý rozhodca nad súbormi z FFmpeg
+      # (rozhodca a generátor skúšobných údajov – nie súčasť výrobku): dĺžka, čas po presnom posune, čas na konci,
+      # stopy. Každá knižnica v osobitnom procese (obe majú soname libmpv.so.2).
+      - name: F8 – LÝRA ako libmpv.so.2 (dlopen, postup media_kit, OpenGL ES v Mesa, mpv ako rozhodca)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LYRA_GL: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set -o pipefail
+          export ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)"
+          cargo build --locked --release -p lyra-mpv
+          k="$PWD/target/release/libmpv.so"
+          readelf -d "$k" | grep -E 'SONAME.*\[libmpv\.so\.2\]'
+          n=$(nm -D --defined-only "$k" | grep -c ' T mpv_')
+          [ "$n" = 54 ] || { echo "::error::exportovaných funkcií mpv_* je $n, nie 54"; exit 1; }
+          MESA_GLES_VERSION_OVERRIDE=2.0 LYRA_MPV_KNIZNICA="$k" cargo test --locked --release -p lyra-mpv --test kniznica \
+            -- --nocapture 2>&1 | tee /tmp/lyra-es2.txt
+          LYRA_MPV_KNIZNICA="$k" cargo test --locked --release -p lyra-mpv --test kniznica -- --nocapture 2>&1 \
+            | tee /tmp/lyra-es3.txt
+          grep -q '^LYRA_VYSLEDOK dlopen-gl' /tmp/lyra-es2.txt && grep -q '^LYRA_VYSLEDOK dlopen-gl' /tmp/lyra-es3.txt
+          sh nastroje/balicky.sh libmpv2 ffmpeg
+          mkdir -p /tmp/f8
+          z="-hide_banner -loglevel error -y"
+          ffmpeg $z -f lavfi -i testsrc2=size=320x240:rate=24 -f lavfi -i sine=frequency=1000:sample_rate=48000 -t 3 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 12 -bf 2 -c:a flac /tmp/f8/film.mkv
+          ffmpeg $z -f lavfi -i testsrc2=size=320x240:rate=24 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 12 -bf 2 -c:a aac /tmp/f8/film.mp4
+          ffmpeg $z -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=48000 -t 3 \
+            -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 12 -bf 2 -c:a mp2 /tmp/f8/film.ts
+          ffmpeg $z -f lavfi -i sine=frequency=440:sample_rate=44100 -t 3 -c:a flac /tmp/f8/zvuk.flac
+          python3 -I lyra/mpv/skusky/rozhodca.py "$k" libmpv.so.2 /tmp/f8/film.mkv /tmp/f8/film.mp4 /tmp/f8/film.ts \
+            /tmp/f8/zvuk.flac 2>&1 | tee /tmp/rozhodca.txt
+          { echo "### F8 – LÝRA ako libmpv.so.2 – ${{ matrix.meno }}"; echo '```'
+            grep -h -E '^(LYRA_KNIZNICA|LYRA_GL|LYRA_VYSLEDOK)' /tmp/lyra-es2.txt /tmp/lyra-es3.txt
+            grep -E ' (ZHODA|NEZHODA|POZOR) ' /tmp/rozhodca.txt
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # F8: knižnica pre hybrid (Debian 13 arm64, glibc – R426 HYBRID/lyra/libmpv.so.2): krížové zostavenie
+      # z x86-64 a natívne na ARM64 (balík na stiahnutie)
+      - name: F8 – krížové zostavenie libmpv.so.2 pre aarch64 (glibc)
+        if: matrix.meno == 'Linux x86-64'
+        shell: bash
+        run: |
+          sh nastroje/balicky.sh gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          export ORCHIDEA_CAS="$(git show -s --format=%ct HEAD)"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --locked --release --target aarch64-unknown-linux-gnu -p lyra-mpv
+          k=target/aarch64-unknown-linux-gnu/release/libmpv.so
+          readelf -h "$k" | grep -E 'Machine:.*AArch64'
+          readelf -d "$k" | grep -E 'SONAME.*\[libmpv\.so\.2\]'
+          n=$(readelf --dyn-syms -W "$k" | awk '$4 == "FUNC" && $7 != "UND" && $8 ~ /^mpv_/' | wc -l)
+          [ "$n" = 54 ] || { echo "::error::aarch64: exportovaných funkcií mpv_* je $n, nie 54"; exit 1; }
+          echo "aarch64 (krížovo): $(du -h "$k" | cut -f1), soname libmpv.so.2, 54 funkcií mpv_*" >> "$GITHUB_STEP_SUMMARY"
+      - name: F8 – balík libmpv.so.2 pre hybrid (ARM64)
+        if: matrix.meno == 'Linux ARM64'
+        run: |
+          mkdir -p balik-lyra
+          cp target/release/libmpv.so balik-lyra/libmpv.so.2
+          strings balik-lyra/libmpv.so.2 | grep -m1 'ORCHIDEA-LYRA-VERZIA: ' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: matrix.meno == 'Linux ARM64'
+        with:
+          name: lyra-libmpv-linux-arm64
+          path: balik-lyra/
+          retention-days: 30
       - name: Prehliadač a editor fotografií (Pohľad) pre Linux ARM64 – statický program (Raspberry Pi OS 64-bit, Wayland)
         if: matrix.meno == 'Linux ARM64'
         run: |

@@ -125,13 +125,17 @@ impl VirtualnyZvuk {
         self.zapisanych - self.prehrane(t)
     }
 
-    /// Doplní buffer z jadra prehrávania; vráti počet chybných blokov.
-    fn dopln(&mut self, p: &mut Prehravanie, t: i64) -> u32 {
+    /// Doplní buffer z jadra prehrávania; vráti počet chybných blokov a čas prvého bloku (ak bol).
+    fn dopln(&mut self, p: &mut Prehravanie, t: i64) -> (u32, Option<i64>) {
         let polovica = self.frekvencia / 4;
         let mut chyb = 0;
+        let mut prvy = None;
         while self.oneskorenie(t) < polovica && chyb < 16 {
             match p.dalsi_zvuk() {
                 Ok(Some(z)) => {
+                    if self.zaciatok.is_none() {
+                        prvy = z.pts_ns;
+                    }
                     self.zaciatok.get_or_insert(t);
                     self.zapisanych += z.ramcov as u64;
                 }
@@ -146,7 +150,7 @@ impl VirtualnyZvuk {
                 monotonny_ns: t,
             });
         }
-        chyb
+        (chyb, prvy)
     }
 
     fn reset(&mut self) {
@@ -187,6 +191,16 @@ struct Subor {
     eof: bool,
     video_nastavene: bool,
     chyb_videa: u64,
+    /// Začiatok časovej osi súboru (ns): `time-pos` = čas − začiatok (ako mpv, `time-start` = 0). Kontajner ho
+    /// zatiaľ neudáva (žiadosť D) – berie sa čas prvého paketu, ak je ≥ 1 s (MPEG-TS z FFmpeg začína na 1,4 s,
+    /// živé prúdy na ľubovoľnom čase); menší sa považuje za oneskorenie B-snímok a ostáva 0.
+    zaciatok_ns: i64,
+    /// Začiatok už zistený (prvý paket videa alebo blok zvuku po otvorení – nie po posune).
+    zaciatok_hotovy: bool,
+    /// Kontajner bez snímkovej frekvencie (MP4, MPEG-TS): odhad z trvania alebo časov prvých paketov.
+    odhad_pts: Vec<i64>,
+    /// Stopy, zvolené video a zvuk, popis dekodéra (`track-list` po odhade frekvencie).
+    stopy_suboru: (Vec<Stopa>, Option<usize>, Option<usize>, Option<String>),
     _straz: Option<StrazSiete>,
 }
 
@@ -211,7 +225,7 @@ impl Subor {
         }
         let ns =
             if self.dekoder.is_some() { self.zobrazena_pts } else { self.p.stav(self.hodiny.teraz()).cas_ns };
-        ns.map_or(self.ciel_s, |n| n.max(0) as f64 / 1e9)
+        ns.map_or(self.ciel_s, |n| (n - self.zaciatok_ns).max(0) as f64 / 1e9)
     }
 }
 
@@ -286,6 +300,7 @@ fn zoznam_stop(
     video: Option<usize>,
     zvuk: Option<usize>,
     popis_dekodera: Option<String>,
+    odhad_fps: Option<f64>,
 ) -> Hodnota {
     let mut ids = [0i64; 3];
     let zvoleny_zvuk = zvuk.or_else(|| {
@@ -328,12 +343,14 @@ fn zoznam_stop(
         if let Some(j) = &s.jazyk {
             m.push(("lang".into(), Hodnota::text(j.clone())));
         }
+        // snímková frekvencia z kontajnera, inak odhad z paketov (MP4, MPEG-TS) pre zvolené video
+        let fps = s.video.and_then(|p| p.snimkova_frekvencia).map(|f| f.ako_f64());
+        if let Some(f) = fps.or(odhad_fps.filter(|_| k == 0 && zvolena)) {
+            m.push(("demux-fps".into(), Hodnota::Desatinne(f)));
+        }
         if let Some(p) = s.video {
             m.push(("demux-w".into(), Hodnota::Cislo(p.sirka as i64)));
             m.push(("demux-h".into(), Hodnota::Cislo(p.vyska as i64)));
-            if let Some(f) = p.snimkova_frekvencia {
-                m.push(("demux-fps".into(), Hodnota::Desatinne(f.ako_f64())));
-            }
             if let (Some(dw), Some(dh)) = (p.zobrazena_sirka, p.zobrazena_vyska)
                 && p.sirka > 0
                 && dh > 0
@@ -369,6 +386,26 @@ fn cas_volby(t: &str, trvanie: Option<f64>) -> Option<f64> {
     }
     let x = cas_z_textu(t)?;
     if t.starts_with('-') { Some((trvanie? + x).max(0.0)) } else { Some(x) }
+}
+
+/// Snímková frekvencia z paketov, keď ju kontajner neudáva: trvanie paketu, inak najmenší kladný rozdiel časov
+/// zobrazenia prvých 4 paketov (B-snímky prichádzajú mimo poradia); prichytí sa k typickej hodnote (23,976 …).
+fn odhadni_fps(casy: &mut Vec<i64>, p: &PaketVidea) -> Option<f64> {
+    let z_trvania =
+        |t: i64| orchidea_media::cas::typicka_frekvencia(t).map(|z| z.ako_f64()).or(Some(1e9 / t as f64));
+    if let Some(t) = p.trvanie_ns.filter(|&t| t > 1_000_000 && t < 1_000_000_000) {
+        return z_trvania(t);
+    }
+    if let Some(t) = p.pts_ns {
+        casy.push(t);
+    }
+    if casy.len() < 4 {
+        return None;
+    }
+    let mut v = casy.clone();
+    v.sort_unstable();
+    let d = v.windows(2).map(|w| w[1] - w[0]).filter(|&d| d > 1_000_000).min()?;
+    (d < 1_000_000_000).then(|| z_trvania(d)).flatten()
 }
 
 struct Prehravac {
@@ -597,6 +634,7 @@ impl Prehravac {
                     info.video.as_ref().map(|v| v.stopa),
                     info.zvuk.as_ref().map(|z| z.stopa),
                     popis.clone(),
+                    None,
                 ),
             ),
             ("chapters", Hodnota::Cislo(0)),
@@ -703,6 +741,15 @@ impl Prehravac {
             trvanie_s,
             koniec_s: cas_volby(volba("end").ako_text().unwrap_or("none"), trvanie_s),
             fps,
+            zaciatok_ns: 0,
+            zaciatok_hotovy: false,
+            odhad_pts: Vec::new(),
+            stopy_suboru: (
+                stopy,
+                info.video.as_ref().map(|v| v.stopa),
+                info.zvuk.as_ref().map(|z| z.stopa),
+                popis,
+            ),
             eof: false,
             video_nastavene: false,
             chyb_videa: 0,
@@ -711,6 +758,16 @@ impl Prehravac {
         if self.pauza {
             let t = s.hodiny.teraz();
             s.p.pauza(t);
+        }
+        // začiatok časovej osi z prvého paketu videa (paket ostane čakať na dekodér)
+        if s.dekoder.is_some()
+            && let Ok(Some(pv)) = s.p.dalsi_paket_videa()
+        {
+            if let Some(t) = pv.pts_ns.filter(|&t| t >= 1_000_000_000) {
+                s.zaciatok_ns = t;
+            }
+            s.zaciatok_hotovy = true;
+            s.cakajuci = Some(pv);
         }
         self.subor = Some(s);
         if let Some(start) =
@@ -764,7 +821,7 @@ impl Prehravac {
             None => x.max(0.0),
         };
         let sposob = if presny { Posun::Presny } else { Posun::KlucovyPred };
-        match s.p.posun((x * 1e9) as i64, sposob) {
+        match s.p.posun((x * 1e9) as i64 + s.zaciatok_ns, sposob) {
             Ok(po) => {
                 for id in po.uvolni {
                     s.drzane.remove(&id);
@@ -837,6 +894,18 @@ impl Prehravac {
                 match dek.posli(&pv) {
                     Ok(true) => {
                         s.casy.insert(pv.id, pv.pts_ns.unwrap_or(0));
+                        if s.fps.is_none()
+                            && let Some(f) = odhadni_fps(&mut s.odhad_pts, &pv)
+                        {
+                            s.fps = Some(f);
+                            s.perioda_ns = (1e9 / f) as i64;
+                            let (stopy, v, z, popis) = &s.stopy_suboru;
+                            zmeny.push(("track-list", zoznam_stop(stopy, *v, *z, popis.clone(), Some(f))));
+                            zmeny.push(("container-fps", Hodnota::Desatinne(f)));
+                            if let Some(d) = s.trvanie_s {
+                                zmeny.push(("estimated-frame-count", Hodnota::Cislo((d * f).round() as i64)));
+                            }
+                        }
                     }
                     Ok(false) => {
                         s.cakajuci = Some(pv);
@@ -945,7 +1014,15 @@ impl Prehravac {
                 zmeny.push(("seeking", Hodnota::Priznak(false)));
             }
         } else if let Some(z) = s.zvuk.as_mut() {
-            let chyb = z.dopln(&mut s.p, t);
+            let (chyb, prvy) = z.dopln(&mut s.p, t);
+            if !s.zaciatok_hotovy
+                && let Some(p) = prvy
+            {
+                s.zaciatok_hotovy = true;
+                if p >= 1_000_000_000 {
+                    s.zaciatok_ns = p;
+                }
+            }
             if chyb > 0 {
                 zaznamy.push(format!("{chyb} chybných blokov zvuku"));
             }

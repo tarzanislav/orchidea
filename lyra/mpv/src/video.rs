@@ -626,6 +626,13 @@ mod v4l2 {
                         self.mapy.clear();
                         self.generacia += 1;
                         self.prud.priprav_snimky().map_err(|e| format!("snímky dekodéra: {e}"))?;
+                        // kontajner bez rozmerov (MPEG-TS): rozmer buffra dekodéra (výška môže byť zarovnaná)
+                        if (self.rozmer.0 < 16 || self.rozmer.1 < 16)
+                            && let Some(s) = self.prud.snimky()
+                        {
+                            self.rozmer = (s.sirka, s.vyska);
+                            self.norma = Norma::podla_vysky(s.vyska);
+                        }
                     }
                     UdalostDekodera::Snimka { index, id } => {
                         let id = match (self.neverit_znackam, self.cas_paketu.get(&id)) {
