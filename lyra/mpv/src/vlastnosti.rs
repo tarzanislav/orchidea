@@ -77,6 +77,8 @@ pub static TABULKA: &[Popis] = &[
     v("ao", Typ::Text),
     v("audio-device", Typ::Text),
     v("lyra-dekoder", Typ::Volba(&["auto", "v4l2", "skuska", "prazdny"])),
+    // AAC dočasne cez FFmpeg z obrazu (vlastník 2. 12.): auto = ak je libavcodec, no = nikdy
+    v("lyra-aac", Typ::Volba(&["auto", "no"])),
     // --- voľby bez účinku v LÝRE (uložia sa; media_kit ich nastavuje, §3.2)
     v("audio-display", ANO_NIE),
     v("scale", Typ::Text),
@@ -253,6 +255,7 @@ pub fn predvolene() -> Vec<(&'static str, Hodnota)> {
         ("ao", t("")),
         ("audio-device", t("auto")),
         ("lyra-dekoder", t("auto")),
+        ("lyra-aac", t("auto")),
         ("terminal", Hodnota::Priznak(false)),
         ("config", Hodnota::Priznak(false)),
         ("osc", Hodnota::Priznak(false)),

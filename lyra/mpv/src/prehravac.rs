@@ -242,8 +242,9 @@ impl Subor {
                 (c, _) => c,
             }
         };
-        let s = ns.map_or(self.ciel_s, |n| (n - self.zaciatok_ns).max(0) as f64 / 1e9);
-        self.trvanie_s.map_or(s, |d| s.min(d))
+        // bez orezania na dĺžku – dĺžka z kontajnera môže byť kratšia ako zvuk (MPEG-TS: 2,86 s, zvuk do 3,03 s;
+        // mpv tiež ukazuje čas za dĺžkou – zmerané 2. 12.)
+        ns.map_or(self.ciel_s, |n| (n - self.zaciatok_ns).max(0) as f64 / 1e9)
     }
 }
 
@@ -603,10 +604,36 @@ impl Prehravac {
                 return;
             }
         };
-        let zdroj::Otvoreny { kontajner, velkost, ziva, straz } = otvoreny;
+        let zdroj::Otvoreny { mut kontajner, velkost, ziva, straz } = otvoreny;
         let stopy = kontajner.stopy().to_vec();
         let ma_video =
             stopy.iter().any(|s| s.druh == DruhStopy::Video && TokVidea::z_kodeku(&s.kodek).is_some());
+        // samotný zvuk AAC: dočasne dekodér FFmpeg z obrazu (rozhodnutie vlastníka 2. 12., len v hybride – na
+        // krabičkách FFmpeg nie je); pri videu sa zvuk zatiaľ nedekóduje (bez výstupu ALSA)
+        let aac =
+            (0..stopy.len()).filter(|&i| stopy[i].kodek == Kodek::Aac).min_by_key(|&i| !stopy[i].predvolena);
+        let iny_zvuk =
+            stopy.iter().any(|s| s.druh == DruhStopy::Zvuk && orchidea_media::zvuk::dekoder_zvuku(s).is_ok());
+        if let Some(i) = aac
+            && !ma_video
+            && !iny_zvuk
+            && volba("lyra-aac").ako_text() != Some("no")
+        {
+            match crate::aac::dekoder_aac(&stopy[i]) {
+                Ok(d) => match crate::aac::PrevodAac::novy(kontajner, i, d) {
+                    Ok(a) => {
+                        self.k.zaznam(Uroven::Info, "ad", &format!("zvuk AAC: {} (dočasne)", a.popis()));
+                        kontajner = Box::new(a);
+                    }
+                    Err(e) => {
+                        self.k.zaznam(Uroven::Chyba, "ad", &format!("{cesta}: AAC: {e}"));
+                        self.k.skoncil_subor(generacia, id, DovodKonca::Chyba, Chyba::NieJeCoPrehrat.kod());
+                        return;
+                    }
+                },
+                Err(e) => self.k.zaznam(Uroven::Varovanie, "ad", &format!("zvuk AAC sa neprehrá: {e}")),
+            }
+        }
         let format = kontajner.format().meno().to_string();
         let schopnosti = if ma_video { bez_zvuku() } else { virtualne_hdmi() };
         let p = match Prehravanie::otvor(kontajner, &schopnosti, &VolbyPrehravania::default()) {

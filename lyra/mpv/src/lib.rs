@@ -29,6 +29,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod aac;
 pub mod abi;
 pub mod hodnota;
 pub mod klient;

@@ -13,6 +13,7 @@
 #![allow(unsafe_code)]
 #![allow(non_camel_case_types)]
 
+pub mod ffmpeg;
 pub mod sys;
 
 use crate::hodnota::{Chyba, Format, Hodnota, popis_chyby};
