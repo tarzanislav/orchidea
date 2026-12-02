@@ -137,6 +137,7 @@ dependencies = [
  "orchidea-zariadenie",
  "sklenik-karta",
  "sklenik-korene",
+ "sklenik-v4l2",
 ]
 
 [[package]]
@@ -159,6 +160,10 @@ dependencies = [
  "sklenik-karta",
  "sklenik-korene",
 ]
+
+[[package]]
+name = "sklenik-v4l2"
+version = "0.1.0"
 
 [[package]]
 name = "sklenik-zberac"

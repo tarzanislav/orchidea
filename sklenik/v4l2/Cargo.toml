@@ -1,0 +1,16 @@
+[package]
+name = "sklenik-v4l2"
+description = "Vlastný klient stavového hardvérového dekodéra videa V4L2 (mem2mem) pre ORCHIDEA OS – meson-vdec (Amlogic S905X3), bcm2835-codec (Raspberry Pi); spoločný pre KLÍČ a náhradu libmpv (F8)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako sklenik-karta a sklenik-korene – nezávisí od žiadneho balíka
+vrstva = 2
+
+[lints]
+workspace = true

@@ -681,21 +681,6 @@ pub fn tolerancia_casovacov(ns: u64) {
     unsafe { prctl(29, ns as c_ulong) };
 }
 
-#[cfg(target_pointer_width = "64")]
-/// Čaká na udalosti `udalosti` (POLLIN 1, POLLPRI 2, POLLOUT 4) jedného deskriptora najviac `ms` milisekúnd;
-/// vráti, čo nastalo (0 = vypršal čas).
-pub fn cakaj_na(fd: c_int, udalosti: i16, ms: u64) -> io::Result<i16> {
-    let mut p = [PollFd { fd, udalosti, vratene: 0 }];
-    let ms = ms.min(i32::MAX as u64) as c_int;
-    // SAFETY: p je platné pole struct pollfd s dĺžkou 1, žije počas volania.
-    let n = unsafe { poll(p.as_mut_ptr(), 1, ms) };
-    if n < 0 {
-        let e = io::Error::last_os_error();
-        return if e.raw_os_error() == Some(4) { Ok(0) } else { Err(e) };
-    }
-    Ok(p[0].vratene)
-}
-
 /// Ako [`ioctl_struct`], ale „skús znova“ (EAGAIN) vráti volajúcemu – pre neblokujúce zariadenia (V4L2: ešte
 /// nie je hotový buffer). Opakuje sa len prerušenie signálom.
 pub fn ioctl_raz<T: Copy>(fd: c_int, poziadavka: c_ulong, s: &mut T) -> io::Result<()> {
@@ -990,17 +975,6 @@ pub fn cakaj_na_viac(fds: &[(c_int, i16)], ms: u64) -> io::Result<Vec<i16>> {
         return if e.raw_os_error() == Some(4) { Ok(vec![0; fds.len()]) } else { Err(e) };
     }
     Ok(p.iter().map(|x| x.vratene).collect())
-}
-
-/// A6: prevezme deskriptor, ktorý práve vytvoril ovládač (dmabuf z `VIDIOC_EXPBUF`) – zatvorí sa so súborom.
-#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
-pub fn novy_deskriptor(fd: c_int) -> io::Result<std::fs::File> {
-    use std::os::fd::FromRawFd;
-    if fd < 0 {
-        return Err(io::Error::other("ovládač nevrátil deskriptor"));
-    }
-    // SAFETY: deskriptor práve vrátilo jadro tomuto procesu a nikto iný ho nevlastní.
-    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
 /// Hybrid (R415): voľné miesto pre bežného používateľa na súborovom systéme s cestou `cesta` (bajty) – `statvfs(3)`.

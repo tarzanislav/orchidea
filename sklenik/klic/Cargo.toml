@@ -27,6 +27,8 @@ sklenik-korene.workspace = true
 orchidea-kryptografia.workspace = true
 # A6: jadro prehrávania LÝRA (R5d) pre prehrávač filmu (`prehravac.rs`)
 orchidea-media.workspace = true
+# F8: vlastný klient hardvérového dekodéra videa V4L2 (prehrávač filmu A6, skúška dekodéra R165)
+sklenik-v4l2.workspace = true
 # A8: domovská obrazovka TV (vlákno C) – kreslí ju KLÍČ v samostatnom procese `klic --tv`
 orchidea-tv.workspace = true
 orchidea-vzhlad.workspace = true
