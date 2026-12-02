@@ -1,0 +1,18 @@
+[package]
+name = "orchidea-aac-dekoder"
+description = "Vlastný dekodér zvuku AAC (MPEG-2/MPEG-4 AAC-LC, neskôr HE-AAC) pre prehrávač LÝRA – z noriem a voľných zdrojov (D4)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+
+[lints]
+workspace = true

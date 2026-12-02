@@ -1,0 +1,22 @@
+//! **Vlastný dekodér zvuku AAC** (prúd D, časť D4) – MPEG-2/MPEG-4 AAC-LC, neskôr HE-AAC v1 (SBR) a v2 (PS).
+//!
+//! Cieľ: LÝRA prehrá AAC (MP4/M4A, MPEG-TS, ADTS, internetové rádio) vlastným kódom – bez FFmpeg v krabičke.
+//! Kontajnery (ADTS, LATM/LOAS, AudioSpecificConfig z MP4/MKV) ostávajú v balíku `media`; ten tento balík
+//! zapojí ako dekodér zvuku pre `Kodek::Aac`.
+//!
+//! **Zdroje** (len voľné; zdrojový kód iných dekodérov sa neotvára):
+//! - **R-AAC-1 (rozhodnutie vlastníka 2. 12. 2026):** tabuľky a syntax AAC podľa verejného pracovného návrhu MPEG
+//!   **N2203** (FCD 14496-3, 1998, podčasť 4 „T/F coder“) – obdoba precedensu CD 11172-3 pri MP3. PDF sa len
+//!   číta, do repozitára nejde; v kóde sú len vlastné tabuľky s odkazom „N2203 tab. …“.
+//! - 3GPP TS 26.403 (kodér AAC: MDCT, okná, sekvencie okien, kvantovanie), ARIB STD-B32, RFC 6416,
+//!   US 5,357,594 (okno KBD), odborné články (Princen–Johnson–Bradley – TDAC).
+//! - Overenie: konformančné toky ISO/IEC 14496-26 (ISO PAS) a FFmpeg len ako nezávislý rozhodca v CI.
+//!
+//! **Moduly** (každá časť v osobitnom súbore, aby sa súbežná práca nezrážala):
+//! - [`banka`] – banka filtrov syntézy (D4b-3): IMDCT 2048/256, okná sínus a KBD, sekvencie okien, prekrytie.
+//!
+//! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
+
+#![forbid(unsafe_code)]
+
+pub mod banka;
