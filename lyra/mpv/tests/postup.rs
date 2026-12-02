@@ -54,8 +54,8 @@ fn media_kit_video_so_zvukom_softverove_kreslenie() {
     // skúšobný dekodér cez premennú prostredia (ako v CI pri knižnici); voľba `lyra-dekoder` je to isté
     // SAFETY: nastavuje sa pred vytvorením rukoväte; skúšky v tomto súbore ju čítajú rovnako
     unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
-    let subor = Docasny::novy("video.mkv", &matroska(64, 48, 10, 20, true, true));
-    let v = postup(&api(), &subor.cesta(), 2.0, true, &mut Softverove::nove(128, 96));
+    let subor = Docasny::novy("video.mkv", &matroska(64, 48, 10, 30, true, true));
+    let v = postup(&api(), &subor.cesta(), 3.0, true, &mut Softverove::nove(128, 96));
     println!("{}", riadok("priamo-video", &v));
     over_pruhy(&v.pruhy, 6);
     assert!(v.snimok_pri_konci >= 15, "zobrazených snímok {}", v.snimok_pri_konci);
@@ -66,7 +66,7 @@ fn media_kit_video_so_zvukom_softverove_kreslenie() {
 fn media_kit_samotny_zvuk() {
     // SAFETY: ako vyššie
     unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
-    let subor = Docasny::novy("zvuk.mkv", &matroska(64, 48, 10, 20, false, true));
-    let v = postup(&api(), &subor.cesta(), 2.0, false, &mut Softverove::nove(32, 16));
+    let subor = Docasny::novy("zvuk.mkv", &matroska(64, 48, 10, 30, false, true));
+    let v = postup(&api(), &subor.cesta(), 3.0, false, &mut Softverove::nove(32, 16));
     println!("{}", riadok("priamo-zvuk", &v));
 }

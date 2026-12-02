@@ -841,6 +841,9 @@ pub fn postup(
 
         // posun (Player.seek): „seek <s so 4 desatinnými> absolute“
         posli_prikaz(&["seek", "1.0000", "absolute"], &mut ud, &mut cakajuce, "seek");
+        // Player.play(): na pomalom stroji (macOS v CI, ladiaci preklad) môže byť súbor už na konci – keep-open
+        // vtedy drží pauzu aj po posune (ako mpv), prehrávanie treba pustiť
+        nastav_priznak("pause", false, &mut ud, &mut cakajuce);
         let t_posun = Instant::now();
         cakaj!(
             |v: &HashMap<String, V>| v

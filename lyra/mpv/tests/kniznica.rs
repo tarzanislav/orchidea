@@ -223,8 +223,8 @@ fn kniznica_cez_dlopen_softverove_kreslenie() {
     println!("LYRA_KNIZNICA {cesta} soname=libmpv.so.2 verzia={verzia}");
     // SAFETY: pred vytvorením rukoväte; tento proces má len túto skúšku s premennou
     unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
-    let subor = Docasny::novy("dlopen.mkv", &matroska(64, 48, 10, 20, true, true));
-    let v = postup(&api, &subor.cesta(), 2.0, true, &mut Softverove::nove(128, 96));
+    let subor = Docasny::novy("dlopen.mkv", &matroska(64, 48, 10, 30, true, true));
+    let v = postup(&api, &subor.cesta(), 3.0, true, &mut Softverove::nove(128, 96));
     println!("{}", riadok("dlopen-sw", &v));
     over_pruhy(&v.pruhy, 6);
 }
@@ -304,8 +304,8 @@ fn kniznica_cez_dlopen_opengl_es_mesa() {
     gl.fbo.fbo = gl.ram.fbo as c_int;
     // SAFETY: pred vytvorením rukoväte
     unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
-    let subor = Docasny::novy("gl.mkv", &matroska(64, 48, 10, 20, true, false));
-    let v = postup(&api, &subor.cesta(), 2.0, true, &mut gl);
+    let subor = Docasny::novy("gl.mkv", &matroska(64, 48, 10, 30, true, false));
+    let v = postup(&api, &subor.cesta(), 3.0, true, &mut gl);
     println!("LYRA_GL {verzia}");
     println!("{}", riadok("dlopen-gl", &v));
     over_pruhy(&v.pruhy, 6);
