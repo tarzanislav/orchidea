@@ -37,7 +37,8 @@ dekodérov AAC sa nečíta. Len štandardná knižnica Pythonu (aj FFT na zarovn
   zhodujú len na K = 15 – vlastný dekodér v plávajúcej čiarke má K = 16 proti `aac` dosiahnuť.
 - s16: náš výstup zaokrúhlený rozhodcom (×32768, k najbližšiemu párnemu, orezanie na −32768…32767 – samokontrola
   overí, že to je presne prevod FFmpeg) proti výstupu s16 FFmpeg: najväčší rozdiel ≤ 1 LSB.
-- Vzoriek presne ako rozhodca a posun 0 (vzájomná korelácia súčtu kanálov v prvých 8 rámcoch, ±3 rámce, FFT).
+- Vzoriek presne ako rozhodca a posun 0 (normovaná vzájomná korelácia súčtu kanálov v prvých 8 rámcoch, ±3 rámce,
+  vlastná FFT; pri tokoch ISO 16 rámcov, ±8 rámcov).
   M4A: náš dekodér dostane všetky AU, rozhodca dekóduje s `-ignore_editlist 1`; samokontrola overí, že výstup
   so zoznamom úprav je presne ADTS bez prvých 1024 vzoriek (oneskorenie kodéra) – to oreže až `media`.
 - Poradie kanálov: rozhodca priradí kanály podľa najmenšieho rozdielu; pri konfigurácii 1–6 musí priradenie
@@ -49,7 +50,9 @@ dekodérov AAC sa nečíta. Len štandardná knižnica Pythonu (aj FFT na zarovn
   K = 16 zaručiť nevie – R. Sperschneider, mp4-tech 2006-December/007082), s 24-bitovým alebo f32 vzorom priamo;
   bez vzoru proti FFmpeg. Vypíše sa aj FFmpeg proti vzoru ISO (spoľahlivosť rozhodcu); FFmpeg aj náš dekodér
   dekódujú všetky AU (MP4 bez zoznamu úprav) a od nášho výstupu sa čaká rovnaký posun a rozdiel dĺžky proti vzoru
-  ako u FFmpeg (konvencia vzorov ISO – s oneskorením kodéra alebo bez neho – sa tak zmeria, nehádže sa).
+  ako u FFmpeg, ak FFmpeg so vzorom dosiahne K ≥ 16 (konvencia vzorov ISO sa tak zmeria, nehádže sa). Rozhoduje
+  vzor ISO: nezhoda FFmpeg so vzorom je len upozornenie. Viackanálové toky majú vzor po kanáloch
+  `<tok>_<f|s|b|l><nn>.wav` (predné, bočné, zadné, LFE); varianty DRC (`cut…`, `boost…`) sa nepoužijú.
 
 **Sada**: 1, 2 a 6 kanálov pri 7,35–96 kHz (všetkých 13 frekvencií kodéra) v ADTS; nástroje (krátke okná pri
 8/44,1/48/96 kHz, TNS, PNS, intensity, M/S, kodéry fast a twoloop, PCE pri 2.1/6.1/5.1, konfigurácie 3.0, 4.0,
@@ -355,8 +358,10 @@ def sucet(kanaly, n):
 
 
 def zarovnaj(nas, ref, okno=8192, najviac=3072):
-    """Posun nášho výstupu proti rozhodcovi: maximum vzájomnej korelácie súčtu kanálov v prvých 8 rámcoch.
-    Kladný posun = náš výstup je oneskorený (náš[posun:] ↔ rozhodca[0:])."""
+    """Posun nášho výstupu proti rozhodcovi: maximum normovanej vzájomnej korelácie súčtu kanálov v prvých
+    rámcoch (FFT; delí sa odmocninou energií prekrytých úsekov – inak by pri periodickom signáli vyhral menší
+    posun s väčším prekrytím; prekrytie aspoň štvrtina okna). Kladný posun = náš výstup je oneskorený
+    (náš[posun:] ↔ rozhodca[0:])."""
     a, b = sucet(nas, okno), sucet(ref, okno)
     if not a or not b or not any(a) or not any(b):
         return 0
@@ -364,7 +369,23 @@ def zarovnaj(nas, ref, okno=8192, najviac=3072):
     fa = fft(a + [0.0] * (n - len(a)))
     fb = fft(b + [0.0] * (n - len(b)))
     r = fft([x * y.conjugate() for x, y in zip(fa, fb)], inverzna=True)
-    return max(range(-najviac, najviac + 1), key=lambda k: r[k % n].real)
+    pa, pb = [0.0], [0.0]
+    for x in a:
+        pa.append(pa[-1] + x * x)
+    for x in b:
+        pb.append(pb[-1] + x * x)
+    najlepsi, posun = -2.0, 0
+    for k in range(-najviac, najviac + 1):
+        za, zb = max(k, 0), max(-k, 0)
+        dlzka = min(len(a) - za, len(b) - zb)
+        if dlzka < min(len(a), len(b)) // 4:
+            continue
+        energia = (pa[za + dlzka] - pa[za]) * (pb[zb + dlzka] - pb[zb])
+        if energia > 0:
+            c = r[k % n].real / math.sqrt(energia)
+            if c > najlepsi:
+                najlepsi, posun = c, k
+    return posun
 
 
 def presnost_k(rms, mx):
@@ -392,14 +413,14 @@ def prirad(nas, ref, n0, r0, m):
     return poradie
 
 
-def porovnaj(nas, ref, ref16=None, zaokruhli_na=None):
+def porovnaj(nas, ref, ref16=None, zaokruhli_na=None, okno=8192, najviac=3072):
     """Zarovnanie, priradenie kanálov a presnosť (RMS a max v LSB pri 16 bitoch, K, s16)."""
     if len(nas) != len(ref) or not nas:
         return {"chyba": f"kanálov náš {len(nas)} ≠ rozhodca {len(ref)}"}
-    posun = zarovnaj(nas, ref)
+    posun = zarovnaj(nas, ref, okno, najviac)
     n0, r0 = (posun, 0) if posun >= 0 else (0, -posun)
     n = max(0, min(len(nas[0]) - n0, len(ref[0]) - r0))
-    poradie = prirad(nas, ref, n0, r0, min(n, 16384))
+    poradie = prirad(nas, ref, n0, r0, min(n, 16384 if len(nas) <= 8 else 4096))
     stvorce, mx, roznych, mx16 = 0.0, 0.0, 0, 0
     for c, j in enumerate(poradie):
         a = nas[c][n0:n0 + n]
@@ -692,26 +713,52 @@ def nastroje_kodera(riadky):
 
 # ---------------------------------------------------------------- toky ISO/IEC 14496-26
 
+# vzor po kanáloch pri viackanálových tokoch ISO: <tok>_<f|s|b|l><nn>.wav (predné, bočné, zadné, LFE)
+VZOR_KANALA = re.compile(r"^(al\d+_\d+)_([fsbl])(\d{2})$", re.I)
+
+
+def iso_vzor(stem, vzory, vzory_kanalov):
+    """Vzor ISO: WAV rovnakého mena, alebo mono WAV po kanáloch → (kanály, bitov, popis) alebo None."""
+    if stem in vzory:
+        kanaly, _, bitov = nacitaj_wav(vzory[stem])
+        return kanaly, bitov, f"{os.path.basename(vzory[stem])} ({bitov} b)"
+    if stem in vzory_kanalov:
+        kanaly, bitov = [], 32
+        for _, _, cesta in sorted(vzory_kanalov[stem]):
+            k, _, b = nacitaj_wav(cesta)
+            kanaly += k
+            bitov = min(bitov, b)
+        n = min(len(k) for k in kanaly)
+        return [k[:n] for k in kanaly], bitov, f"{len(kanaly)} × {stem}_<f/s/b/l><nn>.wav ({bitov} b)"
+    return None
+
+
 def iso(adresar):
+    """Toky AAC-LC z ISO/IEC 14496-26 proti ich vzorom PCM (rozhoduje vzor ISO); FFmpeg proti vzoru informatívne."""
     print("\n#### Konformančné toky ISO/IEC 14496-26 (AAC-LC, D4-0)\n")
     if not adresar or not os.path.isdir(adresar):
         print("⏭ toky ISO/IEC 14496-26 nie sú k dispozícii (pozri D4-0 v súhrne).")
         return
     subory = [os.path.join(k, s) for k, _, ss in os.walk(adresar) for s in ss]
-    vzory = {}
+    vzory, vzory_kanalov = {}, {}
     for s in subory:
         if s.lower().endswith(".wav"):
-            vzory.setdefault(os.path.splitext(os.path.basename(s))[0].lower(), s)
+            stem = os.path.splitext(os.path.basename(s))[0].lower()
+            vzory.setdefault(stem, s)
+            m = VZOR_KANALA.match(stem)
+            if m:
+                vzory_kanalov.setdefault(m[1], []).append(("fsbl".index(m[2]), int(m[3]), s))
     toky = sorted(s for s in subory if AAC_LC.match(os.path.basename(s))
                   and os.path.splitext(s)[1].lower() in (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm",
                                                          ".loas"))
     if not toky:
         print(f"⏭ v adresári nie sú toky AAC-LC (`al<nastavenie>_<fs>`); súborov spolu {len(subory)}.")
         return
-    print("| tok | formát | fs | kanálov | vzor | FFmpeg proti vzoru (posun, K) | náš: vzoriek, posun | RMS / max [LSB] "
-          "| K | výsledok |")
+    print("| tok | formát | fs | kanálov | vzor ISO | FFmpeg proti vzoru: posun, K | náš: vzoriek, posun "
+          "| RMS / max [LSB] | K | výsledok |")
     print("|---|---|---|---|---|---|---|---|---|---|")
-    limit = time.monotonic() + 360
+    stat = {"tokov": len(toky), "vzor": 0, "ff_k16": 0, "posuny": {}, "ff_zle": []}
+    limit = time.monotonic() + 420
     for t in toky:
         meno = os.path.basename(t)
         if time.monotonic() > limit:
@@ -721,8 +768,9 @@ def iso(adresar):
         try:
             info = ffprobe_stopa(t)
         except RuntimeError as e:
-            CHYBY.append(f"ISO {meno}: {e}")
-            print(f"| {meno} | ? | – | – | – | – | – | – | – | ❌ ffprobe |")
+            # napr. ADIF – FFmpeg 8 ho nečíta; rozhranie aac_pcm ADIF nemá
+            UPOZORNENIA.append(f"ISO {meno}: FFmpeg tok nečíta ({str(e)[:100]})")
+            print(f"| {meno} | ? | – | – | – | – | – | – | – | ⏭ FFmpeg ho nečíta |")
             continue
         kanalov, fs, fmt = int(info.get("channels", 0)), int(info.get("sample_rate", 0)), info["format_name"]
         lc = info.get("profile", "") in ("LC", "")
@@ -732,25 +780,31 @@ def iso(adresar):
                              z + ".ff.f32"])
         ff = nacitaj(z + ".ff.f32", kanalov) if rc == 0 else []
         stem = os.path.splitext(meno)[0].lower()
-        wav = vzory.get(stem) or vzory.get(stem + "_ref")
-        vzor, bitov, ff_vzor = ff, 32, "–"
-        # konvencia vzoru ISO (s oneskorením kodéra alebo bez neho) sa zmeria na FFmpeg: od nášho výstupu sa čaká
-        # rovnaký posun a rovnaký rozdiel dĺžky proti vzoru
+        vzor, bitov, popis, ff_vzor, ff_ok = ff, 32, "FFmpeg (vzor ISO nie je)", "–", False
+        # konvencia vzoru ISO (s oneskorením kodéra alebo bez neho) sa zmeria na FFmpeg; ak FFmpeg so vzorom
+        # dosiahne K ≥ 16, od nášho výstupu sa čaká rovnaký posun a rovnaký rozdiel dĺžky
         cakany_posun, cakany_rozdiel = 0, 0
-        if wav:
-            try:
-                vzor, _, bitov = nacitaj_wav(wav)
-                v = porovnaj(ff, vzor, zaokruhli_na=16 if bitov <= 16 else None)
-                if "chyba" in v:
-                    ff_vzor = v["chyba"]
-                else:
-                    ff_vzor = f"{v['posun']}, K {v['k']}"
+        try:
+            nacitany = iso_vzor(stem, vzory, vzory_kanalov)
+        except (ValueError, OSError) as e:
+            nacitany, popis = None, f"vzor nečitateľný ({e})"
+        if nacitany:
+            vzor, bitov, popis = nacitany
+            stat["vzor"] += 1
+            v = porovnaj(ff, vzor, zaokruhli_na=16 if bitov <= 16 else None, okno=16384, najviac=8192)
+            if "chyba" in v:
+                ff_vzor = v["chyba"]
+            else:
+                ff_vzor = f"{v['posun']}, K {v['k']}"
+                stat["posuny"][v["posun"]] = stat["posuny"].get(v["posun"], 0) + 1
+                ff_ok = v["k"] >= K_MIN
+                if ff_ok:
+                    stat["ff_k16"] += 1
                     cakany_posun, cakany_rozdiel = v["posun"], v["vzoriek_nas"] - v["vzoriek_ref"]
-            except (ValueError, OSError) as e:
-                vzor, ff_vzor = ff, f"vzor nečitateľný ({e})"
-        popis_vzoru = f"{os.path.basename(wav)} ({bitov} b)" if wav and vzor is not ff else "FFmpeg"
+                else:
+                    stat["ff_zle"].append(f"{stem} (K {v['k']})")
         if not PROGRAM:
-            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis_vzoru} | {ff_vzor} | – | – | – | ⏭ dekodér ešte nie je |")
+            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ⏭ dekodér ešte nie je |")
             continue
         try:
             if fmt.startswith("mov"):
@@ -759,30 +813,28 @@ def iso(adresar):
             elif fmt == "loas":
                 forma = ("loas", t, None)
             elif fmt == "aac":
-                with open(t, "rb") as s:
-                    if s.read(4) == b"ADIF":
-                        print(f"| {meno} | ADIF | {fs} | {kanalov} | {popis_vzoru} | {ff_vzor} | – | – | – | ⏭ ADIF |")
-                        continue
                 forma = ("adts", t, None)
             else:
                 raise RuntimeError(f"formát {fmt}")
         except (RuntimeError, OSError) as e:
             CHYBY.append(f"ISO {meno}: {e}")
-            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis_vzoru} | {ff_vzor} | – | – | – | ❌ {e} |")
+            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ❌ {e} |")
             continue
         rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + ".nas.f32", forma[2])
         if rc == 3 and (not lc or forma[0] == "loas"):
-            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis_vzoru} | {ff_vzor} | – | – | – | ⏭ nepodporované |")
+            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ⏭ nepodporované |")
             continue
         nas = nacitaj(z + ".nas.f32", zvuk.get("kanalov", kanalov)) if rc == 0 else []
-        v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and vzor is not ff else None) if rc == 0 else {}
+        iso_vzor_je = vzor is not ff
+        v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and iso_vzor_je else None, okno=16384,
+                     najviac=8192) if rc == 0 else {}
         zle = [] if rc == 0 else [f"kód {rc}: {err[-120:]}"]
         if v and "chyba" not in v:
-            if v["posun"] != cakany_posun:
+            if (ff_ok or not iso_vzor_je) and v["posun"] != cakany_posun:
                 zle.append(f"posun {v['posun']} (FFmpeg {cakany_posun})")
             if v["k"] < K_MIN:
                 zle.append(f"K = {v['k']}")
-            if v["vzoriek_nas"] - v["vzoriek_ref"] != cakany_rozdiel:
+            if (ff_ok or not iso_vzor_je) and v["vzoriek_nas"] - v["vzoriek_ref"] != cakany_rozdiel:
                 zle.append(f"vzoriek {v['vzoriek_nas']} / {v['vzoriek_ref']} (FFmpeg o {cakany_rozdiel} viac)")
             if vysl.get("chyb", 0):
                 zle.append(f"chybných AU {vysl['chyb']}")
@@ -793,8 +845,14 @@ def iso(adresar):
             stlpce = ("–", "–", "–")
         if zle:
             CHYBY.append(f"ISO {meno}: " + "; ".join(zle))
-        print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis_vzoru} | {ff_vzor} | {stlpce[0]} | {stlpce[1]} | "
+        print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | {stlpce[0]} | {stlpce[1]} | "
               f"{stlpce[2]} | {'❌ ' + '; '.join(zle)[:120] if zle else '✅'} |")
+    posuny = ", ".join(f"{p}: {n}×" for p, n in sorted(stat["posuny"].items(), key=lambda x: -x[1]))
+    print(f"\n**Toky ISO:** {stat['tokov']}, so vzorom ISO {stat['vzor']}; FFmpeg proti vzoru K ≥ {K_MIN} pri "
+          f"{stat['ff_k16']} z {stat['vzor']}; posun vzoru proti všetkým AU (vzoriek: počet tokov): {posuny or '–'}")
+    if stat["ff_zle"]:
+        print(f"\nFFmpeg sa so vzorom ISO nezhoduje (K < {K_MIN}; rozhoduje vzor ISO, nie FFmpeg): "
+              + ", ".join(stat["ff_zle"]))
 
 
 # ---------------------------------------------------------------- media (kontajner + DekoderZvuku)

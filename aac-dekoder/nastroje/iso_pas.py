@@ -34,6 +34,8 @@ PAS = os.environ.get("ISO_PAS_KOREN", "https://standards.iso.org/ittf/PubliclyAv
 KANDIDATI = [PAS + "ISO_IEC_14496-26_2010_Bitstreams/", PAS.split("/ittf/")[0] + "/iso-iec/14496/-26/"]
 SUVISIACE = re.compile(r"14496-26|14496-4|14496-5|13818-4|13818-5", re.I)
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
+# vzor po kanáloch pri viackanálových tokoch: <tok>_<f|s|b|l><nn>.wav (varianty DRC „cut/boost“ sa nesťahujú)
+VZOR_KANALA = re.compile(r"^(al\d+_\d+)_[fsbl]\d{2}$", re.I)
 TOKY = (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm", ".loas")
 HLAVICKY = {"User-Agent": "orchidea-ci/1.0 (overenie konformity AAC)"}
 MAX_ADRESAROV = 2500
@@ -257,8 +259,12 @@ def zoznam(cesta_zoznamu):
     vysl["adresare"] = sorted(adresare.items(), key=lambda x: -x[1])[:40]
     toky = [(k, u) for k, u in al if meno(u).lower().endswith(TOKY)]
     kmene = {os.path.splitext(meno(u))[0].lower() for _, u in toky}
-    vzory = [(k, u) for k, u in al if meno(u).lower().endswith((".wav", ".pcm"))
-             and os.path.splitext(meno(u))[0].lower() in kmene]
+    def k_toku(u):
+        stem = os.path.splitext(meno(u))[0].lower()
+        m = VZOR_KANALA.match(stem)
+        return stem in kmene or bool(m and m[1] in kmene)
+
+    vzory = [(k, u) for k, u in al if meno(u).lower().endswith((".wav", ".pcm")) and k_toku(u)]
     vysl["vzory_ine"] = sum(1 for _, u in al if meno(u).lower().endswith((".wav", ".pcm"))) - len(vzory)
     for k, u in toky + vzory:
         c = bezpecna_cesta(urllib.parse.unquote(u[len(k):]))
@@ -319,14 +325,19 @@ def suhrn_zoznamu(v):
               f"{', ' + a['chyba'] if a['chyba'] else ''}")
     vyber = v["vyber"]
     toky = [x for x in vyber if x["cesta"].lower().endswith(TOKY)]
-    vzory = {os.path.splitext(os.path.basename(x["cesta"]))[0].lower() for x in vyber
-             if x["cesta"].lower().endswith((".wav", ".pcm"))}
+    vzory = set()
+    for x in vyber:
+        if x["cesta"].lower().endswith((".wav", ".pcm")):
+            stem = os.path.splitext(os.path.basename(x["cesta"]))[0].lower()
+            m = VZOR_KANALA.match(stem)
+            vzory.add(m[1] if m else stem)
     spolu = sum(max(0, x.get("velkost") or 0) for x in vyber)
     if v.get("al_pripony"):
         print("- súbory `al*` podľa prípony: " + ", ".join(f"{p} {n}" for p, n in
                                                           sorted(v["al_pripony"].items(), key=lambda x: -x[1])))
+    so_vzorom = sum(1 for x in toky if os.path.splitext(os.path.basename(x["cesta"]))[0].lower() in vzory)
     print(f"- **výber AAC-LC (`al<nastavenie>_<fs>`) na stiahnutie**: tokov {len(toky)}, z nich so vzorom PCM rovnakého "
-          f"mena {sum(1 for x in toky if os.path.splitext(os.path.basename(x['cesta']))[0].lower() in vzory)}; "
+          f"mena alebo po kanáloch {so_vzorom}; "
           f"spolu {len(vyber)} súborov, {mib(spolu)}; ďalších vzorov `al*` (iné mená, nesťahujú sa): "
           f"{v.get('vzory_ine', 0)}")
     if v.get("adresare"):
@@ -335,7 +346,7 @@ def suhrn_zoznamu(v):
             print(f"{n:6d}  {d}")
         print("```\n</details>")
     if toky:
-        print("\n<details><summary>toky AAC-LC (veľkosť; * = má vzor PCM rovnakého mena)</summary>\n\n```")
+        print("\n<details><summary>toky AAC-LC (veľkosť; * = má vzor PCM)</summary>\n\n```")
         for x in toky:
             k = os.path.splitext(os.path.basename(x["cesta"]))[0].lower()
             print(f"{'*' if k in vzory else ' '} {x['cesta']}  {x.get('velkost', '?')} B")
