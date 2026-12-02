@@ -170,6 +170,9 @@ pub struct Nastavenie {
     /// R427: `prehravac=sledovanie` – knižnica `lyra` je sledovacia libmpv (E1, vlákno D): skutočná libmpv Debianu
     /// ostane vo vrstve na `lyra-debian/libmpv.so.2`, záznam mien volaní po konci na nosič
     pub sledovanie: bool,
+    /// R427/R428: kam po konci uložiť záznam sledovania – na nosič (`HYBRID/sledovanie-libmpv.txt`), nezávisle od toho,
+    /// či je knižnica zo systému krabičky (R428) alebo z nosiča
+    pub zaznam_sledovania: Option<PathBuf>,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -198,6 +201,7 @@ impl Nastavenie {
             bez_hw_dekodera: false,
             lyra: None,
             sledovanie: false,
+            zaznam_sledovania: None,
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -239,6 +243,9 @@ impl Nastavenie {
         if self.sledovanie {
             r.push(("sledovanie", "1".into()));
         }
+        if let Some(z) = &self.zaznam_sledovania {
+            r.push(("zaznam_sledovania", cesta_text(z)?));
+        }
         for p in &self.program {
             r.push(("program", p.clone()));
         }
@@ -274,6 +281,7 @@ impl Nastavenie {
                 "bez_hwdec" => n.bez_hw_dekodera = v == "1",
                 "lyra" => n.lyra = Some(v.into()),
                 "sledovanie" => n.sledovanie = v == "1",
+                "zaznam_sledovania" => n.zaznam_sledovania = Some(v.into()),
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -802,11 +810,12 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
     }
     let stav = relacia.wait()?;
     drop(do_relacie);
-    // R427: záznam sledovacej libmpv (len mená volaní – D) na nosič vedľa priečinka `lyra/`, súkromný ako R422
+    // R427: záznam sledovacej libmpv (len mená volaní – D) na nosič, súkromný ako R422; cieľ určí KLÍČ (R428 –
+    // knižnica môže byť zo systému krabičky, záznam aj tak patrí na nosič)
     if n.sledovanie
-        && let Some(k) = &n.lyra
+        && let Some(ciel) = &n.zaznam_sledovania
     {
-        posli(&match uloz_zaznam_sledovania(&format!("{koren}{BEH}/{ZAZNAM_SLEDOVANIA}"), k) {
+        posli(&match uloz_zaznam_sledovania(&format!("{koren}{BEH}/{ZAZNAM_SLEDOVANIA}"), ciel) {
             Ok(t) => Sprava::Krok(t),
             Err(e) => Sprava::Pozor(format!("záznam sledovania libmpv: {e}")),
         });
@@ -2765,9 +2774,10 @@ fn vyber_kniznicu_lyra(v_systeme: &Path, na_nosici: &Path) -> Option<(PathBuf, &
         None
     }
 }
-/// R427: záznam sledovania v hybride (v `/run/user/1000`) a na nosiči (vedľa priečinka `lyra/`).
+/// R427: záznam sledovania v hybride (v `/run/user/1000`) a na nosiči (`HYBRID/`, aj keď je knižnica zo systému).
 const ZAZNAM_SLEDOVANIA: &str = "lyra-sledovanie.txt";
 const ZAZNAM_SLEDOVANIA_NA_NOSICI: &str = "sledovanie-libmpv.txt";
+pub const ZAZNAM_SLEDOVANIA_NA_NOSICI_CESTA: &str = "HYBRID/sledovanie-libmpv.txt";
 /// R427: záznam sledovania má podľa D najviac 4 MiB – väčší sa nekopíruje celý.
 const ZAZNAM_SLEDOVANIA_NAJVIAC: usize = 4 << 20;
 
@@ -2843,17 +2853,12 @@ fn skutocny_subor(priecinok: &str, meno: &str) -> io::Result<String> {
     Err(io::Error::other(format!("{meno}: priveľa odkazov")))
 }
 
-/// R427: záznam sledovania z hybridu na nosič (`HYBRID/sledovanie-libmpv.txt` – vedľa priečinka `lyra/` knižnice)
-/// a riadok pre záznam hybridu s API skutočnej libmpv (prvý riadok záznamu: „skutočná libmpv: … (API x.y)“).
-fn uloz_zaznam_sledovania(zdroj: &str, kniznica: &Path) -> io::Result<String> {
+/// R427: záznam sledovania z hybridu do `ciel` (na nosiči `HYBRID/sledovanie-libmpv.txt`) a riadok pre záznam
+/// hybridu s API skutočnej libmpv (prvý riadok záznamu: „skutočná libmpv: … (API x.y)“).
+fn uloz_zaznam_sledovania(zdroj: &str, ciel: &Path) -> io::Result<String> {
     let mut d = fs::read(zdroj).map_err(|e| io::Error::other(format!("v hybride nie je ({e})")))?;
     d.truncate(ZAZNAM_SLEDOVANIA_NAJVIAC);
-    let ciel = kniznica
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join(ZAZNAM_SLEDOVANIA_NA_NOSICI))
-        .ok_or_else(|| io::Error::other("priečinok knižnice bez nadradeného"))?;
-    fs::write(&ciel, &d)?;
+    fs::write(ciel, &d)?;
     let prvy = String::from_utf8_lossy(&d).lines().next().unwrap_or_default().to_string();
     let api = prvy.rfind("(API ").map(|i| prvy[i + 1..].trim_end_matches(')').to_string());
     Ok(format!(
@@ -3884,6 +3889,9 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
             Some((l, odkial)) => {
                 hlas_priebeh(priebeh, format!("hybrid: knižnica prehrávača {odkial}"));
                 n.lyra = Some(l);
+                // záznam sledovania vždy na nosič – aj pri knižnici zo systému krabičky (R428)
+                n.zaznam_sledovania =
+                    n.sledovanie.then(|| Path::new(NOSIC).join(ZAZNAM_SLEDOVANIA_NA_NOSICI_CESTA));
             }
             None => {
                 hlas_priebeh(
@@ -4086,7 +4094,11 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 true
             }),
             "--sledovanie" => s_hodnotou(&mut |v| {
-                n.lyra = Some(v.into());
+                // skúška: záznam vedľa priečinka knižnice, ako na nosiči (…/lyra/sledovanie.so.2 → …/sledovanie-libmpv.txt)
+                let k = PathBuf::from(&v);
+                n.zaznam_sledovania =
+                    k.parent().and_then(Path::parent).map(|p| p.join(ZAZNAM_SLEDOVANIA_NA_NOSICI));
+                n.lyra = Some(k);
                 n.sledovanie = true;
                 true
             }),
@@ -4811,13 +4823,25 @@ mod skusky {
             "skutočná libmpv: /usr/lib/aarch64-linux-gnu/lyra-debian/libmpv.so.2 (API 2.5)\nmpv_create\n",
         )
         .unwrap();
-        let t = uloz_zaznam_sledovania(&z.to_string_lossy(), &k).unwrap();
+        let t =
+            uloz_zaznam_sledovania(&z.to_string_lossy(), &d.join("HYBRID/sledovanie-libmpv.txt")).unwrap();
         assert!(
             t.starts_with("prehrávač: sledovanie (libmpv Debianu API 2.5) – záznam 91 B na nosiči"),
             "{t}"
         );
         assert_eq!(fs::read(d.join("HYBRID/sledovanie-libmpv.txt")).unwrap(), fs::read(&z).unwrap());
-        assert!(uloz_zaznam_sledovania(&d.join("nie.txt").to_string_lossy(), &k).is_err());
+        assert!(
+            uloz_zaznam_sledovania(
+                &d.join("nie.txt").to_string_lossy(),
+                &d.join("HYBRID/sledovanie-libmpv.txt")
+            )
+            .is_err()
+        );
+        // R428: cieľ záznamu ide v nastavení do pomocníka
+        let mut n = nastavenie_z_hybrid_txt("program=/a\nprehravac=sledovanie\n").unwrap();
+        n.lyra = Some(SLEDOVANIE_V_SYSTEME.into());
+        n.zaznam_sledovania = Some(d.join("HYBRID/sledovanie-libmpv.txt"));
+        assert_eq!(Nastavenie::z_textu(&n.do_textu().unwrap()).unwrap(), n);
         let _ = fs::remove_dir_all(&d);
         // HYBRID.TXT
         let n = nastavenie_z_hybrid_txt("program=/a\nprehravac=sledovanie\n").unwrap();
