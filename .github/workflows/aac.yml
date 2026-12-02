@@ -1,0 +1,90 @@
+name: AAC – rozhodca dekodéra a konformančné toky (D4)
+
+# Prúd D (vlastný dekodér AAC, D4): beží len pri zmene balíka aac-dekoder alebo ručne – ostatné prúdy nebrzdí.
+# - rozhodca P1 (aac-dekoder/nastroje/over_aac.py): kodér FFmpeg zapíše sadu tokov (1, 2 a 6 kanálov pri 7,35–96 kHz,
+#   krátke okná, TNS, PNS, intensity, M/S, PCE; ADTS, M4A, MPEG-TS s ADTS aj LATM, LOAS/LATM), dekodér FFmpeg dá vzorové
+#   PCM; náš príklad aac_pcm musí dať rovnaký výstup s presnosťou K = 16 (ISO/IEC 14496-4 Cor. 2, 3GPP TS 26.406 §5.1).
+#   Kým aac_pcm neexistuje, sada sa vytvorí, rozhodca sa skontroluje sám a porovnanie sa preskočí,
+# - D4-0 (aac-dekoder/nastroje/iso_pas.py): zistí, či sú konformančné toky ISO/IEC 14496-26 na ISO PAS; ak áno, časť
+#   AAC-LC stiahne len do pamäte behúňa (actions/cache) – nikdy do repozitára ani do artefaktov (repozitár je verejný).
+#   Návrh MPEG N2203 sa tu nesťahuje.
+on:
+  push:
+    paths:
+      - "aac-dekoder/**"
+      - ".github/workflows/aac.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rozhodca:
+    name: AAC – rozhodca (FFmpeg) a toky ISO/IEC 14496-26
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rozhodca FFmpeg
+        run: sh nastroje/balicky.sh ffmpeg
+      - name: Skripty rozhodcu sa dajú preložiť
+        run: python3 -m py_compile aac-dekoder/nastroje/*.py
+      - name: Zostavenie aac_pcm (a media_mpa, ak media už dekóduje AAC) – len ak už existujú
+        id: dekoder
+        shell: bash
+        run: |
+          program=-; media=
+          if [ -f aac-dekoder/Cargo.toml ] && [ -f aac-dekoder/examples/aac_pcm.rs ]; then
+            rustup toolchain install && rustup show
+            cargo build --locked --release -p orchidea-aac-dekoder --example aac_pcm
+            program=target/release/examples/aac_pcm
+            if grep -q 'orchidea-aac-dekoder' media/Cargo.toml; then
+              cargo build --locked --release -p orchidea-media --example media_mpa
+              media=target/release/examples/media_mpa
+            fi
+          else
+            echo "aac-dekoder/examples/aac_pcm.rs ešte nie je – porovnanie sa preskočí"
+          fi
+          echo "program=$program" >> "$GITHUB_OUTPUT"
+          echo "media=$media" >> "$GITHUB_OUTPUT"
+      - name: D4-0 – sú toky ISO/IEC 14496-26 na ISO PAS?
+        id: iso
+        shell: bash
+        run: |
+          echo "### AAC – D4-0: konformančné toky ISO/IEC 14496-26 na ISO PAS" >> "$GITHUB_STEP_SUMMARY"
+          python3 aac-dekoder/nastroje/iso_pas.py zoznam "$RUNNER_TEMP/iso-zoznam.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: D4-0 – toky ISO z pamäte behúňa
+        id: pamat
+        if: steps.iso.outputs.kluc != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: aac-iso
+          key: aac-iso-pas-${{ steps.iso.outputs.kluc }}
+      - name: D4-0 – stiahnutie časti AAC-LC (len do pamäte behúňa, nie do repozitára ani artefaktov)
+        id: stiahni
+        if: steps.iso.outputs.kluc != '' && steps.pamat.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 aac-dekoder/nastroje/iso_pas.py stiahni "$RUNNER_TEMP/iso-zoznam.json" aac-iso | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: D4-0 – uloženie tokov ISO do pamäte behúňa
+        if: steps.stiahni.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: aac-iso
+          key: aac-iso-pas-${{ steps.iso.outputs.kluc }}
+      - name: Rozhodca – sada FFmpeg, samokontrola a toky ISO
+        shell: bash
+        env:
+          PROGRAM: ${{ steps.dekoder.outputs.program }}
+          MEDIA: ${{ steps.dekoder.outputs.media }}
+        run: |
+          echo "### AAC – rozhodca dekodéra (P1)" >> "$GITHUB_STEP_SUMMARY"
+          python3 aac-dekoder/nastroje/over_aac.py "$PROGRAM" "$RUNNER_TEMP/aac" --iso aac-iso \
+            ${MEDIA:+--media "$MEDIA"} | tee -a "$GITHUB_STEP_SUMMARY"

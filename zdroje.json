@@ -367,6 +367,14 @@
       "kde": "len CI – balík libmpv-dev z Ubuntu pri behu (úloha lyra-sledovanie v .github/workflows/media.yml): skúšobný klient lyra/sledovanie/skusky/klient.c sa preloží proti hlavičkám a beží so skutočnou libmpv priamo aj cez sledovaciu knižnicu; hlavičky ani knižnica nie sú v repozitári ani v programe ORCHIDEA",
       "ucel": "E1 / F8: sledovacia libmpv (lyra-sledovanie) preposiela volania aplikácie skutočnej libmpv Debianu v hybride a zapíše len mená – skúška v CI overí, že preposielanie nemení výsledok a záznam nemá adresy médií; podklad pre vlastnú lyra-mpv",
       "posudenie_charty": "slobodné rozhranie a knižnica použité len ako opis ABI a cieľ skúšok preposielania; žiadny kód mpv nie je v ORCHIDEI – štruktúry a funkcie sledovania sú napísané vlastnými slovami podľa hodnôt ABI"
+    },
+    {
+      "meno": "rozhodcovia dekodéra AAC v CI (D4): kodér a dekodér aac FFmpeg (ffprobe) a konformančné toky ISO/IEC 14496-26 z ISO Publicly Available Standards",
+      "trieda": "B",
+      "licencia": "FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu); toky ISO/IEC 14496-26 – licencia ISO PAS (bezplatne na vlastné použitie, bez ďalšieho šírenia)",
+      "kde": "len CI (.github/workflows/aac.yml): FFmpeg z balíkov Ubuntu pri behu (aac-dekoder/nastroje/over_aac.py); toky ISO sa sťahujú pri behu len do pamäte behúňa – actions/cache (aac-dekoder/nastroje/iso_pas.py); nie sú v repozitári, v artefaktoch ani v programe",
+      "ucel": "D4c: nezávislé overenie vlastného dekodéra AAC – FFmpeg zapíše sadu tokov (1, 2, 6 kanálov, 7,35–96 kHz, krátke okná, TNS, PNS, intensity, M/S, PCE; ADTS, M4A, MPEG-TS, LOAS/LATM) a dá vzorové PCM; presnosť K = 16 podľa ISO/IEC 14496-4 a 3GPP TS 26.406; D4-0: zistí, či sú toky 14496-26 voľne dostupné",
+      "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta normy použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov AAC sa nečíta"
     }
   ],
   "triedy": {
