@@ -12,10 +12,18 @@
 
 #![deny(unsafe_code)]
 
+// Rozhranie jadra Linuxu (ALSA, `ioctl`) – na iných systémoch (Windows, WebAssembly, macOS) je balík prázdny,
+// aby sa pracovný priestor prekladal všade. Výstup (`vystup`) je zatiaľ len pre 64-bitové jadro (ako v KLÍČI);
+// štruktúry `alsa` pre 32-bitové jadro sú overené kontrolou veľkostí, ale bez výstupu ich nič nepoužíva.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub mod alsa;
+#[cfg(target_os = "linux")]
 pub mod cesta;
+#[cfg(target_os = "linux")]
 mod sys;
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod vystup;
 
+#[cfg(target_os = "linux")]
 pub use sys::monotonny_ns;
