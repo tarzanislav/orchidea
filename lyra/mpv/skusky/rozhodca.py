@@ -145,6 +145,8 @@ def porovnaj(a, b, subor):
     MPEG-TS (zmerané 2. 12. s mpv 0.37): mpv pri presnom posune v TS skončí o ≈ 0,43 s neskôr (seek 1.5 → 1.93,
     0.5 → 0.97) – posun sa pri TS neporovnáva; dĺžka podľa jadra LÝRA (posledný PTS zvuku) je o ≈ 1 snímku dlhšia
     → tolerancia 2 snímky. Rozmery, ktoré kontajner neudáva (TS – mpv ich má z SPS), sú upozornenie (žiadosť D).
+    Trvanie MPEG-TS po 45ca17a (koniec = posledný rámec zvuku): samotné AAC LÝRA 3,029 s, mpv udáva 2,88 s, ale
+    sám hrá do 3,029 s (`cas_na_konci`) – zhoda s koncom prehrávania v mpv je upozornenie, nie nezhoda.
     """
     chyby, upozornenia = [], []
     ts = subor.lower().endswith((".ts", ".m2ts", ".mts"))
@@ -156,7 +158,12 @@ def porovnaj(a, b, subor):
         if x is None or y is None or abs(x - y) > tol:
             chyby.append(f"{k}: LÝRA {x} · rozhodca {y} (tolerancia {tol:.3f})")
 
-    blizko("trvanie", (2 if ts else 1) * snimka + 0.002)
+    tol = (2 if ts else 1) * snimka + 0.002
+    x, y, koniec = a.get("trvanie"), b.get("trvanie"), b.get("cas_na_konci")
+    if ts and None not in (x, y, koniec) and abs(x - y) > tol and abs(x - koniec) <= tol:
+        upozornenia.append(f"trvanie MPEG-TS: LÝRA {x} = koniec prehrávania v mpv {koniec}; mpv udáva {y}")
+    else:
+        blizko("trvanie", tol)
     if ts:
         upozornenia.append("posun v MPEG-TS sa neporovnáva s mpv (mpv 0.37 posúva o ≈ 0,43 s neskôr)")
         # LÝRA sama: presný posun na 1,5 s = prvá snímka od 1,5 s (najviac o snímku neskôr)
