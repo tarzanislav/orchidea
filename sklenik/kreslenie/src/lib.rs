@@ -5,5 +5,7 @@
 //! (V4L2 – A6). Farby podľa ITU-R BT.601/BT.709 ([`farby`]), GL len jadro OpenGL ES 2.0 (vc4 na RPi 3 B+ viac
 //! nevie). Žiadne cudzie knižnice – funkcie GL dodá aplikácia.
 
+#![deny(unsafe_code)]
+
 pub mod farby;
 pub mod gl;

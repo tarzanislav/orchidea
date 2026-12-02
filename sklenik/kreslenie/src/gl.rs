@@ -5,7 +5,10 @@
 //! Cesta 1 (táto): rovina jasu ako textúra LUMINANCE, rovina farby ako LUMINANCE_ALPHA (Cb v L, Cr v A) –
 //! nahratie kópiou (OpenGL ES 2.0 bez rozšírení; na vc4 – RPi 3 B+ – je ES 2.0 najvyššia verzia, zmerané 1. 12.:
 //! „VC4 V3D 2.1 · OpenGL ES 2.0“). Cesta 2 (dmabuf → EGLImage bez kópie) príde po meraní na krabičkách.
-//! Stav GL, ktorý kreslenie mení, sa po ňom vráti (program, textúry, buffer, viewport, rámec, testy).
+//! Stav GL, ktorý kreslenie mení, sa po ňom vráti (program, textúry, buffer, viewport, rámec, testy, farba
+//! mazania, polia vrcholov 0 a 1). Vrcholy idú z vlastného buffera (nie z pamäte klienta) – v kontexte ES 3
+//! (Panfrost dá ES 3.1) s viazaným VAO aplikácie by pole z pamäte klienta bolo GL_INVALID_OPERATION.
+//! Overenie v skutočnom OpenGL ES (Mesa llvmpipe, prísne ES 2.0 aj ES 3.2): `tests/mesa`.
 
 #![allow(unsafe_code)]
 
@@ -51,6 +54,15 @@ const GL_SCISSOR_TEST: GLenum = 0x0C11;
 const GL_DEPTH_TEST: GLenum = 0x0B71;
 const GL_CULL_FACE: GLenum = 0x0B44;
 const GL_STENCIL_TEST: GLenum = 0x0B90;
+const GL_COLOR_CLEAR_VALUE: GLenum = 0x0C22;
+const GL_STREAM_DRAW: GLenum = 0x88E0;
+const GL_VERTEX_ATTRIB_ARRAY_ENABLED: GLenum = 0x8622;
+const GL_VERTEX_ATTRIB_ARRAY_SIZE: GLenum = 0x8623;
+const GL_VERTEX_ATTRIB_ARRAY_STRIDE: GLenum = 0x8624;
+const GL_VERTEX_ATTRIB_ARRAY_TYPE: GLenum = 0x8625;
+const GL_VERTEX_ATTRIB_ARRAY_NORMALIZED: GLenum = 0x886A;
+const GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: GLenum = 0x889F;
+const GL_VERTEX_ATTRIB_ARRAY_POINTER: GLenum = 0x8645;
 
 /// Ukazovatele na funkcie OpenGL ES 2.0 (jadro ES 2.0, žiadne rozšírenie).
 #[derive(Debug)]
@@ -90,9 +102,15 @@ pub struct Gl {
     clear_color: unsafe extern "C" fn(GLfloat, GLfloat, GLfloat, GLfloat),
     clear: unsafe extern "C" fn(u32),
     get_integerv: unsafe extern "C" fn(GLenum, *mut GLint),
+    get_floatv: unsafe extern "C" fn(GLenum, *mut GLfloat),
     is_enabled: unsafe extern "C" fn(GLenum) -> GLboolean,
     enable: unsafe extern "C" fn(GLenum),
     disable: unsafe extern "C" fn(GLenum),
+    gen_buffers: unsafe extern "C" fn(GLsizei, *mut GLuint),
+    delete_buffers: unsafe extern "C" fn(GLsizei, *const GLuint),
+    buffer_data: unsafe extern "C" fn(GLenum, isize, *const c_void, GLenum),
+    get_vertex_attribiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
+    get_vertex_attrib_pointerv: unsafe extern "C" fn(GLuint, GLenum, *mut *mut c_void),
 }
 
 macro_rules! funkcia {
@@ -152,9 +170,15 @@ impl Gl {
             clear_color: funkcia!(ziskaj, "glClearColor"),
             clear: funkcia!(ziskaj, "glClear"),
             get_integerv: funkcia!(ziskaj, "glGetIntegerv"),
+            get_floatv: funkcia!(ziskaj, "glGetFloatv"),
             is_enabled: funkcia!(ziskaj, "glIsEnabled"),
             enable: funkcia!(ziskaj, "glEnable"),
             disable: funkcia!(ziskaj, "glDisable"),
+            gen_buffers: funkcia!(ziskaj, "glGenBuffers"),
+            delete_buffers: funkcia!(ziskaj, "glDeleteBuffers"),
+            buffer_data: funkcia!(ziskaj, "glBufferData"),
+            get_vertex_attribiv: funkcia!(ziskaj, "glGetVertexAttribiv"),
+            get_vertex_attrib_pointerv: funkcia!(ziskaj, "glGetVertexAttribPointerv"),
         })
     }
 }
@@ -162,7 +186,10 @@ impl Gl {
 const VRCHOLY: &str = "attribute vec2 poloha;\nattribute vec2 suradnica;\nvarying vec2 v;\n\
 void main() { gl_Position = vec4(poloha, 0.0, 1.0); v = suradnica; }\n";
 
-const BODY: &str = "precision mediump float;\nvarying vec2 v;\nuniform sampler2D jas;\nuniform sampler2D farba;\n\
+// Súradnica textúry v presnosti highp, keď ju ovládač vo fragment shaderi má (GLSL ES 1.00, odd. 4.5.4):
+// pri mediump môže byť 16-bitová (Mali – hypotéza, nezmerané) a 2^-11 je pri šírke 1920 menej ako jeden bod.
+const BODY: &str = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n\
+varying vec2 v;\nuniform sampler2D jas;\nuniform sampler2D farba;\n\
 uniform vec3 kr;\nuniform vec3 kg;\nuniform vec3 kb;\nuniform vec4 vyber_cb;\nuniform vec4 vyber_cr;\n\
 uniform vec4 posun_mierka;\n\
 void main() {\n\
@@ -185,12 +212,13 @@ pub struct SnimkaNv12<'a> {
     pub norma: Norma,
 }
 
-/// Kresliaci program a dve textúry (jas, farba).
+/// Kresliaci program, dve textúry (jas, farba) a buffer vrcholov.
 #[derive(Debug)]
 pub struct Kreslic {
     gl: Gl,
     program: GLuint,
     textury: [GLuint; 2],
+    buffer: GLuint,
     u: [GLint; 8],
     velkost: (u32, u32),
     norma: Norma,
@@ -234,10 +262,13 @@ impl Kreslic {
             }
             let mut t = [0u32; 2];
             (gl.gen_textures)(2, t.as_mut_ptr());
+            let mut b = 0;
+            (gl.gen_buffers)(1, &mut b);
             let mut k = Kreslic {
                 gl,
                 program: p,
                 textury: t,
+                buffer: b,
                 u,
                 velkost: (0, 0),
                 norma: Norma::Bt709,
@@ -275,6 +306,9 @@ impl Kreslic {
     pub fn nahraj(&mut self, s: &SnimkaNv12) -> Result<(), String> {
         let (w, h) = (s.sirka as usize, s.vyska as usize);
         let (wc, hc) = (w.div_ceil(2), h.div_ceil(2));
+        if w == 0 || h == 0 {
+            return Err(format!("snímka NV12: nulový rozmer {w}×{h}"));
+        }
         if s.krok_jas < w || s.jas.len() < s.krok_jas * (h - 1) + w {
             return Err("snímka NV12: rovina jasu je kratšia ako rozmery".into());
         }
@@ -346,40 +380,32 @@ impl Kreslic {
         Ok(())
     }
 
-    /// Nakreslí poslednú nahratú snímku do rámca `fbo` (w×h) so zachovaním pomeru strán (čierne okraje);
-    /// `prevratit_y` – rámec má počiatok hore (ako pri vykresľovacom rozhraní s FLIP_Y). Stav GL sa vráti.
+    /// Nakreslí poslednú nahratú snímku do rámca `fbo` (w×h) so zachovaním pomeru strán (čierne okraje).
+    ///
+    /// `prevratit_y` má význam MPV_RENDER_PARAM_FLIP_Y vykresľovacieho rozhrania: vypnuté – horný riadok
+    /// snímky je riadok 0 rámca (počiatok hore, napr. rámec, ktorý aplikácia ďalej použije ako textúru);
+    /// zapnuté – obraz je vzpriamený v rámci s počiatkom vľavo dole (predvolený rámec okna, FBO 0).
+    /// Stav GL aplikácie sa po kreslení vráti.
     pub fn kresli(&mut self, fbo: u32, w: i32, h: i32, prevratit_y: bool) {
         if w <= 0 || h <= 0 {
             return;
         }
         let gl = &self.gl;
-        let poloha = obdlznik(self.velkost, (w, h));
-        let (y0, y1) = if prevratit_y { (0.0f32, 1.0f32) } else { (1.0, 0.0) };
-        let suradnice: [f32; 8] = [0.0, y0, 1.0, y0, 0.0, y1, 1.0, y1];
+        let p = obdlznik(self.velkost, (w, h));
+        // vrcholy (−1…1): vľavo dole, vpravo dole, vľavo hore, vpravo hore; súradnica textúry t = 0 je horný
+        // riadok snímky – bez otočenia patrí k spodným vrcholom (riadok 0 rámca), s otočením k horným
+        let (t_dole, t_hore) = if prevratit_y { (1.0f32, 0.0f32) } else { (0.0, 1.0) };
+        let vrcholy: [f32; 16] = [
+            p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], //
+            0.0, t_dole, 1.0, t_dole, 0.0, t_hore, 1.0, t_hore,
+        ];
         let m = self.norma.riadky();
-        // SAFETY: volania ES 2.0 v aktuálnom kontexte; polia vrcholov žijú do glDrawArrays (klientske polia)
+        // SAFETY: volania ES 2.0 v aktuálnom kontexte; `vrcholy` žijú počas glBufferData (kópia do GL)
         unsafe {
-            let mut st = [0i32; 6];
-            for (i, q) in
-                [GL_CURRENT_PROGRAM, GL_ACTIVE_TEXTURE, GL_ARRAY_BUFFER_BINDING, GL_FRAMEBUFFER_BINDING]
-                    .iter()
-                    .enumerate()
-            {
-                (gl.get_integerv)(*q, &mut st[i]);
-            }
-            let mut vp = [0i32; 4];
-            (gl.get_integerv)(GL_VIEWPORT, vp.as_mut_ptr());
-            let testy = [GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST];
-            let zapnute: Vec<bool> = testy.iter().map(|&t| (gl.is_enabled)(t) != 0).collect();
-            for &t in &testy {
+            let stav = StavAplikacie::uloz(gl);
+            for &t in &TESTY {
                 (gl.disable)(t);
             }
-            let mut viazane = [0i32; 2];
-            for (j, v) in viazane.iter_mut().enumerate() {
-                (gl.active_texture)(GL_TEXTURE0 + j as u32);
-                (gl.get_integerv)(GL_TEXTURE_BINDING_2D, v);
-            }
-
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
             (gl.viewport)(0, 0, w, h);
             (gl.clear_color)(0.0, 0.0, 0.0, 1.0);
@@ -398,27 +424,126 @@ impl Kreslic {
                 (gl.uniform4f)(self.u[5], 1.0, 0.0, 0.0, 0.0);
                 (gl.uniform4f)(self.u[6], 0.0, 0.0, 0.0, 1.0);
                 (gl.uniform4f)(self.u[7], JAS_POSUN, JAS_MIERKA, FARBA_POSUN, FARBA_MIERKA);
-                (gl.bind_buffer)(GL_ARRAY_BUFFER, 0);
-                (gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, 0, 0, poloha.as_ptr().cast());
-                (gl.vertex_attrib_pointer)(1, 2, GL_FLOAT, 0, 0, suradnice.as_ptr().cast());
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, self.buffer);
+                let bajtov = std::mem::size_of_val(&vrcholy) as isize;
+                (gl.buffer_data)(GL_ARRAY_BUFFER, bajtov, vrcholy.as_ptr().cast(), GL_STREAM_DRAW);
+                (gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, 0, 0, std::ptr::null());
+                (gl.vertex_attrib_pointer)(1, 2, GL_FLOAT, 0, 0, std::ptr::without_provenance(8 * 4));
                 (gl.enable_vertex_attrib_array)(0);
                 (gl.enable_vertex_attrib_array)(1);
                 (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
-                (gl.disable_vertex_attrib_array)(0);
-                (gl.disable_vertex_attrib_array)(1);
             }
+            stav.vrat(gl);
+        }
+    }
+}
 
-            // vrátiť stav aplikácie
-            for (j, v) in viazane.iter().enumerate() {
+/// Testy, ktoré kreslenie vypne (a potom vráti podľa aplikácie).
+const TESTY: [GLenum; 5] = [GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST];
+
+/// Pole vrcholov aplikácie (ES 2.0 nemá VAO – v ES 3 je to pole jej viazaného VAO).
+#[derive(Clone, Copy)]
+struct PoleVrcholov {
+    zapnute: GLint,
+    velkost: GLint,
+    krok: GLint,
+    typ: GLint,
+    normalizovane: GLint,
+    buffer: GLint,
+    ukazovatel: *mut c_void,
+}
+
+/// Stav GL aplikácie, ktorý kreslenie mení.
+struct StavAplikacie {
+    program: GLint,
+    aktivna: GLint,
+    buffer: GLint,
+    ram: GLint,
+    viewport: [GLint; 4],
+    farba_mazania: [GLfloat; 4],
+    zapnute: [bool; 5],
+    textury: [GLint; 2],
+    polia: [PoleVrcholov; 2],
+}
+
+impl StavAplikacie {
+    /// # Safety
+    /// Aktuálny kontext GL, `gl` sú jeho funkcie.
+    unsafe fn uloz(gl: &Gl) -> StavAplikacie {
+        // SAFETY: dotazy na stav podľa normy ES 2.0; cieľové polia majú dĺžku, ktorú norma pre dotaz určuje
+        unsafe {
+            let int = |q: GLenum| {
+                let mut v = 0;
+                (gl.get_integerv)(q, &mut v);
+                v
+            };
+            let mut s = StavAplikacie {
+                program: int(GL_CURRENT_PROGRAM),
+                aktivna: int(GL_ACTIVE_TEXTURE),
+                buffer: int(GL_ARRAY_BUFFER_BINDING),
+                ram: int(GL_FRAMEBUFFER_BINDING),
+                viewport: [0; 4],
+                farba_mazania: [0.0; 4],
+                zapnute: TESTY.map(|t| (gl.is_enabled)(t) != 0),
+                textury: [0; 2],
+                polia: [PoleVrcholov {
+                    zapnute: 0,
+                    velkost: 4,
+                    krok: 0,
+                    typ: GL_FLOAT as GLint,
+                    normalizovane: 0,
+                    buffer: 0,
+                    ukazovatel: std::ptr::null_mut(),
+                }; 2],
+            };
+            (gl.get_integerv)(GL_VIEWPORT, s.viewport.as_mut_ptr());
+            (gl.get_floatv)(GL_COLOR_CLEAR_VALUE, s.farba_mazania.as_mut_ptr());
+            for (j, v) in s.textury.iter_mut().enumerate() {
+                (gl.active_texture)(GL_TEXTURE0 + j as u32);
+                (gl.get_integerv)(GL_TEXTURE_BINDING_2D, v);
+            }
+            for (i, p) in s.polia.iter_mut().enumerate() {
+                let i = i as GLuint;
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &mut p.zapnute);
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_SIZE, &mut p.velkost);
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &mut p.krok);
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_TYPE, &mut p.typ);
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &mut p.normalizovane);
+                (gl.get_vertex_attribiv)(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &mut p.buffer);
+                (gl.get_vertex_attrib_pointerv)(i, GL_VERTEX_ATTRIB_ARRAY_POINTER, &mut p.ukazovatel);
+            }
+            s
+        }
+    }
+
+    /// # Safety
+    /// Ten istý kontext GL ako pri `uloz`.
+    unsafe fn vrat(&self, gl: &Gl) {
+        // SAFETY: obnova stavu hodnotami, ktoré GL vrátil pri `uloz` (platné objekty a hodnoty aplikácie)
+        unsafe {
+            for (i, p) in self.polia.iter().enumerate() {
+                let i = i as GLuint;
+                (gl.bind_buffer)(GL_ARRAY_BUFFER, p.buffer as GLuint);
+                let (typ, norm) = (p.typ as GLenum, p.normalizovane as GLboolean);
+                (gl.vertex_attrib_pointer)(i, p.velkost, typ, norm, p.krok, p.ukazovatel.cast_const());
+                if p.zapnute != 0 {
+                    (gl.enable_vertex_attrib_array)(i);
+                } else {
+                    (gl.disable_vertex_attrib_array)(i);
+                }
+            }
+            for (j, v) in self.textury.iter().enumerate() {
                 (gl.active_texture)(GL_TEXTURE0 + j as u32);
                 (gl.bind_texture)(GL_TEXTURE_2D, *v as GLuint);
             }
-            (gl.active_texture)(st[1] as GLenum);
-            (gl.use_program)(st[0] as GLuint);
-            (gl.bind_buffer)(GL_ARRAY_BUFFER, st[2] as GLuint);
-            (gl.bind_framebuffer)(GL_FRAMEBUFFER, st[3] as GLuint);
-            (gl.viewport)(vp[0], vp[1], vp[2], vp[3]);
-            for (&t, &z) in testy.iter().zip(&zapnute) {
+            (gl.active_texture)(self.aktivna as GLenum);
+            (gl.use_program)(self.program as GLuint);
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.buffer as GLuint);
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.ram as GLuint);
+            (gl.viewport)(self.viewport[0], self.viewport[1], self.viewport[2], self.viewport[3]);
+            let c = self.farba_mazania;
+            (gl.clear_color)(c[0], c[1], c[2], c[3]);
+            for (&t, &z) in TESTY.iter().zip(&self.zapnute) {
                 if z {
                     (gl.enable)(t);
                 }
@@ -431,6 +556,7 @@ impl Drop for Kreslic {
     fn drop(&mut self) {
         // SAFETY: mazanie vlastných objektov v kontexte, v ktorom vznikli (volajúci ruší pri aktuálnom kontexte)
         unsafe {
+            (self.gl.delete_buffers)(1, &self.buffer);
             (self.gl.delete_textures)(2, self.textury.as_ptr());
             (self.gl.delete_program)(self.program);
         }

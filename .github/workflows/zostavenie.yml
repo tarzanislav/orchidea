@@ -50,10 +50,10 @@ jobs:
       - uses: actions/checkout@v5
       - name: Prekladač podľa rust-toolchain.toml
         run: rustup toolchain install && rustup show
-      - name: Softvérový Vulkan (lavapipe) pre skúšky GPU
+      - name: Softvérový Vulkan (lavapipe) pre skúšky GPU a OpenGL ES cez EGL (llvmpipe) pre KRESLENIE
         if: runner.os == 'Linux'
         run: |
-          sh nastroje/balicky.sh mesa-vulkan-drivers libvulkan1
+          sh nastroje/balicky.sh mesa-vulkan-drivers libvulkan1 libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
       - name: Dostupné výpočtové zariadenia
         shell: bash
         run: |
@@ -63,6 +63,23 @@ jobs:
         run: cargo test --locked --workspace
       - name: Skúšky (optimalizovaný preklad)
         run: cargo test --locked --workspace --release
+      # F8: KRESLENIE (snímka NV12 → rámec aplikácie) v skutočnom OpenGL ES – Mesa llvmpipe je nezávislý rozhodca
+      # (výrobok knižnice Mesa nelinkuje, funkcie GL dostane od aplikácie). Najprv presne ES 2.0 ako vc4 (RPi 3 B+),
+      # potom ES 3.x ako Panfrost (S905X3) – vtedy má „aplikácia“ viazaný aj vlastný VAO.
+      - name: KRESLENIE – OpenGL ES 2.0 a 3.x v Mesa (llvmpipe), farby, okraje, otočenie, stav GL aplikácie
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          KRESLENIE_GL: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          set -o pipefail
+          MESA_GLES_VERSION_OVERRIDE=2.0 cargo test --locked --release -p sklenik-kreslenie --test mesa -- --ignored --nocapture \
+            2>&1 | tee /tmp/kreslenie-es2.txt
+          cargo test --locked --release -p sklenik-kreslenie --test mesa -- --ignored --nocapture 2>&1 | tee /tmp/kreslenie-es3.txt
+          { echo "### KRESLENIE (F8) – OpenGL ES v Mesa – ${{ matrix.meno }}"; echo '```'
+            grep -h -E '^KRESLENIE (EGL|GL_RENDERER|GL_VERSION|GL_SHADING|najv|SÚHRN)' /tmp/kreslenie-es2.txt /tmp/kreslenie-es3.txt
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Prehliadač a editor fotografií (Pohľad) pre Linux ARM64 – statický program (Raspberry Pi OS 64-bit, Wayland)
         if: matrix.meno == 'Linux ARM64'
         run: |
