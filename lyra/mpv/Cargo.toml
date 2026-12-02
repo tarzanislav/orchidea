@@ -1,0 +1,29 @@
+[package]
+name = "lyra-mpv"
+description = "LÝRA ako knižnica libmpv.so.2 (F8) – vlastná náhrada klientskeho a vykresľovacieho rozhrania mpv pre aplikácie s media_kit nad jadrom prehrávania LÝRA, dekodérom V4L2 a KRESLENÍM (OpenGL ES 2.0)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# ateliér (vrstva 3) ako Pohľad – prehrávač LÝRA pre aplikácie skladá schopnosti (médiá, sieť, V4L2, KRESLENIE)
+vrstva = 3
+
+# Súbor knižnice je libmpv.so (Linux) s menom pre zavádzač (soname) libmpv.so.2 – nastaví build.rs; do hybridu ide
+# ako HYBRID/lyra/libmpv.so.2 (R426). rlib slúži skúškam (volanie funkcií rozhrania priamo z Rustu).
+[lib]
+name = "mpv"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+sklenik-kreslenie.workspace = true
+sklenik-v4l2.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,43 @@
+//! # LÝRA ako `libmpv.so.2` (F8)
+//!
+//! Vlastná náhrada knižnice libmpv pre aplikácie postavené na media_kit (Flutter): rovnaké klientske rozhranie C
+//! (`client.h`, API 2.x) a vykresľovacie rozhranie (`render.h`, `render_gl.h`), pod ním však jadro prehrávania
+//! LÝRA (`orchidea-media`, R5d), vlastná sieť (`orchidea-siet` – HTTP/HTTPS), hardvérový dekodér V4L2
+//! (`sklenik-v4l2`) a KRESLENIE (`sklenik-kreslenie` – snímka NV12 do rámca aplikácie cez OpenGL ES 2.0).
+//! Žiadny kód mpv ani FFmpeg – len zdokumentované rozhranie (hlavičky a DOCS/man mpv, inventár #23).
+//!
+//! ```text
+//! aplikácia (media_kit)
+//!   │ mpv_create / set_option / initialize / observe / command_async / wait_event …   (abi – jediný unsafe)
+//!   ▼
+//! Klient (klient, prikazy): vlastnosti, udalosti, sledovanie, háčiky, zoznam skladieb
+//!   │ žiadosti                                    ▲ stav (time-pos, eof-reached, track-list …)
+//!   ▼                                             │
+//! vlákno prehrávača (prehravac): kontajner → pakety R5a → DekoderVidea (V4L2 | skúšobný | bez obrazu)
+//!   │ snímky                                      │ virtuálne hodiny (pauza, speed), zvuk zatiaľ len hodiny
+//!   ▼
+//! VystupVidea (video): schránka snímky, video-out-params atomicky
+//!   ▼
+//! mpv_render_context_render (kreslenie): OpenGL ES 2.0 do FBO aplikácie alebo softvérovo do pamäte
+//! ```
+//!
+//! Zostavenie: súbor `libmpv.so` s menom pre zavádzač `libmpv.so.2` (build.rs); do hybridu ide ako
+//! `HYBRID/lyra/libmpv.so.2` (R426) so značkou verzie `ORCHIDEA-LYRA-VERZIA: …`.
+//! Záznam na štandardný chybový výstup: chyby, varovania a neznáme mená vlastností a príkazov vždy,
+//! všetko s `LYRA_MPV_ZAZNAM=1`. Dekodér: voľba `lyra-dekoder` (`auto` | `v4l2` | `skuska` | `prazdny`) alebo
+//! premenná `LYRA_MPV_DEKODER`.
+
+#![deny(unsafe_code)]
+
+pub mod abi;
+pub mod hodnota;
+pub mod klient;
+pub mod kreslenie;
+pub mod prehravac;
+pub mod prikazy;
+pub mod video;
+pub mod vlastnosti;
+pub mod zdroj;
+
+pub use hodnota::{Chyba, Format, Hodnota};
+pub use klient::{Klient, Udalost};

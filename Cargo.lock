@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "lyra-mpv"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+ "orchidea-media",
+ "orchidea-siet",
+ "sklenik-kreslenie",
+ "sklenik-v4l2",
+]
+
+[[package]]
 name = "orchidea-dlazdice"
 version = "0.1.0"
 dependencies = [
