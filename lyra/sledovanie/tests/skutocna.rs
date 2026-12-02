@@ -54,13 +54,22 @@ fn nad_skutocnou_libmpv() {
             }
         }
         assert!(koniec, "END_FILE pre neexistujúci súbor");
-        let mut n = [0u8; 16];
+        let mut n = [0u64; 2]; // mpv_node: 16 B, zarovnanie 8
         assert_eq!(mpv_get_property(h, c("playlist").as_ptr(), 6, n.as_mut_ptr() as *mut c_void), 0);
         mpv_free_node_contents(n.as_mut_ptr() as *mut c_void);
-        let t = mpv_get_property_string(h, c("idle-active").as_ptr());
-        assert!(!t.is_null());
-        assert_eq!(CStr::from_ptr(t).to_str(), Ok("yes"));
-        mpv_free(t as *mut c_void);
+        // nečinnosť nastane po END_FILE (v CI o chvíľu neskôr) – čaká sa najviac 5 s
+        let mut necinne = false;
+        for _ in 0..250 {
+            let t = mpv_get_property_string(h, c("idle-active").as_ptr());
+            assert!(!t.is_null());
+            necinne = CStr::from_ptr(t).to_bytes() == b"yes";
+            mpv_free(t as *mut c_void);
+            if necinne {
+                break;
+            }
+            mpv_wait_event(h, 0.02);
+        }
+        assert!(necinne, "idle-active po neúspešnom načítaní");
         mpv_terminate_destroy(h);
     }
     let z = std::fs::read_to_string(&zaznam).unwrap();
