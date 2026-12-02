@@ -28,6 +28,7 @@ orchidea-hevc = { path = "hevc" }
 orchidea-hevc-dekoder = { path = "hevc-dekoder" }
 orchidea-aac-dekoder = { path = "aac-dekoder" }
 orchidea-media = { path = "media" }
+lyra-zvuk = { path = "lyra/zvuk" }
 orchidea-siet = { path = "siet" }
 orchidea-kryptografia = { path = "kryptografia" }
 sklenik-karta = { path = "sklenik/karta" }

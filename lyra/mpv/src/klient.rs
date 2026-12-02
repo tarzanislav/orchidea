@@ -451,6 +451,15 @@ impl Klient {
         }
     }
 
+    /// Záznam, ktorý ide na štandardný chybový výstup vždy (aj bez `LYRA_MPV_ZAZNAM`): výber výstupu zvuku – hybrid
+    /// (F) kopíruje výstup aplikácie do záznamu krabičky, takže riadok „ao: zvuk: …“ ukáže, čo sa na nej stalo.
+    pub(crate) fn zaznam_vzdy(&self, uroven: Uroven, prefix: &str, text: &str) {
+        if std::env::var_os("LYRA_MPV_ZAZNAM").is_none() && uroven > Uroven::Varovanie {
+            eprintln!("[lyra-mpv] {} {prefix}: {}", uroven.meno(), text.trim_end());
+        }
+        self.zaznam(uroven, prefix, text);
+    }
+
     pub(crate) fn nezname_meno(&self, s: &mut Stav, druh: &str, meno: &str) {
         if s.nezname.len() < 512 && s.nezname.insert(format!("{druh}:{meno}")) {
             na_vystup(Uroven::Varovanie, "lyra", &format!("neznáme meno ({druh}): {meno}"));

@@ -14,7 +14,7 @@
 //!   │ žiadosti                                    ▲ stav (time-pos, eof-reached, track-list …)
 //!   ▼                                             │
 //! vlákno prehrávača (prehravac): kontajner → pakety R5a → DekoderVidea (V4L2 | skúšobný | bez obrazu)
-//!   │ snímky                                      │ virtuálne hodiny (pauza, speed), zvuk zatiaľ len hodiny
+//!   │ snímky                                      │ zvuk (zvuk): ALSA cez lyra-zvuk (hodiny zo zvuku), inak virtuálny
 //!   ▼
 //! VystupVidea (video): schránka snímky, video-out-params atomicky
 //!   ▼
@@ -25,7 +25,8 @@
 //! `HYBRID/lyra/libmpv.so.2` (R426) so značkou verzie `ORCHIDEA-LYRA-VERZIA: …`.
 //! Záznam na štandardný chybový výstup: chyby, varovania a neznáme mená vlastností a príkazov vždy,
 //! všetko s `LYRA_MPV_ZAZNAM=1`. Dekodér: voľba `lyra-dekoder` (`auto` | `v4l2` | `skuska` | `prazdny`) alebo
-//! premenná `LYRA_MPV_DEKODER`.
+//! premenná `LYRA_MPV_DEKODER`. Zvuk: výstup ALSA (`lyra-zvuk`, Linux 64-bit), virtuálny pri `ao=null`, `aid=no`,
+//! `LYRA_ZVUK=virtualny` alebo keď výstup nejde – riadok záznamu `ao: zvuk: …` (vždy na chybovom výstupe).
 
 #![deny(unsafe_code)]
 
@@ -39,6 +40,7 @@ pub mod prikazy;
 pub mod video;
 pub mod vlastnosti;
 pub mod zdroj;
+mod zvuk;
 
 pub use hodnota::{Chyba, Format, Hodnota};
 pub use klient::{Klient, Udalost};

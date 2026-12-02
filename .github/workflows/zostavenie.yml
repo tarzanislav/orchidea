@@ -122,9 +122,19 @@ jobs:
           grep -q '^LYRA_AAC aac (FFmpeg' /tmp/lyra-aac.txt
           python3 -I lyra/mpv/skusky/rozhodca.py "$k" libmpv.so.2 /tmp/f8/film.mkv /tmp/f8/film.mp4 /tmp/f8/film.ts \
             /tmp/f8/zvuk.flac /tmp/f8/zvuk.m4a /tmp/f8/zvuk_aac.ts 2>&1 | tee /tmp/rozhodca.txt
+          # A7: bez zvukovej karty (CI) ostáva virtuálny zvuk – riadok záznamu „ao: zvuk: virtuálny – …“
+          grep -q 'ao: zvuk: virtuálny' /tmp/rozhodca.txt
+          # A7: cesta skutočného zvuku (plnenie, merania, hodiny zo zvuku aj pri videu, pauza, posun, koniec) so
+          # skúšobným nulovým zariadením namiesto ALSA – mpv ako rozhodca
+          LYRA_ZVUK=nulovy python3 -I lyra/mpv/skusky/rozhodca.py "$k" libmpv.so.2 /tmp/f8/film.mkv /tmp/f8/film.mp4 \
+            /tmp/f8/zvuk.flac 2>&1 | tee /tmp/rozhodca-zvuk.txt
+          grep -q 'ao: zvuk: nulový výstup' /tmp/rozhodca-zvuk.txt
           { echo "### F8 – LÝRA ako libmpv.so.2 – ${{ matrix.meno }}"; echo '```'
             grep -h -E '^(LYRA_KNIZNICA|LYRA_GL|LYRA_VYSLEDOK|LYRA_AAC)' /tmp/lyra-es2.txt /tmp/lyra-es3.txt /tmp/lyra-aac.txt
             grep -E ' (ZHODA|NEZHODA|POZOR) ' /tmp/rozhodca.txt
+            grep -m1 'ao: zvuk:' /tmp/rozhodca.txt
+            echo "– skúšobný nulový výstup zvuku (LYRA_ZVUK=nulovy):"
+            grep -E ' (ZHODA|NEZHODA|POZOR) ' /tmp/rozhodca-zvuk.txt
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # F8: knižnica pre hybrid (Debian 13 arm64, glibc – R426 HYBRID/lyra/libmpv.so.2): krížové zostavenie
       # z x86-64 a natívne na ARM64 (balík na stiahnutie)

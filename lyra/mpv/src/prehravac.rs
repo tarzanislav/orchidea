@@ -5,11 +5,17 @@
 //! Vlákno nikdy nečaká naprázdno (chladne): spí do ďalšieho kroku (perióda snímky videa, pri samotnom zvuku
 //! 50 ms) alebo do žiadosti klienta; v pauze bez kroku úplne.
 //!
-//! **Čas:** virtuálne hodiny ([`VirtualneHodiny`]) – monotónny čas systému × rýchlosť (`speed`), v pauze stoja.
-//! Jadro prehrávania dostáva „obnovenia displeja“ v tomto čase, takže pauza aj rýchlosť sú preň len iný čas.
-//! **Zvuk:** knižnica zatiaľ nemá zvukový výstup (ALSA pribudne v prúde A) – súbor s videom ide bez dekódovania
-//! zvuku s hodinami od prvej snímky; samotný zvuk ide do virtuálneho zariadenia, ktoré „hrá“ v reálnom čase
-//! a dáva jadru merania (R5c) – čas, posun aj koniec súboru sú tak správne, len bez zvuku.
+//! **Zvuk (A7):** skutočný výstup ALSA (`lyra-zvuk`, Linux 64-bit – [`crate::zvuk`]) pre samotný zvuk aj pre
+//! video: zariadenie sa dopĺňa v kroku prehrávača a jeho merania (R5c) idú do jadra – hodiny prehrávania idú podľa
+//! zvuku a obraz za nimi (R5c/R306, ako KLÍČ). Čas jadra je vtedy monotónny čas systému (zdroj meraní), `speed`
+//! ostáva 1× (bez prevzorkovania, R305). Bez výstupu (žiadna karta, `ao=null`, `aid=no`, `LYRA_ZVUK=virtualny`,
+//! zvuk súboru nejde na výstup) ostáva doterajšia cesta: súbor s videom bez dekódovania zvuku s hodinami od prvej
+//! snímky, samotný zvuk do virtuálneho zariadenia ([`VirtualnyZvuk`]), ktoré „hrá“ v reálnom čase a dáva jadru
+//! merania – čas, posun aj koniec súboru sú tak správne, len bez zvuku.
+//!
+//! **Čas bez skutočného zvuku:** virtuálne hodiny ([`VirtualneHodiny`]) – monotónny čas systému × rýchlosť
+//! (`speed`), v pauze stoja. Jadro prehrávania dostáva „obnovenia displeja“ v tomto čase, takže pauza aj rýchlosť
+//! sú preň len iný čas.
 //!
 //! `time-pos` pri videu = čas zobrazenej snímky (ako mpv), pri zvuku = hodiny prehrávania.
 
@@ -17,6 +23,7 @@ use crate::hodnota::{Chyba, Hodnota, cas_z_textu};
 use crate::klient::{DovodKonca, Klient, Udalost, Uroven};
 use crate::video::{DekoderVidea, PrazdnyDekoder, RozmerVidea, Snimka, SyntetickyDekoder, parametre_mapa};
 use crate::zdroj::{self, StrazSiete, VolbySiete};
+use crate::zvuk::{self, SkutocnyZvuk};
 use orchidea_media::hdmi::CestaZvuku;
 use orchidea_media::kontajner::Posun;
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
@@ -181,6 +188,10 @@ struct Subor {
     p: Prehravanie,
     dekoder: Option<Box<dyn DekoderVidea>>,
     zvuk: Option<VirtualnyZvuk>,
+    /// Skutočný výstup zvuku (ALSA); vtedy `zvuk` je `None` a čas jadra je monotónny čas zariadenia.
+    alsa: Option<SkutocnyZvuk>,
+    /// Ovládač zvuku pauzu nevie: po pokračovaní posun na tento čas (s), ako KLÍČ (A8).
+    posun_po_pauze: Option<f64>,
     hodiny: VirtualneHodiny,
     perioda_ns: i64,
     dalsi_krok: Instant,
@@ -221,6 +232,12 @@ impl std::fmt::Debug for Subor {
 }
 
 impl Subor {
+    /// Čas prehrávania (ns), v ktorom jadro dostáva obnovenia a merania: so skutočným zvukom monotónny čas systému
+    /// (ten istý zdroj ako merania zariadenia – R5c), inak virtuálne hodiny (pauza a `speed`).
+    fn teraz(&self) -> i64 {
+        self.alsa.as_ref().map_or_else(|| self.hodiny.teraz(), SkutocnyZvuk::teraz)
+    }
+
     fn potrebuje_krok(&self, pauza: bool) -> bool {
         (!pauza && !self.eof) || self.caka_na_prvu
     }
@@ -236,8 +253,12 @@ impl Subor {
         let ns = if self.dekoder.is_some() {
             self.zobrazena_pts
         } else {
-            let cas = self.p.stav(self.hodiny.teraz()).cas_ns;
-            match (cas, self.zvuk.as_ref().and_then(VirtualnyZvuk::koniec_ns)) {
+            let cas = self.p.stav(self.teraz()).cas_ns;
+            let koniec = match &self.alsa {
+                Some(a) => a.koniec_ns(),
+                None => self.zvuk.as_ref().and_then(VirtualnyZvuk::koniec_ns),
+            };
+            match (cas, koniec) {
                 (Some(c), Some(k)) => Some(c.min(k)),
                 (c, _) => c,
             }
@@ -269,6 +290,11 @@ fn bez_zvuku() -> SchopnostiHdmi {
         max_bitov: 0,
         ..Default::default()
     }
+}
+
+/// Záznam: `speed` ≠ 1 so skutočným zvukom – zvuk sa neprevzorkúva (R305), prehráva sa 1×.
+fn rychlost_so_zvukom(r: f64) -> String {
+    format!("rýchlosť {r} so skutočným zvukom zatiaľ nejde (bez prevzorkovania, R305) – prehráva sa 1×")
 }
 
 /// Meno kodeku ako v mpv (`track-list/N/codec`).
@@ -485,8 +511,14 @@ impl Prehravac {
             Ziadost::Rychlost(r) => {
                 self.rychlost = r;
                 if let Some(s) = self.subor.as_mut() {
-                    s.hodiny.rychlost(r);
-                    s.dalsi_krok = Instant::now();
+                    if s.alsa.is_some() {
+                        if (r - 1.0).abs() > 1e-9 {
+                            self.k.zaznam(Uroven::Varovanie, "ao", &rychlost_so_zvukom(r));
+                        }
+                    } else {
+                        s.hodiny.rychlost(r);
+                        s.dalsi_krok = Instant::now();
+                    }
                 }
             }
             Ziadost::ZmenaStopy => self.zmen_video(),
@@ -503,17 +535,28 @@ impl Prehravac {
             self.k.aktualizuj(vec![("pause", Hodnota::Priznak(true))]);
             return;
         }
-        let t = s.hodiny.teraz();
+        let t = s.teraz();
         if b {
             s.p.pauza(t);
             s.hodiny.zastav(true);
+            // ovládač zvuku pauzu nevie (A8, ako KLÍČ): po pokračovaní posun na to isté miesto
+            if s.alsa.as_mut().is_some_and(|a| !a.pauza(true)) {
+                s.posun_po_pauze = Some(s.cas_s());
+            }
         } else {
             s.hodiny.zastav(false);
             s.p.pokracuj(t);
+            if let Some(a) = s.alsa.as_mut() {
+                a.pauza(false);
+            }
             s.dalsi_krok = Instant::now();
         }
         let necinny = b || s.caka_na_prvu || s.eof;
+        let po_pauze = if b { None } else { s.posun_po_pauze.take() };
         self.k.aktualizuj(vec![("core-idle", Hodnota::Priznak(necinny))]);
+        if let Some(c) = po_pauze {
+            self.posun(CielPosunu::Cas(c), true);
+        }
     }
 
     /// Dekodér pre video podľa `vid` a `lyra-dekoder` (auto: V4L2, ak je, inak len čas).
@@ -608,14 +651,22 @@ impl Prehravac {
         let stopy = kontajner.stopy().to_vec();
         let ma_video =
             stopy.iter().any(|s| s.druh == DruhStopy::Video && TokVidea::z_kodeku(&s.kodek).is_some());
-        // samotný zvuk AAC: dočasne dekodér FFmpeg z obrazu (rozhodnutie vlastníka 2. 12., len v hybride – na
-        // krabičkách FFmpeg nie je); pri videu sa zvuk zatiaľ nedekóduje (bez výstupu ALSA)
+        // A7: výstup zvuku – skutočný (ALSA), ak ho voľby dovolia a nájde sa; inak virtuálny ako doteraz
+        let mut vystup = if stopy.iter().any(|s| s.druh == DruhStopy::Zvuk) {
+            let prostredie = std::env::var("LYRA_ZVUK").ok();
+            zvuk::volba_vystupu(volba("ao").ako_text(), volba("aid").ako_text(), prostredie.as_deref())
+                .and_then(|()| zvuk::najdi_vystup(prostredie.as_deref()))
+        } else {
+            Err("súbor nemá stopu zvuku".to_string())
+        };
+        // AAC: dočasne dekodér FFmpeg z obrazu (rozhodnutie vlastníka 2. 12., len v hybride – na krabičkách FFmpeg
+        // nie je); pri videu len so skutočným výstupom zvuku (virtuálny výstup pri videu zvuk nedekóduje)
         let aac =
             (0..stopy.len()).filter(|&i| stopy[i].kodek == Kodek::Aac).min_by_key(|&i| !stopy[i].predvolena);
         let iny_zvuk =
             stopy.iter().any(|s| s.druh == DruhStopy::Zvuk && orchidea_media::zvuk::dekoder_zvuku(s).is_ok());
         if let Some(i) = aac
-            && !ma_video
+            && (!ma_video || vystup.is_ok())
             && !iny_zvuk
             && volba("lyra-aac").ako_text() != Some("no")
         {
@@ -635,7 +686,29 @@ impl Prehravac {
             }
         }
         let format = kontajner.format().meno().to_string();
-        let schopnosti = if ma_video { bez_zvuku() } else { virtualne_hdmi() };
+        // skutočný výstup: nastavenie stopy, ktorú jadro vyberie, a otvorenie zariadenia ešte pred jadrom – pri
+        // chybe ostane virtuálny výstup bez druhého otvorenia súboru
+        let mut zariadenie = None;
+        let chyba_vystupu = match &vystup {
+            Ok(v) => match zvuk::nastavenie_pre_vystup(kontajner.stopy(), &v.schopnosti)
+                .and_then(|n| zvuk::otvor(v, &n).map(|z| (z, n)))
+            {
+                Ok(zn) => {
+                    zariadenie = Some(zn);
+                    None
+                }
+                Err(e) => Some(e),
+            },
+            Err(_) => None,
+        };
+        if let Some(e) = chyba_vystupu {
+            vystup = Err(e);
+        }
+        let schopnosti = match &vystup {
+            Ok(v) => v.schopnosti.clone(),
+            Err(_) if ma_video => bez_zvuku(),
+            Err(_) => virtualne_hdmi(),
+        };
         let p = match Prehravanie::otvor(kontajner, &schopnosti, &VolbyPrehravania::default()) {
             Ok(p) => p,
             Err(e) => {
@@ -654,8 +727,33 @@ impl Prehravac {
             }
             None => (None, None),
         };
-        let zvuk = match (&info.video, &info.zvuk) {
-            (None, Some(z)) => Some(VirtualnyZvuk {
+        // skutočný zvuk: jadro vybralo tú istú stopu s tým istým nastavením (inak zariadenie znova s jeho nastavením)
+        let mut alsa = None;
+        let mut dovod = vystup.as_ref().err().cloned();
+        match (zariadenie, info.zvuk.as_ref(), &vystup) {
+            (Some((z, n)), Some(iz), Ok(v)) => {
+                let z = if n == iz.nastavenie {
+                    Ok(z)
+                } else {
+                    drop(z);
+                    zvuk::otvor(v, &iz.nastavenie)
+                };
+                match z {
+                    Ok(z) => alsa = Some(SkutocnyZvuk::novy(z, &iz.nastavenie)),
+                    Err(e) => dovod = Some(e),
+                }
+            }
+            (_, None, Ok(_)) => {
+                dovod = Some(
+                    info.chyba_zvuku.clone().unwrap_or_else(|| "jadro prehrávania nevybralo zvuk".into()),
+                )
+            }
+            _ => {}
+        }
+        // virtuálne zariadenie: samotný zvuk bez skutočného výstupu (a zvuk, ktorý jadro vybralo pre skutočný
+        // výstup, ak sa zariadenie nakoniec neotvorilo)
+        let zvuk = match (&info.zvuk, &alsa) {
+            (Some(z), None) => Some(VirtualnyZvuk {
                 frekvencia: z.nastavenie.frekvencia.max(1) as u64,
                 zapisanych: 0,
                 zaciatok: None,
@@ -663,6 +761,29 @@ impl Prehravac {
             }),
             _ => None,
         };
+        match (&alsa, info.zvuk.as_ref(), &vystup) {
+            (Some(a), Some(iz), Ok(v)) => self.k.zaznam_vzdy(
+                Uroven::Info,
+                "ao",
+                &format!(
+                    "zvuk: {}, {} Hz, {} kan. – {} · cesta {:?}",
+                    v.nazov,
+                    iz.nastavenie.frekvencia,
+                    iz.nastavenie.kanalov,
+                    a.popis(),
+                    iz.cesta
+                ),
+            ),
+            _ => self.k.zaznam_vzdy(
+                Uroven::Info,
+                "ao",
+                &format!(
+                    "zvuk: virtuálny – {}{}",
+                    dovod.as_deref().unwrap_or("zariadenie sa neotvorilo"),
+                    if zvuk.is_none() && info.video.is_some() { " (video bez zvuku)" } else { "" }
+                ),
+            ),
+        }
         if let Some(e) = info.chyba_videa.as_ref().filter(|_| info.video.is_none()) {
             self.k.zaznam(Uroven::Varovanie, "vd", &format!("video sa neprehrá: {e}"));
         }
@@ -763,6 +884,10 @@ impl Prehravac {
         }
         self.pauza = self.k.hodnota("pause").ako_priznak().unwrap_or(false);
         self.rychlost = self.k.hodnota("speed").ako_desatinne().unwrap_or(1.0);
+        if alsa.is_some() && (self.rychlost - 1.0).abs() > 1e-9 {
+            self.k.zaznam(Uroven::Varovanie, "ao", &rychlost_so_zvukom(self.rychlost));
+        }
+        let rychlost = if alsa.is_some() { 1.0 } else { self.rychlost };
         let perioda_ns =
             if dekoder.is_some() { fps.map_or(40_000_000, |f| (1e9 / f) as i64) } else { KROK_ZVUKU_NS };
         let mut s = Subor {
@@ -771,7 +896,9 @@ impl Prehravac {
             p,
             dekoder,
             zvuk,
-            hodiny: VirtualneHodiny::nove(self.pauza, self.rychlost),
+            alsa,
+            posun_po_pauze: None,
+            hodiny: VirtualneHodiny::nove(self.pauza, rychlost),
             perioda_ns,
             dalsi_krok: Instant::now(),
             drzane: HashMap::new(),
@@ -802,7 +929,7 @@ impl Prehravac {
             _straz: straz,
         };
         if self.pauza {
-            let t = s.hodiny.teraz();
+            let t = s.teraz();
             s.p.pauza(t);
         }
         // začiatok časovej osi z prvého paketu videa (paket ostane čakať na dekodér)
@@ -887,6 +1014,10 @@ impl Prehravac {
         if let Some(z) = s.zvuk.as_mut() {
             z.reset();
         }
+        if let Some(a) = s.alsa.as_mut() {
+            a.reset();
+        }
+        s.posun_po_pauze = None;
         s.eof = false;
         s.caka_na_prvu = true;
         s.ciel_s = x;
@@ -905,10 +1036,11 @@ impl Prehravac {
     fn krok(&mut self) {
         let pauza = self.pauza;
         let Some(s) = self.subor.as_mut() else { return };
-        let t = s.hodiny.teraz();
+        let t = s.teraz();
         let mut zmeny: Vec<(&'static str, Hodnota)> = Vec::new();
         let mut udalosti = Vec::new();
         let mut zaznamy: Vec<String> = Vec::new();
+        let mut zaznamy_zvuku: Vec<String> = Vec::new();
         if let Some(dek) = s.dekoder.as_mut() {
             // pakety do dekodéra, kým ich prijme
             let mut chyb = 0;
@@ -1059,8 +1191,31 @@ impl Prehravac {
                 udalosti.push(Udalost::ZaciatokPrehravania);
                 zmeny.push(("seeking", Hodnota::Priznak(false)));
             }
+        }
+        // zvuk (A7): skutočný výstup – dopĺňanie pri polovici buffra a merania (hodiny zo zvuku, aj pri videu);
+        // inak virtuálne zariadenie ako doteraz
+        let (chyb, prvy, zacal) = if let Some(a) = s.alsa.as_mut() {
+            let koniec_zdroja = s.p.stav(t).koniec_zvuku;
+            let g = zvuk::zisk(
+                self.k.hodnota("volume").ako_desatinne().unwrap_or(100.0),
+                self.k.hodnota("mute").ako_priznak().unwrap_or(false),
+            );
+            let d = match a.dopln(&mut s.p, pauza, koniec_zdroja, g) {
+                Ok(d) => d,
+                Err(e) => {
+                    zaznamy_zvuku.push(format!("zvuk: {e} – ďalej bez zvuku"));
+                    a.nahrad(zvuk::monotonny_ns);
+                    zvuk::Doplnenie::default()
+                }
+            };
+            (d.chyb, d.prvy, a.zacal() || koniec_zdroja)
         } else if let Some(z) = s.zvuk.as_mut() {
             let (chyb, prvy) = z.dopln(&mut s.p, t);
+            (chyb, prvy, z.zaciatok.is_some() || s.p.stav(t).koniec_zvuku)
+        } else {
+            (0, None, false)
+        };
+        if s.alsa.is_some() || s.zvuk.is_some() {
             if !s.zaciatok_hotovy
                 && let Some(p) = prvy
             {
@@ -1072,7 +1227,8 @@ impl Prehravac {
             if chyb > 0 {
                 zaznamy.push(format!("{chyb} chybných blokov zvuku"));
             }
-            if s.caka_na_prvu && (z.zaciatok.is_some() || s.p.stav(t).koniec_zvuku) {
+            // pri videu začiatok prehrávania určuje prvá snímka
+            if s.dekoder.is_none() && s.caka_na_prvu && zacal {
                 s.caka_na_prvu = false;
                 udalosti.push(Udalost::ZaciatokPrehravania);
                 zmeny.push(("seeking", Hodnota::Priznak(false)));
@@ -1086,6 +1242,8 @@ impl Prehravac {
         }
         // koniec súboru: všetko zobrazené (posledná snímka trvala jednu periódu) alebo zvuk dohral; voľba `end`
         let st = s.p.stav(t);
+        // skutočný zvuk sa na konci dohrá (aj keď je dlhší ako video – posledná snímka ostáva, ako mpv)
+        let zvuk_dohral = s.alsa.as_mut().is_none_or(|a| a.dohral(st.koniec_zvuku));
         let koniec_dat = match (&s.dekoder, &s.zvuk) {
             (Some(d), _) => {
                 s.koniec_toku
@@ -1095,9 +1253,10 @@ impl Prehravac {
                     && s.drzane.len() <= 1
                     && !s.caka_na_prvu
                     && t - s.posledna_zmena >= s.perioda_ns
+                    && zvuk_dohral
             }
             (None, Some(z)) => st.koniec_zvuku && z.oneskorenie(t) == 0 && !s.caka_na_prvu,
-            (None, None) => true,
+            (None, None) => s.alsa.is_none() || (zvuk_dohral && !s.caka_na_prvu),
         };
         let koniec = !s.eof && (koniec_dat || s.koniec_s.is_some_and(|k| cas >= k && !s.caka_na_prvu));
         // ďalší krok
@@ -1109,6 +1268,9 @@ impl Prehravac {
         }
         for z in zaznamy {
             self.k.zaznam(Uroven::Chyba, "vd", &z);
+        }
+        for z in zaznamy_zvuku {
+            self.k.zaznam_vzdy(Uroven::Chyba, "ao", &z);
         }
         self.k.aktualizuj(zmeny);
         for u in udalosti {
@@ -1124,7 +1286,7 @@ impl Prehravac {
         if self.k.drzat_na_konci(s.generacia) {
             // keep-open: pauza na poslednej snímke, eof-reached (media_kit tak zistí koniec – inventár §1 bod 5)
             s.eof = true;
-            let t = s.hodiny.teraz();
+            let t = s.teraz();
             s.p.pauza(t);
             s.hodiny.zastav(true);
             self.pauza = true;

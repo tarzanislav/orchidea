@@ -21,6 +21,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 orchidea-jadro.workspace = true
 orchidea-media.workspace = true
+lyra-zvuk.workspace = true
 orchidea-siet.workspace = true
 sklenik-kreslenie.workspace = true
 sklenik-v4l2.workspace = true
