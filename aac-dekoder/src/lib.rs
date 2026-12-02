@@ -16,6 +16,7 @@
 //! - [`banka`] – banka filtrov syntézy (D4b-3): IMDCT 2048/256, okná sínus a KBD, sekvencie okien, prekrytie.
 //! - [`bity`] – čítačka bitov s kontrolou konca (prúd D).
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
+//! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
 //!
 //! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
 
@@ -24,3 +25,4 @@
 pub mod banka;
 pub mod bity;
 pub mod konfiguracia;
+pub mod spektrum;
