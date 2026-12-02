@@ -432,6 +432,31 @@ fn main() {
         server_nazive: Default::default(),
         spojenia: Default::default(),
     });
+    // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
+    if z.server {
+        let dennik = std::fs::read(z.sklad.koren.join(DENNIK))
+            .map(|b| String::from_utf8_lossy(&b[b.len().saturating_sub(4 << 20)..]).to_string())
+            .unwrap_or_default();
+        let c = (z.cas)();
+        let teraz = std::time::Instant::now();
+        for e in std::fs::read_dir(&z.sklad.koren).into_iter().flatten().flatten() {
+            let meno = e.file_name().to_string_lossy().to_string();
+            let cislo = meno
+                .as_bytes()
+                .get(..3)
+                .is_some_and(|b| b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b' ');
+            if !cislo || !e.path().is_dir() {
+                continue;
+            }
+            match spojenia::posledny_cas_v_denniku(&dennik, &meno) {
+                Some(kedy) => {
+                    let min = spojenia::minut_od(&kedy, (c.0, c.1, c.2, c.3, c.4)).unwrap_or(0).max(0) as u64;
+                    z.spojenia.ocakavaj(&meno, teraz, std::time::Duration::from_secs(min * 60), &kedy);
+                }
+                None => z.spojenia.ocakavaj(&meno, teraz, std::time::Duration::ZERO, "pred štartom zberača"),
+            }
+        }
+    }
     // A3: správy o spojení – raz za minútu ohlási krabičku, ktorá sa neozvala 30 min (každú raz)
     {
         let (z, hlas) = (z.clone(), hlas.clone());

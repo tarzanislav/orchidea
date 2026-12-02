@@ -50,6 +50,19 @@ impl Spojenia {
         })
     }
 
+    /// Krabička známa zo skladu sa sleduje aj bez správy od štartu zberača (2. 12. 2026: 04 RPi 3 B+ plastová
+    /// krabička mlčala od 3:48, server sa o 9:24 vymenil a stav spojení ju potom vôbec nezahŕňal). `pred` = koľko
+    /// pred `teraz` sa ozvala naposledy (z denníka), `cas` = ten čas pre ľudí. Ak sa už ozvala, nič nezmení.
+    pub fn ocakavaj(&self, kto: &str, teraz: Instant, pred: Duration, cas: &str) {
+        if let Ok(mut m) = self.mapa.lock() {
+            m.entry(kto.to_string()).or_insert(Stav {
+                posledne: teraz.checked_sub(pred).unwrap_or(teraz),
+                cas: cas.to_string(),
+                hlasena: false,
+            });
+        }
+    }
+
     /// Krabičky ticho dlhšie ako `ticho` – každá sa ohlási raz (texty pre okno a prehľad, zoradené).
     pub fn chybajuce(&self, teraz: Instant, ticho: Duration) -> Vec<String> {
         let Ok(mut m) = self.mapa.lock() else { return Vec::new() };
@@ -116,7 +129,6 @@ fn ludsky(cas: &str) -> String {
 
 /// Minúty od času `RRRR-MM-DD HH:MM` (aj `RRRR-MM-DD HH-MM` z mena súboru) po `teraz` (rok, mesiac, deň, hodina,
 /// minúta – miestny čas); `None`, ak sa čas nedá prečítať.
-#[cfg_attr(not(windows), allow(dead_code))] // okno Prehľad (len Windows)
 pub fn minut_od(cas: &str, teraz: (i32, u32, u32, u32, u32)) -> Option<i64> {
     let r: i32 = cas.get(0..4)?.parse().ok()?;
     let m: u32 = cas.get(5..7)?.parse().ok()?;
@@ -128,6 +140,14 @@ pub fn minut_od(cas: &str, teraz: (i32, u32, u32, u32, u32)) -> Option<i64> {
         + i64::from(teraz.3) * 60
         + i64::from(teraz.4);
     Some(tu - tam)
+}
+
+/// Čas `RRRR-MM-DD HH:MM` posledného riadku denníka (`RRRR-MM-DD HH:MM:SS  kto …`), ktorý spomína `kto`.
+pub fn posledny_cas_v_denniku(dennik: &str, kto: &str) -> Option<String> {
+    dennik.lines().rev().find(|r| r.get(21..).is_some_and(|z| z.starts_with(kto))).and_then(|r| {
+        let c = r.get(..16)?;
+        (c.as_bytes().get(4) == Some(&b'-') && c.as_bytes().get(13) == Some(&b':')).then(|| c.to_string())
+    })
 }
 
 /// „pred 4 h 12 min“, „pred 7 min“, „práve teraz“.
@@ -203,6 +223,17 @@ mod skusky {
         assert_eq!(minut_od("2026-11-30 19:35", (2026, 11, 30, 23, 47)), Some(252));
         assert_eq!(minut_od("2026-11-30 19-35", (2026, 12, 1, 7, 35)), Some(720));
         assert_eq!(minut_od("zlé", (2026, 12, 1, 7, 35)), None);
+        let d = "2026-12-02 03:48:36  04 RPi 3 B+ (b8) · 16 kB\n2026-12-02 09:24:42  05 RPi 400 (e4): x\n";
+        assert_eq!(posledny_cas_v_denniku(d, "04 RPi 3 B+ (b8)").as_deref(), Some("2026-12-02 03:48"));
+        assert_eq!(posledny_cas_v_denniku(d, "06 RPi 5"), None);
+        let s = Spojenia::default();
+        let t = Instant::now() + Duration::from_secs(7200);
+        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48");
+        let (ticho, n) = s.ticho(t, TICHO);
+        assert_eq!((ticho.len(), n), (1, 1));
+        s.ozvala_sa("04 RPi 3 B+ (b8)", t, "2026-12-02 09:30");
+        s.ocakavaj("04 RPi 3 B+ (b8)", t, Duration::from_secs(5 * 3600), "2026-12-02 03:48");
+        assert_eq!(s.ticho(t, TICHO).0.len(), 0);
         assert_eq!(pred(252), "pred 4 h 12 min");
         assert_eq!(pred(120), "pred 2 h");
         assert_eq!(pred(7), "pred 7 min");
