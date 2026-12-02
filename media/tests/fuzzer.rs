@@ -1024,6 +1024,63 @@ fn surovy_ac3_subor() {
 }
 
 #[test]
+fn surovy_adts_subor() {
+    // súbor .aac z rámcov ADTS (náhodný obsah, rôzne frekvencie a kanály), s odpadom pred prvým rámcom; čítačka
+    // nesmie spadnúť ani sa zacykliť a čas stúpa aj po strate synchronizácie
+    let mut n = nahoda(26);
+    let ramec = |n: &mut Nahoda, frekvencia: u8, kanaly: u8| {
+        let dlzka = 7 + n.mensie_ako(600) as usize;
+        let mut r = bajty(n, 0);
+        r.extend((0..dlzka).map(|_| n.dalsie() as u8));
+        r[0] = 0xFF;
+        r[1] = 0xF1;
+        r[2] = (1 << 6) | (frekvencia << 2) | (kanaly >> 2);
+        r[3] = ((kanaly & 3) << 6) | ((dlzka >> 11) as u8 & 3);
+        r[4] = (dlzka >> 3) as u8;
+        r[5] = ((dlzka as u8 & 7) << 5) | 0x1F;
+        r[6] = 0xFC | n.mensie_ako(4) as u8;
+        r
+    };
+    let zaklady: Vec<Vec<u8>> = (0..4u8)
+        .map(|i| {
+            let mut d = bajty(&mut n, 40 * i as u64);
+            for _ in 0..(8 + 4 * i) {
+                d.extend(ramec(&mut n, 3 + i, 1 + i));
+            }
+            d
+        })
+        .collect();
+    let mut otvorenych = 0;
+    for i in 0..pocet_pokusov() / 10 {
+        let d = if i % 8 == 0 { zaklady[i % 4].clone() } else { zmutuj(&zaklady[i % 4], &mut n) };
+        let Ok(mut k) = orchidea_media::kontajner::otvor(PametovyZdroj::novy(d), Limity::default()) else {
+            continue;
+        };
+        if k.format() == orchidea_media::kontajner::FormatKontajnera::Adts {
+            otvorenych += 1;
+        }
+        let _ = k.trvanie_ns();
+        let mut predosly = i64::MIN;
+        for _ in 0..200 {
+            match k.dalsi_paket() {
+                Ok(Some(p)) => {
+                    let t = p.pts.unwrap_or(0);
+                    assert!(t > predosly && !p.data.is_empty());
+                    predosly = t;
+                }
+                _ => break,
+            }
+        }
+        let _ = k.posun(n.mensie_ako(2_000_000_000) as i64, Posun::Presny);
+        for _ in 0..3 {
+            let _ = k.dalsi_paket();
+        }
+    }
+    // generátor musí naozaj vytvárať platné toky (inak by fuzzer skúšal len odmietnutie)
+    assert!(otvorenych * 2 > pocet_pokusov() / 10, "otvorených ako ADTS: {otvorenych}");
+}
+
+#[test]
 fn prehravanie_stroj() {
     use orchidea_media::prehravanie::{Prehravanie, VolbyPrehravania};
     use orchidea_media::r5::{FormatVzoriekHdmi, MeranieZvuku, Obnova, SchopnostiHdmi};

@@ -269,6 +269,61 @@ fn zivy_mp3_po_kuskoch_ako_subor() {
     }
 }
 
+/// Rámec ADTS (MPEG-4, bez CRC, LC, 44,1 kHz, 2 kanály, 1 blok) s náhodným obsahom.
+fn adts_ramec(dlzka: usize, r: &mut Lcg) -> Vec<u8> {
+    let mut v: Vec<u8> = (0..dlzka).map(|_| r.dalsi(256) as u8).collect();
+    v[0] = 0xFF;
+    v[1] = 0xF1;
+    v[2] = (1 << 6) | (4 << 2);
+    v[3] = (2 << 6) | ((dlzka >> 11) as u8 & 3);
+    v[4] = (dlzka >> 3) as u8;
+    v[5] = ((dlzka as u8 & 7) << 5) | 0x1F;
+    v[6] = 0xFC;
+    v
+}
+
+/// Internetové rádio AAC (ADTS, žiadosť A5 bod 4) po kúskoch: tie isté pakety ako zo súboru – aj so značkou ID3v2
+/// a so smetím s falošnými synchronizáciami 0xFF 0xF1 uprostred prúdu.
+#[test]
+fn zivy_adts_po_kuskoch_ako_subor() {
+    for (id3, smetie) in [(false, vec![]), (true, vec![9, 200, 201])] {
+        let mut r = Lcg(21);
+        let mut d = Vec::new();
+        if id3 {
+            d.extend_from_slice(b"ID3\x04\x00\x00\x00\x00\x00\x14");
+            d.extend_from_slice(b"TIT2\x00\x00\x00\x0a\x00\x00\x03Radio 1\x00\x00");
+        }
+        for k in 0..500usize {
+            if smetie.contains(&k) {
+                for i in 0..(500 + r.dalsi(2000) as usize) {
+                    d.push(match i % 89 {
+                        0 => 0xFF,
+                        1 => 0xF1,
+                        _ => r.dalsi(256) as u8,
+                    });
+                }
+            }
+            let dlzka = 300 + r.dalsi(200) as usize;
+            d.extend(adts_ramec(dlzka, &mut r));
+        }
+        let ocakavane = mp3_zo_suboru(&d);
+        assert!(ocakavane.len() >= 498, "súbor: {} rámcov", ocakavane.len());
+        assert!(ocakavane.iter().all(|p| p.data[..2] == [0xFF, 0xF1]));
+        for (najviac_kus, semienko) in [(1u64, 1u64), (333, 2), (5000, 3)] {
+            let (pakety, v_okne, _) = zivo(&d, 64 << 10, najviac_kus, semienko);
+            assert_eq!(
+                pakety.len(),
+                ocakavane.len(),
+                "ID3 {id3}, smetie {smetie:?}, kúsky do {najviac_kus} B"
+            );
+            for (i, (a, b)) in pakety.iter().zip(&ocakavane).enumerate() {
+                assert_eq!(a, b, "paket {i}, ID3 {id3}, smetie {smetie:?}, kúsky do {najviac_kus} B");
+            }
+            assert!(v_okne <= 64 << 10);
+        }
+    }
+}
+
 /// Telo odpovede s metaúdajmi ICY (`icy-metaint`) → oddeľovač → živý zdroj → čítačka MP3: pakety ako zo
 /// súboru bez metaúdajov, názvy skladieb v poradí.
 #[test]

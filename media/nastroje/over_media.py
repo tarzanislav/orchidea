@@ -107,10 +107,13 @@ VARIANTY = [
     ("surovy_mp3_cbr", "mp3", ZVUK44 + ["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0"]),
     ("surovy_mp3_vbr", "mp3", ZVUK + ["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0"]),
     ("surovy_mp2", "mp2", ZVUK + ["-c:a", "mp2", "-b:a", "192k"]),
+    # surový AAC v ADTS (`media::adts_subor`, aj internetové rádio AAC – žiadosť A5): paket = celý rámec ADTS
+    ("surovy_aac_adts", "aac", ZVUK44 + ["-c:a", "aac", "-b:a", "128k"]),
+    ("surovy_aac_adts_mono", "aac", ZVUK + ["-ac", "1", "-c:a", "aac", "-b:a", "64k"]),
 ]
 
 # formáty, ktoré LÝRA vie čítať aj ako živý prúd zo siete (D5) – `media_pakety --zivo` musí dať to isté ako súbor
-ZIVE = (".ts", ".m2ts", ".mp3", ".mp2", ".mp4", ".m4a", ".mov", ".opus", ".oga", ".ogg")
+ZIVE = (".ts", ".m2ts", ".mp3", ".mp2", ".aac", ".mp4", ".m4a", ".mov", ".opus", ".oga", ".ogg")
 
 
 def ffmpeg(vystup, argumenty):
@@ -143,7 +146,7 @@ def rozhodca(cesta):
             "md5": p.get("data_hash", "").split(":")[-1],
         })
     kodeky = {s["index"]: s.get("codec_name", "") for s in j.get("streams", [])}
-    if cesta.endswith((".ac3", ".eac3", ".mp3", ".mp2")):
+    if cesta.endswith((".ac3", ".eac3", ".mp3", ".mp2", ".aac")):
         # surový tok: náš čas je v 1/frekvencia (presne z počtu vzoriek), FFmpeg v time_base prúdu
         # (AC-3: 1/90 000, MPEG audio: 1/14 112 000)
         for s in j.get("streams", []):

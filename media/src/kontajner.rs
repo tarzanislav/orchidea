@@ -34,6 +34,8 @@ pub enum FormatKontajnera {
     Ac3 {
         eac3: bool,
     },
+    /// Surový tok AAC v rámcoch ADTS (`.aac`, internetové rádio AAC).
+    Adts,
 }
 
 impl FormatKontajnera {
@@ -50,6 +52,7 @@ impl FormatKontajnera {
             FormatKontajnera::Ogg => "Ogg",
             FormatKontajnera::Ac3 { eac3: false } => "AC-3",
             FormatKontajnera::Ac3 { eac3: true } => "E-AC-3",
+            FormatKontajnera::Adts => "AAC (ADTS)",
         }
     }
 }
@@ -98,6 +101,10 @@ pub fn rozpoznaj(zaciatok: &[u8]) -> Option<FormatKontajnera> {
     // surový AC-3 / E-AC-3: synchronizácia 0x0B77, platná hlavička a za ňou ďalšia zhodná (ak sa zmestí)
     if let Some(eac3) = crate::ac3_subor::je_tok(zaciatok) {
         return Some(FormatKontajnera::Ac3 { eac3 });
+    }
+    // surový AAC v ADTS: synchronizácia 0xFFF s vrstvou 00 (MPEG audio má vrstvu 01–11) a ďalšia zhodná hlavička
+    if crate::adts_subor::je_tok(zaciatok) {
+        return Some(FormatKontajnera::Adts);
     }
     // MPEG audio: platná hlavička rámca a za ním ďalšia zhodná (ak sa zmestí do začiatku)
     if crate::mpa_subor::je_tok(zaciatok) {
@@ -175,10 +182,15 @@ pub fn otvor_zivy(
             Ok(Box::new(crate::mp4::Mp4::otvor_zivy(zdroj, limity)?))
         }
         Some(FormatKontajnera::Ogg) => Ok(Box::new(crate::ogg::Ogg::otvor_zivy(zdroj, limity)?)),
+        Some(FormatKontajnera::Adts) => {
+            Ok(Box::new(crate::adts_subor::SuborAdts::otvor_zivy(zdroj, limity)?))
+        }
         Some(f) => {
             Err(Chyba::Chybajuce(format!("živý prúd vo formáte {} zatiaľ nie je podporovaný", f.meno())))
         }
-        None => Err(Chyba::PoskodeneData("živý prúd: neznámy formát (nie MPEG-TS ani MPEG audio)".into())),
+        None => Err(Chyba::PoskodeneData(
+            "živý prúd: neznámy formát (nie MPEG-TS, MPEG audio, AAC, MP4 ani Ogg)".into(),
+        )),
     }
 }
 
@@ -208,6 +220,7 @@ pub fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z, limity: Limity) -> Vysledok<Box
         Some(FormatKontajnera::MpegAudio) => Ok(Box::new(crate::mpa_subor::SuborMpa::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Ogg) => Ok(Box::new(crate::ogg::Ogg::otvor(zdroj, limity)?)),
         Some(FormatKontajnera::Ac3 { .. }) => Ok(Box::new(crate::ac3_subor::SuborAc3::otvor(zdroj, limity)?)),
+        Some(FormatKontajnera::Adts) => Ok(Box::new(crate::adts_subor::SuborAdts::otvor(zdroj, limity)?)),
         // posledný pokus: tok FLAC s neparsovateľnými údajmi na začiatku (rámec overí CRC-8 aj CRC-16)
         None => {
             let zdroj = std::sync::Arc::new(zdroj);
@@ -217,9 +230,13 @@ pub fn otvor<Z: ZdrojBajtov + 'static>(zdroj: Z, limity: Limity) -> Vysledok<Box
                 Err(_) => match crate::mpa_subor::SuborMpa::otvor(zdroj.clone(), limity) {
                     Ok(m) => Ok(Box::new(m)),
                     // surový AC-3 / E-AC-3 s údajmi pred prvým rámcom
-                    Err(_) => match crate::ac3_subor::SuborAc3::otvor(zdroj, limity) {
+                    Err(_) => match crate::ac3_subor::SuborAc3::otvor(zdroj.clone(), limity) {
                         Ok(a) => Ok(Box::new(a)),
-                        Err(_) => Err(Chyba::PoskodeneData("neznámy formát kontajnera".into())),
+                        // surový AAC (ADTS) s údajmi pred prvým rámcom
+                        Err(_) => match crate::adts_subor::SuborAdts::otvor(zdroj, limity) {
+                            Ok(a) => Ok(Box::new(a)),
+                            Err(_) => Err(Chyba::PoskodeneData("neznámy formát kontajnera".into())),
+                        },
                     },
                 },
             }
