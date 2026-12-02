@@ -55,6 +55,13 @@ jobs:
         run: rustup toolchain install && rustup show
       - name: Správca systému (KLÍČ) pre arm64
         run: cargo build --locked --release -p sklenik-klic
+      - name: Knižnica prehrávača LÝRA (lyra-mpv) pre skúšku R426 so skutočnou knižnicou (nezlyhá)
+        # F8 – knižnica A5/D (lyra/mpv); hybrid ju skúša ako HYBRID/lyra/libmpv.so.2. Zlyhanie zostavenia nezastaví
+        # skúšky hybridu (zostavenie knižnice stráži zostavenie.yml)
+        continue-on-error: true
+        run: |
+          cargo build --locked --release -p lyra-mpv
+          echo "LYRA_KNIZNICA=$PWD/target/release/libmpv.so" >> "$GITHUB_ENV"
       - name: IPTVnator – oficiálny balík arm64 len na skúšku (F6, R417 – nikam sa nenahrá)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,8 +100,8 @@ jobs:
           # behúň Ubuntu 24.04 obmedzuje menné priestory používateľa cez AppArmor; ORCHIDEA OS AppArmor nemá –
           # skúška má vidieť to isté jadro ako krabička (sandbox Chromia, R418)
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo sh sklenik/hybrid/skuska_spustaca.sh vystup target/release/klic vystup/vrstva-skuska \
-            "$IPTVNATOR_DIR" "$IPTVNATOR_PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo LYRA_KNIZNICA="${LYRA_KNIZNICA:-}" sh sklenik/hybrid/skuska_spustaca.sh vystup target/release/klic \
+            vystup/vrstva-skuska "$IPTVNATOR_DIR" "$IPTVNATOR_PROGRAM" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: hybrid-debian13-arm64

@@ -234,6 +234,18 @@ if command -v gcc > /dev/null; then
 else
   riadok "- ⚪ prehrávač LÝRA (R426): na behúni nie je gcc – preskočené"
 fi
+# R426 so skutočnou knižnicou LÝRA (lyra-mpv, F8 – A5/D), ak ju CI zostavilo: načíta sa v Debiane 13, značka verzie
+if [ -n "${LYRA_KNIZNICA:-}" ] && [ -f "$LYRA_KNIZNICA" ]; then
+  mkdir -p "$pracovny/lyra-skutocna/lyra"
+  cp "$LYRA_KNIZNICA" "$pracovny/lyra-skutocna/lyra/libmpv.so.2"
+  beh lyra-skutocna 120 --lyra "$pracovny/lyra-skutocna/lyra/libmpv.so.2" --zaznam -- \
+    /bin/sh /opt/skuska/skuska_hybrid.sh lyra-skutocna
+  if [ "$kod" -eq 0 ] && ma "prehrávač: LÝRA (" && ! ma "prehrávač: LÝRA (bez značky"; then
+    dobre "skutočná knižnica LÝRA (lyra-mpv) v hybride: $(grep -o 'prehrávač: LÝRA ([^)]*)' "$zaznam" | head -n 1 | sed 's/prehrávač: //'), $(grep -o 'API [0-9.]*' "$zaznam" | head -n 1), $(grep -o 'mpv_create.*' "$zaznam" | head -n 1)"
+  else zle "skutočná knižnica LÝRA (lyra-mpv): kód $kod; $(grep -E 'prehrávač|CHYBA|INFO' "$zaznam" | tr '\n' ' ' | cut -c1-500)"; fi
+else
+  riadok "- ⚪ skutočná knižnica LÝRA (lyra-mpv): CI ju nezostavilo – preskočené"
+fi
 
 # --- 8. F6 (R417–R419): IPTVnator (Electron 43) – oficiálny balík .deb ako súkromný doplnok -------------------
 if [ -n "$iptv" ] && [ -n "$iptv_program" ] && ls "$iptv"/*.deb > /dev/null 2>&1; then

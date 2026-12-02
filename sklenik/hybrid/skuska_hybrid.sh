@@ -106,6 +106,45 @@ PY
   exit
 fi
 
+# --- R426 so skutočnou knižnicou LÝRA (lyra-mpv): načíta sa v Debiane 13 (glibc 2.41), jediná libmpv v procese,
+# API; vytvorenie a zrušenie klienta len ako informácia (správanie knižnice stráži zostavenie.yml)
+if [ "$faza" = lyra-skutocna ]; then
+  von=/tmp/aplikacia/lyra-skutocna.txt
+  python3 - > "$von" 2>&1 << 'PY'
+import ctypes
+k = ctypes.CDLL("libmpv.so.2")
+k.mpv_client_api_version.restype = ctypes.c_ulong
+v = k.mpv_client_api_version()
+print("api", "%d.%d" % (v >> 16, v & 0xffff))
+s = set()
+for r in open("/proc/self/maps"):
+    p = r.split(None, 5)
+    if len(p) == 6 and "libmpv" in p[5]:
+        s.add((p[3], p[4]))
+print("subory", len(s))
+try:
+    k.mpv_create.restype = ctypes.c_void_p
+    h = k.mpv_create()
+    k.mpv_initialize.argtypes = [ctypes.c_void_p]
+    r = k.mpv_initialize(h) if h else None
+    k.mpv_terminate_destroy.argtypes = [ctypes.c_void_p]
+    if h:
+        k.mpv_terminate_destroy(h)
+    print("klient", "mpv_create %s, mpv_initialize %s, mpv_terminate_destroy ok" % ("ok" if h else "NULL", r))
+except Exception as e:
+    print("klient", "výnimka %s" % e)
+PY
+  cat "$von"
+  api=$(sed -n 's/^api //p' "$von")
+  if [ -n "$api" ]; then dobre "skutočná knižnica LÝRA sa načítala, API $api"; else zle "knižnica LÝRA sa nenačítala: $(tr '\n' ' ' < "$von")"; fi
+  if [ "$(sed -n 's/^subory //p' "$von")" = 1 ]; then dobre "v procese jediná libmpv (LÝRA)"
+  else zle "v procese $(sed -n 's/^subory //p' "$von") knižníc libmpv"; fi
+  echo "INFO: $(sed -n 's/^klient //p' "$von")"
+  if [ "$chyby" -eq 0 ]; then echo "VÝSLEDOK: OK"; else echo "VÝSLEDOK: $chyby chýb"; fi
+  [ "$chyby" -eq 0 ]
+  exit
+fi
+
 # --- F7 (b): Weston DRM (virtuálna obrazovka vkms) – klik myšou a písmená do okna GTK s textovým poľom ----------
 # `klic --hybrid --mys` 5 s po štarte posunie myš do stredu, klikne, napíše „ab“ + Enter, potom klikne každé 2 s
 if [ "$faza" = klik ]; then
