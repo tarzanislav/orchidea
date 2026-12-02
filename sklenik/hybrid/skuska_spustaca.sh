@@ -134,6 +134,13 @@ if [ -c /dev/uinput ]; then
     dobre "vstupy za behu (R423): klávesnica zapojená po štarte aplikácie → KLÍČ ju chytí a prepošle, v hybride len virtuálne zariadenie (klávesnica aj myš)"
   else zle "vstupy za behu: kód $kod; $(grep -E '^(CHYBA|VÝSLEDOK)|vstup event' "$zaznam" | tr '\n' ' ')"; fi
   upratane fyzicka || true
+  # R425 + F7 (i): zamrznutá aplikácia (sleep) – po stlačeniach 60 s bez práce procesora riadok „aplikácia nereaguje“
+  # (nič sa neukončí), potom Ctrl+Alt+Backspace na skúšobnej klávesnici = núdzové ukončenie, nezávisle od aplikácie
+  beh nudza 150 --nudza-po 75 --zaznam -- /bin/sleep 300
+  if [ "$kod" -eq 0 ] && ma "aplikácia nereaguje" && ma "Ctrl+Alt+Backspace na klávesnici" && ma "ukončené na žiadosť"; then
+    dobre "zamrznutá aplikácia: dozor po $(grep -o 'aplikácia nereaguje: po stlačení tlačidla [0-9]* s' "$zaznam" | grep -o '[0-9]* s') ohlásil „nereaguje“, Ctrl+Alt+Backspace hybrid ukončil (R425) za $trvanie s"
+  else zle "zamrznutá aplikácia / Ctrl+Alt+Backspace: kód $kod; $(grep -E 'nereaguje|Ctrl\+Alt|hybrid skončil|POZOR' "$zaznam" | tr '\n' ' ' | cut -c1-500)"; fi
+  upratane nudza || true
 else
   riadok "- ⚪ klávesnica uinput: behúň nemá /dev/uinput – preskočené"
 fi

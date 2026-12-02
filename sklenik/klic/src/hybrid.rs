@@ -55,6 +55,9 @@
 //! - **R423** v hybride len virtuálne vstupy: KLÍČ vytvorí klávesnicu a myš uinput (aj pre CEC), fyzické
 //!   klávesnice, myši a IR chytí výhradne (EVIOCGRAB) a ich udalosti do nej prepošle (inotify na `/dev/input` –
 //!   aj zariadenia zapojené za behu); /dev a databáza udev hybridu majú len virtuálne zariadenie.
+//! - **R425** núdzové ukončenie nezávislé od aplikácie: Späť súvisle 3 s (pri písaní 6 s), Ctrl+Alt+Backspace na
+//!   USB klávesnici; dôvod konca do riadka „hybrid skončil“, každý pokus Domov a súčet kódov CEC do záznamu.
+//!   Dozor (F7 i): „aplikácia nereaguje“ (po stlačení 60 s bez práce procesora – len riadok), dekodér videa v práci.
 //! - **R424** písanie číslicami ovládača TV ako SMS: Modré (F1) prepne režim, rovnaká číslica do 1 s mení znak
 //!   (zmaže predošlý), Späť maže; len ASCII (rozloženie US) – prihlásenie v aplikácii bez USB klávesnice.
 
@@ -150,6 +153,9 @@ pub struct Nastavenie {
     pub vstupy: Vec<String>,
     /// F7 (b): ďalšie argumenty Westonu (napr. `--drm-device=card0`, `--renderer=pixman`) – skúška v CI
     pub weston: Vec<String>,
+    /// F7 (3), `hwdec=nie` v HYBRID.TXT: bez dekodérov videa (/dev/video*, /dev/media*) v hybride – prehrávač
+    /// aplikácie dekóduje softvérom (porovnanie softvér a hardvér bez zmeny aplikácie)
+    pub bez_hw_dekodera: bool,
     /// program aplikácie (cesta v hybride) a jeho argumenty
     pub program: Vec<String>,
     /// ďalšie premenné prostredia aplikácie
@@ -175,6 +181,7 @@ impl Nastavenie {
             doplnok: None,
             vstupy: Vec::new(),
             weston: Vec::new(),
+            bez_hw_dekodera: false,
             program,
             prostredie: Vec::new(),
             obrazovka: Obrazovka::Drm { sirka: 1920, vyska: 1080 },
@@ -206,6 +213,9 @@ impl Nastavenie {
         }
         for w in &self.weston {
             r.push(("weston", w.clone()));
+        }
+        if self.bez_hw_dekodera {
+            r.push(("bez_hwdec", "1".into()));
         }
         for p in &self.program {
             r.push(("program", p.clone()));
@@ -239,6 +249,7 @@ impl Nastavenie {
                 "doplnok" => n.doplnok = Some(v),
                 "vstup" => n.vstupy.push(v),
                 "weston" => n.weston.push(v),
+                "bez_hwdec" => n.bez_hw_dekodera = v == "1",
                 "program" => n.program.push(v),
                 "env" => n.prostredie.push(premenna(&v)?),
                 "obrazovka" => n.obrazovka = Obrazovka::z_textu(&v).ok_or(format!("zlá obrazovka „{v}“"))?,
@@ -745,6 +756,8 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
         if let Some(h) = hwdec_z_vystupu(&t) {
             posli(&Sprava::Krok(format!("prehrávač mpv: hwdec {h}")));
         }
+        // F7 (2) 2. 12.: len počty riadkov o dekodéri a čakaní (nič z textu – R405)
+        posli(&Sprava::Krok(pocty_vo_vystupe(&t)));
         if let Some((kod, false)) = aplikacia
             && kod >= 128
         {
@@ -1023,7 +1036,12 @@ fn priprav_koren(n: &Nastavenie, koren: &str) -> io::Result<Skupiny> {
 
     let nosuid = sys::MS_NOSUID | sys::MS_NODEV;
     sys::pripoj_volby("sysfs", &k("/sys"), "sysfs", nosuid | sys::MS_NOEXEC | sys::MS_RDONLY, None)?;
-    let zariadeni = priprav_dev(&k("/dev"), &skupiny_txt, &n.vstupy)?;
+    let zariadeni = priprav_dev(&k("/dev"), &skupiny_txt, &n.vstupy, n.bez_hw_dekodera)?;
+    if n.bez_hw_dekodera {
+        posli(&Sprava::Krok(
+            "bez hardvérového dekodéra videa (hwdec=nie v HYBRID.TXT) – prehrávač aplikácie dekóduje softvérom".into(),
+        ));
+    }
     sys::pripoj_volby("tmpfs", &k("/run"), "tmpfs", nosuid, Some("mode=0755,size=10%"))?;
     fs::DirBuilder::new().recursive(true).mode(0o755).create(k("/run/user"))?;
     fs::DirBuilder::new().mode(0o700).create(k(BEH))?;
@@ -1083,8 +1101,13 @@ fn pravidlo_zariadenia(cesta: &str) -> Option<(&'static str, u32)> {
     }
 }
 
+/// F7 (3): uzly V4L2 (`video*`, `media*`) – dekodéry a kodéry videa; `hwdec=nie` ich do hybridu nedá.
+fn je_dekoder_videa(rel: &str) -> bool {
+    !rel.contains('/') && (rel.starts_with("video") || rel.starts_with("media"))
+}
+
 /// Vlastné /dev hybridu: tmpfs, len vybrané znakové zariadenia (kópia čísel zo správcu systému), pts, shm, odkazy.
-fn priprav_dev(dev: &str, group: &str, vstupy: &[String]) -> io::Result<usize> {
+fn priprav_dev(dev: &str, group: &str, vstupy: &[String], bez_hw_dekodera: bool) -> io::Result<usize> {
     sys::pripoj_volby("tmpfs", dev, "tmpfs", sys::MS_NOSUID | sys::MS_NOEXEC, Some("mode=0755,size=1m"))?;
     let mut pocet = 0;
     let mut kandidati: Vec<String> = Vec::new();
@@ -1098,6 +1121,10 @@ fn priprav_dev(dev: &str, group: &str, vstupy: &[String]) -> io::Result<usize> {
     kandidati.sort();
     for rel in kandidati {
         let Some((skupina, rezim)) = pravidlo_zariadenia(&rel) else { continue };
+        // F7 (3): hwdec=nie – dekodéry V4L2 (bcm2835-codec, meson-vdec) aplikácia nevidí → mpv dekóduje softvérom
+        if bez_hw_dekodera && je_dekoder_videa(&rel) {
+            continue;
+        }
         // R423: s preposielaním len virtuálne zariadenie – fyzické vstupy má KLÍČ výhradne
         if let Some(e) = rel.strip_prefix("input/")
             && !vstupy.is_empty()
@@ -1758,6 +1785,11 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
         }
     };
     posli(&Sprava::Bezi);
+    // F7 (i), (1): dozor aplikácie – dekodér videa a „aplikácia nereaguje“ (len riadky do záznamu)
+    let vlastne = vec![std::process::id() as i32, dbus.id() as i32, zvazok.id() as i32, weston.id() as i32];
+    let _ = std::thread::Builder::new()
+        .name("hybrid-dozor".into())
+        .spawn(move || dozor_aplikacie(aplikacia, &vlastne));
     // F7 (f): po 20 s – má aplikácia otvorené GPU (renderD/card)? Bez neho kreslí softvérovo (hypotéza: llvmpipe)
     let _ = std::thread::Builder::new().name("hybrid-gpu".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(20));
@@ -1797,11 +1829,16 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
             Ok(Some((pid, stav))) if pid == weston && !poziadane.load(Ordering::SeqCst) => {
                 // F7 30. 11.: Weston skončil po kliknutí myšou a weston.log nič nepovedal – stav z waitpid (kód
                 // alebo signál) a aj koniec jeho výstupu (sem píše knižnica C a obsluha pádu)
+                // F7 (h) 2. 12.: koniec záznamu bol len zoznam schopností – z celého záznamu riadky o chybách
+                // (assert, abort, signál, error …) a čas posledného zápisu, z výstupu aj posledné riadky
+                let citaj = |m: &str| {
+                    fs::read(format!("{BEH}/{m}")).map(|b| String::from_utf8_lossy(&b).into_owned())
+                };
                 posli(&Sprava::Pozor(format!(
                     "Weston skončil {}: záznam: {} · výstup: {}",
                     popis_stavu(stav),
-                    koniec_zaznamu_n(&format!("{BEH}/weston.log"), 12),
-                    koniec_zaznamu_n(&format!("{BEH}/weston-vystup.log"), 8)
+                    vyber_zo_zaznamu(&citaj("weston.log").unwrap_or_default(), 3),
+                    vyber_zo_zaznamu(&citaj("weston-vystup.log").unwrap_or_default(), 10)
                 )));
                 let _ = sys::posli_signal(aplikacia, sys::SIGTERM);
             }
@@ -1815,6 +1852,159 @@ fn beh_relacie(r: &[(String, String)], vstup: File) -> io::Result<i32> {
     posli(&Sprava::Aplikacia { kod, poziadane: poziadane.load(Ordering::SeqCst) });
     ukonci_vsetko();
     Ok(if kod < 0 { 1 } else { kod.min(255) })
+}
+
+/// F7 (i): dozor – krok, okno „nereaguje“, čas na odozvu po stlačení, hranica práce procesora, „znova pracuje“.
+const DOZOR_KROK: Duration = Duration::from_secs(5);
+const NEREAGUJE_PO: Duration = Duration::from_secs(60);
+const ODOZVA: Duration = Duration::from_secs(5);
+const NEREAGUJE_MS: u64 = 30;
+const ZNOVA_PRACUJE_NS: u64 = 200_000_000;
+
+/// Záznam dozoru: čas, čas procesora procesov aplikácie (ns) a stlačenia tlačidiel od predošlého záznamu.
+type ZaznamDozoru = (Instant, u64, u32);
+
+/// F7 (i), (1) 2. 12.: dozor aplikácie každých 5 s (len čítanie /proc – chladný systém):
+/// - **dekodér videa** – aplikácia otvorila `/dev/video*` → prehrávač dekóduje hardvérom (mpv aplikácie nič
+///   nevypisuje – libmpv má predvolene `terminal=no`, preto riadok „prehrávač mpv: hwdec“ 1. 12. chýbal);
+/// - **„aplikácia nereaguje“** – po stlačení tlačidla 60 s takmer bez práce procesora (zamrznutie 1. 12. 22:00 na 03:
+///   vyťaženie 0 %). Len riadok do záznamu, nič sa neukončuje. Bez stlačení sa nehlási nič (aplikácia v pokoji).
+fn dozor_aplikacie(aplikacia: i32, vlastne: &[i32]) {
+    // vstupy hybridu (s R423 len virtuálne zariadenie) – len čítanie bez výhradnosti, Weston ich dostane tiež
+    let mut vstupy: Vec<File> = fs::read_dir("/dev/input")
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
+                .filter_map(|e| OpenOptions::new().read(true).custom_flags(0o4000).open(e.path()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut okno: std::collections::VecDeque<ZaznamDozoru> = std::collections::VecDeque::new();
+    let mut dekodery = std::collections::BTreeSet::new();
+    let mut nereaguje_od: Option<Instant> = None;
+    let mut buf = vec![0u8; UDALOST_B * 64];
+    loop {
+        std::thread::sleep(DOZOR_KROK);
+        if !Path::new(&format!("/proc/{aplikacia}")).exists() {
+            return;
+        }
+        let teraz = Instant::now();
+        let procesy = procesy_aplikacie(vlastne);
+        let cpu: u64 = procesy.iter().map(|p| cas_procesora_ns(*p)).sum();
+        let stlacenia: u32 = vstupy.iter_mut().map(|f| stlacenia_v(f, &mut buf)).sum();
+        for v in procesy.iter().flat_map(|p| dekodery_procesu(*p)) {
+            if dekodery.insert(v.clone()) {
+                let meno = fs::read_to_string(format!("/sys/class/video4linux/{v}/name"))
+                    .map(|m| format!(" ({})", m.trim()))
+                    .unwrap_or_default();
+                posli(&Sprava::Krok(format!(
+                    "aplikácia otvorila dekodér videa {v}{meno} – prehrávač dekóduje hardvérom"
+                )));
+            }
+        }
+        let predosly = okno.back().map(|z| z.1);
+        okno.push_back((teraz, cpu, stlacenia));
+        while okno.get(1).is_some_and(|z| teraz.duration_since(z.0) >= NEREAGUJE_PO) {
+            okno.pop_front();
+        }
+        match (nereaguje(okno.make_contiguous(), teraz), nereaguje_od) {
+            (Some(ms), None) => {
+                nereaguje_od = Some(teraz);
+                posli(&Sprava::Pozor(format!(
+                    "aplikácia nereaguje: po stlačení tlačidla {} s takmer bez práce procesora ({ms} ms) – nič sa \
+                     neukončuje; koniec: Domov 3×, Späť súvisle 3 s alebo Ctrl+Alt+Backspace",
+                    NEREAGUJE_PO.as_secs()
+                )));
+            }
+            (_, Some(od)) if predosly.is_some_and(|p| cpu.saturating_sub(p) >= ZNOVA_PRACUJE_NS) => {
+                nereaguje_od = None;
+                posli(&Sprava::Krok(format!(
+                    "aplikácia znova pracuje (po {} s)",
+                    teraz.duration_since(od).as_secs() + NEREAGUJE_PO.as_secs()
+                )));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// F7 (i): okno dozoru → `Some(ms práce procesora)`, keď v posledných 60 s bolo stlačenie (aspoň 5 s pred koncom
+/// okna – aplikácia mala čas odpovedať) a procesy aplikácie spolu pracovali menej ako 30 ms.
+fn nereaguje(okno: &[ZaznamDozoru], teraz: Instant) -> Option<u64> {
+    let zac = okno.iter().rposition(|z| teraz.duration_since(z.0) >= NEREAGUJE_PO)?;
+    let c0 = okno[zac].1;
+    let stlacenia: u32 =
+        okno[zac + 1..].iter().filter(|z| teraz.duration_since(z.0) >= ODOZVA).map(|z| z.2).sum();
+    let ms = okno.last()?.1.saturating_sub(c0) / 1_000_000;
+    (stlacenia > 0 && ms < NEREAGUJE_MS).then_some(ms)
+}
+
+/// Procesy hybridu okrem relácie, D-Bus, zväzku kľúčov a Westonu – aplikácia a jej podprocesy.
+fn procesy_aplikacie(vlastne: &[i32]) -> Vec<i32> {
+    fs::read_dir("/proc")
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+                .filter(|p| !vlastne.contains(p))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Čas procesora procesu v ns: súčet vlákien zo `schedstat` (presne), inak `utime + stime` zo `stat` (po 10 ms).
+fn cas_procesora_ns(pid: i32) -> u64 {
+    let vlakna: Vec<u64> = fs::read_dir(format!("/proc/{pid}/task"))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| fs::read_to_string(e.path().join("schedstat")).ok())
+                .filter_map(|t| t.split_whitespace().next()?.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !vlakna.is_empty() {
+        return vlakna.iter().sum();
+    }
+    cas_zo_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default())
+}
+
+/// `utime + stime` (polia 14 a 15 súboru `/proc/PID/stat`, tiky po 10 ms) v ns; meno procesu môže mať medzery.
+fn cas_zo_stat(t: &str) -> u64 {
+    let Some((_, zvysok)) = t.rsplit_once(')') else { return 0 };
+    let polia: Vec<&str> = zvysok.split_whitespace().collect();
+    let tik = |i: usize| polia.get(i).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    (tik(11) + tik(12)) * 10_000_000
+}
+
+/// Otvorené uzly V4L2 procesu (`video10` …) – dekodér videa v práci.
+fn dekodery_procesu(pid: i32) -> Vec<String> {
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| fs::read_link(e.path()).ok())
+                .filter_map(|c| c.to_str()?.strip_prefix("/dev/").map(str::to_string))
+                .filter(|m| m.starts_with("video") && m[5..].bytes().all(|b| b.is_ascii_digit()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Stlačenia (EV_KEY s hodnotou 1) prečítané zo vstupu bez čakania.
+fn stlacenia_v(f: &mut File, buf: &mut [u8]) -> u32 {
+    let w = usize::BITS as usize / 8;
+    let mut n = 0;
+    while let Ok(m) = f.read(buf) {
+        if m == 0 {
+            break;
+        }
+        for u in buf[..m - m % UDALOST_B].chunks_exact(UDALOST_B) {
+            let typ = u16::from_ne_bytes([u[2 * w], u[2 * w + 1]]);
+            let hodnota = i32::from_ne_bytes([u[2 * w + 4], u[2 * w + 5], u[2 * w + 6], u[2 * w + 7]]);
+            if typ == EV_KEY && hodnota == 1 {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 /// Ostatné procesy hybridu: SIGTERM, najviac 5 s, potom SIGKILL a zozbierať všetko (R407).
@@ -1898,6 +2088,31 @@ fn hwdec_z_vystupu(t: &str) -> Option<String> {
     }
 }
 
+/// F7 (2): počty riadkov výstupu aplikácie so slovami o dekodéri a čakaní (bez veľkých písmen) – len čísla.
+fn pocty_vo_vystupe(t: &str) -> String {
+    let mut p = [0usize; 4];
+    let mut riadkov = 0;
+    for r in t.lines() {
+        riadkov += 1;
+        let m = r.to_lowercase();
+        let slova: [&[&str]; 4] = [
+            &["v4l2"],
+            &["hwdec", "hardware decoding", "software decoding"],
+            &["eagain", "resource temporarily unavailable"],
+            &["timeout", "timed out"],
+        ];
+        for (i, s) in slova.iter().enumerate() {
+            if s.iter().any(|x| m.contains(x)) {
+                p[i] += 1;
+            }
+        }
+    }
+    format!(
+        "výstup aplikácie: {riadkov} riadkov · v4l2 {} · hwdec {} · EAGAIN {} · timeout {} (len počty, R405)",
+        p[0], p[1], p[2], p[3]
+    )
+}
+
 /// F7 (f): vykresľovač Westonu z jeho záznamu – riadky „GL renderer:“ a „GL version:“ (bez časovej značky).
 fn vykreslovac_westonu(zaznam: &str) -> String {
     let hodnota = |kluc: &str| {
@@ -1917,6 +2132,47 @@ fn gpu_v_deskriptoroch(fd: &[String]) -> Option<String> {
         .filter_map(|c| c.strip_prefix("/dev/dri/"))
         .find(|m| m.starts_with("renderD") || m.starts_with("card"))
         .map(str::to_string)
+}
+
+/// F7 (h): riadky o chybách z celého záznamu (najviac 12) a posledných `n` riadkov, každý najviac 200 znakov, a čas
+/// posledného riadka s časovou značkou Westonu („[HH:MM:SS.mmm]“) – jeden riadok správy.
+fn vyber_zo_zaznamu(t: &str, n: usize) -> String {
+    const CHYBY: [&str; 9] =
+        ["assert", "abort", "signal", "fatal", "error", "fail", "warning", "backtrace", "segmentation"];
+    let r: Vec<&str> = t.lines().map(str::trim_end).filter(|r| !r.trim().is_empty()).collect();
+    if r.is_empty() {
+        return "(prázdny)".into();
+    }
+    let mut vyber: Vec<usize> = r
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| {
+            let m = x.to_lowercase();
+            CHYBY.iter().any(|c| m.contains(c))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    vyber.drain(..vyber.len().saturating_sub(12));
+    vyber.extend(r.len().saturating_sub(n)..r.len());
+    vyber.sort_unstable();
+    vyber.dedup();
+    let kratko = |x: &str| match x.char_indices().nth(200) {
+        Some((i, _)) => format!("{}…", &x[..i]),
+        None => x.to_string(),
+    };
+    let mut von: Vec<String> = Vec::new();
+    for (j, i) in vyber.iter().enumerate() {
+        if j > 0 && vyber[j - 1] + 1 != *i {
+            von.push("…".into());
+        }
+        von.push(kratko(r[*i]));
+    }
+    let cas = r
+        .iter()
+        .rev()
+        .find_map(|x| x.strip_prefix('[').and_then(|z| z.split_once(']')).map(|(c, _)| c.to_string()));
+    let cas = cas.map(|c| format!(" (posledný zápis {c})")).unwrap_or_default();
+    format!("{} riadkov{cas}: {}", r.len(), von.join(" | "))
 }
 
 /// Posledných `n` neprázdnych riadkov súboru (bez zalomenia – jeden riadok správy).
@@ -2001,6 +2257,14 @@ pub struct Riadenie {
     /// R424: písanie číslicami ovládača TV (ako SMS) – prepína Modré tlačidlo (F1)
     pisanie: PisanieSms,
     domov: std::collections::VecDeque<Instant>,
+    /// R413 (2. 12.): stlačenia Domov aktuálneho pokusu (medzery < 3 s) – každý pokus do záznamu
+    domov_pokus: Vec<Instant>,
+    /// R425: súvislé stláčanie alebo držanie Späť (začiatok, posledné stlačenie) – núdzové ukončenie
+    spat: Option<(Instant, Instant)>,
+    /// R425: prečo KLÍČ požiadal o koniec (Domov 3×, Späť, Ctrl+Alt+Backspace) – do riadka „hybrid skončil“
+    dovod_konca: Option<String>,
+    /// 2. 12.: počty prijatých kódov CEC (UI command) počas hybridu – súčet do záznamu na konci
+    cec_kody: std::collections::BTreeMap<u8, u32>,
     hlasenia_cec: Vec<(String, bool)>,
     /// R422: riadky, ktoré ešte čakajú na zápis do `HYBRID/zaznam.txt` (nosič ešte nie je pripojený)
     na_nosic: Vec<String>,
@@ -2119,12 +2383,27 @@ impl Riadenie {
                 }
             }
             Faza::Bezi(mut b) => {
+                // R425: Ctrl+Alt+Backspace na USB klávesnici – KLÍČ ukončí hybrid sám (nezávisle od televízora)
+                if self.dovod_konca.is_none() && self.preposielanie.as_ref().is_some_and(Preposielanie::nudza)
+                {
+                    self.dovod_konca = Some("Ctrl+Alt+Backspace".into());
+                    h.push((
+                        "hybrid: Ctrl+Alt+Backspace na klávesnici – núdzové ukončenie aplikácie (R425)"
+                            .into(),
+                        false,
+                    ));
+                    b.ukonci();
+                }
                 let mut koniec = None;
                 for s in b.spravy() {
-                    h.push((format!("hybrid: {}", s.popis()), false));
+                    let mut t = s.popis();
                     if let Sprava::Koniec { .. } = &s {
-                        koniec = Some(s.popis());
+                        if let Some(d) = self.dovod_konca.take() {
+                            t = format!("{t} ({d})");
+                        }
+                        koniec = Some(t.clone());
                     }
+                    h.push((format!("hybrid: {t}"), false));
                 }
                 match koniec {
                     Some(k) => {
@@ -2132,6 +2411,13 @@ impl Riadenie {
                         self.preposielanie = None; // najprv pustiť fyzické vstupy, potom zrušiť virtuálne
                         self.klavesnica = None;
                         self.domov.clear();
+                        if let Some(t) = self.pokus_domov() {
+                            h.push((t, false));
+                        }
+                        self.spat = None;
+                        if let Some(t) = sucet_cec(&std::mem::take(&mut self.cec_kody)) {
+                            h.push((t, false));
+                        }
                         self.pisanie = PisanieSms::default();
                         odpojit = true;
                         crate::aktualizacia::hybrid_bezi(false);
@@ -2149,6 +2435,12 @@ impl Riadenie {
             let mut pred: Vec<(String, bool)> = p.drain(..).map(|t| (t, true)).collect();
             pred.append(&mut h);
             h = pred;
+        }
+        // R413 (2. 12.): pokus Domov, ktorý sa nerozpoznal (po 3 s bez ďalšieho stlačenia), do záznamu
+        if self.domov_pokus.last().is_some_and(|t| t.elapsed() > DOMOV_OKNO)
+            && let Some(t) = self.pokus_domov()
+        {
+            h.push((t, false));
         }
         h.append(&mut self.hlasenia_cec);
         if let Some(p) = &self.preposielanie {
@@ -2178,18 +2470,51 @@ impl Riadenie {
     /// podržaný) = koniec hybridu. Mimo hybridu nič.
     pub fn tlacidlo_cec(&mut self, kod: u8) {
         let Faza::Bezi(b) = &mut self.faza else { return };
-        if kod == 0x09 {
-            let teraz = Instant::now();
+        let teraz = Instant::now();
+        *self.cec_kody.entry(kod).or_insert(0) += 1;
+        if kod == CEC_DOMOV {
+            // 2. 12. (A): prvý pokus Domov 3× sa 1. 12. nerozpoznal – každý pokus do záznamu (počet, medzery)
+            if self.domov_pokus.last().is_some_and(|t| teraz.duration_since(*t) > DOMOV_OKNO)
+                && let Some(t) = pokus_domov_text(&self.domov_pokus, false)
+            {
+                self.hlasenia_cec.push((t, false));
+                self.domov_pokus.clear();
+            }
+            self.domov_pokus.push(teraz);
             self.domov.push_back(teraz);
             while self.domov.front().is_some_and(|t| teraz.duration_since(*t) > DOMOV_OKNO) {
                 self.domov.pop_front();
             }
-            if self.domov.len() >= DOMOV_STLACENI {
+            if self.domov.len() >= DOMOV_STLACENI && self.dovod_konca.is_none() {
                 self.domov.clear();
+                if let Some(t) = pokus_domov_text(&self.domov_pokus, true) {
+                    self.hlasenia_cec.push((t, false));
+                }
+                self.domov_pokus.clear();
+                self.dovod_konca = Some("Domov 3×".into());
                 b.ukonci();
                 self.hlasenia_cec.push(("hybrid: tlačidlo Domov – ukončujem aplikáciu".into(), false));
             }
             return;
+        }
+        // R425: Späť súvisle (stláčané alebo podržané) 3 s, pri písaní číslicami 6 s = núdzové ukončenie – KLÍČ to
+        // urobí sám, aj keď aplikácia zamrzla (1. 12.: Späť ani Esc nereagovali)
+        if kod == CEC_SPAT {
+            let potrebne = if self.pisanie.zapnute { SPAT_PRI_PISANI } else { SPAT_NUDZA };
+            if nudzove_spat(&mut self.spat, teraz, potrebne) && self.dovod_konca.is_none() {
+                self.dovod_konca = Some(format!("Späť {} s", potrebne.as_secs()));
+                b.ukonci();
+                self.hlasenia_cec.push((
+                    format!(
+                        "hybrid: Späť súvisle {} s – núdzové ukončenie aplikácie (R425)",
+                        potrebne.as_secs()
+                    ),
+                    false,
+                ));
+                return;
+            }
+        } else {
+            self.spat = None;
         }
         // R424: písanie číslicami ovládača – Modré (F1) prepína, v režime písania číslice píšu písmená
         if let Some(klavesy) = self.pisanie.tlacidlo(kod, Instant::now()) {
@@ -2211,6 +2536,13 @@ impl Riadenie {
         {
             self.hlasenia_cec.push((format!("hybrid: kláves {k} sa neposlal ({e})"), false));
         }
+    }
+
+    /// R413 (2. 12.): pokus Domov aktuálny (nerozpoznaný) – text do záznamu a vyprázdnenie.
+    fn pokus_domov(&mut self) -> Option<String> {
+        let t = pokus_domov_text(&self.domov_pokus, false);
+        self.domov_pokus.clear();
+        t
     }
 
     /// R414: televízor zaspal (CEC) počas hybridu – aplikácii pauza (nie koniec; vlákno A 29. 11.).
@@ -2767,6 +3099,53 @@ pub fn kluc_z_cec(kod: u8) -> Option<u16> {
 /// ukončí aplikáciu (SIGTERM, po 5 s SIGKILL, R407).
 const DOMOV_STLACENI: usize = 3;
 const DOMOV_OKNO: Duration = Duration::from_secs(3);
+/// CEC UI command Root Menu (tlačidlo Domov) a Exit (Späť) – HDMI-CEC 1.4, „User Control Codes“.
+const CEC_DOMOV: u8 = 0x09;
+const CEC_SPAT: u8 = 0x0D;
+/// R425: Späť súvisle – najväčšia medzera medzi stlačeniami (televízor pri podržaní opakuje „User Control Pressed“,
+/// podľa CEC 1.4 každých 200–500 ms) a ako dlho spolu
+const SPAT_MEDZERA: Duration = Duration::from_millis(800);
+const SPAT_NUDZA: Duration = Duration::from_secs(3);
+/// R425: pri písaní číslicami Späť maže – dlhšie, aby zmazanie slova neukončilo aplikáciu
+const SPAT_PRI_PISANI: Duration = Duration::from_secs(6);
+
+/// R425: ďalšie stlačenie Späť; `true` = súvisle (medzery ≤ 0,8 s) aspoň `potrebne` – núdzové ukončenie.
+fn nudzove_spat(rad: &mut Option<(Instant, Instant)>, teraz: Instant, potrebne: Duration) -> bool {
+    let zaciatok = match *rad {
+        Some((z, posledne)) if teraz.duration_since(posledne) <= SPAT_MEDZERA => z,
+        _ => teraz,
+    };
+    if teraz.duration_since(zaciatok) >= potrebne {
+        *rad = None;
+        return true;
+    }
+    *rad = Some((zaciatok, teraz));
+    false
+}
+
+/// R413 (2. 12.): pokus Domov po slovensky – počet stlačení, trvanie a medzery; `None` = žiadny pokus.
+fn pokus_domov_text(stlacenia: &[Instant], rozpoznany: bool) -> Option<String> {
+    let (prve, posledne) = (stlacenia.first()?, stlacenia.last()?);
+    let s = |d: Duration| format!("{:.1}", d.as_secs_f64()).replace('.', ",");
+    let medzery: Vec<String> = stlacenia.windows(2).map(|w| s(w[1].duration_since(w[0]))).collect();
+    let medzery =
+        if medzery.is_empty() { String::new() } else { format!(", medzery {} s", medzery.join(" · ")) };
+    Some(format!(
+        "hybrid: Domov {}× za {} s{medzery} – {}",
+        stlacenia.len(),
+        s(posledne.duration_since(*prve)),
+        if rozpoznany { "koniec na žiadosť (R413)" } else { "nerozpoznané (treba 3× do 3 s)" }
+    ))
+}
+
+/// 2. 12.: súčet prijatých kódov CEC počas hybridu (len čísla UI command, šestnástkovo) – čo televízor posiela.
+fn sucet_cec(kody: &std::collections::BTreeMap<u8, u32>) -> Option<String> {
+    if kody.is_empty() {
+        return None;
+    }
+    let t: Vec<String> = kody.iter().map(|(k, n)| format!("{k:02x}×{n}")).collect();
+    Some(format!("hybrid: tlačidlá CEC počas hybridu (kód×počet): {}", t.join(" ")))
+}
 
 /// Virtuálna klávesnica uinput (uinput(4) – vlastný klient): vzniká pred hybridom, aby jej `input/event*` bolo v /dev
 /// hybridu aj v databáze udev; zánik = zariadenie zmizne.
@@ -2874,6 +3253,8 @@ struct Preposielanie {
     stop: Option<std::io::PipeWriter>,
     vlakno: Option<std::thread::JoinHandle<()>>,
     hlasenia: Arc<Mutex<Vec<String>>>,
+    /// R425: na niektorej klávesnici stlačené Ctrl+Alt+Backspace – KLÍČ ukončí hybrid
+    nudza: Arc<AtomicBool>,
 }
 
 impl Preposielanie {
@@ -2885,11 +3266,17 @@ impl Preposielanie {
         let (citac, pisac) = std::io::pipe()?;
         let sledovanie = sys::sleduj_priecinok("/dev/input", IN_CREATE | IN_DELETE | IN_ATTRIB)?;
         let hlasenia = Arc::new(Mutex::new(Vec::new()));
-        let h = hlasenia.clone();
+        let nudza = Arc::new(AtomicBool::new(false));
+        let (h, nz) = (hlasenia.clone(), nudza.clone());
         let vlakno = std::thread::Builder::new()
             .name("hybrid-vstupy".into())
-            .spawn(move || preposielaj(ciel, &vlastny, citac, sledovanie, &h))?;
-        Ok(Preposielanie { stop: Some(pisac), vlakno: Some(vlakno), hlasenia })
+            .spawn(move || preposielaj(ciel, &vlastny, citac, sledovanie, &h, &nz))?;
+        Ok(Preposielanie { stop: Some(pisac), vlakno: Some(vlakno), hlasenia, nudza })
+    }
+
+    /// R425: bolo na fyzickej klávesnici stlačené Ctrl+Alt+Backspace?
+    fn nudza(&self) -> bool {
+        self.nudza.load(Ordering::SeqCst)
     }
 
     fn hlasenia(&self) -> Vec<String> {
@@ -2923,6 +3310,7 @@ fn preposielaj(
     stop: std::io::PipeReader,
     mut sledovanie: File,
     hlasenia: &Mutex<Vec<String>>,
+    nudza: &AtomicBool,
 ) {
     let hlas = |t: String| {
         if let Ok(mut h) = hlasenia.lock() {
@@ -2959,6 +3347,9 @@ fn preposielaj(
                     let von = filtruj_udalosti(&buf[..n - n % UDALOST_B], &mut z.stlacene);
                     if !von.is_empty() {
                         let _ = ciel.write_all(&von);
+                    }
+                    if je_nudzova_kombinacia(&z.stlacene) {
+                        nudza.store(true, Ordering::SeqCst);
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -3026,6 +3417,15 @@ fn zosulad_vstupy(
         hlas(format!("vstup {m} ({druh}) → hybrid"));
         zariadenia.push(Fyzicke { meno: m, f, stlacene: std::collections::BTreeSet::new() });
     }
+}
+
+/// R425: Ctrl+Alt+Backspace (ľavé alebo pravé Ctrl a Alt) – núdzové ukončenie hybridu z USB klávesnice.
+fn je_nudzova_kombinacia(stlacene: &std::collections::BTreeSet<u16>) -> bool {
+    const CTRL: [u16; 2] = [29, 97];
+    const ALT: [u16; 2] = [56, 100];
+    stlacene.contains(&KEY_BACKSPACE)
+        && CTRL.iter().any(|k| stlacene.contains(k))
+        && ALT.iter().any(|k| stlacene.contains(k))
 }
 
 /// Druh vstupu, ktorý sa preposiela (klávesnica / myš / ovládač), alebo `None` (dotyková plocha, joystick, iné).
@@ -3113,7 +3513,7 @@ fn odpoj_nosic() {
 
 /// R409: HYBRID.TXT – `program=` (cesta v hybride, povinné), `argument=` a `env=MENO=hodnota` (opakovateľné),
 /// `obrazovka=ŠxV` (predvolené 1920x1080), `jazyk=`, `zvuk=` (číslo karty ALSA), `data_mb=` (veľkosť nového
-/// dátového obrazu, predvolené 1024); `#` = poznámka.
+/// dátového obrazu, predvolené 1024), `hwdec=nie` (bez hardvérového dekodéra videa, F7); `#` = poznámka.
 fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
     let mut n = Nastavenie::novy("", Vec::new());
     let mut program = None;
@@ -3138,6 +3538,13 @@ fn nastavenie_z_hybrid_txt(text: &str) -> Result<Nastavenie, String> {
                 n.obrazovka = Obrazovka::Drm { sirka, vyska };
             }
             "jazyk" if !v.is_empty() => n.jazyk = v.to_string(),
+            "hwdec" => {
+                n.bez_hw_dekodera = match v.to_lowercase().as_str() {
+                    "nie" | "no" | "0" => true,
+                    "ano" | "áno" | "auto" | "1" => false,
+                    _ => return Err(format!("{SUBOR_HYBRID}: hwdec={v} – treba hwdec=nie alebo hwdec=ano")),
+                }
+            }
             "zvuk" => {
                 n.karta_zvuku =
                     Some(v.parse().map_err(|_| format!("{SUBOR_HYBRID}: zlá zvuková karta „{v}“"))?)
@@ -3363,6 +3770,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     let mut koniec_po: Option<Duration> = None;
     let mut s_mysou = false;
     let mut s_sms = false;
+    let mut nudza_po: Option<Duration> = None;
     let mut s_fyzickou = false;
     let mut s_klavesnicou = false;
     let mut najviac = Duration::from_secs(600);
@@ -3440,6 +3848,14 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 s_sms = true;
                 true
             }
+            "--nudza-po" => s_hodnotou(&mut |v| {
+                v.parse()
+                    .map(|s| {
+                        s_fyzickou = true;
+                        nudza_po = Some(Duration::from_secs(s));
+                    })
+                    .is_ok()
+            }),
             "--weston" => s_hodnotou(&mut |v| {
                 n.weston.push(v);
                 true
@@ -3551,9 +3967,36 @@ pub fn skuska(argumenty: &[String]) -> i32 {
                 posledny_kluc = Instant::now();
                 let _ = k.stlac(kluc_z_cec(0x02).unwrap_or(108));
             }
+            // R425: po `--nudza-po` s skúšobná „fyzická“ klávesnica stlačí Ctrl+Alt+Backspace
+            if let (Some(k), Some(po)) = (fyzicka.as_mut(), nudza_po)
+                && bezi_od.is_some_and(|t| t.elapsed() >= po)
+            {
+                nudza_po = None;
+                let _ = k.posli(&[
+                    (EV_KEY, 29, 1),
+                    (EV_SYN, 0, 0),
+                    (EV_KEY, 56, 1),
+                    (EV_SYN, 0, 0),
+                    (EV_KEY, KEY_BACKSPACE, 1),
+                    (EV_SYN, 0, 0),
+                ]);
+                std::thread::sleep(Duration::from_millis(80));
+                let _ =
+                    k.posli(&[(EV_KEY, KEY_BACKSPACE, 0), (EV_KEY, 56, 0), (EV_KEY, 29, 0), (EV_SYN, 0, 0)]);
+                println!("[{:6.1} s] skúšobná klávesnica: Ctrl+Alt+Backspace", od.elapsed().as_secs_f64());
+            }
             if let Some(p) = &preposielanie {
                 for t in p.hlasenia() {
                     println!("[{:6.1} s] {t}", od.elapsed().as_secs_f64());
+                }
+                if !ziadost && p.nudza() {
+                    println!(
+                        "[{:6.1} s] hybrid: Ctrl+Alt+Backspace na klávesnici – núdzové ukončenie aplikácie (R425)",
+                        od.elapsed().as_secs_f64()
+                    );
+                    ziadost = true;
+                    koniec_po.get_or_insert(od.elapsed());
+                    beh.ukonci();
                 }
             }
         } else if let Some(k) = klavesnica.as_mut()
@@ -3976,6 +4419,118 @@ mod skusky {
         assert_eq!(n.program, ["doplnok", "--x"]);
         assert_eq!(n.doplnok.as_deref(), Some("balik"));
         assert!(nastavenie_z_hybrid_txt("program=iny\n").is_err());
+    }
+
+    #[test]
+    fn nudzove_ukoncenie_a_pokusy_domov() {
+        let t0 = Instant::now();
+        let ms = |m: u64| t0 + Duration::from_millis(m);
+        // R425: Späť súvisle 3 s (medzery ≤ 0,8 s); dlhšia medzera začína odznova
+        let mut rad = None;
+        for m in (0..3000).step_by(400) {
+            assert!(!nudzove_spat(&mut rad, ms(m), SPAT_NUDZA), "{m}");
+        }
+        assert!(nudzove_spat(&mut rad, ms(3200), SPAT_NUDZA));
+        assert_eq!(rad, None);
+        assert!(!nudzove_spat(&mut rad, ms(4000), SPAT_NUDZA));
+        assert!(!nudzove_spat(&mut rad, ms(5000), SPAT_NUDZA), "medzera 1 s – odznova");
+        assert!(!nudzove_spat(&mut rad, ms(7500), SPAT_NUDZA));
+        // pri písaní 6 s
+        let mut rad = None;
+        for m in (0..6000).step_by(500) {
+            assert!(!nudzove_spat(&mut rad, ms(m), SPAT_PRI_PISANI), "{m}");
+        }
+        assert!(nudzove_spat(&mut rad, ms(6000), SPAT_PRI_PISANI));
+        // Ctrl+Alt+Backspace
+        let s = |k: &[u16]| k.iter().copied().collect::<std::collections::BTreeSet<u16>>();
+        assert!(je_nudzova_kombinacia(&s(&[29, 56, 14])));
+        assert!(je_nudzova_kombinacia(&s(&[97, 100, 14, 30])));
+        assert!(!je_nudzova_kombinacia(&s(&[29, 14])));
+        assert!(!je_nudzova_kombinacia(&s(&[29, 56])));
+        // pokusy Domov a súčet CEC
+        assert_eq!(pokus_domov_text(&[], false), None);
+        assert_eq!(
+            pokus_domov_text(&[ms(0), ms(1200)], false).unwrap(),
+            "hybrid: Domov 2× za 1,2 s, medzery 1,2 s – nerozpoznané (treba 3× do 3 s)"
+        );
+        assert_eq!(
+            pokus_domov_text(&[ms(0), ms(400), ms(900)], true).unwrap(),
+            "hybrid: Domov 3× za 0,9 s, medzery 0,4 · 0,5 s – koniec na žiadosť (R413)"
+        );
+        assert_eq!(
+            pokus_domov_text(&[ms(0)], false).unwrap(),
+            "hybrid: Domov 1× za 0,0 s – nerozpoznané (treba 3× do 3 s)"
+        );
+        let mut k = std::collections::BTreeMap::new();
+        assert_eq!(sucet_cec(&k), None);
+        k.insert(0x0d, 4);
+        k.insert(0x01, 12);
+        k.insert(0x09, 3);
+        assert_eq!(sucet_cec(&k).unwrap(), "hybrid: tlačidlá CEC počas hybridu (kód×počet): 01×12 09×3 0d×4");
+    }
+
+    #[test]
+    fn dozor_aplikacie_a_zaznamy() {
+        let t0 = Instant::now();
+        let s = |x: u64| t0 + Duration::from_secs(x);
+        let ms = 1_000_000u64;
+        // zamrznutá: stlačenia v 10. a 20. s, procesor stojí → po 60 s „nereaguje“
+        let mut okno: Vec<ZaznamDozoru> = (1..=13).map(|i| (s(i * 5), 900 * ms, 0)).collect();
+        okno[1].2 = 2;
+        okno[3].2 = 1;
+        assert_eq!(nereaguje(&okno, s(65)), Some(0));
+        assert_eq!(nereaguje(&okno, s(60)), None, "okno ešte nemá 60 s");
+        // reaguje: po stlačení 50 ms práce
+        let mut z = okno.clone();
+        for (i, x) in z.iter_mut().enumerate().skip(4) {
+            x.1 = 900 * ms + 50 * ms + i as u64;
+        }
+        assert_eq!(nereaguje(&z, s(65)), None);
+        // bez stlačení (aplikácia v pokoji) – nič
+        let pokoj: Vec<ZaznamDozoru> = (1..=13).map(|i| (s(i * 5), 900 * ms, 0)).collect();
+        assert_eq!(nereaguje(&pokoj, s(65)), None);
+        // stlačenie len v posledných 5 s – aplikácia ešte nemala čas
+        let mut neskoro = pokoj.clone();
+        neskoro[12].2 = 3;
+        assert_eq!(nereaguje(&neskoro, s(65)), None);
+        // /proc/PID/stat – meno s medzerou a zátvorkou
+        assert_eq!(cas_zo_stat("42 (a b) c) S 1 42 42 0 -1 4194304 1 0 0 0 7 3 0 0 20 0"), 10 * 10_000_000);
+        assert_eq!(cas_zo_stat(""), 0);
+        // (h) záznam Westonu: chyby z celého záznamu, posledné riadky, čas posledného zápisu
+        let mut z = String::from("Date: 2026-12-01 CET\n[21:30:01.100] weston 14.0.1\n");
+        for i in 0..40 {
+            z.push_str(&format!("[21:30:02.{i:03}]                EGL_EXT_schopnost_{i}\n"));
+        }
+        z.push_str(
+            "[21:30:03.000] warning: no input devices found\n[21:31:00.500] Output HDMI-A-1 enabled\n",
+        );
+        let v = vyber_zo_zaznamu(&z, 3);
+        assert!(v.starts_with("44 riadkov (posledný zápis 21:31:00.500): "), "{v}");
+        assert!(v.contains("warning: no input devices found"), "{v}");
+        assert!(v.contains("Output HDMI-A-1 enabled"), "{v}");
+        assert!(!v.contains("schopnost_10"), "{v}");
+        assert_eq!(vyber_zo_zaznamu("", 3), "(prázdny)");
+        let dlhy = "x".repeat(500);
+        assert!(vyber_zo_zaznamu(&dlhy, 1).ends_with("…"));
+        assert_eq!(
+            vyber_zo_zaznamu("a\nweston: ../libweston/x.c:12: f: Assertion `y' failed.\nb\nc\nd\n", 1),
+            "5 riadkov: weston: ../libweston/x.c:12: f: Assertion `y' failed. | … | d"
+        );
+        // (2) počty vo výstupe aplikácie
+        assert_eq!(
+            pocty_vo_vystupe(
+                "[ffmpeg] v4l2 EAGAIN\nUsing hardware decoding (v4l2m2m-copy)\nčaká: timed out\nnič\n"
+            ),
+            "výstup aplikácie: 4 riadkov · v4l2 2 · hwdec 1 · EAGAIN 1 · timeout 1 (len počty, R405)"
+        );
+        // (3) hwdec=nie – dekodéry V4L2 nie, ostatné zariadenia áno
+        assert!(je_dekoder_videa("video10") && je_dekoder_videa("media0"));
+        assert!(!je_dekoder_videa("dri/card0") && !je_dekoder_videa("input/event0"));
+        let n = nastavenie_z_hybrid_txt("program=/a\nhwdec=nie\n").unwrap();
+        assert!(n.bez_hw_dekodera);
+        assert_eq!(Nastavenie::z_textu(&n.do_textu().unwrap()).unwrap(), n);
+        assert!(!nastavenie_z_hybrid_txt("program=/a\nhwdec=Áno\n").unwrap().bez_hw_dekodera);
+        assert!(nastavenie_z_hybrid_txt("program=/a\nhwdec=možno\n").is_err());
     }
 
     #[test]
