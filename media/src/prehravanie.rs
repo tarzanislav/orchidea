@@ -47,6 +47,45 @@ pub struct VolbyPrehravania {
     pub oneskorenie_obrazu_ns: i64,
     /// Najviac bajtov paketov čakajúcich vo fronte jednej stopy (čítanie dopredu kvôli prekladaniu stôp).
     pub max_fronta_bajtov: usize,
+    /// Vonkajší dekodér zvuku pre kodeky, ktoré jadro ešte nedekóduje (žiadosť A5, bod 6 – dočasne AAC
+    /// v `lyra-mpv`): použije sa, len keď vlastný [`dekoder_zvuku`] kodek nepozná.
+    pub vonkajsi_dekoder_zvuku: Option<VonkajsiDekoderZvuku>,
+}
+
+/// Výroba vonkajšieho dekodéra zvuku pre stopu: `None` = tento kodek nevie ani vonkajší dekodér.
+pub type VyrobaDekoderaZvuku =
+    dyn Fn(&crate::stopa::Stopa) -> Option<Vysledok<Box<dyn DekoderZvuku>>> + Send + Sync;
+
+/// Vonkajší dekodér zvuku vo [`VolbyPrehravania`] (dve voľby sú rovnaké, ak ukazujú na tú istú výrobu).
+#[derive(Clone)]
+pub struct VonkajsiDekoderZvuku(pub std::sync::Arc<VyrobaDekoderaZvuku>);
+
+impl std::fmt::Debug for VonkajsiDekoderZvuku {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VonkajsiDekoderZvuku")
+    }
+}
+
+impl PartialEq for VonkajsiDekoderZvuku {
+    fn eq(&self, o: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for VonkajsiDekoderZvuku {}
+
+/// Dekodér zvuku stopy: vlastný, a ak kodek ešte nepozná, vonkajší z volieb (ak ho má).
+fn dekoder_stopy(
+    s: &crate::stopa::Stopa,
+    vonkajsi: Option<&VonkajsiDekoderZvuku>,
+) -> Vysledok<Box<dyn DekoderZvuku>> {
+    match dekoder_zvuku(s) {
+        Err(Chyba::MimoRozsahu(e)) => match vonkajsi.and_then(|v| (v.0)(s)) {
+            Some(d) => d,
+            None => Err(Chyba::MimoRozsahu(e)),
+        },
+        r => r,
+    }
 }
 
 impl Default for VolbyPrehravania {
@@ -58,6 +97,7 @@ impl Default for VolbyPrehravania {
             jazyk_zvuku: None,
             oneskorenie_obrazu_ns: 0,
             max_fronta_bajtov: 64 << 20,
+            vonkajsi_dekoder_zvuku: None,
         }
     }
 }
@@ -306,7 +346,7 @@ impl Prehravanie {
             let pokus = PrevodnikZvuku::novy(s, schopnosti, volby.zvuk).and_then(|prevodnik| {
                 let dekoder = match prevodnik.cesta() {
                     CestaZvuku::Priechod(_) => None,
-                    _ => Some(dekoder_zvuku(s)?),
+                    _ => Some(dekoder_stopy(s, volby.vonkajsi_dekoder_zvuku.as_ref())?),
                 };
                 Ok((prevodnik, dekoder))
             });
@@ -1093,6 +1133,41 @@ mod skusky {
         let mut s = Simulacia::nova(p);
         s.bez(3.0, None);
         assert!(s.p.stav(s.t).cas_ns.unwrap() > 2_400_000_000);
+    }
+
+    #[test]
+    fn vonkajsi_dekoder_zvuku() {
+        // kodek, ktorý jadro ešte nedekóduje (AAC): bez vonkajšieho dekodéra video bez zvuku a dôvod
+        let mut u = Umely::novy(true, true);
+        let pcm = u.stopy[1].kodek.clone();
+        u.stopy[1].kodek = Kodek::Aac;
+        let p = Prehravanie::otvor(Box::new(u), &hdmi(), &VolbyPrehravania::default()).unwrap();
+        assert!(p.info().zvuk.is_none());
+        assert!(
+            p.info().chyba_zvuku.as_deref().is_some_and(|c| c.contains("AAC")),
+            "{:?}",
+            p.info().chyba_zvuku
+        );
+        // s vonkajším: ten dostane stopu AAC (tu dekóduje PCM paketov umelého kontajnera), čas zvuku beží
+        let Kodek::Pcm(popis) = pcm else { unreachable!() };
+        let vyroba = move |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
+            (s.kodek == Kodek::Aac).then(|| {
+                crate::pcm::PcmDekoder::novy(popis, s.zvuk.unwrap())
+                    .map(|d| Box::new(d) as Box<dyn DekoderZvuku>)
+            })
+        };
+        let volby = VolbyPrehravania {
+            vonkajsi_dekoder_zvuku: Some(VonkajsiDekoderZvuku(std::sync::Arc::new(vyroba))),
+            ..VolbyPrehravania::default()
+        };
+        assert_eq!(volby.clone(), volby);
+        let mut u = Umely::novy(true, false);
+        u.stopy[0].kodek = Kodek::Aac;
+        let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
+        assert_eq!(p.info().zvuk.as_ref().map(|z| z.stopa), Some(0));
+        let mut s = Simulacia::nova(p);
+        s.bez(1.0, None);
+        assert!(s.p.stav(s.t).cas_ns.unwrap() > 700_000_000);
     }
 
     #[test]
