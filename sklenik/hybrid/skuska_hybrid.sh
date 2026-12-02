@@ -67,10 +67,11 @@ for meno in ["libmpv.so.2", "libmpv.so", "libmpv.so.1", os.environ.get("LIBMPV_L
         nacitane.append(meno)
     except OSError:
         print("nenacitane", meno)
-m = mapy()
 f = ctypes.CDLL("libmpv.so.2").mpv_client_api_version
 f.restype = ctypes.c_ulong
 v = f()
+# mapy až po prvom volaní – sledovanie (R427) otvorí skutočnú libmpv až pri ňom
+m = mapy()
 print("nacitane", " ".join(nacitane))
 print("subory", len({(d, i) for d, i, _ in m}), " ".join(sorted({c for _, _, c in m})))
 print("api", "%d.%d" % (v >> 16, v & 0xffff))
