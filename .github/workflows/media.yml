@@ -8,11 +8,14 @@ name: Médiá – kontajnery, FLAC, rozhodca a dlhý fuzzer (LÝRA)
 # - jadro prehrávania LÝRY (R5d): skutočné súbory so simulovaným systémom – snímky, zvuk, priechod, posun,
 # - IPTV (D5): zoznamy HLS z FFmpeg (RFC 8216) a ich segmenty cez živý zdroj po kúskoch proti ffprobe,
 # - samomeranie `media_meranie` (R6): cena dekódovania a rovnaký odtlačok výstupu na x86-64, AArch64, ARMv7, ARMv6,
-# - dlhý fuzzer čítačiek a dekodérov (R211) s viacerými semienkami.
+# - dlhý fuzzer čítačiek a dekodérov (R211) s viacerými semienkami,
+# - sledovacia libmpv (E1, F8): preposielanie volaní skutočnej libmpv (Ubuntu) so záznamom len mien; knižnica pre
+#   AArch64 do hybridu (prehravac=sledovanie, R426).
 on:
   push:
     paths:
       - "media/**"
+      - "lyra/sledovanie/**"
       - "jadro/**"
       - "zariadenie/**"
       - "hevc/src/odtlacok.rs"
@@ -192,3 +195,52 @@ jobs:
           for s in 1 2 3 4; do
             ORCHIDEA_FUZZER=2000000 ORCHIDEA_FUZZER_SEMIENKO=$s cargo test --locked --release -p orchidea-media --test fuzzer
           done
+
+  lyra-sledovanie:
+    name: LÝRA – sledovacia libmpv (E1) nad skutočnou libmpv a preklad pre AArch64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač a skutočná libmpv (libmpv-dev z Ubuntu – len na skúšku preposielania)
+        run: |
+          sh nastroje/balicky.sh libmpv-dev gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
+      - name: Skúšky (záznam má mená, nemá adresu média)
+        run: cargo test --locked -p lyra-sledovanie
+      - name: Skúšobný klient v C cez sledovanie nad libmpv2 – rovnaký výsledok, v zázname žiadna cesta
+        shell: bash
+        run: |
+          cargo build --locked --release -p lyra-sledovanie
+          so=target/release/libmpv_sledovanie.so
+          readelf -d "$so" | grep -q 'SONAME.*\[libmpv.so.2\]' || { echo "zlé soname"; exit 1; }
+          test "$(nm -D --defined-only "$so" | awk '{print $3}' | grep -c '^mpv_')" = 54
+          mkdir -p "$RUNNER_TEMP/sled" && cp "$so" "$RUNNER_TEMP/sled/libmpv.so.2"
+          gcc -std=c11 -Wall -Wextra -Werror -O1 lyra/sledovanie/skusky/klient.c -o "$RUNNER_TEMP/klient" -lmpv -lm
+          "$RUNNER_TEMP/klient" "$RUNNER_TEMP/rozhodca.mp3" | tail -n 1
+          z="$RUNNER_TEMP/zaznam.txt"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/sled" LYRA_SLEDOVANIE_ZAZNAM="$z" \
+            LYRA_SLEDOVANIE_KNIZNICA="$(readlink -f /usr/lib/x86_64-linux-gnu/libmpv.so.2)" \
+            "$RUNNER_TEMP/klient" "$RUNNER_TEMP/tajny-subor-heslo.mp3" | tail -n 1
+          grep -q '^t=[0-9.]* skutočná libmpv: ' "$z"
+          if grep -E 'tajny|heslo|runner|/tmp/' "$z"; then echo "záznam obsahuje cestu"; exit 1; fi
+          echo "### LÝRA – sledovacia libmpv (E1)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep ' SÚHRN ' "$z" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Preklad pre AArch64 (hybrid, prehravac=sledovanie)
+        shell: bash
+        run: |
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+            cargo build --locked --release -p lyra-sledovanie --target aarch64-unknown-linux-gnu
+          mkdir -p "$RUNNER_TEMP/hybrid/lyra"
+          f="$RUNNER_TEMP/hybrid/lyra/sledovanie.so.2"
+          cp target/aarch64-unknown-linux-gnu/release/libmpv_sledovanie.so "$f"
+          file "$f" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64' || { echo "nie AArch64"; exit 1; }
+          aarch64-linux-gnu-readelf -d "$f" | grep -q 'SONAME.*\[libmpv.so.2\]' || { echo "zlé soname"; exit 1; }
+          echo "- AArch64: sledovanie.so.2, $(stat -c %s "$f") B" >> "$GITHUB_STEP_SUMMARY"
+      - name: Knižnica pre hybrid (artefakt HYBRID/lyra/sledovanie.so.2)
+        uses: actions/upload-artifact@v4
+        with:
+          name: lyra-sledovanie-aarch64
+          path: ${{ runner.temp }}/hybrid
+          retention-days: 14

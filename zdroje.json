@@ -359,6 +359,14 @@
       "kde": "sklenik/klic/data/obce-sk-cz.tsv (krajina, kraj, obec, súradnice zaokrúhlené na 0,1°), vytvára nastroje/obce_wikidata.py v CI (.github/workflows/udaje-domova.yml); dátum a počty v hlavičke súboru",
       "ucel": "A14: výber miesta pre počasie na domovskej obrazovke TV (kraj → obec) bez odosielania čohokoľvek von; rozhodnutie vlastníka 28. 11. 2026 10:43 (miesto zadá používateľ pri prvom spustení, nič von pred súhlasom)",
       "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz a spracovanie vlastným nástrojom"
+    },
+    {
+      "meno": "rozhranie libmpv: verejné hlavičky mpv (client.h, render.h, render_gl.h, stream_cb.h) a knižnica libmpv2 Ubuntu – rozhodca a cieľ preposielania v skúškach CI",
+      "trieda": "B",
+      "licencia": "hlavičky rozhrania ISC (the mpv developers); libmpv2 LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu)",
+      "kde": "len CI – balík libmpv-dev z Ubuntu pri behu (úloha lyra-sledovanie v .github/workflows/media.yml): skúšobný klient lyra/sledovanie/skusky/klient.c sa preloží proti hlavičkám a beží so skutočnou libmpv priamo aj cez sledovaciu knižnicu; hlavičky ani knižnica nie sú v repozitári ani v programe ORCHIDEA",
+      "ucel": "E1 / F8: sledovacia libmpv (lyra-sledovanie) preposiela volania aplikácie skutočnej libmpv Debianu v hybride a zapíše len mená – skúška v CI overí, že preposielanie nemení výsledok a záznam nemá adresy médií; podklad pre vlastnú lyra-mpv",
+      "posudenie_charty": "slobodné rozhranie a knižnica použité len ako opis ABI a cieľ skúšok preposielania; žiadny kód mpv nie je v ORCHIDEI – štruktúry a funkcie sledovania sú napísané vlastnými slovami podľa hodnôt ABI"
     }
   ],
   "triedy": {

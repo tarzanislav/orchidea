@@ -1,0 +1,21 @@
+[package]
+name = "lyra-sledovanie"
+description = "Sledovacia libmpv (E1, F8): knižnica so soname libmpv.so.2, ktorá preposiela každé volanie skutočnej libmpv Debianu a zapíše na krabičke len súhrnné mená funkcií, vlastností, príkazov a udalostí – podklad pre lyra-mpv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# nástroj merania pre ateliér LÝRA (vrstva 3) – len knižnica jazyka, žiadne ďalšie balíky
+vrstva = 3
+
+# Súbor libmpv_sledovanie.so s menom pre zavádzač libmpv.so.2 (build.rs); do hybridu ako HYBRID/lyra/sledovanie.so.2.
+[lib]
+name = "mpv_sledovanie"
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
