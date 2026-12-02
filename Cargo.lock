@@ -147,6 +147,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sklenik-kreslenie"
+version = "0.1.0"
+
+[[package]]
 name = "sklenik-sadic"
 version = "0.1.0"
 dependencies = [

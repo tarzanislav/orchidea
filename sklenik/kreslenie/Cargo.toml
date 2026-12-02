@@ -1,0 +1,15 @@
+[package]
+name = "sklenik-kreslenie"
+description = "KRESLENIE – snímka videa NV12 do rámca (FBO) aplikácie cez OpenGL ES 2.0 (F8 – vlastná libmpv v hybride)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[lints]
+workspace = true
