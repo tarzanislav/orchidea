@@ -325,6 +325,8 @@ pub struct Ts<Z> {
     fronta: VecDeque<Paket>,
     pak: [u8; 204],
     prvy_pts: Option<i64>,
+    /// najmenší PTS prvých paketov stôp (začiatok časovej osi zobrazenia – `Kontajner::zaciatok_ns`)
+    prvy_cas_zobrazenia: Option<i64>,
     trvanie_ns: Option<i64>,
     skoncene: bool,
     /// Živý prúd ([`Ts::otvor_zivy`]): koniec údajov = čakať, bez trvania a posunu.
@@ -389,6 +391,7 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             fronta: VecDeque::new(),
             pak: [0; 204],
             prvy_pts: None,
+            prvy_cas_zobrazenia: None,
             trvanie_ns: None,
             skoncene: false,
             zivy,
@@ -614,6 +617,7 @@ impl<Z: ZdrojBajtov> Ts<Z> {
     fn skusobne_citanie(&mut self) -> Vysledok<()> {
         self.vrat_na(self.zaciatok, None);
         let mut prvy: Option<i64> = None;
+        let mut zobrazenie: Option<i64> = None;
         let mut videne = vec![false; self.stopy.len()];
         while self.p < self.zaciatok + SKUSKA_PAKETOV {
             let hotovo = self.stopy.iter().enumerate().all(|(i, s)| {
@@ -629,12 +633,16 @@ impl<Z: ZdrojBajtov> Ts<Z> {
                     if let (false, Some(t)) = (videne[p.stopa], p.dts.or(p.pts)) {
                         prvy = Some(prvy.map_or(t, |x| x.min(t)));
                     }
+                    if let (false, Some(t)) = (videne[p.stopa], p.pts.or(p.dts)) {
+                        zobrazenie = Some(zobrazenie.map_or(t, |x| x.min(t)));
+                    }
                     videne[p.stopa] = true;
                 }
                 None => break,
             }
         }
         self.prvy_pts = prvy;
+        self.prvy_cas_zobrazenia = zobrazenie;
         self.vrat_na(self.zaciatok, prvy);
         for s in &mut self.stav {
             s.prerusenie = false;
@@ -1230,6 +1238,10 @@ impl<Z: ZdrojBajtov> Kontajner for Ts<Z> {
 
     fn trvanie_ns(&self) -> Option<i64> {
         self.trvanie_ns
+    }
+
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.prvy_cas_zobrazenia.and_then(|t| na_ns(t, zakladna_90k()))
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {

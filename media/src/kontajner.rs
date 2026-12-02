@@ -133,6 +133,13 @@ pub trait Kontajner: std::fmt::Debug {
     /// Trvanie v ns, ak je známe.
     fn trvanie_ns(&self) -> Option<i64>;
 
+    /// Začiatok časovej osi média v ns: najmenší čas zobrazenia (PTS) prvých paketov stôp – prehrávač (rozhranie
+    /// libmpv, `time-pos`) ukazuje čas od neho (MPEG-TS začína spravidla inde ako na 0, napr. 1,4 s z FFmpeg).
+    /// `None` = časová os začína na 0 (súbory s časom od nuly, surové toky).
+    fn zaciatok_ns(&self) -> Option<i64> {
+        None
+    }
+
     /// Ďalší paket v poradí súboru (prekladané stopy); `None` = koniec – pri živom prúde môže znamenať aj
     /// „zatiaľ nič“, rozlíši to [`Kontajner::caka_na_udaje`].
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>>;

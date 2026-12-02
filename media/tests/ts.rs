@@ -40,6 +40,8 @@ fn typicky_subor_188_192_204() {
         assert_eq!((z.frekvencia, z.kanalov), (48_000, 2));
         // trvanie: posledný PTS − prvý DTS
         trvanie_okolo(&m, 3);
+        // začiatok časovej osi zobrazenia: najmenší PTS prvých paketov (video DTS je o snímku skôr)
+        assert_eq!(m.zaciatok_ns(), Some(ns(START + 3600)));
         let p = vsetky(&mut m);
         let v: Vec<_> = p.iter().filter(|p| p.stopa == 0).collect();
         let a: Vec<_> = p.iter().filter(|p| p.stopa == 1).collect();
