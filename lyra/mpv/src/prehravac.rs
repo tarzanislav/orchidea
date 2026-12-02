@@ -112,6 +112,8 @@ struct VirtualnyZvuk {
     frekvencia: u64,
     zapisanych: u64,
     zaciatok: Option<i64>,
+    /// Čas prvého zapísaného bloku na osi média (po otvorení a po posune).
+    pts0: Option<i64>,
 }
 
 impl VirtualnyZvuk {
@@ -125,6 +127,12 @@ impl VirtualnyZvuk {
         self.zapisanych - self.prehrane(t)
     }
 
+    /// Koniec zapísaných údajov na osi média (ns) – hodiny ho nesmú predbehnúť (neskorý krok na pomalom stroji).
+    fn koniec_ns(&self) -> Option<i64> {
+        self.pts0
+            .map(|p| p + (self.zapisanych as u128 * 1_000_000_000 / self.frekvencia.max(1) as u128) as i64)
+    }
+
     /// Doplní buffer z jadra prehrávania; vráti počet chybných blokov a čas prvého bloku (ak bol).
     fn dopln(&mut self, p: &mut Prehravanie, t: i64) -> (u32, Option<i64>) {
         let polovica = self.frekvencia / 4;
@@ -135,6 +143,7 @@ impl VirtualnyZvuk {
                 Ok(Some(z)) => {
                     if self.zaciatok.is_none() {
                         prvy = z.pts_ns;
+                        self.pts0 = z.pts_ns;
                     }
                     self.zaciatok.get_or_insert(t);
                     self.zapisanych += z.ramcov as u64;
@@ -156,6 +165,7 @@ impl VirtualnyZvuk {
     fn reset(&mut self) {
         self.zapisanych = 0;
         self.zaciatok = None;
+        self.pts0 = None;
     }
 }
 
@@ -223,9 +233,17 @@ impl Subor {
         if self.caka_na_prvu {
             return self.ciel_s;
         }
-        let ns =
-            if self.dekoder.is_some() { self.zobrazena_pts } else { self.p.stav(self.hodiny.teraz()).cas_ns };
-        ns.map_or(self.ciel_s, |n| (n - self.zaciatok_ns).max(0) as f64 / 1e9)
+        let ns = if self.dekoder.is_some() {
+            self.zobrazena_pts
+        } else {
+            let cas = self.p.stav(self.hodiny.teraz()).cas_ns;
+            match (cas, self.zvuk.as_ref().and_then(VirtualnyZvuk::koniec_ns)) {
+                (Some(c), Some(k)) => Some(c.min(k)),
+                (c, _) => c,
+            }
+        };
+        let s = ns.map_or(self.ciel_s, |n| (n - self.zaciatok_ns).max(0) as f64 / 1e9);
+        self.trvanie_s.map_or(s, |d| s.min(d))
     }
 }
 
@@ -614,6 +632,7 @@ impl Prehravac {
                 frekvencia: z.nastavenie.frekvencia.max(1) as u64,
                 zapisanych: 0,
                 zaciatok: None,
+                pts0: None,
             }),
             _ => None,
         };

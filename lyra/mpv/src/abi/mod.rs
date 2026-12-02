@@ -1653,12 +1653,12 @@ pub unsafe extern "C" fn mpv_render_context_free(ctx: *mut Kontext) {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use std::mem::{align_of, offset_of, size_of};
 
     /// Rozloženie štruktúr presne podľa inventára #23 §4.2 (clang offsetof nad hlavičkami mpv).
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn rozlozenie_64_bit() {
+        use std::mem::{align_of, offset_of, size_of};
         assert_eq!((size_of::<mpv_node>(), align_of::<mpv_node>()), (16, 8));
         assert_eq!((offset_of!(mpv_node, u), offset_of!(mpv_node, format)), (0, 8));
         assert_eq!(size_of::<mpv_node_u>(), 8);
@@ -1727,6 +1727,7 @@ mod skusky {
     #[test]
     #[cfg(all(target_pointer_width = "32", target_arch = "arm"))]
     fn rozlozenie_armv7() {
+        use std::mem::{align_of, offset_of, size_of};
         assert_eq!((size_of::<mpv_node>(), align_of::<mpv_node>()), (16, 8));
         assert_eq!(size_of::<mpv_node_list>(), 12);
         assert_eq!(size_of::<mpv_byte_array>(), 8);
