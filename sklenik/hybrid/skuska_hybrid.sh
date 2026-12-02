@@ -47,7 +47,7 @@ fi
 
 # --- R426: knižnica prehrávača – `klic --hybrid --lyra <atrapa>`: všetky mená libmpv aj LIBMPV_LIBRARY_PATH vedú
 # k jednému súboru (v procese jediná libmpv) s hodnotou atrapy 2.999; bez --lyra (lyra-debian) libmpv Debianu
-if [ "$faza" = lyra ] || [ "$faza" = lyra-debian ]; then
+if [ "$faza" = lyra ] || [ "$faza" = lyra-debian ] || [ "$faza" = sledovanie ]; then
   von=/tmp/aplikacia/lyra.txt
   python3 - > "$von" 2>&1 << 'PY'
 import ctypes, os
@@ -86,6 +86,16 @@ PY
     else zle "v procese viac knižníc libmpv: $(sed -n 's/^subory //p' "$von")"; fi
     if [ "$api" = 2.999 ]; then dobre "mpv_client_api_version = 2.999 – knižnica LÝRA (atrapa), nie Debian"
     else zle "mpv_client_api_version = $api – nie je to atrapa LÝRA"; fi
+  elif [ "$faza" = sledovanie ]; then
+    # R427: sledovanie (atrapa) prepošle volanie skutočnej libmpv Debianu z lyra-debian/ – v procese 2 súbory
+    if [ -n "$api" ] && [ "$api" != 2.999 ] && [ "$api" != 0.0 ]; then dobre "cez sledovanie odpovedá skutočná libmpv Debianu (API $api)"
+    else zle "sledovanie: API $api – volanie neprišlo skutočnej libmpv"; fi
+    if [ "$(sed -n 's/^subory \([0-9]*\).*/\1/p' "$von")" = 2 ] && grep -q 'lyra-debian/libmpv.so.2' "$von"; then
+      dobre "v procese sledovanie a skutočná libmpv: $(sed -n 's/^subory 2 //p' "$von")"
+    else zle "sledovanie – súbory libmpv v procese: $(sed -n 's/^subory //p' "$von")"; fi
+    if [ -n "${LYRA_SLEDOVANIE_KNIZNICA:-}" ] && [ -s "${LYRA_SLEDOVANIE_ZAZNAM:-/nie}" ]; then
+      dobre "záznam sledovania v hybride: $(head -n 1 "$LYRA_SLEDOVANIE_ZAZNAM")"
+    else zle "záznam sledovania chýba (LYRA_SLEDOVANIE_KNIZNICA='${LYRA_SLEDOVANIE_KNIZNICA:-}', LYRA_SLEDOVANIE_ZAZNAM='${LYRA_SLEDOVANIE_ZAZNAM:-}')"; fi
   else
     if [ -n "$api" ] && [ "$api" != 2.999 ]; then dobre "bez --lyra: libmpv Debianu (API $api), LIBMPV_LIBRARY_PATH $(sed -n 's/^env //p' "$von")"
     else zle "bez --lyra: $(tr '\n' ' ' < "$von")"; fi

@@ -220,6 +220,14 @@ if command -v gcc > /dev/null; then
   if [ "$kod" -eq 0 ] && ma "prehrávač: LÝRA (atrapa CI)"; then
     dobre "prehrávač LÝRA (R426): libmpv.so.2, libmpv.so, libmpv.so.1 a LIBMPV_LIBRARY_PATH = jeden súbor, API atrapy 2.999"
   else zle "prehrávač LÝRA (R426): kód $kod; $(grep -E 'prehrávač|CHYBA|libmpv' "$zaznam" | tr '\n' ' ' | cut -c1-500)"; fi
+  # R427: sledovacia libmpv (atrapa) – skutočná libmpv Debianu z lyra-debian/, záznam po konci na „nosič“
+  mkdir -p "$pracovny/sled/lyra"
+  gcc -shared -fPIC -O2 -Wl,-soname,libmpv.so.2 -o "$pracovny/sled/lyra/sledovanie.so.2" "$(dirname "$0")/atrapa_sledovanie.c"
+  beh sledovanie 120 --sledovanie "$pracovny/sled/lyra/sledovanie.so.2" --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh sledovanie
+  if [ "$kod" -eq 0 ] && ma "prehrávač: sledovanie (atrapa sledovania CI)" && ma "prehrávač: sledovanie (libmpv Debianu API" \
+    && head -n 1 "$pracovny/sled/sledovanie-libmpv.txt" 2> /dev/null | grep -q '^skutočná libmpv: /usr/lib/aarch64-linux-gnu/lyra-debian/libmpv.so.2 (API '; then
+    dobre "sledovanie libmpv (R427): volania idú skutočnej libmpv Debianu, záznam na nosiči: $(head -n 1 "$pracovny/sled/sledovanie-libmpv.txt")"
+  else zle "sledovanie libmpv (R427): kód $kod; $(grep -E 'prehrávač|sledovan|CHYBA' "$zaznam" | tr '\n' ' ' | cut -c1-500)"; fi
   beh lyra-debian 120 --zaznam -- /bin/sh /opt/skuska/skuska_hybrid.sh lyra-debian
   if [ "$kod" -eq 0 ] && ma "prehrávač: Debian"; then dobre "bez prehravac=lyra: libmpv Debianu ($(grep -o 'API [0-9.]*' "$zaznam" | head -n 1))"
   else zle "bez prehravac=lyra: kód $kod; $(grep -E 'prehrávač|CHYBA' "$zaznam" | tr '\n' ' ' | cut -c1-400)"; fi
