@@ -38,7 +38,7 @@ fn typicky_subor_188_192_204() {
         assert_eq!(s[1].jazyk.as_deref(), Some("slk"));
         let z = s[1].zvuk.unwrap();
         assert_eq!((z.frekvencia, z.kanalov), (48_000, 2));
-        // trvanie: posledný PTS − prvý DTS
+        // trvanie: od najmenšieho PTS prvých paketov po koniec posledného rámca
         trvanie_okolo(&m, 3);
         // začiatok časovej osi zobrazenia: najmenší PTS prvých paketov (video DTS je o snímku skôr)
         assert_eq!(m.zaciatok_ns(), Some(ns(START + 3600)));

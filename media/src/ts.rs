@@ -650,17 +650,34 @@ impl<Z: ZdrojBajtov> Ts<Z> {
         Ok(())
     }
 
-    /// Trvanie od prvého po posledný PTS (posledné `KONIEC_BAJTOV` súboru).
+    /// Trvanie od začiatku časovej osi zobrazenia (najmenší PTS prvých paketov) po koniec posledného rámca: pakety
+    /// posledných `KONIEC_BAJTOV` súboru sa prečítajú naozaj (rámce zvuku vyrezané z PES), koniec = najväčšie
+    /// PTS + trvanie rámca (video v TS trvanie nemá – len PTS). Žiadosť A5 bod 3 – zmerané proti ffprobe: H.264 +
+    /// MP2 3,000 s (ako trvanie stôp), samotné AAC 3,029 s (skutočný koniec zvuku; ffprobe 2,859 z PTS
+    /// posledného PES).
     fn zisti_trvanie(&mut self) -> Vysledok<()> {
-        let Some(prvy) = self.prvy_pts else { return Ok(()) };
+        let Some(zaciatok) = self.prvy_cas_zobrazenia.or(self.prvy_pts) else { return Ok(()) };
         let od = self.zarovnaj(self.koniec.saturating_sub(KONIEC_BAJTOV).max(self.zaciatok));
-        let mut najvac = None;
-        self.prechadzaj(od, self.koniec, |_, _, pts, _| {
-            najvac = Some(najvac.map_or(pts, |x: i64| x.max(pts)));
-            false
-        })?;
-        if let Some(n) = najvac {
-            self.trvanie_ns = na_ns(n.saturating_sub(prvy), zakladna_90k());
+        self.vrat_na(od, self.prvy_pts);
+        let mut najvac: Option<i64> = None;
+        let mut pocet = 0usize;
+        // najviac 100 000 paketov (ochrana pred neobvyklými súbormi); chyba v chvoste trvanie len neurčí
+        while pocet < 100_000 {
+            match self.dalsi_paket() {
+                Ok(Some(p)) => {
+                    pocet += 1;
+                    let zakladna = self.stopy[p.stopa].zakladna;
+                    if let Some(t) = p.pts.or(p.dts)
+                        && let Some(ns) = na_ns(t.saturating_add(p.trvanie.unwrap_or(0)), zakladna)
+                    {
+                        najvac = Some(najvac.map_or(ns, |x| x.max(ns)));
+                    }
+                }
+                _ => break,
+            }
+        }
+        if let (Some(n), Some(z)) = (najvac, na_ns(zaciatok, zakladna_90k())) {
+            self.trvanie_ns = Some(n.saturating_sub(z).max(0));
         }
         self.vrat_na(self.zaciatok, self.prvy_pts);
         for s in &mut self.stav {
