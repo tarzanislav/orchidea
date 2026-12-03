@@ -15,6 +15,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lyra-prud"
+version = "0.1.0"
+dependencies = [
+ "orchidea-jadro",
+ "orchidea-media",
+ "orchidea-siet",
+]
+
+[[package]]
 name = "lyra-s3"
 version = "0.1.0"
 dependencies = [

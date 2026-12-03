@@ -1,0 +1,252 @@
+//! Celá cesta cez skutočné spojenie TCP: vlastný malý server HTTP/1.1 (std `TcpListener`, `Range`, `If-Range`,
+//! `ETag`, prerušené spojenia) → [`OtvaracHttp`] → [`ZdrojRozsahu`] → kontajner vo vlákne. Pakety a posun sa
+//! musia zhodovať s tým istým súborom čítaným z pamäte.
+//!
+//! WebAssembly (WASI) nemá sokety ani vlákna – skúšky len mimo neho.
+#![cfg(not(target_family = "wasm"))]
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lyra_prud::{
+    KontajnerVoVlakne, OtvaracHttp, Otvaranie, Otvorenie, Ovladanie, VolbyRozsahu, VolbyVlakna, ZdrojRozsahu,
+};
+use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
+use orchidea_media::{Limity, Paket, PametovyZdroj};
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn dalsi(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// Surový prúd AAC (ADTS, LC, 44,1 kHz, 2 kanály) s náhodným obsahom rámcov.
+fn adts(ramcov: usize) -> Vec<u8> {
+    let mut r = Lcg(5);
+    let mut d = Vec::new();
+    for _ in 0..ramcov {
+        let dlzka = 120 + r.dalsi(500) as usize;
+        let mut v: Vec<u8> = (0..dlzka).map(|_| r.dalsi(256) as u8).collect();
+        v[0] = 0xFF;
+        v[1] = 0xF1;
+        v[2] = (1 << 6) | (4 << 2);
+        v[3] = (2 << 6) | ((dlzka >> 11) as u8 & 3);
+        v[4] = (dlzka >> 3) as u8;
+        v[5] = ((dlzka as u8 & 7) << 5) | 0x1F;
+        v[6] = 0xFC;
+        d.extend_from_slice(&v);
+    }
+    d
+}
+
+/// Skúšobný server: jeden súbor so značkou verzie; každé spojenie sa voliteľne preruší po `prerusit_po` bajtoch tela.
+struct Server {
+    port: u16,
+    poziadavky: Arc<Mutex<Vec<String>>>,
+    prerusit_po: Arc<AtomicUsize>,
+}
+
+fn obsluz(s: TcpStream, data: &[u8], etag: &str, poziadavky: &Mutex<Vec<String>>, prerusit_po: usize) {
+    let mut r = BufReader::new(match s.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    });
+    let mut riadky = Vec::new();
+    loop {
+        let mut riadok = String::new();
+        if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+            return;
+        }
+        let riadok = riadok.trim_end().to_string();
+        if riadok.is_empty() {
+            break;
+        }
+        riadky.push(riadok);
+    }
+    let pole = |m: &str| {
+        riadky.iter().find_map(|r| {
+            let (k, v) = r.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(m).then(|| v.trim().to_string())
+        })
+    };
+    poziadavky.lock().unwrap().push(format!(
+        "{} | {} | {}",
+        riadky.first().cloned().unwrap_or_default(),
+        pole("range").unwrap_or_default(),
+        pole("if-range").unwrap_or_default()
+    ));
+    let od: Option<usize> =
+        pole("range").and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
+    let cele = od.is_none() || pole("if-range").is_some_and(|z| z != etag);
+    let mut s = s;
+    let (hlavicka, telo) = match od {
+        Some(od) if !cele && od >= data.len() => (
+            format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\n",
+                data.len()
+            ),
+            &data[..0],
+        ),
+        Some(od) if !cele => (
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {od}-{}/{}\r\nContent-Length: {}\r\nETag: {etag}\r\n",
+                data.len() - 1,
+                data.len(),
+                data.len() - od
+            ),
+            &data[od..],
+        ),
+        _ => (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\n", data.len()), data),
+    };
+    let _ = s.write_all(format!("{hlavicka}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n").as_bytes());
+    let telo = if prerusit_po > 0 { &telo[..telo.len().min(prerusit_po)] } else { telo };
+    for kus in telo.chunks(16 * 1024) {
+        if s.write_all(kus).is_err() {
+            return;
+        }
+    }
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+fn server(data: Arc<Vec<u8>>) -> Server {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let poziadavky = Arc::new(Mutex::new(Vec::new()));
+    let prerusit_po = Arc::new(AtomicUsize::new(0));
+    let (p, pp) = (poziadavky.clone(), prerusit_po.clone());
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (d, p, n) = (data.clone(), p.clone(), pp.load(Ordering::Acquire));
+            std::thread::spawn(move || obsluz(s, &d, "\"verzia-1\"", &p, n));
+        }
+    });
+    Server { port, poziadavky, prerusit_po }
+}
+
+fn otvor_cez_siet(port: u16, blok: u64) -> (KontajnerVoVlakne, Ovladanie) {
+    let o =
+        OtvaracHttp::novy(&format!("http://127.0.0.1:{port}/kniznica/film.aac?sig=podpis77"), None).unwrap();
+    let volby =
+        VolbyRozsahu { blok, blokov: 4, prestavka: Duration::from_millis(5), ..VolbyRozsahu::default() };
+    let z = match ZdrojRozsahu::otvor(Arc::new(o), volby).unwrap() {
+        Otvorenie::Rozsah(z) => z,
+        Otvorenie::BezRozsahu(o) => panic!("server číta od pozície, prišlo {o:?}"),
+    };
+    let ovl = z.ovladanie();
+    let k = Otvaranie::spusti(
+        move || kontajner::otvor(z, Limity::default()),
+        VolbyVlakna {
+            najviac_bajtov: 256 << 10,
+            cakanie_posunu: Duration::from_secs(10),
+            ..VolbyVlakna::default()
+        },
+    )
+    .unwrap()
+    .cakaj(Duration::from_secs(30))
+    .unwrap();
+    (k, ovl)
+}
+
+/// Porovná pakety bez výpisu obsahu (pri chybe len poloha, čas a príznaky).
+fn rovnake(a: &[Paket], b: &[Paket], co: &str) {
+    let opis = |p: &Paket| (p.pts, p.pozicia, p.data.len(), p.klucovy, p.prerusenie);
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "{co}: počet paketov; prvé {:?} / {:?}",
+        a.first().map(opis),
+        b.first().map(opis)
+    );
+    if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+        panic!("{co}: paket {i} sa líši: sieť {:?}, pamäť {:?}", opis(&a[i]), opis(&b[i]));
+    }
+}
+
+fn vsetky(k: &mut dyn Kontajner) -> Vec<Paket> {
+    let mut v = Vec::new();
+    let zaciatok = Instant::now();
+    loop {
+        match k.dalsi_paket().unwrap() {
+            Some(p) => v.push(p),
+            None if k.caka_na_udaje() => {
+                assert!(zaciatok.elapsed() < Duration::from_secs(60), "čítanie sa zaseklo");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None => return v,
+        }
+    }
+}
+
+#[test]
+fn subor_zo_siete_rovnako_ako_z_pamate() {
+    // väčší ako dávka čítačky kontajnera (4 MiB) – posun ide na sieť
+    let data = Arc::new(adts(14_000));
+    assert!(data.len() > (9 << 20) / 2);
+    let s = server(data.clone());
+    let mut pamat = kontajner::otvor(PametovyZdroj::novy(data.to_vec()), Limity::default()).unwrap();
+    let (mut siet, ovl) = otvor_cez_siet(s.port, 64 << 10);
+    assert_eq!(siet.format(), FormatKontajnera::Adts);
+    assert_eq!(siet.stopy(), pamat.stopy());
+    assert_eq!(siet.trvanie_ns(), pamat.trvanie_ns());
+    let a = vsetky(&mut siet);
+    let b = vsetky(pamat.as_mut());
+    assert_eq!(a.len(), 14_000);
+    rovnake(&a, &b, "celý súbor");
+    let st = ovl.statistika();
+    assert_eq!(st.bajtov, data.len() as u64, "súbor sa stiahol raz: {st:?}");
+    // posun: rovnaký čas a rovnaké pakety ako z pamäte
+    for ciel in [200_000_000_000, 2_500_000_000, 300_000_000_000, 0] {
+        let ts = siet.posun(ciel, Posun::Presny).unwrap();
+        let tp = pamat.posun(ciel, Posun::Presny).unwrap();
+        assert_eq!(ts, tp, "posun na {ciel}");
+        let a = vsetky(&mut siet);
+        let b = vsetky(pamat.as_mut());
+        rovnake(&a, &b, &format!("po posune na {ciel}"));
+    }
+    // posuny išli na sieť; každá požiadavka nesie rozsah a po prvej aj značku verzie
+    let p = s.poziadavky.lock().unwrap();
+    assert!(p.len() >= 3, "{p:?}");
+    assert!(p[0].ends_with("| bytes=0- | "), "{}", p[0]);
+    assert!(p[1..].iter().all(|r| r.contains("| bytes=") && r.ends_with("| \"verzia-1\"")), "{p:?}");
+}
+
+#[test]
+fn prerusene_spojenia_sa_obnovia() {
+    let data = Arc::new(adts(2000));
+    let s = server(data.clone());
+    s.prerusit_po.store(37_000, Ordering::Release);
+    let pamat = kontajner::otvor(PametovyZdroj::novy(data.to_vec()), Limity::default()).unwrap();
+    let mut pamat = pamat;
+    let (mut siet, ovl) = otvor_cez_siet(s.port, 16 << 10);
+    let a = vsetky(&mut siet);
+    let b = vsetky(pamat.as_mut());
+    rovnake(&a, &b, "prerušené spojenia");
+    let st = ovl.statistika();
+    // celé telo po 37 000 B → každé spojenie sa raz preruší
+    assert!(st.opakovani as usize >= data.len() / 37_000 - 1, "{st:?}");
+    assert_eq!(st.bajtov, data.len() as u64, "{st:?}");
+}
+
+#[test]
+fn adresa_sa_nikde_nevypise() {
+    let data = Arc::new(adts(200));
+    let s = server(data);
+    let o = OtvaracHttp::novy(&format!("http://127.0.0.1:{}/kniznica/film.aac?sig=podpis77", s.port), None)
+        .unwrap();
+    let (k, ovl) = otvor_cez_siet(s.port, 64 << 10);
+    let t = format!("{o:?} {k:?} {ovl:?}");
+    for zakazane in ["127.0.0.1", "kniznica", "film", "podpis77", &s.port.to_string()] {
+        assert!(!t.contains(zakazane), "„{zakazane}“ v {t}");
+    }
+    // chyba siete tiež bez adresy
+    let zla = OtvaracHttp::novy("https://127.0.0.1:1/podpis77", None).unwrap();
+    let e = ZdrojRozsahu::otvor(Arc::new(zla), VolbyRozsahu { pokusov: 1, ..VolbyRozsahu::default() })
+        .unwrap_err();
+    assert!(!e.to_string().contains("podpis77") && !e.to_string().contains("127.0.0.1"), "{e}");
+}

@@ -1,0 +1,35 @@
+//! **LÝRA – prehrávanie zo siete** (fáza S3-2, prúd D): vlastný kód bez cudzích knižníc.
+//!
+//! ```text
+//! podpísaná adresa (plán S3) ─▶ OtvaracHttp ─▶ ZdrojRozsahu ─▶ kontajner (MKV, MP4, TS…) ─┐
+//!                               (HTTP/1.1, TLS 1.3   (bloky, Range,          vo vlákne    │
+//!                                orchidea-siet)       If-Range, obnova)       „lyra-prud“  │
+//!                                                                                         ▼
+//!                          jadro r5 (slučka KLÍČA, lyra-mpv) ◀── fronta paketov (rozpočet podľa krabičky)
+//! ```
+//!
+//! - [`rozsah`] – **zdroj HTTP `Range`** (RFC 9110 §14): súbor na serveri sa číta po blokoch od ľubovoľnej
+//!   pozície, súvislé čítanie pokračuje tým istým spojením, prerušené spojenie sa obnoví od posledného bajtu,
+//!   zmena súboru na serveri sa rozpozná (`If-Range`, dĺžka), vypršaná podpísaná adresa sa dá vymeniť za novú
+//!   bez nového otvorenia súboru ([`rozsah::Ovladanie::vymen`]).
+//! - [`http`] – otvárač požiadaviek cez vlastné HTTP/1.1 a TLS 1.3 (`orchidea-siet`).
+//! - [`vlakno`] – **kontajner vo vlákne**: čítačka kontajnera beží vo vlastnom vlákne a plní ohraničenú frontu
+//!   paketov; jadro r5 z nej berie bez čakania (prázdna fronta = [`orchidea_media::Kontajner::caka_na_udaje`]).
+//!   Slučka KLÍČA tak nikdy nečaká na sieť.
+//! - [`rozpocet`] – veľkosť vyrovnávacej pamäte podľa pamäte krabičky (RPi 3 B+ 64 MiB, nie stovky MiB).
+//!
+//! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
+//! Chlad: žiadne čakanie naprázdno – vlákno spí, keď je fronta plná, a zobudí sa, až keď klesne pod 3/4.
+
+pub mod http;
+pub mod rozpocet;
+pub mod rozsah;
+pub mod vlakno;
+
+pub use http::OtvaracHttp;
+pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
+pub use rozsah::{
+    OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu, Statistika, VolbyRozsahu, ZdrojRozsahu,
+    rozober_rozsah,
+};
+pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};

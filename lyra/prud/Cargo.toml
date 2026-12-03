@@ -1,0 +1,22 @@
+[package]
+name = "lyra-prud"
+description = "LÝRA – prehrávanie zo siete: zdroj HTTP Range s obnovou spojenia a výmenou podpísanej adresy, kontajner vo vlákne s vyrovnávacou pamäťou podľa krabičky (S3-2); vlastný kód, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako orchidea-media a orchidea-siet, z ktorých skladá – nad ňou prehrávač LÝRA
+# (lyra-mpv), klient S3 v správcovi systému KLÍČ a obrazovka TV
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+
+[lints]
+workspace = true

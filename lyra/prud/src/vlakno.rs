@@ -1,0 +1,812 @@
+//! **Kontajner vo vlákne** – čítačka kontajnera (MKV, MP4, TS … nad zdrojom zo siete) beží vo vlastnom vlákne
+//! „lyra-prud“ a plní ohraničenú frontu paketov. Jadro r5 ([`orchidea_media::prehravanie`]) z nej berie bez
+//! čakania cez rozhranie [`Kontajner`]: prázdna fronta pred koncom = [`Kontajner::caka_na_udaje`] (jadro to
+//! pozná zo živých prúdov D5 – nič nečaká, pokračuje pri ďalšej udalosti). Slučka KLÍČA tak nikdy nečaká na sieť.
+//!
+//! - **Rozpočet fronty** ([`VolbyVlakna::najviac_bajtov`], [`crate::rozpocet`]): vlákno číta dopredu, kým fronta
+//!   nemá rozpočet; potom spí, až kým fronta neklesne pod 3/4 (nečíta po jednom pakete – chladnejšie).
+//! - **Posun**: fronta sa hneď vyprázdni, vlákno dostane príkaz s novou generáciou; pakety starej generácie
+//!   (prečítané počas posunu) sa zahodia. [`Kontajner::posun`] čaká na skutočný čas posunu najviac
+//!   [`VolbyVlakna::cakanie_posunu`] – potom vráti cieľ (skutočný čas ukáže prvý dekódovaný blok).
+//! - **Budenie** ([`VolbyVlakna::budic`]): voliteľné volanie, keď do prázdnej fronty prišiel paket, keď je koniec
+//!   alebo chyba a keď je hotové otvorenie alebo posun – slučka (napr. `eventfd` KLÍČA) sa zobudí bez dopytovania.
+//! - **Zánik**: zahodenie [`KontajnerVoVlakne`] (alebo nedokončeného [`Otvaranie`]) vlákno zastaví – pri
+//!   najbližšej príležitosti (čítanie zo siete sa nepreruší, skončí limitom nečinnosti spojenia).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use orchidea_jadro::{Chyba, Vysledok};
+use orchidea_media::cas::na_ns;
+use orchidea_media::kontajner::{FormatKontajnera, Kontajner, Posun};
+use orchidea_media::znacky::Znacky;
+use orchidea_media::{Paket, Stopa};
+
+/// Budenie slučky volajúceho.
+pub type Budic = Arc<dyn Fn() + Send + Sync>;
+
+/// Nastavenie vlákna.
+#[derive(Clone)]
+pub struct VolbyVlakna {
+    /// rozpočet fronty paketov v bajtoch (vyrovnávacia pamäť dopredu)
+    pub najviac_bajtov: usize,
+    /// najviac paketov vo fronte (ochrana pri veľmi malých paketoch)
+    pub najviac_paketov: usize,
+    /// najdlhšie čakanie [`Kontajner::posun`] na skutočný čas posunu
+    pub cakanie_posunu: Duration,
+    pub budic: Option<Budic>,
+}
+
+impl std::fmt::Debug for VolbyVlakna {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "VolbyVlakna({} B, {} paketov, posun {:?}, budič {})",
+            self.najviac_bajtov,
+            self.najviac_paketov,
+            self.cakanie_posunu,
+            self.budic.is_some()
+        )
+    }
+}
+
+impl Default for VolbyVlakna {
+    fn default() -> Self {
+        VolbyVlakna {
+            najviac_bajtov: crate::rozpocet::NAJMENSI_ROZPOCET,
+            najviac_paketov: 100_000,
+            cakanie_posunu: Duration::from_millis(50),
+            budic: None,
+        }
+    }
+}
+
+/// Naplnenie fronty (pre ukazovateľ „načítava sa“ a pre zberač).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StavFronty {
+    pub bajtov: usize,
+    pub paketov: usize,
+    /// koľko ns média je vo fronte dopredu (najmenej zo stôp s časom); `None` = zatiaľ nevedno
+    pub dopredu_ns: Option<i64>,
+    /// vlákno prečítalo súbor do konca (alebo skončilo chybou)
+    pub koniec: bool,
+}
+
+/// Údaje kontajnera zistené pri otvorení.
+#[derive(Debug)]
+struct Udaje {
+    format: FormatKontajnera,
+    stopy: Vec<Stopa>,
+    trvanie_ns: Option<i64>,
+    zaciatok_ns: Option<i64>,
+    znacky: Option<Znacky>,
+}
+
+#[derive(Default)]
+struct Stav {
+    udaje: Option<Vysledok<Udaje>>,
+    fronta: VecDeque<Paket>,
+    bajtov: usize,
+    /// fronta dosiahla rozpočet – vlákno spí do poklesu pod 3/4
+    nasytene: bool,
+    generacia: u64,
+    prikaz: Option<(u64, i64, Posun)>,
+    posun: Option<(u64, Vysledok<i64>)>,
+    koniec: bool,
+    chyba: Option<Chyba>,
+    /// živý prúd čaká na údaje zo siete
+    caka: bool,
+    /// posledné [`Kontajner::dalsi_paket`] volajúceho vrátilo `None` (fronta bola prázdna)
+    naposledy_nic: bool,
+    zastav: bool,
+    /// čas posledného vloženého a vybraného paketu stopy (ns) – pre [`StavFronty::dopredu_ns`]
+    vlozeny_ns: Vec<Option<i64>>,
+    vybraty_ns: Vec<Option<i64>>,
+}
+
+struct Spolocne {
+    stav: Mutex<Stav>,
+    /// budí vlákno (miesto vo fronte, príkaz, zastavenie)
+    vlakno: Condvar,
+    /// budí volajúceho (otvorenie, výsledok posunu)
+    volajuci: Condvar,
+    budic: Option<Budic>,
+}
+
+impl Spolocne {
+    fn zamkni(&self) -> MutexGuard<'_, Stav> {
+        self.stav.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn zobud(&self) {
+        if let Some(b) = &self.budic {
+            b();
+        }
+    }
+}
+
+/// Prebiehajúce otvorenie kontajnera vo vlákne.
+pub struct Otvaranie {
+    sp: Option<Arc<Spolocne>>,
+    volby: VolbyVlakna,
+}
+
+impl std::fmt::Debug for Otvaranie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Otvaranie({:?})", self.volby)
+    }
+}
+
+impl Otvaranie {
+    /// Spustí vlákno: `otvor` otvorí kontajner (vo vlákne – smie čakať na sieť) a vlákno potom plní frontu.
+    pub fn spusti<F>(otvor: F, volby: VolbyVlakna) -> Vysledok<Otvaranie>
+    where
+        F: FnOnce() -> Vysledok<Box<dyn Kontajner>> + Send + 'static,
+    {
+        let sp = Arc::new(Spolocne {
+            stav: Mutex::new(Stav::default()),
+            vlakno: Condvar::new(),
+            volajuci: Condvar::new(),
+            budic: volby.budic.clone(),
+        });
+        let (s, v) = (sp.clone(), volby.clone());
+        std::thread::Builder::new()
+            .name("lyra-prud".into())
+            .spawn(move || beh(s, otvor, v))
+            .map_err(|e| Chyba::VstupVystup(format!("vlákno lyra-prud: {e}")))?;
+        Ok(Otvaranie { sp: Some(sp), volby })
+    }
+
+    /// Bez čakania: `None` = ešte sa otvára.
+    pub fn hotove(&mut self) -> Option<Vysledok<KontajnerVoVlakne>> {
+        let sp = self.sp.as_ref()?;
+        let u = sp.zamkni().udaje.take()?;
+        let sp = self.sp.take()?;
+        Some(u.map(|udaje| self.kontajner(sp, udaje)))
+    }
+
+    /// Počká na otvorenie najviac `najdlhsie` (nástroje, skúšky; slučka KLÍČA používa [`Otvaranie::hotove`]).
+    pub fn cakaj(mut self, najdlhsie: Duration) -> Vysledok<KontajnerVoVlakne> {
+        let Some(sp) = self.sp.clone() else {
+            return Err(Chyba::Chybajuce("otvorenie už skončilo".into()));
+        };
+        let g = sp.zamkni();
+        let (mut g, _) = sp
+            .volajuci
+            .wait_timeout_while(g, najdlhsie, |s| s.udaje.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(u) = g.udaje.take() else {
+            return Err(Chyba::VstupVystup(format!("otvorenie trvá dlhšie ako {najdlhsie:?}")));
+        };
+        drop(g);
+        self.sp = None;
+        u.map(|udaje| self.kontajner(sp, udaje))
+    }
+
+    fn kontajner(&self, sp: Arc<Spolocne>, udaje: Udaje) -> KontajnerVoVlakne {
+        KontajnerVoVlakne { sp, udaje, volby: self.volby.clone() }
+    }
+}
+
+impl Drop for Otvaranie {
+    fn drop(&mut self) {
+        if let Some(sp) = self.sp.take() {
+            sp.zamkni().zastav = true;
+            sp.vlakno.notify_all();
+        }
+    }
+}
+
+fn naplnene(st: &Stav, v: &VolbyVlakna) -> bool {
+    st.bajtov >= v.najviac_bajtov || st.fronta.len() >= v.najviac_paketov
+}
+
+fn pod_tromi_stvrtinami(st: &Stav, v: &VolbyVlakna) -> bool {
+    st.bajtov < v.najviac_bajtov / 4 * 3 && st.fronta.len() < v.najviac_paketov / 4 * 3
+}
+
+fn cas_paketu(stopy: &[Stopa], p: &Paket) -> Option<i64> {
+    na_ns(p.pts.or(p.dts)?, stopy.get(p.stopa)?.zakladna)
+}
+
+/// Telo vlákna.
+fn beh<F>(sp: Arc<Spolocne>, otvor: F, v: VolbyVlakna)
+where
+    F: FnOnce() -> Vysledok<Box<dyn Kontajner>>,
+{
+    let mut k = match otvor() {
+        Ok(k) => k,
+        Err(e) => {
+            sp.zamkni().udaje = Some(Err(e));
+            sp.volajuci.notify_all();
+            sp.zobud();
+            return;
+        }
+    };
+    let stopy = k.stopy().to_vec();
+    {
+        let mut st = sp.zamkni();
+        st.vlozeny_ns = vec![None; stopy.len()];
+        st.vybraty_ns = vec![None; stopy.len()];
+        st.udaje = Some(Ok(Udaje {
+            format: k.format(),
+            stopy: stopy.clone(),
+            trvanie_ns: k.trvanie_ns(),
+            zaciatok_ns: k.zaciatok_ns(),
+            znacky: k.znacky().cloned(),
+        }));
+    }
+    sp.volajuci.notify_all();
+    sp.zobud();
+    loop {
+        let (prikaz, generacia) = {
+            let mut st = sp.zamkni();
+            loop {
+                if st.zastav {
+                    return;
+                }
+                if st.prikaz.is_some() {
+                    break;
+                }
+                if st.nasytene || st.koniec {
+                    st = sp.vlakno.wait(st).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                if st.caka {
+                    // živý prúd bez nových údajov: skúsi znova o chvíľu (alebo hneď po príkaze)
+                    st = sp
+                        .vlakno
+                        .wait_timeout(st, Duration::from_millis(20))
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    st.caka = false;
+                    continue;
+                }
+                break;
+            }
+            (st.prikaz.take(), st.generacia)
+        };
+        if let Some((g, ciel, sposob)) = prikaz {
+            let r = k.posun(ciel, sposob);
+            {
+                let mut st = sp.zamkni();
+                if st.generacia == g {
+                    if let Err(e) = &r {
+                        st.chyba = Some(e.clone());
+                        st.koniec = true;
+                    }
+                    st.posun = Some((g, r));
+                }
+            }
+            sp.volajuci.notify_all();
+            sp.zobud();
+            continue;
+        }
+        let r = k.dalsi_paket();
+        let caka = matches!(r, Ok(None)) && k.caka_na_udaje();
+        let mut budit = false;
+        {
+            let mut st = sp.zamkni();
+            if st.generacia != generacia {
+                // počas čítania prišiel posun – paket patrí pred posun
+                continue;
+            }
+            match r {
+                Ok(Some(p)) => {
+                    if let Some(t) = cas_paketu(&stopy, &p) {
+                        let s = &mut *st;
+                        if let Some(a) = s.vlozeny_ns.get_mut(p.stopa) {
+                            *a = Some(a.map_or(t, |a| a.max(t)));
+                        }
+                        // prvý paket stopy od otvorenia alebo posunu = poloha prehrávania, kým sa nič nevybralo
+                        if let Some(b) = s.vybraty_ns.get_mut(p.stopa)
+                            && b.is_none()
+                        {
+                            *b = Some(t);
+                        }
+                    }
+                    budit = st.fronta.is_empty();
+                    st.bajtov += p.data.len();
+                    st.fronta.push_back(p);
+                    if naplnene(&st, &v) {
+                        st.nasytene = true;
+                    }
+                }
+                Ok(None) if caka => st.caka = true,
+                Ok(None) => {
+                    st.koniec = true;
+                    budit = true;
+                }
+                Err(e) => {
+                    st.chyba = Some(e);
+                    st.koniec = true;
+                    budit = true;
+                }
+            }
+        }
+        if budit {
+            sp.zobud();
+        }
+    }
+}
+
+/// Kontajner, ktorého čítačka beží vo vlákne – pre jadro r5 bez čakania.
+pub struct KontajnerVoVlakne {
+    sp: Arc<Spolocne>,
+    udaje: Udaje,
+    volby: VolbyVlakna,
+}
+
+impl std::fmt::Debug for KontajnerVoVlakne {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KontajnerVoVlakne({:?}, {} stôp, {:?})",
+            self.udaje.format,
+            self.udaje.stopy.len(),
+            self.stav_fronty()
+        )
+    }
+}
+
+impl KontajnerVoVlakne {
+    /// Naplnenie fronty.
+    pub fn stav_fronty(&self) -> StavFronty {
+        let st = self.sp.zamkni();
+        let dopredu_ns = st
+            .vlozeny_ns
+            .iter()
+            .zip(&st.vybraty_ns)
+            .filter_map(|(a, b)| Some((*a)? - (*b)?))
+            .min()
+            .map(|d| d.max(0));
+        StavFronty { bajtov: st.bajtov, paketov: st.fronta.len(), dopredu_ns, koniec: st.koniec }
+    }
+}
+
+impl Drop for KontajnerVoVlakne {
+    fn drop(&mut self) {
+        self.sp.zamkni().zastav = true;
+        self.sp.vlakno.notify_all();
+    }
+}
+
+impl Kontajner for KontajnerVoVlakne {
+    fn format(&self) -> FormatKontajnera {
+        self.udaje.format
+    }
+
+    fn stopy(&self) -> &[Stopa] {
+        &self.udaje.stopy
+    }
+
+    fn trvanie_ns(&self) -> Option<i64> {
+        self.udaje.trvanie_ns
+    }
+
+    fn zaciatok_ns(&self) -> Option<i64> {
+        self.udaje.zaciatok_ns
+    }
+
+    fn znacky(&self) -> Option<&Znacky> {
+        self.udaje.znacky.as_ref()
+    }
+
+    fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+        let mut st = self.sp.zamkni();
+        if let Some(p) = st.fronta.pop_front() {
+            st.bajtov -= p.data.len();
+            st.naposledy_nic = false;
+            if let Some(t) = cas_paketu(&self.udaje.stopy, &p)
+                && let Some(b) = st.vybraty_ns.get_mut(p.stopa)
+            {
+                *b = Some(t);
+            }
+            if st.nasytene && pod_tromi_stvrtinami(&st, &self.volby) {
+                st.nasytene = false;
+                drop(st);
+                self.sp.vlakno.notify_one();
+            }
+            return Ok(Some(p));
+        }
+        st.naposledy_nic = true;
+        match st.chyba.take() {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    fn caka_na_udaje(&self) -> bool {
+        let st = self.sp.zamkni();
+        if st.fronta.is_empty() {
+            !st.koniec
+        } else {
+            // medzi `None` a touto otázkou vlákno doplnilo frontu (a možno aj skončilo) – posledné `None` nebol
+            // koniec; bez predošlého `None` sa nečaká (fronta má pakety)
+            st.naposledy_nic
+        }
+    }
+
+    fn posun(&mut self, ciel_ns: i64, sposob: Posun) -> Vysledok<i64> {
+        let mut st = self.sp.zamkni();
+        st.generacia += 1;
+        let g = st.generacia;
+        st.fronta.clear();
+        st.bajtov = 0;
+        st.nasytene = false;
+        st.koniec = false;
+        st.chyba = None;
+        st.caka = false;
+        st.naposledy_nic = false;
+        st.posun = None;
+        st.prikaz = Some((g, ciel_ns, sposob));
+        st.vlozeny_ns.iter_mut().for_each(|t| *t = None);
+        st.vybraty_ns.iter_mut().for_each(|t| *t = None);
+        self.sp.vlakno.notify_all();
+        let do_kedy = Instant::now() + self.volby.cakanie_posunu;
+        loop {
+            if let Some((pg, _)) = &st.posun
+                && *pg == g
+            {
+                let r = st.posun.take().map_or(Ok(ciel_ns), |(_, r)| r);
+                if r.is_err() {
+                    // chyba sa vracia tu – nie znova z ďalšieho paketu
+                    st.chyba = None;
+                }
+                return r;
+            }
+            let zostava = do_kedy.saturating_duration_since(Instant::now());
+            if zostava.is_zero() {
+                // vlákno ešte posúva (napr. čaká na sieť) – skutočný čas ukáže prvý dekódovaný blok
+                return Ok(ciel_ns);
+            }
+            st = self.sp.volajuci.wait_timeout(st, zostava).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use orchidea_jadro::Zlomok;
+    use orchidea_media::Kodek;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Skúšobný kontajner: pakety po 1 ms (zvuk, 1000 tikov/s), voliteľné čakanie na sieť a chyba.
+    struct Skusobny {
+        stopy: Vec<Stopa>,
+        n: usize,
+        i: usize,
+        velkost: usize,
+        /// po každom pakete `zivy` razy „zatiaľ nič“ (živý prúd)
+        zivy: usize,
+        cakanie: usize,
+        chyba_na: Option<usize>,
+        /// spomalenie čítania (sieť)
+        pomaly: Duration,
+        zaniknuty: Arc<AtomicBool>,
+        citani: Arc<AtomicUsize>,
+    }
+
+    impl Drop for Skusobny {
+        fn drop(&mut self) {
+            self.zaniknuty.store(true, Ordering::Release);
+        }
+    }
+
+    impl std::fmt::Debug for Skusobny {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "Skusobny({})", self.i)
+        }
+    }
+
+    impl Kontajner for Skusobny {
+        fn format(&self) -> FormatKontajnera {
+            FormatKontajnera::Adts
+        }
+        fn stopy(&self) -> &[Stopa] {
+            &self.stopy
+        }
+        fn trvanie_ns(&self) -> Option<i64> {
+            Some(self.n as i64 * 1_000_000)
+        }
+        fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {
+            self.citani.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(self.pomaly);
+            if self.chyba_na == Some(self.i) {
+                return Err(Chyba::PoskodeneData("skúšobná chyba".into()));
+            }
+            if self.i >= self.n {
+                return Ok(None);
+            }
+            if self.cakanie > 0 {
+                self.cakanie -= 1;
+                return Ok(None);
+            }
+            self.cakanie = self.zivy;
+            let p = Paket {
+                stopa: 0,
+                data: vec![self.i as u8; self.velkost],
+                pts: Some(self.i as i64),
+                klucovy: true,
+                pozicia: self.i as u64,
+                ..Paket::default()
+            };
+            self.i += 1;
+            Ok(Some(p))
+        }
+        fn caka_na_udaje(&self) -> bool {
+            self.zivy > 0 && self.i < self.n
+        }
+        fn posun(&mut self, ciel_ns: i64, _: Posun) -> Vysledok<i64> {
+            std::thread::sleep(self.pomaly);
+            if ciel_ns < 0 {
+                return Err(Chyba::MimoRozsahu("pred začiatkom".into()));
+            }
+            self.i = ((ciel_ns / 1_000_000) as usize).min(self.n);
+            Ok(self.i as i64 * 1_000_000)
+        }
+    }
+
+    struct Pripravy {
+        zaniknuty: Arc<AtomicBool>,
+        citani: Arc<AtomicUsize>,
+    }
+
+    fn skusobny(n: usize, velkost: usize) -> (Skusobny, Pripravy) {
+        let zaniknuty = Arc::new(AtomicBool::new(false));
+        let citani = Arc::new(AtomicUsize::new(0));
+        let k = Skusobny {
+            stopy: vec![Stopa::nova(1, Kodek::Aac, Zlomok::novy(1, 1000).unwrap())],
+            n,
+            i: 0,
+            velkost,
+            zivy: 0,
+            cakanie: 0,
+            chyba_na: None,
+            pomaly: Duration::ZERO,
+            zaniknuty: zaniknuty.clone(),
+            citani: citani.clone(),
+        };
+        (k, Pripravy { zaniknuty, citani })
+    }
+
+    fn spusti(k: Skusobny, volby: VolbyVlakna) -> KontajnerVoVlakne {
+        Otvaranie::spusti(move || Ok(Box::new(k) as Box<dyn Kontajner>), volby)
+            .unwrap()
+            .cakaj(Duration::from_secs(10))
+            .unwrap()
+    }
+
+    /// Všetky pakety až do konca (čaká, kým vlákno dočíta).
+    fn vsetky(k: &mut KontajnerVoVlakne) -> Vysledok<Vec<Paket>> {
+        let mut v = Vec::new();
+        let zaciatok = Instant::now();
+        loop {
+            match k.dalsi_paket()? {
+                Some(p) => v.push(p),
+                None if k.caka_na_udaje() => {
+                    assert!(zaciatok.elapsed() < Duration::from_secs(20), "vlákno sa zaseklo");
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                None => return Ok(v),
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn vsetky_pakety_v_poradi() {
+        let (k, _) = skusobny(5000, 100);
+        let mut kv = spusti(k, VolbyVlakna::default());
+        assert_eq!(kv.stopy().len(), 1);
+        assert_eq!(kv.trvanie_ns(), Some(5_000_000_000));
+        let v = vsetky(&mut kv).unwrap();
+        assert_eq!(v.len(), 5000);
+        assert!(v.iter().enumerate().all(|(i, p)| p.pts == Some(i as i64)));
+        assert!(!kv.caka_na_udaje());
+        assert!(kv.stav_fronty().koniec);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn rozpocet_fronty_sa_dodrzi_a_vlakno_spi() {
+        let (k, pr) = skusobny(100_000, 1000);
+        let kv = spusti(k, VolbyVlakna { najviac_bajtov: 64_000, ..VolbyVlakna::default() });
+        let zaciatok = Instant::now();
+        while kv.stav_fronty().bajtov < 64_000 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let s = kv.stav_fronty();
+        assert!(s.bajtov >= 64_000 && s.bajtov <= 65_000, "{s:?}");
+        assert_eq!(s.dopredu_ns, Some(63_000_000), "{s:?}");
+        let citani = pr.citani.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(pr.citani.load(Ordering::Relaxed), citani, "plná fronta – vlákno nečíta");
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn doplna_az_pod_tromi_stvrtinami() {
+        let (k, pr) = skusobny(100_000, 1000);
+        let mut kv = spusti(k, VolbyVlakna { najviac_bajtov: 100_000, ..VolbyVlakna::default() });
+        while kv.stav_fronty().bajtov < 100_000 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let c0 = pr.citani.load(Ordering::Relaxed);
+        for _ in 0..20 {
+            kv.dalsi_paket().unwrap().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(pr.citani.load(Ordering::Relaxed), c0, "80 % – ešte sa nedopĺňa");
+        for _ in 0..10 {
+            kv.dalsi_paket().unwrap().unwrap();
+        }
+        let zaciatok = Instant::now();
+        while kv.stav_fronty().bajtov < 100_000 {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(pr.citani.load(Ordering::Relaxed), c0 + 30, "doplnilo sa presne, čo ubudlo");
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn posun_zahodi_frontu_a_pokracuje_od_ciela() {
+        let (k, _) = skusobny(10_000, 10);
+        let mut kv = spusti(k, VolbyVlakna { najviac_bajtov: 5000, ..VolbyVlakna::default() });
+        for i in 0..100 {
+            loop {
+                if let Some(p) = kv.dalsi_paket().unwrap() {
+                    assert_eq!(p.pts, Some(i));
+                    break;
+                }
+            }
+        }
+        let t = kv.posun(7_000_000_000, Posun::KlucovyPred).unwrap();
+        assert_eq!(t, 7_000_000_000);
+        let v = vsetky(&mut kv).unwrap();
+        assert_eq!(v.len(), 3000);
+        assert_eq!(v[0].pts, Some(7000));
+        assert!(v.windows(2).all(|w| w[1].pts == w[0].pts.map(|t| t + 1)));
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn pomaly_posun_vrati_ciel_a_stare_pakety_sa_zahodia() {
+        let (mut k, _) = skusobny(1400, 10);
+        k.pomaly = Duration::from_millis(5);
+        let mut kv = spusti(k, VolbyVlakna { cakanie_posunu: Duration::ZERO, ..VolbyVlakna::default() });
+        std::thread::sleep(Duration::from_millis(30));
+        for ciel in [1300, 300, 1200] {
+            assert_eq!(kv.posun(ciel * 1_000_000, Posun::Presny).unwrap(), ciel * 1_000_000);
+        }
+        // po troch posunoch za sebou: len pakety od posledného cieľa
+        let v = vsetky(&mut kv).unwrap();
+        assert_eq!(v.first().and_then(|p| p.pts), Some(1200));
+        assert_eq!(v.len(), 200);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn chyba_po_paketoch_a_chyba_posunu() {
+        let (mut k, _) = skusobny(100, 10);
+        k.chyba_na = Some(40);
+        let mut kv = spusti(k, VolbyVlakna::default());
+        let mut n = 0;
+        let e = loop {
+            match kv.dalsi_paket() {
+                Ok(Some(_)) => n += 1,
+                Ok(None) => std::thread::sleep(Duration::from_micros(100)),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(n, 40, "najprv pakety pred chybou");
+        assert!(e.to_string().contains("skúšobná"));
+        assert!(!kv.caka_na_udaje(), "po chybe sa nečaká");
+        let (k, _) = skusobny(100, 10);
+        let mut kv =
+            spusti(k, VolbyVlakna { cakanie_posunu: Duration::from_secs(10), ..VolbyVlakna::default() });
+        assert!(kv.posun(-5, Posun::Presny).is_err());
+        assert!(matches!(kv.dalsi_paket(), Ok(None)), "chyba posunu sa nevráti druhýkrát");
+    }
+
+    /// Vlákno doplní frontu a skončí medzi `None` a otázkou [`Kontajner::caka_na_udaje`] – to nie je koniec.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn nic_a_potom_koniec_s_plnou_frontou() {
+        let (mut k, _) = skusobny(10, 10);
+        k.pomaly = Duration::from_millis(30);
+        let mut kv = spusti(k, VolbyVlakna::default());
+        assert!(kv.caka_na_udaje(), "prázdna fronta pred koncom = čaká sa");
+        let mut v = Vec::new();
+        while v.is_empty() {
+            match kv.dalsi_paket().unwrap() {
+                Some(p) => v.push(p),
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        assert_eq!(kv.dalsi_paket().unwrap(), None);
+        // vlákno medzitým dočíta všetko (10 × 30 ms)
+        let zaciatok = Instant::now();
+        while !kv.stav_fronty().koniec {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(kv.caka_na_udaje(), "posledné None nebol koniec – fronta má pakety");
+        v.extend(vsetky(&mut kv).unwrap());
+        assert_eq!(v.len(), 10);
+        assert!(!kv.caka_na_udaje());
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn zivy_prud_caka_a_nie_je_koniec() {
+        let (mut k, _) = skusobny(30, 10);
+        k.zivy = 1;
+        let mut kv = spusti(k, VolbyVlakna::default());
+        let v = vsetky(&mut kv).unwrap();
+        assert_eq!(v.len(), 30);
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn budic_a_chyba_otvorenia() {
+        let budenia = Arc::new(AtomicUsize::new(0));
+        let b = budenia.clone();
+        let volby = VolbyVlakna {
+            budic: Some(Arc::new(move || {
+                b.fetch_add(1, Ordering::Relaxed);
+            })),
+            ..VolbyVlakna::default()
+        };
+        let (k, _) = skusobny(10, 10);
+        let mut kv = spusti(k, volby.clone());
+        let _ = vsetky(&mut kv).unwrap();
+        // otvorenie, prvý paket do prázdnej fronty, koniec
+        assert!(budenia.load(Ordering::Relaxed) >= 3);
+        let mut o = Otvaranie::spusti(|| Err(Chyba::Chybajuce("nič".into())), volby).unwrap();
+        let zaciatok = Instant::now();
+        let r = loop {
+            if let Some(r) = o.hotove() {
+                break r;
+            }
+            assert!(zaciatok.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert!(r.is_err());
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+    fn zahodenie_zastavi_vlakno() {
+        let (k, pr) = skusobny(1_000_000, 10);
+        let kv = spusti(k, VolbyVlakna { najviac_bajtov: 1000, ..VolbyVlakna::default() });
+        drop(kv);
+        let zaciatok = Instant::now();
+        while !pr.zaniknuty.load(Ordering::Acquire) {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10), "vlákno nezaniklo");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // nedokončené otvorenie tiež
+        let (mut k, pr) = skusobny(10, 10);
+        k.pomaly = Duration::from_millis(1);
+        let o = Otvaranie::spusti(
+            move || {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(Box::new(k) as Box<dyn Kontajner>)
+            },
+            VolbyVlakna::default(),
+        )
+        .unwrap();
+        drop(o);
+        let zaciatok = Instant::now();
+        while !pr.zaniknuty.load(Ordering::Acquire) {
+            assert!(zaciatok.elapsed() < Duration::from_secs(10), "vlákno nezaniklo");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
