@@ -132,6 +132,11 @@ pub fn citaj_prvy_sektor(f: &fs::File, disk: &str) -> std::io::Result<[u8; 512]>
     }
 }
 
+/// A17: je oddiel `oddiel` (napr. `mmcblk0p2`) FAT? Len číta prvý sektor.
+pub fn je_fat_oddiel(oddiel: &str) -> bool {
+    je_fat(oddiel)
+}
+
 fn je_fat(oddiel: &str) -> bool {
     let disk = disk_oddielu(oddiel);
     if je_chybny(&disk) {

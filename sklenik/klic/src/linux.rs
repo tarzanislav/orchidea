@@ -2858,6 +2858,12 @@ pub fn spusti() {
             crate::zber::hotove();
             // R264: po meraní smie krabička reštartovať do novej verzie a pýta sa na ponuky
             crate::aktualizacia::meranie_hotove();
+            // A17: staré merania z 1. oddielu na 2. oddiel (nič sa nemaže) – miesto pre aktualizácie
+            if !skuska {
+                crate::archiv_merani::spusti(
+                    nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                );
+            }
         }
         // R227: RPi s vc4 – menej čítaní popisu monitora (budenia I2C)
         if pid1

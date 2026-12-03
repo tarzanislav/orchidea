@@ -90,6 +90,9 @@ mod server_zberaca;
 mod kontrola_karty;
 #[cfg(target_os = "linux")]
 mod oddiel_merani;
+// A17: staré merania z 1. oddielu karty na 2. oddiel (miesto pre aktualizácie R264)
+#[cfg(target_os = "linux")]
+mod archiv_merani;
 // R277: dohľad servera zberača – námaha činností raz za minútu
 #[cfg(target_os = "linux")]
 mod dohlad_servera;
