@@ -19,11 +19,25 @@ pub const SUBOR: &str = "_spojenia.txt";
 /// Najdlhšia pauza medzi riadkami stavu spojení (aj bez zmeny).
 pub const OBNOVA: Duration = Duration::from_secs(10 * 60);
 
+/// A3b: hlásenie KLÍČA, ktoré krabička pošle raz za každý štart (stav jadra pre hybrid, `hybrid.rs`
+/// `jadro_ohlasene` – vlákno F). Zberač podľa neho pozná, že sa krabička práve spustila.
+pub const ZNAK_STARTU: &str = "hybrid – jadro:";
+/// A3b: hlásenie KLÍČA pred reštartom do novej verzie (`aktualizacia.rs`, R264) – takýto štart je ohlásený.
+pub const ZNAK_RESTARTU: &str = "pripravená na karte – reštart";
+/// Ako dlho po ohlásení platí reštart za ohlásený (reštart „po meraní“ príde až po skončení merania).
+pub const OHLASENY_RESTART: Duration = Duration::from_secs(60 * 60);
+/// Štart do tohto času od predošlej správy = krabička sa reštartovala hneď (pád, strážny časovač, kolísanie napájania).
+pub const RYCHLY_RESTART: Duration = Duration::from_secs(3 * 60);
+
 #[derive(Debug, Clone)]
 struct Stav {
     posledne: Instant,
     cas: String,
     hlasena: bool,
+    /// Predošlá správa pred tou poslednou (A3b – ako dlho krabička mlčala pred štartom).
+    predtym: Option<Instant>,
+    /// Kedy krabička ohlásila reštart do novej verzie (A3b).
+    restart: Option<Instant>,
 }
 
 /// Posledné spojenie každej krabičky (podľa mena priečinka – číslo a názov zo `_zariadenia.txt`).
@@ -40,8 +54,16 @@ impl Spojenia {
     /// Krabička `kto` sa ozvala v čase `cas` (text pre ľudí). Vráti text návratu, ak bola ohlásená ako chýbajúca.
     pub fn ozvala_sa(&self, kto: &str, teraz: Instant, cas: &str) -> Option<String> {
         let mut m = self.mapa.lock().ok()?;
-        let novy = Stav { posledne: teraz, cas: cas.to_string(), hlasena: false };
-        let stary = m.insert(kto.to_string(), novy)?;
+        let predosly = m.get(kto).cloned();
+        let novy = Stav {
+            posledne: teraz,
+            cas: cas.to_string(),
+            hlasena: false,
+            predtym: predosly.as_ref().map(|p| p.posledne),
+            restart: predosly.as_ref().and_then(|p| p.restart),
+        };
+        m.insert(kto.to_string(), novy);
+        let stary = predosly?;
         stary.hlasena.then(|| {
             format!(
                 "{kto}: znova sa ozvala po {} min ticha (A3)",
@@ -60,8 +82,46 @@ impl Spojenia {
                 posledne: teraz.checked_sub(pred).unwrap_or(teraz),
                 cas: cas.to_string(),
                 hlasena,
+                predtym: None,
+                restart: None,
             });
         }
+    }
+
+    /// A3b: krabička ohlásila reštart do novej verzie ([`ZNAK_RESTARTU`]).
+    pub fn ohlaseny_restart(&self, kto: &str, teraz: Instant) {
+        if let Ok(mut m) = self.mapa.lock()
+            && let Some(s) = m.get_mut(kto)
+        {
+            s.restart = Some(teraz);
+        }
+    }
+
+    /// A3b: krabička sa spustila ([`ZNAK_STARTU`], volať po [`Spojenia::ozvala_sa`] pre tú istú správu). Vráti
+    /// hlásenie, ak štart nebol ohlásený reštartom do novej verzie (2. 12. 2026: 04 RPi 3 B+ plastová krabička sa o
+    /// 3:48 spustila dvakrát za 27 s a potom zhasla – povytiahnutá zástrčka; videli sme to až po hodinách ticha).
+    pub fn start(&self, kto: &str, teraz: Instant) -> Option<String> {
+        let mut m = self.mapa.lock().ok()?;
+        let s = m.get_mut(kto)?;
+        if let Some(r) = s.restart.take()
+            && teraz.saturating_duration_since(r) <= OHLASENY_RESTART
+        {
+            return None;
+        }
+        let ticho = teraz.saturating_duration_since(s.predtym?);
+        Some(if ticho <= RYCHLY_RESTART {
+            format!(
+                "{kto}: znova sa spustila {} s po predošlej správe bez ohláseného reštartu – pád, strážny časovač \
+                 alebo kolísanie napájania? (A3b)",
+                ticho.as_secs()
+            )
+        } else {
+            format!(
+                "{kto}: spustila sa bez ohláseného reštartu, predošlá správa pred {} min – vypnutá, výpadok napájania \
+                 alebo pád? (A3b)",
+                minuty(ticho)
+            )
+        })
     }
 
     /// Krabičky ticho dlhšie ako `ticho` – každá sa ohlási raz (texty pre okno a prehľad, zoradené).
@@ -192,6 +252,35 @@ pub fn posledny(text: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn neohlaseny_start_a3b() {
+        let s = Spojenia::default();
+        let t0 = Instant::now();
+        let sek = |x: u64| t0 + Duration::from_secs(x);
+        let k = "04 RPi 3 B+ (b8)";
+        // prvá správa od štartu zberača – bez predošlej nič nehlási
+        s.ozvala_sa(k, t0, "00:13");
+        assert_eq!(s.start(k, t0), None);
+        // ohlásený reštart do novej verzie – štart o 25 s je v poriadku
+        s.ozvala_sa(k, sek(600), "00:23");
+        s.ohlaseny_restart(k, sek(600));
+        s.ozvala_sa(k, sek(625), "00:23");
+        assert_eq!(s.start(k, sek(625)), None);
+        // 2. 12. 3:48: štart bez ohlásenia po 3,5 h, potom znova o 27 s
+        s.ozvala_sa(k, sek(625 + 12_600), "03:48");
+        let t = s.start(k, sek(625 + 12_600)).unwrap();
+        assert!(t.contains("bez ohláseného reštartu, predošlá správa pred 210 min"), "{t}");
+        s.ozvala_sa(k, sek(625 + 12_627), "03:48");
+        let t = s.start(k, sek(625 + 12_627)).unwrap();
+        assert!(t.contains("znova sa spustila 27 s po predošlej správe"), "{t}");
+        // ohlásenie staršie ako hodina už neplatí
+        s.ohlaseny_restart(k, sek(20_000));
+        s.ozvala_sa(k, sek(20_000 + 3_700), "05:00");
+        assert!(s.start(k, sek(20_000 + 3_700)).is_some());
+        // neznáma krabička
+        assert_eq!(s.start("06 RPi 5", t0), None);
+    }
 
     #[test]
     fn ticho_navrat_a_zalozny_zberac() {
