@@ -606,6 +606,44 @@ pub fn hybrid_bezi(bezi: bool) -> bool {
     true
 }
 
+/// A (3. 12. 2026, 03 RPi 3 B+ kovový chladič): verzie, ktoré sa nezmestili na kartu – do reštartu sa už neskúšajú
+/// (karta sa nezaťažuje každých 5 minút; po reštarte, napr. po uvoľnení miesta, jeden nový pokus).
+static NEZMESTI_SA: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Miesto na karte, ktoré musí po zápise aktualizácie ostať voľné (záznamy merania na tom istom oddiele).
+const REZERVA_KARTY: u64 = 4 << 20;
+
+/// Prečo sa aktualizácia nestiahla alebo nezapísala.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Chyba {
+    /// Na karte nie je miesto: treba / voľných (bajty; voľných `None` = nezistené).
+    Miesto {
+        treba: u64,
+        volne: Option<u64>,
+    },
+    Ina(String),
+}
+
+impl From<String> for Chyba {
+    fn from(e: String) -> Chyba {
+        Chyba::Ina(e)
+    }
+}
+
+impl std::fmt::Display for Chyba {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mb = |b: u64| b as f64 / 1_048_576.0;
+        match self {
+            Chyba::Miesto { treba, volne: Some(v) } => {
+                write!(f, "treba {:.1} MB, voľných {:.1} MB", mb(*treba), mb(*v))
+            }
+            Chyba::Miesto { treba, volne: None } => {
+                write!(f, "treba {:.1} MB, karta je plná", mb(*treba))
+            }
+            Chyba::Ina(e) => f.write_str(e),
+        }
+    }
+}
+
 /// Posledná chyba sťahovania alebo zápisu (verzia, kedy) – tú istú verziu skúsi znova až po [`ZNOVA_PO_CHYBE`].
 static ZLYHANIE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
 const ZNOVA_PO_CHYBE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -641,6 +679,7 @@ pub fn ponuka(v: &str) {
     }
     if PRIPRAVENA.lock().is_ok_and(|p| p.as_deref() == Some(v))
         || ODMIETNUTE.lock().is_ok_and(|o| o.iter().any(|x| x == v))
+        || NEZMESTI_SA.lock().is_ok_and(|n| n.iter().any(|x| x == v))
         || STAHUJE.swap(true, Ordering::Relaxed)
     {
         return;
@@ -676,6 +715,15 @@ pub fn ponuka(v: &str) {
                     "aktualizácia {v} odmietnutá – na tejto krabičke predtým zlyhala"
                 ));
             }
+            Err(e @ Chyba::Miesto { .. }) => {
+                if let Ok(mut n) = NEZMESTI_SA.lock() {
+                    n.push(v.clone());
+                }
+                hlas(&format!("aktualizácia (R264): verzia {v} sa nezmestí na kartu ({e}) – znova až po reštarte"));
+                crate::zber::hlasenie(&format!(
+                    "aktualizácia {v} sa nezmestí na kartu: {e} – napoly zapísané súbory zmazané, znova až po reštarte"
+                ));
+            }
             Err(e) => {
                 if let Ok(mut z) = ZLYHANIE.lock() {
                     *z = Some((v.clone(), Instant::now()));
@@ -692,7 +740,7 @@ pub fn ponuka(v: &str) {
 }
 
 /// Stiahne verziu `v` a uloží ju na kartu ako skúšanú. `Ok(false)` – verzia predtým zlyhala.
-fn stiahni_a_uloz(v: &str) -> Result<bool, String> {
+fn stiahni_a_uloz(v: &str) -> Result<bool, Chyba> {
     {
         let _z = KARTA_ZAMOK.lock();
         let koren = pripoj_nosic()?;
@@ -729,14 +777,62 @@ fn stiahni_a_uloz(v: &str) -> Result<bool, String> {
     r.map(|()| true)
 }
 
-fn uloz(koren: &Path, st: &balik::Stiahnuty) -> Result<(), String> {
+/// Uloží stiahnutú verziu na kartu ako skúšanú. Pred zápisom zmaže nepoužívané verzie (aj napoly zapísané po
+/// starších chybách) a overí, že sa verzia zmestí aj s rezervou pre záznamy merania; pri akejkoľvek chybe zápisu
+/// napoly zapísanú verziu zmaže (A 3. 12. 2026: plná karta na 03 – meranie sa nedalo zapísať).
+fn uloz(koren: &Path, st: &balik::Stiahnuty) -> Result<(), Chyba> {
     let v = &st.balik.verzia;
     let d = koren.join(v);
-    let chyba = |c: &dyn std::fmt::Display, e: std::io::Error| format!("zápis na kartu ({c}): {e}");
     let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).map_err(|e| chyba(&d.display(), e))?;
+    uprac_nepouzite(koren, v);
+    let treba =
+        st.balik.subory.iter().map(|s| s.velkost).sum::<u64>() + st.popis.len() as u64 + REZERVA_KARTY;
+    let volne = || sys::volne_bajty(&koren.parent().unwrap_or(koren).to_string_lossy()).ok();
+    if let Some(m) = volne()
+        && m < treba
+    {
+        return Err(Chyba::Miesto { treba, volne: Some(m) });
+    }
+    let r = zapis_verziu(koren, &d, st, treba);
+    if r.is_err() {
+        let _ = fs::remove_dir_all(&d);
+        sys::zapis_vyrovnavacie();
+    }
+    match r {
+        Err(Chyba::Miesto { treba, .. }) => Err(Chyba::Miesto { treba, volne: volne() }),
+        r => r,
+    }
+}
+
+/// Zmaže priečinky verzií, ktoré nie sú potvrdená, skúšaná ani práve ukladaná (`v`) – len mená platných verzií.
+/// Bez čitateľného stavu nezmaže nič.
+fn uprac_nepouzite(koren: &Path, v: &str) {
+    let Some(stav) = citaj_stav(koren) else { return };
+    for z in fs::read_dir(koren).into_iter().flatten().flatten() {
+        let meno = z.file_name().to_string_lossy().to_string();
+        if z.path().is_dir()
+            && balik::platna_verzia(&meno)
+            && meno != v
+            && Some(meno.as_str()) != stav.dobra.as_deref()
+            && Some(meno.as_str()) != stav.skusana.as_deref()
+        {
+            let _ = fs::remove_dir_all(z.path());
+        }
+    }
+}
+
+fn zapis_verziu(koren: &Path, d: &Path, st: &balik::Stiahnuty, treba: u64) -> Result<(), Chyba> {
+    let v = &st.balik.verzia;
+    let chyba = |c: &dyn std::fmt::Display, e: std::io::Error| {
+        if e.raw_os_error() == Some(28) {
+            Chyba::Miesto { treba, volne: None }
+        } else {
+            Chyba::Ina(format!("zápis na kartu ({c}): {e}"))
+        }
+    };
+    fs::create_dir_all(d).map_err(|e| chyba(&d.display(), e))?;
     for (s, data) in st.balik.subory.iter().zip(&st.subory) {
-        let c = na_karte(&d, &s.cesta);
+        let c = na_karte(d, &s.cesta);
         if let Some(p) = c.parent() {
             fs::create_dir_all(p).map_err(|e| chyba(&s.cesta, e))?;
         }
@@ -748,8 +844,7 @@ fn uloz(koren: &Path, st: &balik::Stiahnuty) -> Result<(), String> {
         // overenie čítaním z karty (stránky zahodené z vyrovnávacej pamäte)
         let precitane = fs::read(&c).map_err(|e| chyba(&s.cesta, e))?;
         if precitane.len() as u64 != s.velkost || balik::odtlacok(&precitane) != s.odtlacok {
-            let _ = fs::remove_dir_all(&d);
-            return Err(format!("{}: po zápise na kartu nesedí odtlačok (karta?)", s.cesta));
+            return Err(Chyba::Ina(format!("{}: po zápise na kartu nesedí odtlačok (karta?)", s.cesta)));
         }
     }
     let mut f = fs::File::create(d.join(POPIS)).map_err(|e| chyba(&POPIS, e))?;
@@ -960,6 +1055,51 @@ mod skusky {
         assert_eq!(fs::read(pamat.join("run").join("orchidea-klic")).unwrap(), b"KLIC-STIAHNUTY");
         let _ = fs::remove_dir_all(&karta);
         let _ = fs::remove_dir_all(&pamat);
+    }
+
+    /// A 3. 12. 2026 (03 – plná karta): zlyhaný zápis ani nedostatok miesta nenechajú na karte napoly zapísanú
+    /// verziu; nepoužívané verzie (aj zvyšky starších chýb) sa zmažú ešte pred zápisom.
+    #[test]
+    fn plna_karta_ostane_upratana() {
+        let karta = docasny("karta-plna");
+        verzia_na_karte(&karta, "dobra01", b"KLIC-DOBRY");
+        verzia_na_karte(&karta, "polo002", b"NAPOLY");
+        zapis_stav(&karta, &Stav { dobra: Some("dobra01".into()), ..Default::default() }).unwrap();
+        let balik_s = |subory: &[(&str, &[u8])]| {
+            let mut b = Balik {
+                druh: "klic".into(),
+                arch: arch().into(),
+                verzia: "nova004".into(),
+                cas: 6,
+                subory: vec![],
+            };
+            for (c, d) in subory {
+                b.subory.push(balik::Subor {
+                    cesta: c.to_string(),
+                    velkost: d.len() as u64,
+                    odtlacok: balik::odtlacok(d),
+                });
+            }
+            let data = subory.iter().map(|(_, d)| d.to_vec()).collect();
+            balik::Stiahnuty { popis: b.do_textu().into_bytes(), balik: b, subory: data }
+        };
+        // zápis zlyhá pri treťom súbore (cesta pod súborom) → nič z novej verzie neostane
+        let st = balik_s(&[("init", b"KLIC"), ("usr/bin/x", b"A"), ("usr/bin/x/y", b"B")]);
+        assert!(matches!(uloz(&karta, &st), Err(Chyba::Ina(_))));
+        assert!(!karta.join("nova004").exists(), "napoly zapísaná verzia zmazaná");
+        assert!(!karta.join("polo002").exists(), "zvyšok staršej chyby zmazaný pred zápisom");
+        assert!(karta.join("dobra01").exists(), "potvrdená ostáva");
+        assert_eq!(citaj_stav(&karta).unwrap().skusana, None);
+        // verzia väčšia ako voľné miesto → nič sa nezapíše (voľné miesto vie zistiť len 64-bitový systém)
+        let mut st = balik_s(&[("init", b"KLIC")]);
+        st.balik.subory[0].velkost = 1 << 60;
+        if cfg!(target_pointer_width = "64") {
+            assert!(matches!(uloz(&karta, &st), Err(Chyba::Miesto { volne: Some(_), .. })));
+            assert!(!karta.join("nova004").exists());
+        }
+        let e = Chyba::Miesto { treba: 40 << 20, volne: Some(37 << 20) };
+        assert_eq!(e.to_string(), "treba 40.0 MB, voľných 37.0 MB");
+        let _ = fs::remove_dir_all(&karta);
     }
 
     #[test]

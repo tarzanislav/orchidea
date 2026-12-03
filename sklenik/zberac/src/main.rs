@@ -452,6 +452,10 @@ fn main() {
             if !cislo || !e.path().is_dir() {
                 continue;
             }
+            // A 3. 12. 2026: plná karta pred výmenou servera ostáva – balík, ktorý sa nezmestí, sa neponúka
+            if let Some(b) = aktualizacia::plna_karta_v_denniku(&dennik, &meno) {
+                z.ponuky.plna_karta(&meno, b);
+            }
             match spojenia::posledny_cas_v_denniku(&dennik, &meno) {
                 Some((kedy, hlasena)) => {
                     let min = spojenia::minut_od(&kedy, (c.0, c.1, c.2, c.3, c.4)).unwrap_or(0).max(0) as u64;

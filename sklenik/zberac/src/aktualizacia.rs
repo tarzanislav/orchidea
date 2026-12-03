@@ -40,6 +40,56 @@ pub struct Ponuky {
     overene: Mutex<Odtlacky>,
     /// Komu už bola ktorá verzia ponúknutá (aby okno neopakovalo ten istý riadok).
     ponuknute: Mutex<HashSet<(String, String)>>,
+    /// A 3. 12. 2026: krabičky, ktorým sa verzia nezmestila na kartu (starý KLÍČ po chybe nechal napoly zapísanú
+    /// verziu a skúšal každých 5 min) – kto → [`BezMiesta`].
+    bez_miesta: Mutex<HashMap<String, BezMiesta>>,
+}
+
+/// Krabička hlásila plnú kartu pri verzii `zlyhana`. Väčší alebo rovnako veľký balík sa jej neponúka, kým nebeží iná
+/// verzia KLÍČA (karta vymenená alebo aktualizovaná inak).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BezMiesta {
+    pub zlyhana: String,
+    /// Veľkosť balíka, ktorý sa nezmestil (bajty) – `None`, kým sa nezistí.
+    pub velkost: Option<u64>,
+    /// Verzia, ktorú krabička spúšťala pri prvej otázke po chybe.
+    pub verzia_krabicky: Option<String>,
+}
+
+/// Rezerva pre záznamy merania na karte (zhodne s KLÍČOM, `REZERVA_KARTY`).
+const REZERVA_KARTY: u64 = 4 << 20;
+
+/// Hlásenie starého KLÍČA o plnej karte: „aktualizácia V zlyhala: … (os error 28) …“ → V.
+pub fn plna_karta(text: &str) -> Option<&str> {
+    let (v, zvysok) = text.strip_prefix("aktualizácia ")?.split_once(" zlyhala: ")?;
+    (zvysok.contains("(os error 28)") && !v.is_empty() && !v.contains(' ')).then_some(v)
+}
+
+/// Z denníka servera: posledná plná karta krabičky `kto` (verzia a veľkosť jej balíka z riadku ponuky), ak ju
+/// krabička odvtedy neprekonala (aktualizácia pripravená alebo potvrdená).
+pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
+    let riadky: Vec<&str> = dennik.lines().collect();
+    for (i, r) in riadky.iter().enumerate().rev() {
+        let Some(text) = r.get(21..).and_then(|z| z.strip_prefix(kto)).and_then(|z| z.strip_prefix(": "))
+        else {
+            continue;
+        };
+        if text.starts_with("aktualizácia ")
+            && (text.contains(" pripravená na karte") || text.contains(" potvrdená"))
+        {
+            return None;
+        }
+        if let Some(v) = plna_karta(text) {
+            let ponuka = format!(" → {v} (");
+            let velkost = riadky[..i].iter().rev().find_map(|r| {
+                let t = r.get(21..)?.strip_prefix(kto)?.strip_prefix(": ponúkam aktualizáciu ")?;
+                let mb = t.split_once(&ponuka)?.1.split_once(" MB")?.0;
+                mb.parse::<f64>().ok().map(|m| (m * 1_048_576.0) as u64)
+            });
+            return Some(BezMiesta { zlyhana: v.to_string(), velkost, verzia_krabicky: None });
+        }
+    }
+    None
 }
 
 fn platny_kus(t: &str) -> bool {
@@ -52,6 +102,7 @@ impl Ponuky {
             koren: merania.join(PRIECINOK),
             overene: Mutex::new(HashMap::new()),
             ponuknute: Mutex::new(HashSet::new()),
+            bez_miesta: Mutex::new(HashMap::new()),
         }
     }
 
@@ -114,6 +165,40 @@ impl Ponuky {
             Ok(Some((b, _))) if b.novsi_ako(verzia, cas) => Some(b),
             _ => None,
         }
+    }
+
+    /// Krabička `kto` hlásila plnú kartu (z hlásenia alebo z denníka pri štarte servera).
+    pub fn plna_karta(&self, kto: &str, b: BezMiesta) {
+        if let Ok(mut m) = self.bez_miesta.lock() {
+            m.insert(kto.to_string(), b);
+        }
+    }
+
+    /// Nezmestí sa balík `b` krabičke `kto`, ktorá spúšťa `verzia`? Vráti dôvod (neponúka sa). Iná verzia KLÍČA na
+    /// krabičke záznam zruší.
+    pub fn nezmesti_sa(&self, kto: &str, b: &Balik, verzia: &str) -> Option<String> {
+        let mut m = self.bez_miesta.lock().ok()?;
+        let e = m.get_mut(kto)?;
+        match e.verzia_krabicky.as_deref() {
+            None => e.verzia_krabicky = Some(verzia.to_string()),
+            Some(v) if v != verzia => {
+                m.remove(kto);
+                return None;
+            }
+            Some(_) => {}
+        }
+        if e.velkost.is_none() && e.zlyhana == b.verzia {
+            e.velkost = Some(b.spolu());
+        }
+        let najviac = e.velkost?.saturating_sub(REZERVA_KARTY);
+        (b.spolu() > najviac).then(|| {
+            format!(
+                "na karte nie je miesto (verzia {} sa nezmestila; balík {:.1} MB, zmestí sa najviac ~{:.1} MB)",
+                e.zlyhana,
+                b.spolu() as f64 / 1_048_576.0,
+                najviac as f64 / 1_048_576.0
+            )
+        })
     }
 
     /// Prvá ponuka danej verzie tomuto zariadeniu? (riadok do okna len raz)
@@ -630,5 +715,58 @@ mod r272 {
         assert!(!bezpecna(false, 990, 1_000), "krabička poslala správu pred 10 s");
         assert!(bezpecna(false, 969, 1_000));
         assert!(bezpecna(false, 0, 1_000), "žiadna správa od štartu");
+    }
+}
+
+#[cfg(test)]
+mod plna_karta_skusky {
+    use super::*;
+
+    fn balik(verzia: &str, mb: u64) -> Balik {
+        Balik {
+            druh: "klic".into(),
+            arch: "aarch64".into(),
+            verzia: verzia.into(),
+            cas: 1,
+            subory: vec![aktualizacia::Subor { cesta: "init".into(), velkost: mb << 20, odtlacok: [0; 32] }],
+        }
+    }
+
+    /// A 3. 12. 2026 (03): plná karta → väčší balík sa neponúka; menší áno; iná verzia KLÍČA záznam zruší.
+    #[test]
+    fn plna_karta_neponuka_velky_balik() {
+        let t = "aktualizácia 8568c8c zlyhala: zápis na kartu (usr/x): No space left on device (os error 28) (skúsi sa znova o 5 min)";
+        assert_eq!(plna_karta(t), Some("8568c8c"));
+        assert_eq!(plna_karta("aktualizácia 8568c8c zlyhala: sieť (os error 113)"), None);
+        let p = Ponuky::novy(Path::new("/neexistuje"));
+        let kto = "03 RPi 3 B+ kovový chladič (b8-27-eb-a6-04-16)";
+        p.plna_karta(kto, BezMiesta { zlyhana: "8568c8c".into(), velkost: None, verzia_krabicky: None });
+        assert!(p.nezmesti_sa(kto, &balik("8568c8c", 37), "df634d8").is_some(), "tá istá verzia");
+        assert!(p.nezmesti_sa(kto, &balik("aaaa111", 36), "df634d8").is_some(), "skoro rovnako veľká");
+        assert!(p.nezmesti_sa(kto, &balik("bbbb222", 25), "df634d8").is_none(), "menší balík sa zmestí");
+        assert!(p.nezmesti_sa("04 iná", &balik("8568c8c", 37), "df634d8").is_none(), "iná krabička");
+        assert!(
+            p.nezmesti_sa(kto, &balik("8568c8c", 37), "1111111").is_none(),
+            "karta vymenená – iná verzia"
+        );
+        assert!(p.nezmesti_sa(kto, &balik("8568c8c", 37), "df634d8").is_none(), "záznam zrušený");
+    }
+
+    #[test]
+    fn plna_karta_z_dennika() {
+        let kto = "03 RPi 3 B+ kovový chladič (b8-27-eb-a6-04-16)";
+        let d = format!(
+            "2026-12-03 20:31:00  {kto}: ponúkam aktualizáciu df634d8 → 8568c8c (36.8 MB, R264)\n\
+             2026-12-03 21:02:07  {kto}: aktualizácia 8568c8c zlyhala: zápis na kartu (x): No space left on device (os error 28) (skúsi sa znova o 5 min)\n\
+             2026-12-03 21:18:12  {kto}: hybrid – jadro: squashfs ✓\n"
+        );
+        let b = plna_karta_v_denniku(&d, kto).unwrap();
+        assert_eq!(b.zlyhana, "8568c8c");
+        assert_eq!(b.velkost, Some((36.8 * 1_048_576.0) as u64));
+        let d2 = format!(
+            "{d}2026-12-04 08:00:00  {kto}: aktualizácia 9999999 pripravená na karte – reštart hneď\n"
+        );
+        assert_eq!(plna_karta_v_denniku(&d2, kto), None);
+        assert_eq!(plna_karta_v_denniku(&d, "05 RPi 400"), None);
     }
 }

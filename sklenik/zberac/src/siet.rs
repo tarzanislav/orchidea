@@ -123,6 +123,13 @@ fn ponuka(z: &Zberac, s: &Sprava) -> String {
     let verzia = verzia_krabicky(s);
     let Some(b) = z.ponuky.ponuka("klic", arch, verzia, cas) else { return String::new() };
     let kto = z.sklad.kto(s);
+    // A 3. 12. 2026: krabičke s plnou kartou sa balík, ktorý sa nezmestí, neponúka (starý KLÍČ by kartu zaplnil znova)
+    if let Some(dovod) = z.ponuky.nezmesti_sa(&kto, &b, verzia) {
+        if z.ponuky.prvy_raz(&kto, &format!("miesto {}", b.verzia)) {
+            (z.hlas)(&format!("{kto}: aktualizáciu {} neponúkam – {dovod}", b.verzia));
+        }
+        return String::new();
+    }
     if z.ponuky.prvy_raz(&kto, &b.verzia) {
         (z.hlas)(&format!(
             "{kto}: ponúkam aktualizáciu {verzia} → {} ({:.1} MB, R264)",
@@ -249,6 +256,16 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 let _ = z
                     .sklad
                     .zapis_do_prehladu(&format!("{} · {kto} · {text}", crate::sklad::cas_text((z.cas)())));
+                if let Some(v) = crate::aktualizacia::plna_karta(&text) {
+                    z.ponuky.plna_karta(
+                        &kto,
+                        crate::aktualizacia::BezMiesta {
+                            zlyhana: v.into(),
+                            velkost: None,
+                            verzia_krabicky: None,
+                        },
+                    );
+                }
                 // A3b: štart krabičky bez ohláseného reštartu (vypnutie, výpadok napájania, pád)
                 let teraz = std::time::Instant::now();
                 if crate::spojenia::ZNAKY_RESTARTU.iter().any(|z| text.contains(z)) {
