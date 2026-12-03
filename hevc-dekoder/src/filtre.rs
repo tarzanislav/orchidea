@@ -64,6 +64,9 @@ impl InfoObrazu {
 pub struct MapyFiltra {
     pub sirka4: usize,
     pub vyska4: usize,
+    /// prvý uložený riadok blokov 4×4 (0 pre celý obraz; pás riadkov CTB začína vyššie – `hevc-riadky.md`);
+    /// blok (x4, y4) je na indexe `(y4 − y4_0) · sirka4 + x4`
+    pub y4_0: usize,
     /// Zvislá hrana na **ľavej** strane bloku: 0 = nefiltruje sa, 1 = hrana predikčného bloku,
     /// 2 = hrana transformačného bloku (môže byť zároveň hranou predikčného bloku). Dekodér už započítal
     /// filterEdgeFlag (okraj obrazu, dlaždice, rezu) aj slice_deblocking_filter_disabled_flag; hrany sú
@@ -91,6 +94,7 @@ impl MapyFiltra {
         MapyFiltra {
             sirka4: s4,
             vyska4: v4,
+            y4_0: 0,
             hrana_v: vec![0; n],
             hrana_h: vec![0; n],
             intra: vec![false; n],
@@ -104,6 +108,12 @@ impl MapyFiltra {
     /// Index bloku 4×4, ktorý obsahuje vzorku jasu (x, y).
     #[inline]
     pub fn index(&self, x: usize, y: usize) -> usize {
-        (y >> 2) * self.sirka4 + (x >> 2)
+        ((y >> 2) - self.y4_0) * self.sirka4 + (x >> 2)
+    }
+
+    /// Index začiatku riadka blokov 4×4 `y4`.
+    #[inline]
+    pub fn riadok4(&self, y4: usize) -> usize {
+        (y4 - self.y4_0) * self.sirka4
     }
 }

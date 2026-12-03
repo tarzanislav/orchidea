@@ -132,7 +132,7 @@ fn zvisle_hrany(
     let y4_koniec = riadky4.end.min(mapy.vyska4).min(jas.vyska / 4);
     for y4 in riadky4.start..y4_koniec {
         let y = 4 * y4;
-        let riadok = y4 * s4;
+        let riadok = mapy.riadok4(y4);
         let hrany = &mapy.hrana_v[riadok..riadok + x4_koniec];
         // len mriežka 8 (x4 párne); hrana x = 0 je okraj obrazu (filterEdgeFlag = 0)
         for (x4, &hrana) in hrany.iter().enumerate().skip(2).step_by(2) {
@@ -184,7 +184,7 @@ fn vodorovne_hrany(
     let y4_zaciatok = riadky4.start.max(2).next_multiple_of(2);
     for y4 in (y4_zaciatok..y4_koniec).step_by(2) {
         let y = 4 * y4;
-        let riadok = y4 * s4;
+        let riadok = mapy.riadok4(y4);
         let hrany = &mapy.hrana_h[riadok..riadok + x4_koniec];
         for (x4, &hrana) in hrany.iter().enumerate() {
             if hrana == 0 {
@@ -313,14 +313,16 @@ fn qpc_z_qpi(qpi: i32) -> i32 {
 fn filtruj_zvislu_jasu(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
     let krok = r.krok;
     // p3 prvej línie; línia k je riadok (krok vzorky 1)
-    odblokuj_usek_jasu(&mut r.data, y * krok + x - 4, krok, true, pr);
+    let i = r.i(x - 4, y);
+    odblokuj_usek_jasu(&mut r.data, i, krok, true, pr);
 }
 
 /// Vodorovná hrana jasu: úsek 4 stĺpcov so vzorkou q0,0 na (x, y).
 fn filtruj_vodorovnu_jasu(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
     let krok = r.krok;
     // p3 prvej línie; línia k je stĺpec (krok vzorky = krok riadka)
-    odblokuj_usek_jasu(&mut r.data, (y - 4) * krok + x, krok, false, pr);
+    let i = r.i(x, y - 4);
+    odblokuj_usek_jasu(&mut r.data, i, krok, false, pr);
 }
 
 /// Úsek hrany jasu (4 línie) v `data`: p3 prvej línie je `data[i]`; pri zvislej hrane je línia k riadok
@@ -458,7 +460,7 @@ pub(crate) fn filtruj_usek_jasu(u: &mut UsekJasu, beta: i32, tc: i32, max: i32) 
 /// Zvislá hrana farby: úsek 2 riadkov so vzorkou q0,0 na (x, y) roviny farby.
 fn filtruj_zvislu_farby(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
     let krok = r.krok;
-    let zaciatok = y * krok + x - 2; // p1 prvej línie
+    let zaciatok = r.i(x - 2, y); // p1 prvej línie
     let mut u: UsekFarby = [[0; 2]; 4];
     for k in 0..2 {
         let linia = &r.data[zaciatok + k * krok..][..4];
@@ -479,7 +481,7 @@ fn filtruj_zvislu_farby(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
 /// Vodorovná hrana farby: úsek 2 stĺpcov so vzorkou q0,0 na (x, y) roviny farby.
 fn filtruj_vodorovnu_farby(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
     let krok = r.krok;
-    let zaciatok = (y - 2) * krok + x; // p1 prvej línie
+    let zaciatok = r.i(x, y - 2); // p1 prvej línie
     let mut u: UsekFarby = [[0; 2]; 4];
     for (j, uj) in u.iter_mut().enumerate() {
         let riadok = &r.data[zaciatok + j * krok..][..2];

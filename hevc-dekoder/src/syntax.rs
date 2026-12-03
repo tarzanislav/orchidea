@@ -507,7 +507,7 @@ impl<'a> DekoderRezu<'a> {
 
     #[inline]
     fn i4(&self, x: usize, y: usize) -> usize {
-        (y >> 2) * self.s.mapy.sirka4 + (x >> 2)
+        self.s.mapy.index(x, y)
     }
 
     #[inline]
@@ -749,15 +749,24 @@ impl<'a> DekoderRezu<'a> {
     }
 
     /// Vyplní mapu po blokoch 4×4 v obdĺžniku.
-    fn vypln<T: Copy>(mapa: &mut [T], sirka4: usize, x: usize, y: usize, w: usize, h: usize, v: T) {
+    fn vypln<T: Copy>(
+        mapa: &mut [T],
+        (sirka4, y4_0): (usize, usize),
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        v: T,
+    ) {
         for by in (y >> 2)..((y + h) >> 2) {
-            mapa[by * sirka4 + (x >> 2)..by * sirka4 + ((x + w) >> 2)].fill(v);
+            let z = (by - y4_0) * sirka4;
+            mapa[z + (x >> 2)..z + ((x + w) >> 2)].fill(v);
         }
     }
 
     fn jednotka(&mut self, x0: usize, y0: usize, log2: u32, hlbka: u32) -> Vysledok<()> {
         let n = 1usize << log2;
-        let s4 = self.s.mapy.sirka4;
+        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
         self.obchadzanie = self.pps.transquant_bypass && self.bin(k::TRANSQUANT_BYPASS) == 1;
         let mut skip = false;
         if self.h.typ != TypRezu::I {
@@ -924,7 +933,7 @@ impl<'a> DekoderRezu<'a> {
             if j == 0 {
                 prvy = rezim;
             }
-            let s4 = self.s.mapy.sirka4;
+            let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
             Self::vypln(&mut self.s.rezim_y, s4, x, y, pb, pb, rezim as u8);
         }
         // intra_chroma_pred_mode
@@ -983,7 +992,8 @@ impl<'a> DekoderRezu<'a> {
             for x in 0..n {
                 let v = r.u(p.bity_jasu as u32)? << posun_y;
                 let rov = &mut self.s.obraz.roviny[0];
-                rov.data[(y0 + y) * rov.krok + x0 + x] = v as Vzorka;
+                let i = rov.i(x0 + x, y0 + y);
+                rov.data[i] = v as Vzorka;
             }
         }
         for c in 1..3 {
@@ -991,7 +1001,8 @@ impl<'a> DekoderRezu<'a> {
                 for x in 0..n / 2 {
                     let v = r.u(p.bity_farby as u32)? << posun_c;
                     let rov = &mut self.s.obraz.roviny[c];
-                    rov.data[(y0 / 2 + y) * rov.krok + x0 / 2 + x] = v as Vzorka;
+                    let i = rov.i(x0 / 2 + x, y0 / 2 + y);
+                    rov.data[i] = v as Vzorka;
                 }
             }
         }
@@ -1086,6 +1097,7 @@ impl<'a> DekoderRezu<'a> {
             let ok = Okolie {
                 mapa: &self.s.pohyb,
                 sirka4: self.s.mapy.sirka4,
+                y4_0: self.s.mapy.y4_0,
                 dostupny: &dostupny,
                 sirka: g.sirka as i32,
                 vyska: g.vyska as i32,
@@ -1164,7 +1176,7 @@ impl<'a> DekoderRezu<'a> {
 
     fn uloz_pohyb(&mut self, x: usize, y: usize, w: usize, h: usize, p: PohybPu) {
         let _m = etapy::meraj(Etapa::Pohyb);
-        let s4 = self.s.mapy.sirka4;
+        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
         Self::vypln(&mut self.s.pohyb, s4, x, y, w, h, p);
         let poc_z = |lx: usize| (p.pred(lx)).then(|| self.refs.poc[lx][p.ref_idx[lx] as usize]);
         let pb = PohybBloku { mv: p.mv, obraz: [poc_z(0), poc_z(1)] };
@@ -1229,7 +1241,7 @@ impl<'a> DekoderRezu<'a> {
             let hlbka = self.hlbka(c);
             let rov = &mut self.s.obraz.roviny[c];
             let krok = rov.krok;
-            let ciel = &mut rov.data[sy * krok + sx..];
+            let ciel = rov.od(sx, sy);
             let _m = etapy::meraj(if c == 0 { Etapa::Inter } else { Etapa::InterFarba });
             interpolacia::predikuj(
                 c == 0,
@@ -1281,15 +1293,15 @@ impl<'a> DekoderRezu<'a> {
         if self.h.odblokovanie_vypnute {
             return;
         }
-        let s4 = self.s.mapy.sirka4;
+        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
         if x0.is_multiple_of(8) && self.filtrovat_hranu(x0, y0, true) {
             for y in (y0..(y0 + n).min(self.g.vyska)).step_by(4) {
-                self.s.mapy.hrana_v[(y >> 2) * s4 + (x0 >> 2)] = 2;
+                self.s.mapy.hrana_v[((y >> 2) - s4.1) * s4.0 + (x0 >> 2)] = 2;
             }
         }
         if y0.is_multiple_of(8) && self.filtrovat_hranu(x0, y0, false) {
             for x in (x0..(x0 + n).min(self.g.sirka)).step_by(4) {
-                self.s.mapy.hrana_h[(y0 >> 2) * s4 + (x >> 2)] = 2;
+                self.s.mapy.hrana_h[((y0 >> 2) - s4.1) * s4.0 + (x >> 2)] = 2;
             }
         }
     }
@@ -1300,7 +1312,7 @@ impl<'a> DekoderRezu<'a> {
         if self.h.odblokovanie_vypnute {
             return;
         }
-        let s4 = self.s.mapy.sirka4;
+        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
         let (n2, n4) = (n / 2, n / 4);
         let zvisle: &[usize] = match r {
             Rozdelenie::PNx2N | Rozdelenie::PNxN => &[n2],
@@ -1318,7 +1330,7 @@ impl<'a> DekoderRezu<'a> {
             let x = x0 + dx;
             if x.is_multiple_of(8) {
                 for y in (y0..y0 + n).step_by(4) {
-                    let i = (y >> 2) * s4 + (x >> 2);
+                    let i = ((y >> 2) - s4.1) * s4.0 + (x >> 2);
                     if self.s.mapy.hrana_v[i] == 0 {
                         self.s.mapy.hrana_v[i] = 1;
                     }
@@ -1329,7 +1341,7 @@ impl<'a> DekoderRezu<'a> {
             let y = y0 + dy;
             if y.is_multiple_of(8) {
                 for x in (x0..x0 + n).step_by(4) {
-                    let i = (y >> 2) * s4 + (x >> 2);
+                    let i = ((y >> 2) - s4.1) * s4.0 + (x >> 2);
                     if self.s.mapy.hrana_h[i] == 0 {
                         self.s.mapy.hrana_h[i] = 1;
                     }
@@ -1434,7 +1446,7 @@ impl<'a> DekoderRezu<'a> {
             self.predikcia_intra(0, x0, y0, log2, rezim_y);
         }
         if cbf_y {
-            let s4 = self.s.mapy.sirka4;
+            let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
             Self::vypln(&mut self.s.mapy.nenulove, s4, x0, y0, n, n, true);
             self.rezidua_a_rekonstrukcia(0, x0, y0, log2, ju, rezim_y)?;
         }
@@ -1488,7 +1500,7 @@ impl<'a> DekoderRezu<'a> {
                 let yy = yn - j as i32;
                 sus.dostupne[i + j] = d;
                 if d {
-                    sus.vzorky[i + j] = rov.data[yy as usize * rov.krok + xn as usize] as u16;
+                    sus.vzorky[i + j] = rov.vzorka(xn as usize, yy as usize) as u16;
                 }
             }
             i += jednotka;
@@ -1497,7 +1509,7 @@ impl<'a> DekoderRezu<'a> {
         let d = dost(x as i32 - 1, y as i32 - 1);
         sus.dostupne[2 * n] = d;
         if d {
-            sus.vzorky[2 * n] = rov.data[(y - 1) * rov.krok + x - 1] as u16;
+            sus.vzorky[2 * n] = rov.vzorka(x - 1, y - 1) as u16;
         }
         // horný riadok zľava doprava
         let yn = y as i32 - 1;
@@ -1508,7 +1520,7 @@ impl<'a> DekoderRezu<'a> {
             for j in 0..jednotka.min(2 * n - i) {
                 sus.dostupne[2 * n + 1 + i + j] = d;
                 if d {
-                    sus.vzorky[2 * n + 1 + i + j] = rov.data[yn as usize * rov.krok + x + i + j] as u16;
+                    sus.vzorky[2 * n + 1 + i + j] = rov.vzorka(x + i + j, yn as usize) as u16;
                 }
             }
             i += jednotka;
@@ -1518,7 +1530,7 @@ impl<'a> DekoderRezu<'a> {
         let rov = &mut self.s.obraz.roviny[c];
         let krok = rov.krok;
         let _m = etapy::meraj(Etapa::Intra);
-        intra::predikuj(&sus, log2, rezim, c == 0, hlbka, silne, &mut rov.data[y * krok + x..], krok);
+        intra::predikuj(&sus, log2, rezim, c == 0, hlbka, silne, rov.od(x, y), krok);
     }
 
     // -----------------------------------------------------------------------------------------------------
@@ -1577,14 +1589,7 @@ impl<'a> DekoderRezu<'a> {
         let rov = &mut self.s.obraz.roviny[c];
         let krok = rov.krok;
         let _m = etapy::meraj(Etapa::Transformacia);
-        transformacia::rekonstruuj(
-            &mut self.koef[..n * n],
-            max_x,
-            max_y,
-            &p,
-            &mut rov.data[y * krok + x..],
-            krok,
-        );
+        transformacia::rekonstruuj(&mut self.koef[..n * n], max_x, max_y, &p, rov.od(x, y), krok);
         for yy in 0..=max_y {
             self.koef[yy * n..yy * n + max_x + 1].fill(0);
         }

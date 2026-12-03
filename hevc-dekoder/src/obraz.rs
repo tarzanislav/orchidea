@@ -16,7 +16,9 @@ pub use super::Vzorka;
 /// Zarovnanie kroku riadka v prvkoch – riadky začínajú na hranici 32 bajtov (rýchle vektorové čítanie, NEON).
 const ZAROVNANIE: usize = 32;
 
-/// Rovina vzoriek: riadok `y` začína na `data[y * krok]`, platných je `sirka` vzoriek.
+/// Rovina vzoriek (aj len pás jej riadkov): riadok `y` (súradnica v celej rovine, `y0` ≤ y) začína na
+/// `data[(y − y0) * krok]`, platných je `sirka` vzoriek. Celá rovina má `y0` = 0; pás riadkov CTB (súbežné
+/// riadky, `hevc-riadky.md`) začína vyššie a `vyska` ostáva výška celej roviny (hranice pre predikciu).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rovina {
     pub data: Vec<Vzorka>,
@@ -24,31 +26,40 @@ pub struct Rovina {
     pub vyska: usize,
     /// vzdialenosť začiatkov riadkov v prvkoch (≥ `sirka`)
     pub krok: usize,
+    /// prvý uložený riadok (0 pre celú rovinu)
+    pub y0: usize,
 }
 
 impl Rovina {
     /// Nová rovina vyplnená hodnotou `hodnota`.
     pub fn nova(sirka: usize, vyska: usize, hodnota: Vzorka) -> Rovina {
         let krok = sirka.div_ceil(ZAROVNANIE) * ZAROVNANIE;
-        Rovina { data: vec![hodnota; krok * vyska], sirka, vyska, krok }
+        Rovina { data: vec![hodnota; krok * vyska], sirka, vyska, krok, y0: 0 }
+    }
+
+    /// Index vzorky (x, y) v `data`.
+    #[inline(always)]
+    pub fn i(&self, x: usize, y: usize) -> usize {
+        (y - self.y0) * self.krok + x
     }
 
     /// Vzorka na súradniciach (x, y) – bez kontroly hraníc nad rámec indexovania.
     #[inline]
     pub fn vzorka(&self, x: usize, y: usize) -> Vzorka {
-        self.data[y * self.krok + x]
+        self.data[self.i(x, y)]
     }
 
     /// Platné vzorky riadka `y`.
     #[inline]
     pub fn riadok(&self, y: usize) -> &[Vzorka] {
-        &self.data[y * self.krok..y * self.krok + self.sirka]
+        let i = self.i(0, y);
+        &self.data[i..i + self.sirka]
     }
 
     /// Rovina od bodu (x, y) po koniec – na zápis bloku (riadok i bloku je `[i * krok..]`).
     #[inline]
     pub fn od(&mut self, x: usize, y: usize) -> &mut [Vzorka] {
-        let i = y * self.krok + x;
+        let i = self.i(x, y);
         &mut self.data[i..]
     }
 }
@@ -85,7 +96,7 @@ impl Obraz {
 
     /// Prázdny obraz bez pamäte (zástupca pri presune rovín).
     pub fn prazdny() -> Obraz {
-        let r = || Rovina { data: Vec::new(), sirka: 0, vyska: 0, krok: 0 };
+        let r = || Rovina { data: Vec::new(), sirka: 0, vyska: 0, krok: 0, y0: 0 };
         Obraz { roviny: [r(), r(), r()], bitova_hlbka: 8, bitova_hlbka_farby: 8 }
     }
 
@@ -135,7 +146,7 @@ impl Zdroj for Rovina {
 
     #[inline]
     fn riadky(&self, y: usize, _h: usize) -> Option<(&[Vzorka], usize)> {
-        Some((&self.data[y * self.krok..], self.krok))
+        Some((&self.data[self.i(0, y)..], self.krok))
     }
 }
 

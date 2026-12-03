@@ -136,6 +136,8 @@ pub struct Okolie<'a> {
     /// pohyb po blokoch 4×4 aktuálneho obrazu (index `(y / 4) * sirka4 + x / 4`)
     pub mapa: &'a [PohybPu],
     pub sirka4: usize,
+    /// prvý riadok blokov 4×4 v `mapa` (ako `MapyFiltra::y4_0`)
+    pub y4_0: usize,
     /// dostupnosť v poradí z (6.4.1): (xCurr, yCurr, xNbY, yNbY)
     pub dostupny: &'a dyn Fn(i32, i32, i32, i32) -> bool,
     pub sirka: i32,
@@ -206,7 +208,7 @@ impl Okolie<'_> {
         if !dostupny {
             return None;
         }
-        let m = self.mapa[(y_nb as usize >> 2) * self.sirka4 + (x_nb as usize >> 2)];
+        let m = self.mapa[((y_nb as usize >> 2) - self.y4_0) * self.sirka4 + (x_nb as usize >> 2)];
         m.je_inter().then_some(m)
     }
 

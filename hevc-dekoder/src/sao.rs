@@ -206,7 +206,7 @@ fn dostupnost_ctb(info: &InfoObrazu, rx: usize, ry: usize) -> [[bool; 3]; 3] {
 fn ctb_ma_bez_filtra(mapy: &MapyFiltra, lx0: usize, ly0: usize, lx1: usize, ly1: usize) -> bool {
     let (bx0, bx1) = (lx0 >> 2, (lx1 - 1) >> 2);
     ((ly0 >> 2)..=((ly1 - 1) >> 2)).any(|by| {
-        let z = by * mapy.sirka4;
+        let z = mapy.riadok4(by);
         mapy.bez_filtra[z + bx0..=z + bx1].iter().any(|&b| b)
     })
 }
@@ -220,7 +220,7 @@ fn sao_ctb_zlozky(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb
         1 => {
             let t = TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka);
             for j in 0..h {
-                let z = (o.y0 + j) * vstup.krok + o.x0;
+                let z = vstup.i(o.x0, o.y0 + j);
                 pasmo_riadok(&mut ciel[j * krok..j * krok + w], &vstup.data[z..z + w], &t);
             }
         }
@@ -228,7 +228,7 @@ fn sao_ctb_zlozky(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb
         _ => {
             // SaoTypeIdx = 0: vzorky sa nemenia
             for j in 0..h {
-                let z = (o.y0 + j) * vstup.krok + o.x0;
+                let z = vstup.i(o.x0, o.y0 + j);
                 ciel[j * krok..j * krok + w].copy_from_slice(&vstup.data[z..z + w]);
             }
             return;
@@ -253,12 +253,12 @@ fn obnov_bez_filtra(
     for by in (o.y0 >> b)..=((o.y1 - 1) >> b) {
         let (ya, yb) = ((by << b).max(o.y0), ((by + 1) << b).min(o.y1));
         let (bx0, bx1) = (o.x0 >> b, (o.x1 - 1) >> b);
-        let zm = by * mapy.sirka4;
+        let zm = mapy.riadok4(by);
         for (bx, _) in (bx0..=bx1).zip(&mapy.bez_filtra[zm + bx0..=zm + bx1]).filter(|&(_, &bez)| bez) {
             let (xa, xb) = ((bx << b).max(o.x0), ((bx + 1) << b).min(o.x1));
             for y in ya..yb {
                 let d = (y - o.y0) * krok;
-                let z = y * vstup.krok;
+                let z = vstup.i(0, y);
                 ciel[d + xa - o.x0..d + xb - o.x0].copy_from_slice(&vstup.data[z + xa..z + xb]);
             }
         }
@@ -395,17 +395,16 @@ fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usiz
     let t = tabulka_hrany(u.posuny);
     let max = ((1i32 << u.bitova_hlbka) - 1) as i16;
     let [(ha, va), (hb, vb)] = SMERY[usize::from(u.trieda & 3)];
-    let kv = vstup.krok;
     // index stĺpca do `dost` pre dx = −1, 0, 1
     let sx = |dx: isize| (dx + 1) as usize;
     let (ya, yb) = (y as isize + va, y as isize + vb);
     let (pa, pb) = (poloha(ya, o.y0, o.y1), poloha(yb, o.y0, o.y1));
-    let zs = y * kv;
+    let zs = vstup.i(0, y);
     let cely = u.dost[pa][1] && u.dost[pb][1] && u.dost[pa][sx(ha)] && u.dost[pb][sx(hb)];
     if cely {
         // susedia na x0 − 1 a x1 existujú (dostupnosť zahŕňa okraj obrazu)
-        let za = (ya as usize * kv + o.x0).wrapping_add_signed(ha);
-        let zb = (yb as usize * kv + o.x0).wrapping_add_signed(hb);
+        let za = vstup.i(o.x0, ya as usize).wrapping_add_signed(ha);
+        let zb = vstup.i(o.x0, yb as usize).wrapping_add_signed(hb);
         hrana_riadok(riadok, &vstup.data[zs + o.x0..], &vstup.data[za..], &vstup.data[zb..], t, max);
         return;
     }
@@ -413,8 +412,8 @@ fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usiz
         let (xs, n) = (o.x0 + 1, w - 2);
         let vnutro = &mut riadok[1..1 + n];
         if u.dost[pa][1] && u.dost[pb][1] {
-            let za = (ya as usize * kv + xs).wrapping_add_signed(ha);
-            let zb = (yb as usize * kv + xs).wrapping_add_signed(hb);
+            let za = vstup.i(xs, ya as usize).wrapping_add_signed(ha);
+            let zb = vstup.i(xs, yb as usize).wrapping_add_signed(hb);
             hrana_riadok(vnutro, &vstup.data[zs + xs..], &vstup.data[za..], &vstup.data[zb..], t, max);
         } else {
             vnutro.copy_from_slice(&vstup.data[zs + xs..zs + xs + n]);
