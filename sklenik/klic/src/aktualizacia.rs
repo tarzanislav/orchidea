@@ -644,9 +644,20 @@ impl std::fmt::Display for Chyba {
     }
 }
 
-/// Posledná chyba sťahovania alebo zápisu (verzia, kedy) – tú istú verziu skúsi znova až po [`ZNOVA_PO_CHYBE`].
-static ZLYHANIE: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+/// Posledná chyba sťahovania alebo zápisu (verzia, kedy, o koľko znova) – tú istú verziu skúsi znova až po
+/// [`ZNOVA_PO_CHYBE`], po prechodnej chybe spojenia po [`ZNOVA_PO_SIETI`].
+static ZLYHANIE: std::sync::Mutex<Option<(String, Instant, Duration)>> = std::sync::Mutex::new(None);
 const ZNOVA_PO_CHYBE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// A (4. 12. 2026): server zberača sa práve reštartoval do novej verzie (3. 12. 22:28, 4. 12. 00:00 – „os error 11“
+/// u krabičiek, ktoré práve sťahovali) – stačí skúsiť o minútu.
+const ZNOVA_PO_SIETI: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Prechodná chyba spojenia so zberačom (server sa reštartuje, sieť sa práve budí) – nie chyba balíka ani karty.
+fn prechodna_chyba(e: &str) -> bool {
+    ["os error 11)", "os error 104)", "os error 110)", "os error 111)", "os error 113)"]
+        .iter()
+        .any(|k| e.contains(k))
+}
 
 /// Má sa krabička sama pýtať zberača na novú verziu? (po meraní, a nová verzia hneď po štarte)
 pub fn pytat_sa() -> bool {
@@ -671,10 +682,7 @@ pub fn ponuka(v: &str) {
     }
     // po chybe tú istú verziu skúsi znova až o 5 min (zberač ju ponúka pri každom spojení – X96 29. 11. 20:34:
     // hlásenie „skúsi sa znova o 5 min“ chodilo každú minútu)
-    if ZLYHANIE
-        .lock()
-        .is_ok_and(|z| z.as_ref().is_some_and(|(x, kedy)| x == v && kedy.elapsed() < ZNOVA_PO_CHYBE))
-    {
+    if ZLYHANIE.lock().is_ok_and(|z| z.as_ref().is_some_and(|(x, kedy, po)| x == v && kedy.elapsed() < *po)) {
         return;
     }
     if PRIPRAVENA.lock().is_ok_and(|p| p.as_deref() == Some(v))
@@ -725,11 +733,14 @@ pub fn ponuka(v: &str) {
                 ));
             }
             Err(e) => {
+                let e = e.to_string();
+                let (po, kedy) =
+                    if prechodna_chyba(&e) { (ZNOVA_PO_SIETI, "o 1 min") } else { (ZNOVA_PO_CHYBE, "o 5 min") };
                 if let Ok(mut z) = ZLYHANIE.lock() {
-                    *z = Some((v.clone(), Instant::now()));
+                    *z = Some((v.clone(), Instant::now(), po));
                 }
-                hlas(&format!("aktualizácia (R264): verzia {v} – {e} (skúsi sa znova o 5 min)"));
-                crate::zber::hlasenie(&format!("aktualizácia {v} zlyhala: {e} (skúsi sa znova o 5 min)"));
+                hlas(&format!("aktualizácia (R264): verzia {v} – {e} (skúsi sa znova {kedy})"));
+                crate::zber::hlasenie(&format!("aktualizácia {v} zlyhala: {e} (skúsi sa znova {kedy})"));
             }
         }
     });
@@ -1059,6 +1070,15 @@ mod skusky {
 
     /// A 3. 12. 2026 (03 – plná karta): zlyhaný zápis ani nedostatok miesta nenechajú na karte napoly zapísanú
     /// verziu; nepoužívané verzie (aj zvyšky starších chýb) sa zmažú ešte pred zápisom.
+    #[test]
+    fn prechodne_chyby_spojenia() {
+        assert!(prechodna_chyba("odpoveď: Resource temporarily unavailable (os error 11)"));
+        assert!(prechodna_chyba("spojenie: Connection refused (os error 111)"));
+        assert!(!prechodna_chyba("zápis na kartu (x): Input/output error (os error 5)"));
+        assert!(!prechodna_chyba("balík klic-arm 1 nie je pre túto krabičku"));
+        assert!(!prechodna_chyba("chyba (os error 1100)"));
+    }
+
     #[test]
     fn plna_karta_ostane_upratana() {
         let karta = docasny("karta-plna");
