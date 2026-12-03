@@ -594,7 +594,8 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         }
         None => StavObrazu::novy(g, u.ciel.poc),
     };
-    (stav.obraz.bitova_hlbka, stav.obraz.bitova_hlbka_farby) = (u.sps.bity_jasu, u.sps.bity_farby);
+    // pásy po riadkoch CTB (claude/hevc-riadky.md); dlaždice menia poradie CTB – jeden pás na celý obraz
+    stav.zacni(u.pps.dlazdice.is_none(), (u.sps.bity_jasu, u.sps.bity_farby));
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;

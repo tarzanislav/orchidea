@@ -64,6 +64,46 @@ impl Rovina {
     }
 }
 
+/// Riadky roviny z dvoch susedných pásov pracovného obrazu (`hevc-riadky.md`): riadok `y` < `dolny.y0` je
+/// v páse `horny`, ostatné v `dolny`. Celá rovina (jeden pás) je `horny` = `dolny`.
+#[derive(Debug, Clone, Copy)]
+pub struct DvaPasy<'a> {
+    pub horny: &'a Rovina,
+    pub dolny: &'a Rovina,
+}
+
+impl<'a> DvaPasy<'a> {
+    /// Jeden pás (celá rovina alebo posledný pás obrazu).
+    pub fn jeden(r: &'a Rovina) -> DvaPasy<'a> {
+        DvaPasy { horny: r, dolny: r }
+    }
+
+    /// Pás s riadkom `y`.
+    #[inline(always)]
+    pub fn rovina(&self, y: usize) -> &'a Rovina {
+        if y < self.dolny.y0 { self.horny } else { self.dolny }
+    }
+
+    /// Platné vzorky riadka `y`.
+    #[inline(always)]
+    pub fn riadok(&self, y: usize) -> &'a [Vzorka] {
+        self.rovina(y).riadok(y)
+    }
+
+    #[inline(always)]
+    pub fn vzorka(&self, x: usize, y: usize) -> Vzorka {
+        self.rovina(y).vzorka(x, y)
+    }
+
+    pub fn sirka(&self) -> usize {
+        self.dolny.sirka
+    }
+
+    pub fn vyska(&self) -> usize {
+        self.dolny.vyska
+    }
+}
+
 /// Dekódovaný obraz 4:2:0: roviny Y, Cb, Cr.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Obraz {
@@ -284,13 +324,14 @@ impl ObrazPasov {
         let mut p = ObrazPasov::novy(o.sirka(), o.vyska(), v);
         (p.bitova_hlbka, p.bitova_hlbka_farby) = (o.bitova_hlbka, o.bitova_hlbka_farby);
         for c in 0..3 {
-            p.zverejni_z(c, 0, &o.roviny[c]);
+            p.zverejni_z(c, 0, DvaPasy::jeden(&o.roviny[c]));
         }
         p
     }
 
-    /// Zverejní pás `i` roviny `c` skopírovaním z rovnako veľkej súvislej roviny `zdroj`.
-    pub fn zverejni_z(&self, c: usize, i: usize, zdroj: &Rovina) {
+    /// Zverejní pás `i` roviny `c` skopírovaním riadkov z rovnako širokej roviny `zdroj` (aj z dvoch pásov
+    /// pracovného obrazu).
+    pub fn zverejni_z(&self, c: usize, i: usize, zdroj: DvaPasy<'_>) {
         let r = &self.roviny[c];
         if i >= r.pocet_pasov() {
             return;
@@ -354,7 +395,7 @@ mod testy {
         assert_eq!(p.roviny[1].riadky_pasu(2), 16..20);
         let (jas, ostatne) = (&p.roviny[0], &o.roviny[0]);
         for i in 0..3 {
-            p.zverejni_z(0, i, ostatne);
+            p.zverejni_z(0, i, DvaPasy::jeden(ostatne));
         }
         assert!(!p.je_hotovy());
         for y in 0..40 {

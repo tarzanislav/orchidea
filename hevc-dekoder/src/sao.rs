@@ -10,7 +10,7 @@
 //! s SaoTypeIdx = 0 sa len skopíruje po riadkoch. Vzorky blokov `bez_filtra` sa na konci vrátia na vstupnú
 //! hodnotu (len ak ich CTB nejaké má).
 
-use super::obraz::{Obraz, Rovina, Vzorka};
+use super::obraz::{DvaPasy, Obraz, Vzorka};
 use crate::filtre::{InfoObrazu, MapyFiltra};
 
 /// Parametre SAO jedného CTB pre zložky Y, Cb, Cr (už po zlúčení s ľavým či horným CTB).
@@ -51,8 +51,10 @@ pub fn sao(vstup: &Obraz, vystup: &mut Obraz, ctb: &[SaoCtb], mapy: &MapyFiltra,
         CielSao { data: &mut b.data, krok: b.krok, od_riadka: 0 },
         CielSao { data: &mut c.data, krok: c.krok, od_riadka: 0 },
     ];
+    let pasy = std::array::from_fn(|c| DvaPasy::jeden(&vstup.roviny[c]));
+    let hlbky = (vstup.bitova_hlbka, vstup.bitova_hlbka_farby);
     for ry in 0..info.vyska_ctb {
-        sao_riadok(vstup, &mut ciele, ctb, mapy, info, ry);
+        sao_riadok(&pasy, hlbky, &mut ciele, ctb, mapy, info, ry);
     }
 }
 
@@ -66,9 +68,11 @@ pub struct CielSao<'a> {
 }
 
 /// SAO jedného riadka CTB `ry` (ako [`sao`]) – zapíše každú vzorku tohto riadka CTB všetkých troch zložiek do
-/// `ciele`. Potrebuje odblokované vzorky riadka CTB a susedných riadkov vzoriek nad ním a pod ním.
+/// `ciele`. Potrebuje odblokované vzorky riadka CTB a susedných riadkov vzoriek nad ním a pod ním (`vstup` po
+/// zložkách, aj z dvoch pásov pracovného obrazu); `hlbky` = BitDepthY, BitDepthC.
 pub fn sao_riadok(
-    vstup: &Obraz,
+    vstup: &[DvaPasy<'_>; 3],
+    hlbky: (u32, u32),
     ciele: &mut [CielSao<'_>; 3],
     ctb: &[SaoCtb],
     mapy: &MapyFiltra,
@@ -76,19 +80,20 @@ pub fn sao_riadok(
     ry: usize,
 ) {
     for rx in 0..info.sirka_ctb {
-        let ulohy = ulohy_ctb(vstup, ctb, mapy, info, rx, ry);
+        let ulohy = ulohy_ctb(vstup, hlbky, ctb, mapy, info, rx, ry);
         for (c, (ciel, u)) in ciele.iter_mut().zip(&ulohy).enumerate() {
             let Some(u) = u else { continue };
             let krok = ciel.krok;
             let od = (u.oblast.y0 - ciel.od_riadka) * krok + u.oblast.x0;
-            sao_ctb_zlozky(&vstup.roviny[c], &mut ciel.data[od..], krok, u);
+            sao_ctb_zlozky(&vstup[c], &mut ciel.data[od..], krok, u);
         }
     }
 }
 
 /// Úlohy SAO jedného CTB (rx, ry) pre zložky 0 … 2 (None, ak CTB v zložke nemá vzorky).
 fn ulohy_ctb<'a>(
-    vstup: &Obraz,
+    vstup: &[DvaPasy<'_>; 3],
+    hlbky: (u32, u32),
     ctb: &[SaoCtb],
     mapy: &'a MapyFiltra,
     info: &InfoObrazu,
@@ -96,7 +101,7 @@ fn ulohy_ctb<'a>(
     ry: usize,
 ) -> [Option<UlohaCtb<'a>>; 3] {
     let velkost = 1usize << info.log2_ctb;
-    let (sirka_y, vyska_y) = (vstup.sirka(), vstup.vyska());
+    let (sirka_y, vyska_y) = (vstup[0].sirka(), vstup[0].vyska());
     let p = &ctb[ry * info.sirka_ctb + rx];
     // dostupnosť susedných CTB podľa rezov a dlaždíc – len ak ju niektorá zložka potrebuje
     let dost_ctb = if p.typ.contains(&2) { dostupnost_ctb(info, rx, ry) } else { [[false; 3]; 3] };
@@ -110,7 +115,7 @@ fn ulohy_ctb<'a>(
     std::array::from_fn(|c| {
         // 4:2:0: CTB farby má polovičné rozmery (nCtbSw = CtbSizeY / SubWidthC)
         let podvz = u32::from(c > 0);
-        let rovina = &vstup.roviny[c];
+        let rovina = vstup[c].dolny;
         let vel = velkost >> podvz;
         let (x0, y0) = (rx * vel, ry * vel);
         let o = Oblast { x0, y0, x1: (x0 + vel).min(rovina.sirka), y1: (y0 + vel).min(rovina.vyska) };
@@ -134,7 +139,7 @@ fn ulohy_ctb<'a>(
             pasmo: p.pasmo[c],
             trieda: p.trieda[c],
             dost,
-            bitova_hlbka: if c == 0 { vstup.bitova_hlbka } else { vstup.bitova_hlbka_farby },
+            bitova_hlbka: if c == 0 { hlbky.0 } else { hlbky.1 },
             bez_filtra: if bez { Some((mapy, 2 - podvz)) } else { None },
         })
     })
@@ -213,23 +218,21 @@ fn ctb_ma_bez_filtra(mapy: &MapyFiltra, lx0: usize, ly0: usize, lx1: usize, ly1:
 
 /// SAO jedného CTB jednej zložky (8.7.3.2). `ciel` začína vzorkou (x0, y0) oblasti, riadok `j` oblasti je na
 /// `ciel[j * krok ..]`; zapíše sa každá vzorka oblasti.
-fn sao_ctb_zlozky(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
+fn sao_ctb_zlozky(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
     let o = u.oblast;
     let (w, h) = (o.x1 - o.x0, o.y1 - o.y0);
     match u.typ {
         1 => {
             let t = TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka);
             for j in 0..h {
-                let z = vstup.i(o.x0, o.y0 + j);
-                pasmo_riadok(&mut ciel[j * krok..j * krok + w], &vstup.data[z..z + w], &t);
+                pasmo_riadok(&mut ciel[j * krok..j * krok + w], &vstup.riadok(o.y0 + j)[o.x0..o.x0 + w], &t);
             }
         }
         2 => hrana_ctb(vstup, ciel, krok, u),
         _ => {
             // SaoTypeIdx = 0: vzorky sa nemenia
             for j in 0..h {
-                let z = vstup.i(o.x0, o.y0 + j);
-                ciel[j * krok..j * krok + w].copy_from_slice(&vstup.data[z..z + w]);
+                ciel[j * krok..j * krok + w].copy_from_slice(&vstup.riadok(o.y0 + j)[o.x0..o.x0 + w]);
             }
             return;
         }
@@ -242,7 +245,7 @@ fn sao_ctb_zlozky(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb
 /// Bloky s pcm_loop_filter_disabled_flag a pcm_flag alebo s cu_transquant_bypass_flag sa nemenia (8.7.3.2):
 /// ich vzorky sa vrátia na vstupnú hodnotu. Vzorka farby (x, y) patrí bloku jasu so vzorkou (2x, 2y).
 fn obnov_bez_filtra(
-    vstup: &Rovina,
+    vstup: &DvaPasy,
     ciel: &mut [Vzorka],
     krok: usize,
     o: Oblast,
@@ -258,8 +261,7 @@ fn obnov_bez_filtra(
             let (xa, xb) = ((bx << b).max(o.x0), ((bx + 1) << b).min(o.x1));
             for y in ya..yb {
                 let d = (y - o.y0) * krok;
-                let z = vstup.i(0, y);
-                ciel[d + xa - o.x0..d + xb - o.x0].copy_from_slice(&vstup.data[z + xa..z + xb]);
+                ciel[d + xa - o.x0..d + xb - o.x0].copy_from_slice(&vstup.riadok(y)[xa..xb]);
             }
         }
     }
@@ -360,7 +362,7 @@ fn poloha(v: isize, od: usize, po: usize) -> usize {
 /// Hranový posun jednej vzorky okraja CTB s kontrolou dostupnosti oboch susedov (8.7.3.2): ak sused leží
 /// v nedostupnom CTB alebo mimo obrazu, vzorka sa nemení.
 #[inline]
-fn hrana_okraj(vstup: &Rovina, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], max: i16) -> Vzorka {
+fn hrana_okraj(vstup: &DvaPasy, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], max: i16) -> Vzorka {
     let o = u.oblast;
     let c = vstup.vzorka(x, y);
     let mut s = [c; 2];
@@ -379,7 +381,7 @@ fn hrana_okraj(vstup: &Rovina, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], ma
 /// Pre každý riadok: ak sú všetky CTB, do ktorých siahajú susedia riadka, dostupné, celý riadok ide naraz
 /// ([`hrana_riadok`]). Inak vnútorné stĺpce (susedia len v CTB nad, v ňom alebo pod ním) naraz alebo kópiou
 /// a dva okrajové stĺpce po jednej vzorke ([`hrana_okraj`]).
-fn hrana_ctb(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
+fn hrana_ctb(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
     let o = u.oblast;
     let (w, h) = (o.x1 - o.x0, o.y1 - o.y0);
     for j in 0..h {
@@ -389,7 +391,7 @@ fn hrana_ctb(vstup: &Rovina, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
 
 /// Hranový posun riadka `y` (súradnica roviny) jedného CTB do `riadok` (šírka CTB) – pozri [`hrana_ctb`].
 #[inline]
-fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
+fn hrana_ctb_riadok(vstup: &DvaPasy, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
     let o = u.oblast;
     let w = o.x1 - o.x0;
     let t = tabulka_hrany(u.posuny);
@@ -399,24 +401,24 @@ fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usiz
     let sx = |dx: isize| (dx + 1) as usize;
     let (ya, yb) = (y as isize + va, y as isize + vb);
     let (pa, pb) = (poloha(ya, o.y0, o.y1), poloha(yb, o.y0, o.y1));
-    let zs = vstup.i(0, y);
+    let zs = vstup.riadok(y);
     let cely = u.dost[pa][1] && u.dost[pb][1] && u.dost[pa][sx(ha)] && u.dost[pb][sx(hb)];
     if cely {
         // susedia na x0 − 1 a x1 existujú (dostupnosť zahŕňa okraj obrazu)
-        let za = vstup.i(o.x0, ya as usize).wrapping_add_signed(ha);
-        let zb = vstup.i(o.x0, yb as usize).wrapping_add_signed(hb);
-        hrana_riadok(riadok, &vstup.data[zs + o.x0..], &vstup.data[za..], &vstup.data[zb..], t, max);
+        let za = &vstup.riadok(ya as usize)[o.x0.wrapping_add_signed(ha)..];
+        let zb = &vstup.riadok(yb as usize)[o.x0.wrapping_add_signed(hb)..];
+        hrana_riadok(riadok, &zs[o.x0..], za, zb, t, max);
         return;
     }
     if w > 2 {
         let (xs, n) = (o.x0 + 1, w - 2);
         let vnutro = &mut riadok[1..1 + n];
         if u.dost[pa][1] && u.dost[pb][1] {
-            let za = vstup.i(xs, ya as usize).wrapping_add_signed(ha);
-            let zb = vstup.i(xs, yb as usize).wrapping_add_signed(hb);
-            hrana_riadok(vnutro, &vstup.data[zs + xs..], &vstup.data[za..], &vstup.data[zb..], t, max);
+            let za = &vstup.riadok(ya as usize)[xs.wrapping_add_signed(ha)..];
+            let zb = &vstup.riadok(yb as usize)[xs.wrapping_add_signed(hb)..];
+            hrana_riadok(vnutro, &zs[xs..], za, zb, t, max);
         } else {
-            vnutro.copy_from_slice(&vstup.data[zs + xs..zs + xs + n]);
+            vnutro.copy_from_slice(&zs[xs..xs + n]);
         }
     }
     riadok[0] = hrana_okraj(vstup, o.x0, y, u, t, max);
@@ -427,6 +429,7 @@ fn hrana_ctb_riadok(vstup: &Rovina, riadok: &mut [Vzorka], u: &UlohaCtb, y: usiz
 
 #[cfg(test)]
 mod testy {
+    use super::super::obraz::Rovina;
     use super::*;
     use crate::filtre::RezFiltra;
     use orchidea_jadro::nahoda::Nahoda;

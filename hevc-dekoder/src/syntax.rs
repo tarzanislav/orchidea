@@ -4,7 +4,7 @@
 
 use super::interpolacia::{self, Vahy};
 use super::intra::{self, Susedia};
-use super::obraz::{Obraz, ObrazPasov, RovinaPasov, Vzorka};
+use super::obraz::{DvaPasy, Obraz, ObrazPasov, Rovina, RovinaPasov, Vzorka};
 use super::odblokovanie;
 use super::sao::{self, CielSao, SaoCtb};
 use super::transformacia::{self, FaktorySkalovania, ParametreTb};
@@ -66,21 +66,117 @@ impl DekodovanyObraz {
     }
 }
 
-/// Stav rozpracovaného obrazu.
+/// Pás pracovného obrazu (`claude/hevc-riadky.md`): riadky CTB `ra … rb − 1` a nad nimi **okraj** 4 riadkov
+/// jasu (2 farby) a 1 riadka blokov 4 × 4 – kópia spodku riadka CTB `ra − 1`. Pri dlaždiciach jeden pás na celý
+/// obraz (bez okraja). Hranica pásov r·CTB − 4 nekríži okno žiadnej vodorovnej hrany odblokovania (8k − 4 …
+/// 8k + 3), preto odblokovanie úseku riadka CTB aj čítanie riadka nad pre predikciu ostanú v jednom páse.
 #[derive(Debug, Clone)]
-pub struct StavObrazu {
+pub struct Pas {
+    /// riadky CTB pásu
+    pub ra: usize,
+    pub rb: usize,
+    /// vzorky (roviny s `y0` = začiatok okraja, `vyska` = výška celej roviny)
     pub obraz: Obraz,
+    /// mapy filtrov a dekódovania po blokoch 4 × 4 (`mapy.y4_0` = riadok okraja); po blokoch 4×4: CtDepth,
+    /// cu_skip_flag, IntraPredModeY, pcm_flag, pohyb PU
     pub mapy: MapyFiltra,
-    pub info: InfoObrazu,
-    pub sao: Vec<SaoCtb>,
-    /// SliceAddrRs každého CTB (u32::MAX = ešte nedekódovaný)
-    pub adresa_rezu: Vec<u32>,
-    /// po blokoch 4×4: CtDepth, cu_skip_flag, IntraPredModeY, pcm_flag
     pub hlbka: Vec<u8>,
     pub skip: Vec<bool>,
     pub rezim_y: Vec<u8>,
     pub pcm: Vec<bool>,
     pub pohyb: Vec<PohybPu>,
+}
+
+impl Pas {
+    /// Prázdny pás (pamäť sa pridelí v [`Pas::priprav`]).
+    fn prazdny(g: &Geometria) -> Pas {
+        let mut mapy = MapyFiltra::nove(0, 0);
+        (mapy.sirka4, mapy.vyska4) = (g.sirka.div_ceil(4), g.vyska.div_ceil(4));
+        Pas {
+            ra: 0,
+            rb: 0,
+            obraz: Obraz::prazdny(),
+            mapy,
+            hlbka: Vec::new(),
+            skip: Vec::new(),
+            rezim_y: Vec::new(),
+            pcm: Vec::new(),
+            pohyb: Vec::new(),
+        }
+    }
+
+    /// Pripraví pás pre riadky CTB `ra … rb − 1` obrazu `g` (pamäť sa použije znova, ak stačí): roviny a mapy
+    /// s okrajom (ak `ra` > 0), vynulované mapy, ktoré dekódovanie nevyplní celé (hrany, nenulové koeficienty).
+    fn priprav(&mut self, g: &Geometria, ra: usize, rb: usize, (hlbka, hlbka_farby): (u32, u32)) {
+        let ctb = 1usize << g.log2_ctb;
+        (self.ra, self.rb) = (ra, rb);
+        let okraj = if ra > 0 { 4 } else { 0 };
+        let roviny =
+            [(g.sirka, g.vyska, 1usize), (g.sirka / 2, g.vyska / 2, 2), (g.sirka / 2, g.vyska / 2, 2)];
+        for (r, (sirka, vyska, delenie)) in self.obraz.roviny.iter_mut().zip(roviny) {
+            let y0 = (ra * ctb - okraj) / delenie;
+            let y1 = (rb * ctb / delenie).min(vyska);
+            let krok = Rovina::nova(sirka, 0, 0).krok;
+            (r.sirka, r.vyska, r.krok, r.y0) = (sirka, vyska, krok, y0);
+            r.data.resize(krok * (y1 - y0), 0);
+        }
+        (self.obraz.bitova_hlbka, self.obraz.bitova_hlbka_farby) = (hlbka, hlbka_farby);
+        let m = &mut self.mapy;
+        (m.sirka4, m.vyska4) = (g.sirka.div_ceil(4), g.vyska.div_ceil(4));
+        m.y4_0 = (ra * ctb - okraj) / 4;
+        let n = m.sirka4 * ((rb * ctb / 4).min(m.vyska4) - m.y4_0);
+        m.hrana_v.clear();
+        m.hrana_v.resize(n, 0);
+        m.hrana_h.clear();
+        m.hrana_h.resize(n, 0);
+        m.nenulove.clear();
+        m.nenulove.resize(n, false);
+        m.intra.resize(n, false);
+        m.pohyb.resize(n, PohybBloku::default());
+        m.qp.resize(n, 0);
+        m.bez_filtra.resize(n, false);
+        self.hlbka.resize(n, 0);
+        self.skip.resize(n, false);
+        self.rezim_y.resize(n, 1);
+        self.pcm.resize(n, false);
+        self.pohyb.resize(n, PohybPu::ZIADNY);
+    }
+
+    /// Okraj pásu (riadky nad `ra`·CTB) skopíruje zo spodku pásu `horny` (riadok CTB `ra` − 1) – vzorky ešte pred
+    /// odblokovaním (úsek pásu `horny` ich nemení) a všetky mapy bloku 4 × 4 nad pásom.
+    fn okraj_z(&mut self, horny: &Pas) {
+        for (r, h) in self.obraz.roviny.iter_mut().zip(&horny.obraz.roviny) {
+            let n = r.i(0, h.y0 + h.data.len() / h.krok) - r.i(0, r.y0);
+            let z = h.i(0, r.y0);
+            r.data[..n].copy_from_slice(&h.data[z..z + n]);
+        }
+        let (m, hm) = (&mut self.mapy, &horny.mapy);
+        let n = m.riadok4(m.y4_0 + 1);
+        let z = hm.riadok4(m.y4_0);
+        m.hrana_v[..n].copy_from_slice(&hm.hrana_v[z..z + n]);
+        m.hrana_h[..n].copy_from_slice(&hm.hrana_h[z..z + n]);
+        m.intra[..n].copy_from_slice(&hm.intra[z..z + n]);
+        m.nenulove[..n].copy_from_slice(&hm.nenulove[z..z + n]);
+        m.pohyb[..n].copy_from_slice(&hm.pohyb[z..z + n]);
+        m.qp[..n].copy_from_slice(&hm.qp[z..z + n]);
+        m.bez_filtra[..n].copy_from_slice(&hm.bez_filtra[z..z + n]);
+        self.hlbka[..n].copy_from_slice(&horny.hlbka[z..z + n]);
+        self.skip[..n].copy_from_slice(&horny.skip[z..z + n]);
+        self.rezim_y[..n].copy_from_slice(&horny.rezim_y[z..z + n]);
+        self.pcm[..n].copy_from_slice(&horny.pcm[z..z + n]);
+        self.pohyb[..n].copy_from_slice(&horny.pohyb[z..z + n]);
+    }
+}
+
+/// Stav rozpracovaného obrazu.
+#[derive(Debug, Clone)]
+pub struct StavObrazu {
+    /// pás, ktorý sa práve dekóduje (riadok CTB, pri dlaždiciach celý obraz)
+    pub pas: Pas,
+    pub info: InfoObrazu,
+    pub sao: Vec<SaoCtb>,
+    /// SliceAddrRs každého CTB (u32::MAX = ešte nedekódovaný)
+    pub adresa_rezu: Vec<u32>,
     pub kol: PoleKol,
     /// kontexty uložené po 2. CTB riadka (WPP) a na konci segmentu (závislé segmenty)
     pub ulozene_wpp: Option<Kontexty>,
@@ -96,6 +192,13 @@ pub struct StavObrazu {
     odblokovanych: usize,
     zverejnenych: usize,
     pohyb_zverejnenych: usize,
+    /// pásy po riadkoch CTB (bez dlaždíc), inak jeden pás na celý obraz
+    po_riadkoch: bool,
+    /// hotové pásy riadkov CTB pred zverejnením (index = riadok CTB) a voľné pásy na ďalšie použitie
+    hotove: Vec<Option<Pas>>,
+    zasoba: Vec<Pas>,
+    geometria: Geometria,
+    hlbky: (u32, u32),
 }
 
 impl StavObrazu {
@@ -107,9 +210,6 @@ impl StavObrazu {
         if self.info.sirka != g.sirka || self.info.vyska != g.vyska || self.adresa_rezu.len() != n_ctb {
             return false;
         }
-        self.mapy.hrana_v.fill(0);
-        self.mapy.hrana_h.fill(0);
-        self.mapy.nenulove.fill(false);
         self.adresa_rezu.fill(u32::MAX);
         self.sao.fill(SaoCtb::default());
         self.info.log2_ctb = g.log2_ctb;
@@ -131,16 +231,19 @@ impl StavObrazu {
         self.hotove_v_riadku.clear();
         self.hotove_v_riadku.resize(g.vyska_ctb, 0);
         (self.celych_riadkov, self.odblokovanych, self.zverejnenych, self.pohyb_zverejnenych) = (0, 0, 0, 0);
+        for p in self.hotove.iter_mut().filter_map(Option::take) {
+            self.zasoba.push(p);
+        }
+        self.hotove.resize_with(g.vyska_ctb, || None);
+        self.geometria.clone_from(g);
         true
     }
 
     pub fn novy(g: &Geometria, poc: i32) -> StavObrazu {
-        let mapy = MapyFiltra::nove(g.sirka, g.vyska);
-        let n4 = mapy.sirka4 * mapy.vyska4;
         let (s16, v16) = (g.sirka.div_ceil(16), g.vyska.div_ceil(16));
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
         StavObrazu {
-            obraz: Obraz::novy(g.sirka, g.vyska),
+            pas: Pas::prazdny(g),
             info: InfoObrazu {
                 sirka: g.sirka,
                 vyska: g.vyska,
@@ -153,14 +256,8 @@ impl StavObrazu {
                 bitova_hlbka: 8,
                 ..Default::default()
             },
-            mapy,
             sao: vec![SaoCtb::default(); n_ctb],
             adresa_rezu: vec![u32::MAX; n_ctb],
-            hlbka: vec![0; n4],
-            skip: vec![false; n4],
-            rezim_y: vec![1; n4],
-            pcm: vec![false; n4],
-            pohyb: vec![PohybPu::ZIADNY; n4],
             kol: PoleKol { sirka16: s16, vyska16: v16, bloky: vec![PohybKol::default(); s16 * v16], poc },
             ulozene_wpp: None,
             ulozene_ds: None,
@@ -171,6 +268,40 @@ impl StavObrazu {
             odblokovanych: 0,
             zverejnenych: 0,
             pohyb_zverejnenych: 0,
+            po_riadkoch: false,
+            hotove: (0..g.vyska_ctb).map(|_| None).collect(),
+            zasoba: Vec::new(),
+            geometria: g.clone(),
+            hlbky: (8, 8),
+        }
+    }
+
+    /// Začiatok dekódovania obrazu s bitovými hĺbkami `hlbky`: pás prvého riadka CTB (`po_riadkoch`, obraz bez
+    /// dlaždíc), inak jeden pás na celý obraz.
+    pub fn zacni(&mut self, po_riadkoch: bool, hlbky: (u32, u32)) {
+        (self.po_riadkoch, self.hlbky) = (po_riadkoch, hlbky);
+        let rb = if po_riadkoch { 1 } else { self.info.vyska_ctb };
+        self.pas.priprav(&self.geometria, 0, rb, hlbky);
+    }
+
+    /// Pás s riadkom CTB `r` (aktuálny alebo hotový; po chybe v toku nemusí byť).
+    fn pas_riadka(&self, r: usize) -> Option<&Pas> {
+        if !self.po_riadkoch || r == self.pas.ra { Some(&self.pas) } else { self.hotove.get(r)?.as_ref() }
+    }
+
+    /// Pred CTB v riadku `r`: ak sa dekódujú pásy po riadkoch a aktuálny pás je iného riadka, ide medzi hotové
+    /// a nový pás riadka `r` dostane okraj z pásu riadka `r − 1` (ak je – po chybe v toku môže chýbať).
+    pub fn na_riadok(&mut self, r: usize) {
+        if !self.po_riadkoch || r == self.pas.ra || r >= self.info.vyska_ctb {
+            return;
+        }
+        let mut novy = self.zasoba.pop().unwrap_or_else(|| Pas::prazdny(&self.geometria));
+        novy.priprav(&self.geometria, r, r + 1, self.hlbky);
+        let stary = std::mem::replace(&mut self.pas, novy);
+        let ra = stary.ra;
+        self.hotove[ra] = Some(stary);
+        if let Some(horny) = r.checked_sub(1).and_then(|h| self.hotove[h].as_ref()) {
+            self.pas.okraj_z(horny);
         }
     }
 
@@ -205,36 +336,60 @@ impl StavObrazu {
             ciel.kol.zverejni_z(self.pohyb_zverejnenych, &self.kol);
             self.pohyb_zverejnenych += 1;
         }
-        // Odblokovanie po úsekoch posunutých o 8 riadkov hore: úsek u sú riadky u·CTB − 8 … (u + 1)·CTB − 9 (prvý
-        // od 0, posledný po koniec obrazu). Úsek u stačí rekonštrukcia riadka CTB u – spodných 8 riadkov vzoriek
-        // ostáva nefiltrovaných, takže vnútrosnímková predikcia riadka u + 1 (číta riadok (u + 1)·CTB − 1) ich vidí
-        // pred filtrom. Hranice sú na mriežke 8, preto je výsledok rovnaký ako pre celý obraz (odblokuj_pas).
+        // Odblokovanie po úsekoch posunutých o 4 riadky hore: úsek u sú riadky u·CTB − 4 … (u + 1)·CTB − 5 (prvý
+        // od 0, posledný po koniec obrazu) – celý v páse riadka u (`Pas`). Úsek u stačí rekonštrukcia riadka CTB
+        // u – spodné 4 riadky vzoriek ostávajú nefiltrované, takže vnútrosnímková predikcia riadka u + 1 (číta
+        // riadok (u + 1)·CTB − 1) ich vidí pred filtrom. Okno vodorovnej hrany (8k − 4 … 8k + 3) hranicu úsekov
+        // nekríži, preto je výsledok rovnaký ako pre celý obraz (odblokuj_pas).
         let ctb = 1usize << self.info.log2_ctb;
         let odblokovat = if koniec { vyska_ctb } else { n };
         while self.odblokovanych < odblokovat {
             let u = self.odblokovanych;
-            let y0 = (u * ctb).saturating_sub(8);
-            let y1 = if u + 1 == vyska_ctb { self.info.vyska } else { (u + 1) * ctb - 8 };
+            let y0 = (u * ctb).saturating_sub(4);
+            let y1 = if u + 1 == vyska_ctb { self.info.vyska } else { (u + 1) * ctb - 4 };
             let _m = etapy::meraj(Etapa::Odblokovanie);
-            odblokovanie::odblokuj_pas(&mut self.obraz, &self.mapy, &self.info, y0, y1);
+            let pas = if !self.po_riadkoch || u == self.pas.ra {
+                Some(&mut self.pas)
+            } else {
+                self.hotove.get_mut(u).and_then(Option::as_mut)
+            };
+            if let Some(p) = pas {
+                odblokovanie::odblokuj_pas(&mut p.obraz, &p.mapy, &self.info, y0, y1);
+            }
             self.odblokovanych += 1;
         }
         // SAO riadka CTB r číta odblokované vzorky o riadok nad ním a pod ním: treba úseky do r + 1
         // (teda rekonštrukciu riadka CTB r + 1)
         let zverejnit = if koniec { vyska_ctb } else { self.odblokovanych.saturating_sub(1) };
         while self.zverejnenych < zverejnit {
-            self.zverejni_riadok(&ciel.obraz, self.zverejnenych);
+            let r = self.zverejnenych;
+            self.zverejni_riadok(&ciel.obraz, r);
             self.zverejnenych += 1;
+            // pás riadka r už nikto nečíta (SAO riadka r − 1 je hotové)
+            if self.po_riadkoch
+                && r != self.pas.ra
+                && let Some(p) = self.hotove[r].take()
+            {
+                self.zasoba.push(p);
+            }
         }
     }
 
     /// SAO riadka CTB `r` priamo do nového pásu zverejňovaného obrazu (bez SAO len kópia odblokovaných vzoriek).
+    /// Odblokované vzorky sú v páse riadka r a spodné 4 riadky (+ riadok pod) v okraji pásu riadka r + 1.
     fn zverejni_riadok(&self, ciel: &ObrazPasov, r: usize) {
         let s = self.info.sirka_ctb;
-        if !self.sao[r * s..(r + 1) * s].iter().any(|p| p.typ != [0; 3]) {
+        let Some(pas_r) = self.pas_riadka(r) else { return };
+        let dolny = if r + 1 < self.info.vyska_ctb { self.pas_riadka(r + 1) } else { Some(pas_r) };
+        let vstup: [DvaPasy<'_>; 3] = std::array::from_fn(|c| DvaPasy {
+            horny: &pas_r.obraz.roviny[c],
+            dolny: &dolny.unwrap_or(pas_r).obraz.roviny[c],
+        });
+        if dolny.is_none() || !self.sao[r * s..(r + 1) * s].iter().any(|p| p.typ != [0; 3]) {
+            // bez SAO (alebo po chybe v toku bez pásu pod: riadky len z pásu r)
             let _m = etapy::meraj(Etapa::Zverejnenie);
-            for c in 0..3 {
-                ciel.zverejni_z(c, r, &self.obraz.roviny[c]);
+            for (c, v) in vstup.into_iter().enumerate() {
+                ciel.zverejni_z(c, r, v);
             }
             return;
         }
@@ -251,7 +406,7 @@ impl StavObrazu {
                 ciel_sao(&mut c[..], &ciel.roviny[2]),
             ];
             let _m = etapy::meraj(Etapa::Sao);
-            sao::sao_riadok(&self.obraz, &mut ciele, &self.sao, &self.mapy, &self.info, r);
+            sao::sao_riadok(&vstup, self.hlbky, &mut ciele, &self.sao, &pas_r.mapy, &self.info, r);
         }
         for (i, d) in [a, b, c].into_iter().enumerate() {
             if r < ciel.roviny[i].pocet_pasov() {
@@ -521,7 +676,7 @@ impl<'a> DekoderRezu<'a> {
 
     #[inline]
     fn i4(&self, x: usize, y: usize) -> usize {
-        self.s.mapy.index(x, y)
+        self.s.pas.mapy.index(x, y)
     }
 
     #[inline]
@@ -574,6 +729,7 @@ impl<'a> DekoderRezu<'a> {
             self.s.adresa_rezu[rs] = self.h.adresa_rezu;
             self.s.info.ctb_rez[rs] = self.rez_index;
             let (cx, cy) = (rs % g.sirka_ctb, rs / g.sirka_ctb);
+            self.s.na_riadok(cy);
             self.ctu(cx << g.log2_ctb, cy << g.log2_ctb, rs)
                 .map_err(|e| chyba(format!("CTB ({cx}, {cy}), POC {}: {e}", self.s.kol.poc)))?;
             let koniec = self.c.ukoncenie();
@@ -723,12 +879,12 @@ impl<'a> DekoderRezu<'a> {
         let split = if x0 + n <= self.g.sirka && y0 + n <= self.g.vyska && log2 > self.sps.log2_min_cb {
             let mut ctx = 0;
             if self.dostupny(x0 as i32, y0 as i32, x0 as i32 - 1, y0 as i32)
-                && self.s.hlbka[self.i4(x0 - 1, y0)] as u32 > hlbka
+                && self.s.pas.hlbka[self.i4(x0 - 1, y0)] as u32 > hlbka
             {
                 ctx += 1;
             }
             if self.dostupny(x0 as i32, y0 as i32, x0 as i32, y0 as i32 - 1)
-                && self.s.hlbka[self.i4(x0, y0 - 1)] as u32 > hlbka
+                && self.s.pas.hlbka[self.i4(x0, y0 - 1)] as u32 > hlbka
             {
                 ctx += 1;
             }
@@ -764,8 +920,8 @@ impl<'a> DekoderRezu<'a> {
     fn zaciatok_skupiny_qp(&mut self, x: usize, y: usize) {
         let maska = (1usize << self.g.log2_ctb) - 1;
         let pred = self.s.qp_posledny;
-        let qa = if x & maska != 0 { self.s.mapy.qp[self.i4(x - 1, y)] as i32 } else { pred };
-        let qb = if y & maska != 0 { self.s.mapy.qp[self.i4(x, y - 1)] as i32 } else { pred };
+        let qa = if x & maska != 0 { self.s.pas.mapy.qp[self.i4(x - 1, y)] as i32 } else { pred };
+        let qb = if y & maska != 0 { self.s.pas.mapy.qp[self.i4(x, y - 1)] as i32 } else { pred };
         self.qp_pred = (qa + qb + 1) >> 1;
         self.qp_y = self.qp_pred;
     }
@@ -793,34 +949,34 @@ impl<'a> DekoderRezu<'a> {
 
     fn jednotka(&mut self, x0: usize, y0: usize, log2: u32, hlbka: u32) -> Vysledok<()> {
         let n = 1usize << log2;
-        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
+        let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
         self.obchadzanie = self.pps.transquant_bypass && self.bin(k::TRANSQUANT_BYPASS) == 1;
         let mut skip = false;
         if self.h.typ != TypRezu::I {
             let mut ctx = 0;
             if self.dostupny(x0 as i32, y0 as i32, x0 as i32 - 1, y0 as i32)
-                && self.s.skip[self.i4(x0 - 1, y0)]
+                && self.s.pas.skip[self.i4(x0 - 1, y0)]
             {
                 ctx += 1;
             }
             if self.dostupny(x0 as i32, y0 as i32, x0 as i32, y0 as i32 - 1)
-                && self.s.skip[self.i4(x0, y0 - 1)]
+                && self.s.pas.skip[self.i4(x0, y0 - 1)]
             {
                 ctx += 1;
             }
             skip = self.bin(k::CU_SKIP + ctx) == 1;
         }
-        Self::vypln(&mut self.s.hlbka, s4, x0, y0, n, n, hlbka as u8);
-        Self::vypln(&mut self.s.skip, s4, x0, y0, n, n, skip);
+        Self::vypln(&mut self.s.pas.hlbka, s4, x0, y0, n, n, hlbka as u8);
+        Self::vypln(&mut self.s.pas.skip, s4, x0, y0, n, n, skip);
         let mut pcm = false;
         let mut rozdelenie = Rozdelenie::P2Nx2N;
         if skip {
-            Self::vypln(&mut self.s.mapy.intra, s4, x0, y0, n, n, false);
-            Self::vypln(&mut self.s.pcm, s4, x0, y0, n, n, false);
+            Self::vypln(&mut self.s.pas.mapy.intra, s4, x0, y0, n, n, false);
+            Self::vypln(&mut self.s.pas.pcm, s4, x0, y0, n, n, false);
             self.predikcna(x0, y0, n, x0, y0, n, n, 0, rozdelenie, true)?;
         } else {
             let intra = self.h.typ == TypRezu::I || self.bin(k::PRED_MODE) == 1;
-            Self::vypln(&mut self.s.mapy.intra, s4, x0, y0, n, n, intra);
+            Self::vypln(&mut self.s.pas.mapy.intra, s4, x0, y0, n, n, intra);
             if !intra || log2 == self.sps.log2_min_cb {
                 rozdelenie = self.part_mode(intra, log2);
             }
@@ -832,8 +988,8 @@ impl<'a> DekoderRezu<'a> {
                 {
                     pcm = self.c.ukoncenie() == 1;
                 }
-                Self::vypln(&mut self.s.pcm, s4, x0, y0, n, n, pcm);
-                Self::vypln(&mut self.s.pohyb, s4, x0, y0, n, n, PohybPu::ZIADNY);
+                Self::vypln(&mut self.s.pas.pcm, s4, x0, y0, n, n, pcm);
+                Self::vypln(&mut self.s.pas.pohyb, s4, x0, y0, n, n, PohybPu::ZIADNY);
                 if pcm {
                     self.pcm(x0, y0, log2)?;
                 } else {
@@ -848,7 +1004,7 @@ impl<'a> DekoderRezu<'a> {
                     self.strom_transformacii(&ju, x0, y0, x0, y0, log2, 0, 0, [false, false])?;
                 }
             } else {
-                Self::vypln(&mut self.s.pcm, s4, x0, y0, n, n, false);
+                Self::vypln(&mut self.s.pas.pcm, s4, x0, y0, n, n, false);
                 let (n2, n4) = (n / 2, n / 4);
                 let bloky: &[(usize, usize, usize, usize)] = match rozdelenie {
                     Rozdelenie::P2Nx2N => &[(0, 0, n, n)],
@@ -888,9 +1044,9 @@ impl<'a> DekoderRezu<'a> {
         self.hrany_tu(x0, y0, n);
         self.nastav_qp();
         let qp = self.qp_y as i8;
-        Self::vypln(&mut self.s.mapy.qp, s4, x0, y0, n, n, qp);
+        Self::vypln(&mut self.s.pas.mapy.qp, s4, x0, y0, n, n, qp);
         let bez = (pcm && self.sps.pcm.is_some_and(|p| p.bez_filtra)) || self.obchadzanie;
-        Self::vypln(&mut self.s.mapy.bez_filtra, s4, x0, y0, n, n, bez);
+        Self::vypln(&mut self.s.pas.mapy.bez_filtra, s4, x0, y0, n, n, bez);
         self.s.qp_posledny = self.qp_y;
         Ok(())
     }
@@ -960,8 +1116,8 @@ impl<'a> DekoderRezu<'a> {
             if j == 0 {
                 prvy = rezim;
             }
-            let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
-            Self::vypln(&mut self.s.rezim_y, s4, x, y, pb, pb, rezim as u8);
+            let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
+            Self::vypln(&mut self.s.pas.rezim_y, s4, x, y, pb, pb, rezim as u8);
         }
         // intra_chroma_pred_mode
         let m = if self.bin(k::INTRA_CHROMA) == 0 { 4 } else { self.c.obchadzanie_n(2) };
@@ -979,13 +1135,13 @@ impl<'a> DekoderRezu<'a> {
                 return 1;
             }
             let i = self.i4(xn as usize, yn as usize);
-            if !self.s.mapy.intra[i] || self.s.pcm[i] {
+            if !self.s.pas.mapy.intra[i] || self.s.pas.pcm[i] {
                 return 1;
             }
             if hore && (yn as usize) < ((y >> self.g.log2_ctb) << self.g.log2_ctb) {
                 return 1;
             }
-            self.s.rezim_y[i] as u32
+            self.s.pas.rezim_y[i] as u32
         };
         let a = kand(x as i32 - 1, y as i32, false);
         let b = kand(x as i32, y as i32 - 1, true);
@@ -1018,7 +1174,7 @@ impl<'a> DekoderRezu<'a> {
         for y in 0..n {
             for x in 0..n {
                 let v = r.u(p.bity_jasu as u32)? << posun_y;
-                let rov = &mut self.s.obraz.roviny[0];
+                let rov = &mut self.s.pas.obraz.roviny[0];
                 let i = rov.i(x0 + x, y0 + y);
                 rov.data[i] = v as Vzorka;
             }
@@ -1027,7 +1183,7 @@ impl<'a> DekoderRezu<'a> {
             for y in 0..n / 2 {
                 for x in 0..n / 2 {
                     let v = r.u(p.bity_farby as u32)? << posun_c;
-                    let rov = &mut self.s.obraz.roviny[c];
+                    let rov = &mut self.s.pas.obraz.roviny[c];
                     let i = rov.i(x0 / 2 + x, y0 / 2 + y);
                     rov.data[i] = v as Vzorka;
                 }
@@ -1084,7 +1240,7 @@ impl<'a> DekoderRezu<'a> {
         } else {
             let smer = if self.h.typ == TypRezu::B {
                 if w + hh != 12 {
-                    let hlbka = self.s.hlbka[self.i4(x_cb, y_cb)] as usize;
+                    let hlbka = self.s.pas.hlbka[self.i4(x_cb, y_cb)] as usize;
                     if self.bin(k::INTER_PRED_IDC + hlbka) == 1 { 2 } else { self.bin(k::INTER_PRED_IDC + 4) }
                 } else {
                     self.bin(k::INTER_PRED_IDC + 4)
@@ -1122,9 +1278,9 @@ impl<'a> DekoderRezu<'a> {
             let adresy = &self.s.adresa_rezu;
             let dostupny = |xc: i32, yc: i32, xn: i32, yn: i32| g.dostupny(adresy, xc, yc, xn, yn);
             let ok = Okolie {
-                mapa: &self.s.pohyb,
-                sirka4: self.s.mapy.sirka4,
-                y4_0: self.s.mapy.y4_0,
+                mapa: &self.s.pas.pohyb,
+                sirka4: self.s.pas.mapy.sirka4,
+                y4_0: self.s.pas.mapy.y4_0,
                 dostupny: &dostupny,
                 sirka: g.sirka as i32,
                 vyska: g.vyska as i32,
@@ -1203,11 +1359,11 @@ impl<'a> DekoderRezu<'a> {
 
     fn uloz_pohyb(&mut self, x: usize, y: usize, w: usize, h: usize, p: PohybPu) {
         let _m = etapy::meraj(Etapa::Pohyb);
-        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
-        Self::vypln(&mut self.s.pohyb, s4, x, y, w, h, p);
+        let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
+        Self::vypln(&mut self.s.pas.pohyb, s4, x, y, w, h, p);
         let poc_z = |lx: usize| (p.pred(lx)).then(|| self.refs.poc[lx][p.ref_idx[lx] as usize]);
         let pb = PohybBloku { mv: p.mv, obraz: [poc_z(0), poc_z(1)] };
-        Self::vypln(&mut self.s.mapy.pohyb, s4, x, y, w, h, pb);
+        Self::vypln(&mut self.s.pas.mapy.pohyb, s4, x, y, w, h, pb);
         // pohyb pre TMVP na mriežke 16 × 16
         let kol = PohybKol {
             mv: p.mv,
@@ -1266,7 +1422,7 @@ impl<'a> DekoderRezu<'a> {
             };
             let (r0, r1) = (ref_z(0), ref_z(1));
             let hlbka = self.hlbka(c);
-            let rov = &mut self.s.obraz.roviny[c];
+            let rov = &mut self.s.pas.obraz.roviny[c];
             let krok = rov.krok;
             let ciel = rov.od(sx, sy);
             let _m = etapy::meraj(if c == 0 { Etapa::Inter } else { Etapa::InterFarba });
@@ -1320,15 +1476,15 @@ impl<'a> DekoderRezu<'a> {
         if self.h.odblokovanie_vypnute {
             return;
         }
-        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
+        let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
         if x0.is_multiple_of(8) && self.filtrovat_hranu(x0, y0, true) {
             for y in (y0..(y0 + n).min(self.g.vyska)).step_by(4) {
-                self.s.mapy.hrana_v[((y >> 2) - s4.1) * s4.0 + (x0 >> 2)] = 2;
+                self.s.pas.mapy.hrana_v[((y >> 2) - s4.1) * s4.0 + (x0 >> 2)] = 2;
             }
         }
         if y0.is_multiple_of(8) && self.filtrovat_hranu(x0, y0, false) {
             for x in (x0..(x0 + n).min(self.g.sirka)).step_by(4) {
-                self.s.mapy.hrana_h[((y0 >> 2) - s4.1) * s4.0 + (x >> 2)] = 2;
+                self.s.pas.mapy.hrana_h[((y0 >> 2) - s4.1) * s4.0 + (x >> 2)] = 2;
             }
         }
     }
@@ -1339,7 +1495,7 @@ impl<'a> DekoderRezu<'a> {
         if self.h.odblokovanie_vypnute {
             return;
         }
-        let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
+        let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
         let (n2, n4) = (n / 2, n / 4);
         let zvisle: &[usize] = match r {
             Rozdelenie::PNx2N | Rozdelenie::PNxN => &[n2],
@@ -1358,8 +1514,8 @@ impl<'a> DekoderRezu<'a> {
             if x.is_multiple_of(8) {
                 for y in (y0..y0 + n).step_by(4) {
                     let i = ((y >> 2) - s4.1) * s4.0 + (x >> 2);
-                    if self.s.mapy.hrana_v[i] == 0 {
-                        self.s.mapy.hrana_v[i] = 1;
+                    if self.s.pas.mapy.hrana_v[i] == 0 {
+                        self.s.pas.mapy.hrana_v[i] = 1;
                     }
                 }
             }
@@ -1369,8 +1525,8 @@ impl<'a> DekoderRezu<'a> {
             if y.is_multiple_of(8) {
                 for x in (x0..x0 + n).step_by(4) {
                     let i = ((y >> 2) - s4.1) * s4.0 + (x >> 2);
-                    if self.s.mapy.hrana_h[i] == 0 {
-                        self.s.mapy.hrana_h[i] = 1;
+                    if self.s.pas.mapy.hrana_h[i] == 0 {
+                        self.s.pas.mapy.hrana_h[i] = 1;
                     }
                 }
             }
@@ -1468,13 +1624,13 @@ impl<'a> DekoderRezu<'a> {
         // hrana TU (jas)
         self.hrany_tu(x0, y0, n);
         // jas
-        let rezim_y = self.s.rezim_y[self.i4(x0, y0)] as u32;
+        let rezim_y = self.s.pas.rezim_y[self.i4(x0, y0)] as u32;
         if ju.intra {
             self.predikcia_intra(0, x0, y0, log2, rezim_y);
         }
         if cbf_y {
-            let s4 = (self.s.mapy.sirka4, self.s.mapy.y4_0);
-            Self::vypln(&mut self.s.mapy.nenulove, s4, x0, y0, n, n, true);
+            let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
+            Self::vypln(&mut self.s.pas.mapy.nenulove, s4, x0, y0, n, n, true);
             self.rezidua_a_rekonstrukcia(0, x0, y0, log2, ju, rezim_y)?;
         }
         // farba 4:2:0
@@ -1506,7 +1662,7 @@ impl<'a> DekoderRezu<'a> {
         let (xl, yl) = ((x << sx) as i32, (y << sx) as i32);
         let jednotka = 4 >> sx;
         let mut sus = Susedia::default();
-        let rov = &self.s.obraz.roviny[c];
+        let rov = &self.s.pas.obraz.roviny[c];
         let (sirka_c, vyska_c) = (rov.sirka, rov.vyska);
         let obmedzena = self.pps.obmedzena_intra;
         let dost = |xn: i32, yn: i32| -> bool {
@@ -1515,7 +1671,7 @@ impl<'a> DekoderRezu<'a> {
             }
             let (xnl, ynl) = (xn << sx, yn << sx);
             self.dostupny(xl, yl, xnl, ynl)
-                && (!obmedzena || self.s.mapy.intra[self.i4(xnl as usize, ynl as usize)])
+                && (!obmedzena || self.s.pas.mapy.intra[self.i4(xnl as usize, ynl as usize)])
         };
         // ľavý stĺpec zdola nahor: index i ↔ p[−1][2n − 1 − i]
         let xn = x as i32 - 1;
@@ -1554,7 +1710,7 @@ impl<'a> DekoderRezu<'a> {
         }
         let silne = self.sps.strong_intra_smoothing;
         let hlbka = self.hlbka(c);
-        let rov = &mut self.s.obraz.roviny[c];
+        let rov = &mut self.s.pas.obraz.roviny[c];
         let krok = rov.krok;
         let _m = etapy::meraj(Etapa::Intra);
         intra::predikuj(&sus, log2, rezim, c == 0, hlbka, silne, rov.od(x, y), krok);
@@ -1613,7 +1769,7 @@ impl<'a> DekoderRezu<'a> {
             bitova_hlbka: self.hlbka(c),
         };
         let n = 1usize << log2;
-        let rov = &mut self.s.obraz.roviny[c];
+        let rov = &mut self.s.pas.obraz.roviny[c];
         let krok = rov.krok;
         let _m = etapy::meraj(Etapa::Transformacia);
         transformacia::rekonstruuj(&mut self.koef[..n * n], max_x, max_y, &p, rov.od(x, y), krok);
