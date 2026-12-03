@@ -52,6 +52,11 @@
 //!   tokeny, merania a profil preč. Znaky do poľa ([`VstupZnakov`]): číslice ovládača ako v SMS (R424, ale pre
 //!   adresy číslica najprv: `2` = 2 a b c, `1` = 1 . : / - _) a USB klávesnica (KLÍČ posiela len stlačenia –
 //!   Shift platí pre najbližší kláves). Text adresy nikde v zázname (`AdresaServera` od C ho v `{:?}` skryje).
+//! - **R437 Prehrať** – z detailu: vlákno S3 vypýta plán (`POST /playback/plan`, od začiatku alebo od uloženej
+//!   pozície), z neho úlohu prehrávača (`lyra_prud::UlohaS3`, D) a hostiteľ spustí `klic --prehraj --s3` s úlohou
+//!   **ako prvou** na štandardnom vstupe. Riadky prehrávača `S3_PRIEBEH` idú vláknu → `Klient::priebeh`,
+//!   `S3_NOVA_ADRESA` → nový plán od tej polohy → `S3_ADRESA` späť na vstup prehrávača ([`AdresaPrudu`] skryje
+//!   text v `{:?}`). Po filme koniec relácie HLS na serveri a obnovený detail (nová pozícia „pokračovať“).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -933,9 +938,38 @@ pub enum PrikazS3 {
     Polozka(String),
     /// deti položky – sezóny seriálu alebo diely sezóny (`GET /items/{id}/children`)
     Deti(String),
+    /// R437: plán prehrávania položky → `SpravaS3::Film`
+    Plan { polozka: String, od_zaciatku: bool },
+    /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
+    Prehravac(String),
+    /// R437: prehrávač skončil (koniec relácie HLS)
+    KoniecFilmu,
     /// odhlásiť a zabudnúť server, tokeny aj merania
     #[cfg_attr(not(test), allow(dead_code))] // nastavenia S3 (C, S3-3) ešte nie sú
     Zabudni,
+}
+
+/// R437: podpísaná adresa prúdu – text sa nikdy nevypíše (`{:?}` ukáže len „‹adresa prúdu›“).
+#[derive(Clone, PartialEq)]
+pub struct AdresaPrudu(String);
+
+impl AdresaPrudu {
+    /// Text pre riadok `S3_ADRESA` na vstup prehrávača – nikam inam.
+    pub fn ako_text(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for AdresaPrudu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("‹adresa prúdu›")
+    }
+}
+
+/// R437: film, ktorý práve hrá – plán ostáva vo vlákne (priebeh, nová adresa).
+struct FilmVlakna {
+    polozka: String,
+    plan: lyra_s3::Plan,
 }
 
 /// Správa z vlákna S3 pre hostiteľa – udalosti obrazoviek C a stav; bez adries a tokenov.
@@ -959,6 +993,10 @@ pub enum SpravaS3 {
     AdresaNeplatna,
     /// riadok do záznamu – už bez adresy servera ([`bez_adresy`])
     Zaznam(String),
+    /// R437: úloha pre prehrávač `klic --prehraj --s3` (adresu v `{:?}` skryje `UlohaS3`)
+    Film(lyra_prud::UlohaS3),
+    /// R437: nová podpísaná adresa prúdu počas prehrávania → `S3_ADRESA` na vstup prehrávača
+    AdresaPrehravaca(AdresaPrudu),
     /// operácia zlyhala – len druh chyby (do záznamu)
     Chyba {
         operacia: &'static str,
@@ -1037,7 +1075,8 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
     std::thread::Builder::new().name("s3".into()).spawn(move || {
-        let mut v = VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None, overenie_od: None };
+        let mut v =
+            VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None, overenie_od: None, film: None };
         let mut odlozeny: Option<PrikazS3> = None;
         loop {
             let p = match odlozeny.take() {
@@ -1065,6 +1104,8 @@ struct VlaknoS3<M> {
     klient: Option<lyra_s3::Klient>,
     /// kedy vznikol overovač `https://` (čas v ňom) – po [`OVERENIE_PLATI`] nový klient
     overenie_od: Option<Instant>,
+    /// R437: film, ktorý práve hrá
+    film: Option<FilmVlakna>,
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
@@ -1223,6 +1264,18 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     }
                 }
             }
+            PrikazS3::Plan { polozka, od_zaciatku } => self.plan(polozka, od_zaciatku),
+            PrikazS3::Prehravac(r) => self.riadok_prehravaca(&r),
+            PrikazS3::KoniecFilmu => {
+                if let Some(f) = self.film.take()
+                    && let Some(rel) = f.plan.relacia.as_deref()
+                    && let Some(k) = self.klient()
+                    && let Err(e) = k.hls_koniec(rel)
+                {
+                    let d = druh_chyby(&e);
+                    self.chyba("koniec HLS", d);
+                }
+            }
             PrikazS3::Deti(id) => {
                 let Some(k) = self.klient() else { return };
                 match k.deti(&id) {
@@ -1244,6 +1297,93 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 self.stav();
             }
+        }
+    }
+
+    /// R437: plán prehrávania a adresa prúdu; `Err` = riadok do záznamu (bez adresy).
+    fn plan_a_adresa(
+        &mut self,
+        polozka: &str,
+        zaciatok_ms: Option<u64>,
+    ) -> Result<(lyra_s3::Plan, String), String> {
+        let k = self.klient().ok_or("bez servera")?;
+        let z = lyra_s3::PlanZiadost { polozka: polozka.to_string(), zaciatok_ms, ..Default::default() };
+        let plan = k.plan(&z).map_err(|e| format!("plán – chyba ({})", druh_chyby(&e)))?;
+        let url = match k.adresa_planu(&plan) {
+            Ok(Some(u)) => u.to_string(),
+            Ok(None) => {
+                return Err(format!(
+                    "server nedal adresu prúdu (metóda {}, dôvody: {})",
+                    plan.metoda.text(),
+                    {
+                        let d = plan.dovody.join(", ");
+                        if d.is_empty() { "-".to_string() } else { d.chars().take(160).collect() }
+                    }
+                ));
+            }
+            Err(e) => return Err(format!("adresa prúdu – chyba ({})", druh_chyby(&e))),
+        };
+        Ok((plan, url))
+    }
+
+    /// R437: Prehrať z detailu – plán → úloha prehrávača → `SpravaS3::Film`.
+    fn plan(&mut self, polozka: String, od_zaciatku: bool) {
+        let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0)) {
+            Ok(x) => x,
+            Err(z) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {z}")));
+                return self.chyba("prehrať", "plán");
+            }
+        };
+        match lyra_prud::UlohaS3::z_planu(&plan, &url) {
+            Ok(u) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: prehrať – plán {}{}{}",
+                    plan.metoda.text(),
+                    if u.hls { " (HLS)" } else { " (priamo)" },
+                    u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
+                )));
+                self.film = Some(FilmVlakna { polozka, plan });
+                (self.posli)(SpravaS3::Film(u));
+            }
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: prehrať – {e}"), &url)));
+                self.chyba("prehrať", "nepodporované");
+            }
+        }
+    }
+
+    /// R437: riadok prehrávača – priebeh na server, alebo nová adresa prúdu od polohy.
+    fn riadok_prehravaca(&mut self, r: &str) {
+        let Some(film) = self.film.take() else { return };
+        if let Some(p) = lyra_prud::s3::priebeh_z_riadku(r, &film.polozka, None, &film.plan) {
+            if let Some(k) = self.klient()
+                && let Err(e) = k.priebeh(&p)
+            {
+                let d = druh_chyby(&e);
+                self.chyba("priebeh", d);
+            }
+            self.film = Some(film);
+        } else if let Some(poloha) = lyra_prud::s3::nova_adresa_z_riadku(r) {
+            let stara_relacia = film.plan.relacia.clone();
+            match self.plan_a_adresa(&film.polozka, Some(poloha)) {
+                Ok((plan, url)) => {
+                    // nová relácia HLS → stará sa ukončí
+                    if let Some(rel) = stara_relacia.filter(|s| plan.relacia.as_deref() != Some(s.as_str()))
+                        && let Some(k) = self.klient()
+                    {
+                        let _ = k.hls_koniec(&rel);
+                    }
+                    self.film = Some(FilmVlakna { polozka: film.polozka, plan });
+                    (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
+                }
+                Err(z) => {
+                    (self.posli)(SpravaS3::Zaznam(format!("S3: nová adresa prúdu – {z}")));
+                    self.film = Some(film);
+                }
+            }
+        } else {
+            self.film = Some(film);
         }
     }
 
@@ -1340,12 +1480,16 @@ pub enum KrokS3 {
     Kresli,
     /// relácia skončila – späť na Domov TV
     Zavriet,
+    /// R437: prehrať film zo servera – hostiteľ uvoľní obrazovku a spustí `klic --prehraj --s3` s touto úlohou
+    Prehraj(lyra_prud::UlohaS3),
 }
 
 /// R434: relácia S3 – obrazovky C a príkazy pre vlákno S3. Každý krok vráti, čo nakresliť, príkazy pre vlákno a
 /// riadky do záznamu (bez adries a tokenov).
 pub struct RelaciaS3 {
     obrazovka: ObrazovkaS3,
+    /// R437: položka, ktorej plán sa čaká alebo ktorá hrá (po filme sa jej detail obnoví)
+    film: Option<String>,
     stupnica: orchidea_vzhlad::miery::StupnicaTv,
     mierka: f32,
 }
@@ -1367,7 +1511,7 @@ impl VysledokS3 {
 impl RelaciaS3 {
     /// Nová relácia; `mierka` = výška výstupu / 1080 (ako Domov). Prvý príkaz pre vlákno: [`PrikazS3::Stav`].
     pub fn nova(stupnica: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> (RelaciaS3, Vec<PrikazS3>) {
-        (RelaciaS3 { obrazovka: ObrazovkaS3::Ziadna, stupnica, mierka }, vec![PrikazS3::Stav])
+        (RelaciaS3 { obrazovka: ObrazovkaS3::Ziadna, film: None, stupnica, mierka }, vec![PrikazS3::Stav])
     }
 
     /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov).
@@ -1414,10 +1558,14 @@ impl RelaciaS3 {
                 }
             },
             A::Otvor(id) => v.prikazy.push(PrikazS3::Polozka(id)),
-            A::Prehraj { od_zaciatku, .. } => v.zaznam.push(format!(
-                "S3: prehrať{} – prehrávač zo servera (`klic --prehraj --s3`, D) ešte nie je zapojený",
-                if od_zaciatku { " od začiatku" } else { "" }
-            )),
+            A::Prehraj { id, od_zaciatku } => {
+                v.zaznam.push(format!(
+                    "S3: prehrať{} – žiadam plán",
+                    if od_zaciatku { " od začiatku" } else { "" }
+                ));
+                self.film = Some(id.clone());
+                v.prikazy.push(PrikazS3::Plan { polozka: id, od_zaciatku });
+            }
             // R436: adresa ide len vláknu – do záznamu nikdy
             A::Adresa(a) => {
                 v.zaznam.push("S3: adresa servera zadaná – overuje sa".into());
@@ -1455,6 +1603,18 @@ impl RelaciaS3 {
         };
         self.akcia(a, &mut v);
         self.obrazky(&mut v);
+        v
+    }
+
+    /// R437: po filme – nakresliť detail znova a obnoviť jeho údaje (nová pozícia „pokračovať“).
+    pub fn po_filme(&mut self) -> VysledokS3 {
+        let mut v = VysledokS3::nic();
+        if let Some(id) = self.film.take()
+            && matches!(self.obrazovka, ObrazovkaS3::Detail { .. })
+        {
+            v.prikazy.push(PrikazS3::Polozka(id));
+        }
+        v.krok = KrokS3::Kresli;
         v
     }
 
@@ -1567,8 +1727,22 @@ impl RelaciaS3 {
                 self.akcia(a, &mut v);
             }
             SpravaS3::Zaznam(z) => v.zaznam.push(z),
+            // R437: film len vtedy, keď je detail stále na TV (inak ho vlastník medzitým zavrel)
+            SpravaS3::Film(u) => {
+                if matches!(self.obrazovka, ObrazovkaS3::Detail { .. }) && self.film.is_some() {
+                    v.krok = KrokS3::Prehraj(u);
+                } else {
+                    self.film = None;
+                    v.prikazy.push(PrikazS3::KoniecFilmu);
+                }
+            }
+            // patrí prehrávaču – mimo filmu nič
+            SpravaS3::AdresaPrehravaca(_) => {}
             SpravaS3::Chyba { operacia, druh } => {
                 v.zaznam.push(format!("S3: {operacia} – chyba ({druh})"));
+                if operacia == "prehrať" {
+                    self.film = None;
+                }
                 match &mut self.obrazovka {
                     ObrazovkaS3::Parovanie(o) => {
                         let a = o.udalost(orchidea_tv::s3::UdalostParovania::Chyba);
@@ -2190,7 +2364,7 @@ mod skusky {
             telo: Option<&[u8]>,
         ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
             let t = String::from_utf8_lossy(telo.unwrap_or(&[])).into_owned();
-            self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), t));
+            self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), t.clone()));
             let (typ, data): (&str, Vec<u8>) = match url.cesta.as_str() {
                 "/api/v1/auth/pair/start" => ("application/json", br#"{"code":"KOD-1","expires_in":600,"interval":1}"#.to_vec()),
                 "/api/v1/auth/pair/poll" => {
@@ -2208,6 +2382,22 @@ mod skusky {
                     "application/json",
                     br#"{"version":"1","blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
                         "items":{"m1":{"id":"m1","kind":"movie","title":"Film","images":{"poster":"/api/v1/images/p1?sig=x"}}}}"#
+                        .to_vec(),
+                ),
+                "/api/v1/playback/plan" if t.contains("\"hls1\"") => (
+                    "application/json",
+                    br#"{"method":"remux","url":"/api/v1/hls/rel1/master.m3u8?uid=u1&exp=4102444800&sig=def",
+                        "container":"mp4","duration_ms":6000,"stream_offset_ms":0,"session_id":"rel1","next_item_id":"e2"}"#
+                        .to_vec(),
+                ),
+                "/api/v1/playback/plan" if t.contains("\"zly\"") => (
+                    "application/json",
+                    br#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#.to_vec(),
+                ),
+                "/api/v1/playback/plan" => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc","container":"mkv",
+                        "duration_ms":3000,"resume_ms":120000}"#
                         .to_vec(),
                 ),
                 c if c.starts_with("/api/v1/images/") => ("image/png", orchidea_pismo::Platno::nove(40, 60, 0x10_20_30).png()),
@@ -2438,6 +2628,26 @@ mod skusky {
         assert!(r.kresli(&vzhlad()).is_some());
         let v = r.kluc(orchidea_tv::Kluc::Ok);
         assert!(v.zaznam.iter().any(|z| z.contains("prehrať")), "{:?}", v.zaznam);
+        // R437: Prehrať → plán; úloha prišla → film; po filme detail znova a jeho obnova
+        assert!(
+            matches!(v.prikazy.as_slice(), [PrikazS3::Plan { polozka, .. }] if polozka == "m1"),
+            "{:?}",
+            v.prikazy
+        );
+        let u = lyra_prud::UlohaS3 {
+            adresa: "http://s/api/v1/stream/x?sig=abc".into(),
+            hls: false,
+            dlzka_ms: Some(3000),
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+        };
+        assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
+        let v = r.po_filme();
+        assert_eq!((v.krok, v.prikazy), (KrokS3::Kresli, vec![PrikazS3::Polozka("m1".into())]));
+        // úloha bez čakajúceho filmu (oneskorená) → nehrá sa, vlákno ukončí film
+        assert_eq!(r.sprava(SpravaS3::Film(u)).prikazy, vec![PrikazS3::KoniecFilmu]);
         let v = r.kluc(orchidea_tv::Kluc::Spat);
         assert_eq!(
             (v.krok, v.prikazy.contains(&PrikazS3::Stav)),
@@ -2458,6 +2668,92 @@ mod skusky {
             pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
             jazyk: orchidea_tv::texty::Jazyk::default(),
         }
+    }
+
+    #[test]
+    fn vlakno_s3_prehrat() {
+        let d = docasny("prehrat");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        let poradie = |tx: &std::sync::mpsc::Sender<PrikazS3>| {
+            tx.send(PrikazS3::Stav).unwrap();
+            assert!(matches!(dalsia(), SpravaS3::Stav { .. }));
+        };
+        // priamy prúd od uloženej pozície
+        tx.send(PrikazS3::Plan { polozka: "film1".into(), od_zaciatku: false }).unwrap();
+        match dalsia() {
+            SpravaS3::Zaznam(z) => {
+                assert!(z.contains("plán direct (priamo), pokračovať od 120 s") && !z.contains("sig="), "{z}")
+            }
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaS3::Film(u) => {
+                assert_eq!(u.adresa, "http://10.0.0.5:8096/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc");
+                assert!(!u.hls && !format!("{u:?}").contains("sig="));
+            }
+            x => panic!("{x:?}"),
+        }
+        // priebeh na server; nová adresa od polohy → S3_ADRESA (text skrytý v {:?})
+        tx.send(PrikazS3::Prehravac("S3_PRIEBEH udalost=start poloha_ms=1000".into())).unwrap();
+        tx.send(PrikazS3::Prehravac("S3_NOVA_ADRESA poloha_ms=60000".into())).unwrap();
+        match dalsia() {
+            SpravaS3::AdresaPrehravaca(a) => {
+                assert!(a.ako_text().ends_with("/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc"));
+                assert_eq!(format!("{a:?}"), "‹adresa prúdu›");
+            }
+            x => panic!("{x:?}"),
+        }
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        poradie(&tx);
+        // HLS od začiatku; po filme koniec relácie na serveri
+        tx.send(PrikazS3::Plan { polozka: "hls1".into(), od_zaciatku: true }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("remux (HLS)")));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.dalsi_diel));
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        poradie(&tx);
+        // nepodporovaný súbor → dôvod servera do záznamu, chyba
+        tx.send(PrikazS3::Plan { polozka: "zly".into(), od_zaciatku: false }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("video_codec")));
+        assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "prehrať", druh: "plán" });
+        let z = log.lock().unwrap().clone();
+        let plany: Vec<&String> = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").map(|x| &x.2).collect();
+        assert_eq!(plany.len(), 4, "{z:?}");
+        assert!(!plany[0].contains("start_ms") && plany[1].contains("\"start_ms\":60000"), "{plany:?}");
+        assert!(plany[2].contains("\"start_ms\":0"), "{plany:?}");
+        assert!(
+            z.iter().any(|x| x.0 == "Put" && x.1 == "/api/v1/playback/progress" && x.2.contains("\"film1\""))
+        );
+        assert!(z.iter().any(|x| x.0 == "Delete" && x.1 == "/api/v1/hls/rel1"), "{z:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

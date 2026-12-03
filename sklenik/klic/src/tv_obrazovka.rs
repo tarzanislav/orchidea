@@ -36,6 +36,10 @@ enum Vstup {
     S3(crate::s3::SpravaS3),
     /// správca systému zavrel štandardný vstup – koniec Domova
     Koniec,
+    /// R437: riadok výstupu prehrávača `klic --prehraj --s3`
+    Prehravac(String),
+    /// R437: prehrávač zavrel výstup (skončil)
+    PrehravacKoniec,
 }
 
 /// Kam sa pripojí USB kľúč (len na čítanie).
@@ -396,7 +400,7 @@ fn vykonaj_s3(
     o: &mut Obrazovka,
     d: &Domov,
     vz: &Vzhlad,
-) {
+) -> Option<lyra_prud::UlohaS3> {
     for z in v.zaznam {
         println!("TV {z}");
     }
@@ -416,7 +420,124 @@ fn vykonaj_s3(
             *relacia = None;
             o.kresli(d, vz);
         }
+        // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`)
+        crate::s3::KrokS3::Prehraj(u) => return Some(u),
     }
+    None
+}
+
+/// Riadok prehrávača S3 smie do záznamu? Úloha a adresy (`S3_ULOHA`, `S3_USEK`, `S3_ADRESA`) nikdy; ani riadok
+/// s adresou (`://`) – obrana navyše, prehrávač ich podľa D nevypisuje.
+fn riadok_prehravaca_do_zaznamu(r: &str) -> bool {
+    !r.contains("://")
+        && (!r.starts_with("S3_") || r.starts_with("S3_PRIEBEH ") || r.starts_with("S3_NOVA_ADRESA "))
+}
+
+/// R437: film zo servera S3 – `klic --prehraj --s3` ako samostatný proces (ako A6). Úloha ide na jeho vstup **ako
+/// prvá**, potom príkazy ovládača (`ovladac::riadok`); výstup chodí do kanála slučky (`Vstup::Prehravac`):
+/// `S3_PRIEBEH` a `S3_NOVA_ADRESA` → vlákno S3, nová adresa prúdu → `S3_ADRESA` na vstup, `FILM…` do záznamu.
+/// Vráti, či správca systému medzitým zavrel vstup (Domov potom skončí), a správy S3 odložené počas filmu.
+fn prehraj_s3(
+    uloha: &lyra_prud::UlohaS3,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
+) -> (bool, Vec<crate::s3::SpravaS3>) {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+    let mut odlozene = Vec::new();
+    let koniec_filmu = |vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>| {
+        if let Some(t) = vlakno {
+            let _ = t.send(crate::s3::PrikazS3::KoniecFilmu);
+        }
+    };
+    let mut dieta = match Command::new("/proc/self/exe")
+        .args(["--prehraj", "--s3"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(d) => d,
+        Err(e) => {
+            println!("TV S3: prehrávač sa nespustil: {e}");
+            koniec_filmu(vlakno);
+            return (false, odlozene);
+        }
+    };
+    let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        koniec_filmu(vlakno);
+        return (false, odlozene);
+    };
+    // úloha ako prvá – pred akýmkoľvek príkazom ovládača (D)
+    if let Err(e) = uloha.zapis(&mut vstup_prehravaca) {
+        println!("TV S3: úloha pre prehrávač sa nezapísala: {e}");
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        koniec_filmu(vlakno);
+        return (false, odlozene);
+    }
+    println!("TV S3: film – prehrávač spustený ({uloha:?})");
+    let tx = odosli.clone();
+    let citanie = std::thread::Builder::new().name("prehravac-s3".into()).spawn(move || {
+        for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
+            if tx.send(Vstup::Prehravac(r)).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Vstup::PrehravacKoniec);
+    });
+    if citanie.is_err() {
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        koniec_filmu(vlakno);
+        return (false, odlozene);
+    }
+    let mut koniec_vstupu = false;
+    let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
+        let _ = writeln!(w, "{}", ovladac::riadok(p));
+    };
+    loop {
+        match vstup.recv() {
+            Ok(Vstup::Prehravac(r)) => {
+                if riadok_prehravaca_do_zaznamu(&r) {
+                    println!("TV {r}");
+                }
+                if (r.starts_with("S3_PRIEBEH ") || r.starts_with("S3_NOVA_ADRESA "))
+                    && let Some(t) = vlakno
+                {
+                    let _ = t.send(crate::s3::PrikazS3::Prehravac(r));
+                }
+            }
+            Ok(Vstup::PrehravacKoniec) | Err(_) => break,
+            Ok(Vstup::Tlacidlo(t)) => {
+                if let Some(p) = ovladac::prikaz_filmu(t) {
+                    posli(&mut vstup_prehravaca, p);
+                }
+            }
+            Ok(Vstup::Klaves(k)) => {
+                if let Some(p) = ovladac::z_klavesu(k).and_then(ovladac::prikaz_filmu) {
+                    posli(&mut vstup_prehravaca, p);
+                }
+            }
+            Ok(Vstup::S3(crate::s3::SpravaS3::AdresaPrehravaca(a))) => {
+                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::s3::riadok_adresy(a.ako_text()));
+            }
+            Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
+            // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
+            Ok(Vstup::Koniec) => {
+                koniec_vstupu = true;
+                posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+            }
+        }
+    }
+    drop(vstup_prehravaca);
+    // proces TV nie je správca systému – dieťa pozbiera sám
+    let _ = dieta.wait();
+    koniec_filmu(vlakno);
+    (koniec_vstupu, odlozene)
 }
 
 /// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
@@ -492,9 +613,32 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             Ok(Vstup::S3(sprava)) => {
                 if let Some(r) = s3.as_mut() {
                     let krok = r.sprava(sprava);
-                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
+                    if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v) {
+                        drop(o);
+                        let (koniec_vstupu, odlozene) = prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref());
+                        if koniec_vstupu {
+                            return Ok(());
+                        }
+                        let (o2, _) = Obrazovka::otvor()?;
+                        o = o2;
+                        if let Some(r) = s3.as_mut() {
+                            let krok = r.po_filme();
+                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                        } else {
+                            o.kresli(&d, &v);
+                        }
+                        for sprava in odlozene {
+                            if let Some(r) = s3.as_mut() {
+                                let krok = r.sprava(sprava);
+                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                            }
+                        }
+                    }
                 }
             }
+            // R437: výstup prehrávača mimo filmu (oneskorený riadok) – nič
+            Ok(Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
             Ok(Vstup::Tlacidlo(t)) => {
                 let Some(k) = kluc_domova(t) else { continue };
                 if let Some(r) = s3.as_mut() {
@@ -622,7 +766,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
                 }
             }
             // počas filmu z USB relácia S3 nebeží – správa sa zahodí
-            Ok(Vstup::S3(_)) => {}
+            Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
@@ -807,6 +951,16 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    #[test]
+    fn riadky_prehravaca_s3_do_zaznamu() {
+        assert!(riadok_prehravaca_do_zaznamu("FILM subor=s3 sirka=1920"));
+        assert!(riadok_prehravaca_do_zaznamu("S3_PRIEBEH udalost=start poloha_ms=1000"));
+        assert!(riadok_prehravaca_do_zaznamu("S3_NOVA_ADRESA poloha_ms=60000"));
+        assert!(!riadok_prehravaca_do_zaznamu("S3_ADRESA https://s/x?sig=1"));
+        assert!(!riadok_prehravaca_do_zaznamu("S3_ULOHA verzia=1 hls=0"));
+        assert!(!riadok_prehravaca_do_zaznamu("FILM_CHYBA spojenie s https://s/x"));
     }
 
     #[test]
