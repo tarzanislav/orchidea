@@ -434,6 +434,16 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     // R436: číslice ovládača a USB klávesnica → znaky pri písaní adresy servera
     let mut znaky = crate::s3::VstupZnakov::default();
     o.kresli(&d, &v);
+    // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
+    // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
+    let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(|| {
+        let Some(disk) = crate::s3::disk_karty() else { return };
+        let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
+        let vytvor: crate::s3::VytvorKlienta = Box::new(lyra_s3::Klient::cez_siet);
+        if let Some(r) = crate::s3::skuska_spojenia(&miesto, &vytvor) {
+            println!("TV {r}");
+        }
+    });
     let mut minuta = udaje().cas;
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
     // (súkromie; služba počasia až po súhlase v okne, A14 ďalej)

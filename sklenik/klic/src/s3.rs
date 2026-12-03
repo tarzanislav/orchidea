@@ -80,6 +80,9 @@ const TOKENY: &str = "tokeny";
 const SERVER: &str = "server";
 const SIET: &str = "siet";
 const PROFIL: &str = "profil";
+/// Posledná zadaná adresa, s ktorou sa spojenie nepodarilo (A 3. 12. 2026) – po štarte Domova sa skúsi znova
+/// ([`skuska_spojenia`]); vlastník ju nemusí písať znova.
+const NEOVERENA: &str = "server-neovereny";
 /// Najdlhšia adresa servera.
 const NAJDLHSIA_ADRESA: usize = 200;
 
@@ -386,7 +389,112 @@ pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
     zmaz_slot(o.priecinok(), TOKENY)?;
     zmaz_slot(o.priecinok(), SIET)?;
     zmaz_slot(o.priecinok(), PROFIL)?;
+    zmaz_slot(o.priecinok(), NEOVERENA)?;
     zmaz_slot(o.priecinok(), SERVER)
+}
+
+/// Text chyby bez adresy servera: meno hostiteľa aj adresy IP nahradené – do záznamu (denník zberača sa
+/// zhŕňa aj do verejných prehľadov).
+pub fn bez_adresy(text: &str, adresa: &str) -> String {
+    let bez_schemy = adresa.split_once("://").map_or(adresa, |(_, z)| z);
+    let autorita = bez_schemy.split(['/', '?', '#']).next().unwrap_or("");
+    let hostitel = match autorita.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => autorita,
+    };
+    let hostitel = hostitel.trim_start_matches('[').trim_end_matches(']');
+    let mut t = text.replace(adresa.trim_end_matches('/'), "‹server›");
+    for h in [autorita, hostitel] {
+        if h.len() >= 3 {
+            t = t.replace(h, "‹server›");
+        }
+    }
+    skry_ip(&t).chars().take(240).collect()
+}
+
+/// Adresy IP (v4 aj v6, aj s portom) v texte → „‹IP›“.
+fn skry_ip(t: &str) -> String {
+    fn vypis(slovo: &mut String, von: &mut String) {
+        let s = slovo.trim_matches(|c| c == '.' || c == ':');
+        let v4 = s.split(':').next().is_some_and(|a| a.parse::<std::net::Ipv4Addr>().is_ok());
+        let v6 = s.matches(':').count() >= 2 && s.parse::<std::net::Ipv6Addr>().is_ok();
+        von.push_str(if v4 || v6 { "‹IP›" } else { slovo });
+        slovo.clear();
+    }
+    let (mut von, mut slovo) = (String::new(), String::new());
+    for c in t.chars() {
+        if c.is_ascii_hexdigit() || c == '.' || c == ':' {
+            slovo.push(c);
+        } else {
+            vypis(&mut slovo, &mut von);
+            von.push(c);
+        }
+    }
+    vypis(&mut slovo, &mut von);
+    von
+}
+
+/// Skúška spojenia po štarte Domova (A 3. 12. 2026): uložená adresa (overená, inak posledná neoverená) → `/health`.
+/// Vráti riadok do záznamu (bez adresy); `None` – adresa nie je uložená. Neoverená adresa, s ktorou sa spojenie
+/// podarí, sa uloží ako adresa servera (párovanie potom netreba písať znova).
+pub fn skuska_spojenia<M: MiestoS3 + Clone + Send + 'static>(
+    m: &M,
+    vytvor: &VytvorKlienta,
+) -> Option<String> {
+    let o = m.otvor().ok()?;
+    let overena = citaj_slot(o.priecinok(), SERVER).ok().flatten().and_then(|b| String::from_utf8(b).ok());
+    let (adresa, druh) = match overena {
+        Some(a) => (a, "uložená"),
+        None => (
+            citaj_slot(o.priecinok(), NEOVERENA).ok().flatten().and_then(|b| String::from_utf8(b).ok())?,
+            "neoverená",
+        ),
+    };
+    drop(o);
+    let overenie: Option<Overovac> = if adresa.starts_with("https://") {
+        let Some(teraz) = cakaj_na_cas() else {
+            return Some(format!("S3: skúška spojenia ({druh} adresa) – čas zo siete ešte nie je"));
+        };
+        let (ov, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
+        Some(Box::new(ov))
+    } else {
+        None
+    };
+    let mut k = match vytvor(&adresa, overenie, Box::new(TokenyNaKarte::nove(m.clone()))) {
+        Ok(k) => k,
+        Err(e) => {
+            return Some(format!(
+                "S3: skúška spojenia ({druh} adresa) – chyba ({}): {}",
+                druh_chyby(&e),
+                bez_adresy(&e.to_string(), &adresa)
+            ));
+        }
+    };
+    let od = Instant::now();
+    Some(match k.stav() {
+        Ok(st) if st.zije => {
+            let mut r = format!(
+                "S3: skúška spojenia ({druh} adresa) – server odpovedá ✓ ({} ms)",
+                od.elapsed().as_millis()
+            );
+            if druh == "neoverená" {
+                let ok = zabudni(m).is_ok() && uloz_adresu_servera(m, &adresa).is_ok();
+                r.push_str(if ok {
+                    " – adresa uložená"
+                } else {
+                    " – adresu sa nepodarilo uložiť (karta)"
+                });
+            }
+            r
+        }
+        Ok(_) => format!("S3: skúška spojenia ({druh} adresa) – server žije, ale nie je pripravený"),
+        Err(e) => format!(
+            "S3: skúška spojenia ({druh} adresa) – chyba ({}) po {} ms: {}",
+            druh_chyby(&e),
+            od.elapsed().as_millis(),
+            bez_adresy(&e.to_string(), &adresa)
+        ),
+    })
 }
 
 /// Riadok pre záznam a zberača – len áno/nie, nič z obsahu.
@@ -849,6 +957,8 @@ pub enum SpravaS3 {
     Obrazok(String, orchidea_tv::s3::Plagat),
     /// adresa servera neplatná alebo server neodpovedá – pre `ObrazovkaAdresy` (`UdalostAdresy::Neplatna`)
     AdresaNeplatna,
+    /// riadok do záznamu – už bez adresy servera ([`bez_adresy`])
+    Zaznam(String),
     /// operácia zlyhala – len druh chyby (do záznamu)
     Chyba {
         operacia: &'static str,
@@ -1013,9 +1123,17 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let Ok(adresa) = over_adresu(a.ako_text()) else {
             return (self.posli)(SpravaS3::AdresaNeplatna);
         };
+        // A 3. 12. 2026: adresa, s ktorou sa spojenie nepodarí, sa uloží ako neoverená – Domov ju po štarte skúsi
+        // znova ([`skuska_spojenia`]); do záznamu ide aj podrobný dôvod bez adresy
+        let neoverena = |m: &M| {
+            if let Ok(o) = m.otvor() {
+                let _ = zapis_slot(o.priecinok(), NEOVERENA, adresa.as_bytes());
+            }
+        };
         let (mut k, https) = match self.novy_klient(&adresa) {
             Ok(x) => x,
             Err(druh) => {
+                neoverena(&self.m);
                 self.chyba("adresa", druh);
                 return (self.posli)(SpravaS3::AdresaNeplatna);
             }
@@ -1023,10 +1141,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         match k.stav() {
             Ok(st) if st.zije => {}
             Ok(_) => {
+                neoverena(&self.m);
                 self.chyba("adresa", "server neodpovedá");
                 return (self.posli)(SpravaS3::AdresaNeplatna);
             }
             Err(e) => {
+                neoverena(&self.m);
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: adresa – {}",
+                    bez_adresy(&e.to_string(), &adresa)
+                )));
                 self.chyba("adresa", druh_chyby(&e));
                 return (self.posli)(SpravaS3::AdresaNeplatna);
             }
@@ -1442,6 +1566,7 @@ impl RelaciaS3 {
                 };
                 self.akcia(a, &mut v);
             }
+            SpravaS3::Zaznam(z) => v.zaznam.push(z),
             SpravaS3::Chyba { operacia, druh } => {
                 v.zaznam.push(format!("S3: {operacia} – chyba ({druh})"));
                 match &mut self.obrazovka {
@@ -2097,6 +2222,52 @@ mod skusky {
                 telo: Box::new(io::Cursor::new(data)),
             })
         }
+    }
+
+    /// A 3. 12. 2026 (05 RPi 400): dôvod chyby do záznamu bez adresy servera; neoverená adresa sa po štarte skúsi
+    /// znova a pri úspechu uloží.
+    #[test]
+    fn skuska_spojenia_a_zaznam_bez_adresy() {
+        let a = "https://srv.priklad.org:8443/";
+        let t = "spojenie: TLS: srv.priklad.org:8443 (203.0.113.5:8443, 2001:db8::1) poslal upozornenie 70 (os error 111)";
+        let z = bez_adresy(t, a);
+        assert!(!z.contains("priklad") && !z.contains("203.0") && !z.contains("2001:db8"), "{z}");
+        assert!(z.contains("upozornenie 70") && z.contains("os error 111"), "{z}");
+        assert_eq!(bez_adresy("chyba s https://10.0.0.5:8096", "https://10.0.0.5:8096"), "chyba s ‹server›");
+
+        let d = docasny("skuska-spojenia");
+        let m = Priecinok(d.clone());
+        let log: Ziadosti = Default::default();
+        let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let dobry: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            lyra_s3::Klient::novy(
+                adresa,
+                Box::new(ServerVlakna { otazok: otazok.clone(), log: log.clone() }),
+                ulozenie,
+            )
+        });
+        assert_eq!(skuska_spojenia(&m, &dobry), None, "bez adresy sa neskúša");
+        let zly: VytvorKlienta = Box::new(|_, _, _| {
+            Err(lyra_s3::Chyba::Siet {
+                chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::other(
+                    "10.0.0.5:8096 odmietol spojenie",
+                )),
+                odoslane: false,
+            })
+        });
+        zapis_slot(&d, NEOVERENA, b"http://10.0.0.5:8096").unwrap();
+        let r = skuska_spojenia(&m, &zly).unwrap();
+        assert!(
+            r.contains("neoverená adresa") && r.contains("chyba (sieť)") && !r.contains("10.0.0.5"),
+            "{r}"
+        );
+        assert_eq!(adresa_servera(&m).unwrap(), None);
+        let r = skuska_spojenia(&m, &dobry).unwrap();
+        assert!(r.contains("server odpovedá ✓") && r.contains("adresa uložená"), "{r}");
+        assert_eq!(adresa_servera(&m).unwrap().as_deref(), Some("http://10.0.0.5:8096"));
+        assert_eq!(citaj_slot(&d, NEOVERENA).unwrap(), None, "neoverená zabudnutá");
+        assert!(skuska_spojenia(&m, &dobry).unwrap().contains("uložená adresa"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
