@@ -10,7 +10,7 @@ use orchidea_media::odkaz::zakoduj;
 use orchidea_siet::http::Metoda;
 
 use crate::schopnosti::Schopnosti;
-use crate::typy::{BlokRozlozenia, rozlozenie_json};
+use crate::typy::{BlokRozlozenia, nastavenia_sluzby_json, rozlozenie_json};
 
 /// Typ tela požiadavky a odpovede rozhrania.
 pub const JSON: &str = "application/json";
@@ -243,6 +243,47 @@ pub fn rozlozenie_domova_uloz(bloky: &[BlokRozlozenia]) -> Ziadost {
     Ziadost::nova(Metoda::Put, "/me/home-layout".into(), Some(rozlozenie_json(bloky)), true)
 }
 
+/// `GET /me/integrations` – prepojené služby (skupiny podľa rozšírení servera).
+pub fn sluzby() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me/integrations".into(), None, true)
+}
+
+fn cesta_sluzby(skupina: &str, za: &str) -> String {
+    format!("/me/integrations/{}{za}", usek(skupina))
+}
+
+/// `POST /me/integrations/{skupina}/account` – nový kód na prepojenie účtu služby.
+pub fn sluzba_prepoj_zacni(skupina: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Post, cesta_sluzby(skupina, "/account"), None, true)
+}
+
+/// `POST /me/integrations/{skupina}/account/poll` – stav prepojenia (každých `interval` s, kým čaká).
+pub fn sluzba_prepoj_over(skupina: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Post, cesta_sluzby(skupina, "/account/poll"), None, true)
+}
+
+/// `GET /me/integrations/{skupina}/account` – stav prepojenia účtu.
+pub fn sluzba_prepojenie(skupina: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Get, cesta_sluzby(skupina, "/account"), None, true)
+}
+
+/// `DELETE /me/integrations/{skupina}` – odpojenie (zmaže všetky nastavenia používateľa pre skupinu).
+pub fn sluzba_odpoj(skupina: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Delete, cesta_sluzby(skupina, ""), None, true)
+}
+
+/// `PUT /me/integrations/{skupina}` – nastavenia tokenom `{values, reset}` ([`nastavenia_sluzby_json`]).
+pub fn sluzba_nastav(skupina: &str, hodnoty: &Json, obnov: &[&str]) -> Ziadost {
+    Ziadost::nova(Metoda::Put, cesta_sluzby(skupina, ""), Some(nastavenia_sluzby_json(hodnoty, obnov)), true)
+}
+
+/// `POST /me/integrations/{skupina}/test` – overenie nastavení: navrhnuté `{values, reset}`, alebo `null` =
+/// uložené nastavenia.
+pub fn sluzba_over(skupina: &str, nastavenia: Option<(&Json, &[&str])>) -> Ziadost {
+    let telo = nastavenia.map_or(Json::Null, |(h, o)| nastavenia_sluzby_json(h, o));
+    Ziadost::nova(Metoda::Post, cesta_sluzby(skupina, "/test"), Some(telo), true)
+}
+
 /// Filter zoznamu položiek (`GET /items`); prázdne polia sa neposielajú.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FilterPoloziek {
@@ -365,6 +406,20 @@ mod skusky {
         let z = rozlozenie_domova_uloz(&b);
         assert_eq!((z.metoda, z.cesta.as_str()), (Metoda::Put, "/me/home-layout"));
         assert_eq!(z.telo.as_deref(), Some(r#"{"blocks":[{"id":"b1","hidden":true}]}"#));
+        let z = sluzba_prepoj_over("skupina/1");
+        assert_eq!(
+            (z.metoda, z.cesta.as_str(), z.telo.clone()),
+            (Metoda::Post, "/me/integrations/skupina%2F1/account/poll", None)
+        );
+        assert_eq!(sluzba_odpoj("s").metoda, Metoda::Delete);
+        assert_eq!(sluzba_odpoj("s").cesta, "/me/integrations/s");
+        assert_eq!(sluzba_over("s", None).telo.as_deref(), Some("null"), "overenie uložených nastavení");
+        let h = Json::Objekt(vec![("api_key".into(), "".into())]);
+        let z = sluzba_nastav("s", &h, &["sync"]);
+        assert_eq!(
+            (z.metoda, z.telo.as_deref()),
+            (Metoda::Put, Some(r#"{"values":{"api_key":""},"reset":["sync"]}"#))
+        );
         assert_eq!(hls_koniec("s/1").cesta, "/hls/s%2F1");
         assert_eq!(polozka("..").cesta, "/items/%2E%2E", "identifikátor nikdy neskočí v ceste");
         assert_eq!(deti("serial 1").cesta, "/items/serial%201/children");

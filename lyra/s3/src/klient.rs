@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use orchidea_media::json::Json;
 use orchidea_siet::http::{self, Hlavicka, Metoda, Url};
 use orchidea_siet::tls::Overovac;
 
@@ -14,9 +15,13 @@ use crate::chyba::Chyba;
 use crate::schopnosti::Schopnosti;
 use crate::tokeny::UlozenieTokenov;
 use crate::typy::{
-    BlokRozlozenia, DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavServera,
-    StranaPoloziek, SuhrnPolozky, Tokeny, UdajePouzivatela, rozober_detail, rozober_deti, rozober_domov,
-    rozober_json, rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_retry_after,
+    BlokRozlozenia, KodPrepojenia, OverenieSluzby, PrepojenieUctu, SkupinaSluzby, StavPrepojenia,
+    rozober_kod_prepojenia, rozober_overenie_sluzby, rozober_prepojenie, rozober_sluzbu, rozober_sluzby,
+};
+use crate::typy::{
+    DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavServera, StranaPoloziek,
+    SuhrnPolozky, Tokeny, UdajePouzivatela, rozober_detail, rozober_deti, rozober_domov, rozober_json,
+    rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_retry_after,
     rozober_rozlozenie, rozober_stav_parovania, rozober_stranu, rozober_tokeny, rozober_udaje_po_priebehu,
 };
 use crate::udalosti::{CitacUdalosti, Udalost};
@@ -686,6 +691,97 @@ impl Klient {
     /// Uloží rozloženie domova (`PUT /me/home-layout`).
     pub fn rozlozenie_domova_uloz(&mut self, bloky: &[BlokRozlozenia]) -> Result<(), Chyba> {
         self.telo(&ziadosti::rozlozenie_domova_uloz(bloky)).map(drop)
+    }
+
+    /// Prepojené služby (`GET /me/integrations`) – skupiny podľa rozšírení servera; mená služieb dáva server.
+    pub fn sluzby(&mut self) -> Result<Vec<SkupinaSluzby>, Chyba> {
+        let b = self.telo(&ziadosti::sluzby())?;
+        rozober_sluzby(&b)
+    }
+
+    /// Začne prepojenie účtu služby: kód a adresa pre obrazovku TV (aj ako QR).
+    pub fn sluzba_prepoj_zacni(&mut self, skupina: &str) -> Result<KodPrepojenia, Chyba> {
+        neprazdne(skupina)?;
+        let b = self.telo(&ziadosti::sluzba_prepoj_zacni(skupina))?;
+        rozober_kod_prepojenia(&b)
+    }
+
+    /// Raz sa opýta na stav prepojenia účtu (`…/account/poll`); stav 410 = kód prepadol.
+    pub fn sluzba_prepoj_over(&mut self, skupina: &str) -> Result<PrepojenieUctu, Chyba> {
+        neprazdne(skupina)?;
+        let mut o = self.vykonaj(&ziadosti::sluzba_prepoj_over(skupina), &[])?;
+        if o.stav() == 410 {
+            return Ok(PrepojenieUctu { stav: StavPrepojenia::Prepadol, ucet: None, sprava: None });
+        }
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        rozober_prepojenie(&o.cele(self.najviac_bajtov)?)
+    }
+
+    /// Čaká na prepojenie účtu: pred každou otázkou `spi(interval)` (`false` = zrušené – vráti stav „čaká“);
+    /// skončí stavom iným ako „čaká“ (prepojené, zamietnuté, prepadnuté …). Výpadok siete otázku len odloží; po
+    /// platnosti kódu „prepadol“.
+    pub fn sluzba_prepoj_cakaj(
+        &mut self,
+        skupina: &str,
+        k: &KodPrepojenia,
+        spi: &mut dyn FnMut(Duration) -> bool,
+    ) -> Result<PrepojenieUctu, Chyba> {
+        let caka = || PrepojenieUctu { stav: StavPrepojenia::Caka, ucet: None, sprava: None };
+        let limit = k.plati_s.map(Duration::from_secs);
+        let mut cakane = Duration::ZERO;
+        loop {
+            if !spi(k.interval()) {
+                return Ok(caka());
+            }
+            cakane += k.interval();
+            match self.sluzba_prepoj_over(skupina) {
+                Ok(p) if p.stav != StavPrepojenia::Caka => return Ok(p),
+                Ok(_) | Err(Chyba::Siet { .. }) => {}
+                Err(e) => return Err(e),
+            }
+            if limit.is_some_and(|l| cakane >= l) {
+                return Ok(PrepojenieUctu { stav: StavPrepojenia::Prepadol, ..caka() });
+            }
+        }
+    }
+
+    /// Stav prepojenia účtu služby (`GET …/account`).
+    pub fn sluzba_prepojenie(&mut self, skupina: &str) -> Result<PrepojenieUctu, Chyba> {
+        neprazdne(skupina)?;
+        let b = self.telo(&ziadosti::sluzba_prepojenie(skupina))?;
+        rozober_prepojenie(&b)
+    }
+
+    /// Odpojí službu – server zmaže všetky nastavenia používateľa pre skupinu.
+    pub fn sluzba_odpoj(&mut self, skupina: &str) -> Result<(), Chyba> {
+        neprazdne(skupina)?;
+        self.telo(&ziadosti::sluzba_odpoj(skupina)).map(drop)
+    }
+
+    /// Uloží nastavenia služby tokenom (`hodnoty` = objekt JSON; prázdny reťazec pri tajomstve ho zmaže, `obnov`
+    /// = kľúče na predvolené); vráti skupinu, ak ju server poslal.
+    pub fn sluzba_nastav(
+        &mut self,
+        skupina: &str,
+        hodnoty: &Json,
+        obnov: &[&str],
+    ) -> Result<Option<SkupinaSluzby>, Chyba> {
+        neprazdne(skupina)?;
+        let b = self.telo(&ziadosti::sluzba_nastav(skupina, hodnoty, obnov))?;
+        if b.iter().all(u8::is_ascii_whitespace) { Ok(None) } else { rozober_sluzbu(&b).map(Some) }
+    }
+
+    /// Overí nastavenia služby: navrhnuté `(hodnoty, obnov)`, alebo `None` = uložené.
+    pub fn sluzba_over(
+        &mut self,
+        skupina: &str,
+        nastavenia: Option<(&Json, &[&str])>,
+    ) -> Result<OverenieSluzby, Chyba> {
+        neprazdne(skupina)?;
+        let b = self.telo(&ziadosti::sluzba_over(skupina, nastavenia))?;
+        rozober_overenie_sluzby(&b)
     }
 
     /// Strana knižnice podľa filtra; ďalšia strana s [`StranaPoloziek::dalsi_kurzor`] vo [`FilterPoloziek::kurzor`].

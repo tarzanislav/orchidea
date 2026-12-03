@@ -4,8 +4,9 @@
 //! `refresh_token_reused`; preťaženie 429/503 s `Retry-After` – token platí; stratená odpoveď – token minutý),
 //! 401 → obnova → zopakovanie, odhlásenie 204, profil schopností, plán (priamy prúd s rozsahmi 206 a HLS remux so
 //! zoznamami, inicializáciou a úsekom), priebeh, domov s voľnými blokmi a neznámym blokom (kúsky „chunked“),
-//! rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania a chyba podľa
-//! RFC 9457. Skutočný server sa v CI nikdy nevolá.
+//! rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania, chyba podľa
+//! RFC 9457 a prepojené služby (prepojenie účtu kódom – dvakrát „čaká“, potom prepojené; zamietnuté; prepadnuté;
+//! nastavenia tokenom s overením). Skutočný server sa v CI nikdy nevolá.
 //!
 //! WebAssembly nemá zásuvky ani vlákna – tam sa tieto skúšky nezostavia (čisté časti skúša `src`).
 #![cfg(not(target_family = "wasm"))]
@@ -19,7 +20,7 @@ use std::time::Duration;
 
 use lyra_s3::{
     Chyba, DruhBloku, FilterPoloziek, Klient, MetodaPrehravania, PametTokenov, PlanZiadost, Priebeh,
-    Schopnosti, StavParovania, Tokeny, UdalostPriebehu, UlozenieTokenov,
+    Schopnosti, StavParovania, StavPrepojenia, Tokeny, UdalostPriebehu, UlozenieTokenov,
 };
 use orchidea_media::json::{self, Json};
 use orchidea_siet::http::{self, Metoda};
@@ -75,6 +76,10 @@ struct Stav {
     /// najbližšie odpovede na obnovu bez spracovania tokenu: (stav, `Retry-After`)
     pretazenie: Vec<(u16, Option<&'static str>)>,
     rozlozenie: Option<String>,
+    /// prepojené služby: otázky na prepojenie, prepojený účet, uložené nastavenia tokenom
+    otazok_prepojenia: usize,
+    prepojeny_ucet: Option<String>,
+    nastavenia_sluzby: Option<Json>,
 }
 
 impl Stav {
@@ -305,6 +310,9 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             json_odpoved(&mut s, 200, &t)
         }
         ("GET", "/me") => json_odpoved(&mut s, 200, r#"{"id":"u1","display_name":"Obyvacka","role":"user"}"#),
+        (_, p) if p.starts_with("/me/integrations") => {
+            sluzby(&mut s, &z, &p["/me/integrations".len()..], stav)
+        }
         ("POST", "/auth/logout") => {
             assert!(z.telo.is_empty() && z.pole("content-length") == Some("0"), "odhlásenie bez tela");
             stav.lock().unwrap().odhlasene = true;
@@ -333,7 +341,8 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
                    "audio":{"mode":"copy","output_codec":"flac","channels":2,"source_stream":1},
                    "audio_options":[{"stream":1,"codec":"flac","channels":2,"language":"slk","title":"Hlavny",
                                      "is_commentary":false,"playable":"direct"}],"subtitles":[],"segments":[],
-                   "next_item_id":null,"reasons":[],"download_url":"/api/v1/stream/x?dl=1&sig=abc"}"#,
+                   "next_item_id":null,"reasons":[],"download_url":"/api/v1/stream/x?dl=1&sig=abc",
+                   "resume_source":"ucet-a"}"#,
             ),
             "film2" => json_odpoved(
                 &mut s,
@@ -443,6 +452,87 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             s.write_all(b"\n\r\n: udrziavanie spojenia\n\nevent: playback.progress\r\ndata: {\"position_ms\":1000}\r\n\r\n")
         }
         _ => problem(&mut s, 404, "not_found"),
+    }
+}
+
+/// Prepojené služby – skupiny podľa identifikátora, žiadne mená služieb.
+fn sluzby(s: &mut TcpStream, z: &Ziadost, cesta: &str, stav: &Mutex<Stav>) -> io::Result<()> {
+    let mut st = stav.lock().unwrap();
+    match (z.metoda.as_str(), cesta) {
+        ("GET", "") => {
+            let t = r#"[
+              {"id":"ucet-a","title":"Sluzba A","description":"Pozrete a zoznamy","account_link":true,"testable":false,
+               "schema":{"type":"object","x-order":["sync_watched","sync_lists"],
+                         "properties":{"sync_lists":{"type":"boolean"},"sync_watched":{"type":"boolean"}}},
+               "values":{"sync_watched":true},"secrets":{},"customized":[]},
+              {"id":"ucet-b","account_link":true},
+              {"id":"ucet-c","account_link":true},
+              {"id":"token-a","title":"Sluzba T","account_link":false,"testable":true,
+               "schema":{"type":"object","properties":{"url":{"type":"string","x-order":2},
+                         "api_key":{"type":"string","writeOnly":true,"x-order":1}}},
+               "values":{},"secrets":{"api_key":false},"customized":[]}]"#;
+            json_odpoved(s, 200, t)
+        }
+        ("POST", "/ucet-a/account" | "/ucet-b/account" | "/ucet-c/account") => json_odpoved(
+            s,
+            200,
+            r#"{"user_code":"WXYZ-1234","verification_url":"https://overenie.priklad.sk/aktivuj","expires_in":600,"interval":5}"#,
+        ),
+        ("POST", "/ucet-a/account/poll") => {
+            assert!(z.telo.is_empty());
+            st.otazok_prepojenia += 1;
+            if st.otazok_prepojenia <= 2 {
+                return json_odpoved(s, 200, r#"{"state":"pending"}"#);
+            }
+            st.prepojeny_ucet = Some("divak".into());
+            json_odpoved(s, 200, r#"{"state":"connected","account":"divak","message":"Ucet je prepojeny"}"#)
+        }
+        ("POST", "/ucet-b/account/poll") => {
+            json_odpoved(s, 200, r#"{"state":"denied","message":"Pouzivatel prepojenie odmietol"}"#)
+        }
+        ("POST", "/ucet-c/account/poll") => json_odpoved(s, 200, r#"{"state":"expired"}"#),
+        ("GET", "/ucet-a/account") => match &st.prepojeny_ucet {
+            Some(u) => json_odpoved(s, 200, &format!(r#"{{"state":"connected","account":"{u}"}}"#)),
+            None => json_odpoved(s, 200, r#"{"state":"disconnected"}"#),
+        },
+        ("DELETE", "/ucet-a") => {
+            st.prepojeny_ucet = None;
+            odpovedz(s, 204, "application/json", &[], b"")
+        }
+        ("PUT", "/token-a") => {
+            let j = z.json();
+            let hodnoty = j.kluc("values").cloned().unwrap_or(Json::Null);
+            let kluc = hodnoty.kluc("api_key").and_then(Json::text).unwrap_or_default();
+            let url = hodnoty.kluc("url").and_then(Json::text).unwrap_or_default();
+            st.nastavenia_sluzby = Some(j);
+            // tajomstvo sa nikdy nevracia – len či je nastavené
+            json_odpoved(
+                s,
+                200,
+                &format!(
+                    r#"{{"id":"token-a","account_link":false,"testable":true,"values":{{"url":"{url}"}},
+                        "secrets":{{"api_key":{}}},"customized":["url","api_key"]}}"#,
+                    !kluc.is_empty()
+                ),
+            )
+        }
+        ("POST", "/token-a/test") => {
+            let j = z.json();
+            let hodnoty = match &j {
+                Json::Null => st.nastavenia_sluzby.as_ref().and_then(|n| n.kluc("values")).cloned(),
+                j => j.kluc("values").cloned(),
+            };
+            let ok = hodnoty.and_then(|h| h.kluc("api_key").and_then(Json::text)).as_deref() == Some("dobry");
+            let sprava = if ok { "" } else { r#","message":"neplatny kluc""# };
+            json_odpoved(
+                s,
+                200,
+                &format!(
+                    r#"{{"ok":{ok},"items":[{{"name":"spojenie","ok":true}},{{"name":"prihlasenie","ok":{ok}{sprava}}}]}}"#
+                ),
+            )
+        }
+        _ => problem(s, 404, "not_found"),
     }
 }
 
@@ -738,6 +828,11 @@ fn profil_plan_priamy_prud_a_priebeh() {
     assert_eq!(telo, s.json().zapis());
 
     let plan = k.plan(&PlanZiadost::pre("film1")).unwrap();
+    assert_eq!(
+        plan.zdroj_pokracovania.as_deref(),
+        Some("ucet-a"),
+        "pozícia „pokračovať“ z prepojenej služby"
+    );
     let z = &plan.moznosti_zvuku[0];
     assert_eq!((z.prud, z.jazyk.as_deref(), z.komentar), (Some(1), Some("slk"), false));
     assert_eq!(plan.metoda, MetodaPrehravania::Priamo);
@@ -881,6 +976,70 @@ fn domov_kniznica_detail_deti_a_chyba() {
     assert_eq!((p.chyby[0].pole.as_str(), p.chyby[0].sprava.as_str()), ("id", "nezname id"));
     let st = server.stav();
     assert!(st.log.contains(&"GET /api/v1/items?sort=title&limit=2&cursor=c2".to_string()), "{:?}", st.log);
+}
+
+#[test]
+fn prepojene_sluzby() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let sk = k.sluzby().unwrap();
+    let ids: Vec<&str> = sk.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["ucet-a", "ucet-b", "ucet-c", "token-a"]);
+    assert!(sk[0].prepojenie_uctu && !sk[3].prepojenie_uctu && sk[3].overitelna);
+    assert_eq!(sk[0].poradie_poli(), ["sync_watched", "sync_lists"]);
+    assert_eq!(sk[3].poradie_poli(), ["api_key", "url"]);
+    assert_eq!(sk[3].tajomstva.get("api_key"), Some(&false));
+
+    // prepojenie účtu kódom: dvakrát „čaká“, potom prepojené
+    assert_eq!(k.sluzba_prepojenie("ucet-a").unwrap().stav, StavPrepojenia::Odpojene);
+    let kod = k.sluzba_prepoj_zacni("ucet-a").unwrap();
+    assert_eq!(
+        (kod.kod.as_str(), kod.adresa_overenia.as_str()),
+        ("WXYZ-1234", "https://overenie.priklad.sk/aktivuj")
+    );
+    let mut cakania = Vec::new();
+    let p = k
+        .sluzba_prepoj_cakaj("ucet-a", &kod, &mut |d| {
+            cakania.push(d);
+            true
+        })
+        .unwrap();
+    assert_eq!(cakania, [Duration::from_secs(5); 3], "interval servera pred každou otázkou");
+    assert_eq!((p.stav, p.ucet.as_deref()), (StavPrepojenia::Prepojene, Some("divak")));
+    assert_eq!(k.sluzba_prepojenie("ucet-a").unwrap().ucet.as_deref(), Some("divak"));
+    k.sluzba_odpoj("ucet-a").unwrap();
+    assert_eq!(k.sluzba_prepojenie("ucet-a").unwrap().stav, StavPrepojenia::Odpojene);
+
+    // zamietnuté a prepadnuté; zrušené čakanie
+    let kod = k.sluzba_prepoj_zacni("ucet-b").unwrap();
+    let p = k.sluzba_prepoj_cakaj("ucet-b", &kod, &mut |_| true).unwrap();
+    assert_eq!(
+        (p.stav, p.sprava.as_deref()),
+        (StavPrepojenia::Zamietnute, Some("Pouzivatel prepojenie odmietol"))
+    );
+    let kod = k.sluzba_prepoj_zacni("ucet-c").unwrap();
+    assert_eq!(k.sluzba_prepoj_cakaj("ucet-c", &kod, &mut |_| true).unwrap().stav, StavPrepojenia::Prepadol);
+    assert_eq!(k.sluzba_prepoj_cakaj("ucet-c", &kod, &mut |_| false).unwrap().stav, StavPrepojenia::Caka);
+
+    // nastavenia tokenom a overenie (navrhnuté aj uložené)
+    let zle = Json::Objekt(vec![("api_key".into(), "zly".into())]);
+    let o = k.sluzba_over("token-a", Some((&zle, &[]))).unwrap();
+    assert!(!o.ok && o.kontroly[0].ok && !o.kontroly[1].ok);
+    assert_eq!(o.kontroly[1].sprava.as_deref(), Some("neplatny kluc"));
+    let dobre =
+        Json::Objekt(vec![("api_key".into(), "dobry".into()), ("url".into(), "http://10.0.0.9".into())]);
+    let g = k.sluzba_nastav("token-a", &dobre, &["timeout"]).unwrap().unwrap();
+    assert_eq!(g.tajomstva.get("api_key"), Some(&true));
+    assert!(g.hodnoty.kluc("api_key").is_none(), "tajomstvo sa nevracia");
+    let ulozene = server.stav().nastavenia_sluzby.clone().unwrap();
+    assert_eq!(
+        ulozene.zapis(),
+        r#"{"values":{"api_key":"dobry","url":"http://10.0.0.9"},"reset":["timeout"]}"#
+    );
+    assert!(k.sluzba_over("token-a", None).unwrap().ok, "uložené nastavenia");
+    let st = server.stav();
+    assert!(st.log.contains(&"POST /api/v1/me/integrations/ucet-a/account/poll".to_string()));
+    assert!(st.log.contains(&"DELETE /api/v1/me/integrations/ucet-a".to_string()));
 }
 
 #[test]

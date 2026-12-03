@@ -38,8 +38,9 @@ pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
 pub use typy::{
     Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
-    DruhUseku, ExternaStopa, Hratelnost, MetodaPrehravania, MoznostZvuku, Obrazky, Osoba, Parovanie, Plan,
-    Pouzivatel, Prihlasenie, Problem, PrudSuboru, RezimZvuku, StavParovania, StavServera, StavVerzie,
+    DruhUseku, ExternaStopa, Hratelnost, KodPrepojenia, KontrolaSluzby, MetodaPrehravania, MoznostZvuku,
+    Obrazky, Osoba, OverenieSluzby, Parovanie, Plan, Pouzivatel, PrepojenieUctu, Prihlasenie, Problem,
+    PrudSuboru, RezimZvuku, SkupinaSluzby, StavParovania, StavPrepojenia, StavServera, StavVerzie,
     StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu,
     ZvukPlanu,
 };

@@ -265,6 +265,7 @@ mod skusky {
             dalsia_polozka: Some("e2".into()),
             dovody: Vec::new(),
             url_stiahnutia: None,
+            zdroj_pokracovania: None,
         }
     }
 

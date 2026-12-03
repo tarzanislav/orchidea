@@ -1029,6 +1029,9 @@ pub struct Plan {
     pub dovody: Vec<String>,
     /// `download_url`
     pub url_stiahnutia: Option<String>,
+    /// `resume_source` – prepojená služba, z ktorej je pozícia „pokračovať“ (identifikátor skupiny zo servera);
+    /// `None` = pozícia zo samotného servera
+    pub zdroj_pokracovania: Option<String>,
 }
 
 impl Plan {
@@ -1107,6 +1110,7 @@ pub fn rozober_plan(telo: &[u8]) -> Result<Plan, Chyba> {
         dalsia_polozka: text(&j, "next_item_id"),
         dovody: texty(&j, "reasons"),
         url_stiahnutia: text(&j, "download_url"),
+        zdroj_pokracovania: text(&j, "resume_source"),
     })
 }
 
@@ -1118,6 +1122,211 @@ pub fn rozober_udaje_po_priebehu(telo: &[u8]) -> Result<Option<UdajePouzivatela>
         return Ok(None);
     }
     Ok(Some(rozober_udaje_pouzivatela(&rozober_json(telo)?)))
+}
+
+// --------------------------------------------------------------------------------- prepojené služby
+
+/// Skupina prepojenej služby (rozšírenie servera, `GET /me/integrations`). Klient mená služieb nepozná – všetko
+/// je podľa [`SkupinaSluzby::id`] zo servera; nastavenia ostávajú surový JSON (formulár zostaví obrazovka).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkupinaSluzby {
+    /// identifikátor skupiny – v cestách `/me/integrations/{id}`
+    pub id: String,
+    /// `title`
+    pub nazov: Option<String>,
+    /// `description`
+    pub popis: Option<String>,
+    /// `account_link` – prepojenie účtu kódom ([`crate::Klient::sluzba_prepoj_zacni`]); inak nastavenia tokenom
+    pub prepojenie_uctu: bool,
+    /// `testable` – nastavenia sa dajú overiť ([`crate::Klient::sluzba_over`])
+    pub overitelna: bool,
+    /// `schema` – JSON Schema 2020-12 nastavení (surová)
+    pub schema: Option<Json>,
+    /// `values` – nastavené hodnoty bez tajomstiev (surový objekt)
+    pub hodnoty: Json,
+    /// `secrets` – pri každom tajomstve len to, či je nastavené
+    pub tajomstva: BTreeMap<String, bool>,
+    /// `customized` – kľúče, ktoré používateľ zmenil oproti predvoleným
+    pub upravene: Vec<String>,
+}
+
+impl SkupinaSluzby {
+    /// Poradie polí nastavení podľa schémy: pole `x-order` schémy (zoznam kľúčov), inak číslo `x-order` pri
+    /// vlastnostiach, inak poradie vlastností v schéme **\[H\]** (kde presne `x-order` je, popis neurčuje).
+    /// Vlastnosti, ktoré zoznam nespomína, idú na koniec v poradí schémy.
+    pub fn poradie_poli(&self) -> Vec<String> {
+        let Some(s) = &self.schema else { return Vec::new() };
+        let vlastnosti: Vec<(&String, &Json)> = match s.kluc("properties") {
+            Some(Json::Objekt(o)) => o.iter().map(|(k, v)| (k, v)).collect(),
+            _ => Vec::new(),
+        };
+        let mut poradie: Vec<String> = match s.kluc("x-order") {
+            Some(Json::Pole(p)) => p.iter().filter_map(Json::neprazdny_text).collect(),
+            _ => {
+                let mut v: Vec<(u64, usize, String)> = vlastnosti
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (k, p))| (cislo(p, "x-order").unwrap_or(u64::MAX), i, (*k).clone()))
+                    .collect();
+                v.sort();
+                v.into_iter().map(|(_, _, k)| k).collect()
+            }
+        };
+        for (k, _) in vlastnosti {
+            if !poradie.contains(k) {
+                poradie.push(k.clone());
+            }
+        }
+        poradie
+    }
+}
+
+fn rozober_skupinu(j: &Json) -> Option<SkupinaSluzby> {
+    Some(SkupinaSluzby {
+        id: text(j, "id")?,
+        nazov: text(j, "title"),
+        popis: text(j, "description"),
+        prepojenie_uctu: logicka(j, "account_link").unwrap_or(false),
+        overitelna: logicka(j, "testable").unwrap_or(false),
+        schema: j.kluc("schema").filter(|s| matches!(s, Json::Objekt(_))).cloned(),
+        hodnoty: j
+            .kluc("values")
+            .filter(|s| matches!(s, Json::Objekt(_)))
+            .cloned()
+            .unwrap_or(Json::Objekt(vec![])),
+        tajomstva: match j.kluc("secrets") {
+            Some(Json::Objekt(o)) => {
+                o.iter().map(|(k, v)| (k.clone(), v.logicka().unwrap_or(false))).collect()
+            }
+            _ => BTreeMap::new(),
+        },
+        upravene: texty(j, "customized"),
+    })
+}
+
+/// Rozloží `GET /me/integrations` – pole skupín alebo jedna skupina (objekt).
+pub fn rozober_sluzby(telo: &[u8]) -> Result<Vec<SkupinaSluzby>, Chyba> {
+    Ok(match rozober_json(telo)? {
+        Json::Pole(p) => p.iter().filter_map(rozober_skupinu).collect(),
+        j => rozober_skupinu(&j).into_iter().collect(),
+    })
+}
+
+/// Rozloží jednu skupinu (odpoveď `PUT /me/integrations/{id}`).
+pub fn rozober_sluzbu(telo: &[u8]) -> Result<SkupinaSluzby, Chyba> {
+    rozober_skupinu(&rozober_json(telo)?).ok_or_else(|| Chyba::Odpoved("skupina služby bez id".into()))
+}
+
+/// Kód na prepojenie účtu služby (`POST /me/integrations/{id}/account`): TV ukáže kód a adresu (aj ako QR),
+/// vlastník ich zadá v telefóne.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KodPrepojenia {
+    /// `user_code`
+    pub kod: String,
+    /// `verification_url` – kde vlastník kód zadá
+    pub adresa_overenia: String,
+    /// `expires_in` – platnosť kódu v sekundách
+    pub plati_s: Option<u64>,
+    /// `interval` – odstup otázok v sekundách (chýba → 5 s, najmenej 1 s)
+    pub interval_s: u64,
+}
+
+impl KodPrepojenia {
+    /// Odstup medzi otázkami na stav prepojenia.
+    pub fn interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.interval_s)
+    }
+}
+
+/// Rozloží odpoveď `POST /me/integrations/{id}/account`.
+pub fn rozober_kod_prepojenia(telo: &[u8]) -> Result<KodPrepojenia, Chyba> {
+    let j = rozober_json(telo)?;
+    Ok(KodPrepojenia {
+        kod: text(&j, "user_code").ok_or_else(|| Chyba::Odpoved("prepojenie bez kódu".into()))?,
+        adresa_overenia: text(&j, "verification_url")
+            .ok_or_else(|| Chyba::Odpoved("prepojenie bez adresy overenia".into()))?,
+        plati_s: cislo(&j, "expires_in"),
+        interval_s: cislo(&j, "interval").unwrap_or(INTERVAL_PAROVANIA_S).max(1),
+    })
+}
+
+vycet! {
+    /// Stav prepojenia účtu služby (`state`).
+    StavPrepojenia {
+        Odpojene = "disconnected",
+        /// kód čaká na potvrdenie
+        Caka = "pending",
+        Prepojene = "connected",
+        /// kód prepadol – treba nový
+        Prepadol = "expired",
+        /// vlastník prepojenie odmietol
+        Zamietnute = "denied",
+    }
+}
+
+/// Stav prepojenia účtu (`…/account`, `…/account/poll`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepojenieUctu {
+    pub stav: StavPrepojenia,
+    /// `account` – meno účtu v službe (po prepojení)
+    pub ucet: Option<String>,
+    /// `message` – správa servera
+    pub sprava: Option<String>,
+}
+
+/// Rozloží stav prepojenia účtu.
+pub fn rozober_prepojenie(telo: &[u8]) -> Result<PrepojenieUctu, Chyba> {
+    let j = rozober_json(telo)?;
+    Ok(PrepojenieUctu {
+        stav: StavPrepojenia::z_textu(
+            &text(&j, "state").ok_or_else(|| Chyba::Odpoved("prepojenie bez stavu".into()))?,
+        ),
+        ucet: text(&j, "account"),
+        sprava: text(&j, "message"),
+    })
+}
+
+/// Jedna kontrola pri overení nastavení (`items[]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KontrolaSluzby {
+    /// `name`
+    pub nazov: String,
+    pub ok: bool,
+    /// `message`
+    pub sprava: Option<String>,
+}
+
+/// Výsledok overenia nastavení služby (`POST /me/integrations/{id}/test`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverenieSluzby {
+    pub ok: bool,
+    pub kontroly: Vec<KontrolaSluzby>,
+}
+
+/// Rozloží odpoveď `POST /me/integrations/{id}/test`.
+pub fn rozober_overenie_sluzby(telo: &[u8]) -> Result<OverenieSluzby, Chyba> {
+    let j = rozober_json(telo)?;
+    Ok(OverenieSluzby {
+        ok: logicka(&j, "ok").unwrap_or(false),
+        kontroly: pole(&j, "items")
+            .iter()
+            .map(|k| KontrolaSluzby {
+                nazov: text(k, "name").unwrap_or_default(),
+                ok: logicka(k, "ok").unwrap_or(false),
+                sprava: text(k, "message"),
+            })
+            .collect(),
+    })
+}
+
+/// Telo nastavení služby `{values, reset}` (`PUT /me/integrations/{id}` a `…/test`): `hodnoty` = objekt JSON,
+/// prázdny reťazec pri tajomstve ho zmaže; `obnov` = kľúče, ktoré sa vrátia na predvolené.
+pub fn nastavenia_sluzby_json(hodnoty: &Json, obnov: &[&str]) -> Json {
+    let hodnoty = if matches!(hodnoty, Json::Objekt(_)) { hodnoty.clone() } else { Json::Objekt(vec![]) };
+    Json::Objekt(vec![
+        ("values".into(), hodnoty),
+        ("reset".into(), Json::Pole(obnov.iter().map(|k| Json::from(*k)).collect())),
+    ])
 }
 
 #[cfg(test)]
@@ -1253,11 +1462,12 @@ mod skusky {
                               "is_forced":true},{"format":"bez id"}],
                 "segments":[{"kind":"intro","start_ms":1000,"end_ms":61000},{"kind":"credits","start_ms":5300000},
                             {"kind":"intro"},{"type":"recap","start_ms":0}],
-                "next_item_id":"e2","reasons":["audio_codec_unsupported"],"novinka":{"a":1}}"#,
+                "next_item_id":"e2","reasons":["audio_codec_unsupported"],"resume_source":"skupina-1","novinka":{"a":1}}"#,
         )
         .unwrap();
         assert_eq!(p.metoda, MetodaPrehravania::PrekodovanieZvuku);
         assert!(p.je_hls());
+        assert_eq!(p.zdroj_pokracovania.as_deref(), Some("skupina-1"));
         assert_eq!(p.zvuk.as_ref().unwrap().rezim, RezimZvuku::Generovany);
         assert_eq!((p.moznosti_zvuku[0].prud, p.moznosti_zvuku[0].komentar), (Some(1), true));
         assert_eq!(p.moznosti_zvuku[1].hratelnost, Hratelnost::Iny("telepatia".into()));
@@ -1270,7 +1480,8 @@ mod skusky {
                 Usek { druh: DruhUseku::Zaver, od_ms: 5_300_000, do_ms: None },
             ]
         );
-        let p = rozober_plan(br#"{"method":"teleport","url":null}"#).unwrap();
+        let p = rozober_plan(br#"{"method":"teleport","url":null,"resume_source":null}"#).unwrap();
+        assert_eq!(p.zdroj_pokracovania, None, "pozícia zo samotného servera");
         assert_eq!((p.metoda.text(), p.url.clone(), p.je_hls()), ("teleport", None, false));
         assert!(rozober_plan(br#"{"url":"/x"}"#).is_err(), "bez metódy");
     }
@@ -1342,5 +1553,57 @@ mod skusky {
             (true, Some(0), Some(1.0), Some(2))
         );
         assert!(rozober_udaje_po_priebehu(b"{").is_err());
+    }
+    #[test]
+    fn prepojene_sluzby() {
+        let s = rozober_sluzby(
+            br#"[{"id":"skupina-1","title":"Sledovanie","description":"Pozrete a zoznamy","account_link":true,
+                  "testable":false,"schema":{"type":"object","x-order":["sync","rating"],
+                  "properties":{"rating":{"type":"boolean"},"sync":{"type":"boolean"},"lists":{"type":"string"}}},
+                  "values":{"sync":true},"secrets":{},"customized":["sync"],"nove":1},
+                 {"id":"skupina-2","account_link":false,"testable":true,
+                  "schema":{"properties":{"url":{"x-order":2},"api_key":{"x-order":1,"writeOnly":true},"tichy":{}}},
+                  "values":{"url":"http://10.0.0.9"},"secrets":{"api_key":true}},
+                 {"title":"bez id"}]"#,
+        )
+        .unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(s[0].prepojenie_uctu && !s[0].overitelna);
+        assert_eq!(s[0].poradie_poli(), ["sync", "rating", "lists"], "x-order schémy, zvyšok na koniec");
+        assert_eq!(s[0].upravene, ["sync"]);
+        assert_eq!(s[1].poradie_poli(), ["api_key", "url", "tichy"], "x-order pri vlastnostiach");
+        assert_eq!(s[1].tajomstva.get("api_key"), Some(&true));
+        assert_eq!(s[1].hodnoty.kluc("url").and_then(Json::text).as_deref(), Some("http://10.0.0.9"));
+        let jedna = rozober_sluzby(br#"{"id":"skupina-3","account_link":true}"#).unwrap();
+        assert_eq!((jedna.len(), jedna[0].poradie_poli().len()), (1, 0), "jeden objekt namiesto poľa");
+        assert!(rozober_sluzby(br#"{"title":"bez id"}"#).unwrap().is_empty());
+
+        let k = rozober_kod_prepojenia(
+            br#"{"user_code":"AB12-CD34","verification_url":"https://overenie.priklad.sk/kod","expires_in":900,"interval":0}"#,
+        )
+        .unwrap();
+        assert_eq!((k.kod.as_str(), k.interval_s, k.plati_s), ("AB12-CD34", 1, Some(900)));
+        assert!(rozober_kod_prepojenia(br#"{"user_code":"X"}"#).is_err());
+        let p = rozober_prepojenie(br#"{"state":"connected","account":"divak","message":null}"#).unwrap();
+        assert_eq!((p.stav, p.ucet.as_deref(), p.sprava), (StavPrepojenia::Prepojene, Some("divak"), None));
+        assert_eq!(
+            rozober_prepojenie(br#"{"state":"zaseknute"}"#).unwrap().stav,
+            StavPrepojenia::Iny("zaseknute".into())
+        );
+        assert!(rozober_prepojenie(b"{}").is_err());
+
+        let o = rozober_overenie_sluzby(
+            br#"{"ok":false,"items":[{"name":"spojenie","ok":true},
+            {"name":"prihlasenie","ok":false,"message":"zly kluc"}]}"#,
+        )
+        .unwrap();
+        assert!(!o.ok && o.kontroly[0].ok && !o.kontroly[1].ok);
+        assert_eq!(o.kontroly[1].sprava.as_deref(), Some("zly kluc"));
+        let h = Json::Objekt(vec![("api_key".into(), "".into()), ("url".into(), "http://x".into())]);
+        assert_eq!(
+            nastavenia_sluzby_json(&h, &["sync"]).zapis(),
+            r#"{"values":{"api_key":"","url":"http://x"},"reset":["sync"]}"#
+        );
+        assert_eq!(nastavenia_sluzby_json(&Json::Null, &[]).zapis(), r#"{"values":{},"reset":[]}"#);
     }
 }
