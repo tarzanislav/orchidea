@@ -37,7 +37,7 @@ const QPC_30_43: [u8; 14] = [29, 30, 31, 32, 33, 33, 34, 34, 35, 35, 36, 36, 37,
 
 /// Úsek hrany jasu: `u[j]` pre j = 0 … 7 sú vzorky p3, p2, p1, p0, q0, q1, q2, q3 a každá má 4 línie pozdĺž hrany
 /// (k = 0 … 3: riadky zvislej hrany, stĺpce vodorovnej) – tvar pre spracovanie všetkých línií naraz.
-type UsekJasu = [[i32; 4]; 8];
+pub(crate) type UsekJasu = [[i32; 4]; 8];
 
 /// Úsek hrany farby: p1, p0, q0, q1, každá pre 2 línie pozdĺž hrany.
 type UsekFarby = [[i32; 2]; 4];
@@ -325,11 +325,11 @@ fn filtruj_vodorovnu_jasu(r: &mut Rovina, x: usize, y: usize, pr: &Prahy) {
 
 /// Úsek hrany jasu (4 línie) v `data`: p3 prvej línie je `data[i]`; pri zvislej hrane je línia k riadok
 /// `i + k · krok` a vzorky p3 … q3 idú za sebou, pri vodorovnej je línia k stĺpec `i + k` a vzorky idú po `krok`.
-/// Pre 8 bitov na aarch64 ručné NEON (modul `simd`, bitovo rovnaké), inak [`odblokuj_usek_jasu_skalarne`].
+/// Na aarch64 ručné NEON (modul `simd`: 8 bitov v `b8`, 9 … 12 bitov v `b16`, bitovo rovnaké), inak
+/// [`odblokuj_usek_jasu_skalarne`].
 #[inline]
 fn odblokuj_usek_jasu(data: &mut [Vzorka], i: usize, krok: usize, zvisla: bool, pr: &Prahy) {
-    if pr.max == 255 && super::simd::odblokuj_jas(data, i, krok, zvisla, pr.beta, pr.tc, [pr.bez_p, pr.bez_q])
-    {
+    if super::simd::odblokuj_jas(data, i, krok, zvisla, pr.beta, pr.tc, [pr.bez_p, pr.bez_q], pr.max) {
         return;
     }
     odblokuj_usek_jasu_skalarne(data, i, krok, zvisla, pr.beta, pr.tc, [pr.bez_p, pr.bez_q], pr.max);
@@ -397,7 +397,7 @@ fn rozsah_zapisu(pr: &Prahy, n: usize) -> (usize, usize) {
 
 /// Rozhodnutia a filter jedného úseku hrany jasu (8.7.2.5.3, 8.7.2.5.6, 8.7.2.5.7) na mieste. Vráti `false`,
 /// ak sa úsek nefiltruje (d ≥ β); inak sú v `u` nové hodnoty p2 … q2 (nezmenené vzorky si nechajú hodnotu).
-fn filtruj_usek_jasu(u: &mut UsekJasu, beta: i32, tc: i32, max: i32) -> bool {
+pub(crate) fn filtruj_usek_jasu(u: &mut UsekJasu, beta: i32, tc: i32, max: i32) -> bool {
     let [p3, p2, p1, p0, q0, q1, q2, q3] = *u;
     // 8.7.2.5.3: druhé diferencie línií 0 a 3
     let dp0 = (p2[0] - 2 * p1[0] + p0[0]).abs();

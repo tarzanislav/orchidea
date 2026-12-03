@@ -155,6 +155,7 @@ pub fn sao_pasmo(
 
 /// Úsek hrany jasu – bez ručného NEON sa nespracuje tu (`false`), odblokovanie použije skalárnu cestu.
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 pub fn odblokuj_jas(
     _data: &mut [Vzorka],
     _i: usize,
@@ -163,6 +164,7 @@ pub fn odblokuj_jas(
     _beta: i32,
     _tc: i32,
     _bez: [bool; 2],
+    _max: i32,
 ) -> bool {
     false
 }

@@ -3,8 +3,8 @@
 //!   (to isté ako pre 8 bitov, len bdShift = 10 a Clip1 na 0 … 1023),
 //! - interpolácia (prvý stupeň, celočíselná poloha, druhý stupeň) a predvolené váženie – [`crate::neon_u16`]
 //!   a druhý stupeň z `b8` (medzivýsledky i16 sú pri každej hĺbke rovnaké),
-//! - SAO (hranový a pásmový posun) – [`crate::neon_u16`],
-//! - ostatné (explicitné váženie, odblokovanie) zatiaľ skalárne vzory z `simd_skalarne` (rovnaké
+//! - SAO (hranový a pásmový posun) a odblokovanie jasu – [`crate::neon_u16`],
+//! - ostatné (explicitné váženie, odblokovanie farby) zatiaľ skalárne vzory z `simd_skalarne` (rovnaké
 //!   rozhranie; miestne definície nižšie majú prednosť pred `pub use skalarne::*`).
 
 use super::obraz::Vzorka;
@@ -106,4 +106,20 @@ pub fn sao_pasmo(
     max: i16,
 ) -> usize {
     crate::neon_u16::sao_pasmo(ciel, stred, posuny, pasmo, posun_pasma, max)
+}
+
+/// Úsek hrany jasu (4 línie) – rozhodnutia a filter ako pre 8 bitov, Clip1Y na 0 … `max`.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn odblokuj_jas(
+    data: &mut [Vzorka],
+    i: usize,
+    krok: usize,
+    zvisla: bool,
+    beta: i32,
+    tc: i32,
+    bez: [bool; 2],
+    max: i32,
+) -> bool {
+    crate::neon_u16::odblokuj_jas(data, i, krok, zvisla, beta, tc, bez, max)
 }

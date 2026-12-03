@@ -635,10 +635,11 @@ pub fn cely_dve(zdroj: &[Vzorka], pred0: &[i16], ciel: &mut [Vzorka]) {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Rozhodnutia a filter úseku jasu (ako `filtruj_usek_jasu` v module `odblokovanie`): `v` = p3, p2, p1, p0, q0,
-/// q1, q2, q3 (dráha = línia, hodnoty 0 … 255). Vráti nové hodnoty (pred orezaním Clip1, ktoré urobí zúženie
-/// s nasýtením pri zápise) alebo `None`, ak sa úsek nefiltruje (d ≥ β). `bez` = [strana P, strana Q] sa nemení.
+/// q1, q2, q3 (dráha = línia, hodnoty 0 … 2^BitDepth − 1, aj 10 bitov – `neon_u16`; súčty ≤ 8 · 1023 + 4 sú
+/// v i16). Vráti nové hodnoty (pred orezaním Clip1Y – pri 8 bitoch ho urobí zúženie s nasýtením pri zápise, pri
+/// u16 SMAX/SMIN) alebo `None`, ak sa úsek nefiltruje (d ≥ β). `bez` = [strana P, strana Q] sa nemení.
 #[inline(always)]
-fn filter_jasu(v: [int16x4_t; 8], beta: i32, tc: i32, bez: [bool; 2]) -> Option<[int16x4_t; 8]> {
+pub(crate) fn filter_jasu(v: [int16x4_t; 8], beta: i32, tc: i32, bez: [bool; 2]) -> Option<[int16x4_t; 8]> {
     // SAFETY: len aritmetika v registroch.
     unsafe {
         let [p3, p2, p1, p0, q0, q1, q2, q3] = v;
@@ -716,7 +717,8 @@ fn rozsir_u8x8(v: uint8x8_t) -> (int16x4_t, int16x4_t) {
 
 /// Úsek hrany jasu pre 8 bitov (Clip1Y = 255), bitovo ako `odblokovanie::odblokuj_usek_jasu_skalarne`: p3 prvej
 /// línie je `data[i]`; zvislá hrana – línia k je riadok `i + k · krok` (p3 … q3 za sebou), vodorovná – línia k je
-/// stĺpec `i + k` (vzorky po `krok`). Vráti `true` – úsek je vždy spracovaný.
+/// stĺpec `i + k` (vzorky po `krok`). Vráti `true` – úsek je spracovaný (pri `max` ≠ 255 `false`).
+#[allow(clippy::too_many_arguments)]
 pub fn odblokuj_jas(
     data: &mut [Vzorka],
     i: usize,
@@ -725,7 +727,11 @@ pub fn odblokuj_jas(
     beta: i32,
     tc: i32,
     bez: [bool; 2],
+    max: i32,
 ) -> bool {
+    if max != 255 {
+        return false;
+    }
     // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
     unsafe {
         if zvisla {
@@ -1099,7 +1105,7 @@ mod testy {
                 (n.dalsie() % 4) as usize
             };
             let (mut a, mut b) = (data.clone(), data.clone());
-            assert!(odblokuj_jas(&mut a, i, krok, zvisla, beta, tc, bez));
+            assert!(odblokuj_jas(&mut a, i, krok, zvisla, beta, tc, bez, 255));
             odblokuj_usek_jasu_skalarne(&mut b, i, krok, zvisla, beta, tc, bez, 255);
             assert_eq!(a, b, "pokus {pokus}: zvisla={zvisla} beta={beta} tc={tc} bez={bez:?}");
             filtrovanych += usize::from(b != data);
