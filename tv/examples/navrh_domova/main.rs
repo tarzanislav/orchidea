@@ -86,4 +86,20 @@ fn main() {
         o.udalost(orchidea_tv::s3::UdalostParovania::Kod(kod, 0));
         uloz(&o.kresli(&vzhlad(PozadieDomova::Farebne, Jazyk::Cs), 1.0).p, &var, meno);
     }
+    // server médií S3 – domov: začiatok (diely, banner) a posunutý (plagáty, zámok, oznam), bežné a najväčšie písmo
+    use orchidea_tv::s3::{DomovS3, UdalostDomovaS3};
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let d = ukazka::domov_s3();
+        let obr = ukazka::obrazky_s3(&d);
+        let mut s = DomovS3::novy(d, st);
+        for (id, p) in obr {
+            s.udalost(UdalostDomovaS3::Obrazok(id, p));
+        }
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov{pripona}.png"));
+        for k in [Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo] {
+            s.udalost(UdalostDomovaS3::Kluc(k));
+        }
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_posun{pripona}.png"));
+    }
 }

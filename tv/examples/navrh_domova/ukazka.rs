@@ -84,3 +84,74 @@ pub fn kraje() -> Vec<KrajObce> {
         k("Košický", &["Košice", "Michalovce", "Spišská Nová Ves"]),
     ]
 }
+
+/// Ukážkový domov servera S3 (vymyslené tituly – skutočné dodá server), ako by prišiel z `GET /home`.
+pub fn domov_s3() -> lyra_s3::typy::Domov {
+    let mut filmy = String::new();
+    let nazvy = [
+        "Svetlo nad jazerom",
+        "Mestá v daždi",
+        "Polárna noc",
+        "Tichý prístav",
+        "Posledný vlak",
+        "Záhrada pod horami",
+        "Zimná cesta",
+        "Hlasy z údolia",
+        "Ostrov vetra",
+    ];
+    for (i, n) in nazvy.iter().enumerate() {
+        let odznaky = if i == 1 {
+            r#"["4K","HDR"]"#
+        } else if i == 5 {
+            r#"["Atmos"]"#
+        } else {
+            "[]"
+        };
+        let zamok = i == 3;
+        let priebeh = if i == 0 { 0.7 } else { 0.0 };
+        let popis = if i == 2 {
+            r#","overview":"Meteorologička na odľahlej stanici za polárnym kruhom zachytí signál, ktorý tam nemá čo robiť. Kým príde jar, musí zistiť, kto ho vysiela.""#
+        } else {
+            ""
+        };
+        filmy.push_str(&format!(
+            r#""m{i}":{{"id":"m{i}","kind":"movie","title":"{n}","year":{},"badges":{odznaky},"locked":{zamok},
+               "images":{{"poster":"/p/m{i}","backdrop":"/b/m{i}"}},"user_data":{{"progress":{priebeh}}}{popis}}},"#,
+            2018 + i
+        ));
+    }
+    let diely = r#""e1":{"id":"e1","kind":"episode","title":"Prvý sneh","series_title":"Horská stanica",
+               "season_number":2,"episode_number":3,"images":{"still":"/s/e1"},"user_data":{"progress":0.4}},
+             "e2":{"id":"e2","kind":"episode","title":"Most","series_title":"Rieka","season_number":1,
+               "episode_number":5,"episode_number_end":6,"images":{"still":"/s/e2"},"user_data":{"progress":0.15}},
+             "e3":{"id":"e3","kind":"episode","title":"Návrat","series_title":"Horská stanica","season_number":2,
+               "episode_number":4,"available":false,"images":{"still":"/s/e3"}},"#;
+    let serialy = r#""s1":{"id":"s1","kind":"series","title":"Horská stanica","year":2023,"images":{"poster":"/p/s1"}},
+             "s2":{"id":"s2","kind":"series","title":"Rieka","year":2021,"images":{"poster":"/p/s2"}},
+             "s3":{"id":"s3","kind":"series","title":"Stará pošta","year":2019,"images":{"poster":"/p/s3"}},
+             "s4":{"id":"s4","kind":"series","title":"Ľudia z prístavu","year":2024,"images":{"poster":"/p/s4"}}"#;
+    let json = format!(
+        r#"{{"blocks":[
+              {{"id":"pokracovat","type":"row","title":"Pokračovať v pozeraní","items":["e1","e2","e3"]}},
+              {{"id":"tip","type":"banner","title":"Tip","item_id":"m2"}},
+              {{"id":"nove","type":"row","title":"Nové filmy","items":["m0","m1","m2","m3","m4","m5","m6","m7","m8"]}},
+              {{"id":"oznam","type":"notice","message":"Údržba servera v nedeľu o 22:00 – asi na 15 minút."}},
+              {{"id":"serialy","type":"row","title":"Seriály","items":["s1","s2","s3","s4"]}}
+            ],
+            "items":{{{filmy}{diely}{serialy}}}}}"#
+    );
+    lyra_s3::typy::rozober_domov(json.as_bytes()).expect("ukážkový domov")
+}
+
+/// Ukážkové obrázky položiek domova S3 (vlastné plagáty a zábery) v šírke kariet.
+pub fn obrazky_s3(d: &lyra_s3::typy::Domov) -> Vec<(String, orchidea_tv::s3::Plagat)> {
+    d.polozky
+        .values()
+        .enumerate()
+        .map(|(i, p)| {
+            let (w, h) = if p.druh == lyra_s3::typy::DruhPolozky::Diel { (336, 189) } else { (210, 315) };
+            let o = plagat(i + 1, w, h, "");
+            (p.id.clone(), orchidea_tv::s3::Plagat { body: o.body, w: o.w, h: o.h })
+        })
+        .collect()
+}

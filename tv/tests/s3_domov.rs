@@ -1,0 +1,244 @@
+//! Domov servera S3 – model aj nakreslený obraz: každá karta je dosiahnuteľná ovládačom a po pohybe celá
+//! v bezpečnej ploche; OK otvorí detail; obrázky sa pýtajú raz; zamknutý plagát je rozmazaný; text v bezpečnej
+//! ploche, nie menší ako popis, bez prekrytia, kontrast; práve jeden rámik zamerania; prekreslí sa len zmenená
+//! oblasť (zmenené body ležia v `AkciaS3::Prekresli`).
+
+#![allow(dead_code)]
+
+#[path = "../../vzhlad/examples/navrh/obrazky.rs"]
+mod obrazky;
+#[path = "../examples/navrh_domova/ukazka.rs"]
+mod ukazka;
+
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::{AkciaS3, DomovS3, UdalostDomovaS3};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+use std::collections::BTreeSet;
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+}
+
+fn s_obrazkami(st: StupnicaTv) -> DomovS3 {
+    let d = ukazka::domov_s3();
+    let obr = ukazka::obrazky_s3(&d);
+    let mut s = DomovS3::novy(d, st);
+    for (id, p) in obr {
+        s.udalost(UdalostDomovaS3::Obrazok(id, p));
+    }
+    s
+}
+
+fn v_bezpecnej_ploche(o: (f32, f32, f32, f32)) -> bool {
+    o.0 >= TV_OKRAJ_X - 0.5
+        && o.0 + o.2 <= 1920.0 - TV_OKRAJ_X + 0.5
+        && o.1 >= TV_OKRAJ_Y - 0.5
+        && o.1 + o.3 <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+#[test]
+fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let d0 = DomovS3::novy(ukazka::domov_s3(), stupnica(vp));
+        let vsetky: BTreeSet<String> = d0.karty_na_obrazovke().into_iter().map(|(id, _)| id).collect();
+        // prehľadávanie stavov klávesmi (každý stav = zameraná položka)
+        let mut videne = BTreeSet::new();
+        let mut stavy = BTreeSet::new();
+        let mut front = vec![d0];
+        while let Some(d) = front.pop() {
+            let id = d.zamerana().unwrap().to_string();
+            if !stavy.insert(d.zameranie().unwrap()) {
+                continue;
+            }
+            videne.insert(id.clone());
+            let o = d.zamerana_karta().unwrap();
+            assert!(
+                v_bezpecnej_ploche((o.x, o.y, o.w, o.h)),
+                "{} {id}: karta {o:?} mimo bezpečnej plochy",
+                vp.text()
+            );
+            for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                let mut d2 = d.clone();
+                d2.udalost(UdalostDomovaS3::Kluc(k));
+                front.push(d2);
+            }
+        }
+        assert_eq!(videne, vsetky, "{}: nedosiahnuteľné karty", vp.text());
+    }
+}
+
+#[test]
+fn ok_obrazky_a_zamok() {
+    let mut d = DomovS3::novy(ukazka::domov_s3(), StupnicaTv::REFERENCNA);
+    assert_eq!(d.udalost(UdalostDomovaS3::Kluc(Kluc::Ok)), AkciaS3::Otvor("e1".into()));
+    assert_eq!(d.udalost(UdalostDomovaS3::Kluc(Kluc::Spat)), AkciaS3::Zavriet);
+    let ziadosti = d.potrebne_obrazky();
+    assert!(ziadosti.iter().any(|z| z.id == "e1" && z.odkaz == "/s/e1"), "{ziadosti:?}");
+    assert!(ziadosti.iter().any(|z| z.id == "m2" && z.odkaz == "/b/m2"), "banner pýta pozadie");
+    assert!(d.potrebne_obrazky().is_empty(), "každý obrázok sa pýta raz");
+    // zamknutý plagát sa uloží rozmazaný
+    let plagat = orchidea_tv::s3::Plagat {
+        body: (0..200 * 300).map(|i| if (i % 200 / 4) % 2 == 0 { 0xFFFFFF } else { 0 }).collect(),
+        w: 200,
+        h: 300,
+    };
+    assert!(matches!(
+        d.udalost(UdalostDomovaS3::Obrazok("m3".into(), plagat.clone())),
+        AkciaS3::Prekresli(_)
+    ));
+    let mut v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Cs };
+    v.jazyk = Jazyk::Sk;
+    let _ = d.kresli(&v, 1.0);
+    assert_eq!(d.udalost(UdalostDomovaS3::Obrazok("nikto".into(), plagat)), AkciaS3::Nic);
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let jazyky = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
+            Jazyk::VSETKY.to_vec()
+        } else {
+            vec![Jazyk::Cs]
+        };
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        for j in jazyky {
+            for t in &temy {
+                // stavy: začiatok a zameranie v poslednom riadku (obrazovka posunutá)
+                let mut d = s_obrazkami(st);
+                let mut stavy = vec![d.clone()];
+                for _ in 0..6 {
+                    d.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+                }
+                d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+                stavy.push(d);
+                for (n, d) in stavy.iter().enumerate() {
+                    let meno = format!("{} {} {} stav {n}", vp.text(), j.kod(), t.meno);
+                    merat_kontrast(true);
+                    let mut k = d.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+                    merat_kontrast(false);
+                    let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
+                    for m in &merania {
+                        if let Some(min) = pozadovany_kontrast(t, m, true)
+                            && m.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!(
+                                "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
+                                m.co, m.najmensi, m.x, m.y
+                            ));
+                        }
+                    }
+                    let texty: Vec<&Meranie> =
+                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                    assert!(texty.len() >= 4, "{meno}: málo textov ({})", texty.len());
+                    for m in &texty {
+                        assert!(
+                            v_bezpecnej_ploche((m.x, m.y, m.w, m.h)),
+                            "{meno}: „{}“ mimo bezpečnej plochy",
+                            m.co
+                        );
+                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                    }
+                    for (i, a) in texty.iter().enumerate() {
+                        for b in &texty[i + 1..] {
+                            let prekryv =
+                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                            assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// Súvislé oblasti bodov presne farby `f` väčšie ako 40 × 40 (rámiky zamerania).
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+#[test]
+fn jeden_ramik_a_prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Cs };
+    let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+    let mut pred = d.kresli(&v, 1.0).p;
+    assert_eq!(ramiky(&pred, NOC.zameranie), 1);
+    let kroky = if PLNE {
+        vec![
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Hore,
+        ]
+    } else {
+        vec![Kluc::Vpravo, Kluc::Dole]
+    };
+    for (n, k) in kroky.into_iter().enumerate() {
+        let a = d.udalost(UdalostDomovaS3::Kluc(k));
+        let po = d.kresli(&v, 1.0).p;
+        assert_eq!(ramiky(&po, NOC.zameranie), 1, "krok {n} {k:?}: rámikov zamerania");
+        match a {
+            AkciaS3::Nic => assert!(pred == po, "krok {n}: Nic, ale obraz sa zmenil"),
+            AkciaS3::Prekresli(o) => {
+                for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                    if x != y {
+                        let (bx, by) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+                        assert!(
+                            bx >= o.x.floor()
+                                && bx < (o.x + o.w).ceil()
+                                && by >= o.y.floor()
+                                && by < (o.y + o.h).ceil(),
+                            "krok {n} {k:?}: zmenený bod ({bx}, {by}) mimo oblasti {o:?}"
+                        );
+                    }
+                }
+            }
+            iny => panic!("krok {n}: {iny:?}"),
+        }
+        pred = po;
+    }
+}

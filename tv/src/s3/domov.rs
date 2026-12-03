@@ -1,0 +1,548 @@
+//! Domov servera S3 (`GET /home`): bloky v poradí servera – **riadky plagátov** (filmy a seriály na výšku 2 : 3,
+//! diely na šírku 16 : 9), **banner** (veľké pozadie s názvom a popisom) a **oznam** (text servera); neznámy druh
+//! bloku sa preskočí. Pohyb ovládačom: vľavo a vpravo v riadku (riadok sa posúva), hore a dole medzi riadkami
+//! (obrazovka sa posúva nadol, zameraný riadok je celý v bezpečnej ploche); OK otvorí detail.
+//!
+//! Obrázky: obrazovka si ich pýta ([`DomovS3::potrebne_obrazky`] – viditeľné a najbližšie), hostiteľ ich stiahne,
+//! dekóduje ([`super::plagat_z_bajtov`]) a pošle späť ([`UdalostDomovaS3::Obrazok`]); zamknutá položka
+//! (rodičovský zámok) sa uloží rovno rozmazaná.
+
+use super::plagat::{Plagat, rozmaz};
+use super::{AkciaS3, ZiadostObrazka};
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::Kluc;
+use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
+use orchidea_vzhlad::kreslic::Kreslic;
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
+use std::collections::{BTreeMap, BTreeSet};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostDomovaS3 {
+    /// nový obsah domova (`GET /home`) – zameranie ostane na tej istej položke, ak ešte je
+    Udaje(Box<Domov>),
+    /// stiahnutý a dekódovaný obrázok položky `id`
+    Obrazok(String, Plagat),
+    Kluc(Kluc),
+}
+
+/// Druh radu na obrazovke.
+#[derive(Debug, Clone, PartialEq)]
+enum DruhRadu {
+    /// riadok kariet; `na_sirku` = diely (16 : 9)
+    Karty {
+        na_sirku: bool,
+    },
+    Banner,
+    Oznam(String),
+}
+
+/// Rad obrazovky (jeden blok servera).
+#[derive(Debug, Clone, PartialEq)]
+struct Rad {
+    druh: DruhRadu,
+    nazov: Option<String>,
+    polozky: Vec<String>,
+    /// horný a dolný okraj na stránke (s nadpisom a textami pod kartami)
+    hore: f32,
+    dole: f32,
+    /// horný okraj kariet na stránke a rozmer karty
+    karty_y: f32,
+    karta_w: f32,
+    karta_h: f32,
+    /// posun riadku doľava (body)
+    posun_x: f32,
+}
+
+/// Domov servera S3 – stav a rozloženie.
+#[derive(Debug, Clone)]
+pub struct DomovS3 {
+    domov: Domov,
+    stupnica: StupnicaTv,
+    rady: Vec<Rad>,
+    /// zameraný rad (len rady s kartami alebo banner) a stĺpec
+    zameranie: Option<(usize, usize)>,
+    posun_y: f32,
+    obrazky: BTreeMap<String, Plagat>,
+    ziadane: BTreeSet<String>,
+}
+
+fn medzera(st: &StupnicaTv) -> f32 {
+    st.rozmer(24.0)
+}
+
+impl DomovS3 {
+    pub fn novy(domov: Domov, st: StupnicaTv) -> DomovS3 {
+        let mut d = DomovS3 {
+            domov,
+            stupnica: st,
+            rady: Vec::new(),
+            zameranie: None,
+            posun_y: 0.0,
+            obrazky: BTreeMap::new(),
+            ziadane: BTreeSet::new(),
+        };
+        d.rozloz(None);
+        d
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    /// Zameraná položka (identifikátor).
+    pub fn zamerana(&self) -> Option<&str> {
+        let (r, c) = self.zameranie?;
+        self.rady.get(r)?.polozky.get(c).map(|s| s.as_str())
+    }
+
+    fn polozka(&self, id: &str) -> Option<&SuhrnPolozky> {
+        self.domov.polozky.get(id)
+    }
+
+    /// Rozloží rady na stránku.
+    fn rozloz(&mut self, predtym: Option<String>) {
+        let st = self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let (popis, text) = (st.popis.velkost, st.text.velkost);
+        let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
+        let mut rady = Vec::new();
+        let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
+        for b in &self.domov.bloky {
+            let polozky: Vec<String> = self.domov.polozky_bloku(b).map(|p| p.id.clone()).collect();
+            let hore = y;
+            match &b.druh {
+                DruhBloku::Riadok if !polozky.is_empty() => {
+                    let na_sirku = polozky
+                        .iter()
+                        .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
+                    let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
+                    let nazov = nadpis_radu(b);
+                    if nazov.is_some() {
+                        y += text + r(24.0);
+                    }
+                    // miesto pre zväčšenie a rámik pri zameraní
+                    let karty_y = y + kh * 0.025 + 12.0;
+                    let pod =
+                        28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+                    y = karty_y + kh + pod;
+                    rady.push(Rad {
+                        druh: DruhRadu::Karty { na_sirku },
+                        nazov,
+                        polozky,
+                        hore,
+                        dole: y,
+                        karty_y,
+                        karta_w: kw,
+                        karta_h: kh,
+                        posun_x: 0.0,
+                    });
+                }
+                DruhBloku::Banner if !polozky.is_empty() => {
+                    let kh = r(360.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
+                    let karty_y = y + 12.0 + kh * 0.025;
+                    y = karty_y + kh + 12.0 + kh * 0.025;
+                    rady.push(Rad {
+                        druh: DruhRadu::Banner,
+                        nazov: nadpis_radu(b),
+                        polozky: polozky[..1].to_vec(),
+                        hore,
+                        dole: y,
+                        karty_y,
+                        karta_w: W - 2.0 * TV_OKRAJ_X,
+                        karta_h: kh,
+                        posun_x: 0.0,
+                    });
+                }
+                DruhBloku::Oznam => {
+                    let Some(t) = b.text.clone().or_else(|| b.nazov.clone()).filter(|t| !t.trim().is_empty())
+                    else {
+                        continue;
+                    };
+                    // oznam: najviac dva riadky textu na tmavom paneli
+                    let h = r(40.0) + text + prvky_tv::rozstup_riadkov(st.text);
+                    y += h;
+                    rady.push(Rad {
+                        druh: DruhRadu::Oznam(t),
+                        nazov: None,
+                        polozky: Vec::new(),
+                        hore,
+                        dole: y,
+                        karty_y: hore,
+                        karta_w: W - 2.0 * TV_OKRAJ_X,
+                        karta_h: h,
+                        posun_x: 0.0,
+                    });
+                }
+                _ => continue,
+            }
+            y += r(32.0);
+        }
+        self.rady = rady;
+        // zameranie: tá istá položka, inak prvá
+        let najdi = |id: &str| {
+            self.rady
+                .iter()
+                .enumerate()
+                .find_map(|(ri, rad)| rad.polozky.iter().position(|p| p == id).map(|c| (ri, c)))
+        };
+        self.zameranie = predtym
+            .as_deref()
+            .and_then(najdi)
+            .or_else(|| self.rady.iter().position(|r| !r.polozky.is_empty()).map(|ri| (ri, 0)));
+        if let Some((ri, c)) = self.zameranie {
+            self.posun_riadku(ri, c);
+        }
+        self.posun_y = self.posun_y_pre(self.zameranie.map(|z| z.0));
+    }
+
+    /// Posun obrazovky nadol: 0, keď je zameraný rad celý v bezpečnej ploche, inak rad hore.
+    fn posun_y_pre(&self, rad: Option<usize>) -> f32 {
+        let Some(r) = rad.and_then(|r| self.rady.get(r)) else { return 0.0 };
+        if r.dole <= H - TV_OKRAJ_Y { 0.0 } else { r.hore - TV_OKRAJ_Y }
+    }
+
+    /// Poloha karty stĺpca `c` v rade (na stránke, pred posunom nadol).
+    fn karta(&self, ri: usize, c: usize) -> Obdlznik {
+        let r = &self.rady[ri];
+        let x = TV_OKRAJ_X + c as f32 * (r.karta_w + medzera(&self.stupnica)) - r.posun_x;
+        Obdlznik::novy(x, r.karty_y, r.karta_w, r.karta_h)
+    }
+
+    /// Posunie riadok tak, aby bola karta `c` celá v bezpečnej ploche (posun len po celých kartách).
+    fn posun_riadku(&mut self, ri: usize, c: usize) -> bool {
+        let g = medzera(&self.stupnica);
+        let r = &mut self.rady[ri];
+        let krok = r.karta_w + g;
+        let sirka = W - 2.0 * TV_OKRAJ_X;
+        let x = c as f32 * krok;
+        let stary = r.posun_x;
+        if x < r.posun_x {
+            r.posun_x = x;
+        } else if x + r.karta_w > r.posun_x + sirka {
+            let kariet = ((sirka + g) / krok).floor().max(1.0);
+            r.posun_x = (c as f32 + 1.0 - kariet).max(0.0) * krok;
+        }
+        r.posun_x != stary
+    }
+
+    /// Obdĺžnik na obrazovke (po posune nadol).
+    fn na_obrazovke(&self, o: Obdlznik) -> Obdlznik {
+        Obdlznik::novy(o.x, o.y - self.posun_y, o.w, o.h)
+    }
+
+    /// Rozsah karty na obrazovke – zväčšenie, rámik, tieň a texty pod kartou.
+    fn rozsah(&self, ri: usize, c: usize) -> Obdlznik {
+        let r = &self.rady[ri];
+        if r.druh == DruhRadu::Banner {
+            return self.pas(ri);
+        }
+        let o = self.na_obrazovke(self.karta(ri, c));
+        let d = 56.0;
+        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
+    }
+
+    /// Pás radu na obrazovke.
+    fn pas(&self, ri: usize) -> Obdlznik {
+        let r = &self.rady[ri];
+        Obdlznik::novy(0.0, r.hore - self.posun_y - 24.0, W, r.dole - r.hore + 48.0)
+    }
+
+    fn cela() -> AkciaS3 {
+        AkciaS3::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostDomovaS3) -> AkciaS3 {
+        match u {
+            UdalostDomovaS3::Udaje(d) => {
+                if *d == self.domov {
+                    return AkciaS3::Nic;
+                }
+                let predtym = self.zamerana().map(String::from);
+                self.domov = *d;
+                self.rozloz(predtym);
+                Self::cela()
+            }
+            UdalostDomovaS3::Obrazok(id, p) => {
+                let p = if self.polozka(&id).is_some_and(|s| s.zamknute) { rozmaz(&p) } else { p };
+                self.obrazky.insert(id.clone(), p);
+                // prekresliť karty s touto položkou (môže byť vo viacerých radoch)
+                let mut oblast: Option<Obdlznik> = None;
+                for ri in 0..self.rady.len() {
+                    for c in 0..self.rady[ri].polozky.len() {
+                        if self.rady[ri].polozky[c] == id {
+                            let o = if self.rady[ri].druh == DruhRadu::Banner {
+                                self.pas(ri)
+                            } else {
+                                self.rozsah(ri, c)
+                            };
+                            oblast = Some(oblast.map_or(o, |a| a.spoj(&o)));
+                        }
+                    }
+                }
+                oblast.map_or(AkciaS3::Nic, AkciaS3::Prekresli)
+            }
+            UdalostDomovaS3::Kluc(k) => self.kluc(k),
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> AkciaS3 {
+        let Some((ri, c)) = self.zameranie else {
+            return if k == Kluc::Spat { AkciaS3::Zavriet } else { AkciaS3::Nic };
+        };
+        let nove = match k {
+            Kluc::Vlavo if c > 0 => Some((ri, c - 1)),
+            Kluc::Vpravo if c + 1 < self.rady[ri].polozky.len() => Some((ri, c + 1)),
+            Kluc::Hore | Kluc::Dole => {
+                let smer: isize = if k == Kluc::Hore { -1 } else { 1 };
+                let mut r = ri as isize + smer;
+                while r >= 0 && (r as usize) < self.rady.len() && self.rady[r as usize].polozky.is_empty() {
+                    r += smer;
+                }
+                if r < 0 || r as usize >= self.rady.len() {
+                    None
+                } else {
+                    // stĺpec najbližší stredu zameranej karty na obrazovke
+                    let r = r as usize;
+                    let stred = self.karta(ri, c).x + self.rady[ri].karta_w / 2.0;
+                    let n = self.rady[r].polozky.len();
+                    let cc = (0..n)
+                        .min_by(|&a, &b| {
+                            let d =
+                                |i: usize| (self.karta(r, i).x + self.rady[r].karta_w / 2.0 - stred).abs();
+                            d(a).total_cmp(&d(b))
+                        })
+                        .unwrap_or(0);
+                    Some((r, cc))
+                }
+            }
+            Kluc::Ok => return AkciaS3::Otvor(self.rady[ri].polozky[c].clone()),
+            Kluc::Spat => return AkciaS3::Zavriet,
+            _ => None,
+        };
+        let Some((nr, nc)) = nove else { return AkciaS3::Nic };
+        let stara = self.rozsah(ri, c);
+        self.zameranie = Some((nr, nc));
+        let posunuty_riadok = self.posun_riadku(nr, nc);
+        let posun_y = self.posun_y_pre(Some(nr));
+        if posun_y != self.posun_y {
+            self.posun_y = posun_y;
+            return Self::cela();
+        }
+        let nova = if posunuty_riadok { self.pas(nr) } else { self.rozsah(nr, nc) };
+        AkciaS3::Prekresli(stara.spoj(&nova))
+    }
+
+    /// Obrázky, ktoré ešte chýbajú: karty na obrazovke a dve za okrajom riadku; každý sa pýta raz. `sirka` je
+    /// v bodoch – hostiteľ ju vynásobí mierkou obrazovky.
+    pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
+        let mut v = Vec::new();
+        for ri in 0..self.rady.len() {
+            let pas = self.pas(ri);
+            if pas.y + pas.h < 0.0 || pas.y > H {
+                continue;
+            }
+            let rad = &self.rady[ri];
+            let krok = rad.karta_w + medzera(&self.stupnica);
+            let od = (rad.posun_x / krok).floor() as usize;
+            let kariet = ((W - 2.0 * TV_OKRAJ_X) / krok).ceil() as usize + 2;
+            for id in rad.polozky.iter().skip(od).take(kariet) {
+                if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
+                    continue;
+                }
+                let Some(p) = self.domov.polozky.get(id) else { continue };
+                let o = &p.obrazky;
+                let odkaz = match rad.druh {
+                    DruhRadu::Banner => o.pozadie.clone().or_else(|| o.plagat.clone()),
+                    DruhRadu::Karty { na_sirku: true } => o.zaber.clone().or_else(|| o.pozadie.clone()),
+                    _ => o.plagat.clone(),
+                };
+                if let Some(odkaz) = odkaz {
+                    v.push(ZiadostObrazka { id: id.clone(), odkaz, sirka: rad.karta_w.ceil() as u32 });
+                }
+            }
+        }
+        for z in &v {
+            self.ziadane.insert(z.id.clone());
+        }
+        v
+    }
+
+    /// Prvky na obrazovke (karty a banner) – pre skúšky a hostiteľa.
+    pub fn karty_na_obrazovke(&self) -> Vec<(String, Obdlznik)> {
+        let mut v = Vec::new();
+        for (ri, r) in self.rady.iter().enumerate() {
+            for (c, id) in r.polozky.iter().enumerate() {
+                v.push((id.clone(), self.na_obrazovke(self.karta(ri, c))));
+            }
+        }
+        v
+    }
+
+    /// Zameraný rad a stĺpec.
+    pub fn zameranie(&self) -> Option<(usize, usize)> {
+        self.zameranie
+    }
+
+    /// Obdĺžnik zameranej karty na obrazovke.
+    pub fn zamerana_karta(&self) -> Option<Obdlznik> {
+        let (r, c) = self.zameranie?;
+        Some(self.na_obrazovke(self.karta(r, c)))
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
+        if self.posun_y == 0.0 {
+            k.text(texty::text(j, "s3.domov.nadpis"), TV_OKRAJ_X, yh + st.nadpis.velkost, st.nadpis, t.text);
+        }
+        for (ri, rad) in self.rady.iter().enumerate() {
+            let (hore, dole) = (rad.hore - self.posun_y, rad.dole - self.posun_y);
+            if dole < 0.0 || hore > H {
+                continue;
+            }
+            // celý rad v bezpečnej ploche = s textami; rad pod ňou len naznačený (obrázky bez textu, tlmené)
+            let cely = hore >= yh - 0.5 && dole <= yd + 0.5;
+            if !cely && hore < yh {
+                continue;
+            }
+            match &rad.druh {
+                DruhRadu::Oznam(text) => {
+                    if cely {
+                        oznam(
+                            &mut k,
+                            v,
+                            st,
+                            text,
+                            Obdlznik::novy(TV_OKRAJ_X, hore, rad.karta_w, rad.karta_h),
+                        );
+                    }
+                }
+                DruhRadu::Banner => {
+                    let id = &rad.polozky[0];
+                    let o = self.na_obrazovke(self.karta(ri, 0));
+                    self.banner(&mut k, v, id, o, cely && self.zameranie == Some((ri, 0)), !cely);
+                }
+                DruhRadu::Karty { .. } => {
+                    if cely && let Some(n) = &rad.nazov {
+                        k.text(n, TV_OKRAJ_X, hore + st.text.velkost, st.text, t.text);
+                    }
+                    for (c, id) in rad.polozky.iter().enumerate() {
+                        let o = self.na_obrazovke(self.karta(ri, c));
+                        if o.x + o.w < 0.0 || o.x > W {
+                            continue;
+                        }
+                        // karta za okrajom bezpečnej plochy – len obrázok
+                        let cela_karta = o.x >= TV_OKRAJ_X - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                        let z = cely && self.zameranie == Some((ri, c));
+                        self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
+                    }
+                }
+            }
+        }
+        k
+    }
+
+    /// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia).
+    fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        if p.zamknute {
+            v.push(texty::text(j, "s3.polozka.zamknute").to_string());
+        }
+        if !p.dostupne {
+            v.push(texty::text(j, "s3.polozka.chyba").to_string());
+        }
+        v.extend(p.odznaky.iter().cloned());
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn karta_polozky(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        j: Jazyk,
+        id: &str,
+        o: Obdlznik,
+        zamerana: bool,
+        bez_textu: bool,
+    ) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let Some(p) = self.polozka(id) else { return };
+        let stitky = Self::stitky(j, p);
+        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
+        let karta = KartaPlagatu {
+            obraz: self.obrazky.get(id).map(|p| p.obrazok()),
+            nazov: &nazov,
+            podnazov: podnazov.as_deref(),
+            priebeh: if p.pouzivatel.pozrete { None } else { p.pouzivatel.priebeh.map(|x| x as f32) },
+            stitky: [stitky.first().map(|s| s.as_str()), stitky.get(1).map(|s| s.as_str())],
+            tlmena: !p.dostupne,
+        };
+        prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, bez_textu);
+    }
+
+    fn banner(&self, k: &mut Kreslic, v: &Vzhlad, id: &str, o: Obdlznik, zamerany: bool, bez_textu: bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let Some(p) = self.polozka(id) else { return };
+        let stitky = Self::stitky(j, p);
+        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w * 0.55, st.text);
+        let b = prvky_tv::Banner {
+            obraz: self.obrazky.get(id).map(|p| p.obrazok()),
+            nazov: &nazov,
+            podnazov: podnazov.as_deref(),
+            popis: p.popis.as_deref(),
+            stitky: [stitky.first().map(|s| s.as_str()), stitky.get(1).map(|s| s.as_str())],
+            tlmeny: !p.dostupne,
+        };
+        prvky_tv::banner(k, t, &b, o.x, o.y, o.w, o.h, st.nadpis, st.text, zamerany, bez_textu);
+    }
+}
+
+/// Názov a podnázov karty. Diel: názov seriálu a „S2 · D3 · názov dielu“ (bez názvu dielu, keď sa nezmestí do
+/// šírky `w`); film a seriál: názov a rok.
+fn nazov_a_podnazov(k: &Kreslic, j: Jazyk, p: &SuhrnPolozky, w: f32, rez: Rez) -> (String, Option<String>) {
+    match (p.cislo_sezony, p.cislo_dielu) {
+        (Some(s), Some(d)) => {
+            let d = match p.cislo_dielu_do {
+                Some(e) if e > d => format!("{d}–{e}"),
+                _ => d.to_string(),
+            };
+            let diel = texty::text_s(j, "s3.polozka.diel", &[("sezona", &s.to_string()), ("diel", &d)]);
+            match &p.serial_nazov {
+                Some(serial) => {
+                    let s_nazvom = format!("{diel} · {}", p.nazov);
+                    let pn = if k.sirka(&s_nazvom, rez) <= w { s_nazvom } else { diel };
+                    (serial.clone(), Some(pn))
+                }
+                None => (p.nazov.clone(), Some(diel)),
+            }
+        }
+        _ => (p.nazov.clone(), p.rok.map(|r| r.to_string())),
+    }
+}
+
+/// Oznam servera: tmavý panel s textom (najviac dva riadky).
+fn oznam(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, text: &str, o: Obdlznik) {
+    let t = v.tema;
+    let r = |b: f32| st.rozmer(b);
+    prvky_tv::panel(k, t, o.x, o.y, o.w, o.h, None, st.text);
+    let riadky: Vec<String> = prvky_tv::zalom(k, text, o.w - r(64.0), st.text).into_iter().take(2).collect();
+    let rozstup = prvky_tv::rozstup_riadkov(st.text);
+    let vyska = st.text.velkost + (riadky.len().max(1) - 1) as f32 * rozstup;
+    let mut z = o.y + (o.h - vyska) / 2.0 + st.text.velkost;
+    for riadok in &riadky {
+        k.text(riadok, o.x + r(32.0), z, st.text, t.text);
+        z += rozstup;
+    }
+}

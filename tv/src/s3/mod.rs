@@ -8,16 +8,18 @@
 //!
 //! **Chladný systém:** obrazovky nemajú vlastný časovač ani animáciu; prekreslí sa len to, čo sa zmenilo.
 
+pub mod domov;
 pub mod parovanie;
 pub mod plagat;
 
+pub use domov::{DomovS3, UdalostDomovaS3};
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
 
 use crate::navigacia::Obdlznik;
 
 /// Čo má hostiteľ urobiť po udalosti na obrazovke S3.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AkciaS3 {
     /// nič sa nezmenilo – neprekresľovať
     Nic,
@@ -29,4 +31,18 @@ pub enum AkciaS3 {
     Prihlaseny,
     /// zavrieť obrazovku (Späť) – návrat na predošlú
     Zavriet,
+    /// otvoriť detail položky (identifikátor)
+    Otvor(String),
+}
+
+/// Obrázok, ktorý má hostiteľ stiahnuť (`Klient::adresa_obrazka(odkaz, Some(šírka × mierka))` + `otvor`),
+/// dekódovať ([`plagat_z_bajtov`]) a poslať obrazovke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZiadostObrazka {
+    /// identifikátor položky
+    pub id: String,
+    /// podpísaná relatívna adresa obrázka zo servera
+    pub odkaz: String,
+    /// šírka karty v bodoch
+    pub sirka: u32,
 }

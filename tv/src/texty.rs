@@ -171,6 +171,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("s3.parovanie.znova", "OK – zkusit znovu", "OK – skúsiť znova", "OK – try again"),
     ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
+    // server médií S3 – domov a karty položiek
+    ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
+    ("s3.polozka.zamknute", "zamčeno", "zamknuté", "locked"),
+    ("s3.polozka.chyba", "chybí", "chýba", "missing"),
+    ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -338,6 +343,7 @@ mod skusky {
             include_str!("domov.rs"),
             include_str!("pocasie.rs"),
             include_str!("s3/parovanie.rs"),
+            include_str!("s3/domov.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

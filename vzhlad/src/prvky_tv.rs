@@ -9,6 +9,12 @@ use crate::tema::{CLONA_OBRAZU, TEXT_NA_OBRAZE, Tema};
 use orchidea_pismo::{Farba, zmiesaj};
 
 /// Text rozdelený na najviac dva riadky tak, aby sa zmestil do šírky `w` (rozdelí sa pri medzere najbližšie stredu).
+/// Rozstup riadkov textu s rezom `rez` (od účaria k účariu): diakritika nad veľkým písmenom (1,3 výšky
+/// veľkého písmena) a dolný ťah (0,32) susedných riadkov sa nedotknú pri žiadnej veľkosti písma.
+pub fn rozstup_riadkov(rez: Rez) -> f32 {
+    (orchidea_pismo::HORE - orchidea_pismo::DOLE) * rez.velkost + rez.hrubka
+}
+
 pub fn dva_riadky(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     if k.sirka(text, rez) <= w {
         return vec![text.to_string()];
@@ -360,5 +366,255 @@ pub fn panel(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32, h: f32, nadpis: 
     }
     if let Some(n) = nadpis {
         k.text(n, x + 32.0, y + 32.0 + rez.velkost, rez, t.text);
+    }
+}
+
+/// Údaje karty plagátu (film, seriál – na výšku 2 : 3).
+#[derive(Debug, Clone, Copy)]
+pub struct KartaPlagatu<'a> {
+    pub obraz: Option<Obrazok<'a>>,
+    pub nazov: &'a str,
+    /// druhý riadok pod názvom (rok, sezóna) – tlmene
+    pub podnazov: Option<&'a str>,
+    /// priebeh pozerania 0–1 (nezobrazí sa pri 0 a pri pozretom)
+    pub priebeh: Option<f32>,
+    /// štítky v ľavom hornom rohu (4K, HDR, zamknuté …), najviac dva
+    pub stitky: [Option<&'a str>; 2],
+    /// nedostupná položka (chýbajúci diel) – tlmená
+    pub tlmena: bool,
+}
+
+/// Karta plagátu: obrázok so zaoblenými rohmi (bez obrázka tlmená plocha s názvom), štítky na tmavej clone,
+/// priebeh dole, pod kartou názov (dva riadky) a podnázov; zameraná je o 5 % väčšia, má tieň a rámik.
+/// `popis` = rez textov pod kartou; `bez_textu` = len obrázok (karta naznačená za okrajom).
+#[allow(clippy::too_many_arguments)]
+pub fn karta_plagatu(
+    k: &mut Kreslic,
+    t: &Tema,
+    p: &KartaPlagatu,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    popis: Rez,
+    zamerana: bool,
+    bez_textu: bool,
+) {
+    let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+    let (zw, zh) = (w * q, h * q);
+    let (zx, zy) = (x - (zw - w) / 2.0, y - (zh - h) / 2.0);
+    let r = R_VELKE;
+    if zamerana {
+        k.tien(zx, zy, zw, zh, r, 24.0, t.tien.max(4));
+    }
+    match p.obraz {
+        Some(o) => k.obraz(o.body, o.w, o.h, zx, zy, zw, zh, r),
+        None => k.obdlznik_s_prechodom(zx, zy, zw, zh, r, zmiesaj(t.plocha_vyssia, t.akcent, 30), t.plocha),
+    }
+    // stmavenie pred textami – meraný kontrast je kontrast na obrazovke
+    if p.tlmena {
+        k.obdlznik_a(zx, zy, zw, zh, r, 0x000000, 150.0);
+    }
+    if p.obraz.is_none() && !bez_textu {
+        // bez obrázka aspoň názov v strede
+        let riadky = dva_riadky(k, p.nazov, zw - 24.0, popis);
+        let mut z =
+            zy + zh / 2.0 - (riadky.len() as f32 - 1.0) * rozstup_riadkov(popis) / 2.0 + popis.velkost / 2.0;
+        for riadok in riadky {
+            if k.sirka(&riadok, popis) <= zw - 24.0 {
+                k.text_v_strede(&riadok, zx, zw, z, popis, t.text_druhy);
+            }
+            z += rozstup_riadkov(popis);
+        }
+    }
+    if !bez_textu {
+        let mut sx = zx + 10.0;
+        for s in p.stitky.iter().flatten() {
+            let sw = k.sirka(s, popis) + 16.0;
+            if sx + sw > zx + zw - 10.0 {
+                break;
+            }
+            let sh = popis.velkost + 14.0;
+            k.obdlznik_a(sx, zy + 10.0, sw, sh, sh / 2.0, CLONA_OBRAZU, 200.0);
+            k.text(s, sx + 8.0, zakladna_v_strede(zy + 10.0, sh, popis), popis, TEXT_NA_OBRAZE);
+            sx += sw + 6.0;
+        }
+    }
+    if let Some(pr) = p.priebeh.filter(|pr| *pr > 0.0 && *pr < 1.0) {
+        k.obdlznik(zx + 12.0, zy + zh - 14.0, zw - 24.0, 6.0, 3.0, zmiesaj(0x000000, 0xFFFFFF, 90));
+        k.obdlznik(zx + 12.0, zy + zh - 14.0, (zw - 24.0) * pr, 6.0, 3.0, t.akcent);
+    }
+    if zamerana {
+        zameranie(k, t, zx, zy, zw, zh, r);
+    }
+    if bez_textu {
+        return;
+    }
+    // pod kartou: názov (najviac dva riadky v šírke karty) a podnázov
+    let mut z = y + h + if zamerana { 28.0 } else { 20.0 } + popis.velkost;
+    let f = if zamerana { t.text } else { t.text_druhy };
+    let mut riadky = dva_riadky(k, p.nazov, w, popis);
+    riadky.truncate(2);
+    for riadok in riadky {
+        if k.sirka(&riadok, popis) <= w + 4.0 {
+            k.text(&riadok, x, z, popis, f);
+        }
+        z += rozstup_riadkov(popis);
+    }
+    if let Some(pn) = p.podnazov
+        && k.sirka(pn, popis) <= w + 4.0
+    {
+        k.text(pn, x, z, popis, t.text_druhy);
+    }
+}
+
+/// Výška bloku riadkov s rôznymi rezmi: od vrchu veľkých písmen prvého riadku po účarie posledného
+/// (riadok `i` je o `rozstup_riadkov` svojho rezu pod predošlým).
+fn vyska_bloku(riadky: &[(String, Rez)]) -> f32 {
+    riadky.first().map_or(0.0, |(_, r)| r.velkost)
+        + riadky.iter().skip(1).map(|(_, r)| rozstup_riadkov(*r)).sum::<f32>()
+}
+
+/// Veľká karta odporúčania (banner): obrázok na celú šírku, vľavo dole názov, podnázov a začiatok popisu deja
+/// na clone (krytie clony podľa skutočného kontrastu), vľavo hore štítky.
+#[derive(Debug, Clone, Copy)]
+pub struct Banner<'a> {
+    pub obraz: Option<Obrazok<'a>>,
+    pub nazov: &'a str,
+    pub podnazov: Option<&'a str>,
+    pub popis: Option<&'a str>,
+    pub stitky: [Option<&'a str>; 2],
+    pub tlmeny: bool,
+}
+
+/// Nakreslí banner; `nadpis` je rez názvu, `text` rez podnázvu a popisu. Texty, ktoré sa nezmestia na výšku,
+/// sa vynechajú odspodu (najprv popis, potom podnázov). `bez_textu` – len obrázok (banner mimo bezpečnej plochy).
+#[allow(clippy::too_many_arguments)]
+pub fn banner(
+    k: &mut Kreslic,
+    t: &Tema,
+    b: &Banner,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    nadpis: Rez,
+    text: Rez,
+    zamerany: bool,
+    bez_textu: bool,
+) {
+    let q = if zamerany { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+    let (zw, zh) = (w * q, h * q);
+    let (zx, zy) = (x - (zw - w) / 2.0, y - (zh - h) / 2.0);
+    let r = R_VELKE;
+    if zamerany {
+        k.tien(zx, zy, zw, zh, r, 24.0, t.tien.max(4));
+    }
+    let (mut body, ow, oh) = match b.obraz {
+        Some(o) => (o.body.to_vec(), o.w, o.h),
+        None => {
+            let (ow, oh) = (((zw * k.mierka) as usize).max(1), ((zh * k.mierka) as usize).max(1));
+            let b = (0..ow * oh)
+                .map(|i| {
+                    zmiesaj(zmiesaj(t.plocha_vyssia, t.akcent, 40), t.plocha, ((i % ow) * 255 / ow) as u8)
+                })
+                .collect();
+            (b, ow, oh)
+        }
+    };
+    if b.tlmeny {
+        for v in &mut body {
+            *v = zmiesaj(*v, 0x000000, 150);
+        }
+    }
+    // texty odspodu: popis (najviac dva riadky), podnázov, názov (najviac dva riadky)
+    let sirka = (zw * 0.55).max(zw.min(560.0)).min(zw - 64.0);
+    let mut riadky: Vec<(String, Rez)> = Vec::new();
+    if !bez_textu {
+        let volne = zh - 64.0 - (text.velkost + 30.0);
+        let mut nazov = dva_riadky(k, b.nazov, sirka, nadpis);
+        nazov.truncate(2);
+        let vyska = |rr: &[(String, Rez)]| vyska_bloku(rr);
+        riadky.extend(nazov.into_iter().map(|r| (r, nadpis)));
+        let mut s_podnazvom = riadky.clone();
+        if let Some(pn) = b.podnazov.filter(|pn| k.sirka(pn, text) <= sirka) {
+            s_podnazvom.push((pn.to_string(), text));
+        }
+        let mut s_popisom = s_podnazvom.clone();
+        if let Some(po) = b.popis {
+            let mut z = zalom(k, po, sirka, text);
+            if z.len() > 2 {
+                z.truncate(2);
+                z[1].push('…');
+                while k.sirka(&z[1], text) > sirka && z[1].chars().count() > 1 {
+                    let mut c: Vec<char> = z[1].chars().collect();
+                    c.truncate(c.len() - 2);
+                    z[1] = c.into_iter().collect::<String>() + "…";
+                }
+            }
+            s_popisom.extend(z.into_iter().map(|r| (r, text)));
+        }
+        riadky = if vyska(&s_popisom) <= volne {
+            s_popisom
+        } else if vyska(&s_podnazvom) <= volne {
+            s_podnazvom
+        } else {
+            riadky
+        };
+        if vyska(&riadky) > volne {
+            riadky.clear();
+        }
+    }
+    let vyska_textu = vyska_bloku(&riadky);
+    let dole = zy + zh - 32.0;
+    if !riadky.is_empty() {
+        // clona podľa skutočného obrázka pod textom: obrázok sa najprv nakreslí, potom sa zmeria
+        k.obraz(&body, ow, oh, zx, zy, zw, zh, r);
+        let min = if t.vysoky_kontrast { 7.0 } else { 4.5 };
+        let a = k.potrebna_clona(
+            zx + 32.0,
+            dole - vyska_textu,
+            sirka,
+            vyska_textu,
+            TEXT_NA_OBRAZE,
+            CLONA_OBRAZU,
+            min,
+        );
+        let my = zh / oh as f32;
+        let od = ((dole - vyska_textu - 16.0 - zy) / my).max(0.0);
+        for py in 0..oh {
+            let v = ((od - py as f32) / (64.0 / my)).clamp(0.0, 1.0);
+            let kryt = (a as f32 * (1.0 - v * v * (3.0 - 2.0 * v))).round() as u8;
+            if kryt > 0 {
+                for c in &mut body[py * ow..(py + 1) * ow] {
+                    *c = zmiesaj(*c, CLONA_OBRAZU, kryt);
+                }
+            }
+        }
+    }
+    k.obraz(&body, ow, oh, zx, zy, zw, zh, r);
+    let mut z = dole - vyska_textu;
+    for (i, (riadok, rez)) in riadky.iter().enumerate() {
+        if i > 0 {
+            z += rozstup_riadkov(*rez) - rez.velkost;
+        }
+        z += rez.velkost;
+        k.text(riadok, zx + 32.0, z, *rez, TEXT_NA_OBRAZE);
+    }
+    if !bez_textu {
+        let mut sx = zx + 16.0;
+        for s in b.stitky.iter().flatten() {
+            let sw = k.sirka(s, text) + 20.0;
+            if sx + sw > zx + zw - 16.0 {
+                break;
+            }
+            let sh = text.velkost + 16.0;
+            k.obdlznik_a(sx, zy + 16.0, sw, sh, sh / 2.0, CLONA_OBRAZU, 200.0);
+            k.text(s, sx + 10.0, zakladna_v_strede(zy + 16.0, sh, text), text, TEXT_NA_OBRAZE);
+            sx += sw + 8.0;
+        }
+    }
+    if zamerany {
+        zameranie(k, t, zx, zy, zw, zh, r);
     }
 }
