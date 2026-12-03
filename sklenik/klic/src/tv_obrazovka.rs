@@ -280,13 +280,15 @@ fn udaje() -> UdajeDomova {
         .unwrap_or(0);
     let (datum, cas) = miestny_cas(teraz);
     let usb = !oddiely_usb().is_empty();
+    // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
+    // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
         cas,
         datum,
         meniny: Vec::new(),
         pocasie: None,
         pokracovanie: Vec::new(),
-        zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, false)],
+        zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         aplikacie: vec![Aplikacia::Lyra, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
     }
 }
