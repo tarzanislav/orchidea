@@ -41,6 +41,11 @@
 //!   hostiteľ len prenesie kláves, správu vlákna a minútu a nakreslí, čo relácia povie. Disk karty si proces TV
 //!   nájde sám ([`disk_karty`] – ten istý disk s nastavením ORCHIDEA ako proces 1, len čítanie). Zadanie adresy
 //!   servera príde s poľom textu C (`Kluc::Znak`) – dovtedy relácia bez adresy ohlási „server nie je zadaný“.
+//! - **R435 `https://`** (A #27 7385010692 – server vlastníka používa HTTPS): overenie servera zoznamom autorít
+//!   Mozilla (`siet::x509::Overenie`) s **časom zo siete**. Krabička nemá hodiny s batériou – pred SNTP procesu 1
+//!   ukazujú rok 1970, preto sa čas berie len vtedy, keď nie je skorší než čas zostavenia KLÍČA ([`cas_pre_overenie`]);
+//!   inak vlákno počká na SNTP (najviac 30 s) a bez času sa **nič neoverí ani nepošle**. Čas v overovači sa
+//!   obnoví novým klientom po hodine. `http://` ostáva pre domácu sieť bez overenia.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -859,9 +864,46 @@ pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
     }
 }
 
-/// Vytvorí klienta pre adresu servera z karty (v prevádzke `Klient::cez_siet`, v skúške skúšobný server).
-pub type VytvorKlienta =
-    Box<dyn Fn(&str, Box<dyn UlozenieTokenov + Send>) -> Result<lyra_s3::Klient, lyra_s3::Chyba> + Send>;
+/// Overovač servera pre `https://` (R435).
+pub type Overovac = Box<dyn orchidea_siet::tls::Overovac + Send + Sync>;
+
+/// Vytvorí klienta pre adresu servera z karty (v prevádzke `Klient::cez_siet`, v skúške skúšobný server);
+/// overovač je `Some` pre `https://`.
+pub type VytvorKlienta = Box<
+    dyn Fn(&str, Option<Overovac>, Box<dyn UlozenieTokenov + Send>) -> Result<lyra_s3::Klient, lyra_s3::Chyba>
+        + Send,
+>;
+
+/// Najskorší čas zo siete, ak KLÍČ nemá čas zostavenia (zostavenie mimo CI): 1. 11. 2026 0:00 UTC.
+const NAJSKORSI_CAS_S: i64 = 1_793_491_200;
+/// Ako dlho platí čas v overovači `https://` – potom nový klient s novým časom.
+const OVERENIE_PLATI: Duration = Duration::from_secs(3600);
+/// Najdlhšie čakanie na čas zo siete (SNTP procesu 1) pred prvým spojením `https://`.
+const CAKANIE_NA_CAS: Duration = Duration::from_secs(30);
+
+/// R435: čas na overenie servera (s od 1. 1. 1970) – len ak už hodiny nastavil čas zo siete: nie skorší než čas
+/// zostavenia KLÍČA (`zostavene_s`, 0 = neznámy → 1. 11. 2026). Inak `None` – overovať sa nesmie.
+pub fn cas_pre_overenie(teraz_s: i64, zostavene_s: i64) -> Option<i64> {
+    let hranica = if zostavene_s > 0 { zostavene_s } else { NAJSKORSI_CAS_S };
+    (teraz_s >= hranica).then_some(teraz_s)
+}
+
+/// Čas zo siete pre overenie; počká najviac [`CAKANIE_NA_CAS`] (proces 1 nastavuje hodiny po pripojení).
+fn cakaj_na_cas() -> Option<i64> {
+    let od = std::time::Instant::now();
+    loop {
+        let teraz = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if let Some(t) = cas_pre_overenie(teraz, crate::aktualizacia::cas() as i64) {
+            return Some(t);
+        }
+        if od.elapsed() >= CAKANIE_NA_CAS {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
 
 /// Monotónny čas v ms – ten istý, aký dáva hostiteľ obrazovke párovania (`UdalostParovania::Cas`).
 pub fn teraz_ms() -> u64 {
@@ -878,7 +920,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
     std::thread::Builder::new().name("s3".into()).spawn(move || {
-        let mut v = VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None };
+        let mut v = VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None, overenie_od: None };
         let mut odlozeny: Option<PrikazS3> = None;
         loop {
             let p = match odlozeny.take() {
@@ -904,6 +946,8 @@ struct VlaknoS3<M> {
     vytvor: VytvorKlienta,
     posli: Box<dyn Fn(SpravaS3) + Send>,
     klient: Option<lyra_s3::Klient>,
+    /// kedy vznikol overovač `https://` (čas v ňom) – po [`OVERENIE_PLATI`] nový klient
+    overenie_od: Option<Instant>,
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
@@ -911,8 +955,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         (self.posli)(SpravaS3::Chyba { operacia, druh });
     }
 
-    /// Klient z adresy na karte (raz; po zmene adresy alebo zabudnutí znova).
+    /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
     fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
+        if self.overenie_od.is_some_and(|t| t.elapsed() >= OVERENIE_PLATI) {
+            self.klient = None;
+            self.overenie_od = None;
+        }
         if self.klient.is_none() {
             let adresa = match adresa_servera(&self.m) {
                 Ok(Some(a)) => a,
@@ -922,8 +970,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     return None;
                 }
             };
-            match (self.vytvor)(&adresa, Box::new(TokenyNaKarte::nove(self.m.clone()))) {
-                Ok(k) => self.klient = Some(k),
+            // R435: `https://` len s časom zo siete a zoznamom autorít; bez času sa nič nepošle
+            let overenie: Option<Overovac> = if adresa.starts_with("https://") {
+                let Some(teraz) = cakaj_na_cas() else {
+                    self.chyba("klient", "čas zo siete ešte nie je");
+                    return None;
+                };
+                let (o, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
+                Some(Box::new(o))
+            } else {
+                None
+            };
+            let https = overenie.is_some();
+            match (self.vytvor)(&adresa, overenie, Box::new(TokenyNaKarte::nove(self.m.clone()))) {
+                Ok(k) => {
+                    self.klient = Some(k);
+                    self.overenie_od = https.then(Instant::now);
+                }
                 Err(e) => {
                     self.chyba("klient", druh_chyby(&e));
                     return None;
@@ -950,6 +1013,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Adresa(a) => match uloz_adresu_servera(&self.m, &a) {
                 Ok(()) => {
                     self.klient = None;
+                    self.overenie_od = None;
                     self.stav();
                 }
                 Err(e) if e.kind() == io::ErrorKind::InvalidInput => self.chyba("adresa", "neplatná adresa"),
@@ -1011,6 +1075,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     let _ = k.odhlas();
                 }
                 self.klient = None;
+                self.overenie_od = None;
                 if zabudni(&self.m).is_err() {
                     self.chyba("zabudni", "karta");
                 }
@@ -1850,7 +1915,8 @@ mod skusky {
         let log: Ziadosti = Default::default();
         let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (l, o) = (log.clone(), otazok.clone());
-        let vytvor: VytvorKlienta = Box::new(move |adresa, ulozenie| {
+        let vytvor: VytvorKlienta = Box::new(move |adresa, overenie, ulozenie| {
+            assert!(overenie.is_none(), "http:// bez overovača");
             lyra_s3::Klient::novy(
                 adresa,
                 Box::new(ServerVlakna { otazok: o.clone(), log: l.clone() }),
@@ -2015,6 +2081,52 @@ mod skusky {
             pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
             jazyk: orchidea_tv::texty::Jazyk::default(),
         }
+    }
+
+    #[test]
+    fn vlakno_s3_https_s_overenim() {
+        let d = docasny("https");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "https://media.priklad.sk:8443").unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, overenie, ulozenie| {
+            // R435: https:// dostane overovač s časom zo siete (hodiny skúšky sú po 1. 11. 2026)
+            assert!(overenie.is_some(), "https:// bez overovača sa nesmie");
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+        assert!(matches!(
+            srx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            SpravaS3::Parovanie(orchidea_tv::s3::UdalostParovania::Kod(..))
+        ));
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cas_na_overenie_https() {
+        // hodiny bez času zo siete (rok 1970, čas pred zostavením) → overovať sa nesmie
+        assert_eq!(cas_pre_overenie(60, 1_796_000_000), None);
+        assert_eq!(cas_pre_overenie(1_795_999_999, 1_796_000_000), None);
+        assert_eq!(cas_pre_overenie(1_796_000_000, 1_796_000_000), Some(1_796_000_000));
+        // bez času zostavenia: hranica 1. 11. 2026
+        assert_eq!(cas_pre_overenie(1_793_491_199, 0), None);
+        assert_eq!(cas_pre_overenie(1_800_000_000, 0), Some(1_800_000_000));
+        // overovač Mozilla s časom vznikne (koreňové autority v programe)
+        let (o, zle) = orchidea_siet::x509::Overenie::mozilla(1_800_000_000);
+        assert!(o.pocet_korenov() > 100 && zle == 0, "{} {zle}", o.pocet_korenov());
     }
 
     #[test]

@@ -355,7 +355,7 @@ pub fn prikaz() -> i32 {
 }
 
 /// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
-/// cez sieť (zatiaľ len `http://` – overenie servera pre `https://` príde), správy do kanála slučky.
+/// cez sieť (`https://` s overením servera a časom zo siete – R435), správy do kanála slučky.
 fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::PrikazS3>, String> {
     let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
     let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
@@ -367,7 +367,7 @@ fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::Pri
             println!("TV {suhrn}");
             s
         }),
-        Box::new(|adresa, ulozenie| lyra_s3::Klient::cez_siet(adresa, None, ulozenie)),
+        Box::new(lyra_s3::Klient::cez_siet),
         Box::new(move |s| {
             let _ = tx.send(Vstup::S3(s));
         }),
