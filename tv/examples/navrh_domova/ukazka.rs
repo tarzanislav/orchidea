@@ -155,3 +155,65 @@ pub fn obrazky_s3(d: &lyra_s3::typy::Domov) -> Vec<(String, orchidea_tv::s3::Pla
         })
         .collect()
 }
+
+/// Ukážkový detail filmu S3 (`GET /items/{id}`) – rozpozeraný, s verziou 4K HDR.
+pub fn detail_filmu_s3() -> lyra_s3::typy::DetailPolozky {
+    let json = r#"{"id":"m2","kind":"movie","title":"Polárna noc","year":2020,"rating":7.8,
+        "overview":"Meteorologička na odľahlej stanici za polárnym kruhom zachytí signál, ktorý tam nemá čo robiť. Kým príde jar, musí zistiť, kto ho vysiela – a prečo ho počuje len ona. Komorný príbeh o samote, dôvere a dlhej tme.",
+        "images":{"poster":"/p/m2","backdrop":"/b/m2"},"badges":["4K","HDR","Atmos"],
+        "user_data":{"position_ms":4200000,"progress":0.62},
+        "genres":["Dráma",{"name":"Mysteriózny"}],"runtime_minutes":112,"age_rating":"12+",
+        "preferred_version_id":"v1","versions":[{"id":"v1","label":"4K HDR","duration_ms":6720000}]}"#;
+    lyra_s3::typy::rozober_detail(json.as_bytes()).expect("ukážkový detail filmu")
+}
+
+/// Ukážkový detail seriálu S3 – ďalší diel na pozretie je S2 · D3.
+pub fn detail_serialu_s3() -> lyra_s3::typy::DetailPolozky {
+    let json = r#"{"id":"s1","kind":"series","title":"Horská stanica","year":2023,"rating":8.4,
+        "overview":"Záchranári z malej horskej stanice riešia lavíny, stratených turistov aj vlastné tajomstvá.",
+        "images":{"poster":"/p/s1","backdrop":"/b/s1"},"genres":["Dráma","Dobrodružný"],"age_rating":"12+",
+        "next_item_id":"e1"}"#;
+    lyra_s3::typy::rozober_detail(json.as_bytes()).expect("ukážkový detail seriálu")
+}
+
+/// Sezóny ukážkového seriálu (`GET /items/s1/children`) – aj špeciály.
+pub fn sezony_s3() -> Vec<lyra_s3::typy::SuhrnPolozky> {
+    let json = r#"[{"id":"s1x0","kind":"season","title":"Specials","season_number":0},
+        {"id":"s1x1","kind":"season","title":"Season 1","season_number":1,"user_data":{"unwatched_count":0}},
+        {"id":"s1x2","kind":"season","title":"Season 2","season_number":2,"user_data":{"unwatched_count":5}}]"#;
+    lyra_s3::typy::rozober_deti(json.as_bytes()).expect("ukážkové sezóny")
+}
+
+/// Diely sezóny ukážkového seriálu (S2: pozreté, rozpozerané, chýbajúci a ďalšie).
+pub fn diely_s3(sezona: &str) -> Vec<lyra_s3::typy::SuhrnPolozky> {
+    let nazvy = ["Prvý sneh", "Lavína", "Stopy", "Most nad roklinou", "Návrat", "Hmla", "Posledný výstup"];
+    let (s, n) = match sezona {
+        "s1x1" => (1, 5),
+        "s1x2" => (2, 7),
+        _ => (0, 2),
+    };
+    let mut diely = Vec::new();
+    for d in 1..=n {
+        let id = if s == 2 && d == 3 { "e1".to_string() } else { format!("{sezona}e{d}") };
+        let (pozrete, priebeh, dostupne) = match (s, d) {
+            (1, _) | (2, 1) | (2, 2) => (true, 0.0, true),
+            (2, 3) => (false, 0.4, true),
+            (2, 4) => (false, 0.0, false),
+            _ => (false, 0.0, true),
+        };
+        diely.push(format!(
+            r#"{{"id":"{id}","kind":"episode","title":"{}","series_id":"s1","series_title":"Horská stanica",
+                "season_number":{s},"episode_number":{d},"available":{dostupne},"images":{{"still":"/s/{id}"}},
+                "user_data":{{"watched":{pozrete},"progress":{priebeh}}}}}"#,
+            nazvy[(d - 1) % nazvy.len()]
+        ));
+    }
+    let json = format!("[{}]", diely.join(","));
+    lyra_s3::typy::rozober_deti(json.as_bytes()).expect("ukážkové diely")
+}
+
+/// Ukážkový obrázok (vlastný) v rozmere `w × h` pre položku `i`.
+pub fn obrazok_s3(i: usize, w: usize, h: usize) -> orchidea_tv::s3::Plagat {
+    let o = plagat(i, w, h, "");
+    orchidea_tv::s3::Plagat { body: o.body, w: o.w, h: o.h }
+}

@@ -8,13 +8,13 @@ use crate::miery::*;
 use crate::tema::{CLONA_OBRAZU, TEXT_NA_OBRAZE, Tema};
 use orchidea_pismo::{Farba, zmiesaj};
 
-/// Text rozdelený na najviac dva riadky tak, aby sa zmestil do šírky `w` (rozdelí sa pri medzere najbližšie stredu).
 /// Rozstup riadkov textu s rezom `rez` (od účaria k účariu): diakritika nad veľkým písmenom (1,3 výšky
 /// veľkého písmena) a dolný ťah (0,32) susedných riadkov sa nedotknú pri žiadnej veľkosti písma.
 pub fn rozstup_riadkov(rez: Rez) -> f32 {
     (orchidea_pismo::HORE - orchidea_pismo::DOLE) * rez.velkost + rez.hrubka
 }
 
+/// Text rozdelený na najviac dva riadky tak, aby sa zmestil do šírky `w` (rozdelí sa pri medzere najbližšie stredu).
 pub fn dva_riadky(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     if k.sirka(text, rez) <= w {
         return vec![text.to_string()];

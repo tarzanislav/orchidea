@@ -176,6 +176,25 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.polozka.zamknute", "zamčeno", "zamknuté", "locked"),
     ("s3.polozka.chyba", "chybí", "chýba", "missing"),
     ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),
+    ("s3.polozka.pozrete", "zhlédnuto", "pozreté", "watched"),
+    // server médií S3 – detail položky
+    ("s3.detail.prehrat", "Přehrát", "Prehrať", "Play"),
+    ("s3.detail.prehrat_diel", "Přehrát {diel}", "Prehrať {diel}", "Play {diel}"),
+    ("s3.detail.pokracovat", "Pokračovat", "Pokračovať", "Resume"),
+    ("s3.detail.pokracovat_diel", "Pokračovat {diel}", "Pokračovať {diel}", "Resume {diel}"),
+    (
+        "s3.detail.pokracovat_zostava",
+        "Pokračovat – zbývá {min} min",
+        "Pokračovať – zostáva {min} min",
+        "Resume – {min} min left",
+    ),
+    ("s3.detail.od_zaciatku", "Od začátku", "Od začiatku", "Start over"),
+    ("s3.detail.sezona", "Řada {n}", "Sezóna {n}", "Season {n}"),
+    ("s3.detail.specialy", "Speciály", "Špeciály", "Specials"),
+    ("s3.detail.dlzka_h", "{h} h {m} min", "{h} h {m} min", "{h} h {m} min"),
+    ("s3.detail.dlzka_m", "{m} min", "{m} min", "{m} min"),
+    ("s3.detail.nacitavam", "Načítám…", "Načítavam…", "Loading…"),
+    ("s3.detail.ziadne_diely", "Žádné díly", "Žiadne diely", "No episodes"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -344,6 +363,7 @@ mod skusky {
             include_str!("pocasie.rs"),
             include_str!("s3/parovanie.rs"),
             include_str!("s3/domov.rs"),
+            include_str!("s3/detail.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

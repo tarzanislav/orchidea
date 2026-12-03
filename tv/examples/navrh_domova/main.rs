@@ -102,4 +102,35 @@ fn main() {
         }
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_posun{pripona}.png"));
     }
+    // server médií S3 – detail filmu a seriálu (sezóny, diely), bežné a najväčšie písmo
+    use orchidea_tv::s3::{DetailS3, UdalostDetailuS3};
+    let obsluz = |d: &mut DetailS3| loop {
+        let deti = d.potrebne_deti();
+        let obr = d.potrebne_obrazky();
+        if deti.is_empty() && obr.is_empty() {
+            return;
+        }
+        for id in deti {
+            let v = if id == "s1" { ukazka::sezony_s3() } else { ukazka::diely_s3(&id) };
+            d.udalost(UdalostDetailuS3::Deti(id, v));
+        }
+        for (i, z) in obr.into_iter().enumerate() {
+            let w = z.sirka as usize;
+            d.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(i + 3, w, w * 9 / 16)));
+        }
+    };
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut f = DetailS3::novy(ukazka::detail_filmu_s3(), st);
+        obsluz(&mut f);
+        uloz(&f.kresli(&v, 1.0).p, &var, &format!("s3_detail_film{pripona}.png"));
+        let mut s = DetailS3::novy(ukazka::detail_serialu_s3(), st);
+        obsluz(&mut s);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_serial{pripona}.png"));
+        for k in [Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo] {
+            s.udalost(UdalostDetailuS3::Kluc(k));
+            obsluz(&mut s);
+        }
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_diely{pripona}.png"));
+    }
 }

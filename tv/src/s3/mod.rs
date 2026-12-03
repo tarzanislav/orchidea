@@ -8,10 +8,12 @@
 //!
 //! **Chladný systém:** obrazovky nemajú vlastný časovač ani animáciu; prekreslí sa len to, čo sa zmenilo.
 
+pub mod detail;
 pub mod domov;
 pub mod parovanie;
 pub mod plagat;
 
+pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
@@ -33,6 +35,9 @@ pub enum AkciaS3 {
     Zavriet,
     /// otvoriť detail položky (identifikátor)
     Otvor(String),
+    /// prehrať položku (film, diel; pri seriáli ďalší diel alebo seriál – vyberie server); `od_zaciatku` = nie od
+    /// uloženej pozície
+    Prehraj { id: String, od_zaciatku: bool },
 }
 
 /// Obrázok, ktorý má hostiteľ stiahnuť (`Klient::adresa_obrazka(odkaz, Some(šírka × mierka))` + `otvor`),
