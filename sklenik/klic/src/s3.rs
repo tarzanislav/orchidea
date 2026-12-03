@@ -19,11 +19,18 @@
 //!   a Dolby Vision nie (tone mapping zatiaľ nie je), hardvérový HEVC a VP9 na S905X3 nie (neoverené). Zvuk: naše
 //!   dekodéry (AC-3, FLAC, MP3, MP2, Opus) – AAC prekóduje server, kým nebude vlastný dekodér AAC; priechod
 //!   zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (súhrn do záznamu).
+//! - **R431 meranie siete → `max_bitrate`** – dva spôsoby, oba bez ďalšieho servera: **pasívny odhad** počas
+//!   prehrávania ([`OdhadToku`] – prijaté bajty priameho prúdu v úsekoch, keď čítačka nebola pribrzdená plnou
+//!   frontou; žiadne prenosy navyše) a **aktívne meranie** ([`zmeraj_citanie`] – telo odpovede `Range: bytes=0-`
+//!   priamej adresy, najviac 16 MiB alebo 10 s, prvý 1 MiB sa nepočíta – pomalý štart TCP). Na karte (slot `siet`)
+//!   ostávajú posledné 3 merania; `max_bitrate` = **70 % z najmenšieho** z nich, zaokrúhlené nadol na 0,1 Mb/s,
+//!   najviac strop dosky (ak ho A schváli). Bez merania `null` (bez obmedzenia). Do záznamu len čísla.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use lyra_s3::typy::{rozober_json, tokeny_json, tokeny_z_json};
 use lyra_s3::{Tokeny, UlozenieTokenov};
@@ -44,6 +51,7 @@ const NAJVIAC_UDAJOV: usize = 64 * 1024;
 /// Mená uložených položiek.
 const TOKENY: &str = "tokeny";
 const SERVER: &str = "server";
+const SIET: &str = "siet";
 /// Najdlhšia adresa servera.
 const NAJDLHSIA_ADRESA: usize = 200;
 
@@ -348,6 +356,7 @@ pub fn uloz_adresu_servera(m: &impl MiestoS3, adresa: &str) -> io::Result<()> {
 pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
     let o = m.otvor()?;
     zmaz_slot(o.priecinok(), TOKENY)?;
+    zmaz_slot(o.priecinok(), SIET)?;
     zmaz_slot(o.priecinok(), SERVER)
 }
 
@@ -357,7 +366,181 @@ pub fn stav(m: &impl MiestoS3) -> String {
     let ano = |b: bool| if b { "áno" } else { "nie" };
     let server = citaj_slot(o.priecinok(), SERVER).ok().flatten().is_some();
     let tokeny = citaj_slot(o.priecinok(), TOKENY).ok().flatten().is_some();
-    format!("S3: server zadaný {} · spárované {}", ano(server), ano(tokeny))
+    let siet = match merania_z_priecinka(o.priecinok()) {
+        Ok(v) if !v.is_empty() => format!(
+            "sieť {} (meraní {}) → max_bitrate {}",
+            mb_s(v.iter().copied().min().unwrap_or(0)),
+            v.len(),
+            max_bitrate_z(&v, None).map_or("bez obmedzenia".into(), mb_s)
+        ),
+        _ => "sieť nezmeraná".into(),
+    };
+    format!("S3: server zadaný {} · spárované {} · {siet}", ano(server), ano(tokeny))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// R431: meranie siete → max_bitrate
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Koľko posledných meraní ostáva na karte.
+const MERANI: usize = 3;
+/// Aktívne meranie: najviac bajtov a najdlhší čas.
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+pub const MERANIE_BAJTOV: u64 = 16 << 20;
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+pub const MERANIE_NAJDLHSIE: Duration = Duration::from_secs(10);
+/// Prvé bajty sa nepočítajú (pomalý štart TCP, odozva servera).
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+pub const MERANIE_ZAHRIATIE: u64 = 1 << 20;
+/// Najmenej bajtov a času po zahriatí, aby meranie platilo (kratší súbor → meranie nie).
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+const MERANIE_NAJMENEJ_BAJTOV: u64 = 2 << 20;
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+const MERANIE_NAJMENEJ_CASU: Duration = Duration::from_secs(1);
+/// `max_bitrate` = 70 % z najmenšieho merania (rezerva na kolísanie Wi-Fi a réžiu kontajnera).
+const PODIEL_TOKU_PERCENT: u64 = 70;
+
+/// Výsledok merania – len čísla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeranieSiete {
+    pub bajtov: u64,
+    pub trvanie: Duration,
+}
+
+impl MeranieSiete {
+    /// Tok v b/s.
+    pub fn tok_bps(&self) -> u64 {
+        let ns = self.trvanie.as_nanos().max(1);
+        (self.bajtov as u128 * 8 * 1_000_000_000 / ns).min(u64::MAX as u128) as u64
+    }
+}
+
+/// „23,4 Mb/s“
+fn mb_s(bps: u64) -> String {
+    format!("{},{} Mb/s", bps / 1_000_000, bps % 1_000_000 / 100_000)
+}
+
+/// R431: aktívne meranie z tela odpovede (`Range: bytes=0-` priamej adresy; stav 200/206 overí volajúci). Číta do
+/// [`MERANIE_BAJTOV`] alebo [`MERANIE_NAJDLHSIE`]; prvý [`MERANIE_ZAHRIATIE`] sa nepočíta. Pri veľmi pomalej sieti
+/// (zahriatie sa za 10 s neskončí) sa ráta všetko od otvorenia. `teraz` = hodiny (v skúške umelé).
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+pub fn zmeraj_citanie(
+    telo: &mut dyn Read,
+    teraz: &mut dyn FnMut() -> Instant,
+) -> Result<MeranieSiete, String> {
+    let zaciatok = teraz();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut spolu = 0u64;
+    let mut po_zahriati: Option<(Instant, u64)> = None;
+    let mut vyprsalo = false;
+    while spolu < MERANIE_BAJTOV {
+        let n = match telo.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("čítanie: {e}")),
+        };
+        spolu += n as u64;
+        let t = teraz();
+        if po_zahriati.is_none() && spolu >= MERANIE_ZAHRIATIE {
+            po_zahriati = Some((t, spolu));
+        }
+        if t.duration_since(zaciatok) >= MERANIE_NAJDLHSIE {
+            vyprsalo = true;
+            break;
+        }
+    }
+    let koniec = teraz();
+    let (od, od_bajtov) = match po_zahriati {
+        Some(z) if vyprsalo || spolu - z.1 >= MERANIE_NAJMENEJ_BAJTOV => z,
+        // veľmi pomalá sieť: za 10 s ani zahriatie – ráta sa všetko
+        None if vyprsalo => (zaciatok, 0),
+        _ => return Err(format!("málo údajov na meranie ({} kB)", spolu / 1024)),
+    };
+    let m = MeranieSiete { bajtov: spolu - od_bajtov, trvanie: koniec.duration_since(od) };
+    if m.trvanie < MERANIE_NAJMENEJ_CASU && !vyprsalo {
+        return Err(format!("príliš krátke meranie ({} ms)", m.trvanie.as_millis()));
+    }
+    Ok(m)
+}
+
+/// R431: pasívny odhad toku počas prehrávania priameho prúdu – bez prenosov navyše. Volajúci dáva vzorky: čas,
+/// prijaté bajty zdroja (`lyra_prud::rozsah::Ovladanie::statistika().bajtov`) a či čítačka mohla čítať naplno
+/// (fronta pod 3/4 rozpočtu a nie koniec súboru – `StavFronty`). Rátajú sa len úseky medzi dvoma voľnými vzorkami.
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+#[derive(Debug, Default, Clone)]
+pub struct OdhadToku {
+    posledna: Option<(Instant, u64, bool)>,
+    bajtov: u64,
+    cas: Duration,
+    prijate_celkom: u64,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
+impl OdhadToku {
+    pub fn vzorka(&mut self, teraz: Instant, prijate: u64, volne: bool) {
+        if let Some((t, b, v)) = self.posledna
+            && v
+            && volne
+            && prijate >= b
+            && teraz > t
+            && b >= MERANIE_ZAHRIATIE
+        {
+            self.bajtov += prijate - b;
+            self.cas += teraz - t;
+        }
+        self.prijate_celkom = prijate;
+        self.posledna = Some((teraz, prijate, volne));
+    }
+
+    /// Meranie, ak je údajov dosť (2 MiB a 1 s rátaného času).
+    pub fn vysledok(&self) -> Option<MeranieSiete> {
+        (self.bajtov >= MERANIE_NAJMENEJ_BAJTOV && self.cas >= MERANIE_NAJMENEJ_CASU)
+            .then_some(MeranieSiete { bajtov: self.bajtov, trvanie: self.cas })
+    }
+}
+
+/// R431: `max_bitrate` z posledných meraní (b/s): 70 % z najmenšieho, nadol na 0,1 Mb/s, najviac `strop`.
+pub fn max_bitrate_z(merania: &[u64], strop: Option<u64>) -> Option<u64> {
+    let z_merani = merania.iter().copied().min().map(|m| m / 100 * PODIEL_TOKU_PERCENT / 100_000 * 100_000);
+    match (z_merani, strop) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+fn merania_z_priecinka(priecinok: &Path) -> io::Result<Vec<u64>> {
+    let Some(b) = citaj_slot(priecinok, SIET)? else { return Ok(Vec::new()) };
+    let t = String::from_utf8_lossy(&b);
+    let mut casti = t.split_whitespace();
+    if casti.next() != Some("v1") {
+        return Ok(Vec::new());
+    }
+    Ok(casti.filter_map(|x| x.parse().ok()).filter(|&x: &u64| x > 0).collect())
+}
+
+/// Posledné merania toku (b/s), najstaršie prvé.
+pub fn merania(m: &impl MiestoS3) -> io::Result<Vec<u64>> {
+    merania_z_priecinka(m.otvor()?.priecinok())
+}
+
+/// Pridá meranie; na karte ostanú posledné 3. Vráti ich.
+pub fn uloz_meranie(m: &impl MiestoS3, meranie: &MeranieSiete) -> io::Result<Vec<u64>> {
+    let o = m.otvor()?;
+    let mut v = merania_z_priecinka(o.priecinok())?;
+    v.push(meranie.tok_bps().max(1));
+    let n = v.len().saturating_sub(MERANI);
+    v.drain(..n);
+    let text =
+        std::iter::once("v1".to_string()).chain(v.iter().map(u64::to_string)).collect::<Vec<_>>().join(" ");
+    zapis_slot(o.priecinok(), SIET, text.as_bytes())?;
+    Ok(v)
+}
+
+/// `max_bitrate` pre profil z merania na karte; karta nedostupná alebo bez merania → `strop`.
+#[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
+pub fn max_bitrate(m: &impl MiestoS3, strop: Option<u64>) -> Option<u64> {
+    max_bitrate_z(&merania(m).unwrap_or_default(), strop)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -549,7 +732,7 @@ pub fn skuska(argumenty: &[String]) -> i32 {
         Tokeny { pristupovy: "skuska-pristup-2".into(), obnovovaci: "skuska-obnova-2".into(), ..t1.clone() };
     let mut k = TokenyNaKarte::nove(m.clone());
     over(k.nacitaj().is_ok_and(|t| t.is_none()), "prázdna karta: žiadne tokeny");
-    over(stav(&m) == "S3: server zadaný nie · spárované nie", &stav(&m));
+    over(stav(&m) == "S3: server zadaný nie · spárované nie · sieť nezmeraná", &stav(&m));
     over(uloz_adresu_servera(&m, "10.0.0.5:8096").is_ok(), "adresa servera uložená");
     over(
         adresa_servera(&m).ok().flatten().as_deref() == Some("http://10.0.0.5:8096"),
@@ -580,7 +763,23 @@ pub fn skuska(argumenty: &[String]) -> i32 {
     over(k.nacitaj().ok().flatten().as_ref() == Some(&t1), "po výpadku predošlé tokeny celé");
     over(k.uloz(&t2).is_ok() && k.nacitaj().ok().flatten().as_ref() == Some(&t2), "ďalší zápis po výpadku");
     over(k.zmaz().is_ok() && k.nacitaj().is_ok_and(|t| t.is_none()), "zmazané tokeny sa neobjavia");
+    // R431: merania siete – ostanú posledné 3, max_bitrate = 70 % z najmenšieho
+    let mer = |mb: u64| MeranieSiete { bajtov: mb * 1_000_000 / 8, trvanie: Duration::from_secs(1) };
+    for mb in [50, 20, 40, 30] {
+        let _ = uloz_meranie(&m, &mer(mb));
+    }
+    over(
+        merania(&m).ok() == Some(vec![20_000_000, 40_000_000, 30_000_000]),
+        "merania siete: ostali posledné 3",
+    );
+    over(max_bitrate(&m, None) == Some(14_000_000), "max_bitrate = 70 % z najmenšieho (14 Mb/s)");
+    over(
+        stav(&m)
+            == "S3: server zadaný áno · spárované nie · sieť 20,0 Mb/s (meraní 3) → max_bitrate 14,0 Mb/s",
+        &stav(&m),
+    );
     over(zabudni(&m).is_ok() && adresa_servera(&m).is_ok_and(|a| a.is_none()), "zabudnutý server");
+    over(merania(&m).is_ok_and(|v| v.is_empty()), "zabudnuté merania siete");
     println!("VÝSLEDOK: {}", if chyby == 0 { "OK".to_string() } else { format!("{chyby} chýb") });
     i32::from(chyby > 0)
 }
@@ -669,7 +868,7 @@ mod skusky {
         let m = Priecinok(d.join("S3"));
         let mut k = TokenyNaKarte::nove(m.clone());
         assert_eq!(k.nacitaj().unwrap(), None);
-        assert_eq!(stav(&m), "S3: server zadaný nie · spárované nie");
+        assert_eq!(stav(&m), "S3: server zadaný nie · spárované nie · sieť nezmeraná");
         let t = Tokeny {
             pristupovy: "a".into(),
             obnovovaci: "b".into(),
@@ -684,7 +883,7 @@ mod skusky {
         assert!(!format!("{k:?}").contains("\"b\""));
         uloz_adresu_servera(&m, "  https://server.domov:8443/  ").unwrap();
         assert_eq!(adresa_servera(&m).unwrap().as_deref(), Some("https://server.domov:8443/"));
-        assert_eq!(stav(&m), "S3: server zadaný áno · spárované áno");
+        assert_eq!(stav(&m), "S3: server zadaný áno · spárované áno · sieť nezmeraná");
         assert!(uloz_adresu_servera(&m, "").is_err());
         k.zmaz().unwrap();
         assert_eq!(k.nacitaj().unwrap(), None);
@@ -765,6 +964,95 @@ mod skusky {
             assert_eq!(s.zvuk.iter().find(|z| z.kodek == "ac3").map(|z| z.max_kanalov), Some(6));
             assert!(s.priamo && s.hls);
         }
+    }
+
+    /// Telo, ktoré pri každom čítaní posunie umelé hodiny podľa toku (b/s).
+    struct PomaleTelo {
+        zostava: u64,
+        tok_bps: u64,
+        hodiny: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl Read for PomaleTelo {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = (buf.len() as u64).min(self.zostava).min(64 * 1024) as usize;
+            self.zostava -= n as u64;
+            let ns = n as u64 * 8 * 1_000_000_000 / self.tok_bps;
+            self.hodiny.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+            buf[..n].fill(0x5A);
+            Ok(n)
+        }
+    }
+
+    fn zmeraj(dlzka: u64, tok_bps: u64) -> Result<MeranieSiete, String> {
+        let hodiny = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let t0 = Instant::now();
+        let h = hodiny.clone();
+        let mut teraz = move || t0 + Duration::from_nanos(h.load(std::sync::atomic::Ordering::Relaxed));
+        zmeraj_citanie(&mut PomaleTelo { zostava: dlzka, tok_bps, hodiny }, &mut teraz)
+    }
+
+    #[test]
+    fn meranie_siete() {
+        // 40 Mb/s: číta sa 16 MiB, ráta sa 15 MiB po zahriatí
+        let m = zmeraj(1 << 30, 40_000_000).unwrap();
+        assert_eq!(m.bajtov, 15 << 20);
+        assert!(m.tok_bps().abs_diff(40_000_000) < 10_000, "{}", m.tok_bps());
+        // 4 Mb/s: po 10 s koniec (≈ 5 MB), stále platné
+        let m = zmeraj(1 << 30, 4_000_000).unwrap();
+        assert!(m.trvanie <= MERANIE_NAJDLHSIE && m.tok_bps().abs_diff(4_000_000) < 10_000, "{m:?}");
+        // 0,5 Mb/s: za 10 s ani zahriatie – ráta sa od otvorenia
+        let m = zmeraj(1 << 30, 500_000).unwrap();
+        assert!(m.tok_bps().abs_diff(500_000) < 10_000, "{m:?}");
+        // krátky súbor → meranie nie
+        assert!(zmeraj(2 << 20, 40_000_000).unwrap_err().contains("málo údajov"));
+        // max_bitrate: 70 % z najmenšieho, nadol na 0,1 Mb/s, strop
+        assert_eq!(max_bitrate_z(&[], None), None);
+        assert_eq!(max_bitrate_z(&[], Some(20_000_000)), Some(20_000_000));
+        assert_eq!(max_bitrate_z(&[47_890_000, 33_333_333], None), Some(23_300_000));
+        assert_eq!(max_bitrate_z(&[47_890_000, 33_333_333], Some(20_000_000)), Some(20_000_000));
+        assert_eq!(mb_s(23_350_000), "23,3 Mb/s");
+    }
+
+    #[test]
+    fn odhad_toku_pocas_prehravania() {
+        let t0 = Instant::now();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut o = OdhadToku::default();
+        // 10 MB/s = 80 Mb/s; vzorky každých 100 ms; od 1,5 s fronta plná (čítačka spí) – nerátané
+        let mut b = 0u64;
+        for i in 0..=30 {
+            let volne = i < 15;
+            if volne {
+                b = i * 1_000_000;
+            }
+            o.vzorka(s(i * 100), b, volne);
+        }
+        let m = o.vysledok().unwrap();
+        // rátané od vzorky s ≥ 1 MiB (i = 2) po i = 14 → 12 úsekov po 100 ms
+        assert_eq!((m.bajtov, m.trvanie), (12_000_000, Duration::from_millis(1200)));
+        assert_eq!(m.tok_bps(), 80_000_000);
+        // málo údajov → nič
+        let mut o = OdhadToku::default();
+        o.vzorka(s(0), 0, true);
+        o.vzorka(s(100), 1_500_000, true);
+        assert_eq!(o.vysledok(), None);
+    }
+
+    #[test]
+    fn merania_na_karte() {
+        let d = docasny("siet");
+        let m = Priecinok(d.clone());
+        assert_eq!(merania(&m).unwrap(), Vec::<u64>::new());
+        assert_eq!(max_bitrate(&m, None), None);
+        for mb in [10u64, 20, 30, 40] {
+            uloz_meranie(&m, &MeranieSiete { bajtov: mb * 125_000, trvanie: Duration::from_secs(1) })
+                .unwrap();
+        }
+        assert_eq!(merania(&m).unwrap(), vec![20_000_000, 30_000_000, 40_000_000]);
+        assert_eq!(max_bitrate(&m, Some(12_000_000)), Some(12_000_000));
+        assert_eq!(max_bitrate(&m, None), Some(14_000_000));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
