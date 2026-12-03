@@ -86,7 +86,7 @@ impl Dekoder {
 
     /// Prečíta jeden znak.
     #[inline]
-    fn znak(&self, c: &mut CitacBitov) -> Vysledok<u32> {
+    pub(crate) fn znak(&self, c: &mut CitacBitov) -> Vysledok<u32> {
         c.dopln();
         let b = c.akum as u32;
         let mut e = self.tabulka[(b & ((1 << PRVA_UROVEN) - 1)) as usize];
@@ -153,7 +153,7 @@ impl<'a> CitacBitov<'a> {
 
     /// Prečíta `n` bitov (najviac 16).
     #[inline]
-    fn bity(&mut self, n: u32) -> u32 {
+    pub(crate) fn bity(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
         }
@@ -180,7 +180,7 @@ impl<'a> CitacBitov<'a> {
         self.poz - (self.bitov.saturating_sub(self.za_koncom) / 8) as usize
     }
 
-    fn over(&self) -> Vysledok<()> {
+    pub(crate) fn over(&self) -> Vysledok<()> {
         // doplnené nuly za koncom sú na vrchu zásobníka; ak sa už spotrebovali, údaje boli neúplné
         if self.za_koncom > self.bitov {
             Err(Chyba::PoskodeneData("deflate: údaje sú neúplné".into()))

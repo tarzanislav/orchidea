@@ -68,6 +68,7 @@ impl Zaznam {
             "tiff" => Format::Tiff,
             "exr" => Format::Exr,
             "jxl" => Format::Jxl,
+            "webp" => Format::Webp,
             _ => return None,
         };
         let zmenene =

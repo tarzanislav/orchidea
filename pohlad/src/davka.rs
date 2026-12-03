@@ -177,6 +177,7 @@ pub fn spracuj(
         Format::Tiff => "tif",
         Format::Exr => "exr",
         Format::Jxl => return Err("zápis JPEG XL zatiaľ nie je".into()),
+        Format::Webp => return Err("zápis WebP zatiaľ nie je".into()),
     };
     let bajty = match format {
         Format::Jpeg => {

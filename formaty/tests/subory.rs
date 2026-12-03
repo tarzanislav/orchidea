@@ -36,6 +36,45 @@ pub const SUBORY: [Subor; 8] = [
     subor!("bezstratovy_zaplaty.jxl", 160, 120, 3, 0x0B5A_127E),
 ];
 
+/// Bezstratové súbory WebP (VP8L) z libwebp 1.6.0 cez Pillow (`nastroje/webp_skusobne.py`): predikcia,
+/// farebná transformácia, odčítanie zelenej, paleta s 2, 4, 16 a 200 farbami (8, 4, 2 a 1 index v bode),
+/// vyrovnávacia pamäť farieb, priehľadnosť, skupiny kódov podľa blokov a rozšírený kontajner VP8X s ICC a Exif.
+pub const WEBP: [Subor; 9] = [
+    subor!("bezstratovy_rgb.webp", 48, 32, 3, 0x4728_246E),
+    subor!("bezstratovy_rgb_m0.webp", 48, 32, 3, 0x4728_246E),
+    subor!("bezstratovy_rgba.webp", 40, 24, 4, 0x1480_2065),
+    subor!("bezstratovy_paleta2.webp", 37, 19, 3, 0x6F8C_93AC),
+    subor!("bezstratovy_paleta4.webp", 61, 43, 3, 0x37A2_7460),
+    subor!("bezstratovy_paleta16.webp", 64, 48, 3, 0x33B2_D63E),
+    subor!("bezstratovy_paleta200.webp", 41, 23, 3, 0xC558_A6B8),
+    subor!("bezstratovy_velky.webp", 160, 120, 3, 0x26C8_B416),
+    subor!("bezstratovy_vp8x.webp", 24, 16, 3, 0x3473_D3BB),
+];
+
+#[test]
+fn webp_rovnako_ako_libwebp() {
+    let mut chyby = Vec::new();
+    for (meno, data, w, h, k, crc) in WEBP {
+        match orchidea_formaty::citaj(data, &Limity::default()) {
+            Ok(o) => {
+                if (o.sirka, o.vyska, o.kanaly()) != (w, h, k) {
+                    chyby.push(format!("{meno}: rozmer {}×{}×{}", o.sirka, o.vyska, o.kanaly()));
+                } else if crc32(&bajty(&o.vzorky)) != crc {
+                    chyby.push(format!("{meno}: vzorky sa líšia od libwebp"));
+                }
+            }
+            Err(e) => chyby.push(format!("{meno}: {e}")),
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+    // rozšírený kontajner: profil ICC a Exif s natočením 6
+    let o = orchidea_formaty::citaj(WEBP[8].1, &Limity::default()).unwrap();
+    assert_eq!(o.farba.icc.as_ref().map(|i| i.len()), Some(128));
+    assert_eq!(o.metadata.natocenie, 6);
+    let p = orchidea_formaty::citaj_popis(WEBP[8].1, &Limity::default()).unwrap();
+    assert_eq!((p.sirka, p.vyska, p.kanalov), (24, 16, 3));
+}
+
 #[test]
 fn rovnako_ako_referencna_kniznica() {
     for (meno, data, w, h, k, crc) in SUBORY {

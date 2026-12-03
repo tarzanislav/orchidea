@@ -8,7 +8,7 @@
 //!   matching“); každý blok dostane vlastné Huffmanove kódy a z troch spôsobov (uložený, pevný, dynamický)
 //!   sa vyberie najmenší. Úroveň 0–9 mení len hĺbku hľadania, nikdy výsledok rozbalenia.
 
-mod rozbal;
+pub(crate) mod rozbal;
 mod zbal;
 
 pub use rozbal::{rozbal, rozbal_do};

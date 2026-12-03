@@ -3,7 +3,7 @@
 //! skrátenie, zväčšenie rozmerov v hlavičke a zámena úsekov. Semienko je pevné – chyba sa dá zopakovať.
 
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
-use orchidea_formaty::{deflate, exr, jpeg, jxl, png, tiff};
+use orchidea_formaty::{deflate, exr, jpeg, jxl, png, tiff, webp};
 use orchidea_jadro::nahoda::Nahoda;
 
 #[allow(dead_code)]
@@ -239,6 +239,22 @@ fn fuzzer_jxl() {
         },
         16,
         pocet_pokusov() / 3,
+    );
+}
+
+#[test]
+fn fuzzer_webp() {
+    // WebP prichádza zo siete (plagáty servera médií) – poškodený súbor musí skončiť chybou, nikdy pádom
+    let zaklady: Vec<Vec<u8>> = subory::WEBP.iter().map(|s| s.1.to_vec()).collect();
+    let l = limity();
+    fuzz(
+        "WebP",
+        &zaklady,
+        |d| {
+            let _ = webp::citaj(d, &l);
+            let _ = webp::citaj_popis(d, &l);
+        },
+        17,
     );
 }
 

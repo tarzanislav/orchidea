@@ -1,4 +1,5 @@
-//! Plagáty a obrázky položiek servera S3: dekódovanie bajtov (JPEG originál, PNG; WebP neskôr – dekodér v S3-3),
+//! Plagáty a obrázky položiek servera S3: dekódovanie bajtov (JPEG originál, PNG, bezstratový WebP; stratový WebP
+//! – ďalší krok dekodéra v S3-3),
 //! zmenšenie Lanczosom v lineárnom svetle (`formaty::zmensenie`) a rozmazanie pri rodičovskom zámku.
 //!
 //! Sťahovanie robí hostiteľ (`lyra_s3::Klient::adresa_obrazka` + `otvor`); tu je len čistá funkcia nad bajtmi.
@@ -29,7 +30,7 @@ fn limity() -> Limity {
 }
 
 /// Dekóduje obrázok z bajtov a zmenší ho na šírku najviac `sirka` bodov (pomer strán ostane; nikdy sa
-/// nezväčšuje). `None`, ak formát nepoznáme (WebP zatiaľ) alebo je súbor poškodený.
+/// nezväčšuje). `None`, ak formát nepoznáme (stratový WebP zatiaľ) alebo je súbor poškodený.
 pub fn plagat_z_bajtov(data: &[u8], sirka: usize) -> Option<Plagat> {
     let sirka = sirka.max(1);
     // náhľad do štvorca dosť veľkého pre plagát 2 : 3 aj pozadie 16 : 9 (JPEG sa zmenší už v DCT)
@@ -133,6 +134,10 @@ mod skusky {
         let z = plagat_z_bajtov(&png_obrazok(640, 360), 320).unwrap();
         assert_eq!((z.w, z.h), (320, 180));
         assert!(plagat_z_bajtov(b"RIFF....WEBPVP8 ", 200).is_none());
+        // bezstratový WebP (libwebp) – 160 × 120 → 80 × 60
+        let w = plagat_z_bajtov(include_bytes!("../../../formaty/tests/data/bezstratovy_velky.webp"), 80)
+            .unwrap();
+        assert_eq!((w.w, w.h), (80, 60));
         assert!(plagat_z_bajtov(&[0xFF, 0xD8, 0xFF], 200).is_none());
     }
 

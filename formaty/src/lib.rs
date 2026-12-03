@@ -14,6 +14,7 @@ pub mod png;
 pub mod polovicna;
 pub mod priestor;
 pub mod tiff;
+pub mod webp;
 pub mod xmp;
 pub mod zmensenie;
 
@@ -29,6 +30,7 @@ pub enum Format {
     Tiff,
     Exr,
     Jxl,
+    Webp,
 }
 
 impl Format {
@@ -39,6 +41,7 @@ impl Format {
             Format::Tiff => "TIFF",
             Format::Exr => "OpenEXR",
             Format::Jxl => "JPEG XL",
+            Format::Webp => "WebP",
         }
     }
 
@@ -50,6 +53,7 @@ impl Format {
             "tif" | "tiff" => Some(Format::Tiff),
             "exr" => Some(Format::Exr),
             "jxl" => Some(Format::Jxl),
+            "webp" => Some(Format::Webp),
             _ => None,
         }
     }
@@ -72,6 +76,9 @@ pub fn rozpoznaj(data: &[u8]) -> Option<Format> {
     if data.starts_with(&jxl::PODPIS_TOKU) || data.starts_with(&jxl::PODPIS_KONTAJNERA) {
         return Some(Format::Jxl);
     }
+    if webp::je_webp(data) {
+        return Some(Format::Webp);
+    }
     None
 }
 
@@ -83,6 +90,7 @@ pub fn citaj(data: &[u8], limity: &Limity) -> Vysledok<Obraz> {
         Some(Format::Tiff) => tiff::citaj(data, limity),
         Some(Format::Exr) => exr::citaj(data, limity),
         Some(Format::Jxl) => jxl::citaj(data, limity),
+        Some(Format::Webp) => webp::citaj(data, limity),
         None => Err(Chyba::NezhodaTypov { popis: "neznámy obrazový formát".into(), navrh: None }),
     }
 }
@@ -104,6 +112,7 @@ pub fn citaj_popis(data: &[u8], limity: &Limity) -> Vysledok<Popis> {
         Some(Format::Tiff) => tiff::citaj_popis(data, limity),
         Some(Format::Exr) => exr::citaj(data, limity).map(z_obrazu),
         Some(Format::Jxl) => jxl::citaj(data, limity).map(z_obrazu),
+        Some(Format::Webp) => webp::citaj_popis(data, limity),
         None => Err(Chyba::NezhodaTypov { popis: "neznámy obrazový formát".into(), navrh: None }),
     }
 }
@@ -118,6 +127,10 @@ pub fn zapis(obraz: &Obraz, format: Format) -> Vysledok<Vec<u8>> {
         Format::Jxl => Err(Chyba::NezhodaTypov {
             popis: "zápis JPEG XL zatiaľ nie je".into(),
             navrh: Some("uložiť ako PNG alebo OpenEXR".into()),
+        }),
+        Format::Webp => Err(Chyba::NezhodaTypov {
+            popis: "zápis WebP zatiaľ nie je".into(),
+            navrh: Some("uložiť ako PNG alebo JPEG".into()),
         }),
     }
 }

@@ -262,7 +262,8 @@ pub fn uloz(zdroj: &Path, kroky: &[Uprava], limity: &Limity) -> Vysledok<Ulozene
         orchidea_formaty::exif::nastav_natocenie(e, 1);
     }
     let (ciel, pripona) = match format {
-        Format::Jxl => (Format::Png, "png"),
+        // JPEG XL a WebP zatiaľ len čítame – úpravy sa uložia bezstratovo do PNG
+        Format::Jxl | Format::Webp => (Format::Png, "png"),
         Format::Png => (Format::Png, "png"),
         Format::Tiff => (Format::Tiff, "tif"),
         Format::Exr => (Format::Exr, "exr"),
