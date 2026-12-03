@@ -46,6 +46,12 @@
 //!   ukazujú rok 1970, preto sa čas berie len vtedy, keď nie je skorší než čas zostavenia KLÍČA ([`cas_pre_overenie`]);
 //!   inak vlákno počká na SNTP (najviac 30 s) a bez času sa **nič neoverí ani nepošle**. Čas v overovači sa
 //!   obnoví novým klientom po hodine. `http://` ostáva pre domácu sieť bez overenia.
+//! - **R436 zadanie adresy servera** – bez adresy na karte relácia otvorí C `ObrazovkaAdresy` (predvyplnené
+//!   `https://`). Hotovo → vlákno adresu overí (`over_adresu`), spýta sa servera (`/health`) a **uloží ju až keď
+//!   server odpovie** (inak chyba v poli, text ostane na úpravu); iná adresa než doteraz = nový server → staré
+//!   tokeny, merania a profil preč. Znaky do poľa ([`VstupZnakov`]): číslice ovládača ako v SMS (R424, ale pre
+//!   adresy číslica najprv: `2` = 2 a b c, `1` = 1 . : / - _) a USB klávesnica (KLÍČ posiela len stlačenia –
+//!   Shift platí pre najbližší kláves). Text adresy nikde v zázname (`AdresaServera` od C ho v `{:?}` skryje).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -806,8 +812,7 @@ pub enum PrikazS3 {
     /// zistiť, či je zadaný server a či je krabička spárovaná
     Stav,
     /// uložiť adresu servera (zadanie na TV); potom správa `Stav`
-    #[cfg_attr(not(test), allow(dead_code))] // pole textu C (`Kluc::Znak`) ešte nie je
-    Adresa(String),
+    Adresa(orchidea_tv::s3::AdresaServera),
     /// párovanie: nový kód a otázky na potvrdenie podľa `interval` servera, kým nepríde iný príkaz
     Parovanie { meno: String },
     /// poslať profil schopností (len pri zmene – R432)
@@ -842,6 +847,8 @@ pub enum SpravaS3 {
     Detail(orchidea_tv::s3::UdalostDetailuS3),
     /// obrázok položky `id` – relácia ho dá obrazovke, ktorá ho chcela
     Obrazok(String, orchidea_tv::s3::Plagat),
+    /// adresa servera neplatná alebo server neodpovedá – pre `ObrazovkaAdresy` (`UdalostAdresy::Neplatna`)
+    AdresaNeplatna,
     /// operácia zlyhala – len druh chyby (do záznamu)
     Chyba {
         operacia: &'static str,
@@ -970,30 +977,70 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     return None;
                 }
             };
-            // R435: `https://` len s časom zo siete a zoznamom autorít; bez času sa nič nepošle
-            let overenie: Option<Overovac> = if adresa.starts_with("https://") {
-                let Some(teraz) = cakaj_na_cas() else {
-                    self.chyba("klient", "čas zo siete ešte nie je");
-                    return None;
-                };
-                let (o, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
-                Some(Box::new(o))
-            } else {
-                None
-            };
-            let https = overenie.is_some();
-            match (self.vytvor)(&adresa, overenie, Box::new(TokenyNaKarte::nove(self.m.clone()))) {
-                Ok(k) => {
+            match self.novy_klient(&adresa) {
+                Ok((k, https)) => {
                     self.klient = Some(k);
                     self.overenie_od = https.then(Instant::now);
                 }
-                Err(e) => {
-                    self.chyba("klient", druh_chyby(&e));
+                Err(druh) => {
+                    self.chyba("klient", druh);
                     return None;
                 }
             }
         }
         self.klient.as_mut()
+    }
+
+    /// Klient pre adresu; `true` = `https://` s overovačom. R435: `https://` len s časom zo siete a zoznamom
+    /// autorít; bez času sa nič nepošle.
+    fn novy_klient(&self, adresa: &str) -> Result<(lyra_s3::Klient, bool), &'static str> {
+        let overenie: Option<Overovac> = if adresa.starts_with("https://") {
+            let teraz = cakaj_na_cas().ok_or("čas zo siete ešte nie je")?;
+            let (o, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
+            Some(Box::new(o))
+        } else {
+            None
+        };
+        let https = overenie.is_some();
+        (self.vytvor)(adresa, overenie, Box::new(TokenyNaKarte::nove(self.m.clone())))
+            .map(|k| (k, https))
+            .map_err(|e| druh_chyby(&e))
+    }
+
+    /// R436: nová adresa servera – overiť, spýtať sa servera (`/health`), až potom uložiť. Iný server = staré
+    /// tokeny, merania a odtlačok profilu preč.
+    fn adresa(&mut self, a: orchidea_tv::s3::AdresaServera) {
+        let Ok(adresa) = over_adresu(a.ako_text()) else {
+            return (self.posli)(SpravaS3::AdresaNeplatna);
+        };
+        let (mut k, https) = match self.novy_klient(&adresa) {
+            Ok(x) => x,
+            Err(druh) => {
+                self.chyba("adresa", druh);
+                return (self.posli)(SpravaS3::AdresaNeplatna);
+            }
+        };
+        match k.stav() {
+            Ok(st) if st.zije => {}
+            Ok(_) => {
+                self.chyba("adresa", "server neodpovedá");
+                return (self.posli)(SpravaS3::AdresaNeplatna);
+            }
+            Err(e) => {
+                self.chyba("adresa", druh_chyby(&e));
+                return (self.posli)(SpravaS3::AdresaNeplatna);
+            }
+        }
+        let doterajsia = adresa_servera(&self.m).ok().flatten();
+        if doterajsia.as_deref() != Some(adresa.as_str()) && zabudni(&self.m).is_err() {
+            return self.chyba("adresa", "karta");
+        }
+        if uloz_adresu_servera(&self.m, &adresa).is_err() {
+            return self.chyba("adresa", "karta");
+        }
+        self.klient = Some(k);
+        self.overenie_od = https.then(Instant::now);
+        self.stav();
     }
 
     fn stav(&mut self) {
@@ -1010,15 +1057,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn prikaz(&mut self, p: PrikazS3) {
         match p {
             PrikazS3::Stav => self.stav(),
-            PrikazS3::Adresa(a) => match uloz_adresu_servera(&self.m, &a) {
-                Ok(()) => {
-                    self.klient = None;
-                    self.overenie_od = None;
-                    self.stav();
-                }
-                Err(e) if e.kind() == io::ErrorKind::InvalidInput => self.chyba("adresa", "neplatná adresa"),
-                Err(_) => self.chyba("adresa", "karta"),
-            },
+            PrikazS3::Adresa(a) => self.adresa(a),
             PrikazS3::Parovanie { .. } => {}
             PrikazS3::Profil => {
                 let s = (self.profil)(&self.m);
@@ -1158,6 +1197,8 @@ pub fn disk_karty() -> Option<String> {
 enum ObrazovkaS3 {
     /// čaká sa na stav alebo domov zo servera – na TV ostáva Domov
     Ziadna,
+    /// R436: zadanie adresy servera (C)
+    Adresa(orchidea_tv::s3::ObrazovkaAdresy),
     Parovanie(orchidea_tv::s3::ObrazovkaParovania),
     Domov(Box<orchidea_tv::s3::DomovS3>),
     /// detail nad domovom (Späť z detailu vráti domov)
@@ -1209,10 +1250,16 @@ impl RelaciaS3 {
     pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
         match &self.obrazovka {
             ObrazovkaS3::Ziadna => None,
+            ObrazovkaS3::Adresa(o) => Some(o.kresli(v, self.mierka)),
             ObrazovkaS3::Parovanie(o) => Some(o.kresli(v, self.mierka)),
             ObrazovkaS3::Domov(d) => Some(d.kresli(v, self.mierka)),
             ObrazovkaS3::Detail { detail, .. } => Some(detail.kresli(v, self.mierka)),
         }
+    }
+
+    /// R436: píše sa adresa servera? Vtedy idú do relácie znaky (číslice ovládača ako v SMS, USB klávesnica).
+    pub fn pise_adresu(&self) -> bool {
+        matches!(self.obrazovka, ObrazovkaS3::Adresa(_))
     }
 
     /// Je na TV obrazovka relácie (inak ešte Domov)?
@@ -1247,8 +1294,11 @@ impl RelaciaS3 {
                 "S3: prehrať{} – prehrávač zo servera (`klic --prehraj --s3`, D) ešte nie je zapojený",
                 if od_zaciatku { " od začiatku" } else { "" }
             )),
-            // obrazovka zadania adresy (C) – zapojí F; adresa sa do záznamu nepíše
-            A::Adresa(_) => v.zaznam.push("S3: zadanie adresy ešte nie je zapojené".into()),
+            // R436: adresa ide len vláknu – do záznamu nikdy
+            A::Adresa(a) => {
+                v.zaznam.push("S3: adresa servera zadaná – overuje sa".into());
+                v.prikazy.push(PrikazS3::Adresa(a));
+            }
         }
     }
 
@@ -1274,6 +1324,7 @@ impl RelaciaS3 {
             _ if k == orchidea_tv::Kluc::Domov => orchidea_tv::s3::AkciaS3::Zavriet,
             ObrazovkaS3::Ziadna if k == orchidea_tv::Kluc::Spat => orchidea_tv::s3::AkciaS3::Zavriet,
             ObrazovkaS3::Ziadna => return v,
+            ObrazovkaS3::Adresa(o) => o.udalost(orchidea_tv::s3::UdalostAdresy::Kluc(k)),
             ObrazovkaS3::Parovanie(o) => o.udalost(orchidea_tv::s3::UdalostParovania::Kluc(k)),
             ObrazovkaS3::Domov(d) => d.udalost(orchidea_tv::s3::UdalostDomovaS3::Kluc(k)),
             ObrazovkaS3::Detail { detail, .. } => detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Kluc(k)),
@@ -1298,10 +1349,22 @@ impl RelaciaS3 {
         let mut v = VysledokS3::nic();
         match s {
             SpravaS3::Stav { server: false, .. } => {
-                v.zaznam.push("S3: server nie je zadaný – zadanie adresy príde s poľom textu (C)".into());
-                self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, &mut v);
-                // Stav znova netreba – vlákno nič nerobí
-                v.prikazy.clear();
+                // R436: bez adresy → zadanie adresy (server vlastníka používa HTTPS – predvyplnené)
+                if !matches!(self.obrazovka, ObrazovkaS3::Adresa(_)) {
+                    v.zaznam.push("S3: server nie je zadaný – zadanie adresy".into());
+                    self.obrazovka = ObrazovkaS3::Adresa(orchidea_tv::s3::ObrazovkaAdresy::nova(
+                        self.stupnica,
+                        Some("https://"),
+                    ));
+                    v.krok = KrokS3::Kresli;
+                }
+            }
+            SpravaS3::AdresaNeplatna => {
+                if let ObrazovkaS3::Adresa(o) = &mut self.obrazovka {
+                    let a = o.udalost(orchidea_tv::s3::UdalostAdresy::Neplatna);
+                    self.akcia(a, &mut v);
+                    v.krok = KrokS3::Kresli;
+                }
             }
             SpravaS3::Stav { server: true, sparovane: false } => {
                 if !matches!(self.obrazovka, ObrazovkaS3::Parovanie(_)) {
@@ -1396,6 +1459,75 @@ impl RelaciaS3 {
             }
         }
         v
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// R436: znaky do poľa adresy – číslice ovládača ako v SMS a USB klávesnica
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Znaky číslic pri písaní adresy (číslica najprv – adresy sú najmä čísla; `0` len nula, medzera v adrese nie je).
+const ZNAKY_ADRESY: [&str; 10] =
+    ["0", "1.:/-_", "2abc", "3def", "4ghi", "5jkl", "6mno", "7pqrs", "8tuv", "9wxyz"];
+/// Rovnaká číslica do tohto času = ďalší znak jej cyklu (ako R424).
+const OKNO_ZNAKU: Duration = Duration::from_secs(1);
+
+/// R436: premena vstupu na znaky poľa adresy.
+#[derive(Debug, Default)]
+pub struct VstupZnakov {
+    posledna: Option<(u8, Instant)>,
+    index: usize,
+    shift: bool,
+}
+
+impl VstupZnakov {
+    /// Číslica ovládača (CEC, IR) → klávesy poľa: prvé stlačenie číslica, ďalšie do 1 s zmaže a dá ďalší znak.
+    pub fn cislica(&mut self, d: u8, teraz: Instant) -> Vec<orchidea_tv::Kluc> {
+        use orchidea_tv::Kluc;
+        let Some(znaky) = ZNAKY_ADRESY.get(usize::from(d)) else { return Vec::new() };
+        let znaky: Vec<char> = znaky.chars().collect();
+        let opakovanie = self.posledna.is_some_and(|(p, t)| p == d && teraz.duration_since(t) < OKNO_ZNAKU);
+        let mut von = Vec::new();
+        if opakovanie && znaky.len() > 1 {
+            self.index = (self.index + 1) % znaky.len();
+            von.push(Kluc::Zmaz);
+        } else {
+            self.index = 0;
+        }
+        self.posledna = Some((d, teraz));
+        von.push(Kluc::Znak(znaky[self.index]));
+        von
+    }
+
+    /// Kláves USB klávesnice (kód Linuxu, len stlačenie) → kláves poľa. Shift (42, 54) platí pre najbližší
+    /// kláves – KLÍČ pustenia neposiela, ale Shift sa stláča tesne pred znakom.
+    pub fn klaves(&mut self, kod: u16) -> Option<orchidea_tv::Kluc> {
+        use orchidea_tv::Kluc;
+        self.posledna = None;
+        if kod == 42 || kod == 54 {
+            self.shift = true;
+            return None;
+        }
+        let shift = std::mem::take(&mut self.shift);
+        Some(match kod {
+            14 => Kluc::Zmaz,                                           // KEY_BACKSPACE
+            28 | 96 => Kluc::Ok,                                        // KEY_ENTER, KEY_KPENTER
+            1 => Kluc::Spat,                                            // KEY_ESC
+            103 => Kluc::Hore,                                          // KEY_UP
+            108 => Kluc::Dole,                                          // KEY_DOWN
+            105 => Kluc::Vlavo,                                         // KEY_LEFT
+            106 => Kluc::Vpravo,                                        // KEY_RIGHT
+            102 | 172 => Kluc::Domov,                                   // KEY_HOME, KEY_HOMEPAGE
+            71..=73 => Kluc::Znak(char::from(b'7' + (kod - 71) as u8)), // KEY_KP7 … KEY_KP9
+            75..=77 => Kluc::Znak(char::from(b'4' + (kod - 75) as u8)), // KEY_KP4 … KEY_KP6
+            79..=81 => Kluc::Znak(char::from(b'1' + (kod - 79) as u8)), // KEY_KP1 … KEY_KP3
+            82 => Kluc::Znak('0'),                                      // KEY_KP0
+            83 => Kluc::Znak('.'),                                      // KEY_KPDOT
+            74 => Kluc::Znak('-'),                                      // KEY_KPMINUS
+            98 => Kluc::Znak('/'),                                      // KEY_KPSLASH
+            // rovnaká tabuľka ako R424 (rozloženie US), naopak
+            _ => Kluc::Znak((' '..='~').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, shift)))?),
+        })
     }
 }
 
@@ -1662,6 +1794,64 @@ mod skusky {
             assert_eq!(s.zvuk.iter().find(|z| z.kodek == "ac3").map(|z| z.max_kanalov), Some(6));
             assert!(s.priamo && s.hls);
         }
+    }
+
+    /// Adresa servera ako ju dá obrazovka C (typ bez verejného konštruktora – text sa nedá vypísať).
+    fn adresa(text: &str) -> orchidea_tv::s3::AdresaServera {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{AkciaS3, UdalostAdresy};
+        let mut o = orchidea_tv::s3::ObrazovkaAdresy::nova(stupnica(), Some(""));
+        for c in text.chars() {
+            o.udalost(UdalostAdresy::Kluc(Kluc::Znak(c)));
+        }
+        match o.udalost(UdalostAdresy::Kluc(Kluc::Ok)) {
+            AkciaS3::Adresa(a) => a,
+            x => panic!("{x:?}"),
+        }
+    }
+
+    fn stupnica() -> orchidea_vzhlad::miery::StupnicaTv {
+        orchidea_vzhlad::miery::StupnicaTv::pre(&orchidea_vzhlad::miery::MeraniaObrazovky::z_edid(
+            110,
+            62,
+            orchidea_vzhlad::miery::VelkostPisma::Bezne,
+        ))
+    }
+
+    #[test]
+    fn vstup_znakov_pre_adresu() {
+        use orchidea_tv::Kluc::{self, Zmaz, Znak};
+        let t0 = Instant::now();
+        let ms = |x: u64| t0 + Duration::from_millis(x);
+        let mut z = VstupZnakov::default();
+        // 1 → '1', znova do 1 s → zmaž a '.', potom ':' ; po 1 s nová '1'
+        assert_eq!(z.cislica(1, ms(0)), vec![Znak('1')]);
+        assert_eq!(z.cislica(1, ms(400)), vec![Zmaz, Znak('.')]);
+        assert_eq!(z.cislica(1, ms(800)), vec![Zmaz, Znak(':')]);
+        assert_eq!(z.cislica(1, ms(2000)), vec![Znak('1')]);
+        // 2 2 → 'a'; iná číslica hneď → nový znak; 0 vždy nula (bez zmazania)
+        assert_eq!(z.cislica(2, ms(2100)), vec![Znak('2')]);
+        assert_eq!(z.cislica(2, ms(2200)), vec![Zmaz, Znak('a')]);
+        assert_eq!(z.cislica(3, ms(2300)), vec![Znak('3')]);
+        assert_eq!(z.cislica(0, ms(2400)), vec![Znak('0')]);
+        assert_eq!(z.cislica(0, ms(2500)), vec![Znak('0')]);
+        // USB klávesnica: písmená, číslice, Shift + ; = ':', / . - ; Backspace, Enter; Shift len pre jeden kláves
+        let mut z = VstupZnakov::default();
+        let napis = |z: &mut VstupZnakov, kody: &[u16]| -> Vec<Kluc> {
+            kody.iter().filter_map(|&k| z.klaves(k)).collect()
+        };
+        // h t t p s Shift+; / / 1 0 . 0 KP. 5 Shift+; 8 0 9 6
+        let v =
+            napis(&mut z, &[35, 20, 20, 25, 31, 42, 39, 53, 53, 2, 11, 52, 11, 83, 6, 54, 39, 9, 11, 10, 7]);
+        let text: String = v.iter().map(|k| if let Znak(c) = k { *c } else { '?' }).collect();
+        assert_eq!(text, "https://10.0.5:8096");
+        assert_eq!(napis(&mut z, &[39]), vec![], "bez Shift ';' adresa nepotrebuje – tabuľka R424 ho nemá");
+        assert_eq!(napis(&mut z, &[14, 28, 1]), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
+        assert_eq!(
+            napis(&mut z, &[42, 30, 30]),
+            vec![Znak('A'), Znak('a')],
+            "Shift platí len pre jeden kláves"
+        );
     }
 
     /// Telo, ktoré pri každom čítaní posunie umelé hodiny podľa toku (b/s).
@@ -1943,9 +2133,14 @@ mod skusky {
         // bez servera: domov nejde
         tx.send(PrikazS3::Domov).unwrap();
         assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "domov", druh: "bez servera" });
-        tx.send(PrikazS3::Adresa("nie adresa s medzerou".into())).unwrap();
+        // adresa s otázkou: klient ju neprijme → druh chyby do záznamu a chyba v poli
+        tx.send(PrikazS3::Adresa(adresa("nie/adresa?s=1"))).unwrap();
         assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "adresa", druh: "neplatná adresa" });
-        tx.send(PrikazS3::Adresa("10.0.0.5:8096".into())).unwrap();
+        assert_eq!(dalsia(), SpravaS3::AdresaNeplatna);
+        // bez hostiteľa → hneď chyba v poli
+        tx.send(PrikazS3::Adresa(adresa("http://"))).unwrap();
+        assert_eq!(dalsia(), SpravaS3::AdresaNeplatna);
+        tx.send(PrikazS3::Adresa(adresa("10.0.0.5:8096"))).unwrap();
         assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
         // párovanie: kód hneď, po druhej otázke (interval 1 s) schválené a tokeny na karte
         tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
@@ -1997,18 +2192,27 @@ mod skusky {
     #[test]
     fn relacia_s3() {
         use orchidea_tv::s3::{UdalostDomovaS3 as D, UdalostParovania as U};
-        let st = orchidea_vzhlad::miery::StupnicaTv::pre(&orchidea_vzhlad::miery::MeraniaObrazovky::z_edid(
-            110,
-            62,
-            orchidea_vzhlad::miery::VelkostPisma::Bezne,
-        ));
+        let st = stupnica();
         let (mut r, p) = RelaciaS3::nova(st, 1.0);
         assert_eq!(p, vec![PrikazS3::Stav]);
         assert!(!r.kresli_sa());
-        // bez servera → späť na Domov TV s riadkom do záznamu
+        // R436: bez servera → zadanie adresy; Hotovo → príkaz pre vlákno (text adresy nie je v zázname)
         let v = r.sprava(SpravaS3::Stav { server: false, sparovane: false });
-        assert_eq!(v.krok, KrokS3::Zavriet);
-        assert!(v.prikazy.is_empty() && v.zaznam[0].contains("server nie je zadaný"));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(r.pise_adresu() && v.zaznam[0].contains("zadanie adresy"));
+        for k in [orchidea_tv::Kluc::Znak('x'), orchidea_tv::Kluc::Ok] {
+            let v = r.kluc(k);
+            if k == orchidea_tv::Kluc::Ok {
+                assert!(matches!(v.prikazy.as_slice(), [PrikazS3::Adresa(_)]), "{:?}", v.prikazy);
+                assert!(v.zaznam.iter().all(|z| !z.contains("https")), "{:?}", v.zaznam);
+                assert!(!format!("{:?}", v.prikazy).contains("https"), "adresa nejde ani do {{:?}}");
+            }
+        }
+        assert_eq!(r.sprava(SpravaS3::AdresaNeplatna).krok, KrokS3::Kresli);
+        // adresa prijatá → server, nespárované → párovanie
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: false });
+        assert_eq!(v.prikazy, vec![PrikazS3::Parovanie { meno: MENO_ZARIADENIA.into() }]);
+        assert!(!r.pise_adresu());
         // server, nespárované → obrazovka párovania a žiadosť o kód
         let (mut r, _) = RelaciaS3::nova(st, 1.0);
         let v = r.sprava(SpravaS3::Stav { server: true, sparovane: false });

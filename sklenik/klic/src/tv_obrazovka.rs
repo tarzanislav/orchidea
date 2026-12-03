@@ -29,7 +29,10 @@ use std::time::Duration;
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
 /// Kanál drží otvorený aj vlákno S3, preto koniec vstupu od správcu systému je vlastná správa `Koniec`.
 enum Vstup {
+    /// tlačidlo CEC
     Tlacidlo(Tlacidlo),
+    /// kláves vstupného zariadenia (kód Linuxu) – R436: pri písaní adresy servera znak, inak tlačidlo
+    Klaves(u16),
     S3(crate::s3::SpravaS3),
     /// správca systému zavrel štandardný vstup – koniec Domova
     Koniec,
@@ -99,6 +102,14 @@ pub fn kluc_domova(t: Tlacidlo) -> Option<Kluc> {
         Tlacidlo::Ponuka => Kluc::Ponuka,
         _ => return None,
     })
+}
+
+/// R436: riadok od správcu systému → vstup slučky (kláves ostáva kódom – pri písaní je z neho znak).
+fn vstup_z_riadku(r: &str) -> Option<Vstup> {
+    match r.trim().split_once(' ')? {
+        ("KLAVES", kod) => Some(Vstup::Klaves(kod.parse().ok()?)),
+        _ => tlacidlo_z_riadku(r).map(Vstup::Tlacidlo),
+    }
 }
 
 /// Riadok od správcu systému (`CEC <kód>`, `KLAVES <kód>`) → tlačidlo.
@@ -337,8 +348,8 @@ pub fn prikaz() -> i32 {
     let _ = std::thread::Builder::new().name("tlacidla".into()).spawn(move || {
         use std::io::BufRead;
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if let Some(t) = tlacidlo_z_riadku(&r)
-                && tx.send(Vstup::Tlacidlo(t)).is_err()
+            if let Some(u) = vstup_z_riadku(&r)
+                && tx.send(u).is_err()
             {
                 return;
             }
@@ -418,13 +429,42 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
+    // R436: číslice ovládača a USB klávesnica → znaky pri písaní adresy servera
+    let mut znaky = crate::s3::VstupZnakov::default();
     o.kresli(&d, &v);
     let mut minuta = udaje().cas;
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
     // (súkromie; služba počasia až po súhlase v okne, A14 ďalej)
     let mut okno: Option<orchidea_tv::pocasie::OknoPocasia> = None;
     loop {
-        match vstup.recv_timeout(Duration::from_secs(5)) {
+        let prijate = match vstup.recv_timeout(Duration::from_secs(5)) {
+            // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
+            Ok(Vstup::Klaves(kod)) => match s3.as_mut() {
+                Some(r) if r.pise_adresu() => {
+                    if let Some(k) = znaky.klaves(kod) {
+                        let krok = r.kluc(k);
+                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    }
+                    continue;
+                }
+                _ => match ovladac::z_klavesu(kod) {
+                    Some(t) => Ok(Vstup::Tlacidlo(t)),
+                    None => continue,
+                },
+            },
+            // R436: číslica ovládača pri písaní adresy – ako v SMS
+            Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if s3.as_ref().is_some_and(|r| r.pise_adresu()) => {
+                for k in znaky.cislica(c, std::time::Instant::now()) {
+                    if let Some(r) = s3.as_mut() {
+                        let krok = r.kluc(k);
+                        vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    }
+                }
+                continue;
+            }
+            x => x,
+        };
+        match prijate {
             Ok(Vstup::S3(sprava)) => {
                 if let Some(r) = s3.as_mut() {
                     let krok = r.sprava(sprava);
@@ -518,6 +558,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 }
             }
             Ok(Vstup::Koniec) => return Ok(()),
+            // premenený vyššie
+            Ok(Vstup::Klaves(_)) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -547,6 +589,11 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
         match tlacidla.try_recv() {
             Ok(Vstup::Tlacidlo(t)) => {
                 if let Some(p) = ovladac::prikaz_filmu(t) {
+                    return Some(p);
+                }
+            }
+            Ok(Vstup::Klaves(kod)) => {
+                if let Some(p) = ovladac::z_klavesu(kod).and_then(ovladac::prikaz_filmu) {
                     return Some(p);
                 }
             }
@@ -736,6 +783,14 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    #[test]
+    fn vstup_klaves_r436() {
+        // kláves ostáva kódom (pri písaní adresy znak), CEC je tlačidlo
+        assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30))));
+        assert!(matches!(vstup_z_riadku("CEC 33"), Some(Vstup::Tlacidlo(Tlacidlo::Cislo(1)))));
+        assert!(vstup_z_riadku("KLAVES x").is_none() && vstup_z_riadku("INE 1").is_none());
     }
 
     #[test]

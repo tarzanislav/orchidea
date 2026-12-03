@@ -2748,7 +2748,7 @@ impl PisanieSms {
 }
 
 /// Znak ASCII → kláves Linuxu (input-event-codes.h) a Shift podľa rozloženia US (predvolené v xkb Westonu).
-fn klaves_znaku(z: char) -> Option<(u16, bool)> {
+pub(crate) fn klaves_znaku(z: char) -> Option<(u16, bool)> {
     const PISMENA: [u16; 26] = [
         30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21,
         44,
