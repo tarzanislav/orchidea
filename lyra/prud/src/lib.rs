@@ -18,6 +18,8 @@
 //! - [`vlakno`] – **kontajner vo vlákne**: čítačka kontajnera beží vo vlastnom vlákne a plní ohraničenú frontu
 //!   paketov; jadro r5 z nej berie bez čakania (prázdna fronta = [`orchidea_media::Kontajner::caka_na_udaje`]).
 //!   Slučka KLÍČA tak nikdy nečaká na sieť.
+//! - [`s3`] – **prehrávanie podľa plánu S3**: otvorenie podľa metódy plánu, kedy hlásiť priebeh, preskočenie
+//!   úvodu a ďalší diel (bez siete – hlásenia posiela hostiteľ).
 //! - [`rozpocet`] – veľkosť vyrovnávacej pamäte podľa pamäte krabičky (RPi 3 B+ 64 MiB, nie stovky MiB).
 //!
 //! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
@@ -27,6 +29,7 @@ pub mod hls;
 pub mod http;
 pub mod rozpocet;
 pub mod rozsah;
+pub mod s3;
 pub mod vlakno;
 
 pub use hls::{KontajnerHls, PosunMimo, Stahovac, VolbyHls};
@@ -36,4 +39,5 @@ pub use rozsah::{
     OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu, Statistika, VolbyRozsahu, ZdrojRozsahu,
     rozober_rozsah,
 };
+pub use s3::{HlasenieS3, OtvorenyPlan, otvor_plan};
 pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};

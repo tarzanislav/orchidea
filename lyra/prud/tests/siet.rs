@@ -250,3 +250,38 @@ fn adresa_sa_nikde_nevypise() {
         .unwrap_err();
     assert!(!e.to_string().contains("podpis77") && !e.to_string().contains("127.0.0.1"), "{e}");
 }
+
+/// Plán S3 `direct` (S3-2e): otvorenie vo vlákne cez skutočné TCP, ovládanie adresy po prvej odpovedi.
+#[test]
+fn plan_s3_priamo() {
+    let data = Arc::new(adts(3000));
+    let s = server(data.clone());
+    let plan = lyra_s3::typy::rozober_plan(
+        br#"{"method":"direct","url":"/api/v1/stream/7?sig=x","duration_ms":69000}"#,
+    )
+    .unwrap();
+    let adresa = format!("http://127.0.0.1:{}/api/v1/stream/7?sig=x", s.port);
+    let mut o =
+        lyra_prud::otvor_plan(&plan, &adresa, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default())
+            .unwrap();
+    assert!(!o.hls);
+    let zaciatok = Instant::now();
+    let mut k = loop {
+        if let Some(k) = o.otvaranie.hotove() {
+            break k.unwrap();
+        }
+        assert!(zaciatok.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let ovl = o.ovladanie().expect("ovládanie po prvej odpovedi").clone();
+    let mut pamat = kontajner::otvor(PametovyZdroj::novy(data.to_vec()), Limity::default()).unwrap();
+    rovnake(&vsetky(&mut k), &vsetky(pamat.as_mut()), "plán direct");
+    assert_eq!(ovl.statistika().bajtov, data.len() as u64);
+    // nepodporovaný plán: chyba s dôvodom servera, nič sa neotvorí
+    let zly =
+        lyra_s3::typy::rozober_plan(br#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#)
+            .unwrap();
+    let e =
+        lyra_prud::otvor_plan(&zly, &adresa, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default());
+    assert!(e.is_err());
+}

@@ -18,6 +18,7 @@ dependencies = [
 name = "lyra-prud"
 version = "0.1.0"
 dependencies = [
+ "lyra-s3",
  "orchidea-jadro",
  "orchidea-media",
  "orchidea-siet",
