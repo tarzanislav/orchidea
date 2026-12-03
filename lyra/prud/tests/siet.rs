@@ -5,6 +5,7 @@
 //! WebAssembly (WASI) nemá sokety ani vlákna – skúšky len mimo neho.
 #![cfg(not(target_family = "wasm"))]
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,9 @@ use lyra_prud::{
 };
 use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
 use orchidea_media::{Limity, Paket, PametovyZdroj};
+
+#[path = "../../../media/tests/spolocne/mp4.rs"]
+mod mp4;
 
 struct Lcg(u64);
 
@@ -52,7 +56,10 @@ struct Server {
     prerusit_po: Arc<AtomicUsize>,
 }
 
-fn obsluz(s: TcpStream, data: &[u8], etag: &str, poziadavky: &Mutex<Vec<String>>, prerusit_po: usize) {
+/// Súbory servera podľa cesty (bez otázky); `*` = každá iná cesta.
+type Subory = HashMap<String, Vec<u8>>;
+
+fn obsluz(s: TcpStream, subory: &Subory, etag: &str, poziadavky: &Mutex<Vec<String>>, prerusit_po: usize) {
     let mut r = BufReader::new(match s.try_clone() {
         Ok(s) => s,
         Err(_) => return,
@@ -81,10 +88,16 @@ fn obsluz(s: TcpStream, data: &[u8], etag: &str, poziadavky: &Mutex<Vec<String>>
         pole("range").unwrap_or_default(),
         pole("if-range").unwrap_or_default()
     ));
+    let cesta = riadky.first().and_then(|r| r.split(' ').nth(1)).unwrap_or("/");
+    let cesta = cesta.split('?').next().unwrap_or(cesta);
+    let mut s = s;
+    let Some(data) = subory.get(cesta).or_else(|| subory.get("*")) else {
+        let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    };
     let od: Option<usize> =
         pole("range").and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse().ok());
     let cele = od.is_none() || pole("if-range").is_some_and(|z| z != etag);
-    let mut s = s;
     let (hlavicka, telo) = match od {
         Some(od) if !cele && od >= data.len() => (
             format!(
@@ -102,7 +115,7 @@ fn obsluz(s: TcpStream, data: &[u8], etag: &str, poziadavky: &Mutex<Vec<String>>
             ),
             &data[od..],
         ),
-        _ => (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\n", data.len()), data),
+        _ => (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\n", data.len()), &data[..]),
     };
     let _ = s.write_all(format!("{hlavicka}Accept-Ranges: bytes\r\nConnection: close\r\n\r\n").as_bytes());
     let telo = if prerusit_po > 0 { &telo[..telo.len().min(prerusit_po)] } else { telo };
@@ -115,6 +128,11 @@ fn obsluz(s: TcpStream, data: &[u8], etag: &str, poziadavky: &Mutex<Vec<String>>
 }
 
 fn server(data: Arc<Vec<u8>>) -> Server {
+    server_subory(HashMap::from([("*".to_string(), data.to_vec())]))
+}
+
+fn server_subory(subory: Subory) -> Server {
+    let subory = Arc::new(subory);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let poziadavky = Arc::new(Mutex::new(Vec::new()));
@@ -122,7 +140,7 @@ fn server(data: Arc<Vec<u8>>) -> Server {
     let (p, pp) = (poziadavky.clone(), prerusit_po.clone());
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
-            let (d, p, n) = (data.clone(), p.clone(), pp.load(Ordering::Acquire));
+            let (d, p, n) = (subory.clone(), p.clone(), pp.load(Ordering::Acquire));
             std::thread::spawn(move || obsluz(s, &d, "\"verzia-1\"", &p, n));
         }
     });
@@ -284,4 +302,72 @@ fn plan_s3_priamo() {
     let e =
         lyra_prud::otvor_plan(&zly, &adresa, None, VolbyVlakna::default(), lyra_prud::VolbyHls::default());
     assert!(e.is_err());
+}
+
+/// Plán S3 `remux` (S3-2e, kritérium S3-2 „film z plánu remux v CI“): HLS fMP4 – hlavný zoznam, mediálny zoznam,
+/// `init.mp4` a 8 segmentov po 1 s – cez skutočné TCP; pakety ako súbor, posun cez vlákno na segment s cieľom.
+#[test]
+fn plan_s3_hls() {
+    let d = mp4::fragmentovany_s(40, 300);
+    // rozdelenie: ftyp + moov = init, potom dvojice moof + mdat po 5 fragmentov = segment
+    let mut krabice = Vec::new();
+    let mut i = 0;
+    while i + 8 <= d.len() {
+        let n = u32::from_be_bytes(d[i..i + 4].try_into().unwrap()) as usize;
+        krabice.push(i..i + n);
+        i += n;
+    }
+    let init = d[..krabice[1].end].to_vec();
+    let fragmenty: Vec<&[u8]> = krabice[2..].chunks(2).map(|p| &d[p[0].start..p[1].end]).collect();
+    let mut index =
+        String::from("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+    index.push_str("#EXT-X-MAP:URI=\"init.mp4?sig=x\"\n");
+    let mut subory = Subory::new();
+    for (k, seg) in fragmenty.chunks(5).enumerate() {
+        index.push_str(&format!("#EXTINF:1.000,\nseg_{k:05}.m4s?sig=x\n"));
+        subory.insert(format!("/api/v1/hls/r1/seg_{k:05}.m4s"), seg.concat());
+    }
+    index.push_str("#EXT-X-ENDLIST\n");
+    subory.insert("/api/v1/hls/r1/index.m3u8".into(), index.into_bytes());
+    subory.insert(
+        "/api/v1/hls/r1/master.m3u8".into(),
+        b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"avc1.640028\"\nindex.m3u8?sig=x\n".to_vec(),
+    );
+    subory.insert("/api/v1/hls/r1/init.mp4".into(), init);
+    let s = server_subory(subory);
+    let plan = lyra_s3::typy::rozober_plan(
+        br#"{"method":"remux","url":"/api/v1/hls/r1/master.m3u8?sig=x","session_id":"r1","duration_ms":8000,"stream_offset_ms":0}"#,
+    )
+    .unwrap();
+    let adresa = format!("http://127.0.0.1:{}/api/v1/hls/r1/master.m3u8?sig=x", s.port);
+    let mut o = lyra_prud::otvor_plan(
+        &plan,
+        &adresa,
+        None,
+        VolbyVlakna { cakanie_posunu: Duration::from_secs(10), ..VolbyVlakna::default() },
+        lyra_prud::VolbyHls::default(),
+    )
+    .unwrap();
+    assert!(o.hls);
+    assert!(o.ovladanie().is_none(), "HLS nemá ovládanie priameho prúdu");
+    let zaciatok = Instant::now();
+    let mut k = loop {
+        if let Some(k) = o.otvaranie.hotove() {
+            break k.unwrap();
+        }
+        assert!(zaciatok.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(k.trvanie_ns(), Some(8_000_000_000), "trvanie z plánu");
+    let mut pamat = kontajner::otvor(PametovyZdroj::novy(d.clone()), Limity::default()).unwrap();
+    let subor = vsetky(pamat.as_mut());
+    assert_eq!(subor.len(), 200);
+    rovnake(&vsetky(&mut k), &subor, "plán remux (HLS)");
+    // posun cez vlákno: začne segmentom 5 (5,0 s), pakety ako súbor od 125. (bez polohy v prúde)
+    assert_eq!(k.posun(5_300_000_000, Posun::Presny).unwrap(), 5_000_000_000);
+    let v = vsetky(&mut k);
+    let obsah = |x: &[Paket]| x.iter().map(|p| (p.pts, p.dts, p.klucovy, p.data.clone())).collect::<Vec<_>>();
+    assert!(obsah(&v) == obsah(&subor[125..]), "pakety po posune: {} / {}", v.len(), subor.len() - 125);
+    let p = s.poziadavky.lock().unwrap();
+    assert!(p.iter().all(|r| r.contains("sig=x")), "každá adresa s podpisom zo zoznamu");
 }
