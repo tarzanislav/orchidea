@@ -57,6 +57,10 @@
 //!   **ako prvou** na štandardnom vstupe. Riadky prehrávača `S3_PRIEBEH` idú vláknu → `Klient::priebeh`,
 //!   `S3_NOVA_ADRESA` → nový plán od tej polohy → `S3_ADRESA` späť na vstup prehrávača ([`AdresaPrudu`] skryje
 //!   text v `{:?}`). Po filme koniec relácie HLS na serveri a obnovený detail (nová pozícia „pokračovať“).
+//! - **R438 sonda TLS** ([`tls_sonda`], A #27 7394589296) – keď spojenie `https://` zlyhá: vlastný ClientHello
+//!   (RFC 8446 4.1.2) s ponukou TLS 1.3 **aj** 1.2 (sady ECDHE/AES-GCM/ChaCha20, skupiny X25519, P-256, P-384) len na
+//!   čítanie odpovede – verzia, sada, skupina (aj HelloRetryRequest) alebo upozornenie servera. Výmena sa nedokončí,
+//!   nič sa neoverí ani nepošle ďalej. Do záznamu len čísla a mená algoritmov, bez mena servera a adries IP.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -493,12 +497,20 @@ pub fn skuska_spojenia<M: MiestoS3 + Clone + Send + 'static>(
             r
         }
         Ok(_) => format!("S3: skúška spojenia ({druh} adresa) – server žije, ale nie je pripravený"),
-        Err(e) => format!(
-            "S3: skúška spojenia ({druh} adresa) – chyba ({}) po {} ms: {}",
-            druh_chyby(&e),
-            od.elapsed().as_millis(),
-            bez_adresy(&e.to_string(), &adresa)
-        ),
+        Err(e) => {
+            let mut r = format!(
+                "S3: skúška spojenia ({druh} adresa) – chyba ({}) po {} ms: {}",
+                druh_chyby(&e),
+                od.elapsed().as_millis(),
+                bez_adresy(&e.to_string(), &adresa)
+            );
+            // R438: čo server ponúka (TLS 1.2, iná skupina, upozornenie) – druhý riadok
+            if adresa.starts_with("https://") && matches!(e, lyra_s3::Chyba::Siet { .. }) {
+                r.push('\n');
+                r.push_str(&tls_sonda(&adresa));
+            }
+            r
+        }
     })
 }
 
@@ -1192,6 +1204,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     "S3: adresa – {}",
                     bez_adresy(&e.to_string(), &adresa)
                 )));
+                // R438: čo server ponúka (TLS 1.2, iná skupina, upozornenie)
+                if https && matches!(e, lyra_s3::Chyba::Siet { .. }) {
+                    (self.posli)(SpravaS3::Zaznam(tls_sonda(&adresa)));
+                }
                 self.chyba("adresa", druh_chyby(&e));
                 return (self.posli)(SpravaS3::AdresaNeplatna);
             }
@@ -1828,6 +1844,225 @@ impl VstupZnakov {
             _ => Kluc::Znak((' '..='~').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, shift)))?),
         })
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// R438: sonda TLS – čo server ponúka (diagnostika chyby spojenia https://)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Sady v ponuke sondy: TLS 1.3 (RFC 8446 B.4) a bežné TLS 1.2 ECDHE (RFC 5289, 7905) + SCSV obnovy (RFC 5746).
+const SONDA_SADY: [u16; 12] =
+    [0x1301, 0x1302, 0x1303, 0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8, 0xC013, 0xC014, 0x00FF];
+/// Skupiny: X25519, secp256r1, secp384r1 (RFC 8446 4.2.7).
+const SONDA_SKUPINY: [u16; 3] = [0x001D, 0x0017, 0x0018];
+/// Podpisy: ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256, rsa_pkcs1_sha256, ecdsa_secp384r1_sha384,
+/// rsa_pss_rsae_sha384, rsa_pkcs1_sha384, rsa_pss_rsae_sha512, rsa_pkcs1_sha512, ed25519.
+const SONDA_PODPISY: [u16; 9] = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807];
+/// Náhodné číslo ServerHello, ktoré značí HelloRetryRequest (RFC 8446 4.1.3, SHA-256 „HelloRetryRequest“).
+const HRR_NAHODNE: [u8; 32] = [
+    0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2,
+    0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C,
+];
+
+fn s_dlzkou2(v: &mut Vec<u8>, data: &[u8]) {
+    v.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    v.extend_from_slice(data);
+}
+
+fn rozsirenie(v: &mut Vec<u8>, typ: u16, data: &[u8]) {
+    v.extend_from_slice(&typ.to_be_bytes());
+    s_dlzkou2(v, data);
+}
+
+/// Záznam TLS so správou ClientHello sondy (`nahodne` = 32 B náhodné, 32 B relácia, 32 B kľúč X25519).
+fn sonda_client_hello(meno: &str, nahodne: &[u8; 96]) -> Vec<u8> {
+    let mut t = vec![0x03, 0x03];
+    t.extend_from_slice(&nahodne[..32]);
+    t.push(32);
+    t.extend_from_slice(&nahodne[32..64]);
+    s_dlzkou2(&mut t, &SONDA_SADY.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>());
+    t.extend_from_slice(&[1, 0]);
+    let mut r = Vec::new();
+    if meno.parse::<std::net::IpAddr>().is_err() {
+        let mut zoznam = vec![0u8];
+        s_dlzkou2(&mut zoznam, meno.as_bytes());
+        let mut sni = Vec::new();
+        s_dlzkou2(&mut sni, &zoznam);
+        rozsirenie(&mut r, 0x0000, &sni);
+    }
+    let mut skupiny = Vec::new();
+    s_dlzkou2(&mut skupiny, &SONDA_SKUPINY.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>());
+    rozsirenie(&mut r, 0x000A, &skupiny);
+    rozsirenie(&mut r, 0x000B, &[1, 0]); // ec_point_formats: uncompressed
+    let mut podpisy = Vec::new();
+    s_dlzkou2(&mut podpisy, &SONDA_PODPISY.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>());
+    rozsirenie(&mut r, 0x000D, &podpisy);
+    let mut alpn = Vec::new();
+    s_dlzkou2(&mut alpn, b"\x08http/1.1");
+    rozsirenie(&mut r, 0x0010, &alpn);
+    rozsirenie(&mut r, 0x002B, &[4, 0x03, 0x04, 0x03, 0x03]); // supported_versions: 1.3, 1.2
+    let mut podiel = 0x001Du16.to_be_bytes().to_vec();
+    s_dlzkou2(&mut podiel, &nahodne[64..96]);
+    let mut podiely = Vec::new();
+    s_dlzkou2(&mut podiely, &podiel);
+    rozsirenie(&mut r, 0x0033, &podiely);
+    s_dlzkou2(&mut t, &r);
+    let mut hs = vec![1u8];
+    hs.extend_from_slice(&(t.len() as u32).to_be_bytes()[1..]);
+    hs.extend_from_slice(&t);
+    let mut zaznam = vec![0x16, 0x03, 0x01];
+    s_dlzkou2(&mut zaznam, &hs);
+    zaznam
+}
+
+fn meno_sady(sada: u16) -> &'static str {
+    match sada {
+        0x1301 => "TLS_AES_128_GCM_SHA256",
+        0x1302 => "TLS_AES_256_GCM_SHA384",
+        0x1303 => "TLS_CHACHA20_POLY1305_SHA256",
+        0xC02B => "ECDHE_ECDSA_AES_128_GCM_SHA256",
+        0xC02F => "ECDHE_RSA_AES_128_GCM_SHA256",
+        0xC02C => "ECDHE_ECDSA_AES_256_GCM_SHA384",
+        0xC030 => "ECDHE_RSA_AES_256_GCM_SHA384",
+        0xCCA9 => "ECDHE_ECDSA_CHACHA20_POLY1305",
+        0xCCA8 => "ECDHE_RSA_CHACHA20_POLY1305",
+        0xC013 => "ECDHE_RSA_AES_128_CBC_SHA",
+        0xC014 => "ECDHE_RSA_AES_256_CBC_SHA",
+        _ => "?",
+    }
+}
+
+fn meno_skupiny(g: u16) -> &'static str {
+    match g {
+        0x001D => "X25519",
+        0x0017 => "secp256r1",
+        0x0018 => "secp384r1",
+        _ => "?",
+    }
+}
+
+/// Mená upozornení TLS (RFC 8446 6).
+fn meno_upozornenia(k: u8) -> &'static str {
+    match k {
+        0 => "close_notify",
+        10 => "unexpected_message",
+        40 => "handshake_failure",
+        42 => "bad_certificate",
+        47 => "illegal_parameter",
+        50 => "decode_error",
+        70 => "protocol_version",
+        71 => "insufficient_security",
+        80 => "internal_error",
+        86 => "inappropriate_fallback",
+        109 => "missing_extension",
+        110 => "unsupported_extension",
+        112 => "unrecognized_name",
+        120 => "no_application_protocol",
+        _ => "?",
+    }
+}
+
+/// Rozbor prvého záznamu odpovede servera na ClientHello sondy → riadok do záznamu (len čísla a algoritmy).
+fn rozober_odpoved_sondy(b: &[u8]) -> String {
+    let Some(&[typ, _, _, d0, d1]) = b.get(..5).and_then(|x| <&[u8; 5]>::try_from(x).ok()) else {
+        return format!("odpoveď príliš krátka ({} B)", b.len());
+    };
+    let telo = &b[5..b.len().min(5 + usize::from(u16::from_be_bytes([d0, d1])))];
+    match typ {
+        0x15 if telo.len() >= 2 => {
+            format!("server odmietol – upozornenie {} ({})", telo[1], meno_upozornenia(telo[1]))
+        }
+        0x16 => rozober_server_hello(telo).unwrap_or_else(|| "ServerHello sa nedá rozobrať".into()),
+        t => format!("nečakaný záznam typu {t} (nie je to TLS?)"),
+    }
+}
+
+fn rozober_server_hello(hs: &[u8]) -> Option<String> {
+    if *hs.first()? != 2 {
+        return Some(format!("nečakaná správa výmeny {}", hs[0]));
+    }
+    let mut i = 4;
+    let verzia = u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]);
+    i += 2;
+    let nahodne = hs.get(i..i + 32)?;
+    let hrr = nahodne == HRR_NAHODNE;
+    i += 32;
+    i += 1 + usize::from(*hs.get(i)?);
+    let sada = u16::from_be_bytes([*hs.get(i)?, *hs.get(i + 1)?]);
+    i += 3;
+    let mut zvolena = verzia;
+    let mut skupina = None;
+    if let Some(r) = hs.get(i + 2..) {
+        let mut j = 0;
+        while j + 4 <= r.len() {
+            let typ = u16::from_be_bytes([r[j], r[j + 1]]);
+            let n = usize::from(u16::from_be_bytes([r[j + 2], r[j + 3]]));
+            let data = r.get(j + 4..j + 4 + n)?;
+            match typ {
+                0x002B if n == 2 => zvolena = u16::from_be_bytes([data[0], data[1]]),
+                0x0033 if n >= 2 => skupina = Some(u16::from_be_bytes([data[0], data[1]])),
+                _ => {}
+            }
+            j += 4 + n;
+        }
+    }
+    let verzia_text = match zvolena {
+        0x0304 => "TLS 1.3",
+        0x0303 => "TLS 1.2",
+        0x0302 => "TLS 1.1",
+        0x0301 => "TLS 1.0",
+        _ => "neznáma verzia",
+    };
+    let mut t = format!("server zvolil {verzia_text}, sada 0x{sada:04X} ({})", meno_sady(sada));
+    if let Some(g) = skupina {
+        t.push_str(&format!(", skupina 0x{g:04X} ({})", meno_skupiny(g)));
+    }
+    if hrr {
+        t.push_str(" – HelloRetryRequest: server chce inú skupinu (náš klient vie len X25519)");
+    } else if zvolena == 0x0303 {
+        t.push_str(" – server nevie TLS 1.3 (náš klient vie len TLS 1.3)");
+    } else if zvolena == 0x0304 && skupina == Some(0x001D) && SONDA_SADY[..3].contains(&sada) {
+        t.push_str(" – výmenu TLS 1.3 s X25519 náš klient vie; chyba je ďalej (certifikát, podpis)");
+    }
+    Some(t)
+}
+
+/// R438: sonda TLS pre adresu `https://` – jeden ClientHello, prečíta prvú odpoveď a spojenie zavrie. Vráti riadok
+/// do záznamu bez mena servera a adries IP.
+pub fn tls_sonda(adresa: &str) -> String {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let vysledok = (|| -> Result<String, String> {
+        let url = orchidea_siet::http::Url::rozober(adresa).map_err(|_| "adresa".to_string())?;
+        if !url.zabezpecene {
+            return Err("adresa nie je https://".into());
+        }
+        let ciel = (url.hostitel.as_str(), url.port)
+            .to_socket_addrs()
+            .map_err(|e| format!("preklad mena: {}", e.kind()))?
+            .next()
+            .ok_or("preklad mena: žiadna adresa")?;
+        let mut s = std::net::TcpStream::connect_timeout(&ciel, Duration::from_secs(5))
+            .map_err(|e| format!("spojenie TCP: {}", e.kind()))?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut nahodne = [0u8; 96];
+        fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut nahodne))
+            .map_err(|e| format!("náhodné čísla: {}", e.kind()))?;
+        s.write_all(&sonda_client_hello(&url.hostitel, &nahodne))
+            .map_err(|e| format!("odoslanie: {}", e.kind()))?;
+        let mut b = vec![0u8; 5];
+        s.read_exact(&mut b).map_err(|e| format!("bez odpovede servera: {}", e.kind()))?;
+        let n = usize::from(u16::from_be_bytes([b[3], b[4]])).min(1 << 14);
+        b.resize(5 + n, 0);
+        s.read_exact(&mut b[5..]).map_err(|e| format!("odpoveď skrátená: {}", e.kind()))?;
+        Ok(rozober_odpoved_sondy(&b))
+    })();
+    let t = match vysledok {
+        Ok(t) => format!("S3: sonda TLS – {t}"),
+        Err(e) => format!("S3: sonda TLS – {e}"),
+    };
+    bez_adresy(&t, adresa)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2786,6 +3021,79 @@ mod skusky {
         ));
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// ServerHello zo zložiek (RFC 8446 4.1.3) v zázname TLS.
+    fn server_hello(verzia: u16, nahodne: [u8; 32], sada: u16, rozsirenia: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut t = 0x0303u16.to_be_bytes().to_vec();
+        t.extend_from_slice(&nahodne);
+        t.push(0);
+        t.extend_from_slice(&sada.to_be_bytes());
+        t.push(0);
+        let mut r = Vec::new();
+        for (typ, d) in rozsirenia {
+            rozsirenie(&mut r, *typ, d);
+        }
+        s_dlzkou2(&mut t, &r);
+        let _ = verzia;
+        let mut hs = vec![2u8];
+        hs.extend_from_slice(&(t.len() as u32).to_be_bytes()[1..]);
+        hs.extend_from_slice(&t);
+        let mut z = vec![0x16, 0x03, 0x03];
+        s_dlzkou2(&mut z, &hs);
+        z
+    }
+
+    #[test]
+    fn sonda_tls_rozbor() {
+        // ClientHello: záznam handshake, ponuka 1.3 aj 1.2, SNI len pre meno
+        let ch = sonda_client_hello("media.priklad.sk", &[7; 96]);
+        assert_eq!((ch[0], ch[5]), (0x16, 1));
+        assert_eq!(usize::from(u16::from_be_bytes([ch[3], ch[4]])), ch.len() - 5);
+        let w = |x: &[u8]| ch.windows(x.len()).any(|o| o == x);
+        assert!(w(&[0x00, 0x2B, 0x00, 0x05, 4, 3, 4, 3, 3]) && w(b"media.priklad.sk") && w(&[0xC0, 0x2F]));
+        assert!(!sonda_client_hello("10.0.0.5", &[7; 96]).windows(8).any(|o| o == b"10.0.0.5"));
+        // TLS 1.2 (bez supported_versions), sada ECDHE-RSA-AES128-GCM
+        let z = rozober_odpoved_sondy(&server_hello(0x0303, [1; 32], 0xC02F, &[]));
+        assert!(
+            z.contains("TLS 1.2, sada 0xC02F (ECDHE_RSA_AES_128_GCM_SHA256)") && z.contains("nevie TLS 1.3"),
+            "{z}"
+        );
+        // TLS 1.3 s X25519 → chyba je ďalej
+        let mut kluc = 0x001Du16.to_be_bytes().to_vec();
+        s_dlzkou2(&mut kluc, &[9; 32]);
+        let z = rozober_odpoved_sondy(&server_hello(
+            0x0303,
+            [1; 32],
+            0x1301,
+            &[(0x002B, vec![3, 4]), (0x0033, kluc)],
+        ));
+        assert!(z.contains("TLS 1.3") && z.contains("X25519") && z.contains("certifikát"), "{z}");
+        // HelloRetryRequest so skupinou P-256
+        let z = rozober_odpoved_sondy(&server_hello(
+            0x0303,
+            HRR_NAHODNE,
+            0x1301,
+            &[(0x002B, vec![3, 4]), (0x0033, vec![0x00, 0x17])],
+        ));
+        assert!(z.contains("HelloRetryRequest") && z.contains("secp256r1"), "{z}");
+        // upozornenie protocol_version; nie TLS
+        assert!(
+            rozober_odpoved_sondy(&[0x15, 3, 3, 0, 2, 2, 70]).contains("upozornenie 70 (protocol_version)")
+        );
+        assert!(rozober_odpoved_sondy(b"HTTP/1.1 400 Bad").contains("nie je to TLS"));
+        assert!(rozober_odpoved_sondy(&[0x16]).contains("príliš krátka"));
+        // sonda na http:// a zlú adresu – bez siete, bez adresy v texte
+        assert!(tls_sonda("http://10.0.0.5:8096").contains("nie je https"));
+    }
+
+    /// Ručná skúška sondy proti skutočnému serveru TLS (`SONDA_ADRESA=https://127.0.0.1:44330 cargo test …
+    /// sonda_tls_server -- --ignored --nocapture`); v CI nebeží.
+    #[test]
+    #[ignore]
+    fn sonda_tls_server() {
+        let a = std::env::var("SONDA_ADRESA").expect("SONDA_ADRESA");
+        println!("{}", tls_sonda(&a));
     }
 
     #[test]
