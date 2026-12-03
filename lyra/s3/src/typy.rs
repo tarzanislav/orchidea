@@ -5,8 +5,9 @@
 //! obrazovky sa preskočí. Povinné je len to, bez čoho údaj nemá zmysel (identifikátor položky, tokeny).
 //! Časy sú v milisekundách, identifikátory sú reťazce (číslo zo servera sa prevedie na text).
 //!
-//! Mená polí, ktoré popis rozhrania neuvádza presne (napr. začiatok a koniec úseku, polia bloku domova,
-//! herci), sú označené **\[H\]** – overí ich až skúšobné pripojenie vlastníka.
+//! Bloky domovskej obrazovky sú voľné objekty – okrem `id` a `type` sa ich polia len odhadujú a celý objekt
+//! ostáva obrazovke ([`Blok::surovy`]). Čo popis rozhrania neurčuje, je označené **\[H\]** – overí to až
+//! skúšobné pripojenie vlastníka.
 
 use std::collections::BTreeMap;
 
@@ -107,6 +108,8 @@ pub struct Problem {
     /// `type` – odkaz URI na druh problému (RFC 9457 3.1.1)
     pub druh: Option<String>,
     pub chyby: Vec<ChybaPola>,
+    /// pole `Retry-After` odpovede v sekundách (RFC 9110 10.2.3; dátum HTTP sa neprevádza) – o koľko skúsiť znova
+    pub opakovat_po_s: Option<u64>,
 }
 
 impl std::fmt::Display for Problem {
@@ -123,6 +126,14 @@ impl std::fmt::Display for Problem {
         }
         Ok(())
     }
+}
+
+/// Hodnota poľa `Retry-After` v sekundách (RFC 9110 10.2.3: `delay-seconds`); dátum HTTP → `None`.
+pub fn rozober_retry_after(t: &str) -> Option<u64> {
+    let t = t.trim();
+    (!t.is_empty() && t.len() <= 19 && t.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| t.parse().ok())
+        .flatten()
 }
 
 /// Rozloží chybovú odpoveď. Telo, ktoré nie je JSON (napr. stránka sprostredkovateľa), nie je chyba rozboru –
@@ -144,6 +155,7 @@ pub fn rozober_problem(stav_http: u16, telo: &[u8]) -> Problem {
                 sprava: text(e, "message").unwrap_or_default(),
             })
             .collect(),
+        opakovat_po_s: None,
     }
 }
 
@@ -370,7 +382,8 @@ pub struct UdajePouzivatela {
     pub nepozretych: Option<u32>,
 }
 
-fn rozober_udaje_pouzivatela(j: &Json) -> UdajePouzivatela {
+/// Rozloží údaje používateľa (`user_data` – aj odpoveď na hlásenie priebehu má tento tvar).
+pub fn rozober_udaje_pouzivatela(j: &Json) -> UdajePouzivatela {
     UdajePouzivatela {
         pozicia_ms: cislo(j, "position_ms"),
         priebeh: desatinne(j, "progress").map(|p| p.clamp(0.0, 1.0)),
@@ -416,6 +429,11 @@ pub struct SuhrnPolozky {
 
 /// Rozloží súhrn položky; bez `id` → `None` (položka sa preskočí).
 pub fn rozober_suhrn(j: &Json) -> Option<SuhrnPolozky> {
+    suhrn(j, None)
+}
+
+/// Súhrn; `predvolene_id` = kľúč mapy `items{}`, ak súhrn pole `id` nemá.
+fn suhrn(j: &Json, predvolene_id: Option<&str>) -> Option<SuhrnPolozky> {
     let obrazky = j.kluc("images").map_or_else(Obrazky::default, |o| Obrazky {
         plagat: text(o, "poster"),
         pozadie: text(o, "backdrop"),
@@ -427,8 +445,11 @@ pub fn rozober_suhrn(j: &Json) -> Option<SuhrnPolozky> {
         Some(v) => v.cele().and_then(|v| u32::try_from(v).ok()),
         None => None,
     };
+    if !matches!(j, Json::Objekt(_)) {
+        return None;
+    }
     Some(SuhrnPolozky {
-        id: text(j, "id")?,
+        id: text(j, "id").or_else(|| predvolene_id.filter(|i| !i.is_empty()).map(String::from))?,
         druh: DruhPolozky::z_textu(&text(j, "kind").unwrap_or_default()),
         nazov: text(j, "title").unwrap_or_default(),
         povodny_nazov: text(j, "original_title"),
@@ -466,36 +487,34 @@ pub fn rozober_stranu(telo: &[u8]) -> Result<StranaPoloziek, Chyba> {
     })
 }
 
-/// Rozloží `GET /items/{id}/children` (sezóny seriálu, diely sezóny vrátane chýbajúcich) – pole položiek
-/// alebo objekt s poľom `items` **\[H\]**.
+/// Rozloží `GET /items/{id}/children` (sezóny seriálu, diely sezóny vrátane chýbajúcich) – holé pole súhrnov.
 pub fn rozober_deti(telo: &[u8]) -> Result<Vec<SuhrnPolozky>, Chyba> {
-    let j = rozober_json(telo)?;
-    let prvky = match &j {
-        Json::Pole(p) => p.as_slice(),
-        _ => pole(&j, "items"),
-    };
-    Ok(prvky.iter().filter_map(rozober_suhrn).collect())
+    match rozober_json(telo)? {
+        Json::Pole(p) => Ok(p.iter().filter_map(rozober_suhrn).collect()),
+        _ => Err(Chyba::Odpoved("deti položky nie sú pole".into())),
+    }
 }
 
-/// Osoba v obsadení alebo štábe **\[H\]** (`id`, `name`, `character` alebo `role`, `job`, obrázok `image`).
+/// Osoba v obsadení (`cast[]{name, character, image, person_id}`) alebo v štábe (`crew[]{name, job, image,
+/// person_id}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Osoba {
+    /// `person_id`
     pub id: Option<String>,
+    /// `name`
     pub meno: String,
-    /// postava (herec) alebo funkcia (štáb)
+    /// `character` (herec) alebo `job` (štáb)
     pub uloha: Option<String>,
+    /// `image` – podpísaná relatívna adresa ([`crate::Klient::adresa_obrazka`])
     pub obrazok: Option<String>,
 }
 
-fn rozober_osobu(j: &Json) -> Option<Osoba> {
-    if let Some(m) = j.neprazdny_text() {
-        return Some(Osoba { id: None, meno: m, uloha: None, obrazok: None });
-    }
+fn rozober_osobu(j: &Json, uloha: &str) -> Option<Osoba> {
     Some(Osoba {
-        id: text(j, "id"),
+        id: text(j, "person_id"),
         meno: text(j, "name")?,
-        uloha: text(j, "character").or_else(|| text(j, "role")).or_else(|| text(j, "job")),
-        obrazok: text(j, "image").or_else(|| text(j, "photo")),
+        uloha: text(j, uloha),
+        obrazok: text(j, "image"),
     })
 }
 
@@ -564,25 +583,35 @@ fn rozober_prud(j: &Json) -> PrudSuboru {
     }
 }
 
-/// Externá stopa (titulky vedľa súboru) **\[H\]** – `id`, `language`, `format`, `title`, `is_forced`, `is_sdh`.
+/// Externá stopa vedľa súboru (`external_tracks[]`) – titulky alebo zvuk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternaStopa {
     pub id: Option<String>,
+    /// `kind` – `subtitle` alebo `audio`
+    pub druh: DruhPrudu,
+    pub kodek: Option<String>,
     pub jazyk: Option<String>,
-    pub format: Option<String>,
     pub nazov: Option<String>,
     pub vynutena: bool,
-    pub sdh: bool,
+    /// `source` – odkiaľ stopa pochádza (text zo servera)
+    pub zdroj: Option<String>,
+    /// `provider` – kto ju dodal (text zo servera)
+    pub poskytovatel: Option<String>,
+    /// `derived_from_stream` – index prúdu, z ktorého server stopu odvodil
+    pub odvodena_z_prudu: Option<u32>,
 }
 
 fn rozober_externu(j: &Json) -> ExternaStopa {
     ExternaStopa {
         id: text(j, "id"),
+        druh: DruhPrudu::z_textu(&text(j, "kind").unwrap_or_default()),
+        kodek: text(j, "codec"),
         jazyk: text(j, "language"),
-        format: text(j, "format").or_else(|| text(j, "codec")),
         nazov: text(j, "title"),
         vynutena: logicka(j, "is_forced").unwrap_or(false),
-        sdh: logicka(j, "is_sdh").unwrap_or(false),
+        zdroj: text(j, "source"),
+        poskytovatel: text(j, "provider"),
+        odvodena_z_prudu: cislo(j, "derived_from_stream"),
     }
 }
 
@@ -666,8 +695,8 @@ pub fn rozober_detail(telo: &[u8]) -> Result<DetailPolozky, Chyba> {
     let suhrn = rozober_suhrn(&j).ok_or_else(|| Chyba::Odpoved("detail položky bez id".into()))?;
     Ok(DetailPolozky {
         suhrn,
-        herci: pole(&j, "cast").iter().filter_map(rozober_osobu).collect(),
-        stab: pole(&j, "crew").iter().filter_map(rozober_osobu).collect(),
+        herci: pole(&j, "cast").iter().filter_map(|o| rozober_osobu(o, "character")).collect(),
+        stab: pole(&j, "crew").iter().filter_map(|o| rozober_osobu(o, "job")).collect(),
         zanre: pole(&j, "genres")
             .iter()
             .filter_map(|g| g.neprazdny_text().or_else(|| text(g, "name")))
@@ -694,23 +723,36 @@ vycet! {
     }
 }
 
-/// Blok domovskej obrazovky. Polia okrem `id` a `type` **\[H\]**: `title`, `items` (identifikátory alebo
-/// objekty s `id`), `text` alebo `message`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Mená polí, ktoré sa skúšajú ako nadpis bloku (v tomto poradí).
+const POLIA_NAZVU: [&str; 6] = ["title", "name", "label", "heading", "header", "caption"];
+/// Mená polí, ktoré sa skúšajú ako text oznamu (v tomto poradí).
+const POLIA_TEXTU: [&str; 4] = ["text", "message", "body", "description"];
+
+/// Blok domovskej obrazovky. Server určuje len `id` a `type` (`row`, `banner`, `notice`); ostatné polia sú voľné,
+/// preto sú `nazov`, `polozky` a `text` len **odhad** a celý objekt ostáva v [`Blok::surovy`] – obrazovka si
+/// z neho vezme, čo na skutočnom serveri uvidí.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Blok {
     pub id: String,
     pub druh: DruhBloku,
+    /// odhad: prvé neprázdne z polí `title`, `name`, `label`, `heading`, `header`, `caption`
     pub nazov: Option<String>,
-    /// identifikátory položiek – súhrny sú v [`Domov::polozky`]
+    /// odhad: pole bloku s najviac identifikátormi z [`Domov::polozky`] (reťazce alebo objekty s `id`);
+    /// ak také nie je, jednotlivé pole s identifikátorom z mapy
     pub polozky: Vec<String>,
+    /// odhad: prvé neprázdne z polí `text`, `message`, `body`, `description`
     pub text: Option<String>,
+    /// celý objekt bloku zo servera
+    pub surovy: Json,
 }
 
 /// Domovská obrazovka (`GET /home`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Domov {
-    /// bloky v poradí; neznáme druhy sú už vynechané
+    /// bloky známych druhov v poradí servera
     pub bloky: Vec<Blok>,
+    /// objekty blokov druhu, ktorý tento klient nepozná (novší server) – na obrazovke sa preskočia
+    pub nezname_bloky: Vec<Json>,
     /// súhrny položiek podľa identifikátora (`items{}`)
     pub polozky: BTreeMap<String, SuhrnPolozky>,
     /// `version` – zmena rozloženia
@@ -724,36 +766,118 @@ impl Domov {
     }
 }
 
-/// Rozloží `GET /home`: neznámy druh bloku (novší server) sa preskočí, súhrny položiek z `items{}` (objekt podľa
-/// identifikátora; pole súhrnov sa tiež prijme).
+/// Identifikátory z poľa: reťazce (čísla ako text) alebo objekty s `id`.
+fn identifikatory(p: &[Json]) -> Vec<String> {
+    p.iter().filter_map(|x| x.neprazdny_text().or_else(|| text(x, "id"))).collect()
+}
+
+/// Odhad položiek bloku podľa mapy `items{}` (pozri [`Blok::polozky`]).
+fn polozky_bloku(b: &Json, polozky: &BTreeMap<String, SuhrnPolozky>) -> Vec<String> {
+    let Json::Objekt(o) = b else { return Vec::new() };
+    let mut najlepsie = (0, Vec::new());
+    for (_, v) in o.iter().filter(|(k, _)| k != "id" && k != "type") {
+        match v {
+            Json::Pole(p) => {
+                let ids = identifikatory(p);
+                let zhoda = ids.iter().filter(|i| polozky.contains_key(*i)).count();
+                if zhoda > najlepsie.0 {
+                    najlepsie = (zhoda, ids);
+                }
+            }
+            _ if najlepsie.0 == 0 => {
+                if let Some(id) = v.neprazdny_text().filter(|i| polozky.contains_key(i)) {
+                    najlepsie = (0, vec![id]);
+                }
+            }
+            _ => {}
+        }
+    }
+    najlepsie.1
+}
+
+/// Rozloží `GET /home`: súhrny z mapy `items{}` (identifikátor → súhrn), bloky známych druhov s odhadom
+/// nadpisu, položiek a textu a s celým objektom; neznámy druh bloku sa preskočí (ostane v `nezname_bloky`).
 pub fn rozober_domov(telo: &[u8]) -> Result<Domov, Chyba> {
     let j = rozober_json(telo)?;
     let mut polozky = BTreeMap::new();
-    if let Some(p) = j.kluc("items") {
-        for s in p.prvky().into_iter().filter_map(rozober_suhrn) {
-            polozky.insert(s.id.clone(), s);
+    match j.kluc("items") {
+        Some(Json::Objekt(o)) => {
+            for (k, v) in o {
+                if let Some(s) = suhrn(v, Some(k)) {
+                    polozky.insert(s.id.clone(), s);
+                }
+            }
         }
+        Some(Json::Pole(p)) => {
+            for s in p.iter().filter_map(rozober_suhrn) {
+                polozky.insert(s.id.clone(), s);
+            }
+        }
+        _ => {}
     }
-    let bloky = pole(&j, "blocks")
+    let mut d = Domov { polozky, verzia: text(&j, "version"), ..Domov::default() };
+    for b in pole(&j, "blocks").iter().filter(|b| matches!(b, Json::Objekt(_))) {
+        let druh = DruhBloku::z_textu(&text(b, "type").unwrap_or_default());
+        if matches!(druh, DruhBloku::Iny(_)) {
+            d.nezname_bloky.push(b.clone());
+            continue;
+        }
+        d.bloky.push(Blok {
+            id: text(b, "id").unwrap_or_default(),
+            druh,
+            nazov: POLIA_NAZVU.iter().find_map(|k| text(b, k)),
+            polozky: polozky_bloku(b, &d.polozky),
+            text: POLIA_TEXTU.iter().find_map(|k| text(b, k)),
+            surovy: b.clone(),
+        });
+    }
+    Ok(d)
+}
+
+/// Blok rozloženia domova (`GET/PUT /me/home-layout`): `{id, title, hidden}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlokRozlozenia {
+    pub id: String,
+    /// `title`
+    pub nazov: Option<String>,
+    /// `hidden` – používateľ blok skryl
+    pub skryty: bool,
+}
+
+/// Rozloží `GET /me/home-layout` – holé pole blokov alebo objekt s poľom `blocks` **\[H\]** (obal popis
+/// neurčuje).
+pub fn rozober_rozlozenie(telo: &[u8]) -> Result<Vec<BlokRozlozenia>, Chyba> {
+    let j = rozober_json(telo)?;
+    let prvky = match &j {
+        Json::Pole(p) => p.as_slice(),
+        _ => pole(&j, "blocks"),
+    };
+    Ok(prvky
         .iter()
         .filter_map(|b| {
-            let druh = DruhBloku::z_textu(&text(b, "type")?);
-            if matches!(druh, DruhBloku::Iny(_)) {
-                return None;
-            }
-            Some(Blok {
-                id: text(b, "id").unwrap_or_default(),
-                druh,
+            Some(BlokRozlozenia {
+                id: text(b, "id")?,
                 nazov: text(b, "title"),
-                polozky: pole(b, "items")
-                    .iter()
-                    .filter_map(|p| p.neprazdny_text().or_else(|| text(p, "id")))
-                    .collect(),
-                text: text(b, "text").or_else(|| text(b, "message")),
+                skryty: logicka(b, "hidden").unwrap_or(false),
             })
         })
+        .collect())
+}
+
+/// Telo `PUT /me/home-layout`: `{"blocks":[{id, title, hidden}…]}` **\[H\]** (obal popis neurčuje).
+pub fn rozlozenie_json(bloky: &[BlokRozlozenia]) -> Json {
+    let b = bloky
+        .iter()
+        .map(|b| {
+            let mut o = vec![("id".to_string(), Json::from(b.id.as_str()))];
+            if let Some(n) = &b.nazov {
+                o.push(("title".into(), n.as_str().into()));
+            }
+            o.push(("hidden".into(), b.skryty.into()));
+            Json::Objekt(o)
+        })
         .collect();
-    Ok(Domov { bloky, polozky, verzia: text(&j, "version") })
+    Json::Objekt(vec![("blocks".into(), Json::Pole(b))])
 }
 
 // ---------------------------------------------------------------------------------- plán prehrávania
@@ -803,7 +927,7 @@ vycet! {
 }
 
 vycet! {
-    /// Druh úseku na preskočenie (`segments[]`).
+    /// Druh úseku na preskočenie (`segments[].kind`).
     DruhUseku {
         Uvod = "intro",
         /// zhrnutie predošlých dielov
@@ -838,16 +962,19 @@ pub struct ZvukPlanu {
     pub jazyk: Option<String>,
 }
 
-/// Možnosť zvuku na výber (`audio_options[]`); polia okrem `playable` **\[H\]**.
+/// Možnosť zvuku na výber (`audio_options[]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoznostZvuku {
-    /// index prúdu (`index` alebo `stream`) – hodnota pre [`crate::PlanZiadost::zvukovy_prud`]
-    pub index: Option<u32>,
+    /// `stream` – index zvukovej stopy; hodnota pre [`crate::PlanZiadost::zvukovy_prud`]
+    pub prud: Option<u32>,
+    /// `playable`
     pub hratelnost: Hratelnost,
     pub kodek: Option<String>,
     pub kanaly: Option<u32>,
     pub jazyk: Option<String>,
     pub nazov: Option<String>,
+    /// `is_commentary` – komentár
+    pub komentar: bool,
 }
 
 /// Titulky podľa plánu (`subtitles[]`).
@@ -868,7 +995,7 @@ pub struct TitulkyPlanu {
     pub nazov: Option<String>,
 }
 
-/// Úsek na preskočenie; mená polí `type`, `start_ms`, `end_ms` **\[H\]**.
+/// Úsek na preskočenie (`segments[]{kind, start_ms, end_ms}` v mediálnom čase).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Usek {
     pub druh: DruhUseku,
@@ -942,12 +1069,13 @@ pub fn rozober_plan(telo: &[u8]) -> Result<Plan, Chyba> {
         moznosti_zvuku: pole(&j, "audio_options")
             .iter()
             .map(|a| MoznostZvuku {
-                index: cislo(a, "index").or_else(|| cislo(a, "stream")),
+                prud: cislo(a, "stream"),
                 hratelnost: Hratelnost::z_textu(&text(a, "playable").unwrap_or_else(|| "no".into())),
                 kodek: text(a, "codec"),
                 kanaly: cislo(a, "channels"),
                 jazyk: text(a, "language"),
                 nazov: text(a, "title"),
+                komentar: logicka(a, "is_commentary").unwrap_or(false),
             })
             .collect(),
         titulky: pole(&j, "subtitles")
@@ -970,7 +1098,7 @@ pub fn rozober_plan(telo: &[u8]) -> Result<Plan, Chyba> {
             .iter()
             .filter_map(|u| {
                 Some(Usek {
-                    druh: DruhUseku::z_textu(&text(u, "type").or_else(|| text(u, "kind"))?),
+                    druh: DruhUseku::z_textu(&text(u, "kind")?),
                     od_ms: cislo(u, "start_ms")?,
                     do_ms: cislo(u, "end_ms"),
                 })
@@ -984,26 +1112,12 @@ pub fn rozober_plan(telo: &[u8]) -> Result<Plan, Chyba> {
 
 // ------------------------------------------------------------------------------------ hlásenie priebehu
 
-/// Stav pozretia, ktorý server vráti po hlásení priebehu (polia ako `user_data` **\[H\]**).
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct StavPozretia {
-    pub pozrete: Option<bool>,
-    pub pozicia_ms: Option<u64>,
-    pub priebeh: Option<f64>,
-}
-
-/// Rozloží odpoveď `PUT /playback/progress` (prázdne telo = `None`).
-pub fn rozober_stav_pozretia(telo: &[u8]) -> Result<Option<StavPozretia>, Chyba> {
+/// Rozloží odpoveď `PUT /playback/progress` – rovnaký tvar ako `user_data` (prázdne telo, napr. 204 = `None`).
+pub fn rozober_udaje_po_priebehu(telo: &[u8]) -> Result<Option<UdajePouzivatela>, Chyba> {
     if telo.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let j = rozober_json(telo)?;
-    let u = j.kluc("user_data").unwrap_or(&j);
-    Ok(Some(StavPozretia {
-        pozrete: logicka(u, "watched"),
-        pozicia_ms: cislo(u, "position_ms"),
-        priebeh: desatinne(u, "progress").map(|p| p.clamp(0.0, 1.0)),
-    }))
+    Ok(Some(rozober_udaje_pouzivatela(&rozober_json(telo)?)))
 }
 
 #[cfg(test)]
@@ -1023,6 +1137,9 @@ mod skusky {
         assert_eq!(p.to_string(), "422 Neplatny vstup: pole chyba (validation_failed)");
         let p = rozober_problem(502, b"<html>Bad Gateway</html>");
         assert_eq!(p, Problem { stav: 502, ..Problem::default() });
+        assert_eq!(rozober_retry_after(" 120 "), Some(120));
+        assert_eq!(rozober_retry_after("Wed, 21 Oct 2026 07:28:00 GMT"), None, "dátum HTTP sa neprevádza");
+        assert_eq!(rozober_retry_after("-1"), None);
     }
 
     #[test]
@@ -1056,32 +1173,70 @@ mod skusky {
     }
 
     #[test]
-    fn domov_s_neznamym_blokom() {
+    fn domov_volne_bloky() {
         let d = rozober_domov(
             br#"{"version":3,"blocks":[
-                {"id":"b1","type":"row","title":"Pokracovat","items":["i1",{"id":"i2"},"chyba"]},
+                {"id":"b1","type":"row","heading":"Pokracovat","style":"poster","entries":["i1",{"id":"i2"},"chyba"],
+                 "tags":["novinky","hd"]},
                 {"id":"b2","type":"hologram","items":["i1"]},
-                {"id":"b3","type":"notice","message":"Udrzba o 22:00"},
-                {"type":"banner","items":["i2"]}],
+                {"id":"b3","type":"notice","message":"Udrzba o 22:00","level":"info"},
+                {"type":"banner","title":"Tip","item_id":"i2"},
+                "nie objekt"],
               "items":{"i1":{"id":"i1","kind":"movie","title":"Film","year":2024,"rating":7.9,
                              "images":{"poster":"/api/v1/images/p1?sig=x"},"user_data":{"progress":0.4}},
-                       "i2":{"id":"i2","kind":"episode","title":"Diel","season_number":1,"episode_number":2,
-                             "episode_number_end":3,"locked":true,"available":false}}}"#,
+                       "i2":{"kind":"episode","title":"Diel","season_number":1,"episode_number":2,
+                             "episode_number_end":3,"locked":true,"available":false},
+                       "i3":"zly"}}"#,
         )
         .unwrap();
         assert_eq!(d.verzia.as_deref(), Some("3"));
         assert_eq!(d.bloky.len(), 3, "neznámy druh „hologram“ sa preskočí");
-        assert_eq!(d.bloky[0].polozky, ["i1", "i2", "chyba"]);
-        let v: Vec<&str> = d.polozky_bloku(&d.bloky[0]).map(|s| s.nazov.as_str()).collect();
+        assert_eq!(d.nezname_bloky.len(), 1);
+        assert_eq!(d.nezname_bloky[0].kluc("type").and_then(Json::text).as_deref(), Some("hologram"));
+        let b = &d.bloky[0];
+        assert_eq!(b.nazov.as_deref(), Some("Pokracovat"), "nadpis z voľného poľa");
+        assert_eq!(b.polozky, ["i1", "i2", "chyba"], "pole s najviac položkami z items{{}}, nie „tags“");
+        assert_eq!(
+            b.surovy.kluc("style").and_then(Json::text).as_deref(),
+            Some("poster"),
+            "celý objekt ostáva"
+        );
+        let v: Vec<&str> = d.polozky_bloku(b).map(|s| s.nazov.as_str()).collect();
         assert_eq!(v, ["Film", "Diel"]);
         assert_eq!(d.bloky[1].text.as_deref(), Some("Udrzba o 22:00"));
-        assert_eq!(d.bloky[2].druh, DruhBloku::Banner);
+        assert!(d.bloky[1].polozky.is_empty());
+        assert_eq!(
+            (d.bloky[2].druh.clone(), d.bloky[2].polozky.clone()),
+            (DruhBloku::Banner, vec!["i2".to_string()])
+        );
         let f = &d.polozky["i1"];
         assert_eq!((f.druh.clone(), f.rok, f.hodnotenie), (DruhPolozky::Film, Some(2024), Some(7.9)));
         assert_eq!(f.pouzivatel.priebeh, Some(0.4));
         let e = &d.polozky["i2"];
+        assert_eq!(e.id, "i2", "identifikátor z kľúča mapy");
         assert!(e.zamknute && !e.dostupne);
         assert_eq!((e.cislo_dielu, e.cislo_dielu_do), (Some(2), Some(3)));
+        assert_eq!(d.polozky.len(), 2);
+    }
+
+    #[test]
+    fn rozlozenie_domova() {
+        let r = rozober_rozlozenie(
+            br#"[{"id":"b1","title":"Pokracovat","hidden":false},{"id":"b2","hidden":true},{"x":1}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            [
+                BlokRozlozenia { id: "b1".into(), nazov: Some("Pokracovat".into()), skryty: false },
+                BlokRozlozenia { id: "b2".into(), nazov: None, skryty: true },
+            ]
+        );
+        assert_eq!(rozober_rozlozenie(br#"{"blocks":[{"id":"b9"}]}"#).unwrap()[0].id, "b9");
+        assert_eq!(
+            rozlozenie_json(&r).zapis(),
+            r#"{"blocks":[{"id":"b1","title":"Pokracovat","hidden":false},{"id":"b2","hidden":true}]}"#
+        );
     }
 
     #[test]
@@ -1091,18 +1246,20 @@ mod skusky {
                 "duration_ms":5400000,"resume_ms":60000,"stream_offset_ms":58000,"session_id":"s1",
                 "video":{"codec":"hevc","width":3840,"height":2160,"hdr":"hdr10"},
                 "audio":{"mode":"generated","output_codec":"eac3","channels":6,"source_stream":2,"language":"ces"},
-                "audio_options":[{"index":1,"playable":"direct","codec":"ac3"},{"index":2,"playable":"telepatia"}],
+                "audio_options":[{"stream":1,"playable":"direct","codec":"ac3","is_commentary":true},
+                                 {"stream":2,"playable":"telepatia"}],
                 "subtitles":[{"id":"emb_f1_3","format":"ass","delivery":"embedded","selected":true},
                              {"id":"ext_9","format":"webvtt","delivery":"external","url":"/api/v1/subtitles/a.vtt?sig=1",
                               "is_forced":true},{"format":"bez id"}],
-                "segments":[{"type":"intro","start_ms":1000,"end_ms":61000},{"type":"credits","start_ms":5300000},
-                            {"type":"intro"}],
+                "segments":[{"kind":"intro","start_ms":1000,"end_ms":61000},{"kind":"credits","start_ms":5300000},
+                            {"kind":"intro"},{"type":"recap","start_ms":0}],
                 "next_item_id":"e2","reasons":["audio_codec_unsupported"],"novinka":{"a":1}}"#,
         )
         .unwrap();
         assert_eq!(p.metoda, MetodaPrehravania::PrekodovanieZvuku);
         assert!(p.je_hls());
         assert_eq!(p.zvuk.as_ref().unwrap().rezim, RezimZvuku::Generovany);
+        assert_eq!((p.moznosti_zvuku[0].prud, p.moznosti_zvuku[0].komentar), (Some(1), true));
         assert_eq!(p.moznosti_zvuku[1].hratelnost, Hratelnost::Iny("telepatia".into()));
         assert_eq!(p.titulky.len(), 2);
         assert_eq!(p.titulky[1].dorucenie, DorucenieTitulkov::Externe);
@@ -1122,7 +1279,9 @@ mod skusky {
     fn detail_verzie_a_prudy() {
         let d = rozober_detail(
             br#"{"id":"m1","kind":"movie","title":"Film","genres":["Drama",{"id":3,"name":"Komedia"}],
-                "cast":[{"name":"Herec","character":"Postava"},{"bez":"mena"}],"crew":[{"name":"Rezia","job":"Director"}],
+                "cast":[{"name":"Herec","character":"Postava","image":"/api/v1/images/o1?sig=1","person_id":"p7"},
+                        {"bez":"mena"}],
+                "crew":[{"name":"Rezia","job":"Director","person_id":8}],
                 "runtime_minutes":95,"age_rating":"12","preferred_version_id":"v2",
                 "versions":[{"id":"v1","label":"1080p","container":"mkv","duration_ms":5700000,"size":4000000000,
                   "status":"missing","streams":[
@@ -1130,20 +1289,34 @@ mod skusky {
                     {"index":1,"kind":"audio","codec":"eac3","channels":6,"language":"eng","is_default":true,"spatial":"atmos"},
                     {"index":2,"kind":"subtitle","codec":"subrip","language":"slk","is_forced":true},
                     {"index":3,"kind":"data"}],
-                  "external_tracks":[{"id":"9","language":"ces","format":"srt"}]},
+                  "external_tracks":[{"id":"9","kind":"subtitle","codec":"subrip","language":"ces","title":"CZ",
+                    "is_forced":false,"source":"sidecar","provider":"local","derived_from_stream":2}]},
                   {"id":"v2","status":"novy_stav","hdr_formats":["hdr10","dv"]}]}"#,
         )
         .unwrap();
         assert_eq!(d.zanre, ["Drama", "Komedia"]);
-        assert_eq!(d.herci.len(), 1);
-        assert_eq!(d.stab[0].uloha.as_deref(), Some("Director"));
+        assert_eq!(
+            d.herci,
+            [Osoba {
+                id: Some("p7".into()),
+                meno: "Herec".into(),
+                uloha: Some("Postava".into()),
+                obrazok: Some("/api/v1/images/o1?sig=1".into()),
+            }]
+        );
+        assert_eq!((d.stab[0].uloha.as_deref(), d.stab[0].id.as_deref()), (Some("Director"), Some("8")));
         let v = &d.verzie[0];
         assert_eq!((v.stav.clone(), v.velkost), (StavVerzie::Chyba, Some(4_000_000_000)));
         assert_eq!(v.prudy[0].snimkova_frekvencia.as_deref(), Some("24000/1001"));
         assert_eq!(v.prudy[1].priestorovy.as_deref(), Some("atmos"));
         assert!(v.prudy[2].vynuteny);
         assert_eq!(v.prudy[3].druh, DruhPrudu::Iny("data".into()));
-        assert_eq!(v.externe[0].format.as_deref(), Some("srt"));
+        let x = &v.externe[0];
+        assert_eq!(
+            (x.druh.clone(), x.kodek.as_deref(), x.odvodena_z_prudu),
+            (DruhPrudu::Titulky, Some("subrip"), Some(2))
+        );
+        assert_eq!((x.zdroj.as_deref(), x.poskytovatel.as_deref()), (Some("sidecar"), Some("local")));
         assert_eq!(d.verzie[1].stav, StavVerzie::Iny("novy_stav".into()));
         assert_eq!(d.verzie[1].hdr, ["hdr10", "dv"]);
         assert_eq!(d.suhrn.pocet_verzii, Some(2));
@@ -1158,11 +1331,16 @@ mod skusky {
         assert_eq!((s.polozky.len(), s.dalsi_kurzor.as_deref()), (1, Some("c2")));
         assert_eq!(rozober_stranu(br#"{"items":[],"next_cursor":null}"#).unwrap().dalsi_kurzor, None);
         assert_eq!(rozober_deti(br#"[{"id":"s1","kind":"season"}]"#).unwrap()[0].druh, DruhPolozky::Sezona);
-        assert_eq!(rozober_deti(br#"{"items":[{"id":"e1"}]}"#).unwrap().len(), 1);
-        assert_eq!(rozober_stav_pozretia(b"").unwrap(), None);
+        assert!(rozober_deti(br#"{"items":[{"id":"e1"}]}"#).is_err(), "deti sú holé pole");
+        assert_eq!(rozober_udaje_po_priebehu(b"").unwrap(), None);
         let p =
-            rozober_stav_pozretia(br#"{"watched":true,"position_ms":0,"progress":1.7}"#).unwrap().unwrap();
-        assert_eq!(p, StavPozretia { pozrete: Some(true), pozicia_ms: Some(0), priebeh: Some(1.0) });
-        assert!(rozober_stav_pozretia(b"{").is_err());
+            rozober_udaje_po_priebehu(br#"{"watched":true,"position_ms":0,"progress":1.7,"watch_count":2}"#)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            (p.pozrete, p.pozicia_ms, p.priebeh, p.pocet_pozreti),
+            (true, Some(0), Some(1.0), Some(2))
+        );
+        assert!(rozober_udaje_po_priebehu(b"{").is_err());
     }
 }

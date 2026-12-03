@@ -1,14 +1,16 @@
 //! Požiadavky rozhrania S3 – **čisté**: z údajov vznikne metóda, cesta a telo JSON, nič sa neposiela.
 //! Odoslanie, token a obnovu robí [`crate::Klient`]; vďaka tomu sa tvar každej požiadavky dá overiť bez siete.
 //!
-//! Cesty sú za predponou rozhrania ([`crate::PREDPONA`], `/api/v1`); identifikátory v ceste sa kódujú podľa
-//! RFC 3986 (§2.1, [`orchidea_media::odkaz::zakoduj`]).
+//! Cesty sú za predponou rozhrania ([`crate::PREDPONA`], `/api/v1`) – okrem stavu servera (`/health`, `/ready`),
+//! ktorý je v koreni servera ([`Ziadost::koren`]); identifikátory v ceste sa kódujú podľa RFC 3986 (§2.1,
+//! [`orchidea_media::odkaz::zakoduj`]).
 
 use orchidea_media::json::Json;
 use orchidea_media::odkaz::zakoduj;
 use orchidea_siet::http::Metoda;
 
 use crate::schopnosti::Schopnosti;
+use crate::typy::{BlokRozlozenia, rozlozenie_json};
 
 /// Typ tela požiadavky a odpovede rozhrania.
 pub const JSON: &str = "application/json";
@@ -23,6 +25,8 @@ pub struct Ziadost {
     pub metoda: Metoda,
     /// cesta za predponou rozhrania (začína „/“), aj s otázkou
     pub cesta: String,
+    /// cesta je od koreňa servera, bez predpony rozhrania (`/health`, `/ready`)
+    pub koren: bool,
     /// telo JSON
     pub telo: Option<String>,
     /// posiela sa s prístupovým tokenom (`Authorization: Bearer`)
@@ -33,7 +37,14 @@ pub struct Ziadost {
 
 impl Ziadost {
     fn nova(metoda: Metoda, cesta: String, telo: Option<Json>, s_tokenom: bool) -> Ziadost {
-        Ziadost { metoda, cesta, telo: telo.map(|t| t.zapis()), s_tokenom, prijima: PRIJIMA_JSON }
+        Ziadost {
+            metoda,
+            cesta,
+            koren: false,
+            telo: telo.map(|t| t.zapis()),
+            s_tokenom,
+            prijima: PRIJIMA_JSON,
+        }
     }
 }
 
@@ -51,14 +62,14 @@ fn objekt(polia: Vec<(&str, Option<Json>)>) -> Json {
     Json::Objekt(polia.into_iter().filter_map(|(k, v)| Some((k.to_string(), v?))).collect())
 }
 
-/// `GET /health` – proces servera žije.
+/// `GET /health` v koreni servera – proces servera žije.
 pub fn zdravie() -> Ziadost {
-    Ziadost::nova(Metoda::Get, "/health".into(), None, false)
+    Ziadost { koren: true, ..Ziadost::nova(Metoda::Get, "/health".into(), None, false) }
 }
 
-/// `GET /ready` – databáza a nástroje servera sú pripravené.
+/// `GET /ready` v koreni servera – databáza a nástroje servera sú pripravené.
 pub fn pripravenost() -> Ziadost {
-    Ziadost::nova(Metoda::Get, "/ready".into(), None, false)
+    Ziadost { koren: true, ..Ziadost::nova(Metoda::Get, "/ready".into(), None, false) }
 }
 
 /// `POST /auth/pair/start` – nový kód párovania pre obrazovku TV.
@@ -87,7 +98,7 @@ pub fn obnova(obnovovaci: &str, verzia_aplikacie: &str) -> Ziadost {
     Ziadost::nova(Metoda::Post, "/auth/refresh".into(), Some(telo), false)
 }
 
-/// `POST /auth/logout` – odhlásenie zariadenia **\[H\]** (telo popis neuvádza – posiela sa bez tela).
+/// `POST /auth/logout` – odhlásenie zariadenia (bez tela, odpoveď 204).
 pub fn odhlasenie() -> Ziadost {
     Ziadost::nova(Metoda::Post, "/auth/logout".into(), None, true)
 }
@@ -111,7 +122,7 @@ pub struct PlanZiadost {
     pub subor: Option<String>,
     /// `start_ms` – začať od
     pub zaciatok_ms: Option<u64>,
-    /// `audio_stream` – index zvukového prúdu ([`crate::MoznostZvuku::index`])
+    /// `audio_stream` – index zvukového prúdu ([`crate::MoznostZvuku::prud`])
     pub zvukovy_prud: Option<u32>,
     /// `subtitle` – identifikátor titulkov ([`crate::TitulkyPlanu::id`])
     pub titulky: Option<String>,
@@ -220,6 +231,16 @@ pub fn priebeh(p: &Priebeh) -> Ziadost {
 /// `GET /home` – domovská obrazovka.
 pub fn domov() -> Ziadost {
     Ziadost::nova(Metoda::Get, "/home".into(), None, true)
+}
+
+/// `GET /me/home-layout` – rozloženie domova (poradie a skryté bloky).
+pub fn rozlozenie_domova() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me/home-layout".into(), None, true)
+}
+
+/// `PUT /me/home-layout` – nové rozloženie domova ([`crate::typy::rozlozenie_json`]).
+pub fn rozlozenie_domova_uloz(bloky: &[BlokRozlozenia]) -> Ziadost {
+    Ziadost::nova(Metoda::Put, "/me/home-layout".into(), Some(rozlozenie_json(bloky)), true)
 }
 
 /// Filter zoznamu položiek (`GET /items`); prázdne polia sa neposielajú.
@@ -334,6 +355,16 @@ mod skusky {
             )
         );
         assert_eq!(udalosti().prijima, PRUD_UDALOSTI);
+        assert!(zdravie().koren && pripravenost().koren && !domov().koren, "stav servera je v koreni");
+        let z = odhlasenie();
+        assert_eq!(
+            (z.metoda, z.cesta.as_str(), z.telo.clone(), z.s_tokenom),
+            (Metoda::Post, "/auth/logout", None, true)
+        );
+        let b = [BlokRozlozenia { id: "b1".into(), nazov: None, skryty: true }];
+        let z = rozlozenie_domova_uloz(&b);
+        assert_eq!((z.metoda, z.cesta.as_str()), (Metoda::Put, "/me/home-layout"));
+        assert_eq!(z.telo.as_deref(), Some(r#"{"blocks":[{"id":"b1","hidden":true}]}"#));
         assert_eq!(hls_koniec("s/1").cesta, "/hls/s%2F1");
         assert_eq!(polozka("..").cesta, "/items/%2E%2E", "identifikátor nikdy neskočí v ceste");
         assert_eq!(deti("serial 1").cesta, "/items/serial%201/children");

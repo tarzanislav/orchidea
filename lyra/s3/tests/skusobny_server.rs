@@ -1,9 +1,11 @@
 //! Klient S3 proti **vlastnému skúšobnému serveru** – malý server HTTP/1.1 napísaný tu (len `std::net`), ktorý
-//! odpovedá pevnými odpoveďami JSON podľa popisu rozhrania: stav, párovanie (dvakrát „čaká“, potom schválené;
-//! prepadnutý kód 410), obnova s meniacimi sa tokenmi (opätovné použitie → 401 `refresh_token_reused`),
-//! 401 → obnova → zopakovanie, profil schopností, plán (priamy prúd s rozsahmi 206 a HLS remux so zoznamami,
-//! inicializáciou a úsekom), priebeh, domov s neznámym blokom (kúsky „chunked“), knižnica s kurzorom, detail,
-//! deti, prúd udalostí rozdelený medzi čítania a chyba podľa RFC 9457. Skutočný server sa v CI nikdy nevolá.
+//! odpovedá pevnými odpoveďami JSON podľa popisu rozhrania: stav v koreni servera, párovanie (dvakrát „čaká“,
+//! potom schválené; prepadnutý kód 410), obnova s meniacimi sa tokenmi (opätovné použitie → 401
+//! `refresh_token_reused`; preťaženie 429/503 s `Retry-After` – token platí; stratená odpoveď – token minutý),
+//! 401 → obnova → zopakovanie, odhlásenie 204, profil schopností, plán (priamy prúd s rozsahmi 206 a HLS remux so
+//! zoznamami, inicializáciou a úsekom), priebeh, domov s voľnými blokmi a neznámym blokom (kúsky „chunked“),
+//! rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania a chyba podľa
+//! RFC 9457. Skutočný server sa v CI nikdy nevolá.
 //!
 //! WebAssembly nemá zásuvky ani vlákna – tam sa tieto skúšky nezostavia (čisté časti skúša `src`).
 #![cfg(not(target_family = "wasm"))]
@@ -70,6 +72,9 @@ struct Stav {
     schopnosti: Option<(String, String)>,
     priebeh: Vec<Json>,
     last_event_id: Option<String>,
+    /// najbližšie odpovede na obnovu bez spracovania tokenu: (stav, `Retry-After`)
+    pretazenie: Vec<(u16, Option<&'static str>)>,
+    rozlozenie: Option<String>,
 }
 
 impl Stav {
@@ -153,6 +158,9 @@ fn dovod(stav: u16) -> &'static str {
         404 => "Not Found",
         410 => "Gone",
         416 => "Range Not Satisfiable",
+        429 => "Too Many Requests",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "Iny",
     }
 }
@@ -191,9 +199,9 @@ fn obsah_prudu() -> Vec<u8> {
 }
 
 const OBSAH_DOMOVA: &str = r#"{"version":"5","blocks":[
- {"id":"b1","type":"row","title":"Pokracovat v pozerani","items":["m1","e1"]},
+ {"id":"b1","type":"row","label":"Pokracovat v pozerani","layout":"poster","item_ids":["m1","e1"],"genres":["x"]},
  {"id":"b2","type":"hologram","items":["m1"]},
- {"id":"b3","type":"notice","text":"Server sa aktualizuje"}],
+ {"id":"b3","type":"notice","body":"Server sa aktualizuje","severity":"info"}],
  "items":{"m1":{"id":"m1","kind":"movie","title":"Skusobny film","year":2025,
                 "images":{"poster":"/api/v1/images/p1?uid=u1&exp=4102444800&sig=img"},
                 "user_data":{"position_ms":60000,"progress":0.25}},
@@ -210,6 +218,12 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
         format!("{} {}?{}", z.metoda, z.cesta, z.otazka)
     };
     stav.lock().unwrap().log.push(zaznam);
+    // stav servera je v koreni, bez predpony rozhrania
+    match (z.metoda.as_str(), z.cesta.as_str()) {
+        ("GET", "/health") => return json_odpoved(&mut s, 200, r#"{"status":"ok"}"#),
+        ("GET", "/ready") => return json_odpoved(&mut s, 200, r#"{"status":"ready","database":"ok"}"#),
+        _ => {}
+    }
     let Some(cesta) = z.cesta.strip_prefix("/api/v1") else { return problem(&mut s, 404, "not_found") };
     // podpísané adresy médií – bez tokenu, s podpisom
     if cesta.starts_with("/stream/") || (cesta.starts_with("/hls/") && z.metoda == "GET") {
@@ -218,8 +232,7 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
         }
         return medium(&mut s, &z, cesta);
     }
-    let verejne =
-        matches!(cesta, "/health" | "/ready" | "/auth/pair/start" | "/auth/pair/poll" | "/auth/refresh");
+    let verejne = matches!(cesta, "/auth/pair/start" | "/auth/pair/poll" | "/auth/refresh");
     if !verejne {
         let mut st = stav.lock().unwrap();
         let a = z.pole("authorization").unwrap_or_default().to_string();
@@ -236,8 +249,6 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
         return problem(&mut s, 406, "not_acceptable");
     }
     match (z.metoda.as_str(), cesta) {
-        ("GET", "/health") => json_odpoved(&mut s, 200, r#"{"status":"ok"}"#),
-        ("GET", "/ready") => json_odpoved(&mut s, 200, r#"{"status":"ready","database":"ok"}"#),
         ("POST", "/auth/pair/start") => {
             let kod = if z.text("device_name") == "stara" { "STARY" } else { "KOD-1" };
             assert_eq!(z.text("platform"), "linux");
@@ -262,9 +273,14 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             assert!(!z.text("app_version").is_empty());
             let mut st = stav.lock().unwrap();
             st.prijate_obnovovacie.push(token.clone());
-            if token == "R-503" {
+            if !st.pretazenie.is_empty() {
+                // server požiadavku nespracoval – token ostáva platný
+                let (kod, po) = st.pretazenie.remove(0);
                 drop(st);
-                return problem(&mut s, 503, "maintenance");
+                let telo = format!(r#"{{"status":{kod},"code":"overloaded","title":"{}"}}"#, dovod(kod));
+                let polia: Vec<(&str, String)> =
+                    po.map(|p| ("Retry-After", p.to_string())).into_iter().collect();
+                return odpovedz(&mut s, kod, "application/problem+json", &polia, telo.as_bytes());
             }
             if token == "R-ZRUS" {
                 // požiadavka prišla, odpoveď sa stratí (spojenie spadne)
@@ -289,6 +305,20 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             json_odpoved(&mut s, 200, &t)
         }
         ("GET", "/me") => json_odpoved(&mut s, 200, r#"{"id":"u1","display_name":"Obyvacka","role":"user"}"#),
+        ("POST", "/auth/logout") => {
+            assert!(z.telo.is_empty() && z.pole("content-length") == Some("0"), "odhlásenie bez tela");
+            stav.lock().unwrap().odhlasene = true;
+            odpovedz(&mut s, 204, "application/json", &[], b"")
+        }
+        ("GET", "/me/home-layout") => json_odpoved(
+            &mut s,
+            200,
+            r#"[{"id":"b1","title":"Pokracovat v pozerani","hidden":false},{"id":"b3","title":"Oznamy","hidden":true}]"#,
+        ),
+        ("PUT", "/me/home-layout") => {
+            stav.lock().unwrap().rozlozenie = Some(String::from_utf8_lossy(&z.telo).into_owned());
+            odpovedz(&mut s, 204, "application/json", &[], b"")
+        }
         ("PUT", p) if p.starts_with("/devices/") && p.ends_with("/capabilities") => {
             let telo = String::from_utf8_lossy(&z.telo).into_owned();
             stav.lock().unwrap().schopnosti = Some((p.to_string(), telo));
@@ -301,7 +331,8 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
                 r#"{"method":"direct","url":"/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc","container":"mkv",
                    "duration_ms":3000,"resume_ms":0,"video":{"codec":"hevc","width":1920,"height":1080,"hdr":false},
                    "audio":{"mode":"copy","output_codec":"flac","channels":2,"source_stream":1},
-                   "audio_options":[{"index":1,"playable":"direct"}],"subtitles":[],"segments":[],
+                   "audio_options":[{"stream":1,"codec":"flac","channels":2,"language":"slk","title":"Hlavny",
+                                     "is_commentary":false,"playable":"direct"}],"subtitles":[],"segments":[],
                    "next_item_id":null,"reasons":[],"download_url":"/api/v1/stream/x?dl=1&sig=abc"}"#,
             ),
             "film2" => json_odpoved(
@@ -310,7 +341,8 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
                 r#"{"method":"remux","url":"/api/v1/hls/rel1/master.m3u8?uid=u1&exp=4102444800&sig=def",
                    "container":"mp4","duration_ms":6000,"stream_offset_ms":0,"session_id":"rel1",
                    "audio":{"mode":"generated","output_codec":"eac3","channels":6},
-                   "segments":[{"type":"intro","start_ms":0,"end_ms":2000}],"next_item_id":"e2","buduce_pole":true}"#,
+                   "segments":[{"kind":"intro","start_ms":0,"end_ms":2000},{"kind":"credits","start_ms":5000,"end_ms":6000}],
+                   "next_item_id":"e2","buduce_pole":true}"#,
             ),
             _ => {
                 json_odpoved(&mut s, 200, r#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#)
@@ -321,7 +353,13 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             let stop = j.kluc("event").and_then(Json::text).as_deref() == Some("stop");
             let poz = j.kluc("position_ms").and_then(Json::cele).unwrap_or(0);
             stav.lock().unwrap().priebeh.push(j);
-            json_odpoved(&mut s, 200, &format!(r#"{{"watched":{stop},"position_ms":{poz}}}"#))
+            // rovnaký tvar ako user_data
+            let t = format!(
+                r#"{{"position_ms":{poz},"progress":{},"watched":{stop},"watch_count":{},"favorite":false,"watchlist":false}}"#,
+                poz as f64 / 3000.0,
+                u32::from(stop)
+            );
+            json_odpoved(&mut s, 200, &t)
         }
         ("GET", "/home") => {
             // kúsky „chunked“ (RFC 9112 7.1) – po 100 bajtoch
@@ -359,11 +397,15 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             &mut s,
             200,
             r#"{"id":"m1","kind":"movie","title":"Skusobny film","runtime_minutes":50,"genres":["Dokument"],
+               "cast":[{"name":"Herecka","character":"Postava","image":"/api/v1/images/o1?sig=o","person_id":"p1"}],
+               "crew":[{"name":"Reziser","job":"Director","person_id":"p2"}],
                "preferred_version_id":"v1","versions":[{"id":"v1","label":"1080p","container":"mkv",
                "duration_ms":3000000,"status":"ok","streams":[
                  {"index":0,"kind":"video","codec":"hevc","width":1920,"height":1080,"bit_depth":10},
                  {"index":1,"kind":"audio","codec":"flac","channels":2,"language":"slk","is_default":true}],
-               "external_tracks":[{"id":"t1","language":"ces","format":"srt"}]}]}"#,
+               "external_tracks":[{"id":"t1","kind":"subtitle","codec":"subrip","language":"ces","title":"Cesky",
+                                   "is_forced":false,"source":"sidecar","provider":"local"},
+                                  {"id":"t2","kind":"audio","codec":"aac","language":"slk","derived_from_stream":1}]}]}"#,
         ),
         ("GET", "/items/serial1/children") => json_odpoved(
             &mut s,
@@ -504,6 +546,7 @@ fn stav_a_parovanie_kodom() {
     let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
     let st = k.stav().unwrap();
     assert!(st.zije && st.pripraveny);
+    assert_eq!(server.stav().log, ["GET /health", "GET /ready"], "stav v koreni servera, bez /api/v1");
     assert!(!k.sparovane().unwrap());
     assert!(matches!(k.ja(), Err(Chyba::Nesparovane)));
 
@@ -605,14 +648,65 @@ fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
     assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS"]);
 
-    // aj chybový stav po odoslaní (503) znamená minutý token – prísne, nikdy znova
-    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-503"));
+    // 502 bez Retry-After – neisté (sprostredkovateľ mohol požiadavku odovzdať), token sa už nepošle
+    server.stav().pretazenie.push((502, None));
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-502"));
     let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
     let e = k.domov().unwrap_err();
-    assert_eq!((e.stav(), e.kod()), (Some(503), Some("maintenance")), "{e:?}");
-    assert!(matches!(e, Chyba::Odhlasene(Some(_))));
+    assert!(matches!(e, Chyba::Odhlasene(Some(_))) && e.stav() == Some(502), "{e:?}");
+    assert_eq!(p.tokeny(), None);
+    assert!(matches!(k.obnov(), Err(Chyba::Nesparovane)));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS", "R-502"]);
+}
+
+#[test]
+fn pretazeny_server_token_zachova() {
+    let server = spusti();
+    server.stav().obnovovaci = "R5".into();
+    // 503 s Retry-After: 0 – server obnovu nespracoval, token platí a smie sa poslať znova
+    server.stav().pretazenie.push((503, Some("0")));
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R5"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let e = k.domov().unwrap_err();
+    assert!(matches!(e, Chyba::Server(_)), "{e:?}");
+    assert_eq!((e.stav(), e.kod(), e.opakovat_po()), (Some(503), Some("overloaded"), Some(Duration::ZERO)));
+    assert_eq!(p.tokeny(), Some(tokeny("STARY-A", "R5")), "token platí, značka zrušená");
+    assert_eq!(k.domov().unwrap().bloky.len(), 2, "po odklade obnova prejde");
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R5", "R5"], "druhýkrát len po nespracovanej požiadavke");
+
+    // 429 s Retry-After: 120 – ďalšia obnova sa odloží a nič sa neposiela
+    server.stav().pristupovy = "VYPRSANY".into();
+    server.stav().pretazenie.push((429, Some("120")));
+    let e = k.domov().unwrap_err();
+    assert_eq!((e.stav(), e.opakovat_po()), (Some(429), Some(Duration::from_secs(120))));
+    let e = k.domov().unwrap_err();
+    let Chyba::Odlozene(za) = e else { panic!("čakaný odklad: {e:?}") };
+    assert!(za > Duration::from_secs(100) && za <= Duration::from_secs(120), "{za:?}");
+    assert_eq!(server.stav().prijate_obnovovacie, ["R5", "R5", "R1"], "počas odkladu nič neodišlo");
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")));
+
+    // iné 5xx s Retry-After (502) – tiež nespracované, token platí
+    let server = spusti();
+    server.stav().pretazenie.push((502, Some("1")));
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let e = k.domov().unwrap_err();
+    assert_eq!((e.stav(), e.opakovat_po()), (Some(502), Some(Duration::from_secs(1))), "{e:?}");
+    assert_eq!(p.tokeny(), Some(tokeny("STARY-A", "R0")));
+    assert!(matches!(k.domov(), Err(Chyba::Odlozene(_))));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R0"]);
+}
+
+#[test]
+fn odhlasenie_204() {
+    let server = spusti();
+    let (mut k, p) = sparovany(&server);
+    k.odhlas().unwrap();
+    assert_eq!(p.tokeny(), None);
     assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
-    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS", "R-503"]);
+    assert!(server.stav().log.contains(&"POST /api/v1/auth/logout".to_string()));
+    assert!(server.stav().odhlasene);
 }
 
 #[test]
@@ -644,6 +738,8 @@ fn profil_plan_priamy_prud_a_priebeh() {
     assert_eq!(telo, s.json().zapis());
 
     let plan = k.plan(&PlanZiadost::pre("film1")).unwrap();
+    let z = &plan.moznosti_zvuku[0];
+    assert_eq!((z.prud, z.jazyk.as_deref(), z.komentar), (Some(1), Some("slk"), false));
     assert_eq!(plan.metoda, MetodaPrehravania::Priamo);
     assert!(!plan.je_hls());
     let url = k.adresa_planu(&plan).unwrap().unwrap();
@@ -667,13 +763,14 @@ fn profil_plan_priamy_prud_a_priebeh() {
 
     let mut pr = Priebeh::nove("film1", 0, UdalostPriebehu::Start);
     pr.dlzka_ms = Some(3000);
-    assert_eq!(k.priebeh(&pr).unwrap().unwrap().pozrete, Some(false));
+    let u = k.priebeh(&pr).unwrap().unwrap();
+    assert_eq!((u.pozrete, u.pozicia_ms, u.pocet_pozreti), (false, Some(0), Some(0)), "tvar user_data");
     pr.udalost = UdalostPriebehu::Priebeh;
     pr.pozicia_ms = 1000;
     k.priebeh(&pr).unwrap();
     pr.udalost = UdalostPriebehu::Stop;
     pr.pozicia_ms = 2900;
-    assert_eq!(k.priebeh(&pr).unwrap().unwrap().pozrete, Some(true));
+    assert!(k.priebeh(&pr).unwrap().unwrap().pozrete);
     let st = server.stav();
     let udalosti: Vec<String> =
         st.priebeh.iter().filter_map(|j| j.kluc("event").and_then(Json::text)).collect();
@@ -694,7 +791,8 @@ fn plan_hls_remux() {
     assert_eq!(plan.metoda, MetodaPrehravania::Remux);
     assert!(plan.je_hls());
     assert_eq!((plan.relacia.as_deref(), plan.dalsia_polozka.as_deref()), (Some("rel1"), Some("e2")));
-    assert_eq!(plan.useky.len(), 1);
+    assert_eq!(plan.useky.len(), 2);
+    assert_eq!((plan.useky[1].druh.clone(), plan.useky[1].od_ms), (lyra_s3::DruhUseku::Zaver, 5000));
     let master = k.adresa_planu(&plan).unwrap().unwrap();
     let text = |k: &mut Klient, u| {
         String::from_utf8(k.otvor(u, Metoda::Get, None).unwrap().cele(1 << 16).unwrap()).unwrap()
@@ -724,7 +822,23 @@ fn domov_kniznica_detail_deti_a_chyba() {
     let druhy: Vec<DruhBloku> = d.bloky.iter().map(|b| b.druh.clone()).collect();
     assert_eq!(druhy, [DruhBloku::Riadok, DruhBloku::Oznam], "neznámy blok vynechaný");
     let riadok: Vec<&str> = d.polozky_bloku(&d.bloky[0]).map(|p| p.nazov.as_str()).collect();
-    assert_eq!(riadok, ["Skusobny film", "Diel 1"]);
+    assert_eq!(riadok, ["Skusobny film", "Diel 1"], "položky z voľného poľa „item_ids“");
+    assert_eq!(d.bloky[0].nazov.as_deref(), Some("Pokracovat v pozerani"));
+    assert_eq!(d.bloky[0].surovy.kluc("layout").and_then(Json::text).as_deref(), Some("poster"));
+    assert_eq!(d.bloky[1].text.as_deref(), Some("Server sa aktualizuje"));
+    assert_eq!(d.nezname_bloky.len(), 1);
+
+    let r = k.rozlozenie_domova().unwrap();
+    assert_eq!((r.len(), r[1].id.as_str(), r[1].skryty), (2, "b3", true));
+    let mut nove = r.clone();
+    nove[1].skryty = false;
+    k.rozlozenie_domova_uloz(&nove).unwrap();
+    assert_eq!(
+        server.stav().rozlozenie.as_deref(),
+        Some(
+            r#"{"blocks":[{"id":"b1","title":"Pokracovat v pozerani","hidden":false},{"id":"b3","title":"Oznamy","hidden":false}]}"#
+        )
+    );
     let plagat = d.polozky["m1"].obrazky.plagat.clone().unwrap();
     assert_eq!(
         k.adresa_obrazka(&plagat, Some(300)).unwrap().cesta,
@@ -748,6 +862,13 @@ fn domov_kniznica_detail_deti_a_chyba() {
     assert_eq!((det.dlzka_min, det.preferovana_verzia.as_deref()), (Some(50), Some("v1")));
     assert_eq!(det.verzie[0].prudy[0].bitova_hlbka, Some(10));
     assert_eq!(det.verzie[0].externe[0].jazyk.as_deref(), Some("ces"));
+    let x = &det.verzie[0].externe[1];
+    assert_eq!(
+        (x.druh.clone(), x.kodek.as_deref(), x.odvodena_z_prudu),
+        (lyra_s3::DruhPrudu::Zvuk, Some("aac"), Some(1))
+    );
+    assert_eq!((det.herci[0].id.as_deref(), det.herci[0].uloha.as_deref()), (Some("p1"), Some("Postava")));
+    assert_eq!(det.stab[0].uloha.as_deref(), Some("Director"));
     let deti = k.deti("serial1").unwrap();
     assert_eq!(deti.iter().map(|d| d.cislo_sezony).collect::<Vec<_>>(), [Some(1), Some(2)]);
     assert!(!deti[1].dostupne);

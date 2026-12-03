@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use orchidea_siet::http::{self, Hlavicka, Metoda, Url};
 use orchidea_siet::tls::Overovac;
@@ -14,10 +14,10 @@ use crate::chyba::Chyba;
 use crate::schopnosti::Schopnosti;
 use crate::tokeny::UlozenieTokenov;
 use crate::typy::{
-    DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavPozretia, StavServera,
-    StranaPoloziek, SuhrnPolozky, Tokeny, rozober_detail, rozober_deti, rozober_domov, rozober_json,
-    rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_stav_parovania,
-    rozober_stav_pozretia, rozober_stranu, rozober_tokeny,
+    BlokRozlozenia, DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavServera,
+    StranaPoloziek, SuhrnPolozky, Tokeny, UdajePouzivatela, rozober_detail, rozober_deti, rozober_domov,
+    rozober_json, rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_retry_after,
+    rozober_rozlozenie, rozober_stav_parovania, rozober_stranu, rozober_tokeny, rozober_udaje_po_priebehu,
 };
 use crate::udalosti::{CitacUdalosti, Udalost};
 use crate::ziadosti::{self, FilterPoloziek, JSON, PlanZiadost, Priebeh, Ziadost};
@@ -30,6 +30,12 @@ pub const PLATFORMA: &str = "linux";
 pub const NAJVIAC_BAJTOV_JSON: usize = 16 << 20;
 /// Najväčšie čítané telo chybovej odpovede.
 const NAJVIAC_BAJTOV_CHYBY: usize = 64 << 10;
+/// Prvý odklad obnovy tokenov po odpovedi 429 alebo 503 bez `Retry-After` (potom dvojnásobok).
+const PRVY_ODKLAD: Duration = Duration::from_secs(5);
+/// Najdlhší odklad obnovy bez `Retry-After`.
+const NAJDLHSI_ODKLAD: Duration = Duration::from_secs(300);
+/// Najdlhší odklad podľa `Retry-After` servera.
+const NAJDLHSI_RETRY_AFTER: Duration = Duration::from_secs(3600);
 
 /// Odpoveď servera: hlavička a telo na čítanie prúdom.
 pub struct Odpoved {
@@ -72,11 +78,12 @@ impl Odpoved {
         rozober_rozsah(self.hlavicka.pole("content-range")?)
     }
 
-    /// Popis chyby z tela (RFC 9457); telo sa číta najviac do 64 KiB.
+    /// Popis chyby z tela (RFC 9457) a pole `Retry-After`; telo sa číta najviac do 64 KiB.
     fn problem(mut self) -> Box<Problem> {
         let stav = self.stav();
+        let opakovat_po_s = self.hlavicka.pole("retry-after").and_then(rozober_retry_after);
         let telo = self.cele(NAJVIAC_BAJTOV_CHYBY).unwrap_or_default();
-        Box::new(rozober_problem(stav, &telo))
+        Box::new(Problem { opakovat_po_s, ..rozober_problem(stav, &telo) })
     }
 }
 
@@ -254,9 +261,14 @@ fn s_parametrom(u: &Url, k: &str, v: &str) -> Url {
 ///
 /// **Tokeny:** prístupový token ide v poli `Authorization: Bearer`; pri odpovedi 401 klient raz obnoví tokeny
 /// a požiadavku raz zopakuje. Obnova: (1) trvalá značka „obnova odoslaná“, (2) odoslanie obnovovacieho tokenu,
-/// (3) nová dvojica sa **uloží skôr, ako sa použije**. Ten istý obnovovací token sa nikdy nepošle dvakrát
-/// (ani po páde programu – značka); ak obnova skončí neisto (spojenie spadlo po odoslaní), tokeny sa zabudnú
-/// a treba nové párovanie ([`Chyba::Odhlasene`]) – radšej to ako odhlásenie celého zariadenia serverom.
+/// (3) nová dvojica sa **uloží skôr, ako sa použije**. Výsledok obnovy:
+/// - spojenie sa nenadviazalo, alebo server odpovedal 429, 503 či iným 5xx s `Retry-After` (požiadavku
+///   nespracoval) → starý token platí ďalej; po 429 a 5xx sa ďalšia obnova odloží ([`Chyba::Odlozene`]) podľa
+///   `Retry-After`, inak 5 s, 10 s … najviac 5 min,
+/// - odpoveď sa stratila (spojenie spadlo po odoslaní) alebo je neistá (iné 5xx) → token je minutý alebo
+///   neznámy: nikdy sa nepošle znova (ani po páde programu – značka), tokeny sa zabudnú a treba nové párovanie
+///   ([`Chyba::Odhlasene`]) – radšej to ako odhlásenie celého zariadenia serverom,
+/// - server token odmietol (4xx, napr. 401 `refresh_token_reused`) → tokeny sa zabudnú.
 pub struct Klient {
     zaklad: Url,
     /// predpona rozhrania (predvolená [`PREDPONA`])
@@ -274,6 +286,10 @@ pub struct Klient {
     nacitane: bool,
     /// nová dvojica, ktorá sa ešte nepodarilo uložiť – nepoužije sa, kým sa neuloží
     cakajuce: Option<Tokeny>,
+    /// obnova tokenov nie skôr ako (server bol preťažený – 429, 503)
+    odklad_obnovy: Option<Instant>,
+    /// odklad po ďalšej odpovedi 429 alebo 5xx bez `Retry-After`
+    dalsi_odklad: Duration,
 }
 
 impl std::fmt::Debug for Klient {
@@ -308,6 +324,8 @@ impl Klient {
             tokeny: None,
             nacitane: false,
             cakajuce: None,
+            odklad_obnovy: None,
+            dalsi_odklad: PRVY_ODKLAD,
         })
     }
 
@@ -327,9 +345,11 @@ impl Klient {
         Url { cesta: format!("{}{}/", self.zaklad.cesta, self.predpona), ..self.zaklad.clone() }
     }
 
-    fn url_rozhrania(&self, cesta: &str) -> Result<Url, Chyba> {
+    /// Adresa požiadavky: za predponou rozhrania, alebo od koreňa servera ([`Ziadost::koren`]).
+    fn url_rozhrania(&self, z: &Ziadost) -> Result<Url, Chyba> {
+        let predpona = if z.koren { "" } else { self.predpona.as_str() };
         self.zaklad
-            .spoj(&format!("{}{}{cesta}", self.zaklad.cesta, self.predpona))
+            .spoj(&format!("{}{predpona}{}", self.zaklad.cesta, z.cesta))
             .map_err(|_| Chyba::Adresa("neplatná cesta rozhrania".into()))
     }
 
@@ -397,9 +417,10 @@ impl Klient {
         let _ = self.ulozenie.zmaz();
     }
 
-    /// Obnovovací token neodišiel – platí ďalej, značka sa zruší. Ak sa zrušenie značky nedá uložiť, v úložisku
-    /// ostane značka: v tomto behu sa token použije, po novom štarte treba párovanie (nikdy nie dvakrát poslaný).
-    fn vrat_neodoslane(&mut self, t: Tokeny) {
+    /// Obnovovací token neodišiel alebo ho server nespracoval – platí ďalej, značka sa zruší. Ak sa zrušenie
+    /// značky nedá uložiť, v úložisku ostane značka: v tomto behu sa token použije, po novom štarte treba
+    /// párovanie (nikdy nie neisto poslaný druhýkrát).
+    fn vrat_platny(&mut self, t: Tokeny) {
         let _ = self.ulozenie.uloz(&t);
         self.tokeny = Some(t);
     }
@@ -434,7 +455,14 @@ impl Klient {
     }
 
     /// Obnoví tokeny (`POST /auth/refresh`) – volá sa sama pri odpovedi 401; ručne napr. pred dlhým filmom.
+    /// Pravidlá výsledku pozri pri [`Klient`].
     pub fn obnov(&mut self) -> Result<(), Chyba> {
+        if let Some(kedy) = self.odklad_obnovy {
+            let teraz = Instant::now();
+            if teraz < kedy {
+                return Err(Chyba::Odlozene(kedy - teraz));
+            }
+        }
         let t = self.platne_tokeny()?;
         // (1) trvalá značka ešte pred odoslaním – po páde programu sa token už nepošle
         let mut oznacene = t.clone();
@@ -447,20 +475,37 @@ impl Klient {
             Ok(o) => o,
             Err(e @ (Chyba::Siet { odoslane: false, .. } | Chyba::Adresa(_))) => {
                 // nič neodišlo – token platí ďalej
-                self.vrat_neodoslane(t);
+                self.vrat_platny(t);
                 return Err(e);
             }
             Err(_) => {
+                // odpoveď sa stratila – token je minutý alebo neznámy, nikdy ho neposlať znova
                 self.zabudni();
                 return Err(Chyba::Odhlasene(None));
             }
         };
-        // každá odpoveď po odoslaní (aj 429 či 503) znamená minutý token – nikdy sa nepošle znova
+        let stav = o.stav();
+        let retry_after = o.hlavicka.pole("retry-after").is_some();
+        if stav == 429 || stav == 503 || (stav >= 500 && retry_after) {
+            // server požiadavku nespracoval (RFC 6585 4, RFC 9110 15.6.4 a 10.2.3) – token platí, skúsiť neskôr
+            let p = o.problem();
+            let cakaj = match p.opakovat_po_s {
+                Some(s) => Duration::from_secs(s).min(NAJDLHSI_RETRY_AFTER),
+                None => self.dalsi_odklad,
+            };
+            self.dalsi_odklad = (self.dalsi_odklad * 2).min(NAJDLHSI_ODKLAD);
+            self.odklad_obnovy = Some(Instant::now() + cakaj);
+            self.vrat_platny(t);
+            return Err(Chyba::Server(p));
+        }
         if !o.uspech() {
+            // 4xx = server token odmietol; iné 5xx = neisté – token sa už nepošle
             let p = o.problem();
             self.zabudni();
             return Err(Chyba::Odhlasene(Some(p)));
         }
+        self.odklad_obnovy = None;
+        self.dalsi_odklad = PRVY_ODKLAD;
         // (3) nová dvojica – uložiť, až potom použiť
         let nove = o
             .cele(self.najviac_bajtov)
@@ -485,7 +530,7 @@ impl Klient {
         pristup: Option<&str>,
         navyse: &[(&str, &str)],
     ) -> Result<Odpoved, Chyba> {
-        let url = self.url_rozhrania(&z.cesta)?;
+        let url = self.url_rozhrania(z)?;
         let bearer = pristup.map(|t| format!("Bearer {t}"));
         let mut polia: Vec<(&str, &str)> = vec![("Accept", z.prijima)];
         if z.telo.is_some() {
@@ -580,10 +625,14 @@ impl Klient {
         }
     }
 
-    /// Odhlási zariadenie (`POST /auth/logout`) a zabudne tokeny – aj keď server neodpovie.
+    /// Odhlási zariadenie (`POST /auth/logout`, odpoveď 204) a zabudne tokeny – aj keď server neodpovie.
     pub fn odhlas(&mut self) -> Result<(), Chyba> {
         let r = match self.platne_tokeny() {
-            Ok(t) => self.posli(&ziadosti::odhlasenie(), Some(&t.pristupovy), &[]).map(drop),
+            Ok(t) => match self.posli(&ziadosti::odhlasenie(), Some(&t.pristupovy), &[]) {
+                Ok(o) if o.uspech() => Ok(()),
+                Ok(o) => Err(Chyba::Server(o.problem())),
+                Err(e) => Err(e),
+            },
             Err(Chyba::Nesparovane | Chyba::Odhlasene(_)) => Ok(()),
             Err(e) => Err(e),
         };
@@ -614,18 +663,29 @@ impl Klient {
         rozober_plan(&b)
     }
 
-    /// Hlásenie priebehu – každých 10 s ([`ziadosti::INTERVAL_PRIEBEHU`]) a pri pauze, posune a konci; vráti stav
-    /// pozretia, ak ho server poslal.
-    pub fn priebeh(&mut self, p: &Priebeh) -> Result<Option<StavPozretia>, Chyba> {
+    /// Hlásenie priebehu – každých 10 s ([`ziadosti::INTERVAL_PRIEBEHU`]) a pri pauze, posune a konci; vráti
+    /// údaje používateľa k položke (pozreté, pozícia …), ak ich server poslal.
+    pub fn priebeh(&mut self, p: &Priebeh) -> Result<Option<UdajePouzivatela>, Chyba> {
         neprazdne(&p.polozka)?;
         let b = self.telo(&ziadosti::priebeh(p))?;
-        rozober_stav_pozretia(&b)
+        rozober_udaje_po_priebehu(&b)
     }
 
     /// Domovská obrazovka (riadky, banery, oznamy a súhrny položiek).
     pub fn domov(&mut self) -> Result<Domov, Chyba> {
         let b = self.telo(&ziadosti::domov())?;
         rozober_domov(&b)
+    }
+
+    /// Rozloženie domova (`GET /me/home-layout`) – poradie a skryté bloky.
+    pub fn rozlozenie_domova(&mut self) -> Result<Vec<BlokRozlozenia>, Chyba> {
+        let b = self.telo(&ziadosti::rozlozenie_domova())?;
+        rozober_rozlozenie(&b)
+    }
+
+    /// Uloží rozloženie domova (`PUT /me/home-layout`).
+    pub fn rozlozenie_domova_uloz(&mut self, bloky: &[BlokRozlozenia]) -> Result<(), Chyba> {
+        self.telo(&ziadosti::rozlozenie_domova_uloz(bloky)).map(drop)
     }
 
     /// Strana knižnice podľa filtra; ďalšia strana s [`StranaPoloziek::dalsi_kurzor`] vo [`FilterPoloziek::kurzor`].
@@ -745,7 +805,12 @@ mod skusky {
         );
         // server za sprostredkovateľom s cestou
         let k = klient("http://10.0.0.5:8080/s3");
-        assert_eq!(k.url_rozhrania("/home").unwrap().cesta, "/s3/api/v1/home");
+        assert_eq!(k.url_rozhrania(&ziadosti::domov()).unwrap().cesta, "/s3/api/v1/home");
+        assert_eq!(
+            k.url_rozhrania(&ziadosti::zdravie()).unwrap().cesta,
+            "/s3/health",
+            "stav v koreni servera"
+        );
         assert_eq!(k.adresa("stream/x?sig=1").unwrap().cesta, "/s3/api/v1/stream/x?sig=1");
         assert!(Klient::novy("ftp://x", Box::new(Nic), Box::new(PametTokenov::default())).is_err());
         assert!(Klient::novy("http://x/?a=1", Box::new(Nic), Box::new(PametTokenov::default())).is_err());

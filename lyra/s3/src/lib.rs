@@ -37,9 +37,9 @@ pub use klient::{Klient, Odpoved, PLATFORMA, PREDPONA, Prenos, PrenosSiete, Prud
 pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
 pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
 pub use typy::{
-    Blok, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu, DruhUseku,
-    ExternaStopa, Hratelnost, MetodaPrehravania, MoznostZvuku, Obrazky, Osoba, Parovanie, Plan, Pouzivatel,
-    Prihlasenie, Problem, PrudSuboru, RezimZvuku, StavParovania, StavPozretia, StavServera, StavVerzie,
+    Blok, BlokRozlozenia, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu,
+    DruhUseku, ExternaStopa, Hratelnost, MetodaPrehravania, MoznostZvuku, Obrazky, Osoba, Parovanie, Plan,
+    Pouzivatel, Prihlasenie, Problem, PrudSuboru, RezimZvuku, StavParovania, StavServera, StavVerzie,
     StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu,
     ZvukPlanu,
 };

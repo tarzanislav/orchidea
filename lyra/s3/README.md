@@ -15,14 +15,15 @@ systému KLÍČ.
 
 | Časť | Rozhranie |
 |---|---|
-| stav servera | `Klient::stav` – `/health`, `/ready` |
+| stav servera | `Klient::stav` – `/health`, `/ready` v koreni servera (bez `/api/v1`) |
 | párovanie kódom (TV) | `parovanie_zacni` → kód na obrazovku; `parovanie_over` / `parovanie_cakaj` (dodrží `interval`, čaká – schválené – 410 prepadol) |
-| tokeny | `UlozenieTokenov` (`SuborTokenov` – atomický zápis so súborom 0600, `PametTokenov`); 401 → jedna obnova → jedno zopakovanie |
+| tokeny | `UlozenieTokenov` (`SuborTokenov` – atomický zápis so súborom 0600, `PametTokenov`); 401 → jedna obnova → jedno zopakovanie; `odhlas` (204) |
 | profil schopností | `Schopnosti` (staviteľ: dekodéry dodá volajúci) → `schopnosti_uloz` |
 | plán prehrávania | `plan(PlanZiadost)` → `Plan` (metóda, podpísaná adresa, zvuk, titulky, úseky, ďalší diel); `adresa_planu` |
 | prúdy a médiá | `otvor(url, GET/HEAD, rozsah)` – podpísané adresy bez tokenu, `Range` → 206; `hls_koniec` |
-| hlásenie priebehu | `priebeh(Priebeh)` – štart, každých 10 s, pauza, posun, stop; vráti stav pozretia |
-| knižnica | `domov` (neznámy druh bloku sa preskočí), `polozky` (filter a kurzor), `polozka` (detail, verzie, prúdy), `deti` |
+| hlásenie priebehu | `priebeh(Priebeh)` – štart, každých 10 s, pauza, posun, stop; vráti `UdajePouzivatela` (tvar `user_data`) |
+| domov | `domov` – bloky sú voľné objekty: `id`, `type` a odhad nadpisu, položiek a textu, celý objekt v `Blok::surovy`; neznámy druh v `nezname_bloky`; `rozlozenie_domova`, `rozlozenie_domova_uloz` (`{id, title, hidden}`) |
+| knižnica | `polozky` (filter a kurzor), `polozka` (detail, verzie, prúdy, externé stopy, obsadenie), `deti` (holé pole) |
 | obrázky a titulky | `adresa_obrazka(odkaz, šírka)` (`?w=`), `adresa_titulkov(odkaz, posun)` |
 | udalosti | `udalosti` → `PrudUdalosti` – prírastkový čítač `text/event-stream` podľa WHATWG HTML |
 | chyby | `Chyba` – sieť (s údajom, či požiadavka mohla odísť), problém servera podľa RFC 9457, odhlásené, uloženie |
@@ -37,9 +38,13 @@ Obnovovací token sa mení pri každom použití a **opätovné použitie staré
 
 1. pred odoslaním obnovovacieho tokenu sa trvalo uloží značka „obnova odoslaná“,
 2. nová dvojica sa **uloží skôr, ako sa použije** (ak uloženie zlyhá, nič sa neposiela, kým sa neuloží),
-3. ten istý obnovovací token sa **nikdy nepošle dvakrát** – ani po páde programu (značka),
-4. ak obnova skončí neisto (spojenie spadlo po odoslaní), tokeny sa zabudnú a treba nové párovanie
-   (`Chyba::Odhlasene`); ak sa spojenie vôbec nenadviazalo, token platí ďalej.
+3. spojenie sa nenadviazalo, alebo server odpovedal **429, 503 alebo iným 5xx s `Retry-After`** (požiadavku
+   nespracoval) → starý token platí ďalej; ďalšia obnova sa odloží podľa `Retry-After`, inak 5 s, 10 s …
+   najviac 5 min (`Chyba::Odlozene`),
+4. odpoveď sa stratila (spojenie spadlo po odoslaní) alebo je neistá (iné 5xx) → token je minutý alebo neznámy:
+   **nikdy sa nepošle znova** (ani po páde programu – značka), tokeny sa zabudnú a treba nové párovanie
+   (`Chyba::Odhlasene`),
+5. server token odmietol (4xx, napr. 401 `refresh_token_reused`) → tokeny sa zabudnú.
 
 Tokeny smie mať v rukách len jeden program naraz.
 
@@ -51,19 +56,18 @@ cargo test -p lyra-s3
 
 Skúšky bežia proti **vlastnému skúšobnému serveru** (`tests/skusobny_server.rs`, len `std::net`) s pevnými
 odpoveďami: párovanie (dvakrát čaká, potom schválené; 410), obnova s meniacimi sa tokenmi, opätovné použitie
-→ 401 `refresh_token_reused`, uloženie pred použitím, 401 → obnova → zopakovanie, profil, plán (priamy prúd
-s rozsahmi 206 a HLS fMP4), priebeh, domov s neznámym blokom (kúsky „chunked“), knižnica s kurzorom, detail,
-deti, prúd udalostí rozdelený medzi čítania a chyba RFC 9457. **Skutočný server sa v CI nikdy nevolá.** Vo
+→ 401 `refresh_token_reused`, preťažený server (429, 503, 5xx s `Retry-After` – token platí, odklad) a stratená
+alebo neistá odpoveď (token sa už nepošle), uloženie pred použitím, 401 → obnova → zopakovanie, odhlásenie 204,
+profil, plán (priamy prúd s rozsahmi 206 a HLS fMP4), priebeh, domov s voľnými blokmi a neznámym blokom (kúsky
+„chunked“), rozloženie domova, knižnica s kurzorom, detail, deti, prúd udalostí rozdelený medzi čítania a chyba
+RFC 9457. **Skutočný server sa v CI nikdy nevolá.** Vo
 WebAssembly sa skúšky so sieťou nezostavia.
 
 ## Hypotézy [H] – overí skúšobné pripojenie vlastníka
 
 - `player` v profile: či server prijme iné meno ako `mpv` (predvolené `mpv`),
-- `/health` a `/ready` sú pod predponou `/api/v1` (ako ostatné cesty),
 - relatívne podpísané adresy sa riešia podľa RFC 3986 voči `…/api/v1/`; parameter `w` obrázka nie je v podpise,
-- mená polí, ktoré popis neuvádza presne: úseky (`type`, `start_ms`, `end_ms`), bloky domova (`title`, `items`,
-  `text`), možnosti zvuku (`index`), herci a štáb, externé stopy, odpoveď `children` (pole alebo `items`),
-  stav pozretia po hlásení priebehu, telo odhlásenia,
-- `subtitles.embedded` = `false` (vložené titulky pošle server ako súbor),
-- obnova tokenu, na ktorú server odpovie 429 alebo 503: zatiaľ prísne – token je minutý, treba nové párovanie
-  (ak server pri týchto stavoch token nespotrebuje, dá sa poslať znova – rozhodne vlákno A).
+- polia blokov domova okrem `id` a `type` (preto odhad a celý objekt v `Blok::surovy`),
+- obal rozloženia domova: `GET` prijme holé pole aj `{"blocks": […]}`, `PUT` posiela `{"blocks": […]}`,
+- `subtitles.embedded` = `false` (vložené titulky pošle server ako súbor).
+- filtre knižnice `hdr` a `atmos` sa posielajú ako `true`/`false`.
