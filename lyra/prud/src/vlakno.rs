@@ -645,12 +645,24 @@ mod skusky {
         for _ in 0..10 {
             kv.dalsi_paket().unwrap().unwrap();
         }
+        // pod 3/4 (pri 26. pakete) sa vlákno zobudí a dopĺňa, kým nemá rozpočet; posledné odbery môžu prísť až
+        // po naplnení (pomalý stroj) – potom fronta ostane mierne pod rozpočtom (nad 3/4 sa nedopĺňa)
         let zaciatok = Instant::now();
-        while kv.stav_fronty().bajtov < 100_000 {
-            assert!(zaciatok.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(1));
+        loop {
+            let c = pr.citani.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            if c > c0 && pr.citani.load(Ordering::Relaxed) == c {
+                break;
+            }
+            assert!(zaciatok.elapsed() < Duration::from_secs(30), "vlákno nedopĺňa");
         }
-        assert_eq!(pr.citani.load(Ordering::Relaxed), c0 + 30, "doplnilo sa presne, čo ubudlo");
+        let s = kv.stav_fronty();
+        assert!((96_000..=100_000).contains(&s.bajtov), "{s:?}");
+        assert_eq!(
+            pr.citani.load(Ordering::Relaxed) - c0,
+            (s.bajtov - 70_000) / 1000,
+            "prečítané = doplnené"
+        );
     }
 
     #[test]

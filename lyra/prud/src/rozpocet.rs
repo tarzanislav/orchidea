@@ -27,20 +27,21 @@ pub fn rozpocet_podla_pamate(pamat: u64) -> usize {
     }
 }
 
-/// Celková pamäť systému (`MemTotal` z `/proc/meminfo`, Linux); inde `None`.
+/// Celková pamäť systému (`MemTotal` z `/proc/meminfo`, Linux a Android); inde `None`.
 pub fn pamat_systemu() -> Option<u64> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let t = std::fs::read_to_string("/proc/meminfo").ok()?;
         pamat_z_meminfo(&t)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         None
     }
 }
 
 /// `MemTotal:  948304 kB` → bajty.
+#[cfg_attr(not(any(target_os = "linux", target_os = "android", test)), allow(dead_code))]
 fn pamat_z_meminfo(t: &str) -> Option<u64> {
     let r = t.lines().find_map(|r| r.strip_prefix("MemTotal:"))?;
     let kb: u64 = r.trim().strip_suffix("kB")?.trim().parse().ok()?;
