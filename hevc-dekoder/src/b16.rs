@@ -17,6 +17,8 @@ pub mod intra;
 pub mod obraz;
 #[path = "odblokovanie.rs"]
 pub mod odblokovanie;
+#[path = "riadky.rs"]
+pub mod riadky;
 #[path = "sao.rs"]
 pub mod sao;
 #[cfg(target_arch = "aarch64")]

@@ -137,10 +137,19 @@ jobs:
         run: |
           # varianty 1 … POCET − 1 (pokus.rs) musia byť bitovo rovnaké ako predvolený – inak sa na doske nesmú merať
           pocet=$(sed -n 's/^pub const POCET: u8 = \([0-9]*\);/\1/p' hevc-dekoder/src/pokus.rs)
+          # toky s WPP (súbežné riadky CTB, pokus od 3. 12.) – opakované súbežné behy s viacerými vláknami (súbeh)
+          wpp=$(ls -d toky/x265 toky/norma/WPP_* 2>/dev/null || true)
           for v in $(seq 1 $((pocet - 1))); do
             ORCHIDEA_HEVC_VARIANT=$v cargo run --locked --release -q -p orchidea-hevc-dekoder --example hevc_dekoduj -- \
               toky > variant.txt || { cat variant.txt; echo "variant $v: NEZHODA"; exit 1; }
             echo "variant $v: $(tail -n 1 variant.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+            for n in 3 6 8; do
+              for k in 1 2 3; do
+                ORCHIDEA_HEVC_VARIANT=$v ORCHIDEA_HEVC_VLAKNA=$n cargo run --locked --release -q -p orchidea-hevc-dekoder \
+                  --example hevc_dekoduj -- $wpp > variant.txt || { cat variant.txt; echo "variant $v, $n vl., beh $k: NEZHODA"; exit 1; }
+              done
+              echo "variant $v, $n vlákien, 3 behy WPP: $(tail -n 1 variant.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
           done
       - name: Rýchlosť dekódovania (H5)
         shell: bash
@@ -235,6 +244,14 @@ jobs:
               done
               sort -k1,1 -k2,2n "/tmp/ab_${tok}_$vl.txt" | awk -v t="$tok" -v vl="$vl" '{h[$1]=h[$1]" "$2}
                 END { for (v in h) printf "- %s, %s vl. – %s: %s\n", t, vl, v, h[v] }' | tee -a "$GITHUB_STEP_SUMMARY"
+              # pokusné varianty B (pokus.rs; medián z 3 striedavých behov)
+              pocet=$(sed -n 's/^pub const POCET: u8 = \([0-9]*\);/\1/p' hevc-dekoder/src/pokus.rs)
+              if [ "$pocet" -gt 1 ]; then
+                "$n" --rychlost --vlakna "$vl" --varianty "$(seq -s, 0 $((pocet - 1)))" --opakovani 3 "$f" \
+                  | awk -v t="$tok" -v vl="$vl" '/^VARIANT_SPOLU/ { split($2, v, "="); split($3, m, "=");
+                      split($4, a, "="); split($5, b, "="); printf "- %s, %s vl. – B v%s: %s (%s–%s)\n", t, vl, v[2], m[2], a[2], b[2] }' \
+                  | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
             done
             for v in A B; do
               p=$a; [ "$v" = B ] && p=$n

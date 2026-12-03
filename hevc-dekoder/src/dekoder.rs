@@ -2,6 +2,7 @@
 //! s hardvérovou cestou (`orchidea_hevc::SpravaObrazov`); každý obraz sa overí odtlačkom MD5 zo SEI, ak ho tok má.
 
 use super::obraz::{ObrazPasov, Vzorka, Zdroj};
+use super::riadky;
 use super::syntax::{DekoderRezu, DekodovanyObraz, ReferencieRezu, StavObrazu};
 use super::transformacia::FaktorySkalovania;
 use crate::etapy::{self, Etapa};
@@ -59,6 +60,8 @@ struct Uloha {
     poradie: usize,
     opis: Vec<String>,
     overovat: bool,
+    /// súbežné riadky CTB v obraze (1 = sekvenčne; riadky.rs)
+    riadkov: usize,
 }
 
 /// Spoločné pre hlavné a pracovné vlákna: štatistika a počet dokončených úloh.
@@ -214,6 +217,20 @@ impl Dekoder {
         self
     }
 
+    /// Súbežné riadky CTB v jednom obraze: pokus (`pokus.rs`) variant v ≥ 1 = v + 1 vlákien na obraz (najviac
+    /// počet vlákien), predvolene 1 (súbežné sú len obrazy).
+    fn riadkov_obrazu(&self) -> usize {
+        match crate::pokus::variant() {
+            0 => 1,
+            v => (usize::from(v) + 1).min(self.vlakien),
+        }
+    }
+
+    /// Vlákna na súbežné obrazy (každé s [`Dekoder::riadkov_obrazu`] vláknami riadkov).
+    fn vlakien_obrazov(&self) -> usize {
+        (self.vlakien / self.riadkov_obrazu()).max(1)
+    }
+
     /// Spracuje jednotku NAL (bez štartovacieho kódu) a vráti obrazy pripravené na výstup (v poradí zobrazenia).
     /// Vrátený obraz sa môže ešte dekódovať – čítanie jeho riadkov počká, kým nie sú hotové.
     pub fn nal(&mut self, nal: &[u8]) -> Vec<Arc<DekodovanyObraz>> {
@@ -246,8 +263,8 @@ impl Dekoder {
     /// Odovzdá obraz na dekódovanie: pracovnému vláknu, alebo (jedno vlákno, chyba vlákien) dekóduje hneď.
     fn odosli(&mut self, u: Uloha) {
         self.odoslane += 1;
-        if self.vlakien > 1 && self.vlakna.is_none() {
-            self.vlakna = spusti_vlakna(self.vlakien, &self.spolocne);
+        if self.vlakien_obrazov() > 1 && self.vlakna.is_none() {
+            self.vlakna = spusti_vlakna(self.vlakien_obrazov(), &self.spolocne);
         }
         let u = match self.vlakna.as_ref().and_then(|v| v.odoslat.as_ref()) {
             Some(o) => {
@@ -496,6 +513,7 @@ impl Dekoder {
             poradie: a.poradie,
             opis: a.opis,
             overovat: self.overovat_odtlacky,
+            riadkov: self.riadkov_obrazu(),
         });
         let u = self.sprava.ukonci_obraz(&sps);
         self.udalosti(&u, (0, 0));
@@ -595,13 +613,42 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         None => StavObrazu::novy(g, u.ciel.poc),
     };
     // pásy po riadkoch CTB (claude/hevc-riadky.md); dlaždice menia poradie CTB – jeden pás na celý obraz
-    stav.zacni(u.pps.dlazdice.is_none(), (u.sps.bity_jasu, u.sps.bity_farby));
-    let mut rez = stav.vezmi_rez();
+    let hlbky = (u.sps.bity_jasu, u.sps.bity_farby);
+    stav.zacni(u.pps.dlazdice.is_none(), hlbky);
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;
     stav.info.cez_dlazdice = u.pps.dlazdice.as_ref().is_none_or(|d| d.filter_cez_dlazdice);
     stav.ciel = Some(u.ciel.clone());
+    if u.riadkov > 1
+        && let [s] = &u.segmenty[..]
+        && riadky::vhodny(g, &u.pps, 1, &s.rez, s.podprudy.len())
+    {
+        stav.info.rezy.push(RezFiltra {
+            adresa: s.rez.adresa_rezu,
+            cez_rezy: s.rez.filter_cez_rezy,
+            beta_div2: s.rez.beta_div2 as i8,
+            tc_div2: s.rez.tc_div2 as i8,
+        });
+        let p = riadky::Parametre {
+            data: &s.data,
+            g,
+            sps: &u.sps,
+            pps: &u.pps,
+            h: &s.rez,
+            refs: &s.refs,
+            kol: s.kol.as_ref().map(|k| &k.kol),
+            faktory: u.faktory.as_deref(),
+            podprudy: &s.podprudy,
+            poc: stav.poc,
+            hlbky,
+        };
+        let chyby = riadky::dekoduj(p, &mut stav, u.riadkov);
+        stav.ciel = None;
+        *rezerva = Some(stav);
+        return chyby;
+    }
+    let mut rez = stav.vezmi_rez();
     let mut chyby = Vec::new();
     for (i, s) in u.segmenty.iter().enumerate() {
         stav.info.rezy.push(RezFiltra {
