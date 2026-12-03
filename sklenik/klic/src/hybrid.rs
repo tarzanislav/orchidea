@@ -3957,7 +3957,7 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
 /// R420: oddiely spúšťacieho disku, kde sa hľadá `HYBRID/` – (zariadenie, popis pre obrazovku). Najprv 2.–4.
 /// oddiel so súborovým systémom FAT32 (veľký oddiel cez zvyšok karty, ktorý vlastník vidí vo Windows – zakladá ho
 /// vlákno A ako oddiel meraní servera, R271), nakoniec prvý oddiel FAT (R409). Iné disky nikdy.
-fn oddiely_pre_hybrid(disk: &str, prvy: &crate::zaznam::Nosic) -> Vec<(String, String)> {
+pub(crate) fn oddiely_pre_hybrid(disk: &str, prvy: &crate::zaznam::Nosic) -> Vec<(String, String)> {
     let mut v = Vec::new();
     for c in 2..=4 {
         let o = crate::oddiel_merani::meno_oddielu(disk, c);

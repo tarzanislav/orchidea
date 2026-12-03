@@ -107,6 +107,8 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
+/// S3-6 (vlákno F): strana KLÍČA pre klient servera S3 – úložisko na karte (R429)
+mod s3;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
@@ -140,6 +142,7 @@ fn main() {
             std::process::exit(hybrid::chroot_a_spusti(&argumenty))
         }
         Some("--hybrid") if std::process::id() != 1 => std::process::exit(hybrid::skuska(&argumenty)),
+        Some("--s3-skuska") if std::process::id() != 1 => std::process::exit(s3::skuska(&argumenty)),
         // A6: prehrávač filmu (KLÍČ ho spúšťa cez /proc/self/exe; aj ručne `klic --prehraj <súbor> [--sekund N]`)
         #[cfg(target_pointer_width = "64")]
         Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),

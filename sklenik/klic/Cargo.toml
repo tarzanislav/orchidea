@@ -32,6 +32,8 @@ sklenik-v4l2.workspace = true
 # A8: domovská obrazovka TV (vlákno C) – kreslí ju KLÍČ v samostatnom procese `klic --tv`
 orchidea-tv.workspace = true
 orchidea-vzhlad.workspace = true
+# S3-6 (vlákno F): klient servera S3 – úložisko tokenov na karte (`s3.rs`, R429)
+lyra-s3.workspace = true
 
 [lints]
 workspace = true

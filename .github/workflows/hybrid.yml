@@ -13,6 +13,7 @@ on:
     paths:
       - "sklenik/hybrid/**"
       - "sklenik/klic/src/hybrid.rs"
+      - "sklenik/klic/src/s3.rs"
       - "sklenik/klic/src/main.rs"
       - "siet/src/dns.rs"
       - "siet/src/dns_sprostredkovatel.rs"
@@ -55,6 +56,23 @@ jobs:
         run: rustup toolchain install && rustup show
       - name: Správca systému (KLÍČ) pre arm64
         run: cargo build --locked --release -p sklenik-klic
+      - name: S3 – úložisko adresy servera a tokenov na skutočnom oddiele FAT32 (R429)
+        # klient servera S3 (S3-6, vlákno F): dva sloty s CRC-32, pripojenie vfat len pre root, napodobnený výpadok
+        run: |
+          command -v mkfs.vfat > /dev/null || sudo apt-get install -y -q dosfstools
+          obraz="$RUNNER_TEMP/s3-fat32.img"
+          truncate -s 64M "$obraz"
+          mkfs.vfat -F 32 -n ORCHIDEA "$obraz" > /dev/null
+          zariadenie=$(sudo losetup --find --show "$obraz")
+          set +e
+          sudo target/release/klic --s3-skuska "$zariadenie" > "$RUNNER_TEMP/s3.txt" 2>&1
+          kod=$?
+          set -e
+          sudo losetup -d "$zariadenie"
+          { echo "### S3 – úložisko na karte (R429)"; echo '```'; cat "$RUNNER_TEMP/s3.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/s3.txt"
+          exit "$kod"
+
       - name: Knižnica prehrávača LÝRA (lyra-mpv) pre skúšku R426 so skutočnou knižnicou (nezlyhá)
         # F8 – knižnica A5/D (lyra/mpv); hybrid ju skúša ako HYBRID/lyra/libmpv.so.2. Zlyhanie zostavenia nezastaví
         # skúšky hybridu (zostavenie knižnice stráži zostavenie.yml)

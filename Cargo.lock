@@ -175,6 +175,7 @@ version = "0.1.0"
 name = "sklenik-klic"
 version = "0.1.0"
 dependencies = [
+ "lyra-s3",
  "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-pismo",
