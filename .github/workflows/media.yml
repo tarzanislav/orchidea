@@ -48,7 +48,7 @@ jobs:
       - name: Rozhodcovia (FFmpeg, MKVToolNix, metaflac)
         run: sh nastroje/balicky.sh ffmpeg mkvtoolnix flac python3-numpy
       - name: Zostavenie
-        run: cargo build --locked --release -p orchidea-media --example media_pakety --example media_hdmi --example media_opus --example media_mpa --example media_ac3 --example media_prehravanie --example media_hls
+        run: cargo build --locked --release -p orchidea-media --example media_pakety --example media_hdmi --example media_opus --example media_mpa --example media_ac3 --example media_prehravanie --example media_hls --example media_titulky
       - name: Porovnanie paketov s rozhodcom (a dekódovanie Ogg Opus/FLAC proti FFmpeg)
         shell: bash
         run: |
@@ -127,6 +127,11 @@ jobs:
         run: |
           echo "### Médiá – IPTV: zoznamy HLS a živý prúd (D5)" >> "$GITHUB_STEP_SUMMARY"
           python3 media/nastroje/over_hls.py target/release/examples/media_hls "$RUNNER_TEMP/hls" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Titulky (S3-2d) – SRT, ASS a WebVTT zo zapisovačov FFmpeg proti pravde
+        shell: bash
+        run: |
+          echo "### Médiá – titulky SRT, ASS, WebVTT (S3-2d)" >> "$GITHUB_STEP_SUMMARY"
+          python3 media/nastroje/over_titulky.py target/release/examples/media_titulky "$RUNNER_TEMP/titulky" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Značky a ReplayGain (LÝRA) – ID3v1, ID3v2.2–2.4, APEv2, Vorbis comment, Matroska, MP4 proti ffprobe
         shell: bash
         run: |

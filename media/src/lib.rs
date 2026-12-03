@@ -22,7 +22,7 @@
 //! Moduly: [`zdroj`] (čítanie na pozícii), [`cas`] (časová základňa), [`limity`], [`stopa`] (stopy a kodeky),
 //! [`paket`], [`kontajner`] (rozpoznanie formátu, rozhranie čítačky), [`mkv`] (Matroska a WebM), [`mp4`] (MP4 a MOV), [`ts`] (MPEG-TS a M2TS), [`ramce`]
 //! (rámce zvukových tokov), [`flac_subor`] (súbory FLAC), [`zvuk`] (bloky vzoriek, rozhranie
-//! dekodéra), dekodéry [`pcm`] a [`flac`] a [`r5`] (rozhranie pre ORCHIDEA OS).
+//! dekodéra), dekodéry [`pcm`] a [`flac`], [`r5`] (rozhranie pre ORCHIDEA OS) a [`titulky`] (WebVTT, SRT, ASS/SSA).
 #![forbid(unsafe_code)]
 
 pub mod ac3;
@@ -53,6 +53,7 @@ pub mod r5;
 pub mod ramce;
 pub mod sps;
 pub mod stopa;
+pub mod titulky;
 pub mod ts;
 pub mod xtream;
 pub mod zdroj;
