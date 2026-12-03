@@ -31,6 +31,10 @@
 //!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
 //!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; zatiaľ originál, lebo
 //!   zmenšený náhľad servera je WebP).
+//! - **R433 vlákno S3** ([`spusti_vlakno`]) – sieť mimo slučky obrazovky: príkazy ([`PrikazS3`]) dnu, správy
+//!   ([`SpravaS3`] – priamo udalosti obrazoviek C) von cez funkciu hostiteľa (ten ich vloží do svojho jediného
+//!   kanála). Párovanie sa pýta servera podľa jeho `interval` len kým nepríde iný príkaz; inak vlákno spí na
+//!   kanáli (chladný systém). Chyby idú von len ako druh (žiadne adresy ani tokeny).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -788,6 +792,248 @@ pub fn obrazok_domova(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// R433: vlákno S3 – sieť mimo slučky obrazovky
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Príkaz pre vlákno S3.
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do `klic --tv` (S3-6 d, čaká na A)
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrikazS3 {
+    /// zistiť, či je zadaný server a či je krabička spárovaná
+    Stav,
+    /// uložiť adresu servera (zadanie na TV); potom správa `Stav`
+    Adresa(String),
+    /// párovanie: nový kód a otázky na potvrdenie podľa `interval` servera, kým nepríde iný príkaz
+    Parovanie { meno: String },
+    /// poslať profil schopností (len pri zmene – R432)
+    Profil,
+    /// obsah domova servera (`GET /home`)
+    Domov,
+    /// obrázok pre domov (C `DomovS3::potrebne_obrazky`); `mierka` = šírka výstupu / 1920
+    Obrazok { ziadost: orchidea_tv::s3::ZiadostObrazka, mierka: f32 },
+    /// odhlásiť a zabudnúť server, tokeny aj merania
+    Zabudni,
+}
+
+/// Správa z vlákna S3 pre hostiteľa – udalosti obrazoviek C a stav; bez adries a tokenov.
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do `klic --tv` (S3-6 d, čaká na A)
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpravaS3 {
+    Stav {
+        server: bool,
+        sparovane: bool,
+    },
+    /// pre `ObrazovkuParovania` (kód, stav, chyba)
+    Parovanie(orchidea_tv::s3::UdalostParovania),
+    /// profil odoslaný (`true`) alebo nezmenený
+    Profil(bool),
+    /// pre `DomovS3` (údaje, obrázok)
+    Domov(orchidea_tv::s3::UdalostDomovaS3),
+    /// operácia zlyhala – len druh chyby (do záznamu)
+    Chyba {
+        operacia: &'static str,
+        druh: &'static str,
+    },
+}
+
+/// Druh chyby bez obsahu (text chyby môže niesť podrobnosti servera – do záznamu ide len toto).
+pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
+    use lyra_s3::Chyba::*;
+    match e {
+        Adresa(_) => "neplatná adresa",
+        Siet { .. } => "sieť",
+        Server(_) => "server",
+        Odpoved(_) => "nečakaná odpoveď",
+        Nesparovane => "nespárované",
+        Odhlasene(_) => "odhlásené – treba nové párovanie",
+        Ulozenie(_) => "karta",
+        Odlozene(_) => "server preťažený",
+    }
+}
+
+/// Vytvorí klienta pre adresu servera z karty (v prevádzke `Klient::cez_siet`, v skúške skúšobný server).
+pub type VytvorKlienta =
+    Box<dyn Fn(&str, Box<dyn UlozenieTokenov + Send>) -> Result<lyra_s3::Klient, lyra_s3::Chyba> + Send>;
+
+/// Monotónny čas v ms – ten istý, aký dáva hostiteľ obrazovke párovania (`UdalostParovania::Cas`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn teraz_ms() -> u64 {
+    (sys::monotonny_ns() / 1_000_000).max(0) as u64
+}
+
+/// R433: spustí vlákno S3. `profil` = profil krabičky (v prevádzke `profil_krabicky(m).0`), `posli` = vloží
+/// správu do kanála hostiteľa. Vlákno skončí, keď hostiteľ zahodí odosielač príkazov.
+#[cfg_attr(not(test), allow(dead_code))] // zapojenie do `klic --tv` (S3-6 d, čaká na A)
+pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
+    std::thread::Builder::new().name("s3".into()).spawn(move || {
+        let mut v = VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None };
+        let mut odlozeny: Option<PrikazS3> = None;
+        loop {
+            let p = match odlozeny.take() {
+                Some(p) => p,
+                None => match rx.recv() {
+                    Ok(p) => p,
+                    Err(_) => return,
+                },
+            };
+            if let PrikazS3::Parovanie { meno } = &p {
+                v.parovanie(meno, &rx, &mut odlozeny);
+            } else {
+                v.prikaz(p);
+            }
+        }
+    })?;
+    Ok(tx)
+}
+
+struct VlaknoS3<M> {
+    m: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+    klient: Option<lyra_s3::Klient>,
+}
+
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    fn chyba(&self, operacia: &'static str, druh: &'static str) {
+        (self.posli)(SpravaS3::Chyba { operacia, druh });
+    }
+
+    /// Klient z adresy na karte (raz; po zmene adresy alebo zabudnutí znova).
+    fn klient(&mut self) -> Option<&mut lyra_s3::Klient> {
+        if self.klient.is_none() {
+            let adresa = match adresa_servera(&self.m) {
+                Ok(Some(a)) => a,
+                Ok(None) => return None,
+                Err(_) => {
+                    self.chyba("klient", "karta");
+                    return None;
+                }
+            };
+            match (self.vytvor)(&adresa, Box::new(TokenyNaKarte::nove(self.m.clone()))) {
+                Ok(k) => self.klient = Some(k),
+                Err(e) => {
+                    self.chyba("klient", druh_chyby(&e));
+                    return None;
+                }
+            }
+        }
+        self.klient.as_mut()
+    }
+
+    fn stav(&mut self) {
+        let server = adresa_servera(&self.m).ok().flatten().is_some();
+        let sparovane = server
+            && TokenyNaKarte::nove(self.m.clone())
+                .nacitaj()
+                .ok()
+                .flatten()
+                .is_some_and(|t| t.zariadenie.is_some());
+        (self.posli)(SpravaS3::Stav { server, sparovane });
+    }
+
+    fn prikaz(&mut self, p: PrikazS3) {
+        match p {
+            PrikazS3::Stav => self.stav(),
+            PrikazS3::Adresa(a) => match uloz_adresu_servera(&self.m, &a) {
+                Ok(()) => {
+                    self.klient = None;
+                    self.stav();
+                }
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => self.chyba("adresa", "neplatná adresa"),
+                Err(_) => self.chyba("adresa", "karta"),
+            },
+            PrikazS3::Parovanie { .. } => {}
+            PrikazS3::Profil => {
+                let s = (self.profil)(&self.m);
+                let m = self.m.clone();
+                let Some(k) = self.klient() else { return self.chyba("profil", "bez servera") };
+                match posli_profil(k, &m, &s) {
+                    Ok(b) => (self.posli)(SpravaS3::Profil(b)),
+                    Err(_) => self.chyba("profil", "server alebo karta"),
+                }
+            }
+            PrikazS3::Domov => {
+                let Some(k) = self.klient() else { return self.chyba("domov", "bez servera") };
+                match k.domov() {
+                    Ok(d) => {
+                        (self.posli)(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))))
+                    }
+                    Err(e) => {
+                        let d = druh_chyby(&e);
+                        self.chyba("domov", d)
+                    }
+                }
+            }
+            PrikazS3::Obrazok { ziadost, mierka } => {
+                let Some(k) = self.klient() else { return };
+                match obrazok_domova(k, &ziadost, mierka) {
+                    Ok(u) => (self.posli)(SpravaS3::Domov(u)),
+                    Err(_) => self.chyba("obrázok", "server alebo formát"),
+                }
+            }
+            PrikazS3::Zabudni => {
+                if let Some(k) = self.klient.as_mut() {
+                    let _ = k.odhlas();
+                }
+                self.klient = None;
+                if zabudni(&self.m).is_err() {
+                    self.chyba("zabudni", "karta");
+                }
+                self.stav();
+            }
+        }
+    }
+
+    /// Párovanie: kód na obrazovku, potom otázky podľa `interval`; iný príkaz otázky ukončí (spracuje sa potom).
+    fn parovanie(
+        &mut self,
+        meno: &str,
+        rx: &std::sync::mpsc::Receiver<PrikazS3>,
+        odlozeny: &mut Option<PrikazS3>,
+    ) {
+        use orchidea_tv::s3::UdalostParovania as U;
+        let posli = |s: &Self, u: U| (s.posli)(SpravaS3::Parovanie(u));
+        if self.klient().is_none() {
+            return posli(self, U::Chyba);
+        }
+        let Some(k) = self.klient.as_mut() else { return };
+        let p = match k.parovanie_zacni(meno) {
+            Ok(p) => p,
+            Err(_) => return posli(self, U::Chyba),
+        };
+        (self.posli)(SpravaS3::Parovanie(U::Kod(p.clone(), teraz_ms())));
+        let mut spi = |d: Duration| match rx.recv_timeout(d) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
+            Ok(iny) => {
+                *odlozeny = Some(iny);
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        };
+        let Some(k) = self.klient.as_mut() else { return };
+        match k.parovanie_cakaj(&p, &mut spi) {
+            // prerušené iným príkazom
+            Ok(lyra_s3::StavParovania::Caka) => {}
+            Ok(s) => {
+                let schvalene = matches!(s, lyra_s3::StavParovania::Schvalene(_));
+                posli(self, U::Stav(s));
+                if schvalene {
+                    self.stav();
+                }
+            }
+            Err(_) => posli(self, U::Chyba),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Skúška na skutočnom oddiele FAT (CI: obraz FAT32 cez loop) – `klic --s3-skuska /dev/loopN`
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1250,6 +1496,139 @@ mod skusky {
         let (mut k, _) = klient_s3("zar-1", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
         let e = stiahni_plagat(&mut k, "/api/v1/images/p2", 200).unwrap_err();
         assert!(e.contains("nedá dekódovať") && !e.contains("10.0.0.5"), "{e}");
+    }
+
+    /// Skúšobný server pre vlákno S3: párovanie (prvá otázka „pending“, druhá tokeny), profil, domov, obrázok.
+    struct ServerVlakna {
+        otazok: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        log: Ziadosti,
+    }
+
+    impl lyra_s3::Prenos for ServerVlakna {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let t = String::from_utf8_lossy(telo.unwrap_or(&[])).into_owned();
+            self.log.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), t));
+            let (typ, data): (&str, Vec<u8>) = match url.cesta.as_str() {
+                "/api/v1/auth/pair/start" => ("application/json", br#"{"code":"KOD-1","expires_in":600,"interval":1}"#.to_vec()),
+                "/api/v1/auth/pair/poll" => {
+                    if self.otazok.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        ("application/json", br#"{"status":"pending"}"#.to_vec())
+                    } else {
+                        (
+                            "application/json",
+                            br#"{"access_token":"a1","expires_in":900,"refresh_token":"r1","device_id":"zar-7","token_type":"Bearer"}"#
+                                .to_vec(),
+                        )
+                    }
+                }
+                "/api/v1/home" => (
+                    "application/json",
+                    br#"{"version":"1","blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
+                        "items":{"m1":{"id":"m1","kind":"movie","title":"Film","images":{"poster":"/api/v1/images/p1?sig=x"}}}}"#
+                        .to_vec(),
+                ),
+                c if c.starts_with("/api/v1/images/") => ("image/png", orchidea_pismo::Platno::nove(40, 60, 0x10_20_30).png()),
+                _ => ("application/json", b"{}".to_vec()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), typ.into())],
+                },
+                telo: Box::new(io::Cursor::new(data)),
+            })
+        }
+    }
+
+    #[test]
+    fn vlakno_s3() {
+        use orchidea_tv::s3::{UdalostDomovaS3 as D, UdalostParovania as U};
+        let d = docasny("vlakno");
+        let m = Priecinok(d.clone());
+        let log: Ziadosti = Default::default();
+        let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let (l, o) = (log.clone(), otazok.clone());
+        let vytvor: VytvorKlienta = Box::new(move |adresa, ulozenie| {
+            lyra_s3::Klient::novy(
+                adresa,
+                Box::new(ServerVlakna { otazok: o.clone(), log: l.clone() }),
+                ulozenie,
+            )
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno(
+            m.clone(),
+            Box::new(|m: &Priecinok| {
+                profil(TriedaDosky::Rpi3, None, max_bitrate(m, strop_toku(TriedaDosky::Rpi3))).0
+            }),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Stav).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Stav { server: false, sparovane: false });
+        // bez servera: domov nejde
+        tx.send(PrikazS3::Domov).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "domov", druh: "bez servera" });
+        tx.send(PrikazS3::Adresa("nie adresa s medzerou".into())).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "adresa", druh: "neplatná adresa" });
+        tx.send(PrikazS3::Adresa("10.0.0.5:8096".into())).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
+        // párovanie: kód hneď, po druhej otázke (interval 1 s) schválené a tokeny na karte
+        tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+        match dalsia() {
+            SpravaS3::Parovanie(U::Kod(p, _)) => assert_eq!((p.kod.as_str(), p.interval_s), ("KOD-1", 1)),
+            x => panic!("{x:?}"),
+        }
+        assert!(matches!(dalsia(), SpravaS3::Parovanie(U::Stav(lyra_s3::StavParovania::Schvalene(_)))));
+        assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(otazok.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // profil raz, potom nezmenený
+        tx.send(PrikazS3::Profil).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Profil(true));
+        tx.send(PrikazS3::Profil).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Profil(false));
+        // domov a plagát pre DomovS3
+        tx.send(PrikazS3::Domov).unwrap();
+        match dalsia() {
+            SpravaS3::Domov(D::Udaje(d)) => assert!(d.polozky.contains_key("m1")),
+            x => panic!("{x:?}"),
+        }
+        let z = orchidea_tv::s3::ZiadostObrazka {
+            id: "m1".into(),
+            odkaz: "/api/v1/images/p1?sig=x".into(),
+            sirka: 20,
+        };
+        tx.send(PrikazS3::Obrazok { ziadost: z, mierka: 1.0 }).unwrap();
+        match dalsia() {
+            SpravaS3::Domov(D::Obrazok(id, p)) => assert_eq!((id.as_str(), p.w, p.h), ("m1", 20, 30)),
+            x => panic!("{x:?}"),
+        }
+        // nové párovanie prerušené iným príkazom: kód, potom hneď odpoveď na ďalší príkaz (bez čakania)
+        otazok.store(0, std::sync::atomic::Ordering::SeqCst);
+        tx.send(PrikazS3::Parovanie { meno: "TV".into() }).unwrap();
+        tx.send(PrikazS3::Stav).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Parovanie(U::Kod(..))));
+        assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: true });
+        // zabudnúť: odhlásenie, karta prázdna
+        tx.send(PrikazS3::Zabudni).unwrap();
+        assert_eq!(dalsia(), SpravaS3::Stav { server: false, sparovane: false });
+        assert!(merania(&m).unwrap().is_empty() && adresa_servera(&m).unwrap().is_none());
+        let cesty: Vec<String> = log.lock().unwrap().iter().map(|x| format!("{} {}", x.0, x.1)).collect();
+        assert!(cesty.contains(&"Put /api/v1/devices/zar-7/capabilities".to_string()), "{cesty:?}");
+        assert!(cesty.contains(&"Post /api/v1/auth/logout".to_string()), "{cesty:?}");
+        drop(tx);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
