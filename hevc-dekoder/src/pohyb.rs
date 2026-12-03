@@ -45,6 +45,8 @@ pub struct PohybKol {
 pub struct PoleKol {
     pub sirka16: usize,
     pub vyska16: usize,
+    /// prvý uložený riadok mriežky 16 × 16 (pás riadkov CTB; 0 pre celý obraz)
+    pub y16_0: usize,
     pub bloky: Vec<PohybKol>,
     pub poc: i32,
 }
@@ -84,6 +86,7 @@ impl PoleKolPasov {
         }
         let od = i * self.riadkov_pasu;
         let po = (od + self.riadkov_pasu).min(self.vyska16);
+        let (od, po) = (od - zdroj.y16_0, po - zdroj.y16_0);
         let d: Box<[PohybKol]> = zdroj.bloky[od * self.sirka16..po * self.sirka16].into();
         let _ = self.pasy[i].set(d);
     }

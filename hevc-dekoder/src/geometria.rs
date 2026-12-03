@@ -129,7 +129,15 @@ impl Geometria {
     /// Dostupnosť v poradí z (6.4.1): sused (xn, yn) voči aktuálnemu bloku (xc, yc); `adresa_rezu` je SliceAddrRs
     /// každého CTB (u32::MAX = ešte nedekódovaný).
     #[inline]
-    pub fn dostupny(&self, adresa_rezu: &[u32], xc: i32, yc: i32, xn: i32, yn: i32) -> bool {
+    /// `adresa_rezu[i − posun]` je SliceAddrRs CTB s indexom (raster) i – pás obrazu ukladá len svoje riadky CTB.
+    pub fn dostupny(
+        &self,
+        (adresa_rezu, posun): (&[u32], usize),
+        xc: i32,
+        yc: i32,
+        xn: i32,
+        yn: i32,
+    ) -> bool {
         if xn < 0 || yn < 0 || xn as usize >= self.sirka || yn as usize >= self.vyska {
             return false;
         }
@@ -138,6 +146,6 @@ impl Geometria {
             return false;
         }
         let (cn, cc) = (self.ctb(xn, yn), self.ctb(xc, yc));
-        adresa_rezu[cn] == adresa_rezu[cc] && self.dlazdica_rs[cn] == self.dlazdica_rs[cc]
+        adresa_rezu[cn - posun] == adresa_rezu[cc - posun] && self.dlazdica_rs[cn] == self.dlazdica_rs[cc]
     }
 }

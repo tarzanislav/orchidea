@@ -85,9 +85,30 @@ pub struct Pas {
     pub rezim_y: Vec<u8>,
     pub pcm: Vec<bool>,
     pub pohyb: Vec<PohybPu>,
+    /// údaje CTB riadkov `ctb0 … rb − 1` (`ctb0` = `ra − 1` s okrajom): SliceAddrRs (u32::MAX = ešte
+    /// nedekódovaný), index rezu a parametre SAO; index CTB (raster) i je `i − ctb_i0()`
+    pub ctb0: usize,
+    pub sirka_ctb: usize,
+    pub adresa_rezu: Vec<u32>,
+    pub ctb_rez: Vec<u16>,
+    pub sao: Vec<SaoCtb>,
+    /// pohyb pre TMVP riadkov CTB pásu (mriežka 16 × 16)
+    pub kol: PoleKol,
 }
 
 impl Pas {
+    /// Index údajov CTB (raster `rs`) v poliach pásu.
+    #[inline(always)]
+    pub fn ctb_i(&self, rs: usize) -> usize {
+        rs - self.ctb_i0()
+    }
+
+    /// Raster index prvého uloženého CTB.
+    #[inline(always)]
+    pub fn ctb_i0(&self) -> usize {
+        self.ctb0 * self.sirka_ctb
+    }
+
     /// Prázdny pás (pamäť sa pridelí v [`Pas::priprav`]).
     fn prazdny(g: &Geometria) -> Pas {
         let mut mapy = MapyFiltra::nove(0, 0);
@@ -102,6 +123,12 @@ impl Pas {
             rezim_y: Vec::new(),
             pcm: Vec::new(),
             pohyb: Vec::new(),
+            ctb0: 0,
+            sirka_ctb: g.sirka_ctb,
+            adresa_rezu: Vec::new(),
+            ctb_rez: Vec::new(),
+            sao: Vec::new(),
+            kol: PoleKol { sirka16: 0, vyska16: 0, y16_0: 0, bloky: Vec::new(), poc: 0 },
         }
     }
 
@@ -140,6 +167,19 @@ impl Pas {
         self.rezim_y.resize(n, 1);
         self.pcm.resize(n, false);
         self.pohyb.resize(n, PohybPu::ZIADNY);
+        (self.ctb0, self.sirka_ctb) = (ra.saturating_sub(1), g.sirka_ctb);
+        let n_ctb = g.sirka_ctb * (rb - self.ctb0);
+        self.adresa_rezu.clear();
+        self.adresa_rezu.resize(n_ctb, u32::MAX);
+        self.ctb_rez.clear();
+        self.ctb_rez.resize(n_ctb, 0);
+        self.sao.clear();
+        self.sao.resize(n_ctb, SaoCtb::default());
+        let k = &mut self.kol;
+        (k.sirka16, k.vyska16) = (g.sirka.div_ceil(16), g.vyska.div_ceil(16));
+        k.y16_0 = ra * ctb / 16;
+        k.bloky.clear();
+        k.bloky.resize(k.sirka16 * ((rb * ctb).div_ceil(16).min(k.vyska16) - k.y16_0), PohybKol::default());
     }
 
     /// Okraj pásu (riadky nad `ra`·CTB) skopíruje zo spodku pásu `horny` (riadok CTB `ra` − 1) – vzorky ešte pred
@@ -165,6 +205,12 @@ impl Pas {
         self.rezim_y[..n].copy_from_slice(&horny.rezim_y[z..z + n]);
         self.pcm[..n].copy_from_slice(&horny.pcm[z..z + n]);
         self.pohyb[..n].copy_from_slice(&horny.pohyb[z..z + n]);
+        // údaje CTB riadka nad (okraj = prvý uložený riadok CTB)
+        let s = self.sirka_ctb;
+        let z = horny.ctb_i(self.ctb0 * s);
+        self.adresa_rezu[..s].copy_from_slice(&horny.adresa_rezu[z..z + s]);
+        self.ctb_rez[..s].copy_from_slice(&horny.ctb_rez[z..z + s]);
+        self.sao[..s].copy_from_slice(&horny.sao[z..z + s]);
     }
 }
 
@@ -174,10 +220,9 @@ pub struct StavObrazu {
     /// pás, ktorý sa práve dekóduje (riadok CTB, pri dlaždiciach celý obraz)
     pub pas: Pas,
     pub info: InfoObrazu,
+    /// parametre SAO všetkých CTB (zbierajú sa z pásov pri odblokovaní riadka)
     pub sao: Vec<SaoCtb>,
-    /// SliceAddrRs každého CTB (u32::MAX = ešte nedekódovaný)
-    pub adresa_rezu: Vec<u32>,
-    pub kol: PoleKol,
+    pub poc: i32,
     /// kontexty uložené po 2. CTB riadka (WPP) a na konci segmentu (závislé segmenty)
     pub ulozene_wpp: Option<Kontexty>,
     pub ulozene_ds: Option<Kontexty>,
@@ -207,10 +252,9 @@ impl StavObrazu {
     /// sa rozmery líšia (treba nový stav).
     pub fn obnov(&mut self, g: &Geometria, poc: i32) -> bool {
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
-        if self.info.sirka != g.sirka || self.info.vyska != g.vyska || self.adresa_rezu.len() != n_ctb {
+        if self.info.sirka != g.sirka || self.info.vyska != g.vyska || self.sao.len() != n_ctb {
             return false;
         }
-        self.adresa_rezu.fill(u32::MAX);
         self.sao.fill(SaoCtb::default());
         self.info.log2_ctb = g.log2_ctb;
         self.info.sirka_ctb = g.sirka_ctb;
@@ -218,12 +262,7 @@ impl StavObrazu {
         self.info.ctb_dlazdica.clone_from(&g.dlazdica_rs);
         self.info.ctb_ts.clone_from(&g.rs_na_ts);
         self.info.rezy.clear();
-        let (s16, v16) = (g.sirka.div_ceil(16), g.vyska.div_ceil(16));
-        self.kol.sirka16 = s16;
-        self.kol.vyska16 = v16;
-        self.kol.poc = poc;
-        self.kol.bloky.clear();
-        self.kol.bloky.resize(s16 * v16, PohybKol::default());
+        self.poc = poc;
         self.ulozene_wpp = None;
         self.ulozene_ds = None;
         self.qp_posledny = 26;
@@ -240,7 +279,6 @@ impl StavObrazu {
     }
 
     pub fn novy(g: &Geometria, poc: i32) -> StavObrazu {
-        let (s16, v16) = (g.sirka.div_ceil(16), g.vyska.div_ceil(16));
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
         StavObrazu {
             pas: Pas::prazdny(g),
@@ -257,8 +295,7 @@ impl StavObrazu {
                 ..Default::default()
             },
             sao: vec![SaoCtb::default(); n_ctb],
-            adresa_rezu: vec![u32::MAX; n_ctb],
-            kol: PoleKol { sirka16: s16, vyska16: v16, bloky: vec![PohybKol::default(); s16 * v16], poc },
+            poc,
             ulozene_wpp: None,
             ulozene_ds: None,
             qp_posledny: 26,
@@ -282,6 +319,7 @@ impl StavObrazu {
         (self.po_riadkoch, self.hlbky) = (po_riadkoch, hlbky);
         let rb = if po_riadkoch { 1 } else { self.info.vyska_ctb };
         self.pas.priprav(&self.geometria, 0, rb, hlbky);
+        self.pas.kol.poc = self.poc;
     }
 
     /// Pás s riadkom CTB `r` (aktuálny alebo hotový; po chybe v toku nemusí byť).
@@ -297,6 +335,7 @@ impl StavObrazu {
         }
         let mut novy = self.zasoba.pop().unwrap_or_else(|| Pas::prazdny(&self.geometria));
         novy.priprav(&self.geometria, r, r + 1, self.hlbky);
+        novy.kol.poc = self.poc;
         let stary = std::mem::replace(&mut self.pas, novy);
         let ra = stary.ra;
         self.hotove[ra] = Some(stary);
@@ -333,7 +372,9 @@ impl StavObrazu {
         let n = n.min(vyska_ctb);
         while self.pohyb_zverejnenych < n {
             let _m = etapy::meraj(Etapa::Zverejnenie);
-            ciel.kol.zverejni_z(self.pohyb_zverejnenych, &self.kol);
+            if let Some(p) = self.pas_riadka(self.pohyb_zverejnenych) {
+                ciel.kol.zverejni_z(self.pohyb_zverejnenych, &p.kol);
+            }
             self.pohyb_zverejnenych += 1;
         }
         // Odblokovanie po úsekoch posunutých o 4 riadky hore: úsek u sú riadky u·CTB − 4 … (u + 1)·CTB − 5 (prvý
@@ -354,6 +395,11 @@ impl StavObrazu {
                 self.hotove.get_mut(u).and_then(Option::as_mut)
             };
             if let Some(p) = pas {
+                // údaje CTB riadka u pre filtre (rez CTB, SAO)
+                let s = self.info.sirka_ctb;
+                let (z, d) = (p.ctb_i(u * s), u * s);
+                self.info.ctb_rez[d..d + s].copy_from_slice(&p.ctb_rez[z..z + s]);
+                self.sao[d..d + s].copy_from_slice(&p.sao[z..z + s]);
                 odblokovanie::odblokuj_pas(&mut p.obraz, &p.mapy, &self.info, y0, y1);
             }
             self.odblokovanych += 1;
@@ -634,7 +680,7 @@ impl<'a> DekoderRezu<'a> {
                 }
             }
         };
-        let poc = s.kol.poc;
+        let poc = s.poc;
         let bez_spatnej = refs.poc.iter().flatten().all(|&p| p <= poc);
         DekoderRezu {
             c: Cabac::novy(data, h.dlzka_rbsp),
@@ -681,13 +727,15 @@ impl<'a> DekoderRezu<'a> {
 
     #[inline]
     fn dostupny(&self, xc: i32, yc: i32, xn: i32, yn: i32) -> bool {
-        self.g.dostupny(&self.s.adresa_rezu, xc, yc, xn, yn)
+        self.g.dostupny((&self.s.pas.adresa_rezu, self.s.pas.ctb_i0()), xc, yc, xn, yn)
     }
 
     /// Inicializácia kontextov na začiatku podprúdu (9.3.1, 9.3.2.?): dlaždica, riadok WPP, závislý segment.
     fn kontexty_podprudu(&mut self, rs: usize, prvy_v_segmente: bool) {
         // aktuálny CTB patrí rezu už pri určovaní dostupnosti horného pravého CTB
-        self.s.adresa_rezu[rs] = self.h.adresa_rezu;
+        self.s.na_riadok(rs / self.g.sirka_ctb);
+        let i = self.s.pas.ctb_i(rs);
+        self.s.pas.adresa_rezu[i] = self.h.adresa_rezu;
         let (x, y) = (rs % self.g.sirka_ctb, rs / self.g.sirka_ctb);
         let ctb = 1i32 << self.g.log2_ctb;
         let (x0, y0) = ((x as i32) << self.g.log2_ctb, (y as i32) << self.g.log2_ctb);
@@ -726,12 +774,13 @@ impl<'a> DekoderRezu<'a> {
         }
         loop {
             let rs = g.ts_na_rs[ts] as usize;
-            self.s.adresa_rezu[rs] = self.h.adresa_rezu;
-            self.s.info.ctb_rez[rs] = self.rez_index;
             let (cx, cy) = (rs % g.sirka_ctb, rs / g.sirka_ctb);
             self.s.na_riadok(cy);
+            let i = self.s.pas.ctb_i(rs);
+            self.s.pas.adresa_rezu[i] = self.h.adresa_rezu;
+            self.s.pas.ctb_rez[i] = self.rez_index;
             self.ctu(cx << g.log2_ctb, cy << g.log2_ctb, rs)
-                .map_err(|e| chyba(format!("CTB ({cx}, {cy}), POC {}: {e}", self.s.kol.poc)))?;
+                .map_err(|e| chyba(format!("CTB ({cx}, {cy}), POC {}: {e}", self.s.poc)))?;
             let koniec = self.c.ukoncenie();
             if self.pps.wpp {
                 let od = cx - g.zaciatok_stlpca(cx);
@@ -765,7 +814,7 @@ impl<'a> DekoderRezu<'a> {
                 if self.c.ukoncenie() != 1 {
                     return Err(chyba(format!(
                         "end_of_subset_one_bit = 0 po CTB ({cx}, {cy}), POC {}",
-                        self.s.kol.poc
+                        self.s.poc
                     )));
                 }
                 let b = self.c.bajt_po_ukonceni();
@@ -777,7 +826,7 @@ impl<'a> DekoderRezu<'a> {
                     self.nesedi.push(
                         chyba(format!(
                             "vstupný bod podprúdu {} nesedí: {ocak} ≠ {b} (CTB {cx}, {cy}, POC {})",
-                            self.podprud, self.s.kol.poc
+                            self.podprud, self.s.poc
                         ))
                         .to_string(),
                     );
@@ -811,7 +860,8 @@ impl<'a> DekoderRezu<'a> {
             }
         }
         if let Some(z) = zlucit {
-            self.s.sao[rs] = self.s.sao[z];
+            let (i, j) = (self.s.pas.ctb_i(rs), self.s.pas.ctb_i(z));
+            self.s.pas.sao[i] = self.s.pas.sao[j];
             return;
         }
         let mut p = SaoCtb::default();
@@ -860,7 +910,8 @@ impl<'a> DekoderRezu<'a> {
                 p.posuny[c] = [abs[0], abs[1], -abs[2], -abs[3]];
             }
         }
-        self.s.sao[rs] = p;
+        let i = self.s.pas.ctb_i(rs);
+        self.s.pas.sao[i] = p;
     }
 
     fn ctu(&mut self, x0: usize, y0: usize, rs: usize) -> Vysledok<()> {
@@ -1275,7 +1326,7 @@ impl<'a> DekoderRezu<'a> {
         // odvodenie pohybu
         let pohyb = {
             let g = self.g;
-            let adresy = &self.s.adresa_rezu;
+            let adresy = (&self.s.pas.adresa_rezu[..], self.s.pas.ctb_i0());
             let dostupny = |xc: i32, yc: i32, xn: i32, yn: i32| g.dostupny(adresy, xc, yc, xn, yn);
             let ok = Okolie {
                 mapa: &self.s.pas.pohyb,
@@ -1285,7 +1336,7 @@ impl<'a> DekoderRezu<'a> {
                 sirka: g.sirka as i32,
                 vyska: g.vyska as i32,
                 log2_ctb: g.log2_ctb,
-                poc: self.s.kol.poc,
+                poc: self.s.poc,
                 ref_poc: [&self.refs.poc[0], &self.refs.poc[1]],
                 ref_lt: [&self.refs.lt[0], &self.refs.lt[1]],
                 kol: if self.h.tmvp { self.kol } else { None },
@@ -1374,10 +1425,10 @@ impl<'a> DekoderRezu<'a> {
             ],
             pred: [p.pred(0), p.pred(1)],
         };
-        let s16 = self.s.kol.sirka16;
+        let (s16, y16_0) = (self.s.pas.kol.sirka16, self.s.pas.kol.y16_0);
         for by in (y.div_ceil(16) * 16..y + h).step_by(16) {
             for bx in (x.div_ceil(16) * 16..x + w).step_by(16) {
-                self.s.kol.bloky[(by >> 4) * s16 + (bx >> 4)] = kol;
+                self.s.pas.kol.bloky[((by >> 4) - y16_0) * s16 + (bx >> 4)] = kol;
             }
         }
     }
@@ -1464,7 +1515,8 @@ impl<'a> DekoderRezu<'a> {
         {
             return false;
         }
-        if self.s.adresa_rezu[cn] != self.s.adresa_rezu[cc] && !self.h.filter_cez_rezy {
+        let p = &self.s.pas;
+        if p.adresa_rezu[p.ctb_i(cn)] != p.adresa_rezu[p.ctb_i(cc)] && !self.h.filter_cez_rezy {
             return false;
         }
         true
