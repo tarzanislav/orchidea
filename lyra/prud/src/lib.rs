@@ -12,7 +12,9 @@
 //!   pozície, súvislé čítanie pokračuje tým istým spojením, prerušené spojenie sa obnoví od posledného bajtu,
 //!   zmena súboru na serveri sa rozpozná (`If-Range`, dĺžka), vypršaná podpísaná adresa sa dá vymeniť za novú
 //!   bez nového otvorenia súboru ([`rozsah::Ovladanie::vymen`]).
-//! - [`http`] – otvárač požiadaviek cez vlastné HTTP/1.1 a TLS 1.3 (`orchidea-siet`).
+//! - [`http`] – klient a otvárač požiadaviek cez vlastné HTTP/1.1 a TLS 1.3 (`orchidea-siet`).
+//! - [`hls`] – **HLS na požiadanie s posunom** (plán S3 `remux`, `audio_transcode`): hlavný a mediálny zoznam,
+//!   inicializácia a segmenty fMP4 alebo MPEG-TS do živého zdroja, rastúci zoznam, posun za vygenerovaný úsek.
 //! - [`vlakno`] – **kontajner vo vlákne**: čítačka kontajnera beží vo vlastnom vlákne a plní ohraničenú frontu
 //!   paketov; jadro r5 z nej berie bez čakania (prázdna fronta = [`orchidea_media::Kontajner::caka_na_udaje`]).
 //!   Slučka KLÍČA tak nikdy nečaká na sieť.
@@ -21,12 +23,14 @@
 //! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
 //! Chlad: žiadne čakanie naprázdno – vlákno spí, keď je fronta plná, a zobudí sa, až keď klesne pod 3/4.
 
+pub mod hls;
 pub mod http;
 pub mod rozpocet;
 pub mod rozsah;
 pub mod vlakno;
 
-pub use http::OtvaracHttp;
+pub use hls::{KontajnerHls, PosunMimo, Stahovac, VolbyHls};
+pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
 pub use rozsah::{
     OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu, Statistika, VolbyRozsahu, ZdrojRozsahu,

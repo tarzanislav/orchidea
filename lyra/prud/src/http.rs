@@ -1,50 +1,29 @@
-//! **Otvárač požiadaviek HTTP** pre [`crate::rozsah::ZdrojRozsahu`]: vlastné HTTP/1.1 a pri `https://` TLS 1.3 s
-//! overením servera (`orchidea-siet`). Každá požiadavka je jedno spojenie (súvislé čítanie ho drží celé – nová
-//! požiadavka len pri skoku), presmerovania 301, 302, 303, 307 a 308 sa nasledujú (najviac 5).
+//! **Klient HTTP** pre prehrávanie zo siete: vlastné HTTP/1.1 a pri `https://` TLS 1.3 s overením servera
+//! (`orchidea-siet`). Každá požiadavka je jedno spojenie (súvislé čítanie ho drží celé – nová požiadavka len pri
+//! skoku), presmerovania 301, 302, 303, 307 a 308 sa nasledujú (najviac 5).
 //!
-//! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ukazuje len, či je spojenie
-//! zabezpečené.
+//! - [`OtvaracHttp`] – požiadavky od pozície na jeden súbor pre [`crate::rozsah::ZdrojRozsahu`],
+//! - [`KlientHttp`] – celé zdroje (zoznamy a segmenty HLS) pre [`crate::hls`].
+//!
+//! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
+use std::io::{BufReader, Read};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orchidea_jadro::{Chyba, Vysledok};
-use orchidea_siet::http::{self, Url};
+use orchidea_siet::http::{self, Prud, Url};
 use orchidea_siet::tls::Overovac;
 
-use crate::rozsah::{OdpovedRozsahu, Otvarac, rozober_rozsah};
+use crate::hls::Stahovac;
+use crate::rozsah::{OdpovedRozsahu, Otvarac, odmietnuta, rozober_rozsah};
 
 /// Preklad mena servera na adresy (systém alebo vlastné DNS správcu systému).
 pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + Send>;
 
 /// Najviac nasledovaných presmerovaní.
 const NAJVIAC_PRESMEROVANI: usize = 5;
-
-/// Požiadavky `GET` s poľom `Range` na jednu adresu.
-pub struct OtvaracHttp {
-    url: Url,
-    hlavicky: Vec<(String, String)>,
-    /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
-    pub cakanie: Duration,
-    /// najdlhšia nečinnosť pri čítaní (žiadny bajt)
-    pub necinnost: Duration,
-    overenie: Option<Arc<dyn Overovac + Send + Sync>>,
-    preloz: Mutex<Prekladac>,
-}
-
-impl std::fmt::Debug for OtvaracHttp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "OtvaracHttp({}, {} polí, spojenie {:?}, nečinnosť {:?})",
-            if self.url.zabezpecene { "https" } else { "http" },
-            self.hlavicky.len(),
-            self.cakanie,
-            self.necinnost
-        )
-    }
-}
 
 /// Chyba siete bez adresy a mena servera (podpísaná adresa S3 nesmie do záznamov ani do zberača).
 fn chyba_siete(e: http::Chyba) -> Chyba {
@@ -60,31 +39,82 @@ fn chyba_siete(e: http::Chyba) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {t}"))
 }
 
-impl OtvaracHttp {
+/// Spoločné nastavenie požiadaviek: polia hlavičky, čakanie, overenie servera, preklad mien.
+pub struct KlientHttp {
+    hlavicky: Vec<(String, String)>,
+    /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
+    pub cakanie: Duration,
+    /// najdlhšia nečinnosť pri čítaní (žiadny bajt)
+    pub necinnost: Duration,
+    overenie: Option<Arc<dyn Overovac + Send + Sync>>,
+    preloz: Mutex<Prekladac>,
+}
+
+impl std::fmt::Debug for KlientHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "KlientHttp({} polí, spojenie {:?}, nečinnosť {:?}, overenie {})",
+            self.hlavicky.len(),
+            self.cakanie,
+            self.necinnost,
+            self.overenie.is_some()
+        )
+    }
+}
+
+impl KlientHttp {
     /// `overenie` – overenie servera pre `https://` (`orchidea_siet::x509::Overenie::mozilla` s časom zo siete
     /// alebo vlastná autorita domácej siete); `None` = len `http://` (`https://` skončí chybou, nikdy sa nepošle
     /// bez overenia).
-    pub fn novy(adresa: &str, overenie: Option<Arc<dyn Overovac + Send + Sync>>) -> Vysledok<OtvaracHttp> {
-        let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
-        Ok(OtvaracHttp {
-            url,
+    pub fn novy(overenie: Option<Arc<dyn Overovac + Send + Sync>>) -> KlientHttp {
+        KlientHttp {
             hlavicky: Vec::new(),
             cakanie: Duration::from_secs(10),
             necinnost: Duration::from_secs(20),
             overenie,
             preloz: Mutex::new(Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie))),
-        })
+        }
     }
 
     /// Ďalšie polia hlavičky (napr. `User-Agent`, voľby prehrávača `http-header-fields`).
-    pub fn s_hlavickami(mut self, hlavicky: Vec<(String, String)>) -> OtvaracHttp {
+    pub fn s_hlavickami(mut self, hlavicky: Vec<(String, String)>) -> KlientHttp {
         self.hlavicky = hlavicky;
         self
     }
 
     /// Iný prekladač mien.
-    pub fn s_prekladom(self, preloz: Prekladac) -> OtvaracHttp {
-        OtvaracHttp { preloz: Mutex::new(preloz), ..self }
+    pub fn s_prekladom(self, preloz: Prekladac) -> KlientHttp {
+        KlientHttp { preloz: Mutex::new(preloz), ..self }
+    }
+
+    /// Požiadavka GET s poliami navyše; presmerovania sa nasledujú.
+    fn ziadaj(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<http::Odpoved<BufReader<Prud>>> {
+        let mut polia: Vec<(&str, &str)> =
+            self.hlavicky.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        polia.extend_from_slice(navyse);
+        let n = http::Nastavenie {
+            cakanie: self.cakanie,
+            necinnost: self.necinnost,
+            presmerovani: 0,
+            overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
+        };
+        let mut url = url.clone();
+        for _ in 0..=NAJVIAC_PRESMEROVANI {
+            let spojenie = {
+                let mut p = self.preloz.lock().unwrap_or_else(|e| e.into_inner());
+                http::otvor(&url, &mut **p, &n).map_err(chyba_siete)?
+            };
+            let o = http::ziadaj(spojenie, &url, &polia).map_err(chyba_siete)?;
+            if matches!(o.hlavicka.stav, 301 | 302 | 303 | 307 | 308)
+                && let Some(kam) = o.hlavicka.pole("location")
+            {
+                url = url.spoj(kam).map_err(chyba_siete)?;
+                continue;
+            }
+            return Ok(o);
+        }
+        Err(Chyba::VstupVystup("sieť: príliš veľa presmerovaní".into()))
     }
 }
 
@@ -94,43 +124,70 @@ fn silna_znacka(h: &http::Hlavicka) -> Option<String> {
     (z.starts_with('"') && z.len() >= 2 && z.ends_with('"')).then(|| z.to_string())
 }
 
+impl Stahovac for KlientHttp {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
+        // EXT-X-BYTERANGE: (dĺžka, posun) → bajty posun až posun + dĺžka − 1
+        let rozsah = rozsah.filter(|(d, _)| *d > 0);
+        let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p + d - 1));
+        let polia: Vec<(&str, &str)> = r.as_deref().map(|r| ("Range", r)).into_iter().collect();
+        let o = self.ziadaj(&url, &polia)?;
+        match (o.hlavicka.stav, rozsah) {
+            (200, None) | (206, Some(_)) => Ok(Box::new(o.telo)),
+            // server nečíta od pozície: preskočiť začiatok a vziať len úsek
+            (200, Some((d, p))) => {
+                let mut telo = o.telo;
+                std::io::copy(&mut (&mut telo).take(p), &mut std::io::sink())
+                    .map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))?;
+                Ok(Box::new(telo.take(d)))
+            }
+            (s, _) if odmietnuta(s) => Err(Chyba::VstupVystup(format!(
+                "sieť: server adresu odmietol ({s}) – podpísaná adresa vypršala, treba nový plán"
+            ))),
+            (s, _) => Err(Chyba::VstupVystup(format!("sieť: server odpovedal {s}"))),
+        }
+    }
+}
+
+/// Požiadavky `GET` s poľom `Range` na jednu adresu.
+pub struct OtvaracHttp {
+    klient: KlientHttp,
+    url: Url,
+}
+
+impl std::fmt::Debug for OtvaracHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OtvaracHttp({}, {:?})", if self.url.zabezpecene { "https" } else { "http" }, self.klient)
+    }
+}
+
+impl OtvaracHttp {
+    /// Otvárač adresy s predvoleným klientom ([`KlientHttp::novy`]).
+    pub fn novy(adresa: &str, overenie: Option<Arc<dyn Overovac + Send + Sync>>) -> Vysledok<OtvaracHttp> {
+        OtvaracHttp::s_klientom(KlientHttp::novy(overenie), adresa)
+    }
+
+    /// Otvárač adresy s vlastným nastavením klienta.
+    pub fn s_klientom(klient: KlientHttp, adresa: &str) -> Vysledok<OtvaracHttp> {
+        Ok(OtvaracHttp { klient, url: Url::rozober(adresa.trim()).map_err(chyba_siete)? })
+    }
+}
+
 impl Otvarac for OtvaracHttp {
     fn otvor(&self, od: u64, znacka: Option<&str>) -> Vysledok<OdpovedRozsahu> {
         let rozsah = format!("bytes={od}-");
-        let mut polia: Vec<(&str, &str)> =
-            self.hlavicky.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        polia.push(("Range", &rozsah));
+        let mut polia: Vec<(&str, &str)> = vec![("Range", &rozsah)];
         if let Some(z) = znacka {
             polia.push(("If-Range", z));
         }
-        let n = http::Nastavenie {
-            cakanie: self.cakanie,
-            necinnost: self.necinnost,
-            presmerovani: 0,
-            overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
-        };
-        let mut url = self.url.clone();
-        for _ in 0..=NAJVIAC_PRESMEROVANI {
-            let spojenie = {
-                let mut p = self.preloz.lock().unwrap_or_else(|e| e.into_inner());
-                http::otvor(&url, &mut **p, &n).map_err(chyba_siete)?
-            };
-            let o = http::ziadaj(spojenie, &url, &polia).map_err(chyba_siete)?;
-            let h = &o.hlavicka;
-            if matches!(h.stav, 301 | 302 | 303 | 307 | 308)
-                && let Some(kam) = h.pole("location")
-            {
-                url = url.spoj(kam).map_err(chyba_siete)?;
-                continue;
-            }
-            return Ok(OdpovedRozsahu {
-                stav: h.stav,
-                rozsah: h.pole("content-range").and_then(rozober_rozsah),
-                dlzka_tela: h.pole("content-length").and_then(|d| d.trim().parse().ok()),
-                znacka: silna_znacka(h),
-                telo: Box::new(o.telo),
-            });
-        }
-        Err(Chyba::VstupVystup("sieť: príliš veľa presmerovaní".into()))
+        let o = self.klient.ziadaj(&self.url, &polia)?;
+        let h = &o.hlavicka;
+        Ok(OdpovedRozsahu {
+            stav: h.stav,
+            rozsah: h.pole("content-range").and_then(rozober_rozsah),
+            dlzka_tela: h.pole("content-length").and_then(|d| d.trim().parse().ok()),
+            znacka: silna_znacka(h),
+            telo: Box::new(o.telo),
+        })
     }
 }

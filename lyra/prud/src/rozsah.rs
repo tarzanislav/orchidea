@@ -199,7 +199,7 @@ impl std::fmt::Debug for ZdrojRozsahu {
 }
 
 /// Server odmietol adresu (podpis vypršal alebo neplatí).
-fn odmietnuta(stav: u16) -> bool {
+pub(crate) fn odmietnuta(stav: u16) -> bool {
     matches!(stav, 401 | 403 | 410)
 }
 

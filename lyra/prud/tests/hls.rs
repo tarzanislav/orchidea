@@ -1,0 +1,257 @@
+//! HLS na požiadanie (S3 `remux`): fMP4 z malého zapisovača MP4 balíka `orchidea-media` rozdelený na `init.mp4`
+//! a segmenty po 1 s, server v pamäti. Pakety sa musia zhodovať so súborom, posun ide na segment s cieľom,
+//! rastúci zoznam (EVENT) a posun za vygenerovaný úsek (S3 `seek`).
+
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lyra_prud::{KontajnerHls, Otvaranie, Stahovac, VolbyHls, VolbyVlakna, hls};
+use orchidea_jadro::{Chyba, Vysledok};
+use orchidea_media::kontajner::{self, Kontajner, Posun};
+use orchidea_media::{Limity, Paket, PametovyZdroj};
+
+#[path = "../../../media/tests/spolocne/mp4.rs"]
+mod mp4;
+
+const ZAKLAD: &str = "https://s3.test/hls/7/";
+const SEGMENTOV: usize = 8;
+
+/// fMP4: 40 fragmentov po 5 vzoriek (0,2 s); segment = 5 fragmentov = 1 s. Vráti (celý súbor, init, segmenty).
+fn fmp4() -> (Vec<u8>, Vec<u8>, Vec<Vec<u8>>) {
+    let d = mp4::fragmentovany_s(40, 300);
+    let mut krabice = Vec::new();
+    let mut i = 0;
+    while i + 8 <= d.len() {
+        let n = u32::from_be_bytes(d[i..i + 4].try_into().unwrap()) as usize;
+        krabice.push((d[i + 4..i + 8].to_vec(), i..i + n));
+        i += n;
+    }
+    assert_eq!(i, d.len());
+    assert_eq!(&krabice[0].0, b"ftyp");
+    assert_eq!(&krabice[1].0, b"moov");
+    let init = d[..krabice[1].1.end].to_vec();
+    let fragmenty: Vec<&[u8]> = krabice[2..].chunks(2).map(|p| &d[p[0].1.start..p[1].1.end]).collect();
+    assert_eq!(fragmenty.len(), 40);
+    let segmenty = fragmenty.chunks(5).map(|f| f.concat()).collect();
+    (d, init, segmenty)
+}
+
+/// Mediálny zoznam s prvými `n` segmentmi.
+fn index(n: usize, koniec: bool, typ: &str) -> String {
+    let mut t = format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-PLAYLIST-TYPE:{typ}\n");
+    t.push_str("#EXT-X-MAP:URI=\"init.mp4\"\n");
+    for k in 0..n {
+        t.push_str(&format!("#EXTINF:1.000,\nseg_{k:05}.m4s\n"));
+    }
+    if koniec {
+        t.push_str("#EXT-X-ENDLIST\n");
+    }
+    t
+}
+
+/// Server v pamäti: súbory podľa adresy bez otázky; voliteľne vyžaduje podpis v otázke.
+struct Server {
+    subory: Mutex<HashMap<String, Vec<u8>>>,
+    poziadavky: Mutex<Vec<String>>,
+    podpis: Option<String>,
+}
+
+impl Server {
+    fn novy(podpis: Option<&str>, n: usize, koniec: bool, typ: &str) -> Arc<Server> {
+        let (_, init, segmenty) = fmp4();
+        let mut m = HashMap::new();
+        m.insert(format!("{ZAKLAD}master.m3u8"), {
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS=\"avc1.640028\",RESOLUTION=320x240\nindex.m3u8\n"
+                .to_vec()
+        });
+        m.insert(format!("{ZAKLAD}index.m3u8"), index(n, koniec, typ).into_bytes());
+        m.insert(format!("{ZAKLAD}init.mp4"), init);
+        for (k, s) in segmenty.into_iter().enumerate() {
+            m.insert(format!("{ZAKLAD}seg_{k:05}.m4s"), s);
+        }
+        Arc::new(Server {
+            subory: Mutex::new(m),
+            poziadavky: Mutex::new(Vec::new()),
+            podpis: podpis.map(Into::into),
+        })
+    }
+
+    fn zoznam(&self, n: usize, koniec: bool) {
+        self.subory
+            .lock()
+            .unwrap()
+            .insert(format!("{ZAKLAD}index.m3u8"), index(n, koniec, "EVENT").into_bytes());
+    }
+
+    fn pocet(&self, co: &str) -> usize {
+        self.poziadavky.lock().unwrap().iter().filter(|p| p.contains(co)).count()
+    }
+}
+
+impl Stahovac for Server {
+    fn stiahni(&self, adresa: &str, rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.poziadavky.lock().unwrap().push(adresa.to_string());
+        let (cesta, otazka) = adresa.split_once('?').map_or((adresa, None), |(c, q)| (c, Some(q)));
+        if let Some(p) = &self.podpis
+            && otazka != Some(p.as_str())
+        {
+            return Err(Chyba::VstupVystup("sieť: server adresu odmietol (403)".into()));
+        }
+        let d = self.subory.lock().unwrap().get(cesta).cloned();
+        let d = d.ok_or_else(|| Chyba::VstupVystup("sieť: server odpovedal 404".into()))?;
+        let d = match rozsah {
+            Some((n, od)) => d[od as usize..(od + n) as usize].to_vec(),
+            None => d,
+        };
+        Ok(Box::new(Cursor::new(d)))
+    }
+}
+
+fn zo_suboru() -> Vec<Paket> {
+    let (d, _, _) = fmp4();
+    let mut k = kontajner::otvor(PametovyZdroj::novy(d), Limity::default()).unwrap();
+    std::iter::from_fn(|| k.dalsi_paket().unwrap()).collect()
+}
+
+/// Pakety do konca; pri čakaní (rastúci zoznam) krátko spí.
+fn vsetky(k: &mut dyn Kontajner) -> Vec<Paket> {
+    let mut v = Vec::new();
+    let zaciatok = Instant::now();
+    loop {
+        match k.dalsi_paket().unwrap() {
+            Some(p) => v.push(p),
+            None if k.caka_na_udaje() => {
+                assert!(zaciatok.elapsed() < Duration::from_secs(60), "zaseklo sa");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None => return v,
+        }
+    }
+}
+
+/// Čas zobrazenia, čas dekódovania, kľúčový, dĺžka a prvý bajt paketu.
+type Obsah = (Option<i64>, Option<i64>, bool, usize, u8);
+
+/// Obsah paketu bez polohy v prúde a príznaku prerušenia (po posune iné).
+fn obsah(v: &[Paket]) -> Vec<Obsah> {
+    v.iter().map(|p| (p.pts, p.dts, p.klucovy, p.data.len(), p.data[0])).collect()
+}
+
+fn otvor(s: &Arc<Server>, adresa: &str, volby: VolbyHls) -> KontajnerHls {
+    hls::otvor(s.clone(), adresa, volby).unwrap()
+}
+
+#[test]
+fn vod_cez_hlavny_zoznam_ako_subor() {
+    let s = Server::novy(None, SEGMENTOV, true, "VOD");
+    let mut k = otvor(&s, &format!("{ZAKLAD}master.m3u8"), VolbyHls::default());
+    let ocakavane = zo_suboru();
+    assert_eq!(ocakavane.len(), 200);
+    assert_eq!(k.stopy().len(), 1);
+    assert_eq!(k.trvanie_ns(), Some(8_000_000_000));
+    let v = vsetky(&mut k);
+    // init + segmenty za sebou = ten istý súbor: pakety zhodné aj s polohou
+    assert_eq!(v, ocakavane);
+    assert_eq!(s.pocet("init.mp4"), 1);
+    assert_eq!(s.pocet(".m4s"), SEGMENTOV);
+}
+
+#[test]
+fn posun_zacne_segmentom_s_cielom() {
+    let s = Server::novy(None, SEGMENTOV, true, "VOD");
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), VolbyHls::default());
+    let subor = zo_suboru();
+    for (ciel, segment) in [(5_300_000_000i64, 5usize), (0, 0), (7_999_000_000, 7), (2_000_000_000, 2)] {
+        let t = k.posun(ciel, Posun::Presny).unwrap();
+        assert_eq!(t, segment as i64 * 1_000_000_000, "posun na {ciel}");
+        let v = vsetky(&mut k);
+        assert_eq!(obsah(&v), obsah(&subor[segment * 25..]), "pakety po posune na {ciel}");
+        assert!(v[0].klucovy && v[0].prerusenie);
+    }
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
+fn rastuci_zoznam_vo_vlakne() {
+    let s = Server::novy(None, 2, false, "EVENT");
+    let rast = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            for n in 3..=SEGMENTOV {
+                std::thread::sleep(Duration::from_millis(150));
+                s.zoznam(n, n == SEGMENTOV);
+            }
+        })
+    };
+    let (st, a) = (s.clone(), format!("{ZAKLAD}index.m3u8"));
+    let mut k = Otvaranie::spusti(
+        move || Ok(Box::new(hls::otvor(st, &a, VolbyHls::default())?) as Box<dyn Kontajner>),
+        VolbyVlakna::default(),
+    )
+    .unwrap()
+    .cakaj(Duration::from_secs(30))
+    .unwrap();
+    // trvanie rastúceho zoznamu nevedno, kým nemá koniec
+    assert_eq!(k.trvanie_ns(), None);
+    let v = vsetky(&mut k);
+    rast.join().unwrap();
+    assert_eq!(v, zo_suboru());
+    assert!(s.pocet("index.m3u8") >= 3, "zoznam sa načítaval znova");
+}
+
+#[test]
+fn posun_za_vygenerovany_usek() {
+    let s = Server::novy(None, 2, false, "EVENT");
+    let ziadane = Arc::new(AtomicUsize::new(0));
+    let (s2, z2) = (s.clone(), ziadane.clone());
+    let volby = VolbyHls {
+        posun_mimo: Some(Arc::new(move |ms: i64| {
+            z2.store(ms as usize, Ordering::Release);
+            s2.zoznam(SEGMENTOV, true);
+            Ok(())
+        })),
+        trvanie_ns: Some(8_000_000_000),
+        ..VolbyHls::default()
+    };
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), volby);
+    assert_eq!(k.trvanie_ns(), Some(8_000_000_000), "trvanie z plánu");
+    assert_eq!(k.posun(6_500_000_000, Posun::Presny).unwrap(), 6_000_000_000);
+    assert_eq!(ziadane.load(Ordering::Acquire), 6500);
+    let v = vsetky(&mut k);
+    assert_eq!(obsah(&v), obsah(&zo_suboru()[150..]));
+}
+
+#[test]
+fn podpis_sa_doplni_adresam_bez_otazky() {
+    let s = Server::novy(Some("sig=abc&exp=9"), SEGMENTOV, true, "VOD");
+    let a = format!("{ZAKLAD}master.m3u8?sig=abc&exp=9");
+    // bez doplnenia server odmietne už mediálny zoznam
+    assert!(hls::otvor(s.clone(), &a, VolbyHls::default()).is_err());
+    let mut k = otvor(&s, &a, VolbyHls { doplnit_otazku: true, ..VolbyHls::default() });
+    assert_eq!(vsetky(&mut k).len(), 200);
+}
+
+#[test]
+fn sifrovane_segmenty_su_chyba() {
+    let s = Server::novy(None, SEGMENTOV, true, "VOD");
+    let t = index(SEGMENTOV, true, "VOD")
+        .replace("#EXT-X-MAP", "#EXT-X-KEY:METHOD=AES-128,URI=\"kluc\"\n#EXT-X-MAP");
+    s.subory.lock().unwrap().insert(format!("{ZAKLAD}index.m3u8"), t.into_bytes());
+    let e = hls::otvor(s.clone(), &format!("{ZAKLAD}index.m3u8"), VolbyHls::default()).unwrap_err();
+    assert!(e.to_string().contains("šifrované"), "{e}");
+}
+
+#[test]
+fn ziadna_adresa_vo_vypise() {
+    let s = Server::novy(Some("sig=tajny"), SEGMENTOV, true, "VOD");
+    let k = otvor(
+        &s,
+        &format!("{ZAKLAD}index.m3u8?sig=tajny"),
+        VolbyHls { doplnit_otazku: true, ..VolbyHls::default() },
+    );
+    let t = format!("{k:?}");
+    assert!(!t.contains("s3.test") && !t.contains("tajny") && !t.contains("seg_"), "{t}");
+}
