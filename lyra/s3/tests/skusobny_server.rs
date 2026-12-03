@@ -1,0 +1,783 @@
+//! Klient S3 proti **vlastnému skúšobnému serveru** – malý server HTTP/1.1 napísaný tu (len `std::net`), ktorý
+//! odpovedá pevnými odpoveďami JSON podľa popisu rozhrania: stav, párovanie (dvakrát „čaká“, potom schválené;
+//! prepadnutý kód 410), obnova s meniacimi sa tokenmi (opätovné použitie → 401 `refresh_token_reused`),
+//! 401 → obnova → zopakovanie, profil schopností, plán (priamy prúd s rozsahmi 206 a HLS remux so zoznamami,
+//! inicializáciou a úsekom), priebeh, domov s neznámym blokom (kúsky „chunked“), knižnica s kurzorom, detail,
+//! deti, prúd udalostí rozdelený medzi čítania a chyba podľa RFC 9457. Skutočný server sa v CI nikdy nevolá.
+//!
+//! WebAssembly nemá zásuvky ani vlákna – tam sa tieto skúšky nezostavia (čisté časti skúša `src`).
+#![cfg(not(target_family = "wasm"))]
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use lyra_s3::{
+    Chyba, DruhBloku, FilterPoloziek, Klient, MetodaPrehravania, PametTokenov, PlanZiadost, Priebeh,
+    Schopnosti, StavParovania, Tokeny, UdalostPriebehu, UlozenieTokenov,
+};
+use orchidea_media::json::{self, Json};
+use orchidea_siet::http::{self, Metoda};
+
+// ------------------------------------------------------------------------------------- skúšobný server
+
+#[derive(Debug, Default)]
+struct Ziadost {
+    metoda: String,
+    cesta: String,
+    otazka: String,
+    polia: Vec<(String, String)>,
+    telo: Vec<u8>,
+}
+
+impl Ziadost {
+    fn pole(&self, k: &str) -> Option<&str> {
+        self.polia.iter().find(|(m, _)| m.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+    }
+
+    fn json(&self) -> Json {
+        json::rozober(&self.telo).unwrap_or(Json::Null)
+    }
+
+    fn text(&self, k: &str) -> String {
+        self.json().kluc(k).and_then(Json::text).unwrap_or_default()
+    }
+
+    fn parameter(&self, k: &str) -> Option<&str> {
+        self.otazka.split('&').find_map(|c| c.strip_prefix(k)?.strip_prefix('='))
+    }
+}
+
+/// Stav servera – tokeny a čo prišlo (skúšky to overia).
+#[derive(Debug, Default)]
+struct Stav {
+    /// „METÓDA cesta?otázka“ v poradí príchodu
+    log: Vec<String>,
+    /// hodnoty `Authorization` požiadaviek rozhrania
+    autorizacie: Vec<String>,
+    pristupovy: String,
+    obnovovaci: String,
+    /// obnovovacie tokeny, ktoré už boli použité
+    pouzite: Vec<String>,
+    /// každý obnovovací token, ktorý prišiel (klient nesmie poslať ten istý dvakrát)
+    prijate_obnovovacie: Vec<String>,
+    odhlasene: bool,
+    cislo: u32,
+    otazok_parovania: usize,
+    schopnosti: Option<(String, String)>,
+    priebeh: Vec<Json>,
+    last_event_id: Option<String>,
+}
+
+impl Stav {
+    fn nove_tokeny(&mut self, s_pouzivatelom: bool) -> String {
+        self.cislo += 1;
+        self.pristupovy = format!("A{}", self.cislo);
+        self.obnovovaci = format!("R{}", self.cislo);
+        let pouzivatel = if s_pouzivatelom {
+            r#","user":{"id":"u1","display_name":"Obyvacka","language":"sk","role":"user","disabled":false}"#
+        } else {
+            ""
+        };
+        format!(
+            r#"{{"access_token":"{}","expires_in":900,"refresh_token":"{}","device_id":"zar-7","token_type":"Bearer"{pouzivatel}}}"#,
+            self.pristupovy, self.obnovovaci
+        )
+    }
+}
+
+struct Server {
+    adresa: String,
+    stav: Arc<Mutex<Stav>>,
+}
+
+impl Server {
+    fn stav(&self) -> std::sync::MutexGuard<'_, Stav> {
+        self.stav.lock().unwrap()
+    }
+}
+
+fn spusti() -> Server {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let stav =
+        Arc::new(Mutex::new(Stav { pristupovy: "A0".into(), obnovovaci: "R0".into(), ..Stav::default() }));
+    let s = stav.clone();
+    thread::spawn(move || {
+        for spojenie in l.incoming() {
+            let Ok(spojenie) = spojenie else { continue };
+            let stav = s.clone();
+            thread::spawn(move || {
+                let _ = obsluz(spojenie, &stav);
+            });
+        }
+    });
+    Server { adresa: format!("http://127.0.0.1:{port}"), stav }
+}
+
+fn precitaj(s: &mut BufReader<TcpStream>) -> io::Result<Ziadost> {
+    let mut riadok = String::new();
+    s.read_line(&mut riadok)?;
+    let mut casti = riadok.split_whitespace();
+    let metoda = casti.next().unwrap_or_default().to_string();
+    let ciel = casti.next().unwrap_or_default();
+    let (cesta, otazka) = ciel.split_once('?').unwrap_or((ciel, ""));
+    let mut z = Ziadost { metoda, cesta: cesta.into(), otazka: otazka.into(), ..Ziadost::default() };
+    loop {
+        riadok.clear();
+        s.read_line(&mut riadok)?;
+        let r = riadok.trim_end();
+        if r.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = r.split_once(':') {
+            z.polia.push((k.trim().into(), v.trim().into()));
+        }
+    }
+    let dlzka: usize = z.pole("content-length").and_then(|d| d.parse().ok()).unwrap_or(0);
+    z.telo = vec![0; dlzka];
+    s.read_exact(&mut z.telo)?;
+    Ok(z)
+}
+
+fn dovod(stav: u16) -> &'static str {
+    match stav {
+        200 => "OK",
+        204 => "No Content",
+        206 => "Partial Content",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        410 => "Gone",
+        416 => "Range Not Satisfiable",
+        _ => "Iny",
+    }
+}
+
+fn odpovedz(
+    s: &mut TcpStream,
+    stav: u16,
+    typ: &str,
+    polia: &[(&str, String)],
+    telo: &[u8],
+) -> io::Result<()> {
+    let mut h = format!("HTTP/1.1 {stav} {}\r\nContent-Type: {typ}\r\nConnection: close\r\n", dovod(stav));
+    for (k, v) in polia {
+        h += &format!("{k}: {v}\r\n");
+    }
+    if !polia.iter().any(|(k, _)| *k == "Content-Length") {
+        h += &format!("Content-Length: {}\r\n", telo.len());
+    }
+    h += "\r\n";
+    s.write_all(h.as_bytes())?;
+    s.write_all(telo)
+}
+
+fn json_odpoved(s: &mut TcpStream, stav: u16, telo: &str) -> io::Result<()> {
+    odpovedz(s, stav, "application/json", &[], telo.as_bytes())
+}
+
+fn problem(s: &mut TcpStream, stav: u16, kod: &str) -> io::Result<()> {
+    let t = format!(r#"{{"type":"about:blank","status":{stav},"code":"{kod}","title":"{}"}}"#, dovod(stav));
+    odpovedz(s, stav, "application/problem+json", &[], t.as_bytes())
+}
+
+/// Obsah priameho prúdu – 1000 B so vzorom.
+fn obsah_prudu() -> Vec<u8> {
+    (0..1000u32).map(|i| (i % 251) as u8).collect()
+}
+
+const OBSAH_DOMOVA: &str = r#"{"version":"5","blocks":[
+ {"id":"b1","type":"row","title":"Pokracovat v pozerani","items":["m1","e1"]},
+ {"id":"b2","type":"hologram","items":["m1"]},
+ {"id":"b3","type":"notice","text":"Server sa aktualizuje"}],
+ "items":{"m1":{"id":"m1","kind":"movie","title":"Skusobny film","year":2025,
+                "images":{"poster":"/api/v1/images/p1?uid=u1&exp=4102444800&sig=img"},
+                "user_data":{"position_ms":60000,"progress":0.25}},
+          "e1":{"id":"e1","kind":"episode","title":"Diel 1","series_title":"Skusobny serial","season_number":1,
+                "episode_number":1}}}"#;
+
+fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
+    let mut r = BufReader::new(spojenie.try_clone()?);
+    let mut s = spojenie;
+    let z = precitaj(&mut r)?;
+    let zaznam = if z.otazka.is_empty() {
+        format!("{} {}", z.metoda, z.cesta)
+    } else {
+        format!("{} {}?{}", z.metoda, z.cesta, z.otazka)
+    };
+    stav.lock().unwrap().log.push(zaznam);
+    let Some(cesta) = z.cesta.strip_prefix("/api/v1") else { return problem(&mut s, 404, "not_found") };
+    // podpísané adresy médií – bez tokenu, s podpisom
+    if cesta.starts_with("/stream/") || (cesta.starts_with("/hls/") && z.metoda == "GET") {
+        if z.parameter("sig").is_none() {
+            return problem(&mut s, 403, "invalid_signature");
+        }
+        return medium(&mut s, &z, cesta);
+    }
+    let verejne =
+        matches!(cesta, "/health" | "/ready" | "/auth/pair/start" | "/auth/pair/poll" | "/auth/refresh");
+    if !verejne {
+        let mut st = stav.lock().unwrap();
+        let a = z.pole("authorization").unwrap_or_default().to_string();
+        st.autorizacie.push(a.clone());
+        if st.odhlasene || a != format!("Bearer {}", st.pristupovy) {
+            drop(st);
+            return problem(&mut s, 401, "token_expired");
+        }
+    }
+    if !z.telo.is_empty() && z.pole("content-type") != Some("application/json") {
+        return problem(&mut s, 415, "unsupported_media_type");
+    }
+    if cesta != "/events" && !z.pole("accept").unwrap_or_default().contains("application/json") {
+        return problem(&mut s, 406, "not_acceptable");
+    }
+    match (z.metoda.as_str(), cesta) {
+        ("GET", "/health") => json_odpoved(&mut s, 200, r#"{"status":"ok"}"#),
+        ("GET", "/ready") => json_odpoved(&mut s, 200, r#"{"status":"ready","database":"ok"}"#),
+        ("POST", "/auth/pair/start") => {
+            let kod = if z.text("device_name") == "stara" { "STARY" } else { "KOD-1" };
+            assert_eq!(z.text("platform"), "linux");
+            json_odpoved(&mut s, 200, &format!(r#"{{"code":"{kod}","expires_in":600,"interval":5}}"#))
+        }
+        ("POST", "/auth/pair/poll") => {
+            if z.text("code") != "KOD-1" {
+                return problem(&mut s, 410, "pairing_expired");
+            }
+            let mut st = stav.lock().unwrap();
+            st.otazok_parovania += 1;
+            if st.otazok_parovania <= 2 {
+                drop(st);
+                return json_odpoved(&mut s, 200, r#"{"status":"pending"}"#);
+            }
+            let t = st.nove_tokeny(true);
+            drop(st);
+            json_odpoved(&mut s, 200, &t)
+        }
+        ("POST", "/auth/refresh") => {
+            let token = z.text("refresh_token");
+            assert!(!z.text("app_version").is_empty());
+            let mut st = stav.lock().unwrap();
+            st.prijate_obnovovacie.push(token.clone());
+            if token == "R-503" {
+                drop(st);
+                return problem(&mut s, 503, "maintenance");
+            }
+            if token == "R-ZRUS" {
+                // požiadavka prišla, odpoveď sa stratí (spojenie spadne)
+                return Ok(());
+            }
+            if st.odhlasene {
+                drop(st);
+                return problem(&mut s, 401, "device_signed_out");
+            }
+            if st.pouzite.contains(&token) {
+                st.odhlasene = true;
+                drop(st);
+                return problem(&mut s, 401, "refresh_token_reused");
+            }
+            if token != st.obnovovaci {
+                drop(st);
+                return problem(&mut s, 401, "invalid_refresh_token");
+            }
+            st.pouzite.push(token);
+            let t = st.nove_tokeny(false);
+            drop(st);
+            json_odpoved(&mut s, 200, &t)
+        }
+        ("GET", "/me") => json_odpoved(&mut s, 200, r#"{"id":"u1","display_name":"Obyvacka","role":"user"}"#),
+        ("PUT", p) if p.starts_with("/devices/") && p.ends_with("/capabilities") => {
+            let telo = String::from_utf8_lossy(&z.telo).into_owned();
+            stav.lock().unwrap().schopnosti = Some((p.to_string(), telo));
+            json_odpoved(&mut s, 200, r#"{"source":"device","profile":{}}"#)
+        }
+        ("POST", "/playback/plan") => match z.text("media_item_id").as_str() {
+            "film1" => json_odpoved(
+                &mut s,
+                200,
+                r#"{"method":"direct","url":"/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc","container":"mkv",
+                   "duration_ms":3000,"resume_ms":0,"video":{"codec":"hevc","width":1920,"height":1080,"hdr":false},
+                   "audio":{"mode":"copy","output_codec":"flac","channels":2,"source_stream":1},
+                   "audio_options":[{"index":1,"playable":"direct"}],"subtitles":[],"segments":[],
+                   "next_item_id":null,"reasons":[],"download_url":"/api/v1/stream/x?dl=1&sig=abc"}"#,
+            ),
+            "film2" => json_odpoved(
+                &mut s,
+                200,
+                r#"{"method":"remux","url":"/api/v1/hls/rel1/master.m3u8?uid=u1&exp=4102444800&sig=def",
+                   "container":"mp4","duration_ms":6000,"stream_offset_ms":0,"session_id":"rel1",
+                   "audio":{"mode":"generated","output_codec":"eac3","channels":6},
+                   "segments":[{"type":"intro","start_ms":0,"end_ms":2000}],"next_item_id":"e2","buduce_pole":true}"#,
+            ),
+            _ => {
+                json_odpoved(&mut s, 200, r#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#)
+            }
+        },
+        ("PUT", "/playback/progress") => {
+            let j = z.json();
+            let stop = j.kluc("event").and_then(Json::text).as_deref() == Some("stop");
+            let poz = j.kluc("position_ms").and_then(Json::cele).unwrap_or(0);
+            stav.lock().unwrap().priebeh.push(j);
+            json_odpoved(&mut s, 200, &format!(r#"{{"watched":{stop},"position_ms":{poz}}}"#))
+        }
+        ("GET", "/home") => {
+            // kúsky „chunked“ (RFC 9112 7.1) – po 100 bajtoch
+            let mut telo = Vec::new();
+            for k in OBSAH_DOMOVA.as_bytes().chunks(100) {
+                telo.extend_from_slice(format!("{:x}\r\n", k.len()).as_bytes());
+                telo.extend_from_slice(k);
+                telo.extend_from_slice(b"\r\n");
+            }
+            telo.extend_from_slice(b"0\r\n\r\n");
+            s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )?;
+            s.write_all(&telo)
+        }
+        ("GET", "/items") => {
+            assert_eq!(z.parameter("limit"), Some("2"));
+            assert_eq!(z.parameter("sort"), Some("title"));
+            match z.parameter("cursor") {
+                None => json_odpoved(
+                    &mut s,
+                    200,
+                    r#"{"items":[{"id":"m1","kind":"movie","title":"A"},{"id":"m2","kind":"movie","title":"B"}],
+                        "next_cursor":"c2"}"#,
+                ),
+                Some("c2") => json_odpoved(
+                    &mut s,
+                    200,
+                    r#"{"items":[{"id":"s1","kind":"series","title":"C","unwatched_count":3}],"next_cursor":null}"#,
+                ),
+                Some(_) => problem(&mut s, 400, "invalid_cursor"),
+            }
+        }
+        ("GET", "/items/m1") => json_odpoved(
+            &mut s,
+            200,
+            r#"{"id":"m1","kind":"movie","title":"Skusobny film","runtime_minutes":50,"genres":["Dokument"],
+               "preferred_version_id":"v1","versions":[{"id":"v1","label":"1080p","container":"mkv",
+               "duration_ms":3000000,"status":"ok","streams":[
+                 {"index":0,"kind":"video","codec":"hevc","width":1920,"height":1080,"bit_depth":10},
+                 {"index":1,"kind":"audio","codec":"flac","channels":2,"language":"slk","is_default":true}],
+               "external_tracks":[{"id":"t1","language":"ces","format":"srt"}]}]}"#,
+        ),
+        ("GET", "/items/serial1/children") => json_odpoved(
+            &mut s,
+            200,
+            r#"[{"id":"sz1","kind":"season","title":"Sezona 1","season_number":1},
+                {"id":"sz2","kind":"season","title":"Sezona 2","season_number":2,"available":false}]"#,
+        ),
+        ("GET", "/items/neexistuje") => odpovedz(
+            &mut s,
+            404,
+            "application/problem+json",
+            &[],
+            br#"{"type":"about:blank","status":404,"code":"not_found","title":"Not Found",
+                "detail":"polozka neexistuje","errors":[{"field":"id","message":"nezname id"}]}"#,
+        ),
+        ("DELETE", "/hls/rel1") => odpovedz(&mut s, 204, "application/json", &[], b""),
+        ("DELETE", _) => problem(&mut s, 404, "not_found"),
+        ("GET", "/events") => {
+            stav.lock().unwrap().last_event_id = z.pole("last-event-id").map(String::from);
+            assert_eq!(z.pole("accept"), Some("text/event-stream"));
+            // bez Content-Length – prúd do konca spojenia; dve udalosti rozdelené medzi zápisy (a čítania)
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\n\r\n")?;
+            s.write_all(b"retry: 5000\nevent: item.updated\ndata: {\"id\":\"m1\",")?;
+            s.flush()?;
+            thread::sleep(Duration::from_millis(50));
+            s.write_all(b"\"title\":\"Nov\xC3")?;
+            s.flush()?;
+            thread::sleep(Duration::from_millis(50));
+            s.write_all(b"\xBD\"}\nid: 4")?;
+            s.flush()?;
+            thread::sleep(Duration::from_millis(50));
+            s.write_all(b"2\r")?;
+            s.flush()?;
+            thread::sleep(Duration::from_millis(50));
+            s.write_all(b"\n\r\n: udrziavanie spojenia\n\nevent: playback.progress\r\ndata: {\"position_ms\":1000}\r\n\r\n")
+        }
+        _ => problem(&mut s, 404, "not_found"),
+    }
+}
+
+/// Podpísané médiá: priamy prúd s rozsahmi (RFC 9110 14) a HLS (zoznamy, inicializácia, úsek fMP4).
+fn medium(s: &mut TcpStream, z: &Ziadost, cesta: &str) -> io::Result<()> {
+    match cesta {
+        "/stream/x" => {
+            let obsah = obsah_prudu();
+            let n = obsah.len() as u64;
+            let rozsah = z.pole("range").and_then(|r| r.strip_prefix("bytes=")).map(|r| {
+                let (od, po) = r.split_once('-').unwrap();
+                let od: u64 = od.parse().unwrap();
+                let po: u64 = if po.is_empty() { n - 1 } else { po.parse::<u64>().unwrap().min(n - 1) };
+                (od, po)
+            });
+            let hlava = z.metoda == "HEAD";
+            match rozsah {
+                Some((od, _)) if od >= n => {
+                    odpovedz(s, 416, "video/x-matroska", &[("Content-Range", format!("bytes */{n}"))], b"")
+                }
+                Some((od, po)) => {
+                    let kus = &obsah[od as usize..=po as usize];
+                    let polia = [("Content-Range", format!("bytes {od}-{po}/{n}")), ("Accept-Ranges", "bytes".into())];
+                    odpovedz(s, 206, "video/x-matroska", &polia, if hlava { b"" } else { kus })
+                }
+                None if hlava => {
+                    let polia = [("Content-Length", n.to_string()), ("Accept-Ranges", "bytes".into())];
+                    odpovedz(s, 200, "video/x-matroska", &polia, b"")
+                }
+                None => odpovedz(s, 200, "video/x-matroska", &[("Accept-Ranges", "bytes".into())], &obsah),
+            }
+        }
+        "/hls/rel1/master.m3u8" => odpovedz(
+            s,
+            200,
+            "audio/mpegurl",
+            &[],
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS=\"hvc1.2.4.L120.B0,ec-3\",RESOLUTION=1920x1080\nindex.m3u8?uid=u1&exp=4102444800&sig=def\n",
+        ),
+        "/hls/rel1/index.m3u8" => odpovedz(
+            s,
+            200,
+            "audio/mpegurl",
+            &[],
+            b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4?sig=def\"\n#EXTINF:6.000,\nseg_00000.m4s?sig=def\n#EXT-X-ENDLIST\n",
+        ),
+        "/hls/rel1/init.mp4" => odpovedz(s, 200, "video/mp4", &[], b"\0\0\0\x10ftypiso6\0\0\0\0"),
+        "/hls/rel1/seg_00000.m4s" => odpovedz(s, 200, "video/iso.segment", &[], b"\0\0\0\x08moof\0\0\0\x08mdat"),
+        _ => problem(s, 404, "not_found"),
+    }
+}
+
+// ------------------------------------------------------------------------------------------ pomôcky
+
+fn tokeny(a: &str, r: &str) -> Tokeny {
+    Tokeny {
+        pristupovy: a.into(),
+        obnovovaci: r.into(),
+        plati_s: Some(900),
+        zariadenie: Some("zar-7".into()),
+        druh: Some("Bearer".into()),
+        obnova_odoslana: false,
+    }
+}
+
+/// Spárovaný klient (tokeny, ktoré server práve považuje za platné: A0, R0).
+fn sparovany(server: &Server) -> (Klient, PametTokenov) {
+    let p = PametTokenov::s_tokenmi(tokeny("A0", "R0"));
+    let k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    (k, p)
+}
+
+/// Úložisko, ktorého zápis sa dá zapnúť a vypnúť (plný disk, karta len na čítanie).
+#[derive(Clone)]
+struct Vrtkave {
+    vnutro: PametTokenov,
+    zlyhaj: Arc<AtomicBool>,
+}
+
+impl UlozenieTokenov for Vrtkave {
+    fn nacitaj(&mut self) -> io::Result<Option<Tokeny>> {
+        self.vnutro.nacitaj()
+    }
+    fn uloz(&mut self, t: &Tokeny) -> io::Result<()> {
+        if self.zlyhaj.load(Ordering::SeqCst) && !t.obnova_odoslana {
+            return Err(io::Error::other("karta je plná"));
+        }
+        self.vnutro.uloz(t)
+    }
+    fn zmaz(&mut self) -> io::Result<()> {
+        self.vnutro.zmaz()
+    }
+}
+
+// ------------------------------------------------------------------------------------------- skúšky
+
+#[test]
+fn stav_a_parovanie_kodom() {
+    let server = spusti();
+    let p = PametTokenov::default();
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let st = k.stav().unwrap();
+    assert!(st.zije && st.pripraveny);
+    assert!(!k.sparovane().unwrap());
+    assert!(matches!(k.ja(), Err(Chyba::Nesparovane)));
+
+    let par = k.parovanie_zacni("Obývačka").unwrap();
+    assert_eq!((par.kod.as_str(), par.interval(), par.plati_s), ("KOD-1", Duration::from_secs(5), Some(600)));
+    let mut cakania = Vec::new();
+    let s = k
+        .parovanie_cakaj(&par, &mut |d| {
+            cakania.push(d);
+            true
+        })
+        .unwrap();
+    assert_eq!(cakania, [Duration::from_secs(5); 3], "pred každou otázkou interval servera");
+    let StavParovania::Schvalene(prihlasenie) = s else { panic!("{s:?}") };
+    assert_eq!(prihlasenie.pouzivatel.unwrap().meno.as_deref(), Some("Obyvacka"));
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")), "tokeny uložené");
+    assert_eq!(p.zapisov(), 1);
+    assert_eq!(k.zariadenie().unwrap().as_deref(), Some("zar-7"));
+    assert_eq!(k.ja().unwrap().id, "u1");
+    assert_eq!(server.stav().autorizacie.last().map(String::as_str), Some("Bearer A1"));
+
+    // zrušené čakanie a prepadnutý kód (410)
+    assert_eq!(k.parovanie_cakaj(&par, &mut |_| false).unwrap(), StavParovania::Caka);
+    let stary = k.parovanie_zacni("stara").unwrap();
+    assert_eq!(k.parovanie_over(&stary.kod).unwrap(), StavParovania::Prepadol);
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")), "prepadnutý kód nezmení tokeny");
+}
+
+#[test]
+fn obnova_pri_401_a_meniace_sa_tokeny() {
+    let server = spusti();
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    // 401 → jedna obnova (R0) → zopakovanie s novým prístupovým tokenom
+    let d = k.domov().unwrap();
+    assert_eq!(d.bloky.len(), 2);
+    assert_eq!(p.tokeny(), Some(tokeny("A1", "R1")));
+    assert_eq!(p.zapisov(), 2, "značka „obnova odoslaná“ a nová dvojica");
+    // prístupový token „vyprší“ – ďalšia obnova už s novým obnovovacím tokenom
+    server.stav().pristupovy = "VYPRSANY".into();
+    k.domov().unwrap();
+    assert_eq!(p.tokeny(), Some(tokeny("A2", "R2")));
+    let st = server.stav();
+    assert_eq!(st.prijate_obnovovacie, ["R0", "R1"], "každý obnovovací token len raz");
+    assert_eq!(
+        st.autorizacie,
+        ["Bearer STARY-A", "Bearer A1", "Bearer A1", "Bearer A2"],
+        "401 → obnova → jedno zopakovanie"
+    );
+    assert_eq!(st.log.iter().filter(|l| *l == "GET /api/v1/home").count(), 4);
+}
+
+#[test]
+fn nove_tokeny_sa_ulozia_skor_ako_sa_pouziju() {
+    let server = spusti();
+    let vnutro = PametTokenov::s_tokenmi(tokeny("STARY-A", "R0"));
+    let zlyhaj = Arc::new(AtomicBool::new(true));
+    let u = Vrtkave { vnutro: vnutro.clone(), zlyhaj: zlyhaj.clone() };
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(u)).unwrap();
+    assert!(matches!(k.ja(), Err(Chyba::Ulozenie(_))), "novú dvojicu nemožno uložiť");
+    assert_eq!(server.stav().autorizacie, ["Bearer STARY-A"], "neuložený token A1 sa nepoužil");
+    assert!(matches!(k.ja(), Err(Chyba::Ulozenie(_))), "kým sa neuloží, nič sa neposiela");
+    assert_eq!(server.stav().log.len(), 2, "len prvé /me a obnova");
+    zlyhaj.store(false, Ordering::SeqCst);
+    assert_eq!(k.ja().unwrap().id, "u1");
+    assert_eq!(vnutro.tokeny(), Some(tokeny("A1", "R1")));
+    let st = server.stav();
+    assert_eq!(st.prijate_obnovovacie, ["R0"], "obnovovací token sa neposlal znova");
+    assert_eq!(st.autorizacie, ["Bearer STARY-A", "Bearer A1"]);
+}
+
+#[test]
+fn opatovne_pouzitie_obnovovacieho_tokenu_odhlasi() {
+    let server = spusti();
+    server.stav().pouzite.push("R-UNIKNUTY".into());
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-UNIKNUTY"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let e = k.domov().unwrap_err();
+    assert!(matches!(e, Chyba::Odhlasene(Some(_))), "{e:?}");
+    assert_eq!(e.kod(), Some("refresh_token_reused"));
+    assert_eq!(p.tokeny(), None, "tokeny zabudnuté – treba nové párovanie");
+    assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"]);
+
+    // značka „obnova odoslaná“ (pád programu po odoslaní) – token sa už nikdy nepošle
+    let mut t = tokeny("STARY-A", "R0");
+    t.obnova_odoslana = true;
+    let p = PametTokenov::s_tokenmi(t);
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
+    assert_eq!(p.tokeny(), None);
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY"], "R0 neodišiel");
+
+    // odpoveď na obnovu sa stratila – neisté, token sa už nepošle
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-ZRUS"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    assert!(matches!(k.domov(), Err(Chyba::Odhlasene(None))));
+    assert_eq!(p.tokeny(), None);
+    assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS"]);
+
+    // aj chybový stav po odoslaní (503) znamená minutý token – prísne, nikdy znova
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R-503"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let e = k.domov().unwrap_err();
+    assert_eq!((e.stav(), e.kod()), (Some(503), Some("maintenance")), "{e:?}");
+    assert!(matches!(e, Chyba::Odhlasene(Some(_))));
+    assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
+    assert_eq!(server.stav().prijate_obnovovacie, ["R-UNIKNUTY", "R-ZRUS", "R-503"]);
+}
+
+#[test]
+fn obnova_bez_spojenia_token_zachova() {
+    // voľný port, na ktorom nik nepočúva – spojenie sa nenadviaže, nič neodíde
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let p = PametTokenov::s_tokenmi(tokeny("A0", "R0"));
+    let mut k = Klient::cez_siet(&format!("http://127.0.0.1:{port}"), None, Box::new(p.clone())).unwrap();
+    assert!(matches!(k.obnov(), Err(Chyba::Siet { odoslane: false, .. })));
+    assert_eq!(p.tokeny(), Some(tokeny("A0", "R0")), "token platí ďalej, značka zrušená");
+    // https bez overenia servera: spojenie TCP vznikne, ale požiadavka sa nikdy nepošle
+    let server = spusti();
+    let https = server.adresa.replace("http://", "https://");
+    let mut k = Klient::cez_siet(&https, None, Box::new(p.clone())).unwrap();
+    let e = k.obnov().unwrap_err();
+    assert!(matches!(e, Chyba::Siet { chyba: http::Chyba::Zabezpecene(_), odoslane: false }), "{e:?}");
+    assert_eq!(p.tokeny(), Some(tokeny("A0", "R0")));
+    assert!(server.stav().prijate_obnovovacie.is_empty());
+}
+
+#[test]
+fn profil_plan_priamy_prud_a_priebeh() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let s = Schopnosti::nove().video("hevc", 1920, 1080, 10).video("h264", 1920, 1080, 8).zvuk("flac", 8);
+    k.schopnosti_uloz(&s).unwrap();
+    let (cesta, telo) = server.stav().schopnosti.clone().unwrap();
+    assert_eq!(cesta, "/devices/zar-7/capabilities");
+    assert_eq!(telo, s.json().zapis());
+
+    let plan = k.plan(&PlanZiadost::pre("film1")).unwrap();
+    assert_eq!(plan.metoda, MetodaPrehravania::Priamo);
+    assert!(!plan.je_hls());
+    let url = k.adresa_planu(&plan).unwrap().unwrap();
+    assert_eq!(url.cesta, "/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc");
+    let obsah = obsah_prudu();
+    let mut o = k.otvor(&url, Metoda::Get, Some((100, Some(199)))).unwrap();
+    assert_eq!(o.stav(), 206);
+    assert_eq!(o.rozsah(), Some(lyra_s3::RozsahObsahu { od: 100, po: 199, celkom: Some(1000) }));
+    assert_eq!(o.cele(4096).unwrap(), &obsah[100..200]);
+    let mut o = k.otvor(&url, Metoda::Get, Some((990, None))).unwrap();
+    assert_eq!(o.cele(4096).unwrap(), &obsah[990..]);
+    let mut o = k.otvor(&url, Metoda::Head, None).unwrap();
+    assert_eq!((o.stav(), o.hlavicka.pole("content-length")), (200, Some("1000")));
+    assert_eq!(o.cele(4096).unwrap(), b"", "HEAD bez tela");
+    let mut o = k.otvor(&url, Metoda::Get, None).unwrap();
+    assert_eq!(o.cele(4096).unwrap(), obsah);
+    assert_eq!(k.otvor(&url, Metoda::Get, Some((5000, None))).unwrap_err().stav(), Some(416));
+    let bez_podpisu = k.adresa("/api/v1/stream/x").unwrap();
+    assert_eq!(k.otvor(&bez_podpisu, Metoda::Get, None).unwrap_err().kod(), Some("invalid_signature"));
+    assert_eq!(server.stav().autorizacie.len(), 2, "podpísané médiá idú bez prístupového tokenu");
+
+    let mut pr = Priebeh::nove("film1", 0, UdalostPriebehu::Start);
+    pr.dlzka_ms = Some(3000);
+    assert_eq!(k.priebeh(&pr).unwrap().unwrap().pozrete, Some(false));
+    pr.udalost = UdalostPriebehu::Priebeh;
+    pr.pozicia_ms = 1000;
+    k.priebeh(&pr).unwrap();
+    pr.udalost = UdalostPriebehu::Stop;
+    pr.pozicia_ms = 2900;
+    assert_eq!(k.priebeh(&pr).unwrap().unwrap().pozrete, Some(true));
+    let st = server.stav();
+    let udalosti: Vec<String> =
+        st.priebeh.iter().filter_map(|j| j.kluc("event").and_then(Json::text)).collect();
+    assert_eq!(udalosti, ["start", "progress", "stop"]);
+    assert_eq!(st.priebeh[2].kluc("position_ms").and_then(Json::cele), Some(2900));
+    drop(st);
+
+    let nic = k.plan(&PlanZiadost::pre("nic")).unwrap();
+    assert_eq!((nic.metoda.clone(), k.adresa_planu(&nic).unwrap()), (MetodaPrehravania::Nepodporovane, None));
+    assert_eq!(nic.dovody, ["video_codec"]);
+}
+
+#[test]
+fn plan_hls_remux() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let plan = k.plan(&PlanZiadost { zaciatok_ms: Some(0), ..PlanZiadost::pre("film2") }).unwrap();
+    assert_eq!(plan.metoda, MetodaPrehravania::Remux);
+    assert!(plan.je_hls());
+    assert_eq!((plan.relacia.as_deref(), plan.dalsia_polozka.as_deref()), (Some("rel1"), Some("e2")));
+    assert_eq!(plan.useky.len(), 1);
+    let master = k.adresa_planu(&plan).unwrap().unwrap();
+    let text = |k: &mut Klient, u| {
+        String::from_utf8(k.otvor(u, Metoda::Get, None).unwrap().cele(1 << 16).unwrap()).unwrap()
+    };
+    let m = text(&mut k, &master);
+    let index = master.spoj(m.lines().find(|r| !r.starts_with('#') && !r.is_empty()).unwrap()).unwrap();
+    assert_eq!(index.cesta, "/api/v1/hls/rel1/index.m3u8?uid=u1&exp=4102444800&sig=def");
+    let i = text(&mut k, &index);
+    let init = i.lines().find_map(|r| r.strip_prefix("#EXT-X-MAP:URI=\"")?.strip_suffix('"')).unwrap();
+    let usek = i.lines().find(|r| r.starts_with("seg_")).unwrap();
+    let init = k.otvor(&index.spoj(init).unwrap(), Metoda::Get, None).unwrap().cele(1024).unwrap();
+    assert_eq!(&init[4..8], b"ftyp");
+    let usek = k.otvor(&index.spoj(usek).unwrap(), Metoda::Get, None).unwrap().cele(1024).unwrap();
+    assert_eq!(&usek[4..8], b"moof");
+    k.hls_koniec("rel1").unwrap();
+    k.hls_koniec("uz-skoncena").unwrap();
+    let st = server.stav();
+    assert!(st.log.contains(&"DELETE /api/v1/hls/rel1".to_string()));
+    assert!(st.log.contains(&"DELETE /api/v1/hls/uz-skoncena".to_string()));
+}
+
+#[test]
+fn domov_kniznica_detail_deti_a_chyba() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let d = k.domov().unwrap();
+    let druhy: Vec<DruhBloku> = d.bloky.iter().map(|b| b.druh.clone()).collect();
+    assert_eq!(druhy, [DruhBloku::Riadok, DruhBloku::Oznam], "neznámy blok vynechaný");
+    let riadok: Vec<&str> = d.polozky_bloku(&d.bloky[0]).map(|p| p.nazov.as_str()).collect();
+    assert_eq!(riadok, ["Skusobny film", "Diel 1"]);
+    let plagat = d.polozky["m1"].obrazky.plagat.clone().unwrap();
+    assert_eq!(
+        k.adresa_obrazka(&plagat, Some(300)).unwrap().cesta,
+        "/api/v1/images/p1?uid=u1&exp=4102444800&sig=img&w=300"
+    );
+
+    let mut f =
+        FilterPoloziek { limit: Some(2), triedenie: Some("title".into()), ..FilterPoloziek::default() };
+    let mut vsetky = Vec::new();
+    loop {
+        let s = k.polozky(&f).unwrap();
+        vsetky.extend(s.polozky.into_iter().map(|p| p.id));
+        match s.dalsi_kurzor {
+            Some(c) => f.kurzor = Some(c),
+            None => break,
+        }
+    }
+    assert_eq!(vsetky, ["m1", "m2", "s1"]);
+
+    let det = k.polozka("m1").unwrap();
+    assert_eq!((det.dlzka_min, det.preferovana_verzia.as_deref()), (Some(50), Some("v1")));
+    assert_eq!(det.verzie[0].prudy[0].bitova_hlbka, Some(10));
+    assert_eq!(det.verzie[0].externe[0].jazyk.as_deref(), Some("ces"));
+    let deti = k.deti("serial1").unwrap();
+    assert_eq!(deti.iter().map(|d| d.cislo_sezony).collect::<Vec<_>>(), [Some(1), Some(2)]);
+    assert!(!deti[1].dostupne);
+
+    let Err(Chyba::Server(p)) = k.polozka("neexistuje") else { panic!("čakaná chyba 404") };
+    assert_eq!(
+        (p.stav, p.kod.as_deref(), p.podrobnosti.as_deref()),
+        (404, Some("not_found"), Some("polozka neexistuje"))
+    );
+    assert_eq!((p.chyby[0].pole.as_str(), p.chyby[0].sprava.as_str()), ("id", "nezname id"));
+    let st = server.stav();
+    assert!(st.log.contains(&"GET /api/v1/items?sort=title&limit=2&cursor=c2".to_string()), "{:?}", st.log);
+}
+
+#[test]
+fn udalosti_rozdelene_medzi_citania() {
+    let server = spusti();
+    let (mut k, _) = sparovany(&server);
+    let mut u = k.udalosti(Some("41")).unwrap();
+    let a = u.dalsia().unwrap().unwrap();
+    assert_eq!(
+        (a.druh.as_str(), a.data.as_str(), a.id.as_str()),
+        ("item.updated", r#"{"id":"m1","title":"Nový"}"#, "42")
+    );
+    let b = u.dalsia().unwrap().unwrap();
+    assert_eq!(
+        (b.druh.as_str(), b.data.as_str(), b.id.as_str()),
+        ("playback.progress", r#"{"position_ms":1000}"#, "42")
+    );
+    assert_eq!(u.dalsia().unwrap(), None, "server prúd ukončil");
+    assert_eq!((u.posledne_id(), u.opakovanie_ms()), ("42", Some(5000)));
+    assert_eq!(server.stav().last_event_id.as_deref(), Some("41"));
+}

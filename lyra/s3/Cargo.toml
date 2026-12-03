@@ -1,0 +1,21 @@
+[package]
+name = "lyra-s3"
+description = "Klient domáceho mediálneho servera S3 pre LÝRU – párovanie kódom, tokeny, profil schopností, plán prehrávania, priebeh, knižnica a udalosti; vlastný kód podľa popisu rozhrania, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako orchidea-siet a orchidea-media, z ktorých skladá – nad ňou prehrávač LÝRA
+# (lyra-mpv), obrazovka TV (orchidea-tv) aj správca systému KLÍČ
+vrstva = 2
+
+[dependencies]
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+
+[lints]
+workspace = true

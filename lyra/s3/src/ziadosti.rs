@@ -1,0 +1,364 @@
+//! Požiadavky rozhrania S3 – **čisté**: z údajov vznikne metóda, cesta a telo JSON, nič sa neposiela.
+//! Odoslanie, token a obnovu robí [`crate::Klient`]; vďaka tomu sa tvar každej požiadavky dá overiť bez siete.
+//!
+//! Cesty sú za predponou rozhrania ([`crate::PREDPONA`], `/api/v1`); identifikátory v ceste sa kódujú podľa
+//! RFC 3986 (§2.1, [`orchidea_media::odkaz::zakoduj`]).
+
+use orchidea_media::json::Json;
+use orchidea_media::odkaz::zakoduj;
+use orchidea_siet::http::Metoda;
+
+use crate::schopnosti::Schopnosti;
+
+/// Typ tela požiadavky a odpovede rozhrania.
+pub const JSON: &str = "application/json";
+/// Typ odpovede s chybou (RFC 9457) – klient ju prijíma spolu s JSON.
+pub const PRIJIMA_JSON: &str = "application/json, application/problem+json";
+/// Typ prúdu udalostí (WHATWG HTML – server-sent events).
+pub const PRUD_UDALOSTI: &str = "text/event-stream";
+
+/// Jedna požiadavka na rozhranie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ziadost {
+    pub metoda: Metoda,
+    /// cesta za predponou rozhrania (začína „/“), aj s otázkou
+    pub cesta: String,
+    /// telo JSON
+    pub telo: Option<String>,
+    /// posiela sa s prístupovým tokenom (`Authorization: Bearer`)
+    pub s_tokenom: bool,
+    /// pole `Accept`
+    pub prijima: &'static str,
+}
+
+impl Ziadost {
+    fn nova(metoda: Metoda, cesta: String, telo: Option<Json>, s_tokenom: bool) -> Ziadost {
+        Ziadost { metoda, cesta, telo: telo.map(|t| t.zapis()), s_tokenom, prijima: PRIJIMA_JSON }
+    }
+}
+
+/// Úsek cesty z identifikátora: kódovanie RFC 3986 a „.“, „..“ ako `%2E` (nikdy nie skok v ceste, §5.2.4).
+pub fn usek(id: &str) -> String {
+    match zakoduj(id).as_str() {
+        "." => "%2E".into(),
+        ".." => "%2E%2E".into(),
+        z => z.to_string(),
+    }
+}
+
+/// Objekt JSON z dvojíc; `None` sa vynechá.
+fn objekt(polia: Vec<(&str, Option<Json>)>) -> Json {
+    Json::Objekt(polia.into_iter().filter_map(|(k, v)| Some((k.to_string(), v?))).collect())
+}
+
+/// `GET /health` – proces servera žije.
+pub fn zdravie() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/health".into(), None, false)
+}
+
+/// `GET /ready` – databáza a nástroje servera sú pripravené.
+pub fn pripravenost() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/ready".into(), None, false)
+}
+
+/// `POST /auth/pair/start` – nový kód párovania pre obrazovku TV.
+pub fn parovanie_zacni(meno_zariadenia: &str, platforma: &str) -> Ziadost {
+    let telo =
+        objekt(vec![("device_name", Some(meno_zariadenia.into())), ("platform", Some(platforma.into()))]);
+    Ziadost::nova(Metoda::Post, "/auth/pair/start".into(), Some(telo), false)
+}
+
+/// `POST /auth/pair/poll` – stav párovania kódu.
+pub fn parovanie_over(kod: &str) -> Ziadost {
+    Ziadost::nova(
+        Metoda::Post,
+        "/auth/pair/poll".into(),
+        Some(objekt(vec![("code", Some(kod.into()))])),
+        false,
+    )
+}
+
+/// `POST /auth/refresh` – nová dvojica tokenov za obnovovací token (ten sa tým minie).
+pub fn obnova(obnovovaci: &str, verzia_aplikacie: &str) -> Ziadost {
+    let telo = objekt(vec![
+        ("refresh_token", Some(obnovovaci.into())),
+        ("app_version", Some(verzia_aplikacie.into())),
+    ]);
+    Ziadost::nova(Metoda::Post, "/auth/refresh".into(), Some(telo), false)
+}
+
+/// `POST /auth/logout` – odhlásenie zariadenia **\[H\]** (telo popis neuvádza – posiela sa bez tela).
+pub fn odhlasenie() -> Ziadost {
+    Ziadost::nova(Metoda::Post, "/auth/logout".into(), None, true)
+}
+
+/// `GET /me` – prihlásený používateľ.
+pub fn ja() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me".into(), None, true)
+}
+
+/// `PUT /devices/{id}/capabilities` – profil schopností zariadenia.
+pub fn schopnosti_uloz(zariadenie: &str, s: &Schopnosti) -> Ziadost {
+    Ziadost::nova(Metoda::Put, format!("/devices/{}/capabilities", usek(zariadenie)), Some(s.json()), true)
+}
+
+/// Žiadosť o plán prehrávania.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlanZiadost {
+    /// `media_item_id` – film alebo diel
+    pub polozka: String,
+    /// `media_file_id` – konkrétna verzia súboru (inak preferovaná)
+    pub subor: Option<String>,
+    /// `start_ms` – začať od
+    pub zaciatok_ms: Option<u64>,
+    /// `audio_stream` – index zvukového prúdu ([`crate::MoznostZvuku::index`])
+    pub zvukovy_prud: Option<u32>,
+    /// `subtitle` – identifikátor titulkov ([`crate::TitulkyPlanu::id`])
+    pub titulky: Option<String>,
+    /// `capabilities` – profil len pre túto žiadosť (inak uložený profil zariadenia)
+    pub schopnosti: Option<Schopnosti>,
+    /// `device_id`
+    pub zariadenie: Option<String>,
+}
+
+impl PlanZiadost {
+    /// Plán pre položku s predvolenými voľbami servera.
+    pub fn pre(polozka: &str) -> PlanZiadost {
+        PlanZiadost { polozka: polozka.to_string(), ..PlanZiadost::default() }
+    }
+}
+
+/// `POST /playback/plan`.
+pub fn plan(z: &PlanZiadost) -> Ziadost {
+    let telo = objekt(vec![
+        ("media_item_id", Some(z.polozka.as_str().into())),
+        ("media_file_id", z.subor.as_deref().map(Json::from)),
+        ("start_ms", z.zaciatok_ms.map(Json::from)),
+        ("audio_stream", z.zvukovy_prud.map(Json::from)),
+        ("subtitle", z.titulky.as_deref().map(Json::from)),
+        ("capabilities", z.schopnosti.as_ref().map(Schopnosti::json)),
+        ("device_id", z.zariadenie.as_deref().map(Json::from)),
+    ]);
+    Ziadost::nova(Metoda::Post, "/playback/plan".into(), Some(telo), true)
+}
+
+/// Udalosť hlásenia priebehu (`event`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UdalostPriebehu {
+    Start,
+    /// pravidelne každých [`INTERVAL_PRIEBEHU`]
+    Priebeh,
+    Pauza,
+    Posun,
+    Stop,
+}
+
+impl UdalostPriebehu {
+    pub fn text(self) -> &'static str {
+        match self {
+            UdalostPriebehu::Start => "start",
+            UdalostPriebehu::Priebeh => "progress",
+            UdalostPriebehu::Pauza => "pause",
+            UdalostPriebehu::Posun => "seek",
+            UdalostPriebehu::Stop => "stop",
+        }
+    }
+}
+
+/// Ako často hlásiť priebeh počas prehrávania (navyše pri pauze, posune a konci).
+pub const INTERVAL_PRIEBEHU: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Hlásenie priebehu prehrávania.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Priebeh {
+    /// `media_item_id`
+    pub polozka: String,
+    /// `media_file_id`
+    pub subor: Option<String>,
+    pub pozicia_ms: u64,
+    pub dlzka_ms: Option<u64>,
+    pub udalost: UdalostPriebehu,
+    /// `session_id` – relácia HLS z plánu
+    pub relacia: Option<String>,
+    /// `audio_language` – ISO 639-2 (napr. `slk`, `ces`, `eng`)
+    pub jazyk_zvuku: Option<String>,
+    /// `subtitle_language`
+    pub jazyk_titulkov: Option<String>,
+}
+
+impl Priebeh {
+    /// Hlásenie bez voliteľných polí.
+    pub fn nove(polozka: &str, pozicia_ms: u64, udalost: UdalostPriebehu) -> Priebeh {
+        Priebeh {
+            polozka: polozka.to_string(),
+            subor: None,
+            pozicia_ms,
+            dlzka_ms: None,
+            udalost,
+            relacia: None,
+            jazyk_zvuku: None,
+            jazyk_titulkov: None,
+        }
+    }
+}
+
+/// `PUT /playback/progress`.
+pub fn priebeh(p: &Priebeh) -> Ziadost {
+    let telo = objekt(vec![
+        ("media_item_id", Some(p.polozka.as_str().into())),
+        ("media_file_id", p.subor.as_deref().map(Json::from)),
+        ("position_ms", Some(p.pozicia_ms.into())),
+        ("duration_ms", p.dlzka_ms.map(Json::from)),
+        ("event", Some(p.udalost.text().into())),
+        ("session_id", p.relacia.as_deref().map(Json::from)),
+        ("audio_language", p.jazyk_zvuku.as_deref().map(Json::from)),
+        ("subtitle_language", p.jazyk_titulkov.as_deref().map(Json::from)),
+    ]);
+    Ziadost::nova(Metoda::Put, "/playback/progress".into(), Some(telo), true)
+}
+
+/// `GET /home` – domovská obrazovka.
+pub fn domov() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/home".into(), None, true)
+}
+
+/// Filter zoznamu položiek (`GET /items`); prázdne polia sa neposielajú.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FilterPoloziek {
+    /// `kind` – `movie` alebo `series` ([`crate::DruhPolozky::text`])
+    pub druh: Option<String>,
+    /// `q` – hľadaný text
+    pub hladaj: Option<String>,
+    /// `genre`
+    pub zaner: Option<String>,
+    /// `person`
+    pub osoba: Option<String>,
+    /// `year`
+    pub rok: Option<u32>,
+    /// `resolution` – napr. `4k`
+    pub rozlisenie: Option<String>,
+    /// `hdr` **\[H\]** (posiela sa `true`/`false`)
+    pub hdr: Option<bool>,
+    /// `atmos` **\[H\]** (posiela sa `true`/`false`)
+    pub atmos: Option<bool>,
+    /// `audio_lang`
+    pub jazyk_zvuku: Option<String>,
+    /// `subtitle_lang`
+    pub jazyk_titulkov: Option<String>,
+    /// `sort` – `title`, `year`, `added`, `rating`
+    pub triedenie: Option<String>,
+    /// `order` – `asc`, `desc`
+    pub poradie: Option<String>,
+    /// `limit` – 1 až 200 (mimo rozsah sa obmedzí)
+    pub limit: Option<u32>,
+    /// `cursor` – z [`crate::StranaPoloziek::dalsi_kurzor`]
+    pub kurzor: Option<String>,
+}
+
+/// `GET /items` s filtrom a kurzorom.
+pub fn polozky(f: &FilterPoloziek) -> Ziadost {
+    let ano_nie = |b: bool| if b { "true" } else { "false" }.to_string();
+    let parametre: [(&str, Option<String>); 14] = [
+        ("kind", f.druh.clone()),
+        ("q", f.hladaj.clone()),
+        ("genre", f.zaner.clone()),
+        ("person", f.osoba.clone()),
+        ("year", f.rok.map(|r| r.to_string())),
+        ("resolution", f.rozlisenie.clone()),
+        ("hdr", f.hdr.map(ano_nie)),
+        ("atmos", f.atmos.map(ano_nie)),
+        ("audio_lang", f.jazyk_zvuku.clone()),
+        ("subtitle_lang", f.jazyk_titulkov.clone()),
+        ("sort", f.triedenie.clone()),
+        ("order", f.poradie.clone()),
+        ("limit", f.limit.map(|l| l.clamp(1, 200).to_string())),
+        ("cursor", f.kurzor.clone()),
+    ];
+    let otazka: Vec<String> = parametre
+        .iter()
+        .filter_map(|(k, v)| Some(format!("{k}={}", zakoduj(v.as_deref().filter(|v| !v.is_empty())?))))
+        .collect();
+    let cesta = if otazka.is_empty() { "/items".to_string() } else { format!("/items?{}", otazka.join("&")) };
+    Ziadost::nova(Metoda::Get, cesta, None, true)
+}
+
+/// `GET /items/{id}` – detail položky.
+pub fn polozka(id: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Get, format!("/items/{}", usek(id)), None, true)
+}
+
+/// `GET /items/{id}/children` – sezóny seriálu alebo diely sezóny.
+pub fn deti(id: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Get, format!("/items/{}/children", usek(id)), None, true)
+}
+
+/// `DELETE /hls/{id}` – koniec relácie HLS (server prestane pripravovať úseky).
+pub fn hls_koniec(relacia: &str) -> Ziadost {
+    Ziadost::nova(Metoda::Delete, format!("/hls/{}", usek(relacia)), None, true)
+}
+
+/// `GET /events` – prúd udalostí servera (`text/event-stream`).
+pub fn udalosti() -> Ziadost {
+    Ziadost { prijima: PRUD_UDALOSTI, ..Ziadost::nova(Metoda::Get, "/events".into(), None, true) }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn tvar_poziadaviek() {
+        let z = parovanie_zacni("Obývačka \"TV\"", "linux");
+        assert_eq!((z.metoda, z.cesta.as_str(), z.s_tokenom), (Metoda::Post, "/auth/pair/start", false));
+        assert_eq!(z.telo.as_deref(), Some(r#"{"device_name":"Obývačka \"TV\"","platform":"linux"}"#));
+        assert_eq!(
+            obnova("r1", "0.1.0").telo.as_deref(),
+            Some(r#"{"refresh_token":"r1","app_version":"0.1.0"}"#)
+        );
+        let p = plan(&PlanZiadost {
+            zaciatok_ms: Some(0),
+            titulky: Some("ext_9".into()),
+            ..PlanZiadost::pre("m1")
+        });
+        assert_eq!(p.telo.as_deref(), Some(r#"{"media_item_id":"m1","start_ms":0,"subtitle":"ext_9"}"#));
+        assert!(p.s_tokenom);
+        let mut pr = Priebeh::nove("m1", 61_000, UdalostPriebehu::Pauza);
+        pr.jazyk_zvuku = Some("slk".into());
+        pr.relacia = Some("s1".into());
+        let z = priebeh(&pr);
+        assert_eq!((z.metoda, z.cesta.as_str()), (Metoda::Put, "/playback/progress"));
+        assert_eq!(
+            z.telo.as_deref(),
+            Some(
+                r#"{"media_item_id":"m1","position_ms":61000,"event":"pause","session_id":"s1","audio_language":"slk"}"#
+            )
+        );
+        assert_eq!(udalosti().prijima, PRUD_UDALOSTI);
+        assert_eq!(hls_koniec("s/1").cesta, "/hls/s%2F1");
+        assert_eq!(polozka("..").cesta, "/items/%2E%2E", "identifikátor nikdy neskočí v ceste");
+        assert_eq!(deti("serial 1").cesta, "/items/serial%201/children");
+        assert_eq!(schopnosti_uloz("17", &Schopnosti::nove()).metoda, Metoda::Put);
+        assert_eq!(schopnosti_uloz("17", &Schopnosti::nove()).cesta, "/devices/17/capabilities");
+    }
+
+    #[test]
+    fn filter_poloziek() {
+        assert_eq!(polozky(&FilterPoloziek::default()).cesta, "/items");
+        let f = FilterPoloziek {
+            druh: Some("movie".into()),
+            hladaj: Some("Čierna & biela".into()),
+            hdr: Some(true),
+            triedenie: Some("added".into()),
+            poradie: Some("desc".into()),
+            limit: Some(500),
+            kurzor: Some("eyJ4IjoxfQ==".into()),
+            zaner: Some(String::new()),
+            ..FilterPoloziek::default()
+        };
+        assert_eq!(
+            polozky(&f).cesta,
+            "/items?kind=movie&q=%C4%8Cierna%20%26%20biela&hdr=true&sort=added&order=desc&limit=200&cursor=eyJ4IjoxfQ%3D%3D"
+        );
+        assert_eq!(polozky(&FilterPoloziek { limit: Some(0), ..Default::default() }).cesta, "/items?limit=1");
+    }
+}

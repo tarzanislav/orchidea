@@ -1,7 +1,8 @@
-//! **JSON** podľa **RFC 8259** – len čítanie (odpovede služieb Xtream v D5). Gramatika §2–§7 presne: čísla bez
-//! úvodných núl, reťazce so všetkými únikmi vrátane dvojíc náhradných znakov UTF-16 (§7), biele znaky len
-//! medzera, tabulátor, LF a CR. Obmedzenia podľa §9 (veľkosť, hĺbka, počet hodnôt); BOM sa ignoruje (§8.1).
-//! Číslo sa uchová ako text – presne aj mimo rozsahu f64 (§6); prevod volí volajúci.
+//! **JSON** podľa **RFC 8259** – čítanie (odpovede služieb Xtream v D5, servera S3) a zápis ([`Json::zapis`] –
+//! telá požiadaviek klienta S3). Gramatika §2–§7 presne: čísla bez úvodných núl, reťazce so všetkými únikmi
+//! vrátane dvojíc náhradných znakov UTF-16 (§7), biele znaky len medzera, tabulátor, LF a CR. Obmedzenia podľa
+//! §9 (veľkosť, hĺbka, počet hodnôt); BOM sa ignoruje (§8.1). Číslo sa uchová ako text – presne aj mimo rozsahu
+//! f64 (§6); prevod volí volajúci.
 
 use orchidea_jadro::{Chyba, Vysledok};
 
@@ -95,6 +96,117 @@ impl Json {
             _ => None,
         }
     }
+
+    /// Desatinné číslo (hodnotenie, podiel 0–1) – z čísla alebo textu s číslom podľa §6.
+    pub fn desatinne(&self) -> Option<f64> {
+        let t = match self {
+            Json::Cislo(c) => c.as_str(),
+            Json::Text(t) => t.trim(),
+            _ => return None,
+        };
+        je_cislo(t).then(|| t.parse::<f64>().ok()).flatten().filter(|v| v.is_finite())
+    }
+
+    /// Kompaktný zápis JSON (RFC 8259, bez medzier) – vždy platný text: číslo, ktoré nie je podľa §6, sa zapíše
+    /// ako `null`; v reťazci sa unikajú `"`, `\` a riadiace znaky (§7).
+    pub fn zapis(&self) -> String {
+        let mut s = String::new();
+        self.zapis_do(&mut s);
+        s
+    }
+
+    /// Ako [`Json::zapis`], pripojí na koniec `s`.
+    pub fn zapis_do(&self, s: &mut String) {
+        match self {
+            Json::Null => s.push_str("null"),
+            Json::Bool(b) => s.push_str(if *b { "true" } else { "false" }),
+            Json::Cislo(c) => s.push_str(if je_cislo(c) { c } else { "null" }),
+            Json::Text(t) => zapis_retazec(t, s),
+            Json::Pole(p) => {
+                s.push('[');
+                for (i, v) in p.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    v.zapis_do(s);
+                }
+                s.push(']');
+            }
+            Json::Objekt(o) => {
+                s.push('{');
+                for (i, (k, v)) in o.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    zapis_retazec(k, s);
+                    s.push(':');
+                    v.zapis_do(s);
+                }
+                s.push('}');
+            }
+        }
+    }
+}
+
+impl From<&str> for Json {
+    fn from(t: &str) -> Json {
+        Json::Text(t.to_string())
+    }
+}
+
+impl From<String> for Json {
+    fn from(t: String) -> Json {
+        Json::Text(t)
+    }
+}
+
+impl From<bool> for Json {
+    fn from(b: bool) -> Json {
+        Json::Bool(b)
+    }
+}
+
+impl From<i64> for Json {
+    fn from(v: i64) -> Json {
+        Json::Cislo(v.to_string())
+    }
+}
+
+impl From<u64> for Json {
+    fn from(v: u64) -> Json {
+        Json::Cislo(v.to_string())
+    }
+}
+
+impl From<u32> for Json {
+    fn from(v: u32) -> Json {
+        Json::Cislo(v.to_string())
+    }
+}
+
+/// Text je číslo podľa gramatiky §6 (bez bielych znakov).
+fn je_cislo(t: &str) -> bool {
+    let mut c = Citac { b: t.as_bytes(), p: 0, hodnot: 0 };
+    !t.is_empty() && c.cislo().is_ok() && c.p == t.len()
+}
+
+/// Reťazec JSON (§7): úvodzovky, únik `"` a `\`, riadiace znaky U+0000–U+001F krátko (`\n` …) alebo `\u00XX`.
+fn zapis_retazec(t: &str, s: &mut String) {
+    s.push('"');
+    for z in t.chars() {
+        match z {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\t' => s.push_str("\\t"),
+            '\u{8}' => s.push_str("\\b"),
+            '\u{c}' => s.push_str("\\f"),
+            z if (z as u32) < 0x20 => s.push_str(&format!("\\u{:04x}", z as u32)),
+            z => s.push(z),
+        }
+    }
+    s.push('"');
 }
 
 struct Citac<'a> {
@@ -424,5 +536,47 @@ mod skusky {
         assert_eq!(v.kluc("f").and_then(Json::cele_so_znamienkom), Some(-5));
         assert_eq!(v.kluc("g").and_then(Json::cele), None);
         assert_eq!(rozober(br#"{"1":{"x":1},"2":{"x":2}}"#).unwrap().prvky().len(), 2);
+        let v = rozober(br#"{"a":7.5,"b":"0.25","c":-1e2,"d":"x","e":true}"#).unwrap();
+        assert_eq!(v.kluc("a").and_then(Json::desatinne), Some(7.5));
+        assert_eq!(v.kluc("b").and_then(Json::desatinne), Some(0.25));
+        assert_eq!(v.kluc("c").and_then(Json::desatinne), Some(-100.0));
+        assert_eq!(v.kluc("d").and_then(Json::desatinne), None);
+        assert_eq!(v.kluc("e").and_then(Json::desatinne), None);
+    }
+
+    #[test]
+    fn zapis() {
+        let v = Json::Objekt(vec![
+            ("meno".into(), "Košice \"ľ\"\\\n\t\u{1}\u{1D11E}".into()),
+            ("cislo".into(), Json::from(-5i64)),
+            ("velke".into(), Json::from(u64::MAX)),
+            ("zle".into(), Json::Cislo("01".into())),
+            (
+                "pole".into(),
+                Json::Pole(vec![Json::Null, true.into(), Json::Cislo("1.5e-3".into()), 7u32.into()]),
+            ),
+            ("prazdne".into(), Json::Objekt(vec![])),
+        ]);
+        let t = v.zapis();
+        assert_eq!(
+            t,
+            "{\"meno\":\"Košice \\\"ľ\\\"\\\\\\n\\t\\u0001\u{1D11E}\",\"cislo\":-5,\"velke\":18446744073709551615,\
+             \"zle\":null,\"pole\":[null,true,1.5e-3,7],\"prazdne\":{}}"
+        );
+        // zápis a čítanie sú navzájom inverzné (okrem neplatného čísla → null)
+        let spat = rozober(t.as_bytes()).unwrap();
+        assert_eq!(spat.kluc("meno"), v.kluc("meno"));
+        assert_eq!(spat.kluc("pole"), v.kluc("pole"));
+        assert_eq!(spat.kluc("zle"), Some(&Json::Null));
+        for z in 0u32..0x20 {
+            let t = Json::Text(char::from_u32(z).unwrap().to_string()).zapis();
+            assert_eq!(
+                rozober(t.as_bytes()).unwrap(),
+                Json::Text(char::from_u32(z).unwrap().to_string()),
+                "{t}"
+            );
+        }
+        assert_eq!(Json::Cislo(String::new()).zapis(), "null");
+        assert_eq!(Json::Cislo("1 ".into()).zapis(), "null");
     }
 }

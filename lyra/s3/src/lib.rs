@@ -1,0 +1,47 @@
+//! **LÝRA – klient domáceho mediálneho servera S3** (fáza S3-1): vlastný kód podľa popisu rozhrania servera,
+//! bez cudzích knižníc. Sieť je vlastná (`orchidea-siet`: HTTP/1.1, TLS 1.3), JSON tiež
+//! (`orchidea_media::json`, RFC 8259).
+//!
+//! ```text
+//! Domov (KLÍČ, TV) ─▶ Klient ─▶ párovanie kódom · tokeny (atomicky na karte) · profil schopností
+//!                         │     domov · knižnica · detail · sezóny a diely · udalosti
+//!                         ▼
+//!                  plán prehrávania ─▶ podpísaná adresa: priamy prúd (HTTP Range) alebo HLS fMP4 ─▶ LÝRA
+//!                         ▲
+//!                  hlásenie priebehu (10 s, pauza, posun, koniec)
+//! ```
+//!
+//! Zásady:
+//! - **čisté časti oddelené od siete** – [`ziadosti`] skladá požiadavky, [`typy`] rozoberá odpovede,
+//!   [`udalosti`] číta prúd udalostí, [`schopnosti`] skladá profil; všetko sa skúša bez siete a v CI proti
+//!   vlastnému skúšobnému serveru (nikdy proti skutočnému),
+//! - **adresa servera len od volajúceho** – nikde napísaná, `Debug` ju nevypíše; tokeny tiež nie,
+//! - **tokeny bezpečne** – nová dvojica sa uloží skôr, ako sa použije; obnovovací token sa nikdy nepošle dvakrát
+//!   ([`Klient`]),
+//! - **dopredu zlučiteľné** – neznáme polia a hodnoty nezlomia rozbor (novší server),
+//! - **chladne** – jedno spojenie na požiadavku, nič nebeží naprázdno; priebeh sa hlási raz za 10 s.
+//!
+//! Body označené **\[H\]** sú hypotézy o rozhraní, ktoré overí až skúšobné pripojenie vlastníka.
+#![forbid(unsafe_code)]
+
+pub mod chyba;
+pub mod klient;
+pub mod schopnosti;
+pub mod tokeny;
+pub mod typy;
+pub mod udalosti;
+pub mod ziadosti;
+
+pub use chyba::Chyba;
+pub use klient::{Klient, Odpoved, PLATFORMA, PREDPONA, Prenos, PrenosSiete, PrudUdalosti, RozsahObsahu};
+pub use schopnosti::{Schopnosti, TitulkySchopnost, VideoSchopnost, ZvukSchopnost};
+pub use tokeny::{PametTokenov, SuborTokenov, UlozenieTokenov};
+pub use typy::{
+    Blok, DetailPolozky, Domov, DorucenieTitulkov, DruhBloku, DruhPolozky, DruhPrudu, DruhUseku,
+    ExternaStopa, Hratelnost, MetodaPrehravania, MoznostZvuku, Obrazky, Osoba, Parovanie, Plan, Pouzivatel,
+    Prihlasenie, Problem, PrudSuboru, RezimZvuku, StavParovania, StavPozretia, StavServera, StavVerzie,
+    StranaPoloziek, SuhrnPolozky, TitulkyPlanu, Tokeny, UdajePouzivatela, Usek, Verzia, VideoPlanu,
+    ZvukPlanu,
+};
+pub use udalosti::{CitacUdalosti, Udalost};
+pub use ziadosti::{FilterPoloziek, INTERVAL_PRIEBEHU, PlanZiadost, Priebeh, UdalostPriebehu};

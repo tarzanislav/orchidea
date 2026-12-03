@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "tv", "hevc", "hevc-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk"]
+members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "tv", "hevc", "hevc-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +29,7 @@ orchidea-hevc-dekoder = { path = "hevc-dekoder" }
 orchidea-aac-dekoder = { path = "aac-dekoder" }
 orchidea-media = { path = "media" }
 lyra-zvuk = { path = "lyra/zvuk" }
+lyra-s3 = { path = "lyra/s3" }
 orchidea-siet = { path = "siet" }
 orchidea-kryptografia = { path = "kryptografia" }
 sklenik-karta = { path = "sklenik/karta" }

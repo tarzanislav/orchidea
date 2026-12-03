@@ -1,0 +1,776 @@
+//! Klient servera S3: odoslanie požiadaviek ([`crate::ziadosti`]), prístupový token, obnova tokenov,
+//! párovanie a adresy podpísaných médií. Sieť je za rozhraním [`Prenos`] – na krabičke a počítači
+//! [`PrenosSiete`] (vlastné HTTP/1.1 a TLS 1.3 z `orchidea-siet`), v skúškach čokoľvek iné.
+
+use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::net::IpAddr;
+use std::time::Duration;
+
+use orchidea_siet::http::{self, Hlavicka, Metoda, Url};
+use orchidea_siet::tls::Overovac;
+
+use crate::chyba::Chyba;
+use crate::schopnosti::Schopnosti;
+use crate::tokeny::UlozenieTokenov;
+use crate::typy::{
+    DetailPolozky, Domov, Parovanie, Plan, Pouzivatel, Problem, StavParovania, StavPozretia, StavServera,
+    StranaPoloziek, SuhrnPolozky, Tokeny, rozober_detail, rozober_deti, rozober_domov, rozober_json,
+    rozober_parovanie, rozober_plan, rozober_pouzivatela, rozober_problem, rozober_stav_parovania,
+    rozober_stav_pozretia, rozober_stranu, rozober_tokeny,
+};
+use crate::udalosti::{CitacUdalosti, Udalost};
+use crate::ziadosti::{self, FilterPoloziek, JSON, PlanZiadost, Priebeh, Ziadost};
+
+/// Predpona ciest rozhrania.
+pub const PREDPONA: &str = "/api/v1";
+/// Platforma zariadenia pri párovaní – LÝRA sa hlási ako `linux`.
+pub const PLATFORMA: &str = "linux";
+/// Najväčšie telo odpovede JSON (domov a strana knižnice majú desiatky až stovky kB).
+pub const NAJVIAC_BAJTOV_JSON: usize = 16 << 20;
+/// Najväčšie čítané telo chybovej odpovede.
+const NAJVIAC_BAJTOV_CHYBY: usize = 64 << 10;
+
+/// Odpoveď servera: hlavička a telo na čítanie prúdom.
+pub struct Odpoved {
+    pub hlavicka: Hlavicka,
+    pub telo: Box<dyn Read + Send>,
+}
+
+impl std::fmt::Debug for Odpoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Odpoved({} {})", self.hlavicka.stav, self.hlavicka.dovod)
+    }
+}
+
+impl Odpoved {
+    /// Stavový kód HTTP.
+    pub fn stav(&self) -> u16 {
+        self.hlavicka.stav
+    }
+
+    /// Úspech (2xx).
+    pub fn uspech(&self) -> bool {
+        (200..300).contains(&self.hlavicka.stav)
+    }
+
+    /// Celé telo, najviac `najviac` bajtov (viac je chyba – ochrana pamäte krabičky).
+    pub fn cele(&mut self, najviac: usize) -> Result<Vec<u8>, Chyba> {
+        let mut v = Vec::new();
+        (&mut self.telo)
+            .take(najviac as u64 + 1)
+            .read_to_end(&mut v)
+            .map_err(|e| Chyba::Siet { chyba: http::Chyba::Spojenie(e), odoslane: true })?;
+        if v.len() > najviac {
+            return Err(Chyba::Odpoved(format!("telo odpovede je väčšie ako {najviac} B")));
+        }
+        Ok(v)
+    }
+
+    /// Rozsah obsahu odpovede 206 (pole `Content-Range`).
+    pub fn rozsah(&self) -> Option<RozsahObsahu> {
+        rozober_rozsah(self.hlavicka.pole("content-range")?)
+    }
+
+    /// Popis chyby z tela (RFC 9457); telo sa číta najviac do 64 KiB.
+    fn problem(mut self) -> Box<Problem> {
+        let stav = self.stav();
+        let telo = self.cele(NAJVIAC_BAJTOV_CHYBY).unwrap_or_default();
+        Box::new(rozober_problem(stav, &telo))
+    }
+}
+
+/// Rozsah bajtov v odpovedi 206 (RFC 9110 14.4: `bytes prvý-posledný/celkom`, celkom môže byť `*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RozsahObsahu {
+    pub od: u64,
+    /// posledný bajt (vrátane)
+    pub po: u64,
+    pub celkom: Option<u64>,
+}
+
+/// Rozloží hodnotu poľa `Content-Range` (len bajty a úplný rozsah, nie `*/dĺžka` odpovede 416).
+pub fn rozober_rozsah(t: &str) -> Option<RozsahObsahu> {
+    let (jednotka, z) = t.trim().split_once(' ')?;
+    if !jednotka.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (r, celkom) = z.trim().split_once('/')?;
+    let (od, po) = r.split_once('-')?;
+    let cislo =
+        |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten();
+    let (od, po): (u64, u64) = (cislo(od)?, cislo(po)?);
+    let celkom = if celkom == "*" { None } else { Some(cislo(celkom)?) };
+    (od <= po && celkom.is_none_or(|c| po < c)).then_some(RozsahObsahu { od, po, celkom })
+}
+
+/// Odoslanie jednej požiadavky na server.
+pub trait Prenos {
+    /// Pošle požiadavku a vráti odpoveď (aj chybový stav – rozhodne klient). Chyba siete musí byť
+    /// [`Chyba::Siet`] s pravdivým `odoslane`: `false` len vtedy, keď z požiadavky na server isto nič neodišlo.
+    fn posli(
+        &mut self,
+        metoda: Metoda,
+        url: &Url,
+        polia: &[(&str, &str)],
+        telo: Option<&[u8]>,
+    ) -> Result<Odpoved, Chyba>;
+}
+
+/// Preklad mena servera na adresy.
+pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + Send>;
+
+/// Prenos cez sieť: vlastné HTTP/1.1 (`orchidea_siet::http`) a pri `https://` TLS 1.3 s overením servera.
+/// Mená prekladá systém ([`http::preloz_systemom`]) alebo prekladač volajúceho (KLÍČ – vlastné DNS).
+pub struct PrenosSiete {
+    /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
+    pub cakanie: Duration,
+    /// najdlhšia nečinnosť pri čítaní – prúd udalostí bez komentárov servera po nej skončí chybou
+    pub necinnost: Duration,
+    overenie: Option<Box<dyn Overovac + Send + Sync>>,
+    preloz: Prekladac,
+}
+
+impl std::fmt::Debug for PrenosSiete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PrenosSiete(spojenie {:?}, nečinnosť {:?}, overenie {})",
+            self.cakanie,
+            self.necinnost,
+            self.overenie.is_some()
+        )
+    }
+}
+
+impl PrenosSiete {
+    /// `overenie` – overenie servera pre `https://` (napr. `orchidea_siet::x509::Overenie::mozilla` s časom
+    /// zo siete, alebo vlastná autorita domácej siete); `None` = len `http://` (`https://` skončí chybou, nikdy
+    /// sa nepošle bez overenia).
+    pub fn novy(overenie: Option<Box<dyn Overovac + Send + Sync>>) -> PrenosSiete {
+        PrenosSiete {
+            cakanie: Duration::from_secs(10),
+            necinnost: Duration::from_secs(30),
+            overenie,
+            preloz: Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie)),
+        }
+    }
+
+    /// Iný prekladač mien (napr. vlastné DNS správcu systému).
+    pub fn s_prekladom(mut self, preloz: Prekladac) -> PrenosSiete {
+        self.preloz = preloz;
+        self
+    }
+
+    /// Nové overenie servera (napr. s novým časom zo siete).
+    pub fn nastav_overenie(&mut self, overenie: Option<Box<dyn Overovac + Send + Sync>>) {
+        self.overenie = overenie;
+    }
+}
+
+impl Prenos for PrenosSiete {
+    fn posli(
+        &mut self,
+        metoda: Metoda,
+        url: &Url,
+        polia: &[(&str, &str)],
+        telo: Option<&[u8]>,
+    ) -> Result<Odpoved, Chyba> {
+        let n = http::Nastavenie {
+            cakanie: self.cakanie,
+            necinnost: self.necinnost,
+            presmerovani: 0,
+            overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
+        };
+        // kým sa spojenie nenadviaže, z požiadavky nič neodišlo
+        let prud = http::otvor(url, &mut *self.preloz, &n)
+            .map_err(|chyba| Chyba::Siet { chyba, odoslane: false })?;
+        let o = http::ziadaj_s(prud, metoda, url, polia, telo)
+            .map_err(|chyba| Chyba::Siet { chyba, odoslane: true })?;
+        Ok(Odpoved { hlavicka: o.hlavicka, telo: Box::new(o.telo) })
+    }
+}
+
+/// Prúd udalostí servera (`GET /events`) – udalosti postupne, ako prichádzajú.
+pub struct PrudUdalosti {
+    telo: Box<dyn Read + Send>,
+    citac: CitacUdalosti,
+    hotove: VecDeque<Udalost>,
+    koniec: bool,
+}
+
+impl std::fmt::Debug for PrudUdalosti {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PrudUdalosti(čaká {}, koniec {})", self.hotove.len(), self.koniec)
+    }
+}
+
+impl PrudUdalosti {
+    /// Ďalšia udalosť; `None` = server prúd ukončil (nové spojenie s [`PrudUdalosti::posledne_id`] po
+    /// [`PrudUdalosti::opakovanie_ms`]). Čaká, kým udalosť príde (najviac nečinnosť prenosu).
+    pub fn dalsia(&mut self) -> Result<Option<Udalost>, Chyba> {
+        let mut b = [0u8; 2048];
+        loop {
+            if let Some(u) = self.hotove.pop_front() {
+                return Ok(Some(u));
+            }
+            if self.koniec {
+                return Ok(None);
+            }
+            match self.telo.read(&mut b) {
+                Ok(0) => self.koniec = true,
+                Ok(n) => self.hotove.extend(self.citac.pridaj(&b[..n])),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(Chyba::Siet { chyba: http::Chyba::Spojenie(e), odoslane: true }),
+            }
+        }
+    }
+
+    /// Posledný identifikátor udalosti – pre nové spojenie ([`Klient::udalosti`]).
+    pub fn posledne_id(&self) -> &str {
+        self.citac.posledne_id()
+    }
+
+    /// Čakanie pred novým spojením podľa servera (ms).
+    pub fn opakovanie_ms(&self) -> Option<u64> {
+        self.citac.opakovanie_ms()
+    }
+}
+
+/// Nastaví parameter otázky `k` na `v` (iné parametre aj podpis ostanú; rovnaký parameter sa nahradí).
+fn s_parametrom(u: &Url, k: &str, v: &str) -> Url {
+    let (cesta, otazka) = u.cesta.split_once('?').unwrap_or((&u.cesta, ""));
+    let mut casti: Vec<&str> =
+        otazka.split('&').filter(|c| !c.is_empty() && c.split('=').next() != Some(k)).collect();
+    let novy = format!("{k}={}", orchidea_media::odkaz::zakoduj(v));
+    casti.push(&novy);
+    Url { cesta: format!("{cesta}?{}", casti.join("&")), ..u.clone() }
+}
+
+/// Klient servera S3.
+///
+/// Adresu servera dáva volajúci (vlastník ju zadá raz, uloží sa vedľa tokenov) – nikde nie je napísaná.
+/// `Debug` adresu ani tokeny nevypíše (nepatria do záznamov ani do zberača meraní).
+///
+/// **Tokeny:** prístupový token ide v poli `Authorization: Bearer`; pri odpovedi 401 klient raz obnoví tokeny
+/// a požiadavku raz zopakuje. Obnova: (1) trvalá značka „obnova odoslaná“, (2) odoslanie obnovovacieho tokenu,
+/// (3) nová dvojica sa **uloží skôr, ako sa použije**. Ten istý obnovovací token sa nikdy nepošle dvakrát
+/// (ani po páde programu – značka); ak obnova skončí neisto (spojenie spadlo po odoslaní), tokeny sa zabudnú
+/// a treba nové párovanie ([`Chyba::Odhlasene`]) – radšej to ako odhlásenie celého zariadenia serverom.
+pub struct Klient {
+    zaklad: Url,
+    /// predpona rozhrania (predvolená [`PREDPONA`])
+    pub predpona: String,
+    /// platforma pri párovaní (predvolená [`PLATFORMA`])
+    pub platforma: String,
+    /// `app_version` pri obnove tokenov
+    pub verzia_aplikacie: String,
+    /// najväčšie telo odpovede JSON
+    pub najviac_bajtov: usize,
+    prenos: Box<dyn Prenos + Send>,
+    ulozenie: Box<dyn UlozenieTokenov + Send>,
+    tokeny: Option<Tokeny>,
+    /// úložisko už bolo prečítané (alebo jeho obsah nahradený)
+    nacitane: bool,
+    /// nová dvojica, ktorá sa ešte nepodarilo uložiť – nepoužije sa, kým sa neuloží
+    cakajuce: Option<Tokeny>,
+}
+
+impl std::fmt::Debug for Klient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Klient S3 (adresa …, tokeny {})", self.tokeny.is_some())
+    }
+}
+
+impl Klient {
+    /// Klient servera so základnou adresou `zaklad` (`https://meno:port` alebo s cestou, ak je server za
+    /// sprostredkovateľom; bez otázky).
+    pub fn novy(
+        zaklad: &str,
+        prenos: Box<dyn Prenos + Send>,
+        ulozenie: Box<dyn UlozenieTokenov + Send>,
+    ) -> Result<Klient, Chyba> {
+        let mut u = Url::rozober(zaklad).map_err(|_| Chyba::Adresa("neplatná adresa servera".into()))?;
+        if u.cesta.contains('?') {
+            return Err(Chyba::Adresa("adresa servera nesmie mať otázku (?)".into()));
+        }
+        while u.cesta.ends_with('/') {
+            u.cesta.pop();
+        }
+        Ok(Klient {
+            zaklad: u,
+            predpona: PREDPONA.to_string(),
+            platforma: PLATFORMA.to_string(),
+            verzia_aplikacie: env!("CARGO_PKG_VERSION").to_string(),
+            najviac_bajtov: NAJVIAC_BAJTOV_JSON,
+            prenos,
+            ulozenie,
+            tokeny: None,
+            nacitane: false,
+            cakajuce: None,
+        })
+    }
+
+    /// Klient cez sieť ([`PrenosSiete`]).
+    pub fn cez_siet(
+        zaklad: &str,
+        overenie: Option<Box<dyn Overovac + Send + Sync>>,
+        ulozenie: Box<dyn UlozenieTokenov + Send>,
+    ) -> Result<Klient, Chyba> {
+        Klient::novy(zaklad, Box::new(PrenosSiete::novy(overenie)), ulozenie)
+    }
+
+    // -------------------------------------------------------------------------------------- adresy
+
+    /// Základ rozhrania s lomkou na konci – voči nemu sa riešia relatívne adresy zo servera.
+    fn zaklad_rozhrania(&self) -> Url {
+        Url { cesta: format!("{}{}/", self.zaklad.cesta, self.predpona), ..self.zaklad.clone() }
+    }
+
+    fn url_rozhrania(&self, cesta: &str) -> Result<Url, Chyba> {
+        self.zaklad
+            .spoj(&format!("{}{}{cesta}", self.zaklad.cesta, self.predpona))
+            .map_err(|_| Chyba::Adresa("neplatná cesta rozhrania".into()))
+    }
+
+    /// Úplná adresa z adresy servera (podpísaný prúd, HLS, obrázok, titulky): relatívna sa rieši voči základu
+    /// rozhrania podľa RFC 3986 5.2 (`/…` od koreňa servera, inak za predponou); prechod z `https://` na
+    /// `http://` sa neprijme.
+    pub fn adresa(&self, odkaz: &str) -> Result<Url, Chyba> {
+        self.zaklad_rozhrania().spoj(odkaz).map_err(|e| match e {
+            http::Chyba::Zabezpecene(_) => Chyba::Adresa("server ponúkol nezabezpečenú adresu (http)".into()),
+            _ => Chyba::Adresa("neplatná adresa zo servera".into()),
+        })
+    }
+
+    /// Adresa obrázka; `sirka` = náhľad zmenšený serverom na šírku v pixeloch (`?w=`, formát WebP). **\[H\]**
+    /// Parameter `w` nie je súčasťou podpisu (pridáva ho klient).
+    pub fn adresa_obrazka(&self, odkaz: &str, sirka: Option<u32>) -> Result<Url, Chyba> {
+        let u = self.adresa(odkaz)?;
+        Ok(match sirka {
+            Some(w) => s_parametrom(&u, "w", &w.to_string()),
+            None => u,
+        })
+    }
+
+    /// Adresa titulkov (WebVTT alebo ASS v UTF-8); `posun_ms` posunie časy titulkov (`offset_ms`).
+    pub fn adresa_titulkov(&self, odkaz: &str, posun_ms: Option<i64>) -> Result<Url, Chyba> {
+        let u = self.adresa(odkaz)?;
+        Ok(match posun_ms {
+            Some(p) => s_parametrom(&u, "offset_ms", &p.to_string()),
+            None => u,
+        })
+    }
+
+    /// Adresa prúdu z plánu (priamy prúd alebo HLS master); `None` = plán nemá čo prehrať.
+    pub fn adresa_planu(&self, plan: &Plan) -> Result<Option<Url>, Chyba> {
+        plan.url.as_deref().map(|u| self.adresa(u)).transpose()
+    }
+
+    // -------------------------------------------------------------------------------------- tokeny
+
+    fn uloz_cakajuce(&mut self) -> Result<(), Chyba> {
+        if let Some(t) = self.cakajuce.take() {
+            if let Err(e) = self.ulozenie.uloz(&t) {
+                self.cakajuce = Some(t);
+                return Err(Chyba::Ulozenie(e));
+            }
+            self.tokeny = Some(t);
+            self.nacitane = true;
+        }
+        Ok(())
+    }
+
+    /// Nová dvojica tokenov: najprv sa uloží, až potom sa použije.
+    fn prijmi_tokeny(&mut self, t: Tokeny) -> Result<(), Chyba> {
+        self.tokeny = None;
+        self.nacitane = true;
+        self.cakajuce = Some(t);
+        self.uloz_cakajuce()
+    }
+
+    /// Zabudne tokeny v pamäti aj v úložisku (zlyhanie mazania nevadí – v úložisku ostane značka obnovy).
+    fn zabudni(&mut self) {
+        self.tokeny = None;
+        self.cakajuce = None;
+        self.nacitane = true;
+        let _ = self.ulozenie.zmaz();
+    }
+
+    /// Obnovovací token neodišiel – platí ďalej, značka sa zruší. Ak sa zrušenie značky nedá uložiť, v úložisku
+    /// ostane značka: v tomto behu sa token použije, po novom štarte treba párovanie (nikdy nie dvakrát poslaný).
+    fn vrat_neodoslane(&mut self, t: Tokeny) {
+        let _ = self.ulozenie.uloz(&t);
+        self.tokeny = Some(t);
+    }
+
+    fn platne_tokeny(&mut self) -> Result<Tokeny, Chyba> {
+        self.uloz_cakajuce()?;
+        if self.tokeny.is_none() && !self.nacitane {
+            self.tokeny = self.ulozenie.nacitaj().map_err(Chyba::Ulozenie)?;
+            self.nacitane = true;
+        }
+        let t = self.tokeny.clone().ok_or(Chyba::Nesparovane)?;
+        if t.obnova_odoslana {
+            // obnovovací token už odišiel a odpoveď sa neuložila – nikdy ho neposlať znova
+            self.zabudni();
+            return Err(Chyba::Odhlasene(None));
+        }
+        Ok(t)
+    }
+
+    /// Zariadenie je spárované (má tokeny).
+    pub fn sparovane(&mut self) -> Result<bool, Chyba> {
+        match self.platne_tokeny() {
+            Ok(_) => Ok(true),
+            Err(Chyba::Nesparovane | Chyba::Odhlasene(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Identifikátor zariadenia na serveri (`device_id` z párovania).
+    pub fn zariadenie(&mut self) -> Result<Option<String>, Chyba> {
+        Ok(self.platne_tokeny()?.zariadenie)
+    }
+
+    /// Obnoví tokeny (`POST /auth/refresh`) – volá sa sama pri odpovedi 401; ručne napr. pred dlhým filmom.
+    pub fn obnov(&mut self) -> Result<(), Chyba> {
+        let t = self.platne_tokeny()?;
+        // (1) trvalá značka ešte pred odoslaním – po páde programu sa token už nepošle
+        let mut oznacene = t.clone();
+        oznacene.obnova_odoslana = true;
+        self.ulozenie.uloz(&oznacene).map_err(Chyba::Ulozenie)?;
+        self.tokeny = Some(oznacene);
+        // (2) odoslanie
+        let z = ziadosti::obnova(&t.obnovovaci, &self.verzia_aplikacie);
+        let mut o = match self.posli(&z, None, &[]) {
+            Ok(o) => o,
+            Err(e @ (Chyba::Siet { odoslane: false, .. } | Chyba::Adresa(_))) => {
+                // nič neodišlo – token platí ďalej
+                self.vrat_neodoslane(t);
+                return Err(e);
+            }
+            Err(_) => {
+                self.zabudni();
+                return Err(Chyba::Odhlasene(None));
+            }
+        };
+        // každá odpoveď po odoslaní (aj 429 či 503) znamená minutý token – nikdy sa nepošle znova
+        if !o.uspech() {
+            let p = o.problem();
+            self.zabudni();
+            return Err(Chyba::Odhlasene(Some(p)));
+        }
+        // (3) nová dvojica – uložiť, až potom použiť
+        let nove = o
+            .cele(self.najviac_bajtov)
+            .ok()
+            .and_then(|b| rozober_json(&b).ok())
+            .and_then(|j| rozober_tokeny(&j));
+        let Some(mut nove) = nove else {
+            self.zabudni();
+            return Err(Chyba::Odhlasene(None));
+        };
+        if nove.zariadenie.is_none() {
+            nove.zariadenie = t.zariadenie;
+        }
+        self.prijmi_tokeny(nove)
+    }
+
+    // ------------------------------------------------------------------------------------ odoslanie
+
+    fn posli(
+        &mut self,
+        z: &Ziadost,
+        pristup: Option<&str>,
+        navyse: &[(&str, &str)],
+    ) -> Result<Odpoved, Chyba> {
+        let url = self.url_rozhrania(&z.cesta)?;
+        let bearer = pristup.map(|t| format!("Bearer {t}"));
+        let mut polia: Vec<(&str, &str)> = vec![("Accept", z.prijima)];
+        if z.telo.is_some() {
+            polia.push(("Content-Type", JSON));
+        }
+        if let Some(b) = &bearer {
+            polia.push(("Authorization", b));
+        }
+        polia.extend_from_slice(navyse);
+        self.prenos.posli(z.metoda, &url, &polia, z.telo.as_deref().map(str::as_bytes))
+    }
+
+    /// Požiadavka s tokenom: pri 401 jedna obnova a jedno zopakovanie.
+    fn vykonaj(&mut self, z: &Ziadost, navyse: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+        if !z.s_tokenom {
+            return self.posli(z, None, navyse);
+        }
+        let t = self.platne_tokeny()?;
+        let o = self.posli(z, Some(&t.pristupovy), navyse)?;
+        if o.stav() != 401 {
+            return Ok(o);
+        }
+        drop(o);
+        self.obnov()?;
+        let t = self.platne_tokeny()?;
+        self.posli(z, Some(&t.pristupovy), navyse)
+    }
+
+    /// Telo úspešnej odpovede; chybový stav → [`Chyba::Server`].
+    fn telo(&mut self, z: &Ziadost) -> Result<Vec<u8>, Chyba> {
+        let mut o = self.vykonaj(z, &[])?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        o.cele(self.najviac_bajtov)
+    }
+
+    // ------------------------------------------------------------------------------- stav a párovanie
+
+    /// Stav servera (`/health`, `/ready`) – bez prihlásenia.
+    pub fn stav(&mut self) -> Result<StavServera, Chyba> {
+        let zije = self.posli(&ziadosti::zdravie(), None, &[])?.uspech();
+        let pripraveny = zije && self.posli(&ziadosti::pripravenost(), None, &[])?.uspech();
+        Ok(StavServera { zije, pripraveny })
+    }
+
+    /// Začne párovanie: kód na obrazovku TV ([`Parovanie::kod`]); vlastník ho potvrdí v telefóne alebo na webe.
+    pub fn parovanie_zacni(&mut self, meno_zariadenia: &str) -> Result<Parovanie, Chyba> {
+        let platforma = self.platforma.clone();
+        let b = self.telo(&ziadosti::parovanie_zacni(meno_zariadenia, &platforma))?;
+        rozober_parovanie(&b)
+    }
+
+    /// Raz sa opýta na stav párovania. Schválené → tokeny sú už uložené; 410 → [`StavParovania::Prepadol`].
+    pub fn parovanie_over(&mut self, kod: &str) -> Result<StavParovania, Chyba> {
+        let mut o = self.posli(&ziadosti::parovanie_over(kod), None, &[])?;
+        if o.stav() == 410 {
+            return Ok(StavParovania::Prepadol);
+        }
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        let s = rozober_stav_parovania(&o.cele(self.najviac_bajtov)?)?;
+        if let StavParovania::Schvalene(p) = &s {
+            self.prijmi_tokeny(p.tokeny.clone())?;
+        }
+        Ok(s)
+    }
+
+    /// Čaká na potvrdenie párovania: pred každou otázkou zavolá `spi(interval)` (uspí vlákno; `false` =
+    /// zrušené, vráti [`StavParovania::Caka`]). Výpadok siete otázku len odloží; po platnosti kódu
+    /// [`StavParovania::Prepadol`].
+    pub fn parovanie_cakaj(
+        &mut self,
+        p: &Parovanie,
+        spi: &mut dyn FnMut(Duration) -> bool,
+    ) -> Result<StavParovania, Chyba> {
+        let limit = p.plati_s.map(Duration::from_secs);
+        let mut cakane = Duration::ZERO;
+        loop {
+            if !spi(p.interval()) {
+                return Ok(StavParovania::Caka);
+            }
+            cakane += p.interval();
+            match self.parovanie_over(&p.kod) {
+                Ok(StavParovania::Caka) | Err(Chyba::Siet { .. }) => {}
+                ine => return ine,
+            }
+            if limit.is_some_and(|l| cakane >= l) {
+                return Ok(StavParovania::Prepadol);
+            }
+        }
+    }
+
+    /// Odhlási zariadenie (`POST /auth/logout`) a zabudne tokeny – aj keď server neodpovie.
+    pub fn odhlas(&mut self) -> Result<(), Chyba> {
+        let r = match self.platne_tokeny() {
+            Ok(t) => self.posli(&ziadosti::odhlasenie(), Some(&t.pristupovy), &[]).map(drop),
+            Err(Chyba::Nesparovane | Chyba::Odhlasene(_)) => Ok(()),
+            Err(e) => Err(e),
+        };
+        self.zabudni();
+        r
+    }
+
+    // --------------------------------------------------------------------------------- rozhranie
+
+    /// Prihlásený používateľ (`GET /me`).
+    pub fn ja(&mut self) -> Result<Pouzivatel, Chyba> {
+        let b = self.telo(&ziadosti::ja())?;
+        rozober_pouzivatela(&rozober_json(&b)?).ok_or_else(|| Chyba::Odpoved("používateľ bez id".into()))
+    }
+
+    /// Uloží profil schopností tohto zariadenia (pri registrácii a pri zmene – napr. iná krabička, meranie siete).
+    pub fn schopnosti_uloz(&mut self, s: &Schopnosti) -> Result<(), Chyba> {
+        let zariadenie = self
+            .zariadenie()?
+            .ok_or_else(|| Chyba::Odpoved("server pri párovaní neposlal device_id".into()))?;
+        self.telo(&ziadosti::schopnosti_uloz(&zariadenie, s)).map(drop)
+    }
+
+    /// Plán prehrávania položky.
+    pub fn plan(&mut self, z: &PlanZiadost) -> Result<Plan, Chyba> {
+        neprazdne(&z.polozka)?;
+        let b = self.telo(&ziadosti::plan(z))?;
+        rozober_plan(&b)
+    }
+
+    /// Hlásenie priebehu – každých 10 s ([`ziadosti::INTERVAL_PRIEBEHU`]) a pri pauze, posune a konci; vráti stav
+    /// pozretia, ak ho server poslal.
+    pub fn priebeh(&mut self, p: &Priebeh) -> Result<Option<StavPozretia>, Chyba> {
+        neprazdne(&p.polozka)?;
+        let b = self.telo(&ziadosti::priebeh(p))?;
+        rozober_stav_pozretia(&b)
+    }
+
+    /// Domovská obrazovka (riadky, banery, oznamy a súhrny položiek).
+    pub fn domov(&mut self) -> Result<Domov, Chyba> {
+        let b = self.telo(&ziadosti::domov())?;
+        rozober_domov(&b)
+    }
+
+    /// Strana knižnice podľa filtra; ďalšia strana s [`StranaPoloziek::dalsi_kurzor`] vo [`FilterPoloziek::kurzor`].
+    pub fn polozky(&mut self, f: &FilterPoloziek) -> Result<StranaPoloziek, Chyba> {
+        let b = self.telo(&ziadosti::polozky(f))?;
+        rozober_stranu(&b)
+    }
+
+    /// Detail položky (verzie súboru, prúdy, obsadenie).
+    pub fn polozka(&mut self, id: &str) -> Result<DetailPolozky, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        rozober_detail(&b)
+    }
+
+    /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).
+    pub fn deti(&mut self, id: &str) -> Result<Vec<SuhrnPolozky>, Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::deti(id))?;
+        rozober_deti(&b)
+    }
+
+    /// Ukončí reláciu HLS z plánu ([`Plan::relacia`]); už ukončená (404) nie je chyba.
+    pub fn hls_koniec(&mut self, relacia: &str) -> Result<(), Chyba> {
+        neprazdne(relacia)?;
+        let o = self.vykonaj(&ziadosti::hls_koniec(relacia), &[])?;
+        if o.uspech() || o.stav() == 404 { Ok(()) } else { Err(Chyba::Server(o.problem())) }
+    }
+
+    /// Prúd udalostí servera; `posledne_id` = [`PrudUdalosti::posledne_id`] z predošlého spojenia
+    /// (`Last-Event-ID`).
+    pub fn udalosti(&mut self, posledne_id: Option<&str>) -> Result<PrudUdalosti, Chyba> {
+        let navyse: Vec<(&str, &str)> =
+            posledne_id.filter(|i| !i.is_empty()).map(|i| ("Last-Event-ID", i)).into_iter().collect();
+        let o = self.vykonaj(&ziadosti::udalosti(), &navyse)?;
+        if !o.uspech() {
+            return Err(Chyba::Server(o.problem()));
+        }
+        let typ = o.hlavicka.pole("content-type").unwrap_or("");
+        if !typ.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(ziadosti::PRUD_UDALOSTI) {
+            return Err(Chyba::Odpoved(format!("prúd udalostí má typ „{typ}“")));
+        }
+        Ok(PrudUdalosti {
+            telo: o.telo,
+            citac: CitacUdalosti::novy(),
+            hotove: VecDeque::new(),
+            koniec: false,
+        })
+    }
+
+    /// Otvorí podpísanú adresu média (priamy prúd, zoznam a úseky HLS, obrázok, titulky) – bez prístupového
+    /// tokenu (podpis je v adrese). `rozsah` = bajty od–do (vrátane; `None` do konca) v poli `Range`
+    /// (RFC 9110 14.2); `Metoda::Head` = len dĺžka a typ. Chybový stav → [`Chyba::Server`].
+    pub fn otvor(
+        &mut self,
+        url: &Url,
+        metoda: Metoda,
+        rozsah: Option<(u64, Option<u64>)>,
+    ) -> Result<Odpoved, Chyba> {
+        let r = rozsah.map(|(od, po)| match po {
+            Some(po) => format!("bytes={od}-{po}"),
+            None => format!("bytes={od}-"),
+        });
+        let mut polia: Vec<(&str, &str)> = Vec::new();
+        if let Some(r) = &r {
+            polia.push(("Range", r));
+        }
+        let o = self.prenos.posli(metoda, url, &polia, None)?;
+        if o.uspech() { Ok(o) } else { Err(Chyba::Server(o.problem())) }
+    }
+}
+
+fn neprazdne(id: &str) -> Result<(), Chyba> {
+    if id.is_empty() { Err(Chyba::Adresa("prázdny identifikátor".into())) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::tokeny::PametTokenov;
+
+    struct Nic;
+    impl Prenos for Nic {
+        fn posli(
+            &mut self,
+            _: Metoda,
+            _: &Url,
+            _: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<Odpoved, Chyba> {
+            Err(Chyba::Odpoved("bez siete".into()))
+        }
+    }
+
+    fn klient(zaklad: &str) -> Klient {
+        Klient::novy(zaklad, Box::new(Nic), Box::new(PametTokenov::default())).unwrap()
+    }
+
+    #[test]
+    fn adresy_z_odpovedi() {
+        let k = klient("https://media.priklad.sk:8443/");
+        assert_eq!(
+            k.adresa("/api/v1/stream/x?uid=u&exp=9&sig=s").unwrap().to_string(),
+            "https://media.priklad.sk:8443/api/v1/stream/x?uid=u&exp=9&sig=s"
+        );
+        assert_eq!(k.adresa("hls/s1/master.m3u8").unwrap().cesta, "/api/v1/hls/s1/master.m3u8");
+        assert!(matches!(k.adresa("http://iny/x"), Err(Chyba::Adresa(_))), "nikdy z https na http");
+        let o = k.adresa_obrazka("/api/v1/images/p1?w=10&uid=u&sig=s", Some(320)).unwrap();
+        assert_eq!(o.cesta, "/api/v1/images/p1?uid=u&sig=s&w=320");
+        assert_eq!(
+            k.adresa_obrazka("/api/v1/images/p1", Some(160)).unwrap().cesta,
+            "/api/v1/images/p1?w=160"
+        );
+        assert_eq!(
+            k.adresa_titulkov("/api/v1/subtitles/a.vtt?sig=1", Some(-250)).unwrap().cesta,
+            "/api/v1/subtitles/a.vtt?sig=1&offset_ms=-250"
+        );
+        // server za sprostredkovateľom s cestou
+        let k = klient("http://10.0.0.5:8080/s3");
+        assert_eq!(k.url_rozhrania("/home").unwrap().cesta, "/s3/api/v1/home");
+        assert_eq!(k.adresa("stream/x?sig=1").unwrap().cesta, "/s3/api/v1/stream/x?sig=1");
+        assert!(Klient::novy("ftp://x", Box::new(Nic), Box::new(PametTokenov::default())).is_err());
+        assert!(Klient::novy("http://x/?a=1", Box::new(Nic), Box::new(PametTokenov::default())).is_err());
+        assert!(!format!("{k:?}").contains("10.0.0.5"), "adresa servera nejde do záznamu");
+    }
+
+    #[test]
+    fn rozsahy() {
+        assert_eq!(
+            rozober_rozsah("bytes 0-99/1000"),
+            Some(RozsahObsahu { od: 0, po: 99, celkom: Some(1000) })
+        );
+        assert_eq!(rozober_rozsah("bytes 100-199/*").unwrap().celkom, None);
+        for zly in
+            ["bytes */1000", "bytes 5-4/10", "bytes 0-10/10", "items 0-1/2", "bytes 0-x/2", "bytes -1-2/3"]
+        {
+            assert_eq!(rozober_rozsah(zly), None, "{zly}");
+        }
+    }
+
+    #[test]
+    fn bez_tokenov() {
+        let mut k = klient("http://h");
+        assert!(matches!(k.domov(), Err(Chyba::Nesparovane)));
+        assert!(!k.sparovane().unwrap());
+        assert!(matches!(k.polozka(""), Err(Chyba::Adresa(_))));
+    }
+}

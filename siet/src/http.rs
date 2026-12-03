@@ -8,6 +8,10 @@
 //! Klient žiada `Accept-Encoding: identity` (bez kompresie) a `Connection: close` (jedno spojenie = jedna
 //! požiadavka – jednoduché a bez skrytých stavov).
 //!
+//! Okrem GET vie aj HEAD, POST, PUT a DELETE s telom ([`Metoda`], [`ziadost_s`], [`ziadaj_s`]) – pre rozhrania
+//! JSON, napr. klient domáceho mediálneho servera S3 (`lyra-s3`); [`otvor`] oddelí nadviazanie spojenia od
+//! odoslania požiadavky.
+//!
 //! **HTTPS** (A12): `https://` ide cez vlastné TLS 1.3 ([`crate::tls`]) s overením servera ([`crate::x509`]) –
 //! [`Nastavenie::overenie`] musí byť zadané, inak [`Chyba::Zabezpecene`]. Presmerovanie z `https://` na `http://`
 //! sa neprijme – nikdy sa potichu nepošle nezabezpečená požiadavka namiesto zabezpečenej.
@@ -218,22 +222,69 @@ fn normalizuj_cestu(c: &str) -> Option<String> {
     Some(v)
 }
 
+/// Metóda požiadavky (RFC 9110 9.3) – tie, ktoré klienti ORCHIDEE potrebujú (sťahovanie aj rozhrania JSON).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metoda {
+    Get,
+    /// ako GET, ale odpoveď nemá telo (RFC 9110 9.3.2) – dĺžka a typ bez sťahovania
+    Head,
+    Post,
+    Put,
+    Delete,
+}
+
+impl Metoda {
+    /// Meno metódy v požiadavke (veľkými písmenami – RFC 9110 9.1: meno rozlišuje veľkosť písmen).
+    pub fn meno(self) -> &'static str {
+        match self {
+            Metoda::Get => "GET",
+            Metoda::Head => "HEAD",
+            Metoda::Post => "POST",
+            Metoda::Put => "PUT",
+            Metoda::Delete => "DELETE",
+        }
+    }
+}
+
+/// Polia, ktoré klient nastavuje sám (ohraničenie správy a spojenie, RFC 9112 6–9) – z `navyse` sa nepošlú,
+/// aby sa správa nedala rozdeliť inak (pašovanie požiadaviek).
+const VLASTNE_POLIA: [&str; 4] = ["host", "connection", "content-length", "transfer-encoding"];
+
 /// Požiadavka GET (RFC 9112 3): bez kompresie, spojenie sa po odpovedi zavrie. `navyse` = ďalšie polia
 /// (napr. `Range` na pokračovanie sťahovania).
 pub fn ziadost(url: &Url, navyse: &[(&str, &str)]) -> Vec<u8> {
-    let mut t = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {MENO_KLIENTA}\r\nAccept: */*\r\nAccept-Encoding: identity\r\n\
-         Connection: close\r\n",
-        url.cesta,
-        url.host()
-    );
+    ziadost_s(Metoda::Get, url, navyse, None)
+}
+
+/// Požiadavka s metódou a telom (RFC 9112 3 a 6): telo má vždy `Content-Length` (6.2); POST a PUT bez tela
+/// pošlú `Content-Length: 0` (RFC 9110 8.6). Pole `Accept` alebo `User-Agent` v `navyse` nahradí predvolené;
+/// `Host`, `Connection`, `Content-Length` a `Transfer-Encoding` nastavuje len klient.
+pub fn ziadost_s(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Option<&[u8]>) -> Vec<u8> {
+    let ma = |m: &str| navyse.iter().any(|(k, _)| k.eq_ignore_ascii_case(m));
+    let mut t = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", metoda.meno(), url.cesta, url.host());
+    if !ma("user-agent") {
+        t += &format!("User-Agent: {MENO_KLIENTA}\r\n");
+    }
+    if !ma("accept") {
+        t += "Accept: */*\r\n";
+    }
+    t += "Accept-Encoding: identity\r\nConnection: close\r\n";
     for (k, v) in navyse {
-        if !k.bytes().any(|b| b < 0x21) && !v.bytes().any(|b| b == b'\r' || b == b'\n') {
+        let platne =
+            !k.is_empty() && !k.bytes().any(|b| b < 0x21) && !v.bytes().any(|b| b == b'\r' || b == b'\n');
+        if platne && !VLASTNE_POLIA.iter().any(|m| k.eq_ignore_ascii_case(m)) {
             t += &format!("{k}: {v}\r\n");
         }
     }
+    match telo {
+        Some(b) => t += &format!("Content-Length: {}\r\n", b.len()),
+        None if matches!(metoda, Metoda::Post | Metoda::Put) => t += "Content-Length: 0\r\n",
+        None => {}
+    }
     t += "\r\n";
-    t.into_bytes()
+    let mut v = t.into_bytes();
+    v.extend_from_slice(telo.unwrap_or_default());
+    v
 }
 
 /// Stavový riadok a polia odpovede.
@@ -374,6 +425,12 @@ pub fn ramec(h: &Hlavicka) -> Result<Ramec, Chyba> {
     Ok(Ramec::DoKonca)
 }
 
+/// Ohraničenie tela odpovede na požiadavku s metódou `metoda`: odpoveď na HEAD nemá telo nikdy, aj keď uvádza
+/// `Content-Length` (RFC 9110 9.3.2, RFC 9112 6.3 bod 1); ostatné ako [`ramec`].
+pub fn ramec_pre(h: &Hlavicka, metoda: Metoda) -> Result<Ramec, Chyba> {
+    if metoda == Metoda::Head { Ok(Ramec::Ziadne) } else { ramec(h) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StavKusov {
     Velkost,
@@ -502,17 +559,28 @@ pub struct Odpoved<R> {
     pub url: Url,
 }
 
-/// Pošle požiadavku cez hotové spojenie a prečíta hlavičku odpovede.
+/// Pošle požiadavku GET cez hotové spojenie a prečíta hlavičku odpovede.
 pub fn ziadaj<S: Read + Write>(
-    mut spojenie: S,
+    spojenie: S,
     url: &Url,
     navyse: &[(&str, &str)],
 ) -> Result<Odpoved<BufReader<S>>, Chyba> {
-    spojenie.write_all(&ziadost(url, navyse))?;
+    ziadaj_s(spojenie, Metoda::Get, url, navyse, None)
+}
+
+/// Pošle požiadavku s metódou a telom ([`ziadost_s`]) cez hotové spojenie a prečíta hlavičku odpovede.
+pub fn ziadaj_s<S: Read + Write>(
+    mut spojenie: S,
+    metoda: Metoda,
+    url: &Url,
+    navyse: &[(&str, &str)],
+    telo: Option<&[u8]>,
+) -> Result<Odpoved<BufReader<S>>, Chyba> {
+    spojenie.write_all(&ziadost_s(metoda, url, navyse, telo))?;
     spojenie.flush()?;
     let mut r = BufReader::with_capacity(16 * 1024, spojenie);
     let hlavicka = precitaj_hlavicku(&mut r)?;
-    let ramec = ramec(&hlavicka)?;
+    let ramec = ramec_pre(&hlavicka, metoda)?;
     Ok(Odpoved { hlavicka, telo: Telo::nove(r, ramec), url: url.clone() })
 }
 
@@ -674,6 +742,17 @@ pub fn ziadaj_raz(
     preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
     nastavenie: &Nastavenie<'_>,
 ) -> Result<Odpoved<BufReader<Prud>>, Chyba> {
+    ziadaj(otvor(url, preloz, nastavenie)?, url, navyse)
+}
+
+/// Spojenie so serverom adresy: preklad mena, TCP a pri `https://` výmena TLS 1.3 s overením servera. Kým táto
+/// funkcia nevráti spojenie, zo žiadosti sa na server nič neposlalo (volajúci tak vie, že požiadavku smie
+/// zopakovať – napr. jednorazový obnovovací token).
+pub fn otvor(
+    url: &Url,
+    preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, Chyba>,
+    nastavenie: &Nastavenie<'_>,
+) -> Result<Prud, Chyba> {
     let adresy: Vec<IpAddr> = match url.hostitel.parse::<IpAddr>() {
         Ok(a) => vec![a],
         Err(_) => preloz(&url.hostitel)?,
@@ -709,7 +788,7 @@ pub fn ziadaj_raz(
     };
     tcp.set_read_timeout(Some(nastavenie.necinnost))?;
     tcp.set_write_timeout(Some(nastavenie.necinnost))?;
-    ziadaj(prud, url, navyse)
+    Ok(prud)
 }
 
 #[cfg(test)]
@@ -787,6 +866,56 @@ mod testy {
             "GET /get.php?u=a&p=b HTTP/1.1\r\nHost: iptv.priklad.sk:8000\r\nUser-Agent: ORCHIDEA/0.1\r\nAccept: */*\r\n\
              Accept-Encoding: identity\r\nConnection: close\r\nRange: bytes=100-\r\n\r\n"
         );
+    }
+
+    #[test]
+    fn poziadavka_s_metodou_a_telom() {
+        let u = Url::rozober("https://media.priklad.sk:8443/api/v1/playback/plan").unwrap();
+        let telo = br#"{"media_item_id":"a"}"#;
+        let z = ziadost_s(
+            Metoda::Post,
+            &u,
+            &[
+                ("Authorization", "Bearer abc"),
+                ("Content-Type", "application/json"),
+                ("Accept", "application/json"),
+                ("Content-Length", "999"),
+                ("transfer-encoding", "chunked"),
+                ("Host", "iny"),
+                ("Connection", "keep-alive"),
+            ],
+            Some(telo),
+        );
+        assert_eq!(
+            String::from_utf8(z).unwrap(),
+            "POST /api/v1/playback/plan HTTP/1.1\r\nHost: media.priklad.sk:8443\r\nUser-Agent: ORCHIDEA/0.1\r\n\
+             Accept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer abc\r\n\
+             Content-Type: application/json\r\nAccept: application/json\r\nContent-Length: 21\r\n\r\n\
+             {\"media_item_id\":\"a\"}",
+            "Accept z volajúceho nahradí predvolené; ohraničenie a spojenie len od klienta"
+        );
+        let z = String::from_utf8(ziadost_s(Metoda::Put, &u, &[("User-Agent", "LYRA")], None)).unwrap();
+        assert!(z.starts_with("PUT /api/v1/playback/plan HTTP/1.1\r\n"));
+        assert!(z.contains("\r\nUser-Agent: LYRA\r\n") && !z.contains("ORCHIDEA/0.1"));
+        assert!(z.ends_with("Content-Length: 0\r\n\r\n"), "PUT bez tela (RFC 9110 8.6)");
+        let z = String::from_utf8(ziadost_s(Metoda::Delete, &u, &[], None)).unwrap();
+        assert!(z.starts_with("DELETE ") && !z.contains("Content-Length"));
+        assert_eq!(ziadost(&u, &[]), ziadost_s(Metoda::Get, &u, &[], None), "GET ostáva bez zmeny");
+    }
+
+    #[test]
+    fn odpoved_na_head_nema_telo() {
+        let p = Pamat {
+            odpoved: Cursor::new(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nAccept-Ranges: bytes\r\n\r\n".to_vec(),
+            ),
+            zapisane: vec![],
+        };
+        let u = Url::rozober("http://h/stream/x").unwrap();
+        let mut o = ziadaj_s(p, Metoda::Head, &u, &[], None).unwrap();
+        assert_eq!((o.hlavicka.stav, o.telo.ramec()), (200, Ramec::Ziadne));
+        assert_eq!(o.hlavicka.pole("content-length"), Some("1000"));
+        assert_eq!(o.telo.cele(10).unwrap(), b"");
     }
 
     fn hlavicka(t: &str) -> Result<Hlavicka, Chyba> {
