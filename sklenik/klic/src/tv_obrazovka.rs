@@ -8,6 +8,9 @@
 //! - **Zdroje → USB kľúč** pripojí kľúč len na čítanie a prehrá prvý film (LÝRA – obrazovky súborov sú D3);
 //!   počas filmu idú tlačidlá prehrávaču (pauza, posun, koniec), potom späť na Domov;
 //! - **Vypnúť** pošle správcovi systému riadok `VYPNUT` (potvrdenie a pohotovosť TV cez CEC rieši KLÍČ).
+//! - **Zdroje → Domáca sieť** otvorí server médií S3 (vlákno F, R434 – `s3::RelaciaS3`): sieť beží vo vlákne `s3`,
+//!   jeho správy idú do toho istého kanála ako tlačidlá ([`Vstup`]) – slučka sa budí len tlačidlom, správou zo
+//!   siete alebo minútou (chladný systém). Tokeny ani adresy servera nejdú na výstup (záznam).
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -22,6 +25,15 @@ use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
+/// Kanál drží otvorený aj vlákno S3, preto koniec vstupu od správcu systému je vlastná správa `Koniec`.
+enum Vstup {
+    Tlacidlo(Tlacidlo),
+    S3(crate::s3::SpravaS3),
+    /// správca systému zavrel štandardný vstup – koniec Domova
+    Koniec,
+}
 
 /// Kam sa pripojí USB kľúč (len na čítanie).
 const USB: &str = "/run/tv-usb";
@@ -319,19 +331,21 @@ impl Obrazovka {
 
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
-    // tlačidlá od správcu systému
-    let (tx, rx) = mpsc::channel::<Tlacidlo>();
+    // tlačidlá od správcu systému (a správy vlákna S3 – R434) v jednom kanáli
+    let (tx, rx) = mpsc::channel::<Vstup>();
+    let tx_s3 = tx.clone();
     let _ = std::thread::Builder::new().name("tlacidla".into()).spawn(move || {
         use std::io::BufRead;
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Some(t) = tlacidlo_z_riadku(&r)
-                && tx.send(t).is_err()
+                && tx.send(Vstup::Tlacidlo(t)).is_err()
             {
-                break;
+                return;
             }
         }
+        let _ = tx.send(Vstup::Koniec);
     });
-    match beh(&rx) {
+    match beh(&rx, &tx_s3) {
         Ok(()) => 0,
         Err(e) => {
             println!("TV CHYBA {e}");
@@ -340,7 +354,59 @@ pub fn prikaz() -> i32 {
     }
 }
 
-fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
+/// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
+/// cez sieť (zatiaľ len `http://` – overenie servera pre `https://` príde), správy do kanála slučky.
+fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::PrikazS3>, String> {
+    let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
+    let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
+    let tx = odosli.clone();
+    crate::s3::spusti_vlakno(
+        miesto,
+        Box::new(|m| {
+            let (s, suhrn) = crate::s3::profil_krabicky(m);
+            println!("TV {suhrn}");
+            s
+        }),
+        Box::new(|adresa, ulozenie| lyra_s3::Klient::cez_siet(adresa, None, ulozenie)),
+        Box::new(move |s| {
+            let _ = tx.send(Vstup::S3(s));
+        }),
+    )
+    .map_err(|e| format!("vlákno: {e}"))
+}
+
+/// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
+fn vykonaj_s3(
+    v: crate::s3::VysledokS3,
+    vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
+    relacia: &mut Option<crate::s3::RelaciaS3>,
+    o: &mut Obrazovka,
+    d: &Domov,
+    vz: &Vzhlad,
+) {
+    for z in v.zaznam {
+        println!("TV {z}");
+    }
+    if let Some(t) = vlakno {
+        for p in v.prikazy {
+            let _ = t.send(p);
+        }
+    }
+    match v.krok {
+        crate::s3::KrokS3::Nic => {}
+        crate::s3::KrokS3::Kresli => {
+            if let Some(k) = relacia.as_ref().and_then(|r| r.kresli(vz)) {
+                o.prenes(&k);
+            }
+        }
+        crate::s3::KrokS3::Zavriet => {
+            *relacia = None;
+            o.kresli(d, vz);
+        }
+    }
+}
+
+fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
     let v = Vzhlad {
         tema,
@@ -349,15 +415,29 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
     };
     let (mut o, st) = Obrazovka::otvor()?;
     let mut d = Domov::so_stupnicou(udaje(), st);
+    // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
+    let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
+    let mut s3: Option<crate::s3::RelaciaS3> = None;
     o.kresli(&d, &v);
     let mut minuta = udaje().cas;
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
     // (súkromie; služba počasia až po súhlase v okne, A14 ďalej)
     let mut okno: Option<orchidea_tv::pocasie::OknoPocasia> = None;
     loop {
-        match tlacidla.recv_timeout(Duration::from_secs(5)) {
-            Ok(t) => {
+        match vstup.recv_timeout(Duration::from_secs(5)) {
+            Ok(Vstup::S3(sprava)) => {
+                if let Some(r) = s3.as_mut() {
+                    let krok = r.sprava(sprava);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                }
+            }
+            Ok(Vstup::Tlacidlo(t)) => {
                 let Some(k) = kluc_domova(t) else { continue };
+                if let Some(r) = s3.as_mut() {
+                    let krok = r.kluc(k);
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                    continue;
+                }
                 if let Some(w) = okno.as_mut() {
                     use orchidea_tv::pocasie::VysledokOkna;
                     match w.kluc(k) {
@@ -389,8 +469,11 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
                         match filmy_na_usb() {
                             Ok(f) => {
                                 drop(o);
-                                prehraj_film(&f[0], tlacidla);
+                                let koniec_vstupu = prehraj_film(&f[0], vstup);
                                 let _ = sys::odpoj(USB);
+                                if koniec_vstupu {
+                                    return Ok(());
+                                }
                                 let (o2, _) = Obrazovka::otvor()?;
                                 o = o2;
                             }
@@ -398,6 +481,25 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
                         }
                         d.udalost(Udalost::Udaje(Box::new(udaje())));
                         o.kresli(&d, &v);
+                    }
+                    // R434: Zdroje → Domáca sieť = server médií S3
+                    Akcia::OtvorZdroj(DruhZdroja::DomacaSiet) => {
+                        if s3_vlakno.is_none() {
+                            match spusti_s3(odosli) {
+                                Ok(t) => s3_vlakno = Some(t),
+                                Err(e) => println!("TV S3: {e}"),
+                            }
+                        }
+                        if s3_vlakno.is_some() {
+                            let (r, prikazy) = crate::s3::RelaciaS3::nova(st, o.mierka);
+                            s3 = Some(r);
+                            let krok = crate::s3::VysledokS3 {
+                                krok: crate::s3::KrokS3::Nic,
+                                prikazy,
+                                zaznam: vec!["S3: otvorené (Domáca sieť)".into()],
+                            };
+                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                        }
                     }
                     Akcia::Vypnut => {
                         println!("VYPNUT");
@@ -415,6 +517,7 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
                     }
                 }
             }
+            Ok(Vstup::Koniec) => return Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -423,7 +526,12 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
         let u = udaje();
         if u.cas != minuta {
             minuta = u.cas;
-            if d.udalost(Udalost::Minuta(u.cas, u.datum)) != Akcia::Nic {
+            let zmena = d.udalost(Udalost::Minuta(u.cas, u.datum)) != Akcia::Nic;
+            if let Some(r) = s3.as_mut() {
+                // R434: odpočet kódu párovania; Domov TV je pod obrazovkou S3 – nekreslí sa
+                let krok = r.minuta(crate::s3::teraz_ms());
+                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+            } else if zmena {
                 o.kresli(&d, &v);
             }
         }
@@ -431,15 +539,21 @@ fn beh(tlacidla: &mpsc::Receiver<Tlacidlo>) -> Result<(), String> {
 }
 
 /// Prehrá film (obrazovku má na ten čas prehrávač); tlačidlá → príkazy prehrávača.
-fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Tlacidlo>) {
+/// Vráti `true`, ak správca systému počas filmu zavrel vstup (Domov potom skončí).
+fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
     println!("TV film {}", subor.file_name().map(|m| m.to_string_lossy()).unwrap_or_default());
+    let koniec = std::cell::Cell::new(false);
     let mut prikazy = || loop {
         match tlacidla.try_recv() {
-            Ok(t) => {
+            Ok(Vstup::Tlacidlo(t)) => {
                 if let Some(p) = ovladac::prikaz_filmu(t) {
                     return Some(p);
                 }
             }
+            // počas filmu z USB relácia S3 nebeží – správa sa zahodí
+            Ok(Vstup::S3(_)) => {}
+            // ako predtým: film dobehne, Domov potom skončí
+            Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
         }
     };
@@ -452,6 +566,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Tlacidlo>) {
         }
     };
     println!("{}", v.riadok(stav));
+    koniec.get()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
