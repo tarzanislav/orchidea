@@ -9,8 +9,10 @@
 //! **Chladný systém:** obrazovky nemajú vlastný časovač ani animáciu; prekreslí sa len to, čo sa zmenilo.
 
 pub mod parovanie;
+pub mod plagat;
 
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
+pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
 
 use crate::navigacia::Obdlznik;
 

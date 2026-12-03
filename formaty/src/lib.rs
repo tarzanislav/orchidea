@@ -8,12 +8,14 @@ pub mod huffman;
 pub mod jpeg;
 pub mod jxl;
 pub mod kontrola;
+pub mod nahlad;
 pub mod obraz;
 pub mod png;
 pub mod polovicna;
 pub mod priestor;
 pub mod tiff;
 pub mod xmp;
+pub mod zmensenie;
 
 pub use obraz::{Cicp, Farba, Limity, Metadata, Model, Obraz, Popis, Vzorky};
 

@@ -5,8 +5,8 @@
 //! rozšíri o pomer (pásmový filter proti aliasu). Okraje: okno sa oreže na obraz a váhy sa znormujú.
 //! Lanczos: L(x) = sinc(x) · sinc(x/3) pre |x| < 3 (Duchon 1979; Turkowski, Graphics Gems 1990).
 
+use crate::obraz::{Model, Obraz, Vzorky};
 use orchidea_farba::Prenos;
-use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
 use orchidea_jadro::matematika::sin;
 use orchidea_jadro::{Chyba, Vysledok, paralel};
 

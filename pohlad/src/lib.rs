@@ -2,7 +2,7 @@
 //!
 //! Používa len verejné rozhrania balíkov `formaty`, `farba` a `jadro` (R30).
 //!
-//! - `zmensenie` – Lanczos-3 v lineárnom svetle, s alfou,
+//! - `zmensenie` – Lanczos-3 v lineárnom svetle, s alfou (z balíka `formaty`),
 //! - `davka` – hromadný prevod, premenovanie a zmenšenie (jedno pracovné vlákno, obmedzený počet vlákien,
 //!   jeden obraz v pamäti, zrušenie, udalosti pre rozhranie),
 //! - `porovnanie` – miery rozdielu (najväčší, priemerný, PSNR, SSIM), obraz rozdielu a delený pohľad,
@@ -31,4 +31,5 @@ pub mod panel;
 pub mod porovnanie;
 pub mod prehliadac;
 pub mod upravy;
-pub mod zmensenie;
+/// Zmenšenie je v balíku `formaty` (spoločné s obrazovkami TV).
+pub use orchidea_formaty::zmensenie;

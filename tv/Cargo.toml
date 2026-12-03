@@ -13,6 +13,7 @@ vrstva = 3
 
 [dependencies]
 lyra-s3.workspace = true
+orchidea-formaty.workspace = true
 orchidea-pismo.workspace = true
 orchidea-vzhlad.workspace = true
 
