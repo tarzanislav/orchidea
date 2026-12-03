@@ -596,6 +596,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     };
     // pásy po riadkoch CTB (claude/hevc-riadky.md); dlaždice menia poradie CTB – jeden pás na celý obraz
     stav.zacni(u.pps.dlazdice.is_none(), (u.sps.bity_jasu, u.sps.bity_farby));
+    let mut rez = stav.vezmi_rez();
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;
@@ -611,6 +612,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         });
         let mut d = DekoderRezu::novy(
             &s.data,
+            &mut rez,
             &mut stav,
             g,
             &u.sps,
@@ -627,7 +629,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         }
         chyby.extend(d.upozornenia());
     }
-    stav.dokonci();
+    stav.dokonci(rez);
     stav.ciel = None;
     *rezerva = Some(stav);
     chyby

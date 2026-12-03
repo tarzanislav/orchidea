@@ -214,20 +214,38 @@ impl Pas {
     }
 }
 
-/// Stav rozpracovaného obrazu.
+/// Stav dekódovania riadka CTB (aj segmentu rezu): aktuálny pás a to, čo sa prenáša medzi CTB. Pri súbežných
+/// riadkoch má každé vlákno svoj; sekvenčne jeden na obraz vedľa [`StavObrazu`].
 #[derive(Debug, Clone)]
-pub struct StavObrazu {
+pub struct StavRezu {
     /// pás, ktorý sa práve dekóduje (riadok CTB, pri dlaždiciach celý obraz)
     pub pas: Pas,
-    pub info: InfoObrazu,
-    /// parametre SAO všetkých CTB (zbierajú sa z pásov pri odblokovaní riadka)
-    pub sao: Vec<SaoCtb>,
     pub poc: i32,
     /// kontexty uložené po 2. CTB riadka (WPP) a na konci segmentu (závislé segmenty)
     pub ulozene_wpp: Option<Kontexty>,
     pub ulozene_ds: Option<Kontexty>,
     /// QpY poslednej kódovacej jednotky (qPY_PREV pre ďalšiu skupinu kvantovania)
     pub qp_posledny: i32,
+}
+
+/// Čo sa robí pred a po CTB okrem dekódovania: sekvenčne prechod medzi pásmi a filtre ([`StavObrazu`]),
+/// pri súbežných riadkoch čakanie na riadok nad a odovzdanie okraja.
+pub trait Koordinator {
+    /// Pred CTB (`cx`, `cy`) – aj pred začiatkom podprúdu.
+    fn pred_ctb(&mut self, s: &mut StavRezu, cx: usize, cy: usize);
+    /// CTB (`cx`, `cy`) je zrekonštruovaný.
+    fn po_ctb(&mut self, s: &mut StavRezu, cx: usize, cy: usize);
+}
+
+/// Stav rozpracovaného obrazu (sekvenčné dekódovanie: pásy, filtre a zverejnenie po riadkoch CTB).
+#[derive(Debug, Clone)]
+pub struct StavObrazu {
+    pub info: InfoObrazu,
+    /// parametre SAO všetkých CTB (zbierajú sa z pásov pri odblokovaní riadka)
+    pub sao: Vec<SaoCtb>,
+    pub poc: i32,
+    /// stav rezu na ďalšie použitie (počas dekódovania obrazu je mimo, `vezmi_rez`)
+    rez: Option<StavRezu>,
     /// zverejňovaný obraz a postup: rekonštruované, odblokované a zverejnené riadky CTB, zverejnený pohyb
     pub ciel: Option<Arc<DekodovanyObraz>>,
     /// dekódovaných CTB v každom riadku CTB a počet úvodných celých riadkov (aj s dlaždicami – riadok je celý,
@@ -263,9 +281,6 @@ impl StavObrazu {
         self.info.ctb_ts.clone_from(&g.rs_na_ts);
         self.info.rezy.clear();
         self.poc = poc;
-        self.ulozene_wpp = None;
-        self.ulozene_ds = None;
-        self.qp_posledny = 26;
         self.ciel = None;
         self.hotove_v_riadku.clear();
         self.hotove_v_riadku.resize(g.vyska_ctb, 0);
@@ -281,7 +296,6 @@ impl StavObrazu {
     pub fn novy(g: &Geometria, poc: i32) -> StavObrazu {
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
         StavObrazu {
-            pas: Pas::prazdny(g),
             info: InfoObrazu {
                 sirka: g.sirka,
                 vyska: g.vyska,
@@ -296,9 +310,13 @@ impl StavObrazu {
             },
             sao: vec![SaoCtb::default(); n_ctb],
             poc,
-            ulozene_wpp: None,
-            ulozene_ds: None,
-            qp_posledny: 26,
+            rez: Some(StavRezu {
+                pas: Pas::prazdny(g),
+                poc,
+                ulozene_wpp: None,
+                ulozene_ds: None,
+                qp_posledny: 26,
+            }),
             ciel: None,
             hotove_v_riadku: vec![0; g.vyska_ctb],
             celych_riadkov: 0,
@@ -317,37 +335,52 @@ impl StavObrazu {
     /// dlaždíc), inak jeden pás na celý obraz.
     pub fn zacni(&mut self, po_riadkoch: bool, hlbky: (u32, u32)) {
         (self.po_riadkoch, self.hlbky) = (po_riadkoch, hlbky);
-        let rb = if po_riadkoch { 1 } else { self.info.vyska_ctb };
-        self.pas.priprav(&self.geometria, 0, rb, hlbky);
-        self.pas.kol.poc = self.poc;
+    }
+
+    /// Stav rezu na dekódovanie obrazu (s pásom prvého riadka CTB alebo celého obrazu); po obraze ho vráti
+    /// [`StavObrazu::dokonci`].
+    pub fn vezmi_rez(&mut self) -> StavRezu {
+        let g = &self.geometria;
+        let mut s = self.rez.take().unwrap_or_else(|| StavRezu {
+            pas: Pas::prazdny(g),
+            poc: self.poc,
+            ulozene_wpp: None,
+            ulozene_ds: None,
+            qp_posledny: 26,
+        });
+        (s.poc, s.ulozene_wpp, s.ulozene_ds, s.qp_posledny) = (self.poc, None, None, 26);
+        let rb = if self.po_riadkoch { 1 } else { self.info.vyska_ctb };
+        s.pas.priprav(g, 0, rb, self.hlbky);
+        s.pas.kol.poc = self.poc;
+        s
     }
 
     /// Pás s riadkom CTB `r` (aktuálny alebo hotový; po chybe v toku nemusí byť).
-    fn pas_riadka(&self, r: usize) -> Option<&Pas> {
-        if !self.po_riadkoch || r == self.pas.ra { Some(&self.pas) } else { self.hotove.get(r)?.as_ref() }
+    fn pas_riadka<'x>(&'x self, s: &'x StavRezu, r: usize) -> Option<&'x Pas> {
+        if !self.po_riadkoch || r == s.pas.ra { Some(&s.pas) } else { self.hotove.get(r)?.as_ref() }
     }
 
     /// Pred CTB v riadku `r`: ak sa dekódujú pásy po riadkoch a aktuálny pás je iného riadka, ide medzi hotové
     /// a nový pás riadka `r` dostane okraj z pásu riadka `r − 1` (ak je – po chybe v toku môže chýbať).
-    pub fn na_riadok(&mut self, r: usize) {
-        if !self.po_riadkoch || r == self.pas.ra || r >= self.info.vyska_ctb {
+    pub fn na_riadok(&mut self, s: &mut StavRezu, r: usize) {
+        if !self.po_riadkoch || r == s.pas.ra || r >= self.info.vyska_ctb {
             return;
         }
         let mut novy = self.zasoba.pop().unwrap_or_else(|| Pas::prazdny(&self.geometria));
         novy.priprav(&self.geometria, r, r + 1, self.hlbky);
         novy.kol.poc = self.poc;
-        let stary = std::mem::replace(&mut self.pas, novy);
+        let stary = std::mem::replace(&mut s.pas, novy);
         let ra = stary.ra;
         self.hotove[ra] = Some(stary);
         if let Some(horny) = r.checked_sub(1).and_then(|h| self.hotove[h].as_ref()) {
-            self.pas.okraj_z(horny);
+            s.pas.okraj_z(horny);
         }
     }
 
     /// CTB v riadku `ry` je zrekonštruovaný. Keď je celých prvých `n` riadkov CTB, zverejní sa pohyb týchto
     /// riadkov, odblokujú sa úseky do `n − 1` a po SAO sa zverejnia riadky CTB do `n − 2` – obraz zaostáva za
     /// rekonštrukciou len o jeden riadok CTB (pozri [`StavObrazu::posun`]).
-    pub fn ctb_hotovy(&mut self, ry: usize) {
+    pub fn ctb_hotovy(&mut self, s: &mut StavRezu, ry: usize) {
         let Some(h) = self.hotove_v_riadku.get_mut(ry) else { return };
         *h = h.saturating_add(1);
         let sirka = self.info.sirka_ctb;
@@ -356,23 +389,28 @@ impl StavObrazu {
             self.celych_riadkov += 1;
         }
         if self.celych_riadkov > n0 {
-            self.posun(self.celych_riadkov, false);
+            self.posun(s, self.celych_riadkov, false);
         }
     }
 
-    /// Koniec obrazu: filtre a zverejnenie všetkých zostávajúcich riadkov CTB.
-    pub fn dokonci(&mut self) {
+    /// Koniec obrazu: filtre a zverejnenie všetkých zostávajúcich riadkov CTB; stav rezu sa vráti na ďalšie
+    /// použitie.
+    pub fn dokonci(&mut self, mut s: StavRezu) {
         let n = self.info.vyska_ctb;
-        self.posun(n, true);
+        self.posun(&mut s, n, true);
+        for p in self.hotove.iter_mut().filter_map(Option::take) {
+            self.zasoba.push(p);
+        }
+        self.rez = Some(s);
     }
 
-    fn posun(&mut self, n: usize, koniec: bool) {
+    fn posun(&mut self, s: &mut StavRezu, n: usize, koniec: bool) {
         let Some(ciel) = self.ciel.clone() else { return };
         let vyska_ctb = self.info.vyska_ctb;
         let n = n.min(vyska_ctb);
         while self.pohyb_zverejnenych < n {
             let _m = etapy::meraj(Etapa::Zverejnenie);
-            if let Some(p) = self.pas_riadka(self.pohyb_zverejnenych) {
+            if let Some(p) = self.pas_riadka(s, self.pohyb_zverejnenych) {
                 ciel.kol.zverejni_z(self.pohyb_zverejnenych, &p.kol);
             }
             self.pohyb_zverejnenych += 1;
@@ -389,8 +427,8 @@ impl StavObrazu {
             let y0 = (u * ctb).saturating_sub(4);
             let y1 = if u + 1 == vyska_ctb { self.info.vyska } else { (u + 1) * ctb - 4 };
             let _m = etapy::meraj(Etapa::Odblokovanie);
-            let pas = if !self.po_riadkoch || u == self.pas.ra {
-                Some(&mut self.pas)
+            let pas = if !self.po_riadkoch || u == s.pas.ra {
+                Some(&mut s.pas)
             } else {
                 self.hotove.get_mut(u).and_then(Option::as_mut)
             };
@@ -409,11 +447,11 @@ impl StavObrazu {
         let zverejnit = if koniec { vyska_ctb } else { self.odblokovanych.saturating_sub(1) };
         while self.zverejnenych < zverejnit {
             let r = self.zverejnenych;
-            self.zverejni_riadok(&ciel.obraz, r);
+            self.zverejni_riadok(s, &ciel.obraz, r);
             self.zverejnenych += 1;
             // pás riadka r už nikto nečíta (SAO riadka r − 1 je hotové)
             if self.po_riadkoch
-                && r != self.pas.ra
+                && r != s.pas.ra
                 && let Some(p) = self.hotove[r].take()
             {
                 self.zasoba.push(p);
@@ -423,10 +461,10 @@ impl StavObrazu {
 
     /// SAO riadka CTB `r` priamo do nového pásu zverejňovaného obrazu (bez SAO len kópia odblokovaných vzoriek).
     /// Odblokované vzorky sú v páse riadka r a spodné 4 riadky (+ riadok pod) v okraji pásu riadka r + 1.
-    fn zverejni_riadok(&self, ciel: &ObrazPasov, r: usize) {
+    fn zverejni_riadok(&self, stav: &StavRezu, ciel: &ObrazPasov, r: usize) {
         let s = self.info.sirka_ctb;
-        let Some(pas_r) = self.pas_riadka(r) else { return };
-        let dolny = if r + 1 < self.info.vyska_ctb { self.pas_riadka(r + 1) } else { Some(pas_r) };
+        let Some(pas_r) = self.pas_riadka(stav, r) else { return };
+        let dolny = if r + 1 < self.info.vyska_ctb { self.pas_riadka(stav, r + 1) } else { Some(pas_r) };
         let vstup: [DvaPasy<'_>; 3] = std::array::from_fn(|c| DvaPasy {
             horny: &pas_r.obraz.roviny[c],
             dolny: &dolny.unwrap_or(pas_r).obraz.roviny[c],
@@ -459,6 +497,18 @@ impl StavObrazu {
                 ciel.roviny[i].zverejni(r, d.into_boxed_slice());
             }
         }
+    }
+}
+
+impl Koordinator for StavObrazu {
+    #[inline]
+    fn pred_ctb(&mut self, s: &mut StavRezu, _cx: usize, cy: usize) {
+        self.na_riadok(s, cy);
+    }
+
+    #[inline]
+    fn po_ctb(&mut self, s: &mut StavRezu, _cx: usize, cy: usize) {
+        self.ctb_hotovy(s, cy);
     }
 }
 
@@ -620,7 +670,8 @@ struct Jednotka {
 pub struct DekoderRezu<'a> {
     c: Cabac<'a>,
     kx: Kontexty,
-    s: &'a mut StavObrazu,
+    s: &'a mut StavRezu,
+    k: &'a mut dyn Koordinator,
     g: &'a Geometria,
     sps: &'a Sps,
     pps: &'a Pps,
@@ -652,7 +703,8 @@ impl<'a> DekoderRezu<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn novy(
         data: &'a [u8],
-        s: &'a mut StavObrazu,
+        s: &'a mut StavRezu,
+        k: &'a mut dyn Koordinator,
         g: &'a Geometria,
         sps: &'a Sps,
         pps: &'a Pps,
@@ -686,6 +738,7 @@ impl<'a> DekoderRezu<'a> {
             c: Cabac::novy(data, h.dlzka_rbsp),
             kx: Kontexty::nove(init_typ, h.qp),
             s,
+            k,
             g,
             sps,
             pps,
@@ -733,7 +786,7 @@ impl<'a> DekoderRezu<'a> {
     /// Inicializácia kontextov na začiatku podprúdu (9.3.1, 9.3.2.?): dlaždica, riadok WPP, závislý segment.
     fn kontexty_podprudu(&mut self, rs: usize, prvy_v_segmente: bool) {
         // aktuálny CTB patrí rezu už pri určovaní dostupnosti horného pravého CTB
-        self.s.na_riadok(rs / self.g.sirka_ctb);
+        self.k.pred_ctb(self.s, rs % self.g.sirka_ctb, rs / self.g.sirka_ctb);
         let i = self.s.pas.ctb_i(rs);
         self.s.pas.adresa_rezu[i] = self.h.adresa_rezu;
         let (x, y) = (rs % self.g.sirka_ctb, rs / self.g.sirka_ctb);
@@ -775,7 +828,7 @@ impl<'a> DekoderRezu<'a> {
         loop {
             let rs = g.ts_na_rs[ts] as usize;
             let (cx, cy) = (rs % g.sirka_ctb, rs / g.sirka_ctb);
-            self.s.na_riadok(cy);
+            self.k.pred_ctb(self.s, cx, cy);
             let i = self.s.pas.ctb_i(rs);
             self.s.pas.adresa_rezu[i] = self.h.adresa_rezu;
             self.s.pas.ctb_rez[i] = self.rez_index;
@@ -795,7 +848,7 @@ impl<'a> DekoderRezu<'a> {
                 )));
             }
             // po celom riadku CTB filtre a zverejnenie predošlých riadkov (iné vlákna na ne môžu čakať)
-            self.s.ctb_hotovy(cy);
+            self.k.po_ctb(self.s, cx, cy);
             if koniec == 1 {
                 if self.pps.zavisle_rezy {
                     self.s.ulozene_ds = Some(self.kx);
