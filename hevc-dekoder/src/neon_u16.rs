@@ -1,5 +1,5 @@
-//! **Ručné NEON pre vzorky u16** (`b16`: Main 10, aj 9 … 12 bitov) na aarch64 – jadrá interpolácie (8.5.3.3.3)
-//! a predvoleného váženia (8.5.3.3.4.2). Každé jadro počíta **bitovo to isté** ako skalárny vzor
+//! **Ručné NEON pre vzorky u16** (`b16`: Main 10, aj 9 … 12 bitov) na aarch64 – jadrá interpolácie (8.5.3.3.3),
+//! predvoleného váženia (8.5.3.3.4.2) a SAO (8.7.3, hranový a pásmový posun). Každé jadro počíta **bitovo to isté** ako skalárny vzor
 //! v `interpolacia` (súčet v i32, `>>` na i32, skrátenie `as i16`); skúška nižšie ho porovnáva so skalárnou
 //! kópiou na náhodných dátach, v CI ešte skúšobné toky Main 10 (MD5 každého obrazu).
 //!
@@ -255,6 +255,100 @@ pub(crate) fn predvolene_dve(
     }
 }
 
+/// Clip3(0, max, c + posun) pre 8 vzoriek u16 (`c` ≤ max ≤ 2^15 − 1, posun i8 rozšírený na i16 – súčet bez
+/// pretečenia, teda ako `saturating_add` v skalárnej ceste).
+#[inline(always)]
+fn pripocitaj_posun(c: uint16x8_t, posun: int8x8_t, max: int16x8_t) -> uint16x8_t {
+    // SAFETY: len aritmetika v registroch.
+    unsafe {
+        let s = vaddq_s16(vreinterpretq_s16_u16(c), vmovl_s8(posun));
+        vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(s, vdupq_n_s16(0)), max))
+    }
+}
+
+/// SAO hranový posun úseku riadka (ako `sao::hrana_riadok`): edgeIdx − 2 = Sign(c − a) + Sign(c − b), posun
+/// `t[edgeIdx]` tabuľkou v registri (TBL), Clip3(0, max). Spracuje začiatok po 8 vzorkách a vráti ich počet
+/// (zvyšok dopočíta volajúci); pri posune mimo i8 alebo `max` mimo 1 … 2^15 − 1 vráti 0.
+pub(crate) fn sao_hrana(
+    ciel: &mut [u16],
+    stred: &[u16],
+    a: &[u16],
+    b: &[u16],
+    t: [i16; 5],
+    max: i16,
+) -> usize {
+    if max <= 0 || t.iter().any(|&p| i8::try_from(p).is_err()) {
+        return 0;
+    }
+    let n = ciel.len();
+    assert!(stred.len() >= n && a.len() >= n && b.len() >= n, "HEVC: krátky riadok SAO");
+    let mut tab = [0i8; 16];
+    for (d, &p) in tab.iter_mut().zip(&t) {
+        *d = p as i8;
+    }
+    // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
+    unsafe {
+        // SAFETY: tab má 16 bajtov.
+        let tab = unsafe { vld1q_s8(tab.as_ptr()) };
+        let (m, dva) = (vdupq_n_s16(max), vdupq_n_u16(2));
+        let (zs, za, zb, zc) = (stred.as_ptr(), a.as_ptr(), b.as_ptr(), ciel.as_mut_ptr());
+        let mut i = 0;
+        while i + 8 <= n {
+            // SAFETY: i + 8 ≤ n ≤ dĺžka každého rezu (assert vyššie).
+            let (c, va, vb) = unsafe { (vld1q_u16(zs.add(i)), vld1q_u16(za.add(i)), vld1q_u16(zb.add(i))) };
+            // Sign(c − x) = [c > x] − [c < x]; maska porovnania je −1 (0xFFFF), preto (x > c) − (c > x)
+            let sa = vsubq_u16(vcgtq_u16(va, c), vcgtq_u16(c, va));
+            let sb = vsubq_u16(vcgtq_u16(vb, c), vcgtq_u16(c, vb));
+            let posun = vqtbl1_s8(tab, vmovn_u16(vaddq_u16(vaddq_u16(sa, sb), dva)));
+            // SAFETY: i + 8 ≤ n = ciel.len().
+            unsafe { vst1q_u16(zc.add(i), pripocitaj_posun(c, posun, m)) };
+            i += 8;
+        }
+        i
+    }
+}
+
+/// SAO pásmový posun úseku riadka (ako `sao::pasmo_riadok`): pásmo p = c >> `posun_pasma` má posun
+/// `posuny[k]` pre k = (p − `pasmo`) & 31 < 4, inak 0 (tabuľka 32 pásiem v registroch, TBL); Clip3(0, max).
+/// Spracuje začiatok po 8 vzorkách a vráti ich počet; pri posune mimo i8 alebo `max` mimo 1 … 2^15 − 1 vráti 0.
+pub(crate) fn sao_pasmo(
+    ciel: &mut [u16],
+    stred: &[u16],
+    posuny: [i16; 4],
+    pasmo: u16,
+    posun_pasma: u32,
+    max: i16,
+) -> usize {
+    if max <= 0 || posun_pasma >= 16 || posuny.iter().any(|&p| i8::try_from(p).is_err()) {
+        return 0;
+    }
+    let n = ciel.len();
+    assert!(stred.len() >= n, "HEVC: krátky riadok SAO");
+    // bandTable: posun pre každé z 32 pásiem; index (p − pasmo) & 31 = k ⇔ tab[p & 31]
+    let mut tab = [0i8; 32];
+    for (k, &p) in posuny.iter().enumerate() {
+        tab[(k + usize::from(pasmo)) & 31] = p as i8;
+    }
+    // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
+    unsafe {
+        // SAFETY: tab má 32 bajtov.
+        let tab = unsafe { int8x16x2_t(vld1q_s8(tab.as_ptr()), vld1q_s8(tab.as_ptr().add(16))) };
+        let (m, sh, maska) = (vdupq_n_s16(max), vdupq_n_s16(-(posun_pasma as i16)), vdupq_n_u16(31));
+        let (zs, zc) = (stred.as_ptr(), ciel.as_mut_ptr());
+        let mut i = 0;
+        while i + 8 <= n {
+            // SAFETY: i + 8 ≤ n ≤ stred.len().
+            let c = unsafe { vld1q_u16(zs.add(i)) };
+            let p = vandq_u16(vshlq_u16(c, sh), maska);
+            let posun = vqtbl2_s8(tab, vmovn_u16(p));
+            // SAFETY: i + 8 ≤ n = ciel.len().
+            unsafe { vst1q_u16(zc.add(i), pripocitaj_posun(c, posun, m)) };
+            i += 8;
+        }
+        i
+    }
+}
+
 /// Skalárny vzor [`vodorovne`] (zvyšok riadka, skúška) – vzorec `interpolacia::riadok_vodorovne`.
 fn vodorovne_skalarne<const N: usize>(
     zdroj: &[u16],
@@ -385,6 +479,56 @@ mod testy {
                     .map(|(&a, &b)| ((i32::from(a) + i32::from(b) + pridaj2) >> shift2).clamp(0, max) as u16)
                     .collect();
                 assert_eq!(c, d, "dve w={w} bity={bity}");
+            }
+        }
+    }
+
+    /// SAO hranový aj pásmový posun proti skalárnemu vzorcu `sao::hrana` a `sao::pasmo_riadok` (9 … 12 bitov).
+    #[test]
+    fn sao_rovnako_ako_skalarne() {
+        let mut n = Nahoda::zo_semienka(0x5a0_1610);
+        for pokus in 0..3000 {
+            let bity = 9 + (pokus % 4) as u32;
+            let max = ((1i32 << bity) - 1) as i16;
+            let w = (n.dalsie() % 70) as usize;
+            // vzorky často rovnaké so susedmi (rovné plochy), inak náhodné
+            let mut z = || {
+                if n.dalsie().is_multiple_of(3) { 1 << (bity - 1) } else { (n.dalsie() % (1 << bity)) as u16 }
+            };
+            let (c, a, b): (Vec<u16>, Vec<u16>, Vec<u16>) = (0..w).map(|_| (z(), z(), z())).fold(
+                (vec![], vec![], vec![]),
+                |(mut c, mut a, mut b), (x, y, v)| {
+                    c.push(x);
+                    a.push(y);
+                    b.push(v);
+                    (c, a, b)
+                },
+            );
+            let hranica = 1i16 << (bity.min(10) - 5);
+            let mut posun =
+                || ((n.dalsie() % (2 * hranica as u64 - 1)) as i16 - (hranica - 1)) << (bity - bity.min(10));
+            let t = [posun().abs(), posun().abs(), 0, -posun().abs(), -posun().abs()];
+            let mut o = vec![0u16; w];
+            let h = sao_hrana(&mut o, &c, &a, &b, t, max);
+            assert_eq!(h, w / 8 * 8);
+            for i in 0..h {
+                let zn = |x: u16| i16::from(c[i] > x) - i16::from(c[i] < x);
+                let p = t[(zn(a[i]) + zn(b[i]) + 2) as usize];
+                assert_eq!(o[i], (c[i] as i16 + p).clamp(0, max) as u16, "hrana i={i} bity={bity}");
+            }
+            let posuny = [posun(), posun(), posun(), posun()];
+            let pasmo = (n.dalsie() % 32) as u16;
+            let posun_pasma = bity - 5;
+            let h = sao_pasmo(&mut o, &c, posuny, pasmo, posun_pasma, max);
+            assert_eq!(h, w / 8 * 8);
+            for i in 0..h {
+                let k = (c[i] >> posun_pasma).wrapping_sub(pasmo) & 31;
+                let p = if k < 4 { posuny[k as usize] } else { 0 };
+                assert_eq!(
+                    o[i],
+                    (c[i] as i16).saturating_add(p).clamp(0, max) as u16,
+                    "pasmo i={i} bity={bity}"
+                );
             }
         }
     }

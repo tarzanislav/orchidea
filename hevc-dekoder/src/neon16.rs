@@ -3,7 +3,8 @@
 //!   (to isté ako pre 8 bitov, len bdShift = 10 a Clip1 na 0 … 1023),
 //! - interpolácia (prvý stupeň, celočíselná poloha, druhý stupeň) a predvolené váženie – [`crate::neon_u16`]
 //!   a druhý stupeň z `b8` (medzivýsledky i16 sú pri každej hĺbke rovnaké),
-//! - ostatné (explicitné váženie, SAO, odblokovanie) zatiaľ skalárne vzory z `simd_skalarne` (rovnaké
+//! - SAO (hranový a pásmový posun) – [`crate::neon_u16`],
+//! - ostatné (explicitné váženie, odblokovanie) zatiaľ skalárne vzory z `simd_skalarne` (rovnaké
 //!   rozhranie; miestne definície nižšie majú prednosť pred `pub use skalarne::*`).
 
 use super::obraz::Vzorka;
@@ -79,4 +80,30 @@ pub fn predvolene_jedna(pred: &[i16], ciel: &mut [Vzorka], pridaj: i32, shift: u
 #[inline]
 pub fn predvolene_dve(pred0: &[i16], pred1: &[i16], ciel: &mut [Vzorka], pridaj: i32, shift: u32, max: i32) {
     crate::neon_u16::predvolene_dve(pred0, pred1, ciel, pridaj, shift, max);
+}
+
+/// SAO hranový posun – začiatok úseku po 8 vzorkách (vráti ich počet, zvyšok skalárne v `sao`).
+#[inline]
+pub fn sao_hrana(
+    ciel: &mut [Vzorka],
+    stred: &[Vzorka],
+    a: &[Vzorka],
+    b: &[Vzorka],
+    t: [i16; 5],
+    max: i16,
+) -> usize {
+    crate::neon_u16::sao_hrana(ciel, stred, a, b, t, max)
+}
+
+/// SAO pásmový posun – začiatok úseku po 8 vzorkách (vráti ich počet, zvyšok skalárne v `sao`).
+#[inline]
+pub fn sao_pasmo(
+    ciel: &mut [Vzorka],
+    stred: &[Vzorka],
+    posuny: [i16; 4],
+    pasmo: u16,
+    posun_pasma: u32,
+    max: i16,
+) -> usize {
+    crate::neon_u16::sao_pasmo(ciel, stred, posuny, pasmo, posun_pasma, max)
 }
