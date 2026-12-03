@@ -24,7 +24,13 @@
 //!   frontou; žiadne prenosy navyše) a **aktívne meranie** ([`zmeraj_citanie`] – telo odpovede `Range: bytes=0-`
 //!   priamej adresy, najviac 16 MiB alebo 10 s, prvý 1 MiB sa nepočíta – pomalý štart TCP). Na karte (slot `siet`)
 //!   ostávajú posledné 3 merania; `max_bitrate` = **70 % z najmenšieho** z nich, zaokrúhlené nadol na 0,1 Mb/s,
-//!   najviac strop dosky (ak ho A schváli). Bez merania `null` (bez obmedzenia). Do záznamu len čísla.
+//!   najviac strop dosky. Bez merania `null` (bez obmedzenia). Do záznamu len čísla.
+//! - **R432 hostiteľ pre S3** – strop toku dosky ([`strop_toku`]: RPi 3 B+ 20 Mb/s, úroveň HEVC 4.1 – hypotéza,
+//!   A #27 7378396046), profil tejto krabičky z karty ([`profil_krabicky`]), odoslanie profilu serveru **len pri
+//!   zmene** ([`posli_profil`] – odtlačok CRC-32 zariadenia a JSON v slote `profil`; karta sa počas siete
+//!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
+//!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; zatiaľ originál, lebo
+//!   zmenšený náhľad servera je WebP).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -52,6 +58,7 @@ const NAJVIAC_UDAJOV: usize = 64 * 1024;
 const TOKENY: &str = "tokeny";
 const SERVER: &str = "server";
 const SIET: &str = "siet";
+const PROFIL: &str = "profil";
 /// Najdlhšia adresa servera.
 const NAJDLHSIA_ADRESA: usize = 200;
 
@@ -357,6 +364,7 @@ pub fn zabudni(m: &impl MiestoS3) -> io::Result<()> {
     let o = m.otvor()?;
     zmaz_slot(o.priecinok(), TOKENY)?;
     zmaz_slot(o.priecinok(), SIET)?;
+    zmaz_slot(o.priecinok(), PROFIL)?;
     zmaz_slot(o.priecinok(), SERVER)
 }
 
@@ -693,12 +701,90 @@ pub fn profil(
     (s, text)
 }
 
-/// R430: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`.
+/// R432: strop toku podľa dosky (b/s). RPi 3 B+: najvyšší tok HEVC Main, úroveň 4.1 (H.265 tab. A.8) = 20 Mb/s –
+/// **hypotéza** (A #27 7378396046): zmerať, či ťažké filmy nad 20 Mb/s aj tak nezvládne. Platí pre všetky kodeky.
+pub fn strop_toku(t: TriedaDosky) -> Option<u64> {
+    match t {
+        TriedaDosky::Rpi3 => Some(20_000_000),
+        _ => None,
+    }
+}
+
+/// R430 + R431 + R432: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`,
+/// `max_bitrate` z meraní na karte a stropu dosky.
 #[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
-pub fn profil_tejto_krabicky(max_bitrate: Option<u64>) -> (lyra_s3::Schopnosti, String) {
+pub fn profil_krabicky(m: &impl MiestoS3) -> (lyra_s3::Schopnosti, String) {
     let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
+    let t = trieda_dosky(hw.cip.as_deref());
     let dekoder = sklenik_v4l2::najdi();
-    profil(trieda_dosky(hw.cip.as_deref()), dekoder.as_ref(), max_bitrate)
+    profil(t, dekoder.as_ref(), max_bitrate(m, strop_toku(t)))
+}
+
+/// Odtlačok profilu: CRC-32 z `zariadenie` + JSON profilu – rovnaký odtlačok = profil sa znova neposiela.
+fn odtlacok_profilu(zariadenie: &str, s: &lyra_s3::Schopnosti) -> String {
+    let mut b = zariadenie.as_bytes().to_vec();
+    b.push(b'\n');
+    b.extend_from_slice(s.json().zapis().as_bytes());
+    format!("v1 {:08x}", crc32(&b))
+}
+
+/// R432: pošle profil serveru (`PUT /devices/{id}/capabilities`), ak sa od posledného odoslania zmenil – nové
+/// párovanie (iné `device_id`), nové meranie siete, karta v inej krabičke. `Ok(true)` = odoslaný. Karta sa počas
+/// siete nedrží pripojená: obnova tokenov ju otvára sama (zámok `kontrola_karty::ZAPIS` nie je opakovateľný).
+#[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
+pub fn posli_profil(
+    klient: &mut lyra_s3::Klient,
+    m: &impl MiestoS3,
+    s: &lyra_s3::Schopnosti,
+) -> Result<bool, String> {
+    let zariadenie = klient
+        .zariadenie()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "S3: server pri párovaní neposlal device_id".to_string())?;
+    let odtlacok = odtlacok_profilu(&zariadenie, s);
+    let posledny = {
+        let o = m.otvor().map_err(|e| format!("S3: karta – {e}"))?;
+        citaj_slot(o.priecinok(), PROFIL).ok().flatten()
+    };
+    if posledny.as_deref() == Some(odtlacok.as_bytes()) {
+        return Ok(false);
+    }
+    klient.schopnosti_uloz(s).map_err(|e| e.to_string())?;
+    let o = m.otvor().map_err(|e| format!("S3: karta – {e}"))?;
+    zapis_slot(o.priecinok(), PROFIL, odtlacok.as_bytes()).map_err(|e| format!("S3: karta – {e}"))?;
+    Ok(true)
+}
+
+/// Najväčší obrázok zo servera (originál plagátu JPEG má stovky kB až jednotky MB).
+const NAJVIAC_BAJTOV_OBRAZKA: usize = 8 << 20;
+
+/// R432: plagát alebo pozadie položky pre obrazovky C (`AkciaS3` žiada obrázok, hostiteľ ho stiahne). Server
+/// zmenšuje len do WebP (`?w=`), ktorý ešte nedekódujeme → zatiaľ originál a zmenšenie u nás (`plagat_z_bajtov`,
+/// Lanczos). Chyba neobsahuje adresu.
+#[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
+pub fn stiahni_plagat(
+    klient: &mut lyra_s3::Klient,
+    odkaz: &str,
+    sirka: usize,
+) -> Result<orchidea_tv::s3::Plagat, String> {
+    let url = klient.adresa_obrazka(odkaz, None).map_err(|e| e.to_string())?;
+    let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
+    let b = o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())?;
+    orchidea_tv::s3::plagat_z_bajtov(&b, sirka)
+        .ok_or_else(|| format!("S3: obrázok sa nedá dekódovať ({} kB, WebP zatiaľ nie)", b.len() / 1024))
+}
+
+/// R432: obrázok pre domov S3 (C, `DomovS3::potrebne_obrazky`) → udalosť pre obrazovku. `mierka` = šírka výstupu
+/// v pixeloch / 1920 (šírka karty je v bodoch 1920 × 1080).
+#[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
+pub fn obrazok_domova(
+    klient: &mut lyra_s3::Klient,
+    z: &orchidea_tv::s3::ZiadostObrazka,
+    mierka: f32,
+) -> Result<orchidea_tv::s3::UdalostDomovaS3, String> {
+    let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
+    stiahni_plagat(klient, &z.odkaz, sirka)
+        .map(|p| orchidea_tv::s3::UdalostDomovaS3::Obrazok(z.id.clone(), p))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1053,6 +1139,117 @@ mod skusky {
         assert_eq!(max_bitrate(&m, Some(12_000_000)), Some(12_000_000));
         assert_eq!(max_bitrate(&m, None), Some(14_000_000));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Požiadavky skúšobného servera: (metóda, cesta, telo).
+    type Ziadosti = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
+
+    /// Skúšobný server v pamäti: zapisuje požiadavky a odpovedá podľa cesty.
+    struct Server {
+        ziadosti: Ziadosti,
+        obrazok: Vec<u8>,
+    }
+
+    impl lyra_s3::Prenos for Server {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let telo = String::from_utf8_lossy(telo.unwrap_or(&[])).into_owned();
+            self.ziadosti.lock().unwrap().push((format!("{metoda:?}"), url.cesta.clone(), telo));
+            let (typ, data) = if url.cesta.starts_with("/api/v1/images/") {
+                ("image/png", self.obrazok.clone())
+            } else {
+                ("application/json", b"{}".to_vec())
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), typ.into())],
+                },
+                telo: Box::new(io::Cursor::new(data)),
+            })
+        }
+    }
+
+    fn klient_s3(zariadenie: &str, obrazok: Vec<u8>) -> (lyra_s3::Klient, Ziadosti) {
+        let ziadosti = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t = Tokeny {
+            pristupovy: "p".into(),
+            obnovovaci: "o".into(),
+            plati_s: Some(3600),
+            zariadenie: Some(zariadenie.into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        let k = lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(Server { ziadosti: ziadosti.clone(), obrazok }),
+            Box::new(lyra_s3::PametTokenov::s_tokenmi(t)),
+        )
+        .unwrap();
+        (k, ziadosti)
+    }
+
+    #[test]
+    fn profil_len_pri_zmene() {
+        let d = docasny("profil");
+        let m = Priecinok(d.clone());
+        let (s, _) = profil(TriedaDosky::Rpi3, None, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        assert_eq!(s.max_bitrate, Some(20_000_000), "bez merania strop dosky");
+        let (mut k, z) = klient_s3("zar-1", Vec::new());
+        assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
+        assert_eq!(posli_profil(&mut k, &m, &s), Ok(false), "ten istý profil sa znova neposiela");
+        {
+            let z = z.lock().unwrap();
+            assert_eq!(z.len(), 1);
+            assert_eq!((z[0].0.as_str(), z[0].1.as_str()), ("Put", "/api/v1/devices/zar-1/capabilities"));
+            assert!(z[0].2.contains("\"max_bitrate\":20000000") && z[0].2.contains("\"hevc\""), "{}", z[0].2);
+        }
+        // nové meranie siete → iný max_bitrate → odoslať
+        uloz_meranie(&m, &MeranieSiete { bajtov: 2_000_000, trvanie: Duration::from_secs(1) }).unwrap();
+        let (s2, _) = profil(TriedaDosky::Rpi3, None, max_bitrate(&m, strop_toku(TriedaDosky::Rpi3)));
+        assert_eq!(s2.max_bitrate, Some(11_200_000));
+        assert_eq!(posli_profil(&mut k, &m, &s2), Ok(true));
+        // nové párovanie (iné zariadenie) → odoslať aj ten istý profil
+        let (mut k2, z2) = klient_s3("zar-2", Vec::new());
+        assert_eq!(posli_profil(&mut k2, &m, &s2), Ok(true));
+        assert_eq!(z2.lock().unwrap()[0].1, "/api/v1/devices/zar-2/capabilities");
+        // zabudnutý server → aj odtlačok preč
+        zabudni(&m).unwrap();
+        assert_eq!(posli_profil(&mut k2, &m, &s2), Ok(true));
+        assert_eq!(strop_toku(TriedaDosky::S905x3), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn plagat_zo_servera() {
+        let png = orchidea_pismo::Platno::nove(400, 600, 0x33_66_99).png();
+        let (mut k, z) = klient_s3("zar-1", png);
+        let p = stiahni_plagat(&mut k, "/api/v1/images/p1?uid=u&sig=s", 200).unwrap();
+        assert_eq!((p.w, p.h), (200, 300));
+        assert!(p.body.iter().all(|&b| b == 0x33_66_99));
+        // originál – bez `w` (náhľad servera je WebP)
+        assert_eq!(z.lock().unwrap()[0].1, "/api/v1/images/p1?uid=u&sig=s");
+        // žiadosť domova C: karta 200 bodov, výstup 1280 × 720 → 134 pixelov
+        let z = orchidea_tv::s3::ZiadostObrazka {
+            id: "x1".into(),
+            odkaz: "/api/v1/images/p1".into(),
+            sirka: 200,
+        };
+        match obrazok_domova(&mut k, &z, 1280.0 / 1920.0).unwrap() {
+            orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p) => {
+                assert_eq!((id.as_str(), p.w, p.h), ("x1", 134, 201))
+            }
+            u => panic!("{u:?}"),
+        }
+        let (mut k, _) = klient_s3("zar-1", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
+        let e = stiahni_plagat(&mut k, "/api/v1/images/p2", 200).unwrap_err();
+        assert!(e.contains("nedá dekódovať") && !e.contains("10.0.0.5"), "{e}");
     }
 
     #[test]
