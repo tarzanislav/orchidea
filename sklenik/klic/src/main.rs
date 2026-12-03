@@ -107,7 +107,8 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
-/// S3-6 (vlákno F): strana KLÍČA pre klient servera S3 – úložisko na karte (R429)
+/// S3-6 (vlákno F): strana KLÍČA pre klient servera S3 – úložisko na karte (R429); len Linux (`sys`, práva súborov)
+#[cfg(target_os = "linux")]
 mod s3;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
