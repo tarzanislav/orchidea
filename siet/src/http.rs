@@ -8,9 +8,9 @@
 //! Klient žiada `Accept-Encoding: identity` (bez kompresie) a `Connection: close` (jedno spojenie = jedna
 //! požiadavka – jednoduché a bez skrytých stavov).
 //!
-//! Okrem GET vie aj HEAD, POST, PUT a DELETE s telom ([`Metoda`], [`ziadost_s`], [`ziadaj_s`]) – pre rozhrania
-//! JSON, napr. klient domáceho mediálneho servera S3 (`lyra-s3`); [`otvor`] oddelí nadviazanie spojenia od
-//! odoslania požiadavky.
+//! Okrem GET vie aj HEAD, POST, PUT, PATCH a DELETE s telom ([`Metoda`], [`ziadost_s`], [`ziadaj_s`]) – pre
+//! rozhrania JSON, napr. klient domáceho mediálneho servera S3 (`lyra-s3`) a klient služby sledovania pozretého
+//! (`lyra-pozrete`); [`otvor`] oddelí nadviazanie spojenia od odoslania požiadavky.
 //!
 //! **HTTPS** (A12): `https://` ide cez vlastné TLS 1.3 ([`crate::tls`]) s overením servera ([`crate::x509`]) –
 //! [`Nastavenie::overenie`] musí byť zadané, inak [`Chyba::Zabezpecene`]. Presmerovanie z `https://` na `http://`
@@ -230,6 +230,8 @@ pub enum Metoda {
     Head,
     Post,
     Put,
+    /// čiastočná zmena zdroja (RFC 5789) – nie je idempotentná, klient ju po chybe siete sám neopakuje
+    Patch,
     Delete,
 }
 
@@ -241,6 +243,7 @@ impl Metoda {
             Metoda::Head => "HEAD",
             Metoda::Post => "POST",
             Metoda::Put => "PUT",
+            Metoda::Patch => "PATCH",
             Metoda::Delete => "DELETE",
         }
     }
@@ -256,9 +259,9 @@ pub fn ziadost(url: &Url, navyse: &[(&str, &str)]) -> Vec<u8> {
     ziadost_s(Metoda::Get, url, navyse, None)
 }
 
-/// Požiadavka s metódou a telom (RFC 9112 3 a 6): telo má vždy `Content-Length` (6.2); POST a PUT bez tela
-/// pošlú `Content-Length: 0` (RFC 9110 8.6). Pole `Accept` alebo `User-Agent` v `navyse` nahradí predvolené;
-/// `Host`, `Connection`, `Content-Length` a `Transfer-Encoding` nastavuje len klient.
+/// Požiadavka s metódou a telom (RFC 9112 3 a 6): telo má vždy `Content-Length` (6.2); POST, PUT a PATCH bez
+/// tela pošlú `Content-Length: 0` (RFC 9110 8.6, RFC 5789). Pole `Accept` alebo `User-Agent` v `navyse` nahradí
+/// predvolené; `Host`, `Connection`, `Content-Length` a `Transfer-Encoding` nastavuje len klient.
 pub fn ziadost_s(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Option<&[u8]>) -> Vec<u8> {
     let ma = |m: &str| navyse.iter().any(|(k, _)| k.eq_ignore_ascii_case(m));
     let mut t = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", metoda.meno(), url.cesta, url.host());
@@ -278,7 +281,7 @@ pub fn ziadost_s(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Optio
     }
     match telo {
         Some(b) => t += &format!("Content-Length: {}\r\n", b.len()),
-        None if matches!(metoda, Metoda::Post | Metoda::Put) => t += "Content-Length: 0\r\n",
+        None if matches!(metoda, Metoda::Post | Metoda::Put | Metoda::Patch) => t += "Content-Length: 0\r\n",
         None => {}
     }
     t += "\r\n";
@@ -898,6 +901,11 @@ mod testy {
         assert!(z.starts_with("PUT /api/v1/playback/plan HTTP/1.1\r\n"));
         assert!(z.contains("\r\nUser-Agent: LYRA\r\n") && !z.contains("ORCHIDEA/0.1"));
         assert!(z.ends_with("Content-Length: 0\r\n\r\n"), "PUT bez tela (RFC 9110 8.6)");
+        let z = String::from_utf8(ziadost_s(Metoda::Patch, &u, &[], Some(b"{}"))).unwrap();
+        assert!(
+            z.starts_with("PATCH ") && z.ends_with("Content-Length: 2\r\n\r\n{}"),
+            "PATCH s telom (RFC 5789)"
+        );
         let z = String::from_utf8(ziadost_s(Metoda::Delete, &u, &[], None)).unwrap();
         assert!(z.starts_with("DELETE ") && !z.contains("Content-Length"));
         assert_eq!(ziadost(&u, &[]), ziadost_s(Metoda::Get, &u, &[], None), "GET ostáva bez zmeny");
