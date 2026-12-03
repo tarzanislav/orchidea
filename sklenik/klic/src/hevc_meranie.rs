@@ -24,6 +24,8 @@ const CHLADNA: f64 = 60.0;
 const CAKANIE_NA_CHLAD: Duration = Duration::from_secs(300);
 /// Jeden beh najviac (pomalé zariadenie, 1080p jedným vláknom).
 const NAJDLHSI_BEH: Duration = Duration::from_secs(240);
+/// Varianty (žiadosti B) len na chladnej doske – teplota čipu po ochladení najviac toľko °C.
+const VARIANTY_DO: f64 = 45.0;
 
 /// Výsledok jedného behu programu.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -531,8 +533,63 @@ fn meraj_hevc(
                 for r in &b.profil {
                     pridaj(format!("    {r}"));
                 }
-                // Varianty prednačítania (žiadosť B, 30. 11.) sa už nemerajú: B ich vyhodnotil 2. 12. 17:25 (#20
-                // 7351782919) – predvolená cesta ostáva, meranie by len zbytočne zohrievalo RPi 3 B+.
+                // Žiadosť B (#20 7387274813, 3. 12. 2026): súbežné riadky CTB (WPP) – variant 0 (doterajší) proti
+                // variantu 1 (2 obrazy × 2 riadky) priamo na Cortex-A53, len RPi 3 B+ a len z chladnej dosky
+                // (≤ 45 °C); film1080_10b pri 4 aj 6 vláknach, film1080_tazky pri 4. Riadky VARIANT a VARIANT_SPOLU
+                // bez zmeny pre B. (Varianty prednačítania 30. 11. – 2. 12. sa už nemerajú.)
+                let rpi3 = std::fs::read_to_string("/proc/device-tree/model")
+                    .is_ok_and(|m| m.contains("Raspberry Pi 3"));
+                let vlakna: &[&str] = if meno.contains("10b") {
+                    &["4", "6"]
+                } else if meno.contains("tazky") {
+                    &["4"]
+                } else {
+                    &[]
+                };
+                for &n in if rpi3 { vlakna } else { &[] } {
+                    match ochlad() {
+                        Some(t) if t <= VARIANTY_DO => {
+                            let b = spusti_beh(
+                                program,
+                                &[
+                                    "--vlakna".into(),
+                                    n.into(),
+                                    "--varianty".into(),
+                                    "0,1".into(),
+                                    "--opakovani".into(),
+                                    "3".into(),
+                                    tok.to_string_lossy().to_string(),
+                                ],
+                                strop_behu,
+                            );
+                            let varianty: Vec<&String> =
+                                b.vystup.iter().filter(|r| r.starts_with("VARIANT")).collect();
+                            let spolu = varianty.iter().filter(|r| r.starts_with("VARIANT_SPOLU")).count();
+                            pridaj(format!(
+                                "{meno} varianty riadkov CTB (žiadosť B), {n} vl., štart {} °C: {}",
+                                cislo(&format!("{t:.1}")),
+                                if spolu > 0 {
+                                    format!("{spolu} variantov")
+                                } else {
+                                    format!(
+                                        "bez riadkov VARIANT_SPOLU ({})",
+                                        b.chyba
+                                            .as_deref()
+                                            .or(b.prerusene.as_deref())
+                                            .unwrap_or("program bez --varianty?")
+                                    )
+                                }
+                            ));
+                            for r in varianty {
+                                pridaj(format!("    {r}"));
+                            }
+                        }
+                        t => pridaj(format!(
+                            "{meno} varianty riadkov CTB (žiadosť B), {n} vl.: vynechané – čip {} °C (> {VARIANTY_DO:.0} °C)",
+                            t.map_or("?".into(), |t| cislo(&format!("{t:.1}")))
+                        )),
+                    }
+                }
             }
         }
         drop(takt);

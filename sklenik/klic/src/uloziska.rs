@@ -113,8 +113,10 @@ mod testy {
         assert_eq!(c.pockaj(Duration::from_secs(5)), Some(7));
         // panika vo vlákne = stratená úloha, nie pád volajúceho
         let mut p = na_pozadi("panika", || -> u8 { panic!("skúška") });
+        // na zaťaženom počítači (súbežné skúšky) môže panika vo vlákne trvať aj vyše 2 s (F 3. 12.: 2 z ~35 behov)
         let mut stav = Stav::Bezi;
-        for _ in 0..400 {
+        let koniec = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < koniec {
             stav = p.vyzdvihni(Duration::from_secs(5));
             if stav != Stav::Bezi {
                 break;
