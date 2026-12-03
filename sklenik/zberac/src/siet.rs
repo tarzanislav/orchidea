@@ -251,7 +251,7 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     .zapis_do_prehladu(&format!("{} · {kto} · {text}", crate::sklad::cas_text((z.cas)())));
                 // A3b: štart krabičky bez ohláseného reštartu (vypnutie, výpadok napájania, pád)
                 let teraz = std::time::Instant::now();
-                if text.contains(crate::spojenia::ZNAK_RESTARTU) {
+                if crate::spojenia::ZNAKY_RESTARTU.iter().any(|z| text.contains(z)) {
                     z.spojenia.ohlaseny_restart(&kto, teraz);
                 } else if text.starts_with(crate::spojenia::ZNAK_STARTU)
                     && let Some(t) = z.spojenia.start(&kto, teraz)

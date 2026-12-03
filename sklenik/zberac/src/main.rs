@@ -462,6 +462,14 @@ fn main() {
                         &kedy,
                         hlasena,
                     );
+                    // A3b: plánovaný reštart ohlásený pred výmenou servera ostáva ohlásený
+                    if let Some(r) = spojenia::neukonceny_restart_v_denniku(&dennik, &meno) {
+                        let min =
+                            spojenia::minut_od(&r, (c.0, c.1, c.2, c.3, c.4)).unwrap_or(0).max(0) as u64;
+                        let kedy =
+                            teraz.checked_sub(std::time::Duration::from_secs(min * 60)).unwrap_or(teraz);
+                        z.spojenia.ohlaseny_restart(&meno, kedy);
+                    }
                 }
                 None => z.spojenia.ocakavaj(
                     &meno,

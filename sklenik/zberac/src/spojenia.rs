@@ -22,8 +22,11 @@ pub const OBNOVA: Duration = Duration::from_secs(10 * 60);
 /// A3b: hlásenie KLÍČA, ktoré krabička pošle raz za každý štart (stav jadra pre hybrid, `hybrid.rs`
 /// `jadro_ohlasene` – vlákno F). Zberač podľa neho pozná, že sa krabička práve spustila.
 pub const ZNAK_STARTU: &str = "hybrid – jadro:";
-/// A3b: hlásenie KLÍČA pred reštartom do novej verzie (`aktualizacia.rs`, R264) – takýto štart je ohlásený.
-pub const ZNAK_RESTARTU: &str = "pripravená na karte – reštart";
+/// A3b: hlásenia KLÍČA pred plánovaným reštartom do novej verzie (`aktualizacia.rs`, R264) – takýto štart je ohlásený.
+pub const ZNAKY_RESTARTU: [&str; 2] = ["pripravená na karte – reštart", "reštart do verzie"];
+/// Najkratšie ticho, ktoré môže byť reštartom (krabička sa spúšťa dlhšie) – kratšie medzery medzi správami po štarte
+/// nie sú ticho pred štartom (3. 12. 2026: „znova sa spustila 0 s po predošlej správe“ pri každej aktualizácii).
+pub const NAJKRATSIE_TICHO: Duration = Duration::from_secs(15);
 /// Ako dlho po ohlásení platí reštart za ohlásený (reštart „po meraní“ príde až po skončení merania).
 pub const OHLASENY_RESTART: Duration = Duration::from_secs(60 * 60);
 /// Štart do tohto času od predošlej správy = krabička sa reštartovala hneď (pád, strážny časovač, kolísanie napájania).
@@ -34,8 +37,8 @@ struct Stav {
     posledne: Instant,
     cas: String,
     hlasena: bool,
-    /// Predošlá správa pred tou poslednou (A3b – ako dlho krabička mlčala pred štartom).
-    predtym: Option<Instant>,
+    /// Najdlhšie ticho (≥ [`NAJKRATSIE_TICHO`]) od predošlého štartu – ako dlho krabička mlčala pred štartom (A3b).
+    ticho: Option<Duration>,
     /// Kedy krabička ohlásila reštart do novej verzie (A3b).
     restart: Option<Instant>,
 }
@@ -55,11 +58,16 @@ impl Spojenia {
     pub fn ozvala_sa(&self, kto: &str, teraz: Instant, cas: &str) -> Option<String> {
         let mut m = self.mapa.lock().ok()?;
         let predosly = m.get(kto).cloned();
+        let medzera = predosly.as_ref().map(|p| teraz.saturating_duration_since(p.posledne));
+        let ticho = predosly.as_ref().and_then(|p| p.ticho);
         let novy = Stav {
             posledne: teraz,
             cas: cas.to_string(),
             hlasena: false,
-            predtym: predosly.as_ref().map(|p| p.posledne),
+            ticho: match (ticho, medzera) {
+                (t, Some(m)) if m >= NAJKRATSIE_TICHO && t.is_none_or(|t| m > t) => Some(m),
+                (t, _) => t,
+            },
             restart: predosly.as_ref().and_then(|p| p.restart),
         };
         m.insert(kto.to_string(), novy);
@@ -82,13 +90,14 @@ impl Spojenia {
                 posledne: teraz.checked_sub(pred).unwrap_or(teraz),
                 cas: cas.to_string(),
                 hlasena,
-                predtym: None,
+                ticho: None,
                 restart: None,
             });
         }
     }
 
-    /// A3b: krabička ohlásila reštart do novej verzie ([`ZNAK_RESTARTU`]).
+    /// A3b: krabička ohlásila reštart do novej verzie ([`ZNAKY_RESTARTU`]); `teraz` môže byť aj čas z denníka (server
+    /// sa medzitým sám vymenil a stav by inak stratil).
     pub fn ohlaseny_restart(&self, kto: &str, teraz: Instant) {
         if let Ok(mut m) = self.mapa.lock()
             && let Some(s) = m.get_mut(kto)
@@ -100,15 +109,18 @@ impl Spojenia {
     /// A3b: krabička sa spustila ([`ZNAK_STARTU`], volať po [`Spojenia::ozvala_sa`] pre tú istú správu). Vráti
     /// hlásenie, ak štart nebol ohlásený reštartom do novej verzie (2. 12. 2026: 04 RPi 3 B+ plastová krabička sa o
     /// 3:48 spustila dvakrát za 27 s a potom zhasla – povytiahnutá zástrčka; videli sme to až po hodinách ticha).
+    /// Ticho pred štartom = najdlhšia medzera medzi správami od predošlého štartu (po štarte krabička pošle viac správ
+    /// tesne za sebou); bez ticha aspoň [`NAJKRATSIE_TICHO`] nič.
     pub fn start(&self, kto: &str, teraz: Instant) -> Option<String> {
         let mut m = self.mapa.lock().ok()?;
         let s = m.get_mut(kto)?;
+        let ticho = s.ticho.take();
         if let Some(r) = s.restart.take()
             && teraz.saturating_duration_since(r) <= OHLASENY_RESTART
         {
             return None;
         }
-        let ticho = teraz.saturating_duration_since(s.predtym?);
+        let ticho = ticho?;
         Some(if ticho <= RYCHLY_RESTART {
             format!(
                 "{kto}: znova sa spustila {} s po predošlej správe bez ohláseného reštartu – pád, strážny časovač \
@@ -228,6 +240,23 @@ pub fn posledny_cas_v_denniku(dennik: &str, kto: &str) -> Option<(String, bool)>
     cas(za).map(|c| (c, true))
 }
 
+/// A3b: čas `RRRR-MM-DD HH:MM` posledného plánovaného reštartu krabičky `kto` v denníku ([`ZNAKY_RESTARTU`]), ak ho
+/// krabička odvtedy nepotvrdila spustením ([`ZNAK_STARTU`]) – server vymenený v tej istej aktualizácii by inak ohlásil
+/// plánovaný reštart ako neočakávaný (3. 12. 2026 11:06 a 11:18).
+pub fn neukonceny_restart_v_denniku(dennik: &str, kto: &str) -> Option<String> {
+    for r in dennik.lines().rev() {
+        let Some(zvysok) = r.get(21..).and_then(|z| z.strip_prefix(kto)) else { continue };
+        let Some(text) = zvysok.strip_prefix(": ") else { continue };
+        if text.starts_with(ZNAK_STARTU) {
+            return None;
+        }
+        if ZNAKY_RESTARTU.iter().any(|z| text.contains(z)) {
+            return r.get(..16).map(str::to_string);
+        }
+    }
+    None
+}
+
 /// „pred 4 h 12 min“, „pred 7 min“, „práve teraz“.
 #[cfg_attr(not(windows), allow(dead_code))] // okno Prehľad (len Windows)
 pub fn pred(minut: i64) -> String {
@@ -259,20 +288,24 @@ mod skusky {
         let t0 = Instant::now();
         let sek = |x: u64| t0 + Duration::from_secs(x);
         let k = "04 RPi 3 B+ (b8)";
-        // prvá správa od štartu zberača – bez predošlej nič nehlási
+        // prvá správa od štartu zberača – bez ticha nič
         s.ozvala_sa(k, t0, "00:13");
         assert_eq!(s.start(k, t0), None);
-        // ohlásený reštart do novej verzie – štart o 25 s je v poriadku
+        // ohlásený reštart do novej verzie – štart po 90 s ticha je v poriadku
         s.ozvala_sa(k, sek(600), "00:23");
         s.ohlaseny_restart(k, sek(600));
-        s.ozvala_sa(k, sek(625), "00:23");
-        assert_eq!(s.start(k, sek(625)), None);
-        // 2. 12. 3:48: štart bez ohlásenia po 3,5 h, potom znova o 27 s
-        s.ozvala_sa(k, sek(625 + 12_600), "03:48");
-        let t = s.start(k, sek(625 + 12_600)).unwrap();
+        s.ozvala_sa(k, sek(690), "00:24");
+        assert_eq!(s.start(k, sek(690)), None);
+        // po štarte pošle krabička viac správ tesne za sebou – „0 s po predošlej správe“ už nie (3. 12. 11:06)
+        s.ozvala_sa(k, sek(691), "00:24");
+        assert_eq!(s.start(k, sek(691)), None);
+        // 2. 12. 3:48: štart bez ohlásenia po 3,5 h (dve správy tesne za sebou), potom znova o 27 s
+        s.ozvala_sa(k, sek(691 + 12_600), "03:48");
+        s.ozvala_sa(k, sek(691 + 12_600), "03:48");
+        let t = s.start(k, sek(691 + 12_600)).unwrap();
         assert!(t.contains("bez ohláseného reštartu, predošlá správa pred 210 min"), "{t}");
-        s.ozvala_sa(k, sek(625 + 12_627), "03:48");
-        let t = s.start(k, sek(625 + 12_627)).unwrap();
+        s.ozvala_sa(k, sek(691 + 12_627), "03:48");
+        let t = s.start(k, sek(691 + 12_627)).unwrap();
         assert!(t.contains("znova sa spustila 27 s po predošlej správe"), "{t}");
         // ohlásenie staršie ako hodina už neplatí
         s.ohlaseny_restart(k, sek(20_000));
@@ -280,6 +313,18 @@ mod skusky {
         assert!(s.start(k, sek(20_000 + 3_700)).is_some());
         // neznáma krabička
         assert_eq!(s.start("06 RPi 5", t0), None);
+    }
+
+    #[test]
+    fn neukonceny_restart_z_dennika() {
+        let k = "03 RPi 3 B+ (a6)";
+        let d = "2026-12-03 11:04:43  03 RPi 3 B+ (a6): sťahuje aktualizáciu e3de39c\n\
+                 2026-12-03 11:05:05  03 RPi 3 B+ (a6): aktualizácia e3de39c pripravená na karte – reštart hneď\n\
+                 2026-12-03 11:05:09  07 Server (ac): aktualizácia e3de39c pripravená na karte – reštart hneď\n";
+        assert_eq!(neukonceny_restart_v_denniku(d, k).as_deref(), Some("2026-12-03 11:05"));
+        let d2 = format!("{d}2026-12-03 11:06:33  03 RPi 3 B+ (a6): hybrid – jadro: squashfs ✓\n");
+        assert_eq!(neukonceny_restart_v_denniku(&d2, k), None);
+        assert_eq!(neukonceny_restart_v_denniku(d, "06 RPi 5"), None);
     }
 
     #[test]
