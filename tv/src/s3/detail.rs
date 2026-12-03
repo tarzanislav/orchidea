@@ -847,7 +847,7 @@ impl DetailS3 {
             if !pred.is_empty() {
                 x = k.text(&pred, x, z, st.text, t.text_druhy).max(x + k.sirka(&pred, st.text));
             }
-            k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.akcent);
+            k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
             k.text(&cislo, x + s_ikony + medzera, z, st.text, t.text_druhy);
         }
     }

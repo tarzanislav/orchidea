@@ -177,6 +177,22 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.polozka.chyba", "chybí", "chýba", "missing"),
     ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),
     ("s3.polozka.pozrete", "zhlédnuto", "pozreté", "watched"),
+    // server médií S3 – zadanie adresy
+    ("s3.adresa.nadpis", "Adresa serveru médií", "Adresa servera médií", "Media server address"),
+    (
+        "s3.adresa.navod",
+        "Napište adresu serveru v domácí síti, například http://192.168.1.20.",
+        "Napíšte adresu servera v domácej sieti, napríklad http://192.168.1.20.",
+        "Enter the server address on your home network, for example http://192.168.1.20.",
+    ),
+    (
+        "s3.adresa.neplatna",
+        "Adresa není platná nebo server neodpovídá.",
+        "Adresa nie je platná alebo server neodpovedá.",
+        "Invalid address or the server does not respond.",
+    ),
+    ("s3.adresa.zmazat", "Smazat", "Zmazať", "Delete"),
+    ("s3.adresa.hotovo", "Hotovo", "Hotovo", "Done"),
     // server médií S3 – detail položky
     ("s3.detail.prehrat", "Přehrát", "Prehrať", "Play"),
     ("s3.detail.prehrat_diel", "Přehrát {diel}", "Prehrať {diel}", "Play {diel}"),
@@ -364,6 +380,7 @@ mod skusky {
             include_str!("s3/parovanie.rs"),
             include_str!("s3/domov.rs"),
             include_str!("s3/detail.rs"),
+            include_str!("s3/adresa.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

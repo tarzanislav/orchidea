@@ -133,4 +133,15 @@ fn main() {
         }
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_diely{pripona}.png"));
     }
+    // server médií S3 – zadanie adresy: prázdne pole a napísaná adresa, ktorú hostiteľ neprijal
+    use orchidea_tv::s3::{ObrazovkaAdresy, UdalostAdresy};
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let o = ObrazovkaAdresy::nova(st, None);
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa{pripona}.png"));
+        let mut o = ObrazovkaAdresy::nova(st, Some("http://192.168.1.2"));
+        o.udalost(UdalostAdresy::Kluc(Kluc::Znak('0')));
+        o.udalost(UdalostAdresy::Neplatna);
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa_chyba{pripona}.png"));
+    }
 }

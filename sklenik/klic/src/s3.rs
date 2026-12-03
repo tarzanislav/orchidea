@@ -1247,6 +1247,8 @@ impl RelaciaS3 {
                 "S3: prehrať{} – prehrávač zo servera (`klic --prehraj --s3`, D) ešte nie je zapojený",
                 if od_zaciatku { " od začiatku" } else { "" }
             )),
+            // obrazovka zadania adresy (C) – zapojí F; adresa sa do záznamu nepíše
+            A::Adresa(_) => v.zaznam.push("S3: zadanie adresy ešte nie je zapojené".into()),
         }
     }
 

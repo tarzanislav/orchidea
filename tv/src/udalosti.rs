@@ -23,6 +23,11 @@ pub enum Kluc {
     StranaDole,
     /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
     Cislica(u8),
+    /// napísaný znak (USB klávesnica, číslice ovládača písané ako v SMS – prevod robí hostiteľ); len v poliach
+    /// s textom
+    Znak(char),
+    /// zmazať posledný znak (Backspace)
+    Zmaz,
 }
 
 /// Miestny čas (z hodín systému, SNTP).
