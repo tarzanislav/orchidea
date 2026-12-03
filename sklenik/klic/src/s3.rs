@@ -12,6 +12,13 @@
 //!   Šifrovanie nie – kľúč z verejného kódu by bol len zdanie; zmiernenie: odhlásenie zariadenia na serveri.
 //!   **Fakt protokolu:** ak krabička zhasne medzi odpoveďou na obnovu tokenov a dokončeným zápisom, ostanú staré
 //!   tokeny a server zariadenie odhlási → nové párovanie kódom (zriedkavé, nedá sa obísť).
+//! - **R430 profil schopností podľa dosky** ([`profil`]) – server S3 video neprekóduje, preto profil hlási len to,
+//!   čo krabička naozaj prehrá: **tabuľka overených** podľa triedy dosky (čip z `orchidea-zariadenie`) – náš
+//!   softvérový HEVC (vlákno B, limity #20 7374411633) a hardvérový H.264 (prehrávač A6) – a hardvér H.264 len
+//!   vtedy, keď ho dekodér V4L2 naozaj ponúkne (`sklenik_v4l2::najdi`), najviac do jeho rozmerov. 4K nikde, HDR
+//!   a Dolby Vision nie (tone mapping zatiaľ nie je), hardvérový HEVC a VP9 na S905X3 nie (neoverené). Zvuk: naše
+//!   dekodéry (AC-3, FLAC, MP3, MP2, Opus) – AAC prekóduje server, kým nebude vlastný dekodér AAC; priechod
+//!   zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (súhrn do záznamu).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -354,6 +361,164 @@ pub fn stav(m: &impl MiestoS3) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// R430: profil schopností podľa dosky
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Trieda dosky podľa čipu (`ProfilHardveru::cip`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriedaDosky {
+    /// BCM2837(B0) – RPi 3 B+ (03, 04, 07)
+    Rpi3,
+    /// BCM2711 – RPi 4, RPi 400 (05)
+    Rpi4,
+    /// BCM2712 – RPi 5 (06)
+    Rpi5,
+    /// Amlogic S905X3 (SM1) – ODROID C4 (01), X96 Max Plus (02)
+    S905x3,
+    /// iná doska – len opatrný profil
+    Ina,
+}
+
+/// Trieda dosky z mena čipu (`orchidea_zariadenie::ProfilHardveru::cip`).
+pub fn trieda_dosky(cip: Option<&str>) -> TriedaDosky {
+    match cip.unwrap_or("") {
+        c if c.starts_with("BCM2837") => TriedaDosky::Rpi3,
+        c if c.starts_with("BCM2711") => TriedaDosky::Rpi4,
+        c if c.starts_with("BCM2712") => TriedaDosky::Rpi5,
+        c if c.contains("S905X3") || c == "Amlogic SM1" => TriedaDosky::S905x3,
+        _ => TriedaDosky::Ina,
+    }
+}
+
+/// Odkiaľ údaj v profile je.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zdroj {
+    /// zmerané na doske (kde, čo)
+    Zmerane(&'static str),
+    /// hypotéza (dôvod)
+    Hypoteza(&'static str),
+}
+
+/// Riadok tabuľky overených: kodek, rozmery, bitová hĺbka, hardvér (fourcc V4L2) alebo náš softvér, zdroj.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OverenyKodek {
+    kodek: &'static str,
+    sirka: u32,
+    vyska: u32,
+    bitov: u32,
+    hardver: Option<u32>,
+    zdroj: Zdroj,
+}
+
+const fn hevc(bitov: u32, zdroj: Zdroj) -> OverenyKodek {
+    OverenyKodek { kodek: "hevc", sirka: 1920, vyska: 1080, bitov, hardver: None, zdroj }
+}
+
+const fn h264_hardver(zdroj: Zdroj) -> OverenyKodek {
+    OverenyKodek {
+        kodek: "h264",
+        sirka: 1920,
+        vyska: 1080,
+        bitov: 8,
+        hardver: Some(sklenik_v4l2::H264),
+        zdroj,
+    }
+}
+
+/// R430: tabuľka overených podľa triedy dosky (jeden riadok na kodek – profil servera má na kodek jeden záznam).
+/// RPi 3 B+: Main 10 1080p ≈ 21 obr./s (< 24) a 720p 10 b sa jedným záznamom nedá vyjadriť popri 1080p 8 b →
+/// HEVC len 8 bitov, kým Main 10 1080p nebude ≥ 24 obr./s (B). RPi 400 a 5: film A6 sa nespustí (E, 3. 12.) →
+/// hardvérový H.264 nie; RPi 5 hardvér H.264 nemá.
+fn overene(t: TriedaDosky) -> &'static [OverenyKodek] {
+    match t {
+        TriedaDosky::Rpi3 => &RPI3,
+        TriedaDosky::S905x3 => &S905X3,
+        TriedaDosky::Rpi4 => &RPI4,
+        TriedaDosky::Rpi5 => &RPI5,
+        TriedaDosky::Ina => &INA,
+    }
+}
+
+const RPI3: [OverenyKodek; 2] = [
+    hevc(8, Zdroj::Zmerane("B na 03: 1080p bežný ≈ 30, ťažký ≈ 24 obr./s")),
+    h264_hardver(Zdroj::Zmerane("film A6 na 03 (bcm2835-codec)")),
+];
+const S905X3: [OverenyKodek; 2] = [
+    hevc(10, Zdroj::Zmerane("B na 01: Main aj Main 10 1080p ≈ 35 obr./s")),
+    h264_hardver(Zdroj::Zmerane("film A6 na 02 (meson-vdec)")),
+];
+const RPI4: [OverenyKodek; 1] =
+    [hevc(10, Zdroj::Hypoteza("Cortex-A72 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))];
+const RPI5: [OverenyKodek; 1] =
+    [hevc(10, Zdroj::Hypoteza("Cortex-A76 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))];
+const INA: [OverenyKodek; 1] = [OverenyKodek {
+    kodek: "hevc",
+    sirka: 1280,
+    vyska: 720,
+    bitov: 8,
+    hardver: None,
+    zdroj: Zdroj::Hypoteza("neznáma doska – opatrne"),
+}];
+
+/// Naše dekodéry zvuku (balík `media`) a najviac kanálov; LÝRA zmieša na toľko, koľko televízor prijme.
+const ZVUK: [(&str, u32); 5] = [("ac3", 6), ("flac", 8), ("mp3", 2), ("mp2", 2), ("opus", 8)];
+
+/// R430: profil schopností krabičky pre server S3 a súhrn do záznamu (bez adries a mien).
+/// `dekoder` = hardvérový dekodér V4L2, ak ho krabička má (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
+pub fn profil(
+    t: TriedaDosky,
+    dekoder: Option<&sklenik_v4l2::Dekoder>,
+    max_bitrate: Option<u64>,
+) -> (lyra_s3::Schopnosti, String) {
+    let mut s =
+        lyra_s3::Schopnosti::nove().kontajnery(&["mkv", "mp4", "webm", "ts"]).max_bitrate(max_bitrate);
+    let mut suhrn = Vec::new();
+    for k in overene(t) {
+        let (mut sirka, mut vyska) = (k.sirka, k.vyska);
+        let cesta = match k.hardver {
+            Some(f) => {
+                // hardvér len keď ho dekodér naozaj ponúka; rozmery najviac jeho maximum
+                let Some(fmt) = dekoder.and_then(|d| d.formaty.iter().find(|x| x.fourcc == f)) else {
+                    suhrn.push(format!("{} nie (dekodér V4L2 ho neponúka)", k.kodek));
+                    continue;
+                };
+                if let Some((s_max, v_max)) = fmt.max {
+                    sirka = sirka.min(s_max);
+                    vyska = vyska.min(v_max);
+                }
+                format!("hardvér {}", dekoder.map_or("", |d| d.ovladac.as_str()))
+            }
+            None => "náš softvér".to_string(),
+        };
+        s = s.video(k.kodek, sirka, vyska, k.bitov);
+        let zdroj = match k.zdroj {
+            Zdroj::Zmerane(z) => format!("zmerané – {z}"),
+            Zdroj::Hypoteza(z) => format!("hypotéza – {z}"),
+        };
+        suhrn.push(format!("{} {sirka}×{vyska} {} b ({cesta}; {zdroj})", k.kodek, k.bitov));
+    }
+    for (kodek, kanalov) in ZVUK {
+        s = s.zvuk(kodek, kanalov);
+    }
+    let zvuk: Vec<String> = ZVUK.iter().map(|(k, n)| format!("{k} {n}")).collect();
+    let tok = max_bitrate.map_or("bez obmedzenia".into(), |b| format!("{:.1} Mb/s", b as f64 / 1e6));
+    let text = format!(
+        "S3 profil ({t:?}): video {} · zvuk {} (AAC prekóduje server) · tok {tok}",
+        suhrn.join(" · "),
+        zvuk.join(", ")
+    );
+    (s, text)
+}
+
+/// R430: profil tejto krabičky – čip z `orchidea-zariadenie`, dekodér V4L2 z `/dev/video*`.
+#[allow(dead_code)] // použije ho zapojenie do Domova (S3-6 d)
+pub fn profil_tejto_krabicky(max_bitrate: Option<u64>) -> (lyra_s3::Schopnosti, String) {
+    let hw = orchidea_zariadenie::nacitaj(Path::new("/"));
+    let dekoder = sklenik_v4l2::najdi();
+    profil(trieda_dosky(hw.cip.as_deref()), dekoder.as_ref(), max_bitrate)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Skúška na skutočnom oddiele FAT (CI: obraz FAT32 cez loop) – `klic --s3-skuska /dev/loopN`
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -529,6 +694,77 @@ mod skusky {
         zapis_slot(&d.join("S3"), TOKENY, b"{\"nic\":1}").unwrap();
         assert!(k.nacitaj().is_err());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    fn dekoder(ovladac: &str, formaty: &[(u32, Option<(u32, u32)>)]) -> sklenik_v4l2::Dekoder {
+        sklenik_v4l2::Dekoder {
+            cesta: "/dev/video10".into(),
+            ovladac: ovladac.into(),
+            karta: String::new(),
+            formaty: formaty
+                .iter()
+                .map(|&(fourcc, max)| sklenik_v4l2::FormatDekodera { fourcc, popis: String::new(), max })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn profil_podla_dosky() {
+        assert_eq!(trieda_dosky(Some("BCM2837B0")), TriedaDosky::Rpi3);
+        assert_eq!(trieda_dosky(Some("BCM2711")), TriedaDosky::Rpi4);
+        assert_eq!(trieda_dosky(Some("BCM2712 D0")), TriedaDosky::Rpi5);
+        assert_eq!(trieda_dosky(Some("Amlogic S905X3")), TriedaDosky::S905x3);
+        assert_eq!(trieda_dosky(Some("Amlogic SM1")), TriedaDosky::S905x3);
+        assert_eq!(trieda_dosky(None), TriedaDosky::Ina);
+        let v = |s: &lyra_s3::Schopnosti| {
+            s.video
+                .iter()
+                .map(|x| (x.kodek.clone(), x.max_sirka, x.max_vyska, x.max_bitova_hlbka))
+                .collect::<Vec<_>>()
+        };
+        // RPi 3 B+ s bcm2835-codec (H.264 do 1920×1920): HEVC 8 b 1080p, H.264 1080p hardvérom
+        let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1920)))]);
+        let (s, t) = profil(TriedaDosky::Rpi3, Some(&rpi), Some(40_000_000));
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8), ("h264".into(), 1920, 1080, 8)]);
+        assert_eq!(s.max_bitrate, Some(40_000_000));
+        assert!(
+            t.contains("hevc 1920×1080 8 b (náš softvér; zmerané") && t.contains("hardvér bcm2835-codec"),
+            "{t}"
+        );
+        assert!(t.contains("tok 40.0 Mb/s") || t.contains("tok 40,0 Mb/s"), "{t}");
+        // bez dekodéra V4L2 (ovládač chýba) → H.264 sa nehlási
+        let (s, t) = profil(TriedaDosky::Rpi3, None, None);
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8)]);
+        assert!(t.contains("h264 nie (dekodér V4L2 ho neponúka)") && t.contains("tok bez obmedzenia"), "{t}");
+        // dekodér s menším maximom obmedzí rozmery
+        let maly = dekoder("x", &[(sklenik_v4l2::H264, Some((1280, 720)))]);
+        assert_eq!(v(&profil(TriedaDosky::S905x3, Some(&maly), None).0)[1], ("h264".into(), 1280, 720, 8));
+        // S905X3: HEVC 10 b softvérom, hardvérový HEVC sa nehlási ani keď ho V4L2 ponúka
+        let meson =
+            dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
+        assert_eq!(
+            v(&profil(TriedaDosky::S905x3, Some(&meson), None).0),
+            [("hevc".into(), 1920, 1080, 10), ("h264".into(), 1920, 1080, 8)]
+        );
+        // RPi 400 a 5: len HEVC (hypotéza), H.264 nie
+        let (s, t) = profil(TriedaDosky::Rpi4, Some(&rpi), None);
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 10)]);
+        assert!(t.contains("hypotéza"), "{t}");
+        assert_eq!(v(&profil(TriedaDosky::Rpi5, None, None).0), [("hevc".into(), 1920, 1080, 10)]);
+        assert_eq!(v(&profil(TriedaDosky::Ina, None, None).0), [("hevc".into(), 1280, 720, 8)]);
+        // nikde 4K, HDR ani Dolby Vision; zvuk bez AAC, priechod prázdny
+        for tr in
+            [TriedaDosky::Rpi3, TriedaDosky::Rpi4, TriedaDosky::Rpi5, TriedaDosky::S905x3, TriedaDosky::Ina]
+        {
+            let (s, _) = profil(tr, Some(&meson), None);
+            assert!(
+                s.video.iter().all(|x| x.max_sirka <= 1920 && x.hdr.is_empty() && x.dv_profily.is_empty())
+            );
+            assert!(s.zvuk.iter().all(|z| z.kodek != "aac"));
+            assert!(s.priechod_zvuku.is_empty());
+            assert_eq!(s.zvuk.iter().find(|z| z.kodek == "ac3").map(|z| z.max_kanalov), Some(6));
+            assert!(s.priamo && s.hls);
+        }
     }
 
     #[test]
