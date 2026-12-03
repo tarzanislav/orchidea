@@ -1,5 +1,6 @@
 //! **Ručné NEON pre vzorky u16** (`b16`: Main 10, aj 9 … 12 bitov) na aarch64 – jadrá interpolácie (8.5.3.3.3),
-//! predvoleného váženia (8.5.3.3.4.2) a SAO (8.7.3, hranový a pásmový posun). Každé jadro počíta **bitovo to isté** ako skalárny vzor
+//! predvoleného váženia (8.5.3.3.4.2), SAO (8.7.3, hranový a pásmový posun) a odblokovania jasu (8.7.2.5.3,
+//! 8.7.2.5.6, 8.7.2.5.7 – rozhodnutia a filter spoločné s 8 bitmi, `b8::simd::filter_jasu`). Každé jadro počíta **bitovo to isté** ako skalárny vzor
 //! v `interpolacia` (súčet v i32, `>>` na i32, skrátenie `as i16`); skúška nižšie ho porovnáva so skalárnou
 //! kópiou na náhodných dátach, v CI ešte skúšobné toky Main 10 (MD5 každého obrazu).
 //!
@@ -349,6 +350,88 @@ pub(crate) fn sao_pasmo(
     }
 }
 
+/// Úsek hrany jasu (4 línie) pre vzorky u16, bitovo ako `odblokovanie::odblokuj_usek_jasu_skalarne`: p3 prvej
+/// línie je `data[i]`; zvislá hrana – línia k je riadok `i + k · krok` (p3 … q3 za sebou, transpozícia 4 × 8
+/// cez TRN1/TRN2 po 16 a 32 bitoch), vodorovná – línia k je stĺpec `i + k` (riadky po `krok`). Rozhodnutia
+/// a filter z `b8::simd::filter_jasu` (hodnoty do 2^15 − 1 sú v i16 bez pretečenia), potom Clip1Y = Clip3(0, max).
+/// Vráti `true` – úsek je spracovaný (pri `max` mimo 1 … 2^12 − 1 `false`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn odblokuj_jas(
+    data: &mut [u16],
+    i: usize,
+    krok: usize,
+    zvisla: bool,
+    beta: i32,
+    tc: i32,
+    bez: [bool; 2],
+    max: i32,
+) -> bool {
+    if !(1..=4095).contains(&max) {
+        return false;
+    }
+    // SAFETY: pozri komentáre pri jednotlivých prístupoch do pamäte nižšie.
+    unsafe {
+        let (nula, m) = (vdup_n_s16(0), vdup_n_s16(max as i16));
+        let clip = |x: int16x4_t| vmin_s16(vmax_s16(x, nula), m);
+        if zvisla {
+            assert!(i + 3 * krok + 8 <= data.len(), "HEVC: úsek hrany jasu mimo roviny");
+            let z = data.as_ptr();
+            // SAFETY: riadok k = 0 … 3 číta 8 vzoriek od i + k · krok ≤ data.len() − 8 (assert vyššie).
+            let r: [uint16x8_t; 4] = std::array::from_fn(|k| unsafe { vld1q_u16(z.add(i + k * krok)) });
+            // transpozícia 4 × 8: (p3 | q0), (p1 | q2), (p2 | q1), (p0 | q3), v každej polovici 4 línie
+            let (a, b) = (
+                vreinterpretq_u32_u16(vtrn1q_u16(r[0], r[1])),
+                vreinterpretq_u32_u16(vtrn2q_u16(r[0], r[1])),
+            );
+            let (c, d) = (
+                vreinterpretq_u32_u16(vtrn1q_u16(r[2], r[3])),
+                vreinterpretq_u32_u16(vtrn2q_u16(r[2], r[3])),
+            );
+            let s = |v: uint32x4_t| {
+                let v = vreinterpretq_s16_u32(v);
+                (vget_low_s16(v), vget_high_s16(v))
+            };
+            let (p3, q0) = s(vtrn1q_u32(a, c));
+            let (p1, q2) = s(vtrn2q_u32(a, c));
+            let (p2, q1) = s(vtrn1q_u32(b, d));
+            let (p0, q3) = s(vtrn2q_u32(b, d));
+            let Some(n) = crate::b8::simd::filter_jasu([p3, p2, p1, p0, q0, q1, q2, q3], beta, tc, bez)
+            else {
+                return true;
+            };
+            let [p3, p2, p1, p0, q0, q1, q2, q3] = n.map(clip);
+            // späť: opačná transpozícia (tie isté kroky v opačnom poradí)
+            let spoj = |x: int16x4_t, y: int16x4_t| vreinterpretq_u32_s16(vcombine_s16(x, y));
+            let (e, f, g, h) = (spoj(p3, q0), spoj(p1, q2), spoj(p2, q1), spoj(p0, q3));
+            let (a, c) = (vreinterpretq_u16_u32(vtrn1q_u32(e, f)), vreinterpretq_u16_u32(vtrn2q_u32(e, f)));
+            let (b, d) = (vreinterpretq_u16_u32(vtrn1q_u32(g, h)), vreinterpretq_u16_u32(vtrn2q_u32(g, h)));
+            let w = [vtrn1q_u16(a, b), vtrn2q_u16(a, b), vtrn1q_u16(c, d), vtrn2q_u16(c, d)];
+            let zc = data.as_mut_ptr();
+            for (k, &w) in w.iter().enumerate() {
+                // SAFETY: rovnaké miesto ako čítanie vyššie (8 vzoriek od i + k · krok); p3 a q3 sa nemenia.
+                unsafe { vst1q_u16(zc.add(i + k * krok), w) };
+            }
+        } else {
+            assert!(i + 7 * krok + 4 <= data.len(), "HEVC: úsek hrany jasu mimo roviny");
+            let z = data.as_ptr();
+            // riadok j = p3 … q3, dráha k = stĺpec i + k
+            // SAFETY: riadok j = 0 … 7 číta 4 vzorky od i + j · krok ≤ data.len() − 4 (assert vyššie).
+            let v: [int16x4_t; 8] =
+                std::array::from_fn(|j| unsafe { vreinterpret_s16_u16(vld1_u16(z.add(i + j * krok))) });
+            let Some(n) = crate::b8::simd::filter_jasu(v, beta, tc, bez) else {
+                return true;
+            };
+            let zc = data.as_mut_ptr();
+            // p3 a q3 sa nemenia – zapíšu sa riadky p2 … q2
+            for (j, &n) in n.iter().enumerate().take(7).skip(1) {
+                // SAFETY: ako čítanie vyššie.
+                unsafe { vst1_u16(zc.add(i + j * krok), vreinterpret_u16_s16(clip(n))) };
+            }
+        }
+    }
+    true
+}
+
 /// Skalárny vzor [`vodorovne`] (zvyšok riadka, skúška) – vzorec `interpolacia::riadok_vodorovne`.
 fn vodorovne_skalarne<const N: usize>(
     zdroj: &[u16],
@@ -530,6 +613,58 @@ mod testy {
                     "pasmo i={i} bity={bity}"
                 );
             }
+        }
+    }
+
+    /// Odblokovanie jasu proti skalárnemu `odblokovanie::filtruj_usek_jasu` (9 … 12 bitov, zvislé aj vodorovné
+    /// hrany, β a tC v celom rozsahu tabuliek 8-12 posunutých na hĺbku, strany bez filtra).
+    #[test]
+    fn odblokovanie_jasu_rovnako_ako_skalarne() {
+        use crate::b8::odblokovanie::{UsekJasu, filtruj_usek_jasu};
+        let mut n = Nahoda::zo_semienka(0x0db1_0c45);
+        for pokus in 0..20_000 {
+            let bity = 9 + (pokus % 4) as u32;
+            let max = (1i32 << bity) - 1;
+            let beta = ((n.dalsie() % 65) as i32) << (bity - 8);
+            let tc = ((n.dalsie() % 25) as i32) << (bity - 8);
+            let bez = [n.dalsie().is_multiple_of(5), n.dalsie().is_multiple_of(5)];
+            let zvisla = n.dalsie() & 1 == 0;
+            let krok = 8 + (n.dalsie() % 9) as usize;
+            // hladké okolie (často sa filtruje) s náhodným skokom na hrane, niekedy úplne náhodné
+            let zaklad = (n.dalsie() % (1 << bity)) as i32;
+            let skok = (n.dalsie() % 64) as i32 - 32;
+            let hladke = !n.dalsie().is_multiple_of(4);
+            let mut data = vec![0u16; 8 * krok + 8];
+            for v in data.iter_mut().enumerate() {
+                let (idx, v) = v;
+                let x = if zvisla { idx % krok } else { idx / krok };
+                let s = if hladke {
+                    zaklad + if x >= 4 { skok } else { 0 } + (n.dalsie() % 5) as i32 - 2
+                } else {
+                    (n.dalsie() % (1 << bity)) as i32
+                };
+                *v = s.clamp(0, max) as u16;
+            }
+            let mut a = data.clone();
+            assert!(odblokuj_jas(&mut a, 0, krok, zvisla, beta, tc, bez, max));
+            // vzor: úsek do UsekJasu, skalárny filter, zápis p2 … q2 okrem strán bez filtra
+            let poz = |j: usize, k: usize| if zvisla { k * krok + j } else { j * krok + k };
+            let mut u: UsekJasu = [[0; 4]; 8];
+            for (j, uj) in u.iter_mut().enumerate() {
+                for (k, d) in uj.iter_mut().enumerate() {
+                    *d = i32::from(data[poz(j, k)]);
+                }
+            }
+            let mut b = data.clone();
+            if filtruj_usek_jasu(&mut u, beta, tc, max) {
+                let (od, po) = (if bez[0] { 4 } else { 1 }, if bez[1] { 4 } else { 7 });
+                for (j, uj) in u.iter().enumerate().take(po).skip(od) {
+                    for (k, &d) in uj.iter().enumerate() {
+                        b[poz(j, k)] = d as u16;
+                    }
+                }
+            }
+            assert_eq!(a, b, "pokus {pokus} bity={bity} zvisla={zvisla} beta={beta} tc={tc} bez={bez:?}");
         }
     }
 }
