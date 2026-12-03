@@ -387,15 +387,19 @@ fn main() {
         Ok(s) => s,
         Err(e) => koniec_s_chybou(s_oknom, &format!("priečinok {} sa nedá použiť: {e}", priecinok.display())),
     };
-    if prvy && spustanie {
+    if spustanie {
+        // Windows: príkaz spúšťania po prihlásení sa zapíše pri každom štarte, keď chýba alebo ukazuje na iný
+        // zberač (R264 – nový zberač z iného miesta). 3. 12. 2026 v priečinku Po spustení chýbal a vlastník musel
+        // zberač po zapnutí PC zapínať ručne. Kto spúšťanie nechce, spustí zberač s `--bez-spustania`.
+        let chybal = subor_spustania().is_some_and(|p| !p.exists());
         match zapni_spustanie() {
-            Some(p) => println!("Zberač sa odteraz spustí sám po prihlásení ({}).", p.display()),
+            Some(p) if prvy || chybal => {
+                println!("Zberač sa odteraz spustí sám po prihlásení ({}).", p.display())
+            }
+            Some(_) => {}
             None if cfg!(windows) => println!("Spúšťanie po prihlásení sa nepodarilo zapnúť."),
             None => {}
         }
-    } else if spustanie && subor_spustania().is_some_and(|p| p.exists()) {
-        // R264: nový zberač spustený z iného miesta – spúšťanie po prihlásení ukáže naň (nie na starý)
-        let _ = zapni_spustanie();
     }
     println!("Priečinok MERANIA: {}", priecinok.display());
     // R254: zoznam zariadení (HERBÁR) – stále čísla podľa MAC adresy
