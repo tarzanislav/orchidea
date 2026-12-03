@@ -440,6 +440,11 @@ pub struct DekoderRezu<'a> {
     obchadzanie: bool,
     koef: [i16; 1024],
     bez_spatnej: bool,
+    /// začiatky podprúdov 1, 2, … v RBSP podľa vstupných bodov a počet začatých podprúdov (kontrola pred
+    /// súbežnými riadkami CTB – každý riadok začne čítať na svojom vstupnom bode)
+    podprudy: &'a [usize],
+    podprud: usize,
+    nesedi: Vec<String>,
 }
 
 impl<'a> DekoderRezu<'a> {
@@ -455,6 +460,7 @@ impl<'a> DekoderRezu<'a> {
         kol: Option<&'a PoleKolPasov>,
         faktory: Option<&'a FaktorySkalovania>,
         rez_index: u16,
+        podprudy: &'a [usize],
     ) -> DekoderRezu<'a> {
         let init_typ = match h.typ {
             TypRezu::I => 0,
@@ -497,7 +503,15 @@ impl<'a> DekoderRezu<'a> {
             obchadzanie: false,
             koef: [0; 1024],
             bez_spatnej,
+            podprudy,
+            podprud: 0,
+            nesedi: Vec::new(),
         }
+    }
+
+    /// Nezhody vstupných bodov so skutočným začiatkom podprúdu (dekódovanie pokračuje podľa skutočného).
+    pub fn upozornenia(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.nesedi)
     }
 
     #[inline]
@@ -599,6 +613,19 @@ impl<'a> DekoderRezu<'a> {
                     )));
                 }
                 let b = self.c.bajt_po_ukonceni();
+                self.podprud += 1;
+                if let Some(&ocak) = self.podprudy.get(self.podprud - 1)
+                    && ocak != b
+                    && self.nesedi.is_empty()
+                {
+                    self.nesedi.push(
+                        chyba(format!(
+                            "vstupný bod podprúdu {} nesedí: {ocak} ≠ {b} (CTB {cx}, {cy}, POC {})",
+                            self.podprud, self.s.kol.poc
+                        ))
+                        .to_string(),
+                    );
+                }
                 self.c.znova(b);
                 self.kontexty_podprudu(rs2, false);
                 self.s.qp_posledny = self.h.qp;

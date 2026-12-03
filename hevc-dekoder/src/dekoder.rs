@@ -11,7 +11,9 @@ use crate::vzorka::TypVzorky;
 use orchidea_hevc::nal::typ;
 use orchidea_hevc::obrazy::Udalost;
 use orchidea_hevc::sei::{self, OdtlacokObrazu};
-use orchidea_hevc::{HlavickaNal, HlavickaRezu, Pps, Sady, SpravaObrazov, Sps, rbsp};
+use orchidea_hevc::{
+    HlavickaNal, HlavickaRezu, Pps, Sady, SpravaObrazov, Sps, ochranne_bajty, rbsp, zaciatky_podprudov,
+};
 use orchidea_jadro::{Chyba, Vysledok};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -25,6 +27,8 @@ pub use crate::statistika::Statistika;
 struct SegmentUlohy {
     rez: HlavickaRezu,
     data: Vec<u8>,
+    /// začiatky podprúdov 1, 2, … v `data` podľa vstupných bodov (dlaždice, riadky WPP)
+    podprudy: Vec<usize>,
     refs: ReferencieRezu,
     kol: Option<Arc<DekodovanyObraz>>,
 }
@@ -415,7 +419,12 @@ impl Dekoder {
                 rez.max_zlucenie,
             ));
         }
-        a.segmenty.push(SegmentUlohy { rez, data, refs, kol });
+        let podprudy = if rez.vstupne_body.is_empty() {
+            Vec::new()
+        } else {
+            zaciatky_podprudov(rez.dlzka_rbsp, &rez.vstupne_body, &ochranne_bajty(&nal[2..]))
+        };
+        a.segmenty.push(SegmentUlohy { rez, data, podprudy, refs, kol });
         Ok(())
     }
 
@@ -610,10 +619,12 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
             s.kol.as_ref().map(|k| &k.kol),
             u.faktory.as_deref(),
             i as u16,
+            &s.podprudy,
         );
         if let Err(e) = d.dekoduj() {
             chyby.push(e.to_string());
         }
+        chyby.extend(d.upozornenia());
     }
     stav.dokonci();
     stav.ciel = None;

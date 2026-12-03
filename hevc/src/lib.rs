@@ -25,7 +25,7 @@ pub mod sady;
 pub mod sei;
 pub mod v4l2;
 
-pub use nal::{HlavickaNal, jednotky_annex_b, rbsp};
+pub use nal::{HlavickaNal, jednotky_annex_b, ochranne_bajty, rbsp, zaciatky_podprudov};
 pub use obrazy::{SpravaObrazov, Udalost};
 pub use parametre::{Pps, Sps, Vps};
 pub use rez::{HlavickaRezu, TypRezu};

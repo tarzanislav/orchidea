@@ -108,9 +108,65 @@ pub fn rbsp(telo: &[u8]) -> Vec<u8> {
     v
 }
 
+/// Polohy bajtov emulation_prevention_three_byte v `telo` (indexy v `telo`, vzostupne) – tie, ktoré [`rbsp`]
+/// vynechá.
+pub fn ochranne_bajty(telo: &[u8]) -> Vec<usize> {
+    let mut v = Vec::new();
+    let mut nuly = 0;
+    for (i, &b) in telo.iter().enumerate() {
+        if nuly >= 2 && b == 3 {
+            nuly = 0;
+            v.push(i);
+            continue;
+        }
+        nuly = if b == 0 { nuly + 1 } else { 0 };
+    }
+    v
+}
+
+/// Začiatky podprúdov (dlaždice, riadky WPP) v RBSP rezu: dáta rezu začínajú v RBSP na bajte `zaciatok_dat`
+/// (za hlavičkou), `vstupne_body` sú dĺžky podprúdov v bajtoch tela jednotky NAL **vrátane** ochranných bajtov
+/// (7.4.7.1), `ochranne` ich polohy v tele ([`ochranne_bajty`]). Vráti začiatok podprúdu 1, 2, … v RBSP.
+pub fn zaciatky_podprudov(zaciatok_dat: usize, vstupne_body: &[u32], ochranne: &[usize]) -> Vec<usize> {
+    // poloha v tele pre bajt RBSP p: každý ochranný bajt pred ním posunie polohu o 1
+    let mut x = zaciatok_dat;
+    for &r in ochranne {
+        if r <= x {
+            x += 1;
+        } else {
+            break;
+        }
+    }
+    let mut v = Vec::with_capacity(vstupne_body.len());
+    for &d in vstupne_body {
+        x += d as usize;
+        v.push(x - ochranne.partition_point(|&r| r < x));
+    }
+    v
+}
+
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// Začiatky podprúdov v RBSP sa zhodujú s polohou bajtov po odstránení ochranných bajtov.
+    #[test]
+    fn podprudy_cez_ochranne_bajty() {
+        // telo: hlavička 2 B | podprúd 0: 00 00 03 01 AA | podprúd 1: 00 00 03 00 BB | podprúd 2: CC
+        let telo = [0x11, 0x22, 0, 0, 3, 1, 0xAA, 0, 0, 3, 0, 0xBB, 0xCC];
+        let o = ochranne_bajty(&telo);
+        assert_eq!(o, vec![4, 9]);
+        let r = rbsp(&telo);
+        assert_eq!(r, vec![0x11, 0x22, 0, 0, 1, 0xAA, 0, 0, 0, 0xBB, 0xCC]);
+        let z = zaciatky_podprudov(2, &[5, 5], &o);
+        assert_eq!(z, vec![6, 10]);
+        assert_eq!((r[z[0]], r[z[1]]), (0, 0xCC));
+        // ochranný bajt v hlavičke posunie začiatok dát
+        let telo = [0, 0, 3, 1, 0xAA, 0xBB];
+        let o = ochranne_bajty(&telo);
+        assert_eq!(zaciatky_podprudov(3, &[1], &o), vec![4]);
+        assert_eq!(rbsp(&telo)[4], 0xBB);
+    }
 
     #[test]
     fn annex_b_a_ochrana() {
