@@ -117,6 +117,9 @@ mod ovladac;
 // A6: prehrávač filmu – obraz na KMS bez kopírovania (dmabuf z dekodéra V4L2), samostatný proces `klic --prehraj`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac;
+// D (S3-2): režim `klic --prehraj --s3` – film zo servera médií S3, úloha len zo štandardného vstupu
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod prehravac_s3;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;
