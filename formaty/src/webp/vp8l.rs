@@ -47,9 +47,24 @@ pub fn hlavicka(data: &[u8]) -> Vysledok<Hlavicka> {
 /// Dekóduje VP8L na body ARGB v poradí riadkov (`0xAARRGGBB`).
 pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<(Hlavicka, Vec<u32>)> {
     let h = hlavicka(data)?;
-    limity.over(h.sirka as u64, h.vyska as u64, 4)?;
-    let mut c = CitacBitov::novy(&data[5..]);
-    let mut sirka = h.sirka;
+    let body = obraz_s_transformaciami(&data[5..], h.sirka, h.vyska, limity)?;
+    Ok((h, body))
+}
+
+/// Tok obrazu VP8L bez hlavičky (rozmer je daný zvonka – priehľadnosť `ALPH` stratového WebP).
+pub fn obraz_bez_hlavicky(data: &[u8], sirka: usize, vyska: usize, limity: &Limity) -> Vysledok<Vec<u32>> {
+    obraz_s_transformaciami(data, sirka, vyska, limity)
+}
+
+fn obraz_s_transformaciami(
+    data: &[u8],
+    sirka_obrazu: usize,
+    vyska: usize,
+    limity: &Limity,
+) -> Vysledok<Vec<u32>> {
+    limity.over(sirka_obrazu as u64, vyska as u64, 4)?;
+    let mut c = CitacBitov::novy(data);
+    let mut sirka = sirka_obrazu;
     let mut transformacie: Vec<Transformacia> = Vec::new();
     let mut pouzite = 0u8;
     while c.bity(1) == 1 {
@@ -62,7 +77,7 @@ pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<(Hlavicka, Vec<u32>)> {
             0 | 1 => {
                 let bity = c.bity(3) + 2;
                 let obraz =
-                    obraz(&mut c, delenie_nahor(sirka, bity), delenie_nahor(h.vyska, bity), false, limity)?;
+                    obraz(&mut c, delenie_nahor(sirka, bity), delenie_nahor(vyska, bity), false, limity)?;
                 if typ == 0 {
                     Transformacia::Predikcia { bity, sirka, obraz }
                 } else {
@@ -90,12 +105,12 @@ pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<(Hlavicka, Vec<u32>)> {
         };
         transformacie.push(t);
     }
-    let mut body = obraz(&mut c, sirka, h.vyska, true, limity)?;
+    let mut body = obraz(&mut c, sirka, vyska, true, limity)?;
     c.over().map_err(|_| chyba("údaje sú neúplné"))?;
     for t in transformacie.iter().rev() {
         match t {
             Transformacia::Predikcia { bity, sirka, obraz } => {
-                predikcia(&mut body, *sirka, h.vyska, *bity, obraz)
+                predikcia(&mut body, *sirka, vyska, *bity, obraz)
             }
             Transformacia::Farba { bity, sirka, obraz } => farebna(&mut body, *sirka, *bity, obraz),
             Transformacia::OdcitanieZelenej => {
@@ -105,11 +120,11 @@ pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<(Hlavicka, Vec<u32>)> {
                 }
             }
             Transformacia::Paleta { bity, sirka, tabulka } => {
-                body = paleta(&body, *sirka, h.vyska, *bity, tabulka)
+                body = paleta(&body, *sirka, vyska, *bity, tabulka)
             }
         }
     }
-    Ok((h, body))
+    Ok(body)
 }
 
 /// Transformácia s údajmi; `sirka` je šírka obrazu, na ktorý sa použije (pred zúžením paletou).

@@ -245,7 +245,11 @@ fn fuzzer_jxl() {
 #[test]
 fn fuzzer_webp() {
     // WebP prichádza zo siete (plagáty servera médií) – poškodený súbor musí skončiť chybou, nikdy pádom
-    let zaklady: Vec<Vec<u8>> = subory::WEBP.iter().map(|s| s.1.to_vec()).collect();
+    let zaklady: Vec<Vec<u8>> = subory::WEBP
+        .iter()
+        .map(|s| s.1.to_vec())
+        .chain(subory::WEBP_STRATOVE.iter().map(|s| s.1.to_vec()))
+        .collect();
     let l = limity();
     fuzz(
         "WebP",

@@ -2,11 +2,13 @@
 """Skúšobné súbory WebP pre formaty/tests/data – vyrobí ich cudzí kodér libwebp (cez Pillow), len ako dáta.
 
 Vypíše riadky pre formaty/tests/subory.rs: meno, rozmery, kanály a CRC-32 vzoriek, ako ich dekóduje libwebp
-(referencia). Spustenie: python3 -I nastroje/webp_skusobne.py <cieľový priečinok>
+(bezstratové), a pre stratové CRC-32 rovín Y, U, V (a A) z nezávislého dekodéra FFmpeg (rozhodca).
+Spustenie: python3 -I nastroje/webp_skusobne.py <cieľový priečinok>
 """
 import io
 import math
 import random
+import subprocess
 import sys
 import zlib
 
@@ -67,6 +69,38 @@ def uloz(im, meno, ciel, **nastavenie):
     print(f'    subor!("{meno}", {ref.width}, {ref.height}, {kanaly}, 0x{zlib.crc32(vzorky):08X}),  // {len(data)} B')
 
 
+def uloz_stratovy(im, meno, ciel, **nastavenie):
+    im.save(f"{ciel}/{meno}", "WEBP", **nastavenie)
+    alfa = im.mode == "RGBA"
+    format = "yuva420p" if alfa else "yuv420p"
+    roviny = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", f"{ciel}/{meno}", "-f", "rawvideo", "-pix_fmt", format, "-"],
+        check=True, capture_output=True,
+    ).stdout
+    dlzka = len(open(f"{ciel}/{meno}", "rb").read())
+    print(f'    stratovy!("{meno}", {im.width}, {im.height}, {str(alfa).lower()}, 0x{zlib.crc32(roviny):08X}),  // {dlzka} B')
+
+
+def obraz_stratovy(w, h, semienko, alfa=None):
+    r = random.Random(semienko)
+    im = Image.new("RGBA" if alfa is not None else "RGB", (w, h))
+    px = im.load()
+    f1, f2 = r.uniform(3, 9), r.uniform(3, 9)
+    for y in range(h):
+        for x in range(w):
+            c = (int(127 + 110 * math.sin(x / f1) * math.cos(y / f2)), (x * 5 + y * 3) % 256, (y * 7 + r.randrange(20)) % 256)
+            if alfa == "prechod":
+                c += (int(255 * x / max(1, w - 1)),)
+            elif alfa == "kruh":
+                c += (255 if (x - w / 2) ** 2 + (y - h / 2) ** 2 < (min(w, h) / 3) ** 2 else 0,)
+            elif alfa == "sum":
+                c += (r.randrange(256),)
+            elif alfa == "schody":
+                c += ((x // 4 * 40 + y // 3 * 20) % 256,)
+            px[x, y] = c
+    return im
+
+
 def main():
     ciel = sys.argv[1]
     print(f"# Pillow libwebp: {features.version('webp')}", file=sys.stderr)
@@ -83,6 +117,16 @@ def main():
     exif = Image.Exif()
     exif[0x0112] = 6
     uloz(obraz_rgb(24, 16, 8), "bezstratovy_vp8x.webp", ciel, quality=50, method=4, icc_profile=icc, exif=exif.tobytes())
+    # stratové (VP8): rozmery nie násobkom 16, kvalita 10–100, metódy 0–6; s priehľadnosťou ALPH
+    uloz_stratovy(obraz_stratovy(50, 38, 11), "stratovy_q80.webp", ciel, quality=80, method=4)
+    uloz_stratovy(obraz_stratovy(97, 61, 12), "stratovy_q10.webp", ciel, quality=10, method=6)
+    uloz_stratovy(obraz_stratovy(64, 48, 13), "stratovy_q100.webp", ciel, quality=100, method=0)
+    uloz_stratovy(obraz_stratovy(33, 129, 14), "stratovy_q50.webp", ciel, quality=50, method=2)
+    uloz_stratovy(obraz_stratovy(61, 37, 15, "prechod"), "stratovy_alfa_prechod.webp", ciel, quality=70, method=4)
+    uloz_stratovy(obraz_stratovy(48, 40, 16, "kruh"), "stratovy_alfa_kruh.webp", ciel, quality=90, method=6)
+    uloz_stratovy(obraz_stratovy(40, 30, 17, "sum"), "stratovy_alfa_sum.webp", ciel, quality=50, method=3)
+    uloz_stratovy(obraz_stratovy(57, 43, 18, "schody"), "stratovy_alfa_schody.webp", ciel, quality=80, method=4)
+    uloz_stratovy(obraz_stratovy(70, 52, 19, "schody"), "stratovy_alfa_schody6.webp", ciel, quality=60, method=6)
 
 
 main()

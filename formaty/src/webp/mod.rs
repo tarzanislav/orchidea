@@ -1,8 +1,10 @@
 //! WebP – kontajner RIFF (RFC 9649, časť 2) a dekodéry obrazu.
 //!
-//! Podporované: jednoduchý bezstratový súbor (`VP8L`) a rozšírený (`VP8X`) s obrazom `VP8L`, profilom ICC,
-//! Exif a XMP. **Zatiaľ nie:** stratový obraz `VP8` (s priehľadnosťou `ALPH`) – ďalší krok – a animácia.
+//! Podporované: bezstratový obraz (`VP8L`) aj stratový (`VP8`, kľúčová snímka) s priehľadnosťou (`ALPH`),
+//! v jednoduchom aj rozšírenom kontajneri (`VP8X`) s profilom ICC, Exif a XMP. **Zatiaľ nie:** animácia.
 
+pub mod vp8;
+mod vp8_tabulky;
 pub mod vp8l;
 
 use crate::obraz::{Farba, Limity, Metadata, Model, Obraz, Popis, Vzorky};
@@ -28,6 +30,7 @@ struct Kusy<'a> {
     vp8x: Option<(u8, usize, usize)>,
     vp8l: Option<&'a [u8]>,
     vp8: Option<&'a [u8]>,
+    alph: Option<&'a [u8]>,
     animacia: bool,
     icc: Option<&'a [u8]>,
     exif: Option<&'a [u8]>,
@@ -65,6 +68,7 @@ fn kusy(data: &[u8]) -> Vysledok<Kusy<'_>> {
             }
             b"VP8L" if k.vp8l.is_none() && k.vp8.is_none() => k.vp8l = Some(obsah),
             b"VP8 " if k.vp8l.is_none() && k.vp8.is_none() => k.vp8 = Some(obsah),
+            b"ALPH" if k.alph.is_none() => k.alph = Some(obsah),
             b"ANIM" | b"ANMF" => k.animacia = true,
             b"ICCP" if k.icc.is_none() => k.icc = Some(obsah),
             b"EXIF" if k.exif.is_none() => k.exif = Some(obsah),
@@ -125,10 +129,66 @@ pub fn citaj(data: &[u8], limity: &Limity) -> Vysledok<Obraz> {
         o.metadata = metadata;
         return Ok(o);
     }
-    if k.vp8.is_some() {
-        return Err(nepodporovane("stratový WebP (VP8)"));
+    if let Some(v) = k.vp8 {
+        let snimka = vp8::dekoduj(v, limity)?;
+        let (w, h) = (snimka.sirka, snimka.vyska);
+        if let Some((_, cw, ch)) = k.vp8x
+            && (cw, ch) != (w, h)
+        {
+            return Err(chyba("rozmer plátna VP8X nesedí s obrazom"));
+        }
+        let rgb = vp8::na_rgb(&snimka);
+        let (alfa, vzorky) = match k.alph {
+            Some(a) => {
+                let a = priehladnost(a, w, h, limity)?;
+                let mut v = Vec::with_capacity(w * h * 4);
+                for (p, a) in rgb.chunks_exact(3).zip(a) {
+                    v.extend_from_slice(&[p[0], p[1], p[2], a]);
+                }
+                (true, v)
+            }
+            None => (false, rgb),
+        };
+        let mut o = Obraz::novy(w, h, Model::Rgb, alfa, Vzorky::U8(vzorky))?;
+        o.bitov = 8;
+        o.farba = farba;
+        o.metadata = metadata;
+        return Ok(o);
     }
     Err(chyba("chýba obraz (VP8L ani VP8)"))
+}
+
+/// Priehľadnosť stratového WebP (kus `ALPH`, RFC 9649, 2.7.1.2): bez kompresie alebo tok VP8L bez hlavičky
+/// (hodnota v zelenej zložke), potom spätný filter – vodorovný, zvislý alebo gradient.
+fn priehladnost(d: &[u8], w: usize, h: usize, limity: &Limity) -> Vysledok<Vec<u8>> {
+    let hlavicka = *d.first().ok_or_else(|| chyba("prázdny kus ALPH"))?;
+    let mut a: Vec<u8> = match hlavicka & 3 {
+        0 => d.get(1..1 + w * h).ok_or_else(|| chyba("krátky kus ALPH"))?.to_vec(),
+        1 => vp8l::obraz_bez_hlavicky(&d[1..], w, h, limity)?.into_iter().map(|p| (p >> 8) as u8).collect(),
+        _ => return Err(chyba("neznáma kompresia priehľadnosti")),
+    };
+    let filter = (hlavicka >> 2) & 3;
+    if filter == 0 {
+        return Ok(a);
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            // (0, 0) má odhad 0; ľavý stĺpec odhaduje z bodu nad, horný rad z bodu vľavo
+            let odhad = match (x, y) {
+                (0, 0) => 0,
+                (_, 0) => a[i - 1],
+                (0, _) => a[i - w],
+                _ => match filter {
+                    1 => a[i - 1],
+                    2 => a[i - w],
+                    _ => (a[i - 1] as i32 + a[i - w] as i32 - a[i - w - 1] as i32).clamp(0, 255) as u8,
+                },
+            };
+            a[i] = a[i].wrapping_add(odhad);
+        }
+    }
+    Ok(a)
 }
 
 /// Popis bez dekódovania bodov (rozmery z hlavičky VP8L alebo VP8X).
@@ -142,12 +202,11 @@ pub fn citaj_popis(data: &[u8], limity: &Limity) -> Vysledok<Popis> {
             (h.sirka, h.vyska, h.alfa)
         }
         (None, None) => match k.vp8 {
-            Some(v) if v.len() >= 10 && v[3..6] == [0x9D, 0x01, 0x2A] => (
-                u16::from_le_bytes([v[6], v[7]]) as usize & 0x3FFF,
-                u16::from_le_bytes([v[8], v[9]]) as usize & 0x3FFF,
-                false,
-            ),
-            _ => return Err(chyba("chýba obraz (VP8L ani VP8)")),
+            Some(v) => {
+                let (w, h) = vp8::rozmery(v)?;
+                (w, h, false)
+            }
+            None => return Err(chyba("chýba obraz (VP8L ani VP8)")),
         },
     };
     Ok(Popis { sirka, vyska, bitov: 8, kanalov: if alfa { 4 } else { 3 }, farba, metadata })
