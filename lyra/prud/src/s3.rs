@@ -6,6 +6,9 @@
 //!   10 s `progress`, `pause`, `seek`, `stop` – časť 2.6 opisu S3), ponúkne **preskočenie úvodu** (úseky plánu)
 //!   a **ďalší diel**. Hlásenie samo posiela hostiteľ (`lyra_s3::Klient::priebeh` vo vlastnom vlákne) – slučka
 //!   KLÍČA nikdy nečaká na server.
+//! - [`UlohaS3`] – úloha pre **samostatný proces prehrávača** (`klic --prehraj`): podpísaná adresa ide štandardným
+//!   vstupom, nikdy v argumentoch ani do záznamu; prehrávač hlási len čísla ([`riadok_priebehu`],
+//!   [`riadok_novej_adresy`]), hostiteľ s klientom S3 z nich urobí hlásenie ([`priebeh_z_riadku`]).
 //! - Vypršaná podpísaná adresa priameho prúdu: [`crate::rozsah::Ovladanie::treba_novu_adresu`] → hostiteľ vypýta
 //!   nový plán od aktuálnej polohy a zavolá [`crate::rozsah::Ovladanie::vymen`] s novým [`OtvaracHttp`].
 //!
@@ -63,35 +66,34 @@ pub fn otvor_plan(
     volby: VolbyVlakna,
     volby_hls: VolbyHls,
 ) -> Vysledok<OtvorenyPlan> {
-    match &plan.metoda {
-        MetodaPrehravania::Nepodporovane => {
-            let dovody =
-                if plan.dovody.is_empty() { "bez dôvodu".to_string() } else { plan.dovody.join(", ") };
-            return Err(Chyba::Chybajuce(format!("S3: toto zariadenie súbor neprehrá ({dovody})")));
-        }
-        MetodaPrehravania::Iny(m) if !plan.je_hls() => {
-            return Err(Chyba::Chybajuce(format!("S3: neznáma metóda prehrávania „{m:.32}“")));
-        }
-        _ => {}
-    }
-    if plan.je_hls() {
+    otvor_ulohu(&UlohaS3::z_planu(plan, adresa)?, overenie, volby, volby_hls)
+}
+
+/// Otvorí zdroj podľa úlohy (aj v samostatnom procese prehrávača, ktorý úlohu dostal štandardným vstupom).
+pub fn otvor_ulohu(
+    u: &UlohaS3,
+    overenie: Option<Arc<dyn Overovac + Send + Sync>>,
+    volby: VolbyVlakna,
+    volby_hls: VolbyHls,
+) -> Vysledok<OtvorenyPlan> {
+    if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(KlientHttp::novy(overenie));
         let volby_hls = VolbyHls {
             trvanie_ns: volby_hls.trvanie_ns.or_else(|| {
-                let posun = plan.posun_prudu_ms.unwrap_or(0);
-                plan.dlzka_ms
+                let posun = u.posun_prudu_ms.unwrap_or(0);
+                u.dlzka_ms
                     .map(|d| d.saturating_sub(posun).min(i64::MAX as u64 / 1_000_000) as i64 * 1_000_000)
             }),
             ..volby_hls
         };
-        let a = adresa.to_string();
+        let a = u.adresa.clone();
         let otvaranie = Otvaranie::spusti(
             move || Ok(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>),
             volby,
         )?;
         return Ok(OtvorenyPlan { otvaranie, hls: true, ovladanie: None, prijimac: None });
     }
-    let otvarac = Arc::new(OtvaracHttp::novy(adresa, overenie)?);
+    let otvarac = Arc::new(OtvaracHttp::novy(&u.adresa, overenie)?);
     // prvá požiadavka (dĺžka, značka verzie) – vo vlákne, ovládanie sa odovzdá cez kanál hneď po nej
     let (tx, rx) = sync_channel::<Ovladanie>(1);
     let volby_rozsahu =
@@ -109,6 +111,240 @@ pub fn otvor_plan(
         volby,
     )?;
     Ok(OtvorenyPlan { otvaranie, hls: false, ovladanie: None, prijimac: Some(rx) })
+}
+
+// ------------------------------------------------------------------ úloha pre samostatný proces prehrávača
+
+/// Najdlhší riadok úlohy (B).
+const NAJVIAC_RIADOK: u64 = 16 << 10;
+/// Najviac riadkov úlohy.
+const NAJVIAC_RIADKOV: usize = 256;
+
+/// **Úloha prehrávania S3 pre samostatný proces prehrávača** (`klic --prehraj`, R400): podpísaná adresa ide
+/// **štandardným vstupom**, nikdy v argumentoch príkazového riadka (`/proc/<pid>/cmdline` vidí každý proces) ani do
+/// záznamu. Prehrávač dostane len to, čo na prehrávanie potrebuje – žiadne tokeny ani identifikátory položky
+/// (hlásenie priebehu so serverom robí proces, ktorý má `lyra_s3::Klient`).
+///
+/// Riadky (UTF-8, koniec `\n`):
+/// ```text
+/// S3_ULOHA verzia=1 hls=<0|1> dlzka_ms=<n|-> pokracovat_ms=<n|-> posun_prudu_ms=<n|-> dalsi=<0|1>
+/// S3_USEK druh=<intro|recap|credits|preview|commercial|…> od_ms=<n> do_ms=<n|->      (0 až 64-krát)
+/// S3_ADRESA <úplná podpísaná adresa>
+/// S3_KONIEC
+/// ```
+/// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …) a pri obnove adresy
+/// [`riadok_adresy`]. Prehrávač hlási na štandardný výstup len čísla: [`riadok_priebehu`],
+/// [`riadok_novej_adresy`].
+#[derive(Clone, PartialEq)]
+pub struct UlohaS3 {
+    /// úplná podpísaná adresa (priamy prúd alebo hlavný zoznam HLS) – nikdy do výpisu
+    pub adresa: String,
+    pub hls: bool,
+    pub dlzka_ms: Option<u64>,
+    pub pokracovat_ms: Option<u64>,
+    pub posun_prudu_ms: Option<u64>,
+    pub useky: Vec<Usek>,
+    /// plán má ďalší diel (jeho identifikátor ostáva u hostiteľa)
+    pub dalsi_diel: bool,
+}
+
+impl std::fmt::Debug for UlohaS3 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "UlohaS3({}, dĺžka {:?} ms, pokračovať {:?} ms, posun prúdu {:?} ms, {} úsekov, ďalší diel {})",
+            if self.hls { "HLS" } else { "priamo" },
+            self.dlzka_ms,
+            self.pokracovat_ms,
+            self.posun_prudu_ms,
+            self.useky.len(),
+            self.dalsi_diel
+        )
+    }
+}
+
+fn cislo_alebo_pomlcka(v: Option<u64>) -> String {
+    v.map_or_else(|| "-".to_string(), |v| v.to_string())
+}
+
+/// Polia `meno=hodnota` riadku za kľúčovým slovom.
+fn polia(r: &str) -> Vec<(&str, &str)> {
+    r.split_ascii_whitespace().skip(1).filter_map(|p| p.split_once('=')).collect()
+}
+
+fn pole<'a>(p: &[(&'a str, &'a str)], meno: &str) -> Option<&'a str> {
+    p.iter().find(|(k, _)| *k == meno).map(|(_, v)| *v)
+}
+
+fn volitelne(p: &[(&str, &str)], meno: &str) -> Vysledok<Option<u64>> {
+    match pole(p, meno) {
+        None | Some("-") => Ok(None),
+        Some(v) => {
+            v.parse().map(Some).map_err(|_| Chyba::PoskodeneData(format!("úloha S3: zlé pole {meno}")))
+        }
+    }
+}
+
+impl UlohaS3 {
+    /// Úloha z plánu servera a úplnej podpísanej adresy; nepodporovaný plán je chyba s dôvodmi servera.
+    pub fn z_planu(plan: &Plan, adresa: &str) -> Vysledok<UlohaS3> {
+        match &plan.metoda {
+            MetodaPrehravania::Nepodporovane => {
+                let dovody =
+                    if plan.dovody.is_empty() { "bez dôvodu".to_string() } else { plan.dovody.join(", ") };
+                return Err(Chyba::Chybajuce(format!("S3: toto zariadenie súbor neprehrá ({dovody})")));
+            }
+            MetodaPrehravania::Iny(m) if !plan.je_hls() => {
+                return Err(Chyba::Chybajuce(format!("S3: neznáma metóda prehrávania „{m:.32}“")));
+            }
+            _ => {}
+        }
+        let adresa = adresa.trim();
+        if adresa.is_empty() || adresa.contains(['\n', '\r']) {
+            return Err(Chyba::Chybajuce("S3: plán bez adresy prúdu".into()));
+        }
+        Ok(UlohaS3 {
+            adresa: adresa.to_string(),
+            hls: plan.je_hls(),
+            dlzka_ms: plan.dlzka_ms,
+            pokracovat_ms: plan.pokracovat_ms,
+            posun_prudu_ms: plan.posun_prudu_ms,
+            useky: plan.useky.iter().take(64).cloned().collect(),
+            dalsi_diel: plan.dalsia_polozka.is_some(),
+        })
+    }
+
+    /// Zapíše úlohu (proces s klientom S3 → štandardný vstup prehrávača).
+    pub fn zapis(&self, w: &mut dyn std::io::Write) -> std::io::Result<()> {
+        writeln!(
+            w,
+            "S3_ULOHA verzia=1 hls={} dlzka_ms={} pokracovat_ms={} posun_prudu_ms={} dalsi={}",
+            u8::from(self.hls),
+            cislo_alebo_pomlcka(self.dlzka_ms),
+            cislo_alebo_pomlcka(self.pokracovat_ms),
+            cislo_alebo_pomlcka(self.posun_prudu_ms),
+            u8::from(self.dalsi_diel)
+        )?;
+        for u in &self.useky {
+            let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
+            writeln!(w, "S3_USEK druh={druh} od_ms={} do_ms={}", u.od_ms, cislo_alebo_pomlcka(u.do_ms))?;
+        }
+        writeln!(w, "{}", riadok_adresy(&self.adresa))?;
+        writeln!(w, "S3_KONIEC")?;
+        w.flush()
+    }
+
+    /// Prečíta úlohu zo vstupu (prehrávač); čaká na `S3_KONIEC`. Riadky navyše sa neprečítajú.
+    pub fn citaj(r: &mut dyn std::io::BufRead) -> Vysledok<UlohaS3> {
+        use std::io::{BufRead, Read};
+        let mut u = UlohaS3 {
+            adresa: String::new(),
+            hls: false,
+            dlzka_ms: None,
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+        };
+        let mut hlavicka = false;
+        for _ in 0..NAJVIAC_RIADKOV {
+            let mut riadok = String::new();
+            let n = (&mut *r)
+                .take(NAJVIAC_RIADOK)
+                .read_line(&mut riadok)
+                .map_err(|e| Chyba::VstupVystup(format!("úloha S3: {e}")))?;
+            if n == 0 {
+                return Err(Chyba::Chybajuce("úloha S3: vstup skončil pred S3_KONIEC".into()));
+            }
+            if !riadok.ends_with('\n') && n as u64 >= NAJVIAC_RIADOK {
+                return Err(Chyba::Limit(format!("úloha S3: riadok dlhší ako {NAJVIAC_RIADOK} B")));
+            }
+            let riadok = riadok.trim_end_matches(['\n', '\r']);
+            let slovo = riadok.split_ascii_whitespace().next().unwrap_or_default();
+            let p = polia(riadok);
+            match slovo {
+                "S3_ULOHA" => {
+                    if pole(&p, "verzia") != Some("1") {
+                        return Err(Chyba::Chybajuce("úloha S3: neznáma verzia".into()));
+                    }
+                    u.hls = pole(&p, "hls") == Some("1");
+                    u.dlzka_ms = volitelne(&p, "dlzka_ms")?;
+                    u.pokracovat_ms = volitelne(&p, "pokracovat_ms")?;
+                    u.posun_prudu_ms = volitelne(&p, "posun_prudu_ms")?;
+                    u.dalsi_diel = pole(&p, "dalsi") == Some("1");
+                    hlavicka = true;
+                }
+                "S3_USEK" if u.useky.len() < 64 => {
+                    let od = volitelne(&p, "od_ms")?
+                        .ok_or_else(|| Chyba::PoskodeneData("úloha S3: úsek bez od_ms".into()))?;
+                    u.useky.push(Usek {
+                        druh: DruhUseku::z_textu(pole(&p, "druh").unwrap_or_default()),
+                        od_ms: od,
+                        do_ms: volitelne(&p, "do_ms")?,
+                    });
+                }
+                "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
+                "S3_KONIEC" => {
+                    if !hlavicka || u.adresa.is_empty() {
+                        return Err(Chyba::Chybajuce("úloha S3: chýba S3_ULOHA alebo S3_ADRESA".into()));
+                    }
+                    return Ok(u);
+                }
+                _ => {}
+            }
+        }
+        Err(Chyba::Limit(format!("úloha S3: viac ako {NAJVIAC_RIADKOV} riadkov")))
+    }
+}
+
+/// Riadok s (novou) podpísanou adresou – len na štandardný vstup prehrávača, nikdy do záznamu.
+pub fn riadok_adresy(adresa: &str) -> String {
+    format!("S3_ADRESA {}", adresa.trim().replace(['\n', '\r'], ""))
+}
+
+/// Adresa z riadku `S3_ADRESA` (obnova vypršanej adresy počas prehrávania).
+pub fn adresa_z_riadku(r: &str) -> Option<&str> {
+    let a = r.strip_prefix("S3_ADRESA ")?.trim();
+    (!a.is_empty()).then_some(a)
+}
+
+/// Riadok hlásenia priebehu z prehrávača (len udalosť a poloha – žiadne identifikátory, smie do záznamu).
+pub fn riadok_priebehu(p: &Priebeh) -> String {
+    format!("S3_PRIEBEH udalost={} poloha_ms={}", p.udalost.text(), p.pozicia_ms)
+}
+
+/// Hlásenie priebehu pre server z riadku prehrávača (hostiteľ doplní položku, súbor, reláciu a dĺžku z plánu).
+pub fn priebeh_z_riadku(r: &str, polozka: &str, subor: Option<&str>, plan: &Plan) -> Option<Priebeh> {
+    if !r.starts_with("S3_PRIEBEH ") {
+        return None;
+    }
+    let p = polia(r);
+    let udalost = match pole(&p, "udalost")? {
+        "start" => UdalostPriebehu::Start,
+        "progress" => UdalostPriebehu::Priebeh,
+        "pause" => UdalostPriebehu::Pauza,
+        "seek" => UdalostPriebehu::Posun,
+        "stop" => UdalostPriebehu::Stop,
+        _ => return None,
+    };
+    let poloha: u64 = pole(&p, "poloha_ms")?.parse().ok()?;
+    Some(Priebeh {
+        subor: subor.map(str::to_string),
+        dlzka_ms: plan.dlzka_ms,
+        relacia: plan.relacia.clone(),
+        ..Priebeh::nove(polozka, poloha, udalost)
+    })
+}
+
+/// Riadok prehrávača: podpísaná adresa priameho prúdu vypršala – hostiteľ vypýta nový plán od tejto polohy
+/// a pošle [`riadok_adresy`].
+pub fn riadok_novej_adresy(poloha_ms: u64) -> String {
+    format!("S3_NOVA_ADRESA poloha_ms={poloha_ms}")
+}
+
+/// Poloha (ms) z riadku `S3_NOVA_ADRESA`.
+pub fn nova_adresa_z_riadku(r: &str) -> Option<u64> {
+    r.starts_with("S3_NOVA_ADRESA ").then(|| pole(&polia(r), "poloha_ms")?.parse().ok())?
 }
 
 /// Fáza prehrávania pre hlásenie.
@@ -130,6 +366,7 @@ pub struct HlasenieS3 {
     posun_ms: u64,
     useky: Vec<Usek>,
     dalsia: Option<String>,
+    pokracovat_ms: Option<u64>,
     faza: Faza,
     posledne: Option<Instant>,
     interval: Duration,
@@ -146,6 +383,25 @@ impl HlasenieS3 {
             posun_ms: if plan.je_hls() { plan.posun_prudu_ms.unwrap_or(0) } else { 0 },
             useky: plan.useky.clone(),
             dalsia: plan.dalsia_polozka.clone(),
+            pokracovat_ms: plan.pokracovat_ms,
+            faza: Faza::Nezacate,
+            posledne: None,
+            interval: INTERVAL_PRIEBEHU,
+        }
+    }
+
+    /// Hlásenie v samostatnom procese prehrávača z úlohy: bez identifikátorov – hlásenia idú na výstup ako
+    /// [`riadok_priebehu`], ďalší diel je prázdny reťazec (identifikátor má hostiteľ).
+    pub fn z_ulohy(u: &UlohaS3) -> HlasenieS3 {
+        HlasenieS3 {
+            polozka: String::new(),
+            subor: None,
+            relacia: None,
+            dlzka_ms: u.dlzka_ms,
+            posun_ms: if u.hls { u.posun_prudu_ms.unwrap_or(0) } else { 0 },
+            useky: u.useky.clone(),
+            dalsia: u.dalsi_diel.then(String::new),
+            pokracovat_ms: u.pokracovat_ms,
             faza: Faza::Nezacate,
             posledne: None,
             interval: INTERVAL_PRIEBEHU,
@@ -163,8 +419,8 @@ impl HlasenieS3 {
     }
 
     /// Kam sa posunúť po otvorení (`resume_ms`), ak to prúd už nezačína tam (HLS od `stream_offset_ms`).
-    pub fn pokracovanie_ns(&self, plan: &Plan) -> Option<i64> {
-        let p = plan.pokracovat_ms?;
+    pub fn pokracovanie_ns(&self) -> Option<i64> {
+        let p = self.pokracovat_ms?;
         let t = self.cas_ns(p);
         (t >= 1_000_000_000).then_some(t)
     }
@@ -302,14 +558,11 @@ mod skusky {
         // prúd začína na 590 s: čas kontajnera 10 s = poloha 600 s
         assert_eq!(h.poloha_ms(10_000_000_000), 600_000);
         assert_eq!(h.cas_ns(600_000), 10_000_000_000);
-        assert_eq!(h.pokracovanie_ns(&p), Some(10_000_000_000));
+        assert_eq!(h.pokracovanie_ns(), Some(10_000_000_000));
         let a = h.tik(Some(10_000_000_000), false, Instant::now()).unwrap();
         assert_eq!((a.pozicia_ms, a.relacia.as_deref()), (600_000, Some("r1")));
         // priamy prúd: pokračovanie od 600 s v súbore
-        assert_eq!(
-            HlasenieS3::nove("f", None, &plan(false)).pokracovanie_ns(&plan(false)),
-            Some(600_000_000_000)
-        );
+        assert_eq!(HlasenieS3::nove("f", None, &plan(false)).pokracovanie_ns(), Some(600_000_000_000));
     }
 
     #[test]
@@ -325,6 +578,63 @@ mod skusky {
         let h = HlasenieS3::nove("diel", None, &p);
         assert_eq!(h.dalsi_diel(2_960_000_000_000), None);
         assert_eq!(h.dalsi_diel(2_970_000_000_000), Some("e2"), "30 s pred koncom");
+    }
+
+    #[test]
+    fn uloha_cez_standardny_vstup() {
+        let p = plan(true);
+        let adresa = "https://s3.priklad:8443/api/v1/hls/r1/master.m3u8?uid=7&exp=99&sig=tajne";
+        let u = UlohaS3::z_planu(&p, adresa).unwrap();
+        let mut v = Vec::new();
+        u.zapis(&mut v).unwrap();
+        let t = String::from_utf8(v.clone()).unwrap();
+        assert!(t.starts_with("S3_ULOHA verzia=1 hls=1 dlzka_ms=3000000 pokracovat_ms=600000 posun_prudu_ms=590000 dalsi=1\n"), "{t}");
+        assert!(
+            t.contains(
+                "S3_USEK druh=intro od_ms=30000 do_ms=90000\nS3_USEK druh=credits od_ms=2900000 do_ms=-\n"
+            ),
+            "{t}"
+        );
+        // za úlohou ide ovládanie – nesmie sa prečítať
+        v.extend_from_slice(b"PAUZA\nPOSUN 30\n");
+        let mut r = std::io::Cursor::new(v);
+        let precitana = UlohaS3::citaj(&mut r).unwrap();
+        assert_eq!(precitana, u);
+        let mut zvysok = String::new();
+        std::io::Read::read_to_string(&mut r, &mut zvysok).unwrap();
+        assert_eq!(zvysok, "PAUZA\nPOSUN 30\n");
+        // výpis bez adresy
+        let d = format!("{u:?}");
+        assert!(!d.contains("s3.priklad") && !d.contains("tajne"), "{d}");
+        // hlásenie v prehrávači → riadok len s číslami → hostiteľ doplní položku a reláciu
+        let mut h = HlasenieS3::z_ulohy(&precitana);
+        assert_eq!(h.pokracovanie_ns(), Some(10_000_000_000));
+        assert_eq!(h.dalsi_diel(2_310_000_000_000), Some(""));
+        let a = h.tik(Some(10_000_000_000), false, Instant::now()).unwrap();
+        let riadok = riadok_priebehu(&a);
+        assert_eq!(riadok, "S3_PRIEBEH udalost=start poloha_ms=600000");
+        let b = priebeh_z_riadku(&riadok, "film", Some("s1"), &p).unwrap();
+        assert_eq!((b.polozka.as_str(), b.pozicia_ms, b.relacia.as_deref()), ("film", 600_000, Some("r1")));
+        assert_eq!(b.udalost, UdalostPriebehu::Start);
+        assert!(priebeh_z_riadku("S3_PRIEBEH udalost=nic poloha_ms=1", "f", None, &p).is_none());
+        // obnova adresy
+        assert_eq!(nova_adresa_z_riadku(&riadok_novej_adresy(12_345)), Some(12_345));
+        assert_eq!(adresa_z_riadku(&riadok_adresy("https://x/y?sig=2\n")), Some("https://x/y?sig=2"));
+    }
+
+    #[test]
+    fn zla_uloha() {
+        let citaj = |t: &str| UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec()));
+        assert!(citaj("S3_ULOHA verzia=1 hls=0\nS3_ADRESA http://a/b\n").is_err(), "bez S3_KONIEC");
+        assert!(citaj("S3_ULOHA verzia=2 hls=0\nS3_ADRESA http://a/b\nS3_KONIEC\n").is_err(), "iná verzia");
+        assert!(citaj("S3_ADRESA http://a/b\nS3_KONIEC\n").is_err(), "bez hlavičky");
+        assert!(citaj("S3_ULOHA verzia=1 dlzka_ms=x\nS3_ADRESA http://a/b\nS3_KONIEC\n").is_err());
+        assert!(citaj(&format!("S3_ULOHA verzia=1\nS3_ADRESA {}\nS3_KONIEC\n", "a".repeat(20_000))).is_err());
+        assert!(citaj(&"x\n".repeat(300)).is_err(), "príliš veľa riadkov");
+        let u =
+            citaj("S3_ULOHA verzia=1 hls=0 dlzka_ms=- dalsi=0\nS3_ADRESA http://a/b\nS3_KONIEC\n").unwrap();
+        assert_eq!((u.hls, u.dlzka_ms, u.adresa.as_str()), (false, None, "http://a/b"));
+        assert!(UlohaS3::z_planu(&plan(false), " ").is_err());
     }
 
     #[test]

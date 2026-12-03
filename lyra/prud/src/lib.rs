@@ -39,5 +39,5 @@ pub use rozsah::{
     OdpovedRozsahu, Otvarac, Otvorenie, Ovladanie, RozsahObsahu, Statistika, VolbyRozsahu, ZdrojRozsahu,
     rozober_rozsah,
 };
-pub use s3::{HlasenieS3, OtvorenyPlan, otvor_plan};
+pub use s3::{HlasenieS3, OtvorenyPlan, UlohaS3, otvor_plan, otvor_ulohu};
 pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};
