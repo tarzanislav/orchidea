@@ -141,6 +141,36 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("pocasie.prve_spustenie.obec", "Obec", "Obec", "Municipality"),
     ("pocasie.prve_spustenie.zadat_miesto", "Zadat místo", "Zadať miesto", "Set place"),
     ("pocasie.prve_spustenie.bez_pocasia", "Bez počasí", "Bez počasia", "No weather"),
+    // server médií S3 – párovanie (meno ani adresa servera sa nepíšu)
+    ("s3.parovanie.nadpis", "Připojit server médií", "Pripojiť server médií", "Connect media server"),
+    (
+        "s3.parovanie.navod",
+        "Na telefonu nebo na webu serveru médií zadejte tento kód. Heslo na televizoru psát nemusíte.",
+        "V telefóne alebo na webe servera médií zadajte tento kód. Heslo na televízore písať nemusíte.",
+        "Enter this code on your phone or on the media server's website. No password needed on the TV.",
+    ),
+    (
+        "s3.parovanie.plati_min",
+        "Kód platí ještě {min} min",
+        "Kód platí ešte {min} min",
+        "Code valid for {min} more min",
+    ),
+    (
+        "s3.parovanie.plati_menej",
+        "Kód platí méně než minutu",
+        "Kód platí menej ako minútu",
+        "Code valid for less than a minute",
+    ),
+    ("s3.parovanie.caka", "Čekám na potvrzení…", "Čakám na potvrdenie…", "Waiting for confirmation…"),
+    ("s3.parovanie.ziadam_kod", "Žádám server o kód…", "Žiadam server o kód…", "Requesting a code…"),
+    (
+        "s3.parovanie.chyba",
+        "Server médií neodpovídá. Zkontrolujte, zda je zapnutý a ve stejné síti.",
+        "Server médií neodpovedá. Skontrolujte, či je zapnutý a v rovnakej sieti.",
+        "The media server is not responding. Check that it is on and on the same network.",
+    ),
+    ("s3.parovanie.znova", "OK – zkusit znovu", "OK – skúsiť znova", "OK – try again"),
+    ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -303,13 +333,20 @@ mod skusky {
     /// Každý kľúč napísaný v kóde balíka (reťazec v tvare kľúča) je v katalógu.
     #[test]
     fn kazdy_kluc_z_kodu_je_v_katalogu() {
-        let zdroje = [include_str!("kreslenie.rs"), include_str!("domov.rs"), include_str!("pocasie.rs")];
+        let zdroje = [
+            include_str!("kreslenie.rs"),
+            include_str!("domov.rs"),
+            include_str!("pocasie.rs"),
+            include_str!("s3/parovanie.rs"),
+        ];
         let mut pocet = 0;
         for z in zdroje {
             for cast in z.split('"').skip(1).step_by(2) {
                 let kluc_tvar = cast.contains('.')
                     && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-                    && ["domov.", "pocasie.", "aplikacia.", "datum."].iter().any(|p| cast.starts_with(p));
+                    && ["domov.", "pocasie.", "aplikacia.", "datum.", "s3."]
+                        .iter()
+                        .any(|p| cast.starts_with(p));
                 if kluc_tvar {
                     pocet += 1;
                     assert!(KATALOG.iter().any(|(k, ..)| *k == cast), "kľúč {cast} chýba v katalógu");

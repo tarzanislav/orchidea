@@ -142,6 +142,7 @@ version = "0.1.0"
 name = "orchidea-tv"
 version = "0.1.0"
 dependencies = [
+ "lyra-s3",
  "orchidea-pismo",
  "orchidea-vzhlad",
 ]

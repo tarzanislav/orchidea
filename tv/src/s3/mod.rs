@@ -1,0 +1,30 @@
+//! Obrazovky LÝRY pre domáci mediálny server **S3** (fáza S3-3, `claude/lyra-s3.md`): párovanie televízora kódom,
+//! domov, knižnica, detail, sezóny a diely, hľadanie, OSD prehrávača, nastavenia.
+//!
+//! Ako domovská obrazovka TV: **model** (stav, zameranie, odozva na kláves a na údaje zo servera) a **kreslenie** do
+//! plátna – nezávisle od hostiteľa (KLÍČ na KMS alebo okno LÝRY). Sieť nerobí táto knižnica: hostiteľ volá
+//! rozhranie servera (balík `lyra-s3`), výsledky pošle obrazovke a vykoná [`AkciaS3`]. Meno ani adresa servera sa
+//! na obrazovke nepíšu – v textoch je „server médií“.
+//!
+//! **Chladný systém:** obrazovky nemajú vlastný časovač ani animáciu; prekreslí sa len to, čo sa zmenilo.
+
+pub mod parovanie;
+
+pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
+
+use crate::navigacia::Obdlznik;
+
+/// Čo má hostiteľ urobiť po udalosti na obrazovke S3.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AkciaS3 {
+    /// nič sa nezmenilo – neprekresľovať
+    Nic,
+    /// prekresliť oblasť (body 1920 × 1080)
+    Prekresli(Obdlznik),
+    /// párovanie: požiadať server o nový kód (`POST /auth/pair/start`)
+    NovyKod,
+    /// párovanie schválené – tokeny sú uložené, prejsť na domov S3
+    Prihlaseny,
+    /// zavrieť obrazovku (Späť) – návrat na predošlú
+    Zavriet,
+}

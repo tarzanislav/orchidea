@@ -77,4 +77,13 @@ fn main() {
         &var,
         "domov_2_najvacsie_pismo_posun.png",
     );
+    // server médií S3 – párovanie kódom (bežné a najväčšie písmo)
+    for (st, meno) in
+        [(StupnicaTv::REFERENCNA, "s3_parovanie.png"), (najvacsie, "s3_parovanie_najvacsie_pismo.png")]
+    {
+        let (mut o, _) = orchidea_tv::s3::ObrazovkaParovania::nova(st);
+        let kod = lyra_s3::typy::Parovanie { kod: "ABCD-1234".into(), plati_s: Some(600), interval_s: 5 };
+        o.udalost(orchidea_tv::s3::UdalostParovania::Kod(kod, 0));
+        uloz(&o.kresli(&vzhlad(PozadieDomova::Farebne, Jazyk::Cs), 1.0).p, &var, meno);
+    }
 }
