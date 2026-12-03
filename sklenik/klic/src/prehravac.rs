@@ -199,8 +199,23 @@ impl Snimky {
 /// 0 ok, 1 chyba prehrávania, 2 zlé argumenty.
 pub fn prikaz(argumenty: &[String]) -> i32 {
     let Some(subor) = argumenty.get(2) else {
-        eprintln!("použitie: klic --prehraj <súbor> [--sekund N]");
+        eprintln!(
+            "použitie: klic --prehraj <súbor> [--sekund N] | klic --prehraj --s3 (úloha na štandardnom vstupe)"
+        );
         return 2;
+    };
+    // S3 (D, S3-2): úloha s podpísanou adresou len zo štandardného vstupu – nikdy z argumentov ani do záznamu
+    let s3 = subor == "--s3";
+    let uloha = if s3 {
+        match lyra_prud::UlohaS3::citaj(&mut std::io::stdin().lock()) {
+            Ok(u) => Some(u),
+            Err(e) => {
+                println!("FILM_CHYBA S3: {e}");
+                return 2;
+            }
+        }
+    } else {
+        None
     };
     let najviac = argumenty
         .iter()
@@ -212,9 +227,15 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     sys::tolerancia_casovacov(50_000);
     // A8: príkazy ovládača od správcu systému – riadky na štandardnom vstupe (`ovladac::riadok`)
     let (tx, rx) = std::sync::mpsc::channel();
+    // S3: nová podpísaná adresa po vypršaní (riadok `S3_ADRESA`) ide zvlášť
+    let (tx_adresy, rx_adresy) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
         use std::io::BufRead;
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
+                let _ = tx_adresy.send(a.to_string());
+                continue;
+            }
             if let Some(p) = crate::ovladac::z_riadku(&r)
                 && tx.send(p).is_err()
             {
@@ -223,7 +244,18 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         }
     });
     let mut prikazy = || rx.try_recv().ok();
-    match prehraj(Path::new(subor), najviac, &|riadok| println!("{riadok}"), &mut prikazy) {
+    let vysledok = match uloha {
+        Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy) {
+            Ok(film) => {
+                let r = prehraj_s3(&film, najviac, &|riadok| println!("{riadok}"), &mut prikazy);
+                film.koniec();
+                r
+            }
+            Err(e) => (Vysledok::default(), Err(e)),
+        },
+        None => prehraj(Path::new(subor), najviac, &|riadok| println!("{riadok}"), &mut prikazy),
+    };
+    match vysledok {
         (v, Ok(())) => {
             println!("{}", v.riadok("ok"));
             0
@@ -244,26 +276,54 @@ pub fn prehraj(
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
 ) -> (Vysledok, Result<(), String>) {
+    let nazov = subor.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+    let otvor = || -> Result<Box<dyn Kontajner>, String> {
+        let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
+        kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
+    };
+    prehraj_zdroj(&nazov, &otvor, &mut |_, _| {}, najviac, hlas, prikazy)
+}
+
+/// Film zo servera médií S3 (D, S3-2): zdroj zo siete vo vlákne, hlásenie priebehu na výstup (len čísla). V riadku
+/// `FILM` je `subor=s3` – adresa nikdy.
+pub fn prehraj_s3(
+    film: &crate::prehravac_s3::FilmS3,
+    najviac: Option<Duration>,
+    hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+) -> (Vysledok, Result<(), String>) {
+    prehraj_zdroj("s3", &|| film.otvor(), &mut |p, posunov| film.kolo(p, posunov), najviac, hlas, prikazy)
+}
+
+/// Spoločné pre súbor a S3: `otvor` otvorí kontajner (aj druhýkrát, keď sa zvuk nedá otvoriť), `kolo` sa volá
+/// v každom kole slučky.
+fn prehraj_zdroj(
+    nazov: &str,
+    otvor: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
+    kolo: &mut dyn FnMut(&Prehravanie, u64),
+    najviac: Option<Duration>,
+    hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+) -> (Vysledok, Result<(), String>) {
     let start = Instant::now();
     let mut v = Vysledok { teplota: (crate::hevc_meranie::teplota(), None), ..Vysledok::default() };
-    let r = prehraj_vnutro(subor, najviac, hlas, prikazy, start, &mut v);
+    let r = prehraj_vnutro(nazov, otvor, kolo, najviac, hlas, prikazy, start, &mut v);
     v.cas_s = start.elapsed().as_secs_f64();
     v.teplota.1 = crate::hevc_meranie::teplota();
     (v, r)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prehraj_vnutro(
-    subor: &Path,
+    nazov: &str,
+    otvor_kontajner: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
+    kolo: &mut dyn FnMut(&Prehravanie, u64),
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
     start: Instant,
     v: &mut Vysledok,
 ) -> Result<(), String> {
-    let otvor_kontajner = || -> Result<Box<dyn Kontajner>, String> {
-        let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
-        kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
-    };
     let k = otvor_kontajner()?;
     // video z kontajnera (rozmery a frekvencia pre režim obrazovky) ešte pred jadrom prehrávania: zvuk na RPi sa dá
     // otvoriť až keď beží obraz (R229) a jadro prehrávania potrebuje schopnosti zvuku
@@ -320,7 +380,7 @@ fn prehraj_vnutro(
     hlas(&format!(
         "FILM verzia=1 subor={} kontajner={} tok={} video={vw}x{vh} fps={} dekoder={} rezim={}x{}@{:.3} \
          ciel={},{},{}x{} monotonne={} zvuk={}",
-        subor.file_name().map(|m| m.to_string_lossy()).unwrap_or_default(),
+        nazov,
         p.info().format.meno(),
         v4l2::nazov(fourcc),
         fps.map_or("?".into(), |f| format!("{f:.3}")),
@@ -352,6 +412,7 @@ fn prehraj_vnutro(
         &mut zvuk,
         &mut stat,
         prikazy,
+        kolo,
         (vw, vh),
         ciel,
         perioda,
@@ -399,6 +460,7 @@ fn slucka(
     zvuk: &mut Option<PrudZvuku>,
     stat: &mut StatZvuku,
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+    kolo: &mut dyn FnMut(&Prehravanie, u64),
     zdroj: (u32, u32),
     ciel: (u32, u32, u32, u32),
     perioda: i64,
@@ -428,6 +490,8 @@ fn slucka(
         if najviac.is_some_and(|m| start.elapsed() >= m) {
             return Ok(());
         }
+        // S3 (D): hlásenie priebehu a obnova adresy – pri súbore nič
+        kolo(p, u64::from(v.posunov));
         // 0. príkazy ovládača (A8)
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
