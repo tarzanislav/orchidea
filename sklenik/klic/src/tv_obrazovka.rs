@@ -419,13 +419,25 @@ fn vykonaj_s3(
     }
 }
 
+/// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
+/// Vlastník 3. 12. 2026 na 05 RPi 400: Domov bol po česky („Domáca síť“), hoci karta má `jazyk sk`.
+fn jazyk_karty() -> orchidea_tv::texty::Jazyk {
+    let kod = crate::s3::disk_karty()
+        .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
+        .and_then(|mut f| sklenik_karta::citaj_nastavenie(&mut f).ok())
+        .and_then(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.jazyk);
+    jazyk_z_kodu(kod.as_deref())
+}
+
+fn jazyk_z_kodu(kod: Option<&str>) -> orchidea_tv::texty::Jazyk {
+    use orchidea_tv::texty::Jazyk;
+    let kod = kod.map(str::trim).unwrap_or("");
+    Jazyk::VSETKY.into_iter().find(|j| kod.eq_ignore_ascii_case(j.kod())).unwrap_or_default()
+}
+
 fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
-    let v = Vzhlad {
-        tema,
-        pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
-        jazyk: orchidea_tv::texty::Jazyk::default(),
-    };
+    let v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk: jazyk_karty() };
     let (mut o, st) = Obrazovka::otvor()?;
     let mut d = Domov::so_stupnicou(udaje(), st);
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
@@ -803,6 +815,15 @@ mod skusky {
         assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30))));
         assert!(matches!(vstup_z_riadku("CEC 33"), Some(Vstup::Tlacidlo(Tlacidlo::Cislo(1)))));
         assert!(vstup_z_riadku("KLAVES x").is_none() && vstup_z_riadku("INE 1").is_none());
+    }
+
+    #[test]
+    fn jazyk_domova_z_nastavenia() {
+        use orchidea_tv::texty::Jazyk;
+        assert_eq!(jazyk_z_kodu(Some("sk")), Jazyk::Sk);
+        assert_eq!(jazyk_z_kodu(Some(" EN ")), Jazyk::En);
+        assert_eq!(jazyk_z_kodu(Some("de")), Jazyk::default());
+        assert_eq!(jazyk_z_kodu(None), Jazyk::default());
     }
 
     #[test]

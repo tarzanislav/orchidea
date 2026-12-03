@@ -256,6 +256,9 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 let _ = z
                     .sklad
                     .zapis_do_prehladu(&format!("{} · {kto} · {text}", crate::sklad::cas_text((z.cas)())));
+                if let Some(b) = crate::aktualizacia::volne_z_kontroly(&text) {
+                    z.ponuky.volne_miesto(&kto, b);
+                }
                 if let Some(v) = crate::aktualizacia::plna_karta(&text) {
                     z.ponuky.plna_karta(
                         &kto,

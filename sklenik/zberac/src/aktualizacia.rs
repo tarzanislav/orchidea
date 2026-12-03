@@ -69,6 +69,8 @@ pub fn plna_karta(text: &str) -> Option<&str> {
 /// krabička odvtedy neprekonala (aktualizácia pripravená alebo potvrdená).
 pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
     let riadky: Vec<&str> = dennik.lines().collect();
+    // voľné miesto z poslednej kontroly karty po chybe (po upratovaní karty – A 3. 12. 2026, 03)
+    let mut kontrola: Option<u64> = None;
     for (i, r) in riadky.iter().enumerate().rev() {
         let Some(text) = r.get(21..).and_then(|z| z.strip_prefix(kto)).and_then(|z| z.strip_prefix(": "))
         else {
@@ -79,7 +81,13 @@ pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
         {
             return None;
         }
+        if kontrola.is_none() {
+            kontrola = volne_z_kontroly(text);
+        }
         if let Some(v) = plna_karta(text) {
+            if kontrola.is_some() {
+                return Some(BezMiesta { zlyhana: v.to_string(), velkost: kontrola, verzia_krabicky: None });
+            }
             let ponuka = format!(" → {v} (");
             let velkost = riadky[..i].iter().rev().find_map(|r| {
                 let t = r.get(21..)?.strip_prefix(kto)?.strip_prefix(": ponúkam aktualizáciu ")?;
@@ -90,6 +98,14 @@ pub fn plna_karta_v_denniku(dennik: &str, kto: &str) -> Option<BezMiesta> {
         }
     }
     None
+}
+
+/// Hlásenie kontroly karty („kontrola karty – SD karta: 1. oddiel FAT32 ✓ · voľných 37 MB; 2. oddiel …“) → voľné
+/// miesto 1. oddielu v bajtoch (tam sa ukladá aktualizácia).
+pub fn volne_z_kontroly(text: &str) -> Option<u64> {
+    let prvy = text.strip_prefix("kontrola karty – ")?.split_once("1. oddiel")?.1.split(';').next()?;
+    let mb = prvy.split_once("voľných ")?.1.split_once(" MB")?.0.trim();
+    mb.parse::<u64>().ok().map(|m| m << 20)
 }
 
 fn platny_kus(t: &str) -> bool {
@@ -171,6 +187,16 @@ impl Ponuky {
     pub fn plna_karta(&self, kto: &str, b: BezMiesta) {
         if let Ok(mut m) = self.bez_miesta.lock() {
             m.insert(kto.to_string(), b);
+        }
+    }
+
+    /// Krabička `kto` hlásila voľné miesto na karte (kontrola karty) – platí pre krabičku, ktorej sa verzia predtým
+    /// nezmestila (po upratovaní karty sa jej balík znova ponúkne, ak sa zmestí).
+    pub fn volne_miesto(&self, kto: &str, bajty: u64) {
+        if let Ok(mut m) = self.bez_miesta.lock()
+            && let Some(e) = m.get_mut(kto)
+        {
+            e.velkost = Some(bajty);
         }
     }
 
@@ -768,5 +794,34 @@ mod plna_karta_skusky {
         );
         assert_eq!(plna_karta_v_denniku(&d2, kto), None);
         assert_eq!(plna_karta_v_denniku(&d, "05 RPi 400"), None);
+        // po upratovaní karty: kontrola karty hlási viac miesta → balík sa zmestí
+        let d3 = format!(
+            "{d}2026-12-03 23:40:00  {kto}: kontrola karty – SD karta: 1. oddiel FAT32 ✓ · voľných 56 MB; 2. oddiel FAT32 ✓ · voľných 60687 MB\n"
+        );
+        let b = plna_karta_v_denniku(&d3, kto).unwrap();
+        assert_eq!(b.velkost, Some(56 << 20));
+        let p = Ponuky::novy(Path::new("/neexistuje"));
+        p.plna_karta(kto, b);
+        assert!(p.nezmesti_sa(kto, &balik("cccc333", 37), "df634d8").is_none(), "37 MB sa zmestí do 56 MB");
+    }
+
+    #[test]
+    fn volne_miesto_z_kontroly_karty() {
+        let t = "kontrola karty – SD karta: 1. oddiel FAT32 ✓ · voľných 37 MB; 2. oddiel FAT32 ✓ · voľných 60687 MB";
+        assert_eq!(volne_z_kontroly(t), Some(37 << 20));
+        let u = "kontrola karty – USB kľúč: 1. oddiel FAT32 ✓ · voľných 55 MB; 2. oddiel FAT32 ✓ · voľných 30477 MB";
+        assert_eq!(volne_z_kontroly(u), Some(55 << 20));
+        assert_eq!(volne_z_kontroly("kontrola karty – SD karta: 1. oddiel FAT32 ✗ (chyba)"), None);
+        let p = Ponuky::novy(Path::new("/neexistuje"));
+        let kto = "03";
+        p.plna_karta(
+            kto,
+            BezMiesta { zlyhana: "8568c8c".into(), velkost: Some(37 << 20), verzia_krabicky: None },
+        );
+        assert!(p.nezmesti_sa(kto, &balik("dddd444", 37), "df634d8").is_some());
+        p.volne_miesto(kto, 56 << 20);
+        assert!(p.nezmesti_sa(kto, &balik("dddd444", 37), "df634d8").is_none());
+        p.volne_miesto("iná", 1);
+        assert!(p.nezmesti_sa("iná", &balik("dddd444", 37), "df634d8").is_none(), "bez záznamu nič");
     }
 }
