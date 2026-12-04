@@ -34,7 +34,7 @@ use crate::sys;
 use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
-use orchidea_tv::{Akcia, Domov, Kluc, UdajeDomova, Udalost};
+use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use std::path::{Path, PathBuf};
@@ -340,7 +340,7 @@ fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<M
 
 /// Údaje Domova pre tento okamih: hodiny, meniny (A16), zdroje, aplikácie a posledné počasie z vlákna `pocasie`
 /// (pokračovanie doplní A14).
-fn udaje(pocasie: Option<Pocasie>) -> UdajeDomova {
+fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
     let usb = !oddiely_usb().is_empty();
     let kalendar = KALENDAR_MIEN.get().copied().unwrap_or(KalendarMien::CeskePrednostne);
@@ -350,8 +350,8 @@ fn udaje(pocasie: Option<Pocasie>) -> UdajeDomova {
         cas,
         datum,
         meniny: meniny_domova(&TabulkyMien::VSTAVANE, datum, kalendar),
-        // C 4. 12.: tretí stav `PocasieDomova::Caka(obec)` (miesto zadané, údaje ešte nie) zapojí A
-        pocasie: pocasie.map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
+        // A14 (4. 12. 2026, žiadosť C): Bez · Caka(obec) – miesto zadané, údaje ešte nie · Udaje
+        pocasie,
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         aplikacie: vec![Aplikacia::Lyra, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
@@ -674,7 +674,7 @@ fn prebud(
     okno: Option<&orchidea_tv::pocasie::OknoPocasia>,
     s3: &mut Option<crate::s3::RelaciaS3>,
     s3_vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
-    pocasie: &Option<Pocasie>,
+    pocasie: &PocasieDomova,
     po_vypnuti: bool,
 ) -> Cas {
     let u = udaje(pocasie.clone());
@@ -727,6 +727,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         Some(Some(VolbaPocasia::Miesto(m))) => Some(m),
         _ => None,
     };
+    // A14 (žiadosť C): uložené miesto bez údajov = „čaká“ (nie výzva na nastavenie)
+    let mut pocasie = miesto.as_ref().map_or(PocasieDomova::Bez, |m| PocasieDomova::Caka(m.obec.clone()));
     let tx_pocasie = odosli.clone();
     let pocasie_vlakno = match pd::spusti_vlakno(
         karta_domova,
@@ -741,8 +743,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             None
         }
     };
-    let mut pocasie: Option<Pocasie> = None;
-    let mut d = Domov::so_stupnicou(udaje(None), st);
+    let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
@@ -863,6 +864,12 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             // A14 (4. 12. 2026): nové počasie – Domov sa prekreslí len pri zmene, pri zapnutom obraze a keď je navrchu
             // (pod oknom Počasia ani pod S3 nie je počasie vidieť – nakreslí sa po zatvorení)
             Ok(Vstup::Pocasie(p)) => {
+                // bez údajov (napr. nové miesto) ostane obec ako „čaká“
+                let p = match (p, &pocasie) {
+                    (Some(u), _) => PocasieDomova::Udaje(u),
+                    (None, PocasieDomova::Udaje(u)) => PocasieDomova::Caka(u.obec.clone()),
+                    (None, ine) => ine.clone(),
+                };
                 if p != pocasie {
                     pocasie = p;
                     let zmena = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone())))) != Akcia::Nic;
@@ -953,9 +960,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                 if miesto.is_some() { "súradnice 0,1°" } else { "bez súradníc" }
                             );
                             if let (Some(m), Some(t)) = (miesto, pocasie_vlakno.as_ref()) {
+                                pocasie = PocasieDomova::Caka(m.obec.clone());
                                 let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Miesto(m)));
-                                pocasie = None;
-                                d.udalost(Udalost::Udaje(Box::new(udaje(None))));
+                                d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                             }
                             okno = None;
                             o.kresli(&d, &v);
@@ -966,8 +973,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             if let Some(t) = pocasie_vlakno.as_ref() {
                                 let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Bez));
                             }
-                            pocasie = None;
-                            d.udalost(Udalost::Udaje(Box::new(udaje(None))));
+                            pocasie = PocasieDomova::Bez;
+                            d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                             okno = None;
                             o.kresli(&d, &v);
                         }
