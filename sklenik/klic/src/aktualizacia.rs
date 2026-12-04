@@ -242,6 +242,11 @@ pub fn nastav_spustaci(disk: Option<String>) {
     }
 }
 
+/// A18: disk, z ktorého krabička štartovala – skúšobné médiá sú na jeho 2. oddiele.
+pub fn spustaci_disk() -> Option<String> {
+    SPUSTACI.lock().ok().and_then(|s| s.clone())
+}
+
 fn pripoj_s(n: &zaznam::Nosic, priznaky: std::ffi::c_ulong) -> Result<(), String> {
     let _ = fs::create_dir_all(BOD);
     crate::kontrola_karty::pripoj_fat(
@@ -521,6 +526,8 @@ pub fn strazny_casovac(sekund: i32) -> std::io::Result<fs::File> {
 // ---------------------------------------------------------------- skúška a potvrdenie
 
 static POTVRDENE: AtomicBool = AtomicBool::new(false);
+/// A18: potvrdenie skúšanej verzie je zapísané na karte (až potom smie krabička sťahovať médiá).
+static POTVRDENE_NA_KARTE: AtomicBool = AtomicBool::new(false);
 
 /// Nová verzia na skúške: lehota na potvrdenie (overená odpoveď zberača).
 pub fn zacni_skusku() {
@@ -549,6 +556,7 @@ pub fn po_odpovedi(odpoved: &str) {
     {
         let _ = std::thread::Builder::new().name("potvrdenie".into()).spawn(move || match potvrd(&verzia) {
             Ok(()) => {
+                POTVRDENE_NA_KARTE.store(true, Ordering::Relaxed);
                 hlas(&format!("aktualizácia (R264): verzia {verzia} potvrdená – zberač odpovedá"));
                 crate::zber::hlasenie(&format!("aktualizácia {verzia} potvrdená (beží, zberač odpovedá)"));
             }
@@ -558,6 +566,24 @@ pub fn po_odpovedi(odpoved: &str) {
     if let Some(v) = odpoved.split_whitespace().find_map(|w| w.strip_prefix("nova=")) {
         ponuka(v);
     }
+    // A18: skúšobné médiá – až po ponuke (aktualizácia má vždy prednosť; smu_media() ich pustí, len keď sa nič
+    // nesťahuje ani nečaká)
+    crate::media::po_odpovedi_zberaca();
+}
+
+/// A18: smie krabička práve teraz sťahovať skúšobné médiá? Len nečinná (meranie dobehlo), s potvrdenou verziou
+/// (potvrdenie zapísané na karte), keď sa nesťahuje ani nečaká aktualizácia, nebeží hybrid a nechystá sa reštart.
+/// Sťahovanie médií sa pýta pred každým kusom – médiá nikdy nezdržia aktualizáciu, potvrdenie ani meranie.
+pub fn smu_media() -> bool {
+    NECINNA.load(Ordering::Relaxed)
+        && !HYBRID.load(Ordering::SeqCst)
+        && !STAHUJE.load(Ordering::Relaxed)
+        && !RESTART.load(Ordering::SeqCst)
+        && PRIPRAVENA.lock().is_ok_and(|p| p.is_none())
+        && match rezim() {
+            Rezim::NaSkuske { .. } => POTVRDENE_NA_KARTE.load(Ordering::Relaxed),
+            Rezim::Potvrdena(_) | Rezim::ZKarty => true,
+        }
 }
 
 fn potvrd(v: &str) -> Result<(), String> {
@@ -901,6 +927,8 @@ pub fn restartuj_ak_mozno() {
             return;
         }
         hlas(&format!("aktualizácia (R264): reštart do verzie {v}"));
+        // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
+        crate::media::pred_restartom();
         std::thread::sleep(Duration::from_secs(1));
         let _ = sys::vypni(true);
     });
@@ -955,6 +983,8 @@ mod skusky {
         assert_eq!(Path::new("/").join(ciel_v_pamati("init").unwrap()), PathBuf::from(KLIC_V_PAMATI));
         assert_eq!(ciel_v_pamati("usr/bin/hevc_meranie"), Some(PathBuf::from("usr/bin/hevc_meranie")));
         assert_eq!(ciel_v_pamati("etc/passwd"), None);
+        // A18: zoznam médií v balíku prejde aj štartérom z karty (starý kód kopíruje len init a usr/…)
+        assert!(ciel_v_pamati(sklenik_korene::media::ZOZNAM).is_some());
         assert_eq!(ciel_v_pamati("usr/../etc/x"), None);
         let o = [0u8; 32];
         let b = |subory: &[&str]| Balik {

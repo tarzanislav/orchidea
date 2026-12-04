@@ -61,12 +61,21 @@ static NOVE: Condvar = Condvar::new();
 static TREBA_SIET: AtomicBool = AtomicBool::new(false);
 /// R264: práve sa sťahuje aktualizácia – sieť nesmie zaspať.
 static PRENOS_AKTUALIZACIE: AtomicBool = AtomicBool::new(false);
+/// A18: práve sa sťahujú skúšobné médiá – sieť nesmie zaspať (vlastný príznak, aktualizácia ho nemení).
+static PRENOS_MEDII: AtomicBool = AtomicBool::new(false);
 /// R253: koniec merania už išiel spolu s posledným záznamom – samostatná správa HOTOVÉ netreba.
 static KONIEC_POSLANY: AtomicBool = AtomicBool::new(false);
 
 /// Potrebuje zberač práve teraz sieť? (správca chladu podľa toho nechá čip siete zapnutý / zobudí ho)
 pub fn treba_siet() -> bool {
-    TREBA_SIET.load(Ordering::Relaxed) || PRENOS_AKTUALIZACIE.load(Ordering::Relaxed)
+    TREBA_SIET.load(Ordering::Relaxed)
+        || PRENOS_AKTUALIZACIE.load(Ordering::Relaxed)
+        || PRENOS_MEDII.load(Ordering::Relaxed)
+}
+
+/// A18: začiatok a koniec sťahovania skúšobných médií (sieť ostane zobudená).
+pub fn prenos_medii(bezi: bool) {
+    PRENOS_MEDII.store(bezi, Ordering::Relaxed);
 }
 
 /// R264: začiatok a koniec sťahovania aktualizácie (sieť ostane zobudená).

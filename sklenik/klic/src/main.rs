@@ -72,6 +72,9 @@ mod uloziska;
 // R223: meranie vlastného dekodéra HEVC na zariadení (rozhranie R4)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod hevc_meranie;
+// A18: skúšobné médiá na 2. oddiele karty (mimo balíka aktualizácie) – hľadanie pre merania a sťahovanie od zberača
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod media;
 mod media_meranie;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
