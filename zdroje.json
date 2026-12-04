@@ -417,6 +417,14 @@
       "posudenie_charty": "verejné skúšobné dáta komunitného projektu C2SP bez vojenského účelu; použité len ako rozhodca správnosti (R13)",
       "verzia": "commit c0cfeee0654850a5f407628a00381e6e685227cd (29. 11. 2026)",
       "odtlacky": "kryptografia/tests/wycheproof/zdroj.json"
+    },
+    {
+      "meno": "popis verejného protokolu doplnkov médií (manifest.json) – len dokumentácia Markdown verejného repozitára SDK protokolu",
+      "trieda": "B",
+      "licencia": "MIT – text dokumentácie (nič sa neprevzalo)",
+      "kde": "nie je v repozitári ani v programe – z popisu je vlastnými slovami napísaný balík lyra/doplnky (D-DOPLNKY); prečítané len súbory dokumentácie docs/*.md (popis protokolu, docs/api/responses/*.md, docs/api/requests/*.md) a starší popis manifestu (starý zápis parametrov katalógu); presný zdroj je v súkromnom dokumente projektu",
+      "ucel": "D-DOPLNKY: LÝRA ako klient verejného protokolu doplnkov (manifest, zbierka, katalógy a hľadanie, podrobnosti s dielmi, prúdy HTTP(S), titulky) – rozhodnutie vlastníka 4. 12. 2026; len popis protokolu – zdrojový kód SDK, aplikácií ani doplnkov sa nečítal (žiadne .js, .ts, .rs)",
+      "posudenie_charty": "verejný popis otvoreného protokolu bez vojenského účelu; žiadny cudzí kód – adresy, rozbor JSON a pravidlá výberu sú vlastné; prúdy BitTorrent sa podľa vlastníka nikdy neprehrávajú (chladný systém, zákonnosť)"
     }
   ],
   "triedy": {
