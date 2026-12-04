@@ -65,6 +65,12 @@
 //!   (Filmy · Seriály · Hľadať); strany cez `GET /items` (`PrikazS3::Polozky`), odpoveď späť s tým istým filtrom;
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
+//! - **R441 nastavenia S3** (C `NastaveniaS3`, c0aaf13): v knižnici tlačidlo **Ponuka** otvorí nastavenia; vlákno
+//!   načíta služby (`GET /me/integrations`) a predvoľby stôp (`GET /me/track-preferences` – do záznamu len **mená
+//!   kľúčov**, tvar je zatiaľ hypotéza A). Zmena adresy → zadanie adresy (nový server = nové párovanie), Odhlásiť →
+//!   `POST /auth/logout`, tokeny preč, adresa ostáva → párovanie. Jazyk zvuku/titulkov sa uloží (`PUT`) len do kľúča,
+//!   ktorý server už v predvoľbách má (tolerantne); inak riadok do záznamu s menami kľúčov. Prepojenie služby kódom
+//!   a veľkosť titulkov v prehrávači – ďalší krok.
 //! - **R438 sonda TLS** ([`tls_sonda`], A #27 7394589296) – keď spojenie `https://` zlyhá: vlastný ClientHello
 //!   (RFC 8446 4.1.2) s ponukou TLS 1.3 **aj** 1.2 (sady ECDHE/AES-GCM/ChaCha20, skupiny X25519, P-256, P-384) len na
 //!   čítanie odpovede – verzia, sada, skupina (aj HelloRetryRequest) alebo upozornenie servera. Výmena sa nedokončí,
@@ -968,6 +974,12 @@ pub enum PrikazS3 {
     Deti(String),
     /// R440: strana knižnice alebo hľadania (`GET /items`) → `SpravaS3::Kniznica`
     Polozky(Box<lyra_s3::FilterPoloziek>),
+    /// R441: údaje nastavení (služby, predvoľby stôp) → `SpravaS3::Nastavenia`
+    Nastavenia,
+    /// R441: predvolený jazyk zvuku (`true`) alebo titulkov (`false`); `None` = pôvodný / vypnuté
+    Jazyk { zvuk: bool, jazyk: Option<String> },
+    /// R441: odhlásiť televízor zo servera – adresa ostáva, tokeny preč → párovanie
+    Odhlas,
     /// R437: plán prehrávania položky → `SpravaS3::Film`
     Plan { polozka: String, od_zaciatku: bool },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
@@ -977,6 +989,39 @@ pub enum PrikazS3 {
     /// odhlásiť a zabudnúť server, tokeny aj merania
     #[cfg_attr(not(test), allow(dead_code))] // nastavenia S3 (C, S3-3) ešte nie sú
     Zabudni,
+}
+
+/// R441: kandidáti na kľúč jazyka v `GET /me/track-preferences` – tvar rozhranie neurčuje ([H] A e073c4b);
+/// zapisuje sa len do kľúča, ktorý server už vrátil.
+const KLUCE_JAZYKA_ZVUKU: &[&str] = &["audio_language", "preferred_audio_language", "audio_lang", "audio"];
+const KLUCE_JAZYKA_TITULKOV: &[&str] =
+    &["subtitle_language", "preferred_subtitle_language", "subtitle_lang", "subtitles", "subtitle"];
+
+/// Jazyk z predvolieb (prvý známy kľúč s textom).
+fn jazyk_z_predvolieb(j: &orchidea_media::json::Json, kluce: &[&str]) -> Option<String> {
+    let orchidea_media::json::Json::Objekt(o) = j else { return None };
+    kluce.iter().find_map(|k| {
+        o.iter().rev().find(|(m, _)| m == k).and_then(|(_, h)| match h {
+            orchidea_media::json::Json::Text(t) => Some(t.clone()),
+            _ => None,
+        })
+    })
+}
+
+/// Nastaví jazyk do prvého známeho kľúča, ktorý v objekte je; `false` = taký kľúč nie je.
+fn nastav_jazyk(
+    j: &mut orchidea_media::json::Json,
+    kluce: &[&str],
+    hodnota: orchidea_media::json::Json,
+) -> bool {
+    let orchidea_media::json::Json::Objekt(o) = j else { return false };
+    for k in kluce {
+        if let Some((_, h)) = o.iter_mut().rev().find(|(m, _)| m == k) {
+            *h = hodnota;
+            return true;
+        }
+    }
+    false
 }
 
 /// R437: podpísaná adresa prúdu – text sa nikdy nevypíše (`{:?}` ukáže len „‹adresa prúdu›“).
@@ -1047,6 +1092,8 @@ pub enum SpravaS3 {
     Detail(orchidea_tv::s3::UdalostDetailuS3),
     /// R440: pre `KniznicaS3` (strana alebo chyba s tým istým filtrom)
     Kniznica(orchidea_tv::s3::UdalostKniznice),
+    /// R441: údaje pre `NastaveniaS3`
+    Nastavenia(Box<orchidea_tv::s3::UdajeNastaveni>),
     /// obrázok položky `id` – relácia ho dá obrazovke, ktorá ho chcela
     Obrazok(String, orchidea_tv::s3::Plagat),
     /// adresa servera neplatná alebo server neodpovedá – pre `ObrazovkaAdresy` (`UdalostAdresy::Neplatna`)
@@ -1328,6 +1375,24 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 };
                 (self.posli)(SpravaS3::Kniznica(u));
             }
+            PrikazS3::Nastavenia => self.nastavenia(),
+            PrikazS3::Jazyk { zvuk, jazyk } => self.jazyk(zvuk, jazyk),
+            PrikazS3::Odhlas => {
+                if let Some(k) = self.klient.as_mut() {
+                    let _ = k.odhlas();
+                }
+                self.klient = None;
+                self.overenie_od = None;
+                let mut chyba = TokenyNaKarte::nove(self.m.clone()).zmaz().is_err();
+                if let Ok(o) = self.m.otvor() {
+                    chyba |= zmaz_slot(o.priecinok(), PROFIL).is_err();
+                }
+                if chyba {
+                    self.chyba("odhlásiť", "karta");
+                }
+                (self.posli)(SpravaS3::Zaznam("S3: odhlásené – adresa servera ostáva".into()));
+                self.stav();
+            }
             PrikazS3::Polozka(id) => {
                 let Some(k) = self.klient() else { return self.chyba("detail", "bez servera") };
                 match k.polozka(&id) {
@@ -1372,6 +1437,71 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     self.chyba("zabudni", "karta");
                 }
                 self.stav();
+            }
+        }
+    }
+
+    /// R441: údaje nastavení – služby zo servera; predvoľby stôp len ako mená kľúčov do záznamu (tvar [H]).
+    fn nastavenia(&mut self) {
+        let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
+        let mut u = orchidea_tv::s3::UdajeNastaveni::default();
+        let mut zaznam = Vec::new();
+        match k.preferencie_stop() {
+            Ok(j) => {
+                zaznam.push(format!(
+                    "S3: nastavenia – predvoľby stôp, kľúče: {}",
+                    lyra_s3::klient::kluce_objektu(&j).join(", ")
+                ));
+                u.jazyk_zvuku = jazyk_z_predvolieb(&j, KLUCE_JAZYKA_ZVUKU);
+                u.jazyk_titulkov = jazyk_z_predvolieb(&j, KLUCE_JAZYKA_TITULKOV);
+            }
+            Err(e) => zaznam.push(format!("S3: nastavenia – predvoľby stôp – chyba ({})", druh_chyby(&e))),
+        }
+        match k.sluzby() {
+            Ok(sl) => {
+                u.sluzby = sl
+                    .into_iter()
+                    .map(|g| orchidea_tv::s3::SluzbaNastaveni {
+                        nazov: g.nazov.clone().unwrap_or_else(|| g.id.clone()),
+                        id: g.id,
+                        prepojenie_kodom: g.prepojenie_uctu,
+                        prepojena: None,
+                    })
+                    .collect();
+            }
+            Err(e) => zaznam.push(format!("S3: nastavenia – služby – chyba ({})", druh_chyby(&e))),
+        }
+        for z in zaznam {
+            (self.posli)(SpravaS3::Zaznam(z));
+        }
+        (self.posli)(SpravaS3::Nastavenia(Box::new(u)));
+    }
+
+    /// R441: predvolený jazyk – zapíše sa len do kľúča, ktorý server v predvoľbách už má (tolerantne, A e073c4b).
+    fn jazyk(&mut self, zvuk: bool, jazyk: Option<String>) {
+        let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
+        let co = if zvuk { "zvuku" } else { "titulkov" };
+        let mut j = match k.preferencie_stop() {
+            Ok(j) => j,
+            Err(e) => {
+                let d = druh_chyby(&e);
+                return self.chyba("nastavenia", d);
+            }
+        };
+        let kluce = if zvuk { KLUCE_JAZYKA_ZVUKU } else { KLUCE_JAZYKA_TITULKOV };
+        let hodnota = jazyk.map_or(orchidea_media::json::Json::Null, orchidea_media::json::Json::Text);
+        if !nastav_jazyk(&mut j, kluce, hodnota) {
+            let z = format!(
+                "S3: nastavenia – jazyk {co} sa neuložil: kľúč nepoznám (kľúče servera: {})",
+                lyra_s3::klient::kluce_objektu(&j).join(", ")
+            );
+            return (self.posli)(SpravaS3::Zaznam(z));
+        }
+        match k.preferencie_stop_uloz(&j) {
+            Ok(()) => (self.posli)(SpravaS3::Zaznam(format!("S3: nastavenia – jazyk {co} uložený"))),
+            Err(e) => {
+                let d = druh_chyby(&e);
+                self.chyba("nastavenia", d)
             }
         }
     }
@@ -1579,6 +1709,8 @@ enum ObrazovkaS3 {
     /// R440: knižnica a hľadanie (C)
     Kniznica(Box<orchidea_tv::s3::KniznicaS3>),
     Detail(Box<orchidea_tv::s3::DetailS3>),
+    /// R441: nastavenia (C)
+    Nastavenia(Box<orchidea_tv::s3::NastaveniaS3>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -1655,6 +1787,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Domov(d) => Some(d.kresli(v, self.mierka)),
             ObrazovkaS3::Kniznica(k) => Some(k.kresli(v, self.mierka)),
             ObrazovkaS3::Detail(d) => Some(d.kresli(v, self.mierka)),
+            ObrazovkaS3::Nastavenia(n) => Some(n.kresli(v, self.mierka)),
         }
     }
 
@@ -1747,6 +1880,33 @@ impl RelaciaS3 {
         }
     }
 
+    /// R441: príkaz obrazovky nastavení.
+    fn prikaz_nastaveni(&mut self, p: orchidea_tv::s3::PrikazNastaveni, v: &mut VysledokS3) {
+        use orchidea_tv::s3::PrikazNastaveni as P;
+        match p {
+            P::JazykZvuku(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: true, jazyk: j }),
+            P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
+            P::VelkostTitulkov(t) => {
+                v.zaznam.push(format!("S3: nastavenia – veľkosť titulkov {t:?} (v prehrávači – ďalší krok)"))
+            }
+            P::Prepoj(_) => v.zaznam.push("S3: nastavenia – prepojenie služby kódom – ďalší krok".into()),
+            // nová adresa = nový server: zadanie, po overení párovanie (zásobník sa vyprázdni)
+            P::Adresa => {
+                self.spat.clear();
+                self.obrazovka = ObrazovkaS3::Adresa(orchidea_tv::s3::ObrazovkaAdresy::nova(
+                    self.stupnica,
+                    Some("https://"),
+                ));
+                v.krok = KrokS3::Kresli;
+            }
+            P::Odhlasit => {
+                v.zaznam.push("S3: odhlásiť".into());
+                v.prikazy.push(PrikazS3::Odhlas);
+            }
+            P::Zavriet => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, v),
+        }
+    }
+
     /// Koniec relácie – späť na Domov TV; iný príkaz ukončí otázky párovania vo vlákne.
     fn zavri(&mut self, v: &mut VysledokS3) {
         self.obrazovka = ObrazovkaS3::Ziadna;
@@ -1808,7 +1968,23 @@ impl RelaciaS3 {
                 return v;
             }
             ObrazovkaS3::Domov(d) => d.udalost(orchidea_tv::s3::UdalostDomovaS3::Kluc(k)),
+            // R441: Ponuka v knižnici = nastavenia (údaje dodá vlákno)
+            ObrazovkaS3::Kniznica(_) if k == Kluc::Ponuka => {
+                v.zaznam.push("S3: nastavenia".into());
+                v.prikazy.push(PrikazS3::Nastavenia);
+                return v;
+            }
             ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Kluc(k)),
+            ObrazovkaS3::Nastavenia(n) => {
+                let o = n.udalost(orchidea_tv::s3::UdalostNastaveni::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokS3::Kresli;
+                }
+                if let Some(p) = o.prikaz {
+                    self.prikaz_nastaveni(p, &mut v);
+                }
+                return v;
+            }
             ObrazovkaS3::Detail(detail) => detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Kluc(k)),
         };
         self.akcia(a, &mut v);
@@ -1947,6 +2123,18 @@ impl RelaciaS3 {
                     self.ziadosti(&mut v, false);
                 }
             }
+            SpravaS3::Nastavenia(u) => match &mut self.obrazovka {
+                ObrazovkaS3::Nastavenia(n) => {
+                    if n.udalost(orchidea_tv::s3::UdalostNastaveni::Udaje(u)).prekresli.is_some() {
+                        v.krok = KrokS3::Kresli;
+                    }
+                }
+                ObrazovkaS3::Kniznica(_) => {
+                    let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
+                    self.otvor(ObrazovkaS3::Nastavenia(Box::new(n)), &mut v);
+                }
+                _ => {}
+            },
             SpravaS3::Obrazok(id, p) => {
                 let a = match &mut self.obrazovka {
                     ObrazovkaS3::Domov(dm) => dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)),
@@ -2857,6 +3045,14 @@ mod skusky {
                         "items":{"m1":{"id":"m1","kind":"movie","title":"Film","images":{"poster":"/api/v1/images/p1?sig=x"}}}}"#
                         .to_vec(),
                 ),
+                "/api/v1/me/track-preferences" => (
+                    "application/json",
+                    br#"{"audio_language":"en","subtitle_language":null}"#.to_vec(),
+                ),
+                "/api/v1/me/integrations" => (
+                    "application/json",
+                    br#"[{"id":"sl1","title":"Sledovanie","account_link":true}]"#.to_vec(),
+                ),
                 c if c.starts_with("/api/v1/items?") => (
                     "application/json",
                     br#"{"items":[{"id":"k1","kind":"movie","title":"K","images":{"poster":"/api/v1/images/k1"}}],
@@ -3392,6 +3588,56 @@ mod skusky {
     }
 
     #[test]
+    fn jazyk_v_predvolbach() {
+        use orchidea_media::json::Json;
+        let mut j =
+            Json::Objekt(vec![("audio_language".into(), Json::Text("sk".into())), ("x".into(), Json::Null)]);
+        assert_eq!(jazyk_z_predvolieb(&j, KLUCE_JAZYKA_ZVUKU), Some("sk".into()));
+        assert_eq!(jazyk_z_predvolieb(&j, KLUCE_JAZYKA_TITULKOV), None);
+        assert!(nastav_jazyk(&mut j, KLUCE_JAZYKA_ZVUKU, Json::Text("cs".into())));
+        assert_eq!(jazyk_z_predvolieb(&j, KLUCE_JAZYKA_ZVUKU), Some("cs".into()));
+        assert!(!nastav_jazyk(&mut j, KLUCE_JAZYKA_TITULKOV, Json::Null), "neznámy kľúč sa nepridáva");
+        assert!(!nastav_jazyk(&mut Json::Pole(vec![]), KLUCE_JAZYKA_ZVUKU, Json::Null));
+    }
+
+    #[test]
+    fn relacia_nastavenia() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PrikazNastaveni, Zalozka};
+        let st = stupnica();
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        r.otvor(
+            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
+            &mut VysledokS3::nic(),
+        );
+        // Ponuka v knižnici → vlákno načíta údaje → nastavenia nad knižnicou
+        assert_eq!(r.kluc(Kluc::Ponuka).prikazy, vec![PrikazS3::Nastavenia]);
+        let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)));
+        // príkazy nastavení
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::JazykZvuku(Some("sk".into())), &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::JazykTitulkov(None), &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::Odhlasit, &mut v);
+        assert_eq!(
+            v.prikazy,
+            vec![
+                PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) },
+                PrikazS3::Jazyk { zvuk: false, jazyk: None },
+                PrikazS3::Odhlas
+            ]
+        );
+        // Zavrieť → knižnica; Adresa → zadanie adresy bez zásobníka
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::Zavriet, &mut v);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)) && v.krok == KrokS3::Kresli);
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::Adresa, &mut v);
+        assert!(r.pise_text() && r.spat.is_empty() && v.krok == KrokS3::Kresli);
+    }
+
+    #[test]
     fn vlakno_s3_kniznica() {
         let d = docasny("kniznica");
         let m = Priecinok(d.clone());
@@ -3438,6 +3684,37 @@ mod skusky {
         assert!(
             log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?") && x.1.contains("q=mat"))
         );
+        // R441: nastavenia – kľúče predvolieb do záznamu (bez hodnôt), služby, uloženie jazyka, odhlásenie
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Nastavenia).unwrap();
+        match dalsia() {
+            SpravaS3::Zaznam(z) => assert!(
+                z.contains("kľúče: audio_language, subtitle_language") && !z.contains("\"en\""),
+                "{z}"
+            ),
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaS3::Nastavenia(u) => {
+                assert_eq!((u.jazyk_zvuku.as_deref(), u.jazyk_titulkov.as_deref()), (Some("en"), None));
+                assert_eq!(u.sluzby.len(), 1);
+                assert!(u.sluzby[0].prepojenie_kodom && u.sluzby[0].nazov == "Sledovanie");
+            }
+            x => panic!("{x:?}"),
+        }
+        tx.send(PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("jazyk zvuku uložený")));
+        tx.send(PrikazS3::Odhlas).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("odhlásené")));
+        assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
+        let z = log.lock().unwrap().clone();
+        assert!(
+            z.iter().any(|x| x.0 == "Put"
+                && x.1 == "/api/v1/me/track-preferences"
+                && x.2.contains("\"audio_language\":\"sk\"")),
+            "{z:?}"
+        );
+        assert!(z.iter().any(|x| x.0 == "Post" && x.1 == "/api/v1/auth/logout"), "{z:?}");
         drop(tx);
         let _ = fs::remove_dir_all(&d);
     }
