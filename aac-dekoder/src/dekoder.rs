@@ -232,6 +232,7 @@ pub struct DekoderAac {
     /// POKUS (vetva d/pokus-cce)
     pub pokus_cce: u8,
     ladenie_blok: u32,
+    ladenie_tns: bool,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -294,6 +295,7 @@ impl DekoderAac {
             pcm: Box::new([0.0; DLZKA_RAMCA]),
             pokus_cce: 0,
             ladenie_blok: 0,
+            ladenie_tns: false,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -399,12 +401,13 @@ impl DekoderAac {
                 .unwrap_or(0);
         }
         self.ladenie_blok += 1;
-        if self.ladenie_blok <= 70 && std::env::var_os("AAC_LADENIE").is_some() {
+        if self.ladenie_blok <= 400 && std::env::var_os("AAC_LADENIE").is_some() {
             for v in &self.vazby {
                 let h = &v.hlavicka;
                 let mut riadok = format!(
-                    "r{} cce{} ind{} dom{} zn{} m{} ics {:?}/{} max{} zoz{}:",
+                    "r{} tns{} cce{} ind{} dom{} zn{} m{} ics {:?}/{} max{} zoz{}:",
                     self.ladenie_blok - 1,
+                    self.ladenie_tns as u8,
                     h.znacka,
                     h.nezavisla as u8,
                     h.po_tns as u8,
@@ -651,7 +654,8 @@ impl DekoderAac {
         Self::spektrum(k, idx, &mut self.pasma_l, &mut spektrum)?;
         dopln_sum(&mut spektrum, &rozlozenie(&k.ics, idx)?, &self.pasma_l, &mut self.stav_vazieb[i].sum)
             .map_err(chyba_spektra)?;
-        if hlavicka.po_tns || hlavicka.nezavisla {
+        self.ladenie_tns = k.tns.is_some();
+        if hlavicka.po_tns || hlavicka.nezavisla || self.pokus_cce & 4 != 0 {
             Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
         }
         self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });

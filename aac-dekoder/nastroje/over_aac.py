@@ -848,7 +848,7 @@ def iso(adresar):
     limit = time.monotonic() + 420
     pokus = [(t, 0) for t in toky]
     if os.environ.get("POKUS_CCE"):
-        pokus = [(t, v) for v in range(4) for t in toky if os.path.basename(t).startswith(("al07_16", "al07_48"))
+        pokus = [(t, v) for v in (1, 5) for t in toky if os.path.basename(t).startswith(("al07_16", "al07_48"))
                  and t.endswith(".mp4")]
     for t, variant in pokus:
         os.environ["AAC_POKUS_CCE"] = str(variant)
@@ -912,7 +912,7 @@ def iso(adresar):
             CHYBY.append(f"ISO {meno}: {e}")
             print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ❌ {e} |")
             continue
-        if variant == 1 and meno.startswith("al07_16"):
+        if variant == 5 and meno.startswith("al07_16"):
             os.environ["AAC_LADENIE"] = "1"
         rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + ".nas.f32", forma[2])
         if os.environ.pop("AAC_LADENIE", None):
