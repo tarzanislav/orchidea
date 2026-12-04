@@ -13,5 +13,9 @@ vrstva = 2
 
 [dependencies]
 
+[dev-dependencies]
+# len čítač JSON pre skúšobné vektory Wycheproof (tests/wycheproof.rs, A12-W) – knižnica od neho nezávisí
+orchidea-media.workspace = true
+
 [lints]
 workspace = true

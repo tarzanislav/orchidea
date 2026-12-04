@@ -4,11 +4,14 @@
 Overí, že:
   1. charta je v repozitári a súbor NOTICE na ňu odkazuje,
   2. zdroje.json má platný tvar a každý zdroj spĺňa kódex pôvodného kódu,
-  3. každý cudzí balík v Cargo.lock je zapísaný v registri.
+  3. každý cudzí balík v Cargo.lock je zapísaný v registri,
+  4. cudzie dáta v repozitári s poľom „odtlacky“ (zoznam SHA-256, napr. vektory Wycheproof) sú nezmenené
+     a v priečinku nie je žiadny nezapísaný súbor JSON.
 
 Používa len štandardnú knižnicu Pythonu. Návratový kód 0 = v poriadku, 1 = chyba.
 """
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -53,6 +56,35 @@ def chyby_registra(data):
     return chyby
 
 
+def chyby_odtlackov(data):
+    """Dáta prevzaté bajt po bajte (pole „odtlacky“ = cesta k súboru so SHA-256 každého súboru, A12-W)."""
+    chyby = []
+    for zdroj in data.get("zdroje", []):
+        cesta = zdroj.get("odtlacky")
+        if not cesta:
+            continue
+        meno = zdroj.get("meno", "?")
+        zoznam = KOREN / cesta
+        try:
+            odtlacky = json.loads(zoznam.read_text(encoding="utf-8")).get("subory_sha256", {})
+        except (OSError, json.JSONDecodeError) as e:
+            chyby.append(f"{meno}: zoznam odtlačkov {cesta} sa nedá prečítať: {e}")
+            continue
+        if not odtlacky:
+            chyby.append(f"{meno}: {cesta} nemá pole 'subory_sha256'")
+        priecinok = zoznam.parent
+        for subor, ocakavany in sorted(odtlacky.items()):
+            s = priecinok / subor
+            if not s.is_file():
+                chyby.append(f"{meno}: chýba súbor {s.relative_to(KOREN)}")
+            elif hashlib.sha256(s.read_bytes()).hexdigest() != ocakavany:
+                chyby.append(f"{meno}: {s.relative_to(KOREN)} sa líši od originálu (SHA-256)")
+        for s in sorted(priecinok.glob("*.json")):
+            if s != zoznam and s.name not in odtlacky:
+                chyby.append(f"{meno}: {s.relative_to(KOREN)} nie je v zozname odtlačkov {cesta}")
+    return chyby
+
+
 def cudzie_balicky_cargo():
     """Vráti mená balíkov z Cargo.lock, ktoré majú vonkajší zdroj (nie sú z tohto repozitára)."""
     zamok = KOREN / "Cargo.lock"
@@ -78,6 +110,7 @@ def main():
         print(f"CHYBA: zdroje.json sa nedá prečítať: {e}")
         return 1
     chyby += chyby_registra(data)
+    chyby += chyby_odtlackov(data)
     for balik in sorted(cudzie_balicky_cargo() - zapisane):
         chyby.append(f"Cargo.lock: balík '{balik}' nie je v zdroje.json")
     if chyby:

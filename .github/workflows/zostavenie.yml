@@ -63,6 +63,17 @@ jobs:
         run: cargo test --locked --workspace
       - name: Skúšky (optimalizovaný preklad)
         run: cargo test --locked --workspace --release
+      # A12-W (4. 12. 2026): skúšky vektormi Wycheproof (C2SP) bežia v predchádzajúcich krokoch na každej platforme
+      # (aj ARMv6/ARMv7 a WASI); tu sa len zapíšu počty vektorov po súboroch do súhrnu behu
+      - name: Wycheproof – počty vektorov vlastnej kryptografie (A12-W)
+        if: matrix.meno == 'Linux x86-64'
+        shell: bash
+        run: |
+          set -o pipefail
+          { echo "### Wycheproof (C2SP) – vlastná kryptografia (A12-W)"; echo '```'
+            cargo test --locked --release -p orchidea-kryptografia -p orchidea-siet -p sklenik-korene --test wycheproof \
+              -- --nocapture | grep '^WYCHEPROOF'
+            echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # F8: KRESLENIE (snímka NV12 → rámec aplikácie) v skutočnom OpenGL ES – Mesa llvmpipe je nezávislý rozhodca
       # (výrobok knižnice Mesa nelinkuje, funkcie GL dostane od aplikácie). Najprv presne ES 2.0 ako vc4 (RPi 3 B+),
       # potom ES 3.x ako Panfrost (S905X3) – vtedy má „aplikácia“ viazaný aj vlastný VAO.

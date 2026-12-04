@@ -112,6 +112,9 @@ version = "0.1.0"
 [[package]]
 name = "orchidea-kryptografia"
 version = "0.1.0"
+dependencies = [
+ "orchidea-media",
+]
 
 [[package]]
 name = "orchidea-lokalizacia"
@@ -153,6 +156,7 @@ name = "orchidea-siet"
 version = "0.1.0"
 dependencies = [
  "orchidea-kryptografia",
+ "orchidea-media",
  "sklenik-korene",
 ]
 
@@ -211,6 +215,7 @@ name = "sklenik-korene"
 version = "0.1.0"
 dependencies = [
  "orchidea-jadro",
+ "orchidea-media",
 ]
 
 [[package]]

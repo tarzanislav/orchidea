@@ -12,7 +12,9 @@
 //! | [`velke`] | veľké čísla, Montgomeryho násobenie (RSA, ECDSA – len verejné údaje) | Montgomery 1985 |
 //! | [`aes`] | bloková šifra AES-128/256 a autentizované šifrovanie GCM, v konštantnom čase | FIPS 197, NIST SP 800-38D |
 //!
-//! Každý modul má skúšky s vektormi z noriem (nezávislý rozhodca). Overenie podpisov (ECDSA, RSA) pracuje len s verejnými údajmi. X25519 a ChaCha20-Poly1305 sú zatiaľ v balíku
+//! Každý modul má skúšky s vektormi z noriem (nezávislý rozhodca); okrajové prípady (zlé body, zmenené značky a podpisy,
+//! BER, dĺžky) skúšajú vektory Wycheproof (C2SP) v `tests/wycheproof.rs` (A12-W). Overenie podpisov (ECDSA, RSA)
+//! pracuje len s verejnými údajmi. X25519 a ChaCha20-Poly1305 sú zatiaľ v balíku
 //! zabezpečeného spojenia zariadení (KORENE) a presunú sa sem.
 
 #![forbid(unsafe_code)]

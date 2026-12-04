@@ -407,6 +407,16 @@
       "kde": "len CI (.github/workflows/aac.yml): FFmpeg z balíkov Ubuntu pri behu (aac-dekoder/nastroje/over_aac.py); toky ISO sa sťahujú pri behu len do pamäte behúňa – actions/cache (aac-dekoder/nastroje/iso_pas.py); nie sú v repozitári, v artefaktoch ani v programe",
       "ucel": "D4c: nezávislé overenie vlastného dekodéra AAC – FFmpeg zapíše sadu tokov (1, 2, 6 kanálov, 7,35–96 kHz, krátke okná, TNS, PNS, intensity, M/S, PCE; ADTS, M4A, MPEG-TS, LOAS/LATM) a dá vzorové PCM; presnosť K = 16 podľa ISO/IEC 14496-4 a 3GPP TS 26.406; D4-0: zistí, či sú toky 14496-26 voľne dostupné",
       "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta normy použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov AAC sa nečíta"
+    },
+    {
+      "meno": "skúšobné vektory Project Wycheproof (C2SP/wycheproof, testvectors_v1) – A12-W",
+      "trieda": "B",
+      "licencia": "Apache-2.0 (Copyright 2016-2026 The Wycheproof Authors)",
+      "kde": "len skúšky – 20 súborov JSON v kryptografia/tests/wycheproof/ (≈ 4,7 MB, nezmenené originály z commitu c0cfeee0654850a5f407628a00381e6e685227cd, SHA-256 každého v zdroj.json – overuje tento nástroj); zahrnuté do skúšok cez include_str!, nie sú v programe",
+      "ucel": "okrajové prípady vlastnej kryptografie, ktoré vektory noriem nepokrývajú: AES-GCM, ChaCha20-Poly1305, HMAC, HKDF, ECDH P-256/P-384, X25519, ECDSA P-256/P-384/P-521 v DER (celá cesta overenia TLS), RSA PKCS #1 v1.5 a RSASSA-PSS – len dáta (vstupy a očakávané výsledky), žiadny kód; zdrojový kód repozitára Wycheproof sa nečíta",
+      "posudenie_charty": "verejné skúšobné dáta komunitného projektu C2SP bez vojenského účelu; použité len ako rozhodca správnosti (R13)",
+      "verzia": "commit c0cfeee0654850a5f407628a00381e6e685227cd (29. 11. 2026)",
+      "odtlacky": "kryptografia/tests/wycheproof/zdroj.json"
     }
   ],
   "triedy": {
