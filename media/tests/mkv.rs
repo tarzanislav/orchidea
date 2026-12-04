@@ -240,3 +240,46 @@ fn lacing_s_neceleym_tikom_a_opus_bez_default_duration() {
     assert_eq!(p[3..].iter().map(|p| ms(p.pts.unwrap())).collect::<Vec<_>>(), [0, 20, 60]);
     assert_eq!(p[3..].iter().map(|p| ms(p.trvanie.unwrap())).collect::<Vec<_>>(), [20, 40, 10]);
 }
+
+#[test]
+fn kapitoly_predvoleneho_vydania() {
+    use spolocne::{ebml, info, prvok, simple, spoj, stopa, stopy, text, uint, zhluk, zvuk};
+    let atom = |od: u64, nazov: Option<&str>, skryta: bool, vnutri: &[Vec<u8>]| {
+        let mut c = vec![uint(0x73C4, od + 1), uint(0x91, od)];
+        if skryta {
+            c.push(uint(0x98, 1));
+        }
+        if let Some(n) = nazov {
+            c.push(prvok(0x80, &spoj(&[text(0x85, n), text(0x437C, "slk")])));
+        }
+        c.extend_from_slice(vnutri);
+        prvok(0xB6, &spoj(&c))
+    };
+    // prvé vydanie bez príznaku, druhé predvolené: 3 kapitoly, jedna skrytá, jedna vnorená, poradie podľa času
+    let prve = prvok(0x45B9, &atom(0, Some("Iné vydanie"), false, &[]));
+    let druhe = prvok(
+        0x45B9,
+        &spoj(&[
+            uint(0x45DB, 1),
+            atom(600_000_000_000, Some("Záver"), false, &[]),
+            atom(0, Some("Úvod"), false, &[atom(90_000_000_000, None, false, &[])]),
+            atom(300_000_000_000, Some("Skrytá"), true, &[]),
+        ]),
+    );
+    let kapitoly = prvok(0x1043_A770, &spoj(&[prve, druhe]));
+    // malý súbor: info, jedna stopa FLAC, kapitoly, jeden zhluk
+    let subor = |kapitoly: &[u8]| {
+        let stopy = stopy(&[stopa(1, 2, "A_FLAC", &[zvuk(48000.0, 2)])]);
+        let zh = zhluk(0, &[simple(1, 0, true, &[1, 2, 3])]);
+        let segment = prvok(0x1853_8067, &spoj(&[info(1_000_000, 1000.0), stopy, kapitoly.to_vec(), zh]));
+        spoj(&[ebml("matroska"), segment])
+    };
+    let m = otvor(subor(&kapitoly));
+    let k: Vec<(i64, Option<&str>)> = m.kapitoly().iter().map(|k| (k.od_ns, k.nazov.as_deref())).collect();
+    assert_eq!(k, [(0, Some("Úvod")), (90_000_000_000, None), (600_000_000_000, Some("Záver"))]);
+    // usporiadané vydanie sa ako značky nepoužije; súbor bez kapitol má prázdny zoznam
+    let usporiadane =
+        prvok(0x1043_A770, &prvok(0x45B9, &spoj(&[uint(0x45DD, 1), atom(0, Some("A"), false, &[])])));
+    assert!(otvor(subor(&usporiadane)).kapitoly().is_empty());
+    assert!(otvor(subor(&[])).kapitoly().is_empty());
+}

@@ -63,7 +63,7 @@ pub mod znacky;
 pub mod zvuk;
 
 pub use hdmi::{CestaZvuku, PrevodnikZvuku, VolbyZvuku};
-pub use kontajner::{FormatKontajnera, Kontajner, Posun, otvor, rozpoznaj};
+pub use kontajner::{FormatKontajnera, Kapitola, Kontajner, Posun, otvor, rozpoznaj};
 pub use limity::Limity;
 pub use paket::Paket;
 pub use stopa::{DruhStopy, Kodek, ParametreVidea, ParametreZvuku, Stopa};

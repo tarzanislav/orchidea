@@ -157,6 +157,20 @@ pub trait Kontajner: std::fmt::Debug {
     fn znacky(&self) -> Option<&crate::znacky::Znacky> {
         None
     }
+
+    /// Kapitoly súboru v poradí začiatku (Matroska `Chapters`); prázdne = súbor kapitoly nemá.
+    fn kapitoly(&self) -> &[Kapitola] {
+        &[]
+    }
+}
+
+/// Kapitola filmu – značka na časovej osi (ponuka Kapitoly v OSD).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kapitola {
+    /// začiatok na časovej osi média (ns)
+    pub od_ns: i64,
+    /// názov (prvý `ChapString`); bez neho „Kapitola N“ podľa obrazovky
+    pub nazov: Option<String>,
 }
 
 /// Otvorí **živý prúd** zo siete (IPTV a internetové rádio, D5) podľa obsahu doteraz prijatých údajov.

@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use orchidea_jadro::{Chyba, Vysledok};
+use orchidea_media::Kapitola;
 use orchidea_media::cas::na_ns;
 use orchidea_media::kontajner::{FormatKontajnera, Kontajner, Posun};
 use orchidea_media::znacky::Znacky;
@@ -81,6 +82,7 @@ struct Udaje {
     trvanie_ns: Option<i64>,
     zaciatok_ns: Option<i64>,
     znacky: Option<Znacky>,
+    kapitoly: Vec<Kapitola>,
 }
 
 #[derive(Default)]
@@ -235,6 +237,7 @@ where
             trvanie_ns: k.trvanie_ns(),
             zaciatok_ns: k.zaciatok_ns(),
             znacky: k.znacky().cloned(),
+            kapitoly: k.kapitoly().to_vec(),
         }));
     }
     sp.volajuci.notify_all();
@@ -391,6 +394,10 @@ impl Kontajner for KontajnerVoVlakne {
 
     fn znacky(&self) -> Option<&Znacky> {
         self.udaje.znacky.as_ref()
+    }
+
+    fn kapitoly(&self) -> &[Kapitola] {
+        &self.udaje.kapitoly
     }
 
     fn dalsi_paket(&mut self) -> Vysledok<Option<Paket>> {

@@ -9,7 +9,7 @@
 //!   prerušenia. Nikdy pád, alokácie len po kontrole voči [`Limity`] a zvyšku súboru.
 
 use crate::cas::{na_ns, z_ns, zakladna_z_ns};
-use crate::kontajner::{FormatKontajnera, Kontajner, Posun};
+use crate::kontajner::{FormatKontajnera, Kapitola, Kontajner, Posun};
 use crate::limity::Limity;
 use crate::paket::Paket;
 use crate::stopa::{
@@ -81,6 +81,15 @@ mod id {
     pub const REFERENCE_BLOCK: u32 = 0xFB;
     pub const DISCARD_PADDING: u32 = 0x75A2;
     pub const CUES: u32 = 0x1C53_BB6B;
+    // kapitoly (RFC 9559 5.1.7)
+    pub const EDITION_ENTRY: u32 = 0x45B9;
+    pub const EDITION_FLAG_DEFAULT: u32 = 0x45DB;
+    pub const EDITION_FLAG_ORDERED: u32 = 0x45DD;
+    pub const CHAPTER_ATOM: u32 = 0xB6;
+    pub const CHAPTER_TIME_START: u32 = 0x91;
+    pub const CHAPTER_FLAG_HIDDEN: u32 = 0x98;
+    pub const CHAPTER_DISPLAY: u32 = 0x80;
+    pub const CHAP_STRING: u32 = 0x85;
     pub const CUE_POINT: u32 = 0xBB;
     pub const CUE_TIME: u32 = 0xB3;
     pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
@@ -312,6 +321,7 @@ pub struct Mkv<Z> {
     zhluk: Option<Zhluk>,
     fronta: VecDeque<Paket>,
     znacky: Option<Znacky>,
+    kapitoly: Vec<Kapitola>,
 }
 
 /// Výsledok čítania prvku zo súboru.
@@ -340,6 +350,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
             zhluk: None,
             fronta: VecDeque::new(),
             znacky: None,
+            kapitoly: Vec::new(),
         };
         m.otvor_hlavicky()?;
         Ok(m)
@@ -424,6 +435,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
     /// Prejde prvky najvyššej úrovne segmentu po prvý zhluk; chýbajúce Info, Tracks a Cues dočíta cez SeekHead.
     fn prechod_segmentu(&mut self) -> Vysledok<()> {
         let (mut info, mut tracks, mut cues, mut znacky, mut prilohy) = (false, false, false, false, false);
+        let mut kapitoly = false;
         let mut odkazy: Vec<(u32, u64)> = Vec::new();
         let mut p = self.segment;
         let mut prejdenych = 0;
@@ -470,6 +482,13 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                     self.citaj_prilohy(p, h);
                     prilohy = true;
                 }
+                id::CHAPTERS => {
+                    // chyba v kapitolách nebráni prehrávaniu
+                    if let Ok(d) = self.obsah(p, h, self.limity.prvok) {
+                        self.kapitoly = kapitoly_matroska(&d);
+                    }
+                    kapitoly = true;
+                }
                 _ => {}
             }
             let Some(v) = h.velkost else { break };
@@ -482,6 +501,7 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 id::CUES => cues,
                 id::TAGS => znacky,
                 id::ATTACHMENTS => prilohy,
+                id::CHAPTERS => kapitoly,
                 _ => true,
             };
             if hotovo {
@@ -512,6 +532,12 @@ impl<Z: ZdrojBajtov> Mkv<Z> {
                 id::ATTACHMENTS => {
                     self.citaj_prilohy(p, h);
                     prilohy = true;
+                }
+                id::CHAPTERS => {
+                    if let Ok(d) = self.obsah(p, h, self.limity.prvok) {
+                        self.kapitoly = kapitoly_matroska(&d);
+                    }
+                    kapitoly = true;
                 }
                 _ => {
                     // Cues na konci súboru: chyba v nich nebráni prehrávaniu (posun pôjde delením intervalu)
@@ -1098,9 +1124,67 @@ fn lacing(telo: &[u8], druh: u8) -> Vysledok<Vec<&[u8]>> {
     Ok(ramce)
 }
 
+/// Kapitoly z prvku `Chapters` (RFC 9559 5.1.7, 20.1–20.2): vydanie s `EditionFlagDefault`, inak prvé; usporiadané
+/// vydania (`EditionFlagOrdered` – iné poradie prehrávania) sa ako značky nepoužijú. Vnorené kapitoly sa zaradia
+/// medzi ostatné, skryté (`ChapterFlagHidden`) sa vynechajú. `ChapterTimeStart` je v ns (Matroska Ticks, nie
+/// v tikoch `TimestampScale`).
+fn kapitoly_matroska(d: &[u8]) -> Vec<Kapitola> {
+    let vydania: Vec<&[u8]> =
+        prvky(d).map_while(Result::ok).filter(|(i, _)| *i == id::EDITION_ENTRY).map(|(_, o)| o).collect();
+    let priznak = |v: &[u8], meno: u32| {
+        prvky(v).map_while(Result::ok).any(|(i, o)| i == meno && uint(o).is_ok_and(|x| x == 1))
+    };
+    let Some(vydanie) =
+        vydania.iter().find(|v| priznak(v, id::EDITION_FLAG_DEFAULT)).or(vydania.first()).copied()
+    else {
+        return Vec::new();
+    };
+    if priznak(vydanie, id::EDITION_FLAG_ORDERED) {
+        return Vec::new();
+    }
+    let mut v = Vec::new();
+    fn atomy(d: &[u8], hlbka: u32, v: &mut Vec<Kapitola>) {
+        for (i, o) in prvky(d).map_while(Result::ok) {
+            if i != id::CHAPTER_ATOM || v.len() >= NAJVIAC_KAPITOL || hlbka > 8 {
+                continue;
+            }
+            let (mut od, mut skryta, mut nazov) = (None, false, None);
+            for (j, p) in prvky(o).map_while(Result::ok) {
+                match j {
+                    id::CHAPTER_TIME_START => od = uint(p).ok(),
+                    id::CHAPTER_FLAG_HIDDEN => skryta = uint(p).is_ok_and(|x| x == 1),
+                    id::CHAPTER_DISPLAY if nazov.is_none() => {
+                        nazov = prvky(p)
+                            .map_while(Result::ok)
+                            .find(|(k, _)| *k == id::CHAP_STRING)
+                            .map(|(_, t)| text(t).trim().to_string())
+                            .filter(|t| !t.is_empty());
+                    }
+                    _ => {}
+                }
+            }
+            if !skryta && let Some(od) = od.and_then(|x| i64::try_from(x).ok()) {
+                v.push(Kapitola { od_ns: od, nazov });
+                // vnorené kapitoly (20.2.3) – len pri viditeľnom rodičovi
+                atomy(o, hlbka + 1, v);
+            }
+        }
+    }
+    atomy(vydanie, 0, &mut v);
+    v.sort_by_key(|k| k.od_ns);
+    v
+}
+
+/// Najviac kapitol (ochrana pred obrovským zoznamom).
+const NAJVIAC_KAPITOL: usize = 1000;
+
 impl<Z: ZdrojBajtov> Kontajner for Mkv<Z> {
     fn znacky(&self) -> Option<&Znacky> {
         self.znacky.as_ref()
+    }
+
+    fn kapitoly(&self) -> &[Kapitola] {
+        &self.kapitoly
     }
 
     fn format(&self) -> FormatKontajnera {
