@@ -231,6 +231,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
+    ("s3.osd.kapitoly", "Kapitoly", "Kapitoly", "Chapters"),
+    ("s3.osd.kapitola", "Kapitola {n}", "Kapitola {n}", "Chapter {n}"),
     // server médií S3 – prepojenie účtu služby kódom (meno služby dodá server)
     ("s3.prepojenie.nadpis", "Propojit účet služby", "Prepojiť účet služby", "Link service account"),
     (

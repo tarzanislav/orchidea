@@ -28,8 +28,8 @@ pub use nastavenia::{
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
 };
 pub use osd::{
-    OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
-    argb_roviny,
+    KapitolaOsd, OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd,
+    UdalostOsd, ZonaOsd, argb_roviny,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};

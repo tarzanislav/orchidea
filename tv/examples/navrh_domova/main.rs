@@ -193,6 +193,30 @@ fn main() {
             o.udalost(UdalostOsd::Kluc(k));
         }
         uloz(&nad_filmom(&o), &var, &format!("s3_osd_zvuk{pripona}.png"));
+        // kapitoly: značky na osi a zoznam (zameraná aktuálna kapitola)
+        let mut u = orchidea_tv::s3::UdajeOsd::z_planu(
+            "Hory nad mestom".into(),
+            Some("S2 · D3 · Prvý sneh".into()),
+            &ukazka::plan_s3(),
+        );
+        let kap =
+            |od_ms: u64, n: Option<&str>| orchidea_tv::s3::KapitolaOsd { od_ms, nazov: n.map(Into::into) };
+        u.kapitoly = vec![
+            kap(0, Some("Úvod")),
+            kap(540_000, Some("Cesta do doliny")),
+            kap(1_100_000, Some("Prvý sneh")),
+            kap(1_900_000, None),
+            kap(2_400_000, Some("Noc pod hrebeňom")),
+        ];
+        let mut o = OsdS3::z_udajov(st, u);
+        o.udalost(UdalostOsd::Stav { poloha_ms: 1_234_000, dlzka_ms: 2_820_000, pauza: false });
+        o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+        while o.zameranie().1 != orchidea_tv::s3::TlacidloOsd::Kapitoly {
+            o.udalost(UdalostOsd::Kluc(Kluc::Vpravo));
+        }
+        uloz(&nad_filmom(&o), &var, &format!("s3_osd_kapitoly_tlacidlo{pripona}.png"));
+        o.udalost(UdalostOsd::Kluc(Kluc::Ok));
+        uloz(&nad_filmom(&o), &var, &format!("s3_osd_kapitoly{pripona}.png"));
     }
     // titulky nad snímkou filmu: dva súbežné titulky (farba, tučné) a pri zobrazenom OSD nad jeho panelom
     use orchidea_tv::s3::{TitulkyS3, UdalostTitulkov};

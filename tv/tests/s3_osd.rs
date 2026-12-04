@@ -7,7 +7,8 @@ use lyra_s3::typy::{Plan, rozober_plan};
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{
-    OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
+    KapitolaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd,
+    ZonaOsd,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -42,6 +43,19 @@ fn plan() -> Plan {
             .as_bytes(),
     )
     .unwrap()
+}
+
+/// OSD s kapitolami (jedna bez názvu, jedna s dlhým názvom).
+fn s_kapitolami(st: StupnicaTv) -> OsdS3 {
+    let mut u = UdajeOsd::z_planu("Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &plan());
+    let k = |od_ms: u64, n: Option<&str>| KapitolaOsd { od_ms, nazov: n.map(Into::into) };
+    u.kapitoly = vec![
+        k(600_000, Some("Cesta do doliny")),
+        k(0, Some("Úvod")),
+        k(1_500_000, None),
+        k(2_200_000, Some("Noc pod hrebeňom, keď sa všetko zmenilo a nikto nevedel, čo ďalej")),
+    ];
+    OsdS3::z_udajov(st, u)
 }
 
 fn osd(st: StupnicaTv) -> OsdS3 {
@@ -262,7 +276,14 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
         k(&mut titulky, Kluc::Vpravo);
     }
     k(&mut titulky, Kluc::Ok);
-    vec![("panel", panel), ("os", os), ("zvuk", zvuk), ("titulky", titulky)]
+    let mut kapitoly = s_kapitolami(st);
+    stav(&mut kapitoly, 1_600_000, false);
+    k(&mut kapitoly, Kluc::Dole);
+    while kapitoly.zameranie().1 != TlacidloOsd::Kapitoly {
+        k(&mut kapitoly, Kluc::Vpravo);
+    }
+    k(&mut kapitoly, Kluc::Ok);
+    vec![("panel", panel), ("os", os), ("zvuk", zvuk), ("titulky", titulky), ("kapitoly", kapitoly)]
 }
 
 #[test]
@@ -297,10 +318,11 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         let texty: Vec<&Meranie> =
                             merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
                         let najmenej = match *meno_stavu {
-                            "panel" => 4, // názov, podnázov, dva časy
-                            "os" => 3,    // dva časy a cieľ posunu
-                            "zvuk" => 4,  // nadpis a tri stopy
-                            _ => 5,       // nadpis, Vypnuté a troje titulky
+                            "panel" => 4,    // názov, podnázov, dva časy
+                            "os" => 3,       // dva časy a cieľ posunu
+                            "zvuk" => 4,     // nadpis a tri stopy
+                            "kapitoly" => 5, // nadpis a štyri kapitoly
+                            _ => 5,          // nadpis, Vypnuté a troje titulky
                         };
                         if texty.len() < najmenej {
                             chyby.push(format!("{meno}: málo textov ({})", texty.len()));
@@ -551,6 +573,7 @@ fn udaje_bez_planu() -> UdajeOsd {
             StopaTitulkovOsd { vynutene: true, ..titulky("ext_9", "ces") },
         ],
         titulky_vybrane: Some(0),
+        kapitoly: Vec::new(),
     }
 }
 
@@ -582,4 +605,31 @@ fn osd_bez_planu_rovnake_ako_z_planu() {
     }
     k(&mut o, Kluc::Ok);
     assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Titulky(None)), "otvorí sa na Vypnuté");
+}
+
+#[test]
+fn kapitoly() {
+    let mut o = s_kapitolami(StupnicaTv::REFERENCNA);
+    stav(&mut o, 1_600_000, false);
+    assert_eq!(o.aktualna_kapitola(), Some(2), "zoradené podľa začiatku; 1 600 000 ms je v tretej");
+    k(&mut o, Kluc::Dole);
+    assert!(o.tlacidla().contains(&TlacidloOsd::Kapitoly));
+    while o.zameranie().1 != TlacidloOsd::Kapitoly {
+        k(&mut o, Kluc::Vpravo);
+    }
+    // vpravo od Kapitol sú Zvuk a Titulky
+    let tl = o.tlacidla();
+    let i = tl.iter().position(|t| *t == TlacidloOsd::Kapitoly).unwrap();
+    assert_eq!(&tl[i + 1..], [TlacidloOsd::Zvuk, TlacidloOsd::Titulky]);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaOsd::Kapitoly);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(
+        k(&mut o, Kluc::Ok),
+        Some(PrikazOsd::Posun(600_000)),
+        "otvorí sa na aktuálnej, hore predchádzajúca"
+    );
+    // film bez kapitol (alebo s jednou) – bez tlačidla
+    let o = osd(StupnicaTv::REFERENCNA);
+    assert!(!o.tlacidla().contains(&TlacidloOsd::Kapitoly));
 }

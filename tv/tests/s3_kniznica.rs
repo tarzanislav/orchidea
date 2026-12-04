@@ -181,17 +181,16 @@ fn hladanie() {
 fn kazda_karta_a_klaves_dosiahnutelne() {
     for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
         let st = stupnica(vp);
-        let mut s = s_filmami(st);
+        // bez plagátov: zameranie od nich nezávisí a každý klon stavu by ich kopíroval
+        let mut s = KniznicaS3::nova(st, Zalozka::Filmy);
+        odpovedz(&mut s, 60, Some("k2"));
         let f = s.potrebna_strana();
         assert!(f.is_none());
         // prehľadanie stavov ovládačom
-        let mut videne = BTreeSet::new();
+        // stav sa zaradí len raz (pri zaradení), aby zásobník nerástol – slabé zariadenie má 512 MB až 1 GB
+        let mut videne = BTreeSet::from([format!("{:?}", s.zameranie())]);
         let mut cesta = vec![s.clone()];
         while let Some(mut x) = cesta.pop() {
-            let z = format!("{:?}", x.zameranie());
-            if !videne.insert(z) {
-                continue;
-            }
             if let ZonaKniznice::Mriezka(i) = x.zameranie() {
                 let karta = x.karty_na_obrazovke().into_iter().find(|(id, _)| *id == format!("movie{i}"));
                 let (_, o) = karta.unwrap_or_else(|| panic!("zameraná karta {i} nie je na obrazovke"));
@@ -201,7 +200,9 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
                 let mut y = x.clone();
                 y.udalost(UdalostKniznice::Kluc(kl));
                 y.potrebna_strana();
-                cesta.push(y);
+                if videne.insert(format!("{:?}", y.zameranie())) {
+                    cesta.push(y);
+                }
             }
             let _ = x.potrebne_obrazky();
         }
@@ -213,16 +214,15 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
         }
     }
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
-    let mut videne = BTreeSet::new();
+    let mut videne = BTreeSet::from([format!("{:?}", s.zameranie())]);
     let mut cesta = vec![s.clone()];
     while let Some(x) = cesta.pop() {
-        if !videne.insert(format!("{:?}", x.zameranie())) {
-            continue;
-        }
         for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
             let mut y = x.clone();
             y.udalost(UdalostKniznice::Kluc(kl));
-            cesta.push(y);
+            if videne.insert(format!("{:?}", y.zameranie())) {
+                cesta.push(y);
+            }
         }
     }
     for r in 0..6 {

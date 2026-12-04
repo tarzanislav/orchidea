@@ -82,6 +82,7 @@ pub enum TlacidloOsd {
     Spat10,
     PrehratPauza,
     Dopredu10,
+    Kapitoly,
     Zvuk,
     Titulky,
 }
@@ -91,8 +92,17 @@ pub enum TlacidloOsd {
 pub enum ZonaOsd {
     Os,
     Tlacidla,
+    Kapitoly,
     Zvuk,
     Titulky,
+}
+
+/// Kapitola filmu (z kontajnera MKV/MP4 alebo zo servera).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KapitolaOsd {
+    pub od_ms: u64,
+    /// názov kapitoly; bez neho „Kapitola N“
+    pub nazov: Option<String>,
 }
 
 /// Zvuková stopa v ponuke OSD (len hrateľné).
@@ -139,6 +149,8 @@ pub struct UdajeOsd {
     pub titulky: Vec<StopaTitulkovOsd>,
     /// index v `titulky`; `None` = vypnuté
     pub titulky_vybrane: Option<usize>,
+    /// kapitoly v poradí začiatku (prázdne = film bez kapitol)
+    pub kapitoly: Vec<KapitolaOsd>,
 }
 
 impl UdajeOsd {
@@ -180,6 +192,7 @@ impl UdajeOsd {
                 })
                 .collect(),
             titulky_vybrane: plan.titulky.iter().position(|t| t.vybrane),
+            kapitoly: Vec::new(),
         }
     }
 }
@@ -221,6 +234,7 @@ pub struct OsdS3 {
     /// index v zozname titulkov (0 = vypnuté, i + 1 = titulky i)
     titulky_vybrane: usize,
     useky: Vec<Usek>,
+    kapitoly: Vec<KapitolaOsd>,
     dalsi: bool,
     poloha_ms: u64,
     dlzka_ms: u64,
@@ -302,6 +316,12 @@ impl OsdS3 {
             titulky,
             titulky_vybrane,
             useky: u.useky,
+            kapitoly: {
+                let mut k: Vec<KapitolaOsd> =
+                    u.kapitoly.into_iter().map(|k| KapitolaOsd { nazov: neprazdne(k.nazov), ..k }).collect();
+                k.sort_by_key(|k| k.od_ms);
+                k
+            },
             dalsi: u.dalsi_diel,
             poloha_ms: u.poloha_ms,
             dlzka_ms: u.dlzka_ms,
@@ -329,6 +349,24 @@ impl OsdS3 {
     /// Cieľ posunu na časovej osi (počas výberu šípkami).
     pub fn ciel_ms(&self) -> Option<u64> {
         self.ciel_ms
+    }
+
+    /// Je otvorený zoznam (kapitoly, zvuk, titulky)?
+    fn je_zoznam(&self) -> bool {
+        matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly)
+    }
+
+    fn pocet_v_zozname(&self) -> usize {
+        match self.zona {
+            ZonaOsd::Zvuk => self.zvuk.len(),
+            ZonaOsd::Kapitoly => self.kapitoly.len(),
+            _ => self.titulky.len() + 1,
+        }
+    }
+
+    /// Kapitola, v ktorej je poloha filmu.
+    pub fn aktualna_kapitola(&self) -> Option<usize> {
+        self.kapitoly.iter().rposition(|k| k.od_ms <= self.poloha_ms)
     }
 
     fn rozloz(&mut self) {
@@ -394,6 +432,9 @@ impl OsdS3 {
             v.push(TlacidloOsd::DalsiDiel);
         }
         v.extend([TlacidloOsd::Spat10, TlacidloOsd::PrehratPauza, TlacidloOsd::Dopredu10]);
+        if self.kapitoly.len() >= 2 {
+            v.push(TlacidloOsd::Kapitoly);
+        }
         if self.zvuk.len() >= 2 {
             v.push(TlacidloOsd::Zvuk);
         }
@@ -408,6 +449,7 @@ impl OsdS3 {
         match tl {
             TlacidloOsd::Preskocit => &["s3.osd.preskocit_uvod", "s3.osd.preskocit_zhrnutie"],
             TlacidloOsd::DalsiDiel => &["s3.osd.dalsi_diel"],
+            TlacidloOsd::Kapitoly => &["s3.osd.kapitoly"],
             TlacidloOsd::Zvuk => &["s3.osd.zvuk"],
             TlacidloOsd::Titulky => &["s3.osd.titulky"],
             _ => &[],
@@ -458,6 +500,9 @@ impl OsdS3 {
             v.push(TlacidloOsd::DalsiDiel);
         }
         v.extend([TlacidloOsd::Spat10, TlacidloOsd::PrehratPauza, TlacidloOsd::Dopredu10]);
+        if self.kapitoly.len() >= 2 {
+            v.push(TlacidloOsd::Kapitoly);
+        }
         if self.zvuk.len() >= 2 {
             v.push(TlacidloOsd::Zvuk);
         }
@@ -491,7 +536,7 @@ impl OsdS3 {
         let r = |b: f32| st.rozmer(b);
         let o = self.oblast_zoznamu();
         let p = r(24.0);
-        let n = if self.zona == ZonaOsd::Zvuk { self.zvuk.len() } else { self.titulky.len() + 1 };
+        let n = self.pocet_v_zozname();
         let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
         let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
         let h = (hlavicka + n as f32 * vyska_riadku + p).min(H - 2.0 * TV_OKRAJ_Y);
@@ -530,9 +575,7 @@ impl OsdS3 {
         match u {
             UdalostOsd::Cas(t) => {
                 self.cas_ms = t;
-                let caka = self.pauza
-                    || self.ciel_ms.is_some()
-                    || matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky);
+                let caka = self.pauza || self.ciel_ms.is_some() || self.je_zoznam();
                 if self.viditelne && !caka && t.saturating_sub(self.aktivita_ms) >= SKRYTIE_MS {
                     return OdozvaOsd { prikaz: None, prekresli: self.skry() };
                 }
@@ -545,7 +588,7 @@ impl OsdS3 {
                 self.poloha_ms = poloha_ms;
                 self.dlzka_ms = dlzka_ms;
                 self.pauza = pauza;
-                if !self.viditelne || matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky) {
+                if !self.viditelne || self.je_zoznam() {
                     return OdozvaOsd::default();
                 }
                 let tlacidla = self.tlacidla();
@@ -591,20 +634,26 @@ impl OsdS3 {
         self.aktivita_ms = self.cas_ms;
         let nic = OdozvaOsd::default();
         match self.zona {
-            ZonaOsd::Zvuk | ZonaOsd::Titulky => {
-                let n = if self.zona == ZonaOsd::Zvuk { self.zvuk.len() } else { self.titulky.len() + 1 };
+            ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly => {
+                let n = self.pocet_v_zozname();
                 let zoznam = Some(self.oblast_zoznamu());
                 match k {
                     Kluc::Hore if self.riadok > 0 => self.riadok -= 1,
                     Kluc::Dole if self.riadok + 1 < n => self.riadok += 1,
                     Kluc::Hore | Kluc::Dole => return nic,
                     Kluc::Ok => {
-                        let prikaz = if self.zona == ZonaOsd::Zvuk {
-                            self.zvuk_vybrany = Some(self.riadok);
-                            PrikazOsd::Zvuk(self.zvuk[self.riadok].prud)
-                        } else {
-                            self.titulky_vybrane = self.riadok;
-                            PrikazOsd::Titulky(self.riadok.checked_sub(1).map(|i| self.titulky[i].id.clone()))
+                        let prikaz = match self.zona {
+                            ZonaOsd::Zvuk => {
+                                self.zvuk_vybrany = Some(self.riadok);
+                                PrikazOsd::Zvuk(self.zvuk[self.riadok].prud)
+                            }
+                            ZonaOsd::Kapitoly => PrikazOsd::Posun(self.kapitoly[self.riadok].od_ms),
+                            _ => {
+                                self.titulky_vybrane = self.riadok;
+                                PrikazOsd::Titulky(
+                                    self.riadok.checked_sub(1).map(|i| self.titulky[i].id.clone()),
+                                )
+                            }
                         };
                         self.zona = ZonaOsd::Tlacidla;
                         return OdozvaOsd { prikaz: Some(prikaz), prekresli: Self::cela() };
@@ -681,6 +730,11 @@ impl OsdS3 {
                                 self.riadok = self.titulky_vybrane;
                                 return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
                             }
+                            TlacidloOsd::Kapitoly => {
+                                self.zona = ZonaOsd::Kapitoly;
+                                self.riadok = self.aktualna_kapitola().unwrap_or(0);
+                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                            }
                         };
                         return OdozvaOsd { prikaz, prekresli: panel };
                     }
@@ -736,6 +790,18 @@ impl OsdS3 {
         s
     }
 
+    /// Text kapitoly: „N. názov · čas“ alebo „Kapitola N · čas“.
+    fn text_kapitoly(&self, j: Jazyk, i: usize) -> String {
+        let k = &self.kapitoly[i];
+        let cas = cas_text(k.od_ms, self.dlzka_ms >= 3_600_000);
+        match &k.nazov {
+            Some(n) => format!("{}. {n} · {cas}", i + 1),
+            None => {
+                format!("{} · {cas}", texty::text_s(j, "s3.osd.kapitola", &[("n", &(i + 1).to_string())]))
+            }
+        }
+    }
+
     /// Nakreslí OSD nad podklad farby `pod` (skúšky, návrh).
     pub fn kresli(&self, v: &Vzhlad, mierka: f32, pod: u32) -> Kreslic {
         let mut k = Kreslic::novy(W, H, mierka, pod);
@@ -754,7 +820,7 @@ impl OsdS3 {
             return None;
         }
         Some(match self.zona {
-            ZonaOsd::Zvuk | ZonaOsd::Titulky => self.obdlznik_zoznamu().y,
+            ZonaOsd::Zvuk | ZonaOsd::Titulky | ZonaOsd::Kapitoly => self.obdlznik_zoznamu().y,
             _ => self.roz.panel.y,
         })
     }
@@ -766,7 +832,7 @@ impl OsdS3 {
         }
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
-        if matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky) {
+        if self.je_zoznam() {
             self.kresli_zoznam(k, v);
             return;
         }
@@ -810,6 +876,12 @@ impl OsdS3 {
         k.obdlznik(bx0, by, bx1 - bx0, hb, hb / 2.0, zmiesaj(t.plocha_vyssia, t.text, 40));
         let xp = bx0 + (bx1 - bx0) * podiel(poloha);
         k.obdlznik(bx0, by, (xp - bx0).max(hb), hb, hb / 2.0, t.text);
+        // začiatky kapitol: medzera v osi (farba panelu)
+        let medzera = r(4.0).max(2.0);
+        for kap in self.kapitoly.iter().filter(|k| k.od_ms > 0 && k.od_ms < self.dlzka_ms) {
+            let x = bx0 + (bx1 - bx0) * podiel(kap.od_ms);
+            k.obdlznik(x - medzera / 2.0, by - 1.0, medzera, hb + 2.0, 0.0, t.okolie);
+        }
         if self.zona == ZonaOsd::Os {
             let xc = bx0 + (bx1 - bx0) * podiel(self.ciel_ms.unwrap_or(poloha));
             k.kruh(xc, by + hb / 2.0, r(14.0), t.text);
@@ -876,7 +948,7 @@ impl OsdS3 {
         let stred =
             suma(&|t| matches!(t, TlacidloOsd::Spat10 | TlacidloOsd::PrehratPauza | TlacidloOsd::Dopredu10))
                 - g;
-        let vpravo = suma(&|t| matches!(t, TlacidloOsd::Zvuk | TlacidloOsd::Titulky));
+        let vpravo = suma(&|t| matches!(t, TlacidloOsd::Zvuk | TlacidloOsd::Titulky | TlacidloOsd::Kapitoly));
         let vlavo_w = if ro.dva_rady { 0.0 } else { suma(&vlavo) };
         // ľavá skupina od ľavého okraja (pri dvoch radoch v hornom), prehrávanie v strede, zvuk a titulky vpravo;
         // stred sa posunie, keby sa prekrýval so skupinami po stranách
@@ -888,7 +960,7 @@ impl OsdS3 {
             .map(|(tl, w, popis)| {
                 let pole = if vlavo(tl) {
                     &mut xl
-                } else if matches!(tl, TlacidloOsd::Zvuk | TlacidloOsd::Titulky) {
+                } else if matches!(tl, TlacidloOsd::Zvuk | TlacidloOsd::Titulky | TlacidloOsd::Kapitoly) {
                     &mut xr
                 } else {
                     &mut xs
@@ -919,6 +991,7 @@ impl OsdS3 {
                 TlacidloOsd::PrehratPauza => Ikona::Pauza,
                 TlacidloOsd::Zvuk => Ikona::ZvukovaStopa,
                 TlacidloOsd::Titulky => Ikona::Titulky,
+                TlacidloOsd::Kapitoly => Ikona::Zoznam,
             };
             match popis {
                 Some(p) => {
@@ -944,19 +1017,29 @@ impl OsdS3 {
     fn kresli_zoznam(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let zvuk = self.zona == ZonaOsd::Zvuk;
-        let polozky: Vec<String> = if zvuk {
-            (0..self.zvuk.len()).map(|i| self.text_zvuku(j, i)).collect()
-        } else {
-            (0..=self.titulky.len()).map(|i| self.text_titulkov(j, i)).collect()
+        let polozky: Vec<String> = match self.zona {
+            ZonaOsd::Zvuk => (0..self.zvuk.len()).map(|i| self.text_zvuku(j, i)).collect(),
+            ZonaOsd::Kapitoly => (0..self.kapitoly.len()).map(|i| self.text_kapitoly(j, i)).collect(),
+            _ => (0..=self.titulky.len()).map(|i| self.text_titulkov(j, i)).collect(),
         };
-        let vybrany = if zvuk { self.zvuk_vybrany } else { Some(self.titulky_vybrane) };
+        let vybrany = match self.zona {
+            ZonaOsd::Zvuk => self.zvuk_vybrany,
+            ZonaOsd::Kapitoly => self.aktualna_kapitola(),
+            _ => Some(self.titulky_vybrane),
+        };
         let o = self.obdlznik_zoznamu();
         let (x, y, w, h) = (o.x, o.y, o.w, o.h);
         let p = r(24.0);
         let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
         k.obdlznik_a(x, y, w, h, R_VELKE, t.okolie, krytie_panelu(t));
-        let nadpis = texty::text(j, if zvuk { "s3.osd.zvuk" } else { "s3.osd.titulky" });
+        let nadpis = texty::text(
+            j,
+            match self.zona {
+                ZonaOsd::Zvuk => "s3.osd.zvuk",
+                ZonaOsd::Kapitoly => "s3.osd.kapitoly",
+                _ => "s3.osd.titulky",
+            },
+        );
         let zn = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
         k.text(&skrat(k, nadpis, w - 2.0 * p, st.nadpis), x + p, zn, st.nadpis, t.text);
         let hore = zn - orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0);
