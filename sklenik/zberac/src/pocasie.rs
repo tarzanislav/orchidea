@@ -14,7 +14,8 @@
 //! ```text
 //! obec=Trnava sirka=48.4 dlzka=17.6
 //! ```
-//! Odpoveď služby (JSON, RFC 8259) rozoberá vlastný malý rozbor nižšie – len to, čo treba.
+//! Adresa otázky, rozbor odpovede (vlastný malý rozbor JSON, RFC 8259) a časy otázok sú spoločné s domovskou
+//! obrazovkou TV (A14, 4. 12. 2026) v [`sklenik_korene::pocasie`]; tu ostáva miesto, riadok `_pocasie` a sieť.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
@@ -24,20 +25,9 @@ use std::time::Duration;
 pub const POLOHA: &str = "_poloha.txt";
 /// Priečinok s riadkami počasia (deň = súbor).
 pub const PRIECINOK: &str = "_pocasie";
-/// Kedy sa server pýta (miestny čas): ráno, naobed, poobede, večer, v noci (vlastník 30. 11. 2026 10:52).
-pub const CASY: [(u32, u32); 5] = [(6, 0), (12, 0), (15, 0), (18, 0), (22, 0)];
-/// Po chybe ďalší pokus o 30 min (kým nepríde ďalší čas z [`CASY`]).
-const PO_CHYBE: Duration = Duration::from_secs(30 * 60);
-
-/// Posledný čas z [`CASY`], ktorý už nastal (`dni` od 1970, index); pred 6:00 posledný čas včerajška.
-pub fn posledny_cas(dni: i64, h: u32, mi: u32) -> (i64, usize) {
-    match CASY.iter().rposition(|&c| c <= (h, mi)) {
-        Some(i) => (dni, i),
-        None => (dni - 1, CASY.len() - 1),
-    }
-}
-/// Zdroj údajov – uvádza sa pri zobrazení (licencia CC BY 4.0).
-pub const ZDROJ: &str = "Open-Meteo.com (CC BY 4.0)";
+pub use sklenik_korene::pocasie::{Den, Teraz, ZDROJ, posledny_cas};
+/// Po chybe ďalší pokus o 30 min (kým nepríde ďalší čas z [`sklenik_korene::pocasie::CASY`]).
+const PO_CHYBE: Duration = Duration::from_secs(sklenik_korene::pocasie::PO_CHYBE_S as u64);
 
 /// Obec a súradnice zaokrúhlené na 0,1°.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +44,7 @@ pub fn poloha(text: &str) -> Option<Poloha> {
         let obec = r.strip_prefix("obec=")?;
         let (obec, zvysok) = obec.split_once(" sirka=")?;
         let (sirka, dlzka) = zvysok.split_once(" dlzka=")?;
-        let zaokruhli = |x: f64| (x * 10.0).round() / 10.0;
+        let zaokruhli = sklenik_korene::pocasie::zaokruhli;
         let (sirka, dlzka) = (sirka.trim().parse::<f64>().ok()?, dlzka.trim().parse::<f64>().ok()?);
         ((-90.0..=90.0).contains(&sirka) && (-180.0..=180.0).contains(&dlzka) && !obec.trim().is_empty())
             .then(|| Poloha {
@@ -67,235 +57,37 @@ pub fn poloha(text: &str) -> Option<Poloha> {
 
 /// Adresa otázky na Open-Meteo: teraz a 4 dni (dnes + 3), časové pásmo Bratislavy.
 pub fn adresa(p: &Poloha) -> String {
-    format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.1}&longitude={:.1}\
-         &current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,sunrise,sunset\
-         &timezone=Europe%2FBratislava&forecast_days=4",
-        p.sirka, p.dlzka
-    )
-}
-
-// ---------------------------------------------------------------- rozbor JSON (RFC 8259) – len pre odpoveď
-
-#[derive(Debug, Clone, PartialEq)]
-enum Json {
-    Nic,
-    Bool(bool),
-    Cislo(f64),
-    Text(String),
-    Pole(Vec<Json>),
-    Objekt(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn kluc(&self, k: &str) -> Option<&Json> {
-        match self {
-            Json::Objekt(v) => v.iter().find(|(m, _)| m == k).map(|(_, h)| h),
-            _ => None,
-        }
-    }
-    fn cislo(&self) -> Option<f64> {
-        if let Json::Cislo(x) = self { Some(*x) } else { None }
-    }
-    fn text(&self) -> Option<&str> {
-        if let Json::Text(t) = self { Some(t) } else { None }
-    }
-    fn pole(&self) -> &[Json] {
-        if let Json::Pole(v) = self { v } else { &[] }
-    }
-}
-
-struct Rozbor<'a> {
-    b: &'a [u8],
-    i: usize,
-    hlbka: usize,
-}
-
-impl Rozbor<'_> {
-    fn medzery(&mut self) {
-        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
-            self.i += 1;
-        }
-    }
-    fn hodnota(&mut self) -> Option<Json> {
-        self.medzery();
-        self.hlbka += 1;
-        if self.hlbka > 20 {
-            return None;
-        }
-        let v = match *self.b.get(self.i)? {
-            b'{' => {
-                self.i += 1;
-                let mut v = Vec::new();
-                self.medzery();
-                if self.b.get(self.i) == Some(&b'}') {
-                    self.i += 1;
-                } else {
-                    loop {
-                        self.medzery();
-                        let Json::Text(k) = self.hodnota()? else { return None };
-                        self.medzery();
-                        (self.b.get(self.i) == Some(&b':')).then_some(())?;
-                        self.i += 1;
-                        v.push((k, self.hodnota()?));
-                        self.medzery();
-                        match self.b.get(self.i)? {
-                            b',' => self.i += 1,
-                            b'}' => {
-                                self.i += 1;
-                                break;
-                            }
-                            _ => return None,
-                        }
-                    }
-                }
-                Json::Objekt(v)
-            }
-            b'[' => {
-                self.i += 1;
-                let mut v = Vec::new();
-                self.medzery();
-                if self.b.get(self.i) == Some(&b']') {
-                    self.i += 1;
-                } else {
-                    loop {
-                        v.push(self.hodnota()?);
-                        self.medzery();
-                        match self.b.get(self.i)? {
-                            b',' => self.i += 1,
-                            b']' => {
-                                self.i += 1;
-                                break;
-                            }
-                            _ => return None,
-                        }
-                    }
-                }
-                Json::Pole(v)
-            }
-            b'"' => Json::Text(self.retazec()?),
-            b't' if self.b[self.i..].starts_with(b"true") => {
-                self.i += 4;
-                Json::Bool(true)
-            }
-            b'f' if self.b[self.i..].starts_with(b"false") => {
-                self.i += 5;
-                Json::Bool(false)
-            }
-            b'n' if self.b[self.i..].starts_with(b"null") => {
-                self.i += 4;
-                Json::Nic
-            }
-            _ => {
-                let od = self.i;
-                while self.i < self.b.len()
-                    && matches!(self.b[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-                {
-                    self.i += 1;
-                }
-                Json::Cislo(std::str::from_utf8(&self.b[od..self.i]).ok()?.parse().ok()?)
-            }
-        };
-        self.hlbka -= 1;
-        Some(v)
-    }
-    fn retazec(&mut self) -> Option<String> {
-        self.i += 1;
-        let mut t: Vec<u16> = Vec::new();
-        let mut s = String::new();
-        loop {
-            let c = *self.b.get(self.i)?;
-            self.i += 1;
-            match c {
-                b'"' => break,
-                b'\\' => {
-                    let e = *self.b.get(self.i)?;
-                    self.i += 1;
-                    match e {
-                        b'"' | b'\\' | b'/' => s.push(e as char),
-                        b'b' => s.push('\u{8}'),
-                        b'f' => s.push('\u{c}'),
-                        b'n' => s.push('\n'),
-                        b'r' => s.push('\r'),
-                        b't' => s.push('\t'),
-                        b'u' => {
-                            let h = std::str::from_utf8(self.b.get(self.i..self.i + 4)?).ok()?;
-                            self.i += 4;
-                            t.push(u16::from_str_radix(h, 16).ok()?);
-                            // náhradné dvojice UTF-16 (RFC 8259, 7): horná polovica čaká na dolnú
-                            if !(0xD800..0xDC00).contains(&t[t.len() - 1]) || t.len() == 2 {
-                                s.push_str(&String::from_utf16_lossy(&t));
-                                t.clear();
-                            }
-                            continue;
-                        }
-                        _ => return None,
-                    }
-                }
-                _ => {
-                    // bajty UTF-8 sa skladajú späť nižšie (vstup je platné UTF-8)
-                    let od = self.i - 1;
-                    let mut do_ = self.i;
-                    while do_ < self.b.len() && self.b[do_] & 0xC0 == 0x80 {
-                        do_ += 1;
-                    }
-                    s.push_str(std::str::from_utf8(&self.b[od..do_]).ok()?);
-                    self.i = do_;
-                }
-            }
-        }
-        Some(s)
-    }
-}
-
-fn json(text: &str) -> Option<Json> {
-    let mut r = Rozbor { b: text.as_bytes(), i: 0, hlbka: 0 };
-    let v = r.hodnota()?;
-    r.medzery();
-    (r.i == r.b.len()).then_some(v)
+    sklenik_korene::pocasie::adresa(p.sirka, p.dlzka)
 }
 
 // ---------------------------------------------------------------- riadok počasia
 
 /// Odpoveď Open-Meteo → riadok `_pocasie` (bez času na začiatku).
 pub fn riadok_z_odpovede(text: &str) -> Result<String, String> {
-    let j = json(text).ok_or("odpoveď nie je platný JSON")?;
-    if let Some(Json::Bool(true)) = j.kluc("error") {
-        return Err(format!("Open-Meteo: {}", j.kluc("reason").and_then(Json::text).unwrap_or("chyba")));
-    }
-    let c = j.kluc("current").ok_or("v odpovedi chýba „current“")?;
-    let n = |o: &Json, k: &str| o.kluc(k).and_then(Json::cislo);
+    let o = sklenik_korene::pocasie::rozober_odpoved(text)?;
+    let t = &o.teraz;
     let mut r = String::from("teraz");
-    for (k, meno) in [
-        ("temperature_2m", "teplota"),
-        ("relative_humidity_2m", "vlhkost"),
-        ("weather_code", "kod"),
-        ("wind_speed_10m", "vietor_kmh"),
+    for (x, meno) in [
+        (t.teplota, "teplota"),
+        (t.vlhkost, "vlhkost"),
+        (t.kod.map(f64::from), "kod"),
+        (t.vietor_kmh, "vietor_kmh"),
     ] {
-        if let Some(x) = n(c, k) {
+        if let Some(x) = x {
             r += &format!(" {meno}={}", cislo(x));
         }
     }
-    let d = j.kluc("daily").ok_or("v odpovedi chýba „daily“")?;
-    let dni = d.kluc("time").map(Json::pole).unwrap_or(&[]);
-    let stlpec = |k: &str, i: usize| d.kluc(k).and_then(|p| p.pole().get(i));
-    for (i, den) in dni.iter().enumerate().take(7) {
-        let Some(den) = den.text() else { continue };
-        r += &format!(" | den={den}");
-        for (k, meno) in [
-            ("weather_code", "kod"),
-            ("temperature_2m_max", "max"),
-            ("temperature_2m_min", "min"),
-            ("precipitation_sum", "zrazky_mm"),
-        ] {
-            if let Some(x) = stlpec(k, i).and_then(Json::cislo) {
+    for d in o.dni.iter().take(7) {
+        r += &format!(" | den={}", d.datum);
+        for (x, meno) in
+            [(d.kod.map(f64::from), "kod"), (d.max, "max"), (d.min, "min"), (d.zrazky_mm, "zrazky_mm")]
+        {
+            if let Some(x) = x {
                 r += &format!(" {meno}={}", cislo(x));
             }
         }
-        for (k, meno) in [("sunrise", "vychod"), ("sunset", "zapad")] {
-            // „2026-11-30T07:21“ → „07:21“
-            if let Some(t) = stlpec(k, i).and_then(Json::text).and_then(|t| t.split_once('T')).map(|x| x.1) {
+        for (t, meno) in [(&d.vychod, "vychod"), (&d.zapad, "zapad")] {
+            if !t.is_empty() {
                 r += &format!(" {meno}={t}");
             }
         }
@@ -306,28 +98,6 @@ pub fn riadok_z_odpovede(text: &str) -> Result<String, String> {
 fn cislo(x: f64) -> String {
     let t = format!("{x:.1}");
     t.strip_suffix(".0").map_or(t.clone(), str::to_string)
-}
-
-/// Počasie teraz.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Teraz {
-    pub teplota: Option<f64>,
-    pub vlhkost: Option<f64>,
-    pub kod: Option<u8>,
-    pub vietor_kmh: Option<f64>,
-}
-
-/// Jeden deň predpovede.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Den {
-    /// „2026-11-30“
-    pub datum: String,
-    pub kod: Option<u8>,
-    pub max: Option<f64>,
-    pub min: Option<f64>,
-    pub zrazky_mm: Option<f64>,
-    pub vychod: String,
-    pub zapad: String,
 }
 
 /// Posledné počasie: čas stiahnutia („10:45“), teraz a dni.
@@ -446,8 +216,9 @@ fn stiahni(p: &Poloha) -> Result<String, String> {
     riadok_z_odpovede(&String::from_utf8_lossy(&b))
 }
 
-/// Server zberača: počasie pre `_poloha.txt` → `_pocasie/RRRR-MM-DD.txt` v časoch [`CASY`] (a hneď po štarte, ak
-/// posledný čas ešte nemá údaje). Bez polohy nič neposiela. Chyba sa zapíše do denníka len pri zmene.
+/// Server zberača: počasie pre `_poloha.txt` → `_pocasie/RRRR-MM-DD.txt` v časoch
+/// [`sklenik_korene::pocasie::CASY`] (a hneď po štarte, ak posledný čas ešte nemá údaje). Bez polohy nič neposiela.
+/// Chyba sa zapíše do denníka len pri zmene.
 pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) {
     let _ = std::thread::Builder::new().name("pocasie".into()).spawn(move || {
         let mut posledna_chyba = String::new();
@@ -537,22 +308,13 @@ mod skusky {
 
     #[test]
     fn chyba_sluzby_a_zly_json() {
+        // rozbor JSON a hĺbku vnorenia skúša spoločný modul (sklenik_korene::pocasie)
         assert_eq!(
             riadok_z_odpovede(r#"{"error":true,"reason":"Latitude must be in range"}"#).unwrap_err(),
             "Open-Meteo: Latitude must be in range"
         );
         assert!(riadok_z_odpovede("{\"current\":").is_err());
-        assert!(json("[1,2,]").is_none());
-        assert_eq!(json(r#""Čierny 😀""#), Some(Json::Text("Čierny 😀".into())));
-        assert_eq!(json(r#"{"a":[true,false,null,-1.5e2]}"#).unwrap().kluc("a").unwrap().pole().len(), 4);
-        // hlboké vnorenie sa odmietne (ochrana zásobníka); WebAssembly v CI má malý zásobník a ladiaci preklad
-        // veľké rámce – tam sa skúša len plytšie (CI 46400453564)
-        let vnorene = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
-        assert!(json(&vnorene(8)).is_some());
-        if !cfg!(target_family = "wasm") {
-            assert!(json(&vnorene(25)).is_none());
-            assert!(json(&"[".repeat(100)).is_none());
-        }
+        assert!(riadok_z_odpovede("[1,2,]").is_err());
     }
 
     #[test]

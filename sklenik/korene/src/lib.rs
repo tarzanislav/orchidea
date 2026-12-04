@@ -20,6 +20,8 @@ pub mod kontrola_fat;
 pub mod oddiel;
 /// Úplná kontrola FAT podľa stromu priečinkov a opatrná oprava (krok 2, 2. 12. 2026).
 pub mod oprava_fat;
+/// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
+pub mod pocasie;
 mod pole;
 pub mod zber;
 

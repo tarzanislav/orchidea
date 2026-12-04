@@ -285,6 +285,14 @@ impl OddielKarty {
 
 impl MiestoS3 for OddielKarty {
     fn otvor(&self) -> io::Result<Otvorene> {
+        self.otvor_priecinok(PRIECINOK_NA_NOSICI)
+    }
+}
+
+impl OddielKarty {
+    /// Priečinok `meno` na oddiele karty: oddiel, na ktorom už je, inak prvý pripojiteľný (R420). `S3/` pre S3;
+    /// A14 (4. 12. 2026): `DOMOV/` pre miesto počasia Domova – ten istý spôsob uloženia (`pocasie_domova.rs`).
+    pub fn otvor_priecinok(&self, meno: &str) -> io::Result<Otvorene> {
         // kontrola karty môže práve mazať značku nečistého odpojenia (≈ 1 s) – rovnaký zámok ako hybrid (R420)
         let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
@@ -293,7 +301,7 @@ impl MiestoS3 for OddielKarty {
         for o in &self.oddiely {
             match Self::pripoj(o) {
                 Ok(()) => {
-                    let ma = Path::new(BOD_PRIPOJENIA).join(PRIECINOK_NA_NOSICI).is_dir();
+                    let ma = Path::new(BOD_PRIPOJENIA).join(meno).is_dir();
                     let _ = sys::odpoj(BOD_PRIPOJENIA);
                     if ma {
                         prvy_pripojitelny = Some(o.clone());
@@ -306,7 +314,7 @@ impl MiestoS3 for OddielKarty {
         }
         let Some(o) = prvy_pripojitelny else { return Err(chyba) };
         Self::pripoj(&o)?;
-        let p = Path::new(BOD_PRIPOJENIA).join(PRIECINOK_NA_NOSICI);
+        let p = Path::new(BOD_PRIPOJENIA).join(meno);
         if let Err(e) = fs::DirBuilder::new().mode(0o700).create(&p)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
