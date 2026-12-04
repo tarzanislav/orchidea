@@ -6,7 +6,9 @@
 use lyra_s3::typy::{Plan, rozober_plan};
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
-use orchidea_tv::s3::{OsdS3, PrikazOsd, TlacidloOsd, UdalostOsd, ZonaOsd};
+use orchidea_tv::s3::{
+    OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
+};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
@@ -510,4 +512,74 @@ fn dva_rady_pri_velkom_pisme() {
     stav(&mut o, 200_000, false);
     k(&mut o, Kluc::Hore);
     assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+}
+
+/// Údaje, ako ich zostaví proces prehrávača z úlohy (bez plánu servera) – rovnaké ako z plánu.
+fn udaje_bez_planu() -> UdajeOsd {
+    let stopa = |prud: u32, kodek: &str, kanaly: u32, jazyk: &str| StopaZvukuOsd {
+        prud: Some(prud),
+        kodek: Some(kodek.into()),
+        kanaly: Some(kanaly),
+        jazyk: Some(jazyk.into()),
+        ..Default::default()
+    };
+    let titulky = |id: &str, jazyk: &str| StopaTitulkovOsd {
+        id: id.into(),
+        jazyk: Some(jazyk.into()),
+        ..Default::default()
+    };
+    UdajeOsd {
+        nazov: "Hory nad mestom".into(),
+        podnazov: Some("S2 · D3 · Prvý sneh".into()),
+        dlzka_ms: 2_820_000,
+        poloha_ms: 0,
+        useky: plan().useky,
+        dalsi_diel: true,
+        zvuk: vec![
+            StopaZvukuOsd { nazov: Some(String::new()), ..stopa(1, "eac3", 6, "eng") },
+            stopa(2, "ac3", 2, "ces"),
+            StopaZvukuOsd {
+                nazov: Some("Režisérsky komentár s hosťami z celého štábu".into()),
+                komentar: true,
+                ..stopa(4, "aac", 2, "eng")
+            },
+        ],
+        zvuk_vybrany: Some(0),
+        titulky: vec![
+            titulky("emb_1_3", "slk"),
+            StopaTitulkovOsd { sdh: true, ..titulky("emb_1_4", "eng") },
+            StopaTitulkovOsd { vynutene: true, ..titulky("ext_9", "ces") },
+        ],
+        titulky_vybrane: Some(0),
+    }
+}
+
+#[test]
+fn osd_bez_planu_rovnake_ako_z_planu() {
+    let z_planu = UdajeOsd::z_planu("Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &plan());
+    let mut ocakavane = udaje_bez_planu();
+    ocakavane.zvuk[0].nazov = None;
+    assert_eq!(z_planu, ocakavane, "nehrateľná stopa vynechaná, vybrané podľa plánu");
+    // prázdne meno stopy (Some("")) sa v OSD správa ako žiadne – obraz nižšie je rovnaký
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut a = osd(StupnicaTv::REFERENCNA);
+    let mut b = OsdS3::z_udajov(StupnicaTv::REFERENCNA, udaje_bez_planu());
+    for kl in [Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok, Kluc::Dole] {
+        assert_eq!(k(&mut a, kl), k(&mut b, kl));
+        assert_eq!(a.zameranie(), b.zameranie());
+        assert!(a.kresli(&v, 1.0, 0).p.body == b.kresli(&v, 1.0, 0).p.body, "rovnaký obraz po {kl:?}");
+    }
+    assert_eq!(k(&mut a, Kluc::Ok), Some(PrikazOsd::Zvuk(Some(2))));
+    assert_eq!(k(&mut b, Kluc::Ok), Some(PrikazOsd::Zvuk(Some(2))));
+    // index mimo zoznamu sa ignoruje (nič nie je vybrané, titulky vypnuté)
+    let mut zle = udaje_bez_planu();
+    zle.zvuk_vybrany = Some(7);
+    zle.titulky_vybrane = Some(9);
+    let mut o = OsdS3::z_udajov(StupnicaTv::REFERENCNA, zle);
+    k(&mut o, Kluc::Dole);
+    while o.zameranie().1 != TlacidloOsd::Titulky {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Titulky(None)), "otvorí sa na Vypnuté");
 }

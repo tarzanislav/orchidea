@@ -94,23 +94,97 @@ pub enum ZonaOsd {
     Titulky,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct StopaZvuku {
-    prud: Option<u32>,
-    nazov: Option<String>,
-    jazyk: Option<String>,
-    kodek: Option<String>,
-    kanaly: Option<u32>,
-    komentar: bool,
+/// Zvuková stopa v ponuke OSD (len hrateľné).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StopaZvukuOsd {
+    /// index prúdu pre nový plán (`PlanZiadost::zvukovy_prud`)
+    pub prud: Option<u32>,
+    /// meno stopy zo servera (prázdne = žiadne)
+    pub nazov: Option<String>,
+    /// jazyk ISO 639 (`slk`, `en` …)
+    pub jazyk: Option<String>,
+    pub kodek: Option<String>,
+    pub kanaly: Option<u32>,
+    pub komentar: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct StopaTitulkov {
-    id: String,
-    nazov: Option<String>,
-    jazyk: Option<String>,
-    sdh: bool,
-    vynutene: bool,
+/// Titulky v ponuke OSD.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StopaTitulkovOsd {
+    /// identifikátor pre nový plán (`PlanZiadost::titulky`)
+    pub id: String,
+    pub nazov: Option<String>,
+    pub jazyk: Option<String>,
+    pub sdh: bool,
+    pub vynutene: bool,
+}
+
+/// Všetko, čo OSD potrebuje – bez plánu servera, aby ho mohol zostaviť aj samostatný proces prehrávača z úlohy.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UdajeOsd {
+    /// názov filmu či seriálu
+    pub nazov: String,
+    /// napr. „S2 · D3 · Prvý sneh“
+    pub podnazov: Option<String>,
+    pub dlzka_ms: u64,
+    /// poloha na začiatku (pokračovanie)
+    pub poloha_ms: u64,
+    /// úseky plánu (úvod, zhrnutie …) – Preskočiť
+    pub useky: Vec<Usek>,
+    pub dalsi_diel: bool,
+    pub zvuk: Vec<StopaZvukuOsd>,
+    /// index v `zvuk`
+    pub zvuk_vybrany: Option<usize>,
+    pub titulky: Vec<StopaTitulkovOsd>,
+    /// index v `titulky`; `None` = vypnuté
+    pub titulky_vybrane: Option<usize>,
+}
+
+impl UdajeOsd {
+    /// Údaje z plánu servera: nehrateľné zvukové stopy sa vynechajú, prázdne mená sa zahodia.
+    pub fn z_planu(nazov: String, podnazov: Option<String>, plan: &Plan) -> UdajeOsd {
+        let zvuk: Vec<StopaZvukuOsd> = plan
+            .moznosti_zvuku
+            .iter()
+            .filter(|m| m.hratelnost != Hratelnost::Nie)
+            .map(|m| StopaZvukuOsd {
+                prud: m.prud,
+                nazov: m.nazov.clone(),
+                jazyk: m.jazyk.clone(),
+                kodek: m.kodek.clone(),
+                kanaly: m.kanaly,
+                komentar: m.komentar,
+            })
+            .collect();
+        let vybrany_prud = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
+        let zvuk_vybrany = zvuk.iter().position(|z| z.prud.is_some() && z.prud == vybrany_prud);
+        UdajeOsd {
+            nazov,
+            podnazov,
+            dlzka_ms: plan.dlzka_ms.unwrap_or(0),
+            poloha_ms: plan.pokracovat_ms.unwrap_or(0),
+            useky: plan.useky.clone(),
+            dalsi_diel: plan.dalsia_polozka.is_some(),
+            zvuk,
+            zvuk_vybrany,
+            titulky: plan
+                .titulky
+                .iter()
+                .map(|t| StopaTitulkovOsd {
+                    id: t.id.clone(),
+                    nazov: t.nazov.clone(),
+                    jazyk: t.jazyk.clone(),
+                    sdh: t.sdh,
+                    vynutene: t.vynutene,
+                })
+                .collect(),
+            titulky_vybrane: plan.titulky.iter().position(|t| t.vybrane),
+        }
+    }
+}
+
+fn neprazdne(t: Option<String>) -> Option<String> {
+    t.filter(|n| !n.trim().is_empty())
 }
 
 /// Rozloženie panelu (body).
@@ -140,9 +214,9 @@ pub struct OsdS3 {
     roz: Rozlozenie,
     nazov: String,
     podnazov: Option<String>,
-    zvuk: Vec<StopaZvuku>,
+    zvuk: Vec<StopaZvukuOsd>,
     zvuk_vybrany: Option<usize>,
-    titulky: Vec<StopaTitulkov>,
+    titulky: Vec<StopaTitulkovOsd>,
     /// index v zozname titulkov (0 = vypnuté, i + 1 = titulky i)
     titulky_vybrane: usize,
     useky: Vec<Usek>,
@@ -209,33 +283,17 @@ fn kanaly_text(n: u32) -> String {
 impl OsdS3 {
     /// Nové OSD (skryté) pre plán servera; `nazov` a `podnazov` (napr. „S2 · D3 · Prvý sneh“) dodá hostiteľ.
     pub fn nove(st: StupnicaTv, nazov: String, podnazov: Option<String>, plan: &Plan) -> OsdS3 {
-        let zvuk: Vec<StopaZvuku> = plan
-            .moznosti_zvuku
-            .iter()
-            .filter(|m| m.hratelnost != Hratelnost::Nie)
-            .map(|m| StopaZvuku {
-                prud: m.prud,
-                nazov: m.nazov.clone().filter(|n| !n.trim().is_empty()),
-                jazyk: m.jazyk.clone(),
-                kodek: m.kodek.clone(),
-                kanaly: m.kanaly,
-                komentar: m.komentar,
-            })
-            .collect();
-        let vybrany_prud = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
-        let zvuk_vybrany = zvuk.iter().position(|z| z.prud.is_some() && z.prud == vybrany_prud);
-        let titulky: Vec<StopaTitulkov> = plan
-            .titulky
-            .iter()
-            .map(|t| StopaTitulkov {
-                id: t.id.clone(),
-                nazov: t.nazov.clone().filter(|n| !n.trim().is_empty()),
-                jazyk: t.jazyk.clone(),
-                sdh: t.sdh,
-                vynutene: t.vynutene,
-            })
-            .collect();
-        let titulky_vybrane = plan.titulky.iter().position(|t| t.vybrane).map_or(0, |i| i + 1);
+        Self::z_udajov(st, UdajeOsd::z_planu(nazov, podnazov, plan))
+    }
+
+    /// Nové OSD (skryté) z údajov – pre proces prehrávača, ktorý plán servera nemá.
+    pub fn z_udajov(st: StupnicaTv, u: UdajeOsd) -> OsdS3 {
+        let zvuk: Vec<StopaZvukuOsd> =
+            u.zvuk.into_iter().map(|z| StopaZvukuOsd { nazov: neprazdne(z.nazov), ..z }).collect();
+        let zvuk_vybrany = u.zvuk_vybrany.filter(|&i| i < zvuk.len());
+        let titulky: Vec<StopaTitulkovOsd> =
+            u.titulky.into_iter().map(|t| StopaTitulkovOsd { nazov: neprazdne(t.nazov), ..t }).collect();
+        let titulky_vybrane = u.titulky_vybrane.filter(|&i| i < titulky.len()).map_or(0, |i| i + 1);
         let mut o = OsdS3 {
             stupnica: st,
             roz: Rozlozenie {
@@ -251,16 +309,16 @@ impl OsdS3 {
                 dva_rady: false,
                 rad_a_y: 0.0,
             },
-            nazov,
-            podnazov,
+            nazov: u.nazov,
+            podnazov: u.podnazov,
             zvuk,
             zvuk_vybrany,
             titulky,
             titulky_vybrane,
-            useky: plan.useky.clone(),
-            dalsi: plan.dalsia_polozka.is_some(),
-            poloha_ms: plan.pokracovat_ms.unwrap_or(0),
-            dlzka_ms: plan.dlzka_ms.unwrap_or(0),
+            useky: u.useky,
+            dalsi: u.dalsi_diel,
+            poloha_ms: u.poloha_ms,
+            dlzka_ms: u.dlzka_ms,
             pauza: false,
             viditelne: false,
             zona: ZonaOsd::Tlacidla,
