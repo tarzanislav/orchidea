@@ -4479,6 +4479,7 @@ mod skusky {
             "nvme0n1",
             "uinput",
             "cec0",
+            "cec1",
             "mem",
             "kmsg",
             "tty1",

@@ -749,7 +749,12 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
         // časovača (prebudí ho tlačidlo alebo správca systému)
         let prijate = if obraz == StavObrazu::Zapnuty {
-            vstup.recv_timeout(do_dalsej_minuty(teraz_unix_ms()))
+            // R440: čakajúce hľadanie S3 (pauza v písaní) skráti spánok
+            let mut cakaj = do_dalsej_minuty(teraz_unix_ms());
+            if let Some(t) = s3.as_ref().and_then(|r| r.najblizsi_termin()) {
+                cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
+            }
+            vstup.recv_timeout(cakaj)
         } else {
             vstup.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
@@ -763,7 +768,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
             Ok(Vstup::Klaves(kod)) => match s3.as_mut() {
-                Some(r) if r.pise_adresu() => {
+                Some(r) if r.pise_text() => {
                     if let Some(k) = znaky.klaves(kod) {
                         let krok = r.kluc(k);
                         vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
@@ -776,12 +781,20 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 },
             },
             // R436: číslica ovládača pri písaní adresy – ako v SMS
-            Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if s3.as_ref().is_some_and(|r| r.pise_adresu()) => {
+            Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if s3.as_ref().is_some_and(|r| r.pise_text()) => {
                 for k in znaky.cislica(c, std::time::Instant::now()) {
                     if let Some(r) = s3.as_mut() {
                         let krok = r.kluc(k);
                         vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                     }
+                }
+                continue;
+            }
+            // R440: mimo písania číslica v zoznamoch S3 (skok na písmeno ako na klávesnici telefónu)
+            Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if s3.is_some() => {
+                if let Some(r) = s3.as_mut() {
+                    let krok = r.kluc(orchidea_tv::Kluc::Cislica(c));
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                 }
                 continue;
             }
@@ -987,8 +1000,13 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             Ok(Vstup::Koniec) => return Ok(()),
             // premenený vyššie
             Ok(Vstup::Klaves(_)) => {}
-            // minúta – vybaví sa na začiatku slučky
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // minúta – vybaví sa na začiatku slučky; R440: termín relácie S3 (hľadanie po pauze v písaní)
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(r) = s3.as_mut() {
+                    let krok = r.termin(std::time::Instant::now());
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                }
+            }
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
