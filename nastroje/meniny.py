@@ -380,6 +380,18 @@ def nazov_dna(wiki, m, d):
     return f"{d}. {MESIACE[wiki][m - 1]}"
 
 
+def vypis_ukazku(meno, text, najviac=40):
+    """Do záznamu behu (stderr): nadpisy a riadky okolo slov o menách a sviatkoch – na úpravu rozboru."""
+    riadky = text.splitlines()
+    vyber = set()
+    for i, r in enumerate(riadky):
+        if r.startswith("==") or re.search(r"menin|meniny|sviat|sv[áa]tek|jmenin", r, re.I):
+            vyber.update(range(max(0, i - 1), min(len(riadky), i + 4)))
+    print(f"--- ukážka {meno} ({len(riadky)} riadkov)", file=sys.stderr)
+    for i in sorted(vyber)[:najviac]:
+        print(f"{i:5} {riadky[i][:160]}", file=sys.stderr)
+
+
 def kalendar_z_clankov_dni(wiki):
     """Z článkov dní wiki: ({krajina: {(m, d): (mená, sviatky)}}, {(m, d): úseky}, popis zdroja, najvyššia revízia)."""
     nazvy = {nazov_dna(wiki, m, d): (m, d) for m, d in VSETKY_DNI}
@@ -409,6 +421,12 @@ def kalendar_z_clankov_dni(wiki):
             mena, sviatky = den_z_usekov(useky, k, rozbalene)
             if mena or sviatky:
                 vysledok[k][(m, d)] = (mena, sviatky)
+    # A16 (4. 12. 2026): ukážka riadkov s menami z dvoch dní do záznamu behu – pri neúspechu treba vidieť zápis wiki
+    if len(vysledok["CZ" if wiki == "cs" else "SK"]) < 366:
+        for m, d in ((3, 15), (8, 5), (9, 13), (11, 4)):
+            nazov = nazov_dna(wiki, m, d)
+            if nazov in st:
+                vypis_ukazku(f"{wiki}:{nazov}", st[nazov][0])
     prvy, posledny = nazov_dna(wiki, 1, 1), nazov_dna(wiki, 12, 31)
     popis = f"{wiki}.wikipedia.org – články dní roka „{prvy}“ … „{posledny}“"
     return vysledok, surove, popis, najvyssia
@@ -648,6 +666,8 @@ def zaloha(krajina, volba, diagnostika):
         text, revizia, titul = st[nazov]
         kal = rozober_zoznam(text)
         diagnostika.append(f"{krajina}: zoznam {wiki}:{titul} – rozpoznaných dní {len(kal)}")
+        if len(kal) < 360:
+            vypis_ukazku(f"{wiki}:{titul}", text, najviac=60)
         if len(kal) >= 360:
             return kal, f"{wiki}.wikipedia.org – stránka „{titul}“", revizia
     for wiki, dotaz in ([("cs", "jmeniny kalendář"), ("en", "name days Czech")] if krajina == "CZ"
