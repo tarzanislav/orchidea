@@ -624,6 +624,46 @@ jobs:
           $obsah = Get-Content "$($p.DriveLetter):\SKLENIK.TXT" -Raw
           Write-Output $obsah
           if ($obsah -notmatch 'meno=dielna-c-1') { throw "okno: meno zariadenia na karte nesedí" }
+          # ---- A19: skrátený obraz – prvý oddiel je dlhší ako súbor obrazu (voľné klastre sa nezapisujú) ----
+          # oddiel väčší ako disk: poistka (kód 2), nič sa nezapíše
+          & $s skusobny-obraz "$t\a19-velky.img" 200 skrateny; if ($LASTEXITCODE) { throw "A19: skúšobný obraz 200 MB" }
+          & $s zapis "$t\a19-velky.img" $n --potvrdzujem $n --dovol-virtualny
+          if ($LASTEXITCODE -ne 2) { throw "A19: oddiel väčší ako disk nebol odmietnutý (kód $LASTEXITCODE)" }
+          # disk najprv plný náhodných bajtov (starý obsah karty), potom skrátený obraz s oddielom 80 MB (súbor ~3 MB)
+          $smeti = [byte[]]::new(90MB)
+          [System.Random]::new(19).NextBytes($smeti)
+          $smeti[510] = 0
+          [System.IO.File]::WriteAllBytes("$t\smeti.img", $smeti)
+          & $s obnov "$t\smeti.img" $n --potvrdzujem $n --dovol-virtualny
+          if ($LASTEXITCODE) { throw "A19: náhodné bajty na disk" }
+          & $s skusobny-obraz "$t\a19.img" 80 skrateny; if ($LASTEXITCODE) { throw "A19: skúšobný obraz 80 MB" }
+          if ((Get-Item "$t\a19.img").Length -gt 8MB) { throw "A19: obraz nie je skrátený" }
+          & $s zapis "$t\a19.img" $n --potvrdzujem $n --dovol-virtualny meno=a19
+          if ($LASTEXITCODE) { throw "A19: zápis skráteného obrazu zlyhal" }
+          Update-Disk -Number $n
+          Start-Sleep -Seconds 3
+          $p = Get-Partition -DiskNumber $n | Select-Object -First 1
+          if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) {
+            $p | Add-PartitionAccessPath -AssignDriveLetter
+            $p = Get-Partition -DiskNumber $n -PartitionNumber $p.PartitionNumber
+          }
+          $l = $p.DriveLetter
+          if ((Get-Content "${l}:\SKLENIK.TXT" -Raw) -notmatch 'meno=a19') { throw "A19: nastavenie na karte nesedí" }
+          $v = Get-Volume -DriveLetter $l
+          Write-Output "A19: Windows vidí $($v.FileSystem) $($v.Size) B, voľných $($v.SizeRemaining) B"
+          if ($v.FileSystem -ne 'FAT32' -or $v.Size -lt 70MB) { throw "A19: Windows vidí $($v.FileSystem) $($v.Size) B" }
+          # Windows zapisuje do voľnej časti s náhodnými bajtmi: súbor 3 MB a priečinok so 100 súbormi
+          $data = [byte[]]::new(3MB)
+          [System.Random]::new(4).NextBytes($data)
+          [System.IO.File]::WriteAllBytes("${l}:\a19.bin", $data)
+          New-Item -ItemType Directory -Path "${l}:\MERANIA" | Out-Null
+          1..100 | ForEach-Object { Set-Content -LiteralPath "${l}:\MERANIA\m$_.txt" -Value "meranie $_" }
+          if ((Get-ChildItem -LiteralPath "${l}:\MERANIA" -Force).Count -ne 100) { throw "A19: v priečinku sú cudzie záznamy" }
+          if ((Get-FileHash "${l}:\a19.bin").Hash -ne (Get-FileHash -InputStream ([System.IO.MemoryStream]::new($data))).Hash) { throw "A19: súbor nesedí" }
+          $kontrola = chkdsk "${l}:" 2>&1 | Out-String
+          Write-Output $kontrola
+          if ($kontrola -notmatch 'found no problems') { throw "A19: chkdsk našiel chyby (voľná časť oddielu so starým obsahom)" }
+          Write-Output "✅ A19: skrátený obraz zapísaný, Windows číta oddiel 80 MB, zapisuje do voľnej časti so starým obsahom, chkdsk bez chýb; väčší oddiel ako disk odmietnutý"
           # ---- rozšírený režim: napálenie ISO, formátovanie, kontrola karty ----
           $iso = "$t\iso"
           & $s skumaj "$iso\hybrid.iso"; if ($LASTEXITCODE) { throw "rozbor hybridného ISO" }

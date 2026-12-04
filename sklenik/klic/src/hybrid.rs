@@ -47,7 +47,8 @@
 //!   obrazu (kľúč z mena, veľkosti a času – meno sa nikam nepíše), nový balík sa rozbalí sám, odobratý zmizne;
 //!   pred rozbalením sa overí miesto (`Installed-Size`).
 //! - **R420** `HYBRID/` (obraz, dátový obraz, doplnky) sa hľadá najprv na 2.–4. oddiele FAT32 spúšťacieho disku
-//!   (prvý oddiel má 256 MiB), potom na prvom; `HYBRID.TXT` ostáva na prvom oddiele.
+//!   (prvý oddiel má 256 MiB, na nových kartách od A19 1 GiB), potom na prvom; `HYBRID.TXT` ostáva na prvom
+//!   oddiele.
 //! - **R421** `program=doplnok` v `HYBRID.TXT`: program aplikácie z riadka `Exec` súboru `.desktop` súkromného
 //!   doplnku (pri viacerých doplnkoch `doplnok=<časť mena balíka>`) – vlastník cestu programu nemusí poznať.
 //! - **R422** riadky hybridu aj do `HYBRID/zaznam.txt` na nosiči (čas od štartu a UTC) – skúška pri TV býva bez
@@ -3883,7 +3884,7 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
         .ok_or(format!("prvý oddiel FAT spúšťacieho disku {disk} sa nenašiel"))?;
     fs::create_dir_all(NOSIC).map_err(|e| format!("{NOSIC}: {e}"))?;
     // R420: `HYBRID/` najprv na veľkom oddiele FAT32 za prvým (2.–4. oddiel toho istého disku – prvý oddiel má
-    // 256 MiB a obraz s dátovým obrazom sa naň nezmestí), potom na prvom oddiele (R409)
+    // 256 MiB, od A19 1 GiB, a obraz s dátovým obrazom sa naň nezmestí), potom na prvom oddiele (R409)
     let mut hladane = Vec::new();
     let mut najdene = None;
     // kontrola karty môže práve mazať značku nečistého odpojenia na oddiele (≈ 1 s) – počkať

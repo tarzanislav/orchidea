@@ -5,6 +5,7 @@ on:
     paths:
       - "sklenik/**"
       - "nastroje/kontrola_odroid.py"
+      - "nastroje/kontrola_obrazu_karty.py"
       - "nastroje/initramfs.py"
       - "nastroje/kontrola_karty.py"
       - "nastroje/kontrola_obrazovky.py"
@@ -272,24 +273,29 @@ jobs:
           # KLÍČ zapíše FAT32 a záznam MBR do riedkeho obrazu karty (4 GiB a 64 GB); sfdisk, fsck.fat a mtools sú
           # nezávislí rozhodcovia (cudzie programy len v CI), oddiel sa pripojí jadrom behúňa a zapíše sa doň súbor
           sudo apt-get install -y -q mtools > /dev/null
+          # A19: obe generácie prvého oddielu – 256 MiB (karty do 3. 12. 2026, druhý oddiel od sektora 532480) a 1 GiB
+          # (nové karty, druhý oddiel od sektora 2105344); druhý oddiel vždy hneď za prvým, zarovnaný na 4 MiB
+          for g in 524288:532480 2097152:2105344; do
+          prvy=${g%:*} && p2=${g#*:}
           for s in 8388608 124735488; do
             o="$PWD/oddiel-$s.img"
             # R278: test zapíše aj súbory (dlhé mená, diakritika, prázdny súbor, presne klaster) – vzory na porovnanie
             rm -rf "$PWD/vzory" && mkdir "$PWD/vzory"
-            SKLENIK_ODDIEL_VZORY="$PWD/vzory" SKLENIK_ODDIEL_OBRAZ="$o" SKLENIK_ODDIEL_SEKTOROV=$s cargo test --locked --release -p sklenik-korene \
-              -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|^SUBORY|test result"
+            SKLENIK_ODDIEL_PRVY=$prvy SKLENIK_ODDIEL_VZORY="$PWD/vzory" SKLENIK_ODDIEL_OBRAZ="$o" SKLENIK_ODDIEL_SEKTOROV=$s \
+              cargo test --locked --release -p sklenik-korene -- --ignored --nocapture oddiel_merani_obraz | grep -E "^ODDIEL|^SUBORY|test result"
             sfdisk -l "$o" | tail -3
-            sfdisk -d "$o" | grep -q "start=      532480, .*type=c" || { echo "druhý oddiel nie je od 532480"; exit 1; }
-            l=$(sudo losetup -o $((532480 * 512)) -f --show "$o")
+            sfdisk -d "$o" | grep -q "start= *$p2, .*type=c" || { echo "druhý oddiel nie je od $p2"; exit 1; }
+            l=$(sudo losetup -o $((p2 * 512)) -f --show "$o")
             sudo fsck.fat -n "$l"
-            minfo -i "$o@@$((532480 * 512))" :: | grep -E 'disk label="ORCHIDEA   "'
+            minfo -i "$o@@$((p2 * 512))" :: | grep -E 'disk label="ORCHIDEA   "'
             sudo mkdir -p /mnt/r271 && sudo mount -t vfat -o utf8 "$l" /mnt/r271
             for v in "$PWD"/vzory/*; do cmp "$v" "/mnt/r271/$(basename "$v" | sed 's#__#/#g')"; done
             echo skuska | sudo tee /mnt/r271/skuska.txt > /dev/null && sudo umount /mnt/r271
             sudo fsck.fat -n "$l" | tail -1
             sudo losetup -d "$l"
-            echo "- R271: obraz $s sektorov – $(sfdisk -l "$o" | tail -1 | tr -s ' ') · fsck.fat bez chýb" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- R271: prvý oddiel $prvy sektorov, obraz $s sektorov – $(sfdisk -l "$o" | tail -1 | tr -s ' ') · fsck.fat bez chýb" | tee -a "$GITHUB_STEP_SUMMARY"
             rm -f "$o"
+          done
           done
       - name: Kontrola karty, krok 2 – oprava FAT na poškodených obrazoch a na slučke s oddielmi, nezávislý rozhodca fsck.fat
         if: matrix.id == 'v8'
@@ -955,12 +961,15 @@ jobs:
       - name: Obraz karty
         run: |
           mkdir -p obraz
-          mkfs.vfat -F 32 -n SKLENIK -C obraz/boot.img 262144 > /dev/null
+          # A19 (4. 12. 2026): prvý oddiel nových kariet 1 GiB (2 097 152 sektorov; karty zapísané do 3. 12. majú
+          # 256 MiB a nemenia sa) – miesto na aktualizácie R264 a merania. Klaster 4 KiB, geometria 64/32 ako pri
+          # 256 MiB – súborový systém pokryje celý oddiel (BPB_TotSec32 = dĺžka oddielu).
+          mkfs.vfat -F 32 -n SKLENIK -s 8 -g 64/32 -C obraz/boot.img 1048576 > /dev/null
           mcopy -s -i obraz/boot.img boot/* ::
           # oddiel začína na 4 MiB – miesto pred ním zostane voľné (zavádzače iných dosiek, napr. Odroid)
-          truncate -s 260M obraz/sklenik-rpi.img
-          printf 'label: dos\nstart=8192, type=c, bootable\n' | sfdisk -q obraz/sklenik-rpi.img
-          dd if=obraz/boot.img of=obraz/sklenik-rpi.img bs=512 seek=8192 conv=notrunc status=none
+          truncate -s 1028M obraz/sklenik-rpi.img
+          printf 'label: dos\nstart=8192, size=2097152, type=c, bootable\n' | sfdisk -q obraz/sklenik-rpi.img
+          dd if=obraz/boot.img of=obraz/sklenik-rpi.img bs=4M seek=1 conv=notrunc,sparse status=none
           rm obraz/boot.img
           # zavádzač Odroidu C4 do voľného miesta pred oddielom: od 2. sektora a začiatok 1. sektora
           # (prvých 440 bajtov) – tabuľka oddielov zostane nedotknutá, Raspberry Pi si to nevšimne
@@ -968,18 +977,66 @@ jobs:
           dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=512 skip=1 seek=1 status=none
           dd if="$z" of=obraz/sklenik-rpi.img conv=notrunc bs=1 count=440 status=none
           sfdisk -l obraz/sklenik-rpi.img
+      - name: A19 – obraz skrátený za posledný použitý klaster, kontrola a karta so starým obsahom (fsck.fat, jadro vfat)
+        run: |
+          set -o pipefail
+          rustup toolchain install
+          cargo build --locked --release -p sklenik-sadic
+          # voľné klastre prvého oddielu (~0,8 GiB) sa nenosia v obraze ani nezapisujú na kartu – ORCHIDEA Zapisovač
+          # zapíše a overí presne súbor obrazu; ich obsah súborový systém FAT nečíta
+          echo "### A19 – obraz karty s prvým oddielom 1 GiB" >> "$GITHUB_STEP_SUMMARY"
+          target/release/sadic skrat-obraz obraz/sklenik-rpi.img | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 nastroje/kontrola_obrazu_karty.py obraz/sklenik-rpi.img 2097152 > kontrola-obrazu.txt \
+            || { cat kontrola-obrazu.txt; exit 1; }
+          tee -a "$GITHUB_STEP_SUMMARY" < kontrola-obrazu.txt
+          # nezávislý rozhodca fsck.fat na celom prvom oddiele (voľná časť sú nuly)
+          dd if=obraz/sklenik-rpi.img of=oddiel1.img bs=4M skip=1 conv=sparse status=none
+          truncate -s 1G oddiel1.img
+          fsck.fat -n oddiel1.img | tail -1 | sed 's/^/- fsck.fat: /' | tee -a "$GITHUB_STEP_SUMMARY"
+          rm oddiel1.img
+          # karta so starým obsahom: náhodné bajty a navrch skrátený obraz – vo voľnej časti oddielu ostanú „smeti“
+          k="$PWD/stara-karta.img"
+          head -c 1100M /dev/urandom > "$k"
+          dd if=obraz/sklenik-rpi.img of="$k" bs=4M conv=notrunc status=none
+          l=$(sudo losetup -o $((8192 * 512)) --sizelimit $((2097152 * 512)) -f --show "$k")
+          sudo fsck.fat -n "$l" | tail -1
+          rm -rf von
+          mkdir von
+          mcopy -s -i "$k@@$((8192 * 512))" '::*' von/
+          diff -r boot von
+          # jadro (vfat) zapisuje do voľnej časti so smeťami: 2 balíky aktualizácie (~37 MB) a priečinok s 200 meraniami
+          sudo mkdir -p /mnt/a19
+          sudo mount -t vfat "$l" /mnt/a19
+          head -c 37M /dev/urandom > akt1
+          head -c 37M /dev/urandom > akt2
+          sudo mkdir -p /mnt/a19/A19/v1 /mnt/a19/A19/v2 /mnt/a19/A19/merania
+          sudo cp akt1 /mnt/a19/A19/v1/balik
+          sudo cp akt2 /mnt/a19/A19/v2/balik
+          for i in $(seq 1 200); do echo "meranie $i" | sudo tee "/mnt/a19/A19/merania/m$i.txt" > /dev/null; done
+          sudo umount /mnt/a19
+          sudo fsck.fat -n "$l" | tail -1
+          sudo mount -t vfat -o ro "$l" /mnt/a19
+          cmp akt1 /mnt/a19/A19/v1/balik
+          cmp akt2 /mnt/a19/A19/v2/balik
+          # priečinok so smeťami v pridelenom klastri by ukázal cudzie záznamy
+          test "$(ls -A /mnt/a19/A19/merania | wc -l)" = 200
+          sudo umount /mnt/a19
+          sudo losetup -d "$l"
+          rm -rf von akt1 akt2 "$k"
+          echo "- ✅ karta so starým obsahom vo voľnej časti oddielu: fsck.fat bez chýb, súbory obrazu zhodné, jadro vfat zapísalo a prečítalo 2 × 37 MB a 200 súborov" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Kontrola – Odroid C4 a X96 Max Plus (zavádzače, tabuľka oddielov, jadro, popisy hardvéru, skripty)
         run: |
           echo "### Odroid C4 a X96 Max Plus" >> "$GITHUB_STEP_SUMMARY"
           python3 nastroje/kontrola_odroid.py obraz/sklenik-rpi.img uboot/u-boot.bin.sd.bin boot | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Karta s nastavením od ORCHIDEA Zapisovača (meno a jazyk) pre skúšku
         run: |
-          rustup toolchain install
-          cargo build --locked --release -p sklenik-sadic
+          # ORCHIDEA Zapisovač (sadic) zostavil krok A19
           cp obraz/sklenik-rpi.img karta.img
           target/release/sadic priprav karta.img meno=skuska-qemu jazyk=sk
-          # QEMU chce kartu s veľkosťou mocniny dvoch
-          truncate -s 512M karta.img
+          # QEMU chce kartu s veľkosťou mocniny dvoch; A19: prvý oddiel siaha po 1028 MiB, skrátený obraz sa doplní
+          # nulami (voľné klastre) – 4 GiB (SDHC ako skutočné karty, riedky súbor)
+          truncate -s 4G karta.img
       - name: Skúšky štartu v emulovaných Raspberry Pi (QEMU)
         run: |
           skusaj() {

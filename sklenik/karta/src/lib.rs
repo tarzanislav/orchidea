@@ -60,6 +60,8 @@ struct Fat32 {
     fat_sektorov: u64,
     pocet_fat: u64,
     korenovy: u64,
+    /// Sektorov súborového systému (BPB_TotSec32, pri FAT32 je BPB_TotSec16 = 0).
+    sektorov: u64,
 }
 
 impl Fat32 {
@@ -85,6 +87,10 @@ impl Fat32 {
             pocet_fat: vbr[16] as u64,
             fat_sektorov: u32_na(&vbr, 36),
             korenovy: u32_na(&vbr, 44),
+            sektorov: match u16_na(&vbr, 19) {
+                0 => u32_na(&vbr, 32),
+                n => n,
+            },
         };
         if !matches!(f.bps, 512 | 1024 | 2048 | 4096) || f.spc == 0 || f.pocet_fat == 0 {
             return Err("poškodená hlavička FAT32".into());
@@ -96,9 +102,18 @@ impl Fat32 {
         self.bps * self.spc
     }
 
+    /// Prvý sektor dátovej oblasti (od začiatku oddielu).
+    fn data(&self) -> u64 {
+        self.rezervovane + self.pocet_fat * self.fat_sektorov
+    }
+
     fn klaster(&self, c: u64) -> u64 {
-        let data = self.rezervovane + self.pocet_fat * self.fat_sektorov;
-        self.oddiel + (data + (c - 2) * self.spc) * self.bps
+        self.oddiel + (self.data() + (c - 2) * self.spc) * self.bps
+    }
+
+    /// Počet klastrov dátovej oblasti (fatgen103: CountofClusters).
+    fn klastrov(&self) -> u64 {
+        self.sektorov.saturating_sub(self.data()) / self.spc
     }
 
     fn dalsi(&self, z: &mut (impl Read + Seek), c: u64) -> Result<Option<u64>, String> {
@@ -237,6 +252,98 @@ pub fn citaj_subor(z: &mut (impl Read + Seek), cesta: &str) -> Result<Vec<u8>, S
         return Ok(obsah);
     }
     Err("prázdna cesta".into())
+}
+
+// ---- A19: prvý oddiel nových kariet 1 GiB – skrátený obraz (voľné klastre sa nezapisujú) ----
+
+/// A19: koniec skráteného obrazu sa zarovnáva na 4 MiB – ako oddiely karty (mazacie bloky pamäte flash).
+pub const ZAROVNANIE_OBRAZU: u64 = 4 << 20;
+
+/// A19: rozmery obrazu karty podľa tabuľky oddielov MBR a tabuliek FAT prvého oddielu FAT32.
+///
+/// Prvý oddiel nových kariet má od 4. 12. 2026 **1 GiB** (staršie karty 256 MiB – tie sa nemenia). Väčšinu z
+/// neho tvoria **voľné klastre**: klaster je voľný, keď má v tabuľke FAT hodnotu 0 (fatgen103), a jeho obsah
+/// súborový systém nečíta – kto klaster pridelí, zapíše ho (súbor) alebo vynuluje (priečinok). Obraz z CI
+/// preto končí za posledným použitým klastrom a Zapisovač na kartu zapíše len túto časť (nie ~0,8 GiB núl);
+/// vo voľnej časti oddielu ostane, čo na karte bolo predtým (v CI overené na obraze s náhodnými bajtmi:
+/// fsck.fat, ovládač vfat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rozmery {
+    /// Koniec posledného oddielu podľa tabuľky MBR (bajty od začiatku karty) – menšia karta obraz neunesie.
+    pub koniec_oddielov: u64,
+    /// Koniec použitej časti prvého oddielu FAT32 (bajty od začiatku karty): vyhradená oblasť, všetky kópie
+    /// FAT a klastre, ktoré niektorá kópia FAT označuje ako použité. Za ním sú v oddiele len voľné klastre.
+    pub koniec_udajov: u64,
+}
+
+impl Rozmery {
+    /// Dĺžka skráteného obrazu: koniec použitej časti zaokrúhlený nahor na [`ZAROVNANIE_OBRAZU`], najviac po
+    /// koniec oddielov.
+    pub fn dlzka_skrateneho(&self) -> u64 {
+        let zaokruhlene = self.koniec_udajov.div_ceil(ZAROVNANIE_OBRAZU) * ZAROVNANIE_OBRAZU;
+        zaokruhlene.min(self.koniec_oddielov.max(self.koniec_udajov))
+    }
+
+    /// Nesie súbor obrazu s dĺžkou `dlzka` bajtov všetky použité klastre prvého oddielu?
+    pub fn over_subor(&self, dlzka: u64) -> Result<(), String> {
+        if dlzka < self.koniec_udajov {
+            return Err(format!(
+                "obraz je neúplný: má {} MiB, údaje prvého oddielu siahajú po {} MiB – stiahnite ho znova",
+                dlzka >> 20,
+                self.koniec_udajov.div_ceil(1 << 20)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Unesie disk s `velkost` bajtmi všetky oddiely obrazu (A19: prvý oddiel je dlhší než súbor obrazu)?
+    pub fn over_disk(&self, velkost: u64) -> Result<(), String> {
+        if self.koniec_oddielov > velkost {
+            return Err(format!(
+                "oddiely obrazu siahajú po {} MiB, disk má len {} MiB – treba väčšiu kartu",
+                self.koniec_oddielov.div_ceil(1 << 20),
+                velkost >> 20
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A19: rozmery obrazu (aj skráteného) – koniec oddielov podľa MBR a koniec použitej časti prvého oddielu
+/// FAT32 podľa všetkých kópií tabuľky FAT. Chyba, ak obraz nemá MBR s oddielom FAT32 alebo tabuľka FAT v ňom
+/// nie je celá.
+pub fn rozmery(z: &mut (impl Read + Seek)) -> Result<Rozmery, String> {
+    let f = Fat32::najdi(z)?;
+    let mbr = citaj_na(z, 0, 512).map_err(|e| format!("obraz sa nedá prečítať: {e}"))?;
+    let koniec_oddielov = (0..4)
+        .map(|i| &mbr[446 + 16 * i..462 + 16 * i])
+        .filter(|p| p[4] != 0)
+        .map(|p| (u32_na(p, 8) + u32_na(p, 12)) * SEKTOR)
+        .max()
+        .unwrap_or(0);
+    // záznamy FAT za počtom klastrov sú len výplň posledného sektora tabuľky
+    let zaznamov = (f.klastrov() + 2).min(f.fat_sektorov * f.bps / 4);
+    let mut posledny = f.korenovy.max(2);
+    let mut b = vec![0u8; 1 << 20];
+    for k in 0..f.pocet_fat {
+        let tabulka = f.oddiel + (f.rezervovane + k * f.fat_sektorov) * f.bps;
+        let mut i = 0u64;
+        while i < zaznamov {
+            let n = ((zaznamov - i) * 4).min(b.len() as u64) as usize;
+            z.seek(SeekFrom::Start(tabulka + i * 4))
+                .and_then(|_| z.read_exact(&mut b[..n]))
+                .map_err(|e| format!("tabuľka FAT sa nedá prečítať (neúplný obraz?): {e}"))?;
+            for (j, e) in b[..n].chunks_exact(4).enumerate() {
+                let c = i + j as u64;
+                if c >= 2 && u32_na(e, 0) & 0x0FFF_FFFF != 0 {
+                    posledny = posledny.max(c);
+                }
+            }
+            i += n as u64 / 4;
+        }
+    }
+    let koniec_fat = f.oddiel + f.data() * f.bps;
+    Ok(Rozmery { koniec_oddielov, koniec_udajov: f.klaster(posledny + 1).max(koniec_fat) })
 }
 
 /// R131: rada, kam zariadenie postaviť, aby zostalo chladné (SADIČ ju ukáže po zápise, KLÍČ pri zdroji
@@ -738,19 +845,32 @@ pub fn wpa_psk(heslo: &str, ssid: &str) -> [u8; 32] {
 /// Vytvorí skúšobný obraz s oddielom FAT32 (klaster 512 B) a súborom `SKLENIK.TXT` (4 KiB).
 pub fn skusobny_obraz(velkost_mib: u64) -> Vec<u8> {
     let celkom = velkost_mib * 1024 * 1024 / SEKTOR;
-    let start = 2048u64;
-    let oddiel = celkom - start;
+    let mut o = skusobny_obraz_skrateny(2048, celkom - 2048, 1);
+    o.resize((celkom * SEKTOR) as usize, 0);
+    o
+}
+
+/// A19: skúšobný **skrátený** obraz – oddiel FAT32 s `oddiel` sektormi od sektora `start` a klastrom
+/// `na_klaster` sektorov, koreňový priečinok a `SKLENIK.TXT` (4 KiB). Vráti len začiatok obrazu po koniec
+/// použitej časti zaokrúhlený na 1 MiB (zvyšok oddielu sú voľné klastre) – napr. oddiel 1 GiB od 4 MiB s
+/// klastrom 4 KiB má ~7 MiB.
+pub fn skusobny_obraz_skrateny(start: u64, oddiel: u64, na_klaster: u64) -> Vec<u8> {
     let rezervovane = 32u64;
     let mut fat = 1u64;
     loop {
-        let klastrov = oddiel - rezervovane - 2 * fat;
+        let klastrov = (oddiel - rezervovane - 2 * fat) / na_klaster;
         let potrebne = ((klastrov + 2) * 4).div_ceil(SEKTOR);
         if potrebne <= fat {
             break;
         }
         fat = potrebne;
     }
-    let mut o = vec![0u8; (celkom * SEKTOR) as usize];
+    let klaster_b = na_klaster * SEKTOR;
+    // SKLENIK.TXT (4 KiB) od klastra 3
+    let klastrov_txt = 4096u64.div_ceil(klaster_b);
+    let data = start * SEKTOR + (rezervovane + 2 * fat) * SEKTOR;
+    let koniec = data + (1 + klastrov_txt) * klaster_b;
+    let mut o = vec![0u8; koniec.div_ceil(1 << 20) as usize * (1 << 20)];
     // MBR
     let p = &mut o[446..462];
     p[0] = 0x80;
@@ -765,7 +885,7 @@ pub fn skusobny_obraz(velkost_mib: u64) -> Vec<u8> {
     b[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
     b[3..11].copy_from_slice(b"SADIC   ");
     b[11..13].copy_from_slice(&512u16.to_le_bytes());
-    b[13] = 1;
+    b[13] = na_klaster as u8;
     b[14..16].copy_from_slice(&(rezervovane as u16).to_le_bytes());
     b[16] = 2;
     b[21] = 0xF8;
@@ -792,7 +912,7 @@ pub fn skusobny_obraz(velkost_mib: u64) -> Vec<u8> {
     o[fs + 484..fs + 488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
     o[fs + 488..fs + 496].copy_from_slice(&[0xFF; 8]);
     o[fs + 508..fs + 512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
-    // FAT: 0, 1 rezervované; 2 = koreňový adresár; 3..=10 = SKLENIK.TXT (8 klastrov = 4 KiB)
+    // FAT: 0, 1 rezervované; 2 = koreňový adresár; od 3 = SKLENIK.TXT (4 KiB; pri klastri 512 B 3..=10)
     let zapis_fat = |o: &mut Vec<u8>, c: u64, h: u32| {
         for k in 0..2 {
             let i = (v as u64 + (rezervovane + k * fat) * SEKTOR + c * 4) as usize;
@@ -802,10 +922,10 @@ pub fn skusobny_obraz(velkost_mib: u64) -> Vec<u8> {
     zapis_fat(&mut o, 0, 0x0FFF_FFF8);
     zapis_fat(&mut o, 1, 0x0FFF_FFFF);
     zapis_fat(&mut o, 2, 0x0FFF_FFFF);
-    for c in 3..=10u64 {
-        zapis_fat(&mut o, c, if c == 10 { 0x0FFF_FFFF } else { c as u32 + 1 });
+    let posledny = 2 + klastrov_txt;
+    for c in 3..=posledny {
+        zapis_fat(&mut o, c, if c == posledny { 0x0FFF_FFFF } else { c as u32 + 1 });
     }
-    let data = v as u64 + (rezervovane + 2 * fat) * SEKTOR;
     let koren = data as usize;
     o[koren..koren + 11].copy_from_slice(b"SKLENIK    ");
     o[koren + 11] = 0x08;
@@ -817,7 +937,7 @@ pub fn skusobny_obraz(velkost_mib: u64) -> Vec<u8> {
     let mut obsah = b"# SKLENIK - nastavenie zariadenia (prazdne)\n".to_vec();
     obsah.resize(4095, b' ');
     obsah.push(b'\n');
-    let s = (data + SEKTOR) as usize;
+    let s = (data + klaster_b) as usize;
     o[s..s + 4096].copy_from_slice(&obsah);
     o
 }
@@ -863,6 +983,64 @@ mod skusky {
         assert!(citaj_subor(&mut Cursor::new(&o), "sm1hevc.bin").is_err(), "súbor nie je v koreni");
         let t = citaj_subor(&mut Cursor::new(&o), "sklenik.txt").unwrap();
         assert!(String::from_utf8_lossy(&t).starts_with("#"));
+    }
+
+    #[test]
+    fn a19_rozmery_starej_a_novej_karty() {
+        // stará karta (do 3. 12. 2026): celý obraz, oddiel siaha po koniec súboru
+        let stara = skusobny_obraz(64);
+        let f = Fat32::najdi(&mut Cursor::new(&stara)).unwrap();
+        let r = rozmery(&mut Cursor::new(&stara)).unwrap();
+        assert_eq!(r.koniec_oddielov, 64 << 20);
+        assert_eq!(r.koniec_udajov, f.klaster(11), "hneď za SKLENIK.TXT (klastre 3..=10)");
+        assert_eq!(r.dlzka_skrateneho(), 4 << 20);
+        assert!(r.over_subor(stara.len() as u64).is_ok() && r.over_disk(64 << 20).is_ok());
+        // ten istý obraz skrátený: nastavenie aj rozmery rovnaké
+        let kratka = stara[..r.dlzka_skrateneho() as usize].to_vec();
+        assert_eq!(rozmery(&mut Cursor::new(&kratka)).unwrap(), r);
+        assert_eq!(citaj_nastavenie(&mut Cursor::new(&kratka)), citaj_nastavenie(&mut Cursor::new(&stara)));
+        // nová karta (A19): oddiel 1 GiB od 4 MiB, klaster 4 KiB, v súbore len použitá časť
+        let nova = skusobny_obraz_skrateny(8192, 2_097_152, 8);
+        assert_eq!(nova.len(), 7 << 20);
+        let f = Fat32::najdi(&mut Cursor::new(&nova)).unwrap();
+        assert_eq!((f.spc, f.fat_sektorov, f.klastrov()), (8, 2048, 261_628));
+        let r = rozmery(&mut Cursor::new(&nova)).unwrap();
+        assert_eq!(r.koniec_oddielov, (8192 + 2_097_152) * 512, "4 MiB + 1 GiB = 1028 MiB");
+        assert_eq!(r.koniec_udajov, f.klaster(4), "koreň (2) a SKLENIK.TXT (3)");
+        assert_eq!(r.dlzka_skrateneho(), 8 << 20);
+        assert!(r.over_subor(nova.len() as u64).is_ok());
+        assert!(r.over_subor(r.koniec_udajov - 512).unwrap_err().contains("neúplný"));
+        assert!(r.over_disk(1028 << 20).is_ok());
+        assert!(r.over_disk(1 << 30).unwrap_err().contains("väčšiu kartu"), "karta 1 GiB je malá");
+        // nastavenie sa v skrátenom obraze číta aj zapisuje rovnako – záplaty sú v použitej časti
+        assert!(citaj_nastavenie(&mut Cursor::new(&nova)).unwrap().contains("prazdne"));
+        let z = zaplaty_nastavenia(&mut Cursor::new(&nova), "meno=a19\n").unwrap();
+        assert!(!z.is_empty() && z.iter().all(|z| z.posun + z.data.len() as u64 <= r.koniec_udajov));
+        let mut s = nova.clone();
+        uplatni(&z, 0, &mut s);
+        assert!(citaj_nastavenie(&mut Cursor::new(&s)).unwrap().starts_with("meno=a19"));
+    }
+
+    #[test]
+    fn a19_pouzity_klaster_za_koncom_suboru_sa_odhali() {
+        let mut o = skusobny_obraz_skrateny(8192, 2_097_152, 8);
+        let f = Fat32::najdi(&mut Cursor::new(&o)).unwrap();
+        let zaznam =
+            |k: u64, c: u64| (f.oddiel + (f.rezervovane + k * f.fat_sektorov) * f.bps + c * 4) as usize;
+        // výplň poslednej časti tabuľky FAT za počtom klastrov sa nepočíta
+        let vypln = zaznam(0, f.klastrov() + 2);
+        o[vypln..vypln + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        assert_eq!(rozmery(&mut Cursor::new(&o)).unwrap().koniec_udajov, f.klaster(4));
+        // klaster 100 000 (~390 MiB do oddielu) použitý len v druhej kópii FAT – počíta sa
+        let c = 100_000u64;
+        o[zaznam(1, c)..zaznam(1, c) + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        let r = rozmery(&mut Cursor::new(&o)).unwrap();
+        assert_eq!(r.koniec_udajov, f.klaster(c + 1));
+        assert!(r.over_subor(o.len() as u64).is_err(), "súbor by nemal použitý klaster");
+        assert_eq!(r.dlzka_skrateneho(), f.klaster(c + 1).div_ceil(4 << 20) * (4 << 20));
+        // obraz skrátený uprostred tabuľky FAT – chyba, nie odhad
+        assert!(rozmery(&mut Cursor::new(&o[..5 << 20])).unwrap_err().contains("FAT"));
+        assert!(rozmery(&mut Cursor::new(vec![0u8; 1 << 20])).is_err(), "bez MBR");
     }
 
     #[test]

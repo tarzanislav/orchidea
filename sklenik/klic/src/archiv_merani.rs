@@ -1,7 +1,8 @@
 //! A17 (3. 12. 2026): staré merania z 1. oddielu karty na 2. oddiel.
 //!
-//! Prvý oddiel (FAT, 256 MiB) nesie systém v pamäti, firmvér a **aktualizácie (R264)**. Záznamy samomerania
-//! (`MERANIA/NN-…txt` a snímky obrazovky `NN-…-00min.png`, `-03min.png`) ho pri každom štarte zväčšujú o ~0,3 MB.
+//! Prvý oddiel (FAT, 256 MiB; na nových kartách od A19 1 GiB) nesie systém v pamäti, firmvér a **aktualizácie
+//! (R264)**. Záznamy samomerania (`MERANIA/NN-…txt` a snímky obrazovky `NN-…-00min.png`, `-03min.png`) ho pri
+//! každom štarte zväčšujú o ~0,3 MB.
 //! Na 03 RPi 3 B+ kovový chladič ich bolo 3. 12. ~30 MB a aktualizácia 8568c8c sa nezmestila.
 //!
 //! **Nič sa nemaže:** po skončení merania (HOTOVÉ) sa súbory behov starších ako posledných [`PONECHAJ_BEHOV`]
