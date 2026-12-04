@@ -563,43 +563,67 @@ fn meraj_hevc(
                     &[]
                 };
                 if rpi3 && meno.contains("10b") {
-                    // žiadosť B (#20 7407507447, 4. 12. 10:34): aj pokusný variant 2 (filtre po CTB, 0bd9295)
-                    for v in ["0", "1", "2"] {
+                    // žiadosť B (#20 7411730253, 4. 12. 13:38, c98e538): priepustnosť pamäte dosky (--pamat) a
+                    // hardvérové počítadlá PMUv3 (--citace) – 1 vlákno variant 0, 4 vlákna varianty 0–3; riadky
+                    // PAMAT, CITAC, CITAC_NEDOSTUPNY bez zmeny, za nimi „vlakna=N variant=V“
+                    let mut behy: Vec<(Vec<String>, String)> = vec![(
+                        vec!["--pamat".into(), "--vlakna".into(), "4".into()],
+                        "priepustnosť pamäte, 4 vl.".into(),
+                    )];
+                    for (n, v) in [("1", "0"), ("4", "0"), ("4", "1"), ("4", "2"), ("4", "3")] {
+                        behy.push((
+                            vec![
+                                "--rychlost".into(),
+                                "--citace".into(),
+                                "--vlakna".into(),
+                                n.into(),
+                                "--variant".into(),
+                                v.into(),
+                                tok.to_string_lossy().to_string(),
+                            ],
+                            format!("počítadlá, {n} vl., variant {v}"),
+                        ));
+                    }
+                    for (argumenty, popis) in behy {
                         match ochlad() {
                             Some(t) if t <= VARIANTY_DO => {
-                                let b = spusti_beh(
-                                    program,
-                                    &[
-                                        "--rychlost".into(),
-                                        "--etapy".into(),
-                                        "--vlakna".into(),
-                                        "4".into(),
-                                        "--variant".into(),
-                                        v.into(),
-                                        tok.to_string_lossy().to_string(),
-                                    ],
-                                    strop_behu,
-                                );
-                                match popis_etap(&b.cas) {
-                                    Some(p) => pridaj(format!(
-                                        "{meno} rozpis času variantu {v} (žiadosť B), štart {} °C, {}: {p}",
-                                        cislo(&format!("{t:.1}")),
-                                        popis_rychlosti(4, &b)
-                                    )),
-                                    None => pridaj(format!(
-                                        "{meno} rozpis času variantu {v} (žiadosť B): bez riadkov CAS ({})",
-                                        b.chyba
-                                            .as_deref()
-                                            .or(b.prerusene.as_deref())
-                                            .unwrap_or("program bez --variant?")
-                                    )),
-                                }
-                                for r in &b.cas {
-                                    pridaj(format!("    {r} vlakna=4 variant={v}"));
+                                let b = spusti_beh(program, &argumenty, strop_behu);
+                                let riadky: Vec<&String> = b
+                                    .vystup
+                                    .iter()
+                                    .filter(|r| r.starts_with("PAMAT") || r.starts_with("CITAC"))
+                                    .collect();
+                                pridaj(format!(
+                                    "{meno} {popis} (žiadosť B), štart {} °C: {}",
+                                    cislo(&format!("{t:.1}")),
+                                    if riadky.is_empty() {
+                                        format!(
+                                            "bez riadkov PAMAT/CITAC ({})",
+                                            b.chyba
+                                                .as_deref()
+                                                .or(b.prerusene.as_deref())
+                                                .unwrap_or("program bez --pamat/--citace?")
+                                        )
+                                    } else {
+                                        format!("{} riadkov", riadky.len())
+                                    }
+                                ));
+                                let n = argumenty
+                                    .iter()
+                                    .skip_while(|a| *a != "--vlakna")
+                                    .nth(1)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let v = argumenty.iter().skip_while(|a| *a != "--variant").nth(1).cloned();
+                                for r in riadky {
+                                    match &v {
+                                        Some(v) => pridaj(format!("    {r} vlakna={n} variant={v}")),
+                                        None => pridaj(format!("    {r} vlakna={n}")),
+                                    }
                                 }
                             }
                             t => pridaj(format!(
-                                "{meno} rozpis času variantu {v} (žiadosť B): vynechané – čip {} °C (> {VARIANTY_DO:.0} °C)",
+                                "{meno} {popis} (žiadosť B): vynechané – čip {} °C (> {VARIANTY_DO:.0} °C)",
                                 t.map_or("?".into(), |t| cislo(&format!("{t:.1}")))
                             )),
                         }
@@ -614,7 +638,8 @@ fn meraj_hevc(
                                     "--vlakna".into(),
                                     n.into(),
                                     "--varianty".into(),
-                                    "0,1,2".into(),
+                                    // žiadosť B 4. 12. 13:38: na RPi 3 B+ aj pokus v3
+                                    if rpi3 { "0,1,2,3" } else { "0,1,2" }.into(),
                                     "--opakovani".into(),
                                     "3".into(),
                                     tok.to_string_lossy().to_string(),
