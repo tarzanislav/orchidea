@@ -57,6 +57,10 @@
 //!   **ako prvou** na štandardnom vstupe. Riadky prehrávača `S3_PRIEBEH` idú vláknu → `Klient::priebeh`,
 //!   `S3_NOVA_ADRESA` → nový plán od tej polohy → `S3_ADRESA` späť na vstup prehrávača ([`AdresaPrudu`] skryje
 //!   text v `{:?}`). Po filme koniec relácie HLS na serveri a obnovený detail (nová pozícia „pokračovať“).
+//! - **R439 zmena stopy a ďalší diel** (A #27 7406186586, D zapojí OSD v prehrávači): riadok prehrávača
+//!   `S3_ZMENA poloha_ms=… zvuk=<index|-> titulky=<id|->` → nový plán od polohy s vybranou zvukovou stopou a titulkami
+//!   (výber ostáva aj pre ďalšie `S3_NOVA_ADRESA`) → `S3_ADRESA`; `S3_DALSI` → plán ďalšieho dielu
+//!   (`dalsia_polozka`) od začiatku → nová úloha; proces TV starý prehrávač zastaví a spustí nový (nový proces).
 //! - **R438 sonda TLS** ([`tls_sonda`], A #27 7394589296) – keď spojenie `https://` zlyhá: vlastný ClientHello
 //!   (RFC 8446 4.1.2) s ponukou TLS 1.3 **aj** 1.2 (sady ECDHE/AES-GCM/ChaCha20, skupiny X25519, P-256, P-384) len na
 //!   čítanie odpovede – verzia, sada, skupina (aj HelloRetryRequest) alebo upozornenie servera. Výmena sa nedokončí,
@@ -990,6 +994,34 @@ impl std::fmt::Debug for AdresaPrudu {
 struct FilmVlakna {
     polozka: String,
     plan: lyra_s3::Plan,
+    /// R439: vybraná zvuková stopa a titulky (`None` = predvolené servera / vypnuté) – platí aj pre ďalšie plány
+    volby: VolbyFilmu,
+}
+
+/// R439: výber stôp pre plán (`PlanZiadost::zvukovy_prud`, `titulky`).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct VolbyFilmu {
+    zvuk: Option<u32>,
+    titulky: Option<String>,
+}
+
+/// R439: rozbor `S3_ZMENA poloha_ms=… zvuk=<index|-> titulky=<id|->` (len čísla a id; `-` = predvolená / vypnuté).
+fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
+    let telo = r.strip_prefix("S3_ZMENA ")?;
+    let mut poloha = None;
+    let mut v = VolbyFilmu::default();
+    for cast in telo.split_whitespace() {
+        match cast.split_once('=')? {
+            ("poloha_ms", x) => poloha = Some(x.parse().ok()?),
+            ("zvuk", "-") => v.zvuk = None,
+            ("zvuk", x) => v.zvuk = Some(x.parse().ok()?),
+            ("titulky", "-") => v.titulky = None,
+            // id titulkov servera: `emb_…`/`ext_…` – bez medzier a bez adresy
+            ("titulky", x) if x.len() <= 120 && !x.contains("://") => v.titulky = Some(x.to_string()),
+            _ => return None,
+        }
+    }
+    Some((poloha?, v))
 }
 
 /// Správa z vlákna S3 pre hostiteľa – udalosti obrazoviek C a stav; bez adries a tokenov.
@@ -1329,9 +1361,16 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         &mut self,
         polozka: &str,
         zaciatok_ms: Option<u64>,
+        volby: &VolbyFilmu,
     ) -> Result<(lyra_s3::Plan, String), String> {
         let k = self.klient().ok_or("bez servera")?;
-        let z = lyra_s3::PlanZiadost { polozka: polozka.to_string(), zaciatok_ms, ..Default::default() };
+        let z = lyra_s3::PlanZiadost {
+            polozka: polozka.to_string(),
+            zaciatok_ms,
+            zvukovy_prud: volby.zvuk,
+            titulky: volby.titulky.clone(),
+            ..Default::default()
+        };
         let plan = k.plan(&z).map_err(|e| format!("plán – chyba ({})", druh_chyby(&e)))?;
         let url = match k.adresa_planu(&plan) {
             Ok(Some(u)) => u.to_string(),
@@ -1352,7 +1391,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R437: Prehrať z detailu – plán → úloha prehrávača → `SpravaS3::Film`.
     fn plan(&mut self, polozka: String, od_zaciatku: bool) {
-        let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0)) {
+        let volby = VolbyFilmu::default();
+        let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
             Ok(x) => x,
             Err(z) => {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {z}")));
@@ -1367,7 +1407,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     if u.hls { " (HLS)" } else { " (priamo)" },
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
-                self.film = Some(FilmVlakna { polozka, plan });
+                self.film = Some(FilmVlakna { polozka, plan, volby });
                 (self.posli)(SpravaS3::Film(u));
             }
             Err(e) => {
@@ -1389,25 +1429,52 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             self.film = Some(film);
         } else if let Some(poloha) = lyra_prud::s3::nova_adresa_z_riadku(r) {
-            let stara_relacia = film.plan.relacia.clone();
-            match self.plan_a_adresa(&film.polozka, Some(poloha)) {
-                Ok((plan, url)) => {
-                    // nová relácia HLS → stará sa ukončí
-                    if let Some(rel) = stara_relacia.filter(|s| plan.relacia.as_deref() != Some(s.as_str()))
-                        && let Some(k) = self.klient()
-                    {
-                        let _ = k.hls_koniec(&rel);
-                    }
-                    self.film = Some(FilmVlakna { polozka: film.polozka, plan });
-                    (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
-                }
-                Err(z) => {
-                    (self.posli)(SpravaS3::Zaznam(format!("S3: nová adresa prúdu – {z}")));
-                    self.film = Some(film);
-                }
+            let volby = film.volby.clone();
+            self.nova_adresa(film, poloha, volby, "nová adresa prúdu");
+        } else if let Some((poloha, volby)) = zmena_z_riadku(r) {
+            // R439: iná zvuková stopa alebo titulky – nový plán od polohy, výber ostáva
+            (self.posli)(SpravaS3::Zaznam(format!(
+                "S3: zmena stopy – zvuk {}, titulky {}",
+                volby.zvuk.map_or("predvolený".into(), |z| z.to_string()),
+                if volby.titulky.is_some() { "zapnuté" } else { "vypnuté" }
+            )));
+            self.nova_adresa(film, poloha, volby, "zmena stopy");
+        } else if r.trim() == "S3_DALSI" {
+            // R439: ďalší diel – stará relácia HLS preč, plán ďalšej položky od začiatku → nová úloha
+            let Some(dalsia) = film.plan.dalsia_polozka.clone() else {
+                (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – server žiadny neponúka".into()));
+                self.film = Some(film);
+                return;
+            };
+            if let Some(rel) = film.plan.relacia.as_deref()
+                && let Some(k) = self.klient()
+            {
+                let _ = k.hls_koniec(rel);
             }
+            (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – žiadam plán".into()));
+            self.plan(dalsia, true);
         } else {
             self.film = Some(film);
+        }
+    }
+
+    /// Nový plán od `poloha` s výberom stôp → `S3_ADRESA` pre prehrávač; nová relácia HLS → stará sa ukončí.
+    fn nova_adresa(&mut self, film: FilmVlakna, poloha: u64, volby: VolbyFilmu, co: &str) {
+        let stara_relacia = film.plan.relacia.clone();
+        match self.plan_a_adresa(&film.polozka, Some(poloha), &volby) {
+            Ok((plan, url)) => {
+                if let Some(rel) = stara_relacia.filter(|s| plan.relacia.as_deref() != Some(s.as_str()))
+                    && let Some(k) = self.klient()
+                {
+                    let _ = k.hls_koniec(&rel);
+                }
+                self.film = Some(FilmVlakna { polozka: film.polozka, plan, volby });
+                (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
+            }
+            Err(z) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: {co} – {z}")));
+                self.film = Some(film);
+            }
         }
     }
 
@@ -2984,12 +3051,29 @@ mod skusky {
             }
             x => panic!("{x:?}"),
         }
+        // R439: zmena stopy → nový plán od polohy so zvukom a titulkami; výber ostáva pre ďalšiu novú adresu
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=90000 zvuk=2 titulky=emb_f1_3".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("zvuk 2, titulky zapnuté")));
+        assert!(matches!(dalsia(), SpravaS3::AdresaPrehravaca(_)));
+        tx.send(PrikazS3::Prehravac("S3_NOVA_ADRESA poloha_ms=95000".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::AdresaPrehravaca(_)));
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=96000 zvuk=- titulky=-".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("zvuk predvolený, titulky vypnuté")));
+        assert!(matches!(dalsia(), SpravaS3::AdresaPrehravaca(_)));
+        // priamy film bez ďalšieho dielu
+        tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("žiadny neponúka")));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // HLS od začiatku; po filme koniec relácie na serveri
         tx.send(PrikazS3::Plan { polozka: "hls1".into(), od_zaciatku: true }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("remux (HLS)")));
         assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.dalsi_diel));
+        // R439: ďalší diel → relácia HLS preč, plán dielu e2 od začiatku → nová úloha
+        tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("ďalší diel – žiadam plán")));
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct")));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if !u.hls));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // nepodporovaný súbor → dôvod servera do záznamu, chyba
@@ -2998,13 +3082,21 @@ mod skusky {
         assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "prehrať", druh: "plán" });
         let z = log.lock().unwrap().clone();
         let plany: Vec<&String> = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").map(|x| &x.2).collect();
-        assert_eq!(plany.len(), 4, "{z:?}");
+        assert_eq!(plany.len(), 8, "{z:?}");
         assert!(!plany[0].contains("start_ms") && plany[1].contains("\"start_ms\":60000"), "{plany:?}");
-        assert!(plany[2].contains("\"start_ms\":0"), "{plany:?}");
+        // zmena stopy a nová adresa so zachovaným výberom, potom výber zrušený
+        assert!(
+            plany[2].contains("\"start_ms\":90000") && plany[2].contains("\"audio_stream\":2"),
+            "{plany:?}"
+        );
+        assert!(plany[2].contains("emb_f1_3") && plany[3].contains("\"audio_stream\":2"), "{plany:?}");
+        assert!(plany[3].contains("emb_f1_3") && !plany[4].contains("audio_stream"), "{plany:?}");
+        assert!(plany[5].contains("\"start_ms\":0") && plany[5].contains("hls1"), "{plany:?}");
+        assert!(plany[6].contains("\"e2\"") && plany[6].contains("\"start_ms\":0"), "{plany:?}");
         assert!(
             z.iter().any(|x| x.0 == "Put" && x.1 == "/api/v1/playback/progress" && x.2.contains("\"film1\""))
         );
-        assert!(z.iter().any(|x| x.0 == "Delete" && x.1 == "/api/v1/hls/rel1"), "{z:?}");
+        assert!(z.iter().filter(|x| x.0 == "Delete" && x.1 == "/api/v1/hls/rel1").count() == 1, "{z:?}");
         drop(tx);
         let _ = fs::remove_dir_all(&d);
     }
@@ -3060,6 +3152,20 @@ mod skusky {
         let mut z = vec![0x16, 0x03, 0x03];
         s_dlzkou2(&mut z, &hs);
         z
+    }
+
+    #[test]
+    fn zmena_stopy_z_riadku() {
+        let v = |z: Option<u32>, t: Option<&str>| VolbyFilmu { zvuk: z, titulky: t.map(String::from) };
+        assert_eq!(
+            zmena_z_riadku("S3_ZMENA poloha_ms=5 zvuk=1 titulky=ext_9"),
+            Some((5, v(Some(1), Some("ext_9"))))
+        );
+        assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=0 zvuk=- titulky=-"), Some((0, v(None, None))));
+        assert_eq!(zmena_z_riadku("S3_ZMENA zvuk=1"), None, "bez polohy");
+        assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=1 titulky=http://x"), None, "adresa nie");
+        assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=1 iny=2"), None);
+        assert_eq!(zmena_z_riadku("S3_PRIEBEH poloha_ms=1"), None);
     }
 
     #[test]
