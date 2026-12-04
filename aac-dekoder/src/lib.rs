@@ -19,6 +19,8 @@
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
+//! - [`tabulky`] – tabuľky z N2203 (P3, H14): Huffmanove knihy škálovacích faktorov a spektra 1–11
+//!   s dekódovaním, pásma škálovacích faktorov podľa frekvencie, konštanty syntaxe.
 //!
 //! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
 
@@ -30,3 +32,4 @@ pub mod dekoder;
 pub mod konfiguracia;
 pub mod latm;
 pub mod spektrum;
+pub mod tabulky;
