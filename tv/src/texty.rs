@@ -221,6 +221,30 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
+    // server médií S3 – prepojenie účtu služby kódom (meno služby dodá server)
+    ("s3.prepojenie.nadpis", "Propojit účet služby", "Prepojiť účet služby", "Link service account"),
+    (
+        "s3.prepojenie.navod",
+        "Otevřete v telefonu adresu nebo kód QR a zadejte kód:",
+        "Otvorte v telefóne adresu alebo kód QR a zadajte kód:",
+        "Open the address or QR code on your phone and enter the code:",
+    ),
+    ("s3.prepojenie.qr", "Načtěte telefonem", "Načítajte telefónom", "Scan with your phone"),
+    (
+        "s3.prepojenie.prepojene",
+        "Propojeno s účtem {ucet}.",
+        "Prepojené s účtom {ucet}.",
+        "Linked to account {ucet}.",
+    ),
+    ("s3.prepojenie.prepojene_bez", "Účet je propojený.", "Účet je prepojený.", "The account is linked."),
+    ("s3.prepojenie.hotovo", "OK – hotovo", "OK – hotovo", "OK – done"),
+    (
+        "s3.prepojenie.odmietnute",
+        "Propojení bylo odmítnuto.",
+        "Prepojenie bolo odmietnuté.",
+        "Linking was declined.",
+    ),
+    ("s3.prepojenie.novy_kod", "OK – nový kód", "OK – nový kód", "OK – new code"),
     // server médií S3 – knižnica a hľadanie
     ("s3.kniznica.filmy", "Filmy", "Filmy", "Movies"),
     ("s3.kniznica.serialy", "Seriály", "Seriály", "TV shows"),
@@ -416,6 +440,7 @@ mod skusky {
             include_str!("s3/adresa.rs"),
             include_str!("s3/osd.rs"),
             include_str!("s3/kniznica.rs"),
+            include_str!("s3/prepojenie.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

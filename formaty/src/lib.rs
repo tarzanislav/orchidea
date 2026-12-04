@@ -13,6 +13,7 @@ pub mod obraz;
 pub mod png;
 pub mod polovicna;
 pub mod priestor;
+pub mod qr;
 pub mod tiff;
 pub mod webp;
 pub mod xmp;

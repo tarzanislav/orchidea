@@ -223,7 +223,7 @@ impl ObrazovkaParovania {
 }
 
 /// Kód po znakoch v dlaždiciach (ľahko sa odpíše); medzera alebo spojovník v kóde = väčšia medzera medzi skupinami.
-fn dlazdice_kodu(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, kod: &str, o: Obdlznik) {
+pub(crate) fn dlazdice_kodu(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, kod: &str, o: Obdlznik) {
     let t = v.tema;
     let r = |b: f32| st.rozmer(b);
     let znaky: Vec<char> = kod.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();

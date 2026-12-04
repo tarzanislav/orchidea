@@ -15,6 +15,7 @@ pub mod kniznica;
 pub mod osd;
 pub mod parovanie;
 pub mod plagat;
+pub mod prepojenie;
 pub mod titulky;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
@@ -27,6 +28,7 @@ pub use osd::{
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
+pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepojenia};
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 
 use crate::navigacia::Obdlznik;

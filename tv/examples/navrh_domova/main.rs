@@ -231,4 +231,19 @@ fn main() {
         s_obrazkami(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_hladanie{pripona}.png"));
     }
+    // prepojenie účtu služby kódom a kódom QR (vymyslená adresa)
+    use lyra_s3::typy::KodPrepojenia;
+    use orchidea_tv::s3::{ObrazovkaPrepojenia, UdalostPrepojenia};
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let (mut o, _) = ObrazovkaPrepojenia::nova(st, "Služba sledovania pozretého".into());
+        let kod = KodPrepojenia {
+            kod: "7KQ4-X2PM".into(),
+            adresa_overenia: "https://sluzba.example/activate".into(),
+            plati_s: Some(900),
+            interval_s: 5,
+        };
+        o.udalost(UdalostPrepojenia::Kod(kod, 0));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_prepojenie{pripona}.png"));
+    }
 }
