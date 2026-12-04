@@ -450,6 +450,19 @@ def porovnaj(nas, ref, ref16=None, zaokruhli_na=None, okno=8192, najviac=3072):
             "vzoriek_nas": len(nas[0]), "vzoriek_ref": len(ref[0])}
 
 
+def k_kanalov(nas, ref, v):
+    """K každého kanála zvlášť a prvý rámec (1024 vzoriek) s odchýlkou nad 2^-10 – na hľadanie chyby."""
+    n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+    von = []
+    for c, j in enumerate(v["poradie"]):
+        d = [x - y for x, y in zip(nas[c][n0:n0 + v["n"]], ref[j][r0:r0 + v["n"]])]
+        rms = math.sqrt(math.fsum(x * x for x in d) / len(d)) if d else math.inf
+        prvy = next((i // 1024 for i, x in enumerate(d) if abs(x) > 2 ** -10), None)
+        von.append(f"{presnost_k(rms, max(map(abs, d), default=math.inf))}"
+                   + (f"/r{prvy}" if prvy is not None else ""))
+    return " ".join(von)
+
+
 def lsb(x):
     return "∞" if math.isinf(x) else f"{x * SKALA:.3f}"
 
@@ -927,9 +940,9 @@ def iso(adresar):
             if (ff_ok or not iso_vzor_je) and v["posun"] != cakany_posun:
                 zle.append(f"posun {v['posun']} (FFmpeg {cakany_posun})")
             if v["k"] < K_MIN:
-                prvky = " ".join(f"{k} {aac[k]}" for k in ("sce", "cpe", "lfe", "ms", "is", "tns", "pulz", "kratke")
-                                 if aac.get(k))
-                zle.append(f"K = {v['k']} ({prvky})")
+                prvky = " ".join(f"{k} {aac[k]}" for k in ("sce", "cpe", "lfe", "cce", "ms", "is", "tns", "pulz",
+                                                          "kratke") if aac.get(k))
+                zle.append(f"K = {v['k']} ({prvky}; po kanáloch {k_kanalov(nas, vzor, v)})")
             if (ff_ok or not iso_vzor_je) and v["vzoriek_nas"] - v["vzoriek_ref"] != cakany_rozdiel:
                 zle.append(f"vzoriek {v['vzoriek_nas']} / {v['vzoriek_ref']} (FFmpeg o {cakany_rozdiel} viac)")
             if vysl.get("chyb", 0):
@@ -942,7 +955,7 @@ def iso(adresar):
         if zle:
             CHYBY.append(f"ISO {meno}: " + "; ".join(zle))
         print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | {stlpce[0]} | {stlpce[1]} | "
-              f"{stlpce[2]} | {'❌ ' + '; '.join(zle)[:120] if zle else '✅'} |")
+              f"{stlpce[2]} | {'❌ ' + '; '.join(zle)[:240] if zle else '✅'} |")
     posuny = ", ".join(f"{p}: {n}×" for p, n in sorted(stat["posuny"].items(), key=lambda x: -x[1]))
     print(f"\n**Toky ISO:** {stat['tokov']}, so vzorom ISO {stat['vzor']}; FFmpeg proti vzoru K ≥ {K_MIN} pri "
           f"{stat['ff_k16']} z {stat['vzor']}; posun vzoru proti všetkým AU (vzoriek: počet tokov): {posuny or '–'}")

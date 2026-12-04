@@ -8,6 +8,7 @@
 //! s SBR/PS (D4d, D4e) ako rozšírením LC.
 
 use crate::bity::Bity;
+use crate::tabulky::prvok;
 use orchidea_jadro::{Chyba, Vysledok};
 
 /// Vzorkovacie frekvencie podľa indexu 0–12 (13–14 vyhradené, 15 = frekvencia zapísaná za indexom).
@@ -38,8 +39,9 @@ pub struct KonfiguraciaAac {
     pub sbr: Option<u32>,
     /// PS signalizované
     pub ps: bool,
-    /// počet kanálov z `program_config_element` v `GASpecificConfig` (pri `konfiguracia_kanalov` 0; inak 0)
-    pub kanaly_pce: u8,
+    /// prvky z `program_config_element` v `GASpecificConfig` (pri `konfiguracia_kanalov` 0; inak prázdne):
+    /// (`id_syn_ele` SCE / CPE / LFE, značka) v poradí predné, bočné, zadné, LFE – poradie kanálov výstupu
+    pub pce: Vec<(u8, u8)>,
 }
 
 impl KonfiguraciaAac {
@@ -48,7 +50,7 @@ impl KonfiguraciaAac {
         match self.konfiguracia_kanalov {
             1..=6 => Some(self.konfiguracia_kanalov),
             7 => Some(8),
-            0 if self.kanaly_pce > 0 => Some(self.kanaly_pce),
+            0 if !self.pce.is_empty() => u8::try_from(sirka_prvkov(&self.pce)).ok(),
             _ => None,
         }
     }
@@ -77,7 +79,7 @@ impl KonfiguraciaAac {
             ramec_960: false,
             sbr: None,
             ps: false,
-            kanaly_pce: 0,
+            pce: Vec::new(),
         })
     }
 
@@ -111,7 +113,7 @@ impl KonfiguraciaAac {
             ramec_960: false,
             sbr,
             ps,
-            kanaly_pce: 0,
+            pce: Vec::new(),
         };
         match typ {
             1..=4 | 6 | 7 | 17 | 19..=23 => {
@@ -122,10 +124,9 @@ impl KonfiguraciaAac {
                 }
                 let rozsirenie = b.bit()?;
                 if konfiguracia_kanalov == 0 {
-                    // N2203 kap. 1.2 (TFSpecificConfig): PCE nasleduje hneď za príznakmi; rozloženie kanálov
-                    // sa berie podľa poradia prvkov, z PCE stačí počet kanálov
-                    k.kanaly_pce = kanaly_pce(b)?;
-                    if k.kanaly_pce == 0 {
+                    // N2203 kap. 1.2 (TFSpecificConfig): PCE nasleduje hneď za príznakmi
+                    k.pce = citaj_pce(b)?;
+                    if k.pce.is_empty() {
                         return Err(Chyba::PoskodeneData("AAC: program_config_element bez kanálov".into()));
                     }
                 }
@@ -230,9 +231,15 @@ impl Zapis {
     }
 }
 
-/// `program_config_element` (N2203 tab. 1-15): prečíta celý prvok a vráti počet kanálov – predné, bočné a zadné
-/// prvky (CPE = 2, SCE = 1) a LFE. Zarovnanie pred komentárom je voči začiatku čítačky.
-pub fn kanaly_pce(b: &mut Bity) -> Vysledok<u8> {
+/// Počet kanálov prvkov (CPE = 2, inak 1).
+pub fn sirka_prvkov(prvky: &[(u8, u8)]) -> usize {
+    prvky.iter().map(|&(typ, _)| if typ == prvok::CPE { 2 } else { 1 }).sum()
+}
+
+/// `program_config_element` (N2203 tab. 1-15): prečíta celý prvok a vráti zvukové prvky (`id_syn_ele`, značka)
+/// v poradí predné, bočné, zadné (SCE alebo CPE) a LFE (kap. 2.2.2.1: tak idú kanály). Zarovnanie pred
+/// komentárom je voči začiatku čítačky.
+pub fn citaj_pce(b: &mut Bity) -> Vysledok<Vec<(u8, u8)>> {
     b.preskoc(4 + 2 + 4)?; // element_instance_tag, profile, sampling_frequency_index
     let predne = b.citaj(4)? as usize;
     let bocne = b.citaj(4)? as usize;
@@ -248,16 +255,19 @@ pub fn kanaly_pce(b: &mut Bity) -> Vysledok<u8> {
     if b.bit()? {
         b.preskoc(3)?; // matrix_mixdown_idx, pseudo_surround_enable
     }
-    let mut kanalov = lfe;
+    let mut prvky = Vec::with_capacity(predne + bocne + zadne + lfe);
     for _ in 0..predne + bocne + zadne {
-        kanalov += if b.bit()? { 2 } else { 1 };
-        b.preskoc(4)?;
+        let typ = if b.bit()? { prvok::CPE } else { prvok::SCE };
+        prvky.push((typ, b.citaj(4)? as u8));
     }
-    b.preskoc(4 * (lfe + data) + 5 * cc)?;
+    for _ in 0..lfe {
+        prvky.push((prvok::LFE, b.citaj(4)? as u8));
+    }
+    b.preskoc(4 * data + 5 * cc)?;
     b.zarovnaj();
     let komentar = b.citaj(8)? as usize;
     b.preskoc(8 * komentar)?;
-    u8::try_from(kanalov).map_err(|_| Chyba::PoskodeneData("AAC: priveľa kanálov v PCE".into()))
+    Ok(prvky)
 }
 
 /// `GetAudioObjectType()`: 5 bitov, 31 = 32 + ďalších 6 bitov.
@@ -350,7 +360,8 @@ mod skusky {
         polia.extend(pce);
         polia.extend([(1, 1), (0, 4), (0, 4), (0, 5), (0, 8)]);
         let k = KonfiguraciaAac::z_asc(&bity(&polia)).unwrap();
-        assert_eq!((k.konfiguracia_kanalov, k.kanaly_pce, k.kanalov()), (0, 3, Some(3)));
+        assert_eq!((k.konfiguracia_kanalov, k.kanalov()), (0, Some(3)));
+        assert_eq!(k.pce, vec![(prvok::CPE, 0), (prvok::LFE, 0)]);
         // PCE bez prvkov
         let mut prazdny = vec![(2, 5), (4, 4), (0, 4), (0, 3)];
         prazdny.extend([
@@ -389,7 +400,7 @@ mod skusky {
             ramec_960: false,
             sbr: None,
             ps: false,
-            kanaly_pce: 0,
+            pce: Vec::new(),
         };
         assert_eq!(lc.na_asc(), vec![0x11, 0x90]);
         let ine = [

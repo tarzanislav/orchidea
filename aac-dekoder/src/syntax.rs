@@ -391,9 +391,103 @@ pub fn preskoc_fil(b: &mut Bity) -> Vysledok<()> {
     b.preskoc(8 * n)
 }
 
+/// Cieľ kanála väzby: prvok (SCE alebo CPE so značkou) a index zoznamu ziskov pre jeho ľavý (alebo jediný) a
+/// pravý kanál; `None` = kanál sa neviaže.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CielVazby {
+    pub cpe: bool,
+    pub znacka: u8,
+    pub zoznam_l: Option<usize>,
+    pub zoznam_r: Option<usize>,
+}
+
+/// Hlavička `coupling_channel_element` (tab. 1-33) pred vloženým kanálom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HlavickaVazby {
+    pub znacka: u8,
+    /// `ind_sw_cce_flag`: nezávisle prepínaný – pripočíta sa v časovej oblasti po banke filtrov
+    pub nezavisla: bool,
+    pub ciele: Vec<CielVazby>,
+    /// počet zoznamov ziskov (ciele + CPE s `cc_l = cc_r = 1`)
+    pub zoznamov: usize,
+    /// `cc_domain`: 0 = pred TNS cieľa, 1 = po TNS
+    pub po_tns: bool,
+    /// `gain_element_sign`: najnižší bit zisku nesie znamienko
+    pub znamienko: bool,
+    /// `gain_element_scale` 0–3
+    pub mierka: u8,
+}
+
+/// Hlavička kanála väzby (tab. 1-33, kap. 16): ciele a ich zoznamy ziskov. Zoznamy sa číslujú v poradí cieľov:
+/// SCE jeden, CPE s `cc_l = cc_r = 1` dva (ľavý, pravý), inak jeden – pre ľavý, pravý alebo pri `0, 0` spoločný.
+pub fn citaj_hlavicku_vazby(b: &mut Bity) -> Vysledok<HlavickaVazby> {
+    let znacka = b.citaj(4)? as u8;
+    let nezavisla = b.bit()?;
+    let pocet = b.citaj(3)? as usize + 1;
+    let mut ciele = Vec::with_capacity(pocet);
+    let mut zoznam = 0usize;
+    for _ in 0..pocet {
+        let cpe = b.bit()?;
+        let znacka = b.citaj(4)? as u8;
+        let (l, r) = if cpe { (b.bit()?, b.bit()?) } else { (true, false) };
+        let (zoznam_l, zoznam_r) = match (cpe, l, r) {
+            (true, true, true) => {
+                zoznam += 2;
+                (Some(zoznam - 2), Some(zoznam - 1))
+            }
+            (true, false, false) => {
+                zoznam += 1;
+                (Some(zoznam - 1), Some(zoznam - 1))
+            }
+            _ => {
+                zoznam += 1;
+                (l.then_some(zoznam - 1), r.then_some(zoznam - 1))
+            }
+        };
+        ciele.push(CielVazby { cpe, znacka, zoznam_l, zoznam_r });
+    }
+    let po_tns = b.bit()?;
+    let znamienko = b.bit()?;
+    let mierka = b.citaj(2)? as u8;
+    Ok(HlavickaVazby { znacka, nezavisla, ciele, zoznamov: zoznam, po_tns, znamienko, mierka })
+}
+
+/// Zisky kanála väzby za vloženým kanálom `k` (tab. 1-33): `zisky[c][g · KROK + sfb]` lineárne. Zoznam 0 sa
+/// neprenáša (zisk 1). Pri nezávislej väzbe alebo `common_gain_element_present` je zisk jeden pre celý zoznam,
+/// inak rozdiely po pásmach s knihou ≠ 0 (DPCM od 0). Pri `gain_element_sign` nesie najnižší bit znamienko;
+/// zisk = znamienko · `cc_scale`^hodnota (kap. 16, `tabulky::EXPONENT_MIERKY_CCE`).
+pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok<Vec<[f32; SKUPIN * KROK]>> {
+    let exponent = tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3];
+    let zisk = |a: i32| -> f32 {
+        let (znamienko, hodnota) = if h.znamienko { (1 - 2 * (a & 1), a >> 1) } else { (1, a) };
+        znamienko as f32 * (exponent * f64::from(hodnota)).exp2() as f32
+    };
+    let mut zisky = vec![[1.0f32; SKUPIN * KROK]; h.zoznamov.max(1)];
+    for zoznam in zisky.iter_mut().skip(1) {
+        let spolocny = h.nezavisla || b.bit()?;
+        if spolocny {
+            zoznam.fill(zisk(dekoduj_rozdiel_sf(b)?));
+            continue;
+        }
+        let mut a = 0i32;
+        for g in 0..k.ics.pocet_skupin {
+            for sfb in 0..k.ics.max_sfb {
+                let i = g * KROK + sfb;
+                if k.knihy[i] != 0 {
+                    a += dekoduj_rozdiel_sf(b)?;
+                    zoznam[i] = zisk(a);
+                } else {
+                    zoznam[i] = 0.0;
+                }
+            }
+        }
+    }
+    Ok(zisky)
+}
+
 /// Preskočí `program_config_element` (tab. 1-15); rozloženie sa berie podľa poradia prvkov.
 pub fn preskoc_pce(b: &mut Bity) -> Vysledok<()> {
-    crate::konfiguracia::kanaly_pce(b).map(|_| ())
+    crate::konfiguracia::citaj_pce(b).map(|_| ())
 }
 
 #[cfg(test)]
@@ -420,6 +514,54 @@ mod skusky {
             }
             self
         }
+    }
+
+    /// CCE: číslovanie zoznamov ziskov podľa cieľov a zisky (spoločný a po pásmach so znamienkom v bite).
+    #[test]
+    fn vazba_ciele_a_zisky() {
+        // značka 3, závislá, 2 ciele: CPE 0 (cc_l = cc_r = 1) a SCE 2; po TNS, znamienko, mierka 3 (krok 2)
+        let mut z = Z::default();
+        z.pis(3, 4).pis(0, 1).pis(1, 3).pis(1, 1).pis(0, 4).pis(0b11, 2).pis(0, 1).pis(2, 4);
+        z.pis(1, 1).pis(1, 1).pis(3, 2);
+        // zoznam 1: spoločný zisk, rozdiel +2 (1100) → hodnota 1, znamienko + → 2
+        // zoznam 2: po pásmach, pásmo 0 rozdiel −1 (100) → hodnota −1, znamienko − → −0,5; pásmo 1 kniha 0
+        z.pis(1, 1).pis(0b1100, 4).pis(0, 1).pis(0b100, 3);
+        let mut b = Bity::nove(&z.v);
+        let h = citaj_hlavicku_vazby(&mut b).unwrap();
+        assert_eq!(
+            (h.znacka, h.nezavisla, h.zoznamov, h.po_tns, h.znamienko, h.mierka),
+            (3, false, 3, true, true, 3)
+        );
+        assert_eq!(
+            h.ciele,
+            vec![
+                CielVazby { cpe: true, znacka: 0, zoznam_l: Some(0), zoznam_r: Some(1) },
+                CielVazby { cpe: false, znacka: 2, zoznam_l: Some(2), zoznam_r: None },
+            ]
+        );
+        let mut k = Kanal {
+            global_gain: 100,
+            ics: IcsInfo { max_sfb: 2, pocet_skupin: 1, ..IcsInfo::default() },
+            knihy: [0; SKUPIN * KROK],
+            hodnoty: [0; SKUPIN * KROK],
+            tns: None,
+            kvanty: [0; DLZKA_RAMCA],
+            pulzy: false,
+        };
+        k.knihy[0] = 1;
+        let zisky = citaj_zisky_vazby(&mut b, &h, &k).unwrap();
+        assert_eq!(zisky.len(), 3);
+        assert!(zisky[0].iter().all(|&x| x == 1.0));
+        assert!(zisky[1].iter().all(|&x| x == 2.0));
+        assert_eq!((zisky[2][0], zisky[2][1]), (-0.5, 0.0));
+        // CPE s cc_l = 1, cc_r = 0 → jeden zoznam len pre ľavý kanál; s 0, 0 → spoločný pre oba
+        let mut z = Z::default();
+        z.pis(0, 4).pis(1, 1).pis(1, 3).pis(1, 1).pis(1, 4).pis(0b10, 2).pis(1, 1).pis(5, 4).pis(0b00, 2);
+        z.pis(0, 1).pis(0, 1).pis(0, 2);
+        let h = citaj_hlavicku_vazby(&mut Bity::nove(&z.v)).unwrap();
+        assert!(h.nezavisla && h.zoznamov == 2);
+        assert_eq!((h.ciele[0].zoznam_l, h.ciele[0].zoznam_r), (Some(0), None));
+        assert_eq!((h.ciele[1].zoznam_l, h.ciele[1].zoznam_r), (Some(1), Some(1)));
     }
 
     #[test]
