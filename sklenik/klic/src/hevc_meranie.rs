@@ -1,7 +1,7 @@
 //! R223: meranie vlastného dekodéra HEVC priamo na zariadení – bez ručného spúšťania skriptov.
 //!
-//! Program `hevc_meranie` (relácia B, rozhranie R4 v ORCHIDEA/rozhrania.md) a skúšobné toky sú v systéme v
-//! pamäti. Pri prvom štarte karty na zariadení (spolu s tepelným pokusom a skúškou videa) KLÍČ pre každý tok:
+//! Program `hevc_meranie` (relácia B, rozhranie R4 v ORCHIDEA/rozhrania.md) je v systéme v pamäti; skúšobné toky od
+//! A18 (4. 12. 2026) na 2. oddiele karty – na meranie sa skopírujú do pamäte ([`crate::media`]). Pri prvom štarte karty na zariadení (spolu s tepelným pokusom a skúškou videa) KLÍČ pre každý tok:
 //! 1. počká, kým doska vychladne pod 60 °C (najviac 5 min) – chladný systém, nie číslo za každú cenu,
 //! 2. raz dekóduje s overením (MD5 každého obrazu, zhoda s MD5 v SEI toku) – bitová zhoda,
 //! 3. potom čistú rýchlosť pri 1, 2 a 4 vláknach (koľko jadier má zariadenie).
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 /// Program merania v systéme v pamäti.
 pub const PROGRAM: &str = "/usr/bin/hevc_meranie";
-/// Priečinok so skúšobnými tokmi.
-pub const TOKY: &str = "/usr/share/orchidea/hevc";
+/// Priečinok so skúšobnými tokmi medzi skúšobnými médiami (A18: v pamäti alebo kópie z 2. oddielu karty,
+/// [`crate::media::priecinok`]).
+pub const TOKY: &str = "hevc";
 /// Pred každým behom doska vychladne pod túto teplotu (najviac [`CAKANIE_NA_CHLAD`]).
 const CHLADNA: f64 = 60.0;
 const CAKANIE_NA_CHLAD: Duration = Duration::from_secs(300);
@@ -366,7 +367,10 @@ pub fn spusti(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         meraj_hevc(strop_regulatora, &riadky, hlas, citanie_obrazu);
+        // A18: kópie médií z karty v pamäti len počas merania
+        crate::media::uvolni(TOKY);
         crate::media_meranie::meraj(strop_regulatora + 5.0, &riadky_zvuku, hlas);
+        crate::media::uvolni(crate::media_meranie::SUBORY);
     })
 }
 
@@ -393,10 +397,18 @@ fn meraj_hevc(
             pridaj("bez snímača teploty – meranie sa nerobí (chladný systém)".into());
             return;
         }
-        let toky = toky(Path::new(TOKY));
+        // A18: toky z pamäti (starší balík) alebo overené kópie z 2. oddielu karty; chýbajúce sa vynechajú
+        let pripravene = crate::media::priecinok(TOKY);
+        let toky = pripravene.cesta.as_deref().map(toky).unwrap_or_default();
         if toky.is_empty() {
-            pridaj("skúšobné toky chýbajú".into());
+            pridaj(match pripravene.vynechanych {
+                0 => "skúšobné toky chýbajú".into(),
+                _ => format!("skúšobné toky vynechané – {}", crate::media::NESTIAHNUTE),
+            });
             return;
+        }
+        if let Some(t) = pripravene.popis_vynechanych() {
+            pridaj(format!("skúšobné toky: {t}"));
         }
         // R248: všetky jadrá procesora, nie len práve zapnuté (zaparkované jadrá zapne strážca naplno)
         let jadra =

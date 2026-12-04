@@ -16,7 +16,8 @@
 //! Príkazy: `orchidea-zberac` · `orchidea-zberac --priecinok <cesta>` · `--bez-spustania` (nezapne spúšťanie po
 //! prihlásení) · `--skryte` (Windows: len ikona v oblasti oznámení – spustenie po prihlásení) · `--adresa <ipv6>
 //! --porty <hladanie> <prenos>` (skúšky) · `--balik <priečinok> <druh> <procesor> <verzia> <čas>` (R264: zapíše
-//! `popis.txt` balíka aktualizácie – nástroj CI).
+//! `popis.txt` balíka aktualizácie – nástroj CI) · `--media <priečinok>` (A18: vypíše zoznam skúšobných médií
+//! `media.txt` – nástroj CI).
 //!
 //! R264: aktualizácie krabičiek a samotného zberača z podpriečinka `_aktualizacia` (pozri [`aktualizacia`]).
 
@@ -294,7 +295,7 @@ fn opytaj_priecinok(s_oknom: bool) -> Option<PathBuf> {
 fn main() {
     let arg: Vec<String> = std::env::args().skip(1).collect();
     // Windows: zberač s oknom (bez konzoly); príkazy `--balik` a `--server` píšu do príkazového riadka
-    let s_oknom = cfg!(windows) && !arg.iter().any(|a| a == "--balik" || a == "--server");
+    let s_oknom = cfg!(windows) && !arg.iter().any(|a| a == "--balik" || a == "--server" || a == "--media");
     #[cfg(windows)]
     if !s_oknom {
         okno::pripoj_konzolu();
@@ -318,6 +319,23 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("balík sa nepodarilo zostaviť: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // A18 (4. 12. 2026): zoznam skúšobných médií pre balík aktualizácie (CI) – médiá sú mimo balíka
+    if arg.first().map(String::as_str) == Some("--media") {
+        let [_, priecinok] = &arg[..] else {
+            eprintln!("použitie: orchidea-zberac --media <priečinok médií>");
+            std::process::exit(1);
+        };
+        match sklenik_korene::media::zostav(std::path::Path::new(priecinok)) {
+            Ok(z) => {
+                print!("{}", z.do_textu());
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("zoznam médií sa nepodarilo zostaviť: {e}");
                 std::process::exit(1);
             }
         }
@@ -1014,6 +1032,135 @@ mod skusky {
                 .contains("aktualizácia f00d123 potvrdená")
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A18: zberač s balíkom krabičiek (len zoznam médií) a médiami v sklade. Krabička (kód KORENÍ – ten istý volá
+    /// KLÍČ) stiahne balík, potom chýbajúce médiá po kusoch na „kartu“, overí ich a hľadanie médií ich nájde.
+    /// Pokazený kus → súbor sa zahodí a stiahne sa pri ďalšej synchronizácii; neznáme médium ani neznáma (budúca)
+    /// žiadosť zberač nepokazia a krabička starší zberač rozpozná.
+    #[test]
+    fn a18_media_cez_slucku() {
+        use sklenik_korene::{aktualizacia as balik, media};
+        let d = docasny("zberac-media");
+        let karta = docasny("krabicka-karta");
+        let pamat = docasny("krabicka-pamat");
+        let kluc = [11u8; 32];
+        let ponuky = aktualizacia::Ponuky::novy(&d);
+        // médiá zostavené ako v CI (orchidea-zberac --media)
+        let zdroj = d.join("zdroj-medii");
+        std::fs::create_dir_all(zdroj.join("hevc")).unwrap();
+        std::fs::create_dir_all(zdroj.join("zvuk")).unwrap();
+        let hevc: Vec<u8> = (0..(balik::KUS_B * 2 + 99)).map(|i| (i * 3 % 241) as u8).collect();
+        std::fs::write(zdroj.join("hevc").join("film1080.hevc"), &hevc).unwrap();
+        std::fs::write(zdroj.join("zvuk").join("hudba.flac.zvuk"), b"fLaC skusobny zvuk").unwrap();
+        std::fs::write(zdroj.join("zvuk").join("ODTLACKY.TXT"), b"hudba.flac.zvuk 00\n").unwrap();
+        let zoznam = media::zostav(&zdroj).unwrap();
+        // balík krabičiek: programy a zoznam médií, médiá nie
+        let b = ponuky.priecinok("klic", "aarch64").unwrap();
+        let zoznam_v_baliku = media::ZOZNAM.split('/').fold(b.clone(), |p, k| p.join(k));
+        std::fs::create_dir_all(zoznam_v_baliku.parent().unwrap()).unwrap();
+        std::fs::write(&zoznam_v_baliku, zoznam.do_textu()).unwrap();
+        std::fs::write(b.join("init"), b"KLIC-A18").unwrap();
+        balik::zbal_priecinok(&b, "klic", "aarch64", "a18a18a", 3_000).unwrap();
+        // sklad médií servera (ako po stiahnutí z vydania)
+        for s in &zoznam.subory {
+            let data = std::fs::read(s.cesta.split('/').fold(zdroj.clone(), |p, k| p.join(k))).unwrap();
+            media::uloz(&ponuky.sklad_medii(), s, &data, &|_| {}).unwrap();
+        }
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&d).unwrap(),
+            ponuky,
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 4, 10, 0, 0),
+            hlas: Box::new(|_| {}),
+            server: true,
+            server_nazive: Default::default(),
+            spojenia: Default::default(),
+        });
+        let Some((a, _, p)) = na_slucke(z) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let adresa = SocketAddr::from((a, p));
+        let t = Duration::from_secs(5);
+        let identita = Sprava::nova()
+            .s("zariadenie", "Raspberry Pi 3 Model B Plus Rev 1.4")
+            .s("mac", "b8:27:eb:00:00:03")
+            .s("verzia", "a18a18a")
+            .s("beh", "beh-a18")
+            .s("aktualizacia", "1")
+            .s("arch", "aarch64")
+            .s("cas", "3000");
+        let mut n = 0u16;
+        let mut ziadaj = |s: Sprava| {
+            n += 1;
+            let mut nonce = [0u8; 12];
+            nonce[..2].copy_from_slice(&n.to_le_bytes());
+            zber::poziadaj(adresa, &kluc, &nonce, &s, t)
+        };
+        // balík prejde ako doteraz (R264) a nesie len zoznam médií
+        let st =
+            balik::stiahni(&mut ziadaj, &identita, "klic", "aarch64", "a18a18a", &mut |_, _| {}).unwrap();
+        assert_eq!(st.balik.subory.len(), 2, "init a media.txt");
+        let i = st.balik.subory.iter().position(|s| s.cesta == media::ZOZNAM).expect("zoznam médií v balíku");
+        assert_eq!(media::Zoznam::z_textu(std::str::from_utf8(&st.subory[i]).unwrap()).unwrap(), zoznam);
+        // krabička: pokazený prvý kus toku HEVC → tok sa zahodí, ostatné médiá sa uložia
+        let sklad_karty = karta.join(media::PRIECINOK_KARTY);
+        let mut k = |f: &mut dyn FnMut(&std::path::Path) -> Result<(), media::Chyba>| f(&sklad_karty);
+        let o_hevc = balik::hex(&balik::odtlacok(&hevc));
+        let v = media::synchronizuj(
+            &mut |s: Sprava| {
+                let pokazit = s.pole("odtlacok") == Some(o_hevc.as_str()) && s.pole("od") == Some("0");
+                let mut r = ziadaj(s);
+                if let (true, Ok(d)) = (pokazit, r.as_mut()) {
+                    d[10] ^= 0x55;
+                }
+                r
+            },
+            &identita,
+            &zoznam,
+            &mut k,
+            &|_| None,
+            &|_| {},
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!((v.stiahnutych, v.chyby.len()), (2, 1), "{v:?}");
+        let hladaj = |c: &str| media::najdi(c, &pamat, Some(&zoznam), Some(&sklad_karty));
+        assert_eq!(hladaj("hevc/film1080.hevc"), media::Najdene::Nie, "pokazený tok sa neuložil");
+        // ďalšia synchronizácia: len chýbajúci tok, potom ho hľadanie nájde a obsah sedí
+        let v =
+            media::synchronizuj(&mut ziadaj, &identita, &zoznam, &mut k, &|_| None, &|_| {}, &mut || false)
+                .unwrap();
+        assert_eq!((v.stiahnutych, v.uz_boli, v.bajtov), (1, 2, hevc.len() as u64), "{v:?}");
+        for s in &zoznam.subory {
+            let media::Najdene::VSklade(_, najdeny) = hladaj(&s.cesta) else {
+                panic!("{} sa nenašiel", s.cesta)
+            };
+            assert_eq!(&najdeny, s);
+            assert_eq!(media::citaj_overene(&sklad_karty, s).unwrap().len() as u64, s.velkost);
+        }
+        assert_eq!(
+            media::citaj_overene(&sklad_karty, zoznam.subor("hevc/film1080.hevc").unwrap()).unwrap(),
+            hevc
+        );
+        // médium, ktoré zberač nemá: chyba bajtmi, nie pád; krabička ho preskočí
+        let nie = identita
+            .clone()
+            .s("ziadost", media::ZIADOST)
+            .s("odtlacok", &"0".repeat(64))
+            .s("od", "0")
+            .s("kolko", "1");
+        assert!(ziadaj(nie).unwrap_err().contains("na zberači nie je"));
+        // budúca žiadosť, ktorú tento zberač nepozná: odpoveď textom – krabička ju rozpozná (tak odpovie aj zberač pred
+        // A18 na žiadosť o médiá) a zberač odpovedá ďalej
+        let buduca = identita.clone().s("ziadost", "media-buduca").s("od", "0").s("kolko", "1");
+        assert!(ziadaj(buduca).unwrap_err().contains(zber::BEZ_ZNACKY));
+        let otazka = identita.clone().s("ziadost", "ponuka");
+        assert_eq!(zber::posli(adresa, &kluc, &[200; 12], &otazka, t).unwrap(), "ok");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&karta);
+        let _ = std::fs::remove_dir_all(&pamat);
     }
 
     /// R272: zberač na PC si zo servera prevezme novší balík zberača pre Windows (popis, súbory po kusoch, overenie

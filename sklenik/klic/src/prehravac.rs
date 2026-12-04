@@ -42,8 +42,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Skúšobný film v systéme v pamäti (CI: H.264 High 1080p 23,976 snímok/s so zvukom, `sklenik.yml`).
-pub const SKUSOBNY_FILM: &str = "/usr/share/orchidea/film/film_a6.mkv";
+/// Skúšobný film medzi skúšobnými médiami (CI: H.264 High 1080p 23,976 snímok/s so zvukom, `sklenik.yml`) – A18:
+/// v systéme v pamäti (starší balík, systém z karty) alebo overená kópia z 2. oddielu karty ([`crate::media::priprav`]).
+pub const SKUSOBNY_FILM: &str = "film/film_a6.mkv";
 
 const POLLIN: i16 = 1;
 const POLLPRI: i16 = 2;
@@ -793,6 +794,8 @@ fn slucka(
 
 /// Ako dlho hrá skúšobný film (s.) a kedy KLÍČ prehrávač zastaví natvrdo.
 const SKUSKA_S: u64 = 30;
+/// A18: najdlhšia príprava skúšobného filmu z 2. oddielu karty (kópia do pamäte vo vlákne, bežne pod 2 s).
+const PRIPRAVA_FILMU: Duration = Duration::from_secs(60);
 const NAJDLHSIE: Duration = Duration::from_secs(SKUSKA_S + 30);
 
 /// Čo má hlavná slučka urobiť s obrazovkou.
@@ -809,6 +812,10 @@ pub enum Krok {
 enum Faza {
     #[default]
     Caka,
+    /// A18: kópia skúšobného filmu z 2. oddielu karty sa robí vo vlákne (od kedy).
+    Pripravuje {
+        od: Instant,
+    },
     Uvolnena,
     Bezi {
         pid: u32,
@@ -838,7 +845,8 @@ impl Riadenie {
 
     /// Obrazovka patrí prehrávaču – hlavná slučka ju neotvára a nekreslí.
     pub fn bezi(&self) -> bool {
-        matches!(self.faza, Faza::Uvolnena | Faza::Bezi { .. } | Faza::Konci { .. })
+        // A18: aj príprava filmu z karty – Domov ani hybrid sa medzitým nespustia (film má prednosť ako doteraz)
+        matches!(self.faza, Faza::Pripravuje { .. } | Faza::Uvolnena | Faza::Bezi { .. } | Faza::Konci { .. })
     }
 
     /// Jeden krok z hlavnej slučky. `smie` = proces 1, TV krabička, meranie a skúšky dobehli, nie tepelný pokus,
@@ -849,25 +857,30 @@ impl Riadenie {
         let (faza, krok) = match faza {
             Faza::Caka if !smie => (Faza::Caka, Krok::Nic),
             Faza::Caka => match pripravena_skuska() {
-                Ok(()) if crate::aktualizacia::hybrid_bezi(true) => {
-                    // obrazovka patrí inému procesu – krabička sa dovtedy nepýta na aktualizácie ani nereštartuje
-                    h.push(format!(
-                        "film (A6): skúška prehrávania {SKUSKA_S} s – obrazovku preberá prehrávač"
-                    ));
-                    (Faza::Uvolnena, Krok::UvolniObrazovku)
-                }
-                Ok(()) => (Faza::Hotovo, Krok::Nic),
+                Ok(()) => film_pripraveny(Instant::now(), &mut h),
                 Err(e) => {
                     h.push(format!("film (A6): skúška prehrávania sa nespustí – {e}"));
                     (Faza::Hotovo, Krok::Nic)
                 }
             },
+            // zaseknutá karta nesmie navždy zdržať Domov ani hybrid
+            Faza::Pripravuje { od } if od.elapsed() > PRIPRAVA_FILMU => {
+                crate::media::uvolni(SKUSOBNY_FILM);
+                h.push(format!(
+                    "film (A6): skúška prehrávania sa nespustí – kópia filmu z karty nedobehla do {} s",
+                    PRIPRAVA_FILMU.as_secs()
+                ));
+                (Faza::Hotovo, Krok::Nic)
+            }
+            Faza::Pripravuje { od } if !smie => (Faza::Pripravuje { od }, Krok::Nic),
+            Faza::Pripravuje { od } => film_pripraveny(od, &mut h),
             Faza::Uvolnena => match spusti_prehravac() {
                 Ok((pid, riadky, prikazy)) => {
                     (Faza::Bezi { pid, riadky, od: Instant::now(), prikazy: Some(prikazy) }, Krok::Nic)
                 }
                 Err(e) => {
                     crate::aktualizacia::hybrid_bezi(false);
+                    crate::media::uvolni(SKUSOBNY_FILM);
                     h.push(format!("film (A6): prehrávač sa nespustil – {e}"));
                     (Faza::Hotovo, Krok::ObnovObrazovku)
                 }
@@ -903,6 +916,8 @@ impl Riadenie {
             }
             Faza::Konci { .. } => {
                 crate::aktualizacia::hybrid_bezi(false);
+                // A18: kópia filmu z karty v pamäti len počas skúšky
+                crate::media::uvolni(SKUSOBNY_FILM);
                 (Faza::Hotovo, Krok::ObnovObrazovku)
             }
             Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
@@ -937,15 +952,34 @@ impl Riadenie {
     }
 }
 
-/// Je čím prehrávať? Skúšobný film v systéme v pamäti a dekodér pre jeho tok.
+/// Je čím prehrávať? Dekodér pre tok skúšobného filmu (film pripraví [`film_pripraveny`]).
 fn pripravena_skuska() -> Result<(), String> {
-    if !Path::new(SKUSOBNY_FILM).is_file() {
-        return Err(format!("chýba {SKUSOBNY_FILM}"));
-    }
     match v4l2::najdi() {
         Some(d) if d.vie(v4l2::H264) => Ok(()),
         Some(d) => Err(format!("dekodér {} nevie H.264", d.ovladac)),
         None => Err("krabička nemá hardvérový dekodér videa (V4L2)".into()),
+    }
+}
+
+/// A18: skúšobný film v pamäti (starší balík, systém z karty) alebo hotová overená kópia z 2. oddielu karty → skúška
+/// začne; kópia sa ešte robí vo vlákne → čaká sa (hlavná slučka nikdy nečaká na kartu, R215); film nie je → vynechá sa.
+fn film_pripraveny(od: Instant, h: &mut Vec<String>) -> (Faza, Krok) {
+    match crate::media::priprav(SKUSOBNY_FILM) {
+        crate::media::Priprava::Pripravuje => (Faza::Pripravuje { od }, Krok::Nic),
+        crate::media::Priprava::Hotove(_) if crate::aktualizacia::hybrid_bezi(true) => {
+            // obrazovka patrí inému procesu – krabička sa dovtedy nepýta na aktualizácie ani nereštartuje
+            h.push(format!("film (A6): skúška prehrávania {SKUSKA_S} s – obrazovku preberá prehrávač"));
+            (Faza::Uvolnena, Krok::UvolniObrazovku)
+        }
+        crate::media::Priprava::Hotove(_) => {
+            crate::media::uvolni(SKUSOBNY_FILM);
+            (Faza::Hotovo, Krok::Nic)
+        }
+        crate::media::Priprava::Nie(e) => {
+            crate::media::uvolni(SKUSOBNY_FILM);
+            h.push(format!("film (A6): skúška prehrávania sa nespustí – {e}"));
+            (Faza::Hotovo, Krok::Nic)
+        }
     }
 }
 
@@ -955,8 +989,13 @@ type Prehravac = (u32, std::sync::mpsc::Receiver<String>, std::process::ChildStd
 fn spusti_prehravac() -> std::io::Result<Prehravac> {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
+    let crate::media::Priprava::Hotove(film) = crate::media::priprav(SKUSOBNY_FILM) else {
+        return Err(std::io::Error::other(format!("{SKUSOBNY_FILM} nie je pripravený")));
+    };
     let mut dieta = Command::new("/proc/self/exe")
-        .args(["--prehraj", SKUSOBNY_FILM, "--sekund", &SKUSKA_S.to_string()])
+        .arg("--prehraj")
+        .arg(&film)
+        .args(["--sekund", &SKUSKA_S.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

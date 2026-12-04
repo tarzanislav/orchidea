@@ -14,8 +14,12 @@
 //!    priečinok vymení naraz (premenovaním). Starší balík ostane ako `.predosla-<balík>` – do ďalšieho sťahovania
 //!    (R270: pred zápisom nového sa uvoľní, na karte sú najviac dva balíky).
 //! 3. Krabičkám sa nový balík ponúkne ako doteraz (R264); zberač pre Windows nová verzia len ohlási (R269).
+//! 4. A18 (4. 12. 2026): skúšobné médiá nie sú v balíku – sú druhý súbor vydania `aktualizacia-klic`
+//!    (`skusobne-media.tar`). Server ho stiahne len vtedy, keď v sklade `_aktualizacia/media/` chýba niektoré médium
+//!    zo zoznamu bežného balíka (`usr/share/orchidea/media.txt`), každé overí (veľkosť, BLAKE3) a uloží podľa odtlačku
+//!    ([`skontroluj_media`]). Rovnaké médiá sa tak nesťahujú pri každej verzii.
 
-use sklenik_korene::aktualizacia;
+use sklenik_korene::{aktualizacia, media};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,6 +51,13 @@ pub const ZBERAC_WINDOWS: Vydanie = Vydanie {
     znacka: "aktualizacia-zberac",
     subor: "aktualizacia-zberac-windows.tar.gz",
     priecinok: "zberac-windows-x86_64",
+};
+
+/// A18: skúšobné médiá – druhý súbor vydania `aktualizacia-klic` (tar bez kompresie – toky a zvuk sú už skomprimované).
+pub const MEDIA: Vydanie = Vydanie {
+    znacka: "aktualizacia-klic",
+    subor: "skusobne-media.tar",
+    priecinok: crate::aktualizacia::MEDIA,
 };
 
 impl Vydanie {
@@ -304,6 +315,86 @@ pub fn skontroluj(v: &Vydanie, koren: &Path) -> Result<Option<String>, String> {
     Ok(Some(b.verzia))
 }
 
+// ---------------------------------------------------------------- A18: skúšobné médiá
+
+/// Zoznam médií balíka v priečinku balíka `d` (`None` – balík bez zoznamu: starší, médiá sú v ňom).
+fn zoznam_medii(d: &Path) -> Option<media::Zoznam> {
+    let t = std::fs::read_to_string(media::ZOZNAM.split('/').fold(d.to_path_buf(), |p, k| p.join(k))).ok()?;
+    media::Zoznam::z_textu(&t).ok()
+}
+
+/// Kľúč súboru médií v `.stiahnute.txt` (značka vydania je rovnaká ako pri balíku krabičiek).
+fn kluc_medii() -> String {
+    format!("{}/{}", MEDIA.znacka, MEDIA.subor)
+}
+
+/// Zo súborov archívu médií uloží do skladu `sklad` tie, ktoré sú v zozname a v sklade ešte nie sú – každý overený
+/// veľkosťou aj BLAKE3 (súbor, ktorý nesedí, sa neuloží). Vráti (uložené súbory, bajty).
+pub fn uloz_media_z_taru(tar: &[u8], zoznam: &media::Zoznam, sklad: &Path) -> Result<(usize, u64), String> {
+    let subory = rozbal_tar(tar)?;
+    let (mut n, mut b) = (0usize, 0u64);
+    for s in &zoznam.subory {
+        if media::v_sklade(sklad, s) {
+            continue;
+        }
+        let Some((_, data)) = subory.iter().find(|(c, _)| *c == s.cesta) else { continue };
+        if data.len() as u64 != s.velkost || aktualizacia::odtlacok(data) != s.odtlacok {
+            continue;
+        }
+        media::uloz(sklad, s, data, &|_| {}).map_err(|e| e.to_string())?;
+        n += 1;
+        b += s.velkost;
+    }
+    Ok((n, b))
+}
+
+/// Médiá, ktoré sklad servera drží: zoznam bežného balíka krabičiek a predošlého (krabička, ktorá ešte beží na
+/// predošlej verzii, si ich môže stiahnuť).
+fn ponechat_media(akt: &Path) -> Vec<[u8; 32]> {
+    let mut v = Vec::new();
+    for d in [akt.join(KLIC.priecinok), akt.join(format!(".predosla-{}", KLIC.priecinok))] {
+        if let Some(z) = zoznam_medii(&d) {
+            v.extend(z.odtlacky());
+        }
+    }
+    v
+}
+
+/// A18: zaistí, že sklad médií servera (`_aktualizacia/media/`) má všetky médiá zoznamu bežného balíka krabičiek.
+/// Chýbajúce stiahne z vydania – súbor vydania sa sťahuje raz pre každé jeho číslo (keď nesedí, neskúša sa dookola).
+/// Po úplnej sade zmaže médiá, ktoré nepotrebuje bežný ani predošlý balík. `Ok(Some(popis))` = uložené nové médiá.
+pub fn skontroluj_media(koren: &Path) -> Result<Option<String>, String> {
+    let akt = koren.join(crate::aktualizacia::PRIECINOK);
+    let Some(zoznam) = zoznam_medii(&akt.join(KLIC.priecinok)) else { return Ok(None) };
+    let sklad = akt.join(crate::aktualizacia::MEDIA);
+    let chyba = |sklad: &Path| zoznam.subory.iter().filter(|s| !media::v_sklade(sklad, s)).count();
+    if chyba(&sklad) == 0 {
+        media::uprac(&sklad, &ponechat_media(&akt));
+        return Ok(None);
+    }
+    let o = overenie();
+    let cislo = zisti_cislo(&MEDIA, &o)?;
+    let mut zoznam_stiahnutych = nacitaj_stiahnute(&akt);
+    if zoznam_stiahnutych.iter().any(|(z, c)| *z == kluc_medii() && *c == cislo) {
+        return Err(format!(
+            "vo vydaní {} chýba {} médií zo zoznamu balíka – počkám na ďalšie vydanie",
+            MEDIA.subor,
+            chyba(&sklad)
+        ));
+    }
+    let tar = stiahni_subor(&MEDIA, &o)?;
+    let (n, b) = uloz_media_z_taru(&tar, &zoznam, &sklad)?;
+    zoznam_stiahnutych.retain(|(z, _)| *z != kluc_medii());
+    zoznam_stiahnutych.push((kluc_medii(), cislo));
+    uloz_stiahnute(&akt, &zoznam_stiahnutych);
+    let zvysok = chyba(&sklad);
+    if zvysok > 0 {
+        return Err(format!("{n} médií uložených, {zvysok} vo vydaní chýba alebo nesedí so zoznamom balíka"));
+    }
+    media::uprac(&sklad, &ponechat_media(&akt));
+    Ok(Some(format!("{n} súborov ({:.1} MB)", b as f64 / 1_048_576.0)))
+}
+
 /// R275: zoznam verzií pre človeka (`_verzie.txt` v priečinku meraní – synchronizuje sa na PC): krátky odtlačok,
 /// čas zostavenia (s od 1970) a druh balíka. Okno zberača z neho ukáže verziu ako dátum a čas zostavenia
 /// („29. 11. 16:42“) – vlastník 29. 11. 2026, 17:29. Každá verzia raz.
@@ -352,6 +443,29 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
                         let t = format!("{}: GitHub – {e}", v.znacka);
                         (!posledne.contains(&t)).then(|| {
                             posledne.retain(|p| !p.starts_with(v.znacka));
+                            posledne.push(t.clone());
+                            t
+                        })
+                    }
+                };
+                if let Some(t) = t {
+                    hlas(&t);
+                }
+            }
+            // A18: skúšobné médiá k balíku krabičiek (len kde sa sťahuje balík krabičiek – server zberača)
+            if vydania().contains(&KLIC) {
+                let t = match skontroluj_media(&koren) {
+                    Ok(Some(t)) => {
+                        posledne.retain(|p| !p.starts_with(MEDIA.subor));
+                        Some(format!(
+                            "GitHub: skúšobné médiá (A18) – {t} stiahnutých a overených, krabičky si ich vezmú"
+                        ))
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        let t = format!("{}: GitHub – {e}", MEDIA.subor);
+                        (!posledne.contains(&t)).then(|| {
+                            posledne.retain(|p| !p.starts_with(MEDIA.subor));
                             posledne.push(t.clone());
                             t
                         })
@@ -472,6 +586,69 @@ mod skusky {
         assert!(rozbal_a_over(&zly, &KLIC, &d.join("ciel2")).unwrap_err().contains("nesedí"));
         let mimo = tar(&[("klic-aarch64/../x", b"X")]);
         assert!(rozbal_a_over(&mimo, &KLIC, &d.join("ciel3")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A18: zo súboru médií sa uložia len médiá zoznamu, ktoré sedia (veľkosť, BLAKE3) a v sklade ešte nie sú;
+    /// skontroluj_media bez zoznamu v balíku (starší balík) nerobí nič a nič nesťahuje.
+    #[test]
+    fn a18_media_z_vydania_podla_zoznamu() {
+        let d = docasny("media");
+        let sklad = d.join("_aktualizacia").join(crate::aktualizacia::MEDIA);
+        let sub = |c: &str, data: &[u8]| aktualizacia::Subor {
+            cesta: c.into(),
+            velkost: data.len() as u64,
+            odtlacok: aktualizacia::odtlacok(data),
+        };
+        let zoznam = media::Zoznam {
+            subory: vec![
+                sub("hevc/film1080.hevc", b"HEVC-1080"),
+                sub("zvuk/ODTLACKY.TXT", b"hudba 00"),
+                sub("film/film_a6.mkv", b"FILM"),
+            ],
+        };
+        let t = tar(&[
+            ("hevc/film1080.hevc", b"HEVC-1080"),
+            ("./zvuk/ODTLACKY.TXT", b"hudba 00"),
+            ("film/film_a6.mkv", b"FILX"),
+            ("navyse/subor", b"X"),
+        ]);
+        assert_eq!(uloz_media_z_taru(&t, &zoznam, &sklad).unwrap(), (2, 17));
+        assert!(media::v_sklade(&sklad, &zoznam.subory[0]) && media::v_sklade(&sklad, &zoznam.subory[1]));
+        assert!(!media::v_sklade(&sklad, &zoznam.subory[2]), "nesedí s odtlačkom – neuloží sa");
+        assert_eq!(uloz_media_z_taru(&t, &zoznam, &sklad).unwrap(), (0, 0), "už sú v sklade");
+        // balík bez zoznamu médií (starší) – nič, bez siete
+        assert_eq!(skontroluj_media(&d).unwrap(), None);
+        // ponechané médiá: bežný aj predošlý balík
+        let akt = d.join("_aktualizacia");
+        for (p, z) in
+            [(KLIC.priecinok.to_string(), &zoznam), (format!(".predosla-{}", KLIC.priecinok), &zoznam)]
+        {
+            let c = media::ZOZNAM.split('/').fold(akt.join(&p), |x, k| x.join(k));
+            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+            std::fs::write(&c, z.do_textu()).unwrap();
+        }
+        assert_eq!(ponechat_media(&akt).len(), 6);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A18 v CI: skutočný súbor vydania `skusobne-media.tar` (GNU tar) a zoznam `media.txt` z balíka – vlastný kód
+    /// servera (tar, BLAKE3) z neho uloží každé médium zoznamu. Spúšťa krok balíka v `sklenik.yml`.
+    #[test]
+    #[ignore = "potrebuje súbor vydania z CI (SKLENIK_MEDIA_TAR, SKLENIK_MEDIA_ZOZNAM)"]
+    fn a18_subor_vydania() {
+        let (Some(t), Some(z)) =
+            (std::env::var_os("SKLENIK_MEDIA_TAR"), std::env::var_os("SKLENIK_MEDIA_ZOZNAM"))
+        else {
+            panic!("chýba SKLENIK_MEDIA_TAR alebo SKLENIK_MEDIA_ZOZNAM");
+        };
+        let zoznam = media::Zoznam::z_textu(&std::fs::read_to_string(z).unwrap()).unwrap();
+        let d = docasny("vydanie-media");
+        let sklad = d.join(crate::aktualizacia::MEDIA);
+        let (n, b) = uloz_media_z_taru(&std::fs::read(t).unwrap(), &zoznam, &sklad).unwrap();
+        assert_eq!(n, zoznam.odtlacky().len(), "každé médium zoznamu je v súbore vydania");
+        assert!(zoznam.subory.iter().all(|s| media::v_sklade(&sklad, s)));
+        println!("A18: súbor vydania – {n} médií, {b} B, všetky sedia so zoznamom (veľkosť, BLAKE3)");
         let _ = std::fs::remove_dir_all(&d);
     }
 

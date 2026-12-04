@@ -1,8 +1,9 @@
 //! A13, rozhranie R6 (prúd D, `lyra-media.md` časť 10): samomeranie ceny dekódovania zvuku priamo na zariadení.
 //!
-//! Program `media_meranie` a skúšobné súbory (FLAC, Opus, MP3, MP2, AC-3 5.1 – zapisuje ich CI skriptom prúdu D
-//! `media/nastroje/meranie_subory.py`) sú v systéme v pamäti. Po meraní HEVC (v tom istom vlákne, za sebou – teplo
-//! a súbeh by meranie skreslili) KLÍČ pre každý súbor počká, kým doska vychladne, a spustí
+//! Program `media_meranie` je v systéme v pamäti; skúšobné súbory (FLAC, Opus, MP3, MP2, AC-3 5.1 – zapisuje ich CI
+//! skriptom prúdu D `media/nastroje/meranie_subory.py`) od A18 na 2. oddiele karty ([`crate::media`]). Po meraní HEVC
+//! (v tom istom vlákne, za sebou – teplo a súbeh by meranie skreslili) KLÍČ pre každý súbor počká, kým doska vychladne,
+//! a spustí
 //! `media_meranie --tempo 20 <súbor>`: tri behy dekódovania naplno a 20 s ako pri prehrávaní. Takt sa neupravuje –
 //! cena prehrávania sa meria pri bežnej regulácii.
 //!
@@ -16,8 +17,9 @@ use std::sync::{Arc, Mutex};
 
 /// Program merania v systéme v pamäti.
 pub const PROGRAM: &str = "/usr/bin/media_meranie";
-/// Priečinok so skúšobnými súbormi.
-pub const SUBORY: &str = "/usr/share/orchidea/zvuk";
+/// Priečinok so skúšobnými súbormi medzi skúšobnými médiami (A18: v pamäti alebo kópie z 2. oddielu karty,
+/// [`crate::media::priecinok`]).
+pub const SUBORY: &str = "zvuk";
 /// Odtlačky dekódovaného zvuku z CI: riadky `<súbor> <blake3>`.
 pub const ODTLACKY: &str = "ODTLACKY.TXT";
 /// Simulácia prehrávania v sekundách (`--tempo`).
@@ -130,12 +132,20 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
         pridaj("bez snímača teploty – meranie sa nerobí (chladný systém)".into());
         return;
     }
-    let priecinok = Path::new(SUBORY);
-    let subory = subory(priecinok);
+    // A18: súbory z pamäti (starší balík) alebo overené kópie z 2. oddielu karty; chýbajúce sa vynechajú
+    let pripravene = crate::media::priecinok(SUBORY);
+    let subory = pripravene.cesta.as_deref().map(subory).unwrap_or_default();
     if subory.is_empty() {
-        pridaj("skúšobné súbory chýbajú".into());
+        pridaj(match pripravene.vynechanych {
+            0 => "skúšobné súbory chýbajú".into(),
+            _ => format!("skúšobné súbory vynechané – {}", crate::media::NESTIAHNUTE),
+        });
         return;
     }
+    if let Some(t) = pripravene.popis_vynechanych() {
+        pridaj(format!("skúšobné súbory: {t}"));
+    }
+    let priecinok = pripravene.cesta.unwrap_or_default();
     let ci = odtlacky_ci(&std::fs::read_to_string(priecinok.join(ODTLACKY)).unwrap_or_default());
     pridaj(format!(
         "samomeranie dekódovania zvuku (prúd D) – {} súborov; každý 3 behy naplno a {TEMPO_S} s ako pri \

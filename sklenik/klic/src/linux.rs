@@ -728,9 +728,10 @@ fn rychlost_siete(mbs: u32) -> String {
 /// skúška nedobehla (krabička zamrzla alebo sa reštartovala) – skúška sa vynechá, aby sa štart nezacyklil.
 #[cfg(target_pointer_width = "64")]
 const POISTKA_VIDEA: &str = "VIDEO-BEZI.TXT";
-/// A13: skutočné toky H.264 z x264 a odtlačky ich snímok z CI (`<meno>.h264` + `<meno>.odtlacky`).
+/// A13: skutočné toky H.264 z x264 a odtlačky ich snímok z CI (`<meno>.h264` + `<meno>.odtlacky`) – priečinok medzi
+/// skúšobnými médiami (A18: v pamäti alebo kópie z 2. oddielu karty, [`crate::media::priecinok`]).
 #[cfg(target_pointer_width = "64")]
-const TOKY_H264: &str = "/usr/share/orchidea/h264";
+const TOKY_H264: &str = "h264";
 
 /// R244: tepelný pokus (9 fáz po 15 min, 2 h 15 min) robí karta sama len vtedy, keď ho táto verzia potrebuje
 /// (zmena chladu, ovládačov obrazu alebo periférií) – inak **rýchla skúška**: video, zvuk, HEVC a záverečný záznam
@@ -876,7 +877,12 @@ fn spusti_skusku_videa(
             // A13 (žiadosť B, #20): skutočné toky x264 (High, B-snímky, CABAC, odblokovanie) – každá snímka proti
             // odtlačku z dekódovania nezávislým dekodérom v CI; ukáže prvú chybnú snímku a rady makroblokov s rozdielom
             if d.vie(v4l2::H264) {
-                for (tok, odt) in video::toky_x264(Path::new(TOKY_H264)) {
+                // A18: toky z pamäti (starší balík) alebo overené kópie z 2. oddielu karty; chýbajúce sa vynechajú
+                let h264 = crate::media::priecinok(TOKY_H264);
+                if let Some(t) = h264.popis_vynechanych() {
+                    pridaj(format!("H.264 x264: {t}"));
+                }
+                for (tok, odt) in h264.cesta.as_deref().map(video::toky_x264).unwrap_or_default() {
                     let meno = tok.file_stem().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
                     let (Ok(data), Some(cakane)) = (
                         fs::read(&tok),
@@ -920,6 +926,7 @@ fn spusti_skusku_videa(
                         pridaj(format!("  jadro: … a ďalších {vynechane} hlásení"));
                     }
                 }
+                crate::media::uvolni(TOKY_H264);
             }
             // R237 (pokusné zápisy do registrov VDEC_1) vyvrátené 27. 11. na Odroide: hodiny podblokov, GCLK_EN ani
             // MDEC_PIC_DC_MUX_CTRL chybu nezmenili. Parameter jadra sklenik_zapisy ostáva na ďalšie pokusy.
@@ -2860,6 +2867,10 @@ pub fn spusti() {
             crate::zber::hotove();
             // R264: po meraní smie krabička reštartovať do novej verzie a pýta sa na ponuky
             crate::aktualizacia::meranie_hotove();
+            // A18: skúšobné médiá na 2. oddiel – o 3 min, keď je krabička nečinná (po ponuke zberača)
+            if !skuska {
+                crate::media::meranie_hotove();
+            }
             // A17: staré merania z 1. oddielu na 2. oddiel (nič sa nemaže) – miesto pre aktualizácie
             if !skuska {
                 crate::archiv_merani::spusti(

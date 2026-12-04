@@ -202,28 +202,44 @@ jobs:
           # R177: HEVC so skupinami snímok – P-snímky s preskočenými jednotkami cez referenciu, časovanie VUI
           ffmpeg -v error -i /tmp/vid/gop.hevc -f rawvideo -pix_fmt yuv420p -y /tmp/vid/dek.gop.yuv
           cmp /tmp/vid/dek.gop.yuv /tmp/vid/gop.yuv && echo "- ✅ skúšobný tok HEVC so skupinami (P cez referenciu): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
+      # A18 (4. 12. 2026): skúšobné médiá (toky HEVC a H.264, film A6, zvuk) zapisuje jeden skript a CI ich drží v pamäti
+      # (actions/cache) – pri rovnakých skriptoch a kodéroch sú bajty rovnaké, takže odtlačky BLAKE3 sa nemenia a krabičky
+      # si ich nesťahujú pri každej verzii (Matroska a Ogg majú pri každom zápise iné náhodné čísla – zmerané 4. 12.).
+      # Kľúč: skripty (hashFiles) a verzie FFmpeg a kodérov (x264, x265, Opus, LAME). Overenie a odtlačky zvuku bežia vždy.
+      - name: A18 – kľúč pamäte skúšobných médií (verzie FFmpeg a kodérov)
+        if: matrix.id == 'v8'
+        id: media-kluc
+        run: |
+          k=$( { ffmpeg -version; dpkg-query -W -f='${Package} ${Version}\n' 'libx264-*' 'libx265-*' libopus0 libmp3lame0 2>/dev/null || true; } \
+            | sha256sum | cut -c1-16)
+          echo "kluc=$k" >> "$GITHUB_OUTPUT"
+          echo "- A18: kodéry skúšobných médií – $(ffmpeg -version | head -1 | cut -d' ' -f1-3) · kľúč pamäte $k" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A18 – pamäť skúšobných médií
+        if: matrix.id == 'v8'
+        id: media-pamat
+        uses: actions/cache/restore@v4
+        with:
+          path: skusobne-media
+          key: skusobne-media-${{ hashFiles('nastroje/skusobne_media.sh', 'nastroje/odtlacky_h264.py', 'media/nastroje/meranie_subory.py') }}-${{ steps.media-kluc.outputs.kluc }}
+      - name: A18 – zápis skúšobných médií (FFmpeg len zapisuje; len keď nie sú v pamäti)
+        if: matrix.id == 'v8' && steps.media-pamat.outputs.cache-hit != 'true'
+        run: sh nastroje/skusobne_media.sh skusobne-media
+      - name: A18 – uloženie skúšobných médií do pamäte
+        if: matrix.id == 'v8' && steps.media-pamat.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: skusobne-media
+          key: ${{ steps.media-pamat.outputs.cache-primary-key }}
+      - name: A18 – skúšobné médiá do výstupu KLÍČA (karta aj balík)
+        if: matrix.id == 'v8'
+        run: |
+          cp -r skusobne-media/hevc skusobne-media/h264 skusobne-media/film skusobne-media/zvuk klic-vystup/
+          echo "- A18: skúšobné médiá $(du -sb skusobne-media | cut -f1) B ($([ '${{ steps.media-pamat.outputs.cache-hit }}' = true ] && echo 'z pamäte CI – rovnaké bajty ako minule' || echo 'nanovo zapísané'))" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: R223 – skúšobné toky HEVC pre meranie na zariadení (x265, MD5 v SEI) a overenie programom merania
         if: matrix.id == 'v8'
         run: |
-          mkdir -p klic-vystup/hevc
-          z="-hide_banner -loglevel error -y -f lavfi"
-          film() {
-            ffmpeg $z -i "testsrc2=size=$2:rate=24" -frames:v 96 -c:v libx265 -preset fast -crf 23 -pix_fmt yuv420p \
-              -x265-params "log-level=error:hash=1" "klic-vystup/hevc/$1.hevc"
-          }
-          film film720 1280x720
-          film film1080 1920x1080
-          # R255 (žiadosť B, #20): ťažší tok ako skutočný film – zrno (časový šum), 8 Mb/s (rovnako ako hevc.yml)
-          # žiadosť B (#20, 9acf136): semienko šumu a x265 s jedným vláknom – tok je pri každom behu CI rovnaký,
-          # merania na krabičkách sa dajú presne porovnať s CI (VBV s viacerými vláknami x265 nie je deterministické)
-          ffmpeg $z -i "testsrc2=size=1920x1080:rate=24,noise=alls=10:allf=t+u:all_seed=12345" -frames:v 96 -c:v libx265 \
-            -preset fast -pix_fmt yuv420p \
-            -x265-params "log-level=error:hash=1:bitrate=8000:vbv-maxrate=10000:vbv-bufsize=10000:pools=1:frame-threads=1" \
-            klic-vystup/hevc/film1080_tazky.hevc
-          # žiadosť B (#20, 7244740220): Main 10 – ten istý film 1080p v 10 bitoch (yuv420p10le), deterministicky (1 vlákno x265)
-          ffmpeg $z -i "testsrc2=size=1920x1080:rate=24" -frames:v 96 -c:v libx265 -preset fast -crf 23 -pix_fmt yuv420p10le \
-            -x265-params "log-level=error:hash=1:pools=1:frame-threads=1" \
-            klic-vystup/hevc/film1080_10b.hevc
+          # toky zapisuje nastroje/skusobne_media.sh (A18)
           ls -l klic-vystup/hevc
           for t in klic-vystup/hevc/*.hevc; do
             v=$(klic-vystup/hevc_meranie "$t" | grep '^VYSLEDOK')
@@ -233,30 +249,16 @@ jobs:
       - name: A13 (žiadosť B) – skutočné toky H.264 z x264 pre hardvérový dekodér a odtlačky snímok od FFmpeg
         if: matrix.id == 'v8'
         run: |
-          mkdir -p klic-vystup/h264
-          z="-hide_banner -loglevel error -y -f lavfi"
-          # High profil x264 (CABAC, B-snímky, odblokovanie) – ako skutočný film; FFmpeg je rozhodca (odtlačky snímok)
-          ffmpeg $z -i testsrc2=size=320x240:rate=24 -frames:v 8 -c:v libx264 -preset fast -profile:v high \
-            -pix_fmt yuv420p klic-vystup/h264/x264_320x240.h264
-          ffmpeg $z -i testsrc2=size=1920x1080:rate=24 -frames:v 24 -c:v libx264 -preset fast -profile:v high \
-            -pix_fmt yuv420p klic-vystup/h264/x264_1920x1080.h264
+          # toky a odtlačky snímok (FFmpeg ako rozhodca) zapisuje nastroje/skusobne_media.sh (A18)
           for t in klic-vystup/h264/*.h264; do
-            python3 nastroje/odtlacky_h264.py "$t" > "${t%.h264}.odtlacky"
             echo "- $(basename "$t"): $(stat -c %s "$t") B, $(($(wc -l < "${t%.h264}.odtlacky") - 1)) snímok, $(head -1 "${t%.h264}.odtlacky")" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           done
       - name: A6 – skúšobný film pre prehrávač na krabičke (H.264 High 1080p 23,976 snímok/s + FLAC, Matroska)
         if: matrix.id == 'v8'
         run: |
-          mkdir -p klic-vystup/film
-          # FFmpeg len zapisuje súbor (kodér x264, multiplexor Matroska); prehráva vlastný kód ORCHIDEE
+          # FFmpeg len zapisuje súbor (nastroje/skusobne_media.sh, A18); prehráva vlastný kód ORCHIDEE
           # (jadro prehrávania LÝRA R5d → dekodér V4L2 → dmabuf → rovina videa KMS) – výsledok zbiera zberač meraní
-          # malý (~1 MB – systém v pamäti a prenos na 6 krabičiek): skúša cestu obrazu a synchronizáciu, nie výkon
-          # dekodéra (ten merajú toky x264 a x265 vyššie)
-          ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=size=1920x1080:rate=24000/1001" \
-            -f lavfi -i "sine=frequency=1000:sample_rate=48000" -t 32 \
-            -c:v libx264 -preset fast -profile:v high -crf 28 -g 48 -pix_fmt yuv420p -c:a flac -ac 2 \
-            klic-vystup/film/film_a6.mkv
           echo "- A6: skúšobný film film_a6.mkv – $(stat -c %s klic-vystup/film/film_a6.mkv) B" | tee -a "$GITHUB_STEP_SUMMARY"
           ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate,channels \
             -of compact klic-vystup/film/film_a6.mkv | tee -a "$GITHUB_STEP_SUMMARY"
@@ -344,11 +346,8 @@ jobs:
       - name: A13, R6 – skúšobné súbory zvuku pre samomeranie dekódovania na zariadení (prúd D) a odtlačky z CI
         if: matrix.id == 'v8'
         run: |
-          # FFmpeg len zapisuje súbory (kodéry); dekóduje vlastný kód ORCHIDEE – odtlačok výstupu porovná KLÍČ na doske
-          python3 media/nastroje/meranie_subory.py klic-vystup/zvuk 30
-          # neutrálna prípona: prenos k zberaču (počítač vlastníka) menil súbory .mp3 a .flac (E 28. 11., 7243280231);
-          # media_meranie rozpozná formát podľa obsahu, nie podľa mena
-          for f in klic-vystup/zvuk/*; do mv "$f" "$f.zvuk"; done
+          # FFmpeg len zapisuje súbory (nastroje/skusobne_media.sh, A18 – s neutrálnou príponou .zvuk); dekóduje vlastný
+          # kód ORCHIDEE – odtlačok výstupu porovná KLÍČ na doske. Odtlačky počíta každý beh binárkou toho behu.
           : > /tmp/odtlacky
           echo "### Samomeranie dekódovania zvuku (R6) – súbory a odtlačky pre krabičky" >> "$GITHUB_STEP_SUMMARY"
           for f in klic-vystup/zvuk/*; do
@@ -365,21 +364,36 @@ jobs:
         if: matrix.id == 'v8'
         run: |
           b=aktualizacia/klic-aarch64
-          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea/hevc" "$b/usr/share/orchidea/zvuk" "$b/usr/share/orchidea/h264" \
-            "$b/usr/share/orchidea/film"
+          mkdir -p "$b/usr/bin" "$b/usr/share/orchidea"
           cp klic-vystup/klic "$b/init"
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
-          cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
-          # R270/R271 PRECHOD: 29. 11. 2026 bol na jeden cyklus balík len s programami a filmom A6 (karta servera bola
-          # plná). Server od 12:58 píše na druhý oddiel MERANIA (1c0d2d9) – PRECHOD=0, celý balík. PRECHOD=1 len keby
-          # sa niekedy znova musel zmestiť starý server na plnej karte.
-          PRECHOD=0
-          if [ "$PRECHOD" = 0 ]; then
+          # A18 (4. 12. 2026): skúšobné médiá (toky HEVC a H.264, zvuk, film A6 – ~22 MB z 37 MB) už nie sú v balíku –
+          # štartér ich kopíroval do pamäte a na 1. oddiele karty (256 MiB) boli dvakrát (07: 32 MB voľných, 03: 56 MB).
+          # V balíku je len zoznam usr/share/orchidea/media.txt (cesta, veľkosť, BLAKE3); médiá sú druhý súbor vydania
+          # (skusobne-media.tar) – server zberača si ho stiahne a krabičky si médiá raz vezmú na 2. oddiel karty.
+          # MEDIA_V_BALIKU=1 vráti jedným riadkom celý balík ako doteraz (R264–R271, predtým PRECHOD=0); KLÍČ od A18
+          # vtedy médiá berie z pamäte ako predtým.
+          MEDIA_V_BALIKU=0
+          if [ "$MEDIA_V_BALIKU" = 1 ]; then
+            mkdir -p "$b/usr/share/orchidea/hevc" "$b/usr/share/orchidea/zvuk" "$b/usr/share/orchidea/h264" "$b/usr/share/orchidea/film"
+            cp klic-vystup/film/* "$b/usr/share/orchidea/film/"
             cp klic-vystup/zvuk/* "$b/usr/share/orchidea/zvuk/"
             cp klic-vystup/h264/* "$b/usr/share/orchidea/h264/"
             cp klic-vystup/hevc/*.hevc "$b/usr/share/orchidea/hevc/"
+          else
+            m=/tmp/skusobne-media && rm -rf "$m" && mkdir -p "$m/hevc"
+            cp -r klic-vystup/film klic-vystup/h264 klic-vystup/zvuk "$m/"
+            cp klic-vystup/hevc/*.hevc "$m/hevc/"
+            cargo run --locked --release -q -p sklenik-zberac -- --media "$m" > "$b/usr/share/orchidea/media.txt"
+            tar -cf aktualizacia/skusobne-media.tar -C "$m" film h264 hevc zvuk
+            # vlastný kód servera zberača (tar, BLAKE3) prečíta zo súboru vydania každé médium zoznamu
+            ( set -o pipefail
+              SKLENIK_MEDIA_TAR="$PWD/aktualizacia/skusobne-media.tar" SKLENIK_MEDIA_ZOZNAM="$PWD/$b/usr/share/orchidea/media.txt" \
+                cargo test --locked --release -p sklenik-zberac -- --ignored --nocapture a18_subor_vydania | grep -E "^A18|test result" )
+            { echo "### Skúšobné médiá (A18) – mimo balíka: skusobne-media.tar $(stat -c %s aktualizacia/skusobne-media.tar) B"
+              echo '```'; cat "$b/usr/share/orchidea/media.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           # R428: knižnice prehrávača LÝRA pre hybrid (Debian 13 arm64, glibc) – natívne na tomto bežci ARM64, z toho
           # istého commitu ako KLÍČ; v systéme krabičky stačí prehravac=lyra|sledovanie v HYBRID.TXT (nič na nosič)
@@ -1125,6 +1139,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           tar -czf aktualizacia-klic-aarch64.tar.gz -C aktualizacia klic-aarch64
+          # A18: skúšobné médiá – druhý súbor toho istého vydania (nie je, keď je balík po starom s médiami)
+          media=""
+          if [ -f aktualizacia/skusobne-media.tar ]; then media=aktualizacia/skusobne-media.tar; fi
           # Príčina HTTP 403 pri tvorbe (28. 11. 2026, behy d82cc2b a ae1f1ed): GITHUB_TOKEN nesmie vytvoriť značku na
           # commite, ktorého pracovné postupy CI (.github/workflows) sa líšia od main – stalo sa vždy, keď medzitým
           # prišiel push so zmenou CI. Vtedy sa staré vydanie NEZMAŽE a vydá ho novší beh (ten už má rovnaké CI ako main).
@@ -1139,9 +1156,9 @@ jobs:
           # Pre istotu (napr. push so zmenou CI práve teraz) sa tvorba skúsi až 4× s pauzou 20, 40, 60 s.
           for pokus in 1 2 3 4; do
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-klic"; sleep $(( (pokus - 1) * 20 )); }
-            gh release create aktualizacia-klic aktualizacia-klic-aarch64.tar.gz --prerelease --target "$GITHUB_SHA" \
+            gh release create aktualizacia-klic aktualizacia-klic-aarch64.tar.gz $media --prerelease --target "$GITHUB_SHA" \
               --title "Aktualizácia krabičiek ORCHIDEA OS ${GITHUB_SHA::7}" \
-              --notes "R264 – systém v pamäti (KLÍČ, meranie HEVC, skúšobné toky) pre zberač meraní: priečinok klic-aarch64 patrí do MERANIA\\_aktualizacia. Jadro a popis hardvéru sa takto nemenia." && break
+              --notes "R264 – systém v pamäti (KLÍČ, merania, knižnice LÝRA) pre zberač meraní: priečinok klic-aarch64 patrí do MERANIA\\_aktualizacia. A18: skúšobné médiá sú v skusobne-media.tar – server zberača si ich stiahne sám a krabičky si ich vezmú na 2. oddiel karty. Jadro a popis hardvéru sa takto nemenia." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie aktualizacia-klic: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
