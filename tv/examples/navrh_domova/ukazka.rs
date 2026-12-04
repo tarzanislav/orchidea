@@ -43,16 +43,18 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
         cas: Cas { hodina: 20, minuta: 45 },
         datum: Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
         meniny: meniny(j),
-        pocasie: s_pocasim.then(|| Pocasie {
-            obec: "Bratislava".into(),
-            teplota_c: 2,
-            stav: StavPocasia::Zamracene,
-            predpoved: vec![
-                den(2, StavPocasia::Jasno, 4, 1),
-                den(3, StavPocasia::Polojasno, 6, 2),
-                den(4, StavPocasia::Dazd, 5, 3),
-            ],
-        }),
+        pocasie: s_pocasim
+            .then(|| Pocasie {
+                obec: "Bratislava".into(),
+                teplota_c: 2,
+                stav: StavPocasia::Zamracene,
+                predpoved: vec![
+                    den(2, StavPocasia::Jasno, 4, 1),
+                    den(3, StavPocasia::Polojasno, 6, 2),
+                    den(4, StavPocasia::Dazd, 5, 3),
+                ],
+            })
+            .map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie,
         zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, *d != DruhZdroja::Karta)).collect(),
         aplikacie: vec![

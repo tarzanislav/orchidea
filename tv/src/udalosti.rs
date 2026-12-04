@@ -118,13 +118,34 @@ pub struct UdajeDomova {
     pub datum: Datum,
     /// meniny v poradí podľa voľby kalendára mien (lokalizácia, R9) – prvá skupina sa zobrazí bez krajiny
     pub meniny: Vec<Meniny>,
-    /// `None` = miesto nie je zadané → výzva „Počasie – nastaviť“
-    pub pocasie: Option<Pocasie>,
+    /// počasie: bez miesta (výzva „Počasie – nastaviť“), čaká na údaje alebo údaje
+    pub pocasie: PocasieDomova,
     pub pokracovanie: Vec<Pokracovanie>,
     /// pripojené zdroje (nepripojené sa zobrazia tlmene a nedajú sa otvoriť)
     pub zdroje: Vec<(DruhZdroja, bool)>,
     /// nainštalované aplikácie v poradí na Domove (bez „Všetky“ – tú pridá obrazovka)
     pub aplikacie: Vec<Aplikacia>,
+}
+
+/// Počasie na Domove.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum PocasieDomova {
+    /// miesto nie je zadané → výzva „Počasie – nastaviť“ (OK otvorí výber miesta)
+    #[default]
+    Bez,
+    /// miesto (obec) je zadané, údaje ešte nie sú – bez siete alebo bez času; OK otvorí výber miesta
+    Caka(String),
+    Udaje(Pocasie),
+}
+
+impl PocasieDomova {
+    /// Údaje, ak sú.
+    pub fn udaje(&self) -> Option<&Pocasie> {
+        match self {
+            PocasieDomova::Udaje(p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 /// Udalosť pre obrazovku TV.
@@ -156,6 +177,7 @@ pub enum Akcia {
     /// výber miesta pre počasie (prvé spustenie) alebo podrobnosti počasia
     Pocasie,
     PridatModul,
-    /// vypnúť – KLÍČ sa opýta na potvrdenie, potom TV do pohotovosti cez CEC
+    /// vypnúť – **už potvrdené** v okne Domova („Vypnúť? Vypnúť / Zrušiť“); KLÍČ vypne obraz a TV dá do
+    /// pohotovosti cez CEC
     Vypnut,
 }

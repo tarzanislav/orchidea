@@ -45,6 +45,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("domov.zdroje", "Zdroje", "Zdroje", "Sources"),
     ("domov.system", "Systém", "Systém", "System"),
     ("domov.pridat_modul", "Přidat modul", "Pridať modul", "Add module"),
+    ("domov.vypnut_otazka", "Vypnout televizor?", "Vypnúť televízor?", "Turn off the TV?"),
+    (
+        "domov.vypnut_popis",
+        "Obraz se vypne a televizor přejde do pohotovosti. Zapnete ho ovladačem.",
+        "Obraz sa vypne a televízor prejde do pohotovosti. Zapnete ho ovládačom.",
+        "The picture turns off and the TV goes to standby. Turn it on with the remote.",
+    ),
+    ("domov.vypnut_ano", "Vypnout", "Vypnúť", "Turn off"),
+    ("domov.vypnut_nie", "Zrušit", "Zrušiť", "Cancel"),
     ("domov.meniny", "Svátek: {mena}", "Meniny: {mena}", "Name day: {mena}"),
     // dátum na Domove (bez roka)
     (
@@ -105,6 +114,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "nastaví sa výberom miesta",
         "set up by choosing a place",
     ),
+    ("pocasie.caka", "Čekám na údaje…", "Čakám na údaje…", "Waiting for data…"),
     (
         "pocasie.zdroj_kratko",
         "Open-Meteo.com · CC BY 4.0",

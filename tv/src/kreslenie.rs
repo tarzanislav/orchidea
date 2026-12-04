@@ -13,7 +13,7 @@ use crate::domov::{
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
 use crate::texty::{self, Jazyk};
-use crate::udalosti::{Cas, DruhZdroja, Pocasie};
+use crate::udalosti::{Cas, DruhZdroja, PocasieDomova};
 use orchidea_pismo::{Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
@@ -141,12 +141,58 @@ fn kresli_obsah(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     kresli_obsah_v(k, d, v, &|_| true);
 }
 
-/// Obsah Domova (bez podkladu) – len prvky, ktorých rozsah splní `vidno`.
+/// Obsah Domova (bez podkladu) – len prvky, ktorých rozsah splní `vidno`; navrchu okno „Vypnúť?“, ak je otvorené.
 fn kresli_obsah_v(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlznik) -> bool) {
     match d.usporiadanie() {
         Usporiadanie::Mozaika => kresli_mozaiku(k, d, v, vidno),
         // po radoch sa pri posune prekresľuje celé – kreslí sa všetko
         Usporiadanie::Riadky => kresli_riadky(k, d, v),
+    }
+    if let Some(ano) = d.potvrdenie_vypnutia() {
+        potvrdenie_vypnutia(k, d, v, ano);
+    }
+}
+
+/// Okno „Vypnúť televízor?“ nad stmaveným Domovom: otázka, vysvetlenie a tlačidlá Vypnúť a Zrušiť (predvolene
+/// zameraný Zrušiť – dvojité OK omylom nič nevypne).
+fn potvrdenie_vypnutia(k: &mut Kreslic, d: &Domov, v: &Vzhlad, ano: bool) {
+    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let r = |b: f32| st.rozmer(b);
+    k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 150.0);
+    let w = r(960.0).min(W - 2.0 * TV_OKRAJ_X);
+    let p = r(48.0);
+    let otazka = prvky_tv::zalom(k, texty::text(j, "domov.vypnut_otazka"), w - 2.0 * p, st.nadpis);
+    let popis = prvky_tv::zalom(k, texty::text(j, "domov.vypnut_popis"), w - 2.0 * p, st.text);
+    let (rn, rt) = (prvky_tv::rozstup_riadkov(st.nadpis), prvky_tv::rozstup_riadkov(st.text));
+    let th = r(72.0).max((orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(16.0));
+    let h = 2.0 * p + otazka.len() as f32 * rn + r(16.0) + popis.len() as f32 * rt + r(32.0) + th;
+    let (x, y) = ((W - w) / 2.0, ((H - h) / 2.0).max(TV_OKRAJ_Y));
+    // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
+    k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
+    k.ram_dnu(x, y, w, h, R_VELKE, 2.0, t.okraj_silny);
+    let mut z = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
+    for riadok in &otazka {
+        k.text(riadok, x + p, z, st.nadpis, t.text);
+        z += rn;
+    }
+    z += r(16.0) - rn + rt + (orchidea_pismo::HORE - 1.0) * (st.text.velkost - st.nadpis.velkost);
+    for riadok in &popis {
+        k.text(riadok, x + p, z, st.text, t.text_druhy);
+        z += rt;
+    }
+    let ty = y + h - p - th;
+    let mut tx = x + p;
+    for (i, kl) in ["domov.vypnut_ano", "domov.vypnut_nie"].iter().enumerate() {
+        let s = texty::text(j, kl);
+        let tw = k.sirka(s, st.text) + r(64.0);
+        let zamerany = (i == 0) == ano;
+        let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+        k.obdlznik(tx, ty, tw, th, th / 2.0, fill);
+        k.text_v_strede(s, tx, tw, zakladna_v_strede(ty, th, st.text), st.text, t.text);
+        if zamerany {
+            zameranie(k, t, tx, ty, tw, th, th / 2.0);
+        }
+        tx += tw + r(24.0);
     }
 }
 
@@ -200,7 +246,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlzni
     }
     // Počasie
     if rozsah(PrvokDomova::Pocasie).is_some_and(vidno) {
-        pocasie(k, t, st, j, u.pocasie.as_ref(), po);
+        pocasie(k, t, st, j, &u.pocasie, po);
         if zamerany == PrvokDomova::Pocasie {
             zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
         }
@@ -264,7 +310,7 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     if cely(0) {
         k.cisla(&cas(u.cas), TV_OKRAJ_X, r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
         let po = r.pocasie;
-        pocasie_v_hlavicke(k, t, st, j, u.pocasie.as_ref(), Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
+        pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
         if zamerany == PrvokDomova::Pocasie {
             zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
         }
@@ -272,7 +318,7 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         if let Some(m) = texty::meniny(j, &u.meniny) {
             k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
         }
-        if let Some(p) = &u.pocasie {
+        if let Some(p) = u.pocasie.udaje() {
             let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
             k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
         }
@@ -347,22 +393,17 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
 }
 
 /// Počasie v hlavičke (po radoch): symbol, teplota, stav, potom dni predpovede, koľko sa zmestí do šírky bloku.
-fn pocasie_v_hlavicke(
-    k: &mut Kreslic,
-    t: &Tema,
-    st: &StupnicaTv,
-    j: Jazyk,
-    p: Option<&Pocasie>,
-    po: Obdlznik,
-) {
+fn pocasie_v_hlavicke(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: &PocasieDomova, po: Obdlznik) {
     let r = |b: f32| st.rozmer(b);
     let ik = r(80.0);
     let tz = po.y + r(8.0) + st.nadpis.velkost;
-    let Some(p) = p else {
+    let Some(p) = p.udaje() else {
         prvky_tv::pocasie(k, StavPocasia::Zamracene, po.x, po.y + r(4.0), ik, t.text_druhy, t.text_druhy);
         k.text(texty::text(j, "pocasie.nadpis"), po.x + ik + r(16.0), tz, st.nadpis, t.text);
         let y = tz + st.popis.velkost + r(16.0);
-        k.text(texty::text(j, "pocasie.nastavit"), po.x + ik + r(16.0), y, st.popis, t.text_druhy);
+        let w = po.x + po.w - (po.x + ik + r(16.0));
+        let s = popis_bez_udajov(k, j, p, w, st.popis);
+        k.text(&s, po.x + ik + r(16.0), y, st.popis, t.text_druhy);
         return;
     };
     prvky_tv::pocasie(k, p.stav, po.x, po.y + r(4.0), ik, t.text, t.hviezda);
@@ -419,8 +460,26 @@ fn pridat_modul(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, o: Obdlzni
 }
 
 /// Panel Počasie: teraz + 3 dni a zdroj, alebo výzva na zadanie miesta (nič sa neposiela).
-fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: Option<&Pocasie>, po: Obdlznik) {
-    let Some(p) = p else {
+/// Riadok pod nadpisom Počasia bez údajov: výzva na zadanie miesta, alebo obec a čakanie na údaje.
+fn popis_bez_udajov(
+    k: &Kreslic,
+    j: Jazyk,
+    p: &PocasieDomova,
+    w: f32,
+    rez: orchidea_vzhlad::miery::Rez,
+) -> String {
+    match p {
+        PocasieDomova::Caka(obec) => {
+            let caka = texty::text(j, "pocasie.caka");
+            let s = format!("{obec} · {caka}");
+            if k.sirka(&s, rez) <= w { s } else { caka.to_string() }
+        }
+        _ => texty::text(j, "pocasie.nastavit").to_string(),
+    }
+}
+
+fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, pd: &PocasieDomova, po: Obdlznik) {
+    let Some(p) = pd.udaje() else {
         prvky_tv::pocasie(
             k,
             StavPocasia::Zamracene,
@@ -438,7 +497,8 @@ fn pocasie(k: &mut Kreslic, t: &Tema, st: &StupnicaTv, j: Jazyk, p: Option<&Poca
             t.text,
         );
         let y = po.y + 24.0 + st.nadpis.velkost + 40.0;
-        k.text(texty::text(j, "pocasie.nastavit"), po.x + 128.0, y, st.popis, t.text_druhy);
+        let s = popis_bez_udajov(k, j, pd, po.x + po.w - 24.0 - (po.x + 128.0), st.popis);
+        k.text(&s, po.x + 128.0, y, st.popis, t.text_druhy);
         return;
     };
     prvky_tv::pocasie(k, p.stav, po.x + 24.0, po.y + 12.0, 88.0, t.text, t.hviezda);

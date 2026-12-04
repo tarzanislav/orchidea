@@ -77,6 +77,23 @@ fn main() {
         &var,
         "domov_2_najvacsie_pismo_posun.png",
     );
+    // počasie čaká na údaje (miesto zadané, bez siete) a okno „Vypnúť?“
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let mut u = ukazka::udaje(sk, true, 1.0);
+        u.pocasie = orchidea_tv::PocasieDomova::Caka("Bratislava".into());
+        let mut d = Domov::so_stupnicou(u, st);
+        if pripona.is_empty() {
+            uloz(
+                &kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p,
+                &var,
+                "domov_pocasie_caka.png",
+            );
+        }
+        d.zamer(orchidea_tv::PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Vypnut));
+        d.udalost(Udalost::Kluc(Kluc::Ok));
+        let meno = format!("domov_vypnut{pripona}.png");
+        uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p, &var, &meno);
+    }
     // server médií S3 – párovanie kódom (bežné a najväčšie písmo)
     for (st, meno) in
         [(StupnicaTv::REFERENCNA, "s3_parovanie.png"), (najvacsie, "s3_parovanie_najvacsie_pismo.png")]

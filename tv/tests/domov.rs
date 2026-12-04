@@ -411,3 +411,87 @@ fn prekreslenie_len_zmenenej_oblasti() {
         }
     }
 }
+
+/// Počasie čaká na údaje (miesto zadané, bez siete) a okno „Vypnúť?“ pri každej veľkosti písma a jazyku: text
+/// v bezpečnej ploche, nie menší ako popis, kontrast; v okne práve jeden rámik (Zrušiť, potom Vypnúť).
+#[test]
+fn pocasie_caka_a_okno_vypnutia_pri_kazdej_velkosti_pisma() {
+    let velkosti: Vec<VelkostPisma> =
+        if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        for j in jazyky() {
+            let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+            let mut u = ukazka::udaje(j, true, 1.0);
+            u.pocasie = orchidea_tv::PocasieDomova::Caka("Banská Bystrica".into());
+            let mut d = Domov::so_stupnicou(u, st);
+            let meno = format!("{} {}", vp.text(), j.kod());
+            // počasie čaká: text čakania (s obcou, ak sa zmestí) a žiadne teploty
+            if d.usporiadanie() == Usporiadanie::Mozaika || d.posun() == 0.0 {
+                d.zamer(PrvokDomova::Pocasie);
+                let (_, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+                let caka = orchidea_tv::texty::text(j, "pocasie.caka");
+                let t = m.iter().find(|m| m.co.contains(caka));
+                match t {
+                    None => chyby.push(format!("{meno}: chýba „{caka}“")),
+                    Some(t) => {
+                        if t.velkost + 1e-3 < st.popis.velkost {
+                            chyby.push(format!("{meno}: čakanie menšie ako popis"));
+                        }
+                        if t.x < TV_OKRAJ_X - 0.5 || t.x + t.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                            chyby.push(format!("{meno}: čakanie mimo bezpečnej plochy"));
+                        }
+                    }
+                }
+                over_kontrast(&meno, &NOC, &m, &mut chyby);
+            }
+            // okno Vypnúť?
+            d.zamer(PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Vypnut));
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Ok));
+            for kluc in [None, Some(Kluc::Vlavo)] {
+                if let Some(kl) = kluc {
+                    d.udalost(orchidea_tv::Udalost::Kluc(kl));
+                }
+                let meno = format!("{meno} okno Vypnúť {}", if kluc.is_none() { "Zrušiť" } else { "Vypnúť" });
+                let (k, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+                let ocak: Vec<&str> =
+                    ["domov.vypnut_otazka", "domov.vypnut_popis", "domov.vypnut_ano", "domov.vypnut_nie"]
+                        .iter()
+                        .map(|kl| orchidea_tv::texty::text(j, kl))
+                        .collect();
+                let okno: Vec<Meranie> = m
+                    .into_iter()
+                    .filter(|m| !m.ikona && ocak.iter().any(|o| o.contains(m.co.trim())))
+                    .collect();
+                if okno.len() < 4 {
+                    chyby.push(format!("{meno}: málo textov okna ({})", okno.len()));
+                }
+                for t in &okno {
+                    let v_ploche = t.x >= TV_OKRAJ_X - 0.5
+                        && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                        && t.y >= TV_OKRAJ_Y - 0.5
+                        && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                    if !v_ploche {
+                        chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", t.co));
+                    }
+                    if t.velkost + 1e-3 < st.popis.velkost {
+                        chyby.push(format!("{meno}: „{}“ menší ako popis", t.co));
+                    }
+                }
+                over_kontrast(&meno, &NOC, &okno, &mut chyby);
+                let ramiky: Vec<_> = oblasti(&k.p, NOC.zameranie)
+                    .into_iter()
+                    .filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 20)
+                    .collect();
+                if ramiky.len() != 1 {
+                    chyby.push(format!("{meno}: rámikov {}", ramiky.len()));
+                }
+            }
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Spat));
+        }
+    }
+    chyby.sort();
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}

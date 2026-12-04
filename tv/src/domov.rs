@@ -302,6 +302,8 @@ pub struct Domov {
     strana: Vec<(Obdlznik, usize)>,
     posun: f32,
     zameranie: usize,
+    /// otvorené okno „Vypnúť?“; `true` = zameraný Vypnúť (predvolene Zrušiť)
+    potvrdenie: Option<bool>,
 }
 
 /// Rozsah ikony s popisom pod ňou (bunka `bunka`, rez popisu `popis`): zväčšenie pri zameraní, rámik, tieň zdvihnutej
@@ -329,6 +331,7 @@ impl Domov {
             strana: Vec::new(),
             posun: 0.0,
             zameranie: 0,
+            potvrdenie: None,
         };
         d.rozloz(None);
         d
@@ -395,7 +398,7 @@ impl Domov {
 
     /// Bez počasia (pozadie okna prvého spustenia Počasia).
     pub(crate) fn zrus_pocasie(&mut self) {
-        self.udaje.pocasie = None;
+        self.udaje.pocasie = crate::udalosti::PocasieDomova::Bez;
     }
 
     pub fn udaje(&self) -> &UdajeDomova {
@@ -503,7 +506,31 @@ impl Domov {
         }
     }
 
+    /// Otvorené okno „Vypnúť?“ – `Some(true)`, keď je zameraný Vypnúť.
+    pub fn potvrdenie_vypnutia(&self) -> Option<bool> {
+        self.potvrdenie
+    }
+
     fn kluc(&mut self, k: Kluc) -> Akcia {
+        // okno „Vypnúť?“: vľavo a vpravo medzi Vypnúť a Zrušiť, OK, Späť alebo Domov zavrie
+        if let Some(ano) = self.potvrdenie {
+            let cela = Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+            return match k {
+                Kluc::Vlavo | Kluc::Vpravo => {
+                    self.potvrdenie = Some(!ano);
+                    cela
+                }
+                Kluc::Ok => {
+                    self.potvrdenie = None;
+                    if ano { Akcia::Vypnut } else { cela }
+                }
+                Kluc::Spat | Kluc::Domov => {
+                    self.potvrdenie = None;
+                    cela
+                }
+                _ => Akcia::Nic,
+            };
+        }
         let obdlzniky: Vec<Obdlznik> = self.prvky.iter().map(|(_, o)| *o).collect();
         let smer = match k {
             Kluc::Hore => Some(Smer::Hore),
@@ -526,7 +553,10 @@ impl Domov {
                 PrvokDomova::Pocasie => Akcia::Pocasie,
                 PrvokDomova::Pokracovat(i) => Akcia::Pokracuj(i),
                 PrvokDomova::Zdroj(d) => Akcia::OtvorZdroj(d),
-                PrvokDomova::System(Aplikacia::Vypnut) => Akcia::Vypnut,
+                PrvokDomova::System(Aplikacia::Vypnut) => {
+                    self.potvrdenie = Some(false);
+                    Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+                }
                 PrvokDomova::System(a) => Akcia::Spusti(a),
             },
             Kluc::Domov => {
@@ -550,7 +580,7 @@ mod skusky {
             cas: Cas { hodina: 20, minuta: 45 },
             datum: Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 },
             meniny: vec![Meniny { krajina: "SK".into(), mena: vec!["Ondrej".into(), "Andrej".into()] }],
-            pocasie: None,
+            pocasie: crate::udalosti::PocasieDomova::Bez,
             pokracovanie: vec![p("Svetlo nad jazerom"), p("Mestá v daždi"), p("Polárna noc")],
             zdroje: DruhZdroja::VSETKY.iter().map(|d| (*d, true)).collect(),
             aplikacie: vec![
@@ -666,8 +696,22 @@ mod skusky {
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Spusti(Aplikacia::Lyra));
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::VsetkyAplikacie));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::VsetkyAplikacie);
+        // Vypnúť: najprv okno s predvoleným Zrušiť – dvojité OK nič nevypne, Späť zavrie, až Vypnúť + OK vypne
         d.zameranie = index(&d, PrvokDomova::System(Aplikacia::Vypnut));
+        let cela = Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H));
+        assert_eq!(stlac(&mut d, Kluc::Ok), cela);
+        assert_eq!(d.potvrdenie_vypnutia(), Some(false));
+        assert_eq!(stlac(&mut d, Kluc::Ok), cela);
+        assert_eq!(d.potvrdenie_vypnutia(), None);
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Spat), cela);
+        assert_eq!(d.potvrdenie_vypnutia(), None);
+        stlac(&mut d, Kluc::Ok);
+        assert_eq!(stlac(&mut d, Kluc::Hore), Akcia::Nic, "šípky hore a dole okno ignoruje");
+        stlac(&mut d, Kluc::Vlavo);
+        assert_eq!(d.potvrdenie_vypnutia(), Some(true));
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Vypnut);
+        assert_eq!(d.potvrdenie_vypnutia(), None);
         d.zameranie = index(&d, PrvokDomova::Pocasie);
         assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Pocasie);
         assert!(matches!(stlac(&mut d, Kluc::Domov), Akcia::Prekresli(_)));

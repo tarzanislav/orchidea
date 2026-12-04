@@ -330,7 +330,8 @@ fn udaje(pocasie: Option<Pocasie>) -> UdajeDomova {
         cas,
         datum,
         meniny: Vec::new(),
-        pocasie,
+        // C 4. 12.: tretí stav `PocasieDomova::Caka(obec)` (miesto zadané, údaje ešte nie) zapojí A
+        pocasie: pocasie.map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         aplikacie: vec![Aplikacia::Lyra, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],

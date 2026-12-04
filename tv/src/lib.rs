@@ -22,4 +22,4 @@ pub mod texty;
 pub mod udalosti;
 
 pub use domov::{Domov, PrvokDomova};
-pub use udalosti::{Akcia, Kluc, UdajeDomova, Udalost};
+pub use udalosti::{Akcia, Kluc, PocasieDomova, UdajeDomova, Udalost};
