@@ -29,7 +29,7 @@ const KOLO: Duration = Duration::from_millis(250);
 const NAJSKORSI_CAS: i64 = 1_767_225_600;
 
 /// Overenie servera pre `https://` (korene Mozilly, čas systému); `http://` overenie nepotrebuje.
-fn overenie(adresa: &str) -> Result<Option<Arc<dyn Overovac + Send + Sync>>, String> {
+pub(crate) fn overenie(adresa: &str) -> Result<Option<Arc<dyn Overovac + Send + Sync>>, String> {
     if !adresa.starts_with("https://") {
         return Ok(None);
     }

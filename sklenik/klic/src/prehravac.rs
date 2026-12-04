@@ -201,7 +201,8 @@ impl Snimky {
 pub fn prikaz(argumenty: &[String]) -> i32 {
     let Some(subor) = argumenty.get(2) else {
         eprintln!(
-            "použitie: klic --prehraj <súbor> [--sekund N] | klic --prehraj --s3 (úloha na štandardnom vstupe)"
+            "použitie: klic --prehraj <súbor> [--sekund N] | klic --prehraj --s3 | klic --prehraj --prud \
+             (úloha na štandardnom vstupe)"
         );
         return 2;
     };
@@ -212,6 +213,18 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             Ok(u) => Some(u),
             Err(e) => {
                 println!("FILM_CHYBA S3: {e}");
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    // I2 (D): živá stanica – úloha (adresa, hlavičky stanice) len zo štandardného vstupu; ďalšia úloha = prepnutie
+    let uloha_prudu = if subor == "--prud" {
+        match lyra_prud::UlohaPrudu::citaj(&mut std::io::stdin().lock()) {
+            Ok(u) => Some(u),
+            Err(e) => {
+                println!("FILM_CHYBA prúd: {e}");
                 return 2;
             }
         }
@@ -230,12 +243,27 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel();
     // S3: nová podpísaná adresa po vypršaní (riadok `S3_ADRESA`) ide zvlášť
     let (tx_adresy, rx_adresy) = std::sync::mpsc::channel();
+    // I2: ďalšia úloha prúdu (prepnutie stanice) ide zvlášť
+    let (tx_ulohy, rx_ulohy) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
         use std::io::BufRead;
+        let mut citac = lyra_prud::CitacUloh::default();
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
                 let _ = tx_adresy.send(a.to_string());
                 continue;
+            }
+            match citac.riadok(&r) {
+                lyra_prud::RiadokUlohy::Iny => {}
+                lyra_prud::RiadokUlohy::Cast => continue,
+                lyra_prud::RiadokUlohy::Hotova(u) => {
+                    let _ = tx_ulohy.send(u);
+                    continue;
+                }
+                lyra_prud::RiadokUlohy::Chyba(e) => {
+                    println!("FILM_CHYBA prúd: úloha: {e}");
+                    continue;
+                }
             }
             if let Some(p) = crate::ovladac::z_riadku(&r)
                 && tx.send(p).is_err()
@@ -244,6 +272,9 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             }
         }
     });
+    if let Some(u) = uloha_prudu {
+        return prehraj_stanice(u, &rx_ulohy, &rx, najviac);
+    }
     let mut prikazy = || rx.try_recv().ok();
     let vysledok = match uloha {
         Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy) {
@@ -266,6 +297,69 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             println!("{}", v.riadok("chyba"));
             1
         }
+    }
+}
+
+/// I2: stanice za sebou v jednom procese. Nová úloha na vstupe ukončí hranie stanice (príkaz `Stop`) a otvorí
+/// novú; po chybe alebo konci prúdu proces počká na ďalšiu úlohu. Koniec: `STOP` od hostiteľa alebo zavretý vstup.
+fn prehraj_stanice(
+    prva: lyra_prud::UlohaPrudu,
+    ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
+    prikazy: &std::sync::mpsc::Receiver<Prikaz>,
+    najviac: Option<Duration>,
+) -> i32 {
+    let mut u = prva;
+    loop {
+        let mut dalsia: Option<lyra_prud::UlohaPrudu> = None;
+        let mut zastavene = false;
+        let vysledok = match crate::prehravac_prud::StanicaPrudu::nova(u) {
+            Ok(st) => {
+                let mut p = || {
+                    if dalsia.is_none() {
+                        dalsia = ulohy.try_recv().ok();
+                    }
+                    if dalsia.is_some() {
+                        return Some(Prikaz::Stop);
+                    }
+                    let p = prikazy.try_recv().ok();
+                    zastavene |= p == Some(Prikaz::Stop);
+                    p
+                };
+                let r = prehraj_zdroj(
+                    "prud",
+                    &|| st.otvor(),
+                    &mut |pr, n| st.kolo(pr, n),
+                    najviac,
+                    &|riadok| println!("{riadok}"),
+                    &mut p,
+                );
+                st.zastav();
+                r
+            }
+            Err(e) => (Vysledok::default(), Err(e)),
+        };
+        let kod = match vysledok {
+            (v, Ok(())) => {
+                println!("{}", v.riadok("ok"));
+                0
+            }
+            (v, Err(e)) => {
+                println!("FILM_CHYBA {e}");
+                println!("{}", v.riadok("chyba"));
+                1
+            }
+        };
+        if zastavene && dalsia.is_none() {
+            return kod;
+        }
+        // ďalšia stanica: už prišla, alebo sa na ňu čaká (spí na kanáli – nič nebeží naprázdno)
+        u = match dalsia {
+            Some(n) => n,
+            None => match ulohy.recv() {
+                Ok(n) => n,
+                Err(_) => return kod,
+            },
+        };
     }
 }
 

@@ -216,11 +216,8 @@ fn text_do_riadku(t: &Option<String>) -> String {
     t.as_deref().map_or_else(|| "-".to_string(), orchidea_media::odkaz::zakoduj)
 }
 
-/// Opak [`orchidea_media::odkaz::zakoduj`] (neplatné `%` ostanú, neplatné UTF-8 sa nahradí).
-fn odkoduj(t: &str) -> Option<String> {
-    if t == "-" {
-        return None;
-    }
+/// Opak [`orchidea_media::odkaz::zakoduj`] na bajty (neplatné `%` ostanú).
+pub(crate) fn odkoduj_bajty(t: &str) -> Vec<u8> {
     let b = t.as_bytes();
     let mut v = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -237,7 +234,15 @@ fn odkoduj(t: &str) -> Option<String> {
             }
         }
     }
-    orez_text(&String::from_utf8_lossy(&v))
+    v
+}
+
+/// Text riadku úlohy (`-` = nie je; neplatné UTF-8 sa nahradí, riadiace znaky preč, najviac 200 znakov).
+fn odkoduj(t: &str) -> Option<String> {
+    if t == "-" {
+        return None;
+    }
+    orez_text(&String::from_utf8_lossy(&odkoduj_bajty(t)))
 }
 
 impl PopisUlohy {
@@ -393,11 +398,11 @@ fn cislo_alebo_pomlcka(v: Option<u64>) -> String {
 }
 
 /// Polia `meno=hodnota` riadku za kľúčovým slovom.
-fn polia(r: &str) -> Vec<(&str, &str)> {
+pub(crate) fn polia(r: &str) -> Vec<(&str, &str)> {
     r.split_ascii_whitespace().skip(1).filter_map(|p| p.split_once('=')).collect()
 }
 
-fn pole<'a>(p: &[(&'a str, &'a str)], meno: &str) -> Option<&'a str> {
+pub(crate) fn pole<'a>(p: &[(&'a str, &'a str)], meno: &str) -> Option<&'a str> {
     p.iter().find(|(k, _)| *k == meno).map(|(_, v)| *v)
 }
 
