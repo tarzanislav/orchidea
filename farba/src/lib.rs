@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aces;
+pub mod hdr;
 pub mod icc;
 pub mod matica;
 pub mod prenos;
