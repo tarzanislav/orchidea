@@ -776,8 +776,9 @@ pub fn otvor(
     s.set_write_timeout(Some(nastavenie.cakanie))?;
     let prud = if url.zabezpecene {
         let overenie = nastavenie.overenie.ok_or_else(|| Chyba::Zabezpecene(url.to_string()))?;
-        // ClientHello potrebuje 3 × 32 B: tajný kľúč X25519, náhodná hodnota, legacy_session_id; po
-        // HelloRetryRequest so skupinou secp256r1 ešte 40 B na tajný kľúč P-256 (FIPS 186-5 A.2.1)
+        // ClientHello potrebuje 3 × 32 B: tajný kľúč X25519, náhodná hodnota, legacy_session_id; keď server zvolí
+        // secp256r1 – v TLS 1.3 cez HelloRetryRequest, alebo v TLS 1.2 v ServerKeyExchange – ešte 40 B na tajný
+        // kľúč P-256 (FIPS 186-5 A.2.1). Obe cesty sa vylučujú (TLS 1.2 po HelloRetryRequest klient odmietne).
         let mut zasoba = nahoda_jadra(96 + 40)?.into_iter();
         let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
         let t = crate::tls::nadviaz(s, &url.hostitel, overenie, &mut nahoda).map_err(Chyba::Tls)?;

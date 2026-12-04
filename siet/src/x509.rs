@@ -3,7 +3,8 @@
 //! Podľa **RFC 5280** (4.1 štruktúra certifikátu, 4.2 rozšírenia, 6.1 overenie cesty – zjednodušené tak, ako ho
 //! robia prehliadače: bez politík), **X.690** (DER – presné kódovanie, odmietnu sa neminimálne dĺžky), **RFC 9525**
 //! (meno servera len z subjectAltName, hviezdička len ako celý ľavý štítok), **RFC 8446 4.2.3** (podpisové schémy
-//! TLS 1.3) a **RFC 4055** (parametre RSASSA-PSS v certifikátoch). Podpisy počíta `orchidea-kryptografia`.
+//! TLS 1.3), **RFC 5246 7.4.1.4.1** (podpis ServerKeyExchange v TLS 1.2) a **RFC 4055** (parametre RSASSA-PSS
+//! v certifikátoch). Podpisy počíta `orchidea-kryptografia`.
 //!
 //! Čo sa odmietne: SHA-1 a MD5 v podpisoch, RSA pod 2048 bitov, neznáme **kritické** rozšírenie, sprostredkujúca
 //! autorita bez `cA`, prekročená dĺžka cesty, certifikát mimo platnosti, meno mimo subjectAltName, zakázaný priestor
@@ -19,11 +20,11 @@ use orchidea_kryptografia::sha2::{Sha256, Sha384, Sha512};
 use crate::tls::{Overovac, VerejnyKluc};
 
 // ---- identifikátory objektov (obsah OID v DER) ----
-const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+pub(crate) const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_P521: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
-const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+pub(crate) const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
 const OID_MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
 const OID_RSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
@@ -889,6 +890,33 @@ impl Overovac for Overenie {
             _ => Err(format!("podpisová schéma 0x{schema:04x} nesedí s kľúčom servera")),
         }
     }
+
+    /// TLS 1.2 (RFC 5246 7.4.1.4.1): kód schémy = odtlačok (4 SHA-256, 5 SHA-384, 6 SHA-512) ‖ podpis (1 RSA
+    /// PKCS #1 v1.5, 3 ECDSA). ECDSA nie je viazané na krivku – kľúč P-384 smie podpísať odtlačok SHA-256
+    /// (RFC 8422 5.10 dovoľuje každú krivku kľúča). RSA-PSS (rsae) ako v TLS 1.3 (RFC 8446 4.2.3).
+    fn over_podpis_tls12(
+        &self,
+        kluc: &VerejnyKluc,
+        schema: u16,
+        sprava: &[u8],
+        podpis: &[u8],
+    ) -> Result<(), String> {
+        let hash = match schema >> 8 {
+            4 => Hash::S256,
+            5 => Hash::S384,
+            6 => Hash::S512,
+            _ => return self.over_podpis(kluc, schema, sprava, podpis),
+        };
+        match (schema & 0xff, kluc.algoritmus.as_slice()) {
+            (3, OID_EC) => {
+                let (r, s) = ecdsa_podpis(podpis)?;
+                ec::over(krivka(kluc)?, &kluc.kluc, &hash.z(sprava), r, s)
+                    .map_err(|e| format!("ECDSA: {e:?}"))
+            }
+            (1, OID_RSA) => over_podpis_certifikatu(kluc, Algoritmus::RsaPkcs1(hash), sprava, podpis),
+            _ => Err(format!("podpisová schéma 0x{schema:04x} nesedí s kľúčom servera")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -964,6 +992,38 @@ mod skusky {
         let n = zly.len();
         zly[n - 10] ^= 1;
         assert!(o.over_retaz(&[zly, medzi], "skuska.orchidea").is_err());
+    }
+
+    /// Podpis TLS 1.2 (RFC 5246 7.4.1.4.1) na skutočných podpisoch zo skúšobných certifikátov: tbs listu podpísala
+    /// sprostredkujúca autorita (RSA PKCS #1 SHA-256, list-pss RSA-PSS SHA-256), tbs sprostredkujúcej koreň P-384
+    /// (ECDSA SHA-384).
+    #[test]
+    fn podpis_tls12() {
+        let o = overenie();
+        let list = Certifikat::precitaj(&der!("list")).unwrap();
+        let pss = Certifikat::precitaj(&der!("list-pss")).unwrap();
+        let medzi = Certifikat::precitaj(&der!("medzi")).unwrap();
+        let koren = Certifikat::precitaj(&der!("koren")).unwrap();
+        assert_eq!(list.algoritmus, Algoritmus::RsaPkcs1(Hash::S256));
+        assert_eq!(pss.algoritmus, Algoritmus::RsaPss(Hash::S256));
+        assert_eq!(medzi.algoritmus, Algoritmus::Ecdsa(Hash::S384));
+        o.over_podpis_tls12(&medzi.kluc, 0x0401, list.tbs(), &list.podpis).unwrap();
+        o.over_podpis_tls12(&medzi.kluc, 0x0804, pss.tbs(), &pss.podpis).unwrap();
+        o.over_podpis_tls12(&koren.kluc, 0x0503, medzi.tbs(), &medzi.podpis).unwrap();
+        // PKCS #1 v1.5 v TLS 1.3 nie (RFC 8446 4.2.3 – len v certifikátoch)
+        assert!(o.over_podpis(&medzi.kluc, 0x0401, list.tbs(), &list.podpis).is_err());
+        // iný odtlačok, iná správa, iný typ kľúča, schéma mimo TLS 1.2
+        assert!(o.over_podpis_tls12(&medzi.kluc, 0x0501, list.tbs(), &list.podpis).is_err());
+        assert!(o.over_podpis_tls12(&medzi.kluc, 0x0401, medzi.tbs(), &list.podpis).is_err());
+        assert!(o.over_podpis_tls12(&koren.kluc, 0x0401, list.tbs(), &list.podpis).is_err());
+        assert!(
+            o.over_podpis_tls12(&koren.kluc, 0x0403, medzi.tbs(), &medzi.podpis).is_err(),
+            "SHA-256 ≠ SHA-384"
+        );
+        assert!(o.over_podpis_tls12(&medzi.kluc, 0x0201, list.tbs(), &list.podpis).is_err(), "SHA-1");
+        let mut zly = list.podpis.clone();
+        zly[7] ^= 1;
+        assert!(o.over_podpis_tls12(&medzi.kluc, 0x0401, list.tbs(), &zly).is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //! | [`dhcp`] | adresa IPv4, maska, brána, servery DNS a NTP z routera; obnova prenájmu | RFC 2131, RFC 2132 |
 //! | [`dns`] | preklad mena na adresu IPv4 a IPv6, reťaz CNAME, vyrovnávacia pamäť podľa TTL | RFC 1035, RFC 3596, RFC 2308 |
 //! | [`sntp`] | presný čas zo siete (krabičky nemajú hodiny s batériou) | RFC 4330, RFC 5905 |
-//! | [`tls`] | šifrované spojenie s webom – klient TLS 1.3 (HTTPS), A12 | RFC 8446, RFC 8448 |
+//! | [`tls`] | šifrované spojenie s webom – klient TLS 1.3 (HTTPS), A12; TLS 1.2 z toho istého ClientHello, H2 | RFC 8446, RFC 8448, RFC 5246, RFC 5288, RFC 5289, RFC 7627, RFC 7905, RFC 8422 |
 //! | [`x509`] | overenie servera: certifikáty X.509, reťaz k autorite, meno | RFC 5280, RFC 9525, X.690 |
 //! | [`korene`] | dôveryhodné koreňové autority (zoznam Mozilla CA ako dáta) | – |
 //! | [`http`] | sťahovanie prúdom (zoznamy staníc, súbory, živé prúdy) – rozhranie R7; HTTPS až s A12 | RFC 9112, RFC 9110, RFC 3986 |
