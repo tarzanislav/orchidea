@@ -1195,6 +1195,9 @@ mod skusky {
         });
         let tcp = TcpStream::connect(adresa).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // Windows: zavretý soket s neprečítanými dátami (zvyšok letu servera po odmietnutí) pošle RST a server
+        // stratí už doručené upozornenie (os error 10054, CI 4. 12.) – kópia drží soket, kým ho nedočítame
+        let kopia = tcp.try_clone().unwrap();
         let mut x = 0u8;
         let mut pouzite = 0;
         let mut nahoda = |b: &mut [u8]| {
@@ -1220,6 +1223,8 @@ mod skusky {
         };
         assert!(pouzite == 96 || pouzite == 96 + krivka, "{n:?}: náhoda {pouzite} B");
         assert!(pouzite <= NAHODA_NAJVIAC, "{n:?}: náhoda {pouzite} B > {NAHODA_NAJVIAC} B");
+        let mut zvysok = Vec::new();
+        let _ = (&kopia).read_to_end(&mut zvysok);
         (klient, vlakno.join().unwrap())
     }
 

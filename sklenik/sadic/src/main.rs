@@ -1128,6 +1128,7 @@ mod skusky {
     /// A19: obraz karty z CI (prvý oddiel 1 GiB od 4 MiB, klaster 4 KiB) – CI ho skráti za posledný použitý
     /// klaster; Zapisovač zapíše presne súbor a odmietne neúplný obraz (chyba 1) aj malú kartu (chyba 2).
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn a19_skratenie_obrazu_a_poistky_zapisu() {
         // obraz ako po mkfs.vfat a sfdisk: oddiel 1 GiB, v súbore aj kus voľnej časti (nuly)
         let mut o = obraz::skusobny_obraz_skrateny(8192, 2_097_152, 8);
