@@ -1,12 +1,14 @@
 //! **Dekodér zvuku AAC** pre prehrávanie – obal vlastného dekodéra `orchidea-aac-dekoder` (D4) ako [`DekoderZvuku`].
 //!
-//! Konfigurácia: `AudioSpecificConfig` zo stopy (MP4 `esds`, Matroska `CodecPrivate`), alebo – keď je prázdna
-//! (súbor ADTS, MPEG-TS) – hlavička ADTS na začiatku každého paketu. Kým vlastná syntax nie je hotová
+//! Konfigurácia: `AudioSpecificConfig` zo stopy (MP4 `esds`, Matroska `CodecPrivate`, LATM z MPEG-TS), alebo –
+//! keď je prázdna (súbor ADTS, MPEG-TS) – hlavička ADTS na začiatku každého paketu. Pakety `Kodek::AacLatm` sú
+//! rámce LOAS s jednou alebo viac prístupovými jednotkami. Kým vlastná syntax nie je hotová
 //! (`SYNTAX_HOTOVA`), [`AacDekoder::novy`] vracia `MimoRozsahu` a prehrávanie použije vonkajší dekodér (A5).
 //! Každá iná chyba konfigurácie sa tiež hlási ako `MimoRozsahu`, aby vonkajší dekodér dostal šancu.
 
 use orchidea_aac_dekoder::dekoder::{DekoderAac, hlavicka_adts, poradie_kanalov};
 use orchidea_aac_dekoder::konfiguracia::{AOT_LC, FREKVENCIE, KonfiguraciaAac};
+use orchidea_aac_dekoder::latm::Latm;
 use orchidea_jadro::{Chyba, Vysledok};
 
 use crate::paket::Paket;
@@ -36,54 +38,63 @@ fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
     })
 }
 
+/// Ako prichádzajú pakety.
+#[derive(Debug)]
+enum Rezim {
+    /// prístupová jednotka (`raw_data_block`) – MP4, Matroska
+    Surovy,
+    /// rámec ADTS s hlavičkou
+    Adts,
+    /// rámec LOAS (LATM) s jednou alebo viac jednotkami
+    Loas(Latm, Vec<Vec<u8>>),
+}
+
 /// Dekodér AAC pre `media`.
 #[derive(Debug)]
 pub struct AacDekoder {
     dekoder: DekoderAac,
     parametre: ParametreZvuku,
-    /// pakety začínajú hlavičkou ADTS (stopa bez `AudioSpecificConfig`)
-    adts: bool,
+    rezim: Rezim,
     poradie: Option<&'static [usize]>,
     planar: Vec<Vec<f32>>,
 }
 
-impl AacDekoder {
-    pub fn novy(konfiguracia: &[u8], parametre: ParametreZvuku) -> Vysledok<AacDekoder> {
-        let adts = konfiguracia.is_empty();
-        let konf = if adts {
-            konfiguracia_adts(&parametre)?
-        } else {
-            KonfiguraciaAac::z_asc(konfiguracia).map_err(|e| match e {
-                Chyba::MimoRozsahu(t) => Chyba::MimoRozsahu(t),
-                e => Chyba::MimoRozsahu(format!("AAC: konfigurácia ({e})")),
-            })?
-        };
-        let poradie = poradie_kanalov(konf.konfiguracia_kanalov);
-        Ok(AacDekoder { dekoder: DekoderAac::novy(konf)?, parametre, adts, poradie, planar: Vec::new() })
-    }
+/// Konfigurácia zo `AudioSpecificConfig`; každá chyba je `MimoRozsahu` (šanca pre vonkajší dekodér).
+fn z_asc(konfiguracia: &[u8]) -> Vysledok<KonfiguraciaAac> {
+    KonfiguraciaAac::z_asc(konfiguracia).map_err(|e| match e {
+        Chyba::MimoRozsahu(t) => Chyba::MimoRozsahu(t),
+        e => Chyba::MimoRozsahu(format!("AAC: konfigurácia ({e})")),
+    })
 }
 
-impl DekoderZvuku for AacDekoder {
-    fn parametre(&self) -> &ParametreZvuku {
-        &self.parametre
+impl AacDekoder {
+    /// `Kodek::Aac`: s `AudioSpecificConfig` pakety bez hlavičky, bez nej rámce ADTS.
+    pub fn novy(konfiguracia: &[u8], parametre: ParametreZvuku) -> Vysledok<AacDekoder> {
+        if konfiguracia.is_empty() {
+            AacDekoder::s_konfiguraciou(konfiguracia_adts(&parametre)?, parametre, Rezim::Adts)
+        } else {
+            AacDekoder::s_konfiguraciou(z_asc(konfiguracia)?, parametre, Rezim::Surovy)
+        }
     }
 
-    fn dekoduj(&mut self, paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
-        let mut blok: &[u8] = &paket.data;
-        if self.adts {
-            let h = hlavicka_adts(blok)?;
-            let k = &h.konfiguracia;
-            if k.typ_objektu != AOT_LC || k.frekvencia != self.parametre.frekvencia {
-                return Err(Chyba::PoskodeneData("AAC: hlavička ADTS nesedí so stopou".into()));
-            }
-            if h.blokov != 1 {
-                return Err(Chyba::PoskodeneData("AAC: viac raw_data_block v rámci ADTS zatiaľ nie".into()));
-            }
-            blok = blok
-                .get(h.dlzka_hlavicky..h.dlzka_ramca)
-                .ok_or_else(|| Chyba::PoskodeneData("AAC: orezaný rámec ADTS".into()))?;
-        }
-        self.dekoder.dekoduj(blok, &mut self.planar)?;
+    /// `Kodek::AacLatm`: pakety sú rámce LOAS; `konfiguracia` (ak je) je `AudioSpecificConfig` z toku.
+    pub fn novy_latm(konfiguracia: &[u8], parametre: ParametreZvuku) -> Vysledok<AacDekoder> {
+        let k = if konfiguracia.is_empty() { konfiguracia_adts(&parametre)? } else { z_asc(konfiguracia)? };
+        AacDekoder::s_konfiguraciou(k, parametre, Rezim::Loas(Latm::nove(), Vec::new()))
+    }
+
+    fn s_konfiguraciou(
+        konf: KonfiguraciaAac,
+        parametre: ParametreZvuku,
+        rezim: Rezim,
+    ) -> Vysledok<AacDekoder> {
+        let poradie = poradie_kanalov(konf.konfiguracia_kanalov);
+        Ok(AacDekoder { dekoder: DekoderAac::novy(konf)?, parametre, rezim, poradie, planar: Vec::new() })
+    }
+
+    /// Dekóduje jednu jednotku a pridá jej vzorky (poradie WAVE, prekladane) do `data`; vráti počet rámcov.
+    fn jednotka(&mut self, au: &[u8], data: &mut Vec<f32>) -> Vysledok<usize> {
+        self.dekoder.dekoduj(au, &mut self.planar)?;
         let kanalov = self.planar.len();
         if kanalov != self.parametre.kanalov as usize {
             return Err(Chyba::PoskodeneData(format!(
@@ -93,6 +104,22 @@ impl DekoderZvuku for AacDekoder {
         }
         let ramcov = self.planar.first().map_or(0, Vec::len);
         let poradie = self.poradie.filter(|p| p.len() == kanalov);
+        data.reserve(ramcov * kanalov);
+        for i in 0..ramcov {
+            for k in 0..kanalov {
+                data.push(self.planar[poradie.map_or(k, |p| p[k])][i]);
+            }
+        }
+        Ok(ramcov)
+    }
+}
+
+impl DekoderZvuku for AacDekoder {
+    fn parametre(&self) -> &ParametreZvuku {
+        &self.parametre
+    }
+
+    fn dekoduj(&mut self, paket: &Paket, vystup: &mut BlokZvuku) -> Vysledok<()> {
         let mut data = match std::mem::replace(&mut vystup.vzorky, VzorkyZvuku::F32(Vec::new())) {
             VzorkyZvuku::F32(mut v) => {
                 v.clear();
@@ -100,12 +127,42 @@ impl DekoderZvuku for AacDekoder {
             }
             _ => Vec::new(),
         };
-        data.reserve(ramcov * kanalov);
-        for i in 0..ramcov {
-            for k in 0..kanalov {
-                data.push(self.planar[poradie.map_or(k, |p| p[k])][i]);
+        let ramcov = match &mut self.rezim {
+            Rezim::Surovy => self.jednotka(&paket.data, &mut data)?,
+            Rezim::Adts => {
+                let h = hlavicka_adts(&paket.data)?;
+                let k = &h.konfiguracia;
+                if k.typ_objektu != AOT_LC || k.frekvencia != self.parametre.frekvencia {
+                    return Err(Chyba::PoskodeneData("AAC: hlavička ADTS nesedí so stopou".into()));
+                }
+                if h.blokov != 1 {
+                    return Err(Chyba::PoskodeneData(
+                        "AAC: viac raw_data_block v rámci ADTS zatiaľ nie".into(),
+                    ));
+                }
+                let telo = paket
+                    .data
+                    .get(h.dlzka_hlavicky..h.dlzka_ramca)
+                    .ok_or_else(|| Chyba::PoskodeneData("AAC: orezaný rámec ADTS".into()))?;
+                self.jednotka(telo, &mut data)?
             }
-        }
+            Rezim::Loas(latm, jednotky) => {
+                latm.rozober_loas(&paket.data, jednotky)?;
+                let k = latm.konfiguracia().map(|k| &k.asc);
+                if k.is_some_and(|k| k != self.dekoder.konfiguracia()) {
+                    return Err(Chyba::PoskodeneData("AAC: konfigurácia LATM sa zmenila".into()));
+                }
+                let jednotky = std::mem::take(jednotky);
+                let mut ramcov = 0;
+                for au in &jednotky {
+                    ramcov += self.jednotka(au, &mut data)?;
+                }
+                if let Rezim::Loas(_, j) = &mut self.rezim {
+                    *j = jednotky;
+                }
+                ramcov
+            }
+        };
         vystup.frekvencia = self.parametre.frekvencia;
         vystup.rozlozenie = self.parametre.rozlozenie;
         vystup.ramcov = ramcov;
@@ -144,6 +201,7 @@ mod skusky {
         for konf in [&[][..], &[0x11, 0x90]] {
             let e = AacDekoder::novy(konf, parametre(2)).unwrap_err();
             assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("AAC"), "{e}");
+            assert!(matches!(AacDekoder::novy_latm(konf, parametre(2)), Err(Chyba::MimoRozsahu(_))));
         }
         // poškodená konfigurácia a PCE (0 kanálov) tiež MimoRozsahu, nie iná chyba
         for konf in [&[0x11][..], &[0x11, 0x80]] {

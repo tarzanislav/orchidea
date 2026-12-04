@@ -65,6 +65,38 @@ fn typicky_subor_188_192_204() {
 }
 
 #[test]
+fn aac_latm_loas() {
+    // stream_type 0x11: rámce LOAS, konfigurácia v každom 4. rámci; prvý rámec pred konfiguráciou sa zahodí
+    let mut z = Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x11, 0x101, vec![])]);
+    let ramce: Vec<Vec<u8>> = (0..41u8).map(|k| loas(k % 4 == 1, 100 + k as usize, k)).collect();
+    let tok: Vec<u8> = ramce.concat();
+    // PES po 300 B – rámce cez hranice PES; PTS len v prvom
+    for (i, kus) in tok.chunks(300).enumerate() {
+        z.pes(0x101, 0xC0, (i == 0).then_some(START), None, false, kus, true);
+    }
+    let mut m = otvor_ts(z.data);
+    let s = &m.stopy()[0];
+    assert_eq!(s.kodek, Kodek::AacLatm);
+    let zv = s.zvuk.unwrap();
+    assert_eq!((zv.frekvencia, zv.kanalov), (48_000, 2));
+    // AudioSpecificConfig z prvej StreamMuxConfig (LC 48 kHz stereo)
+    assert_eq!(s.konfiguracia, vec![0x11, 0x90]);
+    let p = vsetky(&mut m);
+    assert_eq!(p.len(), 40, "rámec 0 bez konfigurácie pred prvou sa zahodí");
+    for (k, p) in p.iter().enumerate() {
+        assert_eq!(p.data, ramce[k + 1], "rámec {}", k + 1);
+        assert_eq!(p.trvanie, Some(1920));
+    }
+    // čas: zahodené bajty pred prvou konfiguráciou si PTS PES nechajú pre ďalší rámec (ako pri ADTS), potom
+    // presne podľa počtu vzoriek
+    for (k, p) in p.iter().enumerate() {
+        assert_eq!(p.pts.map(|t| t as u64), Some(START + k as u64 * 1920), "rámec {}", k + 1);
+    }
+}
+
+#[test]
 fn rozbalenie_33_bitov() {
     // začiatok 2 s pred pretečením 33-bitových hodín
     let zaciatok = (1u64 << 33) - 180_000;

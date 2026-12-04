@@ -160,6 +160,44 @@ pub fn adts(n: usize, v: u8) -> Vec<u8> {
     r
 }
 
+/// Rámec LOAS (LATM verzie 0, AAC LC 48 kHz stereo, jedna AU s `n` B výplne `v`); `s_konfiguraciou` =
+/// `useSameStreamMux` 0 a `StreamMuxConfig` v rámci.
+pub fn loas(s_konfiguraciou: bool, n: usize, v: u8) -> Vec<u8> {
+    let mut bity: Vec<bool> = Vec::new();
+    let mut pis = |h: u32, k: u32| (0..k).rev().for_each(|i| bity.push((h >> i) & 1 == 1));
+    pis(u32::from(!s_konfiguraciou), 1);
+    if s_konfiguraciou {
+        // verzia 0, rovnaké časovanie, 1 podrámec, 1 program, 1 vrstva
+        pis(0, 1);
+        pis(1, 1);
+        pis(0, 6);
+        pis(0, 4);
+        pis(0, 3);
+        // AudioSpecificConfig: LC, 48 kHz, stereo, GA 000
+        pis(2, 5);
+        pis(3, 4);
+        pis(2, 4);
+        pis(0, 3);
+        // frameLengthType 0, latmBufferFullness, bez iných údajov, bez CRC
+        pis(0, 3);
+        pis(0xFF, 8);
+        pis(0, 1);
+        pis(0, 1);
+    }
+    assert!(n < 255);
+    pis(n as u32, 8);
+    for _ in 0..n {
+        pis(u32::from(v), 8);
+    }
+    let prvok: Vec<u8> = bity
+        .chunks(8)
+        .map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | (u8::from(x) << (7 - i))))
+        .collect();
+    let mut r = vec![0x56, 0xE0 | (prvok.len() >> 8) as u8, prvok.len() as u8];
+    r.extend_from_slice(&prvok);
+    r
+}
+
 /// Rámec AC-3 48 kHz, 192 kb/s, stereo (768 B).
 pub fn ac3(v: u8) -> Vec<u8> {
     let mut r = vec![0x0B, 0x77, 0, 0, 0x14, 0x40, 0x40, 0x00];

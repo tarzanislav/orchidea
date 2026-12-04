@@ -308,6 +308,7 @@ fn meno_kodeku(k: &Kodek) -> String {
         Kodek::Ac3 => "ac3".into(),
         Kodek::Eac3 => "eac3".into(),
         Kodek::Aac => "aac".into(),
+        Kodek::AacLatm => "aac_latm".into(),
         Kodek::Dts => "dts".into(),
         Kodek::TrueHd => "truehd".into(),
         Kodek::Vorbis => "vorbis".into(),

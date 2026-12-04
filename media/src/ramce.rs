@@ -238,9 +238,52 @@ pub fn ac3(b: &[u8]) -> Option<HlavickaRamca> {
     })
 }
 
+/// Hlavička rámca LOAS (AAC v LATM, MPEG-TS `stream_type` 0x11): z `StreamMuxConfig` v rámci, inak z
+/// `predosla` (rámce bez konfigurácie). Neúplný rámec s konfiguráciou vráti aspoň dĺžku (čaká sa na zvyšok).
+pub fn loas(b: &[u8], predosla: Option<&HlavickaRamca>) -> Option<HlavickaRamca> {
+    use orchidea_aac_dekoder::latm;
+    let dlzka = latm::dlzka_loas(b)?;
+    match latm::konfiguracia_loas(b) {
+        Some(Ok(k)) => {
+            // PS: z jedného kanála jadra sú dva
+            let kanalov = match (k.asc.kanalov()?, k.asc.ps) {
+                (1, true) => 2,
+                (n, _) => n,
+            };
+            let (frekvencia, vzoriek) = k.frekvencia_a_vzoriek();
+            Some(HlavickaRamca {
+                dlzka,
+                vzoriek,
+                frekvencia,
+                kanalov,
+                rozlozenie: RozlozenieKanalov::predvolene(kanalov),
+                vrstva: 0,
+                zavisly: false,
+            })
+        }
+        Some(Err(_)) if b.len() < dlzka => Some(HlavickaRamca {
+            dlzka,
+            vzoriek: 0,
+            frekvencia: 0,
+            kanalov: 0,
+            rozlozenie: None,
+            vrstva: 0,
+            zavisly: false,
+        }),
+        Some(Err(_)) => None,
+        None => predosla.filter(|p| p.frekvencia > 0).map(|p| HlavickaRamca { dlzka, ..*p }),
+    }
+}
+
 /// Hlavička rámca pre kodek, ktorého pakety sa v MPEG-TS vyrezávajú z toku.
 pub fn hlavicka(kodek: &Kodek, b: &[u8]) -> Option<HlavickaRamca> {
+    hlavicka_toku(kodek, b, None)
+}
+
+/// Ako [`hlavicka`], s hlavičkou predošlého rámca toku (LATM: rámce bez konfigurácie).
+pub fn hlavicka_toku(kodek: &Kodek, b: &[u8], predosla: Option<&HlavickaRamca>) -> Option<HlavickaRamca> {
     match kodek {
+        Kodek::AacLatm => loas(b, predosla),
         Kodek::Aac => adts(b),
         Kodek::MpegAudio { .. } => mpeg_audio(b),
         Kodek::Ac3 | Kodek::Eac3 => ac3(b),
@@ -250,7 +293,7 @@ pub fn hlavicka(kodek: &Kodek, b: &[u8]) -> Option<HlavickaRamca> {
 
 /// Kodeky s rámcovaním z toku (ostatné kodeky: paket = celý PES).
 pub fn ma_ramcovanie(kodek: &Kodek) -> bool {
-    matches!(kodek, Kodek::Aac | Kodek::MpegAudio { .. } | Kodek::Ac3 | Kodek::Eac3)
+    matches!(kodek, Kodek::Aac | Kodek::AacLatm | Kodek::MpegAudio { .. } | Kodek::Ac3 | Kodek::Eac3)
 }
 
 /// Riadiaca hlavička prístupovej jednotky Opus v MPEG-TS.

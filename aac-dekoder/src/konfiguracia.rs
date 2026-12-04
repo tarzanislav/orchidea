@@ -79,17 +79,25 @@ impl KonfiguraciaAac {
 
     /// `AudioSpecificConfig`.
     pub fn z_asc(d: &[u8]) -> Vysledok<KonfiguraciaAac> {
-        let mut b = Bity::nove(d);
-        let mut typ = typ_objektu(&mut b)?;
-        let (index, frekvencia) = citaj_frekvenciu(&mut b)?;
+        KonfiguraciaAac::z_bitov(&mut Bity::nove(d), Some(d.len() * 8))
+    }
+
+    /// `AudioSpecificConfig` od polohy čítačky (LATM: v `StreamMuxConfig`). `koniec` = poloha konca konfigurácie
+    /// v bitoch, ak je známa – len vtedy sa za jadrom hľadá spätne kompatibilná signalizácia SBR/PS (LATM verzie 0
+    /// dĺžku nemá).
+    pub fn z_bitov(b: &mut Bity, koniec: Option<usize>) -> Vysledok<KonfiguraciaAac> {
+        let zostava = |b: &Bity| koniec.map_or(0, |k| k.saturating_sub(b.poloha()));
+        let b = &mut *b;
+        let mut typ = typ_objektu(b)?;
+        let (index, frekvencia) = citaj_frekvenciu(b)?;
         let konfiguracia_kanalov = b.citaj(4)? as u8;
         let mut sbr = None;
         let mut ps = false;
         if typ == AOT_SBR || typ == AOT_PS {
             // explicitná signalizácia (hierarchická): frekvencia výstupu SBR, potom typ jadra
             ps = typ == AOT_PS;
-            sbr = Some(citaj_frekvenciu(&mut b)?.1);
-            typ = typ_objektu(&mut b)?;
+            sbr = Some(citaj_frekvenciu(b)?.1);
+            typ = typ_objektu(b)?;
         }
         let mut k = KonfiguraciaAac {
             typ_objektu: typ,
@@ -133,16 +141,85 @@ impl KonfiguraciaAac {
             b.preskoc(2)?; // epConfig
         }
         // spätne kompatibilná signalizácia SBR/PS za konfiguráciou jadra (syncExtensionType 0x2B7, 0x548) [H]
-        if sbr.is_none() && b.zostava() >= 16 && b.pozri(11)? == 0x2B7 {
+        if sbr.is_none() && zostava(b) >= 16 && b.pozri(11)? == 0x2B7 {
             b.preskoc(11)?;
-            if typ_objektu(&mut b)? == AOT_SBR && b.bit()? {
-                k.sbr = Some(citaj_frekvenciu(&mut b)?.1);
-                if b.zostava() >= 12 && b.citaj(11)? == 0x548 {
+            if typ_objektu(b)? == AOT_SBR && b.bit()? {
+                k.sbr = Some(citaj_frekvenciu(b)?.1);
+                if zostava(b) >= 12 && b.citaj(11)? == 0x548 {
                     k.ps = b.bit()?;
                 }
             }
         }
         Ok(k)
+    }
+}
+
+impl KonfiguraciaAac {
+    /// Zapíše `AudioSpecificConfig` (jadro GA, explicitná signalizácia SBR/PS) – pre stopu LATM, ktorá ju má len
+    /// vnútri toku. [`KonfiguraciaAac::z_asc`] z nej prečíta tú istú konfiguráciu.
+    pub fn na_asc(&self) -> Vec<u8> {
+        let mut z = Zapis::default();
+        let typ = |z: &mut Zapis, t: u8| {
+            if t >= 32 {
+                z.pis(31, 5);
+                z.pis(u32::from(t - 32), 6);
+            } else {
+                z.pis(u32::from(t), 5);
+            }
+        };
+        let frekvencia = |z: &mut Zapis, i: u8, f: u32| match FREKVENCIE.get(i as usize) {
+            Some(&x) if x == f => z.pis(u32::from(i), 4),
+            _ => match FREKVENCIE.iter().position(|&x| x == f) {
+                Some(j) => z.pis(j as u32, 4),
+                None => {
+                    z.pis(15, 4);
+                    z.pis(f, 24);
+                }
+            },
+        };
+        match self.sbr {
+            Some(f_sbr) => {
+                typ(&mut z, if self.ps { AOT_PS } else { AOT_SBR });
+                frekvencia(&mut z, self.index_frekvencie, self.frekvencia);
+                z.pis(u32::from(self.konfiguracia_kanalov), 4);
+                frekvencia(&mut z, 15, f_sbr);
+                typ(&mut z, self.typ_objektu);
+            }
+            None => {
+                typ(&mut z, self.typ_objektu);
+                frekvencia(&mut z, self.index_frekvencie, self.frekvencia);
+                z.pis(u32::from(self.konfiguracia_kanalov), 4);
+            }
+        }
+        // GASpecificConfig: frameLengthFlag, dependsOnCoreCoder = 0, extensionFlag = 0
+        z.pis(u32::from(self.ramec_960), 1);
+        z.pis(0, 2);
+        z.bajty()
+    }
+}
+
+/// Zapisovač bitov (MSB najprv) pre [`KonfiguraciaAac::na_asc`].
+#[derive(Default)]
+struct Zapis {
+    bajty: Vec<u8>,
+    bitov: usize,
+}
+
+impl Zapis {
+    fn pis(&mut self, hodnota: u32, n: u32) {
+        for i in (0..n).rev() {
+            if self.bitov.is_multiple_of(8) {
+                self.bajty.push(0);
+            }
+            if (hodnota >> i) & 1 == 1 {
+                *self.bajty.last_mut().expect("bajt je pridaný") |= 0x80 >> (self.bitov % 8);
+            }
+            self.bitov += 1;
+        }
+    }
+
+    fn bajty(self) -> Vec<u8> {
+        self.bajty
     }
 }
 
@@ -241,5 +318,35 @@ mod skusky {
         let k = KonfiguraciaAac::z_adts(&[0xFF, 0xF1, 0x4C, 0x80, 0x2E, 0x7F, 0xFC]).unwrap();
         assert_eq!((k.typ_objektu, k.frekvencia, k.kanalov()), (2, 48_000, Some(2)));
         assert!(KonfiguraciaAac::z_adts(&[0xFF, 0xF1, 0x4C]).is_err());
+    }
+
+    #[test]
+    fn zapis_asc_tam_a_spat() {
+        let lc = KonfiguraciaAac {
+            typ_objektu: AOT_LC,
+            index_frekvencie: 3,
+            frekvencia: 48_000,
+            konfiguracia_kanalov: 2,
+            ramec_960: false,
+            sbr: None,
+            ps: false,
+        };
+        assert_eq!(lc.na_asc(), vec![0x11, 0x90]);
+        let ine = [
+            lc.clone(),
+            KonfiguraciaAac { sbr: Some(48_000), index_frekvencie: 6, frekvencia: 24_000, ..lc.clone() },
+            KonfiguraciaAac {
+                sbr: Some(44_100),
+                ps: true,
+                index_frekvencie: 7,
+                frekvencia: 22_050,
+                konfiguracia_kanalov: 1,
+                ..lc.clone()
+            },
+            KonfiguraciaAac { index_frekvencie: 15, frekvencia: 50_000, ramec_960: true, ..lc.clone() },
+        ];
+        for k in ine {
+            assert_eq!(KonfiguraciaAac::z_asc(&k.na_asc()).unwrap(), k, "{:02X?}", k.na_asc());
+        }
     }
 }

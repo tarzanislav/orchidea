@@ -226,7 +226,7 @@ fn stopa_z_pmt(t: &TokPmt, hdmv: bool) -> Stopa {
         (0x01 | 0x02, _) => Kodek::Mpeg2Video,
         (0x03 | 0x04, _) => Kodek::MpegAudio { vrstva: 0 },
         (0x0F, _) => Kodek::Aac,
-        (0x11, _) => Kodek::Neznamy("AAC LATM".into()),
+        (0x11, _) => Kodek::AacLatm,
         (0x10, _) => Kodek::Mpeg4Cast2,
         (0x1B, _) => Kodek::H264,
         (0x24, _) => Kodek::Hevc,
@@ -290,6 +290,8 @@ struct StavToku {
     /// PTS základu a vzorky od neho (čas ďalších rámcov sa dopočíta presne z počtu vzoriek).
     zaklad: Option<(i64, u64)>,
     pozicia_ramca: u64,
+    /// hlavička posledného rámca (LATM: rámce bez `StreamMuxConfig` ju preberajú)
+    posledna: Option<HlavickaRamca>,
 }
 
 impl StavToku {
@@ -299,6 +301,7 @@ impl StavToku {
         let mut tok = std::mem::take(&mut self.tok);
         pes.clear();
         tok.clear();
+        // aj hlavička LATM: po posune sa čaká na rámec so StreamMuxConfig (ako dekodér na začiatku prúdu)
         *self = StavToku { pes, tok, ..StavToku::default() };
         if let Some(v) = rozbalit_od {
             self.rozbalenie.zacni(v);
@@ -1013,11 +1016,11 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             if s.tok.len() < ramce::NAJMENEJ_HLAVICKY {
                 break;
             }
-            let Some(h) = ramce::hlavicka(&kodek, &s.tok) else {
+            let Some(h) = ramce::hlavicka_toku(&kodek, &s.tok, s.posledna.as_ref()) else {
                 // nesynchronizované bajty: preskočí sa k ďalšej platnej hlavičke
                 let n = s.tok.len();
                 let dalsia = (1..n.saturating_sub(ramce::NAJMENEJ_HLAVICKY - 1))
-                    .find(|&k| ramce::hlavicka(&kodek, &s.tok[k..]).is_some());
+                    .find(|&k| ramce::hlavicka_toku(&kodek, &s.tok[k..], s.posledna.as_ref()).is_some());
                 let zahodit = dalsia.unwrap_or(n.saturating_sub(ramce::NAJMENEJ_HLAVICKY - 1).max(1));
                 odstran(s, zahodit);
                 s.prerusenie = true;
@@ -1052,6 +1055,7 @@ impl<Z: ZdrojBajtov> Ts<Z> {
                 break;
             }
             self.vydaj_ramec(i, &h, dlzka);
+            self.stav[i].posledna = Some(h);
         }
         if koniec {
             let s = &mut self.stav[i];
@@ -1071,6 +1075,13 @@ impl<Z: ZdrojBajtov> Ts<Z> {
             });
             if let Kodek::MpegAudio { vrstva: 0 } = stopa.kodek {
                 stopa.kodek = Kodek::MpegAudio { vrstva: h.vrstva };
+            }
+        }
+        // LATM: AudioSpecificConfig z prvej StreamMuxConfig – dekodér podľa nej pozná HE-AAC už pri otvorení
+        if stopa.kodek == Kodek::AacLatm && stopa.konfiguracia.is_empty() {
+            let k = self.stav[i].tok.get(..dlzka).and_then(orchidea_aac_dekoder::latm::konfiguracia_loas);
+            if let Some(Ok(k)) = k {
+                stopa.konfiguracia = k.asc.na_asc();
             }
         }
         let s = &mut self.stav[i];

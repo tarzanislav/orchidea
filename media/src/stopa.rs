@@ -57,6 +57,9 @@ pub enum Kodek {
     Eac3,
     // zvuk – len priechod alebo neskôr
     Aac,
+    /// AAC v LATM/LOAS (MPEG-TS `stream_type` 0x11): pakety sú rámce LOAS, `konfiguracia` = `AudioSpecificConfig`
+    /// z prvej `StreamMuxConfig`.
+    AacLatm,
     Dts,
     TrueHd,
     Vorbis,
@@ -91,6 +94,7 @@ impl Kodek {
             Kodek::Ac3 => "AC-3".into(),
             Kodek::Eac3 => "E-AC-3".into(),
             Kodek::Aac => "AAC".into(),
+            Kodek::AacLatm => "AAC LATM".into(),
             Kodek::Dts => "DTS".into(),
             Kodek::TrueHd => "TrueHD".into(),
             Kodek::Vorbis => "Vorbis".into(),
@@ -120,6 +124,7 @@ impl Kodek {
             | Kodek::Ac3
             | Kodek::Eac3
             | Kodek::Aac
+            | Kodek::AacLatm
             | Kodek::Dts
             | Kodek::TrueHd
             | Kodek::Vorbis => DruhStopy::Zvuk,

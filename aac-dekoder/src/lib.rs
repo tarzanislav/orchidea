@@ -17,6 +17,7 @@
 //! - [`bity`] – čítačka bitov s kontrolou konca (prúd D).
 //! - [`dekoder`] – rozhranie dekodéra (`DekoderAac`), rámce ADTS, poradie kanálov; syntax D4b-1 čaká na N2203.
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
+//! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
 //!
 //! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
@@ -27,4 +28,5 @@ pub mod banka;
 pub mod bity;
 pub mod dekoder;
 pub mod konfiguracia;
+pub mod latm;
 pub mod spektrum;
