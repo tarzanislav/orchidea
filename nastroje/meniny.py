@@ -263,6 +263,7 @@ def useky_mien(wikitext, wiki):
     text = bez_poznamok(wikitext)
     useky = []
     v_sekcii, uroven_sekcie = False, 0
+    prazdna_sekcia, useky_na_zaciatku = None, 0
     k_sekcie, mena_sekcie = [], False
     k_pod, mena_pod = [], False
     k_odrazky, hlbka_odrazky = [], 0
@@ -284,10 +285,17 @@ def useky_mien(wikitext, wiki):
             uroven, nazov = len(h.group(1)), h.group(2)
             if v_sekcii and uroven <= uroven_sekcie:
                 v_sekcii = False
+                # sekcia sviatkov bez obsahu: podnadpis krajiny môže prísť až za ďalším nadpisom (13. září 2026)
+                prazdna_sekcia = uroven_sekcie if len(useky) == useky_na_zaciatku else None
             if not v_sekcii and SEKCIA.search(odstran_znacky(nazov)):
-                v_sekcii, uroven_sekcie = True, uroven
+                v_sekcii, uroven_sekcie, useky_na_zaciatku = True, uroven, len(useky)
                 k_sekcie, mena_sekcie = krajiny_v(nazov), bool(NADPIS_MIEN.search(odstran_znacky(nazov)))
                 k_pod, mena_pod, k_odrazky = [], False, []
+            elif not v_sekcii and prazdna_sekcia is not None and uroven > prazdna_sekcia and krajiny_v(nazov):
+                v_sekcii, uroven_sekcie, useky_na_zaciatku = True, prazdna_sekcia, len(useky)
+                k_sekcie, mena_sekcie = [], False
+                k_pod, mena_pod, k_odrazky = krajiny_v(nazov), bool(NADPIS_MIEN.search(odstran_znacky(nazov))), []
+                prazdna_sekcia = None
             elif v_sekcii:
                 k_pod, mena_pod, k_odrazky = krajiny_v(nazov), bool(NADPIS_MIEN.search(odstran_znacky(nazov))), []
             continue
@@ -370,6 +378,9 @@ def den_z_usekov(useky, krajina, rozbalene=None):
             continue
         if rozbalene is not None and rozbalene[i] is not None:
             obsah = rozbalene[i]
+        if "{|" in obsah:
+            # šablóna rozbalená na tabuľku (napr. počasie Klementina v sekcii Svátky, 5. srpen) – nie mená
+            continue
         m, s = polozky_useku(obsah, druh)
         mena += m
         sviatky += s
@@ -385,8 +396,20 @@ def vypis_ukazku(meno, text, najviac=40):
     riadky = text.splitlines()
     vyber = set()
     for i, r in enumerate(riadky):
-        if r.startswith("==") or re.search(r"menin|meniny|sviat|sv[áa]tek|jmenin", r, re.I):
-            vyber.update(range(max(0, i - 1), min(len(riadky), i + 4)))
+        if r.startswith("=="):
+            vyber.add(i)
+            if SEKCIA.search(r):
+                vyber.update(range(i, min(len(riadky), i + 25)))
+        elif re.search(r"menin|meniny|sviat|sv[áa]tek|jmenin", r, re.I):
+            vyber.update(range(max(0, i - 1), min(len(riadky), i + 3)))
+    pocty, nadpis = {}, None
+    for r in riadky:
+        if r.startswith("=="):
+            nadpis = r.strip("= ")
+        elif r.startswith("#") and nadpis:
+            pocty[nadpis] = pocty.get(nadpis, 0) + 1
+    if pocty:
+        print("--- riadky „#“ pod nadpismi: " + ", ".join(f"{k} {v}" for k, v in pocty.items()), file=sys.stderr)
     print(f"--- ukážka {meno} ({len(riadky)} riadkov)", file=sys.stderr)
     for i in sorted(vyber)[:najviac]:
         print(f"{i:5} {riadky[i][:160]}", file=sys.stderr)
@@ -639,6 +662,40 @@ def popis_dna(kal, m, d):
     return f"{m:02}-{d:02}: {', '.join(mena) or '–'}" + (f" · sviatky: {'; '.join(sviatky)}" if sviatky else "")
 
 
+# Sviatky Slovenska s pevným dátumom – zákon č. 241/1993 Z. z. o štátnych sviatkoch, dňoch pracovného pokoja a pamätných
+# dňoch, § 1 a § 2 (mená sviatkov podľa zákona; overiť s textom na slov-lex.sk [H]). Pohyblivé (Veľká noc) nie sú.
+SVIATKY_SK = {
+    (1, 1): "Deň vzniku Slovenskej republiky", (1, 6): "Zjavenie Pána (Traja králi)", (5, 1): "Sviatok práce",
+    (5, 8): "Deň víťazstva nad fašizmom", (7, 5): "Sviatok svätého Cyrila a svätého Metoda",
+    (8, 29): "Výročie Slovenského národného povstania", (9, 1): "Deň Ústavy Slovenskej republiky",
+    (9, 15): "Sedembolestná Panna Mária", (11, 1): "Sviatok všetkých svätých",
+    (11, 17): "Deň boja za slobodu a demokraciu", (12, 24): "Štedrý deň", (12, 25): "Prvý sviatok vianočný",
+    (12, 26): "Druhý sviatok vianočný",
+}
+TUCNE = re.compile(r"'''(.+?)'''")
+
+
+def rozober_cislovany_zoznam(wikitext):
+    """Zoznam „Meniny na Slovensku“: pod nadpisom mesiaca (úroveň 3) riadok „# …“ za každý deň po poradí; oficiálne
+    mená sú tučné, ostatné sú doplnkové a vynechajú sa; „# -“ = deň bez mena. Sviatky z `SVIATKY_SK`."""
+    vysledok, mesiac, den = {}, None, 0
+    for r in bez_poznamok(wikitext).split("\n"):
+        h = NADPIS.match(r.strip())
+        if h:
+            mesiac, den = (mesiac_v(h.group(2)) if len(h.group(1)) >= 3 else None), 0
+            continue
+        if not mesiac or not r.startswith("#") or r.startswith(("##", "#:", "#*")):
+            continue
+        den += 1
+        if den > DNI_V_MESIACI[mesiac - 1]:
+            continue
+        mena = [odstran_znacky(t).strip() for t in TUCNE.findall(r)]
+        mena = bez_opakovania([m for x in mena for m in re.split(r"\s*,\s*", x) if m])
+        sviatok = SVIATKY_SK.get((mesiac, den))
+        vysledok[(mesiac, den)] = (mena, [sviatok] if sviatok else [])
+    return vysledok
+
+
 def zaloha(krajina, volba, diagnostika):
     """Zoznamová stránka namiesto článkov dní: zvolená (--cz-stranka wiki:Názov) alebo známe názvy."""
     kandidati = []
@@ -665,6 +722,8 @@ def zaloha(krajina, volba, diagnostika):
             continue
         text, revizia, titul = st[nazov]
         kal = rozober_zoznam(text)
+        if len(kal) < 360:
+            kal = max(kal, rozober_cislovany_zoznam(text), key=len)
         diagnostika.append(f"{krajina}: zoznam {wiki}:{titul} – rozpoznaných dní {len(kal)}")
         if len(kal) < 360:
             vypis_ukazku(f"{wiki}:{titul}", text, najviac=60)
@@ -870,6 +929,25 @@ def skusky():
     rovne(z.get((1, 3)), (["Radmila"], []), "zoznam bunky pod sebou")
     rovne(z.get((2, 29)), (["Horymír"], []), "zoznam odrážka")
     rovne(z.get((2, 14)), (["Valentýn"], []), "zoznam mesiac v riadku")
+    # 5b. sekcia Svátky len so šablónou, podnadpis Česko až pod Externí odkazy (13. září); tabuľka zo šablóny
+    u = useky_mien("== Svátky ==\n{{Klementinum|měsíc=9|den=13}}\n== Externí odkazy ==\n* {{Commonscat}}\n"
+                   "=== Česko ===\n* [[Lubor]]\n", "cs")
+    rovne(den_z_usekov(u, "CZ"), (["Lubor"], []), "cs Česko za Externí odkazy")
+    u = useky_mien("== Svátky ==\n=== Česko ===\n* [[Kristián]]\n{{Klementinum|měsíc=8|den=5}}\n", "cs")
+    rozb = [None if "{{" not in o else "{| class=\"wikitable\"\n! minimum\n|}" for _, _, o in u]
+    rovne(den_z_usekov(u, "CZ", rozb), (["Kristián"], []), "cs šablóna s tabuľkou")
+    u = useky_mien("== Narození ==\n=== Česko ===\n* [[1900]] – Pavel\n== Úmrtí ==\n=== Česko ===\n* x\n", "cs")
+    rovne(den_z_usekov(u, "CZ"), ([], []), "cs bez sekcie Svátky nič")
+    # 5c. číslovaný zoznam SK – tučné mená, „-“ = bez mena (sviatok zo zákona), 29. február
+    z = rozober_cislovany_zoznam("== Slovenský menný kalendár ==\n=== Január ===\n# -\n"
+                                 "# '''[[Alexandra]]''', '''[[Karina]]''', [[Ábel]]\n"
+                                 "=== Február ===\n" + "# '''[[X]]'''\n" * 28 + "# -, [[Doplnok]]\n"
+                                 "=== Máj ===\n# -, [[Amarila]]\n# '''[[Žigmund (prvé meno)|Žigmund]]'''\n")
+    rovne(z.get((1, 1)), ([], ["Deň vzniku Slovenskej republiky"]), "sk zoznam 1. 1.")
+    rovne(z.get((1, 2)), (["Alexandra", "Karina"], []), "sk zoznam tučné mená")
+    rovne(z.get((2, 29)), ([], []), "sk zoznam 29. 2.")
+    rovne(z.get((5, 1)), ([], ["Sviatok práce"]), "sk zoznam 1. 5.")
+    rovne(z.get((5, 2)), (["Žigmund"], []), "sk zoznam odkaz s menovkou")
     # 6. Wikidata – deň z anglického popisu
     rovne(den_z_popisu("November 30"), (11, 30), "wd deň 1")
     rovne(den_z_popisu("29 February"), (2, 29), "wd deň 2")
