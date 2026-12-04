@@ -2018,7 +2018,12 @@ fn rozober_server_hello(hs: &[u8]) -> Option<String> {
         t.push_str(&format!(", skupina 0x{g:04X} ({})", meno_skupiny(g)));
     }
     if hrr {
-        t.push_str(" – HelloRetryRequest: server chce inú skupinu (náš klient vie len X25519)");
+        // klient TLS vie X25519 a po HelloRetryRequest aj secp256r1 (RFC 8446 9.1)
+        t.push_str(if skupina == Some(0x0017) {
+            " – HelloRetryRequest: server chce secp256r1, náš klient ju vie; chyba je ďalej (certifikát, podpis)"
+        } else {
+            " – HelloRetryRequest: server chce inú skupinu (náš klient vie X25519 a secp256r1)"
+        });
     } else if zvolena == 0x0303 {
         t.push_str(" – server nevie TLS 1.3 (náš klient vie len TLS 1.3)");
     } else if zvolena == 0x0304 && skupina == Some(0x001D) && SONDA_SADY[..3].contains(&sada) {

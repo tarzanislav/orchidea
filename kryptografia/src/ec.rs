@@ -18,15 +18,16 @@ pub enum Krivka {
     P521,
 }
 
-struct Parametre {
-    p: &'static str,
-    n: &'static str,
-    b: &'static str,
-    gx: &'static str,
-    gy: &'static str,
+pub(crate) struct Parametre {
+    pub(crate) p: &'static str,
+    pub(crate) n: &'static str,
+    pub(crate) b: &'static str,
+    pub(crate) gx: &'static str,
+    pub(crate) gy: &'static str,
 }
 
-const P256: Parametre = Parametre {
+/// Parametre P-256 zdieľa aj dohoda o kľúči v konštantnom čase ([`crate::p256`]).
+pub(crate) const P256: Parametre = Parametre {
     p: "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
     n: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
     b: "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
@@ -244,6 +245,37 @@ pub fn over(krivka: Krivka, kluc: &[u8], odtlacok: &[u8], r: &[u8], s: &[u8]) ->
     let mut rr = rv;
     rr.resize(x.len(), 0);
     if velke::porovnaj(&x, &rr).is_eq() { Ok(()) } else { Err(Chyba::Nesedi) }
+}
+
+/// Len pre skúšky modulu [`crate::p256`]: k·Q na P-256 touto (nezávislou) aritmetikou v premenlivom čase – Jakobiho
+/// súradnice, dvojkový rozvoj k. `bod` = 04 ‖ X ‖ Y, bez neho G. Vráti afinné (x, y) po 32 B; `None` pre nekonečno.
+#[cfg(test)]
+pub(crate) fn nasobok_p256(k: &[u8], bod: Option<&[u8]>) -> Option<(Vec<u8>, Vec<u8>)> {
+    let par = &P256;
+    let pm = Modul::novy(&z_hex(par.p))?;
+    let t = Teleso { b: pm.do_tvaru(&z_hex(par.b)), p: pm };
+    let (x, y) = match bod {
+        Some(b) => (velke::z_bajtov(&b[1..33]), velke::z_bajtov(&b[33..65])),
+        None => (z_hex(par.gx), z_hex(par.gy)),
+    };
+    let q = Bod { x: t.p.do_tvaru(&x), y: t.p.do_tvaru(&y), z: t.p.jedna() };
+    let k = velke::z_bajtov(k);
+    let mut a = t.nekonecno();
+    for i in (0..velke::bity(&k)).rev() {
+        a = t.zdvoj(&a);
+        if velke::bit(&k, i) {
+            a = t.scitaj(&a, &q);
+        }
+    }
+    if velke::je_nula(&a.z) {
+        return None;
+    }
+    let p = &t.p;
+    let zi = p.inverzia_prvocislo(&a.z);
+    let zi2 = p.nasob(&zi, &zi);
+    let x = p.z_tvaru(&p.nasob(&a.x, &zi2));
+    let y = p.z_tvaru(&p.nasob(&a.y, &p.nasob(&zi2, &zi)));
+    Some((velke::na_bajty(&x, 32)?, velke::na_bajty(&y, 32)?))
 }
 
 fn posun_vpravo(a: &[u64], o: usize) -> Slova {
