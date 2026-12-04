@@ -926,6 +926,17 @@ jobs:
           python3 formaty/nastroje/over_formaty.py target/release/examples/formaty overenie > vysledok.md || kod=$?
           tee -a "$GITHUB_STEP_SUMMARY" < vysledok.md
           exit $kod
+      - name: Kód QR – rozhodcovia libqrencode (matica bit po bite) a libzbar (dekódovanie)
+        shell: bash
+        run: |
+          sh nastroje/balicky.sh libqrencode-dev libzbar-dev
+          cargo build --locked --release -p orchidea-formaty --example qr_vypis
+          echo "### Kód QR – nezávislé overenie" >> "$GITHUB_STEP_SUMMARY"
+          kod=0
+          python3 -I nastroje/qr_rozhodca.py 300 > vysledok_qr.md || kod=$?
+          { echo '```'; cat vysledok_qr.md; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat vysledok_qr.md
+          exit $kod
       - name: Dlhý fuzzer čítačiek (štyri semienka)
         run: |
           for s in 1 2 3 4; do
