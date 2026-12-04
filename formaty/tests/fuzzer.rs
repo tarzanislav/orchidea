@@ -93,6 +93,11 @@ fn fuzzer_zlib() {
         |d| {
             let _ = deflate::zlib_rozbal(d, 1 << 20);
             let _ = deflate::rozbal(d, 1 << 20);
+            // po kúskoch (I1, program XMLTV v LÝRE) a obal gzip: tok DEFLATE za hlavičkou gzip bez príznakov
+            let _ = deflate::rozbal_prudom(d, 1 << 20, &mut |_| Ok(()));
+            let mut g = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
+            g.extend_from_slice(d.get(2..).unwrap_or_default());
+            let _ = deflate::gzip_rozbal(&g, 1 << 20);
         },
         11,
     );
