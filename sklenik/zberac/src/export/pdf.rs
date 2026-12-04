@@ -685,8 +685,9 @@ pub(crate) mod skusky {
         let sikmo = tahy_textu(&p, "l", 0.0, 0.0, 10.0, false, true);
         assert_ne!(rovne, sikmo);
         assert_eq!(text_ops(&p, "  ", 0.0, 0.0, 10.0, TEXT, false, false), "");
-        // náhradné znaky: úvodzovky, šípka, ampersand
-        assert_eq!(pre_stonku(&p, "„a“ → b & c ± 1"), "\"a\" -> b a c +- 1");
+        // náhradné znaky: úvodzovky, šípka, ±; „&“ má STONKA od 4. 12. 2026 (C) – ostane, náhrada „a“ len bez znaku
+        assert_eq!(pre_stonku(&p, "„a“ → b & c ± 1"), "\"a\" -> b & c +- 1");
+        assert!(p.ma('&'));
         assert_eq!(sirka_textu(&p, "„x“", 10.0, false), sirka_textu(&p, "\"x\"", 10.0, false));
         assert_eq!(
             (c(1.0), c(0.126), c(-0.001), c(595.276)),
