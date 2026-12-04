@@ -238,3 +238,14 @@ pub fn plan_s3() -> lyra_s3::typy::Plan {
     )
     .expect("plán")
 }
+
+/// Titulky WebVTT na ukážku (vymyslený text).
+pub const TITULKY_S3: &str = "WEBVTT
+
+00:00:00.500 --> 00:00:03.000
+Snežilo celú noc.
+Cesta do doliny je zavretá.
+
+00:00:02.500 --> 00:00:04.000 line:0
+<c.yellow>[vietor]</c> <b>Počkaj ma pri chate!</b>
+";

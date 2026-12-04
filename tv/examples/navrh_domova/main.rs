@@ -177,4 +177,28 @@ fn main() {
         }
         uloz(&nad_filmom(&o), &var, &format!("s3_osd_zvuk{pripona}.png"));
     }
+    // titulky nad snímkou filmu: dva súbežné titulky (farba, tučné) a pri zobrazenom OSD nad jeho panelom
+    use orchidea_tv::s3::{TitulkyS3, UdalostTitulkov};
+    let subor = orchidea_media::titulky::rozober(ukazka::TITULKY_S3.as_bytes()).expect("titulky");
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut t = TitulkyS3::nove(st);
+        t.udalost(UdalostTitulkov::Nove(Some(Box::new(subor.clone()))));
+        t.udalost(UdalostTitulkov::Cas(2_600));
+        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+        k.p.body.copy_from_slice(&snimka.body);
+        t.kresli_do(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_titulky{pripona}.png"));
+        let mut o =
+            OsdS3::nove(st, "Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &ukazka::plan_s3());
+        o.udalost(UdalostOsd::Stav { poloha_ms: 1_234_000, dlzka_ms: 2_820_000, pauza: true });
+        o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+        t.udalost(UdalostTitulkov::Osd(o.horny_okraj()));
+        t.udalost(UdalostTitulkov::Cas(1_000));
+        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+        k.p.body.copy_from_slice(&snimka.body);
+        o.kresli_do(&mut k, &v);
+        t.kresli_do(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_titulky_osd{pripona}.png"));
+    }
 }

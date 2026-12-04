@@ -14,15 +14,18 @@ pub mod domov;
 pub mod osd;
 pub mod parovanie;
 pub mod plagat;
+pub mod titulky;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use osd::{
     OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
+    argb_roviny,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
+pub use titulky::{TitulkyS3, UdalostTitulkov};
 
 use crate::navigacia::Obdlznik;
 

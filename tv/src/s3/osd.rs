@@ -499,6 +499,19 @@ impl OsdS3 {
     }
 
     /// Zoznam stôp vpravo (body).
+    /// Panel zoznamu stôp: výška podľa počtu položiek, pri spodnom okraji (tam, kde bolo tlačidlo).
+    fn obdlznik_zoznamu(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let o = self.oblast_zoznamu();
+        let p = r(24.0);
+        let n = if self.zona == ZonaOsd::Zvuk { self.zvuk.len() } else { self.titulky.len() + 1 };
+        let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
+        let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
+        let h = (hlavicka + n as f32 * vyska_riadku + p).min(H - 2.0 * TV_OKRAJ_Y);
+        Obdlznik::novy(o.x + 8.0, H - TV_OKRAJ_Y - h, o.w - 16.0, h)
+    }
+
     fn oblast_zoznamu(&self) -> Obdlznik {
         let st = &self.stupnica;
         let w = st.rozmer(720.0).min(W - 2.0 * TV_OKRAJ_X);
@@ -746,22 +759,18 @@ impl OsdS3 {
 
     /// Body ARGB roviny OSD s predvynásobenou priehľadnosťou (skryté OSD = celá rovina priehľadná).
     pub fn argb(&self, v: &Vzhlad, mierka: f32) -> Vec<u32> {
-        let cierne = self.kresli(v, mierka, 0x000000).p;
-        let biele = self.kresli(v, mierka, 0xFFFFFF).p;
-        cierne
-            .body
-            .iter()
-            .zip(&biele.body)
-            .map(|(&c, &b)| {
-                // nad bielou je bod svetlejší o (1 − α)·255 v každej zložke
-                let rozdiel = (0..3)
-                    .map(|i| ((b >> (8 * i)) & 0xFF) as i32 - ((c >> (8 * i)) & 0xFF) as i32)
-                    .max()
-                    .unwrap_or(0);
-                let a = (255 - rozdiel.clamp(0, 255)) as u32;
-                a << 24 | (c & 0x00FF_FFFF)
-            })
-            .collect()
+        argb_roviny(mierka, |k| self.kresli_do(k, v))
+    }
+
+    /// Horný okraj toho, čo OSD práve zakrýva (panel alebo zoznam stôp) – titulky idú nad neho; `None` = skryté.
+    pub fn horny_okraj(&self) -> Option<f32> {
+        if !self.viditelne {
+            return None;
+        }
+        Some(match self.zona {
+            ZonaOsd::Zvuk | ZonaOsd::Titulky => self.obdlznik_zoznamu().y,
+            _ => self.roz.panel.y,
+        })
     }
 
     /// Nakreslí OSD do kresliča (nad obsah, ktorý v ňom už je – napr. snímku filmu v návrhu).
@@ -956,15 +965,10 @@ impl OsdS3 {
             (0..=self.titulky.len()).map(|i| self.text_titulkov(j, i)).collect()
         };
         let vybrany = if zvuk { self.zvuk_vybrany } else { Some(self.titulky_vybrane) };
-        let o = self.oblast_zoznamu();
-        let (x, w) = (o.x + 8.0, o.w - 16.0);
+        let o = self.obdlznik_zoznamu();
+        let (x, y, w, h) = (o.x, o.y, o.w, o.h);
         let p = r(24.0);
-        // výška podľa obsahu, panel pri spodnom okraji (tam, kde bolo tlačidlo)
-        let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
         let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
-        let najviac = H - 2.0 * TV_OKRAJ_Y;
-        let h = (hlavicka + polozky.len() as f32 * vyska_riadku + p).min(najviac);
-        let y = H - TV_OKRAJ_Y - h;
         k.obdlznik_a(x, y, w, h, R_VELKE, t.okolie, krytie_panelu(t));
         let nadpis = texty::text(j, if zvuk { "s3.osd.zvuk" } else { "s3.osd.titulky" });
         let zn = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
@@ -1008,6 +1012,31 @@ impl OsdS3 {
             }
         }
     }
+}
+
+/// Body ARGB roviny nad videom s predvynásobenou priehľadnosťou (predvolené miešanie rovín DRM) z toho, čo
+/// nakreslí `kresli` (titulky, OSD …): priehľadnosť sa zistí z dvoch kreslení – nad čiernym a nad bielym podkladom –
+/// takže sedí aj pre vyhladené hrany písma, polopriehľadné panely a prechody clony.
+pub fn argb_roviny(mierka: f32, kresli: impl Fn(&mut Kreslic)) -> Vec<u32> {
+    let mut cierne = Kreslic::novy(W, H, mierka, 0x000000);
+    kresli(&mut cierne);
+    let mut biele = Kreslic::novy(W, H, mierka, 0xFFFFFF);
+    kresli(&mut biele);
+    cierne
+        .p
+        .body
+        .iter()
+        .zip(&biele.p.body)
+        .map(|(&c, &b)| {
+            // nad bielou je bod svetlejší o (1 − α)·255 v každej zložke
+            let rozdiel = (0..3)
+                .map(|i| ((b >> (8 * i)) & 0xFF) as i32 - ((c >> (8 * i)) & 0xFF) as i32)
+                .max()
+                .unwrap_or(0);
+            let a = (255 - rozdiel.clamp(0, 255)) as u32;
+            a << 24 | (c & 0x00FF_FFFF)
+        })
+        .collect()
 }
 
 /// Spojí odozvu OSD s akciou obrazoviek S3 (pre hostiteľa, ktorý ich spracúva spolu).
