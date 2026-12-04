@@ -11,6 +11,8 @@
 //! - **v2 – filtre po CTB** (od 4. 12., A #21 7403645591): odblokovanie a SAO hneď po CTB (oneskorenie 1, resp.
 //!   2 CTB), kým sú vzorky vo vyrovnávacej pamäti, nie po celom riadku CTB. (Do 4. 12. bolo v2 = 3 vlákna riadkov
 //!   na obraz – všade pomalšie, zrušené.)
+//! - **v3 – len odblokovanie po CTB** (od 4. 12.): SAO po celých riadkoch ako v0 (výstup sa vynuluje a zapíše
+//!   naraz) – simulácia vyrovnávacej pamäte ukázala pri v2 viac chýbaní pri zápise výstupu.
 //!
 //! Predvolené ostáva v0, kým meranie na 03 (štart ≤ 45 °C) neukáže zisk.
 //!
@@ -24,7 +26,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Počet zmysluplných variantov súčasného pokusu (0 … POCET − 1); `hevc_meranie --varianty` ostatné preskočí –
 /// riadok merania na doske môže ostať rovnaký a nové behy sa nemerajú zbytočne (chladný systém).
-pub const POCET: u8 = 3;
+pub const POCET: u8 = 4;
 
 static VARIANT: AtomicU8 = AtomicU8::new(0);
 

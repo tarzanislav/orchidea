@@ -513,7 +513,7 @@ impl Dekoder {
             opis: a.opis,
             overovat: self.overovat_odtlacky,
             riadkov: self.riadkov_obrazu(),
-            filtre_po_ctb: crate::pokus::variant() == 2,
+            filtre_po_ctb: matches!(crate::pokus::variant(), 2 | 3),
         });
         let u = self.sprava.ukonci_obraz(&sps);
         self.udalosti(&u, (0, 0));
@@ -614,7 +614,12 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     };
     // pásy po riadkoch CTB (claude/hevc-riadky.md); dlaždice menia poradie CTB – jeden pás na celý obraz
     let hlbky = (u.sps.bity_jasu, u.sps.bity_farby);
-    stav.zacni(u.pps.dlazdice.is_none(), hlbky, u.filtre_po_ctb && u.riadkov == 1);
+    stav.zacni(
+        u.pps.dlazdice.is_none(),
+        hlbky,
+        u.filtre_po_ctb && u.riadkov == 1,
+        crate::pokus::variant() == 3,
+    );
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;
