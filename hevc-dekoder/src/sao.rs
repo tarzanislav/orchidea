@@ -12,6 +12,7 @@
 
 use super::obraz::{DvaPasy, Obraz, Vzorka};
 use crate::filtre::{InfoObrazu, MapyFiltra};
+use std::ops::Range;
 
 /// Parametre SAO jedného CTB pre zložky Y, Cb, Cr (už po zlúčení s ľavým či horným CTB).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -90,6 +91,58 @@ pub fn sao_riadok(
     }
 }
 
+/// Pruh riadkov CTB pre SAO po CTB (filtre po CTB): kým sa nedekóduje riadok CTB pod, sú odblokované len riadky
+/// po (r + 1)·CTB − 5 (jas), resp. (r + 1)·CTB/2 − 3 (farba) – SAO ich posledného riadka číta riadok pod ním.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pruh {
+    /// celý CTB (posledný riadok CTB obrazu)
+    Cely,
+    /// CTB bez spodných 5 riadkov jasu a 3 riadkov farby
+    Horny,
+    /// spodných 5 riadkov jasu a 3 riadky farby
+    Dolny,
+}
+
+impl Pruh {
+    fn riadky(self, o: &Oblast, zlozka: usize) -> Range<usize> {
+        let kraj = if zlozka == 0 { 5 } else { 3 };
+        let hranica = o.y1.saturating_sub(kraj).max(o.y0);
+        match self {
+            Pruh::Cely => o.y0..o.y1,
+            Pruh::Horny => o.y0..hranica,
+            Pruh::Dolny => hranica..o.y1,
+        }
+    }
+}
+
+/// SAO jedného CTB (`rx`, `ry`) všetkých troch zložiek, len riadky pruhu `pruh` (inak ako [`sao_riadok`]);
+/// `kopia` = bez posunov, len kópia vstupu (riadok CTB pod chýba – chyba v toku).
+#[allow(clippy::too_many_arguments)]
+pub fn sao_ctb(
+    vstup: &[DvaPasy<'_>; 3],
+    hlbky: (u32, u32),
+    ciele: &mut [CielSao<'_>; 3],
+    ctb: &[SaoCtb],
+    mapy: &MapyFiltra,
+    info: &InfoObrazu,
+    (rx, ry): (usize, usize),
+    pruh: Pruh,
+    kopia: bool,
+) {
+    let ulohy = ulohy_ctb_pruhu(vstup, hlbky, ctb, mapy, info, (rx, ry), pruh);
+    for (c, (ciel, u)) in ciele.iter_mut().zip(&ulohy).enumerate() {
+        let Some(u) = u else { continue };
+        let riadky = pruh.riadky(&u.oblast, c);
+        if riadky.is_empty() {
+            continue;
+        }
+        let krok = ciel.krok;
+        let od = (u.oblast.y0 - ciel.od_riadka) * krok + u.oblast.x0;
+        let u = UlohaCtb { typ: if kopia { 0 } else { u.typ }, ..*u };
+        sao_ctb_riadky(&vstup[c], &mut ciel.data[od..], krok, &u, riadky);
+    }
+}
+
 /// Úlohy SAO jedného CTB (rx, ry) pre zložky 0 … 2 (None, ak CTB v zložke nemá vzorky).
 fn ulohy_ctb<'a>(
     vstup: &[DvaPasy<'_>; 3],
@@ -100,6 +153,20 @@ fn ulohy_ctb<'a>(
     rx: usize,
     ry: usize,
 ) -> [Option<UlohaCtb<'a>>; 3] {
+    ulohy_ctb_pruhu(vstup, hlbky, ctb, mapy, info, (rx, ry), Pruh::Cely)
+}
+
+/// [`ulohy_ctb`] pre pruh `pruh` – bloky `bez_filtra` sa hľadajú len v riadkoch jasu pruhu (vrátane riadkov jasu,
+/// ku ktorým patria riadky farby pruhu).
+fn ulohy_ctb_pruhu<'a>(
+    vstup: &[DvaPasy<'_>; 3],
+    hlbky: (u32, u32),
+    ctb: &[SaoCtb],
+    mapy: &'a MapyFiltra,
+    info: &InfoObrazu,
+    (rx, ry): (usize, usize),
+    pruh: Pruh,
+) -> [Option<UlohaCtb<'a>>; 3] {
     let velkost = 1usize << info.log2_ctb;
     let (sirka_y, vyska_y) = (vstup[0].sirka(), vstup[0].vyska());
     let p = &ctb[ry * info.sirka_ctb + rx];
@@ -108,6 +175,12 @@ fn ulohy_ctb<'a>(
     // bloky bez_filtra stačí hľadať, ak sa niektorá zložka CTB mení
     let (lx0, ly0) = (rx * velkost, ry * velkost);
     let (lx1, ly1) = ((lx0 + velkost).min(sirka_y), (ly0 + velkost).min(vyska_y));
+    // riadky jasu pruhu: farba má spodné 3 riadky (6 riadkov jasu), jas 5
+    let (ly0, ly1) = match pruh {
+        Pruh::Cely => (ly0, ly1),
+        Pruh::Horny => (ly0, ly1.saturating_sub(5).max(ly0)),
+        Pruh::Dolny => (ly1.saturating_sub(6).max(ly0), ly1),
+    };
     let bez = p.typ.iter().any(|&t| t == 1 || t == 2)
         && lx0 < lx1
         && ly0 < ly1
@@ -219,26 +292,33 @@ fn ctb_ma_bez_filtra(mapy: &MapyFiltra, lx0: usize, ly0: usize, lx1: usize, ly1:
 /// SAO jedného CTB jednej zložky (8.7.3.2). `ciel` začína vzorkou (x0, y0) oblasti, riadok `j` oblasti je na
 /// `ciel[j * krok ..]`; zapíše sa každá vzorka oblasti.
 fn sao_ctb_zlozky(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
+    sao_ctb_riadky(vstup, ciel, krok, u, u.oblast.y0..u.oblast.y1);
+}
+
+/// [`sao_ctb_zlozky`] len pre riadky roviny `riadky` (v oblasti CTB); `ciel` stále začína vzorkou (x0, y0).
+fn sao_ctb_riadky(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb, riadky: Range<usize>) {
     let o = u.oblast;
-    let (w, h) = (o.x1 - o.x0, o.y1 - o.y0);
+    let w = o.x1 - o.x0;
     match u.typ {
         1 => {
             let t = TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka);
-            for j in 0..h {
-                pasmo_riadok(&mut ciel[j * krok..j * krok + w], &vstup.riadok(o.y0 + j)[o.x0..o.x0 + w], &t);
+            for y in riadky.clone() {
+                let j = y - o.y0;
+                pasmo_riadok(&mut ciel[j * krok..j * krok + w], &vstup.riadok(y)[o.x0..o.x0 + w], &t);
             }
         }
-        2 => hrana_ctb(vstup, ciel, krok, u),
+        2 => hrana_ctb(vstup, ciel, krok, u, riadky.clone()),
         _ => {
             // SaoTypeIdx = 0: vzorky sa nemenia
-            for j in 0..h {
-                ciel[j * krok..j * krok + w].copy_from_slice(&vstup.riadok(o.y0 + j)[o.x0..o.x0 + w]);
+            for y in riadky {
+                let j = y - o.y0;
+                ciel[j * krok..j * krok + w].copy_from_slice(&vstup.riadok(y)[o.x0..o.x0 + w]);
             }
             return;
         }
     }
     if let Some((mapy, log2_bloku)) = u.bez_filtra {
-        obnov_bez_filtra(vstup, ciel, krok, o, mapy, log2_bloku);
+        obnov_bez_filtra(vstup, ciel, krok, o, mapy, log2_bloku, riadky);
     }
 }
 
@@ -251,10 +331,11 @@ fn obnov_bez_filtra(
     o: Oblast,
     mapy: &MapyFiltra,
     log2_bloku: u32,
+    riadky: Range<usize>,
 ) {
     let b = log2_bloku;
-    for by in (o.y0 >> b)..=((o.y1 - 1) >> b) {
-        let (ya, yb) = ((by << b).max(o.y0), ((by + 1) << b).min(o.y1));
+    for by in (riadky.start >> b)..=((riadky.end - 1) >> b) {
+        let (ya, yb) = ((by << b).max(riadky.start), ((by + 1) << b).min(riadky.end));
         let (bx0, bx1) = (o.x0 >> b, (o.x1 - 1) >> b);
         let zm = mapy.riadok4(by);
         for (bx, _) in (bx0..=bx1).zip(&mapy.bez_filtra[zm + bx0..=zm + bx1]).filter(|&(_, &bez)| bez) {
@@ -381,11 +462,12 @@ fn hrana_okraj(vstup: &DvaPasy, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], m
 /// Pre každý riadok: ak sú všetky CTB, do ktorých siahajú susedia riadka, dostupné, celý riadok ide naraz
 /// ([`hrana_riadok`]). Inak vnútorné stĺpce (susedia len v CTB nad, v ňom alebo pod ním) naraz alebo kópiou
 /// a dva okrajové stĺpce po jednej vzorke ([`hrana_okraj`]).
-fn hrana_ctb(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb) {
+fn hrana_ctb(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb, riadky: Range<usize>) {
     let o = u.oblast;
-    let (w, h) = (o.x1 - o.x0, o.y1 - o.y0);
-    for j in 0..h {
-        hrana_ctb_riadok(vstup, &mut ciel[j * krok..j * krok + w], u, o.y0 + j);
+    let w = o.x1 - o.x0;
+    for y in riadky {
+        let j = y - o.y0;
+        hrana_ctb_riadok(vstup, &mut ciel[j * krok..j * krok + w], u, y);
     }
 }
 

@@ -62,6 +62,8 @@ struct Uloha {
     overovat: bool,
     /// súbežné riadky CTB v obraze (1 = sekvenčne; riadky.rs)
     riadkov: usize,
+    /// odblokovanie a SAO hneď po CTB (pokus v2), inak po riadkoch CTB
+    filtre_po_ctb: bool,
 }
 
 /// Spoločné pre hlavné a pracovné vlákna: štatistika a počet dokončených úloh.
@@ -217,13 +219,10 @@ impl Dekoder {
         self
     }
 
-    /// Súbežné riadky CTB v jednom obraze: pokus (`pokus.rs`) variant v ≥ 1 = v + 1 vlákien na obraz (najviac
-    /// počet vlákien), predvolene 1 (súbežné sú len obrazy).
+    /// Súbežné riadky CTB v jednom obraze: pokus (`pokus.rs`) variant 1 = 2 vlákna na obraz (najviac počet
+    /// vlákien), inak 1 (súbežné sú len obrazy).
     fn riadkov_obrazu(&self) -> usize {
-        match crate::pokus::variant() {
-            0 => 1,
-            v => (usize::from(v) + 1).min(self.vlakien),
-        }
+        if crate::pokus::variant() == 1 { 2.min(self.vlakien) } else { 1 }
     }
 
     /// Vlákna na súbežné obrazy (každé s [`Dekoder::riadkov_obrazu`] vláknami riadkov).
@@ -514,6 +513,7 @@ impl Dekoder {
             opis: a.opis,
             overovat: self.overovat_odtlacky,
             riadkov: self.riadkov_obrazu(),
+            filtre_po_ctb: crate::pokus::variant() == 2,
         });
         let u = self.sprava.ukonci_obraz(&sps);
         self.udalosti(&u, (0, 0));
@@ -614,7 +614,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     };
     // pásy po riadkoch CTB (claude/hevc-riadky.md); dlaždice menia poradie CTB – jeden pás na celý obraz
     let hlbky = (u.sps.bity_jasu, u.sps.bity_farby);
-    stav.zacni(u.pps.dlazdice.is_none(), hlbky);
+    stav.zacni(u.pps.dlazdice.is_none(), hlbky, u.filtre_po_ctb && u.riadkov == 1);
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;

@@ -4,10 +4,15 @@
 //!
 //! Predvolený variant 0 je vždy doterajšie správanie; každý variant je bitovo rovnaký (mení len rýchlosť).
 //!
-//! **Otvorený pokus (od 3. 12.): súbežné riadky CTB v obraze** (riadky.rs, claude/hevc-riadky.md krok 2c, A #21
-//! 7381612069). Variant v ≥ 1 = v + 1 vlákien riadkov na obraz a `n / (v + 1)` súbežných obrazov pri `n`
-//! vláknach (napr. 6 vlákien: v0 = 6 obrazov × 1, v1 = 3 × 2, v2 = 2 × 3). Predvolené ostáva v0, kým meranie na
-//! 03 RPi 3 B+ (štart ≤ 45 °C) neukáže zisk.
+//! **Otvorené pokusy** (claude/hevc-riadky.md):
+//! - **v1 – súbežné riadky CTB v obraze** (od 3. 12., riadky.rs, A #21 7381612069): 2 vlákna riadkov na obraz a
+//!   `n / 2` súbežných obrazov pri `n` vláknach. Na 03 RPi 3 B+ bez zisku (Main 10 −2 až −5 %), meria sa ešte na
+//!   01 a 05.
+//! - **v2 – filtre po CTB** (od 4. 12., A #21 7403645591): odblokovanie a SAO hneď po CTB (oneskorenie 1, resp.
+//!   2 CTB), kým sú vzorky vo vyrovnávacej pamäti, nie po celom riadku CTB. (Do 4. 12. bolo v2 = 3 vlákna riadkov
+//!   na obraz – všade pomalšie, zrušené.)
+//!
+//! Predvolené ostáva v0, kým meranie na 03 (štart ≤ 45 °C) neukáže zisk.
 //!
 //! **Uzavreté pokusy (03 RPi 3 B+ kovový chladič, 6 vlákien, striedavé behy):**
 //! - prednačítanie riadkov referencie (30. 11., E #21 7302960707): pri čítaní do L1 najlepšie (predvolené),

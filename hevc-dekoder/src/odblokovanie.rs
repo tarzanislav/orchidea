@@ -90,8 +90,8 @@ pub fn odblokuj(obraz: &mut Obraz, mapy: &MapyFiltra, info: &InfoObrazu) {
         max_c: (1 << hlbka_c) - 1,
         c_qp: [info.cb_qp_offset, info.cr_qp_offset],
     };
-    zvisle_hrany(&mut obraz.roviny, mapy, info, &s, 0..mapy.vyska4);
-    vodorovne_hrany(&mut obraz.roviny, mapy, info, &s, 0..mapy.vyska4);
+    zvisle_hrany(&mut obraz.roviny, mapy, info, &s, 0..mapy.vyska4, 0..mapy.sirka4);
+    vodorovne_hrany(&mut obraz.roviny, mapy, info, &s, 0..mapy.vyska4, 0..mapy.sirka4);
 }
 
 /// Odblokovanie pásu riadkov jasu `y0 … y1 − 1` (riadok CTB; `y0` násobok 8, `y1` začiatok ďalšieho pásu alebo
@@ -101,41 +101,71 @@ pub fn odblokuj(obraz: &mut Obraz, mapy: &MapyFiltra, info: &InfoObrazu) {
 ///
 /// Pás nesmie zasiahnuť riadky, ktoré ešte číta vnútrosnímková predikcia (spodný riadok rekonštruovanej časti).
 pub fn odblokuj_pas(obraz: &mut Obraz, mapy: &MapyFiltra, info: &InfoObrazu, y0: usize, y1: usize) {
-    let hlbka = obraz.bitova_hlbka;
-    let hlbka_c = obraz.bitova_hlbka_farby;
-    let s = Spolocne {
-        posun: hlbka.saturating_sub(8),
-        max: (1 << hlbka) - 1,
-        posun_c: hlbka_c.saturating_sub(8),
-        max_c: (1 << hlbka_c) - 1,
-        c_qp: [info.cb_qp_offset, info.cr_qp_offset],
-    };
+    let s = Spolocne::z(obraz, info);
     debug_assert!(y0.is_multiple_of(8), "HEVC: pás odblokovania nezačína na mriežke 8");
     let koniec4 = if y1 >= obraz.vyska() { mapy.vyska4 } else { y1 / 4 };
-    zvisle_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4);
-    vodorovne_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4);
+    zvisle_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4, 0..mapy.sirka4);
+    vodorovne_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4, 0..mapy.sirka4);
 }
 
-/// Zvislé hrany (EDGE_VER) jasu aj farby v riadkoch blokov 4×4 `riadky4` (8.7.2.5.1). Úseky rôznych riadkov
-/// blokov sú nezávislé, pás riadkov (napr. riadok CTB) sa dá spracovať samostatne.
+/// Odblokovanie pásu `y0 … y1 − 1` (ako [`odblokuj_pas`]) len v stĺpcoch blokov 4 × 4 `zvisle` (zvislé hrany
+/// s x v nich) a potom `vodorovne` (vodorovné hrany, ich stĺpce) – filtre po CTB: zvislé hrany CTB k hneď po
+/// jeho rekonštrukcii, vodorovné hrany stĺpcov CTB k − 1 po zvislých hranách CTB k (hrana na x = k·CTB mení
+/// 3 stĺpce CTB k − 1). Výsledok je rovnaký ako pre celý pás.
+pub fn odblokuj_stlpce(
+    obraz: &mut Obraz,
+    mapy: &MapyFiltra,
+    info: &InfoObrazu,
+    (y0, y1): (usize, usize),
+    zvisle: Range<usize>,
+    vodorovne: Range<usize>,
+) {
+    let s = Spolocne::z(obraz, info);
+    let koniec4 = if y1 >= obraz.vyska() { mapy.vyska4 } else { y1 / 4 };
+    if !zvisle.is_empty() {
+        zvisle_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4, zvisle);
+    }
+    if !vodorovne.is_empty() {
+        vodorovne_hrany(&mut obraz.roviny, mapy, info, &s, y0 / 4..koniec4, vodorovne);
+    }
+}
+
+impl Spolocne {
+    fn z(obraz: &Obraz, info: &InfoObrazu) -> Spolocne {
+        let (hlbka, hlbka_c) = (obraz.bitova_hlbka, obraz.bitova_hlbka_farby);
+        Spolocne {
+            posun: hlbka.saturating_sub(8),
+            max: (1 << hlbka) - 1,
+            posun_c: hlbka_c.saturating_sub(8),
+            max_c: (1 << hlbka_c) - 1,
+            c_qp: [info.cb_qp_offset, info.cr_qp_offset],
+        }
+    }
+}
+
+/// Zvislé hrany (EDGE_VER) jasu aj farby v riadkoch blokov 4×4 `riadky4` a s x v stĺpcoch blokov `stlpce4`
+/// (8.7.2.5.1). Úseky rôznych riadkov blokov sú nezávislé, pás riadkov (napr. riadok CTB) sa dá spracovať
+/// samostatne.
 fn zvisle_hrany(
     roviny: &mut [Rovina; 3],
     mapy: &MapyFiltra,
     info: &InfoObrazu,
     s: &Spolocne,
     riadky4: Range<usize>,
+    stlpce4: Range<usize>,
 ) {
     let [jas, cb, cr] = roviny;
     let s4 = mapy.sirka4;
     // celý úsek jasu v rovine: q3 na x + 3 < šírka, štvrtá línia na y + 3 < výška
-    let x4_koniec = s4.min(jas.sirka / 4);
+    let x4_koniec = s4.min(jas.sirka / 4).min(stlpce4.end);
+    // len mriežka 8 (x4 párne); hrana x = 0 je okraj obrazu (filterEdgeFlag = 0)
+    let x4_zaciatok = stlpce4.start.max(2).next_multiple_of(2);
     let y4_koniec = riadky4.end.min(mapy.vyska4).min(jas.vyska / 4);
     for y4 in riadky4.start..y4_koniec {
         let y = 4 * y4;
         let riadok = mapy.riadok4(y4);
-        let hrany = &mapy.hrana_v[riadok..riadok + x4_koniec];
-        // len mriežka 8 (x4 párne); hrana x = 0 je okraj obrazu (filterEdgeFlag = 0)
-        for (x4, &hrana) in hrany.iter().enumerate().skip(2).step_by(2) {
+        let hrany = mapy.hrana_v.get(riadok + x4_zaciatok..riadok + x4_koniec).unwrap_or(&[]);
+        for (x4, &hrana) in (x4_zaciatok..).zip(hrany).step_by(2) {
             if hrana == 0 {
                 continue;
             }
@@ -167,26 +197,29 @@ fn zvisle_hrany(
     }
 }
 
-/// Vodorovné hrany (EDGE_HOR) jasu aj farby na horných stranách riadkov blokov 4×4 `riadky4` (8.7.2.5.2).
-/// Volá sa až po zvislých hranách oblasti, ktorej vzorky číta (4 riadky nad a pod hranou).
+/// Vodorovné hrany (EDGE_HOR) jasu aj farby na horných stranách riadkov blokov 4×4 `riadky4` v stĺpcoch blokov
+/// `stlpce4` (8.7.2.5.2). Volá sa až po zvislých hranách oblasti, ktorej vzorky číta (4 riadky nad a pod hranou,
+/// tie isté stĺpce).
 fn vodorovne_hrany(
     roviny: &mut [Rovina; 3],
     mapy: &MapyFiltra,
     info: &InfoObrazu,
     s: &Spolocne,
     riadky4: Range<usize>,
+    stlpce4: Range<usize>,
 ) {
     let [jas, cb, cr] = roviny;
     let s4 = mapy.sirka4;
-    let x4_koniec = s4.min(jas.sirka / 4);
+    let x4_koniec = s4.min(jas.sirka / 4).min(stlpce4.end);
+    let x4_zaciatok = stlpce4.start.min(x4_koniec);
     let y4_koniec = riadky4.end.min(mapy.vyska4).min(jas.vyska / 4);
     // len mriežka 8 (y4 párne); hrana y = 0 je okraj obrazu (filterEdgeFlag = 0)
     let y4_zaciatok = riadky4.start.max(2).next_multiple_of(2);
     for y4 in (y4_zaciatok..y4_koniec).step_by(2) {
         let y = 4 * y4;
         let riadok = mapy.riadok4(y4);
-        let hrany = &mapy.hrana_h[riadok..riadok + x4_koniec];
-        for (x4, &hrana) in hrany.iter().enumerate() {
+        let hrany = &mapy.hrana_h[riadok + x4_zaciatok..riadok + x4_koniec];
+        for (x4, &hrana) in (x4_zaciatok..).zip(hrany) {
             if hrana == 0 {
                 continue;
             }
