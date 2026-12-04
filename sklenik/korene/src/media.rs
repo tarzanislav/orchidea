@@ -394,8 +394,11 @@ pub type Karta<'a> = dyn FnMut(&mut dyn FnMut(&Path) -> Result<(), Chyba>) -> Re
 
 /// **Synchronizácia médií krabičky** (KLÍČ, skúšky cez slučku so zberačom): chýbajúce médiá zoznamu stiahne od
 /// zberača a uloží do skladu – súbor po súbore (sťahovanie v pamäti, overenie, potom zápis na kartu). Pred zápisom
-/// overí voľné miesto (`volne` – `None` = nezistené) s rezervou [`REZERVA_B`]. Chyba jedného súboru nezastaví ostatné
-/// (ostane v [`Vysledok::chyby`]); starší zberač, prerušenie a plný oddiel áno. Nepoužívané médiá zmaže až po úplnej
+/// overí voľné miesto (`volne` – `None` = nezistené) s rezervou [`REZERVA_B`] – pre celú chýbajúcu sadu ešte pred
+/// prvým sťahovaním (4. 12. 2026, kontrola H7: plný oddiel = nič sa zbytočne nestiahne). Chyba siete pri jednom súbore
+/// nezastaví ostatné (ostane v [`Vysledok::chyby`]); chyba na strane karty (zápis, pripojenie, overenie čítaním)
+/// zastaví beh – ďalšie súbory by sa stiahli len na zahodenie (teplo, opotrebenie). Starší zberač, prerušenie a plný
+/// oddiel zastavia tiež. Nepoužívané médiá zmaže až po úplnej
 /// sade (všetky súbory zoznamu v sklade). `zastav` sa pýta pred každým kusom.
 pub fn synchronizuj(
     ziadaj: &mut dyn FnMut(Sprava) -> Result<Vec<u8>, String>,
@@ -419,6 +422,16 @@ pub fn synchronizuj(
                 v.uz_boli += 1;
             } else {
                 chybaju.push(s.clone());
+            }
+        }
+        // miesto pre celú chýbajúcu sadu ešte pred sťahovaním (kontrola H7, 4. 12. 2026)
+        if !chybaju.is_empty() {
+            let _ = std::fs::create_dir_all(sklad);
+            let treba = chybaju.iter().map(|s| s.velkost).sum::<u64>() + REZERVA_B;
+            if let Some(m) = volne(sklad)
+                && m < treba
+            {
+                return Err(Chyba::Miesto { treba, volne: Some(m) });
             }
         }
         Ok(())
@@ -455,7 +468,11 @@ pub fn synchronizuj(
                 v.bajtov += s.velkost;
             }
             Ok(()) => {}
-            Err(Chyba::Ina(t)) => v.chyby.push(t),
+            // chyba na strane karty – ďalšie súbory by sa stiahli len na zahodenie (kontrola H7)
+            Err(Chyba::Ina(t)) => {
+                v.chyby.push(t);
+                break;
+            }
             Err(e) => return Err(e),
         }
     }
@@ -722,7 +739,7 @@ mod skusky {
         let zaklad = Sprava::nova().s("id", "krabicka");
         let mut z = Zberac { media: vec![data.clone()], ziadosti: 0, pokaz: None, stary: false };
         let mut karta = |f: &mut dyn FnMut(&Path) -> Result<(), Chyba>| f(&sklad);
-        // plný oddiel: nič sa nezapíše
+        // plný oddiel: nič sa nezapíše ani nestiahne (miesto sa overí pred sťahovaním – kontrola H7)
         let r = synchronizuj(
             &mut |s| z.odpovedz(s),
             &zaklad,
@@ -734,6 +751,7 @@ mod skusky {
         );
         assert!(matches!(r, Err(Chyba::Miesto { volne: Some(_), .. })), "{r:?}");
         assert!(!v_sklade(&sklad, &zoznam.subory[0]));
+        assert_eq!(z.ziadosti, 0, "pri plnom oddiele sa nič nesťahuje");
         assert!(Chyba::Miesto { treba: 3 << 20, volne: Some(1 << 20) }.to_string().contains("treba 3.0 MB"));
         // aktualizácia začala → prerušené pred prvým kusom
         let pred = z.ziadosti;
