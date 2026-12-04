@@ -21,7 +21,7 @@ const FREKVENCIA: u64 = 1000;
 const STRANOK: usize = 128;
 
 #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))]
-mod sys {
+pub(crate) mod sys {
     #[cfg(target_arch = "aarch64")]
     pub const PERF_EVENT_OPEN: usize = 241;
     #[cfg(target_arch = "aarch64")]

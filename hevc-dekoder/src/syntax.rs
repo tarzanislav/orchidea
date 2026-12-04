@@ -407,6 +407,8 @@ impl StavObrazu {
         if !self.po_riadkoch || r == s.pas.ra || r >= self.info.vyska_ctb {
             return;
         }
+        // prepnutie pásu (príprava, okraj) nie je CABAC – v rozpise „ostatne“
+        let _m = etapy::meraj(Etapa::Ostatne);
         let mut novy = self.zasoba.pop().unwrap_or_else(|| Pas::prazdny(&self.geometria));
         novy.priprav(&self.geometria, r, r + 1, self.hlbky);
         novy.kol.poc = self.poc;
@@ -681,7 +683,10 @@ impl StavObrazu {
         let pas = |rp: &RovinaPasov| {
             if r < rp.pocet_pasov() { vec![0; rp.riadky_pasu(r).len() * rp.sirka] } else { Vec::new() }
         };
+        // nový vynulovaný pás zverejňovaného obrazu (aj zahriatie pamäte pre zápis SAO) – „zverejnenie“
+        let m = etapy::meraj(Etapa::Zverejnenie);
         let [mut a, mut b, mut c] = [pas(&ciel.roviny[0]), pas(&ciel.roviny[1]), pas(&ciel.roviny[2])];
+        drop(m);
         {
             let ciel_sao =
                 |data, rp: &RovinaPasov| CielSao { data, krok: rp.sirka, od_riadka: r * rp.vyska_pasu };
@@ -739,6 +744,7 @@ fn sao_pruhu(
 ) {
     let roviny = &ciel.obraz.roviny;
     let vystup = vystupy[ry].get_or_insert_with(|| {
+        let _m = etapy::meraj(Etapa::Zverejnenie);
         std::array::from_fn(|c| {
             let rp = &roviny[c];
             if ry < rp.pocet_pasov() { vec![0; rp.riadky_pasu(ry).len() * rp.sirka] } else { Vec::new() }
