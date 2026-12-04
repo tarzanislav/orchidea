@@ -3545,6 +3545,7 @@ mod skusky {
             useky: Vec::new(),
             dalsi_diel: false,
             popis: Default::default(),
+            velkost_titulkov: 1,
         };
         assert_eq!(r.sprava(SpravaS3::Film(u.clone())).krok, KrokS3::Prehraj(u.clone()));
         let v = r.po_filme();

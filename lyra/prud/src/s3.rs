@@ -128,6 +128,7 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// Riadky (UTF-8, koniec `\n`):
 /// ```text
 /// S3_ULOHA verzia=1 hls=<0|1> dlzka_ms=<n|-> pokracovat_ms=<n|-> posun_prudu_ms=<n|-> dalsi=<0|1>
+/// S3_VELKOST_TITULKOV <0|1|2>                                                     (nepovinné, predvolené 1)
 /// S3_USEK druh=<intro|recap|credits|preview|commercial|…> od_ms=<n> do_ms=<n|->      (0 až 64-krát)
 /// S3_NAZOV nazov=<text> podnazov=<text|->                                         (nepovinné, pre OSD)
 /// S3_ZVUK index=<n> jazyk=<text|-> nazov=<text|-> kodek=<text|-> kanaly=<n|-> znaky=<…|->   (0 až 32-krát)
@@ -154,6 +155,9 @@ pub struct UlohaS3 {
     pub dalsi_diel: bool,
     /// názov a stopy pre OSD (C) – stopy z plánu, názov doplní hostiteľ
     pub popis: PopisUlohy,
+    /// veľkosť titulkov z nastavení S3: 0 malé, 1 stredné (predvolené), 2 veľké – poradie
+    /// `orchidea_tv::s3::VelkostTitulkov::VSETKY`; vyplní hostiteľ (R445)
+    pub velkost_titulkov: u8,
 }
 
 /// Najviac stôp zvuku a titulkov v úlohe; dĺžka textu (znakov).
@@ -442,6 +446,7 @@ impl UlohaS3 {
             useky: plan.useky.iter().take(64).cloned().collect(),
             dalsi_diel: plan.dalsia_polozka.is_some(),
             popis: PopisUlohy::z_planu(plan),
+            velkost_titulkov: 1,
         })
     }
 
@@ -456,6 +461,7 @@ impl UlohaS3 {
             cislo_alebo_pomlcka(self.posun_prudu_ms),
             u8::from(self.dalsi_diel)
         )?;
+        writeln!(w, "S3_VELKOST_TITULKOV {}", self.velkost_titulkov.min(2))?;
         for u in &self.useky {
             let druh: String = u.druh.text().chars().filter(|c| c.is_ascii_graphic()).take(32).collect();
             writeln!(w, "S3_USEK druh={druh} od_ms={} do_ms={}", u.od_ms, cislo_alebo_pomlcka(u.do_ms))?;
@@ -478,6 +484,7 @@ impl UlohaS3 {
             useky: Vec::new(),
             dalsi_diel: false,
             popis: PopisUlohy::default(),
+            velkost_titulkov: 1,
         };
         let mut hlavicka = false;
         for _ in 0..NAJVIAC_RIADKOV {
@@ -515,6 +522,15 @@ impl UlohaS3 {
                         od_ms: od,
                         do_ms: volitelne(&p, "do_ms")?,
                     });
+                }
+                "S3_VELKOST_TITULKOV" => {
+                    // neznáma hodnota = predvolené stredné
+                    u.velkost_titulkov = riadok
+                        .split_ascii_whitespace()
+                        .nth(1)
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .filter(|v| *v <= 2)
+                        .unwrap_or(1);
                 }
                 "S3_ADRESA" => u.adresa = adresa_z_riadku(riadok).unwrap_or_default().to_string(),
                 s if u.popis.citaj_riadok(s, &p)? => {}
@@ -834,6 +850,7 @@ mod skusky {
         let mut r = std::io::Cursor::new(v);
         let precitana = UlohaS3::citaj(&mut r).unwrap();
         assert_eq!(precitana, u);
+        assert!(t.contains("\nS3_VELKOST_TITULKOV 1\n"), "{t}");
         let mut zvysok = String::new();
         std::io::Read::read_to_string(&mut r, &mut zvysok).unwrap();
         assert_eq!(zvysok, "PAUZA\nPOSUN 30\n");
@@ -888,6 +905,7 @@ mod skusky {
         (vybrane.vybrane, vybrane.sdh) = (true, true);
         p.titulky = vec![titulky("ext_9", Some("Čeština\nSDH")), titulky("zlé id", None), vybrane];
         let mut u = UlohaS3::z_planu(&p, "http://a/b?sig=tajne").unwrap();
+        u.velkost_titulkov = 2;
         u.popis.nazov = Some("Film: 100 % „úspech“".into());
         u.popis.podnazov = Some("S1 E3".into());
         assert_eq!(u.popis.zvuk.len(), 1, "bez indexu prúdu sa zvuk vybrať nedá, nehrateľný sa vynechá");
@@ -907,6 +925,7 @@ mod skusky {
         assert_eq!(precitana.popis.titulky[0].nazov.as_deref(), Some("ČeštinaSDH"), "riadiace znaky preč");
         assert_eq!(precitana.popis.nazov, u.popis.nazov);
         assert_eq!(precitana.popis, u.popis);
+        assert_eq!(precitana.velkost_titulkov, 2);
         assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)
@@ -924,6 +943,16 @@ mod skusky {
         assert!(citaj(&format!("{zaklad}S3_TITULKY jazyk=sk\nS3_KONIEC\n")).is_err());
         let u = citaj(&format!("{zaklad}S3_NAZOV nazov=%C3%A1%2 podnazov=-\nS3_KONIEC\n")).unwrap();
         assert_eq!((u.popis.nazov.as_deref(), u.popis.podnazov), (Some("á%2"), None));
+        // veľkosť titulkov: chýba alebo neznáma → stredná (1)
+        assert_eq!(citaj(&format!("{zaklad}S3_KONIEC\n")).unwrap().velkost_titulkov, 1);
+        assert_eq!(
+            citaj(&format!("{zaklad}S3_VELKOST_TITULKOV 0\nS3_KONIEC\n")).unwrap().velkost_titulkov,
+            0
+        );
+        assert_eq!(
+            citaj(&format!("{zaklad}S3_VELKOST_TITULKOV 7\nS3_KONIEC\n")).unwrap().velkost_titulkov,
+            1
+        );
     }
 
     #[test]
