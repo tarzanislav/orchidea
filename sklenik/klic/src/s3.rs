@@ -65,6 +65,9 @@
 //!   (Filmy · Seriály · Hľadať); strany cez `GET /items` (`PrikazS3::Polozky`), odpoveď späť s tým istým filtrom;
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
+//! - **R442 názov pre OSD** (prosba D #27 7409207781): po `UlohaS3::z_planu` vlákno doplní `popis.nazov`
+//!   a `popis.podnazov` z detailu položky (`GET /items/{id}`) – film: názov a rok; diel: seriál a „S1 E3 · Názov
+//!   dielu“. Bez detailu (chyba siete) sa film pustí aj tak, len bez názvu.
 //! - **R441 nastavenia S3** (C `NastaveniaS3`, c0aaf13): v knižnici tlačidlo **Ponuka** otvorí nastavenia; vlákno
 //!   načíta služby (`GET /me/integrations`) a predvoľby stôp (`GET /me/track-preferences` – do záznamu len **mená
 //!   kľúčov**, tvar je zatiaľ hypotéza A). Zmena adresy → zadanie adresy (nový server = nové párovanie), Odhlásiť →
@@ -997,6 +1000,43 @@ const KLUCE_JAZYKA_ZVUKU: &[&str] = &["audio_language", "preferred_audio_languag
 const KLUCE_JAZYKA_TITULKOV: &[&str] =
     &["subtitle_language", "preferred_subtitle_language", "subtitle_lang", "subtitles", "subtitle"];
 
+/// R442: najviac znakov názvu a podnázvu v úlohe prehrávača.
+const NAJVIAC_ZNAKOV_NAZVU: usize = 120;
+
+/// R442: názov a podnázov pre OSD – film: názov a rok; diel: seriál a „S1 E3 · Názov dielu“ (aj „E3–4“).
+fn nazov_pre_osd(s: &lyra_s3::SuhrnPolozky) -> (Option<String>, Option<String>) {
+    let skrat = |t: &str| -> Option<String> {
+        let t = t.trim();
+        (!t.is_empty()).then(|| t.chars().take(NAJVIAC_ZNAKOV_NAZVU).collect())
+    };
+    let nazov = skrat(&s.nazov);
+    if s.serial_nazov.is_none() && s.cislo_dielu.is_none() {
+        return (nazov, s.rok.map(|r| r.to_string()));
+    }
+    let mut oznacenie = String::new();
+    if let Some(sez) = s.cislo_sezony {
+        oznacenie.push_str(&format!("S{sez}"));
+    }
+    if let Some(d) = s.cislo_dielu {
+        if !oznacenie.is_empty() {
+            oznacenie.push(' ');
+        }
+        oznacenie.push_str(&format!("E{d}"));
+        if let Some(do_) = s.cislo_dielu_do.filter(|&x| x > d) {
+            oznacenie.push_str(&format!("–{do_}"));
+        }
+    }
+    let podnazov = match (oznacenie.is_empty(), &nazov) {
+        (true, n) => n.clone(),
+        (false, Some(n)) => skrat(&format!("{oznacenie} · {n}")),
+        (false, None) => Some(oznacenie),
+    };
+    match s.serial_nazov.as_deref().and_then(skrat) {
+        Some(serial) => (Some(serial), podnazov),
+        None => (podnazov, None),
+    }
+}
+
 /// Jazyk z predvolieb (prvý známy kľúč s textom).
 fn jazyk_z_predvolieb(j: &orchidea_media::json::Json, kluce: &[&str]) -> Option<String> {
     let orchidea_media::json::Json::Objekt(o) = j else { return None };
@@ -1550,7 +1590,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
         };
         match lyra_prud::UlohaS3::z_planu(&plan, &url) {
-            Ok(u) => {
+            Ok(mut u) => {
+                // R442: názov a podnázov pre OSD – z plánu nie sú
+                if let Some(k) = self.klient()
+                    && let Ok(d) = k.polozka(&polozka)
+                {
+                    (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
+                }
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
                     plan.metoda.text(),
@@ -3059,6 +3105,18 @@ mod skusky {
                         "next_cursor":null}"#
                         .to_vec(),
                 ),
+                // R442: detail pre názov v OSD – film1 je film, e2 diel seriálu
+                "/api/v1/items/film1" => (
+                    "application/json",
+                    br#"{"id":"film1","kind":"movie","title":"Film jeden","year":2019}"#.to_vec(),
+                ),
+                "/api/v1/items/e2" => (
+                    "application/json",
+                    r#"{"id":"e2","kind":"episode","title":"Druhý","series_title":"Seriál","season_number":1,
+                        "episode_number":2}"#
+                        .as_bytes()
+                        .to_vec(),
+                ),
                 "/api/v1/playback/plan" if t.contains("\"hls1\"") => (
                     "application/json",
                     br#"{"method":"remux","url":"/api/v1/hls/rel1/master.m3u8?uid=u1&exp=4102444800&sig=def",
@@ -3397,6 +3455,11 @@ mod skusky {
             SpravaS3::Film(u) => {
                 assert_eq!(u.adresa, "http://10.0.0.5:8096/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc");
                 assert!(!u.hls && !format!("{u:?}").contains("sig="));
+                // R442: názov pre OSD z detailu
+                assert_eq!(
+                    (u.popis.nazov.as_deref(), u.popis.podnazov.as_deref()),
+                    (Some("Film jeden"), Some("2019"))
+                );
             }
             x => panic!("{x:?}"),
         }
@@ -3432,7 +3495,8 @@ mod skusky {
         tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("ďalší diel – žiadam plán")));
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct")));
-        assert!(matches!(dalsia(), SpravaS3::Film(u) if !u.hls));
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if !u.hls
+            && u.popis.nazov.as_deref() == Some("Seriál") && u.popis.podnazov.as_deref() == Some("S1 E2 · Druhý")));
         tx.send(PrikazS3::KoniecFilmu).unwrap();
         poradie(&tx);
         // nepodporovaný súbor → dôvod servera do záznamu, chyba
@@ -3586,6 +3650,50 @@ mod skusky {
         let v = r.kluc(Kluc::Domov);
         assert_eq!(v.krok, KrokS3::Zavriet);
         assert!(r.spat.is_empty() && !r.kresli_sa());
+    }
+
+    fn suhrn(nazov: &str) -> lyra_s3::SuhrnPolozky {
+        lyra_s3::SuhrnPolozky {
+            id: "p1".into(),
+            druh: lyra_s3::DruhPolozky::Film,
+            nazov: nazov.into(),
+            povodny_nazov: None,
+            rok: None,
+            popis: None,
+            hodnotenie: None,
+            obrazky: Default::default(),
+            dostupne: true,
+            odznaky: Vec::new(),
+            zamknute: false,
+            serial_id: None,
+            serial_nazov: None,
+            cislo_sezony: None,
+            cislo_dielu: None,
+            cislo_dielu_do: None,
+            pocet_verzii: None,
+            pouzivatel: Default::default(),
+        }
+    }
+
+    #[test]
+    fn nazov_filmu_a_dielu_pre_osd() {
+        let mut s = lyra_s3::SuhrnPolozky { rok: Some(2019), ..suhrn("Film") };
+        assert_eq!(nazov_pre_osd(&s), (Some("Film".into()), Some("2019".into())));
+        s = lyra_s3::SuhrnPolozky {
+            druh: lyra_s3::DruhPolozky::Diel,
+            serial_nazov: Some("Seriál".into()),
+            cislo_sezony: Some(1),
+            cislo_dielu: Some(3),
+            ..suhrn("Pilot")
+        };
+        assert_eq!(nazov_pre_osd(&s), (Some("Seriál".into()), Some("S1 E3 · Pilot".into())));
+        s.cislo_dielu_do = Some(4);
+        assert_eq!(nazov_pre_osd(&s).1.as_deref(), Some("S1 E3–4 · Pilot"));
+        s.serial_nazov = None;
+        s.nazov = " ".into();
+        assert_eq!(nazov_pre_osd(&s), (Some("S1 E3–4".into()), None));
+        s.nazov = "x".repeat(300);
+        assert_eq!(nazov_pre_osd(&s).0.unwrap().chars().count(), NAJVIAC_ZNAKOV_NAZVU);
     }
 
     #[test]
