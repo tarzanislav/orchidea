@@ -19,20 +19,21 @@
 //!   poradie (RFC 7905 2).
 //!
 //! Dohoda o kľúči (RFC 8422 5.10, 5.11): X25519 (RFC 7748) tým istým dočasným kľúčom ako key_share TLS 1.3 –
-//! spojenie použije len jednu verziu, kľúč sa teda použije raz – alebo secp256r1 (P-256): nový tajný kľúč zo 40 B
-//! náhody (FIPS 186-5 A.2.1) až vtedy, keď ju server zvolí v ServerKeyExchange (chladný systém).
+//! spojenie použije len jednu verziu, kľúč sa teda použije raz – alebo secp256r1 (P-256), secp384r1 (P-384): nový
+//! tajný kľúč zo 40 B, resp. 56 B náhody (FIPS 186-5 A.2.1) až vtedy, keď krivku server zvolí v ServerKeyExchange
+//! (chladný systém). Ponuka skupín v supported_groups obmedzuje aj krivku certifikátu ECDSA servera (RFC 8422 5.1).
 
 use std::io::{self, Read, Write};
 
 use orchidea_kryptografia::aes::AesGcm;
-use orchidea_kryptografia::{p256, rovnake};
+use orchidea_kryptografia::rovnake;
 
 use super::{
     CERTIFICATE, CERTIFICATE_REQUEST, Chyba, Citac, FINISHED, Hash, NAJVIAC_OBSAH, NAJVIAC_SPRAVA,
     NEW_SESSION_TICKET, Overovac, PODPISY, Prepis, ROZ_ALPN, ROZ_SERVER_NAME, ROZ_SUPPORTED_VERSIONS,
-    SKUPINA_SECP256R1, SKUPINA_X25519, Sada, Sifra, Smer, Tls, VerejnyKluc, ZAZNAM_CCS, ZAZNAM_DATA,
-    ZAZNAM_UPOZORNENIE, ZAZNAM_VYMENA, citaj_zaznam, rozsirenie, s_dlzkou2, sprava_vymeny, unreachable_aes,
-    upozornenie,
+    SKUPINA_SECP256R1, SKUPINA_SECP384R1, SKUPINA_X25519, Sada, Sifra, Smer, TajnyNist, Tls, VerejnyKluc,
+    ZAZNAM_CCS, ZAZNAM_DATA, ZAZNAM_UPOZORNENIE, ZAZNAM_VYMENA, citaj_zaznam, rozsirenie, s_dlzkou2,
+    sprava_vymeny, unreachable_aes, upozornenie,
 };
 use crate::x509::{OID_EC, OID_RSA};
 
@@ -129,7 +130,8 @@ pub(super) struct Klient<'a> {
     pub relacia: &'a [u8; 32],
     /// tajný kľúč X25519 z key_share
     pub x25519: [u8; 32],
-    /// náhoda z jadra – 40 B na tajný kľúč secp256r1, ak ju server zvolí (prvý ClientHello nesie podiel len X25519)
+    /// náhoda z jadra – 40 B na tajný kľúč secp256r1 alebo 56 B na secp384r1, ak krivku server zvolí (prvý
+    /// ClientHello nesie podiel len X25519)
     pub nahoda: &'a mut dyn FnMut(&mut [u8]),
 }
 
@@ -140,6 +142,8 @@ enum Skupina {
     X25519,
     /// P-256; verejný kľúč 65 B 04 ‖ X ‖ Y – len nekomprimovaný tvar (RFC 8422 5.4.1, 5.1.2)
     Secp256r1,
+    /// P-384; verejný kľúč 97 B 04 ‖ X ‖ Y – len nekomprimovaný tvar (RFC 8422 5.4.1, 5.1.2)
+    Secp384r1,
 }
 
 impl Skupina {
@@ -147,14 +151,15 @@ impl Skupina {
         match kod {
             SKUPINA_X25519 => Some(Skupina::X25519),
             SKUPINA_SECP256R1 => Some(Skupina::Secp256r1),
+            SKUPINA_SECP384R1 => Some(Skupina::Secp384r1),
             _ => None,
         }
     }
 }
 
 /// ECDHE (RFC 8422 5.10, 5.11): verejný kľúč klienta pre ClientKeyExchange a spoločné tajomstvo (premaster
-/// secret = súradnica x pri P-256). Nulový výsledok X25519 (bod malého rádu) aj neplatný bod P-256 (SEC 1 v2
-/// 3.2.2.1) sa odmietne.
+/// secret = súradnica x pri P-256 a P-384). Nulový výsledok X25519 (bod malého rádu) aj neplatný bod P-256 alebo
+/// P-384 (SEC 1 v2 3.2.2.1) sa odmietne.
 fn dohoda(skupina: Skupina, k: &mut Klient<'_>, verejny_servera: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Chyba> {
     match skupina {
         Skupina::X25519 => {
@@ -166,20 +171,12 @@ fn dohoda(skupina: Skupina, k: &mut Klient<'_>, verejny_servera: &[u8]) -> Resul
             let s = spolocne.ok_or(Chyba::Protokol("kľúč X25519 servera je nulový"))?;
             Ok((verejny.to_vec(), s.to_vec()))
         }
-        Skupina::Secp256r1 => {
+        Skupina::Secp256r1 | Skupina::Secp384r1 => {
             k.x25519.fill(0);
-            let mut c = [0u8; 40];
-            (k.nahoda)(&mut c);
-            if c.iter().fold(0u8, |a, &b| a | b) == 0 {
-                return Err(Chyba::Spojenie(io::Error::other("zdroj náhody vrátil samé nuly")));
-            }
-            let mut d = p256::tajny_kluc(&c);
-            c.fill(0);
-            let spolocne = p256::spolocne_tajomstvo(&d, verejny_servera);
-            let verejny = p256::verejny_kluc(&d);
-            d.fill(0);
-            let s = spolocne.ok_or(Chyba::Protokol("kľúč secp256r1 servera nie je bod krivky"))?;
-            Ok((verejny.to_vec(), s.to_vec()))
+            let kod = if skupina == Skupina::Secp256r1 { SKUPINA_SECP256R1 } else { SKUPINA_SECP384R1 };
+            let (d, verejny) = TajnyNist::novy(kod, k.nahoda)?;
+            let s = d.spolocne(verejny_servera).map_err(Chyba::Protokol)?;
+            Ok((verejny, s))
         }
     }
 }
@@ -759,9 +756,10 @@ pub(super) fn citaj<S: Read + Write>(t: &mut Tls<S>, buf: &mut [u8]) -> io::Resu
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::tls::SERVER_HELLO;
+    use crate::tls::{NAHODA_NAJVIAC, SERVER_HELLO};
     use orchidea_kryptografia::hmac::Hmac;
     use orchidea_kryptografia::sha2::{Sha256, z_hex};
+    use orchidea_kryptografia::{p256, p384};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
 
@@ -990,7 +988,7 @@ mod skusky {
         schema: u16,
         /// skupina ECDHE v ServerKeyExchange
         skupina: u16,
-        /// pokazený verejný kľúč servera (bod mimo krivky P-256)
+        /// pokazený verejný kľúč servera (bod mimo krivky P-256 alebo P-384)
         zly_kluc: bool,
     }
 
@@ -1060,12 +1058,15 @@ mod skusky {
         s_dlzkou3(&mut cert, &zoznam);
         let tajny = [0x33u8; 32];
         let tajny_p256 = p256::tajny_kluc(&[0x44; 40]);
+        let tajny_p384 = p384::tajny_kluc(&[0x45; 56]);
         let mut verejny_servera = match n.skupina {
             SKUPINA_SECP256R1 => p256::verejny_kluc(&tajny_p256).to_vec(),
+            SKUPINA_SECP384R1 => p384::verejny_kluc(&tajny_p384).to_vec(),
             _ => sklenik_korene::verejny_kluc(&tajny).to_vec(),
         };
         if n.zly_kluc {
-            verejny_servera[64] ^= 1;
+            let i = verejny_servera.len() - 1;
+            verejny_servera[i] ^= 1;
         }
         let mut parametre = vec![NAMED_CURVE];
         parametre.extend_from_slice(&n.skupina.to_be_bytes());
@@ -1123,8 +1124,11 @@ mod skusky {
         }
         prepis.pridaj(&telo);
         let premaster = match n.skupina {
-            SKUPINA_SECP256R1 => p256::spolocne_tajomstvo(&tajny_p256, &cke[5..]),
-            _ => sklenik_korene::spolocne_tajomstvo(&tajny, &cke[5..].try_into().unwrap()),
+            SKUPINA_SECP256R1 => p256::spolocne_tajomstvo(&tajny_p256, &cke[5..]).map(|s| s.to_vec()),
+            SKUPINA_SECP384R1 => p384::spolocne_tajomstvo(&tajny_p384, &cke[5..]).map(|s| s.to_vec()),
+            _ => {
+                sklenik_korene::spolocne_tajomstvo(&tajny, &cke[5..].try_into().unwrap()).map(|s| s.to_vec())
+            }
         }
         .ok_or("neplatný kľúč klienta")?;
         let sada = sada.ok_or("sada mimo ponuky prešla")?;
@@ -1179,7 +1183,8 @@ mod skusky {
         Ok(prijate)
     }
 
-    /// Klient (tls::nadviaz – tá istá cesta ako HTTPS) proti skúšobnému serveru cez TCP na 127.0.0.1.
+    /// Klient (tls::nadviaz – tá istá cesta ako HTTPS) proti skúšobnému serveru cez TCP na 127.0.0.1. Klient
+    /// nesmie žiadať viac náhody, než HTTPS vopred načíta z jadra (`NAHODA_NAJVIAC`).
     fn spoj(n: Nastavenie) -> (Result<String, Chyba>, Result<String, String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let adresa = l.local_addr().unwrap();
@@ -1191,7 +1196,9 @@ mod skusky {
         let tcp = TcpStream::connect(adresa).unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut x = 0u8;
+        let mut pouzite = 0;
         let mut nahoda = |b: &mut [u8]| {
+            pouzite += b.len();
             for v in b {
                 x = x.wrapping_mul(29).wrapping_add(71);
                 *v = x;
@@ -1205,13 +1212,21 @@ mod skusky {
             t.read_to_string(&mut odpoved)?;
             Ok(format!("{} {odpoved}", t.sada.meno()))
         });
+        // náhoda: 96 B ClientHello, ďalších 40 B (P-256) alebo 56 B (P-384), ak server zvolil krivku NIST
+        let krivka = match n.skupina {
+            SKUPINA_SECP256R1 => 40,
+            SKUPINA_SECP384R1 => 56,
+            _ => 0,
+        };
+        assert!(pouzite == 96 || pouzite == 96 + krivka, "{n:?}: náhoda {pouzite} B");
+        assert!(pouzite <= NAHODA_NAJVIAC, "{n:?}: náhoda {pouzite} B > {NAHODA_NAJVIAC} B");
         (klient, vlakno.join().unwrap())
     }
 
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna ani sokety TCP")]
     fn vymena_vsetky_sady_ems_a_ziadost_o_certifikat() {
-        let (x, p) = (SKUPINA_X25519, SKUPINA_SECP256R1);
+        let (x, p, q) = (SKUPINA_X25519, SKUPINA_SECP256R1, SKUPINA_SECP384R1);
         for (sada, ems, ziada, hello, skupina) in [
             (0xcca9, true, false, false, x),
             (0xcca8, false, false, true, x),
@@ -1222,6 +1237,9 @@ mod skusky {
             (0xcca9, true, false, false, p),
             (0xc02f, false, true, true, p),
             (0xc030, true, false, false, p),
+            (0xcca8, true, false, false, q),
+            (0xc02b, false, true, true, q),
+            (0xc02c, true, false, false, q),
         ] {
             let n = Nastavenie {
                 ems,
@@ -1342,12 +1360,12 @@ mod skusky {
         korene
     }
 
-    /// TLS 1.2 proti openssl s_server: všetky sady, ECDHE s X25519 aj secp256r1 (server len s P-256), RSA-PSS,
-    /// PKCS #1 v1.5 aj ECDSA SHA-384 kľúčom P-256 v ServerKeyExchange, extended master secret zapnutý aj vypnutý
-    /// (konfigurácia openssl), server s TLS 1.3 → TLS 1.3, cudzie meno → odmietnutie. Certifikát ECDSA: v TLS 1.2
-    /// obmedzuje supported_groups aj krivku certifikátu (RFC 8422 5.1, 5.3) – krivku, ktorú ClientHello neponúka
-    /// (secp384r1), server musí odmietnuť (handshake_failure); ponúknutá musí prejsť. Skúška sa riadi skutočným
-    /// ClientHello.
+    /// TLS 1.2 proti openssl s_server: všetky sady, ECDHE s X25519, secp256r1 aj secp384r1 (server len s P-256,
+    /// resp. P-384), RSA-PSS, PKCS #1 v1.5, ECDSA SHA-384 kľúčom P-256 aj ECDSA SHA-256 kľúčom P-384
+    /// v ServerKeyExchange, extended master secret zapnutý aj vypnutý (konfigurácia openssl), server s TLS 1.3 →
+    /// TLS 1.3, cudzie meno → odmietnutie. Certifikát ECDSA: v TLS 1.2 obmedzuje supported_groups aj krivku
+    /// certifikátu (RFC 8422 5.1, 5.3) – krivku, ktorú ClientHello neponúka, server musí odmietnuť
+    /// (handshake_failure); ponúknutá (P-256, P-384) musí prejsť. Skúška sa riadi skutočným ClientHello.
     #[test]
     #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
     fn tls12_proti_openssl_s_server() {
@@ -1397,7 +1415,7 @@ mod skusky {
                 })
                 .expect("s_server neodpovedá");
             tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let mut zasoba = crate::http::nahoda_jadra(96 + 40).unwrap().into_iter();
+            let mut zasoba = crate::http::nahoda_jadra(NAHODA_NAJVIAC).unwrap().into_iter();
             let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
             let v = crate::tls::nadviaz(tcp, meno, &overenie, &mut nahoda).and_then(|mut t| {
                 t.write_all(b"GET / HTTP/1.0\r\n\r\n")?;
@@ -1411,7 +1429,7 @@ mod skusky {
             v
         };
         let mut zle = Vec::new();
-        let (x, p) = ("X25519", "P-256");
+        let (x, p, q) = ("X25519", "P-256", "P-384");
         for (sada, list, nazov, sigalgs, ems, ecdhe) in [
             (Sada::EcdsaChacha20Poly1305, "ec256", "ECDHE-ECDSA-CHACHA20-POLY1305", None, true, x),
             (Sada::RsaChacha20Poly1305, "rsa", "ECDHE-RSA-CHACHA20-POLY1305", None, true, x),
@@ -1421,6 +1439,10 @@ mod skusky {
             (Sada::RsaAes128Gcm, "rsa", "ECDHE-RSA-AES128-GCM-SHA256", Some("RSA+SHA256"), true, p),
             (Sada::EcdsaAes256Gcm, "ec256", "ECDHE-ECDSA-AES256-GCM-SHA384", Some("ECDSA+SHA384"), true, x),
             (Sada::EcdsaAes256Gcm, "ec384", "ECDHE-ECDSA-AES256-GCM-SHA384", None, true, x),
+            (Sada::EcdsaChacha20Poly1305, "ec384", "ECDHE-ECDSA-CHACHA20-POLY1305", None, false, q),
+            (Sada::EcdsaAes128Gcm, "ec384", "ECDHE-ECDSA-AES128-GCM-SHA256", Some("ECDSA+SHA256"), true, q),
+            (Sada::EcdsaAes256Gcm, "ec256", "ECDHE-ECDSA-AES256-GCM-SHA384", None, true, q),
+            (Sada::RsaAes256Gcm, "rsa", "ECDHE-RSA-AES256-GCM-SHA384", None, true, q),
             (Sada::RsaAes256Gcm, "rsa", "ECDHE-RSA-AES256-GCM-SHA384", Some("RSA+SHA384"), false, x),
             (Sada::RsaAes256Gcm, "rsa", "ECDHE-RSA-AES256-GCM-SHA384", Some("RSA-PSS+SHA512"), true, p),
         ] {
@@ -1506,8 +1528,13 @@ mod skusky {
             pripad(Nastavenie { skupina: SKUPINA_SECP256R1, zly_kluc: true, ..Nastavenie::sada(0xc02b) });
         assert!(matches!(&k, Chyba::Protokol(t) if t.contains("secp256r1")), "{k}");
         assert_eq!(s, "upozornenie 47");
-        // skupina, ktorú klient neponúkol (secp384r1) → illegal_parameter
-        let (k, s) = pripad(Nastavenie { skupina: 0x0018, ..Nastavenie::sada(0xc02f) });
+        // kľúč secp384r1 servera mimo krivky → illegal_parameter
+        let (k, s) =
+            pripad(Nastavenie { skupina: SKUPINA_SECP384R1, zly_kluc: true, ..Nastavenie::sada(0xc030) });
+        assert!(matches!(&k, Chyba::Protokol(t) if t.contains("secp384r1")), "{k}");
+        assert_eq!(s, "upozornenie 47");
+        // skupina, ktorú klient neponúkol (secp521r1) → illegal_parameter
+        let (k, s) = pripad(Nastavenie { skupina: 0x0019, ..Nastavenie::sada(0xc02f) });
         assert!(matches!(&k, Chyba::Protokol(t) if t.contains("mimo ponuky")), "{k}");
         assert_eq!(s, "upozornenie 47");
     }

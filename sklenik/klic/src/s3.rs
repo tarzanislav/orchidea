@@ -2093,15 +2093,24 @@ fn rozober_server_hello(hs: &[u8]) -> Option<String> {
         t.push_str(&format!(", skupina 0x{g:04X} ({})", meno_skupiny(g)));
     }
     if hrr {
-        // klient TLS vie X25519 a po HelloRetryRequest aj secp256r1 (RFC 8446 9.1)
-        t.push_str(if skupina == Some(0x0017) {
-            " – HelloRetryRequest: server chce secp256r1, náš klient ju vie; chyba je ďalej (certifikát, podpis)"
-        } else {
-            " – HelloRetryRequest: server chce inú skupinu (náš klient vie X25519 a secp256r1)"
-        });
+        // klient TLS vie X25519 a po HelloRetryRequest aj secp256r1 (RFC 8446 9.1) a secp384r1 (H5)
+        match skupina {
+            Some(g @ (0x0017 | 0x0018)) => t.push_str(&format!(
+                " – HelloRetryRequest: server chce {}, náš klient ju vie; chyba je ďalej (certifikát, podpis)",
+                meno_skupiny(g)
+            )),
+            _ => t.push_str(
+                " – HelloRetryRequest: server chce inú skupinu (náš klient vie X25519, secp256r1 a secp384r1)",
+            ),
+        }
     } else if zvolena == 0x0303 && SONDA_SADY[3..9].contains(&sada) {
-        // H2: klient vie TLS 1.2 so sadami ECDHE + AEAD (skupina X25519 alebo secp256r1 až v ServerKeyExchange)
-        t.push_str(" – server nevie TLS 1.3; TLS 1.2 s touto sadou náš klient vie, chyba je ďalej (skupina, certifikát)");
+        // H2: klient vie TLS 1.2 so sadami ECDHE + AEAD; H5: skupiny v ServerKeyExchange (X25519, secp256r1,
+        // secp384r1) a krivky certifikátu ECDSA (P-256, P-384) sú tie isté, ktoré ponúka sonda (RFC 8422 5.1) –
+        // ostáva certifikát, podpis a povinné renegotiation_info (RFC 5746)
+        t.push_str(
+            " – server nevie TLS 1.3; TLS 1.2 s touto sadou náš klient vie, chyba je ďalej (certifikát, podpis, \
+             renegotiation_info RFC 5746)",
+        );
     } else if zvolena == 0x0303 {
         t.push_str(
             " – server nevie TLS 1.3 a zvolil sadu TLS 1.2, ktorú náš klient nevie (vie len ECDHE s AEAD)",
@@ -3203,7 +3212,29 @@ mod skusky {
             0x1301,
             &[(0x002B, vec![3, 4]), (0x0033, vec![0x00, 0x17])],
         ));
-        assert!(z.contains("HelloRetryRequest") && z.contains("secp256r1"), "{z}");
+        assert!(
+            z.contains("HelloRetryRequest") && z.contains("secp256r1") && z.contains("klient ju vie"),
+            "{z}"
+        );
+        // HelloRetryRequest so skupinou P-384 – klient ju vie (H5)
+        let z = rozober_odpoved_sondy(&server_hello(
+            0x0303,
+            HRR_NAHODNE,
+            0x1302,
+            &[(0x002B, vec![3, 4]), (0x0033, vec![0x00, 0x18])],
+        ));
+        assert!(
+            z.contains("HelloRetryRequest") && z.contains("secp384r1") && z.contains("klient ju vie"),
+            "{z}"
+        );
+        // HelloRetryRequest so skupinou mimo ponuky (secp521r1)
+        let z = rozober_odpoved_sondy(&server_hello(
+            0x0303,
+            HRR_NAHODNE,
+            0x1301,
+            &[(0x002B, vec![3, 4]), (0x0033, vec![0x00, 0x19])],
+        ));
+        assert!(z.contains("inú skupinu") && z.contains("secp384r1"), "{z}");
         // upozornenie protocol_version; nie TLS
         assert!(
             rozober_odpoved_sondy(&[0x15, 3, 3, 0, 2, 2, 70]).contains("upozornenie 70 (protocol_version)")

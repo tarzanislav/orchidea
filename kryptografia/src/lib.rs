@@ -7,6 +7,7 @@
 //! | [`hkdf`] | odvodenie kľúčov (TLS 1.3) | RFC 5869 |
 //! | [`ec`] | overenie podpisu ECDSA na P-256 a P-384 | FIPS 186-5, SP 800-186, SEC 1 |
 //! | [`p256`] | dohoda o kľúči ECDH na P-256 (secp256r1) v konštantnom čase, úplné vzorce | FIPS 186-5 A.2.1, SEC 1, SP 800-56A, RFC 8446 |
+//! | [`p384`] | dohoda o kľúči ECDH na P-384 (secp384r1) v konštantnom čase, úplné vzorce | FIPS 186-5 A.2.1, SEC 1, SP 800-56A, RFC 8446, RFC 8422 |
 //! | [`rsa`] | overenie podpisu RSA (PKCS #1 v1.5, PSS) | RFC 8017 |
 //! | [`velke`] | veľké čísla, Montgomeryho násobenie (RSA, ECDSA – len verejné údaje) | Montgomery 1985 |
 //! | [`aes`] | bloková šifra AES-128/256 a autentizované šifrovanie GCM, v konštantnom čase | FIPS 197, NIST SP 800-38D |
@@ -21,6 +22,7 @@ pub mod ec;
 pub mod hkdf;
 pub mod hmac;
 pub mod p256;
+pub mod p384;
 pub mod rsa;
 pub mod sha2;
 pub mod velke;
