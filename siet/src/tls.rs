@@ -1,12 +1,15 @@
 //! Klient TLS 1.3 – šifrované spojenie s webom (HTTPS), úloha A12.
 //!
 //! Podľa **RFC 8446**: záznamová vrstva (5, ochrana záznamu 5.2, nonce 5.3), výmena (4: ClientHello 4.1.2,
-//! ServerHello 4.1.3, rozšírenia 4.2, EncryptedExtensions 4.3.1, Certificate 4.4.2, CertificateVerify 4.4.3,
-//! Finished 4.4.4, KeyUpdate 4.6.3), odvodenie kľúčov (7.1), kľúče prenosu (7.3), upozornenia (6). Režim
-//! kompatibility so sprostredkovateľmi (D.4): neprázdne legacy_session_id a ChangeCipherSpec pred druhým letom.
+//! ServerHello 4.1.3, HelloRetryRequest 4.1.4, rozšírenia 4.2, cookie 4.2.2, EncryptedExtensions 4.3.1, Certificate
+//! 4.4.2, CertificateVerify 4.4.3, Finished 4.4.4, KeyUpdate 4.6.3), prepis po HelloRetryRequest (4.4.1), odvodenie
+//! kľúčov (7.1), kľúče prenosu (7.3), upozornenia (6). Režim kompatibility so sprostredkovateľmi (D.4): neprázdne
+//! legacy_session_id a jediný ChangeCipherSpec pred druhým letom (po HelloRetryRequest pred druhým ClientHello).
 //!
 //! Šifrovacie sady v poradí ponuky: **TLS_CHACHA20_POLY1305_SHA256** (rýchla aj bez inštrukcií AES – RPi 3, 4),
-//! TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384. Dohoda o kľúči X25519 (RFC 7748, KORENE).
+//! TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384. Dohoda o kľúči X25519 (RFC 7748, KORENE) a secp256r1 (P-256,
+//! povinná podľa 9.1). Prvý ClientHello nesie podiel kľúča len pre X25519; kľúč P-256 sa počíta až vtedy, keď ho
+//! server vyžiada správou HelloRetryRequest (4.1.4) – chladný systém nerobí zbytočnú prácu.
 //!
 //! Overenie certifikátov a podpisu servera robí [`Overovac`] (krok 4 – X.509, ECDSA, RSA). Bez neho sa spojenie
 //! nenadviaže – **neexistuje režim „bez overenia“** mimo skúšok.
@@ -16,6 +19,7 @@ use std::io::{self, Read, Write};
 use orchidea_kryptografia::aes::AesGcm;
 use orchidea_kryptografia::hkdf;
 use orchidea_kryptografia::hmac::Hmac;
+use orchidea_kryptografia::p256;
 use orchidea_kryptografia::sha2::{Sha256, Sha384};
 use orchidea_kryptografia::{Odtlacok, rovnake};
 
@@ -45,10 +49,22 @@ const ROZ_SUPPORTED_GROUPS: u16 = 10;
 const ROZ_SIGNATURE_ALGORITHMS: u16 = 13;
 const ROZ_ALPN: u16 = 16;
 const ROZ_SUPPORTED_VERSIONS: u16 = 43;
+const ROZ_COOKIE: u16 = 44;
 const ROZ_KEY_SHARE: u16 = 51;
 
 const SKUPINA_X25519: u16 = 0x001d;
+const SKUPINA_SECP256R1: u16 = 0x0017;
+/// Ponuka skupín v supported_groups (RFC 8446 4.2.7); podiel kľúča v prvom ClientHello len pre X25519.
+const SKUPINY: [u16; 2] = [SKUPINA_X25519, SKUPINA_SECP256R1];
 const TLS13: u16 = 0x0304;
+/// Syntetická správa message_hash, ktorá v prepise nahradí prvý ClientHello po HelloRetryRequest (RFC 8446 4.4.1).
+const MESSAGE_HASH: u8 = 254;
+
+/// Upozornenia (RFC 8446 6.2), ktoré klient pošle, keď zruší výmenu ešte pred kľúčmi výmeny.
+const UPOZ_UNEXPECTED_MESSAGE: u8 = 10;
+const UPOZ_ILLEGAL_PARAMETER: u8 = 47;
+const UPOZ_DECODE_ERROR: u8 = 50;
+const UPOZ_UNSUPPORTED_EXTENSION: u8 = 110;
 
 /// Náhodná hodnota ServerHello, ktorá znamená HelloRetryRequest (SHA-256 z „HelloRetryRequest“, RFC 8446 4.1.3).
 const HRR: [u8; 32] = [
@@ -405,6 +421,19 @@ impl<'a> Citac<'a> {
 /// ClientHello (RFC 8446 4.1.2) – `nahodne` = 32 B náhody, `relacia` = 32 B legacy_session_id (D.4),
 /// `verejny` = kľúč X25519. SNI len pre meno (nie číselnú adresu – RFC 6066 3).
 pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny: &[u8; 32]) -> Vec<u8> {
+    client_hello_s(meno, nahodne, relacia, SKUPINA_X25519, verejny, None)
+}
+
+/// ClientHello s jedným podielom kľúča (`skupina`, `verejny`) a prípadne s cookie (4.2.2). Druhý ClientHello po
+/// HelloRetryRequest je s prvým zhodný okrem key_share a cookie (4.1.2) – oba vznikajú touto funkciou.
+fn client_hello_s(
+    meno: &str,
+    nahodne: &[u8; 32],
+    relacia: &[u8; 32],
+    skupina: u16,
+    verejny: &[u8],
+    cookie: Option<&[u8]>,
+) -> Vec<u8> {
     let mut t = Vec::with_capacity(256);
     t.extend_from_slice(&0x0303u16.to_be_bytes());
     t.extend_from_slice(nahodne);
@@ -422,7 +451,7 @@ pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny:
         rozsirenie(&mut r, ROZ_SERVER_NAME, &sni);
     }
     let mut skupiny = Vec::new();
-    s_dlzkou2(&mut skupiny, &SKUPINA_X25519.to_be_bytes());
+    s_dlzkou2(&mut skupiny, &SKUPINY.iter().flat_map(|s| s.to_be_bytes()).collect::<Vec<u8>>());
     rozsirenie(&mut r, ROZ_SUPPORTED_GROUPS, &skupiny);
     let mut podpisy = Vec::new();
     s_dlzkou2(&mut podpisy, &PODPISY.iter().flat_map(|p| p.to_be_bytes()).collect::<Vec<u8>>());
@@ -433,7 +462,12 @@ pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny:
     s_dlzkou2(&mut alpn, &protokol);
     rozsirenie(&mut r, ROZ_ALPN, &alpn);
     rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &[2, 0x03, 0x04]);
-    let mut podiel = SKUPINA_X25519.to_be_bytes().to_vec();
+    if let Some(c) = cookie {
+        let mut d = Vec::new();
+        s_dlzkou2(&mut d, c);
+        rozsirenie(&mut r, ROZ_COOKIE, &d);
+    }
+    let mut podiel = skupina.to_be_bytes().to_vec();
     s_dlzkou2(&mut podiel, verejny);
     let mut podiely = Vec::new();
     s_dlzkou2(&mut podiely, &podiel);
@@ -446,17 +480,21 @@ pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny:
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
     pub sada: Sada,
-    pub verejny: [u8; 32],
+    /// skupina podielu kľúča servera (RFC 8446 4.2.8) – tá, pre ktorú klient poslal svoj podiel
+    pub skupina: u16,
+    /// verejný kľúč servera: X25519 32 B, secp256r1 65 B (04 ‖ X ‖ Y, tvar sa overí pri výpočte tajomstva)
+    pub verejny: Vec<u8>,
 }
 
-/// Rozbor ServerHello (RFC 8446 4.1.3) – telo bez hlavičky správy.
-fn precitaj_server_hello(telo: &[u8], relacia: &[u8; 32]) -> Result<ServerHello, Chyba> {
+/// Rozbor ServerHello (RFC 8446 4.1.3) – telo bez hlavičky správy. `skupina` = skupina podielu kľúča, ktorý klient
+/// poslal v (poslednom) ClientHello; server musí odpovedať v tej istej (4.2.8).
+fn precitaj_server_hello(telo: &[u8], relacia: &[u8; 32], skupina: u16) -> Result<ServerHello, Chyba> {
     let mut c = Citac::novy(telo);
     if c.u16()? != 0x0303 {
         return Err(Chyba::Protokol("legacy_version"));
     }
     if c.bajty(32)? == HRR {
-        return Err(Chyba::Nezhoda("X25519 (server žiada inú skupinu – HelloRetryRequest)"));
+        return Err(Chyba::Protokol("HelloRetryRequest na mieste ServerHello"));
     }
     if c.vektor1()? != relacia {
         return Err(Chyba::Protokol("legacy_session_id_echo"));
@@ -473,12 +511,15 @@ fn precitaj_server_hello(telo: &[u8], relacia: &[u8; 32]) -> Result<ServerHello,
         match typ {
             ROZ_SUPPORTED_VERSIONS => verzia = Some(d.u16()?),
             ROZ_KEY_SHARE => {
-                if d.u16()? != SKUPINA_X25519 {
+                if d.u16()? != skupina {
                     return Err(Chyba::Protokol("key_share mimo ponuky"));
                 }
-                let k: [u8; 32] =
-                    d.vektor2()?.try_into().map_err(|_| Chyba::Protokol("dĺžka kľúča X25519"))?;
-                kluc = Some(k);
+                let k = d.vektor2()?;
+                let dlzka = if skupina == SKUPINA_SECP256R1 { 65 } else { 32 };
+                if k.len() != dlzka {
+                    return Err(Chyba::Protokol("dĺžka kľúča v key_share"));
+                }
+                kluc = Some(k.to_vec());
             }
             _ => {}
         }
@@ -486,7 +527,139 @@ fn precitaj_server_hello(telo: &[u8], relacia: &[u8; 32]) -> Result<ServerHello,
     if verzia != Some(TLS13) {
         return Err(Chyba::Nezhoda("TLS 1.3"));
     }
-    Ok(ServerHello { sada, verejny: kluc.ok_or(Chyba::Protokol("chýba key_share"))? })
+    Ok(ServerHello { sada, skupina, verejny: kluc.ok_or(Chyba::Protokol("chýba key_share"))? })
+}
+
+/// Čo klient potrebuje z HelloRetryRequest (RFC 8446 4.1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HelloRetry {
+    sada: Sada,
+    /// skupina, pre ktorú server chce podiel kľúča (key_share so selected_group, 4.2.8)
+    skupina: Option<u16>,
+    /// cookie (4.2.2) – klient ho bez zmeny vráti v druhom ClientHello
+    cookie: Option<Vec<u8>>,
+}
+
+/// Rozbor HelloRetryRequest (RFC 8446 4.1.4) – telo bez hlavičky správy; `poslana` = skupina podielu kľúča
+/// v prvom ClientHello. Chyba nesie kód upozornenia (6.2), s ktorým klient výmenu zruší.
+fn precitaj_hrr(telo: &[u8], relacia: &[u8; 32], poslana: u16) -> Result<HelloRetry, (u8, &'static str)> {
+    let skratene = |_| (UPOZ_DECODE_ERROR, "HelloRetryRequest: zlé dĺžky");
+    let zly = |t| Err((UPOZ_ILLEGAL_PARAMETER, t));
+    let mut c = Citac::novy(telo);
+    // legacy_version, legacy_session_id_echo, cipher_suite, legacy_compression_method ako v ServerHello (4.1.3)
+    if c.u16().map_err(skratene)? != 0x0303 {
+        return zly("HelloRetryRequest: legacy_version");
+    }
+    if c.bajty(32).map_err(skratene)? != HRR {
+        return zly("HelloRetryRequest: náhodná hodnota");
+    }
+    if c.vektor1().map_err(skratene)? != relacia {
+        return zly("HelloRetryRequest: legacy_session_id_echo");
+    }
+    let Some(sada) = Sada::z(c.u16().map_err(skratene)?) else {
+        return zly("HelloRetryRequest: sada mimo ponuky");
+    };
+    if c.u8().map_err(skratene)? != 0 {
+        return zly("HelloRetryRequest: kompresia");
+    }
+    let mut r = Citac::novy(c.vektor2().map_err(skratene)?);
+    if !c.koniec() {
+        return Err((UPOZ_DECODE_ERROR, "HelloRetryRequest: údaje za rozšíreniami"));
+    }
+    let (mut verzia, mut skupina, mut cookie) = (None, None, None);
+    let mut videne = Vec::new();
+    while !r.koniec() {
+        let typ = r.u16().map_err(skratene)?;
+        let mut d = Citac::novy(r.vektor2().map_err(skratene)?);
+        // každé rozšírenie najviac raz (4.2)
+        if videne.contains(&typ) {
+            return zly("HelloRetryRequest: rozšírenie dvakrát");
+        }
+        videne.push(typ);
+        // v HelloRetryRequest smú byť len supported_versions, cookie a key_share (4.1.4)
+        match typ {
+            ROZ_SUPPORTED_VERSIONS => verzia = Some(d.u16().map_err(skratene)?),
+            ROZ_KEY_SHARE => {
+                let g = d.u16().map_err(skratene)?;
+                // skupina musí byť v supported_groups a nesmie byť tá, ktorej podiel už server má (4.2.8)
+                if !SKUPINY.contains(&g) {
+                    return zly("HelloRetryRequest: skupina mimo ponuky");
+                }
+                if g == poslana {
+                    return zly("HelloRetryRequest: skupina, ktorej kľúč už server má");
+                }
+                skupina = Some(g);
+            }
+            ROZ_COOKIE => {
+                let k = d.vektor2().map_err(skratene)?;
+                if k.is_empty() {
+                    return Err((UPOZ_DECODE_ERROR, "HelloRetryRequest: prázdne cookie"));
+                }
+                cookie = Some(k.to_vec());
+            }
+            _ => return Err((UPOZ_UNSUPPORTED_EXTENSION, "HelloRetryRequest: neočakávané rozšírenie")),
+        }
+        if !d.koniec() {
+            return Err((UPOZ_DECODE_ERROR, "HelloRetryRequest: dĺžka rozšírenia"));
+        }
+    }
+    if verzia != Some(TLS13) {
+        return zly("HelloRetryRequest: supported_versions nie je TLS 1.3");
+    }
+    // HelloRetryRequest, ktorý by ClientHello nezmenil, je chyba (4.1.4)
+    if skupina.is_none() && cookie.is_none() {
+        return zly("HelloRetryRequest bez zmeny ClientHello");
+    }
+    Ok(HelloRetry { sada, skupina, cookie })
+}
+
+/// Zruší výmenu pred kľúčmi výmeny: pošle nešifrované fatálne upozornenie `kod` (RFC 8446 6, 6.2) a vráti chybu.
+/// Chyba zápisu sa ignoruje – výmena sa ruší tak či tak.
+fn zrus<S: Write>(prud: &mut S, kod: u8, popis: &'static str) -> Chyba {
+    let _ = prud.write_all(&[ZAZNAM_UPOZORNENIE, 3, 3, 0, 2, 2, kod]).and_then(|_| prud.flush());
+    Chyba::Protokol(popis)
+}
+
+/// Nešifrovaný záznam výmeny so správou `sprava`; `verzia` záznamu je 0x0301 len pre prvý ClientHello (5.1).
+fn zaznam_vymeny(sprava: &[u8], verzia: u16) -> Vec<u8> {
+    let mut z =
+        vec![ZAZNAM_VYMENA, (verzia >> 8) as u8, verzia as u8, (sprava.len() >> 8) as u8, sprava.len() as u8];
+    z.extend_from_slice(sprava);
+    z
+}
+
+/// Prečíta nešifrovanú správu ServerHello alebo HelloRetryRequest (obe majú typ 2) celú, so zahodením
+/// ChangeCipherSpec z režimu kompatibility (D.4). Za správou nesmú v tom istom zázname nasledovať ďalšie údaje.
+fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<Vec<u8>, Chyba> {
+    let mut buf = Vec::new();
+    let sprava = loop {
+        let (typ, _, telo) = citaj_zaznam(prud)?;
+        match typ {
+            ZAZNAM_VYMENA => buf.extend_from_slice(&telo),
+            ZAZNAM_UPOZORNENIE => return Err(upozornenie(&telo)),
+            ZAZNAM_CCS => continue,
+            _ => return Err(Chyba::Protokol("očakávaný ServerHello")),
+        }
+        if buf.len() >= 4 {
+            let n = ((buf[1] as usize) << 16) | ((buf[2] as usize) << 8) | buf[3] as usize;
+            if buf[0] != SERVER_HELLO {
+                return Err(Chyba::Protokol("očakávaný ServerHello"));
+            }
+            if buf.len() >= 4 + n {
+                let s: Vec<u8> = buf.drain(..4 + n).collect();
+                break s;
+            }
+        }
+    };
+    if !buf.is_empty() {
+        return Err(Chyba::Protokol("nešifrované údaje po ServerHello"));
+    }
+    Ok(sprava)
+}
+
+/// Je správa typu ServerHello v skutočnosti HelloRetryRequest? (náhodná hodnota HRR, RFC 8446 4.1.3)
+fn je_hrr(sprava: &[u8]) -> bool {
+    sprava.get(6..38) == Some(&HRR[..])
 }
 
 /// Tajomstvá výmeny (RFC 8446 7.1) po ServerHello.
@@ -555,7 +728,8 @@ fn upozornenie(obsah: &[u8]) -> Chyba {
 }
 
 /// Nadviaže spojenie TLS 1.3 so serverom `meno` cez hotový prúd (TCP). `nahoda` naplní bajty náhodou z jadra –
-/// spolu 96 B (tajný kľúč X25519, náhodná hodnota ClientHello, legacy_session_id).
+/// spolu 96 B (tajný kľúč X25519, náhodná hodnota ClientHello, legacy_session_id); ak server pošle
+/// HelloRetryRequest so skupinou secp256r1, ešte 40 B na tajný kľúč P-256 (FIPS 186-5 A.2.1).
 pub fn nadviaz<S: Read + Write>(
     mut prud: S,
     meno: &str,
@@ -570,42 +744,79 @@ pub fn nadviaz<S: Read + Write>(
     let mut relacia = [0u8; 32];
     nahoda(&mut relacia);
     let ch = client_hello(meno, &nahodne, &relacia, &verejny);
-    let mut z = vec![ZAZNAM_VYMENA, 3, 1, (ch.len() >> 8) as u8, ch.len() as u8];
-    z.extend_from_slice(&ch);
-    prud.write_all(&z)?;
+    prud.write_all(&zaznam_vymeny(&ch, 0x0301))?;
     prud.flush()?;
 
-    // ServerHello (nešifrovaný) – môže prísť aj CCS z režimu kompatibility
-    let mut buf = Vec::new();
-    let sh_sprava = loop {
-        let (typ, _, telo) = citaj_zaznam(&mut prud)?;
-        match typ {
-            ZAZNAM_VYMENA => buf.extend_from_slice(&telo),
-            ZAZNAM_UPOZORNENIE => return Err(upozornenie(&telo)),
-            ZAZNAM_CCS => continue,
-            _ => return Err(Chyba::Protokol("očakávaný ServerHello")),
-        }
-        if buf.len() >= 4 {
-            let n = ((buf[1] as usize) << 16) | ((buf[2] as usize) << 8) | buf[3] as usize;
-            if buf[0] != SERVER_HELLO {
-                return Err(Chyba::Protokol("očakávaný ServerHello"));
+    // ServerHello (nešifrovaný) alebo HelloRetryRequest – môže prísť aj CCS z režimu kompatibility
+    let mut sh_sprava = citaj_server_hello_spravu(&mut prud)?;
+    // správy výmeny pred ServerHello v prepise: ClientHello, po HelloRetryRequest message_hash ‖ HRR ‖ ClientHello2
+    let mut pred_sh = ch;
+    let mut skupina = SKUPINA_X25519;
+    let mut tajny_p256: Option<[u8; 32]> = None;
+    let mut sada_hrr = None;
+    if je_hrr(&sh_sprava) {
+        let hrr = precitaj_hrr(&sh_sprava[4..], &relacia, skupina).map_err(|(k, c)| zrus(&mut prud, k, c))?;
+        let mut verejny_ch2 = verejny.to_vec();
+        if hrr.skupina == Some(SKUPINA_SECP256R1) {
+            let mut c = [0u8; 40];
+            nahoda(&mut c);
+            if c.iter().fold(0u8, |a, &b| a | b) == 0 {
+                return Err(Chyba::Spojenie(io::Error::other("zdroj náhody vrátil samé nuly")));
             }
-            if buf.len() >= 4 + n {
-                let s: Vec<u8> = buf.drain(..4 + n).collect();
-                break s;
-            }
+            let d = p256::tajny_kluc(&c);
+            c.fill(0);
+            verejny_ch2 = p256::verejny_kluc(&d).to_vec();
+            tajny_p256 = Some(d);
+            skupina = SKUPINA_SECP256R1;
         }
-    };
-    if !buf.is_empty() {
-        return Err(Chyba::Protokol("nešifrované údaje po ServerHello"));
+        // prepis (4.4.1): ClientHello1 nahradí message_hash ‖ 00 00 Hash.length ‖ Hash(ClientHello1)
+        let h = hrr.sada.hash();
+        let mut p = vec![MESSAGE_HASH, 0, 0, h.dlzka() as u8];
+        p.extend_from_slice(&h.z(&pred_sh));
+        p.extend_from_slice(&sh_sprava);
+        let ch2 = client_hello_s(meno, &nahodne, &relacia, skupina, &verejny_ch2, hrr.cookie.as_deref());
+        // režim kompatibility (D.4): jediný CCS hneď pred druhým ClientHello, potom už nie
+        let mut z = vec![ZAZNAM_CCS, 3, 3, 0, 1, 1];
+        z.extend_from_slice(&zaznam_vymeny(&ch2, 0x0303));
+        prud.write_all(&z)?;
+        prud.flush()?;
+        p.extend_from_slice(&ch2);
+        pred_sh = p;
+        sada_hrr = Some(hrr.sada);
+        sh_sprava = citaj_server_hello_spravu(&mut prud)?;
+        if je_hrr(&sh_sprava) {
+            return Err(zrus(&mut prud, UPOZ_UNEXPECTED_MESSAGE, "druhý HelloRetryRequest"));
+        }
     }
-    let sh = precitaj_server_hello(&sh_sprava[4..], &relacia)?;
+    let sh = precitaj_server_hello(&sh_sprava[4..], &relacia, skupina)?;
+    // po HelloRetryRequest musí ServerHello zvoliť tú istú sadu (4.1.4)
+    if sada_hrr.is_some_and(|s| s != sh.sada) {
+        return Err(zrus(
+            &mut prud,
+            UPOZ_ILLEGAL_PARAMETER,
+            "sada v ServerHello iná ako v HelloRetryRequest",
+        ));
+    }
     let hash = sh.sada.hash();
     let mut prepis = Prepis::novy(hash);
-    prepis.pridaj(&ch);
+    prepis.pridaj(&pred_sh);
     prepis.pridaj(&sh_sprava);
-    let spolocne = sklenik_korene::spolocne_tajomstvo(&tajny, &sh.verejny)
-        .ok_or(Chyba::Protokol("kľúč X25519 servera je nulový"))?;
+    let spolocne = match tajny_p256.take() {
+        Some(mut d) => {
+            let s = p256::spolocne_tajomstvo(&d, &sh.verejny);
+            d.fill(0);
+            // neplatný bod servera (SEC 1 3.2.2.1, RFC 8446 4.2.8.2) → illegal_parameter
+            s.ok_or_else(|| {
+                zrus(&mut prud, UPOZ_ILLEGAL_PARAMETER, "kľúč secp256r1 servera nie je bod krivky")
+            })?
+        }
+        None => {
+            let k: [u8; 32] =
+                sh.verejny.as_slice().try_into().map_err(|_| Chyba::Protokol("dĺžka kľúča X25519"))?;
+            sklenik_korene::spolocne_tajomstvo(&tajny, &k)
+                .ok_or(Chyba::Protokol("kľúč X25519 servera je nulový"))?
+        }
+    };
     tajny.fill(0);
     let rozvrh = Rozvrh::novy(hash, &spolocne);
     let po_sh = prepis.odtlacok();
@@ -720,8 +931,9 @@ pub fn nadviaz<S: Read + Write>(
     let c_ap = hash.odvod(&hlavne, "c ap traffic", &po_fin);
     let s_ap = hash.odvod(&hlavne, "s ap traffic", &po_fin);
 
-    // druhý let klienta: CCS (D.4), [prázdny Certificate], Finished – kľúčmi výmeny
-    let mut let2 = vec![ZAZNAM_CCS, 3, 3, 0, 1, 1];
+    // druhý let klienta: CCS (D.4 – len ak nešiel pred druhým ClientHello), [prázdny Certificate], Finished –
+    // kľúčmi výmeny
+    let mut let2 = if sada_hrr.is_some() { Vec::new() } else { vec![ZAZNAM_CCS, 3, 3, 0, 1, 1] };
     if let Some(kontext) = ziada_certifikat {
         let mut t = Vec::new();
         t.push(kontext.len() as u8);
@@ -880,9 +1092,10 @@ mod testy {
         let mut telo = sh[4..].to_vec();
         assert_eq!(telo[34], 0, "prázdne session id");
         telo.splice(34..35, std::iter::once(32u8).chain(relacia));
-        let s = precitaj_server_hello(&telo, &relacia).unwrap();
-        assert_eq!(s.sada, Sada::Aes128Gcm);
-        let spolocne = sklenik_korene::spolocne_tajomstvo(&tajny, &s.verejny).unwrap();
+        let s = precitaj_server_hello(&telo, &relacia, SKUPINA_X25519).unwrap();
+        assert_eq!((s.sada, s.skupina), (Sada::Aes128Gcm, SKUPINA_X25519));
+        let spolocne =
+            sklenik_korene::spolocne_tajomstvo(&tajny, &s.verejny.as_slice().try_into().unwrap()).unwrap();
         let r = Rozvrh::novy(Hash::S256, &spolocne);
         assert_eq!(
             r.vymena,
@@ -933,6 +1146,9 @@ mod testy {
             if t == ROZ_KEY_SHARE {
                 assert_eq!(&d[2..6], &[0x00, 0x1d, 0x00, 0x20]);
                 assert_eq!(&d[6..], &[3; 32]);
+            }
+            if t == ROZ_SUPPORTED_GROUPS {
+                assert_eq!(d, &[0, 4, 0x00, 0x1d, 0x00, 0x17], "X25519, potom secp256r1");
             }
             typy.push(t);
         }
@@ -1163,22 +1379,681 @@ mod testy {
             s_dlzkou2(&mut t, &r);
             t
         };
-        assert!(precitaj_server_hello(&zostav(&[1; 32], 0x1303, Some(TLS13)), &relacia).is_ok());
+        let x = SKUPINA_X25519;
+        assert!(precitaj_server_hello(&zostav(&[1; 32], 0x1303, Some(TLS13)), &relacia, x).is_ok());
+        // HelloRetryRequest sa rozoberá osobitne (precitaj_hrr) – ako ServerHello je chybou
         assert!(matches!(
-            precitaj_server_hello(&zostav(&HRR, 0x1303, Some(TLS13)), &relacia),
-            Err(Chyba::Nezhoda(_))
+            precitaj_server_hello(&zostav(&HRR, 0x1303, Some(TLS13)), &relacia, x),
+            Err(Chyba::Protokol(_))
         ));
+        // podiel kľúča inej skupiny, než pre ktorú klient poslal svoj (4.2.8)
         assert!(matches!(
-            precitaj_server_hello(&zostav(&[1; 32], 0x1303, None), &relacia),
-            Err(Chyba::Nezhoda(_))
-        ));
-        assert!(matches!(
-            precitaj_server_hello(&zostav(&[1; 32], 0xc02f, Some(TLS13)), &relacia),
+            precitaj_server_hello(&zostav(&[1; 32], 0x1303, Some(TLS13)), &relacia, SKUPINA_SECP256R1),
             Err(Chyba::Protokol(_))
         ));
         assert!(matches!(
-            precitaj_server_hello(&zostav(&[1; 32], 0x1303, Some(TLS13)), &[6; 32]),
+            precitaj_server_hello(&zostav(&[1; 32], 0x1303, None), &relacia, x),
+            Err(Chyba::Nezhoda(_))
+        ));
+        assert!(matches!(
+            precitaj_server_hello(&zostav(&[1; 32], 0xc02f, Some(TLS13)), &relacia, x),
             Err(Chyba::Protokol(_))
         ));
+        assert!(matches!(
+            precitaj_server_hello(&zostav(&[1; 32], 0x1303, Some(TLS13)), &[6; 32], x),
+            Err(Chyba::Protokol(_))
+        ));
+    }
+
+    // ---- HelloRetryRequest a secp256r1 (RFC 8446 4.1.4, 4.2.8, 4.4.1, D.4) ----
+
+    /// Telo HelloRetryRequest s danými rozšíreniami (RFC 8446 4.1.3, 4.1.4).
+    fn hrr_telo(relacia: &[u8], sada: u16, rozsirenia: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut t = 0x0303u16.to_be_bytes().to_vec();
+        t.extend_from_slice(&HRR);
+        t.push(relacia.len() as u8);
+        t.extend_from_slice(relacia);
+        t.extend_from_slice(&sada.to_be_bytes());
+        t.push(0);
+        let mut r = Vec::new();
+        for (typ, d) in rozsirenia {
+            rozsirenie(&mut r, *typ, d);
+        }
+        s_dlzkou2(&mut t, &r);
+        t
+    }
+
+    /// Správa HelloRetryRequest: supported_versions, [key_share so skupinou], [cookie].
+    fn hrr_sprava(relacia: &[u8], sada: u16, skupina: Option<u16>, cookie: Option<&[u8]>) -> Vec<u8> {
+        let mut r = vec![(ROZ_SUPPORTED_VERSIONS, TLS13.to_be_bytes().to_vec())];
+        if let Some(g) = skupina {
+            r.push((ROZ_KEY_SHARE, g.to_be_bytes().to_vec()));
+        }
+        if let Some(c) = cookie {
+            let mut d = Vec::new();
+            s_dlzkou2(&mut d, c);
+            r.push((ROZ_COOKIE, d));
+        }
+        sprava_vymeny(SERVER_HELLO, &hrr_telo(relacia, sada, &r))
+    }
+
+    #[test]
+    fn hrr_rozbor() {
+        let rel = [5u8; 32];
+        let sv = (ROZ_SUPPORTED_VERSIONS, vec![3, 4]);
+        let ks = |g: u16| (ROZ_KEY_SHARE, g.to_be_bytes().to_vec());
+        let ck = (ROZ_COOKIE, vec![0, 3, 1, 2, 3]);
+        let x = SKUPINA_X25519;
+        let hrr = |sada: u16, r: &[(u16, Vec<u8>)]| precitaj_hrr(&hrr_telo(&rel, sada, r), &rel, x);
+        assert_eq!(
+            hrr(0x1302, &[sv.clone(), ks(SKUPINA_SECP256R1), ck.clone()]),
+            Ok(HelloRetry {
+                sada: Sada::Aes256Gcm,
+                skupina: Some(SKUPINA_SECP256R1),
+                cookie: Some(vec![1, 2, 3])
+            })
+        );
+        assert_eq!(
+            hrr(0x1303, &[sv.clone(), ck.clone()]),
+            Ok(HelloRetry { sada: Sada::Chacha20Poly1305, skupina: None, cookie: Some(vec![1, 2, 3]) }),
+            "len cookie – podiel X25519 ostáva"
+        );
+        let kod = |v: Result<HelloRetry, (u8, &str)>| v.map(|_| ()).map_err(|(k, _)| k);
+        let ip = Err(UPOZ_ILLEGAL_PARAMETER);
+        assert_eq!(kod(hrr(0x1301, &[sv.clone(), ks(0x0018)])), ip, "secp384r1 nie je v ponuke");
+        assert_eq!(kod(hrr(0x1301, &[sv.clone(), ks(x)])), ip, "X25519 už server má");
+        assert_eq!(kod(hrr(0x1301, std::slice::from_ref(&sv))), ip, "HRR bez zmeny ClientHello");
+        assert_eq!(kod(hrr(0x1301, &[ks(SKUPINA_SECP256R1)])), ip, "bez supported_versions");
+        assert_eq!(kod(hrr(0x1301, &[(ROZ_SUPPORTED_VERSIONS, vec![3, 3]), ks(0x17)])), ip, "TLS 1.2");
+        assert_eq!(kod(hrr(0xc02f, &[sv.clone(), ks(0x17)])), ip, "sada mimo ponuky");
+        assert_eq!(kod(hrr(0x1301, &[sv.clone(), ks(0x17), ks(0x17)])), ip, "rozšírenie dvakrát");
+        assert_eq!(
+            kod(hrr(0x1301, &[sv.clone(), ks(0x17), (ROZ_ALPN, vec![])])),
+            Err(UPOZ_UNSUPPORTED_EXTENSION),
+            "ALPN v HRR"
+        );
+        assert_eq!(
+            kod(hrr(0x1301, &[sv.clone(), (ROZ_COOKIE, vec![0, 0])])),
+            Err(UPOZ_DECODE_ERROR),
+            "prázdne cookie"
+        );
+        assert_eq!(
+            kod(hrr(0x1301, &[sv.clone(), (ROZ_KEY_SHARE, vec![0])])),
+            Err(UPOZ_DECODE_ERROR),
+            "skrátené"
+        );
+        let mut dlhy = ks(0x17);
+        dlhy.1.push(0);
+        assert_eq!(kod(hrr(0x1301, &[sv.clone(), dlhy])), Err(UPOZ_DECODE_ERROR), "key_share dlhší");
+        // iná relácia
+        let t = hrr_telo(&[6; 32], 0x1301, &[sv.clone(), ks(0x17)]);
+        assert_eq!(kod(precitaj_hrr(&t, &rel, x)), ip);
+        // skrátené telo
+        let t = hrr_telo(&rel, 0x1301, &[sv, ks(0x17)]);
+        assert_eq!(kod(precitaj_hrr(&t[..t.len() - 1], &rel, x)), Err(UPOZ_DECODE_ERROR));
+    }
+
+    /// Druhý ClientHello: rovnaký ako prvý okrem key_share (P-256, 65 B) a pridaného cookie.
+    #[test]
+    fn client_hello_po_hrr() {
+        let ch1 = client_hello("example.com", &[1; 32], &[2; 32], &[3; 32]);
+        let q = p256::verejny_kluc(&p256::tajny_kluc(&[9; 40]));
+        let ch2 = client_hello_s("example.com", &[1; 32], &[2; 32], SKUPINA_SECP256R1, &q, Some(b"cookie"));
+        let (a, b) = (rozober_ch(&ch1), rozober_ch(&ch2));
+        assert_eq!(a.hlava, b.hlava);
+        let typy: Vec<u16> = b.rozsirenia.iter().map(|(t, _)| *t).collect();
+        assert_eq!(typy, [0, 10, 13, 16, 43, 44, 51]);
+        assert_eq!(b.rozsirenia[5].1, [0, 6, b'c', b'o', b'o', b'k', b'i', b'e']);
+        assert_eq!(podiel(&b.rozsirenia), (SKUPINA_SECP256R1, q.to_vec()));
+        assert_eq!(&b.rozsirenia[6].1[..6], &[0, 69, 0x00, 0x17, 0, 65]);
+        for i in [0, 1, 2, 3, 4] {
+            assert_eq!(a.rozsirenia[i], b.rozsirenia[i]);
+        }
+    }
+
+    // ---- skúšobný server TLS 1.3 v pamäti: bez vlákien a siete (beží aj vo WebAssembly) ----
+
+    /// Rozobratý ClientHello: hlava (verzia, náhoda, relácia, sady, kompresia), relácia a rozšírenia v poradí.
+    struct RozobratyCh {
+        hlava: Vec<u8>,
+        relacia: Vec<u8>,
+        rozsirenia: Vec<(u16, Vec<u8>)>,
+    }
+
+    fn rozober_ch(sprava: &[u8]) -> RozobratyCh {
+        assert_eq!(sprava[0], CLIENT_HELLO);
+        let mut c = Citac::novy(&sprava[4..]);
+        c.u16().unwrap();
+        c.bajty(32).unwrap();
+        let relacia = c.vektor1().unwrap().to_vec();
+        c.vektor2().unwrap();
+        c.vektor1().unwrap();
+        let hlava = sprava[4..4 + c.i].to_vec();
+        let mut r = Citac::novy(c.vektor2().unwrap());
+        assert!(c.koniec());
+        let mut rozsirenia = Vec::new();
+        while !r.koniec() {
+            let t = r.u16().unwrap();
+            rozsirenia.push((t, r.vektor2().unwrap().to_vec()));
+        }
+        RozobratyCh { hlava, relacia, rozsirenia }
+    }
+
+    /// Jediný podiel kľúča z key_share ClientHello: (skupina, kľúč).
+    fn podiel(rozsirenia: &[(u16, Vec<u8>)]) -> (u16, Vec<u8>) {
+        let d = &rozsirenia.iter().find(|(t, _)| *t == ROZ_KEY_SHARE).unwrap().1;
+        let mut c = Citac::novy(d);
+        let mut zoznam = Citac::novy(c.vektor2().unwrap());
+        let g = zoznam.u16().unwrap();
+        let k = zoznam.vektor2().unwrap().to_vec();
+        assert!(c.koniec() && zoznam.koniec(), "jediný podiel kľúča");
+        (g, k)
+    }
+
+    /// Overovač len pre skúšky: certifikát neoveruje; „podpis“ CertificateVerify je odtlačok prepisu, ako ho
+    /// vypočítal server – porovná sa tak prepis klienta so serverom (aj message_hash po HelloRetryRequest).
+    struct SkusobnyOverovac;
+
+    impl Overovac for SkusobnyOverovac {
+        fn over_retaz(&self, retaz: &[Vec<u8>], meno: &str) -> Result<VerejnyKluc, String> {
+            assert_eq!((retaz, meno), (&[b"skusobny certifikat".to_vec()][..], "skuska.orchidea"));
+            Ok(VerejnyKluc { algoritmus: Vec::new(), parametre: Vec::new(), kluc: Vec::new() })
+        }
+        fn over_podpis(
+            &self,
+            _: &VerejnyKluc,
+            schema: u16,
+            sprava: &[u8],
+            podpis: &[u8],
+        ) -> Result<(), String> {
+            let mut ocak = vec![0x20u8; 64];
+            ocak.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
+            ocak.extend_from_slice(podpis);
+            if schema == 0x0403 && sprava == ocak {
+                Ok(())
+            } else {
+                Err("prepis klienta nesedí so serverom".into())
+            }
+        }
+    }
+
+    /// Správanie skúšobného servera.
+    #[derive(Clone, Default)]
+    struct Scenar {
+        /// HelloRetryRequest na prvý ClientHello: sada, skupina (key_share), cookie
+        hrr: Option<(u16, Option<u16>, Option<Vec<u8>>)>,
+        /// na druhý ClientHello ešte jeden HelloRetryRequest
+        druhy_hrr: bool,
+        /// sada v ServerHello (inak sada z HelloRetryRequest, bez neho TLS_AES_128_GCM_SHA256)
+        sada_sh: Option<u16>,
+        /// za ServerHello nešifrovaný HelloRetryRequest
+        hrr_po_sh: bool,
+        /// pokazený verejný kľúč servera (bod mimo krivky)
+        zly_kluc: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Stav {
+        ClientHello1,
+        ClientHello2,
+        Finished,
+        Data,
+        Koniec,
+    }
+
+    /// Server TLS 1.3 len pre skúšky: klient zapisuje do `od_klienta`; keď chce čítať, server spracuje celé záznamy
+    /// a pripraví odpoveď. Kontroluje tvar druhého ClientHello, miesto CCS a Finished klienta.
+    struct SkusobnyServer {
+        scenar: Scenar,
+        od_klienta: Vec<u8>,
+        ku_klientovi: Vec<u8>,
+        precitane: usize,
+        /// typy záznamov od klienta v poradí (miesto CCS)
+        zaznamy: Vec<u8>,
+        /// upozornenie, ktorým klient výmenu zrušil
+        upozornenie: Option<u8>,
+        stav: Stav,
+        ch1: Vec<u8>,
+        /// správy výmeny v prepise (bajty)
+        prepis: Vec<u8>,
+        hash: Hash,
+        c_hs: Vec<u8>,
+        citanie: Option<Smer>,
+        zapis: Option<Smer>,
+        aplikacne: Option<(Smer, Smer)>,
+    }
+
+    impl SkusobnyServer {
+        fn novy(scenar: Scenar) -> SkusobnyServer {
+            SkusobnyServer {
+                scenar,
+                od_klienta: Vec::new(),
+                ku_klientovi: Vec::new(),
+                precitane: 0,
+                zaznamy: Vec::new(),
+                upozornenie: None,
+                stav: Stav::ClientHello1,
+                ch1: Vec::new(),
+                prepis: Vec::new(),
+                hash: Hash::S256,
+                c_hs: Vec::new(),
+                citanie: None,
+                zapis: None,
+                aplikacne: None,
+            }
+        }
+
+        fn posli(&mut self, typ: u8, obsah: &[u8]) {
+            self.ku_klientovi.extend_from_slice(&[typ, 3, 3, (obsah.len() >> 8) as u8, obsah.len() as u8]);
+            self.ku_klientovi.extend_from_slice(obsah);
+        }
+
+        /// Spracuje všetky celé záznamy od klienta.
+        fn spracuj(&mut self) {
+            while self.od_klienta.len() >= 5 {
+                let n = u16::from_be_bytes([self.od_klienta[3], self.od_klienta[4]]) as usize;
+                if self.od_klienta.len() < 5 + n {
+                    break;
+                }
+                let z: Vec<u8> = self.od_klienta.drain(..5 + n).collect();
+                let (typ, h, telo) = (z[0], <[u8; 5]>::try_from(&z[..5]).unwrap(), &z[5..]);
+                self.zaznamy.push(typ);
+                match (typ, self.stav) {
+                    (ZAZNAM_UPOZORNENIE, _) => {
+                        assert_eq!(telo[0], 2, "fatálne upozornenie");
+                        self.upozornenie = Some(telo[1]);
+                        self.stav = Stav::Koniec;
+                    }
+                    (ZAZNAM_CCS, _) => assert_eq!(telo, [1]),
+                    (ZAZNAM_VYMENA, Stav::ClientHello1) => self.client_hello1(telo),
+                    (ZAZNAM_VYMENA, Stav::ClientHello2) => self.client_hello2(telo),
+                    (ZAZNAM_DATA, Stav::Finished | Stav::Data) => self.sifrovany(&h, telo),
+                    (t, s) => panic!("server: záznam typu {t} v stave {s:?}"),
+                }
+            }
+        }
+
+        fn client_hello1(&mut self, sprava: &[u8]) {
+            let ch = rozober_ch(sprava);
+            let skupiny = &ch.rozsirenia.iter().find(|(t, _)| *t == ROZ_SUPPORTED_GROUPS).unwrap().1;
+            assert_eq!(skupiny, &[0, 4, 0x00, 0x1d, 0x00, 0x17], "ponuka X25519 a secp256r1");
+            let (g, k) = podiel(&ch.rozsirenia);
+            assert_eq!((g, k.len()), (SKUPINA_X25519, 32), "prvý ClientHello: podiel len X25519");
+            self.ch1 = sprava.to_vec();
+            match self.scenar.hrr.clone() {
+                Some((sada, skupina, cookie)) => {
+                    let h = Sada::z(sada).map_or(Hash::S256, Sada::hash);
+                    let hrr = hrr_sprava(&ch.relacia, sada, skupina, cookie.as_deref());
+                    // prepis podľa 4.4.1: message_hash ‖ 00 00 Hash.length ‖ Hash(ClientHello1), HRR
+                    self.prepis = vec![MESSAGE_HASH, 0, 0, h.dlzka() as u8];
+                    self.prepis.extend(h.z(sprava));
+                    self.prepis.extend(&hrr);
+                    self.posli(ZAZNAM_VYMENA, &hrr);
+                    // server posiela CCS hneď po prvej správe výmeny (D.4) – klient ho zahodí
+                    self.posli(ZAZNAM_CCS, &[1]);
+                    self.stav = Stav::ClientHello2;
+                }
+                None => {
+                    self.prepis = sprava.to_vec();
+                    self.server_hello(g, &k, 0x1301);
+                }
+            }
+        }
+
+        fn client_hello2(&mut self, sprava: &[u8]) {
+            assert_eq!(
+                self.zaznamy,
+                [ZAZNAM_VYMENA, ZAZNAM_CCS, ZAZNAM_VYMENA],
+                "jediný CCS hneď pred druhým ClientHello (D.4)"
+            );
+            let (sada, skupina, cookie) = self.scenar.hrr.clone().unwrap();
+            let (ch1, ch2) = (rozober_ch(&self.ch1), rozober_ch(sprava));
+            assert_eq!(ch1.hlava, ch2.hlava, "náhoda, relácia a sady bez zmeny (4.1.2)");
+            let (g, k) = podiel(&ch2.rozsirenia);
+            match skupina {
+                Some(s) => assert_eq!(g, s, "podiel pre skupinu z HelloRetryRequest"),
+                None => {
+                    assert_eq!((g, k.clone()), podiel(&ch1.rozsirenia), "bez key_share v HRR ten istý podiel")
+                }
+            }
+            if g == SKUPINA_SECP256R1 {
+                assert_eq!((k.len(), k[0]), (65, 4), "nekomprimovaný bod P-256");
+            }
+            // okrem key_share a cookie tie isté rozšírenia v tom istom poradí
+            let ks2 = ch2.rozsirenia.iter().find(|(t, _)| *t == ROZ_KEY_SHARE).unwrap().1.clone();
+            let mut ocak = ch1.rozsirenia.clone();
+            for (t, d) in ocak.iter_mut() {
+                if *t == ROZ_KEY_SHARE {
+                    *d = ks2.clone();
+                }
+            }
+            let bez_cookie: Vec<_> =
+                ch2.rozsirenia.iter().filter(|(t, _)| *t != ROZ_COOKIE).cloned().collect();
+            assert_eq!(bez_cookie, ocak, "rozšírenia druhého ClientHello");
+            let cookie2 = ch2.rozsirenia.iter().find(|(t, _)| *t == ROZ_COOKIE).map(|(_, d)| d.clone());
+            let cookie_ocak = cookie.map(|c| {
+                let mut d = Vec::new();
+                s_dlzkou2(&mut d, &c);
+                d
+            });
+            assert_eq!(cookie2, cookie_ocak, "cookie vrátené bez zmeny (4.2.2)");
+            self.prepis.extend(sprava);
+            if self.scenar.druhy_hrr {
+                let hrr = hrr_sprava(&ch2.relacia, sada, skupina, None);
+                self.posli(ZAZNAM_VYMENA, &hrr);
+                self.stav = Stav::Koniec;
+                return;
+            }
+            self.server_hello(g, &k, self.scenar.sada_sh.unwrap_or(sada));
+        }
+
+        fn server_hello(&mut self, skupina: u16, kluc_klienta: &[u8], sada_kod: u16) {
+            let (mut verejny, spolocne) = if skupina == SKUPINA_SECP256R1 {
+                let d = p256::tajny_kluc(&[0x37; 40]);
+                (p256::verejny_kluc(&d).to_vec(), p256::spolocne_tajomstvo(&d, kluc_klienta).unwrap())
+            } else {
+                let t = [0x42u8; 32];
+                let k: [u8; 32] = kluc_klienta.try_into().unwrap();
+                (
+                    sklenik_korene::verejny_kluc(&t).to_vec(),
+                    sklenik_korene::spolocne_tajomstvo(&t, &k).unwrap(),
+                )
+            };
+            if self.scenar.zly_kluc {
+                let i = verejny.len() - 1;
+                verejny[i] ^= 1;
+            }
+            let relacia = rozober_ch(&self.ch1).relacia;
+            let mut t = 0x0303u16.to_be_bytes().to_vec();
+            t.extend_from_slice(&[0x55; 32]);
+            t.push(32);
+            t.extend_from_slice(&relacia);
+            t.extend_from_slice(&sada_kod.to_be_bytes());
+            t.push(0);
+            let mut r = Vec::new();
+            rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &TLS13.to_be_bytes());
+            let mut ks = skupina.to_be_bytes().to_vec();
+            s_dlzkou2(&mut ks, &verejny);
+            rozsirenie(&mut r, ROZ_KEY_SHARE, &ks);
+            s_dlzkou2(&mut t, &r);
+            let sh = sprava_vymeny(SERVER_HELLO, &t);
+            self.posli(ZAZNAM_VYMENA, &sh);
+            if self.scenar.hrr.is_none() {
+                self.posli(ZAZNAM_CCS, &[1]);
+            }
+            if self.scenar.hrr_po_sh {
+                let hrr = hrr_sprava(&relacia, sada_kod, Some(SKUPINA_SECP256R1), None);
+                self.posli(ZAZNAM_VYMENA, &hrr);
+                self.stav = Stav::Koniec;
+                return;
+            }
+            let sada = Sada::z(sada_kod).unwrap();
+            let h = sada.hash();
+            self.prepis.extend(&sh);
+            let rozvrh = Rozvrh::novy(h, &spolocne);
+            let o = h.z(&self.prepis);
+            let c_hs = h.odvod(&rozvrh.vymena, "c hs traffic", &o);
+            let s_hs = h.odvod(&rozvrh.vymena, "s hs traffic", &o);
+            let mut zapis = Smer::z_tajomstva(sada, s_hs.clone());
+            // EncryptedExtensions (prázdne) a Certificate v jednom zázname
+            let ee = sprava_vymeny(ENCRYPTED_EXTENSIONS, &[0, 0]);
+            let certifikat = b"skusobny certifikat";
+            let mut polozka = vec![0, 0, certifikat.len() as u8];
+            polozka.extend_from_slice(certifikat);
+            polozka.extend_from_slice(&[0, 0]);
+            let mut c = vec![0u8, 0, 0, polozka.len() as u8];
+            c.extend(polozka);
+            let cert = sprava_vymeny(CERTIFICATE, &c);
+            self.prepis.extend(&ee);
+            self.prepis.extend(&cert);
+            let z = zapis.zasifruj(ZAZNAM_VYMENA, &[ee, cert].concat());
+            self.ku_klientovi.extend(z);
+            // CertificateVerify („podpis“ = odtlačok prepisu) a Finished v druhom zázname
+            let mut cv = 0x0403u16.to_be_bytes().to_vec();
+            s_dlzkou2(&mut cv, &h.z(&self.prepis));
+            let cv = sprava_vymeny(CERTIFICATE_VERIFY, &cv);
+            self.prepis.extend(&cv);
+            let kluc = h.menovka(&s_hs, "finished", &[], h.dlzka());
+            let fin = sprava_vymeny(FINISHED, &h.hmac(&kluc, &h.z(&self.prepis)));
+            self.prepis.extend(&fin);
+            let z = zapis.zasifruj(ZAZNAM_VYMENA, &[cv, fin].concat());
+            self.ku_klientovi.extend(z);
+            let o = h.z(&self.prepis);
+            let hlavne = rozvrh.hlavne();
+            self.aplikacne = Some((
+                Smer::z_tajomstva(sada, h.odvod(&hlavne, "c ap traffic", &o)),
+                Smer::z_tajomstva(sada, h.odvod(&hlavne, "s ap traffic", &o)),
+            ));
+            self.citanie = Some(Smer::z_tajomstva(sada, c_hs.clone()));
+            self.c_hs = c_hs;
+            self.hash = h;
+            self.stav = Stav::Finished;
+        }
+
+        fn sifrovany(&mut self, h: &[u8; 5], telo: &[u8]) {
+            let (typ, obsah) = self.citanie.as_mut().unwrap().desifruj(h, telo).unwrap();
+            if self.stav == Stav::Finished {
+                assert_eq!(typ, ZAZNAM_VYMENA);
+                let hs = self.hash;
+                let kluc = hs.menovka(&self.c_hs, "finished", &[], hs.dlzka());
+                let ocak = sprava_vymeny(FINISHED, &hs.hmac(&kluc, &hs.z(&self.prepis)));
+                assert_eq!(obsah, ocak, "Finished klienta");
+                let (c, s) = self.aplikacne.take().unwrap();
+                (self.citanie, self.zapis) = (Some(c), Some(s));
+                self.stav = Stav::Data;
+            } else if typ == ZAZNAM_UPOZORNENIE {
+                self.stav = Stav::Koniec;
+            } else {
+                assert_eq!(typ, ZAZNAM_DATA);
+                let z = self.zapis.as_mut().unwrap().zasifruj(ZAZNAM_DATA, &obsah.to_ascii_uppercase());
+                self.ku_klientovi.extend(z);
+            }
+        }
+    }
+
+    impl Read for SkusobnyServer {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.precitane >= self.ku_klientovi.len() {
+                self.ku_klientovi.clear();
+                self.precitane = 0;
+                self.spracuj();
+            }
+            let n = buf.len().min(self.ku_klientovi.len() - self.precitane);
+            buf[..n].copy_from_slice(&self.ku_klientovi[self.precitane..self.precitane + n]);
+            self.precitane += n;
+            Ok(n)
+        }
+    }
+
+    impl Write for SkusobnyServer {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.od_klienta.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Výmena so skúšobným serverom a „ahoj“ → „AHOJ“; vráti výsledok a server na kontrolu.
+    fn so_serverom(scenar: Scenar) -> (Result<(Sada, Vec<u8>), Chyba>, SkusobnyServer) {
+        let mut server = SkusobnyServer::novy(scenar);
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut nahoda = |b: &mut [u8]| {
+            for v in b.iter_mut() {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                *v = (x >> 56) as u8;
+            }
+        };
+        let v = nadviaz(&mut server, "skuska.orchidea", &SkusobnyOverovac, &mut nahoda).map(|mut t| {
+            t.write_all(b"ahoj").unwrap();
+            let mut b = [0u8; 4];
+            t.read_exact(&mut b).unwrap();
+            (t.sada, b.to_vec())
+        });
+        server.spracuj();
+        (v, server)
+    }
+
+    const V: u8 = ZAZNAM_VYMENA;
+    const D: u8 = ZAZNAM_DATA;
+    const C: u8 = ZAZNAM_CCS;
+
+    #[test]
+    fn bez_hrr_x25519() {
+        let (v, server) = so_serverom(Scenar::default());
+        assert_eq!(v.unwrap(), (Sada::Aes128Gcm, b"AHOJ".to_vec()));
+        // CCS (D.4) pred druhým letom klienta
+        assert_eq!(server.zaznamy, [V, C, D, D]);
+    }
+
+    /// HelloRetryRequest so secp256r1 a cookie pre všetky sady (SHA-256 aj SHA-384 v message_hash).
+    #[test]
+    fn hrr_secp256r1_s_cookie() {
+        for sada in [0x1301u16, 0x1302, 0x1303] {
+            let scenar = Scenar {
+                hrr: Some((sada, Some(SKUPINA_SECP256R1), Some(b"cookie servera".to_vec()))),
+                ..Default::default()
+            };
+            let (v, server) = so_serverom(scenar);
+            let (s, odpoved) = v.unwrap_or_else(|e| panic!("0x{sada:04x}: {e}"));
+            assert_eq!((s as u16, odpoved.as_slice()), (sada, &b"AHOJ"[..]));
+            // jediný CCS hneď pred druhým ClientHello; Finished a dáta už bez CCS
+            assert_eq!(server.zaznamy, [V, C, V, D, D], "0x{sada:04x}");
+            assert_eq!(server.upozornenie, None);
+        }
+        // bez cookie
+        let scenar = Scenar { hrr: Some((0x1303, Some(SKUPINA_SECP256R1), None)), ..Default::default() };
+        assert_eq!(so_serverom(scenar).0.unwrap(), (Sada::Chacha20Poly1305, b"AHOJ".to_vec()));
+    }
+
+    /// HelloRetryRequest len s cookie: druhý ClientHello s tým istým podielom X25519.
+    #[test]
+    fn hrr_len_cookie() {
+        let scenar = Scenar { hrr: Some((0x1302, None, Some(vec![7; 300]))), ..Default::default() };
+        let (v, server) = so_serverom(scenar);
+        assert_eq!(v.unwrap(), (Sada::Aes256Gcm, b"AHOJ".to_vec()));
+        assert_eq!(server.zaznamy, [V, C, V, D, D]);
+    }
+
+    /// Chybné HelloRetryRequest: klient zruší výmenu upozornením podľa RFC 8446.
+    #[test]
+    fn hrr_odmietnutia() {
+        let p = Some(SKUPINA_SECP256R1);
+        let pripady = [
+            ("druhý HRR", Scenar { hrr: Some((0x1301, p, None)), druhy_hrr: true, ..Default::default() }, 10),
+            ("secp384r1", Scenar { hrr: Some((0x1301, Some(0x0018), None)), ..Default::default() }, 47),
+            (
+                "X25519 znova",
+                Scenar { hrr: Some((0x1301, Some(SKUPINA_X25519), None)), ..Default::default() },
+                47,
+            ),
+            ("HRR bez zmeny", Scenar { hrr: Some((0x1301, None, None)), ..Default::default() }, 47),
+            ("sada mimo ponuky", Scenar { hrr: Some((0x1304, p, None)), ..Default::default() }, 47),
+            (
+                "sada ServerHello ≠ HRR",
+                Scenar { hrr: Some((0x1301, p, None)), sada_sh: Some(0x1303), ..Default::default() },
+                47,
+            ),
+            (
+                "bod P-256 mimo krivky",
+                Scenar { hrr: Some((0x1301, p, None)), zly_kluc: true, ..Default::default() },
+                47,
+            ),
+        ];
+        for (popis, scenar, kod) in pripady {
+            let (v, server) = so_serverom(scenar);
+            assert!(matches!(v, Err(Chyba::Protokol(_))), "{popis}: {v:?}");
+            assert_eq!(server.upozornenie, Some(kod), "{popis}");
+            assert_eq!(server.zaznamy.last(), Some(&ZAZNAM_UPOZORNENIE), "{popis}");
+        }
+    }
+
+    /// HelloRetryRequest po ServerHello sa neprijme.
+    #[test]
+    fn hrr_po_server_hello() {
+        let (v, _) = so_serverom(Scenar { hrr_po_sh: true, ..Default::default() });
+        assert!(matches!(v, Err(Chyba::Protokol(_))), "{v:?}");
+    }
+
+    /// Záznamník bajtov, ktoré klient poslal (skúška proti openssl – bol druhý ClientHello?).
+    struct Zaznamnik<S> {
+        prud: S,
+        zapisane: Vec<u8>,
+    }
+
+    impl<S: Read> Read for Zaznamnik<S> {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.prud.read(b)
+        }
+    }
+
+    impl<S: Write> Write for Zaznamnik<S> {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let n = self.prud.write(b)?;
+            self.zapisane.extend_from_slice(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.prud.flush()
+        }
+    }
+
+    /// Rozhodca openssl s_server `-groups P-256`: náš podiel X25519 nepozná → HelloRetryRequest so secp256r1, všetky
+    /// sady. (Cookie overuje len skúšobný server v pamäti – `s_server -stateless` cez TCP výmenu nedokončí.)
+    #[test]
+    #[ignore = "rozhodca: program openssl – v CI `cargo test -p orchidea-siet -- --ignored`"]
+    fn proti_openssl_hrr_secp256r1() {
+        use std::process::{Command, Stdio};
+        let d = std::env::temp_dir().join(format!("orchidea-tls-hrr-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        retaz_openssl(&d);
+        let teraz =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let (overenie, _) =
+            crate::x509::Overenie::nove(&[std::fs::read(d.join("koren.der")).unwrap()], teraz);
+        let mut port = 45330 + (std::process::id() % 1000) as u16;
+        for sada in [Sada::Chacha20Poly1305, Sada::Aes128Gcm, Sada::Aes256Gcm] {
+            let volby = ["-groups", "P-256"];
+            port += 1;
+            let mut server = Command::new("openssl")
+                .args(["s_server", "-tls1_3", "-www", "-naccept", "1", "-ciphersuites", sada.meno()])
+                .args(volby)
+                .args(["-accept", &format!("127.0.0.1:{port}"), "-cert", "list-ec.pem"])
+                .args(["-key", "list-ec.key", "-cert_chain", "medzi.pem"])
+                .current_dir(&d)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let tcp = (0..50)
+                .find_map(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    std::net::TcpStream::connect(("127.0.0.1", port)).ok()
+                })
+                .expect("s_server neodpovedá");
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            let prud = Zaznamnik { prud: tcp, zapisane: Vec::new() };
+            let v = nadviaz(prud, "skuska.orchidea", &overenie, &mut urandom).map(|mut t| {
+                t.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+                let mut odpoved = String::new();
+                t.read_to_string(&mut odpoved).unwrap();
+                let _ = t.zavri();
+                (t.sada, odpoved, t.prud().zapisane.clone())
+            });
+            let _ = server.kill();
+            let _ = server.wait();
+            let (s, odpoved, zapisane) = v.unwrap_or_else(|e| panic!("{} {volby:?}: {e}", sada.meno()));
+            assert_eq!(s, sada);
+            assert!(odpoved.starts_with("HTTP/1.0 200 ok"), "{odpoved}");
+            // druhý ClientHello (záznam 0x0303) hneď za jediným CCS – výmena išla cez HelloRetryRequest
+            let ccs_ch2 = [ZAZNAM_CCS, 3, 3, 0, 1, 1, ZAZNAM_VYMENA, 3, 3];
+            assert_eq!(zapisane.windows(6).filter(|w| *w == &ccs_ch2[..6]).count(), 1, "jediný CCS");
+            assert!(zapisane.windows(9).any(|w| w == ccs_ch2), "{volby:?}: druhý ClientHello");
+            // podiel kľúča secp256r1: skupina 0x0017, dĺžka 65, nekomprimovaný bod
+            assert!(zapisane.windows(5).any(|w| w == [0x00, 0x17, 0x00, 0x41, 0x04]), "podiel secp256r1");
+            println!("HTTPS HRR {} {volby:?}: v poriadku", sada.meno());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
