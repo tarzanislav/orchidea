@@ -1,4 +1,8 @@
 //! Dekodér DEFLATE – rozbalenie blokov uložených, s pevnými a s dynamickými Huffmanovými kódmi.
+//!
+//! Výstup ide buď celý do pamäte ([`rozbal_do`] – obrázky), alebo **po kúskoch** ([`rozbal_prudom`]): v pamäti
+//! ostáva len okno posledných 32 KiB pre spätné odkazy (RFC 1951, 2.2 – najväčšia vzdialenosť 32 768 B) a hotové
+//! údaje odchádzajú volajúcemu – napr. program XMLTV s veľkosťou stoviek MB v prehrávači LÝRA (`lyra-iptv`, úloha I1).
 
 use super::{BITY_DLZKY, BITY_VZDIALENOSTI, PORADIE_DLZOK, ZAKLAD_DLZKY, ZAKLAD_VZDIALENOSTI, pevne_dlzky};
 use crate::huffman::{kanonicke_kody, obrat_bity};
@@ -200,6 +204,145 @@ pub fn rozbal(data: &[u8], limit: usize) -> Vysledok<Vec<u8>> {
 /// Rozbalí tok DEFLATE na koniec `von` (najviac `limit` nových bajtov). Vráti počet prečítaných bajtov vstupu.
 pub fn rozbal_do(data: &[u8], limit: usize, von: &mut Vec<u8>) -> Vysledok<usize> {
     let zaciatok = von.len();
+    rozbal_vystup(data, limit, &mut Pamat { von, zaciatok })
+}
+
+/// Rozbalí tok DEFLATE **po kúskoch**: hotové údaje dostane `kam` (kúsky do ≈ 256 KiB, v poradí), v pamäti ostáva
+/// len okno 32 KiB. Najviac `limit` bajtov výsledku. Chyba z `kam` rozbaľovanie zastaví a vráti sa. Vráti (počet
+/// prečítaných bajtov vstupu, počet bajtov výsledku).
+pub fn rozbal_prudom(
+    data: &[u8],
+    limit: usize,
+    kam: &mut dyn FnMut(&[u8]) -> Vysledok<()>,
+) -> Vysledok<(usize, usize)> {
+    let mut v = Okno { buf: Vec::with_capacity(PRAH_OKNA + 64 * 1024), vyrobene: 0, kam };
+    let precitane = rozbal_vystup(data, limit, &mut v)?;
+    v.odosli(true)?;
+    Ok((precitane, v.vyrobene))
+}
+
+/// Kam ide rozbalený výstup: celý do pamäte ([`Pamat`]) alebo po kúskoch s oknom ([`Okno`]).
+trait Vystup {
+    /// Počet bajtov výsledku od začiatku toku.
+    fn vyrobene(&self) -> usize;
+    fn bajt(&mut self, b: u8);
+    fn kus(&mut self, d: &[u8]);
+    /// Skopíruje `dlzka` bajtov zo vzdialenosti `vzd` (volajúci overil 1 ≤ `vzd` ≤ [`Vystup::vyrobene`]).
+    fn kopia(&mut self, vzd: usize, dlzka: usize);
+    /// Treba odoslať hotové údaje (okno je plné); pamäť nikdy.
+    fn plny(&self) -> bool;
+    /// Odošle hotové údaje (okno si nechá posledných 32 KiB, `vsetko` = aj tie – koniec toku).
+    fn odosli(&mut self, vsetko: bool) -> Vysledok<()>;
+}
+
+/// Celý výsledok v pamäti (`von` od polohy `zaciatok`).
+struct Pamat<'a> {
+    von: &'a mut Vec<u8>,
+    zaciatok: usize,
+}
+
+impl Vystup for Pamat<'_> {
+    #[inline]
+    fn vyrobene(&self) -> usize {
+        self.von.len() - self.zaciatok
+    }
+
+    #[inline]
+    fn bajt(&mut self, b: u8) {
+        self.von.push(b);
+    }
+
+    #[inline]
+    fn kus(&mut self, d: &[u8]) {
+        self.von.extend_from_slice(d);
+    }
+
+    #[inline]
+    fn kopia(&mut self, vzd: usize, dlzka: usize) {
+        let od = self.von.len() - vzd;
+        if vzd >= dlzka {
+            self.von.extend_from_within(od..od + dlzka);
+        } else {
+            // prekrývanie: opakovanie krátkeho vzoru
+            for j in 0..dlzka {
+                let b = self.von[od + j];
+                self.von.push(b);
+            }
+        }
+    }
+
+    #[inline]
+    fn plny(&self) -> bool {
+        false
+    }
+
+    #[inline]
+    fn odosli(&mut self, _: bool) -> Vysledok<()> {
+        Ok(())
+    }
+}
+
+/// Okno spätných odkazov (RFC 1951, 2.2: najviac 32 768 B dozadu).
+const OKNO: usize = 32 * 1024;
+/// Od koľkých bajtov v pamäti sa hotové údaje odošlú (okno sa ponechá).
+const PRAH_OKNA: usize = 256 * 1024 + OKNO;
+
+/// Výsledok po kúskoch: v `buf` sú neodoslané údaje a za nimi aspoň posledných 32 KiB (alebo všetko od začiatku).
+struct Okno<'a> {
+    buf: Vec<u8>,
+    vyrobene: usize,
+    kam: &'a mut dyn FnMut(&[u8]) -> Vysledok<()>,
+}
+
+impl Vystup for Okno<'_> {
+    #[inline]
+    fn vyrobene(&self) -> usize {
+        self.vyrobene
+    }
+
+    #[inline]
+    fn bajt(&mut self, b: u8) {
+        self.buf.push(b);
+        self.vyrobene += 1;
+    }
+
+    fn kus(&mut self, d: &[u8]) {
+        self.buf.extend_from_slice(d);
+        self.vyrobene += d.len();
+    }
+
+    #[inline]
+    fn kopia(&mut self, vzd: usize, dlzka: usize) {
+        // vzd ≤ 32 768 (kódy vzdialenosti) a buf drží aspoň posledných 32 KiB alebo všetko vyrobené
+        let od = self.buf.len() - vzd;
+        if vzd >= dlzka {
+            self.buf.extend_from_within(od..od + dlzka);
+        } else {
+            for j in 0..dlzka {
+                let b = self.buf[od + j];
+                self.buf.push(b);
+            }
+        }
+        self.vyrobene += dlzka;
+    }
+
+    #[inline]
+    fn plny(&self) -> bool {
+        self.buf.len() >= PRAH_OKNA
+    }
+
+    fn odosli(&mut self, vsetko: bool) -> Vysledok<()> {
+        let ponechaj = if vsetko { 0 } else { OKNO };
+        if self.buf.len() > ponechaj {
+            let n = self.buf.len() - ponechaj;
+            (self.kam)(&self.buf[..n])?;
+            self.buf.drain(..n);
+        }
+        Ok(())
+    }
+}
+
+fn rozbal_vystup<V: Vystup>(data: &[u8], limit: usize, von: &mut V) -> Vysledok<usize> {
     let mut c = CitacBitov::novy(data);
     loop {
         let posledny = c.bity(1) == 1;
@@ -215,22 +358,25 @@ pub fn rozbal_do(data: &[u8], limit: usize, von: &mut Vec<u8>) -> Vysledok<usize
                 if dlzka != !doplnok & 0xFFFF {
                     return Err(Chyba::PoskodeneData("deflate: dĺžka uloženého bloku nesedí".into()));
                 }
-                if von.len() - zaciatok + dlzka > limit {
+                if von.vyrobene() + dlzka > limit {
                     return Err(Chyba::Limit(format!("rozbalené údaje presahujú {limit} B")));
                 }
                 if p + 4 + dlzka > data.len() {
                     return Err(Chyba::PoskodeneData("deflate: uložený blok je neúplný".into()));
                 }
-                von.extend_from_slice(&data[p + 4..p + 4 + dlzka]);
+                von.kus(&data[p + 4..p + 4 + dlzka]);
+                if von.plny() {
+                    von.odosli(false)?;
+                }
                 c.poz = p + 4 + dlzka;
             }
             1 => {
                 let (l, d) = pevne_dlzky();
-                blok(&mut c, &Dekoder::novy(&l)?, &Dekoder::novy(&d)?, von, zaciatok, limit)?;
+                blok(&mut c, &Dekoder::novy(&l)?, &Dekoder::novy(&d)?, von, limit)?;
             }
             2 => {
                 let (l, d) = dynamicke_kody(&mut c)?;
-                blok(&mut c, &l, &d, von, zaciatok, limit)?;
+                blok(&mut c, &l, &d, von, limit)?;
             }
             _ => return Err(Chyba::PoskodeneData("deflate: neplatný typ bloku".into())),
         }
@@ -281,21 +427,23 @@ fn dynamicke_kody(c: &mut CitacBitov) -> Vysledok<(Dekoder, Dekoder)> {
     Ok((Dekoder::novy(&dlzky[..hlit])?, Dekoder::novy(&dlzky[hlit..])?))
 }
 
-fn blok(
+fn blok<V: Vystup>(
     c: &mut CitacBitov,
     dlzky: &Dekoder,
     vzdialenosti: &Dekoder,
-    von: &mut Vec<u8>,
-    zaciatok: usize,
+    von: &mut V,
     limit: usize,
 ) -> Vysledok<()> {
     loop {
         let z = dlzky.znak(c)?;
         if z < 256 {
-            if von.len() - zaciatok >= limit {
+            if von.vyrobene() >= limit {
                 return Err(Chyba::Limit(format!("rozbalené údaje presahujú {limit} B")));
             }
-            von.push(z as u8);
+            von.bajt(z as u8);
+            if von.plny() {
+                von.odosli(false)?;
+            }
             continue;
         }
         if z == 256 {
@@ -312,21 +460,15 @@ fn blok(
         }
         let vzd = ZAKLAD_VZDIALENOSTI[kv] as usize + c.bity(BITY_VZDIALENOSTI[kv] as u32) as usize;
         c.over()?;
-        if vzd > von.len() - zaciatok {
+        if vzd > von.vyrobene() {
             return Err(Chyba::PoskodeneData("deflate: vzdialenosť pred začiatkom údajov".into()));
         }
-        if von.len() - zaciatok + dlzka > limit {
+        if von.vyrobene() + dlzka > limit {
             return Err(Chyba::Limit(format!("rozbalené údaje presahujú {limit} B")));
         }
-        let od = von.len() - vzd;
-        if vzd >= dlzka {
-            von.extend_from_within(od..od + dlzka);
-        } else {
-            // prekrývanie: opakovanie krátkeho vzoru
-            for j in 0..dlzka {
-                let b = von[od + j];
-                von.push(b);
-            }
+        von.kopia(vzd, dlzka);
+        if von.plny() {
+            von.odosli(false)?;
         }
     }
 }
