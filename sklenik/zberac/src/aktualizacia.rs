@@ -6,8 +6,9 @@
 //!
 //! ```text
 //! MERANIA\_aktualizacia\
-//!   klic-aarch64\              ← systém v pamäti krabičiek (KLÍČ, program merania HEVC, skúšobné toky)
-//!     popis.txt  init  usr\bin\hevc_meranie  …
+//!   klic-aarch64\              ← systém v pamäti krabičiek (KLÍČ, programy merania, zoznam skúšobných médií)
+//!     popis.txt  init  usr\bin\hevc_meranie  usr\share\orchidea\media.txt  …
+//!   media\                     ← A18: skúšobné médiá podľa odtlačku BLAKE3 (len server, z vydania)
 //!   zberac-windows-x86_64\     ← tento program
 //!     popis.txt  orchidea-zberac.exe
 //! ```
@@ -23,6 +24,9 @@ use std::time::SystemTime;
 
 /// Podpriečinok MERANIA s balíkmi.
 pub const PRIECINOK: &str = "_aktualizacia";
+/// A18 (4. 12. 2026): sklad skúšobných médií v `_aktualizacia` – súbory podľa odtlačku BLAKE3 (`media/<blake3>`).
+/// Stiahne ich server z vydania `aktualizacia-klic` ([`crate::stahovanie::skontroluj_media`]); s PC sa neprenášajú.
+pub const MEDIA: &str = "media";
 
 /// Súbor mladší ako toto sa po overení nepamätá (kopírovanie balíka môže ešte bežať).
 const CERSTVY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -239,6 +243,39 @@ impl Ponuky {
             return Err(format!("ponúkaná je už verzia {}", b.verzia));
         }
         std::fs::read(d.join(POPIS)).map_err(|e| e.to_string())
+    }
+
+    /// A18: priečinok skladu skúšobných médií.
+    pub fn sklad_medii(&self) -> PathBuf {
+        self.koren.join(MEDIA)
+    }
+
+    /// A18: kus skúšobného média podľa odtlačku BLAKE3 (64 malých šestnástkových znakov) – len súbor skladu, ktorého
+    /// obsah sedí s odtlačkom (overí sa raz pre každú zmenu súboru, ako súbory balíka).
+    pub fn kus_media(&self, odtlacok: &str, od: u64, kolko: usize) -> Result<Vec<u8>, String> {
+        let platny = odtlacok.len() == 64
+            && odtlacok.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let o = platny.then(|| aktualizacia::z_hex(odtlacok)).flatten().ok_or("neplatný odtlačok média")?;
+        let p = self.sklad_medii().join(odtlacok);
+        let velkost = std::fs::metadata(&p)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .ok_or_else(|| format!("médium {} na zberači nie je", &odtlacok[..12]))?;
+        let s = aktualizacia::Subor { cesta: odtlacok.to_string(), velkost, odtlacok: o };
+        if !self.over(&p, &s) {
+            return Err(format!("médium {} na zberači nesedí s odtlačkom", &odtlacok[..12]));
+        }
+        if od > velkost {
+            return Err("začiatok za koncom súboru".into());
+        }
+        let kolko = kolko.min(KUS_B).min((velkost - od) as usize);
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&p).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(od)).map_err(|e| e.to_string())?;
+        let mut v = vec![0u8; kolko];
+        f.read_exact(&mut v).map_err(|e| e.to_string())?;
+        Ok(v)
     }
 
     /// Kus súboru balíka (`od` bajtov od začiatku, najviac [`KUS_B`]).
@@ -474,6 +511,31 @@ mod skusky {
         aktualizacia::zbal_priecinok(&d, "zberac", "windows-x86_64", "3333333", 3).unwrap();
         assert!(p.balik("zberac", "windows-x86_64").unwrap().is_some());
         assert!(!p.overene.lock().unwrap().contains_key(&d.join("sadic.exe")), "čerstvý súbor sa nepamätá");
+        let _ = std::fs::remove_dir_all(&m);
+    }
+
+    /// A18: zberač pošle kus média len podľa platného odtlačku a len keď obsah v sklade sedí; cesty mimo skladu nie.
+    #[test]
+    fn a18_kus_media_podla_odtlacku() {
+        let m = docasny("media");
+        let p = Ponuky::novy(&m);
+        let data: Vec<u8> = (0..(KUS_B + 7)).map(|i| (i % 253) as u8).collect();
+        let o = aktualizacia::hex(&aktualizacia::odtlacok(&data));
+        assert!(p.kus_media(&o, 0, KUS_B).unwrap_err().contains("na zberači nie je"));
+        std::fs::create_dir_all(p.sklad_medii()).unwrap();
+        std::fs::write(p.sklad_medii().join(&o), &data).unwrap();
+        assert_eq!(p.kus_media(&o, 0, KUS_B * 4).unwrap(), data[..KUS_B]);
+        assert_eq!(p.kus_media(&o, KUS_B as u64, KUS_B).unwrap(), data[KUS_B..]);
+        assert!(p.kus_media(&o, (KUS_B + 8) as u64, 1).is_err(), "za koncom");
+        for zly in ["../popis.txt", "", &o[..63], &o.to_uppercase(), &format!("{}/..", &o[..61])] {
+            assert!(p.kus_media(zly, 0, 1).unwrap_err().contains("neplatný"), "{zly:?}");
+        }
+        // obsah v sklade sa zmenil (karta servera?) → nepošle sa
+        let mut zle = data.clone();
+        zle[5] ^= 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(p.sklad_medii().join(&o), &zle).unwrap();
+        assert!(p.kus_media(&o, 0, 1).unwrap_err().contains("nesedí"));
         let _ = std::fs::remove_dir_all(&m);
     }
 

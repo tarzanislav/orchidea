@@ -160,6 +160,14 @@ fn ziadost_bajty(z: &Zberac, s: &Sprava) -> Result<Vec<u8>, String> {
     }
 }
 
+/// A18 (4. 12. 2026): žiadosť krabičky o kus skúšobného média podľa odtlačku BLAKE3 – odpoveď bajtmi.
+fn media_bajty(z: &Zberac, s: &Sprava) -> Result<Vec<u8>, String> {
+    let odtlacok = s.pole("odtlacok").unwrap_or("");
+    let od: u64 = s.pole("od").and_then(|x| x.parse().ok()).ok_or("bez začiatku kusu")?;
+    let kolko: usize = s.pole("kolko").and_then(|x| x.parse().ok()).ok_or("bez dĺžky kusu")?;
+    z.ponuky.kus_media(odtlacok, od, kolko)
+}
+
 fn obsluz(z: &Zberac, mut t: TcpStream) {
     let od = t.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let _ = t.set_read_timeout(Some(Duration::from_secs(30)));
@@ -225,6 +233,17 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
             Some("popis" | "kus") => {
                 let r = ziadost_bajty(z, &sprava);
                 let popis = r.as_ref().err().map(|e| format!("{}: aktualizácia – {e}", z.sklad.kto(&sprava)));
+                (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
+            }
+            // A18: skúšobné médiá podľa odtlačku (krabička s KLÍČOM od A18, po potvrdení verzie); chyba do okna raz
+            Some(sklenik_korene::media::ZIADOST) => {
+                let r = media_bajty(z, &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis = r
+                    .as_ref()
+                    .err()
+                    .filter(|e| z.ponuky.prvy_raz(&kto, &format!("media {e}")))
+                    .map(|e| format!("{kto}: skúšobné médiá (A18) – {e}"));
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
             }
             Some("ponuka") => (zber::odpoved(&kluc, &nonce, &format!("ok{}", ponuka(z, &sprava))), None),
