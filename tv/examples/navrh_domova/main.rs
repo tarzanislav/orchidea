@@ -161,6 +161,114 @@ fn main() {
         o.udalost(UdalostAdresy::Neplatna);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa_chyba{pripona}.png"));
     }
+    // IPTV (I3) – zoznam staníc: vymyslené stanice a vlastné jednoduché logá (žiadne skutočné značky)
+    {
+        use orchidea_tv::iptv::{
+            PolozkaSkupin, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu, UdajeStanic, UdalostStanic,
+            ZoznamStanic,
+        };
+        let skupiny = ["Správy", "Šport", "Filmy", "Deti", "Hudba", "Dokumenty"];
+        let mena = [
+            "Mestská televízia",
+            "Šport Plus",
+            "Kino Klasik",
+            "Rozprávka",
+            "Hudba Non-stop",
+            "Príroda HD",
+            "Správy 24",
+            "Šport Aréna",
+            "Kino Akcia",
+            "Detský svet",
+            "Rádio s obrazom",
+            "Cestovanie",
+        ];
+        let relacie = [
+            "Večerné správy",
+            "Hokej: semifinále",
+            "Hory nad mestom",
+            "Zvieratká z lesa",
+            "Koncert pod hviezdami",
+            "Tajomstvá oceánu",
+            "Téma dňa",
+            "Futbal: zostrih kola",
+            "Noc v prístave",
+            "Kreslené príbehy",
+            "Hity týždňa",
+            "Cesta okolo sveta",
+        ];
+        let teraz: i64 = 1_796_416_200;
+        let udaje = UdajeStanic {
+            zdroj: "Domáca IPTV".into(),
+            skupiny: skupiny.iter().map(|m| SkupinaZoznamu { meno: (*m).into(), pocet: 2 }).collect(),
+            stanice: mena
+                .iter()
+                .enumerate()
+                .map(|(i, m)| StanicaZoznamu {
+                    cislo: i as u32 + 1,
+                    meno: (*m).into(),
+                    skupina: Some(skupiny[i % 6].into()),
+                    logo: true,
+                })
+                .collect(),
+            oblubene: vec![0, 2, 6],
+            posledna: Some(2),
+        };
+        let logo = |i: usize| {
+            // kruh farby skupiny na tmavom štvorci 16 : 9 a pásik – vlastný jednoduchý znak
+            let farby = [0x3D7BD9, 0x2FA36B, 0xC9563C, 0xE0A63A, 0x9A5BD6, 0x3AA6B9];
+            let (w, h) = (160usize, 90usize);
+            let f = farby[i % 6];
+            let body = (0..w * h)
+                .map(|p| {
+                    let (x, y) = ((p % w) as f32, (p / w) as f32);
+                    let d = ((x - 52.0).powi(2) + (y - 45.0).powi(2)).sqrt();
+                    if d < 30.0 {
+                        f
+                    } else if (88.0..142.0).contains(&x) && (38.0..52.0).contains(&y) {
+                        0xE8E8E8
+                    } else {
+                        0x1E1F22
+                    }
+                })
+                .collect();
+            orchidea_tv::s3::Plagat { body, w, h }
+        };
+        let pripravene = |st: StupnicaTv| {
+            let mut o = ZoznamStanic::nova(st, udaje.clone());
+            o.udalost(UdalostStanic::Kluc(Kluc::Vlavo));
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            o.udalost(UdalostStanic::Kluc(Kluc::Ok));
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            o.udalost(UdalostStanic::Cas { teraz: teraz + 600, posun_s: 3600 });
+            for i in o.potrebny_program() {
+                let od = teraz - 1800 + (i as i64 % 4) * 600;
+                o.udalost(UdalostStanic::Program {
+                    stanica: i,
+                    teraz: Some(RelaciaZoznamu { nazov: relacie[i].into(), od, koniec: Some(od + 3600) }),
+                    dalej: Some(RelaciaZoznamu {
+                        nazov: relacie[(i + 5) % 12].into(),
+                        od: od + 3600,
+                        koniec: Some(od + 7200),
+                    }),
+                });
+            }
+            for i in o.potrebne_loga() {
+                o.udalost(UdalostStanic::Logo(i, logo(i)));
+            }
+            o
+        };
+        for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+            let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+            let mut o = pripravene(st);
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice{pripona}.png"));
+            o.udalost(UdalostStanic::Kluc(Kluc::Vlavo));
+            while o.zameranie().1 != Some(PolozkaSkupin::Skupina(1)) {
+                o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            }
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_skupiny{pripona}.png"));
+        }
+    }
     // IPTV (I3) – pridanie zdroja: výber druhu, heslo (posledný znak viditeľný) a meno, ktoré server odmietol
     use orchidea_tv::iptv::{ChybaZdroja, PridanieZdroja, UdalostZdroja};
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {

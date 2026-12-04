@@ -290,6 +290,34 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.zdroj.overujem", "Ověřuji zdroj…", "Overujem zdroj…", "Checking the source…"),
     ("iptv.zdroj.spat_krok", "Zpět – předchozí krok", "Späť – predchádzajúci krok", "Back – previous step"),
     ("iptv.zdroj.spat_upravit", "Zpět – upravit údaje", "Späť – upraviť údaje", "Back – edit details"),
+    ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
+    ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
+    ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
+    ("iptv.stanice.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
+    ("iptv.stanice.vsetky", "Všechny", "Všetky", "All"),
+    (
+        "iptv.stanice.ziadne_oblubene",
+        "Zatím žádné oblíbené – přidáte je tlačítkem Nabídka.",
+        "Zatiaľ žiadne obľúbené – pridáte ich tlačidlom Ponuka.",
+        "No favourites yet – add them with the Menu button.",
+    ),
+    ("iptv.stanice.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
+    ("iptv.stanice.hladam", "Hledám…", "Hľadám…", "Searching…"),
+    ("iptv.stanice.dalej", "Dále {cas} · {nazov}", "Ďalej {cas} · {nazov}", "Next {cas} · {nazov}"),
+    ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
+    (
+        "iptv.stanice.napoveda",
+        "OK – přehrát · Nabídka – oblíbená · Zpět – zavřít",
+        "OK – prehrať · Ponuka – obľúbená · Späť – zavrieť",
+        "OK – play · Menu – favourite · Back – close",
+    ),
+    ("iptv.stanice.hladat_nadpis", "Hledat stanici", "Hľadať stanicu", "Search channels"),
+    (
+        "iptv.stanice.hladat_navod",
+        "Stačí část jména, na diakritice nezáleží.",
+        "Stačí časť mena, na diakritike nezáleží.",
+        "Part of the name is enough; accents do not matter.",
+    ),
     (
         "iptv.chyba.adresa",
         "Adresa není platná nebo server neodpovídá.",
@@ -555,6 +583,7 @@ mod skusky {
             include_str!("s3/nastavenia.rs"),
             include_str!("zadanie.rs"),
             include_str!("iptv/zdroj.rs"),
+            include_str!("iptv/stanice.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
