@@ -185,6 +185,19 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 return;
             }
         };
+        // A11 (4. 12. 2026): server beží – PC krabičke neodpovedá, len zavrie spojenie. Krabička tak zabudne adresu
+        // PC, správu si nechá v rade a pri ďalšom pokuse nájde server (PC na hľadanie vtedy mlčí). 06 RPi 5 sa
+        // 4. 12. o 00:14 pripojila k PC, keď sa PC aj server reštartovali naraz, a ostala pri ňom – server ju hlásil
+        // ako nedostupnú a neponúkal jej nové verzie.
+        if !z.server && z.server_nazive.load(std::sync::atomic::Ordering::Relaxed) {
+            let kto = z.sklad.kto(&sprava);
+            if z.ponuky.prvy_raz(&kto, "A11 presmerovanie na server") {
+                (z.hlas)(&format!(
+                    "{kto}: krabičkám odpovedá server – PC spojenie zavrel, krabička nájde server (A11)"
+                ));
+            }
+            return;
+        }
         // A3: krabička sa ozvala (nie záložný zberač na PC pri synchronizácii)
         if !matches!(
             sprava.pole("ziadost"),

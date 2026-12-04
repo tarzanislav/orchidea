@@ -433,7 +433,10 @@ fn main() {
             move |t: &str| h(t)
         }),
         server,
-        server_nazive: Default::default(),
+        // A11 (4. 12. 2026): PC po štarte krabičkám neodpovedá, kým nevie, či beží server – inak by si krabičku pri
+        // súčasnom reštarte PC a servera mohol „ukradnúť“ (06 RPi 5, 4. 12. 00:14); odpovedať začne až po 3
+        // neúspešných hľadaniach servera (ako pri výpadku servera)
+        server_nazive: std::sync::atomic::AtomicBool::new(!server),
         spojenia: Default::default(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
@@ -534,11 +537,15 @@ fn main() {
             let mut nonce = synchronizacia::Nonce::default();
             let mut neuspechy = 0u32;
             let mut chyba_prevzatia = String::new();
+            // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
+            let mut ohlasene: Option<bool> = None;
             loop {
                 match synchronizacia::najdi_server(&synchronizacia::ciele_hladania(port), std::time::Duration::from_secs(3)) {
                     Some(adresa) => {
                         neuspechy = 0;
-                        if !z.server_nazive.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        z.server_nazive.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if ohlasene != Some(true) {
+                            ohlasene = Some(true);
                             hlas(&format!("server zberača beží ({adresa}) – PC je záložný zberač (zrkadlo), krabičkám odpovedá server"));
                         }
                         if let Some(kluc) = (z.kluc)() {
@@ -586,8 +593,14 @@ fn main() {
                     }
                     None => {
                         neuspechy += 1;
-                        if neuspechy == 3 && z.server_nazive.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                            hlas("server zberača neodpovedá – krabičkám odpovedá znova PC");
+                        if neuspechy >= 3 && ohlasene != Some(false) {
+                            z.server_nazive.store(false, std::sync::atomic::Ordering::Relaxed);
+                            hlas(if ohlasene.is_none() {
+                                "server zberača sa po štarte nenašiel – krabičkám odpovedá PC"
+                            } else {
+                                "server zberača neodpovedá – krabičkám odpovedá znova PC"
+                            });
+                            ohlasene = Some(false);
                         }
                     }
                 }
@@ -848,6 +861,73 @@ mod skusky {
         let m = d.join("hardkernel-odroid-c4 (odroid-tv)").join("2026-11-27 17-06 abc1234 – odroid-tv");
         assert_eq!(std::fs::read_to_string(m.join("01-Hardkernel-ODROID-C4-SD.txt")).unwrap(), "z0\nz3\n");
         assert!(m.join("HOTOVE.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A11 (4. 12. 2026): záložný zberač na PC pri živom serveri krabičke neodpovie ani na hľadanie, ani na
+    /// správu (spojenie zavrie bez odpovede – krabička zabudne adresu PC a nájde server); nič neuloží. Keď server
+    /// nebeží, odpovedá znova normálne.
+    #[test]
+    fn a11_pc_pri_zivom_serveri_posle_krabicku_na_server() {
+        let d = docasny("zberac-presmerovanie");
+        let kluc = [7u8; 32];
+        let hlasene = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let z = Arc::new(siet::Zberac {
+            sklad: sklad::Sklad::novy(&d).unwrap(),
+            ponuky: aktualizacia::Ponuky::novy(&d),
+            kluc: Box::new(move || Some(kluc)),
+            cas: || (2026, 12, 4, 0, 14, 0),
+            hlas: Box::new({
+                let h = hlasene.clone();
+                move |t| h.lock().unwrap().push(t.to_string())
+            }),
+            server: false,
+            server_nazive: std::sync::atomic::AtomicBool::new(false),
+            spojenia: Default::default(),
+        });
+        let Some((a, h, p)) = na_slucke(z.clone()) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let ciel = SocketAddr::from((a, h));
+        let t = Duration::from_secs(3);
+        let sprava = |zaznam: &str| {
+            Sprava::nova()
+                .s("zariadenie", "Raspberry Pi 5 Model B Rev 1.0")
+                .s("meno", "rpi5")
+                .s("mac", "02:00:00:00:00:06")
+                .s("verzia", "67b75f9")
+                .s("beh", "beh-1")
+                .s("subor", "108-RPi-5-B-Rev-1.0-SD.txt")
+                .s("zaznam", zaznam)
+                .s_obsahom(b"z\n".to_vec())
+        };
+        // server nebeží: PC odpovedá (krabička si zapamätá jeho adresu)
+        let adresa = zber::najdi(ciel, "rpi5", t).unwrap();
+        assert_eq!(adresa.port(), p);
+        assert_eq!(zber::posli(adresa, &kluc, &[1; 12], &sprava("0"), t).unwrap(), "ok");
+        // server beží: na hľadanie PC mlčí a spojenie s uloženou adresou zavrie bez odpovede
+        z.server_nazive.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            zber::najdi(ciel, "rpi5", Duration::from_millis(500)).is_err(),
+            "PC nesmie odpovedať na hľadanie"
+        );
+        for n in 2..4u8 {
+            let e = zber::posli(adresa, &kluc, &[n; 12], &sprava("1"), t).unwrap_err();
+            assert!(e.starts_with("odpoveď") || e.starts_with("odoslanie"), "{e}");
+        }
+        let riadky = hlasene.lock().unwrap().clone();
+        let presmerovane: Vec<_> = riadky.iter().filter(|r| r.contains("krabička nájde server")).collect();
+        assert_eq!(presmerovane.len(), 1, "riadok len raz na krabičku: {riadky:?}");
+        // nič z presmerovaných správ sa neuložilo (zostali v rade krabičky pre server)
+        let ulozene = synchronizacia::zoznam(&d);
+        let zaznamy: Vec<_> = ulozene.keys().filter(|c| c.contains("108-RPi-5")).collect();
+        assert_eq!(zaznamy.len(), 1, "{zaznamy:?}");
+        assert_eq!(std::fs::read_to_string(d.join(zaznamy[0])).unwrap(), "z\n");
+        // server nebeží: PC odpovedá znova
+        z.server_nazive.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(zber::najdi(ciel, "rpi5", t).is_ok());
+        assert_eq!(zber::posli(adresa, &kluc, &[9; 12], &sprava("1"), t).unwrap(), "ok");
         let _ = std::fs::remove_dir_all(&d);
     }
 
