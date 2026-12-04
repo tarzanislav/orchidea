@@ -12,7 +12,11 @@
 //! - **Posun za vygenerovaný úsek**: volanie [`VolbyHls::posun_mimo`] (S3: `POST /hls/{id}/seek`), potom sa čaká,
 //!   kým zoznam cieľ nedosiahne (najviac [`VolbyHls::cakanie_na_segment`]).
 //! - **Výber variantu** z hlavného zoznamu podľa schopností krabičky (`orchidea_media::hls::vyber_variant`).
-//! - Šifrované segmenty (`EXT-X-KEY`) zatiaľ nie – chyba, nie ticho zlé prehrávanie.
+//! - **Šifrovanie `METHOD=AES-128`** (§5.2): kľúč 16 B z URI (pamätá sa posledný), IV z atribútu alebo číslo
+//!   segmentu (Media Sequence Number, 128 b big-endian); segment sa dešifruje po kúskoch (AES-CBC,
+//!   `orchidea_kryptografia`), posledný blok až na konci (výplň PKCS #7). **Kľúč, IV ani adresa kľúča sa nikde
+//!   nevypíšu.** Inicializácia `EXT-X-MAP` sa berie ako nešifrovaná \[H\]. `SAMPLE-AES` a iný `KEYFORMAT` než
+//!   `identity` → chyba, nie ticho zlé prehrávanie.
 //!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
@@ -24,7 +28,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orchidea_jadro::{Chyba, Vysledok};
-use orchidea_media::hls::{self, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania};
+use orchidea_kryptografia::aes::{DesifrovanieCbc, bez_vyplne_pkcs7};
+use orchidea_media::hls::{self, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania, Sifrovanie};
 use orchidea_media::kontajner::{self, FormatKontajnera, Kontajner, Posun};
 use orchidea_media::zivy::ZivyZdroj;
 use orchidea_media::{Limity, Paket, Stopa};
@@ -148,7 +153,81 @@ enum Podanie {
 }
 
 /// Podávanie inicializácie a segmentov do živého zdroja.
+/// Segment AES-128 (RFC 8216 §5.2): dešifrovanie CBC po kúskoch; posledný blok šifry sa drží, kým čítanie
+/// neskončí – až potom sa z neho odstráni výplň PKCS #7.
+struct Desifrovany {
+    vnutri: Box<dyn Read + Send>,
+    cbc: DesifrovanieCbc,
+    sifra: Vec<u8>,
+    von: Vec<u8>,
+    od: usize,
+    koniec: bool,
+}
+
+impl Desifrovany {
+    fn nove(vnutri: Box<dyn Read + Send>, kluc: &[u8; 16], iv: &[u8; 16]) -> Desifrovany {
+        let cbc = DesifrovanieCbc::nove(kluc, iv).expect("kľúč AES-128 má 16 B");
+        Desifrovany { vnutri, cbc, sifra: Vec::new(), von: Vec::new(), od: 0, koniec: false }
+    }
+}
+
+fn zle_sifrovanie(co: &str) -> std::io::Error {
+    std::io::Error::new(ErrorKind::InvalidData, format!("HLS AES-128: {co}"))
+}
+
+impl Read for Desifrovany {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.od >= self.von.len() {
+            if self.koniec {
+                return Ok(0);
+            }
+            let zaciatok = self.sifra.len();
+            self.sifra.resize(zaciatok + KUS, 0);
+            let n = loop {
+                match self.vnutri.read(&mut self.sifra[zaciatok..]) {
+                    Ok(n) => break n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        self.sifra.truncate(zaciatok);
+                        return Err(e);
+                    }
+                }
+            };
+            self.sifra.truncate(zaciatok + n);
+            let hotovych = if n == 0 {
+                self.koniec = true;
+                if self.sifra.is_empty() || !self.sifra.len().is_multiple_of(16) {
+                    return Err(zle_sifrovanie("segment nie je násobok 16 B"));
+                }
+                self.sifra.len()
+            } else {
+                // posledný celý blok (a neúplný zvyšok) počká na ďalší kúsok alebo koniec
+                (self.sifra.len() / 16).saturating_sub(1) * 16
+            };
+            let mut blok: Vec<u8> = self.sifra.drain(..hotovych).collect();
+            self.cbc.desifruj(&mut blok).map_err(|_| zle_sifrovanie("dĺžka"))?;
+            if self.koniec {
+                let n = bez_vyplne_pkcs7(&blok).map_err(|_| zle_sifrovanie("výplň PKCS #7"))?;
+                blok.truncate(n);
+            }
+            self.von = blok;
+            self.od = 0;
+        }
+        let n = buf.len().min(self.von.len() - self.od);
+        buf[..n].copy_from_slice(&self.von[self.od..self.od + n]);
+        self.od += n;
+        Ok(n)
+    }
+}
+
+/// IV segmentu: z `EXT-X-KEY`, inak číslo segmentu ako 128-bitové číslo big-endian (RFC 8216 §5.2).
+fn iv_segmentu(iv: Option<[u8; 16]>, cislo: u64) -> [u8; 16] {
+    iv.unwrap_or_else(|| u128::from(cislo).to_be_bytes())
+}
+
 struct Podavac {
+    /// posledný kľúč AES-128: adresa a 16 B (nikdy do výpisu)
+    kluc: Option<(String, [u8; 16])>,
     zivy: Arc<ZivyZdroj>,
     citany: Option<Box<dyn Read + Send>>,
     kus: Vec<u8>,
@@ -162,6 +241,7 @@ struct Podavac {
 impl Podavac {
     fn novy(okno: usize, od: u64) -> Podavac {
         Podavac {
+            kluc: None,
             zivy: ZivyZdroj::novy(okno),
             citany: None,
             kus: Vec::new(),
@@ -206,9 +286,29 @@ impl Podavac {
             return Ok(Podanie::Pokrok);
         }
         let Some(seg) = Podavac::segment(z, self.dalsi) else { return Ok(Podanie::Nic) };
-        if seg.sifrovanie.is_some() {
-            return Err(Chyba::Chybajuce("HLS: šifrované segmenty (EXT-X-KEY) LÝRA zatiaľ neprehrá".into()));
-        }
+        let desifrovanie = match &seg.sifrovanie {
+            None => None,
+            Some(Sifrovanie::Aes128 { adresa, iv, format }) if format == "identity" => {
+                let a = s_otazkou(otazka, adresa);
+                let kluc = match &self.kluc {
+                    Some((k, kluc)) if *k == a => *kluc,
+                    _ => {
+                        let b = stiahni_cele(st, &a, None, 16)?;
+                        let kluc: [u8; 16] = b
+                            .try_into()
+                            .map_err(|_| Chyba::PoskodeneData("HLS: kľúč AES-128 nemá 16 B".into()))?;
+                        self.kluc = Some((a, kluc));
+                        kluc
+                    }
+                };
+                Some((kluc, iv_segmentu(*iv, seg.cislo)))
+            }
+            Some(_) => {
+                return Err(Chyba::Chybajuce(
+                    "HLS: šifrovanie SAMPLE-AES alebo iný KEYFORMAT LÝRA neprehrá (len AES-128)".into(),
+                ));
+            }
+        };
         if seg.inicializacia.is_some() && seg.inicializacia != self.init {
             if self.init.is_some() {
                 return Ok(Podanie::NovaInicializacia);
@@ -223,7 +323,11 @@ impl Podavac {
         if seg.nespojitost && self.dalsi > self.prvy {
             self.zivy.nespojitost();
         }
-        self.citany = Some(st.stiahni(&s_otazkou(otazka, &seg.adresa), seg.rozsah)?);
+        let telo = st.stiahni(&s_otazkou(otazka, &seg.adresa), seg.rozsah)?;
+        self.citany = Some(match desifrovanie {
+            Some((kluc, iv)) => Box::new(Desifrovany::nove(telo, &kluc, &iv)),
+            None => telo,
+        });
         self.dalsi += 1;
         Ok(Podanie::Pokrok)
     }
@@ -535,5 +639,48 @@ mod skusky {
         assert_eq!(s_otazkou(Some("sig=1"), "https://a/b.m4s"), "https://a/b.m4s?sig=1");
         assert_eq!(s_otazkou(Some("sig=1"), "https://a/b.m4s?x=2"), "https://a/b.m4s?x=2");
         assert_eq!(s_otazkou(None, "https://a/b.m4s"), "https://a/b.m4s");
+    }
+
+    /// Čítačka po `n` bajtoch (sieť dáva segment po kúskoch).
+    struct PoKuskoch(std::io::Cursor<Vec<u8>>, usize);
+
+    impl Read for PoKuskoch {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.1);
+            self.0.read(&mut buf[..n])
+        }
+    }
+
+    #[test]
+    fn desifrovanie_po_kuskoch() {
+        let (kluc, iv) = ([7u8; 16], iv_segmentu(None, 0x0102));
+        assert_eq!(iv[14..], [1, 2]);
+        let aes = orchidea_kryptografia::aes::Aes::novy(&kluc).unwrap();
+        for dlzka in [0usize, 1, 15, 16, 17, 100_000] {
+            let otvoreny: Vec<u8> = (0..dlzka).map(|i| (i * 7 % 251) as u8).collect();
+            // šifra: CBC s výplňou PKCS #7
+            let mut v = otvoreny.clone();
+            let n = 16 - dlzka % 16;
+            v.extend(std::iter::repeat_n(n as u8, n));
+            let mut p = iv;
+            for kus in v.chunks_exact_mut(16) {
+                let mut b: [u8; 16] = std::array::from_fn(|i| kus[i] ^ p[i]);
+                aes.blok(&mut b);
+                kus.copy_from_slice(&b);
+                p = b;
+            }
+            for kus in [1usize, 7, 16, 4096] {
+                let citac = PoKuskoch(std::io::Cursor::new(v.clone()), kus);
+                let mut d = Desifrovany::nove(Box::new(citac), &kluc, &iv);
+                let mut von = Vec::new();
+                d.read_to_end(&mut von).unwrap();
+                assert_eq!(von, otvoreny, "dĺžka {dlzka}, kúsky po {kus} B");
+            }
+        }
+        // orezaný segment (nie násobok 16 B) a prázdny segment sú chyba
+        let mut d = Desifrovany::nove(Box::new(std::io::Cursor::new(vec![0u8; 20])), &kluc, &iv);
+        assert!(d.read_to_end(&mut Vec::new()).is_err());
+        let mut d = Desifrovany::nove(Box::new(std::io::Cursor::new(Vec::new())), &kluc, &iv);
+        assert!(d.read_to_end(&mut Vec::new()).is_err());
     }
 }

@@ -48,6 +48,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-s3",
  "orchidea-jadro",
+ "orchidea-kryptografia",
  "orchidea-media",
  "orchidea-siet",
 ]

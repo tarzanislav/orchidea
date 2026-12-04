@@ -17,6 +17,7 @@ vrstva = 2
 orchidea-jadro.workspace = true
 orchidea-media.workspace = true
 orchidea-siet.workspace = true
+orchidea-kryptografia.workspace = true
 lyra-s3.workspace = true
 
 [lints]

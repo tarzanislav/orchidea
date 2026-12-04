@@ -234,14 +234,69 @@ fn podpis_sa_doplni_adresam_bez_otazky() {
     assert_eq!(vsetky(&mut k).len(), 200);
 }
 
+/// AES-128-CBC s výplňou PKCS #7 (na skúšku – dešifrovanie je v `lyra_prud`).
+fn zasifruj(kluc: &[u8; 16], iv: [u8; 16], d: &[u8]) -> Vec<u8> {
+    let aes = orchidea_kryptografia::aes::Aes::novy(kluc).unwrap();
+    let n = 16 - d.len() % 16;
+    let mut v = d.to_vec();
+    v.extend(std::iter::repeat_n(n as u8, n));
+    let mut predosly = iv;
+    for kus in v.chunks_exact_mut(16) {
+        let mut b: [u8; 16] = std::array::from_fn(|i| kus[i] ^ predosly[i]);
+        aes.blok(&mut b);
+        kus.copy_from_slice(&b);
+        predosly = b;
+    }
+    v
+}
+
 #[test]
-fn sifrovane_segmenty_su_chyba() {
+fn aes_128_segmenty_ako_subor() {
+    // segmenty 0–3 kľúčom A bez IV (IV = číslo segmentu), 4–7 kľúčom B s IV; init nešifrovaný
+    let s = Server::novy(None, SEGMENTOV, true, "VOD");
+    let (ka, kb) = ([0x11u8; 16], *b"0123456789abcdef");
+    let iv_b = [0xA5u8; 16];
+    let mut t = index(SEGMENTOV, true, "VOD");
+    t = t.replace(
+        "#EXT-X-MAP:URI=\"init.mp4\"\n",
+        "#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"kluc/a\"\n",
+    );
+    t = t.replace(
+        "#EXTINF:1.000,\nseg_00004.m4s",
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"kluc/b\",IV=0xA5A5A5A5A5A5A5A5A5A5A5A5A5A5A5A5\n#EXTINF:1.000,\nseg_00004.m4s",
+    );
+    {
+        let mut m = s.subory.lock().unwrap();
+        m.insert(format!("{ZAKLAD}index.m3u8"), t.into_bytes());
+        m.insert(format!("{ZAKLAD}kluc/a"), ka.to_vec());
+        m.insert(format!("{ZAKLAD}kluc/b"), kb.to_vec());
+        for k in 0..SEGMENTOV {
+            let a = format!("{ZAKLAD}seg_{k:05}.m4s");
+            let d = m[&a].clone();
+            let z =
+                if k < 4 { zasifruj(&ka, (k as u128).to_be_bytes(), &d) } else { zasifruj(&kb, iv_b, &d) };
+            m.insert(a, z);
+        }
+    }
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), VolbyHls::default());
+    assert_eq!(vsetky(&mut k), zo_suboru(), "dešifrované segmenty = pôvodný súbor");
+    assert_eq!((s.pocet("kluc/a"), s.pocet("kluc/b")), (1, 1), "kľúč sa stiahne raz");
+    assert!(!format!("{k:?}").contains("kluc"), "adresa kľúča nie je vo výpise");
+    // zlý kľúč → výplň nesedí → chyba, nie ticho zlé prehrávanie
+    s.subory.lock().unwrap().insert(format!("{ZAKLAD}kluc/a"), vec![0x22; 16]);
+    let r = hls::otvor(s.clone(), &format!("{ZAKLAD}index.m3u8"), VolbyHls::default())
+        .and_then(|mut k| std::iter::from_fn(|| k.dalsi_paket().transpose()).collect::<Vysledok<Vec<_>>>());
+    assert!(r.is_err(), "zlý kľúč musí byť chyba");
+}
+
+#[test]
+fn sample_aes_je_chyba() {
     let s = Server::novy(None, SEGMENTOV, true, "VOD");
     let t = index(SEGMENTOV, true, "VOD")
-        .replace("#EXT-X-MAP", "#EXT-X-KEY:METHOD=AES-128,URI=\"kluc\"\n#EXT-X-MAP");
+        .replace("#EXT-X-MAP", "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"kluc\"\n#EXT-X-MAP");
     s.subory.lock().unwrap().insert(format!("{ZAKLAD}index.m3u8"), t.into_bytes());
     let e = hls::otvor(s.clone(), &format!("{ZAKLAD}index.m3u8"), VolbyHls::default()).unwrap_err();
-    assert!(e.to_string().contains("šifrované"), "{e}");
+    assert!(e.to_string().contains("SAMPLE-AES"), "{e}");
 }
 
 #[test]
