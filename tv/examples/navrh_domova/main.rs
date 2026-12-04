@@ -161,6 +161,35 @@ fn main() {
         o.udalost(UdalostAdresy::Neplatna);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa_chyba{pripona}.png"));
     }
+    // IPTV (I3) – pridanie zdroja: výber druhu, heslo (posledný znak viditeľný) a meno, ktoré server odmietol
+    use orchidea_tv::iptv::{ChybaZdroja, PridanieZdroja, UdalostZdroja};
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let kl = |o: &mut PridanieZdroja, k: Kluc| {
+            o.udalost(UdalostZdroja::Kluc(k));
+        };
+        let pis = |o: &mut PridanieZdroja, s: &str| {
+            for c in s.chars() {
+                o.udalost(UdalostZdroja::Kluc(Kluc::Znak(c)));
+            }
+        };
+        let mut o = PridanieZdroja::nova(st);
+        kl(&mut o, Kluc::Dole);
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_zdroj{pripona}.png"));
+        kl(&mut o, Kluc::Ok);
+        pis(&mut o, "http://tv.priklad.sk:8080");
+        kl(&mut o, Kluc::Ok);
+        pis(&mut o, "jano");
+        kl(&mut o, Kluc::Ok);
+        pis(&mut o, "Tajne7");
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_zdroj_heslo{pripona}.png"));
+        kl(&mut o, Kluc::Ok);
+        pis(&mut o, "Moja IPTV");
+        kl(&mut o, Kluc::Ok);
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_zdroj_overujem{pripona}.png"));
+        o.udalost(UdalostZdroja::Chyba(ChybaZdroja::Prihlasenie));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_zdroj_chyba{pripona}.png"));
+    }
     // server médií S3 – ovládanie prehrávania (OSD) nad snímkou filmu: panel v úvode pri pauze, posun na časovej
     // osi, výber zvukovej stopy
     use orchidea_tv::s3::{OsdS3, UdalostOsd};

@@ -84,7 +84,8 @@ impl Kreslic {
             );
         }
         if k.is_empty() {
-            return;
+            // celý mimo plátna: zapíše sa aj tak (bez kontrastu), aby skúška bezpečnej plochy text nestratila
+            k.push(f64::INFINITY);
         }
         k.sort_by(f64::total_cmp);
         let zaznam = Meranie {

@@ -14,12 +14,14 @@
 //! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
 
 pub mod domov;
+pub mod iptv;
 pub mod kreslenie;
 pub mod navigacia;
 pub mod pocasie;
 pub mod s3;
 pub mod texty;
 pub mod udalosti;
+pub mod zadanie;
 
 pub use domov::{Domov, PrvokDomova};
 pub use udalosti::{Akcia, Kluc, PocasieDomova, UdajeDomova, Udalost};

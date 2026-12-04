@@ -232,6 +232,82 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
     ("s3.osd.kapitoly", "Kapitoly", "Kapitoly", "Chapters"),
+    ("zadanie.napoveda_adresy", "http://…", "http://…", "http://…"),
+    ("zadanie.medzera", "Mezera", "Medzera", "Space"),
+    ("iptv.zdroj.nadpis", "Přidat zdroj IPTV", "Pridať zdroj IPTV", "Add IPTV source"),
+    (
+        "iptv.zdroj.navod",
+        "Údaje dostanete od poskytovatele IPTV. Ukládají se jen v krabičce.",
+        "Údaje dostanete od poskytovateľa IPTV. Ukladajú sa len v krabičke.",
+        "You get the details from your IPTV provider. They are stored only in the box.",
+    ),
+    ("iptv.zdroj.m3u", "Seznam stanic M3U", "Zoznam staníc M3U", "M3U channel list"),
+    ("iptv.zdroj.m3u_popis", "adresa seznamu", "adresa zoznamu", "list address"),
+    ("iptv.zdroj.xtream", "Xtream Codes", "Xtream Codes", "Xtream Codes"),
+    (
+        "iptv.zdroj.xtream_popis",
+        "server, jméno a heslo",
+        "server, meno a heslo",
+        "server, user name and password",
+    ),
+    ("iptv.zdroj.adresa", "Adresa seznamu M3U", "Adresa zoznamu M3U", "M3U list address"),
+    (
+        "iptv.zdroj.adresa_navod",
+        "Celá adresa od poskytovatele, např. http://server/seznam.m3u.",
+        "Celá adresa od poskytovateľa, napr. http://server/zoznam.m3u.",
+        "The full address from the provider, e.g. http://server/list.m3u.",
+    ),
+    ("iptv.zdroj.server", "Server Xtream Codes", "Server Xtream Codes", "Xtream Codes server"),
+    (
+        "iptv.zdroj.server_navod",
+        "Adresa serveru i s portem, např. http://server:8080.",
+        "Adresa servera aj s portom, napr. http://server:8080.",
+        "Server address with the port, e.g. http://server:8080.",
+    ),
+    ("iptv.zdroj.meno", "Jméno", "Meno", "User name"),
+    (
+        "iptv.zdroj.meno_navod",
+        "Uživatelské jméno od poskytovatele.",
+        "Používateľské meno od poskytovateľa.",
+        "The user name from the provider.",
+    ),
+    ("iptv.zdroj.heslo", "Heslo", "Heslo", "Password"),
+    (
+        "iptv.zdroj.heslo_navod",
+        "Heslo je skryté – vidět je jen naposledy napsaný znak.",
+        "Heslo je skryté – vidno len naposledy napísaný znak.",
+        "The password is hidden – only the last typed character is shown.",
+    ),
+    ("iptv.zdroj.nazov", "Název zdroje", "Názov zdroja", "Source name"),
+    (
+        "iptv.zdroj.nazov_navod",
+        "Nepovinné – pod tímto názvem se zdroj ukáže ve Zdrojích.",
+        "Nepovinné – pod týmto názvom sa zdroj ukáže v Zdrojoch.",
+        "Optional – the source appears under this name in Sources.",
+    ),
+    ("iptv.zdroj.dalej", "Další", "Ďalej", "Next"),
+    ("iptv.zdroj.ulozit", "Uložit", "Uložiť", "Save"),
+    ("iptv.zdroj.overujem", "Ověřuji zdroj…", "Overujem zdroj…", "Checking the source…"),
+    ("iptv.zdroj.spat_krok", "Zpět – předchozí krok", "Späť – predchádzajúci krok", "Back – previous step"),
+    ("iptv.zdroj.spat_upravit", "Zpět – upravit údaje", "Späť – upraviť údaje", "Back – edit details"),
+    (
+        "iptv.chyba.adresa",
+        "Adresa není platná nebo server neodpovídá.",
+        "Adresa nie je platná alebo server neodpovedá.",
+        "The address is not valid or the server does not respond.",
+    ),
+    (
+        "iptv.chyba.prihlasenie",
+        "Server odmítl jméno nebo heslo.",
+        "Server odmietol meno alebo heslo.",
+        "The server rejected the user name or password.",
+    ),
+    (
+        "iptv.chyba.zoznam",
+        "Seznam stanic se nepodařilo přečíst.",
+        "Zoznam staníc sa nepodarilo prečítať.",
+        "The channel list could not be read.",
+    ),
     ("s3.osd.kapitola", "Kapitola {n}", "Kapitola {n}", "Chapter {n}"),
     // server médií S3 – prepojenie účtu služby kódom (meno služby dodá server)
     ("s3.prepojenie.nadpis", "Propojit účet služby", "Prepojiť účet služby", "Link service account"),
@@ -477,13 +553,15 @@ mod skusky {
             include_str!("s3/kniznica.rs"),
             include_str!("s3/prepojenie.rs"),
             include_str!("s3/nastavenia.rs"),
+            include_str!("zadanie.rs"),
+            include_str!("iptv/zdroj.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
             for cast in z.split('"').skip(1).step_by(2) {
                 let kluc_tvar = cast.contains('.')
                     && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-                    && ["domov.", "pocasie.", "aplikacia.", "datum.", "s3."]
+                    && ["domov.", "pocasie.", "aplikacia.", "datum.", "s3.", "zadanie.", "iptv."]
                         .iter()
                         .any(|p| cast.starts_with(p));
                 if kluc_tvar {
