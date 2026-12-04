@@ -334,10 +334,11 @@ def useky_mien(wikitext, wiki):
             druh = "mena"
         for k in krajiny:
             useky.append((k, druh, obsah))
-    if vlastna and not any(k == vlastna for k, _, _ in useky):
+    if vlastna:
+        # veta v úvode („Svátek má Kristián.“) – meno občianskeho kalendára; pre CZ má prednosť pred odrážkami
         uvod = re.split(r"^==", text, maxsplit=1, flags=re.M)[0]
         for m in VETA_MIEN[wiki].finditer(uvod):
-            useky.append((vlastna, "mena", m.group(1)))
+            useky.append((vlastna, "uvod", m.group(1)))
     return useky
 
 
@@ -376,12 +377,18 @@ def bez_opakovania(v):
 def den_z_usekov(useky, krajina, rozbalene=None):
     """Mená a sviatky krajiny z úsekov článku (šablóny už rozbalené v `rozbalene` – rovnaké poradie).
 
-    CZ: mená len z **prvého úseku, ktorý nejaké meno má** – v článkoch cs je prvá odrážka pod „Česko“ meno
-    občianskeho kalendára a ďalšie odrážky sú doplnkové mená (4. listopad: Karel; Jesika, Mojžíš …) [H, overí
-    porovnanie s Wikidata]. SK (zoznam alebo odrážka „Slovensko: …“) a sviatky zo všetkých úsekov."""
+    CZ: mená občianskeho kalendára z **vety v úvode** („Svátek má Kristián.“), aj keď je bez mena (sviatok); bez
+    vety z **prvého úseku, ktorý nejaké meno má** – ďalšie odrážky pod „Česko“ sú doplnkové mená (4. listopad: Karel;
+    Jesika, Mojžíš …). SK (zoznam alebo odrážka „Slovensko: …“) a sviatky zo všetkých úsekov."""
     mena, sviatky = [], []
+    uvod = krajina == "CZ" and any(k == krajina and d == "uvod" for k, d, _ in useky)
     for i, (k, druh, obsah) in enumerate(useky):
         if k != krajina:
+            continue
+        if druh == "uvod":
+            m, s = polozky_useku(obsah, "mena")
+            mena = m if krajina == "CZ" else bez_opakovania(mena + m)
+            sviatky += s
             continue
         if rozbalene is not None and rozbalene[i] is not None:
             obsah = rozbalene[i]
@@ -389,7 +396,7 @@ def den_z_usekov(useky, krajina, rozbalene=None):
             # šablóna rozbalená na tabuľku (napr. počasie Klementina v sekcii Svátky, 5. srpen) – nie mená
             continue
         m, s = polozky_useku(obsah, druh)
-        if krajina != "CZ" or not mena:
+        if krajina != "CZ" or not (mena or uvod):
             mena += m
         sviatky += s
     return bez_opakovania(mena), bez_opakovania([s for s in sviatky if s not in mena])
@@ -963,6 +970,13 @@ def skusky():
                    "'''Katolický kalendář:'''\n* svatý [[Karel Boromejský]]\n'''Svět:'''\n* [[Itálie]]: Den sjednocení\n",
                    "cs")
     rovne(den_z_usekov(u, "CZ"), (["Karel", "Karla"], []), "cs tučné Česko: a doplnkové mená")
+    # 5e. CZ: veta v úvode má prednosť pred odrážkami; veta so sviatkom = deň bez mena
+    t = ("'''5. srpen''' je den. Svátek má [[Kristián]].\n== Svátky ==\n=== Česko ===\n* [[Mečislav]]\n* Ota\n")
+    rovne(den_z_usekov(useky_mien(t, "cs"), "CZ"), (["Kristián"], []), "cs veta v úvode")
+    t = ("'''1. leden''' je den. Svátek má [[Den obnovy samostatného českého státu]].\n== Svátky ==\n"
+         "=== Česko ===\n* [[Mečislav]]\n")
+    rovne(den_z_usekov(useky_mien(t, "cs"), "CZ"), ([], ["Den obnovy samostatného českého státu"]),
+          "cs veta v úvode – sviatok bez mena")
     # 6. Wikidata – deň z anglického popisu
     rovne(den_z_popisu("November 30"), (11, 30), "wd deň 1")
     rovne(den_z_popisu("29 February"), (2, 29), "wd deň 2")
