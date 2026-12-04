@@ -35,7 +35,8 @@ pub(crate) const P256: Parametre = Parametre {
     gy: "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
 };
 
-const P384: Parametre = Parametre {
+/// Parametre P-384 zdieľa aj dohoda o kľúči v konštantnom čase ([`crate::p384`]).
+pub(crate) const P384: Parametre = Parametre {
     p: "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
     n: "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
     b: "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
@@ -247,15 +248,23 @@ pub fn over(krivka: Krivka, kluc: &[u8], odtlacok: &[u8], r: &[u8], s: &[u8]) ->
     if velke::porovnaj(&x, &rr).is_eq() { Ok(()) } else { Err(Chyba::Nesedi) }
 }
 
-/// Len pre skúšky modulu [`crate::p256`]: k·Q na P-256 touto (nezávislou) aritmetikou v premenlivom čase – Jakobiho
-/// súradnice, dvojkový rozvoj k. `bod` = 04 ‖ X ‖ Y, bez neho G. Vráti afinné (x, y) po 32 B; `None` pre nekonečno.
+/// Len pre skúšky modulu [`crate::p256`]: k·Q na P-256 – pozri [`nasobok_bodu`].
 #[cfg(test)]
 pub(crate) fn nasobok_p256(k: &[u8], bod: Option<&[u8]>) -> Option<(Vec<u8>, Vec<u8>)> {
-    let par = &P256;
+    nasobok_bodu(Krivka::P256, k, bod)
+}
+
+/// Len pre skúšky modulov [`crate::p256`] a [`crate::p384`]: k·Q touto (nezávislou) aritmetikou v premenlivom čase
+/// – Jakobiho súradnice, dvojkový rozvoj k. `bod` = 04 ‖ X ‖ Y, bez neho G. Vráti afinné (x, y) po dĺžke súradnice
+/// krivky; `None` pre nekonečno.
+#[cfg(test)]
+pub(crate) fn nasobok_bodu(krivka: Krivka, k: &[u8], bod: Option<&[u8]>) -> Option<(Vec<u8>, Vec<u8>)> {
+    let par = krivka.parametre();
+    let d = krivka.dlzka();
     let pm = Modul::novy(&z_hex(par.p))?;
     let t = Teleso { b: pm.do_tvaru(&z_hex(par.b)), p: pm };
     let (x, y) = match bod {
-        Some(b) => (velke::z_bajtov(&b[1..33]), velke::z_bajtov(&b[33..65])),
+        Some(b) => (velke::z_bajtov(&b[1..1 + d]), velke::z_bajtov(&b[1 + d..1 + 2 * d])),
         None => (z_hex(par.gx), z_hex(par.gy)),
     };
     let q = Bod { x: t.p.do_tvaru(&x), y: t.p.do_tvaru(&y), z: t.p.jedna() };
@@ -275,7 +284,7 @@ pub(crate) fn nasobok_p256(k: &[u8], bod: Option<&[u8]>) -> Option<(Vec<u8>, Vec
     let zi2 = p.nasob(&zi, &zi);
     let x = p.z_tvaru(&p.nasob(&a.x, &zi2));
     let y = p.z_tvaru(&p.nasob(&a.y, &p.nasob(&zi2, &zi)));
-    Some((velke::na_bajty(&x, 32)?, velke::na_bajty(&y, 32)?))
+    Some((velke::na_bajty(&x, d)?, velke::na_bajty(&y, d)?))
 }
 
 fn posun_vpravo(a: &[u64], o: usize) -> Slova {
