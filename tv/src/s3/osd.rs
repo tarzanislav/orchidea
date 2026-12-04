@@ -14,6 +14,7 @@
 
 use super::AkciaS3;
 use super::detail::skrat;
+use super::meno_jazyka;
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
@@ -240,21 +241,6 @@ pub fn cas_text(ms: u64, s_hodinami: bool) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
-    }
-}
-
-/// Meno jazyka podľa kódu ISO 639 (vlastné meno jazyka); neznámy kód veľkými písmenami.
-fn meno_jazyka(kod: &str) -> String {
-    match kod.to_ascii_lowercase().as_str() {
-        "sk" | "slk" | "slo" => "Slovenčina".into(),
-        "cs" | "ces" | "cze" => "Čeština".into(),
-        "en" | "eng" => "English".into(),
-        "de" | "deu" | "ger" => "Deutsch".into(),
-        "pl" | "pol" => "Polski".into(),
-        "hu" | "hun" => "Magyar".into(),
-        "it" | "ita" => "Italiano".into(),
-        "nl" | "nld" | "dut" => "Nederlands".into(),
-        _ => kod.to_uppercase(),
     }
 }
 

@@ -246,4 +246,25 @@ fn main() {
         o.udalost(UdalostPrepojenia::Kod(kod, 0));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_prepojenie{pripona}.png"));
     }
+    // nastavenia: zoznam (zameraný jazyk titulkov) a otvorený výber jazyka
+    use orchidea_tv::s3::{NastaveniaS3, SluzbaNastaveni, UdajeNastaveni, UdalostNastaveni, VelkostTitulkov};
+    let udaje = UdajeNastaveni {
+        jazyk_zvuku: None,
+        jazyk_titulkov: Some("sk".into()),
+        velkost_titulkov: VelkostTitulkov::Stredne,
+        sluzby: vec![SluzbaNastaveni {
+            id: "s1".into(),
+            nazov: "Služba sledovania pozretého".into(),
+            prepojenie_kodom: true,
+            prepojena: Some(false),
+        }],
+    };
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut n = NastaveniaS3::nove(st, udaje.clone());
+        n.udalost(UdalostNastaveni::Kluc(Kluc::Dole));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("s3_nastavenia{pripona}.png"));
+        n.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("s3_nastavenia_vyber{pripona}.png"));
+    }
 }

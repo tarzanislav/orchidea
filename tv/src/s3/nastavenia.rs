@@ -1,0 +1,638 @@
+//! Nastavenia LÝRY pre server médií S3: **Prehrávanie** (predvolený jazyk zvuku a titulkov, veľkosť titulkov),
+//! **Prepojené služby** (zo servera – prepojenie kódom otvorí [`super::ObrazovkaPrepojenia`]) a **Server médií**
+//! (zmena adresy, odhlásenie televízora s potvrdením).
+//!
+//! Obrazovka nič neukladá ani neposiela: vráti príkaz ([`PrikazNastaveni`]) a hostiteľ ho vybaví (predvoľby stôp
+//! na serveri `PUT /me/track-preferences`, veľkosť titulkov v krabičke, odhlásenie `POST /auth/logout`) a pošle nové
+//! údaje ([`UdalostNastaveni::Udaje`]). Výstup je vlastný ([`OdozvaNastaveni`]) – `AkciaS3` sa nemení.
+//!
+//! Pohyb: hore a dole po riadkoch (obrazovka sa posúva, aby bol zameraný riadok celý viditeľný), OK otvorí výber
+//! vpravo (šípky, OK vyberie, Späť zavrie) alebo vykoná akciu; Späť zavrie nastavenia.
+
+use super::detail::skrat;
+use super::meno_jazyka;
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::Kluc;
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+
+/// Jazyky v ponuke (ISO 639-1); server dostane kód, obrazovka ukáže vlastné meno jazyka.
+pub const JAZYKY: [&str; 8] = ["sk", "cs", "en", "de", "hu", "pl", "it", "fr"];
+
+/// Veľkosť titulkov (násobok rezu titulkov).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VelkostTitulkov {
+    Male,
+    #[default]
+    Stredne,
+    Velke,
+}
+
+impl VelkostTitulkov {
+    pub const VSETKY: [VelkostTitulkov; 3] =
+        [VelkostTitulkov::Male, VelkostTitulkov::Stredne, VelkostTitulkov::Velke];
+
+    /// Násobok rezu titulkov.
+    pub fn nasobok(self) -> f32 {
+        match self {
+            VelkostTitulkov::Male => 0.8,
+            VelkostTitulkov::Stredne => 1.0,
+            VelkostTitulkov::Velke => 1.25,
+        }
+    }
+
+    fn kluc(self) -> &'static str {
+        match self {
+            VelkostTitulkov::Male => "s3.nastavenia.male",
+            VelkostTitulkov::Stredne => "s3.nastavenia.stredne",
+            VelkostTitulkov::Velke => "s3.nastavenia.velke",
+        }
+    }
+}
+
+/// Služba zo servera (`GET /me/integrations`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SluzbaNastaveni {
+    pub id: String,
+    /// meno zo servera (bez neho id)
+    pub nazov: String,
+    /// služba sa prepája kódom (`account_link`) – inak sa nastavuje na webe servera
+    pub prepojenie_kodom: bool,
+    /// `None` = stav sa ešte nezistil
+    pub prepojena: Option<bool>,
+}
+
+/// Údaje nastavení od hostiteľa.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UdajeNastaveni {
+    /// predvolený jazyk zvuku; `None` = pôvodný
+    pub jazyk_zvuku: Option<String>,
+    /// predvolený jazyk titulkov; `None` = vypnuté
+    pub jazyk_titulkov: Option<String>,
+    pub velkost_titulkov: VelkostTitulkov,
+    pub sluzby: Vec<SluzbaNastaveni>,
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrikazNastaveni {
+    JazykZvuku(Option<String>),
+    JazykTitulkov(Option<String>),
+    VelkostTitulkov(VelkostTitulkov),
+    /// otvoriť prepojenie služby `id` kódom
+    Prepoj(String),
+    /// otvoriť zadanie adresy servera
+    Adresa,
+    /// odhlásiť televízor zo servera (potvrdené)
+    Odhlasit,
+    Zavriet,
+}
+
+/// Odozva na udalosť.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaNastaveni {
+    pub prikaz: Option<PrikazNastaveni>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostNastaveni {
+    Udaje(Box<UdajeNastaveni>),
+    Kluc(Kluc),
+}
+
+/// Riadok zoznamu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiadokNastaveni {
+    JazykZvuku,
+    JazykTitulkov,
+    VelkostTitulkov,
+    Sluzba(usize),
+    Adresa,
+    Odhlasit,
+}
+
+/// Prvok na obrazovke: nadpis skupiny alebo riadok.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Prvok {
+    Nadpis(&'static str),
+    Riadok(RiadokNastaveni),
+}
+
+/// Čo je otvorené nad zoznamom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OknoNastaveni {
+    Ziadne,
+    /// výber hodnoty riadku; zameraná možnosť
+    Vyber(RiadokNastaveni, usize),
+    /// potvrdenie odhlásenia; `true` = zameraný Odhlásiť
+    Odhlasenie(bool),
+}
+
+/// Obrazovka nastavení.
+#[derive(Debug, Clone)]
+pub struct NastaveniaS3 {
+    stupnica: StupnicaTv,
+    udaje: UdajeNastaveni,
+    prvky: Vec<Prvok>,
+    /// index zameraného prvku (vždy riadok)
+    zamerany: usize,
+    okno: OknoNastaveni,
+    posun_y: f32,
+}
+
+impl NastaveniaS3 {
+    pub fn nove(st: StupnicaTv, u: UdajeNastaveni) -> NastaveniaS3 {
+        let mut n = NastaveniaS3 {
+            stupnica: st,
+            udaje: u,
+            prvky: Vec::new(),
+            zamerany: 0,
+            okno: OknoNastaveni::Ziadne,
+            posun_y: 0.0,
+        };
+        n.zostav(None);
+        n
+    }
+
+    pub fn zameranie(&self) -> Option<RiadokNastaveni> {
+        match self.prvky.get(self.zamerany) {
+            Some(Prvok::Riadok(r)) => Some(*r),
+            _ => None,
+        }
+    }
+
+    pub fn okno(&self) -> OknoNastaveni {
+        self.okno
+    }
+
+    fn zostav(&mut self, predtym: Option<RiadokNastaveni>) {
+        let mut p = vec![
+            Prvok::Nadpis("s3.nastavenia.prehravanie"),
+            Prvok::Riadok(RiadokNastaveni::JazykZvuku),
+            Prvok::Riadok(RiadokNastaveni::JazykTitulkov),
+            Prvok::Riadok(RiadokNastaveni::VelkostTitulkov),
+        ];
+        if !self.udaje.sluzby.is_empty() {
+            p.push(Prvok::Nadpis("s3.nastavenia.sluzby"));
+            p.extend((0..self.udaje.sluzby.len()).map(|i| Prvok::Riadok(RiadokNastaveni::Sluzba(i))));
+        }
+        p.push(Prvok::Nadpis("s3.domov.nadpis"));
+        p.push(Prvok::Riadok(RiadokNastaveni::Adresa));
+        p.push(Prvok::Riadok(RiadokNastaveni::Odhlasit));
+        self.prvky = p;
+        self.zamerany = predtym
+            .and_then(|r| self.prvky.iter().position(|x| *x == Prvok::Riadok(r)))
+            .or_else(|| self.prvky.iter().position(|x| matches!(x, Prvok::Riadok(_))))
+            .unwrap_or(0);
+        self.posun();
+    }
+
+    // ------------------------------------------------------------------------------------------ rozloženie
+
+    fn vyska_riadku(&self) -> f32 {
+        let st = &self.stupnica;
+        st.rozmer(80.0).max((HORE - DOLE) * st.text.velkost + st.rozmer(24.0))
+    }
+
+    fn vyska_nadpisu(&self) -> f32 {
+        let st = &self.stupnica;
+        (HORE - DOLE) * st.popis.velkost + st.rozmer(40.0)
+    }
+
+    /// Horný okraj zoznamu (pod nadpisom obrazovky).
+    fn hore(&self) -> f32 {
+        TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
+    }
+
+    /// Šírka zoznamu (vľavo; vpravo ostane miesto pre výber).
+    fn sirka(&self) -> f32 {
+        self.stupnica.rozmer(1000.0).min(W - 2.0 * TV_OKRAJ_X)
+    }
+
+    /// Prvok `i` na stránke (pred posunom).
+    fn prvok(&self, i: usize) -> Obdlznik {
+        let mut y = self.hore();
+        for (j, p) in self.prvky.iter().enumerate() {
+            let h = match p {
+                Prvok::Nadpis(_) => self.vyska_nadpisu(),
+                Prvok::Riadok(_) => self.vyska_riadku(),
+            };
+            if j == i {
+                return Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h);
+            }
+            y += h + match p {
+                Prvok::Riadok(_) => self.stupnica.rozmer(8.0),
+                Prvok::Nadpis(_) => 0.0,
+            };
+        }
+        Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), 0.0)
+    }
+
+    fn na_obrazovke(&self, i: usize) -> Obdlznik {
+        let o = self.prvok(i);
+        Obdlznik::novy(o.x, o.y - self.posun_y, o.w, o.h)
+    }
+
+    /// Posun, aby bol zameraný riadok (s nadpisom skupiny nad ním, ak je) celý v bezpečnej ploche.
+    fn posun(&mut self) {
+        let o = self.prvok(self.zamerany);
+        let hore = if self.zamerany > 0 && matches!(self.prvky[self.zamerany - 1], Prvok::Nadpis(_)) {
+            self.prvok(self.zamerany - 1).y
+        } else {
+            o.y
+        };
+        let dole = H - TV_OKRAJ_Y - 8.0;
+        if hore - self.posun_y < self.hore() {
+            self.posun_y = (hore - self.hore()).max(0.0);
+        } else if o.y + o.h - self.posun_y > dole {
+            self.posun_y = o.y + o.h - dole;
+        }
+    }
+
+    /// Možnosti výberu riadku (texty) a vybraná.
+    fn moznosti(&self, j: Jazyk, r: RiadokNastaveni) -> (Vec<String>, usize) {
+        let jazyky = |prazdny: &str, vybrany: &Option<String>| {
+            let mut v = vec![texty::text(j, prazdny).to_string()];
+            v.extend(JAZYKY.iter().map(|k| meno_jazyka(k)));
+            let i = vybrany.as_deref().and_then(|k| JAZYKY.iter().position(|x| *x == k)).map_or(0, |i| i + 1);
+            (v, i)
+        };
+        match r {
+            RiadokNastaveni::JazykZvuku => jazyky("s3.nastavenia.povodny", &self.udaje.jazyk_zvuku),
+            RiadokNastaveni::JazykTitulkov => jazyky("s3.osd.vypnute", &self.udaje.jazyk_titulkov),
+            RiadokNastaveni::VelkostTitulkov => (
+                VelkostTitulkov::VSETKY.iter().map(|v| texty::text(j, v.kluc()).to_string()).collect(),
+                VelkostTitulkov::VSETKY.iter().position(|v| *v == self.udaje.velkost_titulkov).unwrap_or(1),
+            ),
+            _ => (Vec::new(), 0),
+        }
+    }
+
+    /// Hodnota riadku vpravo.
+    fn hodnota(&self, j: Jazyk, r: RiadokNastaveni) -> Option<String> {
+        match r {
+            RiadokNastaveni::JazykZvuku
+            | RiadokNastaveni::JazykTitulkov
+            | RiadokNastaveni::VelkostTitulkov => {
+                let (m, i) = self.moznosti(j, r);
+                m.into_iter().nth(i)
+            }
+            RiadokNastaveni::Sluzba(i) => {
+                let s = &self.udaje.sluzby[i];
+                Some(
+                    texty::text(
+                        j,
+                        match (s.prepojenie_kodom, s.prepojena) {
+                            (false, _) => "s3.nastavenia.na_webe",
+                            (true, Some(true)) => "s3.nastavenia.prepojena",
+                            (true, Some(false)) => "s3.nastavenia.neprepojena",
+                            (true, None) => "s3.detail.nacitavam",
+                        },
+                    )
+                    .to_string(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Riadok sa dá vybrať (služba bez prepojenia kódom sa nastavuje na webe servera).
+    fn aktivny(&self, r: RiadokNastaveni) -> bool {
+        !matches!(r, RiadokNastaveni::Sluzba(i) if !self.udaje.sluzby[i].prepojenie_kodom)
+    }
+
+    fn oblast_vyberu(&self) -> Obdlznik {
+        let x = TV_OKRAJ_X + self.sirka() + self.stupnica.rozmer(32.0);
+        let w = (W - TV_OKRAJ_X - x).max(self.stupnica.rozmer(400.0));
+        let x = (W - TV_OKRAJ_X - w).min(x);
+        Obdlznik::novy(x - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    // ------------------------------------------------------------------------------------------ udalosti
+
+    pub fn udalost(&mut self, u: UdalostNastaveni) -> OdozvaNastaveni {
+        match u {
+            UdalostNastaveni::Udaje(u) => {
+                let predtym = self.zameranie();
+                self.udaje = *u;
+                // otvorený výber ostane, ak riadok stále je
+                if let OknoNastaveni::Vyber(RiadokNastaveni::Sluzba(i), _) = self.okno
+                    && i >= self.udaje.sluzby.len()
+                {
+                    self.okno = OknoNastaveni::Ziadne;
+                }
+                self.zostav(predtym);
+                OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
+            }
+            UdalostNastaveni::Kluc(k) => self.kluc(k),
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaNastaveni {
+        let nic = OdozvaNastaveni::default();
+        match self.okno {
+            OknoNastaveni::Vyber(r, i) => {
+                let n = self.moznosti(Jazyk::Sk, r).0.len();
+                match k {
+                    Kluc::Hore if i > 0 => self.okno = OknoNastaveni::Vyber(r, i - 1),
+                    Kluc::Dole if i + 1 < n => self.okno = OknoNastaveni::Vyber(r, i + 1),
+                    Kluc::Ok => {
+                        let jazyk = |i: usize| i.checked_sub(1).map(|i| JAZYKY[i].to_string());
+                        let prikaz = match r {
+                            RiadokNastaveni::JazykZvuku => {
+                                self.udaje.jazyk_zvuku = jazyk(i);
+                                PrikazNastaveni::JazykZvuku(jazyk(i))
+                            }
+                            RiadokNastaveni::JazykTitulkov => {
+                                self.udaje.jazyk_titulkov = jazyk(i);
+                                PrikazNastaveni::JazykTitulkov(jazyk(i))
+                            }
+                            _ => {
+                                let v = VelkostTitulkov::VSETKY[i.min(2)];
+                                self.udaje.velkost_titulkov = v;
+                                PrikazNastaveni::VelkostTitulkov(v)
+                            }
+                        };
+                        self.okno = OknoNastaveni::Ziadne;
+                        return OdozvaNastaveni { prikaz: Some(prikaz), prekresli: Self::cela() };
+                    }
+                    Kluc::Spat | Kluc::Vlavo => {
+                        self.okno = OknoNastaveni::Ziadne;
+                        return OdozvaNastaveni { prikaz: None, prekresli: Self::cela() };
+                    }
+                    _ => return nic,
+                }
+                OdozvaNastaveni { prikaz: None, prekresli: Some(self.oblast_vyberu()) }
+            }
+            OknoNastaveni::Odhlasenie(ano) => match k {
+                Kluc::Vlavo | Kluc::Vpravo => {
+                    self.okno = OknoNastaveni::Odhlasenie(!ano);
+                    OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
+                }
+                Kluc::Ok => {
+                    self.okno = OknoNastaveni::Ziadne;
+                    OdozvaNastaveni {
+                        prikaz: ano.then_some(PrikazNastaveni::Odhlasit),
+                        prekresli: Self::cela(),
+                    }
+                }
+                Kluc::Spat => {
+                    self.okno = OknoNastaveni::Ziadne;
+                    OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
+                }
+                _ => nic,
+            },
+            OknoNastaveni::Ziadne => {
+                let stary = (self.zamerany, self.posun_y);
+                match k {
+                    Kluc::Hore | Kluc::Dole => {
+                        let smer: isize = if k == Kluc::Hore { -1 } else { 1 };
+                        let mut i = self.zamerany as isize + smer;
+                        while i >= 0 && (i as usize) < self.prvky.len() {
+                            if matches!(self.prvky[i as usize], Prvok::Riadok(_)) {
+                                self.zamerany = i as usize;
+                                break;
+                            }
+                            i += smer;
+                        }
+                        self.posun();
+                    }
+                    Kluc::Ok => {
+                        let Some(r) = self.zameranie() else { return nic };
+                        if !self.aktivny(r) {
+                            return nic;
+                        }
+                        return match r {
+                            RiadokNastaveni::Sluzba(i) => OdozvaNastaveni {
+                                prikaz: Some(PrikazNastaveni::Prepoj(self.udaje.sluzby[i].id.clone())),
+                                prekresli: None,
+                            },
+                            RiadokNastaveni::Adresa => {
+                                OdozvaNastaveni { prikaz: Some(PrikazNastaveni::Adresa), prekresli: None }
+                            }
+                            RiadokNastaveni::Odhlasit => {
+                                self.okno = OknoNastaveni::Odhlasenie(false);
+                                OdozvaNastaveni { prikaz: None, prekresli: Self::cela() }
+                            }
+                            _ => {
+                                let (_, i) = self.moznosti(Jazyk::Sk, r);
+                                self.okno = OknoNastaveni::Vyber(r, i);
+                                // riadok stratí rámik a dostane zvýraznenie, vpravo sa otvorí výber
+                                let o = self.na_obrazovke(self.zamerany);
+                                let riadok = Obdlznik::novy(o.x - 12.0, o.y - 12.0, o.w + 24.0, o.h + 24.0);
+                                OdozvaNastaveni {
+                                    prikaz: None,
+                                    prekresli: Some(riadok.spoj(&self.oblast_vyberu())),
+                                }
+                            }
+                        };
+                    }
+                    Kluc::Spat => {
+                        return OdozvaNastaveni { prikaz: Some(PrikazNastaveni::Zavriet), prekresli: None };
+                    }
+                    _ => return nic,
+                }
+                if (self.zamerany, self.posun_y) == stary {
+                    return nic;
+                }
+                if self.posun_y != stary.1 {
+                    return OdozvaNastaveni { prikaz: None, prekresli: Self::cela() };
+                }
+                let a = self.na_obrazovke(stary.0);
+                let b = self.na_obrazovke(self.zamerany);
+                let d = 12.0;
+                let o = a.spoj(&b);
+                OdozvaNastaveni {
+                    prikaz: None,
+                    prekresli: Some(Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d)),
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ kreslenie
+
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        k.text(
+            texty::text(j, "s3.nastavenia.nadpis"),
+            TV_OKRAJ_X,
+            TV_OKRAJ_Y + HORE * st.nadpis.velkost,
+            st.nadpis,
+            t.text,
+        );
+        let hore = self.hore();
+        let sirka = self.sirka();
+        let p = r(28.0);
+        for (i, prvok) in self.prvky.iter().enumerate() {
+            let o = self.na_obrazovke(i);
+            // len celé prvky v bezpečnej ploche pod nadpisom
+            if o.y < hore - 0.5 || o.y + o.h > H - TV_OKRAJ_Y + 0.5 {
+                continue;
+            }
+            match prvok {
+                Prvok::Nadpis(kl) => {
+                    // nadpis skupiny len s jej prvým riadkom (nie osamotený dole)
+                    let dalsi = self.na_obrazovke(i + 1);
+                    if dalsi.y + dalsi.h > H - TV_OKRAJ_Y + 0.5 {
+                        continue;
+                    }
+                    let z = o.y + o.h - r(12.0) + DOLE * st.popis.velkost;
+                    k.text(&skrat(&k, texty::text(j, kl), sirka, st.popis), o.x, z, st.popis, t.text_druhy);
+                }
+                Prvok::Riadok(rd) => {
+                    let zamerany = i == self.zamerany && self.okno == OknoNastaveni::Ziadne;
+                    let vybrany = matches!(self.okno, OknoNastaveni::Vyber(x, _) if x == *rd);
+                    let fill = if zamerany {
+                        zmiesaj(t.plocha_vyssia, t.akcent, 70)
+                    } else if vybrany {
+                        zmiesaj(t.plocha_vyssia, t.akcent, 30)
+                    } else {
+                        t.plocha_vyssia
+                    };
+                    k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, fill);
+                    let nazov = match rd {
+                        RiadokNastaveni::JazykZvuku => {
+                            texty::text(j, "s3.nastavenia.jazyk_zvuku").to_string()
+                        }
+                        RiadokNastaveni::JazykTitulkov => {
+                            texty::text(j, "s3.nastavenia.jazyk_titulkov").to_string()
+                        }
+                        RiadokNastaveni::VelkostTitulkov => {
+                            texty::text(j, "s3.nastavenia.velkost_titulkov").to_string()
+                        }
+                        RiadokNastaveni::Sluzba(s) => self.udaje.sluzby[*s].nazov.clone(),
+                        RiadokNastaveni::Adresa => texty::text(j, "s3.nastavenia.adresa").to_string(),
+                        RiadokNastaveni::Odhlasit => texty::text(j, "s3.nastavenia.odhlasit").to_string(),
+                    };
+                    let z = zakladna_v_strede(o.y, o.h, st.text);
+                    let farba = if self.aktivny(*rd) { t.text } else { t.text_druhy };
+                    // hodnota vpravo dostane najviac 45 % šírky, názov zvyšok
+                    let hodnota =
+                        self.hodnota(j, *rd).map(|h| skrat(&k, &h, (o.w - 2.0 * p) * 0.45, st.text));
+                    let w_h = hodnota.as_ref().map_or(0.0, |h| k.sirka(h, st.text) + r(24.0));
+                    k.text(&skrat(&k, &nazov, o.w - 2.0 * p - w_h, st.text), o.x + p, z, st.text, farba);
+                    if let Some(h) = hodnota {
+                        // na ploche riadku má sivý text malý kontrast – hodnota v plnej farbe textu
+                        k.text_vpravo(&h, o.x + o.w - p, z, st.text, t.text);
+                    }
+                    if zamerany {
+                        prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, R_VELKE);
+                    }
+                }
+            }
+        }
+        match self.okno {
+            OknoNastaveni::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
+            OknoNastaveni::Odhlasenie(ano) => self.kresli_odhlasenie(&mut k, v, ano),
+            OknoNastaveni::Ziadne => {}
+        }
+        k
+    }
+
+    fn kresli_vyber(&self, k: &mut Kreslic, v: &Vzhlad, rd: RiadokNastaveni, zam: usize) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let (moznosti, vybrana) = self.moznosti(j, rd);
+        let o = self.oblast_vyberu();
+        let (x, y0, w, h) = (o.x + 8.0, o.y + 8.0, o.w - 16.0, o.h - 16.0);
+        let p = r(24.0);
+        let rh = (HORE - DOLE) * st.text.velkost + r(24.0);
+        let vidno = (((h - 2.0 * p) / rh).floor() as usize).max(1);
+        let n = moznosti.len();
+        let pocet = n.min(vidno);
+        let od = zam.saturating_sub(pocet - 1).min(n - pocet);
+        let vyska = pocet as f32 * rh + 2.0 * p;
+        let y = y0 + (h - vyska).max(0.0) / 2.0;
+        k.obdlznik(x, y, w, vyska, R_VELKE, t.okolie);
+        k.ram_dnu(x, y, w, vyska, R_VELKE, 2.0, t.okraj_silny);
+        let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
+        for (i, text) in moznosti.iter().enumerate().skip(od).take(pocet) {
+            let ry = y + p + (i - od) as f32 * rh;
+            let (rx, rw) = (x + p / 2.0, w - p);
+            let zamerany = i == zam;
+            if zamerany {
+                k.obdlznik(rx, ry, rw, rh - r(6.0), r(12.0), vyber);
+            }
+            let rk = (st.text.velkost * 0.42).round();
+            let (cx, cy) = (rx + p / 2.0 + rk, ry + (rh - r(6.0)) / 2.0);
+            if i == vybrana {
+                k.kruh(cx, cy, rk, t.text);
+            } else {
+                let hr = r(4.0).max(3.0);
+                k.ram(
+                    cx - rk + hr / 2.0,
+                    cy - rk + hr / 2.0,
+                    2.0 * rk - hr,
+                    2.0 * rk - hr,
+                    rk - hr / 2.0,
+                    hr,
+                    t.text,
+                );
+            }
+            let tx = cx + rk + r(16.0);
+            k.text(
+                &skrat(k, text, rx + rw - p / 2.0 - tx, st.text),
+                tx,
+                zakladna_v_strede(ry, rh - r(6.0), st.text),
+                st.text,
+                t.text,
+            );
+            if zamerany {
+                prvky_tv::zameranie(k, t, rx, ry, rw, rh - r(6.0), r(12.0));
+            }
+        }
+    }
+
+    fn kresli_odhlasenie(&self, k: &mut Kreslic, v: &Vzhlad, ano: bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 140.0);
+        let w = r(1000.0).min(W - 2.0 * TV_OKRAJ_X);
+        let p = r(48.0);
+        let riadky =
+            prvky_tv::zalom(k, texty::text(j, "s3.nastavenia.odhlasit_otazka"), w - 2.0 * p, st.text);
+        let rh = prvky_tv::rozstup_riadkov(st.text);
+        let th = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
+        let h = (2.0 * p + riadky.len() as f32 * rh + r(32.0) + th).min(H - 2.0 * TV_OKRAJ_Y);
+        let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
+        // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
+        k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
+        k.ram_dnu(x, y, w, h, R_VELKE, 2.0, t.okraj_silny);
+        let mut z = y + p + HORE * st.text.velkost;
+        for riadok in &riadky {
+            k.text(riadok, x + p, z, st.text, t.text);
+            z += rh;
+        }
+        let ty = y + h - p - th;
+        let mut tx = x + p;
+        for (i, kl) in ["s3.nastavenia.odhlasit", "s3.nastavenia.zrusit"].iter().enumerate() {
+            let s = texty::text(j, kl);
+            let tw = k.sirka(s, st.text) + r(64.0);
+            let zamerany = (i == 0) == ano;
+            let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(tx, ty, tw, th, th / 2.0, fill);
+            k.text_v_strede(s, tx, tw, zakladna_v_strede(ty, th, st.text), st.text, t.text);
+            if zamerany {
+                prvky_tv::zameranie(k, t, tx, ty, tw, th, th / 2.0);
+            }
+            tx += tw + r(24.0);
+        }
+    }
+}

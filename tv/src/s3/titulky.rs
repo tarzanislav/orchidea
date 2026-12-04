@@ -44,6 +44,8 @@ pub enum UdalostTitulkov {
     Posun(i64),
     /// horný okraj OSD ([`super::OsdS3::horny_okraj`]); `None` = OSD skryté
     Osd(Option<f32>),
+    /// veľkosť titulkov z nastavení
+    Velkost(super::VelkostTitulkov),
 }
 
 /// Jeden kus textu s jedným formátom na riadku obrazovky.
@@ -90,6 +92,7 @@ pub struct TitulkyS3 {
     cas_ms: u64,
     posun_ms: i64,
     osd: Option<f32>,
+    velkost: super::VelkostTitulkov,
     /// indexy zobrazených udalostí
     zobrazene: Vec<usize>,
     riadky: Vec<Riadok>,
@@ -130,6 +133,7 @@ impl TitulkyS3 {
             cas_ms: 0,
             posun_ms: 0,
             osd: None,
+            velkost: super::VelkostTitulkov::Stredne,
             zobrazene: Vec::new(),
             riadky: Vec::new(),
         }
@@ -138,7 +142,11 @@ impl TitulkyS3 {
     /// Rez písma titulkov.
     fn rez(&self, tucne: bool) -> Rez {
         let n = self.stupnica.nadpis;
-        Rez { meno: "titulky", velkost: n.velkost, hrubka: if tucne { n.hrubka * 1.4 } else { n.hrubka } }
+        let q = self.velkost.nasobok();
+        // nie menej ako popis stupnice (čitateľnosť), ťah s veľkosťou
+        let velkost = (n.velkost * q).max(self.stupnica.popis.velkost);
+        let hrubka = n.hrubka * velkost / n.velkost;
+        Rez { meno: "titulky", velkost, hrubka: if tucne { hrubka * 1.4 } else { hrubka } }
     }
 
     /// Výška riadku (podklady susedných riadkov sa dotýkajú).
@@ -200,6 +208,11 @@ impl TitulkyS3 {
             UdalostTitulkov::Osd(y) => {
                 let zmena = self.osd != y;
                 self.osd = y;
+                zmena
+            }
+            UdalostTitulkov::Velkost(v) => {
+                let zmena = self.velkost != v;
+                self.velkost = v;
                 zmena
             }
         };

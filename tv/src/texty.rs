@@ -245,6 +245,29 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Linking was declined.",
     ),
     ("s3.prepojenie.novy_kod", "OK – nový kód", "OK – nový kód", "OK – new code"),
+    // server médií S3 – nastavenia
+    ("s3.nastavenia.nadpis", "Nastavení", "Nastavenia", "Settings"),
+    ("s3.nastavenia.prehravanie", "Přehrávání", "Prehrávanie", "Playback"),
+    ("s3.nastavenia.sluzby", "Propojené služby", "Prepojené služby", "Linked services"),
+    ("s3.nastavenia.jazyk_zvuku", "Jazyk zvuku", "Jazyk zvuku", "Audio language"),
+    ("s3.nastavenia.jazyk_titulkov", "Jazyk titulků", "Jazyk titulkov", "Subtitle language"),
+    ("s3.nastavenia.velkost_titulkov", "Velikost titulků", "Veľkosť titulkov", "Subtitle size"),
+    ("s3.nastavenia.male", "Malé", "Malé", "Small"),
+    ("s3.nastavenia.stredne", "Střední", "Stredné", "Medium"),
+    ("s3.nastavenia.velke", "Velké", "Veľké", "Large"),
+    ("s3.nastavenia.povodny", "Původní", "Pôvodný", "Original"),
+    ("s3.nastavenia.prepojena", "Propojeno", "Prepojené", "Linked"),
+    ("s3.nastavenia.neprepojena", "Nepropojeno", "Neprepojené", "Not linked"),
+    ("s3.nastavenia.na_webe", "Na webu serveru", "Na webe servera", "On the server's website"),
+    ("s3.nastavenia.adresa", "Adresa serveru", "Adresa servera", "Server address"),
+    ("s3.nastavenia.odhlasit", "Odhlásit televizor", "Odhlásiť televízor", "Sign out this TV"),
+    ("s3.nastavenia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
+    (
+        "s3.nastavenia.odhlasit_otazka",
+        "Odhlásit televizor ze serveru médií? Pro další přehrávání ho bude třeba znovu spárovat kódem.",
+        "Odhlásiť televízor zo servera médií? Na ďalšie prehrávanie ho bude treba znova spárovať kódom.",
+        "Sign this TV out of the media server? You will need to pair it again with a code to play.",
+    ),
     // server médií S3 – knižnica a hľadanie
     ("s3.kniznica.filmy", "Filmy", "Filmy", "Movies"),
     ("s3.kniznica.serialy", "Seriály", "Seriály", "TV shows"),
@@ -441,6 +464,7 @@ mod skusky {
             include_str!("s3/osd.rs"),
             include_str!("s3/kniznica.rs"),
             include_str!("s3/prepojenie.rs"),
+            include_str!("s3/nastavenia.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

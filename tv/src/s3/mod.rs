@@ -12,6 +12,7 @@ pub mod adresa;
 pub mod detail;
 pub mod domov;
 pub mod kniznica;
+pub mod nastavenia;
 pub mod osd;
 pub mod parovanie;
 pub mod plagat;
@@ -22,6 +23,10 @@ pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
+pub use nastavenia::{
+    NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
+    UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
+};
 pub use osd::{
     OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
     argb_roviny,
@@ -65,4 +70,20 @@ pub struct ZiadostObrazka {
     pub odkaz: String,
     /// šírka karty v bodoch
     pub sirka: u32,
+}
+
+/// Meno jazyka podľa kódu ISO 639 (vlastné meno jazyka); neznámy kód veľkými písmenami.
+pub(crate) fn meno_jazyka(kod: &str) -> String {
+    match kod.to_ascii_lowercase().as_str() {
+        "sk" | "slk" | "slo" => "Slovenčina".into(),
+        "cs" | "ces" | "cze" => "Čeština".into(),
+        "en" | "eng" => "English".into(),
+        "de" | "deu" | "ger" => "Deutsch".into(),
+        "pl" | "pol" => "Polski".into(),
+        "hu" | "hun" => "Magyar".into(),
+        "it" | "ita" => "Italiano".into(),
+        "nl" | "nld" | "dut" => "Nederlands".into(),
+        "fr" | "fra" | "fre" => "Français".into(),
+        _ => kod.to_uppercase(),
+    }
 }
