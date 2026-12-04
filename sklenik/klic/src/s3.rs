@@ -65,6 +65,9 @@
 //!   (Filmy · Seriály · Hľadať); strany cez `GET /items` (`PrikazS3::Polozky`), odpoveď späť s tým istým filtrom;
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
+//! - **R445 veľkosť titulkov**: voľba z nastavení sa uloží na kartu (slot `titulky`, „v1 <0|1|2>“ = malé, stredné,
+//!   veľké); je to voľba televízora, odhlásenie ani nový server ju nemažú. Do prehrávača pôjde, keď D pridá pole
+//!   do `UlohaS3` (otázka v #23).
 //! - **R444 prepojenie služby kódom** (C `ObrazovkaPrepojenia`, de76f9d): v nastaveniach OK na službe otvorí
 //!   prepojenie; vlákno vypýta kód (`POST /me/integrations/{skupina}/account`) a pýta sa na stav podľa `interval`
 //!   (ako párovanie, prerušené každým príkazom). Kód ani meno účtu do záznamu nejdú, len stav. Po zatvorení sa
@@ -114,6 +117,8 @@ const TOKENY: &str = "tokeny";
 const SERVER: &str = "server";
 const SIET: &str = "siet";
 const PROFIL: &str = "profil";
+/// R445: veľkosť titulkov (voľba televízora)
+const TITULKY: &str = "titulky";
 /// Posledná zadaná adresa, s ktorou sa spojenie nepodarilo (A 3. 12. 2026) – po štarte Domova sa skúsi znova
 /// ([`skuska_spojenia`]); vlastník ju nemusí písať znova.
 const NEOVERENA: &str = "server-neovereny";
@@ -724,6 +729,23 @@ pub fn uloz_meranie(m: &impl MiestoS3, meranie: &MeranieSiete) -> io::Result<Vec
     Ok(v)
 }
 
+/// R445: veľkosť titulkov z karty (chýba alebo neznáma → stredné).
+fn velkost_titulkov(priecinok: &Path) -> orchidea_tv::s3::VelkostTitulkov {
+    use orchidea_tv::s3::VelkostTitulkov as V;
+    let Ok(Some(b)) = citaj_slot(priecinok, TITULKY) else { return V::default() };
+    let t = String::from_utf8_lossy(&b);
+    match t.split_whitespace().collect::<Vec<_>>()[..] {
+        ["v1", i] => i.parse::<usize>().ok().and_then(|i| V::VSETKY.get(i).copied()).unwrap_or_default(),
+        _ => V::default(),
+    }
+}
+
+/// R445: uloží veľkosť titulkov na kartu.
+fn uloz_velkost_titulkov(priecinok: &Path, v: orchidea_tv::s3::VelkostTitulkov) -> io::Result<()> {
+    let i = orchidea_tv::s3::VelkostTitulkov::VSETKY.iter().position(|x| *x == v).unwrap_or(1);
+    zapis_slot(priecinok, TITULKY, format!("v1 {i}").as_bytes()).map(|_| ())
+}
+
 /// `max_bitrate` pre profil z merania na karte; karta nedostupná alebo bez merania → `strop`.
 pub fn max_bitrate(m: &impl MiestoS3, strop: Option<u64>) -> Option<u64> {
     max_bitrate_z(&merania(m).unwrap_or_default(), strop)
@@ -993,6 +1015,8 @@ pub enum PrikazS3 {
     Odhlas,
     /// R444: prepojenie účtu služby (skupiny) kódom – kód a otázky na stav → `SpravaS3::Prepojenie`
     Prepoj(String),
+    /// R445: uložiť veľkosť titulkov na kartu
+    VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov),
     /// R437: plán prehrávania položky → `SpravaS3::Film`
     Plan { polozka: String, od_zaciatku: bool },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
@@ -1421,6 +1445,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             }
             // R444: obsluhuje slučka vlákna (`prepojenie`) – sem sa nedostane
             PrikazS3::Prepoj(_) => {}
+            PrikazS3::VelkostTitulkov(t) => {
+                let ok = self.m.otvor().and_then(|o| uloz_velkost_titulkov(o.priecinok(), t)).is_ok();
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: nastavenia – veľkosť titulkov {}",
+                    if ok { "uložená" } else { "sa neuložila (karta)" }
+                )));
+            }
             PrikazS3::Polozky(f) => {
                 let Some(k) = self.klient() else { return self.chyba("knižnica", "bez servera") };
                 let u = match k.polozky(&f) {
@@ -1501,8 +1532,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R441: údaje nastavení – služby zo servera; predvoľby stôp len ako mená kľúčov do záznamu (tvar [H]).
     fn nastavenia(&mut self) {
-        let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut u = orchidea_tv::s3::UdajeNastaveni::default();
+        if let Ok(o) = self.m.otvor() {
+            u.velkost_titulkov = velkost_titulkov(o.priecinok());
+        }
+        let Some(k) = self.klient() else { return self.chyba("nastavenia", "bez servera") };
         let mut zaznam = Vec::new();
         match k.preferencie_stop() {
             Ok(j) => {
@@ -2037,9 +2071,7 @@ impl RelaciaS3 {
         match p {
             P::JazykZvuku(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: true, jazyk: j }),
             P::JazykTitulkov(j) => v.prikazy.push(PrikazS3::Jazyk { zvuk: false, jazyk: j }),
-            P::VelkostTitulkov(t) => {
-                v.zaznam.push(format!("S3: nastavenia – veľkosť titulkov {t:?} (v prehrávači – ďalší krok)"))
-            }
+            P::VelkostTitulkov(t) => v.prikazy.push(PrikazS3::VelkostTitulkov(t)),
             // R444: obrazovka prepojenia nad nastaveniami; meno služby z údajov nastavení (inak skupina)
             P::Prepoj(skupina) => {
                 let meno = self
@@ -3843,6 +3875,21 @@ mod skusky {
     }
 
     #[test]
+    fn velkost_titulkov_na_karte() {
+        use orchidea_tv::s3::VelkostTitulkov as V;
+        let d = std::env::temp_dir().join(format!("s3-titulky-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(velkost_titulkov(&d), V::Stredne, "bez slotu stredné");
+        for v in V::VSETKY {
+            uloz_velkost_titulkov(&d, v).unwrap();
+            assert_eq!(velkost_titulkov(&d), v);
+        }
+        zapis_slot(&d, TITULKY, b"v1 9").unwrap();
+        assert_eq!(velkost_titulkov(&d), V::Stredne, "neznáma hodnota → stredné");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn jazyk_v_predvolbach() {
         use orchidea_media::json::Json;
         let mut j =
@@ -3875,12 +3922,14 @@ mod skusky {
         r.prikaz_nastaveni(PrikazNastaveni::JazykZvuku(Some("sk".into())), &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::JazykTitulkov(None), &mut v);
         r.prikaz_nastaveni(PrikazNastaveni::Odhlasit, &mut v);
+        r.prikaz_nastaveni(PrikazNastaveni::VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov::Velke), &mut v);
         assert_eq!(
             v.prikazy,
             vec![
                 PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) },
                 PrikazS3::Jazyk { zvuk: false, jazyk: None },
-                PrikazS3::Odhlas
+                PrikazS3::Odhlas,
+                PrikazS3::VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov::Velke)
             ]
         );
         // R444: služba z údajov → prepojenie kódom nad nastaveniami; nový kód pre tú istú skupinu; Späť → nastavenia
@@ -3968,6 +4017,9 @@ mod skusky {
         );
         // R441: nastavenia – kľúče predvolieb do záznamu (bez hodnôt), služby, uloženie jazyka, odhlásenie
         let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        // R445: veľkosť titulkov na kartu – nastavenia ju potom ukážu
+        tx.send(PrikazS3::VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov::Male)).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("veľkosť titulkov uložená")));
         tx.send(PrikazS3::Nastavenia).unwrap();
         match dalsia() {
             SpravaS3::Zaznam(z) => assert!(
@@ -3979,6 +4031,7 @@ mod skusky {
         match dalsia() {
             SpravaS3::Nastavenia(u) => {
                 assert_eq!((u.jazyk_zvuku.as_deref(), u.jazyk_titulkov.as_deref()), (Some("en"), None));
+                assert_eq!(u.velkost_titulkov, orchidea_tv::s3::VelkostTitulkov::Male);
                 assert_eq!(u.sluzby.len(), 1);
                 assert!(u.sluzby[0].prepojenie_kodom && u.sluzby[0].nazov == "Sledovanie");
             }
