@@ -1,10 +1,11 @@
 //! R271/R274: **druhý oddiel karty ORCHIDEA** cez zvyšok karty (vlastník 29. 11. 2026, 12:12: „karta má 64 GB,
 //! treba, aby sa údaje ukladali do druhej časti karty … Sadič treba pripraviť, aby na karte urobil ďalší oddiel“).
 //!
-//! Obraz karty má jeden oddiel FAT32 (256 MiB, od 4 MiB). Na serveri zberača nestačí na merania a balíky
-//! aktualizácie (29. 11. od 08:01 „No space left on device“), na krabičkách na hybridný obraz (~1,4 GB). Druhý
-//! oddiel FAT32 za prvým vytvorí **Zapisovač pri zápise karty** (menovka `ORCHIDEA`, R274) a server zberača, ak ho
-//! ešte nemá, aj **sám** (menovka `MERANIA`, R271). Rovnaký postup (spoločný kód – KORENE):
+//! Obraz karty má jeden oddiel FAT32 od 4 MiB (256 MiB, od A19 1 GiB – pozri nižšie). Na serveri zberača
+//! nestačí na merania a balíky aktualizácie (29. 11. od 08:01 „No space left on device“), na krabičkách na
+//! hybridný obraz (~1,4 GB). Druhý oddiel FAT32 za prvým vytvorí **Zapisovač pri zápise karty** (menovka
+//! `ORCHIDEA`, R274) a server zberača, ak ho ešte nemá, aj **sám** (menovka `MERANIA`, R271). Rovnaký postup
+//! (spoločný kód – KORENE):
 //!
 //! 1. tabuľka oddielov MBR sa len prečíta – prvý oddiel FAT32 a tri prázdne záznamy, inak sa nič nerobí;
 //! 2. do **nepridelenej** oblasti za prvým oddielom (zarovnané na 4 MiB) sa zapíše prázdny súborový systém FAT32
@@ -16,6 +17,25 @@
 //!
 //! Oddiel sa dá prečítať aj vo Windows (FAT32). Tu je len čistá logika nad diskom `Read + Write + Seek`; ohlásenie
 //! jadru (BLKPG) robí správca systému, Windows Zapisovač.
+//!
+//! ## A19 – dve generácie prvého oddielu (rozhodnutie 4. 12. 2026)
+//!
+//! | generácia | prvý oddiel FAT32 od 4 MiB (sektor 8192) | druhý oddiel od | karty |
+//! |---|---|---|---|
+//! | pôvodná | 256 MiB (524 288 sektorov), klaster 512 B | sektora 532 480 (260 MiB) | do 3. 12. 2026 |
+//! | A19 | 1 GiB (2 097 152 sektorov), klaster 4 KiB | sektora 2 105 344 (1028 MiB) | nové od 4. 12. 2026 |
+//!
+//! Prečo: prvý oddiel nesie firmvér, jadrá, systém v pamäti a aktualizácie R264 (bežná verzia a potvrdená
+//! záloha, každá ~37 MB) – 3. 12. mala krabička 07 voľných len 32 MB a 03 56 MB (zmerané). Bežiace karty sa
+//! **nemenia**: posun oddielov na bežiacej karte sa neodporúča (rozbor 3. 12.) – nič tu oddiely nepresúva ani
+//! nezväčšuje; 1 GiB dostane len karta, ktorú Zapisovač zapíše z nového obrazu.
+//!
+//! Nič tu nepredpokladá veľkosť prvého oddielu: druhý oddiel sa vždy počíta z tabuľky MBR – koniec prvého
+//! oddielu zarovnaný nahor na 4 MiB ([`novy_oddiel`]), rovnako na starých aj nových kartách (Zapisovač R274
+//! aj server R271). Prvé 4 MiB karty (sektor 0 so zavádzačom Odroidu, medzera so zavádzačom do 4 MiB) majú
+//! obe generácie rovnaké; líši sa len záznam prvého oddielu v sektore 0 (dĺžka a koncová adresa CHS). Obraz z
+//! CI je skrátený za posledným použitým klastrom (`sklenik_karta::Rozmery`) – Zapisovač na kartu nezapisuje
+//! ~0,8 GiB voľných klastrov (ich obsah súborový systém FAT nečíta).
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
@@ -626,8 +646,14 @@ fn f_menovka<D: Read + Seek>(disk: &mut D, zaklad: u64) -> Result<[u8; 11], Stri
 mod tests {
     use super::*;
 
-    /// Sektor 0 ako na karte ORCHIDEA: zavádzací kód Odroidu (nenulové bajty) a prvý oddiel FAT32 od 4 MiB, 256 MiB.
-    fn mbr_karty() -> [u8; 512] {
+    /// A19: prvý oddiel kariet zapísaných do 3. 12. 2026 – 256 MiB (sektory).
+    const PRVY_256_MIB: u32 = 524_288;
+    /// A19: prvý oddiel nových kariet od 4. 12. 2026 – 1 GiB (sektory).
+    const PRVY_1_GIB: u32 = 2_097_152;
+
+    /// Sektor 0 ako na karte ORCHIDEA: zavádzací kód Odroidu (nenulové bajty) a prvý oddiel FAT32 od 4 MiB
+    /// s `prvy` sektormi (256 MiB alebo 1 GiB – A19).
+    fn mbr_karty_s(prvy: u32) -> [u8; 512] {
         let mut s = [0u8; 512];
         for (i, b) in s[..440].iter_mut().enumerate() {
             *b = (i * 7 + 3) as u8;
@@ -635,10 +661,60 @@ mod tests {
         s[446] = 0x80;
         s[450] = 0x0C;
         s[454..458].copy_from_slice(&8192u32.to_le_bytes());
-        s[458..462].copy_from_slice(&524_288u32.to_le_bytes());
+        s[458..462].copy_from_slice(&prvy.to_le_bytes());
         s[510] = 0x55;
         s[511] = 0xAA;
         s
+    }
+
+    /// Sektor 0 karty zapísanej do 3. 12. 2026 (prvý oddiel 256 MiB).
+    fn mbr_karty() -> [u8; 512] {
+        mbr_karty_s(PRVY_256_MIB)
+    }
+
+    #[test]
+    fn a19_druhy_oddiel_hned_za_prvym_v_oboch_generaciach() {
+        // Kingston 64 GB ≈ 124 735 488 sektorov
+        for (prvy, zaciatok) in [(PRVY_256_MIB, 532_480u32), (PRVY_1_GIB, 2_105_344)] {
+            let z = novy_oddiel(&mbr_karty_s(prvy), 124_735_488).unwrap();
+            assert_eq!(z.zaciatok, zaciatok, "4 MiB + prvý oddiel ({prvy} sektorov)");
+            assert_eq!(u64::from(z.zaciatok) % ZAROVNANIE, 0);
+            assert_eq!((u64::from(z.zaciatok) + u64::from(z.dlzka)) % ZAROVNANIE, 0);
+            assert!(u64::from(z.zaciatok) + u64::from(z.dlzka) <= 124_735_488);
+            let f = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
+            assert_eq!(f.na_klaster, 64);
+            // záznam v sektore 0: mení sa len záznam č. 2, prvý oddiel a zavádzač Odroidu ostávajú
+            let m = mbr_karty_s(prvy);
+            let n = s_oddielom(&m, z);
+            assert!((0..512).filter(|i| !(462..478).contains(i)).all(|i| m[i] == n[i]));
+            assert_eq!(zaznamy(&n).unwrap()[0].dlzka, prvy);
+        }
+        // prvý oddiel nekončí na hranici 4 MiB (iný nástroj) – druhý začne na najbližšej hranici za ním
+        assert_eq!(novy_oddiel(&mbr_karty_s(PRVY_1_GIB - 8), 124_735_488).unwrap().zaciatok, 2_105_344);
+        assert_eq!(
+            novy_oddiel(&mbr_karty_s(PRVY_1_GIB + 1), 124_735_488).unwrap().zaciatok,
+            2_105_344 + 8192
+        );
+        // karta 4 GiB s prvým oddielom 1 GiB: za ním ~3 GiB – druhý oddiel áno; karta 3 GiB (2044 MiB) – nie
+        assert_eq!(novy_oddiel(&mbr_karty_s(PRVY_1_GIB), 8_388_608).unwrap().dlzka, 8_388_608 - 2_105_344);
+        assert!(novy_oddiel(&mbr_karty_s(PRVY_1_GIB), 6_291_456).unwrap_err().contains("2044 MiB"));
+    }
+
+    #[test]
+    fn a19_cely_postup_za_prvym_oddielom_1_gib() {
+        let sektorov: u64 = 4_194_304 + 2_105_344 + 8192;
+        let mut disk = Riedky::default();
+        disk.zapis(0, &mbr_karty_s(PRVY_1_GIB));
+        let z = vytvor(&mut disk, sektorov, 7, MENOVKA_KARTY, &mut |_| Ok(())).unwrap();
+        assert_eq!((z.zaciatok, u64::from(z.dlzka)), (2_105_344, 4_194_304 + 8192));
+        let posun = u64::from(z.zaciatok) * 512;
+        let f = rozvrh(u64::from(z.dlzka), z.zaciatok).unwrap();
+        assert_eq!(disk.citaj(posun, 512), zavadzaci_sektor(&f, 7, MENOVKA_KARTY));
+        // nič v prvom oddiele (4 MiB až 1028 MiB) ani pred ním sa nezmenilo – len záznam v sektore 0
+        assert!(disk.zmenene_mimo(posun, posun + u64::from(z.dlzka) * 512).is_empty());
+        let m = mbr_karty_s(PRVY_1_GIB);
+        let n = disk.citaj(0, 512);
+        assert!((0..512).filter(|i| !(462..478).contains(i)).all(|i| m[i] == n[i]));
     }
 
     #[test]
@@ -730,8 +806,8 @@ mod tests {
         assert_eq!(zaznamy(&disk.citaj(0, 512).try_into().unwrap()).unwrap()[1], z);
     }
 
-    /// Ignorovaná skúška pre CI: obraz karty v súbore `SKLENIK_ODDIEL_OBRAZ` (riedky súbor, 4 GiB) – CI ho potom
-    /// nezávisle skontroluje (`sfdisk`, `fsck.fat`) a pripojí.
+    /// Ignorovaná skúška pre CI: obraz karty v súbore `SKLENIK_ODDIEL_OBRAZ` (riedky súbor, 4 GiB) – CI ho
+    /// potom nezávisle skontroluje (`sfdisk`, `fsck.fat`) a pripojí. Obe generácie prvého oddielu (A19).
     #[test]
     #[ignore]
     fn oddiel_merani_obraz() {
@@ -739,6 +815,9 @@ mod tests {
         // predvolene 4 GiB; SKLENIK_ODDIEL_SEKTOROV napr. 124735488 = karta 64 GB
         let sektorov: u64 =
             std::env::var("SKLENIK_ODDIEL_SEKTOROV").ok().and_then(|t| t.parse().ok()).unwrap_or(4 << 21);
+        // A19: SKLENIK_ODDIEL_PRVY = sektorov prvého oddielu (predvolene 524288 = 256 MiB; nové karty 2097152)
+        let prvy: u32 =
+            std::env::var("SKLENIK_ODDIEL_PRVY").ok().and_then(|t| t.parse().ok()).unwrap_or(PRVY_256_MIB);
         let mut f = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -747,7 +826,7 @@ mod tests {
             .open(&cesta)
             .unwrap();
         f.set_len(sektorov * 512).unwrap();
-        f.write_all(&mbr_karty()).unwrap();
+        f.write_all(&mbr_karty_s(prvy)).unwrap();
         let z = vytvor(&mut f, sektorov, 0x5EED_0001, MENOVKA_KARTY, &mut |d| d.sync_all()).unwrap();
         println!("ODDIEL zaciatok={} dlzka={}", z.zaciatok, z.dlzka);
         // R278: súbory ako zo ZIP-u karty s hybridom (dlhé meno, prázdny súbor, presne klaster, diakritika)

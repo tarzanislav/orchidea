@@ -68,6 +68,8 @@ nájde svoje jadro a svoj systém; klávesnica, myš, USB a Ethernet fungujú hn
 Obraz `sklenik-rpi.img` a `sadic.exe` zostavuje CI. Pri každej zmene sa overí výber jadra a systému za každý
 model a karta sa naštartuje v emulovanom RPi Zero, RPi 2 a RPi 3 (jadro pre RPi 5 na procesore Cortex-A76).
 ORCHIDEA OS a ORCHIDEA zdieľajú balíky `zariadenie` a `teplo` (R204) – jeden profil hardvéru a jeden tepelný model.
+Prvý oddiel karty má od 4. 12. 2026 1 GiB (A19; staršie karty s 256 MiB sa nemenia); obraz končí za posledným
+použitým klastrom – voľné klastre sa na kartu nezapisujú, karta musí mať aspoň 2 GB.
 
 Najjednoduchšie: stiahnuť `sklenik-rpi` a `sadic-windows-x64`, spustiť `sadic.exe` dvojklikom a stlačiť Zapísať.
 V termináli:

@@ -72,7 +72,8 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   sadic zaloha <disk> <súbor.img>                uloží celý disk do súboru
   sadic obnov <súbor.img> <disk>                 vráti zálohu na disk
   sadic priprav <obraz.img> [nastavenie]         zapíše nastavenie priamo do súboru obrazu
-  sadic skusobny-obraz <súbor.img> [MB]          malý obraz na skúšky
+  sadic skrat-obraz <obraz.img>                  skráti obraz za posledný použitý klaster (voľné sa nezapisujú)
+  sadic skusobny-obraz <súbor.img> [MB] [skrateny]  malý obraz na skúšky (skrateny = len použitá časť oddielu)
 
   ROZŠÍRENÉ
   sadic skumaj <obraz.iso|.img> [subory] [sha256|sucet=…]  rozbor: druh, systém, štart BIOS/UEFI
@@ -147,14 +148,26 @@ fn spusti() -> Vysledok<()> {
     let v: Vec<&str> = a.volne.iter().map(String::as_str).collect();
     match v.as_slice() {
         ["skusobny-obraz", cesta, zvysok @ ..] => {
+            let skrateny = zvysok.contains(&"skrateny");
             let mb = zvysok
-                .first()
+                .iter()
+                .find(|s| **s != "skrateny")
                 .map_or(Ok(64), |s| s.parse::<u64>())
                 .map_err(|_| Chyba(1, "veľkosť v MB".into()))?;
-            File::create(cesta)?.write_all(&obraz::skusobny_obraz(mb.max(40)))?;
-            println!("skúšobný obraz {cesta} ({mb} MB)");
+            // A19: skrátený obraz – oddiel po `mb` MiB, v súbore len použitá časť (ako obraz karty z CI)
+            let o = if skrateny {
+                obraz::skusobny_obraz_skrateny(2048, mb.max(40) * 2048 - 2048, 1)
+            } else {
+                obraz::skusobny_obraz(mb.max(40))
+            };
+            File::create(cesta)?.write_all(&o)?;
+            println!(
+                "skúšobný obraz {cesta} ({mb} MB{})",
+                if skrateny { format!(", skrátený na {} MB", o.len() >> 20) } else { String::new() }
+            );
             Ok(())
         }
+        ["skrat-obraz", cesta] => skrat_obraz(cesta),
         // bez príkazu (dvojklik): okno
         #[cfg(windows)]
         [] => std::process::exit(okno::spusti(a.dovol_virtualny)),
@@ -320,6 +333,42 @@ fn priprav(cesta: &str, n: &Nastavenie) -> Vysledok<()> {
     }
     println!("{}", obraz::citaj_nastavenie(&mut f).map_err(|e| Chyba(1, e))?);
     Ok(())
+}
+
+/// A19: skráti obraz ORCHIDEA OS za posledný použitý klaster prvého oddielu (zaokrúhlené na 4 MiB). Prvý
+/// oddiel nových kariet má 1 GiB, väčšinou voľných klastrov – tie netreba nosiť v obraze ani zapisovať na
+/// kartu (obsah voľného klastra súborový systém FAT nečíta). Robí to CI hneď po zostavení obrazu; funguje na
+/// každom systéme.
+fn skrat_obraz(cesta: &str) -> Vysledok<()> {
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(cesta)?;
+    // len obraz ORCHIDEA OS (so SKLENIK.TXT) – iný obraz sa nemení
+    obraz::citaj_nastavenie(&mut f).map_err(|e| Chyba(1, format!("{cesta}: {e}")))?;
+    let pred = f.metadata()?.len();
+    let r = obraz::rozmery(&mut f).map_err(|e| Chyba(1, e))?;
+    r.over_subor(pred).map_err(|e| Chyba(1, e))?;
+    let po = r.dlzka_skrateneho().min(pred);
+    f.set_len(po)?;
+    f.sync_all()?;
+    println!(
+        "{cesta}: {} MiB → {} MiB (použitá časť prvého oddielu po {:.1} MiB, oddiely po {} MiB)",
+        pred.div_ceil(1 << 20),
+        po.div_ceil(1 << 20),
+        r.koniec_udajov as f64 / (1 << 20) as f64,
+        r.koniec_oddielov.div_ceil(1 << 20)
+    );
+    Ok(())
+}
+
+/// A19: poistka pred zápisom obrazu ORCHIDEA OS. Obraz s prvým oddielom 1 GiB je skrátený za posledným
+/// použitým klastrom: súbor (`dlzka` bajtov) musí niesť všetky použité klastre (inak chyba 1 – neúplný obraz)
+/// a disk (`disk` bajtov) musí uniesť celé oddiely podľa tabuľky MBR (inak chyba 2 – nič sa nezapíše). Starý
+/// obraz (256 MiB, celý) prejde rovnako ako doteraz.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn over_rozmery(f: &mut (impl Read + Seek), dlzka: u64, disk: u64) -> Vysledok<obraz::Rozmery> {
+    let r = obraz::rozmery(f).map_err(|e| Chyba(1, e))?;
+    r.over_subor(dlzka).map_err(|e| Chyba(1, e))?;
+    r.over_disk(disk).map_err(|e| Chyba(2, format!("na disk sa nezapisuje: {e}")))?;
+    Ok(r)
 }
 
 /// Fáza práce SADIČA (pre ukazovateľ priebehu).
@@ -519,6 +568,11 @@ mod platforma {
                 2,
                 format!("obraz ({}) je väčší ako disk ({})", disk::velkost(dlzka), disk::velkost(d.velkost)),
             ));
+        }
+        // A19: obraz karty s prvým oddielom 1 GiB je skrátený (voľné klastre sa nezapisujú) – súbor musí byť
+        // úplný a karta musí uniesť celý oddiel; zapíše sa a overí presne súbor obrazu ako doteraz
+        if orchidea {
+            over_rozmery(&mut f, dlzka, d.velkost)?;
         }
         if u.zapisovat && !potvrd(&d) {
             return Err(Chyba(2, "nepotvrdené – nič sa nezapísalo".into()));
@@ -1063,5 +1117,49 @@ mod platforma {
 
     pub fn skontroluj(_: u32, _: bool, _: &Argumenty) -> Vysledok<()> {
         Err(zatial())
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use std::io::Cursor;
+
+    /// A19: obraz karty z CI (prvý oddiel 1 GiB od 4 MiB, klaster 4 KiB) – CI ho skráti za posledný použitý
+    /// klaster; Zapisovač zapíše presne súbor a odmietne neúplný obraz (chyba 1) aj malú kartu (chyba 2).
+    #[test]
+    fn a19_skratenie_obrazu_a_poistky_zapisu() {
+        // obraz ako po mkfs.vfat a sfdisk: oddiel 1 GiB, v súbore aj kus voľnej časti (nuly)
+        let mut o = obraz::skusobny_obraz_skrateny(8192, 2_097_152, 8);
+        o.resize(40 << 20, 0);
+        let cesta = std::env::temp_dir().join(format!("sadic-a19-{}.img", std::process::id()));
+        let c = cesta.to_str().unwrap();
+        std::fs::write(&cesta, &o).unwrap();
+        skrat_obraz(c).map_err(|e| e.1).unwrap();
+        let kratky = std::fs::read(&cesta).unwrap();
+        assert_eq!(kratky.len(), 8 << 20, "použitá časť (~6 MiB) zaokrúhlená na 4 MiB");
+        assert_eq!(kratky[..], o[..8 << 20], "skrátenie nemení ani bajt");
+        skrat_obraz(c).map_err(|e| e.1).unwrap();
+        assert_eq!(std::fs::metadata(&cesta).unwrap().len(), 8 << 20, "druhé skrátenie nič nemení");
+        // poistky zápisu
+        let dlzka = kratky.len() as u64;
+        let r = over_rozmery(&mut Cursor::new(&kratky), dlzka, 64_000_000_000).map_err(|e| e.1).unwrap();
+        assert_eq!(r.koniec_oddielov, 1028 << 20);
+        let mala = over_rozmery(&mut Cursor::new(&kratky), dlzka, 1 << 30).err().map(|e| (e.0, e.1));
+        assert!(mala.as_ref().is_some_and(|(k, t)| *k == 2 && t.contains("väčšiu kartu")), "{mala:?}");
+        let k = r.koniec_udajov as usize - 512;
+        let neuplny =
+            over_rozmery(&mut Cursor::new(&kratky[..k]), k as u64, 64_000_000_000).err().map(|e| e.0);
+        assert_eq!(neuplny, Some(1), "súbor bez posledného použitého sektora");
+        let bez_fat = over_rozmery(&mut Cursor::new(&kratky[..5 << 20]), 5 << 20, 64_000_000_000);
+        assert_eq!(bez_fat.err().map(|e| e.0), Some(1), "súbor bez celej tabuľky FAT");
+        // starý obraz (oddiel po koniec súboru) prejde ako doteraz
+        let stary = obraz::skusobny_obraz(64);
+        assert!(over_rozmery(&mut Cursor::new(&stary), 64 << 20, 64 << 20).is_ok());
+        // iný obraz ako ORCHIDEA OS sa neskracuje
+        std::fs::write(&cesta, vec![0u8; 1 << 20]).unwrap();
+        assert!(skrat_obraz(c).is_err());
+        assert_eq!(std::fs::metadata(&cesta).unwrap().len(), 1 << 20);
+        let _ = std::fs::remove_file(&cesta);
     }
 }

@@ -8,9 +8,9 @@
 //! Po páde ho spustí znova (10 s, potom dlhšie – najviac 5 min). Zariadenie v tejto role nemeria.
 //!
 //! **R271:** merania a balíky aktualizácie sú na **druhom oddiele karty `MERANIA`** (zvyšok karty – prvý oddiel má
-//! len 256 MiB). Ak ešte nie je, server ho vytvorí sám ([`crate::oddiel_merani`]), doterajšie merania naň skopíruje
-//! (nič nemaže, len staré balíky aktualizácie z prvého oddielu – sú to programy, nie merania) a ďalej píše tam. Ak
-//! druhý oddiel nejde, zberač beží ako doteraz na prvom.
+//! 256 MiB, na nových kartách od A19 1 GiB). Ak ešte nie je, server ho vytvorí sám ([`crate::oddiel_merani`]),
+//! doterajšie merania naň skopíruje (nič nemaže, len staré balíky aktualizácie z prvého oddielu – sú to programy,
+//! nie merania) a ďalej píše tam. Ak druhý oddiel nejde, zberač beží ako doteraz na prvom.
 
 use crate::{oddiel_merani, sys};
 use std::fs;
