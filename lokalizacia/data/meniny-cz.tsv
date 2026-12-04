@@ -1,0 +1,5 @@
+# Kalendár mien – Česko (občiansky kalendár; oficiálny kalendár od roku 1989 nie je) – balík lokalizacia (A16, R9)
+# ÚDAJE ZATIAĽ NIE SÚ VLOŽENÉ: stiahne ich nastroje/meniny.py v CI (.github/workflows/udaje-domova.yml, vydanie
+# „udaje-meniny“); vlákno A ich skontroluje a nahradí celý tento súbor (s hlavičkou zdroja, licencie a dátumu).
+# Zdroj: Wikipédia (cs.wikipedia.org), licencia CC BY-SA 4.0 – pozri zdroje.json. Kým tu údaje nie sú, meniny sú prázdne.
+# Tvar: MM-DD<TAB>položka|položka…  (položka = meno, alebo !sviatok pre štátny sviatok či pamätný deň)

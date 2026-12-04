@@ -361,6 +361,30 @@
       "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz a spracovanie vlastným nástrojom"
     },
     {
+      "meno": "Wikipédia (cs.wikipedia.org) – kalendár mien Česka (články dní roka, sekcia Svátky – Česko)",
+      "trieda": "B",
+      "licencia": "CC BY-SA 4.0 – dáta (uvedenie autorov: história článkov na Wikipédii; ďalšie šírenie súboru za rovnakých podmienok)",
+      "kde": "lokalizacia/data/meniny-cz.tsv – samostatný dátový súbor s licenciou v hlavičke (oddelený od kódu pod Apache-2.0); vytvára nastroje/meniny.py v CI (.github/workflows/udaje-domova.yml, job meniny, vydanie udaje-meniny), vlákno A ho po kontrole vloží; zdroj, dátum stiahnutia a revízia v hlavičke súboru. Kým nie je vložený, súbor má len hlavičku. Záloha skriptu (ak články dní nestačia): zoznamová stránka Wikipédie s tou istou licenciou – presný zdroj je vždy v hlavičke súboru",
+      "ucel": "A16 (R9): meniny na domovskej obrazovke TV – bežne používaný český občiansky kalendár (oficiálny kalendár od roku 1989 nie je); rozhodnutie vlastníka 28. 11. 2026; mená ostávajú v krabičke, nič sa neposiela von",
+      "posudenie_charty": "verejná encyklopédia bez vojenského účelu; žiadny cudzí kód – stiahnutie a rozbor vlastným nástrojom (len štandardná knižnica Pythonu)"
+    },
+    {
+      "meno": "Wikipédia (sk.wikipedia.org) – kalendár mien Slovenska (články dní roka, sekcia Sviatky / Meniny – Slovensko)",
+      "trieda": "B",
+      "licencia": "CC BY-SA 4.0 – dáta (uvedenie autorov: história článkov na Wikipédii; ďalšie šírenie súboru za rovnakých podmienok)",
+      "kde": "lokalizacia/data/meniny-sk.tsv – samostatný dátový súbor s licenciou v hlavičke; vytvára nastroje/meniny.py v CI (job meniny, vydanie udaje-meniny), vlákno A ho po kontrole vloží. Kalendár Kalendárovej komisie Ministerstva kultúry SR je odporúčanie pre vydavateľov a licenciu na prevzatie zoznamu neuvádza (Zásady zaraďovania mien do kalendára, culture.gov.sk) – preto sa podľa rozhodnutia vlastníka použije otvorený zoznam z Wikipédie; ak MK SR licenciu potvrdí, môže ho nahradiť",
+      "ucel": "A16 (R9): meniny na domovskej obrazovke TV – slovenský kalendár mien; rozhodnutie vlastníka 28. 11. 2026; mená ostávajú v krabičke, nič sa neposiela von",
+      "posudenie_charty": "verejná encyklopédia bez vojenského účelu; žiadny cudzí kód – stiahnutie a rozbor vlastným nástrojom"
+    },
+    {
+      "meno": "Wikidata – vlastnosť P1750 „meniny“ (name day) s kvalifikátorom krajiny Česko / Slovensko",
+      "trieda": "B",
+      "licencia": "CC0 1.0 (voľné dielo) – dáta",
+      "kde": "len CI – nastroje/meniny.py (dotaz SPARQL); slúži len na porovnanie: rozdiely sa vypíšu do súhrnu a porovnanie-meniny.md vo vydaní udaje-meniny, nič sa neopravuje; v repozitári ani v programe nie je",
+      "ucel": "A16 (R9): druhý nezávislý zdroj na kontrolu kalendárov mien CZ a SK (požiadavka vlastníka 28. 11. 2026: rozdiely vypísať, nie potichu opraviť)",
+      "posudenie_charty": "verejné dáta bez vojenského účelu; žiadny cudzí kód – dotaz a porovnanie vlastným nástrojom"
+    },
+    {
       "meno": "Open-Meteo – predpoveď počasia (rozhranie /v1/forecast)",
       "trieda": "B",
       "licencia": "údaje CC BY 4.0 (uvedenie zdroja „Open-Meteo.com“ na obrazovke); služba bez kľúča",

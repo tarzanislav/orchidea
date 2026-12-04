@@ -1,22 +1,73 @@
 # A14: miestny zoznam krajov a obcí Slovenska a Česka so súradnicami (~10 km) pre počasie na domovskej obrazovke TV.
 # Zdroj Wikidata (CC0) – sťahuje sa len tu v CI; výsledok je vydanie „udaje-obce“ (predbežné), vlákno A ho po kontrole
 # vloží do repozitára (sklenik/klic/data/obce-sk-cz.tsv). Krabička nič nesťahuje.
-name: Údaje Domova – kraje a obce SK a CZ (Wikidata, A14)
+# A16 (R9, 4. 12. 2026): kalendáre mien CZ a SK z Wikipédie (CC BY-SA 4.0) s porovnaním s Wikidata P1750 (CC0) –
+# vydanie „udaje-meniny“ (predbežné); vlákno A ich po kontrole vloží do lokalizacia/data/. Krabička nič nesťahuje.
+name: Údaje Domova – kraje a obce SK a CZ (A14), kalendáre mien (A16)
 
 on:
   workflow_dispatch:
+    inputs:
+      udaje:
+        description: "Ktoré údaje stiahnuť"
+        type: choice
+        options: [vsetky, obce, meniny]
+        default: vsetky
+      cz_stranka:
+        description: "Meniny CZ – zoznamová stránka namiesto článkov dní (wiki:Názov, napr. cs:Názov stránky); prázdne = články dní"
+        type: string
+        default: ""
+      sk_stranka:
+        description: "Meniny SK – zoznamová stránka namiesto článkov dní (wiki:Názov); prázdne = články dní"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths:
       - nastroje/obce_wikidata.py
+      - nastroje/meniny.py
       - .github/workflows/udaje-domova.yml
 
 permissions:
   contents: write
 
 jobs:
+  # zmena len jedného skriptu spustí len jeho údaje (Wikidata sa zbytočne nezaťaží); zmena tohto postupu spustí všetky
+  zmeny:
+    name: Ktoré údaje stiahnuť
+    runs-on: ubuntu-latest
+    outputs:
+      obce: ${{ steps.vyber.outputs.obce }}
+      meniny: ${{ steps.vyber.outputs.meniny }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: vyber
+        env:
+          UDAJE: ${{ inputs.udaje }}
+          UDALOST: ${{ github.event_name }}
+          PRED: ${{ github.event.before }}
+        run: |
+          if [ "$UDALOST" = workflow_dispatch ]; then
+            zmenene="vsetky-$UDAJE"
+          elif ! zmenene=$(git diff --name-only "$PRED" "$GITHUB_SHA" 2>/dev/null); then
+            zmenene=".github/workflows/udaje-domova.yml"
+          fi
+          echo "zmenené: $zmenene"
+          obce=false
+          meniny=false
+          case "$zmenene" in *udaje-domova.yml*|*vsetky-vsetky*) obce=true; meniny=true ;; esac
+          case "$zmenene" in *obce_wikidata.py*|*vsetky-obce*) obce=true ;; esac
+          case "$zmenene" in *meniny.py*|*vsetky-meniny*) meniny=true ;; esac
+          echo "obce=$obce" >> "$GITHUB_OUTPUT"
+          echo "meniny=$meniny" >> "$GITHUB_OUTPUT"
+          echo "obce: $obce, meniny: $meniny"
+
   obce:
     name: Kraje a obce SK a CZ zo Wikidata
+    needs: zmeny
+    if: needs.zmeny.outputs.obce == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -34,3 +85,60 @@ jobs:
             --title "Údaje Domova – kraje a obce SK a CZ (A14)" \
             --notes "Wikidata (CC0), nastroje/obce_wikidata.py – súradnice zaokrúhlené na 0,1°. Len dáta pre vlákno A."
           gh release upload udaje-obce obce-sk-cz.tsv --clobber
+
+  # A16 (R9): kalendáre mien – Wikipédia cs a sk (CC BY-SA 4.0), porovnanie s Wikidata P1750 (CC0) a krížovo medzi
+  # wiki; rozdiely sa len vypíšu (súhrn a porovnanie-meniny.md), nič sa neopravuje. Kontrola v Ruste je tá istá
+  # skúška, ktorá po vložení údajov beží v bežnom zostavení (skutocne_udaje_su_platne).
+  meniny:
+    name: Kalendáre mien CZ a SK z Wikipédie (A16)
+    needs: zmeny
+    if: needs.zmeny.outputs.meniny == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Skúšky rozboru wikitextu (bez siete)
+        run: python3 nastroje/meniny.py --skusky
+      - name: Stiahnutie, kontrola a porovnanie
+        id: stiahni
+        env:
+          CZ_STRANKA: ${{ inputs.cz_stranka }}
+          SK_STRANKA: ${{ inputs.sk_stranka }}
+        run: |
+          volby=()
+          if [ -n "$CZ_STRANKA" ]; then volby+=(--cz-stranka "$CZ_STRANKA"); fi
+          if [ -n "$SK_STRANKA" ]; then volby+=(--sk-stranka "$SK_STRANKA"); fi
+          set +e
+          python3 nastroje/meniny.py meniny "${volby[@]}" > meniny-suhrn.md
+          kod=$?
+          set -e
+          cat meniny-suhrn.md >> "$GITHUB_STEP_SUMMARY"
+          cat meniny-suhrn.md
+          for f in meniny/meniny-cz.tsv meniny/meniny-sk.tsv; do
+            if [ -f "$f" ]; then
+              echo "- $f: $(grep -vc '^#' "$f") dní, $(stat -c %s "$f") B, SHA-256 $(sha256sum "$f" | cut -c1-16)…" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo "kod=$kod" >> "$GITHUB_OUTPUT"
+      - name: Vydanie udaje-meniny (predbežné, len dáta)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls meniny/*.tsv > /dev/null
+          gh release view udaje-meniny > /dev/null 2>&1 || gh release create udaje-meniny --prerelease \
+            --title "Údaje Domova – kalendáre mien CZ a SK (A16)" \
+            --notes "Wikipédia cs a sk (CC BY-SA 4.0), porovnanie s Wikidata P1750 (CC0); nastroje/meniny.py. Len dáta pre vlákno A – po kontrole do lokalizacia/data/."
+          gh release upload udaje-meniny meniny/*.tsv meniny/porovnanie-meniny.md --clobber
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Kontrola stiahnutých údajov v Ruste (skúška skutocne_udaje_su_platne)
+        run: |
+          cp meniny/*.tsv lokalizacia/data/
+          cargo test --locked -p orchidea-lokalizacia -- --nocapture skutocne_udaje_su_platne 2>&1 | tee meniny-rust.txt
+          echo "### Kontrola v Ruste" >> "$GITHUB_STEP_SUMMARY"
+          grep -E "meniny-|mena-en|test result|panicked|chýba" meniny-rust.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
+          grep -q "test result: ok" meniny-rust.txt
+      - name: Výsledok skriptu
+        if: steps.stiahni.outputs.kod != '0'
+        run: |
+          echo "nastroje/meniny.py skončil s kódom ${{ steps.stiahni.outputs.kod }} – zdroj nedal použiteľný kalendár (pozri súhrn)"
+          exit 1

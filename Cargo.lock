@@ -114,6 +114,10 @@ name = "orchidea-kryptografia"
 version = "0.1.0"
 
 [[package]]
+name = "orchidea-lokalizacia"
+version = "0.1.0"
+
+[[package]]
 name = "orchidea-media"
 version = "0.1.0"
 dependencies = [
@@ -189,6 +193,7 @@ dependencies = [
  "lyra-prud",
  "lyra-s3",
  "orchidea-kryptografia",
+ "orchidea-lokalizacia",
  "orchidea-media",
  "orchidea-pismo",
  "orchidea-siet",
