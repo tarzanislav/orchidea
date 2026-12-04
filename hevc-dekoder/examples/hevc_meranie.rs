@@ -1,7 +1,7 @@
 //! Meranie vlastného dekodéra HEVC pre iný program (rozhranie R4 v `ORCHIDEA/rozhrania.md`): jeden súbor .hevc
 //! (Annex B) → na štandardný výstup riadky v pevnom tvare, ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--variant V] [--varianty V,V… [--opakovani K]]
+//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--variant V] [--varianty V,V… [--opakovani K]]
 //! <súbor.hevc>`
 //! - `--vlakna N` – počet vlákien dekódovania (predvolene počet jadier, najviac 8),
 //! - `--rychlost` – bez MD5 obrazov a bez overovania SEI (čisté dekódovanie ako pri prehrávaní),
@@ -13,6 +13,7 @@
 //!   varianty od `pokus::POCET` vyššie sa preskočia,
 //! - `--citace` – hardvérové počítadlá procesora za celé dekódovanie, všetky vlákna (riadky `CITAC`; takty,
 //!   inštrukcie, L1D, L2, zbernica – modul `citace`),
+//! - `--pamat` – priepustnosť pamäte dosky v 1 a N vláknach (riadky `PAMAT`, modul `pamat`); bez súboru len to,
 //! - `--variant V` – bežné meranie (aj `--etapy`, `--profil`) s pokusným variantom V (výstup bez zmeny; V od
 //!   `pokus::POCET` vyššie = variant 0).
 //!
@@ -29,6 +30,7 @@
 //! PROFIL_NEDOSTUPNY dovod=<text>                                       (profil sa nedal spustiť)
 //! CITAC udalost=<meno> pocet=<n> na_obraz=<x> beh=<x.y>                (len s --citace; beh = % času merania)
 //! CITAC_NEDOSTUPNY udalost=<meno> dovod=<text>                         (len s --citace)
+//! PAMAT vlakna=<n> citanie_mb_s=<x> zapis_mb_s=<x> kopia_mb_s=<x>      (len s --pamat, pred meraním toku)
 //! VARIANT v=<v> opakovanie=<k> obrazov=<n> obr_s=<x.y> teplota_start=<x.y|?> chyby=<n>   (len s --varianty)
 //! VARIANT_SPOLU v=<v> median_obr_s=<x.y> min_obr_s=<x.y> max_obr_s=<x.y> behov=<k>       (len s --varianty)
 //! ```
@@ -55,12 +57,14 @@ use std::time::Instant;
 
 #[path = "spolocne/citace.rs"]
 mod citace;
+#[path = "spolocne/pamat.rs"]
+mod pamat;
 #[path = "spolocne/profil.rs"]
 mod profil;
 
 fn pouzitie() -> ! {
     eprintln!(
-        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--variant V] [--varianty V,V… [--opakovani K]] \
+        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--variant V] [--varianty V,V… [--opakovani K]] \
          <súbor.hevc>"
     );
     std::process::exit(2);
@@ -123,7 +127,7 @@ fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: 
 
 fn main() {
     let (mut vlakna, mut rychlost, mut etapy, mut profiluj, mut subor) = (None, false, false, false, None);
-    let mut citace = false;
+    let (mut citace, mut pamat) = (false, false);
     let (mut varianty, mut opakovani): (Option<Vec<u8>>, usize) = (None, 3);
     let mut variant = 0u8;
     let mut argumenty = std::env::args().skip(1);
@@ -137,6 +141,7 @@ fn main() {
             "--etapy" => etapy = true,
             "--profil" => profiluj = true,
             "--citace" => citace = true,
+            "--pamat" => pamat = true,
             "--varianty" => {
                 let v: Option<Vec<u8>> = argumenty
                     .next()
@@ -152,6 +157,19 @@ fn main() {
             }
             _ if subor.is_none() && !a.starts_with("--") => subor = Some(a),
             _ => pouzitie(),
+        }
+    }
+    if pamat {
+        let n = vlakna.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+        for v in if n > 1 { vec![1, n] } else { vec![1] } {
+            let p = pamat::zmeraj(v);
+            println!(
+                "PAMAT vlakna={} citanie_mb_s={:.0} zapis_mb_s={:.0} kopia_mb_s={:.0}",
+                p.vlakna, p.citanie, p.zapis, p.kopia
+            );
+        }
+        if subor.is_none() {
+            return;
         }
     }
     let Some(subor) = subor else { pouzitie() };
