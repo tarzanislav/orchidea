@@ -15,7 +15,7 @@ fn aac_cez_ffmpeg_ton_1_khz() {
         return;
     };
     let k = kontajner::otvor(SuborovyZdroj::otvor(&cesta).unwrap(), Limity::default()).unwrap();
-    let i = k.stopy().iter().position(|s| s.kodek == Kodek::Aac).expect("stopa AAC");
+    let i = k.stopy().iter().position(|s| matches!(s.kodek, Kodek::Aac | Kodek::AacLatm)).expect("stopa AAC");
     let d = match dekoder_aac(&k.stopy()[i]) {
         Ok(d) => d,
         Err(e) => {

@@ -36,6 +36,9 @@ mod nahrada {
         pub fn novy(_konfiguracia: &[u8]) -> Result<DekoderAac, String> {
             Err("dekodér AAC (FFmpeg z obrazu) je len na Linuxe s glibc".into())
         }
+        pub fn novy_latm() -> Result<DekoderAac, String> {
+            Err("dekodér AAC (FFmpeg z obrazu) je len na Linuxe s glibc".into())
+        }
         pub fn popis(&self) -> String {
             String::new()
         }
@@ -202,6 +205,8 @@ mod skutocny {
         paket: Ukaz,
         snimka: Ukaz,
         meno: String,
+        /// `aac` alebo `aac_latm`
+        kodek: String,
     }
 
     // SAFETY: objekty FFmpeg patria jednému vlastníkovi (vlákno prehrávača), prístup len cez &mut self
@@ -211,36 +216,55 @@ mod skutocny {
         /// Nový dekodér s konfiguráciou `AudioSpecificConfig` (MP4 esds, Matroska CodecPrivate); prázdna =
         /// rámce ADTS s hlavičkou (MPEG-TS, rádiá).
         pub fn novy(konfiguracia: &[u8]) -> Result<DekoderAac, String> {
+            DekoderAac::otvor(c"aac", Some(konfiguracia))
+        }
+
+        /// Dekodér `aac_latm` pre rámce LOAS (MPEG-TS `stream_type` 0x11) – konfigurácia je v toku.
+        pub fn novy_latm() -> Result<DekoderAac, String> {
+            DekoderAac::otvor(c"aac_latm", None)
+        }
+
+        fn otvor(meno_kodeku: &std::ffi::CStr, konfiguracia: Option<&[u8]>) -> Result<DekoderAac, String> {
             let f = ffmpeg()?;
+            let kod = meno_kodeku.to_string_lossy();
             // SAFETY: postup podľa dokumentácie libavcodec; každý objekt sa pri chybe uvoľní
             unsafe {
-                let kodek = (f.find_decoder_by_name)(c"aac".as_ptr());
+                let kodek = (f.find_decoder_by_name)(meno_kodeku.as_ptr());
                 if kodek.is_null() {
-                    return Err(format!("{}: dekodér aac nie je", f.meno));
+                    return Err(format!("{}: dekodér {kod} nie je", f.meno));
                 }
                 let mut ctx = (f.alloc_context3)(kodek);
-                let mut par = (f.parameters_alloc)();
-                if ctx.is_null() || par.is_null() {
-                    (f.free_context)(&mut ctx);
-                    (f.parameters_free)(&mut par);
+                if ctx.is_null() {
                     return Err("FFmpeg: nedostatok pamäte".into());
                 }
-                let p = par as *mut ParametreZaciatok;
-                (*p).codec_type = AVMEDIA_TYPE_AUDIO;
-                (*p).codec_id = AV_CODEC_ID_AAC;
-                if !konfiguracia.is_empty() && konfiguracia.len() < 1 << 16 {
-                    let e = (f.mallocz)(konfiguracia.len() + VYPLN) as *mut u8;
-                    if !e.is_null() {
-                        std::ptr::copy_nonoverlapping(konfiguracia.as_ptr(), e, konfiguracia.len());
-                        (*p).extradata = e;
-                        (*p).extradata_size = konfiguracia.len() as c_int;
+                // bez konfigurácie (LATM) ostane druh a kodek kontextu z alloc_context3
+                let r = match konfiguracia {
+                    None => 0,
+                    Some(konfiguracia) => {
+                        let mut par = (f.parameters_alloc)();
+                        if par.is_null() {
+                            (f.free_context)(&mut ctx);
+                            return Err("FFmpeg: nedostatok pamäte".into());
+                        }
+                        let p = par as *mut ParametreZaciatok;
+                        (*p).codec_type = AVMEDIA_TYPE_AUDIO;
+                        (*p).codec_id = AV_CODEC_ID_AAC;
+                        if !konfiguracia.is_empty() && konfiguracia.len() < 1 << 16 {
+                            let e = (f.mallocz)(konfiguracia.len() + VYPLN) as *mut u8;
+                            if !e.is_null() {
+                                std::ptr::copy_nonoverlapping(konfiguracia.as_ptr(), e, konfiguracia.len());
+                                (*p).extradata = e;
+                                (*p).extradata_size = konfiguracia.len() as c_int;
+                            }
+                        }
+                        let r = (f.parameters_to_context)(ctx, par);
+                        (f.parameters_free)(&mut par);
+                        r
                     }
-                }
-                let r = (f.parameters_to_context)(ctx, par);
-                (f.parameters_free)(&mut par);
+                };
                 if r < 0 || (f.open2)(ctx, kodek, std::ptr::null_mut()) < 0 {
                     (f.free_context)(&mut ctx);
-                    return Err(format!("{}: dekodér aac sa nedá otvoriť ({r})", f.meno));
+                    return Err(format!("{}: dekodér {kod} sa nedá otvoriť ({r})", f.meno));
                 }
                 let mut paket = (f.packet_alloc)();
                 let mut snimka = (f.frame_alloc)();
@@ -250,12 +274,12 @@ mod skutocny {
                     (f.free_context)(&mut ctx);
                     return Err("FFmpeg: nedostatok pamäte".into());
                 }
-                Ok(DekoderAac { ctx, paket, snimka, meno: f.meno.clone() })
+                Ok(DekoderAac { ctx, paket, snimka, meno: f.meno.clone(), kodek: kod.into_owned() })
             }
         }
 
         pub fn popis(&self) -> String {
-            format!("aac (FFmpeg z obrazu, {})", self.meno)
+            format!("{} (FFmpeg z obrazu, {})", self.kodek, self.meno)
         }
 
         /// Dekóduje jeden paket; `None` = dekodér zatiaľ nič nevydal.

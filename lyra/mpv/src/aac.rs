@@ -31,8 +31,11 @@ impl DekoderPaketov for DekoderAac {
     }
 }
 
-/// Dekodér AAC z obrazu pre stopu (konfigurácia AudioSpecificConfig alebo ADTS bez nej).
+/// Dekodér AAC z obrazu pre stopu (konfigurácia AudioSpecificConfig alebo ADTS bez nej; LATM – rámce LOAS).
 pub fn dekoder_aac(stopa: &Stopa) -> Result<Box<dyn DekoderPaketov>, String> {
+    if stopa.kodek == Kodek::AacLatm {
+        return Ok(Box::new(DekoderAac::novy_latm()?));
+    }
     Ok(Box::new(DekoderAac::novy(&stopa.konfiguracia)?))
 }
 

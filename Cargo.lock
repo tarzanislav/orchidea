@@ -25,6 +25,7 @@ dependencies = [
 name = "lyra-mpv"
 version = "0.1.0"
 dependencies = [
+ "lyra-prud",
  "lyra-zvuk",
  "orchidea-jadro",
  "orchidea-media",

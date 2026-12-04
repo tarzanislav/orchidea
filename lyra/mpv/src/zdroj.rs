@@ -2,7 +2,8 @@
 //! klient HTTP/TLS 1.3 balíka `orchidea-siet`, čítanie po blokoch požiadavkami `Range`, RFC 9110 §14) a živý prúd
 //! bez dĺžky (MPEG-TS, MP3, Ogg, fMP4 – `orchidea_media::kontajner::otvor_zivy` nad `ZivyZdroj`, vlákno sťahovania).
 //!
-//! HLS (`.m3u8`) zatiaľ nie – rozbor zoznamov je v `orchidea_media::hls` (D5), sťahovanie segmentov pribudne.
+//! HLS (`.m3u8`, RFC 8216 – VOD aj živý zoznam) cez `lyra_prud::hls` (výber variantu, segmenty TS aj fMP4)
+//! v kontajneri vo vlastnom vlákne (`lyra_prud::KontajnerVoVlakne` – fronta paketov s rozpočtom pamäte krabičky).
 
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_media::kontajner::{self, Kontajner};
@@ -72,7 +73,7 @@ pub fn otvor(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
     let male = a.to_ascii_lowercase();
     if male.starts_with("http://") || male.starts_with("https://") {
         if male.split(['?', '#']).next().is_some_and(|c| c.ends_with(".m3u8")) {
-            return Err(Chyba::Chybajuce("HLS (.m3u8) knižnica LÝRA zatiaľ neprehrá".into()));
+            return otvor_hls(a, volby);
         }
         return otvor_siet(a, volby);
     }
@@ -158,6 +159,28 @@ const NAJVIAC_DO_PAMATE: u64 = 64 << 20;
 const BLOK: u64 = 1 << 20;
 /// Najviac blokov v pamäti (8 MiB).
 const BLOKOV: usize = 8;
+
+/// HLS: zoznam a segmenty sťahuje a číta vlákno `lyra_prud` (otvorenie čaká najviac `cakanie`, inak 30 s).
+fn otvor_hls(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
+    use lyra_prud::{Otvaranie, VolbyHls, VolbyVlakna, hls};
+    let overenie: Option<Arc<dyn orchidea_siet::tls::Overovac + Send + Sync>> =
+        if adresa.get(..8).is_some_and(|z| z.eq_ignore_ascii_case("https://")) {
+            Some(Arc::new(Overenie::mozilla(teraz_s()).0))
+        } else {
+            None
+        };
+    let klient = lyra_prud::KlientHttp::novy(overenie).s_hlavickami(volby.hlavicky.clone());
+    let st: Arc<dyn hls::Stahovac> = Arc::new(klient);
+    let a = adresa.to_string();
+    let vlakno = VolbyVlakna { najviac_bajtov: lyra_prud::predvoleny_rozpocet(), ..VolbyVlakna::default() };
+    let k = Otvaranie::spusti(
+        move || Ok(Box::new(hls::otvor(st, &a, VolbyHls::default())?) as Box<dyn Kontajner>),
+        vlakno,
+    )?
+    .cakaj(volby.cakanie.unwrap_or(Duration::from_secs(30)))?;
+    let ziva = k.trvanie_ns().is_none();
+    Ok(Otvoreny { kontajner: Box::new(k), velkost: None, ziva, straz: None })
+}
 
 /// Živý prúd bez dĺžky: vlákno sťahuje do `ZivyZdroj`, kontajner sa otvorí, keď je v okne aspoň 1 MiB.
 fn otvor_zivy(o: Odpoved<BufReader<Prud>>) -> Vysledok<Otvoreny> {
@@ -326,6 +349,7 @@ mod skusky {
     #[test]
     fn neexistujuci_subor_je_chyba() {
         assert!(otvor("/neexistuje/lyra.mkv", &VolbySiete::default()).is_err());
-        assert!(otvor("https://priklad.invalid/zoznam.m3u8", &VolbySiete::default()).is_err());
+        let kratko = VolbySiete { cakanie: Some(Duration::from_secs(5)), ..VolbySiete::default() };
+        assert!(otvor("https://priklad.invalid/zoznam.m3u8", &kratko).is_err());
     }
 }

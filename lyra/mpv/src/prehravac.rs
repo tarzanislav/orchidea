@@ -662,8 +662,9 @@ impl Prehravac {
         };
         // AAC: dočasne dekodér FFmpeg z obrazu (rozhodnutie vlastníka 2. 12., len v hybride – na krabičkách FFmpeg
         // nie je); pri videu len so skutočným výstupom zvuku (virtuálny výstup pri videu zvuk nedekóduje)
-        let aac =
-            (0..stopy.len()).filter(|&i| stopy[i].kodek == Kodek::Aac).min_by_key(|&i| !stopy[i].predvolena);
+        let aac = (0..stopy.len())
+            .filter(|&i| matches!(stopy[i].kodek, Kodek::Aac | Kodek::AacLatm))
+            .min_by_key(|&i| !stopy[i].predvolena);
         let iny_zvuk =
             stopy.iter().any(|s| s.druh == DruhStopy::Zvuk && orchidea_media::zvuk::dekoder_zvuku(s).is_ok());
         if let Some(i) = aac
