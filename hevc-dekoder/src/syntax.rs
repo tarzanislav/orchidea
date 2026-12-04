@@ -293,6 +293,8 @@ pub struct StavObrazu {
     po_riadkoch: bool,
     /// filtre po CTB (pokus v2, len po riadkoch): odblokovanie a SAO hneď po CTB, nie po celom riadku CTB
     po_ctb: bool,
+    /// pri filtroch po CTB SAO po celých riadkoch ako bez nich (pokus v3 – len odblokovanie po CTB)
+    sao_po_riadkoch: bool,
     /// ďalší krok filtrov po CTB: (riadok CTB, CTB v riadku)
     filter: (usize, usize),
     /// výstup SAO rozpracovaných riadkov CTB (index = riadok CTB); zverejní sa po spodnom pruhu
@@ -362,6 +364,7 @@ impl StavObrazu {
             hotove_v_riadku: vec![0; g.vyska_ctb],
             celych_riadkov: 0,
             po_ctb: false,
+            sao_po_riadkoch: false,
             filter: (0, 0),
             vystupy: vec![None; g.vyska_ctb],
             odblokovanych: 0,
@@ -377,8 +380,10 @@ impl StavObrazu {
 
     /// Začiatok dekódovania obrazu s bitovými hĺbkami `hlbky`: pás prvého riadka CTB (`po_riadkoch`, obraz bez
     /// dlaždíc), inak jeden pás na celý obraz.
-    pub fn zacni(&mut self, po_riadkoch: bool, hlbky: (u32, u32), po_ctb: bool) {
+    /// `po_ctb`: filtre po CTB (pokus v2), `sao_po_riadkoch`: z nich len odblokovanie, SAO po riadkoch (pokus v3).
+    pub fn zacni(&mut self, po_riadkoch: bool, hlbky: (u32, u32), po_ctb: bool, sao_po_riadkoch: bool) {
         (self.po_riadkoch, self.hlbky, self.po_ctb) = (po_riadkoch, hlbky, po_ctb && po_riadkoch);
+        self.sao_po_riadkoch = sao_po_riadkoch;
     }
 
     /// Stav rezu na dekódovanie obrazu (s pásom prvého riadka CTB alebo celého obrazu); po obraze ho vráti
@@ -511,7 +516,7 @@ impl StavObrazu {
         let (ctb, w) = (1usize << self.info.log2_ctb, self.info.sirka_ctb);
         let c4 = ctb / 4;
         let posledny = r + 1 == self.info.vyska_ctb;
-        let StavObrazu { info, sao, hotove, vystupy, hlbky, ciel, .. } = self;
+        let StavObrazu { info, sao, hotove, vystupy, hlbky, ciel, sao_po_riadkoch, .. } = self;
         let Some(ciel) = ciel.as_deref() else { return };
         let (pred, od_r) = hotove.split_at_mut(r);
         let Some(pas) = (match akt {
@@ -538,21 +543,22 @@ impl StavObrazu {
                 vodorovne,
             );
         }
-        if k >= 2 {
+        if k >= 2 && !*sao_po_riadkoch {
             let horny = pred.last().and_then(Option::as_ref);
             sao_stlpca(ciel, vystupy, info, sao, *hlbky, pas, horny, r, k - 2);
         }
     }
 
-    fn koniec_riadka_filtra(&mut self, akt: Option<&mut Pas>, r: usize) {
+    fn koniec_riadka_filtra(&mut self, mut akt: Option<&mut Pas>, r: usize) {
         let (ctb, w) = (1usize << self.info.log2_ctb, self.info.sirka_ctb);
         let posledny = r + 1 == self.info.vyska_ctb;
+        let sao_po_ctb = !self.sao_po_riadkoch;
         {
             let StavObrazu { info, sao, hotove, vystupy, hlbky, ciel, .. } = self;
             let Some(ciel) = ciel.as_deref() else { return };
             let (pred, od_r) = hotove.split_at_mut(r);
             let horny = pred.last().and_then(Option::as_ref);
-            let pas = match akt {
+            let pas = match akt.as_deref_mut() {
                 Some(p) if p.ra == r => Some(p),
                 _ => od_r.first_mut().and_then(Option::as_mut),
             };
@@ -565,11 +571,15 @@ impl StavObrazu {
                     odblokovanie::odblokuj_stlpce(&mut pas.obraz, &pas.mapy, info, (y0, y1), 0..0, x4);
                 }
                 for rx in w.saturating_sub(2)..w {
-                    sao_stlpca(ciel, vystupy, info, sao, *hlbky, pas, horny, r, rx);
+                    if sao_po_ctb {
+                        sao_stlpca(ciel, vystupy, info, sao, *hlbky, pas, horny, r, rx);
+                    }
                 }
                 let _m = etapy::meraj(Etapa::Zverejnenie);
                 ciel.kol.zverejni_z(r, &pas.kol);
-            } else if let Some(horny) = horny {
+            } else if let Some(horny) = horny
+                && sao_po_ctb
+            {
                 // riadok r chýba (chyba v toku): spodný pruh riadka r − 1 len kópiou
                 for rx in 0..w {
                     sao_pruhu(
@@ -591,8 +601,14 @@ impl StavObrazu {
         self.odblokovanych = r + 1;
         // riadok r − 1 je celý (aj dolný pruh), riadok r len ak je posledný
         let Some(ciel) = self.ciel.clone() else { return };
-        let _m = etapy::meraj(Etapa::Zverejnenie);
         for rz in r.saturating_sub(1)..if posledny { r + 1 } else { r } {
+            if !sao_po_ctb {
+                // SAO celého riadka rz ako bez filtrov po CTB (pásy rz a rz + 1 sú odblokované)
+                self.zverejni_riadok(akt.as_deref(), &ciel.obraz, rz);
+                self.zverejnenych = rz + 1;
+                continue;
+            }
+            let _m = etapy::meraj(Etapa::Zverejnenie);
             if let Some(vystup) = self.vystupy[rz].take() {
                 for (i, d) in vystup.into_iter().enumerate() {
                     if rz < ciel.obraz.roviny[i].pocet_pasov() {
