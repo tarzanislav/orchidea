@@ -323,6 +323,10 @@ pub fn posli(
     over_odpoved(kluc, nonce, &r)
 }
 
+/// Odpoveď na žiadosť o bajty bez značky `+`/`-` – tak odpovie zberač, ktorý žiadosť nepozná (text „chyba neznáma
+/// žiadosť …“). A18: krabička podľa toho pozná starší zberač bez skúšobných médií.
+pub const BEZ_ZNACKY: &str = "odpoveď bez značky + / -";
+
 /// R264: požiadavka, na ktorú zberač odpovie bajtmi ([`odpoved_bajty`]) – popis balíka alebo kus súboru.
 pub fn poziadaj(
     adresa: std::net::SocketAddr,
@@ -344,7 +348,7 @@ pub fn poziadaj(
             Ok(d)
         }
         Some(b'-') => Err(format!("zberač: {}", String::from_utf8_lossy(&d[1..]))),
-        _ => Err("zberač: odpoveď bez značky + / -".into()),
+        _ => Err(format!("zberač: {BEZ_ZNACKY}")),
     }
 }
 

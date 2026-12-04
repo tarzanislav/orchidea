@@ -16,6 +16,8 @@ pub mod aktualizacia;
 pub mod cas;
 /// Kontrola súborového systému FAT len čítaním (fatgen103) – karty krabičiek pri štarte (1. 12. 2026).
 pub mod kontrola_fat;
+/// A18: skúšobné médiá mimo balíka aktualizácie – zoznam, sklad podľa odtlačku, sťahovanie od zberača (4. 12. 2026).
+pub mod media;
 /// R271/R274: druhý oddiel karty ORCHIDEA (MBR, FAT32) – Zapisovač aj server zberača.
 pub mod oddiel;
 /// Úplná kontrola FAT podľa stromu priečinkov a opatrná oprava (krok 2, 2. 12. 2026).
