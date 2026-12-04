@@ -229,6 +229,8 @@ pub struct DekoderAac {
     pasma_l: Vec<Pasmo>,
     pasma_r: Vec<Pasmo>,
     pcm: Box<[f32; DLZKA_RAMCA]>,
+    /// POKUS (vetva d/pokus-cce2)
+    pub pokus_cce: u8,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -289,6 +291,7 @@ impl DekoderAac {
             pasma_l: vec![Pasmo::Nulove; SKUPIN * KROK],
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
+            pokus_cce: 0,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -609,7 +612,24 @@ impl DekoderAac {
             .map_err(chyba_spektra)?;
         // vlastné TNS kanála väzby vždy (aj pri väzbe pred TNS cieľa) – zmerané na tokoch ISO al07 (4. 12.):
         // bez neho K 7–8, s ním al07_16 K 24
-        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
+        if !(self.pokus_cce & 2 != 0 && hlavicka.po_tns) {
+            if self.pokus_cce & 1 != 0 {
+                let skupiny = k.ics.skupiny()?;
+                let r = rozlozenie(&k.ics, idx)?;
+                if let Some(okna) = k.tns.as_ref() {
+                    let limity = LimityTns::lc(skupiny, 64);
+                    let okna = okna.map(|mut o| {
+                        for f in o.filtre.iter_mut() {
+                            f.rad = f.rad.min(limity.max_rad);
+                        }
+                        o
+                    });
+                    tns(&mut spektrum, &r, limity, &okna).map_err(chyba_spektra)?;
+                }
+            } else {
+                Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
+            }
+        }
         self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });
         Ok(())
     }

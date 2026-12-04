@@ -457,7 +457,7 @@ def k_kanalov(nas, ref, v):
     for c, j in enumerate(v["poradie"]):
         d = [x - y for x, y in zip(nas[c][n0:n0 + v["n"]], ref[j][r0:r0 + v["n"]])]
         rms = math.sqrt(math.fsum(x * x for x in d) / len(d)) if d else math.inf
-        prvy = next((i // 1024 for i, x in enumerate(d) if abs(x) > 2 ** -10), None)
+        prvy = max(range(len(d)), key=lambda i: abs(d[i])) // 1024 if d else None
         von.append(f"{presnost_k(rms, max(map(abs, d), default=math.inf))}"
                    + (f"/r{prvy}" if prvy is not None else ""))
     return " ".join(von)
@@ -844,8 +844,11 @@ def iso(adresar):
     print("|---|---|---|---|---|---|---|---|---|---|")
     stat = {"tokov": len(toky), "vzor": 0, "ff_k16": 0, "posuny": {}, "ff_zle": []}
     limit = time.monotonic() + 420
-    for t in toky:
-        meno = os.path.basename(t)
+    pokus = [(t, v) for v in (0, 1, 2, 3) for t in toky if os.path.basename(t).startswith(("al07_44", "al07_48"))
+             and t.endswith(".mp4")]
+    for t, variant in pokus:
+        os.environ["AAC_POKUS_CCE"] = str(variant)
+        meno = os.path.basename(t) + f" #{variant}"
         if time.monotonic() > limit:
             print(f"| {meno} | – | – | – | – | – | – | – | – | ⏭ časový limit |")
             continue
@@ -939,7 +942,7 @@ def iso(adresar):
         elif v and "chyba" not in v:
             if (ff_ok or not iso_vzor_je) and v["posun"] != cakany_posun:
                 zle.append(f"posun {v['posun']} (FFmpeg {cakany_posun})")
-            if v["k"] < K_MIN:
+            if True:
                 prvky = " ".join(f"{k} {aac[k]}" for k in ("sce", "cpe", "lfe", "cce", "ms", "is", "tns", "pulz",
                                                           "kratke") if aac.get(k))
                 zle.append(f"K = {v['k']} ({prvky}; po kanáloch {k_kanalov(nas, vzor, v)})")

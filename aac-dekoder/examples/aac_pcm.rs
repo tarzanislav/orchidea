@@ -67,6 +67,7 @@ struct Vysledky {
 
 fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) -> Vysledok<Vysledky> {
     let mut d = DekoderAac::novy(konf.clone())?;
+    d.pokus_cce = std::env::var("AAC_POKUS_CCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let kanalov = konf.kanalov().map(usize::from).unwrap_or(0);
     let vzoriek = konf.vzoriek_ramca();
     let mut planar: Vec<Vec<f32>> = Vec::new();
