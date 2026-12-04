@@ -143,6 +143,52 @@ impl FilmS3 {
     }
 }
 
+/// Údaje OSD (C, `UdajeOsd`) z úlohy – samostatný proces prehrávača plán servera nemá, len úlohu na vstupe.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "OSD sa zapojí s rovinou OSD (A) a klávesmi od hostiteľa (F)")
+)]
+pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
+    use orchidea_tv::s3::{StopaTitulkovOsd, StopaZvukuOsd, UdajeOsd};
+    let p = &u.popis;
+    let zvuk: Vec<StopaZvukuOsd> = p
+        .zvuk
+        .iter()
+        .map(|s| StopaZvukuOsd {
+            prud: s.id.parse().ok(),
+            nazov: s.nazov.clone(),
+            jazyk: s.jazyk.clone(),
+            kodek: s.kodek.clone(),
+            kanaly: s.kanaly,
+            komentar: s.komentar,
+        })
+        .collect();
+    let titulky: Vec<StopaTitulkovOsd> = p
+        .titulky
+        .iter()
+        .map(|s| StopaTitulkovOsd {
+            id: s.id.clone(),
+            nazov: s.nazov.clone(),
+            jazyk: s.jazyk.clone(),
+            sdh: s.sdh,
+            vynutene: s.vynutene,
+        })
+        .collect();
+    UdajeOsd {
+        nazov: p.nazov.clone().unwrap_or_default(),
+        podnazov: p.podnazov.clone(),
+        dlzka_ms: u.dlzka_ms.unwrap_or(0),
+        poloha_ms: u.pokracovat_ms.unwrap_or(0),
+        useky: u.useky.clone(),
+        dalsi_diel: u.dalsi_diel,
+        zvuk,
+        zvuk_vybrany: p.zvuk.iter().position(|s| s.vybrana),
+        titulky,
+        titulky_vybrane: p.titulky.iter().position(|s| s.vybrana),
+        kapitoly: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -236,5 +282,29 @@ mod skusky {
         assert!(overenie("http://a/b").unwrap().is_none());
         // čas systému v CI je nastavený – overenie sa vytvorí
         assert!(overenie("https://a/b").unwrap().is_some());
+    }
+
+    #[test]
+    fn udaje_osd_z_ulohy() {
+        let t = "S3_ULOHA verzia=1 hls=0 dlzka_ms=5400000 pokracovat_ms=60000 posun_prudu_ms=- dalsi=1\n\
+                 S3_USEK druh=intro od_ms=0 do_ms=30000\n\
+                 S3_NAZOV nazov=Film podnazov=S1%20E2\n\
+                 S3_ZVUK index=2 jazyk=slk nazov=- kodek=ac3 kanaly=6 znaky=v\n\
+                 S3_ZVUK index=3 jazyk=eng nazov=Koment%C3%A1r kodek=- kanaly=- znaky=k\n\
+                 S3_TITULKY id=ext_1 jazyk=ces nazov=- znaky=s\n\
+                 S3_ADRESA http://a/b?sig=x\nS3_KONIEC\n";
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec())).unwrap();
+        let d = udaje_osd(&u);
+        assert_eq!((d.nazov.as_str(), d.podnazov.as_deref()), ("Film", Some("S1 E2")));
+        assert_eq!((d.dlzka_ms, d.poloha_ms, d.dalsi_diel, d.useky.len()), (5_400_000, 60_000, true, 1));
+        assert_eq!(d.zvuk.iter().map(|z| z.prud).collect::<Vec<_>>(), [Some(2), Some(3)]);
+        assert_eq!(
+            (d.zvuk[0].kanaly, d.zvuk[1].komentar, d.zvuk[1].nazov.as_deref()),
+            (Some(6), true, Some("Komentár"))
+        );
+        assert_eq!((d.zvuk_vybrany, d.titulky_vybrane), (Some(0), None));
+        assert!(d.titulky[0].sdh && d.titulky[0].id == "ext_1");
+        // OSD C sa z údajov zostaví (stupnica 1080p)
+        let _ = orchidea_tv::s3::OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, d);
     }
 }

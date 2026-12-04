@@ -130,8 +130,8 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_ULOHA verzia=1 hls=<0|1> dlzka_ms=<n|-> pokracovat_ms=<n|-> posun_prudu_ms=<n|-> dalsi=<0|1>
 /// S3_USEK druh=<intro|recap|credits|preview|commercial|…> od_ms=<n> do_ms=<n|->      (0 až 64-krát)
 /// S3_NAZOV nazov=<text> podnazov=<text|->                                         (nepovinné, pre OSD)
-/// S3_ZVUK index=<n> jazyk=<text|-> nazov=<text|->                                 (0 až 32-krát)
-/// S3_TITULKY id=<id> jazyk=<text|-> nazov=<text|->                                (0 až 32-krát)
+/// S3_ZVUK index=<n> jazyk=<text|-> nazov=<text|-> kodek=<text|-> kanaly=<n|-> znaky=<…|->   (0 až 32-krát)
+/// S3_TITULKY id=<id> jazyk=<text|-> nazov=<text|-> znaky=<…|->                    (0 až 32-krát)
 /// S3_ADRESA <úplná podpísaná adresa>
 /// S3_KONIEC
 /// ```
@@ -140,6 +140,7 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// [`riadok_novej_adresy`], [`riadok_zmeny`] (iná stopa zvuku alebo titulkov) a [`RIADOK_DALSI`].
 ///
 /// Texty (`<text>`) sú zakódované ako v odkaze (RFC 3986 §2.1, [`orchidea_media::odkaz::zakoduj`]); `-` = nie je.
+/// `znaky`: `v` vybraná, `k` komentár, `s` titulky pre nepočujúcich (SDH), `n` vynútené.
 #[derive(Clone, PartialEq)]
 pub struct UlohaS3 {
     /// úplná podpísaná adresa (priamy prúd alebo hlavný zoznam HLS) – nikdy do výpisu
@@ -169,11 +170,33 @@ pub struct PopisUlohy {
 }
 
 /// Stopa zvuku (`id` = index prúdu servera) alebo titulkov (`id` servera, napr. `emb_…`, `ext_…`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StopaUlohy {
     pub id: String,
     pub jazyk: Option<String>,
     pub nazov: Option<String>,
+    /// kodek zvuku (`ac3`, `aac` …)
+    pub kodek: Option<String>,
+    pub kanaly: Option<u32>,
+    /// práve vybraná (plán servera)
+    pub vybrana: bool,
+    /// zvuk: komentár
+    pub komentar: bool,
+    /// titulky pre nepočujúcich
+    pub sdh: bool,
+    /// titulky: vynútené
+    pub vynutene: bool,
+}
+
+impl StopaUlohy {
+    fn znaky(&self) -> String {
+        let z: String = [(self.vybrana, 'v'), (self.komentar, 'k'), (self.sdh, 's'), (self.vynutene, 'n')]
+            .iter()
+            .filter(|(a, _)| *a)
+            .map(|(_, c)| *c)
+            .collect();
+        if z.is_empty() { "-".into() } else { z }
+    }
 }
 
 /// Id stopy, ktoré prejde riadkom `S3_ZMENA` (hostiteľ: bez medzier, najviac 120 B, nie adresa).
@@ -224,11 +247,23 @@ impl PopisUlohy {
         PopisUlohy {
             nazov: None,
             podnazov: None,
+            // nehrateľné stopy vynechá (ako OSD C), vybraný zvuk = zdrojový prúd plánu
             zvuk: plan
                 .moznosti_zvuku
                 .iter()
+                .filter(|m| m.hratelnost != lyra_s3::Hratelnost::Nie)
                 .filter_map(|m| {
-                    Some(StopaUlohy { id: m.prud?.to_string(), jazyk: text(&m.jazyk), nazov: text(&m.nazov) })
+                    Some(StopaUlohy {
+                        id: m.prud?.to_string(),
+                        jazyk: text(&m.jazyk),
+                        nazov: text(&m.nazov),
+                        kodek: text(&m.kodek),
+                        kanaly: m.kanaly,
+                        vybrana: m.prud.is_some()
+                            && m.prud == plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud),
+                        komentar: m.komentar,
+                        ..StopaUlohy::default()
+                    })
                 })
                 .take(NAJVIAC_STOP)
                 .collect(),
@@ -236,7 +271,15 @@ impl PopisUlohy {
                 .titulky
                 .iter()
                 .filter(|t| platne_id(&t.id))
-                .map(|t| StopaUlohy { id: t.id.clone(), jazyk: text(&t.jazyk), nazov: text(&t.nazov) })
+                .map(|t| StopaUlohy {
+                    id: t.id.clone(),
+                    jazyk: text(&t.jazyk),
+                    nazov: text(&t.nazov),
+                    vybrana: t.vybrane,
+                    sdh: t.sdh,
+                    vynutene: t.vynutene,
+                    ..StopaUlohy::default()
+                })
                 .take(NAJVIAC_STOP)
                 .collect(),
         }
@@ -251,16 +294,27 @@ impl PopisUlohy {
                 text_do_riadku(&self.podnazov)
             )?;
         }
-        for (slovo, kluc, stopy) in [("S3_ZVUK", "index", &self.zvuk), ("S3_TITULKY", "id", &self.titulky)] {
-            for s in stopy.iter().filter(|s| platne_id(&s.id)).take(NAJVIAC_STOP) {
-                writeln!(
-                    w,
-                    "{slovo} {kluc}={} jazyk={} nazov={}",
-                    s.id,
-                    text_do_riadku(&s.jazyk),
-                    text_do_riadku(&s.nazov)
-                )?;
-            }
+        for s in self.zvuk.iter().filter(|s| platne_id(&s.id)).take(NAJVIAC_STOP) {
+            writeln!(
+                w,
+                "S3_ZVUK index={} jazyk={} nazov={} kodek={} kanaly={} znaky={}",
+                s.id,
+                text_do_riadku(&s.jazyk),
+                text_do_riadku(&s.nazov),
+                text_do_riadku(&s.kodek),
+                cislo_alebo_pomlcka(s.kanaly.map(u64::from)),
+                s.znaky()
+            )?;
+        }
+        for s in self.titulky.iter().filter(|s| platne_id(&s.id)).take(NAJVIAC_STOP) {
+            writeln!(
+                w,
+                "S3_TITULKY id={} jazyk={} nazov={} znaky={}",
+                s.id,
+                text_do_riadku(&s.jazyk),
+                text_do_riadku(&s.nazov),
+                s.znaky()
+            )?;
         }
         Ok(())
     }
@@ -270,10 +324,17 @@ impl PopisUlohy {
         let stopa = |kluc: &str| -> Vysledok<StopaUlohy> {
             let id = pole(p, kluc).filter(|i| platne_id(i));
             let id = id.ok_or_else(|| Chyba::PoskodeneData(format!("úloha S3: stopa bez {kluc}")))?;
+            let znaky = pole(p, "znaky").unwrap_or("-");
             Ok(StopaUlohy {
                 id: id.to_string(),
                 jazyk: pole(p, "jazyk").and_then(odkoduj),
                 nazov: pole(p, "nazov").and_then(odkoduj),
+                kodek: pole(p, "kodek").and_then(odkoduj),
+                kanaly: volitelne(p, "kanaly")?.and_then(|k| u32::try_from(k).ok()),
+                vybrana: znaky.contains('v'),
+                komentar: znaky.contains('k'),
+                sdh: znaky.contains('s'),
+                vynutene: znaky.contains('n'),
             })
         };
         match slovo {
@@ -796,15 +857,17 @@ mod skusky {
         let mut p = plan(false);
         let zvuk = |prud: Option<u32>, jazyk: &str, nazov: &str| MoznostZvuku {
             prud,
-            hratelnost: Hratelnost::z_textu("yes"),
-            kodek: None,
-            kanaly: None,
+            hratelnost: Hratelnost::z_textu("direct"),
+            kodek: Some("ac3".into()),
+            kanaly: Some(6),
             jazyk: Some(jazyk.into()),
             nazov: Some(nazov.into()),
             komentar: false,
         };
+        let mut nehratelny = zvuk(Some(3), "deu", "nehrateľný");
+        nehratelny.hratelnost = Hratelnost::Nie;
         p.moznosti_zvuku =
-            vec![zvuk(Some(1), "slk", "Slovensky 5.1 = dabing"), zvuk(None, "eng", "bez indexu")];
+            vec![zvuk(Some(1), "slk", "Slovensky 5.1 = dabing"), zvuk(None, "eng", "bez indexu"), nehratelny];
         let titulky = |id: &str, nazov: Option<&str>| TitulkyPlanu {
             id: id.into(),
             format: None,
@@ -816,23 +879,30 @@ mod skusky {
             jazyk: Some("ces".into()),
             nazov: nazov.map(Into::into),
         };
-        p.titulky =
-            vec![titulky("ext_9", Some("Čeština\nSDH")), titulky("zlé id", None), titulky("emb_f1_3", None)];
+        let mut vybrane = titulky("emb_f1_3", None);
+        (vybrane.vybrane, vybrane.sdh) = (true, true);
+        p.titulky = vec![titulky("ext_9", Some("Čeština\nSDH")), titulky("zlé id", None), vybrane];
         let mut u = UlohaS3::z_planu(&p, "http://a/b?sig=tajne").unwrap();
         u.popis.nazov = Some("Film: 100 % „úspech“".into());
         u.popis.podnazov = Some("S1 E3".into());
-        assert_eq!(u.popis.zvuk.len(), 1, "bez indexu prúdu sa zvuk vybrať nedá");
+        assert_eq!(u.popis.zvuk.len(), 1, "bez indexu prúdu sa zvuk vybrať nedá, nehrateľný sa vynechá");
         assert_eq!(u.popis.titulky.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["ext_9", "emb_f1_3"]);
         let mut v = Vec::new();
         u.zapis(&mut v).unwrap();
         let t = String::from_utf8(v.clone()).unwrap();
-        assert!(t.contains("S3_ZVUK index=1 jazyk=slk nazov=Slovensky%205.1%20%3D%20dabing\n"), "{t}");
-        assert!(t.contains("S3_TITULKY id=emb_f1_3 jazyk=ces nazov=-\n"), "{t}");
+        assert!(
+            t.contains(
+                "S3_ZVUK index=1 jazyk=slk nazov=Slovensky%205.1%20%3D%20dabing kodek=ac3 kanaly=6 znaky=-\n"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("S3_TITULKY id=emb_f1_3 jazyk=ces nazov=- znaky=vs\n"), "{t}");
         assert_eq!(t.matches("tajne").count(), 1, "adresa titulkov nejde do úlohy, len S3_ADRESA: {t}");
         let precitana = UlohaS3::citaj(&mut std::io::Cursor::new(v)).unwrap();
         assert_eq!(precitana.popis.titulky[0].nazov.as_deref(), Some("ČeštinaSDH"), "riadiace znaky preč");
         assert_eq!(precitana.popis.nazov, u.popis.nazov);
-        assert_eq!(precitana.popis.zvuk, u.popis.zvuk);
+        assert_eq!(precitana.popis, u.popis);
+        assert!(precitana.popis.titulky[1].vybrana && precitana.popis.titulky[1].sdh);
         assert!(!format!("{precitana:?}").contains("Film"), "výpis bez názvu");
         // zmena stopy a ďalší diel – riadky, ktoré číta hostiteľ (R439)
         assert_eq!(
