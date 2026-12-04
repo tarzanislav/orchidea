@@ -563,7 +563,8 @@ fn meraj_hevc(
                     &[]
                 };
                 if rpi3 && meno.contains("10b") {
-                    for v in ["0", "1"] {
+                    // žiadosť B (#20 7407507447, 4. 12. 10:34): aj pokusný variant 2 (filtre po CTB, 0bd9295)
+                    for v in ["0", "1", "2"] {
                         match ochlad() {
                             Some(t) if t <= VARIANTY_DO => {
                                 let b = spusti_beh(
@@ -613,7 +614,7 @@ fn meraj_hevc(
                                     "--vlakna".into(),
                                     n.into(),
                                     "--varianty".into(),
-                                    "0,1".into(),
+                                    "0,1,2".into(),
                                     "--opakovani".into(),
                                     "3".into(),
                                     tok.to_string_lossy().to_string(),

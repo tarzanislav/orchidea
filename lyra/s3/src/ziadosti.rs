@@ -108,6 +108,27 @@ pub fn ja() -> Ziadost {
     Ziadost::nova(Metoda::Get, "/me".into(), None, true)
 }
 
+/// `GET /me/track-preferences` – predvolené jazyky zvuku a titulkov používateľa (rozhranie 2.8). Tvar odpovede popis
+/// rozhrania podrobne neurčuje – číta sa ako voľný objekt JSON ([`crate::Klient::preferencie_stop`]) **\[H\]**.
+pub fn preferencie_stop() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me/track-preferences".into(), None, true)
+}
+
+/// `PUT /me/track-preferences` – uloží predvolené jazyky (telo je objekt JSON v tvare, aký vrátil server).
+pub fn preferencie_stop_uloz(telo: &Json) -> Ziadost {
+    Ziadost::nova(Metoda::Put, "/me/track-preferences".into(), Some(telo.clone()), true)
+}
+
+/// `GET /me/subtitle-style` – štýl titulkov používateľa (rozhranie 2.8; voľný objekt JSON **\[H\]**).
+pub fn styl_titulkov() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/me/subtitle-style".into(), None, true)
+}
+
+/// `PUT /me/subtitle-style` – uloží štýl titulkov (telo v tvare, aký vrátil server).
+pub fn styl_titulkov_uloz(telo: &Json) -> Ziadost {
+    Ziadost::nova(Metoda::Put, "/me/subtitle-style".into(), Some(telo.clone()), true)
+}
+
 /// `PUT /devices/{id}/capabilities` – profil schopností zariadenia.
 pub fn schopnosti_uloz(zariadenie: &str, s: &Schopnosti) -> Ziadost {
     Ziadost::nova(Metoda::Put, format!("/devices/{}/capabilities", usek(zariadenie)), Some(s.json()), true)

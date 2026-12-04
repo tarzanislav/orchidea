@@ -653,6 +653,32 @@ impl Klient {
         rozober_pouzivatela(&rozober_json(&b)?).ok_or_else(|| Chyba::Odpoved("používateľ bez id".into()))
     }
 
+    /// Predvolené jazyky zvuku a titulkov (`GET /me/track-preferences`) ako voľný objekt JSON – podrobný tvar popis
+    /// rozhrania neurčuje (**\[H\]**); obrazovka nastavení (C) z neho číta známe kľúče, [`kluce_objektu`] dá do záznamu
+    /// len mená kľúčov (nie hodnoty) – tvar sa overí na skúšobnom pripojení vlastníka (žiadosť C, 4. 12. 2026).
+    pub fn preferencie_stop(&mut self) -> Result<Json, Chyba> {
+        let b = self.telo(&ziadosti::preferencie_stop())?;
+        objekt(rozober_json(&b)?)
+    }
+
+    /// Uloží predvolené jazyky (`PUT /me/track-preferences`) – objekt v tvare, aký server vrátil, so zmenenými hodnotami.
+    pub fn preferencie_stop_uloz(&mut self, telo: &Json) -> Result<(), Chyba> {
+        objekt(telo.clone())?;
+        self.telo(&ziadosti::preferencie_stop_uloz(telo)).map(drop)
+    }
+
+    /// Štýl titulkov (`GET /me/subtitle-style`) ako voľný objekt JSON (**\[H\]** – ako [`Klient::preferencie_stop`]).
+    pub fn styl_titulkov(&mut self) -> Result<Json, Chyba> {
+        let b = self.telo(&ziadosti::styl_titulkov())?;
+        objekt(rozober_json(&b)?)
+    }
+
+    /// Uloží štýl titulkov (`PUT /me/subtitle-style`).
+    pub fn styl_titulkov_uloz(&mut self, telo: &Json) -> Result<(), Chyba> {
+        objekt(telo.clone())?;
+        self.telo(&ziadosti::styl_titulkov_uloz(telo)).map(drop)
+    }
+
     /// Uloží profil schopností tohto zariadenia (pri registrácii a pri zmene – napr. iná krabička, meranie siete).
     pub fn schopnosti_uloz(&mut self, s: &Schopnosti) -> Result<(), Chyba> {
         let zariadenie = self
@@ -858,8 +884,51 @@ fn neprazdne(id: &str) -> Result<(), Chyba> {
     if id.is_empty() { Err(Chyba::Adresa("prázdny identifikátor".into())) } else { Ok(()) }
 }
 
+/// Odpoveď musí byť objekt JSON (inak chyba odpovede).
+fn objekt(j: Json) -> Result<Json, Chyba> {
+    match j {
+        Json::Objekt(_) => Ok(j),
+        _ => Err(Chyba::Odpoved("čakal sa objekt JSON".into())),
+    }
+}
+
+/// Mená kľúčov objektu JSON (vnorené ako `a.b`) – do záznamu tvar odpovede bez hodnôt (žiadosť C, 4. 12. 2026).
+pub fn kluce_objektu(j: &Json) -> Vec<String> {
+    fn pridaj(j: &Json, predpona: &str, v: &mut Vec<String>) {
+        if let Json::Objekt(o) = j {
+            for (k, h) in o {
+                let meno = if predpona.is_empty() { k.clone() } else { format!("{predpona}.{k}") };
+                if matches!(h, Json::Objekt(_)) {
+                    pridaj(h, &meno, v);
+                } else {
+                    v.push(meno);
+                }
+            }
+        }
+    }
+    let mut v = Vec::new();
+    pridaj(j, "", &mut v);
+    v
+}
+
 #[cfg(test)]
 mod skusky {
+    /// Žiadosť C (4. 12. 2026): tvar voľných objektov (track-preferences, subtitle-style) do záznamu len ako mená
+    /// kľúčov; odpoveď, ktorá nie je objekt, je chyba.
+    #[test]
+    fn kluce_volneho_objektu_bez_hodnot() {
+        let j = rozober_json(br#"{"audio":{"language":"slk","fallback":"eng"},"subtitles":"off","x":1}"#)
+            .unwrap();
+        assert_eq!(kluce_objektu(&j), ["audio.language", "audio.fallback", "subtitles", "x"]);
+        assert!(objekt(j).is_ok());
+        assert!(objekt(rozober_json(b"[1,2]").unwrap()).is_err());
+        let z = crate::ziadosti::preferencie_stop_uloz(&rozober_json(br#"{"a":"b"}"#).unwrap());
+        assert_eq!(
+            (z.metoda, z.cesta.as_str(), z.telo.as_deref()),
+            (Metoda::Put, "/me/track-preferences", Some(r#"{"a":"b"}"#))
+        );
+    }
+
     use super::*;
     use crate::tokeny::PametTokenov;
 
