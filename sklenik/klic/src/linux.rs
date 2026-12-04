@@ -2223,6 +2223,8 @@ pub fn spusti() {
     let mut tv_budenie_od: Option<Instant> = None;
     // televízor išiel spať – obraz krabičky sa vypne, kým sa niekto neozve
     let mut tv_spi = false;
+    // A8 (4. 12. 2026): kedy prišlo tlačidlo Vypnúť z Domova – obraz vypnutý ako po nečinnosti, kým sa niekto neozve
+    let mut vypnute_z_domova: Option<Instant> = None;
     // R166: takt obvodu obrazu podľa potreby (vlastný ovládač jadra)
     let mut takt_vpu = if tv && novinka(&nastavenie, "takt_obrazu") { TaktVpu::otvor() } else { None };
     if let Some(t) = &takt_vpu {
@@ -3092,6 +3094,15 @@ pub fn spusti() {
             if tv_spi && r.faza.is_none() && zh.vypnuty_po_s.is_some() {
                 r.stav = StavObrazu::Vypnuty;
             }
+            // A8 (4. 12. 2026): tlačidlo Vypnúť na Domove – to isté ako nečinnosť: vypnutý obraz a CEC nižšie podľa
+            // `cec=` (Standby nie pri `cec=zapni` ani `cec=nie` a len keď televízor ukazuje krabičku); platí do prvej
+            // činnosti po stlačení (ovládač, klávesnica, CEC) – potom zapnutý obraz a Domov
+            if vypnute_z_domova.is_some_and(|t| posledna_aktivita > t) {
+                vypnute_z_domova = None;
+            }
+            if vypnute_z_domova.is_some() && r.faza.is_none() {
+                r.stav = StavObrazu::Vypnuty;
+            }
             // R181: CEC – otvorí sa podľa nastavenia; keď jadro adaptér ešte nemá, skúsi sa znova o 30 s
             // R183: hlavný vypínač noviniek vypne aj CEC (novinka od karty 4edb1db)
             let cec_rezim = if n.is_some_and(|n| n.novinky == Some(false)) {
@@ -3223,6 +3234,8 @@ pub fn spusti() {
                     okolie.prekalibruj();
                 }
             }
+            // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`)
+            tv_domov.obraz(r.stav);
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním
             if let Some(c) = cec.as_mut()
                 && cec_obraz != Some(r.stav)
@@ -3704,6 +3717,20 @@ pub fn spusti() {
                 let smie_tv = smie_zaklad && tv && domov && !film.bezi() && !hybrid.bezi() && hybrid.hotovo();
                 let (krok, hlasenia) = tv_domov.krok(smie_tv);
                 for t in hlasenia {
+                    hlas(&t);
+                    crate::zber::hlasenie(&t);
+                }
+                // A8 (4. 12. 2026): film v Domove je činnosť – obraz ani televízor nezhasnú uprostred filmu
+                if tv_domov.prehrava() {
+                    posledna_aktivita = Instant::now();
+                }
+                // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
+                if tv_domov.vezmi_vypnut() {
+                    vypnute_z_domova = Some(Instant::now());
+                    let t = format!(
+                        "TV (A8): {}",
+                        crate::tv_obrazovka::popis_vypnutia(cec.as_ref().map(|c| c.rezim))
+                    );
                     hlas(&t);
                     crate::zber::hlasenie(&t);
                 }
@@ -4532,6 +4559,8 @@ impl BezFilmu {
     }
     fn klaves(&mut self, _kod: u16) {}
     fn tlacidlo_cec(&mut self, _kod: u8) {}
+    // A8: Domov (stav obrazu) je len na 64-bitových doskách
+    fn obraz(&mut self, _stav: StavObrazu) {}
 }
 
 /// Čo ukazujú kontrolky klávesnice v slepom režime (R119).
