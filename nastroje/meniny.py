@@ -304,8 +304,10 @@ def useky_mien(wikitext, wiki):
         hlbka = len(riadok) - len(riadok.lstrip("*#:;"))
         t = riadok.lstrip("*#:;|").strip()
         # pseudonadpis: „; Česko“ (definičný zoznam) alebo riadok len s tučným textom „'''Slovensko'''“
-        pseudo = riadok.lstrip().startswith(";") or re.fullmatch(r"'''[^']+'''\s*:?", t)
-        if pseudo and rozdel_navestie(t.rstrip(":"))[0] is None and len(odstran_znacky(t)) <= 40:
+        # „'''Česko:'''“ (4. listopad) – dvojbodka v tučnom texte nie je návestie s obsahom
+        tucny = re.fullmatch(r"'''[^']+'''\s*:?", t)
+        definicia = riadok.lstrip().startswith(";") and rozdel_navestie(t.rstrip(":"))[0] is None
+        if (tucny or definicia) and len(odstran_znacky(t)) <= 40:
             k_pod, mena_pod, k_odrazky = krajiny_v(t), bool(NADPIS_MIEN.search(odstran_znacky(t))), []
             continue
         navestie, obsah = rozdel_navestie(t)
@@ -343,6 +345,7 @@ def polozky_useku(obsah, druh):
     """Úsek → ([mená], [sviatky]). Dvojice „Adam a Eva“, „Rút/Matylda“ sa rozdelia; viacslovné = sviatok."""
     t = odstran_znacky(obsah).replace("||", ",")
     t = re.sub(r"\([^()]*\)", "", t)
+    t = re.sub(r"(?<!\w)(?:též|také|tiež|aj)\s+", "", t, flags=re.I)
     mena, sviatky = [], []
     for cast in re.split(r"\s*[,;•·]\s*", t):
         cast = cast.strip(" .:–—-*|\"„“")
@@ -371,7 +374,11 @@ def bez_opakovania(v):
 
 
 def den_z_usekov(useky, krajina, rozbalene=None):
-    """Mená a sviatky krajiny z úsekov článku (šablóny už rozbalené v `rozbalene` – rovnaké poradie)."""
+    """Mená a sviatky krajiny z úsekov článku (šablóny už rozbalené v `rozbalene` – rovnaké poradie).
+
+    CZ: mená len z **prvého úseku, ktorý nejaké meno má** – v článkoch cs je prvá odrážka pod „Česko“ meno
+    občianskeho kalendára a ďalšie odrážky sú doplnkové mená (4. listopad: Karel; Jesika, Mojžíš …) [H, overí
+    porovnanie s Wikidata]. SK (zoznam alebo odrážka „Slovensko: …“) a sviatky zo všetkých úsekov."""
     mena, sviatky = [], []
     for i, (k, druh, obsah) in enumerate(useky):
         if k != krajina:
@@ -382,7 +389,8 @@ def den_z_usekov(useky, krajina, rozbalene=None):
             # šablóna rozbalená na tabuľku (napr. počasie Klementina v sekcii Svátky, 5. srpen) – nie mená
             continue
         m, s = polozky_useku(obsah, druh)
-        mena += m
+        if krajina != "CZ" or not mena:
+            mena += m
         sviatky += s
     return bez_opakovania(mena), bez_opakovania([s for s in sviatky if s not in mena])
 
@@ -671,6 +679,8 @@ SVIATKY_SK = {
     (9, 15): "Sedembolestná Panna Mária", (11, 1): "Sviatok všetkých svätých",
     (11, 17): "Deň boja za slobodu a demokraciu", (12, 24): "Štedrý deň", (12, 25): "Prvý sviatok vianočný",
     (12, 26): "Druhý sviatok vianočný",
+    # nie zo zákona: v slovenskom kalendári deň bez mena (riadok „# -“ zoznamu, beh 4. 12.) – cirkevný sviatok
+    (11, 2): "Pamiatka zosnulých",
 }
 TUCNE = re.compile(r"'''(.+?)'''")
 
@@ -948,6 +958,11 @@ def skusky():
     rovne(z.get((2, 29)), ([], []), "sk zoznam 29. 2.")
     rovne(z.get((5, 1)), ([], ["Sviatok práce"]), "sk zoznam 1. 5.")
     rovne(z.get((5, 2)), (["Žigmund"], []), "sk zoznam odkaz s menovkou")
+    # 5d. tučný pseudonadpis s dvojbodkou, „též“, doplnkové mená v ďalších odrážkach (4. listopad)
+    u = useky_mien("== Svátky ==\n'''Česko:'''\n* [[Karel]], též [[Karla (jméno)|Karla]]\n* Jesika\n* Mojžíš\n\n"
+                   "'''Katolický kalendář:'''\n* svatý [[Karel Boromejský]]\n'''Svět:'''\n* [[Itálie]]: Den sjednocení\n",
+                   "cs")
+    rovne(den_z_usekov(u, "CZ"), (["Karel", "Karla"], []), "cs tučné Česko: a doplnkové mená")
     # 6. Wikidata – deň z anglického popisu
     rovne(den_z_popisu("November 30"), (11, 30), "wd deň 1")
     rovne(den_z_popisu("29 February"), (2, 29), "wd deň 2")
