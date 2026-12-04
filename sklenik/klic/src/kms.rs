@@ -245,6 +245,7 @@ const MODE_TYPE_PREFERRED: u32 = 1 << 3;
 const MODE_FLAG_INTERLACE: u32 = 1 << 4;
 const MODE_FLAG_3D_MASK: u32 = 0x1f << 14;
 const PLANE_TYPE_PRIMARY: u64 = 1;
+const PLANE_TYPE_OVERLAY: u64 = 0;
 
 /// Formáty bodov (fourcc).
 pub const RGB565: u32 = u32::from_le_bytes(*b"RG16");
@@ -442,6 +443,11 @@ pub struct Kms {
     /// A6: prvá snímka videa už je na rovine (ďalšie menia len snímku).
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     video_zapnute: bool,
+    /// A20: prekryvné roviny s ARGB8888 (okrem roviny videa) – kandidáti pre OSD nad videom.
+    #[allow(dead_code)]
+    osd_kandidati: Vec<u32>,
+    /// A20: OSD nad videom (buffer, rovina).
+    osd: Option<Osd>,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -582,6 +588,8 @@ impl Kms {
                 ids_videa: None,
                 priehladny: None,
                 video_zapnute: false,
+                osd_kandidati: Vec::new(),
+                osd: None,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -627,6 +635,9 @@ impl Kms {
                 self.formaty = formaty;
             } else if formaty.contains(&NV12) && self.video.is_none() {
                 self.video = Some(p);
+            } else if formaty.contains(&ARGB8888) && typ == Some(PLANE_TYPE_OVERLAY) {
+                // A20: prekryvná rovina pre OSD (kurzorová rovina nie – býva len 64 × 64)
+                self.osd_kandidati.push(p);
             }
         }
         if self.rovina == 0 {
@@ -1218,6 +1229,150 @@ impl Kms {
         Ok(())
     }
 
+    /// A20 (prosba D): OSD nad videom je možné – video beží a karta má prekryvnú rovinu ARGB alebo hlavnú rovinu
+    /// s ARGB8888. Či je rovina naozaj nad videom, zistí až `zobraz_osd` (skúška nanečisto podľa `zpos`).
+    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD), A20 4. 12. 2026
+    pub fn osd_mozne(&self) -> bool {
+        self.video_zapnute && (!self.osd_kandidati.is_empty() || self.formaty.contains(&ARGB8888))
+    }
+
+    /// A20: zobrazí obraz OSD (ARGB8888 s predvynásobenou priehľadnosťou, riadok `sirka * 4` B) nad videom.
+    /// Prvé volanie vytvorí buffer a vyberie rovinu (prekryvnú alebo hlavnú so `zpos` nad videom); ďalšie
+    /// prepíšu len obdĺžnik `zmena` (x, y, šírka, výška) priamo v pamäti obrazu – bez atómového nastavenia.
+    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD)
+    pub fn zobraz_osd(
+        &mut self,
+        argb: &[u8],
+        sirka: u32,
+        vyska: u32,
+        zmena: (u32, u32, u32, u32),
+    ) -> io::Result<()> {
+        if argb.len() < (sirka as usize) * (vyska as usize) * 4 {
+            return Err(io::Error::other("OSD: obraz je kratší ako šírka × výška × 4"));
+        }
+        let treba_novy = self.osd.as_ref().is_none_or(|o| o.buffer.sirka != sirka || o.buffer.vyska != vyska);
+        if treba_novy {
+            self.skry_osd()?;
+            if let Some(o) = self.osd.take() {
+                self.zrus_buffer(o.buffer);
+            }
+            let k = Kreslenie { sirka, vyska, bitov: 32 };
+            let mut buffer = self.novy_buffer_f(k, ARGB8888)?;
+            kopiruj_obdlznik(argb, sirka, &mut buffer, (0, 0, sirka, vyska));
+            let Some(rovina) = self.vyber_rovinu_osd(&buffer)? else {
+                self.zrus_buffer(buffer);
+                return Err(io::Error::other("OSD: karta nemá rovinu ARGB nad videom"));
+            };
+            self.uplatni_s(std::slice::from_ref(&rovina), 0)?;
+            self.osd = Some(Osd { buffer, rovina, zapnute: true });
+            return Ok(());
+        }
+        let o = self.osd.as_mut().expect("OSD buffer");
+        kopiruj_obdlznik(argb, sirka, &mut o.buffer, zmena);
+        if !o.zapnute {
+            let r = o.rovina.clone();
+            o.zapnute = true;
+            self.uplatni_s(&[r], 0)?;
+        } else {
+            let snimka = o.buffer.snimka;
+            self.oznam_zmenu(snimka, zmena);
+        }
+        Ok(())
+    }
+
+    /// A20: schová OSD – prekryvnú rovinu vypne, hlavnú vráti pod video (vypnutá alebo priehľadná).
+    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD)
+    pub fn skry_osd(&mut self) -> io::Result<()> {
+        let Some(o) = self.osd.as_ref().filter(|o| o.zapnute) else { return Ok(()) };
+        let (rovina, _) = &o.rovina;
+        let rovina = *rovina;
+        let vlastnosti = self.vlastnosti(rovina, OBJ_PLANE)?;
+        let id = |n: &str| vlastnosti.get(n).map(|v| v.0);
+        let (Some(fb), Some(crtc)) = (id("FB_ID"), id("CRTC_ID")) else {
+            return Err(io::Error::other("OSD: rovine chýba FB_ID alebo CRTC_ID"));
+        };
+        let vypnuta = (rovina, vec![(fb, 0), (crtc, 0)]);
+        if rovina != self.rovina || self.vyskusaj(std::slice::from_ref(&vypnuta)) {
+            self.uplatni_s(&[vypnuta], 0)?;
+        } else if let (Some(p), Some(m)) = (self.priehladny.as_ref(), self.rezim.map(|r| self.rezimy[r])) {
+            self.uplatni_s(&[(rovina, self.rovina_s(p, &m))], 0)?;
+        } else if let Some(o) = self.osd.as_mut() {
+            // hlavná rovina sa vypnúť nedá a priehľadný buffer nie je – OSD sa vymaže (alfa 0)
+            o.buffer.mapa.bajty().fill(0);
+        }
+        if let Some(o) = self.osd.as_mut() {
+            o.zapnute = false;
+        }
+        Ok(())
+    }
+
+    /// Rovina pre OSD: prekryvné roviny ARGB, potom hlavná – každá so `zpos` nad videom (skúška nanečisto).
+    #[allow(dead_code)]
+    fn vyber_rovinu_osd(&self, b: &Buffer) -> io::Result<Option<NastavenieRoviny>> {
+        let m = self.rezimy[self.rezim.ok_or_else(|| io::Error::other("režim nie je nastavený"))?];
+        let zpos =
+            |p: u32| -> Option<(u32, u64)> { self.vlastnosti(p, OBJ_PLANE).ok()?.get("zpos").copied() };
+        let video_z = self.video.and_then(zpos).map(|v| v.1);
+        let mut kandidati: Vec<(u32, Option<u64>, bool)> =
+            self.osd_kandidati.iter().map(|&p| (p, zpos(p).map(|v| v.1), false)).collect();
+        if self.formaty.contains(&ARGB8888) {
+            kandidati.push((self.rovina, zpos(self.rovina).map(|v| v.1), true));
+        }
+        for (p, nastav_z) in poradie_osd(video_z, &kandidati) {
+            let v = self.vlastnosti(p, OBJ_PLANE)?;
+            let id = |n: &str| v.get(n).map(|x| x.0);
+            let mut zmeny = Vec::new();
+            for (n, h) in [
+                ("FB_ID", b.snimka as u64),
+                ("CRTC_ID", self.crtc as u64),
+                ("SRC_X", 0),
+                ("SRC_Y", 0),
+                ("SRC_W", (b.sirka as u64) << 16),
+                ("SRC_H", (b.vyska as u64) << 16),
+                ("CRTC_X", 0),
+                ("CRTC_Y", 0),
+                ("CRTC_W", m.hdisplay as u64),
+                ("CRTC_H", m.vdisplay as u64),
+            ] {
+                match id(n) {
+                    Some(i) => zmeny.push((i, h)),
+                    None => continue,
+                }
+            }
+            if zmeny.len() != 10 {
+                continue;
+            }
+            if let (Some(z), Some(i)) = (nastav_z, id("zpos")) {
+                zmeny.push((i, z));
+            }
+            let pokus = (p, zmeny);
+            if self.vyskusaj(std::slice::from_ref(&pokus)) {
+                return Ok(Some(pokus));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Oznámi ovládaču zmenený obdĺžnik buffera (DIRTYFB) – ovládače s vlastnou kópiou obrazu ho potrebujú,
+    /// ostatné ho ignorujú; chyba sa nehlási.
+    #[allow(dead_code)]
+    fn oznam_zmenu(&self, snimka: u32, (x, y, w, h): (u32, u32, u32, u32)) {
+        let mut obdlznik = [ObdlznikZmeny {
+            x1: x.min(u16::MAX as u32) as u16,
+            y1: y.min(u16::MAX as u32) as u16,
+            x2: (x + w).min(u16::MAX as u32) as u16,
+            y2: (y + h).min(u16::MAX as u32) as u16,
+        }];
+        let mut z = ZmenaSnimky {
+            fb_id: snimka,
+            flags: 0,
+            color: 0,
+            num_clips: 1,
+            clips_ptr: sys::adresa(&mut obdlznik),
+        };
+        let _ = sys::ioctl_struct(self.fd(), DIRTYFB, &mut z);
+    }
+
     /// Vypne rovinu videa (koniec filmu) – snímky sa potom dajú zrušiť.
     pub fn vypni_video(&mut self) -> io::Result<()> {
         let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
@@ -1271,6 +1426,9 @@ impl Kms {
 
 impl Drop for Kms {
     fn drop(&mut self) {
+        if let Some(o) = self.osd.take() {
+            self.zrus_buffer(o.buffer);
+        }
         if let Some(b) = self.priehladny.take() {
             self.zrus_buffer(b);
         }
@@ -1284,9 +1442,120 @@ impl Drop for Kms {
     }
 }
 
+/// A20: OSD na rovine – buffer ARGB8888, nastavenie roviny (id, vlastnosti) a či je zapnutá.
+struct Osd {
+    buffer: Buffer,
+    rovina: NastavenieRoviny,
+    zapnute: bool,
+}
+
+/// Rovina a jej vlastnosti (id, hodnota) pre atómové nastavenie.
+type NastavenieRoviny = (u32, Vec<(u32, u64)>);
+
+/// `struct drm_clip_rect` (DIRTYFB).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ObdlznikZmeny {
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+}
+
+/// `struct drm_mode_fb_dirty_cmd`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ZmenaSnimky {
+    fb_id: u32,
+    flags: u32,
+    color: u32,
+    num_clips: u32,
+    clips_ptr: u64,
+}
+
+const DIRTYFB: std::ffi::c_ulong = iowr(0xB1, size_of::<ZmenaSnimky>());
+
+/// A20: poradie pokusov o rovinu OSD (rovina, `zpos` na nastavenie). Kandidáti: (rovina, jej `zpos`, hlavná?).
+/// - známe `zpos` videa aj roviny: rovina už nad videom → bez zmeny, inak `zpos` = video + 1;
+/// - neznáme `zpos`: prekryvná rovina sa skúsi bez zmeny, hlavná nie (Raspberry Pi ju má pod videom, Amlogic
+///   nad ním – bez `zpos` sa to nedá zistiť).
+fn poradie_osd(video_z: Option<u64>, kandidati: &[(u32, Option<u64>, bool)]) -> Vec<(u32, Option<u64>)> {
+    let mut v = Vec::new();
+    for &(p, z, hlavna) in kandidati {
+        match (video_z, z) {
+            (Some(vz), Some(z)) if z > vz => v.push((p, None)),
+            (Some(vz), Some(_)) => v.push((p, Some(vz + 1))),
+            _ if !hlavna => v.push((p, None)),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// A20: skopíruje obdĺžnik (x, y, šírka, výška) z obrazu ARGB so šírkou `sirka` do buffera (riadok `b.riadok`);
+/// obdĺžnik sa oreže na obraz aj buffer.
+fn kopiruj_obdlznik(argb: &[u8], sirka: u32, b: &mut Buffer, zmena: (u32, u32, u32, u32)) {
+    let (riadok, bs, bv) = (b.riadok as usize, b.sirka, b.vyska);
+    kopiruj_do(argb, sirka, b.mapa.bajty(), riadok, (bs, bv), zmena);
+}
+
+fn kopiruj_do(
+    argb: &[u8],
+    sirka: u32,
+    ciel: &mut [u8],
+    riadok: usize,
+    (bs, bv): (u32, u32),
+    (x, y, w, h): (u32, u32, u32, u32),
+) {
+    let vyska = (argb.len() / (sirka as usize * 4).max(1)) as u32;
+    let x2 = (x.saturating_add(w)).min(sirka).min(bs);
+    let y2 = (y.saturating_add(h)).min(vyska).min(bv);
+    if x >= x2 || y >= y2 {
+        return;
+    }
+    let (od, po) = (x as usize * 4, x2 as usize * 4);
+    for r in y as usize..y2 as usize {
+        let z = r * sirka as usize * 4;
+        let c = r * riadok;
+        if c + po > ciel.len() {
+            break;
+        }
+        ciel[c + od..c + po].copy_from_slice(&argb[z + od..z + po]);
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn a20_poradie_rovin_osd() {
+        // Amlogic: video (VD1) zpos 0, hlavná (OSD1) zpos 1 – hlavná už je nad videom
+        assert_eq!(poradie_osd(Some(0), &[(31, Some(1), true)]), vec![(31, None)]);
+        // Raspberry Pi: hlavná 0, video 1, prekryvná 2 – prekryvná bez zmeny, hlavná so zpos 2
+        assert_eq!(
+            poradie_osd(Some(1), &[(40, Some(2), false), (30, Some(0), true)]),
+            vec![(40, None), (30, Some(2))]
+        );
+        // prekryvná pod videom dostane zpos video + 1
+        assert_eq!(poradie_osd(Some(3), &[(40, Some(1), false)]), vec![(40, Some(4))]);
+        // bez zpos: prekryvná sa skúsi, hlavná nie
+        assert_eq!(poradie_osd(None, &[(40, None, false), (30, None, true)]), vec![(40, None)]);
+    }
+
+    #[test]
+    fn a20_kopia_obdlznika_osd() {
+        // obraz 4 × 3 (bajt = číslo bodu), cieľ s riadkom 20 B (zarovnanie ovládača) a veľkosťou 4 × 3
+        let obraz: Vec<u8> = (0..12u8).flat_map(|i| [i; 4]).collect();
+        let mut ciel = vec![0xffu8; 20 * 3];
+        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (1, 1, 2, 5));
+        assert_eq!(&ciel[20..40], &[[0xff; 4], [5; 4], [6; 4], [0xff; 4], [0xff; 4]].concat()[..]);
+        assert_eq!(&ciel[40..60], &[[0xff; 4], [9; 4], [10; 4], [0xff; 4], [0xff; 4]].concat()[..]);
+        assert!(ciel[..20].iter().all(|&x| x == 0xff), "riadok 0 nedotknutý");
+        // obdĺžnik mimo obrazu – nič
+        kopiruj_do(&obraz, 4, &mut ciel, 20, (4, 3), (4, 0, 3, 3));
+        assert_eq!(&ciel[20..24], &[0xff; 4]);
+    }
 
     #[test]
     fn velkosti_struktur_ako_v_jadre() {
