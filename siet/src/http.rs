@@ -339,7 +339,13 @@ fn citaj_riadok<R: BufRead>(r: &mut R, spolu: &mut usize) -> Result<String, Chyb
     if v.last() == Some(&b'\r') {
         v.pop(); // RFC 9112 2.2: riadok končí CRLF, samotné LF klient smie prijať
     }
-    String::from_utf8(v).map_err(|_| Chyba::Poskodena("hlavička nie je text"))
+    // RFC 9110 5.5: obs-text (bajty 0x80–0xFF mimo UTF-8) – historicky ISO-8859-1; staré servery rádií tak
+    // posielajú icy-name. Neplatné UTF-8 sa číta ako ISO-8859-1, riadiace znaky okrem tabulátora nie.
+    let text = String::from_utf8(v).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect());
+    if text.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(Chyba::Poskodena("hlavička nie je text"));
+    }
+    Ok(text)
 }
 
 /// Prečíta stavový riadok a polia; medziodpovede 1xx (okrem 101) preskočí (RFC 9110 15.2).
@@ -348,7 +354,8 @@ pub fn precitaj_hlavicku<R: BufRead>(r: &mut R) -> Result<Hlavicka, Chyba> {
     loop {
         let riadok = citaj_riadok(r, &mut spolu)?;
         let (verzia, zvysok) = riadok.split_once(' ').ok_or(Chyba::Poskodena("stavový riadok"))?;
-        if !verzia.starts_with("HTTP/1.") || verzia.len() != 8 {
+        // „ICY 200 OK“ – staré servery rádií (SHOUTcast v1, de facto bez RFC): ďalej ako HTTP/1.0 (telo do konca)
+        if verzia != "ICY" && (!verzia.starts_with("HTTP/1.") || verzia.len() != 8) {
             return Err(Chyba::Poskodena("nie je HTTP/1.x"));
         }
         let (kod, dovod) = zvysok.split_once(' ').unwrap_or((zvysok, ""));
@@ -950,6 +957,13 @@ mod testy {
             "obs-fold"
         );
         assert!(matches!(hlavicka("HTTP/2 200 OK\r\n\r\n"), Err(Chyba::Poskodena(_))));
+        // staré rádio: ICY 200 OK, icy-name v ISO-8859-1 (0xE1 = á), telo do konca spojenia
+        let mut icy = b"ICY 200 OK\r\nicy-name: R\xE1dio\r\nicy-metaint: 16000\r\n\r\n".to_vec();
+        let h = precitaj_hlavicku(&mut Cursor::new(std::mem::take(&mut icy))).unwrap();
+        assert_eq!((h.stav, h.pole("icy-name"), h.pole("icy-metaint")), (200, Some("Rádio"), Some("16000")));
+        assert_eq!(ramec(&h).unwrap(), Ramec::DoKonca);
+        assert!(matches!(hlavicka("ICY2 200 OK\r\n\r\n"), Err(Chyba::Poskodena(_))));
+        assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\nX: a\x01b\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 20 OK\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\nZle meno: x\r\n\r\n"), Err(Chyba::Poskodena(_))));
         assert!(matches!(hlavicka("HTTP/1.1 200 OK\r\n"), Err(Chyba::Poskodena(_))), "koniec uprostred");
