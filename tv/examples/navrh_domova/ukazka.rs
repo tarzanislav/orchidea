@@ -249,3 +249,29 @@ Cesta do doliny je zavretá.
 00:00:02.500 --> 00:00:04.000 line:0
 <c.yellow>[vietor]</c> <b>Počkaj ma pri chate!</b>
 ";
+
+/// Strana knižnice S3 (`GET /items`, vymyslené tituly): položky `od` až `od + n − 1`, kurzor na ďalšiu.
+pub fn strana_s3(seria: &str, od: usize, n: usize, dalsi: Option<&str>) -> lyra_s3::typy::StranaPoloziek {
+    const SLOVA: [&str; 12] = [
+        "Svetlo", "Mesto", "Noc", "Prístav", "Vlak", "Záhrada", "Cesta", "Hlasy", "Ostrov", "Hory", "Rieka",
+        "Les",
+    ];
+    const DRUHE: [&str; 8] =
+        ["nad jazerom", "v daždi", "na severe", "pod horami", "bez mena", "v zime", "z údolia", ""];
+    let mut polozky = Vec::new();
+    for i in od..od + n {
+        let nazov = format!("{} {}", SLOVA[i % SLOVA.len()], DRUHE[(i / SLOVA.len()) % DRUHE.len()]);
+        let odznaky = if i % 9 == 1 { r#"["4K","HDR"]"# } else { "[]" };
+        polozky.push(format!(
+            r#"{{"id":"{seria}{i}","kind":"movie","title":"{}","year":{},"badges":{odznaky},"locked":{},
+               "images":{{"poster":"/p/{seria}{i}"}},"user_data":{{"progress":{}}}}}"#,
+            nazov.trim(),
+            1990 + i % 35,
+            i % 17 == 5,
+            if i % 7 == 2 { 0.4 } else { 0.0 }
+        ));
+    }
+    let kurzor = dalsi.map_or("null".to_string(), |k| format!("\"{k}\""));
+    let json = format!(r#"{{"items":[{}],"next_cursor":{kurzor}}}"#, polozky.join(","));
+    lyra_s3::typy::rozober_stranu(json.as_bytes()).expect("strana")
+}

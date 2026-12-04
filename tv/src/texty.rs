@@ -221,6 +221,29 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),
     ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
     ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
+    // server médií S3 – knižnica a hľadanie
+    ("s3.kniznica.filmy", "Filmy", "Filmy", "Movies"),
+    ("s3.kniznica.serialy", "Seriály", "Seriály", "TV shows"),
+    ("s3.kniznica.hladat", "Hledat", "Hľadať", "Search"),
+    ("s3.kniznica.podla_nazvu", "Podle názvu", "Podľa názvu", "By title"),
+    ("s3.kniznica.pridane", "Nově přidané", "Novo pridané", "Recently added"),
+    ("s3.kniznica.podla_roku", "Podle roku", "Podľa roku", "By year"),
+    ("s3.kniznica.podla_hodnotenia", "Podle hodnocení", "Podľa hodnotenia", "By rating"),
+    ("s3.kniznica.nazov", "Název filmu nebo seriálu", "Názov filmu alebo seriálu", "Movie or show title"),
+    ("s3.kniznica.medzera", "Mezera", "Medzera", "Space"),
+    (
+        "s3.kniznica.napiste",
+        "Napište název – výsledky se ukážou zde.",
+        "Napíšte názov – výsledky sa ukážu tu.",
+        "Type a title – results appear here.",
+    ),
+    ("s3.kniznica.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
+    (
+        "s3.kniznica.chyba",
+        "Server médií neodpovídá. Zkuste to znovu.",
+        "Server médií neodpovedá. Skúste to znova.",
+        "The media server is not responding. Try again.",
+    ),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -392,6 +415,7 @@ mod skusky {
             include_str!("s3/detail.rs"),
             include_str!("s3/adresa.rs"),
             include_str!("s3/osd.rs"),
+            include_str!("s3/kniznica.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

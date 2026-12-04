@@ -11,6 +11,7 @@
 pub mod adresa;
 pub mod detail;
 pub mod domov;
+pub mod kniznica;
 pub mod osd;
 pub mod parovanie;
 pub mod plagat;
@@ -19,6 +20,7 @@ pub mod titulky;
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
+pub use kniznica::{KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
 pub use osd::{
     OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd, UdalostOsd, ZonaOsd,
     argb_roviny,

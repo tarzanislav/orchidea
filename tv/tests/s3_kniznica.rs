@@ -1,0 +1,419 @@
+//! Knižnica a hľadanie servera S3: strany cez kurzor (každá žiadosť raz, stará odpoveď sa zahodí), záložky
+//! a triedenie, hľadanie (klávesnica na obrazovke aj USB/SMS), dosiahnuteľnosť každej karty a klávesu, obrázky raz;
+//! nakreslený obraz pri každej veľkosti písma × 3 jazyky – text v bezpečnej ploche, nie menší ako popis, bez
+//! prekrytia, kontrast; práve jeden rámik; prekreslí sa len zmenená oblasť.
+
+#![allow(dead_code)]
+
+#[path = "../../vzhlad/examples/navrh/obrazky.rs"]
+mod obrazky;
+#[path = "../examples/navrh_domova/ukazka.rs"]
+mod ukazka;
+
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::{AkciaS3, KniznicaS3, UdalostKniznice, Zalozka, ZonaKniznice};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+use std::collections::BTreeSet;
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+}
+
+fn k(s: &mut KniznicaS3, kl: Kluc) -> AkciaS3 {
+    s.udalost(UdalostKniznice::Kluc(kl))
+}
+
+/// Pošle odpoveď na pripravenú žiadosť: `n` položiek, ďalší kurzor.
+fn odpovedz(s: &mut KniznicaS3, n: usize, dalsi: Option<&str>) -> AkciaS3 {
+    let f = s.potrebna_strana().expect("žiadosť");
+    let od = s.pocet();
+    let seria = f.hladaj.clone().unwrap_or_else(|| f.druh.clone().unwrap_or_default());
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3(&seria, od, n, dalsi))))
+}
+
+/// Knižnica filmov s dvoma stranami (60 + 25) a obrázkami.
+fn s_filmami(st: StupnicaTv) -> KniznicaS3 {
+    let mut s = KniznicaS3::nova(st, Zalozka::Filmy);
+    odpovedz(&mut s, 60, Some("k2"));
+    for z in s.potrebne_obrazky() {
+        let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+        s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+    }
+    s
+}
+
+#[test]
+fn strany_cez_kurzor_a_stara_odpoved() {
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
+    let f = s.potrebna_strana().expect("prvá strana");
+    assert_eq!(f.druh.as_deref(), Some("movie"));
+    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("title"), Some("asc")));
+    assert_eq!((f.limit, f.kurzor.as_deref()), (Some(60), None));
+    assert_eq!(s.potrebna_strana(), None, "každá žiadosť raz");
+    // stará odpoveď (iný filter) sa zahodí
+    let mut stara = f.clone();
+    stara.druh = Some("series".into());
+    let odpoved = ukazka::strana_s3("x", 0, 5, None);
+    assert_eq!(s.udalost(UdalostKniznice::Strana(Box::new(stara), Box::new(odpoved))), AkciaS3::Nic);
+    assert_eq!(s.pocet(), 0);
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("m", 0, 60, Some("k2")))));
+    assert_eq!(s.pocet(), 60);
+    assert_eq!(s.potrebna_strana(), None, "ďalšia strana až pri konci načítaných");
+    // dole po radoch až ku koncu – pripraví sa ďalšia strana s kurzorom
+    k(&mut s, Kluc::Dole);
+    let mut dalsia = None;
+    for _ in 0..20 {
+        k(&mut s, Kluc::Dole);
+        if let Some(f) = s.potrebna_strana() {
+            dalsia = Some(f);
+            break;
+        }
+    }
+    let f = dalsia.expect("ďalšia strana");
+    assert_eq!(f.kurzor.as_deref(), Some("k2"));
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("m", 60, 25, None))));
+    assert_eq!(s.pocet(), 85);
+    for _ in 0..30 {
+        k(&mut s, Kluc::Dole);
+        assert_eq!(s.potrebna_strana(), None, "posledná strana");
+    }
+    // chyba servera: OK na vybranej záložke skúsi znova
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Serialy);
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(f.druh.as_deref(), Some("series"));
+    s.udalost(UdalostKniznice::Chyba(Box::new(f)));
+    assert_eq!(s.potrebna_strana(), None);
+    assert!(matches!(k(&mut s, Kluc::Ok), AkciaS3::Prekresli(_)));
+    assert!(s.potrebna_strana().is_some(), "nový pokus");
+}
+
+#[test]
+fn zalozky_a_triedenie() {
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
+    let filmy = s.potrebna_strana().unwrap();
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.zalozka(), Zalozka::Serialy);
+    // odpoveď pre filmy po prepnutí sa zahodí
+    let o = ukazka::strana_s3("m", 0, 10, None);
+    assert_eq!(s.udalost(UdalostKniznice::Strana(Box::new(filmy), Box::new(o))), AkciaS3::Nic);
+    assert_eq!(s.potrebna_strana().unwrap().druh.as_deref(), Some("series"));
+    // triedenie vpravo: pridané, rok, hodnotenie, názov
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(3));
+    for (sort, order) in [("added", "desc"), ("year", "desc"), ("rating", "desc"), ("title", "asc")] {
+        k(&mut s, Kluc::Ok);
+        let f = s.potrebna_strana().unwrap();
+        assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some(sort), Some(order)));
+    }
+    assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "na kraji");
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+#[test]
+fn hladanie() {
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    assert_eq!(s.potrebna_strana(), None, "prázdny text – nič sa nepýta");
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(0, 0));
+    // USB klávesnica / SMS: veľké písmená sa zmenšia, medzera nie na začiatku ani dvakrát
+    k(&mut s, Kluc::Znak(' '));
+    for c in "Hory  na".chars() {
+        k(&mut s, Kluc::Znak(c));
+    }
+    assert_eq!(s.hladany_text(), "hory na");
+    k(&mut s, Kluc::Zmaz);
+    let f = s.potrebna_strana().expect("hľadanie");
+    assert_eq!(
+        (f.hladaj.as_deref(), f.druh.as_deref(), f.triedenie.as_deref()),
+        (Some("hory n"), None, None)
+    );
+    // klávesnica na obrazovke: OK na „a“ (rad 0, stĺpec 0), Medzera, Zmazať
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "hory na");
+    for _ in 0..6 {
+        k(&mut s, Kluc::Dole);
+    }
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 0));
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Klavesnica(6, 3));
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.hladany_text(), "hory n");
+    // novšia žiadosť nahradí staršiu; výsledky vpravo od klávesnice
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(f.hladaj.as_deref(), Some("hory n"));
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("h", 0, 12, None))));
+    assert_eq!(s.pocet(), 12);
+    k(&mut s, Kluc::Hore);
+    for _ in 0..6 {
+        k(&mut s, Kluc::Vpravo);
+    }
+    assert!(matches!(s.zameranie(), ZonaKniznice::Mriezka(_)), "{:?}", s.zameranie());
+    let ZonaKniznice::Mriezka(i) = s.zameranie() else { unreachable!() };
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::Otvor(format!("h{i}")));
+    // vľavo z prvého stĺpca späť na klávesnicu, Späť na klávesnicu a záložky
+    for _ in 0..10 {
+        if !matches!(s.zameranie(), ZonaKniznice::Mriezka(_)) {
+            break;
+        }
+        k(&mut s, Kluc::Vlavo);
+    }
+    assert!(
+        matches!(s.zameranie(), ZonaKniznice::Klavesnica(_, 5) | ZonaKniznice::Klavesnica(6, 3)),
+        "{:?}",
+        s.zameranie()
+    );
+    k(&mut s, Kluc::Spat);
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(2));
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+#[test]
+fn kazda_karta_a_klaves_dosiahnutelne() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        let mut s = s_filmami(st);
+        let f = s.potrebna_strana();
+        assert!(f.is_none());
+        // prehľadanie stavov ovládačom
+        let mut videne = BTreeSet::new();
+        let mut cesta = vec![s.clone()];
+        while let Some(mut x) = cesta.pop() {
+            let z = format!("{:?}", x.zameranie());
+            if !videne.insert(z) {
+                continue;
+            }
+            if let ZonaKniznice::Mriezka(i) = x.zameranie() {
+                let karta = x.karty_na_obrazovke().into_iter().find(|(id, _)| *id == format!("movie{i}"));
+                let (_, o) = karta.unwrap_or_else(|| panic!("zameraná karta {i} nie je na obrazovke"));
+                assert!(o.y >= TV_OKRAJ_Y - 0.5 && o.y + o.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "karta {i} celá");
+            }
+            for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                let mut y = x.clone();
+                y.udalost(UdalostKniznice::Kluc(kl));
+                y.potrebna_strana();
+                cesta.push(y);
+            }
+            let _ = x.potrebne_obrazky();
+        }
+        for i in 0..60 {
+            assert!(videne.contains(&format!("Mriezka({i})")), "{}: karta {i}", vp.text());
+        }
+        for h in 0..4 {
+            assert!(videne.contains(&format!("Hlavicka({h})")));
+        }
+    }
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+    let mut videne = BTreeSet::new();
+    let mut cesta = vec![s.clone()];
+    while let Some(x) = cesta.pop() {
+        if !videne.insert(format!("{:?}", x.zameranie())) {
+            continue;
+        }
+        for kl in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+            let mut y = x.clone();
+            y.udalost(UdalostKniznice::Kluc(kl));
+            cesta.push(y);
+        }
+    }
+    for r in 0..6 {
+        for c in 0..6 {
+            assert!(videne.contains(&format!("Klavesnica({r}, {c})")), "kláves {r},{c}");
+        }
+    }
+    assert!(videne.contains("Klavesnica(6, 0)") && videne.contains("Klavesnica(6, 3)"));
+    assert_eq!(
+        k(&mut s, Kluc::Ok),
+        AkciaS3::Prekresli(orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0))
+    );
+}
+
+#[test]
+fn obrazky_raz_a_prekreslenie_karty() {
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
+    odpovedz(&mut s, 60, Some("k2"));
+    let z = s.potrebne_obrazky();
+    assert!(!z.is_empty() && z.len() <= 4 * 8, "viditeľné a rad pod nimi: {}", z.len());
+    assert!(s.potrebne_obrazky().is_empty(), "každý raz");
+    let id = z[0].id.clone();
+    let a = s.udalost(UdalostKniznice::Obrazok(id, ukazka::obrazok_s3(1, 210, 315)));
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.w < 400.0 && o.h < 700.0, "len karta s textami pod ňou: {o:?}");
+}
+
+/// Stavy na kreslenie: Filmy so zameranou kartou v treťom rade, hlavička, hľadanie s výsledkami, prázdne hľadanie.
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
+    let mut mriezka = s_filmami(st);
+    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Vpravo] {
+        k(&mut mriezka, kl);
+    }
+    let hlavicka = s_filmami(st);
+    let mut hladanie = KniznicaS3::nova(st, Zalozka::Hladat);
+    for c in "polárna noc".chars() {
+        k(&mut hladanie, Kluc::Znak(c));
+    }
+    odpovedz(&mut hladanie, 9, None);
+    for z in hladanie.potrebne_obrazky() {
+        hladanie.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(3, 210, 315)));
+    }
+    k(&mut hladanie, Kluc::Dole);
+    let prazdne = KniznicaS3::nova(st, Zalozka::Hladat);
+    let mut nic = KniznicaS3::nova(st, Zalozka::Serialy);
+    odpovedz(&mut nic, 0, None);
+    vec![
+        ("mriežka", mriezka),
+        ("hlavička", hlavicka),
+        ("hľadanie", hladanie),
+        ("prázdne", prazdne),
+        ("nič", nic),
+    ]
+}
+
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        let stavy = stavy(st);
+        for j in Jazyk::VSETKY {
+            for t in &temy {
+                let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                for (meno_stavu, s) in &stavy {
+                    let meno = format!("{} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
+                    merat_kontrast(true);
+                    let mut kr = s.kresli(&v, 1.0);
+                    merat_kontrast(false);
+                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    let na_obrazovke =
+                        |m: &Meranie| m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                    for m in &merania {
+                        if !na_obrazovke(m) {
+                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
+                        }
+                        if let Some(min) = pozadovany_kontrast(t, m, true)
+                            && m.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                        }
+                        if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
+                        }
+                        if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
+                            chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
+                        }
+                    }
+                    let texty: Vec<&Meranie> = merania
+                        .iter()
+                        .filter(|m| !m.ikona && !m.co.trim().is_empty() && na_obrazovke(m))
+                        .collect();
+                    for (i, a) in texty.iter().enumerate() {
+                        for b in &texty[i + 1..] {
+                            if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                                chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+                            }
+                        }
+                    }
+                    let r = ramiky(&kr.p, t.zameranie);
+                    if r != 1 {
+                        chyby.push(format!("{meno}: rámikov {r}"));
+                    }
+                }
+            }
+        }
+    }
+    chyby.sort();
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+#[test]
+fn prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for zalozka in [Zalozka::Filmy, Zalozka::Hladat] {
+        let mut s = if zalozka == Zalozka::Filmy {
+            s_filmami(StupnicaTv::REFERENCNA)
+        } else {
+            let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat);
+            k(&mut s, Kluc::Znak('a'));
+            odpovedz(&mut s, 20, None);
+            s
+        };
+        let mut pred = s.kresli(&v, 1.0).p;
+        let kroky = [
+            Kluc::Dole,
+            Kluc::Vpravo,
+            Kluc::Vpravo,
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Dole,
+            Kluc::Vlavo,
+            Kluc::Hore,
+            Kluc::Hore,
+            Kluc::Hore,
+            Kluc::Hore,
+            Kluc::Vpravo,
+            Kluc::Vlavo,
+            Kluc::Dole,
+            Kluc::Spat,
+            Kluc::Vpravo,
+        ];
+        for (n, kl) in kroky.into_iter().enumerate() {
+            let a = k(&mut s, kl);
+            let po = s.kresli(&v, 1.0).p;
+            for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                if x != y {
+                    let (bx, by) = ((i % 1920) as f32 + 0.5, (i / 1920) as f32 + 0.5);
+                    match &a {
+                        AkciaS3::Prekresli(o)
+                            if bx >= o.x && bx <= o.x + o.w && by >= o.y && by <= o.y + o.h => {}
+                        _ => panic!("{zalozka:?} krok {n} {kl:?}: bod {bx},{by} zmenený mimo {a:?}"),
+                    }
+                }
+            }
+            pred = po;
+        }
+    }
+}

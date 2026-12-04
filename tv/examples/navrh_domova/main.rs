@@ -201,4 +201,34 @@ fn main() {
         t.kresli_do(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_titulky_osd{pripona}.png"));
     }
+    // knižnica: filmy (zameraná karta v druhom rade) a hľadanie s výsledkami
+    use orchidea_tv::s3::{KniznicaS3, UdalostKniznice, Zalozka};
+    let s_obrazkami = |s: &mut KniznicaS3| {
+        for z in s.potrebne_obrazky() {
+            let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+            s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+        }
+    };
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut s = KniznicaS3::nova(st, Zalozka::Filmy);
+        let f = s.potrebna_strana().expect("strana");
+        s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("m", 0, 60, Some("k2")))));
+        for k in [Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo] {
+            s.udalost(UdalostKniznice::Kluc(k));
+        }
+        s_obrazkami(&mut s);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_kniznica{pripona}.png"));
+        let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
+        for c in "hory".chars() {
+            s.udalost(UdalostKniznice::Kluc(Kluc::Znak(c)));
+        }
+        let f = s.potrebna_strana().expect("hľadanie");
+        s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("h", 9, 9, None))));
+        for k in [Kluc::Dole, Kluc::Vpravo] {
+            s.udalost(UdalostKniznice::Kluc(k));
+        }
+        s_obrazkami(&mut s);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_hladanie{pripona}.png"));
+    }
 }

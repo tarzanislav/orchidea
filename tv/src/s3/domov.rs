@@ -453,19 +453,6 @@ impl DomovS3 {
         k
     }
 
-    /// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia).
-    fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
-        let mut v: Vec<String> = Vec::new();
-        if p.zamknute {
-            v.push(texty::text(j, "s3.polozka.zamknute").to_string());
-        }
-        if !p.dostupne {
-            v.push(texty::text(j, "s3.polozka.chyba").to_string());
-        }
-        v.extend(p.odznaky.iter().cloned());
-        v
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn karta_polozky(
         &self,
@@ -479,7 +466,7 @@ impl DomovS3 {
     ) {
         let (t, st) = (v.tema, &self.stupnica);
         let Some(p) = self.polozka(id) else { return };
-        let stitky = Self::stitky(j, p);
+        let stitky = stitky(j, p);
         let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
         let karta = KartaPlagatu {
             obraz: self.obrazky.get(id).map(|p| p.obrazok()),
@@ -495,7 +482,7 @@ impl DomovS3 {
     fn banner(&self, k: &mut Kreslic, v: &Vzhlad, id: &str, o: Obdlznik, zamerany: bool, bez_textu: bool) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let Some(p) = self.polozka(id) else { return };
-        let stitky = Self::stitky(j, p);
+        let stitky = stitky(j, p);
         let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w * 0.55, st.text);
         let b = prvky_tv::Banner {
             obraz: self.obrazky.get(id).map(|p| p.obrazok()),
@@ -509,9 +496,28 @@ impl DomovS3 {
     }
 }
 
+/// Štítky karty: zámok, chýbajúci súbor a odznaky servera (najviac dva sa zmestia).
+pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if p.zamknute {
+        v.push(texty::text(j, "s3.polozka.zamknute").to_string());
+    }
+    if !p.dostupne {
+        v.push(texty::text(j, "s3.polozka.chyba").to_string());
+    }
+    v.extend(p.odznaky.iter().cloned());
+    v
+}
+
 /// Názov a podnázov karty. Diel: názov seriálu a „S2 · D3 · názov dielu“ (bez názvu dielu, keď sa nezmestí do
 /// šírky `w`); film a seriál: názov a rok.
-fn nazov_a_podnazov(k: &Kreslic, j: Jazyk, p: &SuhrnPolozky, w: f32, rez: Rez) -> (String, Option<String>) {
+pub(crate) fn nazov_a_podnazov(
+    k: &Kreslic,
+    j: Jazyk,
+    p: &SuhrnPolozky,
+    w: f32,
+    rez: Rez,
+) -> (String, Option<String>) {
     match (p.cislo_sezony, p.cislo_dielu) {
         (Some(s), Some(d)) => {
             let d = match p.cislo_dielu_do {
