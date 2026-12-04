@@ -511,6 +511,35 @@ fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
         || r.trim() == "S3_DALSI"
 }
 
+/// R443 (prosba D #27 7411517527): tlačidlo pre prehrávač S3 ako surový riadok `CEC <kód>` – prehrávač ho sám
+/// rozdelí medzi OSD a príkazy filmu (`tlacidlo_z_riadku`). Kód je prvý kód CEC (HDMI 1.4b, tabuľka 27), z ktorého
+/// `ovladac::z_cec` vráti to isté tlačidlo; riadky `KLAVES` idú bez zmeny.
+fn riadok_tlacidla_pre_prehravac(t: Tlacidlo) -> String {
+    let kod: u8 = match t {
+        Tlacidlo::Ok => 0x00,
+        Tlacidlo::Hore => 0x01,
+        Tlacidlo::Dole => 0x02,
+        Tlacidlo::Vlavo => 0x03,
+        Tlacidlo::Vpravo => 0x04,
+        Tlacidlo::Domov => 0x09,
+        Tlacidlo::Ponuka => 0x0A,
+        Tlacidlo::Spat => 0x0D,
+        Tlacidlo::Cislo(c) => 0x20 + c.min(9),
+        Tlacidlo::HlasitostHore => 0x41,
+        Tlacidlo::HlasitostDole => 0x42,
+        Tlacidlo::Ticho => 0x43,
+        Tlacidlo::Prehraj => 0x44,
+        Tlacidlo::Stop => 0x45,
+        Tlacidlo::Pauza => 0x46,
+        Tlacidlo::Dozadu => 0x48,
+        Tlacidlo::Dopredu => 0x49,
+        Tlacidlo::Dalsi => 0x4B,
+        Tlacidlo::Predosly => 0x4C,
+        Tlacidlo::PrehrajPauza => 0x61,
+    };
+    format!("CEC {kod}")
+}
+
 /// R437: film zo servera S3 – `klic --prehraj --s3` ako samostatný proces (ako A6). Úloha ide na jeho vstup **ako
 /// prvá**, potom príkazy ovládača (`ovladac::riadok`); výstup chodí do kanála slučky (`Vstup::Prehravac`):
 /// `S3_PRIEBEH` a `S3_NOVA_ADRESA` → vlákno S3, nová adresa prúdu → `S3_ADRESA` na vstup, `FILM…` do záznamu.
@@ -594,20 +623,18 @@ fn prehraj_s3(
                 }
             }
             Ok(Vstup::PrehravacKoniec) | Err(_) => break,
+            // R443: surové klávesy – prehrávač ich rozdelí medzi OSD a príkazy (bez roviny OSD len príkazy)
             Ok(Vstup::Tlacidlo(t)) => {
-                if let Some(p) = ovladac::prikaz_filmu(t) {
-                    posli(&mut vstup_prehravaca, p);
-                }
+                let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
             }
             Ok(Vstup::Klaves(k)) => {
-                if let Some(p) = ovladac::z_klavesu(k).and_then(ovladac::prikaz_filmu) {
-                    posli(&mut vstup_prehravaca, p);
-                }
+                let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
             }
             Ok(Vstup::S3(crate::s3::SpravaS3::AdresaPrehravaca(a))) => {
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::s3::riadok_adresy(a.ako_text()));
             }
             // R439: úloha ďalšieho dielu – tento prehrávač zastaviť, volajúci spustí nový proces
+            // (R443: aj zmena stopy alebo nová adresa pri pláne HLS – nový prehrávač od polohy)
             Ok(Vstup::S3(crate::s3::SpravaS3::Film(u))) => {
                 dalsia = Some(u);
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
@@ -1321,6 +1348,38 @@ fn spusti_tv() -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn tlacidla_pre_prehravac_s3() {
+        use Tlacidlo::*;
+        let mut vsetky = vec![
+            Hore,
+            Dole,
+            Vlavo,
+            Vpravo,
+            Ok,
+            Spat,
+            Domov,
+            Ponuka,
+            Prehraj,
+            Pauza,
+            PrehrajPauza,
+            Stop,
+            Dopredu,
+            Dozadu,
+            Dalsi,
+            Predosly,
+            HlasitostHore,
+            HlasitostDole,
+            Ticho,
+        ];
+        vsetky.extend((0..=9).map(Cislo));
+        for t in vsetky {
+            let r = riadok_tlacidla_pre_prehravac(t);
+            assert_eq!(tlacidlo_z_riadku(&r), Some(t), "{r}");
+        }
+        assert_eq!(riadok_tlacidla_pre_prehravac(Ok), "CEC 0");
+    }
 
     #[test]
     fn miestny_cas_sec_a_selc() {

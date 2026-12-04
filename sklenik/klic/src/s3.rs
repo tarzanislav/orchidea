@@ -65,6 +65,10 @@
 //!   (Filmy · Seriály · Hľadať); strany cez `GET /items` (`PrikazS3::Polozky`), odpoveď späť s tým istým filtrom;
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
+//! - **R443 HLS pri zmene stopy** (otázka D #27 7411517527): bežiaci prehrávač vymení cez `S3_ADRESA` len priamy
+//!   prúd. Keď je starý alebo nový plán HLS, vlákno po `S3_ZMENA` / `S3_NOVA_ADRESA` pošle **novú úlohu** od polohy
+//!   (`SpravaS3::Film`, `pokracovat_ms` = poloha) – proces TV starý prehrávač zastaví a spustí nový (ako ďalší diel).
+//!   Názov pre OSD si film pamätá. Klávesy idú prehrávaču surové (`CEC`/`KLAVES`, tv_obrazovka).
 //! - **R442 názov pre OSD** (prosba D #27 7409207781): po `UlohaS3::z_planu` vlákno doplní `popis.nazov`
 //!   a `popis.podnazov` z detailu položky (`GET /items/{id}`) – film: názov a rok; diel: seriál a „S1 E3 · Názov
 //!   dielu“. Bez detailu (chyba siete) sa film pustí aj tak, len bez názvu.
@@ -1087,6 +1091,8 @@ struct FilmVlakna {
     plan: lyra_s3::Plan,
     /// R439: vybraná zvuková stopa a titulky (`None` = predvolené servera / vypnuté) – platí aj pre ďalšie plány
     volby: VolbyFilmu,
+    /// R443: názov a podnázov pre OSD (R442) – pre novú úlohu po zmene stopy pri HLS
+    nazov: (Option<String>, Option<String>),
 }
 
 /// R439: výber stôp pre plán (`PlanZiadost::zvukovy_prud`, `titulky`).
@@ -1597,13 +1603,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 {
                     (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
                 }
+                let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
                     plan.metoda.text(),
                     if u.hls { " (HLS)" } else { " (priamo)" },
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
-                self.film = Some(FilmVlakna { polozka, plan, volby });
+                self.film = Some(FilmVlakna { polozka, plan, volby, nazov });
                 (self.posli)(SpravaS3::Film(u));
             }
             Err(e) => {
@@ -1664,7 +1671,30 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 {
                     let _ = k.hls_koniec(&rel);
                 }
-                self.film = Some(FilmVlakna { polozka: film.polozka, plan, volby });
+                // R443: pri HLS (starom alebo novom) nová adresa v bežiacom prehrávači nestačí → nová úloha od polohy
+                if plan.je_hls() || film.plan.je_hls() {
+                    match lyra_prud::UlohaS3::z_planu(&plan, &url) {
+                        Ok(mut u) => {
+                            u.pokracovat_ms = Some(poloha);
+                            (u.popis.nazov, u.popis.podnazov) = film.nazov.clone();
+                            (self.posli)(SpravaS3::Zaznam(format!(
+                                "S3: {co} – plán {}{}, nový prehrávač od {} s",
+                                plan.metoda.text(),
+                                if u.hls { " (HLS)" } else { " (priamo)" },
+                                poloha / 1000
+                            )));
+                            self.film =
+                                Some(FilmVlakna { polozka: film.polozka, plan, volby, nazov: film.nazov });
+                            (self.posli)(SpravaS3::Film(u));
+                        }
+                        Err(e) => {
+                            (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: {co} – {e}"), &url)));
+                            self.film = Some(film);
+                        }
+                    }
+                    return;
+                }
+                self.film = Some(FilmVlakna { polozka: film.polozka, plan, volby, nazov: film.nazov });
                 (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
             }
             Err(z) => {
@@ -3491,6 +3521,14 @@ mod skusky {
         tx.send(PrikazS3::Plan { polozka: "hls1".into(), od_zaciatku: true }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("remux (HLS)")));
         assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.dalsi_diel));
+        // R443: zmena stopy pri HLS → nová úloha od polohy (nie S3_ADRESA)
+        tx.send(PrikazS3::Prehravac("S3_ZMENA poloha_ms=60000 zvuk=2 titulky=-".into())).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("zmena stopy – zvuk 2")));
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("nový prehrávač od 60 s") && !z.contains("sig="))
+        );
+        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.pokracovat_ms == Some(60_000)));
+        assert!(log.lock().unwrap().iter().any(|x| x.1 == "/api/v1/playback/plan" && x.2.contains("60000")));
         // R439: ďalší diel → relácia HLS preč, plán dielu e2 od začiatku → nová úloha
         tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("ďalší diel – žiadam plán")));
@@ -3505,7 +3543,7 @@ mod skusky {
         assert_eq!(dalsia(), SpravaS3::Chyba { operacia: "prehrať", druh: "plán" });
         let z = log.lock().unwrap().clone();
         let plany: Vec<&String> = z.iter().filter(|x| x.1 == "/api/v1/playback/plan").map(|x| &x.2).collect();
-        assert_eq!(plany.len(), 8, "{z:?}");
+        assert_eq!(plany.len(), 9, "{z:?}");
         assert!(!plany[0].contains("start_ms") && plany[1].contains("\"start_ms\":60000"), "{plany:?}");
         // zmena stopy a nová adresa so zachovaným výberom, potom výber zrušený
         assert!(
@@ -3515,7 +3553,8 @@ mod skusky {
         assert!(plany[2].contains("emb_f1_3") && plany[3].contains("\"audio_stream\":2"), "{plany:?}");
         assert!(plany[3].contains("emb_f1_3") && !plany[4].contains("audio_stream"), "{plany:?}");
         assert!(plany[5].contains("\"start_ms\":0") && plany[5].contains("hls1"), "{plany:?}");
-        assert!(plany[6].contains("\"e2\"") && plany[6].contains("\"start_ms\":0"), "{plany:?}");
+        assert!(plany[6].contains("hls1") && plany[6].contains("\"start_ms\":60000"), "{plany:?}");
+        assert!(plany[7].contains("\"e2\"") && plany[7].contains("\"start_ms\":0"), "{plany:?}");
         assert!(
             z.iter().any(|x| x.0 == "Put" && x.1 == "/api/v1/playback/progress" && x.2.contains("\"film1\""))
         );
