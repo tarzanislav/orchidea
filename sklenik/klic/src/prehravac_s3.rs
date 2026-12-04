@@ -101,6 +101,8 @@ pub struct FilmS3 {
     osd: RefCell<Option<StavOsd>>,
     /// karta rovinu OSD nemá (skúsilo sa) – klávesy ostanú príkazmi
     bez_osd: Cell<bool>,
+    /// kapitoly súboru (Matroska) pre OSD
+    kapitoly: RefCell<Vec<orchidea_media::Kapitola>>,
 }
 
 impl FilmS3 {
@@ -116,6 +118,7 @@ impl FilmS3 {
             prikazy: RefCell::new(VecDeque::new()),
             osd: RefCell::new(None),
             bez_osd: Cell::new(false),
+            kapitoly: RefCell::new(Vec::new()),
             overenie: overenie(&uloha.adresa)?,
             hlasenie: RefCell::new(HlasenieS3::z_ulohy(&uloha)),
             uloha,
@@ -144,6 +147,7 @@ impl FilmS3 {
             std::thread::sleep(Duration::from_millis(20));
         };
         *self.ovladanie.borrow_mut() = o.ovladanie().cloned();
+        *self.kapitoly.borrow_mut() = k.kapitoly().to_vec();
         if let Some(ciel) = self.hlasenie.borrow().pokracovanie_ns() {
             k.posun(ciel, Posun::KlucovyPred).map_err(|e| format!("S3: pokračovanie: {e}"))?;
         }
@@ -173,7 +177,20 @@ impl FilmS3 {
                 pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
                 jazyk: crate::tv_obrazovka::jazyk_karty(),
             };
-            let udaje = udaje_osd(&self.uloha);
+            let mut udaje = udaje_osd(&self.uloha);
+            // kapitoly zo súboru (MKV), ak plán servera nedal svoje (F)
+            if udaje.kapitoly.is_empty() {
+                let h = self.hlasenie.borrow();
+                udaje.kapitoly = self
+                    .kapitoly
+                    .borrow()
+                    .iter()
+                    .map(|k| orchidea_tv::s3::KapitolaOsd {
+                        od_ms: h.poloha_ms(k.od_ns),
+                        nazov: k.nazov.clone(),
+                    })
+                    .collect();
+            }
             let zvuk = udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud);
             let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
             let osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
