@@ -249,7 +249,7 @@ Snežilo celú noc.
 Cesta do doliny je zavretá.
 
 00:00:02.500 --> 00:00:04.000 line:0
-<c.yellow>[vietor]</c> <b>Počkaj ma pri chate!</b>
+<c.yellow>[vietor]</c> <i>Počkaj ma pri chate!</i>
 ";
 
 /// Strana knižnice S3 (`GET /items`, vymyslené tituly): položky `od` až `od + n − 1`, kurzor na ďalšiu.

@@ -37,7 +37,7 @@ Vľavo dole v užšej oblasti, ktorá sa zalomí do viacerých riadkov
 5
 00:00:09.000 --> 00:00:10.000
 <c.blue>Modrá</c> <c.black>čierna</c> <c.red>červená</c> <u>podčiarknuté</u>
-Druhý riadok zo súboru
+Druhý riadok <i>v kurzíve</i> zo súboru
 ";
 
 fn v() -> Vzhlad<'static> {

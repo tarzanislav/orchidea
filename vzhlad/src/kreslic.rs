@@ -316,6 +316,21 @@ impl Kreslic {
         self.text_bez_merania(t, x, zakladna, rez, f)
     }
 
+    /// Text šikmým rezom (kurzíva písma STONKA, sklon 12°); posun pera ako pri [`Kreslic::text`].
+    pub fn text_kurziva(&mut self, t: &str, x: f32, zakladna: f32, rez: Rez, f: Farba) -> f32 {
+        if self.merania.is_some() && !t.trim().is_empty() {
+            // skosenie siaha nad výškou veľkého písmena o sklon · veľkosť doprava (medzera na konci ho pokryje)
+            let w = self
+                .sirka(t, rez)
+                .max(self.sirka(t.trim_end(), rez) + orchidea_pismo::SKLON_KURZIVY * rez.velkost);
+            self.zmeraj(t, false, f, rez.velkost, x, zakladna - rez.velkost, w, rez.velkost);
+        }
+        let m = self.mierka;
+        let pismo = &self.pismo;
+        let sklon = orchidea_pismo::SKLON_KURZIVY;
+        self.p.text_so_sklonom(pismo, t, x * m, zakladna * m, rez.velkost * m, rez.hrubka * m, f, sklon) / m
+    }
+
     fn text_bez_merania(&mut self, t: &str, x: f32, zakladna: f32, rez: Rez, f: Farba) -> f32 {
         let m = self.mierka;
         let pismo = &self.pismo;

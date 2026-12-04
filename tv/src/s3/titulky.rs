@@ -5,8 +5,7 @@
 //! televíznych titulkov – text je čitateľný nad každým obrazom bez ohľadu na to, čo práve beží). Veľkosť je rez
 //! `nadpis` stupnice TV, rastie teda s voľbou „veľkosť písma“ aj s rozmerom televízora. Farby zo súboru (WebVTT
 //! triedy a `<c>`, SRT `<font color>`, ASS `\c`) sa použijú, len keď majú voči podkladu kontrast aspoň 4,5 : 1 – inak
-//! sa zosvetlia. Tučné = hrubší ťah, podčiarknuté a prečiarknuté = čiara. Kurzíva sa kreslí rovno (písmo STONKA
-//! zatiaľ nemá šikmý rez).
+//! sa zosvetlia. Tučné = hrubší ťah, podčiarknuté a prečiarknuté = čiara, kurzíva šikmým rezom písma STONKA (12°).
 //!
 //! **Poloha:** predvolene dole v strede bezpečnej plochy; pri zobrazenom OSD nad jeho panelom. WebVTT `line`,
 //! `position`, `size`, `align` (zjednodušene podľa W3C WebVTT §7.2 – bez oblastí a zvislého textu), ASS zarovnanie
@@ -56,6 +55,7 @@ struct Kus {
     farba: u32,
     podciarknute: bool,
     preciarknute: bool,
+    kurziva: bool,
     /// posun pera za kusom (šírka vrátane rozostupu za posledným znakom)
     sirka: f32,
 }
@@ -292,7 +292,8 @@ impl TitulkyS3 {
                     if p.rez == kus.rez
                         && p.farba == kus.farba
                         && p.podciarknute == kus.podciarknute
-                        && p.preciarknute == kus.preciarknute =>
+                        && p.preciarknute == kus.preciarknute
+                        && p.kurziva == kus.kurziva =>
                 {
                     p.text.push_str(&kus.text);
                     p.sirka += kus.sirka;
@@ -334,6 +335,7 @@ impl TitulkyS3 {
             farba,
             podciarknute: f.podciarknute,
             preciarknute: f.preciarknute,
+            kurziva: f.kurziva,
             sirka: posun(m, text, rez),
         }
     }
@@ -462,7 +464,11 @@ impl TitulkyS3 {
             let zakladna = r.y + st.rozmer(6.0) + HORE * rez.velkost;
             let mut x = r.x + px;
             for kus in &r.kusy {
-                k.text(&kus.text, x, zakladna, kus.rez, kus.farba);
+                if kus.kurziva {
+                    k.text_kurziva(&kus.text, x, zakladna, kus.rez, kus.farba);
+                } else {
+                    k.text(&kus.text, x, zakladna, kus.rez, kus.farba);
+                }
                 let hr = kus.rez.hrubka.max(2.0);
                 let w = kus.sirka - ROZOSTUP * kus.rez.velkost;
                 if kus.podciarknute {

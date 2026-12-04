@@ -25,6 +25,9 @@ pub const VYSKA_MALEHO: f32 = 0.7;
 pub const HORE: f32 = 1.3;
 /// Najnižší bod znakov (g, j, p, q, y, zátvorky).
 pub const DOLE: f32 = -0.32;
+/// Sklon kurzívy (tangens 12°): ťahy sa skosia `x + y · sklon` – šikmý rez (oblique) toho istého písma, posun pera
+/// sa nemení.
+pub const SKLON_KURZIVY: f32 = 0.2126;
 
 /// Základné znaky: (znak, šírka kresby, ťahy). Ťahy: `M x y` začne lomenú čiaru, `L x y` ju predĺži,
 /// `O sx sy rx ry od do` je oblúk elipsy (uhly v stupňoch, proti smeru hodinových ručičiek).
@@ -267,11 +270,14 @@ struct Maska {
     kryt: Vec<u8>,
 }
 
+/// Kľúč pamäte znakov: znak, veľkosť, hrúbka a sklon (bity `f32`).
+type KlucMasky = (char, u32, u32, u32);
+
 /// Písmo STONKA s pamäťou vykreslených znakov.
 #[derive(Debug)]
 pub struct Pismo {
     znaky: HashMap<char, Znak>,
-    pamat: RefCell<HashMap<(char, u32, u32), Rc<Maska>>>,
+    pamat: RefCell<HashMap<KlucMasky, Rc<Maska>>>,
 }
 
 impl Default for Pismo {
@@ -335,12 +341,12 @@ impl Pismo {
         s.trim_end().to_string() + "…"
     }
 
-    fn maska(&self, c: char, velkost: f32, hrubka: f32) -> Rc<Maska> {
-        let kluc = (c, velkost.to_bits(), hrubka.to_bits());
+    fn maska(&self, c: char, velkost: f32, hrubka: f32, sklon: f32) -> Rc<Maska> {
+        let kluc = (c, velkost.to_bits(), hrubka.to_bits(), sklon.to_bits());
         if let Some(m) = self.pamat.borrow().get(&kluc) {
             return m.clone();
         }
-        let m = Rc::new(vykresli(self.znak(c), velkost, hrubka));
+        let m = Rc::new(vykresli(self.znak(c), velkost, hrubka, sklon));
         self.pamat.borrow_mut().insert(kluc, m.clone());
         m
     }
@@ -426,9 +432,11 @@ fn vzdialenost(p: Bod, a: Bod, b: Bod) -> f32 {
     (x * x + y * y).sqrt()
 }
 
-fn vykresli(z: &Znak, velkost: f32, hrubka: f32) -> Maska {
+fn vykresli(z: &Znak, velkost: f32, hrubka: f32, sklon: f32) -> Maska {
     let r = hrubka / 2.0;
-    let body = z.tahy.iter().flatten();
+    // šikmý rez: x + y · sklon (pri sklone 0 bez zmeny)
+    let skos = |b: &Bod| [b[0] + b[1] * sklon, b[1]];
+    let body = z.tahy.iter().flatten().map(skos);
     let (mut x0, mut x1, mut y0, mut y1) = (0.0f32, z.sirka, 0.0f32, 0.0f32);
     for b in body {
         x0 = x0.min(b[0]);
@@ -444,7 +452,7 @@ fn vykresli(z: &Znak, velkost: f32, hrubka: f32) -> Maska {
     let mut usecky: Vec<(Bod, Bod)> = Vec::new();
     for tah in &z.tahy {
         let m: Vec<Bod> =
-            tah.iter().map(|b| [ox as f32 + b[0] * velkost, oy as f32 - b[1] * velkost]).collect();
+            tah.iter().map(skos).map(|b| [ox as f32 + b[0] * velkost, oy as f32 - b[1] * velkost]).collect();
         if m.len() == 1 {
             usecky.push((m[0], m[0]));
         }
@@ -522,11 +530,27 @@ impl Platno {
         hrubka: f32,
         farba: Farba,
     ) -> f32 {
+        self.text_so_sklonom(pismo, text, x, zakladna, velkost, hrubka, farba, 0.0)
+    }
+
+    /// Nakreslí text šikmým rezom so sklonom `sklon` (napr. [`SKLON_KURZIVY`]); posun pera ako pri [`Platno::text`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_so_sklonom(
+        &mut self,
+        pismo: &Pismo,
+        text: &str,
+        x: f32,
+        zakladna: f32,
+        velkost: f32,
+        hrubka: f32,
+        farba: Farba,
+        sklon: f32,
+    ) -> f32 {
         let mut pero = x;
         let y = zakladna.round() as i32;
         for c in text.chars() {
             if c != ' ' {
-                let m = pismo.maska(c, velkost, hrubka);
+                let m = pismo.maska(c, velkost, hrubka, sklon);
                 let (dx, dy) = (pero.round() as i32 - m.ox, y - m.oy);
                 for my in 0..m.vyska {
                     let py = dy + my as i32;
@@ -559,6 +583,36 @@ mod skusky {
 
     fn plocha(p: &Platno, pozadie: Farba) -> usize {
         p.body.iter().filter(|&&b| b != pozadie).count()
+    }
+
+    #[test]
+    fn kurziva_je_skosena_a_bez_sklonu_rovnaka() {
+        let pismo = Pismo::stonka();
+        // sklon 0 = obyčajný text bod po bode
+        let mut a = Platno::nove(200, 80, 0);
+        let mut b = Platno::nove(200, 80, 0);
+        a.text(&pismo, "Hory 12", 10.0, 60.0, 30.0, 3.0, 0xFFFFFF);
+        b.text_so_sklonom(&pismo, "Hory 12", 10.0, 60.0, 30.0, 3.0, 0xFFFFFF, 0.0);
+        assert!(a.body == b.body);
+        // „I“ v kurzíve: ťažisko horného riadku je vpravo od dolného o ≈ sklon · výška
+        let mut k = Platno::nove(80, 80, 0);
+        let koniec = k.text_so_sklonom(&pismo, "I", 20.0, 60.0, 40.0, 4.0, 0xFFFFFF, SKLON_KURZIVY);
+        assert_eq!(koniec, a_koniec(&pismo, "I"), "posun pera rovnaký ako bez sklonu");
+        let tazisko = |r: usize| {
+            let riadok = &k.body[r * 80..(r + 1) * 80];
+            let (s, n) =
+                riadok.iter().enumerate().filter(|(_, b)| **b != 0).fold((0.0, 0.0), |(s, n), (x, b)| {
+                    (s + x as f32 * (b & 0xFF) as f32, n + (b & 0xFF) as f32)
+                });
+            s / n
+        };
+        let posun = tazisko(60 - 36) - tazisko(60 - 4);
+        assert!((posun - SKLON_KURZIVY * 32.0).abs() < 2.0, "posun {posun}");
+    }
+
+    fn a_koniec(pismo: &Pismo, t: &str) -> f32 {
+        let mut p = Platno::nove(80, 80, 0);
+        p.text(pismo, t, 20.0, 60.0, 40.0, 4.0, 0xFFFFFF)
     }
 
     #[test]
