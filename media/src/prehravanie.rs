@@ -1137,21 +1137,21 @@ mod skusky {
 
     #[test]
     fn vonkajsi_dekoder_zvuku() {
-        // kodek, ktorý jadro ešte nedekóduje (AAC): bez vonkajšieho dekodéra video bez zvuku a dôvod
+        // kodek, ktorý jadro ešte nedekóduje (DTS): bez vonkajšieho dekodéra video bez zvuku a dôvod
         let mut u = Umely::novy(true, true);
         let pcm = u.stopy[1].kodek.clone();
-        u.stopy[1].kodek = Kodek::Aac;
+        u.stopy[1].kodek = Kodek::Dts;
         let p = Prehravanie::otvor(Box::new(u), &hdmi(), &VolbyPrehravania::default()).unwrap();
         assert!(p.info().zvuk.is_none());
         assert!(
-            p.info().chyba_zvuku.as_deref().is_some_and(|c| c.contains("AAC")),
+            p.info().chyba_zvuku.as_deref().is_some_and(|c| c.contains("DTS")),
             "{:?}",
             p.info().chyba_zvuku
         );
-        // s vonkajším: ten dostane stopu AAC (tu dekóduje PCM paketov umelého kontajnera), čas zvuku beží
+        // s vonkajším: ten dostane stopu DTS (tu dekóduje PCM paketov umelého kontajnera), čas zvuku beží
         let Kodek::Pcm(popis) = pcm else { unreachable!() };
         let vyroba = move |s: &Stopa| -> Option<Vysledok<Box<dyn DekoderZvuku>>> {
-            (s.kodek == Kodek::Aac).then(|| {
+            (s.kodek == Kodek::Dts).then(|| {
                 crate::pcm::PcmDekoder::novy(popis, s.zvuk.unwrap())
                     .map(|d| Box::new(d) as Box<dyn DekoderZvuku>)
             })
@@ -1162,7 +1162,7 @@ mod skusky {
         };
         assert_eq!(volby.clone(), volby);
         let mut u = Umely::novy(true, false);
-        u.stopy[0].kodek = Kodek::Aac;
+        u.stopy[0].kodek = Kodek::Dts;
         let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
         assert_eq!(p.info().zvuk.as_ref().map(|z| z.stopa), Some(0));
         let mut s = Simulacia::nova(p);

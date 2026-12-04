@@ -12,7 +12,7 @@
 //! # Vzťah energie \[H\] – overiť podľa N2203 / konformančných tokov
 //! Pre hodnotu `e` je amplitúda `A = 2^(¼·(e − POSUN_SUMU))` (rovnaká mierka ako zisk škálovacieho
 //! faktora) a pásmo jedného okna má energiu **`Σ x² = A² = 2^(½·(e − POSUN_SUMU))`**. Posun
-//! [`POSUN_SUMU`] = 100 ako pri škálovacom faktore – **\[H\]**. Pri skupine viacerých krátkych okien sa
+//! [`POSUN_SUMU`] = 90 podľa N2203 a merania proti FFmpeg (pozri konštantu). Pri skupine viacerých krátkych okien sa
 //! energia normuje **v každom okne zvlášť** (ako škálovací faktor platí pre každé okno skupiny) – **\[H\]**.
 //! Korelovaný šum aj pri `ms_mask_present = 2` – **\[H\]**.
 //!
@@ -27,8 +27,10 @@
 use super::{ChybaSpektra, MsMaska, Pasmo, Rozlozenie, mocnina_stvrtiny_f64};
 use crate::banka::DLZKA_RAMCA;
 
-/// Posun energie šumu: amplitúda pásma = `2^(¼·(e − POSUN_SUMU))` \[H\].
-pub const POSUN_SUMU: i32 = 100;
+/// Posun energie šumu: amplitúda pásma = `2^(¼·(e − POSUN_SUMU))`. **90 podľa N2203** (tft kap. 3.14.3,
+/// `noise_nrg = energia − 90`) a **zmerané proti FFmpeg** (4. 12. 2026): energia pásiem šumu ±0,1 dB pri
+/// normovaní celkovej energie pásma na `A²` (vzorec v texte `1/(š·√E)` je preklep za `1/√(š·E)`).
+pub const POSUN_SUMU: i32 = 90;
 
 /// Násobiteľ generátora šumu (Numerical Recipes, §7.1).
 const NASOBITEL: u32 = 1_664_525;

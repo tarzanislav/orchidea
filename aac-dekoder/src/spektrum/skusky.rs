@@ -592,7 +592,9 @@ fn sum_v_skupine_po_oknach() {
     let skupiny = SkupinyOkien::kratke(&[3, 5]).unwrap();
     let h = [0u16, 8, 24];
     let r = Rozlozenie::nove(skupiny, &h, h.len() - 1).unwrap();
-    let pasma = [Pasmo::Sum { energia: 120 }, Pasmo::Nulove, Pasmo::Nulove, Pasmo::Sum { energia: 80 }];
+    let e0 = POSUN_SUMU as i16;
+    let pasma =
+        [Pasmo::Sum { energia: e0 + 20 }, Pasmo::Nulove, Pasmo::Nulove, Pasmo::Sum { energia: e0 - 20 }];
     let mut x = nove_spektrum();
     dopln_sum(&mut x, &r, &pasma, &mut GeneratorSumu::default()).unwrap();
     for w in 0..8 {
@@ -612,14 +614,15 @@ fn sum_v_skupine_po_oknach() {
 fn korelovany_sum_paru() {
     let h = [0u16, 16, 48, 64];
     let r = Rozlozenie::dlhe(&h, h.len() - 1).unwrap();
-    let lave = [Pasmo::Sum { energia: 110 }, Pasmo::Sum { energia: 100 }, Pasmo::Normalne { sf: 100 }];
-    let prave = [Pasmo::Sum { energia: 90 }, Pasmo::Sum { energia: 100 }, Pasmo::Sum { energia: 100 }];
+    let e0 = POSUN_SUMU as i16;
+    let lave = [Pasmo::Sum { energia: e0 + 10 }, Pasmo::Sum { energia: e0 }, Pasmo::Normalne { sf: 100 }];
+    let prave = [Pasmo::Sum { energia: e0 - 10 }, Pasmo::Sum { energia: e0 }, Pasmo::Sum { energia: e0 }];
     let bity = [true, false, true];
     let (mut l, mut p) = (nove_spektrum(), nove_spektrum());
     let (mut gl, mut gp) = (GeneratorSumu::pre_kanal(0), GeneratorSumu::pre_kanal(1));
     let (gl0, gp0) = (gl, gp);
     dopln_sum_par(&mut l, &mut p, &r, &lave, &prave, MsMaska::Pasma(&bity), &mut gl, &mut gp).unwrap();
-    // pásmo 0: ten istý vektor, pomer amplitúd 2^(¼·(90 − 110)) = 2^−5
+    // pásmo 0: ten istý vektor, pomer amplitúd 2^(¼·(−10 − 10)) = 2^−5
     for (&pk, &lk) in p[..16].iter().zip(&l[..16]) {
         assert!((pk as f64 - lk as f64 / 32.0).abs() <= 1e-6 * lk.abs() as f64, "{pk} vs {lk}/32");
     }

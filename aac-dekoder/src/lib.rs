@@ -18,14 +18,18 @@
 //! **Moduly** (každá časť v osobitnom súbore, aby sa súbežná práca nezrážala):
 //! - [`banka`] – banka filtrov syntézy (D4b-3): IMDCT 2048/256, okná sínus a KBD, sekvencie okien, prekrytie.
 //! - [`bity`] – čítačka bitov s kontrolou konca (prúd D).
-//! - [`dekoder`] – rozhranie dekodéra (`DekoderAac`), rámce ADTS, poradie kanálov; syntax D4b-1 čaká na N2203.
+//! - [`dekoder`] – dekodér `DekoderAac` (raw_data_block → 1024 vzoriek na kanál), rámce ADTS, poradie kanálov.
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
+//! - [`syntax`] – syntax AAC-LC (D4b-1): prvky SCE/CPE/LFE, `ics_info`, sekcie, škálovacie faktory, pulzy, TNS,
+//!   spektrálne údaje; DSE, FIL a PCE sa preskočia.
 //! - [`tabulky`] – tabuľky z N2203 (P3, H14): Huffmanove knihy škálovacích faktorov a spektra 1–11
 //!   s dekódovaním, pásma škálovacích faktorov podľa frekvencie, konštanty syntaxe.
 //!
-//! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
+//! **Stav (4. 12. 2026, zmerané rozhodcom P1 proti FFmpeg):** AAC-LC 8–48 kHz, 1–8 kanálov, všetky nástroje LC
+//! (krátke okná, TNS, PNS, M/S, intensity, pulzy) – zhoda K = 24 (presnosť plávajúcej čiarky), ADTS, M4A, MPEG-TS
+//! s ADTS aj LATM. Mimo: 7,35 a 64–96 kHz (pásma v zdroji nie sú), CCE, HE-AAC (SBR/PS) – tie hrá vonkajší dekodér.
 
 #![forbid(unsafe_code)]
 
@@ -35,4 +39,5 @@ pub mod dekoder;
 pub mod konfiguracia;
 pub mod latm;
 pub mod spektrum;
+pub mod syntax;
 pub mod tabulky;

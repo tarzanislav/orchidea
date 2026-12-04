@@ -1,19 +1,28 @@
 //! **Rozhranie dekodéra AAC** (D4) – pre `media` (`DekoderZvuku` pre `Kodek::Aac`) a príklad `aac_pcm` (rozhodca P1).
 //!
-//! Kým nie je syntax (D4b-1 – čaká na text N2203, R-AAC-1), [`DekoderAac::novy`] vracia `Chyba::MimoRozsahu`:
-//! `media` potom použije vonkajší dekodér (hybrid, A5) presne ako doteraz. Keď syntax pribudne, prepne sa
-//! [`SYNTAX_HOTOVA`] a rozhranie ostane.
+//! Jeden `raw_data_block` → syntax ([`crate::syntax`]) → nástroje spektra ([`crate::spektrum`]: inverzná
+//! kvantizácia, PNS, M/S a intenzitné stereo, TNS) → banka filtrov ([`crate::banka`]) → 1024 vzoriek na kanál.
+//! Kanály sú v poradí prvkov (SCE, CPE, LFE). Čo dekodér nevie (iný typ objektu ako LC, SBR/PS, rámec 960,
+//! frekvencie bez tabuliek v zdroji, CCE, predikcia), vráti `Chyba::MimoRozsahu` – `media` potom použije
+//! vonkajší dekodér (hybrid, A5).
 //!
 //! Rámce ADTS delí [`ramce_adts`] (hlavička rovnaká ako v `media::ramce` a [`KonfiguraciaAac::z_adts`]) – pre
 //! príklad `aac_pcm`; v `media` delí rámce kontajner.
 
 use orchidea_jadro::{Chyba, Vysledok};
 
+use crate::banka::{BankaFiltrov, DLZKA_RAMCA, SekvenciaOkien, TvarOkna};
+use crate::bity::Bity;
 use crate::konfiguracia::{AOT_LC, KonfiguraciaAac};
+use crate::spektrum::{
+    GeneratorSumu, LimityTns, MsMaska, Pasmo, Rozlozenie, dopln_sum, dopln_sum_par, inverzne_kvantuj,
+    pasma_z_knih, stereo, tns,
+};
+use crate::syntax::{self, IcsInfo, KROK, Kanal, SKUPIN};
+use crate::tabulky::prvok;
 
-/// Syntax `raw_data_block` je hotová (D4b-1). Dovtedy sa dekodér nevytvorí (`MimoRozsahu`) a CI AAC príklad
-/// `aac_pcm` rozhodcovi nedá (porovnanie ⏭).
-pub const SYNTAX_HOTOVA: bool = false;
+/// Syntax `raw_data_block` je hotová (D4b-1): CI AAC dá príklad `aac_pcm` rozhodcovi (P1).
+pub const SYNTAX_HOTOVA: bool = true;
 
 /// Počty prvkov a nástrojov – riadok `AAC …` príkladu `aac_pcm` (rozhodca P1 kontroluje, že nástroj sa naozaj použil).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -38,6 +47,34 @@ pub struct Pocty {
 }
 
 impl Pocty {
+    /// Pripočíta počty ďalšieho rámca.
+    pub fn pripocitaj(&mut self, o: &Pocty) {
+        let mut a = self.polozky();
+        for (x, (_, y)) in a.iter_mut().zip(o.polozky()) {
+            x.1 = x.1.saturating_add(y);
+        }
+        let v: Vec<u32> = a.iter().map(|x| x.1).collect();
+        *self = Pocty {
+            sce: v[0],
+            cpe: v[1],
+            lfe: v[2],
+            cce: v[3],
+            pce: v[4],
+            dse: v[5],
+            fil: v[6],
+            dlhe: v[7],
+            start: v[8],
+            kratke: v[9],
+            stop: v[10],
+            kbd: v[11],
+            ms: v[12],
+            is: v[13],
+            pns: v[14],
+            tns: v[15],
+            pulz: v[16],
+        };
+    }
+
     /// Mená a hodnoty v poradí riadku `AAC …` zmluvy P1.
     pub fn polozky(&self) -> [(&'static str, u32); 17] {
         [
@@ -129,16 +166,52 @@ pub fn poradie_kanalov(konfiguracia: u8) -> Option<&'static [usize]> {
     })
 }
 
+/// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno). N2203 ich nedáva („závisia od profilu“) –
+/// hodnoty z rozšíreného opisu profilu LC **\[H – overí rozhodca na tokoch s TNS\]**; najviac `num_swb`.
+fn tns_max_pasiem(index: u8, kratke: bool) -> u16 {
+    const DLHE: [u16; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
+    const KRATKE: [u16; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];
+    let t = if kratke { &KRATKE } else { &DLHE };
+    t.get(index as usize).copied().unwrap_or(0)
+}
+
+/// Stav kanála medzi rámcami: banka filtrov (prekrytie, tvar okna) a generátor šumu.
+#[derive(Debug)]
+struct StavKanala {
+    banka: BankaFiltrov,
+    sum: GeneratorSumu,
+}
+
+/// Najviac kanálov (7.1).
+const NAJVIAC_KANALOV: usize = 8;
+
 /// Dekodér jednej stopy AAC.
 #[derive(Debug)]
 pub struct DekoderAac {
     konf: KonfiguraciaAac,
     pocty: Pocty,
+    kanaly: Vec<StavKanala>,
+    lavy: Box<Kanal>,
+    pravy: Box<Kanal>,
+    ms: Box<[bool; SKUPIN * KROK]>,
+    pasma_l: Vec<Pasmo>,
+    pasma_r: Vec<Pasmo>,
+    spektrum_l: Box<[f32; DLZKA_RAMCA]>,
+    spektrum_r: Box<[f32; DLZKA_RAMCA]>,
+    pcm: Box<[f32; DLZKA_RAMCA]>,
 }
 
+fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
+    Chyba::PoskodeneData(format!("AAC: {e}"))
+}
+
+/// Mierka výstupu banky (±32768 pri 16 bitoch) na ±1,0.
+const NA_JEDNOTKU: f32 = 1.0 / 32768.0;
+
 impl DekoderAac {
-    /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS). Zatiaľ len AAC-LC bez SBR a PS;
-    /// iné typy a nástroje → `MimoRozsahu` (príklad `aac_pcm` vráti kód 3).
+    /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS). Len AAC-LC bez SBR a PS
+    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–48 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
+    /// vráti kód 3).
     pub fn novy(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
         if konf.typ_objektu != AOT_LC {
             return Err(Chyba::MimoRozsahu(format!(
@@ -153,11 +226,27 @@ impl DekoderAac {
             return Err(Chyba::MimoRozsahu("AAC: rámec 960 vzoriek zatiaľ nie".into()));
         }
         if !SYNTAX_HOTOVA {
-            return Err(Chyba::MimoRozsahu(
-                "AAC: vlastný dekodér ešte nie je (syntax D4b-1 čaká na N2203)".into(),
-            ));
+            return Err(Chyba::MimoRozsahu("AAC: vlastný dekodér ešte nie je".into()));
         }
-        Ok(DekoderAac { konf, pocty: Pocty::default() })
+        if crate::tabulky::swb_offset_dlhe(konf.index_frekvencie).is_none() {
+            return Err(Chyba::MimoRozsahu(format!(
+                "AAC: pásma pre {} Hz v zdroji nie sú (vonkajší dekodér)",
+                konf.frekvencia
+            )));
+        }
+        Ok(DekoderAac {
+            konf,
+            pocty: Pocty::default(),
+            kanaly: Vec::new(),
+            lavy: Box::default(),
+            pravy: Box::default(),
+            ms: Box::new([false; SKUPIN * KROK]),
+            pasma_l: vec![Pasmo::Nulove; SKUPIN * KROK],
+            pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
+            spektrum_l: Box::new([0.0; DLZKA_RAMCA]),
+            spektrum_r: Box::new([0.0; DLZKA_RAMCA]),
+            pcm: Box::new([0.0; DLZKA_RAMCA]),
+        })
     }
 
     pub fn konfiguracia(&self) -> &KonfiguraciaAac {
@@ -165,13 +254,221 @@ impl DekoderAac {
     }
 
     /// Dekóduje jeden `raw_data_block` do `vystup`: planárne f32 (±1,0), kanály v poradí prvkov, 1024 vzoriek na
-    /// kanál (vektory sa použijú znova).
-    pub fn dekoduj(&mut self, _blok: &[u8], _vystup: &mut Vec<Vec<f32>>) -> Vysledok<()> {
-        Err(Chyba::MimoRozsahu("AAC: syntax (D4b-1) ešte nie je".into()))
+    /// kanál (vektory sa použijú znova). Pri chybe je stav kanálov zachovaný (ďalší rámec pokračuje).
+    pub fn dekoduj(&mut self, blok: &[u8], vystup: &mut Vec<Vec<f32>>) -> Vysledok<()> {
+        let idx = self.konf.index_frekvencie;
+        let mut b = Bity::nove(blok);
+        let mut ch = 0usize;
+        let mut p = Pocty::default();
+        loop {
+            let id = b.citaj(3)? as u8;
+            match id {
+                prvok::SCE | prvok::LFE => {
+                    b.preskoc(4)?;
+                    syntax::citaj_kanal(&mut b, None, idx, &mut self.lavy)?;
+                    if id == prvok::LFE {
+                        p.lfe += 1
+                    } else {
+                        p.sce += 1
+                    }
+                    self.over_kanal(ch + 1)?;
+                    self.sce(ch, &mut p)?;
+                    Self::vydaj(&self.pcm, ch, vystup);
+                    ch += 1;
+                }
+                prvok::CPE => {
+                    b.preskoc(4)?;
+                    let spolocne = if b.bit()? {
+                        let i = syntax::citaj_ics_info(&mut b, idx)?;
+                        let ms = syntax::citaj_ms(&mut b, &i, &mut self.ms)?;
+                        Some((i, ms))
+                    } else {
+                        None
+                    };
+                    let ics = spolocne.as_ref().map(|(i, _)| i);
+                    syntax::citaj_kanal(&mut b, ics, idx, &mut self.lavy)?;
+                    syntax::citaj_kanal(&mut b, ics, idx, &mut self.pravy)?;
+                    p.cpe += 1;
+                    self.over_kanal(ch + 2)?;
+                    self.cpe(ch, spolocne.map(|(_, ms)| ms), &mut p, vystup)?;
+                    ch += 2;
+                }
+                prvok::CCE => return Err(Chyba::MimoRozsahu("AAC: kanál väzby (CCE) zatiaľ nie".into())),
+                prvok::DSE => {
+                    syntax::preskoc_dse(&mut b)?;
+                    p.dse += 1;
+                }
+                prvok::PCE => {
+                    syntax::preskoc_pce(&mut b)?;
+                    p.pce += 1;
+                }
+                prvok::FIL => {
+                    syntax::preskoc_fil(&mut b)?;
+                    p.fil += 1;
+                }
+                _ => break, // ID_END
+            }
+        }
+        vystup.truncate(ch);
+        self.pocty.pripocitaj(&p);
+        Ok(())
+    }
+
+    fn over_kanal(&mut self, n: usize) -> Vysledok<()> {
+        if n > NAJVIAC_KANALOV {
+            return Err(Chyba::MimoRozsahu(format!("AAC: viac ako {NAJVIAC_KANALOV} kanálov")));
+        }
+        while self.kanaly.len() < n {
+            let i = self.kanaly.len() as u32;
+            self.kanaly.push(StavKanala { banka: BankaFiltrov::novy(), sum: GeneratorSumu::pre_kanal(i) });
+        }
+        Ok(())
+    }
+
+    fn vydaj(pcm: &[f32; DLZKA_RAMCA], ch: usize, vystup: &mut Vec<Vec<f32>>) {
+        if vystup.len() <= ch {
+            vystup.resize_with(ch + 1, Vec::new);
+        }
+        let v = &mut vystup[ch];
+        v.clear();
+        v.extend(pcm.iter().map(|x| x * NA_JEDNOTKU));
+    }
+
+    fn pocitaj_ics(i: &IcsInfo, k: &Kanal, p: &mut Pocty) {
+        match i.sekvencia {
+            SekvenciaOkien::LenDlhe => p.dlhe += 1,
+            SekvenciaOkien::DlheStart => p.start += 1,
+            SekvenciaOkien::OsemKratkych => p.kratke += 1,
+            SekvenciaOkien::DlheStop => p.stop += 1,
+        }
+        if i.tvar == TvarOkna::Kbd {
+            p.kbd += 1;
+        }
+        if k.tns.is_some() {
+            p.tns += 1;
+        }
+        if k.pulzy {
+            p.pulz += 1;
+        }
+        if k.knihy.contains(&crate::spektrum::KNIHA_SUM) {
+            p.pns += 1;
+        }
+    }
+
+    /// Spektrum kanála po PNS (bez TNS): pásma, inverzná kvantizácia, šum.
+    fn spektrum(k: &Kanal, idx: u8, pasma: &mut [Pasmo], spektrum: &mut [f32; DLZKA_RAMCA]) -> Vysledok<()> {
+        let hranice = k.ics.hranice(idx)?;
+        let r = Rozlozenie::nove(k.ics.skupiny()?, hranice, k.ics.max_sfb)
+            .and_then(|r| r.s_krokom(KROK))
+            .map_err(chyba_spektra)?;
+        pasma_z_knih(&r, &k.knihy, &k.hodnoty, pasma).map_err(chyba_spektra)?;
+        inverzne_kvantuj(&k.kvanty, &r, pasma, spektrum).map_err(chyba_spektra)
+    }
+
+    /// TNS a banka filtrov kanála → `pcm`.
+    fn na_pcm(
+        k: &Kanal,
+        idx: u8,
+        stav: &mut StavKanala,
+        spektrum: &mut [f32; DLZKA_RAMCA],
+        pcm: &mut [f32; DLZKA_RAMCA],
+    ) -> Vysledok<()> {
+        if let Some(okna) = &k.tns {
+            let skupiny = k.ics.skupiny()?;
+            let r = Rozlozenie::nove(skupiny, k.ics.hranice(idx)?, k.ics.max_sfb)
+                .and_then(|r| r.s_krokom(KROK))
+                .map_err(chyba_spektra)?;
+            let limity = LimityTns::lc(skupiny, tns_max_pasiem(idx, k.ics.kratke()));
+            let okna = okna.map(|mut o| {
+                // N2203 kap. 3.8.3: rád = min(order, TNS_MAX_ORDER) – koeficienty nad ním sa nepoužijú
+                for f in o.filtre.iter_mut() {
+                    f.rad = f.rad.min(limity.max_rad);
+                }
+                o
+            });
+            tns(spektrum, &r, limity, &okna).map_err(chyba_spektra)?;
+        }
+        stav.banka.syntetizuj(spektrum, k.ics.sekvencia, k.ics.tvar, pcm);
+        Ok(())
+    }
+
+    fn sce(&mut self, ch: usize, p: &mut Pocty) -> Vysledok<()> {
+        let idx = self.konf.index_frekvencie;
+        let k = &*self.lavy;
+        Self::pocitaj_ics(&k.ics, k, p);
+        Self::spektrum(k, idx, &mut self.pasma_l, &mut self.spektrum_l)?;
+        let hranice = k.ics.hranice(idx)?;
+        let r = Rozlozenie::nove(k.ics.skupiny()?, hranice, k.ics.max_sfb)
+            .and_then(|r| r.s_krokom(KROK))
+            .map_err(chyba_spektra)?;
+        dopln_sum(&mut self.spektrum_l, &r, &self.pasma_l, &mut self.kanaly[ch].sum)
+            .map_err(chyba_spektra)?;
+        Self::na_pcm(k, idx, &mut self.kanaly[ch], &mut self.spektrum_l, &mut self.pcm)
+    }
+
+    fn cpe(&mut self, ch: usize, ms: Option<u8>, p: &mut Pocty, vystup: &mut Vec<Vec<f32>>) -> Vysledok<()> {
+        let idx = self.konf.index_frekvencie;
+        let (l, r) = (&*self.lavy, &*self.pravy);
+        Self::pocitaj_ics(&l.ics, l, p);
+        Self::pocitaj_ics(&r.ics, r, p);
+        Self::spektrum(l, idx, &mut self.pasma_l, &mut self.spektrum_l)?;
+        Self::spektrum(r, idx, &mut self.pasma_r, &mut self.spektrum_r)?;
+        let (stav_l, stav_r) = {
+            let (a, b) = self.kanaly.split_at_mut(ch + 1);
+            (&mut a[ch], &mut b[0])
+        };
+        match ms {
+            Some(ms_pritomne) => {
+                // spoločné okno: PNS páru (spoločný šum pri M/S), potom M/S a intenzitné stereo
+                let roz = Rozlozenie::nove(l.ics.skupiny()?, l.ics.hranice(idx)?, l.ics.max_sfb)
+                    .and_then(|x| x.s_krokom(KROK))
+                    .map_err(chyba_spektra)?;
+                let maska = MsMaska::z_bitov(ms_pritomne, &self.ms[..]).map_err(chyba_spektra)?;
+                if ms_pritomne > 0 {
+                    p.ms += 1;
+                }
+                if self.pasma_r.iter().any(|x| matches!(x, Pasmo::Intenzita { .. })) {
+                    p.is += 1;
+                }
+                dopln_sum_par(
+                    &mut self.spektrum_l,
+                    &mut self.spektrum_r,
+                    &roz,
+                    &self.pasma_l,
+                    &self.pasma_r,
+                    maska,
+                    &mut stav_l.sum,
+                    &mut stav_r.sum,
+                )
+                .map_err(chyba_spektra)?;
+                stereo(&mut self.spektrum_l, &mut self.spektrum_r, &roz, &self.pasma_l, &self.pasma_r, maska)
+                    .map_err(chyba_spektra)?;
+            }
+            None => {
+                for (k, pasma, sp, st) in [
+                    (l, &self.pasma_l, &mut self.spektrum_l, &mut *stav_l),
+                    (r, &self.pasma_r, &mut self.spektrum_r, &mut *stav_r),
+                ] {
+                    let roz = Rozlozenie::nove(k.ics.skupiny()?, k.ics.hranice(idx)?, k.ics.max_sfb)
+                        .and_then(|x| x.s_krokom(KROK))
+                        .map_err(chyba_spektra)?;
+                    dopln_sum(sp, &roz, pasma, &mut st.sum).map_err(chyba_spektra)?;
+                }
+            }
+        }
+        Self::na_pcm(l, idx, stav_l, &mut self.spektrum_l, &mut self.pcm)?;
+        Self::vydaj(&self.pcm, ch, vystup);
+        Self::na_pcm(r, idx, stav_r, &mut self.spektrum_r, &mut self.pcm)?;
+        Self::vydaj(&self.pcm, ch + 1, vystup);
+        Ok(())
     }
 
     /// Zabudne stav (prekrytie, predošlé okno) – po posune.
-    pub fn reset(&mut self) {}
+    pub fn reset(&mut self) {
+        for k in &mut self.kanaly {
+            k.banka.vynuluj();
+        }
+    }
 
     /// Súčet počtov prvkov a nástrojov od vytvorenia.
     pub fn pocty(&self) -> Pocty {
@@ -235,14 +532,75 @@ mod skusky {
     }
 
     #[test]
-    fn kym_nie_je_syntax() {
+    fn co_dekoder_nevie() {
         let k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
-        let e = DekoderAac::novy(k.clone()).unwrap_err();
-        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("AAC"), "{e}");
+        assert!(DekoderAac::novy(k.clone()).is_ok(), "AAC-LC 44,1 kHz");
         let he = KonfiguraciaAac { sbr: Some(44_100), ..k.clone() };
         assert!(matches!(DekoderAac::novy(he), Err(Chyba::MimoRozsahu(_))));
-        let main = KonfiguraciaAac { typ_objektu: 1, ..k };
+        let main = KonfiguraciaAac { typ_objektu: 1, ..k.clone() };
         assert!(matches!(DekoderAac::novy(main), Err(Chyba::MimoRozsahu(_))));
-        assert_eq!(Pocty { tns: 3, ..Pocty::default() }.polozky()[15], ("tns", 3));
+        let f96 = KonfiguraciaAac { index_frekvencie: 0, frekvencia: 96_000, ..k };
+        let e = DekoderAac::novy(f96).unwrap_err();
+        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("96000"), "{e}");
+        let mut p = Pocty { sce: 1, ..Pocty::default() };
+        p.pripocitaj(&Pocty { sce: 2, tns: 3, ..Pocty::default() });
+        assert_eq!((p.sce, p.polozky()[15]), (3, ("tns", 3)));
+    }
+
+    /// Najmenší rámec: SCE s tichom (global_gain 100, dlhé okno, max_sfb 0, bez nástrojov) a END → 1024 núl.
+    #[test]
+    fn ticho_sce() {
+        let mut z = Vec::new();
+        let mut n = 0usize;
+        let mut pis = |h: u32, bitov: u32| {
+            for i in (0..bitov).rev() {
+                if n.is_multiple_of(8) {
+                    z.push(0u8);
+                }
+                if (h >> i) & 1 == 1 {
+                    *z.last_mut().unwrap() |= 0x80 >> (n % 8);
+                }
+                n += 1;
+            }
+        };
+        // SCE, tag, global_gain, ics_info (vyhradený, ONLY_LONG, sínus, max_sfb 0, predikcia 0),
+        // pulzy 0, TNS 0, gain control 0, END
+        for (h, b) in
+            [(0, 3), (0, 4), (100, 8), (0, 1), (0, 2), (0, 1), (0, 6), (0, 1), (0, 1), (0, 1), (0, 1), (7, 3)]
+        {
+            pis(h, b);
+        }
+        let k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
+        let mut d = DekoderAac::novy(k).unwrap();
+        let mut v = Vec::new();
+        d.dekoduj(&z, &mut v).unwrap();
+        assert_eq!(v.len(), 1);
+        assert!(v[0].len() == 1024 && v[0].iter().all(|&x| x == 0.0));
+        assert_eq!((d.pocty().sce, d.pocty().dlhe), (1, 1));
+        // CCE → MimoRozsahu
+        assert!(matches!(d.dekoduj(&[0b0100_0000], &mut v), Err(Chyba::MimoRozsahu(_))));
+    }
+
+    /// Poškodené údaje nesmú dekodér zhodiť: náhodné bloky aj bloky so začiatkom platného prvku.
+    #[test]
+    fn nahodne_bloky_bez_padu() {
+        let k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
+        let mut d = DekoderAac::novy(k).unwrap();
+        let mut v = Vec::new();
+        let mut x = 0x1234_5678u32;
+        let mut nahodny = || {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        };
+        for i in 0..3000 {
+            let n = 1 + (nahodny() as usize * 7 + i) % 900;
+            let mut b: Vec<u8> = (0..n).map(|_| nahodny()).collect();
+            // každý druhý začína SCE alebo CPE s rozumným global_gain
+            if i % 2 == 0 {
+                b[0] = if i % 4 == 0 { 0x00 } else { 0x20 } | (b[0] & 0x0F);
+            }
+            let _ = d.dekoduj(&b, &mut v);
+            assert!(v.iter().all(|c| c.len() == 1024 && c.iter().all(|s| s.is_finite())) || v.is_empty());
+        }
     }
 }

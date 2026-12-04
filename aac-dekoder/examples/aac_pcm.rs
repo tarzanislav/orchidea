@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! aac_pcm <vstup.aac> <výstup.f32>                     ADTS
-//! aac_pcm --loas <vstup.latm> <výstup.f32>             LOAS/LATM – zatiaľ kód 3 (LATM číta `media`)
+//! aac_pcm --loas <vstup.latm> <výstup.f32>             LOAS/LATM (StreamMuxConfig v toku)
 //! aac_pcm --asc <hex> --aul <vstup.aul> <výstup.f32>   AU s AudioSpecificConfig; AUL = [u32 BE dĺžka][AU]…
 //! ```
 //!
@@ -15,12 +15,13 @@ use std::process::ExitCode;
 
 use orchidea_aac_dekoder::dekoder::{DekoderAac, Pocty, ramce_adts};
 use orchidea_aac_dekoder::konfiguracia::KonfiguraciaAac;
+use orchidea_aac_dekoder::latm::{Latm, dlzka_loas};
 use orchidea_jadro::{Chyba, Vysledok};
 
 enum Vstup {
     Adts(String),
     Aul(Vec<u8>, String),
-    Loas,
+    Loas(String),
 }
 
 fn hex(s: &str) -> Option<Vec<u8>> {
@@ -33,7 +34,7 @@ fn hex(s: &str) -> Option<Vec<u8>> {
 fn argumenty(a: &[String]) -> Option<(Vstup, String)> {
     match a {
         [v, z] if !v.starts_with("--") => Some((Vstup::Adts(v.clone()), z.clone())),
-        [p, _, z] if p == "--loas" => Some((Vstup::Loas, z.clone())),
+        [p, v, z] if p == "--loas" => Some((Vstup::Loas(v.clone()), z.clone())),
         [p, h, q, v, z] if p == "--asc" && q == "--aul" => Some((Vstup::Aul(hex(h)?, v.clone()), z.clone())),
         _ => None,
     }
@@ -117,8 +118,32 @@ fn main() -> ExitCode {
     };
     let citaj = |cesta: &str| std::fs::read(cesta).map_err(|e| Chyba::VstupVystup(format!("{cesta}: {e}")));
     let vysledok = (|| -> Vysledok<Vysledky> {
+        // LOAS: prístupové jednotky sa skopírujú (nie sú zarovnané na bajty)
+        let mut loas_au: Vec<Vec<u8>> = Vec::new();
         let (konf, data, adts) = match vstup {
-            Vstup::Loas => return Err(Chyba::MimoRozsahu("LOAS/LATM číta `media`, nie aac_pcm".into())),
+            Vstup::Loas(cesta) => {
+                let d = citaj(&cesta)?;
+                let mut l = Latm::nove();
+                let mut p = 0usize;
+                let mut v = Vec::new();
+                while p < d.len() {
+                    let n = dlzka_loas(&d[p..])
+                        .ok_or_else(|| Chyba::PoskodeneData(format!("LOAS: na {p} chýba synchronizácia")))?;
+                    let ramec =
+                        d.get(p..p + n).ok_or_else(|| Chyba::PoskodeneData("LOAS: orezaný rámec".into()))?;
+                    // rámce pred prvou StreamMuxConfig sa nedajú rozložiť – preskočia sa
+                    match l.rozober_loas(ramec, &mut v) {
+                        Ok(_) => loas_au.append(&mut v),
+                        Err(Chyba::Chybajuce(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                    p += n;
+                }
+                let k = l
+                    .konfiguracia()
+                    .ok_or_else(|| Chyba::Chybajuce("LOAS: žiadna StreamMuxConfig".into()))?;
+                (k.asc.clone(), Vec::new(), false)
+            }
             Vstup::Aul(asc, cesta) => (KonfiguraciaAac::z_asc(&asc)?, citaj(&cesta)?, false),
             Vstup::Adts(cesta) => {
                 let d = citaj(&cesta)?;
@@ -138,6 +163,8 @@ fn main() -> ExitCode {
                 v.push(telo);
             }
             v
+        } else if !loas_au.is_empty() {
+            loas_au.iter().map(Vec::as_slice).collect()
         } else {
             jednotky_aul(&data)?
         };

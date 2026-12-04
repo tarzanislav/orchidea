@@ -1,0 +1,487 @@
+//! **Syntax AAC-LC** (D4b-1): `raw_data_block`, prvky SCE/CPE/LFE, `ics_info`, `section_data`,
+//! `scale_factor_data`, `pulse_data`, `tns_data`, `spectral_data`; preskočenie DSE, FIL a PCE.
+//!
+//! Podľa opisu verejného návrhu MPEG **N2203** (= ISO/IEC JTC1/SC29 N2603, FCD 14496-3, 1998) vlastnými
+//! slovami (vlákno A, 4. 12. 2026) – tabuľky syntaxe 1-15 až 1-36, dekódovanie kap. 2.3 a 3.x. Huffmanove knihy
+//! a pásma sú v [`tabulky`](crate::tabulky) (P3). Poznámky z textu:
+//! - **`ics_info`** je v N2203 poškodená: pri dlhých oknách sa za `max_sfb` číta **jeden** bit
+//!   (`predictor_data_present`) a musí byť 0; druhý bit pre `common_window` z FCD sa nečíta \[H – overí
+//!   rozhodca na tokoch\].
+//! - `gain_control_data_present` musí byť 0 (len profil SSR), `pulse_data` len pri dlhých oknách.
+//! - CCE (kanál väzby) zatiaľ nie – `MimoRozsahu` (v bežných tokoch LC sa takmer nevyskytuje \[H\]).
+//! - Energia šumu (PNS) sa ukladá v doméne škálovacieho faktora bez posunu (prvá hodnota 9 bitov − 256 od
+//!   `global_gain`); posun 90 podľa textu alebo 100 ([`POSUN_SUMU`](crate::spektrum::POSUN_SUMU)) rozhodne
+//!   rozhodca v CI.
+//!
+//! Spektrum sa ukladá **po oknách** (`128·w + k`), z prekladaného poradia skupín v toku.
+
+use orchidea_jadro::{Chyba, Vysledok};
+
+use crate::banka::{DLZKA_RAMCA, KRATKE_OKNO, SekvenciaOkien, TvarOkna};
+use crate::bity::Bity;
+use crate::spektrum::tns::{FilterTns, MAX_FILTROV, OknoTns};
+use crate::spektrum::{KNIHA_INTENZITA, KNIHA_INTENZITA_PROTIFAZA, KNIHA_SUM, SkupinyOkien};
+use crate::tabulky::{
+    self, BITY_DLZKY_SEKCIE_DLHE, BITY_DLZKY_SEKCIE_KRATKE, BITY_KNIHY_SEKCIE, BITY_TNS_DLHE,
+    BITY_TNS_KRATKE, KNIHA_VYHRADENA, dekoduj_rozdiel_sf, kniha_spektra, swb_offset,
+};
+
+/// Krok polí údajov o pásmach na skupinu (najviac pásiem dlhého okna – 51 pri 32 kHz).
+pub const KROK: usize = 51;
+/// Najviac skupín okien (8 krátkych okien).
+pub const SKUPIN: usize = 8;
+
+fn poskodene(co: &str) -> Chyba {
+    Chyba::PoskodeneData(format!("AAC: {co}"))
+}
+
+fn mimo(co: &str) -> Chyba {
+    Chyba::MimoRozsahu(format!("AAC: {co} zatiaľ nie"))
+}
+
+/// `ics_info`: okná, tvar, `max_sfb` a skupiny krátkych okien.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct IcsInfo {
+    pub sekvencia: SekvenciaOkien,
+    pub tvar: TvarOkna,
+    pub max_sfb: usize,
+    /// dĺžky skupín (krátke okná), inak `[1]`
+    pub dlzky_skupin: [u8; SKUPIN],
+    pub pocet_skupin: usize,
+}
+
+impl IcsInfo {
+    pub fn kratke(&self) -> bool {
+        self.sekvencia == SekvenciaOkien::OsemKratkych
+    }
+
+    pub fn skupiny(&self) -> Vysledok<SkupinyOkien> {
+        if self.kratke() {
+            SkupinyOkien::kratke(&self.dlzky_skupin[..self.pocet_skupin])
+                .map_err(|e| poskodene(&e.to_string()))
+        } else {
+            Ok(SkupinyOkien::dlhe())
+        }
+    }
+
+    /// Hranice pásiem okna pre frekvenciu (`None` = frekvencia bez tabuľky v zdroji).
+    pub fn hranice(&self, index_frekvencie: u8) -> Vysledok<&'static [u16]> {
+        swb_offset(index_frekvencie, self.kratke())
+            .ok_or_else(|| mimo(&format!("vzorkovacia frekvencia s indexom {index_frekvencie}")))
+    }
+}
+
+/// `ics_info` (N2203 tab. 1-25, opis kap. 7).
+pub fn citaj_ics_info(b: &mut Bity, index_frekvencie: u8) -> Vysledok<IcsInfo> {
+    let _vyhradeny = b.bit()?;
+    let sekvencia = SekvenciaOkien::z_bitov(b.citaj(2)? as u8);
+    let tvar = TvarOkna::z_bitu(b.citaj(1)? as u8);
+    let mut i = IcsInfo { sekvencia, tvar, ..IcsInfo::default() };
+    let pocet_pasiem = i.hranice(index_frekvencie)?.len() - 1;
+    if i.kratke() {
+        i.max_sfb = b.citaj(4)? as usize;
+        let zoskupenie = b.citaj(7)?;
+        // bit 6 − w: 1 = okno w + 1 pribudne do poslednej skupiny, 0 = nová skupina
+        i.dlzky_skupin[0] = 1;
+        i.pocet_skupin = 1;
+        for w in 0..7 {
+            if zoskupenie & (1 << (6 - w)) != 0 {
+                i.dlzky_skupin[i.pocet_skupin - 1] += 1;
+            } else {
+                i.dlzky_skupin[i.pocet_skupin] = 1;
+                i.pocet_skupin += 1;
+            }
+        }
+    } else {
+        i.max_sfb = b.citaj(6)? as usize;
+        i.dlzky_skupin[0] = 1;
+        i.pocet_skupin = 1;
+        if b.bit()? {
+            return Err(mimo("predikcia (profil Main) alebo LTP"));
+        }
+    }
+    if i.max_sfb > pocet_pasiem {
+        return Err(poskodene(&format!("max_sfb {} > {pocet_pasiem} pásiem", i.max_sfb)));
+    }
+    Ok(i)
+}
+
+/// Údaje jedného kanála (`individual_channel_stream`).
+#[derive(Debug, Clone)]
+pub struct Kanal {
+    pub global_gain: u8,
+    pub ics: IcsInfo,
+    /// kniha pásma `[g · KROK + sfb]`
+    pub knihy: [u8; SKUPIN * KROK],
+    /// škálovací faktor, poloha intenzity alebo energia šumu `[g · KROK + sfb]`
+    pub hodnoty: [i16; SKUPIN * KROK],
+    /// TNS po oknách (`None` = bez TNS)
+    pub tns: Option<[OknoTns; SKUPIN]>,
+    /// kvanty po oknách (`128·w + k`)
+    pub kvanty: [i32; DLZKA_RAMCA],
+    /// rámec mal `pulse_data`
+    pub pulzy: bool,
+}
+
+impl Default for Kanal {
+    fn default() -> Kanal {
+        Kanal {
+            global_gain: 0,
+            ics: IcsInfo::default(),
+            knihy: [0; SKUPIN * KROK],
+            hodnoty: [0; SKUPIN * KROK],
+            tns: None,
+            kvanty: [0; DLZKA_RAMCA],
+            pulzy: false,
+        }
+    }
+}
+
+/// `section_data` (tab. 1-27, opis kap. 9).
+fn citaj_sekcie(b: &mut Bity, ics: &IcsInfo, k: &mut Kanal) -> Vysledok<()> {
+    let bity_dlzky = if ics.kratke() { BITY_DLZKY_SEKCIE_KRATKE } else { BITY_DLZKY_SEKCIE_DLHE };
+    let unik = (1u32 << bity_dlzky) - 1;
+    for g in 0..ics.pocet_skupin {
+        let mut sfb = 0;
+        while sfb < ics.max_sfb {
+            let kniha = b.citaj(BITY_KNIHY_SEKCIE)? as u8;
+            if kniha == KNIHA_VYHRADENA {
+                return Err(poskodene("vyhradená kniha 12"));
+            }
+            let mut dlzka = 0usize;
+            loop {
+                let p = b.citaj(bity_dlzky)?;
+                dlzka += p as usize;
+                if p != unik {
+                    break;
+                }
+            }
+            if dlzka == 0 || sfb + dlzka > ics.max_sfb {
+                return Err(poskodene("sekcia presahuje max_sfb"));
+            }
+            k.knihy[g * KROK + sfb..g * KROK + sfb + dlzka].fill(kniha);
+            sfb += dlzka;
+        }
+    }
+    Ok(())
+}
+
+/// `scale_factor_data` (tab. 1-28, opis kap. 10): tri oddelené reťazce rozdielov.
+fn citaj_skalovacie_faktory(b: &mut Bity, ics: &IcsInfo, k: &mut Kanal) -> Vysledok<()> {
+    let mut sf = i32::from(k.global_gain);
+    let mut poloha = 0i32;
+    let mut energia = i32::from(k.global_gain);
+    let mut prvy_sum = true;
+    for g in 0..ics.pocet_skupin {
+        for sfb in 0..ics.max_sfb {
+            let i = g * KROK + sfb;
+            let v = match k.knihy[i] {
+                0 => 0,
+                KNIHA_INTENZITA | KNIHA_INTENZITA_PROTIFAZA => {
+                    poloha += dekoduj_rozdiel_sf(b)?;
+                    poloha
+                }
+                KNIHA_SUM => {
+                    if prvy_sum {
+                        prvy_sum = false;
+                        energia += b.citaj(tabulky::BITY_PCM_SUMU)? as i32 - tabulky::POSUN_PCM_SUMU;
+                    } else {
+                        energia += dekoduj_rozdiel_sf(b)?;
+                    }
+                    energia
+                }
+                _ => {
+                    sf += dekoduj_rozdiel_sf(b)?;
+                    if !(0..=255).contains(&sf) {
+                        return Err(poskodene(&format!("škálovací faktor {sf}")));
+                    }
+                    sf
+                }
+            };
+            k.hodnoty[i] = i16::try_from(v).map_err(|_| poskodene("hodnota pásma mimo rozsah"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Pulzy (tab. 1-32, kap. 11): `(pulse_start_sfb, [(posun, veľkosť)])`.
+type Pulzy = (usize, [(u8, u8); 4], usize);
+
+fn citaj_pulzy(b: &mut Bity) -> Vysledok<Pulzy> {
+    let pocet = b.citaj(2)? as usize + 1;
+    let start = b.citaj(6)? as usize;
+    let mut p = [(0u8, 0u8); 4];
+    for x in p.iter_mut().take(pocet) {
+        *x = (b.citaj(5)? as u8, b.citaj(4)? as u8);
+    }
+    Ok((start, p, pocet))
+}
+
+/// `tns_data` (tab. 1-29, kap. 12).
+fn citaj_tns(b: &mut Bity, ics: &IcsInfo) -> Vysledok<[OknoTns; SKUPIN]> {
+    let bity = if ics.kratke() { BITY_TNS_KRATKE } else { BITY_TNS_DLHE };
+    let okien = if ics.kratke() { 8 } else { 1 };
+    let mut okna = [OknoTns::default(); SKUPIN];
+    for okno in okna.iter_mut().take(okien) {
+        let n = b.citaj(bity.pocet_filtrov)? as usize;
+        if n > MAX_FILTROV {
+            return Err(poskodene("priveľa filtrov TNS"));
+        }
+        okno.pocet_filtrov = n as u8;
+        if n == 0 {
+            continue;
+        }
+        let coef_res = b.citaj(1)? as u8;
+        okno.rozlisenie = OknoTns::rozlisenie_z_bitu(coef_res);
+        for f in okno.filtre.iter_mut().take(n) {
+            *f = FilterTns {
+                dlzka: b.citaj(bity.dlzka)? as u8,
+                rad: b.citaj(bity.rad)? as u8,
+                ..FilterTns::default()
+            };
+            if f.rad == 0 {
+                continue;
+            }
+            f.nadol = b.bit()?;
+            f.kompresia = b.bit()?;
+            let bitov = u32::from(okno.rozlisenie) - u32::from(f.kompresia);
+            for c in f.koeficienty.iter_mut().take(f.rad as usize) {
+                *c = b.citaj(bitov)? as u8;
+            }
+        }
+    }
+    Ok(okna)
+}
+
+/// `spectral_data` (tab. 1-31, kap. 13): n-tice v prekladanom poradí skupiny → kvanty po oknách.
+fn citaj_spektrum(b: &mut Bity, ics: &IcsInfo, hranice: &[u16], k: &mut Kanal) -> Vysledok<()> {
+    k.kvanty.fill(0);
+    let mut prvy_okno = 0usize;
+    let mut skupina = [0i32; DLZKA_RAMCA];
+    for g in 0..ics.pocet_skupin {
+        let dlzka_skupiny = ics.dlzky_skupin[g] as usize;
+        // posuny pásiem v prekladanom poradí skupiny (šírka pásma × počet okien)
+        let mut sfb = 0;
+        let mut zaciatok_pasma = 0usize;
+        while sfb < ics.max_sfb {
+            let kniha = k.knihy[g * KROK + sfb];
+            let mut koniec = sfb;
+            while koniec < ics.max_sfb && k.knihy[g * KROK + koniec] == kniha {
+                koniec += 1;
+            }
+            let sirka = |s: usize| (hranice[s + 1] - hranice[s]) as usize * dlzka_skupiny;
+            let dlzka: usize = (sfb..koniec).map(sirka).sum();
+            if let Some(kn) = kniha_spektra(kniha) {
+                let rozmer = kn.rozmer as usize;
+                let mut i = zaciatok_pasma;
+                while i < zaciatok_pasma + dlzka {
+                    let n = kn.citaj_ntici(b)?;
+                    skupina[i..i + rozmer].copy_from_slice(&n[..rozmer]);
+                    i += rozmer;
+                }
+            } else {
+                skupina[zaciatok_pasma..zaciatok_pasma + dlzka].fill(0);
+            }
+            zaciatok_pasma += dlzka;
+            sfb = koniec;
+        }
+        // prekladané → po oknách: pásmo sfb, okno win skupiny
+        let mut z = 0usize;
+        for sfb in 0..ics.max_sfb {
+            let (od, sirka) = (hranice[sfb] as usize, (hranice[sfb + 1] - hranice[sfb]) as usize);
+            for win in 0..dlzka_skupiny {
+                let w = prvy_okno + win;
+                let ciel = if ics.kratke() { w * KRATKE_OKNO + od } else { od };
+                k.kvanty[ciel..ciel + sirka].copy_from_slice(&skupina[z..z + sirka]);
+                z += sirka;
+            }
+        }
+        prvy_okno += dlzka_skupiny;
+    }
+    Ok(())
+}
+
+/// `individual_channel_stream(common_window, 0)` (tab. 1-26, kap. 8). `spolocne` = `ics_info` z CPE.
+pub fn citaj_kanal(
+    b: &mut Bity,
+    spolocne: Option<&IcsInfo>,
+    index_frekvencie: u8,
+    k: &mut Kanal,
+) -> Vysledok<()> {
+    k.global_gain = b.citaj(8)? as u8;
+    k.ics = match spolocne {
+        Some(i) => *i,
+        None => citaj_ics_info(b, index_frekvencie)?,
+    };
+    let ics = k.ics;
+    let hranice = ics.hranice(index_frekvencie)?;
+    k.knihy.fill(0);
+    k.hodnoty.fill(0);
+    citaj_sekcie(b, &ics, k)?;
+    citaj_skalovacie_faktory(b, &ics, k)?;
+    let pulzy = if b.bit()? {
+        if ics.kratke() {
+            return Err(poskodene("pulzy pri krátkych oknách"));
+        }
+        Some(citaj_pulzy(b)?)
+    } else {
+        None
+    };
+    k.tns = if b.bit()? { Some(citaj_tns(b, &ics)?) } else { None };
+    if b.bit()? {
+        return Err(mimo("gain_control_data (profil SSR)"));
+    }
+    citaj_spektrum(b, &ics, hranice, k)?;
+    k.pulzy = pulzy.is_some();
+    // pulzy na celočíselných kvantoch pred inverznou kvantizáciou (len dlhé okno)
+    if let Some((start, p, pocet)) = pulzy {
+        let mut i = *hranice.get(start).ok_or_else(|| poskodene("pulse_start_sfb mimo pásiem"))? as usize;
+        for &(posun, velkost) in p.iter().take(pocet) {
+            i += posun as usize;
+            let q = k.kvanty.get_mut(i).ok_or_else(|| poskodene("pulz mimo spektra"))?;
+            if *q > 0 {
+                *q += i32::from(velkost);
+            } else {
+                *q -= i32::from(velkost);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `ms_mask_present` a `ms_used` (CPE so spoločným oknom).
+pub fn citaj_ms(b: &mut Bity, ics: &IcsInfo, ms_used: &mut [bool; SKUPIN * KROK]) -> Vysledok<u8> {
+    let pritomne = b.citaj(2)? as u8;
+    ms_used.fill(false);
+    match pritomne {
+        1 => {
+            for g in 0..ics.pocet_skupin {
+                for sfb in 0..ics.max_sfb {
+                    ms_used[g * KROK + sfb] = b.bit()?;
+                }
+            }
+        }
+        3 => return Err(poskodene("ms_mask_present = 3")),
+        _ => {}
+    }
+    Ok(pritomne)
+}
+
+/// Preskočí `data_stream_element` (tab. 1-35); zarovnanie je voči začiatku bloku (= začiatok čítačky).
+pub fn preskoc_dse(b: &mut Bity) -> Vysledok<()> {
+    b.preskoc(4)?;
+    let zarovnat = b.bit()?;
+    let mut n = b.citaj(8)? as usize;
+    if n == 255 {
+        n += b.citaj(8)? as usize;
+    }
+    if zarovnat {
+        b.zarovnaj();
+    }
+    b.preskoc(8 * n)
+}
+
+/// Preskočí `fill_element` (tab. 1-36): počet 4 bity, pri 15 navyše `esc_count` (počet = 15 + esc − 1).
+pub fn preskoc_fil(b: &mut Bity) -> Vysledok<()> {
+    let mut n = b.citaj(4)? as usize;
+    if n == 15 {
+        n += b.citaj(8)? as usize;
+        n -= 1;
+    }
+    b.preskoc(8 * n)
+}
+
+/// Preskočí `program_config_element` (tab. 1-15); rozloženie sa zatiaľ berie podľa poradia prvkov.
+pub fn preskoc_pce(b: &mut Bity) -> Vysledok<()> {
+    b.preskoc(4 + 2 + 4)?;
+    let predne = b.citaj(4)? as usize;
+    let bocne = b.citaj(4)? as usize;
+    let zadne = b.citaj(4)? as usize;
+    let lfe = b.citaj(2)? as usize;
+    let data = b.citaj(3)? as usize;
+    let cc = b.citaj(4)? as usize;
+    for _ in 0..2 {
+        if b.bit()? {
+            b.preskoc(4)?; // mono / stereo mixdown
+        }
+    }
+    if b.bit()? {
+        b.preskoc(3)?; // matrix_mixdown_idx + pseudo_surround_enable
+    }
+    b.preskoc(5 * (predne + bocne + zadne) + 4 * (lfe + data) + 5 * cc)?;
+    b.zarovnaj();
+    let komentar = b.citaj(8)? as usize;
+    b.preskoc(8 * komentar)
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// Zapisovač bitov pre skúšky.
+    #[derive(Default)]
+    struct Z {
+        v: Vec<u8>,
+        n: usize,
+    }
+
+    impl Z {
+        fn pis(&mut self, h: u32, bitov: u32) -> &mut Z {
+            for i in (0..bitov).rev() {
+                if self.n.is_multiple_of(8) {
+                    self.v.push(0);
+                }
+                if (h >> i) & 1 == 1 {
+                    *self.v.last_mut().unwrap() |= 0x80 >> (self.n % 8);
+                }
+                self.n += 1;
+            }
+            self
+        }
+    }
+
+    #[test]
+    fn ics_info_zoskupenie_a_predikcia() {
+        // EIGHT_SHORT, max_sfb 14, zoskupenie 0b1011000 → skupiny 2, 1, 2, 1, 1, 1? (bity 6..0 = okná 1..7)
+        let mut z = Z::default();
+        z.pis(0, 1).pis(2, 2).pis(1, 1).pis(14, 4).pis(0b101_1000, 7);
+        let i = citaj_ics_info(&mut Bity::nove(&z.v), 3).unwrap();
+        assert!(i.kratke() && i.tvar == TvarOkna::Kbd && i.max_sfb == 14);
+        assert_eq!(&i.dlzky_skupin[..i.pocet_skupin], &[2, 3, 1, 1, 1]);
+        assert_eq!(i.dlzky_skupin[..i.pocet_skupin].iter().map(|&d| d as u32).sum::<u32>(), 8);
+        // dlhé okno: max_sfb a jeden bit predikcie (1 = nepodporované)
+        let mut z = Z::default();
+        z.pis(0, 1).pis(0, 2).pis(0, 1).pis(49, 6).pis(1, 1);
+        assert!(matches!(citaj_ics_info(&mut Bity::nove(&z.v), 3), Err(Chyba::MimoRozsahu(_))));
+        let mut z = Z::default();
+        z.pis(0, 1).pis(0, 2).pis(0, 1).pis(50, 6).pis(0, 1);
+        assert!(
+            matches!(citaj_ics_info(&mut Bity::nove(&z.v), 3), Err(Chyba::PoskodeneData(_))),
+            "max_sfb > 49"
+        );
+        assert!(
+            matches!(citaj_ics_info(&mut Bity::nove(&[0, 0, 0]), 0), Err(Chyba::MimoRozsahu(_))),
+            "96 kHz"
+        );
+    }
+
+    #[test]
+    fn preskocenie_fil_dse_pce() {
+        let mut z = Z::default();
+        // FIL: count 15 + esc 3 → 17 bajtov
+        z.pis(15, 4).pis(3, 8);
+        for _ in 0..17 {
+            z.pis(0xAA, 8);
+        }
+        z.pis(0b101, 3);
+        let mut b = Bity::nove(&z.v);
+        preskoc_fil(&mut b).unwrap();
+        assert_eq!(b.citaj(3).unwrap(), 0b101);
+        // DSE so zarovnaním
+        let mut z = Z::default();
+        z.pis(0, 4).pis(1, 1).pis(2, 8).pis(0, 3).pis(0x1122, 16).pis(0b11, 2);
+        let mut b = Bity::nove(&z.v);
+        preskoc_dse(&mut b).unwrap();
+        assert_eq!(b.citaj(2).unwrap(), 0b11);
+    }
+}

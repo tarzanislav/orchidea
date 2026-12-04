@@ -153,11 +153,18 @@ def sada():
         riadok("kratke_stereo_96", t, 96000, "stereo", KASTANETY, "192k", treba=("kratke",), trvanie=1.5),
         riadok("tns_zap", t, 44100, "stereo", KASTANETY, "128k", ["-aac_tns", "1"], treba=("tns",), trvanie=1.5),
         riadok("tns_vyp", t, 44100, "stereo", KASTANETY, "128k", ["-aac_tns", "0"], trvanie=1.5),
-        riadok("pns_zap", t, 44100, "stereo", SUM, "48k", ["-aac_pns", "1"], treba=("pns",), trvanie=1.5),
+        riadok("pns_zap", t, 44100, "stereo", SUM, "48k", ["-aac_pns", "1"], treba=("pns",), trvanie=1.5)
+        | {"sum": True},
         riadok("pns_vyp", t, 44100, "stereo", SUM, "48k", ["-aac_pns", "0"], trvanie=1.5),
         riadok("is_zap", t, 44100, "stereo", SUM, "40k", ["-aac_is", "1"], treba=("is",), trvanie=1.5),
         riadok("is_vyp", t, 44100, "stereo", SUM, "40k", ["-aac_is", "0"], trvanie=1.5),
-        riadok("ms_vynutene", t, 44100, "stereo", KORELOVANE, "96k", ["-aac_ms", "1"], treba=("ms",), trvanie=1.5),
+        # M/S všade (ms_mask_present = 2) s intensity: FFmpeg obracia znamienko intensity aj tu, N2203 (tft 3.7.2.3)
+        # len pri ms_mask_present = 1 – zmerané 4. 12. 2026: s obrátením by bolo 136 dB, inak sa toky zhodujú;
+        # dekodér ide podľa normy, riadok je informatívny (rozhodnú toky ISO/IEC 14496-26)
+        riadok("ms_vynutene", t, 44100, "stereo", KORELOVANE, "96k", ["-aac_ms", "1"], treba=("ms",), trvanie=1.5,
+               info=True),
+        riadok("ms_vynutene_bez_is", t, 44100, "stereo", KORELOVANE, "96k", ["-aac_ms", "1", "-aac_is", "0"],
+               treba=("ms",), trvanie=1.5),
         riadok("ms_vyp", t, 44100, "stereo", KORELOVANE, "96k", ["-aac_ms", "0"], trvanie=1.5),
         riadok("koder_fast", t, 44100, "stereo", ZMES, "128k", ["-aac_coder", "fast"]),
         riadok("koder_twoloop", t, 44100, "stereo", ZMES, "128k", ["-aac_coder", "twoloop"]),
@@ -471,9 +478,12 @@ def priprav(r):
            "latm": ["-f", "latm"], "ts": ["-f", "mpegts"]}.get(kont, [])
     tok = z + pripona
     vyraz = "|".join(r["vyrazy"][:r["kanalov"]])
+    # PNS dáva náhodný šum (nie je súčasťou zhody bit po bite) – vypnutý všade okrem riadku pns_zap, ktorý sa
+    # posudzuje energiou pásiem (porovnaj_sum)
+    pns = [] if "-aac_pns" in r["arg"] else ["-aac_pns", "0"]
     rc, _, err = spusti(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                          f"aevalsrc='{vyraz}':c={r['rozlozenie']}:s={r['fs']}:d={r['trvanie']}",
-                         "-c:a", "aac", "-b:a", r["tok"], *r["arg"], *mux, *r["vystup"], tok])
+                         "-c:a", "aac", "-b:a", r["tok"], *pns, *r["arg"], *mux, *r["vystup"], tok])
     if rc != 0 or not os.path.exists(tok) or os.path.getsize(tok) == 0:
         r["generovanie"] = err.strip().splitlines()[0][:160] if err.strip() else "kodér nič nezapísal"
         return r
@@ -539,6 +549,58 @@ def pokrytie_text(aac):
     return ", ".join(casti) or "–"
 
 
+# frekvencie, ktorých pásma (swb_offset) dostupný text N2203 nemá (tab. 2.12 odrezaná, 88,2/96 kHz chýbajú,
+# 7350 Hz je z novšej normy) – náš dekodér vráti kód 3 a prehrávanie použije vonkajší dekodér
+BEZ_TABULIEK = {7350, 64000, 88200, 96000}
+# PNS: rozdiel energie v pásme frekvencií najviac ±1,5 dB (šum sa nedá porovnať po vzorkách)
+SUM_DB = 1.5
+SUM_PASMA = [(0, 2000), (2000, 4000), (4000, 8000), (8000, 12000), (12000, 16000), (16000, 24000)]
+
+
+def energia_pasiem(kanal, fs, n=2048):
+    """Energia signálu v pásmach SUM_PASMA (Hannovo okno, rámce po n so 50 % prekrytím, vlastná FFT)."""
+    okno = [0.5 - 0.5 * math.cos(2 * math.pi * i / n) for i in range(n)]
+    e = [0.0] * len(SUM_PASMA)
+    for z in range(0, max(0, len(kanal) - n), n // 2):
+        spektrum = fft([x * w for x, w in zip(kanal[z:z + n], okno)])
+        for k in range(1, n // 2):
+            f = k * fs / n
+            for i, (od, do) in enumerate(SUM_PASMA):
+                if od <= f < do:
+                    e[i] += abs(spektrum[k]) ** 2
+    return e
+
+
+def vyhodnot_sum(r, nas, ref, aac, vysl):
+    """Riadok s PNS: počet vzoriek, pokrytie a energia pásiem každého kanála (±SUM_DB) namiesto K."""
+    zle = []
+    if len(nas) != len(ref) or not nas:
+        zle.append(f"kanálov náš {len(nas)} ≠ rozhodca {len(ref)}")
+    elif len(nas[0]) != len(ref[0]):
+        zle.append(f"vzoriek {len(nas[0])} ≠ {len(ref[0])}")
+    odchylky = []
+    for c in range(min(len(nas), len(ref))):
+        en, er = energia_pasiem(nas[c], r["fs"]), energia_pasiem(ref[c], r["fs"])
+        celkom = sum(er) or 1.0
+        for i, (a, b) in enumerate(zip(en, er)):
+            if b > celkom * 1e-6:
+                db = 10 * math.log10(max(a, 1e-30) / b)
+                odchylky.append(db)
+                if abs(db) > SUM_DB:
+                    zle.append(f"kanál {c}, {SUM_PASMA[i][0] // 1000}–{SUM_PASMA[i][1] // 1000} kHz: {db:+.1f} dB")
+    if vysl.get("chyb", 0):
+        zle.append(f"chybných AU {vysl['chyb']}")
+    for k in r["treba"]:
+        if k in aac and aac[k] == 0:
+            zle.append(f"pokrytie {k} = 0")
+    if zle:
+        CHYBY.append(f"{r['meno']}: " + "; ".join(zle))
+    najviac = max(map(abs, odchylky), default=0.0)
+    vz = f"{len(nas[0]) if nas else '–'} / {len(ref[0]) if ref else '–'}"
+    return ("❌" if zle else "✅"), [vz, "–", f"energia pásiem ≤ {najviac:.1f} dB", "šum", "–", pokrytie_text(aac),
+                                     "; ".join(zle)[:160]]
+
+
 def vyhodnot(r):
     """Vráti (výsledok, stĺpce) pre riadok tabuľky; nezhody pridá do CHYBY (informatívne len do UPOZORNENIA)."""
     if "generovanie" in r:
@@ -555,12 +617,17 @@ def vyhodnot(r):
     if rc == 3:
         if r["info"] or r["nas_forma"][0] == "loas":
             return "⏭", [f"– / {vz_ref}", "–", "–", "–", "–", "–", "nepodporované (kód 3)"]
+        if r["fs"] in BEZ_TABULIEK:
+            UPOZORNENIA.append(f"{r['meno']}: {r['fs']} Hz – pásma v N2203 nie sú, hrá vonkajší dekodér")
+            return "⏭", [f"– / {vz_ref}", "–", "–", "–", "–", "–", "pásma v N2203 nie sú (vonkajší dekodér)"]
         zle.append("nepodporované (kód 3), ale AAC-LC musí prejsť")
     elif rc != 0:
         zle.append(f"kód {rc}: {err[-160:]}")
     kanalov = zvuk.get("kanalov", r["ref_kanalov"])
     nas = nacitaj(os.path.join(PRAC, r["meno"] + ".nas.f32"), kanalov) if rc == 0 else []
     ref16 = nacitaj(os.path.join(PRAC, r["meno"] + ".ref.s16"), r["ref_kanalov"], "h")
+    if rc == 0 and r.get("sum"):
+        return vyhodnot_sum(r, nas, ref, aac, vysl)
     v = porovnaj(nas, ref, ref16) if rc == 0 else {"chyba": "nedekódované"}
     cakane = PORADIE.get(r["rozlozenie"]) if r.get("konfiguracia", 1) != 0 else None
     if "chyba" in v:

@@ -660,8 +660,9 @@ impl Prehravac {
         } else {
             Err("súbor nemá stopu zvuku".to_string())
         };
-        // AAC: dočasne dekodér FFmpeg z obrazu (rozhodnutie vlastníka 2. 12., len v hybride – na krabičkách FFmpeg
-        // nie je); pri videu len so skutočným výstupom zvuku (virtuálny výstup pri videu zvuk nedekóduje)
+        // AAC, ktoré vlastný dekodér (D4) nevie – HE-AAC, 64–96 kHz, CCE: dočasne dekodér FFmpeg z obrazu
+        // (rozhodnutie vlastníka 2. 12., len v hybride – na krabičkách FFmpeg nie je); AAC-LC ide vlastným
+        // (`iny_zvuk`); pri videu len so skutočným výstupom zvuku (virtuálny výstup pri videu zvuk nedekóduje)
         let aac = (0..stopy.len())
             .filter(|&i| matches!(stopy[i].kodek, Kodek::Aac | Kodek::AacLatm))
             .min_by_key(|&i| !stopy[i].predvolena);
