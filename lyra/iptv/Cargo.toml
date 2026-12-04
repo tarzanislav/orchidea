@@ -1,0 +1,23 @@
+[package]
+name = "lyra-iptv"
+description = "IPTV pre LÝRU – zdroje M3U a Xtream (živé stanice, filmy, seriály), program EPG (krátke EPG a XMLTV vlastným prúdovým čítačom XML), obľúbené a posledná stanica; vlastný kód podľa noriem a zaužívanej praxe, bez cudzích knižníc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+# schopnosť (vrstva 2) ako orchidea-media, orchidea-siet a orchidea-formaty, z ktorých skladá – nad ňou prehrávač
+# LÝRA (lyra-prud, lyra-mpv), obrazovka TV (orchidea-tv) aj správca systému KLÍČ
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-media.workspace = true
+orchidea-siet.workspace = true
+orchidea-formaty.workspace = true
+
+[lints]
+workspace = true

@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "lyra-iptv"
+version = "0.1.0"
+dependencies = [
+ "orchidea-formaty",
+ "orchidea-jadro",
+ "orchidea-media",
+ "orchidea-siet",
+]
+
+[[package]]
 name = "lyra-mpv"
 version = "0.1.0"
 dependencies = [
