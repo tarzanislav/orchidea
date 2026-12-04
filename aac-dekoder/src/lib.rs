@@ -7,7 +7,10 @@
 //! **Zdroje** (len voľné; zdrojový kód iných dekodérov sa neotvára):
 //! - **R-AAC-1 (rozhodnutie vlastníka 2. 12. 2026):** tabuľky a syntax AAC podľa verejného pracovného návrhu MPEG
 //!   **N2203** (FCD 14496-3, 1998, podčasť 4 „T/F coder“) – obdoba precedensu CD 11172-3 pri MP3. PDF sa len
-//!   číta, do repozitára nejde; v kóde sú len vlastné tabuľky s odkazom „N2203 tab. …“.
+//!   číta, do repozitára nejde; v kóde sú len vlastné tabuľky s odkazom „N2203 tab. …“. **Text (4. 12. 2026):**
+//!   ISO/IEC JTC 1/SC 29 **N 2603** (= WG 11 N2203, 29. 5. 1998, prístup „Open“) z verejného priečinka sekretariátu
+//!   SC 29 (ITSCJ), kópia vo webovom archíve; súbor syntaxe (t4tfs) je odrezaný na strane 71 – chýbajú pásma 64 a
+//!   88,2/96 kHz, `TNS_MAX_BANDS`/`TNS_MAX_ORDER` a predvolené `channel_configuration`.
 //! - 3GPP TS 26.403 (kodér AAC: MDCT, okná, sekvencie okien, kvantovanie), ARIB STD-B32, RFC 6416,
 //!   US 5,357,594 (okno KBD), odborné články (Princen–Johnson–Bradley – TDAC).
 //! - Overenie: konformančné toky ISO/IEC 14496-26 (ISO PAS) a FFmpeg len ako nezávislý rozhodca v CI.
@@ -19,6 +22,8 @@
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
+//! - [`tabulky`] – tabuľky z N2203 (P3, H14): Huffmanove knihy škálovacích faktorov a spektra 1–11
+//!   s dekódovaním, pásma škálovacích faktorov podľa frekvencie, konštanty syntaxe.
 //!
 //! Ďalšie moduly (rozhranie dekodéra, čítačka bitov, syntax, nástroje spektra) pridáva prúd D podľa plánu D4.
 
@@ -30,3 +35,4 @@ pub mod dekoder;
 pub mod konfiguracia;
 pub mod latm;
 pub mod spektrum;
+pub mod tabulky;
