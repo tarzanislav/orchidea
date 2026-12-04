@@ -330,6 +330,30 @@ pub fn vyber_rezim(rezimy: &[Rezim], ciel: Ciel) -> Option<usize> {
     })
 }
 
+/// Režim pre Domov (A8, 4. 12. 2026): Domov sa ovláda diaľkovým ovládačom – pri 24 Hz trvá snímka 42 ms a odozva je
+/// pomalá (05 RPi 400 hlásila 3. 12. „1920×1080 · 24 Hz“). Full HD (inak 720p) s **najnižšou obnovou od 49 Hz**
+/// (v Európe 50 Hz – menší takt ako 60 Hz); pri rovnakej obnove presná (50,000 pred 49,95). Ak ju TV neponúka, ako
+/// doteraz najchladnejší režim. Film si režim vyberá sám podľa snímok za sekundu. [H] Rozdiel teploty medzi 24 a 50 Hz
+/// pri nemennom Domove je malý – overí meranie na krabičke.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn vyber_rezim_domov(rezimy: &[Rezim]) -> Option<usize> {
+    for (w, h) in [(1920u16, 1080u16), (1280, 720)] {
+        let najlepsi = rezimy
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                !r.prekladany && r.sirka == w && r.vyska == h && r.obnova >= 49.0 && r.obnova <= 61.0
+            })
+            .min_by(|a, b| {
+                a.1.obnova.round().total_cmp(&b.1.obnova.round()).then(b.1.takt_khz.cmp(&a.1.takt_khz))
+            });
+        if let Some((i, _)) = najlepsi {
+            return Some(i);
+        }
+    }
+    vyber_rezim(rezimy, Ciel::Chladny)
+}
+
 /// Ako sa kreslí: rozmery plátna a bity na bod. Plátno menšie ako režim zväčší obvod obrazu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kreslenie {
@@ -1426,6 +1450,17 @@ mod skusky {
         i[0].prekladany = true;
         assert_eq!(vyber_rezim(&i, Ciel::Chladny), Some(1));
         assert_eq!(vyber_rezim(&[], Ciel::Chladny), None);
+        // A8: Domov – Full HD 50 Hz (nie 24 Hz, nie 4K); bez 50/60 Hz v Full HD 720p50/60; inak chladný režim
+        assert_eq!(vyber_rezim_domov(&tv), Some(3), "1080p50");
+        assert_eq!(vyber_rezim_domov(&stary), Some(1));
+        let len_hd = vec![r(1920, 1080, 24.0, 74250), r(1280, 720, 60.0, 74250)];
+        assert_eq!(vyber_rezim_domov(&len_hd), Some(1), "720p60 pred 1080p24");
+        let len_24 = vec![r(1920, 1080, 24.0, 74250), r(1920, 1080, 30.0, 74250)];
+        assert_eq!(vyber_rezim_domov(&len_24), Some(0), "bez 50/60 Hz ako doteraz chladne");
+        let presna =
+            vec![r(1920, 1080, 49.95, 148352), r(1920, 1080, 50.0, 148500), r(1920, 1080, 60.0, 148500)];
+        assert_eq!(vyber_rezim_domov(&presna), Some(1), "presných 50 Hz");
+        assert_eq!(vyber_rezim_domov(&[]), None);
     }
 
     #[test]

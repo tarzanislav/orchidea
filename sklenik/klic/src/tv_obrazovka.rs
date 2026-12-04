@@ -307,10 +307,9 @@ impl Obrazovka {
     fn otvor() -> Result<(Obrazovka, StupnicaTv), String> {
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
         let rezimy = kms.rezimy();
-        let ri =
-            crate::kms::vyber_rezim(&rezimy, crate::chlad::Ciel::Chladny).ok_or("televízor bez režimu")?;
+        let ri = crate::kms::vyber_rezim_domov(&rezimy).ok_or("televízor bez režimu")?;
         let r = rezimy[ri];
-        // Domov v plnom rozlíšení (text a ikony ostré), 32 bitov; obnova najnižšia, akú TV ponúka (chladné)
+        // Domov v plnom rozlíšení (text a ikony ostré), 32 bitov; obnova najnižšia od 49 Hz (A8 – odozva ovládača)
         let k = Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 32 };
         kms.nastav(ri, k).map_err(|e| format!("režim {}: {e}", r.popis()))?;
         // R8: veľkosť televízora z EDID (bajty 21, 22 základného bloku), bežná vzdialenosť
