@@ -522,6 +522,10 @@ pub struct NastavenieZariadenia {
     pub zberac: Option<[u8; 32]>,
     /// A11: rola zariadenia (`rola=zberac` – server zberača meraní).
     pub rola: Option<String>,
+    /// A16 (R9, 4. 12. 2026): kalendár mien na Domove TV – `cz` (české mená, potom slovenské), `sk` (slovenské,
+    /// potom české), `en` (anglické podoby mien), `ziadny`; prázdne alebo chýba = predvolený podľa jazyka. Význam
+    /// kódu (aj s diakritikou, napr. `žiadny`) určí balík `orchidea-lokalizacia` (`KalendarMien::z_kodu`).
+    pub kalendar_mien: Option<String>,
 }
 
 /// R183 – blok prepínačov do SKLENIK.TXT (píše ho SADIČ a doplní ho aj KLÍČ, ak chýba): všetko zapnuté,
@@ -636,6 +640,14 @@ impl NastavenieZariadenia {
                 {
                     n.jazyk = Some(v.to_ascii_lowercase())
                 }
+                "kalendar_mien" if v.is_empty() => n.kalendar_mien = None,
+                "kalendar_mien"
+                    if v.chars().count() <= 16 && v.chars().all(|c| c.is_alphabetic() || c == '_') =>
+                {
+                    n.kalendar_mien = Some(v.to_lowercase())
+                }
+                "kalendar_mien" => upozornenia
+                    .push(format!("riadok {}: kalendar_mien má byť cz, sk, en alebo ziadny", i + 1)),
                 "rola" if ROLY.contains(&v) => n.rola = Some(v.to_string()),
                 "rola" => upozornenia.push(format!("riadok {}: rola má byť {}", i + 1, ROLY.join(" alebo "))),
                 "meranie" => match ano_nie(v) {
@@ -1178,6 +1190,15 @@ mod skusky {
         assert_eq!((z.cec.as_deref(), u.len()), (Some("zapni"), 0));
         let (z, u) = NastavenieZariadenia::z_textu("cec=mozno\n");
         assert_eq!((z.cec, u.len()), (None, 1));
+        // A16 (R9): kalendár mien – prázdne = podľa jazyka, kód malými písmenami, neplatný tvar je upozornenie
+        let (z, u) = NastavenieZariadenia::z_textu("jazyk=cs\nkalendar_mien=SK\n");
+        assert_eq!((z.jazyk.as_deref(), z.kalendar_mien.as_deref(), u.len()), (Some("cs"), Some("sk"), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("kalendar_mien=Žiadny\n");
+        assert_eq!((z.kalendar_mien.as_deref(), u.len()), (Some("žiadny"), 0));
+        let (z, u) = NastavenieZariadenia::z_textu("kalendar_mien=\n");
+        assert_eq!((z.kalendar_mien, u.len()), (None, 0));
+        let (z, u) = NastavenieZariadenia::z_textu("kalendar_mien=cz sk\n");
+        assert_eq!((z.kalendar_mien, u.len()), (None, 1));
         let (z, u) = NastavenieZariadenia::z_textu("izba=24,5\n");
         assert_eq!((z.izba, u.len()), (Some(245), 0));
         let (z, u) = NastavenieZariadenia::z_textu("izba=\n");

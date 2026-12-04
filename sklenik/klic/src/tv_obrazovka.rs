@@ -18,6 +18,8 @@
 //! - **Počasie** (A14, 4. 12. 2026 – `pocasie_domova.rs`): voľba miesta z okna sa uloží na kartu, vlákno `pocasie`
 //!   sa pýta Open-Meteo (HTTPS, súradnice 0,1°) a údaje posiela do toho istého kanála; pri prvom spustení (nič
 //!   uložené) sa okno výberu otvorí samo. Miesto ani súradnice nejdú do záznamu.
+//! - **Meniny** (A16, R9, 4. 12. 2026): mená dňa z kalendára mien v programe (balík `orchidea-lokalizacia`) podľa
+//!   voľby `kalendar_mien=` na karte (`cz`, `sk`, `en`, `ziadny`), inak predvolene podľa jazyka; nič sa neposiela von.
 //! - **Zdroje → Domáca sieť** otvorí server médií S3 (vlákno F, R434 – `s3::RelaciaS3`): sieť beží vo vlákne `s3`,
 //!   jeho správy idú do toho istého kanála ako tlačidlá ([`Vstup`]) – slučka sa budí len tlačidlom, správou zo
 //!   siete alebo minútou (chladný systém). Tokeny ani adresy servera nejdú na výstup (záznam).
@@ -29,8 +31,9 @@ use crate::kms::{Kms, Kreslenie};
 use crate::ovladac::{self, Tlacidlo};
 use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
+use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
-use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Pocasie};
+use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
@@ -291,7 +294,7 @@ pub fn kraje_obce(jazyk: orchidea_tv::texty::Jazyk) -> Vec<orchidea_tv::pocasie:
 
 fn kraje_obce_z(data: &str, jazyk: orchidea_tv::texty::Jazyk) -> Vec<orchidea_tv::pocasie::KrajObce> {
     use std::collections::BTreeMap;
-    let prva = if jazyk == orchidea_tv::texty::Jazyk::Cestina { "CZ" } else { "SK" };
+    let prva = if jazyk == orchidea_tv::texty::Jazyk::Cs { "CZ" } else { "SK" };
     let mut kraje: BTreeMap<(bool, Vec<u16>, String), Vec<String>> = BTreeMap::new();
     for r in data.lines().filter(|r| !r.starts_with('#')) {
         let mut c = r.split('\t');
@@ -319,17 +322,34 @@ pub fn suradnice(kraj: &str, obec: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// Údaje Domova pre tento okamih: hodiny, zdroje, aplikácie a posledné počasie z vlákna `pocasie` (A14 doplní
-/// meniny a pokračovanie).
+/// A16 (R9, 4. 12. 2026): kalendár mien Domova – nastaví ho `beh` raz pri štarte z karty (`kalendar_mien=`, inak
+/// predvolený podľa jazyka); kým nie je nastavený, české prednostne (predvolený jazyk čeština).
+static KALENDAR_MIEN: std::sync::OnceLock<KalendarMien> = std::sync::OnceLock::new();
+
+/// Meniny dňa pre Domov v poradí voľby kalendára (R9): kód krajiny „CZ“, „SK“, pri anglických podobách prázdny
+/// („Andrew (Ondřej)“). Bez údajov kalendára (súbory len s hlavičkou) prázdne – Domov meniny nezobrazí.
+fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<Meniny> {
+    t.meniny(datum.mesiac, datum.den, kalendar)
+        .into_iter()
+        .map(|(krajina, mena)| Meniny {
+            krajina: krajina.kod().to_string(),
+            mena: mena.into_iter().map(|m| m.into_owned()).collect(),
+        })
+        .collect()
+}
+
+/// Údaje Domova pre tento okamih: hodiny, meniny (A16), zdroje, aplikácie a posledné počasie z vlákna `pocasie`
+/// (pokračovanie doplní A14).
 fn udaje(pocasie: Option<Pocasie>) -> UdajeDomova {
     let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
     let usb = !oddiely_usb().is_empty();
+    let kalendar = KALENDAR_MIEN.get().copied().unwrap_or(KalendarMien::CeskePrednostne);
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
         cas,
         datum,
-        meniny: Vec::new(),
+        meniny: meniny_domova(&TabulkyMien::VSTAVANE, datum, kalendar),
         // C 4. 12.: tretí stav `PocasieDomova::Caka(obec)` (miesto zadané, údaje ešte nie) zapojí A
         pocasie: pocasie.map_or(orchidea_tv::PocasieDomova::Bez, orchidea_tv::PocasieDomova::Udaje),
         pokracovanie: Vec::new(),
@@ -611,20 +631,36 @@ fn prehraj_s3(
     (koniec_vstupu, odlozene, dalsia)
 }
 
-/// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
-/// Vlastník 3. 12. 2026 na 05 RPi 400: Domov bol po česky („Domáca síť“), hoci karta má `jazyk sk`.
-fn jazyk_karty() -> orchidea_tv::texty::Jazyk {
-    let kod = crate::s3::disk_karty()
+/// Nastavenie zariadenia z karty (SKLENIK.TXT); karta nedostupná = predvolené nastavenie.
+fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
+    crate::s3::disk_karty()
         .and_then(|d| std::fs::File::open(format!("/dev/{d}")).ok())
         .and_then(|mut f| sklenik_karta::citaj_nastavenie(&mut f).ok())
-        .and_then(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0.jazyk);
-    jazyk_z_kodu(kod.as_deref())
+        .map(|t| sklenik_karta::NastavenieZariadenia::z_textu(&t).0)
+        .unwrap_or_default()
 }
 
+/// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
+/// Vlastník 3. 12. 2026 na 05 RPi 400: Domov bol po česky („Domáca síť“), hoci karta má `jazyk sk`.
 fn jazyk_z_kodu(kod: Option<&str>) -> orchidea_tv::texty::Jazyk {
     use orchidea_tv::texty::Jazyk;
     let kod = kod.map(str::trim).unwrap_or("");
     Jazyk::VSETKY.into_iter().find(|j| kod.eq_ignore_ascii_case(j.kod())).unwrap_or_default()
+}
+
+/// A16 (R9): kalendár mien z nastavenia karty (`kalendar_mien=` cz, sk, en, ziadny); bez voľby (alebo neznámy
+/// kód – vráti sa aj popis do záznamu) predvolený podľa jazyka: cs → české, sk → slovenské, en → anglické podoby.
+fn kalendar_z_nastavenia(
+    kod: Option<&str>,
+    jazyk: orchidea_tv::texty::Jazyk,
+) -> (KalendarMien, Option<String>) {
+    // jazyk balíka `tv` (katalóg textov vlákna C) má rovnaké kódy ako jazyk lokalizácie
+    let j = orchidea_lokalizacia::Jazyk::z_kodu(jazyk.kod()).unwrap_or_default();
+    let volba = kod.and_then(KalendarMien::z_kodu);
+    let neznamy = kod
+        .filter(|_| volba.is_none())
+        .map(|k| format!("neznámy kalendár mien „{k}“ – predvolený podľa jazyka"));
+    (KalendarMien::zvoleny(volba, j), neznamy)
 }
 
 /// A8 (4. 12. 2026): obraz Domova späť – najprv čerstvé údaje (hodiny, zdroje, počasie) a celé prekreslenie (Domov,
@@ -669,7 +705,17 @@ fn prebud(
 
 fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
-    let v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk: jazyk_karty() };
+    let nastavenie = nastavenie_karty();
+    let jazyk = jazyk_z_kodu(nastavenie.jazyk.as_deref());
+    let v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk };
+    // A16 (R9): kalendár mien raz za beh procesu (zmena nastavenia = nový štart Domova)
+    let (kalendar, neznamy) = kalendar_z_nastavenia(nastavenie.kalendar_mien.as_deref(), jazyk);
+    let _ = KALENDAR_MIEN.set(kalendar);
+    println!(
+        "TV meniny: kalendár {}{}",
+        kalendar.kod(),
+        neznamy.map(|n| format!(" ({n})")).unwrap_or_default()
+    );
     let (mut o, st) = Obrazovka::otvor()?;
     // A14 (4. 12. 2026): počasie – voľba z karty (`DOMOV/`); služby sa vlákno `pocasie` pýta len pre zadané miesto
     let karta_domova = pd::karta();
@@ -1359,6 +1405,50 @@ mod skusky {
     }
 
     #[test]
+    fn kalendar_mien_z_nastavenia_a16() {
+        use orchidea_tv::texty::Jazyk;
+        // predvolený podľa jazyka; voľbu používateľa jazyk neprepíše (R9, vlastník 28. 11. 2026)
+        assert_eq!(kalendar_z_nastavenia(None, Jazyk::Cs), (KalendarMien::CeskePrednostne, None));
+        assert_eq!(kalendar_z_nastavenia(None, Jazyk::Sk), (KalendarMien::SlovenskePrednostne, None));
+        assert_eq!(kalendar_z_nastavenia(None, Jazyk::En), (KalendarMien::Anglicke, None));
+        assert_eq!(kalendar_z_nastavenia(Some("cz"), Jazyk::Sk).0, KalendarMien::CeskePrednostne);
+        assert_eq!(kalendar_z_nastavenia(Some("žiadny"), Jazyk::En).0, KalendarMien::Ziadny);
+        let (k, n) = kalendar_z_nastavenia(Some("nemecky"), Jazyk::Sk);
+        assert_eq!(k, KalendarMien::SlovenskePrednostne);
+        assert!(n.is_some_and(|n| n.contains("nemecky")));
+    }
+
+    #[test]
+    fn meniny_domova_podla_kalendara_a16() {
+        use orchidea_tv::texty::Jazyk;
+        // skúšobné tabuľky (nie skutočný kalendár)
+        let t =
+            TabulkyMien {
+                cz: "11-30\tOndřej\n", sk: "# SK\n11-30\tOndrej|Andrej\n", en: "Ondřej\tAndrew\n"
+            };
+        let d = Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 };
+        let m = |k: &str, v: &[&str]| Meniny {
+            krajina: k.into(),
+            mena: v.iter().map(|s| s.to_string()).collect(),
+        };
+        assert_eq!(
+            meniny_domova(&t, d, KalendarMien::CeskePrednostne),
+            vec![m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])]
+        );
+        assert_eq!(
+            meniny_domova(&t, d, KalendarMien::SlovenskePrednostne),
+            vec![m("SK", &["Ondrej", "Andrej"]), m("CZ", &["Ondřej"])]
+        );
+        assert_eq!(meniny_domova(&t, d, KalendarMien::Anglicke), vec![m("", &["Andrew (Ondřej)"])]);
+        assert!(meniny_domova(&t, d, KalendarMien::Ziadny).is_empty());
+        // riadok Domova (vlákno C) z týchto údajov
+        let r = orchidea_tv::texty::meniny(Jazyk::Cs, &meniny_domova(&t, d, KalendarMien::CeskePrednostne));
+        assert_eq!(r.as_deref(), Some("Svátek: Ondřej · SK Ondrej, Andrej"));
+        let d2 = Datum { mesiac: 12, den: 1, ..d };
+        assert!(meniny_domova(&t, d2, KalendarMien::CeskePrednostne).is_empty());
+    }
+
+    #[test]
     fn tlacidla_pre_domov() {
         assert_eq!(tlacidlo_z_riadku("CEC 1"), Some(Tlacidlo::Hore));
         assert_eq!(tlacidlo_z_riadku("KLAVES 28"), Some(Tlacidlo::Ok));
@@ -1381,17 +1471,17 @@ mod skusky {
         );
         let data = "# hlavička\nCZ\tZlínský kraj\tZlín\t49.2\t17.7\nSK\tŽilinský kraj\tŽilina\t49.2\t18.7\n\
                     CZ\tJihomoravský kraj\tBrno\t49.2\t16.6\nCZ\tJihomoravský kraj\tAdamov\t49.3\t16.7\n";
-        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Cestina);
+        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Cs);
         let mena: Vec<&str> = k.iter().map(|k| k.kraj.as_str()).collect();
         assert_eq!(mena, vec!["Jihomoravský kraj", "Zlínský kraj", "Žilinský kraj"]);
         assert_eq!(k[0].obce, vec!["Adamov", "Brno"]);
-        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Slovencina);
+        let k = kraje_obce_z(data, orchidea_tv::texty::Jazyk::Sk);
         assert_eq!(k[0].kraj, "Žilinský kraj", "po slovensky najprv slovenské kraje");
     }
 
     #[test]
     fn zoznam_obci_v_programe() {
-        let k = kraje_obce(orchidea_tv::texty::Jazyk::Cestina);
+        let k = kraje_obce(orchidea_tv::texty::Jazyk::Cs);
         assert_eq!(k.len(), 22, "8 krajov SK a 14 krajov CZ (s Prahou)");
         let obci: usize = k.iter().map(|k| k.obce.len()).sum();
         assert!((8_000..10_000).contains(&obci), "{obci} obcí");

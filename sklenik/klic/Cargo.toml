@@ -32,6 +32,8 @@ sklenik-v4l2.workspace = true
 # A8: domovská obrazovka TV (vlákno C) – kreslí ju KLÍČ v samostatnom procese `klic --tv`
 orchidea-tv.workspace = true
 orchidea-vzhlad.workspace = true
+# A16 (R9, 4. 12. 2026): lokalizácia – kalendár mien (meniny na Domove podľa voľby `kalendar_mien=` a jazyka)
+orchidea-lokalizacia.workspace = true
 # S3-6 (vlákno F): klient servera S3 – úložisko tokenov na karte (`s3.rs`, R429)
 lyra-s3.workspace = true
 # S3-2 (vlákno D): prehrávanie zo siete – film zo servera S3 v `klic --prehraj --s3` (`prehravac_s3.rs`)
