@@ -188,7 +188,7 @@ struct StavKanala {
     v_bloku: bool,
 }
 
-/// Kanál väzby (CCE) z bloku: hlavička, okná, spektrum (pri väzbe po TNS a nezávislej už s vlastným TNS) a zisky.
+/// Kanál väzby (CCE) z bloku: hlavička, okná, spektrum (už s vlastným TNS) a zisky.
 #[derive(Debug)]
 struct Vazba {
     hlavicka: HlavickaVazby,
@@ -584,8 +584,8 @@ impl DekoderAac {
         Ok(())
     }
 
-    /// `coupling_channel_element`: hlavička, vložený kanál (spektrum po PNS; pri väzbe po TNS a nezávislej
-    /// s vlastným TNS) a zisky. Pripočíta sa po dekódovaní všetkých prvkov bloku.
+    /// `coupling_channel_element`: hlavička, vložený kanál (spektrum po PNS a vlastnom TNS) a zisky. Pripočíta sa
+    /// po dekódovaní všetkých prvkov bloku.
     fn cce(&mut self, b: &mut Bity) -> Vysledok<()> {
         let idx = self.konf.index_frekvencie;
         let hlavicka = syntax::citaj_hlavicku_vazby(b)?;
@@ -607,9 +607,9 @@ impl DekoderAac {
         Self::spektrum(k, idx, &mut self.pasma_l, &mut spektrum)?;
         dopln_sum(&mut spektrum, &rozlozenie(&k.ics, idx)?, &self.pasma_l, &mut self.stav_vazieb[i].sum)
             .map_err(chyba_spektra)?;
-        if hlavicka.po_tns || hlavicka.nezavisla {
-            Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
-        }
+        // vlastné TNS kanála väzby vždy (aj pri väzbe pred TNS cieľa) – zmerané na tokoch ISO al07 (4. 12.):
+        // bez neho K 7–8, s ním al07_16 K 24
+        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
         self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });
         Ok(())
     }

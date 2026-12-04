@@ -454,10 +454,12 @@ pub fn citaj_hlavicku_vazby(b: &mut Bity) -> Vysledok<HlavickaVazby> {
 
 /// Zisky kanála väzby za vloženým kanálom `k` (tab. 1-33): `zisky[c][g · KROK + sfb]` lineárne. Zoznam 0 sa
 /// neprenáša (zisk 1). Pri nezávislej väzbe alebo `common_gain_element_present` je zisk jeden pre celý zoznam,
-/// inak rozdiely po pásmach s knihou ≠ 0 (DPCM od 0). Pri `gain_element_sign` nesie najnižší bit znamienko;
-/// zisk = znamienko · `cc_scale`^hodnota (kap. 16, `tabulky::EXPONENT_MIERKY_CCE`).
+/// inak rozdiely po pásmach s knihou ≠ 0 (DPCM od 0). Pri `gain_element_sign` nesie najnižší bit súčtu
+/// znamienko; zisk = znamienko · `cc_scale`^(−hodnota) (`tabulky::EXPONENT_MIERKY_CCE`). **Záporný exponent je
+/// zmeraný** na konformančných tokoch ISO al07 (4. 12.: RMS 5 LSB proti 319 LSB s kladným, ako ho uvádzajú naše
+/// poznámky k N2203 kap. 16); znamienko zo súčtu, nie z rozdielu (5 proti 23 LSB).
 pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok<Vec<[f32; SKUPIN * KROK]>> {
-    let exponent = tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3];
+    let exponent = -tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3];
     let zisk = |a: i32| -> f32 {
         let (znamienko, hodnota) = if h.znamienko { (1 - 2 * (a & 1), a >> 1) } else { (1, a) };
         znamienko as f32 * (exponent * f64::from(hodnota)).exp2() as f32
@@ -523,8 +525,8 @@ mod skusky {
         let mut z = Z::default();
         z.pis(3, 4).pis(0, 1).pis(1, 3).pis(1, 1).pis(0, 4).pis(0b11, 2).pis(0, 1).pis(2, 4);
         z.pis(1, 1).pis(1, 1).pis(3, 2);
-        // zoznam 1: spoločný zisk, rozdiel +2 (1100) → hodnota 1, znamienko + → 2
-        // zoznam 2: po pásmach, pásmo 0 rozdiel −1 (100) → hodnota −1, znamienko − → −0,5; pásmo 1 kniha 0
+        // zoznam 1: spoločný zisk, rozdiel +2 (1100) → hodnota 1, znamienko + → 2^−1 = 0,5
+        // zoznam 2: po pásmach, pásmo 0 rozdiel −1 (100) → hodnota −1, znamienko − → −2; pásmo 1 kniha 0
         z.pis(1, 1).pis(0b1100, 4).pis(0, 1).pis(0b100, 3);
         let mut b = Bity::nove(&z.v);
         let h = citaj_hlavicku_vazby(&mut b).unwrap();
@@ -552,8 +554,8 @@ mod skusky {
         let zisky = citaj_zisky_vazby(&mut b, &h, &k).unwrap();
         assert_eq!(zisky.len(), 3);
         assert!(zisky[0].iter().all(|&x| x == 1.0));
-        assert!(zisky[1].iter().all(|&x| x == 2.0));
-        assert_eq!((zisky[2][0], zisky[2][1]), (-0.5, 0.0));
+        assert!(zisky[1].iter().all(|&x| x == 0.5));
+        assert_eq!((zisky[2][0], zisky[2][1]), (-2.0, 0.0));
         // CPE s cc_l = 1, cc_r = 0 → jeden zoznam len pre ľavý kanál; s 0, 0 → spoločný pre oba
         let mut z = Z::default();
         z.pis(0, 4).pis(1, 1).pis(1, 3).pis(1, 1).pis(1, 4).pis(0b10, 2).pis(1, 1).pis(5, 4).pis(0b00, 2);
