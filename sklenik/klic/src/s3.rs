@@ -65,6 +65,10 @@
 //!   (Filmy · Seriály · Hľadať); strany cez `GET /items` (`PrikazS3::Polozky`), odpoveď späť s tým istým filtrom;
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
+//! - **R444 prepojenie služby kódom** (C `ObrazovkaPrepojenia`, de76f9d): v nastaveniach OK na službe otvorí
+//!   prepojenie; vlákno vypýta kód (`POST /me/integrations/{skupina}/account`) a pýta sa na stav podľa `interval`
+//!   (ako párovanie, prerušené každým príkazom). Kód ani meno účtu do záznamu nejdú, len stav. Po zatvorení sa
+//!   nastavenia načítajú znova.
 //! - **R443 HLS pri zmene stopy** (otázka D #27 7411517527): bežiaci prehrávač vymení cez `S3_ADRESA` len priamy
 //!   prúd. Keď je starý alebo nový plán HLS, vlákno po `S3_ZMENA` / `S3_NOVA_ADRESA` pošle **novú úlohu** od polohy
 //!   (`SpravaS3::Film`, `pokracovat_ms` = poloha) – proces TV starý prehrávač zastaví a spustí nový (ako ďalší diel).
@@ -987,6 +991,8 @@ pub enum PrikazS3 {
     Jazyk { zvuk: bool, jazyk: Option<String> },
     /// R441: odhlásiť televízor zo servera – adresa ostáva, tokeny preč → párovanie
     Odhlas,
+    /// R444: prepojenie účtu služby (skupiny) kódom – kód a otázky na stav → `SpravaS3::Prepojenie`
+    Prepoj(String),
     /// R437: plán prehrávania položky → `SpravaS3::Film`
     Plan { polozka: String, od_zaciatku: bool },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
@@ -1140,6 +1146,8 @@ pub enum SpravaS3 {
     Kniznica(orchidea_tv::s3::UdalostKniznice),
     /// R441: údaje pre `NastaveniaS3`
     Nastavenia(Box<orchidea_tv::s3::UdajeNastaveni>),
+    /// R444: pre `ObrazovkaPrepojenia` (kód, stav, chyba)
+    Prepojenie(orchidea_tv::s3::UdalostPrepojenia),
     /// obrázok položky `id` – relácia ho dá obrazovke, ktorá ho chcela
     Obrazok(String, orchidea_tv::s3::Plagat),
     /// adresa servera neplatná alebo server neodpovedá – pre `ObrazovkaAdresy` (`UdalostAdresy::Neplatna`)
@@ -1241,6 +1249,8 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             };
             if let PrikazS3::Parovanie { meno } = &p {
                 v.parovanie(meno, &rx, &mut odlozeny);
+            } else if let PrikazS3::Prepoj(skupina) = &p {
+                v.prepojenie(skupina, &rx, &mut odlozeny);
             } else {
                 v.prikaz(p);
             }
@@ -1409,6 +1419,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Err(_) => self.chyba("obrázok", "server alebo formát"),
                 }
             }
+            // R444: obsluhuje slučka vlákna (`prepojenie`) – sem sa nedostane
+            PrikazS3::Prepoj(_) => {}
             PrikazS3::Polozky(f) => {
                 let Some(k) = self.klient() else { return self.chyba("knižnica", "bez servera") };
                 let u = match k.polozky(&f) {
@@ -1746,6 +1758,55 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 }
 
+impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
+    /// R444: prepojenie účtu služby – kód na obrazovku, potom otázky podľa `interval`; iný príkaz ich ukončí.
+    /// Do záznamu len stav (kód ani meno účtu nie).
+    fn prepojenie(
+        &mut self,
+        skupina: &str,
+        rx: &std::sync::mpsc::Receiver<PrikazS3>,
+        odlozeny: &mut Option<PrikazS3>,
+    ) {
+        use orchidea_tv::s3::UdalostPrepojenia as U;
+        let posli = |s: &Self, u: U| (s.posli)(SpravaS3::Prepojenie(u));
+        if self.klient().is_none() {
+            return posli(self, U::Chyba);
+        }
+        let Some(k) = self.klient.as_mut() else { return };
+        let kod = match k.sluzba_prepoj_zacni(skupina) {
+            Ok(kod) => kod,
+            Err(e) => {
+                let d = druh_chyby(&e);
+                (self.posli)(SpravaS3::Zaznam(format!("S3: prepojenie služby – kód – chyba ({d})")));
+                return posli(self, U::Chyba);
+            }
+        };
+        posli(self, U::Kod(kod.clone(), teraz_ms()));
+        let mut spi = |d: Duration| match rx.recv_timeout(d) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => true,
+            Ok(iny) => {
+                *odlozeny = Some(iny);
+                false
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        };
+        let Some(k) = self.klient.as_mut() else { return };
+        match k.sluzba_prepoj_cakaj(skupina, &kod, &mut spi) {
+            // prerušené iným príkazom (zavretá obrazovka)
+            Ok(p) if p.stav == lyra_s3::StavPrepojenia::Caka => {}
+            Ok(p) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: prepojenie služby – stav {:?}", p.stav)));
+                posli(self, U::Stav(p));
+            }
+            Err(e) => {
+                let d = druh_chyby(&e);
+                (self.posli)(SpravaS3::Zaznam(format!("S3: prepojenie služby – chyba ({d})")));
+                posli(self, U::Chyba);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // R434: relácia S3 v procese `klic --tv`
 // ---------------------------------------------------------------------------------------------------------------
@@ -1787,6 +1848,8 @@ enum ObrazovkaS3 {
     Detail(Box<orchidea_tv::s3::DetailS3>),
     /// R441: nastavenia (C)
     Nastavenia(Box<orchidea_tv::s3::NastaveniaS3>),
+    /// R444: prepojenie služby kódom (C) a skupina služby pre nový kód
+    Prepojenie(Box<orchidea_tv::s3::ObrazovkaPrepojenia>, String),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -1820,6 +1883,8 @@ pub struct RelaciaS3 {
     domov_zastaraly: bool,
     stupnica: orchidea_vzhlad::miery::StupnicaTv,
     mierka: f32,
+    /// R444: skupina → meno služby z posledných údajov nastavení (pre obrazovku prepojenia)
+    mena_sluzieb: Vec<(String, String)>,
 }
 
 /// Výsledok kroku relácie.
@@ -1847,6 +1912,7 @@ impl RelaciaS3 {
                 novy_detail: false,
                 hladanie: None,
                 domov_zastaraly: false,
+                mena_sluzieb: Vec::new(),
                 stupnica,
                 mierka,
             },
@@ -1864,6 +1930,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Kniznica(k) => Some(k.kresli(v, self.mierka)),
             ObrazovkaS3::Detail(d) => Some(d.kresli(v, self.mierka)),
             ObrazovkaS3::Nastavenia(n) => Some(n.kresli(v, self.mierka)),
+            ObrazovkaS3::Prepojenie(o, _) => Some(o.kresli(v, self.mierka)),
         }
     }
 
@@ -1914,7 +1981,11 @@ impl RelaciaS3 {
         match a {
             A::Nic => {}
             A::Prekresli(_) => v.krok = KrokS3::Kresli,
-            A::NovyKod => v.prikazy.push(PrikazS3::Parovanie { meno: MENO_ZARIADENIA.into() }),
+            A::NovyKod => match &self.obrazovka {
+                // R444: nový kód prepojenia služby
+                ObrazovkaS3::Prepojenie(_, skupina) => v.prikazy.push(PrikazS3::Prepoj(skupina.clone())),
+                _ => v.prikazy.push(PrikazS3::Parovanie { meno: MENO_ZARIADENIA.into() }),
+            },
             // vlákno po schválení samo pošle stav (spárované) → profil a domov
             A::Prihlaseny => v.zaznam.push("S3: párovanie schválené".into()),
             A::Zavriet => match self.spat.pop() {
@@ -1922,6 +1993,10 @@ impl RelaciaS3 {
                 Some(predosla)
                     if !matches!(self.obrazovka, ObrazovkaS3::Adresa(_) | ObrazovkaS3::Parovanie(_)) =>
                 {
+                    // R444: z prepojenia späť do nastavení – načítať znova (stav služby; ukončí aj otázky vlákna)
+                    if matches!(self.obrazovka, ObrazovkaS3::Prepojenie(..)) {
+                        v.prikazy.push(PrikazS3::Nastavenia);
+                    }
                     self.obrazovka = predosla;
                     self.hladanie = None;
                     v.krok = KrokS3::Kresli;
@@ -1965,7 +2040,18 @@ impl RelaciaS3 {
             P::VelkostTitulkov(t) => {
                 v.zaznam.push(format!("S3: nastavenia – veľkosť titulkov {t:?} (v prehrávači – ďalší krok)"))
             }
-            P::Prepoj(_) => v.zaznam.push("S3: nastavenia – prepojenie služby kódom – ďalší krok".into()),
+            // R444: obrazovka prepojenia nad nastaveniami; meno služby z údajov nastavení (inak skupina)
+            P::Prepoj(skupina) => {
+                let meno = self
+                    .mena_sluzieb
+                    .iter()
+                    .find(|(id, _)| *id == skupina)
+                    .map_or_else(|| skupina.clone(), |(_, n)| n.clone());
+                let (o, a) = orchidea_tv::s3::ObrazovkaPrepojenia::nova(self.stupnica, meno);
+                v.zaznam.push("S3: prepojenie služby".into());
+                self.otvor(ObrazovkaS3::Prepojenie(Box::new(o), skupina), v);
+                self.akcia(a, v);
+            }
             // nová adresa = nový server: zadanie, po overení párovanie (zásobník sa vyprázdni)
             P::Adresa => {
                 self.spat.clear();
@@ -2062,6 +2148,7 @@ impl RelaciaS3 {
                 return v;
             }
             ObrazovkaS3::Detail(detail) => detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Kluc(k)),
+            ObrazovkaS3::Prepojenie(o, _) => o.udalost(orchidea_tv::s3::UdalostPrepojenia::Kluc(k)),
         };
         self.akcia(a, &mut v);
         self.ziadosti(&mut v, pauza);
@@ -2085,10 +2172,13 @@ impl RelaciaS3 {
     /// Minúta (odpočet platnosti kódu párovania).
     pub fn minuta(&mut self, teraz_ms: u64) -> VysledokS3 {
         let mut v = VysledokS3::nic();
-        if let ObrazovkaS3::Parovanie(o) = &mut self.obrazovka {
-            let a = o.udalost(orchidea_tv::s3::UdalostParovania::Cas(teraz_ms));
-            self.akcia(a, &mut v);
-        }
+        let a = match &mut self.obrazovka {
+            ObrazovkaS3::Parovanie(o) => o.udalost(orchidea_tv::s3::UdalostParovania::Cas(teraz_ms)),
+            // R444: odpočet platnosti kódu prepojenia
+            ObrazovkaS3::Prepojenie(o, _) => o.udalost(orchidea_tv::s3::UdalostPrepojenia::Cas(teraz_ms)),
+            _ => return v,
+        };
+        self.akcia(a, &mut v);
         v
     }
 
@@ -2199,18 +2289,27 @@ impl RelaciaS3 {
                     self.ziadosti(&mut v, false);
                 }
             }
-            SpravaS3::Nastavenia(u) => match &mut self.obrazovka {
-                ObrazovkaS3::Nastavenia(n) => {
-                    if n.udalost(orchidea_tv::s3::UdalostNastaveni::Udaje(u)).prekresli.is_some() {
-                        v.krok = KrokS3::Kresli;
+            SpravaS3::Prepojenie(u) => {
+                if let ObrazovkaS3::Prepojenie(o, _) = &mut self.obrazovka {
+                    let a = o.udalost(u);
+                    self.akcia(a, &mut v);
+                }
+            }
+            SpravaS3::Nastavenia(u) => {
+                self.mena_sluzieb = u.sluzby.iter().map(|x| (x.id.clone(), x.nazov.clone())).collect();
+                match &mut self.obrazovka {
+                    ObrazovkaS3::Nastavenia(n) => {
+                        if n.udalost(orchidea_tv::s3::UdalostNastaveni::Udaje(u)).prekresli.is_some() {
+                            v.krok = KrokS3::Kresli;
+                        }
                     }
+                    ObrazovkaS3::Kniznica(_) => {
+                        let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
+                        self.otvor(ObrazovkaS3::Nastavenia(Box::new(n)), &mut v);
+                    }
+                    _ => {}
                 }
-                ObrazovkaS3::Kniznica(_) => {
-                    let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
-                    self.otvor(ObrazovkaS3::Nastavenia(Box::new(n)), &mut v);
-                }
-                _ => {}
-            },
+            }
             SpravaS3::Obrazok(id, p) => {
                 let a = match &mut self.obrazovka {
                     ObrazovkaS3::Domov(dm) => dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)),
@@ -3125,6 +3224,14 @@ mod skusky {
                     "application/json",
                     br#"{"audio_language":"en","subtitle_language":null}"#.to_vec(),
                 ),
+                "/api/v1/me/integrations/sl1/account" => (
+                    "application/json",
+                    br#"{"user_code":"AB12","verification_url":"https://s3.test/link","expires_in":600,"interval":1}"#
+                        .to_vec(),
+                ),
+                "/api/v1/me/integrations/sl1/account/poll" => {
+                    ("application/json", br#"{"state":"connected","account":"vlastnik"}"#.to_vec())
+                }
                 "/api/v1/me/integrations" => (
                     "application/json",
                     br#"[{"id":"sl1","title":"Sledovanie","account_link":true}]"#.to_vec(),
@@ -3751,7 +3858,7 @@ mod skusky {
     #[test]
     fn relacia_nastavenia() {
         use orchidea_tv::Kluc;
-        use orchidea_tv::s3::{PrikazNastaveni, Zalozka};
+        use orchidea_tv::s3::{PrikazNastaveni, UdajeNastaveni, Zalozka};
         let st = stupnica();
         let (mut r, _) = RelaciaS3::nova(st, 1.0);
         r.otvor(
@@ -3776,6 +3883,33 @@ mod skusky {
                 PrikazS3::Odhlas
             ]
         );
+        // R444: služba z údajov → prepojenie kódom nad nastaveniami; nový kód pre tú istú skupinu; Späť → nastavenia
+        let udaje = UdajeNastaveni {
+            sluzby: vec![orchidea_tv::s3::SluzbaNastaveni {
+                id: "sl1".into(),
+                nazov: "Sledovanie".into(),
+                prepojenie_kodom: true,
+                prepojena: None,
+            }],
+            ..UdajeNastaveni::default()
+        };
+        r.sprava(SpravaS3::Nastavenia(Box::new(udaje)));
+        let mut v = VysledokS3::nic();
+        r.prikaz_nastaveni(PrikazNastaveni::Prepoj("sl1".into()), &mut v);
+        assert_eq!(v.prikazy, vec![PrikazS3::Prepoj("sl1".into())]);
+        assert!(matches!(&r.obrazovka, ObrazovkaS3::Prepojenie(_, s) if s == "sl1"));
+        let kod = lyra_s3::KodPrepojenia {
+            kod: "AB12".into(),
+            adresa_overenia: "https://s3.test/link".into(),
+            plati_s: Some(60),
+            interval_s: 1,
+        };
+        let v = r.sprava(SpravaS3::Prepojenie(orchidea_tv::s3::UdalostPrepojenia::Kod(kod, 0)));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        // platnosť prešla → nový kód pre tú istú skupinu
+        assert_eq!(r.minuta(61_000).prikazy, vec![PrikazS3::Prepoj("sl1".into())]);
+        let v = r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)) && v.prikazy == vec![PrikazS3::Nastavenia]);
         // Zavrieť → knižnica; Adresa → zadanie adresy bez zásobníka
         let mut v = VysledokS3::nic();
         r.prikaz_nastaveni(PrikazNastaveni::Zavriet, &mut v);
@@ -3852,6 +3986,21 @@ mod skusky {
         }
         tx.send(PrikazS3::Jazyk { zvuk: true, jazyk: Some("sk".into()) }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("jazyk zvuku uložený")));
+        // R444: prepojenie služby – kód, potom stav po intervale; kód ani účet nie v zázname
+        tx.send(PrikazS3::Prepoj("sl1".into())).unwrap();
+        match dalsia() {
+            SpravaS3::Prepojenie(orchidea_tv::s3::UdalostPrepojenia::Kod(k, _)) => assert_eq!(k.kod, "AB12"),
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaS3::Zaznam(z) => assert!(z.contains("stav Prepojene") && !z.contains("vlastnik"), "{z}"),
+            x => panic!("{x:?}"),
+        }
+        assert!(matches!(
+            dalsia(),
+            SpravaS3::Prepojenie(orchidea_tv::s3::UdalostPrepojenia::Stav(p))
+                if p.stav == lyra_s3::StavPrepojenia::Prepojene && p.ucet.as_deref() == Some("vlastnik")
+        ));
         tx.send(PrikazS3::Odhlas).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("odhlásené")));
         assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
