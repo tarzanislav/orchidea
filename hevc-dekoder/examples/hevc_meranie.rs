@@ -1,7 +1,7 @@
 //! Meranie vlastného dekodéra HEVC pre iný program (rozhranie R4 v `ORCHIDEA/rozhrania.md`): jeden súbor .hevc
 //! (Annex B) → na štandardný výstup riadky v pevnom tvare, ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--variant V] [--varianty V,V… [--opakovani K]]
+//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--variant V] [--varianty V,V… [--opakovani K]]
 //! <súbor.hevc>`
 //! - `--vlakna N` – počet vlákien dekódovania (predvolene počet jadier, najviac 8),
 //! - `--rychlost` – bez MD5 obrazov a bez overovania SEI (čisté dekódovanie ako pri prehrávaní),
@@ -11,6 +11,8 @@
 //!   K-krát (`--opakovani`, predvolene 3) za sebou každý variant v režime `rychlost`, pred každým behom chlad pod
 //!   60 °C (najviac 120 s čakania); riadky `VARIANT` a na konci `VARIANT_SPOLU` (medián) – iné riadky nie sú;
 //!   varianty od `pokus::POCET` vyššie sa preskočia,
+//! - `--citace` – hardvérové počítadlá procesora za celé dekódovanie, všetky vlákna (riadky `CITAC`; takty,
+//!   inštrukcie, L1D, L2, zbernica – modul `citace`),
 //! - `--variant V` – bežné meranie (aj `--etapy`, `--profil`) s pokusným variantom V (výstup bez zmeny; V od
 //!   `pokus::POCET` vyššie = variant 0).
 //!
@@ -25,6 +27,8 @@
 //! PROFIL_SPOLU vzoriek=<n> stratene=<n> frekvencia=<Hz>                 (len s --profil)
 //! PROFIL vzoriek=<n> podiel=<x.y> symbol=<meno>                        (najviac 40 riadkov, od najväčšieho)
 //! PROFIL_NEDOSTUPNY dovod=<text>                                       (profil sa nedal spustiť)
+//! CITAC udalost=<meno> pocet=<n> na_obraz=<x> beh=<x.y>                (len s --citace; beh = % času merania)
+//! CITAC_NEDOSTUPNY udalost=<meno> dovod=<text>                         (len s --citace)
 //! VARIANT v=<v> opakovanie=<k> obrazov=<n> obr_s=<x.y> teplota_start=<x.y|?> chyby=<n>   (len s --varianty)
 //! VARIANT_SPOLU v=<v> median_obr_s=<x.y> min_obr_s=<x.y> max_obr_s=<x.y> behov=<k>       (len s --varianty)
 //! ```
@@ -49,12 +53,14 @@ use orchidea_hevc::odtlacok::{Md5, hex};
 use orchidea_hevc_dekoder::{Dekoder, Vystup};
 use std::time::Instant;
 
+#[path = "spolocne/citace.rs"]
+mod citace;
 #[path = "spolocne/profil.rs"]
 mod profil;
 
 fn pouzitie() -> ! {
     eprintln!(
-        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--variant V] [--varianty V,V… [--opakovani K]] \
+        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--variant V] [--varianty V,V… [--opakovani K]] \
          <súbor.hevc>"
     );
     std::process::exit(2);
@@ -117,6 +123,7 @@ fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: 
 
 fn main() {
     let (mut vlakna, mut rychlost, mut etapy, mut profiluj, mut subor) = (None, false, false, false, None);
+    let mut citace = false;
     let (mut varianty, mut opakovani): (Option<Vec<u8>>, usize) = (None, 3);
     let mut variant = 0u8;
     let mut argumenty = std::env::args().skip(1);
@@ -129,6 +136,7 @@ fn main() {
             "--rychlost" => rychlost = true,
             "--etapy" => etapy = true,
             "--profil" => profiluj = true,
+            "--citace" => citace = true,
             "--varianty" => {
                 let v: Option<Vec<u8>> = argumenty
                     .next()
@@ -169,6 +177,8 @@ fn main() {
     } else {
         0
     });
+    // počítadlá pred vytvorením vlákien dekodéra (dedia sa na vlákna vytvorené potom)
+    let citace = citace.then(citace::Citace::spusti);
     let d = if rychlost { Dekoder::na_prehravanie() } else { Dekoder::novy() };
     let mut d = d.s_vlaknami(n_vlakien);
     println!(
@@ -240,6 +250,20 @@ fn main() {
         }
         Some(Err(dovod)) => println!("PROFIL_NEDOSTUPNY dovod={dovod}"),
         None => {}
+    }
+    if let Some(c) = citace {
+        // vlákna dekodéra skončia – až potom sú ich počty v udalostiach
+        drop(d);
+        for h in c.zastav() {
+            match h.vysledok {
+                Ok((n, beh)) => println!(
+                    "CITAC udalost={} pocet={n} na_obraz={:.0} beh={beh:.1}",
+                    h.meno,
+                    n as f64 / poradie.max(1) as f64
+                ),
+                Err(dovod) => println!("CITAC_NEDOSTUPNY udalost={} dovod={dovod}", h.meno),
+            }
+        }
     }
     if etapy {
         use orchidea_hevc_dekoder::etapy::{VSETKY, vezmi};
