@@ -3105,10 +3105,20 @@ pub fn spusti() {
                 }
             } else if let Some(c) = cec.as_mut() {
                 c.rezim = cec_rezim;
+                // R181 (4. 12.): televízor na druhom výstupe HDMI (RPi 4, 400, 5) – prepnúť adaptér
+                if hore >= cec_dalsi_pokus_s {
+                    cec_dalsi_pokus_s = hore + 30.0;
+                    if let Some(riadok) = c.prepni_na_pripojeny() {
+                        hlas(&riadok);
+                    }
+                }
             } else if pid1 && !skuska && hore >= cec_dalsi_pokus_s && (nastavenie.is_some() || hore >= 60.0) {
                 match cec::Cec::otvor(cec_rezim) {
                     Ok(c) => {
-                        hlas("CEC: adaptér /dev/cec0 otvorený – krabička ovláda televízor cez HDMI (R181)");
+                        hlas(&format!(
+                            "CEC: adaptér {} otvorený – krabička ovláda televízor cez HDMI (R181)",
+                            c.cesta()
+                        ));
                         cec_stav = "otvorené".into();
                         cec = Some(c);
                         cec_obraz = None;

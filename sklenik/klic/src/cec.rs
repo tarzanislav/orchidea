@@ -1,5 +1,6 @@
-//! Vlastný ovládač CEC (R181) – televízor a krabička sa dohovoria cez HDMI (rozhranie jadra `/dev/cec0`,
-//! náš kód bez knižníc).
+//! Vlastný ovládač CEC (R181) – televízor a krabička sa dohovoria cez HDMI (rozhranie jadra `/dev/cecN`,
+//! náš kód bez knižníc). RPi 4, 400 a 5 majú dva výstupy HDMI (cec0, cec1) – KLÍČ použije ten, na ktorom je
+//! televízor (platná fyzická adresa z EDID), a prepne sa, keď sa televízor pripojí na druhý.
 //!
 //! - **Krabička zobudí obraz → televízor sa zapne a prepne na jej vstup** (Image View On + Active Source).
 //! - **Krabička vypne obraz (nečinnosť) → televízor ide spať** (Standby) – len ak práve ukazuje krabičku;
@@ -213,9 +214,34 @@ const PHYS_ADDR_INVALID: u16 = 0xffff;
 const RX_STATUS_OK: u8 = 1;
 const TX_STATUS_OK: u8 = 1;
 
+/// Adaptéry CEC, ktoré KLÍČ skúša. RPi 4, 400 a 5 majú dva výstupy HDMI → `cec0` (HDMI-A-1) a `cec1` (HDMI-A-2).
+const ADAPTERY: [&str; 4] = ["/dev/cec0", "/dev/cec1", "/dev/cec2", "/dev/cec3"];
+
+/// Otvorí adaptér bez blokovania (O_NONBLOCK).
+fn otvor_adapter(cesta: &str) -> io::Result<fs::File> {
+    fs::OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(cesta)
+}
+
+/// Fyzická adresa adaptéra z EDID pripojeného televízora (jadro ju nastaví pri pripojení) – `None`, keď
+/// televízor nie je pripojený (alebo spí bez HPD, R203).
+fn fyzicka_adresa(subor: &fs::File) -> Option<u16> {
+    let mut pa: u16 = PHYS_ADDR_INVALID;
+    sys::ioctl_raz(subor.as_raw_fd(), G_PHYS_ADDR, &mut pa).ok()?;
+    (pa != PHYS_ADDR_INVALID).then_some(pa)
+}
+
+/// Výber adaptéra (čistá funkcia): pre každý adaptér `None` = neexistuje, `Some(platna_adresa)`. Prvý s platnou
+/// fyzickou adresou (televízor pripojený), inak prvý existujúci. [H] Keby mal platnú adresu aj dummy plug s blokom
+/// HDMI v EDID, vyhrá nižšie číslo – riešiť, až keď sa to stane.
+pub(crate) fn vyber_adapter(adaptery: &[Option<bool>]) -> Option<usize> {
+    adaptery.iter().position(|a| *a == Some(true)).or_else(|| adaptery.iter().position(|a| a.is_some()))
+}
+
 /// Adaptér CEC jadra.
 pub struct Cec {
     subor: fs::File,
+    /// index v [`ADAPTERY`]
+    adapter: usize,
     pub rezim: Rezim,
     /// Televízor práve ukazuje krabičku.
     pub aktivny: bool,
@@ -238,19 +264,36 @@ pub struct Cec {
 }
 
 impl Cec {
-    /// Otvorí `/dev/cec0`, prihlási krabičku ako prehrávač „SKLENIK“ (adresu si jadro vybojuje samo, keď je
-    /// pripojený televízor) a zapne príjem správ.
+    /// Otvorí adaptér, na ktorom je televízor (inak prvý existujúci – `/dev/cec0`), prihlási krabičku ako
+    /// prehrávač „SKLENIK“ (adresu si jadro vybojuje samo, keď je pripojený televízor) a zapne príjem správ.
     pub fn otvor(rezim: Rezim) -> io::Result<Cec> {
         if rezim == Rezim::Nic {
             return Err(io::Error::other("vypnuté v SKLENIK.TXT (cec=nie)"));
         }
-        let subor = fs::OpenOptions::new().read(true).write(true).custom_flags(0o4000).open("/dev/cec0")?;
+        let mut otvorene: Vec<Option<fs::File>> = Vec::new();
+        let mut prva_chyba = None;
+        for c in ADAPTERY {
+            match otvor_adapter(c) {
+                Ok(f) => otvorene.push(Some(f)),
+                Err(e) => {
+                    prva_chyba.get_or_insert(e);
+                    otvorene.push(None);
+                }
+            }
+        }
+        let stav: Vec<Option<bool>> =
+            otvorene.iter().map(|f| f.as_ref().map(|f| fyzicka_adresa(f).is_some())).collect();
+        let Some(adapter) = vyber_adapter(&stav) else {
+            return Err(prva_chyba.unwrap_or_else(|| io::Error::from(io::ErrorKind::NotFound)));
+        };
+        let subor = otvorene.swap_remove(adapter).expect("vybraný adaptér je otvorený");
         let fd = subor.as_raw_fd();
         let mut mode = MODE_INITIATOR | MODE_FOLLOWER;
         sys::ioctl_raz(fd, S_MODE, &mut mode)?;
         prihlas(fd)?;
         Ok(Cec {
             subor,
+            adapter,
             rezim,
             aktivny: false,
             zapnutie_caka: false,
@@ -333,6 +376,48 @@ fn prihlas(fd: i32) -> io::Result<()> {
 impl Cec {
     pub fn fd(&self) -> i32 {
         self.subor.as_raw_fd()
+    }
+
+    /// Cesta otvoreného adaptéra (`/dev/cecN`).
+    pub fn cesta(&self) -> &'static str {
+        ADAPTERY[self.adapter]
+    }
+
+    /// R181 (4. 12. 2026): televízor na inom výstupe HDMI, ako je otvorený adaptér. 05 RPi 400 mala 3. 12. TV na
+    /// HDMI-A-2 (`cec1`), KLÍČ otvoril `cec0` – ovládač TV nereagoval („televízor nepripojený alebo bez CEC“).
+    /// Keď vlastný adaptér nemá fyzickú adresu a iný ju má, prihlási sa na ňom a starý odhlási. Vráti riadok do
+    /// denníka. Volá sa najviac raz za 30 s (pár volaní jadra).
+    pub fn prepni_na_pripojeny(&mut self) -> Option<String> {
+        if fyzicka_adresa(&self.subor).is_some() {
+            return None;
+        }
+        for (i, c) in ADAPTERY.iter().enumerate() {
+            if i == self.adapter {
+                continue;
+            }
+            let Ok(f) = otvor_adapter(c) else { continue };
+            if fyzicka_adresa(&f).is_none() {
+                continue;
+            }
+            let fd = f.as_raw_fd();
+            let mut mode = MODE_INITIATOR | MODE_FOLLOWER;
+            if sys::ioctl_raz(fd, S_MODE, &mut mode).is_err() || prihlas(fd).is_err() {
+                continue;
+            }
+            let mut prazdne = prazdne_adresy();
+            let _ = sys::ioctl_raz(self.subor.as_raw_fd(), S_LOG_ADDRS, &mut prazdne);
+            self.subor = f;
+            let od = std::mem::replace(&mut self.adapter, i);
+            self.aktivny = false;
+            self.zapnutie_caka = false;
+            self.bez_adresy_naposledy = None;
+            self.bez_adresy_pokusov = 0;
+            return Some(format!(
+                "CEC: televízor je na {} (nie na {}) – krabička prepla adaptér (R181)",
+                ADAPTERY[i], ADAPTERY[od]
+            ));
+        }
+        None
     }
 
     /// Logická adresa (ak ju už jadro získalo) a fyzická adresa (z EDID televízora).
@@ -496,7 +581,7 @@ impl Cec {
                 (pa >> 4) & 0xF,
                 pa & 0xF
             ),
-            None => "televízor nepripojený alebo bez CEC".into(),
+            None => format!("televízor nepripojený alebo bez CEC ({})", self.cesta()),
         };
         let adr = if self.preprihlaseni > 0 {
             format!("{adr} · nové prihlásenia po strate adresy (R220) {}×", self.preprihlaseni)
@@ -550,6 +635,20 @@ mod skusky {
 
     const JA: u8 = 4; // prehrávač 1
     const PA: u16 = 0x1000; // HDMI 1
+
+    /// R181 (4. 12. 2026): adaptér s televízorom pred prvým existujúcim (05 RPi 400 – TV na HDMI-A-2 = cec1).
+    #[test]
+    fn vyber_adaptera_s_televizorom() {
+        assert_eq!(vyber_adapter(&[Some(false), Some(true), None, None]), Some(1), "TV na cec1");
+        assert_eq!(vyber_adapter(&[Some(true), Some(true), None, None]), Some(0), "obidva – nižšie číslo");
+        assert_eq!(
+            vyber_adapter(&[Some(false), Some(false), None, None]),
+            Some(0),
+            "bez TV – cec0 ako doteraz"
+        );
+        assert_eq!(vyber_adapter(&[None, Some(false), None, None]), Some(1), "len cec1 existuje");
+        assert_eq!(vyber_adapter(&[None, None, None, None]), None);
+    }
 
     #[test]
     fn spravy_pre_televizor() {
