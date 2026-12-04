@@ -1,4 +1,5 @@
-//! Bloková šifra AES-128 a AES-256 podľa **FIPS 197** a autentizované šifrovanie GCM podľa **NIST SP 800-38D**.
+//! Bloková šifra AES-128 a AES-256 podľa **FIPS 197** (šifrovanie aj dešifrovanie), autentizované šifrovanie GCM podľa
+//! **NIST SP 800-38D** a dešifrovanie CBC s výplňou PKCS #7 (**NIST SP 800-38A**, RFC 5652 – segmenty HLS).
 //!
 //! **Konštantný čas:** žiadna tabuľka indexovaná tajným bajtom (útok cez vyrovnávaciu pamäť procesora). Substitučný
 //! box sa počíta: inverzia v GF(2⁸) umocnením na 254 (FIPS 197 5.1.1 – x⁻¹ = x²⁵⁴, 0 ↦ 0) a afinná transformácia;
@@ -35,6 +36,22 @@ fn sbox(x: u8) -> u8 {
     let x127 = gf_nasob(x126, x);
     let inv = gf_nasob(x127, x127); // x^254
     inv ^ inv.rotate_left(1) ^ inv.rotate_left(2) ^ inv.rotate_left(3) ^ inv.rotate_left(4) ^ 0x63
+}
+
+/// Inverzný substitučný box (FIPS 197 5.3.2): inverzná afinná transformácia, potom x⁻¹ (x²⁵⁴) – bez tabuľky.
+fn inv_sbox(y: u8) -> u8 {
+    let b = y.rotate_left(1) ^ y.rotate_left(3) ^ y.rotate_left(6) ^ 0x05;
+    let x2 = gf_nasob(b, b);
+    let x3 = gf_nasob(x2, b);
+    let x6 = gf_nasob(x3, x3);
+    let x12 = gf_nasob(x6, x6);
+    let x15 = gf_nasob(x12, x3);
+    let x30 = gf_nasob(x15, x15);
+    let x60 = gf_nasob(x30, x30);
+    let x120 = gf_nasob(x60, x60);
+    let x126 = gf_nasob(x120, x6);
+    let x127 = gf_nasob(x126, b);
+    gf_nasob(x127, x127)
 }
 
 /// Rozvrh kľúčov AES (FIPS 197 5.2) – 11 alebo 15 kľúčov kôl.
@@ -116,6 +133,116 @@ impl Aes {
             }
         }
     }
+
+    /// Dešifruje jeden blok (FIPS 197 5.3, InvCipher): AddRoundKey, potom kolá InvShiftRows, InvSubBytes,
+    /// AddRoundKey, InvMixColumns (posledné bez InvMixColumns) – bez tabuliek ako `blok`.
+    pub fn desifruj_blok(&self, b: &mut [u8; 16]) {
+        let nr = self.kola.len() - 1;
+        for (x, k) in b.iter_mut().zip(&self.kola[nr]) {
+            *x ^= k;
+        }
+        for kolo in (0..nr).rev() {
+            // InvShiftRows: riadok r posunutý o r doprava
+            let s = *b;
+            for c in 0..4 {
+                for r in 0..4 {
+                    b[4 * c + r] = s[4 * ((c + 4 - r) % 4) + r];
+                }
+            }
+            for x in b.iter_mut() {
+                *x = inv_sbox(*x);
+            }
+            for (x, k) in b.iter_mut().zip(&self.kola[kolo]) {
+                *x ^= k;
+            }
+            if kolo != 0 {
+                // InvMixColumns: stĺpec × {0e, 0b, 0d, 09} (FIPS 197 5.3.3)
+                for c in 0..4 {
+                    let a = [b[4 * c], b[4 * c + 1], b[4 * c + 2], b[4 * c + 3]];
+                    let m = |x: u8, k: u8| gf_nasob(x, k);
+                    for r in 0..4 {
+                        b[4 * c + r] = m(a[r], 0x0e)
+                            ^ m(a[(r + 1) % 4], 0x0b)
+                            ^ m(a[(r + 2) % 4], 0x0d)
+                            ^ m(a[(r + 3) % 4], 0x09);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dĺžka údajov CBC nie je násobkom 16 B alebo výplň PKCS #7 nesedí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChybaCbc {
+    /// údaje nie sú celé bloky po 16 B
+    Dlzka,
+    /// posledný blok nemá platnú výplň PKCS #7 (RFC 5652 6.3) – zlý kľúč, IV alebo neúplné údaje
+    Vypln,
+}
+
+impl std::fmt::Display for ChybaCbc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ChybaCbc::Dlzka => "AES-CBC: údaje nie sú celé bloky po 16 B",
+            ChybaCbc::Vypln => "AES-CBC: neplatná výplň PKCS #7 (zlý kľúč, IV alebo neúplné údaje)",
+        })
+    }
+}
+
+impl std::error::Error for ChybaCbc {}
+
+/// Dešifrovanie AES-CBC po kúskoch (NIST SP 800-38A 6.2) – napr. segment HLS `METHOD=AES-128` (RFC 8216 5.2),
+/// ktorý prichádza zo siete postupne. Stav medzi kúskami je posledný blok šifry.
+#[derive(Debug, Clone)]
+pub struct DesifrovanieCbc {
+    aes: Aes,
+    predosly: [u8; 16],
+}
+
+impl DesifrovanieCbc {
+    /// Kľúč 16 alebo 32 B a inicializačný vektor; iná dĺžka kľúča = `None`.
+    pub fn nove(kluc: &[u8], iv: &[u8; 16]) -> Option<DesifrovanieCbc> {
+        Some(DesifrovanieCbc { aes: Aes::novy(kluc)?, predosly: *iv })
+    }
+
+    /// Dešifruje na mieste celé bloky; dĺžka musí byť násobkom 16 B (inak sa nič nezmení).
+    pub fn desifruj(&mut self, data: &mut [u8]) -> Result<(), ChybaCbc> {
+        if !data.len().is_multiple_of(16) {
+            return Err(ChybaCbc::Dlzka);
+        }
+        for kus in data.chunks_exact_mut(16) {
+            let sifra: [u8; 16] = (&*kus).try_into().expect("16 B");
+            let mut b = sifra;
+            self.aes.desifruj_blok(&mut b);
+            for ((x, d), p) in kus.iter_mut().zip(b).zip(self.predosly) {
+                *x = d ^ p;
+            }
+            self.predosly = sifra;
+        }
+        Ok(())
+    }
+}
+
+/// Dĺžka otvoreného textu bez výplne PKCS #7 (RFC 5652 6.3): posledný bajt n ∈ 1..=16 a posledných n bajtov = n.
+pub fn bez_vyplne_pkcs7(data: &[u8]) -> Result<usize, ChybaCbc> {
+    let n = *data.last().ok_or(ChybaCbc::Vypln)? as usize;
+    if n == 0 || n > 16 || n > data.len() || data[data.len() - n..].iter().any(|&x| x as usize != n) {
+        return Err(ChybaCbc::Vypln);
+    }
+    Ok(data.len() - n)
+}
+
+/// Celé dešifrovanie AES-CBC s výplňou PKCS #7 – údaje sa skrátia na otvorený text.
+pub fn cbc_desifruj(kluc: &[u8], iv: &[u8; 16], data: &mut Vec<u8>) -> Result<(), ChybaCbc> {
+    if data.is_empty() {
+        return Err(ChybaCbc::Dlzka);
+    }
+    let mut d = DesifrovanieCbc::nove(kluc, iv).ok_or(ChybaCbc::Dlzka)?;
+    d.desifruj(data)?;
+    let n = bez_vyplne_pkcs7(data)?;
+    data.truncate(n);
+    Ok(())
 }
 
 /// Násobenie v GF(2¹²⁸) pre GHASH (NIST SP 800-38D 6.3, algoritmus 1) – bez vetvenia podľa údajov.
@@ -223,6 +350,84 @@ mod testy {
             videne[sbox(x) as usize] = true;
         }
         assert!(videne.iter().all(|&v| v), "permutácia");
+    }
+
+    #[test]
+    fn inverzny_box_a_desifrovanie_bloku() {
+        for x in 0..=255u8 {
+            assert_eq!(inv_sbox(sbox(x)), x, "InvSubBytes(SubBytes({x:#04x}))");
+        }
+        // FIPS 197 príloha C – InvCipher vráti otvorený text
+        for (k, c) in [
+            ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                "8ea2b7ca516745bfeafc49904b496089",
+            ),
+        ] {
+            let mut b: [u8; 16] = z_hex(c).try_into().unwrap();
+            Aes::novy(&z_hex(k)).unwrap().desifruj_blok(&mut b);
+            assert_eq!(b.to_vec(), z_hex("00112233445566778899aabbccddeeff"), "kľúč {k}");
+        }
+        // náhodné bloky tam a späť
+        let aes = Aes::novy(&z_hex("2b7e151628aed2a6abf7158809cf4f3c")).unwrap();
+        let mut x = 7u8;
+        for _ in 0..64 {
+            let mut b = [0u8; 16];
+            for v in b.iter_mut() {
+                x = x.wrapping_mul(37).wrapping_add(11);
+                *v = x;
+            }
+            let povodny = b;
+            aes.blok(&mut b);
+            aes.desifruj_blok(&mut b);
+            assert_eq!(b, povodny);
+        }
+    }
+
+    #[test]
+    fn cbc_podla_sp800_38a_a_pkcs7() {
+        let k = z_hex("2b7e151628aed2a6abf7158809cf4f3c");
+        let iv: [u8; 16] = z_hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        // SP 800-38A F.2.2 (CBC-AES128.Decrypt), zopakované aj `openssl enc -aes-128-cbc -nopad`
+        let sifra = z_hex(
+            "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2\
+             73bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7",
+        );
+        let otvoreny = z_hex(
+            "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51\
+             30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710",
+        );
+        let mut naraz = sifra.clone();
+        DesifrovanieCbc::nove(&k, &iv).unwrap().desifruj(&mut naraz).unwrap();
+        assert_eq!(naraz, otvoreny);
+        // po kúskoch (16, 32, 16 B) – rovnaký výsledok
+        let mut d = DesifrovanieCbc::nove(&k, &iv).unwrap();
+        let mut kusy = sifra.clone();
+        let (a, zvysok) = kusy.split_at_mut(16);
+        let (b, c) = zvysok.split_at_mut(32);
+        for kus in [a, b, c] {
+            d.desifruj(kus).unwrap();
+        }
+        assert_eq!(kusy, otvoreny);
+        // výplň PKCS #7 – šifry z `openssl enc -aes-128-cbc` (s výplňou)
+        let mut v = z_hex("2bb950c85db8524bb48472eb5b2eb577ae4c2a51ceeae4940e203257213f8fca");
+        cbc_desifruj(&k, &iv, &mut v).unwrap();
+        assert_eq!(v, b"HLS segment ORCHIDEA");
+        let mut v = z_hex("64768548007aef9f3d258e5c34cdc21bde0a1268436e159434fc21de3696d928");
+        cbc_desifruj(&k, &iv, &mut v).unwrap();
+        assert_eq!(v, b"0123456789abcdef", "celý blok výplne 0x10");
+        // chyby
+        let mut v = z_hex("2bb950c85db8524bb48472eb5b2eb577ae4c2a51ceeae4940e203257213f8fca");
+        v[31] ^= 1;
+        assert_eq!(cbc_desifruj(&k, &iv, &mut v), Err(ChybaCbc::Vypln), "zmenený posledný blok");
+        assert_eq!(cbc_desifruj(&k, &iv, &mut vec![0u8; 15]), Err(ChybaCbc::Dlzka));
+        assert_eq!(cbc_desifruj(&k, &iv, &mut Vec::new()), Err(ChybaCbc::Dlzka));
+        assert_eq!(DesifrovanieCbc::nove(&k, &iv).unwrap().desifruj(&mut [0u8; 17]), Err(ChybaCbc::Dlzka));
+        assert_eq!(bez_vyplne_pkcs7(&[1, 2, 3, 0]), Err(ChybaCbc::Vypln));
+        assert_eq!(bez_vyplne_pkcs7(&[17; 17]), Err(ChybaCbc::Vypln));
+        assert_eq!(bez_vyplne_pkcs7(&[9, 3, 2, 3]), Err(ChybaCbc::Vypln));
+        assert_eq!(bez_vyplne_pkcs7(&[9, 3, 3, 3]), Ok(1));
     }
 
     #[test]

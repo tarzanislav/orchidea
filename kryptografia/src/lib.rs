@@ -10,7 +10,7 @@
 //! | [`p384`] | dohoda o kľúči ECDH na P-384 (secp384r1) v konštantnom čase, úplné vzorce | FIPS 186-5 A.2.1, SEC 1, SP 800-56A, RFC 8446, RFC 8422 |
 //! | [`rsa`] | overenie podpisu RSA (PKCS #1 v1.5, PSS) | RFC 8017 |
 //! | [`velke`] | veľké čísla, Montgomeryho násobenie (RSA, ECDSA – len verejné údaje) | Montgomery 1985 |
-//! | [`aes`] | bloková šifra AES-128/256 a autentizované šifrovanie GCM, v konštantnom čase | FIPS 197, NIST SP 800-38D |
+//! | [`aes`] | bloková šifra AES-128/256 (aj dešifrovanie), GCM a dešifrovanie CBC (HLS), v konštantnom čase | FIPS 197, NIST SP 800-38D, SP 800-38A |
 //!
 //! Každý modul má skúšky s vektormi z noriem (nezávislý rozhodca); okrajové prípady (zlé body, zmenené značky a podpisy,
 //! BER, dĺžky) skúšajú vektory Wycheproof (C2SP) v `tests/wycheproof.rs` (A12-W). Overenie podpisov (ECDSA, RSA)
