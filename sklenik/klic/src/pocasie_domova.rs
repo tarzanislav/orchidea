@@ -1,0 +1,599 @@
+//! A14 – počasie na domovskej obrazovke TV (Domov) v procese `klic --tv` (4. 12. 2026).
+//!
+//! - **Súhlas:** služby počasia sa krabička pýta až potom, čo používateľ v okne Domov → Počasie zadá miesto (kraj →
+//!   obec z miestneho zoznamu `data/obce-sk-cz.tsv`). Voľba „Bez počasia“ sa uloží tiež, aby sa okno pri ďalšom
+//!   štarte Domova neotvorilo samo znova ([`VolbaPocasia::Bez`]).
+//! - **Uloženie voľby** na karte rovnakým spôsobom ako S3 (R429): priečinok `DOMOV/` na druhom oddiele FAT32
+//!   spúšťacieho disku, inak na prvom (X96 = USB kľúč, vnútorná pamäť nikdy); oddiel je pripojený len na čas čítania
+//!   alebo zápisu. FAT nemá premenovanie odolné voči výpadku, preto **dva sloty** s poradovým číslom a CRC-32
+//!   (`DOMOV/pocasie-1`, `DOMOV/pocasie-2`, [`crate::s3::zapis_slot`]) – výpadok napájania počas zápisu nechá
+//!   predošlú voľbu celú. Obsah slotu je krátky text ([`VolbaPocasia::text`]).
+//! - **Von ide len** otázka na Open-Meteo (údaje CC BY 4.0) cez HTTPS so súradnicami zaokrúhlenými na 0,1° (~10 km)
+//!   – adresa a rozbor odpovede sú spoločné so serverom zberača ([`sklenik_korene::pocasie`]). Server sa overuje
+//!   zoznamom autorít Mozilla s časom zo siete (R435, [`crate::s3::cas_pre_overenie`]); bez času sa nič nepošle.
+//! - **Súkromie záznamu:** výstup procesu ide správcovi systému a zberaču – kraj, obec ani súradnice sa nikdy
+//!   nevypíšu (ani text chyby služby, ktorý môže súradnice zopakovať). Len „miesto uložené“, „bez počasia“,
+//!   „údaje obnovené (3 dni)“, druh chyby. [`MiestoPocasia`] v `{:?}` obsah skryje.
+//! - **Chladný systém:** vlákno `pocasie` spí na kanáli do ďalšieho času otázky (6, 12, 15, 18, 22 h – rovnako ako
+//!   server zberača, [`sklenik_korene::pocasie::CASY`]), po chybe najskôr o 30 min; bez zadaného miesta spí, kým
+//!   nepríde voľba. Domov sa prekreslí len pri zmene údajov.
+//! - **Stav počasia** z kódu WMO (tabuľka 4677) – [`stav_z_kodu`].
+
+use crate::s3::{MiestoS3, OddielKarty, Otvorene};
+use orchidea_tv::udalosti::{DenPredpovede, Pocasie, StavPocasia};
+use sklenik_korene::pocasie as om;
+use std::io;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Priečinok Domova na oddiele karty (vedľa `S3/`).
+pub const PRIECINOK: &str = "DOMOV";
+/// Slot s voľbou miesta (`DOMOV/pocasie-1`, `DOMOV/pocasie-2`).
+const SLOT: &str = "pocasie";
+/// Najdlhší názov kraja alebo obce (zoznam má najviac desiatky znakov).
+const NAJDLHSI_NAZOV: usize = 100;
+/// Dní predpovede na Domove (za dneškom – dnešok ukazuje „teraz“; ako návrh C, `tv/examples/navrh_domova`).
+pub const DNI_PREDPOVEDE: usize = 3;
+/// Prvé čakanie na čas zo siete (potom dvojnásobné, najviac [`om::PO_CHYBE_S`]).
+const CAKANIE_NA_CAS: Duration = Duration::from_secs(15);
+
+// ---------------------------------------------------------------------------------------------------------------
+// voľba miesta a jej uloženie
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Miesto pre počasie: kraj a obec z miestneho zoznamu a súradnice zaokrúhlené na 0,1°. `{:?}` obsah skryje.
+#[derive(Clone, PartialEq)]
+pub struct MiestoPocasia {
+    pub kraj: String,
+    pub obec: String,
+    pub sirka: f64,
+    pub dlzka: f64,
+}
+
+impl std::fmt::Debug for MiestoPocasia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MiestoPocasia(skryté)")
+    }
+}
+
+fn platny_nazov(t: &str) -> bool {
+    !t.is_empty() && t.chars().count() <= NAJDLHSI_NAZOV && !t.chars().any(char::is_control)
+}
+
+impl MiestoPocasia {
+    /// Nové miesto – súradnice sa zaokrúhlia na 0,1° (~10 km). Prázdny alebo priveľký názov, riadiaci znak
+    /// v názve alebo súradnice mimo Zeme → `None`.
+    pub fn nove(kraj: &str, obec: &str, sirka: f64, dlzka: f64) -> Option<MiestoPocasia> {
+        let (kraj, obec) = (kraj.trim(), obec.trim());
+        (platny_nazov(kraj)
+            && platny_nazov(obec)
+            && (-90.0..=90.0).contains(&sirka)
+            && (-180.0..=180.0).contains(&dlzka))
+        .then(|| MiestoPocasia {
+            kraj: kraj.into(),
+            obec: obec.into(),
+            sirka: om::zaokruhli(sirka),
+            dlzka: om::zaokruhli(dlzka),
+        })
+    }
+}
+
+/// Voľba používateľa v okne Počasia – uložená na karte.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VolbaPocasia {
+    Miesto(MiestoPocasia),
+    /// „Bez počasia“ – okno sa samo neotvorí, služby sa krabička nepýta
+    Bez,
+}
+
+const HLAVICKA: &str =
+    "# ORCHIDEA OS – počasie na Domove (A14): voľba z okna na TV; súradnice zaokrúhlené na 0,1° (~10 km)";
+
+impl VolbaPocasia {
+    /// Text na kartu: hlavička a `bez`, alebo riadky `kraj=`, `obec=`, `sirka=`, `dlzka=` (čísla s bodkou).
+    pub fn text(&self) -> String {
+        match self {
+            VolbaPocasia::Bez => format!("{HLAVICKA}\nbez\n"),
+            VolbaPocasia::Miesto(m) => format!(
+                "{HLAVICKA}\nkraj={}\nobec={}\nsirka={:.1}\ndlzka={:.1}\n",
+                m.kraj, m.obec, m.sirka, m.dlzka
+            ),
+        }
+    }
+
+    /// Text z karty → voľba. Riadky `#` sa preskočia, neznáme kľúče tiež; `bez` spolu s miestom, chýbajúci kľúč,
+    /// neplatné číslo alebo názov → `None` (okno sa ukáže znova).
+    pub fn z_textu(t: &str) -> Option<VolbaPocasia> {
+        let (mut bez, mut kraj, mut obec, mut sirka, mut dlzka) = (false, None, None, None, None);
+        for r in t.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with('#')) {
+            match r.split_once('=') {
+                None if r == "bez" => bez = true,
+                None => return None,
+                Some(("kraj", x)) => kraj = Some(x),
+                Some(("obec", x)) => obec = Some(x),
+                Some(("sirka", x)) => sirka = Some(x.trim().parse::<f64>().ok()?),
+                Some(("dlzka", x)) => dlzka = Some(x.trim().parse::<f64>().ok()?),
+                Some(_) => {}
+            }
+        }
+        let miesto = kraj.is_some() || obec.is_some() || sirka.is_some() || dlzka.is_some();
+        match (bez, miesto) {
+            (true, false) => Some(VolbaPocasia::Bez),
+            (false, true) => MiestoPocasia::nove(kraj?, obec?, sirka?, dlzka?).map(VolbaPocasia::Miesto),
+            _ => None,
+        }
+    }
+}
+
+/// Karta krabičky – priečinok `DOMOV/` (oddiel sa pripojí len na čas čítania alebo zápisu, ako `S3/`).
+#[derive(Debug, Clone)]
+pub struct KartaDomova(pub OddielKarty);
+
+impl MiestoS3 for KartaDomova {
+    fn otvor(&self) -> io::Result<Otvorene> {
+        self.0.otvor_priecinok(PRIECINOK)
+    }
+}
+
+/// Karta tohto procesu – disk s nastavením ORCHIDEA (ako S3, [`crate::s3::disk_karty`]).
+pub fn karta() -> Option<KartaDomova> {
+    let disk = crate::s3::disk_karty()?;
+    OddielKarty::spustacieho_disku(&disk).ok().map(KartaDomova)
+}
+
+/// Uložená voľba; `Ok(None)` = nič uložené (prvé spustenie) alebo nečitateľný obsah.
+pub fn citaj<M: MiestoS3>(m: &M) -> io::Result<Option<VolbaPocasia>> {
+    let o = m.otvor()?;
+    let obsah = crate::s3::citaj_slot(o.priecinok(), SLOT)?;
+    Ok(obsah.and_then(|b| VolbaPocasia::z_textu(&String::from_utf8_lossy(&b))))
+}
+
+/// Uloží voľbu (do staršieho slotu, `fsync`).
+pub fn uloz<M: MiestoS3>(m: &M, v: &VolbaPocasia) -> io::Result<()> {
+    let o = m.otvor()?;
+    crate::s3::zapis_slot(o.priecinok(), SLOT, v.text().as_bytes()).map(|_| ())
+}
+
+/// Riadok záznamu po štarte Domova (bez miesta): `None` = karta nedostupná, `Some(None)` = nič uložené.
+pub fn popis_volby(v: Option<Option<&VolbaPocasia>>) -> &'static str {
+    match v {
+        None => "karta nedostupná – voľba miesta sa neuloží",
+        Some(None) => "miesto nezadané – okno výberu",
+        Some(Some(VolbaPocasia::Miesto(_))) => "miesto uložené",
+        Some(Some(VolbaPocasia::Bez)) => "bez počasia (uložené)",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// odpoveď služby → údaje Domova
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Kód počasia WMO (tabuľka 4677 „present weather“, ww 00–99) → zjednodušený stav na Domove.
+///
+/// Open-Meteo posiela podmnožinu podľa svojej dokumentácie („WMO Weather interpretation codes“):
+///
+/// | kód | význam (Open-Meteo) | stav |
+/// |---|---|---|
+/// | 0 | jasno | Jasno |
+/// | 1 | prevažne jasno | Jasno |
+/// | 2 | polojasno | Polojasno |
+/// | 3 | zamračené | Zamracene |
+/// | 45, 48 | hmla, hmla s námrazou | Hmla |
+/// | 51, 53, 55 · 56, 57 | mrholenie · mrznúce mrholenie | Dazd |
+/// | 61, 63, 65 · 66, 67 | dážď · mrznúci dážď | Dazd |
+/// | 71, 73, 75 · 77 | sneženie · snehové zrná | Sneh |
+/// | 80, 81, 82 | dažďové prehánky | Dazd |
+/// | 85, 86 | snehové prehánky | Sneh |
+/// | 95 · 96, 99 | búrka · búrka s krupobitím | Burka |
+///
+/// Ostatné kódy tabuľky 4677 (služba ich dnes neposiela) podľa skupín tabuľky: 04–12 a 40–49 zákal, dym, prach,
+/// hmla → Hmla; 13, 17, 19, 29 a 91–99 blesky, búrka, lievik → Burka; 20–27 zrážky v poslednej hodine podľa druhu
+/// (22, 26 sneh → Sneh, 27 krúpy → Burka, inak Dazd); 28 hmla v poslednej hodine → Hmla; 30–35 prachová búrka →
+/// Hmla, 36–39 snehová fujavica → Sneh; 50–67 → Dazd, 68–79 (dážď so snehom, sneh, krúpky) → Sneh; 80–84 → Dazd
+/// (83, 84 dážď so snehom → Sneh), 85–90 → Sneh, krúpy 89, 90 → Burka; 14–16, 18 (zrážky na obzore, húlavy) a kódy
+/// mimo tabuľky → Zamracene (neutrálny stav).
+pub fn stav_z_kodu(kod: u8) -> StavPocasia {
+    use StavPocasia::*;
+    match kod {
+        0 | 1 => Jasno,
+        2 => Polojasno,
+        3 => Zamracene,
+        4..=12 | 28 | 30..=35 | 40..=49 => Hmla,
+        13 | 17 | 19 | 27 | 29 | 89 | 90 | 91..=99 => Burka,
+        22 | 26 | 36..=39 | 68..=79 | 83..=88 => Sneh,
+        20 | 21 | 23..=25 | 50..=67 | 80..=82 => Dazd,
+        _ => Zamracene,
+    }
+}
+
+/// Stupne Celzia na celé číslo, polovica od nuly (−0,4 → 0 – celé číslo nemá „−0“).
+fn stupne(x: f64) -> i16 {
+    x.round().clamp(-99.0, 99.0) as i16
+}
+
+/// Deň v týždni z dátumu „RRRR-MM-DD“ (1 = pondelok … 7 = nedeľa, ISO 8601).
+fn den_v_tyzdni(datum: &str) -> Option<u8> {
+    let mut c = datum.split('-').map(|x| x.parse::<u32>().ok());
+    let (r, m, d) = (c.next()??, c.next()??, c.next()??);
+    if c.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let dni = sklenik_korene::cas::dni_z_datumu(r as i32, m, d);
+    // 1. 1. 1970 bol štvrtok
+    Some(((dni + 3).rem_euclid(7) + 1) as u8)
+}
+
+/// Odpoveď služby → počasie pre Domov: teraz (teplota a stav sú povinné) a [`DNI_PREDPOVEDE`] dní po dnešku
+/// (`dnes` = miestny dátum „RRRR-MM-DD“); deň bez kódu alebo teplôt sa preskočí.
+pub fn pocasie_z_odpovede(o: &om::Odpoved, obec: &str, dnes: &str) -> Option<Pocasie> {
+    let predpoved = o
+        .dni
+        .iter()
+        .filter(|d| d.datum.as_str() > dnes)
+        .filter_map(|d| {
+            Some(DenPredpovede {
+                den_v_tyzdni: den_v_tyzdni(&d.datum)?,
+                stav: stav_z_kodu(d.kod?),
+                max_c: stupne(d.max?),
+                min_c: stupne(d.min?),
+            })
+        })
+        .take(DNI_PREDPOVEDE)
+        .collect();
+    Some(Pocasie {
+        obec: obec.into(),
+        teplota_c: stupne(o.teraz.teplota?),
+        stav: stav_z_kodu(o.teraz.kod?),
+        predpoved,
+    })
+}
+
+/// „1 deň“, „3 dni“, „5 dní“.
+fn dni(n: usize) -> String {
+    match n {
+        1 => "1 deň".into(),
+        2..=4 => format!("{n} dni"),
+        _ => format!("{n} dní"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// vlákno `pocasie`
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Príkaz pre vlákno počasia.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrikazPocasia {
+    /// nová voľba z okna – uloží sa na kartu; miesto → hneď otázka, bez → koniec otázok a Domov bez počasia
+    Volba(VolbaPocasia),
+}
+
+/// Druh chyby – jediné, čo o neúspechu ide do záznamu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DruhChyby {
+    Siet,
+    Tls,
+    Odpoved,
+}
+
+impl DruhChyby {
+    fn slovo(self) -> &'static str {
+        match self {
+            DruhChyby::Siet => "sieť",
+            DruhChyby::Tls => "tls",
+            DruhChyby::Odpoved => "odpoveď",
+        }
+    }
+}
+
+fn druh(e: &orchidea_siet::http::Chyba) -> DruhChyby {
+    use orchidea_siet::http::Chyba;
+    match e {
+        Chyba::Tls(_) | Chyba::Zabezpecene(_) => DruhChyby::Tls,
+        Chyba::Preklad(_) | Chyba::Spojenie(_) => DruhChyby::Siet,
+        // poškodená odpoveď HTTP, kódovanie, presmerovania
+        _ => DruhChyby::Odpoved,
+    }
+}
+
+fn teraz_s() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Jedna otázka na službu (HTTPS s overením servera časom `teraz_s`). Text chyby sa nevracia – môže obsahovať
+/// adresu so súradnicami.
+fn stiahni(m: &MiestoPocasia, teraz_s: i64) -> Result<om::Odpoved, DruhChyby> {
+    let (overenie, _) = orchidea_siet::x509::Overenie::mozilla(teraz_s);
+    let nastavenie = orchidea_siet::http::Nastavenie {
+        cakanie: Duration::from_secs(15),
+        necinnost: Duration::from_secs(30),
+        presmerovani: 2,
+        overenie: Some(&overenie),
+    };
+    let mut preloz =
+        |meno: &str| orchidea_siet::http::preloz_systemom(meno).map_err(orchidea_siet::http::Chyba::Spojenie);
+    let mut odp = orchidea_siet::http::stiahni_s(&om::adresa(m.sirka, m.dlzka), &[], &mut preloz, nastavenie)
+        .map_err(|e| druh(&e))?;
+    if odp.hlavicka.stav != 200 {
+        return Err(DruhChyby::Odpoved);
+    }
+    let telo = odp.telo.cele(1 << 20).map_err(|_| DruhChyby::Siet)?;
+    om::rozober_odpoved(&String::from_utf8_lossy(&telo)).map_err(|_| DruhChyby::Odpoved)
+}
+
+/// Spustí vlákno počasia: `karta` = kam sa ukladá voľba, `miesto` = uložené miesto (alebo `None`), `posli` = vloží
+/// počasie do kanála Domova (`None` = bez počasia). Vlákno skončí, keď Domov zahodí odosielač príkazov.
+pub fn spusti_vlakno<M: MiestoS3 + Send + 'static>(
+    karta: Option<M>,
+    miesto: Option<MiestoPocasia>,
+    posli: Box<dyn Fn(Option<Pocasie>) + Send>,
+) -> io::Result<mpsc::Sender<PrikazPocasia>> {
+    let (tx, rx) = mpsc::channel::<PrikazPocasia>();
+    std::thread::Builder::new().name("pocasie".into()).spawn(move || {
+        let zostavene = crate::aktualizacia::cas() as i64;
+        let mut miesto = miesto;
+        // čas otázky z CASY, pre ktorý sú údaje; čas posledného neúspechu a jeho druh (do záznamu len pri zmene)
+        let mut hotovy: Option<(i64, usize)> = None;
+        let mut chyba: Option<(i64, DruhChyby)> = None;
+        let mut cakanie_na_cas = CAKANIE_NA_CAS;
+        let mut posledne: Option<Pocasie> = None;
+        loop {
+            // spánok do ďalšej otázky (bez miesta do príkazu); bez času zo siete čakanie 15 s, 30 s, … najviac 30 min
+            let cakaj = miesto.as_ref().map(|_| {
+                let t = teraz_s();
+                match crate::s3::cas_pre_overenie(t, zostavene) {
+                    Some(t) => {
+                        let kedy = om::kedy_sa_pytat(t, hotovy, chyba.map(|c| c.0));
+                        Duration::from_secs((kedy - t).max(0) as u64)
+                    }
+                    None => {
+                        let c = cakanie_na_cas;
+                        cakanie_na_cas = (c * 2).min(Duration::from_secs(om::PO_CHYBE_S as u64));
+                        c
+                    }
+                }
+            });
+            let prikaz = match cakaj {
+                Some(c) => rx.recv_timeout(c),
+                None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            match prikaz {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Ok(PrikazPocasia::Volba(v)) => {
+                    match karta.as_ref().map(|k| uloz(k, &v)) {
+                        Some(Ok(())) => println!("TV počasie: voľba uložená na kartu"),
+                        Some(Err(e)) => println!("TV počasie: voľba sa neuložila na kartu ({e})"),
+                        None => println!("TV počasie: voľba sa neuložila – karta nedostupná"),
+                    }
+                    hotovy = None;
+                    chyba = None;
+                    posledne = None;
+                    cakanie_na_cas = CAKANIE_NA_CAS;
+                    miesto = match v {
+                        VolbaPocasia::Miesto(m) => Some(m),
+                        VolbaPocasia::Bez => {
+                            posli(None);
+                            None
+                        }
+                    };
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let Some(m) = miesto.as_ref() else { continue };
+                    // čas zo siete ešte nie je – nič sa nepošle, čakanie pokračuje
+                    let Some(t) = crate::s3::cas_pre_overenie(teraz_s(), zostavene) else { continue };
+                    cakanie_na_cas = CAKANIE_NA_CAS;
+                    let (r, mes, d, ..) = sklenik_korene::cas::miestny(t);
+                    let dnes = format!("{r:04}-{mes:02}-{d:02}");
+                    match stiahni(m, t).map(|o| pocasie_z_odpovede(&o, &m.obec, &dnes)) {
+                        Ok(Some(p)) => {
+                            hotovy = Some(om::cas_otazky(t));
+                            chyba = None;
+                            println!("TV počasie: údaje obnovené ({})", dni(p.predpoved.len()));
+                            if posledne.as_ref() != Some(&p) {
+                                posledne = Some(p.clone());
+                                posli(Some(p));
+                            }
+                        }
+                        vysledok => {
+                            let druh_chyby = match vysledok {
+                                Err(x) => x,
+                                // odpoveď bez teploty alebo stavu teraz
+                                Ok(_) => DruhChyby::Odpoved,
+                            };
+                            if chyba.map(|c| c.1) != Some(druh_chyby) {
+                                println!(
+                                    "TV počasie: chyba ({}) – ďalší pokus najskôr o 30 min",
+                                    druh_chyby.slovo()
+                                );
+                            }
+                            chyba = Some((t, druh_chyby));
+                        }
+                    }
+                }
+            }
+        }
+    })?;
+    Ok(tx)
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn miesto() -> MiestoPocasia {
+        MiestoPocasia::nove("Kraj Skúšobný", "Obec Skúšobná nad Riekou", 12.3456, 45.6789).unwrap()
+    }
+
+    #[test]
+    fn miesto_zaokruhlene_a_skryte_v_zazname() {
+        let m = miesto();
+        assert_eq!((m.sirka, m.dlzka), (12.3, 45.7));
+        assert_eq!(format!("{m:?}"), "MiestoPocasia(skryté)");
+        assert_eq!(format!("{:?}", VolbaPocasia::Miesto(m)), "Miesto(MiestoPocasia(skryté))");
+        assert!(MiestoPocasia::nove(" ", "Obec", 1.0, 1.0).is_none());
+        assert!(MiestoPocasia::nove("Kraj", "Obec\nobec=iná", 1.0, 1.0).is_none());
+        assert!(MiestoPocasia::nove("Kraj", &"x".repeat(101), 1.0, 1.0).is_none());
+        assert!(MiestoPocasia::nove("Kraj", "Obec", 90.1, 1.0).is_none());
+        assert!(MiestoPocasia::nove("Kraj", "Obec", 1.0, -180.5).is_none());
+        assert!(MiestoPocasia::nove("Kraj", "Obec", f64::NAN, 1.0).is_none());
+    }
+
+    #[test]
+    fn text_volby_tam_a_spat() {
+        let v = VolbaPocasia::Miesto(miesto());
+        let t = v.text();
+        assert!(t.starts_with("# ORCHIDEA OS"));
+        assert!(t.contains("\nobec=Obec Skúšobná nad Riekou\nsirka=12.3\ndlzka=45.7\n"), "{t}");
+        assert_eq!(VolbaPocasia::z_textu(&t), Some(v));
+        assert_eq!(VolbaPocasia::z_textu(&VolbaPocasia::Bez.text()), Some(VolbaPocasia::Bez));
+        // poradie kľúčov, medzery, neznámy kľúč a CRLF nevadia; súradnice sa zaokrúhlia znova
+        let t = "dlzka=45.67\r\nnieco=1\r\n  obec=Obec Skúšobná nad Riekou\r\nkraj=Kraj Skúšobný\r\nsirka= 12.34\r\n";
+        assert_eq!(VolbaPocasia::z_textu(t), Some(VolbaPocasia::Miesto(miesto())));
+    }
+
+    #[test]
+    fn zly_text_volby_sa_odmietne() {
+        for zly in [
+            "",
+            "# len hlavička\n",
+            "kraj=K\nobec=O\nsirka=12.3\n",
+            "kraj=K\nobec=O\nsirka=x\ndlzka=45.7\n",
+            "kraj=K\nobec=\nsirka=12.3\ndlzka=45.7\n",
+            "kraj=K\nobec=O\nsirka=91\ndlzka=45.7\n",
+            "bez\nkraj=K\nobec=O\nsirka=12.3\ndlzka=45.7\n",
+            "bez\nzle\n",
+            "ano\n",
+            "\u{fffd}\u{fffd}",
+        ] {
+            assert_eq!(VolbaPocasia::z_textu(zly), None, "{zly:?}");
+        }
+    }
+
+    #[test]
+    fn volba_na_karte_tam_a_spat_aj_poskodena() {
+        let d = std::env::temp_dir().join(format!("orchidea-domov-pocasie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let k = crate::s3::Priecinok(d.clone());
+        assert_eq!(citaj(&k).unwrap(), None, "prvé spustenie – nič uložené");
+        let v = VolbaPocasia::Miesto(miesto());
+        uloz(&k, &v).unwrap();
+        assert_eq!(citaj(&k).unwrap(), Some(v));
+        uloz(&k, &VolbaPocasia::Bez).unwrap();
+        assert_eq!(citaj(&k).unwrap(), Some(VolbaPocasia::Bez));
+        // poškodený novší slot (výpadok počas zápisu) – platí predošlá voľba
+        let novsi = if d.join("pocasie-2").exists() { "pocasie-2" } else { "pocasie-1" };
+        std::fs::write(d.join(novsi), b"OS3\x01rozbite").unwrap();
+        assert_eq!(citaj(&k).unwrap(), Some(VolbaPocasia::Miesto(miesto())));
+        // platný slot s nečitateľným textom = nič uložené (okno sa ukáže znova)
+        crate::s3::zapis_slot(&d, SLOT, b"nezmysel").unwrap();
+        assert_eq!(citaj(&k).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kody_wmo_na_stav() {
+        use StavPocasia::*;
+        let ocakavane = [
+            (0, Jasno),
+            (1, Jasno),
+            (2, Polojasno),
+            (3, Zamracene),
+            (45, Hmla),
+            (48, Hmla),
+            (51, Dazd),
+            (53, Dazd),
+            (55, Dazd),
+            (56, Dazd),
+            (57, Dazd),
+            (61, Dazd),
+            (63, Dazd),
+            (65, Dazd),
+            (66, Dazd),
+            (67, Dazd),
+            (71, Sneh),
+            (73, Sneh),
+            (75, Sneh),
+            (77, Sneh),
+            (80, Dazd),
+            (81, Dazd),
+            (82, Dazd),
+            (85, Sneh),
+            (86, Sneh),
+            (95, Burka),
+            (96, Burka),
+            (99, Burka),
+        ];
+        for (kod, stav) in ocakavane {
+            assert_eq!(stav_z_kodu(kod), stav, "kód {kod} (Open-Meteo)");
+        }
+        // ostatné kódy tabuľky 4677 a mimo nej
+        assert_eq!(stav_z_kodu(10), Hmla, "dymno (mist)");
+        assert_eq!(stav_z_kodu(17), Burka, "búrka bez zrážok");
+        assert_eq!(stav_z_kodu(22), Sneh, "sneženie v poslednej hodine");
+        assert_eq!(stav_z_kodu(25), Dazd, "prehánky v poslednej hodine");
+        assert_eq!(stav_z_kodu(38), Sneh, "snehová fujavica");
+        assert_eq!(stav_z_kodu(68), Sneh, "dážď so snehom");
+        assert_eq!(stav_z_kodu(83), Sneh);
+        assert_eq!(stav_z_kodu(89), Burka, "krúpy");
+        assert_eq!(stav_z_kodu(15), Zamracene);
+        assert_eq!(stav_z_kodu(100), Zamracene);
+        assert_eq!(stav_z_kodu(255), Zamracene);
+    }
+
+    /// Odpoveď v tvare Open-Meteo (vlastná vzorka podľa dokumentácie služby, hodnoty vymyslené): piatok 4. 12. 2026
+    /// a 3 dni za ním.
+    const ODPOVED: &str = r#"{"latitude":12.3,"longitude":45.7,"generationtime_ms":0.07,"utc_offset_seconds":3600,
+        "timezone":"Europe/Bratislava","timezone_abbreviation":"GMT+1","elevation":100.0,
+        "current_units":{"time":"iso8601","interval":"seconds","temperature_2m":"°C","weather_code":"wmo code"},
+        "current":{"time":"2026-12-04T10:45","interval":900,"temperature_2m":-0.4,"relative_humidity_2m":91,
+        "weather_code":45,"wind_speed_10m":3.2},
+        "daily_units":{"time":"iso8601","weather_code":"wmo code","temperature_2m_max":"°C"},
+        "daily":{"time":["2026-12-04","2026-12-05","2026-12-06","2026-12-07"],"weather_code":[45,3,61,71],
+        "temperature_2m_max":[2.6,4.5,5.5,1.4],"temperature_2m_min":[-3.4,-1.5,2.5,-2.6],
+        "precipitation_sum":[0.0,0.0,4.2,1.8],
+        "sunrise":["2026-12-04T07:00","2026-12-05T07:01","2026-12-06T07:02","2026-12-07T07:03"],
+        "sunset":["2026-12-04T16:00","2026-12-05T16:00","2026-12-06T16:00","2026-12-07T16:00"]}}"#;
+
+    #[test]
+    fn odpoved_open_meteo_na_pocasie_domova() {
+        let o = om::rozober_odpoved(ODPOVED).unwrap();
+        let p = pocasie_z_odpovede(&o, "Obec", "2026-12-04").unwrap();
+        assert_eq!(p.obec, "Obec");
+        assert_eq!((p.teplota_c, p.stav), (0, StavPocasia::Hmla), "−0,4 °C → 0 (nie −0)");
+        let den = |d, stav, max, min| DenPredpovede { den_v_tyzdni: d, stav, max_c: max, min_c: min };
+        assert_eq!(
+            p.predpoved,
+            vec![
+                den(6, StavPocasia::Zamracene, 5, -2), // sobota, 4,5 → 5 a −1,5 → −2 (od nuly)
+                den(7, StavPocasia::Dazd, 6, 3),
+                den(1, StavPocasia::Sneh, 1, -3),
+            ]
+        );
+        // večer pred polnocou miestneho dňa: dnešok sa nepočíta ani keď je prvý v odpovedi
+        let p = pocasie_z_odpovede(&o, "Obec", "2026-12-05").unwrap();
+        assert_eq!(p.predpoved.len(), 2);
+        // bez teploty alebo stavu teraz nič (Domov ostane bez počasia)
+        let mut bez = o.clone();
+        bez.teraz.kod = None;
+        assert_eq!(pocasie_z_odpovede(&bez, "Obec", "2026-12-04"), None);
+        // deň bez kódu sa preskočí
+        let mut dira = o.clone();
+        dira.dni[1].kod = None;
+        let p = pocasie_z_odpovede(&dira, "Obec", "2026-12-04").unwrap();
+        assert_eq!(p.predpoved.iter().map(|d| d.den_v_tyzdni).collect::<Vec<_>>(), vec![7, 1]);
+    }
+
+    #[test]
+    fn den_v_tyzdni_a_teploty() {
+        assert_eq!(den_v_tyzdni("2026-12-04"), Some(5), "piatok");
+        assert_eq!(den_v_tyzdni("1970-01-01"), Some(4), "štvrtok");
+        assert_eq!(den_v_tyzdni("2024-02-29"), Some(4));
+        assert_eq!(den_v_tyzdni("2026-13-01"), None);
+        assert_eq!(den_v_tyzdni("2026-12"), None);
+        assert_eq!(den_v_tyzdni("2026-12-04-1"), None);
+        assert_eq!((stupne(-0.4), stupne(0.5), stupne(-12.6), stupne(400.0)), (0, 1, -13, 99));
+        assert_eq!((dni(1), dni(3), dni(0)), ("1 deň".to_string(), "3 dni".to_string(), "0 dní".to_string()));
+        assert_eq!(popis_volby(Some(None)), "miesto nezadané – okno výberu");
+        assert_eq!(popis_volby(Some(Some(&VolbaPocasia::Miesto(miesto())))), "miesto uložené");
+    }
+}

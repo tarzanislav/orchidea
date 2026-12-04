@@ -4,21 +4,33 @@
 //! - kreslí Domov z balíka `tv` (vlákno C, Mozaika) priamo do obrazového buffra KMS; mierka podľa režimu,
 //!   stupnica písma podľa veľkosti televízora z EDID (rozhranie R8);
 //! - tlačidlá dostáva od správcu systému (KLÍČ) na štandardnom vstupe – riadky `CEC <kód>` a `KLAVES <kód>`
-//!   (KLÍČ číta CEC aj vstupné zariadenia); bez udalosti nič nekreslí (chladný systém) – len raz za minútu hodiny;
+//!   (KLÍČ číta CEC aj vstupné zariadenia); bez udalosti nič nekreslí (chladný systém) – len raz za minútu hodiny,
+//!   prebudenie zarovnané na celú minútu (A8, 4. 12. 2026);
+//! - **zhasínanie** (A8, 4. 12. 2026): KLÍČ posiela stav obrazu podľa nečinnosti ako pri stavovej obrazovke
+//!   (`OBRAZ zapnuty|cierny|vypnuty` – „zhasne po 3 min“, `zhasni=`, `vypni=`); pri zhasnutom obraze Domov nemá
+//!   žiadny časovač a prvé tlačidlo ho len prebudí (nevykoná sa); počas filmu hlási `PREHRAVANIE 1` / `0` – pre
+//!   KLÍČ je to činnosť (obraz ani televízor nezhasnú uprostred filmu);
 //! - **Zdroje → USB kľúč** pripojí kľúč len na čítanie a prehrá prvý film (LÝRA – obrazovky súborov sú D3);
 //!   počas filmu idú tlačidlá prehrávaču (pauza, posun, koniec), potom späť na Domov;
-//! - **Vypnúť** pošle správcovi systému riadok `VYPNUT` (potvrdenie a pohotovosť TV cez CEC rieši KLÍČ).
+//! - **Vypnúť** pošle správcovi systému riadok `VYPNUT` a obraz hneď vypne; KLÍČ potom urobí to isté ako po
+//!   nečinnosti – vypnutý obraz, televízor do pohotovosti cez CEC podľa `cec=` (A8, 4. 12. 2026); prebudí ho
+//!   ľubovoľné tlačidlo ovládača (Domov so zameraním na predvolenom prvku). Potvrdenie zatiaľ nie je.
+//! - **Počasie** (A14, 4. 12. 2026 – `pocasie_domova.rs`): voľba miesta z okna sa uloží na kartu, vlákno `pocasie`
+//!   sa pýta Open-Meteo (HTTPS, súradnice 0,1°) a údaje posiela do toho istého kanála; pri prvom spustení (nič
+//!   uložené) sa okno výberu otvorí samo. Miesto ani súradnice nejdú do záznamu.
 //! - **Zdroje → Domáca sieť** otvorí server médií S3 (vlákno F, R434 – `s3::RelaciaS3`): sieť beží vo vlákne `s3`,
 //!   jeho správy idú do toho istého kanála ako tlačidlá ([`Vstup`]) – slučka sa budí len tlačidlom, správou zo
 //!   siete alebo minútou (chladný systém). Tokeny ani adresy servera nejdú na výstup (záznam).
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
+use crate::chlad::StavObrazu;
 use crate::kms::{Kms, Kreslenie};
 use crate::ovladac::{self, Tlacidlo};
+use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
 use orchidea_tv::kreslenie::{self, Vzhlad};
-use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja};
+use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
@@ -40,6 +52,36 @@ enum Vstup {
     Prehravac(String),
     /// R437: prehrávač zavrel výstup (skončil)
     PrehravacKoniec,
+    /// A14 (4. 12. 2026): nové počasie z vlákna `pocasie` (`None` = bez počasia)
+    Pocasie(Option<Pocasie>),
+    /// A8 (4. 12. 2026): stav obrazu od správcu systému (`OBRAZ …`) – zhasínanie ako pri stavovej obrazovke
+    Obraz(StavObrazu),
+}
+
+/// A8 (4. 12. 2026): stav obrazu v riadku `OBRAZ <slovo>` medzi správcom systému a Domovom.
+pub fn slovo_obrazu(s: StavObrazu) -> &'static str {
+    match s {
+        StavObrazu::Zapnuty => "zapnuty",
+        StavObrazu::Cierny => "cierny",
+        StavObrazu::Vypnuty => "vypnuty",
+    }
+}
+
+fn obraz_zo_slova(t: &str) -> Option<StavObrazu> {
+    [StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty]
+        .into_iter()
+        .find(|s| slovo_obrazu(*s) == t.trim())
+}
+
+/// Čas Unix v ms (hodiny systému, SNTP).
+fn teraz_unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A8 (4. 12. 2026): spánok slučky Domova do najbližšej celej minúty hodín (+ 20 ms, aby už platila nová minúta)
+/// – hodiny sa posunú presne a slučka sa nebudí častejšie (predtým každých 5 s).
+pub fn do_dalsej_minuty(unix_ms: i64) -> Duration {
+    Duration::from_millis((60_000 - unix_ms.rem_euclid(60_000) + 20) as u64)
 }
 
 /// Kam sa pripojí USB kľúč (len na čítanie).
@@ -112,6 +154,7 @@ pub fn kluc_domova(t: Tlacidlo) -> Option<Kluc> {
 fn vstup_z_riadku(r: &str) -> Option<Vstup> {
     match r.trim().split_once(' ')? {
         ("KLAVES", kod) => Some(Vstup::Klaves(kod.parse().ok()?)),
+        ("OBRAZ", s) => Some(Vstup::Obraz(obraz_zo_slova(s)?)),
         _ => tlacidlo_z_riadku(r).map(Vstup::Tlacidlo),
     }
 }
@@ -276,13 +319,10 @@ pub fn suradnice(kraj: &str, obec: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// Údaje Domova pre tento okamih (A14 doplní meniny, počasie a pokračovanie; zatiaľ hodiny, zdroje a aplikácie).
-fn udaje() -> UdajeDomova {
-    let teraz = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let (datum, cas) = miestny_cas(teraz);
+/// Údaje Domova pre tento okamih: hodiny, zdroje, aplikácie a posledné počasie z vlákna `pocasie` (A14 doplní
+/// meniny a pokračovanie).
+fn udaje(pocasie: Option<Pocasie>) -> UdajeDomova {
+    let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
     let usb = !oddiely_usb().is_empty();
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
@@ -290,7 +330,7 @@ fn udaje() -> UdajeDomova {
         cas,
         datum,
         meniny: Vec::new(),
-        pocasie: None,
+        pocasie,
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         aplikacie: vec![Aplikacia::Lyra, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
@@ -330,6 +370,17 @@ impl Obrazovka {
     fn kresli_pocasie(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
         let k = kreslenie::prve_spustenie_pocasia(d, v, self.mierka, w);
         self.prenes(&k);
+    }
+
+    /// A8 (4. 12. 2026): zapne, začierni alebo vypne obraz (obsah buffra ostáva); chyba ide do záznamu.
+    fn stav(&mut self, s: StavObrazu) -> bool {
+        match self.kms.stav_obrazu(s) {
+            Ok(()) => true,
+            Err(e) => {
+                println!("TV obraz: zmena na „{}“ sa nepodarila ({e})", slovo_obrazu(s));
+                false
+            }
+        }
     }
 
     fn prenes(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
@@ -435,12 +486,14 @@ fn riadok_prehravaca_do_zaznamu(r: &str) -> bool {
 /// R437: film zo servera S3 – `klic --prehraj --s3` ako samostatný proces (ako A6). Úloha ide na jeho vstup **ako
 /// prvá**, potom príkazy ovládača (`ovladac::riadok`); výstup chodí do kanála slučky (`Vstup::Prehravac`):
 /// `S3_PRIEBEH` a `S3_NOVA_ADRESA` → vlákno S3, nová adresa prúdu → `S3_ADRESA` na vstup, `FILM…` do záznamu.
-/// Vráti, či správca systému medzitým zavrel vstup (Domov potom skončí), a správy S3 odložené počas filmu.
+/// Vráti, či správca systému medzitým zavrel vstup (Domov potom skončí), a správy S3 odložené počas filmu; počasie
+/// a stav obrazu (A8, A14) odloží do `ine` – po filme ich slučka dostane znova.
 fn prehraj_s3(
     uloha: &lyra_prud::UlohaS3,
     vstup: &mpsc::Receiver<Vstup>,
     odosli: &mpsc::Sender<Vstup>,
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
+    ine: &mut Vec<Vstup>,
 ) -> (bool, Vec<crate::s3::SpravaS3>) {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
@@ -525,6 +578,7 @@ fn prehraj_s3(
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::s3::riadok_adresy(a.ako_text()));
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_))) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
@@ -555,11 +609,76 @@ fn jazyk_z_kodu(kod: Option<&str>) -> orchidea_tv::texty::Jazyk {
     Jazyk::VSETKY.into_iter().find(|j| kod.eq_ignore_ascii_case(j.kod())).unwrap_or_default()
 }
 
+/// A8 (4. 12. 2026): obraz Domova späť – najprv čerstvé údaje (hodiny, zdroje, počasie) a celé prekreslenie (Domov,
+/// okno Počasia alebo obrazovka S3), až potom zapnutie (staré hodiny nebliknú). Po tlačidle Vypnúť sa zameria
+/// predvolený prvok (OK po prebudení neopakuje Vypnúť). Vráti minútu, ktorú Domov ukazuje.
+#[allow(clippy::too_many_arguments)]
+fn prebud(
+    o: &mut Obrazovka,
+    d: &mut Domov,
+    v: &Vzhlad,
+    okno: Option<&orchidea_tv::pocasie::OknoPocasia>,
+    s3: &mut Option<crate::s3::RelaciaS3>,
+    s3_vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
+    pocasie: &Option<Pocasie>,
+    po_vypnuti: bool,
+) -> Cas {
+    let u = udaje(pocasie.clone());
+    let cas = u.cas;
+    d.udalost(Udalost::Udaje(Box::new(u)));
+    if po_vypnuti {
+        d.udalost(Udalost::Kluc(Kluc::Domov));
+    }
+    if let Some(r) = s3.as_mut() {
+        // R434: odpočet kódu párovania počas zhasnutého obrazu stál
+        let krok = r.minuta(crate::s3::teraz_ms());
+        vykonaj_s3(krok, s3_vlakno, s3, o, d, v);
+    }
+    match (s3.as_ref(), okno) {
+        (Some(r), _) => {
+            if let Some(k) = r.kresli(v) {
+                o.prenes(&k);
+            }
+        }
+        (None, Some(w)) => o.kresli_pocasie(d, v, w),
+        (None, None) => o.kresli(d, v),
+    }
+    if o.stav(StavObrazu::Zapnuty) {
+        println!("TV obraz: zapnutý");
+    }
+    cas
+}
+
 fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
     let v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk: jazyk_karty() };
     let (mut o, st) = Obrazovka::otvor()?;
-    let mut d = Domov::so_stupnicou(udaje(), st);
+    // A14 (4. 12. 2026): počasie – voľba z karty (`DOMOV/`); služby sa vlákno `pocasie` pýta len pre zadané miesto
+    let karta_domova = pd::karta();
+    // `None` = karta nedostupná, `Some(None)` = nič uložené (prvé spustenie)
+    let volba = karta_domova.as_ref().and_then(|k| pd::citaj(k).ok());
+    println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
+    let prve_spustenie = matches!(volba, Some(None));
+    let miesto = match volba {
+        Some(Some(VolbaPocasia::Miesto(m))) => Some(m),
+        _ => None,
+    };
+    let tx_pocasie = odosli.clone();
+    let pocasie_vlakno = match pd::spusti_vlakno(
+        karta_domova,
+        miesto,
+        Box::new(move |p| {
+            let _ = tx_pocasie.send(Vstup::Pocasie(p));
+        }),
+    ) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            println!("TV počasie: vlákno sa nespustilo ({e})");
+            None
+        }
+    };
+    let mut pocasie: Option<Pocasie> = None;
+    let mut d = Domov::so_stupnicou(udaje(None), st);
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
@@ -576,12 +695,54 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             println!("TV {r}");
         }
     });
-    let mut minuta = udaje().cas;
+    let mut minuta = d.udaje().cas;
     // A14: okno výberu miesta pre Počasie (kraj → obec z miestneho zoznamu) – miesto do záznamu ani von nejde
-    // (súkromie; služba počasia až po súhlase v okne, A14 ďalej)
+    // (súkromie); služba počasia až po zadaní miesta v okne. Pri prvom spustení (nič uložené) sa otvorí samo.
     let mut okno: Option<orchidea_tv::pocasie::OknoPocasia> = None;
+    if prve_spustenie {
+        let dva_kroky = d.usporiadanie() == orchidea_tv::domov::Usporiadanie::Riadky;
+        let w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
+        o.kresli_pocasie(&d, &v, &w);
+        okno = Some(w);
+    }
+    // A8 (4. 12. 2026): stav obrazu Domova – zhasína ho správca systému (nečinnosť) alebo tlačidlo Vypnúť
+    let mut obraz = StavObrazu::Zapnuty;
+    // obraz zhasol tlačidlom Vypnúť – po prebudení zameranie na predvolený prvok
+    let mut po_vypnuti = false;
     loop {
-        let prijate = match vstup.recv_timeout(Duration::from_secs(5)) {
+        // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
+        // prebudení sa prekreslí celý Domov s čerstvými hodinami
+        if obraz == StavObrazu::Zapnuty {
+            let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
+            if cas != minuta {
+                minuta = cas;
+                let zmena = d.udalost(Udalost::Minuta(cas, datum)) != Akcia::Nic;
+                if let Some(r) = s3.as_mut() {
+                    // R434: odpočet kódu párovania; Domov TV je pod obrazovkou S3 – nekreslí sa
+                    let krok = r.minuta(crate::s3::teraz_ms());
+                    vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                } else if zmena && okno.is_none() {
+                    // pod oknom Počasia je Domov za clonou (nie na čítanie) – hodiny sa prekreslia po zatvorení
+                    // okna (predtým minúta prekreslila Domov cez otvorené okno)
+                    o.kresli(&d, &v);
+                }
+            }
+        }
+        // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
+        // časovača (prebudí ho tlačidlo alebo správca systému)
+        let prijate = if obraz == StavObrazu::Zapnuty {
+            vstup.recv_timeout(do_dalsej_minuty(teraz_unix_ms()))
+        } else {
+            vstup.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        // A8: tlačidlo pri zhasnutom obraze Domov len prebudí – nevykoná sa (OK na „Vypnúť“ by inak vyplo znova)
+        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            let po = std::mem::take(&mut po_vypnuti);
+            minuta = prebud(&mut o, &mut d, &v, okno.as_ref(), &mut s3, s3_vlakno.as_ref(), &pocasie, po);
+            obraz = StavObrazu::Zapnuty;
+            continue;
+        }
+        let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
             Ok(Vstup::Klaves(kod)) => match s3.as_mut() {
                 Some(r) if r.pise_adresu() => {
@@ -609,18 +770,48 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             x => x,
         };
         match prijate {
+            // A8 (4. 12. 2026): správca systému zhasína a rozsvecuje obraz ako stavovú obrazovku
+            Ok(Vstup::Obraz(s)) if s != obraz => {
+                if s == StavObrazu::Zapnuty {
+                    let po = std::mem::take(&mut po_vypnuti);
+                    minuta =
+                        prebud(&mut o, &mut d, &v, okno.as_ref(), &mut s3, s3_vlakno.as_ref(), &pocasie, po);
+                    obraz = s;
+                } else if o.stav(s) {
+                    println!("TV obraz: {}", if s == StavObrazu::Cierny { "čierny" } else { "vypnutý" });
+                    obraz = s;
+                }
+            }
+            Ok(Vstup::Obraz(_)) => {}
+            // A14 (4. 12. 2026): nové počasie – Domov sa prekreslí len pri zmene, pri zapnutom obraze a keď je navrchu
+            // (pod oknom Počasia ani pod S3 nie je počasie vidieť – nakreslí sa po zatvorení)
+            Ok(Vstup::Pocasie(p)) => {
+                if p != pocasie {
+                    pocasie = p;
+                    let zmena = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone())))) != Akcia::Nic;
+                    if zmena && obraz == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                        o.kresli(&d, &v);
+                    }
+                }
+            }
             Ok(Vstup::S3(sprava)) => {
                 if let Some(r) = s3.as_mut() {
                     let krok = r.sprava(sprava);
                     // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
                     if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v) {
                         drop(o);
-                        let (koniec_vstupu, odlozene) = prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref());
+                        // A8 (4. 12. 2026): film = činnosť pre správcu systému (nezhasína obraz ani televízor)
+                        println!("PREHRAVANIE 1");
+                        let mut ine = Vec::new();
+                        let (koniec_vstupu, odlozene) =
+                            prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref(), &mut ine);
+                        println!("PREHRAVANIE 0");
                         if koniec_vstupu {
                             return Ok(());
                         }
                         let (o2, _) = Obrazovka::otvor()?;
                         o = o2;
+                        obraz = StavObrazu::Zapnuty;
                         if let Some(r) = s3.as_mut() {
                             let krok = r.po_filme();
                             vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
@@ -632,6 +823,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                 let krok = r.sprava(sprava);
                                 vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                             }
+                        }
+                        // počasie a stav obrazu z času filmu – znova do slučky
+                        for x in ine {
+                            let _ = odosli.send(x);
                         }
                     }
                 }
@@ -652,18 +847,37 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         VysledokOkna::Prekresli => o.kresli_pocasie(&d, &v, w),
                         VysledokOkna::Zadane { kraj, obec } => {
                             let kraj_obce = &w.kraje()[kraj];
-                            // A14 ďalej: súradnice → služba počasia (HTTPS, R7) po súhlase v okne
-                            let miesto =
-                                kraj_obce.obce.get(obec).and_then(|ob| suradnice(&kraj_obce.kraj, ob));
+                            // A14 (4. 12. 2026): miesto so súradnicami 0,1° → vlákno `pocasie` (uloží ho na kartu a
+                            // hneď sa pýta služby); staré počasie (iné miesto) zmizne
+                            let miesto = kraj_obce.obce.get(obec).and_then(|ob| {
+                                let (sirka, dlzka) = suradnice(&kraj_obce.kraj, ob)?;
+                                pd::MiestoPocasia::nove(
+                                    &kraj_obce.kraj,
+                                    ob,
+                                    f64::from(sirka),
+                                    f64::from(dlzka),
+                                )
+                            });
                             println!(
                                 "TV počasie: miesto zadané ({})",
                                 if miesto.is_some() { "súradnice 0,1°" } else { "bez súradníc" }
                             );
+                            if let (Some(m), Some(t)) = (miesto, pocasie_vlakno.as_ref()) {
+                                let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Miesto(m)));
+                                pocasie = None;
+                                d.udalost(Udalost::Udaje(Box::new(udaje(None))));
+                            }
                             okno = None;
                             o.kresli(&d, &v);
                         }
                         VysledokOkna::BezPocasia => {
                             println!("TV počasie: bez počasia");
+                            // A14 (4. 12. 2026): uloží sa „bez“ – okno sa pri ďalšom štarte neotvorí samo
+                            if let Some(t) = pocasie_vlakno.as_ref() {
+                                let _ = t.send(PrikazPocasia::Volba(VolbaPocasia::Bez));
+                            }
+                            pocasie = None;
+                            d.udalost(Udalost::Udaje(Box::new(udaje(None))));
                             okno = None;
                             o.kresli(&d, &v);
                         }
@@ -676,17 +890,25 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         match filmy_na_usb() {
                             Ok(f) => {
                                 drop(o);
-                                let koniec_vstupu = prehraj_film(&f[0], vstup);
+                                // A8 (4. 12. 2026): film = činnosť pre správcu systému (nezhasína)
+                                println!("PREHRAVANIE 1");
+                                let mut ine = Vec::new();
+                                let koniec_vstupu = prehraj_film(&f[0], vstup, &mut ine);
+                                println!("PREHRAVANIE 0");
                                 let _ = sys::odpoj(USB);
                                 if koniec_vstupu {
                                     return Ok(());
                                 }
                                 let (o2, _) = Obrazovka::otvor()?;
                                 o = o2;
+                                obraz = StavObrazu::Zapnuty;
+                                for x in ine {
+                                    let _ = odosli.send(x);
+                                }
                             }
                             Err(e) => println!("TV USB kľúč: {e}"),
                         }
-                        d.udalost(Udalost::Udaje(Box::new(udaje())));
+                        d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                         o.kresli(&d, &v);
                     }
                     // R434: Zdroje → Domáca sieť = server médií S3
@@ -708,8 +930,15 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                         }
                     }
+                    // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
+                    // pohotovosti cez CEC podľa `cec=`; prebudí ho ľubovoľné tlačidlo
                     Akcia::Vypnut => {
                         println!("VYPNUT");
+                        if o.stav(StavObrazu::Vypnuty) {
+                            println!("TV obraz: vypnutý (Vypnúť)");
+                            obraz = StavObrazu::Vypnuty;
+                            po_vypnuti = true;
+                        }
                     }
                     Akcia::Prekresli(_) => o.kresli(&d, &v),
                     Akcia::Pocasie => {
@@ -727,29 +956,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             Ok(Vstup::Koniec) => return Ok(()),
             // premenený vyššie
             Ok(Vstup::Klaves(_)) => {}
+            // minúta – vybaví sa na začiatku slučky
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
-        // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém)
-        let u = udaje();
-        if u.cas != minuta {
-            minuta = u.cas;
-            let zmena = d.udalost(Udalost::Minuta(u.cas, u.datum)) != Akcia::Nic;
-            if let Some(r) = s3.as_mut() {
-                // R434: odpočet kódu párovania; Domov TV je pod obrazovkou S3 – nekreslí sa
-                let krok = r.minuta(crate::s3::teraz_ms());
-                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
-            } else if zmena {
-                o.kresli(&d, &v);
-            }
-        }
     }
 }
 
-/// Prehrá film (obrazovku má na ten čas prehrávač); tlačidlá → príkazy prehrávača.
+/// Prehrá film (obrazovku má na ten čas prehrávač); tlačidlá → príkazy prehrávača. Počasie a stav obrazu (A8, A14)
+/// odloží do `ine` – po filme ich slučka dostane znova.
 /// Vráti `true`, ak správca systému počas filmu zavrel vstup (Domov potom skončí).
-fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
+fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vstup>) -> bool {
     println!("TV film {}", subor.file_name().map(|m| m.to_string_lossy()).unwrap_or_default());
     let koniec = std::cell::Cell::new(false);
     let mut prikazy = || loop {
@@ -766,6 +984,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
             }
             // počas filmu z USB relácia S3 nebeží – správa sa zahodí
             Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_))) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
@@ -787,6 +1006,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>) -> bool {
 // Riadenie Domova z hlavnej slučky správcu systému (KLÍČ): `domov=ano` v SKLENIK.TXT – po meraní, skúškach,
 // skúške prehrávania a hybride KLÍČ uvoľní obrazovku a spustí `klic --tv`; tlačidlá CEC a IR mu posiela riadkami.
 // Pri páde ho spustí znova o 10 s (najviac 5×), potom ostane stavová obrazovka.
+// A8 (4. 12. 2026): Domov dostáva aj stav obrazu (`OBRAZ …` – zhasínanie ako stavová obrazovka) a hlási `VYPNUT`
+// (tlačidlo Vypnúť) a `PREHRAVANIE 1|0` (film = činnosť); tieto riadky nejdú do záznamu.
 // ---------------------------------------------------------------------------------------------------------------
 
 use crate::prehravac::Krok;
@@ -815,6 +1036,43 @@ pub struct RiadenieTv {
     faza: FazaTv,
     pokusov: u32,
     dalsi_pokus: Option<Instant>,
+    /// A8 (4. 12. 2026): stav obrazu, ktorý bežiaci Domov naposledy dostal – posiela sa len zmena
+    obraz: Option<StavObrazu>,
+    /// Domov poslal `VYPNUT` – vyberie ho hlavná slučka ([`RiadenieTv::vezmi_vypnut`])
+    vypnut: bool,
+    /// Domov prehráva film (`PREHRAVANIE 1` … `PREHRAVANIE 0`)
+    prehrava: bool,
+}
+
+/// A8 (4. 12. 2026): riadok výstupu procesu Domova pre správcu systému.
+#[derive(Debug, PartialEq, Eq)]
+enum RiadokDomova<'a> {
+    /// tlačidlo Vypnúť
+    Vypnut,
+    /// film začal (`true`) alebo skončil
+    Prehravanie(bool),
+    /// ostatné – do záznamu
+    Zaznam(&'a str),
+}
+
+fn riadok_domova(r: &str) -> RiadokDomova<'_> {
+    match r.trim() {
+        "VYPNUT" => RiadokDomova::Vypnut,
+        "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
+        "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
+        _ => RiadokDomova::Zaznam(r),
+    }
+}
+
+/// A8 (4. 12. 2026): riadok záznamu po tlačidle Vypnúť – čo urobí CEC podľa `cec=` (televízor uspí len vtedy, keď
+/// ukazuje krabičku – `Cec::obraz_vypnuty`).
+pub fn popis_vypnutia(rezim: Option<crate::cec::Rezim>) -> &'static str {
+    use crate::cec::Rezim;
+    match rezim {
+        Some(Rezim::Vsetko) => "Vypnúť – obraz zhasnutý, TV do pohotovosti cez CEC (ak ukazuje krabičku)",
+        Some(Rezim::LenZapni) => "Vypnúť – obraz zhasnutý, TV sa cez CEC neuspáva (cec=zapni)",
+        Some(Rezim::Nic) | None => "Vypnúť – obraz zhasnutý (bez CEC)",
+    }
 }
 
 impl RiadenieTv {
@@ -840,7 +1098,11 @@ impl RiadenieTv {
                 (FazaTv::Uvolnena, Krok::UvolniObrazovku)
             }
             FazaTv::Uvolnena => match spusti_tv() {
-                Ok((riadky, vstup)) => (FazaTv::Bezi { riadky, vstup }, Krok::Nic),
+                Ok((riadky, vstup)) => {
+                    // nový proces Domova – stav obrazu dostane znova
+                    self.obraz = None;
+                    (FazaTv::Bezi { riadky, vstup }, Krok::Nic)
+                }
                 Err(e) => {
                     h.push(format!("TV (A8): Domov sa nespustil – {e}"));
                     (FazaTv::Vzdane, Krok::ObnovObrazovku)
@@ -850,7 +1112,11 @@ impl RiadenieTv {
                 let mut koniec = false;
                 loop {
                     match riadky.try_recv() {
-                        Ok(r) => h.push(format!("TV (A8): {r}")),
+                        Ok(r) => match riadok_domova(&r) {
+                            RiadokDomova::Vypnut => self.vypnut = true,
+                            RiadokDomova::Prehravanie(p) => self.prehrava = p,
+                            RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
+                        },
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
                             koniec = true;
@@ -859,6 +1125,7 @@ impl RiadenieTv {
                     }
                 }
                 if koniec {
+                    self.prehrava = false;
                     (FazaTv::Konci { od: Instant::now() }, Krok::Nic)
                 } else {
                     (FazaTv::Bezi { riadky, vstup }, Krok::Nic)
@@ -892,6 +1159,24 @@ impl RiadenieTv {
     /// Kláves IR alebo klávesnice (`KEY_*`) pre Domov.
     pub fn klaves(&mut self, kod: u16) {
         self.posli(&format!("KLAVES {kod}"));
+    }
+
+    /// A8 (4. 12. 2026): stav obrazu podľa nečinnosti (aj po Vypnúť) pre bežiaci Domov – `OBRAZ …`, len pri zmene.
+    pub fn obraz(&mut self, s: StavObrazu) {
+        if matches!(self.faza, FazaTv::Bezi { .. }) && self.obraz != Some(s) {
+            self.obraz = Some(s);
+            self.posli(&format!("OBRAZ {}", slovo_obrazu(s)));
+        }
+    }
+
+    /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
+    pub fn vezmi_vypnut(&mut self) -> bool {
+        std::mem::take(&mut self.vypnut)
+    }
+
+    /// A8 (4. 12. 2026): Domov prehráva film – pre správcu systému činnosť (nezhasína obraz ani televízor).
+    pub fn prehrava(&self) -> bool {
+        self.prehrava && matches!(self.faza, FazaTv::Bezi { .. })
     }
 
     fn posli(&mut self, r: &str) {
@@ -968,6 +1253,47 @@ mod skusky {
         assert!(matches!(vstup_z_riadku("KLAVES 30"), Some(Vstup::Klaves(30))));
         assert!(matches!(vstup_z_riadku("CEC 33"), Some(Vstup::Tlacidlo(Tlacidlo::Cislo(1)))));
         assert!(vstup_z_riadku("KLAVES x").is_none() && vstup_z_riadku("INE 1").is_none());
+    }
+
+    #[test]
+    fn minuta_zarovnana_na_hodiny() {
+        // 4. 12. 2026 10:30:15,250 UTC → do 10:31:00 je 44,75 s (+ 20 ms)
+        let t = 1_796_380_215_250;
+        assert_eq!(do_dalsej_minuty(t), Duration::from_millis(44_770));
+        // presne na začiatku minúty – celá ďalšia minúta
+        assert_eq!(do_dalsej_minuty(1_796_380_200_000), Duration::from_millis(60_020));
+        assert_eq!(do_dalsej_minuty(1_796_380_259_999), Duration::from_millis(21));
+        // po prebudení už platí nová minúta
+        let po = t + do_dalsej_minuty(t).as_millis() as i64;
+        assert_ne!(miestny_cas(t / 1000).1, miestny_cas(po / 1000).1);
+    }
+
+    #[test]
+    fn stav_obrazu_v_riadkoch_a8() {
+        for s in [StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty] {
+            let r = format!("OBRAZ {}", slovo_obrazu(s));
+            assert!(matches!(vstup_z_riadku(&r), Some(Vstup::Obraz(x)) if x == s), "{r}");
+        }
+        assert!(vstup_z_riadku("OBRAZ zhasnuty").is_none());
+        assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
+        assert_eq!(riadok_domova("PREHRAVANIE 1\r"), RiadokDomova::Prehravanie(true));
+        assert_eq!(riadok_domova("PREHRAVANIE 0"), RiadokDomova::Prehravanie(false));
+        assert_eq!(
+            riadok_domova("TV počasie: údaje obnovené (3 dni)"),
+            RiadokDomova::Zaznam("TV počasie: údaje obnovené (3 dni)")
+        );
+        use crate::cec::Rezim;
+        assert!(popis_vypnutia(Some(Rezim::Vsetko)).contains("do pohotovosti cez CEC"));
+        assert!(popis_vypnutia(Some(Rezim::LenZapni)).contains("neuspáva"));
+        assert_eq!(popis_vypnutia(None), popis_vypnutia(Some(Rezim::Nic)));
+    }
+
+    #[test]
+    fn riadenie_tv_bez_procesu_nic_neposiela() {
+        let mut r = RiadenieTv::nove();
+        r.obraz(StavObrazu::Vypnuty);
+        assert_eq!(r.obraz, None, "Domov nebeží – stav sa neposiela ani nepamätá");
+        assert!(!r.vezmi_vypnut() && !r.prehrava());
     }
 
     #[test]
