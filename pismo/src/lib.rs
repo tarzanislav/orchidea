@@ -135,6 +135,21 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('•', 0.3, "O 0.15 0.4 0.07 0.07 0 360"),
     ('*', 0.44, "M 0.22 1 L 0.22 0.56 M 0.02 0.89 L 0.42 0.67 M 0.02 0.67 L 0.42 0.89"),
     ('#', 0.66, "M 0.2 0 L 0.3 1 M 0.42 0 L 0.52 1 M 0.02 0.33 L 0.62 0.33 M 0.06 0.67 L 0.66 0.67"),
+    // zavináč: vonkajší oblúk otvorený vpravo dole, vnútorné „a“ s driekom a háčikom (mená a e-maily v IPTV)
+    (
+        '@',
+        0.8,
+        "O 0.4 0.42 0.4 0.52 -17 305 O 0.4 0.46 0.18 0.18 0 360 M 0.58 0.64 L 0.58 0.3 O 0.68 0.3 0.1 0.1 180 360",
+    ),
+    // ampersand: horné očko, noha šikmo dole vpravo, misa vľavo dole a chvost hore vpravo (adresy M3U)
+    (
+        '&',
+        0.66,
+        "O 0.28 0.79 0.15 0.18 -60 230 L 0.66 0 M 0.355 0.634 L 0.106 0.378 O 0.27 0.24 0.2 0.24 145 330 L 0.62 0.38",
+    ),
+    ('$', 0.56, "O 0.28 0.73 0.25 0.22 25 270 O 0.28 0.29 0.27 0.22 90 -155 M 0.28 1.08 L 0.28 -0.08"),
+    ('~', 0.5, "O 0.125 0.38 0.125 0.08 180 0 O 0.375 0.38 0.125 0.08 180 360"),
+    ('|', 0.0, "M 0 1.1 L 0 -0.25"),
     ('…', 0.56, "M 0 0 L 0 0.005 M 0.28 0 L 0.28 0.005 M 0.56 0 L 0.56 0.005"),
     ('✓', 0.62, "M 0 0.36 L 0.22 0.08 L 0.62 0.72"),
     // približne (≈) – dve vlnovky (odhad okolia, R123)
@@ -613,6 +628,26 @@ mod skusky {
     fn a_koniec(pismo: &Pismo, t: &str) -> f32 {
         let mut p = Platno::nove(80, 80, 0);
         p.text(pismo, t, 20.0, 60.0, 40.0, 4.0, 0xFFFFFF)
+    }
+
+    #[test]
+    fn tlacitelne_ascii_okrem_piatich_znakov() {
+        // chýbajú len \ ^ ` { } (zatiaľ nepotrebné); @ & $ ~ | pre mená, e-maily a adresy (IPTV)
+        let pismo = Pismo::stonka();
+        for c in (33u8..127).map(char::from).filter(|c| !"\\^`{}".contains(*c)) {
+            assert!(pismo.ma(c), "chýba znak {c}");
+            let mut p = Platno::nove(80, 80, 0);
+            p.text(&pismo, &c.to_string(), 20.0, 55.0, 30.0, 3.0, 0xFFFFFF);
+            assert!(plocha(&p, 0) > 10, "znak {c} je prázdny");
+        }
+        // zavináč a ampersand sú v rámčeku znakov (nad dolným ťahom, pod diakritikou)
+        for c in ['@', '&', '$', '|'] {
+            let mut p = Platno::nove(80, 120, 0);
+            p.text(&pismo, &c.to_string(), 20.0, 80.0, 40.0, 3.0, 0xFFFFFF);
+            let riadky: Vec<usize> = (0..120).filter(|&y| (0..80).any(|x| p.body[y * 80 + x] != 0)).collect();
+            let (hore, dole) = (80.0 - riadky[0] as f32, riadky[riadky.len() - 1] as f32 - 80.0);
+            assert!(hore <= HORE * 40.0 + 3.0 && dole <= -DOLE * 40.0 + 3.0, "{c}: hore {hore}, dole {dole}");
+        }
     }
 
     #[test]

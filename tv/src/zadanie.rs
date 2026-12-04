@@ -133,7 +133,11 @@ fn rady(druh: DruhKlavesnice, strana: Strana) -> Vec<Vec<(Klavesa, usize)>> {
                     znaky("1234567890"),
                     znaky("!#%*+=?:()"),
                     znaky("[]<>;,'\"/_"),
-                    vec![(Klavesa::Znak('.'), 1), (Klavesa::Znak('-'), 1), (Klavesa::Medzera, 8)],
+                    {
+                        let mut r = znaky(".-@&$~|");
+                        r.push((Klavesa::Medzera, 3));
+                        r
+                    },
                     spodny(Strana::Male, Strana::Velke),
                 ],
                 _ => vec![

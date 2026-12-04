@@ -169,15 +169,17 @@ fn klavesnica_textu_velke_pismena_znaky_a_medzera() {
     assert!(o.zadanie().unwrap().velke_pismena());
     na(&mut o, 1, 0);
     k(&mut o, Kluc::Ok);
-    // „!#%“ → znaky: rad 3 má bodku, pomlčku a medzeru
+    // „!#%“ → znaky: rad 3 má `. - @ & $ ~ |` a medzeru
     na(&mut o, 4, 1);
     k(&mut o, Kluc::Ok);
     let z = o.zadanie().unwrap();
     assert!(z.strana_znakov() && !z.velke_pismena());
-    assert_eq!(z.pocty_klaves(), vec![10, 10, 10, 3, 4]);
+    assert_eq!(z.pocty_klaves(), vec![10, 10, 10, 8, 4]);
     na(&mut o, 1, 0);
     k(&mut o, Kluc::Ok); // „!“
     na(&mut o, 3, 2);
+    k(&mut o, Kluc::Ok); // „@“
+    na(&mut o, 3, 7);
     k(&mut o, Kluc::Ok); // medzera
     // z medzery (široký kláves) nahor na kláves najbližší stredu
     k(&mut o, Kluc::Hore);
@@ -193,8 +195,8 @@ fn klavesnica_textu_velke_pismena_znaky_a_medzera() {
     k(&mut o, Kluc::Ok);
     k(&mut o, Kluc::Spat); // z hesla späť na meno – meno ostalo
     assert_eq!(o.stav(), StavZdroja::Pole(PoleZdroja::Meno));
-    assert_eq!(o.zadanie().unwrap().dlzka(), 4);
-    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "Q! q");
+    assert_eq!(o.zadanie().unwrap().dlzka(), 5);
+    assert_eq!(o.zadanie().unwrap().zobrazeny_text(), "Q!@ q");
 }
 
 /// Stavy na meranie obrazu: výber druhu (oba zamerané), server s chybou, heslo s posledným znakom, meno na strane
