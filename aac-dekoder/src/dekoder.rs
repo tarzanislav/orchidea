@@ -231,6 +231,7 @@ pub struct DekoderAac {
     pcm: Box<[f32; DLZKA_RAMCA]>,
     /// POKUS (vetva d/pokus-cce)
     pub pokus_cce: u8,
+    ladenie_blok: u32,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -292,6 +293,7 @@ impl DekoderAac {
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
             pokus_cce: 0,
+            ladenie_blok: 0,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -395,6 +397,45 @@ impl DekoderAac {
                 .map(|&(t, _, ch)| ch + if t == prvok::CPE { 2 } else { 1 })
                 .max()
                 .unwrap_or(0);
+        }
+        self.ladenie_blok += 1;
+        if self.ladenie_blok <= 70 && std::env::var_os("AAC_LADENIE").is_some() {
+            for v in &self.vazby {
+                let h = &v.hlavicka;
+                let mut riadok = format!(
+                    "r{} cce{} ind{} dom{} zn{} m{} ics {:?}/{} max{} zoz{}:",
+                    self.ladenie_blok - 1,
+                    h.znacka,
+                    h.nezavisla as u8,
+                    h.po_tns as u8,
+                    h.znamienko as u8,
+                    h.mierka,
+                    v.ics.sekvencia,
+                    v.ics.pocet_skupin,
+                    v.ics.max_sfb,
+                    h.zoznamov
+                );
+                for z in &v.zisky {
+                    riadok += &format!(" [{:.3} {:.3} {:.3}]", z[0], z[1], z[2]);
+                }
+                for c in &h.ciele {
+                    let typ = if c.cpe { prvok::CPE } else { prvok::SCE };
+                    let ch = self.mapa.iter().find(|m| m.0 == typ && m.1 == c.znacka).map(|m| m.2);
+                    riadok += &format!(
+                        " | {}{} ch{:?} l{:?} r{:?}",
+                        if c.cpe { "CPE" } else { "SCE" },
+                        c.znacka,
+                        ch,
+                        c.zoznam_l,
+                        c.zoznam_r
+                    );
+                    if let Some(ch) = ch {
+                        let k = &self.kanaly[ch];
+                        riadok += &format!(" {:?} tns{}", k.ics.sekvencia, k.tns.is_some() as u8);
+                    }
+                }
+                eprintln!("{riadok}");
+            }
         }
         self.pridaj_vazby(false)?;
         for st in self.kanaly.iter_mut().filter(|k| k.v_bloku) {

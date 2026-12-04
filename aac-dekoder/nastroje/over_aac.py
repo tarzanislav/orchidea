@@ -92,6 +92,7 @@ K_MIN = 16
 SKALA = 32768.0
 CHYBY = []
 UPOZORNENIA = []
+LADENIE = {}
 ZACIATOK = time.monotonic()
 # toky AAC-LC v ISO/IEC 14496-26: al<nastavenie>_<fs> (prieskum A6, #23) – rovnaký výber ako iso_pas.py
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
@@ -473,6 +474,7 @@ def nas_dekoduj(forma, vstup, von, asc=None):
     """forma: adts | loas | aul. Vráti (kód, AAC{}, ZVUK{}, VYSLEDOK{}, chyba)."""
     volby = {"adts": [], "loas": ["--loas"], "aul": ["--asc", asc or "", "--aul"]}[forma]
     rc, out, err = spusti([PROGRAM, *volby, vstup, von])
+    LADENIE["err"] = err
     polia = {}
     for r in out.splitlines():
         if r.split(" ", 1)[0] in ("AAC", "ZVUK", "VYSLEDOK"):
@@ -910,7 +912,11 @@ def iso(adresar):
             CHYBY.append(f"ISO {meno}: {e}")
             print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ❌ {e} |")
             continue
+        if variant == 1 and meno.startswith("al07_16"):
+            os.environ["AAC_LADENIE"] = "1"
         rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + ".nas.f32", forma[2])
+        if os.environ.pop("AAC_LADENIE", None):
+            print("\n```\n" + LADENIE.get("err", "")[:20000] + "\n```\n")
         if rc == 3 and (not lc or forma[0] == "loas"):
             print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ⏭ nepodporované |")
             continue
