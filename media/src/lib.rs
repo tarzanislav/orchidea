@@ -25,6 +25,7 @@
 //! dekodéra), dekodéry [`pcm`] a [`flac`], [`r5`] (rozhranie pre ORCHIDEA OS) a [`titulky`] (WebVTT, SRT, ASS/SSA).
 #![forbid(unsafe_code)]
 
+pub mod aac;
 pub mod ac3;
 pub mod ac3_subor;
 pub mod adts_subor;

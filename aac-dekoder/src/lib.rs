@@ -15,6 +15,7 @@
 //! **Moduly** (každá časť v osobitnom súbore, aby sa súbežná práca nezrážala):
 //! - [`banka`] – banka filtrov syntézy (D4b-3): IMDCT 2048/256, okná sínus a KBD, sekvencie okien, prekrytie.
 //! - [`bity`] – čítačka bitov s kontrolou konca (prúd D).
+//! - [`dekoder`] – rozhranie dekodéra (`DekoderAac`), rámce ADTS, poradie kanálov; syntax D4b-1 čaká na N2203.
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
 //!
@@ -24,5 +25,6 @@
 
 pub mod banka;
 pub mod bity;
+pub mod dekoder;
 pub mod konfiguracia;
 pub mod spektrum;

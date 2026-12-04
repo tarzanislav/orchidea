@@ -205,6 +205,8 @@ pub fn dekoder_zvuku(stopa: &crate::stopa::Stopa) -> Vysledok<Box<dyn DekoderZvu
         // chybu pri prvom rámci)
         Kodek::MpegAudio { .. } => Ok(Box::new(crate::mpa::dekoder::MpaDekoder::novy(parametre)?)),
         Kodek::Ac3 => Ok(Box::new(crate::ac3::dekoder::Ac3Dekoder::novy(parametre)?)),
+        // vlastný AAC (D4); kým syntax nie je, `MimoRozsahu` → vonkajší dekodér (A5)
+        Kodek::Aac => Ok(Box::new(crate::aac::AacDekoder::novy(&stopa.konfiguracia, parametre)?)),
         k => Err(Chyba::MimoRozsahu(format!("dekodér zvuku {} ešte nie je", k.meno()))),
     }
 }

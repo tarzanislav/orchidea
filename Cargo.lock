@@ -124,6 +124,7 @@ version = "0.1.0"
 name = "orchidea-media"
 version = "0.1.0"
 dependencies = [
+ "orchidea-aac-dekoder",
  "orchidea-hevc",
  "orchidea-jadro",
  "orchidea-zariadenie",

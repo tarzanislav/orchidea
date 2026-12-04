@@ -37,12 +37,14 @@ jobs:
         run: sh nastroje/balicky.sh ffmpeg
       - name: Skripty rozhodcu sa dajú preložiť
         run: python3 -m py_compile aac-dekoder/nastroje/*.py
-      - name: Zostavenie aac_pcm (a media_mpa, ak media už dekóduje AAC) – len ak už existujú
+      - name: Zostavenie aac_pcm (a media_mpa, ak media už dekóduje AAC) – len keď je syntax hotová
         id: dekoder
         shell: bash
         run: |
           program=-; media=
-          if [ -f aac-dekoder/Cargo.toml ] && [ -f aac-dekoder/examples/aac_pcm.rs ]; then
+          # príklad aac_pcm existuje skôr než syntax (D4b-1); kým `SYNTAX_HOTOVA` nie je true, vráti pre AAC-LC kód 3
+          # a porovnanie by bolo ❌ – preto sa rozhodcovi dá až potom (dovtedy ⏭ „dekodér ešte nie je“)
+          if [ -f aac-dekoder/examples/aac_pcm.rs ] && grep -q 'SYNTAX_HOTOVA: bool = true' aac-dekoder/src/dekoder.rs; then
             rustup toolchain install && rustup show
             cargo build --locked --release -p orchidea-aac-dekoder --example aac_pcm
             program=target/release/examples/aac_pcm
@@ -51,7 +53,7 @@ jobs:
               media=target/release/examples/media_mpa
             fi
           else
-            echo "aac-dekoder/examples/aac_pcm.rs ešte nie je – porovnanie sa preskočí"
+            echo "vlastná syntax AAC (SYNTAX_HOTOVA) ešte nie je – porovnanie sa preskočí"
           fi
           echo "program=$program" >> "$GITHUB_OUTPUT"
           echo "media=$media" >> "$GITHUB_OUTPUT"

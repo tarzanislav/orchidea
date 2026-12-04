@@ -14,6 +14,7 @@ vrstva = 2
 [dependencies]
 orchidea-jadro.workspace = true
 orchidea-zariadenie.workspace = true
+orchidea-aac-dekoder.workspace = true
 
 [dev-dependencies]
 # len pomocný program pre rozhodcu (MD5 paketov ako ffprobe); knižnica od balíka hevc nezávisí
