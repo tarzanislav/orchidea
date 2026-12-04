@@ -9,17 +9,29 @@
 //!   `https://` neotvorí (A, #27 7385010692) – radšej chyba ako overenie bez času.
 //! - **Výstup len čísla:** `S3_PRIEBEH udalost=… poloha_ms=…` (Domov z neho urobí hlásenie serveru) a pri vypršaní
 //!   adresy `S3_NOVA_ADRESA poloha_ms=…`.
+//! - **OSD (C, `OsdS3`) na rovine nad videom (A20, `Kms::zobraz_osd`):** klávesy ovládača (`CEC <kód>`,
+//!   `KLAVES <kód>` od hostiteľa) idú do OSD – šípky, OK a Späť; tlačidlá prehrávania (Prehrať, Pauza, Stop,
+//!   pretáčanie) idú rovno do prehrávača. Zmena zvuku alebo titulkov → `S3_ZMENA poloha_ms=… zvuk=… titulky=…`,
+//!   ďalší diel → `S3_DALSI` a koniec. Keď karta rovinu OSD nemá, klávesy ostanú príkazmi bez OSD. Rovina sa
+//!   vypne hneď, keď OSD zmizne (chladný systém).
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use lyra_prud::s3::{HlasenieS3, UlohaS3, riadok_novej_adresy, riadok_priebehu};
+use lyra_prud::s3::{HlasenieS3, RIADOK_DALSI, UlohaS3, riadok_novej_adresy, riadok_priebehu, riadok_zmeny};
 use lyra_prud::{OtvaracHttp, Ovladanie, VolbyHls, VolbyVlakna, otvor_ulohu, predvoleny_rozpocet};
 use orchidea_media::kontajner::{Kontajner, Posun};
 use orchidea_media::prehravanie::Prehravanie;
 use orchidea_siet::tls::Overovac;
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::{OsdS3, PrikazOsd, UdalostOsd};
+
+use crate::kms::Kms;
+use crate::ovladac::{Prikaz, Tlacidlo};
 
 /// Najneskôr takto dlho po štarte musí byť kontajner otvorený (prvá požiadavka, hlavička).
 const OTVORENIE: Duration = Duration::from_secs(60);
@@ -44,7 +56,34 @@ pub(crate) fn overenie(adresa: &str) -> Result<Option<Arc<dyn Overovac + Send + 
     Ok(Some(Arc::new(o)))
 }
 
-/// Stav filmu S3 v prehrávači: otvorenie zdroja, hlásenie priebehu, obnova adresy.
+/// Rozmery roviny OSD (body návrhu C).
+const OSD_W: u32 = 1920;
+const OSD_H: u32 = 1080;
+
+/// Stav OSD: obrazovka C, či je rovina zapnutá, vybraný zvuk a titulky (pre `S3_ZMENA`).
+struct StavOsd {
+    osd: OsdS3,
+    vzhlad: Vzhlad<'static>,
+    zapnute: bool,
+    zvuk: Option<u32>,
+    titulky: Option<String>,
+}
+
+/// Kláves ovládača → kláves OSD (navigácia); tlačidlá prehrávania idú rovno do prehrávača.
+fn kluc_osd(t: Tlacidlo) -> Option<Kluc> {
+    Some(match t {
+        Tlacidlo::Hore => Kluc::Hore,
+        Tlacidlo::Dole => Kluc::Dole,
+        Tlacidlo::Vlavo => Kluc::Vlavo,
+        Tlacidlo::Vpravo => Kluc::Vpravo,
+        Tlacidlo::Ok => Kluc::Ok,
+        Tlacidlo::Spat => Kluc::Spat,
+        Tlacidlo::Ponuka => Kluc::Ponuka,
+        _ => return None,
+    })
+}
+
+/// Stav filmu S3 v prehrávači: otvorenie zdroja, hlásenie priebehu, obnova adresy, OSD.
 pub struct FilmS3 {
     uloha: UlohaS3,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
@@ -55,12 +94,28 @@ pub struct FilmS3 {
     cas: Cell<Option<i64>>,
     kolo: Cell<Option<Instant>>,
     ohlasena_adresa: Cell<bool>,
+    /// klávesy ovládača od hostiteľa
+    tlacidla: Receiver<Tlacidlo>,
+    /// príkazy pre slučku prehrávača (z OSD alebo z kláves bez OSD)
+    prikazy: RefCell<VecDeque<Prikaz>>,
+    osd: RefCell<Option<StavOsd>>,
+    /// karta rovinu OSD nemá (skúsilo sa) – klávesy ostanú príkazmi
+    bez_osd: Cell<bool>,
 }
 
 impl FilmS3 {
-    /// `adresy` = nové podpísané adresy zo štandardného vstupu (riadky `S3_ADRESA`).
-    pub fn novy(uloha: UlohaS3, adresy: Receiver<String>) -> Result<FilmS3, String> {
+    /// `adresy` = nové podpísané adresy zo štandardného vstupu (riadky `S3_ADRESA`), `tlacidla` = klávesy
+    /// ovládača (riadky `CEC`/`KLAVES`).
+    pub fn novy(
+        uloha: UlohaS3,
+        adresy: Receiver<String>,
+        tlacidla: Receiver<Tlacidlo>,
+    ) -> Result<FilmS3, String> {
         Ok(FilmS3 {
+            tlacidla,
+            prikazy: RefCell::new(VecDeque::new()),
+            osd: RefCell::new(None),
+            bez_osd: Cell::new(false),
             overenie: overenie(&uloha.adresa)?,
             hlasenie: RefCell::new(HlasenieS3::z_ulohy(&uloha)),
             uloha,
@@ -95,8 +150,128 @@ impl FilmS3 {
         Ok(Box::new(k))
     }
 
-    /// Volá slučka prehrávača v každom kole (s počtom posunov) – najviac 4× za sekundu niečo urobí.
-    pub fn kolo(&self, p: &Prehravanie, posunov: u64) {
+    /// Ďalší príkaz pre slučku prehrávača (z OSD alebo kláves bez OSD).
+    pub fn prikaz(&self) -> Option<Prikaz> {
+        self.prikazy.borrow_mut().pop_front()
+    }
+
+    /// Volá slučka prehrávača v každom kole (s počtom posunov): klávesy a OSD hneď, hlásenie najviac 4× za
+    /// sekundu.
+    pub fn kolo(&self, p: &Prehravanie, posunov: u64, kms: &mut Kms) {
+        self.kolo_osd(p, kms);
+        self.kolo_hlasenia(p, posunov);
+    }
+
+    /// OSD: klávesy, stav prehrávania, prekreslenie zmeneného obdĺžnika na rovine nad videom.
+    fn kolo_osd(&self, p: &Prehravanie, kms: &mut Kms) {
+        let tlacidla: Vec<Tlacidlo> = self.tlacidla.try_iter().collect();
+        let mut stav = self.osd.borrow_mut();
+        if stav.is_none() && !self.bez_osd.get() && kms.osd_mozne() {
+            let tema = orchidea_vzhlad::tema::TEMY[0];
+            let vzhlad = Vzhlad {
+                tema,
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: crate::tv_obrazovka::jazyk_karty(),
+            };
+            let udaje = udaje_osd(&self.uloha);
+            let zvuk = udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud);
+            let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
+            let osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
+            *stav = Some(StavOsd { osd, vzhlad, zapnute: false, zvuk, titulky });
+        }
+        let Some(s) = stav.as_mut() else {
+            // bez OSD: tlačidlá → príkazy filmu
+            let mut pr = self.prikazy.borrow_mut();
+            pr.extend(tlacidla.into_iter().filter_map(crate::ovladac::prikaz_filmu));
+            return;
+        };
+        let t = crate::sys::monotonny_ns();
+        let st = p.stav(t);
+        let h = self.hlasenie.borrow();
+        let poloha_ms = st.cas_ns.or(self.cas.get()).map_or(0, |c| h.poloha_ms(c));
+        let dlzka_ms = self.uloha.dlzka_ms.unwrap_or(0);
+        let mut zmena: Option<(u32, u32, u32, u32)> = None;
+        let mut udalosti = vec![
+            UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza: st.pauza },
+            UdalostOsd::Cas((t / 1_000_000).max(0) as u64),
+        ];
+        for tl in tlacidla {
+            match kluc_osd(tl) {
+                Some(k) => udalosti.push(UdalostOsd::Kluc(k)),
+                None => self.prikazy.borrow_mut().extend(crate::ovladac::prikaz_filmu(tl)),
+            }
+        }
+        for u in udalosti {
+            let o = s.osd.udalost(u);
+            if let Some(r) = o.prekresli {
+                let x = r.x.max(0.0).floor() as u32;
+                let y = r.y.max(0.0).floor() as u32;
+                let (x2, y2) =
+                    (((r.x + r.w).ceil() as u32).min(OSD_W), ((r.y + r.h).ceil() as u32).min(OSD_H));
+                let novy = (x.min(OSD_W), y.min(OSD_H), x2.saturating_sub(x), y2.saturating_sub(y));
+                zmena = Some(match zmena {
+                    None => novy,
+                    Some((a, b, w, v)) => {
+                        let (ax2, by2) = ((a + w).max(novy.0 + novy.2), (b + v).max(novy.1 + novy.3));
+                        let (ax, by) = (a.min(novy.0), b.min(novy.1));
+                        (ax, by, ax2 - ax, by2 - by)
+                    }
+                });
+            }
+            match o.prikaz {
+                None => {}
+                Some(PrikazOsd::PauzaPrepni) => {
+                    self.prikazy.borrow_mut().push_back(Prikaz::PauzaAleboPokracuj)
+                }
+                Some(PrikazOsd::Posun(ms)) => {
+                    // OSD dáva cieľ v čase média (server); slučka posúva o rozdiel od aktuálneho času kontajnera
+                    if let Some(c) = st.cas_ns.or(self.cas.get()) {
+                        self.prikazy.borrow_mut().push_back(Prikaz::Posun(h.cas_ns(ms).saturating_sub(c)));
+                    }
+                }
+                Some(PrikazOsd::Zvuk(z)) => {
+                    s.zvuk = z;
+                    println!("{}", riadok_zmeny(poloha_ms, s.zvuk, s.titulky.as_deref()));
+                }
+                Some(PrikazOsd::Titulky(id)) => {
+                    s.titulky = id;
+                    println!("{}", riadok_zmeny(poloha_ms, s.zvuk, s.titulky.as_deref()));
+                }
+                Some(PrikazOsd::DalsiDiel) => {
+                    println!("{RIADOK_DALSI}");
+                    self.prikazy.borrow_mut().push_back(Prikaz::Stop);
+                }
+                Some(PrikazOsd::Koniec) => self.prikazy.borrow_mut().push_back(Prikaz::Stop),
+            }
+        }
+        drop(h);
+        // kreslenie: len pri zmene; skryté OSD vypne rovinu (číta pamäť stále – chladný systém)
+        if !s.osd.viditelne() {
+            if s.zapnute {
+                if let Err(e) = kms.skry_osd() {
+                    println!("FILM_CHYBA OSD: {e}");
+                }
+                s.zapnute = false;
+            }
+            return;
+        }
+        let zmena = if s.zapnute { zmena } else { Some((0, 0, OSD_W, OSD_H)) };
+        if let Some(z) = zmena.filter(|z| z.2 > 0 && z.3 > 0) {
+            let body = s.osd.argb(&s.vzhlad, 1.0);
+            let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
+            match kms.zobraz_osd(&bajty, OSD_W, OSD_H, z) {
+                Ok(()) => s.zapnute = true,
+                Err(e) => {
+                    // karta rovinu nad videom nemá: ďalej bez OSD
+                    println!("FILM_CHYBA OSD: {e}");
+                    *stav = None;
+                    self.bez_osd.set(true);
+                }
+            }
+        }
+    }
+
+    fn kolo_hlasenia(&self, p: &Prehravanie, posunov: u64) {
         let teraz = Instant::now();
         if self.kolo.get().is_some_and(|k| teraz.duration_since(k) < KOLO) && posunov == self.posunov.get() {
             return;
@@ -144,10 +319,6 @@ impl FilmS3 {
 }
 
 /// Údaje OSD (C, `UdajeOsd`) z úlohy – samostatný proces prehrávača plán servera nemá, len úlohu na vstupe.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "OSD sa zapojí s rovinou OSD (A) a klávesmi od hostiteľa (F)")
-)]
 pub fn udaje_osd(u: &UlohaS3) -> orchidea_tv::s3::UdajeOsd {
     use orchidea_tv::s3::{StopaTitulkovOsd, StopaZvukuOsd, UdajeOsd};
     let p = &u.popis;
@@ -261,7 +432,7 @@ mod skusky {
         );
         let u = UlohaS3::citaj(&mut std::io::Cursor::new(uloha.into_bytes())).unwrap();
         let (_tx, rx) = std::sync::mpsc::channel();
-        let film = FilmS3::novy(u, rx).unwrap();
+        let film = FilmS3::novy(u, rx, std::sync::mpsc::channel().1).unwrap();
         assert!(film.overenie.is_none(), "http:// bez overenia");
         let mut k = film.otvor().unwrap();
         assert!(film.ovladanie.borrow().is_some(), "priamy prúd má ovládanie adresy");

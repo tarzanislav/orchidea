@@ -1231,7 +1231,7 @@ impl Kms {
 
     /// A20 (prosba D): OSD nad videom je možné – video beží a karta má prekryvnú rovinu ARGB alebo hlavnú rovinu
     /// s ARGB8888. Či je rovina naozaj nad videom, zistí až `zobraz_osd` (skúška nanečisto podľa `zpos`).
-    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD), A20 4. 12. 2026
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn osd_mozne(&self) -> bool {
         self.video_zapnute && (!self.osd_kandidati.is_empty() || self.formaty.contains(&ARGB8888))
     }
@@ -1239,7 +1239,7 @@ impl Kms {
     /// A20: zobrazí obraz OSD (ARGB8888 s predvynásobenou priehľadnosťou, riadok `sirka * 4` B) nad videom.
     /// Prvé volanie vytvorí buffer a vyberie rovinu (prekryvnú alebo hlavnú so `zpos` nad videom); ďalšie
     /// prepíšu len obdĺžnik `zmena` (x, y, šírka, výška) priamo v pamäti obrazu – bez atómového nastavenia.
-    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD)
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn zobraz_osd(
         &mut self,
         argb: &[u8],
@@ -1281,7 +1281,7 @@ impl Kms {
     }
 
     /// A20: schová OSD – prekryvnú rovinu vypne, hlavnú vráti pod video (vypnutá alebo priehľadná).
-    #[allow(dead_code)] // zapojí D (prehrávač S3 – OSD)
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn skry_osd(&mut self) -> io::Result<()> {
         let Some(o) = self.osd.as_ref().filter(|o| o.zapnute) else { return Ok(()) };
         let (rovina, _) = &o.rovina;

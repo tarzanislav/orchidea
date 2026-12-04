@@ -642,6 +642,11 @@ fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
 
 /// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
 /// Vlastník 3. 12. 2026 na 05 RPi 400: Domov bol po česky („Domáca síť“), hoci karta má `jazyk sk`.
+/// Jazyk obrazovky z nastavenia karty (aj pre OSD prehrávača S3, D).
+pub fn jazyk_karty() -> orchidea_tv::texty::Jazyk {
+    jazyk_z_kodu(nastavenie_karty().jazyk.as_deref())
+}
+
 fn jazyk_z_kodu(kod: Option<&str>) -> orchidea_tv::texty::Jazyk {
     use orchidea_tv::texty::Jazyk;
     let kod = kod.map(str::trim).unwrap_or("");
