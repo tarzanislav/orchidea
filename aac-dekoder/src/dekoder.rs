@@ -231,6 +231,9 @@ pub struct DekoderAac {
     pcm: Box<[f32; DLZKA_RAMCA]>,
     /// POKUS (vetva d/pokus-cce2)
     pub pokus_cce: u8,
+    blok_c: u32,
+    tns_cce: bool,
+    knihy_cce: String,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -292,6 +295,9 @@ impl DekoderAac {
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
             pokus_cce: 0,
+            blok_c: 0,
+            tns_cce: false,
+            knihy_cce: String::new(),
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -395,6 +401,48 @@ impl DekoderAac {
                 .map(|&(t, _, ch)| ch + if t == prvok::CPE { 2 } else { 1 })
                 .max()
                 .unwrap_or(0);
+        }
+        self.blok_c += 1;
+        let r = self.blok_c - 1;
+        if (180..=196).contains(&r) && std::env::var_os("AAC_LADENIE").is_some() {
+            for v in &self.vazby {
+                let h = &v.hlavicka;
+                let mut riadok = format!(
+                    "r{r} tns{} dom{} zn{} m{} ics {:?}/{:?}/g{} max{} knihy {} zoz{}:",
+                    self.tns_cce as u8,
+                    h.po_tns as u8,
+                    h.znamienko as u8,
+                    h.mierka,
+                    v.ics.sekvencia,
+                    v.ics.tvar,
+                    v.ics.pocet_skupin,
+                    v.ics.max_sfb,
+                    self.knihy_cce,
+                    h.zoznamov
+                );
+                for z in &v.zisky {
+                    riadok += &format!(" [{:.3} {:.3}]", z[0], z[20]);
+                }
+                for c in &h.ciele {
+                    let typ = if c.cpe { prvok::CPE } else { prvok::SCE };
+                    if let Some(ch) = self.mapa.iter().find(|m| m.0 == typ && m.1 == c.znacka).map(|m| m.2) {
+                        for (o, z) in [(0, c.zoznam_l), (1, c.zoznam_r)] {
+                            let k = &self.kanaly[ch + o];
+                            riadok += &format!(
+                                " | ch{} z{:?} {:?}/{:?}/g{} max{} tns{}",
+                                ch + o,
+                                z,
+                                k.ics.sekvencia,
+                                k.ics.tvar,
+                                k.ics.pocet_skupin,
+                                k.ics.max_sfb,
+                                k.tns.is_some() as u8
+                            );
+                        }
+                    }
+                }
+                eprintln!("{riadok}");
+            }
         }
         self.pridaj_vazby(false)?;
         for st in self.kanaly.iter_mut().filter(|k| k.v_bloku) {
@@ -612,6 +660,11 @@ impl DekoderAac {
             .map_err(chyba_spektra)?;
         // vlastné TNS kanála väzby vždy (aj pri väzbe pred TNS cieľa) – zmerané na tokoch ISO al07 (4. 12.):
         // bez neho K 7–8, s ním al07_16 K 24
+        self.tns_cce = k.tns.is_some();
+        self.knihy_cce = (0..k.ics.pocet_skupin)
+            .map(|g| (0..k.ics.max_sfb).map(|b| format!("{:x}", k.knihy[g * KROK + b])).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("/");
         if !(self.pokus_cce & 2 != 0 && hlavicka.po_tns) {
             if self.pokus_cce & 1 != 0 {
                 let skupiny = k.ics.skupiny()?;
