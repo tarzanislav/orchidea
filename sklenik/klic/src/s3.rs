@@ -2024,8 +2024,13 @@ fn rozober_server_hello(hs: &[u8]) -> Option<String> {
         } else {
             " – HelloRetryRequest: server chce inú skupinu (náš klient vie X25519 a secp256r1)"
         });
+    } else if zvolena == 0x0303 && SONDA_SADY[3..9].contains(&sada) {
+        // H2: klient vie TLS 1.2 so sadami ECDHE + AEAD (skupina X25519 alebo secp256r1 až v ServerKeyExchange)
+        t.push_str(" – server nevie TLS 1.3; TLS 1.2 s touto sadou náš klient vie, chyba je ďalej (skupina, certifikát)");
     } else if zvolena == 0x0303 {
-        t.push_str(" – server nevie TLS 1.3 (náš klient vie len TLS 1.3)");
+        t.push_str(
+            " – server nevie TLS 1.3 a zvolil sadu TLS 1.2, ktorú náš klient nevie (vie len ECDHE s AEAD)",
+        );
     } else if zvolena == 0x0304 && skupina == Some(0x001D) && SONDA_SADY[..3].contains(&sada) {
         t.push_str(" – výmenu TLS 1.3 s X25519 náš klient vie; chyba je ďalej (certifikát, podpis)");
     }
@@ -3064,6 +3069,9 @@ mod skusky {
             z.contains("TLS 1.2, sada 0xC02F (ECDHE_RSA_AES_128_GCM_SHA256)") && z.contains("nevie TLS 1.3"),
             "{z}"
         );
+        assert!(z.contains("klient vie"), "TLS 1.2 s AEAD klient vie (H2): {z}");
+        let z = rozober_odpoved_sondy(&server_hello(0x0303, [1; 32], 0xC013, &[]));
+        assert!(z.contains("nevie TLS 1.3") && z.contains("klient nevie"), "CBC klient nevie: {z}");
         // TLS 1.3 s X25519 → chyba je ďalej
         let mut kluc = 0x001Du16.to_be_bytes().to_vec();
         s_dlzkou2(&mut kluc, &[9; 32]);

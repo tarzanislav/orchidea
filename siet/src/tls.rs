@@ -1,4 +1,5 @@
-//! Klient TLS 1.3 – šifrované spojenie s webom (HTTPS), úloha A12.
+//! Klient TLS 1.3 – šifrované spojenie s webom (HTTPS), úloha A12; TLS 1.2 ako pokračovanie tej istej výmeny
+//! (modul `tls12`, H2) pre servery, ktoré TLS 1.3 nevedia.
 //!
 //! Podľa **RFC 8446**: záznamová vrstva (5, ochrana záznamu 5.2, nonce 5.3), výmena (4: ClientHello 4.1.2,
 //! ServerHello 4.1.3, HelloRetryRequest 4.1.4, rozšírenia 4.2, cookie 4.2.2, EncryptedExtensions 4.3.1, Certificate
@@ -13,6 +14,14 @@
 //!
 //! Overenie certifikátov a podpisu servera robí [`Overovac`] (krok 4 – X.509, ECDSA, RSA). Bez neho sa spojenie
 //! nenadviaže – **neexistuje režim „bez overenia“** mimo skúšok.
+//!
+//! **TLS 1.2** (RFC 5246): ten istý ClientHello ponúka obe verzie (supported_versions 1.3, 1.2 – žiadny nový pokus
+//! so slabšou ponukou). Keď server zvolí TLS 1.2, klient najprv skontroluje ochranu proti zníženiu verzie
+//! (RFC 8446 4.1.3) a výmenu dokončí modul `tls12`: len ECDHE (X25519, secp256r1 – dopredná bezpečnosť) a AEAD –
+//! ChaCha20-Poly1305 (RFC 7905), AES-GCM (RFC 5288, RFC 5289). Po výmene je to ten istý typ [`Tls`].
+
+#[path = "tls12.rs"]
+mod tls12;
 
 use std::io::{self, Read, Write};
 
@@ -81,13 +90,13 @@ pub enum Chyba {
     Spojenie(io::Error),
     /// server porušil protokol (správa, dĺžka, poradie)
     Protokol(&'static str),
-    /// server nepodporuje nič z ponuky (TLS 1.3, sada, skupina)
+    /// server nepodporuje nič z ponuky (verzia, sada, skupina)
     Nezhoda(&'static str),
     /// overenie certifikátu alebo podpisu zlyhalo
     Overenie(String),
     /// Finished nesedí – niekto upravil výmenu
     ZlaVymena,
-    /// server poslal upozornenie (kód podľa RFC 8446 6)
+    /// server poslal upozornenie (kód podľa RFC 8446 6, RFC 5246 7.2)
     Upozornenie(u8),
     /// AEAD: zlá značka záznamu
     ZlyZaznam,
@@ -97,7 +106,7 @@ impl std::fmt::Display for Chyba {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Chyba::Spojenie(e) => write!(f, "spojenie: {e}"),
-            Chyba::Protokol(c) => write!(f, "server porušil TLS 1.3 ({c})"),
+            Chyba::Protokol(c) => write!(f, "server porušil protokol TLS ({c})"),
             Chyba::Nezhoda(c) => write!(f, "server nepodporuje {c}"),
             Chyba::Overenie(c) => write!(f, "server sa neoveril: {c}"),
             Chyba::ZlaVymena => write!(f, "výmena kľúčov bola zmenená (Finished nesedí)"),
@@ -146,6 +155,23 @@ pub trait Overovac {
         sprava: &[u8],
         podpis: &[u8],
     ) -> Result<(), String>;
+
+    /// Podpis ServerKeyExchange v TLS 1.2 (RFC 5246 7.4.1.4.1, 7.4.3; RFC 8422 5.4) schémou `schema` z ponuky
+    /// klienta: ECDSA (odtlačok nie je viazaný na krivku), RSA-PSS (rsae) a aj RSA PKCS #1 v1.5. Predvolene len
+    /// schémy, ktoré [`Overovac::over_podpis`] overí v TLS 1.3 (to je prísnejšia podmnožina); PKCS #1 v1.5 musí
+    /// overovač doplniť sám.
+    fn over_podpis_tls12(
+        &self,
+        kluc: &VerejnyKluc,
+        schema: u16,
+        sprava: &[u8],
+        podpis: &[u8],
+    ) -> Result<(), String> {
+        match schema {
+            0x0403 | 0x0503 | 0x0804..=0x0806 => self.over_podpis(kluc, schema, sprava, podpis),
+            _ => Err(format!("podpisová schéma 0x{schema:04x} v TLS 1.2 – overovač ju nepozná")),
+        }
+    }
 }
 
 /// Odtlačok sady (SHA-256 alebo SHA-384).
@@ -220,12 +246,24 @@ impl Prepis {
     }
 }
 
-/// Šifrovacia sada TLS 1.3 (RFC 8446 B.4).
+/// Šifrovacia sada TLS 1.3 (RFC 8446 B.4) alebo TLS 1.2 – len ECDHE s AEAD (RFC 7905, RFC 5289).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sada {
     Aes128Gcm = 0x1301,
     Aes256Gcm = 0x1302,
     Chacha20Poly1305 = 0x1303,
+    /// TLS 1.2: TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 (RFC 7905)
+    EcdsaChacha20Poly1305 = 0xcca9,
+    /// TLS 1.2: TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 (RFC 7905)
+    RsaChacha20Poly1305 = 0xcca8,
+    /// TLS 1.2: TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (RFC 5289)
+    EcdsaAes128Gcm = 0xc02b,
+    /// TLS 1.2: TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 (RFC 5289)
+    RsaAes128Gcm = 0xc02f,
+    /// TLS 1.2: TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 (RFC 5289)
+    EcdsaAes256Gcm = 0xc02c,
+    /// TLS 1.2: TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 (RFC 5289)
+    RsaAes256Gcm = 0xc030,
 }
 
 impl Sada {
@@ -237,11 +275,18 @@ impl Sada {
             _ => None,
         }
     }
+    /// Odtlačok sady – v TLS 1.2 aj odtlačok PRF (RFC 5246 5, RFC 5289 3.2).
     fn hash(self) -> Hash {
-        if self == Sada::Aes256Gcm { Hash::S384 } else { Hash::S256 }
+        match self {
+            Sada::Aes256Gcm | Sada::EcdsaAes256Gcm | Sada::RsaAes256Gcm => Hash::S384,
+            _ => Hash::S256,
+        }
     }
     fn dlzka_kluca(self) -> usize {
-        if self == Sada::Aes128Gcm { 16 } else { 32 }
+        match self {
+            Sada::Aes128Gcm | Sada::EcdsaAes128Gcm | Sada::RsaAes128Gcm => 16,
+            _ => 32,
+        }
     }
     /// Meno sady pre záznamy.
     pub fn meno(self) -> &'static str {
@@ -249,7 +294,17 @@ impl Sada {
             Sada::Aes128Gcm => "TLS_AES_128_GCM_SHA256",
             Sada::Aes256Gcm => "TLS_AES_256_GCM_SHA384",
             Sada::Chacha20Poly1305 => "TLS_CHACHA20_POLY1305_SHA256",
+            Sada::EcdsaChacha20Poly1305 => "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+            Sada::RsaChacha20Poly1305 => "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+            Sada::EcdsaAes128Gcm => "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+            Sada::RsaAes128Gcm => "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+            Sada::EcdsaAes256Gcm => "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+            Sada::RsaAes256Gcm => "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
         }
+    }
+    /// Sada dohodnutá v TLS 1.2 (nie TLS 1.3).
+    pub fn je_tls12(self) -> bool {
+        (self as u16) >> 8 != 0x13
     }
 }
 
@@ -308,6 +363,9 @@ impl Smer {
 
     /// Zašifruje vnútorný obsah (obsah ‖ typ) do celého záznamu.
     fn zasifruj(&mut self, typ: u8, obsah: &[u8]) -> Vec<u8> {
+        if self.sada.je_tls12() {
+            return tls12::zasifruj(self, typ, obsah);
+        }
         let mut vnutro = Vec::with_capacity(obsah.len() + 17);
         vnutro.extend_from_slice(obsah);
         vnutro.push(typ);
@@ -327,6 +385,9 @@ impl Smer {
 
     /// Dešifruje telo záznamu; vráti (skutočný typ, obsah) – nulová výplň sa odstráni (RFC 8446 5.4).
     fn desifruj(&mut self, hlavicka: &[u8; 5], telo: &[u8]) -> Result<(u8, Vec<u8>), Chyba> {
+        if self.sada.je_tls12() {
+            return tls12::desifruj(self, hlavicka, telo);
+        }
         if telo.len() < 17 {
             return Err(Chyba::Protokol("príliš krátky zašifrovaný záznam"));
         }
@@ -419,7 +480,8 @@ impl<'a> Citac<'a> {
 }
 
 /// ClientHello (RFC 8446 4.1.2) – `nahodne` = 32 B náhody, `relacia` = 32 B legacy_session_id (D.4),
-/// `verejny` = kľúč X25519. SNI len pre meno (nie číselnú adresu – RFC 6066 3).
+/// `verejny` = kľúč X25519. SNI len pre meno (nie číselnú adresu – RFC 6066 3). Ponúka aj TLS 1.2 (sady
+/// a rozšírenia z modulu `tls12`).
 pub fn client_hello(meno: &str, nahodne: &[u8; 32], relacia: &[u8; 32], verejny: &[u8; 32]) -> Vec<u8> {
     client_hello_s(meno, nahodne, relacia, SKUPINA_X25519, verejny, None)
 }
@@ -439,7 +501,8 @@ fn client_hello_s(
     t.extend_from_slice(nahodne);
     t.push(32);
     t.extend_from_slice(relacia);
-    let sady: Vec<u8> = PONUKA.iter().flat_map(|s| (*s as u16).to_be_bytes()).collect();
+    // sady TLS 1.3, za nimi TLS 1.2 (len ECDHE s AEAD)
+    let sady: Vec<u8> = PONUKA.iter().chain(&tls12::PONUKA).flat_map(|s| (*s as u16).to_be_bytes()).collect();
     s_dlzkou2(&mut t, &sady);
     t.extend_from_slice(&[1, 0]);
     let mut r = Vec::with_capacity(128);
@@ -461,7 +524,7 @@ fn client_hello_s(
     protokol.extend_from_slice(b"http/1.1");
     s_dlzkou2(&mut alpn, &protokol);
     rozsirenie(&mut r, ROZ_ALPN, &alpn);
-    rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &[2, 0x03, 0x04]);
+    rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &[4, 0x03, 0x04, 0x03, 0x03]);
     if let Some(c) = cookie {
         let mut d = Vec::new();
         s_dlzkou2(&mut d, c);
@@ -472,6 +535,7 @@ fn client_hello_s(
     let mut podiely = Vec::new();
     s_dlzkou2(&mut podiely, &podiel);
     rozsirenie(&mut r, ROZ_KEY_SHARE, &podiely);
+    tls12::rozsirenia(&mut r);
     s_dlzkou2(&mut t, &r);
     sprava_vymeny(CLIENT_HELLO, &t)
 }
@@ -629,8 +693,9 @@ fn zaznam_vymeny(sprava: &[u8], verzia: u16) -> Vec<u8> {
 }
 
 /// Prečíta nešifrovanú správu ServerHello alebo HelloRetryRequest (obe majú typ 2) celú, so zahodením
-/// ChangeCipherSpec z režimu kompatibility (D.4). Za správou nesmú v tom istom zázname nasledovať ďalšie údaje.
-fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<Vec<u8>, Chyba> {
+/// ChangeCipherSpec z režimu kompatibility (D.4). Vráti aj ďalšie bajty výmeny z toho istého záznamu – v TLS 1.3
+/// tam nesmie byť nič, v TLS 1.2 tam býva Certificate (RFC 5246 7.3).
+fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<(Vec<u8>, Vec<u8>), Chyba> {
     let mut buf = Vec::new();
     let sprava = loop {
         let (typ, _, telo) = citaj_zaznam(prud)?;
@@ -651,10 +716,7 @@ fn citaj_server_hello_spravu<S: Read>(prud: &mut S) -> Result<Vec<u8>, Chyba> {
             }
         }
     };
-    if !buf.is_empty() {
-        return Err(Chyba::Protokol("nešifrované údaje po ServerHello"));
-    }
-    Ok(sprava)
+    Ok((sprava, buf))
 }
 
 /// Je správa typu ServerHello v skutočnosti HelloRetryRequest? (náhodná hodnota HRR, RFC 8446 4.1.3)
@@ -684,7 +746,7 @@ impl Rozvrh {
     }
 }
 
-/// Spojenie TLS 1.3 nad prúdom `S` – po [`nadviaz`] je to `Read + Write` pre aplikačné dáta.
+/// Spojenie TLS 1.3 alebo TLS 1.2 nad prúdom `S` – po [`nadviaz`] je to `Read + Write` pre aplikačné dáta.
 pub struct Tls<S> {
     prud: S,
     citanie: Smer,
@@ -695,6 +757,7 @@ pub struct Tls<S> {
     /// rozpracované správy výmeny po nadviazaní (NewSessionTicket, KeyUpdate)
     vymena: Vec<u8>,
     koniec: bool,
+    /// dohodnutá sada – aj verzia ([`Sada::je_tls12`])
     pub sada: Sada,
     /// dohodnutý protokol (ALPN), ak ho server zvolil
     pub alpn: Option<String>,
@@ -727,9 +790,11 @@ fn upozornenie(obsah: &[u8]) -> Chyba {
     }
 }
 
-/// Nadviaže spojenie TLS 1.3 so serverom `meno` cez hotový prúd (TCP). `nahoda` naplní bajty náhodou z jadra –
-/// spolu 96 B (tajný kľúč X25519, náhodná hodnota ClientHello, legacy_session_id); ak server pošle
-/// HelloRetryRequest so skupinou secp256r1, ešte 40 B na tajný kľúč P-256 (FIPS 186-5 A.2.1).
+/// Nadviaže spojenie TLS 1.3 (alebo TLS 1.2, ak server inú nevie) so serverom `meno` cez hotový prúd (TCP).
+/// `nahoda` naplní bajty náhodou z jadra – spolu 96 B (tajný kľúč X25519, náhodná hodnota ClientHello,
+/// legacy_session_id); ak server zvolí secp256r1 (TLS 1.3 cez HelloRetryRequest, alebo TLS 1.2 v
+/// ServerKeyExchange), ešte 40 B na tajný kľúč P-256 (FIPS 186-5 A.2.1). Obe cesty sa vylučujú (TLS 1.2 po
+/// HelloRetryRequest sa odmietne), najviac je to teda 96 + 40 B.
 pub fn nadviaz<S: Read + Write>(
     mut prud: S,
     meno: &str,
@@ -748,7 +813,21 @@ pub fn nadviaz<S: Read + Write>(
     prud.flush()?;
 
     // ServerHello (nešifrovaný) alebo HelloRetryRequest – môže prísť aj CCS z režimu kompatibility
-    let mut sh_sprava = citaj_server_hello_spravu(&mut prud)?;
+    let (mut sh_sprava, zvysok) = citaj_server_hello_spravu(&mut prud)?;
+    // TLS 1.2: ServerHello bez supported_versions (RFC 8446 4.2.1) – výmenu dokončí modul tls12
+    if tls12::zvolil_tls12(&sh_sprava[4..])? {
+        let klient = tls12::Klient {
+            ch: &ch,
+            nahodne: &nahodne,
+            relacia: &relacia,
+            x25519: std::mem::take(&mut tajny),
+            nahoda,
+        };
+        return tls12::nadviaz(prud, meno, overovac, klient, &sh_sprava, zvysok);
+    }
+    if !zvysok.is_empty() {
+        return Err(Chyba::Protokol("nešifrované údaje po ServerHello"));
+    }
     // správy výmeny pred ServerHello v prepise: ClientHello, po HelloRetryRequest message_hash ‖ HRR ‖ ClientHello2
     let mut pred_sh = ch;
     let mut skupina = SKUPINA_X25519;
@@ -783,9 +862,17 @@ pub fn nadviaz<S: Read + Write>(
         p.extend_from_slice(&ch2);
         pred_sh = p;
         sada_hrr = Some(hrr.sada);
-        sh_sprava = citaj_server_hello_spravu(&mut prud)?;
+        let zvysok;
+        (sh_sprava, zvysok) = citaj_server_hello_spravu(&mut prud)?;
         if je_hrr(&sh_sprava) {
             return Err(zrus(&mut prud, UPOZ_UNEXPECTED_MESSAGE, "druhý HelloRetryRequest"));
+        }
+        // HelloRetryRequest zvolil TLS 1.3 – ServerHello ju musí zachovať (4.1.4)
+        if tls12::zvolil_tls12(&sh_sprava[4..])? {
+            return Err(zrus(&mut prud, UPOZ_ILLEGAL_PARAMETER, "TLS 1.2 po HelloRetryRequest"));
+        }
+        if !zvysok.is_empty() {
+            return Err(Chyba::Protokol("nešifrované údaje po ServerHello"));
         }
     }
     let sh = precitaj_server_hello(&sh_sprava[4..], &relacia, skupina)?;
@@ -1011,6 +1098,9 @@ impl<S: Read + Write> Tls<S> {
 
 impl<S: Read + Write> Read for Tls<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.sada.je_tls12() {
+            return tls12::citaj(self, buf);
+        }
         while self.precitane >= self.prijate.len() {
             if self.koniec {
                 return Ok(0);
@@ -1132,7 +1222,14 @@ mod testy {
         assert_eq!(c.u16().unwrap(), 0x0303);
         assert_eq!(c.bajty(32).unwrap(), &[1; 32]);
         assert_eq!(c.vektor1().unwrap(), &[2; 32]);
-        assert_eq!(c.vektor2().unwrap(), &[0x13, 0x03, 0x13, 0x01, 0x13, 0x02], "ChaCha20 prvá");
+        assert_eq!(
+            c.vektor2().unwrap(),
+            &[
+                0x13, 0x03, 0x13, 0x01, 0x13, 0x02, 0xcc, 0xa9, 0xcc, 0xa8, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0,
+                0x2c, 0xc0, 0x30
+            ],
+            "najprv TLS 1.3 (ChaCha20 prvá), potom TLS 1.2 – len ECDHE a AEAD"
+        );
         assert_eq!(c.vektor1().unwrap(), &[0]);
         let mut r = Citac::novy(c.vektor2().unwrap());
         assert!(c.koniec());
@@ -1150,9 +1247,13 @@ mod testy {
             if t == ROZ_SUPPORTED_GROUPS {
                 assert_eq!(d, &[0, 4, 0x00, 0x1d, 0x00, 0x17], "X25519, potom secp256r1");
             }
+            if t == ROZ_SUPPORTED_VERSIONS {
+                assert_eq!(d, &[4, 0x03, 0x04, 0x03, 0x03], "TLS 1.3, potom TLS 1.2");
+            }
             typy.push(t);
         }
-        assert_eq!(typy, [0, 10, 13, 16, 43, 51]);
+        // ec_point_formats (11), extended_master_secret (23), renegotiation_info (0xff01) pre TLS 1.2
+        assert_eq!(typy, [0, 10, 13, 16, 43, 51, 11, 23, 0xff01]);
         let bez_sni = client_hello("10.0.0.1", &[1; 32], &[2; 32], &[3; 32]);
         assert!(bez_sni.len() < ch.len(), "číselná adresa bez SNI");
     }
@@ -1502,12 +1603,16 @@ mod testy {
         let (a, b) = (rozober_ch(&ch1), rozober_ch(&ch2));
         assert_eq!(a.hlava, b.hlava);
         let typy: Vec<u16> = b.rozsirenia.iter().map(|(t, _)| *t).collect();
-        assert_eq!(typy, [0, 10, 13, 16, 43, 44, 51]);
+        // za key_share rozšírenia TLS 1.2 (ec_point_formats, extended_master_secret, renegotiation_info)
+        assert_eq!(typy, [0, 10, 13, 16, 43, 44, 51, 11, 23, 0xff01]);
         assert_eq!(b.rozsirenia[5].1, [0, 6, b'c', b'o', b'o', b'k', b'i', b'e']);
         assert_eq!(podiel(&b.rozsirenia), (SKUPINA_SECP256R1, q.to_vec()));
         assert_eq!(&b.rozsirenia[6].1[..6], &[0, 69, 0x00, 0x17, 0, 65]);
         for i in [0, 1, 2, 3, 4] {
             assert_eq!(a.rozsirenia[i], b.rozsirenia[i]);
+        }
+        for i in [7, 8, 9] {
+            assert_eq!(a.rozsirenia[i - 1], b.rozsirenia[i]);
         }
     }
 
@@ -1590,6 +1695,8 @@ mod testy {
         hrr_po_sh: bool,
         /// pokazený verejný kľúč servera (bod mimo krivky)
         zly_kluc: bool,
+        /// ServerHello bez supported_versions (TLS 1.2) – po HelloRetryRequest zakázaný (4.1.4)
+        tls12_po_hrr: bool,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1771,7 +1878,9 @@ mod testy {
             t.extend_from_slice(&sada_kod.to_be_bytes());
             t.push(0);
             let mut r = Vec::new();
-            rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &TLS13.to_be_bytes());
+            if !self.scenar.tls12_po_hrr {
+                rozsirenie(&mut r, ROZ_SUPPORTED_VERSIONS, &TLS13.to_be_bytes());
+            }
             let mut ks = skupina.to_be_bytes().to_vec();
             s_dlzkou2(&mut ks, &verejny);
             rozsirenie(&mut r, ROZ_KEY_SHARE, &ks);
@@ -1780,6 +1889,10 @@ mod testy {
             self.posli(ZAZNAM_VYMENA, &sh);
             if self.scenar.hrr.is_none() {
                 self.posli(ZAZNAM_CCS, &[1]);
+            }
+            if self.scenar.tls12_po_hrr {
+                self.stav = Stav::Koniec;
+                return;
             }
             if self.scenar.hrr_po_sh {
                 let hrr = hrr_sprava(&relacia, sada_kod, Some(SKUPINA_SECP256R1), None);
@@ -1958,6 +2071,11 @@ mod testy {
             (
                 "bod P-256 mimo krivky",
                 Scenar { hrr: Some((0x1301, p, None)), zly_kluc: true, ..Default::default() },
+                47,
+            ),
+            (
+                "TLS 1.2 po HRR",
+                Scenar { hrr: Some((0x1301, p, None)), tls12_po_hrr: true, ..Default::default() },
                 47,
             ),
         ];
