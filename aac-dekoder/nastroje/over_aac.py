@@ -849,7 +849,7 @@ def iso(adresar):
     print("|---|---|---|---|---|---|---|---|---|---|")
     stat = {"tokov": len(toky), "vzor": 0, "ff_k16": 0, "posuny": {}, "ff_zle": []}
     limit = time.monotonic() + 420
-    pokus = [(t, v) for v in (0,) for t in toky if os.path.basename(t).startswith(("al07_44", "al07_48"))
+    pokus = [(t, v) for v in (0, 8) for t in toky if os.path.basename(t).startswith(("al07_16", "al07_44", "al07_48"))
              and t.endswith(".mp4")]
     for t, variant in pokus:
         os.environ["AAC_POKUS_CCE"] = str(variant)
@@ -916,7 +916,7 @@ def iso(adresar):
         os.environ["AAC_LADENIE"] = "1"
         rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + ".nas.f32", forma[2])
         os.environ.pop("AAC_LADENIE", None)
-        print("\n```\n" + "\n".join(r for r in LADENIE.get("err", "").splitlines() if r.startswith("r1")) + "\n```\n")
+
         if rc == 3 and (not lc or forma[0] == "loas"):
             print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ⏭ nepodporované |")
             continue

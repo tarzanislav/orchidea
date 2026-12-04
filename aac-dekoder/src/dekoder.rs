@@ -404,7 +404,7 @@ impl DekoderAac {
         }
         self.blok_c += 1;
         let r = self.blok_c - 1;
-        if (180..=196).contains(&r) && std::env::var_os("AAC_LADENIE").is_some() {
+        if false {
             for v in &self.vazby {
                 let h = &v.hlavicka;
                 let mut riadok = format!(
@@ -444,7 +444,9 @@ impl DekoderAac {
                 eprintln!("{riadok}");
             }
         }
-        self.pridaj_vazby(false)?;
+        if self.pokus_cce & 8 == 0 {
+            self.pridaj_vazby(false)?;
+        }
         for st in self.kanaly.iter_mut().filter(|k| k.v_bloku) {
             Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, &mut st.spektrum)?;
         }
@@ -711,7 +713,9 @@ impl DekoderAac {
         let idx = self.konf.index_frekvencie;
         let vazby = std::mem::take(&mut self.vazby);
         let vysledok = (|| {
-            for v in vazby.iter().filter(|v| !v.hlavicka.nezavisla && v.hlavicka.po_tns == po_tns) {
+            let vsetky = self.pokus_cce & 8 != 0 && po_tns;
+            for v in vazby.iter().filter(|v| !v.hlavicka.nezavisla && (vsetky || v.hlavicka.po_tns == po_tns))
+            {
                 let roz = rozlozenie(&v.ics, idx)?;
                 for (ch, z) in self.ciele(v)? {
                     let (zisky, ciel) = (&v.zisky[z], &mut self.kanaly[ch].spektrum);
