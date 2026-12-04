@@ -391,27 +391,9 @@ pub fn preskoc_fil(b: &mut Bity) -> Vysledok<()> {
     b.preskoc(8 * n)
 }
 
-/// Preskočí `program_config_element` (tab. 1-15); rozloženie sa zatiaľ berie podľa poradia prvkov.
+/// Preskočí `program_config_element` (tab. 1-15); rozloženie sa berie podľa poradia prvkov.
 pub fn preskoc_pce(b: &mut Bity) -> Vysledok<()> {
-    b.preskoc(4 + 2 + 4)?;
-    let predne = b.citaj(4)? as usize;
-    let bocne = b.citaj(4)? as usize;
-    let zadne = b.citaj(4)? as usize;
-    let lfe = b.citaj(2)? as usize;
-    let data = b.citaj(3)? as usize;
-    let cc = b.citaj(4)? as usize;
-    for _ in 0..2 {
-        if b.bit()? {
-            b.preskoc(4)?; // mono / stereo mixdown
-        }
-    }
-    if b.bit()? {
-        b.preskoc(3)?; // matrix_mixdown_idx + pseudo_surround_enable
-    }
-    b.preskoc(5 * (predne + bocne + zadne) + 4 * (lfe + data) + 5 * cc)?;
-    b.zarovnaj();
-    let komentar = b.citaj(8)? as usize;
-    b.preskoc(8 * komentar)
+    crate::konfiguracia::kanaly_pce(b).map(|_| ())
 }
 
 #[cfg(test)]

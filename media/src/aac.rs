@@ -35,6 +35,7 @@ fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
         ramec_960: false,
         sbr: None,
         ps: false,
+        kanaly_pce: 0,
     })
 }
 

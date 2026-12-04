@@ -557,11 +557,16 @@ SUM_DB = 1.5
 SUM_PASMA = [(0, 2000), (2000, 4000), (4000, 8000), (8000, 12000), (12000, 16000), (16000, 24000)]
 
 
-def energia_pasiem(kanal, fs, n=2048):
-    """Energia signálu v pásmach SUM_PASMA (Hannovo okno, rámce po n so 50 % prekrytím, vlastná FFT)."""
+def energia_pasiem(kanal, fs, n=2048, najviac_ramcov=160):
+    """Energia signálu v pásmach SUM_PASMA (Hannovo okno, rámce po n so 50 % prekrytím, vlastná FFT).
+    Pri dlhom signáli (toky ISO) len `najviac_ramcov` rovnomerne rozložených rámcov – rovnaké miesta pre náš
+    výstup aj vzor, pretože obidva majú rovnakú dĺžku a posun je proti 1 min zanedbateľný."""
     okno = [0.5 - 0.5 * math.cos(2 * math.pi * i / n) for i in range(n)]
     e = [0.0] * len(SUM_PASMA)
-    for z in range(0, max(0, len(kanal) - n), n // 2):
+    zaciatky = range(0, max(0, len(kanal) - n), n // 2)
+    if len(zaciatky) > najviac_ramcov:
+        zaciatky = [zaciatky[i * len(zaciatky) // najviac_ramcov] for i in range(najviac_ramcov)]
+    for z in zaciatky:
         spektrum = fft([x * w for x, w in zip(kanal[z:z + n], okno)])
         for k in range(1, n // 2):
             f = k * fs / n
@@ -891,16 +896,40 @@ def iso(adresar):
         if rc == 3 and (not lc or forma[0] == "loas"):
             print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | ⏭ nepodporované |")
             continue
+        if rc == 3 and fs in BEZ_TABULIEK:
+            UPOZORNENIA.append(f"ISO {meno}: {fs} Hz – pásma v N2203 nie sú, hrá vonkajší dekodér")
+            print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | – | – | – | "
+                  f"⏭ pásma v N2203 nie sú (vonkajší dekodér) |")
+            continue
         nas = nacitaj(z + ".nas.f32", zvuk.get("kanalov", kanalov)) if rc == 0 else []
         iso_vzor_je = vzor is not ff
         v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and iso_vzor_je else None, okno=16384,
                      najviac=8192) if rc == 0 else {}
         zle = [] if rc == 0 else [f"kód {rc}: {err[-120:]}"]
-        if v and "chyba" not in v:
+        if v and "chyba" not in v and aac.get("pns", 0) > 0:
+            # PNS: náhodný šum (aj FFmpeg má proti vzoru K ≈ 4) – energia pásiem zarovnaného výstupu proti vzoru
+            # ±SUM_DB, súčet kanálov; posun a počet vzoriek ako pri ostatných tokoch
+            n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+            en = [sum(x) for x in zip(*(energia_pasiem(nas[c][n0:n0 + v["n"]], fs) for c in range(len(nas))))]
+            ev = [sum(x) for x in zip(*(energia_pasiem(vzor[j][r0:r0 + v["n"]], fs) for j in v["poradie"]))]
+            celkom = sum(ev) or 1.0
+            odch = [10 * math.log10(max(x, 1e-30) / y) for x, y in zip(en, ev) if y > celkom * 1e-6]
+            najviac = max(map(abs, odch), default=0.0)
+            if najviac > SUM_DB:
+                zle.append(f"PNS: energia pásiem {najviac:.1f} dB > {SUM_DB}")
+            if (ff_ok or not iso_vzor_je) and v["posun"] != cakany_posun:
+                zle.append(f"posun {v['posun']} (FFmpeg {cakany_posun})")
+            if vysl.get("chyb", 0):
+                zle.append(f"chybných AU {vysl['chyb']}")
+            stlpce = (f"{v['vzoriek_nas']} / {v['vzoriek_ref']}, {v['posun']}", f"PNS {aac['pns']}: ≤ {najviac:.1f} dB",
+                      f"{v['k']} (šum)")
+        elif v and "chyba" not in v:
             if (ff_ok or not iso_vzor_je) and v["posun"] != cakany_posun:
                 zle.append(f"posun {v['posun']} (FFmpeg {cakany_posun})")
             if v["k"] < K_MIN:
-                zle.append(f"K = {v['k']}")
+                prvky = " ".join(f"{k} {aac[k]}" for k in ("sce", "cpe", "lfe", "ms", "is", "tns", "pulz", "kratke")
+                                 if aac.get(k))
+                zle.append(f"K = {v['k']} ({prvky})")
             if (ff_ok or not iso_vzor_je) and v["vzoriek_nas"] - v["vzoriek_ref"] != cakany_rozdiel:
                 zle.append(f"vzoriek {v['vzoriek_nas']} / {v['vzoriek_ref']} (FFmpeg o {cakany_rozdiel} viac)")
             if vysl.get("chyb", 0):
