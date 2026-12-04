@@ -1,0 +1,960 @@
+//! Ovládanie prehrávania na obrazovke (OSD) pre film zo servera médií S3.
+//!
+//! Panel dole: názov a podnázov, časová os (uplynulý čas, zvyšok, posun ovládačom), tlačidlá O 10 s späť,
+//! Prehrať/Pozastaviť, O 10 s dopredu, prípadne Preskočiť úvod (zhrnutie) a Ďalší diel podľa plánu servera, Zvuk
+//! a Titulky so zoznamom stôp vpravo nad panelom.
+//!
+//! **Chladný systém:** OSD nemá vlastný časovač. Hostiteľ posiela stav prehrávača ([`UdalostOsd::Stav`]) a čas
+//! ([`UdalostOsd::Cas`]); OSD sa samo skryje 5 s po poslednom klávese (nie pri pauze ani pri otvorenom zozname)
+//! a pri behu prekreslí len riadok času, keď sa zmení zobrazená sekunda.
+//!
+//! **Výstup pre rovinu OSD nad videom:** [`OsdS3::argb`] – body ARGB s predvynásobenou priehľadnosťou
+//! (pre-multiplied, predvolený spôsob miešania rovín DRM). Priehľadnosť sa zistí z dvoch kreslení – nad čiernym
+//! a nad bielym podkladom – takže sedí aj pre vyhladené hrany písma a prechody clony.
+
+use super::AkciaS3;
+use super::detail::skrat;
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::Kluc;
+use lyra_s3::typy::{DruhUseku, Hratelnost, Plan, Usek};
+use orchidea_pismo::zmiesaj;
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, SmerPrechodu, zakladna_v_strede};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv;
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+/// Po koľkých milisekundách bez klávesu sa OSD skryje (počas prehrávania).
+pub const SKRYTIE_MS: u64 = 5_000;
+/// Krok posunu šípkou.
+pub const KROK_MS: u64 = 10_000;
+/// Krytie panelu nad videom v tmavej téme (235 z 255): film presvitá len jemne a text má kontrast nad bielym aj
+/// čiernym obrazom. Svetlé témy majú panel plný – sivý text by nad tmavým filmom kontrast stratil.
+fn krytie_panelu(t: &orchidea_vzhlad::tema::Tema) -> f32 {
+    if t.tmava { 235.0 } else { 255.0 }
+}
+
+/// Príkaz pre prehrávač.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrikazOsd {
+    PauzaPrepni,
+    /// posun na mediálny čas (ms)
+    Posun(u64),
+    /// zvuková stopa – index prúdu pre nový plán (`PlanZiadost::zvukovy_prud`)
+    Zvuk(Option<u32>),
+    /// titulky – identifikátor pre nový plán (`PlanZiadost::titulky`); `None` = vypnuté
+    Titulky(Option<String>),
+    DalsiDiel,
+    /// ukončiť prehrávanie (Späť pri skrytom OSD)
+    Koniec,
+}
+
+/// Odozva na udalosť: príkaz prehrávaču a oblasť roviny OSD na prekreslenie (body 1920 × 1080).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaOsd {
+    pub prikaz: Option<PrikazOsd>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostOsd {
+    Kluc(Kluc),
+    /// stav prehrávača – môže chodiť často, OSD prekreslí len zmenu
+    Stav {
+        poloha_ms: u64,
+        dlzka_ms: u64,
+        pauza: bool,
+    },
+    /// monotónny čas v ms (pre samoskrytie)
+    Cas(u64),
+}
+
+/// Tlačidlá panelu v poradí zľava.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlacidloOsd {
+    Preskocit,
+    DalsiDiel,
+    Spat10,
+    PrehratPauza,
+    Dopredu10,
+    Zvuk,
+    Titulky,
+}
+
+/// Časť OSD so zameraním.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZonaOsd {
+    Os,
+    Tlacidla,
+    Zvuk,
+    Titulky,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct StopaZvuku {
+    prud: Option<u32>,
+    nazov: Option<String>,
+    jazyk: Option<String>,
+    kodek: Option<String>,
+    kanaly: Option<u32>,
+    komentar: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct StopaTitulkov {
+    id: String,
+    nazov: Option<String>,
+    jazyk: Option<String>,
+    sdh: bool,
+    vynutene: bool,
+}
+
+/// Rozloženie panelu (body).
+#[derive(Debug, Clone, PartialEq)]
+struct Rozlozenie {
+    panel: Obdlznik,
+    p: f32,
+    /// účarie názvu a podnázvu
+    nazov: f32,
+    podnazov: Option<f32>,
+    /// riadok času: horný okraj a výška
+    os_y: f32,
+    os_h: f32,
+    tlacidla_y: f32,
+    tlacidla_h: f32,
+    /// ktoré tlačidlá majú text: 0 = všetky, 1 = len Preskočiť a Ďalší diel (v jednom rade aj v dvoch)
+    text_len_vlavo: bool,
+    /// Preskočiť a Ďalší diel v samostatnom rade nad ostatnými (pri veľkom písme sa jeden rad nezmestí)
+    dva_rady: bool,
+    rad_a_y: f32,
+}
+
+/// OSD prehrávača.
+#[derive(Debug, Clone)]
+pub struct OsdS3 {
+    stupnica: StupnicaTv,
+    roz: Rozlozenie,
+    nazov: String,
+    podnazov: Option<String>,
+    zvuk: Vec<StopaZvuku>,
+    zvuk_vybrany: Option<usize>,
+    titulky: Vec<StopaTitulkov>,
+    /// index v zozname titulkov (0 = vypnuté, i + 1 = titulky i)
+    titulky_vybrane: usize,
+    useky: Vec<Usek>,
+    dalsi: bool,
+    poloha_ms: u64,
+    dlzka_ms: u64,
+    pauza: bool,
+    viditelne: bool,
+    zona: ZonaOsd,
+    tlacidlo: TlacidloOsd,
+    ciel_ms: Option<u64>,
+    riadok: usize,
+    cas_ms: u64,
+    aktivita_ms: u64,
+}
+
+/// Čas „h:mm:ss“ (pri dlhom filme) alebo „m:ss“.
+pub fn cas_text(ms: u64, s_hodinami: bool) -> String {
+    let s = ms / 1000;
+    if s_hodinami {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Meno jazyka podľa kódu ISO 639 (vlastné meno jazyka); neznámy kód veľkými písmenami.
+fn meno_jazyka(kod: &str) -> String {
+    match kod.to_ascii_lowercase().as_str() {
+        "sk" | "slk" | "slo" => "Slovenčina".into(),
+        "cs" | "ces" | "cze" => "Čeština".into(),
+        "en" | "eng" => "English".into(),
+        "de" | "deu" | "ger" => "Deutsch".into(),
+        "pl" | "pol" => "Polski".into(),
+        "hu" | "hun" => "Magyar".into(),
+        "it" | "ita" => "Italiano".into(),
+        "nl" | "nld" | "dut" => "Nederlands".into(),
+        _ => kod.to_uppercase(),
+    }
+}
+
+/// Kodek zvuku ako sa píše v rozhraní (AC-3 podľa normy ATSC A/52).
+fn meno_kodeku(k: &str) -> String {
+    match k.to_ascii_lowercase().as_str() {
+        "ac3" | "ac-3" => "AC-3".into(),
+        "eac3" | "e-ac-3" => "E-AC-3".into(),
+        "truehd" => "TrueHD".into(),
+        "opus" => "Opus".into(),
+        "vorbis" => "Vorbis".into(),
+        _ => k.to_uppercase(),
+    }
+}
+
+fn kanaly_text(n: u32) -> String {
+    match n {
+        1 => "1.0".into(),
+        2 => "2.0".into(),
+        6 => "5.1".into(),
+        8 => "7.1".into(),
+        n => format!("{n} k."),
+    }
+}
+
+impl OsdS3 {
+    /// Nové OSD (skryté) pre plán servera; `nazov` a `podnazov` (napr. „S2 · D3 · Prvý sneh“) dodá hostiteľ.
+    pub fn nove(st: StupnicaTv, nazov: String, podnazov: Option<String>, plan: &Plan) -> OsdS3 {
+        let zvuk: Vec<StopaZvuku> = plan
+            .moznosti_zvuku
+            .iter()
+            .filter(|m| m.hratelnost != Hratelnost::Nie)
+            .map(|m| StopaZvuku {
+                prud: m.prud,
+                nazov: m.nazov.clone().filter(|n| !n.trim().is_empty()),
+                jazyk: m.jazyk.clone(),
+                kodek: m.kodek.clone(),
+                kanaly: m.kanaly,
+                komentar: m.komentar,
+            })
+            .collect();
+        let vybrany_prud = plan.zvuk.as_ref().and_then(|z| z.zdrojovy_prud);
+        let zvuk_vybrany = zvuk.iter().position(|z| z.prud.is_some() && z.prud == vybrany_prud);
+        let titulky: Vec<StopaTitulkov> = plan
+            .titulky
+            .iter()
+            .map(|t| StopaTitulkov {
+                id: t.id.clone(),
+                nazov: t.nazov.clone().filter(|n| !n.trim().is_empty()),
+                jazyk: t.jazyk.clone(),
+                sdh: t.sdh,
+                vynutene: t.vynutene,
+            })
+            .collect();
+        let titulky_vybrane = plan.titulky.iter().position(|t| t.vybrane).map_or(0, |i| i + 1);
+        let mut o = OsdS3 {
+            stupnica: st,
+            roz: Rozlozenie {
+                panel: Obdlznik::novy(0.0, 0.0, 0.0, 0.0),
+                p: 0.0,
+                nazov: 0.0,
+                podnazov: None,
+                os_y: 0.0,
+                os_h: 0.0,
+                tlacidla_y: 0.0,
+                tlacidla_h: 0.0,
+                text_len_vlavo: false,
+                dva_rady: false,
+                rad_a_y: 0.0,
+            },
+            nazov,
+            podnazov,
+            zvuk,
+            zvuk_vybrany,
+            titulky,
+            titulky_vybrane,
+            useky: plan.useky.clone(),
+            dalsi: plan.dalsia_polozka.is_some(),
+            poloha_ms: plan.pokracovat_ms.unwrap_or(0),
+            dlzka_ms: plan.dlzka_ms.unwrap_or(0),
+            pauza: false,
+            viditelne: false,
+            zona: ZonaOsd::Tlacidla,
+            tlacidlo: TlacidloOsd::PrehratPauza,
+            ciel_ms: None,
+            riadok: 0,
+            cas_ms: 0,
+            aktivita_ms: 0,
+        };
+        o.rozloz();
+        o
+    }
+
+    pub fn viditelne(&self) -> bool {
+        self.viditelne
+    }
+
+    pub fn zameranie(&self) -> (ZonaOsd, TlacidloOsd) {
+        (self.zona, self.tlacidlo)
+    }
+
+    /// Cieľ posunu na časovej osi (počas výberu šípkami).
+    pub fn ciel_ms(&self) -> Option<u64> {
+        self.ciel_ms
+    }
+
+    fn rozloz(&mut self) {
+        let st = self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let p = r(32.0);
+        // od vrchu panelu: názov, podnázov, riadok času, tlačidlá (diakritika nad veľkými písmenami: HORE)
+        let nazov = p + (orchidea_pismo::HORE - 1.0) * st.text.velkost + st.text.velkost;
+        let podnazov = self.podnazov.as_ref().map(|_| {
+            nazov - orchidea_pismo::DOLE * st.text.velkost + r(8.0) + orchidea_pismo::HORE * st.popis.velkost
+        });
+        let spodok_textu = podnazov.map_or(nazov - orchidea_pismo::DOLE * st.text.velkost, |z| {
+            z - orchidea_pismo::DOLE * st.popis.velkost
+        });
+        let os_y = spodok_textu + r(24.0);
+        let os_h = st.text.velkost;
+        let tlacidla_h = r(72.0);
+        // rad tlačidiel (všetky, ktoré plán môže ukázať) – rozhodne najdlhší text z troch jazykov, aby ovládanie
+        // nezáviselo od jazyka
+        let vsetky = self.mozne_tlacidla();
+        let sirka = |text: &dyn Fn(TlacidloOsd) -> bool| -> f32 {
+            vsetky.iter().map(|&t| self.sirka_tlacidla(t, text(t)) + r(20.0)).sum::<f32>() - r(20.0)
+        };
+        let miesto = W - 2.0 * TV_OKRAJ_X - 2.0 * p;
+        let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
+        let (text_len_vlavo, dva_rady) = if sirka(&|_| true) <= miesto {
+            (false, false)
+        } else if sirka(&|t| vlavo(t)) <= miesto || !vsetky.iter().any(|&t| vlavo(t)) {
+            (true, false)
+        } else {
+            (true, true)
+        };
+        let rad_a_y = os_y + os_h + r(28.0);
+        let tlacidla_y = if dva_rady { rad_a_y + tlacidla_h + r(20.0) } else { rad_a_y };
+        let h = tlacidla_y + tlacidla_h + p;
+        let y0 = H - TV_OKRAJ_Y - h;
+        self.roz = Rozlozenie {
+            panel: Obdlznik::novy(TV_OKRAJ_X, y0, W - 2.0 * TV_OKRAJ_X, h),
+            p,
+            nazov: y0 + nazov,
+            podnazov: podnazov.map(|z| y0 + z),
+            os_y: y0 + os_y,
+            os_h,
+            tlacidla_y: y0 + tlacidla_y,
+            tlacidla_h,
+            text_len_vlavo,
+            dva_rady,
+            rad_a_y: y0 + rad_a_y,
+        };
+    }
+
+    /// Tlačidlá, ktoré sa počas filmu môžu ukázať (Preskočiť len pri úseku úvodu či zhrnutia v pláne).
+    fn mozne_tlacidla(&self) -> Vec<TlacidloOsd> {
+        let mut v = Vec::new();
+        if self
+            .useky
+            .iter()
+            .any(|u| matches!(u.druh, DruhUseku::Uvod | DruhUseku::Zhrnutie) && u.do_ms.is_some())
+        {
+            v.push(TlacidloOsd::Preskocit);
+        }
+        if self.dalsi {
+            v.push(TlacidloOsd::DalsiDiel);
+        }
+        v.extend([TlacidloOsd::Spat10, TlacidloOsd::PrehratPauza, TlacidloOsd::Dopredu10]);
+        if self.zvuk.len() >= 2 {
+            v.push(TlacidloOsd::Zvuk);
+        }
+        if !self.titulky.is_empty() {
+            v.push(TlacidloOsd::Titulky);
+        }
+        v
+    }
+
+    /// Kľúče textov tlačidla (Preskočiť má dva – úvod a zhrnutie).
+    fn kluce_textu(tl: TlacidloOsd) -> &'static [&'static str] {
+        match tl {
+            TlacidloOsd::Preskocit => &["s3.osd.preskocit_uvod", "s3.osd.preskocit_zhrnutie"],
+            TlacidloOsd::DalsiDiel => &["s3.osd.dalsi_diel"],
+            TlacidloOsd::Zvuk => &["s3.osd.zvuk"],
+            TlacidloOsd::Titulky => &["s3.osd.titulky"],
+            _ => &[],
+        }
+    }
+
+    /// Šírka tlačidla s najdlhším textom v ktoromkoľvek jazyku (alebo len ikony).
+    fn sirka_tlacidla(&self, tl: TlacidloOsd, s_textom: bool) -> f32 {
+        let st = &self.stupnica;
+        let h = st.rozmer(72.0);
+        let kluce = Self::kluce_textu(tl);
+        if !s_textom || kluce.is_empty() {
+            return h;
+        }
+        let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let text = kluce
+            .iter()
+            .flat_map(|kl| Jazyk::VSETKY.map(|j| m.sirka(texty::text(j, kl), st.text)))
+            .fold(0.0, f32::max);
+        st.rozmer(24.0) + h * 0.45 + st.rozmer(12.0) + text + st.rozmer(28.0)
+    }
+
+    /// Tlačidlá v dvoch radoch: Preskočiť a Ďalší diel sú v hornom (0), ostatné v dolnom (1).
+    fn rad(&self, tl: TlacidloOsd) -> usize {
+        usize::from(!(self.roz.dva_rady && matches!(tl, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel)))
+    }
+
+    /// Sú tlačidlá v dvoch radoch (veľké písmo)?
+    pub fn dva_rady(&self) -> bool {
+        self.roz.dva_rady
+    }
+
+    /// Úsek, ktorý sa dá preskočiť (úvod, zhrnutie), ak v ňom práve sme.
+    fn usek_na_preskocenie(&self) -> Option<&Usek> {
+        self.useky.iter().find(|u| {
+            matches!(u.druh, DruhUseku::Uvod | DruhUseku::Zhrnutie)
+                && u.do_ms.is_some_and(|d| self.poloha_ms >= u.od_ms && self.poloha_ms < d)
+        })
+    }
+
+    /// Tlačidlá v poradí zľava (závisí od polohy – Preskočiť len v úvode či zhrnutí).
+    pub fn tlacidla(&self) -> Vec<TlacidloOsd> {
+        let mut v = Vec::new();
+        if self.usek_na_preskocenie().is_some() {
+            v.push(TlacidloOsd::Preskocit);
+        }
+        if self.dalsi {
+            v.push(TlacidloOsd::DalsiDiel);
+        }
+        v.extend([TlacidloOsd::Spat10, TlacidloOsd::PrehratPauza, TlacidloOsd::Dopredu10]);
+        if self.zvuk.len() >= 2 {
+            v.push(TlacidloOsd::Zvuk);
+        }
+        if !self.titulky.is_empty() {
+            v.push(TlacidloOsd::Titulky);
+        }
+        v
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Oblasť panelu s rámikom zamerania (bublina času je vnútri panelu).
+    fn oblast_panelu(&self) -> Obdlznik {
+        let pn = self.roz.panel;
+        Obdlznik::novy(pn.x - 8.0, pn.y - 8.0, pn.w + 16.0, pn.h + 16.0)
+    }
+
+    /// Riadok času (čísla, os, bod polohy) – pri behu sa prekreslí len on.
+    fn oblast_casu(&self) -> Obdlznik {
+        let ro = &self.roz;
+        let o = self.stupnica.rozmer(24.0) + 8.0;
+        Obdlznik::novy(ro.panel.x, ro.os_y - o, ro.panel.w, ro.os_h + 2.0 * o)
+    }
+
+    /// Zoznam stôp vpravo (body).
+    fn oblast_zoznamu(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        let w = st.rozmer(720.0).min(W - 2.0 * TV_OKRAJ_X);
+        Obdlznik::novy(W - TV_OKRAJ_X - w - 8.0, TV_OKRAJ_Y - 8.0, w + 16.0, H - 2.0 * TV_OKRAJ_Y + 16.0)
+    }
+
+    fn zobraz(&mut self) -> Option<Obdlznik> {
+        self.aktivita_ms = self.cas_ms;
+        if self.viditelne {
+            return None;
+        }
+        self.viditelne = true;
+        self.zona = ZonaOsd::Tlacidla;
+        self.tlacidlo = TlacidloOsd::PrehratPauza;
+        self.ciel_ms = None;
+        Self::cela()
+    }
+
+    fn skry(&mut self) -> Option<Obdlznik> {
+        if !self.viditelne {
+            return None;
+        }
+        self.viditelne = false;
+        self.ciel_ms = None;
+        Self::cela()
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostOsd) -> OdozvaOsd {
+        match u {
+            UdalostOsd::Cas(t) => {
+                self.cas_ms = t;
+                let caka = self.pauza
+                    || self.ciel_ms.is_some()
+                    || matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky);
+                if self.viditelne && !caka && t.saturating_sub(self.aktivita_ms) >= SKRYTIE_MS {
+                    return OdozvaOsd { prikaz: None, prekresli: self.skry() };
+                }
+                OdozvaOsd::default()
+            }
+            UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza } => {
+                let tlacidla_pred = self.tlacidla();
+                let sekunda_pred = (self.poloha_ms / 1000, self.dlzka_ms / 1000);
+                let pauza_pred = self.pauza;
+                self.poloha_ms = poloha_ms;
+                self.dlzka_ms = dlzka_ms;
+                self.pauza = pauza;
+                if !self.viditelne || matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky) {
+                    return OdozvaOsd::default();
+                }
+                let tlacidla = self.tlacidla();
+                if tlacidla != tlacidla_pred || pauza != pauza_pred {
+                    if !tlacidla.contains(&self.tlacidlo) {
+                        self.tlacidlo = TlacidloOsd::PrehratPauza;
+                    }
+                    return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_panelu()) };
+                }
+                if (poloha_ms / 1000, dlzka_ms / 1000) != sekunda_pred {
+                    return OdozvaOsd { prikaz: None, prekresli: Some(self.oblast_casu()) };
+                }
+                OdozvaOsd::default()
+            }
+            UdalostOsd::Kluc(k) => self.kluc(k),
+        }
+    }
+
+    fn posun_o(&self, dopredu: bool) -> u64 {
+        if dopredu {
+            (self.poloha_ms + KROK_MS).min(self.dlzka_ms.saturating_sub(1000).max(self.poloha_ms))
+        } else {
+            self.poloha_ms.saturating_sub(KROK_MS)
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaOsd {
+        let panel = Some(self.oblast_panelu());
+        if !self.viditelne {
+            return match k {
+                Kluc::Spat => OdozvaOsd { prikaz: Some(PrikazOsd::Koniec), prekresli: None },
+                Kluc::Ok => OdozvaOsd { prikaz: Some(PrikazOsd::PauzaPrepni), prekresli: self.zobraz() },
+                Kluc::Vlavo | Kluc::Vpravo => {
+                    let ciel = self.posun_o(k == Kluc::Vpravo);
+                    OdozvaOsd { prikaz: Some(PrikazOsd::Posun(ciel)), prekresli: self.zobraz() }
+                }
+                Kluc::Hore | Kluc::Dole | Kluc::Ponuka => {
+                    OdozvaOsd { prikaz: None, prekresli: self.zobraz() }
+                }
+                _ => OdozvaOsd::default(),
+            };
+        }
+        self.aktivita_ms = self.cas_ms;
+        let nic = OdozvaOsd::default();
+        match self.zona {
+            ZonaOsd::Zvuk | ZonaOsd::Titulky => {
+                let n = if self.zona == ZonaOsd::Zvuk { self.zvuk.len() } else { self.titulky.len() + 1 };
+                let zoznam = Some(self.oblast_zoznamu());
+                match k {
+                    Kluc::Hore if self.riadok > 0 => self.riadok -= 1,
+                    Kluc::Dole if self.riadok + 1 < n => self.riadok += 1,
+                    Kluc::Hore | Kluc::Dole => return nic,
+                    Kluc::Ok => {
+                        let prikaz = if self.zona == ZonaOsd::Zvuk {
+                            self.zvuk_vybrany = Some(self.riadok);
+                            PrikazOsd::Zvuk(self.zvuk[self.riadok].prud)
+                        } else {
+                            self.titulky_vybrane = self.riadok;
+                            PrikazOsd::Titulky(self.riadok.checked_sub(1).map(|i| self.titulky[i].id.clone()))
+                        };
+                        self.zona = ZonaOsd::Tlacidla;
+                        return OdozvaOsd { prikaz: Some(prikaz), prekresli: Self::cela() };
+                    }
+                    Kluc::Spat | Kluc::Vlavo => {
+                        self.zona = ZonaOsd::Tlacidla;
+                        return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                    }
+                    _ => return nic,
+                }
+                OdozvaOsd { prikaz: None, prekresli: zoznam }
+            }
+            ZonaOsd::Os => {
+                match k {
+                    Kluc::Vlavo | Kluc::Vpravo => {
+                        let z = self.ciel_ms.unwrap_or(self.poloha_ms);
+                        self.ciel_ms = Some(if k == Kluc::Vpravo {
+                            (z + KROK_MS).min(self.dlzka_ms.saturating_sub(1000).max(z))
+                        } else {
+                            z.saturating_sub(KROK_MS)
+                        });
+                    }
+                    Kluc::Ok => {
+                        let prikaz = match self.ciel_ms.take() {
+                            Some(c) => PrikazOsd::Posun(c),
+                            None => PrikazOsd::PauzaPrepni,
+                        };
+                        return OdozvaOsd { prikaz: Some(prikaz), prekresli: panel };
+                    }
+                    Kluc::Dole => {
+                        self.ciel_ms = None;
+                        self.zona = ZonaOsd::Tlacidla;
+                    }
+                    Kluc::Spat => {
+                        if self.ciel_ms.take().is_none() {
+                            return OdozvaOsd { prikaz: None, prekresli: self.skry() };
+                        }
+                    }
+                    _ => return nic,
+                }
+                OdozvaOsd { prikaz: None, prekresli: panel }
+            }
+            ZonaOsd::Tlacidla => {
+                let vsetky = self.tlacidla();
+                let rad = self.rad(self.tlacidlo);
+                let tl: Vec<TlacidloOsd> = vsetky.iter().copied().filter(|&t| self.rad(t) == rad).collect();
+                let i = tl.iter().position(|t| *t == self.tlacidlo).unwrap_or(0);
+                match k {
+                    Kluc::Vlavo if i > 0 => self.tlacidlo = tl[i - 1],
+                    Kluc::Vpravo if i + 1 < tl.len() => self.tlacidlo = tl[i + 1],
+                    Kluc::Vlavo | Kluc::Vpravo => return nic,
+                    Kluc::Hore => match vsetky.iter().find(|&&t| self.rad(t) < rad) {
+                        Some(&t) => self.tlacidlo = t,
+                        None => self.zona = ZonaOsd::Os,
+                    },
+                    Kluc::Dole if rad == 0 => self.tlacidlo = TlacidloOsd::PrehratPauza,
+                    Kluc::Spat => return OdozvaOsd { prikaz: None, prekresli: self.skry() },
+                    Kluc::Ok => {
+                        let prikaz = match self.tlacidlo {
+                            TlacidloOsd::Preskocit => {
+                                self.usek_na_preskocenie().and_then(|u| u.do_ms).map(PrikazOsd::Posun)
+                            }
+                            TlacidloOsd::DalsiDiel => Some(PrikazOsd::DalsiDiel),
+                            TlacidloOsd::Spat10 => Some(PrikazOsd::Posun(self.posun_o(false))),
+                            TlacidloOsd::Dopredu10 => Some(PrikazOsd::Posun(self.posun_o(true))),
+                            TlacidloOsd::PrehratPauza => Some(PrikazOsd::PauzaPrepni),
+                            TlacidloOsd::Zvuk => {
+                                self.zona = ZonaOsd::Zvuk;
+                                self.riadok = self.zvuk_vybrany.unwrap_or(0);
+                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                            }
+                            TlacidloOsd::Titulky => {
+                                self.zona = ZonaOsd::Titulky;
+                                self.riadok = self.titulky_vybrane;
+                                return OdozvaOsd { prikaz: None, prekresli: Self::cela() };
+                            }
+                        };
+                        return OdozvaOsd { prikaz, prekresli: panel };
+                    }
+                    _ => return nic,
+                }
+                OdozvaOsd { prikaz: None, prekresli: panel }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------- kreslenie
+
+    /// Text zvukovej stopy: meno (alebo jazyk), kodek a kanály, komentár.
+    fn text_zvuku(&self, j: Jazyk, i: usize) -> String {
+        let z = &self.zvuk[i];
+        let mut t = z
+            .nazov
+            .clone()
+            .or_else(|| z.jazyk.as_deref().map(meno_jazyka))
+            .unwrap_or_else(|| texty::text_s(j, "s3.osd.stopa", &[("n", &(i + 1).to_string())]));
+        let mut technika = Vec::new();
+        if let Some(k) = &z.kodek {
+            technika.push(meno_kodeku(k));
+        }
+        if let Some(n) = z.kanaly {
+            technika.push(kanaly_text(n));
+        }
+        if !technika.is_empty() {
+            t = format!("{t} · {}", technika.join(" "));
+        }
+        if z.komentar {
+            t = format!("{t} · {}", texty::text(j, "s3.osd.komentar"));
+        }
+        t
+    }
+
+    /// Text titulkov (0 = vypnuté).
+    fn text_titulkov(&self, j: Jazyk, i: usize) -> String {
+        let Some(t) = i.checked_sub(1).map(|i| &self.titulky[i]) else {
+            return texty::text(j, "s3.osd.vypnute").to_string();
+        };
+        let mut s = t
+            .nazov
+            .clone()
+            .or_else(|| t.jazyk.as_deref().map(meno_jazyka))
+            .unwrap_or_else(|| texty::text_s(j, "s3.osd.stopa", &[("n", &i.to_string())]));
+        if t.sdh {
+            s.push_str(" (SDH)");
+        }
+        if t.vynutene {
+            s = format!("{s} · {}", texty::text(j, "s3.osd.vynutene"));
+        }
+        s
+    }
+
+    /// Nakreslí OSD nad podklad farby `pod` (skúšky, návrh).
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32, pod: u32) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, pod);
+        self.kresli_do(&mut k, v);
+        k
+    }
+
+    /// Body ARGB roviny OSD s predvynásobenou priehľadnosťou (skryté OSD = celá rovina priehľadná).
+    pub fn argb(&self, v: &Vzhlad, mierka: f32) -> Vec<u32> {
+        let cierne = self.kresli(v, mierka, 0x000000).p;
+        let biele = self.kresli(v, mierka, 0xFFFFFF).p;
+        cierne
+            .body
+            .iter()
+            .zip(&biele.body)
+            .map(|(&c, &b)| {
+                // nad bielou je bod svetlejší o (1 − α)·255 v každej zložke
+                let rozdiel = (0..3)
+                    .map(|i| ((b >> (8 * i)) & 0xFF) as i32 - ((c >> (8 * i)) & 0xFF) as i32)
+                    .max()
+                    .unwrap_or(0);
+                let a = (255 - rozdiel.clamp(0, 255)) as u32;
+                a << 24 | (c & 0x00FF_FFFF)
+            })
+            .collect()
+    }
+
+    /// Nakreslí OSD do kresliča (nad obsah, ktorý v ňom už je – napr. snímku filmu v návrhu).
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        if !self.viditelne {
+            return;
+        }
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        if matches!(self.zona, ZonaOsd::Zvuk | ZonaOsd::Titulky) {
+            self.kresli_zoznam(k, v);
+            return;
+        }
+        let ro = &self.roz;
+        let pn = ro.panel;
+        // jemné stmavenie spodku obrazu a panel
+        k.clona_s_prechodom(0.0, pn.y, W, H - pn.y, 0x000000, 110, r(220.0), SmerPrechodu::Nahor);
+        k.obdlznik_a(pn.x, pn.y, pn.w, pn.h, R_VELKE, t.okolie, krytie_panelu(t));
+        let (x0, x1) = (pn.x + ro.p, pn.x + pn.w - ro.p);
+        // názov (pri posune na osi ho nahradí bublina s časom)
+        if self.ciel_ms.is_none() {
+            k.text(&skrat(k, &self.nazov, x1 - x0, st.text), x0, ro.nazov, st.text, t.text);
+            if let (Some(z), Some(pn_)) = (ro.podnazov, &self.podnazov) {
+                k.text(&skrat(k, pn_, x1 - x0, st.popis), x0, z, st.popis, t.text_druhy);
+            }
+        }
+        self.kresli_os(k, v, x0, x1);
+        self.kresli_tlacidla(k, v, x0, x1);
+    }
+
+    fn kresli_os(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let s_hodinami = self.dlzka_ms >= 3_600_000;
+        let vzor = if s_hodinami { "0:00:00" } else { "00:00" };
+        let wt = k.sirka_cisel(&format!("–{vzor}"), st.text);
+        let z = ro.os_y + ro.os_h;
+        // zobrazuje sa celá sekunda – riadok času sa mení raz za sekundu
+        let poloha = self.poloha_ms / 1000 * 1000;
+        k.cisla(&cas_text(poloha, s_hodinami), x0, z, st.text, t.text);
+        let zvysok =
+            format!("–{}", cas_text((self.dlzka_ms / 1000 * 1000).saturating_sub(poloha), s_hodinami));
+        k.cisla_vpravo(&zvysok, x1, z, st.text, t.text_druhy);
+        let (bx0, bx1) = (x0 + wt + r(40.0), x1 - wt - r(40.0));
+        let hb = r(8.0);
+        let by = ro.os_y + ro.os_h / 2.0 - hb / 2.0;
+        let podiel = |ms: u64| {
+            if self.dlzka_ms == 0 { 0.0 } else { (ms as f32 / self.dlzka_ms as f32).clamp(0.0, 1.0) }
+        };
+        k.obdlznik(bx0, by, bx1 - bx0, hb, hb / 2.0, zmiesaj(t.plocha_vyssia, t.text, 40));
+        let xp = bx0 + (bx1 - bx0) * podiel(poloha);
+        k.obdlznik(bx0, by, (xp - bx0).max(hb), hb, hb / 2.0, t.text);
+        if self.zona == ZonaOsd::Os {
+            let xc = bx0 + (bx1 - bx0) * podiel(self.ciel_ms.unwrap_or(poloha));
+            k.kruh(xc, by + hb / 2.0, r(14.0), t.text);
+            if let Some(c) = self.ciel_ms {
+                // bublina s cieľovým časom nad osou
+                let s = cas_text(c, s_hodinami);
+                let bw = k.sirka_cisel(&s, st.text) + r(32.0);
+                let bh = st.text.velkost + r(24.0);
+                let bx = (xc - bw / 2.0).clamp(x0, x1 - bw);
+                let byy = ro.os_y - r(20.0) - bh;
+                k.obdlznik(bx, byy, bw, bh, bh / 2.0, t.plocha_vyssia);
+                k.cisla(&s, bx + r(16.0), zakladna_v_strede(byy, bh, st.text), st.text, t.text);
+            }
+            let o = r(16.0);
+            prvky_tv::zameranie(
+                k,
+                t,
+                bx0 - o,
+                ro.os_y - o / 2.0,
+                bx1 - bx0 + 2.0 * o,
+                ro.os_h + o,
+                (ro.os_h + o) / 2.0,
+            );
+        }
+    }
+
+    /// Tlačidlá s polohou (body) a textom podľa rozloženia; text v jazyku `j`.
+    fn polohy_tlacidiel(
+        &self,
+        k: &Kreslic,
+        j: Jazyk,
+        x0: f32,
+        x1: f32,
+    ) -> Vec<(TlacidloOsd, Obdlznik, Option<String>)> {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let h = ro.tlacidla_h;
+        let s_ikony = h * 0.45;
+        let g = r(20.0);
+        let vlavo = |t: TlacidloOsd| matches!(t, TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel);
+        let rozmery: Vec<(TlacidloOsd, f32, Option<String>)> = self
+            .tlacidla()
+            .into_iter()
+            .map(|tl| {
+                let kluc = match tl {
+                    TlacidloOsd::Preskocit => match self.usek_na_preskocenie().map(|u| &u.druh) {
+                        Some(DruhUseku::Zhrnutie) => Some("s3.osd.preskocit_zhrnutie"),
+                        _ => Some("s3.osd.preskocit_uvod"),
+                    },
+                    _ => Self::kluce_textu(tl).first().copied(),
+                };
+                match kluc.filter(|_| !ro.text_len_vlavo || vlavo(tl)) {
+                    Some(kl) => {
+                        let p = texty::text(j, kl).to_string();
+                        (tl, r(24.0) + s_ikony + r(12.0) + k.sirka(&p, st.text) + r(28.0), Some(p))
+                    }
+                    None => (tl, h, None),
+                }
+            })
+            .collect();
+        let suma =
+            |f: &dyn Fn(TlacidloOsd) -> bool| rozmery.iter().filter(|r| f(r.0)).map(|r| r.1 + g).sum::<f32>();
+        let stred =
+            suma(&|t| matches!(t, TlacidloOsd::Spat10 | TlacidloOsd::PrehratPauza | TlacidloOsd::Dopredu10))
+                - g;
+        let vpravo = suma(&|t| matches!(t, TlacidloOsd::Zvuk | TlacidloOsd::Titulky));
+        let vlavo_w = if ro.dva_rady { 0.0 } else { suma(&vlavo) };
+        // ľavá skupina od ľavého okraja (pri dvoch radoch v hornom), prehrávanie v strede, zvuk a titulky vpravo;
+        // stred sa posunie, keby sa prekrýval so skupinami po stranách
+        let mut xs = ((W - stred) / 2.0).max(x0 + vlavo_w).min(x1 - vpravo - stred);
+        let mut xl = x0;
+        let mut xr = x1 - vpravo + g;
+        rozmery
+            .into_iter()
+            .map(|(tl, w, popis)| {
+                let pole = if vlavo(tl) {
+                    &mut xl
+                } else if matches!(tl, TlacidloOsd::Zvuk | TlacidloOsd::Titulky) {
+                    &mut xr
+                } else {
+                    &mut xs
+                };
+                let x = *pole;
+                *pole += w + g;
+                let y = if self.rad(tl) == 0 { ro.rad_a_y } else { ro.tlacidla_y };
+                (tl, Obdlznik::novy(x, y, w, h), popis)
+            })
+            .collect()
+    }
+
+    fn kresli_tlacidla(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let h = self.roz.tlacidla_h;
+        let s_ikony = h * 0.45;
+        for (tl, o, popis) in self.polohy_tlacidiel(k, j, x0, x1) {
+            let (x, y, w) = (o.x, o.y, o.w);
+            let zamerane = self.zona == ZonaOsd::Tlacidla && self.tlacidlo == tl;
+            let fill = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(x, y, w, h, h / 2.0, fill);
+            let ikona = match tl {
+                TlacidloOsd::Preskocit | TlacidloOsd::DalsiDiel => Ikona::Dalsia,
+                TlacidloOsd::Spat10 => Ikona::Spat10,
+                TlacidloOsd::Dopredu10 => Ikona::Dopredu10,
+                TlacidloOsd::PrehratPauza if self.pauza => Ikona::Prehrat,
+                TlacidloOsd::PrehratPauza => Ikona::Pauza,
+                TlacidloOsd::Zvuk => Ikona::ZvukovaStopa,
+                TlacidloOsd::Titulky => Ikona::Titulky,
+            };
+            match popis {
+                Some(p) => {
+                    k.ikona(ikona, x + r(24.0), y + (h - s_ikony) / 2.0, s_ikony, t.text);
+                    k.text(
+                        &p,
+                        x + r(24.0) + s_ikony + r(12.0),
+                        zakladna_v_strede(y, h, st.text),
+                        st.text,
+                        t.text,
+                    );
+                }
+                None => k.ikona(ikona, x + (w - s_ikony) / 2.0, y + (h - s_ikony) / 2.0, s_ikony, t.text),
+            }
+            if zamerane {
+                prvky_tv::zameranie(k, t, x, y, w, h, h / 2.0);
+            }
+        }
+    }
+
+    /// Zoznam zvukových stôp alebo titulkov – panel vpravo cez celú výšku bezpečnej plochy (dolný panel je
+    /// medzitým skrytý, film vľavo ostáva vidieť).
+    fn kresli_zoznam(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let zvuk = self.zona == ZonaOsd::Zvuk;
+        let polozky: Vec<String> = if zvuk {
+            (0..self.zvuk.len()).map(|i| self.text_zvuku(j, i)).collect()
+        } else {
+            (0..=self.titulky.len()).map(|i| self.text_titulkov(j, i)).collect()
+        };
+        let vybrany = if zvuk { self.zvuk_vybrany } else { Some(self.titulky_vybrane) };
+        let o = self.oblast_zoznamu();
+        let (x, w) = (o.x + 8.0, o.w - 16.0);
+        let p = r(24.0);
+        // výška podľa obsahu, panel pri spodnom okraji (tam, kde bolo tlačidlo)
+        let hlavicka = p + (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.nadpis.velkost + r(24.0);
+        let vyska_riadku = (orchidea_pismo::HORE - orchidea_pismo::DOLE) * st.text.velkost + r(28.0);
+        let najviac = H - 2.0 * TV_OKRAJ_Y;
+        let h = (hlavicka + polozky.len() as f32 * vyska_riadku + p).min(najviac);
+        let y = H - TV_OKRAJ_Y - h;
+        k.obdlznik_a(x, y, w, h, R_VELKE, t.okolie, krytie_panelu(t));
+        let nadpis = texty::text(j, if zvuk { "s3.osd.zvuk" } else { "s3.osd.titulky" });
+        let zn = y + p + orchidea_pismo::HORE * st.nadpis.velkost;
+        k.text(&skrat(k, nadpis, w - 2.0 * p, st.nadpis), x + p, zn, st.nadpis, t.text);
+        let hore = zn - orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0);
+        let vidno = (((y + h - p - hore) / vyska_riadku + 1e-3).floor() as usize).max(1);
+        let n = polozky.len();
+        let pocet = n.min(vidno);
+        let od = self.riadok.saturating_sub(pocet - 1).min(n - pocet);
+        let vyber = zmiesaj(t.plocha_vyssia, t.akcent, 70);
+        for (i, text) in polozky.iter().enumerate().skip(od).take(pocet) {
+            let ry = hore + (i - od) as f32 * vyska_riadku;
+            let rh = vyska_riadku - r(8.0);
+            let zamerany = self.riadok == i;
+            let (rx, rw) = (x + p / 2.0, w - p);
+            if zamerany {
+                k.obdlznik(rx, ry, rw, rh, r(12.0), vyber);
+            }
+            // prepínač: plný kruh pri vybranej stope, obrys pri ostatných
+            let rk = (st.text.velkost * 0.42).round();
+            let (cx, cy) = (rx + p / 2.0 + rk, ry + rh / 2.0);
+            if vybrany == Some(i) {
+                k.kruh(cx, cy, rk, t.text);
+            } else {
+                let hr = r(4.0).max(3.0);
+                k.ram(
+                    cx - rk + hr / 2.0,
+                    cy - rk + hr / 2.0,
+                    2.0 * rk - hr,
+                    2.0 * rk - hr,
+                    rk - hr / 2.0,
+                    hr,
+                    t.text,
+                );
+            }
+            let tx = cx + rk + r(16.0);
+            let skrateny = skrat(k, text, rx + rw - p / 2.0 - tx, st.text);
+            k.text(&skrateny, tx, zakladna_v_strede(ry, rh, st.text), st.text, t.text);
+            if zamerany {
+                prvky_tv::zameranie(k, t, rx, ry, rw, rh, r(12.0));
+            }
+        }
+    }
+}
+
+/// Spojí odozvu OSD s akciou obrazoviek S3 (pre hostiteľa, ktorý ich spracúva spolu).
+impl From<OdozvaOsd> for AkciaS3 {
+    fn from(o: OdozvaOsd) -> AkciaS3 {
+        o.prekresli.map_or(AkciaS3::Nic, AkciaS3::Prekresli)
+    }
+}

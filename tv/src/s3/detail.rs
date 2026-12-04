@@ -123,7 +123,7 @@ fn hladko(v: f32) -> f32 {
 }
 
 /// Text skrátený výpustkou, aby sa zmestil do šírky `w`.
-fn skrat(k: &Kreslic, t: &str, w: f32, rez: Rez) -> String {
+pub(crate) fn skrat(k: &Kreslic, t: &str, w: f32, rez: Rez) -> String {
     if k.sirka(t, rez) <= w {
         return t.to_string();
     }

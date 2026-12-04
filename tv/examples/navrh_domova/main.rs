@@ -144,4 +144,37 @@ fn main() {
         o.udalost(UdalostAdresy::Neplatna);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_adresa_chyba{pripona}.png"));
     }
+    // server médií S3 – ovládanie prehrávania (OSD) nad snímkou filmu: panel v úvode pri pauze, posun na časovej
+    // osi, výber zvukovej stopy
+    use orchidea_tv::s3::{OsdS3, UdalostOsd};
+    let snimka = ukazka::obrazok_s3(5, 1920, 1080);
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let nad_filmom = |o: &OsdS3| {
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+            k.p.body.copy_from_slice(&snimka.body);
+            o.kresli_do(&mut k, &v);
+            k.p
+        };
+        let novy = || {
+            OsdS3::nove(st, "Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &ukazka::plan_s3())
+        };
+        let mut o = novy();
+        o.udalost(UdalostOsd::Stav { poloha_ms: 75_000, dlzka_ms: 2_820_000, pauza: true });
+        o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+        uloz(&nad_filmom(&o), &var, &format!("s3_osd{pripona}.png"));
+        let mut o = novy();
+        o.udalost(UdalostOsd::Stav { poloha_ms: 1_234_000, dlzka_ms: 2_820_000, pauza: false });
+        for k in [Kluc::Dole, Kluc::Hore].into_iter().chain([Kluc::Vpravo; 9]) {
+            o.udalost(UdalostOsd::Kluc(k));
+        }
+        uloz(&nad_filmom(&o), &var, &format!("s3_osd_posun{pripona}.png"));
+        let mut o = novy();
+        o.udalost(UdalostOsd::Stav { poloha_ms: 1_234_000, dlzka_ms: 2_820_000, pauza: false });
+        o.udalost(UdalostOsd::Kluc(Kluc::Dole));
+        for k in [Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok, Kluc::Dole] {
+            o.udalost(UdalostOsd::Kluc(k));
+        }
+        uloz(&nad_filmom(&o), &var, &format!("s3_osd_zvuk{pripona}.png"));
+    }
 }

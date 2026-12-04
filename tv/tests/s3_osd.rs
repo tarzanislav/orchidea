@@ -1,0 +1,513 @@
+//! Ovládanie prehrávania (OSD) pre film zo servera médií S3 – klávesy (skryté aj zobrazené OSD, časová os,
+//! tlačidlá, zoznam stôp), samoskrytie, prekreslenie len zmien (pri behu len riadok času); text v bezpečnej
+//! ploche, nie menší ako popis, bez prekrytia, s kontrastom nad bielym aj čiernym filmom; jeden rámik; rovina
+//! ARGB s predvynásobenou priehľadnosťou zložená nad obrazom dá to isté ako kreslenie priamo nad ním.
+
+use lyra_s3::typy::{Plan, rozober_plan};
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::{OsdS3, PrikazOsd, TlacidloOsd, UdalostOsd, ZonaOsd};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+}
+
+/// Plán dielu seriálu: 47 min, úvod 1:00–2:10, dve hrateľné zvukové stopy (+ jedna nehrateľná), troje titulky,
+/// ďalší diel.
+fn plan() -> Plan {
+    rozober_plan(
+        r#"{"method":"direct","url":"/p/1","duration_ms":2820000,"resume_ms":0,
+        "audio":{"mode":"copy","source_stream":1},
+        "audio_options":[
+          {"stream":1,"playable":"direct","codec":"eac3","channels":6,"language":"eng","title":""},
+          {"stream":2,"playable":"transcode","codec":"ac3","channels":2,"language":"ces"},
+          {"stream":3,"playable":"no","codec":"dts","channels":6,"language":"eng"},
+          {"stream":4,"playable":"direct","codec":"aac","channels":2,"language":"eng","title":"Režisérsky komentár s hosťami z celého štábu","is_commentary":true}],
+        "subtitles":[
+          {"id":"emb_1_3","format":"webvtt","delivery":"external","language":"slk","selected":true},
+          {"id":"emb_1_4","format":"webvtt","delivery":"external","language":"eng","is_sdh":true},
+          {"id":"ext_9","format":"webvtt","delivery":"external","language":"ces","is_forced":true}],
+        "segments":[{"kind":"intro","start_ms":60000,"end_ms":130000},{"kind":"credits","start_ms":2700000}],
+        "next_item_id":"d4"}"#
+            .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn osd(st: StupnicaTv) -> OsdS3 {
+    OsdS3::nove(st, "Hory nad mestom".into(), Some("S2 · D3 · Prvý sneh".into()), &plan())
+}
+
+fn k(o: &mut OsdS3, kl: Kluc) -> Option<PrikazOsd> {
+    o.udalost(UdalostOsd::Kluc(kl)).prikaz
+}
+
+fn stav(o: &mut OsdS3, poloha_ms: u64, pauza: bool) -> orchidea_tv::s3::OdozvaOsd {
+    o.udalost(UdalostOsd::Stav { poloha_ms, dlzka_ms: 2_820_000, pauza })
+}
+
+fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
+    x >= TV_OKRAJ_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+        && y >= TV_OKRAJ_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+#[test]
+fn skryte_osd_klavesy() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    assert!(!o.viditelne());
+    stav(&mut o, 600_000, false);
+    assert_eq!(k(&mut o, Kluc::Spat), Some(PrikazOsd::Koniec));
+    assert!(!o.viditelne());
+    assert_eq!(k(&mut o, Kluc::Vpravo), Some(PrikazOsd::Posun(610_000)));
+    assert!(o.viditelne());
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    stav(&mut o, 5_000, false);
+    assert_eq!(k(&mut o, Kluc::Vlavo), Some(PrikazOsd::Posun(0)), "späť nie pred začiatok");
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PauzaPrepni));
+    assert!(o.viditelne());
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    assert_eq!(k(&mut o, Kluc::Dole), None);
+    assert!(o.viditelne());
+    // dopredu nie za koniec (najviac sekundu pred ním)
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    stav(&mut o, 2_815_000, false);
+    assert_eq!(k(&mut o, Kluc::Vpravo), Some(PrikazOsd::Posun(2_819_000)));
+}
+
+#[test]
+fn samoskrytie_len_pri_behu() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    o.udalost(UdalostOsd::Cas(1_000));
+    k(&mut o, Kluc::Dole);
+    o.udalost(UdalostOsd::Cas(5_900));
+    assert!(o.viditelne());
+    let odozva = o.udalost(UdalostOsd::Cas(6_000));
+    assert!(!o.viditelne());
+    assert!(odozva.prekresli.is_some(), "skrytie prekreslí rovinu");
+    // pri pauze ostáva
+    k(&mut o, Kluc::Dole);
+    stav(&mut o, 0, true);
+    o.udalost(UdalostOsd::Cas(60_000));
+    assert!(o.viditelne());
+    // kláves odloží skrytie
+    stav(&mut o, 0, false);
+    o.udalost(UdalostOsd::Cas(61_000));
+    assert!(!o.viditelne(), "po pauze sa skryje, keď už 5 s nik nestlačil");
+    k(&mut o, Kluc::Dole);
+    o.udalost(UdalostOsd::Cas(64_000));
+    k(&mut o, Kluc::Vlavo);
+    o.udalost(UdalostOsd::Cas(68_000));
+    assert!(o.viditelne());
+    o.udalost(UdalostOsd::Cas(69_000));
+    assert!(!o.viditelne());
+    // otvorený zoznam stôp sa sám nezatvorí
+    k(&mut o, Kluc::Dole);
+    while o.zameranie().1 != TlacidloOsd::Titulky {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaOsd::Titulky);
+    o.udalost(UdalostOsd::Cas(200_000));
+    assert!(o.viditelne());
+}
+
+#[test]
+fn casova_os_posun_a_tlacidla() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    stav(&mut o, 30_000, false);
+    k(&mut o, Kluc::Dole);
+    // mimo úvodu: Ďalší diel, ±10 s, Prehrať/Pozastaviť, Zvuk (3 hrateľné stopy), Titulky
+    assert_eq!(
+        o.tlacidla(),
+        [
+            TlacidloOsd::DalsiDiel,
+            TlacidloOsd::Spat10,
+            TlacidloOsd::PrehratPauza,
+            TlacidloOsd::Dopredu10,
+            TlacidloOsd::Zvuk,
+            TlacidloOsd::Titulky
+        ]
+    );
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Posun(20_000)));
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Posun(40_000)));
+    // na kraji radu šípka nič nerobí
+    for _ in 0..10 {
+        k(&mut o, Kluc::Vlavo);
+    }
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::DalsiDiel));
+    // časová os: výber cieľa šípkami, OK posunie, Späť zruší výber
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().0, ZonaOsd::Os);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PauzaPrepni), "OK bez výberu = pauza");
+    for _ in 0..3 {
+        k(&mut o, Kluc::Vpravo);
+    }
+    assert_eq!(o.ciel_ms(), Some(60_000));
+    stav(&mut o, 31_000, false);
+    assert_eq!(o.ciel_ms(), Some(60_000), "beh filmu cieľ nemení");
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Posun(60_000)));
+    assert_eq!(o.ciel_ms(), None);
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Spat);
+    assert_eq!(o.ciel_ms(), None);
+    assert!(o.viditelne());
+    k(&mut o, Kluc::Spat);
+    assert!(!o.viditelne(), "druhé Späť skryje OSD");
+    // v úvode pribudne Preskočiť úvod – OK skočí na koniec úvodu
+    stav(&mut o, 75_000, false);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.tlacidla()[0], TlacidloOsd::Preskocit);
+    for _ in 0..10 {
+        k(&mut o, Kluc::Vlavo);
+    }
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Posun(130_000)));
+    // po úvode tlačidlo zmizne a zameranie prejde na Prehrať/Pozastaviť
+    stav(&mut o, 130_000, false);
+    assert_eq!(o.tlacidla()[0], TlacidloOsd::DalsiDiel);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
+}
+
+#[test]
+fn zoznam_stop() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    k(&mut o, Kluc::Dole);
+    while o.zameranie().1 != TlacidloOsd::Zvuk {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaOsd::Zvuk);
+    // stopy: 1 (vybraná podľa plánu), 2, 4 (nehrateľná 3 vynechaná); začína sa na vybranej
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Zvuk(Some(4))));
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::Zvuk));
+    // znova otvorený zoznam začína na novej voľbe
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Zvuk(Some(2))));
+    // titulky: Vypnuté, slovenské (vybrané), anglické SDH, české vynútené
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Titulky(None)));
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::Titulky(Some("emb_1_4".into()))));
+    // Späť zatvorí zoznam bez zmeny
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Spat), None);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::Titulky));
+    assert!(o.viditelne());
+}
+
+#[test]
+fn jedna_stopa_bez_tlacidla_zvuku() {
+    let p = rozober_plan(
+        br#"{"method":"direct","duration_ms":5400000,
+        "audio_options":[{"stream":1,"playable":"direct","codec":"aac","channels":2}]}"#,
+    )
+    .unwrap();
+    let mut o = OsdS3::nove(StupnicaTv::REFERENCNA, "Film".into(), None, &p);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.tlacidla(), [TlacidloOsd::Spat10, TlacidloOsd::PrehratPauza, TlacidloOsd::Dopredu10]);
+}
+
+/// Stavy na kreslenie: panel (v úvode, so zameraným Preskočiť), časová os s cieľom posunu, zoznam zvuku,
+/// zoznam titulkov.
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, OsdS3)> {
+    let mut panel = osd(st);
+    stav(&mut panel, 75_000, true);
+    k(&mut panel, Kluc::Dole);
+    for _ in 0..10 {
+        k(&mut panel, Kluc::Vlavo);
+    }
+    let mut os = osd(st);
+    stav(&mut os, 1_234_000, false);
+    k(&mut os, Kluc::Dole);
+    k(&mut os, Kluc::Hore);
+    for _ in 0..30 {
+        k(&mut os, Kluc::Vpravo);
+    }
+    let mut zvuk = osd(st);
+    k(&mut zvuk, Kluc::Dole);
+    while zvuk.zameranie().1 != TlacidloOsd::Zvuk {
+        k(&mut zvuk, Kluc::Vpravo);
+    }
+    k(&mut zvuk, Kluc::Ok);
+    k(&mut zvuk, Kluc::Dole);
+    let mut titulky = osd(st);
+    k(&mut titulky, Kluc::Dole);
+    while titulky.zameranie().1 != TlacidloOsd::Titulky {
+        k(&mut titulky, Kluc::Vpravo);
+    }
+    k(&mut titulky, Kluc::Ok);
+    vec![("panel", panel), ("os", os), ("zvuk", zvuk), ("titulky", titulky)]
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne { TEMY.to_vec() } else { vec![&NOC] };
+        let stavy = stavy(st);
+        for j in Jazyk::VSETKY {
+            for t in &temy {
+                let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                for (meno_stavu, o) in &stavy {
+                    for pod in [0x000000, 0xFFFFFF] {
+                        let meno =
+                            format!("{} {} {} {meno_stavu} nad #{pod:06X}", vp.text(), j.kod(), t.meno);
+                        merat_kontrast(true);
+                        let mut kr = o.kresli(&v, 1.0, pod);
+                        merat_kontrast(false);
+                        let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                        for m in &merania {
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                            }
+                            if !v_bezpecnej_ploche(m.x, m.y, m.w, m.h) {
+                                chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
+                            }
+                        }
+                        let texty: Vec<&Meranie> =
+                            merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                        let najmenej = match *meno_stavu {
+                            "panel" => 4, // názov, podnázov, dva časy
+                            "os" => 3,    // dva časy a cieľ posunu
+                            "zvuk" => 4,  // nadpis a tri stopy
+                            _ => 5,       // nadpis, Vypnuté a troje titulky
+                        };
+                        if texty.len() < najmenej {
+                            chyby.push(format!("{meno}: málo textov ({})", texty.len()));
+                        }
+                        for m in &texty {
+                            if m.velkost + 1e-3 < st.popis.velkost {
+                                chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
+                            }
+                        }
+                        // texty a ikony sa neprekrývajú (ani ikony tlačidiel pri veľkom písme)
+                        let prvky: Vec<&Meranie> =
+                            merania.iter().filter(|m| !m.co.trim().is_empty()).collect();
+                        for (i, a) in prvky.iter().enumerate() {
+                            for b in &prvky[i + 1..] {
+                                if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                                    chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// Súvislé oblasti bodov presne farby `f` väčšie ako 40 × 40 (rámiky zamerania).
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+/// Body, ktoré sa zmenili, ležia v ohlásenej oblasti (pri mierke 1).
+fn zmeny_v_oblasti(
+    pred: &orchidea_pismo::Platno,
+    po: &orchidea_pismo::Platno,
+    o: Option<[f32; 4]>,
+) -> Result<(), String> {
+    let w = pred.sirka;
+    for (i, (a, b)) in pred.body.iter().zip(&po.body).enumerate() {
+        if a == b {
+            continue;
+        }
+        let (x, y) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+        match o {
+            Some([ox, oy, ow, oh]) if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh => {}
+            _ => return Err(format!("bod {x},{y} zmenený mimo {o:?}")),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn jeden_ramik_a_prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    let mut pred = o.kresli(&v, 1.0, 0).p;
+    assert_eq!(ramiky(&pred, NOC.zameranie), 0, "skryté OSD");
+    let kroky: Vec<UdalostOsd> = [
+        UdalostOsd::Cas(1_000),
+        UdalostOsd::Kluc(Kluc::Dole),
+        UdalostOsd::Stav { poloha_ms: 59_400, dlzka_ms: 2_820_000, pauza: false },
+        UdalostOsd::Stav { poloha_ms: 59_900, dlzka_ms: 2_820_000, pauza: false },
+        UdalostOsd::Stav { poloha_ms: 60_100, dlzka_ms: 2_820_000, pauza: false },
+        UdalostOsd::Kluc(Kluc::Vlavo),
+        UdalostOsd::Kluc(Kluc::Vlavo),
+        UdalostOsd::Stav { poloha_ms: 61_000, dlzka_ms: 2_820_000, pauza: true },
+        UdalostOsd::Kluc(Kluc::Hore),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Stav { poloha_ms: 62_000, dlzka_ms: 2_820_000, pauza: true },
+        UdalostOsd::Kluc(Kluc::Spat),
+        UdalostOsd::Kluc(Kluc::Dole),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Kluc(Kluc::Vpravo),
+        UdalostOsd::Kluc(Kluc::Ok),
+        UdalostOsd::Kluc(Kluc::Dole),
+        UdalostOsd::Kluc(Kluc::Ok),
+        UdalostOsd::Kluc(Kluc::Ok),
+        UdalostOsd::Kluc(Kluc::Hore),
+        UdalostOsd::Kluc(Kluc::Spat),
+        UdalostOsd::Stav { poloha_ms: 140_000, dlzka_ms: 2_820_000, pauza: false },
+        UdalostOsd::Cas(9_000),
+        UdalostOsd::Cas(20_000),
+    ]
+    .into();
+    let mut prekreslene = 0;
+    for (n, u) in kroky.into_iter().enumerate() {
+        let popis = format!("krok {n} {u:?}");
+        let odozva = o.udalost(u);
+        let po = o.kresli(&v, 1.0, 0).p;
+        let oblast = odozva.prekresli.map(|r| [r.x, r.y, r.w, r.h]);
+        if let Err(e) = zmeny_v_oblasti(&pred, &po, oblast) {
+            panic!("{popis}: {e}");
+        }
+        if let Some([_, _, w, h]) = oblast
+            && w * h < 1920.0 * 1080.0 / 2.0
+        {
+            prekreslene += 1;
+        }
+        let r = ramiky(&po, NOC.zameranie);
+        assert_eq!(r, usize::from(o.viditelne()), "{popis}: rámikov {r}");
+        pred = po;
+    }
+    assert!(!o.viditelne(), "na konci sa OSD samo skrylo");
+    assert!(prekreslene >= 8, "len časť roviny sa prekresľuje často ({prekreslene})");
+}
+
+#[test]
+fn beh_prekresli_len_riadok_casu() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    k(&mut o, Kluc::Dole);
+    stav(&mut o, 200_000, false);
+    assert_eq!(stav(&mut o, 200_400, false).prekresli, None, "tá istá sekunda");
+    let r = stav(&mut o, 201_000, false).prekresli.expect("nová sekunda");
+    assert!(r.h < 120.0 && r.y > 700.0, "len riadok času: {r:?}");
+    // skryté OSD neprekresľuje nič
+    k(&mut o, Kluc::Spat);
+    assert_eq!(stav(&mut o, 205_000, false).prekresli, None);
+}
+
+#[test]
+fn argb_s_priehladnostou() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    assert!(o.argb(&v, 1.0).iter().all(|&b| b == 0), "skryté OSD = priehľadná rovina");
+    k(&mut o, Kluc::Dole);
+    let argb = o.argb(&v, 1.0);
+    assert_eq!(argb.len(), 1920 * 1080);
+    assert_eq!(argb[0] >> 24, 0, "hore vľavo film bez clony");
+    // zloženie nad ľubovoľnou farbou = kreslenie priamo nad ňou (najviac o 2 na zložku pre zaokrúhlenie)
+    for pod in [0x808080u32, 0x3C7AB4, 0xF0E0C0] {
+        let priamo = o.kresli(&v, 1.0, pod).p;
+        let mut zle = 0usize;
+        for (i, (&a, &p)) in argb.iter().zip(&priamo.body).enumerate() {
+            let alfa = a >> 24;
+            for s in [0, 8, 16] {
+                let c = (a >> s) & 0xFF;
+                let pd = (pod >> s) & 0xFF;
+                let zlozene = c + ((255 - alfa) * pd + 127) / 255;
+                let ocak = (p >> s) & 0xFF;
+                if zlozene.abs_diff(ocak) > 2 {
+                    zle += 1;
+                    assert!(zle < 5, "bod {i} zložka {s}: {zlozene} ≠ {ocak} (pod #{pod:06X}, α {alfa})");
+                }
+            }
+        }
+        assert_eq!(zle, 0, "pod #{pod:06X}");
+    }
+    // panel kryje film aspoň na 92 %
+    let stred_panelu = argb[1000 * 1920 + 960] >> 24;
+    assert!(stred_panelu >= 234, "krytie panelu {stred_panelu}");
+}
+
+#[test]
+fn dva_rady_pri_velkom_pisme() {
+    assert!(!osd(StupnicaTv::REFERENCNA).dva_rady(), "pri bežnom písme jeden rad");
+    let st = stupnica(VelkostPisma::Najvacsie);
+    let mut o = osd(st);
+    assert!(o.dva_rady(), "pri najväčšom písme sa rad s textami nezmestí");
+    stav(&mut o, 75_000, false);
+    k(&mut o, Kluc::Dole);
+    // dolný rad: ±10 s, Prehrať, Zvuk, Titulky – šípky zostávajú v rade
+    for _ in 0..10 {
+        k(&mut o, Kluc::Vlavo);
+    }
+    assert_eq!(o.zameranie().1, TlacidloOsd::Spat10);
+    // hore do horného radu (Preskočiť úvod), ďalej na časovú os; dole späť na Prehrať
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::Preskocit));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+    assert_eq!(k(&mut o, Kluc::Vpravo), None);
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().0, ZonaOsd::Os);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::DalsiDiel));
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
+    // po úvode ostane v hornom rade Ďalší diel
+    stav(&mut o, 200_000, false);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().1, TlacidloOsd::DalsiDiel);
+}

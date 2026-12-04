@@ -211,6 +211,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.detail.dlzka_m", "{m} min", "{m} min", "{m} min"),
     ("s3.detail.nacitavam", "Načítám…", "Načítavam…", "Loading…"),
     ("s3.detail.ziadne_diely", "Žádné díly", "Žiadne diely", "No episodes"),
+    // server médií S3 – ovládanie prehrávania (OSD)
+    ("s3.osd.preskocit_uvod", "Přeskočit úvod", "Preskočiť úvod", "Skip intro"),
+    ("s3.osd.preskocit_zhrnutie", "Přeskočit shrnutí", "Preskočiť zhrnutie", "Skip recap"),
+    ("s3.osd.dalsi_diel", "Další díl", "Ďalší diel", "Next episode"),
+    ("s3.osd.zvuk", "Zvuk", "Zvuk", "Audio"),
+    ("s3.osd.titulky", "Titulky", "Titulky", "Subtitles"),
+    ("s3.osd.vypnute", "Vypnuto", "Vypnuté", "Off"),
+    ("s3.osd.vynutene", "Vynucené", "Vynútené", "Forced"),
+    ("s3.osd.komentar", "Komentář", "Komentár", "Commentary"),
+    ("s3.osd.stopa", "Stopa {n}", "Stopa {n}", "Track {n}"),
 ];
 
 /// Text pre kľúč `kluc` v jazyku `j`; chýbajúci kľúč = „?“ (skúška to nepustí do repozitára).
@@ -381,6 +391,7 @@ mod skusky {
             include_str!("s3/domov.rs"),
             include_str!("s3/detail.rs"),
             include_str!("s3/adresa.rs"),
+            include_str!("s3/osd.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

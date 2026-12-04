@@ -11,12 +11,14 @@
 pub mod adresa;
 pub mod detail;
 pub mod domov;
+pub mod osd;
 pub mod parovanie;
 pub mod plagat;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
+pub use osd::{OdozvaOsd, OsdS3, PrikazOsd, TlacidloOsd, UdalostOsd, ZonaOsd};
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
 pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
 

@@ -217,3 +217,24 @@ pub fn obrazok_s3(i: usize, w: usize, h: usize) -> orchidea_tv::s3::Plagat {
     let o = plagat(i, w, h, "");
     orchidea_tv::s3::Plagat { body: o.body, w: o.w, h: o.h }
 }
+
+/// Plán prehrávania dielu (vymyslené údaje): 47 min, úvod, štyri zvukové stopy (jedna nehrateľná), troje titulky.
+pub fn plan_s3() -> lyra_s3::typy::Plan {
+    lyra_s3::typy::rozober_plan(
+        r#"{"method":"direct","url":"/p/1","duration_ms":2820000,
+        "audio":{"mode":"copy","source_stream":1},
+        "audio_options":[
+          {"stream":1,"playable":"direct","codec":"eac3","channels":6,"language":"slk"},
+          {"stream":2,"playable":"direct","codec":"ac3","channels":6,"language":"eng"},
+          {"stream":3,"playable":"no","codec":"dts","channels":6,"language":"eng"},
+          {"stream":4,"playable":"direct","codec":"aac","channels":2,"language":"slk","title":"Komentár režisérky","is_commentary":true}],
+        "subtitles":[
+          {"id":"emb_1_5","format":"webvtt","delivery":"external","language":"slk","selected":true},
+          {"id":"emb_1_6","format":"webvtt","delivery":"external","language":"eng","is_sdh":true},
+          {"id":"ext_2","format":"webvtt","delivery":"external","language":"ces","is_forced":true}],
+        "segments":[{"kind":"intro","start_ms":60000,"end_ms":130000}],
+        "next_item_id":"d4"}"#
+            .as_bytes(),
+    )
+    .expect("plán")
+}
