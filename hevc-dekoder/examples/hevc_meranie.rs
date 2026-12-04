@@ -1,7 +1,8 @@
 //! Meranie vlastného dekodéra HEVC pre iný program (rozhranie R4 v `ORCHIDEA/rozhrania.md`): jeden súbor .hevc
 //! (Annex B) → na štandardný výstup riadky v pevnom tvare, ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--varianty V,V… [--opakovani K]] <súbor.hevc>`
+//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--variant V] [--varianty V,V… [--opakovani K]]
+//! <súbor.hevc>`
 //! - `--vlakna N` – počet vlákien dekódovania (predvolene počet jadier, najviac 8),
 //! - `--rychlost` – bez MD5 obrazov a bez overovania SEI (čisté dekódovanie ako pri prehrávaní),
 //! - `--etapy` – rozpis času po etapách (riadky `CAS`); meranie samo stojí niekoľko % času,
@@ -9,7 +10,9 @@
 //! - `--varianty V,V…` – porovnanie A/B pokusných variantov dekodéra (`orchidea_hevc_dekoder::pokus`) na doske:
 //!   K-krát (`--opakovani`, predvolene 3) za sebou každý variant v režime `rychlost`, pred každým behom chlad pod
 //!   60 °C (najviac 120 s čakania); riadky `VARIANT` a na konci `VARIANT_SPOLU` (medián) – iné riadky nie sú;
-//!   varianty od `pokus::POCET` vyššie sa preskočia.
+//!   varianty od `pokus::POCET` vyššie sa preskočia,
+//! - `--variant V` – bežné meranie (aj `--etapy`, `--profil`) s pokusným variantom V (výstup bez zmeny; V od
+//!   `pokus::POCET` vyššie = variant 0).
 //!
 //! Výstup (každý riadok začína kľúčovým slovom, polia `meno=hodnota` oddelené medzerou):
 //! ```text
@@ -51,7 +54,8 @@ mod profil;
 
 fn pouzitie() -> ! {
     eprintln!(
-        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--varianty V,V… [--opakovani K]] <súbor.hevc>"
+        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--variant V] [--varianty V,V… [--opakovani K]] \
+         <súbor.hevc>"
     );
     std::process::exit(2);
 }
@@ -114,6 +118,7 @@ fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: 
 fn main() {
     let (mut vlakna, mut rychlost, mut etapy, mut profiluj, mut subor) = (None, false, false, false, None);
     let (mut varianty, mut opakovani): (Option<Vec<u8>>, usize) = (None, 3);
+    let mut variant = 0u8;
     let mut argumenty = std::env::args().skip(1);
     while let Some(a) = argumenty.next() {
         match a.as_str() {
@@ -129,6 +134,9 @@ fn main() {
                     .next()
                     .and_then(|v| v.split(',').map(|x| x.trim().parse::<u8>().ok()).collect());
                 varianty = Some(v.filter(|v| !v.is_empty()).unwrap_or_else(|| pouzitie()));
+            }
+            "--variant" => {
+                variant = argumenty.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or_else(|| pouzitie());
             }
             "--opakovani" => {
                 let n = argumenty.next().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0);
@@ -156,6 +164,11 @@ fn main() {
         println!("HEVC_MERANIE verzia=1 subor={} vlakna={n_vlakien} rezim=varianty", meno.replace(' ', "_"));
         porovnaj_varianty(&data, n_vlakien, &v, opakovani);
     }
+    orchidea_hevc_dekoder::pokus::nastav(if variant < orchidea_hevc_dekoder::pokus::POCET {
+        variant
+    } else {
+        0
+    });
     let d = if rychlost { Dekoder::na_prehravanie() } else { Dekoder::novy() };
     let mut d = d.s_vlaknami(n_vlakien);
     println!(

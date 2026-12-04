@@ -274,7 +274,15 @@ pub fn dekoduj(p: Parametre<'_>, stav: &mut StavObrazu, vlakien: usize) -> Vec<S
             .filter_map(|i| {
                 std::thread::Builder::new()
                     .name(format!("hevc-riadok-{i}"))
-                    .spawn_scoped(rozsah, || pracuj(&p, &sp))
+                    .spawn_scoped(rozsah, || {
+                        // čas pomocného vlákna do etáp (ako `vykonaj` pri vlákne obrazu)
+                        let c = {
+                            let _m = etapy::meraj(Etapa::Ostatne);
+                            pracuj(&p, &sp)
+                        };
+                        etapy::vyprazdni();
+                        c
+                    })
                     .ok()
             })
             .collect();
