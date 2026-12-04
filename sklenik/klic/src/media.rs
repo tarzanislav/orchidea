@@ -7,7 +7,8 @@
 //!
 //! - **hľadanie pre merania** ([`priecinok`], `priprav`): médiá v systéme v pamäti (`/usr/share/orchidea` – staršie
 //!   balíky a systém z karty ich majú tam), inak overené kópie zo skladu na 2. oddiele v `/run/orchidea-media`
-//!   (pamäť). 2. oddiel je pripojený len počas kopírovania – meranie trvá desiatky minút a pripojený oddiel FAT by mal
+//!   (pamäť). Priečinky meraní: keď bežiaca verzia má zoznam médií, médiá z karty v pamäti (initramfs ostáva aj pod
+//!   novou verziou) sa použijú len keď sedia so zoznamom, inak až keď sklad nie je úplný. 2. oddiel je pripojený len počas kopírovania – meranie trvá desiatky minút a pripojený oddiel FAT by mal
 //!   celý čas značku nečistého odpojenia (výpadok napájania, kontrola karty). Kópie sa po meraní uvoľnia
 //!   ([`uvolni`]). Médium, ktoré nie je, sa vynechá s riadkom „… médiá ešte nie sú stiahnuté (A18)“.
 //! - **sťahovanie** (`po_odpovedi_zberaca`): až keď meranie dobehlo (HOTOVÉ + 3 min – kontrola karty, archív meraní
@@ -91,8 +92,17 @@ fn kopiruj(sklad: &Path, s: &Subor, ciel: &Path) {
     }
 }
 
-/// Jadro [`priecinok`] bez pripájania (skúšky): priečinok `meno` v pamäti, ak je (starší balík – ako doteraz); inak
-/// overené kópie médií zoznamu v `meno/` zo skladu (cez `karta`) do `kopie/<meno>`.
+/// Sedí médium `s` v priečinku `p` systému v pamäti so zoznamom (veľkosť aj BLAKE3)?
+fn sedi_v_pamati(p: &Path, s: &Subor) -> bool {
+    let c = p.join(s.cesta.rsplit('/').next().unwrap_or_default());
+    fs::metadata(&c).is_ok_and(|m| m.is_file() && m.len() == s.velkost)
+        && fs::read(&c).is_ok_and(|d| sklenik_korene::aktualizacia::odtlacok(&d) == s.odtlacok)
+}
+
+/// Jadro [`priecinok`] bez pripájania (skúšky): bez zoznamu médií (starší balík, systém z karty) priečinok `meno`
+/// v pamäti ako doteraz; so zoznamom overené kópie médií zoznamu v `meno/` zo skladu (cez `karta`) do `kopie/<meno>`.
+/// Priečinok v pamäti je pod novou verziou zo systému z karty (štartér spúšťa novú verziu v tom istom systéme
+/// v pamäti) – použije sa hneď, len keď sedí so zoznamom, a ako náhrada, kým sklad nie je úplný.
 fn priecinok_v(
     meno: &str,
     v_pamati: &Path,
@@ -101,12 +111,13 @@ fn priecinok_v(
     karta: &mut KartaKopii<'_>,
 ) -> Priecinok {
     let p = v_pamati.join(meno);
-    if p.is_dir() {
-        return Priecinok { cesta: Some(p), vynechanych: 0 };
-    }
+    let v_pamati_je = p.is_dir();
     let subory: Vec<&Subor> = zoznam.map(|z| z.v_priecinku(meno).collect()).unwrap_or_default();
     if subory.is_empty() || !bezpecna_cesta(meno) {
-        return Priecinok::default();
+        return if v_pamati_je { Priecinok { cesta: Some(p), vynechanych: 0 } } else { Priecinok::default() };
+    }
+    if v_pamati_je && subory.iter().all(|s| sedi_v_pamati(&p, s)) {
+        return Priecinok { cesta: Some(p), vynechanych: 0 };
     }
     let ciel = kopie.join(meno);
     let chybaju: Vec<&Subor> = subory.iter().copied().filter(|s| kopia(&ciel, s).is_none()).collect();
@@ -118,6 +129,11 @@ fn priecinok_v(
         });
     }
     let vynechanych = subory.iter().filter(|s| kopia(&ciel, s).is_none()).count();
+    // sklad ešte nie je úplný – radšej médiá zo systému z karty ako nič (ako pred A18)
+    if vynechanych > 0 && v_pamati_je {
+        uvolni_v(kopie, meno);
+        return Priecinok { cesta: Some(p), vynechanych: 0 };
+    }
     Priecinok { cesta: (vynechanych < subory.len()).then_some(ciel), vynechanych }
 }
 
@@ -487,6 +503,45 @@ mod skusky {
         assert!(!kopie.join("hevc").exists());
         uvolni_v(&kopie, "../pamat");
         assert!(pamat.join("zvuk").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Nová verzia (so zoznamom médií) beží v tom istom systéme v pamäti ako štartér z karty – `/usr/share/orchidea`
+    /// má médiá z karty (initramfs). Tie sa použijú len keď sedia so zoznamom; inak overené kópie zo skladu, a keď
+    /// sklad ešte nie je úplný, médiá z karty ako pred A18 (radšej staršie ako nič).
+    #[test]
+    fn a18_media_z_karty_v_pamati_nezatienia_zoznam() {
+        let d = docasny("karta-v-pamati");
+        let (pamat, kopie, sklad) = (d.join("pamat"), d.join("kopie"), d.join("sklad"));
+        let (a, b) = (subor("zvuk/a.zvuk", b"NOVE"), subor("zvuk/ODTLACKY.TXT", b"a.zvuk 22"));
+        let z = Zoznam { subory: vec![a.clone(), b.clone()] };
+        // systém z karty: rovnaké mená a veľkosti, iný obsah (napr. odtlačky z binárky v čase zápisu karty)
+        fs::create_dir_all(pamat.join("zvuk")).unwrap();
+        fs::write(pamat.join("zvuk").join("a.zvuk"), b"STAR").unwrap();
+        fs::write(pamat.join("zvuk").join("ODTLACKY.TXT"), b"a.zvuk 11").unwrap();
+        let pripojeni = std::cell::Cell::new(0);
+        let mut karta = |f: &mut dyn FnMut(&Path)| {
+            pripojeni.set(pripojeni.get() + 1);
+            f(&sklad)
+        };
+        // sklad prázdny → médiá z karty ako doteraz, kópie po sebe nenechá
+        let p = priecinok_v("zvuk", &pamat, Some(&z), &kopie, &mut karta);
+        assert_eq!(p, Priecinok { cesta: Some(pamat.join("zvuk")), vynechanych: 0 });
+        assert!(!kopie.join("zvuk").exists());
+        // sklad úplný → médiá bežiacej verzie, nie z karty
+        km::uloz(&sklad, &a, b"NOVE", &|_| {}).unwrap();
+        km::uloz(&sklad, &b, b"a.zvuk 22", &|_| {}).unwrap();
+        let p = priecinok_v("zvuk", &pamat, Some(&z), &kopie, &mut karta);
+        assert_eq!(p, Priecinok { cesta: Some(kopie.join("zvuk")), vynechanych: 0 });
+        assert_eq!(fs::read(kopie.join("zvuk").join("ODTLACKY.TXT")).unwrap(), b"a.zvuk 22");
+        uvolni_v(&kopie, "zvuk");
+        // médiá z karty sedia so zoznamom → bez karty
+        fs::write(pamat.join("zvuk").join("a.zvuk"), b"NOVE").unwrap();
+        fs::write(pamat.join("zvuk").join("ODTLACKY.TXT"), b"a.zvuk 22").unwrap();
+        let pred = pripojeni.get();
+        let p = priecinok_v("zvuk", &pamat, Some(&z), &kopie, &mut karta);
+        assert_eq!(p, Priecinok { cesta: Some(pamat.join("zvuk")), vynechanych: 0 });
+        assert_eq!(pripojeni.get(), pred);
         let _ = fs::remove_dir_all(&d);
     }
 
