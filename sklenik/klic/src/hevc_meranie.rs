@@ -534,11 +534,15 @@ fn meraj_hevc(
                     pridaj(format!("    {r}"));
                 }
                 // Žiadosť B (#20 7387274813, 3. 12. 2026): súbežné riadky CTB (WPP) – variant 0 (doterajší) proti
-                // variantu 1 (2 obrazy × 2 riadky) priamo na Cortex-A53, len RPi 3 B+ a len z chladnej dosky
+                // variantu 1 (2 obrazy × 2 riadky) priamo na doske (RPi 3 B+, od 4. 12. aj ODROID C4 a RPi 400), len z chladnej dosky
                 // (≤ 45 °C); film1080_10b pri 4 aj 6 vláknach, film1080_tazky pri 4. Riadky VARIANT a VARIANT_SPOLU
                 // bez zmeny pre B. (Varianty prednačítania 30. 11. – 2. 12. sa už nemerajú.)
-                let rpi3 = std::fs::read_to_string("/proc/device-tree/model")
-                    .is_ok_and(|m| m.contains("Raspberry Pi 3"));
+                // Žiadosť B (#20 7405753452, 4. 12. 2026): varianty aj na 01 ODROID C4 (Cortex-A55) a 05 RPi 400
+                // (Cortex-A72); na RPi 3 B+ navyše rozpis času po etapách pre variant 0 a 1 (`--variant`, ad85cde)
+                let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+                let rpi3 = model.contains("Raspberry Pi 3");
+                let varianty_na_doske =
+                    rpi3 || model.contains("Raspberry Pi 400") || model.contains("ODROID-C4");
                 let vlakna: &[&str] = if meno.contains("10b") {
                     &["4", "6"]
                 } else if meno.contains("tazky") {
@@ -546,7 +550,49 @@ fn meraj_hevc(
                 } else {
                     &[]
                 };
-                for &n in if rpi3 { vlakna } else { &[] } {
+                if rpi3 && meno.contains("10b") {
+                    for v in ["0", "1"] {
+                        match ochlad() {
+                            Some(t) if t <= VARIANTY_DO => {
+                                let b = spusti_beh(
+                                    program,
+                                    &[
+                                        "--rychlost".into(),
+                                        "--etapy".into(),
+                                        "--vlakna".into(),
+                                        "4".into(),
+                                        "--variant".into(),
+                                        v.into(),
+                                        tok.to_string_lossy().to_string(),
+                                    ],
+                                    strop_behu,
+                                );
+                                match popis_etap(&b.cas) {
+                                    Some(p) => pridaj(format!(
+                                        "{meno} rozpis času variantu {v} (žiadosť B), štart {} °C, {}: {p}",
+                                        cislo(&format!("{t:.1}")),
+                                        popis_rychlosti(4, &b)
+                                    )),
+                                    None => pridaj(format!(
+                                        "{meno} rozpis času variantu {v} (žiadosť B): bez riadkov CAS ({})",
+                                        b.chyba
+                                            .as_deref()
+                                            .or(b.prerusene.as_deref())
+                                            .unwrap_or("program bez --variant?")
+                                    )),
+                                }
+                                for r in &b.cas {
+                                    pridaj(format!("    {r} vlakna=4 variant={v}"));
+                                }
+                            }
+                            t => pridaj(format!(
+                                "{meno} rozpis času variantu {v} (žiadosť B): vynechané – čip {} °C (> {VARIANTY_DO:.0} °C)",
+                                t.map_or("?".into(), |t| cislo(&format!("{t:.1}")))
+                            )),
+                        }
+                    }
+                }
+                for &n in if varianty_na_doske { vlakna } else { &[] } {
                     match ochlad() {
                         Some(t) if t <= VARIANTY_DO => {
                             let b = spusti_beh(
