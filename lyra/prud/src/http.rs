@@ -118,6 +118,24 @@ impl KlientHttp {
     }
 }
 
+impl KlientHttp {
+    /// Živý prúd (I2): `GET` s poliami navyše (napr. `Icy-MetaData: 1`), presmerovania sa nasledujú; vráti
+    /// hlavičku odpovede (`icy-metaint` …) a telo bez dĺžky. Iný stav ako 2xx = chyba (bez adresy).
+    pub fn otvor_prud(
+        &self,
+        adresa: &str,
+        navyse: &[(&str, &str)],
+    ) -> Vysledok<(http::Hlavicka, Box<dyn Read + Send>)> {
+        let url = Url::rozober(adresa.trim()).map_err(chyba_siete)?;
+        let o = self.ziadaj(&url, navyse)?;
+        match o.hlavicka.stav {
+            200..=299 => Ok((o.hlavicka, Box::new(o.telo))),
+            s if odmietnuta(s) => Err(Chyba::VstupVystup(format!("sieť: server adresu odmietol ({s})"))),
+            s => Err(Chyba::VstupVystup(format!("sieť: server odpovedal {s}"))),
+        }
+    }
+}
+
 /// Silná značka verzie z poľa `ETag` (slabú `W/"…"` nemožno použiť v `If-Range`, RFC 9110 §13.1.5).
 fn silna_znacka(h: &http::Hlavicka) -> Option<String> {
     let z = h.pole("etag")?.trim();

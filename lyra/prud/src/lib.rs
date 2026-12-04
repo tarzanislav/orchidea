@@ -31,6 +31,7 @@ pub mod rozpocet;
 pub mod rozsah;
 pub mod s3;
 pub mod vlakno;
+pub mod zivy;
 
 pub use hls::{KontajnerHls, PosunMimo, Stahovac, VolbyHls};
 pub use http::{KlientHttp, OtvaracHttp};
@@ -44,3 +45,4 @@ pub use s3::{
     riadok_zmeny,
 };
 pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};
+pub use zivy::{VolbyZiveho, ZivyPrud};
