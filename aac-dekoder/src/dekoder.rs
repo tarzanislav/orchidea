@@ -229,6 +229,8 @@ pub struct DekoderAac {
     pasma_l: Vec<Pasmo>,
     pasma_r: Vec<Pasmo>,
     pcm: Box<[f32; DLZKA_RAMCA]>,
+    /// POKUS (vetva d/pokus-cce)
+    pub pokus_cce: u8,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -289,6 +291,7 @@ impl DekoderAac {
             pasma_l: vec![Pasmo::Nulove; SKUPIN * KROK],
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
+            pokus_cce: 0,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -590,7 +593,7 @@ impl DekoderAac {
         let idx = self.konf.index_frekvencie;
         let hlavicka = syntax::citaj_hlavicku_vazby(b)?;
         syntax::citaj_kanal(b, None, idx, &mut self.lavy)?;
-        let zisky = syntax::citaj_zisky_vazby(b, &hlavicka, &self.lavy)?;
+        let zisky = syntax::citaj_zisky_vazby_pokus(b, &hlavicka, &self.lavy, self.pokus_cce)?;
         let k = &*self.lavy;
         let i = match self.stav_vazieb.iter().position(|s| s.znacka == hlavicka.znacka) {
             Some(i) => i,

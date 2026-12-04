@@ -844,8 +844,13 @@ def iso(adresar):
     print("|---|---|---|---|---|---|---|---|---|---|")
     stat = {"tokov": len(toky), "vzor": 0, "ff_k16": 0, "posuny": {}, "ff_zle": []}
     limit = time.monotonic() + 420
-    for t in toky:
-        meno = os.path.basename(t)
+    pokus = [(t, 0) for t in toky]
+    if os.environ.get("POKUS_CCE"):
+        pokus = [(t, v) for v in range(4) for t in toky if os.path.basename(t).startswith(("al07_16", "al07_48"))
+                 and t.endswith(".mp4")]
+    for t, variant in pokus:
+        os.environ["AAC_POKUS_CCE"] = str(variant)
+        meno = os.path.basename(t) + f" #{variant}"
         if time.monotonic() > limit:
             print(f"| {meno} | – | – | – | – | – | – | – | – | ⏭ časový limit |")
             continue

@@ -457,7 +457,18 @@ pub fn citaj_hlavicku_vazby(b: &mut Bity) -> Vysledok<HlavickaVazby> {
 /// inak rozdiely po pásmach s knihou ≠ 0 (DPCM od 0). Pri `gain_element_sign` nesie najnižší bit znamienko;
 /// zisk = znamienko · `cc_scale`^hodnota (kap. 16, `tabulky::EXPONENT_MIERKY_CCE`).
 pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok<Vec<[f32; SKUPIN * KROK]>> {
-    let exponent = tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3];
+    citaj_zisky_vazby_pokus(b, h, k, 0)
+}
+
+/// POKUS (vetva d/pokus-cce): bit 0 = záporný exponent, bit 1 = znamienko z rozdielu, nie zo súčtu.
+pub fn citaj_zisky_vazby_pokus(
+    b: &mut Bity,
+    h: &HlavickaVazby,
+    k: &Kanal,
+    pokus: u8,
+) -> Vysledok<Vec<[f32; SKUPIN * KROK]>> {
+    let exponent =
+        tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3] * if pokus & 1 == 1 { -1.0 } else { 1.0 };
     let zisk = |a: i32| -> f32 {
         let (znamienko, hodnota) = if h.znamienko { (1 - 2 * (a & 1), a >> 1) } else { (1, a) };
         znamienko as f32 * (exponent * f64::from(hodnota)).exp2() as f32
@@ -474,8 +485,14 @@ pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok
             for sfb in 0..k.ics.max_sfb {
                 let i = g * KROK + sfb;
                 if k.knihy[i] != 0 {
-                    a += dekoduj_rozdiel_sf(b)?;
-                    zoznam[i] = zisk(a);
+                    let r = dekoduj_rozdiel_sf(b)?;
+                    a += r;
+                    zoznam[i] = if pokus & 2 == 2 && h.znamienko {
+                        let z = zisk(r) / zisk(r).abs();
+                        z * zisk(a & !1).abs()
+                    } else {
+                        zisk(a)
+                    };
                 } else {
                     zoznam[i] = 0.0;
                 }
