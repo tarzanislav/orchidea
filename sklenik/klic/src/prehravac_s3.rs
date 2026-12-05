@@ -269,7 +269,14 @@ impl FilmS3 {
         let st = p.stav(t);
         let h = self.hlasenie.borrow();
         let poloha_ms = st.cas_ns.or(self.cas.get()).map_or(0, |c| h.poloha_ms(c));
-        let dlzka_ms = self.uloha.dlzka_ms.unwrap_or(0);
+        // dĺžka z úlohy; bez nej (VOD bez servera S3, F) z kontajnera – pri HLS bez posunu prúdu
+        let dlzka_ms = self.uloha.dlzka_ms.or_else(|| {
+            p.info()
+                .trvanie_ns
+                .filter(|d| *d > 0)
+                .map(|d| (d / 1_000_000) as u64 + self.uloha.posun_prudu_ms.unwrap_or(0))
+        });
+        let dlzka_ms = dlzka_ms.unwrap_or(0);
         let mut zmena: Option<(u32, u32, u32, u32)> = None;
         let mut udalosti = vec![
             UdalostOsd::Stav { poloha_ms, dlzka_ms, pauza: st.pauza },
