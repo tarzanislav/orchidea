@@ -67,7 +67,8 @@ impl Vydanie {
 }
 
 /// Vydania, ktoré tento zberač sťahuje: **len server zberača (Linux)** – systém krabičiek a od R272 aj zberač pre
-/// Windows (PC si ho prevezme zo servera pri synchronizácii a nainštaluje kliknutím v okne alebo pri štarte).
+/// Windows (PC si ho prevezme zo servera pri synchronizácii a nainštaluje sám, keď vlastník nepracuje s počítačom –
+/// H25, kliknutím v okne alebo pri štarte).
 /// Zberač vo Windows z GitHubu nesťahuje nič (antivírus vlastníka 28. 11. 2026; od 29. 11. má priečinok meraní
 /// a zberač medzi výnimkami).
 pub fn vydania() -> Vec<Vydanie> {
@@ -433,7 +434,7 @@ pub fn spusti(koren: PathBuf, hlas: std::sync::Arc<dyn Fn(&str) + Send + Sync>) 
                             "GitHub: nové vydanie {} → {verzia} stiahnuté a overené – {}",
                             v.znacka,
                             if v.priecinok.starts_with("zberac") {
-                                "zberač na PC si ho prevezme (inštalácia kliknutím v okne, R272)"
+                                "zberač na PC si ho prevezme (inštalácia sama alebo kliknutím v okne, R272)"
                             } else {
                                 "ponúkam krabičkám"
                             }

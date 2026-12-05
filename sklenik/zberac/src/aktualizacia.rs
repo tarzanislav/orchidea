@@ -350,12 +350,12 @@ pub fn vymen_sa(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Option<String> {
     if aktualizacia::odtlacok(&novy) != s.odtlacok {
         return Some("aktualizácia zberača: súbor nesedí s popisom".into());
     }
-    // R269/R272: vo Windows sa zberač nevymieňa sám od seba – nainštaluje sa kliknutím v okne alebo pri ďalšom
-    // spustení ([`nainstaluj`]); tu sa len ohlási
+    // R269/R272/H25: vo Windows tu zberač program nevymieňa – nainštaluje ho [`nainstaluj`] (kliknutím v okne, pri
+    // ďalšom spustení alebo sám, keď vlastník nepracuje s počítačom); tu sa len ohlási
     if cfg!(windows) {
         return Some(format!(
-            "aktualizácia zberača: nová verzia {} je pripravená – nainštaluje sa kliknutím v okne alebo pri \
-             ďalšom spustení zberača",
+            "aktualizácia zberača: nová verzia {} je pripravená – nainštaluje sa sama, keď nebudete pracovať s \
+             počítačom (najneskôr o 6 h), hneď po kliknutí v okne alebo pri ďalšom spustení zberača",
             b.verzia
         ));
     }
@@ -586,6 +586,11 @@ mod skusky {
 ///   starý) a spustí ho.
 /// - Inštalácia sa spustí po kliknutí ([`ziadaj_instalaciu`]) alebo pri štarte, **len v bezpečnej chvíli**
 ///   ([`bezpecna_chvila`]): nebeží synchronizácia a žiadna krabička neposlala správu posledných 30 s.
+/// - H25 (vlastník 5. 12. 2026, 14:56: „nech sám zváži, kedy sa môže spustiť aktualizácia; niekedy bude potrebná
+///   a ja nebudem pri PC, tak nech si ju spustí sám, v najbližší najvhodnejší čas“): **bez kliknutia sa nainštaluje
+///   sama** ([`cas_na_automaticku_instalaciu`]) – najskôr 10 min po pripravení, v bezpečnej chvíli, keď vlastník
+///   aspoň 5 min nepracuje s počítačom a nie je otvorené dialógové okno zberača; najneskôr 6 h po pripravení aj
+///   počas práce.
 static ZIADOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Inštaláciu žiadal používateľ kliknutím v okne (nová verzia sa otvorí s oknom).
 static KLIKNUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -651,6 +656,7 @@ pub fn pripravena_verzia(ponuky: &Ponuky) -> Option<String> {
 #[cfg_attr(not(windows), allow(dead_code))] // volá okno zberača (len Windows)
 pub fn ziadaj_instalaciu() {
     KLIKNUTE.store(true, std::sync::atomic::Ordering::Relaxed);
+    AUTOMATICKA.store(false, std::sync::atomic::Ordering::Relaxed);
     ziadaj_pri_starte();
 }
 
@@ -661,9 +667,15 @@ pub fn ziadaj_pri_starte() {
     nastav_stav(Some("inštalácia novej verzie čaká na vhodnú chvíľu (keď neprebieha prenos)".into()));
 }
 
-/// Argumenty nového zberača: rovnaké ako tohto, po kliknutí v okne bez `--skryte` (používateľ chce okno vidieť).
-fn argumenty_noveho(argumenty: impl Iterator<Item = String>, kliknute: bool) -> Vec<String> {
-    argumenty.filter(|a| !(kliknute && a == "--skryte")).collect()
+/// Argumenty nového zberača: rovnaké ako tohto; `ukaz_okno` = `Some(true)` – bez `--skryte` (po kliknutí v okne,
+/// alebo okno bolo pri automatickej inštalácii vidieť), `Some(false)` – s `--skryte` (okno bolo skryté), `None` – bez
+/// zmeny (inštalácia pri štarte).
+fn argumenty_noveho(argumenty: impl Iterator<Item = String>, ukaz_okno: Option<bool>) -> Vec<String> {
+    let mut v: Vec<String> = argumenty.filter(|a| !(ukaz_okno == Some(true) && a == "--skryte")).collect();
+    if ukaz_okno == Some(false) && !v.iter().any(|a| a == "--skryte") {
+        v.push("--skryte".into());
+    }
+    v
 }
 
 /// Žiada sa inštalácia (kliknutím)?
@@ -680,6 +692,194 @@ pub fn stav_instalacie() -> Option<String> {
 fn nastav_stav(t: Option<String>) {
     if let Ok(mut s) = STAV.lock() {
         *s = t;
+    }
+}
+
+// ---------------------------------------------------------------- H25: automatická inštalácia vo Windows
+
+/// Od pripravenia novej verzie aspoň toľko sekúnd – vlastník má čas kliknúť sám, nič sa nedeje hneď po stiahnutí.
+const CAKANIE_PO_PRIPRAVENI: u64 = 10 * 60;
+/// Vlastník nepracuje s počítačom: bez stlačenia klávesu či pohybu myši aspoň toľko sekúnd.
+const NECINNOST_PRED_INSTALACIOU: u64 = 5 * 60;
+/// Poistka: najneskôr toľko sekúnd po pripravení sa verzia nainštaluje aj počas práce (v bezpečnej chvíli).
+const NAJNESKOR_PO_PRIPRAVENI: u64 = 6 * 3600;
+
+/// Automatická inštalácia je ohlásená a čaká na druhú kontrolu (o pár sekúnd) – okno medzitým odoberie ikonu.
+static AUTOMATICKA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Okno zberača: 0 – nie je, 1 – skryté (len ikona pri hodinách), 2 – viditeľné.
+static OKNO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Počet otvorených dialógových okien zberača (správa s otázkou, uloženie zostavy, služba sledovania pozretého).
+static DIALOGY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Pripravená verzia a čas (sekundy od 1970), keď ju tento zberač prvý raz videl – len v pamäti (po reštarte platí
+/// inštalácia pri štarte).
+static PRIPRAVENA_OD: Mutex<Option<(String, u64)>> = Mutex::new(None);
+
+/// Je čas na automatickú inštaláciu? (H25) Verzia pripravená od `pripravene_od`, teraz `teraz` (sekundy od 1970);
+/// `necinnost_s` – ako dlho vlastník nepracuje s počítačom (`None` – nevie sa); `bezpecna` – [`bezpecna_chvila`].
+///
+/// - nikdy mimo bezpečnej chvíle a nikdy skôr ako 10 min po pripravení,
+/// - keď vlastník aspoň 5 min nepracuje s počítačom a nie je otvorené dialógové okno zberača,
+/// - poistka: 6 h po pripravení aj počas práce; otvorené dialógové okno vtedy len, ak je opustené (5 min nečinnosti)
+///   – inak by zabudnutá otázka „Naozaj ukončiť?“ odkladala aktualizáciu donekonečna.
+pub fn cas_na_automaticku_instalaciu(
+    pripravene_od: u64,
+    teraz: u64,
+    necinnost_s: Option<u64>,
+    dialog_otvoreny: bool,
+    bezpecna: bool,
+) -> bool {
+    let od = teraz.saturating_sub(pripravene_od);
+    if !bezpecna || od < CAKANIE_PO_PRIPRAVENI {
+        return false;
+    }
+    let necinny = necinnost_s.is_some_and(|n| n >= NECINNOST_PRED_INSTALACIOU);
+    let poistka = od >= NAJNESKOR_PO_PRIPRAVENI;
+    if dialog_otvoreny {
+        return poistka && necinny;
+    }
+    necinny || poistka
+}
+
+/// Dôvod automatickej inštalácie do denníka.
+pub fn dovod_automatickej(necinnost_s: Option<u64>) -> String {
+    match necinnost_s {
+        Some(n) if n >= NECINNOST_PRED_INSTALACIOU => format!("nečinnosť {} min", n / 60),
+        _ => "poistka – 6 h od pripravenia, počítač sa stále používa".into(),
+    }
+}
+
+fn zapamataj(pamat: &mut Option<(String, u64)>, verzia: Option<&str>, teraz: u64) -> Option<u64> {
+    match (verzia, pamat.as_ref()) {
+        (None, _) => *pamat = None,
+        (Some(v), Some((p, _))) if p == v => {}
+        (Some(v), _) => *pamat = Some((v.to_string(), teraz)),
+    }
+    pamat.as_ref().map(|(_, od)| *od)
+}
+
+/// Odkedy je pripravená verzia `verzia` (prvý raz videná teraz → `teraz`); `None` – nič pripravené (pamäť sa zmaže).
+pub fn pripravena_od(verzia: Option<&str>, teraz: u64) -> Option<u64> {
+    PRIPRAVENA_OD.lock().ok().and_then(|mut p| zapamataj(&mut p, verzia, teraz))
+}
+
+/// Sekundy od 1970 teraz.
+pub fn teraz() -> u64 {
+    teraz_s()
+}
+
+/// Prvá kontrola automatickej inštalácie vyšla: ohlási ju (okno odoberie ikonu pri hodinách) – nainštaluje sa pri
+/// druhej kontrole o pár sekúnd, ak podmienky stále platia ([`zrus_automaticku`] inak).
+pub fn ziadaj_automaticky(dovod: &str) {
+    AUTOMATICKA.store(true, std::sync::atomic::Ordering::Relaxed);
+    ZIADOST.store(true, std::sync::atomic::Ordering::Relaxed);
+    nastav_stav(Some(format!("o pár sekúnd sa nainštaluje sama ({dovod})")));
+}
+
+/// Čaká automatická inštalácia na druhú kontrolu?
+pub fn automaticka_caka() -> bool {
+    AUTOMATICKA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Druhá kontrola nevyšla (vlastník sa vrátil k počítaču, krabička poslala správu …) – automatická inštalácia sa
+/// odloží. Žiadosť z kliknutia alebo zo štartu ostáva.
+pub fn zrus_automaticku() {
+    if AUTOMATICKA.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        ZIADOST.store(false, std::sync::atomic::Ordering::Relaxed);
+        nastav_stav(None);
+    }
+}
+
+/// Okno zberača je vidieť (`true`) alebo je skryté v oblasti oznámení (`false`) – nová verzia sa po automatickej
+/// inštalácii spustí rovnako.
+#[cfg_attr(not(windows), allow(dead_code))] // volá okno zberača (len Windows)
+pub fn okno_viditelne(viditelne: bool) {
+    OKNO.store(if viditelne { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn stav_okna() -> Option<bool> {
+    match OKNO.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        v => Some(v == 2),
+    }
+}
+
+/// Otvorené dialógové okno zberača (kým žije, automatická inštalácia čaká).
+#[cfg_attr(not(windows), allow(dead_code))] // len okno zberača (Windows)
+pub struct OtvorenyDialog(());
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl OtvorenyDialog {
+    pub fn novy() -> OtvorenyDialog {
+        DIALOGY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        OtvorenyDialog(())
+    }
+}
+
+impl Drop for OtvorenyDialog {
+    fn drop(&mut self) {
+        DIALOGY.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Je otvorené dialógové okno zberača?
+pub fn dialog_otvoreny() -> bool {
+    DIALOGY.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
+/// Ako dlho (sekundy) vlastník nestlačil kláves ani nepohol myšou – Windows `GetLastInputInfo` a `GetTickCount`
+/// (oba v milisekundách od štartu systému; rozdiel cez pretečenie po 49,7 dňa správne).
+#[cfg(windows)]
+pub fn necinnost_s() -> Option<u64> {
+    #[repr(C)]
+    struct LastInputInfo {
+        velkost: u32,
+        cas: u32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetLastInputInfo(i: *mut LastInputInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    let mut i = LastInputInfo { velkost: std::mem::size_of::<LastInputInfo>() as u32, cas: 0 };
+    // SAFETY: štruktúra LASTINPUTINFO s vyplnenou veľkosťou žije počas volania; GetTickCount nemá predpoklady.
+    unsafe {
+        if GetLastInputInfo(&mut i) == 0 {
+            return None;
+        }
+        Some(u64::from(GetTickCount().wrapping_sub(i.cas)) / 1000)
+    }
+}
+
+/// Inde ako vo Windows sa nečinnosť nezisťuje (server zberača sa vymieňa sám – [`vymen_sa`]).
+#[cfg(not(windows))]
+pub fn necinnost_s() -> Option<u64> {
+    None
+}
+
+/// Text pre okno: kedy sa pripravená verzia nainštaluje sama (`None` – nič pripravené).
+#[cfg_attr(not(windows), allow(dead_code))] // volá okno zberača (len Windows)
+pub fn plan_automatickej() -> Option<String> {
+    let od = PRIPRAVENA_OD.lock().ok()?.as_ref()?.1;
+    Some(text_planu(od, teraz_s()))
+}
+
+fn text_planu(od: u64, teraz: u64) -> String {
+    let dnes = crate::prehlad::den(crate::prehlad::miestny(teraz));
+    let kedy = |t: u64| crate::prehlad::kedy(crate::prehlad::miestny(t), dnes);
+    let (najskor, najneskor) = (od + CAKANIE_PO_PRIPRAVENI, od + NAJNESKOR_PO_PRIPRAVENI);
+    if teraz >= najneskor {
+        "Nainštaluje sa sama v najbližšej chvíli, keď neprebieha prenos s krabičkami.".into()
+    } else if teraz < najskor {
+        format!(
+            "Nainštaluje sa sama po {}, keď nebudete pracovať s počítačom (najneskôr o {}).",
+            kedy(najskor),
+            kedy(najneskor)
+        )
+    } else {
+        format!("Nainštaluje sa sama, keď nebudete pracovať s počítačom (najneskôr o {}).", kedy(najneskor))
     }
 }
 
@@ -712,8 +912,9 @@ pub fn skript_vymeny(pid: u32, exe_meno: &str, novy: &Path, argumenty: &[String]
 }
 
 /// Nainštaluje pripravenú verziu: overí program, napíše príkazový súbor výmeny, spustí ho a **ukončí tento
-/// proces** (vráti sa len pri chybe). Vo Windows cez `cmd`; inde ako doteraz ([`vymen_sa`]).
-pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Result<(), String> {
+/// proces** (vráti sa len pri chybe). Vo Windows cez `cmd`; inde ako doteraz ([`vymen_sa`]). `automaticky` – dôvod
+/// automatickej inštalácie (H25, do denníka); nová verzia sa vtedy spustí s oknom, ak bolo okno vidieť, inak skrytá.
+pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str), automaticky: Option<&str>) -> Result<(), String> {
     let (b, novy) = pripraveny(ponuky).ok_or("nová verzia nie je pripravená")?;
     let s = b
         .subor(if cfg!(windows) { "orchidea-zberac.exe" } else { "orchidea-zberac" })
@@ -730,19 +931,32 @@ pub fn nainstaluj(ponuky: &Ponuky, hlas: &dyn Fn(&str)) -> Result<(), String> {
         exe.parent().ok_or("priečinok zberača")?.to_path_buf(),
         exe.file_name().ok_or("meno zberača")?.to_string_lossy().to_string(),
     );
-    let argumenty =
-        argumenty_noveho(std::env::args().skip(1), KLIKNUTE.load(std::sync::atomic::Ordering::Relaxed));
+    let okno = if KLIKNUTE.load(std::sync::atomic::Ordering::Relaxed) {
+        Some(true)
+    } else if automaticky.is_some() {
+        stav_okna()
+    } else {
+        None
+    };
+    let argumenty = argumenty_noveho(std::env::args().skip(1), okno);
     let skript = priecinok.join(SKRIPT_VYMENY);
     std::fs::write(&skript, skript_vymeny(std::process::id(), &meno, &novy, &argumenty))
         .map_err(|e| format!("príkazový súbor výmeny sa nedá zapísať: {e}"))?;
     if let Some(dd) = novy.parent() {
         let _ = std::fs::write(dd.join(".nainstalovane"), format!("{}\n", b.verzia));
     }
-    hlas(&format!(
-        "zberač sa aktualizuje: {} → {} – zavrie sa a o pár sekúnd sa spustí nová verzia",
-        vlastna_verzia(),
-        b.verzia
-    ));
+    match automaticky {
+        Some(dovod) => hlas(&format!(
+            "zberač sa aktualizuje automaticky: {} → {} ({dovod}) – zavrie sa a o pár sekúnd sa spustí nová verzia",
+            vlastna_verzia(),
+            b.verzia
+        )),
+        None => hlas(&format!(
+            "zberač sa aktualizuje: {} → {} – zavrie sa a o pár sekúnd sa spustí nová verzia",
+            vlastna_verzia(),
+            b.verzia
+        )),
+    }
     nastav_stav(Some(format!("inštalujem verziu {} – zberač sa na pár sekúnd zavrie", b.verzia)));
     spusti_skript(&skript).map_err(|e| format!("výmena sa nespustila: {e}"))?;
     // riadok denníka sa ešte zapíše (vlákno okna), potom koniec – príkazový súbor čaká na tento proces
@@ -793,8 +1007,93 @@ mod r272 {
     #[test]
     fn po_kliknuti_nova_verzia_s_oknom() {
         let a = || ["--skryte".to_string(), "--priecinok".into(), "D:\\M".into()].into_iter();
-        assert_eq!(argumenty_noveho(a(), false), vec!["--skryte", "--priecinok", "D:\\M"]);
-        assert_eq!(argumenty_noveho(a(), true), vec!["--priecinok", "D:\\M"]);
+        assert_eq!(argumenty_noveho(a(), None), vec!["--skryte", "--priecinok", "D:\\M"]);
+        assert_eq!(argumenty_noveho(a(), Some(true)), vec!["--priecinok", "D:\\M"]);
+        assert_eq!(argumenty_noveho(a(), Some(false)), vec!["--skryte", "--priecinok", "D:\\M"]);
+    }
+
+    /// H25: automatická inštalácia – okno sa po výmene ukáže, len ak bolo vidieť; skryté ostane skryté.
+    #[test]
+    fn h25_automaticka_okno_ako_pred_vymenou() {
+        let a = || ["--priecinok".to_string(), "D:\\M".into()].into_iter();
+        assert_eq!(argumenty_noveho(a(), Some(false)), vec!["--priecinok", "D:\\M", "--skryte"]);
+        assert_eq!(argumenty_noveho(a(), Some(true)), vec!["--priecinok", "D:\\M"]);
+        assert_eq!(argumenty_noveho(a(), None), vec!["--priecinok", "D:\\M"]);
+    }
+
+    /// H25: hranice 10 min po pripravení, 5 min nečinnosti, 6 h poistka, dialógové okno a bezpečná chvíľa.
+    #[test]
+    fn h25_cas_na_automaticku_instalaciu() {
+        let od = 1_000_000;
+        let c = cas_na_automaticku_instalaciu;
+        let min = |m: u64| od + m * 60;
+        // 10 min po pripravení
+        assert!(!c(od, min(9) + 59, Some(3600), false, true), "9 min 59 s po pripravení – ešte nie");
+        assert!(c(od, min(10), Some(3600), false, true), "presne 10 min, dlho nečinný");
+        // 5 min nečinnosti
+        assert!(!c(od, min(30), Some(299), false, true), "pracuje (nečinnosť 4 min 59 s)");
+        assert!(c(od, min(30), Some(300), false, true), "nečinnosť presne 5 min");
+        assert!(!c(od, min(30), None, false, true), "nečinnosť sa nevie – čaká sa na poistku");
+        // bezpečná chvíľa vždy
+        assert!(!c(od, min(30), Some(3600), false, false), "beží prenos");
+        assert!(!c(od, min(24 * 60), Some(3600), false, false), "ani po poistke nie počas prenosu");
+        // otvorené dialógové okno
+        assert!(!c(od, min(30), Some(3600), true, true), "otvorený dialóg – čaká sa");
+        // poistka 6 h
+        assert!(!c(od, min(6 * 60) - 1, Some(0), false, true), "5 h 59 min 59 s, pracuje");
+        assert!(c(od, min(6 * 60), Some(0), false, true), "6 h – aj keď pracuje");
+        assert!(c(od, min(6 * 60), None, false, true), "6 h – aj bez údaja o nečinnosti");
+        assert!(!c(od, min(6 * 60), Some(10), true, true), "6 h, dialóg a pracuje v ňom – čaká sa");
+        assert!(c(od, min(6 * 60), Some(300), true, true), "6 h, dialóg opustený 5 min");
+        // čas pripravenia v budúcnosti (zmena hodín) – nič
+        assert!(!c(od, od - 100, Some(3600), false, true));
+    }
+
+    #[test]
+    fn h25_dovod_a_cas_pripravenia() {
+        assert_eq!(dovod_automatickej(Some(17 * 60 + 59)), "nečinnosť 17 min");
+        assert!(dovod_automatickej(Some(10)).starts_with("poistka"));
+        assert!(dovod_automatickej(None).starts_with("poistka"));
+        let mut p = None;
+        assert_eq!(zapamataj(&mut p, None, 5), None);
+        assert_eq!(zapamataj(&mut p, Some("abc1234"), 10), Some(10), "prvý raz videná");
+        assert_eq!(zapamataj(&mut p, Some("abc1234"), 70), Some(10), "tá istá – čas ostáva");
+        assert_eq!(zapamataj(&mut p, Some("def5678"), 90), Some(90), "novšia verzia – nový čas");
+        assert_eq!(zapamataj(&mut p, None, 100), None, "nainštalovaná alebo zmazaná");
+        assert_eq!(zapamataj(&mut p, Some("def5678"), 120), Some(120));
+    }
+
+    /// H25: text v okne – najskôr / najneskôr (miestny čas SEČ), po poistke len bezpečná chvíľa.
+    #[test]
+    fn h25_text_planu() {
+        // 5. 12. 2026 12:00 UTC = 13:00 SEČ
+        let od = 1_796_472_000;
+        assert_eq!(
+            text_planu(od, od + 60),
+            "Nainštaluje sa sama po 13:10, keď nebudete pracovať s počítačom (najneskôr o 19:00)."
+        );
+        assert_eq!(
+            text_planu(od, od + 3600),
+            "Nainštaluje sa sama, keď nebudete pracovať s počítačom (najneskôr o 19:00)."
+        );
+        assert!(text_planu(od, od + 6 * 3600).contains("v najbližšej chvíli"));
+        // pripravená večer – najneskôr na druhý deň s dátumom
+        let vecer = od + 9 * 3600;
+        assert!(
+            text_planu(vecer, vecer + 60).ends_with("(najneskôr o 6. 12. 04:00)."),
+            "{}",
+            text_planu(vecer, vecer + 60)
+        );
+    }
+
+    #[test]
+    fn h25_otvoreny_dialog() {
+        assert!(!dialog_otvoreny());
+        {
+            let _d = OtvorenyDialog::novy();
+            assert!(dialog_otvoreny());
+        }
+        assert!(!dialog_otvoreny());
     }
 
     #[test]

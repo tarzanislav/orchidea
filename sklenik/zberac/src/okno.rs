@@ -990,8 +990,8 @@ struct Stav {
     dpi: u32,
     ikony: (isize, isize),
     karta: usize,
-    /// Pás novej verzie: (verzia, stav inštalácie).
-    pas: Option<(String, Option<String>)>,
+    /// Pás novej verzie: (verzia, stav inštalácie, kedy sa nainštaluje sama – H25).
+    pas: Option<(String, Option<String>, Option<String>)>,
     v_oblasti: bool,
     bublina: bool,
     /// R272: ikona odobratá pred inštaláciou novej verzie (proces sa o chvíľu zavrie) – kedy.
@@ -1167,6 +1167,8 @@ fn text(h: Hwnd) -> String {
 }
 
 fn sprava(hwnd: Hwnd, text: &str, typ: u32) -> i32 {
+    // H25: kým je otázka otvorená, zberač sa sám neaktualizuje
+    let _dialog = crate::aktualizacia::OtvorenyDialog::novy();
     let (t, n) = (w(text), w(NAZOV_SPRAV));
     // SAFETY: reťazce sú ukončené nulou; MessageBoxW je modálne okno (stav sa počas neho nepožičiava).
     unsafe { MessageBoxW(hwnd, t.as_ptr(), n.as_ptr(), typ) }
@@ -1567,6 +1569,8 @@ fn sledovanie_okno(rodic: Hwnd) {
         return;
     }
     SLEDOVANIE_ZAVRETE.with(|z| z.set(false));
+    // H25: kým je okno služby otvorené (píše sa doň token), zberač sa sám neaktualizuje
+    let _dialog = crate::aktualizacia::OtvorenyDialog::novy();
     let ulozene = crate::sledovanie::subor().and_then(|p| crate::sledovanie::nacitaj(&p).ok().flatten());
     let adresa = ulozene.as_ref().and_then(|n| n.sluzba()).map(|(a, _)| a.to_string()).unwrap_or_default();
     let ma_token = ulozene.as_ref().is_some_and(|n| n.sluzba().is_some());
@@ -3664,17 +3668,19 @@ fn obnov_k4(s: &mut Stav, vynut: bool) {
 /// Pás novej verzie zberača (R272): text, rada a tlačidlo; po kliknutí stav inštalácie.
 fn obnov_pas(s: &mut Stav) {
     let pas = crate::aktualizacia::pripravena_verzia(&s.u.zberac.ponuky)
-        .map(|v| (v, crate::aktualizacia::stav_instalacie()));
+        .map(|v| (v, crate::aktualizacia::stav_instalacie(), crate::aktualizacia::plan_automatickej()));
     if pas == s.pas {
         return;
     }
     let zmena_vysky = pas.is_some() != s.pas.is_some();
-    if let Some((v, stav)) = &pas {
+    if let Some((v, stav, plan)) = &pas {
         let v = prehlad::popis_verzie_s_odtlackom(v);
         nastav_text(prvok(s.hwnd, ID_PAS_TEXT), &format!("Nová verzia zberača {v} je pripravená."));
-        let rada = match stav {
-            Some(t) => format!("Stav: {t}"),
-            None => "Ak neklikneš, nainštaluje sa sama pri ďalšom spustení zberača.".into(),
+        // H25: bez kliknutia sa nainštaluje sama, keď vlastník nepracuje s počítačom (najneskôr o 6 h)
+        let rada = match (stav, plan) {
+            (Some(t), _) => format!("Stav: {t}"),
+            (None, Some(p)) => p.clone(),
+            (None, None) => "Ak nekliknete, nainštaluje sa sama pri ďalšom spustení zberača.".into(),
         };
         nastav_text(prvok(s.hwnd, ID_PAS_RADA), &rada);
         // SAFETY: náš prvok – po kliknutí sa tlačidlo vypne (inštalácia už čaká)
@@ -3795,6 +3801,7 @@ fn sleduj_instalaciu(s: &mut Stav) {
 fn skry(s: &mut Stav) {
     // SAFETY: naše okno.
     unsafe { ShowWindow(s.hwnd, SW_HIDE) };
+    crate::aktualizacia::okno_viditelne(false);
     if !s.v_oblasti {
         pridaj_ikonu(s);
     }
@@ -3819,6 +3826,7 @@ fn ukaz(s: &mut Stav) {
         }
         SetForegroundWindow(s.hwnd);
     }
+    crate::aktualizacia::okno_viditelne(true);
     obnov(s, true);
 }
 
@@ -3934,6 +3942,8 @@ fn exportuj(hwnd: Hwnd, koren: &Path) {
         rezerva: 0,
         priznaky_ex: 0,
     };
+    // H25: počas výberu súboru a ukladania zostavy sa zberač sám neaktualizuje
+    let _dialog = crate::aktualizacia::OtvorenyDialog::novy();
     // SAFETY: štruktúra a vyrovnávacie pamäte žijú počas modálneho dialógu.
     if unsafe { GetSaveFileNameW(&mut o) } == 0 {
         return;
@@ -4159,6 +4169,9 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
                 }
                 _ => {
                     s_stavom(|s| {
+                        // H25: nová verzia sa po automatickej inštalácii ukáže tak ako toto okno (vidieť / skryté)
+                        // SAFETY: naše okno.
+                        crate::aktualizacia::okno_viditelne(unsafe { IsWindowVisible(s.hwnd) } != 0);
                         sleduj_instalaciu(s);
                         obnov(s, false)
                     });
@@ -4853,6 +4866,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
             prepni(s, 0);
         });
         SetTimer(hwnd, 1, 5000, std::ptr::null());
+        crate::aktualizacia::okno_viditelne(!skryte);
         if !skryte {
             ShowWindow(hwnd, SW_SHOWNORMAL);
             s_stavom(|s| obnov(s, true));
