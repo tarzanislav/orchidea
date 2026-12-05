@@ -8,13 +8,12 @@
    priehľadnosť, farby); rozdiel s maticou BT.601 sa len vypíše (ukazuje, že voľba matice je overená).
 
 Spustenie: python3 -I formaty/nastroje/pgs_rozhodca.py <pgs_vzorka> <pracovný priečinok>
+Len štandardná knižnica Pythonu (spúšťa sa izolovane `-I`, bez balíkov používateľa).
 """
 
 import os
 import subprocess
 import sys
-
-import numpy as np
 
 VZORKA, PRAC = sys.argv[1], sys.argv[2]
 os.makedirs(PRAC, exist_ok=True)
@@ -28,12 +27,19 @@ subprocess.run(
 
 
 def citaj(c):
-    return np.fromfile(c, np.uint8).reshape(1080, 1920, 3).astype(int)
+    with open(c, "rb") as s:
+        d = s.read()
+    assert len(d) == 1920 * 1080 * 3, f"{c}: {len(d)} bajtov"
+    return d
+
+
+def rozdiel(x, y):
+    return max(abs(p - q) for p, q in zip(x, y))
 
 
 f, a, b = citaj(ff), citaj(n709), citaj(n601)
-vidno = int((f.max(axis=2) > 0).sum())
-d709, d601 = int(np.abs(f - a).max()), int(np.abs(f - b).max())
+vidno = sum(1 for i in range(0, len(f), 3) if f[i] or f[i + 1] or f[i + 2])
+d709, d601 = rozdiel(f, a), rozdiel(f, b)
 ok = vidno > 40000 and d709 <= 2
 print(f"{'OK      ' if ok else 'ZLYHALO '} PGS proti FFmpeg: {vidno} viditeľných bodov, najväčší rozdiel s BT.709 "
       f"{d709}/255 (dovolené 2), s BT.601 {d601}/255 (len pre porovnanie)")
