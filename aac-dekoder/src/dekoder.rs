@@ -191,6 +191,7 @@ struct StavKanala {
 /// Kanál väzby (CCE) z bloku: hlavička, okná, spektrum (už s vlastným TNS) a zisky.
 #[derive(Debug)]
 struct Vazba {
+    tns_popis: String,
     hlavicka: HlavickaVazby,
     ics: IcsInfo,
     spektrum: Box<[f32; DLZKA_RAMCA]>,
@@ -234,6 +235,24 @@ pub struct DekoderAac {
     blok_c: u32,
     tns_cce: bool,
     knihy_cce: String,
+    ladenie_cpe: String,
+}
+
+fn popis_tns(t: Option<&[OknoTns; SKUPIN]>) -> String {
+    let Some(t) = t else { return "-".into() };
+    let o = &t[0];
+    let mut s = format!("r{} n{}", o.rozlisenie, o.pocet_filtrov);
+    for f in &o.filtre[..o.pocet_filtrov as usize] {
+        s += &format!(
+            " (d{} o{} {} c{} k{:?})",
+            f.dlzka,
+            f.rad,
+            if f.nadol { "v" } else { "^" },
+            f.kompresia as u8,
+            &f.koeficienty[..f.rad as usize]
+        );
+    }
+    s
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -298,6 +317,7 @@ impl DekoderAac {
             blok_c: 0,
             tns_cce: false,
             knihy_cce: String::new(),
+            ladenie_cpe: String::new(),
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -404,7 +424,12 @@ impl DekoderAac {
         }
         self.blok_c += 1;
         let r = self.blok_c - 1;
-        if false {
+        if (176..=194).contains(&r) && std::env::var_os("AAC_LADENIE").is_some() {
+            let mut ttt = String::new();
+            for v in &self.vazby {
+                ttt += &format!(" CCE-TNS[{}]", v.tns_popis);
+            }
+            eprintln!("r{r} CPE0 {}{ttt}", self.ladenie_cpe);
             for v in &self.vazby {
                 let h = &v.hlavicka;
                 let mut riadok = format!(
@@ -592,6 +617,17 @@ impl DekoderAac {
     fn cpe(&mut self, ch: usize, ms: Option<u8>, p: &mut Pocty) -> Vysledok<()> {
         let idx = self.konf.index_frekvencie;
         let (l, r) = (&*self.lavy, &*self.pravy);
+        if ch == 1 {
+            let msb = self.ms.iter().filter(|x| **x).count();
+            let is = r.knihy.iter().filter(|k| **k == 14 || **k == 15).count();
+            let isl = l.knihy.iter().filter(|k| **k == 14 || **k == 15).count();
+            self.ladenie_cpe = format!(
+                "ms{:?}/{msb} isR{is} isL{isl} L[{}] R[{}]",
+                ms,
+                popis_tns(l.tns.as_ref()),
+                popis_tns(r.tns.as_ref())
+            );
+        }
         Self::pocitaj_ics(&l.ics, l, p);
         Self::pocitaj_ics(&r.ics, r, p);
         let (stav_l, stav_r) = {
@@ -685,7 +721,8 @@ impl DekoderAac {
                 Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
             }
         }
-        self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });
+        let tns_popis = popis_tns(k.tns.as_ref());
+        self.vazby.push(Vazba { tns_popis, hlavicka, ics: k.ics, spektrum, zisky });
         Ok(())
     }
 
