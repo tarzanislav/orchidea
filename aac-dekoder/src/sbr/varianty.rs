@@ -125,8 +125,10 @@ pub fn prekrytie_od_vacsieho_kx() -> bool {
     variant() & 16384 != 0
 }
 
-/// `lTemp` v riadkoch syntézy o `tHFAdj` dlhšie (`rate·t′E(L′E) − 32` bez odpočtu posunu syntézy; pri `t′E = 16`
-/// prvé 2 riadky s `kx′`) – len variant (rozbor `gh_*`: zlé rámce, kde `kx` stúpne, aj bez prekrytia).
-pub fn l_temp_s_posunom() -> bool {
+/// `X_Low` len pod `kx` rámca, v ktorom vznikla analýza (vyššie pásma nulové) – len variant. Rozbor po riadkoch
+/// a pásmach (beh na cb9d536): v `gh_*` je chyba len v pásmach `kx′ … kx−1` a v prvých ≈ 6 riadkoch rámca, kde `kx`
+/// stúpne – presne riadky `X_Low` z predošlého rámca, ktoré syntéza berie (od `tHFAdj`). Predošlý variant 32768
+/// (`lTemp` o `tHFAdj` dlhšie) bol horší (gh_32_2 kanál 1: 90 → 440 zlých rámcov).
+pub fn x_low_len_pod_kx() -> bool {
     variant() & 32768 != 0
 }

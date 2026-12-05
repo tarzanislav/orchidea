@@ -145,11 +145,16 @@ impl KanalSbr {
     /// Analýza, generátor a úprava HF → vstup syntézy rámca (`vstup_syntezy`), zásobníky sa posunú.
     pub fn priprav(&mut self, jadro: &[f32], ramec: Option<&RamecSbr>) {
         debug_assert_eq!(jadro.len(), 32 * PODVZORKOV);
-        // 1. analýza do X_Low[8 …]
+        // 1. analýza do X_Low[8 …] (variant: pásma od kx rámca nulové)
+        let kx_analyzy = match ramec {
+            Some(r) if super::varianty::x_low_len_pod_kx() => (r.tabulky.kx as usize).min(PASIEM_ANALYZY),
+            _ => PASIEM_ANALYZY,
+        };
         self.x_low.copy_within(PODVZORKOV.., 0);
         for s in 0..PODVZORKOV {
             let mut x = [Komplex::NULA; PASIEM_ANALYZY];
             self.analyza.podvzorok(&jadro[32 * s..32 * s + 32], &mut x);
+            x[kx_analyzy..].fill(Komplex::NULA);
             self.x_low[T_HF_GEN + s] = x;
         }
         // 2. generátor a úprava HF
@@ -220,8 +225,7 @@ impl KanalSbr {
             *r = [Komplex::NULA; PASIEM_SYNTEZY];
         }
         if ramec.is_some() {
-            let posun = if super::varianty::l_temp_s_posunom() { 0 } else { posun_syntezy() };
-            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + posun);
+            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + posun_syntezy());
             self.k_temp = kx;
         } else {
             self.l_temp = 0;
