@@ -14,6 +14,7 @@
 //! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
 
 pub mod domov;
+pub mod doplnky;
 pub mod iptv;
 pub mod kreslenie;
 pub mod navigacia;

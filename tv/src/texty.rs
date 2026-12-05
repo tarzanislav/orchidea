@@ -287,6 +287,97 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ),
     ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
     ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
+    ("doplnky.nadpis", "Doplňky", "Doplnky", "Add-ons"),
+    (
+        "doplnky.navod",
+        "Doplňky přidávají katalogy, titulky a odkazy na přehrání. Torrenty se nepřehrávají.",
+        "Doplnky pridávajú katalógy, titulky a odkazy na prehratie. Torrenty sa neprehrávajú.",
+        "Add-ons provide catalogues, subtitles and playback links. Torrents are not played.",
+    ),
+    ("doplnky.pridat", "Přidat doplněk", "Pridať doplnok", "Add an add-on"),
+    ("doplnky.pridat_kratko", "Přidat", "Pridať", "Add"),
+    ("doplnky.ziadne", "Zatím žádné doplňky.", "Zatiaľ žiadne doplnky.", "No add-ons yet."),
+    ("doplnky.zapnuty", "Zapnutý", "Zapnutý", "On"),
+    ("doplnky.vypnuty", "Vypnutý", "Vypnutý", "Off"),
+    ("doplnky.verzia", "verze {v}", "verzia {v}", "version {v}"),
+    ("doplnky.p2p", "P2P – nepřehraje se", "P2P – neprehrá sa", "P2P – not played"),
+    ("doplnky.dospely", "pro dospělé", "pre dospelých", "adult"),
+    ("doplnky.nezabezpeceny", "nezabezpečený (HTTP)", "nezabezpečený (HTTP)", "not secure (HTTP)"),
+    ("doplnky.akcia.zapnut", "Zapnout", "Zapnúť", "Turn on"),
+    ("doplnky.akcia.vypnut", "Vypnout", "Vypnúť", "Turn off"),
+    ("doplnky.akcia.vyssie", "Posunout výš", "Posunúť vyššie", "Move up"),
+    ("doplnky.akcia.nizsie", "Posunout níž", "Posunúť nižšie", "Move down"),
+    ("doplnky.akcia.obnovit", "Obnovit", "Obnoviť", "Refresh"),
+    ("doplnky.akcia.odobrat", "Odebrat", "Odobrať", "Remove"),
+    ("doplnky.akcia.zrusit", "Zrušit", "Zrušiť", "Cancel"),
+    (
+        "doplnky.odobrat_otazka",
+        "Odebrat doplněk {meno}?",
+        "Odobrať doplnok {meno}?",
+        "Remove the add-on {meno}?",
+    ),
+    ("doplnky.adresa", "Adresa doplňku", "Adresa doplnku", "Add-on address"),
+    (
+        "doplnky.adresa_navod",
+        "Celá adresa končící /manifest.json (https://…).",
+        "Celá adresa končiaca /manifest.json (https://…).",
+        "The full address ending in /manifest.json (https://…).",
+    ),
+    ("doplnky.pridavam", "Přidávám doplněk…", "Pridávam doplnok…", "Adding the add-on…"),
+    (
+        "doplnky.poskodeny",
+        "Uložený seznam doplňků je poškozený a nedá se načíst.",
+        "Uložený zoznam doplnkov je poškodený a nedá sa načítať.",
+        "The saved add-on list is damaged and cannot be loaded.",
+    ),
+    (
+        "doplnky.odznova",
+        "Začít znovu (prázdný seznam)",
+        "Začať odznova (prázdny zoznam)",
+        "Start over (empty list)",
+    ),
+    (
+        "doplnky.chyba.adresa",
+        "Adresa musí začínat https:// a končit /manifest.json.",
+        "Adresa musí začínať https:// a končiť /manifest.json.",
+        "The address must start with https:// and end with /manifest.json.",
+    ),
+    (
+        "doplnky.chyba.siet",
+        "Doplněk neodpovídá. Zkontrolujte připojení k síti.",
+        "Doplnok neodpovedá. Skontrolujte pripojenie k sieti.",
+        "The add-on does not respond. Check the network connection.",
+    ),
+    (
+        "doplnky.chyba.odpoved",
+        "Doplněk vrátil neplatnou odpověď.",
+        "Doplnok vrátil neplatnú odpoveď.",
+        "The add-on returned an invalid response.",
+    ),
+    (
+        "doplnky.chyba.uz",
+        "Doplněk už je v seznamu.",
+        "Doplnok už je v zozname.",
+        "The add-on is already in the list.",
+    ),
+    (
+        "doplnky.chyba.vela",
+        "Doplňků je příliš mnoho (nejvýš 64).",
+        "Doplnkov je priveľa (najviac 64).",
+        "Too many add-ons (at most 64).",
+    ),
+    (
+        "doplnky.chyba.nic",
+        "Doplněk nenabízí nic, co LÝRA umí přehrát.",
+        "Doplnok neponúka nič, čo LÝRA vie prehrať.",
+        "The add-on offers nothing LÝRA can play.",
+    ),
+    (
+        "doplnky.chyba.ulozenie",
+        "Seznam doplňků se nepodařilo uložit.",
+        "Zoznam doplnkov sa nepodarilo uložiť.",
+        "The add-on list could not be saved.",
+    ),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -558,13 +649,14 @@ mod skusky {
             include_str!("iptv/chyba.rs"),
             include_str!("iptv/vod.rs"),
             include_str!("iptv/detail.rs"),
+            include_str!("doplnky/sprava.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
             for cast in z.split('"').skip(1).step_by(2) {
                 let kluc_tvar = cast.contains('.')
                     && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-                    && ["domov.", "pocasie.", "aplikacia.", "s3.", "zadanie.", "iptv."]
+                    && ["domov.", "pocasie.", "aplikacia.", "s3.", "zadanie.", "iptv.", "doplnky."]
                         .iter()
                         .any(|p| cast.starts_with(p));
                 if kluc_tvar {

@@ -1,0 +1,10 @@
+//! Obrazovky doplnkov LÝRY (`claude/lyra-doplnky.md`, časť 4 – C): správa doplnkov; ďalej katalógy, detail
+//! a prúdy. Model a kreslenie nezávislé od hostiteľa (sieť, uloženie a klient doplnkov robí KLÍČ – A, F). Meno
+//! protokolu ani aplikácie sa nikde nepíše (pravidlo S2).
+
+pub mod sprava;
+
+pub use sprava::{
+    AkciaDoplnku, ChybaDoplnku, DoplnokZoznamu, OdozvaDoplnkov, PrikazDoplnkov, SpravaDoplnkov, StavDoplnkov,
+    UdalostDoplnkov,
+};

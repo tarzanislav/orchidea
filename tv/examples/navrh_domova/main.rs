@@ -404,6 +404,32 @@ fn main() {
         o.udalost(UdalostDetailuVod::Kluc(Kluc::Dole));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_detail_serial{pripona}.png"));
     }
+    // Doplnky – správa (vymyslené doplnky a hostitelia)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{DoplnokZoznamu, SpravaDoplnkov, UdalostDoplnkov};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let d = |meno: &str, verzia: &str, ozn: &str, zap: bool, p2p: bool, dosp: bool, zab: bool| {
+            DoplnokZoznamu {
+                meno: meno.into(),
+                verzia: verzia.into(),
+                oznacenie: ozn.into(),
+                zapnuty: zap,
+                p2p,
+                dospely: dosp,
+                zabezpeceny: zab,
+            }
+        };
+        let zoznam = vec![
+            d("Verejné filmy", "1.2.0", "filmy.priklad.sk · 3fa9c21b", true, false, false, true),
+            d("Titulky celého sveta", "0.9", "titulky.priklad.org · 81aa0c3d", true, false, false, true),
+            d("Domáci server", "2.0.1", "192.168.1.20 · 0c7e55aa", false, true, false, false),
+        ];
+        let mut o = SpravaDoplnkov::nova(st, zoznam);
+        o.udalost(UdalostDoplnkov::Kluc(Kluc::Dole));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky{pripona}.png"));
+        o.udalost(UdalostDoplnkov::Kluc(Kluc::Ok));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_akcie{pripona}.png"));
+    }
     // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};
