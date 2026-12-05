@@ -20,6 +20,7 @@
 pub mod huffman;
 pub mod knihy;
 pub mod pasma;
+pub mod ps;
 pub mod sbr;
 #[cfg(test)]
 mod skusky;
