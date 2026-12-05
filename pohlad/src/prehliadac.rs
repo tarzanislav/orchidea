@@ -339,7 +339,6 @@ const DLAZDICA_W: usize = 112;
 const DLAZDICA_H: usize = 122;
 const NAHLAD: usize = 80;
 const TEXT: Farba = 0xD8D8D8;
-const ZVYRAZNENIE: Farba = 0x5A8DEE;
 /// Šírka ovládania priblíženia.
 const SIRKA_PRIBLIZENIA: f32 = 236.0;
 
@@ -2417,17 +2416,18 @@ impl Prehliadac {
         let mut k = self.kreslic.take().unwrap_or_else(|| Kreslic::novy(0.0, 0.0, 1.0, 0));
         std::mem::swap(&mut k.p, p);
         if self.katalog {
-            self.kresli_katalog(&mut k.p);
+            self.kresli_katalog(&mut k);
         } else {
             self.kresli_prehliadac(&mut k.p);
             self.kresli_uchopy(&mut k);
+            self.kresli_porovnanie(&mut k);
             self.kresli_pas(&mut k);
             self.kresli_priblizenie(&mut k);
         }
         self.kresli_panel_uprav(&mut k);
         self.kresli_listu(&mut k);
         if self.napoveda {
-            panel::kresli_napovedu(&mut k.p, &self.pismo, panel::NAPOVEDA);
+            panel::kresli_napovedu(&mut k, TEMA, panel::NAPOVEDA);
         }
         std::mem::swap(&mut k.p, p);
         self.kreslic = Some(k);
@@ -2477,9 +2477,7 @@ impl Prehliadac {
                     *o = na_pozadi(bod, x, y + hore);
                 }
             });
-            if rezim == Rezim::Deleny {
-                p.vypln(delic as i32, hore as i32, 1, h as i32, ZVYRAZNENIE);
-            }
+            // deliaca čiara a štítky A, B kreslí `kresli_porovnanie` v dizajnovom systéme
             if let Some(o) = &self.orezanie {
                 self.kresli_orezanie(p, o, b, (ox, oy + hore as f32), z, (hore, h));
             }
@@ -2510,6 +2508,36 @@ impl Prehliadac {
             y += 24;
         }
         debug_assert!(!self.pas_viditelny() || y == self.y_pasu());
+    }
+
+    /// Porovnanie A/B: deliaca čiara v akcente a štítky A a B (delený pohľad), štítok rozdielu.
+    fn kresli_porovnanie(&self, k: &mut Kreslic) {
+        if self.oznaceny.is_none() || self.rezim == Rezim::Jeden || self.aktualna().is_none() {
+            return;
+        }
+        let (w, h) = self.plocha();
+        let hore = self.hore() as f32;
+        let stitok = |k: &mut Kreslic, text: &str, x: f32, vpravo: bool| {
+            let tw = k.sirka(text, TEXT_REZ) + 20.0;
+            let x = if vpravo { x - tw } else { x };
+            k.obdlznik_a(x, hore + 12.0, tw, 24.0, 12.0, 0x101113, 200.0);
+            let z = orchidea_vzhlad::kreslic::zakladna_v_strede(hore + 12.0, 24.0, TEXT_REZ);
+            k.text(text, x + 10.0, z, TEXT_REZ, 0xFFFFFF);
+        };
+        match self.rezim {
+            Rezim::Deleny => {
+                // čiara 1 bod na stĺpci deliča (ako bod obrazu vľavo od neho ostane A, vpravo B)
+                let d = (self.delic * w as f32).floor();
+                k.obdlznik(d, hore, 1.0, h as f32, 0.0, TEMA.akcent);
+                if self.panel_viditelny() {
+                    stitok(k, "A", d - 12.0, true);
+                    stitok(k, "B", d + 12.0, false);
+                }
+            }
+            Rezim::Rozdiel if self.panel_viditelny() => stitok(k, "Rozdiel |A \u{2212} B| × 8", 12.0, false),
+            Rezim::Rozdiel => {}
+            Rezim::Jeden => {}
+        }
     }
 
     /// Horný okraj pásu náhľadov.
@@ -2622,14 +2650,20 @@ impl Prehliadac {
         }
     }
 
-    /// Katalóg: riadok hľadania, mriežka výsledkov s náhľadmi, riadok s údajmi o vybranej fotke.
-    fn kresli_katalog(&self, p: &mut Platno) {
-        let hore = self.hore() as i32;
+    /// Katalóg: riadok hľadania (pole so zameraním – písanie hneď hľadá), mriežka výsledkov s náhľadmi,
+    /// riadok s údajmi o vybranej fotke – v téme vzhľadu V1.
+    fn kresli_katalog(&self, k: &mut Kreslic) {
+        use orchidea_vzhlad::kreslic::zakladna_v_strede;
+        use orchidea_vzhlad::miery::{POLE, POPIS as POPIS_REZ, TEXT_SILNY};
+        let t = TEMA;
+        let hore = self.hore() as f32;
+        let sirka = self.sirka as f32;
         let (x0, y0, stlpcov, riadkov) = self.mriezka();
         // riadok hľadania
-        p.vypln(0, hore, self.sirka as i32, HLADANIE as i32, 0x232528);
-        let z = hore as f32 + 26.0;
-        let x = p.text(&self.pismo, "Hľadať:", 12.0, z, 14.0, 1.0, TEXT) + 10.0;
+        k.obdlznik(0.0, hore, sirka, HLADANIE as f32, 0.0, t.plocha);
+        k.obdlznik(0.0, hore + HLADANIE as f32 - 1.0, sirka, 1.0, 0.0, t.okraj);
+        let z = zakladna_v_strede(hore, HLADANIE as f32, TEXT_REZ);
+        let x = k.text("Hľadať", 16.0, z, TEXT_REZ, t.text_druhy) + 12.0;
         let spolu = self.herbar.as_ref().map_or(0, |h| h.zaznamy.len());
         let info = if self.katalog_pracuje() {
             "pracujem…".to_string()
@@ -2638,13 +2672,13 @@ impl Prehliadac {
         } else {
             String::new()
         };
-        let iw = self.pismo.sirka(&info, 13.0, 1.0);
-        let pole = (self.sirka as f32 - x - iw - 30.0).max(80.0);
-        p.vypln(x as i32, hore + 7, pole as i32, HLADANIE as i32 - 14, 0x141517);
-        p.vypln(x as i32, hore + HLADANIE as i32 - 8, pole as i32, 1, ZVYRAZNENIE);
-        let t = self.pismo.skrat(&format!("{}_", self.dotaz), pole - 12.0, 14.0, 1.0);
-        p.text(&self.pismo, &t, x + 6.0, z, 14.0, 1.0, 0xFFFFFF);
-        p.text(&self.pismo, &info, self.sirka as f32 - iw - 12.0, z, 13.0, 1.0, 0x9A9DA1);
+        let iw = k.sirka_cisel(&info, TEXT_REZ);
+        let pole = (sirka - x - iw - 40.0).max(80.0);
+        let (py, ph) = (hore + (HLADANIE as f32 - POLE) / 2.0, POLE);
+        let dotaz = k.pismo.skrat(&self.dotaz, pole - 30.0, TEXT_REZ.velkost, TEXT_REZ.hrubka);
+        orchidea_vzhlad::prvky::pole(k, t, orchidea_vzhlad::prvky::Stav::Zamerany, x, py, pole, &dotaz, "");
+        let _ = ph;
+        k.cisla_vpravo(&info, sirka - 16.0, z, TEXT_REZ, t.text_druhy);
         // mriežka
         let n = self.polozky.len();
         if n == 0 {
@@ -2661,44 +2695,52 @@ impl Prehliadac {
                         .to_string(),
                 ),
             };
-            for (k, (t, v)) in [(riadok1.to_string(), 16.0), (riadok2, 14.0)].into_iter().enumerate() {
-                let t = self.pismo.skrat(&t, self.sirka as f32 - 20.0, v, 1.0);
-                let tx = (self.sirka as f32 - self.pismo.sirka(&t, v, 1.0)) / 2.0;
-                p.text(&self.pismo, &t, tx.max(10.0), y0 as f32 + 60.0 + k as f32 * 28.0, v, 1.0, TEXT);
+            for (i, (text, rez, f)) in
+                [(riadok1.to_string(), TEXT_SILNY, t.text), (riadok2, TEXT_REZ, t.text_druhy)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let text = k.pismo.skrat(&text, sirka - 32.0, rez.velkost, rez.hrubka);
+                k.text_v_strede(&text, 0.0, sirka, y0 as f32 + 60.0 + i as f32 * 28.0, rez, f);
             }
         }
         let od = self.prvy_riadok * stlpcov;
         let po = (od + stlpcov * (riadkov + 1)).min(n);
         for i in od..po {
             let (s, r) = ((i - od) % stlpcov, (i - od) / stlpcov);
-            let (x, y) = ((x0 + s * DLAZDICA_W) as i32, (y0 + r * DLAZDICA_H) as i32);
+            let (x, y) = ((x0 + s * DLAZDICA_W) as f32, (y0 + r * DLAZDICA_H) as f32);
             if i == self.aktualny {
-                p.vypln(x + 2, y + 2, DLAZDICA_W as i32 - 4, DLAZDICA_H as i32 - 4, 0x2D3E5C);
-                p.vypln(x + 2, y + 2, DLAZDICA_W as i32 - 4, 2, ZVYRAZNENIE);
+                k.obdlznik(
+                    x + 3.0,
+                    y + 3.0,
+                    DLAZDICA_W as f32 - 6.0,
+                    DLAZDICA_H as f32 - 6.0,
+                    R_MALE,
+                    t.prvok_pod_mysou,
+                );
+                k.ram(
+                    x + 3.0,
+                    y + 3.0,
+                    DLAZDICA_W as f32 - 6.0,
+                    DLAZDICA_H as f32 - 6.0,
+                    R_MALE,
+                    2.0,
+                    t.akcent,
+                );
             }
+            let (cx, cy) = (x + DLAZDICA_W as f32 / 2.0, y + 8.0 + NAHLAD as f32 / 2.0);
             match self.nahlady.get(&i) {
-                Some(Some(nh)) => kresli_nahlad(p, nh, x + DLAZDICA_W as i32 / 2, y + 8 + NAHLAD as i32 / 2),
-                Some(None) => {
-                    p.text(
-                        &self.pismo,
-                        "?",
-                        (x + DLAZDICA_W as i32 / 2 - 4) as f32,
-                        (y + 52) as f32,
-                        16.0,
-                        1.0,
-                        TEXT,
-                    );
-                }
-                None => p.vypln(x + 16, y + 8, NAHLAD as i32, NAHLAD as i32, 0x26282B),
+                Some(Some(nh)) => kresli_nahlad(&mut k.p, nh, cx as i32, cy as i32),
+                Some(None) => k.text_v_strede("?", x, DLAZDICA_W as f32, cy + 6.0, TEXT_SILNY, t.text_druhy),
+                None => k.obdlznik(cx - 40.0, y + 8.0, 80.0, NAHLAD as f32, R_MALE, t.prvok),
             }
             let meno = self.polozky[i]
                 .cesta
                 .file_name()
                 .map(|m| m.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let meno = self.pismo.skrat(&meno, DLAZDICA_W as f32 - 10.0, 11.0, 1.0);
-            let mx = x as f32 + (DLAZDICA_W as f32 - self.pismo.sirka(&meno, 11.0, 1.0)) / 2.0;
-            p.text(&self.pismo, &meno, mx, (y + 8 + NAHLAD as i32 + 18) as f32, 11.0, 1.0, TEXT);
+            let meno = k.pismo.skrat(&meno, DLAZDICA_W as f32 - 12.0, POPIS_REZ.velkost, POPIS_REZ.hrubka);
+            k.text_v_strede(&meno, x, DLAZDICA_W as f32, y + 8.0 + NAHLAD as f32 + 18.0, POPIS_REZ, t.text);
             // hviezdičky pod menom
             let hodnotenie = self.meta.get(&self.polozky[i].cesta).map(|z| z.hodnotenie).or_else(|| {
                 let h = self.herbar.as_ref()?;
@@ -2708,28 +2750,30 @@ impl Prehliadac {
             if let Some(Some(h)) = hodnotenie
                 && h > 0
             {
-                let sx = x as f32 + DLAZDICA_W as f32 / 2.0 - h as f32 * 5.0 + 5.0;
-                for k in 0..h {
+                // plné hviezdy (polomer 6 bodov) vo farbe hviezdičiek témy
+                let sx = cx - (h as f32 - 1.0) * 7.0;
+                for q in 0..h {
                     panel::hviezda(
-                        p,
-                        sx + k as f32 * 10.0,
-                        (y + 8 + NAHLAD as i32 + 28) as f32,
-                        4.5,
-                        0xF2C14E,
+                        &mut k.p,
+                        sx + q as f32 * 14.0,
+                        y + 8.0 + NAHLAD as f32 + 29.0,
+                        6.0,
+                        t.hviezda,
                     );
                 }
             }
         }
         if self.riadok_meta() && n > 0 {
-            self.kresli_meta(p, self.y_meta());
+            self.kresli_meta(&mut k.p, self.y_meta());
         }
         // riadok s údajmi o vybranej fotke
         if self.udaje_viditelne() {
-            let y = self.vyska as i32 - 24;
-            p.vypln(0, y, self.sirka as i32, 24, 0x26282B);
-            let t = self.text_udajov_katalogu();
-            let t = self.pismo.skrat(&t, self.sirka as f32 - 16.0, 13.0, 1.0);
-            p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, TEXT);
+            let y = self.vyska as f32 - 24.0;
+            k.obdlznik(0.0, y, sirka, 24.0, 0.0, t.plocha);
+            k.obdlznik(0.0, y, sirka, 1.0, 0.0, t.okraj);
+            let text = self.text_udajov_katalogu();
+            let text = k.pismo.skrat(&text, sirka - 16.0, TEXT_REZ.velkost, TEXT_REZ.hrubka);
+            k.text(&text, 8.0, zakladna_v_strede(y, 24.0, TEXT_REZ), TEXT_REZ, t.text);
         }
     }
 

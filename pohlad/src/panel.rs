@@ -8,10 +8,10 @@ use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{
-    IKONA, LISTA, POPIS as POPIS_REZ, TEXT as TEXT_REZ, TEXT_SILNY, TLACIDLO as TL, TLACIDLO_REZ,
+    IKONA, LISTA, NADPIS, POPIS as POPIS_REZ, TEXT as TEXT_REZ, TEXT_SILNY, TLACIDLO as TL, TLACIDLO_REZ,
 };
 use orchidea_vzhlad::prvky::{self, Druh, Stav};
-use orchidea_vzhlad::tema::Tema;
+use orchidea_vzhlad::tema::{NOC, Tema};
 use orchidea_vzhlad::znak::{self, Znak};
 
 /// Výška lišty v bodoch (dizajnový systém `vzhlad`: `miery::LISTA`).
@@ -26,11 +26,12 @@ const SKUPINA: f32 = 21.0;
 /// Ľavý okraj mena súboru (za znakom programu).
 const X_NAZVU: f32 = 48.0;
 
-const TLACIDLO: Farba = 0x34373B;
-const POD_MYSOU: Farba = 0x474C52;
-const TEXT: Farba = 0xE2E2E2;
-const POPIS: Farba = 0x9A9DA1;
-const TIP: Farba = 0x3B3F45;
+// riadok hodnotenia (bez panela úprav) vo farbách témy Noc
+const TLACIDLO: Farba = NOC.prvok;
+const POD_MYSOU: Farba = NOC.prvok_pod_mysou;
+const TEXT: Farba = NOC.text;
+const POPIS: Farba = NOC.text_druhy;
+const TIP: Farba = NOC.plocha_vyssia;
 
 /// Kde na lište tlačidlo stojí.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,24 +523,30 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
 ];
 
 /// Nakreslí nápovedu do stredu plátna.
-pub fn kresli_napovedu(p: &mut Platno, pismo: &Pismo, riadky: &[(&str, &str)]) {
-    let v = 14.0;
-    let ludsky = riadky.iter().map(|(k, _)| pismo.sirka(k, v, 1.0)).fold(0.0, f32::max);
-    let opis = riadky.iter().map(|(_, o)| pismo.sirka(o, v, 1.0)).fold(0.0, f32::max);
-    let w = (ludsky + opis + 70.0).min(p.sirka as f32 - 20.0);
-    let h = riadky.len() as f32 * 22.0 + 56.0;
-    let x0 = ((p.sirka as f32 - w) / 2.0).max(10.0);
-    let y0 = ((p.vyska as f32 - h) / 2.0).max(10.0);
-    p.vypln(x0 as i32 - 1, y0 as i32 - 1, w as i32 + 2, h as i32 + 2, 0x5A8DEE);
-    p.vypln(x0 as i32, y0 as i32, w as i32, h as i32, 0x202225);
-    p.text(pismo, "Nápoveda klávesov", x0 + 20.0, y0 + 30.0, 17.0, 1.2, TEXT);
-    let mut y = y0 + 58.0;
-    for (k, o) in riadky {
-        if k.is_empty() {
-            p.text(pismo, o, x0 + 20.0, y, v, 1.2, 0x8FB4FF);
+pub fn kresli_napovedu(k: &mut Kreslic, t: &Tema, riadky: &[(&str, &str)]) {
+    use orchidea_vzhlad::miery::{NADPIS_VELKY, R_VELKE};
+    let (sirka, vyska) = k.rozmer();
+    let kluce =
+        riadky.iter().filter(|(c, _)| !c.is_empty()).map(|(c, _)| k.sirka(c, TEXT_REZ)).fold(0.0, f32::max);
+    let opis = riadky.iter().map(|(_, o)| k.sirka(o, TEXT_REZ)).fold(0.0, f32::max);
+    let w = (kluce + opis + 88.0).min(sirka - 24.0);
+    let h = riadky.len() as f32 * 22.0 + 72.0;
+    let x0 = ((sirka - w) / 2.0).max(12.0).round();
+    let y0 = ((vyska - h) / 2.0).max(12.0).round();
+    // karta vo vyššej vrstve s tieňom a okrajom (modálne okno nad prehliadačom)
+    k.tien(x0, y0, w, h, R_VELKE, 18.0, t.tien.max(4));
+    k.obdlznik(x0, y0, w, h, R_VELKE, t.plocha_vyssia);
+    k.ram_dnu(x0, y0, w, h, R_VELKE, 1.0, t.okraj_silny);
+    k.text("Nápoveda klávesov", x0 + 24.0, y0 + 36.0, NADPIS_VELKY, t.text);
+    let mut y = y0 + 66.0;
+    for (c, o) in riadky {
+        if c.is_empty() {
+            let o = k.pismo.skrat(o, w - 48.0, NADPIS.velkost, NADPIS.hrubka);
+            k.text(&o, x0 + 24.0, y, NADPIS, t.akcent_v_texte);
         } else {
-            p.text(pismo, k, x0 + 30.0, y, v, 1.0, TEXT);
-            p.text(pismo, o, x0 + 50.0 + ludsky, y, v, 1.0, POPIS);
+            let o = k.pismo.skrat(o, (w - 56.0 - kluce).max(40.0), TEXT_REZ.velkost, TEXT_REZ.hrubka);
+            k.text(c, x0 + 32.0, y, TEXT_REZ, t.text);
+            k.text(&o, x0 + 56.0 + kluce, y, TEXT_REZ, t.text_druhy);
         }
         y += 22.0;
     }
@@ -595,11 +602,11 @@ mod skusky {
 /// Výška riadku s hodnotením a kľúčovými slovami.
 pub const VYSKA_META: usize = 30;
 const HVIEZDA: f32 = 20.0;
-const ZLATA: Farba = 0xF2C14E;
+const ZLATA: Farba = NOC.hviezda;
 const ZLATA_SVETLA: Farba = 0xFFDD80;
-const OBRYS: Farba = 0x8A8D91;
-const POZADIE_META: Farba = 0x232528;
-const CHYBA: Farba = 0xFF8A80;
+const OBRYS: Farba = NOC.okraj_silny;
+const POZADIE_META: Farba = NOC.plocha;
+const CHYBA: Farba = NOC.chyba;
 
 /// Prvok riadku hodnotenia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

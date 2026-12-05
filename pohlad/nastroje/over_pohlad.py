@@ -374,7 +374,11 @@ def panel_nastrojov(rng):
         return bool(np.any(np.all(obr[oblast] == rgb, axis=-1)))
 
     # vzhľad V1 (téma Noc): lišta 52 bodov (plocha 0x1B1D21), bublina vo vyššej vrstve (0x24272C), pravý panel úprav 320
-    LISTA, TIP, RAM = (0x1B, 0x1D, 0x21), (0x24, 0x27, 0x2C), (0x5A, 0x8D, 0xEE)
+    LISTA, TIP, KARTA = (0x1B, 0x1D, 0x21), (0x24, 0x27, 0x2C), (0x24, 0x27, 0x2C)
+
+    def napoveda_vidno(obr):
+        # karta nápovedy vo vyššej vrstve (tá istá farba ako bublina, ale veľká plocha)
+        return obr is not None and int(np.all(obr == KARTA, axis=-1).sum()) > 50000
     obr, txt = snimka()
     # plocha vľavo od panela úprav (800 - 320 = 480) pod lištou (52; hodnotenie je v paneli): 480 × 548,
     # obraz 400 × 300 v strede
@@ -400,7 +404,7 @@ def panel_nastrojov(rng):
     obr, txt = snimka("napoveda")
     obr2, txt2 = snimka("napoveda", "esc")
     obr3, _ = snimka("stlac:napoveda", "klik:10,300")
-    ok = (obr is not None and farba(obr, RAM, np.s_[:]) and not farba(obr2, RAM, np.s_[:]) and not farba(obr3, RAM, np.s_[:])
+    ok = (obr is not None and napoveda_vidno(obr) and not napoveda_vidno(obr2) and not napoveda_vidno(obr3)
           and np.array_equal(obr2[176:476, 40:440], a))
     vysledok("nápoveda klávesov (F1, ?, tlačidlo)", ok, "otvorí sa, zavrie Esc aj kliknutím" if ok else (txt + txt2)[-200:])
 
