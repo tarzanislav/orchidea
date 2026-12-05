@@ -90,6 +90,8 @@ pub enum UdalostStanic {
     Logo(usize, Plagat),
     /// výsledky hľadania (indexy staníc)
     Vysledky(Vec<usize>),
+    /// rozpísané číslo stanice z ovládača (číslo, počet číslic) – zbiera a vyberá hostiteľ; `None` = skryť
+    Cislo(Option<(u32, u8)>),
 }
 
 /// Príkaz pre hostiteľa.
@@ -220,6 +222,8 @@ pub struct ZoznamStanic {
     /// zameraná záložka hlavičky a časť, kam sa vráti ▼
     zalozka_i: usize,
     zona_pod: ZonaStanic,
+    /// rozpísané číslo stanice (panel vpravo hore)
+    cislo: Option<super::cislo::RozpisaneCislo>,
 }
 
 const POLE_HLADANIA: Pole = Pole {
@@ -262,6 +266,7 @@ impl ZoznamStanic {
             hladanie: None,
             zalozka_i: 0,
             zona_pod: ZonaStanic::Stanice,
+            cislo: None,
         };
         z.obnov_polozky();
         z.obnov_filter();
@@ -584,7 +589,28 @@ impl ZoznamStanic {
                     OdozvaStanic { prikaz: None, prekresli: Self::cela() }
                 }
             }
+            UdalostStanic::Cislo(c) => {
+                let nove = c.map(|(cislo, cislic)| super::cislo::RozpisaneCislo {
+                    cislo,
+                    cislic,
+                    meno: self.u.stanice.iter().find(|s| s.cislo == cislo).map(|s| s.meno.clone()),
+                });
+                if nove == self.cislo {
+                    return nic;
+                }
+                self.cislo = nove;
+                if self.hladanie.is_some() {
+                    return nic;
+                }
+                // číslo je v hlavičke vpravo (namiesto zdroja) – prekreslí sa hlavička
+                OdozvaStanic { prikaz: None, prekresli: self.oblast_zaloziek() }
+            }
         }
+    }
+
+    /// Rozpísané číslo stanice (na skúšky).
+    pub fn cislo(&self) -> Option<&super::cislo::RozpisaneCislo> {
+        self.cislo.as_ref()
     }
 
     fn kluc(&mut self, k: Kluc) -> OdozvaStanic {
@@ -776,18 +802,33 @@ impl ZoznamStanic {
             k.text(nadpis, x0, ro.nadpis, st.nadpis, t.text)
         };
         let volne = x1 - koniec_hlavicky - r(48.0);
-        let skupina = self.text_skupiny(j, self.aktivna);
-        let vpravo = [format!("{} · {skupina}", self.u.zdroj), skupina, self.u.zdroj.clone()]
-            .into_iter()
-            .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
-        if let Some(s) = vpravo {
-            let z = if self.u.vod {
-                let h = (HORE - DOLE) * st.nadpis.velkost + r(8.0);
-                zakladna_v_strede(TV_OKRAJ_Y - r(4.0), h, st.text)
-            } else {
-                ro.nadpis
-            };
-            k.text_vpravo(&s, x1, z, st.text, t.text_druhy);
+        let z = if self.u.vod {
+            let h = (HORE - DOLE) * st.nadpis.velkost + r(8.0);
+            zakladna_v_strede(TV_OKRAJ_Y - r(4.0), h, st.text)
+        } else {
+            ro.nadpis
+        };
+        if let Some(c) = &self.cislo {
+            // rozpísané číslo stanice v hlavičke vpravo namiesto zdroja: „12_“ veľko, meno stanice (čo sa zmestí)
+            let text = c.text();
+            let cw = k.sirka_cisel(&text, st.nadpis);
+            let meno = c.meno.clone().unwrap_or_else(|| texty::text(j, "iptv.cislo.nie_je").to_string());
+            let mw = (volne - cw - r(24.0)).max(0.0);
+            let meno = skrat(&k, &meno, mw, st.text);
+            let f = if c.meno.is_some() { t.text } else { t.text_druhy };
+            let mx = x1 - k.sirka(&meno, st.text);
+            if !meno.is_empty() {
+                k.text(&meno, mx, z, st.text, f);
+            }
+            k.cisla(&text, mx - r(24.0) - cw, z, st.nadpis, t.akcent_v_texte);
+        } else {
+            let skupina = self.text_skupiny(j, self.aktivna);
+            let vpravo = [format!("{} · {skupina}", self.u.zdroj), skupina, self.u.zdroj.clone()]
+                .into_iter()
+                .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
+            if let Some(s) = vpravo {
+                k.text_vpravo(&s, x1, z, st.text, t.text_druhy);
+            }
         }
         if self.vidno_skupiny() {
             self.kresli_skupiny(&mut k, v);

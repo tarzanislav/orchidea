@@ -263,7 +263,13 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZoznamStanic)> {
         k(&mut zalozky, Kluc::Hore);
     }
     k(&mut zalozky, Kluc::Vpravo);
+    let mut cislo = vsetky.clone();
+    cislo.udalost(UdalostStanic::Cislo(Some((12, 2))));
+    let mut cislo_nie_je = vsetky.clone();
+    cislo_nie_je.udalost(UdalostStanic::Cislo(Some((99, 2))));
     vec![
+        ("číslo 12_", cislo),
+        ("číslo 99_ nie je", cislo_nie_je),
         ("záložky Filmy", zalozky),
         ("všetky", vsetky),
         ("skupiny", skupiny),
@@ -446,4 +452,45 @@ fn zalozky_filmy_a_serialy() {
         k(&mut m, Kluc::Hore);
     }
     assert_eq!(m.zameranie().0, ZonaStanic::Skupiny);
+}
+
+/// Rozpísané číslo stanice v hlavičke (I4): meno stanice s číslom, „nie je“, nuly na začiatku, prekreslí sa len
+/// hlavička; skrytie vráti zdroj a skupinu.
+#[test]
+fn rozpisane_cislo_v_hlavicke() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = ZoznamStanic::nova(StupnicaTv::REFERENCNA, udaje());
+    odpovedz(&mut o);
+    let zameranie = o.zameranie();
+    let pred = o.kresli(&v, 1.0).p;
+    let a = o.udalost(UdalostStanic::Cislo(Some((12, 2))));
+    assert_eq!(o.zameranie(), zameranie);
+    let c = o.cislo().unwrap();
+    assert_eq!((c.text().as_str(), c.meno.as_deref()), ("12_", Some("Šport 12")));
+    let po = o.kresli(&v, 1.0).p;
+    let ob = a.prekresli.expect("prekreslenie");
+    let mut zmenene = 0;
+    for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+        if x != y {
+            zmenene += 1;
+            let by = (i / po.sirka) as f32;
+            assert!(by >= ob.y.floor() && by < (ob.y + ob.h).ceil(), "bod mimo hlavičky {ob:?}");
+        }
+    }
+    assert!(zmenene > 100);
+    // tá istá hodnota znova – nič
+    assert_eq!(o.udalost(UdalostStanic::Cislo(Some((12, 2)))).prekresli, None);
+    // štvrtá číslica bez podčiarkovníka, nuly na začiatku, neexistujúce číslo
+    o.udalost(UdalostStanic::Cislo(Some((1234, 4))));
+    assert_eq!(o.cislo().unwrap().text(), "1234");
+    o.udalost(UdalostStanic::Cislo(Some((7, 3))));
+    assert_eq!(
+        (o.cislo().unwrap().text().as_str(), o.cislo().unwrap().meno.as_deref()),
+        ("007_", Some("Šport 7"))
+    );
+    o.udalost(UdalostStanic::Cislo(Some((99, 2))));
+    assert!(o.cislo().unwrap().meno.is_none());
+    // skrytie: obraz ako pred písaním
+    assert!(o.udalost(UdalostStanic::Cislo(None)).prekresli.is_some());
+    assert!(o.kresli(&v, 1.0).p == pred);
 }

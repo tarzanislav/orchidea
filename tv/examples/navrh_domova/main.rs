@@ -271,6 +271,10 @@ fn main() {
             }
             o.udalost(UdalostStanic::Kluc(Kluc::Vpravo));
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_zalozky{pripona}.png"));
+            // rozpísané číslo stanice v hlavičke
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            o.udalost(UdalostStanic::Cislo(Some((5, 1))));
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_cislo{pripona}.png"));
         }
     }
     // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)
@@ -558,6 +562,20 @@ fn main() {
     // osi, výber zvukovej stopy
     use orchidea_tv::s3::{OsdS3, UdalostOsd};
     let snimka = ukazka::obrazok_s3(5, 1920, 1080);
+    // IPTV – rozpísané číslo stanice nad obrazom
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut c = orchidea_tv::iptv::CisloStanice::nove(st);
+        c.nastav(Some(orchidea_tv::iptv::RozpisaneCislo {
+            cislo: 12,
+            cislic: 2,
+            meno: Some("Šport Plus".into()),
+        }));
+        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, 0);
+        k.p.body.copy_from_slice(&snimka.body);
+        c.kresli_do(&mut k, &v);
+        uloz(&k.p, &var, &format!("iptv_cislo_nad_obrazom{pripona}.png"));
+    }
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
         let nad_filmom = |o: &OsdS3| {
