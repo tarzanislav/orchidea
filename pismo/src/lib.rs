@@ -33,6 +33,8 @@ pub const SKLON_KURZIVY: f32 = 0.2126;
 /// `O sx sy rx ry od do` je oblúk elipsy (uhly v stupňoch, proti smeru hodinových ručičiek).
 const ZNAKY: &[(char, f32, &str)] = &[
     (' ', 0.3, ""),
+    // nedeliteľná medzera (U+00A0) – rovnako široká ako medzera; riadok sa na nej nezalomí
+    ('\u{a0}', 0.3, ""),
     // veľké písmená
     ('A', 0.72, "M 0 0 L 0.36 1 L 0.72 0 M 0.13 0.34 L 0.59 0.34"),
     (
@@ -115,6 +117,8 @@ const ZNAKY: &[(char, f32, &str)] = &[
     ('-', 0.36, "M 0 0.4 L 0.36 0.4"),
     ('–', 0.56, "M 0 0.4 L 0.56 0.4"),
     ('+', 0.56, "M 0 0.4 L 0.56 0.4 M 0.28 0.12 L 0.28 0.68"),
+    // znamienko mínus (U+2212) – široké ako „+“ a na tej istej osi (spojovník je kratší)
+    ('\u{2212}', 0.56, "M 0 0.4 L 0.56 0.4"),
     ('=', 0.56, "M 0 0.28 L 0.56 0.28 M 0 0.52 L 0.56 0.52"),
     ('/', 0.44, "M 0 -0.1 L 0.44 1.05"),
     ('(', 0.22, "O 0.5 0.4 0.5 0.7 125 235"),
@@ -564,7 +568,7 @@ impl Platno {
         let mut pero = x;
         let y = zakladna.round() as i32;
         for c in text.chars() {
-            if c != ' ' {
+            if c != ' ' && c != '\u{a0}' {
                 let m = pismo.maska(c, velkost, hrubka, sklon);
                 let (dx, dy) = (pero.round() as i32 - m.ox, y - m.oy);
                 for my in 0..m.vyska {
@@ -628,6 +632,22 @@ mod skusky {
     fn a_koniec(pismo: &Pismo, t: &str) -> f32 {
         let mut p = Platno::nove(80, 80, 0);
         p.text(pismo, t, 20.0, 60.0, 40.0, 4.0, 0xFFFFFF)
+    }
+
+    #[test]
+    fn nedelitelna_medzera_a_minus() {
+        let pismo = Pismo::stonka();
+        assert!(pismo.ma('\u{a0}') && pismo.ma('\u{2212}'));
+        let sirka = |t: &str| {
+            let mut p = Platno::nove(400, 80, 0);
+            p.text(&pismo, t, 10.0, 60.0, 30.0, 3.0, 0xFFFFFF)
+        };
+        assert_eq!(sirka("1\u{a0}000"), sirka("1 000"), "nedeliteľná medzera ako medzera");
+        assert_eq!(sirka("\u{2212}5"), sirka("+5"), "mínus široký ako plus");
+        assert!(sirka("\u{2212}5") > sirka("-5"), "mínus širší ako spojovník");
+        let mut p = Platno::nove(80, 80, 0);
+        p.text(&pismo, "\u{a0}", 10.0, 60.0, 30.0, 3.0, 0xFFFFFF);
+        assert_eq!(plocha(&p, 0), 0, "nedeliteľná medzera je prázdna");
     }
 
     #[test]

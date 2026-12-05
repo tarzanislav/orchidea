@@ -38,7 +38,7 @@ fn temy() -> Vec<&'static Tema> {
 }
 
 fn jazyky() -> Vec<Jazyk> {
-    if PLNE { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cestina] }
+    if PLNE { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cs] }
 }
 
 fn vzhlad(t: &Tema, pozadie: PozadieDomova, jazyk: Jazyk) -> Vzhlad<'_> {
@@ -189,7 +189,7 @@ fn okno_pocasia_a_setric_pri_kazdej_velkosti_pisma() {
         let js = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
             jazyky()
         } else {
-            vec![Jazyk::Cestina]
+            vec![Jazyk::Cs]
         };
         for j in js {
             let bez = Domov::so_stupnicou(ukazka::udaje(j, false, 1.0), st);
@@ -305,7 +305,7 @@ fn pri_zamerani_kazdeho_prvku_je_prave_jeden_ramik() {
     let velkosti =
         if PLNE { vec![VelkostPisma::Bezne, VelkostPisma::Najvacsie] } else { vec![VelkostPisma::Bezne] };
     for vp in velkosti {
-        let mut d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Cestina, true, 1.0), stupnica(vp));
+        let mut d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Cs, true, 1.0), stupnica(vp));
         let prvky: Vec<PrvokDomova> = d.prvky().iter().map(|(p, _)| *p).collect();
         let prvky = if PLNE { prvky } else { prvky.into_iter().take(3).collect() };
         for p in prvky {
@@ -317,7 +317,7 @@ fn pri_zamerani_kazdeho_prvku_je_prave_jeden_ramik() {
                 o.y >= TV_OKRAJ_Y && o.y + o.h <= 1080.0 - TV_OKRAJ_Y,
                 "{p:?} {o:?} mimo bezpečnej plochy"
             );
-            let k = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Cestina), 1.0);
+            let k = kreslenie::domov(&d, &vzhlad(t, PozadieDomova::Farebne, Jazyk::Cs), 1.0);
             let ramiky: Vec<_> = oblasti(&k.p, t.zameranie)
                 .into_iter()
                 .filter(|o| o.2 - o.0 >= 40 && o.3 - o.1 >= 40)

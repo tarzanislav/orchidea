@@ -15,9 +15,9 @@ fn meniny(j: Jazyk) -> Vec<Meniny> {
     let m =
         |k: &str, v: &[&str]| Meniny { krajina: k.into(), mena: v.iter().map(|s| s.to_string()).collect() };
     match j {
-        Jazyk::Cestina => vec![m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])],
-        Jazyk::Slovencina => vec![m("SK", &["Ondrej", "Andrej"]), m("CZ", &["Ondřej"])],
-        Jazyk::Anglictina => vec![m("", &["Andrew (Ondřej)"])],
+        Jazyk::Cs => vec![m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])],
+        Jazyk::Sk => vec![m("SK", &["Ondrej", "Andrej"]), m("CZ", &["Ondřej"])],
+        Jazyk::En => vec![m("", &["Andrew (Ondřej)"])],
     }
 }
 

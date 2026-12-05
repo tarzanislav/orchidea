@@ -30,15 +30,13 @@ fn main() {
     std::fs::create_dir_all(&var).expect("priečinok");
     let vzhlad = |pozadie, jazyk| Vzhlad { tema: &NOC, pozadie, jazyk };
     // obrázky návrhu po slovensky (ako doteraz) a Mozaika aj v češtine (predvolená) a angličtine
-    for (j, meno) in [
-        (Jazyk::Slovencina, "domov_2.png"),
-        (Jazyk::Cestina, "domov_2_cs.png"),
-        (Jazyk::Anglictina, "domov_2_en.png"),
-    ] {
+    for (j, meno) in
+        [(Jazyk::Sk, "domov_2.png"), (Jazyk::Cs, "domov_2_cs.png"), (Jazyk::En, "domov_2_en.png")]
+    {
         let d = Domov::novy(ukazka::udaje(j, true, 1.0));
         uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
     }
-    let sk = Jazyk::Slovencina;
+    let sk = Jazyk::Sk;
     let d = Domov::novy(ukazka::udaje(sk, true, 1.0));
     uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Atmosfera, sk), 1.0).p, &var, "domov_2_atmosfera.png");
     // zameranie na aplikácii LÝRA (o rad vyššie) – ukážka pohybu ovládačom
@@ -57,8 +55,7 @@ fn main() {
     uloz(&kreslenie::setric(&d, &vzhlad(PozadieDomova::Farebne, sk), 1.0).p, &var, "domov_setric.png");
     // najväčšie písmo (50″ z 5 m) – usporiadanie po radoch; po zameraní Systému sa obrazovka posunie nadol
     let najvacsie = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
-    for (j, meno) in [(sk, "domov_2_najvacsie_pismo.png"), (Jazyk::Cestina, "domov_2_najvacsie_pismo_cs.png")]
-    {
+    for (j, meno) in [(sk, "domov_2_najvacsie_pismo.png"), (Jazyk::Cs, "domov_2_najvacsie_pismo_cs.png")] {
         let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), najvacsie);
         uloz(&kreslenie::domov(&d, &vzhlad(PozadieDomova::Farebne, j), 1.0).p, &var, meno);
     }

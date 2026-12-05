@@ -192,6 +192,7 @@ version = "0.1.0"
 dependencies = [
  "lyra-s3",
  "orchidea-formaty",
+ "orchidea-lokalizacia",
  "orchidea-media",
  "orchidea-pismo",
  "orchidea-vzhlad",

@@ -3,39 +3,16 @@
 //! = obrazovka (`domov.aplikacie`, `pocasie.prve_spustenie.kraj`); `text(Jazyk, kľúč)`, s parametrami
 //! `text_s(Jazyk, kľúč, &[("meno", hodnota)])`.
 //!
-//! **Dočasne tu**, kým nebude balík `lokalizacia` (A16) – presun bude len zmena cesty. V kreslení sa texty nepíšu
-//! napevno, len kľúče; skúška overí, že každý kľúč použitý v kóde balíka je v katalógu vo všetkých troch jazykoch.
+//! `Jazyk`, dátum a čas sú z balíka `orchidea-lokalizacia` (A16); katalóg textov obrazoviek je zatiaľ tu (presun do
+//! balíka urobí C neskôr – bude to len zmena cesty). V kreslení sa texty nepíšu napevno, len kľúče; skúška overí, že
+//! každý kľúč použitý v kóde balíka je v katalógu vo všetkých troch jazykoch.
 
 use crate::udalosti::{Datum, Meniny};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::prvky_tv::StavPocasia;
 
-/// Jazyk prostredia (predvolená čeština – vlastník 28. 11. 2026, 15:56).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Jazyk {
-    #[default]
-    Cs,
-    Sk,
-    En,
-}
-
-#[allow(non_upper_case_globals)]
-impl Jazyk {
-    pub const VSETKY: [Jazyk; 3] = [Jazyk::Cs, Jazyk::Sk, Jazyk::En];
-    /// Prechodné mená z prvej verzie (používa KLÍČ) – po presune do balíka `lokalizacia` sa odstránia.
-    pub const Cestina: Jazyk = Jazyk::Cs;
-    pub const Slovencina: Jazyk = Jazyk::Sk;
-    pub const Anglictina: Jazyk = Jazyk::En;
-
-    /// Kód jazyka podľa ISO 639-1.
-    pub fn kod(self) -> &'static str {
-        match self {
-            Jazyk::Cs => "cs",
-            Jazyk::Sk => "sk",
-            Jazyk::En => "en",
-        }
-    }
-}
+/// Jazyk prostredia z balíka `orchidea-lokalizacia` (R9; predvolená čeština – vlastník 28. 11. 2026, 15:56).
+pub use orchidea_lokalizacia::Jazyk;
 
 /// Katalóg: kľúč, čeština, slovenčina, angličtina.
 const KATALOG: &[(&str, &str, &str, &str)] = &[
@@ -56,39 +33,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("domov.vypnut_nie", "Zrušit", "Zrušiť", "Cancel"),
     ("domov.meniny", "Svátek: {mena}", "Meniny: {mena}", "Name day: {mena}"),
     // dátum na Domove (bez roka)
-    (
-        "datum.domov",
-        "{den_tyzdna} {den}. {mesiac}",
-        "{den_tyzdna} {den}. {mesiac}",
-        "{den_tyzdna} {den} {mesiac}",
-    ),
-    ("datum.den.1", "pondělí", "pondelok", "Monday"),
-    ("datum.den.2", "úterý", "utorok", "Tuesday"),
-    ("datum.den.3", "středa", "streda", "Wednesday"),
-    ("datum.den.4", "čtvrtek", "štvrtok", "Thursday"),
-    ("datum.den.5", "pátek", "piatok", "Friday"),
-    ("datum.den.6", "sobota", "sobota", "Saturday"),
-    ("datum.den.7", "neděle", "nedeľa", "Sunday"),
-    ("datum.den_kratko.1", "po", "po", "Mon"),
-    ("datum.den_kratko.2", "út", "ut", "Tue"),
-    ("datum.den_kratko.3", "st", "st", "Wed"),
-    ("datum.den_kratko.4", "čt", "št", "Thu"),
-    ("datum.den_kratko.5", "pá", "pi", "Fri"),
-    ("datum.den_kratko.6", "so", "so", "Sat"),
-    ("datum.den_kratko.7", "ne", "ne", "Sun"),
     // mesiac v druhom páde (po čísle dňa)
-    ("datum.mesiac.1", "ledna", "januára", "January"),
-    ("datum.mesiac.2", "února", "februára", "February"),
-    ("datum.mesiac.3", "března", "marca", "March"),
-    ("datum.mesiac.4", "dubna", "apríla", "April"),
-    ("datum.mesiac.5", "května", "mája", "May"),
-    ("datum.mesiac.6", "června", "júna", "June"),
-    ("datum.mesiac.7", "července", "júla", "July"),
-    ("datum.mesiac.8", "srpna", "augusta", "August"),
-    ("datum.mesiac.9", "září", "septembra", "September"),
-    ("datum.mesiac.10", "října", "októbra", "October"),
-    ("datum.mesiac.11", "listopadu", "novembra", "November"),
-    ("datum.mesiac.12", "prosince", "decembra", "December"),
     // aplikácie a položky Domova
     ("aplikacia.lyra", "LÝRA", "LÝRA", "LÝRA"),
     ("aplikacia.ziva_tv", "Živá TV", "Živá TV", "Live TV"),
@@ -476,47 +421,15 @@ pub fn stav_pocasia(j: Jazyk, s: StavPocasia) -> &'static str {
     )
 }
 
-const DNI: [&str; 7] =
-    ["datum.den.1", "datum.den.2", "datum.den.3", "datum.den.4", "datum.den.5", "datum.den.6", "datum.den.7"];
-const DNI_KRATKO: [&str; 7] = [
-    "datum.den_kratko.1",
-    "datum.den_kratko.2",
-    "datum.den_kratko.3",
-    "datum.den_kratko.4",
-    "datum.den_kratko.5",
-    "datum.den_kratko.6",
-    "datum.den_kratko.7",
-];
-const MESIACE: [&str; 12] = [
-    "datum.mesiac.1",
-    "datum.mesiac.2",
-    "datum.mesiac.3",
-    "datum.mesiac.4",
-    "datum.mesiac.5",
-    "datum.mesiac.6",
-    "datum.mesiac.7",
-    "datum.mesiac.8",
-    "datum.mesiac.9",
-    "datum.mesiac.10",
-    "datum.mesiac.11",
-    "datum.mesiac.12",
-];
-
-fn den_index(d: u8) -> usize {
-    (d.clamp(1, 7) - 1) as usize
-}
-
-/// Skratka dňa v týždni (1 = pondelok … 7 = nedeľa).
+/// Skratka dňa v týždni (1 = pondelok … 7 = nedeľa): „po“, „Mon“ (z balíka `orchidea-lokalizacia`).
 pub fn den_kratko(j: Jazyk, den_v_tyzdni: u8) -> &'static str {
-    text(j, DNI_KRATKO[den_index(den_v_tyzdni)])
+    orchidea_lokalizacia::datum::nazov_dna_kratko(den_v_tyzdni, j)
 }
 
-/// Dátum na Domove bez roka: „pondělí 30. listopadu“, „pondelok 30. novembra“, „Monday 30 November“.
+/// Dátum na Domove bez roka: „pondělí 30. listopadu“, „pondelok 30. novembra“, „Monday 30 November“ (z balíka
+/// `orchidea-lokalizacia`; deň v týždni sa počíta z dátumu).
 pub fn datum(j: Jazyk, d: Datum) -> String {
-    let den = d.den.to_string();
-    let mesiac = text(j, MESIACE[(d.mesiac.clamp(1, 12) - 1) as usize]);
-    let den_tyzdna = text(j, DNI[den_index(d.den_v_tyzdni)]);
-    text_s(j, "datum.domov", &[("den_tyzdna", den_tyzdna), ("den", &den), ("mesiac", mesiac)])
+    orchidea_lokalizacia::datum_bez_roka(i32::from(d.rok), d.mesiac, d.den, j)
 }
 
 /// Riadok menín: prvá skupina bez krajiny, ďalšie s krajinou („Svátek: Ondřej · SK Ondrej, Andrej“). Poradie
@@ -531,14 +444,19 @@ pub fn meniny(j: Jazyk, m: &[Meniny]) -> Option<String> {
     Some(text_s(j, "domov.meniny", &[("mena", &mena)]))
 }
 
-/// Teplota „2 °C“ (spojovník namiesto znamienka mínus, kým ho písmo STONKA nemá – úloha C3).
-pub fn teplota(c: i16) -> String {
-    format!("{c} °C")
+/// Celé číslo so znamienkom mínus (U+2212, písmo STONKA ho má od 5. 12. 2026) namiesto spojovníka.
+fn so_znamienkom(c: i16) -> String {
+    if c < 0 { format!("\u{2212}{}", c.unsigned_abs()) } else { c.to_string() }
 }
 
-/// Predpoveď „4°/1°“.
+/// Teplota „2 °C“, „−3 °C“ (medzi číslom a °C nedeliteľná medzera, riadok sa tam nezalomí).
+pub fn teplota(c: i16) -> String {
+    format!("{}\u{a0}°C", so_znamienkom(c))
+}
+
+/// Predpoveď „4°/−1°“.
 pub fn teploty(max: i16, min: i16) -> String {
-    format!("{max}°/{min}°")
+    format!("{}°/{}°", so_znamienkom(max), so_znamienkom(min))
 }
 
 #[cfg(test)]
@@ -590,7 +508,7 @@ mod skusky {
             for cast in z.split('"').skip(1).step_by(2) {
                 let kluc_tvar = cast.contains('.')
                     && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-                    && ["domov.", "pocasie.", "aplikacia.", "datum.", "s3.", "zadanie.", "iptv."]
+                    && ["domov.", "pocasie.", "aplikacia.", "s3.", "zadanie.", "iptv."]
                         .iter()
                         .any(|p| cast.starts_with(p));
                 if kluc_tvar {
@@ -625,7 +543,7 @@ mod skusky {
         assert_eq!(meniny(Jazyk::En, &[m("", &["Andrew (Ondřej)"])]).unwrap(), "Name day: Andrew (Ondřej)");
         assert_eq!(meniny(Jazyk::Sk, &[]), None);
         assert_eq!(den_kratko(Jazyk::Cs, 2), "út");
-        assert_eq!(teploty(4, -1), "4°/-1°");
-        assert_eq!(Jazyk::Cestina, Jazyk::Cs);
+        assert_eq!(teploty(4, -1), "4°/\u{2212}1°");
+        assert_eq!(teplota(-3), "\u{2212}3\u{a0}°C");
     }
 }
