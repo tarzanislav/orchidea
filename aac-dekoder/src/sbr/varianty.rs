@@ -8,13 +8,17 @@
 //! posun 128, K 7–12); `Q_MLim²` v menovateli zosilnenia K 22–24, `Q_M²` (N5203) K 9–15. Na 6ad93f0 `S_M` len
 //! v strednom kanáli (`S_IndexMapped`) K 24 pri tokoch `al_sbr_s_*` (N5203 `S_Mapped`: 9); `δ` zosilnenia aj pri
 //! `lAPrev` K 18–21 pri tokoch `al_sbr_ps_*`, `al_sbr_sr_*` (N5203: 7–13); doslovná fáza sínusovky horšia (7, 1).
+//! Na 2cdbf70 proti vzorom ISO dekodéra HQ: bez vyhladenia ziskov aj v obálke `lAPrev` K 22–23 pri tokoch
+//! `al_sbr_sr_64/88/96` (vyhladenie pri `lAPrev` ako v N5203: K 6); záplaty so skokom pri `fMaster(k) − sb < 3`
+//! nič nezmenili.
 //!
 //! Bity (predvolené = potvrdené; bit = alternatíva): **0** – syntéza od podvzorku 0 (N5203, oneskorenie 1090);
 //! **1** – v menovateli zosilnenia `Q_M²` (N5203); **2** – `S_M` v celom pásme so sínusovkou (`S_Mapped`, N5203);
 //! **3** – `δ` zosilnenia bez `lAPrev` (N5203); **4** – index fázy sínusovky doslovne podľa N5203;
 //! **5** – pri resete len index šumu a história vyhladenia (zvyšok `Y` za rámcom, fáza sínusovky, `S′_Index`
-//! a `lAPrev` ostanú); **6** – pri resete ostane `bwArray′` a `invf_mode′`; **7** – bez vyhladenia aj pri
-//! `lAPrev`; **8** – záplaty: skok na koniec `fMaster`, keď `fMaster(k) − sb < 3` (nielen pri rovnosti).
+//! a `lAPrev` ostanú); **6** – pri resete ostane `bwArray′` a `invf_mode′`; **7** – vyhladenie aj v obálke
+//! `lAPrev` (N5203); **8** – záplaty: skok na koniec `fMaster` už pri `fMaster(k) − sb < 3`; **9** – pri resete
+//! ostanú predošlé obálky a šumové prahy (delta v čase po resete, napr. šum pri rovnakom `NQ`).
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -67,12 +71,17 @@ pub fn reset_zachova_chirp() -> bool {
     variant() & 64 != 0
 }
 
-/// Bez vyhladenia ziskov aj v obálke `lAPrev` – len variant.
+/// Bez vyhladenia ziskov aj v obálke `lAPrev` (potvrdené; N5203 len pri `lA`).
 pub fn bez_vyhladenia_po_prechode() -> bool {
-    variant() & 128 != 0
+    variant() & 128 == 0
 }
 
-/// Záplaty: skok na koniec `fMaster`, keď je hranica bližšie ako 3 kanály – len variant.
+/// Záplaty: skok na koniec `fMaster`, keď je hranica bližšie ako 3 kanály – len variant (N5203: pri rovnosti).
 pub fn zaplaty_blizko_ciela() -> bool {
     variant() & 256 != 0
+}
+
+/// Pri resete hlavičky ponechať predošlé obálky a šumové prahy – len variant.
+pub fn reset_zachova_obalky() -> bool {
+    variant() & 512 != 0
 }

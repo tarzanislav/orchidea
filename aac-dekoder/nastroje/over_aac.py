@@ -834,7 +834,7 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
-VARIANTY_HE = (0, 96, 128, 256)
+VARIANTY_HE = (0, 96, 512, 608)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
@@ -872,8 +872,8 @@ def iso_he(adresar):
         print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
         return
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
-          "`δ` zosilnenia aj pri `lAPrev`); 96 = pri resete len index šumu a vyhladenie, `bwArray′` ostáva; "
-          "128 = bez vyhladenia aj pri `lAPrev`; 256 = záplaty so skokom pri `fMaster(k) − sb < 3`. "
+          "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`); 96 = pri resete len index "
+          "šumu a vyhladenie, `bwArray′` ostáva; 512 = pri resete ostanú predošlé obálky a šum; 608 = oboje. "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
@@ -927,6 +927,9 @@ def iso_he(adresar):
                 varianty.append((variant, None, f"kód {rc}: {err[-60:]}", aac, zvuk))
                 continue
             nas = nacitaj(z + f".nas{variant}.f32", zvuk.get("kanalov", kanalov))
+            if vzor is not ff and len(vzor) == 1 and len(nas) == 2 and nas[0] == nas[1]:
+                # mono HE-AAC: implicitné PS bez údajov dá 2 rovnaké kanály, vzor ISO je mono
+                nas = nas[:1]
             v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and vzor is not ff else None, okno=16384,
                          najviac=8192)
             varianty.append((variant, v, nas, aac, zvuk))

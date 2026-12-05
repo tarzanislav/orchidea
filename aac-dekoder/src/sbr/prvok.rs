@@ -225,8 +225,10 @@ impl PrvokSbr {
         for k in &mut self.kanaly {
             k.reset_hlavicky();
         }
-        for s in &mut self.stav {
-            s.vynuluj();
+        if !super::varianty::reset_zachova_obalky() {
+            for s in &mut self.stav {
+                s.vynuluj();
+            }
         }
     }
 

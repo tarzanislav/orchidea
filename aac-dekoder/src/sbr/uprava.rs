@@ -9,7 +9,8 @@
 //! rámci nebola), vetva zisku pre celé pásmo so sínusovkou (`S_Mapped`), `S_M` len v strednom kanáli
 //! (`S_IndexMapped` – potvrdené rozhodcom; N5203 `S_Mapped`), `δ(l) = 0` pri `lA` aj `lAPrev` (v zisku, šume aj
 //! zosilnení – potvrdené; N5203 v zosilnení len `lA`),
-//! index šumu `(indexNoise + j·M + m + 1) mod 512`, fázy sínusoviek, vyhladenie po podvzorkoch okrem `lA`.
+//! index šumu `(indexNoise + j·M + m + 1) mod 512`, fázy sínusoviek, vyhladenie po podvzorkoch okrem `lA` a `lAPrev`
+//! (potvrdené rozhodcom; N5203 len `lA`).
 //! **[H]/[!] – rozhodne FFmpeg:** v menovateli zosilnenia je tu obmedzená úroveň šumu `Q_MLim²` (N5203 píše `Q_M²`);
 //! súčty obmedzovača s posunom `kx` (Cor 1); index sínusovky plynulo po spracovaných podvzorkoch.
 
