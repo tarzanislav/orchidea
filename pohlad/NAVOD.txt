@@ -51,7 +51,7 @@ Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
 
 Nastavenia: N alebo koleso na lište
   Téma vzhľadu: tmavá (Noc, predvolená), svetlá teplá (Ľan), svetlá chladná (Hmla), polotmavá (Súmrak),
-  vysoký kontrast (Tŕň), čierna pre OLED (Polnoc) – zmena platí hneď.
+  vysoký kontrast (Tŕň), čierna pre OLED (Polnoc) – zmena platí hneď (v Linuxe aj pre rám okna).
   Prezentácia – čas jedného obrázka: 3, 5, 8 alebo 15 s.
   Kvalita JPEG pri uložení upraveného obrázka: menší súbor (85), vyvážená (92, predvolená), najvyššia (98);
   otočenie, zrkadlenie a orezanie JPEG ostávajú bezstratové.

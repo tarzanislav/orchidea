@@ -41,12 +41,8 @@ const LISTA: usize = 32;
 const TLACIDLO: usize = 46;
 /// Okraj na zmenu veľkosti ťahaním.
 const OKRAJ: f64 = 6.0;
-const LISTA_POZADIE: u32 = 0x1E1F22;
-const LISTA_NEAKTIVNA: u32 = 0x26272A;
-const LISTA_POD_MYSOU: u32 = 0x3A3B3F;
+/// Zavrieť pod myšou – červená ako v prostrediach Windows a GNOME (biely krížik, kontrast 5,6 : 1).
 const ZAVRIET_POD_MYSOU: u32 = 0xC42B1C;
-const LISTA_TEXT: u32 = 0xD8D8D8;
-const LISTA_TEXT_NEAKTIVNY: u32 = 0x8A8A8A;
 
 const BTN_LAVE: u32 = 0x110;
 const BTN_PRAVE: u32 = 0x111;
@@ -404,21 +400,29 @@ impl Okno {
 
     fn kresli_listu(&mut self, w: usize) {
         if self.lista.sirka != w || self.lista.vyska != LISTA {
-            self.lista = Platno::nove(w, LISTA, LISTA_POZADIE);
+            self.lista = Platno::nove(w, LISTA, 0);
         }
+        // rám vo farbách témy Pohľadu: aktívne okno má lištu jednoliatu s lištou nástrojov (plocha témy),
+        // neaktívne okolie témy a tlmený text
+        let tema = self.jadro.tema();
+        let (pozadie, text) =
+            if self.aktivne { (tema.plocha, tema.text) } else { (tema.okolie, tema.text_druhy) };
         let p = &mut self.lista;
-        p.body.fill(if self.aktivne { LISTA_POZADIE } else { LISTA_NEAKTIVNA });
+        p.body.fill(pozadie);
         let tlacidla = [TlacidloListy::Minimalizovat, TlacidloListy::Maximalizovat, TlacidloListy::Zavriet];
         let x0 = w as i32 - (TLACIDLO * 3) as i32;
         for (i, t) in tlacidla.iter().enumerate() {
             let x = x0 + (i * TLACIDLO) as i32;
             if self.pod_mysou == Some(*t) {
-                let f = if *t == TlacidloListy::Zavriet { ZAVRIET_POD_MYSOU } else { LISTA_POD_MYSOU };
+                let f = if *t == TlacidloListy::Zavriet { ZAVRIET_POD_MYSOU } else { tema.prvok_pod_mysou };
                 p.vypln(x, 0, TLACIDLO as i32, LISTA as i32, f);
             }
             let (cx, cy) = (x + TLACIDLO as i32 / 2, LISTA as i32 / 2);
-            let f =
-                if self.aktivne || self.pod_mysou == Some(*t) { LISTA_TEXT } else { LISTA_TEXT_NEAKTIVNY };
+            let f = match (*t, self.pod_mysou == Some(*t)) {
+                (TlacidloListy::Zavriet, true) => 0xFFFFFF,
+                (_, true) => tema.text,
+                _ => text,
+            };
             match t {
                 TlacidloListy::Minimalizovat => p.vypln(cx - 5, cy, 10, 1, f),
                 TlacidloListy::Maximalizovat => {
@@ -435,7 +439,7 @@ impl Okno {
                             cy - 3,
                             8,
                             8,
-                            if self.pod_mysou == Some(*t) { LISTA_POD_MYSOU } else { p.body[0] },
+                            if self.pod_mysou == Some(*t) { tema.prvok_pod_mysou } else { pozadie },
                         );
                         ram(p, cx - 5, cy - 3, 8);
                     } else {
@@ -451,11 +455,10 @@ impl Okno {
             }
         }
         let max = (x0 - 24).max(0) as f32;
-        let text = self.pismo.skrat(&self.titulok, max, 13.0, 1.0);
-        let f = if self.aktivne { LISTA_TEXT } else { LISTA_TEXT_NEAKTIVNY };
+        let nazov = self.pismo.skrat(&self.titulok, max, 13.0, 1.0);
         let zakladna = LISTA as f32 / 2.0 + 13.0 * 0.36;
-        p.text(&self.pismo, &text, 12.0, zakladna, 13.0, 1.0, f);
-        p.vypln(0, LISTA as i32 - 1, w as i32, 1, 0x101113);
+        p.text(&self.pismo, &nazov, 12.0, zakladna, 13.0, 1.0, text);
+        p.vypln(0, LISTA as i32 - 1, w as i32, 1, tema.okraj);
     }
 
     fn kresli(&mut self) {
