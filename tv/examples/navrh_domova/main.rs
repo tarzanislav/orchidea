@@ -266,6 +266,13 @@ fn main() {
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_skupiny{pripona}.png"));
         }
     }
+    // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let o = ChybaIptv::nova(st, DruhChybyIptv::Siet, "Domáca IPTV");
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_chyba{pripona}.png"));
+    }
     // IPTV (I3) – pridanie zdroja: výber druhu, heslo (posledný znak viditeľný) a meno, ktoré server odmietol
     use orchidea_tv::iptv::{ChybaZdroja, PridanieZdroja, UdalostZdroja};
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {

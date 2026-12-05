@@ -235,6 +235,46 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.zdroj.overujem", "Ověřuji zdroj…", "Overujem zdroj…", "Checking the source…"),
     ("iptv.zdroj.spat_krok", "Zpět – předchozí krok", "Späť – predchádzajúci krok", "Back – previous step"),
     ("iptv.zdroj.spat_upravit", "Zpět – upravit údaje", "Späť – upraviť údaje", "Back – edit details"),
+    (
+        "iptv.chyba_okno.siet",
+        "Stanice zdroje {zdroj} se nepodařilo načíst – server neodpovídá.",
+        "Stanice zdroja {zdroj} sa nepodarilo načítať – server neodpovedá.",
+        "The channels of {zdroj} could not be loaded – the server does not respond.",
+    ),
+    (
+        "iptv.chyba_okno.siet_rada",
+        "Zkontrolujte připojení k síti a zkuste to znovu.",
+        "Skontrolujte pripojenie k sieti a skúste to znova.",
+        "Check the network connection and try again.",
+    ),
+    (
+        "iptv.chyba_okno.prihlasenie",
+        "Server zdroje {zdroj} odmítl jméno nebo heslo.",
+        "Server zdroja {zdroj} odmietol meno alebo heslo.",
+        "The server of {zdroj} rejected the user name or password.",
+    ),
+    (
+        "iptv.chyba_okno.prihlasenie_rada",
+        "Přidejte zdroj znovu se správnými údaji.",
+        "Pridajte zdroj znova so správnymi údajmi.",
+        "Add the source again with the correct details.",
+    ),
+    (
+        "iptv.chyba_okno.zoznam",
+        "Seznam stanic zdroje {zdroj} je prázdný nebo se nedá přečíst.",
+        "Zoznam staníc zdroja {zdroj} je prázdny alebo sa nedá prečítať.",
+        "The channel list of {zdroj} is empty or cannot be read.",
+    ),
+    (
+        "iptv.chyba_okno.zoznam_rada",
+        "Zkuste to později nebo přidejte jiný zdroj.",
+        "Skúste to neskôr alebo pridajte iný zdroj.",
+        "Try again later or add another source.",
+    ),
+    ("iptv.chyba_okno.zdroj", "IPTV", "IPTV", "IPTV"),
+    ("iptv.chyba_okno.znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
+    ("iptv.chyba_okno.pridat", "Přidat zdroj", "Pridať zdroj", "Add source"),
+    ("iptv.chyba_okno.spat", "Zpět", "Späť", "Back"),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -502,6 +542,7 @@ mod skusky {
             include_str!("zadanie.rs"),
             include_str!("iptv/zdroj.rs"),
             include_str!("iptv/stanice.rs"),
+            include_str!("iptv/chyba.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
