@@ -1,0 +1,312 @@
+//! Prehľad katalógov doplnkov – riadky, ďalšia strana, žánre, hľadanie a výsledky, plagáty a pamäť; obraz pri
+//! každej veľkosti písma a v troch jazykoch (bezpečná plocha, popis, prekrytie, kontrast, jeden rámik).
+
+use orchidea_tv::Kluc;
+use orchidea_tv::doplnky::{
+    KartaDoplnku, PrehladDoplnkov, PrikazPrehladu, RiadokKatalogu, TvarKarty, UdalostPrehladu,
+    ZameraniePrehladu, ZiadostRiadku,
+};
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::Plagat;
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+}
+
+fn katalogy() -> Vec<RiadokKatalogu> {
+    let r = |n: &str, t: TvarKarty, z: &[&str], s: bool| RiadokKatalogu {
+        nazov: n.into(),
+        tvar: t,
+        zanre: z.iter().map(|x| (*x).into()).collect(),
+        strankovany: s,
+    };
+    vec![
+        r(
+            "Populárne filmy · Verejné filmy",
+            TvarKarty::Plagat,
+            &["Akčné", "Komédia", "Dráma s veľmi dlhým menom žánru, ktoré sa skráti"],
+            true,
+        ),
+        r("Kanály · Domáci server", TvarKarty::Stvorec, &[], false),
+        r("Novinky · Verejné filmy", TvarKarty::Siroky, &[], false),
+        r(
+            "Katalóg s veľmi dlhým názvom, ktorý sa do riadku nezmestí · Doplnok s dlhým menom",
+            TvarKarty::Plagat,
+            &[],
+            false,
+        ),
+    ]
+}
+
+fn karty(z: &ZiadostRiadku) -> (Vec<KartaDoplnku>, bool) {
+    let n = if z.riadok == 0 { 20 } else { 9 };
+    let v = (z.od..z.od + n)
+        .map(|i| KartaDoplnku {
+            id: format!("{}-{}-{i}", z.riadok, z.zaner.as_deref().unwrap_or("")),
+            nazov: if i == 1 {
+                "Titul s veľmi dlhým názvom pod kartou".into()
+            } else {
+                format!("Titul {i}")
+            },
+            rok: (i % 2 == 0).then(|| format!("{}", 2000 + i)),
+            plagat: i % 3 != 2,
+        })
+        .collect();
+    (v, z.riadok != 0 || z.od >= 20)
+}
+
+fn odpovedz(o: &mut PrehladDoplnkov) {
+    loop {
+        let z = o.potrebne_riadky();
+        if z.is_empty() {
+            break;
+        }
+        for z in z {
+            let (polozky, koniec) = karty(&z);
+            o.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec });
+        }
+    }
+    for (vysledky, riadok, id) in o.potrebne_plagaty() {
+        let (w, h) = (40usize, 60usize);
+        o.udalost(UdalostPrehladu::Plagat {
+            vysledky,
+            riadok,
+            id,
+            plagat: Plagat {
+                body: (0..w * h).map(|p| if p % 9 < 4 { 0x2FA36B } else { 0x1E1F22 }).collect(),
+                w,
+                h,
+            },
+        });
+    }
+}
+
+fn k(o: &mut PrehladDoplnkov, kl: Kluc) {
+    o.udalost(UdalostPrehladu::Kluc(kl));
+}
+
+#[test]
+fn riadky_strana_zaner_hladanie() {
+    let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
+    let z = o.potrebne_riadky();
+    assert!(z.len() >= 2 && z.len() < 4, "len viditeľné riadky: {z:?}");
+    assert!(o.potrebne_riadky().is_empty(), "každý raz");
+    for z in z {
+        let (polozky, koniec) = karty(&z);
+        o.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec });
+    }
+    odpovedz(&mut o);
+    assert_eq!(o.zameranie(), ZameraniePrehladu::Karta(0, Some("0--0".into())));
+    // ďalšia strana pri konci riadku
+    for _ in 0..17 {
+        k(&mut o, Kluc::Vpravo);
+    }
+    let z = o.potrebne_riadky();
+    assert_eq!(z, vec![ZiadostRiadku { riadok: 0, zaner: None, od: 20 }]);
+    let (p, koniec) = karty(&z[0]);
+    o.udalost(UdalostPrehladu::Polozky { ziadost: z[0].clone(), polozky: p, koniec });
+    for _ in 0..30 {
+        k(&mut o, Kluc::Vpravo);
+    }
+    assert_eq!(o.zameranie(), ZameraniePrehladu::Karta(0, Some("0--39".into())));
+    assert!(o.potrebne_riadky().is_empty(), "koniec katalógu");
+    // žáner cez Ponuku
+    o.udalost(UdalostPrehladu::Kluc(Kluc::Ponuka));
+    assert_eq!(o.zameranie(), ZameraniePrehladu::Zanre(0, None));
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.potrebne_riadky()[0], ZiadostRiadku { riadok: 0, zaner: Some("Akčné".into()), od: 0 });
+    // riadok bez žánrov: Ponuka nič
+    k(&mut o, Kluc::Dole);
+    o.udalost(UdalostPrehladu::Kluc(Kluc::Ponuka));
+    assert!(matches!(o.zameranie(), ZameraniePrehladu::Karta(1, _)));
+    // hore na hlavičku, Spravovať
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), ZameraniePrehladu::Hlavicka(0));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.udalost(UdalostPrehladu::Kluc(Kluc::Ok)).prikaz, Some(PrikazPrehladu::Sprava));
+    // hľadanie
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some());
+    for c in "hory".chars() {
+        k(&mut o, Kluc::Znak(c));
+    }
+    assert_eq!(
+        o.udalost(UdalostPrehladu::Kluc(Kluc::Ok)).prikaz,
+        Some(PrikazPrehladu::Hladaj("hory".into()))
+    );
+    assert!(o.vysledky());
+    let r = katalogy().remove(0);
+    let (p, _) = karty(&ZiadostRiadku { riadok: 0, zaner: None, od: 0 });
+    o.udalost(UdalostPrehladu::Vysledky(vec![(r, p)]));
+    assert_eq!(
+        o.udalost(UdalostPrehladu::Kluc(Kluc::Ok)).prikaz,
+        Some(PrikazPrehladu::Otvor { vysledky: true, riadok: 0, id: "0--0".into() })
+    );
+    // Späť: z výsledkov na katalógy, potom zavrieť
+    assert_eq!(o.udalost(UdalostPrehladu::Kluc(Kluc::Spat)).prikaz, None);
+    assert!(!o.vysledky());
+    assert_eq!(o.udalost(UdalostPrehladu::Kluc(Kluc::Spat)).prikaz, Some(PrikazPrehladu::Zavriet));
+}
+
+#[test]
+fn plagaty_raz_a_ohranicena_pamat() {
+    let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
+    odpovedz(&mut o);
+    assert!(o.pocet_plagatov() > 0);
+    assert!(o.potrebne_plagaty().is_empty());
+    for i in 0..200 {
+        o.udalost(UdalostPrehladu::Plagat {
+            vysledky: false,
+            riadok: 0,
+            id: format!("x{i}"),
+            plagat: Plagat { body: vec![0; 4], w: 2, h: 2 },
+        });
+    }
+    assert!(o.pocet_plagatov() <= 61, "{}", o.pocet_plagatov());
+}
+
+fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
+    x >= TV_OKRAJ_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+        && y >= TV_OKRAJ_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, PrehladDoplnkov)> {
+    let nacitava = PrehladDoplnkov::novy(st, katalogy());
+    let mut riadky = nacitava.clone();
+    odpovedz(&mut riadky);
+    k(&mut riadky, Kluc::Vpravo);
+    let mut dolu = riadky.clone();
+    for _ in 0..3 {
+        k(&mut dolu, Kluc::Dole);
+        odpovedz(&mut dolu);
+    }
+    let mut zanre = riadky.clone();
+    k(&mut zanre, Kluc::Ponuka);
+    k(&mut zanre, Kluc::Dole);
+    k(&mut zanre, Kluc::Dole);
+    k(&mut zanre, Kluc::Dole);
+    let mut chyba = PrehladDoplnkov::novy(st, katalogy());
+    for z in chyba.potrebne_riadky() {
+        chyba.udalost(UdalostPrehladu::Chyba(z));
+    }
+    let mut hlavicka = riadky.clone();
+    k(&mut hlavicka, Kluc::Hore);
+    k(&mut hlavicka, Kluc::Vpravo);
+    let mut hladam = hlavicka.clone();
+    k(&mut hladam, Kluc::Vlavo);
+    k(&mut hladam, Kluc::Ok);
+    k(&mut hladam, Kluc::Znak('x'));
+    k(&mut hladam, Kluc::Ok);
+    let prazdny = PrehladDoplnkov::novy(st, Vec::new());
+    vec![
+        ("načítava", nacitava),
+        ("riadky", riadky),
+        ("dolu", dolu),
+        ("žánre", zanre),
+        ("chyba", chyba),
+        ("hlavička", hlavicka),
+        ("hľadám", hladam),
+        ("prázdny", prazdny),
+    ]
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        let stavy = stavy(st);
+        for j in Jazyk::VSETKY {
+            for t in &temy {
+                for (n, o) in &stavy {
+                    let meno = format!("{} {} {} {n}", vp.text(), j.kod(), t.meno);
+                    let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    merat_kontrast(true);
+                    let mut kr = o.kresli(&v, 1.0);
+                    merat_kontrast(false);
+                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    for m in &merania {
+                        if let Some(min) = pozadovany_kontrast(t, m, true)
+                            && m.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                        }
+                    }
+                    let texty: Vec<&Meranie> =
+                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                    assert!(texty.len() >= 2, "{meno}: málo textov");
+                    for m in &texty {
+                        assert!(
+                            v_bezpecnej_ploche(m.x, m.y, m.w, m.h),
+                            "{meno}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
+                            m.co,
+                            m.x,
+                            m.y,
+                            m.w,
+                            m.h
+                        );
+                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                    }
+                    for (i, a) in texty.iter().enumerate() {
+                        for b in &texty[i + 1..] {
+                            let prekryv =
+                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                            assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                        }
+                    }
+                    if PLNE && t.meno == NOC.meno && j == Jazyk::Sk {
+                        assert_eq!(ramiky(&kr.p, t.zameranie), 1, "{meno}: rámikov zamerania");
+                    }
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}

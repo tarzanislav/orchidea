@@ -427,6 +427,23 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Žiadny zdroj sa nedá prehrať.",
         "None of the sources can be played.",
     ),
+    ("doplnky.spravovat", "Spravovat doplňky", "Spravovať doplnky", "Manage add-ons"),
+    ("doplnky.vysledky", "Výsledky: {text}", "Výsledky: {text}", "Results: {text}"),
+    (
+        "doplnky.ziadne_katalogy",
+        "Žádný zapnutý doplněk nemá katalog. Doplňky přidáte ve Spravovat doplňky.",
+        "Žiadny zapnutý doplnok nemá katalóg. Doplnky pridáte v Spravovať doplnky.",
+        "No enabled add-on has a catalogue. Add add-ons in Manage add-ons.",
+    ),
+    (
+        "doplnky.chyba_katalogu",
+        "Katalog se nepodařilo načíst.",
+        "Katalóg sa nepodarilo načítať.",
+        "The catalogue could not be loaded.",
+    ),
+    ("doplnky.vsetky_zanre", "Všechny žánry", "Všetky žánre", "All genres"),
+    ("doplnky.zaner", "Žánr", "Žáner", "Genre"),
+    ("doplnky.hladat_nadpis", "Hledat v doplňcích", "Hľadať v doplnkoch", "Search add-ons"),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -700,6 +717,7 @@ mod skusky {
             include_str!("iptv/detail.rs"),
             include_str!("doplnky/sprava.rs"),
             include_str!("doplnky/prudy.rs"),
+            include_str!("doplnky/prehlad.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

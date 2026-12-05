@@ -1,0 +1,801 @@
+//! Prehľad katalógov doplnkov (`claude/lyra-doplnky.md`, časť 4 – C): hlavička **Hľadať · Spravovať doplnky**,
+//! pod ňou riadky katalógov (`Zbierka::katalogy_prehladu`) s kartami podľa tvaru plagátu (2 : 3, štvorec, 16 : 9).
+//! **Ponuka** na karte otvorí žánre katalógu (`DefiniciaKatalogu::zanre`); pri konci riadku si obrazovka vypýta
+//! ďalšiu stranu (stránkovaný katalóg). Hľadanie robí hostiteľ – výsledky prídu ako riadky.
+//!
+//! Údaje si obrazovka pýta len pre viditeľné riadky a karty, každé raz; pamäť plagátov je ohraničená. Mená
+//! a texty od doplnku sú bez riadiacich znakov; meno protokolu ani aplikácie sa nepíše (S2).
+
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::Plagat;
+use crate::s3::detail::skrat;
+use crate::texty;
+use crate::udalosti::Kluc;
+use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
+use std::collections::{BTreeMap, BTreeSet};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+const NAJVIAC_PLAGATOV: usize = 60;
+/// Ďalšia strana sa vypýta, keď je zameraná karta najviac toľko od konca.
+const PRED_KONCOM: usize = 3;
+
+/// Tvar karty (z `TvarPlagatu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TvarKarty {
+    #[default]
+    Plagat,
+    Stvorec,
+    Siroky,
+}
+
+impl TvarKarty {
+    /// Šírka a výška karty v bodoch referenčnej stupnice.
+    fn rozmery(self) -> (f32, f32) {
+        match self {
+            TvarKarty::Plagat => (150.0, 225.0),
+            TvarKarty::Stvorec => (180.0, 180.0),
+            TvarKarty::Siroky => (300.0, 168.75),
+        }
+    }
+}
+
+/// Riadok katalógu (z `DefiniciaKatalogu` a mena doplnku).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RiadokKatalogu {
+    /// „Populárne · Verejné filmy“
+    pub nazov: String,
+    pub tvar: TvarKarty,
+    pub zanre: Vec<String>,
+    /// katalóg má ďalšie strany (`skip`)
+    pub strankovany: bool,
+}
+
+/// Karta v riadku (z `NahladMeta`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KartaDoplnku {
+    pub id: String,
+    pub nazov: String,
+    /// `releaseInfo` (rok, roky)
+    pub rok: Option<String>,
+    pub plagat: bool,
+}
+
+/// Žiadosť o položky riadku: riadok, žáner a od ktorej položky.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ZiadostRiadku {
+    pub riadok: usize,
+    pub zaner: Option<String>,
+    pub od: usize,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostPrehladu {
+    Kluc(Kluc),
+    /// položky riadku; `koniec` = ďalšia strana nie je
+    Polozky {
+        ziadost: ZiadostRiadku,
+        polozky: Vec<KartaDoplnku>,
+        koniec: bool,
+    },
+    Chyba(ZiadostRiadku),
+    /// plagát karty (`vysledky` = riadok výsledkov hľadania)
+    Plagat {
+        vysledky: bool,
+        riadok: usize,
+        id: String,
+        plagat: Plagat,
+    },
+    /// výsledky hľadania: riadky s položkami
+    Vysledky(Vec<(RiadokKatalogu, Vec<KartaDoplnku>)>),
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrikazPrehladu {
+    /// otvoriť detail (riadok katalógu alebo výsledkov)
+    Otvor {
+        vysledky: bool,
+        riadok: usize,
+        id: String,
+    },
+    Hladaj(String),
+    /// otvoriť správu doplnkov
+    Sprava,
+    Zavriet,
+}
+
+/// Odozva obrazovky.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaPrehladu {
+    pub prikaz: Option<PrikazPrehladu>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Zameranie navonok.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZameraniePrehladu {
+    /// tlačidlo hlavičky: 0 = Hľadať, 1 = Spravovať doplnky
+    Hlavicka(usize),
+    /// riadok a id karty
+    Karta(usize, Option<String>),
+    /// okno žánrov riadku, zameraný žáner (`None` = všetky)
+    Zanre(usize, Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Stav {
+    Nacitava,
+    Polozky(Vec<KartaDoplnku>, bool),
+    Chyba,
+}
+
+#[derive(Debug, Clone)]
+struct Riadok {
+    r: RiadokKatalogu,
+    zaner: Option<String>,
+    stav: Stav,
+    i: usize,
+    prvy: usize,
+}
+
+impl Riadok {
+    fn novy(r: RiadokKatalogu) -> Riadok {
+        Riadok { r, zaner: None, stav: Stav::Nacitava, i: 0, prvy: 0 }
+    }
+
+    fn polozky(&self) -> &[KartaDoplnku] {
+        match &self.stav {
+            Stav::Polozky(v, _) => v,
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zona {
+    Hlavicka(usize),
+    Riadky,
+    Zanre(usize),
+}
+
+fn ocisti(t: &str) -> String {
+    t.chars().filter(|c| !c.is_control()).collect()
+}
+
+const POLE_HLADANIA: Pole = Pole {
+    nadpis: "doplnky.hladat_nadpis",
+    navod: Some("iptv.stanice.hladat_navod"),
+    napoveda: None,
+    klavesnica: DruhKlavesnice::Text,
+    skryte: false,
+    povinne: true,
+    potvrdit: "iptv.stanice.hladat",
+    spat: "s3.spat_zrusit",
+};
+
+/// Prehľad katalógov doplnkov.
+#[derive(Debug, Clone)]
+pub struct PrehladDoplnkov {
+    stupnica: StupnicaTv,
+    katalogy: Vec<Riadok>,
+    vysledky: Option<(String, Vec<Riadok>)>,
+    zona: Zona,
+    riadok: usize,
+    prvy_riadok: usize,
+    ziadane: BTreeSet<ZiadostRiadku>,
+    plagaty: BTreeMap<(bool, usize, String), Plagat>,
+    ziadane_plagaty: BTreeSet<(bool, usize, String)>,
+    hladanie: Option<Box<ZadanieTextu>>,
+}
+
+impl PrehladDoplnkov {
+    /// Nový prehľad s riadkami katalógov (zameraná prvá karta prvého riadku, bez katalógov Hľadať).
+    pub fn novy(st: StupnicaTv, katalogy: Vec<RiadokKatalogu>) -> PrehladDoplnkov {
+        let katalogy: Vec<Riadok> = katalogy
+            .into_iter()
+            .map(|r| {
+                Riadok::novy(RiadokKatalogu {
+                    nazov: ocisti(&r.nazov),
+                    zanre: r.zanre.iter().map(|z| ocisti(z)).collect(),
+                    ..r
+                })
+            })
+            .collect();
+        let zona = if katalogy.is_empty() { Zona::Hlavicka(0) } else { Zona::Riadky };
+        PrehladDoplnkov {
+            stupnica: st,
+            katalogy,
+            vysledky: None,
+            zona,
+            riadok: 0,
+            prvy_riadok: 0,
+            ziadane: BTreeSet::new(),
+            plagaty: BTreeMap::new(),
+            ziadane_plagaty: BTreeSet::new(),
+            hladanie: None,
+        }
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    /// Ukazujú sa výsledky hľadania?
+    pub fn vysledky(&self) -> bool {
+        self.vysledky.is_some()
+    }
+
+    pub fn hladanie(&self) -> Option<&ZadanieTextu> {
+        self.hladanie.as_deref()
+    }
+
+    pub fn pocet_plagatov(&self) -> usize {
+        self.plagaty.len()
+    }
+
+    fn riadky(&self) -> &[Riadok] {
+        match &self.vysledky {
+            Some((_, v)) => v,
+            None => &self.katalogy,
+        }
+    }
+
+    fn riadky_mut(&mut self) -> &mut Vec<Riadok> {
+        match &mut self.vysledky {
+            Some((_, v)) => v,
+            None => &mut self.katalogy,
+        }
+    }
+
+    pub fn zameranie(&self) -> ZameraniePrehladu {
+        match self.zona {
+            Zona::Hlavicka(i) => ZameraniePrehladu::Hlavicka(i),
+            Zona::Riadky => {
+                let r = self.riadky().get(self.riadok);
+                ZameraniePrehladu::Karta(
+                    self.riadok,
+                    r.and_then(|r| r.polozky().get(r.i)).map(|k| k.id.clone()),
+                )
+            }
+            Zona::Zanre(z) => {
+                let r = &self.riadky()[self.riadok];
+                ZameraniePrehladu::Zanre(self.riadok, z.checked_sub(1).map(|i| r.r.zanre[i].clone()))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------- rozloženie
+
+    fn hlavicka_h(&self) -> f32 {
+        let st = &self.stupnica;
+        st.text.velkost * (1.0 - 2.0 * DOLE) + st.rozmer(16.0)
+    }
+
+    fn hore(&self) -> f32 {
+        TV_OKRAJ_Y + self.hlavicka_h() + self.stupnica.rozmer(28.0)
+    }
+
+    /// Rozmery karty riadku (šírka, výška) a výška celého riadku s nadpisom a textami pod kartami.
+    fn rozmery_riadku(&self, tvar: TvarKarty) -> (f32, f32, f32) {
+        let st = &self.stupnica;
+        let (w, h) = tvar.rozmery();
+        let (w, h) = (st.rozmer(w), st.rozmer(h));
+        let nadpis = rozstup_riadkov(st.text) + st.rozmer(8.0);
+        let pod = 28.0 + h * 0.03 + 1.35 * st.popis.velkost + rozstup_riadkov(st.popis) + 4.0;
+        (w, h, nadpis + h * 1.025 + 12.0 + pod + st.rozmer(12.0))
+    }
+
+    /// Viditeľné riadky (index, horný okraj).
+    fn viditelne_riadky(&self) -> Vec<(usize, f32)> {
+        let mut v = Vec::new();
+        let mut y = self.hore();
+        for i in self.prvy_riadok..self.riadky().len() {
+            let (_, _, rh) = self.rozmery_riadku(self.riadky()[i].r.tvar);
+            if y + rh > H - TV_OKRAJ_Y + 0.5 && !v.is_empty() {
+                break;
+            }
+            v.push((i, y));
+            y += rh;
+        }
+        v
+    }
+
+    fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
+        let (w, _, _) = self.rozmery_riadku(tvar);
+        let g = self.stupnica.rozmer(24.0);
+        (((W - 2.0 * TV_OKRAJ_X + g) / (w + g)).floor() as usize).max(1)
+    }
+
+    fn posun(&mut self) {
+        // riadok: aby zameraný bol viditeľný
+        if self.riadok < self.prvy_riadok {
+            self.prvy_riadok = self.riadok;
+        }
+        while !self.viditelne_riadky().iter().any(|&(i, _)| i == self.riadok)
+            && self.prvy_riadok < self.riadok
+        {
+            self.prvy_riadok += 1;
+        }
+        // karta v riadku
+        let riadok = self.riadok;
+        if let Some(tvar) = self.riadky().get(riadok).map(|r| r.r.tvar) {
+            let n = self.kariet_v_riadku(tvar);
+            if let Some(r) = self.riadky_mut().get_mut(riadok) {
+                if r.i < r.prvy {
+                    r.prvy = r.i;
+                } else if r.i >= r.prvy + n {
+                    r.prvy = r.i + 1 - n;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------- údaje
+
+    /// Riadky katalógov, ktoré treba načítať (viditeľné, prvá strana alebo ďalšia pri konci) – každý raz.
+    pub fn potrebne_riadky(&mut self) -> Vec<ZiadostRiadku> {
+        if self.vysledky.is_some() {
+            return Vec::new();
+        }
+        let mut v = Vec::new();
+        for (i, _) in self.viditelne_riadky() {
+            let r = &self.katalogy[i];
+            let z = match &r.stav {
+                Stav::Nacitava => Some(ZiadostRiadku { riadok: i, zaner: r.zaner.clone(), od: 0 }),
+                Stav::Polozky(p, false) if r.r.strankovany && r.i + PRED_KONCOM >= p.len() => {
+                    Some(ZiadostRiadku { riadok: i, zaner: r.zaner.clone(), od: p.len() })
+                }
+                _ => None,
+            };
+            if let Some(z) = z
+                && self.ziadane.insert(z.clone())
+            {
+                v.push(z);
+            }
+        }
+        v
+    }
+
+    /// Plagáty viditeľných kariet – každý raz.
+    pub fn potrebne_plagaty(&mut self) -> Vec<(bool, usize, String)> {
+        let vys = self.vysledky.is_some();
+        let mut v = Vec::new();
+        for (i, _) in self.viditelne_riadky() {
+            let r = &self.riadky()[i];
+            let n = self.kariet_v_riadku(r.r.tvar);
+            for k in r.polozky().iter().skip(r.prvy).take(n + 1).filter(|k| k.plagat) {
+                let kl = (vys, i, k.id.clone());
+                if !self.plagaty.contains_key(&kl) && !self.ziadane_plagaty.contains(&kl) {
+                    v.push(kl);
+                }
+            }
+        }
+        self.ziadane_plagaty.extend(v.iter().cloned());
+        v
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostPrehladu) -> OdozvaPrehladu {
+        let nic = OdozvaPrehladu::default();
+        match u {
+            UdalostPrehladu::Kluc(k) if self.hladanie.is_some() => {
+                let z = self.hladanie.as_mut().expect("hľadanie");
+                match z.udalost(UdalostZadania::Kluc(k)) {
+                    OdozvaZadania::Nic => nic,
+                    OdozvaZadania::Prekresli(o) => OdozvaPrehladu { prikaz: None, prekresli: Some(o) },
+                    OdozvaZadania::Hotovo(t) => {
+                        self.hladanie = None;
+                        self.vysledky = Some((t.clone(), Vec::new()));
+                        self.zona = Zona::Hlavicka(0);
+                        self.riadok = 0;
+                        self.prvy_riadok = 0;
+                        OdozvaPrehladu { prikaz: Some(PrikazPrehladu::Hladaj(t)), prekresli: Self::cela() }
+                    }
+                    OdozvaZadania::Spat => {
+                        self.hladanie = None;
+                        OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+                    }
+                }
+            }
+            UdalostPrehladu::Kluc(k) => self.kluc(k),
+            UdalostPrehladu::Polozky { ziadost, polozky, koniec } => {
+                self.ziadane.remove(&ziadost);
+                let Some(r) = self.katalogy.get_mut(ziadost.riadok) else { return nic };
+                if r.zaner != ziadost.zaner {
+                    return nic;
+                }
+                let polozky: Vec<KartaDoplnku> = polozky
+                    .into_iter()
+                    .map(|k| KartaDoplnku { nazov: ocisti(&k.nazov), rok: k.rok.map(|r| ocisti(&r)), ..k })
+                    .collect();
+                match &mut r.stav {
+                    Stav::Polozky(v, k) if ziadost.od > 0 && ziadost.od == v.len() => {
+                        v.extend(polozky);
+                        *k = koniec;
+                    }
+                    _ if ziadost.od == 0 => r.stav = Stav::Polozky(polozky, koniec),
+                    _ => return nic,
+                }
+                if self.vysledky.is_none() && self.hladanie.is_none() {
+                    OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+                } else {
+                    nic
+                }
+            }
+            UdalostPrehladu::Chyba(ziadost) => {
+                self.ziadane.remove(&ziadost);
+                if let Some(r) = self.katalogy.get_mut(ziadost.riadok)
+                    && r.zaner == ziadost.zaner
+                    && ziadost.od == 0
+                {
+                    r.stav = Stav::Chyba;
+                }
+                if self.vysledky.is_none() {
+                    OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+                } else {
+                    nic
+                }
+            }
+            UdalostPrehladu::Plagat { vysledky, riadok, id, plagat } => {
+                let kl = (vysledky, riadok, id);
+                self.ziadane_plagaty.remove(&kl);
+                self.plagaty.insert(kl, plagat);
+                if self.plagaty.len() > NAJVIAC_PLAGATOV {
+                    let vys = self.vysledky.is_some();
+                    let mut viditelne = BTreeSet::new();
+                    for (i, _) in self.viditelne_riadky() {
+                        let r = &self.riadky()[i];
+                        let n = self.kariet_v_riadku(r.r.tvar);
+                        for k in r.polozky().iter().skip(r.prvy).take(n + 1) {
+                            viditelne.insert((vys, i, k.id.clone()));
+                        }
+                    }
+                    self.plagaty.retain(|k, _| viditelne.contains(k));
+                }
+                if self.hladanie.is_none() {
+                    OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+                } else {
+                    nic
+                }
+            }
+            UdalostPrehladu::Vysledky(v) => {
+                let Some((_, riadky)) = &mut self.vysledky else { return nic };
+                *riadky = v
+                    .into_iter()
+                    .map(|(r, p)| Riadok {
+                        stav: Stav::Polozky(
+                            p.into_iter()
+                                .map(|k| KartaDoplnku {
+                                    nazov: ocisti(&k.nazov),
+                                    rok: k.rok.map(|r| ocisti(&r)),
+                                    ..k
+                                })
+                                .collect(),
+                            true,
+                        ),
+                        ..Riadok::novy(RiadokKatalogu {
+                            nazov: ocisti(&r.nazov),
+                            zanre: Vec::new(),
+                            strankovany: false,
+                            ..r
+                        })
+                    })
+                    .collect();
+                if self.zona == Zona::Hlavicka(0) && !riadky.is_empty() {
+                    self.zona = Zona::Riadky;
+                }
+                OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+            }
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaPrehladu {
+        let nic = OdozvaPrehladu::default();
+        let cela = OdozvaPrehladu { prikaz: None, prekresli: Self::cela() };
+        match self.zona {
+            Zona::Hlavicka(i) => match k {
+                Kluc::Vlavo if i > 0 => {
+                    self.zona = Zona::Hlavicka(0);
+                    cela
+                }
+                Kluc::Vpravo if i == 0 && self.vysledky.is_none() => {
+                    self.zona = Zona::Hlavicka(1);
+                    cela
+                }
+                Kluc::Dole if !self.riadky().is_empty() => {
+                    self.zona = Zona::Riadky;
+                    self.posun();
+                    cela
+                }
+                Kluc::Ok if i == 0 => {
+                    self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+                    cela
+                }
+                Kluc::Ok => OdozvaPrehladu { prikaz: Some(PrikazPrehladu::Sprava), prekresli: None },
+                Kluc::Spat => self.spat(),
+                _ => nic,
+            },
+            Zona::Zanre(z) => {
+                let n = self.riadky()[self.riadok].r.zanre.len() + 1;
+                match k {
+                    Kluc::Hore if z > 0 => {
+                        self.zona = Zona::Zanre(z - 1);
+                        cela
+                    }
+                    Kluc::Dole if z + 1 < n => {
+                        self.zona = Zona::Zanre(z + 1);
+                        cela
+                    }
+                    Kluc::Ok => {
+                        let riadok = self.riadok;
+                        let r = &mut self.katalogy[riadok];
+                        let zaner = z.checked_sub(1).map(|i| r.r.zanre[i].clone());
+                        if zaner != r.zaner {
+                            r.zaner = zaner;
+                            r.stav = Stav::Nacitava;
+                            r.i = 0;
+                            r.prvy = 0;
+                        }
+                        self.zona = Zona::Riadky;
+                        cela
+                    }
+                    Kluc::Spat => {
+                        self.zona = Zona::Riadky;
+                        cela
+                    }
+                    _ => nic,
+                }
+            }
+            Zona::Riadky => {
+                let riadok = self.riadok;
+                let pocet = self.riadky()[riadok].polozky().len();
+                let i = self.riadky()[riadok].i;
+                match k {
+                    Kluc::Vlavo if i > 0 => {
+                        self.riadky_mut()[riadok].i = i - 1;
+                        self.posun();
+                        cela
+                    }
+                    Kluc::Vpravo if i + 1 < pocet => {
+                        self.riadky_mut()[riadok].i = i + 1;
+                        self.posun();
+                        cela
+                    }
+                    Kluc::Hore if riadok > 0 => {
+                        self.riadok -= 1;
+                        self.posun();
+                        cela
+                    }
+                    Kluc::Hore => {
+                        self.zona = Zona::Hlavicka(0);
+                        cela
+                    }
+                    Kluc::Dole if riadok + 1 < self.riadky().len() => {
+                        self.riadok += 1;
+                        self.posun();
+                        cela
+                    }
+                    Kluc::Ok if pocet > 0 => OdozvaPrehladu {
+                        prikaz: Some(PrikazPrehladu::Otvor {
+                            vysledky: self.vysledky.is_some(),
+                            riadok,
+                            id: self.riadky()[riadok].polozky()[i].id.clone(),
+                        }),
+                        prekresli: None,
+                    },
+                    Kluc::Ponuka if self.vysledky.is_none() && !self.katalogy[riadok].r.zanre.is_empty() => {
+                        let r = &self.katalogy[riadok];
+                        let z = r
+                            .zaner
+                            .as_ref()
+                            .and_then(|z| r.r.zanre.iter().position(|x| x == z))
+                            .map_or(0, |i| i + 1);
+                        self.zona = Zona::Zanre(z);
+                        cela
+                    }
+                    Kluc::Spat => self.spat(),
+                    _ => nic,
+                }
+            }
+        }
+    }
+
+    /// Späť: z výsledkov na katalógy, inak zavrieť.
+    fn spat(&mut self) -> OdozvaPrehladu {
+        if self.vysledky.take().is_some() {
+            self.zona = if self.katalogy.is_empty() { Zona::Hlavicka(0) } else { Zona::Riadky };
+            self.riadok = 0;
+            self.prvy_riadok = 0;
+            self.posun();
+            return OdozvaPrehladu { prikaz: None, prekresli: Self::cela() };
+        }
+        OdozvaPrehladu { prikaz: Some(PrikazPrehladu::Zavriet), prekresli: None }
+    }
+
+    // ------------------------------------------------------------------------------------- kreslenie
+
+    /// Obdĺžniky tlačidiel hlavičky (podľa šírky textov).
+    fn tlacidla(&self, k: &Kreslic, j: texty::Jazyk) -> Vec<(Obdlznik, String)> {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let mut texty_tl = vec![texty::text(j, "iptv.stanice.hladat").to_string()];
+        if self.vysledky.is_none() {
+            texty_tl.push(texty::text(j, "doplnky.spravovat").to_string());
+        }
+        let mut x = TV_OKRAJ_X;
+        texty_tl
+            .into_iter()
+            .map(|t| {
+                let w = k.sirka(&t, st.text) + 2.0 * r(28.0);
+                let o = Obdlznik::novy(x, TV_OKRAJ_Y, w, self.hlavicka_h());
+                x += w + r(16.0);
+                (o, t)
+            })
+            .collect()
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        if let Some(z) = &self.hladanie {
+            return z.kresli(v, mierka);
+        }
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        let x1 = W - TV_OKRAJ_X;
+        // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
+        let tl = self.tlacidla(&k, j);
+        for (i, (o, txt)) in tl.iter().enumerate() {
+            let zam = self.zona == Zona::Hlavicka(i);
+            k.obdlznik(
+                o.x,
+                o.y,
+                o.w,
+                o.h,
+                r(12.0),
+                if zam { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia },
+            );
+            k.text_v_strede(txt, o.x, o.w, zakladna_v_strede(o.y, o.h, st.text), st.text, t.text);
+            if zam {
+                prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
+            }
+        }
+        let posledne = tl.last().map_or(TV_OKRAJ_X, |(o, _)| o.x + o.w);
+        let vpravo = match &self.vysledky {
+            Some((h, _)) => texty::text_s(j, "doplnky.vysledky", &[("text", h)]),
+            None => texty::text(j, "doplnky.nadpis").to_string(),
+        };
+        let vpravo = skrat(&k, &vpravo, x1 - posledne - r(48.0), st.text);
+        k.text_vpravo(
+            &vpravo,
+            x1,
+            zakladna_v_strede(TV_OKRAJ_Y, self.hlavicka_h(), st.text),
+            st.text,
+            t.text_druhy,
+        );
+        // riadky
+        let riadky = self.riadky();
+        if riadky.is_empty() {
+            let kl = if self.vysledky.is_some() { "iptv.stanice.hladam" } else { "doplnky.ziadne_katalogy" };
+            let mut y = self.hore() + HORE * st.text.velkost;
+            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), x1 - TV_OKRAJ_X, st.text).iter().take(3) {
+                k.text(riadok, TV_OKRAJ_X, y, st.text, t.text_druhy);
+                y += rozstup_riadkov(st.text);
+            }
+        }
+        let g = r(24.0);
+        let vys = self.vysledky.is_some();
+        // okno žánrov stojí samo – riadky sa pod ním nekreslia
+        let riadky_vidno =
+            if matches!(self.zona, Zona::Zanre(_)) { Vec::new() } else { self.viditelne_riadky() };
+        for (ri, y) in riadky_vidno {
+            let rd = &riadky[ri];
+            let (w, h, _) = self.rozmery_riadku(rd.r.tvar);
+            // nadpis riadku (so žánrom)
+            let mut nadpis = rd.r.nazov.clone();
+            if let Some(z) = &rd.zaner {
+                nadpis = format!("{nadpis} · {z}");
+            }
+            let nadpis = skrat(&k, &nadpis, x1 - TV_OKRAJ_X, st.text);
+            k.text(&nadpis, TV_OKRAJ_X, y + HORE * st.text.velkost, st.text, t.text);
+            let ky = y + rozstup_riadkov(st.text) + r(8.0) + h * 0.0125 + 12.0;
+            // stav bez kariet: text v riadku; zameraný riadok má rámik okolo neho (vždy jedno zameranie)
+            let stav_riadku = match &rd.stav {
+                Stav::Nacitava => Some("s3.detail.nacitavam"),
+                Stav::Chyba => Some("doplnky.chyba_katalogu"),
+                Stav::Polozky(p, _) if p.is_empty() => Some("iptv.stanice.nic"),
+                _ => None,
+            };
+            if let Some(kl) = stav_riadku {
+                let txt = texty::text(j, kl);
+                let (tx, th) = (TV_OKRAJ_X + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
+                k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
+                if self.zona == Zona::Riadky && ri == self.riadok {
+                    let tw = k.sirka(txt, st.text) + r(40.0);
+                    prvky_tv::zameranie(&mut k, t, TV_OKRAJ_X, ky, tw, th, r(12.0));
+                }
+            }
+            match &rd.stav {
+                Stav::Nacitava | Stav::Chyba => {}
+                Stav::Polozky(p, _) if p.is_empty() => {}
+                Stav::Polozky(p, _) => {
+                    let n = self.kariet_v_riadku(rd.r.tvar);
+                    for (s, (ki, karta)) in p.iter().enumerate().skip(rd.prvy).take(n + 1).enumerate() {
+                        let x = TV_OKRAJ_X + s as f32 * (w + g);
+                        let cela_karta = s < n;
+                        let nazov = skrat(&k, &karta.nazov, w, st.popis);
+                        let kp = KartaPlagatu {
+                            obraz: self.plagaty.get(&(vys, ri, karta.id.clone())).map(|p| p.obrazok()),
+                            nazov: &nazov,
+                            podnazov: karta.rok.as_deref(),
+                            priebeh: None,
+                            stitky: [None, None],
+                            tlmena: false,
+                        };
+                        let zam = self.zona == Zona::Riadky && ri == self.riadok && ki == rd.i;
+                        if x > x1 {
+                            continue;
+                        }
+                        prvky_tv::karta_plagatu(&mut k, t, &kp, x, ky, w, h, st.popis, zam, !cela_karta);
+                    }
+                }
+            }
+        }
+        if let Zona::Zanre(z) = self.zona {
+            self.kresli_zanre(&mut k, v, z);
+        }
+        k
+    }
+
+    fn kresli_zanre(&self, k: &mut Kreslic, v: &Vzhlad, zamerany: usize) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let rd = &self.katalogy[self.riadok];
+        let mut polozky = vec![texty::text(j, "doplnky.vsetky_zanre").to_string()];
+        polozky.extend(rd.r.zanre.iter().cloned());
+        let p = r(32.0);
+        let rh = st.text.velkost * (HORE - DOLE) + r(20.0);
+        let nadpis_h = rozstup_riadkov(st.text) + r(8.0);
+        let w = r(560.0).min(W - 2.0 * TV_OKRAJ_X);
+        let max_h = H - 2.0 * TV_OKRAJ_Y;
+        let vidno = (((max_h - 2.0 * p - nadpis_h) / rh).floor() as usize).max(1).min(polozky.len());
+        let h = 2.0 * p + nadpis_h + vidno as f32 * rh;
+        let (x, y) = (W - TV_OKRAJ_X - w, ((H - h) / 2.0).max(TV_OKRAJ_Y));
+        prvky_tv::panel(k, t, x, y, w, h, None, st.text);
+        let nadpis = skrat(k, texty::text(j, "doplnky.zaner"), w - 2.0 * p, st.text);
+        k.text(&nadpis, x + p, y + p + HORE * st.text.velkost, st.text, t.text_druhy);
+        let prvy = zamerany.saturating_sub(vidno - 1);
+        for (n, (i, txt)) in polozky.iter().enumerate().skip(prvy).take(vidno).enumerate() {
+            let ry = y + p + nadpis_h + n as f32 * rh;
+            let zam = i == zamerany;
+            let (bx, bw, bh) = (x + p - r(12.0), w - 2.0 * p + r(24.0), rh - r(4.0));
+            if zam {
+                k.obdlznik(bx, ry, bw, bh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            let vybrany = match &rd.zaner {
+                None => i == 0,
+                Some(z) => i > 0 && rd.r.zanre[i - 1] == *z,
+            };
+            if vybrany {
+                k.obdlznik(bx + r(4.0), ry + bh * 0.2, r(5.0), bh * 0.6, r(2.0), t.akcent);
+            }
+            let txt = skrat(k, txt, bw - r(48.0), st.text);
+            k.text(&txt, bx + r(24.0), zakladna_v_strede(ry, bh, st.text), st.text, t.text);
+            if zam {
+                prvky_tv::zameranie(k, t, bx, ry, bw, bh, r(12.0));
+            }
+        }
+    }
+}

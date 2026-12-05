@@ -453,6 +453,64 @@ fn main() {
         o.udalost(UdalostPrudov::Hotovo);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prudy{pripona}.png"));
     }
+    // Doplnky – prehľad katalógov (vymyslené katalógy a tituly, vlastné obrázky)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{
+            KartaDoplnku, PrehladDoplnkov, RiadokKatalogu, TvarKarty, UdalostPrehladu,
+        };
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let r = |n: &str, t: TvarKarty, z: &[&str]| RiadokKatalogu {
+            nazov: n.into(),
+            tvar: t,
+            zanre: z.iter().map(|x| (*x).into()).collect(),
+            strankovany: false,
+        };
+        let mut o = PrehladDoplnkov::novy(
+            st,
+            vec![
+                r("Populárne filmy · Verejné filmy", TvarKarty::Plagat, &["Akčné", "Komédia", "Dráma"]),
+                r("Kanály · Domáci server", TvarKarty::Stvorec, &[]),
+                r("Novinky · Verejné filmy", TvarKarty::Siroky, &[]),
+            ],
+        );
+        let tituly = [
+            "Hory nad mestom",
+            "Prvý sneh",
+            "Noc v prístave",
+            "Cesta domov",
+            "Svetlo v údolí",
+            "Tichý les",
+            "Posledný vlak",
+            "Most cez rieku",
+            "Leto pri mori",
+            "Starý mlyn",
+            "Ranná hmla",
+        ];
+        for z in o.potrebne_riadky() {
+            let polozky = tituly
+                .iter()
+                .enumerate()
+                .map(|(i, t)| KartaDoplnku {
+                    id: format!("{}-{i}", z.riadok),
+                    nazov: (*t).into(),
+                    rok: Some(format!("{}", 2010 + i)),
+                    plagat: true,
+                })
+                .collect();
+            o.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec: true });
+        }
+        o.udalost(UdalostPrehladu::Kluc(Kluc::Vpravo));
+        for (vysledky, riadok, id) in o.potrebne_plagaty() {
+            let i: usize = id.rsplit('-').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            o.udalost(UdalostPrehladu::Plagat {
+                vysledky,
+                riadok,
+                id,
+                plagat: ukazka::obrazok_s3(i + riadok * 3, 300, 450),
+            });
+        }
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prehlad{pripona}.png"));
+    }
     // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};
