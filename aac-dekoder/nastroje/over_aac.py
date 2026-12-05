@@ -876,7 +876,7 @@ def iso_he(adresar):
           "128 = bez vyhladenia aj pri `lAPrev`; 256 = záplaty so skokom pri `fMaster(k) − sb < 3`. "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
-          "reset = reset tabuliek, ps = parametre PS. Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
+          "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
           "n noise_bands, l limiter_bands+gains, i interpol_freq, h smoothing_mode.\n")
     print("| tok | fs (FFmpeg) | kanálov | vzor | variant 0: fs, vzoriek / vzor, posun | sbr / chyby | "
           f"K (posun) pre varianty {' / '.join(map(str, VARIANTY_HE))} | v0 po kanáloch: K/r prvý zlý rámec×zlých "
@@ -949,8 +949,9 @@ def iso_he(adresar):
         k_var = " / ".join("–" if x[1] is None or "chyba" in x[1] else f"{x[1]['k']} ({x[1]['posun']})"
                            for x in varianty)
         vysledok = "✅" if v["k"] >= K_MIN and fs_nas == fs else f"ℹ K {v['k']}"
-        ramce = " ".join(f"{m} {aac.get('sbr_' + m if m != 'ps' else m, 0)}" for m in ("var", "sin", "vaz", "pre",
-                                                                                     "reset", "ps"))
+        ramce = " ".join(f"{m} {aac.get('sbr_' + m, 0)}" for m in ("var", "sin", "vaz", "pre", "reset"))
+        if aac.get("ps", 0):
+            ramce += " " + " ".join(f"{m} {aac.get(m, 0)}" for m in ("ps", "ps_34", "ps_ipd", "ps_jem", "ps_rb"))
         po_kanaloch = k_kanalov_he(nas, vzor, v)
         if vzor is not ff and ff:
             vf = porovnaj(nas, ff, okno=16384, najviac=8192)

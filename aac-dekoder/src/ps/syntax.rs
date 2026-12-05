@@ -48,6 +48,8 @@ pub struct RamecPs {
     pub rb: bool,
     /// rámec mal 34 parametrov (zatiaľ nepodporované – parametre sa nezmenili)
     pub pasiem_34: bool,
+    /// rozšírenie v0 so zapnutými IPD/OPD (základná úroveň ich ignoruje – len štatistika)
+    pub ipd_opd: bool,
 }
 
 /// Rozdiely jednej obálky → indexy (`v_case`: k predošlej obálke, inak kumulatívne vo frekvencii).
@@ -142,15 +144,33 @@ pub fn citaj_ps(b: &mut Bity, stav: &mut StavPs) -> Vysledok<RamecPs> {
             pred_icc = v;
         }
     }
+    let mut ipd_opd = false;
     if stav.rozsirenie {
         let mut bajtov = b.citaj(4)? as usize;
         if bajtov == 15 {
             bajtov += b.citaj(8)? as usize;
         }
-        b.preskoc(8 * bajtov)?;
+        // ps_extension_id 2 bity; pri 0 (v0) enable_ipdopd 1 bit – zvyšok sa preskočí
+        let mut zvysok = 8 * bajtov;
+        if zvysok >= 3 {
+            let id = b.citaj(2)?;
+            zvysok -= 2;
+            if id == 0 {
+                ipd_opd = b.bit()?;
+                zvysok -= 1;
+            }
+        }
+        b.preskoc(zvysok)?;
     }
-    let mut ramec =
-        RamecPs { pozicie, iid: Vec::new(), icc: Vec::new(), jemna, rb: stav.icc_mode >= 3, pasiem_34 };
+    let mut ramec = RamecPs {
+        pozicie,
+        iid: Vec::new(),
+        icc: Vec::new(),
+        jemna,
+        rb: stav.icc_mode >= 3,
+        pasiem_34,
+        ipd_opd,
+    };
     if pasiem_34 {
         ramec.pozicie.clear();
         return Ok(ramec);

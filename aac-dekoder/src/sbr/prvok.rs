@@ -70,6 +70,11 @@ pub struct VlastnostiRamca {
     pub reset: bool,
     /// hlavička v rámci
     pub hlavicka: bool,
+    /// parametre PS v rámci: 34 pásiem, IPD/OPD, jemná mriežka IID, miešanie Rb
+    pub ps_34: bool,
+    pub ps_ipd_opd: bool,
+    pub ps_jemna: bool,
+    pub ps_rb: bool,
 }
 
 /// Posledné platné údaje pre zakrytie: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`).
@@ -97,6 +102,8 @@ pub struct PrvokSbr {
     posledne: Option<PosledneUdaje>,
     /// posledné čítanie spustilo reset
     posledny_reset: bool,
+    /// vlastnosti PS posledného čítania (34 pásiem, IPD/OPD, jemná, Rb)
+    posledne_ps: Option<[bool; 4]>,
 }
 
 /// Stav PS prvku: syntax, dekorelátor a miešanie, druhá banka syntézy (pravý kanál).
@@ -125,6 +132,7 @@ impl PrvokSbr {
             ramcov_zakrytych: 0,
             posledne: None,
             posledny_reset: false,
+            posledne_ps: None,
         }
     }
 
@@ -152,6 +160,10 @@ impl PrvokSbr {
             prechod: u.kanaly.iter().any(|k| k.mriezka.l_a.is_some()),
             reset: self.posledny_reset,
             hlavicka: u.hlavicka.is_some(),
+            ps_34: self.posledne_ps.is_some_and(|p| p[0]),
+            ps_ipd_opd: self.posledne_ps.is_some_and(|p| p[1]),
+            ps_jemna: self.posledne_ps.is_some_and(|p| p[2]),
+            ps_rb: self.posledne_ps.is_some_and(|p| p[3]),
         })
     }
 
@@ -223,6 +235,7 @@ impl PrvokSbr {
     pub fn citaj(&mut self, b: &mut Bity, crc: bool) -> Vysledok<()> {
         self.udaje = None;
         self.posledny_reset = false;
+        self.posledne_ps = None;
         let hlavicka = citaj_zaciatok(b, crc)?;
         if let Some(h) = hlavicka {
             let reset = self.hlavicka.is_none_or(|p| h.vyzaduje_reset(&p));
@@ -246,6 +259,7 @@ impl PrvokSbr {
         let ps_stav = self.ps.as_mut().map(|p| &mut p.syntax);
         let (vazba, kanaly, ps) = citaj_data(b, self.kanaly.len() == 2, h.amp_res, &rozmery, ps_stav)?;
         if let (Some(p), Some(r)) = (self.ps.as_mut(), ps) {
+            self.posledne_ps = Some([r.pasiem_34, r.ipd_opd, r.jemna, r.rb]);
             p.ramec = Some(r);
             self.ramcov_s_ps += 1;
         }

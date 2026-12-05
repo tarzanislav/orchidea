@@ -402,6 +402,7 @@ mod skusky {
             jemna: false,
             rb: false,
             pasiem_34: false,
+            ipd_opd: false,
         };
         let (el, er, _, _) = spusti(&mut StereoPs::nove(), 5, Some(&ramec));
         let db = 10.0 * (el / er).log10();
@@ -414,6 +415,7 @@ mod skusky {
             jemna: false,
             rb: false,
             pasiem_34: false,
+            ipd_opd: false,
         };
         let (el, er, ex, lr) = spusti(&mut StereoPs::nove(), 6, Some(&ramec));
         let korelacia = lr / (el * er).sqrt();

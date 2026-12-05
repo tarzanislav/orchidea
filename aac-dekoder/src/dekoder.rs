@@ -61,6 +61,11 @@ pub struct Pocty {
     pub sbr_pre: u32,
     pub sbr_reset: u32,
     pub ps: u32,
+    /// rámce PS: 34 pásiem, IPD/OPD, jemná mriežka IID, miešanie Rb
+    pub ps_34: u32,
+    pub ps_ipd: u32,
+    pub ps_jem: u32,
+    pub ps_rb: u32,
 }
 
 impl Pocty {
@@ -97,11 +102,15 @@ impl Pocty {
             sbr_pre: v[22],
             sbr_reset: v[23],
             ps: v[24],
+            ps_34: v[25],
+            ps_ipd: v[26],
+            ps_jem: v[27],
+            ps_rb: v[28],
         };
     }
 
     /// Mená a hodnoty v poradí riadku `AAC …` zmluvy P1.
-    pub fn polozky(&self) -> [(&'static str, u32); 25] {
+    pub fn polozky(&self) -> [(&'static str, u32); 29] {
         [
             ("sce", self.sce),
             ("cpe", self.cpe),
@@ -128,6 +137,10 @@ impl Pocty {
             ("sbr_pre", self.sbr_pre),
             ("sbr_reset", self.sbr_reset),
             ("ps", self.ps),
+            ("ps_34", self.ps_34),
+            ("ps_ipd", self.ps_ipd),
+            ("ps_jem", self.ps_jem),
+            ("ps_rb", self.ps_rb),
         ]
     }
 }
@@ -589,6 +602,10 @@ impl DekoderAac {
                         p.sbr_vaz += u32::from(v.vazba);
                         p.sbr_pre += u32::from(v.prechod);
                         p.sbr_reset += u32::from(v.reset);
+                        p.ps_34 += u32::from(v.ps_34);
+                        p.ps_ipd += u32::from(v.ps_ipd_opd);
+                        p.ps_jem += u32::from(v.ps_jemna);
+                        p.ps_rb += u32::from(v.ps_rb);
                     }
                     p.ps += (prvok_sbr.ramcov_s_ps - ps_pred) as u32;
                 }
