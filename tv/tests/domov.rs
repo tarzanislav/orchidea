@@ -535,3 +535,43 @@ fn po_radoch_obrazovka_bez_prazdneho_pozadia() {
         }
     }
 }
+
+/// Mozaika pri mierke stupnice 1,0–1,2 (menší televízor alebo voľba písma, Domov ešte nie po radoch): texty sa
+/// neprekrývajú – dátum pod hodinami nezasiahne do menín (vlastník 5. 12. na 05: „dátum prekrýva meno a meniny“).
+#[test]
+fn mozaika_bez_prekrytia_pri_vacsej_mierke() {
+    let rozmery: &[(u8, u8, VelkostPisma)] = if PLNE {
+        &[
+            (100, 57, VelkostPisma::Bezne),
+            (95, 54, VelkostPisma::Bezne),
+            (93, 52, VelkostPisma::Bezne),
+            (70, 39, VelkostPisma::Mensie),
+            (143, 80, VelkostPisma::Vacsie),
+        ]
+    } else {
+        &[(93, 52, VelkostPisma::Bezne)]
+    };
+    for &(sw, sh, vp) in rozmery {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+        assert_eq!(Usporiadanie::pre(&st), Usporiadanie::Mozaika, "{sw}×{sh}");
+        for j in jazyky() {
+            let d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), st);
+            let (_, merania) = zmeraj(|| kreslenie::domov(&d, &vzhlad(&NOC, PozadieDomova::Farebne, j), 1.0));
+            let texty: Vec<&Meranie> = merania.iter().filter(|m| !m.ikona).collect();
+            for (i, a) in texty.iter().enumerate() {
+                for b in &texty[i + 1..] {
+                    let ob = Obdlznik::novy(b.x, b.y, b.w, b.h);
+                    assert!(
+                        !prekryva((a.x, a.y, a.w, a.h), &ob),
+                        "{sw}×{sh} cm {} (mierka {:.2}) {}: „{}“ sa prekrýva s „{}“",
+                        vp.text(),
+                        st.mierka,
+                        j.kod(),
+                        a.co,
+                        b.co
+                    );
+                }
+            }
+        }
+    }
+}

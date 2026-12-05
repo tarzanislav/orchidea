@@ -14,7 +14,7 @@ use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::{Cas, DruhZdroja, PocasieDomova};
-use orchidea_pismo::{Platno, zmiesaj};
+use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
@@ -236,12 +236,23 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlzni
     // Dnes (prekreslí sa raz za minútu)
     if vidno(dn) {
         znak::kresli(k, Znak::Orchidea, t, dn.x + dn.w - 32.0 - 48.0, dn.y + 32.0, 48.0);
-        let hodiny = rez_hodin(st, 1.4);
+        // meniny pri dolnom okraji panela; pri väčšej mierke (menší televízor alebo voľba písma) by dátum pod hodinami
+        // zasiahol do menín – hodiny sa vtedy zmenšia (vlastník 5. 12. na 05: „dátum prekrýva meno a meniny“)
+        let zm = dn.y + dn.h - 28.0;
+        let mut nasobok = 1.4f32;
+        let (hodiny, zd) = loop {
+            let h = rez_hodin(st, nasobok);
+            let zd = dn.y + 32.0 + h.velkost + 24.0 + st.text.velkost;
+            if zd - DOLE * st.text.velkost <= zm - HORE * st.popis.velkost || nasobok <= 0.8 {
+                break (h, zd);
+            }
+            nasobok -= 0.05;
+        };
         k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
         let datum = texty::datum(j, u.datum);
-        k.text(&datum, dn.x + 32.0, dn.y + 32.0 + hodiny.velkost + 24.0 + st.text.velkost, st.text, t.text);
+        k.text(&datum, dn.x + 32.0, zd, st.text, t.text);
         if let Some(m) = riadok_menin(k, j, &u.meniny, dn.w - 32.0 - 20.0, st.popis) {
-            k.text(&m, dn.x + 32.0, dn.y + dn.h - 28.0, st.popis, t.text_druhy);
+            k.text(&m, dn.x + 32.0, zm, st.popis, t.text_druhy);
         }
     }
     // Počasie
