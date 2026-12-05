@@ -6,7 +6,7 @@ use super::riadky;
 use super::syntax::{DekoderRezu, DekodovanyObraz, ReferencieRezu, StavObrazu};
 use super::transformacia::FaktorySkalovania;
 use crate::etapy::{self, Etapa};
-use crate::filtre::RezFiltra;
+use crate::filtre::{PohybBloku, RezFiltra};
 use crate::geometria::Geometria;
 use crate::vzorka::TypVzorky;
 use orchidea_hevc::nal::typ;
@@ -46,6 +46,8 @@ struct Aktualny {
     /// stručný opis segmentov rezov (pre ladenie)
     opis: Vec<String>,
     segmenty: Vec<SegmentUlohy>,
+    /// referenčné obrazy (id v DPB) použité v rezoch obrazu – poradie = číslo obrazu v mape pohybu filtra
+    referencie: Vec<u32>,
 }
 
 /// Dekódovanie jedného obrazu – beží v pracovnom vlákne (pri jednom vlákne priamo).
@@ -386,6 +388,7 @@ impl Dekoder {
                 poradie,
                 opis: Vec::new(),
                 segmenty: Vec::new(),
+                referencie: Vec::new(),
             });
         }
         if self.preskakuje {
@@ -407,6 +410,15 @@ impl Dekoder {
                 refs.poc[lx].push(o.poc);
                 refs.lt[lx].push(self.sprava.je_dlhodoby(id));
                 refs.obrazy[lx].push(o.clone());
+                // číslo obrazu spoločné pre všetky rezy obrazu (najviac 16 + 16 rôznych)
+                let cislo = match a.referencie.iter().position(|&r| r == id) {
+                    Some(i) => i,
+                    None => {
+                        a.referencie.push(id);
+                        a.referencie.len() - 1
+                    }
+                };
+                refs.cislo[lx].push(u8::try_from(cislo).unwrap_or(PohybBloku::BEZ - 1));
             }
         }
         let kol = if rez.tmvp && rez.typ != orchidea_hevc::TypRezu::I {

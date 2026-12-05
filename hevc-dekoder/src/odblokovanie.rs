@@ -269,8 +269,10 @@ fn iny_pohyb(a: &PohybBloku, b: &PohybBloku) -> bool {
     if a == b {
         return false; // tá istá predikcia (najčastejšie vnútri jednej PU)
     }
+    const BEZ: u8 = PohybBloku::BEZ;
+    let dva = |o: [u8; 2]| o[0] != BEZ && o[1] != BEZ;
     match (a.obraz, b.obraz) {
-        ([Some(a0), Some(a1)], [Some(b0), Some(b1)]) => {
+        ([a0, a1], [b0, b1]) if dva(a.obraz) && dva(b.obraz) => {
             if a0 != a1 {
                 // dva rôzne obrazy: porovnajú sa vektory k tomu istému obrazu
                 if (a0, a1) == (b0, b1) {
@@ -289,7 +291,7 @@ fn iny_pohyb(a: &PohybBloku, b: &PohybBloku) -> bool {
             }
         }
         // dva vektory proti najviac jednému
-        ([Some(_), Some(_)], _) | (_, [Some(_), Some(_)]) => true,
+        _ if dva(a.obraz) || dva(b.obraz) => true,
         _ => match (jediny_vektor(a), jediny_vektor(b)) {
             (Some((ra, va)), Some((rb, vb))) => ra != rb || daleko(va, vb),
             (None, None) => false,
@@ -300,11 +302,11 @@ fn iny_pohyb(a: &PohybBloku, b: &PohybBloku) -> bool {
 
 /// Jediný použitý vektor bloku s jeho obrazom (L0 alebo L1).
 #[inline]
-fn jediny_vektor(m: &PohybBloku) -> Option<(i32, [i16; 2])> {
+fn jediny_vektor(m: &PohybBloku) -> Option<(u8, [i16; 2])> {
     match m.obraz {
-        [Some(o), _] => Some((o, m.mv[0])),
-        [None, Some(o)] => Some((o, m.mv[1])),
-        [None, None] => None,
+        [o, _] if o != PohybBloku::BEZ => Some((o, m.mv[0])),
+        [_, o] if o != PohybBloku::BEZ => Some((o, m.mv[1])),
+        _ => None,
     }
 }
 
@@ -678,7 +680,8 @@ mod testy {
         // vektory bloku: (obraz, vektor) v poradí L0, L1
         let vektory = |m: &PohybBloku| -> Vec<(i32, [i32; 2])> {
             (0..2)
-                .filter_map(|l| m.obraz[l].map(|o| (o, [i32::from(m.mv[l][0]), i32::from(m.mv[l][1])])))
+                .filter(|&l| m.obraz[l] != PohybBloku::BEZ)
+                .map(|l| (i32::from(m.obraz[l]), [i32::from(m.mv[l][0]), i32::from(m.mv[l][1])]))
                 .collect()
         };
         let (vp, vq) = (vektory(&mapy.pohyb[p]), vektory(&mapy.pohyb[q]));
@@ -1040,11 +1043,12 @@ mod testy {
         for mv in &mut m.mv {
             *mv = [cislo(n, -12, 12) as i16, cislo(n, -12, 12) as i16];
         }
-        // malá zásoba obrazov (POC −1 … 1) – časté zhody aj rozdiely
-        let (a, b) = (Some(cislo(n, -1, 1)), Some(cislo(n, -1, 1)));
+        // malá zásoba obrazov (čísla 0 … 2) – časté zhody aj rozdiely
+        let (a, b) = (cislo(n, 0, 2) as u8, cislo(n, 0, 2) as u8);
+        let bez = PohybBloku::BEZ;
         m.obraz = match cislo(n, 0, 3) {
-            0 => [a, None],
-            1 => [None, a],
+            0 => [a, bez],
+            1 => [bez, a],
             _ => [a, b],
         };
         m
@@ -1320,7 +1324,7 @@ mod testy {
             for i in 0..8 {
                 mapy.bez_filtra[i] = bez_p;
             }
-            mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [Some(4), None] });
+            mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [4, PohybBloku::BEZ] });
             mapy.qp.fill(30);
             let info = jednoduche_info(16, 16, 4, None, &[RezFiltra::default()]);
             odblokuj(&mut obraz, &mapy, &info);
@@ -1341,7 +1345,7 @@ mod testy {
         let povodny = obraz.clone();
         let mut mapy = MapyFiltra::nove(16, 16);
         mapy.hrana_h[8..12].fill(2);
-        mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [Some(4), None] });
+        mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [4, PohybBloku::BEZ] });
         mapy.qp.fill(30);
         odblokuj(&mut obraz, &mapy, &jednoduche_info(16, 16, 4, None, &[RezFiltra::default()]));
         assert_eq!(obraz, povodny);
@@ -1399,8 +1403,11 @@ mod testy {
     /// Pravidlá sily hrany (8.7.2.4) na ručne zvolených prípadoch.
     #[test]
     fn sila_hrany_pravidla() {
-        let jeden =
-            |obraz: [Option<i32>; 2], mv0: [i16; 2], mv1: [i16; 2]| PohybBloku { mv: [mv0, mv1], obraz };
+        // obrazy ako POC (malé čísla) → čísla obrazov v mape, None → BEZ
+        let jeden = |obraz: [Option<i32>; 2], mv0: [i16; 2], mv1: [i16; 2]| PohybBloku {
+            mv: [mv0, mv1],
+            obraz: obraz.map(|o| o.map_or(PohybBloku::BEZ, |p| (p + 64) as u8)),
+        };
         let mut mapy = MapyFiltra::nove(8, 4);
         let mut bs = |a: PohybBloku, b: PohybBloku, hrana: u8, nenulove: bool, intra: bool| {
             mapy.pohyb[0] = a;
