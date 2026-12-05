@@ -36,6 +36,10 @@ pub const PRIECINOK_IPTV: &str = "IPTV";
 const NAJDLHSIA_MENOVKA: usize = 40;
 /// Najväčšie logo stanice (bajty).
 const NAJVIAC_BAJTOV_LOGA: usize = 1 << 20;
+/// Číslo stanice z ovládača: po tejto pauze bez ďalšej číslice sa stanica vyberie.
+const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Najviac číslic čísla stanice (po štvrtej sa vyberie hneď).
+const NAJVIAC_CISLIC: u8 = 4;
 /// Šírka loga v bodoch 1920 × 1080 (riadok zoznamu C má logo 16 : 9 výšky riadka; zmenší sa ešte pri kreslení).
 const SIRKA_LOGA: f32 = 200.0;
 
@@ -583,6 +587,10 @@ pub struct RelaciaIptv {
     cas: Option<(i64, i32)>,
     /// index prehrávanej stanice (pre CH+/CH−)
     pub prehravana: Option<usize>,
+    /// čísla staníc (index → číslo) pre voľbu číslom z ovládača
+    cisla: Vec<u32>,
+    /// rozpísané číslo stanice: hodnota, počet číslic, čas poslednej číslice
+    cislo: Option<(u32, u8, std::time::Instant)>,
 }
 
 impl RelaciaIptv {
@@ -594,6 +602,8 @@ impl RelaciaIptv {
             mierka,
             cas: None,
             prehravana: None,
+            cisla: Vec::new(),
+            cislo: None,
         };
         (r, vec![PrikazIptv::Otvor])
     }
@@ -673,6 +683,12 @@ impl RelaciaIptv {
                     self.zavri(&mut v);
                     return v;
                 }
+                // číslica mimo hľadania = číslo stanice
+                if let orchidea_tv::Kluc::Cislica(c) = k
+                    && z.hladanie().is_none()
+                {
+                    return self.cislica(c, std::time::Instant::now());
+                }
                 let o = z.udalost(UdalostStanic::Kluc(k));
                 if o.prekresli.is_some() {
                     v.krok = KrokIptv::Kresli;
@@ -736,6 +752,51 @@ impl RelaciaIptv {
         v
     }
 
+    /// Číslica čísla stanice (zoznam aj prehrávanie). Po [`NAJVIAC_CISLIC`] sa stanica vyberie hneď, inak po
+    /// [`PAUZA_CISLA`] ([`RelaciaIptv::termin`], [`RelaciaIptv::cas_vyprsal`]).
+    pub fn cislica(&mut self, c: u8, teraz: std::time::Instant) -> VysledokIptv {
+        let c = u32::from(c.min(9));
+        let (n, pocet) = match self.cislo {
+            Some((n, p, _)) => (n.saturating_mul(10).saturating_add(c), p + 1),
+            None => (c, 1),
+        };
+        if pocet >= NAJVIAC_CISLIC {
+            self.cislo = None;
+            return self.vyber_cislo(n);
+        }
+        self.cislo = Some((n, pocet, teraz));
+        VysledokIptv::nic()
+    }
+
+    /// Kedy sa vyberie rozpísané číslo stanice.
+    pub fn termin(&self) -> Option<std::time::Instant> {
+        self.cislo.map(|(_, _, t)| t + PAUZA_CISLA)
+    }
+
+    /// Čas prešiel – rozpísané číslo stanice sa vyberie.
+    pub fn cas_vyprsal(&mut self, teraz: std::time::Instant) -> VysledokIptv {
+        match self.cislo {
+            Some((n, _, t)) if teraz >= t + PAUZA_CISLA => {
+                self.cislo = None;
+                self.vyber_cislo(n)
+            }
+            _ => VysledokIptv::nic(),
+        }
+    }
+
+    fn vyber_cislo(&mut self, n: u32) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        match self.cisla.iter().position(|&x| x == n) {
+            Some(i) => {
+                self.prehravana = Some(i);
+                v.zaznam.push(format!("IPTV: stanica číslo {n}"));
+                v.prikazy.push(PrikazIptv::Prehraj(i));
+            }
+            None => v.zaznam.push(format!("IPTV: stanica číslo {n} nie je")),
+        }
+        v
+    }
+
     /// Stanica vedľa prehrávanej v aktívnej skupine zoznamu (`krok` +1 = CH+, −1 = CH−), dookola.
     pub fn susedna(&self, krok: isize) -> Option<usize> {
         let ObrazovkaIptv::Stanice(z) = &self.obrazovka else { return None };
@@ -766,6 +827,7 @@ impl RelaciaIptv {
                     v.zaznam.push("IPTV: stanice po zrušenom overení – zahodené".into());
                     return v;
                 }
+                self.cisla = u.stanice.iter().map(|x| x.cislo).collect();
                 let mut z = orchidea_tv::iptv::ZoznamStanic::nova(self.stupnica, *u);
                 if let Some((teraz, posun_s)) = self.cas {
                     z.udalost(UdalostStanic::Cas { teraz, posun_s });
@@ -992,6 +1054,21 @@ mod testy {
         // CH+/CH− dookola v aktívnej skupine
         r.prehravana = Some(2);
         assert_eq!((r.susedna(1), r.susedna(-1)), (Some(0), Some(1)));
+        // číslo stanice z ovládača: po pauze alebo hneď po štvrtej číslici; neexistujúce len do záznamu
+        let t0 = std::time::Instant::now();
+        assert!(r.kluc(Kluc::Cislica(2)).prikazy.is_empty());
+        assert!(r.termin().is_some());
+        assert!(r.cas_vyprsal(t0).prikazy.is_empty(), "pred pauzou nič");
+        let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
+        assert_eq!((v.prikazy, r.prehravana), (vec![PrikazIptv::Prehraj(1)], Some(1)));
+        for c in [0, 0, 0] {
+            r.cislica(c, t0);
+        }
+        let v = r.cislica(3, t0);
+        assert_eq!(v.prikazy, vec![PrikazIptv::Prehraj(2)], "číslo 0003 po štvrtej číslici");
+        r.cislica(9, t0);
+        let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
+        assert!(v.prikazy.is_empty() && v.zaznam[0].contains("9 nie je"));
         // Domov aj Späť zo zoznamu → odchod (stav na kartu)
         let v = r.kluc(Kluc::Domov);
         assert!(matches!(v.krok, KrokIptv::Zavriet) && v.prikazy == vec![PrikazIptv::Odchod]);

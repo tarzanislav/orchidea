@@ -533,8 +533,13 @@ fn relacia_iptv(
             kroky.push(r.minuta(teraz_s, posun_miestneho_casu(teraz_s)));
         }
         if kroky.is_empty() {
-            let k = match vstup.recv_timeout(do_dalsej_minuty(teraz_unix_ms())) {
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            // čaká do ďalšej minúty, alebo kým sa nevyberie rozpísané číslo stanice
+            let mut cakaj = do_dalsej_minuty(teraz_unix_ms());
+            if let Some(t) = r.termin() {
+                cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
+            }
+            let k = match vstup.recv_timeout(cakaj) {
+                Err(mpsc::RecvTimeoutError::Timeout) => vec![r.cas_vyprsal(std::time::Instant::now())],
                 Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
                     let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
                     return Ok((o, KoniecIptv::KoniecVstupu));
@@ -549,6 +554,8 @@ fn relacia_iptv(
                 Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
                     znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
                 }
+                // číslica mimo písania = číslo stanice (zoznam ju odovzdá relácii)
+                Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) => vec![r.kluc(orchidea_tv::Kluc::Cislica(c))],
                 Ok(Vstup::Tlacidlo(t)) => kluc_domova(t).map(|k| r.kluc(k)).into_iter().collect(),
                 Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
                     let _ = o.stav(StavObrazu::Zapnuty);
@@ -660,7 +667,25 @@ fn prehraj_prud(
     };
     let mut koniec_vstupu = false;
     loop {
-        let tlacidlo = match vstup.recv() {
+        // číslo stanice: čaká sa najviac do termínu výberu
+        let prijate = match r.termin() {
+            Some(t) => match vstup.recv_timeout(t.saturating_duration_since(std::time::Instant::now())) {
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let k = r.cas_vyprsal(std::time::Instant::now());
+                    for z in k.zaznam {
+                        println!("TV {z}");
+                    }
+                    for p in k.prikazy {
+                        let _ = vlakno.send(p);
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+                Ok(x) => Ok(x),
+            },
+            None => vstup.recv(),
+        };
+        let tlacidlo = match prijate {
             Ok(Vstup::Prehravac(riadok)) => {
                 // adresy nikdy do záznamu (prehrávač ich podľa D nevypisuje – obrana navyše)
                 if !riadok.contains("://") {
@@ -703,6 +728,16 @@ fn prehraj_prud(
             }
         };
         let krok = match tlacidlo {
+            Tlacidlo::Cislo(c) => {
+                let k = r.cislica(c, std::time::Instant::now());
+                for z in k.zaznam {
+                    println!("TV {z}");
+                }
+                for p in k.prikazy {
+                    let _ = vlakno.send(p);
+                }
+                continue;
+            }
             Tlacidlo::Dalsi | Tlacidlo::Hore => 1,
             Tlacidlo::Predosly | Tlacidlo::Dole => -1,
             Tlacidlo::Spat | Tlacidlo::Stop | Tlacidlo::Domov => {
