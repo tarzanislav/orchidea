@@ -505,6 +505,13 @@ fn udalost(t: &str, zoznam: &[Zariadenie]) -> Option<Aktualizacia> {
         let (z, zvysok) = r.split_once(" → ")?;
         return Some(nova(ZBERAC_NA_PC, z, prve_slovo(zvysok)?, S::Instaluje, ""));
     }
+    // H25: „zberač sa aktualizuje automaticky: abc0001 → beef123 (nečinnosť 12 min) – zavrie sa …“
+    if let Some(r) = t.strip_prefix("zberač sa aktualizuje automaticky: ") {
+        let (z, zvysok) = r.split_once(" → ")?;
+        let dovod = zvysok.split_once(" (").and_then(|(_, d)| d.split_once(')')).map_or("", |(d, _)| d);
+        let poznamka = if dovod.is_empty() { "automaticky".into() } else { format!("automaticky ({dovod})") };
+        return Some(nova(ZBERAC_NA_PC, z, prve_slovo(zvysok)?, S::Instaluje, &poznamka));
+    }
     if let Some(r) = t.strip_prefix("aktualizácia zberača: nová verzia ") {
         return Some(nova(ZBERAC_NA_PC, "", prve_slovo(r)?, S::Pripravena, ""));
     }
@@ -1537,6 +1544,28 @@ mod skusky {
         assert!(v.iter().all(|a| !a.poznamka.contains('\u{0}')));
         assert_eq!(meno_krabicky("07 Raspberry Pi (b8-27-eb-00-00-07)", &zoznam()), "07 Raspberry Pi");
         assert_eq!(meno_krabicky("x (0000000000000003)", &zoznam()), "03 RPi 3 B+");
+    }
+
+    /// H25: automatická inštalácia zberača v denníku PC – „inštaluje sa“ s dôvodom, po spustení potvrdená.
+    #[test]
+    fn automaticka_aktualizacia_zberaca_z_dennika() {
+        let pc = "\
+2026-12-05 15:00:00  nová verzia zberača beef123 prevzatá zo servera a overená – nainštaluje sa sama, keď nebudete pracovať s počítačom (najneskôr o 6 h), alebo kliknutím v okne
+2026-12-05 15:31:05  zberač sa aktualizuje automaticky: abc0001 → beef123 (nečinnosť 12 min) – zavrie sa a o pár sekúnd sa spustí nová verzia
+2026-12-05 15:31:12  zberač spustený · verzia 0.1.0 · beef123 · priečinok X · zariadení v zozname 3 · kľúč domácnosti ✓
+";
+        let v = aktualizacie(&[(pc, true)], &zoznam());
+        let stavy: Vec<(&str, &str, &str)> =
+            v.iter().map(|a| (a.z_verzie.as_str(), a.na_verziu.as_str(), a.stav.text())).collect();
+        assert_eq!(
+            stavy,
+            vec![
+                ("abc0001", "beef123", "potvrdená"),
+                ("abc0001", "beef123", "inštaluje sa"),
+                ("", "beef123", "pripravená")
+            ]
+        );
+        assert_eq!(v[1].poznamka, "automaticky (nečinnosť 12 min)");
     }
 
     #[test]

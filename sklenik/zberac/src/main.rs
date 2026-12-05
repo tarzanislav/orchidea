@@ -605,8 +605,8 @@ fn main() {
                                     Err(_) => {}
                                 }
                             }
-                            // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia kliknutím
-                            // v okne alebo pri ďalšom spustení)
+                            // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia sama – H25,
+                            // kliknutím v okne alebo pri ďalšom spustení)
                             if cfg!(windows) {
                                 match synchronizacia::prevezmi_zberac(
                                     &mut sv,
@@ -618,7 +618,7 @@ fn main() {
                                     Ok(Some(v)) => {
                                         chyba_prevzatia.clear();
                                         hlas(&format!(
-                                            "nová verzia zberača {v} prevzatá zo servera a overená – nainštaluje sa kliknutím v okne alebo pri ďalšom spustení"
+                                            "nová verzia zberača {v} prevzatá zo servera a overená – nainštaluje sa sama, keď nebudete pracovať s počítačom (najneskôr o 6 h), alebo kliknutím v okne"
                                         ))
                                     }
                                     Ok(None) => chyba_prevzatia.clear(),
@@ -657,18 +657,48 @@ fn main() {
         let _ = std::thread::Builder::new().name("samoaktualizacia".into()).spawn(move || {
             let mut posledne = String::new();
             let mut pri_starte = true;
+            // H25: verzia, ktorej automatická inštalácia zlyhala – znova sa sama neskúša (kliknutie a štart áno)
+            let mut zlyhala: Option<String> = None;
             loop {
+                // kontrolovať častejšie (každých 5 s) – čaká sa už len na bezpečnú chvíľu
+                let mut skoro = false;
                 // R272 (Windows): nová verzia sa nainštaluje po kliknutí v okne alebo pri štarte – len v bezpečnej
-                // chvíli (nebeží synchronizácia, krabičky 30 s mlčia); inak počká a skúsi o 5 s
-                if cfg!(windows) && aktualizacia::pripravena_verzia(&z.ponuky).is_some() {
+                // chvíli (nebeží synchronizácia, krabičky 30 s mlčia); inak počká a skúsi o 5 s.
+                // H25: bez kliknutia sa nainštaluje sama, keď vlastník nepracuje s počítačom (najneskôr o 6 h) –
+                // dve kontroly 6 s po sebe (medzi nimi okno odoberie ikonu pri hodinách)
+                let verzia = if cfg!(windows) { aktualizacia::pripravena_verzia(&z.ponuky) } else { None };
+                let teraz = aktualizacia::teraz();
+                if let Some(od) = aktualizacia::pripravena_od(verzia.as_deref(), teraz)
+                    && let Some(verzia) = verzia
+                {
                     if pri_starte && !aktualizacia::ziadost_instalacie() {
                         aktualizacia::ziadaj_pri_starte();
                     }
-                    if aktualizacia::ziadost_instalacie()
-                        && aktualizacia::bezpecna_chvila()
-                        && let Err(e) = aktualizacia::nainstaluj(&z.ponuky, &*hlas)
-                    {
-                        hlas(&format!("aktualizácia zberača: {e}"));
+                    if aktualizacia::ziadost_instalacie() && !aktualizacia::automaticka_caka() {
+                        if aktualizacia::bezpecna_chvila()
+                            && let Err(e) = aktualizacia::nainstaluj(&z.ponuky, &*hlas, None)
+                        {
+                            hlas(&format!("aktualizácia zberača: {e}"));
+                        }
+                    } else if zlyhala.as_deref() != Some(verzia.as_str()) {
+                        let necinnost = aktualizacia::necinnost_s();
+                        let dialog = aktualizacia::dialog_otvoreny();
+                        let mozno = |bezpecna: bool| {
+                            aktualizacia::cas_na_automaticku_instalaciu(
+                                od, teraz, necinnost, dialog, bezpecna,
+                            )
+                        };
+                        let dovod = aktualizacia::dovod_automatickej(necinnost);
+                        if !mozno(aktualizacia::bezpecna_chvila()) {
+                            aktualizacia::zrus_automaticku();
+                        } else if !aktualizacia::automaticka_caka() {
+                            aktualizacia::ziadaj_automaticky(&dovod);
+                        } else if let Err(e) = aktualizacia::nainstaluj(&z.ponuky, &*hlas, Some(&dovod)) {
+                            hlas(&format!("aktualizácia zberača (automatická): {e}"));
+                            aktualizacia::zrus_automaticku();
+                            zlyhala = Some(verzia.clone());
+                        }
+                        skoro = mozno(true);
                     }
                 }
                 pri_starte = false;
@@ -682,7 +712,13 @@ fn main() {
                 for t in aktualizacia::obnov_pomocne(&z.ponuky) {
                     hlas(&t);
                 }
-                let cakaj = if aktualizacia::ziadost_instalacie() { 5 } else { 60 };
+                let cakaj = if aktualizacia::automaticka_caka() {
+                    6
+                } else if aktualizacia::ziadost_instalacie() || skoro {
+                    5
+                } else {
+                    60
+                };
                 std::thread::sleep(std::time::Duration::from_secs(cakaj));
             }
         });
