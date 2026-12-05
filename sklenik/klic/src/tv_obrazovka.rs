@@ -598,7 +598,7 @@ fn relacia_iptv(
                     drop(o);
                     // A8: prehrávanie = činnosť pre správcu systému (nezhasína obraz ani televízor)
                     println!("PREHRAVANIE 1");
-                    let koniec = prehraj_prud(&u, vstup, odosli, vlakno, &mut r, ine);
+                    let koniec = prehraj_prud(&u, vstup, odosli, vlakno, &mut r, v, ine);
                     println!("PREHRAVANIE 0");
                     if koniec {
                         let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
@@ -671,15 +671,21 @@ fn relacia_iptv(
 
 /// I4: živá stanica v `klic --prehraj --prud` (D, I2). Úloha (adresa len na vstupe) ako prvá; CH+/CH− (aj
 /// ▲/▼) pošle vláknu ďalšiu stanicu a jej úlohu tomu istému prehrávaču (prepnutie v procese, D). Späť, Stop
-/// a Domov prehrávač zastavia. Vráti `true`, ak správca systému zavrel vstup.
+/// a Domov prehrávač zastavia. Rádio (D ffd7b36, riadok `PRUD_LEN_ZVUK`): prehrávač obrazovku neotvorí – relácia
+/// ukáže zoznam staníc; pred prepnutím stanice ju zasa uvoľní (stanica s obrazom ju potrebuje). Vráti `true`,
+/// ak správca systému zavrel vstup.
+#[allow(clippy::too_many_arguments)]
 fn prehraj_prud(
     uloha: &lyra_prud::UlohaPrudu,
     vstup: &mpsc::Receiver<Vstup>,
     odosli: &mpsc::Sender<Vstup>,
     vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
     r: &mut crate::iptv::RelaciaIptv,
+    v: &Vzhlad,
     ine: &mut Vec<Vstup>,
 ) -> bool {
+    // obrazovka relácie pri rádiu (inak ju drží prehrávač)
+    let mut obraz_radia: Option<Obrazovka> = None;
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
     let mut dieta = match Command::new("/proc/self/exe")
@@ -737,6 +743,11 @@ fn prehraj_prud(
                     for p in k.prikazy {
                         let _ = vlakno.send(p);
                     }
+                    if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                        && let Some(kr) = r.kresli(v)
+                    {
+                        o.prenes(&kr);
+                    }
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
@@ -750,6 +761,18 @@ fn prehraj_prud(
                 if !riadok.contains("://") {
                     println!("TV {riadok}");
                 }
+                // rádio: obrazovku má relácia – zoznam staníc
+                if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
+                    match Obrazovka::otvor() {
+                        Ok((mut o, _)) => {
+                            if let Some(k) = r.kresli(v) {
+                                o.prenes(&k);
+                            }
+                            obraz_radia = Some(o);
+                        }
+                        Err(e) => println!("TV IPTV: rádio – obrazovka sa neotvorila: {e}"),
+                    }
+                }
                 continue;
             }
             Ok(Vstup::PrehravacKoniec) | Err(_) => break,
@@ -758,8 +781,9 @@ fn prehraj_prud(
                 stop(&mut vstup_prehravaca);
                 continue;
             }
-            // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču
+            // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
             Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Uloha(u))) => {
+                obraz_radia = None;
                 if let Err(e) = u.zapis(&mut vstup_prehravaca) {
                     println!("TV IPTV: úloha prepnutia sa nezapísala: {e}");
                 }
@@ -773,6 +797,11 @@ fn prehraj_prud(
                 }
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
+                }
+                if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                    && let Some(kr) = r.kresli(v)
+                {
+                    o.prenes(&kr);
                 }
                 continue;
             }
@@ -795,6 +824,12 @@ fn prehraj_prud(
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
                 }
+                // pri rádiu je rozpísané číslo v hlavičke zoznamu
+                if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                    && let Some(kr) = r.kresli(v)
+                {
+                    o.prenes(&kr);
+                }
                 continue;
             }
             Tlacidlo::Dalsi | Tlacidlo::Hore => 1,
@@ -815,6 +850,7 @@ fn prehraj_prud(
             let _ = vlakno.send(crate::iptv::PrikazIptv::Prehraj(i));
         }
     }
+    drop(obraz_radia);
     drop(vstup_prehravaca);
     let _ = dieta.wait();
     koniec_vstupu

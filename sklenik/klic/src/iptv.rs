@@ -1202,7 +1202,18 @@ impl RelaciaIptv {
             return self.vyber_cislo(n);
         }
         self.cislo = Some((n, pocet, teraz));
-        VysledokIptv::nic()
+        let mut v = VysledokIptv::nic();
+        self.ukaz_cislo(Some((n, pocet)), &mut v);
+        v
+    }
+
+    /// Rozpísané číslo v hlavičke zoznamu staníc (C 3860064) – „12_“ a meno stanice; `None` skryje.
+    fn ukaz_cislo(&mut self, c: Option<(u32, u8)>, v: &mut VysledokIptv) {
+        if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+            && z.udalost(orchidea_tv::iptv::UdalostStanic::Cislo(c)).prekresli.is_some()
+        {
+            v.krok = KrokIptv::Kresli;
+        }
     }
 
     /// Kedy sa vyberie rozpísané číslo stanice.
@@ -1223,6 +1234,7 @@ impl RelaciaIptv {
 
     fn vyber_cislo(&mut self, n: u32) -> VysledokIptv {
         let mut v = VysledokIptv::nic();
+        self.ukaz_cislo(None, &mut v);
         match self.cisla.iter().position(|&x| x == n) {
             Some(i) => {
                 self.prehravana = Some(i);
@@ -1726,9 +1738,10 @@ mod testy {
         assert!(r.cas_vyprsal(t0).prikazy.is_empty(), "pred pauzou nič");
         let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
         assert_eq!((v.prikazy, r.prehravana), (vec![PrikazIptv::Prehraj(1)], Some(1)));
-        for c in [0, 0, 0] {
+        for c in [0, 0] {
             r.cislica(c, t0);
         }
+        assert!(matches!(r.cislica(0, t0).krok, KrokIptv::Kresli), "rozpísané číslo v hlavičke");
         let v = r.cislica(3, t0);
         assert_eq!(v.prikazy, vec![PrikazIptv::Prehraj(2)], "číslo 0003 po štvrtej číslici");
         r.cislica(9, t0);
