@@ -8,12 +8,20 @@ name: AAC – rozhodca dekodéra a konformančné toky (D4)
 # - D4-0 (aac-dekoder/nastroje/iso_pas.py): zistí, či sú konformančné toky ISO/IEC 14496-26 na ISO PAS; ak áno, časť
 #   AAC-LC stiahne len do pamäte behúňa (actions/cache) – nikdy do repozitára ani do artefaktov (repozitár je verejný).
 #   Návrh MPEG N2203 sa tu nesťahuje.
+# - H22 (plán C, aac-dekoder/nastroje/zmeraj_pasma.py + príklad zmeraj_pasma): meranie tabuliek AAC-LC na tokoch ISO
+#   (swb_offset pri 64–96 kHz, TNS_MAX_BANDS, rád TNS) – len pri ručnom spustení so vstupom meranie_tabuliek alebo pri
+#   pushi so značkou [meranie tabuliek] v správe commitu; do súhrnu idú len odvodené čísla.
 on:
   push:
     paths:
       - "aac-dekoder/**"
       - ".github/workflows/aac.yml"
   workflow_dispatch:
+    inputs:
+      meranie_tabuliek:
+        description: "H22: meranie tabuliek AAC-LC (swb_offset 64–96 kHz, TNS_MAX_BANDS) na tokoch ISO/IEC 14496-26"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -90,3 +98,11 @@ jobs:
           echo "### AAC – rozhodca dekodéra (P1)" >> "$GITHUB_STEP_SUMMARY"
           python3 aac-dekoder/nastroje/over_aac.py "$PROGRAM" "$RUNNER_TEMP/aac" --iso aac-iso \
             ${MEDIA:+--media "$MEDIA"} | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: H22 – meranie tabuliek AAC-LC na tokoch ISO (swb_offset 64–96 kHz, TNS_MAX_BANDS)
+        if: ${{ !cancelled() && steps.iso.outputs.kluc != '' && (inputs.meranie_tabuliek || contains(github.event.head_commit.message, '[meranie tabuliek]')) }}
+        shell: bash
+        run: |
+          rustup toolchain install && rustup show
+          cargo build --locked --release -p orchidea-aac-dekoder --example zmeraj_pasma
+          python3 aac-dekoder/nastroje/zmeraj_pasma.py target/release/examples/zmeraj_pasma aac-iso "$RUNNER_TEMP/meranie" \
+            --cas 1200 | tee -a "$GITHUB_STEP_SUMMARY"

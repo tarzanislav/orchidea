@@ -562,9 +562,9 @@ def pokrytie_text(aac):
     return ", ".join(casti) or "–"
 
 
-# frekvencie, ktorých pásma (swb_offset) dostupný text N2203 nemá (tab. 2.12 odrezaná, 88,2/96 kHz chýbajú,
-# 7350 Hz je z novšej normy) – náš dekodér vráti kód 3 a prehrávanie použije vonkajší dekodér
-BEZ_TABULIEK = {7350, 64000, 88200, 96000}
+# frekvencie, ktorých pásma (swb_offset) N2203 nemá (7350 Hz je z novšej normy) – náš dekodér vráti kód 3 a prehrávanie
+# použije vonkajší dekodér; 64–96 kHz majú pásma od 5. 12. (FCD tab. 2.12 – 2.15, zmerané H22 – plán C)
+BEZ_TABULIEK = {7350}
 # PNS: rozdiel energie v pásme frekvencií najviac ±1,5 dB (šum sa nedá porovnať po vzorkách)
 SUM_DB = 1.5
 SUM_PASMA = [(0, 2000), (2000, 4000), (4000, 8000), (8000, 12000), (12000, 16000), (16000, 24000)]

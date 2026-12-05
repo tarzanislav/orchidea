@@ -71,13 +71,47 @@ impl IcsInfo {
     }
 }
 
+/// Hranice pásiem dlhého a krátkeho okna (`swb_offset`), z ktorých syntax berie počet koeficientov sekcií
+/// a horné `max_sfb`. Bežne podľa indexu frekvencie ([`Pasma::pre_index`]); **háčik merania** (H22): príklad
+/// `zmeraj_pasma` dosadí kandidátne hranice zvonka a hľadá tie, s ktorými každý rámec konformančného toku
+/// sedí do posledného bitu – inak syntax od vzorkovacej frekvencie nezávisí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pasma<'a> {
+    /// `swb_offset_long_window` (dlhé okno, štart, stop): `num_swb + 1` hraníc od 0
+    pub dlhe: &'a [u16],
+    /// `swb_offset_short_window` (EIGHT_SHORT)
+    pub kratke: &'a [u16],
+}
+
+impl Pasma<'static> {
+    /// Tabuľky podľa `sampling_frequency_index`; `MimoRozsahu`, ak tabuľka v zdroji nie je.
+    pub fn pre_index(index_frekvencie: u8) -> Vysledok<Pasma<'static>> {
+        match (swb_offset(index_frekvencie, false), swb_offset(index_frekvencie, true)) {
+            (Some(dlhe), Some(kratke)) => Ok(Pasma { dlhe, kratke }),
+            _ => Err(mimo(&format!("vzorkovacia frekvencia s indexom {index_frekvencie}"))),
+        }
+    }
+}
+
+impl<'a> Pasma<'a> {
+    /// Hranice pre okno: `kratke` = EIGHT_SHORT_SEQUENCE, inak dlhé okno.
+    pub fn okna(&self, kratke: bool) -> &'a [u16] {
+        if kratke { self.kratke } else { self.dlhe }
+    }
+}
+
 /// `ics_info` (N2203 tab. 1-25, opis kap. 7).
 pub fn citaj_ics_info(b: &mut Bity, index_frekvencie: u8) -> Vysledok<IcsInfo> {
+    citaj_ics_info_s(b, &Pasma::pre_index(index_frekvencie)?)
+}
+
+/// `ics_info` s hranicami pásiem zvonka (pozri [`Pasma`]); z nich len horná hranica `max_sfb` (`num_swb`).
+pub fn citaj_ics_info_s(b: &mut Bity, pasma: &Pasma<'_>) -> Vysledok<IcsInfo> {
     let _vyhradeny = b.bit()?;
     let sekvencia = SekvenciaOkien::z_bitov(b.citaj(2)? as u8);
     let tvar = TvarOkna::z_bitu(b.citaj(1)? as u8);
     let mut i = IcsInfo { sekvencia, tvar, ..IcsInfo::default() };
-    let pocet_pasiem = i.hranice(index_frekvencie)?.len() - 1;
+    let pocet_pasiem = pasma.okna(i.kratke()).len().saturating_sub(1);
     if i.kratke() {
         i.max_sfb = b.citaj(4)? as usize;
         let zoskupenie = b.citaj(7)?;
@@ -308,13 +342,23 @@ pub fn citaj_kanal(
     index_frekvencie: u8,
     k: &mut Kanal,
 ) -> Vysledok<()> {
+    citaj_kanal_s(b, spolocne, &Pasma::pre_index(index_frekvencie)?, k)
+}
+
+/// Časť `individual_channel_stream` pred `spectral_data`: `global_gain`, `ics_info`, sekcie, škálovacie faktory,
+/// pulzy, TNS a bit `gain_control_data_present`. Od hraníc pásiem závisí len kontrola `max_sfb`.
+fn hlava_kanala(
+    b: &mut Bity,
+    spolocne: Option<&IcsInfo>,
+    pasma: &Pasma<'_>,
+    k: &mut Kanal,
+) -> Vysledok<Option<Pulzy>> {
     k.global_gain = b.citaj(8)? as u8;
     k.ics = match spolocne {
         Some(i) => *i,
-        None => citaj_ics_info(b, index_frekvencie)?,
+        None => citaj_ics_info_s(b, pasma)?,
     };
     let ics = k.ics;
-    let hranice = ics.hranice(index_frekvencie)?;
     k.knihy.fill(0);
     k.hodnoty.fill(0);
     citaj_sekcie(b, &ics, k)?;
@@ -330,6 +374,38 @@ pub fn citaj_kanal(
     k.tns = if b.bit()? { Some(citaj_tns(b, &ics)?) } else { None };
     if b.bit()? {
         return Err(mimo("gain_control_data (profil SSR)"));
+    }
+    Ok(pulzy)
+}
+
+/// Len časť kanála pred `spectral_data` (pozri [`citaj_kanal_s`]) – **háčik merania** (H22): z kníh sekcií
+/// v `k.knihy` príklad `zmeraj_pasma` zistí, ktoré hranice pásiem rámec potrebuje, skôr než ich dosadí.
+pub fn citaj_hlavu_kanala(
+    b: &mut Bity,
+    spolocne: Option<&IcsInfo>,
+    pasma: &Pasma<'_>,
+    k: &mut Kanal,
+) -> Vysledok<()> {
+    hlava_kanala(b, spolocne, pasma, k).map(|_| ())
+}
+
+/// `individual_channel_stream` s hranicami pásiem zvonka (pozri [`Pasma`]) – inak rovnaké ako [`citaj_kanal`].
+pub fn citaj_kanal_s(
+    b: &mut Bity,
+    spolocne: Option<&IcsInfo>,
+    pasma: &Pasma<'_>,
+    k: &mut Kanal,
+) -> Vysledok<()> {
+    let pulzy = hlava_kanala(b, spolocne, pasma, k)?;
+    let ics = k.ics;
+    let hranice = pasma.okna(ics.kratke());
+    // spoločné `ics_info` z CPE mohlo prejsť kontrolou s inými hranicami (len pri háčiku merania)
+    if hranice.len() <= ics.max_sfb {
+        return Err(poskodene(&format!(
+            "max_sfb {} > {} pásiem",
+            ics.max_sfb,
+            hranice.len().saturating_sub(1)
+        )));
     }
     citaj_spektrum(b, &ics, hranice, k)?;
     k.pulzy = pulzy.is_some();
@@ -603,8 +679,8 @@ mod skusky {
             "max_sfb > 49"
         );
         assert!(
-            matches!(citaj_ics_info(&mut Bity::nove(&[0, 0, 0]), 0), Err(Chyba::MimoRozsahu(_))),
-            "96 kHz"
+            matches!(citaj_ics_info(&mut Bity::nove(&[0, 0, 0]), 12), Err(Chyba::MimoRozsahu(_))),
+            "7350 Hz (index 12) nemá tabuľku"
         );
     }
 

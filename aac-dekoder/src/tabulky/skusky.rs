@@ -294,11 +294,12 @@ fn unikove_postupnosti() {
 }
 
 /// Počty pásiem (dlhé, krátke) z hlavičiek tabuliek N2203 (num_swb_long_window, num_swb_short_window)
-/// podľa indexu frekvencie; `None` = tabuľka v dostupnom texte nie je.
+/// podľa indexu frekvencie; `None` = tabuľka nie je (vyhradené indexy). 64, 88,2 a 96 kHz: FCD tab. 2.12 – 2.15
+/// (47/12, 41/12) – zhodné s meraním H22 na tokoch ISO/IEC 14496-26.
 const POCTY_PASIEM: [(u8, Option<(usize, usize)>); 16] = [
-    (0, None),
-    (1, None),
-    (2, None),
+    (0, Some((41, 12))),
+    (1, Some((41, 12))),
+    (2, Some((47, 12))),
     (3, Some((49, 14))),
     (4, Some((49, 14))),
     (5, Some((51, 14))),
@@ -342,9 +343,12 @@ fn pasma_rastu_a_pocty_sedia() {
 #[test]
 fn pasma_suhlasia_s_tabulkou_prediktorov() {
     // N2203 kap. 3.5.2 (predikcia profilu Main): Pred_SFB_MAX a počet prediktorov = swb_offset[Pred_SFB_MAX];
-    // nezávislá kontrola prepisu tabuliek pásiem (riadky 96, 88,2 a 64 kHz sa nedajú overiť – tabuľky
-    // chýbajú)
-    let prediktory: [(u8, usize, u16); 9] = [
+    // nezávislá kontrola prepisu tabuliek pásiem – aj 96, 88,2 a 64 kHz (tabuľka prediktorov je v dostupnom
+    // texte celá, tab. 2.12 – 2.15 nie)
+    let prediktory: [(u8, usize, u16); 12] = [
+        (0, 33, 512),
+        (1, 33, 512),
+        (2, 38, 664),
         (3, 40, 672),
         (4, 40, 672),
         (5, 40, 672),
@@ -358,6 +362,38 @@ fn pasma_suhlasia_s_tabulkou_prediktorov() {
     for (index, sfb, pocet) in prediktory {
         assert_eq!(swb_offset_dlhe(index).unwrap()[sfb], pocet, "index {index}");
     }
+}
+
+/// Regresia (H22): pridanie 64, 88,2 a 96 kHz nezmenilo tabuľky 8–48 kHz – odtlačok Σ (j + 1) · swb_offset[j]
+/// dlhého a krátkeho okna, vypočítaný pred zmenou.
+#[test]
+fn pasma_doterajsich_frekvencii_sa_nezmenili() {
+    let odtlacok = |t: &[u16]| t.iter().enumerate().map(|(j, &v)| (j as u64 + 1) * u64::from(v)).sum::<u64>();
+    let pred_zmenou: [(u8, u64, u64); 9] = [
+        (3, 626136, 8164),
+        (4, 626136, 8164),
+        (5, 726776, 8164),
+        (6, 488236, 8720),
+        (7, 488236, 8720),
+        (8, 457300, 8444),
+        (9, 457300, 8444),
+        (10, 457300, 8444),
+        (11, 424216, 8564),
+    ];
+    for (index, dlhe, kratke) in pred_zmenou {
+        assert_eq!(odtlacok(swb_offset_dlhe(index).unwrap()), dlhe, "index {index}, dlhé okno");
+        assert_eq!(odtlacok(swb_offset_kratke(index).unwrap()), kratke, "index {index}, krátke okno");
+    }
+    // 88,2 a 96 kHz majú jednu tabuľku (FCD tab. 2.12–2.15; meranie H22 na oboch frekvenciách)
+    assert_eq!(swb_offset_dlhe(0), swb_offset_dlhe(1));
+    assert_eq!(swb_offset_kratke(0), swb_offset_kratke(2));
+}
+
+/// 64 kHz proti začiatku tab. 2.12 na odrezanej str. 71 N2203 (prvé dva riadky oboch stĺpcov, `num_swb` 47).
+#[test]
+fn pasma_64_suhlasia_so_zaciatkom_tab_2_12() {
+    let t = swb_offset_dlhe(2).unwrap();
+    assert_eq!((t.len() - 1, t[0], t[1], t[24], t[25]), (47, 0, 4, 172, 192));
 }
 
 #[test]

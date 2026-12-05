@@ -246,7 +246,7 @@ const NA_JEDNOTKU: f32 = 1.0 / 32768.0;
 
 impl DekoderAac {
     /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS). Len AAC-LC bez SBR a PS
-    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–48 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
+    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–96 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
     /// vráti kód 3).
     pub fn novy(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
         if konf.typ_objektu != AOT_LC {
@@ -757,9 +757,11 @@ mod skusky {
         assert!(matches!(DekoderAac::novy(he), Err(Chyba::MimoRozsahu(_))));
         let main = KonfiguraciaAac { typ_objektu: 1, ..k.clone() };
         assert!(matches!(DekoderAac::novy(main), Err(Chyba::MimoRozsahu(_))));
-        let f96 = KonfiguraciaAac { index_frekvencie: 0, frekvencia: 96_000, ..k };
-        let e = DekoderAac::novy(f96).unwrap_err();
-        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("96000"), "{e}");
+        let f96 = KonfiguraciaAac { index_frekvencie: 0, frekvencia: 96_000, ..k.clone() };
+        assert!(DekoderAac::novy(f96).is_ok(), "96 kHz má pásma (FCD N2203 tab. 2.14, zmerané H22)");
+        let f7350 = KonfiguraciaAac { index_frekvencie: 12, frekvencia: 7_350, ..k };
+        let e = DekoderAac::novy(f7350).unwrap_err();
+        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("7350"), "{e}");
         let mut p = Pocty { sce: 1, ..Pocty::default() };
         p.pripocitaj(&Pocty { sce: 2, tns: 3, ..Pocty::default() });
         assert_eq!((p.sce, p.polozky()[15]), (3, ("tns", 3)));
