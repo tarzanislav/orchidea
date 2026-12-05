@@ -157,10 +157,19 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
                 prednacitaj_oblast(r0, s0.0, s0.1, w, h);
                 prednacitaj_oblast(r1, s1.0, s1.1, w, h);
                 let (x0, x1) = (s0.0 as usize, s1.0 as usize);
-                for j in 0..h {
-                    let a = &r0.riadok(s0.1 as usize + j)[x0..x0 + w];
-                    let b = &r1.riadok(s1.1 as usize + j)[x1..x1 + w];
-                    super::simd::priemer_dve(a, b, &mut ciel[j * krok..][..w]);
+                let (y0, y1) = (s0.1 as usize, s1.1 as usize);
+                // oblasť v jednom páse: riadky priamo z kroku (pás sa nehľadá pre každý riadok)
+                if let (Some((d0, k0)), Some((d1, k1))) = (r0.riadky(y0, h), r1.riadky(y1, h)) {
+                    for j in 0..h {
+                        let (a, b) = (&d0[j * k0 + x0..][..w], &d1[j * k1 + x1..][..w]);
+                        super::simd::priemer_dve(a, b, &mut ciel[j * krok..][..w]);
+                    }
+                } else {
+                    for j in 0..h {
+                        let a = &r0.riadok(y0 + j)[x0..x0 + w];
+                        let b = &r1.riadok(y1 + j)[x1..x1 + w];
+                        super::simd::priemer_dve(a, b, &mut ciel[j * krok..][..w]);
+                    }
                 }
                 return;
             }
@@ -455,8 +464,13 @@ fn kopiruj_s_orezanim<Z: Zdroj + ?Sized>(
     let pravy = (sirka - sx).clamp(lavy, sw as i32);
     let od = (sx + lavy) as usize;
     let (lavy, pravy) = (lavy as usize, pravy as usize);
+    // oblasť celá v rovine a v jednom páse: riadky priamo z kroku (pás sa nehľadá pre každý riadok)
+    let pas = if sy >= 0 && sy + sh as i32 <= vyska { rovina.riadky(sy as usize, sh) } else { None };
     for j in 0..sh {
-        let zdroj = rovina.riadok((sy + j as i32).clamp(0, vyska - 1) as usize);
+        let zdroj = match pas {
+            Some((d, k)) => &d[j * k..][..sirka as usize],
+            None => rovina.riadok((sy + j as i32).clamp(0, vyska - 1) as usize),
+        };
         let riadok = &mut ciel[j * krok..][..sw];
         riadok[..lavy].fill(zdroj[0]);
         if pravy > lavy {
