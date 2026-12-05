@@ -838,32 +838,6 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
 
 
-def fft(x):
-    """Radix-2 FFT (dĺžka mocnina 2) – len na rozbor chýb, bez numpy."""
-    n = len(x)
-    a = [complex(t) for t in x]
-    j = 0
-    for i in range(1, n):
-        bit = n >> 1
-        while j & bit:
-            j ^= bit
-            bit >>= 1
-        j |= bit
-        if i < j:
-            a[i], a[j] = a[j], a[i]
-    m = 2
-    while m <= n:
-        w = cmath.exp(-2j * math.pi / m)
-        for k in range(0, n, m):
-            u = 1.0
-            for t in range(m // 2):
-                p, q = a[k + t], a[k + t + m // 2] * u
-                a[k + t], a[k + t + m // 2] = p + q, p - q
-                u *= w
-        m <<= 1
-    return a
-
-
 def profil_ramca(a, b, f, ramec=2048):
     """Kde v rámci je chyba: po riadkoch QMF (64 vzoriek, dB voči priemernej energii riadku vzoru) a po pásmach QMF
     (64 pásiem, podiel energie chyby v %, najväčšie)."""
@@ -872,7 +846,7 @@ def profil_ramca(a, b, f, ramec=2048):
     e_vzoru = max(math.fsum(t * t for t in y) / (ramec // 64), 1e-30)
     riadky = [10 * math.log10(max(math.fsum(t * t for t in d[r * 64:(r + 1) * 64]) / e_vzoru, 1e-15))
               for r in range(ramec // 64)]
-    spektrum = fft(d)
+    spektrum = fft(d)  # spoločná FFT rozhodcu (dĺžka rámca je mocnina 2)
     na_pasmo = ramec // 2 // 64
     pasma = [math.fsum(abs(c) ** 2 for c in spektrum[k * na_pasmo:(k + 1) * na_pasmo]) for k in range(64)]
     spolu = max(math.fsum(pasma), 1e-30)
