@@ -13,6 +13,8 @@ Obsah (dĺžka predvolene 30 s; ceny kodekov sú typické pre hudbu a film):
 - hudba.mp3   – MP3 44,1 kHz stereo 192 kb/s CBR (LAME)
 - hudba.mp2   – MP2 48 kHz stereo 256 kb/s (vysielanie DVB)
 - film51.mkv  – AC-3 5.1 48 kHz 448 kb/s v Matroske
+- hudba.m4a   – AAC-LC 48 kHz stereo 128 kb/s v MP4 (vlastný dekodér AAC, D4b-1)
+- film51aac.mkv – AAC-LC 5.1 48 kHz 384 kb/s v Matroske
 """
 
 import os
@@ -69,6 +71,8 @@ def main():
     ffmpeg(*zdroj(STEREO, 44100, sekund, 2), "-c:a", "libmp3lame", "-b:a", "192k", p("hudba.mp3"))
     ffmpeg(*zdroj(STEREO, 48000, sekund, 2), "-c:a", "mp2", "-b:a", "256k", p("hudba.mp2"))
     ffmpeg(*zdroj(FILM_51, 48000, sekund, 6), "-c:a", "ac3", "-b:a", "448k", p("film51.mkv"))
+    ffmpeg(*zdroj(STEREO, 48000, sekund, 2), "-c:a", "aac", "-b:a", "128k", p("hudba.m4a"))
+    ffmpeg(*zdroj(FILM_51, 48000, sekund, 6), "-c:a", "aac", "-b:a", "384k", p("film51aac.mkv"))
     for m in sorted(os.listdir(ciel)):
         print(f"{m} {os.path.getsize(p(m))} B")
 
