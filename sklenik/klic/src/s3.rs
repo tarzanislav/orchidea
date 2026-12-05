@@ -67,6 +67,9 @@
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
 //! - **R445 veľkosť titulkov**: voľba z nastavení sa uloží na kartu (slot `titulky`, „v1 <0|1|2>“ = malé, stredné,
 //!   veľké); je to voľba televízora, odhlásenie ani nový server ju nemažú.
+//! - **R448 titulky bez nového plánu** (D #27 7442005239): zmena len titulkov pri priamom prúde (vložené, PGS
+//!   kontajnera `kontajner:<i>`, externé) nový plán nežiada – vložené číta prehrávač, externé pošle hostiteľ;
+//!   pri HLS len ak stará alebo nová stopa je vložená (server ju môže napáliť). „Vypnuté“ sa líši od „predvolené“.
 //! - **R447 súbor titulkov** (D 684dec2): pri štarte filmu, novej úlohe (HLS) aj novej adrese (zmena stopy) vlákno
 //!   stiahne vybrané **externé** titulky plánu z podpísanej adresy (adresa ostáva u hostiteľa, najviac 8 MiB) a pošle
 //!   ich prehrávaču (`S3_TITULKY_SUBOR`); vložené titulky číta prehrávač z kontajnera sám.
@@ -1118,14 +1121,39 @@ impl std::fmt::Debug for SuborTitulkov {
 /// R447: stopa titulkov doručená samostatným súborom → (id, odkaz): voľba z OSD (`S3_ZMENA titulky=<id>`, D
 /// #27 7434753531), inak vybraná alebo vynútená stopa plánu.
 fn externe_titulky(plan: &lyra_s3::Plan, volba: Option<&str>) -> Option<(String, String)> {
-    let t = match volba {
-        Some(id) => plan.titulky.iter().find(|t| t.id == id)?,
-        None => {
-            plan.titulky.iter().find(|t| t.vybrane).or_else(|| plan.titulky.iter().find(|t| t.vynutene))?
-        }
-    };
+    let id = vybrane_titulky(plan, volba, volba.is_some())?;
+    let t = plan.titulky.iter().find(|t| t.id == id)?;
     (t.dorucenie == lyra_s3::DorucenieTitulkov::Externe).then_some(())?;
     Some((t.id.clone(), t.url.clone()?))
+}
+
+/// R448: id vybranej stopy titulkov – voľba z OSD (`zvolene`; `None` = vypnuté), inak vybraná alebo vynútená plánu.
+fn vybrane_titulky<'a>(plan: &'a lyra_s3::Plan, volba: Option<&'a str>, zvolene: bool) -> Option<&'a str> {
+    if zvolene {
+        return volba;
+    }
+    plan.titulky
+        .iter()
+        .find(|t| t.vybrane)
+        .or_else(|| plan.titulky.iter().find(|t| t.vynutene))
+        .map(|t| t.id.as_str())
+}
+
+/// R448: treba pre zmenu stôp nový plán? Áno pri inom zvuku; pri titulkách len pri HLS a vloženej stope (starej
+/// alebo novej – server ju môže napáliť). Priamy prúd: vložené (aj PGS kontajnera) číta prehrávač, externé hostiteľ.
+fn zmena_ziada_plan(plan: &lyra_s3::Plan, stare: &VolbyFilmu, nove: &VolbyFilmu) -> bool {
+    if stare.zvuk != nove.zvuk {
+        return true;
+    }
+    if !plan.je_hls() {
+        return false;
+    }
+    let vlozena = |id: Option<&str>| {
+        id.and_then(|i| plan.titulky.iter().find(|t| t.id == i))
+            .is_some_and(|t| t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene)
+    };
+    let stara = vybrane_titulky(plan, stare.titulky.as_deref(), stare.titulky_zvolene);
+    vlozena(stara) || vlozena(nove.titulky.as_deref())
 }
 
 /// R437: podpísaná adresa prúdu – text sa nikdy nevypíše (`{:?}` ukáže len „‹adresa prúdu›“).
@@ -1160,6 +1188,8 @@ struct FilmVlakna {
 struct VolbyFilmu {
     zvuk: Option<u32>,
     titulky: Option<String>,
+    /// R448: titulky zvolené v OSD (`titulky: None` = vypnuté); inak predvolené servera
+    titulky_zvolene: bool,
 }
 
 /// R439: rozbor `S3_ZMENA poloha_ms=… zvuk=<index|-> titulky=<id|->` (len čísla a id; `-` = predvolená / vypnuté).
@@ -1172,9 +1202,15 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
             ("poloha_ms", x) => poloha = Some(x.parse().ok()?),
             ("zvuk", "-") => v.zvuk = None,
             ("zvuk", x) => v.zvuk = Some(x.parse().ok()?),
-            ("titulky", "-") => v.titulky = None,
+            ("titulky", "-") => {
+                v.titulky = None;
+                v.titulky_zvolene = true;
+            }
             // id titulkov servera: `emb_…`/`ext_…` – bez medzier a bez adresy
-            ("titulky", x) if x.len() <= 120 && !x.contains("://") => v.titulky = Some(x.to_string()),
+            ("titulky", x) if x.len() <= 120 && !x.contains("://") => {
+                v.titulky = Some(x.to_string());
+                v.titulky_zvolene = true;
+            }
             _ => return None,
         }
     }
@@ -1564,9 +1600,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
     fn titulky_filmu(&mut self) {
-        let Some((id, odkaz)) =
-            self.film.as_ref().and_then(|f| externe_titulky(&f.plan, f.volby.titulky.as_deref()))
-        else {
+        let Some((id, odkaz)) = self.film.as_ref().and_then(|f| {
+            let id = vybrane_titulky(&f.plan, f.volby.titulky.as_deref(), f.volby.titulky_zvolene)?;
+            externe_titulky(&f.plan, Some(id))
+        }) else {
             return;
         };
         let Some(k) = self.klient() else { return };
@@ -1754,6 +1791,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 volby.zvuk.map_or("predvolený".into(), |z| z.to_string()),
                 if volby.titulky.is_some() { "zapnuté" } else { "vypnuté" }
             )));
+            // R448: len titulky (priamy prúd, alebo HLS bez vloženej stopy) – bez nového plánu
+            if !zmena_ziada_plan(&film.plan, &film.volby, &volby) {
+                (self.posli)(SpravaS3::Zaznam("S3: zmena titulkov – bez nového plánu".into()));
+                let mut film = film;
+                film.volby = volby;
+                self.film = Some(film);
+                self.titulky_filmu();
+                return;
+            }
             self.nova_adresa(film, poloha, volby, "zmena stopy");
         } else if r.trim() == "S3_DALSI" {
             // R439: ďalší diel – stará relácia HLS preč, plán ďalšej položky od začiatku → nová úloha
@@ -3811,6 +3857,36 @@ mod skusky {
     }
 
     #[test]
+    fn zmena_titulkov_bez_planu() {
+        let plan = |t: &str| lyra_s3::typy::rozober_plan(t.as_bytes()).unwrap();
+        let priamy = plan(
+            r#"{"method":"direct","url":"/s","subtitles":[{"id":"emb_1","delivery":"embedded","selected":true},
+               {"id":"ext_2","delivery":"external","url":"/b.vtt"}]}"#,
+        );
+        let hls = plan(
+            r#"{"method":"hls","url":"/h.m3u8","subtitles":[{"id":"emb_1","delivery":"embedded","selected":true},
+               {"id":"ext_2","delivery":"external","url":"/b.vtt"}]}"#,
+        );
+        let zvol = |t: Option<&str>| VolbyFilmu {
+            titulky: t.map(String::from),
+            titulky_zvolene: true,
+            ..Default::default()
+        };
+        let pred = VolbyFilmu::default();
+        // priamy prúd: titulky nikdy nový plán (aj PGS kontajnera → titulky=-), zvuk áno
+        assert!(!zmena_ziada_plan(&priamy, &pred, &zvol(None)));
+        assert!(!zmena_ziada_plan(&priamy, &pred, &zvol(Some("ext_2"))));
+        assert!(zmena_ziada_plan(&priamy, &pred, &VolbyFilmu { zvuk: Some(2), ..Default::default() }));
+        // HLS: z predvolenej vloženej (server môže napáliť) → nový plán; z externej na vypnuté → nie
+        assert!(zmena_ziada_plan(&hls, &pred, &zvol(None)));
+        assert!(!zmena_ziada_plan(&hls, &zvol(Some("ext_2")), &zvol(None)));
+        assert!(zmena_ziada_plan(&hls, &zvol(None), &zvol(Some("emb_1"))));
+        // vypnuté sa líši od predvolených
+        assert_eq!(vybrane_titulky(&priamy, None, true), None);
+        assert_eq!(vybrane_titulky(&priamy, None, false), Some("emb_1"));
+    }
+
+    #[test]
     fn externe_titulky_planu() {
         let plan = |t: &str| lyra_s3::typy::rozober_plan(t.as_bytes()).unwrap();
         let p = plan(
@@ -4196,7 +4272,11 @@ mod skusky {
 
     #[test]
     fn zmena_stopy_z_riadku() {
-        let v = |z: Option<u32>, t: Option<&str>| VolbyFilmu { zvuk: z, titulky: t.map(String::from) };
+        let v = |z: Option<u32>, t: Option<&str>| VolbyFilmu {
+            zvuk: z,
+            titulky: t.map(String::from),
+            titulky_zvolene: true,
+        };
         assert_eq!(
             zmena_z_riadku("S3_ZMENA poloha_ms=5 zvuk=1 titulky=ext_9"),
             Some((5, v(Some(1), Some("ext_9"))))
