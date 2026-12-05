@@ -19,6 +19,9 @@
 //! - **Teraz/ďalej a logá** len pre viditeľné stanice, každé raz (obrazovka C si ich pýta): Xtream krátky program
 //!   (`get_short_epg`) po staniciach, M3U program XMLTV prúdom raz na okno ±hodiny (`FiltrProgramu::okolo`) a v pamäti
 //!   vlákna; logo stiahnuté a zmenšené (`plagat_z_bajtov`, PNG/JPEG).
+//! - **VOD (Xtream filmy a seriály, obrazovky C `KniznicaVod`, `DetailVod`):** kategórie, položky kategórie (v pamäti
+//!   vlákna – hľadanie v celom zozname druhu), plagáty viditeľných položiek, detail filmu alebo seriálu (sezóny,
+//!   diely). Spustenie filmu a dielu čaká na úlohu prehrávača od D.
 //! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
 
 use std::collections::HashMap;
@@ -42,6 +45,12 @@ const PLATNOST_STANIC: std::time::Duration = std::time::Duration::from_secs(30 *
 const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Najviac číslic čísla stanice (po štvrtej sa vyberie hneď).
 const NAJVIAC_CISLIC: u8 = 4;
+/// Najviac výsledkov hľadania VOD (mriežka ich viac neukáže).
+const NAJVIAC_VYSLEDKOV_VOD: usize = 200;
+/// Najväčší plagát VOD (bajty).
+const NAJVIAC_BAJTOV_PLAGATU: usize = 2 << 20;
+/// Šírka plagátu VOD v bodoch 1920 × 1080 (mriežka C ho ešte zmenší pri kreslení).
+const SIRKA_PLAGATU: f32 = 240.0;
 /// Šírka loga v bodoch 1920 × 1080 (riadok zoznamu C má logo 16 : 9 výšky riadka; zmenší sa ešte pri kreslení).
 const SIRKA_LOGA: f32 = 200.0;
 
@@ -148,6 +157,12 @@ pub fn druh_chyby(e: &Chyba) -> &'static str {
     }
 }
 
+/// Rok z dátumu Xtream (`2019-05-01`, `2019`) – prvé štyri číslice.
+fn rok_z_datumu(d: Option<&str>) -> Option<u32> {
+    let d = d?.trim();
+    d.get(..4).filter(|r| r.bytes().all(|b| b.is_ascii_digit())).and_then(|r| r.parse().ok())
+}
+
 /// Relácia programu → relácia pre obrazovku C.
 fn relacia_zoznamu(r: &lyra_iptv::Relacia) -> orchidea_tv::iptv::RelaciaZoznamu {
     orchidea_tv::iptv::RelaciaZoznamu { nazov: r.nazov.clone(), od: r.zaciatok, koniec: r.koniec }
@@ -212,6 +227,18 @@ pub enum PrikazIptv {
     Program { stanice: Vec<usize>, teraz: i64 },
     /// logá staníc (indexy), šírka výstupu v pixeloch
     Loga { stanice: Vec<usize>, sirka: usize },
+    /// VOD: kategórie filmov a seriálov zdroja Xtream → `SpravaIptv::Vod`
+    VodOtvor,
+    /// VOD: položky kategórie (`None` = všetky)
+    VodPolozky(orchidea_tv::iptv::ZiadostVod),
+    /// VOD: hľadanie v menách celého druhu
+    VodHladaj(orchidea_tv::iptv::DruhVod, String),
+    /// VOD: plagáty položiek, šírka výstupu v pixeloch
+    VodPlagaty { polozky: Vec<(orchidea_tv::iptv::DruhVod, u64)>, sirka: usize },
+    /// VOD: detail filmu alebo seriálu
+    VodDetail(orchidea_tv::iptv::DruhVod, u64),
+    /// VOD: plagát otvoreného detailu
+    VodPlagatDetailu { sirka: usize },
 }
 
 /// Správa z vlákna IPTV pre hostiteľa.
@@ -237,6 +264,20 @@ pub enum SpravaIptv {
     },
     /// logo stanice
     Logo(usize, orchidea_tv::s3::Plagat),
+    /// VOD: kategórie (zdroj nie je Xtream alebo chyba → `VodChyba`)
+    Vod(Box<orchidea_tv::iptv::UdajeVod>),
+    /// VOD sa nedá otvoriť (zdroj M3U, sieť, prihlásenie)
+    VodChyba(orchidea_tv::iptv::DruhChybyIptv),
+    /// VOD: položky žiadosti, alebo `None` = chyba
+    VodPolozky(orchidea_tv::iptv::ZiadostVod, Option<Vec<orchidea_tv::iptv::PolozkaVod>>),
+    /// VOD: výsledky hľadania
+    VodVysledky(orchidea_tv::iptv::DruhVod, Vec<orchidea_tv::iptv::PolozkaVod>),
+    /// VOD: plagát položky
+    VodPlagat(orchidea_tv::iptv::DruhVod, u64, orchidea_tv::s3::Plagat),
+    /// VOD: detail (`None` = chyba)
+    VodDetail(Option<Box<orchidea_tv::iptv::UdajeDetailuVod>>),
+    /// VOD: plagát detailu
+    VodPlagatDetailu(orchidea_tv::s3::Plagat),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
 }
@@ -283,6 +324,17 @@ struct VlaknoIptv {
     program: Option<(lyra_iptv::Program, i64)>,
     /// kedy sa stanice otvoreného zdroja stiahli
     nacitane: Option<std::time::Instant>,
+    /// VOD otvoreného zdroja (zoznamy kategórií, otvorený detail)
+    vod: Vod,
+}
+
+/// VOD v pamäti vlákna – zoznamy podľa kategórie (`None` = všetky) a otvorený detail.
+#[derive(Default)]
+struct Vod {
+    filmy: HashMap<Option<String>, Vec<lyra_iptv::FilmXtream>>,
+    serialy: HashMap<Option<String>, Vec<lyra_iptv::SerialXtream>>,
+    detail_filmu: Option<lyra_iptv::DetailFilmu>,
+    detail_serialu: Option<lyra_iptv::DetailSerialu>,
 }
 
 impl VlaknoIptv {
@@ -302,6 +354,7 @@ impl VlaknoIptv {
             zdroj: None,
             program: None,
             nacitane: None,
+            vod: Vod::default(),
         }
     }
 
@@ -363,6 +416,218 @@ impl VlaknoIptv {
             PrikazIptv::Odchod => self.uloz_stav(),
             PrikazIptv::Program { stanice, teraz } => self.program_stanic(&stanice, teraz),
             PrikazIptv::Loga { stanice, sirka } => self.loga(&stanice, sirka),
+            PrikazIptv::VodOtvor => self.vod_otvor(),
+            PrikazIptv::VodPolozky(z) => {
+                let p = self.vod_zoznam(z.druh, z.kategoria.clone());
+                (self.posli)(SpravaIptv::VodPolozky(z, p));
+            }
+            PrikazIptv::VodHladaj(druh, t) => {
+                let slova: Vec<String> =
+                    lyra_iptv::bez_diakritiky(&t).split_whitespace().map(String::from).collect();
+                let v = self
+                    .vod_zoznam(druh, None)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| {
+                        let m = lyra_iptv::bez_diakritiky(&p.meno);
+                        !slova.is_empty() && slova.iter().all(|w| m.contains(w.as_str()))
+                    })
+                    .take(NAJVIAC_VYSLEDKOV_VOD)
+                    .collect();
+                (self.posli)(SpravaIptv::VodVysledky(druh, v));
+            }
+            PrikazIptv::VodPlagaty { polozky, sirka } => self.vod_plagaty(&polozky, sirka),
+            PrikazIptv::VodDetail(druh, id) => self.vod_detail(druh, id),
+            PrikazIptv::VodPlagatDetailu { sirka } => {
+                let adresa = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
+                    (Some(f), _) => f.plagat_velky.clone().or_else(|| f.film.plagat.clone()),
+                    (None, Some(s)) => s.serial.obal.clone(),
+                    _ => None,
+                };
+                if let Some(p) = adresa.and_then(|a| self.obrazok(&a, sirka, NAJVIAC_BAJTOV_PLAGATU)) {
+                    (self.posli)(SpravaIptv::VodPlagatDetailu(p));
+                }
+            }
+        }
+    }
+
+    /// Prihlásenie Xtream otvoreného zdroja (VOD má len Xtream).
+    fn prihlasenie(&self) -> Option<lyra_iptv::PrihlasenieXtream> {
+        self.zdroj.as_ref().and_then(|d| d.zdroj.prihlasenie())
+    }
+
+    /// Obrázok (logo, plagát) zo siete, zmenšený; chyba → `None`.
+    fn obrazok(&self, adresa: &str, sirka: usize, najviac: usize) -> Option<orchidea_tv::s3::Plagat> {
+        let b = (self.vytvor)().otvor(adresa).and_then(|mut o| o.cele(najviac)).ok()?;
+        orchidea_tv::s3::plagat_z_bajtov(&b, sirka)
+    }
+
+    /// VOD: kategórie filmov a seriálov.
+    fn vod_otvor(&mut self) {
+        use orchidea_tv::iptv::{DruhChybyIptv, KategoriaVod, UdajeVod};
+        let Some(p) = self.prihlasenie() else {
+            self.zaznam("IPTV: VOD – zdroj nie je Xtream".into());
+            return (self.posli)(SpravaIptv::VodChyba(DruhChybyIptv::Zoznam));
+        };
+        let mut k = (self.vytvor)();
+        let kat = |v: Vec<lyra_iptv::KategoriaXtream>| {
+            v.into_iter().map(|c| KategoriaVod { id: c.id, meno: c.meno }).collect::<Vec<_>>()
+        };
+        let filmy = k.xtream_kategorie(&p, lyra_iptv::DruhObsahu::Filmy);
+        let serialy = k.xtream_kategorie(&p, lyra_iptv::DruhObsahu::Serialy);
+        match (filmy, serialy) {
+            (Err(e), _) | (_, Err(e)) => {
+                self.zaznam(format!("IPTV: VOD kategórie – chyba ({})", druh_chyby(&e)));
+                (self.posli)(SpravaIptv::VodChyba(druh_chyby_iptv(&e)));
+            }
+            (Ok(f), Ok(s)) => {
+                self.zaznam(format!("IPTV: VOD – {} kategórií filmov, {} seriálov", f.len(), s.len()));
+                let zdroj = self.zdroj.as_ref().map(|d| d.menovka.clone()).unwrap_or_default();
+                let u = UdajeVod { zdroj, kategorie_filmov: kat(f), kategorie_serialov: kat(s) };
+                (self.posli)(SpravaIptv::Vod(Box::new(u)));
+            }
+        }
+    }
+
+    /// VOD: zoznam druhu a kategórie (z pamäte, inak zo siete) ako položky mriežky; chyba → `None`.
+    fn vod_zoznam(
+        &mut self,
+        druh: orchidea_tv::iptv::DruhVod,
+        kategoria: Option<String>,
+    ) -> Option<Vec<orchidea_tv::iptv::PolozkaVod>> {
+        use orchidea_tv::iptv::{DruhVod, PolozkaVod};
+        let p = self.prihlasenie()?;
+        let mut chyba = None;
+        match druh {
+            DruhVod::Filmy if !self.vod.filmy.contains_key(&kategoria) => {
+                match (self.vytvor)().xtream_filmy(&p, kategoria.as_deref()) {
+                    Ok(v) => {
+                        self.vod.filmy.insert(kategoria.clone(), v);
+                    }
+                    Err(e) => chyba = Some(e),
+                }
+            }
+            DruhVod::Serialy if !self.vod.serialy.contains_key(&kategoria) => {
+                match (self.vytvor)().xtream_serialy(&p, kategoria.as_deref()) {
+                    Ok(v) => {
+                        self.vod.serialy.insert(kategoria.clone(), v);
+                    }
+                    Err(e) => chyba = Some(e),
+                }
+            }
+            _ => {}
+        }
+        if let Some(e) = chyba {
+            self.zaznam(format!("IPTV: VOD položky – chyba ({})", druh_chyby(&e)));
+            return None;
+        }
+        Some(match druh {
+            DruhVod::Filmy => self.vod.filmy[&kategoria]
+                .iter()
+                .map(|f| PolozkaVod {
+                    id: f.id,
+                    meno: f.meno.clone(),
+                    rok: f.rok,
+                    plagat: f.plagat.is_some(),
+                })
+                .collect(),
+            DruhVod::Serialy => self.vod.serialy[&kategoria]
+                .iter()
+                .map(|x| PolozkaVod {
+                    id: x.id,
+                    meno: x.meno.clone(),
+                    rok: rok_z_datumu(x.datum.as_deref()),
+                    plagat: x.obal.is_some(),
+                })
+                .collect(),
+        })
+    }
+
+    /// VOD: plagáty položiek (adresa z niektorého zoznamu v pamäti); chyby spočítané do jedného riadka.
+    fn vod_plagaty(&mut self, polozky: &[(orchidea_tv::iptv::DruhVod, u64)], sirka: usize) {
+        use orchidea_tv::iptv::DruhVod;
+        let mut chyb = 0usize;
+        for &(druh, id) in polozky {
+            let adresa = match druh {
+                DruhVod::Filmy => {
+                    self.vod.filmy.values().flatten().find(|f| f.id == id).and_then(|f| f.plagat.clone())
+                }
+                DruhVod::Serialy => {
+                    self.vod.serialy.values().flatten().find(|x| x.id == id).and_then(|x| x.obal.clone())
+                }
+            };
+            match adresa.and_then(|a| self.obrazok(&a, sirka, NAJVIAC_BAJTOV_PLAGATU)) {
+                Some(p) => (self.posli)(SpravaIptv::VodPlagat(druh, id, p)),
+                None => chyb += 1,
+            }
+        }
+        if chyb > 0 {
+            self.zaznam(format!("IPTV: VOD plagáty – {chyb} sa nenačítalo"));
+        }
+    }
+
+    /// VOD: detail filmu alebo seriálu → údaje obrazovky C; detail ostáva v pamäti (plagát, spustenie).
+    fn vod_detail(&mut self, druh: orchidea_tv::iptv::DruhVod, id: u64) {
+        use orchidea_tv::iptv::{DielVod, DruhVod, UdajeDetailuVod};
+        self.vod.detail_filmu = None;
+        self.vod.detail_serialu = None;
+        let Some(p) = self.prihlasenie() else { return (self.posli)(SpravaIptv::VodDetail(None)) };
+        let mut k = (self.vytvor)();
+        let u = match druh {
+            DruhVod::Filmy => k.xtream_film(&p, id).map(|d| {
+                let u = UdajeDetailuVod {
+                    nazov: d.film.meno.clone(),
+                    rok: d.film.rok,
+                    trvanie_min: d.trvanie_s.map(|s| s / 60),
+                    zaner: d.zaner.clone(),
+                    hodnotenie: d.film.hodnotenie.map(|h| h as f32),
+                    popis: d.popis.clone(),
+                    reziser: d.reziser.clone(),
+                    herci: d.herci.clone(),
+                    plagat: d.plagat_velky.is_some() || d.film.plagat.is_some(),
+                    sezony: Vec::new(),
+                    diely: Vec::new(),
+                };
+                self.vod.detail_filmu = Some(d);
+                u
+            }),
+            DruhVod::Serialy => k.xtream_serial(&p, id).map(|d| {
+                let mut sezony: Vec<u32> = d.diely.iter().map(|x| x.sezona).collect();
+                sezony.sort_unstable();
+                sezony.dedup();
+                let u = UdajeDetailuVod {
+                    nazov: d.serial.meno.clone(),
+                    rok: rok_z_datumu(d.serial.datum.as_deref()),
+                    trvanie_min: None,
+                    zaner: d.serial.zaner.clone(),
+                    hodnotenie: d.serial.hodnotenie.map(|h| h as f32),
+                    popis: d.serial.popis.clone(),
+                    reziser: d.serial.reziser.clone(),
+                    herci: d.serial.herci.clone(),
+                    plagat: d.serial.obal.is_some(),
+                    sezony,
+                    diely: d
+                        .diely
+                        .iter()
+                        .map(|x| DielVod {
+                            id: x.id.clone(),
+                            sezona: x.sezona,
+                            cislo: x.cislo,
+                            meno: x.meno.clone(),
+                            trvanie_min: x.trvanie_s.map(|s| s / 60),
+                        })
+                        .collect(),
+                };
+                self.vod.detail_serialu = Some(d);
+                u
+            }),
+        };
+        match u {
+            Ok(u) => (self.posli)(SpravaIptv::VodDetail(Some(Box::new(u)))),
+            Err(e) => {
+                self.zaznam(format!("IPTV: VOD detail – chyba ({})", druh_chyby(&e)));
+                (self.posli)(SpravaIptv::VodDetail(None));
+            }
         }
     }
 
@@ -535,6 +800,7 @@ impl VlaknoIptv {
         let u = udaje_stanic(menovka, &z, &self.stav);
         self.zoznam = Some(z);
         self.program = None;
+        self.vod = Vod::default();
         self.nacitane = Some(std::time::Instant::now());
         (self.posli)(SpravaIptv::Stanice(Box::new(u)));
     }
@@ -566,6 +832,10 @@ pub enum ObrazovkaIptv {
     Stanice(Box<orchidea_tv::iptv::ZoznamStanic>),
     /// stanice uloženého zdroja sa nenačítali (C 77331f3): Skúsiť znova · Pridať zdroj · Späť
     Chyba(Box<orchidea_tv::iptv::ChybaIptv>),
+    /// VOD: knižnica filmov a seriálov (C 7186e27)
+    Vod(Box<orchidea_tv::iptv::KniznicaVod>),
+    /// VOD: detail filmu alebo seriálu (C 25cce2f)
+    DetailVod(Box<orchidea_tv::iptv::DetailVod>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -606,6 +876,8 @@ pub struct RelaciaIptv {
     cisla: Vec<u32>,
     /// rozpísané číslo stanice: hodnota, počet číslic, čas poslednej číslice
     cislo: Option<(u32, u8, std::time::Instant)>,
+    /// obrazovky pod VOD (zoznam staníc, knižnica pod detailom) – Späť sa vráti
+    spat: Vec<ObrazovkaIptv>,
 }
 
 impl RelaciaIptv {
@@ -619,6 +891,7 @@ impl RelaciaIptv {
             prehravana: None,
             cisla: Vec::new(),
             cislo: None,
+            spat: Vec::new(),
         };
         (r, vec![PrikazIptv::Otvor])
     }
@@ -630,6 +903,8 @@ impl RelaciaIptv {
             ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, self.mierka)),
             ObrazovkaIptv::Stanice(z) => Some(z.kresli(v, self.mierka)),
             ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, self.mierka)),
+            ObrazovkaIptv::Vod(k) => Some(k.kresli(v, self.mierka)),
+            ObrazovkaIptv::DetailVod(d) => Some(d.kresli(v, self.mierka)),
         }
     }
 
@@ -638,7 +913,8 @@ impl RelaciaIptv {
         match &self.obrazovka {
             ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),
             ObrazovkaIptv::Stanice(z) => z.hladanie().is_some(),
-            ObrazovkaIptv::Ziadna | ObrazovkaIptv::Chyba(_) => false,
+            ObrazovkaIptv::Vod(k) => k.hladanie().is_some(),
+            ObrazovkaIptv::Ziadna | ObrazovkaIptv::Chyba(_) | ObrazovkaIptv::DetailVod(_) => false,
         }
     }
 
@@ -665,6 +941,45 @@ impl RelaciaIptv {
                     }
                     Some(PrikazZdroja::ZrusOverenie) => v.zaznam.push("IPTV: overenie zrušené".into()),
                     Some(PrikazZdroja::Zavriet) => self.zavri(&mut v),
+                    None => {}
+                }
+            }
+            ObrazovkaIptv::Vod(kn) => {
+                if k == orchidea_tv::Kluc::Domov {
+                    self.zavri(&mut v);
+                    return v;
+                }
+                let o = kn.udalost(orchidea_tv::iptv::UdalostVod::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                match o.prikaz {
+                    Some(orchidea_tv::iptv::PrikazVod::Otvor(druh, id)) => {
+                        v.prikazy.push(PrikazIptv::VodDetail(druh, id))
+                    }
+                    Some(orchidea_tv::iptv::PrikazVod::Hladaj(druh, t)) => {
+                        v.prikazy.push(PrikazIptv::VodHladaj(druh, t))
+                    }
+                    Some(orchidea_tv::iptv::PrikazVod::Zavriet) => self.spat_vod(&mut v),
+                    None => {}
+                }
+                self.ziadosti_vod(&mut v);
+            }
+            ObrazovkaIptv::DetailVod(d) => {
+                if k == orchidea_tv::Kluc::Domov {
+                    self.zavri(&mut v);
+                    return v;
+                }
+                let o = d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                match o.prikaz {
+                    Some(
+                        orchidea_tv::iptv::PrikazDetailuVod::Prehraj
+                        | orchidea_tv::iptv::PrikazDetailuVod::PrehrajDiel(_),
+                    ) => v.zaznam.push("IPTV: VOD – spustenie čaká na úlohu prehrávača (D)".into()),
+                    Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
                     None => {}
                 }
             }
@@ -744,6 +1059,39 @@ impl RelaciaIptv {
         if !loga.is_empty() {
             let sirka = (SIRKA_LOGA * self.mierka).ceil().max(1.0) as usize;
             v.prikazy.push(PrikazIptv::Loga { stanice: loga, sirka });
+        }
+    }
+
+    /// VOD: knižnica filmov a seriálov nad zoznamom staníc (vlákno načíta kategórie).
+    #[cfg_attr(not(test), allow(dead_code))] // vstup z obrazovky staníc – čaká na C (#20 7437208500)
+    pub fn otvor_vod(&mut self) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        v.zaznam.push("IPTV: VOD".into());
+        v.prikazy.push(PrikazIptv::VodOtvor);
+        v
+    }
+
+    /// VOD: Späť – predošlá obrazovka (knižnica pod detailom, zoznam staníc pod knižnicou).
+    fn spat_vod(&mut self, v: &mut VysledokIptv) {
+        match self.spat.pop() {
+            Some(o) => {
+                self.obrazovka = o;
+                v.krok = KrokIptv::Kresli;
+            }
+            None => self.zavri(v),
+        }
+    }
+
+    /// VOD: položky a plagáty, ktoré si knižnica pýta.
+    fn ziadosti_vod(&mut self, v: &mut VysledokIptv) {
+        let ObrazovkaIptv::Vod(k) = &mut self.obrazovka else { return };
+        if let Some(z) = k.potrebne_polozky() {
+            v.prikazy.push(PrikazIptv::VodPolozky(z));
+        }
+        let plagaty = k.potrebne_plagaty();
+        if !plagaty.is_empty() {
+            let sirka = (SIRKA_PLAGATU * self.mierka).ceil().max(1.0) as usize;
+            v.prikazy.push(PrikazIptv::VodPlagaty { polozky: plagaty, sirka });
         }
     }
 
@@ -890,6 +1238,65 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::Uloha(u) => v.krok = KrokIptv::Prehraj(u),
+            SpravaIptv::Vod(u) => {
+                let k = orchidea_tv::iptv::KniznicaVod::nova(
+                    self.stupnica,
+                    *u,
+                    orchidea_tv::iptv::DruhVod::Filmy,
+                );
+                let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::Vod(Box::new(k)));
+                self.spat.push(pod);
+                v.krok = KrokIptv::Kresli;
+                self.ziadosti_vod(&mut v);
+            }
+            SpravaIptv::VodChyba(d) => v.zaznam.push(format!("IPTV: VOD sa nedá otvoriť ({d:?})")),
+            SpravaIptv::VodPolozky(ziadost, polozky) => {
+                if let ObrazovkaIptv::Vod(k) = &mut self.obrazovka {
+                    let u = match polozky {
+                        Some(polozky) => orchidea_tv::iptv::UdalostVod::Polozky { ziadost, polozky },
+                        None => orchidea_tv::iptv::UdalostVod::Chyba(ziadost),
+                    };
+                    if k.udalost(u).prekresli.is_some() {
+                        v.krok = KrokIptv::Kresli;
+                    }
+                }
+                self.ziadosti_vod(&mut v);
+            }
+            SpravaIptv::VodVysledky(druh, polozky) => {
+                if let ObrazovkaIptv::Vod(k) = &mut self.obrazovka
+                    && k.udalost(orchidea_tv::iptv::UdalostVod::Vysledky(druh, polozky)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+                self.ziadosti_vod(&mut v);
+            }
+            SpravaIptv::VodPlagat(druh, id, p) => {
+                if let ObrazovkaIptv::Vod(k) = &mut self.obrazovka
+                    && k.udalost(orchidea_tv::iptv::UdalostVod::Plagat(druh, id, p)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
+            SpravaIptv::VodDetail(Some(u)) => {
+                if matches!(self.obrazovka, ObrazovkaIptv::Vod(_)) {
+                    let mut d = orchidea_tv::iptv::DetailVod::novy(self.stupnica, *u);
+                    if d.potrebny_plagat() {
+                        let sirka = (SIRKA_PLAGATU * 1.5 * self.mierka).ceil().max(1.0) as usize;
+                        v.prikazy.push(PrikazIptv::VodPlagatDetailu { sirka });
+                    }
+                    let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::DetailVod(Box::new(d)));
+                    self.spat.push(pod);
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
+            SpravaIptv::VodDetail(None) => v.zaznam.push("IPTV: VOD detail sa nenačítal".into()),
+            SpravaIptv::VodPlagatDetailu(p) => {
+                if let ObrazovkaIptv::DetailVod(d) = &mut self.obrazovka
+                    && d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Plagat(p)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
         }
         v
     }
@@ -934,10 +1341,163 @@ mod testy {
         }
     }
 
+    /// Skúšobný server Xtream: účet, živé, kategórie, filmy, seriály, detaily, plagát.
+    struct PrenosXtream(Arc<Mutex<Vec<String>>>);
+
+    impl lyra_iptv::Prenos for PrenosXtream {
+        fn posli(
+            &mut self,
+            url: &orchidea_siet::http::Url,
+            _polia: &[(&str, &str)],
+        ) -> Result<lyra_iptv::Odpoved, Chyba> {
+            let c = url.cesta.clone();
+            self.0.lock().unwrap().push(c.clone());
+            let akcia = c.split(['?', '&']).find_map(|x| x.strip_prefix("action=")).unwrap_or("");
+            let png = orchidea_pismo::Platno::nove(20, 30, 0x30_20_10).png();
+            let telo: Vec<u8> = if c.starts_with("/p.png") {
+                png
+            } else {
+                match akcia {
+                    "" => br#"{"user_info":{"auth":1,"status":"Active"},"server_info":{}}"#.to_vec(),
+                    "get_live_categories" => br#"[{"category_id":"1","category_name":"Spravy"}]"#.to_vec(),
+                    "get_live_streams" => {
+                        br#"[{"stream_id":11,"num":1,"name":"Jednotka","category_id":"1"}]"#.to_vec()
+                    }
+                    "get_vod_categories" => br#"[{"category_id":"5","category_name":"Akcia"}]"#.to_vec(),
+                    "get_series_categories" => br#"[{"category_id":"7","category_name":"Drama"}]"#.to_vec(),
+                    "get_vod_streams" => {
+                        r#"[{"stream_id":101,"name":"Film Jeden","year":"2019","category_id":"5",
+                        "stream_icon":"http://tv.test/p.png","container_extension":"mkv"},
+                        {"stream_id":102,"name":"Čierny les","category_id":"5"}]"#
+                            .as_bytes()
+                            .to_vec()
+                    }
+                    "get_series" => r#"[{"series_id":201,"name":"Seriál Dva","cover":"http://tv.test/p.png",
+                        "releaseDate":"2020-01-02","category_id":"7"}]"#
+                        .as_bytes()
+                        .to_vec(),
+                    "get_vod_info" => {
+                        br#"{"info":{"plot":"Dej","duration_secs":5400,"genre":"Akcia","director":"R",
+                        "cast":"H","movie_image":"http://tv.test/p.png"},
+                        "movie_data":{"stream_id":101,"name":"Film Jeden","container_extension":"mkv"}}"#
+                            .to_vec()
+                    }
+                    "get_series_info" => {
+                        br#"{"info":{"name":"Serial Dva","plot":"P","cover":"http://tv.test/p.png"},
+                        "seasons":[{"season_number":1}],
+                        "episodes":{"1":[{"id":"301","episode_num":1,"title":"Pilot","season":1,
+                        "container_extension":"mp4","info":{"duration_secs":2700}}]}}"#
+                            .to_vec()
+                    }
+                    _ => b"[]".to_vec(),
+                }
+            };
+            Ok(lyra_iptv::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: String::new(),
+                    polia: Vec::new(),
+                },
+                telo: Box::new(io::Cursor::new(telo)),
+            })
+        }
+    }
+
     fn priecinok(meno: &str) -> crate::s3::Priecinok {
         let d = std::env::temp_dir().join(format!("iptv-{meno}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         crate::s3::Priecinok(d)
+    }
+
+    #[test]
+    fn vlakno_a_relacia_vod() {
+        use orchidea_tv::iptv::DruhVod;
+        let p = priecinok("vod");
+        let cesty = Arc::new(Mutex::new(Vec::new()));
+        let c = cesty.clone();
+        let vytvor: VytvorKlientaIptv =
+            Box::new(move || lyra_iptv::Klient::novy(Box::new(PrenosXtream(c.clone()))));
+        let (stx, srx) = std::sync::mpsc::channel();
+        let tx = spusti_vlakno(
+            Box::new(UlozenieIptv(p.clone())),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || loop {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna IPTV") {
+                SpravaIptv::Zaznam(z) => assert!(!z.contains("password") && !z.contains("tajne"), "{z}"),
+                s => break s,
+            }
+        };
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        tx.send(PrikazIptv::Pridaj(ZadanyZdroj::Xtream {
+            server: "http://tv.test".into(),
+            meno: "ja".into(),
+            heslo: "tajne".into(),
+            nazov: "Doma".into(),
+        }))
+        .unwrap();
+        // zdroj Xtream pridaný; zoznam staníc
+        r.sprava(dalsia());
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Stanice(_)));
+        // VOD: kategórie → knižnica nad zoznamom staníc; knižnica si pýta položky
+        let mut prikazy = r.otvor_vod().prikazy;
+        let mut kolo = 0;
+        while let Some(p0) = prikazy.pop() {
+            tx.send(p0).unwrap();
+            let v = r.sprava(dalsia());
+            prikazy.extend(v.prikazy);
+            kolo += 1;
+            if matches!(r.obrazovka, ObrazovkaIptv::Vod(_)) && prikazy.is_empty() || kolo > 6 {
+                break;
+            }
+        }
+        let ObrazovkaIptv::Vod(k) = &r.obrazovka else { panic!("knižnica VOD") };
+        assert_eq!(k.druh(), DruhVod::Filmy);
+        assert!(k.polozky().is_some_and(|p| p.len() == 2 && p[0].rok == Some(2019) && p[0].plagat));
+        // hľadanie bez diakritiky v celom druhu
+        tx.send(PrikazIptv::VodHladaj(DruhVod::Filmy, "cierny".into())).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaIptv::VodVysledky(DruhVod::Filmy, v) if v.len() == 1 && v[0].id == 102)
+        );
+        // detail filmu → obrazovka detailu nad knižnicou, plagát detailu; Späť → knižnica → zoznam staníc
+        tx.send(PrikazIptv::VodDetail(DruhVod::Filmy, 101)).unwrap();
+        match dalsia() {
+            SpravaIptv::VodDetail(Some(u)) => {
+                assert_eq!((u.nazov.as_str(), u.trvanie_min, u.plagat), ("Film Jeden", Some(90), true));
+                let v = r.sprava(SpravaIptv::VodDetail(Some(u)));
+                assert!(v.prikazy.iter().any(|p| matches!(p, PrikazIptv::VodPlagatDetailu { .. })));
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::DetailVod(_)));
+        tx.send(PrikazIptv::VodPlagatDetailu { sirka: 100 }).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::VodPlagatDetailu(p) if p.w > 0));
+        // detail seriálu: sezóny a diely
+        tx.send(PrikazIptv::VodDetail(DruhVod::Serialy, 201)).unwrap();
+        match dalsia() {
+            SpravaIptv::VodDetail(Some(u)) => {
+                assert_eq!(u.sezony, vec![1]);
+                assert_eq!((u.diely[0].id.as_str(), u.diely[0].trvanie_min), ("301", Some(45)));
+            }
+            x => panic!("{x:?}"),
+        }
+        r.kluc(orchidea_tv::Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Vod(_)));
+        // plagáty položiek
+        tx.send(PrikazIptv::VodPlagaty {
+            polozky: vec![(DruhVod::Filmy, 101), (DruhVod::Filmy, 102)],
+            sirka: 50,
+        })
+        .unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::VodPlagat(DruhVod::Filmy, 101, _)));
+        assert_eq!(rok_z_datumu(Some("2020-01-02")), Some(2020));
+        assert_eq!(rok_z_datumu(Some("n/a")), None);
+        drop(tx);
+        let _ = std::fs::remove_dir_all(&p.0);
     }
 
     #[test]
