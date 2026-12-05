@@ -244,9 +244,11 @@ mod skusky {
         }
         let p7 = ParametreZvuku { kanalov: 7, ..parametre(2) };
         assert!(matches!(AacDekoder::novy(&[], p7), Err(Chyba::MimoRozsahu(_))));
-        // 96 kHz: pásma v zdroji nie sú
+        // 96 kHz: pásma z úplného N2203 (H22, 1894608) → vlastný dekodér; 7,35 kHz: pásma v zdroji nie sú
         let p96 = ParametreZvuku { frekvencia: 96_000, ..parametre(2) };
-        assert!(matches!(AacDekoder::novy(&[], p96), Err(Chyba::MimoRozsahu(_))));
+        assert!(AacDekoder::novy(&[], p96).is_ok());
+        let p7 = ParametreZvuku { frekvencia: 7_350, ..parametre(2) };
+        assert!(matches!(AacDekoder::novy(&[], p7), Err(Chyba::MimoRozsahu(_))));
     }
 
     #[test]
