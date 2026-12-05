@@ -293,7 +293,8 @@ pub fn zaplaty(t: &Tabulky, k0: i32, fs: u32) -> Vysledok<Zaplaty> {
         } else {
             msb = kx;
         }
-        if sb == f[k] {
+        // [H] variant: skok na koniec už pri hranici bližšie ako 3 kanály (super::varianty)
+        if sb == f[k] || (super::varianty::zaplaty_blizko_ciela() && f[k] - sb < 3) {
             k = n_master;
         }
         if sb == kx + m {

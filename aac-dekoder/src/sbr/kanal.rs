@@ -87,11 +87,17 @@ impl KanalSbr {
 
     /// Reset stavu postupu (zmena hlavičky SBR) – banky QMF a zásobník `X_Low` ostávajú.
     pub fn reset_hlavicky(&mut self) {
-        self.bw.clear();
-        self.invf.clear();
-        self.uprava.vynuluj();
-        for r in self.y.iter_mut() {
-            *r = [Komplex::NULA; PASIEM_SYNTEZY];
+        if !super::varianty::reset_zachova_chirp() {
+            self.bw.clear();
+            self.invf.clear();
+        }
+        if super::varianty::reset_len_sum_a_vyhladenie() {
+            self.uprava.reset_tabuliek();
+        } else {
+            self.uprava.vynuluj();
+            for r in self.y.iter_mut() {
+                *r = [Komplex::NULA; PASIEM_SYNTEZY];
+            }
         }
     }
 

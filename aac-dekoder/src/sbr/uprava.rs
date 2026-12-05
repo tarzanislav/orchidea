@@ -6,8 +6,9 @@
 //! indexovaný podvzorkami v tomto zmysle. `ε = 1` (MPEG).
 //!
 //! Podľa N5203 kap. 5.7 (výťah kap. 16.8): sínusovka v strede pásma vysokého rozlíšenia od obálky `lA` (ak v predošlom
-//! rámci nebola), vetva zisku a `S_M` pre celé pásmo so sínusovkou (`S_Mapped`; variant `S_IndexMapped` v
-//! [`super::varianty`]), `δ(l) = 0` pri `lA` aj `lAPrev`,
+//! rámci nebola), vetva zisku pre celé pásmo so sínusovkou (`S_Mapped`), `S_M` len v strednom kanáli
+//! (`S_IndexMapped` – potvrdené rozhodcom; N5203 `S_Mapped`), `δ(l) = 0` pri `lA` aj `lAPrev` (v zisku, šume aj
+//! zosilnení – potvrdené; N5203 v zosilnení len `lA`),
 //! index šumu `(indexNoise + j·M + m + 1) mod 512`, fázy sínusoviek, vyhladenie po podvzorkoch okrem `lA`.
 //! **[H]/[!] – rozhodne FFmpeg:** v menovateli zosilnenia je tu obmedzená úroveň šumu `Q_MLim²` (N5203 píše `Q_M²`);
 //! súčty obmedzovača s posunom `kx` (Cor 1); index sínusovky plynulo po spracovaných podvzorkoch.
@@ -73,6 +74,13 @@ impl StavUpravy {
     pub fn vynuluj(&mut self) {
         *self = StavUpravy::default();
     }
+
+    /// Reset hlavičky podľa N5203: index šumu 0, história vyhladenia sa naplní ziskom prvej obálky.
+    pub fn reset_tabuliek(&mut self) {
+        self.index_sumu = 0;
+        self.g_temp.clear();
+        self.q_temp.clear();
+    }
 }
 
 /// Vstupy jedného rámca jedného kanála.
@@ -109,6 +117,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     let sinus_v_pasme = super::varianty::sinusovka_v_celom_pasme();
     let zosilnenie_po_prechode = super::varianty::zosilnenie_bez_sumu_po_prechode();
     let faza_doslovne = super::varianty::faza_sinusovky_doslovne();
+    let bez_vyhladenia_po_prechode = super::varianty::bez_vyhladenia_po_prechode();
     for l in 0..mr.vysoke.len() {
         let f = t.podla_rozlisenia(mr.vysoke[l]);
         let prechod = mr.l_a == Some(l);
@@ -165,7 +174,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
         for m in 0..m_pocet {
             let (e, q) = (e_orig[m], q_map[m]);
             q_m[m] = (e * q / (1.0 + q)).sqrt();
-            // S_M v celom pásme so sínusovkou (S_Mapped, N5203); variant: len stredný kanál (S_IndexMapped)
+            // S_M len v strednom kanáli so sínusovkou (S_IndexMapped, potvrdené); variant: celé pásmo (N5203)
             let so_sinusovkou = if sinus_v_pasme { s_v_pasme[m] } else { s_index[m] };
             s_m[m] = if so_sinusovkou { (e / (1.0 + q)).sqrt() } else { 0.0 };
             g[m] = if s_v_pasme[m] {
@@ -212,7 +221,8 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
             stav.g_temp = vec![g_riadok; H_SL];
             stav.q_temp = vec![q_riadok; H_SL];
         }
-        let vyhladit = v.nastavenia.vyhladzovanie && !prechod;
+        let vyhladit =
+            v.nastavenia.vyhladzovanie && !prechod && !(bez_vyhladenia_po_prechode && prechod_pred);
         for (i, riadok) in x_high.iter_mut().enumerate().take(po).skip(od) {
             stav.g_temp.push(g_riadok);
             stav.q_temp.push(q_riadok);

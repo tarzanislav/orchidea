@@ -41,6 +41,8 @@ VYBER = re.compile(AAC_LC.pattern + "|" + HE_AAC.pattern, re.I)
 RODINA = re.compile(r"^([a-z]+(?:_[a-z]+)*)", re.I)
 # vzor po kanáloch pri viackanálových tokoch: <tok>_<f|s|b|l><nn>.wav (varianty DRC „cut/boost“ sa nesťahujú)
 VZOR_KANALA = re.compile(r"^(al\d+_\d+)_[fsbl]\d{2}$", re.I)
+# HE-AAC: vzor dekodéra HQ `al_sbr_hq_<meno toku>`, viackanálový po kanáloch `…_f00`, `…_l00`
+VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_[fsbl]\d{2}$", re.I)
 TOKY = (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm", ".loas")
 HLAVICKY = {"User-Agent": "orchidea-ci/1.0 (overenie konformity AAC)"}
 MAX_ADRESAROV = 2500
@@ -278,14 +280,20 @@ def zoznam(cesta_zoznamu):
     def k_toku(u):
         stem = os.path.splitext(meno(u))[0].lower()
         m = VZOR_KANALA.match(stem)
-        return stem in kmene or bool(m and m[1] in kmene)
+        if stem in kmene or (m and m[1] in kmene):
+            return True
+        if stem.startswith("al_sbr_hq_"):
+            zak = "al_sbr_" + stem[len("al_sbr_hq_"):]
+            mh = VZOR_KANALA_HE.match(zak)
+            return zak in kmene or bool(mh and mh[1].lower() in kmene)
+        return False
 
     vzory = [(k, u) for k, u in al if meno(u).lower().endswith((".wav", ".pcm")) and k_toku(u)]
     vysl["vzory_ine"] = sum(1 for _, u in al if meno(u).lower().endswith((".wav", ".pcm"))) - len(vzory)
     # vzory HE-AAC, ktoré sa k toku nepriradili (iné mená) – len mená, na doplnenie výberu
     vybrane = {u for _, u in vzory}
     vysl["he_vzory_ine"] = sorted(meno(u) for _, u in subory if HE_AAC.match(meno(u))
-                                  and meno(u).lower().endswith((".wav", ".pcm")) and u not in vybrane)[:40]
+                                  and meno(u).lower().endswith((".wav", ".pcm")) and u not in vybrane)[:80]
     for k, u in toky + vzory:
         c = bezpecna_cesta(urllib.parse.unquote(u[len(k):]))
         if c:
@@ -361,7 +369,7 @@ def suhrn_zoznamu(v):
           f"spolu {len(vyber)} súborov, {mib(spolu)}; ďalších vzorov `al*` (iné mená, nesťahujú sa): "
           f"{v.get('vzory_ine', 0)}")
     if v.get("he_vzory_ine"):
-        print("- vzory HE-AAC s iným menom ako tok (prvých 40): " + ", ".join(f"`{m}`" for m in v["he_vzory_ine"]))
+        print("- vzory HE-AAC bez toku (prvých 80): " + ", ".join(f"`{m}`" for m in v["he_vzory_ine"]))
     if v.get("rodiny"):
         print("\n<details><summary>rodiny tokov podľa začiatku mena (počet, príklady)</summary>\n\n```")
         for k, n, p in v["rodiny"]:

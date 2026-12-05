@@ -834,7 +834,21 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
-VARIANTY_HE = (0, 4, 8, 16)
+VARIANTY_HE = (0, 96, 128, 256)
+VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
+
+
+def k_kanalov_he(nas, ref, v, ramec=2048):
+    """K každého kanála, prvý rámec HE-AAC (2048 vzoriek) s odchýlkou nad 2^-10 a počet takých rámcov."""
+    n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+    von = []
+    for c, j in enumerate(v["poradie"]):
+        d = [x - y for x, y in zip(nas[c][n0:n0 + v["n"]], ref[j][r0:r0 + v["n"]])]
+        rms = math.sqrt(math.fsum(x * x for x in d) / len(d)) if d else math.inf
+        zle = sorted({i // ramec for i, x in enumerate(d) if abs(x) > 2 ** -10})
+        von.append(f"{presnost_k(rms, max(map(abs, d), default=math.inf))}"
+                   + (f"/r{zle[0]}×{len(zle)}" if zle else ""))
+    return " ".join(von)
 
 
 def iso_he(adresar):
@@ -846,25 +860,33 @@ def iso_he(adresar):
         return
     subory = [os.path.join(k, s) for k, _, ss in os.walk(adresar) for s in ss]
     vzory = {os.path.splitext(os.path.basename(s))[0].lower(): s for s in subory if s.lower().endswith(".wav")}
+    # vzory dekodéra HQ: al_sbr_hq_<zvyšok mena toku>.wav, viackanálové po kanáloch …_f00.wav, …_l00.wav
+    vzory_kanalov = {}
+    for stem, cesta in vzory.items():
+        m = VZOR_KANALA_HE.match(stem)
+        if m:
+            vzory_kanalov.setdefault(m[1].lower(), []).append(("fsbl".index(m[2].lower()), int(m[3]), cesta))
     toky = sorted(s for s in subory if HE_AAC.match(os.path.basename(s))
                   and os.path.splitext(s)[1].lower() in (".mp4", ".m4a", ".aac", ".adts", ".latm", ".loas"))
     if not toky or not PROGRAM:
         print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
         return
-    print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`) + N5203; "
-          "4 = `S_M` len v strednom kanáli; 8 = `δ` zosilnenia aj pri `lAPrev`; 16 = fáza sínusovky doslovne.\n")
+    print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
+          "`δ` zosilnenia aj pri `lAPrev`); 96 = pri resete len index šumu a vyhladenie, `bwArray′` ostáva; "
+          "128 = bez vyhladenia aj pri `lAPrev`; 256 = záplaty so skokom pri `fMaster(k) − sb < 3`. "
+          "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS. Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
           "n noise_bands, l limiter_bands+gains, i interpol_freq, h smoothing_mode.\n")
     print("| tok | fs (FFmpeg) | kanálov | vzor | variant 0: fs, vzoriek / vzor, posun | sbr / chyby | "
-          f"K (posun) pre varianty {' / '.join(map(str, VARIANTY_HE))} | energia pásiem v0 [dB] | rámce SBR | "
-          "hlavičky | výsledok v0 |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
-    limit = time.monotonic() + 600
+          f"K (posun) pre varianty {' / '.join(map(str, VARIANTY_HE))} | v0 po kanáloch: K/r prvý zlý rámec×zlých "
+          "| v0 proti FFmpeg: K (posun) | energia pásiem v0 [dB] | rámce SBR | hlavičky | výsledok v0 |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    limit = time.monotonic() + 900
     for t in toky:
         meno = os.path.basename(t)
         if time.monotonic() > limit:
-            print(f"| {meno} | – | – | – | – | – | – | – | – | – | ⏭ časový limit |")
+            print(f"| {meno} | – | – | – | – | – | – | – | – | – | – | – | ⏭ časový limit |")
             continue
         z = os.path.join(PRAC, "he_" + os.path.splitext(meno)[0])
         try:
@@ -875,9 +897,13 @@ def iso_he(adresar):
                                z + ".ff.f32"])
             ff = nacitaj(z + ".ff.f32", kanalov) if rc == 0 else []
             stem = os.path.splitext(meno)[0].lower()
-            if stem in vzory:
-                vzor, _, bitov = nacitaj_wav(vzory[stem])
-                popis = f"ISO ({bitov} b)"
+            nacitany = None
+            for kand in (stem, "al_sbr_hq_" + stem[len("al_sbr_"):]):
+                nacitany = iso_vzor(kand, vzory, vzory_kanalov)
+                if nacitany:
+                    break
+            if nacitany:
+                vzor, bitov, popis = nacitany[0], nacitany[1], "ISO " + nacitany[2]
             else:
                 vzor, bitov, popis = ff, 32, "FFmpeg"
             if fmt.startswith("mov"):
@@ -888,7 +914,7 @@ def iso_he(adresar):
             else:
                 forma = ("adts", t, None)
         except (RuntimeError, OSError, ValueError, KeyError) as e:
-            print(f"| {meno} | – | – | – | – | – | – | – | – | – | ⏭ {str(e)[:80]} |")
+            print(f"| {meno} | – | – | – | – | – | – | – | – | – | – | – | ⏭ {str(e)[:80]} |")
             continue
         varianty = []
         for variant in VARIANTY_HE:
@@ -906,13 +932,13 @@ def iso_he(adresar):
             varianty.append((variant, v, nas, aac, zvuk))
         prvy = varianty[0]
         if prvy[1] is None:
-            print(f"| {meno} | {fs} | {kanalov} | {popis} | – | – | – | – | – | – | ℹ {prvy[2]} |")
+            print(f"| {meno} | {fs} | {kanalov} | {popis} | – | – | – | – | – | – | – | – | ℹ {prvy[2]} |")
             continue
         _, v, nas, aac, zvuk = prvy
         fs_nas = zvuk.get("frekvencia", 0)
         if "chyba" in v:
             print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas} | {aac.get('sbr', 0)} / "
-                  f"{aac.get('sbr_chyby', 0)} | – | – | – | – | ℹ {v['chyba'][:80]} |")
+                  f"{aac.get('sbr_chyby', 0)} | – | – | – | – | – | – | ℹ {v['chyba'][:80]} |")
             continue
         n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
         en = [sum(x) for x in zip(*(energia_pasiem(nas[c][n0:n0 + v["n"]], fs) for c in range(len(nas))))]
@@ -925,9 +951,15 @@ def iso_he(adresar):
         vysledok = "✅" if v["k"] >= K_MIN and fs_nas == fs else f"ℹ K {v['k']}"
         ramce = " ".join(f"{m} {aac.get('sbr_' + m if m != 'ps' else m, 0)}" for m in ("var", "sin", "vaz", "pre",
                                                                                      "reset", "ps"))
+        po_kanaloch = k_kanalov_he(nas, vzor, v)
+        if vzor is not ff and ff:
+            vf = porovnaj(nas, ff, okno=16384, najviac=8192)
+            proti_ff = "–" if "chyba" in vf else f"{vf['k']} ({vf['posun']})"
+        else:
+            proti_ff = "= vzor"
         print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas}, {v['vzoriek_nas']} / {v['vzoriek_ref']}, "
-              f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {pasma} | {ramce} | "
-              f"{aac.get('hlavicky', '–')} | {vysledok} |")
+              f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {po_kanaloch} | "
+              f"{proti_ff} | {pasma} | {ramce} | {aac.get('hlavicky', '–')} | {vysledok} |")
 
 def iso(adresar):
     """Toky AAC-LC z ISO/IEC 14496-26 proti ich vzorom PCM (rozhoduje vzor ISO); FFmpeg proti vzoru informatívne."""
