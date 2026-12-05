@@ -364,6 +364,13 @@ jobs:
             echo "$(basename "$f") $o" >> /tmp/odtlacky
             echo "- $(basename "$f") ($(stat -c %s "$f") B): $(echo "$v" | grep '^RYCHLOST')" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+          # syntetický HE-AAC v2 (SBR + PS) – KLÍČ ho meria bez súboru (podmienka A pre SBR_OVERENE, 5. 12.)
+          v=$(klic-vystup/media_meranie --opakovani 1 --tempo 0 --syntetika he2)
+          echo "$v" | grep -q '^VYSLEDOK stav=ok'
+          o=$(echo "$v" | grep '^ODTLACOK' | grep -oE 'blake3=[0-9a-f]{64}' | cut -d= -f2)
+          test -n "$o"
+          echo "syntetika_he2 $o" >> /tmp/odtlacky
+          echo "- syntetický HE-AAC v2: $(echo "$v" | grep '^RYCHLOST')" | tee -a "$GITHUB_STEP_SUMMARY"
           mv /tmp/odtlacky klic-vystup/zvuk/ODTLACKY.TXT
           cat klic-vystup/zvuk/ODTLACKY.TXT
       - name: R264 – balík aktualizácie po sieti (zberač ho rozošle krabičkám bez napaľovania karty)

@@ -15,6 +15,7 @@ on:
   push:
     paths:
       - "media/**"
+      - "aac-dekoder/src/**"
       - "lyra/sledovanie/**"
       - "jadro/**"
       - "zariadenie/**"

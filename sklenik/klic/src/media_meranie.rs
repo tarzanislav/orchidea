@@ -9,6 +9,10 @@
 //!
 //! Riadky programu idú do záznamu bez zmeny (rozoberá ich prúd D), navyše jeden riadok súhrnu pre ľudí s porovnaním
 //! odtlačku dekódovaného zvuku s CI (`ODTLACKY.TXT` – ten istý súbor, tá istá binárka; R307).
+//!
+//! Na konci jeden beh syntetického HE-AAC v2 (`--syntetika he2`: jadro AAC 24 kHz, SBR na 48 kHz, PS na stereo –
+//! najdrahší zvuk z vysielania IPTV; podmienka A pre `SBR_OVERENE`, 5. 12.): rýchlosť, záťaž jadra a teplota.
+//! Netreba preň súbor, beží aj bez skúšobných médií; odtlačok z CI je v `ODTLACKY.TXT` pod menom [`SYNTETIKA`].
 
 use crate::hevc_meranie::{Beh, ochlad, spusti_beh, teplota};
 use std::collections::HashMap;
@@ -22,6 +26,8 @@ pub const PROGRAM: &str = "/usr/bin/media_meranie";
 pub const SUBORY: &str = "zvuk";
 /// Odtlačky dekódovaného zvuku z CI: riadky `<súbor> <blake3>`.
 pub const ODTLACKY: &str = "ODTLACKY.TXT";
+/// Meno syntetického HE-AAC v2 v `ODTLACKY.TXT` (riadok zapisuje CI z `media_meranie --syntetika he2`).
+pub const SYNTETIKA: &str = "syntetika_he2";
 /// Simulácia prehrávania v sekundách (`--tempo`).
 const TEMPO_S: &str = "20";
 
@@ -135,21 +141,23 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
     // A18: súbory z pamäti (starší balík) alebo overené kópie z 2. oddielu karty; chýbajúce sa vynechajú
     let pripravene = crate::media::priecinok(SUBORY);
     let subory = pripravene.cesta.as_deref().map(subory).unwrap_or_default();
+    let ci = pripravene
+        .cesta
+        .as_deref()
+        .map(|p| odtlacky_ci(&std::fs::read_to_string(p.join(ODTLACKY)).unwrap_or_default()))
+        .unwrap_or_default();
     if subory.is_empty() {
         pridaj(match pripravene.vynechanych {
             0 => "skúšobné súbory chýbajú".into(),
             _ => format!("skúšobné súbory vynechané – {}", crate::media::NESTIAHNUTE),
         });
-        return;
-    }
-    if let Some(t) = pripravene.popis_vynechanych() {
+    } else if let Some(t) = pripravene.popis_vynechanych() {
         pridaj(format!("skúšobné súbory: {t}"));
     }
-    let priecinok = pripravene.cesta.unwrap_or_default();
-    let ci = odtlacky_ci(&std::fs::read_to_string(priecinok.join(ODTLACKY)).unwrap_or_default());
     pridaj(format!(
-        "samomeranie dekódovania zvuku (prúd D) – {} súborov; každý 3 behy naplno a {TEMPO_S} s ako pri \
-         prehrávaní; pred behom chlad pod 60 °C, strop behu {strop_behu:.0} °C; takt podľa bežnej regulácie",
+        "samomeranie dekódovania zvuku (prúd D) – {} súborov a syntetický HE-AAC v2; každý 3 behy naplno a \
+         {TEMPO_S} s ako pri prehrávaní; pred behom chlad pod 60 °C, strop behu {strop_behu:.0} °C; takt podľa \
+         bežnej regulácie",
         subory.len()
     ));
     for s in subory {
@@ -164,6 +172,16 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
         for r in &b.vystup {
             pridaj(format!("    {r}"));
         }
+    }
+    ochlad();
+    let b = spusti_beh(
+        program,
+        &["--tempo".into(), TEMPO_S.into(), "--syntetika".into(), "he2".into()],
+        strop_behu,
+    );
+    pridaj(popis("syntetický HE-AAC v2 (SBR + PS)", &b, ci.get(SYNTETIKA).map(String::as_str)));
+    for r in &b.vystup {
+        pridaj(format!("    {r}"));
     }
     pridaj("meranie zvuku hotové".into());
 }
