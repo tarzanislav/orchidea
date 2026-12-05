@@ -261,6 +261,8 @@ pub struct Cec {
     /// R220: posledné nové prihlásenie a ich počet.
     preprihlasenie: Option<std::time::Instant>,
     pub preprihlaseni: u32,
+    /// H27: najdlhšie čakanie tlačidla v jadre (čas prijatia správy → prečítanie) od posledného [`Cec::vezmi_cakanie`].
+    cakanie_ms: Option<u64>,
 }
 
 impl Cec {
@@ -303,6 +305,7 @@ impl Cec {
             zapnuti_tv: 0,
             uspati_tv: 0,
             tlacidiel: 0,
+            cakanie_ms: None,
             tv_spal: 0,
             odoslanych_ok: 0,
             odoslanych_chyba: 0,
@@ -552,7 +555,14 @@ impl Cec {
             let n = (s.len as usize).min(16);
             let (u, odpoved) = spracuj(&s.msg[..n], ja, pa, obraz, self.aktivny);
             match u {
-                Some(Udalost::Tlacidlo(_)) => self.tlacidiel += 1,
+                Some(Udalost::Tlacidlo(_)) => {
+                    self.tlacidiel += 1;
+                    // rx_ts je CLOCK_MONOTONIC v ns (linux/cec.h)
+                    let ms = (sys::monotonny_ns().max(0) as u64).saturating_sub(s.rx_ts) / 1_000_000;
+                    if s.rx_ts > 0 && ms <= 60_000 {
+                        self.cakanie_ms = Some(self.cakanie_ms.map_or(ms, |c| c.max(ms)));
+                    }
+                }
                 Some(Udalost::TvSpi) => {
                     self.tv_spal += 1;
                     self.aktivny = false;
@@ -569,6 +579,11 @@ impl Cec {
             }
         }
         udalosti
+    }
+
+    /// H27: čakanie tlačidla ovládača TV v jadre od posledného volania (ms).
+    pub fn vezmi_cakanie(&mut self) -> Option<u64> {
+        self.cakanie_ms.take()
     }
 
     /// Riadok do záznamu.
