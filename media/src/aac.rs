@@ -22,7 +22,8 @@ const PREDBEH_RAMCOV: i64 = 2;
 /// Konfigurácia, keď ju stopa nemá (ADTS): AAC-LC s frekvenciou a kanálmi stopy – presný profil je v hlavičke
 /// každého rámca a [`AacDekoder::dekoduj`] ho overí. **Implicitné SBR** (HE-AAC v ADTS nemá signalizáciu): pri
 /// frekvencii jadra do 24 kHz sa predpokladá SBR a výstup má dvojnásobnú frekvenciu aj bez údajov SBR
-/// (prevzorkovanie QMF) [H] – len keď je SBR overené (`SBR_OVERENE`). Implicitné PS ostáva mono.
+/// (prevzorkovanie QMF) [H] – len keď je SBR overené (`SBR_OVERENE`). Mono HE-AAC má vždy 2 výstupné kanály
+/// (implicitné PS – dekodér ich dá rovnaké, kým neprídu parametre PS).
 fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
     let konfiguracia_kanalov = match p.kanalov {
         1..=6 => p.kanalov,
@@ -56,7 +57,10 @@ enum Rezim {
 #[derive(Debug)]
 pub struct AacDekoder {
     dekoder: DekoderAac,
+    /// parametre výstupu: pri SBR frekvencia SBR, pri mono HE-AAC (PS) 2 kanály
     parametre: ParametreZvuku,
+    /// frekvencia jadra AAC (hlavička ADTS, predbeh)
+    frekvencia_jadra: u32,
     rezim: Rezim,
     poradie: Option<&'static [usize]>,
     planar: Vec<Vec<f32>>,
@@ -93,10 +97,24 @@ impl AacDekoder {
         parametre: ParametreZvuku,
         rezim: Rezim,
     ) -> Vysledok<AacDekoder> {
-        let poradie = poradie_kanalov(konf.konfiguracia_kanalov);
+        AacDekoder::s_dekoderom(DekoderAac::novy(konf)?, parametre, rezim)
+    }
+
+    /// Parametre výstupu podľa konfigurácie dekodéra: frekvencia SBR, pri PS (mono HE-AAC) stereo.
+    fn s_dekoderom(dekoder: DekoderAac, mut parametre: ParametreZvuku, rezim: Rezim) -> Vysledok<AacDekoder> {
+        let k = dekoder.konfiguracia();
+        let poradie = poradie_kanalov(k.konfiguracia_kanalov);
+        let frekvencia_jadra = k.frekvencia;
+        parametre.frekvencia = k.vystupna_frekvencia();
+        if k.ps {
+            parametre.kanalov = 2;
+            parametre.rozlozenie = crate::zvuk::RozlozenieKanalov::predvolene(2)
+                .ok_or_else(|| Chyba::MimoRozsahu("AAC: rozloženie 2 kanálov".into()))?;
+        }
         Ok(AacDekoder {
-            dekoder: DekoderAac::novy(konf)?,
+            dekoder,
             parametre,
+            frekvencia_jadra,
             rezim,
             poradie,
             planar: Vec::new(),
@@ -127,7 +145,7 @@ impl AacDekoder {
             Rezim::Adts => {
                 let h = hlavicka_adts(&paket.data)?;
                 let k = &h.konfiguracia;
-                if k.typ_objektu != AOT_LC || k.frekvencia != self.parametre.frekvencia {
+                if k.typ_objektu != AOT_LC || k.frekvencia != self.frekvencia_jadra {
                     return Err(Chyba::PoskodeneData("AAC: hlavička ADTS nesedí so stopou".into()));
                 }
                 if h.blokov != 1 {
@@ -206,7 +224,7 @@ impl DekoderZvuku for AacDekoder {
 
     fn predbeh_ns(&self) -> i64 {
         PREDBEH_RAMCOV * self.dekoder.konfiguracia().vzoriek_ramca() as i64 * 1_000_000_000
-            / i64::from(self.parametre.frekvencia.max(1))
+            / i64::from(self.frekvencia_jadra.max(1))
     }
 
     fn reset(&mut self) {
@@ -249,6 +267,20 @@ mod skusky {
         assert!(AacDekoder::novy(&[], p96).is_ok());
         let p7 = ParametreZvuku { frekvencia: 7_350, ..parametre(2) };
         assert!(matches!(AacDekoder::novy(&[], p7), Err(Chyba::MimoRozsahu(_))));
+    }
+
+    /// Mono HE-AAC (dekodér so SBR aj pred `SBR_OVERENE`): výstup 2 kanály (implicitné PS) a frekvencia SBR;
+    /// ADTS sa ďalej overuje proti frekvencii jadra.
+    #[test]
+    fn mono_he_aac_dava_stereo() {
+        let p = ParametreZvuku { frekvencia: 24_000, ..parametre(1) };
+        let konf = KonfiguraciaAac { sbr: Some(48_000), ..konfiguracia_adts(&p).unwrap() };
+        let d = AacDekoder::s_dekoderom(DekoderAac::novy_vratane_sbr(konf).unwrap(), p, Rezim::Adts).unwrap();
+        let v = d.parametre();
+        assert_eq!((v.frekvencia, v.kanalov, d.frekvencia_jadra), (48_000, 2, 24_000));
+        assert_eq!(v.rozlozenie, RozlozenieKanalov::predvolene(2).unwrap());
+        // predbeh podľa jadra: 2 rámce po 1024 vzoriek pri 24 kHz
+        assert_eq!(d.predbeh_ns(), 2 * 1024 * 1_000_000_000 / 24_000);
     }
 
     #[test]
