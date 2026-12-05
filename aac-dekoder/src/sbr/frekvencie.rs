@@ -2,9 +2,9 @@
 //! 5.6.2.6.1, obr. 15–18). Všetky hranice sú v kanáloch syntézy QMF (64 kanálov, šírka `Fs/128`, `Fs` = výstupná
 //! frekvencia SBR). Čisté funkcie – volajú sa pri resete hlavičky SBR.
 //!
-//! [!] Opravy chýb zdroja (výťah kap. 14): obr. 15 rozpúšťa rozdiel `k2Diff` po jednom krokom `incr` (nie vždy −1);
-//! [H] tabuľka posunov štartu je v DRM jedna (pre 48 kHz) – MPEG ju má zrejme podľa frekvencie, preto je posun
-//! parametrom [`k0`].
+//! [!] Opravy chýb zdroja (výťah kap. 14): obr. 15 rozpúšťa rozdiel `k2Diff` po jednom krokom `incr` (nie vždy −1).
+//! Posun štartu je parametrom [`k0`]: DRM má jednu tabuľku (`POSUN_STARTU`), MPEG podľa výstupnej frekvencie
+//! (`posun_startu_mpeg`, N5203 kap. 5.3.2.1).
 
 use crate::tabulky::sbr::{
     CITATEL_CIELA_ZAPLAT, HRANICA_DVOCH_OBLASTI, MAX_SUMOVYCH_PASIEM, PASIEM_NA_OKTAVU,
@@ -341,7 +341,7 @@ pub fn obmedzovac(t: &Tabulky, z: &Zaplaty, limiter_bands: u8) -> Vec<i32> {
 #[cfg(test)]
 mod skusky {
     use super::*;
-    use crate::tabulky::sbr::POSUN_STARTU;
+    use crate::tabulky::sbr::{POSUN_STARTU, posun_startu_mpeg};
 
     /// Štart a koniec pri 48 kHz: tab. 44 a 45 ES (Hz = kanál · 375).
     #[test]
@@ -359,6 +359,17 @@ mod skusky {
     fn over_master(f: &[i32], k0: i32, k2: i32) {
         assert_eq!((f[0], *f.last().unwrap()), (k0, k2));
         assert!(f.windows(2).all(|w| w[1] > w[0]), "{f:?}");
+    }
+
+    #[test]
+    fn k0_mpeg_v_dolnom_pasme() {
+        for fs in [32_000, 44_100, 48_000, 64_000, 88_200, 96_000] {
+            let posuny = posun_startu_mpeg(fs).unwrap();
+            for &p in posuny {
+                let k = k0(fs, i32::from(p));
+                assert!((1..=32).contains(&k), "Fs {fs}: k0 {k}");
+            }
+        }
     }
 
     #[test]

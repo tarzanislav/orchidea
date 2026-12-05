@@ -3,13 +3,14 @@
 //! (`invf_mode`) určí, koľko z predikcie sa odčíta, a záplaty skopírujú pásma nahor:
 //! `X_High(k, l) = X_Low(p, l) + bwFac·α0(p)·X_Low(p, l−1) + bwFac²·α1(p)·X_Low(p, l−2)`.
 //!
-//! **[H] hodnoty, ktoré ES neuvádza** (výťah kap. 8, 14 bod 10): tabuľka `newBw` ([`NOVE_BW`]), horná hranica
-//! `bwFac` ([`MAX_BW`]) a časové posuny (`tHFGen`, `tHFAdj`) – posuny určuje volajúci cez rozsahy indexov. Rozhodne
-//! text MPEG alebo FFmpeg ako rozhodca.
+//! Hodnoty, ktoré ES nemá, sú z WG11 N5203 (FPDAM 1): tabuľka `newBw` (tab. 31, [`NEW_BW`]), režim inverznej
+//! filtrácie za každé šumové pásmo, bez hornej hranice `bwFac`; časové posuny (`tHFGen = 8`, `tHFAdj = 2`) určuje
+//! volajúci cez rozsahy indexov. [!] N5203 kap. 5.6.1 píše v kovariancii `tHFGen`, zásobníku zodpovedá `tHFAdj`
+//! (H24) – rozhodne FFmpeg.
 
 use super::frekvencie::{Tabulky, Zaplaty};
 use super::qmf::{Komplex, PASIEM_ANALYZY, PASIEM_SYNTEZY};
-use crate::tabulky::sbr::{CHIRP_NARAST, CHIRP_POKLES, CHIRP_PRAH, EPS_INV, HRANICA_ALFA};
+use crate::tabulky::sbr::{CHIRP_NARAST, CHIRP_POKLES, CHIRP_PRAH, EPS_INV, HRANICA_ALFA, NEW_BW};
 
 /// Koeficienty predikcie 2. rádu jedného nízkeho pásma.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -90,19 +91,12 @@ pub fn predikcia(
 /// Režim inverznej filtrácie (`invf_mode`, 2 bity): 0 žiadna, 1 nízka, 2 stredná, 3 silná.
 pub type RezimInvf = u8;
 
-/// **[H, výťah kap. 8 – z pamäti]** `newBw[predošlý][súčasný]` podľa `invf_mode`.
-pub const NOVE_BW: [[f32; 4]; 4] =
-    [[0.0, 0.6, 0.9, 0.98], [0.6, 0.75, 0.9, 0.98], [0.0, 0.75, 0.9, 0.98], [0.0, 0.75, 0.9, 0.98]];
-
-/// **[H]** Horná hranica `bwFac` v MPEG (výťah kap. 8).
-pub const MAX_BW: f32 = 0.996_093_75;
-
 /// Chirp jedného šumového pásma: z režimu teraz a v predošlom rámci a predošlého `bwFac′` (na začiatku 0).
 pub fn chirp(teraz: RezimInvf, predtym: RezimInvf, bw_predtym: f32) -> f32 {
-    let nove = NOVE_BW[usize::from(predtym & 3)][usize::from(teraz & 3)];
+    let nove = NEW_BW[usize::from(predtym & 3)][usize::from(teraz & 3)] as f32;
     let [a, b] = if nove < bw_predtym { CHIRP_POKLES } else { CHIRP_NARAST };
     let temp = a as f32 * nove + b as f32 * bw_predtym;
-    if temp < CHIRP_PRAH as f32 { 0.0 } else { temp.min(MAX_BW) }
+    if temp < CHIRP_PRAH as f32 { 0.0 } else { temp }
 }
 
 /// Šumové pásmo, do ktorého patrí kanál `k` (hranice `t.sumove`); mimo rozsah posledné.
@@ -113,7 +107,7 @@ pub fn sumove_pasmo(t: &Tabulky, k: i32) -> usize {
 
 /// Vygeneruje vysoké pásmo pre časové indexy `rozsah` (rovnaké indexy v `x_low` aj `x_high`, začiatok ≥ 2):
 /// každá záplata skopíruje kanály `zaciatok … zaciatok + pocet − 1` na `kx + Σ predošlých … `, s predikciou zdroja
-/// a `bwFac` šumového pásma cieľového kanála ([H] – výťah kap. 8). Ostatné kanály `x_high` nemení.
+/// a `bwFac` šumového pásma cieľového kanála (N5203 kap. 5.6.1). Ostatné kanály `x_high` nemení.
 pub fn generuj(
     x_low: &[[Komplex; PASIEM_ANALYZY]],
     x_high: &mut [[Komplex; PASIEM_SYNTEZY]],
@@ -207,7 +201,12 @@ mod skusky {
         assert!((b3 - (0.75 * 0.75 + 0.25 * 0.98)).abs() < 1e-6, "{b3}");
         assert_eq!(chirp(0, 3, 0.05), 0.0);
         assert!((chirp(1, 0, 0.0) - 0.90625 * 0.6).abs() < 1e-6);
-        assert!(chirp(3, 3, 1.0) <= MAX_BW);
+        // ustálený stav pri silnej filtrácii = 0,98
+        let mut b = 0.0;
+        for _ in 0..200 {
+            b = chirp(3, 3, b);
+        }
+        assert!((b - 0.98).abs() < 1e-5, "{b}");
     }
 
     #[test]

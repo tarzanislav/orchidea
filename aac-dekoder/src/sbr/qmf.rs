@@ -1,34 +1,20 @@
 //! **Banky QMF pre SBR** – komplexná analýza s 32 pásmami (výstup AAC jadra) a syntéza so 64 pásmami (výstup
-//! s dvojnásobnou frekvenciou). Výťah kap. 2 (ES 201 980 obr. 14, okno tab. I.1).
-//!
-//! Tvar je MPEG **[H]**: analýza berie párne koeficienty okna `c[2n]`, jadro `exp(iπ(k+½)(2n−½)/64)` a mierku 2,
-//! syntéza jadro `exp(iπ(k+½)(2n−255)/128)` a mierku 1/64 – celkový zisk 1. DRM (ES obr. 14) berie nepárne
-//! koeficienty, iné fázy a žiadnu mierku (zisk 32); obe voľby dávajú takmer dokonalú rekonštrukciu, výstupy sa však
-//! líšia o ≈ −43 dB (zmeral pomocník A H21). Voľba okna je preto parameter ([`ParitaOkna`]), kým nerozhodne text
-//! MPEG alebo FFmpeg. [!] Obr. 14(a) posúva zásobník len po index 287 – správne je 319 (zásobník má 320 prvkov).
+//! s dvojnásobnou frekvenciou). Podľa WG11 N5203 (FPDAM 1) kap. 5.4 [F]: analýza `z[n] = x[n]·c[2n]`, jadro
+//! `2·exp(iπ(k+½)(2n−½)/64)`; syntéza jadro `exp(iπ(k+½)(2n−255)/128)/64`, `w[n] = g[n]·c[n]` – celkový zisk 1.
+//! Okno `c` je v číslovaní MPEG ([`OKNO_QMF_MPEG`], posunuté o 1 voči DRM tab. I.1 – zistil H24).
 //!
 //! **Zmerané (skúšky):** analýza → dolných 32 pásiem syntézy dá vstup prevzorkovaný na dvojnásobok – zisk 0,998–1,002,
-//! zvyšok (aliasy, zvlnenie) −72 až −77 dB, oneskorenie 578 výstupných vzoriek (výťah: 577–578).
+//! zvyšok (aliasy, zvlnenie) −71 až −78 dB, oneskorenie presne 578 výstupných vzoriek (H24 aj výťah: 578).
 //!
 //! Výpočet je priamy (súčiny s predpočítanými kosínusmi a sínusmi v `f32`); rýchla cesta cez DCT-IV príde, keď
 //! bude výsledok overený rozhodcom.
 
-use crate::tabulky::sbr::OKNO_QMF;
+use crate::tabulky::sbr::{MIERKA_ANALYZY, MIERKA_SYNTEZY, OKNO_QMF_MPEG};
 
 /// Pásiem analýzy (nízke pásmo AAC jadra).
 pub const PASIEM_ANALYZY: usize = 32;
 /// Pásiem syntézy.
 pub const PASIEM_SYNTEZY: usize = 64;
-
-/// Ktoré koeficienty okna berie analýza (32 pásiem z okna 640).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ParitaOkna {
-    /// `c[2n]` – 32-pásmové banky MPEG a 3GPP (Amd 1/Cor 1 obr. 4.44, TS 126 405 obr. 4) **[H]** pre analýzu SBR
-    #[default]
-    Parne,
-    /// `c[2n+1]` – DRM (ES 201 980 obr. 14 a)
-    Neparne,
-}
 
 /// Komplexná vzorka v doméne QMF.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -88,28 +74,24 @@ pub struct AnalyzaQmf {
     x: Box<[f32; 320]>,
     /// okno pre analýzu (každý druhý koeficient)
     okno: Box<[f32; 320]>,
-    /// `2·cos` a `2·sin` jadra: `[k][n]`, k < 32, n < 64
+    /// `2·cos` a `2·sin` jadra (mierka analýzy): `[k][n]`, k < 32, n < 64
     cos: Box<[[f32; 64]; PASIEM_ANALYZY]>,
     sin: Box<[[f32; 64]; PASIEM_ANALYZY]>,
 }
 
 impl AnalyzaQmf {
-    pub fn nova(parita: ParitaOkna) -> AnalyzaQmf {
-        let posun = match parita {
-            ParitaOkna::Parne => 0,
-            ParitaOkna::Neparne => 1,
-        };
+    pub fn nova() -> AnalyzaQmf {
         let mut okno = Box::new([0f32; 320]);
         for (n, o) in okno.iter_mut().enumerate() {
-            *o = OKNO_QMF[2 * n + posun] as f32;
+            *o = OKNO_QMF_MPEG[2 * n] as f32;
         }
         let mut cos = Box::new([[0f32; 64]; PASIEM_ANALYZY]);
         let mut sin = Box::new([[0f32; 64]; PASIEM_ANALYZY]);
         for k in 0..PASIEM_ANALYZY {
             for n in 0..64 {
                 let uhol = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 0.5) / 64.0;
-                cos[k][n] = (2.0 * uhol.cos()) as f32;
-                sin[k][n] = (2.0 * uhol.sin()) as f32;
+                cos[k][n] = (MIERKA_ANALYZY * uhol.cos()) as f32;
+                sin[k][n] = (MIERKA_ANALYZY * uhol.sin()) as f32;
             }
         }
         AnalyzaQmf { x: Box::new([0.0; 320]), okno, cos, sin }
@@ -159,6 +141,12 @@ pub struct SyntezaQmf {
     sin: Box<[[f32; 64]; 128]>,
 }
 
+impl Default for AnalyzaQmf {
+    fn default() -> Self {
+        Self::nova()
+    }
+}
+
 impl Default for SyntezaQmf {
     fn default() -> Self {
         Self::nova()
@@ -168,7 +156,7 @@ impl Default for SyntezaQmf {
 impl SyntezaQmf {
     pub fn nova() -> SyntezaQmf {
         let mut okno = Box::new([0f32; 640]);
-        for (o, c) in okno.iter_mut().zip(OKNO_QMF.iter()) {
+        for (o, c) in okno.iter_mut().zip(OKNO_QMF_MPEG.iter()) {
             *o = *c as f32;
         }
         let mut cos = Box::new([[0f32; 64]; 128]);
@@ -176,8 +164,8 @@ impl SyntezaQmf {
         for n in 0..128 {
             for k in 0..64 {
                 let uhol = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 255.0) / 128.0;
-                cos[n][k] = (uhol.cos() / 64.0) as f32;
-                sin[n][k] = (uhol.sin() / 64.0) as f32;
+                cos[n][k] = (uhol.cos() * MIERKA_SYNTEZY) as f32;
+                sin[n][k] = (uhol.sin() * MIERKA_SYNTEZY) as f32;
             }
         }
         SyntezaQmf { v: Box::new([0.0; 1280]), okno, cos, sin }
@@ -217,8 +205,8 @@ mod skusky {
 
     /// Analýza → dolných 32 pásiem syntézy (horné nuly) = vstup prevzorkovaný na dvojnásobok s oneskorením;
     /// meria zisk a zvyšok (aliasy) pre sínusovku.
-    fn rekonstrukcia(parita: ParitaOkna, f: f64) -> (f64, f64) {
-        let mut a = AnalyzaQmf::nova(parita);
+    fn rekonstrukcia(f: f64) -> (f64, f64) {
+        let mut a = AnalyzaQmf::nova();
         let mut s = SyntezaQmf::nova();
         let ramcov = 200;
         let vstup: Vec<f32> =
@@ -257,54 +245,46 @@ mod skusky {
     }
 
     #[test]
-    fn rekonstrukcia_parne_okno_zisk_1() {
+    fn rekonstrukcia_zisk_1() {
         for f in [0.013, 0.07, 0.21, 0.37] {
-            let (zisk, zvysok_db) = rekonstrukcia(ParitaOkna::Parne, f);
-            // zmerané: zisk 0,9984–1,0017, zvyšok −72 až −77 dB
+            let (zisk, zvysok_db) = rekonstrukcia(f);
             assert!((zisk - 1.0).abs() < 0.005, "f {f}: zisk {zisk}");
+            // zmerané: zisk 0,999–1,002, zvyšok −71 až −78 dB
             assert!(zvysok_db < -70.0, "f {f}: zvyšok {zvysok_db:.1} dB");
         }
     }
 
-    #[test]
-    fn rekonstrukcia_neparne_okno() {
-        let (zisk, zvysok_db) = rekonstrukcia(ParitaOkna::Neparne, 0.07);
-        assert!((zisk - 1.0).abs() < 0.005 && zvysok_db < -70.0, "zisk {zisk}, zvyšok {zvysok_db:.1} dB");
-    }
-
     /// Oneskorenie celej cesty z odozvy na impulz: ťažisko energie aj vrchol ≈ 578 výstupných vzoriek (výťah
-    /// kap. 2.3: 577–578); vrchol ≈ 1 a súčet ≈ 2 (impulz prevzorkovaný na dvojnásobok so ziskom 1).
+    /// kap. 2.3 a H24: 578); vrchol ≈ 1 a súčet ≈ 2 (impulz prevzorkovaný na dvojnásobok so ziskom 1).
     #[test]
     fn oneskorenie_cesty() {
-        for parita in [ParitaOkna::Parne, ParitaOkna::Neparne] {
-            let mut a = AnalyzaQmf::nova(parita);
-            let mut s = SyntezaQmf::nova();
-            let ramcov = 40;
-            let mut vstup = vec![0f32; 32 * ramcov];
-            vstup[320] = 1.0; // výstupný čas 640
-            let mut vystup = vec![0f32; 64 * ramcov];
-            let mut x = [Komplex::NULA; PASIEM_ANALYZY];
-            let mut y = [Komplex::NULA; PASIEM_SYNTEZY];
-            for r in 0..ramcov {
-                a.podvzorok(&vstup[32 * r..32 * r + 32], &mut x);
-                y[..32].copy_from_slice(&x);
-                s.podvzorok(&y, &mut vystup[64 * r..64 * r + 64]);
-            }
-            let (mut e, mut m1, mut vrchol) = (0f64, 0f64, (0usize, 0f32));
-            for (i, &v) in vystup.iter().enumerate() {
-                let v2 = f64::from(v).powi(2);
-                e += v2;
-                m1 += i as f64 * v2;
-                if v.abs() > vrchol.1.abs() {
-                    vrchol = (i, v);
-                }
-            }
-            let tazisko = m1 / e - 640.0;
-            assert!((577.0..579.0).contains(&tazisko), "{parita:?}: ťažisko {tazisko:.2}");
-            assert_eq!(vrchol.0 - 640, 578, "{parita:?}");
-            assert!((vrchol.1 - 1.0).abs() < 0.01, "{parita:?}: vrchol {}", vrchol.1);
-            let sucet: f32 = vystup.iter().sum();
-            assert!((sucet - 2.0).abs() < 0.02, "{parita:?}: súčet {sucet}");
+        let mut a = AnalyzaQmf::nova();
+        let mut s = SyntezaQmf::nova();
+        let ramcov = 40;
+        let mut vstup = vec![0f32; 32 * ramcov];
+        vstup[320] = 1.0; // výstupný čas 640
+        let mut vystup = vec![0f32; 64 * ramcov];
+        let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+        let mut y = [Komplex::NULA; PASIEM_SYNTEZY];
+        for r in 0..ramcov {
+            a.podvzorok(&vstup[32 * r..32 * r + 32], &mut x);
+            y[..32].copy_from_slice(&x);
+            s.podvzorok(&y, &mut vystup[64 * r..64 * r + 64]);
         }
+        let (mut e, mut m1, mut vrchol) = (0f64, 0f64, (0usize, 0f32));
+        for (i, &v) in vystup.iter().enumerate() {
+            let v2 = f64::from(v).powi(2);
+            e += v2;
+            m1 += i as f64 * v2;
+            if v.abs() > vrchol.1.abs() {
+                vrchol = (i, v);
+            }
+        }
+        let tazisko = m1 / e - 640.0;
+        assert!((577.0..579.0).contains(&tazisko), "ťažisko {tazisko:.2}");
+        assert_eq!(vrchol.0 - 640, 578);
+        assert!((vrchol.1 - 1.0).abs() < 0.01, "vrchol {}", vrchol.1);
+        let sucet: f32 = vystup.iter().sum();
+        assert!((sucet - 2.0).abs() < 0.02, "súčet {sucet}");
     }
 }
