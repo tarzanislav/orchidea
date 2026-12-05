@@ -86,8 +86,8 @@ pub fn k2(fs: u32, stop_freq: u8, k0: i32) -> i32 {
 }
 
 /// Hlavná tabuľka `fMaster` (hranice pásiem od `k0` po `k2`, dĺžka `NMaster + 1`). `freq_scale` 0 = lineárne
-/// (obr. 15), 1–3 = 12/10/8 pásiem na oktávu (obr. 16); `alter_scale` mení šírku (lineárne 2 kanály) alebo
-/// roztiahnutie hornej oblasti.
+/// (obr. 15; N5203 obr. 2), 1–3 = 12/10/8 pásiem na oktávu (obr. 16; N5203 obr. 3 so stropom posunu `change`);
+/// `alter_scale` mení šírku (lineárne 2 kanály) alebo roztiahnutie hornej oblasti.
 pub fn f_master(k0: i32, k2: i32, freq_scale: u8, alter_scale: bool) -> Vysledok<Vec<i32>> {
     if !(1..k2).contains(&k0) || k2 > 64 {
         return Err(ChybaTabuliek("k0 a k2 mimo rozsah"));
@@ -158,8 +158,10 @@ pub fn f_master(k0: i32, k2: i32, freq_scale: u8, alter_scale: bool) -> Vysledok
         let mut v_dk1 = prirastky(k1, k2, pasiem1);
         let max0 = *v_dk0.iter().max().unwrap();
         if v_dk1[0] < max0 {
-            let zmena = max0 - v_dk1[0];
-            v_dk1[0] = max0;
+            // MPEG (N5203 obr. 3): posun najviac o polovicu rozpätia šírok hornej oblasti (DRM bez stropu)
+            let strop = (v_dk1[v_dk1.len() - 1] - v_dk1[0]) / 2;
+            let zmena = (max0 - v_dk1[0]).min(strop);
+            v_dk1[0] += zmena;
             *v_dk1.last_mut().unwrap() -= zmena;
             v_dk1.sort_unstable();
         }
@@ -216,6 +218,9 @@ pub fn odvodene(f_master: Vec<i32>, xover_band: u8, noise_bands: u8, k2: i32) ->
     }
     let kx = vysoke[0];
     let m = vysoke[n_high as usize] - kx;
+    if kx > 32 {
+        return Err(ChybaTabuliek("kx nad pásmom analýzy (32)"));
+    }
     let nq = nint(f64::from(noise_bands) * (f64::from(k2) / f64::from(kx)).log2()).max(1);
     if nq as usize > MAX_SUMOVYCH_PASIEM {
         return Err(ChybaTabuliek("priveľa pásiem šumu"));

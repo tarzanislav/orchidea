@@ -5,10 +5,11 @@
 //! Časové indexy: úsek `s` mriežky zodpovedá podvzorkom QMF od `RATE·s + tHFAdj` (N5203 kap. 5.5); `x_high` je
 //! indexovaný podvzorkami v tomto zmysle. `ε = 1` (MPEG).
 //!
-//! **[H] – overí text N5203 (výťah H24) alebo FFmpeg:** vzorec zosilnenia (menovateľ), index šumu
-//! `(indexNoise + j·M + m + 1) mod 512` po podvzorkoch `j` a kanáloch `m`, umiestnenie sínusovky do stredu pásma
-//! vysokého rozlíšenia (od obálky `lA`, ak v predošlom rámci nebola), zisk pri sínusovke v pásme, vyhladenie
-//! po podvzorkoch a vynechanie vyhladenia aj šumu pri `l = lA`.
+//! Podľa N5203 kap. 5.7 (výťah kap. 16.8): sínusovka v strede pásma vysokého rozlíšenia od obálky `lA` (ak v predošlom
+//! rámci nebola), `S_M` a vetva zisku pre celé pásmo so sínusovkou (`S_Mapped`), `δ(l) = 0` pri `lA` aj `lAPrev`,
+//! index šumu `(indexNoise + j·M + m + 1) mod 512`, fázy sínusoviek, vyhladenie po podvzorkoch okrem `lA`.
+//! **[H]/[!] – rozhodne FFmpeg:** v menovateli zosilnenia je tu obmedzená úroveň šumu `Q_MLim²` (N5203 píše `Q_M²`);
+//! súčty obmedzovača s posunom `kx` (Cor 1); index sínusovky plynulo po spracovaných podvzorkoch.
 
 use super::frekvencie::Tabulky;
 use super::qmf::{Komplex, PASIEM_SYNTEZY};
@@ -63,6 +64,8 @@ pub struct StavUpravy {
     index_sinusu: usize,
     /// sínusovky v predošlom rámci po pásmach vysokého rozlíšenia
     sinusy: Vec<bool>,
+    /// prechod predošlého rámca padol na jeho koniec (`l′A = L′E`) → `lAPrev = 0`
+    prechod_na_konci: bool,
 }
 
 impl StavUpravy {
@@ -104,6 +107,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     for l in 0..mr.vysoke.len() {
         let f = t.podla_rozlisenia(mr.vysoke[l]);
         let prechod = mr.l_a == Some(l);
+        let prechod_pred = l == 0 && stav.prechod_na_konci;
         // šumový prah, do ktorého obálka patrí
         let kq = (0..mr.t_q.len() - 1).rfind(|&q| mr.t_q[q] <= mr.t_e[l]).unwrap_or(0);
         let (od, po) =
@@ -148,15 +152,15 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
                 e_curr[a..b].iter_mut().for_each(|e| *e = priemer);
             }
         }
-        // šum, sínusovky, zisk (kap. 9.3)
-        let delta = if prechod { 0.0 } else { 1.0 };
+        // šum, sínusovky, zisk (kap. 9.3; N5203 kap. 5.7.4)
+        let delta = if prechod || prechod_pred { 0.0 } else { 1.0 };
         let mut q_m = vec![0f32; m_pocet];
         let mut s_m = vec![0f32; m_pocet];
         let mut g = vec![0f32; m_pocet];
         for m in 0..m_pocet {
             let (e, q) = (e_orig[m], q_map[m]);
             q_m[m] = (e * q / (1.0 + q)).sqrt();
-            s_m[m] = if s_index[m] { (e / (1.0 + q)).sqrt() } else { 0.0 };
+            s_m[m] = if s_v_pasme[m] { (e / (1.0 + q)).sqrt() } else { 0.0 };
             g[m] = if s_v_pasme[m] {
                 (e / (EPS + e_curr[m]) * q / (1.0 + q)).sqrt()
             } else {
@@ -216,12 +220,12 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
                 } else {
                     (g[m], q_m[m])
                 };
-                let qf = if prechod || s_m[m] != 0.0 { 0.0 } else { qf };
+                let qf = if prechod || prechod_pred || s_m[m] != 0.0 { 0.0 } else { qf };
                 let k = kx as usize + m;
                 let mut y = riadok[k].krat(gf);
                 let (vr, vi) = SUM_V[(stav.index_sumu + j_rel * m_pocet + m + 1) % SUM_V.len()];
                 y = y + Komplex::new(qf * vr as f32, qf * vi as f32);
-                if s_m[m] != 0.0 {
+                if s_index[m] {
                     let (fr, fi) = FAZA_SINUSOVKY[(stav.index_sinusu + j_rel) % 4];
                     let znamienko = if (m as i32 + kx) % 2 == 0 { 1.0 } else { -1.0 };
                     y = y + Komplex::new(s_m[m] * fr as f32, s_m[m] * znamienko * fi as f32);
@@ -237,6 +241,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     stav.index_sumu = (stav.index_sumu + spracovane * m_pocet) % SUM_V.len();
     stav.index_sinusu = (stav.index_sinusu + spracovane) % 4;
     stav.sinusy = sinusy_teraz;
+    stav.prechod_na_konci = mr.l_a == Some(mr.vysoke.len());
 }
 
 #[cfg(test)]

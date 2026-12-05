@@ -1,12 +1,12 @@
-//! **SBR jedného kanála v rámci** (1024 vzoriek jadra → 2048 výstupných). Zásobníky podľa WG11 N5203 kap. 5.5
-//! (výťah kap. 1, 8, 10): `X_Low` má 40 podvzorkov – 8 z predošlého rámca (`tHFGen`) a 32 nových z analýzy; mriežka
-//! obálok začína na podvzorku `tHFAdj = 2`, takže syntéza berie podvzorky 2 … 33 (nízke pásma z `X_Low`, vysoké
-//! z `Y`). Časť `Y` za koncom rámca (obálky až po úsek 19) sa prenesie do ďalšieho rámca.
+//! **SBR jedného kanála v rámci** (1024 vzoriek jadra → 2048 výstupných). Zásobníky a časovanie podľa WG11 N5203
+//! kap. 5.5 (výťah kap. 16.7): `X_Low` má 40 podvzorkov – 8 z predošlého rámca (`tHFGen`) a 32 nových z analýzy;
+//! mriežka obálok je posunutá o `tHFAdj = 2` (generovanie a úprava zapisujú `Y` od podvzorku `rate·tE(0) + 2`);
+//! syntéza berie podvzorky 0 … 31 – nízke pásma z `X_Low`, vysoké z `Y`. Prvých `lTemp` podvzorkov patrí ešte
+//! poslednej obálke predošlého rámca (s jeho `kx`); `Y` za koncom rámca sa prenesie.
 //!
-//! **[H]** Syntéza z podvzorkov `l + tHFAdj` (tak sedí aj vstup PS so 6 podvzorkami dopredu, výťah kap. 12.1);
-//! kovariancia cez celý zásobník (`n = 0 … 37` s posunom `tHFAdj`, poznámka H24). Celkové oneskorenie potom vychádza
-//! 578 + 6·64 = 962 výstupných vzoriek – overí rozhodca. Pri zmene `kx` medzi rámcami sa prenesená časť `Y` syntetizuje
-//! s novým `kx` (N5203 drží `k′x` – zatiaľ nie). Rámec bez údajov SBR dá len prevzorkované jadro.
+//! Zmerané v skúške: bez údajov SBR je výstup jadro prevzorkované so ziskom 1 a oneskorením 578 + 8·64 = 1090
+//! výstupných vzoriek (výťah H24: 1090). **[!]** N5203 píše v kovariancii a generovaní `tHFGen`, sedí `tHFAdj`
+//! (H24) – rozhodne FFmpeg; vzorec `lTemp = rate·t′E(L′E) + tHFAdj − 32` je oprava [H].
 
 use super::frekvencie::{Tabulky, Zaplaty};
 use super::generator::{Predikcia, chirp, generuj, predikcia};
@@ -50,6 +50,9 @@ pub struct KanalSbr {
     bw: Vec<f32>,
     invf: Vec<u8>,
     uprava: StavUpravy,
+    /// `lTemp` a `kTemp` – časť začiatku rámca, ktorú pokrýva posledná obálka predošlého rámca
+    l_temp: usize,
+    k_temp: usize,
 }
 
 impl Default for KanalSbr {
@@ -68,6 +71,8 @@ impl KanalSbr {
             bw: Vec::new(),
             invf: Vec::new(),
             uprava: StavUpravy::default(),
+            l_temp: 0,
+            k_temp: 0,
         }
     }
 
@@ -136,21 +141,29 @@ impl KanalSbr {
             };
             uprav(&mut self.y, &vstup, &mut self.uprava);
         }
-        // 3. syntéza z podvzorkov tHFAdj … tHFAdj + 31
+        // 3. syntéza z podvzorkov 0 … 31 (N5203 kap. 5.5)
         for l in 0..PODVZORKOV {
-            let i = l + T_HF_ADJ;
             let mut x = [Komplex::NULA; PASIEM_SYNTEZY];
-            x[..kx].copy_from_slice(&self.x_low[i][..kx]);
-            if ramec.is_some() {
-                x[kx..].copy_from_slice(&self.y[i][kx..]);
+            if ramec.is_none() {
+                x[..PASIEM_ANALYZY].copy_from_slice(&self.x_low[l]);
+            } else {
+                let k = if l < self.l_temp { self.k_temp } else { kx }.min(PASIEM_ANALYZY);
+                x[..k].copy_from_slice(&self.x_low[l][..k]);
+                x[k..].copy_from_slice(&self.y[l][k..]);
             }
             self.synteza.podvzorok(&x, &mut vystup[64 * l..64 * l + 64]);
         }
         // 4. prenos Y za koncom rámca
         self.y.copy_within(PODVZORKOV.., 0);
-        let prenesene = koniec_hf.saturating_sub(PODVZORKOV).max(T_HF_ADJ);
-        for r in self.y.iter_mut().skip(prenesene) {
+        for r in self.y.iter_mut().skip(ZASOBNIK - PODVZORKOV) {
             *r = [Komplex::NULA; PASIEM_SYNTEZY];
+        }
+        if ramec.is_some() {
+            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV);
+            self.k_temp = kx;
+        } else {
+            self.l_temp = 0;
+            self.k_temp = 0;
         }
     }
 }
@@ -161,7 +174,7 @@ mod skusky {
     use super::*;
     use crate::tabulky::sbr::posun_startu_mpeg;
 
-    /// Bez údajov SBR: výstup = jadro prevzorkované na dvojnásobok, oneskorenie 578 + 6·64 = 962.
+    /// Bez údajov SBR: výstup = jadro prevzorkované na dvojnásobok, oneskorenie 578 + 8·64 = 1090.
     #[test]
     fn bez_sbr_prevzorkovanie_a_oneskorenie() {
         let mut k = KanalSbr::novy();
@@ -175,7 +188,7 @@ mod skusky {
             .iter()
             .enumerate()
             .fold((0, 0f32), |a, (i, &v)| if v.abs() > a.1.abs() { (i, v) } else { a });
-        assert_eq!(vrchol - 200, 962);
+        assert_eq!(vrchol - 200, 1090);
         assert!((hodnota - 1.0).abs() < 0.01, "{hodnota}");
     }
 
