@@ -42,7 +42,7 @@ fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
     })
 }
 
-/// **Implicitné SBR v MP4 a Matroske:** `AudioSpecificConfig` len s jadrom AAC-LC do 24 kHz (2 bajty – bez
+/// **Implicitné SBR v MP4, Matroske a LATM:** `AudioSpecificConfig` len s jadrom AAC-LC do 24 kHz (2 bajty – bez
 /// rozšírenia, bez PCE, frekvencia z tabuľky) HE-AAC nevylučuje (ISO/IEC 14496-3 pripúšťa implicitnú signalizáciu) –
 /// predpokladá sa SBR ako pri ADTS ([`konfiguracia_adts`]); výstupné parametre treba poznať pri otvorení stopy,
 /// pred prvým paketom. Výslovné „bez SBR“ (rozšírenie 0x2B7 s `sbrPresentFlag` 0) má konfiguráciu dlhšiu.
@@ -103,7 +103,11 @@ impl AacDekoder {
 
     /// `Kodek::AacLatm`: pakety sú rámce LOAS; `konfiguracia` (ak je) je `AudioSpecificConfig` z toku.
     pub fn novy_latm(konfiguracia: &[u8], parametre: ParametreZvuku) -> Vysledok<AacDekoder> {
-        let k = if konfiguracia.is_empty() { konfiguracia_adts(&parametre)? } else { z_asc(konfiguracia)? };
+        let k = if konfiguracia.is_empty() {
+            konfiguracia_adts(&parametre)?
+        } else {
+            implicitne_sbr(z_asc(konfiguracia)?, konfiguracia)
+        };
         AacDekoder::s_konfiguraciou(k, parametre, Rezim::Loas(Latm::nove(), Vec::new()))
     }
 
