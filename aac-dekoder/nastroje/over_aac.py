@@ -1050,8 +1050,14 @@ def iso(adresar):
             stlpce = ("–", "–", "–")
         znacka = "❌ "
         if zle and stem in ZNAME_ISO and iso_vzor_je and not ff_ok:
-            # známy rozdiel: so vzorom ISO sa nezhoduje ani FFmpeg – upozornenie pre D, nie chyba behu
-            UPOZORNENIA.append(f"ISO {meno}: známe ({ZNAME_ISO[stem]}): " + "; ".join(zle))
+            # známy rozdiel: so vzorom ISO sa nezhoduje ani FFmpeg – upozornenie pre D, nie chyba behu; rozbor:
+            # náš výstup proti FFmpeg (ak sa zhodujú, odchýlka je vo vzore alebo v spoločnom výklade normy)
+            proti_ff = ""
+            if rc == 0 and ff:
+                vf = porovnaj(nas, ff, okno=16384, najviac=8192)
+                if "chyba" not in vf:
+                    proti_ff = f"; náš proti FFmpeg K {vf['k']} (po kanáloch {k_kanalov(nas, ff, vf)})"
+            UPOZORNENIA.append(f"ISO {meno}: známe ({ZNAME_ISO[stem]}): " + "; ".join(zle) + proti_ff)
             znacka = "⚠ známe – "
         elif zle:
             CHYBY.append(f"ISO {meno}: " + "; ".join(zle))
