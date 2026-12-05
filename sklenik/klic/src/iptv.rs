@@ -117,6 +117,16 @@ pub fn chyba_zdroja(e: &Chyba) -> ChybaZdroja {
     }
 }
 
+/// Chyba klienta → druh obrazovky chyby IPTV (C 77331f3).
+pub fn druh_chyby_iptv(e: &Chyba) -> orchidea_tv::iptv::DruhChybyIptv {
+    use orchidea_tv::iptv::DruhChybyIptv as D;
+    match e {
+        Chyba::Prihlasenie(_) | Chyba::Stav(401 | 403) => D::Prihlasenie,
+        Chyba::Odpoved(_) | Chyba::Limit(_) | Chyba::Xml { .. } => D::Zoznam,
+        _ => D::Siet,
+    }
+}
+
 /// Druh chyby do záznamu – nikdy text (môže niesť adresu).
 pub fn druh_chyby(e: &Chyba) -> &'static str {
     match e {
@@ -205,8 +215,8 @@ pub enum SpravaIptv {
     BezZdroja,
     /// stanice zdroja
     Stanice(Box<UdajeStanic>),
-    /// stanice uloženého zdroja sa nenačítali (druh chyby)
-    ChybaStanic(&'static str),
+    /// stanice uloženého zdroja sa nenačítali – obrazovka chyby C (meno zdroja, nie adresa)
+    ChybaStanic { druh: orchidea_tv::iptv::DruhChybyIptv, zdroj: String },
     /// pridanie zdroja zlyhalo – krok obrazovky
     ChybaZdroja(ChybaZdroja),
     /// výsledky hľadania (indexy staníc)
@@ -448,6 +458,12 @@ impl VlaknoIptv {
             return (self.posli)(SpravaIptv::BezZdroja);
         };
         match (self.vytvor)().stanice(&zdroj) {
+            // prázdny zoznam = chyba zoznamu (C: „zoznam je prázdny alebo sa nedá prečítať“)
+            Ok(z) if z.stanice.is_empty() => {
+                self.zaznam(format!("IPTV: stanice zdroja {} – prázdny zoznam", zdroj.id));
+                let druh = orchidea_tv::iptv::DruhChybyIptv::Zoznam;
+                (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: zdroj.menovka });
+            }
             Ok(z) => {
                 self.nove_stanice(&zdroj.menovka, z);
                 self.zdroj = Some(zdroj);
@@ -455,7 +471,7 @@ impl VlaknoIptv {
             Err(e) => {
                 let d = druh_chyby(&e);
                 self.zaznam(format!("IPTV: stanice zdroja {} – chyba ({d})", zdroj.id));
-                (self.posli)(SpravaIptv::ChybaStanic(d));
+                (self.posli)(SpravaIptv::ChybaStanic { druh: druh_chyby_iptv(&e), zdroj: zdroj.menovka });
             }
         }
     }
@@ -529,6 +545,8 @@ pub enum ObrazovkaIptv {
     Ziadna,
     Pridanie(Box<orchidea_tv::iptv::PridanieZdroja>),
     Stanice(Box<orchidea_tv::iptv::ZoznamStanic>),
+    /// stanice uloženého zdroja sa nenačítali (C 77331f3): Skúsiť znova · Pridať zdroj · Späť
+    Chyba(Box<orchidea_tv::iptv::ChybaIptv>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -586,6 +604,7 @@ impl RelaciaIptv {
             ObrazovkaIptv::Ziadna => None,
             ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, self.mierka)),
             ObrazovkaIptv::Stanice(z) => Some(z.kresli(v, self.mierka)),
+            ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, self.mierka)),
         }
     }
 
@@ -594,7 +613,7 @@ impl RelaciaIptv {
         match &self.obrazovka {
             ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),
             ObrazovkaIptv::Stanice(z) => z.hladanie().is_some(),
-            ObrazovkaIptv::Ziadna => false,
+            ObrazovkaIptv::Ziadna | ObrazovkaIptv::Chyba(_) => false,
         }
     }
 
@@ -621,6 +640,31 @@ impl RelaciaIptv {
                     }
                     Some(PrikazZdroja::ZrusOverenie) => v.zaznam.push("IPTV: overenie zrušené".into()),
                     Some(PrikazZdroja::Zavriet) => self.zavri(&mut v),
+                    None => {}
+                }
+            }
+            ObrazovkaIptv::Chyba(c) => {
+                if k == orchidea_tv::Kluc::Domov {
+                    self.zavri(&mut v);
+                    return v;
+                }
+                let o = c.kluc(k);
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                match o.prikaz {
+                    // znova načítať zdroje a stanice; obrazovka chyby ostáva, kým vlákno neodpovie
+                    Some(orchidea_tv::iptv::PrikazChybyIptv::SkusitZnova) => {
+                        v.zaznam.push("IPTV: skúsiť znova".into());
+                        v.prikazy.push(PrikazIptv::Otvor);
+                    }
+                    Some(orchidea_tv::iptv::PrikazChybyIptv::PridatZdroj) => {
+                        self.obrazovka = ObrazovkaIptv::Pridanie(Box::new(
+                            orchidea_tv::iptv::PridanieZdroja::nova(self.stupnica),
+                        ));
+                        v.krok = KrokIptv::Kresli;
+                    }
+                    Some(orchidea_tv::iptv::PrikazChybyIptv::Spat) => self.zavri(&mut v),
                     None => {}
                 }
             }
@@ -730,10 +774,14 @@ impl RelaciaIptv {
                 v.krok = KrokIptv::Kresli;
                 self.ziadosti(&mut v);
             }
-            SpravaIptv::ChybaStanic(d) => {
-                // C zatiaľ nemá obrazovku chyby IPTV – späť na Domov s riadkom do záznamu
-                v.zaznam.push(format!("IPTV: stanice sa nenačítali ({d}) – späť na Domov"));
-                self.zavri(&mut v);
+            SpravaIptv::ChybaStanic { druh, zdroj } => {
+                v.zaznam.push(format!("IPTV: stanice sa nenačítali ({druh:?}) – obrazovka chyby"));
+                self.obrazovka = ObrazovkaIptv::Chyba(Box::new(orchidea_tv::iptv::ChybaIptv::nova(
+                    self.stupnica,
+                    druh,
+                    &zdroj,
+                )));
+                v.krok = KrokIptv::Kresli;
             }
             SpravaIptv::ChybaZdroja(c) => {
                 if let ObrazovkaIptv::Pridanie(p) = &mut self.obrazovka
@@ -947,9 +995,34 @@ mod testy {
         // Domov aj Späť zo zoznamu → odchod (stav na kartu)
         let v = r.kluc(Kluc::Domov);
         assert!(matches!(v.krok, KrokIptv::Zavriet) && v.prikazy == vec![PrikazIptv::Odchod]);
-        // chyba staníc uloženého zdroja → späť na Domov
+        // chyba staníc uloženého zdroja → obrazovka chyby C: Skúsiť znova (zameraná) → Otvor; Pridať zdroj; Späť
         let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
-        assert!(matches!(r.sprava(SpravaIptv::ChybaStanic("sieť")).krok, KrokIptv::Zavriet));
+        let chyba =
+            || SpravaIptv::ChybaStanic { druh: orchidea_tv::iptv::DruhChybyIptv::Siet, zdroj: "Doma".into() };
+        assert!(matches!(r.sprava(chyba()).krok, KrokIptv::Kresli));
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Chyba(_)) && r.kresli(&vzhlad()).is_some());
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazIptv::Otvor]);
+        let v = r.kluc(Kluc::Spat);
+        assert!(matches!(v.krok, KrokIptv::Zavriet) && v.prikazy == vec![PrikazIptv::Odchod]);
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.sprava(chyba());
+        let mut pridat = None;
+        for _ in 0..3 {
+            let v = r.kluc(Kluc::Vpravo);
+            let v2 = r.kluc(Kluc::Dole);
+            let _ = (v, v2);
+            if let ObrazovkaIptv::Chyba(c) = &r.obrazovka
+                && c.zamerane() == orchidea_tv::iptv::PrikazChybyIptv::PridatZdroj
+            {
+                pridat = Some(());
+                break;
+            }
+        }
+        assert!(pridat.is_some(), "Pridať zdroj sa dá zamerať");
+        r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Pridanie(_)));
+        assert_eq!(druh_chyby_iptv(&Chyba::Stav(401)), orchidea_tv::iptv::DruhChybyIptv::Prihlasenie);
+        assert_eq!(druh_chyby_iptv(&Chyba::Odpoved("x".into())), orchidea_tv::iptv::DruhChybyIptv::Zoznam);
     }
 
     #[test]
