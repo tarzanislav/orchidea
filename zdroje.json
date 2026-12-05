@@ -409,6 +409,14 @@
       "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta normy použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov AAC sa nečíta"
     },
     {
+      "meno": "ETSI ES 201 980 V1.2.2 (2003-04) – Digital Radio Mondiale, kap. 5.6 a príloha I (SBR): okno banky QMF, Huffmanove tabuľky SBR, tabuľka šumu V a konštanty postupu SBR (krížová kontrola konštánt: ETSI TS 126 402 V19.0.0)",
+      "trieda": "B",
+      "licencia": "texty noriem ETSI na bezplatné stiahnutie (etsi.org); v repozitári sú len čísla tabuliek s odkazom na číslo tabuľky, žiadny text normy",
+      "kde": "aac-dekoder/src/tabulky/sbr.rs – čísla tab. I.1, I.3 – I.12, I.13 a konštanty kap. 5.6.2 (strojový prepis z PDF, ktoré sa číta mimo repozitára)",
+      "ucel": "HE-AAC (D4d): tabuľky rozšírenia pásma SBR pre vlastný dekodér AAC; zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1) sa overí z verejného návrhu PDAM 1 (SC29 N4858) a FFmpeg ako rozhodcom v CI",
+      "posudenie_charty": "mierový účel (prehrávanie zvuku); len čísla z verejnej normy, žiadny cudzí kód; zdrojový kód cudzích dekodérov SBR a PS sa nečíta"
+    },
+    {
       "meno": "skúšobné vektory Project Wycheproof (C2SP/wycheproof, testvectors_v1) – A12-W",
       "trieda": "B",
       "licencia": "Apache-2.0 (Copyright 2016-2026 The Wycheproof Authors)",
