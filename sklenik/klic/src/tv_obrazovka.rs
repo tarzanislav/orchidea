@@ -675,8 +675,15 @@ fn prehraj_prud(
                 }
                 continue;
             }
-            Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Zaznam(z))) => {
-                println!("TV {z}");
+            // program, logá a ostatné správy vlákna – do relácie (zoznam sa prekreslí po prehrávaní)
+            Ok(Vstup::Iptv(sprava)) => {
+                let k = r.sprava(sprava);
+                for z in k.zaznam {
+                    println!("TV {z}");
+                }
+                for p in k.prikazy {
+                    let _ = vlakno.send(p);
+                }
                 continue;
             }
             Ok(Vstup::Tlacidlo(t)) => t,

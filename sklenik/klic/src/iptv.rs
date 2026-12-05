@@ -16,6 +16,9 @@
 //! - **Heslá a adresy nikdy do záznamu:** do záznamu ide len druh chyby a počty; `ZadanyZdroj`, `Zdroj`,
 //!   `TajnaAdresa` aj `UlohaPrudu` ich v `Debug` skryjú.
 //! - **Chladne:** žiadne dopytovanie na pozadí – vlákno pracuje len na príkaz; jedna požiadavka = jedno spojenie.
+//! - **Teraz/ďalej a logá** len pre viditeľné stanice, každé raz (obrazovka C si ich pýta): Xtream krátky program
+//!   (`get_short_epg`) po staniciach, M3U program XMLTV prúdom raz na okno ±hodiny (`FiltrProgramu::okolo`) a v pamäti
+//!   vlákna; logo stiahnuté a zmenšené (`plagat_z_bajtov`, PNG/JPEG).
 //! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
 
 use std::collections::HashMap;
@@ -31,6 +34,10 @@ use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_sl
 pub const PRIECINOK_IPTV: &str = "IPTV";
 /// Najdlhšia menovka zdroja odvodená z adresy (keď ju vlastník nezadal).
 const NAJDLHSIA_MENOVKA: usize = 40;
+/// Najväčšie logo stanice (bajty).
+const NAJVIAC_BAJTOV_LOGA: usize = 1 << 20;
+/// Šírka loga v bodoch 1920 × 1080 (riadok zoznamu C má logo 16 : 9 výšky riadka; zmenší sa ešte pri kreslení).
+const SIRKA_LOGA: f32 = 200.0;
 
 /// Miesto nastavení IPTV na karte.
 #[derive(Debug, Clone)]
@@ -125,6 +132,26 @@ pub fn druh_chyby(e: &Chyba) -> &'static str {
     }
 }
 
+/// Relácia programu → relácia pre obrazovku C.
+fn relacia_zoznamu(r: &lyra_iptv::Relacia) -> orchidea_tv::iptv::RelaciaZoznamu {
+    orchidea_tv::iptv::RelaciaZoznamu { nazov: r.nazov.clone(), od: r.zaciatok, koniec: r.koniec }
+}
+
+/// Teraz a ďalej z krátkeho programu (relácie v čase).
+fn teraz_a_dalej(
+    relacie: &[lyra_iptv::Relacia],
+    teraz: i64,
+) -> (Option<orchidea_tv::iptv::RelaciaZoznamu>, Option<orchidea_tv::iptv::RelaciaZoznamu>) {
+    let mut r: Vec<&lyra_iptv::Relacia> = relacie.iter().collect();
+    r.sort_by_key(|x| x.zaciatok);
+    let t = r.iter().position(|x| x.bezi(teraz));
+    let d = match t {
+        Some(i) => r.get(i + 1),
+        None => r.iter().find(|x| x.zaciatok > teraz),
+    };
+    (t.map(|i| relacia_zoznamu(r[i])), d.map(|x| relacia_zoznamu(x)))
+}
+
 /// Údaje obrazovky staníc (C) zo zoznamu A a stavu – adresy obrazovka nedostane.
 pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv) -> UdajeStanic {
     let index: HashMap<_, usize> = z.stanice.iter().enumerate().map(|(i, s)| (&s.kluc, i)).collect();
@@ -165,6 +192,10 @@ pub enum PrikazIptv {
     Prehraj(usize),
     /// odchod z IPTV – zapísať stav, ak sa zmenil
     Odchod,
+    /// teraz a ďalej pre stanice (indexy) v čase `teraz` (s od 1970, UTC)
+    Program { stanice: Vec<usize>, teraz: i64 },
+    /// logá staníc (indexy), šírka výstupu v pixeloch
+    Loga { stanice: Vec<usize>, sirka: usize },
 }
 
 /// Správa z vlákna IPTV pre hostiteľa.
@@ -182,6 +213,14 @@ pub enum SpravaIptv {
     Vysledky(Vec<usize>),
     /// úloha prehrávača (adresa skrytá v `Debug`)
     Uloha(Box<lyra_prud::UlohaPrudu>),
+    /// teraz a ďalej stanice (oboje `None` = program nemá)
+    Program {
+        stanica: usize,
+        teraz: Option<orchidea_tv::iptv::RelaciaZoznamu>,
+        dalej: Option<orchidea_tv::iptv::RelaciaZoznamu>,
+    },
+    /// logo stanice
+    Logo(usize, orchidea_tv::s3::Plagat),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
 }
@@ -222,6 +261,10 @@ struct VlaknoIptv {
     zmeneny: bool,
     /// stanice otvoreného zdroja
     zoznam: Option<ZoznamIptv>,
+    /// otvorený zdroj (prihlásenie Xtream pre krátky program)
+    zdroj: Option<lyra_iptv::ZdrojIptv>,
+    /// program XMLTV zdroja M3U a koniec jeho okna (s od 1970)
+    program: Option<(lyra_iptv::Program, i64)>,
 }
 
 impl VlaknoIptv {
@@ -238,6 +281,8 @@ impl VlaknoIptv {
             stav: StavIptv::default(),
             zmeneny: false,
             zoznam: None,
+            zdroj: None,
+            program: None,
         }
     }
 
@@ -297,6 +342,89 @@ impl VlaknoIptv {
                 (self.posli)(SpravaIptv::Uloha(Box::new(u)));
             }
             PrikazIptv::Odchod => self.uloz_stav(),
+            PrikazIptv::Program { stanice, teraz } => self.program_stanic(&stanice, teraz),
+            PrikazIptv::Loga { stanice, sirka } => self.loga(&stanice, sirka),
+        }
+    }
+
+    /// Teraz a ďalej: Xtream krátky program po staniciach, M3U program XMLTV raz na okno (v pamäti).
+    fn program_stanic(&mut self, stanice: &[usize], teraz: i64) {
+        let Some(z) = self.zoznam.as_ref() else { return };
+        let prihlasenie = self.zdroj.as_ref().and_then(|d| d.zdroj.prihlasenie());
+        let mut vysledky = Vec::new();
+        let mut chyb = 0usize;
+        if let Some(p) = prihlasenie {
+            let mut k = (self.vytvor)();
+            for &i in stanice {
+                let Some(s) = z.stanice.get(i) else { continue };
+                let relacie = match s.kluc.stanica.strip_prefix('x').and_then(|x| x.parse::<u64>().ok()) {
+                    Some(id) => k.xtream_kratke_epg(&p, id, Some(4)).unwrap_or_else(|_| {
+                        chyb += 1;
+                        Vec::new()
+                    }),
+                    None => Vec::new(),
+                };
+                vysledky.push((i, teraz_a_dalej(&relacie, teraz)));
+            }
+        } else {
+            if !z.program.is_empty() && self.program.as_ref().is_none_or(|(_, po)| teraz + 3600 > *po) {
+                let f = lyra_iptv::FiltrProgramu::okolo(teraz);
+                let po = f.po;
+                match (self.vytvor)().program_zdroja(z, &f) {
+                    Ok(p) => {
+                        self.zaznam(format!("IPTV: program – {} relácií", p.pocet_relacii()));
+                        self.program = Some((p, po));
+                    }
+                    Err(e) => {
+                        self.zaznam(format!("IPTV: program – chyba ({})", druh_chyby(&e)));
+                        // znova najskôr o pol hodiny (chladne – nie pri každom posune zoznamu)
+                        self.program = Some((lyra_iptv::Program::z_relacii(Vec::new()), teraz + 5400));
+                    }
+                }
+            }
+            for &i in stanice {
+                let Some(s) = z.stanice.get(i) else { continue };
+                let par = match (self.program.as_ref(), s.epg_id.as_deref()) {
+                    (Some((p, _)), Some(id)) => {
+                        let (t, d) = p.teraz_a_dalej(id, teraz);
+                        (t.map(relacia_zoznamu), d.map(relacia_zoznamu))
+                    }
+                    _ => (None, None),
+                };
+                vysledky.push((i, par));
+            }
+        }
+        if chyb > 0 {
+            self.zaznam(format!("IPTV: krátky program – {chyb} chýb"));
+        }
+        for (stanica, (teraz, dalej)) in vysledky {
+            (self.posli)(SpravaIptv::Program { stanica, teraz, dalej });
+        }
+    }
+
+    /// Logá staníc – stiahnuť a zmenšiť; chyby len spočítať do jedného riadka.
+    fn loga(&mut self, stanice: &[usize], sirka: usize) {
+        let Some(z) = self.zoznam.as_ref() else { return };
+        let mut k = (self.vytvor)();
+        let mut hotove = Vec::new();
+        let mut chyb = 0usize;
+        for &i in stanice {
+            let Some(adresa) = z.stanice.get(i).and_then(|s| s.logo.clone()) else { continue };
+            let plagat = k
+                .otvor(&adresa)
+                .and_then(|mut o| o.cele(NAJVIAC_BAJTOV_LOGA))
+                .ok()
+                .and_then(|b| orchidea_tv::s3::plagat_z_bajtov(&b, sirka));
+            match plagat {
+                Some(p) => hotove.push((i, p)),
+                None => chyb += 1,
+            }
+        }
+        if chyb > 0 {
+            self.zaznam(format!("IPTV: logá – {chyb} sa nenačítalo"));
+        }
+        for (i, p) in hotove {
+            (self.posli)(SpravaIptv::Logo(i, p));
         }
     }
 
@@ -320,7 +448,10 @@ impl VlaknoIptv {
             return (self.posli)(SpravaIptv::BezZdroja);
         };
         match (self.vytvor)().stanice(&zdroj) {
-            Ok(z) => self.nove_stanice(&zdroj.menovka, z),
+            Ok(z) => {
+                self.nove_stanice(&zdroj.menovka, z);
+                self.zdroj = Some(zdroj);
+            }
             Err(e) => {
                 let d = druh_chyby(&e);
                 self.zaznam(format!("IPTV: stanice zdroja {} – chyba ({d})", zdroj.id));
@@ -357,6 +488,7 @@ impl VlaknoIptv {
         self.zdroje = zdroje;
         self.zaznam(format!("IPTV: zdroj {} pridaný", novy.id));
         self.nove_stanice(&novy.menovka, stanice);
+        self.zdroj = Some(novy);
     }
 
     fn nove_stanice(&mut self, menovka: &str, z: ZoznamIptv) {
@@ -368,6 +500,7 @@ impl VlaknoIptv {
         ));
         let u = udaje_stanic(menovka, &z, &self.stav);
         self.zoznam = Some(z);
+        self.program = None;
         (self.posli)(SpravaIptv::Stanice(Box::new(u)));
     }
 
@@ -500,7 +633,9 @@ impl RelaciaIptv {
                 if o.prekresli.is_some() {
                     v.krok = KrokIptv::Kresli;
                 }
-                match o.prikaz {
+                let prikaz = o.prikaz;
+                self.ziadosti(&mut v);
+                match prikaz {
                     Some(PrikazStanic::Prehraj(i)) => {
                         self.prehravana = Some(i);
                         v.prikazy.push(PrikazIptv::Prehraj(i));
@@ -513,6 +648,28 @@ impl RelaciaIptv {
             }
         }
         v
+    }
+
+    /// Program a logá, ktoré si zoznam staníc pýta (viditeľné, každé raz).
+    fn ziadosti(&mut self, v: &mut VysledokIptv) {
+        let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka else { return };
+        let teraz = self.cas.map_or_else(
+            || {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs() as i64)
+            },
+            |c| c.0,
+        );
+        let program = z.potrebny_program();
+        if !program.is_empty() {
+            v.prikazy.push(PrikazIptv::Program { stanice: program, teraz });
+        }
+        let loga = z.potrebne_loga();
+        if !loga.is_empty() {
+            let sirka = (SIRKA_LOGA * self.mierka).ceil().max(1.0) as usize;
+            v.prikazy.push(PrikazIptv::Loga { stanice: loga, sirka });
+        }
     }
 
     /// Odchod z IPTV – vlákno zapíše stav.
@@ -531,6 +688,7 @@ impl RelaciaIptv {
         {
             v.krok = KrokIptv::Kresli;
         }
+        self.ziadosti(&mut v);
         v
     }
 
@@ -570,6 +728,7 @@ impl RelaciaIptv {
                 }
                 self.obrazovka = ObrazovkaIptv::Stanice(Box::new(z));
                 v.krok = KrokIptv::Kresli;
+                self.ziadosti(&mut v);
             }
             SpravaIptv::ChybaStanic(d) => {
                 // C zatiaľ nemá obrazovku chyby IPTV – späť na Domov s riadkom do záznamu
@@ -586,6 +745,21 @@ impl RelaciaIptv {
             SpravaIptv::Vysledky(i) => {
                 if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
                     && z.udalost(UdalostStanic::Vysledky(i)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+                self.ziadosti(&mut v);
+            }
+            SpravaIptv::Program { stanica, teraz, dalej } => {
+                if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+                    && z.udalost(UdalostStanic::Program { stanica, teraz, dalej }).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
+            SpravaIptv::Logo(i, p) => {
+                if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+                    && z.udalost(UdalostStanic::Logo(i, p)).prekresli.is_some()
                 {
                     v.krok = KrokIptv::Kresli;
                 }
@@ -612,10 +786,19 @@ mod testy {
             _polia: &[(&str, &str)],
         ) -> Result<lyra_iptv::Odpoved, Chyba> {
             self.0.lock().unwrap().push(url.cesta.clone());
+            let png = orchidea_pismo::Platno::nove(32, 18, 0x10_20_30).png();
             let (stav, telo): (u16, &[u8]) = match url.cesta.as_str() {
+                "/j.png" => (200, &png),
+                "/epg.xml" => (
+                    200,
+                    br#"<?xml version="1.0"?><tv><channel id="j1"><display-name>Jednotka</display-name></channel>
+<programme start="20261205110000 +0000" stop="20261205120000 +0000" channel="j1"><title>Spravy</title></programme>
+<programme start="20261205120000 +0000" stop="20261205130000 +0000" channel="j1"><title>Pocasie</title></programme>
+</tv>"#,
+                ),
                 "/zoznam.m3u" => (
                     200,
-                    b"#EXTM3U\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
+                    b"#EXTM3U url-tvg=\"http://iptv.test/epg.xml\"\n#EXTINF:-1 tvg-id=\"j1\" tvg-logo=\"http://iptv.test/j.png\" group-title=\"Spravy\",Jednotka\nhttp://iptv.test/p/1.ts\n#EXTINF:-1 group-title=\"Sport\",\xc5\xa0port HD\nhttp://iptv.test/p/2.m3u8\n",
                 ),
                 _ => (404, b""),
             };
@@ -645,6 +828,28 @@ mod testy {
         u.zmaz(Zaznam::Zdroje).unwrap();
         assert_eq!(ZoznamZdrojov::nacitaj(&mut u).unwrap(), ZoznamZdrojov::default());
         let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    #[test]
+    fn kratky_program_teraz_a_dalej() {
+        let r = |n: &str, od: i64, po: i64| lyra_iptv::Relacia {
+            kanal: "k".into(),
+            zaciatok: od,
+            koniec: Some(po),
+            nazov: n.into(),
+            podnazov: None,
+            popis: None,
+            kategorie: Vec::new(),
+            epizoda: None,
+            ikona: None,
+            archiv: false,
+        };
+        let v = vec![r("b", 200, 300), r("a", 100, 200)];
+        let (t, d) = teraz_a_dalej(&v, 150);
+        assert_eq!((t.unwrap().nazov, d.unwrap().nazov), ("a".to_string(), "b".to_string()));
+        let (t, d) = teraz_a_dalej(&v, 50);
+        assert!(t.is_none() && d.unwrap().nazov == "a", "pred programom: len ďalej");
+        assert_eq!(teraz_a_dalej(&v, 400), (None, None));
     }
 
     #[test]
@@ -814,6 +1019,25 @@ mod testy {
         assert_eq!(StavIptv::nacitaj(&mut UlozenieIptv(p.clone())).unwrap(), StavIptv::default());
         tx.send(PrikazIptv::Odchod).unwrap();
         assert!(matches!(dalsia(), SpravaIptv::Zaznam(z) if z == "IPTV: stav uložený"));
+        // R I4: teraz/ďalej z XMLTV (raz na okno) a logo – len pre stanice s programom a logom
+        let t = 1_796_470_200; // 5. 12. 2026 11:30 UTC
+        tx.send(PrikazIptv::Program { stanice: vec![0, 1], teraz: t }).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Zaznam(z) if z == "IPTV: program – 2 relácií"));
+        match dalsia() {
+            SpravaIptv::Program { stanica: 0, teraz: Some(a), dalej: Some(b) } => {
+                assert_eq!((a.nazov.as_str(), b.nazov.as_str()), ("Spravy", "Pocasie"))
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(matches!(dalsia(), SpravaIptv::Program { stanica: 1, teraz: None, dalej: None }));
+        tx.send(PrikazIptv::Program { stanice: vec![0], teraz: t + 60 }).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaIptv::Program { stanica: 0, .. }),
+            "program z pamäte bez nového sťahovania"
+        );
+        tx.send(PrikazIptv::Loga { stanice: vec![0, 1], sirka: 64 }).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Logo(0, p) if p.w > 0));
+        assert_eq!(cesty.lock().unwrap().iter().filter(|c| *c == "/epg.xml").count(), 1);
         // znova otvoriť: posledná stanica a obľúbená zo stavu
         tx.send(PrikazIptv::Otvor).unwrap();
         match preskoc_zaznam() {
