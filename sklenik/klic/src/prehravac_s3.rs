@@ -80,14 +80,56 @@ struct StavOsd {
     /// mediálny čas (ms) z posledného kola a ďalšej zmeny titulkov
     tit_cas: Option<u64>,
     tit_zmena: Option<u64>,
+    /// PGS: index ďalšieho segmentu na podanie (`None` = nájsť podľa polohy)
+    pgs_index: Option<usize>,
 }
 
 /// Súbor titulkov od hostiteľa (`S3_TITULKY_SUBOR`), už rozložený.
 #[derive(Debug, Clone)]
 pub struct SuborTitulkov {
     pub id: String,
-    pub titulky: Box<orchidea_media::titulky::Titulky>,
+    pub obsah: ObsahTitulkov,
 }
+
+/// Obsah súboru titulkov: textové (WebVTT, SRT, ASS) alebo obrazové PGS zo súboru SUP.
+#[derive(Debug, Clone)]
+pub enum ObsahTitulkov {
+    Text(Box<orchidea_media::titulky::Titulky>),
+    Pgs(Vec<SegmentPgs>),
+}
+
+/// Segment PGS zo súboru SUP (čas zobrazenia v ms).
+#[derive(Debug, Clone)]
+pub struct SegmentPgs {
+    pub pts_ms: u64,
+    pub druh: u8,
+    pub data: Vec<u8>,
+}
+
+/// Súbor SUP (PGS): začína značkou „PG“; rozdelí sa na segmenty (C, `orchidea_formaty::pgs`). Inak textové titulky.
+pub fn obsah_suboru(subor: &[u8]) -> Result<ObsahTitulkov, String> {
+    if subor.starts_with(b"PG") {
+        let segmenty = orchidea_formaty::pgs::segmenty_sup(subor).map_err(|e| e.to_string())?;
+        return Ok(ObsahTitulkov::Pgs(
+            segmenty
+                .into_iter()
+                .map(|s| SegmentPgs {
+                    pts_ms: u64::from(s.pts_90k) / 90,
+                    druh: s.druh,
+                    data: s.data.to_vec(),
+                })
+                .collect(),
+        ));
+    }
+    orchidea_media::titulky::rozober(subor)
+        .map(|t| ObsahTitulkov::Text(Box::new(t)))
+        .map_err(|e| e.to_string())
+}
+
+/// PGS sa podáva najviac toľko dopredu (rad obrázkov v `TitulkyS3` je obmedzený).
+const PGS_DOPREDU_MS: u64 = 2000;
+/// Po načítaní alebo posune sa začne o toľko skôr (zobrazenie mohlo začať pred polohou).
+const PGS_SPAT_MS: u64 = 10_000;
 
 /// Obdĺžnik roviny (body 1920 × 1080) zjednotený s doterajšou zmenou.
 fn zjednot(zmena: &mut Option<(u32, u32, u32, u32)>, r: orchidea_tv::navigacia::Obdlznik) {
@@ -257,6 +299,7 @@ impl FilmS3 {
                 tit_nacitane: false,
                 tit_cas: None,
                 tit_zmena: None,
+                pgs_index: None,
             });
         }
         // súbory titulkov: drží sa posledný (hostiteľ posiela len vybranú stopu)
@@ -365,15 +408,51 @@ impl FilmS3 {
     /// Titulky: súbor vybranej stopy, poloha nad OSD a čas – len pri ďalšej zmene alebo po posune.
     fn kolo_titulkov(&self, s: &mut StavOsd, poloha_ms: u64, zmena: &mut Option<(u32, u32, u32, u32)>) {
         let mut udalosti = Vec::new();
+        let subor = self.subor_titulkov.borrow();
+        let vybrany = subor.as_ref().filter(|n| s.titulky.as_deref() == Some(n.id.as_str()));
+        let pgs = match vybrany.map(|n| &n.obsah) {
+            Some(ObsahTitulkov::Pgs(seg)) => Some(seg.as_slice()),
+            _ => None,
+        };
         if !s.tit_nacitane {
             s.tit_nacitane = true;
-            let subor = self.subor_titulkov.borrow();
-            let nove = subor.as_ref().filter(|n| s.titulky.as_deref() == Some(n.id.as_str()));
-            udalosti.push(UdalostTitulkov::Nove(nove.map(|n| n.titulky.clone())));
-            (s.tit_cas, s.tit_zmena) = (None, None);
+            match vybrany.map(|n| &n.obsah) {
+                Some(ObsahTitulkov::Text(t)) => {
+                    udalosti.push(UdalostTitulkov::ObrazoveTitulky(false));
+                    udalosti.push(UdalostTitulkov::Nove(Some(t.clone())));
+                }
+                Some(ObsahTitulkov::Pgs(_)) => {
+                    udalosti.push(UdalostTitulkov::Nove(None));
+                    udalosti.push(UdalostTitulkov::ObrazoveTitulky(true));
+                }
+                None => {
+                    udalosti.push(UdalostTitulkov::Nove(None));
+                    udalosti.push(UdalostTitulkov::ObrazoveTitulky(false));
+                }
+            }
+            (s.tit_cas, s.tit_zmena, s.pgs_index) = (None, None, None);
         }
         udalosti.push(UdalostTitulkov::Osd(s.osd.horny_okraj()));
         let posun = s.tit_cas.is_none_or(|c| poloha_ms < c || poloha_ms > c + 2000);
+        if let Some(seg) = pgs {
+            // PGS: po posune vymazať rad a začať pred polohou; segmenty podávať najviac PGS_DOPREDU_MS dopredu
+            if posun && s.tit_cas.is_some() {
+                udalosti.push(UdalostTitulkov::ObrazoveTitulky(true));
+                s.pgs_index = None;
+            }
+            let mut i = s.pgs_index.unwrap_or_else(|| {
+                seg.iter().position(|x| x.pts_ms + PGS_SPAT_MS >= poloha_ms).unwrap_or(seg.len())
+            });
+            while let Some(x) = seg.get(i).filter(|x| x.pts_ms <= poloha_ms + PGS_DOPREDU_MS) {
+                udalosti.push(UdalostTitulkov::SegmentPgs {
+                    druh: x.druh,
+                    data: x.data.clone(),
+                    pts_ms: x.pts_ms,
+                });
+                i += 1;
+            }
+            s.pgs_index = Some(i);
+        }
         if posun || s.tit_zmena.is_some_and(|z| poloha_ms >= z) {
             udalosti.push(UdalostTitulkov::Cas(poloha_ms));
         }
@@ -389,7 +468,8 @@ impl FilmS3 {
             }
         }
         if zmenene {
-            s.tit_viditelne = !s.tit.text_na_obrazovke().is_empty();
+            s.tit_viditelne = !s.tit.text_na_obrazovke().is_empty()
+                || s.tit.pgs().is_some_and(|p| !p.zobrazene().is_empty());
         }
         // posledná poloha: skok späť alebo o viac ako 2 s dopredu medzi kolami = posun
         s.tit_cas = Some(poloha_ms);
@@ -593,10 +673,7 @@ mod skusky {
         let film =
             FilmS3::novy(u.clone(), std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
         let srt = b"1\n00:00:01,000 --> 00:00:02,000\nAhoj svet\n\n2\n00:00:05,000 --> 00:00:06,000\nDruhy\n";
-        let subor = |id: &str| SuborTitulkov {
-            id: id.into(),
-            titulky: Box::new(orchidea_media::titulky::rozober(srt).unwrap()),
-        };
+        let subor = |id: &str| SuborTitulkov { id: id.into(), obsah: obsah_suboru(srt).unwrap() };
         let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
         let udaje = udaje_osd(&u);
         let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
@@ -616,6 +693,7 @@ mod skusky {
             tit_nacitane: false,
             tit_cas: None,
             tit_zmena: None,
+            pgs_index: None,
         };
         tx.send(subor("ext_1")).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -639,6 +717,63 @@ mod skusky {
         *film.subor_titulkov.borrow_mut() = Some(subor("ext_2"));
         s.tit_nacitane = false;
         assert!(kolo(&mut s, 5500).is_some() && s.tit.text_na_obrazovke() == ["Druhy"]);
+    }
+
+    /// PGS zo súboru SUP: rozpozná sa podľa „PG“, zapnú sa obrazové titulky a segmenty idú najviac 2 s dopredu;
+    /// po posune späť sa rad vymaže a podáva sa znova od 10 s pred polohou.
+    #[test]
+    fn pgs_zo_suboru_sup() {
+        // SUP: segmenty END (0x80, bez dát) každú sekundu – PG, PTS (90 kHz), DTS, druh, veľkosť
+        let mut sup = Vec::new();
+        for i in 0..30u32 {
+            sup.extend_from_slice(b"PG");
+            sup.extend_from_slice(&(i * 90_000).to_be_bytes());
+            sup.extend_from_slice(&0u32.to_be_bytes());
+            sup.push(0x80);
+            sup.extend_from_slice(&0u16.to_be_bytes());
+        }
+        let obsah = obsah_suboru(&sup).unwrap();
+        assert!(matches!(&obsah, ObsahTitulkov::Pgs(v) if v.len() == 30 && v[3].pts_ms == 3000));
+        assert!(matches!(obsah_suboru(b"WEBVTT\n\n").unwrap(), ObsahTitulkov::Text(_)));
+        let t = "S3_ULOHA verzia=1 hls=0 dlzka_ms=60000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+                 S3_TITULKY id=pgs_1 jazyk=ces nazov=- znaky=v\n\
+                 S3_ADRESA http://a/b?sig=x\nS3_KONIEC\n";
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec())).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let film =
+            FilmS3::novy(u.clone(), std::sync::mpsc::channel().1, std::sync::mpsc::channel().1, rx).unwrap();
+        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+        let udaje = udaje_osd(&u);
+        let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
+        let mut s = StavOsd {
+            osd: OsdS3::z_udajov(st, udaje),
+            vzhlad: Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            },
+            zapnute: false,
+            zvuk: None,
+            titulky,
+            tit: TitulkyS3::nove(st),
+            tit_viditelne: false,
+            tit_nacitane: false,
+            tit_cas: None,
+            tit_zmena: None,
+            pgs_index: None,
+        };
+        tx.send(SuborTitulkov { id: "pgs_1".into(), obsah }).unwrap();
+        *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
+        let mut zmena = None;
+        film.kolo_titulkov(&mut s, 15_000, &mut zmena);
+        assert!(s.tit.pgs().is_some(), "obrazové titulky zapnuté");
+        // od 5 s (10 s späť) po 17 s (2 s dopredu) → segmenty 5 … 17
+        assert_eq!(s.pgs_index, Some(18));
+        film.kolo_titulkov(&mut s, 16_000, &mut zmena);
+        assert_eq!(s.pgs_index, Some(19));
+        // posun späť na 3 s → od 0 s po 5 s
+        film.kolo_titulkov(&mut s, 3_000, &mut zmena);
+        assert_eq!(s.pgs_index, Some(6));
     }
 
     #[test]

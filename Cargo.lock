@@ -223,6 +223,7 @@ dependencies = [
  "lyra-pozrete",
  "lyra-prud",
  "lyra-s3",
+ "orchidea-formaty",
  "orchidea-kryptografia",
  "orchidea-lokalizacia",
  "orchidea-media",

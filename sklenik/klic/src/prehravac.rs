@@ -295,10 +295,10 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 if vstup.read_exact(&mut subor).is_err() {
                     break;
                 }
-                match orchidea_media::titulky::rozober(&subor) {
-                    Ok(t) => {
-                        let _ =
-                            tx_titulky.send(crate::prehravac_s3::SuborTitulkov { id, titulky: Box::new(t) });
+                // textové titulky alebo PGS zo súboru SUP (značka „PG“)
+                match crate::prehravac_s3::obsah_suboru(&subor) {
+                    Ok(obsah) => {
+                        let _ = tx_titulky.send(crate::prehravac_s3::SuborTitulkov { id, obsah });
                     }
                     Err(e) => println!("FILM_CHYBA titulky: {e}"),
                 }

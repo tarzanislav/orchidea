@@ -38,6 +38,8 @@ orchidea-lokalizacia.workspace = true
 lyra-s3.workspace = true
 # S3-2 (vlákno D): prehrávanie zo siete – film zo servera S3 v `klic --prehraj --s3` (`prehravac_s3.rs`)
 lyra-prud.workspace = true
+# PGS (vlákno D, C fa01cac): obrazové titulky zo súboru SUP od hostiteľa S3 – rozdelenie na segmenty
+orchidea-formaty.workspace = true
 # I4 (vlákno F): IPTV – zdroje M3U a Xtream, stanice, obľúbené (klient A, I1) v procese `klic --tv` (`iptv.rs`)
 lyra-iptv.workspace = true
 # D-DOPLNKY (A): doplnky médií – zbierka na karte, klient cez sieť KLÍČA, skúška `klic --doplnky` (`doplnky.rs`)
