@@ -28,8 +28,10 @@ pub fn zmeraj(vlakna: usize) -> Priepustnost {
     let n = MIB * 1024 * 1024 / 8;
     let bajty = (n * 8 * vlakna) as f64;
     let najlepsi = |f: &(dyn Fn(&mut [u64], &mut [u64]) + Sync)| -> f64 {
+        // nenulové hodnoty: vec![0; n] by dostal od systému nulové stránky (všetky na jednu fyzickú stránku) a čítanie
+        // by išlo z vyrovnávacej pamäte – meranie 4. 12. na 03 tým nadsadilo čítanie a kópiu
         let mut polia: Vec<(Vec<u64>, Vec<u64>)> =
-            (0..vlakna).map(|i| (vec![i as u64; n], vec![1; n])).collect();
+            (0..vlakna).map(|i| (vec![i as u64 + 1; n], vec![1; n])).collect();
         let mut naj = f64::MAX;
         for _ in 0..OPAKOVANI {
             let t = Instant::now();
