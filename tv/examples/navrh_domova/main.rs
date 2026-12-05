@@ -430,6 +430,29 @@ fn main() {
         o.udalost(UdalostDoplnkov::Kluc(Kluc::Ok));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_akcie{pripona}.png"));
     }
+    // Doplnky – zoznam prúdov (vymyslené prúdy)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{DovodPrudu, PrudZoznamu, UdalostPrudov, ZoznamPrudov};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let p =
+            |n: Option<&str>, popis: Option<&str>, d: &str, t: usize, nep: Option<DovodPrudu>| PrudZoznamu {
+                nazov: n.map(Into::into),
+                popis: popis.map(Into::into),
+                doplnok: d.into(),
+                titulkov: t,
+                nepodporovany: nep,
+            };
+        let mut o = ZoznamPrudov::novy(st, "Hory nad mestom");
+        o.udalost(UdalostPrudov::Dalsie(vec![
+            p(Some("4K HDR"), Some("2160p · torrent"), "Verejné filmy", 0, Some(DovodPrudu::Torrent)),
+            p(Some("1080p"), Some("HTTP · 2,1 GB"), "Verejné filmy", 3, None),
+            p(Some("720p"), Some("HTTP · 900 MB"), "Domáci server", 1, None),
+            p(Some("Ukážka"), None, "Verejné filmy", 0, Some(DovodPrudu::YouTube)),
+            p(Some("SD"), Some("HTTP · 450 MB"), "Domáci server", 0, None),
+        ]));
+        o.udalost(UdalostPrudov::Hotovo);
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prudy{pripona}.png"));
+    }
     // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};

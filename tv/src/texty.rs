@@ -378,6 +378,55 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Zoznam doplnkov sa nepodarilo uložiť.",
         "The add-on list could not be saved.",
     ),
+    (
+        "doplnky.prud.torrent",
+        "Torrent – LÝRA nepřehrává",
+        "Torrent – LÝRA neprehráva",
+        "Torrent – LÝRA does not play",
+    ),
+    ("doplnky.prud.youtube", "YouTube – nepřehraje se", "YouTube – neprehrá sa", "YouTube – not played"),
+    ("doplnky.prud.usenet", "Usenet – nepřehraje se", "Usenet – neprehrá sa", "Usenet – not played"),
+    ("doplnky.prud.archiv", "Archiv – nepřehraje se", "Archív – neprehrá sa", "Archive – not played"),
+    ("doplnky.prud.inde", "Jen otevřít jinde", "Len otvoriť inde", "Open elsewhere only"),
+    (
+        "doplnky.prud.protokol",
+        "Jiný protokol než HTTP(S)",
+        "Iný protokol ako HTTP(S)",
+        "Protocol other than HTTP(S)",
+    ),
+    (
+        "doplnky.prud.miestna",
+        "Adresa na tomto zařízení",
+        "Adresa na tomto zariadení",
+        "Address on this device",
+    ),
+    ("doplnky.prud.neplatna", "Neplatná adresa", "Neplatná adresa", "Invalid address"),
+    (
+        "doplnky.prud.neznamy",
+        "Neznámý způsob přehrání",
+        "Neznámy spôsob prehratia",
+        "Unknown playback method",
+    ),
+    ("doplnky.prud.bez_mena", "Proud {n}", "Prúd {n}", "Stream {n}"),
+    ("doplnky.prud.titulky", "titulky: {n}", "titulky: {n}", "subtitles: {n}"),
+    (
+        "doplnky.prud.hladam",
+        "Hledám další zdroje u doplňků…",
+        "Hľadám ďalšie zdroje v doplnkoch…",
+        "Looking for more sources in add-ons…",
+    ),
+    (
+        "doplnky.prud.ziadne",
+        "Doplňky nenašly žádný zdroj.",
+        "Doplnky nenašli žiadny zdroj.",
+        "The add-ons found no source.",
+    ),
+    (
+        "doplnky.prud.ziadny_prehratelny",
+        "Žádný zdroj se nedá přehrát.",
+        "Žiadny zdroj sa nedá prehrať.",
+        "None of the sources can be played.",
+    ),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -650,6 +699,7 @@ mod skusky {
             include_str!("iptv/vod.rs"),
             include_str!("iptv/detail.rs"),
             include_str!("doplnky/sprava.rs"),
+            include_str!("doplnky/prudy.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
