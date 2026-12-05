@@ -1210,6 +1210,21 @@ mod skusky {
                 realny / s
             );
         }
+        // cena SBR oproti samotnému jadru (ten istý blok; bez SBR v konfigurácii sa výplňový prvok preskočí)
+        let (blok, k) = blok_he(false);
+        for sbr in [None, k.sbr] {
+            let mut d =
+                DekoderAac::novy_vratane_sbr(KonfiguraciaAac { sbr, ps: false, ..k.clone() }).unwrap();
+            let mut v = Vec::new();
+            let ramcov = 2000;
+            let t = std::time::Instant::now();
+            for _ in 0..ramcov {
+                d.dekoduj(&blok, &mut v).unwrap();
+            }
+            let s = t.elapsed().as_secs_f64();
+            let realny = ramcov as f64 * 1024.0 / f64::from(k.frekvencia);
+            eprintln!("jadro {} Hz, SBR {:?}: {:.0}× reálny čas", k.frekvencia, sbr, realny / s);
+        }
     }
 
     /// HE-AAC: SCE s tichom a výplňový prvok s SBR → 2048 vzoriek, údaje SBR prečítané.
