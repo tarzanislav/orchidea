@@ -532,8 +532,22 @@ fn cas(c: Cas) -> String {
 /// kraj → obec z miestneho zoznamu (pri výbere sa nič neposiela). Rozmery okna podľa stupnice TV, najviac bezpečná
 /// plocha; pri väčšom písme v dvoch krokoch (najprv text, potom zoznamy).
 pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPocasia) -> Kreslic {
-    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let k = podklad_pocasia(d, v, mierka);
+    pocasie_na_podklade(k, d, v, okno)
+}
+
+/// Rozmery okna Počasia (body): x, y, šírka, výška.
+fn okno_pocasia(st: &StupnicaTv) -> (f32, f32, f32, f32) {
     let r = |b: f32| st.rozmer(b);
+    let (w, h) = (r(1120.0).min(W - 2.0 * TV_OKRAJ_X), r(900.0).min(H - 2.0 * TV_OKRAJ_Y));
+    ((W - w) / 2.0, (H - h) / 2.0, w, h)
+}
+
+/// H27: podklad okna Počasia – Domov bez počasia pod tmavou clonou, tieň a plocha okna; od stavu okna nezávisí.
+/// Hostiteľ si ho môže uložiť a pri klávese v okne kresliť len [`pocasie_na_podklade`] (na RPi 400 bolo celé
+/// okno pri každom klávese ~3 s). `prve_spustenie_pocasia` = toto + `pocasie_na_podklade`, bod po bode.
+pub fn podklad_pocasia(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
+    let (t, st) = (v.tema, d.stupnica());
     let mut k = Kreslic::novy(W, H, mierka, t.okolie);
     prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
     let mut bez = d.clone();
@@ -544,11 +558,19 @@ pub fn prve_spustenie_pocasia(d: &Domov, v: &Vzhlad, mierka: f32, okno: &OknoPoc
     if let Some(m) = k.merania.as_mut() {
         m.clear();
     }
-    let (w, h) = (r(1120.0).min(W - 2.0 * TV_OKRAJ_X), r(900.0).min(H - 2.0 * TV_OKRAJ_Y));
-    let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
-    let p = r(56.0);
+    let (x, y, w, h) = okno_pocasia(st);
     k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));
     k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
+    k
+}
+
+/// H27: obsah okna Počasia (symbol, nadpis, text o súkromí, zoznamy, tlačidlá) na podklade z [`podklad_pocasia`].
+pub fn pocasie_na_podklade(podklad: Kreslic, d: &Domov, v: &Vzhlad, okno: &OknoPocasia) -> Kreslic {
+    let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
+    let r = |b: f32| st.rozmer(b);
+    let mut k = podklad;
+    let (x, y, w, h) = okno_pocasia(st);
+    let p = r(56.0);
     prvky_tv::pocasie(
         &mut k,
         StavPocasia::Polojasno,

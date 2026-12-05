@@ -396,6 +396,8 @@ struct Obrazovka {
     domov_na_obrazovke: bool,
     /// H27: obrazovka pre riadok merania odozvy (Domov, Nastavenia, Počasie, IPTV, S3 …)
     meno: &'static str,
+    /// H27: podklad okna Počasia (Domov pod clonou, tieň, plocha okna) – pri klávese v okne sa kreslí len obsah
+    podklad_pocasia: Option<Vec<u32>>,
 }
 
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
@@ -448,6 +450,7 @@ impl Obrazovka {
             podklad: None,
             domov_na_obrazovke: false,
             meno: "Domov",
+            podklad_pocasia: None,
         })
     }
 
@@ -466,6 +469,7 @@ impl Obrazovka {
         self.mierka = r.vyska as f32 / 1080.0;
         self.podklad = None;
         self.domov_na_obrazovke = false;
+        self.podklad_pocasia = None;
         Ok(())
     }
 
@@ -502,11 +506,34 @@ impl Obrazovka {
         self.domov_na_obrazovke = true;
     }
 
-    /// Okno výberu miesta pre Počasie nad Domovom (A14).
+    /// Okno výberu miesta pre Počasie nad Domovom (A14) – celé (otvorenie, prebudenie; H27: podklad znova).
     fn kresli_pocasie(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
+        self.podklad_pocasia = None;
+        self.kresli_pocasie_kluc(d, v, w);
+    }
+
+    /// H27: okno Počasia po klávese v okne – obsah okna na uloženom podklade (Domov pod oknom sa nemenil).
+    fn kresli_pocasie_kluc(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
         self.meno = "Počasie";
-        let k = kreslenie::prve_spustenie_pocasia(d, v, self.mierka, w);
+        let k = match &self.podklad_pocasia {
+            Some(body) if body.len() == self.kms_body() => {
+                let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, self.mierka, 0);
+                k.p.body.copy_from_slice(body);
+                k
+            }
+            _ => {
+                let k = kreslenie::podklad_pocasia(d, v, self.mierka);
+                self.podklad_pocasia = Some(k.p.body.clone());
+                k
+            }
+        };
+        let k = kreslenie::pocasie_na_podklade(k, d, v, w);
         self.prenes(&k);
+    }
+
+    /// Počet bodov plátna v mierke režimu (ako `Kreslic::novy` pre plochu TV).
+    fn kms_body(&self) -> usize {
+        ((PLOCHA.0 * self.mierka).round() as usize) * ((PLOCHA.1 * self.mierka).round() as usize)
     }
 
     /// A8 (4. 12. 2026): zapne, začierni alebo vypne obraz (obsah buffra ostáva); chyba ide do záznamu.
@@ -1864,6 +1891,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             if cas != minuta {
                 minuta = cas;
                 let zmena = d.udalost(Udalost::Minuta(cas, datum));
+                // H27: Domov pod oknom Počasia sa zmenil – podklad okna pri ďalšom klávese znova
+                o.podklad_pocasia = None;
                 if let Some(r) = s3.as_mut() {
                     // R434: odpočet kódu párovania; Domov TV je pod obrazovkou S3 – nekreslí sa
                     let krok = r.minuta(crate::s3::teraz_ms());
@@ -1959,6 +1988,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 if p != pocasie {
                     pocasie = p;
                     let zmena = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone())))) != Akcia::Nic;
+                    o.podklad_pocasia = None;
                     if zmena && obraz == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
                         o.kresli(&d, &v);
                     }
@@ -2028,7 +2058,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     use orchidea_tv::pocasie::VysledokOkna;
                     match w.kluc(k) {
                         VysledokOkna::Nic => {}
-                        VysledokOkna::Prekresli => o.kresli_pocasie(&d, &v, w),
+                        // H27: len obsah okna na uloženom podklade
+                        VysledokOkna::Prekresli => o.kresli_pocasie_kluc(&d, &v, w),
                         VysledokOkna::Zadane { kraj, obec } => {
                             let kraj_obce = &w.kraje()[kraj];
                             // A14 (4. 12. 2026): miesto so súradnicami 0,1° → vlákno `pocasie` (uloží ho na kartu a
@@ -2635,6 +2666,30 @@ mod skusky {
             s.prijaty(ms(40_000 + i));
         }
         assert_eq!(s.prijate.len(), 64);
+    }
+
+    /// H27: okno Počasia po klávese na podklade z pamäte (ako `kresli_pocasie_kluc`) je bod po bode rovnaké ako
+    /// celé okno.
+    #[test]
+    fn okno_pocasia_na_podklade_h27() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Bezne));
+        let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        let mierka = 0.5;
+        let podklad = kreslenie::podklad_pocasia(&d, &v, mierka).p.body;
+        let mut w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), false);
+        for kl in [Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Vpravo, Kluc::Dole] {
+            let _ = w.kluc(kl);
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, mierka, 0);
+            k.p.body.copy_from_slice(&podklad);
+            let rychle = kreslenie::pocasie_na_podklade(k, &d, &v, &w);
+            let cele = kreslenie::prve_spustenie_pocasia(&d, &v, mierka, &w);
+            assert!(rychle.p == cele.p, "po {kl:?}");
+        }
     }
 
     /// H27: prenos výrezu do obrazového buffra – len obdĺžnik na svojom mieste, orezaný na buffer.
