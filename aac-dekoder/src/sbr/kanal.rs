@@ -1,0 +1,241 @@
+//! **SBR jedného kanála v rámci** (1024 vzoriek jadra → 2048 výstupných). Zásobníky podľa WG11 N5203 kap. 5.5
+//! (výťah kap. 1, 8, 10): `X_Low` má 40 podvzorkov – 8 z predošlého rámca (`tHFGen`) a 32 nových z analýzy; mriežka
+//! obálok začína na podvzorku `tHFAdj = 2`, takže syntéza berie podvzorky 2 … 33 (nízke pásma z `X_Low`, vysoké
+//! z `Y`). Časť `Y` za koncom rámca (obálky až po úsek 19) sa prenesie do ďalšieho rámca.
+//!
+//! **[H]** Syntéza z podvzorkov `l + tHFAdj` (tak sedí aj vstup PS so 6 podvzorkami dopredu, výťah kap. 12.1);
+//! kovariancia cez celý zásobník (`n = 0 … 37` s posunom `tHFAdj`, poznámka H24). Celkové oneskorenie potom vychádza
+//! 578 + 6·64 = 962 výstupných vzoriek – overí rozhodca. Pri zmene `kx` medzi rámcami sa prenesená časť `Y` syntetizuje
+//! s novým `kx` (N5203 drží `k′x` – zatiaľ nie). Rámec bez údajov SBR dá len prevzorkované jadro.
+
+use super::frekvencie::{Tabulky, Zaplaty};
+use super::generator::{Predikcia, chirp, generuj, predikcia};
+use super::qmf::{AnalyzaQmf, Komplex, PASIEM_ANALYZY, PASIEM_SYNTEZY, SyntezaQmf};
+use super::uprava::{Mriezka, Nastavenia, StavUpravy, Vstup, uprav};
+use crate::tabulky::sbr::{PODVZORKY_NA_USEK, T_HF_ADJ, T_HF_GEN};
+
+/// Podvzorkov QMF v rámci 1024.
+pub const PODVZORKOV: usize = 32;
+/// Dĺžka zásobníkov `X_Low` a `Y`.
+const ZASOBNIK: usize = T_HF_GEN + PODVZORKOV;
+
+/// Údaje SBR jedného kanála pre jeden rámec (už dekódované a dekvantizované).
+#[derive(Debug, Clone, Copy)]
+pub struct RamecSbr<'a> {
+    pub tabulky: &'a Tabulky,
+    pub zaplaty: &'a Zaplaty,
+    /// `fTableLim`
+    pub obmedzovac: &'a [i32],
+    /// štart `k0` (zdrojové pásma predikcie `0 … k0−1`)
+    pub k0: i32,
+    pub mriezka: &'a Mriezka,
+    /// `E_Orig` po obálkach
+    pub energie: &'a [Vec<f32>],
+    /// `Q_Orig` po šumových prahoch
+    pub sum: &'a [Vec<f32>],
+    /// `bs_invf_mode` po šumových pásmach
+    pub invf: &'a [u8],
+    /// `bs_add_harmonic` po pásmach vysokého rozlíšenia
+    pub sinusy: &'a [bool],
+    pub nastavenia: Nastavenia,
+}
+
+/// Stav SBR jedného kanála.
+#[derive(Debug, Clone)]
+pub struct KanalSbr {
+    analyza: AnalyzaQmf,
+    synteza: SyntezaQmf,
+    x_low: Vec<[Komplex; PASIEM_ANALYZY]>,
+    y: Vec<[Komplex; PASIEM_SYNTEZY]>,
+    bw: Vec<f32>,
+    invf: Vec<u8>,
+    uprava: StavUpravy,
+}
+
+impl Default for KanalSbr {
+    fn default() -> Self {
+        Self::novy()
+    }
+}
+
+impl KanalSbr {
+    pub fn novy() -> KanalSbr {
+        KanalSbr {
+            analyza: AnalyzaQmf::nova(),
+            synteza: SyntezaQmf::nova(),
+            x_low: vec![[Komplex::NULA; PASIEM_ANALYZY]; ZASOBNIK],
+            y: vec![[Komplex::NULA; PASIEM_SYNTEZY]; ZASOBNIK],
+            bw: Vec::new(),
+            invf: Vec::new(),
+            uprava: StavUpravy::default(),
+        }
+    }
+
+    /// Reset stavu postupu (zmena hlavičky SBR) – banky QMF a zásobník `X_Low` ostávajú.
+    pub fn reset_hlavicky(&mut self) {
+        self.bw.clear();
+        self.invf.clear();
+        self.uprava.vynuluj();
+        for r in self.y.iter_mut() {
+            *r = [Komplex::NULA; PASIEM_SYNTEZY];
+        }
+    }
+
+    /// Spracuje rámec: `jadro` = 1024 vzoriek AAC jadra, `ramec` = údaje SBR (bez nich len prevzorkované jadro),
+    /// `vystup` = 2048 vzoriek.
+    pub fn spracuj(&mut self, jadro: &[f32], ramec: Option<&RamecSbr>, vystup: &mut [f32]) {
+        debug_assert_eq!(jadro.len(), 32 * PODVZORKOV);
+        debug_assert_eq!(vystup.len(), 64 * PODVZORKOV);
+        // 1. analýza do X_Low[8 …]
+        self.x_low.copy_within(PODVZORKOV.., 0);
+        for s in 0..PODVZORKOV {
+            let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+            self.analyza.podvzorok(&jadro[32 * s..32 * s + 32], &mut x);
+            self.x_low[T_HF_GEN + s] = x;
+        }
+        // 2. generátor a úprava HF
+        let mut kx = PASIEM_ANALYZY;
+        let mut koniec_hf = 0;
+        if let Some(r) = ramec {
+            let t = r.tabulky;
+            kx = t.kx as usize;
+            let nq = t.sumove.len() - 1;
+            if self.bw.len() != nq {
+                self.bw = vec![0.0; nq];
+                self.invf = vec![0; nq];
+            }
+            for i in 0..nq {
+                let teraz = r.invf.get(i).copied().unwrap_or(0);
+                self.bw[i] = chirp(teraz, self.invf[i], self.bw[i]);
+                self.invf[i] = teraz;
+            }
+            let pred: Vec<Predikcia> = (0..PASIEM_ANALYZY)
+                .map(|p| {
+                    if (p as i32) < r.k0 {
+                        predikcia(&self.x_low, p, T_HF_ADJ..ZASOBNIK)
+                    } else {
+                        Predikcia::default()
+                    }
+                })
+                .collect();
+            let mr = r.mriezka;
+            let od = PODVZORKY_NA_USEK * mr.t_e[0] + T_HF_ADJ;
+            koniec_hf = (PODVZORKY_NA_USEK * mr.t_e[mr.t_e.len() - 1] + T_HF_ADJ).min(ZASOBNIK);
+            for riadok in self.y.iter_mut().take(koniec_hf).skip(od) {
+                *riadok = [Komplex::NULA; PASIEM_SYNTEZY];
+            }
+            generuj(&self.x_low, &mut self.y, &pred, t, r.zaplaty, &self.bw, od..koniec_hf);
+            let vstup = Vstup {
+                t,
+                obmedzovac: r.obmedzovac,
+                mriezka: mr,
+                energie: r.energie,
+                sum: r.sum,
+                sinusy: r.sinusy,
+                nastavenia: r.nastavenia,
+            };
+            uprav(&mut self.y, &vstup, &mut self.uprava);
+        }
+        // 3. syntéza z podvzorkov tHFAdj … tHFAdj + 31
+        for l in 0..PODVZORKOV {
+            let i = l + T_HF_ADJ;
+            let mut x = [Komplex::NULA; PASIEM_SYNTEZY];
+            x[..kx].copy_from_slice(&self.x_low[i][..kx]);
+            if ramec.is_some() {
+                x[kx..].copy_from_slice(&self.y[i][kx..]);
+            }
+            self.synteza.podvzorok(&x, &mut vystup[64 * l..64 * l + 64]);
+        }
+        // 4. prenos Y za koncom rámca
+        self.y.copy_within(PODVZORKOV.., 0);
+        let prenesene = koniec_hf.saturating_sub(PODVZORKOV).max(T_HF_ADJ);
+        for r in self.y.iter_mut().skip(prenesene) {
+            *r = [Komplex::NULA; PASIEM_SYNTEZY];
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::super::frekvencie::{f_master, k0, k2, obmedzovac, odvodene, zaplaty};
+    use super::*;
+    use crate::tabulky::sbr::posun_startu_mpeg;
+
+    /// Bez údajov SBR: výstup = jadro prevzorkované na dvojnásobok, oneskorenie 578 + 6·64 = 962.
+    #[test]
+    fn bez_sbr_prevzorkovanie_a_oneskorenie() {
+        let mut k = KanalSbr::novy();
+        let mut vstup = vec![0f32; 1024 * 3];
+        vstup[100] = 1.0;
+        let mut vystup = vec![0f32; 2048 * 3];
+        for r in 0..3 {
+            k.spracuj(&vstup[1024 * r..1024 * r + 1024], None, &mut vystup[2048 * r..2048 * r + 2048]);
+        }
+        let (vrchol, hodnota) = vystup
+            .iter()
+            .enumerate()
+            .fold((0, 0f32), |a, (i, &v)| if v.abs() > a.1.abs() { (i, v) } else { a });
+        assert_eq!(vrchol - 200, 962);
+        assert!((hodnota - 1.0).abs() < 0.01, "{hodnota}");
+    }
+
+    /// So SBR: vysoké pásmo dostane energiu podľa obálky, nízke ostane prevzorkované jadro.
+    #[test]
+    fn so_sbr_vznikne_vysoke_pasmo() {
+        let fs = 44_100;
+        let k0 = k0(fs, i32::from(posun_startu_mpeg(fs).unwrap()[5]));
+        let k2 = k2(fs, 9, k0);
+        let t = odvodene(f_master(k0, k2, 2, true).unwrap(), 1, 2, k2).unwrap();
+        let z = zaplaty(&t, k0, fs).unwrap();
+        let lim = obmedzovac(&t, &z, 2);
+        let n_high = t.vysoke.len() - 1;
+        let nq = t.sumove.len() - 1;
+        let mriezka =
+            Mriezka { t_e: vec![0, 8, 16], vysoke: vec![true, true], t_q: vec![0, 8, 16], l_a: None };
+        let energia = |e: f32| vec![vec![e; n_high], vec![e; n_high]];
+        let mut s = 5u32;
+        let jadro: Vec<f32> = (0..1024 * 8)
+            .map(|_| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((s >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.5
+            })
+            .collect();
+        let vysoka_energia = |e_orig: f32| {
+            let en = energia(e_orig);
+            let sum = vec![vec![0.1; nq], vec![0.1; nq]];
+            let ramec = RamecSbr {
+                tabulky: &t,
+                zaplaty: &z,
+                obmedzovac: &lim,
+                k0,
+                mriezka: &mriezka,
+                energie: &en,
+                sum: &sum,
+                invf: &[2, 2, 2, 2, 2],
+                sinusy: &[],
+                nastavenia: Nastavenia::default(),
+            };
+            let mut k = KanalSbr::novy();
+            let mut vystup = vec![0f32; 2048 * 8];
+            for r in 0..8 {
+                k.spracuj(
+                    &jadro[1024 * r..1024 * r + 1024],
+                    Some(&ramec),
+                    &mut vystup[2048 * r..2048 * r + 2048],
+                );
+            }
+            // energia v pásme SBR: analýza výstupu 64-pásmovou cestou nie je k dispozícii, preto rozdiel oproti
+            // výstupu bez SBR (nízke pásmo je v oboch rovnaké)
+            let mut bez = KanalSbr::novy();
+            let mut zaklad = vec![0f32; 2048 * 8];
+            for r in 0..8 {
+                bez.spracuj(&jadro[1024 * r..1024 * r + 1024], None, &mut zaklad[2048 * r..2048 * r + 2048]);
+            }
+            assert!(vystup.iter().all(|v| v.is_finite()));
+            vystup.iter().zip(&zaklad).skip(4096).map(|(a, b)| f64::from(a - b).powi(2)).sum::<f64>()
+        };
+        let e1 = vysoka_energia(100.0);
+        let e2 = vysoka_energia(400.0);
+        assert!(e1 > 0.0 && e2 > 2.0 * e1, "{e1} {e2}");
+    }
+}
