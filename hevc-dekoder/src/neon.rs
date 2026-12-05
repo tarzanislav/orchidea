@@ -16,9 +16,9 @@
 
 use super::interpolacia::{
     cely_dve_skalarne, cely_skalarne, predvolene_dve_skalarne, predvolene_jedna_skalarne,
-    vodorovne_hlbka_skalarne, vodorovne8_dve_skalarne, vodorovne8_jedna_skalarne, vodorovne8_skalarne,
-    zvislo_hlbka_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne, zvislo_medzi_skalarne,
-    zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
+    priemer_dve_skalarne, vodorovne_hlbka_skalarne, vodorovne8_dve_skalarne, vodorovne8_jedna_skalarne,
+    vodorovne8_skalarne, zvislo_hlbka_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne,
+    zvislo_medzi_skalarne, zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
 };
 use super::obraz::Vzorka;
 use core::arch::aarch64::*;
@@ -627,6 +627,33 @@ pub fn cely_dve(zdroj: &[Vzorka], pred0: &[i16], ciel: &mut [Vzorka]) {
     }
 }
 
+/// Dve referencie s celočíselnými vektormi, predvolené váženie (ako [`priemer_dve_skalarne`]): (a + b + 1) >> 1
+/// = `URHADD`.
+pub fn priemer_dve(a: &[Vzorka], b: &[Vzorka], ciel: &mut [Vzorka]) {
+    let w = ciel.len();
+    assert!(a.len() >= w && b.len() >= w, "HEVC: krátky riadok zdroja");
+    let mut i = 0;
+    while i + 16 <= w {
+        // SAFETY: i + 16 ≤ w ≤ a.len(), b.len(), ciel.len().
+        unsafe {
+            let v = vrhaddq_u8(vld1q_u8(a.as_ptr().add(i)), vld1q_u8(b.as_ptr().add(i)));
+            vst1q_u8(ciel.as_mut_ptr().add(i), v);
+        }
+        i += 16;
+    }
+    if i + 8 <= w {
+        // SAFETY: i + 8 ≤ w ≤ a.len(), b.len(), ciel.len().
+        unsafe {
+            let v = vrhadd_u8(vld1_u8(a.as_ptr().add(i)), vld1_u8(b.as_ptr().add(i)));
+            vst1_u8(ciel.as_mut_ptr().add(i), v);
+        }
+        i += 8;
+    }
+    if i < w {
+        priemer_dve_skalarne(&a[i..w], &b[i..w], &mut ciel[i..]);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Odblokovanie jasu (8.7.2.5.3, 8.7.2.5.6, 8.7.2.5.7): jeden úsek hrany = 4 línie v dráhach int16x4. Na Cortex-A53
 // má 64-bitový vektor plnú priepustnosť a 128-bitový polovičnú – 4 dráhy na úsek preto nič nestrácajú. Rozhodnutia
@@ -1072,6 +1099,10 @@ mod testy {
                 cely_dve(&z, &p0, &mut c);
                 cely_dve_skalarne(&z, &p0, &mut d);
                 assert_eq!(c, d, "celé dve w={w}");
+                let z2: Vec<Vzorka> = z.iter().map(|_| n.dalsie() as Vzorka).collect();
+                priemer_dve(&z, &z2, &mut c);
+                priemer_dve_skalarne(&z, &z2, &mut d);
+                assert_eq!(c, d, "priemer dve w={w}");
             }
         }
     }

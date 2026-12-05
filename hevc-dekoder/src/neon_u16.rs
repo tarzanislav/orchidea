@@ -151,6 +151,33 @@ pub(crate) fn zvislo<const N: usize>(
     }
 }
 
+/// Dve referencie s celočíselnými vektormi, predvolené váženie: `ciel[i] = (a[i] + b[i] + 1) >> 1` (`URHADD`;
+/// rovnosť s 8.5.3.3.4.2 overuje `interpolacia::priemer_dvoch_ako_norma`).
+pub(crate) fn priemer_dve(a: &[u16], b: &[u16], ciel: &mut [u16]) {
+    let w = ciel.len();
+    assert!(a.len() >= w && b.len() >= w, "HEVC: krátky riadok zdroja");
+    let mut i = 0;
+    while i + 8 <= w {
+        // SAFETY: i + 8 ≤ w ≤ a.len(), b.len(), ciel.len().
+        unsafe {
+            let v = vrhaddq_u16(vld1q_u16(a.as_ptr().add(i)), vld1q_u16(b.as_ptr().add(i)));
+            vst1q_u16(ciel.as_mut_ptr().add(i), v);
+        }
+        i += 8;
+    }
+    if i + 4 <= w {
+        // SAFETY: i + 4 ≤ w ≤ a.len(), b.len(), ciel.len().
+        unsafe {
+            let v = vrhadd_u16(vld1_u16(a.as_ptr().add(i)), vld1_u16(b.as_ptr().add(i)));
+            vst1_u16(ciel.as_mut_ptr().add(i), v);
+        }
+        i += 4;
+    }
+    for j in i..w {
+        ciel[j] = ((u32::from(a[j]) + u32::from(b[j]) + 1) >> 1) as u16;
+    }
+}
+
 /// Celočíselná poloha: `ciel[i] = (zdroj[i] << shift3) − 8192` skrátené na i16 (ako
 /// `interpolacia::riadok_cely`; v i16 modulo 2^16 je to to isté, vzorka je platné i16).
 pub(crate) fn cely(zdroj: &[u16], ciel: &mut [i16], shift3: u32) {
@@ -562,6 +589,10 @@ mod testy {
                     .map(|(&a, &b)| ((i32::from(a) + i32::from(b) + pridaj2) >> shift2).clamp(0, max) as u16)
                     .collect();
                 assert_eq!(c, d, "dve w={w} bity={bity}");
+                let z2 = vzorky(&mut n, w, bity);
+                priemer_dve(&z[..w], &z2, &mut c);
+                let d: Vec<u16> = z[..w].iter().zip(&z2).map(|(&a, &b)| (a + b + 1) >> 1).collect();
+                assert_eq!(c, d, "priemer dve w={w} bity={bity}");
             }
         }
     }
