@@ -138,6 +138,35 @@ pub fn predikuj<Z: Zdroj + ?Sized>(
         }
     }
 
+    // Dve referencie, predvolené váženie, oba vektory celočíselné (statické pozadie v B-obrazoch): predSamplesLX =
+    // vzorka << shift3 (shift3 = 14 − BitDepth), výsledok (predL0 + predL1 + offset2) >> shift2 so shift2 =
+    // shift3 + 1 a offset2 = 1 << shift3 je presne (a + b + 1) >> 1 – bez medzivýsledkov a bez orezania (súčet
+    // nepresiahne 2 · max + 1). Len keď sú obe oblasti celé v rovine (inak orezanie súradníc vo všeobecnej ceste).
+    if vahy.is_none()
+        && let (Some((r0, mv0)), Some((r1, mv1))) = (ref0, ref1)
+    {
+        let log2_jemnost = if jas { 2 } else { 3 };
+        let maska = (1 << log2_jemnost) - 1;
+        if (mv0[0] | mv0[1] | mv1[0] | mv1[1]) & maska == 0 {
+            let s0 = (x + (mv0[0] >> log2_jemnost), y + (mv0[1] >> log2_jemnost));
+            let s1 = (x + (mv1[0] >> log2_jemnost), y + (mv1[1] >> log2_jemnost));
+            let vnutri = |r: &Z, (sx, sy): (i32, i32)| {
+                sx >= 0 && sy >= 0 && sx as usize + w <= r.sirka() && sy as usize + h <= r.vyska()
+            };
+            if vnutri(r0, s0) && vnutri(r1, s1) {
+                prednacitaj_oblast(r0, s0.0, s0.1, w, h);
+                prednacitaj_oblast(r1, s1.0, s1.1, w, h);
+                let (x0, x1) = (s0.0 as usize, s1.0 as usize);
+                for j in 0..h {
+                    let a = &r0.riadok(s0.1 as usize + j)[x0..x0 + w];
+                    let b = &r1.riadok(s1.1 as usize + j)[x1..x1 + w];
+                    super::simd::priemer_dve(a, b, &mut ciel[j * krok..][..w]);
+                }
+                return;
+            }
+        }
+    }
+
     PRACOVNE.with(|bunka| {
         let mut stav = bunka.borrow_mut();
         let Pracovne { pred: [pred0, pred1], medzi, okraj } = stav.get_or_insert_with(Pracovne::nove);
@@ -810,6 +839,14 @@ pub(crate) fn zvislo_medzi_dve_skalarne<const N: usize>(
     predvolene_dve_skalarne(pred0, t, ciel, 2 * POSUN_MEDZI + 64, 7, 255);
 }
 
+/// Dve referencie s celočíselnými vektormi pri predvolenom vážení (každá bitová hĺbka 8 … 12):
+/// `ciel[i] = (a[i] + b[i] + 1) >> 1` – rovnosť s 8.5.3.3.4.2 overuje skúška `priemer_dvoch_ako_norma`.
+pub(crate) fn priemer_dve_skalarne(a: &[Vzorka], b: &[Vzorka], ciel: &mut [Vzorka]) {
+    for ((c, &a), &b) in ciel.iter_mut().zip(a).zip(b) {
+        *c = ((u32::from(a) + u32::from(b) + 1) >> 1) as Vzorka;
+    }
+}
+
 /// Dve referencie, celočíselný vektor druhej: predSamplesL1 = vzorka << 6.
 pub(crate) fn cely_dve_skalarne(zdroj: &[Vzorka], pred0: &[i16], ciel: &mut [Vzorka]) {
     let mut t = [0i16; MAX_BLOK];
@@ -1260,6 +1297,52 @@ mod testy {
             let (q0, q1) = (q0.as_ref().map(|(r, mv)| (r, *mv)), q1.as_ref().map(|(r, mv)| (r, *mv)));
             predikuj(p.jas, q0, q1, p.x, p.y, p.w, p.h, p.vahy.as_ref(), 8, &mut b, krok);
             assert_eq!(a, b, "jas {}, blok {}×{} na ({}, {}), pásy po {vp}", p.jas, p.w, p.h, p.x, p.y);
+        }
+    }
+
+    /// (a + b + 1) >> 1 sa rovná predvolenému váženiu dvoch celočíselných predikcií podľa 8.5.3.3.4.2 pri každej
+    /// bitovej hĺbke 8 … 12 (pri 8 bitoch všetky dvojice, inak náhodné aj krajné hodnoty).
+    #[test]
+    fn priemer_dvoch_ako_norma() {
+        let norma = |a: i64, b: i64, hlbka: u32| {
+            let (shift3, shift2) = (14 - hlbka, 15 - hlbka);
+            (((a << shift3) + (b << shift3) + (1 << (shift2 - 1))) >> shift2).clamp(0, (1 << hlbka) - 1)
+        };
+        for a in 0..256 {
+            for b in 0..256 {
+                assert_eq!((a + b + 1) >> 1, norma(a, b, 8), "8 bitov: {a}, {b}");
+            }
+        }
+        let mut n = Nahoda::zo_semienka(0x1A7E_2B07);
+        for hlbka in 9..=12 {
+            let max = (1i64 << hlbka) - 1;
+            for _ in 0..20_000 {
+                let (a, b) = (n.mensie_ako(max as u64 + 1) as i64, n.mensie_ako(max as u64 + 1) as i64);
+                assert_eq!((a + b + 1) >> 1, norma(a, b, hlbka), "{hlbka} bitov: {a}, {b}");
+            }
+            for (a, b) in [(0, 0), (0, 1), (max, max), (max, max - 1), (0, max)] {
+                assert_eq!((a + b + 1) >> 1, norma(a, b, hlbka), "{hlbka} bitov: {a}, {b}");
+            }
+        }
+    }
+
+    /// Dve referencie s celočíselnými vektormi a predvoleným vážením (rýchla cesta, aj blok mimo roviny) sa
+    /// zhodujú s normou.
+    #[test]
+    fn predikcia_dvoch_celociselnych_zhodna_s_normou() {
+        let mut n = Nahoda::zo_semienka(0x1A7E_2B08);
+        let mut pripadov = 0;
+        while pripadov < 1500 {
+            let mut p = nahodny_pripad(&mut n);
+            let (Some(r0), Some(r1)) = (p.r0.as_mut(), p.r1.as_mut()) else { continue };
+            let maska = if p.jas { !3 } else { !7 };
+            for mv in [&mut r0.1, &mut r1.1] {
+                mv[0] &= maska;
+                mv[1] &= maska;
+            }
+            p.vahy = None;
+            over_pripad(&mut n, &p);
+            pripadov += 1;
         }
     }
 

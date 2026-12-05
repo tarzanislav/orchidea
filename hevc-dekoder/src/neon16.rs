@@ -76,6 +76,12 @@ pub fn predvolene_jedna(pred: &[i16], ciel: &mut [Vzorka], pridaj: i32, shift: u
     crate::neon_u16::predvolene_jedna(pred, ciel, pridaj, shift, max);
 }
 
+/// Dve referencie s celočíselnými vektormi, predvolené váženie: (a + b + 1) >> 1.
+#[inline]
+pub fn priemer_dve(a: &[Vzorka], b: &[Vzorka], ciel: &mut [Vzorka]) {
+    crate::neon_u16::priemer_dve(a, b, ciel);
+}
+
 /// Predvolené váženie dvoch referencií.
 #[inline]
 pub fn predvolene_dve(pred0: &[i16], pred1: &[i16], ciel: &mut [Vzorka], pridaj: i32, shift: u32, max: i32) {

@@ -4,9 +4,9 @@
 
 use super::interpolacia::{
     cely_dve_skalarne, cely_skalarne, predvolene_dve_skalarne, predvolene_jedna_skalarne,
-    vodorovne_hlbka_skalarne, vodorovne8_dve_skalarne, vodorovne8_jedna_skalarne, vodorovne8_skalarne,
-    zvislo_hlbka_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne, zvislo_medzi_skalarne,
-    zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
+    priemer_dve_skalarne, vodorovne_hlbka_skalarne, vodorovne8_dve_skalarne, vodorovne8_jedna_skalarne,
+    vodorovne8_skalarne, zvislo_hlbka_skalarne, zvislo_medzi_dve_skalarne, zvislo_medzi_jedna_skalarne,
+    zvislo_medzi_skalarne, zvislo8_dve_skalarne, zvislo8_jedna_skalarne, zvislo8_skalarne,
 };
 use super::obraz::Vzorka;
 
@@ -96,6 +96,12 @@ pub fn zvislo_medzi_dve<const N: usize>(
 #[inline]
 pub fn cely_dve(zdroj: &[Vzorka], pred0: &[i16], ciel: &mut [Vzorka]) {
     cely_dve_skalarne(zdroj, pred0, ciel);
+}
+
+/// Dve referencie s celočíselnými vektormi, predvolené váženie: (a + b + 1) >> 1.
+#[inline]
+pub fn priemer_dve(a: &[Vzorka], b: &[Vzorka], ciel: &mut [Vzorka]) {
+    priemer_dve_skalarne(a, b, ciel);
 }
 
 // prvý stupeň filtra pre 9 … 12 bitov (shift1 > 0) a celočíselná poloha – skalárne vzory z `interpolacia`
