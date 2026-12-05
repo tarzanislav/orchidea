@@ -203,8 +203,15 @@ impl FilmS3 {
 
     /// Volá slučka prehrávača v každom kole (s počtom posunov): klávesy a OSD hneď, hlásenie najviac 4× za
     /// sekundu.
-    pub fn kolo(&self, p: &Prehravanie, posunov: u64, kms: &mut Kms) {
-        self.kolo_osd(p, kms);
+    pub fn kolo(&self, p: &Prehravanie, posunov: u64, kms: Option<&mut Kms>) {
+        match kms {
+            Some(kms) => self.kolo_osd(p, kms),
+            // bez obrazovky (len zvuk): klávesy sú príkazy filmu
+            None => {
+                let mut pr = self.prikazy.borrow_mut();
+                pr.extend(self.tlacidla.try_iter().filter_map(crate::ovladac::prikaz_filmu));
+            }
+        }
         self.kolo_hlasenia(p, posunov);
     }
 

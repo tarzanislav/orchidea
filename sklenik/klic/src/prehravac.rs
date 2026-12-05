@@ -162,7 +162,29 @@ fn bez_zvuku() -> SchopnostiHdmi {
 
 /// A7: zvuk televízora (EDID) ∩ výstup ALSA. Priechod AC-3/E-AC-3 zatiaľ nie (overí sa na televízore, T3).
 fn schopnosti_zvuku(obrazovka: &Kms) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
-    let Some(tv) = obrazovka.edid().as_deref().and_then(crate::zvuk::film::zvuk_z_edid) else {
+    schopnosti_zvuku_z_edid(obrazovka.edid())
+}
+
+/// EDID zapojeného výstupu HDMI zo sysfs (`/sys/class/drm/card*-HDMI-A-*/edid`) – bez obrazovky (len zvuk).
+fn edid_zo_sysfs() -> Option<Vec<u8>> {
+    let mut vystupy: Vec<_> = std::fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .filter(|z| z.file_name().to_string_lossy().contains("-HDMI-A-"))
+        .map(|z| z.path())
+        .collect();
+    vystupy.sort();
+    vystupy.into_iter().find_map(|p| {
+        let stav = std::fs::read_to_string(p.join("status")).ok()?;
+        if stav.trim() != "connected" {
+            return None;
+        }
+        std::fs::read(p.join("edid")).ok().filter(|e| e.len() >= 128)
+    })
+}
+
+fn schopnosti_zvuku_z_edid(edid: Option<Vec<u8>>) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
+    let Some(tv) = edid.as_deref().and_then(crate::zvuk::film::zvuk_z_edid) else {
         return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into());
     };
     match crate::zvuk::film::najdi_vystup() {
@@ -461,7 +483,7 @@ pub fn prehraj_s3(
 fn prehraj_zdroj(
     nazov: &str,
     otvor: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
-    kolo: &mut dyn FnMut(&Prehravanie, u64, &mut Kms),
+    kolo: &mut dyn FnMut(&Prehravanie, u64, Option<&mut Kms>),
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
@@ -479,7 +501,7 @@ fn prehraj_zdroj(
 fn prehraj_vnutro(
     nazov: &str,
     otvor_kontajner: &dyn Fn() -> Result<Box<dyn Kontajner>, String>,
-    kolo: &mut dyn FnMut(&Prehravanie, u64, &mut Kms),
+    kolo: &mut dyn FnMut(&Prehravanie, u64, Option<&mut Kms>),
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
@@ -488,6 +510,14 @@ fn prehraj_vnutro(
     obrazovka: &mut Option<Kms>,
 ) -> Result<(), String> {
     let k = otvor_kontajner()?;
+    // prúd len so zvukom (rádio, I2): obrazovku drží hostiteľ – KMS sa neotvorí (otvorenú z predošlej stanice
+    // prehrávač pustí), schopnosti zvuku z EDID v sysfs
+    if !k.stopy().iter().any(|s| s.druh == DruhStopy::Video)
+        && k.stopy().iter().any(|s| s.druh == DruhStopy::Zvuk)
+    {
+        *obrazovka = None;
+        return prehraj_len_zvuk(nazov, k, kolo, najviac, hlas, prikazy, start, v);
+    }
     // video z kontajnera (rozmery a frekvencia pre režim obrazovky) ešte pred jadrom prehrávania: zvuk na RPi sa dá
     // otvoriť až keď beží obraz (R229) a jadro prehrávania potrebuje schopnosti zvuku
     let stopa_videa = k
@@ -618,6 +648,156 @@ fn prehraj_vnutro(
     r
 }
 
+/// Prúd len so zvukom (rádio, I2): bez obrazovky. Riadok `PRUD_LEN_ZVUK` povie hostiteľovi, že obrazovka ostáva
+/// jemu; potom `FILM` ako pri videu (bez polí obrazu).
+#[allow(clippy::too_many_arguments)]
+fn prehraj_len_zvuk(
+    nazov: &str,
+    k: Box<dyn Kontajner>,
+    kolo: &mut dyn FnMut(&Prehravanie, u64, Option<&mut Kms>),
+    najviac: Option<Duration>,
+    hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+    start: Instant,
+    v: &mut Vysledok,
+) -> Result<(), String> {
+    hlas("PRUD_LEN_ZVUK");
+    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku_z_edid(edid_zo_sysfs());
+    let vystup = vystup.ok_or_else(|| format!("zvuk: {popis_zvuku}"))?;
+    let volby = VolbyPrehravania::default();
+    let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
+    let z = p.info().zvuk.clone().ok_or_else(|| {
+        format!("zvuk: {}", p.info().chyba_zvuku.clone().unwrap_or_else(|| "prúd bez zvuku".into()))
+    })?;
+    let mut zvuk = PrudZvuku::otvor(&vystup.zariadenie, &z.nastavenie).map_err(|e| format!("zvuk: {e}"))?;
+    popis_zvuku = format!("{popis_zvuku}:{:?}:{}", z.cesta, zvuk.popis());
+    hlas(&format!(
+        "FILM verzia=1 subor={} kontajner={} tok=- video=- fps=- dekoder=- rezim=- ciel=- monotonne=- zvuk={}",
+        nazov,
+        p.info().format.meno(),
+        popis_zvuku.replace(' ', "_"),
+    ));
+    let mut stat = StatZvuku::default();
+    let r = slucka_zvuku(&mut p, &mut zvuk, &mut stat, prikazy, kolo, najviac, start, v);
+    hlas(&format!(
+        "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
+        vystup.zariadenie,
+        zvuk.popis().replace(' ', "_"),
+        zvuk.zapisanych,
+        zvuk.podteceni,
+        stat.oneskorenie_max as f64 * 1000.0 / zvuk.takt().max(1) as f64
+    ));
+    r
+}
+
+/// Slučka len so zvukom: príkazy, kolo hostiteľa, dopĺňanie zariadenia a čakanie na miesto v ňom (bez obrazovky).
+/// Keď jadro prehrávania zvuk ešte nemá (prúd zo siete), čaká sa 50 ms – nie naprázdno.
+#[allow(clippy::too_many_arguments)]
+fn slucka_zvuku(
+    p: &mut Prehravanie,
+    z: &mut PrudZvuku,
+    stat: &mut StatZvuku,
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+    kolo: &mut dyn FnMut(&Prehravanie, u64, Option<&mut Kms>),
+    najviac: Option<Duration>,
+    start: Instant,
+    v: &mut Vysledok,
+) -> Result<(), String> {
+    let mut cakajuci: Option<(Vec<u8>, usize)> = None;
+    let mut posledne_meranie = Instant::now();
+    let mut pauza_bez_zvuku: Option<i64> = None;
+    loop {
+        if najviac.is_some_and(|m| start.elapsed() >= m) {
+            return Ok(());
+        }
+        kolo(p, u64::from(v.posunov), None);
+        while let Some(pr) = prikazy() {
+            let t = sys::monotonny_ns();
+            let st = p.stav(t);
+            let pr = match pr {
+                Prikaz::PauzaAleboPokracuj if st.pauza => Prikaz::Pokracuj,
+                Prikaz::PauzaAleboPokracuj => Prikaz::Pauza,
+                x => x,
+            };
+            let posun_na = match pr {
+                Prikaz::Stop => return Ok(()),
+                Prikaz::Pauza if !st.pauza => {
+                    p.pauza(t);
+                    v.pauz += 1;
+                    if !z.pauza(true) {
+                        pauza_bez_zvuku = st.cas_ns;
+                    }
+                    None
+                }
+                Prikaz::Pokracuj if st.pauza => {
+                    p.pokracuj(t);
+                    match pauza_bez_zvuku.take() {
+                        Some(c) => Some(c),
+                        None => {
+                            z.pauza(false);
+                            None
+                        }
+                    }
+                }
+                Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
+                _ => None,
+            };
+            if let Some(ciel_ns) = posun_na {
+                p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
+                v.posunov += 1;
+                z.zahod();
+                cakajuci = None;
+            }
+        }
+        let mut zapisane = false;
+        let mut nema_zvuk = false;
+        for _ in 0..64 {
+            if cakajuci.is_none() {
+                match p.dalsi_zvuk() {
+                    Ok(Some(b)) => cakajuci = Some((b.data, 0)),
+                    Ok(None) => {
+                        nema_zvuk = true;
+                        break;
+                    }
+                    Err(_) => {
+                        v.chybnych += 1;
+                        continue;
+                    }
+                }
+            }
+            let Some((data, od)) = cakajuci.as_mut() else { break };
+            let n = z.zapis(&data[*od..]).map_err(|e| format!("zvuk: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            zapisane = true;
+            *od += n * z.bajtov_na_ramec();
+            if *od + z.bajtov_na_ramec() > data.len() {
+                cakajuci = None;
+            }
+        }
+        if (zapisane || posledne_meranie.elapsed() >= Duration::from_millis(250))
+            && let Some(m) = z.meranie()
+        {
+            stat.oneskorenie_max = stat.oneskorenie_max.max(m.oneskorenie_ramcov as i64);
+            p.meranie_zvuku(m);
+            posledne_meranie = Instant::now();
+        }
+        if cakajuci.is_none() && p.stav(sys::monotonny_ns()).koniec_zvuku {
+            let t = Instant::now();
+            while z.oneskorenie().is_some_and(|d| d > 0) && t.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return Ok(());
+        }
+        if cakajuci.is_some() {
+            sys::cakaj_na_viac(&[(z.fd(), POLLOUT)], 100).map_err(|e| format!("čakanie: {e}"))?;
+        } else if nema_zvuk {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// Štatistika zvuku počas prehrávania.
 #[derive(Default)]
 struct StatZvuku {
@@ -633,7 +813,7 @@ fn slucka(
     zvuk: &mut Option<PrudZvuku>,
     stat: &mut StatZvuku,
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
-    kolo: &mut dyn FnMut(&Prehravanie, u64, &mut Kms),
+    kolo: &mut dyn FnMut(&Prehravanie, u64, Option<&mut Kms>),
     zdroj: (u32, u32),
     ciel: (u32, u32, u32, u32),
     perioda: i64,
@@ -664,7 +844,7 @@ fn slucka(
             return Ok(());
         }
         // S3 (D): hlásenie priebehu a obnova adresy – pri súbore nič
-        kolo(p, u64::from(v.posunov), obrazovka);
+        kolo(p, u64::from(v.posunov), Some(&mut *obrazovka));
         // 0. príkazy ovládača (A8)
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
