@@ -46,8 +46,8 @@ Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
   V nízkom okne vypadnú najprv Údaje, potom Histogram. V úzkom okne (bez panela) je hodnotenie v riadku pod obrazom.
   Nad pásom náhľadov je ovládanie priblíženia: oddialiť, percento, priblížiť, Prispôsobiť.
   Pri orezaní je vpravo panel orezania: pomer strán (Voľný, Pôvodný, 1:1, 4:3, 3:2, 16:9; znova = na výšku),
-  na šírku / na výšku, rozmer výberu, pri JPEG bezstratovo (mriežka), Orezať a Zrušiť. Rozmer sa zatiaľ len
-  ukazuje – mení sa ťahaním výberu.
+  na šírku / na výšku, rozmer výberu (kliknite do poľa a napíšte šírku alebo výšku – pri pevnom pomere sa druhá
+  dopočíta, Enter nastaví, Esc zruší písanie), pri JPEG bezstratovo (mriežka), Orezať a Zrušiť.
 
 Nápoveda klávesov: F1 alebo ? (zavrie ju Esc alebo kliknutie)
 

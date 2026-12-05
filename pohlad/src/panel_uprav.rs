@@ -141,6 +141,8 @@ pub enum PrvokPanela {
     /// Orezanie na šírku / na výšku.
     NaSirku,
     NaVysku,
+    /// Pole šírky alebo výšky výberu orezania (písanie čísla).
+    RozmerVyberu(Strana),
     /// Orezať na výber (hlavná akcia panela orezania).
     OrezPotvrd,
     /// Zrušiť orezanie.
@@ -197,6 +199,8 @@ impl PrvokPanela {
             PrvokPanela::Pomer(Pomer::P16x9) => "orez_16x9",
             PrvokPanela::NaSirku => "orez_na_sirku",
             PrvokPanela::NaVysku => "orez_na_vysku",
+            PrvokPanela::RozmerVyberu(Strana::Sirka) => "orez_sirka",
+            PrvokPanela::RozmerVyberu(Strana::Vyska) => "orez_vyska",
             PrvokPanela::OrezPotvrd => "orez_potvrd",
             PrvokPanela::OrezZrus => "orez_zrus",
         }
@@ -247,6 +251,7 @@ impl PrvokPanela {
             PrvokPanela::Pomer(_) => ("Pevný pomer strán – znova kliknúť = na výšku", None),
             PrvokPanela::NaSirku => ("Výber na šírku", None),
             PrvokPanela::NaVysku => ("Výber na výšku", None),
+            PrvokPanela::RozmerVyberu(_) => ("Napíšte rozmer výberu – Enter ho nastaví, Esc zruší", None),
             PrvokPanela::OrezPotvrd => ("Orezať na výber", Some("Enter")),
             PrvokPanela::OrezZrus => ("Zrušiť orezanie, obraz ostane", Some("Esc")),
         }
@@ -486,6 +491,10 @@ pub fn rozloz_orezanie(pismo: &Pismo, x: f32, y: f32, vyska: f32, bezstratovo: b
     r.nadpisy.push(("Rozmer výberu", yy));
     yy = po_nadpise(yy);
     let y_poli = yy;
+    let pw = (w - 2.0 * 6.0 - POLE) / 2.0;
+    r.prvky.push((PrvokPanela::RozmerVyberu(Strana::Sirka), [sx, y_poli + 18.0, pw, POLE]));
+    r.prvky
+        .push((PrvokPanela::RozmerVyberu(Strana::Vyska), [sx + pw + 12.0 + POLE, y_poli + 18.0, pw, POLE]));
     yy += 18.0 + POLE;
     let y_bezstratovo = bezstratovo.then(|| {
         r.oddelovace.push(yy + 16.0);
@@ -568,8 +577,8 @@ pub struct StavPanela<'a> {
     pub udaje: &'a [(String, String)],
     /// Chyba posledného zápisu XMP.
     pub chyba: Option<&'a str>,
-    /// Písanie rozmeru: strana a doteraz napísané číslice.
-    pub rozmer_vstup: Option<(Strana, &'a str)>,
+    /// Písanie rozmeru: pole (`Rozmer` alebo `RozmerVyberu`) a doteraz napísané číslice.
+    pub rozmer_vstup: Option<(PrvokPanela, &'a str)>,
     /// Režim orezania.
     pub orezanie: Option<StavOrezania>,
 }
@@ -616,16 +625,11 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
         k.text(n, sx, y + NADPIS.velkost, NADPIS, t.text);
     }
     if let (Some((y_poli, y_bez, y_klaves)), Some(o)) = (r.orezanie, s.orezanie) {
-        // rozmer výberu: šírka a výška s reťazou medzi nimi (zapnutá = pevný pomer strán)
+        // reťaz medzi šírkou a výškou výberu (zapnutá = pevný pomer strán); polia kreslia prvky
         let pw = (w - 2.0 * 6.0 - POLE) / 2.0;
-        k.text("Šírka", sx, y_poli + 11.0, POPIS, t.text_druhy);
-        prvky::pole(k, t, Stav::Bezny, sx, y_poli + 18.0, pw, &o.rozmer.0.to_string(), "bodov");
         let pevny = o.pomer != Pomer::Volny;
         let (rx, ry) = (sx + pw + 6.0, y_poli + 18.0);
         prvky::tlacidlo(k, t, Druh::Ikona, Stav::Bezny, pevny, rx, ry, POLE, Some(Ikona::Retaz), None);
-        let vx = sx + pw + 6.0 + POLE + 6.0;
-        k.text("Výška", vx, y_poli + 11.0, POPIS, t.text_druhy);
-        prvky::pole(k, t, Stav::Bezny, vx, y_poli + 18.0, pw, &o.rozmer.1.to_string(), "bodov");
         if let (Some(yb), Some((mw, mh))) = (y_bez, o.mriezka) {
             k.text("Bezstratovo", sx, yb + 12.0, TEXT_SILNY, t.text);
             k.text(&format!("prichytí sa k mriežke {mw} × {mh}"), sx, yb + 28.0, POPIS, t.text_druhy);
@@ -760,11 +764,24 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
                 let st = if s.tah == Some(sv) && s.aktivny { Stav::Stlaceny } else { stav(s.aktivny) };
                 prvky::posuvnik(k, t, st, x, y, pw, sv.meno(), &sv.text(h), sv.poloha(h), true);
             }
+            PrvokPanela::RozmerVyberu(strana) => {
+                let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
+                k.text(popis, x, y - 7.0, POPIS, t.text_druhy);
+                let (hodnota, st) = match (s.rozmer_vstup, s.orezanie) {
+                    (Some((q, text)), _) if q == p => (text.to_string(), Stav::Zamerany),
+                    (_, Some(o)) => (
+                        (if strana == Strana::Sirka { o.rozmer.0 } else { o.rozmer.1 }).to_string(),
+                        stav(true),
+                    ),
+                    _ => (String::new(), Stav::Vypnuty),
+                };
+                prvky::pole(k, t, st, x, y, pw, &hodnota, "bodov");
+            }
             PrvokPanela::Rozmer(strana) => {
                 let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
                 k.text(popis, x, r.y_rozmeru, POPIS, t.text_druhy);
                 let (hodnota, st) = match (s.rozmer_vstup, s.rozmer) {
-                    (Some((q, text)), _) if q == strana => (text.to_string(), Stav::Zamerany),
+                    (Some((q, text)), _) if q == p => (text.to_string(), Stav::Zamerany),
                     (_, Some((rw, rh))) => {
                         ((if strana == Strana::Sirka { rw } else { rh }).to_string(), stav(s.aktivny))
                     }
@@ -879,9 +896,14 @@ mod skusky {
                 let (x, y) = r.stred(PrvokPanela::Pomer(q)).unwrap();
                 assert_eq!(r.na_bode(x, y), Some(PrvokPanela::Pomer(q)));
             }
-            for q in
-                [PrvokPanela::NaSirku, PrvokPanela::NaVysku, PrvokPanela::OrezPotvrd, PrvokPanela::OrezZrus]
-            {
+            for q in [
+                PrvokPanela::NaSirku,
+                PrvokPanela::NaVysku,
+                PrvokPanela::RozmerVyberu(Strana::Sirka),
+                PrvokPanela::RozmerVyberu(Strana::Vyska),
+                PrvokPanela::OrezPotvrd,
+                PrvokPanela::OrezZrus,
+            ] {
                 let (x, y) = r.stred(q).unwrap();
                 assert_eq!(r.na_bode(x, y), Some(q), "{q:?}");
                 assert!(q.id().starts_with("orez_"));

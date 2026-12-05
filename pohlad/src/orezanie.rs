@@ -288,6 +288,30 @@ impl Orezanie {
         self.pouzi_pomer();
     }
 
+    /// Rozmer výberu zadaný číslom (šírka alebo výška v bodoch obrazu): pri pevnom pomere strán sa druhá strana
+    /// dopočíta, stred výberu ostane; výber sa zmestí do obrazu (pri pevnom pomere sa zmenšia obe strany).
+    pub fn nastav_rozmer(&mut self, sirka: Option<usize>, vyska: Option<usize>) {
+        let (x, y, w, h) = self.vyber;
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (sw, sh) = (self.obraz.0 as f32, self.obraz.1 as f32);
+        let r = self.pomer_hodnota();
+        let (mut nw, mut nh) = match (sirka, vyska) {
+            (Some(a), _) => (a as f32, r.map_or(h, |r| a as f32 / r)),
+            (None, Some(b)) => (r.map_or(w, |r| b as f32 * r), b as f32),
+            (None, None) => return,
+        };
+        if r.is_some() {
+            let k = (sw / nw).min(sh / nh).min(1.0);
+            (nw, nh) = (nw * k, nh * k);
+        } else {
+            (nw, nh) = (nw.min(sw), nh.min(sh));
+        }
+        let (nw, nh) = (nw.max(NAJMENEJ), nh.max(NAJMENEJ));
+        let nx = (cx - nw / 2.0).clamp(0.0, (sw - nw).max(0.0));
+        let ny = (cy - nh / 2.0).clamp(0.0, (sh - nh).max(0.0));
+        self.vyber = (nx, ny, nw, nh);
+    }
+
     fn pouzi_pomer(&mut self) {
         let Some(r) = self.pomer_hodnota() else { return };
         let (x, y, w, h) = self.vyber;
@@ -516,6 +540,25 @@ mod skusky {
         o.nastav_pomer(Pomer::Povodny);
         let (_, _, w, h) = o.vysledok();
         assert_eq!(w * 3, h * 2, "{w}×{h}");
+    }
+
+    /// Rozmer výberu číslom: voľný pomer mení len jednu stranu, pevný dopočíta druhú; stred ostane, v obraze.
+    #[test]
+    fn rozmer_vyberu_cislom() {
+        let mut o = Orezanie::novy(400, 300, Some((100, 100, 100, 100)), None);
+        o.nastav_rozmer(Some(60), None);
+        assert_eq!(o.vysledok(), (120, 100, 60, 100));
+        o.nastav_rozmer(None, Some(500));
+        assert_eq!(o.vysledok(), (120, 0, 60, 300));
+        o.nastav_pomer(Pomer::P4x3);
+        o.nastav_rozmer(Some(200), None);
+        let (x, y, w, h) = o.vysledok();
+        assert_eq!((w, h), (200, 150));
+        assert!(x + w <= 400 && y + h <= 300);
+        // priveľa pri pevnom pomere: zmenší sa celý výber, pomer ostane
+        o.nastav_rozmer(Some(4000), None);
+        let (_, _, w, h) = o.vysledok();
+        assert_eq!((w, h), (400, 300));
     }
 
     #[test]

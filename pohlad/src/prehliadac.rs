@@ -422,8 +422,8 @@ pub struct Prehliadac {
     pod_mysou_uprav: Option<PrvokPanela>,
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
-    /// Písanie rozmeru vo Veľkosti (strana, číslice).
-    rozmer_vstup: Option<(Strana, String)>,
+    /// Písanie rozmeru: pole (Veľkosť obrazu alebo rozmer výberu orezania) a číslice.
+    rozmer_vstup: Option<(PrvokPanela, String)>,
     /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
     kreslic: Option<Kreslic>,
 }
@@ -1250,8 +1250,8 @@ impl Prehliadac {
                 if prvok != Some(PrvokPanela::Vstup) && self.kluc_vstup.take().is_some() {
                     self.zmena = true;
                 }
-                if let Some(PrvokPanela::Rozmer(strana)) = prvok {
-                    self.rozmer_vstup = Some((strana, String::new()));
+                if let Some(pole @ (PrvokPanela::Rozmer(_) | PrvokPanela::RozmerVyberu(_))) = prvok {
+                    self.rozmer_vstup = Some((pole, String::new()));
                     self.zmena = true;
                     return Some(true);
                 }
@@ -1299,15 +1299,31 @@ impl Prehliadac {
 
     /// Písanie rozmeru: číslice, Backspace, Enter zmenší (pomer strán ostáva; len zmenšenie).
     fn pis_rozmer(&mut self, c: char) -> bool {
-        let Some((strana, text)) = &mut self.rozmer_vstup else { return false };
+        let Some((pole, text)) = &mut self.rozmer_vstup else { return false };
         match c {
             '\u{8}' => {
                 text.pop();
             }
             '\r' | '\n' => {
-                let (strana, n) = (*strana, text.parse::<usize>().unwrap_or(0));
+                let (pole, n) = (*pole, text.parse::<usize>().unwrap_or(0));
                 self.rozmer_vstup = None;
                 self.zmena = true;
+                let strana = match pole {
+                    PrvokPanela::RozmerVyberu(strana) => {
+                        // rozmer výberu orezania (pri pevnom pomere sa druhá strana dopočíta)
+                        if let Some(o) = self.orezanie.as_mut()
+                            && n > 0
+                        {
+                            match strana {
+                                Strana::Sirka => o.nastav_rozmer(Some(n), None),
+                                Strana::Vyska => o.nastav_rozmer(None, Some(n)),
+                            }
+                        }
+                        return true;
+                    }
+                    PrvokPanela::Rozmer(strana) => strana,
+                    _ => return true,
+                };
                 let Some(s) = self.aktualna() else { return true };
                 let (w, h) = (s.sirka, s.vyska);
                 // druhá strana podľa pomeru; najdlhšia strana výsledku = parameter kvalitného zmenšenia
@@ -1337,7 +1353,7 @@ impl Prehliadac {
     fn prvok_panela_aktivny(&self, p: PrvokPanela) -> bool {
         let o = self.orezanie.as_ref();
         match p {
-            PrvokPanela::Pomer(_) | PrvokPanela::OrezZrus => o.is_some(),
+            PrvokPanela::Pomer(_) | PrvokPanela::OrezZrus | PrvokPanela::RozmerVyberu(_) => o.is_some(),
             PrvokPanela::NaSirku | PrvokPanela::NaVysku => {
                 o.is_some_and(|o| !matches!(o.pomer, Pomer::Volny | Pomer::Stvorec))
             }
@@ -1686,6 +1702,11 @@ impl Prehliadac {
 
     /// Esc: zavrie nápovedu alebo prezentáciu; vráti `false`, ak nie je čo zavrieť (okno sa má zavrieť).
     pub fn esc(&mut self) -> bool {
+        // najprv písanie rozmeru (aj pri orezaní – Esc zruší len písanie)
+        if self.rozmer_vstup.take().is_some() {
+            self.zmena = true;
+            return true;
+        }
         if self.orezanie.take().is_some() {
             self.zmena = true;
             true
@@ -1695,10 +1716,6 @@ impl Prehliadac {
             true
         } else if self.kluc_vstup.is_some() {
             self.kluc_vstup = None;
-            self.zmena = true;
-            true
-        } else if self.rozmer_vstup.is_some() {
-            self.rozmer_vstup = None;
             self.zmena = true;
             true
         } else if self.katalog {
