@@ -1,0 +1,15 @@
+//! **SBR – rozšírenie pásma pre HE-AAC** (prúd D, časť D4d). AAC jadro beží na polovičnej frekvencii; SBR z jeho
+//! výstupu v doméne banky QMF vyrobí horné pásmo (kopírovanie pásiem nahor, obálka, šum, sínusovky) a syntéza QMF
+//! dá dvojnásobnú vzorkovaciu frekvenciu.
+//!
+//! **Zdroje:** súkromný výťah A (`claude/sbr-vytah.md`) z ETSI ES 201 980 V1.2.2 (DRM-SBR, kap. 5.6 a príloha I),
+//! ETSI TS 126 402 / 126 405, verejných ukážok opráv Amd 1/Cor 1 a pracovného textu MPEG (FPDAM 1); tabuľky
+//! v [`crate::tabulky::sbr`]. Čo sa v DRM a MPEG líši, je pri kóde označené **[H]**, kým to nepotvrdí text MPEG
+//! alebo FFmpeg ako rozhodca v CI.
+//!
+//! **Moduly:**
+//! - [`qmf`] – banky QMF: analýza 32 pásiem, syntéza 64 pásiem (komplexné, „HQ“).
+//! - [`frekvencie`] – frekvenčné tabuľky (`k0`, `k2`, `fMaster`, vysoké, nízke, šumové), záplaty a obmedzovač.
+
+pub mod frekvencie;
+pub mod qmf;

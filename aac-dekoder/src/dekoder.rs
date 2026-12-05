@@ -147,7 +147,9 @@ pub fn ramce_adts(d: &[u8]) -> impl Iterator<Item = Vysledok<(HlavickaAdts, &[u8
 
 /// Poradie kanálov: dekodér dáva kanály v poradí prvkov `raw_data_block` (C, L, R, Ls, Rs, LFE …), `media` chce
 /// poradie WAVE (FL FR FC LFE …). `poradie[i]` = index kanála dekodéra pre i-ty výstupný kanál. Pre 1–6 podľa
-/// tabuľky rozložení kanálov (ARIB STD-B32 časť 2); 7 (7.1) je **[H – overiť v N2203]**.
+/// tabuľky rozložení kanálov (ARIB STD-B32 časť 2); 7 (7.1, `SCE CPE CPE CPE LFE` = C; Lc/Rc; L/R; Ls/Rs; LFE)
+/// potvrdzujú ITU-T Technical Paper HSTP-MCTA (2009) §7.5.1 tab. 7-6 a ARIB STD-B32 v3.9 časť 2 §5.2.3(2), §6.2.3(1)
+/// (pomocník A H19, 5. 12.).
 pub fn poradie_kanalov(konfiguracia: u8) -> Option<&'static [usize]> {
     Some(match konfiguracia {
         1 => &[0],
@@ -160,14 +162,16 @@ pub fn poradie_kanalov(konfiguracia: u8) -> Option<&'static [usize]> {
         5 => &[1, 2, 0, 3, 4],
         // C, L, R, Ls, Rs, LFE → L, R, C, LFE, Ls, Rs
         6 => &[1, 2, 0, 5, 3, 4],
-        // C, Lc, Rc, L, R, Ls, Rs, LFE → L, R, C, LFE, Ls, Rs, Lc, Rc [H]
+        // C, Lc, Rc, L, R, Ls, Rs, LFE → L, R, C, LFE, Ls, Rs, Lc, Rc
         7 => &[3, 4, 0, 7, 5, 6, 1, 2],
         _ => return None,
     })
 }
 
 /// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno). N2203 ich nedáva („závisia od profilu“) –
-/// hodnoty z rozšíreného opisu profilu LC **\[H – overí rozhodca na tokoch s TNS\]**; najviac `num_swb`.
+/// hodnoty z rozšíreného opisu profilu LC **\[H\]**; najviac `num_swb`. Nepriamo: 48 kHz dlhé = 40 sedí so správou
+/// WG11 N2957 (najviac 672 filtrovaných koeficientov = `swb_offset[40]`); toky ISO/IEC 14496-26 s TNS 8–48 kHz
+/// prechádzajú (K = 24). Rád LC dlhé 12, najviac 3 filtre (dlhé) / 1 (krátke) – N2957 tab. 10, US 7,099,830.
 fn tns_max_pasiem(index: u8, kratke: bool) -> u16 {
     const DLHE: [u16; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
     const KRATKE: [u16; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];
