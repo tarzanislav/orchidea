@@ -459,6 +459,21 @@ def k_kanalov(nas, ref, v):
         d = [x - y for x, y in zip(nas[c][n0:n0 + v["n"]], ref[j][r0:r0 + v["n"]])]
         rms = math.sqrt(math.fsum(x * x for x in d) / len(d)) if d else math.inf
         prvy = max(range(len(d)), key=lambda i: abs(d[i])) // 1024 if d else None
+        if c == 1 and prvy is not None and len(d) > (prvy + 2) * 1024:
+            # spektrum chyby v okne 2048 okolo najväčšej odchýlky: najsilnejšie čiary (Hz) a podiel pod/nad hranicami
+            z = prvy * 1024
+            okno = [0.5 - 0.5 * math.cos(2 * math.pi * i / 2048) for i in range(2048)]
+            X = fft([complex(d[z + i] * okno[i], 0) for i in range(2048)])
+            e = [abs(X[k]) ** 2 for k in range(1024)]
+            fs_ = v.get("fs", 48000)
+            naj = sorted(range(1024), key=lambda k: -e[k])[:8]
+            spolu = sum(e) or 1
+            pasma = [(0, 1000), (1000, 3000), (3000, 6000), (6000, 10000), (10000, 16000), (16000, 24000)]
+            podiel = []
+            for a, b in pasma:
+                podiel.append(f"{a // 1000}-{b // 1000}k:{100 * sum(e[k] for k in range(1024) if a <= k * fs_ / 2048 < b) / spolu:.0f}%")
+            print(f"ch1 spektrum chyby (rámec {prvy}): čiary Hz " + " ".join(f"{k * fs_ / 2048:.0f}" for k in naj)
+                  + " | " + " ".join(podiel))
         if c in (1, 2):
             print(f"ch{c} max po rámcoch 180–196 (zarovnané): " + " ".join(
                 f"{f}:{max(map(abs, d[f * 1024:(f + 1) * 1024]), default=0) * SKALA:.2f}" for f in range(172, 194)))
@@ -954,6 +969,7 @@ def iso(adresar):
             if True:
                 prvky = " ".join(f"{k} {aac[k]}" for k in ("sce", "cpe", "lfe", "cce", "ms", "is", "tns", "pulz",
                                                           "kratke") if aac.get(k))
+                v["fs"] = fs
                 zle.append(f"K = {v['k']} ({prvky}; po kanáloch {k_kanalov(nas, vzor, v)})")
             if (ff_ok or not iso_vzor_je) and v["vzoriek_nas"] - v["vzoriek_ref"] != cakany_rozdiel:
                 zle.append(f"vzoriek {v['vzoriek_nas']} / {v['vzoriek_ref']} (FFmpeg o {cakany_rozdiel} viac)")
