@@ -284,7 +284,12 @@ impl DekoderAac {
     }
 
     /// Ako [`DekoderAac::novy`], ale SBR (HE-AAC s dvojnásobnou frekvenciou) dekóduje aj pred overením rozhodcom.
-    pub fn novy_vratane_sbr(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
+    pub fn novy_vratane_sbr(mut konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
+        // mono HE-AAC: PS sa predpokladá aj bez signalizácie (implicitné PS) – výstup sú vždy 2 kanály, bez údajov
+        // PS rovnaké (SP 8.A.1, Cor 1 8.6.5.1)
+        if konf.sbr.is_some() && konf.kanalov() == Some(1) {
+            konf.ps = true;
+        }
         if konf.typ_objektu != AOT_LC {
             return Err(Chyba::MimoRozsahu(format!(
                 "AAC: typ objektu {} zatiaľ nie (len AAC-LC)",
@@ -351,6 +356,28 @@ impl DekoderAac {
 
     pub fn konfiguracia(&self) -> &KonfiguraciaAac {
         &self.konf
+    }
+
+    /// **Implicitné SBR:** konfigurácia bez SBR s jadrom do 24 kHz (MP4/ADTS bez signalizácie HE-AAC) – skúšobne
+    /// dekóduje prvú jednotku s SBR; ak obsahuje údaje SBR, zapne SBR s dvojnásobnou frekvenciou (pri mono aj PS).
+    /// Volá sa pred prvým [`DekoderAac::dekoduj`]; vráti, či sa SBR zaplo.
+    pub fn zisti_implicitne_sbr(&mut self, prva: &[u8]) -> bool {
+        let k = &self.konf;
+        if self.sbr_fs.is_some() || k.frekvencia > 24_000 || k.typ_objektu != AOT_LC {
+            return false;
+        }
+        let mut skusobna = k.clone();
+        skusobna.sbr = Some(2 * k.frekvencia);
+        let Ok(mut d) = Self::novy_vratane_sbr(skusobna.clone()) else { return false };
+        let mut v = Vec::new();
+        if d.dekoduj(prva, &mut v).is_err() || d.pocty().sbr == 0 {
+            return false;
+        }
+        let pce = self.konf.pce.clone();
+        let Ok(novy) = Self::novy_vratane_sbr(skusobna) else { return false };
+        *self = novy;
+        self.nastav_mapu(&pce);
+        true
     }
 
     /// Rozloženie kanálov z PCE (kap. 2.2.2.1: predné, bočné, zadné, LFE).
@@ -531,7 +558,11 @@ impl DekoderAac {
             if ch + kanalov > vystup.len() || hotove[ch] {
                 continue;
             }
-            let jadra: Vec<Vec<f32>> = vystup[ch..ch + kanalov].to_vec();
+            // SBR počíta v mierke 16-bitového PCM (E_Orig = 64·2^(amp·E) je v nej, N5203 kap. 5.3.5)
+            let jadra: Vec<Vec<f32>> = vystup[ch..ch + kanalov]
+                .iter()
+                .map(|v| v.iter().map(|x| x / NA_JEDNOTKU).collect())
+                .collect();
             let vystupnych = self.sbr_prvok(ch, kanalov, fs).vystupnych_kanalov().min(vystup.len() - ch);
             for v in &mut vystup[ch..ch + vystupnych] {
                 v.clear();
@@ -541,6 +572,9 @@ impl DekoderAac {
             let mut vystupy: Vec<&mut [f32]> =
                 vystup[ch..ch + vystupnych].iter_mut().map(|v| v.as_mut_slice()).collect();
             self.sbr_prvok(ch, kanalov, fs).spracuj(&jadra_ref, &mut vystupy);
+            for v in &mut vystup[ch..ch + vystupnych] {
+                v.iter_mut().for_each(|x| *x *= NA_JEDNOTKU);
+            }
             hotove[ch..ch + vystupnych].iter_mut().for_each(|h| *h = true);
         }
         // kanály mimo rozloženia (nemali by byť): ticho s dvojnásobnou dĺžkou
@@ -912,6 +946,11 @@ mod skusky {
     /// Blok HE-AAC: SCE s tichom a výplňový prvok s SBR (hlavička + jedna obálka); s `ps` aj rozšírenie PS
     /// (IID +25 dB v 10 pásmach). Vráti blok a konfiguráciu.
     fn blok_he(ps: bool) -> (Vec<u8>, KonfiguraciaAac) {
+        blok_he_pri(ps, None)
+    }
+
+    /// Ako [`blok_he`] s inou frekvenciou jadra (index `sampling_frequency_index`).
+    fn blok_he_pri(ps: bool, index: Option<u8>) -> (Vec<u8>, KonfiguraciaAac) {
         use crate::sbr::prvok::postav_nastroje;
         use crate::sbr::syntax::HlavickaSbr;
         use crate::tabulky::ps::kniha_iid;
@@ -935,6 +974,10 @@ mod skusky {
             }
         }
         let mut k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
+        if let Some(i) = index {
+            k.index_frekvencie = i;
+            k.frekvencia = crate::konfiguracia::FREKVENCIE[usize::from(i)];
+        }
         let fs = 2 * k.frekvencia;
         k.sbr = Some(fs);
         k.ps = ps;
@@ -1077,13 +1120,35 @@ mod skusky {
         for _ in 0..3 {
             d.dekoduj(&blok, &mut v).unwrap();
         }
-        assert_eq!(v.len(), 1);
+        // mono HE-AAC → implicitné PS: 2 kanály, bez údajov PS rovnaké
+        assert_eq!(v.len(), 2);
         assert!(v[0].len() == 2048 && v[0].iter().all(|x| x.is_finite()));
+        assert_eq!(v[0], v[1]);
         assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby, d.pocty().fil), (3, 0, 3));
         // bez SBR v konfigurácii sa výplňový prvok preskočí a výstup má 1024 vzoriek
         let mut d2 = DekoderAac::novy(hlavicka_adts(&adts(100, false)).unwrap().konfiguracia).unwrap();
         d2.dekoduj(&blok, &mut v).unwrap();
         assert_eq!((v[0].len(), d2.pocty().sbr), (1024, 0));
+    }
+
+    /// Implicitné SBR: konfigurácia bez SBR (jadro do 24 kHz) a prvá jednotka s údajmi SBR → SBR sa zapne.
+    #[test]
+    fn implicitne_sbr_z_prvej_jednotky() {
+        // jadro 22,05 kHz (index 7) → SBR 44,1 kHz
+        let (blok, mut k) = blok_he_pri(false, Some(7));
+        let fs = k.sbr.take().unwrap();
+        k.ps = false;
+        let mut d = DekoderAac::novy_vratane_sbr(k.clone()).unwrap();
+        assert!(d.zisti_implicitne_sbr(&blok));
+        assert_eq!((d.konfiguracia().sbr, d.konfiguracia().ps, fs), (Some(fs), true, 44_100));
+        let mut v = Vec::new();
+        d.dekoduj(&blok, &mut v).unwrap();
+        assert_eq!((v.len(), v[0].len()), (2, 2048));
+        // jadro 44,1 kHz sa neskúša
+        let (blok44, mut k44) = blok_he(false);
+        k44.sbr = None;
+        k44.ps = false;
+        assert!(!DekoderAac::novy_vratane_sbr(k44).unwrap().zisti_implicitne_sbr(&blok44));
     }
 
     /// HE-AAC v2: mono SBR s PS → 2 kanály; IID +25 dB → ľavý kanál výrazne silnejší (šum SBR v hornom pásme).

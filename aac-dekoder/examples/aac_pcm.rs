@@ -67,7 +67,12 @@ struct Vysledky {
 
 fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) -> Vysledok<Vysledky> {
     let mut d = DekoderAac::novy_vratane_sbr(konf.clone())?;
-    let kanalov = konf.kanalov().map(usize::from).unwrap_or(0);
+    // HE-AAC bez signalizácie (implicitné SBR): rozhodne prvá jednotka
+    if let Some(prva) = jednotky.first() {
+        d.zisti_implicitne_sbr(prva);
+    }
+    let konf = d.konfiguracia().clone();
+    let kanalov = konf.kanalov().map(|k| usize::from(k) * if konf.ps { 2 } else { 1 }).unwrap_or(0);
     let vzoriek = konf.vzoriek_vystupu();
     let mut planar: Vec<Vec<f32>> = Vec::new();
     let mut r = Vysledky {

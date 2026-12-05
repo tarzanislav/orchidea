@@ -282,6 +282,10 @@ def zoznam(cesta_zoznamu):
 
     vzory = [(k, u) for k, u in al if meno(u).lower().endswith((".wav", ".pcm")) and k_toku(u)]
     vysl["vzory_ine"] = sum(1 for _, u in al if meno(u).lower().endswith((".wav", ".pcm"))) - len(vzory)
+    # vzory HE-AAC, ktoré sa k toku nepriradili (iné mená) – len mená, na doplnenie výberu
+    vybrane = {u for _, u in vzory}
+    vysl["he_vzory_ine"] = sorted(meno(u) for _, u in subory if HE_AAC.match(meno(u))
+                                  and meno(u).lower().endswith((".wav", ".pcm")) and u not in vybrane)[:40]
     for k, u in toky + vzory:
         c = bezpecna_cesta(urllib.parse.unquote(u[len(k):]))
         if c:
@@ -356,6 +360,8 @@ def suhrn_zoznamu(v):
           f"mena alebo po kanáloch {so_vzorom}; "
           f"spolu {len(vyber)} súborov, {mib(spolu)}; ďalších vzorov `al*` (iné mená, nesťahujú sa): "
           f"{v.get('vzory_ine', 0)}")
+    if v.get("he_vzory_ine"):
+        print("- vzory HE-AAC s iným menom ako tok (prvých 40): " + ", ".join(f"`{m}`" for m in v["he_vzory_ine"]))
     if v.get("rodiny"):
         print("\n<details><summary>rodiny tokov podľa začiatku mena (počet, príklady)</summary>\n\n```")
         for k, n, p in v["rodiny"]:
