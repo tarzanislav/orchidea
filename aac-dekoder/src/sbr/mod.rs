@@ -13,8 +13,11 @@
 //! - [`obalky`] – dekódovanie obálok a šumových prahov (rozdiely v čase a frekvencii) a dekvantizácia.
 //! - [`generator`] – generátor HF: predikcia 2. rádu (kovariančná metóda), chirp podľa `invf_mode`, kopírovanie
 //!   záplatami nahor.
+//! - [`uprava`] – úprava HF: mapovanie obálok, odhad súčasnej obálky, zisky, obmedzovač, zosilnenie, vyhladenie,
+//!   šum a sínusovky.
 
 pub mod frekvencie;
 pub mod generator;
 pub mod obalky;
 pub mod qmf;
+pub mod uprava;
