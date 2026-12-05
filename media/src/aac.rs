@@ -6,7 +6,7 @@
 //! (`SYNTAX_HOTOVA`), [`AacDekoder::novy`] vracia `MimoRozsahu` a prehrávanie použije vonkajší dekodér (A5).
 //! Každá iná chyba konfigurácie sa tiež hlási ako `MimoRozsahu`, aby vonkajší dekodér dostal šancu.
 
-use orchidea_aac_dekoder::dekoder::{DekoderAac, hlavicka_adts, poradie_kanalov};
+use orchidea_aac_dekoder::dekoder::{DekoderAac, SBR_OVERENE, hlavicka_adts, poradie_kanalov};
 use orchidea_aac_dekoder::konfiguracia::{AOT_LC, FREKVENCIE, KonfiguraciaAac};
 use orchidea_aac_dekoder::latm::Latm;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -20,7 +20,9 @@ use crate::zvuk::{BlokZvuku, DekoderZvuku, VzorkyZvuku, orez};
 const PREDBEH_RAMCOV: i64 = 2;
 
 /// Konfigurácia, keď ju stopa nemá (ADTS): AAC-LC s frekvenciou a kanálmi stopy – presný profil je v hlavičke
-/// každého rámca a [`AacDekoder::dekoduj`] ho overí.
+/// každého rámca a [`AacDekoder::dekoduj`] ho overí. **Implicitné SBR** (HE-AAC v ADTS nemá signalizáciu): pri
+/// frekvencii jadra do 24 kHz sa predpokladá SBR a výstup má dvojnásobnú frekvenciu aj bez údajov SBR
+/// (prevzorkovanie QMF) [H] – len keď je SBR overené (`SBR_OVERENE`). Implicitné PS ostáva mono.
 fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
     let konfiguracia_kanalov = match p.kanalov {
         1..=6 => p.kanalov,
@@ -33,7 +35,7 @@ fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
         frekvencia: p.frekvencia,
         konfiguracia_kanalov,
         ramec_960: false,
-        sbr: None,
+        sbr: (SBR_OVERENE && p.frekvencia <= 24_000).then_some(2 * p.frekvencia),
         ps: false,
         pce: Vec::new(),
     })
