@@ -88,10 +88,27 @@ fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) ->
         hlavicky: Vec::new(),
     };
     let mut bajty = Vec::new();
+    // rozbor po rámcoch (rozhodca): AAC_SBR_RAMCE=1 → riadok SBR_RAMEC za každý prvok SBR
+    let ramce = std::env::var("AAC_SBR_RAMCE").is_ok_and(|v| v == "1");
     for au in jednotky {
         r.ramcov += 1;
         bajty.clear();
-        match d.dekoduj(au, &mut planar) {
+        let vysledok = d.dekoduj(au, &mut planar);
+        if ramce {
+            for v in d.sbr_ramce() {
+                println!(
+                    "SBR_RAMEC n={} reset={} xover={} kx={} trieda={} obalok={} la={}",
+                    r.ramcov - 1,
+                    u8::from(v.reset),
+                    v.xover,
+                    v.kx,
+                    v.trieda,
+                    v.obalok,
+                    v.l_a
+                );
+            }
+        }
+        match vysledok {
             Ok(()) => {
                 r.kanalov = planar.len();
                 let n = planar.first().map_or(0, Vec::len);

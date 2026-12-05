@@ -834,6 +834,59 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
+# rozbor po rámcoch (chyba proti vzoru + vlastnosti rámca SBR) pri tokoch s nevysvetlenou odchýlkou
+ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
+
+
+def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048):
+    """Riadky rozboru: pre najhorší kanál chyba každého rámca v dB voči energii vzoru a vlastnosti rámcov SBR
+    (`aac_pcm` s AAC_SBR_RAMCE=1); súhrn chyby podľa resetu, xover a triedy mriežky."""
+    volby = {"adts": [], "loas": ["--loas"], "aul": ["--asc", forma[2] or "", "--aul"]}[forma[0]]
+    os.environ["AAC_SBR_RAMCE"] = "1"
+    try:
+        rc, out, _ = spusti([PROGRAM, *volby, forma[1], z + ".rozbor.f32"])
+    finally:
+        os.environ.pop("AAC_SBR_RAMCE", None)
+    if rc != 0:
+        return [f"rozbor: kód {rc}"]
+    ramce = {}
+    for r in out.splitlines():
+        if r.startswith("SBR_RAMEC "):
+            d = {k: int(x) for k, x in re.findall(r"(\w+)=(-?\d+)", r)}
+            ramce.setdefault(d["n"], []).append(d)
+    n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+    chyby = []
+    for c, j in enumerate(v["poradie"]):
+        a, b = nas[c][n0:n0 + v["n"]], vzor[j][r0:r0 + v["n"]]
+        po = []
+        for f in range(len(a) // ramec):
+            d = math.fsum((x - y) ** 2 for x, y in zip(a[f * ramec:(f + 1) * ramec], b[f * ramec:(f + 1) * ramec]))
+            e = math.fsum(y * y for y in b[f * ramec:(f + 1) * ramec]) or 1e-30
+            po.append(10 * math.log10(max(d, 1e-30) / e))
+        chyby.append(po)
+    c = max(range(len(chyby)), key=lambda i: sum(x > -60 for x in chyby[i]))
+    zle = [f for f, x in enumerate(chyby[c]) if x > -60]
+    if not zle:
+        return [f"kanál {c}: žiadny rámec nad −60 dB"]
+    von = [f"kanál {c} (najviac rámcov nad −60 dB: {len(zle)}); rámec: chyba dB | prvky: reset x/kx trieda LE lA"]
+    od = max(0, zle[0] - 3)
+    for f in range(od, min(len(chyby[c]), zle[0] + 30)):
+        prvky = "; ".join(f"{d['reset']} {d['xover']}/{d['kx']} {d['trieda']} {d['obalok']} {d['la']}"
+                          for d in ramce.get(f, []))
+        von.append(f"{f:5d}: {chyby[c][f]:7.1f} | {prvky}")
+    # súhrn: podiel zlých rámcov podľa vlastnosti prvého prvku SBR
+    for kluc in ("reset", "xover", "trieda", "la"):
+        skup = {}
+        for f, x in enumerate(chyby[c]):
+            d = ramce.get(f)
+            if d:
+                s = skup.setdefault(d[0][kluc], [0, 0])
+                s[0] += x > -60
+                s[1] += 1
+        von.append(f"podľa {kluc}: " + ", ".join(f"{k}: {z}/{n}" for k, (z, n) in sorted(skup.items())))
+    return von
+
+
 VARIANTY_HE = (0, 8192)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
@@ -884,6 +937,7 @@ def iso_he(adresar):
           "| v0 proti FFmpeg: K (posun) | energia pásiem v0 [dB] | rámce SBR | hlavičky | výsledok v0 |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     limit = time.monotonic() + 900
+    rozbory = []
     for t in toky:
         meno = os.path.basename(t)
         if time.monotonic() > limit:
@@ -977,6 +1031,16 @@ def iso_he(adresar):
         print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas}, {v['vzoriek_nas']} / {v['vzoriek_ref']}, "
               f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {po_kanaloch} | "
               f"{proti_ff} | {pasma} | {ramce} | {aac.get('hlavicky', '–')} | {vysledok} |")
+        if os.path.splitext(meno)[0].lower() in ROZBOR_HE and vzor is not ff:
+            try:
+                rozbory.append((meno, rozbor_ramcov(forma, z, nas, vzor, v)))
+            except (OSError, ValueError, KeyError, IndexError) as e:
+                rozbory.append((meno, [f"rozbor zlyhal: {str(e)[:80]}"]))
+    for meno, riadky in rozbory:
+        print(f"\n<details><summary>rozbor po rámcoch: {meno}</summary>\n\n```")
+        print("\n".join(riadky))
+        print("```\n</details>")
+
 
 def iso(adresar):
     """Toky AAC-LC z ISO/IEC 14496-26 proti ich vzorom PCM (rozhoduje vzor ISO); FFmpeg proti vzoru informatívne."""

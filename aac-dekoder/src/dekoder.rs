@@ -289,6 +289,8 @@ pub struct DekoderAac {
     sbr: Vec<Option<PrvokSbr>>,
     /// rôzne hlavičky SBR v toku (najviac 8; štatistika pre rozhodcu)
     sbr_hlavicky: Vec<crate::sbr::syntax::HlavickaSbr>,
+    /// vlastnosti rámcov SBR posledného bloku (rozbor po rámcoch v rozhodcovi)
+    sbr_ramce: Vec<crate::sbr::prvok::VlastnostiRamca>,
     /// háčik merania (H22): `TNS_MAX_BANDS` (dlhé, krátke okno) namiesto [`tns_max_pasiem`]
     tns_max: Option<[u16; 2]>,
 }
@@ -315,6 +317,11 @@ impl DekoderAac {
             return Err(Chyba::MimoRozsahu("AAC: SBR (HE-AAC) ešte nie je overené rozhodcom".into()));
         }
         Self::novy_vratane_sbr(konf)
+    }
+
+    /// Vlastnosti rámcov SBR naposledy dekódovaného bloku (po prvkoch) – rozbor po rámcoch v rozhodcovi.
+    pub fn sbr_ramce(&self) -> &[crate::sbr::prvok::VlastnostiRamca] {
+        &self.sbr_ramce
     }
 
     /// Rôzne hlavičky SBR videné v toku, stručne (štatistika pre rozhodcu): `a` amp_res, `s`/`e` štart/koniec,
@@ -405,6 +412,7 @@ impl DekoderAac {
             sbr_fs: konf_sbr,
             sbr: Vec::new(),
             sbr_hlavicky: Vec::new(),
+            sbr_ramce: Vec::new(),
             tns_max: None,
         };
         let pce = d.konf.pce.clone();
@@ -464,6 +472,7 @@ impl DekoderAac {
     /// stereu) → väzby CCE pred TNS → TNS → väzby po TNS → banka filtrov → nezávislé väzby v časovej oblasti. Pri
     /// chybe v bloku sa banky filtrov nezmenia (ďalší rámec pokračuje).
     pub fn dekoduj(&mut self, blok: &[u8], vystup: &mut Vec<Vec<f32>>) -> Vysledok<()> {
+        self.sbr_ramce.clear();
         let idx = self.konf.index_frekvencie;
         let mut b = Bity::nove(blok);
         let mut p = Pocty::default();
@@ -600,7 +609,11 @@ impl DekoderAac {
                         self.sbr_hlavicky.push(h);
                     }
                     let prvok_sbr = self.sbr_prvok(ch, kanalov, fs);
-                    if let Some(v) = prvok_sbr.vlastnosti() {
+                    let ps_teraz = prvok_sbr.ramcov_s_ps;
+                    let vlastnosti = prvok_sbr.vlastnosti();
+                    p.ps += (ps_teraz - ps_pred) as u32;
+                    if let Some(v) = vlastnosti {
+                        self.sbr_ramce.push(v);
                         p.sbr_var += u32::from(v.premenna_mriezka);
                         p.sbr_sin += u32::from(v.sinusovky);
                         p.sbr_vaz += u32::from(v.vazba);
@@ -611,7 +624,6 @@ impl DekoderAac {
                         p.ps_jem += u32::from(v.ps_jemna);
                         p.ps_rb += u32::from(v.ps_rb);
                     }
-                    p.ps += (prvok_sbr.ramcov_s_ps - ps_pred) as u32;
                 }
                 Err(_) => p.sbr_chyby += 1,
             }

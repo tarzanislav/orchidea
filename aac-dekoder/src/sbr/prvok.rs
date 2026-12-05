@@ -75,6 +75,12 @@ pub struct VlastnostiRamca {
     pub ps_ipd_opd: bool,
     pub ps_jemna: bool,
     pub ps_rb: bool,
+    /// rozbor po rámcoch: `bs_xover_band`, `kx`, trieda mriežky, počet obálok a `lA` prvého kanála (−1 = nie je)
+    pub xover: u8,
+    pub kx: u8,
+    pub trieda: u8,
+    pub obalok: u8,
+    pub l_a: i8,
 }
 
 /// Posledné platné údaje pre zakrytie: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`).
@@ -167,6 +173,11 @@ impl PrvokSbr {
             ps_ipd_opd: self.posledne_ps.is_some_and(|p| p[1]),
             ps_jemna: self.posledne_ps.is_some_and(|p| p[2]),
             ps_rb: self.posledne_ps.is_some_and(|p| p[3]),
+            xover: self.hlavicka.map_or(0, |h| h.xover_band),
+            kx: self.nastroje.as_ref().map_or(0, |n| n.tabulky.kx as u8),
+            trieda: u.kanaly.first().map_or(0, |k| k.mriezka.trieda),
+            obalok: u.kanaly.first().map_or(0, |k| k.mriezka.vysoke.len() as u8),
+            l_a: u.kanaly.first().and_then(|k| k.mriezka.l_a).map_or(-1, |l| l as i8),
         })
     }
 
