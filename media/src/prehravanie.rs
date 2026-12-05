@@ -88,6 +88,26 @@ fn dekoder_stopy(
     }
 }
 
+/// Prevodník HDMI a dekodér pre stopu zvuku: priechod (AC-3, E-AC-3) podľa kontajnera, inak najprv dekodér
+/// a výstup HDMI podľa **jeho** parametrov – HE-AAC má inú frekvenciu (SBR) a pri PS iné kanály ako kontajner
+/// (ADTS a MPEG-TS hlásia jadro, napr. 24 kHz mono). LÝRA podľa toho otvára zariadenie pred jadrom prehrávania.
+pub fn vystup_zvuku(
+    s: &Stopa,
+    schopnosti: &SchopnostiHdmi,
+    volby: VolbyZvuku,
+    vonkajsi: Option<&VonkajsiDekoderZvuku>,
+) -> Vysledok<(PrevodnikZvuku, Option<Box<dyn DekoderZvuku>>)> {
+    let priechod = PrevodnikZvuku::novy(s, schopnosti, volby)
+        .ok()
+        .filter(|p| matches!(p.cesta(), CestaZvuku::Priechod(_)));
+    if let Some(p) = priechod {
+        return Ok((p, None));
+    }
+    let d = dekoder_stopy(s, vonkajsi)?;
+    let vystup = Stopa { zvuk: Some(*d.parametre()), ..s.clone() };
+    Ok((PrevodnikZvuku::novy(&vystup, schopnosti, volby)?, Some(d)))
+}
+
 impl Default for VolbyPrehravania {
     fn default() -> Self {
         VolbyPrehravania {
@@ -363,13 +383,7 @@ impl Prehravanie {
         let mut zvuk = None;
         for i in index_stopy(&stopy, DruhStopy::Zvuk, volby.stopa_zvuku, volby.jazyk_zvuku.as_deref()) {
             let s = &stopy[i];
-            let pokus = PrevodnikZvuku::novy(s, schopnosti, volby.zvuk).and_then(|prevodnik| {
-                let dekoder = match prevodnik.cesta() {
-                    CestaZvuku::Priechod(_) => None,
-                    _ => Some(dekoder_stopy(s, volby.vonkajsi_dekoder_zvuku.as_ref())?),
-                };
-                Ok((prevodnik, dekoder))
-            });
+            let pokus = vystup_zvuku(s, schopnosti, volby.zvuk, volby.vonkajsi_dekoder_zvuku.as_ref());
             match pokus {
                 Ok((prevodnik, dekoder)) => {
                     let p = dekoder.as_ref().map(|d| *d.parametre()).or(s.zvuk);
@@ -1251,6 +1265,23 @@ mod skusky {
         u.stopy[0].kodek = Kodek::Dts;
         let p = Prehravanie::otvor(Box::new(u), &hdmi(), &volby).unwrap();
         assert_eq!(p.info().zvuk.as_ref().map(|z| z.stopa), Some(0));
+        let mut s = Simulacia::nova(p);
+        s.bez(1.0, None);
+        assert!(s.p.stav(s.t).cas_ns.unwrap() > 700_000_000);
+    }
+
+    /// HE-AAC v ADTS (jadro 24 kHz, SBR 48 kHz, mono s PS → stereo): výstup HDMI podľa dekodéra, nie podľa
+    /// kontajnera – televízor 24 kHz neprijme, 48 kHz áno; zvuk beží.
+    #[test]
+    fn he_aac_vystup_podla_dekodera() {
+        let (tok, _) = orchidea_aac_dekoder::skusobne::adts_he(true, 6, 64);
+        let k =
+            crate::kontajner::otvor(crate::zdroj::PametovyZdroj::novy(tok), crate::limity::Limity::default())
+                .unwrap();
+        assert_eq!(k.stopy()[0].zvuk.map(|z| (z.frekvencia, z.kanalov)), Some((24_000, 1)));
+        let p = Prehravanie::otvor(k, &hdmi(), &VolbyPrehravania::default()).unwrap();
+        let z = p.info().zvuk.as_ref().unwrap_or_else(|| panic!("{:?}", p.info().chyba_zvuku));
+        assert_eq!((z.nastavenie.frekvencia, z.nastavenie.kanalov), (48_000, 2));
         let mut s = Simulacia::nova(p);
         s.bez(1.0, None);
         assert!(s.p.stav(s.t).cas_ns.unwrap() > 700_000_000);

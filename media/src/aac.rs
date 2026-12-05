@@ -42,6 +42,17 @@ fn konfiguracia_adts(p: &ParametreZvuku) -> Vysledok<KonfiguraciaAac> {
     })
 }
 
+/// **Implicitné SBR v MP4 a Matroske:** `AudioSpecificConfig` len s jadrom AAC-LC do 24 kHz (2 bajty – bez
+/// rozšírenia, bez PCE, frekvencia z tabuľky) HE-AAC nevylučuje (ISO/IEC 14496-3 pripúšťa implicitnú signalizáciu) –
+/// predpokladá sa SBR ako pri ADTS ([`konfiguracia_adts`]); výstupné parametre treba poznať pri otvorení stopy,
+/// pred prvým paketom. Výslovné „bez SBR“ (rozšírenie 0x2B7 s `sbrPresentFlag` 0) má konfiguráciu dlhšiu.
+fn implicitne_sbr(mut k: KonfiguraciaAac, asc: &[u8]) -> KonfiguraciaAac {
+    if SBR_OVERENE && asc.len() <= 2 && k.sbr.is_none() && k.typ_objektu == AOT_LC && k.frekvencia <= 24_000 {
+        k.sbr = Some(2 * k.frekvencia);
+    }
+    k
+}
+
 /// Ako prichádzajú pakety.
 #[derive(Debug)]
 enum Rezim {
@@ -82,7 +93,11 @@ impl AacDekoder {
         if konfiguracia.is_empty() {
             AacDekoder::s_konfiguraciou(konfiguracia_adts(&parametre)?, parametre, Rezim::Adts)
         } else {
-            AacDekoder::s_konfiguraciou(z_asc(konfiguracia)?, parametre, Rezim::Surovy)
+            AacDekoder::s_konfiguraciou(
+                implicitne_sbr(z_asc(konfiguracia)?, konfiguracia),
+                parametre,
+                Rezim::Surovy,
+            )
         }
     }
 
@@ -287,6 +302,26 @@ mod skusky {
         assert_eq!(v.rozlozenie, RozlozenieKanalov::predvolene(2).unwrap());
         // predbeh podľa jadra: 2 rámce po 1024 vzoriek pri 24 kHz
         assert_eq!(d.predbeh_ns(), 2 * 1024 * 1_000_000_000 / 24_000);
+    }
+
+    /// Implicitné SBR: dvojbajtové ASC s jadrom do 24 kHz → HE-AAC (mono s PS → stereo); 44,1 kHz, dlhšie ASC
+    /// (výslovná signalizácia) alebo iný profil nie.
+    #[test]
+    fn implicitne_sbr_v_asc() {
+        // AAC-LC (2), index 6 (24 kHz), 1 kanál: 00010 0110 0001 000
+        let asc = [0x13, 0x08];
+        let k = implicitne_sbr(z_asc(&asc).unwrap(), &asc);
+        assert_eq!((k.frekvencia, k.sbr), (24_000, Some(48_000)));
+        let d = AacDekoder::novy(&asc, ParametreZvuku { frekvencia: 24_000, ..parametre(1) }).unwrap();
+        assert_eq!((d.parametre().frekvencia, d.parametre().kanalov), (48_000, 2));
+        // 44,1 kHz (index 4): 00010 0100 0010 000
+        let asc44 = [0x12, 0x10];
+        assert_eq!(implicitne_sbr(z_asc(&asc44).unwrap(), &asc44).sbr, None);
+        // výslovne bez SBR: rovnaké jadro + 0x2B7, typ 5, sbrPresentFlag 0
+        let mut dlhe = asc.to_vec();
+        dlhe.extend_from_slice(&[0x56, 0xE5, 0x00]);
+        let kd = z_asc(&dlhe).unwrap();
+        assert_eq!(implicitne_sbr(kd, &dlhe).sbr, None);
     }
 
     #[test]

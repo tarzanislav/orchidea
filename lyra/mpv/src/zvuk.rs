@@ -18,7 +18,7 @@
 //! samotnom zvuku 50 ms), zápis je neblokujúci, buffer a periódu volí `lyra-zvuk` (0,4–1 s, 20–250 ms).
 
 use orchidea_jadro::Vysledok;
-use orchidea_media::hdmi::{CestaZvuku, PrevodnikZvuku, VolbyZvuku};
+use orchidea_media::hdmi::VolbyZvuku;
 use orchidea_media::prehravanie::Prehravanie;
 use orchidea_media::r5::{FormatVzoriekHdmi, MeranieZvuku, NastavenieHdmi, SchopnostiHdmi, ZvukHdmi};
 use orchidea_media::stopa::{DruhStopy, Stopa};
@@ -89,12 +89,9 @@ pub(crate) fn nastavenie_pre_vystup(stopy: &[Stopa], sch: &SchopnostiHdmi) -> Re
     let mut chyba = None;
     for i in kandidati {
         let s = &stopy[i];
-        let pokus = PrevodnikZvuku::novy(s, sch, VolbyZvuku::default()).and_then(|p| {
-            if !matches!(p.cesta(), CestaZvuku::Priechod(_)) {
-                orchidea_media::zvuk::dekoder_zvuku(s)?;
-            }
-            Ok(p.nastavenie().clone())
-        });
+        // ako jadro: výstup podľa dekodéra (HE-AAC – frekvencia SBR, PS stereo), nie podľa kontajnera
+        let pokus = orchidea_media::prehravanie::vystup_zvuku(s, sch, VolbyZvuku::default(), None)
+            .map(|(p, _)| p.nastavenie().clone());
         match pokus {
             Ok(n) => return Ok(n),
             Err(e) => {

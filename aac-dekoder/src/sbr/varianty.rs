@@ -118,7 +118,9 @@ pub fn ps_34_nadol() -> bool {
     variant() & 8192 != 0
 }
 
-/// Zvyšok `Y` predošlého rámca v syntéze od `max(kx′, kx)` – len variant.
+/// Zvyšok `Y` predošlého rámca v syntéze od `max(kx′, kx)` – len variant. Zmerané (beh AAC na 87cafa7): `gh_*`
+/// horšie (K 6 → 5, 7 → 5), zlé rámce rovnaké – zlyhávajú rámce, kde `kx` stúpne, aj bez prekrytia (`lTemp` = 0,
+/// napr. gh_32_2 rámec 510: kx 11 → 12 po VARFIX); platí teda N5203 (prekrytie od `kx′`).
 pub fn prekrytie_od_vacsieho_kx() -> bool {
     variant() & 16384 != 0
 }
