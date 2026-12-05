@@ -1,0 +1,482 @@
+//! Detail filmu alebo seriálu IPTV (VOD, I3): vľavo názov, údaje (rok · dĺžka · žáner · hodnotenie), popis, réžia
+//! a herci, vpravo plagát. Film má tlačidlo **Prehrať**; seriál má **sezóny ako záložky** a **zoznam dielov**
+//! (OK na diele = prehrať). Pri veľkom písme bez plagátu (text má celú šírku).
+//!
+//! Údaje pripraví hostiteľ z `lyra_iptv::xtream::{DetailFilmu, DetailSerialu}` (F); adresy obrazovka nedostane –
+//! diel je len jeho id. Plagát si obrazovka vypýta raz (`potrebny_plagat`).
+
+use crate::domov::MIERKA_RIADKOV;
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::Plagat;
+use crate::s3::detail::skrat;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::Kluc;
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+
+/// Diel seriálu.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DielVod {
+    /// id dielu u zdroja (adresu zostaví hostiteľ)
+    pub id: String,
+    pub sezona: u32,
+    pub cislo: Option<u32>,
+    pub meno: String,
+    pub trvanie_min: Option<u32>,
+}
+
+/// Údaje detailu od hostiteľa.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UdajeDetailuVod {
+    pub nazov: String,
+    pub rok: Option<u32>,
+    pub trvanie_min: Option<u32>,
+    pub zaner: Option<String>,
+    /// hodnotenie 0–10
+    pub hodnotenie: Option<f32>,
+    pub popis: Option<String>,
+    pub reziser: Option<String>,
+    pub herci: Option<String>,
+    /// zdroj má plagát
+    pub plagat: bool,
+    /// seriál: čísla sezón v poradí (prázdne = film); diely všetkých sezón
+    pub sezony: Vec<u32>,
+    pub diely: Vec<DielVod>,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostDetailuVod {
+    Kluc(Kluc),
+    Plagat(Plagat),
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrikazDetailuVod {
+    /// prehrať film
+    Prehraj,
+    /// prehrať diel seriálu (id)
+    PrehrajDiel(String),
+    Zavriet,
+}
+
+/// Odozva obrazovky.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaDetailuVod {
+    pub prikaz: Option<PrikazDetailuVod>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Časť so zameraním.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZonaDetailuVod {
+    /// film: tlačidlo Prehrať
+    Prehrat,
+    Sezony,
+    Diely,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rozlozenie {
+    /// plagát vpravo (pri veľkom písme žiadny)
+    plagat: Option<Obdlznik>,
+    /// šírka textov vľavo
+    sirka: f32,
+    /// riadkov popisu
+    popis: usize,
+    /// horný okraj sezón (seriál) alebo tlačidla (film)
+    dole_y: f32,
+    riadok_dielu: f32,
+}
+
+fn rozloz(st: &StupnicaTv, serial: bool) -> Rozlozenie {
+    let r = |b: f32| st.rozmer(b);
+    let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+    let plagat = (st.mierka <= MIERKA_RIADKOV).then(|| {
+        let w = r(340.0);
+        Obdlznik::novy(x1 - w, TV_OKRAJ_Y, w, w * 1.5)
+    });
+    let sirka = plagat.map_or(x1 - x0, |p| p.x - r(48.0) - x0);
+    let riadok_dielu = st.text.velkost * (HORE - DOLE) + r(24.0);
+    // seriál: dole sezóny a aspoň tri diely; film: tlačidlo
+    let dole_h = if serial {
+        let sezony = st.text.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
+        sezony + r(20.0) + 3.0 * riadok_dielu
+    } else {
+        st.text.velkost + r(40.0)
+    };
+    let dole_y = H - TV_OKRAJ_Y - dole_h;
+    let popis = if serial { 2 } else { 4 };
+    Rozlozenie { plagat, sirka, popis, dole_y, riadok_dielu }
+}
+
+/// Detail filmu alebo seriálu IPTV.
+#[derive(Debug, Clone)]
+pub struct DetailVod {
+    stupnica: StupnicaTv,
+    roz: Rozlozenie,
+    u: UdajeDetailuVod,
+    plagat: Option<Plagat>,
+    plagat_ziadany: bool,
+    zona: ZonaDetailuVod,
+    sezona_i: usize,
+    diel_i: usize,
+    prvy_diel: usize,
+}
+
+impl DetailVod {
+    /// Nový detail; seriál je zameraný na prvom diele prvej sezóny, film na tlačidle Prehrať.
+    pub fn novy(st: StupnicaTv, u: UdajeDetailuVod) -> DetailVod {
+        let serial = !u.sezony.is_empty();
+        DetailVod {
+            stupnica: st,
+            roz: rozloz(&st, serial),
+            u,
+            plagat: None,
+            plagat_ziadany: false,
+            zona: if serial { ZonaDetailuVod::Diely } else { ZonaDetailuVod::Prehrat },
+            sezona_i: 0,
+            diel_i: 0,
+            prvy_diel: 0,
+        }
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    pub fn je_serial(&self) -> bool {
+        !self.u.sezony.is_empty()
+    }
+
+    /// Zameraná časť, sezóna a diel (id).
+    pub fn zameranie(&self) -> (ZonaDetailuVod, Option<u32>, Option<&str>) {
+        let sezona = self.u.sezony.get(self.sezona_i).copied();
+        let diel = self.diely().get(self.diel_i).map(|d| d.id.as_str());
+        (self.zona, sezona, diel)
+    }
+
+    /// Diely vybranej sezóny.
+    pub fn diely(&self) -> Vec<&DielVod> {
+        let Some(&s) = self.u.sezony.get(self.sezona_i) else { return Vec::new() };
+        self.u.diely.iter().filter(|d| d.sezona == s).collect()
+    }
+
+    /// Plagát treba (raz).
+    pub fn potrebny_plagat(&mut self) -> bool {
+        if !self.u.plagat || self.plagat.is_some() || self.plagat_ziadany || self.roz.plagat.is_none() {
+            return false;
+        }
+        self.plagat_ziadany = true;
+        true
+    }
+
+    fn dielov_na_obrazovke(&self) -> usize {
+        let y = self.diely_y();
+        (((H - TV_OKRAJ_Y - y) / self.roz.riadok_dielu).floor() as usize).max(1)
+    }
+
+    fn sezony_obdlznik(&self) -> Obdlznik {
+        let st = &self.stupnica;
+        let h = st.text.velkost * (1.0 - 2.0 * DOLE) + st.rozmer(20.0);
+        Obdlznik::novy(TV_OKRAJ_X, self.roz.dole_y, W - 2.0 * TV_OKRAJ_X, h)
+    }
+
+    fn diely_y(&self) -> f32 {
+        let s = self.sezony_obdlznik();
+        s.y + s.h + self.stupnica.rozmer(20.0)
+    }
+
+    fn oblast_dole(&self) -> Option<Obdlznik> {
+        let y = self.roz.dole_y - 24.0;
+        Some(Obdlznik::novy(0.0, y, W, H - y))
+    }
+
+    fn posun(&mut self) {
+        let n = self.dielov_na_obrazovke();
+        if self.diel_i < self.prvy_diel {
+            self.prvy_diel = self.diel_i;
+        } else if self.diel_i >= self.prvy_diel + n {
+            self.prvy_diel = self.diel_i + 1 - n;
+        }
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostDetailuVod) -> OdozvaDetailuVod {
+        let nic = OdozvaDetailuVod::default();
+        match u {
+            UdalostDetailuVod::Plagat(p) => {
+                self.plagat = Some(p);
+                OdozvaDetailuVod {
+                    prikaz: None,
+                    prekresli: self
+                        .roz
+                        .plagat
+                        .map(|o| Obdlznik::novy(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0)),
+                }
+            }
+            UdalostDetailuVod::Kluc(k) => match (self.zona, k) {
+                (_, Kluc::Spat) => {
+                    OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Zavriet), prekresli: None }
+                }
+                (ZonaDetailuVod::Prehrat, Kluc::Ok) => {
+                    OdozvaDetailuVod { prikaz: Some(PrikazDetailuVod::Prehraj), prekresli: None }
+                }
+                (ZonaDetailuVod::Sezony, Kluc::Vlavo) if self.sezona_i > 0 => {
+                    self.vyber_sezonu(self.sezona_i - 1)
+                }
+                (ZonaDetailuVod::Sezony, Kluc::Vpravo) if self.sezona_i + 1 < self.u.sezony.len() => {
+                    self.vyber_sezonu(self.sezona_i + 1)
+                }
+                (ZonaDetailuVod::Sezony, Kluc::Dole | Kluc::Ok) if !self.diely().is_empty() => {
+                    self.zona = ZonaDetailuVod::Diely;
+                    OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                }
+                (ZonaDetailuVod::Diely, Kluc::Hore) if self.diel_i == 0 => {
+                    self.zona = ZonaDetailuVod::Sezony;
+                    OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                }
+                (ZonaDetailuVod::Diely, Kluc::Hore) => {
+                    self.diel_i -= 1;
+                    self.posun();
+                    OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                }
+                (ZonaDetailuVod::Diely, Kluc::Dole) if self.diel_i + 1 < self.diely().len() => {
+                    self.diel_i += 1;
+                    self.posun();
+                    OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                }
+                (ZonaDetailuVod::Diely, Kluc::Ok) => match self.diely().get(self.diel_i) {
+                    Some(d) => OdozvaDetailuVod {
+                        prikaz: Some(PrikazDetailuVod::PrehrajDiel(d.id.clone())),
+                        prekresli: None,
+                    },
+                    None => nic,
+                },
+                _ => nic,
+            },
+        }
+    }
+
+    /// Výber sezóny (zameranie ostane na sezónach, diely od prvého).
+    fn vyber_sezonu(&mut self, i: usize) -> OdozvaDetailuVod {
+        self.sezona_i = i;
+        self.diel_i = 0;
+        self.prvy_diel = 0;
+        OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+    }
+
+    fn text_sezony(j: Jazyk, s: u32) -> String {
+        if s == 0 {
+            texty::text(j, "s3.detail.specialy").to_string()
+        } else {
+            texty::text_s(j, "s3.detail.sezona", &[("n", &s.to_string())])
+        }
+    }
+
+    fn dlzka(j: Jazyk, m: u32) -> String {
+        if m >= 60 {
+            texty::text_s(
+                j,
+                "s3.detail.dlzka_h",
+                &[("h", &(m / 60).to_string()), ("m", &(m % 60).to_string())],
+            )
+        } else {
+            texty::text_s(j, "s3.detail.dlzka_m", &[("m", &m.to_string())])
+        }
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        let x = TV_OKRAJ_X;
+        // plagát vpravo
+        if let Some(o) = ro.plagat {
+            match &self.plagat {
+                Some(p) => {
+                    let ob = p.obrazok();
+                    k.obraz(ob.body, ob.w, ob.h, o.x, o.y, o.w, o.h, r(16.0));
+                }
+                None => k.obdlznik_s_prechodom(
+                    o.x,
+                    o.y,
+                    o.w,
+                    o.h,
+                    r(16.0),
+                    zmiesaj(t.plocha_vyssia, t.akcent, 30),
+                    t.plocha,
+                ),
+            }
+        }
+        // texty vľavo zhora: názov (najviac dva riadky nadpisu), údaje, popis, réžia, herci
+        let mut y = TV_OKRAJ_Y + HORE * st.nadpis.velkost;
+        let mut riadky_nazvu = prvky_tv::zalom(&k, &self.u.nazov, ro.sirka, st.nadpis);
+        if riadky_nazvu.len() > 2 {
+            riadky_nazvu.truncate(2);
+            riadky_nazvu[1] = skrat(&k, &format!("{}…", riadky_nazvu[1]), ro.sirka, st.nadpis);
+        }
+        for riadok in &riadky_nazvu {
+            k.text(riadok, x, y, st.nadpis, t.text);
+            y += rozstup_riadkov(st.nadpis);
+        }
+        y += r(4.0) - rozstup_riadkov(st.nadpis)
+            + (-DOLE * st.nadpis.velkost)
+            + HORE * st.text.velkost
+            + r(12.0);
+        let mut udaje: Vec<String> = Vec::new();
+        if let Some(rok) = self.u.rok {
+            udaje.push(rok.to_string());
+        }
+        if let Some(m) = self.u.trvanie_min.filter(|&m| m > 0) {
+            udaje.push(Self::dlzka(j, m));
+        }
+        if let Some(z) = self.u.zaner.as_deref().filter(|z| !z.trim().is_empty()) {
+            udaje.push(z.trim().to_string());
+        }
+        if let Some(h) = self.u.hodnotenie.filter(|h| *h > 0.0) {
+            udaje.push(format!("{}/10", orchidea_lokalizacia::cislo(f64::from(h), 1, j)));
+        }
+        let dolny = ro.dole_y - r(24.0);
+        let pis = |k: &mut Kreslic, y: &mut f32, text: &str, rez: Rez, farba: u32, najviac: usize| {
+            let mut riadky = prvky_tv::zalom(k, text, ro.sirka, rez);
+            // len riadky, ktoré sa zmestia nad dolnú časť
+            let miesto =
+                (((dolny - (*y - HORE * rez.velkost)) / rozstup_riadkov(rez)).floor().max(0.0)) as usize;
+            let n = najviac.min(miesto);
+            if n == 0 {
+                return;
+            }
+            if riadky.len() > n {
+                riadky.truncate(n);
+                riadky[n - 1] = skrat(k, &format!("{}…", riadky[n - 1]), ro.sirka, rez);
+            }
+            for riadok in riadky {
+                k.text(&riadok, x, *y, rez, farba);
+                *y += rozstup_riadkov(rez);
+            }
+            *y += r(8.0);
+        };
+        if !udaje.is_empty() {
+            pis(&mut k, &mut y, &udaje.join(" · "), st.text, t.text_druhy, 1);
+        }
+        if let Some(p) = self.u.popis.as_deref().filter(|p| !p.trim().is_empty()) {
+            pis(&mut k, &mut y, p.trim(), st.text, t.text, ro.popis);
+        }
+        if let Some(rz) = self.u.reziser.as_deref().filter(|r| !r.trim().is_empty()) {
+            let txt = texty::text_s(j, "iptv.detail.rezia", &[("meno", rz.trim())]);
+            pis(&mut k, &mut y, &txt, st.popis, t.text_druhy, 1);
+        }
+        if let Some(h) = self.u.herci.as_deref().filter(|h| !h.trim().is_empty()) {
+            let txt = texty::text_s(j, "iptv.detail.herci", &[("mena", h.trim())]);
+            pis(&mut k, &mut y, &txt, st.popis, t.text_druhy, 1);
+        }
+        if self.je_serial() {
+            self.kresli_serial(&mut k, v);
+        } else {
+            // tlačidlo Prehrať
+            let popis = texty::text(j, "s3.detail.prehrat");
+            let w = k.sirka(popis, st.text) + 2.0 * r(40.0);
+            let (by, bh) = (ro.dole_y, st.text.velkost + r(40.0));
+            k.obdlznik(x, by, w, bh, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            k.text_v_strede(popis, x, w, zakladna_v_strede(by, bh, st.text), st.text, t.text);
+            prvky_tv::zameranie(&mut k, t, x, by, w, bh, r(12.0));
+        }
+        k
+    }
+
+    fn kresli_serial(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        // sezóny ako záložky (posúvajú sa, aby zameraná bola vidno)
+        let so = self.sezony_obdlznik();
+        let mut x = so.x;
+        let mut od = 0;
+        // zameraná sezóna musí byť celá v šírke: posun od začiatku
+        loop {
+            let mut sx = so.x;
+            let mut vidno = false;
+            for i in od..self.u.sezony.len() {
+                let w = k.sirka(&Self::text_sezony(j, self.u.sezony[i]), st.text) + 2.0 * r(24.0);
+                if sx + w > so.x + so.w {
+                    break;
+                }
+                if i == self.sezona_i {
+                    vidno = true;
+                }
+                sx += w + r(12.0);
+            }
+            if vidno || od >= self.sezona_i {
+                break;
+            }
+            od += 1;
+        }
+        for i in od..self.u.sezony.len() {
+            let txt = Self::text_sezony(j, self.u.sezony[i]);
+            let w = k.sirka(&txt, st.text) + 2.0 * r(24.0);
+            if x + w > so.x + so.w {
+                break;
+            }
+            let zamerana = self.zona == ZonaDetailuVod::Sezony && i == self.sezona_i;
+            if zamerana {
+                k.obdlznik(x, so.y, w, so.h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            k.text_v_strede(&txt, x, w, zakladna_v_strede(so.y, so.h, st.text), st.text, t.text);
+            if i == self.sezona_i {
+                let tw = k.sirka(&txt, st.text);
+                k.obdlznik(x + (w - tw) / 2.0, so.y + so.h - r(8.0), tw, r(4.0), r(2.0), t.akcent);
+            }
+            if zamerana {
+                prvky_tv::zameranie(k, t, x, so.y, w, so.h, r(12.0));
+            }
+            x += w + r(12.0);
+        }
+        // diely
+        let diely = self.diely();
+        let y0 = self.diely_y();
+        if diely.is_empty() {
+            k.text(
+                texty::text(j, "s3.detail.ziadne_diely"),
+                so.x,
+                y0 + HORE * st.text.velkost,
+                st.text,
+                t.text_druhy,
+            );
+            return;
+        }
+        let n = self.dielov_na_obrazovke();
+        for (riadok, (i, d)) in diely.iter().enumerate().skip(self.prvy_diel).take(n).enumerate() {
+            let y = y0 + riadok as f32 * ro.riadok_dielu;
+            let h = ro.riadok_dielu - r(6.0);
+            let zamerany = self.zona == ZonaDetailuVod::Diely && i == self.diel_i;
+            let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
+            k.obdlznik(so.x, y, so.w, h, r(12.0), fill);
+            let z = zakladna_v_strede(y, h, st.text);
+            let vpravo = so.x + so.w - r(24.0);
+            let mut koniec = vpravo;
+            if let Some(m) = d.trvanie_min.filter(|&m| m > 0) {
+                let dl = Self::dlzka(j, m);
+                let druhy = if zamerany { t.text } else { t.text_druhy };
+                k.text_vpravo(&dl, vpravo, z, st.text, druhy);
+                koniec -= k.sirka(&dl, st.text) + r(24.0);
+            }
+            let cislo = d.cislo.map_or(String::new(), |c| format!("{c}. "));
+            let txt = skrat(k, &format!("{cislo}{}", d.meno), koniec - so.x - r(24.0), st.text);
+            k.text(&txt, so.x + r(24.0), z, st.text, t.text);
+            if zamerany {
+                prvky_tv::zameranie(k, t, so.x, y, so.w, h, r(12.0));
+            }
+        }
+    }
+}

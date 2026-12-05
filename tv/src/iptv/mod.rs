@@ -2,11 +2,16 @@
 //! a knižnica VOD. Ako `s3`: model a kreslenie nezávislé od hostiteľa (sieť, overenie a ukladanie robí KLÍČ – A, F).
 
 pub mod chyba;
+pub mod detail;
 pub mod stanice;
 pub mod vod;
 pub mod zdroj;
 
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
+pub use detail::{
+    DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, UdajeDetailuVod, UdalostDetailuVod,
+    ZonaDetailuVod,
+};
 pub use stanice::{
     OdozvaStanic, PolozkaSkupin, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu, UdajeStanic,
     UdalostStanic, ZonaStanic, ZoznamStanic,

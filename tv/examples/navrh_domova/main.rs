@@ -340,6 +340,70 @@ fn main() {
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_vod_kategorie{pripona}.png"));
         }
     }
+    // IPTV – detail filmu a seriálu (vymyslené údaje, vlastný obrázok)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::iptv::{DetailVod, DielVod, UdajeDetailuVod, UdalostDetailuVod};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let film = UdajeDetailuVod {
+            nazov: "Hory nad mestom".into(),
+            rok: Some(2019),
+            trvanie_min: Some(112),
+            zaner: Some("Dráma, Rodinný".into()),
+            hodnotenie: Some(7.8),
+            popis: Some(
+                "Malé mesto pod horami sa pripravuje na prvý sneh. Keď sa do domu na kraji lesa vráti stará \
+                 rodina, všetko sa začne meniť – a nikto nevie, či k lepšiemu. Príbeh o návratoch, odpúšťaní \
+                 a o tom, ako ďaleko je domov."
+                    .into(),
+            ),
+            reziser: Some("Jana Nováková".into()),
+            herci: Some("Peter Malý, Eva Veľká, Ján Stredný, Mária Dlhá".into()),
+            plagat: true,
+            sezony: Vec::new(),
+            diely: Vec::new(),
+        };
+        let mut o = DetailVod::novy(st, film.clone());
+        if o.potrebny_plagat() {
+            o.udalost(UdalostDetailuVod::Plagat(ukazka::obrazok_s3(2, 340, 510)));
+        }
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_detail_film{pripona}.png"));
+        let diely = (1..=8)
+            .map(|c| DielVod {
+                id: format!("1-{c}"),
+                sezona: 1,
+                cislo: Some(c),
+                meno: [
+                    "Príchod",
+                    "Prvá noc",
+                    "Búrka",
+                    "Svetlo v prístave",
+                    "Stretnutie",
+                    "Odchod",
+                    "Návrat",
+                    "Ráno",
+                ][c as usize - 1]
+                    .into(),
+                trvanie_min: Some(44 + c),
+            })
+            .collect();
+        let serial = UdajeDetailuVod {
+            nazov: "Prístav".into(),
+            trvanie_min: None,
+            sezony: vec![1, 2, 3],
+            diely,
+            popis: Some(
+                "Príbeh malého prístavného mesta a ľudí, ktorí v ňom zostali, keď more začalo ustupovať."
+                    .into(),
+            ),
+            ..film
+        };
+        let mut o = DetailVod::novy(st, serial);
+        if o.potrebny_plagat() {
+            o.udalost(UdalostDetailuVod::Plagat(ukazka::obrazok_s3(5, 340, 510)));
+        }
+        o.udalost(UdalostDetailuVod::Kluc(Kluc::Dole));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_detail_serial{pripona}.png"));
+    }
     // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};

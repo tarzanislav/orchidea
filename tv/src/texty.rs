@@ -285,6 +285,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Položky sa nepodarilo načítať. Skúste kategóriu otvoriť znova.",
         "The items could not be loaded. Try opening the category again.",
     ),
+    ("iptv.detail.rezia", "Režie: {meno}", "Réžia: {meno}", "Director: {meno}"),
+    ("iptv.detail.herci", "Hrají: {mena}", "Hrajú: {mena}", "Cast: {mena}"),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -555,6 +557,7 @@ mod skusky {
             include_str!("iptv/stanice.rs"),
             include_str!("iptv/chyba.rs"),
             include_str!("iptv/vod.rs"),
+            include_str!("iptv/detail.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
