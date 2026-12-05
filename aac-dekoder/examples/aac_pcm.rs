@@ -66,14 +66,14 @@ struct Vysledky {
 }
 
 fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) -> Vysledok<Vysledky> {
-    let mut d = DekoderAac::novy(konf.clone())?;
+    let mut d = DekoderAac::novy_vratane_sbr(konf.clone())?;
     let kanalov = konf.kanalov().map(usize::from).unwrap_or(0);
-    let vzoriek = konf.vzoriek_ramca();
+    let vzoriek = konf.vzoriek_vystupu();
     let mut planar: Vec<Vec<f32>> = Vec::new();
     let mut r = Vysledky {
         aot: konf.typ_objektu,
         kanalov,
-        frekvencia: konf.frekvencia,
+        frekvencia: konf.vystupna_frekvencia(),
         ramcov: 0,
         chyb: 0,
         vzoriek: 0,

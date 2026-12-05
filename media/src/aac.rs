@@ -194,7 +194,7 @@ impl DekoderZvuku for AacDekoder {
             data.extend_from_slice(k);
         }
         self.kanaly = kanaly;
-        vystup.frekvencia = self.parametre.frekvencia;
+        vystup.frekvencia = self.dekoder.konfiguracia().vystupna_frekvencia();
         vystup.rozlozenie = self.parametre.rozlozenie;
         vystup.ramcov = ramcov;
         vystup.vzorky = VzorkyZvuku::F32(data);

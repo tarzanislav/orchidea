@@ -14,6 +14,8 @@ use orchidea_jadro::{Chyba, Vysledok};
 use crate::banka::{BankaFiltrov, DLZKA_RAMCA, SekvenciaOkien, TvarOkna};
 use crate::bity::Bity;
 use crate::konfiguracia::{AOT_LC, KonfiguraciaAac};
+use crate::sbr::prvok::PrvokSbr;
+use crate::sbr::syntax::{EXT_SBR_DATA, EXT_SBR_DATA_CRC};
 use crate::spektrum::{
     GeneratorSumu, LimityTns, MsMaska, OknoTns, Pasmo, Rozlozenie, dopln_sum, dopln_sum_par,
     inverzne_kvantuj, pasma_z_knih, stereo, tns,
@@ -23,6 +25,10 @@ use crate::tabulky::prvok;
 
 /// Syntax `raw_data_block` je hotová (D4b-1): CI AAC dá príklad `aac_pcm` rozhodcovi (P1).
 pub const SYNTAX_HOTOVA: bool = true;
+
+/// SBR (HE-AAC) je overené rozhodcom. Kým nie je, [`DekoderAac::novy`] vráti pre SBR `MimoRozsahu` (prehrávanie
+/// použije vonkajší dekodér) a SBR dekóduje len [`DekoderAac::novy_vratane_sbr`] (rozhodca, skúšky).
+pub const SBR_OVERENE: bool = false;
 
 /// Počty prvkov a nástrojov – riadok `AAC …` príkladu `aac_pcm` (rozhodca P1 kontroluje, že nástroj sa naozaj použil).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +50,10 @@ pub struct Pocty {
     pub pns: u32,
     pub tns: u32,
     pub pulz: u32,
+    /// prečítané údaje SBR (výplňové prvky `EXT_SBR_DATA[_CRC]`)
+    pub sbr: u32,
+    /// údaje SBR, ktoré sa nedali prečítať (rámec sa len prevzorkoval)
+    pub sbr_chyby: u32,
 }
 
 impl Pocty {
@@ -72,11 +82,13 @@ impl Pocty {
             pns: v[14],
             tns: v[15],
             pulz: v[16],
+            sbr: v[17],
+            sbr_chyby: v[18],
         };
     }
 
     /// Mená a hodnoty v poradí riadku `AAC …` zmluvy P1.
-    pub fn polozky(&self) -> [(&'static str, u32); 17] {
+    pub fn polozky(&self) -> [(&'static str, u32); 19] {
         [
             ("sce", self.sce),
             ("cpe", self.cpe),
@@ -95,6 +107,8 @@ impl Pocty {
             ("pns", self.pns),
             ("tns", self.tns),
             ("pulz", self.pulz),
+            ("sbr", self.sbr),
+            ("sbr_chyby", self.sbr_chyby),
         ]
     }
 }
@@ -233,6 +247,10 @@ pub struct DekoderAac {
     pasma_l: Vec<Pasmo>,
     pasma_r: Vec<Pasmo>,
     pcm: Box<[f32; DLZKA_RAMCA]>,
+    /// výstupná frekvencia SBR (HE-AAC, dvojnásobok jadra); `None` = bez SBR
+    sbr_fs: Option<u32>,
+    /// SBR po prvkoch – index = prvý kanál prvku
+    sbr: Vec<Option<PrvokSbr>>,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -253,14 +271,30 @@ impl DekoderAac {
     /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–48 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
     /// vráti kód 3).
     pub fn novy(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
+        if konf.sbr.is_some() && !SBR_OVERENE {
+            return Err(Chyba::MimoRozsahu("AAC: SBR (HE-AAC) ešte nie je overené rozhodcom".into()));
+        }
+        Self::novy_vratane_sbr(konf)
+    }
+
+    /// Ako [`DekoderAac::novy`], ale SBR (HE-AAC s dvojnásobnou frekvenciou) dekóduje aj pred overením rozhodcom.
+    pub fn novy_vratane_sbr(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
         if konf.typ_objektu != AOT_LC {
             return Err(Chyba::MimoRozsahu(format!(
                 "AAC: typ objektu {} zatiaľ nie (len AAC-LC)",
                 konf.typ_objektu
             )));
         }
-        if konf.sbr.is_some() || konf.ps {
-            return Err(Chyba::MimoRozsahu("AAC: SBR a PS (HE-AAC) zatiaľ nie".into()));
+        if konf.ps {
+            return Err(Chyba::MimoRozsahu("AAC: PS (HE-AAC v2) zatiaľ nie".into()));
+        }
+        if let Some(f) = konf.sbr
+            && f != 2 * konf.frekvencia
+        {
+            return Err(Chyba::MimoRozsahu(format!(
+                "AAC: SBR {f} Hz pri jadre {} Hz (len dvojnásobná frekvencia)",
+                konf.frekvencia
+            )));
         }
         if konf.ramec_960 {
             return Err(Chyba::MimoRozsahu("AAC: rámec 960 vzoriek zatiaľ nie".into()));
@@ -277,6 +311,7 @@ impl DekoderAac {
         if crate::konfiguracia::sirka_prvkov(&konf.pce) > NAJVIAC_KANALOV {
             return Err(Chyba::MimoRozsahu(format!("AAC: viac ako {NAJVIAC_KANALOV} kanálov")));
         }
+        let konf_sbr = konf.sbr;
         let mut d = DekoderAac {
             konf,
             pocty: Pocty::default(),
@@ -293,6 +328,8 @@ impl DekoderAac {
             pasma_l: vec![Pasmo::Nulove; SKUPIN * KROK],
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
+            sbr_fs: konf_sbr,
+            sbr: Vec::new(),
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
@@ -336,6 +373,8 @@ impl DekoderAac {
             // rozloženie podľa poradia prvkov sa tvorí znova, kým prvý blok neprejde bez chyby
             self.mapa.clear();
         }
+        // posledný SCE/CPE (typ, prvý kanál) – k nemu patrí nasledujúci výplňový prvok s SBR
+        let mut posledny: Option<(u8, usize)> = None;
         loop {
             let id = b.citaj(3)? as u8;
             match id {
@@ -349,6 +388,7 @@ impl DekoderAac {
                     }
                     let ch = self.kanal_prvku(id, znacka)?;
                     self.sce(ch, &mut p)?;
+                    posledny = Some((id, ch));
                 }
                 prvok::CPE => {
                     let znacka = b.citaj(4)? as u8;
@@ -365,6 +405,7 @@ impl DekoderAac {
                     p.cpe += 1;
                     let ch = self.kanal_prvku(id, znacka)?;
                     self.cpe(ch, spolocne.map(|(_, ms)| ms), &mut p)?;
+                    posledny = Some((id, ch));
                 }
                 prvok::CCE => {
                     self.cce(&mut b)?;
@@ -382,7 +423,12 @@ impl DekoderAac {
                     p.pce += 1;
                 }
                 prvok::FIL => {
-                    syntax::preskoc_fil(&mut b)?;
+                    match (self.sbr_fs, posledny) {
+                        (Some(fs), Some((typ, ch))) if typ != prvok::LFE => {
+                            self.fil_sbr(&mut b, fs, typ, ch, &mut p)?
+                        }
+                        _ => syntax::preskoc_fil(&mut b)?,
+                    }
                     p.fil += 1;
                 }
                 _ => break, // ID_END
@@ -415,8 +461,74 @@ impl DekoderAac {
             }
         }
         self.pridaj_nezavisle(vystup)?;
+        if let Some(fs) = self.sbr_fs {
+            self.sbr_vystup(fs, vystup);
+        }
         self.pocty.pripocitaj(&p);
         Ok(())
+    }
+
+    /// Výplňový prvok pri SBR: `EXT_SBR_DATA[_CRC]` sa prečíta do SBR prvku `(typ, ch)`, iné rozšírenia sa preskočia.
+    fn fil_sbr(&mut self, b: &mut Bity, fs: u32, typ: u8, ch: usize, p: &mut Pocty) -> Vysledok<()> {
+        let mut n = b.citaj(4)? as usize;
+        if n == 15 {
+            n += b.citaj(8)? as usize;
+            n -= 1;
+        }
+        let mut data = Vec::with_capacity(n);
+        for _ in 0..n {
+            data.push(b.citaj(8)? as u8);
+        }
+        let mut sb = Bity::nove(&data);
+        let Ok(typ_rozsirenia) = sb.citaj(4) else { return Ok(()) };
+        if typ_rozsirenia == EXT_SBR_DATA || typ_rozsirenia == EXT_SBR_DATA_CRC {
+            let kanalov = if typ == prvok::CPE { 2 } else { 1 };
+            match self.sbr_prvok(ch, kanalov, fs).citaj(&mut sb, typ_rozsirenia == EXT_SBR_DATA_CRC) {
+                Ok(()) => p.sbr += 1,
+                Err(_) => p.sbr_chyby += 1,
+            }
+        }
+        Ok(())
+    }
+
+    /// SBR prvok s prvým kanálom `ch` (vytvorí sa pri prvom použití, pri zmene šírky nanovo).
+    fn sbr_prvok(&mut self, ch: usize, kanalov: usize, fs: u32) -> &mut PrvokSbr {
+        if self.sbr.len() <= ch {
+            self.sbr.resize_with(ch + 1, || None);
+        }
+        let s = &mut self.sbr[ch];
+        if s.as_ref().is_none_or(|x| x.kanalov() != kanalov) {
+            *s = Some(PrvokSbr::novy(fs, kanalov));
+        }
+        s.as_mut().unwrap()
+    }
+
+    /// SBR na výstupe bloku: každý prvok rozloženia (LFE len prevzorkuje) → 2048 vzoriek na kanál.
+    fn sbr_vystup(&mut self, fs: u32, vystup: &mut [Vec<f32>]) {
+        let prvky: Vec<(u8, usize)> = self.mapa.iter().map(|&(t, _, ch)| (t, ch)).collect();
+        let mut hotove = vec![false; vystup.len()];
+        for (typ, ch) in prvky {
+            let kanalov = if typ == prvok::CPE { 2 } else { 1 };
+            if ch + kanalov > vystup.len() || hotove[ch] {
+                continue;
+            }
+            let jadra: Vec<Vec<f32>> = vystup[ch..ch + kanalov].to_vec();
+            for v in &mut vystup[ch..ch + kanalov] {
+                v.resize(2 * DLZKA_RAMCA, 0.0);
+            }
+            let jadra_ref: Vec<&[f32]> = jadra.iter().map(|j| &j[..DLZKA_RAMCA]).collect();
+            let mut vystupy: Vec<&mut [f32]> =
+                vystup[ch..ch + kanalov].iter_mut().map(|v| v.as_mut_slice()).collect();
+            self.sbr_prvok(ch, kanalov, fs).spracuj(&jadra_ref, &mut vystupy);
+            hotove[ch..ch + kanalov].iter_mut().for_each(|h| *h = true);
+        }
+        // kanály mimo rozloženia (nemali by byť): ticho s dvojnásobnou dĺžkou
+        for (v, h) in vystup.iter_mut().zip(hotove) {
+            if !h {
+                v.clear();
+                v.resize(2 * DLZKA_RAMCA, 0.0);
+            }
+        }
     }
 
     /// Poradie výskytu kľúča (typ, značka) v bloku.
@@ -767,6 +879,116 @@ mod skusky {
         let mut p = Pocty { sce: 1, ..Pocty::default() };
         p.pripocitaj(&Pocty { sce: 2, tns: 3, ..Pocty::default() });
         assert_eq!((p.sce, p.polozky()[15]), (3, ("tns", 3)));
+    }
+
+    /// HE-AAC: SCE s tichom a výplňový prvok s SBR (hlavička + jedna obálka) → 2048 vzoriek, údaje SBR prečítané.
+    #[test]
+    fn ticho_so_sbr() {
+        use crate::sbr::prvok::postav_nastroje;
+        use crate::sbr::syntax::HlavickaSbr;
+        use crate::tabulky::sbr::{kniha_obalky, kniha_sumu};
+        #[derive(Default)]
+        struct Z {
+            d: Vec<u8>,
+            n: usize,
+        }
+        impl Z {
+            fn pis(&mut self, h: u32, bitov: u32) {
+                for i in (0..bitov).rev() {
+                    if self.n.is_multiple_of(8) {
+                        self.d.push(0);
+                    }
+                    if (h >> i) & 1 == 1 {
+                        *self.d.last_mut().unwrap() |= 0x80 >> (self.n % 8);
+                    }
+                    self.n += 1;
+                }
+            }
+        }
+        let mut k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
+        let fs = 2 * k.frekvencia;
+        k.sbr = Some(fs);
+        // prvý štart a mierka, s ktorými sa tabuľky pre túto frekvenciu dajú postaviť
+        let (h, t) = (0..16u8)
+            .flat_map(|st| (1..4u8).map(move |fsc| (st, fsc)))
+            .find_map(|(start_freq, freq_scale)| {
+                let h = HlavickaSbr {
+                    amp_res: false,
+                    start_freq,
+                    stop_freq: 9,
+                    xover_band: 0,
+                    freq_scale,
+                    alter_scale: true,
+                    noise_bands: 2,
+                    limiter_bands: 2,
+                    limiter_gains: 2,
+                    interpol_freq: true,
+                    smoothing_mode: true,
+                };
+                postav_nastroje(&h, fs).ok().map(|n| (h, n.tabulky))
+            })
+            .unwrap();
+        let (n_low, nq) = (t.nizke.len() - 1, t.sumove.len() - 1);
+        // údaje SBR: typ 13, hlavička, SCE (FIXFIX 1 obálka, nízke rozlíšenie, rozdiely vo frekvencii)
+        let mut s = Z::default();
+        s.pis(13, 4);
+        s.pis(1, 1);
+        for (hod, b) in [(0, 1), (u32::from(h.start_freq), 4), (9, 4), (0, 3), (0, 2), (1, 1), (0, 1)] {
+            s.pis(hod, b);
+        }
+        s.pis(u32::from(h.freq_scale), 2);
+        s.pis(1, 1);
+        s.pis(2, 2);
+        s.pis(0, 1); // data_extra
+        s.pis(0, 2); // FIXFIX
+        s.pis(0, 2); // 1 obálka
+        s.pis(0, 1); // nízke rozlíšenie
+        s.pis(0, 1); // df_env
+        s.pis(0, 1); // df_noise
+        for _ in 0..nq {
+            s.pis(0, 2);
+        }
+        let ko = kniha_obalky(false, false, false);
+        s.pis(10, 7);
+        for _ in 1..n_low {
+            let (d, c) = ko.kody[ko.lav as usize];
+            s.pis(c, u32::from(d));
+        }
+        let ks = kniha_sumu(false, false);
+        s.pis(10, 5);
+        for _ in 1..nq {
+            let (d, c) = ks.kody[ks.lav as usize];
+            s.pis(c, u32::from(d));
+        }
+        s.pis(0, 1);
+        s.pis(0, 1);
+        let bajtov = s.d.len();
+        assert!(bajtov < 15);
+        let mut z = Z::default();
+        for (hod, b) in
+            [(0, 3), (0, 4), (100, 8), (0, 1), (0, 2), (0, 1), (0, 6), (0, 1), (0, 1), (0, 1), (0, 1)]
+        {
+            z.pis(hod, b);
+        }
+        z.pis(6, 3); // FIL
+        z.pis(bajtov as u32, 4);
+        for &x in &s.d {
+            z.pis(u32::from(x), 8);
+        }
+        z.pis(7, 3); // END
+        assert!(DekoderAac::novy(k.clone()).is_err() || SBR_OVERENE);
+        let mut d = DekoderAac::novy_vratane_sbr(k).unwrap();
+        let mut v = Vec::new();
+        for _ in 0..3 {
+            d.dekoduj(&z.d, &mut v).unwrap();
+        }
+        assert_eq!(v.len(), 1);
+        assert!(v[0].len() == 2048 && v[0].iter().all(|x| x.is_finite()));
+        assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby, d.pocty().fil), (3, 0, 3));
+        // bez SBR v konfigurácii sa výplňový prvok preskočí a výstup má 1024 vzoriek
+        let mut d2 = DekoderAac::novy(hlavicka_adts(&adts(100, false)).unwrap().konfiguracia).unwrap();
+        d2.dekoduj(&z.d, &mut v).unwrap();
+        assert_eq!((v[0].len(), d2.pocty().sbr), (1024, 0));
     }
 
     /// Najmenší rámec: SCE s tichom (global_gain 100, dlhé okno, max_sfb 0, bez nástrojov) a END → 1024 núl.

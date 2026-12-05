@@ -60,6 +60,16 @@ impl KonfiguraciaAac {
         if self.ramec_960 { 960 } else { 1024 }
     }
 
+    /// Výstupná frekvencia: pri SBR (HE-AAC) frekvencia SBR, inak frekvencia jadra.
+    pub fn vystupna_frekvencia(&self) -> u32 {
+        self.sbr.unwrap_or(self.frekvencia)
+    }
+
+    /// Vzoriek na kanál a rámec na výstupe (pri SBR dvojnásobok rámca jadra).
+    pub fn vzoriek_vystupu(&self) -> usize {
+        self.vzoriek_ramca() * if self.sbr.is_some() { 2 } else { 1 }
+    }
+
     /// Z hlavičky ADTS (aspoň 7 bajtov): profil + 1 = typ objektu (ADTS nesie len Main, LC, SSR, LTP).
     pub fn z_adts(h: &[u8]) -> Vysledok<KonfiguraciaAac> {
         if h.len() < 7 || h[0] != 0xFF || h[1] & 0xF6 != 0xF0 {
