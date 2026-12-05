@@ -276,10 +276,16 @@ impl PopisUlohy {
                 })
                 .take(NAJVIAC_STOP)
                 .collect(),
+            // vložené obrazové PGS číta prehrávač sám z kontajnera (`kontajner:<index>`, dohoda C a F) – zo zoznamu
+            // servera preč, inak by boli dvakrát (a server by ich napaľoval)
             titulky: plan
                 .titulky
                 .iter()
                 .filter(|t| platne_id(&t.id))
+                .filter(|t| {
+                    !(t.dorucenie == lyra_s3::DorucenieTitulkov::Vlozene
+                        && t.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("pgs")))
+                })
                 .map(|t| StopaUlohy {
                     id: t.id.clone(),
                     jazyk: text(&t.jazyk),
@@ -859,6 +865,30 @@ mod skusky {
         let h = HlasenieS3::nove("diel", None, &p);
         assert_eq!(h.dalsi_diel(2_960_000_000_000), None);
         assert_eq!(h.dalsi_diel(2_970_000_000_000), Some("e2"), "30 s pred koncom");
+    }
+
+    /// Vložené PGS servera sa do úlohy nedostanú (prehrávač ich číta z kontajnera), externé a vložené textové áno.
+    #[test]
+    fn vlozene_pgs_zo_zoznamu_von() {
+        let mut p = plan(true);
+        let t = |id: &str, format: &str, dorucenie| lyra_s3::TitulkyPlanu {
+            id: id.into(),
+            format: Some(format.into()),
+            dorucenie,
+            url: None,
+            vybrane: false,
+            vynutene: false,
+            sdh: false,
+            jazyk: Some("ces".into()),
+            nazov: None,
+        };
+        p.titulky = vec![
+            t("emb_1_3", "pgs", lyra_s3::DorucenieTitulkov::Vlozene),
+            t("emb_1_4", "ass", lyra_s3::DorucenieTitulkov::Vlozene),
+            t("ext_9", "webvtt", lyra_s3::DorucenieTitulkov::Externe),
+        ];
+        let ids: Vec<String> = PopisUlohy::z_planu(&p).titulky.into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["emb_1_4", "ext_9"]);
     }
 
     #[test]
