@@ -4,7 +4,7 @@
 //! od A (I1) a prehrávačom živého prúdu od D (I2, `klic --prehraj --prud`, úloha `UlohaPrudu` na vstupe).
 //!
 //! ```text
-//! obrazovky C ──▶ RelaciaIptv (fáza 2) ──▶ vlákno IPTV ──▶ lyra_iptv::Klient ──▶ M3U / Xtream
+//! Živá TV ──▶ RelaciaIptv (obrazovky C) ──▶ vlákno IPTV ──▶ lyra_iptv::Klient ──▶ M3U / Xtream
 //!                                             │
 //!                                             ├─▶ karta IPTV/ (R429: dva sloty, CRC-32): zdroje, stav
 //!                                             └─▶ UlohaPrudu ──▶ klic --prehraj --prud (D)
@@ -17,8 +17,6 @@
 //!   `TajnaAdresa` aj `UlohaPrudu` ich v `Debug` skryjú.
 //! - **Chladne:** žiadne dopytovanie na pozadí – vlákno pracuje len na príkaz; jedna požiadavka = jedno spojenie.
 //! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
-// fáza 1: vlákno a uloženie so skúškami; vstup z Domova (dlaždica IPTV) a relácia obrazoviek – fáza 2
-#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::io;
@@ -388,6 +386,216 @@ impl VlaknoIptv {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Relácia obrazoviek IPTV (C) v procese `klic --tv`
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Obrazovka IPTV.
+pub enum ObrazovkaIptv {
+    /// čaká na vlákno (zdroje z karty, stanice zo siete)
+    Ziadna,
+    Pridanie(Box<orchidea_tv::iptv::PridanieZdroja>),
+    Stanice(Box<orchidea_tv::iptv::ZoznamStanic>),
+}
+
+/// Čo má hostiteľ urobiť po kroku relácie.
+#[derive(Debug)]
+pub enum KrokIptv {
+    Nic,
+    Kresli,
+    /// živá stanica – prehrávač (`klic --prehraj --prud`), alebo ďalšia úloha bežiacemu prehrávaču
+    Prehraj(Box<lyra_prud::UlohaPrudu>),
+    /// späť na Domov
+    Zavriet,
+}
+
+/// Výsledok kroku relácie: príkazy pre vlákno, riadky do záznamu a krok hostiteľa.
+#[derive(Debug)]
+pub struct VysledokIptv {
+    pub krok: KrokIptv,
+    pub prikazy: Vec<PrikazIptv>,
+    pub zaznam: Vec<String>,
+}
+
+impl VysledokIptv {
+    fn nic() -> VysledokIptv {
+        VysledokIptv { krok: KrokIptv::Nic, prikazy: Vec::new(), zaznam: Vec::new() }
+    }
+}
+
+/// Relácia IPTV: obrazovky C, čas pre „teraz/ďalej“ a posledná prehrávaná stanica (prepínanie CH+/CH−).
+pub struct RelaciaIptv {
+    pub obrazovka: ObrazovkaIptv,
+    stupnica: orchidea_vzhlad::miery::StupnicaTv,
+    mierka: f32,
+    /// čas (s od 1970, UTC) a posun miestneho času – raz za minútu od hostiteľa
+    cas: Option<(i64, i32)>,
+    /// index prehrávanej stanice (pre CH+/CH−)
+    pub prehravana: Option<usize>,
+}
+
+impl RelaciaIptv {
+    /// Nová relácia – vlákno načíta zdroje a stanice.
+    pub fn nova(st: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> (RelaciaIptv, Vec<PrikazIptv>) {
+        let r = RelaciaIptv {
+            obrazovka: ObrazovkaIptv::Ziadna,
+            stupnica: st,
+            mierka,
+            cas: None,
+            prehravana: None,
+        };
+        (r, vec![PrikazIptv::Otvor])
+    }
+
+    /// Obraz obrazovky (`None` = čaká sa na vlákno – ostáva Domov).
+    pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+        match &self.obrazovka {
+            ObrazovkaIptv::Ziadna => None,
+            ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, self.mierka)),
+            ObrazovkaIptv::Stanice(z) => Some(z.kresli(v, self.mierka)),
+        }
+    }
+
+    /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ako v SMS.
+    pub fn pise_text(&self) -> bool {
+        match &self.obrazovka {
+            ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),
+            ObrazovkaIptv::Stanice(z) => z.hladanie().is_some(),
+            ObrazovkaIptv::Ziadna => false,
+        }
+    }
+
+    /// Kláves ovládača alebo klávesnice.
+    pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
+        use orchidea_tv::iptv::{PrikazStanic, PrikazZdroja, UdalostStanic, UdalostZdroja};
+        let mut v = VysledokIptv::nic();
+        match &mut self.obrazovka {
+            // čaká sa na vlákno – Späť a Domov odídu
+            ObrazovkaIptv::Ziadna => {
+                if matches!(k, orchidea_tv::Kluc::Spat | orchidea_tv::Kluc::Domov) {
+                    self.zavri(&mut v);
+                }
+            }
+            ObrazovkaIptv::Pridanie(p) => {
+                let o = p.udalost(UdalostZdroja::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                match o.prikaz {
+                    Some(PrikazZdroja::Uloz(z)) => {
+                        v.zaznam.push(format!("IPTV: overujem zdroj ({z:?})"));
+                        v.prikazy.push(PrikazIptv::Pridaj(z));
+                    }
+                    Some(PrikazZdroja::ZrusOverenie) => v.zaznam.push("IPTV: overenie zrušené".into()),
+                    Some(PrikazZdroja::Zavriet) => self.zavri(&mut v),
+                    None => {}
+                }
+            }
+            ObrazovkaIptv::Stanice(z) => {
+                if k == orchidea_tv::Kluc::Domov {
+                    self.zavri(&mut v);
+                    return v;
+                }
+                let o = z.udalost(UdalostStanic::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                match o.prikaz {
+                    Some(PrikazStanic::Prehraj(i)) => {
+                        self.prehravana = Some(i);
+                        v.prikazy.push(PrikazIptv::Prehraj(i));
+                    }
+                    Some(PrikazStanic::Oblubena(i, ano)) => v.prikazy.push(PrikazIptv::Oblubena(i, ano)),
+                    Some(PrikazStanic::Hladaj(t)) => v.prikazy.push(PrikazIptv::Hladaj(t)),
+                    Some(PrikazStanic::Zavriet) => self.zavri(&mut v),
+                    None => {}
+                }
+            }
+        }
+        v
+    }
+
+    /// Odchod z IPTV – vlákno zapíše stav.
+    fn zavri(&mut self, v: &mut VysledokIptv) {
+        v.prikazy.push(PrikazIptv::Odchod);
+        v.zaznam.push("IPTV: zatvorené".into());
+        v.krok = KrokIptv::Zavriet;
+    }
+
+    /// Čas raz za minútu (s od 1970, UTC; posun miestneho času v s) – „teraz“ v zozname staníc.
+    pub fn minuta(&mut self, teraz: i64, posun_s: i32) -> VysledokIptv {
+        self.cas = Some((teraz, posun_s));
+        let mut v = VysledokIptv::nic();
+        if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+            && z.udalost(orchidea_tv::iptv::UdalostStanic::Cas { teraz, posun_s }).prekresli.is_some()
+        {
+            v.krok = KrokIptv::Kresli;
+        }
+        v
+    }
+
+    /// Stanica vedľa prehrávanej v aktívnej skupine zoznamu (`krok` +1 = CH+, −1 = CH−), dookola.
+    pub fn susedna(&self, krok: isize) -> Option<usize> {
+        let ObrazovkaIptv::Stanice(z) = &self.obrazovka else { return None };
+        let s = z.stanice();
+        if s.is_empty() {
+            return None;
+        }
+        let i = self.prehravana.and_then(|p| s.iter().position(|&x| x == p)).unwrap_or(0) as isize;
+        Some(s[(i + krok).rem_euclid(s.len() as isize) as usize])
+    }
+
+    /// Správa z vlákna IPTV.
+    pub fn sprava(&mut self, s: SpravaIptv) -> VysledokIptv {
+        use orchidea_tv::iptv::{UdalostStanic, UdalostZdroja};
+        let mut v = VysledokIptv::nic();
+        match s {
+            SpravaIptv::Zaznam(t) => v.zaznam.push(t),
+            SpravaIptv::BezZdroja => {
+                self.obrazovka =
+                    ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(self.stupnica)));
+                v.krok = KrokIptv::Kresli;
+            }
+            SpravaIptv::Stanice(u) => {
+                // overenie zrušené (Späť počas „Overujem…“) – výsledok zahodiť; vlákno zdroj už uložilo
+                if let ObrazovkaIptv::Pridanie(p) = &self.obrazovka
+                    && p.stav() != orchidea_tv::iptv::StavZdroja::Overujem
+                {
+                    v.zaznam.push("IPTV: stanice po zrušenom overení – zahodené".into());
+                    return v;
+                }
+                let mut z = orchidea_tv::iptv::ZoznamStanic::nova(self.stupnica, *u);
+                if let Some((teraz, posun_s)) = self.cas {
+                    z.udalost(UdalostStanic::Cas { teraz, posun_s });
+                }
+                self.obrazovka = ObrazovkaIptv::Stanice(Box::new(z));
+                v.krok = KrokIptv::Kresli;
+            }
+            SpravaIptv::ChybaStanic(d) => {
+                // C zatiaľ nemá obrazovku chyby IPTV – späť na Domov s riadkom do záznamu
+                v.zaznam.push(format!("IPTV: stanice sa nenačítali ({d}) – späť na Domov"));
+                self.zavri(&mut v);
+            }
+            SpravaIptv::ChybaZdroja(c) => {
+                if let ObrazovkaIptv::Pridanie(p) = &mut self.obrazovka
+                    && p.udalost(UdalostZdroja::Chyba(c)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
+            SpravaIptv::Vysledky(i) => {
+                if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
+                    && z.udalost(UdalostStanic::Vysledky(i)).prekresli.is_some()
+                {
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
+            SpravaIptv::Uloha(u) => v.krok = KrokIptv::Prehraj(u),
+        }
+        v
+    }
+}
+
 #[cfg(test)]
 mod testy {
     use super::*;
@@ -461,6 +669,82 @@ mod testy {
         assert_eq!(chyba_zdroja(&Chyba::Prihlasenie(None)), ChybaZdroja::Prihlasenie);
         assert_eq!(chyba_zdroja(&Chyba::Odpoved("x".into())), ChybaZdroja::Zoznam);
         assert_eq!(chyba_zdroja(&Chyba::Siet("x".into())), ChybaZdroja::Adresa);
+    }
+
+    fn stupnica() -> orchidea_vzhlad::miery::StupnicaTv {
+        orchidea_vzhlad::miery::StupnicaTv::pre(&orchidea_vzhlad::miery::MeraniaObrazovky::z_edid(
+            110,
+            62,
+            orchidea_vzhlad::miery::VelkostPisma::Bezne,
+        ))
+    }
+
+    fn vzhlad() -> orchidea_tv::kreslenie::Vzhlad<'static> {
+        orchidea_tv::kreslenie::Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::default(),
+        }
+    }
+
+    fn udaje(n: usize) -> UdajeStanic {
+        UdajeStanic {
+            zdroj: "Doma".into(),
+            skupiny: vec![SkupinaZoznamu { meno: "Spravy".into(), pocet: n }],
+            stanice: (0..n)
+                .map(|i| StanicaZoznamu {
+                    cislo: i as u32 + 1,
+                    meno: format!("S{i}"),
+                    skupina: Some("Spravy".into()),
+                    logo: false,
+                })
+                .collect(),
+            oblubene: Vec::new(),
+            posledna: None,
+        }
+    }
+
+    #[test]
+    fn relacia_iptv_obrazovky_a_prepinanie() {
+        use orchidea_tv::Kluc;
+        let (mut r, p) = RelaciaIptv::nova(stupnica(), 1.0);
+        assert_eq!(p, vec![PrikazIptv::Otvor]);
+        assert!(r.kresli(&vzhlad()).is_none(), "kým vlákno neodpovie, ostáva Domov");
+        // bez zdroja → pridanie zdroja; zdroj vybraný a overenie
+        assert!(matches!(r.sprava(SpravaIptv::BezZdroja).krok, KrokIptv::Kresli));
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Pridanie(_)) && !r.pise_text());
+        r.kluc(Kluc::Ok);
+        assert!(r.pise_text(), "pole adresy");
+        // chyba zdroja od vlákna vráti obrazovku na krok s hlásením
+        assert!(matches!(
+            r.sprava(SpravaIptv::ChybaZdroja(ChybaZdroja::Adresa)).krok,
+            KrokIptv::Nic | KrokIptv::Kresli
+        ));
+        // stanice prídu, keď sa overuje – inak (zrušené) sa zahodia
+        assert!(matches!(r.sprava(SpravaIptv::Stanice(Box::new(udaje(3)))).krok, KrokIptv::Nic));
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Pridanie(_)));
+        // priamo zo stavu Ziadna (Otvor so zdrojom) → zoznam staníc s časom
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.minuta(1_800_000_000, 3600);
+        assert!(matches!(r.sprava(SpravaIptv::Stanice(Box::new(udaje(3)))).krok, KrokIptv::Kresli));
+        assert!(r.kresli(&vzhlad()).is_some());
+        // OK na zameranej stanici → úloha od vlákna; stanica je prehrávaná (CH+/CH−)
+        let v = r.kluc(Kluc::Vpravo);
+        let v2 = r.kluc(Kluc::Ok);
+        assert!(
+            v.prikazy.iter().chain(&v2.prikazy).any(|p| matches!(p, PrikazIptv::Prehraj(_))),
+            "{v:?} {v2:?}"
+        );
+        assert!(r.prehravana.is_some());
+        // CH+/CH− dookola v aktívnej skupine
+        r.prehravana = Some(2);
+        assert_eq!((r.susedna(1), r.susedna(-1)), (Some(0), Some(1)));
+        // Domov aj Späť zo zoznamu → odchod (stav na kartu)
+        let v = r.kluc(Kluc::Domov);
+        assert!(matches!(v.krok, KrokIptv::Zavriet) && v.prikazy == vec![PrikazIptv::Odchod]);
+        // chyba staníc uloženého zdroja → späť na Domov
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        assert!(matches!(r.sprava(SpravaIptv::ChybaStanic("sieť")).krok, KrokIptv::Zavriet));
     }
 
     #[test]

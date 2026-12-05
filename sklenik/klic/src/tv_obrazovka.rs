@@ -49,6 +49,8 @@ enum Vstup {
     /// kláves vstupného zariadenia (kód Linuxu) – R436: pri písaní adresy servera znak, inak tlačidlo
     Klaves(u16),
     S3(crate::s3::SpravaS3),
+    /// I4 (F): správa z vlákna IPTV
+    Iptv(crate::iptv::SpravaIptv),
     /// správca systému zavrel štandardný vstup – koniec Domova
     Koniec,
     /// R437: riadok výstupu prehrávača `klic --prehraj --s3`
@@ -354,7 +356,8 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         pocasie,
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
-        aplikacie: vec![Aplikacia::Lyra, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
+        // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte)
+        aplikacie: vec![Aplikacia::Lyra, Aplikacia::ZivaTv, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
     }
 }
 
@@ -461,6 +464,253 @@ fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::Pri
         }),
     )
     .map_err(|e| format!("vlákno: {e}"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// I4 (vlákno F): IPTV – Živá TV na Domove → obrazovky C, vlákno klienta `lyra-iptv`, prehrávač D (`--prud`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// I4: vlákno IPTV (raz za beh procesu) – nastavenia v `IPTV/` na karte.
+fn spusti_iptv(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::iptv::PrikazIptv>, String> {
+    let disk = crate::s3::disk_karty().ok_or("karta s nastavením ORCHIDEA nie je")?;
+    let miesto = crate::s3::OddielKarty::spustacieho_disku(&disk).map_err(|e| format!("karta: {e}"))?;
+    let tx = odosli.clone();
+    crate::iptv::spusti_vlakno(
+        Box::new(crate::iptv::UlozenieIptv(crate::iptv::MiestoIptv(miesto))),
+        Box::new(crate::iptv::klient_siete),
+        Box::new(move |s| {
+            let _ = tx.send(Vstup::Iptv(s));
+        }),
+    )
+    .map_err(|e| format!("vlákno: {e}"))
+}
+
+/// I4: posun miestneho času (s) pre „teraz/ďalej“ zoznamu staníc – SEČ alebo SELČ ako hodiny Domova.
+fn posun_miestneho_casu(unix_s: i64) -> i32 {
+    let (_, c) = miestny_cas(unix_s);
+    let miestne = i64::from(c.hodina) * 3600 + i64::from(c.minuta) * 60;
+    let utc = unix_s.rem_euclid(86_400) / 60 * 60;
+    (miestne - utc).rem_euclid(86_400) as i32
+}
+
+/// I4: výsledok obrazovky IPTV – `Some(true)` = späť na Domov, `Some(false)` = správca zavrel vstup.
+enum KoniecIptv {
+    Domov,
+    KoniecVstupu,
+}
+
+/// I4: relácia IPTV nad Domovom – vlastná slučka (minúta pre „teraz/ďalej“, klávesy, správy vlákna, prehrávač).
+/// Obrazovku vráti (aj po prehrávaní nanovo otvorenú); ostatné vstupy odloží do `ine` pre Domov.
+#[allow(clippy::too_many_arguments)]
+fn relacia_iptv(
+    mut o: Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
+    v: &Vzhlad,
+    znaky: &mut crate::s3::VstupZnakov,
+    ine: &mut Vec<Vstup>,
+) -> Result<(Obrazovka, KoniecIptv), String> {
+    use crate::iptv::KrokIptv;
+    let (mut r, prikazy) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
+    for p in prikazy {
+        let _ = vlakno.send(p);
+    }
+    println!("TV IPTV: otvorené (Živá TV)");
+    let mut minuta = i64::MIN;
+    loop {
+        let teraz_s = teraz_unix_ms().div_euclid(1000);
+        let mut kroky = Vec::new();
+        if teraz_s.div_euclid(60) != minuta {
+            minuta = teraz_s.div_euclid(60);
+            kroky.push(r.minuta(teraz_s, posun_miestneho_casu(teraz_s)));
+        }
+        if kroky.is_empty() {
+            let k = match vstup.recv_timeout(do_dalsej_minuty(teraz_unix_ms())) {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
+                    let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
+                    return Ok((o, KoniecIptv::KoniecVstupu));
+                }
+                Ok(Vstup::Iptv(sprava)) => vec![r.sprava(sprava)],
+                Ok(Vstup::Klaves(kod)) if r.pise_text() => {
+                    znaky.klaves(kod).map(|k| r.kluc(k)).into_iter().collect()
+                }
+                Ok(Vstup::Klaves(kod)) => {
+                    ovladac::z_klavesu(kod).and_then(kluc_domova).map(|k| r.kluc(k)).into_iter().collect()
+                }
+                Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
+                    znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
+                }
+                Ok(Vstup::Tlacidlo(t)) => kluc_domova(t).map(|k| r.kluc(k)).into_iter().collect(),
+                Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
+                    let _ = o.stav(StavObrazu::Zapnuty);
+                    r.kresli(v).iter().for_each(|k| o.prenes(k));
+                    Vec::new()
+                }
+                Ok(Vstup::Obraz(s)) => {
+                    let _ = o.stav(s);
+                    Vec::new()
+                }
+                Ok(x) => {
+                    ine.push(x);
+                    Vec::new()
+                }
+            };
+            kroky = k;
+        }
+        for krok in kroky {
+            for z in &krok.zaznam {
+                println!("TV {z}");
+            }
+            for p in krok.prikazy {
+                let _ = vlakno.send(p);
+            }
+            match krok.krok {
+                KrokIptv::Nic => {}
+                KrokIptv::Kresli => {
+                    if let Some(k) = r.kresli(v) {
+                        o.prenes(&k);
+                    }
+                }
+                KrokIptv::Zavriet => return Ok((o, KoniecIptv::Domov)),
+                KrokIptv::Prehraj(u) => {
+                    drop(o);
+                    // A8: prehrávanie = činnosť pre správcu systému (nezhasína obraz ani televízor)
+                    println!("PREHRAVANIE 1");
+                    let koniec = prehraj_prud(&u, vstup, odosli, vlakno, &mut r, ine);
+                    println!("PREHRAVANIE 0");
+                    if koniec {
+                        let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
+                        let (o2, _) = Obrazovka::otvor()?;
+                        return Ok((o2, KoniecIptv::KoniecVstupu));
+                    }
+                    let (o2, _) = Obrazovka::otvor()?;
+                    o = o2;
+                    if let Some(k) = r.kresli(v) {
+                        o.prenes(&k);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// I4: živá stanica v `klic --prehraj --prud` (D, I2). Úloha (adresa len na vstupe) ako prvá; CH+/CH− (aj
+/// ▲/▼) pošle vláknu ďalšiu stanicu a jej úlohu tomu istému prehrávaču (prepnutie v procese, D). Späť, Stop
+/// a Domov prehrávač zastavia. Vráti `true`, ak správca systému zavrel vstup.
+fn prehraj_prud(
+    uloha: &lyra_prud::UlohaPrudu,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    vlakno: &mpsc::Sender<crate::iptv::PrikazIptv>,
+    r: &mut crate::iptv::RelaciaIptv,
+    ine: &mut Vec<Vstup>,
+) -> bool {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+    let mut dieta = match Command::new("/proc/self/exe")
+        .args(["--prehraj", "--prud"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(d) => d,
+        Err(e) => {
+            println!("TV IPTV: prehrávač sa nespustil: {e}");
+            return false;
+        }
+    };
+    let (Some(mut vstup_prehravaca), Some(vystup)) = (dieta.stdin.take(), dieta.stdout.take()) else {
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        return false;
+    };
+    if let Err(e) = uloha.zapis(&mut vstup_prehravaca) {
+        println!("TV IPTV: úloha pre prehrávač sa nezapísala: {e}");
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        return false;
+    }
+    println!("TV IPTV: prehrávač spustený ({uloha:?})");
+    let tx = odosli.clone();
+    let citanie = std::thread::Builder::new().name("prehravac-prud".into()).spawn(move || {
+        for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
+            if tx.send(Vstup::Prehravac(r)).is_err() {
+                return;
+            }
+        }
+        let _ = tx.send(Vstup::PrehravacKoniec);
+    });
+    if citanie.is_err() {
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        return false;
+    }
+    let stop = |w: &mut std::process::ChildStdin| {
+        let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
+    };
+    let mut koniec_vstupu = false;
+    loop {
+        let tlacidlo = match vstup.recv() {
+            Ok(Vstup::Prehravac(riadok)) => {
+                // adresy nikdy do záznamu (prehrávač ich podľa D nevypisuje – obrana navyše)
+                if !riadok.contains("://") {
+                    println!("TV {riadok}");
+                }
+                continue;
+            }
+            Ok(Vstup::PrehravacKoniec) | Err(_) => break,
+            Ok(Vstup::Koniec) => {
+                koniec_vstupu = true;
+                stop(&mut vstup_prehravaca);
+                continue;
+            }
+            // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču
+            Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Uloha(u))) => {
+                if let Err(e) = u.zapis(&mut vstup_prehravaca) {
+                    println!("TV IPTV: úloha prepnutia sa nezapísala: {e}");
+                }
+                continue;
+            }
+            Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Zaznam(z))) => {
+                println!("TV {z}");
+                continue;
+            }
+            Ok(Vstup::Tlacidlo(t)) => t,
+            Ok(Vstup::Klaves(k)) => match ovladac::z_klavesu(k) {
+                Some(t) => t,
+                None => continue,
+            },
+            Ok(x) => {
+                ine.push(x);
+                continue;
+            }
+        };
+        let krok = match tlacidlo {
+            Tlacidlo::Dalsi | Tlacidlo::Hore => 1,
+            Tlacidlo::Predosly | Tlacidlo::Dole => -1,
+            Tlacidlo::Spat | Tlacidlo::Stop | Tlacidlo::Domov => {
+                stop(&mut vstup_prehravaca);
+                continue;
+            }
+            t => {
+                if let Some(p) = ovladac::prikaz_filmu(t) {
+                    let _ = writeln!(vstup_prehravaca, "{}", ovladac::riadok(p));
+                }
+                continue;
+            }
+        };
+        if let Some(i) = r.susedna(krok) {
+            r.prehravana = Some(i);
+            let _ = vlakno.send(crate::iptv::PrikazIptv::Prehraj(i));
+        }
+    }
+    drop(vstup_prehravaca);
+    let _ = dieta.wait();
+    koniec_vstupu
 }
 
 /// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
@@ -661,7 +911,7 @@ fn prehraj_s3(
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_))) => ine.push(x),
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_))) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
@@ -802,6 +1052,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let mut s3: Option<crate::s3::RelaciaS3> = None;
     // R436: číslice ovládača a USB klávesnica → znaky pri písaní adresy servera
     let mut znaky = crate::s3::VstupZnakov::default();
+    // I4 (F): vlákno IPTV (raz za beh procesu, až pri prvom otvorení Živej TV)
+    let mut iptv_vlakno: Option<mpsc::Sender<crate::iptv::PrikazIptv>> = None;
     o.kresli(&d, &v);
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
@@ -1062,6 +1314,29 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                         o.kresli(&d, &v);
                     }
+                    // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť
+                    Akcia::Spusti(Aplikacia::ZivaTv) => {
+                        if iptv_vlakno.is_none() {
+                            match spusti_iptv(odosli) {
+                                Ok(t) => iptv_vlakno = Some(t),
+                                Err(e) => println!("TV IPTV: {e}"),
+                            }
+                        }
+                        if let Some(t) = iptv_vlakno.clone() {
+                            let mut ine = Vec::new();
+                            let (o2, koniec) =
+                                relacia_iptv(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine)?;
+                            o = o2;
+                            if matches!(koniec, KoniecIptv::KoniecVstupu) {
+                                return Ok(());
+                            }
+                            obraz = StavObrazu::Zapnuty;
+                            for x in ine {
+                                let _ = odosli.send(x);
+                            }
+                        }
+                        o.kresli(&d, &v);
+                    }
                     // R434: Zdroje → Domáca sieť = server médií S3
                     Akcia::OtvorZdroj(DruhZdroja::DomacaSiet) => {
                         if s3_vlakno.is_none() {
@@ -1105,6 +1380,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 }
             }
             Ok(Vstup::Koniec) => return Ok(()),
+            // I4: správa vlákna IPTV po zatvorení Živej TV (napr. „stav uložený“) – len do záznamu
+            Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Zaznam(z))) => println!("TV {z}"),
+            Ok(Vstup::Iptv(_)) => {}
             // premenený vyššie
             Ok(Vstup::Klaves(_)) => {}
             // minúta – vybaví sa na začiatku slučky; R440: termín relácie S3 (hľadanie po pauze v písaní)
@@ -1140,7 +1418,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             }
             // počas filmu z USB relácia S3 nebeží – správa sa zahodí
             Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_))) => ine.push(x),
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_))) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
@@ -1370,6 +1648,13 @@ fn spusti_tv() -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn posun_casu_pre_iptv() {
+        // 5. 12. 2026 12:00 UTC – SEČ (+1 h); 1. 7. 2026 12:00 UTC – SELČ (+2 h)
+        assert_eq!(posun_miestneho_casu(1_796_472_000), 3600);
+        assert_eq!(posun_miestneho_casu(1_782_907_200), 7200);
+    }
 
     #[test]
     fn tlacidla_pre_prehravac_s3() {
