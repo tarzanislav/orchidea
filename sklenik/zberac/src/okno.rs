@@ -16,9 +16,11 @@
 //! času. Údaje pripravujú moduly `prehlad`, `farby` a `grafy` (čistá logika, skúšky na Linuxe) – okno ich len ukazuje.
 //!
 //! Vlastné väzby na user32, gdi32, comctl32, shell32, kernel32, dwmapi a uxtheme (prvky okna Windows – platforma)
-//! podľa vzoru ORCHIDEA Zapisovača (`sklenik/sadic/src/okno.rs`). Okno nič neodosiela a nič nemaže; v priečinku
+//! podľa vzoru ORCHIDEA Zapisovača (`sklenik/sadic/src/okno.rs`). Okno nič nemaže a odosiela len jedno: tlačidlo
+//! **Overiť** v okne služby sledovania pozretého (H17) sa na pokyn vlastníka spýta služby, či je token platný. V priečinku
 //! MERANIA len číta – zapisuje len súbor spotreby limitu (`_spotreba-limitu.txt`, synchronizácia ho neprenáša)
-//! a v priečinku nastavenia riadok `tema=` v `zberac.txt`.
+//! a v priečinku nastavenia riadok `tema=` v `zberac.txt` a nastavenie služby sledovania pozretého
+//! (`sledovanie-pozreteho.txt` – tlačidlo **Sledovanie pozretého…** dole a ponuka ikony).
 //!
 //! Kreslenie (WM_PAINT, WM_DRAWITEM, NM_CUSTOMDRAW, hlavičky) číta len stav vzhľadu `VZHLAD` a obraz grafu `GRAF`,
 //! nikdy stav okna `STAV` – Windows posiela správy kreslenia aj počas obnovy obsahu (stav je vtedy požičaný).
@@ -564,6 +566,7 @@ const ES_AUTOVSCROLL: u32 = 0x40;
 const ES_AUTOHSCROLL: u32 = 0x80;
 const ES_READONLY: u32 = 0x800;
 const ES_NUMBER: u32 = 0x2000;
+const ES_PASSWORD: u32 = 0x20;
 const SS_NOPREFIX: u32 = 0x80;
 const SS_ENDELLIPSIS: u32 = 0x4000;
 const SS_OWNERDRAW: u32 = 0xD;
@@ -610,6 +613,8 @@ const WM_UKAZ: u32 = WM_APP + 2;
 const WM_SKUSKA: u32 = WM_APP + 3;
 /// Nakresliť graf znova (zmena veľkosti, údajov, vzhľadu).
 const WM_GRAF: u32 = WM_APP + 4;
+/// H17: výsledok tlačidla Overiť z vlákna (WPARAM = `sledovanie::Overenie::cislo`)
+const WM_OVERENE: u32 = WM_APP + 5;
 const EM_LIMITTEXT: u32 = 0xC5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_CHANGE: usize = 0x300;
@@ -732,6 +737,8 @@ const ID_STAV: i32 = 104;
 const ID_TEMA_TMAVA: i32 = 106;
 const ID_TEMA_SVETLA: i32 = 107;
 const ID_EXPORT: i32 = 108;
+/// H17: okno služby sledovania pozretého
+const ID_SLEDOVANIE: i32 = 109;
 // karta 1 – Obrazy kariet a aktualizácie
 const ID_K1_NADPIS: i32 = 110;
 const ID_K1_KARTY: i32 = 111;
@@ -788,6 +795,16 @@ const ID_K0_PLAN: i32 = 207;
 // ponuka ikony
 const PONUKA_OTVOR: i32 = 1;
 const PONUKA_KONIEC: i32 = 2;
+const PONUKA_SLEDOVANIE: i32 = 3;
+// H17: prvky okna služby sledovania pozretého
+const ID_SL_INFO: i32 = 30;
+const ID_SL_ADRESA_POPIS: i32 = 31;
+const ID_SL_ADRESA: i32 = 32;
+const ID_SL_TOKEN_POPIS: i32 = 33;
+const ID_SL_TOKEN: i32 = 34;
+const ID_SL_STAV: i32 = 35;
+const ID_SL_OVERIT: i32 = 36;
+const ID_SL_ODOBRAT: i32 = 37;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
 const PRVKY_KARIET: [i32; 50] = [
@@ -897,6 +914,7 @@ const KARTA_DENNIK: usize = 6;
 /// Trieda hlavného okna (podľa nej druhé spustenie nájde bežiaci zberač).
 const TRIEDA: &str = "OrchideaZberacOkno";
 const TRIEDA_PRIECINKA: &str = "OrchideaZberacPriecinok";
+const TRIEDA_SLEDOVANIA: &str = "OrchideaZberacSledovanie";
 const TRIEDA_GRAFU: &str = "OrchideaZberacGraf";
 const NAZOV_SPRAV: &str = "ORCHIDEA – zberač meraní";
 
@@ -1094,6 +1112,9 @@ impl Vzhlad {
 thread_local! {
     static STAV: RefCell<Option<Stav>> = const { RefCell::new(None) };
     static VYSLEDOK_PRIECINKA: Cell<Option<Option<String>>> = const { Cell::new(None) };
+    /// H17: otvorené okno služby sledovania pozretého (0 = žiadne) a či ho zavrel vlastník
+    static SLEDOVANIE_OKNO: Cell<Hwnd> = const { Cell::new(0) };
+    static SLEDOVANIE_ZAVRETE: Cell<bool> = const { Cell::new(false) };
     static VZHLAD: RefCell<Vzhlad> = RefCell::new(Vzhlad::novy(true));
     /// Nakreslené grafy podľa prvku: (veľkosť plochy, pre ktorú je nakreslený, obraz).
     static GRAF: RefCell<HashMap<i32, ObrazGrafu>> = RefCell::new(HashMap::new());
@@ -1421,6 +1442,268 @@ pub fn opytaj_priecinok(predvoleny: &Path) -> Option<PathBuf> {
     let t = VYSLEDOK_PRIECINKA.with(|v| v.take()).flatten()?;
     let t = t.trim().trim_matches('"').trim();
     Some(if t.is_empty() { predvoleny.to_path_buf() } else { PathBuf::from(t) })
+}
+
+// ---------------------------------------------------------------- H17: služba sledovania pozretého
+
+/// Text stavu v okne služby podľa uloženého nastavenia – len verzia a stav, nikdy adresa ani token.
+fn stav_sledovania() -> String {
+    match crate::sledovanie::subor().map(|p| crate::sledovanie::nacitaj(&p)) {
+        Some(Ok(Some(n))) if n.sluzba().is_some() => {
+            format!("Služba je nastavená ({}). Uložený token sa nezobrazuje.", n.popis())
+        }
+        Some(Ok(Some(n))) => format!("Služba je odobratá ({}).", n.popis()),
+        Some(Ok(None)) => "Služba zatiaľ nie je nastavená.".into(),
+        Some(Err(e)) => e,
+        None => "Priečinok nastavenia nie je známy.".into(),
+    }
+}
+
+extern "system" fn sledovanie_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
+    let zavri = || {
+        SLEDOVANIE_ZAVRETE.with(|z| z.set(true));
+        // SAFETY: naše okno.
+        unsafe { DestroyWindow(hwnd) };
+    };
+    match m {
+        WM_COMMAND => {
+            let subor = crate::sledovanie::subor();
+            let stav = |t: &str| nastav_text(prvok(hwnd, ID_SL_STAV), t);
+            match (wp & 0xFFFF) as i32 {
+                ID_SL_OVERIT => {
+                    let (adresa, token) = (text(prvok(hwnd, ID_SL_ADRESA)), text(prvok(hwnd, ID_SL_TOKEN)));
+                    stav("Overujem…");
+                    // SAFETY: naše tlačidlo.
+                    unsafe { EnableWindow(prvok(hwnd, ID_SL_OVERIT), 0) };
+                    // sieť mimo vlákna okna; výsledok príde správou (zavreté okno ju už nedostane)
+                    let vlakno =
+                        std::thread::Builder::new().name("overenie-sledovania".into()).spawn(move || {
+                            let r = crate::sledovanie::over(subor.as_deref(), &adresa, &token);
+                            // SAFETY: PostMessageW smie volať ktorékoľvek vlákno.
+                            unsafe { PostMessageW(hwnd, WM_OVERENE, r.cislo(), 0) };
+                        });
+                    if vlakno.is_err() {
+                        stav(crate::sledovanie::Overenie::Siet.popis());
+                        // SAFETY: naše tlačidlo.
+                        unsafe { EnableWindow(prvok(hwnd, ID_SL_OVERIT), 1) };
+                    }
+                }
+                IDOK => {
+                    let t = match subor.as_deref() {
+                        Some(p) => match crate::sledovanie::uloz_platne(
+                            p,
+                            &text(prvok(hwnd, ID_SL_ADRESA)),
+                            &text(prvok(hwnd, ID_SL_TOKEN)),
+                        ) {
+                            Ok(n) => {
+                                nastav_text(prvok(hwnd, ID_SL_TOKEN), "");
+                                format!(
+                                    "Uložené ({}). Krabičky ho dostanú pri najbližšom spojení so zberačom.",
+                                    n.popis()
+                                )
+                            }
+                            Err(e) => e,
+                        },
+                        None => "Priečinok nastavenia nie je známy.".into(),
+                    };
+                    stav(&t);
+                }
+                ID_SL_ODOBRAT => {
+                    let otazka = "Odobrať službu sledovania pozretého? Krabičky token zmažú a prestanú hlásiť pozreté.";
+                    if sprava(hwnd, otazka, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
+                        let t = match subor.as_deref().map(crate::sledovanie::odober) {
+                            Some(Ok(Some(n))) => {
+                                nastav_text(prvok(hwnd, ID_SL_ADRESA), "");
+                                nastav_text(prvok(hwnd, ID_SL_TOKEN), "");
+                                format!(
+                                    "Odobraté ({}). Krabičky token zmažú pri najbližšom spojení so zberačom.",
+                                    n.popis()
+                                )
+                            }
+                            Some(Ok(None)) => "Služba nebola nastavená – nie je čo odobrať.".into(),
+                            Some(Err(e)) => e,
+                            None => "Priečinok nastavenia nie je známy.".into(),
+                        };
+                        stav(&t);
+                    }
+                }
+                IDCANCEL => zavri(),
+                _ => {}
+            }
+            0
+        }
+        WM_OVERENE => {
+            nastav_text(prvok(hwnd, ID_SL_STAV), crate::sledovanie::Overenie::z_cisla(wp).popis());
+            // SAFETY: naše tlačidlo.
+            unsafe { EnableWindow(prvok(hwnd, ID_SL_OVERIT), 1) };
+            0
+        }
+        WM_CLOSE => {
+            zavri();
+            0
+        }
+        WM_DESTROY => {
+            SLEDOVANIE_OKNO.with(|o| o.set(0));
+            // koniec malej slučky správ – len keď okno zavrel vlastník (pri konci zberača ju ukončí hlavné okno)
+            if SLEDOVANIE_ZAVRETE.with(|z| z.get()) {
+                // SAFETY: koniec malej slučky správ.
+                unsafe { PostQuitMessage(0) };
+            }
+            0
+        }
+        // SAFETY: ostatné správy spracuje Windows.
+        _ => unsafe { DefWindowProcW(hwnd, m, wp, lp) },
+    }
+}
+
+/// H17: okno **Služba sledovania pozretého** (tlačidlo v okne zberača alebo ponuka ikony): adresa služby, osobný
+/// token (pole s bodkami – uložený token sa nikdy nezobrazí), **Overiť** (len platný / neplatný / sieť), **Uložiť**,
+/// **Odobrať**. Nastavenie je v priečinku nastavenia ORCHIDEA (`%APPDATA%\ORCHIDEA\`), nie v priečinku MERANIA.
+fn sledovanie_okno(rodic: Hwnd) {
+    let otvorene = SLEDOVANIE_OKNO.with(|o| o.get());
+    if otvorene != 0 {
+        // SAFETY: naše okno.
+        unsafe { SetForegroundWindow(otvorene) };
+        return;
+    }
+    SLEDOVANIE_ZAVRETE.with(|z| z.set(false));
+    let ulozene = crate::sledovanie::subor().and_then(|p| crate::sledovanie::nacitaj(&p).ok().flatten());
+    let adresa = ulozene.as_ref().and_then(|n| n.sluzba()).map(|(a, _)| a.to_string()).unwrap_or_default();
+    let ma_token = ulozene.as_ref().is_some_and(|n| n.sluzba().is_some());
+    // SAFETY: obyčajné volania Win32; reťazce a štruktúry žijú počas volaní; okno žije, kým beží malá slučka.
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let trieda = w(TRIEDA_SLEDOVANIA);
+        let wc = WndClassExW {
+            velkost: std::mem::size_of::<WndClassExW>() as u32,
+            styl: 0,
+            proc_: Some(sledovanie_proc),
+            cls_extra: 0,
+            wnd_extra: 0,
+            instancia: inst,
+            ikona: 0,
+            kurzor: LoadCursorW(0, 32512usize as *const u16),
+            pozadie: (COLOR_WINDOW + 1) as isize,
+            menu: std::ptr::null(),
+            meno_triedy: trieda.as_ptr(),
+            ikona_mala: 0,
+        };
+        // druhé otvorenie: trieda už je (chyba sa nevadí)
+        RegisterClassExW(&wc);
+        let dpi = GetDpiForWindow(rodic).max(96);
+        let k = |v: i32| skaluj(v, dpi);
+        let styl = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let mut r = Rect { l: 0, t: 0, r: k(620), b: k(318) };
+        AdjustWindowRectExForDpi(&mut r, styl, 0, WS_EX_CONTROLPARENT, dpi);
+        let nazov = w("ORCHIDEA – služba sledovania pozretého");
+        let hwnd = CreateWindowExW(
+            WS_EX_CONTROLPARENT,
+            trieda.as_ptr(),
+            nazov.as_ptr(),
+            styl,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            r.r - r.l,
+            r.b - r.t,
+            rodic,
+            0,
+            inst,
+            std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return;
+        }
+        SLEDOVANIE_OKNO.with(|o| o.set(hwnd));
+        let font = pismo("Segoe UI", 15, 400, false, dpi);
+        let token = prvok_novy(
+            hwnd,
+            "EDIT",
+            "",
+            WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD,
+            WS_EX_CLIENTEDGE,
+            ID_SL_TOKEN,
+        );
+        SendMessageW(token, EM_LIMITTEXT, sklenik_korene::sledovanie::NAJDLHSI_TOKEN, 0);
+        let napoveda = w(if ma_token {
+            "uložený token sa nezobrazuje – prázdne pole ho ponechá"
+        } else {
+            "osobný token zo stránky služby"
+        });
+        SendMessageW(token, EM_SETCUEBANNER, 1, napoveda.as_ptr() as isize);
+        let prvky = [
+            (
+                prvok_novy(
+                    hwnd,
+                    "STATIC",
+                    "Krabičky hlásia službe sledovania pozretého, čo pozeráte z karty, USB a IPTV (obsah zo servera \
+                     S3 sleduje server sám). Osobný token si vytvorte na stránke služby a vložte ho sem – nikam inam.",
+                    SS_NOPREFIX,
+                    0,
+                    ID_SL_INFO,
+                ),
+                (16, 12, 588, 58),
+            ),
+            (
+                prvok_novy(hwnd, "STATIC", "Adresa služby:", SS_NOPREFIX, 0, ID_SL_ADRESA_POPIS),
+                (16, 84, 130, 24),
+            ),
+            (
+                prvok_novy(
+                    hwnd,
+                    "EDIT",
+                    &adresa,
+                    WS_TABSTOP | ES_AUTOHSCROLL,
+                    WS_EX_CLIENTEDGE,
+                    ID_SL_ADRESA,
+                ),
+                (150, 80, 454, 28),
+            ),
+            (
+                prvok_novy(hwnd, "STATIC", "Osobný token:", SS_NOPREFIX, 0, ID_SL_TOKEN_POPIS),
+                (16, 124, 130, 24),
+            ),
+            (token, (150, 120, 454, 28)),
+            (prvok_novy(hwnd, "STATIC", &stav_sledovania(), SS_NOPREFIX, 0, ID_SL_STAV), (16, 164, 588, 64)),
+            (prvok_novy(hwnd, "BUTTON", "Overiť", WS_TABSTOP, 0, ID_SL_OVERIT), (16, 266, 110, 34)),
+            (prvok_novy(hwnd, "BUTTON", "Odobrať", WS_TABSTOP, 0, ID_SL_ODOBRAT), (136, 266, 110, 34)),
+            (
+                prvok_novy(hwnd, "BUTTON", "Uložiť", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDOK),
+                (374, 266, 110, 34),
+            ),
+            (prvok_novy(hwnd, "BUTTON", "Zavrieť", WS_TABSTOP, 0, IDCANCEL), (494, 266, 110, 34)),
+        ];
+        for (h, (x, y, sirka, vyska)) in prvky {
+            MoveWindow(h, k(x), k(y), k(sirka), k(vyska), 1);
+            SendMessageW(h, WM_SETFONT, font as usize, 1);
+        }
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetForegroundWindow(hwnd);
+        // malá slučka správ (ako okno prvého spustenia) – hlavné okno dostáva svoje správy ďalej
+        let mut msg = Msg::default();
+        let mut kod = None;
+        loop {
+            let r = GetMessageW(&mut msg, 0, 0, 0);
+            if r <= 0 {
+                if r == 0 {
+                    kod = Some(msg.wparam as i32);
+                }
+                break;
+            }
+            if IsDialogMessageW(hwnd, &mut msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        // slučku ukončilo hlavné okno (koniec zberača) – okno služby zavrieť a koniec poslať ďalej hlavnej slučke
+        if !SLEDOVANIE_ZAVRETE.with(|z| z.get()) {
+            let h = SLEDOVANIE_OKNO.with(|o| o.get());
+            if h != 0 {
+                DestroyWindow(h);
+            }
+            PostQuitMessage(kod.unwrap_or(0));
+        }
+        DeleteObject(font);
+    }
 }
 
 // ---------------------------------------------------------------- vzhľad: tmavý / svetlý
@@ -2165,7 +2448,8 @@ fn rozloz(s: &mut Stav) {
     // riadok stavu a prepínač vzhľadu
     let stav_v = k(34);
     let ys = vyska - stav_v;
-    mv(ID_STAV, k(12), ys + k(9), sirka - k(340), k(18));
+    mv(ID_STAV, k(12), ys + k(9), sirka - k(530), k(18));
+    mv(ID_SLEDOVANIE, sirka - k(506), ys + k(4), k(180), k(26));
     mv(ID_EXPORT, sirka - k(316), ys + k(4), k(116), k(26));
     mv(ID_TEMA_TMAVA, sirka - k(190), ys + k(4), k(86), k(26));
     mv(ID_TEMA_SVETLA, sirka - k(100), ys + k(4), k(86), k(26));
@@ -2272,9 +2556,18 @@ fn vytvor_fonty(s: &mut Stav) {
         std::mem::replace(&mut v.fonty, fonty)
     })
     .unwrap_or([0; 5]);
-    for id in [ID_PAS_TEXT, ID_PAS_RADA, ID_PAS_TLACIDLO, ID_STAV, ID_TEMA_TMAVA, ID_TEMA_SVETLA, ID_EXPORT]
-        .into_iter()
-        .chain(PRVKY_KARIET)
+    for id in [
+        ID_PAS_TEXT,
+        ID_PAS_RADA,
+        ID_PAS_TLACIDLO,
+        ID_STAV,
+        ID_TEMA_TMAVA,
+        ID_TEMA_SVETLA,
+        ID_EXPORT,
+        ID_SLEDOVANIE,
+    ]
+    .into_iter()
+    .chain(PRVKY_KARIET)
     {
         let f = match id {
             ID_PAS_TEXT | ID_K0_DATUM | ID_K0_NADPIS_POC | ID_K0_NADPIS_DNES | ID_K0_NADPIS_PLAN
@@ -3529,13 +3822,15 @@ fn ukaz(s: &mut Stav) {
     obnov(s, true);
 }
 
-/// Ponuka ikony: „Otvoriť okno“, „Ukončiť zberač…“.
+/// Ponuka ikony: „Otvoriť okno“, „Služba sledovania pozretého…“ (H17), „Ukončiť zberač…“.
 fn ponuka(hwnd: Hwnd) {
-    let (otvor, koniec) = (w("Otvoriť okno"), w("Ukončiť zberač…"));
+    let (otvor, sledovanie, koniec) =
+        (w("Otvoriť okno"), w("Služba sledovania pozretého…"), w("Ukončiť zberač…"));
     // SAFETY: ponuku vytvoríme a zrušíme tu; reťazce žijú počas TrackPopupMenu.
     let volba = unsafe {
         let m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, PONUKA_OTVOR as usize, otvor.as_ptr());
+        AppendMenuW(m, MF_STRING, PONUKA_SLEDOVANIE as usize, sledovanie.as_ptr());
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(m, MF_STRING, PONUKA_KONIEC as usize, koniec.as_ptr());
         SetMenuDefaultItem(m, PONUKA_OTVOR as u32, 0);
@@ -3560,6 +3855,7 @@ fn ponuka(hwnd: Hwnd) {
         PONUKA_OTVOR => {
             s_stavom(ukaz);
         }
+        PONUKA_SLEDOVANIE => sledovanie_okno(hwnd),
         PONUKA_KONIEC => ukonci(hwnd),
         _ => {}
     }
@@ -3716,6 +4012,7 @@ fn prikaz(hwnd: Hwnd, id: i32, kod: usize) {
                 exportuj(hwnd, &koren);
             }
         }
+        ID_SLEDOVANIE if klik => sledovanie_okno(hwnd),
         ID_K3_OTVOR if klik => {
             let p = s_stavom(|s| {
                 let i = posli(prvok(s.hwnd, ID_K3_VYBER), CB_GETCURSEL, 0, 0);
@@ -4339,6 +4636,7 @@ pub fn spusti(u: Udaje) -> Option<i32> {
         tlacidlo(hwnd, "Tmavý", ID_TEMA_TMAVA, WS_GROUP);
         tlacidlo(hwnd, "Svetlý", ID_TEMA_SVETLA, 0);
         tlacidlo(hwnd, "Exportovať…", ID_EXPORT, 0);
+        tlacidlo(hwnd, "Sledovanie pozretého…", ID_SLEDOVANIE, 0);
         let nadpis = |id: i32, t: &str| prvok_novy(hwnd, "STATIC", t, SS_NOPREFIX | SS_ENDELLIPSIS, 0, id);
         // karta Prehľad
         nadpis(ID_K0_DATUM, "");

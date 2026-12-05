@@ -23,6 +23,8 @@ orchidea-formaty.workspace = true
 # okno zberača (Windows): farby a kreslič témy ORCHIDEE (vlákno C), písmo STONKA – grafy ako na TV
 orchidea-vzhlad.workspace = true
 orchidea-pismo.workspace = true
+# H17: služba sledovania pozretého – overenie osobného tokenu z okna (`sledovanie.rs`, GET /auth/me)
+lyra-pozrete.workspace = true
 
 [lints]
 workspace = true
