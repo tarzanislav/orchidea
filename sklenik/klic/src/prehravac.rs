@@ -184,25 +184,54 @@ fn edid_zo_sysfs() -> Option<Vec<u8>> {
 }
 
 fn schopnosti_zvuku_z_edid(edid: Option<Vec<u8>>) -> (SchopnostiHdmi, Option<VystupZvuku>, String) {
-    let Some(tv) = edid.as_deref().and_then(crate::zvuk::film::zvuk_z_edid) else {
+    let tv = edid.as_deref().and_then(crate::zvuk::film::zvuk_z_edid);
+    // analógový (iný ako HDMI) výstup zvolený v Nastaveniach na TV (A, H26): EDID televízora sa ho netýka
+    let analog = crate::zvuk::film::prednostny_vystup().filter(|m| !m.to_lowercase().contains("hdmi"));
+    if tv.is_none() && analog.is_none() {
         return (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into());
-    };
+    }
     match crate::zvuk::film::najdi_vystup() {
-        Ok(vy) => {
-            let s = SchopnostiHdmi {
-                formaty: vy.formaty.clone(),
-                max_kanalov: tv.lpcm_kanalov.min(vy.max_kanalov),
-                frekvencie: tv.frekvencie.iter().copied().filter(|f| vy.frekvencie.contains(f)).collect(),
-                max_bitov: tv.max_bitov,
-                priechod_ac3: false,
-                priechod_eac3: false,
-                oneskorenie_tv_ns: tv.oneskorenie_ms.map(|ms| ms as i64 * 1_000_000),
-            };
-            let popis = format!("{}({})", vy.zariadenie, vy.meno);
-            (s, Some(vy), popis)
-        }
+        Ok(vy) => match schopnosti_vystupu(tv.as_ref(), &vy, analog.as_deref()) {
+            Some(s) => {
+                let popis = format!("{}({})", vy.zariadenie, vy.meno);
+                (s, Some(vy), popis)
+            }
+            None => (bez_zvuku(), None, "nie(televízor nemá zvuk v EDID)".into()),
+        },
         Err(e) => (bez_zvuku(), None, format!("nie({e})")),
     }
+}
+
+/// Schopnosti výstupu: zvolená analógová karta (`analog` = jej meno z Nastavení) len podľa karty – stereo,
+/// frekvencie a formáty, ktoré ovládač prijal (16 bitov, pri S32 24); inak HDMI s televízorom z EDID (`None`, ak
+/// televízor zvuk nemá).
+fn schopnosti_vystupu(
+    tv: Option<&crate::zvuk::film::ZvukEdid>,
+    vy: &VystupZvuku,
+    analog: Option<&str>,
+) -> Option<SchopnostiHdmi> {
+    if analog == Some(vy.meno.as_str()) {
+        let s32 = vy.formaty.contains(&orchidea_media::r5::FormatVzoriekHdmi::S32Le);
+        return Some(SchopnostiHdmi {
+            formaty: vy.formaty.clone(),
+            max_kanalov: vy.max_kanalov.min(2),
+            frekvencie: vy.frekvencie.clone(),
+            max_bitov: if s32 { 24 } else { 16 },
+            priechod_ac3: false,
+            priechod_eac3: false,
+            oneskorenie_tv_ns: None,
+        });
+    }
+    let tv = tv?;
+    Some(SchopnostiHdmi {
+        formaty: vy.formaty.clone(),
+        max_kanalov: tv.lpcm_kanalov.min(vy.max_kanalov),
+        frekvencie: tv.frekvencie.iter().copied().filter(|f| vy.frekvencie.contains(f)).collect(),
+        max_bitov: tv.max_bitov,
+        priechod_ac3: false,
+        priechod_eac3: false,
+        oneskorenie_tv_ns: tv.oneskorenie_ms.map(|ms| ms as i64 * 1_000_000),
+    })
 }
 
 /// Snímky dekodéra ako buffre KMS (podľa indexu CAPTURE).
@@ -1389,6 +1418,37 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// Analógová karta zvolená v Nastaveniach: schopnosti len z karty (bez EDID), stereo; HDMI: prienik s EDID,
+    /// bez zvuku v EDID nič.
+    #[test]
+    fn schopnosti_analog_a_hdmi() {
+        use orchidea_media::r5::FormatVzoriekHdmi;
+        let vy = |meno: &str, formaty: Vec<FormatVzoriekHdmi>| VystupZvuku {
+            zariadenie: "pcmC1D0p".into(),
+            meno: meno.into(),
+            formaty,
+            frekvencie: vec![44_100, 48_000],
+            max_kanalov: 8,
+        };
+        let analog = vy("Headphones", vec![FormatVzoriekHdmi::S16Le]);
+        let s = schopnosti_vystupu(None, &analog, Some("Headphones")).unwrap();
+        assert_eq!((s.max_kanalov, s.max_bitov, s.frekvencie.clone()), (2, 16, vec![44_100, 48_000]));
+        assert!(s.oneskorenie_tv_ns.is_none() && !s.priechod_ac3);
+        let s32 = vy("Headphones", vec![FormatVzoriekHdmi::S32Le, FormatVzoriekHdmi::S16Le]);
+        assert_eq!(schopnosti_vystupu(None, &s32, Some("Headphones")).unwrap().max_bitov, 24);
+        // HDMI karta: bez EDID nič, s EDID prienik frekvencií a kanálov
+        let hdmi = vy("vc4hdmi0", vec![FormatVzoriekHdmi::S16Le]);
+        assert!(schopnosti_vystupu(None, &hdmi, Some("Headphones")).is_none());
+        let tv = crate::zvuk::film::ZvukEdid {
+            lpcm_kanalov: 2,
+            frekvencie: vec![32_000, 48_000],
+            max_bitov: 16,
+            ..Default::default()
+        };
+        let s = schopnosti_vystupu(Some(&tv), &hdmi, None).unwrap();
+        assert_eq!((s.max_kanalov, s.frekvencie), (2, vec![48_000]));
+    }
 
     #[test]
     fn riadok_vysledku_v_pevnom_tvare() {

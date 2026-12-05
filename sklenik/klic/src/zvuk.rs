@@ -638,7 +638,7 @@ pub mod film {
     }
 
     /// Prednostná karta: nastavená v procese, inak z prostredia (proces prehrávača spustený z Domova).
-    fn prednostny_vystup() -> Option<String> {
+    pub(crate) fn prednostny_vystup() -> Option<String> {
         PREDNOSTNY_VYSTUP
             .lock()
             .unwrap_or_else(|e| e.into_inner())
