@@ -18,7 +18,7 @@ use orchidea_pismo::{Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::ikony_aplikacii::{self, Aplikacia};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R, R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R, R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, Obrazok, PozadieDomova, StavPocasia, rez_hodin, zameranie};
 use orchidea_vzhlad::tema::{CLONA_OBRAZU, Tema};
 use orchidea_vzhlad::znak::{self, Znak};
@@ -240,7 +240,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlzni
         k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
         let datum = texty::datum(j, u.datum);
         k.text(&datum, dn.x + 32.0, dn.y + 32.0 + hodiny.velkost + 24.0 + st.text.velkost, st.text, t.text);
-        if let Some(m) = texty::meniny(j, &u.meniny) {
+        if let Some(m) = riadok_menin(k, j, &u.meniny, dn.w - 32.0 - 20.0, st.popis) {
             k.text(&m, dn.x + 32.0, dn.y + dn.h - 28.0, st.popis, t.text_druhy);
         }
     }
@@ -315,7 +315,7 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
             zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
         }
         k.text(&texty::datum(j, u.datum), TV_OKRAJ_X, r.zaklad_datumu - posun, st.text, t.text);
-        if let Some(m) = texty::meniny(j, &u.meniny) {
+        if let Some(m) = riadok_menin(k, j, &u.meniny, r.pocasie.x - 24.0 - TV_OKRAJ_X, st.popis) {
             k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
         }
         if let Some(p) = u.pocasie.udaje() {
@@ -685,8 +685,29 @@ pub fn setric(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
     let (x, y) = (220.0 + dx, 520.0 + dy);
     k.cisla(&cas(u.cas), x, y, hodiny, tlmena);
     k.text(&texty::datum(j, u.datum), x + 4.0, y + 40.0 + st.text.velkost, st.text, tlmena);
-    if let Some(m) = texty::meniny(j, &u.meniny) {
+    if let Some(m) = riadok_menin(&k, j, &u.meniny, W - TV_OKRAJ_X - x - 4.0, st.popis) {
         k.text(&m, x + 4.0, y + 80.0 + st.text.velkost + st.popis.velkost, st.popis, tlmena2);
     }
     k
+}
+
+/// Riadok menín do šírky `sirka`: všetky skupiny („Name day: Ondřej · SK Ondrej, Andrej“), keď sa nezmestia, len
+/// prvá skupina, nakoniec skrátený s výpustkou (A 7436241818 – v angličtine pri bežnom písme presahoval).
+fn riadok_menin(
+    k: &Kreslic,
+    j: Jazyk,
+    m: &[crate::udalosti::Meniny],
+    sirka: f32,
+    rez: Rez,
+) -> Option<String> {
+    let cely = texty::meniny(j, m)?;
+    if k.sirka(&cely, rez) <= sirka {
+        return Some(cely);
+    }
+    let prva = m.iter().position(|s| !s.mena.is_empty())?;
+    let kratky = texty::meniny(j, &m[prva..=prva])?;
+    if k.sirka(&kratky, rez) <= sirka {
+        return Some(kratky);
+    }
+    Some(crate::s3::detail::skrat(k, &kratky, sirka, rez))
 }
