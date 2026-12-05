@@ -198,9 +198,14 @@ impl Kreslic {
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let r = r.min(hx).min(hy);
         let (sw, sh) = (self.p.sirka as i32, self.p.vyska as i32);
+        // H27: vnútro tvaru tieň nemá – vzdialenosť sa tam nepočíta
+        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
         for py in ((y - roz).floor() as i32).max(0)..((y + h + dy + roz).ceil() as i32).min(sh) {
             for px in ((x - roz).floor() as i32).max(0)..((x + w + roz).ceil() as i32).min(sw) {
                 let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                if vnutri(bx, by) {
+                    continue;
+                }
                 let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
                 if mimo <= 0.0 {
                     continue;
@@ -743,6 +748,47 @@ mod skusky {
             let r = r.min(hx).min(hy);
             q.tvar(x, y, x + w, y + h, 0x3366CC, a, |px, py| zaobleny(px - cx, py - cy, hx, hy, r));
             assert!(p.p.body == q.p.body, "obdĺžnik {mierka} {x} {y} {w} {h} {r} {a}");
+        }
+    }
+
+    /// H27: tieň mimo tvaru s preskočeným vnútrom je bod po bode rovnaký ako počítaný v každom bode.
+    #[test]
+    fn tien_mimo_rychle_vnutro_rovnake() {
+        for &(mierka, x, y, w, h, r, dy, roz, sila) in &[
+            (1.0, 30.0, 20.0, 160.0, 110.0, 24.0, 10.0, 28.0, 90u8),
+            (1.5, 10.2, 5.7, 90.3, 40.1, 0.0, 4.0, 12.0, 40),
+            (0.5, 60.0, 60.0, 3.0, 2.0, 1.0, 2.0, 6.0, 255),
+        ] {
+            let mut p = Kreslic::novy(240.0, 180.0, mierka, 0);
+            for (i, b) in p.p.body.iter_mut().enumerate() {
+                *b = (i as u32).wrapping_mul(3_266_489_917) & 0xFF_FFFF;
+            }
+            let mut q = Kreslic::novy(240.0, 180.0, mierka, 0);
+            q.p.body.clone_from(&p.p.body);
+            p.tien_mimo(x, y, w, h, r, dy, roz, sila);
+            // vzor: pôvodný výpočet v každom bode
+            let m = mierka;
+            let (x, y, w, h, r, dy, roz) = (x * m, y * m, w * m, h * m, r * m, dy * m, roz * m);
+            let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+            let r = r.min(hx).min(hy);
+            let (sw, sh) = (q.p.sirka as i32, q.p.vyska as i32);
+            for py in ((y - roz).floor() as i32).max(0)..((y + h + dy + roz).ceil() as i32).min(sh) {
+                for px in ((x - roz).floor() as i32).max(0)..((x + w + roz).ceil() as i32).min(sw) {
+                    let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let mimo = (zaobleny(bx - cx, by - cy, hx, hy, r) + 0.5).clamp(0.0, 1.0);
+                    if mimo <= 0.0 {
+                        continue;
+                    }
+                    let d = zaobleny(bx - cx, by - cy - dy, hx, hy, r);
+                    let v = if d <= 0.0 { 1.0 } else { (1.0 - d / roz).max(0.0).powi(2) };
+                    let a = (sila as f32 * v * mimo).round() as u8;
+                    if a > 0 {
+                        let i = py as usize * q.p.sirka + px as usize;
+                        q.p.body[i] = zmiesaj(q.p.body[i], 0x000000, a);
+                    }
+                }
+            }
+            assert!(p.p.body == q.p.body, "tieň mimo {mierka} {x} {y}");
         }
     }
 
