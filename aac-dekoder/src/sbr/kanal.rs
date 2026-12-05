@@ -204,7 +204,12 @@ impl KanalSbr {
             if ramec.is_none() {
                 x[..PASIEM_ANALYZY].copy_from_slice(&self.x_low[i]);
             } else {
-                let k = if l < self.l_temp { self.k_temp } else { kx }.min(PASIEM_ANALYZY);
+                let k_pred = if super::varianty::prekrytie_od_vacsieho_kx() {
+                    self.k_temp.max(kx)
+                } else {
+                    self.k_temp
+                };
+                let k = if l < self.l_temp { k_pred } else { kx }.min(PASIEM_ANALYZY);
                 x[..k].copy_from_slice(&self.x_low[i][..k]);
                 x[k..].copy_from_slice(&self.y[i][k..]);
             }

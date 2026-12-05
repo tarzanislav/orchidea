@@ -838,7 +838,7 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
 
 
-def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 96)):
+def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 16384)):
     """Riadky rozboru: pre najhorší kanál chyba každého rámca v dB voči energii vzoru (rámce s tichým vzorom sa
     vynechajú) pri niekoľkých variantoch a vlastnosti rámcov SBR (`aac_pcm` s AAC_SBR_RAMCE=1); súhrn podielu zlých
     rámcov podľa resetu, xover, triedy mriežky a lA."""
@@ -906,7 +906,7 @@ def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 96)):
     return von
 
 
-VARIANTY_HE = (0,)
+VARIANTY_HE = (0, 16384)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
@@ -945,8 +945,8 @@ def iso_he(adresar):
         return
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
           "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`, záplaty a reset podľa N5203, PS vždy miešanie Ra "
-          "ako dekodér základnej úrovne, PS 34 → 20 podľa SP tab. 8.20 s odrezaním k nule); 8192 = PS 34 → 20 s delením "
-          "nadol. "
+          "ako dekodér základnej úrovne, PS 34 → 20 podľa SP tab. 8.20, pri resete ostane zvyšok Y za rámcom); 16384 = "
+          "zvyšok Y predošlého rámca v syntéze od max(kx′, kx). "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "

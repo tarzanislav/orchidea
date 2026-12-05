@@ -15,13 +15,17 @@
 //! Bity (predvolené = potvrdené; bit = alternatíva): **0** – syntéza od podvzorku 0 (N5203, oneskorenie 1090);
 //! **1** – v menovateli zosilnenia `Q_M²` (N5203); **2** – `S_M` v celom pásme so sínusovkou (`S_Mapped`, N5203);
 //! **3** – `δ` zosilnenia bez `lAPrev` (N5203); **4** – index fázy sínusovky doslovne podľa N5203;
-//! **5** – pri resete len index šumu a história vyhladenia (zvyšok `Y` za rámcom, fáza sínusovky, `S′_Index`
-//! a `lAPrev` ostanú); **6** – pri resete ostane `bwArray′` a `invf_mode′`; **7** – vyhladenie aj v obálke
+//! **5** – pri resete všetko vynulovať (aj zvyšok `Y` za rámcom, fázu sínusovky, `S′_Index`, `lAPrev` – predvolené
+//! je vynulovať len index šumu a históriu vyhladenia); **6** – pri resete ostane `bwArray′` a `invf_mode′`; **7** – vyhladenie aj v obálke
 //! `lAPrev` (N5203); **8** – záplaty: skok na koniec `fMaster` už pri `fMaster(k) − sb < 3`; **9** – pri resete
 //! ostanú predošlé obálky a šumové prahy (delta v čase po resete, napr. šum pri rovnakom `NQ`); **10** – pri
 //! resete ostane index šumu; **11** – pri resete ostane história vyhladenia `G_Temp`, `Q_Temp`; **12** – PS:
 //! miešanie Rb pri `icc_mode` 3–5 (neobmedzený dekodér; predvolené je vždy Ra ako dekodér základnej úrovne);
-//! **13** – PS 34 → 20 (SP tab. 8.20): delenie nadol namiesto odrezania k nule.
+//! **13** – PS 34 → 20 (SP tab. 8.20): delenie nadol namiesto odrezania k nule; **14** – zvyšok `Y` predošlého
+//! rámca v syntéze od `max(kx′, kx)` namiesto `kx′` (N5203 `kTemp = lsb′`).
+//!
+//! Na b981d24 (rozbor po rámcoch gh_32_2): pri resete ponechaný zvyšok `Y` za rámcom opraví rámce VARFIX po resete
+//! (zlých 244 → 75) → predvolené; zvyšné zlé rámce majú prekrytie a `kx` väčšie ako v predošlom rámci.
 //!
 //! Na 44fe9fc: režim „downsampled“ ✅ (7 tokov, K 22–23); PS proti vzorom základnej úrovne (`…_bl`): ps_00–02,
 //! 04 (IPD/OPD ignorované), 05 ✅, ps_03 (jemná IID a Rb) K 4 (FFmpeg proti nám K 21); varianty resetu 1120 = 96
@@ -69,9 +73,9 @@ pub fn faza_sinusovky_doslovne() -> bool {
     variant() & 16 != 0
 }
 
-/// Pri resete hlavičky vynulovať len index šumu a históriu vyhladenia – len variant.
+/// Pri resete hlavičky vynulovať len index šumu a históriu vyhladenia (potvrdené rozbormi gh_*; variant: všetko).
 pub fn reset_len_sum_a_vyhladenie() -> bool {
-    variant() & 32 != 0
+    variant() & 32 == 0
 }
 
 /// Pri resete hlavičky ponechať `bwArray′` a `invf_mode′` – len variant.
@@ -112,4 +116,9 @@ pub fn ps_vzdy_ra() -> bool {
 /// PS 34 → 20: priemer indexov delením nadol (predvolené ANSI-C odrezanie k nule) – len variant.
 pub fn ps_34_nadol() -> bool {
     variant() & 8192 != 0
+}
+
+/// Zvyšok `Y` predošlého rámca v syntéze od `max(kx′, kx)` – len variant.
+pub fn prekrytie_od_vacsieho_kx() -> bool {
+    variant() & 16384 != 0
 }
