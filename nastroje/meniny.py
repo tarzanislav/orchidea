@@ -851,8 +851,9 @@ def hlavny(argv):
             diagnostika.append(f"{k}: z článkov dní {len(kal[k])} dní")
             if len(kal[k]) >= 360:
                 kalendare[k] = kal[k]
-                sekcia = "Svátky (Česko)" if k == "CZ" else "Sviatky / Meniny (Slovensko)"
-                zdroje[k] = (f"{popis}, sekcia {sekcia}", rev)
+                sekcia = ("veta „Svátek má …“ v úvode, inak sekcia Svátky (Česko); sviatky nie z Wikipédie, ale zákon "
+                          "č. 245/2000 Sb." if k == "CZ" else "sekcia Sviatky / Meniny (Slovensko)")
+                zdroje[k] = (f"{popis}, {sekcia}", rev)
                 continue
         kal, popis, rev = zaloha(k, volby[k], diagnostika)
         if kal:
@@ -888,7 +889,7 @@ def hlavny(argv):
         if wd is not None:
             druhe.append(("Wikidata P1750", wd[k]))
         krizovy = {"CZ": "sk", "SK": "cs"}[k]
-        if krizovy in z_clankov and z_clankov[krizovy][0][k]:
+        if krizovy in z_clankov and any(v[0] for v in z_clankov[krizovy][0][k].values()):
             druhe.append((f"články dní {krizovy}.wikipedia", z_clankov[krizovy][0][k]))
         for meno, data in druhe:
             hlava, rozdiely = porovnaj(kal, data, meno)
