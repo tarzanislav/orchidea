@@ -831,6 +831,8 @@ fn prehraj_prud(
             Some(t) => match vstup.recv_timeout(t.saturating_duration_since(std::time::Instant::now())) {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let k = r.cas_vyprsal(std::time::Instant::now());
+                    // panel čísla nad obrazom skryť (D 80b046d)
+                    let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
                     for z in k.zaznam {
                         println!("TV {z}");
                     }
@@ -912,6 +914,8 @@ fn prehraj_prud(
         let krok = match tlacidlo {
             Tlacidlo::Cislo(c) => {
                 let k = r.cislica(c, std::time::Instant::now());
+                // rozpísané číslo a meno stanice nad obrazom (panel C v rovine OSD prehrávača, D 80b046d)
+                let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(r.rozpisane_cislo()));
                 for z in k.zaznam {
                     println!("TV {z}");
                 }

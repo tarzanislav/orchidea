@@ -935,8 +935,9 @@ pub struct RelaciaIptv {
     cas: Option<(i64, i32)>,
     /// index prehrávanej stanice (pre CH+/CH−)
     pub prehravana: Option<usize>,
-    /// čísla staníc (index → číslo) pre voľbu číslom z ovládača
+    /// čísla a mená staníc (index → číslo, meno) pre voľbu číslom z ovládača
     cisla: Vec<u32>,
+    mena: Vec<String>,
     /// rozpísané číslo stanice: hodnota, počet číslic, čas poslednej číslice
     cislo: Option<(u32, u8, std::time::Instant)>,
     /// obrazovky pod VOD (zoznam staníc, knižnica pod detailom) – Späť sa vráti
@@ -955,6 +956,7 @@ impl RelaciaIptv {
             cas: None,
             prehravana: None,
             cisla: Vec::new(),
+            mena: Vec::new(),
             cislo: None,
             spat: Vec::new(),
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
@@ -1224,6 +1226,14 @@ impl RelaciaIptv {
         }
     }
 
+    /// Rozpísané číslo pre panel nad obrazom (D 80b046d, `PRUD_CISLO`): číslo, počet číslic a meno stanice s týmto
+    /// číslom (`None` = nie je v zozname); `None` = nič sa nepíše.
+    pub fn rozpisane_cislo(&self) -> Option<(u32, u8, Option<&str>)> {
+        let (n, pocet, _) = self.cislo?;
+        let meno = self.cisla.iter().position(|&x| x == n).and_then(|i| self.mena.get(i)).map(String::as_str);
+        Some((n, pocet, meno))
+    }
+
     /// Kedy sa vyberie rozpísané číslo stanice.
     pub fn termin(&self) -> Option<std::time::Instant> {
         self.cislo.map(|(_, _, t)| t + PAUZA_CISLA)
@@ -1285,6 +1295,7 @@ impl RelaciaIptv {
                     return v;
                 }
                 self.cisla = u.stanice.iter().map(|x| x.cislo).collect();
+                self.mena = u.stanice.iter().map(|x| x.meno.clone()).collect();
                 let mut z = orchidea_tv::iptv::ZoznamStanic::nova(self.stupnica, *u);
                 if let Some((teraz, posun_s)) = self.cas {
                     z.udalost(UdalostStanic::Cas { teraz, posun_s });
@@ -1750,10 +1761,15 @@ mod testy {
             r.cislica(c, t0);
         }
         assert!(matches!(r.cislica(0, t0).krok, KrokIptv::Kresli), "rozpísané číslo v hlavičke");
+        assert_eq!(r.rozpisane_cislo(), Some((0, 3, None)), "000 nie je v zozname");
         let v = r.cislica(3, t0);
         assert_eq!(v.prikazy, vec![PrikazIptv::Prehraj(2)], "číslo 0003 po štvrtej číslici");
+        assert_eq!(r.rozpisane_cislo(), None);
+        r.cislica(1, t0);
+        assert_eq!(r.rozpisane_cislo(), Some((1, 1, Some("S0"))));
         r.cislica(9, t0);
         let v = r.cas_vyprsal(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(r.rozpisane_cislo(), None);
         assert!(v.prikazy.is_empty() && v.zaznam[0].contains("9 nie je"));
         // Domov aj Späť zo zoznamu → odchod (stav na kartu)
         let v = r.kluc(Kluc::Domov);
