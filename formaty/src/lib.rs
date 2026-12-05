@@ -1,4 +1,5 @@
-//! **Obrazové formáty vlastným kódom** – PNG, JPEG, JPEG XL, TIFF a OpenEXR (E1, krok 3; R207, R211).
+//! **Obrazové formáty vlastným kódom** – PNG, JPEG, JPEG XL, TIFF a OpenEXR (E1, krok 3; R207, R211); obrazové titulky
+//! Blu-ray PGS (`pgs`).
 #![forbid(unsafe_code)]
 
 pub mod deflate;
@@ -10,6 +11,7 @@ pub mod jxl;
 pub mod kontrola;
 pub mod nahlad;
 pub mod obraz;
+pub mod pgs;
 pub mod png;
 pub mod polovicna;
 pub mod priestor;

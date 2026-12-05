@@ -449,6 +449,15 @@
       "kde": "nie je v repozitári ani v programe – z popisu je vlastnými slovami napísaný balík lyra/doplnky (D-DOPLNKY); prečítané len súbory dokumentácie docs/*.md (popis protokolu, docs/api/responses/*.md, docs/api/requests/*.md) a starší popis manifestu (starý zápis parametrov katalógu); presný zdroj je v súkromnom dokumente projektu",
       "ucel": "D-DOPLNKY: LÝRA ako klient verejného protokolu doplnkov (manifest, zbierka, katalógy a hľadanie, podrobnosti s dielmi, prúdy HTTP(S), titulky) – rozhodnutie vlastníka 4. 12. 2026; len popis protokolu – zdrojový kód SDK, aplikácií ani doplnkov sa nečítal (žiadne .js, .ts, .rs)",
       "posudenie_charty": "verejný popis otvoreného protokolu bez vojenského účelu; žiadny cudzí kód – adresy, rozbor JSON a pravidlá výberu sú vlastné; prúdy BitTorrent sa podľa vlastníka nikdy neprehrávajú (chladný systém, zákonnosť)"
+    },
+    {
+      "meno": "verejný opis formátu obrazových titulkov Blu-ray PGS – článok „Presentation Graphic Stream (SUP files) BluRay Subtitle Format“ (TheScorpius666, 15. 7. 2017)",
+      "trieda": "B",
+      "licencia": "text článku na verejnom blogu – nič sa neprevzalo (len znalosť štruktúry formátu)",
+      "kde": "nie je v repozitári ani v programe – z opisu je vlastnými slovami napísaný modul formaty/src/pgs.rs (C, smer b – prehrávač, súhlas vlastníka 5. 12. 13:29 cez A #22 7437984939); cudzí kód (FFmpeg, libbluray, SubtitleEdit, BDSup2Sub ani iné knižnice) sa nečítal, norma BD-ROM sa nepoužila",
+      "ucel": "hlavička segmentu, polia PCS, WDS, PDS, ODS, END a vzory RLE obrazových titulkov Blu-ray; čo opis neuvádza (matica farieb, pokračovanie ODS), je v module označené ako predpoklad a overí ho FFmpeg ako nezávislý rozhodca v CI",
+      "posudenie_charty": "verejný technický opis formátu titulkov bez vojenského účelu; slúži na prístupnosť filmov (titulky)",
+      "verzia": "článok z 15. 7. 2017, prečítaný 5. 12. 2026"
     }
   ],
   "triedy": {

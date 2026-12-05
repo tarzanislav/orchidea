@@ -937,6 +937,16 @@ jobs:
           { echo '```'; cat vysledok_qr.md; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           cat vysledok_qr.md
           exit $kod
+      - name: Obrazové titulky Blu-ray (PGS) – rozhodca FFmpeg (poloha, RLE, paleta, priehľadnosť, matica BT.709)
+        shell: bash
+        run: |
+          sh nastroje/balicky.sh ffmpeg
+          cargo build --locked --release -p orchidea-formaty --example pgs_vzorka
+          kod=0
+          python3 -I formaty/nastroje/pgs_rozhodca.py target/release/examples/pgs_vzorka "$RUNNER_TEMP/pgs" > vysledok_pgs.md || kod=$?
+          { echo '### Obrazové titulky PGS – rozhodca FFmpeg'; cat vysledok_pgs.md; } >> "$GITHUB_STEP_SUMMARY"
+          cat vysledok_pgs.md
+          exit $kod
       - name: Dlhý fuzzer čítačiek (štyri semienka)
         run: |
           for s in 1 2 3 4; do

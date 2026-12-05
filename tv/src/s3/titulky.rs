@@ -45,6 +45,11 @@ pub enum UdalostTitulkov {
     Osd(Option<f32>),
     /// veľkosť titulkov z nastavení
     Velkost(super::VelkostTitulkov),
+    /// obrazové titulky Blu-ray (PGS): `true` = zapnúť a vymazať rad (nová stopa alebo skok v čase), `false` =
+    /// vypnúť
+    ObrazoveTitulky(bool),
+    /// segment PGS od prúdu D: druh (0x14–0x17, 0x80), dáta bez hlavičky, čas zobrazenia (ms)
+    SegmentPgs { druh: u8, data: Vec<u8>, pts_ms: u64 },
 }
 
 /// Jeden kus textu s jedným formátom na riadku obrazovky.
@@ -96,6 +101,8 @@ pub struct TitulkyS3 {
     /// indexy zobrazených udalostí
     zobrazene: Vec<usize>,
     riadky: Vec<Riadok>,
+    /// obrazové titulky PGS (zapnuté udalosťou `ObrazoveTitulky(true)`)
+    pgs: Option<Box<super::titulky_pgs::TitulkyPgs>>,
 }
 
 /// Farby tried WebVTT (§5 – predvolené triedy farieb textu).
@@ -136,7 +143,13 @@ impl TitulkyS3 {
             velkost: super::VelkostTitulkov::Stredne,
             zobrazene: Vec::new(),
             riadky: Vec::new(),
+            pgs: None,
         }
+    }
+
+    /// Obrazové titulky PGS, ak sú zapnuté.
+    pub fn pgs(&self) -> Option<&super::titulky_pgs::TitulkyPgs> {
+        self.pgs.as_deref()
     }
 
     /// Rez písma titulkov.
@@ -168,9 +181,16 @@ impl TitulkyS3 {
 
     /// Mediálny čas (ms) ďalšej zmeny zobrazených titulkov – hostiteľ môže dovtedy nič neposielať.
     pub fn dalsia_zmena_ms(&self) -> Option<u64> {
-        let t = self.titulky.as_ref()?;
-        let z = t.dalsia_zmena(self.cas_ns())?;
-        Some(((z / 1_000_000) + self.posun_ms).max(0) as u64)
+        let pgs = self.pgs.as_ref().and_then(|p| p.dalsia_zmena_ms());
+        let text = self
+            .titulky
+            .as_ref()
+            .and_then(|t| t.dalsia_zmena(self.cas_ns()))
+            .map(|z| ((z / 1_000_000) + self.posun_ms).max(0) as u64);
+        match (pgs, text) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Oblasť všetkých riadkov (s rezervou na vyhladenie); `None` = nič nezobrazené.
@@ -189,6 +209,33 @@ impl TitulkyS3 {
 
     /// Odozva na udalosť: oblasť roviny na prekreslenie (body 1920 × 1080).
     pub fn udalost(&mut self, u: UdalostTitulkov) -> Option<Obdlznik> {
+        let pgs = match &u {
+            UdalostTitulkov::SegmentPgs { druh, data, pts_ms } => {
+                return self.pgs.as_mut().and_then(|p| p.segment(*druh, data, *pts_ms));
+            }
+            UdalostTitulkov::ObrazoveTitulky(zapnut) => {
+                let pred = self.pgs.as_ref().and_then(|p| p.oblast());
+                self.pgs = zapnut.then(|| {
+                    let mut p = Box::new(super::titulky_pgs::TitulkyPgs::nove());
+                    p.nastav_posun(self.posun_ms);
+                    p.nastav_cas(self.cas_ms);
+                    p
+                });
+                return pred;
+            }
+            UdalostTitulkov::Cas(ms) => self.pgs.as_mut().and_then(|p| p.nastav_cas(*ms)),
+            UdalostTitulkov::Posun(ms) => self.pgs.as_mut().and_then(|p| p.nastav_posun(*ms)),
+            _ => None,
+        };
+        let text = self.udalost_textu(u);
+        match (pgs, text) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Udalosť pre textové titulky.
+    fn udalost_textu(&mut self, u: UdalostTitulkov) -> Option<Obdlznik> {
         let pred_oblast = self.oblast();
         let pred_riadky = std::mem::take(&mut self.riadky);
         // rozloženie (meranie textu) len pri zmene – čas chodí často
@@ -215,6 +262,7 @@ impl TitulkyS3 {
                 self.velkost = v;
                 zmena
             }
+            UdalostTitulkov::ObrazoveTitulky(_) | UdalostTitulkov::SegmentPgs { .. } => false,
         };
         let zobrazene: Vec<usize> = match &self.titulky {
             Some(t) => {
@@ -455,6 +503,9 @@ impl TitulkyS3 {
 
     /// Nakreslí titulky do kresliča – **po OSD** (titulky sú nad jeho panelom, ale jeho clona by ich stmavila).
     pub fn kresli_do(&self, k: &mut Kreslic, _v: &Vzhlad) {
+        if let Some(p) = &self.pgs {
+            p.kresli_do(k);
+        }
         let st = &self.stupnica;
         let lh = self.vyska_riadku();
         let px = st.rozmer(16.0);
