@@ -12,7 +12,6 @@ pub struct Geometria {
     pub sirka_ctb: usize,
     pub vyska_ctb: usize,
     pub log2_min_tb: u32,
-    pub sirka_tb: usize,
     /// CtbAddrRsToTs a CtbAddrTsToRs
     pub rs_na_ts: Vec<u32>,
     pub ts_na_rs: Vec<u32>,
@@ -21,8 +20,6 @@ pub struct Geometria {
     /// hranice stĺpcov a riadkov dlaždíc v CTB (colBd, rowBd) – posledná hodnota je šírka/výška v CTB
     pub stlpce: Vec<usize>,
     pub riadky: Vec<usize>,
-    /// MinTbAddrZs v rastri najmenších transformačných blokov
-    pub zs: Vec<u32>,
 }
 
 impl Geometria {
@@ -60,26 +57,6 @@ impl Geometria {
         }
         let log2_ctb = sps.log2_ctb;
         let log2_min_tb = sps.log2_min_tb;
-        let d = log2_ctb - log2_min_tb;
-        let sirka_tb = sc << d;
-        let vyska_tb = sr << d;
-        let mut zs = vec![0u32; sirka_tb * vyska_tb];
-        for y in 0..vyska_tb {
-            for x in 0..sirka_tb {
-                let rs = (y >> d) * sc + (x >> d);
-                let mut p = rs_na_ts[rs] << (2 * d);
-                for i in 0..d {
-                    let m = 1usize << i;
-                    if x & m != 0 {
-                        p += (m * m) as u32;
-                    }
-                    if y & m != 0 {
-                        p += (2 * m * m) as u32;
-                    }
-                }
-                zs[y * sirka_tb + x] = p;
-            }
-        }
         Geometria {
             sirka: sps.sirka as usize,
             vyska: sps.vyska as usize,
@@ -87,20 +64,23 @@ impl Geometria {
             sirka_ctb: sc,
             vyska_ctb: sr,
             log2_min_tb,
-            sirka_tb,
             rs_na_ts,
             ts_na_rs,
             dlazdica_rs,
             stlpce,
             riadky,
-            zs,
         }
     }
 
     /// MinTbAddrZs vzorky jasu (x, y).
     #[inline]
     pub fn z(&self, x: usize, y: usize) -> u32 {
-        self.zs[(y >> self.log2_min_tb) * self.sirka_tb + (x >> self.log2_min_tb)]
+        // (6-10): CtbAddrRsToTs CTB << 2d a bity polohy najmenšieho TB v CTB striedavo (x párne, y nepárne bity)
+        // – Mortonovo poradie; počíta sa namiesto tabuľky (pri 1080p 0,5 MB, čítaná pri každej dostupnosti suseda)
+        let d = self.log2_ctb - self.log2_min_tb;
+        let maska = (1usize << self.log2_ctb) - 1;
+        let (xm, ym) = ((x & maska) >> self.log2_min_tb, (y & maska) >> self.log2_min_tb);
+        (self.rs_na_ts[self.ctb(x, y)] << (2 * d)) | rozprestri(xm as u32) | (rozprestri(ym as u32) << 1)
     }
 
     /// Adresa CTB (raster), ktorý obsahuje vzorku jasu (x, y).
@@ -147,5 +127,83 @@ impl Geometria {
         }
         let (cn, cc) = (self.ctb(xn, yn), self.ctb(xc, yc));
         adresa_rezu[cn - posun] == adresa_rezu[cc - posun] && self.dlazdica_rs[cn] == self.dlazdica_rs[cc]
+    }
+}
+
+/// Bity 0 … 3 čísla na párne bity 0, 2, 4, 6 (Mortonovo poradie; d = CtbLog2SizeY − Log2MinTrafoSize ≤ 4).
+#[inline]
+fn rozprestri(v: u32) -> u32 {
+    let v = (v | (v << 2)) & 0x33;
+    (v | (v << 1)) & 0x55
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    /// MinTbAddrZs podľa (6-10) doslovne: súčet m² za bit x a 2m² za bit y.
+    fn zs_podla_normy(g: &Geometria, x: usize, y: usize) -> u32 {
+        let d = g.log2_ctb - g.log2_min_tb;
+        let (xt, yt) = (x >> g.log2_min_tb, y >> g.log2_min_tb);
+        let rs = (yt >> d) * g.sirka_ctb + (xt >> d);
+        let mut p = g.rs_na_ts[rs] << (2 * d);
+        for i in 0..d {
+            let m = 1usize << i;
+            if xt & m != 0 {
+                p += (m * m) as u32;
+            }
+            if yt & m != 0 {
+                p += (2 * m * m) as u32;
+            }
+        }
+        p
+    }
+
+    /// Vypočítané MinTbAddrZs sa rovná vzorcu normy pre CTB 16 … 64, najmenší TB 4 … 32 a poradie CTB
+    /// v dlaždiciach (2 × 2 dlaždice).
+    #[test]
+    fn z_ako_norma() {
+        for log2_ctb in 4..=6u32 {
+            for log2_min_tb in 2..=log2_ctb.min(5) {
+                let (sc, sr) = (5usize, 3usize);
+                // dlaždice: stĺpce [0, 2) a [2, 5), riadky [0, 1) a [1, 3)
+                let (stlpce, riadky) = (vec![0, 2, 5], vec![0, 1, 3]);
+                let mut rs_na_ts = vec![0u32; sc * sr];
+                let mut ts = 0;
+                for ty in 0..2 {
+                    for tx in 0..2 {
+                        for y in riadky[ty]..riadky[ty + 1] {
+                            for x in stlpce[tx]..stlpce[tx + 1] {
+                                rs_na_ts[y * sc + x] = ts;
+                                ts += 1;
+                            }
+                        }
+                    }
+                }
+                let ctb = 1usize << log2_ctb;
+                let g = Geometria {
+                    sirka: sc * ctb,
+                    vyska: sr * ctb,
+                    log2_ctb,
+                    sirka_ctb: sc,
+                    vyska_ctb: sr,
+                    log2_min_tb,
+                    ts_na_rs: vec![0; sc * sr],
+                    rs_na_ts,
+                    dlazdica_rs: vec![0; sc * sr],
+                    stlpce,
+                    riadky,
+                };
+                for y in (0..g.vyska).step_by(4) {
+                    for x in (0..g.sirka).step_by(4) {
+                        assert_eq!(
+                            g.z(x, y),
+                            zs_podla_normy(&g, x, y),
+                            "CTB {ctb}, TB {log2_min_tb}, ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
