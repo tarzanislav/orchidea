@@ -224,7 +224,10 @@ impl StereoPs {
             .iid
             .iter()
             .zip(&r.icc)
-            .map(|(iid, icc)| std::array::from_fn(|b| matica(iid[b], icc[b], r.jemna, r.rb)))
+            .map(|(iid, icc)| {
+                let rb = r.rb && !crate::sbr::varianty::ps_vzdy_ra();
+                std::array::from_fn(|b| matica(iid[b], icc[b], r.jemna, rb))
+            })
             .collect();
         (r.pozicie.clone(), m)
     }

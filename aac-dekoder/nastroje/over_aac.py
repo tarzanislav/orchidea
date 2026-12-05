@@ -834,7 +834,7 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
-VARIANTY_HE = (0, 1120, 2144, 3680)
+VARIANTY_HE = (0, 4096)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
@@ -872,10 +872,8 @@ def iso_he(adresar):
         print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
         return
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
-          "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`); 1120 = pri resete ostane zvyšok `Y`, "
-          "`bwArray′`, fáza sínusovky a index šumu (vynuluje sa len história vyhladenia); 2144 = to isté, ale ostane "
-          "história vyhladenia a vynuluje sa index šumu; 3680 = pri resete len nové tabuľky (ostane všetko vrátane "
-          "obálok a šumu). "
+          "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`, záplaty a reset podľa N5203); 4096 = PS vždy "
+          "miešanie Ra. "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
@@ -966,6 +964,15 @@ def iso_he(adresar):
             proti_ff = "–" if "chyba" in vf else f"{vf['k']} ({vf['posun']})"
         else:
             proti_ff = "= vzor"
+        # PS: aj proti vzoru neobmedzeného dekodéra (…_ur) – informatívne
+        zaklad = re.match(r"^(al_sbr_ps_\d+)", os.path.splitext(meno)[0].lower())
+        if zaklad and zaklad[1] + "_ur" in vzory:
+            try:
+                ur, _, bitov_ur = nacitaj_wav(vzory[zaklad[1] + "_ur"])
+                vu = porovnaj(nas, ur, zaokruhli_na=16 if bitov_ur <= 16 else None, okno=16384, najviac=8192)
+                proti_ff += "; _ur: " + ("–" if "chyba" in vu else f"{vu['k']} ({vu['posun']})")
+            except (OSError, ValueError) as e:
+                proti_ff += f"; _ur: {str(e)[:40]}"
         print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas}, {v['vzoriek_nas']} / {v['vzoriek_ref']}, "
               f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {po_kanaloch} | "
               f"{proti_ff} | {pasma} | {ramce} | {aac.get('hlavicky', '–')} | {vysledok} |")
