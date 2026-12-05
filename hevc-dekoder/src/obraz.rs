@@ -196,7 +196,49 @@ pub struct RovinaPasov {
     pub sirka: usize,
     pub vyska: usize,
     pub vyska_pasu: usize,
-    pasy: Vec<OnceLock<Box<[Vzorka]>>>,
+    pasy: Vec<OnceLock<PasVzoriek>>,
+}
+
+/// Vzorky jedného zverejneného pásu: riadok y pásu začína na `od + y·krok`. Pás zverejnený priamo z pracovného
+/// pásu (pokus v4) má navrchu okraj a krok pracovného obrazu; po uvoľnení obrazu sa jeho pamäť vráti do
+/// [`ZASOBA_PASOV`].
+#[derive(Debug)]
+struct PasVzoriek {
+    data: Vec<Vzorka>,
+    od: usize,
+    krok: usize,
+    recyklovat: bool,
+}
+
+/// Pamäť pásov uvoľnených obrazov (pokus v4) – nový pracovný pás si ju vezme namiesto novej (nevynulovanej
+/// znova) pamäte. Najviac [`ZASOBA_NAJVIAC`] kusov.
+static ZASOBA_PASOV: std::sync::Mutex<Vec<Vec<Vzorka>>> = std::sync::Mutex::new(Vec::new());
+const ZASOBA_NAJVIAC: usize = 192;
+
+/// Pamäť pre pracovný pás s aspoň `n` prvkami zo zásoby (ak tam je), inak `None`.
+pub fn pamat_zo_zasoby(n: usize) -> Option<Vec<Vzorka>> {
+    let mut z = ZASOBA_PASOV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let i = z.iter().rposition(|v| v.capacity() >= n)?;
+    Some(z.swap_remove(i))
+}
+
+impl Drop for RovinaPasov {
+    fn drop(&mut self) {
+        let mut vratit: Vec<Vec<Vzorka>> = self
+            .pasy
+            .iter_mut()
+            .filter_map(OnceLock::take)
+            .filter(|p| p.recyklovat)
+            .map(|p| p.data)
+            .collect();
+        if vratit.is_empty() {
+            return;
+        }
+        let mut z = ZASOBA_PASOV.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let volne = ZASOBA_NAJVIAC.saturating_sub(z.len());
+        vratit.truncate(volne);
+        z.append(&mut vratit);
+    }
 }
 
 impl std::fmt::Debug for RovinaPasov {
@@ -226,16 +268,34 @@ impl RovinaPasov {
     /// Zverejní pás `i` (riadky za sebou, krok = šírka). Druhé zverejnenie toho istého pásu sa ignoruje.
     pub fn zverejni(&self, i: usize, data: Box<[Vzorka]>) {
         debug_assert_eq!(data.len(), self.riadky_pasu(i).len() * self.sirka, "HEVC: zlý rozmer pásu");
-        let _ = self.pasy[i].set(data);
+        let krok = self.sirka;
+        let _ = self.pasy[i].set(PasVzoriek { data: data.into_vec(), od: 0, krok, recyklovat: false });
+    }
+
+    /// Zverejní pás `i` priamo z pamäte pracovného pásu (pokus v4): riadok y pásu začína na `od + y·krok`; po
+    /// uvoľnení obrazu sa pamäť vráti do zásoby.
+    pub fn zverejni_z_pasu(&self, i: usize, data: Vec<Vzorka>, od: usize, krok: usize) {
+        debug_assert!(krok >= self.sirka, "HEVC: krok pásu menší ako šírka");
+        debug_assert!(
+            od + (self.riadky_pasu(i).len() - 1) * krok + self.sirka <= data.len(),
+            "HEVC: zlý rozmer pásu"
+        );
+        let _ = self.pasy[i].set(PasVzoriek { data, od, krok, recyklovat: true });
     }
 
     pub fn je_zverejneny(&self, i: usize) -> bool {
         self.pasy[i].get().is_some()
     }
 
-    /// Vzorky pásu `i` – počká, kým nie je zverejnený.
+    /// Vzorky pásu `i` od jeho prvého riadka a krok riadkov – počká, kým nie je zverejnený.
     #[inline]
-    pub fn pas(&self, i: usize) -> &[Vzorka] {
+    pub fn pas(&self, i: usize) -> (&[Vzorka], usize) {
+        let p = self.pas_vzoriek(i);
+        (&p.data[p.od..], p.krok)
+    }
+
+    #[inline]
+    fn pas_vzoriek(&self, i: usize) -> &PasVzoriek {
         match self.pasy[i].get() {
             Some(p) => p,
             None => {
@@ -269,8 +329,9 @@ impl Zdroj for RovinaPasov {
     #[inline]
     fn riadok(&self, y: usize) -> &[Vzorka] {
         let i = y / self.vyska_pasu;
-        let od = (y - i * self.vyska_pasu) * self.sirka;
-        &self.pas(i)[od..od + self.sirka]
+        let p = self.pas_vzoriek(i);
+        let od = p.od + (y - i * self.vyska_pasu) * p.krok;
+        &p.data[od..od + self.sirka]
     }
 
     #[inline]
@@ -279,21 +340,24 @@ impl Zdroj for RovinaPasov {
         if (y + h.max(1) - 1) / self.vyska_pasu != i {
             return None;
         }
-        Some((&self.pas(i)[(y - i * self.vyska_pasu) * self.sirka..], self.sirka))
+        let p = self.pas_vzoriek(i);
+        Some((&p.data[p.od + (y - i * self.vyska_pasu) * p.krok..], p.krok))
     }
 
     /// Pás sa vyhľadá (a prípadne počká) len pri prechode do ďalšieho pásu, nie pre každý riadok.
     #[inline]
     fn riadky_od<'a>(&'a self, sy: i32, x: usize, riadky: &mut [&'a [Vzorka]]) {
         let posledny = self.vyska as i32 - 1;
-        let (mut pas, mut od, mut po): (&[Vzorka], usize, usize) = (&[], 0, 0);
+        let (mut pas, mut krok, mut od, mut po): (&[Vzorka], usize, usize, usize) = (&[], 0, 0, 0);
         for (j, r) in riadky.iter_mut().enumerate() {
             let y = (sy + j as i32).clamp(0, posledny) as usize;
             if y < od || y >= po {
                 let i = y / self.vyska_pasu;
-                (pas, od, po) = (self.pas(i), i * self.vyska_pasu, (i + 1) * self.vyska_pasu);
+                let p = self.pas_vzoriek(i);
+                (pas, krok, od, po) =
+                    (&p.data[p.od..], p.krok, i * self.vyska_pasu, (i + 1) * self.vyska_pasu);
             }
-            let z = (y - od) * self.sirka;
+            let z = (y - od) * krok;
             *r = &pas[z + x..z + self.sirka];
         }
     }

@@ -12,7 +12,12 @@
 //!   2 CTB), kým sú vzorky vo vyrovnávacej pamäti, nie po celom riadku CTB. (Do 4. 12. bolo v2 = 3 vlákna riadkov
 //!   na obraz – všade pomalšie, zrušené.)
 //! - **v3 – len odblokovanie po CTB** (od 4. 12.): SAO po celých riadkoch ako v0 (výstup sa vynuluje a zapíše
-//!   naraz) – simulácia vyrovnávacej pamäte ukázala pri v2 viac chýbaní pri zápise výstupu.
+//!   naraz) – simulácia vyrovnávacej pamäte ukázala pri v2 viac chýbaní pri zápise výstupu. Na 03 4. 12.: v3
+//!   21,3 obr./s, v0 20,8, v1 20,6, v2 19,7 (film1080_10b, 4 vlákna).
+//! - **v4 – SAO v páse a zverejnenie pásu bez kópie** (od 5. 12., A #21 7409702309): ako v3, ale SAO po riadkoch
+//!   priamo v pracovnom páse (riadkové vyrovnávače) a pás sa zverejní bez kópie do vynulovaného výstupu; pamäť
+//!   pásov uvoľnených obrazov sa recykluje. Počítadlá na 03: pri 4 vláknach rovnaká práca, takty +48 % – čakanie
+//!   na pamäť; v simulácii tvorí kopírovanie pásu do výstupu 37 % chýbaní LL.
 //!
 //! Predvolené ostáva v0, kým meranie na 03 (štart ≤ 45 °C) neukáže zisk.
 //!
@@ -26,7 +31,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Počet zmysluplných variantov súčasného pokusu (0 … POCET − 1); `hevc_meranie --varianty` ostatné preskočí –
 /// riadok merania na doske môže ostať rovnaký a nové behy sa nemerajú zbytočne (chladný systém).
-pub const POCET: u8 = 4;
+pub const POCET: u8 = 5;
 
 static VARIANT: AtomicU8 = AtomicU8::new(0);
 
