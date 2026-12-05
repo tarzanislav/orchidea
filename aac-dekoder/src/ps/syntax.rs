@@ -28,9 +28,10 @@ pub struct StavPs {
     pub icc: bool,
     pub icc_mode: u8,
     pub rozsirenie: bool,
-    /// posledné indexy IID a ICC (20 pásiem)
-    pub posledne_iid: [i8; PASIEM],
-    pub posledne_icc: [i8; PASIEM],
+    /// posledné indexy IID a ICC v rozlíšení toku (10, 20 alebo 34 parametrov) – pre rozdiely v čase; prázdne =
+    /// predchodca nie je (rozdiely voči indexu 0)
+    pub posledne_iid: Vec<i8>,
+    pub posledne_icc: Vec<i8>,
 }
 
 /// Parametre jedného rámca.
@@ -46,7 +47,7 @@ pub struct RamecPs {
     pub jemna: bool,
     /// miešanie Rb (`icc_mode` 3–5), inak Ra
     pub rb: bool,
-    /// rámec mal 34 parametrov (zatiaľ nepodporované – parametre sa nezmenili)
+    /// rámec mal 34 parametrov (prevedené na 20 podľa SP tab. 8.20)
     pub pasiem_34: bool,
     /// rozšírenie v0 so zapnutými IPD/OPD (základná úroveň ich ignoruje – len štatistika)
     pub ipd_opd: bool,
@@ -77,6 +78,38 @@ fn na_20(v: &[i8]) -> [i8; PASIEM] {
             }
         }
         20 => a.copy_from_slice(v),
+        34 => {
+            // SP tab. 8.20 (výťah kap. 12.8): priemery celočíselných indexov pred dekvantizáciou, delenie ako v ANSI-C
+            // (odrezaním k nule; variant: nadol – super::super::sbr::varianty)
+            let i = |k: usize| i32::from(v[k]);
+            let nadol = crate::sbr::varianty::ps_34_nadol();
+            let d = |x: i32, n: i32| if nadol { x.div_euclid(n) } else { x / n };
+            let t = [
+                d(2 * i(0) + i(1), 3),
+                d(i(1) + 2 * i(2), 3),
+                d(2 * i(3) + i(4), 3),
+                d(i(4) + 2 * i(5), 3),
+                d(i(6) + i(7), 2),
+                d(i(8) + i(9), 2),
+                i(10),
+                i(11),
+                d(i(12) + i(13), 2),
+                d(i(14) + i(15), 2),
+                i(16),
+                i(17),
+                i(18),
+                i(19),
+                d(i(20) + i(21), 2),
+                d(i(22) + i(23), 2),
+                d(i(24) + i(25), 2),
+                d(i(26) + i(27), 2),
+                d(i(28) + i(29) + i(30) + i(31), 4),
+                d(i(32) + i(33), 2),
+            ];
+            for (a, x) in a.iter_mut().zip(t) {
+                *a = x as i8;
+            }
+        }
         _ => {}
     }
     a
@@ -122,7 +155,9 @@ pub fn citaj_ps(b: &mut Bity, stav: &mut StavPs) -> Vysledok<RamecPs> {
     let mut iid_obalky = Vec::with_capacity(obalok);
     let mut icc_obalky = Vec::with_capacity(obalok);
     // IID (najprv všetky obálky), potom ICC
-    let mut pred_iid: Vec<i8> = stav.posledne_iid[..n_iid.min(PASIEM)].to_vec();
+    // predchodca v tom istom rozlíšení (pri zmene režimu musí byť rozdiel vo frekvencii), inak indexy 0
+    let mut pred_iid: Vec<i8> =
+        if stav.posledne_iid.len() == n_iid { stav.posledne_iid.clone() } else { vec![0; n_iid] };
     if stav.iid {
         for _ in 0..obalok {
             let v_case = b.bit()?;
@@ -133,7 +168,8 @@ pub fn citaj_ps(b: &mut Bity, stav: &mut StavPs) -> Vysledok<RamecPs> {
             pred_iid = v;
         }
     }
-    let mut pred_icc: Vec<i8> = stav.posledne_icc[..n_icc.min(PASIEM)].to_vec();
+    let mut pred_icc: Vec<i8> =
+        if stav.posledne_icc.len() == n_icc { stav.posledne_icc.clone() } else { vec![0; n_icc] };
     if stav.icc {
         for _ in 0..obalok {
             let v_case = b.bit()?;
@@ -171,19 +207,15 @@ pub fn citaj_ps(b: &mut Bity, stav: &mut StavPs) -> Vysledok<RamecPs> {
         pasiem_34,
         ipd_opd,
     };
-    if pasiem_34 {
-        ramec.pozicie.clear();
-        return Ok(ramec);
-    }
     for e in 0..obalok {
         let iid = if stav.iid { na_20(&iid_obalky[e]) } else { [0; PASIEM] };
         let icc = if stav.icc { na_20(&icc_obalky[e]) } else { [0; PASIEM] };
         ramec.iid.push(iid);
         ramec.icc.push(icc);
     }
-    if let (Some(i), Some(c)) = (ramec.iid.last(), ramec.icc.last()) {
-        stav.posledne_iid = *i;
-        stav.posledne_icc = *c;
+    if obalok > 0 {
+        stav.posledne_iid = if stav.iid { pred_iid } else { Vec::new() };
+        stav.posledne_icc = if stav.icc { pred_icc } else { Vec::new() };
     }
     Ok(ramec)
 }
@@ -191,6 +223,20 @@ pub fn citaj_ps(b: &mut Bity, stav: &mut StavPs) -> Vysledok<RamecPs> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// 34 → 20 podľa SP tab. 8.20: vážené priemery, delenie odrezaním k nule (aj záporné), 10 → 20 zdvojením.
+    #[test]
+    fn prevod_34_na_20() {
+        let mut v = [0i8; 34];
+        for (k, x) in v.iter_mut().enumerate() {
+            *x = k as i8 - 17;
+        }
+        let a = na_20(&v);
+        // (2·(−17) + (−16))/3 = −50/3 → −16; (−16 + 2·(−15))/3 = −46/3 → −15; i10 = −7; (i28..i31)/4 = 50/4 → 12
+        assert_eq!((a[0], a[1], a[6], a[18], a[19]), (-16, -15, -7, 12, 15));
+        let b = na_20(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(&b[..4], &[1, 1, 2, 2]);
+    }
     use crate::tabulky::ps::KnihaPs;
 
     #[derive(Default)]
@@ -256,7 +302,7 @@ mod skusky {
         assert_eq!(r.icc[0], [3; 20], "10 parametrov zdvojených");
         assert_eq!(r.icc[1], [3; 20]);
         assert!(!r.jemna && !r.rb && !r.pasiem_34 && st.hlavicka);
-        assert_eq!(st.posledne_iid, [2; 20]);
+        assert_eq!(st.posledne_iid, vec![2; 20]);
         // ďalší rámec bez hlavičky: trieda 1, 1 obálka na pozícii 20, IID v čase −2 → 0
         let mut z = Zapis::default();
         z.bity(0, 1);
