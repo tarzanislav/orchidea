@@ -22,6 +22,9 @@ use crate::tabulky::sbr::{
 const EPS: f32 = 1.0;
 /// Dĺžka histórie vyhladenia `hSL` (smoothing_mode = 0).
 const H_SL: usize = 4;
+/// **[H]** V menovateli zosilnenia obmedzená úroveň šumu `Q_MLim²` (`true`) alebo neobmedzená `Q_M²` podľa N5203
+/// (`false`) – rozhodne rozhodca.
+const ZOSILNENIE_S_OBMEDZENYM_SUMOM: bool = true;
 
 /// Nastavenia z hlavičky SBR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +176,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
             let (se, sc) = (e_orig[a..b].iter().sum::<f32>(), e_curr[a..b].iter().sum::<f32>());
             let g_max = ((EPS_0 as f32 + se) / (EPS_0 as f32 + sc)).sqrt() * lim_zisk;
             let g_max = g_max.min(MAX_ZISK as f32);
+            let q_neobmedzene: Vec<f32> = q_m[a..b].to_vec();
             for m in a..b {
                 if g[m] > g_max {
                     q_m[m] *= g_max / g[m];
@@ -183,7 +187,8 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
             for m in a..b {
                 menovatel += e_curr[m] * g[m] * g[m] + s_m[m] * s_m[m];
                 if s_m[m] == 0.0 && !prechod {
-                    menovatel += q_m[m] * q_m[m];
+                    let q = if ZOSILNENIE_S_OBMEDZENYM_SUMOM { q_m[m] } else { q_neobmedzene[m - a] };
+                    menovatel += q * q;
                 }
             }
             let boost = ((EPS_0 as f32 + se) / menovatel).sqrt().min(MAX_ZOSILNENIA as f32);
