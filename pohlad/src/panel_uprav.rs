@@ -1,14 +1,17 @@
-//! Pravý panel úprav (variant A návrhu `vzhlad/navrh/varianty/pohlad_a.png`, C2 F1): Svetlo – posuvníky jasu,
-//! kontrastu a gamy s Obnoviť; Veľkosť – rozmer a zmenšenie na polovicu. Jedno rozloženie pre kreslenie aj zásah
-//! myšou. Histogram, hodnotenie, kľúčové slová a údaje prídu do panela vo fáze F1b.
+//! Pravý panel úprav (variant A návrhu `vzhlad/navrh/varianty/pohlad_a.png`, C2 F1): Histogram; Svetlo –
+//! posuvníky jasu, kontrastu a gamy s Obnoviť; Veľkosť – rozmer a zmenšenie na polovicu; Hodnotenie a Kľúčové
+//! slová (do súboru XMP vedľa fotky); Údaje. Jedno rozloženie pre kreslenie aj zásah myšou; v nízkom okne
+//! vypadnú najprv Údaje, potom Histogram.
 //!
 //! **Posuvníky** ukazujú súhrn bodových úprav histórie (súčet jasu, súčin kontrastu a gamy – `Historia::svetlo`).
 //! Kliknutie alebo ťahanie pridá jeden krok histórie s rozdielom k novej hodnote (späť ho vráti celý), hodnoty sú
 //! zaokrúhlené na 1 %. Klávesy J, K, G pridávajú kroky ako doteraz.
 
+use crate::panel::PrvokMeta;
 use orchidea_pismo::Pismo;
-use orchidea_vzhlad::kreslic::Kreslic;
-use orchidea_vzhlad::miery::{NADPIS, PANEL, POPIS, TEXT, TLACIDLO_MALE, TLACIDLO_REZ};
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{NADPIS, PANEL, POLE, POPIS, R, STITOK, TEXT, TLACIDLO_MALE, TLACIDLO_REZ};
 use orchidea_vzhlad::prvky::{self, Druh, Stav};
 use orchidea_vzhlad::tema::Tema;
 
@@ -20,6 +23,14 @@ const OKRAJ: f32 = 20.0;
 const RIADOK: f32 = 44.0;
 /// Najväčší jas na posuvníku (posun kódovanej hodnoty 0–1).
 const JAS_MAX: f32 = 0.5;
+/// Výška histogramu.
+const HISTOGRAM: f32 = 96.0;
+/// Rozstup hviezdičiek hodnotenia.
+const HVIEZDA: f32 = 28.0;
+/// Najviac riadkov štítkov kľúčových slov.
+const RIADKOV_STITKOV: usize = 3;
+/// Výška riadku údajov.
+const RIADOK_UDAJOV: f32 = 22.0;
 
 /// Posuvník Svetla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,6 +119,16 @@ pub enum PrvokPanela {
     Posuvnik(Svetlo),
     /// Zmenšiť na polovicu.
     Zmensit,
+    /// Hviezdička 1–5.
+    Hviezda(i8),
+    /// Štítok kľúčového slova (poradie medzi zobrazenými; `usize::MAX` = „+N“ ďalších).
+    Kluc(usize),
+    /// Odobrať kľúčové slovo (× v štítku).
+    Odober(usize),
+    /// Pridať kľúčové slovo.
+    Pridaj,
+    /// Pole na písanie nového slova.
+    Vstup,
 }
 
 impl PrvokPanela {
@@ -119,12 +140,45 @@ impl PrvokPanela {
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => "kontrast",
             PrvokPanela::Posuvnik(Svetlo::Gama) => "gama",
             PrvokPanela::Zmensit => "zmensit",
+            PrvokPanela::Hviezda(_) => "hviezda",
+            PrvokPanela::Kluc(_) => "kluc",
+            PrvokPanela::Odober(_) => "odober",
+            PrvokPanela::Pridaj => "pridaj",
+            PrvokPanela::Vstup => "vstup",
         }
     }
 
-    /// Bublina.
+    /// Prvok riadku hodnotenia s rovnakým účinkom (hodnotenie a kľúčové slová).
+    pub fn ako_meta(self) -> Option<PrvokMeta> {
+        match self {
+            PrvokPanela::Hviezda(n) => Some(PrvokMeta::Hviezda(n)),
+            PrvokPanela::Kluc(i) => Some(PrvokMeta::Kluc(i)),
+            PrvokPanela::Odober(i) => Some(PrvokMeta::Odober(i)),
+            PrvokPanela::Pridaj => Some(PrvokMeta::Pridaj),
+            PrvokPanela::Vstup => Some(PrvokMeta::Vstup),
+            _ => None,
+        }
+    }
+
+    /// Prvok panela pre prvok riadku hodnotenia.
+    pub fn z_meta(m: PrvokMeta) -> PrvokPanela {
+        match m {
+            PrvokMeta::Hviezda(n) => PrvokPanela::Hviezda(n),
+            PrvokMeta::Kluc(i) => PrvokPanela::Kluc(i),
+            PrvokMeta::Odober(i) => PrvokPanela::Odober(i),
+            PrvokMeta::Pridaj => PrvokPanela::Pridaj,
+            PrvokMeta::Vstup => PrvokPanela::Vstup,
+        }
+    }
+
+    /// Bublina (prvky hodnotenia a kľúčových slov majú bublinu z `panel::tip_meta`).
     pub fn tip(self) -> (&'static str, Option<&'static str>) {
         match self {
+            PrvokPanela::Hviezda(_)
+            | PrvokPanela::Kluc(_)
+            | PrvokPanela::Odober(_)
+            | PrvokPanela::Pridaj
+            | PrvokPanela::Vstup => ("", None),
             PrvokPanela::Obnovit => ("Vrátiť jas, kontrast a gamu na pôvodné", None),
             PrvokPanela::Posuvnik(Svetlo::Jas) => ("Jas – ťahajte alebo kliknite", Some("J, Shift+J")),
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => {
@@ -134,6 +188,19 @@ impl PrvokPanela {
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
         }
     }
+}
+
+/// Obsah panela, od ktorého závisí rozloženie.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Obsah<'a> {
+    /// Je vybraná fotka (sekcie Hodnotenie a Kľúčové slová).
+    pub fotka: bool,
+    /// Zobrazené kľúčové slová.
+    pub kluce: &'a [String],
+    /// Píše sa nové slovo.
+    pub vstup: Option<&'a str>,
+    /// Riadky údajov (meno, hodnota).
+    pub udaje: &'a [(String, String)],
 }
 
 /// Rozloženie panela: ľavý okraj, horný okraj a obdĺžniky prvkov (x, y, šírka, výška).
@@ -149,6 +216,14 @@ pub struct Rozlozenie {
     oddelovace: Vec<f32>,
     /// Riadok s rozmerom (y základnej čiary).
     y_rozmeru: f32,
+    /// Obdĺžnik histogramu.
+    pub histogram: Option<[f32; 4]>,
+    /// Texty štítkov (prvok `Kluc(i)` → text).
+    stitky: Vec<String>,
+    /// Pod štítkami (y) – správa o chybe zápisu XMP.
+    y_pod_stitkami: f32,
+    /// Údaje (y základnej čiary prvého riadku, počet riadkov).
+    udaje: Option<(f32, usize)>,
 }
 
 /// Ďalšie y po nadpise sekcie.
@@ -156,39 +231,158 @@ fn po_nadpise(y: f32) -> f32 {
     y + NADPIS.velkost + 14.0
 }
 
-/// Rozloží panel s ľavým horným rohom (`x`, `y`) a výškou `vyska` (okno je vysoké aspoň na Svetlo a Veľkosť).
-pub fn rozloz(pismo: &Pismo, x: f32, y: f32, vyska: f32) -> Rozlozenie {
+/// Šírka štítku kľúčového slova s × (text, okraje a miesto na ×).
+fn sirka_stitku(pismo: &Pismo, t: &str) -> f32 {
+    pismo.sirka(t, TEXT.velkost, TEXT.hrubka) + 12.0 + 30.0
+}
+
+/// Rozloží panel s ľavým horným rohom (`x`, `y`) a výškou `vyska`. V nízkom okne vypadnú Údaje, potom Histogram.
+pub fn rozloz(pismo: &Pismo, x: f32, y: f32, vyska: f32, o: &Obsah) -> Rozlozenie {
+    let mut r = rozloz_s(pismo, x, y, vyska, o, true, true);
+    for (h, u) in [(true, false), (false, false)] {
+        if r.dolu() <= y + vyska - OKRAJ {
+            break;
+        }
+        r = rozloz_s(pismo, x, y, vyska, o, h, u);
+    }
+    r
+}
+
+fn rozloz_s(
+    pismo: &Pismo,
+    x: f32,
+    y: f32,
+    vyska: f32,
+    o: &Obsah,
+    histogram: bool,
+    udaje: bool,
+) -> Rozlozenie {
     let (sx, w) = (x + OKRAJ, PANEL - 2.0 * OKRAJ);
-    let mut prvky = Vec::new();
-    let mut nadpisy = Vec::new();
-    let mut oddelovace = Vec::new();
+    let mut r = Rozlozenie {
+        x,
+        y,
+        vyska,
+        prvky: Vec::new(),
+        nadpisy: Vec::new(),
+        oddelovace: Vec::new(),
+        y_rozmeru: 0.0,
+        histogram: None,
+        stitky: Vec::new(),
+        y_pod_stitkami: 0.0,
+        udaje: None,
+    };
     let mut yy = y + OKRAJ;
-    nadpisy.push(("Svetlo", yy));
+    let oddel = |r: &mut Rozlozenie, yy: f32| {
+        r.oddelovace.push(yy + 16.0);
+        yy + 33.0
+    };
+    if histogram {
+        r.nadpisy.push(("Histogram", yy));
+        yy = po_nadpise(yy);
+        r.histogram = Some([sx, yy, w, HISTOGRAM]);
+        yy = oddel(&mut r, yy + HISTOGRAM);
+    }
+    r.nadpisy.push(("Svetlo", yy));
     let ow = pismo.sirka("Obnoviť", TEXT.velkost, TEXT.hrubka);
-    prvky.push((PrvokPanela::Obnovit, [sx + w - ow - 6.0, yy - 4.0, ow + 6.0, NADPIS.velkost + 10.0]));
+    r.prvky.push((PrvokPanela::Obnovit, [sx + w - ow - 6.0, yy - 4.0, ow + 6.0, NADPIS.velkost + 10.0]));
     yy = po_nadpise(yy);
     for s in Svetlo::VSETKY {
-        prvky.push((PrvokPanela::Posuvnik(s), [sx, yy, w, 36.0]));
+        r.prvky.push((PrvokPanela::Posuvnik(s), [sx, yy, w, 36.0]));
         yy += RIADOK;
     }
-    yy -= 8.0;
-    oddelovace.push(yy + 16.0);
-    yy += 33.0;
-    nadpisy.push(("Veľkosť", yy));
+    yy = oddel(&mut r, yy - 8.0);
+    r.nadpisy.push(("Veľkosť", yy));
     yy = po_nadpise(yy);
-    let y_rozmeru = yy + 11.0;
+    r.y_rozmeru = yy + 11.0;
     yy += 22.0;
     let zw = pismo.sirka("Zmenšiť na polovicu", TLACIDLO_REZ.velkost, TLACIDLO_REZ.hrubka) + 32.0;
-    prvky.push((PrvokPanela::Zmensit, [sx, yy, zw, TLACIDLO_MALE]));
-    Rozlozenie { x, y, vyska, prvky, nadpisy, oddelovace, y_rozmeru }
+    r.prvky.push((PrvokPanela::Zmensit, [sx, yy, zw, TLACIDLO_MALE]));
+    yy += TLACIDLO_MALE;
+    if o.fotka {
+        yy = oddel(&mut r, yy);
+        r.nadpisy.push(("Hodnotenie", yy));
+        yy = po_nadpise(yy);
+        for n in 1..=5 {
+            r.prvky.push((
+                PrvokPanela::Hviezda(n),
+                [sx + (n - 1) as f32 * HVIEZDA - 4.0, yy - 4.0, HVIEZDA, HVIEZDA],
+            ));
+        }
+        yy += 20.0 + 16.0;
+        r.nadpisy.push(("Kľúčové slová", yy));
+        yy = po_nadpise(yy);
+        // štítky po riadkoch; pole na písanie alebo „+ pridať“ má prednosť pred ďalšími slovami
+        let koncove = match o.vstup {
+            Some(_) => (PrvokPanela::Vstup, w),
+            None => (PrvokPanela::Pridaj, pismo.sirka("+ pridať", TEXT.velkost, TEXT.hrubka) + 24.0),
+        };
+        let (mut cx, mut riadok) = (sx, 0usize);
+        let mut vynechane = 0;
+        for (i, k) in o.kluce.iter().enumerate() {
+            let kw = sirka_stitku(pismo, k).min(w);
+            if cx + kw > sx + w + 0.01 {
+                cx = sx;
+                riadok += 1;
+            }
+            // posledný riadok: za slovom musí ostať miesto na „+N“ a koncový prvok
+            let rezerva =
+                if riadok + 1 == RIADKOV_STITKOV { 8.0 + 40.0 + 8.0 + koncove.1.min(w) } else { 0.0 };
+            if riadok >= RIADKOV_STITKOV || (riadok + 1 == RIADKOV_STITKOV && cx + kw + rezerva > sx + w) {
+                vynechane = o.kluce.len() - i;
+                break;
+            }
+            let sy = yy + riadok as f32 * (STITOK + 8.0);
+            r.prvky.push((PrvokPanela::Kluc(i), [cx, sy, kw - 24.0, STITOK]));
+            r.prvky.push((PrvokPanela::Odober(i), [cx + kw - 24.0, sy, 24.0, STITOK]));
+            r.stitky.push(k.clone());
+            cx += kw + 8.0;
+        }
+        if vynechane > 0 {
+            let t = format!("+{vynechane}");
+            let tw = pismo.sirka(&t, TEXT.velkost, TEXT.hrubka) + 8.0;
+            if cx + tw > sx + w {
+                cx = sx;
+                riadok += 1;
+            }
+            let sy = yy + riadok as f32 * (STITOK + 8.0);
+            r.prvky.push((PrvokPanela::Kluc(usize::MAX), [cx, sy, tw, STITOK]));
+            r.stitky.push(t);
+            cx += tw + 8.0;
+        }
+        let kh = if koncove.0 == PrvokPanela::Vstup { POLE } else { STITOK };
+        if cx > sx && cx + koncove.1 > sx + w + 0.01 {
+            cx = sx;
+            riadok += 1;
+        }
+        let sy = yy + riadok as f32 * (STITOK + 8.0);
+        r.prvky.push((koncove.0, [cx, sy, koncove.1, kh]));
+        yy = sy + kh;
+        r.y_pod_stitkami = yy;
+    }
+    if udaje && !o.udaje.is_empty() {
+        yy = oddel(&mut r, yy);
+        r.nadpisy.push(("Údaje", yy));
+        yy = po_nadpise(yy);
+        r.udaje = Some((yy + 12.0, o.udaje.len()));
+    }
+    r
 }
 
 impl Rozlozenie {
+    /// Spodný okraj obsahu.
+    fn dolu(&self) -> f32 {
+        let prvky = self.prvky.iter().map(|(_, [_, y, _, h])| y + h).fold(self.y, f32::max);
+        let udaje = self.udaje.map_or(0.0, |(y, n)| y + (n as f32 - 1.0) * RIADOK_UDAJOV + 6.0);
+        prvky.max(udaje)
+    }
+
     /// Prvok na bode.
     pub fn na_bode(&self, x: f32, y: f32) -> Option<PrvokPanela> {
         self.prvky
             .iter()
-            .find(|(_, [px, py, pw, ph])| x >= *px && x < px + pw && y >= *py && y < py + ph)
+            .find(|(p, [px, py, pw, ph])| {
+                x >= *px && x < px + pw && y >= *py && y < py + ph && *p != PrvokPanela::Kluc(usize::MAX)
+            })
             .map(|(p, _)| *p)
     }
 
@@ -222,7 +416,7 @@ impl Rozlozenie {
 
 /// Stav panela na kreslenie.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StavPanela {
+pub struct StavPanela<'a> {
     /// Súhrn svetla (jas, kontrast, gama).
     pub svetlo: (f32, f32, f32),
     /// Je čo upravovať (obraz načítaný, nie je orezanie).
@@ -231,6 +425,34 @@ pub struct StavPanela {
     pub pod_mysou: Option<PrvokPanela>,
     /// Ťahaný posuvník.
     pub tah: Option<Svetlo>,
+    /// Histogram (R, G, B po 64 košoch).
+    pub histogram: Option<&'a [[u32; 64]; 3]>,
+    pub hodnotenie: Option<i8>,
+    /// Text písaného slova.
+    pub vstup: Option<&'a str>,
+    pub udaje: &'a [(String, String)],
+    /// Chyba posledného zápisu XMP.
+    pub chyba: Option<&'a str>,
+}
+
+/// Histogram v rámčeku: tri kanály cez seba (odmocnina počtu – vidno aj malé počty), štvrtiny.
+fn kresli_histogram(k: &mut Kreslic, t: &Tema, [x, y, w, h]: [f32; 4], hist: Option<&[[u32; 64]; 3]>) {
+    k.obdlznik(x, y, w, h, R, t.prvok);
+    if let Some(hist) = hist {
+        let max = hist.iter().flat_map(|h| h.iter()).copied().max().unwrap_or(1).max(1) as f32;
+        let farby = [0xF0605D, 0x4FCB7E, 0x5B9BFF];
+        let sb = (w - 16.0) / 64.0;
+        for (i, hi) in hist.iter().enumerate() {
+            for (j, &n) in hi.iter().enumerate() {
+                let v = (n as f32 / max).sqrt() * (h - 16.0);
+                let a = if t.tmava { 120.0 } else { 150.0 };
+                k.obdlznik_a(x + 8.0 + j as f32 * sb, y + h - 8.0 - v, sb + 0.3, v, 0.0, farby[i], a);
+            }
+        }
+    }
+    for q in 1..4 {
+        k.obdlznik_a(x + 8.0 + (w - 16.0) * q as f32 / 4.0, y + 8.0, 1.0, h - 16.0, 0.0, t.text_druhy, 40.0);
+    }
 }
 
 /// Nakreslí panel.
@@ -241,6 +463,26 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
     for &(n, y) in &r.nadpisy {
         k.text(n, sx, y + NADPIS.velkost, NADPIS, t.text);
     }
+    if let Some(o) = r.histogram {
+        k.text_vpravo("RGB", sx + w, o[1] - 14.0, TEXT, t.text_druhy);
+        kresli_histogram(k, t, o, s.histogram);
+    }
+    if let (Some((y0, n)), true) = (r.udaje, !s.udaje.is_empty()) {
+        for (i, (m, v)) in s.udaje.iter().take(n).enumerate() {
+            let y = y0 + i as f32 * RIADOK_UDAJOV;
+            let mw = k.text(m, sx, y, POPIS, t.text_druhy) - sx;
+            let v = k.pismo.skrat(v, w - mw - 12.0, TEXT.velkost, TEXT.hrubka);
+            k.cisla_vpravo(&v, sx + w, y, TEXT, t.text);
+        }
+    }
+    if let Some(c) = s.chyba {
+        let c = k.pismo.skrat(c, w, POPIS.velkost, POPIS.hrubka);
+        k.text(&c, sx, r.y_pod_stitkami + 16.0, POPIS, t.chyba);
+    }
+    let nahlad = match s.pod_mysou {
+        Some(PrvokPanela::Hviezda(n)) => Some(n),
+        _ => None,
+    };
     for &y in &r.oddelovace {
         k.obdlznik(sx, y, w, 1.0, 0.0, t.okraj);
     }
@@ -256,6 +498,53 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             }
         };
         match p {
+            PrvokPanela::Hviezda(n) => {
+                let plna = nahlad.map_or(s.hodnotenie.unwrap_or(0) >= n, |h| h >= n);
+                let (ik, f) = match (plna, nahlad.is_some()) {
+                    (true, false) => (Ikona::Hviezda, t.hviezda),
+                    (true, true) => (Ikona::Hviezda, orchidea_pismo::zmiesaj(t.hviezda, 0xFFFFFF, 70)),
+                    _ => (Ikona::HviezdaPrazdna, t.okraj_silny),
+                };
+                k.ikona(ik, x + 4.0, y + 4.0, 20.0, f);
+            }
+            PrvokPanela::Kluc(usize::MAX) => {
+                let i = r.prvky.iter().filter(|(q, _)| matches!(q, PrvokPanela::Kluc(_))).count() - 1;
+                if let Some(text) = r.stitky.get(i) {
+                    k.text(text, x + 4.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text_druhy);
+                }
+            }
+            PrvokPanela::Kluc(i) => {
+                // štítok aj s miestom na × (prvok Odober je jeho pravá časť)
+                let f = if matches!(s.pod_mysou, Some(PrvokPanela::Kluc(j) | PrvokPanela::Odober(j)) if j == i)
+                {
+                    t.prvok_pod_mysou
+                } else {
+                    t.prvok
+                };
+                k.obdlznik(x, y, pw + 24.0, ph, ph / 2.0, f);
+                if t.vysoky_kontrast {
+                    k.ram_dnu(x, y, pw + 24.0, ph, ph / 2.0, 1.0, t.okraj_silny);
+                }
+                if let Some(text) = r.stitky.get(i) {
+                    let text = k.pismo.skrat(text, pw - 18.0, TEXT.velkost, TEXT.hrubka);
+                    k.text(&text, x + 12.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text);
+                }
+            }
+            PrvokPanela::Odober(_) => {
+                let f = if s.pod_mysou == Some(p) { t.chyba } else { t.text_druhy };
+                k.ikona(Ikona::Zavriet, x + 2.0, y + (ph - 14.0) / 2.0, 14.0, f);
+            }
+            PrvokPanela::Pridaj => {
+                if s.pod_mysou == Some(p) {
+                    k.obdlznik(x, y, pw, ph, ph / 2.0, t.prvok_pod_mysou);
+                }
+                k.ram_dnu(x, y, pw, ph, ph / 2.0, 1.0, t.okraj_silny);
+                k.text("+ pridať", x + 12.0, zakladna_v_strede(y, ph, TEXT), TEXT, t.text_druhy);
+            }
+            PrvokPanela::Vstup => {
+                let text = k.pismo.skrat(s.vstup.unwrap_or(""), pw - 30.0, TEXT.velkost, TEXT.hrubka);
+                prvky::pole(k, t, Stav::Zamerany, x, y, pw, &text, "");
+            }
             PrvokPanela::Obnovit => {
                 let a = s.aktivny && !neutralne;
                 let f = match stav(a) {
@@ -266,7 +555,8 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
                 if s.pod_mysou == Some(p) && a {
                     k.obdlznik(x, y + ph - 3.0, pw - 6.0, 1.0, 0.0, f);
                 }
-                k.text_vpravo("Obnoviť", x + pw, r.nadpisy[0].1 + NADPIS.velkost, TEXT, f);
+                // rovnaká základná čiara ako nadpis Svetlo (obdĺžnik siaha 4 body nad nadpis)
+                k.text_vpravo("Obnoviť", x + pw, y + 4.0 + NADPIS.velkost, TEXT, f);
             }
             PrvokPanela::Posuvnik(sv) => {
                 let h = sv.z(s.svetlo);
@@ -317,20 +607,53 @@ mod skusky {
     #[test]
     fn rozlozenie_a_zasah() {
         let p = Pismo::stonka();
-        let r = rozloz(&p, 1120.0, 52.0, 848.0);
+        let kluce: Vec<String> = ["západ slnka", "hory", "jazero", "Tatry"].map(String::from).to_vec();
+        let udaje = vec![("Rozmer".to_string(), "6000 × 4000 bodov".to_string())];
+        let o = Obsah { fotka: true, kluce: &kluce, vstup: None, udaje: &udaje };
+        let r = rozloz(&p, 1120.0, 52.0, 848.0, &o);
+        assert!(r.histogram.is_some() && r.udaje.is_some());
         for s in Svetlo::VSETKY {
             let (x, y) = r.bod_polohy(s, 0.25).unwrap();
             assert_eq!(r.na_bode(x, y), Some(PrvokPanela::Posuvnik(s)));
             assert!((r.poloha_z_x(s, x) - 0.25).abs() < 1e-5);
         }
-        let (x, y) = r.stred(PrvokPanela::Zmensit).unwrap();
-        assert_eq!(r.na_bode(x, y), Some(PrvokPanela::Zmensit));
-        let (x, y) = r.stred(PrvokPanela::Obnovit).unwrap();
-        assert_eq!(r.na_bode(x, y), Some(PrvokPanela::Obnovit));
-        assert!(r.obsahuje(1121.0, 60.0) && !r.obsahuje(1100.0, 60.0));
-        // všetko v paneli: okraj 20 bodov
-        for (_, [x, _, w, _]) in &r.prvky {
-            assert!(*x >= 1140.0 && x + w <= 1420.0 + 0.01);
+        for q in [
+            PrvokPanela::Zmensit,
+            PrvokPanela::Obnovit,
+            PrvokPanela::Hviezda(1),
+            PrvokPanela::Hviezda(5),
+            PrvokPanela::Kluc(3),
+            PrvokPanela::Odober(0),
+            PrvokPanela::Pridaj,
+        ] {
+            let (x, y) = r.stred(q).unwrap();
+            assert_eq!(r.na_bode(x, y), Some(q), "{q:?}");
         }
+        assert!(r.obsahuje(1121.0, 60.0) && !r.obsahuje(1100.0, 60.0));
+        // všetko v paneli: okraj 20 bodov, nič sa neprekrýva
+        for (i, (_, [x, y, w, h])) in r.prvky.iter().enumerate() {
+            assert!(*x >= 1140.0 - 4.0 && x + w <= 1420.0 + 0.01, "{i}");
+            for (_, [x2, y2, w2, h2]) in &r.prvky[i + 1..] {
+                assert!(x + w <= *x2 || x2 + w2 <= *x || y + h <= *y2 || y2 + h2 <= *y, "prekryv {i}");
+            }
+        }
+        assert!(r.dolu() <= 52.0 + 848.0 - OKRAJ);
+        // nízke okno (600): vypadnú Údaje, potom Histogram; pole na písanie na celú šírku
+        let o = Obsah { vstup: Some("nové"), ..o };
+        let r = rozloz(&p, 480.0, 52.0, 548.0, &o);
+        assert!(r.udaje.is_none() && r.dolu() <= 52.0 + 548.0 - OKRAJ);
+        let (_, _, w, _) = r.obdlznik(PrvokPanela::Vstup).map(|[a, b, c, d]| (a, b, c, d)).unwrap();
+        assert_eq!(w, PANEL - 2.0 * OKRAJ);
+        // veľa slov: najviac tri riadky a „+N“
+        let vela: Vec<String> = (0..30).map(|i| format!("slovo {i}")).collect();
+        let r = rozloz(&p, 1120.0, 52.0, 848.0, &Obsah { kluce: &vela, vstup: None, ..o });
+        assert!(r.prvky.iter().any(|(q, _)| *q == PrvokPanela::Kluc(usize::MAX)));
+        let riadky: std::collections::BTreeSet<i32> = r
+            .prvky
+            .iter()
+            .filter(|(q, _)| matches!(q, PrvokPanela::Kluc(_) | PrvokPanela::Pridaj))
+            .map(|(_, [_, y, _, _])| *y as i32)
+            .collect();
+        assert!(riadky.len() <= RIADKOV_STITKOV, "{riadky:?}");
     }
 }

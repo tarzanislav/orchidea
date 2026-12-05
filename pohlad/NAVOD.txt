@@ -36,9 +36,14 @@ Lišta nástrojov (hore v okne)
   Pri myši nad tlačidlom sa ukáže bublina s klávesom. Tab lištu aj panel úprav skryje a znova ukáže.
 
 Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
+  Histogram (R, G, B) zobrazeného obrazu.
   Svetlo: posuvníky Jas, Kontrast, Gama – kliknutie alebo ťahanie; jedno ťahanie je jeden krok Späť.
   Obnoviť vráti jas, kontrast aj gamu na pôvodné (aj to sa dá vrátiť cez Späť).
   Veľkosť: rozmer obrazu a Zmenšiť na polovicu.
+  Hodnotenie (hviezdičky) a Kľúčové slová (× odoberie, + pridať) – zapíšu sa do súboru XMP vedľa fotky.
+  Údaje: rozmer, formát, veľkosť súboru, dátum, fotoaparát, objektív, expozícia.
+  V nízkom okne vypadnú najprv Údaje, potom Histogram. V úzkom okne (bez panela) je hodnotenie v riadku pod obrazom.
+  Nad pásom náhľadov je ovládanie priblíženia: oddialiť, percento, priblížiť, Prispôsobiť.
 
 Nápoveda klávesov: F1 alebo ? (zavrie ju Esc alebo kliknutie)
 

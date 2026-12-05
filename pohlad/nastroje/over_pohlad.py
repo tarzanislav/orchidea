@@ -376,9 +376,9 @@ def panel_nastrojov(rng):
     # vzhľad V1 (téma Noc): lišta 52 bodov (plocha 0x1B1D21), bublina vo vyššej vrstve (0x24272C), pravý panel úprav 320
     LISTA, TIP, RAM = (0x1B, 0x1D, 0x21), (0x24, 0x27, 0x2C), (0x5A, 0x8D, 0xEE)
     obr, txt = snimka()
-    # plocha vľavo od panela úprav (800 - 320 = 480) medzi lištou (52) a riadkom hodnotenia (30): 480 × 518,
+    # plocha vľavo od panela úprav (800 - 320 = 480) pod lištou (52; hodnotenie je v paneli): 480 × 548,
     # obraz 400 × 300 v strede
-    ok = (obr is not None and np.array_equal(obr[161:461, 40:440], a) and farba(obr, LISTA, np.s_[:52])
+    ok = (obr is not None and np.array_equal(obr[176:476, 40:440], a) and farba(obr, LISTA, np.s_[:52])
           and len(np.unique(obr[:52].reshape(-1, 3), axis=0)) > 8 and "POKOJ ok" in txt)
     vysledok("panel: viditeľný nad obrazom", ok, "lišta s ikonami, obraz 1:1 pod ňou, v pokoji nič" if ok else txt[-200:])
     obr, txt = snimka("stlac:otoc_vpravo", "panel")
@@ -401,7 +401,7 @@ def panel_nastrojov(rng):
     obr2, txt2 = snimka("napoveda", "esc")
     obr3, _ = snimka("stlac:napoveda", "klik:10,300")
     ok = (obr is not None and farba(obr, RAM, np.s_[:]) and not farba(obr2, RAM, np.s_[:]) and not farba(obr3, RAM, np.s_[:])
-          and np.array_equal(obr2[161:461, 40:440], a))
+          and np.array_equal(obr2[176:476, 40:440], a))
     vysledok("nápoveda klávesov (F1, ?, tlačidlo)", ok, "otvorí sa, zavrie Esc aj kliknutím" if ok else (txt + txt2)[-200:])
 
 

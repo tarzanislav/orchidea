@@ -24,7 +24,9 @@ use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_jadro::paralel;
 use orchidea_pismo::{Farba, Pismo, Platno};
+use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
+use orchidea_vzhlad::miery::{R_MALE, TEXT as TEXT_REZ};
 use orchidea_vzhlad::tema::{NOC, Tema};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -338,6 +340,8 @@ const DLAZDICA_H: usize = 122;
 const NAHLAD: usize = 80;
 const TEXT: Farba = 0xD8D8D8;
 const ZVYRAZNENIE: Farba = 0x5A8DEE;
+/// Šírka ovládania priblíženia.
+const SIRKA_PRIBLIZENIA: f32 = 236.0;
 
 /// Stav prehliadača.
 pub struct Prehliadac {
@@ -959,7 +963,7 @@ impl Prehliadac {
     fn plocha(&self) -> (usize, usize) {
         let pas = if self.pas_viditelny() { PAS } else { 0 };
         let udaje = if self.udaje_viditelne() { 24 } else { 0 };
-        let meta = if self.meta_viditelna() && !self.katalog { panel::VYSKA_META } else { 0 };
+        let meta = if self.riadok_meta() && !self.katalog { panel::VYSKA_META } else { 0 };
         (
             self.sirka.saturating_sub(self.sirka_panela()).max(1),
             self.vyska.saturating_sub(pas + udaje + meta + self.hore()).max(1),
@@ -967,10 +971,19 @@ impl Prehliadac {
     }
 
     fn rozlozenie_uprav(&self) -> Option<panel_uprav::Rozlozenie> {
-        self.panel_uprav_viditelny().then(|| {
-            let (x, y) = ((self.sirka - panel_uprav::SIRKA) as f32, self.hore() as f32);
-            panel_uprav::rozloz(&self.pismo, x, y, (self.vyska - self.hore()) as f32)
-        })
+        if !self.panel_uprav_viditelny() {
+            return None;
+        }
+        let (x, y) = ((self.sirka - panel_uprav::SIRKA) as f32, self.hore() as f32);
+        let kluce = self.zobrazene_kluce();
+        let udaje = self.udaje_panela();
+        let obsah = panel_uprav::Obsah {
+            fotka: self.meta_viditelna(),
+            kluce: &kluce,
+            vstup: self.kluc_vstup.as_deref(),
+            udaje: &udaje,
+        };
+        Some(panel_uprav::rozloz(&self.pismo, x, y, (self.vyska - self.hore()) as f32, &obsah))
     }
 
     /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
@@ -1009,9 +1022,14 @@ impl Prehliadac {
         panel::Nazov { meno, udaje }
     }
 
-    /// Riadok hodnotenia a kľúčových slov je vidieť (s panelom nástrojov, keď je vybraná fotka).
+    /// Hodnotenie a kľúčové slová sa dajú meniť (s lištou, keď je vybraná fotka).
     fn meta_viditelna(&self) -> bool {
         self.panel_viditelny() && !self.polozky.is_empty()
+    }
+
+    /// Riadok hodnotenia pod obrazom (keď nie je pravý panel úprav – inak sú hodnotenie a slová v ňom).
+    fn riadok_meta(&self) -> bool {
+        self.meta_viditelna() && !self.panel_uprav_viditelny()
     }
 
     /// Výška, na ktorej začína riadok hodnotenia.
@@ -1026,7 +1044,7 @@ impl Prehliadac {
 
     fn v_meta(&self, y: f32) -> bool {
         let y0 = self.y_meta() as f32;
-        self.meta_viditelna() && y >= y0 && y < y0 + panel::VYSKA_META as f32
+        self.riadok_meta() && y >= y0 && y < y0 + panel::VYSKA_META as f32
     }
 
     /// Hodnotenie a kľúčové slová vybranej fotky (`None`, kým sa nenačítajú).
@@ -1053,7 +1071,7 @@ impl Prehliadac {
     }
 
     fn rozlozenie_meta(&self) -> Vec<panel::UmiestnenieMeta> {
-        if !self.meta_viditelna() {
+        if !self.riadok_meta() {
             return Vec::new();
         }
         let sirka = if self.katalog { self.sirka } else { self.plocha().0 };
@@ -1062,6 +1080,9 @@ impl Prehliadac {
 
     /// Stred prvku riadku hodnotenia (na skúšky a samotest okna).
     pub fn prvok_meta(&self, prvok: PrvokMeta) -> Option<(f32, f32)> {
+        if let Some(r) = self.rozlozenie_uprav().filter(|_| self.meta_viditelna()) {
+            return r.stred(PrvokPanela::z_meta(prvok));
+        }
         let y = self.y_meta() as f32 + panel::VYSKA_META as f32 / 2.0;
         self.rozlozenie_meta().iter().find(|u| u.prvok == prvok).map(|u| (u.x + u.sirka / 2.0, y))
     }
@@ -1139,23 +1160,9 @@ impl Prehliadac {
             }
             Vstup::Klik { x, y } if self.v_meta(*y) && !self.napoveda => {
                 self.klik_v_paneli = true;
-                let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
-                let kluce = self.zobrazene_kluce();
                 match panel::na_bode_meta(&self.rozlozenie_meta(), *x) {
-                    Some(PrvokMeta::Hviezda(n)) => {
-                        let h = if hodnotenie == Some(n) { 0 } else { n };
-                        Some(self.zmen(ZmenaFotky::Hodnotenie(h)))
-                    }
-                    Some(PrvokMeta::Odober(i)) => match kluce.get(i) {
-                        Some(k) => Some(self.zmen(ZmenaFotky::OdoberKluc(k.clone()))),
-                        None => Some(false),
-                    },
-                    Some(PrvokMeta::Pridaj) => {
-                        self.kluc_vstup = Some(String::new());
-                        self.zmena = true;
-                        Some(true)
-                    }
-                    _ => Some(false),
+                    Some(m) => Some(self.akcia_meta(m)),
+                    None => Some(false),
                 }
             }
             Vstup::Klik { .. } if self.kluc_vstup.is_some() => {
@@ -1165,6 +1172,27 @@ impl Prehliadac {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// Kliknutie na hviezdičku, odobratie alebo pridanie kľúčového slova (riadok hodnotenia aj panel úprav).
+    fn akcia_meta(&mut self, m: PrvokMeta) -> bool {
+        let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
+        match m {
+            PrvokMeta::Hviezda(n) => {
+                let h = if hodnotenie == Some(n) { 0 } else { n };
+                self.zmen(ZmenaFotky::Hodnotenie(h))
+            }
+            PrvokMeta::Odober(i) => match self.zobrazene_kluce().get(i) {
+                Some(k) => self.zmen(ZmenaFotky::OdoberKluc(k.clone())),
+                None => false,
+            },
+            PrvokMeta::Pridaj => {
+                self.kluc_vstup = Some(String::new());
+                self.zmena = true;
+                true
+            }
+            PrvokMeta::Kluc(_) | PrvokMeta::Vstup => false,
         }
     }
 
@@ -1184,8 +1212,9 @@ impl Prehliadac {
                 let r = self.rozlozenie_uprav();
                 let v_paneli = r.as_ref().is_some_and(|r| r.obsahuje(*x, *y));
                 let nove = r
-                    .filter(|_| v_paneli && self.panel_uprav_aktivny() && !self.napoveda)
-                    .and_then(|r| r.na_bode(*x, *y));
+                    .filter(|_| v_paneli && !self.napoveda)
+                    .and_then(|r| r.na_bode(*x, *y))
+                    .filter(|p| self.prvok_panela_aktivny(*p));
                 if nove != self.pod_mysou_uprav {
                     self.pod_mysou_uprav = nove;
                     zmena = true;
@@ -1207,11 +1236,14 @@ impl Prehliadac {
                     return None;
                 }
                 self.klik_v_paneli = true;
-                self.kluc_vstup = None;
-                if !self.panel_uprav_aktivny() {
-                    return Some(false);
+                let prvok = r.na_bode(*x, *y).filter(|p| self.prvok_panela_aktivny(*p));
+                if prvok != Some(PrvokPanela::Vstup) && self.kluc_vstup.take().is_some() {
+                    self.zmena = true;
                 }
-                match r.na_bode(*x, *y) {
+                if let Some(m) = prvok.and_then(PrvokPanela::ako_meta) {
+                    return Some(self.akcia_meta(m) || self.zmena);
+                }
+                match prvok {
                     Some(PrvokPanela::Obnovit) => {
                         if self.svetlo() == (0.0, 1.0, 1.0) {
                             return Some(false);
@@ -1228,11 +1260,97 @@ impl Prehliadac {
                         self.zmena = true;
                         Some(true)
                     }
-                    None => Some(false),
+                    _ => Some(self.zmena),
                 }
             }
             _ => None,
         }
+    }
+
+    /// Prvok panela práve niečo urobí (hodnotenie a slová pri vybranej fotke, úpravy pri načítanom obraze).
+    fn prvok_panela_aktivny(&self, p: PrvokPanela) -> bool {
+        match p {
+            PrvokPanela::Kluc(usize::MAX) => false,
+            p if p.ako_meta().is_some() => self.meta_viditelna(),
+            PrvokPanela::Obnovit => self.panel_uprav_aktivny() && self.svetlo() != (0.0, 1.0, 1.0),
+            _ => self.panel_uprav_aktivny(),
+        }
+    }
+
+    /// Riadky Údajov v paneli úprav (z hlavičky súboru; kým sa nenačíta, aspoň rozmer z obrazu).
+    fn udaje_panela(&self) -> Vec<(String, String)> {
+        let mut v = Vec::new();
+        let Some(pol) = self.polozky.get(self.aktualny) else { return v };
+        let z = self.meta.get(&pol.cesta).or_else(|| {
+            let h = self.herbar.as_ref()?;
+            h.zaznamy.iter().find(|z| z.cesta == pol.cesta)
+        });
+        let desatinne = |x: f64, d: usize| format!("{x:.d$}").replace('.', ",");
+        match (z, self.snimky.get(&self.aktualny)) {
+            (Some(z), _) => v.push(("Rozmer".into(), format!("{} × {} bodov", z.sirka, z.vyska))),
+            (None, Some(Ok(s))) => v.push(("Rozmer".into(), format!("{} × {} bodov", s.sirka, s.vyska))),
+            _ => {}
+        }
+        if let Some(z) = z {
+            if !z.format.is_empty() {
+                v.push(("Formát".into(), format!("{}, {} bitov", z.format.to_uppercase(), z.bitov)));
+            }
+            let mb = z.bajtov as f64 / 1_000_000.0;
+            let subor = if mb >= 1.0 {
+                format!("{} MB", desatinne(mb, 1))
+            } else {
+                format!("{} kB", (z.bajtov as f64 / 1000.0).round())
+            };
+            v.push(("Súbor".into(), subor));
+            // „RRRR-MM-DD hh:mm:ss“ → „D. M. RRRR hh:mm“
+            if let (Some(d), Some(c)) = (z.datum.get(..10), z.datum.get(11..16)) {
+                let c_d: Vec<&str> = d.split('-').collect();
+                if let [r, m, dn] = c_d[..] {
+                    let n = |t: &str| t.trim_start_matches('0').to_string();
+                    v.push(("Dátum".into(), format!("{}. {}. {r} {c}", n(dn), n(m))));
+                }
+            }
+            if !z.fotoaparat.is_empty() {
+                v.push(("Fotoaparát".into(), z.fotoaparat.clone()));
+            }
+            if !z.objektiv.is_empty() {
+                v.push(("Objektív".into(), z.objektiv.clone()));
+            }
+            let mut e = Vec::new();
+            if let Some(t) = z.expozicia.filter(|t| *t > 0.0) {
+                e.push(if t < 1.0 {
+                    format!("1/{} s", (1.0 / t).round())
+                } else {
+                    format!("{} s", desatinne(t, 1))
+                });
+            }
+            if let Some(c) = z.clona {
+                e.push(format!("f/{}", desatinne(c, 1)));
+            }
+            if let Some(i) = z.iso {
+                e.push(format!("ISO {i}"));
+            }
+            if let Some(o) = z.ohnisko {
+                e.push(format!("{} mm", o.round()));
+            }
+            if !e.is_empty() {
+                v.push(("Expozícia".into(), e.join(" · ")));
+            }
+        }
+        v
+    }
+
+    /// Histogram zobrazeného obrazu z malej úrovne pyramídy (najviac ~65 000 bodov – chladne).
+    fn histogram(&self) -> Option<[[u32; 64]; 3]> {
+        let s = self.aktualna()?;
+        let (_, _, d) = s.urovne.iter().find(|(w, h, _)| w * h <= 65_536).or(s.urovne.last())?;
+        let mut hist = [[0u32; 64]; 3];
+        for b in d {
+            for c in 0..3 {
+                hist[c][b[c] as usize / 4] += 1;
+            }
+        }
+        Some(hist)
     }
 
     /// Ťahaný posuvník na polohe kurzora: jeden krok histórie s rozdielom od hodnoty pred ťahaním.
@@ -1314,7 +1432,7 @@ impl Prehliadac {
     fn mriezka(&self) -> (usize, usize, usize, usize) {
         let y0 = self.hore() + HLADANIE;
         let udaje = if self.udaje_viditelne() { 24 } else { 0 };
-        let meta = if self.meta_viditelna() { panel::VYSKA_META } else { 0 };
+        let meta = if self.riadok_meta() { panel::VYSKA_META } else { 0 };
         let h = self.vyska.saturating_sub(y0 + udaje + meta);
         let stlpcov = (self.sirka / DLAZDICA_W).max(1);
         let x0 = self.sirka.saturating_sub(stlpcov * DLAZDICA_W) / 2;
@@ -1475,6 +1593,9 @@ impl Prehliadac {
     pub fn tlacidlo(&self, id: &str) -> Option<(f32, f32)> {
         if let Some(b) = panel::stred_tlacidla(&self.rozlozenie(), id) {
             return Some(b);
+        }
+        if let Some((_, _, [x, y, w, h])) = self.prvky_priblizenia().into_iter().find(|(i, ..)| *i == id) {
+            return Some((x + w / 2.0, y + h / 2.0));
         }
         let r = self.rozlozenie_uprav()?;
         for p in [
@@ -2020,7 +2141,8 @@ impl Prehliadac {
                 self.vyber_od = None;
                 let nove = panel::na_bode(&self.rozlozenie(), x, y)
                     .filter(|t| self.povel_aktivny(t.povel))
-                    .map(|t| t.id);
+                    .map(|t| t.id)
+                    .or_else(|| self.priblizenie_na_bode(x, y).map(|(id, _)| id));
                 if nove == self.pod_mysou {
                     return false;
                 }
@@ -2043,13 +2165,17 @@ impl Prehliadac {
                     }
                     return false;
                 }
+                if let Some((_, p)) = self.priblizenie_na_bode(x, y) {
+                    self.klik_v_paneli = true;
+                    return self.vstup(Vstup::Povel(p));
+                }
                 let (_, h) = self.plocha();
                 // stlačenie na obraze: ťahaním sa nakreslí výber na orezanie
                 if y >= self.hore() as f32 && y < (self.hore() + h) as f32 {
                     self.vyber_od = Some((x, y));
                 }
                 let h = h + self.hore();
-                let h = h + if self.meta_viditelna() { panel::VYSKA_META } else { 0 };
+                let h = h + if self.riadok_meta() { panel::VYSKA_META } else { 0 };
                 if self.pas_viditelny() && y >= (h + if self.udaje_viditelne() { 24 } else { 0 }) as f32 {
                     let (od, po) = self.viditelne_nahlady();
                     let (pod, _) = self.pozicia_pasu(od);
@@ -2276,6 +2402,8 @@ impl Prehliadac {
             self.kresli_katalog(&mut k.p);
         } else {
             self.kresli_prehliadac(&mut k.p);
+            self.kresli_pas(&mut k);
+            self.kresli_priblizenie(&mut k);
         }
         self.kresli_panel_uprav(&mut k);
         self.kresli_listu(&mut k);
@@ -2349,7 +2477,7 @@ impl Prehliadac {
         }
         // riadok hodnotenia a kľúčových slov
         let mut y = h + hore;
-        if self.meta_viditelna() {
+        if self.riadok_meta() {
             self.kresli_meta(p, y);
             y += panel::VYSKA_META;
         }
@@ -2362,20 +2490,116 @@ impl Prehliadac {
             p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, TEMA.text);
             y += 24;
         }
-        // pás náhľadov
-        if self.pas_viditelny() {
-            let (od, po) = self.viditelne_nahlady();
-            let (x0, _) = self.pozicia_pasu(od);
-            for i in od..po {
-                let x = x0 + (i - od) as f32 * PAS as f32;
-                if i == self.aktualny || Some(i) == self.oznaceny {
-                    let f = if i == self.aktualny { ZVYRAZNENIE } else { 0xE0A040 };
-                    p.vypln(x as i32 + 2, y as i32 + 2, PAS as i32 - 4, PAS as i32 - 4, f);
+        debug_assert!(!self.pas_viditelny() || y == self.y_pasu());
+    }
+
+    /// Horný okraj pásu náhľadov.
+    fn y_pasu(&self) -> usize {
+        let meta = if self.riadok_meta() { panel::VYSKA_META } else { 0 };
+        let udaje = if self.udaje_viditelne() { 24 } else { 0 };
+        self.hore() + self.plocha().1 + meta + udaje
+    }
+
+    /// Pás náhľadov: aktuálny v strede s rámikom v akcente, obraz A s rámikom farby hviezdičiek, počet vpravo.
+    fn kresli_pas(&self, k: &mut Kreslic) {
+        if !self.pas_viditelny() {
+            return;
+        }
+        let w = self.plocha().0 as f32;
+        let y = self.y_pasu() as f32;
+        k.obdlznik(0.0, y, w, PAS as f32, 0.0, TEMA.plocha);
+        let (od, po) = self.viditelne_nahlady();
+        let (x0, _) = self.pozicia_pasu(od);
+        for i in od..po {
+            let cx = (x0 + (i - od) as f32 * PAS as f32 + PAS as f32 / 2.0).round();
+            let cy = (y + PAS as f32 / 2.0).round();
+            let (nw, nh) = match self.nahlady.get(&i) {
+                Some(Some(n)) => {
+                    kresli_nahlad(&mut k.p, n, cx as i32, cy as i32);
+                    (n.sirka as f32, n.vyska as f32)
                 }
-                if let Some(Some(n)) = self.nahlady.get(&i) {
-                    kresli_nahlad(p, n, x as i32 + PAS as i32 / 2, y as i32 + PAS as i32 / 2);
+                _ => {
+                    k.obdlznik(cx - 40.0, cy - 27.0, 80.0, 54.0, R_MALE, TEMA.prvok);
+                    (80.0, 54.0)
+                }
+            };
+            if i == self.aktualny || Some(i) == self.oznaceny {
+                let f = if i == self.aktualny { TEMA.akcent } else { TEMA.hviezda };
+                let (rx, ry) = ((cx - (nw / 2.0).floor()) - 4.0, (cy - (nh / 2.0).floor()) - 4.0);
+                k.ram(rx, ry, nw + 8.0, nh + 8.0, R_MALE, 2.0, f);
+            }
+        }
+        // počet vpravo na vlastnom podklade (náhľady pod ním sa skryjú)
+        let t = format!("{} z {}", self.aktualny + 1, self.polozky.len());
+        let tw = k.sirka_cisel(&t, TEXT_REZ) + 32.0;
+        k.obdlznik(w - tw, y, tw, PAS as f32, 0.0, TEMA.plocha);
+        let z = orchidea_vzhlad::kreslic::zakladna_v_strede(y, PAS as f32, TEXT_REZ);
+        k.cisla_vpravo(&t, w - 16.0, z, TEXT_REZ, TEMA.text_druhy);
+        k.obdlznik(0.0, y, w, 1.0, 0.0, TEMA.okraj);
+    }
+
+    /// Ovládanie priblíženia nad pásom (ľavý horný roh); len pri zobrazenom obraze v dosť veľkej ploche.
+    fn poloha_priblizenia(&self) -> Option<(f32, f32)> {
+        let (w, h) = self.plocha();
+        (self.panel_viditelny() && self.aktualna().is_some() && w >= 300 && h >= 160)
+            .then(|| (((w as f32 - SIRKA_PRIBLIZENIA) / 2.0).round(), (self.hore() + h) as f32 - 16.0 - 36.0))
+    }
+
+    /// Prvky ovládania priblíženia: (meno, povel, obdĺžnik).
+    fn prvky_priblizenia(&self) -> Vec<(&'static str, Povel, [f32; 4])> {
+        let Some((x, y)) = self.poloha_priblizenia() else { return Vec::new() };
+        vec![
+            ("oddialit", Povel::Oddialit, [x + 4.0, y + 4.0, 28.0, 28.0]),
+            ("priblizit", Povel::Priblizit, [x + 94.0, y + 4.0, 28.0, 28.0]),
+            ("prisposobit", Povel::Prisposobit, [x + 133.0, y + 4.0, SIRKA_PRIBLIZENIA - 137.0, 28.0]),
+        ]
+    }
+
+    fn priblizenie_na_bode(&self, x: f32, y: f32) -> Option<(&'static str, Povel)> {
+        self.prvky_priblizenia()
+            .into_iter()
+            .find(|(_, _, [px, py, pw, ph])| x >= *px && x < px + pw && y >= *py && y < py + ph)
+            .map(|(id, p, _)| (id, p))
+    }
+
+    /// Ovládanie priblíženia: oddialiť, percento, priblížiť | prispôsobiť (variant A návrhu).
+    fn kresli_priblizenie(&self, k: &mut Kreslic) {
+        let (Some((x, y)), Some(s)) = (self.poloha_priblizenia(), self.aktualna()) else { return };
+        let t = TEMA;
+        let (w, h) = (SIRKA_PRIBLIZENIA, 36.0);
+        k.tien(x, y, w, h, h / 2.0, 10.0, t.tien);
+        k.obdlznik(x, y, w, h, h / 2.0, t.plocha_vyssia);
+        k.ram_dnu(x, y, w, h, h / 2.0, 1.0, t.okraj);
+        let z = orchidea_vzhlad::kreslic::zakladna_v_strede(y, h, TEXT_REZ);
+        for (id, _, [px, py, pw, ph]) in self.prvky_priblizenia() {
+            let pod = self.pod_mysou == Some(id);
+            if pod && id != "prisposobit" {
+                k.obdlznik(px, py, pw, ph, ph / 2.0, t.prvok_pod_mysou);
+            }
+            match id {
+                "oddialit" => k.ikona(Ikona::Oddialit, px + 4.0, py + 4.0, 20.0, t.text),
+                "priblizit" => k.ikona(Ikona::Priblizit, px + 4.0, py + 4.0, 20.0, t.text),
+                _ => {
+                    let f = if pod { t.text } else { t.text_druhy };
+                    k.text_v_strede("Prispôsobiť", px, pw, z, TEXT_REZ, f);
                 }
             }
+        }
+        let pct = format!("{:.0} %", self.mierka(&s) * 100.0);
+        let rez = orchidea_vzhlad::miery::TEXT_SILNY;
+        let pw = k.sirka_cisel(&pct, rez);
+        k.cisla(&pct, x + 32.0 + (62.0 - pw) / 2.0, z, rez, t.text);
+        k.obdlznik(x + 128.0, y + 8.0, 1.0, 20.0, 0.0, t.okraj);
+        if let Some(id) = self.pod_mysou
+            && let Some((_, p, [px, _, pw, _])) =
+                self.prvky_priblizenia().into_iter().find(|(i, ..)| *i == id)
+        {
+            let (tip, klaves) = match p {
+                Povel::Oddialit => ("Oddialiť", "-"),
+                Povel::Priblizit => ("Priblížiť", "+"),
+                _ => ("Zmestiť do okna", "0"),
+            };
+            orchidea_vzhlad::prvky::bublina(k, t, px + pw / 2.0, y - 6.0, tip, Some(klaves));
         }
     }
 
@@ -2477,7 +2701,7 @@ impl Prehliadac {
                 }
             }
         }
-        if self.meta_viditelna() && n > 0 {
+        if self.riadok_meta() && n > 0 {
             self.kresli_meta(p, self.y_meta());
         }
         // riadok s údajmi o vybranej fotke
@@ -2647,18 +2871,30 @@ impl Prehliadac {
     /// Pravý panel úprav s bublinou pod kurzorom.
     fn kresli_panel_uprav(&self, k: &mut Kreslic) {
         let Some(r) = self.rozlozenie_uprav() else { return };
+        let histogram = self.histogram();
+        let udaje = self.udaje_panela();
+        let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
         let stav = panel_uprav::StavPanela {
             svetlo: self.svetlo(),
             aktivny: self.panel_uprav_aktivny(),
             rozmer: self.aktualna().map(|s| (s.sirka, s.vyska)),
             pod_mysou: self.pod_mysou_uprav,
             tah: self.tah_posuvnika.map(|t| t.svetlo),
+            histogram: histogram.as_ref(),
+            hodnotenie,
+            vstup: self.kluc_vstup.as_deref(),
+            udaje: &udaje,
+            chyba: self.chyba_xmp.as_deref(),
         };
         panel_uprav::kresli(k, TEMA, &r, &stav);
         if let Some(pr) = self.pod_mysou_uprav.filter(|_| self.tah_posuvnika.is_none())
             && let Some((cx, cy)) = r.stred(pr)
         {
-            let (tip, klaves) = pr.tip();
+            let tip_meta = pr.ako_meta().map(|m| panel::tip_meta(m, hodnotenie));
+            let (tip, klaves) = match &tip_meta {
+                Some(t) => (t.as_str(), None),
+                None => pr.tip(),
+            };
             let tw = k.sirka(tip, orchidea_vzhlad::miery::TEXT);
             let kw = klaves.map_or(0.0, |s| k.sirka(s, orchidea_vzhlad::miery::POPIS) + 20.0);
             let w = tw + 20.0 + kw;
