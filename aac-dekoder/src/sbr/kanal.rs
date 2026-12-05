@@ -16,6 +16,10 @@ use crate::tabulky::sbr::{PODVZORKY_NA_USEK, T_HF_ADJ, T_HF_GEN};
 
 /// Podvzorkov QMF v rámci 1024.
 pub const PODVZORKOV: usize = 32;
+/// Od ktorého podvzorku zásobníkov berie syntéza: 0 podľa N5203 kap. 5.5 (oneskorenie bez SBR 1090 vzoriek);
+/// **[H]** `T_HF_ADJ` by zodpovedalo predstihu PS v SP 8.A.3 (`X_Low(k, l + tHFAdj)`) a oneskoreniu 962 – rozhodne
+/// rozhodca podľa posunu proti vzorom ISO.
+pub const POSUN_SYNTEZY: usize = 0;
 /// Dĺžka zásobníkov `X_Low` a `Y`.
 const ZASOBNIK: usize = T_HF_GEN + PODVZORKOV;
 
@@ -106,7 +110,9 @@ impl KanalSbr {
     /// Pásma QMF 0 … `n − 1` na podvzorkoch 32 … 37 (vstup PS o 6 podvzorkov dopredu, výťah kap. 12.1) – z `X_Low`
     /// v tom istom časovaní ako syntéza [H].
     pub fn dopredu<const N: usize>(&self) -> [[Komplex; N]; 6] {
-        std::array::from_fn(|j| std::array::from_fn(|p| self.x_low[PODVZORKOV + j][p]))
+        std::array::from_fn(|j| {
+            std::array::from_fn(|p| self.x_low[(PODVZORKOV + POSUN_SYNTEZY + j).min(ZASOBNIK - 1)][p])
+        })
     }
 
     /// Syntéza QMF 32 podvzorkov `x` do `vystup` (2048 vzoriek).
@@ -173,14 +179,15 @@ impl KanalSbr {
         // 3. vstup syntézy z podvzorkov 0 … 31 (N5203 kap. 5.5)
         self.x.resize(PODVZORKOV, [Komplex::NULA; PASIEM_SYNTEZY]);
         for l in 0..PODVZORKOV {
+            let i = l + POSUN_SYNTEZY;
             let x = &mut self.x[l];
             *x = [Komplex::NULA; PASIEM_SYNTEZY];
             if ramec.is_none() {
-                x[..PASIEM_ANALYZY].copy_from_slice(&self.x_low[l]);
+                x[..PASIEM_ANALYZY].copy_from_slice(&self.x_low[i]);
             } else {
                 let k = if l < self.l_temp { self.k_temp } else { kx }.min(PASIEM_ANALYZY);
-                x[..k].copy_from_slice(&self.x_low[l][..k]);
-                x[k..].copy_from_slice(&self.y[l][k..]);
+                x[..k].copy_from_slice(&self.x_low[i][..k]);
+                x[k..].copy_from_slice(&self.y[i][k..]);
             }
         }
         // 4. prenos Y za koncom rámca
@@ -189,7 +196,7 @@ impl KanalSbr {
             *r = [Komplex::NULA; PASIEM_SYNTEZY];
         }
         if ramec.is_some() {
-            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV);
+            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + POSUN_SYNTEZY);
             self.k_temp = kx;
         } else {
             self.l_temp = 0;
@@ -218,7 +225,7 @@ mod skusky {
             .iter()
             .enumerate()
             .fold((0, 0f32), |a, (i, &v)| if v.abs() > a.1.abs() { (i, v) } else { a });
-        assert_eq!(vrchol - 200, 1090);
+        assert_eq!(vrchol - 200, 1090 - 64 * POSUN_SYNTEZY);
         assert!((hodnota - 1.0).abs() < 0.01, "{hodnota}");
     }
 
