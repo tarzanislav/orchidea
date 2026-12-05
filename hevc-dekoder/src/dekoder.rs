@@ -614,7 +614,7 @@ fn vykonaj(u: Uloha, rezerva: &mut Option<StavObrazu>, spolocne: &Spolocne) {
 }
 
 fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
-    let g = &*u.geometria;
+    let g = &u.geometria;
     let mut stav = match rezerva.take() {
         Some(mut s) => {
             if s.obnov(g, u.ciel.poc) {
