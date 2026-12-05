@@ -10,7 +10,7 @@
 
 use super::frekvencie::{Tabulky, Zaplaty};
 use super::generator::{Predikcia, chirp, generuj, predikcia};
-use super::qmf::{AnalyzaQmf, Komplex, PASIEM_ANALYZY, PASIEM_SYNTEZY, SyntezaQmf};
+use super::qmf::{AnalyzaQmf, Komplex, PASIEM_ANALYZY, PASIEM_SYNTEZY, SyntezaQmf, SyntezaQmf32};
 use super::uprava::{Mriezka, Nastavenia, StavUpravy, Vstup, uprav};
 use crate::tabulky::sbr::{PODVZORKY_NA_USEK, T_HF_ADJ, T_HF_GEN};
 
@@ -51,6 +51,8 @@ pub struct RamecSbr<'a> {
 pub struct KanalSbr {
     analyza: AnalyzaQmf,
     synteza: SyntezaQmf,
+    /// 32-pásmová syntéza režimu „downsampled“ (vytvorí sa pri prvom použití)
+    synteza32: Option<Box<SyntezaQmf32>>,
     x_low: Vec<[Komplex; PASIEM_ANALYZY]>,
     y: Vec<[Komplex; PASIEM_SYNTEZY]>,
     bw: Vec<f32>,
@@ -74,6 +76,7 @@ impl KanalSbr {
         KanalSbr {
             analyza: AnalyzaQmf::nova(),
             synteza: SyntezaQmf::nova(),
+            synteza32: None,
             x_low: vec![[Komplex::NULA; PASIEM_ANALYZY]; ZASOBNIK],
             y: vec![[Komplex::NULA; PASIEM_SYNTEZY]; ZASOBNIK],
             bw: Vec::new(),
@@ -123,8 +126,16 @@ impl KanalSbr {
         })
     }
 
-    /// Syntéza QMF 32 podvzorkov `x` do `vystup` (2048 vzoriek).
+    /// Syntéza QMF 32 podvzorkov `x` do `vystup`: 2048 vzoriek (64 pásiem), alebo 1024 vzoriek – režim
+    /// „downsampled“ (32-pásmová syntéza z dolných 32 pásiem, [`SyntezaQmf32`]).
     pub fn syntetizuj(&mut self, x: &[[Komplex; PASIEM_SYNTEZY]], vystup: &mut [f32]) {
+        if vystup.len() == 32 * PODVZORKOV {
+            let s = self.synteza32.get_or_insert_with(|| Box::new(SyntezaQmf32::nova()));
+            for (l, r) in x.iter().enumerate().take(PODVZORKOV) {
+                s.podvzorok(r, &mut vystup[32 * l..32 * l + 32]);
+            }
+            return;
+        }
         debug_assert_eq!(vystup.len(), 64 * PODVZORKOV);
         for (l, r) in x.iter().enumerate().take(PODVZORKOV) {
             self.synteza.podvzorok(r, &mut vystup[64 * l..64 * l + 64]);

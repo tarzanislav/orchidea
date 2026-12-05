@@ -14,7 +14,7 @@ use super::obalky::{
     Rozdiely, StavObaliek, dekoduj_obalky, dekoduj_sum, energia_obalky, energia_vazby, pomer_sumu,
     pomer_sumu_vazby, z_predoslej,
 };
-use super::qmf::{Komplex, PASIEM_SYNTEZY, SyntezaQmf};
+use super::qmf::{Komplex, PASIEM_SYNTEZY, SyntezaQmf, SyntezaQmf32};
 use super::syntax::{HlavickaSbr, KanalToku, MriezkaToku, Rozmery, UdajeSbr, citaj_data, citaj_zaciatok};
 use super::uprava::{Mriezka, Nastavenia};
 use crate::bity::Bity;
@@ -112,6 +112,8 @@ struct StavStereo {
     syntax: StavPs,
     stereo: StereoPs,
     synteza: SyntezaQmf,
+    /// pravý kanál v režime „downsampled“ (32 pásiem)
+    synteza32: Option<Box<SyntezaQmf32>>,
     ramec: Option<RamecPs>,
     lavy: Vec<[Komplex; PASIEM_SYNTEZY]>,
     pravy: Vec<[Komplex; PASIEM_SYNTEZY]>,
@@ -143,6 +145,7 @@ impl PrvokSbr {
             syntax: StavPs::default(),
             stereo: StereoPs::nove(),
             synteza: SyntezaQmf::nova(),
+            synteza32: None,
             ramec: None,
             lavy: vec![[Komplex::NULA; PASIEM_SYNTEZY]; 32],
             pravy: vec![[Komplex::NULA; PASIEM_SYNTEZY]; 32],
@@ -375,8 +378,15 @@ impl PrvokSbr {
                 let lavy = std::mem::take(&mut p.lavy);
                 kanal.syntetizuj(&lavy, vystupy[0]);
                 p.lavy = lavy;
-                for (l, r) in p.pravy.iter().enumerate() {
-                    p.synteza.podvzorok(r, &mut vystupy[1][64 * l..64 * l + 64]);
+                if vystupy[1].len() == 32 * p.pravy.len() {
+                    let s = p.synteza32.get_or_insert_with(|| Box::new(SyntezaQmf32::nova()));
+                    for (l, r) in p.pravy.iter().enumerate() {
+                        s.podvzorok(r, &mut vystupy[1][32 * l..32 * l + 32]);
+                    }
+                } else {
+                    for (l, r) in p.pravy.iter().enumerate() {
+                        p.synteza.podvzorok(r, &mut vystupy[1][64 * l..64 * l + 64]);
+                    }
                 }
             }
             _ => {

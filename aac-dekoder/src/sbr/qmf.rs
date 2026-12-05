@@ -251,6 +251,74 @@ impl SyntezaQmf {
     }
 }
 
+/// 32-pásmová syntéza režimu „downsampled“ (výstup na frekvencii jadra): z dolných 32 pásiem vstupu syntézy.
+/// **[H]** Odvodené z 64-pásmovej syntézy N5203 obr. 5 a výťahu (Cor 1 obr. 4.44: `w[n] = g[n]·c[2n]`, fáza
+/// `(k + ½)(2n − 127,5)·π/64`): posun `v` o 64 (640 prvkov), `v[n] = Σ_{k<32} Re(X[k]·e^{iπ/64·(k+½)(2n−127,5)})·m`
+/// (`n < 64`), `g[64j + k] = v[128j + k]`, `g[64j + 32 + k] = v[128j + 96 + k]`, výstup `Σ_{j<10} w[32j + k]`.
+/// Mierka `m` = [`MIERKA_SYNTEZY_32`] (zmerané skúškou: zisk 1 s analýzou ×2). Priamy súčet (bez FFT).
+#[derive(Debug, Clone)]
+pub struct SyntezaQmf32 {
+    v: Box<[f32; 640]>,
+    okno: Box<[f32; 320]>,
+    /// `cos θ(n, k)`, `sin θ(n, k)` pre `n < 64`, `k < 32`
+    cos: Box<[[f32; 32]; 64]>,
+    sin: Box<[[f32; 32]; 64]>,
+}
+
+/// Mierka 32-pásmovej syntézy: 1/64 ako vo výťahu (zmerané v skúške `rekonstrukcia_32`: zisk 1, zvyšok pod −60 dB).
+pub const MIERKA_SYNTEZY_32: f64 = 1.0 / 64.0;
+
+impl Default for SyntezaQmf32 {
+    fn default() -> Self {
+        Self::nova()
+    }
+}
+
+impl SyntezaQmf32 {
+    pub fn nova() -> SyntezaQmf32 {
+        let mut okno = Box::new([0f32; 320]);
+        for (n, o) in okno.iter_mut().enumerate() {
+            *o = OKNO_QMF_MPEG[2 * n] as f32;
+        }
+        let mut cos = Box::new([[0f32; 32]; 64]);
+        let mut sin = Box::new([[0f32; 32]; 64]);
+        for n in 0..64 {
+            for k in 0..32 {
+                let u = std::f64::consts::PI / 64.0 * (k as f64 + 0.5) * (2.0 * n as f64 - 127.5);
+                cos[n][k] = (u.cos() * MIERKA_SYNTEZY_32) as f32;
+                sin[n][k] = (u.sin() * MIERKA_SYNTEZY_32) as f32;
+            }
+        }
+        SyntezaQmf32 { v: Box::new([0.0; 640]), okno, cos, sin }
+    }
+
+    pub fn vynuluj(&mut self) {
+        self.v.fill(0.0);
+    }
+
+    /// Jeden podvzorok: `vstup[k]`, k < 32 (vyššie sa ignorujú) → 32 vzoriek do `vystup`.
+    pub fn podvzorok(&mut self, vstup: &[Komplex], vystup: &mut [f32]) {
+        debug_assert_eq!(vystup.len(), 32);
+        self.v.copy_within(0..576, 64);
+        for n in 0..64 {
+            let (c, s) = (&self.cos[n], &self.sin[n]);
+            let mut a = 0.0f32;
+            for (k, x) in vstup.iter().take(32).enumerate() {
+                a += x.re * c[k] - x.im * s[k];
+            }
+            self.v[n] = a;
+        }
+        for (i, y) in vystup.iter_mut().enumerate() {
+            let mut s = 0.0f32;
+            for j in 0..5 {
+                s += self.v[128 * j + i] * self.okno[64 * j + i];
+                s += self.v[128 * j + 96 + i] * self.okno[64 * j + 32 + i];
+            }
+            *y = s;
+        }
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -294,6 +362,60 @@ mod skusky {
             zvysok += (f64::from(y) - fit).powi(2);
         }
         ((a * a + b * b).sqrt(), 10.0 * (zvysok.max(1e-30) / ton).log10())
+    }
+
+    /// 32-pásmová syntéza („downsampled“): analýza → syntéza 32 = vstup s oneskorením, zisk 1, malé aliasy.
+    #[test]
+    fn rekonstrukcia_32() {
+        for f in [0.013, 0.1, 0.25, 0.47] {
+            let mut a = AnalyzaQmf::nova();
+            let mut s = SyntezaQmf32::nova();
+            let ramcov = 200;
+            let vstup: Vec<f32> =
+                (0..32 * ramcov).map(|n| (2.0 * std::f64::consts::PI * f * n as f64).sin() as f32).collect();
+            let mut vystup = vec![0f32; 32 * ramcov];
+            let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+            for r in 0..ramcov {
+                a.podvzorok(&vstup[32 * r..32 * r + 32], &mut x);
+                s.podvzorok(&x, &mut vystup[32 * r..32 * r + 32]);
+            }
+            let (od, w) = (1000, f);
+            let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for (m, &y) in vystup.iter().enumerate().skip(od) {
+                let t = 2.0 * std::f64::consts::PI * w * m as f64;
+                let (si, co, y) = (t.sin(), t.cos(), f64::from(y));
+                ss += si * si;
+                sc += si * co;
+                cc += co * co;
+                ys += y * si;
+                yc += y * co;
+            }
+            let det = ss * cc - sc * sc;
+            let (p, q) = ((ys * cc - yc * sc) / det, (yc * ss - ys * sc) / det);
+            let (mut zvysok, mut ton) = (0.0, 0.0);
+            for (m, &y) in vystup.iter().enumerate().skip(od) {
+                let t = 2.0 * std::f64::consts::PI * w * m as f64;
+                let fit = p * t.sin() + q * t.cos();
+                ton += fit * fit;
+                zvysok += (f64::from(y) - fit).powi(2);
+            }
+            let zisk = (p * p + q * q).sqrt();
+            let db = 10.0 * (zvysok.max(1e-30) / ton).log10();
+            assert!((zisk - 1.0).abs() < 0.01 && db < -60.0, "f {f}: zisk {zisk:.4}, zvyšok {db:.1} dB");
+        }
+        // oneskorenie: impulz
+        let mut a = AnalyzaQmf::nova();
+        let mut s = SyntezaQmf32::nova();
+        let mut vstup = vec![0f32; 32 * 40];
+        vstup[100] = 1.0;
+        let mut vystup = vec![0f32; 32 * 40];
+        let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+        for r in 0..40 {
+            a.podvzorok(&vstup[32 * r..32 * r + 32], &mut x);
+            s.podvzorok(&x, &mut vystup[32 * r..32 * r + 32]);
+        }
+        let vrchol = (0..vystup.len()).max_by(|&i, &j| vystup[i].abs().total_cmp(&vystup[j].abs())).unwrap();
+        assert_eq!(vrchol - 100, 289, "oneskorenie 32-pásmovej cesty");
     }
 
     /// Rýchla analýza = priamy súčet podľa N5203 obr. 4.

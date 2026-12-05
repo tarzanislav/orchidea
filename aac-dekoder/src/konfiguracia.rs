@@ -65,9 +65,10 @@ impl KonfiguraciaAac {
         self.sbr.unwrap_or(self.frekvencia)
     }
 
-    /// Vzoriek na kanál a rámec na výstupe (pri SBR dvojnásobok rámca jadra).
+    /// Vzoriek na kanál a rámec na výstupe (pri SBR dvojnásobok rámca jadra; v režime „downsampled“, keď je
+    /// frekvencia SBR rovná jadru, rámec jadra).
     pub fn vzoriek_vystupu(&self) -> usize {
-        self.vzoriek_ramca() * if self.sbr.is_some() { 2 } else { 1 }
+        self.vzoriek_ramca() * if self.sbr == Some(2 * self.frekvencia) { 2 } else { 1 }
     }
 
     /// Z hlavičky ADTS (aspoň 7 bajtov): profil + 1 = typ objektu (ADTS nesie len Main, LC, SSR, LTP).

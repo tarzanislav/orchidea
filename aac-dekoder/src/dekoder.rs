@@ -358,11 +358,14 @@ impl DekoderAac {
         if konf.ps && (konf.sbr.is_none() || konf.kanalov() != Some(1)) {
             return Err(Chyba::MimoRozsahu("AAC: PS len pri mono HE-AAC (SBR)".into()));
         }
+        // SBR na dvojnásobnej frekvencii, alebo režim „downsampled“ (SBR = jadro: 32-pásmová syntéza, výstup na
+        // frekvencii jadra – výťah kap. 10, Cor 1 4.6.18.4.3 [H])
         if let Some(f) = konf.sbr
             && f != 2 * konf.frekvencia
+            && f != konf.frekvencia
         {
             return Err(Chyba::MimoRozsahu(format!(
-                "AAC: SBR {f} Hz pri jadre {} Hz (len dvojnásobná frekvencia)",
+                "AAC: SBR {f} Hz pri jadre {} Hz (len dvojnásobná alebo rovnaká frekvencia)",
                 konf.frekvencia
             )));
         }
@@ -381,7 +384,8 @@ impl DekoderAac {
         if crate::konfiguracia::sirka_prvkov(&konf.pce) > NAJVIAC_KANALOV {
             return Err(Chyba::MimoRozsahu(format!("AAC: viac ako {NAJVIAC_KANALOV} kanálov")));
         }
-        let konf_sbr = konf.sbr;
+        // tabuľky SBR vždy pre dvojnásobok jadra (aj v režime „downsampled“)
+        let konf_sbr = konf.sbr.map(|_| 2 * konf.frekvencia);
         let mut d = DekoderAac {
             konf,
             pocty: Pocty::default(),
@@ -628,9 +632,12 @@ impl DekoderAac {
         s.as_mut().unwrap()
     }
 
-    /// SBR na výstupe bloku: každý prvok rozloženia (LFE len prevzorkuje) → 2048 vzoriek na kanál.
+    /// SBR na výstupe bloku: každý prvok rozloženia (LFE len prevzorkuje) → 2048 vzoriek na kanál (v režime
+    /// „downsampled“ 1024).
     fn sbr_vystup(&mut self, fs: u32, vystup: &mut Vec<Vec<f32>>) {
         let prvky: Vec<(u8, usize)> = self.mapa.iter().map(|&(t, _, ch)| (t, ch)).collect();
+        // 2048 vzoriek, v režime „downsampled“ 1024 (32-pásmová syntéza podľa dĺžky výstupu)
+        let dlzka = self.konf.vzoriek_vystupu();
         if self.konf.ps && vystup.len() == 1 {
             // PS: mono prvok → 2 výstupné kanály
             vystup.push(Vec::new());
@@ -649,7 +656,7 @@ impl DekoderAac {
             let vystupnych = self.sbr_prvok(ch, kanalov, fs).vystupnych_kanalov().min(vystup.len() - ch);
             for v in &mut vystup[ch..ch + vystupnych] {
                 v.clear();
-                v.resize(2 * DLZKA_RAMCA, 0.0);
+                v.resize(dlzka, 0.0);
             }
             let jadra_ref: Vec<&[f32]> = jadra.iter().map(|j| &j[..DLZKA_RAMCA]).collect();
             let mut vystupy: Vec<&mut [f32]> =
@@ -660,11 +667,11 @@ impl DekoderAac {
             }
             hotove[ch..ch + vystupnych].iter_mut().for_each(|h| *h = true);
         }
-        // kanály mimo rozloženia (nemali by byť): ticho s dvojnásobnou dĺžkou
+        // kanály mimo rozloženia (nemali by byť): ticho s dĺžkou výstupu
         for (v, h) in vystup.iter_mut().zip(hotove) {
             if !h {
                 v.clear();
-                v.resize(2 * DLZKA_RAMCA, 0.0);
+                v.resize(dlzka, 0.0);
             }
         }
     }
@@ -1215,6 +1222,24 @@ mod skusky {
         let mut d2 = DekoderAac::novy(hlavicka_adts(&adts(100, false)).unwrap().konfiguracia).unwrap();
         d2.dekoduj(&blok, &mut v).unwrap();
         assert_eq!((v[0].len(), d2.pocty().sbr), (1024, 0));
+    }
+
+    /// Režim „downsampled“: SBR na frekvencii jadra → 1024 vzoriek na kanál (32-pásmová syntéza), tabuľky SBR
+    /// pre dvojnásobok jadra.
+    #[test]
+    fn sbr_v_rezime_downsampled() {
+        let (blok, mut k) = blok_he(false);
+        k.sbr = Some(k.frekvencia);
+        assert_eq!((k.vystupna_frekvencia(), k.vzoriek_vystupu()), (k.frekvencia, 1024));
+        let mut d = DekoderAac::novy_vratane_sbr(k).unwrap();
+        let mut v = Vec::new();
+        for _ in 0..3 {
+            d.dekoduj(&blok, &mut v).unwrap();
+        }
+        assert_eq!(v.len(), 2);
+        assert!(v[0].len() == 1024 && v[0].iter().all(|x| x.is_finite()));
+        assert_eq!(v[0], v[1]);
+        assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby), (3, 0));
     }
 
     /// Implicitné SBR: konfigurácia bez SBR (jadro do 24 kHz) a prvá jednotka s údajmi SBR → SBR sa zapne.
