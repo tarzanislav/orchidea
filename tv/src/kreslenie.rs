@@ -292,7 +292,7 @@ fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlzni
 }
 
 /// Usporiadanie po radoch (väčšie písmo): hlavička, nadpisy skupín a prvky; rad, ktorý nie je celý v bezpečnej
-/// ploche, je pod ňou len naznačený (ikony a obrázky bez textu, stlmené) – obsah pokračuje nižšie.
+/// ploche (nad ňou aj pod ňou), je len naznačený (ikony a obrázky bez textu, stlmené) – obsah pokračuje.
 fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let Some(r) = d.rozlozenie_riadkov() else { return };
@@ -303,8 +303,8 @@ fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
         h - posun >= yh - 0.5 && dn - posun <= yd + 0.5
     };
     let naznaceny = |rad: usize| {
-        let (h, _) = r.riadky[rad];
-        h - posun > yh && h - posun < H
+        let (h, dn) = r.riadky[rad];
+        !cely(rad) && dn - posun > yh && h - posun < H
     };
     // hlavička
     if cely(0) {

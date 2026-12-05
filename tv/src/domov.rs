@@ -356,15 +356,28 @@ impl Domov {
         self.zameranie = predtym
             .and_then(|p| self.prvky.iter().position(|(q, _)| *q == p))
             .unwrap_or_else(|| self.predvolene());
+        self.posun = 0.0;
         self.posun = self.posun_pre(self.zameranie);
         self.premietni();
     }
 
-    /// Posun obrazovky nadol pre zameranie `i`: 0, keď je jeho rad celý v bezpečnej ploche, inak rad hore.
+    /// Posun obrazovky nadol pre zameranie `i`: terajší posun, keď je rad zameraného prvku celý v bezpečnej ploche;
+    /// inak **len o toľko, aby bol celý viditeľný** (pri pohybe nadol rad dole, nahor rad hore) a nikdy za koniec
+    /// obsahu – rady nad zameraným ostanú na obrazovke. (Skôr sa zameraný rad dával hore a pod ním ostávalo
+    /// prázdne pozadie – vlastník 5. 12. na 05 pri písme Väčšie: „obrazovky bez grafiky, len modré pozadie“.)
     fn posun_pre(&self, i: usize) -> f32 {
         let Some(r) = &self.riadky else { return 0.0 };
         let (horny, dolny) = r.riadky[self.strana[i].1];
-        if dolny <= H - TV_OKRAJ_Y { 0.0 } else { horny - TV_OKRAJ_Y }
+        let koniec = r.riadky.last().map_or(0.0, |x| x.1);
+        let najviac = (koniec - (H - TV_OKRAJ_Y)).max(0.0);
+        let mut p = self.posun;
+        if dolny - p > H - TV_OKRAJ_Y {
+            p = dolny - (H - TV_OKRAJ_Y);
+        }
+        if horny - p < TV_OKRAJ_Y {
+            p = horny - TV_OKRAJ_Y;
+        }
+        p.clamp(0.0, najviac)
     }
 
     fn premietni(&mut self) {

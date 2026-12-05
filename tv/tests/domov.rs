@@ -495,3 +495,43 @@ fn pocasie_caka_a_okno_vypnutia_pri_kazdej_velkosti_pisma() {
     chyby.dedup();
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// Po radoch (väčšie písmo, menší televízor) sa obrazovka posúva len o toľko, aby bol zameraný prvok celý
+/// viditeľný, a nikdy za koniec obsahu – pod obsahom neostane prázdne pozadie (vlastník 5. 12. na 05 pri písme
+/// Väčšie: „obrazovky bez grafiky, len modré pozadie“). Pre viac veľkostí televízora z EDID a každú veľkosť písma.
+#[test]
+fn po_radoch_obrazovka_bez_prazdneho_pozadia() {
+    let rozmery: &[(u8, u8)] = if PLNE {
+        &[(0, 0), (70, 39), (88, 50), (100, 57), (111, 62), (121, 68), (143, 80)]
+    } else {
+        &[(111, 62)]
+    };
+    for &(sw, sh) in rozmery {
+        for vp in VelkostPisma::VSETKY {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            if Usporiadanie::pre(&st) != Usporiadanie::Riadky {
+                continue;
+            }
+            let mut d = Domov::so_stupnicou(ukazka::udaje(Jazyk::Sk, true, 1.0), st);
+            let koniec = d.rozlozenie_riadkov().unwrap().riadky.last().unwrap().1;
+            let meno = format!("{sw}×{sh} cm {}", vp.text());
+            let mut kroky = vec![Kluc::Hore; 30];
+            kroky.extend([Kluc::Dole; 30]);
+            kroky.extend([Kluc::Hore; 30]);
+            for (i, k) in kroky.into_iter().enumerate() {
+                d.udalost(orchidea_tv::Udalost::Kluc(k));
+                let o = d.prvky().iter().find(|(p, _)| *p == d.zamerany()).unwrap().1;
+                assert!(
+                    o.y >= TV_OKRAJ_Y - 0.5 && o.y + o.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                    "{meno} krok {i}: zameraný {:?} {o:?} nie je celý viditeľný",
+                    d.zamerany()
+                );
+                assert!(
+                    d.posun() == 0.0 || koniec - d.posun() >= 1080.0 - TV_OKRAJ_Y - 0.5,
+                    "{meno} krok {i}: pod obsahom prázdne pozadie (posun {}, koniec {koniec})",
+                    d.posun()
+                );
+            }
+        }
+    }
+}
