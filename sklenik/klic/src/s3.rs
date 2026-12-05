@@ -66,8 +66,9 @@
 //!   hľadanie sa pošle až **0,6 s po poslednom písmene** (termín relácie, slučka sa zobudí len vtedy). Obrazovky
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
 //! - **R445 veľkosť titulkov**: voľba z nastavení sa uloží na kartu (slot `titulky`, „v1 <0|1|2>“ = malé, stredné,
-//!   veľké); je to voľba televízora, odhlásenie ani nový server ju nemažú. Do prehrávača pôjde, keď D pridá pole
-//!   do `UlohaS3` (otázka v #23).
+//!   veľké); je to voľba televízora, odhlásenie ani nový server ju nemažú.
+//! - **R446**: každá úloha prehrávača (aj ďalší diel a nová úloha pri HLS) nesie `velkost_titulkov` z karty
+//!   (pole D 58353d7, riadok `S3_VELKOST_TITULKOV`).
 //! - **R444 prepojenie služby kódom** (C `ObrazovkaPrepojenia`, de76f9d): v nastaveniach OK na službe otvorí
 //!   prepojenie; vlákno vypýta kód (`POST /me/integrations/{skupina}/account`) a pýta sa na stav podľa `interval`
 //!   (ako párovanie, prerušené každým príkazom). Kód ani meno účtu do záznamu nejdú, len stav. Po zatvorení sa
@@ -1530,6 +1531,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// R446: veľkosť titulkov pre úlohu prehrávača – index vo `VelkostTitulkov::VSETKY` (karta nedostupná → stredné).
+    fn velkost_titulkov_ulohy(&self) -> u8 {
+        let v = self.m.otvor().map(|o| velkost_titulkov(o.priecinok())).unwrap_or_default();
+        orchidea_tv::s3::VelkostTitulkov::VSETKY.iter().position(|x| *x == v).unwrap_or(1) as u8
+    }
+
     /// R441: údaje nastavení – služby zo servera; predvoľby stôp len ako mená kľúčov do záznamu (tvar [H]).
     fn nastavenia(&mut self) {
         let mut u = orchidea_tv::s3::UdajeNastaveni::default();
@@ -1649,6 +1656,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 {
                     (u.popis.nazov, u.popis.podnazov) = nazov_pre_osd(&d.suhrn);
                 }
+                u.velkost_titulkov = self.velkost_titulkov_ulohy();
                 let nazov = (u.popis.nazov.clone(), u.popis.podnazov.clone());
                 (self.posli)(SpravaS3::Zaznam(format!(
                     "S3: prehrať – plán {}{}{}",
@@ -1723,6 +1731,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         Ok(mut u) => {
                             u.pokracovat_ms = Some(poloha);
                             (u.popis.nazov, u.popis.podnazov) = film.nazov.clone();
+                            u.velkost_titulkov = self.velkost_titulkov_ulohy();
                             (self.posli)(SpravaS3::Zaznam(format!(
                                 "S3: {co} – plán {}{}, nový prehrávač od {} s",
                                 plan.metoda.text(),
@@ -3592,6 +3601,9 @@ mod skusky {
                 obnova_odoslana: false,
             })
             .unwrap();
+        // R446: veľkosť titulkov z karty ide do každej úlohy
+        uloz_velkost_titulkov(m.otvor().unwrap().priecinok(), orchidea_tv::s3::VelkostTitulkov::Velke)
+            .unwrap();
         let log: Ziadosti = Default::default();
         let l = log.clone();
         let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
@@ -3625,6 +3637,7 @@ mod skusky {
             SpravaS3::Film(u) => {
                 assert_eq!(u.adresa, "http://10.0.0.5:8096/api/v1/stream/x?uid=u1&exp=4102444800&sig=abc");
                 assert!(!u.hls && !format!("{u:?}").contains("sig="));
+                assert_eq!(u.velkost_titulkov, 2, "R446: veľké");
                 // R442: názov pre OSD z detailu
                 assert_eq!(
                     (u.popis.nazov.as_deref(), u.popis.podnazov.as_deref()),
@@ -3667,7 +3680,9 @@ mod skusky {
         assert!(
             matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("nový prehrávač od 60 s") && !z.contains("sig="))
         );
-        assert!(matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.pokracovat_ms == Some(60_000)));
+        assert!(
+            matches!(dalsia(), SpravaS3::Film(u) if u.hls && u.pokracovat_ms == Some(60_000) && u.velkost_titulkov == 2)
+        );
         assert!(log.lock().unwrap().iter().any(|x| x.1 == "/api/v1/playback/plan" && x.2.contains("60000")));
         // R439: ďalší diel → relácia HLS preč, plán dielu e2 od začiatku → nová úloha
         tx.send(PrikazS3::Prehravac("S3_DALSI".into())).unwrap();
