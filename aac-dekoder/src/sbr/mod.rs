@@ -10,6 +10,9 @@
 //! **Moduly:**
 //! - [`qmf`] – banky QMF: analýza 32 pásiem, syntéza 64 pásiem (komplexné, „HQ“).
 //! - [`frekvencie`] – frekvenčné tabuľky (`k0`, `k2`, `fMaster`, vysoké, nízke, šumové), záplaty a obmedzovač.
+//! - [`generator`] – generátor HF: predikcia 2. rádu (kovariančná metóda), chirp podľa `invf_mode`, kopírovanie
+//!   záplatami nahor.
 
 pub mod frekvencie;
+pub mod generator;
 pub mod qmf;

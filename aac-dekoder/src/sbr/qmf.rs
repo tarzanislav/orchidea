@@ -48,6 +48,37 @@ impl Komplex {
     pub fn energia(self) -> f32 {
         self.re * self.re + self.im * self.im
     }
+
+    /// Komplexne združené číslo.
+    pub fn zdruzene(self) -> Komplex {
+        Komplex { re: self.re, im: -self.im }
+    }
+
+    /// Násobok reálnym číslom.
+    pub fn krat(self, a: f32) -> Komplex {
+        Komplex { re: self.re * a, im: self.im * a }
+    }
+}
+
+impl std::ops::Add for Komplex {
+    type Output = Komplex;
+    fn add(self, b: Komplex) -> Komplex {
+        Komplex { re: self.re + b.re, im: self.im + b.im }
+    }
+}
+
+impl std::ops::Sub for Komplex {
+    type Output = Komplex;
+    fn sub(self, b: Komplex) -> Komplex {
+        Komplex { re: self.re - b.re, im: self.im - b.im }
+    }
+}
+
+impl std::ops::Mul for Komplex {
+    type Output = Komplex;
+    fn mul(self, b: Komplex) -> Komplex {
+        Komplex { re: self.re * b.re - self.im * b.im, im: self.re * b.im + self.im * b.re }
+    }
 }
 
 /// Analýza QMF: na každých 32 nových vzoriek 32 komplexných hodnôt (jeden podvzorok).
