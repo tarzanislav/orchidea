@@ -34,6 +34,8 @@ PAS = os.environ.get("ISO_PAS_KOREN", "https://standards.iso.org/ittf/PubliclyAv
 KANDIDATI = [PAS + "ISO_IEC_14496-26_2010_Bitstreams/", PAS.split("/ittf/")[0] + "/iso-iec/14496/-26/"]
 SUVISIACE = re.compile(r"14496-26|14496-4|14496-5|13818-4|13818-5", re.I)
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
+# rodina toku = písmená na začiatku mena (al, sbr, ps …) – prehľad pre HE-AAC (D4d), len mená
+RODINA = re.compile(r"^([a-z]+)", re.I)
 # vzor po kanáloch pri viackanálových tokoch: <tok>_<f|s|b|l><nn>.wav (varianty DRC „cut/boost“ sa nesťahujú)
 VZOR_KANALA = re.compile(r"^(al\d+_\d+)_[fsbl]\d{2}$", re.I)
 TOKY = (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm", ".loas")
@@ -252,6 +254,17 @@ def zoznam(cesta_zoznamu):
     for _, u in al:
         p = os.path.splitext(meno(u))[1].lower() or "(bez prípony)"
         vysl["al_pripony"][p] = vysl["al_pripony"].get(p, 0) + 1
+    rodiny = {}
+    for _, u in subory:
+        m = meno(u)
+        if m.lower().endswith(TOKY):
+            r = RODINA.match(m)
+            kluc_r = r[1].lower() if r else "?"
+            pocet, priklady = rodiny.get(kluc_r, (0, []))
+            if len(priklady) < 4:
+                priklady.append(m)
+            rodiny[kluc_r] = (pocet + 1, priklady)
+    vysl["rodiny"] = sorted(([k, n, p] for k, (n, p) in rodiny.items()), key=lambda x: -x[1])[:60]
     adresare = {}
     for k, u in subory:
         d = urllib.parse.unquote(u[len(k):]).rsplit("/", 1)[0] if "/" in u[len(k):] else "."
@@ -340,6 +353,11 @@ def suhrn_zoznamu(v):
           f"mena alebo po kanáloch {so_vzorom}; "
           f"spolu {len(vyber)} súborov, {mib(spolu)}; ďalších vzorov `al*` (iné mená, nesťahujú sa): "
           f"{v.get('vzory_ine', 0)}")
+    if v.get("rodiny"):
+        print("\n<details><summary>rodiny tokov podľa začiatku mena (počet, príklady)</summary>\n\n```")
+        for k, n, p in v["rodiny"]:
+            print(f"{n:6d}  {k:10s} {', '.join(p)}")
+        print("```\n</details>")
     if v.get("adresare"):
         print("\n<details><summary>adresáre (súborov)</summary>\n\n```")
         for d, n in v["adresare"]:
