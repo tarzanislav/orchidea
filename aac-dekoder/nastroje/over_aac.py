@@ -838,56 +838,75 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
 
 
-def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048):
-    """Riadky rozboru: pre najhorší kanál chyba každého rámca v dB voči energii vzoru a vlastnosti rámcov SBR
-    (`aac_pcm` s AAC_SBR_RAMCE=1); súhrn chyby podľa resetu, xover a triedy mriežky."""
+def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 96)):
+    """Riadky rozboru: pre najhorší kanál chyba každého rámca v dB voči energii vzoru (rámce s tichým vzorom sa
+    vynechajú) pri niekoľkých variantoch a vlastnosti rámcov SBR (`aac_pcm` s AAC_SBR_RAMCE=1); súhrn podielu zlých
+    rámcov podľa resetu, xover, triedy mriežky a lA."""
     volby = {"adts": [], "loas": ["--loas"], "aul": ["--asc", forma[2] or "", "--aul"]}[forma[0]]
-    os.environ["AAC_SBR_RAMCE"] = "1"
-    try:
-        rc, out, _ = spusti([PROGRAM, *volby, forma[1], z + ".rozbor.f32"])
-    finally:
-        os.environ.pop("AAC_SBR_RAMCE", None)
-    if rc != 0:
-        return [f"rozbor: kód {rc}"]
-    ramce = {}
-    for r in out.splitlines():
-        if r.startswith("SBR_RAMEC "):
-            d = {k: int(x) for k, x in re.findall(r"(\w+)=(-?\d+)", r)}
-            ramce.setdefault(d["n"], []).append(d)
     n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
-    chyby = []
-    for c, j in enumerate(v["poradie"]):
-        a, b = nas[c][n0:n0 + v["n"]], vzor[j][r0:r0 + v["n"]]
+    vystupy, ramce = {}, {}
+    for var in varianty:
+        os.environ["AAC_SBR_RAMCE"] = "1"
+        os.environ["AAC_SBR_VARIANT"] = str(var)
+        try:
+            rc, out, _ = spusti([PROGRAM, *volby, forma[1], z + f".rozbor{var}.f32"])
+        finally:
+            os.environ.pop("AAC_SBR_RAMCE", None)
+            os.environ.pop("AAC_SBR_VARIANT", None)
+        if rc != 0:
+            return [f"rozbor: variant {var} kód {rc}"]
+        if var == varianty[0]:
+            for r in out.splitlines():
+                if r.startswith("SBR_RAMEC "):
+                    d = {k: int(x) for k, x in re.findall(r"(\w+)=(-?\d+)", r)}
+                    ramce.setdefault(d["n"], []).append(d)
+        x = nacitaj(z + f".rozbor{var}.f32", len(nas))
+        if len(vzor) == 1 and len(x) == 2 and x[0] == x[1]:
+            x = x[:1]
+        vystupy[var] = x
+
+    def chyby_kanala(x, c, j):
+        a, b = x[c][n0:n0 + v["n"]], vzor[j][r0:r0 + v["n"]]
+        energie = [math.fsum(y * y for y in b[f * ramec:(f + 1) * ramec]) for f in range(len(a) // ramec)]
+        prah = max(energie, default=0.0) * 1e-6
         po = []
-        for f in range(len(a) // ramec):
-            d = math.fsum((x - y) ** 2 for x, y in zip(a[f * ramec:(f + 1) * ramec], b[f * ramec:(f + 1) * ramec]))
-            e = math.fsum(y * y for y in b[f * ramec:(f + 1) * ramec]) or 1e-30
+        for f, e in enumerate(energie):
+            if e <= prah:
+                po.append(None)
+                continue
+            d = math.fsum((p - q) ** 2 for p, q in zip(a[f * ramec:(f + 1) * ramec], b[f * ramec:(f + 1) * ramec]))
             po.append(10 * math.log10(max(d, 1e-30) / e))
-        chyby.append(po)
-    c = max(range(len(chyby)), key=lambda i: sum(x > -60 for x in chyby[i]))
-    zle = [f for f, x in enumerate(chyby[c]) if x > -60]
+        return po
+
+    zakl = [chyby_kanala(vystupy[varianty[0]], c, j) for c, j in enumerate(v["poradie"])]
+    c = max(range(len(zakl)), key=lambda i: sum(x is not None and x > -60 for x in zakl[i]))
+    j = v["poradie"][c]
+    po_var = {var: chyby_kanala(vystupy[var], c, j) for var in varianty}
+    zle = [f for f, x in enumerate(po_var[varianty[0]]) if x is not None and x > -60]
     if not zle:
         return [f"kanál {c}: žiadny rámec nad −60 dB"]
-    von = [f"kanál {c} (najviac rámcov nad −60 dB: {len(zle)}); rámec: chyba dB | prvky: reset x/kx trieda LE lA"]
-    od = max(0, zle[0] - 3)
-    for f in range(od, min(len(chyby[c]), zle[0] + 30)):
+    von = [f"kanál {c}; zlých rámcov (nad −60 dB) pri variantoch "
+           + ", ".join(f"{var}: {sum(x is not None and x > -60 for x in po_var[var])}" for var in varianty),
+           "rámec: chyba dB pri variantoch " + " / ".join(map(str, varianty)) + " | prvky: reset x/kx trieda LE lA"]
+    for f in range(max(0, zle[0] - 3), min(len(zakl[c]), zle[0] + 30)):
+        ch = " / ".join("  –  " if po_var[var][f] is None else f"{po_var[var][f]:6.1f}" for var in varianty)
         prvky = "; ".join(f"{d['reset']} {d['xover']}/{d['kx']} {d['trieda']} {d['obalok']} {d['la']}"
                           for d in ramce.get(f, []))
-        von.append(f"{f:5d}: {chyby[c][f]:7.1f} | {prvky}")
-    # súhrn: podiel zlých rámcov podľa vlastnosti prvého prvku SBR
-    for kluc in ("reset", "xover", "trieda", "la"):
-        skup = {}
-        for f, x in enumerate(chyby[c]):
-            d = ramce.get(f)
-            if d:
-                s = skup.setdefault(d[0][kluc], [0, 0])
-                s[0] += x > -60
-                s[1] += 1
-        von.append(f"podľa {kluc}: " + ", ".join(f"{k}: {z}/{n}" for k, (z, n) in sorted(skup.items())))
+        von.append(f"{f:5d}: {ch} | {prvky}")
+    for var in varianty:
+        for kluc in ("reset", "xover", "trieda", "la"):
+            skup = {}
+            for f, x in enumerate(po_var[var]):
+                d = ramce.get(f)
+                if d and x is not None:
+                    sk = skup.setdefault(d[0][kluc], [0, 0])
+                    sk[0] += x > -60
+                    sk[1] += 1
+            von.append(f"variant {var}, podľa {kluc}: " + ", ".join(f"{k}: {zz}/{n}" for k, (zz, n) in sorted(skup.items())))
     return von
 
 
-VARIANTY_HE = (0, 8192)
+VARIANTY_HE = (0,)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
