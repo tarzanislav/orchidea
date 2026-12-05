@@ -413,8 +413,16 @@
       "trieda": "B",
       "licencia": "texty noriem ETSI na bezplatné stiahnutie (etsi.org); v repozitári sú len čísla tabuliek s odkazom na číslo tabuľky, žiadny text normy",
       "kde": "aac-dekoder/src/tabulky/sbr.rs – čísla tab. I.1, I.3 – I.12, I.13 a konštanty kap. 5.6.2 (strojový prepis z PDF, ktoré sa číta mimo repozitára)",
-      "ucel": "HE-AAC (D4d): tabuľky rozšírenia pásma SBR pre vlastný dekodér AAC; zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1) sa overí z verejného návrhu PDAM 1 (SC29 N4858) a FFmpeg ako rozhodcom v CI",
+      "ucel": "HE-AAC (D4d): tabuľky rozšírenia pásma SBR pre vlastný dekodér AAC; zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1) overená proti WG11 N5203 (FPDAM 1) – záznam nižšie – a FFmpeg ako rozhodcom v CI",
       "posudenie_charty": "mierový účel (prehrávanie zvuku); len čísla z verejnej normy, žiadny cudzí kód; zdrojový kód cudzích dekodérov SBR a PS sa nečíta"
+    },
+    {
+      "meno": "ISO/IEC JTC1/SC29/WG11 N5203 (október 2002) – Text of ISO/IEC 14496-3:2001/FPDAM 1, Bandwidth Extension (MPEG-SBR): príloha A (Huffmanove tabuľky SBR, okno banky QMF, tabuľka šumu) a konštanty postupu kap. 5",
+      "trieda": "B",
+      "licencia": "verejný pracovný dokument MPEG zo zoznamu verejných dokumentov na oficiálnej stránke MPEG (čítaný z archívnej kópie); v repozitári sú len čísla tabuliek a konštánt s odkazom na číslo tabuľky alebo kapitoly, žiadny text dokumentu",
+      "kde": "aac-dekoder/src/tabulky/sbr.rs – overenie tab. 1.A.34 – 1.A.45 proti tabuľkám z ES 201 980, odvodené okno OKNO_QMF_MPEG (tab. 1.A.44), posuny štartu podľa frekvencie (kap. 5.3.2.1), newBw (tab. 31), tHFGen, tHFAdj, mierky bánk, hranica zosilnenia a fázy sínusoviek (kap. 5.4 – 5.7); strojový prepis z PDF, ktoré sa číta mimo repozitára",
+      "ucel": "HE-AAC (D4d): MPEG-SBR pre vlastný dekodér AAC – overenie DRM tabuliek a doplnenie toho, čo ES 201 980 nemá; N5203 je návrh (FPDAM), konečné znenie Amd 1:2003 a opravy sa overia FFmpeg ako rozhodcom v CI",
+      "posudenie_charty": "mierový účel (prehrávanie zvuku); len čísla z verejného pracovného dokumentu normy, žiadny cudzí kód; zdrojový kód cudzích dekodérov SBR a PS sa nečíta"
     },
     {
       "meno": "3GPP SP-040428 = návrh 3GPP TS 26.401 V1.0.0 (2004-06), kap. 8 a prílohy 8.A, 8.B (parametrické stereo): Huffmanove knihy PS, kvantizačné mriežky, prototypy hybridnej banky a konštanty dekorelátora (opravy podľa verejnej ukážky ISO/IEC 14496-3 Amd 2/Cor 1:2005)",
