@@ -768,4 +768,21 @@ fn main() {
         }
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_o_systeme{pripona}.png"));
     }
+    // správa zdrojov IPTV: zoznam (otvorený zdroj vyznačený), potvrdenie odobratia, prázdny zoznam
+    use orchidea_tv::iptv::{DruhZdroja, SpravaZdrojov, UdalostSpravyZdrojov, ZdrojZoznamu};
+    let zdroje = vec![
+        ZdrojZoznamu { menovka: "Doma".into(), druh: DruhZdroja::Xtream, aktivny: true },
+        ZdrojZoznamu { menovka: "Chata".into(), druh: DruhZdroja::M3u, aktivny: false },
+        ZdrojZoznamu { menovka: "Športové stanice".into(), druh: DruhZdroja::M3u, aktivny: false },
+    ];
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut s = SpravaZdrojov::nova(st, zdroje.clone());
+        s.udalost(UdalostSpravyZdrojov::Kluc(Kluc::Dole));
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava{pripona}.png"));
+        s.udalost(UdalostSpravyZdrojov::Kluc(Kluc::Ponuka));
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_odobrat{pripona}.png"));
+        let s = SpravaZdrojov::nova(st, Vec::new());
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_prazdna{pripona}.png"));
+    }
 }

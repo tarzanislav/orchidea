@@ -4,6 +4,7 @@
 pub mod chyba;
 pub mod cislo;
 pub mod detail;
+pub mod sprava;
 pub mod stanice;
 pub mod vod;
 pub mod zdroj;
@@ -13,6 +14,10 @@ pub use cislo::{CisloStanice, RozpisaneCislo};
 pub use detail::{
     DetailVod, DielVod, OdozvaDetailuVod, PrikazDetailuVod, UdajeDetailuVod, UdalostDetailuVod,
     ZonaDetailuVod,
+};
+pub use sprava::{
+    OdozvaSpravyZdrojov, OknoSpravyZdrojov, PrikazSpravyZdrojov, SpravaZdrojov, UdalostSpravyZdrojov,
+    ZdrojZoznamu,
 };
 pub use stanice::{
     OdozvaStanic, PolozkaSkupin, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu, UdajeStanic,
