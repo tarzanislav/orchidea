@@ -36,6 +36,8 @@ pub const PRIECINOK_IPTV: &str = "IPTV";
 const NAJDLHSIA_MENOVKA: usize = 40;
 /// Najväčšie logo stanice (bajty).
 const NAJVIAC_BAJTOV_LOGA: usize = 1 << 20;
+/// Stanice zdroja v pamäti vlákna platia pri opätovnom otvorení Živej TV (chladne – zoznam M3U môže mať MB).
+const PLATNOST_STANIC: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Číslo stanice z ovládača: po tejto pauze bez ďalšej číslice sa stanica vyberie.
 const PAUZA_CISLA: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Najviac číslic čísla stanice (po štvrtej sa vyberie hneď).
@@ -279,6 +281,8 @@ struct VlaknoIptv {
     zdroj: Option<lyra_iptv::ZdrojIptv>,
     /// program XMLTV zdroja M3U a koniec jeho okna (s od 1970)
     program: Option<(lyra_iptv::Program, i64)>,
+    /// kedy sa stanice otvoreného zdroja stiahli
+    nacitane: Option<std::time::Instant>,
 }
 
 impl VlaknoIptv {
@@ -297,6 +301,7 @@ impl VlaknoIptv {
             zoznam: None,
             zdroj: None,
             program: None,
+            nacitane: None,
         }
     }
 
@@ -461,6 +466,15 @@ impl VlaknoIptv {
             self.zaznam("IPTV: žiadny zdroj".into());
             return (self.posli)(SpravaIptv::BezZdroja);
         };
+        // ten istý zdroj stiahnutý nedávno → stanice z pamäte (bez siete)
+        if let (Some(z), Some(d), Some(t)) = (&self.zoznam, &self.zdroj, self.nacitane)
+            && d.id == zdroj.id
+            && t.elapsed() < PLATNOST_STANIC
+        {
+            let u = udaje_stanic(&zdroj.menovka, z, &self.stav);
+            self.zaznam(format!("IPTV: stanice z pamäte (pred {} min)", t.elapsed().as_secs() / 60));
+            return (self.posli)(SpravaIptv::Stanice(Box::new(u)));
+        }
         match (self.vytvor)().stanice(&zdroj) {
             // prázdny zoznam = chyba zoznamu (C: „zoznam je prázdny alebo sa nedá prečítať“)
             Ok(z) if z.stanice.is_empty() => {
@@ -521,6 +535,7 @@ impl VlaknoIptv {
         let u = udaje_stanic(menovka, &z, &self.stav);
         self.zoznam = Some(z);
         self.program = None;
+        self.nacitane = Some(std::time::Instant::now());
         (self.posli)(SpravaIptv::Stanice(Box::new(u)));
     }
 
@@ -1194,6 +1209,8 @@ mod testy {
             SpravaIptv::Stanice(u) => assert_eq!((u.oblubene.clone(), u.posledna), (vec![1], Some(1))),
             x => panic!("{x:?}"),
         }
+        // stanice z pamäte – zoznam sa nesťahoval znova
+        assert_eq!(cesty.lock().unwrap().iter().filter(|c| *c == "/zoznam.m3u").count(), 1);
         drop(tx);
         let _ = std::fs::remove_dir_all(&p.0);
     }
