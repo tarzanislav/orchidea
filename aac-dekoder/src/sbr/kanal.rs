@@ -18,8 +18,10 @@ use crate::tabulky::sbr::{PODVZORKY_NA_USEK, T_HF_ADJ, T_HF_GEN};
 pub const PODVZORKOV: usize = 32;
 /// Od ktorého podvzorku zásobníkov berie syntéza: 0 podľa N5203 kap. 5.5 (oneskorenie bez SBR 1090 vzoriek);
 /// **[H]** `T_HF_ADJ` by zodpovedalo predstihu PS v SP 8.A.3 (`X_Low(k, l + tHFAdj)`) a oneskoreniu 962 – rozhodne
-/// rozhodca podľa posunu proti vzorom ISO.
-pub const POSUN_SYNTEZY: usize = 0;
+/// rozhodca ([`super::varianty`]).
+fn posun_syntezy() -> usize {
+    super::varianty::posun_syntezy()
+}
 /// Dĺžka zásobníkov `X_Low` a `Y`.
 const ZASOBNIK: usize = T_HF_GEN + PODVZORKOV;
 
@@ -111,7 +113,7 @@ impl KanalSbr {
     /// v tom istom časovaní ako syntéza [H].
     pub fn dopredu<const N: usize>(&self) -> [[Komplex; N]; 6] {
         std::array::from_fn(|j| {
-            std::array::from_fn(|p| self.x_low[(PODVZORKOV + POSUN_SYNTEZY + j).min(ZASOBNIK - 1)][p])
+            std::array::from_fn(|p| self.x_low[(PODVZORKOV + posun_syntezy() + j).min(ZASOBNIK - 1)][p])
         })
     }
 
@@ -179,7 +181,7 @@ impl KanalSbr {
         // 3. vstup syntézy z podvzorkov 0 … 31 (N5203 kap. 5.5)
         self.x.resize(PODVZORKOV, [Komplex::NULA; PASIEM_SYNTEZY]);
         for l in 0..PODVZORKOV {
-            let i = l + POSUN_SYNTEZY;
+            let i = l + posun_syntezy();
             let x = &mut self.x[l];
             *x = [Komplex::NULA; PASIEM_SYNTEZY];
             if ramec.is_none() {
@@ -196,7 +198,7 @@ impl KanalSbr {
             *r = [Komplex::NULA; PASIEM_SYNTEZY];
         }
         if ramec.is_some() {
-            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + POSUN_SYNTEZY);
+            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + posun_syntezy());
             self.k_temp = kx;
         } else {
             self.l_temp = 0;
@@ -225,7 +227,7 @@ mod skusky {
             .iter()
             .enumerate()
             .fold((0, 0f32), |a, (i, &v)| if v.abs() > a.1.abs() { (i, v) } else { a });
-        assert_eq!(vrchol - 200, 1090 - 64 * POSUN_SYNTEZY);
+        assert_eq!(vrchol - 200, 1090 - 64 * posun_syntezy());
         assert!((hodnota - 1.0).abs() < 0.01, "{hodnota}");
     }
 

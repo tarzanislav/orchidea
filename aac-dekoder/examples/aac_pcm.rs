@@ -109,6 +109,10 @@ fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) ->
 }
 
 fn main() -> ExitCode {
+    // variant SBR na rozhodnutie rozhodcom (orchidea_aac_dekoder::sbr::varianty)
+    if let Some(v) = std::env::var("AAC_SBR_VARIANT").ok().and_then(|v| v.parse().ok()) {
+        orchidea_aac_dekoder::sbr::varianty::nastav(v);
+    }
     let a: Vec<String> = std::env::args().skip(1).collect();
     let Some((vstup, ciel)) = argumenty(&a) else {
         eprintln!(

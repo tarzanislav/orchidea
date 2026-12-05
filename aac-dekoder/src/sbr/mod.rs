@@ -10,6 +10,7 @@
 //! **Moduly:**
 //! - [`prvok`] – SBR jedného prvku (SCE alebo CPE): hlavička, tabuľky pri resete, čítanie, dekvantizácia, kanály.
 //! - [`qmf`] – banky QMF: analýza 32 pásiem, syntéza 64 pásiem (komplexné, „HQ“).
+//! - [`varianty`] – prepínače miest, ktoré zdroj nerozhoduje jednoznačne (rozhodca ich skúša za behu).
 //! - [`frekvencie`] – frekvenčné tabuľky (`k0`, `k2`, `fMaster`, vysoké, nízke, šumové), záplaty a obmedzovač.
 //! - [`kanal`] – spracovanie jedného kanála v rámci: analýza → generátor → úprava → syntéza, zásobníky medzi rámcami.
 //! - [`obalky`] – dekódovanie obálok a šumových prahov (rozdiely v čase a frekvencii) a dekvantizácia.
@@ -27,3 +28,4 @@ pub mod prvok;
 pub mod qmf;
 pub mod syntax;
 pub mod uprava;
+pub mod varianty;

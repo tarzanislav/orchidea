@@ -22,9 +22,6 @@ use crate::tabulky::sbr::{
 const EPS: f32 = 1.0;
 /// Dĺžka histórie vyhladenia `hSL` (smoothing_mode = 0).
 const H_SL: usize = 4;
-/// **[H]** V menovateli zosilnenia obmedzená úroveň šumu `Q_MLim²` (`true`) alebo neobmedzená `Q_M²` podľa N5203
-/// (`false`) – rozhodne rozhodca.
-const ZOSILNENIE_S_OBMEDZENYM_SUMOM: bool = true;
 
 /// Nastavenia z hlavičky SBR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +104,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     let prve_podvz = PODVZORKY_NA_USEK * mr.t_e[0] + T_HF_ADJ;
     let posledne_podvz = PODVZORKY_NA_USEK * mr.t_e[mr.t_e.len() - 1] + T_HF_ADJ;
     let lim_zisk = ZISK_OBMEDZOVACA[usize::from(v.nastavenia.zisk_obmedzovaca & 3)] as f32;
+    let obmedzeny_sum = super::varianty::zosilnenie_s_obmedzenym_sumom();
     for l in 0..mr.vysoke.len() {
         let f = t.podla_rozlisenia(mr.vysoke[l]);
         let prechod = mr.l_a == Some(l);
@@ -187,7 +185,8 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
             for m in a..b {
                 menovatel += e_curr[m] * g[m] * g[m] + s_m[m] * s_m[m];
                 if s_m[m] == 0.0 && !prechod {
-                    let q = if ZOSILNENIE_S_OBMEDZENYM_SUMOM { q_m[m] } else { q_neobmedzene[m - a] };
+                    // [H] Q_MLim² alebo Q_M² (N5203) – super::varianty
+                    let q = if obmedzeny_sum { q_m[m] } else { q_neobmedzene[m - a] };
                     menovatel += q * q;
                 }
             }
