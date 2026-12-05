@@ -220,7 +220,8 @@ impl KanalSbr {
             *r = [Komplex::NULA; PASIEM_SYNTEZY];
         }
         if ramec.is_some() {
-            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + posun_syntezy());
+            let posun = if super::varianty::l_temp_s_posunom() { 0 } else { posun_syntezy() };
+            self.l_temp = koniec_hf.saturating_sub(PODVZORKOV + posun);
             self.k_temp = kx;
         } else {
             self.l_temp = 0;

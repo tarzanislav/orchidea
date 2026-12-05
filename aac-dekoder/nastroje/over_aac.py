@@ -838,7 +838,50 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 ROZBOR_HE = ("al_sbr_gh_32_2", "al_sbr_cm_96_5")
 
 
-def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 16384)):
+def fft(x):
+    """Radix-2 FFT (dĺžka mocnina 2) – len na rozbor chýb, bez numpy."""
+    n = len(x)
+    a = [complex(t) for t in x]
+    j = 0
+    for i in range(1, n):
+        bit = n >> 1
+        while j & bit:
+            j ^= bit
+            bit >>= 1
+        j |= bit
+        if i < j:
+            a[i], a[j] = a[j], a[i]
+    m = 2
+    while m <= n:
+        w = cmath.exp(-2j * math.pi / m)
+        for k in range(0, n, m):
+            u = 1.0
+            for t in range(m // 2):
+                p, q = a[k + t], a[k + t + m // 2] * u
+                a[k + t], a[k + t + m // 2] = p + q, p - q
+                u *= w
+        m <<= 1
+    return a
+
+
+def profil_ramca(a, b, f, ramec=2048):
+    """Kde v rámci je chyba: po riadkoch QMF (64 vzoriek, dB voči priemernej energii riadku vzoru) a po pásmach QMF
+    (64 pásiem, podiel energie chyby v %, najväčšie)."""
+    x, y = a[f * ramec:(f + 1) * ramec], b[f * ramec:(f + 1) * ramec]
+    d = [p - q for p, q in zip(x, y)]
+    e_vzoru = max(math.fsum(t * t for t in y) / (ramec // 64), 1e-30)
+    riadky = [10 * math.log10(max(math.fsum(t * t for t in d[r * 64:(r + 1) * 64]) / e_vzoru, 1e-15))
+              for r in range(ramec // 64)]
+    spektrum = fft(d)
+    na_pasmo = ramec // 2 // 64
+    pasma = [math.fsum(abs(c) ** 2 for c in spektrum[k * na_pasmo:(k + 1) * na_pasmo]) for k in range(64)]
+    spolu = max(math.fsum(pasma), 1e-30)
+    naj = sorted(range(64), key=lambda k: -pasma[k])[:8]
+    return (f"  rámec {f} po riadkoch QMF [dB]: " + " ".join(f"{r:.0f}" for r in riadky),
+            f"  rámec {f} po pásmach QMF [% chyby]: " + " ".join(f"{k}:{100 * pasma[k] / spolu:.0f}" for k in naj))
+
+
+def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 32768)):
     """Riadky rozboru: pre najhorší kanál chyba každého rámca v dB voči energii vzoru (rámce s tichým vzorom sa
     vynechajú) pri niekoľkých variantoch a vlastnosti rámcov SBR (`aac_pcm` s AAC_SBR_RAMCE=1); súhrn podielu zlých
     rámcov podľa resetu, xover, triedy mriežky a lA."""
@@ -893,6 +936,9 @@ def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 16384)):
         prvky = "; ".join(f"{d['reset']} {d['xover']}/{d['kx']} {d['trieda']} {d['obalok']} {d['la']}"
                           for d in ramce.get(f, []))
         von.append(f"{f:5d}: {ch} | {prvky}")
+    x0 = vystupy[varianty[0]]
+    for f in zle[:3]:
+        von.extend(profil_ramca(x0[c][n0:n0 + v["n"]], vzor[j][r0:r0 + v["n"]], f, ramec))
     for var in varianty:
         for kluc in ("reset", "xover", "trieda", "la"):
             skup = {}
@@ -906,7 +952,7 @@ def rozbor_ramcov(forma, z, nas, vzor, v, ramec=2048, varianty=(0, 32, 16384)):
     return von
 
 
-VARIANTY_HE = (0, 16384)
+VARIANTY_HE = (0, 32768)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
@@ -945,8 +991,8 @@ def iso_he(adresar):
         return
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
           "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`, záplaty a reset podľa N5203, PS vždy miešanie Ra "
-          "ako dekodér základnej úrovne, PS 34 → 20 podľa SP tab. 8.20, pri resete ostane zvyšok Y za rámcom); 16384 = "
-          "zvyšok Y predošlého rámca v syntéze od max(kx′, kx). "
+          "ako dekodér základnej úrovne, PS 34 → 20 podľa SP tab. 8.20, pri resete ostane zvyšok Y za rámcom); 32768 = "
+          "lTemp o tHFAdj dlhšie (prvé 2 riadky syntézy s kx′); rozbor po rámcoch aj po riadkoch a pásmach QMF. "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "

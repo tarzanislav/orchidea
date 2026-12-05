@@ -124,3 +124,9 @@ pub fn ps_34_nadol() -> bool {
 pub fn prekrytie_od_vacsieho_kx() -> bool {
     variant() & 16384 != 0
 }
+
+/// `lTemp` v riadkoch syntézy o `tHFAdj` dlhšie (`rate·t′E(L′E) − 32` bez odpočtu posunu syntézy; pri `t′E = 16`
+/// prvé 2 riadky s `kx′`) – len variant (rozbor `gh_*`: zlé rámce, kde `kx` stúpne, aj bez prekrytia).
+pub fn l_temp_s_posunom() -> bool {
+    variant() & 32768 != 0
+}
