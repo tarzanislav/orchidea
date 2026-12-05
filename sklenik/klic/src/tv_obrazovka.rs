@@ -511,6 +511,14 @@ fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
         || r.trim() == "S3_DALSI"
 }
 
+/// R447: súbor titulkov na vstup prehrávača (`S3_TITULKY_SUBOR`, D 684dec2); do záznamu id a dĺžka.
+fn zapis_titulky_prehravacu(w: &mut dyn std::io::Write, t: &crate::s3::SuborTitulkov) {
+    match lyra_prud::s3::zapis_titulky(w, &t.id, &t.bajty) {
+        Ok(()) => println!("TV S3: titulky pre prehrávač ({t:?})"),
+        Err(e) => println!("TV S3: titulky sa nezapísali ({t:?}): {e}"),
+    }
+}
+
 /// R443 (prosba D #27 7411517527): tlačidlo pre prehrávač S3 ako surový riadok `CEC <kód>` – prehrávač ho sám
 /// rozdelí medzi OSD a príkazy filmu (`tlacidlo_z_riadku`). Kód je prvý kód CEC (HDMI 1.4b, tabuľka 27), z ktorého
 /// `ovladac::z_cec` vráti to isté tlačidlo; riadky `KLAVES` idú bez zmeny.
@@ -552,6 +560,8 @@ fn prehraj_s3(
     odosli: &mpsc::Sender<Vstup>,
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
     ine: &mut Vec<Vstup>,
+    // R447: na vstupe titulky pre tento prehrávač (hneď po úlohe), na výstupe titulky pre ďalší
+    titulky: &mut Vec<crate::s3::SuborTitulkov>,
 ) -> (bool, Vec<crate::s3::SpravaS3>, Option<lyra_prud::UlohaS3>) {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
@@ -590,6 +600,9 @@ fn prehraj_s3(
         return (false, odlozene, None);
     }
     println!("TV S3: film – prehrávač spustený ({uloha:?})");
+    for t in titulky.drain(..) {
+        zapis_titulky_prehravacu(&mut vstup_prehravaca, &t);
+    }
     let tx = odosli.clone();
     let citanie = std::thread::Builder::new().name("prehravac-s3".into()).spawn(move || {
         for r in std::io::BufReader::new(vystup).lines().map_while(Result::ok) {
@@ -632,6 +645,14 @@ fn prehraj_s3(
             }
             Ok(Vstup::S3(crate::s3::SpravaS3::AdresaPrehravaca(a))) => {
                 let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::s3::riadok_adresy(a.ako_text()));
+            }
+            // R447: súbor titulkov – po novej úlohe patrí ďalšiemu prehrávaču, inak hneď tomuto
+            Ok(Vstup::S3(crate::s3::SpravaS3::Titulky(t))) => {
+                if dalsia.is_some() {
+                    titulky.push(t);
+                } else {
+                    zapis_titulky_prehravacu(&mut vstup_prehravaca, &t);
+                }
             }
             // R439: úloha ďalšieho dielu – tento prehrávač zastaviť, volajúci spustí nový proces
             // (R443: aj zmena stopy alebo nová adresa pri pláne HLS – nový prehrávač od polohy)
@@ -921,9 +942,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         let mut ine = Vec::new();
                         let mut uloha = uloha;
                         let mut odlozene = Vec::new();
+                        let mut titulky = Vec::new();
                         let koniec_vstupu = loop {
                             let (k, mut odl, dalsia) =
-                                prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref(), &mut ine);
+                                prehraj_s3(&uloha, vstup, odosli, s3_vlakno.as_ref(), &mut ine, &mut titulky);
                             odlozene.append(&mut odl);
                             match dalsia {
                                 // R439: ďalší diel – nový proces prehrávača

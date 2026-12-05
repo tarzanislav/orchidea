@@ -67,6 +67,9 @@
 //!   relácie majú zásobník: Domov → Knižnica → Detail; Späť vráti predošlú, Domov zavrie S3.
 //! - **R445 veľkosť titulkov**: voľba z nastavení sa uloží na kartu (slot `titulky`, „v1 <0|1|2>“ = malé, stredné,
 //!   veľké); je to voľba televízora, odhlásenie ani nový server ju nemažú.
+//! - **R447 súbor titulkov** (D 684dec2): pri štarte filmu, novej úlohe (HLS) aj novej adrese (zmena stopy) vlákno
+//!   stiahne vybrané **externé** titulky plánu z podpísanej adresy (adresa ostáva u hostiteľa, najviac 8 MiB) a pošle
+//!   ich prehrávaču (`S3_TITULKY_SUBOR`); vložené titulky číta prehrávač z kontajnera sám.
 //! - **R446**: každá úloha prehrávača (aj ďalší diel a nová úloha pri HLS) nesie `velkost_titulkov` z karty
 //!   (pole D 58353d7, riadok `S3_VELKOST_TITULKOV`).
 //! - **R444 prepojenie služby kódom** (C `ObrazovkaPrepojenia`, de76f9d): v nastaveniach OK na službe otvorí
@@ -1099,6 +1102,26 @@ fn nastav_jazyk(
     false
 }
 
+/// R447: súbor titulkov (id stopy a bajty) – `Debug` vypíše len id a dĺžku.
+#[derive(Clone, PartialEq)]
+pub struct SuborTitulkov {
+    pub id: String,
+    pub bajty: Vec<u8>,
+}
+
+impl std::fmt::Debug for SuborTitulkov {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SuborTitulkov({}, {} B)", self.id, self.bajty.len())
+    }
+}
+
+/// R447: vybraná (alebo vynútená) stopa titulkov plánu doručená samostatným súborom → (id, odkaz).
+fn externe_titulky(plan: &lyra_s3::Plan) -> Option<(String, String)> {
+    let t = plan.titulky.iter().find(|t| t.vybrane).or_else(|| plan.titulky.iter().find(|t| t.vynutene))?;
+    (t.dorucenie == lyra_s3::DorucenieTitulkov::Externe).then_some(())?;
+    Some((t.id.clone(), t.url.clone()?))
+}
+
 /// R437: podpísaná adresa prúdu – text sa nikdy nevypíše (`{:?}` ukáže len „‹adresa prúdu›“).
 #[derive(Clone, PartialEq)]
 pub struct AdresaPrudu(String);
@@ -1171,6 +1194,8 @@ pub enum SpravaS3 {
     Kniznica(orchidea_tv::s3::UdalostKniznice),
     /// R441: údaje pre `NastaveniaS3`
     Nastavenia(Box<orchidea_tv::s3::UdajeNastaveni>),
+    /// R447: súbor externých titulkov pre bežiaci (alebo práve spúšťaný) prehrávač
+    Titulky(SuborTitulkov),
     /// R444: pre `ObrazovkaPrepojenia` (kód, stav, chyba)
     Prepojenie(orchidea_tv::s3::UdalostPrepojenia),
     /// obrázok položky `id` – relácia ho dá obrazovke, ktorá ho chcela
@@ -1531,6 +1556,29 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
     }
 
+    /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
+    fn titulky_filmu(&mut self) {
+        let Some((id, odkaz)) = self.film.as_ref().and_then(|f| externe_titulky(&f.plan)) else { return };
+        let Some(k) = self.klient() else { return };
+        let stiahnute = k
+            .adresa(&odkaz)
+            .and_then(|url| k.otvor(&url, orchidea_siet::http::Metoda::Get, None))
+            .and_then(|mut o| o.cele(lyra_prud::s3::NAJVIAC_TITULKOV));
+        match stiahnute {
+            Ok(bajty) => {
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: titulky {id} – {} kB",
+                    bajty.len().div_ceil(1024)
+                )));
+                (self.posli)(SpravaS3::Titulky(SuborTitulkov { id, bajty }));
+            }
+            Err(e) => {
+                let d = druh_chyby(&e);
+                (self.posli)(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})")));
+            }
+        }
+    }
+
     /// R446: veľkosť titulkov pre úlohu prehrávača – index vo `VelkostTitulkov::VSETKY` (karta nedostupná → stredné).
     fn velkost_titulkov_ulohy(&self) -> u8 {
         let v = self.m.otvor().map(|o| velkost_titulkov(o.priecinok())).unwrap_or_default();
@@ -1666,6 +1714,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 )));
                 self.film = Some(FilmVlakna { polozka, plan, volby, nazov });
                 (self.posli)(SpravaS3::Film(u));
+                self.titulky_filmu();
             }
             Err(e) => {
                 (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: prehrať – {e}"), &url)));
@@ -1741,6 +1790,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                             self.film =
                                 Some(FilmVlakna { polozka: film.polozka, plan, volby, nazov: film.nazov });
                             (self.posli)(SpravaS3::Film(u));
+                            self.titulky_filmu();
                         }
                         Err(e) => {
                             (self.posli)(SpravaS3::Zaznam(bez_adresy(&format!("S3: {co} – {e}"), &url)));
@@ -1751,6 +1801,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
                 self.film = Some(FilmVlakna { polozka: film.polozka, plan, volby, nazov: film.nazov });
                 (self.posli)(SpravaS3::AdresaPrehravaca(AdresaPrudu(url)));
+                self.titulky_filmu();
             }
             Err(z) => {
                 (self.posli)(SpravaS3::Zaznam(format!("S3: {co} – {z}")));
@@ -2330,6 +2381,8 @@ impl RelaciaS3 {
                     self.ziadosti(&mut v, false);
                 }
             }
+            // R447: titulky mimo filmu (prehrávač už skončil) – zahodiť
+            SpravaS3::Titulky(_) => {}
             SpravaS3::Prepojenie(u) => {
                 if let ObrazovkaS3::Prepojenie(o, _) = &mut self.obrazovka {
                     let a = o.udalost(u);
@@ -3295,6 +3348,18 @@ mod skusky {
                         .as_bytes()
                         .to_vec(),
                 ),
+                // R447: plán s vloženými a externými titulkami (vybrané externé)
+                "/api/v1/playback/plan" if t.contains("\"sub1\"") => (
+                    "application/json",
+                    br#"{"method":"direct","url":"/api/v1/stream/s?sig=a","container":"mkv","subtitles":[
+                        {"id":"st1","delivery":"embedded","language":"ces"},
+                        {"id":"st2","delivery":"external","format":"webvtt","url":"/api/v1/subtitles/st2.vtt?sig=t",
+                         "selected":true,"language":"slk"}]}"#
+                        .to_vec(),
+                ),
+                c if c.starts_with("/api/v1/subtitles/st2.vtt") => {
+                    ("text/vtt", b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAhoj\n".to_vec())
+                }
                 "/api/v1/playback/plan" if t.contains("\"hls1\"") => (
                     "application/json",
                     br#"{"method":"remux","url":"/api/v1/hls/rel1/master.m3u8?uid=u1&exp=4102444800&sig=def",
@@ -3714,8 +3779,41 @@ mod skusky {
             z.iter().any(|x| x.0 == "Put" && x.1 == "/api/v1/playback/progress" && x.2.contains("\"film1\""))
         );
         assert!(z.iter().filter(|x| x.0 == "Delete" && x.1 == "/api/v1/hls/rel1").count() == 1, "{z:?}");
+        // R447: vybrané externé titulky → súbor pre prehrávač (adresa nie v zázname); vložené sa nesťahujú
+        tx.send(PrikazS3::Plan { polozka: "sub1".into(), od_zaciatku: true }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct")));
+        assert!(matches!(dalsia(), SpravaS3::Film(_)));
+        match dalsia() {
+            SpravaS3::Zaznam(z) => assert!(z == "S3: titulky st2 – 1 kB", "{z}"),
+            x => panic!("{x:?}"),
+        }
+        match dalsia() {
+            SpravaS3::Titulky(t) => {
+                assert_eq!(t.id, "st2");
+                assert!(t.bajty.starts_with(b"WEBVTT"));
+                assert_eq!(format!("{t:?}"), format!("SuborTitulkov(st2, {} B)", t.bajty.len()));
+            }
+            x => panic!("{x:?}"),
+        }
+        assert!(log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/subtitles/st2.vtt")));
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn externe_titulky_planu() {
+        let plan = |t: &str| lyra_s3::typy::rozober_plan(t.as_bytes()).unwrap();
+        let p = plan(
+            r#"{"method":"direct","url":"/s","subtitles":[{"id":"a","delivery":"embedded","selected":true},
+               {"id":"b","delivery":"external","url":"/b.vtt"}]}"#,
+        );
+        assert_eq!(externe_titulky(&p), None, "vybrané sú vložené");
+        let p = plan(
+            r#"{"method":"direct","url":"/s","subtitles":[{"id":"b","delivery":"external","url":"/b.vtt",
+               "is_forced":true}]}"#,
+        );
+        assert_eq!(externe_titulky(&p), Some(("b".into(), "/b.vtt".into())), "vynútené bez vybraných");
+        assert_eq!(externe_titulky(&plan(r#"{"method":"direct","url":"/s"}"#)), None);
     }
 
     #[test]
