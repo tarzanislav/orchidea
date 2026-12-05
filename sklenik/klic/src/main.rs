@@ -120,6 +120,10 @@ mod s3;
 // I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod iptv;
+// D-DOPLNKY (A, 5. 12. 2026): doplnky médií (verejný protokol, manifest.json) – zbierka na karte (`DOPLNKY/`, dva
+// sloty ako S3), klient cez sieť KLÍČA a skúška `klic --doplnky …`; obrazovky urobí C
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod doplnky;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
@@ -164,6 +168,9 @@ fn main() {
         Some("--hybrid") if std::process::id() != 1 => std::process::exit(hybrid::skuska(&argumenty)),
         #[cfg(target_pointer_width = "64")]
         Some("--s3-skuska") if std::process::id() != 1 => std::process::exit(s3::skuska(&argumenty)),
+        // D-DOPLNKY: skúška doplnkov médií – `klic --doplnky zoznam | pridaj | odober | katalogy | hladaj`
+        #[cfg(target_pointer_width = "64")]
+        Some("--doplnky") if std::process::id() != 1 => std::process::exit(doplnky::prikaz(&argumenty)),
         // A6: prehrávač filmu (KLÍČ ho spúšťa cez /proc/self/exe; aj ručne `klic --prehraj <súbor> [--sekund N]`)
         #[cfg(target_pointer_width = "64")]
         Some("--prehraj") if std::process::id() != 1 => std::process::exit(prehravac::prikaz(&argumenty)),
