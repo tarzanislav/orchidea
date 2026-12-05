@@ -966,7 +966,7 @@ def iso_he(adresar):
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
           "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`, záplaty a reset podľa N5203, PS vždy miešanie Ra "
           "ako dekodér základnej úrovne, PS 34 → 20 podľa SP tab. 8.20, pri resete ostane zvyšok Y za rámcom); 32768 = "
-          "X_Low len pod kx rámca analýzy (vyššie pásma nulové); rozbor po rámcoch aj po riadkoch a pásmach QMF. "
+          "X_Low všetkých 32 pásiem (predvolene len pod kx rámca analýzy – gh_* K 23); rozbor po rámcoch aj po riadkoch a pásmach QMF. "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "

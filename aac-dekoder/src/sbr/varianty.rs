@@ -125,10 +125,11 @@ pub fn prekrytie_od_vacsieho_kx() -> bool {
     variant() & 16384 != 0
 }
 
-/// `X_Low` len pod `kx` rámca, v ktorom vznikla analýza (vyššie pásma nulové) – len variant. Rozbor po riadkoch
-/// a pásmach (beh na cb9d536): v `gh_*` je chyba len v pásmach `kx′ … kx−1` a v prvých ≈ 6 riadkoch rámca, kde `kx`
-/// stúpne – presne riadky `X_Low` z predošlého rámca, ktoré syntéza berie (od `tHFAdj`). Predošlý variant 32768
-/// (`lTemp` o `tHFAdj` dlhšie) bol horší (gh_32_2 kanál 1: 90 → 440 zlých rámcov).
+/// **Predvolene `X_Low` len pod `kx` rámca, v ktorom vznikla analýza** (vyššie pásma nulové); bit 32768 = všetkých 32
+/// pásiem. Zmerané (beh AAC na 1da54c5): `gh_32_1`, `gh_32_2`, `gh_44_2`, `gh_48_2` K 6–7 → **23** (gh_32_2 kanál 1:
+/// 90 → 0 zlých rámcov), ostatné toky bez zmeny. Rozbor po riadkoch a pásmach (cb9d536) ukázal chybu len v pásmach
+/// `kx′ … kx−1` v prvých ≈ 6 riadkoch rámca, kde `kx` stúpne – riadky `X_Low` z predošlého rámca, ktoré syntéza berie
+/// od `tHFAdj`. Variant „`lTemp` o `tHFAdj` dlhšie“ bol horší (90 → 440).
 pub fn x_low_len_pod_kx() -> bool {
-    variant() & 32768 != 0
+    variant() & 32768 == 0
 }
