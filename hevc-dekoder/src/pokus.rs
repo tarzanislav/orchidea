@@ -11,15 +11,16 @@
 //! - **v2 – filtre po CTB** (od 4. 12., A #21 7403645591): odblokovanie a SAO hneď po CTB (oneskorenie 1, resp.
 //!   2 CTB), kým sú vzorky vo vyrovnávacej pamäti, nie po celom riadku CTB. (Do 4. 12. bolo v2 = 3 vlákna riadkov
 //!   na obraz – všade pomalšie, zrušené.)
-//! - **v3 – len odblokovanie po CTB** (od 4. 12.): SAO po celých riadkoch ako v0 (výstup sa vynuluje a zapíše
-//!   naraz) – simulácia vyrovnávacej pamäte ukázala pri v2 viac chýbaní pri zápise výstupu. Na 03 4. 12.: v3
-//!   21,3 obr./s, v0 20,8, v1 20,6, v2 19,7 (film1080_10b, 4 vlákna).
-//! - **v4 – SAO v páse a zverejnenie pásu bez kópie** (od 5. 12., A #21 7409702309): ako v3, ale SAO po riadkoch
+//! - **v3 – doterajšie filtre po riadkoch CTB** (do 5. 12. predvolené v0): odblokovanie aj SAO až po celom riadku
+//!   CTB. **Od 5. 12. je predvolené (v0) odblokovanie po CTB a SAO po riadkoch** (do 5. 12. pokus v3; A #21
+//!   7433229480) – na 03 4. 12.: 21,3 obr./s oproti 20,8 (film1080_10b, 4 vlákna), menej taktov aj doplnení L2.
+//!   Pri porovnaní so záznamami pred 5. 12. sú v0 a v3 vymenené.
+//! - **v4 – SAO v páse a zverejnenie pásu bez kópie** (od 5. 12., A #21 7409702309): ako v0, ale SAO po riadkoch
 //!   priamo v pracovnom páse (riadkové vyrovnávače) a pás sa zverejní bez kópie do vynulovaného výstupu; pamäť
 //!   pásov uvoľnených obrazov sa recykluje. Počítadlá na 03: pri 4 vláknach rovnaká práca, takty +48 % – čakanie
 //!   na pamäť; v simulácii tvorí kopírovanie pásu do výstupu 37 % chýbaní LL.
 //!
-//! Predvolené ostáva v0, kým meranie na 03 (štart ≤ 45 °C) neukáže zisk.
+//! Predvolené sa mení len po meraní na 03 (štart ≤ 45 °C) a so súhlasom A.
 //!
 //! **Uzavreté pokusy (03 RPi 3 B+ kovový chladič, 6 vlákien, striedavé behy):**
 //! - prednačítanie riadkov referencie (30. 11., E #21 7302960707): pri čítaní do L1 najlepšie (predvolené),

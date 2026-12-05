@@ -513,7 +513,8 @@ impl Dekoder {
             opis: a.opis,
             overovat: self.overovat_odtlacky,
             riadkov: self.riadkov_obrazu(),
-            filtre_po_ctb: matches!(crate::pokus::variant(), 2..=4),
+            // predvolene (v0) odblokovanie po CTB; v3 = doterajšie filtre po riadkoch (do 5. 12. predvolené)
+            filtre_po_ctb: matches!(crate::pokus::variant(), 0 | 2 | 4),
         });
         let u = self.sprava.ukonci_obraz(&sps);
         self.udalosti(&u, (0, 0));
@@ -618,7 +619,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         u.pps.dlazdice.is_none(),
         hlbky,
         u.filtre_po_ctb && u.riadkov == 1,
-        matches!(crate::pokus::variant(), 3 | 4),
+        matches!(crate::pokus::variant(), 0 | 4),
         crate::pokus::variant() == 4,
     );
     stav.info.bitova_hlbka = u.sps.bity_jasu;
