@@ -36,11 +36,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use orchidea_aac_dekoder::banka::{BankaFiltrov, DLZKA_RAMCA};
 use orchidea_aac_dekoder::bity::Bity;
-use orchidea_aac_dekoder::dekoder::ramce_adts;
+use orchidea_aac_dekoder::dekoder::{DekoderAac, Pocty, ramce_adts};
 use orchidea_aac_dekoder::konfiguracia::KonfiguraciaAac;
 use orchidea_aac_dekoder::spektrum::{
     GeneratorSumu, KNIHA_SUM, LimityTns, MsMaska, OknoTns, Pasmo, Rozlozenie, dopln_sum, dopln_sum_par,
@@ -213,9 +214,10 @@ impl Okno {
         if self.velkost(j) == 1 { self.min(j) } else { None }
     }
 
-    /// `num_swb`, ak je niektorá hranica určená na koniec okna.
+    /// `num_swb`, ak je niektorá hranica určená na koniec okna – len do `n_min`: hranice nad najväčším pozorovaným
+    /// `max_sfb` nemusia existovať (koniec okna tam „vyrobí“ len šírenie rastu, nie rámec).
     fn koniec(&self) -> Option<usize> {
-        (1..self.d.len()).find(|&j| self.jedina(j) == Some(self.dlzka))
+        (1..=self.n_min.min(self.d.len() - 1)).find(|&j| self.jedina(j) == Some(self.dlzka))
     }
 
     /// Ponechá hodnoty v `od..=po`; vráti, či sa doména zmenila.
@@ -245,9 +247,9 @@ impl Okno {
     /// Šírenie rastu (každé pásmo aspoň 4 koeficienty); vráti zmenené indexy. Nadol sa šíri od `num_swb`, ak je
     /// známy, inak od `n_min` (tie hranice určite existujú).
     fn sirit(&mut self) -> BTreeSet<usize> {
-        let koniec = self.koniec();
-        let horny = koniec.unwrap_or(self.d.len() - 1);
-        let existuju = koniec.unwrap_or(self.n_min).min(horny);
+        // len hranice, ktoré určite existujú (po num_swb, ak je známy, inak po najväčšie pozorované max_sfb)
+        let horny = self.koniec().unwrap_or(self.n_min).min(self.d.len() - 1);
+        let existuju = horny;
         let mut zmenene = BTreeSet::new();
         loop {
             let mut zmena = false;
@@ -274,7 +276,7 @@ impl Okno {
     }
 
     fn prazdna(&self) -> Option<usize> {
-        let horny = self.koniec().unwrap_or(self.d.len() - 1);
+        let horny = self.koniec().unwrap_or(self.n_min).min(self.d.len() - 1);
         (0..=horny).find(|&j| self.velkost(j) == 0)
     }
 }
@@ -934,7 +936,6 @@ fn zarovnaj(nas: &[Vec<f32>], vzor: &[Vec<f32>]) -> Option<Zarovnanie> {
     }
     let chyba_kanala = |a: &[f32], b: &[f32], posun: i64| -> f64 {
         let (x, y, n) = useky(posun, a.len(), b.len());
-        let n = n.min(300_000);
         if n < 4096 {
             return f64::INFINITY;
         }
@@ -991,8 +992,83 @@ fn porovnaj(nas: &[Vec<f32>], vzor: &[Vec<f32>], z: &Zarovnanie) -> Option<Zhoda
 struct Porovnatelny<'a> {
     tok: &'a Tok,
     pred: Predspracovany,
-    vzor: Vec<Vec<f32>>,
+    vzor: Rc<Vec<Vec<f32>>>,
     zarovnanie: Zarovnanie,
+}
+
+/// Tok dekódovaný skutočným dekodérom balíka (`DekoderAac`, aj CCE) – vzor ISO, zarovnanie, počty nástrojov.
+struct Skutocny<'a> {
+    tok: &'a Tok,
+    vzor: Rc<Vec<Vec<f32>>>,
+    zarovnanie: Zarovnanie,
+    pocty: Pocty,
+    zakladna: Zhoda,
+}
+
+/// Skutočný dekodér balíka; `tns` = háčik merania `TNS_MAX_BANDS` (dlhé, krátke), inak tabuľka dekodéra.
+fn dekoduj_skutocnym(tok: &Tok, tns: Option<[u16; 2]>) -> Result<(Vec<Vec<f32>>, Pocty), String> {
+    let mut d = DekoderAac::novy(tok.konf.clone()).map_err(chyba)?;
+    if let Some([a, b]) = tns {
+        d.nastav_tns_max_pasiem(a, b);
+    }
+    let mut planar: Vec<Vec<f32>> = Vec::new();
+    let mut von: Vec<Vec<f32>> = Vec::new();
+    for (n, au) in tok.jednotky.iter().enumerate() {
+        d.dekoduj(au, &mut planar).map_err(|e| format!("rámec {n}: {e}"))?;
+        if von.is_empty() {
+            von = (0..planar.len()).map(|_| Vec::with_capacity(tok.jednotky.len() * DLZKA_RAMCA)).collect();
+        }
+        if planar.len() != von.len() {
+            return Err(format!("rámec {n}: {} kanálov", planar.len()));
+        }
+        for (v, k) in von.iter_mut().zip(&planar) {
+            v.extend_from_slice(k);
+        }
+    }
+    Ok((von, d.pocty()))
+}
+
+fn nacitaj_vzor(t: &Tok) -> Result<Vec<Vec<f32>>, String> {
+    let mut vzor = Vec::new();
+    for v in &t.vzory {
+        vzor.extend(nacitaj_wav(v)?);
+    }
+    let n = vzor.iter().map(Vec::len).min().unwrap_or(0);
+    vzor.iter_mut().for_each(|k| k.truncate(n));
+    Ok(vzor)
+}
+
+/// Toky so vzorom ISO (do 8 kanálov) dekódované skutočným dekodérom: zarovnanie a K s tabuľkami knižnice.
+fn skutocne_toky<'a>(toky: &[&'a Tok]) -> (Vec<Skutocny<'a>>, Vec<String>) {
+    let mut von = Vec::new();
+    let mut vynechane = Vec::new();
+    for t in toky {
+        if t.vzory.is_empty() || t.konf.kanalov().is_none_or(|k| k > 8) {
+            continue;
+        }
+        let (nas, pocty) = match dekoduj_skutocnym(t, None) {
+            Ok(x) => x,
+            Err(e) => {
+                vynechane.push(format!("{} ({})", t.meno, e.chars().take(60).collect::<String>()));
+                continue;
+            }
+        };
+        let vzor = match nacitaj_vzor(t) {
+            Ok(v) if v.len() == nas.len() => v,
+            Ok(v) => {
+                vynechane.push(format!("{} (vzor {} kanálov)", t.meno, v.len()));
+                continue;
+            }
+            Err(e) => {
+                vynechane.push(format!("{} (vzor: {e})", t.meno));
+                continue;
+            }
+        };
+        let Some(zarovnanie) = zarovnaj(&nas, &vzor) else { continue };
+        let Some(zakladna) = porovnaj(&nas, &vzor, &zarovnanie) else { continue };
+        von.push(Skutocny { tok: t, vzor: Rc::new(vzor), zarovnanie, pocty, zakladna });
+    }
+    (von, vynechane)
 }
 
 /// Súčet štvorcov chýb a najmenšie K cez toky (nekonečno, ak niektorý nejde).
@@ -1075,45 +1151,30 @@ fn chyba_tns(p: &Porovnatelny<'_>, useky: &[(usize, usize)], t: [&[u16]; 2], lim
     s
 }
 
+/// Toky pre vlastný dekodér merania (bez CCE): spektrá pred TNS s danými hranicami; vzor a zarovnanie zo
+/// skutočného dekodéra.
 fn porovnatelne_toky<'a>(
-    toky: &[&'a Tok],
+    sk: &[Skutocny<'a>],
     t_dl: &[u16],
     t_kr: &[u16],
-    lim: &Limity,
 ) -> (Vec<Porovnatelny<'a>>, Vec<String>) {
     let pasma = Pasma { dlhe: t_dl, kratke: t_kr };
     let mut von = Vec::new();
     let mut vynechane = Vec::new();
-    for t in toky {
-        if t.vzory.is_empty() || t.konf.kanalov().is_none_or(|k| k > 8) {
+    for s in sk {
+        if s.pocty.cce > 0 {
             continue;
         }
-        let pred = match predspracuj(t, &pasma) {
-            Ok(p) => p,
-            Err(e) => {
-                vynechane.push(format!("{} ({})", t.meno, e.chars().take(60).collect::<String>()));
-                continue;
-            }
-        };
-        let mut vzor = Vec::new();
-        for v in &t.vzory {
-            match nacitaj_wav(v) {
-                Ok(k) => vzor.extend(k),
-                Err(e) => {
-                    vynechane.push(format!("{} (vzor: {e})", t.meno));
-                    vzor.clear();
-                    break;
-                }
-            }
+        match predspracuj(s.tok, &pasma) {
+            Ok(pred) if pred.kanalov == s.vzor.len() => von.push(Porovnatelny {
+                tok: s.tok,
+                pred,
+                vzor: Rc::clone(&s.vzor),
+                zarovnanie: s.zarovnanie.clone(),
+            }),
+            Ok(_) => vynechane.push(format!("{} (počet kanálov)", s.tok.meno)),
+            Err(e) => vynechane.push(format!("{} ({})", s.tok.meno, e.chars().take(60).collect::<String>())),
         }
-        if vzor.len() != pred.kanalov {
-            continue;
-        }
-        let n = vzor.iter().map(Vec::len).min().unwrap_or(0);
-        vzor.iter_mut().for_each(|k| k.truncate(n));
-        let Ok(nas) = syntetizuj(&pred, t_dl, t_kr, lim) else { continue };
-        let Some(zarovnanie) = zarovnaj(&nas, &vzor) else { continue };
-        von.push(Porovnatelny { tok: t, pred, vzor, zarovnanie });
     }
     (von, vynechane)
 }
@@ -1588,6 +1649,119 @@ struct Suhrn {
     citlivost: (usize, usize),
 }
 
+/// Súvislé úseky hodnôt („3–7, 9“).
+fn useky_hodnot(v: &BTreeSet<u16>) -> String {
+    let mut casti: Vec<String> = Vec::new();
+    let mut it = v.iter().copied().peekable();
+    while let Some(a) = it.next() {
+        let mut b = a;
+        while it.peek() == Some(&(b + 1)) {
+            b = it.next().unwrap_or(b);
+        }
+        casti.push(if a == b { a.to_string() } else { format!("{a}–{b}") });
+    }
+    if casti.is_empty() { "–".into() } else { casti.join(", ") }
+}
+
+/// Plán C, krok 4 – skutočný dekodér, **po tokoch**: pre každý tok s TNS v okne `kr` chyba proti vzoru ISO pri
+/// `TNS_MAX_BANDS` = 0 … `num_swb` (druhé okno pevne). Zmeraná hodnota = spoločná hodnota s najmenšou chybou všetkých
+/// tokov, ktoré hodnotu odlíšia a pri nej sedia (K ≥ 16); toky, ktoré pri žiadnej hodnote nesedia, sa vypíšu zvlášť.
+fn tns_po_tokoch(
+    kr: usize,
+    sk: &[Skutocny<'_>],
+    tns_toku: &BTreeMap<String, [usize; 2]>,
+    num_swb: usize,
+    zaklad: [u16; 2],
+    koniec: Instant,
+    von: &mut String,
+) -> VysledokTns {
+    let h = zaklad[kr];
+    let toky: Vec<&Skutocny> =
+        sk.iter().filter(|s| tns_toku.get(&s.tok.meno).is_some_and(|t| t[kr] > 0)).collect();
+    if toky.is_empty() {
+        let _ = writeln!(
+            von,
+            "- TNS_MAX_BANDS {} okno: žiadny tok so vzorom nemá TNS v tomto okne – ostáva [H] {h}",
+            OKNO[kr]
+        );
+        return VysledokTns::default();
+    }
+    let mut spolocne: Option<BTreeSet<u16>> = None;
+    let mut riadky = Vec::new();
+    let mut nesedia = Vec::new();
+    for s in &toky {
+        let mut e: Vec<(u16, f64, u32)> = Vec::new();
+        for c in 0..=num_swb as u16 {
+            if Instant::now() > koniec {
+                break;
+            }
+            let mut t = zaklad;
+            t[kr] = c;
+            let z = dekoduj_skutocnym(s.tok, Some(t))
+                .ok()
+                .and_then(|(nas, _)| porovnaj(&nas, &s.vzor, &s.zarovnanie));
+            e.push(z.map_or((c, f64::INFINITY, 0), |z| (c, z.stvorce, z.k)));
+        }
+        let emin = e.iter().map(|x| x.1).fold(f64::INFINITY, f64::min);
+        let najlepsie: BTreeSet<u16> =
+            e.iter().filter(|x| x.1 <= emin * 1.000_001 + 1e-30).map(|x| x.0).collect();
+        let k_naj = e.iter().find(|x| najlepsie.contains(&x.0)).map_or(0, |x| x.2);
+        let k_h = e.iter().find(|x| x.0 == h).map_or("–".into(), |x| x.2.to_string());
+        let odlisi = najlepsie.len() < e.len();
+        riadky.push(format!(
+            "{} ({} kan.-rámcov): {} → K {k_naj} (pri [H] {h}: K {k_h}){}",
+            s.tok.meno,
+            tns_toku.get(&s.tok.meno).map_or(0, |t| t[kr]),
+            useky_hodnot(&najlepsie),
+            if odlisi { "" } else { " – neodlíši" }
+        ));
+        if !odlisi {
+            continue;
+        }
+        if k_naj < K_MIN {
+            nesedia.push(s.tok.meno.clone());
+            continue;
+        }
+        spolocne = Some(match spolocne {
+            None => najlepsie,
+            Some(x) => x.intersection(&najlepsie).copied().collect(),
+        });
+    }
+    let (pasma, zmerane, text) = match &spolocne {
+        Some(c) if c.len() == 1 => {
+            let v = *c.iter().next().unwrap_or(&h);
+            (Some(v), true, format!("**{v} [F – zmerané]**"))
+        }
+        Some(c) if !c.is_empty() => (
+            c.contains(&h).then_some(h),
+            false,
+            format!(
+                "spoločné hodnoty {} – toky ich neodlíšia ({})",
+                useky_hodnot(c),
+                if c.contains(&h) {
+                    format!("[H] {h} v nich je")
+                } else {
+                    format!("**[H] {h} v nich nie je**")
+                }
+            ),
+        ),
+        Some(_) => (None, false, "**toky sa nezhodnú na žiadnej hodnote**".into()),
+        None => (None, false, "žiadny tok hodnotu neodlíši pri K ≥ 16 (ostáva [H])".into()),
+    };
+    let _ = writeln!(
+        von,
+        "- TNS_MAX_BANDS {} okno (skutočný dekodér, po tokoch, num_swb {num_swb}): {text}{}\n  - {}",
+        OKNO[kr],
+        if nesedia.is_empty() {
+            String::new()
+        } else {
+            format!("; pri žiadnej hodnote nesedí: {}", nesedia.join(", "))
+        },
+        riadky.join("\n  - ")
+    );
+    VysledokTns { num_swb: None, najlepsie_n: None, pasma, zmerane, zmerany_num_swb: false }
+}
+
 /// Porovnanie zmeraných hraníc s tabuľkou knižnice (N2203; pri 64–96 kHz úplný text FCD): (zhodných, odlišných
 /// s popisom).
 fn porovnaj_s_kniznicou(tab: &[Option<u16>], znama: &[u16]) -> (usize, Vec<String>) {
@@ -1616,6 +1790,8 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
     );
     let h = h_limity(index);
     let kniznica = Pasma::pre_index(index).ok();
+    // skutočný dekodér (tabuľky knižnice): zarovnanie so vzorom ISO, počty nástrojov, K
+    let (sk, vynechane_sk) = skutocne_toky(&toky);
     // 1. hranice pásiem: zmerané (nezávisle od knižnice) alebo z knižnice (N2203)
     let mut tab: [Vec<Option<u16>>; 2];
     let mut n_zname: [Option<usize>; 2];
@@ -1629,11 +1805,11 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
         let n_prac =
             [0, 1].map(|kr| n_zname[kr].unwrap_or_else(|| najmensi_koniec(&tab[kr], n_min[kr], DLZKA[kr])));
         let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-        let (por, _) = porovnatelne_toky(&toky, &prac[0], &prac[1], &h);
+        let (por, _) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
         // krok 2: hranice vnútri sekcií z výstupu
         dourci_z_vystupu(&por, &mut tab, n_prac, &domeny, &h, &mut von);
         let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-        let (por, _) = porovnatelne_toky(&toky, &prac[0], &prac[1], &h);
+        let (por, _) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
         // num_swb, ak ho rozbor neurčil: z TNS (úseky filtrov idú od num_swb) – nezávisle od knižnice
         if n_zname.iter().any(Option::is_none) {
             let _ = writeln!(
@@ -1725,10 +1901,11 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
         n_min = [p.dlhe.len() - 1, p.kratke.len() - 1];
     }
     // 2. pracovné tabuľky a toky na porovnanie so vzorom
-    let mut n_prac =
+    let n_prac =
         [0, 1].map(|kr| n_zname[kr].unwrap_or_else(|| najmensi_koniec(&tab[kr], n_min[kr], DLZKA[kr])));
-    let mut prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-    let (por, vynechane) = porovnatelne_toky(&toky, &prac[0], &prac[1], &h);
+    let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
+    let (por, mut vynechane) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
+    vynechane.extend(vynechane_sk);
     // 3. overenie rozborom: každý rámec každého toku (aj viackanálové a CCE)
     let urcene = |p: Prem| {
         let j = p.j as usize;
@@ -1740,11 +1917,15 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
     let mut vsetky: Vec<&[u8]> = Vec::new();
     let mut pouzite: BTreeMap<Prem, Vec<usize>> = BTreeMap::new();
     let mut pozorovane = Pozorovanie::default();
+    let mut tns_toku: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     for t in &toky {
         for au in &t.jednotky {
             match rozb.rozober(au, &pasma, &urcene) {
                 Rozbor::Sedi => {
                     sedi += 1;
+                    let e = tns_toku.entry(t.meno.clone()).or_insert([0usize; 2]);
+                    e[0] += rozb.poz.tns[0];
+                    e[1] += rozb.poz.tns[1];
                     for p in &rozb.poz.pouzite {
                         let v = pouzite.entry(*p).or_default();
                         if v.len() < 40 {
@@ -1821,39 +2002,67 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
     if !vynechane.is_empty() {
         let _ = writeln!(von, "- dekodér merania vynechal: {}", vynechane.join(", "));
     }
-    // 4. TNS_MAX_BANDS (num_swb je tu už známy, inak spolu s ním) a TNS_MAX_ORDER
-    let (vysledky_tns, prac_tns, lim_tns) = tns_dve_kola(&por, &tab, n_zname, n_prac, h, koniec, &mut von);
-    for kr in [0usize, 1] {
-        if let Some(n) = vysledky_tns[kr].num_swb {
-            n_prac[kr] = n;
+    // 4. TNS_MAX_BANDS skutočným dekodérom po tokoch (num_swb z tabuľky; pri neznámom tabuľke knižnice nedôverujeme)
+    let mut konecne = h.pasma;
+    if n_zname.iter().all(Option::is_some) && kniznica.is_some() {
+        for kr in [0usize, 1] {
+            let n = n_zname[kr].unwrap_or(0);
+            let v = tns_po_tokoch(kr, &sk, &tns_toku, n, konecne, koniec, &mut von);
+            if let Some(c) = v.pasma
+                && v.zmerane
+            {
+                konecne[kr] = c;
+            }
+            suhrn.tns[kr] = v;
         }
+    } else {
+        let _ =
+            writeln!(von, "- TNS_MAX_BANDS: tabuľka pásiem nie je úplná – skutočným dekodérom sa nemeria");
     }
-    prac = prac_tns;
-    let lim = lim_tns;
-    suhrn.tns = vysledky_tns;
+    let lim = Limity { pasma: konecne, rad: h.rad };
     for kr in [1usize, 0] {
         hladaj_rad(kr, &por, [&prac[0], &prac[1]], lim, &mut von);
     }
-    // 5. výstup proti vzoru ISO s výslednými hodnotami
+    // 5. výstup skutočného dekodéra proti vzoru ISO so zmeranými hodnotami; kontrola dekodéra merania
     let mut riadky = Vec::new();
-    for p in &por {
-        if let Some(z) = syntetizuj(&p.pred, &prac[0], &prac[1], &lim)
-            .ok()
-            .and_then(|nas| porovnaj(&nas, &p.vzor, &p.zarovnanie))
-        {
-            if p.pred.pns == 0 {
-                suhrn.k_spolu += 1;
-                suhrn.k_dobre += (z.k >= K_MIN) as usize;
-            }
-            riadky.push(format!("{} {}{}", p.tok.meno, z.k, if p.pred.pns > 0 { " (PNS)" } else { "" }));
+    for s in &sk {
+        let Ok((nas, _)) = dekoduj_skutocnym(s.tok, Some(konecne)) else { continue };
+        let Some(z) = porovnaj(&nas, &s.vzor, &s.zarovnanie) else { continue };
+        let sum = s.pocty.pns > 0;
+        if !sum {
+            suhrn.k_spolu += 1;
+            suhrn.k_dobre += (z.k >= K_MIN) as usize;
         }
+        // dekodér merania (bez CCE) musí dať ten istý výstup ako skutočný
+        let rozdiel = por.iter().find(|p| std::ptr::eq(p.tok, s.tok)).and_then(|p| {
+            let mini = syntetizuj(&p.pred, &prac[0], &prac[1], &lim).ok()?;
+            let mut prvy = None;
+            for (c, (a, b)) in mini.iter().zip(&nas).enumerate() {
+                if let Some(i) = a.iter().zip(b).position(|(x, y)| (x - y).abs() > 1e-6) {
+                    prvy = Some(prvy.map_or((c, i / DLZKA_RAMCA), |q: (usize, usize)| {
+                        if i / DLZKA_RAMCA < q.1 { (c, i / DLZKA_RAMCA) } else { q }
+                    }));
+                }
+            }
+            prvy
+        });
+        riadky.push(format!(
+            "{} {}{}{}{}",
+            s.tok.meno,
+            z.k,
+            if z.k != s.zakladna.k { format!(" (pri [H] {})", s.zakladna.k) } else { String::new() },
+            if sum { " (PNS)" } else { "" },
+            rozdiel.map_or(String::new(), |(c, f)| format!(
+                " [dekodér merania ≠ skutočný: kanál {c}, rámec {f}]"
+            ))
+        ));
     }
     let _ = writeln!(
         von,
-        "- výstup proti vzoru ISO (dekodér merania, TNS_MAX_BANDS {}/{}, bez CCE, do 8 kanálov): **K ≥ {K_MIN} pri {} z {}** \
+        "- **výstup skutočného dekodéra proti vzoru ISO** (TNS_MAX_BANDS {}/{}, aj CCE, do 8 kanálov): **K ≥ {K_MIN} pri {} z {}** \
          tokov bez PNS; K: {}",
-        lim.pasma[0],
-        lim.pasma[1],
+        konecne[0],
+        konecne[1],
         suhrn.k_dobre,
         suhrn.k_spolu,
         riadky.join(", ")

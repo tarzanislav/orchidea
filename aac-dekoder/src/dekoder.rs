@@ -229,6 +229,8 @@ pub struct DekoderAac {
     pasma_l: Vec<Pasmo>,
     pasma_r: Vec<Pasmo>,
     pcm: Box<[f32; DLZKA_RAMCA]>,
+    /// háčik merania (H22): `TNS_MAX_BANDS` (dlhé, krátke okno) namiesto [`tns_max_pasiem`]
+    tns_max: Option<[u16; 2]>,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -289,10 +291,17 @@ impl DekoderAac {
             pasma_l: vec![Pasmo::Nulove; SKUPIN * KROK],
             pasma_r: vec![Pasmo::Nulove; SKUPIN * KROK],
             pcm: Box::new([0.0; DLZKA_RAMCA]),
+            tns_max: None,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
         Ok(d)
+    }
+
+    /// **Háčik merania** (H22, príklad `zmeraj_pasma`): `TNS_MAX_BANDS` dlhého a krátkeho okna namiesto tabuľky
+    /// [`tns_max_pasiem`] – na meranie hodnôt proti vzorom PCM konformančných tokov; prehrávanie ho nepoužíva.
+    pub fn nastav_tns_max_pasiem(&mut self, dlhe: u16, kratke: u16) {
+        self.tns_max = Some([dlhe, kratke]);
     }
 
     pub fn konfiguracia(&self) -> &KonfiguraciaAac {
@@ -394,8 +403,9 @@ impl DekoderAac {
                 .unwrap_or(0);
         }
         self.pridaj_vazby(false)?;
+        let tns_max = self.tns_max;
         for st in self.kanaly.iter_mut().filter(|k| k.v_bloku) {
-            Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, &mut st.spektrum)?;
+            Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, tns_max, &mut st.spektrum)?;
         }
         self.pridaj_vazby(true)?;
         vystup.resize_with(self.kanalov, Vec::new);
@@ -509,12 +519,17 @@ impl DekoderAac {
         ics: &IcsInfo,
         okna: Option<&[OknoTns; SKUPIN]>,
         idx: u8,
+        tns_max: Option<[u16; 2]>,
         spektrum: &mut [f32; DLZKA_RAMCA],
     ) -> Vysledok<()> {
         let Some(okna) = okna else { return Ok(()) };
         let skupiny = ics.skupiny()?;
         let r = rozlozenie(ics, idx)?;
-        let limity = LimityTns::lc(skupiny, tns_max_pasiem(idx, ics.kratke()));
+        let max_pasiem = match tns_max {
+            Some(t) => t[ics.kratke() as usize],
+            None => tns_max_pasiem(idx, ics.kratke()),
+        };
+        let limity = LimityTns::lc(skupiny, max_pasiem);
         let okna = okna.map(|mut o| {
             for f in o.filtre.iter_mut() {
                 f.rad = f.rad.min(limity.max_rad);
@@ -609,7 +624,7 @@ impl DekoderAac {
             .map_err(chyba_spektra)?;
         // vlastné TNS kanála väzby vždy (aj pri väzbe pred TNS cieľa) – zmerané na tokoch ISO al07 (4. 12.):
         // bez neho K 7–8, s ním al07_16 K 24
-        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
+        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, self.tns_max, &mut spektrum)?;
         self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });
         Ok(())
     }
