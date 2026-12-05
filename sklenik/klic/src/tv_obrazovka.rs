@@ -449,19 +449,9 @@ impl Obrazovka {
         Ok(())
     }
 
-    /// H26: obrazovka Nastavení, nad ňou prípadne okno potvrdenia nového režimu.
-    fn kresli_nastavenia(
-        &mut self,
-        n: &NastaveniaSystemu,
-        v: &Vzhlad,
-        st: &StupnicaTv,
-        p: Option<&nt::PotvrdenieRezimu>,
-    ) {
-        let mut k = n.kresli(v, self.mierka);
-        if let Some(p) = p {
-            let popis = self.rezimy.get(p.novy).map(|r| text_rezimu(r, v.jazyk)).unwrap_or_default();
-            nt::kresli_potvrdenie(&mut k, v, st, p, &popis);
-        }
+    /// H26: obrazovka Nastavení (okno potvrdenia nového režimu kreslí obrazovka C – `PotvrdRezim`).
+    fn kresli_nastavenia(&mut self, n: &NastaveniaSystemu, v: &Vzhlad) {
+        let k = n.kresli(v, self.mierka);
         self.prenes(&k);
     }
 
@@ -1336,14 +1326,6 @@ impl VolbyTv {
     }
 }
 
-/// Režim pre okno potvrdenia: „1920 × 1080 · 50 Hz“ (pri neceločíselnom obnovovaní dve desatinné miesta).
-fn text_rezimu(r: &crate::kms::Rezim, j: orchidea_tv::texty::Jazyk) -> String {
-    let mhz = nt::obnovovanie_mhz(r);
-    let hz = mhz as f64 / 1000.0;
-    let hz = orchidea_lokalizacia::cislo(hz, if mhz.is_multiple_of(1000) { 0 } else { 2 }, j);
-    format!("{}\u{a0}×\u{a0}{} · {hz}\u{a0}Hz", r.sirka, r.vyska)
-}
-
 /// Teplota a sieť – menia sa, kým je obrazovka otvorená.
 fn zive_udaje(volby: &VolbyTv, u: &mut UdajeSystemu) {
     let s = nt::stav_siete(Path::new("/"), volby.wifi.as_deref());
@@ -1408,26 +1390,28 @@ fn relacia_nastaveni(
     vstup: &mpsc::Receiver<Vstup>,
     ine: &mut Vec<Vstup>,
 ) -> KoniecNastaveni {
-    use nt::KrokPotvrdenia;
     use std::time::Instant;
     let (mut u, mut mapa, mut karty) = udaje_systemu(volby, o);
     n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
     let mut potvrdenie: Option<nt::PotvrdenieRezimu> = None;
+    // posledný odpočet poslaný oknu C (prekresľuje sa len pri zmene)
+    let mut ohlasene_s: u32 = 0;
     let mut obraz = StavObrazu::Zapnuty;
     let mut obnova = Instant::now() + nt::OBNOVA_ZIVYCH;
-    o.kresli_nastavenia(n, v, st, None);
+    o.kresli_nastavenia(n, v);
     // nové údaje po zmene voľby alebo režimu → obrazovka (zameranie ostane) a celé prekreslenie
     macro_rules! obnov_udaje {
         () => {{
             (u, mapa, karty) = udaje_systemu(volby, o);
             n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
-            o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+            o.kresli_nastavenia(n, v);
         }};
     }
     // pôvodný režim späť (Vrátiť, Späť, lehota, zhasnutie obrazu)
     macro_rules! vrat_rezim {
         ($p:expr, $dovod:expr) => {{
             let p: nt::PotvrdenieRezimu = $p;
+            n.udalost(UdalostSystemu::PotvrdRezim(None));
             match o.nastav_rezim(p.povodny) {
                 Ok(()) => println!("TV nastavenia: režim vrátený ({})", $dovod),
                 Err(e) => println!("TV nastavenia: pôvodný režim sa nenastavil ({e})"),
@@ -1437,14 +1421,14 @@ fn relacia_nastaveni(
     }
     loop {
         let prijate = if obraz == StavObrazu::Zapnuty {
-            let termin = potvrdenie.as_ref().map_or(obnova, |p| p.termin().min(obnova));
+            let termin = potvrdenie.as_ref().map_or(obnova, |p| p.dalsi_tik(Instant::now()).min(obnova));
             vstup.recv_timeout(termin.saturating_duration_since(Instant::now()))
         } else {
             vstup.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
         // tlačidlo pri zhasnutom obraze ho len prebudí (ako na Domove)
         if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
-            o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+            o.kresli_nastavenia(n, v);
             let _ = o.stav(StavObrazu::Zapnuty);
             obraz = StavObrazu::Zapnuty;
             continue;
@@ -1452,8 +1436,15 @@ fn relacia_nastaveni(
         let k = match prijate {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let teraz = Instant::now();
-                if let Some(p) = potvrdenie.take_if(|p| p.cas(teraz) == KrokPotvrdenia::Vratit) {
+                if let Some(p) = potvrdenie.take_if(|p| p.vyprsalo(teraz)) {
                     vrat_rezim!(p, "nepotvrdený do 15 s");
+                } else if let Some(p) = potvrdenie.as_ref() {
+                    let s = p.zostava_s(teraz);
+                    if s != ohlasene_s {
+                        ohlasene_s = s;
+                        n.udalost(UdalostSystemu::PotvrdRezim(Some(s)));
+                        o.kresli_nastavenia(n, v);
+                    }
                 }
                 if teraz >= obnova {
                     obnova = teraz + nt::OBNOVA_ZIVYCH;
@@ -1466,7 +1457,7 @@ fn relacia_nastaveni(
                     {
                         u = nove;
                         n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
-                        o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+                        o.kresli_nastavenia(n, v);
                     }
                 }
                 continue;
@@ -1476,7 +1467,7 @@ fn relacia_nastaveni(
             }
             Ok(Vstup::Obraz(s)) if s == obraz => continue,
             Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
-                o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+                o.kresli_nastavenia(n, v);
                 let _ = o.stav(StavObrazu::Zapnuty);
                 obraz = StavObrazu::Zapnuty;
                 continue;
@@ -1504,24 +1495,10 @@ fn relacia_nastaveni(
                 continue;
             }
         };
-        if let Some(p) = potvrdenie.as_mut() {
-            match p.kluc(k, Instant::now()) {
-                KrokPotvrdenia::Nic => {}
-                KrokPotvrdenia::Prekresli => o.kresli_nastavenia(n, v, st, potvrdenie.as_ref()),
-                KrokPotvrdenia::Ponechat => {
-                    let p = potvrdenie.take().expect("potvrdenie je otvorené");
-                    let r = o.rezimy[p.novy];
-                    volby.ulozene.rezim = Some(nt::UlozenyRezim::z_rezimu(&r));
-                    println!("TV nastavenia: režim {} potvrdený", r.popis());
-                    volby.uloz();
-                    volby.uplatni();
-                    obnov_udaje!();
-                }
-                KrokPotvrdenia::Vratit => {
-                    let p = potvrdenie.take().expect("potvrdenie je otvorené");
-                    vrat_rezim!(p, "vlastník");
-                }
-            }
+        // počas potvrdenia ide kláves do okna C (◀▶, OK, Späť → PonechajRezim / VratRezim); Domov alebo kláves po
+        // lehote vráti pôvodný režim tu
+        if let Some(p) = potvrdenie.take_if(|p| k == Kluc::Domov || p.vyprsalo(Instant::now())) {
+            vrat_rezim!(p, if k == Kluc::Domov { "Domov" } else { "nepotvrdený do 15 s" });
             continue;
         }
         if k == Kluc::Domov {
@@ -1530,7 +1507,7 @@ fn relacia_nastaveni(
         let odozva = n.udalost(UdalostSystemu::Kluc(k));
         let Some(prikaz) = odozva.prikaz else {
             if odozva.prekresli.is_some() {
-                o.kresli_nastavenia(n, v, st, None);
+                o.kresli_nastavenia(n, v);
             }
             continue;
         };
@@ -1574,6 +1551,11 @@ fn relacia_nastaveni(
                     Err(e) => println!("TV nastavenia: režim {popis} sa nenastavil ({e})"),
                 }
                 obnov_udaje!();
+                if potvrdenie.is_some() {
+                    ohlasene_s = nt::LEHOTA_POTVRDENIA.as_secs() as u32;
+                    n.udalost(UdalostSystemu::PotvrdRezim(Some(ohlasene_s)));
+                    o.kresli_nastavenia(n, v);
+                }
             }
             PrikazSystemu::VystupZvuku(i) => {
                 if let Some(karta) = karty.get(i) {
@@ -1588,8 +1570,7 @@ fn relacia_nastaveni(
                 // obrazovky doplnkov (C) ešte nemajú hostiteľa v KLÍČI – riadok ostáva, nič sa nestane
                 println!("TV nastavenia: Doplnky LÝRY – obrazovka v KLÍČI zatiaľ nie je");
             }
-            // okno potvrdenia od C (f86fdf5) – KLÍČ zatiaľ kreslí vlastné potvrdenie a klávesy počas neho spracuje sám;
-            // príkazy z okna C sa správajú rovnako (prechod na okno C – samostatný krok)
+            // okno potvrdenia od C (f86fdf5, zameranie na Vrátiť od bbe75a8) – okno sa zavrie samo
             PrikazSystemu::PonechajRezim => {
                 if let Some(p) = potvrdenie.take() {
                     let r = o.rezimy[p.novy];

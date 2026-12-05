@@ -23,11 +23,9 @@
 use crate::kms::Rezim;
 use crate::s3::MiestoS3;
 use orchidea_lokalizacia::KalendarMien;
-use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::nastavenia::{DruhVystupu, Pripojenie, RezimObrazu, VystupZvuku};
 use orchidea_tv::texty::Jazyk;
-use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, VelkostPisma};
+use orchidea_vzhlad::miery::VelkostPisma;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -273,145 +271,37 @@ pub fn vyber_ulozeny(rezimy: &[Rezim], u: &UlozenyRezim) -> Option<usize> {
 // potvrdenie nového režimu
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Tlačidlo okna potvrdenia.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VolbaPotvrdenia {
-    Ponechat,
-    Vratit,
-}
-
-/// Čo urobiť po udalosti v okne potvrdenia.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KrokPotvrdenia {
-    Nic,
-    Prekresli,
-    /// nový režim ostáva – uložiť ho
-    Ponechat,
-    /// vrátiť pôvodný režim (Vrátiť, Späť, Domov alebo uplynula lehota)
-    Vratit,
-}
-
-/// Okno „Ponechať toto rozlíšenie?“ po zmene režimu – čistý stavový stroj (čas zvonku, skúšky s falošným časom).
+/// Lehota potvrdenia nového režimu – čistý časovač (čas zvonku, skúšky s falošným časom). Okno „Ponechať toto
+/// rozlíšenie?“ kreslí a klávesy spracuje obrazovka C (`UdalostSystemu::PotvrdRezim`, zameranie na **Vrátiť** –
+/// OK naslepo pri čiernej obrazovke režim vráti); hostiteľ posiela zostávajúce sekundy a pri vypršaní vráti režim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PotvrdenieRezimu {
     /// pôvodný a nový režim (poradie v zozname KMS)
     pub povodny: usize,
     pub novy: usize,
     termin: Instant,
-    pub zamerane: VolbaPotvrdenia,
 }
 
 impl PotvrdenieRezimu {
-    /// Okno sa otvorí so zameraním na **Vrátiť** – OK stlačené naslepo (čierna obrazovka) režim vráti.
     pub fn nove(povodny: usize, novy: usize, teraz: Instant) -> PotvrdenieRezimu {
-        PotvrdenieRezimu {
-            povodny,
-            novy,
-            termin: teraz + LEHOTA_POTVRDENIA,
-            zamerane: VolbaPotvrdenia::Vratit,
-        }
+        PotvrdenieRezimu { povodny, novy, termin: teraz + LEHOTA_POTVRDENIA }
     }
 
-    pub fn termin(&self) -> Instant {
-        self.termin
+    /// Lehota uplynula – vrátiť pôvodný režim.
+    pub fn vyprsalo(&self, teraz: Instant) -> bool {
+        teraz >= self.termin
     }
 
-    /// Kláves ovládača v čase `teraz` (po lehote už len vrátenie).
-    pub fn kluc(&mut self, k: orchidea_tv::Kluc, teraz: Instant) -> KrokPotvrdenia {
-        use orchidea_tv::Kluc;
-        if teraz >= self.termin {
-            return KrokPotvrdenia::Vratit;
-        }
-        match k {
-            Kluc::Vlavo | Kluc::Vpravo => {
-                self.zamerane = match self.zamerane {
-                    VolbaPotvrdenia::Ponechat => VolbaPotvrdenia::Vratit,
-                    VolbaPotvrdenia::Vratit => VolbaPotvrdenia::Ponechat,
-                };
-                KrokPotvrdenia::Prekresli
-            }
-            Kluc::Ok => match self.zamerane {
-                VolbaPotvrdenia::Ponechat => KrokPotvrdenia::Ponechat,
-                VolbaPotvrdenia::Vratit => KrokPotvrdenia::Vratit,
-            },
-            Kluc::Spat | Kluc::Domov => KrokPotvrdenia::Vratit,
-            _ => KrokPotvrdenia::Nic,
-        }
+    /// Zostávajúce celé sekundy (zaokrúhlené nahor – 15 hneď po otvorení, 0 po lehote).
+    pub fn zostava_s(&self, teraz: Instant) -> u32 {
+        let d = self.termin.saturating_duration_since(teraz);
+        (d.as_millis().div_ceil(1000)) as u32
     }
 
-    /// Prebudenie časovačom: po lehote vrátiť.
-    pub fn cas(&self, teraz: Instant) -> KrokPotvrdenia {
-        if teraz >= self.termin { KrokPotvrdenia::Vratit } else { KrokPotvrdenia::Nic }
-    }
-}
-
-fn text_potvrdenia(j: Jazyk, kluc: &str) -> &'static str {
-    let (cs, sk, en) = match kluc {
-        "nadpis" => ("Ponechat toto rozlišení?", "Ponechať toto rozlíšenie?", "Keep this resolution?"),
-        "popis" => (
-            "Pokud nic nestisknete, za 15 s se vrátí původní.",
-            "Ak nič nestlačíte, o 15 s sa vráti pôvodné.",
-            "If you press nothing, the previous one returns in 15 s.",
-        ),
-        "ponechat" => ("Ponechat", "Ponechať", "Keep"),
-        _ => ("Vrátit", "Vrátiť", "Revert"),
-    };
-    match j {
-        Jazyk::Cs => cs,
-        Jazyk::Sk => sk,
-        Jazyk::En => en,
-    }
-}
-
-/// Okno potvrdenia nad obrazovkou Nastavení (jednoduché – pekný dialóg je prosba pre C): clona, panel, nadpis,
-/// nový režim, upozornenie na lehotu a dve tlačidlá so zameraním.
-pub fn kresli_potvrdenie(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, p: &PotvrdenieRezimu, rezim: &str) {
-    let (t, j) = (v.tema, v.jazyk);
-    let r = |b: f32| st.rozmer(b);
-    let (w_obr, h_obr) = (1920.0, 1080.0);
-    k.clona(0.0, 0.0, w_obr, h_obr, t.okolie, 170);
-    let w = r(1100.0).min(w_obr - 2.0 * orchidea_vzhlad::miery::TV_OKRAJ_X);
-    let riadok =
-        |rez: orchidea_vzhlad::miery::Rez| (orchidea_pismo::HORE - orchidea_pismo::DOLE) * rez.velkost;
-    let pad = r(48.0);
-    let h_tl = riadok(st.text) + r(32.0);
-    let h = pad
-        + riadok(st.nadpis)
-        + r(24.0)
-        + riadok(st.text)
-        + r(16.0)
-        + riadok(st.popis)
-        + r(40.0)
-        + h_tl
-        + pad;
-    let (x, y) = ((w_obr - w) / 2.0, (h_obr - h) / 2.0);
-    k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
-    k.ram_dnu(x, y, w, h, R_VELKE, 2.0, t.okraj_silny);
-    let mut z = y + pad + orchidea_pismo::HORE * st.nadpis.velkost;
-    k.text_v_strede(text_potvrdenia(j, "nadpis"), x, w, z, st.nadpis, t.text);
-    z += -orchidea_pismo::DOLE * st.nadpis.velkost + r(24.0) + orchidea_pismo::HORE * st.text.velkost;
-    k.text_v_strede(rezim, x, w, z, st.text, t.text);
-    z += -orchidea_pismo::DOLE * st.text.velkost + r(16.0) + orchidea_pismo::HORE * st.popis.velkost;
-    k.text_v_strede(text_potvrdenia(j, "popis"), x, w, z, st.popis, t.text);
-    let y_tl = y + h - pad - h_tl;
-    let w_tl = (w - 2.0 * pad - r(32.0)) / 2.0;
-    for (i, volba) in [VolbaPotvrdenia::Ponechat, VolbaPotvrdenia::Vratit].into_iter().enumerate() {
-        let x_tl = x + pad + i as f32 * (w_tl + r(32.0));
-        let zamerane = p.zamerane == volba;
-        let fill = if zamerane { orchidea_pismo::zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.prvok };
-        k.obdlznik(x_tl, y_tl, w_tl, h_tl, R_VELKE, fill);
-        let kl = if volba == VolbaPotvrdenia::Ponechat { "ponechat" } else { "vratit" };
-        k.text_v_strede(
-            text_potvrdenia(j, kl),
-            x_tl,
-            w_tl,
-            zakladna_v_strede(y_tl, h_tl, st.text),
-            st.text,
-            t.text,
-        );
-        if zamerane {
-            orchidea_vzhlad::prvky_tv::zameranie(k, t, x_tl, y_tl, w_tl, h_tl, R_VELKE);
-        }
+    /// Najbližší okamih, keď sa zmení počet zostávajúcich sekúnd (alebo uplynie lehota).
+    pub fn dalsi_tik(&self, teraz: Instant) -> Instant {
+        let s = self.zostava_s(teraz);
+        self.termin - Duration::from_secs(u64::from(s.saturating_sub(1)))
     }
 }
 
@@ -684,32 +574,23 @@ mod skusky {
 
     #[test]
     fn potvrdenie_rezimu_vrati_po_15_s() {
-        use orchidea_tv::Kluc;
         let t0 = Instant::now();
         let s = |x: u64| t0 + Duration::from_millis(x);
-        // bez stlačenia: do 15 s nič, potom vrátiť
         let p = PotvrdenieRezimu::nove(3, 1, t0);
-        assert_eq!(p.termin(), s(15_000));
-        assert_eq!(p.cas(s(14_999)), KrokPotvrdenia::Nic);
-        assert_eq!(p.cas(s(15_000)), KrokPotvrdenia::Vratit);
-        // OK naslepo (zameranie na Vrátiť) vráti
-        let mut p = PotvrdenieRezimu::nove(3, 1, t0);
-        assert_eq!(p.kluc(Kluc::Ok, s(1000)), KrokPotvrdenia::Vratit);
-        // ostatné klávesy nič; ◀/▶ na Ponechať a OK = ponechať
-        let mut p = PotvrdenieRezimu::nove(3, 1, t0);
-        assert_eq!(p.kluc(Kluc::Hore, s(100)), KrokPotvrdenia::Nic);
-        assert_eq!(p.kluc(Kluc::Vlavo, s(200)), KrokPotvrdenia::Prekresli);
-        assert_eq!(p.zamerane, VolbaPotvrdenia::Ponechat);
-        assert_eq!(p.kluc(Kluc::Ok, s(14_000)), KrokPotvrdenia::Ponechat);
-        // po lehote ani Ponechať neplatí
-        let mut p = PotvrdenieRezimu::nove(3, 1, t0);
-        p.kluc(Kluc::Vpravo, s(100));
-        assert_eq!(p.kluc(Kluc::Ok, s(15_001)), KrokPotvrdenia::Vratit);
-        // Späť a Domov vrátia hneď
-        let mut p = PotvrdenieRezimu::nove(3, 1, t0);
-        p.kluc(Kluc::Vpravo, s(100));
-        assert_eq!(p.kluc(Kluc::Spat, s(200)), KrokPotvrdenia::Vratit);
-        assert_eq!(p.kluc(Kluc::Domov, s(200)), KrokPotvrdenia::Vratit);
+        assert!(!p.vyprsalo(s(14_999)));
+        assert!(p.vyprsalo(s(15_000)));
+        // odpočet pre okno C: 15 hneď, 14 po prvej sekunde, 1 tesne pred koncom, 0 po lehote
+        assert_eq!(p.zostava_s(t0), 15);
+        assert_eq!(p.zostava_s(s(500)), 15);
+        assert_eq!(p.zostava_s(s(1000)), 14);
+        assert_eq!(p.zostava_s(s(14_999)), 1);
+        assert_eq!(p.zostava_s(s(15_000)), 0);
+        assert_eq!(p.zostava_s(s(20_000)), 0);
+        // budenie: pri zmene čísla a na konci lehoty
+        assert_eq!(p.dalsi_tik(t0), s(1000));
+        assert_eq!(p.dalsi_tik(s(1000)), s(2000));
+        assert_eq!(p.dalsi_tik(s(14_500)), s(15_000));
+        assert_eq!(p.dalsi_tik(s(16_000)), s(15_000));
     }
 
     /// Vzorový strom `sys` a `proc` v dočasnom priečinku.
