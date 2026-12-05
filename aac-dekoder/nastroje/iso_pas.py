@@ -34,8 +34,8 @@ PAS = os.environ.get("ISO_PAS_KOREN", "https://standards.iso.org/ittf/PubliclyAv
 KANDIDATI = [PAS + "ISO_IEC_14496-26_2010_Bitstreams/", PAS.split("/ittf/")[0] + "/iso-iec/14496/-26/"]
 SUVISIACE = re.compile(r"14496-26|14496-4|14496-5|13818-4|13818-5", re.I)
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
-# toky HE-AAC (SBR, bez PS) – D4d; rovnaký výber ako over_aac.py
-HE_AAC = re.compile(r"^al_sbr_(?!.*ps)", re.I)
+# toky HE-AAC (SBR aj PS) – D4d; rovnaký výber ako over_aac.py
+HE_AAC = re.compile(r"^al_sbr_", re.I)
 VYBER = re.compile(AAC_LC.pattern + "|" + HE_AAC.pattern, re.I)
 # rodina toku = slová na začiatku mena pred prvou číslicou (al, al_sbr_hq …) – prehľad, len mená
 RODINA = re.compile(r"^([a-z]+(?:_[a-z]+)*)", re.I)

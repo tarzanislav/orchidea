@@ -105,8 +105,8 @@ UPOZORNENIA = []
 ZACIATOK = time.monotonic()
 # toky AAC-LC v ISO/IEC 14496-26: al<nastavenie>_<fs> (prieskum A6, #23) – rovnaký výber ako iso_pas.py
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
-# toky HE-AAC (SBR, bez PS) – rovnaký výber ako iso_pas.py; porovnanie je informatívne, kým SBR_OVERENE = false
-HE_AAC = re.compile(r"^al_sbr_(?!.*ps)", re.I)
+# toky HE-AAC (SBR aj PS) – rovnaký výber ako iso_pas.py; porovnanie je informatívne, kým SBR_OVERENE = false
+HE_AAC = re.compile(r"^al_sbr_", re.I)
 
 # kanály s rôznym obsahom (priradenie kanálov musí byť jednoznačné): tóny, údery šumu, kliknutia; kanál 3 = LFE pri 5.1
 ZMES = [
@@ -831,7 +831,7 @@ def iso_vzor(stem, vzory, vzory_kanalov):
 
 
 def iso_he(adresar):
-    """Toky HE-AAC (SBR) z ISO/IEC 14496-26 proti vzoru ISO (inak FFmpeg) – **informatívne** (D4d): nezhody nejdú
+    """Toky HE-AAC (SBR, aj PS) z ISO/IEC 14496-26 proti vzoru ISO (inak FFmpeg) – **informatívne** (D4d): nezhody nejdú
     do chýb, kým dekodér nemá SBR_OVERENE. Okrem K vypíše posun, počet údajov SBR a odchýlku energie v pásmach."""
     print("\n#### HE-AAC (SBR) – toky ISO/IEC 14496-26, informatívne (D4d)\n")
     if not adresar or not os.path.isdir(adresar):
