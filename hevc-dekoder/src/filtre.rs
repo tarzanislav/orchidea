@@ -4,12 +4,24 @@
 //! ROZHRANIE (pevné): [`PohybBloku`], [`RezFiltra`], [`InfoObrazu`], [`MapyFiltra`].
 
 /// Pohyb bloku 4×4 jasu pre odblokovací filter (8.7.2.4): vektory a identita referenčných obrazov.
-/// `obraz[i]` = PicOrderCntVal referenčného obrazu použitého zo zoznamu L`i`, `None` = zoznam sa nepoužíva.
-/// Dva rôzne obrazy v pamäti dekodéra nemajú rovnaké POC, preto POC jednoznačne určuje obraz.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// `obraz[i]` = číslo referenčného obrazu použitého zo zoznamu L`i` v rámci jedného obrazu (rovnaké číslo ⇔ ten
+/// istý obraz vo všetkých rezoch), [`PohybBloku::BEZ`] = zoznam sa nepoužíva. 10 B na blok (do 5. 12. POC ako
+/// `Option<i32>` – 24 B; mapa sa zapisuje pre každý blok 4 × 4 a pri 1080p to bolo ≈ 3 MB na obraz).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PohybBloku {
     pub mv: [[i16; 2]; 2],
-    pub obraz: [Option<i32>; 2],
+    pub obraz: [u8; 2],
+}
+
+impl PohybBloku {
+    /// Zoznam sa nepoužíva.
+    pub const BEZ: u8 = u8::MAX;
+}
+
+impl Default for PohybBloku {
+    fn default() -> PohybBloku {
+        PohybBloku { mv: [[0; 2]; 2], obraz: [PohybBloku::BEZ; 2] }
+    }
 }
 
 /// Údaje rezu (slice) potrebné pre filtre.
