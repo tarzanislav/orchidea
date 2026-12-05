@@ -230,14 +230,11 @@ pub enum PrikazIptv {
     Odchod,
     /// teraz a ďalej pre stanice (indexy) v čase `teraz` (s od 1970, UTC)
     Program { stanice: Vec<usize>, teraz: i64 },
-    /// správa zdrojov: zoznam zdrojov z karty → `SpravaIptv::Zdroje` (obrazovka čaká na C, #22 7441023537)
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// správa zdrojov: zoznam zdrojov z karty → `SpravaIptv::Zdroje` (obrazovka C b804e59)
     Zdroje,
     /// otvoriť stanice zvoleného zdroja (id)
-    #[cfg_attr(not(test), allow(dead_code))]
     OtvorZdroj(String),
     /// odobrať zdroj (id) – z karty aj zo stavu
-    #[cfg_attr(not(test), allow(dead_code))]
     OdoberZdroj(String),
     /// logá staníc (indexy), šírka výstupu v pixeloch
     Loga { stanice: Vec<usize>, sirka: usize },
@@ -977,6 +974,8 @@ pub enum ObrazovkaIptv {
     Vod(Box<orchidea_tv::iptv::KniznicaVod>),
     /// VOD: detail filmu alebo seriálu (C 25cce2f)
     DetailVod(Box<orchidea_tv::iptv::DetailVod>),
+    /// správa zdrojov (C b804e59): otvoriť, odobrať, pridať
+    Zdroje(Box<orchidea_tv::iptv::SpravaZdrojov>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -1024,6 +1023,8 @@ pub struct RelaciaIptv {
     spat: Vec<ObrazovkaIptv>,
     /// druh VOD zo záložky (Filmy, Seriály)
     vod_druh: orchidea_tv::iptv::DruhVod,
+    /// id zdrojov v poradí obrazovky správy zdrojov
+    id_zdrojov: Vec<String>,
 }
 
 impl RelaciaIptv {
@@ -1040,16 +1041,9 @@ impl RelaciaIptv {
             cislo: None,
             spat: Vec::new(),
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
+            id_zdrojov: Vec::new(),
         };
         (r, vec![PrikazIptv::Otvor])
-    }
-
-    /// H26 (5. 12. 2026): relácia otvorená z Nastavení → Zdroje IPTV – rovno pridanie zdroja (zoznam M3U alebo
-    /// Xtream); po overení vlákno pošle stanice, Späť zavrie.
-    pub fn nova_pridanie(st: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> RelaciaIptv {
-        let (mut r, _) = RelaciaIptv::nova(st, mierka);
-        r.obrazovka = ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(st)));
-        r
     }
 
     /// Obraz obrazovky (`None` = čaká sa na vlákno – ostáva Domov).
@@ -1061,6 +1055,7 @@ impl RelaciaIptv {
             ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, self.mierka)),
             ObrazovkaIptv::Vod(k) => Some(k.kresli(v, self.mierka)),
             ObrazovkaIptv::DetailVod(d) => Some(d.kresli(v, self.mierka)),
+            ObrazovkaIptv::Zdroje(z) => Some(z.kresli(v, self.mierka)),
         }
     }
 
@@ -1070,7 +1065,10 @@ impl RelaciaIptv {
             ObrazovkaIptv::Pridanie(p) => p.zadanie().is_some(),
             ObrazovkaIptv::Stanice(z) => z.hladanie().is_some(),
             ObrazovkaIptv::Vod(k) => k.hladanie().is_some(),
-            ObrazovkaIptv::Ziadna | ObrazovkaIptv::Chyba(_) | ObrazovkaIptv::DetailVod(_) => false,
+            ObrazovkaIptv::Ziadna
+            | ObrazovkaIptv::Chyba(_)
+            | ObrazovkaIptv::DetailVod(_)
+            | ObrazovkaIptv::Zdroje(_) => false,
         }
     }
 
@@ -1138,6 +1136,46 @@ impl RelaciaIptv {
                         v.prikazy.push(PrikazIptv::VodPrehraj(Some(id)))
                     }
                     Some(orchidea_tv::iptv::PrikazDetailuVod::Zavriet) => self.spat_vod(&mut v),
+                    None => {}
+                }
+            }
+            ObrazovkaIptv::Zdroje(z) => {
+                if k == orchidea_tv::Kluc::Domov {
+                    self.zavri(&mut v);
+                    return v;
+                }
+                let o = z.udalost(orchidea_tv::iptv::UdalostSpravyZdrojov::Kluc(k));
+                if o.prekresli.is_some() {
+                    v.krok = KrokIptv::Kresli;
+                }
+                use orchidea_tv::iptv::PrikazSpravyZdrojov as P;
+                match o.prikaz {
+                    // otvorený zdroj nahradí všetko pod správou (zoznam staníc sa načíta znova)
+                    Some(P::Otvor(i)) => {
+                        if let Some(id) = self.id_zdrojov.get(i).cloned() {
+                            v.zaznam.push(format!("IPTV: otvoriť zdroj {id}"));
+                            v.prikazy.push(PrikazIptv::OtvorZdroj(id));
+                            self.spat.clear();
+                            self.obrazovka = ObrazovkaIptv::Ziadna;
+                        }
+                    }
+                    Some(P::Pridaj) => {
+                        let pod = std::mem::replace(
+                            &mut self.obrazovka,
+                            ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(
+                                self.stupnica,
+                            ))),
+                        );
+                        self.spat.push(pod);
+                        v.krok = KrokIptv::Kresli;
+                    }
+                    Some(P::Odober(i)) => {
+                        if let Some(id) = self.id_zdrojov.get(i).cloned() {
+                            v.zaznam.push(format!("IPTV: odobrať zdroj {id}"));
+                            v.prikazy.push(PrikazIptv::OdoberZdroj(id));
+                        }
+                    }
+                    Some(P::Zavriet) => self.spat_vod(&mut v),
                     None => {}
                 }
             }
@@ -1232,6 +1270,14 @@ impl RelaciaIptv {
         self.vod_druh = druh;
         v.zaznam.push(format!("IPTV: VOD – {druh:?}"));
         v.prikazy.push(PrikazIptv::VodOtvor);
+        v
+    }
+
+    /// Správa zdrojov IPTV (C b804e59) nad aktuálnou obrazovkou – vlákno pošle zoznam zdrojov.
+    pub fn otvor_spravu_zdrojov(&mut self) -> VysledokIptv {
+        let mut v = VysledokIptv::nic();
+        v.zaznam.push("IPTV: správa zdrojov".into());
+        v.prikazy.push(PrikazIptv::Zdroje);
         v
     }
 
@@ -1423,8 +1469,30 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::Uloha(u) => v.krok = KrokIptv::Prehraj(u),
-            // obrazovka správy zdrojov čaká na C (#22 7441023537)
-            SpravaIptv::Zdroje(z) => v.zaznam.push(format!("IPTV: zdrojov {}", z.len())),
+            SpravaIptv::Zdroje(z) => {
+                use orchidea_tv::iptv::{DruhZdroja, UdalostSpravyZdrojov, ZdrojZoznamu};
+                self.id_zdrojov = z.iter().map(|x| x.id.clone()).collect();
+                let zoznam: Vec<ZdrojZoznamu> = z
+                    .into_iter()
+                    .map(|x| ZdrojZoznamu {
+                        menovka: x.menovka,
+                        druh: if x.xtream { DruhZdroja::Xtream } else { DruhZdroja::M3u },
+                        aktivny: x.aktivny,
+                    })
+                    .collect();
+                if let ObrazovkaIptv::Zdroje(s) = &mut self.obrazovka {
+                    if s.udalost(UdalostSpravyZdrojov::Zdroje(zoznam)).prekresli.is_some() {
+                        v.krok = KrokIptv::Kresli;
+                    }
+                } else {
+                    let s = orchidea_tv::iptv::SpravaZdrojov::nova(self.stupnica, zoznam);
+                    let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::Zdroje(Box::new(s)));
+                    if !matches!(pod, ObrazovkaIptv::Ziadna) {
+                        self.spat.push(pod);
+                    }
+                    v.krok = KrokIptv::Kresli;
+                }
+            }
             SpravaIptv::Vod(u) => {
                 // záložky Živé · Filmy · Seriály aj v knižnici (OK na Živé = Zavriet → stanice)
                 let k = orchidea_tv::iptv::KniznicaVod::nova(self.stupnica, *u, self.vod_druh).so_zivymi();
@@ -1698,16 +1766,24 @@ mod testy {
         assert!(matches!(dalsia(), SpravaIptv::VodPlagat(DruhVod::Filmy, 101, _)));
         assert_eq!(rok_z_datumu(Some("2020-01-02")), Some(2020));
         assert_eq!(rok_z_datumu(Some("n/a")), None);
-        // správa zdrojov: zoznam (aktívny Xtream), odobratie – heslo zmizne z oboch slotov karty
+        // správa zdrojov: zoznam (aktívny Xtream) → obrazovka C nad knižnicou; OK na zdroji → otvoriť;
+        // odobratie – heslo zmizne z oboch slotov karty
+        let p0 = r.otvor_spravu_zdrojov().prikazy;
+        assert_eq!(p0, vec![PrikazIptv::Zdroje]);
         tx.send(PrikazIptv::Zdroje).unwrap();
         let id = match dalsia() {
             SpravaIptv::Zdroje(z) => {
                 assert_eq!(z.len(), 1);
                 assert!(z[0].xtream && z[0].aktivny && z[0].menovka == "Doma");
-                z[0].id.clone()
+                let id = z[0].id.clone();
+                assert!(matches!(r.sprava(SpravaIptv::Zdroje(z)).krok, KrokIptv::Kresli));
+                id
             }
             x => panic!("{x:?}"),
         };
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Zdroje(_)) && r.kresli(&vzhlad()).is_some());
+        assert_eq!(r.kluc(orchidea_tv::Kluc::Ok).prikazy, vec![PrikazIptv::OtvorZdroj(id.clone())]);
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Ziadna), "čaká na stanice zvoleného zdroja");
         // otvorenie zvoleného zdroja – stanice z pamäte
         tx.send(PrikazIptv::OtvorZdroj(id.clone())).unwrap();
         assert!(matches!(dalsia(), SpravaIptv::Stanice(u) if u.vod));

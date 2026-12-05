@@ -593,14 +593,14 @@ fn relacia_iptv(
     v: &Vzhlad,
     znaky: &mut crate::s3::VstupZnakov,
     ine: &mut Vec<Vstup>,
-    // H26: z Nastavení → Zdroje IPTV rovno pridanie zdroja
-    pridanie: bool,
+    // H26: z Nastavení → Zdroje IPTV – správa zdrojov C (b804e59): otvoriť, odobrať, pridať
+    sprava_zdrojov: bool,
 ) -> Result<(Obrazovka, KoniecIptv), String> {
     use crate::iptv::KrokIptv;
-    let mut r = if pridanie {
-        let r = crate::iptv::RelaciaIptv::nova_pridanie(st, o.mierka);
-        if let Some(k) = r.kresli(v) {
-            o.prenes(&k);
+    let mut r = if sprava_zdrojov {
+        let (mut r, _) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
+        for p in r.otvor_spravu_zdrojov().prikazy {
+            let _ = vlakno.send(p);
         }
         println!("TV IPTV: otvorené (Nastavenia → Zdroje IPTV)");
         r
