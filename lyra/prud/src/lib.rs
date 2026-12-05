@@ -45,6 +45,7 @@ pub use s3::{
     HlasenieS3, OtvorenyPlan, PopisUlohy, RIADOK_DALSI, StopaUlohy, UlohaS3, otvor_plan, otvor_ulohu,
     riadok_zmeny,
 };
+pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};
 pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};
 pub use zivy::{VolbyZiveho, ZivyPrud};

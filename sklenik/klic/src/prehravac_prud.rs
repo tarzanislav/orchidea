@@ -7,15 +7,27 @@
 //!   slučka prehrávača nečaká na sieť.
 //! - **Výstup:** riadok `FILM` so `subor=prud` (adresa nikdy); pri zmene názvu skladby (ICY)
 //!   `PRUD_SKLADBA nazov=<text>` (zakódovaný ako v odkaze).
-//! - Zatiaľ sa pri prepnutí stanice znova otvorí obrazovka a dekodér (fáza 1); ponechať ich medzi stanicami je
-//!   fáza 2 (zmena slučky A6).
+//! - Obrazovka (KMS) ostáva medzi stanicami (fáza 2, 237666b).
+//! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
+//!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
+//!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
 
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-use lyra_prud::{OtvorenyPrud, UlohaPrudu, VolbyVlakna, VolbyZiveho, otvor_prud, predvoleny_rozpocet};
+use lyra_prud::{
+    CisloPrudu, OtvorenyPrud, UlohaPrudu, VolbyVlakna, VolbyZiveho, otvor_prud, predvoleny_rozpocet,
+};
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
+use orchidea_tv::iptv::{CisloStanice, RozpisaneCislo};
+use orchidea_tv::kreslenie::Vzhlad;
+
+use crate::kms::Kms;
+
+/// Rozmery roviny OSD (ako pri S3).
+const OSD_W: u32 = 1920;
+const OSD_H: u32 = 1080;
 
 /// Najdlhšie čakanie na otvorenie stanice (prvé bajty, formát).
 const OTVORENIE: Duration = Duration::from_secs(30);
@@ -86,6 +98,88 @@ impl Drop for StanicaPrudu {
     fn drop(&mut self) {
         self.zastav();
     }
+}
+
+/// Rozpísané číslo stanice nad obrazom (I4): drží panel C a kreslí ho do roviny OSD len pri zmene.
+pub struct OsdCisla {
+    cislo: CisloStanice,
+    vzhlad: Vzhlad<'static>,
+    zapnute: bool,
+    bez_osd: bool,
+}
+
+impl Default for OsdCisla {
+    fn default() -> Self {
+        Self::nove()
+    }
+}
+
+impl OsdCisla {
+    pub fn nove() -> OsdCisla {
+        OsdCisla {
+            cislo: CisloStanice::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA),
+            vzhlad: Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: crate::tv_obrazovka::jazyk_karty(),
+            },
+            zapnute: false,
+            bez_osd: false,
+        }
+    }
+
+    /// Kolo slučky: `nove` = posledný riadok `PRUD_CISLO` z kola (`None` = bez zmeny, `Some(None)` = skryť).
+    pub fn kolo(&mut self, nove: Option<Option<CisloPrudu>>, kms: Option<&mut Kms>) {
+        let Some(kms) = kms else {
+            // bez obrazovky (rádio): zapamätať, kresliť bude hostiteľ
+            if let Some(c) = nove {
+                self.cislo.nastav(c.map(rozpisane));
+            }
+            self.zapnute = false;
+            return;
+        };
+        let Some(c) = nove else { return };
+        let oblast = self.cislo.nastav(c.map(rozpisane));
+        if self.bez_osd || !kms.osd_mozne() {
+            return;
+        }
+        if self.cislo.cislo().is_none() {
+            if self.zapnute {
+                if let Err(e) = kms.skry_osd() {
+                    println!("FILM_CHYBA OSD: {e}");
+                }
+                self.zapnute = false;
+            }
+            return;
+        }
+        let zmena = match (self.zapnute, oblast) {
+            (true, Some(o)) => obdlznik_roviny(o.x, o.y, o.w, o.h),
+            (true, None) => return,
+            (false, _) => (0, 0, OSD_W, OSD_H),
+        };
+        let body = orchidea_tv::s3::argb_roviny(1.0, |k| self.cislo.kresli_do(k, &self.vzhlad));
+        let bajty: Vec<u8> = body.iter().flat_map(|b| b.to_le_bytes()).collect();
+        match kms.zobraz_osd(&bajty, OSD_W, OSD_H, zmena) {
+            Ok(()) => self.zapnute = true,
+            Err(e) => {
+                println!("FILM_CHYBA OSD: {e}");
+                self.bez_osd = true;
+            }
+        }
+    }
+}
+
+fn rozpisane(c: CisloPrudu) -> RozpisaneCislo {
+    RozpisaneCislo { cislo: c.cislo, cislic: c.cislic, meno: c.meno }
+}
+
+/// Obdĺžnik v bodoch roviny (zaokrúhlený navonok, orezaný na rovinu): (x, y, šírka, výška).
+fn obdlznik_roviny(x: f32, y: f32, w: f32, h: f32) -> (u32, u32, u32, u32) {
+    let x0 = x.floor().clamp(0.0, OSD_W as f32) as u32;
+    let y0 = y.floor().clamp(0.0, OSD_H as f32) as u32;
+    let x1 = (x + w).ceil().clamp(0.0, OSD_W as f32) as u32;
+    let y1 = (y + h).ceil().clamp(0.0, OSD_H as f32) as u32;
+    (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
 }
 
 #[cfg(test)]
@@ -178,5 +272,12 @@ mod skusky {
         // zlá adresa: chyba pri otvorení, nie pád
         let st = StanicaPrudu::nova(UlohaPrudu::nova("http://127.0.0.1:1/x.ts", Vec::new())).unwrap();
         assert!(st.otvor().is_err());
+    }
+
+    #[test]
+    fn obdlznik_roviny_navonok_a_orezany() {
+        assert_eq!(obdlznik_roviny(10.4, 20.6, 100.2, 50.1), (10, 20, 101, 51));
+        assert_eq!(obdlznik_roviny(-5.0, 1070.0, 30.0, 40.0), (0, 1070, 25, 10));
+        assert_eq!(obdlznik_roviny(1900.0, 0.0, 50.0, 10.0), (1900, 0, 20, 10));
     }
 }

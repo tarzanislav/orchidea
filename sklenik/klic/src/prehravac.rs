@@ -271,6 +271,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx_tlacidla, rx_tlacidla) = std::sync::mpsc::channel();
     // S3: súbory titulkov (R446)
     let (tx_titulky, rx_titulky) = std::sync::mpsc::channel();
+    // I4: rozpísané číslo stanice nad obrazom (riadok `PRUD_CISLO` od hostiteľa)
+    let (tx_cisla, rx_cisla) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
         use std::io::{BufRead, Read};
         let mut citac = lyra_prud::CitacUloh::default();
@@ -306,6 +308,15 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                 let _ = tx_adresy.send(a.to_string());
                 continue;
             }
+            if r.starts_with("PRUD_CISLO") {
+                match lyra_prud::cislo_z_riadku(&r) {
+                    Some(c) => {
+                        let _ = tx_cisla.send(c);
+                    }
+                    None => println!("FILM_CHYBA prúd: zlý riadok PRUD_CISLO"),
+                }
+                continue;
+            }
             match citac.riadok(&r) {
                 lyra_prud::RiadokUlohy::Iny => {}
                 lyra_prud::RiadokUlohy::Cast => continue,
@@ -337,7 +348,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         }
     });
     if let Some(u) = uloha_prudu {
-        return prehraj_stanice(u, &rx_ulohy, &rx, najviac);
+        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, najviac);
     }
     let mut prikazy = || rx.try_recv().ok();
     let vysledok = match uloha {
@@ -373,10 +384,12 @@ fn prehraj_stanice(
     prva: lyra_prud::UlohaPrudu,
     ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
     prikazy: &std::sync::mpsc::Receiver<Prikaz>,
+    cisla: &std::sync::mpsc::Receiver<Option<lyra_prud::CisloPrudu>>,
     najviac: Option<Duration>,
 ) -> i32 {
     let mut u = prva;
     let mut obrazovka: Option<Kms> = None;
+    let mut osd_cisla = crate::prehravac_prud::OsdCisla::nove();
     loop {
         let mut dalsia: Option<lyra_prud::UlohaPrudu> = None;
         let mut zastavene = false;
@@ -396,7 +409,10 @@ fn prehraj_stanice(
                 let r = prehraj_zdroj(
                     "prud",
                     &|| st.otvor(),
-                    &mut |pr, n, _| st.kolo(pr, n),
+                    &mut |pr, n, kms| {
+                        st.kolo(pr, n);
+                        osd_cisla.kolo(cisla.try_iter().last(), kms);
+                    },
                     najviac,
                     &|riadok| println!("{riadok}"),
                     &mut p,

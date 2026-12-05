@@ -211,7 +211,7 @@ fn platne_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_graphic() && b != b'=')
 }
 
-fn orez_text(t: &str) -> Option<String> {
+pub(crate) fn orez_text(t: &str) -> Option<String> {
     let t: String = t.trim().chars().filter(|c| !c.is_control()).take(NAJVIAC_ZNAKOV).collect();
     (!t.is_empty()).then_some(t)
 }

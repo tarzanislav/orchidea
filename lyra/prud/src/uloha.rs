@@ -10,6 +10,12 @@
 //! PRUD_ADRESA <úplná adresa>
 //! PRUD_KONIEC
 //! ```
+//!
+//! **Rozpísané číslo stanice** (návrh F, I4): hostiteľ posiela po každej číslici z ovládača
+//! `PRUD_CISLO <číslo> <číslic> <meno>` (meno zakódované ako v odkaze, `-` = stanica s číslom nie je v zozname)
+//! a po výbere alebo zrušení `PRUD_CISLO -`; prehrávač číslo nakreslí nad obrazom ([`riadok_cisla`],
+//! [`cislo_z_riadku`]). Tento riadok nie je časť úlohy.
+//!
 //! Texty sú zakódované ako v odkaze (RFC 3986 §2.1, [`orchidea_media::odkaz::zakoduj`]). Riadky, ktoré nepatria
 //! úlohe (ovládanie `PAUZA`, `STOP` …), [`CitacUloh`] nechá volajúcemu.
 
@@ -223,6 +229,46 @@ pub fn otvor_prud(
     Ok(OtvorenyPrud { otvaranie, zivy: Some(prud) })
 }
 
+/// Rozpísané číslo stanice z riadku `PRUD_CISLO` (hodnota, počet napísaných číslic, meno stanice).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CisloPrudu {
+    pub cislo: u32,
+    pub cislic: u8,
+    /// meno stanice s číslom (`None` = nie je v zozname)
+    pub meno: Option<String>,
+}
+
+/// Riadok pre prehrávač: `PRUD_CISLO <číslo> <číslic> <meno|->`, pri `None` `PRUD_CISLO -` (skryť).
+pub fn riadok_cisla(c: Option<(u32, u8, Option<&str>)>) -> String {
+    match c {
+        Some((cislo, cislic, meno)) => {
+            let meno = meno.map_or_else(|| "-".to_string(), orchidea_media::odkaz::zakoduj);
+            format!("PRUD_CISLO {cislo} {cislic} {meno}")
+        }
+        None => "PRUD_CISLO -".to_string(),
+    }
+}
+
+/// Riadok `PRUD_CISLO`: `Some(Some(číslo))`, `Some(None)` = skryť, `None` = iný alebo chybný riadok.
+pub fn cislo_z_riadku(r: &str) -> Option<Option<CisloPrudu>> {
+    let zvysok = r.strip_prefix("PRUD_CISLO")?;
+    let mut casti = zvysok.split_whitespace();
+    let prve = casti.next()?;
+    if prve == "-" {
+        return casti.next().is_none().then_some(None);
+    }
+    let cislo = prve.parse().ok()?;
+    let cislic: u8 = casti.next()?.parse().ok()?;
+    let meno = match casti.next()? {
+        "-" => None,
+        t => crate::s3::orez_text(&String::from_utf8_lossy(&crate::s3::odkoduj_bajty(t))),
+    };
+    if casti.next().is_some() || cislic == 0 || cislic > 9 {
+        return None;
+    }
+    Some(Some(CisloPrudu { cislo, cislic, meno }))
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -286,5 +332,30 @@ mod skusky {
         let citaj = |t: &str| UlohaPrudu::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec()));
         assert!(citaj("PRUD_ULOHA verzia=1\nPRUD_ADRESA http://a\n").is_err(), "bez PRUD_KONIEC");
         assert!(citaj("STOP\nPRUD_ULOHA verzia=1\nPRUD_ADRESA http://a\nPRUD_KONIEC\n").is_ok());
+    }
+
+    #[test]
+    fn riadok_cisla_tam_a_spat() {
+        let r = riadok_cisla(Some((12, 2, Some("Rádio Ľ 1"))));
+        assert!(r.starts_with("PRUD_CISLO 12 2 ") && !r[16..].contains(' '), "{r}");
+        assert_eq!(
+            cislo_z_riadku(&r),
+            Some(Some(CisloPrudu { cislo: 12, cislic: 2, meno: Some("Rádio Ľ 1".into()) }))
+        );
+        assert_eq!(
+            cislo_z_riadku("PRUD_CISLO 7 3 -"),
+            Some(Some(CisloPrudu { cislo: 7, cislic: 3, meno: None }))
+        );
+        assert_eq!(cislo_z_riadku(&riadok_cisla(None)), Some(None));
+        for zly in [
+            "PRUD_CISLO",
+            "PRUD_CISLO x 1 -",
+            "PRUD_CISLO 1 0 -",
+            "PRUD_CISLO 1 2",
+            "PRUD_CISLO - x",
+            "PRUD_ULOHA",
+        ] {
+            assert_eq!(cislo_z_riadku(zly), None, "{zly}");
+        }
     }
 }
