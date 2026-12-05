@@ -97,9 +97,11 @@ pub struct LimityTns {
 }
 
 impl LimityTns {
-    /// TNS_MAX_ORDER dlhého okna AAC-LC \[H\].
+    /// TNS_MAX_ORDER dlhého okna AAC-LC \[H\] (N2957, US 7,099,830). Meranie H22 na tokoch ISO/IEC 14496-26: toky majú
+    /// filtre rádu 12, strop 11 výstup pokazí, 12 a viac dáva rovnaký výstup – zmerané ≥ 12.
     pub const MAX_RAD_LC_DLHE: u8 = 12;
-    /// TNS_MAX_ORDER krátkeho okna AAC-LC \[H\].
+    /// TNS_MAX_ORDER krátkeho okna AAC-LC **\[F – zmerané H22\]**: toky ISO/IEC 14496-26 pri 64 kHz majú krátke filtre
+    /// rádu 7 – strop 6 → K 10, strop 7 → K 23 (pole `order` má 3 bity, vyšší strop nemá význam).
     pub const MAX_RAD_LC_KRATKE: u8 = 7;
 
     /// AAC-LC, dlhé okno: rád ≤ 12, ≤ 3 filtre \[H\]; `max_pasiem` = TNS_MAX_BANDS z tabuľky.

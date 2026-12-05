@@ -89,8 +89,12 @@ pub static SWB_DLHE_8: [u16; 41] = [
 pub static SWB_KRATKE_8: [u16; 16] = [0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128];
 
 /// Hranice pásiem, dlhé okná pri 64 kHz (47 pásiem). **\[F\]** dva nezávislé zdroje: FCD 14496-3 (WG11 N2203
-/// = SC29 N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a **meranie H22** na konformančných tokoch ISO/IEC
-/// 14496-26 (metóda v hlavičke príkladu `zmeraj_pasma`; výsledky v súhrne CI) – *počty doplní beh merania*.
+/// = SC29 N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a **meranie H22** (plán C, príklad `zmeraj_pasma`,
+/// CI 47523774667, 5. 12. 2026) na 15 konformančných tokoch ISO/IEC 14496-26 pri 64 kHz: všetkých 14 183 rámcov
+/// sedí do posledného bitu; hranice, ktoré rámce potrebujú – dlhé `[0]…[40]`, krátke `[0]…[10]` – vyšli bez
+/// znalosti tabuľky zhodne s FCD a každú inú hodnotu medzi susedmi vylúči aspoň jeden rámec (50 z 50). Skutočný
+/// dekodér proti vzorom PCM ISO: K ≥ 16 pri 10 z 11 tokov bez PNS (al14_64 nesedí pri žiadnom `TNS_MAX_BANDS`
+/// a FFmpeg rovnako – nie je to tabuľkou). Hranice `[41]…[46]` žiadny rámec nepotrebuje – tie má len FCD.
 pub static SWB_DLHE_64: [u16; 48] = [
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 100, 112, 124, 140, 156, 172,
     192, 216, 240, 268, 304, 344, 384, 424, 464, 504, 544, 584, 624, 664, 704, 744, 784, 824, 864, 904, 944,
@@ -98,14 +102,18 @@ pub static SWB_DLHE_64: [u16; 48] = [
 ];
 
 /// Hranice pásiem, dlhé okná pri 88,2 a 96 kHz (41 pásiem). **\[F\]** FCD 14496-3 (WG11 N2203 = SC29 N2603),
-/// podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`].
+/// podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`]: 88,2 kHz 14 tokov, 13 244 rámcov,
+/// 96 kHz 15 tokov, 16 663 rámcov – všetky sedia do bitu; rozborom zmerané `[0]…[34]`, `[36]`, `[37]` (88,2) a
+/// `[0]…[34]`, `[40]` (96) zhodne s FCD; K ≥ 16 pri 9 z 11 tokov bez PNS na každej frekvencii (al07 s CCE a al14
+/// nesedia pri žiadnom `TNS_MAX_BANDS`, FFmpeg rovnako). Ostatné hranice má len FCD.
 pub static SWB_DLHE_96: [u16; 42] = [
     0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 156,
     172, 188, 212, 240, 276, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024,
 ];
 
 /// Hranice pásiem, krátke okná pri 64, 88,2 a 96 kHz (12 pásiem). **\[F\]** FCD 14496-3 (WG11 N2203 = SC29
-/// N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`].
+/// N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`]: rozborom `[0]…[10]`
+/// (64 kHz), `[0]…[9]` (88,2) a `[0]…[8]` (96) zhodne s FCD; `num_swb` 12 pri 88,2 a 96 kHz aj z TNS.
 pub static SWB_KRATKE_96: [u16; 13] = [0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 92, 128];
 
 /// `swb_offset_long_window` podľa `sampling_frequency_index` (dlhé okno, štart a stop); `None` pri

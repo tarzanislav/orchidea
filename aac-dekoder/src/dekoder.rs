@@ -166,8 +166,13 @@ pub fn poradie_kanalov(konfiguracia: u8) -> Option<&'static [usize]> {
     })
 }
 
-/// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno). N2203 ich nedáva („závisia od profilu“) –
-/// hodnoty z rozšíreného opisu profilu LC **\[H – overí rozhodca na tokoch s TNS\]**; najviac `num_swb`.
+/// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno); najviac `num_swb`. N2203 ich nedáva („závisia
+/// od profilu“), hodnoty sú z rozšíreného opisu profilu LC. **Dlhé okno \[F – zmerané H22\]** pri 96, 88,2, 64, 48,
+/// 44,1 a 8 kHz (31, 31, 34, 40, 42, 39): skutočný dekodér sedí so vzormi PCM tokov ISO/IEC 14496-26 len pri tejto
+/// hodnote – každú určí jednoznačne aspoň jeden tok s TNS, pri susedných nesedí (príklad `zmeraj_pasma`, CI
+/// 47523774667, 5. 12. 2026). Pri 32, 24, 22,05, 16, 12 a 11,025 kHz toky odlíšia len dolnú hranicu (≥ 50, 46, 46,
+/// 42, 42, 42) – tam \[H\] v zmeranom rozsahu. **Krátke okno \[H\]**: toky dávajú len dolné hranice (96 kHz ≥ 8,
+/// 88,2 ≥ 9, 64 ≥ 10, 32 ≥ 13, ostatné ≥ 14; pri 48 a 44,1 kHz krátke okná s TNS nemajú) – všetky hodnoty v nich sú.
 fn tns_max_pasiem(index: u8, kratke: bool) -> u16 {
     const DLHE: [u16; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
     const KRATKE: [u16; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];

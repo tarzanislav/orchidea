@@ -1155,16 +1155,14 @@ fn chyba_tns(p: &Porovnatelny<'_>, useky: &[(usize, usize)], t: [&[u16]; 2], lim
 /// skutočného dekodéra.
 fn porovnatelne_toky<'a>(
     sk: &[Skutocny<'a>],
+    ciste: &[bool],
     t_dl: &[u16],
     t_kr: &[u16],
 ) -> (Vec<Porovnatelny<'a>>, Vec<String>) {
     let pasma = Pasma { dlhe: t_dl, kratke: t_kr };
     let mut von = Vec::new();
     let mut vynechane = Vec::new();
-    for s in sk {
-        if s.pocty.cce > 0 {
-            continue;
-        }
+    for (s, _) in sk.iter().zip(ciste).filter(|x| *x.1) {
         match predspracuj(s.tok, &pasma) {
             Ok(pred) if pred.kanalov == s.vzor.len() => von.push(Porovnatelny {
                 tok: s.tok,
@@ -1792,6 +1790,44 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
     let kniznica = Pasma::pre_index(index).ok();
     // skutočný dekodér (tabuľky knižnice): zarovnanie so vzorom ISO, počty nástrojov, K
     let (sk, vynechane_sk) = skutocne_toky(&toky);
+    // toky pre dekodér merania (hranice a num_swb zvonka): bez CCE, skutočný dekodér sedí so vzorom (K ≥ 16) a dekodér
+    // merania dáva s tabuľkami knižnice presne jeho výstup – inak by meranie skreslil tok, ktorý nesedí z iného dôvodu
+    let ciste: Vec<bool> = sk
+        .iter()
+        .map(|s| {
+            s.pocty.cce == 0
+                && s.zakladna.k >= K_MIN
+                && kniznica.is_some_and(|p| {
+                    let mini = predspracuj(s.tok, &p)
+                        .ok()
+                        .and_then(|pred| syntetizuj(&pred, p.dlhe, p.kratke, &h).ok());
+                    let real = dekoduj_skutocnym(s.tok, None).ok().map(|x| x.0);
+                    mini.zip(real).is_some_and(|(a, b)| {
+                        a.len() == b.len()
+                            && a.iter().zip(&b).all(|(x, y)| {
+                                x.len() == y.len() && x.iter().zip(y).all(|(u, v)| (u - v).abs() <= 1e-6)
+                            })
+                    })
+                })
+        })
+        .collect();
+    let _ = writeln!(
+        von,
+        "- toky pre dekodér merania (bez CCE, skutočný dekodér K ≥ {K_MIN}, dekodér merania = skutočný): {} z {}; vynechané: {}",
+        ciste.iter().filter(|&&c| c).count(),
+        sk.len(),
+        sk.iter()
+            .zip(&ciste)
+            .filter(|x| !*x.1)
+            .map(|x| format!(
+                "{} (K {}{})",
+                x.0.tok.meno,
+                x.0.zakladna.k,
+                if x.0.pocty.cce > 0 { ", CCE" } else { "" }
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     // 1. hranice pásiem: zmerané (nezávisle od knižnice) alebo z knižnice (N2203)
     let mut tab: [Vec<Option<u16>>; 2];
     let mut n_zname: [Option<usize>; 2];
@@ -1805,11 +1841,11 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
         let n_prac =
             [0, 1].map(|kr| n_zname[kr].unwrap_or_else(|| najmensi_koniec(&tab[kr], n_min[kr], DLZKA[kr])));
         let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-        let (por, _) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
+        let (por, _) = porovnatelne_toky(&sk, &ciste, &prac[0], &prac[1]);
         // krok 2: hranice vnútri sekcií z výstupu
         dourci_z_vystupu(&por, &mut tab, n_prac, &domeny, &h, &mut von);
         let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-        let (por, _) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
+        let (por, _) = porovnatelne_toky(&sk, &ciste, &prac[0], &prac[1]);
         // num_swb, ak ho rozbor neurčil: z TNS (úseky filtrov idú od num_swb) – nezávisle od knižnice
         if n_zname.iter().any(Option::is_none) {
             let _ = writeln!(
@@ -1904,7 +1940,7 @@ fn spracuj_skupinu(index: u8, toky: Vec<&Tok>, merat: bool, koniec: Instant) -> 
     let n_prac =
         [0, 1].map(|kr| n_zname[kr].unwrap_or_else(|| najmensi_koniec(&tab[kr], n_min[kr], DLZKA[kr])));
     let prac = [vypln(&tab[0], n_prac[0], 1024), vypln(&tab[1], n_prac[1], 128)];
-    let (por, mut vynechane) = porovnatelne_toky(&sk, &prac[0], &prac[1]);
+    let (por, mut vynechane) = porovnatelne_toky(&sk, &ciste, &prac[0], &prac[1]);
     vynechane.extend(vynechane_sk);
     // 3. overenie rozborom: každý rámec každého toku (aj viackanálové a CCE)
     let urcene = |p: Prem| {
