@@ -186,7 +186,8 @@ fn teraz_a_dalej(
 }
 
 /// Údaje obrazovky staníc (C) zo zoznamu A a stavu – adresy obrazovka nedostane.
-pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv) -> UdajeStanic {
+/// `vod` = zdroj Xtream (záložky Živé · Filmy · Seriály, C 07aea24).
+pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -> UdajeStanic {
     let index: HashMap<_, usize> = z.stanice.iter().enumerate().map(|(i, s)| (&s.kluc, i)).collect();
     UdajeStanic {
         zdroj: menovka.to_string(),
@@ -203,8 +204,8 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv) -> UdajeStan
             .collect(),
         oblubene: stav.oblubene.iter().filter_map(|k| index.get(k).copied()).collect(),
         posledna: stav.posledna.as_ref().and_then(|k| index.get(k).copied()),
-        // záložky Živé · Filmy · Seriály – zapne F pri zdroji Xtream (C #22, I4)
-        vod: false,
+        // záložky Živé · Filmy · Seriály pri zdroji Xtream (C 07aea24)
+        vod,
     }
 }
 
@@ -799,7 +800,7 @@ impl VlaknoIptv {
             && d.id == zdroj.id
             && t.elapsed() < PLATNOST_STANIC
         {
-            let u = udaje_stanic(&zdroj.menovka, z, &self.stav);
+            let u = udaje_stanic(&zdroj.menovka, z, &self.stav, zdroj.zdroj.prihlasenie().is_some());
             self.zaznam(format!("IPTV: stanice z pamäte (pred {} min)", t.elapsed().as_secs() / 60));
             return (self.posli)(SpravaIptv::Stanice(Box::new(u)));
         }
@@ -810,10 +811,7 @@ impl VlaknoIptv {
                 let druh = orchidea_tv::iptv::DruhChybyIptv::Zoznam;
                 (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: zdroj.menovka });
             }
-            Ok(z) => {
-                self.nove_stanice(&zdroj.menovka, z);
-                self.zdroj = Some(zdroj);
-            }
+            Ok(z) => self.nove_stanice(zdroj, z),
             Err(e) => {
                 let d = druh_chyby(&e);
                 self.zaznam(format!("IPTV: stanice zdroja {} – chyba ({d})", zdroj.id));
@@ -849,18 +847,18 @@ impl VlaknoIptv {
         }
         self.zdroje = zdroje;
         self.zaznam(format!("IPTV: zdroj {} pridaný", novy.id));
-        self.nove_stanice(&novy.menovka, stanice);
-        self.zdroj = Some(novy);
+        self.nove_stanice(novy, stanice);
     }
 
-    fn nove_stanice(&mut self, menovka: &str, z: ZoznamIptv) {
+    fn nove_stanice(&mut self, zdroj: lyra_iptv::ZdrojIptv, z: ZoznamIptv) {
         let skupin = z.skupiny.len();
         self.zaznam(format!(
             "IPTV: {} staníc, {skupin} skupín, odchýlok {}",
             z.stanice.len(),
             z.odchylky.len()
         ));
-        let u = udaje_stanic(menovka, &z, &self.stav);
+        let u = udaje_stanic(&zdroj.menovka, &z, &self.stav, zdroj.zdroj.prihlasenie().is_some());
+        self.zdroj = Some(zdroj);
         self.zoznam = Some(z);
         self.program = None;
         self.vod = Vod::default();
@@ -943,6 +941,8 @@ pub struct RelaciaIptv {
     cislo: Option<(u32, u8, std::time::Instant)>,
     /// obrazovky pod VOD (zoznam staníc, knižnica pod detailom) – Späť sa vráti
     spat: Vec<ObrazovkaIptv>,
+    /// druh VOD zo záložky (Filmy, Seriály)
+    vod_druh: orchidea_tv::iptv::DruhVod,
 }
 
 impl RelaciaIptv {
@@ -957,6 +957,7 @@ impl RelaciaIptv {
             cisla: Vec::new(),
             cislo: None,
             spat: Vec::new(),
+            vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
         };
         (r, vec![PrikazIptv::Otvor])
     }
@@ -1099,8 +1100,12 @@ impl RelaciaIptv {
                     }
                     Some(PrikazStanic::Oblubena(i, ano)) => v.prikazy.push(PrikazIptv::Oblubena(i, ano)),
                     Some(PrikazStanic::Hladaj(t)) => v.prikazy.push(PrikazIptv::Hladaj(t)),
-                    // záložky Filmy a Seriály (C, I4) – zapojí F cez `otvor_vod(druh)`
-                    Some(PrikazStanic::Vod(_)) => {}
+                    // záložky Filmy a Seriály (C 07aea24) → knižnica VOD
+                    Some(PrikazStanic::Vod(druh)) => {
+                        let o = self.otvor_vod(druh);
+                        v.zaznam.extend(o.zaznam);
+                        v.prikazy.extend(o.prikazy);
+                    }
                     Some(PrikazStanic::Zavriet) => self.zavri(&mut v),
                     None => {}
                 }
@@ -1131,11 +1136,11 @@ impl RelaciaIptv {
         }
     }
 
-    /// VOD: knižnica filmov a seriálov nad zoznamom staníc (vlákno načíta kategórie).
-    #[cfg_attr(not(test), allow(dead_code))] // vstup z obrazovky staníc – čaká na C (#20 7437208500)
-    pub fn otvor_vod(&mut self) -> VysledokIptv {
+    /// VOD: knižnica filmov alebo seriálov nad zoznamom staníc (vlákno načíta kategórie).
+    pub fn otvor_vod(&mut self, druh: orchidea_tv::iptv::DruhVod) -> VysledokIptv {
         let mut v = VysledokIptv::nic();
-        v.zaznam.push("IPTV: VOD".into());
+        self.vod_druh = druh;
+        v.zaznam.push(format!("IPTV: VOD – {druh:?}"));
         v.prikazy.push(PrikazIptv::VodOtvor);
         v
     }
@@ -1308,11 +1313,8 @@ impl RelaciaIptv {
             }
             SpravaIptv::Uloha(u) => v.krok = KrokIptv::Prehraj(u),
             SpravaIptv::Vod(u) => {
-                let k = orchidea_tv::iptv::KniznicaVod::nova(
-                    self.stupnica,
-                    *u,
-                    orchidea_tv::iptv::DruhVod::Filmy,
-                );
+                // záložky Živé · Filmy · Seriály aj v knižnici (OK na Živé = Zavriet → stanice)
+                let k = orchidea_tv::iptv::KniznicaVod::nova(self.stupnica, *u, self.vod_druh).so_zivymi();
                 let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::Vod(Box::new(k)));
                 self.spat.push(pod);
                 v.krok = KrokIptv::Kresli;
@@ -1510,11 +1512,13 @@ mod testy {
             nazov: "Doma".into(),
         }))
         .unwrap();
-        // zdroj Xtream pridaný; zoznam staníc
-        r.sprava(dalsia());
+        // zdroj Xtream pridaný; zoznam staníc so záložkami Živé · Filmy · Seriály
+        let stanice = dalsia();
+        assert!(matches!(&stanice, SpravaIptv::Stanice(u) if u.vod), "{stanice:?}");
+        r.sprava(stanice);
         assert!(matches!(r.obrazovka, ObrazovkaIptv::Stanice(_)));
         // VOD: kategórie → knižnica nad zoznamom staníc; knižnica si pýta položky
-        let mut prikazy = r.otvor_vod().prikazy;
+        let mut prikazy = r.otvor_vod(DruhVod::Filmy).prikazy;
         let mut kolo = 0;
         while let Some(p0) = prikazy.pop() {
             tx.send(p0).unwrap();
