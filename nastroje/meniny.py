@@ -7,8 +7,9 @@ na prevzatie zoznamu neuvádza, preto tiež otvorený zdroj. Oba sú vo vlastnom
 (zdroje.json). Mená ostávajú v krabičke – krabička nič nesťahuje, sťahuje sa len tu v CI.
 
 Zdroje:
-  - CZ: Wikipedie (cs.wikipedia.org) – články dní roka „1. leden“ … „31. prosinec“, sekcia Svátky (Česko), alebo
-    veta „Svátek má …“; licencia CC BY-SA 4.0;
+  - CZ: Wikipedie (cs.wikipedia.org) – články dní roka „1. leden“ … „31. prosinec“: veta v úvode „Svátek má …“,
+    bez nej prvá odrážka pod Česko (mená s odkazom; `den_cz`); licencia CC BY-SA 4.0; sviatky CZ nie z článkov, ale
+    pevný zoznam podľa zákona č. 245/2000 Sb. (`SVIATKY_CZ`), v dňoch bez mena (`DNI_BEZ_MENA_CZ`) len veta v úvode;
   - SK: Wikipédia (sk.wikipedia.org) – články dní „1. január“ … „31. december“, sekcia Sviatky / Meniny
     (Slovensko), alebo veta „Meniny má …“; licencia CC BY-SA 4.0;
   - porovnanie – druhý nezávislý zdroj (rozdiely sa len VYPÍŠU, nič sa neopravuje): Wikidata, vlastnosť P1750
@@ -64,7 +65,8 @@ MESIACE_2 = {
 DNI_V_MESIACI = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 VSETKY_DNI = [(m, d) for m in range(1, 13) for d in range(1, DNI_V_MESIACI[m - 1] + 1)]
 # dni, ktorých rozbor sa vždy vypíše (sviatky, 29. 2., dvojice mien)
-VZORKA = [(1, 1), (2, 2), (2, 29), (3, 14), (5, 8), (7, 5), (7, 6), (10, 28), (11, 17), (11, 30), (12, 24), (12, 25)]
+VZORKA = [(1, 1), (2, 2), (2, 29), (3, 14), (5, 1), (5, 8), (7, 5), (7, 6), (8, 10), (9, 1), (9, 11), (10, 9), (10, 21),
+          (10, 28), (11, 2), (11, 17), (11, 30), (12, 15), (12, 24), (12, 25)]
 
 VLASTNA = {"cs": "CZ", "sk": "SK"}
 NADPIS = re.compile(r"^(={2,6})\s*(.+?)\s*\1\s*$")
@@ -401,6 +403,61 @@ def den_z_usekov(useky, krajina, rozbalene=None):
     return bez_opakovania(mena), bez_opakovania([s for s in sviatky if s not in mena])
 
 
+def mena_v_odkazoch(obsah):
+    """Mená z odkazov [[…]] úseku: „[[Vavřinec (jméno)|Vavřinec]]“ → Vavřinec, „[[Xenie (jméno)]]“ → Xenie."""
+    out = []
+    for ciel, popis in re.findall(r"\[\[([^\]|]*)(?:\|([^\]]*))?\]\]", bez_poznamok(obsah)):
+        t = re.sub(r"\s*\([^()]*\)", "", popis or ciel).strip()
+        if JEDNO_MENO.match(t):
+            out.append(t)
+    return out
+
+
+def mena_z_vety(obsah):
+    """Mená občianskeho kalendára z vety v úvode („Svátek má …“) – bez častí o iných kalendároch („v církevním
+    kalendáři Germanikus“, „podle katolického kalendáře …“, „dle pravoslavného …“) a bez doplnkov „též Uršula“;
+    „podle občanského kalendáře Denis a Denisa“ → Denis, Denisa."""
+    t = re.sub(r"\([^()]*\)?", "", odstran_znacky(obsah))
+    mena = []
+    for cast in re.split(r"\s*[,;]\s*", t):
+        cast = cast.strip(" .")
+        if re.match(r"(?:též|také)\b", cast, re.I):
+            continue
+        if re.search(r"kalendář|\b(?:podle|dle)\b", cast, re.I):
+            if not re.search(r"občansk", cast, re.I):
+                continue
+            cast = re.sub(r"^.*?kalendář\w*\s+", "", cast, flags=re.I)
+        mena += polozky_useku(cast, "mena")[0]
+    return bez_opakovania(mena)
+
+
+def den_cz(useky, den, rozbalene=None):
+    """Deň českého občianskeho kalendára z úsekov článku: (mená, sviatky).
+
+    Mená: **veta v úvode** („Svátek má …“, všetky výskyty, pozri `mena_z_vety`); bez nej v dni bez mena
+    (`DNI_BEZ_MENA_CZ`) nič, inak **prvá odrážka pod Česko, ktorá má meno** – z nej mená s odkazom (meno kalendára
+    má odkaz na článok, varianty sú obyčajný text: „[[Vavřinec (jméno)|Vavřinec]], Lars, Laurenc …“), bez odkazu
+    všetky („Baltazar, Kašpar, Melichar“). Sviatky: len `SVIATKY_CZ` (zákon), nie z článku."""
+    sviatky = list(SVIATKY_CZ.get(den, []))
+    uvod = bez_opakovania([x for k, druh, o in useky if k == "CZ" and druh == "uvod" for x in mena_z_vety(o)])
+    if uvod:
+        return uvod, sviatky
+    if den in DNI_BEZ_MENA_CZ:
+        return [], sviatky
+    for i, (k, druh, obsah) in enumerate(useky):
+        if k != "CZ" or druh in ("uvod", "sviatok"):
+            continue
+        if rozbalene is not None and rozbalene[i] is not None:
+            obsah = rozbalene[i]
+        if "{|" in obsah:
+            continue
+        mena = bez_opakovania(polozky_useku(obsah, druh)[0])
+        if mena:
+            odkazy = mena_v_odkazoch(obsah)
+            return [x for x in mena if x in odkazy] or mena, sviatky
+    return [], sviatky
+
+
 def nazov_dna(wiki, m, d):
     return f"{d}. {MESIACE[wiki][m - 1]}"
 
@@ -437,7 +494,6 @@ def kalendar_z_clankov_dni(wiki):
     vysledok = {"CZ": {}, "SK": {}}
     surove = {}
     najvyssia = 0
-    diagnostika = {}
     for nazov, (m, d) in nazvy.items():
         if nazov not in st:
             continue
@@ -455,11 +511,8 @@ def kalendar_z_clankov_dni(wiki):
                     rozbalene[i] = x
             except Chyba as e:
                 print(f"{wiki} {nazov}: šablóny sa nerozbalili ({e})", file=sys.stderr)
-        if wiki == "cs":
-            diagnostika[f"{m:02}-{d:02}"] = {"t": vyber_na_diagnostiku(text), "r": [
-                [useky[i][2], rozbalene[i]] for i in sablony] if rozbalene else []}
         for k in ("CZ", "SK"):
-            mena, sviatky = den_z_usekov(useky, k, rozbalene)
+            mena, sviatky = den_cz(useky, (m, d), rozbalene) if k == "CZ" else den_z_usekov(useky, k, rozbalene)
             if mena or sviatky:
                 vysledok[k][(m, d)] = (mena, sviatky)
     # A16 (4. 12. 2026): ukážka riadkov s menami z dvoch dní do záznamu behu – pri neúspechu treba vidieť zápis wiki
@@ -468,36 +521,9 @@ def kalendar_z_clankov_dni(wiki):
             nazov = nazov_dna(wiki, m, d)
             if nazov in st:
                 vypis_ukazku(f"{wiki}:{nazov}", st[nazov][0])
-    if diagnostika:
-        vypis_diagnostiku(diagnostika)
     prvy, posledny = nazov_dna(wiki, 1, 1), nazov_dna(wiki, 12, 31)
     popis = f"{wiki}.wikipedia.org – články dní roka „{prvy}“ … „{posledny}“"
     return vysledok, surove, popis, najvyssia
-
-
-def vyber_na_diagnostiku(text):
-    """DOČASNÉ (H16, 5. 12. 2026): článok dňa bez sekcií Události, Narození, Úmrtí – na rozbor mimo CI."""
-    out, vynechaj = [], False
-    for r in text.split("\n"):
-        h = NADPIS.match(r.strip())
-        if h and len(h.group(1)) == 2:
-            vynechaj = bool(re.search(r"Událost|Narozen|Úmrt", h.group(2)))
-            out.append(r)
-            continue
-        if not vynechaj:
-            out.append(r)
-    return "\n".join(out)
-
-
-def vypis_diagnostiku(diagnostika):
-    """DOČASNÉ (H16): výber článkov dní cs (gzip + base64) do záznamu behu – rozbor sa ladí mimo CI."""
-    import base64
-    import gzip
-    data = base64.b64encode(gzip.compress(json.dumps(diagnostika, ensure_ascii=False).encode())).decode()
-    print(f"@@SUROVE-ZACIATOK@@ {len(data)}", file=sys.stderr)
-    for i in range(0, len(data), 4000):
-        print("@@SUROVE@@ " + data[i:i + 4000], file=sys.stderr)
-    print("@@SUROVE-KONIEC@@", file=sys.stderr)
 
 
 def mesiac_v(text):
@@ -706,6 +732,23 @@ SVIATKY_SK = {
     # nie zo zákona: v slovenskom kalendári deň bez mena (riadok „# -“ zoznamu, beh 4. 12.) – cirkevný sviatok
     (11, 2): "Pamiatka zosnulých",
 }
+# Sviatky Česka s pevným dátumom – zákon č. 245/2000 Sb. o státních svátcích, o ostatních svátcích, o významných dnech
+# a o dnech pracovního klidu, § 1 (štátne sviatky) a § 2 (ostatné sviatky); mená podľa zákona – overiť s textom zákona
+# na zakonyprolidi.cz [H]. Pohyblivé (Velký pátek, Velikonoční pondělí) nie sú. Sviatky z článkov dní sa pre CZ
+# nepoužívajú (šum: „Socialistický kalendář …“, „Den matek“ každý deň, „[chybí zdroj]“ – beh 4. 12. 2026).
+SVIATKY_CZ = {
+    (1, 1): ["Den obnovy samostatného českého státu", "Nový rok"], (5, 1): ["Svátek práce"],
+    (5, 8): ["Den vítězství"], (7, 5): ["Den slovanských věrozvěstů Cyrila a Metoděje"],
+    (7, 6): ["Den upálení mistra Jana Husa"], (9, 28): ["Den české státnosti"],
+    (10, 28): ["Den vzniku samostatného československého státu"],
+    (11, 17): ["Den boje za svobodu a demokracii a Mezinárodní den studentstva"], (12, 24): ["Štědrý den"],
+    (12, 25): ["1. svátek vánoční"], (12, 26): ["2. svátek vánoční"],
+    # nie zo zákona: v občianskom kalendári deň bez mena (ako „Pamiatka zosnulých“ v SVIATKY_SK)
+    (11, 2): ["Památka zesnulých"],
+}
+# Dni bez mena v českom občianskom kalendári (sviatok namiesto mena): mená z odrážok článku dňa sú tu doplnkové
+# (1. 1. Mečislav, 25. 12. Anastazja …) – meno dá len veta v úvode („Svátek má …“), ak ju článok má.
+DNI_BEZ_MENA_CZ = {(1, 1), (5, 1), (5, 8), (7, 6), (10, 28), (11, 2), (12, 25)}
 TUCNE = re.compile(r"'''(.+?)'''")
 
 
@@ -985,6 +1028,32 @@ def skusky():
          "=== Česko ===\n* [[Mečislav]]\n")
     rovne(den_z_usekov(useky_mien(t, "cs"), "CZ"), ([], ["Den obnovy samostatného českého státu"]),
           "cs veta v úvode – sviatok bez mena")
+    # 5f. den_cz (H16, 5. 12. 2026): veta „podle občanského kalendáře“, iné kalendáre a „též“ sa vynechajú, viac viet
+    t = ("'''11. září''' je den. Svátek slaví podle občanského kalendáře [[Denis]] a [[Denisa]], podle katolického "
+         "kalendáře svatý [[Emilián z Vercelli|Emilián]], dle pravoslavného svatí mučedníci [[Prótus a Hyacint]].\n"
+         "== Svátky ==\n=== Česko ===\n* [[Denisa]], Denis, Dionýzie\n")
+    rovne(den_cz(useky_mien(t, "cs"), (9, 11)), (["Denis", "Denisa"], []), "cs den_cz občiansky kalendár")
+    t = ("Text. Svátek má [[Brigita]], v křesťanském kalendáři [[Hilarion z Gazy|Hilarion]]. Svátek slaví též "
+         "[[Uršula]] (resp. [[Voršila]]), kterou nové české kalendáře už neuvádí.\n== Svátky ==\n")
+    rovne(den_cz(useky_mien(t, "cs"), (10, 21)), (["Brigita"], []), "cs den_cz též a druhá veta")
+    # bez vety: mená s odkazom z prvej odrážky s menom; bez odkazu všetky; sviatky len zo zákona
+    t = "== Svátky ==\n=== Česko ===\n* [[Vavřinec (jméno)|Vavřinec]], Lars, Laurenc\n* [[Zuzana]]\n"
+    rovne(den_cz(useky_mien(t, "cs"), (8, 10)), (["Vavřinec"], []), "cs den_cz meno s odkazom")
+    t = "== Svátky ==\n=== Česko ===\n* [[Tři králové (svátek)|Tři králové]]\n* Baltazar, Kašpar, Melichar\n"
+    rovne(den_cz(useky_mien(t, "cs"), (1, 6)), (["Baltazar", "Kašpar", "Melichar"], []), "cs den_cz bez odkazu")
+    t = ("== Svátky ==\n=== Česko ===\n* [[Státní svátky Česka|Státní svátek]]: [[Den vítězství]]\n* [[Den matek]]\n"
+         "* Ctibora, Tiburcius, [[Tibor]]{{Fakt/dne|20230502172250|}}\n")
+    rovne(den_cz(useky_mien(t, "cs"), (5, 8)), ([], ["Den vítězství"]), "cs den_cz deň bez mena, sviatok zo zákona")
+    t = ("== Svátky ==\n=== Česko ===\n* [[Státní svátky Česka|Státní svátek]]: [[Den boje za svobodu a demokracii "
+         "a Mezinárodní den studentstva]]\n* [[Mahulena]]\n* Socialistický kalendář: Mezinárodní den studentstva\n")
+    rovne(den_cz(useky_mien(t, "cs"), (11, 17)),
+          (["Mahulena"], ["Den boje za svobodu a demokracii a Mezinárodní den studentstva"]), "cs den_cz sviatok a meno")
+    rovne(den_cz(useky_mien("'''1. květen''' je den. V tento den je [[Svátek práce]].\n== Svátky ==\n=== Česko ===\n"
+                            "* [[Jeremiáš]], [[Pamela (jméno)|Pamela]]\n", "cs"), (5, 1)), ([], ["Svátek práce"]),
+          "cs den_cz 1. máj")
+    rovne(mena_v_odkazoch("[[Xenie (jméno)]], [[Dana|Danuše]], [[Den vítězství]]"), ["Xenie", "Danuše"],
+          "mená v odkazoch")
+    rovne(len(SVIATKY_CZ), 12, "sviatky CZ – 11 dní zo zákona a Památka zesnulých")
     # 6. Wikidata – deň z anglického popisu
     rovne(den_z_popisu("November 30"), (11, 30), "wd deň 1")
     rovne(den_z_popisu("29 February"), (2, 29), "wd deň 2")
