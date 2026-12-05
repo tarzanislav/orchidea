@@ -314,7 +314,9 @@ pub struct StavObrazu {
     /// hotové pásy riadkov CTB pred zverejnením (index = riadok CTB) a voľné pásy na ďalšie použitie
     hotove: Vec<Option<Pas>>,
     zasoba: Vec<Pas>,
-    geometria: Geometria,
+    /// geometria obrazu – zdieľaná (MinTbAddrZs má pri 1080p ≈ 0,5 MB; kópia pre každý obraz stála 0,5 MB
+    /// zápisov a novú alokáciu)
+    geometria: Arc<Geometria>,
     hlbky: (u32, u32),
 }
 
@@ -322,7 +324,8 @@ impl StavObrazu {
     /// Pripraví stav na nový obraz s rovnakými rozmermi a CTB bez novej alokácie: vymažú sa len mapy, ktoré
     /// dekódovanie nevyplní celé (hrany, nenulové koeficienty, pohyb pre TMVP, rezy CTB, SAO). Vráti `false`, ak
     /// sa rozmery líšia (treba nový stav).
-    pub fn obnov(&mut self, g: &Geometria, poc: i32) -> bool {
+    pub fn obnov(&mut self, ga: &Arc<Geometria>, poc: i32) -> bool {
+        let g = &**ga;
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
         if self.info.sirka != g.sirka || self.info.vyska != g.vyska || self.sao.len() != n_ctb {
             return false;
@@ -349,11 +352,14 @@ impl StavObrazu {
             self.zasoba.push(p);
         }
         self.hotove.resize_with(g.vyska_ctb, || None);
-        self.geometria.clone_from(g);
+        if !Arc::ptr_eq(&self.geometria, ga) {
+            self.geometria = Arc::clone(ga);
+        }
         true
     }
 
-    pub fn novy(g: &Geometria, poc: i32) -> StavObrazu {
+    pub fn novy(ga: &Arc<Geometria>, poc: i32) -> StavObrazu {
+        let g = &**ga;
         let n_ctb = g.sirka_ctb * g.vyska_ctb;
         StavObrazu {
             info: InfoObrazu {
@@ -387,7 +393,7 @@ impl StavObrazu {
             po_riadkoch: false,
             hotove: (0..g.vyska_ctb).map(|_| None).collect(),
             zasoba: Vec::new(),
-            geometria: g.clone(),
+            geometria: Arc::clone(ga),
             hlbky: (8, 8),
         }
     }
