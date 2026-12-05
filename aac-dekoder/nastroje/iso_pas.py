@@ -34,8 +34,11 @@ PAS = os.environ.get("ISO_PAS_KOREN", "https://standards.iso.org/ittf/PubliclyAv
 KANDIDATI = [PAS + "ISO_IEC_14496-26_2010_Bitstreams/", PAS.split("/ittf/")[0] + "/iso-iec/14496/-26/"]
 SUVISIACE = re.compile(r"14496-26|14496-4|14496-5|13818-4|13818-5", re.I)
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
-# rodina toku = písmená na začiatku mena (al, sbr, ps …) – prehľad pre HE-AAC (D4d), len mená
-RODINA = re.compile(r"^([a-z]+)", re.I)
+# toky HE-AAC (SBR, bez PS) – D4d; rovnaký výber ako over_aac.py
+HE_AAC = re.compile(r"^al_sbr_(?!.*ps)", re.I)
+VYBER = re.compile(AAC_LC.pattern + "|" + HE_AAC.pattern, re.I)
+# rodina toku = slová na začiatku mena pred prvou číslicou (al, al_sbr_hq …) – prehľad, len mená
+RODINA = re.compile(r"^([a-z]+(?:_[a-z]+)*)", re.I)
 # vzor po kanáloch pri viackanálových tokoch: <tok>_<f|s|b|l><nn>.wav (varianty DRC „cut/boost“ sa nesťahujú)
 VZOR_KANALA = re.compile(r"^(al\d+_\d+)_[fsbl]\d{2}$", re.I)
 TOKY = (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm", ".loas")
@@ -249,7 +252,7 @@ def zoznam(cesta_zoznamu):
         vysl["pripony"][p] = vysl["pripony"].get(p, 0) + 1
     # voľné toky AAC-LC a k nim vzory PCM rovnakého mena (ostatné súbory al* sa len spočítajú);
     # ZIP sa prezrie, len ak voľné toky nie sú
-    al = [(k, u) for k, u in subory if AAC_LC.match(meno(u))]
+    al = [(k, u) for k, u in subory if VYBER.match(meno(u))]
     vysl["al_pripony"] = {}
     for _, u in al:
         p = os.path.splitext(meno(u))[1].lower() or "(bez prípony)"

@@ -95,6 +95,8 @@ UPOZORNENIA = []
 ZACIATOK = time.monotonic()
 # toky AAC-LC v ISO/IEC 14496-26: al<nastavenie>_<fs> (prieskum A6, #23) – rovnaký výber ako iso_pas.py
 AAC_LC = re.compile(r"^al\d+_\d+", re.I)
+# toky HE-AAC (SBR, bez PS) – rovnaký výber ako iso_pas.py; porovnanie je informatívne, kým SBR_OVERENE = false
+HE_AAC = re.compile(r"^al_sbr_(?!.*ps)", re.I)
 
 # kanály s rôznym obsahom (priradenie kanálov musí byť jednoznačné): tóny, údery šumu, kliknutia; kanál 3 = LFE pri 5.1
 ZMES = [
@@ -818,6 +820,76 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
+def iso_he(adresar):
+    """Toky HE-AAC (SBR) z ISO/IEC 14496-26 proti vzoru ISO (inak FFmpeg) – **informatívne** (D4d): nezhody nejdú
+    do chýb, kým dekodér nemá SBR_OVERENE. Okrem K vypíše posun, počet údajov SBR a odchýlku energie v pásmach."""
+    print("\n#### HE-AAC (SBR) – toky ISO/IEC 14496-26, informatívne (D4d)\n")
+    if not adresar or not os.path.isdir(adresar):
+        print("⏭ toky nie sú k dispozícii.")
+        return
+    subory = [os.path.join(k, s) for k, _, ss in os.walk(adresar) for s in ss]
+    vzory = {os.path.splitext(os.path.basename(s))[0].lower(): s for s in subory if s.lower().endswith(".wav")}
+    toky = sorted(s for s in subory if HE_AAC.match(os.path.basename(s))
+                  and os.path.splitext(s)[1].lower() in (".mp4", ".m4a", ".aac", ".adts", ".latm", ".loas"))
+    if not toky or not PROGRAM:
+        print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
+        return
+    print("| tok | fs (FFmpeg) | kanálov | vzor | náš: fs, vzoriek / vzor, posun | sbr / chyby | K | "
+          "energia pásiem: najväčšia odchýlka [dB] | výsledok |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    limit = time.monotonic() + 300
+    for t in toky:
+        meno = os.path.basename(t)
+        if time.monotonic() > limit:
+            print(f"| {meno} | – | – | – | – | – | – | – | ⏭ časový limit |")
+            continue
+        z = os.path.join(PRAC, "he_" + os.path.splitext(meno)[0])
+        try:
+            info = ffprobe_stopa(t)
+            kanalov, fs, fmt = int(info.get("channels", 0)), int(info.get("sample_rate", 0)), info["format_name"]
+            vst = ["-ignore_editlist", "1"] if fmt.startswith("mov") else []
+            rc, _, _ = spusti(["ffmpeg", "-v", "error", "-y", *vst, "-i", t, "-map", "0:a:0", "-f", "f32le",
+                               z + ".ff.f32"])
+            ff = nacitaj(z + ".ff.f32", kanalov) if rc == 0 else []
+            stem = os.path.splitext(meno)[0].lower()
+            if stem in vzory:
+                vzor, _, bitov = nacitaj_wav(vzory[stem])
+                popis = f"ISO ({bitov} b)"
+            else:
+                vzor, bitov, popis = ff, 32, "FFmpeg"
+            if fmt.startswith("mov"):
+                zapis_aul(pakety(t, z + ".data"), z + ".aul")
+                forma = ("aul", z + ".aul", hexdump_bajty(info.get("extradata")).hex())
+            elif fmt == "loas":
+                forma = ("loas", t, None)
+            else:
+                forma = ("adts", t, None)
+        except (RuntimeError, OSError, ValueError, KeyError) as e:
+            print(f"| {meno} | – | – | – | – | – | – | – | ⏭ {str(e)[:80]} |")
+            continue
+        rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + ".nas.f32", forma[2])
+        if rc != 0:
+            print(f"| {meno} | {fs} | {kanalov} | {popis} | – | – | – | – | ℹ kód {rc}: {err[-80:]} |")
+            continue
+        nas = nacitaj(z + ".nas.f32", zvuk.get("kanalov", kanalov))
+        fs_nas = zvuk.get("frekvencia", 0)
+        v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and vzor is not ff else None, okno=16384,
+                     najviac=8192)
+        if "chyba" in v:
+            print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas} | {aac.get('sbr', 0)} / "
+                  f"{aac.get('sbr_chyby', 0)} | – | – | ℹ {v['chyba'][:80]} |")
+            continue
+        n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
+        en = [sum(x) for x in zip(*(energia_pasiem(nas[c][n0:n0 + v["n"]], fs) for c in range(len(nas))))]
+        ev = [sum(x) for x in zip(*(energia_pasiem(vzor[j][r0:r0 + v["n"]], fs) for j in v["poradie"]))]
+        celkom = sum(ev) or 1.0
+        odch = [10 * math.log10(max(x, 1e-30) / y) for x, y in zip(en, ev) if y > celkom * 1e-6]
+        pasma = " ".join(f"{o:+.1f}" for o in odch)
+        vysledok = "✅" if v["k"] >= K_MIN and fs_nas == fs else f"ℹ K {v['k']}"
+        print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas}, {v['vzoriek_nas']} / {v['vzoriek_ref']}, "
+              f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {v['k']} | {pasma} | {vysledok} |")
+
+
 def iso(adresar):
     """Toky AAC-LC z ISO/IEC 14496-26 proti ich vzorom PCM (rozhoduje vzor ISO); FFmpeg proti vzoru informatívne."""
     print("\n#### Konformančné toky ISO/IEC 14496-26 (AAC-LC, D4-0)\n")
@@ -1032,6 +1104,10 @@ def main():
     nastroje_kodera(riadky)
     media(riadky)
     iso(A.iso)
+    try:
+        iso_he(A.iso)
+    except Exception as e:  # informatívna časť nesmie zhodiť rozhodcu
+        UPOZORNENIA.append(f"HE-AAC: časť zlyhala ({type(e).__name__}: {str(e)[:120]})")
     print("\n**Spolu:** " + ", ".join(f"{k} {v}" for k, v in sorted(pocty.items())) +
           f" · čas {time.monotonic() - ZACIATOK:.0f} s")
     if UPOZORNENIA:
