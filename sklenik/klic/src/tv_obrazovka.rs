@@ -491,6 +491,12 @@ fn spusti_iptv(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::iptv:
     .map_err(|e| format!("vlákno: {e}"))
 }
 
+/// I4: poloha (ms) z riadku prehrávača `S3_PRIEBEH udalost=… poloha_ms=…` (VOD – hlásenie pozretého).
+fn poloha_z_priebehu(r: &str) -> Option<u64> {
+    let zvysok = r.strip_prefix("S3_PRIEBEH ")?;
+    zvysok.split_whitespace().find_map(|x| x.strip_prefix("poloha_ms="))?.parse().ok()
+}
+
 /// I4: posun miestneho času (s) pre „teraz/ďalej“ zoznamu staníc – SEČ alebo SELČ ako hodiny Domova.
 fn posun_miestneho_casu(unix_s: i64) -> i32 {
     let (_, c) = miestny_cas(unix_s);
@@ -606,14 +612,33 @@ fn relacia_iptv(
                     }
                 }
                 // VOD: film alebo diel v prehrávači S3 bez servera (D b978ca5) – posun, OSD, časová os
-                KrokIptv::PrehrajVod(u) => {
+                KrokIptv::PrehrajVod(u, titul) => {
                     drop(o);
                     println!("PREHRAVANIE 1");
+                    // pozreté (H17): štart hneď, koniec s percentami z poslednej polohy a dĺžky Xtream
+                    let hlasit = titul.filter(|_| u.dlzka_ms.is_some_and(|d| d > 0));
+                    if let Some(t) = &hlasit {
+                        crate::pozrete::nahlas(t.clone(), lyra_pozrete::Akcia::Start, 0.0);
+                    }
+                    let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_vod = Vec::new();
                     let mut titulky = Vec::new();
                     let (koniec, odlozene, _) =
-                        prehraj_s3(&u, vstup, odosli, None, &mut ine_vod, &mut titulky);
+                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_vod, &mut titulky);
                     println!("PREHRAVANIE 0");
+                    if let (Some(t), Some(d)) = (hlasit, u.dlzka_ms) {
+                        let poloha = riadky_rx
+                            .try_iter()
+                            .filter_map(|p| match p {
+                                crate::s3::PrikazS3::Prehravac(r) => poloha_z_priebehu(&r),
+                                _ => None,
+                            })
+                            .last();
+                        if let Some(ms) = poloha {
+                            let percenta = (ms as f64 * 100.0 / d as f64).clamp(0.0, 100.0);
+                            crate::pozrete::nahlas(t, lyra_pozrete::Akcia::Stop, percenta);
+                        }
+                    }
                     for x in odlozene {
                         let _ = odosli.send(Vstup::S3(x));
                     }
@@ -1775,6 +1800,13 @@ fn spusti_tv() -> std::io::Result<Tv> {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn poloha_vod_z_riadku() {
+        assert_eq!(poloha_z_priebehu("S3_PRIEBEH udalost=stop poloha_ms=123456"), Some(123_456));
+        assert_eq!(poloha_z_priebehu("S3_ZMENA poloha_ms=5"), None);
+        assert_eq!(poloha_z_priebehu("S3_PRIEBEH udalost=start"), None);
+    }
 
     #[test]
     fn posun_casu_pre_iptv() {

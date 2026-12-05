@@ -22,7 +22,8 @@
 //! - **VOD (Xtream filmy a seriály, obrazovky C `KniznicaVod`, `DetailVod`):** kategórie, položky kategórie (v pamäti
 //!   vlákna – hľadanie v celom zozname druhu), plagáty viditeľných položiek, detail filmu alebo seriálu (sezóny,
 //!   diely). Film a diel hrá prehrávač S3 (`klic --prehraj --s3`) s úlohou bez servera (D #27 7437586592): priama
-//!   adresa, názov, dĺžka z detailu.
+//!   adresa, názov, dĺžka z detailu. Pozreté: štart a koniec s percentami z dĺžky (`pozrete::nahlas`, titul podľa
+//!   `tmdb` filmu alebo seriálu, sezóny a dielu); bez `tmdb` alebo dĺžky sa nehlási.
 //! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
 
 use std::collections::HashMap;
@@ -283,8 +284,8 @@ pub enum SpravaIptv {
     VodDetail(Option<Box<orchidea_tv::iptv::UdajeDetailuVod>>),
     /// VOD: plagát detailu
     VodPlagatDetailu(orchidea_tv::s3::Plagat),
-    /// VOD: úloha prehrávača S3 bez servera (adresa skrytá v `Debug`)
-    UlohaVod(Box<lyra_prud::UlohaS3>),
+    /// VOD: úloha prehrávača S3 bez servera (adresa skrytá v `Debug`) a titul pre hlásenie pozretého
+    UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
 }
@@ -446,9 +447,9 @@ impl VlaknoIptv {
             PrikazIptv::VodPlagaty { polozky, sirka } => self.vod_plagaty(&polozky, sirka),
             PrikazIptv::VodDetail(druh, id) => self.vod_detail(druh, id),
             PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
-                Some(u) => {
+                Some((u, titul)) => {
                     self.zaznam(format!("IPTV: VOD – {u:?}"));
-                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u)));
+                    (self.posli)(SpravaIptv::UlohaVod(Box::new(u), titul));
                 }
                 None => self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into()),
             },
@@ -580,16 +581,18 @@ impl VlaknoIptv {
         }
     }
 
-    /// VOD: úloha prehrávača S3 bez servera (D b978ca5) pre film alebo diel otvoreného detailu.
-    fn uloha_vod(&self, diel: Option<&str>) -> Option<lyra_prud::UlohaS3> {
+    /// VOD: úloha prehrávača S3 bez servera (D b978ca5) pre film alebo diel otvoreného detailu a titul pre
+    /// hlásenie pozretého (podľa `tmdb`).
+    fn uloha_vod(&self, diel: Option<&str>) -> Option<(lyra_prud::UlohaS3, Option<crate::pozrete::Titul>)> {
         let p = self.prihlasenie()?;
-        let (adresa, nazov, podnazov, trvanie_s) =
+        let (adresa, nazov, podnazov, trvanie_s, titul) =
             match (diel, &self.vod.detail_filmu, &self.vod.detail_serialu) {
                 (None, Some(f), _) => (
                     lyra_iptv::adresa_filmu(&p, &f.film),
                     Some(f.film.meno.clone()),
                     f.film.rok.map(|r| r.to_string()),
                     f.trvanie_s,
+                    f.film.tmdb.as_deref().and_then(crate::pozrete::Titul::film_tmdb),
                 ),
                 (Some(id), _, Some(s)) => {
                     let d = s.diely.iter().find(|d| d.id == id)?;
@@ -597,16 +600,21 @@ impl VlaknoIptv {
                         Some(c) => format!("S{} E{c} · {}", d.sezona, d.meno),
                         None => format!("S{} · {}", d.sezona, d.meno),
                     };
+                    let titul = match (s.serial.tmdb.as_deref(), d.cislo) {
+                        (Some(t), Some(c)) => crate::pozrete::Titul::diel_tmdb(t, d.sezona, c),
+                        _ => None,
+                    };
                     (
                         lyra_iptv::adresa_dielu(&p, d),
                         Some(s.serial.meno.clone()),
                         Some(oznacenie),
                         d.trvanie_s,
+                        titul,
                     )
                 }
                 _ => return None,
             };
-        Some(lyra_prud::UlohaS3 {
+        let u = lyra_prud::UlohaS3 {
             adresa: adresa.odkaz().to_string(),
             hls: false,
             // bez dĺžky ju prehrávač vezme z kontajnera (D b978ca5)
@@ -617,7 +625,8 @@ impl VlaknoIptv {
             dalsi_diel: false,
             popis: lyra_prud::PopisUlohy { nazov, podnazov, ..Default::default() },
             velkost_titulkov: 1,
-        })
+        };
+        Some((u, titul))
     }
 
     /// VOD: detail filmu alebo seriálu → údaje obrazovky C; detail ostáva v pamäti (plagát, spustenie).
@@ -899,8 +908,8 @@ pub enum KrokIptv {
     Kresli,
     /// živá stanica – prehrávač (`klic --prehraj --prud`), alebo ďalšia úloha bežiacemu prehrávaču
     Prehraj(Box<lyra_prud::UlohaPrudu>),
-    /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`)
-    PrehrajVod(Box<lyra_prud::UlohaS3>),
+    /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`) a titul pre hlásenie pozretého
+    PrehrajVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
     /// späť na Domov
     Zavriet,
 }
@@ -1350,7 +1359,7 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::VodDetail(None) => v.zaznam.push("IPTV: VOD detail sa nenačítal".into()),
-            SpravaIptv::UlohaVod(u) => v.krok = KrokIptv::PrehrajVod(u),
+            SpravaIptv::UlohaVod(u, titul) => v.krok = KrokIptv::PrehrajVod(u, titul),
             SpravaIptv::VodPlagatDetailu(p) => {
                 if let ObrazovkaIptv::DetailVod(d) = &mut self.obrazovka
                     && d.udalost(orchidea_tv::iptv::UdalostDetailuVod::Plagat(p)).prekresli.is_some()
@@ -1549,12 +1558,15 @@ mod testy {
         // spustenie dielu: úloha S3 bez servera s adresou dielu (skrytou), názvom seriálu a „S1 E1 · Pilot“
         tx.send(PrikazIptv::VodPrehraj(Some("301".into()))).unwrap();
         match dalsia() {
-            SpravaIptv::UlohaVod(u) => {
+            SpravaIptv::UlohaVod(u, _) => {
                 assert_eq!(u.adresa, "http://tv.test/series/ja/tajne/301.mp4");
                 assert!(!u.hls && u.dlzka_ms == Some(2_700_000));
                 assert_eq!(u.popis.podnazov.as_deref(), Some("S1 E1 · Pilot"));
                 assert!(!format!("{u:?}").contains("tajne"));
-                assert!(matches!(r.sprava(SpravaIptv::UlohaVod(u)).krok, KrokIptv::PrehrajVod(_)));
+                assert!(matches!(
+                    r.sprava(SpravaIptv::UlohaVod(u, None)).krok,
+                    KrokIptv::PrehrajVod(_, None)
+                ));
             }
             x => panic!("{x:?}"),
         }
