@@ -17,6 +17,7 @@ pub mod domov;
 pub mod doplnky;
 pub mod iptv;
 pub mod kreslenie;
+pub mod nastavenia;
 pub mod navigacia;
 pub mod pocasie;
 pub mod s3;

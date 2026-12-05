@@ -1,0 +1,301 @@
+//! Nastavenia systému TV krabičky: pohyb po riadkoch (nadpisy skupín sa preskakujú, obrazovka sa posúva), výber
+//! hodnoty, príkazy pre hostiteľa (jazyk, kalendár mien, veľkosť písma, režim obrazu, výstup zvuku, odkazy na
+//! zdroje), riadky len s informáciou; nakreslený obraz pri každej veľkosti písma × 3 jazyky (text v bezpečnej
+//! ploche, nie menší ako popis, bez prekrytia, kontrast, jeden rámik); prekreslenie len zmien.
+
+use orchidea_lokalizacia::KalendarMien;
+use orchidea_tv::Kluc;
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::nastavenia::{
+    DruhVystupu, NastaveniaSystemu, OknoSystemu, PrikazSystemu, Pripojenie, RezimObrazu, RiadokSystemu,
+    UdajeSystemu, UdalostSystemu, VystupZvuku,
+};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+
+fn udaje(plne: bool) -> UdajeSystemu {
+    let rezim =
+        |sirka, vyska, obnovovanie_mhz, odporucany| RezimObrazu { sirka, vyska, obnovovanie_mhz, odporucany };
+    UdajeSystemu {
+        jazyk: Jazyk::Sk,
+        kalendar_mien: None,
+        velkost_pisma: VelkostPisma::Bezne,
+        rezimy: if plne {
+            vec![
+                rezim(3840, 2160, 60000, false),
+                rezim(1920, 1080, 60000, true),
+                rezim(1920, 1080, 59940, false),
+                rezim(1920, 1080, 50000, false),
+                rezim(1280, 720, 60000, false),
+            ]
+        } else {
+            Vec::new()
+        },
+        rezim: 1,
+        televizor: plne.then(|| "Televízor v obývačke s veľmi dlhým menom z EDID".to_string()),
+        vystupy_zvuku: if plne {
+            vec![
+                VystupZvuku { druh: DruhVystupu::Hdmi, meno: "Televízor".into() },
+                VystupZvuku { druh: DruhVystupu::Analogovy, meno: String::new() },
+            ]
+        } else {
+            vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() }]
+        },
+        vystup_zvuku: 0,
+        pripojenie: if plne {
+            Pripojenie::Wifi { siet: "Domáca sieť na poschodí".into(), signal: Some(72) }
+        } else {
+            Pripojenie::Ethernet { rychlost_mbit: Some(100) }
+        },
+        adresa_ip: plne.then(|| "192.168.1.25".to_string()),
+        verzia: "5. 12. 2026 15:50 (c5feeaa)".into(),
+        krabicka: "05 X96".into(),
+        teplota_c: plne.then_some(52.4),
+    }
+}
+
+fn k(n: &mut NastaveniaSystemu, kl: Kluc) -> Option<PrikazSystemu> {
+    n.udalost(UdalostSystemu::Kluc(kl)).prikaz
+}
+
+/// Posunie zameranie na riadok `r` (len dole od začiatku).
+fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
+    for _ in 0..30 {
+        if n.zameranie() == Some(r) {
+            return;
+        }
+        k(n, Kluc::Dole);
+    }
+    panic!("riadok {r:?} nie je");
+}
+
+#[test]
+fn pohyb_vyber_a_prikazy() {
+    use RiadokSystemu as R;
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    assert_eq!(
+        n.riadky(),
+        [
+            R::Jazyk,
+            R::KalendarMien,
+            R::Format,
+            R::Rezim,
+            R::VelkostPisma,
+            R::Televizor,
+            R::VystupZvuku,
+            R::Pripojenie,
+            R::AdresaIp,
+            R::Doplnky,
+            R::ZdrojeIptv,
+            R::Verzia,
+            R::Krabicka,
+            R::Teplota
+        ]
+    );
+    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    // jazyk: výber začína na vybranom (slovenčina je druhá), hore na češtinu
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Jazyk, 1));
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Jazyk(Jazyk::Cs)));
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // kalendár: bez uloženej voľby platí predvolený pre jazyk (teraz čeština → české prednostne)
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::KalendarMien, 0));
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::KalendarMien(KalendarMien::Ziadny)));
+    // formát je len informácia
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // režim obrazu: vybraný druhý (odporúčaný), ◀ zavrie bez zmeny, potom 4K
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Rezim, 1));
+    assert_eq!(k(&mut n, Kluc::Vlavo), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Hore);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Rezim(0)));
+    // veľkosť písma
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VelkostPisma(VelkostPisma::Najvacsie)));
+    // výstup zvuku (dva)
+    na(&mut n, R::VystupZvuku);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VystupZvuku(1)));
+    // odkazy na zdroje
+    na(&mut n, R::Doplnky);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));
+    // o systéme – len informácie, na konci zoznamu ďalej nejde
+    na(&mut n, R::Teplota);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(k(&mut n, Kluc::Dole), None, "na konci zoznamu");
+    assert_eq!(k(&mut n, Kluc::Spat), Some(PrikazSystemu::Zavriet));
+    // nové údaje bez teploty: zameranie na prvý riadok; s jedným výstupom zvuku bez výberu
+    n.udalost(UdalostSystemu::Udaje(Box::new(udaje(false))));
+    assert_eq!(n.zameranie(), Some(R::Jazyk));
+    assert!(!n.riadky().contains(&R::Rezim) && !n.riadky().contains(&R::Teplota));
+    na(&mut n, R::VystupZvuku);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // nová stupnica (väčšie písmo): zameranie ostane
+    n.udalost(UdalostSystemu::Stupnica(StupnicaTv::pre(&MeraniaObrazovky::z_edid(
+        111,
+        62,
+        VelkostPisma::Najvacsie,
+    ))));
+    assert_eq!(n.zameranie(), Some(R::VystupZvuku));
+}
+
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if cfg!(target_arch = "x86_64") {
+        VelkostPisma::VSETKY.to_vec()
+    } else {
+        vec![VelkostPisma::Najvacsie]
+    };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let temy: Vec<&Tema> = if vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        let mut stavy: Vec<(&str, NastaveniaSystemu)> = Vec::new();
+        stavy.push(("začiatok", NastaveniaSystemu::nove(st, udaje(true))));
+        let mut a = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut a, RiadokSystemu::Teplota);
+        stavy.push(("koniec", a));
+        let mut b = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut b, RiadokSystemu::Rezim);
+        k(&mut b, Kluc::Ok);
+        stavy.push(("výber režimu", b));
+        let mut c = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut c, RiadokSystemu::KalendarMien);
+        k(&mut c, Kluc::Ok);
+        stavy.push(("výber kalendára", c));
+        let mut d = NastaveniaSystemu::nove(st, udaje(false));
+        na(&mut d, RiadokSystemu::Krabicka);
+        stavy.push(("málo údajov", d));
+        for j in Jazyk::VSETKY {
+            for t in &temy {
+                let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                for (meno_stavu, s) in &stavy {
+                    let meno = format!("{} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
+                    merat_kontrast(true);
+                    let mut kr = s.kresli(&v, 1.0);
+                    merat_kontrast(false);
+                    let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    for x in &m {
+                        if let Some(min) = pozadovany_kontrast(t, x, true)
+                            && x.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", x.co, x.najmensi));
+                        }
+                        let v_ploche = x.x >= TV_OKRAJ_X - 0.5
+                            && x.x + x.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                            && x.y >= TV_OKRAJ_Y - 0.5
+                            && x.y + x.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        if !v_ploche {
+                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", x.co));
+                        }
+                        if x.velkost + 1e-3 < st.popis.velkost {
+                            chyby.push(format!("{meno}: „{}“ menší ako popis", x.co));
+                        }
+                    }
+                    if s.okno() == OknoSystemu::Ziadne {
+                        for (i, a) in m.iter().enumerate() {
+                            for b in &m[i + 1..] {
+                                if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                                    chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+                                }
+                            }
+                        }
+                    }
+                    let r = ramiky(&kr.p, t.zameranie);
+                    if r != 1 {
+                        chyby.push(format!("{meno}: rámikov {r}"));
+                    }
+                }
+            }
+        }
+    }
+    chyby.sort();
+    chyby.dedup();
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+#[test]
+fn prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let mut n = NastaveniaSystemu::nove(st, udaje(true));
+        let mut pred = n.kresli(&v, 1.0).p;
+        let mut kroky =
+            vec![Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Ok];
+        kroky.extend([Kluc::Dole; 14]);
+        kroky.extend([Kluc::Hore; 14]);
+        for (i, kl) in kroky.into_iter().enumerate() {
+            let o = n.udalost(UdalostSystemu::Kluc(kl));
+            let po = n.kresli(&v, 1.0).p;
+            for (b, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                if x != y {
+                    let (bx, by) = ((b % 1920) as f32 + 0.5, (b / 1920) as f32 + 0.5);
+                    let r = o
+                        .prekresli
+                        .unwrap_or_else(|| panic!("{} krok {i} {kl:?}: zmena bez prekreslenia", vp.text()));
+                    assert!(
+                        bx >= r.x && bx <= r.x + r.w && by >= r.y && by <= r.y + r.h,
+                        "{} krok {i} {kl:?}: {bx},{by} mimo {r:?}",
+                        vp.text()
+                    );
+                }
+            }
+            pred = po;
+        }
+    }
+}

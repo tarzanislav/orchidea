@@ -719,4 +719,49 @@ fn main() {
         n.udalost(UdalostNastaveni::Kluc(Kluc::Ok));
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("s3_nastavenia_vyber{pripona}.png"));
     }
+    // Nastavenia systému: začiatok (jazyk), otvorený výber režimu obrazu, koniec zoznamu (o systéme)
+    use orchidea_tv::nastavenia::{
+        DruhVystupu, NastaveniaSystemu, Pripojenie, RezimObrazu, RiadokSystemu, UdajeSystemu, UdalostSystemu,
+        VystupZvuku,
+    };
+    let rezim =
+        |sirka, vyska, obnovovanie_mhz, odporucany| RezimObrazu { sirka, vyska, obnovovanie_mhz, odporucany };
+    let system = UdajeSystemu {
+        jazyk: Jazyk::Sk,
+        kalendar_mien: None,
+        velkost_pisma: VelkostPisma::Bezne,
+        rezimy: vec![
+            rezim(3840, 2160, 60000, false),
+            rezim(1920, 1080, 60000, true),
+            rezim(1920, 1080, 50000, false),
+            rezim(1280, 720, 60000, false),
+        ],
+        rezim: 1,
+        televizor: Some("Televízor v obývačke".into()),
+        vystupy_zvuku: vec![
+            VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() },
+            VystupZvuku { druh: DruhVystupu::Analogovy, meno: String::new() },
+        ],
+        vystup_zvuku: 0,
+        pripojenie: Pripojenie::Ethernet { rychlost_mbit: Some(100) },
+        adresa_ip: Some("192.168.1.25".into()),
+        verzia: "5. 12. 2026 15:50".into(),
+        krabicka: "05 X96".into(),
+        teplota_c: Some(52.0),
+    };
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut n = NastaveniaSystemu::nove(st, system.clone());
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu{pripona}.png"));
+        while n.zameranie() != Some(RiadokSystemu::Rezim) {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_obraz{pripona}.png"));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Spat));
+        while n.zameranie() != Some(RiadokSystemu::Teplota) {
+            n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
+        }
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_o_systeme{pripona}.png"));
+    }
 }

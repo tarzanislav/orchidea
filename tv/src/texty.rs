@@ -447,6 +447,42 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.zive", "Živě", "Živé", "Live"),
     ("iptv.cislo.nie_je", "Není v seznamu", "Nie je v zozname", "Not in the list"),
+    // Nastavenia systému
+    ("nastavenia.nadpis", "Nastavení systému", "Nastavenia systému", "System settings"),
+    ("nastavenia.skupina.jazyk", "Jazyk a oblast", "Jazyk a oblasť", "Language and region"),
+    ("nastavenia.skupina.obraz", "Obraz", "Obraz", "Picture"),
+    ("nastavenia.skupina.zvuk", "Zvuk", "Zvuk", "Sound"),
+    ("nastavenia.skupina.siet", "Síť", "Sieť", "Network"),
+    ("nastavenia.skupina.zdroje", "Zdroje", "Zdroje", "Sources"),
+    ("nastavenia.skupina.o_systeme", "O systému", "O systéme", "About"),
+    ("nastavenia.jazyk", "Jazyk", "Jazyk", "Language"),
+    ("nastavenia.kalendar", "Kalendář jmen", "Kalendár mien", "Name days"),
+    ("nastavenia.kalendar.cz", "Česká + slovenská", "České + slovenské", "Czech + Slovak"),
+    ("nastavenia.kalendar.sk", "Slovenská + česká", "Slovenské + české", "Slovak + Czech"),
+    ("nastavenia.kalendar.ziadny", "Nezobrazovat", "Nezobrazovať", "Do not show"),
+    ("nastavenia.format", "Formát", "Formát", "Format"),
+    ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
+    ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
+    ("nastavenia.velkost_pisma", "Velikost písma", "Veľkosť písma", "Text size"),
+    ("nastavenia.pismo.mensie", "Menší", "Menšie", "Smaller"),
+    ("nastavenia.pismo.bezne", "Běžné", "Bežné", "Normal"),
+    ("nastavenia.pismo.vacsie", "Větší", "Väčšie", "Larger"),
+    ("nastavenia.pismo.najvacsie", "Největší", "Najväčšie", "Largest"),
+    ("nastavenia.televizor", "Televizor", "Televízor", "TV"),
+    ("nastavenia.vystup_zvuku", "Výstup zvuku", "Výstup zvuku", "Sound output"),
+    ("nastavenia.zvuk.hdmi", "HDMI", "HDMI", "HDMI"),
+    ("nastavenia.zvuk.analogovy", "Analogový (jack)", "Analógový (jack)", "Analogue (jack)"),
+    ("nastavenia.zvuk.opticky", "Optický (S/PDIF)", "Optický (S/PDIF)", "Optical (S/PDIF)"),
+    ("nastavenia.pripojenie", "Připojení", "Pripojenie", "Connection"),
+    ("nastavenia.siet.ziadne", "Nepřipojeno", "Nepripojené", "Not connected"),
+    ("nastavenia.siet.ethernet", "Kabel (Ethernet)", "Kábel (Ethernet)", "Cable (Ethernet)"),
+    ("nastavenia.adresa_ip", "Adresa IP", "Adresa IP", "IP address"),
+    ("nastavenia.doplnky", "Doplňky LÝRY", "Doplnky LÝRY", "LÝRA add-ons"),
+    ("nastavenia.zdroje_iptv", "Zdroje IPTV", "Zdroje IPTV", "IPTV sources"),
+    ("nastavenia.otvorit", "Otevřít", "Otvoriť", "Open"),
+    ("nastavenia.verzia", "Verze systému", "Verzia systému", "System version"),
+    ("nastavenia.krabicka", "Krabička", "Krabička", "Box"),
+    ("nastavenia.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
     ("iptv.stanice.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
@@ -718,6 +754,7 @@ mod skusky {
             include_str!("iptv/vod.rs"),
             include_str!("iptv/detail.rs"),
             include_str!("iptv/cislo.rs"),
+            include_str!("nastavenia.rs"),
             include_str!("doplnky/sprava.rs"),
             include_str!("doplnky/prudy.rs"),
             include_str!("doplnky/prehlad.rs"),
@@ -727,9 +764,18 @@ mod skusky {
             for cast in z.split('"').skip(1).step_by(2) {
                 let kluc_tvar = cast.contains('.')
                     && cast.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_')
-                    && ["domov.", "pocasie.", "aplikacia.", "s3.", "zadanie.", "iptv.", "doplnky."]
-                        .iter()
-                        .any(|p| cast.starts_with(p));
+                    && [
+                        "domov.",
+                        "pocasie.",
+                        "aplikacia.",
+                        "s3.",
+                        "zadanie.",
+                        "iptv.",
+                        "doplnky.",
+                        "nastavenia.",
+                    ]
+                    .iter()
+                    .any(|p| cast.starts_with(p));
                 if kluc_tvar {
                     pocet += 1;
                     assert!(KATALOG.iter().any(|(k, ..)| *k == cast), "kľúč {cast} chýba v katalógu");
