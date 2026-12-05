@@ -605,6 +605,40 @@ fn relacia_iptv(
                         o.prenes(&k);
                     }
                 }
+                // VOD: film alebo diel v prehrávači S3 bez servera (D b978ca5) – posun, OSD, časová os
+                KrokIptv::PrehrajVod(u) => {
+                    drop(o);
+                    println!("PREHRAVANIE 1");
+                    let mut ine_vod = Vec::new();
+                    let mut titulky = Vec::new();
+                    let (koniec, odlozene, _) =
+                        prehraj_s3(&u, vstup, odosli, None, &mut ine_vod, &mut titulky);
+                    println!("PREHRAVANIE 0");
+                    for x in odlozene {
+                        let _ = odosli.send(Vstup::S3(x));
+                    }
+                    // správy vlákna IPTV počas filmu (plagáty) do relácie, ostatné pre Domov
+                    for x in ine_vod {
+                        match x {
+                            Vstup::Iptv(sprava) => {
+                                let k = r.sprava(sprava);
+                                for p in k.prikazy {
+                                    let _ = vlakno.send(p);
+                                }
+                            }
+                            x => ine.push(x),
+                        }
+                    }
+                    let (o2, _) = Obrazovka::otvor()?;
+                    if koniec {
+                        let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
+                        return Ok((o2, KoniecIptv::KoniecVstupu));
+                    }
+                    o = o2;
+                    if let Some(k) = r.kresli(v) {
+                        o.prenes(&k);
+                    }
+                }
             }
         }
     }
