@@ -130,12 +130,12 @@ impl ZdrojSao for TriRiadky<'_> {
     }
 }
 
-/// SAO riadka CTB `ry` **priamo v pracovnom páse** (pokus v4) – bez zvláštneho vynulovaného výstupu; pás sa potom
-/// zverejní bez kópie. `pas` = pás riadka `ry` (riadky ry·vel … a nad nimi okraj pred SAO), `dolny` = pás riadka
-/// ry + 1: jeho okraj sú odblokované spodné riadky riadka `ry` (jas 4, farba 2) – tie sa do pásu `ry` prepíšu
-/// a SAO ich číta odtiaľ, rovnako riadok pod. Pri poslednom riadku obrazu `dolny = None`. Riadky idú zhora nadol;
-/// hodnoty pred SAO riadka nad a aktuálneho riadka drží `vyrovnavac` (SAO číta len hodnoty pred SAO). CTB so
-/// SaoTypeIdx = 0 sa nemenia.
+/// SAO riadka CTB `ry` **priamo v pracovnom páse** (predvolené od 5. 12., dovtedy pokus v4) – bez zvláštneho
+/// vynulovaného výstupu; pás sa potom zverejní bez kópie. `pas` = pás riadka `ry` (riadky ry·vel … a nad nimi okraj
+/// pred SAO), `dolny` = pás riadka ry + 1: jeho okraj sú odblokované spodné riadky riadka `ry` (jas 4, farba 2) – tie
+/// sa do pásu `ry` prepíšu a SAO ich číta odtiaľ, rovnako riadok pod. Pri poslednom riadku obrazu `dolny = None`.
+/// Riadky idú zhora nadol; hodnoty pred SAO riadka nad a aktuálneho riadka drží `vyrovnavac` (SAO číta len hodnoty pred
+/// SAO). CTB so SaoTypeIdx = 0 sa nemenia.
 #[allow(clippy::too_many_arguments)]
 pub fn sao_riadok_v_pase(
     pas: &mut [Rovina; 3],

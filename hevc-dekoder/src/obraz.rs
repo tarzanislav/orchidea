@@ -200,8 +200,8 @@ pub struct RovinaPasov {
 }
 
 /// Vzorky jedného zverejneného pásu: riadok y pásu začína na `od + y·krok`. Pás zverejnený priamo z pracovného
-/// pásu (pokus v4) má navrchu okraj a krok pracovného obrazu; po uvoľnení obrazu sa jeho pamäť vráti do
-/// [`ZASOBA_PASOV`].
+/// pásu (predvolené od 5. 12., dovtedy pokus v4) má navrchu okraj a krok pracovného obrazu; po uvoľnení obrazu sa jeho
+/// pamäť vráti do [`ZASOBA_PASOV`].
 #[derive(Debug)]
 struct PasVzoriek {
     data: Vec<Vzorka>,
@@ -210,7 +210,7 @@ struct PasVzoriek {
     recyklovat: bool,
 }
 
-/// Pamäť pásov uvoľnených obrazov (pokus v4) – nový pracovný pás si ju vezme namiesto novej (nevynulovanej
+/// Pamäť pásov uvoľnených obrazov (predvolené od 5. 12.) – nový pracovný pás si ju vezme namiesto novej (nevynulovanej
 /// znova) pamäte. Najviac [`ZASOBA_NAJVIAC`] kusov.
 static ZASOBA_PASOV: std::sync::Mutex<Vec<Vec<Vzorka>>> = std::sync::Mutex::new(Vec::new());
 const ZASOBA_NAJVIAC: usize = 192;
@@ -272,8 +272,8 @@ impl RovinaPasov {
         let _ = self.pasy[i].set(PasVzoriek { data: data.into_vec(), od: 0, krok, recyklovat: false });
     }
 
-    /// Zverejní pás `i` priamo z pamäte pracovného pásu (pokus v4): riadok y pásu začína na `od + y·krok`; po
-    /// uvoľnení obrazu sa pamäť vráti do zásoby.
+    /// Zverejní pás `i` priamo z pamäte pracovného pásu (predvolené od 5. 12.): riadok y pásu začína na `od + y·krok`;
+    /// po uvoľnení obrazu sa pamäť vráti do zásoby.
     pub fn zverejni_z_pasu(&self, i: usize, data: Vec<Vzorka>, od: usize, krok: usize) {
         debug_assert!(krok >= self.sirka, "HEVC: krok pásu menší ako šírka");
         debug_assert!(

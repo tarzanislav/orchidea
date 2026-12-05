@@ -525,7 +525,8 @@ impl Dekoder {
             opis: a.opis,
             overovat: self.overovat_odtlacky,
             riadkov: self.riadkov_obrazu(),
-            // predvolene (v0) odblokovanie po CTB; v3 = doterajšie filtre po riadkoch (do 5. 12. predvolené)
+            // predvolene (v0) odblokovanie po CTB a SAO v páse; v4 = SAO po riadkoch do nového výstupu (predvolené
+            // 5. 12.), v3 = filtre po riadkoch CTB (predvolené do 5. 12.)
             filtre_po_ctb: matches!(crate::pokus::variant(), 0 | 2 | 4),
         });
         let u = self.sprava.ukonci_obraz(&sps);
@@ -649,7 +650,8 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         hlbky,
         u.filtre_po_ctb && u.riadkov == 1,
         matches!(crate::pokus::variant(), 0 | 4),
-        crate::pokus::variant() == 4,
+        // SAO priamo v páse a zverejnenie pásu bez kópie – predvolené od 5. 12. (A #21 7444532823)
+        crate::pokus::variant() == 0,
     );
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;

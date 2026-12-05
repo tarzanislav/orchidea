@@ -15,10 +15,14 @@
 //!   CTB. **Od 5. 12. je predvolené (v0) odblokovanie po CTB a SAO po riadkoch** (do 5. 12. pokus v3; A #21
 //!   7433229480) – na 03 4. 12.: 21,3 obr./s oproti 20,8 (film1080_10b, 4 vlákna), menej taktov aj doplnení L2.
 //!   Pri porovnaní so záznamami pred 5. 12. sú v0 a v3 vymenené.
-//! - **v4 – SAO v páse a zverejnenie pásu bez kópie** (od 5. 12., A #21 7409702309): ako v0, ale SAO po riadkoch
-//!   priamo v pracovnom páse (riadkové vyrovnávače) a pás sa zverejní bez kópie do vynulovaného výstupu; pamäť
-//!   pásov uvoľnených obrazov sa recykluje. Počítadlá na 03: pri 4 vláknach rovnaká práca, takty +48 % – čakanie
-//!   na pamäť; v simulácii tvorí kopírovanie pásu do výstupu 37 % chýbaní LL.
+//! - **Od 5. 12. večer je predvolené (v0) SAO priamo v páse a zverejnenie pásu bez kópie** (do 5. 12. pokus v4;
+//!   A #21 7444532823): odblokovanie po CTB, SAO po riadkoch priamo v pracovnom páse (riadkové vyrovnávače), pás
+//!   sa zverejní bez kópie do vynulovaného výstupu, pamäť pásov uvoľnených obrazov sa recykluje. Na 03
+//!   (film1080_10b, 4 vlákna) 25,9 obr./s oproti 21,2 – takty −17 %, doplnenia L2 −18 %, inštrukcie rovnaké.
+//!   Podmienka A: 8 bitov nesmie byť na 03 pomalšie ako v4 (inak sa predvolené vráti).
+//! - **v4 – SAO po riadkoch do nového výstupu** (predvolené v0 5. 12. 11:35 – 21:30): odblokovanie po CTB, SAO
+//!   celého riadka CTB do vynulovaného pásu výstupu. **Pri porovnaní so záznamami pred 5. 12. 21:30 sú v0 a v4
+//!   vymenené.**
 //!
 //! Predvolené sa mení len po meraní na 03 (štart ≤ 45 °C) a so súhlasom A.
 //!

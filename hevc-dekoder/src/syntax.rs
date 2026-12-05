@@ -147,7 +147,7 @@ impl Pas {
             let krok = Rovina::nova(sirka, 0, 0).krok;
             (r.sirka, r.vyska, r.krok, r.y0) = (sirka, vyska, krok, y0);
             let n = krok * (y1 - y0);
-            // pamäť pásu zverejneného bez kópie (pokus v4) prešla do obrazu – nová zo zásoby uvoľnených obrazov
+            // pamäť pásu zverejneného bez kópie (predvolené) prešla do obrazu – nová zo zásoby uvoľnených obrazov
             if r.data.capacity() < n
                 && r.data.is_empty()
                 && let Some(v) = super::obraz::pamat_zo_zasoby(n)
@@ -299,7 +299,8 @@ pub struct StavObrazu {
     po_ctb: bool,
     /// pri filtroch po CTB SAO po celých riadkoch ako bez nich (pokus v3 – len odblokovanie po CTB)
     sao_po_riadkoch: bool,
-    /// SAO po riadkoch priamo v pracovnom páse a zverejnenie pásu bez kópie (pokus v4, s `sao_po_riadkoch`)
+    /// SAO po riadkoch priamo v pracovnom páse a zverejnenie pásu bez kópie (predvolené v0 od 5. 12., s
+    /// `sao_po_riadkoch`)
     sao_v_pase: bool,
     /// riadky pred SAO (nad a aktuálny) pre SAO v páse
     vyrovnavac_sao: [Vec<Vzorka>; 2],
@@ -397,7 +398,7 @@ impl StavObrazu {
     /// Začiatok dekódovania obrazu s bitovými hĺbkami `hlbky`: pás prvého riadka CTB (`po_riadkoch`, obraz bez
     /// dlaždíc), inak jeden pás na celý obraz.
     /// `po_ctb`: filtre po CTB (pokus v2), `sao_po_riadkoch`: z nich len odblokovanie, SAO po riadkoch (pokus v3),
-    /// `sao_v_pase`: SAO v páse a zverejnenie pásu bez kópie (pokus v4, len s oboma predošlými).
+    /// `sao_v_pase`: SAO v páse a zverejnenie pásu bez kópie (predvolené v0, len s oboma predošlými).
     pub fn zacni(
         &mut self,
         po_riadkoch: bool,
@@ -654,8 +655,9 @@ impl StavObrazu {
         }
     }
 
-    /// Pokus v4: SAO riadka `rz` priamo v jeho páse (z pásu `rz + 1` sa berú odblokované spodné riadky) a
-    /// zverejnenie pamäte pásu bez kópie. Ak pás riadka pod chýba (chyba v toku), pás sa zverejní bez SAO.
+    /// Predvolené (v0, do 5. 12. pokus v4): SAO riadka `rz` priamo v jeho páse (z pásu `rz + 1` sa berú odblokované
+    /// spodné riadky) a zverejnenie pamäte pásu bez kópie. Ak pás riadka pod chýba (chyba v toku), pás sa zverejní bez
+    /// SAO.
     fn sao_v_pase_a_zverejni(&mut self, akt: Option<&mut Pas>, ciel: &DekodovanyObraz, rz: usize) {
         let ctb = 1usize << self.info.log2_ctb;
         let n = self.info.vyska_ctb;
