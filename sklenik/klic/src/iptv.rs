@@ -230,6 +230,15 @@ pub enum PrikazIptv {
     Odchod,
     /// teraz a ďalej pre stanice (indexy) v čase `teraz` (s od 1970, UTC)
     Program { stanice: Vec<usize>, teraz: i64 },
+    /// správa zdrojov: zoznam zdrojov z karty → `SpravaIptv::Zdroje` (obrazovka čaká na C, #22 7441023537)
+    #[cfg_attr(not(test), allow(dead_code))]
+    Zdroje,
+    /// otvoriť stanice zvoleného zdroja (id)
+    #[cfg_attr(not(test), allow(dead_code))]
+    OtvorZdroj(String),
+    /// odobrať zdroj (id) – z karty aj zo stavu
+    #[cfg_attr(not(test), allow(dead_code))]
+    OdoberZdroj(String),
     /// logá staníc (indexy), šírka výstupu v pixeloch
     Loga { stanice: Vec<usize>, sirka: usize },
     /// VOD: kategórie filmov a seriálov zdroja Xtream → `SpravaIptv::Vod`
@@ -271,6 +280,8 @@ pub enum SpravaIptv {
     },
     /// logo stanice
     Logo(usize, orchidea_tv::s3::Plagat),
+    /// zdroje pre správu zdrojov (bez adries a hesiel)
+    Zdroje(Vec<ZdrojVyberu>),
     /// VOD: kategórie (zdroj nie je Xtream alebo chyba → `VodChyba`)
     Vod(Box<orchidea_tv::iptv::UdajeVod>),
     /// VOD sa nedá otvoriť (zdroj M3U, sieť, prihlásenie)
@@ -289,6 +300,15 @@ pub enum SpravaIptv {
     UlohaVod(Box<lyra_prud::UlohaS3>, Option<crate::pozrete::Titul>),
     /// riadok do záznamu (bez adries a hesiel)
     Zaznam(String),
+}
+
+/// Zdroj v správe zdrojov: id, menovka, druh, otvorený teraz – adresa ani heslo nie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZdrojVyberu {
+    pub id: String,
+    pub menovka: String,
+    pub xtream: bool,
+    pub aktivny: bool,
 }
 
 /// Klient pre jednu prácu (nový pri každom načítaní – overenie `https://` s aktuálnym časom).
@@ -424,6 +444,15 @@ impl VlaknoIptv {
             }
             PrikazIptv::Odchod => self.uloz_stav(),
             PrikazIptv::Program { stanice, teraz } => self.program_stanic(&stanice, teraz),
+            PrikazIptv::Zdroje => {
+                self.nacitaj_z_karty();
+                (self.posli)(SpravaIptv::Zdroje(self.zdroje_vyberu()));
+            }
+            PrikazIptv::OtvorZdroj(id) => match self.zdroje.zdroj(&id).cloned() {
+                Some(z) => self.otvor_zdroj(z),
+                None => (self.posli)(SpravaIptv::Zdroje(self.zdroje_vyberu())),
+            },
+            PrikazIptv::OdoberZdroj(id) => self.odober_zdroj(&id),
             PrikazIptv::Loga { stanice, sirka } => self.loga(&stanice, sirka),
             PrikazIptv::VodOtvor => self.vod_otvor(),
             PrikazIptv::VodPolozky(z) => {
@@ -778,6 +807,21 @@ impl VlaknoIptv {
 
     /// Zdroje a stav z karty; stanice zdroja poslednej stanice, inak prvého.
     fn otvor(&mut self) {
+        self.nacitaj_z_karty();
+        let posledny = self.stav.posledna.as_ref().map(|k| k.zdroj.clone());
+        let zdroj = posledny
+            .and_then(|id| self.zdroje.zdroj(&id).cloned())
+            .or_else(|| self.zdroje.zdroje.first().cloned());
+        let Some(zdroj) = zdroj else {
+            self.zaznam("IPTV: žiadny zdroj".into());
+            return (self.posli)(SpravaIptv::BezZdroja);
+        };
+        self.otvor_zdroj(zdroj);
+    }
+
+    /// Zdroje a stav z karty (stav sa zapíše pred načítaním, ak sa zmenil – nič sa nestratí).
+    fn nacitaj_z_karty(&mut self) {
+        self.uloz_stav();
         match ZoznamZdrojov::nacitaj(self.u.as_mut()) {
             Ok(z) => self.zdroje = z,
             Err(e) => self.zaznam(format!("IPTV: zdroje z karty – chyba ({})", druh_chyby(&e))),
@@ -787,14 +831,50 @@ impl VlaknoIptv {
             Err(e) => self.zaznam(format!("IPTV: stav z karty – chyba ({})", druh_chyby(&e))),
         }
         self.zmeneny = false;
-        let posledny = self.stav.posledna.as_ref().map(|k| k.zdroj.clone());
-        let zdroj = posledny
-            .and_then(|id| self.zdroje.zdroj(&id).cloned())
-            .or_else(|| self.zdroje.zdroje.first().cloned());
-        let Some(zdroj) = zdroj else {
-            self.zaznam("IPTV: žiadny zdroj".into());
-            return (self.posli)(SpravaIptv::BezZdroja);
-        };
+    }
+
+    /// Zdroje pre obrazovku správy zdrojov (bez adries a hesiel).
+    fn zdroje_vyberu(&self) -> Vec<ZdrojVyberu> {
+        let aktivny = self.zdroj.as_ref().map(|d| d.id.as_str());
+        self.zdroje
+            .zdroje
+            .iter()
+            .map(|d| ZdrojVyberu {
+                id: d.id.clone(),
+                menovka: d.menovka.clone(),
+                xtream: d.zdroj.prihlasenie().is_some(),
+                aktivny: aktivny == Some(d.id.as_str()),
+            })
+            .collect()
+    }
+
+    /// Odobratie zdroja: zo zoznamu aj zo stavu (obľúbené, posledná); zoznam sa zapíše **do oboch slotov**, aby
+    /// heslo nezostalo v staršom slote na karte.
+    fn odober_zdroj(&mut self, id: &str) {
+        self.nacitaj_z_karty();
+        if self.zdroje.odober(id).is_none() {
+            return (self.posli)(SpravaIptv::Zdroje(self.zdroje_vyberu()));
+        }
+        self.stav.odober_zdroj(id);
+        self.zmeneny = true;
+        let zapis = self.zdroje.uloz(self.u.as_mut()).and_then(|()| self.zdroje.uloz(self.u.as_mut()));
+        match zapis {
+            Ok(()) => self.zaznam(format!("IPTV: zdroj {id} odobratý")),
+            Err(e) => self.zaznam(format!("IPTV: odobratie zdroja – chyba ({})", druh_chyby(&e))),
+        }
+        self.uloz_stav();
+        if self.zdroj.as_ref().is_some_and(|d| d.id == id) {
+            self.zdroj = None;
+            self.zoznam = None;
+            self.nacitane = None;
+            self.program = None;
+            self.vod = Vod::default();
+        }
+        (self.posli)(SpravaIptv::Zdroje(self.zdroje_vyberu()));
+    }
+
+    /// Stanice zdroja – z pamäte, ak je ten istý zdroj stiahnutý nedávno, inak zo siete.
+    fn otvor_zdroj(&mut self, zdroj: lyra_iptv::ZdrojIptv) {
         // ten istý zdroj stiahnutý nedávno → stanice z pamäte (bez siete)
         if let (Some(z), Some(d), Some(t)) = (&self.zoznam, &self.zdroj, self.nacitane)
             && d.id == zdroj.id
@@ -1343,6 +1423,8 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::Uloha(u) => v.krok = KrokIptv::Prehraj(u),
+            // obrazovka správy zdrojov čaká na C (#22 7441023537)
+            SpravaIptv::Zdroje(z) => v.zaznam.push(format!("IPTV: zdrojov {}", z.len())),
             SpravaIptv::Vod(u) => {
                 // záložky Živé · Filmy · Seriály aj v knižnici (OK na Živé = Zavriet → stanice)
                 let k = orchidea_tv::iptv::KniznicaVod::nova(self.stupnica, *u, self.vod_druh).so_zivymi();
@@ -1616,6 +1698,27 @@ mod testy {
         assert!(matches!(dalsia(), SpravaIptv::VodPlagat(DruhVod::Filmy, 101, _)));
         assert_eq!(rok_z_datumu(Some("2020-01-02")), Some(2020));
         assert_eq!(rok_z_datumu(Some("n/a")), None);
+        // správa zdrojov: zoznam (aktívny Xtream), odobratie – heslo zmizne z oboch slotov karty
+        tx.send(PrikazIptv::Zdroje).unwrap();
+        let id = match dalsia() {
+            SpravaIptv::Zdroje(z) => {
+                assert_eq!(z.len(), 1);
+                assert!(z[0].xtream && z[0].aktivny && z[0].menovka == "Doma");
+                z[0].id.clone()
+            }
+            x => panic!("{x:?}"),
+        };
+        // otvorenie zvoleného zdroja – stanice z pamäte
+        tx.send(PrikazIptv::OtvorZdroj(id.clone())).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Stanice(u) if u.vod));
+        tx.send(PrikazIptv::OdoberZdroj(id.clone())).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::Zdroje(z) if z.is_empty()));
+        for f in std::fs::read_dir(&p.0).unwrap().flatten() {
+            let b = std::fs::read(f.path()).unwrap_or_default();
+            assert!(!String::from_utf8_lossy(&b).contains("tajne"), "heslo ostalo v {:?}", f.file_name());
+        }
+        tx.send(PrikazIptv::Otvor).unwrap();
+        assert!(matches!(dalsia(), SpravaIptv::BezZdroja));
         drop(tx);
         let _ = std::fs::remove_dir_all(&p.0);
     }
