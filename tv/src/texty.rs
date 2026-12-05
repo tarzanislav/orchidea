@@ -473,7 +473,8 @@ pub fn datum(j: Jazyk, d: Datum) -> String {
 }
 
 /// Riadok menín: prvá skupina bez krajiny, ďalšie s krajinou („Svátek: Ondřej · SK Ondrej, Andrej“). Poradie
-/// a anglické podoby mien určí systém (kalendár mien, lokalizácia); `None`, ak nie sú žiadne mená.
+/// skupín určí systém (kalendár mien, lokalizácia), mená sú v pôvodnom tvare aj v angličtine; `None`, ak nie sú
+/// žiadne mená.
 pub fn meniny(j: Jazyk, m: &[Meniny]) -> Option<String> {
     let mut casti = m.iter().filter(|s| !s.mena.is_empty());
     let prva = casti.next()?;
@@ -581,7 +582,7 @@ mod skusky {
         };
         let cs = [m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])];
         assert_eq!(meniny(Jazyk::Cs, &cs).unwrap(), "Svátek: Ondřej · SK Ondrej, Andrej");
-        assert_eq!(meniny(Jazyk::En, &[m("", &["Andrew (Ondřej)"])]).unwrap(), "Name day: Andrew (Ondřej)");
+        assert_eq!(meniny(Jazyk::En, &cs).unwrap(), "Name day: Ondřej · SK Ondrej, Andrej");
         assert_eq!(meniny(Jazyk::Sk, &[]), None);
         assert_eq!(den_kratko(Jazyk::Cs, 2), "út");
         assert_eq!(teploty(4, -1), "4°/\u{2212}1°");

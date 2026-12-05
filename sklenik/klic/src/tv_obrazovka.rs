@@ -19,7 +19,8 @@
 //!   sa pýta Open-Meteo (HTTPS, súradnice 0,1°) a údaje posiela do toho istého kanála; pri prvom spustení (nič
 //!   uložené) sa okno výberu otvorí samo. Miesto ani súradnice nejdú do záznamu.
 //! - **Meniny** (A16, R9, 4. 12. 2026): mená dňa z kalendára mien v programe (balík `orchidea-lokalizacia`) podľa
-//!   voľby `kalendar_mien=` na karte (`cz`, `sk`, `en`, `ziadny`), inak predvolene podľa jazyka; nič sa neposiela von.
+//!   voľby `kalendar_mien=` na karte (`cz`, `sk`, `ziadny`), inak predvolene podľa jazyka; mená sa neprekladajú
+//!   (vlastník 5. 12. 2026); nič sa neposiela von.
 //! - **Zdroje → Domáca sieť** otvorí server médií S3 (vlákno F, R434 – `s3::RelaciaS3`): sieť beží vo vlákne `s3`,
 //!   jeho správy idú do toho istého kanála ako tlačidlá ([`Vstup`]) – slučka sa budí len tlačidlom, správou zo
 //!   siete alebo minútou (chladný systém). Tokeny ani adresy servera nejdú na výstup (záznam).
@@ -328,14 +329,14 @@ pub fn suradnice(kraj: &str, obec: &str) -> Option<(f32, f32)> {
 /// predvolený podľa jazyka); kým nie je nastavený, české prednostne (predvolený jazyk čeština).
 static KALENDAR_MIEN: std::sync::OnceLock<KalendarMien> = std::sync::OnceLock::new();
 
-/// Meniny dňa pre Domov v poradí voľby kalendára (R9): kód krajiny „CZ“, „SK“, pri anglických podobách prázdny
-/// („Andrew (Ondřej)“). Bez údajov kalendára (súbory len s hlavičkou) prázdne – Domov meniny nezobrazí.
+/// Meniny dňa pre Domov v poradí voľby kalendára (R9): kód krajiny „CZ“, „SK“, mená v pôvodnom tvare. Bez údajov
+/// kalendára (súbory len s hlavičkou) prázdne – Domov meniny nezobrazí.
 fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<Meniny> {
     t.meniny(datum.mesiac, datum.den, kalendar)
         .into_iter()
         .map(|(krajina, mena)| Meniny {
             krajina: krajina.kod().to_string(),
-            mena: mena.into_iter().map(|m| m.into_owned()).collect(),
+            mena: mena.into_iter().map(str::to_string).collect(),
         })
         .collect()
 }
@@ -958,8 +959,8 @@ fn jazyk_z_kodu(kod: Option<&str>) -> orchidea_tv::texty::Jazyk {
     Jazyk::VSETKY.into_iter().find(|j| kod.eq_ignore_ascii_case(j.kod())).unwrap_or_default()
 }
 
-/// A16 (R9): kalendár mien z nastavenia karty (`kalendar_mien=` cz, sk, en, ziadny); bez voľby (alebo neznámy
-/// kód – vráti sa aj popis do záznamu) predvolený podľa jazyka: cs → české, sk → slovenské, en → anglické podoby.
+/// A16 (R9): kalendár mien z nastavenia karty (`kalendar_mien=` cz, sk, ziadny); bez voľby (alebo neznámy kód,
+/// aj starý `en` – vráti sa aj popis do záznamu) predvolený podľa jazyka: cs → české, sk → slovenské, en → české.
 fn kalendar_z_nastavenia(
     kod: Option<&str>,
     jazyk: orchidea_tv::texty::Jazyk,
@@ -1795,7 +1796,9 @@ mod skusky {
         // predvolený podľa jazyka; voľbu používateľa jazyk neprepíše (R9, vlastník 28. 11. 2026)
         assert_eq!(kalendar_z_nastavenia(None, Jazyk::Cs), (KalendarMien::CeskePrednostne, None));
         assert_eq!(kalendar_z_nastavenia(None, Jazyk::Sk), (KalendarMien::SlovenskePrednostne, None));
-        assert_eq!(kalendar_z_nastavenia(None, Jazyk::En), (KalendarMien::Anglicke, None));
+        assert_eq!(kalendar_z_nastavenia(None, Jazyk::En), (KalendarMien::CeskePrednostne, None));
+        // anglické podoby mien sa nepoužívajú (vlastník 5. 12. 2026) – starý kód „en“ je neznámy
+        assert!(kalendar_z_nastavenia(Some("en"), Jazyk::Sk).1.is_some_and(|n| n.contains("„en“")));
         assert_eq!(kalendar_z_nastavenia(Some("cz"), Jazyk::Sk).0, KalendarMien::CeskePrednostne);
         assert_eq!(kalendar_z_nastavenia(Some("žiadny"), Jazyk::En).0, KalendarMien::Ziadny);
         let (k, n) = kalendar_z_nastavenia(Some("nemecky"), Jazyk::Sk);
@@ -1807,10 +1810,7 @@ mod skusky {
     fn meniny_domova_podla_kalendara_a16() {
         use orchidea_tv::texty::Jazyk;
         // skúšobné tabuľky (nie skutočný kalendár)
-        let t =
-            TabulkyMien {
-                cz: "11-30\tOndřej\n", sk: "# SK\n11-30\tOndrej|Andrej\n", en: "Ondřej\tAndrew\n"
-            };
+        let t = TabulkyMien { cz: "11-30\tOndřej\n", sk: "# SK\n11-30\tOndrej|Andrej\n" };
         let d = Datum { rok: 2026, mesiac: 11, den: 30, den_v_tyzdni: 1 };
         let m = |k: &str, v: &[&str]| Meniny {
             krajina: k.into(),
@@ -1824,7 +1824,6 @@ mod skusky {
             meniny_domova(&t, d, KalendarMien::SlovenskePrednostne),
             vec![m("SK", &["Ondrej", "Andrej"]), m("CZ", &["Ondřej"])]
         );
-        assert_eq!(meniny_domova(&t, d, KalendarMien::Anglicke), vec![m("", &["Andrew (Ondřej)"])]);
         assert!(meniny_domova(&t, d, KalendarMien::Ziadny).is_empty());
         // riadok Domova (vlákno C) z týchto údajov
         let r = orchidea_tv::texty::meniny(Jazyk::Cs, &meniny_domova(&t, d, KalendarMien::CeskePrednostne));

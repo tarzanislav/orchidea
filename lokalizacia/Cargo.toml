@@ -1,6 +1,6 @@
 [package]
 name = "orchidea-lokalizacia"
-description = "Lokalizácia ORCHIDEA OS (A16, R9) – jazyk prostredia (čeština, slovenčina, angličtina), dátum, čas a čísla podľa jazyka, kalendár mien (meniny CZ a SK, anglické podoby mien)"
+description = "Lokalizácia ORCHIDEA OS (A16, R9) – jazyk prostredia (čeština, slovenčina, angličtina), dátum, čas a čísla podľa jazyka, kalendár mien (meniny CZ a SK)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -8,11 +8,12 @@
 //!   „Saturday 28 November 2026“); v češtine a slovenčine mesiac v druhom páde („sobota 28. listopadu 2026“,
 //!   „sobota 28. novembra 2026“);
 //! - **kalendár mien** ([`meniny`]): voľba nezávislá od jazyka – [`KalendarMien`] (české prednostne, slovenské
-//!   prednostne, anglické podoby mien z českého kalendára, žiadny); predvolený podľa jazyka, zmenu používateľa
-//!   zmena jazyka neprepíše. Mená ostávajú v krabičke – nič sa neposiela von.
+//!   prednostne, žiadny); predvolený podľa jazyka, zmenu používateľa zmena jazyka neprepíše. Mená sa neprekladajú
+//!   – aj v angličtine sú v pôvodnom tvare kalendára (vlastník 5. 12. 2026). Mená ostávajú v krabičke – nič sa
+//!   neposiela von.
 //!
 //! Údaje kalendárov sú v `data/` (`meniny-cz.tsv`, `meniny-sk.tsv` – Wikipédia, CC BY-SA 4.0, stiahne ich
-//! `nastroje/meniny.py` v CI; `mena-en.tsv` – vlastná tabuľka projektu). Žiadne cudzie knižnice.
+//! `nastroje/meniny.py` v CI). Žiadne cudzie knižnice.
 //!
 //! Katalóg textov (kľúč → text v každom jazyku) je zatiaľ v balíku `tv` (`tv/src/texty.rs`, vlákno C) – presun
 //! sem urobí vlákno C; tento balík dáva [`Jazyk`] a formáty, na ktoré sa katalóg prepojí.

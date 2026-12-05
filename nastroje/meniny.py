@@ -20,7 +20,7 @@ inak známe názvy); pri neúspechu skript vypíše výsledky vyhľadávania na 
 Výstup do priečinka: meniny-cz.tsv a meniny-sk.tsv (tvar lokalizacia/data: `MM-DD<TAB>meno|meno|!sviatok`),
 porovnanie-meniny.md (všetky rozdiely a rozbor dní bez mena); súhrn v Markdowne na štandardný výstup (pre
 $GITHUB_STEP_SUMMARY). Kontroly ako skúška Rustu skutocne_udaje_su_platne: 366 dní (aj 29. 2.), každý deň meno
-alebo sviatok, nič dvakrát v jednom dni; každé meno českého kalendára v lokalizacia/data/mena-en.tsv.
+alebo sviatok, nič dvakrát v jednom dni. Mená sa neprekladajú (vlastník 5. 12. 2026: „mená pre angličtinu vylúč“).
 
 Použitie: python3 nastroje/meniny.py <výstupný priečinok> [--cz-stranka WIKI:NÁZOV] [--sk-stranka WIKI:NÁZOV]
                                                         [--bez-wikidata]
@@ -41,7 +41,6 @@ import urllib.request
 from pathlib import Path
 
 KOREN = Path(__file__).resolve().parent.parent
-TABULKA_EN = KOREN / "lokalizacia" / "data" / "mena-en.tsv"
 API = {w: f"https://{w}.wikipedia.org/w/api.php" for w in ("cs", "sk", "en")}
 SPARQL = "https://query.wikidata.org/sparql"
 AGENT = "ORCHIDEA-meniny/1.0 (https://github.com/tarzanislav/orchidea; nastroje/meniny.py)"
@@ -647,19 +646,6 @@ def over(kal):
     return chyby, upozornenia
 
 
-def anglicke_chybaju(kal_cz):
-    if not TABULKA_EN.is_file():
-        return None
-    mena = set()
-    for r in TABULKA_EN.read_text(encoding="utf-8").splitlines():
-        if r.strip() and not r.startswith("#") and "\t" in r:
-            mena.add(r.split("\t", 1)[0].strip())
-    chybaju = []
-    for (_, _), (m, _) in sorted(kal_cz.items()):
-        chybaju += [x for x in m if x not in mena and x not in chybaju]
-    return chybaju
-
-
 def norm(meno):
     return unicodedata.normalize("NFC", meno).casefold()
 
@@ -853,15 +839,6 @@ def hlavny(argv):
             suhrn.append(f"- upozornenie: {u}")
         suhrn.append("- vzorka (posúdi A):")
         suhrn += [f"  - {popis_dna(kal, m, d)}" for m, d in VZORKA]
-        if k == "CZ":
-            chybaju = anglicke_chybaju(kal)
-            if chybaju is None:
-                suhrn.append("- anglické podoby: tabuľka lokalizacia/data/mena-en.tsv chýba")
-            elif chybaju:
-                suhrn.append(f"- **anglické podoby: v mena-en.tsv chýba {len(chybaju)} mien** (doplniť podobu "
-                             f"alebo -): {', '.join(chybaju)}")
-            else:
-                suhrn.append("- anglické podoby: každé meno českého kalendára je v mena-en.tsv")
         # porovnania
         porovnanie.append(f"## {k}: {zdroj}")
         druhe = []

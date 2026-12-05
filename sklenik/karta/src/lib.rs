@@ -523,7 +523,7 @@ pub struct NastavenieZariadenia {
     /// A11: rola zariadenia (`rola=zberac` – server zberača meraní).
     pub rola: Option<String>,
     /// A16 (R9, 4. 12. 2026): kalendár mien na Domove TV – `cz` (české mená, potom slovenské), `sk` (slovenské,
-    /// potom české), `en` (anglické podoby mien), `ziadny`; prázdne alebo chýba = predvolený podľa jazyka. Význam
+    /// potom české), `ziadny`; prázdne alebo chýba = predvolený podľa jazyka (mená sa neprekladajú). Význam
     /// kódu (aj s diakritikou, napr. `žiadny`) určí balík `orchidea-lokalizacia` (`KalendarMien::z_kodu`).
     pub kalendar_mien: Option<String>,
 }
@@ -646,8 +646,9 @@ impl NastavenieZariadenia {
                 {
                     n.kalendar_mien = Some(v.to_lowercase())
                 }
-                "kalendar_mien" => upozornenia
-                    .push(format!("riadok {}: kalendar_mien má byť cz, sk, en alebo ziadny", i + 1)),
+                "kalendar_mien" => {
+                    upozornenia.push(format!("riadok {}: kalendar_mien má byť cz, sk alebo ziadny", i + 1))
+                }
                 "rola" if ROLY.contains(&v) => n.rola = Some(v.to_string()),
                 "rola" => upozornenia.push(format!("riadok {}: rola má byť {}", i + 1, ROLY.join(" alebo "))),
                 "meranie" => match ano_nie(v) {

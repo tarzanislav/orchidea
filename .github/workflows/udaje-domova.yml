@@ -135,7 +135,7 @@ jobs:
           cp meniny/*.tsv lokalizacia/data/
           cargo test --locked -p orchidea-lokalizacia -- --nocapture skutocne_udaje_su_platne 2>&1 | tee meniny-rust.txt
           echo "### Kontrola v Ruste" >> "$GITHUB_STEP_SUMMARY"
-          grep -E "meniny-|mena-en|test result|panicked|chýba" meniny-rust.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E "meniny-|test result|panicked|chýba" meniny-rust.txt | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY" || true
           grep -q "test result: ok" meniny-rust.txt
       - name: Výsledok skriptu
         if: steps.stiahni.outputs.kod != '0'

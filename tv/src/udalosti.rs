@@ -49,7 +49,7 @@ pub struct Datum {
 /// Stav počasia (zjednodušený z kódu služby – prevod robí A14).
 pub use orchidea_vzhlad::prvky_tv::StavPocasia;
 
-/// Meniny jednej krajiny – kód krajiny („CZ“, „SK“; prázdny pri anglických podobách) a mená v poradí kalendára.
+/// Meniny jednej krajiny – kód krajiny („CZ“, „SK“) a mená v poradí kalendára (v pôvodnom tvare, bez prekladu).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Meniny {
     pub krajina: String,
