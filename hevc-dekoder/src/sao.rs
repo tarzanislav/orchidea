@@ -182,14 +182,26 @@ pub fn sao_riadok_v_pase(
             }
             continue;
         }
+        // úseky stĺpcov CTB so SAO (so susednou vzorkou na každej strane pre hranový posun): riadky pred SAO sa
+        // kopírujú len tu – CTB bez SAO (vo filmoch často ¾) sa nečítajú vôbec
+        let mut useky: Vec<(usize, usize)> = Vec::new();
+        for u in ulohy.iter().filter_map(|u| u[c].as_ref()).filter(|u| u.typ != 0) {
+            let (a, b) = (u.oblast.x0.saturating_sub(1), (u.oblast.x1 + 1).min(sirka));
+            match useky.last_mut() {
+                Some(p) if a <= p.1 => p.1 = p.1.max(b),
+                _ => useky.push((a, b)),
+            }
+        }
         let [hore_v, stred_v] = vyrovnavac;
         hore_v.resize(sirka, 0);
         stred_v.resize(sirka, 0);
         for y in y_od..y_do {
             let iy = (y - y0_pasu) * krok;
-            match d {
-                Some(d) if y >= hranica => stred_v[..sirka].copy_from_slice(&d.riadok(y)[..sirka]),
-                _ => stred_v[..sirka].copy_from_slice(&r.data[iy..iy + sirka]),
+            for &(a, b) in &useky {
+                match d {
+                    Some(d) if y >= hranica => stred_v[a..b].copy_from_slice(&d.riadok(y)[a..b]),
+                    _ => stred_v[a..b].copy_from_slice(&r.data[iy + a..iy + b]),
+                }
             }
             let (pred, za) = r.data.split_at_mut(iy);
             let (riadok_y, za) = za.split_at_mut(krok.min(za.len()));
@@ -208,8 +220,11 @@ pub fn sao_riadok_v_pase(
             } else {
                 &[]
             };
-            if y >= hranica {
-                riadok_y.copy_from_slice(&stred_v[..sirka]);
+            if let Some(d) = d
+                && y >= hranica
+            {
+                // odblokované spodné riadky z okraja pásu pod – celá šírka (aj CTB bez SAO)
+                riadok_y.copy_from_slice(&d.riadok(y)[..sirka]);
             }
             let zdroj = TriRiadky { y, hore, stred: &stred_v[..sirka], dole };
             for (u, t) in ulohy.iter().zip(&tabulky) {
