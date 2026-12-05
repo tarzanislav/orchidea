@@ -7,8 +7,9 @@ prevzatého kódu. Sieť zabezpečuje `orchidea-siet` (HTTP/1.1, TLS 1.3), JSON 
 Pre obsah **mimo servera S3** (karta, USB, IPTV a Xtream VOD, sieťové priečinky) hlási LÝRA pozreté priamo
 službe; obsah zo servera S3 sleduje server S3 sám.
 
-**Adresa služby ani token nie sú nikde napísané.** Adresu zadá vlastník v nastaveniach krabičky (rovnako pôjde
-aj iná služba s podobným rozhraním), osobný token prenesie zberač z PC (nikdy nie ovládačom, nikdy do chatu).
+**Adresa služby ani token nie sú nikde napísané.** Adresu aj osobný token zadá vlastník v okne zberača na PC
+(„Sledovanie pozretého…“) a zberač ich prenesie cez server na krabičky (rovnako pôjde aj iná služba s podobným
+rozhraním) – nikdy nie ovládačom, nikdy do chatu.
 `Debug` ani chyby ich nevypíšu, tajné texty z odpovedí sa zo surového JSON odstránia. Do zberača meraní ide len
 súhrn číslami („sledovanie: odoslané N, čaká M“) – nikdy tituly ani token.
 
@@ -29,7 +30,7 @@ správca systému KLÍČ.
 | zbierky | `chcem_vidiet` (+ `_pridaj`, `_odober`, `_stav`), `oblubene` (+ `_pridaj`, `_odober`, `_stav`), `hodnotenia`, `hodnot` (1–10, mimo rozsah sa nič nepošle), `hodnotenie_zrus`, `hodnotenie_stav` |
 | vlastné zoznamy | `zoznamy`, `zoznam` (strana), `zoznam_cely` (koniec podľa `item_count`), `zoznam_vytvor`, `zoznam_uprav`, `zoznam_zmaz`, `zoznam_kopiruj`, `zoznam_pridaj`, `zoznam_odober`, `zoznam_poradie` |
 | stránkovanie | `Strana` (`limit`, `offset`, `extended=full`), stropy koncových bodov (`STROP_*` – `limit` sa obmedzí v klientovi), `vsetky` / `vsetky_strany` (koniec pri kratšej strane) |
-| fronta na karte | `Fronta` (čistá logika), `TrvalaFronta` s `UlozenieFronty` (`PametFronty`, `SuborFronty` – atomický zápis, práva 0600), `Klient::nahlas`, `Klient::odosli_frontu` |
+| fronta na karte | `Fronta` (čistá logika), `TrvalaFronta` s `UlozenieFronty` (`PametFronty`, `SuborFronty` – dva striedané sloty s CRC-32, bez premenovania (FAT), práva 0600), `Klient::nahlas`, `Klient::odosli_frontu` |
 | rozpoznanie titulu | `rozpoznaj(meno súboru)` → názov, rok, sezóna, diel, identifikátory zo značiek `{tmdb-…}` |
 
 **Identifikátory sú zameniteľné:** `Identifikatory` (vlastné id služby, `tmdb`, `imdb`, `tvdb`, `trakt` – posielajú

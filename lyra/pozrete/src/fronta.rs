@@ -1,7 +1,7 @@
 //! **Fronta na karte** – hlásenia prehrávania a pozretého, keď sieť nejde; odošlú sa neskôr v poradí.
 //!
 //! Čistá logika ([`Fronta`]) je oddelená od úložiska ([`UlozenieFronty`] – v pamäti [`PametFronty`], v súbore
-//! [`SuborFronty`] s atomickým zápisom). Pravidlá, aby **starší zápis nič neprepísal**:
+//! [`SuborFronty`] s dvoma striedanými slotmi). Pravidlá, aby **starší zápis nič neprepísal**:
 //!
 //! - novší `start`/`pause` toho istého titulu nahradí čakajúci `start`/`pause` (platí posledné miesto),
 //! - `stop` toho istého titulu nahradí čakajúce `start`/`pause`; `clear` tiež (čakajúce `stop` ostanú – boli to
@@ -225,80 +225,123 @@ impl UlozenieFronty for PametFronty {
     }
 }
 
-/// Fronta v súbore JSON: zápis do nového súboru vedľa (práva 0600 – identifikátory titulov sú súkromné),
-/// `fsync`, premenovanie na pôvodné meno (atomická výmena – POSIX `rename`) a `fsync` priečinka.
+/// Fronta v súbore na karte (FAT): **dva sloty** `<meno>.1` a `<meno>.2` sa striedajú – zápis ide vždy do staršieho
+/// slotu, takže výpadok napájania uprostred zápisu poškodí len ten a novší ostane (premenovanie na FAT nie je pri
+/// výpadku bezpečné). Slot má prvý riadok `LYRA-FRONTA 1 poradie=<n> crc=<CRC-32 textu, 8 hex>` a za ním JSON;
+/// platí platný slot s vyšším poradím. Súbory majú práva 0600 (identifikátory titulov sú súkromné). Starý jeden
+/// súbor `<meno>` (atomické premenovanie) sa prečíta, keď žiadny slot nie je, a po prvom zápise sa zmaže.
 #[derive(Debug, Clone)]
 pub struct SuborFronty {
     cesta: PathBuf,
+    /// poradie a slot (1, 2) posledného platného zápisu
+    posledny: Option<(u64, u8)>,
 }
 
 impl SuborFronty {
     pub fn novy(cesta: impl Into<PathBuf>) -> SuborFronty {
-        SuborFronty { cesta: cesta.into() }
+        SuborFronty { cesta: cesta.into(), posledny: None }
     }
 
     pub fn cesta(&self) -> &Path {
         &self.cesta
     }
 
-    fn docasny(&self) -> PathBuf {
+    /// Cesta slotu 1 alebo 2.
+    pub fn slot(&self, cislo: u8) -> PathBuf {
         let mut meno = self.cesta.file_name().map(|m| m.to_os_string()).unwrap_or_default();
-        meno.push(".novy");
+        meno.push(format!(".{cislo}"));
         self.cesta.with_file_name(meno)
+    }
+
+    /// Obsah slotu, ak je platný: (poradie, JSON).
+    fn citaj_slot(&self, cislo: u8) -> Option<(u64, Vec<u8>)> {
+        let b = std::fs::read(self.slot(cislo)).ok()?;
+        let koniec = b.iter().position(|&x| x == b'\n')?;
+        let hlavicka = std::str::from_utf8(&b[..koniec]).ok()?;
+        let mut casti = hlavicka.split(' ');
+        if casti.next() != Some("LYRA-FRONTA") || casti.next() != Some("1") {
+            return None;
+        }
+        let poradie = casti.next()?.strip_prefix("poradie=")?.parse::<u64>().ok()?;
+        let crc = u32::from_str_radix(casti.next()?.strip_prefix("crc=")?, 16).ok()?;
+        let text = b[koniec + 1..].to_vec();
+        (crc32(&text) == crc).then_some((poradie, text))
     }
 }
 
-/// `fsync` priečinka po premenovaní (POSIX); inde sa vynechá.
-fn zapis_priecinok(p: Option<&Path>) {
-    #[cfg(unix)]
-    if let Some(p) = p.filter(|p| !p.as_os_str().is_empty())
-        && let Ok(d) = std::fs::File::open(p)
-    {
-        let _ = d.sync_all();
+/// CRC-32 (IEEE 802.3, polynóm 0x04C11DB7 v obrátenom poradí bitov 0xEDB88320, počiatok a záver 0xFFFFFFFF).
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+        }
     }
-    #[cfg(not(unix))]
-    let _ = p;
+    !c
+}
+
+fn rozober_frontu(b: &[u8]) -> io::Result<Vec<ZaznamFronty>> {
+    let j = rozober_json(b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let zaznamy = match j.kluc("zaznamy") {
+        Some(Json::Pole(p)) => p,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "súbor fronty bez záznamov")),
+    };
+    Ok(zaznamy.iter().filter_map(ZaznamFronty::z_json).collect())
 }
 
 impl UlozenieFronty for SuborFronty {
     fn nacitaj(&mut self) -> io::Result<Vec<ZaznamFronty>> {
-        let b = match std::fs::read(&self.cesta) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let j = rozober_json(&b).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let zaznamy = match j.kluc("zaznamy") {
-            Some(Json::Pole(p)) => p,
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "súbor fronty bez záznamov")),
-        };
-        Ok(zaznamy.iter().filter_map(ZaznamFronty::z_json).collect())
+        let najnovsi = [1u8, 2]
+            .into_iter()
+            .filter_map(|c| self.citaj_slot(c).map(|(p, t)| (p, c, t)))
+            .max_by_key(|&(p, _, _)| p);
+        if let Some((poradie, slot, text)) = najnovsi {
+            self.posledny = Some((poradie, slot));
+            return rozober_frontu(&text);
+        }
+        // starý jeden súbor (pred dvoma slotmi)
+        match std::fs::read(&self.cesta) {
+            Ok(b) => rozober_frontu(&b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
     }
 
     fn uloz(&mut self, zaznamy: &[ZaznamFronty]) -> io::Result<()> {
         if let Some(p) = self.cesta.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(p)?;
         }
-        let docasny = self.docasny();
-        let _ = std::fs::remove_file(&docasny);
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        let mut f = o.open(&docasny)?;
+        if self.posledny.is_none() {
+            // po štarte bez načítania: zisti, ktorý slot je novší
+            self.posledny = [1u8, 2]
+                .into_iter()
+                .filter_map(|c| self.citaj_slot(c).map(|(p, _)| (p, c)))
+                .max_by_key(|&(p, _)| p);
+        }
+        let (poradie, slot) = match self.posledny {
+            Some((p, s)) => (p + 1, 3 - s),
+            None => (1, 1),
+        };
         let j = Json::Objekt(vec![
             ("verzia".into(), Json::from(1u32)),
             ("zaznamy".into(), Json::Pole(zaznamy.iter().map(ZaznamFronty::json).collect())),
         ]);
         let mut text = j.zapis();
         text.push('\n');
-        let zapis = f.write_all(text.as_bytes()).and_then(|_| f.sync_all());
-        drop(f);
-        if let Err(e) = zapis.and_then(|_| std::fs::rename(&docasny, &self.cesta)) {
-            let _ = std::fs::remove_file(&docasny);
-            return Err(e);
-        }
-        zapis_priecinok(self.cesta.parent());
+        let mut obsah =
+            format!("LYRA-FRONTA 1 poradie={poradie} crc={:08x}\n", crc32(text.as_bytes())).into_bytes();
+        obsah.extend_from_slice(text.as_bytes());
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(self.slot(slot))?;
+        f.write_all(&obsah)?;
+        f.sync_all()?;
+        self.posledny = Some((poradie, slot));
+        // starý jeden súbor už netreba
+        let _ = std::fs::remove_file(&self.cesta);
         Ok(())
     }
 }
@@ -566,32 +609,43 @@ mod skusky {
 
     #[test]
     #[cfg_attr(target_family = "wasm", ignore = "WebAssembly – bez dočasného priečinka")]
-    fn subor_atomicky_a_sukromny() {
+    fn subor_dva_sloty_a_sukromny() {
         let dir = std::env::temp_dir().join(format!("lyra-pozrete-fronta-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = SuborFronty::novy(dir.join("sledovanie").join("fronta.json"));
-        assert!(s.nacitaj().unwrap().is_empty());
+        let cesta = dir.join("sledovanie").join("fronta.json");
+        // starý jeden súbor sa prečíta a po prvom zápise zmaže
+        std::fs::create_dir_all(cesta.parent().unwrap()).unwrap();
+        std::fs::write(&cesta, br#"{"zaznamy":[{"druh":"pozrete","ciel":{"movie":{"tmdb":7}},"cas":3}]}"#)
+            .unwrap();
+        let mut s = SuborFronty::novy(&cesta);
+        assert_eq!(s.nacitaj().unwrap().len(), 1);
         s.uloz(&[sc(1, Akcia::Stop, 90.0, 1)]).unwrap();
-        // zvyšok po páde uprostred zápisu nesmie prekážať
-        std::fs::write(s.docasny(), b"{polovica").unwrap();
+        assert!(!cesta.exists() && s.slot(1).exists());
         s.uloz(&[sc(1, Akcia::Stop, 90.0, 1), sc(2, Akcia::Pauza, 5.0, 2)]).unwrap();
-        assert_eq!(s.nacitaj().unwrap().len(), 2);
-        assert!(!s.docasny().exists());
+        assert!(s.slot(2).exists());
+        assert_eq!(SuborFronty::novy(&cesta).nacitaj().unwrap().len(), 2, "platí slot s vyšším poradím");
+        // výpadok uprostred zápisu do staršieho slotu (1): novší (2) ostane
+        let mut z = SuborFronty::novy(&cesta);
+        z.nacitaj().unwrap();
+        z.uloz(&[sc(3, Akcia::Start, 1.0, 3)]).unwrap();
+        let mut b = std::fs::read(s.slot(1)).unwrap();
+        let n = b.len();
+        b.truncate(n - 5);
+        std::fs::write(s.slot(1), &b).unwrap();
+        let mut po_vypadku = SuborFronty::novy(&cesta);
+        assert_eq!(po_vypadku.nacitaj().unwrap().len(), 2, "poškodený slot sa nepoužije");
+        // ďalší zápis ide znova do poškodeného (staršieho) slotu
+        po_vypadku.uloz(&[sc(4, Akcia::Stop, 95.0, 4)]).unwrap();
+        assert_eq!(SuborFronty::novy(&cesta).nacitaj().unwrap().len(), 1);
+        assert!(SuborFronty::novy(&cesta).citaj_slot(1).is_some());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let m = std::fs::metadata(s.cesta()).unwrap().permissions().mode() & 0o777;
+            let m = std::fs::metadata(s.slot(1)).unwrap().permissions().mode() & 0o777;
             assert_eq!(m, 0o600, "fronta je súkromná");
         }
-        // poškodený záznam sa preskočí, poškodený súbor je chyba
-        std::fs::write(
-            s.cesta(),
-            br#"{"zaznamy":[{"druh":"iny"},{"druh":"pozrete","ciel":{"movie":{"tmdb":7}},"cas":3}]}"#,
-        )
-        .unwrap();
-        assert_eq!(s.nacitaj().unwrap().len(), 1);
-        std::fs::write(s.cesta(), b"{}").unwrap();
-        assert_eq!(s.nacitaj().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        // CRC-32 IEEE: „123456789“ = 0xCBF43926
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1437,7 +1437,16 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             Err(_) => return None,
         }
     };
-    let (v, r) = crate::prehravac::prehraj(subor, None, &|riadok| println!("{riadok}"), &mut prikazy);
+    // hlásenie pozretého (A, H17): štart, pauza a stop s percentami; nerozpoznaný titul (domáce video) sa nehlási
+    let mut pozrete = HlaseniePozreteho::novy(subor);
+    let (v, r) = crate::prehravac::prehraj_s_kolom(
+        subor,
+        None,
+        &|riadok| println!("{riadok}"),
+        &mut prikazy,
+        &mut |p| pozrete.kolo(p),
+    );
+    pozrete.koniec();
     let stav = match r {
         Ok(()) => "ok",
         Err(e) => {
@@ -1447,6 +1456,42 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
     };
     println!("{}", v.riadok(stav));
     koniec.get()
+}
+
+/// Hlásenie pozretého pri filme z karty alebo USB (H17): štart pri prvom kole, pauza a pokračovanie pri zmene stavu,
+/// stop na konci; percentá z polohy a dĺžky súboru. Bez rozpoznaného titulu sa nehlási nič.
+struct HlaseniePozreteho {
+    titul: Option<crate::pozrete::Titul>,
+    /// posledný nahlásený stav: `None` = ešte nič, `Some(pauza)`
+    pauza: Option<bool>,
+    percenta: f64,
+}
+
+impl HlaseniePozreteho {
+    fn novy(subor: &Path) -> HlaseniePozreteho {
+        let meno = subor.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+        HlaseniePozreteho { titul: crate::pozrete::Titul::zo_suboru(&meno), pauza: None, percenta: 0.0 }
+    }
+
+    fn kolo(&mut self, p: &orchidea_media::prehravanie::Prehravanie) {
+        let Some(titul) = self.titul.as_ref() else { return };
+        let st = p.stav(crate::sys::monotonny_ns());
+        if let (Some(cas), Some(dlzka)) = (st.cas_ns, p.info().trvanie_ns.filter(|d| *d > 0)) {
+            self.percenta = (cas as f64 * 100.0 / dlzka as f64).clamp(0.0, 100.0);
+        }
+        if self.pauza != Some(st.pauza) {
+            self.pauza = Some(st.pauza);
+            let akcia = if st.pauza { lyra_pozrete::Akcia::Pauza } else { lyra_pozrete::Akcia::Start };
+            crate::pozrete::nahlas(titul.clone(), akcia, self.percenta);
+        }
+    }
+
+    fn koniec(self) {
+        // stop len po štarte (film sa nemusel ani otvoriť)
+        if let (Some(titul), Some(_)) = (self.titul, self.pauza) {
+            crate::pozrete::nahlas(titul, lyra_pozrete::Akcia::Stop, self.percenta);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

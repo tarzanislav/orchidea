@@ -418,12 +418,23 @@ pub fn prehraj(
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
 ) -> (Vysledok, Result<(), String>) {
+    prehraj_s_kolom(subor, najviac, hlas, prikazy, &mut |_| {})
+}
+
+/// Ako [`prehraj`], `kolo` dostane v každom kole slučky stav prehrávania (napr. pre hlásenie pozretého).
+pub fn prehraj_s_kolom(
+    subor: &Path,
+    najviac: Option<Duration>,
+    hlas: &dyn Fn(&str),
+    prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+    kolo: &mut dyn FnMut(&Prehravanie),
+) -> (Vysledok, Result<(), String>) {
     let nazov = subor.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
     let otvor = || -> Result<Box<dyn Kontajner>, String> {
         let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
         kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
     };
-    prehraj_zdroj(&nazov, &otvor, &mut |_, _, _| {}, najviac, hlas, prikazy, &mut None)
+    prehraj_zdroj(&nazov, &otvor, &mut |p, _, _| kolo(p), najviac, hlas, prikazy, &mut None)
 }
 
 /// Film zo servera médií S3 (D, S3-2): zdroj zo siete vo vlákne, hlásenie priebehu na výstup (len čísla). V riadku
