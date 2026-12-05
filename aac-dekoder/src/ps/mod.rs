@@ -7,5 +7,9 @@
 //!
 //! **Moduly:**
 //! - [`syntax`] – `ps_data` (hlavička, obálky, IID a ICC s rozdielmi v čase a frekvencii), stav medzi rámcami.
+//! - [`hybrid`] – hybridná banka 10/20: pásma QMF 0–2 na 10 pod-pásiem (13-koeficientové filtre), syntéza súčtom.
+//! - [`stereo`] – dekorelátor (všepriepustné filtre, oneskorenia, detekcia prechodov) a miešanie Ra/Rb.
 
+pub mod hybrid;
+pub mod stereo;
 pub mod syntax;
