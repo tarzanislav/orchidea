@@ -409,6 +409,22 @@
       "posudenie_charty": "slobodné nástroje a verejné skúšobné dáta normy použité len ako rozhodcovia správnosti; žiadny ich kód nie je v ORCHIDEI a zdrojový kód cudzích dekodérov AAC sa nečíta"
     },
     {
+      "meno": "ETSI ES 201 980 V1.2.2 (2003-04) – Digital Radio Mondiale, kap. 5.6 a príloha I (SBR): okno banky QMF, Huffmanove tabuľky SBR, tabuľka šumu V a konštanty postupu SBR (krížová kontrola konštánt: ETSI TS 126 402 V19.0.0)",
+      "trieda": "B",
+      "licencia": "texty noriem ETSI na bezplatné stiahnutie (etsi.org); v repozitári sú len čísla tabuliek s odkazom na číslo tabuľky, žiadny text normy",
+      "kde": "aac-dekoder/src/tabulky/sbr.rs – čísla tab. I.1, I.3 – I.12, I.13 a konštanty kap. 5.6.2 (strojový prepis z PDF, ktoré sa číta mimo repozitára)",
+      "ucel": "HE-AAC (D4d): tabuľky rozšírenia pásma SBR pre vlastný dekodér AAC; zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1) sa overí z verejného návrhu PDAM 1 (SC29 N4858) a FFmpeg ako rozhodcom v CI",
+      "posudenie_charty": "mierový účel (prehrávanie zvuku); len čísla z verejnej normy, žiadny cudzí kód; zdrojový kód cudzích dekodérov SBR a PS sa nečíta"
+    },
+    {
+      "meno": "3GPP SP-040428 = návrh 3GPP TS 26.401 V1.0.0 (2004-06), kap. 8 a prílohy 8.A, 8.B (parametrické stereo): Huffmanove knihy PS, kvantizačné mriežky, prototypy hybridnej banky a konštanty dekorelátora (opravy podľa verejnej ukážky ISO/IEC 14496-3 Amd 2/Cor 1:2005)",
+      "trieda": "B",
+      "licencia": "verejný dokument 3GPP na bezplatné stiahnutie; v repozitári sú len čísla tabuliek s odkazom na číslo tabuľky, žiadny text dokumentu",
+      "kde": "aac-dekoder/src/tabulky/ps.rs – čísla tab. 8.2–8.9, 8.11–8.17 a 8.B.3–8.B.7 (strojový prepis z PDF, ktoré sa číta mimo repozitára)",
+      "ucel": "HE-AAC v2 (D4d): tabuľky parametrického stereo pre vlastný dekodér AAC; zhoda s konečnou normou (ISO/IEC 14496-3 Amd 2 a Cor 1) sa overí FFmpeg ako rozhodcom v CI",
+      "posudenie_charty": "mierový účel (prehrávanie zvuku); len čísla z verejného dokumentu, žiadny cudzí kód; zdrojový kód cudzích dekodérov PS sa nečíta"
+    },
+    {
       "meno": "skúšobné vektory Project Wycheproof (C2SP/wycheproof, testvectors_v1) – A12-W",
       "trieda": "B",
       "licencia": "Apache-2.0 (Copyright 2016-2026 The Wycheproof Authors)",
