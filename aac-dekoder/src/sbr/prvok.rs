@@ -9,9 +9,12 @@ use super::kanal::{KanalSbr, RamecSbr};
 use super::obalky::{
     StavObaliek, dekoduj_obalky, dekoduj_sum, energia_obalky, energia_vazby, pomer_sumu, pomer_sumu_vazby,
 };
+use super::qmf::{Komplex, PASIEM_SYNTEZY, SyntezaQmf};
 use super::syntax::{HlavickaSbr, Rozmery, UdajeSbr, citaj_data, citaj_zaciatok};
 use super::uprava::{Mriezka, Nastavenia};
 use crate::bity::Bity;
+use crate::ps::stereo::StereoPs;
+use crate::ps::syntax::{RamecPs, StavPs};
 use crate::tabulky::sbr::{MAX_KANALOV_SBR, posun_startu_mpeg};
 use orchidea_jadro::Vysledok;
 
@@ -57,8 +60,23 @@ pub struct PrvokSbr {
     kanaly: Vec<KanalSbr>,
     stav: Vec<StavObaliek>,
     udaje: Option<UdajeSbr>,
+    /// parametrické stereo (mono SCE → 2 kanály), ak je povolené
+    ps: Option<Box<StavStereo>>,
     /// rámcov s prečítanými údajmi SBR (štatistika)
     pub ramcov_s_udajmi: u64,
+    /// rámcov s parametrami PS (štatistika)
+    pub ramcov_s_ps: u64,
+}
+
+/// Stav PS prvku: syntax, dekorelátor a miešanie, druhá banka syntézy (pravý kanál).
+#[derive(Debug, Clone)]
+struct StavStereo {
+    syntax: StavPs,
+    stereo: StereoPs,
+    synteza: SyntezaQmf,
+    ramec: Option<RamecPs>,
+    lavy: Vec<[Komplex; PASIEM_SYNTEZY]>,
+    pravy: Vec<[Komplex; PASIEM_SYNTEZY]>,
 }
 
 impl PrvokSbr {
@@ -70,8 +88,29 @@ impl PrvokSbr {
             kanaly: (0..kanalov).map(|_| KanalSbr::novy()).collect(),
             stav: vec![StavObaliek::default(); kanalov],
             udaje: None,
+            ps: None,
             ramcov_s_udajmi: 0,
+            ramcov_s_ps: 0,
         }
+    }
+
+    /// Mono prvok s parametrickým stereom: výstup sú 2 kanály (kým nepríde prvá hlavička PS, oba rovnaké).
+    pub fn novy_s_ps(fs: u32) -> PrvokSbr {
+        let mut p = PrvokSbr::novy(fs, 1);
+        p.ps = Some(Box::new(StavStereo {
+            syntax: StavPs::default(),
+            stereo: StereoPs::nove(),
+            synteza: SyntezaQmf::nova(),
+            ramec: None,
+            lavy: vec![[Komplex::NULA; PASIEM_SYNTEZY]; 32],
+            pravy: vec![[Komplex::NULA; PASIEM_SYNTEZY]; 32],
+        }));
+        p
+    }
+
+    /// Počet výstupných kanálov (pri PS 2).
+    pub fn vystupnych_kanalov(&self) -> usize {
+        if self.ps.is_some() { 2 } else { self.kanaly.len() }
     }
 
     pub fn kanalov(&self) -> usize {
@@ -110,7 +149,12 @@ impl PrvokSbr {
         let t = &n.tabulky;
         let rozmery =
             Rozmery { n_low: t.nizke.len() - 1, n_high: t.vysoke.len() - 1, nq: t.sumove.len() - 1 };
-        let (vazba, kanaly) = citaj_data(b, self.kanaly.len() == 2, h.amp_res, &rozmery)?;
+        let ps_stav = self.ps.as_mut().map(|p| &mut p.syntax);
+        let (vazba, kanaly, ps) = citaj_data(b, self.kanaly.len() == 2, h.amp_res, &rozmery, ps_stav)?;
+        if let (Some(p), Some(r)) = (self.ps.as_mut(), ps) {
+            p.ramec = Some(r);
+            self.ramcov_s_ps += 1;
+        }
         if kanaly.len() != self.kanaly.len() {
             return Ok(());
         }
@@ -123,8 +167,9 @@ impl PrvokSbr {
     pub fn spracuj(&mut self, jadra: &[&[f32]], vystupy: &mut [&mut [f32]]) {
         let udaje = self.udaje.take();
         let (Some(u), Some(h), Some(n)) = (udaje.as_ref(), self.hlavicka, self.nastroje.as_ref()) else {
-            for ((k, j), v) in self.kanaly.iter_mut().zip(jadra).zip(vystupy.iter_mut()) {
-                k.spracuj(j, None, v);
+            for (ch, (k, j)) in self.kanaly.iter_mut().zip(jadra).enumerate() {
+                k.priprav(j, None);
+                Self::vystup(k, self.ps.as_deref_mut(), ch, vystupy);
             }
             return;
         };
@@ -173,7 +218,7 @@ impl PrvokSbr {
             interpolacia: h.interpol_freq,
             vyhladzovanie: !h.smoothing_mode,
         };
-        for (ch, ((kanal, j), v)) in self.kanaly.iter_mut().zip(jadra).zip(vystupy.iter_mut()).enumerate() {
+        for (ch, (kanal, j)) in self.kanaly.iter_mut().zip(jadra).enumerate() {
             let k = &u.kanaly[ch];
             let mriezka = Mriezka {
                 t_e: k.mriezka.t_e.clone(),
@@ -193,7 +238,29 @@ impl PrvokSbr {
                 sinusy: &k.sinusy,
                 nastavenia,
             };
-            kanal.spracuj(j, Some(&ramec), v);
+            kanal.priprav(j, Some(&ramec));
+            Self::vystup(kanal, self.ps.as_deref_mut(), ch, vystupy);
+        }
+    }
+
+    /// Syntéza kanála `ch`; pri PS (mono prvok) stereo do `vystupy[0]` a `vystupy[1]`.
+    fn vystup(kanal: &mut KanalSbr, ps: Option<&mut StavStereo>, ch: usize, vystupy: &mut [&mut [f32]]) {
+        match ps {
+            Some(p) if vystupy.len() >= 2 => {
+                let dopredu = kanal.dopredu::<3>();
+                let ramec = p.ramec.take();
+                p.stereo.spracuj(kanal.vstup_syntezy(), &dopredu, ramec.as_ref(), &mut p.lavy, &mut p.pravy);
+                let lavy = std::mem::take(&mut p.lavy);
+                kanal.syntetizuj(&lavy, vystupy[0]);
+                p.lavy = lavy;
+                for (l, r) in p.pravy.iter().enumerate() {
+                    p.synteza.podvzorok(r, &mut vystupy[1][64 * l..64 * l + 64]);
+                }
+            }
+            _ => {
+                let x = kanal.vstup_syntezy().to_vec();
+                kanal.syntetizuj(&x, vystupy[ch]);
+            }
         }
     }
 }

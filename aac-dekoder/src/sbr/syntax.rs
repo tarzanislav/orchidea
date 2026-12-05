@@ -4,12 +4,13 @@
 //! `sbr_envelope`, `sbr_noise`, `sinusoidal_coding`. Výsledok sú prečítané hodnoty (rozdiely obálok a šumu);
 //! dekódovanie a dekvantizácia sú v [`super::obalky`].
 //!
-//! Podľa konečného Amd 1 sa `bs_samplerate_mode` (len v návrhu N5203) nečíta. Rozšírené údaje (`bs_extended_data`,
-//! neskôr PS) sa zatiaľ preskočia. [!][H] Pri väzbe sa mriežka a `invf_mode` kanála 1 preberú z kanála 0 (N5203 to
+//! Podľa konečného Amd 1 sa `bs_samplerate_mode` (len v návrhu N5203) nečíta. V rozšírených údajoch
+//! (`bs_extended_data`) sa pri SCE prečíta PS (`bs_extension_id = 2`, SP príloha 8.A), ostatné sa preskočia. [!][H] Pri väzbe sa mriežka a `invf_mode` kanála 1 preberú z kanála 0 (N5203 to
 //! nepíše, `sbr_dtdf(1)` to potrebuje).
 
 use super::obalky::Rozdiely;
 use crate::bity::Bity;
+use crate::ps::syntax::{RamecPs, StavPs, citaj_ps};
 use crate::tabulky::sbr::{
     BITY_PRVEHO_SUMU, BITY_PRVEJ_OBALKY, CASOVE_USEKY_1024, MAX_OBALOK, kniha_obalky, kniha_sumu,
 };
@@ -325,25 +326,45 @@ fn citaj_sinusy(b: &mut Bity, r: &Rozmery) -> Vysledok<Vec<bool>> {
     (0..r.n_high).map(|_| b.bit()).collect()
 }
 
-/// `bs_extended_data`: rozšírenia sa zatiaľ preskočia (PS príde neskôr).
-fn preskoc_rozsirenie(b: &mut Bity) -> Vysledok<()> {
-    if b.bit()? {
-        let mut bajtov = b.citaj(4)? as usize;
-        if bajtov == 15 {
-            bajtov += b.citaj(8)? as usize;
-        }
-        b.preskoc(8 * bajtov)?;
+/// Id rozšírenia s parametrickým stereom (SP tab. 8.A.1).
+pub const EXTENSION_ID_PS: u32 = 2;
+
+/// `bs_extended_data`: pri `ps` sa prečíta prvé rozšírenie PS, ostatné rozšírenia a výplň sa preskočia.
+fn citaj_rozsirenie(b: &mut Bity, ps: Option<&mut StavPs>) -> Vysledok<Option<RamecPs>> {
+    if !b.bit()? {
+        return Ok(None);
     }
-    Ok(())
+    let mut bajtov = b.citaj(4)? as usize;
+    if bajtov == 15 {
+        bajtov += b.citaj(8)? as usize;
+    }
+    let (zaciatok, bitov) = (b.poloha(), 8 * bajtov);
+    let mut vysledok = None;
+    if let Some(stav) = ps
+        && bitov > 7
+        && b.citaj(2)? == EXTENSION_ID_PS
+    {
+        vysledok = Some(citaj_ps(b, stav)?);
+        if b.poloha() - zaciatok > bitov {
+            return Err(chyba("PS presahuje rozšírenie"));
+        }
+    }
+    b.preskoc(bitov - (b.poloha() - zaciatok))?;
+    Ok(vysledok)
 }
 
-/// `sbr_data` pre SCE (`cpe = false`) alebo CPE. `rozmery` z hlavičky platnej pre tento rámec.
+/// Výsledok `sbr_data`: väzba, kanály a pri SCE parametre PS, ak boli v rozšírení.
+pub type DataSbr = (bool, Vec<KanalToku>, Option<RamecPs>);
+
+/// `sbr_data` pre SCE (`cpe = false`) alebo CPE. `rozmery` z hlavičky platnej pre tento rámec; `ps` = stav PS
+/// (len pri SCE s povoleným PS).
 pub fn citaj_data(
     b: &mut Bity,
     cpe: bool,
     amp_res: bool,
     rozmery: &Rozmery,
-) -> Vysledok<(bool, Vec<KanalToku>)> {
+    ps: Option<&mut StavPs>,
+) -> Vysledok<DataSbr> {
     let r = rozmery;
     if !cpe {
         if b.bit()? {
@@ -355,8 +376,8 @@ pub fn citaj_data(
         let obalky = citaj_obalky(b, &m, &df_env, r, false, amp_res)?;
         let sum = citaj_sum(b, &df_sum, r, false)?;
         let sinusy = citaj_sinusy(b, r)?;
-        preskoc_rozsirenie(b)?;
-        return Ok((false, vec![KanalToku { mriezka: m, obalky, sum, invf, sinusy }]));
+        let ps = citaj_rozsirenie(b, ps)?;
+        return Ok((false, vec![KanalToku { mriezka: m, obalky, sum, invf, sinusy }], ps));
     }
     if b.bit()? {
         b.citaj(8)?;
@@ -395,8 +416,8 @@ pub fn citaj_data(
             KanalToku { mriezka: m1, obalky: obalky1, sum: sum1, invf: invf1, sinusy: sinusy1 },
         ]
     };
-    preskoc_rozsirenie(b)?;
-    Ok((vazba, kanaly))
+    citaj_rozsirenie(b, None)?;
+    Ok((vazba, kanaly, None))
 }
 
 /// Začiatok `sbr_extension_data`: CRC (10 bitov, ak `crc`) a hlavička, ak je (`bs_header_flag`). Údaje sa čítajú
@@ -568,7 +589,7 @@ mod skusky {
         z.bity(1, 1);
         z.bity(0b0100001, 7); // sínusovky
         z.bity(0, 1); // extended
-        let (vazba, k) = citaj_data(&mut Bity::nove(&z.d), false, true, &r).unwrap();
+        let (vazba, k, _) = citaj_data(&mut Bity::nove(&z.d), false, true, &r, None).unwrap();
         assert!(!vazba && k.len() == 1);
         assert_eq!(k[0].invf, vec![2, 3]);
         assert_eq!(k[0].obalky[0].hodnoty, vec![20, 0, 1, -1, 0, 1, -1]);
@@ -598,7 +619,7 @@ mod skusky {
         z.bity(0xABCD, 16);
         z.bity(0b101, 3); // za prvkom
         let mut b = Bity::nove(&z.d);
-        let (vazba, k) = citaj_data(&mut b, true, false, &r).unwrap();
+        let (vazba, k, _) = citaj_data(&mut b, true, false, &r, None).unwrap();
         assert!(vazba && k.len() == 2);
         assert_eq!(k[0].mriezka, k[1].mriezka);
         assert_eq!(k[1].invf, vec![1, 1]);

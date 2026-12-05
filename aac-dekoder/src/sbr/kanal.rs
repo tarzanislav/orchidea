@@ -53,6 +53,8 @@ pub struct KanalSbr {
     /// `lTemp` a `kTemp` – časť začiatku rámca, ktorú pokrýva posledná obálka predošlého rámca
     l_temp: usize,
     k_temp: usize,
+    /// vstup syntézy posledného rámca
+    x: Vec<[Komplex; PASIEM_SYNTEZY]>,
 }
 
 impl Default for KanalSbr {
@@ -73,6 +75,7 @@ impl KanalSbr {
             uprava: StavUpravy::default(),
             l_temp: 0,
             k_temp: 0,
+            x: Vec::new(),
         }
     }
 
@@ -89,8 +92,34 @@ impl KanalSbr {
     /// Spracuje rámec: `jadro` = 1024 vzoriek AAC jadra, `ramec` = údaje SBR (bez nich len prevzorkované jadro),
     /// `vystup` = 2048 vzoriek.
     pub fn spracuj(&mut self, jadro: &[f32], ramec: Option<&RamecSbr>, vystup: &mut [f32]) {
-        debug_assert_eq!(jadro.len(), 32 * PODVZORKOV);
+        self.priprav(jadro, ramec);
+        let x = std::mem::take(&mut self.x);
+        self.syntetizuj(&x, vystup);
+        self.x = x;
+    }
+
+    /// Vstup syntézy rámca (32 podvzorkov × 64 pásiem) po [`KanalSbr::priprav`].
+    pub fn vstup_syntezy(&self) -> &[[Komplex; PASIEM_SYNTEZY]] {
+        &self.x
+    }
+
+    /// Pásma QMF 0 … `n − 1` na podvzorkoch 32 … 37 (vstup PS o 6 podvzorkov dopredu, výťah kap. 12.1) – z `X_Low`
+    /// v tom istom časovaní ako syntéza [H].
+    pub fn dopredu<const N: usize>(&self) -> [[Komplex; N]; 6] {
+        std::array::from_fn(|j| std::array::from_fn(|p| self.x_low[PODVZORKOV + j][p]))
+    }
+
+    /// Syntéza QMF 32 podvzorkov `x` do `vystup` (2048 vzoriek).
+    pub fn syntetizuj(&mut self, x: &[[Komplex; PASIEM_SYNTEZY]], vystup: &mut [f32]) {
         debug_assert_eq!(vystup.len(), 64 * PODVZORKOV);
+        for (l, r) in x.iter().enumerate().take(PODVZORKOV) {
+            self.synteza.podvzorok(r, &mut vystup[64 * l..64 * l + 64]);
+        }
+    }
+
+    /// Analýza, generátor a úprava HF → vstup syntézy rámca (`vstup_syntezy`), zásobníky sa posunú.
+    pub fn priprav(&mut self, jadro: &[f32], ramec: Option<&RamecSbr>) {
+        debug_assert_eq!(jadro.len(), 32 * PODVZORKOV);
         // 1. analýza do X_Low[8 …]
         self.x_low.copy_within(PODVZORKOV.., 0);
         for s in 0..PODVZORKOV {
@@ -141,9 +170,11 @@ impl KanalSbr {
             };
             uprav(&mut self.y, &vstup, &mut self.uprava);
         }
-        // 3. syntéza z podvzorkov 0 … 31 (N5203 kap. 5.5)
+        // 3. vstup syntézy z podvzorkov 0 … 31 (N5203 kap. 5.5)
+        self.x.resize(PODVZORKOV, [Komplex::NULA; PASIEM_SYNTEZY]);
         for l in 0..PODVZORKOV {
-            let mut x = [Komplex::NULA; PASIEM_SYNTEZY];
+            let x = &mut self.x[l];
+            *x = [Komplex::NULA; PASIEM_SYNTEZY];
             if ramec.is_none() {
                 x[..PASIEM_ANALYZY].copy_from_slice(&self.x_low[l]);
             } else {
@@ -151,7 +182,6 @@ impl KanalSbr {
                 x[..k].copy_from_slice(&self.x_low[l][..k]);
                 x[k..].copy_from_slice(&self.y[l][k..]);
             }
-            self.synteza.podvzorok(&x, &mut vystup[64 * l..64 * l + 64]);
         }
         // 4. prenos Y za koncom rámca
         self.y.copy_within(PODVZORKOV.., 0);

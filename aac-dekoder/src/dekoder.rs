@@ -291,8 +291,8 @@ impl DekoderAac {
                 konf.typ_objektu
             )));
         }
-        if konf.ps {
-            return Err(Chyba::MimoRozsahu("AAC: PS (HE-AAC v2) zatiaľ nie".into()));
+        if konf.ps && (konf.sbr.is_none() || konf.kanalov() != Some(1)) {
+            return Err(Chyba::MimoRozsahu("AAC: PS len pri mono HE-AAC (SBR)".into()));
         }
         if let Some(f) = konf.sbr
             && f != 2 * konf.frekvencia
@@ -510,16 +510,21 @@ impl DekoderAac {
         if self.sbr.len() <= ch {
             self.sbr.resize_with(ch + 1, || None);
         }
+        let ps = self.konf.ps && kanalov == 1 && ch == 0;
         let s = &mut self.sbr[ch];
         if s.as_ref().is_none_or(|x| x.kanalov() != kanalov) {
-            *s = Some(PrvokSbr::novy(fs, kanalov));
+            *s = Some(if ps { PrvokSbr::novy_s_ps(fs) } else { PrvokSbr::novy(fs, kanalov) });
         }
         s.as_mut().unwrap()
     }
 
     /// SBR na výstupe bloku: každý prvok rozloženia (LFE len prevzorkuje) → 2048 vzoriek na kanál.
-    fn sbr_vystup(&mut self, fs: u32, vystup: &mut [Vec<f32>]) {
+    fn sbr_vystup(&mut self, fs: u32, vystup: &mut Vec<Vec<f32>>) {
         let prvky: Vec<(u8, usize)> = self.mapa.iter().map(|&(t, _, ch)| (t, ch)).collect();
+        if self.konf.ps && vystup.len() == 1 {
+            // PS: mono prvok → 2 výstupné kanály
+            vystup.push(Vec::new());
+        }
         let mut hotove = vec![false; vystup.len()];
         for (typ, ch) in prvky {
             let kanalov = if typ == prvok::CPE { 2 } else { 1 };
@@ -527,14 +532,16 @@ impl DekoderAac {
                 continue;
             }
             let jadra: Vec<Vec<f32>> = vystup[ch..ch + kanalov].to_vec();
-            for v in &mut vystup[ch..ch + kanalov] {
+            let vystupnych = self.sbr_prvok(ch, kanalov, fs).vystupnych_kanalov().min(vystup.len() - ch);
+            for v in &mut vystup[ch..ch + vystupnych] {
+                v.clear();
                 v.resize(2 * DLZKA_RAMCA, 0.0);
             }
             let jadra_ref: Vec<&[f32]> = jadra.iter().map(|j| &j[..DLZKA_RAMCA]).collect();
             let mut vystupy: Vec<&mut [f32]> =
-                vystup[ch..ch + kanalov].iter_mut().map(|v| v.as_mut_slice()).collect();
+                vystup[ch..ch + vystupnych].iter_mut().map(|v| v.as_mut_slice()).collect();
             self.sbr_prvok(ch, kanalov, fs).spracuj(&jadra_ref, &mut vystupy);
-            hotove[ch..ch + kanalov].iter_mut().for_each(|h| *h = true);
+            hotove[ch..ch + vystupnych].iter_mut().for_each(|h| *h = true);
         }
         // kanály mimo rozloženia (nemali by byť): ticho s dvojnásobnou dĺžkou
         for (v, h) in vystup.iter_mut().zip(hotove) {
@@ -902,11 +909,12 @@ mod skusky {
         assert_eq!((p.sce, p.polozky()[15]), (3, ("tns", 3)));
     }
 
-    /// HE-AAC: SCE s tichom a výplňový prvok s SBR (hlavička + jedna obálka) → 2048 vzoriek, údaje SBR prečítané.
-    #[test]
-    fn ticho_so_sbr() {
+    /// Blok HE-AAC: SCE s tichom a výplňový prvok s SBR (hlavička + jedna obálka); s `ps` aj rozšírenie PS
+    /// (IID +25 dB v 10 pásmach). Vráti blok a konfiguráciu.
+    fn blok_he(ps: bool) -> (Vec<u8>, KonfiguraciaAac) {
         use crate::sbr::prvok::postav_nastroje;
         use crate::sbr::syntax::HlavickaSbr;
+        use crate::tabulky::ps::kniha_iid;
         use crate::tabulky::sbr::{kniha_obalky, kniha_sumu};
         #[derive(Default)]
         struct Z {
@@ -929,6 +937,8 @@ mod skusky {
         let mut k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
         let fs = 2 * k.frekvencia;
         k.sbr = Some(fs);
+        k.ps = ps;
+        k.konfiguracia_kanalov = 1;
         // prvý štart a mierka, s ktorými sa tabuľky pre túto frekvenciu dajú postaviť
         let (h, t) = (0..16u8)
             .flat_map(|st| (1..4u8).map(move |fsc| (st, fsc)))
@@ -981,10 +991,38 @@ mod skusky {
             let (d, c) = ks.kody[ks.lav as usize];
             s.pis(c, u32::from(d));
         }
-        s.pis(0, 1);
-        s.pis(0, 1);
+        s.pis(0, 1); // bez sínusoviek
+        if ps {
+            // rozšírenie: ps_data v samostatnom zápise, potom veľkosť v bajtoch, id 2 a obsah
+            let mut p = Z::default();
+            p.pis(1, 1); // enable_ps_header
+            p.pis(1, 1); // IID
+            p.pis(0, 3); // iid_mode 0: 10 parametrov, hrubá mriežka
+            p.pis(0, 1); // bez ICC
+            p.pis(0, 1); // bez rozšírenia
+            p.pis(0, 1); // trieda 0
+            p.pis(1, 2); // 1 obálka
+            p.pis(0, 1); // iid_dt
+            let ki = kniha_iid(false, false);
+            let (d, c) = ki.kody[(7 - ki.od) as usize];
+            p.pis(c, u32::from(d));
+            for _ in 1..10 {
+                let (d, c) = ki.kody[(0 - ki.od) as usize];
+                p.pis(c, u32::from(d));
+            }
+            let bity = 2 + p.n;
+            let bajtov = bity.div_ceil(8);
+            s.pis(1, 1);
+            s.pis(bajtov as u32, 4);
+            s.pis(2, 2);
+            for i in 0..p.n {
+                s.pis(u32::from(p.d[i / 8] >> (7 - i % 8)) & 1, 1);
+            }
+            s.pis(0, (8 * bajtov - bity) as u32);
+        } else {
+            s.pis(0, 1); // bez rozšírení
+        }
         let bajtov = s.d.len();
-        assert!(bajtov < 15);
         let mut z = Z::default();
         for (hod, b) in
             [(0, 3), (0, 4), (100, 8), (0, 1), (0, 2), (0, 1), (0, 6), (0, 1), (0, 1), (0, 1), (0, 1)]
@@ -992,24 +1030,56 @@ mod skusky {
             z.pis(hod, b);
         }
         z.pis(6, 3); // FIL
-        z.pis(bajtov as u32, 4);
+        if bajtov < 15 {
+            z.pis(bajtov as u32, 4);
+        } else {
+            z.pis(15, 4);
+            z.pis((bajtov - 14) as u32, 8); // počet = 15 + esc − 1
+        }
         for &x in &s.d {
             z.pis(u32::from(x), 8);
         }
         z.pis(7, 3); // END
+        (z.d, k)
+    }
+
+    /// HE-AAC: SCE s tichom a výplňový prvok s SBR → 2048 vzoriek, údaje SBR prečítané.
+    #[test]
+    fn ticho_so_sbr() {
+        let (blok, k) = blok_he(false);
         assert!(DekoderAac::novy(k.clone()).is_err() || SBR_OVERENE);
         let mut d = DekoderAac::novy_vratane_sbr(k).unwrap();
         let mut v = Vec::new();
         for _ in 0..3 {
-            d.dekoduj(&z.d, &mut v).unwrap();
+            d.dekoduj(&blok, &mut v).unwrap();
         }
         assert_eq!(v.len(), 1);
         assert!(v[0].len() == 2048 && v[0].iter().all(|x| x.is_finite()));
         assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby, d.pocty().fil), (3, 0, 3));
         // bez SBR v konfigurácii sa výplňový prvok preskočí a výstup má 1024 vzoriek
         let mut d2 = DekoderAac::novy(hlavicka_adts(&adts(100, false)).unwrap().konfiguracia).unwrap();
-        d2.dekoduj(&z.d, &mut v).unwrap();
+        d2.dekoduj(&blok, &mut v).unwrap();
         assert_eq!((v[0].len(), d2.pocty().sbr), (1024, 0));
+    }
+
+    /// HE-AAC v2: mono SBR s PS → 2 kanály; IID +25 dB → ľavý kanál výrazne silnejší (šum SBR v hornom pásme).
+    #[test]
+    fn ticho_so_sbr_a_ps() {
+        let (blok, k) = blok_he(true);
+        let mut d = DekoderAac::novy_vratane_sbr(k).unwrap();
+        let mut v = Vec::new();
+        let (mut el, mut er) = (0f64, 0f64);
+        for r in 0..4 {
+            d.dekoduj(&blok, &mut v).unwrap();
+            assert_eq!(v.len(), 2);
+            assert!(v.iter().all(|c| c.len() == 2048 && c.iter().all(|x| x.is_finite())));
+            if r >= 2 {
+                el += v[0].iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
+                er += v[1].iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>();
+            }
+        }
+        assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby), (4, 0));
+        assert!(el > 0.0 && 10.0 * (el / er.max(1e-30)).log10() > 15.0, "L {el}, P {er}");
     }
 
     /// Najmenší rámec: SCE s tichom (global_gain 100, dlhé okno, max_sfb 0, bez nástrojov) a END → 1024 núl.
