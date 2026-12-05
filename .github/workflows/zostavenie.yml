@@ -1138,7 +1138,7 @@ jobs:
           (HOME="$HOME_POHLAD" target/release/pohlad skusobne &) ; sleep 3
           weston-screenshooter
           pkill -f "target/release/pohlad" || true
-          python3 -c "import glob; from PIL import Image; import numpy as np; s=sorted(glob.glob('wayland-screenshot*.png'))[-1]; o=np.asarray(Image.open(s).convert('RGB')).astype(int); tl=np.all(o==[0x34,0x37,0x3B],axis=-1).sum(); li=np.all(o==[0x1E,0x1F,0x22],axis=-1).sum()+np.all(o==[0x26,0x27,0x2A],axis=-1).sum(); print(s, o.shape, 'tlačidlá panela', tl, 'lišta okna', li); assert tl > 1000 and li > 5000"
+          python3 -c "import glob; from PIL import Image; import numpy as np; s=sorted(glob.glob('wayland-screenshot*.png'))[-1]; o=np.asarray(Image.open(s).convert('RGB')).astype(int); tl=np.all(o==[0x1B,0x1D,0x21],axis=-1).sum(); li=np.all(o==[0x1E,0x1F,0x22],axis=-1).sum()+np.all(o==[0x26,0x27,0x2A],axis=-1).sum(); print(s, o.shape, 'lišta a panel Pohľadu (téma Noc)', tl, 'lišta okna', li); assert tl > 1000 and li > 5000"
           cp "$(ls wayland-screenshot*.png | tail -1)" obrazovka.png
       - name: Záznam kompozitora
         if: always()
