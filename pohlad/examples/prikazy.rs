@@ -209,6 +209,11 @@ fn spusti(a: &[String]) -> Result<(), String> {
                     }
                     ("delic", t) => Vstup::Delic { x: cisla(t)[0] },
                     ("napoveda", _) => Vstup::Povel(Povel::Napoveda),
+                    ("nastavenia", _) => Vstup::Povel(Povel::Nastavenia),
+                    ("nastavenia-subor", c) => {
+                        p.nastav_subor_nastaveni(c.into());
+                        continue;
+                    }
                     ("dialogy", _) => {
                         p.povol_dialogy();
                         continue;

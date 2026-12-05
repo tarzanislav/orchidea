@@ -1058,6 +1058,15 @@ jobs:
           "kód: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { exit 1 }
           python -c "import glob; s=glob.glob('skusobne/*.xmp'); print('súbory XMP', s); t=open(s[0], encoding='utf-8').read(); print(t); assert len(s) == 1 and s[0].endswith('a.png.xmp') and 'xmp:Rating='+chr(34)+'4'+chr(34) in t and '<rdf:li>skúška</rdf:li>' in t and not glob.glob('skusobne/*docasny*')"
+      - name: Samotest nastavení (koleso na lište, téma Ľan – svetlá teplá, zápis do %APPDATA%\ORCHIDEA\pohlad.txt)
+        shell: pwsh
+        run: |
+          # vlastný priečinok nastavení, aby ostatné kroky ostali v predvolenej téme Noc
+          $env:APPDATA = "$env:RUNNER_TEMP\nastavenia"
+          $p = Start-Process -FilePath target\release\pohlad.exe -ArgumentList '--samotest','skusobne','nastavenia.png','stlac:nastavenia','stlac:tema_lan' -Wait -PassThru
+          "kód: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          python -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('nastavenia.png').convert('RGB')).astype(int); lan=np.all(o[:52]==[0xE4,0xDF,0xD7],axis=-1).sum(); noc=np.all(o[:52]==[0x1B,0x1D,0x21],axis=-1).sum(); t=open(r'$env:RUNNER_TEMP\nastavenia\ORCHIDEA\pohlad.txt',encoding='utf-8').read(); print('lišta Ľan', lan, 'Noc', noc, t.splitlines()); assert lan > 10000 and noc == 0 and 'tema=Ľan' in t.splitlines()"
       - uses: actions/upload-artifact@v4
         with:
           name: pohlad-okno-snimka
@@ -1133,6 +1142,11 @@ jobs:
         run: |
           HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne xmp.png hodnotenie:4 ctrl-k pis:skúška enter
           python3 -c "import glob; s=glob.glob('skusobne/*.xmp'); print('súbory XMP', s); t=open(s[0], encoding='utf-8').read(); assert len(s) == 1 and s[0].endswith('a.png.xmp') and 'xmp:Rating='+chr(34)+'4'+chr(34) in t and '<rdf:li>skúška</rdf:li>' in t and not glob.glob('skusobne/*docasny*')"
+      - name: Samotest nastavení (koleso na lište, téma Ľan – svetlá teplá, zápis do $XDG_CONFIG_HOME/orchidea/pohlad.txt)
+        run: |
+          # vlastný priečinok nastavení, aby ostatné kroky ostali v predvolenej téme Noc
+          XDG_CONFIG_HOME="$RUNNER_TEMP/nastavenia" HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne nastavenia.png stlac:nastavenia stlac:tema_lan
+          python3 -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('nastavenia.png').convert('RGB')).astype(int); lan=np.all(o[:52]==[0xE4,0xDF,0xD7],axis=-1).sum(); noc=np.all(o[:52]==[0x1B,0x1D,0x21],axis=-1).sum(); t=open(r'$RUNNER_TEMP/nastavenia/orchidea/pohlad.txt',encoding='utf-8').read(); print('lišta Ľan', lan, 'Noc', noc, t.splitlines()); assert lan > 10000 and noc == 0 and 'tema=Ľan' in t.splitlines()"
       - name: Okno na obrazovke kompozitora (snímka obrazovky weston)
         run: |
           (HOME="$HOME_POHLAD" target/release/pohlad skusobne &) ; sleep 3
@@ -1153,6 +1167,7 @@ jobs:
             panel.png
             katalog.png
             xmp.png
+            nastavenia.png
             obrazovka.png
       - name: Balík na vyskúšanie (pohlad, prikazy, návod) – statický program, beží na každej distribúcii
         run: |

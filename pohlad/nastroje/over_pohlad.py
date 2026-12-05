@@ -417,6 +417,67 @@ def panel_nastrojov(rng):
     vysledok("nápoveda klávesov (F1, ?, tlačidlo)", ok, "otvorí sa, zavrie Esc aj kliknutím" if ok else (txt + txt2)[-200:])
 
 
+def nastavenia_okna(rng):
+    """Nastavenia (koleso na lište): téma vzhľadu, čas prezentácie a kvalita JPEG – karta, klávesnica, súbor, uloženie."""
+    pr = os.path.join(PRAC, "nastavenia")
+    os.makedirs(pr, exist_ok=True)
+    a = obraz(rng, 300, 400, 3, foto=True)
+    Image.fromarray(a).save(os.path.join(pr, "a.png"))
+    Image.fromarray(a).save(os.path.join(pr, "b.jpg"), quality=95)
+    subor = os.path.join(pr, "orchidea", "pohlad.txt")
+    if os.path.exists(subor):
+        os.remove(subor)
+
+    def snimka(obr_meno, *povely):
+        von = os.path.join(PRAC, "nastavenia_snimka.png")
+        r = subprocess.run([PROGRAM, "snimka", os.path.join(pr, obr_meno), "800", "600", von, "pas", "udaje", *povely],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return None, r.stdout + r.stderr
+        return np.asarray(Image.open(von).convert("RGB")).astype(int), r.stdout
+
+    NOC_LISTA, NOC_KARTA = (0x1B, 0x1D, 0x21), (0x24, 0x27, 0x2C)
+    # téma Ľan (svetlá teplá): plocha lišty 0xE4DFD7, okolie fotky 0xC1BFBD
+    LAN_LISTA, LAN_OKOLIE = (0xE4, 0xDF, 0xD7), (0xC1, 0xBF, 0xBD)
+
+    def pocet(obr, rgb, oblast=np.s_[:]):
+        return 0 if obr is None else int(np.all(obr[oblast] == rgb, axis=-1).sum())
+
+    obr, txt = snimka("a.png", "stlac:nastavenia")
+    obr2, txt2 = snimka("a.png", "nastavenia", "esc")
+    ok = (pocet(obr, NOC_KARTA) > 50000 and pocet(obr2, NOC_KARTA) < 20000 and obr2 is not None
+          and np.array_equal(obr2[176:476, 40:440], a))
+    vysledok("nastavenia: karta sa otvorí kolesom a zavrie Esc", ok,
+             "karta vo vyššej vrstve, po Esc obraz nezmenený" if ok else (txt + txt2)[-200:])
+    obr, txt = snimka("a.png", "stlac:nastavenia", "stlac:tema_lan", "stlac:nastavenia_zavriet")
+    ok = (obr is not None and pocet(obr, LAN_LISTA, np.s_[:52]) > 10000 and pocet(obr, NOC_LISTA) == 0
+          and pocet(obr, LAN_OKOLIE) > 1000 and np.array_equal(obr[176:476, 40:440], a))
+    vysledok("nastavenia: téma Ľan (svetlá teplá) kliknutím", ok,
+             "lišta a okolie vo farbách Ľanu, fotka bit po bite" if ok else txt[-200:])
+    # klávesnica: vpravo = ďalšia voľba v riadku, dole = ďalší riadok; zapamätanie v súbore
+    obr, txt = snimka("a.png", f"nastavenia-subor:{subor}", "nastavenia", "dalsi", "dole", "dalsi", "dole", "dalsi",
+                      "enter")
+    obsah = open(subor, encoding="utf-8").read() if os.path.exists(subor) else ""
+    ok = all(r in obsah.splitlines() for r in ("tema=Ľan", "prezentacia_s=8", "kvalita_jpeg=98"))
+    vysledok("nastavenia: klávesnica a zápis do súboru", ok, "tema=Ľan, prezentacia_s=8, kvalita_jpeg=98" if ok else repr(obsah) + txt[-200:])
+    obr, txt = snimka("a.png", f"nastavenia-subor:{subor}")
+    ok = pocet(obr, LAN_LISTA, np.s_[:52]) > 10000 and pocet(obr, NOC_LISTA) == 0
+    vysledok("nastavenia: zapamätaná téma po novom spustení", ok, "lišta vo farbách Ľanu" if ok else txt[-200:])
+    # kvalita JPEG pri uložení: jas (nie bezstratová úprava) uložený pri 85 a pri 98 – vyššia kvalita = väčší súbor
+    velkosti = {}
+    for q in (85, 98):
+        with open(subor, "w", encoding="utf-8") as f:
+            f.write(f"tema=Noc\nkvalita_jpeg={q}\n")
+        for f in os.listdir(pr):
+            if "_upravene" in f:
+                os.remove(os.path.join(pr, f))
+        _, txt = snimka("b.jpg", f"nastavenia-subor:{subor}", "jas", "ulozit")
+        ulozene = [f for f in os.listdir(pr) if "_upravene" in f]
+        velkosti[q] = os.path.getsize(os.path.join(pr, ulozene[0])) if ulozene else 0
+    ok = 0 < velkosti[85] < velkosti[98]
+    vysledok("nastavenia: kvalita JPEG pri uložení", ok, f"85 → {velkosti[85]} B, 98 → {velkosti[98]} B")
+
+
 def png_s_gamou(cesta, pole, gama):
     """PNG s blokom gAMA (Pillow ho nezapíše) – vloží sa za IHDR."""
     import struct
@@ -924,6 +985,7 @@ davka_bez_straty(rng)
 porovnanie(rng)
 okno(rng)
 panel_nastrojov(rng)
+nastavenia_okna(rng)
 upravy(rng)
 brana(rng)
 nahlady(rng)

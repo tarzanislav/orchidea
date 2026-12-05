@@ -15,6 +15,7 @@
 
 use crate::herbar::{self, Herbar, Zaznam, ZmenaFotky};
 use crate::nahlady::{self, Polozka};
+use crate::nastavenia::{self, Nastavenia, Volba};
 use crate::orezanie::{Orezanie, Pomer, Uchop};
 use crate::panel::{self, PrvokMeta};
 use crate::panel_uprav::{self, PrvokPanela, Strana, Svetlo};
@@ -27,7 +28,7 @@ use orchidea_pismo::{Farba, Pismo, Platno};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{R_MALE, TEXT as TEXT_REZ};
-use orchidea_vzhlad::tema::{NOC, Tema};
+use orchidea_vzhlad::tema::Tema;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -85,6 +86,8 @@ pub enum Povel {
     Pauza,
     /// Nápoveda klávesov (zapnúť / vypnúť).
     Napoveda,
+    /// Karta nastavení: téma vzhľadu, čas obrázka v prezentácii, kvalita JPEG (zapnúť / vypnúť).
+    Nastavenia,
     /// Ukázať / skryť panel nástrojov.
     Panel,
     /// Výber v mriežke katalógu o riadok hore / dole.
@@ -295,8 +298,8 @@ enum Ziadost {
     Porovnanie(usize, usize),
     /// Náhľad úprav (obraz, generácia úprav).
     Uprav(usize, u64),
-    /// Uloženie úprav (obraz, generácia úprav).
-    Uloz(usize, u64),
+    /// Uloženie úprav (obraz, generácia úprav, kvalita JPEG).
+    Uloz(usize, u64, u8),
     /// Práca s katalógom fotografií.
     Katalog(UlohaKatalogu),
     /// Hodnotenie a kľúčové slová fotky (fotka + súbory XMP vedľa nej).
@@ -338,7 +341,6 @@ const HLADANIE: usize = 40;
 const DLAZDICA_W: usize = 112;
 const DLAZDICA_H: usize = 122;
 const NAHLAD: usize = 80;
-const TEXT: Farba = 0xD8D8D8;
 /// Šírka ovládania priblíženia.
 const SIRKA_PRIBLIZENIA: f32 = 236.0;
 
@@ -363,6 +365,13 @@ pub struct Prehliadac {
     front: Arc<Front>,
     vysledky: Receiver<Hotove>,
     cakajuce: std::collections::HashSet<Ziadost>,
+    /// Nastavenia (téma, prezentácia, kvalita JPEG) a súbor, kam sa zapamätajú.
+    nastavenia: Nastavenia,
+    subor_nastaveni: Option<PathBuf>,
+    /// Otvorená karta nastavení: riadok so zameraním a či sa ovláda klávesnicou (rámik zamerania).
+    karta_nastaveni: Option<(usize, bool)>,
+    pod_mysou_nastaveni: Option<Volba>,
+    chyba_nastaveni: Option<String>,
     pismo: Pismo,
     /// Počet vykreslení (na meranie chladu).
     pub vykresleni: u64,
@@ -442,9 +451,6 @@ struct TahPosuvnika {
     /// Krok už je v histórii.
     pridany: bool,
 }
-
-/// Téma vzhľadu (V1: predvolená Noc).
-const TEMA: &Tema = &NOC;
 
 impl std::fmt::Debug for Prehliadac {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -549,11 +555,11 @@ fn pracuj(
                 });
                 Hotove::Upravena(i, g, r)
             }
-            Ziadost::Uloz(i, g) => {
+            Ziadost::Uloz(i, g, kvalita) => {
                 let kroky = ulohy.lock().ok().and_then(|u| u.get(&g).cloned()).unwrap_or_default();
                 let cesta = polozky.lock().ok().and_then(|p| p.get(i).cloned());
                 let r = match cesta {
-                    Some(c) => upravy::uloz(&c, &kroky, &limity).map_err(|e| e.to_string()),
+                    Some(c) => upravy::uloz(&c, &kroky, &limity, kvalita).map_err(|e| e.to_string()),
                     None => Err("mimo zoznamu".into()),
                 };
                 Hotove::Ulozene(i, g, r)
@@ -616,6 +622,11 @@ impl Prehliadac {
             front,
             vysledky: rx,
             cakajuce: Default::default(),
+            nastavenia: Nastavenia::default(),
+            subor_nastaveni: None,
+            karta_nastaveni: None,
+            pod_mysou_nastaveni: None,
+            chyba_nastaveni: None,
             pismo: Pismo::stonka(),
             vykresleni: 0,
             priecinok: None,
@@ -859,7 +870,7 @@ impl Prehliadac {
                     }
                 }
                 Hotove::Ulozene(i, g, r) => {
-                    self.cakajuce.remove(&Ziadost::Uloz(i, g));
+                    self.cakajuce.retain(|z| !matches!(z, Ziadost::Uloz(a, b, _) if *a == i && *b == g));
                     if let Ok(mut u) = self.ulohy.lock() {
                         u.remove(&g);
                     }
@@ -1668,7 +1679,7 @@ impl Prehliadac {
             Povel::Ulozit => obraz && h.is_some_and(|h| !h.aktivne().is_empty()),
             Povel::Rezim => self.oznaceny.is_some() && self.polozky.len() > 1,
             Povel::Prezentacia => !self.polozky.is_empty(),
-            Povel::Napoveda => true,
+            Povel::Napoveda | Povel::Nastavenia => true,
             Povel::OrezPomer(_) | Povel::OrezOtocPomer | Povel::OrezZrus => self.orezanie.is_some(),
             Povel::OrezPotvrd => self.orezanie.as_ref().is_some_and(|o| !o.cely_obraz()),
             _ => obraz,
@@ -1680,6 +1691,9 @@ impl Prehliadac {
     /// Pravý panel úprav: `obnovit_svetlo`, `zmensit`, posuvníky `jas`, `kontrast`, `gama` (stred) a `jas_viac`,
     /// `jas_menej`, … – bod na stope o jeden krok klávesu od súčasnej hodnoty (kliknutie = ako kláves).
     pub fn tlacidlo(&self, id: &str) -> Option<(f32, f32)> {
+        if self.karta_nastaveni.is_some() {
+            return nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32).stred(id);
+        }
         if let Some(b) = panel::stred_tlacidla(&self.rozlozenie(), id) {
             return Some(b);
         }
@@ -1701,7 +1715,129 @@ impl Prehliadac {
     }
 
     /// Esc: zavrie nápovedu alebo prezentáciu; vráti `false`, ak nie je čo zavrieť (okno sa má zavrieť).
+    /// Téma vzhľadu z nastavení.
+    pub fn tema(&self) -> &'static Tema {
+        self.nastavenia.tema
+    }
+
+    pub fn nastavenia(&self) -> &Nastavenia {
+        &self.nastavenia
+    }
+
+    /// Súbor nastavení (okno ho určí podľa systému): načíta zapamätanú voľbu, zmeny sa doň zapíšu.
+    pub fn nastav_subor_nastaveni(&mut self, cesta: PathBuf) {
+        self.nastavenia = Nastavenia::nacitaj(&cesta);
+        self.subor_nastaveni = Some(cesta);
+        self.zmena = true;
+    }
+
+    /// Otvorená karta nastavení.
+    pub fn karta_nastaveni(&self) -> bool {
+        self.karta_nastaveni.is_some()
+    }
+
+    fn zavri_nastavenia(&mut self) {
+        self.karta_nastaveni = None;
+        self.pod_mysou_nastaveni = None;
+        self.chyba_nastaveni = None;
+        self.zmena = true;
+    }
+
+    /// Zmení nastavenie a zapamätá ho (chyba zápisu sa ukáže na karte, voľba platí do zatvorenia programu).
+    fn zmen_nastavenie(&mut self, v: Volba) {
+        if v == Volba::Zavriet {
+            self.zavri_nastavenia();
+            return;
+        }
+        if let Some(r) = v.riadok()
+            && let Some(k) = self.karta_nastaveni.as_mut()
+        {
+            k.0 = r;
+        }
+        if self.nastavenia.nastav(v) {
+            self.chyba_nastaveni = match &self.subor_nastaveni {
+                Some(c) => self.nastavenia.uloz(c).err().map(|e| e.to_string()),
+                None => None,
+            };
+        }
+        self.zmena = true;
+    }
+
+    /// Vstup pri otvorenej karte nastavení (karta je modálna – iné vstupy okrem veľkosti okna, otvorenia súboru
+    /// a časovača zachytí). Bez karty otvorí kartu povel Nastavenia.
+    fn vstup_nastaveni(&mut self, v: &Vstup) -> Option<bool> {
+        let Some((riadok, _)) = self.karta_nastaveni else {
+            if *v == Vstup::Povel(Povel::Nastavenia) && self.orezanie.is_none() && self.prezentacia.is_none()
+            {
+                self.karta_nastaveni = Some((0, false));
+                self.napoveda = false;
+                self.kluc_vstup = None;
+                self.rozmer_vstup = None;
+                self.pod_mysou = None;
+                self.zmena = true;
+                return Some(true);
+            }
+            return None;
+        };
+        let karta = || nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
+        let posun = |s: &mut Self, o: isize| {
+            let n = Volba::pocet(riadok) as isize;
+            let i = (s.nastavenia.vybrana(riadok) as isize + o).clamp(0, n - 1) as usize;
+            if let Some(k) = s.karta_nastaveni.as_mut() {
+                k.1 = true;
+            }
+            s.zmen_nastavenie(Volba::v_riadku(riadok, i));
+            true
+        };
+        let r = match v {
+            Vstup::Velkost { .. } | Vstup::Otvor(_) | Vstup::Tik => return None,
+            Vstup::Povel(Povel::Nastavenia | Povel::OrezPotvrd) | Vstup::Znak('\r') => {
+                self.zavri_nastavenia();
+                true
+            }
+            Vstup::Povel(Povel::Hore | Povel::Dole) => {
+                let r = if *v == Vstup::Povel(Povel::Hore) {
+                    riadok.saturating_sub(1)
+                } else {
+                    (riadok + 1).min(nastavenia::RIADKOV - 1)
+                };
+                self.karta_nastaveni = Some((r, true));
+                self.zmena = true;
+                true
+            }
+            Vstup::Povel(Povel::Dalsi) => posun(self, 1),
+            Vstup::Povel(Povel::Predosly) => posun(self, -1),
+            Vstup::Klik { x, y } => {
+                let k = karta();
+                match k.na_bode(*x, *y) {
+                    Some(volba) => {
+                        if let Some(c) = self.karta_nastaveni.as_mut() {
+                            c.1 = false;
+                        }
+                        self.zmen_nastavenie(volba);
+                    }
+                    None if !k.obsahuje(*x, *y) => self.zavri_nastavenia(),
+                    None => {}
+                }
+                true
+            }
+            Vstup::Mys { x, y } => {
+                let nova = karta().na_bode(*x, *y);
+                let zmena = nova != self.pod_mysou_nastaveni;
+                self.pod_mysou_nastaveni = nova;
+                self.zmena |= zmena;
+                zmena
+            }
+            _ => false,
+        };
+        Some(r)
+    }
+
     pub fn esc(&mut self) -> bool {
+        if self.karta_nastaveni.is_some() {
+            self.zavri_nastavenia();
+            return true;
+        }
         // najprv písanie rozmeru (aj pri orezaní – Esc zruší len písanie)
         if self.rozmer_vstup.take().is_some() {
             self.zmena = true;
@@ -1987,6 +2123,9 @@ impl Prehliadac {
             self.zmena = true;
             prekreslit = true;
         }
+        if let Some(r) = self.vstup_nastaveni(&v) {
+            return r;
+        }
         let r = match self.vstup_panela_uprav(&v, &mut prekreslit).or_else(|| self.vstup_meta(&v)) {
             Some(r) => r,
             None if self.katalog => self.vstup_katalogu(v),
@@ -2098,7 +2237,7 @@ impl Prehliadac {
                 Povel::Prezentacia => {
                     self.prezentacia = match self.prezentacia {
                         Some(_) => None,
-                        None => Some((5000, false)),
+                        None => Some((self.nastavenia.prezentacia_s * 1000, false)),
                     };
                     self.prisposob();
                     self.naplanuj();
@@ -2140,7 +2279,7 @@ impl Prehliadac {
                     }
                     self.sprava = Some("ukladám…".into());
                     self.zmena = true;
-                    self.posli(Ziadost::Uloz(self.aktualny, g));
+                    self.posli(Ziadost::Uloz(self.aktualny, g, self.nastavenia.kvalita_jpeg));
                 }
                 Povel::OtocVpravo
                 | Povel::OtocVlavo
@@ -2476,7 +2615,7 @@ impl Prehliadac {
     pub fn vykresli(&mut self, p: &mut Platno) {
         self.vykresleni += 1;
         self.zmena = false;
-        let pozadie = if self.prezentacia.is_some() { 0 } else { TEMA.okolie };
+        let pozadie = if self.prezentacia.is_some() { 0 } else { self.tema().okolie };
         if p.sirka != self.sirka || p.vyska != self.vyska {
             *p = Platno::nove(self.sirka, self.vyska, pozadie);
         } else {
@@ -2496,8 +2635,18 @@ impl Prehliadac {
         }
         self.kresli_panel_uprav(&mut k);
         self.kresli_listu(&mut k);
+        if self.karta_nastaveni.is_some() {
+            let karta = nastavenia::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
+            let stav = nastavenia::StavKarty {
+                nastavenia: &self.nastavenia,
+                pod_mysou: self.pod_mysou_nastaveni,
+                zameranie: self.karta_nastaveni.filter(|k| k.1).map(|k| k.0),
+                chyba: self.chyba_nastaveni.as_deref(),
+            };
+            nastavenia::kresli(&mut k, self.tema(), &karta, &stav);
+        }
         if self.napoveda {
-            panel::kresli_napovedu(&mut k, TEMA, panel::NAPOVEDA);
+            panel::kresli_napovedu(&mut k, self.tema(), panel::NAPOVEDA);
         }
         std::mem::swap(&mut k.p, p);
         self.kreslic = Some(k);
@@ -2553,14 +2702,14 @@ impl Prehliadac {
             }
         } else if let Some(Err(e)) = self.snimky.get(&self.aktualny) {
             let t = format!("Obrázok sa nedá zobraziť: {e}");
-            p.text(&self.pismo, &t, 16.0, (hore + h / 2) as f32, 15.0, 1.0, TEXT);
+            p.text(&self.pismo, &t, 16.0, (hore + h / 2) as f32, 15.0, 1.0, self.tema().text);
         } else if self.polozky.is_empty() {
             let t = "Pretiahnite sem obrázok alebo priečinok";
             let x = (w as f32 - self.pismo.sirka(t, 18.0, 1.0)) / 2.0;
-            p.text(&self.pismo, t, x, (hore + h / 2) as f32, 18.0, 1.0, TEXT);
+            p.text(&self.pismo, t, x, (hore + h / 2) as f32, 18.0, 1.0, self.tema().text);
             let t = "F1 alebo ? – nápoveda klávesov";
             let x = (w as f32 - self.pismo.sirka(t, 14.0, 1.0)) / 2.0;
-            p.text(&self.pismo, t, x, (hore + h / 2) as f32 + 30.0, 14.0, 1.0, 0x9A9DA1);
+            p.text(&self.pismo, t, x, (hore + h / 2) as f32 + 30.0, 14.0, 1.0, self.tema().text_druhy);
         }
         // riadok hodnotenia a kľúčových slov
         let mut y = h + hore;
@@ -2570,11 +2719,11 @@ impl Prehliadac {
         }
         // riadok s údajmi
         if self.udaje_viditelne() {
-            p.vypln(0, y as i32, w as i32, 24, TEMA.plocha);
-            p.vypln(0, y as i32, w as i32, 1, TEMA.okraj);
+            p.vypln(0, y as i32, w as i32, 24, self.tema().plocha);
+            p.vypln(0, y as i32, w as i32, 1, self.tema().okraj);
             let t = self.text_udajov(b.as_deref(), a.as_deref());
             let t = self.pismo.skrat(&t, w as f32 - 16.0, 13.0, 1.0);
-            p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, TEMA.text);
+            p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, self.tema().text);
             y += 24;
         }
         debug_assert!(!self.pas_viditelny() || y == self.y_pasu());
@@ -2598,7 +2747,7 @@ impl Prehliadac {
             Rezim::Deleny => {
                 // čiara 1 bod na stĺpci deliča (ako bod obrazu vľavo od neho ostane A, vpravo B)
                 let d = (self.delic * w as f32).floor();
-                k.obdlznik(d, hore, 1.0, h as f32, 0.0, TEMA.akcent);
+                k.obdlznik(d, hore, 1.0, h as f32, 0.0, self.tema().akcent);
                 if self.panel_viditelny() {
                     stitok(k, "A", d - 12.0, true);
                     stitok(k, "B", d + 12.0, false);
@@ -2624,7 +2773,7 @@ impl Prehliadac {
         }
         let w = self.plocha().0 as f32;
         let y = self.y_pasu() as f32;
-        k.obdlznik(0.0, y, w, PAS as f32, 0.0, TEMA.plocha);
+        k.obdlznik(0.0, y, w, PAS as f32, 0.0, self.tema().plocha);
         let (od, po) = self.viditelne_nahlady();
         let (x0, _) = self.pozicia_pasu(od);
         for i in od..po {
@@ -2636,12 +2785,12 @@ impl Prehliadac {
                     (n.sirka as f32, n.vyska as f32)
                 }
                 _ => {
-                    k.obdlznik(cx - 40.0, cy - 27.0, 80.0, 54.0, R_MALE, TEMA.prvok);
+                    k.obdlznik(cx - 40.0, cy - 27.0, 80.0, 54.0, R_MALE, self.tema().prvok);
                     (80.0, 54.0)
                 }
             };
             if i == self.aktualny || Some(i) == self.oznaceny {
-                let f = if i == self.aktualny { TEMA.akcent } else { TEMA.hviezda };
+                let f = if i == self.aktualny { self.tema().akcent } else { self.tema().hviezda };
                 let (rx, ry) = ((cx - (nw / 2.0).floor()) - 4.0, (cy - (nh / 2.0).floor()) - 4.0);
                 k.ram(rx, ry, nw + 8.0, nh + 8.0, R_MALE, 2.0, f);
             }
@@ -2649,10 +2798,10 @@ impl Prehliadac {
         // počet vpravo na vlastnom podklade (náhľady pod ním sa skryjú)
         let t = format!("{} z {}", self.aktualny + 1, self.polozky.len());
         let tw = k.sirka_cisel(&t, TEXT_REZ) + 32.0;
-        k.obdlznik(w - tw, y, tw, PAS as f32, 0.0, TEMA.plocha);
+        k.obdlznik(w - tw, y, tw, PAS as f32, 0.0, self.tema().plocha);
         let z = orchidea_vzhlad::kreslic::zakladna_v_strede(y, PAS as f32, TEXT_REZ);
-        k.cisla_vpravo(&t, w - 16.0, z, TEXT_REZ, TEMA.text_druhy);
-        k.obdlznik(0.0, y, w, 1.0, 0.0, TEMA.okraj);
+        k.cisla_vpravo(&t, w - 16.0, z, TEXT_REZ, self.tema().text_druhy);
+        k.obdlznik(0.0, y, w, 1.0, 0.0, self.tema().okraj);
     }
 
     /// Ovládanie priblíženia nad pásom (ľavý horný roh); len pri zobrazenom obraze v dosť veľkej ploche.
@@ -2682,7 +2831,7 @@ impl Prehliadac {
     /// Ovládanie priblíženia: oddialiť, percento, priblížiť | prispôsobiť (variant A návrhu).
     fn kresli_priblizenie(&self, k: &mut Kreslic) {
         let (Some((x, y)), Some(s)) = (self.poloha_priblizenia(), self.aktualna()) else { return };
-        let t = TEMA;
+        let t = self.tema();
         let (w, h) = (SIRKA_PRIBLIZENIA, 36.0);
         k.tien(x, y, w, h, h / 2.0, 10.0, t.tien);
         k.obdlznik(x, y, w, h, h / 2.0, t.plocha_vyssia);
@@ -2725,7 +2874,7 @@ impl Prehliadac {
     fn kresli_katalog(&self, k: &mut Kreslic) {
         use orchidea_vzhlad::kreslic::zakladna_v_strede;
         use orchidea_vzhlad::miery::{POLE, POPIS as POPIS_REZ, TEXT_SILNY};
-        let t = TEMA;
+        let t = self.tema();
         let hore = self.hore() as f32;
         let sirka = self.sirka as f32;
         let (x0, y0, stlpcov, riadkov) = self.mriezka();
@@ -2893,6 +3042,7 @@ impl Prehliadac {
         panel::kresli_meta(
             p,
             &self.pismo,
+            self.tema(),
             y as i32,
             &u,
             hodnotenie,
@@ -2900,7 +3050,15 @@ impl Prehliadac {
             self.chyba_xmp.as_deref(),
         );
         if let Some(m) = self.pod_mysou_meta {
-            panel::kresli_tip_meta(p, &self.pismo, &u, m, y as i32, &panel::tip_meta(m, hodnotenie));
+            panel::kresli_tip_meta(
+                p,
+                &self.pismo,
+                self.tema(),
+                &u,
+                m,
+                y as i32,
+                &panel::tip_meta(m, hodnotenie),
+            );
         }
     }
 
@@ -2977,7 +3135,7 @@ impl Prehliadac {
         else {
             return;
         };
-        let farba = |u: Uchop| if o.pod_mysou == Some(u) { TEMA.akcent } else { 0xFFFFFF };
+        let farba = |u: Uchop| if o.pod_mysou == Some(u) { self.tema().akcent } else { 0xFFFFFF };
         let (d, hr) = (20.0f32.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(6.0), 4.0);
         // rohy: dve ramená zvonka rámu
         for (u, x, y, sx, sy) in [
@@ -3025,12 +3183,13 @@ impl Prehliadac {
             (Povel::Oznac, _) => self.oznaceny.is_some() && self.oznaceny == Some(self.aktualny),
             (Povel::Orezat, Some(_)) => true,
             (Povel::Rezim, _) => self.oznaceny.is_some() && self.rezim != Rezim::Jeden,
+            (Povel::Nastavenia, _) => self.karta_nastaveni.is_some(),
             _ => false,
         };
         let nazov = self.nazov_listy();
-        panel::kresli(k, TEMA, &u, &nazov, self.pod_mysou, |pv| self.povel_aktivny(pv), zapnute);
+        panel::kresli(k, self.tema(), &u, &nazov, self.pod_mysou, |pv| self.povel_aktivny(pv), zapnute);
         if let Some(id) = self.pod_mysou {
-            panel::kresli_tip(k, TEMA, &u, id);
+            panel::kresli_tip(k, self.tema(), &u, id);
         }
     }
 
@@ -3063,7 +3222,7 @@ impl Prehliadac {
                 }
             }),
         };
-        panel_uprav::kresli(k, TEMA, &r, &stav);
+        panel_uprav::kresli(k, self.tema(), &r, &stav);
         if let Some(pr) = self.pod_mysou_uprav.filter(|_| self.tah_posuvnika.is_none())
             && let Some((cx, cy)) = r.stred(pr)
         {
@@ -3077,7 +3236,7 @@ impl Prehliadac {
             let w = tw + 20.0 + kw;
             let cx = cx.min(self.sirka as f32 - 4.0 - w / 2.0).max(4.0 + w / 2.0);
             let y = if matches!(pr, PrvokPanela::Posuvnik(_)) { cy - 18.0 } else { cy - 16.0 };
-            orchidea_vzhlad::prvky::bublina(k, TEMA, cx, y - 2.0, tip, klaves);
+            orchidea_vzhlad::prvky::bublina(k, self.tema(), cx, y - 2.0, tip, klaves);
         }
     }
 

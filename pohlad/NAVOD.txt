@@ -31,7 +31,7 @@ Otvorenie obrázkov
 
 Lišta nástrojov (hore v okne)
   Vľavo meno súboru a rozmer. V strede ikony: Otvoriť | Otočiť vľavo, vpravo, Zrkadliť, Orezať | Späť, Znova |
-  A (označiť obraz A), Porovnať, Prezentácia, Katalóg. Vpravo ? (nápoveda) a Uložiť.
+  A (označiť obraz A), Porovnať, Prezentácia, Katalóg. Vpravo koleso (nastavenia), ? (nápoveda) a Uložiť.
   Sivé tlačidlo práve nič neurobí (napríklad Späť, kým nie je čo vrátiť).
   Pri myši nad tlačidlom sa ukáže bublina s klávesom. Tab lištu aj panel úprav skryje a znova ukáže.
 
@@ -49,6 +49,15 @@ Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
   na šírku / na výšku, rozmer výberu (kliknite do poľa a napíšte šírku alebo výšku – pri pevnom pomere sa druhá
   dopočíta, Enter nastaví, Esc zruší písanie), pri JPEG bezstratovo (mriežka), Orezať a Zrušiť.
 
+Nastavenia: N alebo koleso na lište
+  Téma vzhľadu: tmavá (Noc, predvolená), svetlá teplá (Ľan), svetlá chladná (Hmla), polotmavá (Súmrak),
+  vysoký kontrast (Tŕň), čierna pre OLED (Polnoc) – zmena platí hneď.
+  Prezentácia – čas jedného obrázka: 3, 5, 8 alebo 15 s.
+  Kvalita JPEG pri uložení upraveného obrázka: menší súbor (85), vyvážená (92, predvolená), najvyššia (98);
+  otočenie, zrkadlenie a orezanie JPEG ostávajú bezstratové.
+  Šípky hore a dole menia riadok, vľavo a vpravo voľbu; Enter, Esc alebo Zavrieť kartu zavrú.
+  Voľba sa zapamätá: Windows %APPDATA%\ORCHIDEA\pohlad.txt, Linux ~/.config/orchidea/pohlad.txt.
+
 Nápoveda klávesov: F1 alebo ? (zavrie ju Esc alebo kliknutie)
 
 Prehliadanie
@@ -59,8 +68,8 @@ Prehliadanie
   ťahanie pravým alebo stredným tlačidlom             posun priblíženého obrazu
                                                       (pri porovnaní A/B ľavým; pravým sa posúva deliaca čiara)
   M označiť obraz, C porovnanie označeného s aktuálnym (vedľa seba / rozdiel), T pás náhľadov, I údaje
-  F5 alebo F11   prezentácia na celú obrazovku (každých 5 s ďalší, P pozastaví, Esc ukončí)
-  Esc            zavrie nápovedu alebo prezentáciu, inak koniec
+  F5 alebo F11   prezentácia na celú obrazovku (ďalší obrázok po čase z nastavení, predvolene 5 s; P pozastaví, Esc ukončí)
+  Esc            zavrie nastavenia, nápovedu alebo prezentáciu, inak koniec
 
 Úpravy (originál sa nikdy neprepíše; Uložiť / Ctrl+S uloží vedľa ako „meno_upravene.jpg“)
   R / Shift+R    otočiť vpravo / vľavo          F  zrkadliť

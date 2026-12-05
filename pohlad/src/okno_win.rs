@@ -791,6 +791,14 @@ pub fn spusti(argumenty: &[String]) -> i32 {
         if let Some(k) = katalog {
             jadro.nastav_katalog(k);
         }
+        // nastavenia (téma, prezentácia, kvalita JPEG): %APPDATA%\ORCHIDEA\pohlad.txt, inak vedľa programu
+        let nastavenia = std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join("ORCHIDEA"))
+            .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())))
+            .map(|p| p.join("pohlad.txt"));
+        if let Some(n) = nastavenia {
+            jadro.nastav_subor_nastaveni(n);
+        }
         jadro
             .vstup(Vstup::Velkost { sirka: (r.r - r.l).max(1) as usize, vyska: (r.b - r.t).max(1) as usize });
         if let Some(c) = &cesta {

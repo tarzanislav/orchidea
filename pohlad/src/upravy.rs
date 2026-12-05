@@ -264,8 +264,9 @@ pub struct Ulozene {
 }
 
 /// Uloží upravený obraz vedľa pôvodného súboru (`meno_upravene`). JPEG s geometrickými úpravami bezstratovo,
-/// inak sa obraz upraví v plnej presnosti a uloží v pôvodnom formáte (JPEG kvalita 92; JPEG XL ako PNG).
-pub fn uloz(zdroj: &Path, kroky: &[Uprava], limity: &Limity) -> Vysledok<Ulozene> {
+/// inak sa obraz upraví v plnej presnosti a uloží v pôvodnom formáte (JPEG v kvalite `kvalita_jpeg` z nastavení,
+/// predvolene 92; JPEG XL ako PNG).
+pub fn uloz(zdroj: &Path, kroky: &[Uprava], limity: &Limity, kvalita_jpeg: u8) -> Vysledok<Ulozene> {
     let data = std::fs::read(zdroj).map_err(|e| Chyba::VstupVystup(format!("{}: {e}", zdroj.display())))?;
     let format =
         orchidea_formaty::rozpoznaj(&data).ok_or_else(|| Chyba::PoskodeneData("neznámy formát".into()))?;
@@ -307,7 +308,10 @@ pub fn uloz(zdroj: &Path, kroky: &[Uprava], limity: &Limity) -> Vysledok<Ulozene
         Format::Jpeg => (Format::Jpeg, "jpg"),
     };
     let d = match ciel {
-        Format::Jpeg => jpeg::zapis(&o, &jpeg::NastavenieJpeg { kvalita: 92, ..Default::default() })?,
+        Format::Jpeg => jpeg::zapis(
+            &o,
+            &jpeg::NastavenieJpeg { kvalita: kvalita_jpeg.clamp(1, 100), ..Default::default() },
+        )?,
         f => orchidea_formaty::zapis(&o, f)?,
     };
     let cesta = cesta_ulozenia(zdroj, pripona);
@@ -386,7 +390,7 @@ mod skusky {
             Uprava::Transformacia(Transformacia::Otoc90),
             Uprava::Orez { x: 27, y: 32, sirka: 40, vyska: 50 },
         ];
-        let u = uloz(&zdroj, &kroky, &l).unwrap();
+        let u = uloz(&zdroj, &kroky, &l, 92).unwrap();
         assert!(u.bezstratovo);
         let bez = orchidea_formaty::citaj(&std::fs::read(&u.cesta).unwrap(), &l).unwrap();
         let nahlad = aplikuj_vsetky(&orchidea_formaty::citaj(&j, &l).unwrap(), &kroky).unwrap();

@@ -11,7 +11,7 @@ use orchidea_vzhlad::miery::{
     IKONA, LISTA, NADPIS, POPIS as POPIS_REZ, TEXT as TEXT_REZ, TEXT_SILNY, TLACIDLO as TL, TLACIDLO_REZ,
 };
 use orchidea_vzhlad::prvky::{self, Druh, Stav};
-use orchidea_vzhlad::tema::{NOC, Tema};
+use orchidea_vzhlad::tema::Tema;
 use orchidea_vzhlad::znak::{self, Znak};
 
 /// Výška lišty v bodoch (dizajnový systém `vzhlad`: `miery::LISTA`).
@@ -25,13 +25,6 @@ const Y_TLACIDLA: f32 = (LISTA - TL) / 2.0;
 const SKUPINA: f32 = 21.0;
 /// Ľavý okraj mena súboru (za znakom programu).
 const X_NAZVU: f32 = 48.0;
-
-// riadok hodnotenia (bez panela úprav) vo farbách témy Noc
-const TLACIDLO: Farba = NOC.prvok;
-const POD_MYSOU: Farba = NOC.prvok_pod_mysou;
-const TEXT: Farba = NOC.text;
-const POPIS: Farba = NOC.text_druhy;
-const TIP: Farba = NOC.plocha_vyssia;
 
 /// Kde na lište tlačidlo stojí.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +120,19 @@ const NAPOVEDA_TL: Prvok = Prvok::Tlacidlo(Tlacidlo {
     povel: Povel::Napoveda,
 });
 
+/// Nastavenia vpravo pred nápovedou (prehliadač a katalóg).
+const NASTAVENIA_TL: Prvok = Prvok::Tlacidlo(Tlacidlo {
+    id: "nastavenia",
+    text: "",
+    kratky: "",
+    tip: "Nastavenia – téma vzhľadu, prezentácia, kvalita JPEG",
+    klaves: Some("N"),
+    ikona: Some(Ikona::Nastavenia),
+    druh: Druh::Ikona,
+    miesto: Miesto::Vpravo,
+    povel: Povel::Nastavenia,
+});
+
 /// Lišta prehliadača a editora fotografií (variant A návrhu, `vzhlad/navrh/varianty/pohlad_a.png`). Jas, kontrast,
 /// gama a zmenšenie sú v pravom paneli úprav.
 pub const PREHLIADAC: &[Prvok] = &[
@@ -178,6 +184,7 @@ pub const PREHLIADAC: &[Prvok] = &[
         Some("F3"),
         Povel::Katalog,
     ),
+    NASTAVENIA_TL,
     NAPOVEDA_TL,
     Prvok::Tlacidlo(Tlacidlo {
         id: "ulozit",
@@ -265,6 +272,7 @@ pub const KATALOG: &[Prvok] = &[
         Some("Esc"),
         Povel::Katalog,
     ),
+    NASTAVENIA_TL,
     NAPOVEDA_TL,
 ];
 
@@ -518,7 +526,8 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
     ("dotaz", "kvet -vianoce  datum:2024-05  fotoaparat:canon  iso>=800  gps:ano"),
     ("", "Ostatné"),
     ("F1 alebo ?", "táto nápoveda (zavrie ju Esc alebo kliknutie)"),
-    ("Esc", "zavrieť nápovedu, prezentáciu, inak koniec"),
+    ("N alebo koleso", "nastavenia: téma vzhľadu, čas prezentácie, kvalita JPEG"),
+    ("Esc", "zavrieť nastavenia, nápovedu, prezentáciu, inak koniec"),
     ("pretiahnutie do okna", "otvoriť súbor alebo priečinok (aj Ctrl+O)"),
 ];
 
@@ -602,11 +611,6 @@ mod skusky {
 /// Výška riadku s hodnotením a kľúčovými slovami.
 pub const VYSKA_META: usize = 30;
 const HVIEZDA: f32 = 20.0;
-const ZLATA: Farba = NOC.hviezda;
-const ZLATA_SVETLA: Farba = 0xFFDD80;
-const OBRYS: Farba = NOC.okraj_silny;
-const POZADIE_META: Farba = NOC.plocha;
-const CHYBA: Farba = NOC.chyba;
 
 /// Prvok riadku hodnotenia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,15 +743,18 @@ pub fn hviezda(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
 pub fn kresli_meta(
     p: &mut Platno,
     pismo: &Pismo,
+    t: &Tema,
     y0: i32,
     u: &[UmiestnenieMeta],
     hodnotenie: Option<i8>,
     pod_mysou: Option<PrvokMeta>,
     sprava: Option<&str>,
 ) {
-    p.vypln(0, y0, p.sirka as i32, VYSKA_META as i32, POZADIE_META);
+    let (pozadie, popis, text, chyba) = (t.plocha, t.text_druhy, t.text, t.chyba);
+    let (zlata, zlata_svetla) = (t.hviezda, orchidea_pismo::zmiesaj(t.hviezda, 0xFFFFFF, 70));
+    p.vypln(0, y0, p.sirka as i32, VYSKA_META as i32, pozadie);
     let z = y0 as f32 + VYSKA_META as f32 / 2.0 + VELKOST * 0.36;
-    p.text(pismo, "Hodnotenie", 10.0, z, VELKOST, 1.0, POPIS);
+    p.text(pismo, "Hodnotenie", 10.0, z, VELKOST, 1.0, popis);
     let mut koniec = 0.0f32;
     let nahlad = match pod_mysou {
         Some(PrvokMeta::Hviezda(n)) => Some(n),
@@ -760,36 +767,36 @@ pub fn kresli_meta(
                 let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
                 let plna = nahlad.map_or(hodnotenie.unwrap_or(0) >= n, |h| h >= n);
                 if plna {
-                    hviezda(p, cx, cy, 8.0, if nahlad.is_some() { ZLATA_SVETLA } else { ZLATA });
+                    hviezda(p, cx, cy, 8.0, if nahlad.is_some() { zlata_svetla } else { zlata });
                 } else {
-                    hviezda(p, cx, cy, 8.0, OBRYS);
-                    hviezda(p, cx, cy, 6.2, POZADIE_META);
+                    hviezda(p, cx, cy, 8.0, t.okraj_silny);
+                    hviezda(p, cx, cy, 6.2, pozadie);
                 }
                 if n == 1 {
                     let x = m.x + 5.0 * HVIEZDA + 18.0;
-                    p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, POPIS);
+                    p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, popis);
                 }
             }
             PrvokMeta::Kluc(usize::MAX) => {
-                p.text(pismo, &m.text, m.x + 4.0, z, VELKOST, 1.0, POPIS);
+                p.text(pismo, &m.text, m.x + 4.0, z, VELKOST, 1.0, popis);
             }
             PrvokMeta::Kluc(_) => {
-                p.vypln(m.x as i32, y0 + 5, m.sirka as i32 + 16, VYSKA_META as i32 - 10, TLACIDLO);
-                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, TEXT);
+                p.vypln(m.x as i32, y0 + 5, m.sirka as i32 + 16, VYSKA_META as i32 - 10, t.prvok);
+                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, text);
             }
             PrvokMeta::Odober(_) => {
-                let f = if pod_mysou == Some(m.prvok) { CHYBA } else { POPIS };
+                let f = if pod_mysou == Some(m.prvok) { chyba } else { popis };
                 p.text(pismo, "×", m.x + 3.0, z, VELKOST, 1.0, f);
             }
             PrvokMeta::Pridaj => {
-                let f = if pod_mysou == Some(m.prvok) { POD_MYSOU } else { TLACIDLO };
+                let f = if pod_mysou == Some(m.prvok) { t.prvok_pod_mysou } else { t.prvok };
                 p.vypln(m.x as i32, y0 + 5, m.sirka as i32, VYSKA_META as i32 - 10, f);
-                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, TEXT);
+                p.text(pismo, &m.text, m.x + OKRAJ, z, VELKOST, 1.0, text);
             }
             PrvokMeta::Vstup => {
-                p.vypln(m.x as i32, y0 + 4, m.sirka as i32, VYSKA_META as i32 - 8, 0x141517);
-                p.vypln(m.x as i32, y0 + VYSKA_META as i32 - 5, m.sirka as i32, 1, ZLATA);
-                p.text(pismo, &m.text, m.x + 6.0, z, VELKOST, 1.0, 0xFFFFFF);
+                p.vypln(m.x as i32, y0 + 4, m.sirka as i32, VYSKA_META as i32 - 8, t.okolie);
+                p.vypln(m.x as i32, y0 + VYSKA_META as i32 - 5, m.sirka as i32, 1, zlata);
+                p.text(pismo, &m.text, m.x + 6.0, z, VELKOST, 1.0, text);
             }
         }
     }
@@ -797,7 +804,7 @@ pub fn kresli_meta(
         let w = pismo.sirka(t, VELKOST, 1.0);
         let x = (p.sirka as f32 - w - 10.0).max(koniec + 12.0);
         let t = pismo.skrat(t, p.sirka as f32 - x - 6.0, VELKOST, 1.0);
-        p.text(pismo, &t, x, z, VELKOST, 1.0, CHYBA);
+        p.text(pismo, &t, x, z, VELKOST, 1.0, chyba);
     }
 }
 
@@ -805,6 +812,7 @@ pub fn kresli_meta(
 pub fn kresli_tip_meta(
     p: &mut Platno,
     pismo: &Pismo,
+    t: &Tema,
     u: &[UmiestnenieMeta],
     prvok: PrvokMeta,
     y0: i32,
@@ -814,6 +822,6 @@ pub fn kresli_tip_meta(
     let w = pismo.sirka(text, VELKOST, 1.0) + 16.0;
     let x = m.x.min(p.sirka as f32 - w - 4.0).max(4.0);
     let y = y0 - 28;
-    p.vypln(x as i32, y, w as i32, 24, TIP);
-    p.text(pismo, text, x + 8.0, y as f32 + 16.5, VELKOST, 1.0, TEXT);
+    p.vypln(x as i32, y, w as i32, 24, t.plocha_vyssia);
+    p.text(pismo, text, x + 8.0, y as f32 + 16.5, VELKOST, 1.0, t.text);
 }

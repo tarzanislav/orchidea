@@ -1136,6 +1136,15 @@ fn subor_katalogu() -> Option<PathBuf> {
     Some(zaklad.join("orchidea").join("herbar.txt"))
 }
 
+/// Nastavenia Pohľadu: `$XDG_CONFIG_HOME/orchidea/pohlad.txt` (inak `~/.config/orchidea/`).
+fn subor_nastaveni() -> Option<PathBuf> {
+    let zaklad = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(zaklad.join("orchidea").join("pohlad.txt"))
+}
+
 /// Spustí okno. `argumenty`: [cesta] alebo `--samotest <cesta> <výstup.png> [povely …]`.
 pub fn spusti(argumenty: &[String]) -> i32 {
     if !wayland::je_k_dispozicii() {
@@ -1215,6 +1224,9 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
     let mut jadro = Prehliadac::novy(zobud);
     if let Some(k) = katalog {
         jadro.nastav_katalog(k);
+    }
+    if let Some(n) = subor_nastaveni() {
+        jadro.nastav_subor_nastaveni(n);
     }
     let mut o = Okno {
         sp: Spojenie::nove(z),
