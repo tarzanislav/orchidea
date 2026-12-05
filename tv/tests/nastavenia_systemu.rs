@@ -152,20 +152,20 @@ fn pohyb_vyber_a_prikazy() {
     na(&mut n, R::VystupZvuku);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
-    // potvrdenie rozlíšenia: odpočet od hostiteľa, OK na Ponechať, Späť alebo Vrátiť = vrátiť
+    // potvrdenie rozlíšenia: odpočet od hostiteľa, predvolene zamerané Vrátiť (náhodné OK nepotvrdí)
     n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
-    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, true));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, false));
     assert_eq!(k(&mut n, Kluc::Dole), None, "šípky hore a dole okno ignoruje");
     n.udalost(UdalostSystemu::PotvrdRezim(Some(14)));
-    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(14, true));
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PonechajRezim));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(14, false));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VratRezim));
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
     n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
-    k(&mut n, Kluc::Vpravo);
-    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, false));
+    k(&mut n, Kluc::Vlavo);
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, true));
     n.udalost(UdalostSystemu::PotvrdRezim(Some(9)));
-    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(9, false), "zameranie ostane pri odpočte");
-    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VratRezim));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(9, true), "zameranie ostane pri odpočte");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PonechajRezim));
     n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
     assert_eq!(k(&mut n, Kluc::Spat), Some(PrikazSystemu::VratRezim));
     n.udalost(UdalostSystemu::PotvrdRezim(Some(1)));
@@ -244,8 +244,8 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
             let mut e = NastaveniaSystemu::nove(st, udaje(true));
             na(&mut e, RiadokSystemu::Rezim);
             e.udalost(UdalostSystemu::PotvrdRezim(Some(s)));
-            if !ponechat {
-                k(&mut e, Kluc::Vpravo);
+            if ponechat {
+                k(&mut e, Kluc::Vlavo);
             }
             stavy.push((if ponechat { "potvrdenie ponechať" } else { "potvrdenie vrátiť" }, e));
         }

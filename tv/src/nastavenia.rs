@@ -13,8 +13,9 @@
 //!
 //! **Potvrdenie rozlíšenia** (A #22 7440591009): po zmene režimu hostiteľ pošle [`UdalostSystemu::PotvrdRezim`]
 //! s počtom sekúnd do návratu (každú sekundu nové číslo – obrazovka nemá časovač) a obrazovka ukáže okno
-//! „Ponechať toto rozlíšenie?“ – OK na Ponechať vráti [`PrikazSystemu::PonechajRezim`], Vrátiť alebo Späť
-//! [`PrikazSystemu::VratRezim`]; keď čas vyprší, vráti režim hostiteľ a okno zavrie (`PotvrdRezim(None)`).
+//! „Ponechať toto rozlíšenie?“ – **predvolene je zamerané Vrátiť** (pri čiernej obrazovke náhodné OK nesmie
+//! potvrdiť; A 7441147745), ◀▶ prepína; OK na Ponechať vráti [`PrikazSystemu::PonechajRezim`], OK na Vrátiť alebo
+//! Späť [`PrikazSystemu::VratRezim`]; keď čas vyprší, vráti režim hostiteľ a okno zavrie (`PotvrdRezim(None)`).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -523,9 +524,10 @@ impl NastaveniaSystemu {
                 OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
             }
             UdalostSystemu::PotvrdRezim(Some(s)) => {
+                // predvolene Vrátiť – náhodné OK pri čiernej obrazovke nepotvrdí
                 let ponechat = match self.okno {
                     OknoSystemu::PotvrdenieRezimu(_, p) => p,
-                    _ => true,
+                    _ => false,
                 };
                 let bolo = matches!(self.okno, OknoSystemu::PotvrdenieRezimu(..));
                 self.okno = OknoSystemu::PotvrdenieRezimu(s, ponechat);

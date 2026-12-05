@@ -404,6 +404,20 @@ mod skusky {
         let p =
             Nastavenia::z_textu("tema=Neznáma\nprezentacia_s=7\nkvalita_jpeg=abc\nnic\n=\nkvalita_jpeg=85");
         assert_eq!((p.tema.meno, p.prezentacia_s, p.kvalita_jpeg), ("Noc", 5, 85));
+        // mená na samotest a texty štítkov (tradičný opis najprv)
+        let ids: Vec<String> = (0..TEMY.len()).map(|i| Volba::Tema(i).id()).collect();
+        assert_eq!(ids, ["tema_noc", "tema_lan", "tema_hmla", "tema_sumrak", "tema_trn", "tema_polnoc"]);
+        assert_eq!(Volba::Tema(0).text(), "tmavá (Noc)");
+        assert_eq!(Volba::Kvalita(1).text(), "vyvážená (92)");
+        assert_eq!(Volba::Prezentacia(2).id(), "prezentacia_8");
+    }
+
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn zapis_a_citanie_suboru() {
+        let mut m = Nastavenia::default();
+        m.nastav(Volba::Tema(1));
+        m.nastav(Volba::Kvalita(2));
         // zápis a čítanie (vytvorí aj priečinok)
         let d = std::env::temp_dir().join(format!("pohlad_nastavenia_{}", std::process::id()));
         let c = d.join("orchidea").join("pohlad.txt");
@@ -412,12 +426,6 @@ mod skusky {
         assert!(!d.join("orchidea").join("pohlad.txt.orchidea-docasny").exists());
         assert_eq!(Nastavenia::nacitaj(&d.join("nie_je.txt")), Nastavenia::default());
         std::fs::remove_dir_all(&d).ok();
-        // mená na samotest a texty štítkov (tradičný opis najprv)
-        let ids: Vec<String> = (0..TEMY.len()).map(|i| Volba::Tema(i).id()).collect();
-        assert_eq!(ids, ["tema_noc", "tema_lan", "tema_hmla", "tema_sumrak", "tema_trn", "tema_polnoc"]);
-        assert_eq!(Volba::Tema(0).text(), "tmavá (Noc)");
-        assert_eq!(Volba::Kvalita(1).text(), "vyvážená (92)");
-        assert_eq!(Volba::Prezentacia(2).id(), "prezentacia_8");
     }
 
     #[test]
