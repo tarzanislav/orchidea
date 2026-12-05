@@ -1230,7 +1230,7 @@ pub fn cas_pre_overenie(teraz_s: i64, zostavene_s: i64) -> Option<i64> {
 }
 
 /// Čas zo siete pre overenie; počká najviac [`CAKANIE_NA_CAS`] (proces 1 nastavuje hodiny po pripojení).
-fn cakaj_na_cas() -> Option<i64> {
+pub(crate) fn cakaj_na_cas() -> Option<i64> {
     let od = std::time::Instant::now();
     loop {
         let teraz = std::time::SystemTime::now()

@@ -117,6 +117,9 @@ mod hybrid;
 /// súborov, profil podľa dekodéra `sklenik_v4l2`, ktorý je len 64-bitový – ako prehrávač A6)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod s3;
+// I4 (vlákno F): IPTV v procese `klic --tv` – zdroje a stav na karte, vlákno klienta `lyra-iptv`
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod iptv;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
