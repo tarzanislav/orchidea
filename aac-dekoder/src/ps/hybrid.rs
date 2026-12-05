@@ -37,8 +37,8 @@ impl HybridnaBanka {
             for (n, c) in f.iter_mut().enumerate() {
                 let uhol = 2.0 * std::f64::consts::PI / 8.0 * (q as f64 + 0.5) * (n as f64 - 6.0);
                 *c = Komplex::new(
-                    (PROTOTYP_20_Q8[n] * uhol.cos()) as f32,
-                    (PROTOTYP_20_Q8[n] * uhol.sin()) as f32,
+                    (PROTOTYP_20_Q8[n] * orchidea_jadro::matematika::cos(uhol)) as f32,
+                    (PROTOTYP_20_Q8[n] * orchidea_jadro::matematika::sin(uhol)) as f32,
                 );
             }
         }
@@ -46,7 +46,7 @@ impl HybridnaBanka {
         for (q, f) in typ_b.iter_mut().enumerate() {
             for (n, c) in f.iter_mut().enumerate() {
                 let uhol = 2.0 * std::f64::consts::PI / 2.0 * q as f64 * (n as f64 - 6.0);
-                *c = (PROTOTYP_20_Q2[n] * uhol.cos()) as f32;
+                *c = (PROTOTYP_20_Q2[n] * orchidea_jadro::matematika::cos(uhol)) as f32;
             }
         }
         HybridnaBanka { typ_a, typ_b, historia: [[Komplex::NULA; DOPREDU]; DELENYCH_QMF] }

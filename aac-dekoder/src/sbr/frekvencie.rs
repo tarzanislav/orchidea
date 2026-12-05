@@ -10,6 +10,7 @@ use crate::tabulky::sbr::{
     CITATEL_CIELA_ZAPLAT, HRANICA_DVOCH_OBLASTI, MAX_SUMOVYCH_PASIEM, PASIEM_NA_OKTAVU,
     PASIEM_OBMEDZOVACA_NA_OKTAVU, PRAH_ZLUCENIA_OBMEDZOVACA, ROZTIAHNUTIE,
 };
+use orchidea_jadro::matematika as mat;
 
 /// Chyba hlavičky SBR (tabuľky sa z nej nedajú zostaviť).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +63,8 @@ pub fn stop_vektor(fs: u32) -> [i32; 14] {
     let m = f64::from(stop_min(fs));
     let mut dk = [0i32; 13];
     for (p, d) in dk.iter_mut().enumerate() {
-        let a = nint(m * (64.0 / m).powf((p as f64 + 1.0) / 13.0));
-        let b = nint(m * (64.0 / m).powf(p as f64 / 13.0));
+        let a = nint(m * mat::mocnina(64.0 / m, (p as f64 + 1.0) / 13.0));
+        let b = nint(m * mat::mocnina(64.0 / m, p as f64 / 13.0));
         *d = a - b;
     }
     dk.sort_unstable();
@@ -133,14 +134,14 @@ pub fn f_master(k0: i32, k2: i32, freq_scale: u8, alter_scale: bool) -> Vysledok
         let pomer = f64::from(po) / f64::from(od);
         let mut d: Vec<i32> = (0..pasiem)
             .map(|k| {
-                nint(f64::from(od) * pomer.powf(f64::from(k + 1) / f64::from(pasiem)))
-                    - nint(f64::from(od) * pomer.powf(f64::from(k) / f64::from(pasiem)))
+                nint(f64::from(od) * mat::mocnina(pomer, f64::from(k + 1) / f64::from(pasiem)))
+                    - nint(f64::from(od) * mat::mocnina(pomer, f64::from(k) / f64::from(pasiem)))
             })
             .collect();
         d.sort_unstable();
         d
     };
-    let pasiem0 = 2 * nint(pasiem_na_oktavu * (f64::from(k1) / f64::from(k0)).log2() / 2.0);
+    let pasiem0 = 2 * nint(pasiem_na_oktavu * mat::log2(f64::from(k1) / f64::from(k0)) / 2.0);
     if pasiem0 <= 0 {
         return Err(ChybaTabuliek("prázdna dolná oblasť"));
     }
@@ -151,7 +152,7 @@ pub fn f_master(k0: i32, k2: i32, freq_scale: u8, alter_scale: bool) -> Vysledok
     }
     if dve_oblasti {
         let pasiem1 =
-            2 * nint(pasiem_na_oktavu * (f64::from(k2) / f64::from(k1)).log2() / (2.0 * roztiahnutie));
+            2 * nint(pasiem_na_oktavu * mat::log2(f64::from(k2) / f64::from(k1)) / (2.0 * roztiahnutie));
         if pasiem1 <= 0 {
             return Err(ChybaTabuliek("prázdna horná oblasť"));
         }
@@ -221,7 +222,7 @@ pub fn odvodene(f_master: Vec<i32>, xover_band: u8, noise_bands: u8, k2: i32) ->
     if kx > 32 {
         return Err(ChybaTabuliek("kx nad pásmom analýzy (32)"));
     }
-    let nq = nint(f64::from(noise_bands) * (f64::from(k2) / f64::from(kx)).log2()).max(1);
+    let nq = nint(f64::from(noise_bands) * mat::log2(f64::from(k2) / f64::from(kx))).max(1);
     if nq as usize > MAX_SUMOVYCH_PASIEM {
         return Err(ChybaTabuliek("priveľa pásiem šumu"));
     }
@@ -328,7 +329,7 @@ pub fn obmedzovac(t: &Tabulky, z: &Zaplaty, limiter_bands: u8) -> Vec<i32> {
     let je_hranica = |x: i32| hranice.contains(&x);
     let mut k = 1;
     while k < tab.len() {
-        let oktav = (f64::from(tab[k]) / f64::from(tab[k - 1])).log2();
+        let oktav = mat::log2(f64::from(tab[k]) / f64::from(tab[k - 1]));
         if oktav * na_oktavu < PRAH_ZLUCENIA_OBMEDZOVACA {
             if tab[k] == tab[k - 1] || !je_hranica(tab[k]) {
                 tab.remove(k);

@@ -70,6 +70,43 @@ impl Matica {
     }
 }
 
+use orchidea_jadro::matematika as mat;
+
+/// arctg len zo základných operácií IEEE 754 (bitovo rovnako na každej platforme – R307; `jadro::matematika` ho
+/// nemá): pre |x| > 1 cez π/2 − arctg(1/x), potom dvakrát polovičný uhol `x / (1 + √(1 + x²))` a Taylorov rad.
+fn atan(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    let (znamienko, mut a) = (x.signum(), x.abs());
+    let doplnok = a > 1.0;
+    if doplnok {
+        a = 1.0 / a;
+    }
+    // dve polovičné uhly: |a| ≤ tg(π/16) ≈ 0,199
+    for _ in 0..2 {
+        a /= 1.0 + (1.0 + a * a).sqrt();
+    }
+    let (a2, mut clen, mut sucet) = (a * a, a, a);
+    for k in 1..20 {
+        clen *= -a2;
+        sucet += clen / f64::from(2 * k + 1);
+    }
+    let mut v = 4.0 * sucet;
+    if doplnok {
+        v = std::f64::consts::FRAC_PI_2 - v;
+    }
+    znamienko * v
+}
+
+/// arccos z [`atan`]: `2·arctg(√((1 − x)/(1 + x)))`, pri x = −1 π.
+fn acos(x: f64) -> f64 {
+    if x <= -1.0 {
+        return std::f64::consts::PI;
+    }
+    2.0 * atan(((1.0 - x) / (1.0 + x)).max(0.0).sqrt())
+}
+
 /// Matica z indexov IID a ICC (kap. 8.6.1.6.2): Ra pri `icc_mode` 0–2, Rb pri 3–5.
 pub fn matica(iid: i8, icc: i8, jemna: bool, rb: bool) -> Matica {
     let db = if jemna {
@@ -77,37 +114,38 @@ pub fn matica(iid: i8, icc: i8, jemna: bool, rb: bool) -> Matica {
     } else {
         IID_HRUBA_DB[(i32::from(iid) + 7).clamp(0, 14) as usize]
     };
-    let c = 10f64.powf(db / 20.0);
+    let c = mat::mocnina(10.0, db / 20.0);
     let rho = ICC_RHO[(icc.clamp(0, 7)) as usize];
     let s2 = std::f64::consts::SQRT_2;
     let (h11, h12, h21, h22) = if !rb {
         let c1 = s2 / (1.0 + c * c).sqrt();
         let c2 = s2 * c / (1.0 + c * c).sqrt();
-        let alfa = 0.5 * rho.clamp(-1.0, 1.0).acos();
+        let alfa = 0.5 * acos(rho.clamp(-1.0, 1.0));
         let beta = alfa * (c1 - c2) / s2;
         (
-            (alfa + beta).cos() * c2,
-            (beta - alfa).cos() * c1,
-            (alfa + beta).sin() * c2,
-            (beta - alfa).sin() * c1,
+            mat::cos(alfa + beta) * c2,
+            mat::cos(beta - alfa) * c1,
+            mat::sin(alfa + beta) * c2,
+            mat::sin(beta - alfa) * c1,
         )
     } else {
         let rho = rho.max(crate::tabulky::ps::RHO_MIN_RB);
         let mut alfa = if (c - 1.0).abs() > 1e-12 {
-            0.5 * (2.0 * c * rho / (c * c - 1.0)).atan()
+            0.5 * atan(2.0 * c * rho / (c * c - 1.0))
         } else {
             std::f64::consts::FRAC_PI_4
         };
         let pol = std::f64::consts::FRAC_PI_2;
         alfa -= (alfa / pol).floor() * pol;
-        let mu = 1.0 + (4.0 * rho * rho - 4.0) / (c + 1.0 / c).powi(2);
+        let cc = c + 1.0 / c;
+        let mu = 1.0 + (4.0 * rho * rho - 4.0) / (cc * cc);
         let smu = mu.max(0.0).sqrt();
-        let gama = ((1.0 - smu) / (1.0 + smu)).max(0.0).sqrt().atan();
+        let gama = atan(((1.0 - smu) / (1.0 + smu)).max(0.0).sqrt());
         (
-            s2 * alfa.cos() * gama.cos(),
-            s2 * alfa.sin() * gama.cos(),
-            -s2 * alfa.sin() * gama.sin(),
-            s2 * alfa.cos() * gama.sin(),
+            s2 * mat::cos(alfa) * mat::cos(gama),
+            s2 * mat::sin(alfa) * mat::cos(gama),
+            -s2 * mat::sin(alfa) * mat::sin(gama),
+            s2 * mat::cos(alfa) * mat::sin(gama),
         )
     };
     Matica { h11: h11 as f32, h12: h12 as f32, h21: h21 as f32, h22: h22 as f32 }
@@ -155,7 +193,7 @@ impl Allpass {
         };
         let ex = |q: f64| {
             let u = -std::f64::consts::PI * q * f;
-            Komplex::new(u.cos() as f32, u.sin() as f32)
+            Komplex::new(mat::cos(u) as f32, mat::sin(u) as f32)
         };
         Allpass {
             oneskorenie: Linka::nova(2),
@@ -376,6 +414,18 @@ mod skusky {
                 assert_eq!(p[n][k], x[n][k]);
             }
         }
+    }
+
+    /// Vlastné arctg a arccos (len operácie IEEE) sa zhodujú so systémovými do 1e-14.
+    #[test]
+    fn atan_acos_presne() {
+        for i in -400..=400 {
+            let x = f64::from(i) / 37.0;
+            assert!((atan(x) - x.atan()).abs() < 1e-14, "atan({x})");
+            let r = (f64::from(i) / 400.0).clamp(-1.0, 1.0);
+            assert!((acos(r) - r.acos()).abs() < 1e-14, "acos({r})");
+        }
+        assert!((atan(1e12) - 1e12f64.atan()).abs() < 1e-14 && atan(0.0) == 0.0);
     }
 
     #[test]

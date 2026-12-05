@@ -10,6 +10,7 @@
 //! zmerané asi 6× rýchlejšia syntéza než priamy súčet.
 
 use crate::tabulky::sbr::{MIERKA_ANALYZY, MIERKA_SYNTEZY, OKNO_QMF_MPEG};
+use orchidea_jadro::matematika as mat;
 
 /// Pásiem analýzy (nízke pásmo AAC jadra).
 pub const PASIEM_ANALYZY: usize = 32;
@@ -92,12 +93,12 @@ impl AnalyzaQmf {
         let mut pred = Box::new([Komplex::NULA; 64]);
         for (n, p) in pred.iter_mut().enumerate() {
             let u = std::f64::consts::PI * n as f64 / 64.0;
-            *p = Komplex::new(u.cos() as f32, u.sin() as f32);
+            *p = Komplex::new(mat::cos(u) as f32, mat::sin(u) as f32);
         }
         let mut po = Box::new([Komplex::NULA; PASIEM_ANALYZY]);
         for (k, p) in po.iter_mut().enumerate() {
             let u = -std::f64::consts::PI * (2 * k + 1) as f64 / 256.0;
-            *p = Komplex::new((MIERKA_ANALYZY * u.cos()) as f32, (MIERKA_ANALYZY * u.sin()) as f32);
+            *p = Komplex::new((MIERKA_ANALYZY * mat::cos(u)) as f32, (MIERKA_ANALYZY * mat::sin(u)) as f32);
         }
         AnalyzaQmf { x: Box::new([0.0; 320]), okno, fft: Fft::nova(), pred, po }
     }
@@ -151,7 +152,7 @@ impl<const N: usize> Fft<N> {
         let w = (0..N / 2)
             .map(|j| {
                 let u = 2.0 * std::f64::consts::PI * j as f64 / N as f64;
-                Komplex::new(u.cos() as f32, u.sin() as f32)
+                Komplex::new(mat::cos(u) as f32, mat::sin(u) as f32)
             })
             .collect();
         let obrat = (0..N).map(|i| (i as u16).reverse_bits() >> (16 - bitov)).collect();
@@ -213,12 +214,12 @@ impl SyntezaQmf {
         let mut pred = Box::new([Komplex::NULA; 64]);
         for (k, p) in pred.iter_mut().enumerate() {
             let u = std::f64::consts::PI * k as f64 / 128.0;
-            *p = Komplex::new((u.cos() * MIERKA_SYNTEZY) as f32, (u.sin() * MIERKA_SYNTEZY) as f32);
+            *p = Komplex::new((mat::cos(u) * MIERKA_SYNTEZY) as f32, (mat::sin(u) * MIERKA_SYNTEZY) as f32);
         }
         let mut po = Box::new([Komplex::NULA; 128]);
         for (n, p) in po.iter_mut().enumerate() {
             let u = std::f64::consts::PI * (n as f64 + 0.5) / 128.0;
-            *p = Komplex::new(-u.cos() as f32, -u.sin() as f32);
+            *p = Komplex::new(-mat::cos(u) as f32, -mat::sin(u) as f32);
         }
         SyntezaQmf { v: Box::new([0.0; 1280]), okno, fft: Fft::nova(), pred, po }
     }
@@ -285,8 +286,8 @@ impl SyntezaQmf32 {
         for n in 0..64 {
             for k in 0..32 {
                 let u = std::f64::consts::PI / 64.0 * (k as f64 + 0.5) * (2.0 * n as f64 - 127.5);
-                cos[n][k] = (u.cos() * MIERKA_SYNTEZY_32) as f32;
-                sin[n][k] = (u.sin() * MIERKA_SYNTEZY_32) as f32;
+                cos[n][k] = (mat::cos(u) * MIERKA_SYNTEZY_32) as f32;
+                sin[n][k] = (mat::sin(u) * MIERKA_SYNTEZY_32) as f32;
             }
         }
         SyntezaQmf32 { v: Box::new([0.0; 640]), okno, cos, sin }
