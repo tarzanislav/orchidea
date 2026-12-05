@@ -12,8 +12,8 @@
 //! - [`knihy`] – samotné knihy `(dĺžka, kódové slovo)` – N2203 tab. A.1 – A.12,
 //! - [`pasma`] – frekvencie podľa indexu, hranice pásiem dlhých a krátkych okien, počty pásiem.
 //!
-//! **Čo v dostupnom texte nie je** (a preto ani tu): pásma pre 96, 88,2 a 64 kHz (pozri [`pasma`]);
-//! hodnoty `TNS_MAX_BANDS` a `TNS_MAX_ORDER` – text ich nazýva parametrami profilu a odkazuje na kapitolu
+//! **Čo v dostupnom texte nie je** (a preto ani tu): pásma pre 96, 88,2 a 64 kHz boli len v úplnom texte FCD
+//! (doplnené 5. 12. a zmerané na tokoch ISO/IEC 14496-26 – pozri [`pasma`]); hodnoty `TNS_MAX_BANDS` a `TNS_MAX_ORDER` – text ich nazýva parametrami profilu a odkazuje na kapitolu
 //! profilov, ktorá v dostupných súboroch chýba; tabuľka predvolených rozložení kanálov
 //! (`channel_configuration`) – v texte je na jej mieste len nefunkčný krížový odkaz.
 

@@ -5,11 +5,16 @@
 //! je 0, posledná 1024 (dlhé okno) alebo 128 (krátke okno); `num_swb = t.len() − 1`. Hodnoty pre okná 1920
 //! a 240 (rámec 960, v texte v zátvorkách) tu nie sú – AAC-LC s rámcom 1024 ich nepotrebuje.
 //!
-//! **Čo v dostupnom zdroji chýba** (funkcie vrátia `None`, nič sa nedopĺňa odhadom):
-//! - 96 a 88,2 kHz (index 0, 1) – tabuľky 2.13 a ďalšie nie sú v dostupnom texte vôbec,
-//! - 64 kHz (index 2) – tab. 2.12 je na str. 71 len začatá (`num_swb_long_window` = 47 a prvé dva riadky
-//!   každého stĺpca); krátke okno pri 64 kHz chýba,
-//! - indexy 12–15 sú v N2203 vyhradené.
+//! **64, 88,2 a 96 kHz (index 2, 1, 0)** – FCD 14496-3 (WG11 N2203 = SC29 N2603), podčasť 4,
+//! tab. 2.12–2.15, str. 70–71: odrezaný súbor ich mal len začaté (str. 71); úplné PDF FCD (1084 strán) overilo
+//! vlákno A 5. 12. 2026 textom aj obrázkom strany (pomocník H23). **Druhý, nezávislý zdroj je meranie**
+//! (pomocník H22, plán C, príklad `zmeraj_pasma`) na konformančných tokoch ISO/IEC 14496-26: hranice, ktoré
+//! rámce potrebujú, vyplynú z toho, že každý rámec sedí do posledného bitu, ostatné z výstupu proti vzoru PCM
+//! ISO – pozri [`SWB_DLHE_64`]. Ďalšie kontroly z dostupného textu: prvé dva riadky stĺpcov tab. 2.12 na
+//! str. 71 (`[1] = 4`, `[24] = 172`, `[25] = 192`, `num_swb_long_window` = 47) a tabuľka prediktorov
+//! (kap. 3.5.2: 64 kHz `swb_offset[38] = 664`, 88,2 a 96 kHz `swb_offset[33] = 512`).
+//!
+//! **Čo chýba** (funkcie vrátia `None`): indexy 12–15 sú v N2203 vyhradené (12 = 7350 Hz je z novšej normy).
 //!
 //! **Pôvod tab. 2.10 a 2.11 (22,05 a 24 kHz):** dostupný súbor PDF je odrezaný – končí uprostred prúdu obsahu
 //! str. 71, preto výťah textu končí na str. 70 hlavičkou tab. 2.10. Prúd je komprimovaný LZW, ktorý sa dá
@@ -83,10 +88,40 @@ pub static SWB_DLHE_8: [u16; 41] = [
 /// Hranice pásiem, krátke okná pri 8 kHz – N2203 tab. 2.7 (v texte chybne očíslovaná „8.7“; 15 pásiem).
 pub static SWB_KRATKE_8: [u16; 16] = [0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128];
 
+/// Hranice pásiem, dlhé okná pri 64 kHz (47 pásiem). **\[F\]** dva nezávislé zdroje: FCD 14496-3 (WG11 N2203
+/// = SC29 N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a **meranie H22** (plán C, príklad `zmeraj_pasma`,
+/// CI 47523774667, 5. 12. 2026) na 15 konformančných tokoch ISO/IEC 14496-26 pri 64 kHz: všetkých 14 183 rámcov
+/// sedí do posledného bitu; hranice, ktoré rámce potrebujú – dlhé `[0]…[40]`, krátke `[0]…[10]` – vyšli bez
+/// znalosti tabuľky zhodne s FCD a každú inú hodnotu medzi susedmi vylúči aspoň jeden rámec (50 z 50). Skutočný
+/// dekodér proti vzorom PCM ISO: K ≥ 16 pri 10 z 11 tokov bez PNS (al14_64 nesedí pri žiadnom `TNS_MAX_BANDS`
+/// a FFmpeg rovnako – nie je to tabuľkou). Hranice `[41]…[46]` žiadny rámec nepotrebuje – tie má len FCD.
+pub static SWB_DLHE_64: [u16; 48] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 100, 112, 124, 140, 156, 172,
+    192, 216, 240, 268, 304, 344, 384, 424, 464, 504, 544, 584, 624, 664, 704, 744, 784, 824, 864, 904, 944,
+    984, 1024,
+];
+
+/// Hranice pásiem, dlhé okná pri 88,2 a 96 kHz (41 pásiem). **\[F\]** FCD 14496-3 (WG11 N2203 = SC29 N2603),
+/// podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`]: 88,2 kHz 14 tokov, 13 244 rámcov,
+/// 96 kHz 15 tokov, 16 663 rámcov – všetky sedia do bitu; rozborom zmerané `[0]…[34]`, `[36]`, `[37]` (88,2) a
+/// `[0]…[34]`, `[40]` (96) zhodne s FCD; K ≥ 16 pri 9 z 11 tokov bez PNS na každej frekvencii (al07 s CCE a al14
+/// nesedia pri žiadnom `TNS_MAX_BANDS`, FFmpeg rovnako). Ostatné hranice má len FCD.
+pub static SWB_DLHE_96: [u16; 42] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 108, 120, 132, 144, 156,
+    172, 188, 212, 240, 276, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024,
+];
+
+/// Hranice pásiem, krátke okná pri 64, 88,2 a 96 kHz (12 pásiem). **\[F\]** FCD 14496-3 (WG11 N2203 = SC29
+/// N2603), podčasť 4, tab. 2.12–2.15, str. 70–71, a meranie H22 ako pri [`SWB_DLHE_64`]: rozborom `[0]…[10]`
+/// (64 kHz), `[0]…[9]` (88,2) a `[0]…[8]` (96) zhodne s FCD; `num_swb` 12 pri 88,2 a 96 kHz aj z TNS.
+pub static SWB_KRATKE_96: [u16; 13] = [0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 92, 128];
+
 /// `swb_offset_long_window` podľa `sampling_frequency_index` (dlhé okno, štart a stop); `None` pri
-/// frekvenciách, ktorých tabuľka v dostupnom zdroji chýba (0–2), a pri vyhradených indexoch.
+/// vyhradených indexoch.
 pub fn swb_offset_dlhe(index: u8) -> Option<&'static [u16]> {
     match index {
+        0 | 1 => Some(&SWB_DLHE_96),
+        2 => Some(&SWB_DLHE_64),
         3 | 4 => Some(&SWB_DLHE_48),
         5 => Some(&SWB_DLHE_32),
         6 | 7 => Some(&SWB_DLHE_24),
@@ -100,6 +135,7 @@ pub fn swb_offset_dlhe(index: u8) -> Option<&'static [u16]> {
 /// [`swb_offset_dlhe`].
 pub fn swb_offset_kratke(index: u8) -> Option<&'static [u16]> {
     match index {
+        0..=2 => Some(&SWB_KRATKE_96),
         3..=5 => Some(&SWB_KRATKE_48),
         6 | 7 => Some(&SWB_KRATKE_24),
         8..=10 => Some(&SWB_KRATKE_16),

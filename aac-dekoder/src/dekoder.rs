@@ -182,10 +182,14 @@ pub fn poradie_kanalov(konfiguracia: u8) -> Option<&'static [usize]> {
     })
 }
 
-/// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno). N2203 ich nedáva („závisia od profilu“) –
-/// hodnoty z rozšíreného opisu profilu LC **\[H\]**; najviac `num_swb`. Nepriamo: 48 kHz dlhé = 40 sedí so správou
-/// WG11 N2957 (najviac 672 filtrovaných koeficientov = `swb_offset[40]`); toky ISO/IEC 14496-26 s TNS 8–48 kHz
-/// prechádzajú (K = 24). Rád LC dlhé 12, najviac 3 filtre (dlhé) / 1 (krátke) – N2957 tab. 10, US 7,099,830.
+/// `TNS_MAX_BANDS` AAC-LC podľa indexu frekvencie (dlhé, krátke okno); najviac `num_swb`. N2203 ich nedáva („závisia
+/// od profilu“), hodnoty sú z rozšíreného opisu profilu LC. **Dlhé okno \[F – zmerané H22\]** pri 96, 88,2, 64, 48,
+/// 44,1 a 8 kHz (31, 31, 34, 40, 42, 39): skutočný dekodér sedí so vzormi PCM tokov ISO/IEC 14496-26 len pri tejto
+/// hodnote – každú určí jednoznačne aspoň jeden tok s TNS, pri susedných nesedí (príklad `zmeraj_pasma`, CI
+/// 47523774667, 5. 12. 2026). Pri 32, 24, 22,05, 16, 12 a 11,025 kHz toky odlíšia len dolnú hranicu (≥ 50, 46, 46,
+/// 42, 42, 42) – tam \[H\] v zmeranom rozsahu. **Krátke okno \[H\]**: toky dávajú len dolné hranice (96 kHz ≥ 8,
+/// 88,2 ≥ 9, 64 ≥ 10, 32 ≥ 13, ostatné ≥ 14; pri 48 a 44,1 kHz krátke okná s TNS nemajú) – všetky hodnoty v nich sú.
+/// Rád LC dlhé 12 (zmerané ≥ 12), krátke 7 [F – zmerané H22]; najviac 3 filtre (dlhé) / 1 (krátke) – N2957 tab. 10, US 7,099,830.
 fn tns_max_pasiem(index: u8, kratke: bool) -> u16 {
     const DLHE: [u16; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39];
     const KRATKE: [u16; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14];
@@ -251,6 +255,8 @@ pub struct DekoderAac {
     sbr_fs: Option<u32>,
     /// SBR po prvkoch – index = prvý kanál prvku
     sbr: Vec<Option<PrvokSbr>>,
+    /// háčik merania (H22): `TNS_MAX_BANDS` (dlhé, krátke okno) namiesto [`tns_max_pasiem`]
+    tns_max: Option<[u16; 2]>,
 }
 
 fn chyba_spektra(e: crate::spektrum::ChybaSpektra) -> Chyba {
@@ -268,7 +274,7 @@ const NA_JEDNOTKU: f32 = 1.0 / 32768.0;
 
 impl DekoderAac {
     /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS). Len AAC-LC bez SBR a PS
-    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–48 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
+    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–96 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
     /// vráti kód 3).
     pub fn novy(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
         if konf.sbr.is_some() && !SBR_OVERENE {
@@ -330,10 +336,17 @@ impl DekoderAac {
             pcm: Box::new([0.0; DLZKA_RAMCA]),
             sbr_fs: konf_sbr,
             sbr: Vec::new(),
+            tns_max: None,
         };
         let pce = d.konf.pce.clone();
         d.nastav_mapu(&pce);
         Ok(d)
+    }
+
+    /// **Háčik merania** (H22, príklad `zmeraj_pasma`): `TNS_MAX_BANDS` dlhého a krátkeho okna namiesto tabuľky
+    /// [`tns_max_pasiem`] – na meranie hodnôt proti vzorom PCM konformančných tokov; prehrávanie ho nepoužíva.
+    pub fn nastav_tns_max_pasiem(&mut self, dlhe: u16, kratke: u16) {
+        self.tns_max = Some([dlhe, kratke]);
     }
 
     pub fn konfiguracia(&self) -> &KonfiguraciaAac {
@@ -444,8 +457,9 @@ impl DekoderAac {
                 .unwrap_or(0);
         }
         self.pridaj_vazby(false)?;
+        let tns_max = self.tns_max;
         for st in self.kanaly.iter_mut().filter(|k| k.v_bloku) {
-            Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, &mut st.spektrum)?;
+            Self::tns_kanala(&st.ics, st.tns.as_ref(), idx, tns_max, &mut st.spektrum)?;
         }
         self.pridaj_vazby(true)?;
         vystup.resize_with(self.kanalov, Vec::new);
@@ -625,12 +639,17 @@ impl DekoderAac {
         ics: &IcsInfo,
         okna: Option<&[OknoTns; SKUPIN]>,
         idx: u8,
+        tns_max: Option<[u16; 2]>,
         spektrum: &mut [f32; DLZKA_RAMCA],
     ) -> Vysledok<()> {
         let Some(okna) = okna else { return Ok(()) };
         let skupiny = ics.skupiny()?;
         let r = rozlozenie(ics, idx)?;
-        let limity = LimityTns::lc(skupiny, tns_max_pasiem(idx, ics.kratke()));
+        let max_pasiem = match tns_max {
+            Some(t) => t[ics.kratke() as usize],
+            None => tns_max_pasiem(idx, ics.kratke()),
+        };
+        let limity = LimityTns::lc(skupiny, max_pasiem);
         let okna = okna.map(|mut o| {
             for f in o.filtre.iter_mut() {
                 f.rad = f.rad.min(limity.max_rad);
@@ -725,7 +744,7 @@ impl DekoderAac {
             .map_err(chyba_spektra)?;
         // vlastné TNS kanála väzby vždy (aj pri väzbe pred TNS cieľa) – zmerané na tokoch ISO al07 (4. 12.):
         // bez neho K 7–8, s ním al07_16 K 24
-        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, &mut spektrum)?;
+        Self::tns_kanala(&k.ics, k.tns.as_ref(), idx, self.tns_max, &mut spektrum)?;
         self.vazby.push(Vazba { hlavicka, ics: k.ics, spektrum, zisky });
         Ok(())
     }
@@ -873,9 +892,11 @@ mod skusky {
         assert!(matches!(DekoderAac::novy(he), Err(Chyba::MimoRozsahu(_))));
         let main = KonfiguraciaAac { typ_objektu: 1, ..k.clone() };
         assert!(matches!(DekoderAac::novy(main), Err(Chyba::MimoRozsahu(_))));
-        let f96 = KonfiguraciaAac { index_frekvencie: 0, frekvencia: 96_000, ..k };
-        let e = DekoderAac::novy(f96).unwrap_err();
-        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("96000"), "{e}");
+        let f96 = KonfiguraciaAac { index_frekvencie: 0, frekvencia: 96_000, ..k.clone() };
+        assert!(DekoderAac::novy(f96).is_ok(), "96 kHz má pásma (FCD N2203 tab. 2.14, zmerané H22)");
+        let f7350 = KonfiguraciaAac { index_frekvencie: 12, frekvencia: 7_350, ..k };
+        let e = DekoderAac::novy(f7350).unwrap_err();
+        assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("7350"), "{e}");
         let mut p = Pocty { sce: 1, ..Pocty::default() };
         p.pripocitaj(&Pocty { sce: 2, tns: 3, ..Pocty::default() });
         assert_eq!((p.sce, p.polozky()[15]), (3, ("tns", 3)));

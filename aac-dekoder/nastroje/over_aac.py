@@ -89,6 +89,16 @@ PRAC = A.prac
 os.makedirs(PRAC, exist_ok=True)
 
 K_MIN = 16
+# Toky ISO/IEC 14496-26, pri ktorých sa so vzorom nezhoduje náš dekodér ani FFmpeg (meranie H22, 5. 12. 2026;
+# rámce sedia do bitu s tabuľkami N2203 a nepomôže žiadna hodnota TNS_MAX_BANDS) – len upozornenie, kým ich
+# D nevysvetlí; ak sa FFmpeg so vzorom zhodne, platí znova ako chyba.
+ZNAME_ISO = {
+    "al14_64": "K 8, aj FFmpeg pod K 16 – rozbor D",
+    "al14_88": "K 4, aj FFmpeg pod K 16 – rozbor D",
+    "al14_96": "K 5, aj FFmpeg pod K 16 – rozbor D",
+    "al07_88": "CCE, kanál 0 od rámca 283, aj FFmpeg – rozbor D",
+    "al07_96": "CCE, kanál 0 od rámca 283, aj FFmpeg – rozbor D",
+}
 SKALA = 32768.0
 CHYBY = []
 UPOZORNENIA = []
@@ -564,9 +574,9 @@ def pokrytie_text(aac):
     return ", ".join(casti) or "–"
 
 
-# frekvencie, ktorých pásma (swb_offset) dostupný text N2203 nemá (tab. 2.12 odrezaná, 88,2/96 kHz chýbajú,
-# 7350 Hz je z novšej normy) – náš dekodér vráti kód 3 a prehrávanie použije vonkajší dekodér
-BEZ_TABULIEK = {7350, 64000, 88200, 96000}
+# frekvencie, ktorých pásma (swb_offset) N2203 nemá (7350 Hz je z novšej normy) – náš dekodér vráti kód 3 a prehrávanie
+# použije vonkajší dekodér; 64–96 kHz majú pásma od 5. 12. (FCD tab. 2.12 – 2.15, zmerané H22 – plán C)
+BEZ_TABULIEK = {7350}
 # PNS: rozdiel energie v pásme frekvencií najviac ±1,5 dB (šum sa nedá porovnať po vzorkách)
 SUM_DB = 1.5
 SUM_PASMA = [(0, 2000), (2000, 4000), (4000, 8000), (8000, 12000), (12000, 16000), (16000, 24000)]
@@ -1024,10 +1034,15 @@ def iso(adresar):
         else:
             zle.append(v.get("chyba", "nedekódované") if v else "nedekódované")
             stlpce = ("–", "–", "–")
-        if zle:
+        znacka = "❌ "
+        if zle and stem in ZNAME_ISO and iso_vzor_je and not ff_ok:
+            # známy rozdiel: so vzorom ISO sa nezhoduje ani FFmpeg – upozornenie pre D, nie chyba behu
+            UPOZORNENIA.append(f"ISO {meno}: známe ({ZNAME_ISO[stem]}): " + "; ".join(zle))
+            znacka = "⚠ známe – "
+        elif zle:
             CHYBY.append(f"ISO {meno}: " + "; ".join(zle))
         print(f"| {meno} | {fmt} | {fs} | {kanalov} | {popis} | {ff_vzor} | {stlpce[0]} | {stlpce[1]} | "
-              f"{stlpce[2]} | {'❌ ' + '; '.join(zle)[:240] if zle else '✅'} |")
+              f"{stlpce[2]} | {znacka + '; '.join(zle)[:240] if zle else '✅'} |")
     posuny = ", ".join(f"{p}: {n}×" for p, n in sorted(stat["posuny"].items(), key=lambda x: -x[1]))
     print(f"\n**Toky ISO:** {stat['tokov']}, so vzorom ISO {stat['vzor']}; FFmpeg proti vzoru K ≥ {K_MIN} pri "
           f"{stat['ff_k16']} z {stat['vzor']}; posun vzoru proti všetkým AU (vzoriek: počet tokov): {posuny or '–'}")
