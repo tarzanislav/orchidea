@@ -2,7 +2,9 @@
 //! (FLAC, Opus, MP3/MP2, AC-3, PCM v ľubovoľnom kontajneri, ktorý otvorí `kontajner::otvor`) → na štandardný výstup
 //! riadky v pevnom tvare (ako R4 – `hevc_meranie`), ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `media_meranie [--opakovani N] [--tempo SEKUND] [--davka MS] <súbor>`
+//! Použitie: `media_meranie [--opakovani N] [--tempo SEKUND] [--davka MS] <súbor | --syntetika he|he2>`
+//! - `--syntetika he|he2` – namiesto súboru syntetický tok HE-AAC v ADTS (30 s; jadro 24 kHz ticho, SBR na 48 kHz,
+//!   `he2` s PS) z `orchidea_aac_dekoder::skusobne` – cena SBR a PS na krabičke (podmienka A k `SBR_OVERENE`),
 //! - `--opakovani N` – počet meraných behov dekódovania naplno (predvolene 3; navyše jeden nemeraný beh s odtlačkom),
 //! - `--tempo SEKUND` – simulácia prehrávania v reálnom čase (predvolene 20 s, najviac dĺžka súboru; 0 = vynechať),
 //! - `--davka MS` – perióda dopĺňania vyrovnávacej pamäte pri simulácii (predvolene 250 ms = polovica 0,5 s, R306).
@@ -37,7 +39,7 @@ use orchidea_media::kontajner;
 use orchidea_media::limity::Limity;
 use orchidea_media::paket::Paket;
 use orchidea_media::stopa::Stopa;
-use orchidea_media::zdroj::SuborovyZdroj;
+use orchidea_media::zdroj::{PametovyZdroj, SuborovyZdroj};
 use orchidea_media::zvuk::{BlokZvuku, DekoderZvuku, VzorkyZvuku, dekoder_zvuku};
 use std::time::{Duration, Instant};
 
@@ -45,7 +47,9 @@ use std::time::{Duration, Instant};
 const MAX_DAT: usize = 256 << 20;
 
 fn pouzitie() -> ! {
-    eprintln!("použitie: media_meranie [--opakovani N] [--tempo SEKUND] [--davka MS] <súbor>");
+    eprintln!(
+        "použitie: media_meranie [--opakovani N] [--tempo SEKUND] [--davka MS] <súbor | --syntetika he|he2>"
+    );
     std::process::exit(2);
 }
 
@@ -74,6 +78,12 @@ fn main() {
                     .and_then(|v| v.parse().ok())
                     .filter(|&n| (10..=2000).contains(&n))
                     .unwrap_or_else(|| pouzitie())
+            }
+            "--syntetika" if subor.is_none() => {
+                subor = a.next().filter(|v| v == "he" || v == "he2").map(|v| format!("{SYNTETIKA}{v}"));
+                if subor.is_none() {
+                    pouzitie()
+                }
             }
             _ if subor.is_none() && !x.starts_with("--") => subor = Some(x),
             _ => pouzitie(),
@@ -191,9 +201,22 @@ fn bez_medzier_na_konci(s: &str) -> String {
 }
 
 /// Otvorí kontajner a načíta všetky pakety prvej zvukovej stopy do pamäte.
+/// Predpona mena syntetického toku (`--syntetika`) – súbor s takým menom sa neotvára.
+const SYNTETIKA: &str = "syntetika_";
+
 fn nacitaj(cesta: &str) -> Result<(&'static str, Stopa, Vec<Paket>), String> {
-    let zdroj = SuborovyZdroj::otvor(cesta).map_err(|e| format!("súbor sa nedá otvoriť: {e}"))?;
-    let mut k = kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))?;
+    let mut k = match cesta.strip_prefix(SYNTETIKA) {
+        // 30 s: 24 kHz jadro, 1024 vzoriek na rámec → 704 rámcov (index frekvencie 6)
+        Some(druh) => {
+            let (tok, _) = orchidea_aac_dekoder::skusobne::adts_he(druh == "he2", 6, 704);
+            kontajner::otvor(PametovyZdroj::novy(tok), Limity::default())
+        }
+        None => {
+            let zdroj = SuborovyZdroj::otvor(cesta).map_err(|e| format!("súbor sa nedá otvoriť: {e}"))?;
+            kontajner::otvor(zdroj, Limity::default())
+        }
+    }
+    .map_err(|e| format!("kontajner: {e}"))?;
     let (index, stopa) = k
         .stopy()
         .iter()

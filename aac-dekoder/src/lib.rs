@@ -47,6 +47,8 @@ pub mod konfiguracia;
 pub mod latm;
 pub mod ps;
 pub mod sbr;
+#[doc(hidden)]
+pub mod skusobne;
 pub mod spektrum;
 pub mod syntax;
 pub mod tabulky;

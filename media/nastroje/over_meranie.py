@@ -99,6 +99,30 @@ def main():
             f"{te.get('jadro_pct', '-')} | {te.get('budenia_s', '-')} | {'✅' if dlzka_ok else '❌'} {od.get('vzoriek', '-')} | "
             f"{(od.get('blake3') or '-')[:16]}… {' '.join(zhody)} |"
         )
+    # syntetický HE-AAC (`--syntetika he|he2`, SBR a PS) – odtlačok rovnaký na všetkých platformách (R307), dĺžka
+    # 704 rámcov × 2048 vzoriek; FFmpeg tu nie je rozhodcom (tok nie je súbor)
+    for d in ("he", "he2"):
+        kod, r, text = spusti([binarka], d, "--tempo", "5", "--davka", str(davka), "--syntetika")
+        ok = kod == 0 and r.get("VYSLEDOK", {}).get("stav") == "ok"
+        hl, ry, od, te = r.get("MEDIA_MERANIE", {}), r.get("RYCHLOST", {}), r.get("ODTLACOK", {}), r.get("TEMPO", {})
+        dlzka_ok = od.get("vzoriek") == str(704 * 2048)
+        zhody = []
+        for meno, prikaz in ine:
+            k2, r2, t2 = spusti(prikaz, d, "--tempo", "0", "--opakovani", "1", "--syntetika")
+            zhoda = k2 == 0 and r2.get("ODTLACOK", {}).get("blake3") == od.get("blake3")
+            if not zhoda:
+                print(f"<!-- {meno} syntetika {d}:\n{t2}\n-->")
+            zhody.append("✅" if zhoda else "❌")
+            ok &= zhoda
+        ok &= dlzka_ok
+        if not ok:
+            chyby += 1
+            print(f"<!-- syntetika {d}:\n{text}\n-->")
+        print(
+            f"| syntetika {d} (HE-AAC) | {hl.get('kodek', '-')} {hl.get('kanalov', '-')} k | {ry.get('x_rt', '-')} | "
+            f"{ry.get('jadro_pct', '-')} | {te.get('jadro_pct', '-')} | {te.get('budenia_s', '-')} | "
+            f"{'✅' if dlzka_ok else '❌'} {od.get('vzoriek', '-')} | {(od.get('blake3') or '-')[:16]}… {' '.join(zhody)} |"
+        )
     print()
     print("Čísla × reálny čas a % jadra sú z virtuálneho stroja CI (nie z dosky) – platí až samomeranie na krabičkách.")
     print("✅ všetko sedí" if chyby == 0 else f"❌ nezhoda v {chyby} súboroch")
