@@ -861,6 +861,8 @@ pub struct ReferencieRezu {
     pub obrazy: [Vec<Arc<DekodovanyObraz>>; 2],
     pub poc: [Vec<i32>; 2],
     pub lt: [Vec<bool>; 2],
+    /// číslo referenčného obrazu v rámci dekódovaného obrazu (rovnaké vo všetkých rezoch; mapa pohybu filtra)
+    pub cislo: [Vec<u8>; 2],
 }
 
 /// Poradia prechodu (6.5.3–6.5.5): `[log2 veľkosti 0..=3][typ: 0 diagonálne, 1 vodorovne, 2 zvislo][i] → (x, y)`.
@@ -1858,13 +1860,16 @@ impl<'a> DekoderRezu<'a> {
         let _m = etapy::meraj(Etapa::Pohyb);
         let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
         Self::vypln(&mut self.s.pas.pohyb, s4, x, y, w, h, p);
-        let poc_z = |lx: usize| (p.pred(lx)).then(|| self.refs.poc[lx][p.ref_idx[lx] as usize]);
-        let pb = PohybBloku { mv: p.mv, obraz: [poc_z(0), poc_z(1)] };
+        let cislo = |lx: usize| {
+            if p.pred(lx) { self.refs.cislo[lx][p.ref_idx[lx] as usize] } else { PohybBloku::BEZ }
+        };
+        let pb = PohybBloku { mv: p.mv, obraz: [cislo(0), cislo(1)] };
         Self::vypln(&mut self.s.pas.mapy.pohyb, s4, x, y, w, h, pb);
+        let poc_z = |lx: usize| if p.pred(lx) { self.refs.poc[lx][p.ref_idx[lx] as usize] } else { 0 };
         // pohyb pre TMVP na mriežke 16 × 16
         let kol = PohybKol {
             mv: p.mv,
-            poc: [pb.obraz[0].unwrap_or(0), pb.obraz[1].unwrap_or(0)],
+            poc: [poc_z(0), poc_z(1)],
             dlhodoba: [
                 p.pred(0) && self.refs.lt[0][p.ref_idx[0] as usize],
                 p.pred(1) && self.refs.lt[1][p.ref_idx[1] as usize],
