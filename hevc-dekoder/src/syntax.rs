@@ -10,7 +10,7 @@ use super::sao::{self, CielSao, SaoCtb};
 use super::transformacia::{self, FaktorySkalovania, ParametreTb};
 use crate::cabac::{Cabac, Kontexty, k};
 use crate::etapy::{self, Etapa};
-use crate::filtre::{InfoObrazu, MapyFiltra, PohybBloku};
+use crate::filtre::{InfoObrazu, MapyFiltra};
 use crate::geometria::Geometria;
 use crate::pohyb::{Blok, Okolie, PohybKol, PohybPu, PoleKol, PoleKolPasov, Rozdelenie};
 use orchidea_hevc::bity::Citac;
@@ -78,13 +78,12 @@ pub struct Pas {
     /// vzorky (roviny s `y0` = začiatok okraja, `vyska` = výška celej roviny)
     pub obraz: Obraz,
     /// mapy filtrov a dekódovania po blokoch 4 × 4 (`mapy.y4_0` = riadok okraja); po blokoch 4×4: CtDepth,
-    /// cu_skip_flag, IntraPredModeY, pcm_flag, pohyb PU
+    /// cu_skip_flag, IntraPredModeY, pcm_flag (pohyb PU je v `mapy.pohyb`)
     pub mapy: MapyFiltra,
     pub hlbka: Vec<u8>,
     pub skip: Vec<bool>,
     pub rezim_y: Vec<u8>,
     pub pcm: Vec<bool>,
-    pub pohyb: Vec<PohybPu>,
     /// údaje CTB riadkov `ctb0 … rb − 1` (`ctb0` = `ra − 1` s okrajom): SliceAddrRs (u32::MAX = ešte
     /// nedekódovaný), index rezu a parametre SAO; index CTB (raster) i je `i − ctb_i0()`
     pub ctb0: usize,
@@ -123,7 +122,6 @@ impl Pas {
             skip: Vec::new(),
             rezim_y: Vec::new(),
             pcm: Vec::new(),
-            pohyb: Vec::new(),
             ctb0: 0,
             sirka_ctb: g.sirka_ctb,
             log2_ctb: g.log2_ctb,
@@ -170,14 +168,13 @@ impl Pas {
         m.nenulove.clear();
         m.nenulove.resize(n, false);
         m.intra.resize(n, false);
-        m.pohyb.resize(n, PohybBloku::default());
+        m.pohyb.resize(n, PohybPu::ZIADNY);
         m.qp.resize(n, 0);
         m.bez_filtra.resize(n, false);
         self.hlbka.resize(n, 0);
         self.skip.resize(n, false);
         self.rezim_y.resize(n, 1);
         self.pcm.resize(n, false);
-        self.pohyb.resize(n, PohybPu::ZIADNY);
         (self.ctb0, self.sirka_ctb) = (ra.saturating_sub(1), g.sirka_ctb);
         let n_ctb = g.sirka_ctb * (rb - self.ctb0);
         self.adresa_rezu.clear();
@@ -233,8 +230,7 @@ impl Pas {
         self.hlbka[d.clone()].copy_from_slice(&horny.hlbka[z.clone()]);
         self.skip[d.clone()].copy_from_slice(&horny.skip[z.clone()]);
         self.rezim_y[d.clone()].copy_from_slice(&horny.rezim_y[z.clone()]);
-        self.pcm[d.clone()].copy_from_slice(&horny.pcm[z.clone()]);
-        self.pohyb[d].copy_from_slice(&horny.pohyb[z]);
+        self.pcm[d].copy_from_slice(&horny.pcm[z]);
         // údaje CTB riadka nad (okraj = prvý uložený riadok CTB)
         let s = self.sirka_ctb;
         let (x0, x1) = (stlpce.start.min(s), stlpce.end.min(s));
@@ -1494,7 +1490,7 @@ impl<'a> DekoderRezu<'a> {
                     pcm = self.c.ukoncenie() == 1;
                 }
                 Self::vypln(&mut self.s.pas.pcm, s4, x0, y0, n, n, pcm);
-                Self::vypln(&mut self.s.pas.pohyb, s4, x0, y0, n, n, PohybPu::ZIADNY);
+                Self::vypln(&mut self.s.pas.mapy.pohyb, s4, x0, y0, n, n, PohybPu::ZIADNY);
                 if pcm {
                     self.pcm(x0, y0, log2)?;
                 } else {
@@ -1783,7 +1779,7 @@ impl<'a> DekoderRezu<'a> {
             let adresy = (&self.s.pas.adresa_rezu[..], self.s.pas.ctb_i0());
             let dostupny = |xc: i32, yc: i32, xn: i32, yn: i32| g.dostupny(adresy, xc, yc, xn, yn);
             let ok = Okolie {
-                mapa: &self.s.pas.pohyb,
+                mapa: &self.s.pas.mapy.pohyb,
                 sirka4: self.s.pas.mapy.sirka4,
                 y4_0: self.s.pas.mapy.y4_0,
                 dostupny: &dostupny,
@@ -1865,12 +1861,8 @@ impl<'a> DekoderRezu<'a> {
     fn uloz_pohyb(&mut self, x: usize, y: usize, w: usize, h: usize, p: PohybPu) {
         let _m = etapy::meraj(Etapa::Pohyb);
         let s4 = (self.s.pas.mapy.sirka4, self.s.pas.mapy.y4_0);
-        Self::vypln(&mut self.s.pas.pohyb, s4, x, y, w, h, p);
-        let cislo = |lx: usize| {
-            if p.pred(lx) { self.refs.cislo[lx][p.ref_idx[lx] as usize] } else { PohybBloku::BEZ }
-        };
-        let pb = PohybBloku { mv: p.mv, obraz: [cislo(0), cislo(1)] };
-        Self::vypln(&mut self.s.pas.mapy.pohyb, s4, x, y, w, h, pb);
+        // jedna mapa pre predikciu vektorov aj odblokovací filter (ten skladá identitu obrazov z rezu)
+        Self::vypln(&mut self.s.pas.mapy.pohyb, s4, x, y, w, h, p);
         let poc_z = |lx: usize| if p.pred(lx) { self.refs.poc[lx][p.ref_idx[lx] as usize] } else { 0 };
         // pohyb pre TMVP na mriežke 16 × 16
         let kol = PohybKol {

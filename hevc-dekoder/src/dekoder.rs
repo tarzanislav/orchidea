@@ -613,6 +613,23 @@ fn vykonaj(u: Uloha, rezerva: &mut Option<StavObrazu>, spolocne: &Spolocne) {
     drop(strazca);
 }
 
+/// Údaje segmentu rezu pre filtre: posuny, filtrovanie cez rezy a čísla referenčných obrazov.
+fn rez_filtra(s: &SegmentUlohy) -> RezFiltra {
+    let mut cisla = [[PohybBloku::BEZ; 16]; 2];
+    for (c, z) in cisla.iter_mut().zip(&s.refs.cislo) {
+        for (c, &z) in c.iter_mut().zip(z) {
+            *c = z;
+        }
+    }
+    RezFiltra {
+        adresa: s.rez.adresa_rezu,
+        cez_rezy: s.rez.filter_cez_rezy,
+        beta_div2: s.rez.beta_div2 as i8,
+        tc_div2: s.rez.tc_div2 as i8,
+        cisla,
+    }
+}
+
 fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     let g = &u.geometria;
     let mut stav = match rezerva.take() {
@@ -643,12 +660,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         && let [s] = &u.segmenty[..]
         && riadky::vhodny(g, &u.pps, 1, &s.rez, s.podprudy.len())
     {
-        stav.info.rezy.push(RezFiltra {
-            adresa: s.rez.adresa_rezu,
-            cez_rezy: s.rez.filter_cez_rezy,
-            beta_div2: s.rez.beta_div2 as i8,
-            tc_div2: s.rez.tc_div2 as i8,
-        });
+        stav.info.rezy.push(rez_filtra(s));
         let p = riadky::Parametre {
             data: &s.data,
             g,
@@ -670,12 +682,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     let mut rez = stav.vezmi_rez();
     let mut chyby = Vec::new();
     for (i, s) in u.segmenty.iter().enumerate() {
-        stav.info.rezy.push(RezFiltra {
-            adresa: s.rez.adresa_rezu,
-            cez_rezy: s.rez.filter_cez_rezy,
-            beta_div2: s.rez.beta_div2 as i8,
-            tc_div2: s.rez.tc_div2 as i8,
-        });
+        stav.info.rezy.push(rez_filtra(s));
         let mut d = DekoderRezu::novy(
             &s.data,
             &mut rez,

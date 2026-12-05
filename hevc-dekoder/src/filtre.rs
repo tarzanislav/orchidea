@@ -3,10 +3,13 @@
 //!
 //! ROZHRANIE (pevné): [`PohybBloku`], [`RezFiltra`], [`InfoObrazu`], [`MapyFiltra`].
 
+use crate::pohyb::PohybPu;
+
 /// Pohyb bloku 4×4 jasu pre odblokovací filter (8.7.2.4): vektory a identita referenčných obrazov.
 /// `obraz[i]` = číslo referenčného obrazu použitého zo zoznamu L`i` v rámci jedného obrazu (rovnaké číslo ⇔ ten
-/// istý obraz vo všetkých rezoch), [`PohybBloku::BEZ`] = zoznam sa nepoužíva. 10 B na blok (do 5. 12. POC ako
-/// `Option<i32>` – 24 B; mapa sa zapisuje pre každý blok 4 × 4 a pri 1080p to bolo ≈ 3 MB na obraz).
+/// istý obraz vo všetkých rezoch), [`PohybBloku::BEZ`] = zoznam sa nepoužíva. Neukladá sa – filter ho skladá
+/// z mapy pohybu ([`PohybPu`], tá istá ako pre predikciu vektorov) a tabuľky čísel obrazov rezu
+/// ([`RezFiltra::cisla`]); do 5. 12. bola pre filter druhá mapa (24 B, neskôr 10 B na blok 4 × 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PohybBloku {
     pub mv: [[i16; 2]; 2],
@@ -16,6 +19,15 @@ pub struct PohybBloku {
 impl PohybBloku {
     /// Zoznam sa nepoužíva.
     pub const BEZ: u8 = u8::MAX;
+
+    /// Pohyb bloku z pohybu PU a čísel referenčných obrazov jeho rezu.
+    #[inline]
+    pub fn z(p: &PohybPu, rez: &RezFiltra) -> PohybBloku {
+        let cislo = |lx: usize| {
+            if p.ref_idx[lx] >= 0 { rez.cisla[lx][p.ref_idx[lx] as usize & 15] } else { PohybBloku::BEZ }
+        };
+        PohybBloku { mv: p.mv, obraz: [cislo(0), cislo(1)] }
+    }
 }
 
 impl Default for PohybBloku {
@@ -35,6 +47,9 @@ pub struct RezFiltra {
     pub beta_div2: i8,
     /// slice_tc_offset_div2
     pub tc_div2: i8,
+    /// číslo referenčného obrazu (spoločné pre rezy obrazu) pre RefPicList0/1[refIdx] – identita obrazov pre
+    /// silu hrany (8.7.2.4)
+    pub cisla: [[u8; 16]; 2],
 }
 
 /// Geometria obrazu, rezy a dlaždice po CTB.
@@ -90,8 +105,8 @@ pub struct MapyFiltra {
     pub intra: Vec<bool>,
     /// transformačný blok jasu, ktorý obsahuje tento blok, má aspoň jeden nenulový koeficient
     pub nenulove: Vec<bool>,
-    /// pohyb (len medzisnímkové bloky)
-    pub pohyb: Vec<PohybBloku>,
+    /// pohyb PU (vnútrosnímkové bloky [`PohybPu::ZIADNY`]) – zároveň mapa pre predikciu vektorov susedov
+    pub pohyb: Vec<PohybPu>,
     /// QpY kódovacej jednotky
     pub qp: Vec<i8>,
     /// vzorky bloku filtre nemenia: pcm_flag pri pcm_loop_filter_disabled_flag, alebo cu_transquant_bypass_flag
@@ -111,7 +126,7 @@ impl MapyFiltra {
             hrana_h: vec![0; n],
             intra: vec![false; n],
             nenulove: vec![false; n],
-            pohyb: vec![PohybBloku::default(); n],
+            pohyb: vec![PohybPu::ZIADNY; n],
             qp: vec![0; n],
             bez_filtra: vec![false; n],
         }

@@ -19,6 +19,8 @@ use std::ops::Range;
 
 use super::obraz::{Obraz, Rovina, Vzorka};
 use crate::filtre::{InfoObrazu, MapyFiltra, PohybBloku, RezFiltra};
+#[cfg(test)]
+use crate::pohyb::PohybPu;
 
 /// β′ pre Q = 0 … 51 (tabuľka prahov β′ a tC′, 8.7.2.5.3).
 const BETA: [u8; 52] = [
@@ -171,7 +173,7 @@ fn zvisle_hrany(
             }
             let q = riadok + x4;
             let p = q - 1;
-            let bs = sila_hrany(mapy, p, q, hrana);
+            let bs = sila_hrany(mapy, info, (p, q), (4 * x4 - 1, y), (4 * x4, y), hrana);
             if bs == 0 || (mapy.bez_filtra[p] && mapy.bez_filtra[q]) {
                 continue;
             }
@@ -225,7 +227,7 @@ fn vodorovne_hrany(
             }
             let q = riadok + x4;
             let p = q - s4;
-            let bs = sila_hrany(mapy, p, q, hrana);
+            let bs = sila_hrany(mapy, info, (p, q), (4 * x4, y - 1), (4 * x4, y), hrana);
             if bs == 0 || (mapy.bez_filtra[p] && mapy.bez_filtra[q]) {
                 continue;
             }
@@ -250,16 +252,28 @@ fn vodorovne_hrany(
     }
 }
 
-/// Sila hrany bS (8.7.2.4) medzi blokmi 4×4 `p` (obsahuje p0) a `q` (obsahuje q0); `hrana` je hodnota z mapy
-/// hrán (2 = hrana transformačného bloku).
+/// Sila hrany bS (8.7.2.4) medzi blokmi 4×4 `p` (obsahuje p0 na vzorke jasu `vp`) a `q` (q0 na `vq`); `hrana` je
+/// hodnota z mapy hrán (2 = hrana transformačného bloku). Identitu referenčných obrazov dá rez každej strany.
 #[inline]
-fn sila_hrany(mapy: &MapyFiltra, p: usize, q: usize, hrana: u8) -> u8 {
+fn sila_hrany(
+    mapy: &MapyFiltra,
+    info: &InfoObrazu,
+    (p, q): (usize, usize),
+    vp: (usize, usize),
+    vq: (usize, usize),
+    hrana: u8,
+) -> u8 {
     if mapy.intra[p] || mapy.intra[q] {
         2
     } else if hrana == 2 && (mapy.nenulove[p] || mapy.nenulove[q]) {
         1
     } else {
-        u8::from(iny_pohyb(&mapy.pohyb[p], &mapy.pohyb[q]))
+        let (a, b) = (&mapy.pohyb[p], &mapy.pohyb[q]);
+        let (rp, rq) = (info.rez_vzorky(vp.0, vp.1), info.rez_vzorky(vq.0, vq.1));
+        if a == b && (std::ptr::eq(rp, rq) || rp.cisla == rq.cisla) {
+            return 0; // tá istá predikcia (najčastejšie vnútri jednej PU)
+        }
+        u8::from(iny_pohyb(&PohybBloku::z(a, rp), &PohybBloku::z(b, rq)))
     }
 }
 
@@ -665,6 +679,7 @@ mod testy {
     /// bS podľa 8.7.2.4 doslovne pre vzorky p0 na (xp, yp) a q0 na (xq, yq) v jase; vráti aj pravidlo.
     fn bs_r(
         mapy: &MapyFiltra,
+        info: &InfoObrazu,
         (xp, yp): (usize, usize),
         (xq, yq): (usize, usize),
         hrana_tu: bool,
@@ -684,7 +699,10 @@ mod testy {
                 .map(|l| (i32::from(m.obraz[l]), [i32::from(m.mv[l][0]), i32::from(m.mv[l][1])]))
                 .collect()
         };
-        let (vp, vq) = (vektory(&mapy.pohyb[p]), vektory(&mapy.pohyb[q]));
+        let (vp, vq) = (
+            vektory(&PohybBloku::z(&mapy.pohyb[p], info.rez_vzorky(xp, yp))),
+            vektory(&PohybBloku::z(&mapy.pohyb[q], info.rez_vzorky(xq, yq))),
+        );
         let mut obrazy_p: Vec<i32> = vp.iter().map(|v| v.0).collect();
         let mut obrazy_q: Vec<i32> = vq.iter().map(|v| v.0).collect();
         obrazy_p.sort();
@@ -797,7 +815,7 @@ mod testy {
             return;
         }
         let (xp, yp) = if zvisla { (x - 1, y) } else { (x, y - 1) };
-        let (bs, pravidlo) = bs_r(mapy, (xp, yp), (x, y), hrana == 2);
+        let (bs, pravidlo) = bs_r(mapy, info, (xp, yp), (x, y), hrana == 2);
         pok.bs[pravidlo] += 1;
         if bs == 0 {
             return;
@@ -917,7 +935,7 @@ mod testy {
             return;
         }
         let (xpl, ypl) = if zvisla { (2 * (x - 1), yl) } else { (xl, 2 * (y - 1)) };
-        let (bs, _) = bs_r(mapy, (xpl, ypl), (xl, yl), hrana == 2);
+        let (bs, _) = bs_r(mapy, info, (xpl, ypl), (xl, yl), hrana == 2);
         if bs != 2 {
             return;
         }
@@ -1038,17 +1056,16 @@ mod testy {
 
     /// Pohyb medzisnímkového bloku: 1 vektor (L0 alebo L1) alebo 2 vektory; nepoužitý vektor má náhodný obsah,
     /// ktorý sa nesmie uplatniť.
-    fn nahodny_pohyb(n: &mut Nahoda) -> PohybBloku {
-        let mut m = PohybBloku::default();
+    fn nahodny_pohyb(n: &mut Nahoda) -> PohybPu {
+        let mut m = PohybPu::ZIADNY;
         for mv in &mut m.mv {
             *mv = [cislo(n, -12, 12) as i16, cislo(n, -12, 12) as i16];
         }
-        // malá zásoba obrazov (čísla 0 … 2) – časté zhody aj rozdiely
-        let (a, b) = (cislo(n, 0, 2) as u8, cislo(n, 0, 2) as u8);
-        let bez = PohybBloku::BEZ;
-        m.obraz = match cislo(n, 0, 3) {
-            0 => [a, bez],
-            1 => [bez, a],
+        // malé zoznamy (refIdx 0 … 2; obrazy dá tabuľka rezu) – časté zhody aj rozdiely
+        let (a, b) = (cislo(n, 0, 2) as i8, cislo(n, 0, 2) as i8);
+        m.ref_idx = match cislo(n, 0, 3) {
+            0 => [a, -1],
+            1 => [-1, a],
             _ => [a, b],
         };
         m
@@ -1094,7 +1111,7 @@ mod testy {
                 } else {
                     m.intra[i] = sanca(n, p_intra);
                     m.nenulove[i] = sanca(n, p_nenulove);
-                    m.pohyb[i] = if m.intra[i] { PohybBloku::default() } else { nahodny_pohyb(n) };
+                    m.pohyb[i] = if m.intra[i] { PohybPu::ZIADNY } else { nahodny_pohyb(n) };
                     m.qp[i] = (qp_stred + cislo(n, -qp_rozptyl, qp_rozptyl)).clamp(0, 51) as i8;
                     m.bez_filtra[i] = sanca(n, p_bez);
                 }
@@ -1123,6 +1140,8 @@ mod testy {
                 cez_rezy: true,
                 beta_div2: cislo(n, -6, 6) as i8,
                 tc_div2: cislo(n, -6, 6) as i8,
+                // obrazy 0 … 3 pre refIdx v L0 a L1: rezy sa môžu líšiť, ten istý obraz v oboch zoznamoch
+                cisla: std::array::from_fn(|_| std::array::from_fn(|_| cislo(n, 0, 3) as u8)),
             })
             .collect();
         let mut ctb_rez = Vec::with_capacity(pocet);
@@ -1324,7 +1343,7 @@ mod testy {
             for i in 0..8 {
                 mapy.bez_filtra[i] = bez_p;
             }
-            mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [4, PohybBloku::BEZ] });
+            mapy.pohyb.fill(PohybPu { mv: [[3, -2], [0, 0]], ref_idx: [4, -1] });
             mapy.qp.fill(30);
             let info = jednoduche_info(16, 16, 4, None, &[RezFiltra::default()]);
             odblokuj(&mut obraz, &mapy, &info);
@@ -1345,7 +1364,7 @@ mod testy {
         let povodny = obraz.clone();
         let mut mapy = MapyFiltra::nove(16, 16);
         mapy.hrana_h[8..12].fill(2);
-        mapy.pohyb.fill(PohybBloku { mv: [[3, -2], [0, 0]], obraz: [4, PohybBloku::BEZ] });
+        mapy.pohyb.fill(PohybPu { mv: [[3, -2], [0, 0]], ref_idx: [4, -1] });
         mapy.qp.fill(30);
         odblokuj(&mut obraz, &mapy, &jednoduche_info(16, 16, 4, None, &[RezFiltra::default()]));
         assert_eq!(obraz, povodny);
@@ -1403,19 +1422,21 @@ mod testy {
     /// Pravidlá sily hrany (8.7.2.4) na ručne zvolených prípadoch.
     #[test]
     fn sila_hrany_pravidla() {
-        // obrazy ako POC (malé čísla) → čísla obrazov v mape, None → BEZ
-        let jeden = |obraz: [Option<i32>; 2], mv0: [i16; 2], mv1: [i16; 2]| PohybBloku {
+        // obraz k (malé číslo) = refIdx k v oboch zoznamoch (tabuľka rezu je identita), None → nepoužitý zoznam
+        let jeden = |obraz: [Option<i32>; 2], mv0: [i16; 2], mv1: [i16; 2]| PohybPu {
             mv: [mv0, mv1],
-            obraz: obraz.map(|o| o.map_or(PohybBloku::BEZ, |p| (p + 64) as u8)),
+            ref_idx: obraz.map(|o| o.map_or(-1, |k| k as i8)),
         };
+        let identita = RezFiltra { cisla: [std::array::from_fn(|i| i as u8); 2], ..RezFiltra::default() };
+        let info = jednoduche_info(8, 4, 4, None, &[identita]);
         let mut mapy = MapyFiltra::nove(8, 4);
-        let mut bs = |a: PohybBloku, b: PohybBloku, hrana: u8, nenulove: bool, intra: bool| {
+        let mut bs = |a: PohybPu, b: PohybPu, hrana: u8, nenulove: bool, intra: bool| {
             mapy.pohyb[0] = a;
             mapy.pohyb[1] = b;
             mapy.nenulove[0] = nenulove;
             mapy.intra[1] = intra;
-            let rychly = sila_hrany(&mapy, 0, 1, hrana);
-            let (pomaly, _) = bs_r(&mapy, (3, 0), (4, 0), hrana == 2);
+            let rychly = sila_hrany(&mapy, &info, (0, 1), (3, 0), (4, 0), hrana);
+            let (pomaly, _) = bs_r(&mapy, &info, (3, 0), (4, 0), hrana == 2);
             assert_eq!(i32::from(rychly), pomaly);
             rychly
         };
@@ -1458,6 +1479,33 @@ mod testy {
             1,
             "(5, 5) proti (5, 6)"
         );
+    }
+
+    /// Hrana medzi dvoma rezmi: rovnaký refIdx môže byť iný obraz a rôzne refIdx ten istý obraz (8.7.2.4 porovnáva
+    /// obrazy, nie indexy).
+    #[test]
+    fn sila_hrany_medzi_rezmi() {
+        // rez 0: L0 = [obraz 7, obraz 3]; rez 1: L0 = [obraz 3, obraz 7]
+        let mut r0 = RezFiltra::default();
+        let mut r1 = RezFiltra::default();
+        r0.cisla[0][..2].copy_from_slice(&[7, 3]);
+        r1.cisla[0][..2].copy_from_slice(&[3, 7]);
+        // CTB 16: CTB 0 v reze 0, CTB 1 v reze 1, hrana x = 16
+        let info = jednoduche_info(32, 16, 4, Some(vec![0, 1]), &[r0, r1]);
+        let mut mapy = MapyFiltra::nove(32, 16);
+        let pu = |idx: i8| PohybPu { mv: [[0, 0], [0, 0]], ref_idx: [idx, -1] };
+        let (p, q) = (mapy.index(15, 0), mapy.index(16, 0));
+        let mut bs = |a: PohybPu, b: PohybPu| {
+            mapy.pohyb[p] = a;
+            mapy.pohyb[q] = b;
+            let rychly = sila_hrany(&mapy, &info, (p, q), (15, 0), (16, 0), 1);
+            let (pomaly, _) = bs_r(&mapy, &info, (15, 0), (16, 0), false);
+            assert_eq!(i32::from(rychly), pomaly);
+            rychly
+        };
+        assert_eq!(bs(pu(0), pu(0)), 1, "refIdx 0 = obraz 7 vľavo, obraz 3 vpravo");
+        assert_eq!(bs(pu(0), pu(1)), 0, "obraz 7 na oboch stranách");
+        assert_eq!(bs(pu(1), pu(0)), 0, "obraz 3 na oboch stranách");
     }
 
     /// Tabuľky β′, tC′ a QpC: pole rýchlej implementácie = prepis rozhodcu po úsekoch + kotvy z normy.
