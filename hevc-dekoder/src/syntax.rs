@@ -148,7 +148,15 @@ impl Pas {
             let y1 = (rb * ctb / delenie).min(vyska);
             let krok = Rovina::nova(sirka, 0, 0).krok;
             (r.sirka, r.vyska, r.krok, r.y0) = (sirka, vyska, krok, y0);
-            r.data.resize(krok * (y1 - y0), 0);
+            let n = krok * (y1 - y0);
+            // pamäť pásu zverejneného bez kópie (pokus v4) prešla do obrazu – nová zo zásoby uvoľnených obrazov
+            if r.data.capacity() < n
+                && r.data.is_empty()
+                && let Some(v) = super::obraz::pamat_zo_zasoby(n)
+            {
+                r.data = v;
+            }
+            r.data.resize(n, 0);
         }
         (self.obraz.bitova_hlbka, self.obraz.bitova_hlbka_farby) = (hlbka, hlbka_farby);
         let m = &mut self.mapy;
@@ -295,6 +303,10 @@ pub struct StavObrazu {
     po_ctb: bool,
     /// pri filtroch po CTB SAO po celých riadkoch ako bez nich (pokus v3 – len odblokovanie po CTB)
     sao_po_riadkoch: bool,
+    /// SAO po riadkoch priamo v pracovnom páse a zverejnenie pásu bez kópie (pokus v4, s `sao_po_riadkoch`)
+    sao_v_pase: bool,
+    /// riadky pred SAO (nad a aktuálny) pre SAO v páse
+    vyrovnavac_sao: [Vec<Vzorka>; 2],
     /// ďalší krok filtrov po CTB: (riadok CTB, CTB v riadku)
     filter: (usize, usize),
     /// výstup SAO rozpracovaných riadkov CTB (index = riadok CTB); zverejní sa po spodnom pruhu
@@ -365,6 +377,8 @@ impl StavObrazu {
             celych_riadkov: 0,
             po_ctb: false,
             sao_po_riadkoch: false,
+            sao_v_pase: false,
+            vyrovnavac_sao: [Vec::new(), Vec::new()],
             filter: (0, 0),
             vystupy: vec![None; g.vyska_ctb],
             odblokovanych: 0,
@@ -380,10 +394,19 @@ impl StavObrazu {
 
     /// Začiatok dekódovania obrazu s bitovými hĺbkami `hlbky`: pás prvého riadka CTB (`po_riadkoch`, obraz bez
     /// dlaždíc), inak jeden pás na celý obraz.
-    /// `po_ctb`: filtre po CTB (pokus v2), `sao_po_riadkoch`: z nich len odblokovanie, SAO po riadkoch (pokus v3).
-    pub fn zacni(&mut self, po_riadkoch: bool, hlbky: (u32, u32), po_ctb: bool, sao_po_riadkoch: bool) {
+    /// `po_ctb`: filtre po CTB (pokus v2), `sao_po_riadkoch`: z nich len odblokovanie, SAO po riadkoch (pokus v3),
+    /// `sao_v_pase`: SAO v páse a zverejnenie pásu bez kópie (pokus v4, len s oboma predošlými).
+    pub fn zacni(
+        &mut self,
+        po_riadkoch: bool,
+        hlbky: (u32, u32),
+        po_ctb: bool,
+        sao_po_riadkoch: bool,
+        sao_v_pase: bool,
+    ) {
         (self.po_riadkoch, self.hlbky, self.po_ctb) = (po_riadkoch, hlbky, po_ctb && po_riadkoch);
         self.sao_po_riadkoch = sao_po_riadkoch;
+        self.sao_v_pase = sao_v_pase && sao_po_riadkoch && self.po_ctb;
     }
 
     /// Stav rezu na dekódovanie obrazu (s pásom prvého riadka CTB alebo celého obrazu); po obraze ho vráti
@@ -602,6 +625,11 @@ impl StavObrazu {
         // riadok r − 1 je celý (aj dolný pruh), riadok r len ak je posledný
         let Some(ciel) = self.ciel.clone() else { return };
         for rz in r.saturating_sub(1)..if posledny { r + 1 } else { r } {
+            if self.sao_v_pase {
+                self.sao_v_pase_a_zverejni(akt.as_deref_mut(), &ciel, rz);
+                self.zverejnenych = rz + 1;
+                continue;
+            }
             if !sao_po_ctb {
                 // SAO celého riadka rz ako bez filtrov po CTB (pásy rz a rz + 1 sú odblokované)
                 self.zverejni_riadok(akt.as_deref(), &ciel.obraz, rz);
@@ -621,6 +649,41 @@ impl StavObrazu {
         // pás riadka r − 1 už nikto nečíta
         if let Some(p) = r.checked_sub(1).and_then(|h| self.hotove[h].take()) {
             self.zasoba.push(p);
+        }
+    }
+
+    /// Pokus v4: SAO riadka `rz` priamo v jeho páse (z pásu `rz + 1` sa berú odblokované spodné riadky) a
+    /// zverejnenie pamäte pásu bez kópie. Ak pás riadka pod chýba (chyba v toku), pás sa zverejní bez SAO.
+    fn sao_v_pase_a_zverejni(&mut self, akt: Option<&mut Pas>, ciel: &DekodovanyObraz, rz: usize) {
+        let ctb = 1usize << self.info.log2_ctb;
+        let n = self.info.vyska_ctb;
+        let StavObrazu { info, sao, hotove, hlbky, vyrovnavac_sao, .. } = self;
+        let (pred, za) = hotove.split_at_mut(rz + 1);
+        let (akt_rz, akt_pod) = match akt {
+            Some(p) if p.ra == rz => (Some(p), None),
+            Some(p) if p.ra == rz + 1 => (None, Some(p)),
+            _ => (None, None),
+        };
+        let Some(pas) = akt_rz.or(pred[rz].as_mut()) else { return };
+        let dolny: Option<&Pas> = match akt_pod {
+            Some(p) => Some(&*p),
+            None if rz + 1 < n => za.first().and_then(Option::as_ref),
+            None => None,
+        };
+        if rz + 1 == n || dolny.is_some() {
+            let Pas { obraz, mapy, .. } = &mut *pas;
+            let _m = etapy::meraj(Etapa::Sao);
+            let dolne = dolny.map(|d| &d.obraz.roviny);
+            sao::sao_riadok_v_pase(&mut obraz.roviny, dolne, *hlbky, sao, mapy, info, rz, vyrovnavac_sao);
+        }
+        let _m = etapy::meraj(Etapa::Zverejnenie);
+        for (c, rov) in pas.obraz.roviny.iter_mut().enumerate() {
+            let rp = &ciel.obraz.roviny[c];
+            if rz >= rp.pocet_pasov() || rov.data.is_empty() {
+                continue;
+            }
+            let od = (rz * (ctb >> usize::from(c > 0)) - rov.y0) * rov.krok;
+            rp.zverejni_z_pasu(rz, std::mem::take(&mut rov.data), od, rov.krok);
         }
     }
 

@@ -513,7 +513,7 @@ impl Dekoder {
             opis: a.opis,
             overovat: self.overovat_odtlacky,
             riadkov: self.riadkov_obrazu(),
-            filtre_po_ctb: matches!(crate::pokus::variant(), 2 | 3),
+            filtre_po_ctb: matches!(crate::pokus::variant(), 2..=4),
         });
         let u = self.sprava.ukonci_obraz(&sps);
         self.udalosti(&u, (0, 0));
@@ -618,7 +618,8 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
         u.pps.dlazdice.is_none(),
         hlbky,
         u.filtre_po_ctb && u.riadkov == 1,
-        crate::pokus::variant() == 3,
+        matches!(crate::pokus::variant(), 3 | 4),
+        crate::pokus::variant() == 4,
     );
     stav.info.bitova_hlbka = u.sps.bity_jasu;
     stav.info.cb_qp_offset = u.pps.cb_qp_offset;
@@ -690,10 +691,9 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
 fn over_odtlacok(o: &OdtlacokObrazu, obraz: &ObrazPasov) -> bool {
     (0..3).all(|c| {
         let r = &obraz.roviny[c];
-        // pásy majú krok = šírka, za sebou dajú súvislú rovinu
         let mut d = Vec::with_capacity(r.sirka * r.vyska);
-        for i in 0..r.pocet_pasov() {
-            d.extend_from_slice(r.pas(i));
+        for y in 0..r.vyska {
+            d.extend_from_slice(r.riadok(y));
         }
         let (w, h) = (r.sirka, r.vyska);
         let hlbka = if c == 0 { obraz.bitova_hlbka } else { obraz.bitova_hlbka_farby };

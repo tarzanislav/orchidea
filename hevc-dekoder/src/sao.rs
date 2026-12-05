@@ -10,7 +10,7 @@
 //! s SaoTypeIdx = 0 sa len skopíruje po riadkoch. Vzorky blokov `bez_filtra` sa na konci vrátia na vstupnú
 //! hodnotu (len ak ich CTB nejaké má).
 
-use super::obraz::{DvaPasy, Obraz, Vzorka};
+use super::obraz::{DvaPasy, Obraz, Rovina, Vzorka};
 use crate::filtre::{InfoObrazu, MapyFiltra};
 use std::ops::Range;
 
@@ -87,6 +87,145 @@ pub fn sao_riadok(
             let krok = ciel.krok;
             let od = (u.oblast.y0 - ciel.od_riadka) * krok + u.oblast.x0;
             sao_ctb_zlozky(&vstup[c], &mut ciel.data[od..], krok, u);
+        }
+    }
+}
+
+/// Zdroj vstupu SAO (hodnoty po odblokovaní, pred SAO) po riadkoch roviny – celé riadky od x = 0.
+trait ZdrojSao {
+    fn riadok(&self, y: usize) -> &[Vzorka];
+
+    #[inline(always)]
+    fn vzorka(&self, x: usize, y: usize) -> Vzorka {
+        self.riadok(y)[x]
+    }
+}
+
+impl ZdrojSao for DvaPasy<'_> {
+    #[inline(always)]
+    fn riadok(&self, y: usize) -> &[Vzorka] {
+        DvaPasy::riadok(self, y)
+    }
+}
+
+/// Tri riadky okolo spracúvaného riadka `y` pri SAO priamo v páse (hodnoty pred SAO): `hore` = y − 1 (prázdny
+/// na hornom okraji obrazu), `stred` = y, `dole` = y + 1 (prázdny na dolnom okraji) – iné riadky SAO nečíta.
+struct TriRiadky<'a> {
+    y: usize,
+    hore: &'a [Vzorka],
+    stred: &'a [Vzorka],
+    dole: &'a [Vzorka],
+}
+
+impl ZdrojSao for TriRiadky<'_> {
+    #[inline(always)]
+    fn riadok(&self, y: usize) -> &[Vzorka] {
+        if y == self.y {
+            self.stred
+        } else if y < self.y {
+            self.hore
+        } else {
+            self.dole
+        }
+    }
+}
+
+/// SAO riadka CTB `ry` **priamo v pracovnom páse** (pokus v4) – bez zvláštneho vynulovaného výstupu; pás sa potom
+/// zverejní bez kópie. `pas` = pás riadka `ry` (riadky ry·vel … a nad nimi okraj pred SAO), `dolny` = pás riadka
+/// ry + 1: jeho okraj sú odblokované spodné riadky riadka `ry` (jas 4, farba 2) – tie sa do pásu `ry` prepíšu
+/// a SAO ich číta odtiaľ, rovnako riadok pod. Pri poslednom riadku obrazu `dolny = None`. Riadky idú zhora nadol;
+/// hodnoty pred SAO riadka nad a aktuálneho riadka drží `vyrovnavac` (SAO číta len hodnoty pred SAO). CTB so
+/// SaoTypeIdx = 0 sa nemenia.
+#[allow(clippy::too_many_arguments)]
+pub fn sao_riadok_v_pase(
+    pas: &mut [Rovina; 3],
+    dolny: Option<&[Rovina; 3]>,
+    hlbky: (u32, u32),
+    ctb: &[SaoCtb],
+    mapy: &MapyFiltra,
+    info: &InfoObrazu,
+    ry: usize,
+    vyrovnavac: &mut [Vec<Vzorka>; 2],
+) {
+    let ulohy: Vec<[Option<UlohaCtb<'_>>; 3]> = {
+        let vstup: [DvaPasy<'_>; 3] = std::array::from_fn(|c| DvaPasy::jeden(&pas[c]));
+        (0..info.sirka_ctb).map(|rx| ulohy_ctb(&vstup, hlbky, ctb, mapy, info, rx, ry)).collect()
+    };
+    let vel_ctb = 1usize << info.log2_ctb;
+    for (c, r) in pas.iter_mut().enumerate() {
+        let deli = usize::from(c > 0);
+        let (vel, m) = (vel_ctb >> deli, 4 >> deli);
+        let (sirka, vyska, krok, y0_pasu) = (r.sirka, r.vyska, r.krok, r.y0);
+        let y_od = ry * vel;
+        if y_od >= vyska {
+            continue;
+        }
+        let y_do = ((ry + 1) * vel).min(vyska);
+        let d = dolny.map(|d| &d[c]);
+        // riadky od `hranica` sú v páse `ry` ešte pred odblokovaním – platné hodnoty sú v okraji pásu pod
+        let hranica = if d.is_some() { ((ry + 1) * vel).saturating_sub(m).clamp(y_od, y_do) } else { y_do };
+        let tabulky: Vec<Option<TabulkaPasma>> = ulohy
+            .iter()
+            .map(|u| {
+                u[c].as_ref()
+                    .filter(|u| u.typ == 1)
+                    .map(|u| TabulkaPasma::nova(u.posuny, u.pasmo, u.bitova_hlbka))
+            })
+            .collect();
+        let ziadne = ulohy.iter().all(|u| u[c].as_ref().is_none_or(|u| u.typ == 0));
+        if ziadne {
+            if let Some(d) = d {
+                for y in hranica..y_do {
+                    let a = (y - y0_pasu) * krok;
+                    r.data[a..a + sirka].copy_from_slice(&d.riadok(y)[..sirka]);
+                }
+            }
+            continue;
+        }
+        let [hore_v, stred_v] = vyrovnavac;
+        hore_v.resize(sirka, 0);
+        stred_v.resize(sirka, 0);
+        for y in y_od..y_do {
+            let iy = (y - y0_pasu) * krok;
+            match d {
+                Some(d) if y >= hranica => stred_v[..sirka].copy_from_slice(&d.riadok(y)[..sirka]),
+                _ => stred_v[..sirka].copy_from_slice(&r.data[iy..iy + sirka]),
+            }
+            let (pred, za) = r.data.split_at_mut(iy);
+            let (riadok_y, za) = za.split_at_mut(krok.min(za.len()));
+            let riadok_y = &mut riadok_y[..sirka];
+            let hore: &[Vzorka] = if y > y_od {
+                &hore_v[..sirka]
+            } else if y > y0_pasu {
+                &pred[iy - krok..iy - krok + sirka]
+            } else {
+                &[]
+            };
+            let dole: &[Vzorka] = if y + 1 < hranica {
+                &za[..sirka]
+            } else if y + 1 < vyska {
+                d.map_or(&[][..], |d| &d.riadok(y + 1)[..sirka])
+            } else {
+                &[]
+            };
+            if y >= hranica {
+                riadok_y.copy_from_slice(&stred_v[..sirka]);
+            }
+            let zdroj = TriRiadky { y, hore, stred: &stred_v[..sirka], dole };
+            for (u, t) in ulohy.iter().zip(&tabulky) {
+                let Some(u) = &u[c] else { continue };
+                let o = u.oblast;
+                match (u.typ, t) {
+                    (1, Some(t)) => pasmo_riadok(&mut riadok_y[o.x0..o.x1], &zdroj.stred[o.x0..o.x1], t),
+                    (2, _) => hrana_ctb_riadok(&zdroj, &mut riadok_y[o.x0..o.x1], u, y),
+                    _ => continue,
+                }
+                if let Some((mapy, log2_bloku)) = u.bez_filtra {
+                    let o1 = Oblast { y0: y, y1: y + 1, ..o };
+                    obnov_bez_filtra(&zdroj, &mut riadok_y[o.x0..], sirka, o1, mapy, log2_bloku, y..y + 1);
+                }
+            }
+            std::mem::swap(hore_v, stred_v);
         }
     }
 }
@@ -324,8 +463,8 @@ fn sao_ctb_riadky(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCt
 
 /// Bloky s pcm_loop_filter_disabled_flag a pcm_flag alebo s cu_transquant_bypass_flag sa nemenia (8.7.3.2):
 /// ich vzorky sa vrátia na vstupnú hodnotu. Vzorka farby (x, y) patrí bloku jasu so vzorkou (2x, 2y).
-fn obnov_bez_filtra(
-    vstup: &DvaPasy,
+fn obnov_bez_filtra<Z: ZdrojSao>(
+    vstup: &Z,
     ciel: &mut [Vzorka],
     krok: usize,
     o: Oblast,
@@ -443,7 +582,7 @@ fn poloha(v: isize, od: usize, po: usize) -> usize {
 /// Hranový posun jednej vzorky okraja CTB s kontrolou dostupnosti oboch susedov (8.7.3.2): ak sused leží
 /// v nedostupnom CTB alebo mimo obrazu, vzorka sa nemení.
 #[inline]
-fn hrana_okraj(vstup: &DvaPasy, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], max: i16) -> Vzorka {
+fn hrana_okraj<Z: ZdrojSao>(vstup: &Z, x: usize, y: usize, u: &UlohaCtb, t: [i16; 5], max: i16) -> Vzorka {
     let o = u.oblast;
     let c = vstup.vzorka(x, y);
     let mut s = [c; 2];
@@ -473,7 +612,7 @@ fn hrana_ctb(vstup: &DvaPasy, ciel: &mut [Vzorka], krok: usize, u: &UlohaCtb, ri
 
 /// Hranový posun riadka `y` (súradnica roviny) jedného CTB do `riadok` (šírka CTB) – pozri [`hrana_ctb`].
 #[inline]
-fn hrana_ctb_riadok(vstup: &DvaPasy, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
+fn hrana_ctb_riadok<Z: ZdrojSao>(vstup: &Z, riadok: &mut [Vzorka], u: &UlohaCtb, y: usize) {
     let o = u.oblast;
     let w = o.x1 - o.x0;
     let t = tabulka_hrany(u.posuny);
