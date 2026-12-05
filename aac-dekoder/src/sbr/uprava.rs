@@ -78,9 +78,13 @@ impl StavUpravy {
 
     /// Reset hlavičky podľa N5203: index šumu 0, história vyhladenia sa naplní ziskom prvej obálky.
     pub fn reset_tabuliek(&mut self) {
-        self.index_sumu = 0;
-        self.g_temp.clear();
-        self.q_temp.clear();
+        if !super::varianty::reset_zachova_index_sumu() {
+            self.index_sumu = 0;
+        }
+        if !super::varianty::reset_zachova_vyhladenie() {
+            self.g_temp.clear();
+            self.q_temp.clear();
+        }
     }
 }
 

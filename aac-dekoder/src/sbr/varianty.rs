@@ -18,7 +18,8 @@
 //! **5** – pri resete len index šumu a história vyhladenia (zvyšok `Y` za rámcom, fáza sínusovky, `S′_Index`
 //! a `lAPrev` ostanú); **6** – pri resete ostane `bwArray′` a `invf_mode′`; **7** – vyhladenie aj v obálke
 //! `lAPrev` (N5203); **8** – záplaty: skok na koniec `fMaster` už pri `fMaster(k) − sb < 3`; **9** – pri resete
-//! ostanú predošlé obálky a šumové prahy (delta v čase po resete, napr. šum pri rovnakom `NQ`).
+//! ostanú predošlé obálky a šumové prahy (delta v čase po resete, napr. šum pri rovnakom `NQ`); **10** – pri
+//! resete ostane index šumu; **11** – pri resete ostane história vyhladenia `G_Temp`, `Q_Temp`.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -84,4 +85,14 @@ pub fn zaplaty_blizko_ciela() -> bool {
 /// Pri resete hlavičky ponechať predošlé obálky a šumové prahy – len variant.
 pub fn reset_zachova_obalky() -> bool {
     variant() & 512 != 0
+}
+
+/// Pri resete hlavičky ponechať index šumu – len variant (N5203: 0).
+pub fn reset_zachova_index_sumu() -> bool {
+    variant() & 1024 != 0
+}
+
+/// Pri resete hlavičky ponechať históriu vyhladenia – len variant (N5203: naplní sa ziskom prvej obálky).
+pub fn reset_zachova_vyhladenie() -> bool {
+    variant() & 2048 != 0
 }

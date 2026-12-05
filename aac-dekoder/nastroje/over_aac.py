@@ -834,7 +834,7 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
-VARIANTY_HE = (0, 96, 512, 608)
+VARIANTY_HE = (0, 1120, 2144, 3680)
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_([fsbl])(\d{2})$", re.I)
 
 
@@ -872,8 +872,10 @@ def iso_he(adresar):
         print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
         return
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
-          "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`); 96 = pri resete len index "
-          "šumu a vyhladenie, `bwArray′` ostáva; 512 = pri resete ostanú predošlé obálky a šum; 608 = oboje. "
+          "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`); 1120 = pri resete ostane zvyšok `Y`, "
+          "`bwArray′`, fáza sínusovky a index šumu (vynuluje sa len história vyhladenia); 2144 = to isté, ale ostane "
+          "história vyhladenia a vynuluje sa index šumu; 3680 = pri resete len nové tabuľky (ostane všetko vrátane "
+          "obálok a šumu). "
           "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
