@@ -2,20 +2,25 @@
 //! (frekvenčné, záplaty, obmedzovač – pri resete podľa N5203 kap. 5.3.1), číta `sbr_extension_data` z výplňového
 //! prvku, dekóduje a dekvantizuje obálky a šum (aj pri väzbe kanálov) a spracuje kanály ([`KanalSbr`]).
 //!
-//! Kým nepríde prvá hlavička alebo keď sa údaje nedajú prečítať, rámec sa len prevzorkuje (N5203 kap. 4.1).
+//! Kým nepríde prvá hlavička, rámec sa len prevzorkuje (N5203 kap. 4.1). Keď sa údaje rámca nedajú prečítať
+//! alebo chýbajú, zakryje sa podľa 3GPP TS 26.402 kap. 5.2 (výťah kap. 10): jedna obálka s vysokým rozlíšením
+//! od konca predošlej mriežky, obálka sa krokuje k cieľu (−krok nad ním, inak +krok; krok 2 pri `amp_res = 1`,
+//! inak 1; cieľ 0, pri vyvážení posun vyváženia), šum bez zmeny, `invf_mode` z predošlého rámca, bez sínusoviek.
+//! [H] Úprava prvej obálky po chybe (odhad začiatku) sa vynecháva.
 
 use super::frekvencie::{self, ChybaTabuliek, Tabulky, Zaplaty};
 use super::kanal::{KanalSbr, RamecSbr};
 use super::obalky::{
-    StavObaliek, dekoduj_obalky, dekoduj_sum, energia_obalky, energia_vazby, pomer_sumu, pomer_sumu_vazby,
+    Rozdiely, StavObaliek, dekoduj_obalky, dekoduj_sum, energia_obalky, energia_vazby, pomer_sumu,
+    pomer_sumu_vazby, z_predoslej,
 };
 use super::qmf::{Komplex, PASIEM_SYNTEZY, SyntezaQmf};
-use super::syntax::{HlavickaSbr, Rozmery, UdajeSbr, citaj_data, citaj_zaciatok};
+use super::syntax::{HlavickaSbr, KanalToku, MriezkaToku, Rozmery, UdajeSbr, citaj_data, citaj_zaciatok};
 use super::uprava::{Mriezka, Nastavenia};
 use crate::bity::Bity;
 use crate::ps::stereo::StereoPs;
 use crate::ps::syntax::{RamecPs, StavPs};
-use crate::tabulky::sbr::{MAX_KANALOV_SBR, posun_startu_mpeg};
+use crate::tabulky::sbr::{CASOVE_USEKY_1024, MAX_KANALOV_SBR, POSUN_VYVAZENIA_OBALKY, posun_startu_mpeg};
 use orchidea_jadro::Vysledok;
 
 /// Tabuľky postavené z hlavičky.
@@ -50,6 +55,9 @@ pub fn postav_nastroje(h: &HlavickaSbr, fs: u32) -> Result<Nastroje, ChybaTabuli
     Ok(Nastroje { tabulky, zaplaty, obmedzovac, k0 })
 }
 
+/// Posledné platné údaje pre zakrytie: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`).
+type PosledneUdaje = (bool, Vec<(usize, Vec<u8>)>);
+
 /// SBR jedného prvku.
 #[derive(Debug, Clone)]
 pub struct PrvokSbr {
@@ -66,6 +74,10 @@ pub struct PrvokSbr {
     pub ramcov_s_udajmi: u64,
     /// rámcov s parametrami PS (štatistika)
     pub ramcov_s_ps: u64,
+    /// zakrytých rámcov (chybné alebo chýbajúce údaje SBR)
+    pub ramcov_zakrytych: u64,
+    /// posledné platné údaje: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`)
+    posledne: Option<PosledneUdaje>,
 }
 
 /// Stav PS prvku: syntax, dekorelátor a miešanie, druhá banka syntézy (pravý kanál).
@@ -91,6 +103,8 @@ impl PrvokSbr {
             ps: None,
             ramcov_s_udajmi: 0,
             ramcov_s_ps: 0,
+            ramcov_zakrytych: 0,
+            posledne: None,
         }
     }
 
@@ -117,7 +131,47 @@ impl PrvokSbr {
         self.kanaly.len()
     }
 
+    /// Údaje na zakrytie rámca (TS 26.402 kap. 5.2), ak už bol platný rámec s hlavičkou.
+    fn zakrytie(&self) -> Option<UdajeSbr> {
+        let (h, n) = (self.hlavicka?, self.nastroje.as_ref()?);
+        let (vazba, kanaly) = self.posledne.as_ref()?;
+        let t = &n.tabulky;
+        let (n_high, nq) = (t.vysoke.len() - 1, t.sumove.len() - 1);
+        let krok = if h.amp_res { 2 } else { 1 };
+        let useky = CASOVE_USEKY_1024;
+        let kanaly = kanaly
+            .iter()
+            .enumerate()
+            .map(|(ch, (koniec, invf))| {
+                let t0 = koniec.saturating_sub(useky).min(3);
+                let vyvazenie = *vazba && ch == 1;
+                let (ciel, krok) =
+                    if vyvazenie { (POSUN_VYVAZENIA_OBALKY[h.amp_res as usize], 1) } else { (0, krok) };
+                let st = &self.stav[ch];
+                let hodnoty = (0..n_high)
+                    .map(|k| if z_predoslej(t, &st.obalka, st.vysoke, true, k) > ciel { -krok } else { krok })
+                    .collect();
+                KanalToku {
+                    mriezka: MriezkaToku {
+                        trieda: 0,
+                        t_e: vec![t0, useky],
+                        vysoke: vec![true],
+                        t_q: vec![t0, useky],
+                        l_a: None,
+                        amp_res_0: false,
+                    },
+                    obalky: vec![Rozdiely { v_case: true, vysoke: true, hodnoty }],
+                    sum: vec![(true, vec![0; nq])],
+                    invf: invf.clone(),
+                    sinusy: Vec::new(),
+                }
+            })
+            .collect();
+        Some(UdajeSbr { hlavicka: None, vazba: *vazba, kanaly })
+    }
+
     fn reset(&mut self) {
+        self.posledne = None;
         for k in &mut self.kanaly {
             k.reset_hlavicky();
         }
@@ -165,7 +219,19 @@ impl PrvokSbr {
 
     /// Spracuje rámec: `jadra[ch]` = 1024 vzoriek jadra, `vystupy[ch]` = 2048 vzoriek.
     pub fn spracuj(&mut self, jadra: &[&[f32]], vystupy: &mut [&mut [f32]]) {
-        let udaje = self.udaje.take();
+        let mut udaje = self.udaje.take();
+        if udaje.is_none() {
+            udaje = self.zakrytie();
+            if udaje.is_some() {
+                self.ramcov_zakrytych += 1;
+            }
+        }
+        if let Some(u) = &udaje {
+            self.posledne = Some((
+                u.vazba,
+                u.kanaly.iter().map(|k| (*k.mriezka.t_e.last().unwrap_or(&16), k.invf.clone())).collect(),
+            ));
+        }
         let (Some(u), Some(h), Some(n)) = (udaje.as_ref(), self.hlavicka, self.nastroje.as_ref()) else {
             for (ch, (k, j)) in self.kanaly.iter_mut().zip(jadra).enumerate() {
                 k.priprav(j, None);
@@ -304,6 +370,34 @@ mod skusky {
             interpol_freq: true,
             smoothing_mode: true,
         }
+    }
+
+    /// Zakrytie: po platných rámcoch chýbajúce údaje dajú vysoké pásmo ďalej (obálka sa krokuje k nule).
+    #[test]
+    fn zakrytie_chybneho_ramca() {
+        let fs = 44_100;
+        let mut p = PrvokSbr::novy(fs, 1);
+        p.hlavicka = Some(hlavicka());
+        p.nastroje = postav_nastroje(&hlavicka(), fs).ok();
+        assert!(p.zakrytie().is_none(), "bez predošlého platného rámca sa nezakrýva");
+        let t = p.nastroje.as_ref().unwrap().tabulky.clone();
+        p.posledne = Some((false, vec![(18, vec![2; t.sumove.len() - 1])]));
+        p.stav[0].obalka = vec![5; t.vysoke.len() - 1];
+        p.stav[0].vysoke = true;
+        let u = p.zakrytie().unwrap();
+        let k = &u.kanaly[0];
+        assert_eq!((k.mriezka.t_e.clone(), k.mriezka.t_q.clone()), (vec![2, 16], vec![2, 16]));
+        assert!(
+            k.obalky[0].v_case && k.obalky[0].hodnoty.iter().all(|&d| d == -2),
+            "amp_res 1 → krok 2 nadol"
+        );
+        assert_eq!(k.invf, vec![2; t.sumove.len() - 1]);
+        // spracovanie bez údajov použije zakrytie
+        let jadro = vec![0.1f32; 1024];
+        let mut v = vec![0f32; 2048];
+        p.spracuj(&[&jadro], &mut [&mut v]);
+        assert_eq!(p.ramcov_zakrytych, 1);
+        assert!(v.iter().all(|x| x.is_finite()));
     }
 
     #[test]

@@ -39,7 +39,7 @@ impl StavObaliek {
 }
 
 /// Hodnota predošlej obálky pre pásmo `k` pri rozlíšení `vysoke` (mapovanie cez tabuľky, výťah kap. 7.1).
-fn z_predoslej(t: &Tabulky, pred: &[i32], pred_vysoke: bool, vysoke: bool, k: usize) -> i32 {
+pub(crate) fn z_predoslej(t: &Tabulky, pred: &[i32], pred_vysoke: bool, vysoke: bool, k: usize) -> i32 {
     let ocak = if pred_vysoke { t.vysoke.len() - 1 } else { t.nizke.len() - 1 };
     if pred.len() != ocak {
         return 0;
