@@ -169,7 +169,32 @@ pub struct KniznicaS3 {
     roz: Rozlozenie,
 }
 
-fn medzera(st: &StupnicaTv) -> f32 {
+/// Mriežka plagátov 2 : 3 v obdĺžniku `mriezka` (knižnica S3 aj knižnica VOD IPTV): stĺpce, šírka a výška karty
+/// a výška radu s textami. Karta okolo r(200); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
+/// nie užšia ako šesť až sedem znakov), inak aspoň jeden celý rad.
+pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f32, f32, f32) {
+    let r = |b: f32| st.rozmer(b);
+    let g = medzera(st);
+    let rozmery = |stlpcov: usize| {
+        let karta_w = ((mriezka.w - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
+        let karta_h = (karta_w * 1.5).floor();
+        // miesto pre zväčšenie a rámik pri zameraní, texty pod kartou (názov v jednom riadku a rok)
+        let pod = 28.0 + karta_h * 0.03 + 1.35 * st.popis.velkost + prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+        (karta_w, karta_h, karta_h * 1.025 + 12.0 + pod + r(16.0))
+    };
+    let zaklad = (((mriezka.w + g) / (r(200.0) + g)).floor() as usize).max(2);
+    // karta aspoň na šesť až sedem znakov názvu
+    let siroka = |n: usize| rozmery(n).0 >= 4.5 * st.popis.velkost;
+    let stlpcov = (zaklad..=zaklad + 4)
+        .find(|&n| siroka(n) && rozmery(n).2 * 2.0 <= mriezka.h)
+        .or_else(|| (zaklad..=zaklad + 4).find(|&n| siroka(n) && rozmery(n).2 <= mriezka.h))
+        .or_else(|| (zaklad..=zaklad + 8).find(|&n| rozmery(n).2 <= mriezka.h))
+        .unwrap_or(zaklad + 8);
+    let (karta_w, karta_h, rad_h) = rozmery(stlpcov);
+    (stlpcov, karta_w, karta_h, rad_h)
+}
+
+pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
     st.rozmer(24.0)
 }
 
@@ -244,7 +269,6 @@ impl KniznicaS3 {
     fn rozloz(&mut self) {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let g = medzera(&st);
         let hlavicka_y = TV_OKRAJ_Y;
         let hlavicka_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
         let mut hore = hlavicka_y + hlavicka_h + r(32.0);
@@ -274,25 +298,7 @@ impl KniznicaS3 {
             (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, TV_OKRAJ_X)
         };
         let mriezka = Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0, dole - hore);
-        // stĺpce: karta okolo r(200); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta nie
-        // užšia ako šesť až sedem znakov), inak aspoň jeden celý rad
-        let rozmery = |stlpcov: usize| {
-            let karta_w = ((mriezka.w - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
-            let karta_h = (karta_w * 1.5).floor();
-            // miesto pre zväčšenie a rámik pri zameraní, texty pod kartou (názov v jednom riadku a rok)
-            let pod =
-                28.0 + karta_h * 0.03 + 1.35 * st.popis.velkost + prvky_tv::rozstup_riadkov(st.popis) + 4.0;
-            (karta_w, karta_h, karta_h * 1.025 + 12.0 + pod + r(16.0))
-        };
-        let zaklad = (((mriezka.w + g) / (r(200.0) + g)).floor() as usize).max(2);
-        // karta aspoň na šesť až sedem znakov názvu
-        let siroka = |n: usize| rozmery(n).0 >= 4.5 * st.popis.velkost;
-        let stlpcov = (zaklad..=zaklad + 4)
-            .find(|&n| siroka(n) && rozmery(n).2 * 2.0 <= mriezka.h)
-            .or_else(|| (zaklad..=zaklad + 4).find(|&n| siroka(n) && rozmery(n).2 <= mriezka.h))
-            .or_else(|| (zaklad..=zaklad + 8).find(|&n| rozmery(n).2 <= mriezka.h))
-            .unwrap_or(zaklad + 8);
-        let (karta_w, karta_h, rad_h) = rozmery(stlpcov);
+        let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(&st, mriezka);
         self.roz = Rozlozenie {
             hlavicka_y,
             hlavicka_h,

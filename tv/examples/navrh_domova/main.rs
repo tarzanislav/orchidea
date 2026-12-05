@@ -266,6 +266,80 @@ fn main() {
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_skupiny{pripona}.png"));
         }
     }
+    // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)
+    {
+        use orchidea_tv::iptv::{
+            DruhVod, KategoriaVod, KniznicaVod, PolozkaKategorii, PolozkaVod, UdajeVod, UdalostVod,
+        };
+        let kat = |id: &str, meno: &str| KategoriaVod { id: id.into(), meno: meno.into() };
+        let udaje = UdajeVod {
+            zdroj: "Domáca IPTV".into(),
+            kategorie_filmov: vec![
+                kat("1", "Akčné"),
+                kat("2", "Komédie"),
+                kat("3", "Dokumentárne"),
+                kat("4", "Rodinné"),
+                kat("5", "Rozprávky"),
+                kat("6", "Historické"),
+            ],
+            kategorie_serialov: vec![kat("10", "Krimi"), kat("11", "Sci-fi")],
+        };
+        let tituly = [
+            "Hory nad mestom",
+            "Prvý sneh",
+            "Noc v prístave",
+            "Cesta domov",
+            "Svetlo v údolí",
+            "Tichý les",
+            "Posledný vlak",
+            "Zimná rozprávka",
+            "Most cez rieku",
+            "Leto pri mori",
+            "Hviezdy nad poľom",
+            "Starý mlyn",
+            "Dom na kopci",
+            "Ranná hmla",
+            "Biela zima",
+            "Jesenný vietor",
+            "Rieka",
+            "Návrat",
+        ];
+        let pripravena = |st: StupnicaTv| {
+            let mut o = KniznicaVod::nova(st, udaje.clone(), DruhVod::Filmy);
+            while let Some(z) = o.potrebne_polozky() {
+                let polozky = tituly
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| PolozkaVod {
+                        id: i as u64,
+                        meno: (*t).into(),
+                        rok: Some(2008 + i as u32),
+                        plagat: true,
+                    })
+                    .collect();
+                o.udalost(UdalostVod::Polozky { ziadost: z, polozky });
+            }
+            o.udalost(UdalostVod::Kluc(Kluc::Vpravo));
+            o.udalost(UdalostVod::Kluc(Kluc::Vpravo));
+            for (d, id) in o.potrebne_plagaty() {
+                let (w, h) = (200usize, 300usize);
+                o.udalost(UdalostVod::Plagat(d, id, ukazka::obrazok_s3(id as usize, w, h)));
+            }
+            o
+        };
+        for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+            let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+            let mut o = pripravena(st);
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_vod{pripona}.png"));
+            for _ in 0..6 {
+                o.udalost(UdalostVod::Kluc(Kluc::Vlavo));
+            }
+            while o.zameranie().1 != Some(PolozkaKategorii::Kategoria(1)) {
+                o.udalost(UdalostVod::Kluc(Kluc::Dole));
+            }
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_vod_kategorie{pripona}.png"));
+        }
+    }
     // IPTV – obrazovka chyby (stanice zdroja sa nenačítali)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::iptv::{ChybaIptv, DruhChybyIptv};

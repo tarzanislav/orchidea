@@ -3,12 +3,17 @@
 
 pub mod chyba;
 pub mod stanice;
+pub mod vod;
 pub mod zdroj;
 
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
 pub use stanice::{
     OdozvaStanic, PolozkaSkupin, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu, UdajeStanic,
     UdalostStanic, ZonaStanic, ZoznamStanic,
+};
+pub use vod::{
+    DruhVod, KategoriaVod, KniznicaVod, OdozvaVod, PolozkaKategorii, PolozkaVod, PrikazVod, UdajeVod,
+    UdalostVod, ZiadostVod, ZonaVod,
 };
 pub use zdroj::{
     ChybaZdroja, DruhZdroja, OdozvaZdroja, PoleZdroja, PridanieZdroja, PrikazZdroja, StavZdroja,

@@ -1,0 +1,360 @@
+//! Knižnica filmov a seriálov IPTV – záložky, kategórie, mriežka, otvorenie, chyba a nové načítanie, hľadanie cez
+//! hostiteľa, plagáty len viditeľných a ohraničená pamäť; obraz pri každej veľkosti písma a v troch jazykoch
+//! (bezpečná plocha, popis, prekrytie, kontrast, jeden rámik), prekreslenie len zmien.
+
+use orchidea_tv::Kluc;
+use orchidea_tv::iptv::{
+    DruhVod, KategoriaVod, KniznicaVod, OdozvaVod, PolozkaKategorii, PolozkaVod, PrikazVod, UdajeVod,
+    UdalostVod, ZiadostVod, ZonaVod,
+};
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::Plagat;
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+}
+
+fn udaje() -> UdajeVod {
+    let kat = |id: &str, meno: &str| KategoriaVod { id: id.into(), meno: meno.into() };
+    UdajeVod {
+        zdroj: "Domáca IPTV".into(),
+        kategorie_filmov: vec![
+            kat("1", "Akčné"),
+            kat("2", "Komédie"),
+            kat("3", "Dokumentárne filmy o prírode a cestovaní z celého sveta"),
+            kat("4", "Rodinné"),
+        ],
+        kategorie_serialov: vec![kat("10", "Krimi"), kat("11", "Sci-fi")],
+    }
+}
+
+fn polozky(z: &ZiadostVod) -> Vec<PolozkaVod> {
+    let n = match z.kategoria.as_deref() {
+        None => 37,
+        Some("3") => 0,
+        _ => 9,
+    };
+    (0..n)
+        .map(|i| PolozkaVod {
+            id: 1000 * (z.druh == DruhVod::Serialy) as u64 + i,
+            meno: if i == 4 {
+                "Film s veľmi dlhým názvom, ktorý sa pod kartu nezmestí".into()
+            } else {
+                format!("Titul {}", i + 1)
+            },
+            rok: (i % 3 != 0).then_some(1990 + i as u32),
+            plagat: i % 4 != 3,
+        })
+        .collect()
+}
+
+fn plagat(id: u64) -> Plagat {
+    let (w, h) = (60usize, 90usize);
+    let f = [0x3D7BD9, 0x2FA36B, 0xC9563C, 0xE0A63A][id as usize % 4];
+    Plagat { body: (0..w * h).map(|p| if (p / w) % 30 < 15 { f } else { 0x202124 }).collect(), w, h }
+}
+
+/// Odpovie na všetko, čo obrazovka pýta.
+fn odpovedz(o: &mut KniznicaVod) {
+    while let Some(z) = o.potrebne_polozky() {
+        let p = polozky(&z);
+        o.udalost(UdalostVod::Polozky { ziadost: z, polozky: p });
+    }
+    for (d, id) in o.potrebne_plagaty() {
+        o.udalost(UdalostVod::Plagat(d, id, plagat(id)));
+    }
+}
+
+fn k(o: &mut KniznicaVod, kl: Kluc) -> OdozvaVod {
+    o.udalost(UdalostVod::Kluc(kl))
+}
+
+#[test]
+fn zalozky_kategorie_mriezka_a_otvorenie() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    assert!(o.dva_stlpce());
+    assert_eq!(o.potrebne_polozky(), Some(ZiadostVod { druh: DruhVod::Filmy, kategoria: None }));
+    assert_eq!(o.potrebne_polozky(), None, "každá raz");
+    o.udalost(UdalostVod::Polozky {
+        ziadost: ZiadostVod { druh: DruhVod::Filmy, kategoria: None },
+        polozky: polozky(&ZiadostVod { druh: DruhVod::Filmy, kategoria: None }),
+    });
+    assert_eq!(o.zameranie(), (ZonaVod::Mriezka, Some(PolozkaKategorii::Vsetky), Some(0)));
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Dole);
+    let (_, _, id) = o.zameranie();
+    assert!(id.unwrap() > 1, "druhý rad");
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazVod::Otvor(DruhVod::Filmy, id.unwrap())));
+    // nadol až na koniec – posledný rad nie je plný
+    for _ in 0..20 {
+        k(&mut o, Kluc::Dole);
+    }
+    assert_eq!(o.zameranie().2, Some(36));
+    // hore až na záložky, Seriály
+    for _ in 0..20 {
+        k(&mut o, Kluc::Hore);
+    }
+    assert_eq!(o.zameranie().0, ZonaVod::Zalozky);
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.druh(), DruhVod::Serialy);
+    assert_eq!(o.potrebne_polozky(), Some(ZiadostVod { druh: DruhVod::Serialy, kategoria: None }));
+    // seriály majú vlastné kategórie
+    assert_eq!(o.polozky_kategorii().len(), 2 + 2);
+    // späť na filmy: položky ostali, kategória Komédie
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(o.zameranie().0, ZonaVod::Kategorie);
+    assert_eq!(o.zameranie().1, Some(PolozkaKategorii::Vsetky));
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.aktivna_kategoria(), PolozkaKategorii::Kategoria(1));
+    assert_eq!(o.potrebne_polozky(), Some(ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("2".into()) }));
+    assert_eq!(o.zameranie().0, ZonaVod::Kategorie, "kým sa nenačíta, zameranie ostane");
+    assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazVod::Zavriet));
+}
+
+#[test]
+fn chyba_a_nove_nacitanie_hladanie() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    let z = o.potrebne_polozky().unwrap();
+    o.udalost(UdalostVod::Chyba(z.clone()));
+    assert_eq!(o.potrebne_polozky(), None, "po chybe nie hneď znova");
+    // otvorenie kategórie znova → nové načítanie
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.potrebne_polozky(), Some(z));
+    // hľadanie
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().1, Some(PolozkaKategorii::Hladat));
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some());
+    for c in "titul".chars() {
+        k(&mut o, Kluc::Znak(c));
+    }
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazVod::Hladaj(DruhVod::Filmy, "titul".into())));
+    assert_eq!(o.aktivna_kategoria(), PolozkaKategorii::Vysledky);
+    assert_eq!(o.zameranie().0, ZonaVod::Kategorie);
+    o.udalost(UdalostVod::Vysledky(
+        DruhVod::Filmy,
+        polozky(&ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("1".into()) }),
+    ));
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie(), (ZonaVod::Mriezka, Some(PolozkaKategorii::Vysledky), Some(0)));
+}
+
+#[test]
+fn plagaty_len_viditelne_a_ohranicena_pamat() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let n = o.pocet_plagatov();
+    assert!(n > 0 && n < 37, "len viditeľné: {n}");
+    assert!(o.potrebne_plagaty().is_empty(), "každý raz");
+    // veľa plagátov: pamäť ohraničená
+    for id in 0..200 {
+        o.udalost(UdalostVod::Plagat(DruhVod::Filmy, 5000 + id, plagat(id)));
+    }
+    assert!(o.pocet_plagatov() <= 61, "plagátov {}", o.pocet_plagatov());
+}
+
+fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
+    x >= TV_OKRAJ_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+        && y >= TV_OKRAJ_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+/// Stavy: mriežka s plagátmi (zameraná karta s dlhým názvom), záložky, kategórie (dlhá), prázdna kategória,
+/// načítava sa, chyba, hľadanie.
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaVod)> {
+    let mut mriezka = KniznicaVod::nova(st, udaje(), DruhVod::Filmy);
+    odpovedz(&mut mriezka);
+    for _ in 0..4 {
+        k(&mut mriezka, Kluc::Vpravo);
+    }
+    odpovedz(&mut mriezka);
+    let mut zalozky = mriezka.clone();
+    for _ in 0..10 {
+        k(&mut zalozky, Kluc::Hore);
+    }
+    k(&mut zalozky, Kluc::Vpravo);
+    let mut kategorie = mriezka.clone();
+    for _ in 0..8 {
+        k(&mut kategorie, Kluc::Vlavo);
+    }
+    while kategorie.zameranie().1 != Some(PolozkaKategorii::Kategoria(2)) {
+        k(&mut kategorie, Kluc::Dole);
+    }
+    let mut prazdna = kategorie.clone();
+    k(&mut prazdna, Kluc::Ok);
+    odpovedz(&mut prazdna);
+    let mut nacitava = kategorie.clone();
+    k(&mut nacitava, Kluc::Hore);
+    k(&mut nacitava, Kluc::Ok);
+    let mut chyba = nacitava.clone();
+    let z = chyba.potrebne_polozky().unwrap();
+    chyba.udalost(UdalostVod::Chyba(z));
+    let mut hladanie = kategorie.clone();
+    while hladanie.zameranie().1 != Some(PolozkaKategorii::Hladat) {
+        k(&mut hladanie, Kluc::Hore);
+    }
+    k(&mut hladanie, Kluc::Ok);
+    vec![
+        ("mriežka", mriezka),
+        ("záložky", zalozky),
+        ("kategórie", kategorie),
+        ("prázdna", prazdna),
+        ("načítava", nacitava),
+        ("chyba", chyba),
+        ("hľadanie", hladanie),
+    ]
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        let stavy = stavy(st);
+        for j in Jazyk::VSETKY {
+            for t in &temy {
+                for (n, o) in &stavy {
+                    let meno = format!("{} {} {} {n}", vp.text(), j.kod(), t.meno);
+                    let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    merat_kontrast(true);
+                    let mut kr = o.kresli(&v, 1.0);
+                    merat_kontrast(false);
+                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    for m in &merania {
+                        if let Some(min) = pozadovany_kontrast(t, m, true)
+                            && m.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                        }
+                    }
+                    let texty: Vec<&Meranie> =
+                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                    assert!(texty.len() >= 3, "{meno}: málo textov");
+                    for m in &texty {
+                        assert!(
+                            v_bezpecnej_ploche(m.x, m.y, m.w, m.h),
+                            "{meno}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
+                            m.co,
+                            m.x,
+                            m.y,
+                            m.w,
+                            m.h
+                        );
+                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                    }
+                    for (i, a) in texty.iter().enumerate() {
+                        for b in &texty[i + 1..] {
+                            let prekryv =
+                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                            assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                        }
+                    }
+                    if PLNE && t.meno == NOC.meno && j == Jazyk::Sk {
+                        assert_eq!(ramiky(&kr.p, t.zameranie), 1, "{meno}: rámikov zamerania");
+                    }
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+#[test]
+fn prekreslenie_len_zmien() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Cs };
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let kluce = [
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Vpravo,
+    ];
+    let kluce: &[Kluc] = if PLNE { &kluce } else { &kluce[..3] };
+    let mut pred = o.kresli(&v, 1.0).p;
+    for (n, &kl) in kluce.iter().enumerate() {
+        let a = k(&mut o, kl);
+        let po = o.kresli(&v, 1.0).p;
+        match a.prekresli {
+            None => assert!(pred == po, "krok {n} {kl:?}: bez prekreslenia, ale obraz sa zmenil"),
+            Some(ob) => {
+                for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                    if x != y {
+                        let (bx, by) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+                        assert!(
+                            bx >= ob.x.floor()
+                                && bx < (ob.x + ob.w).ceil()
+                                && by >= ob.y.floor()
+                                && by < (ob.y + ob.h).ceil(),
+                            "krok {n} {kl:?}: zmenený bod ({bx}, {by}) mimo oblasti {ob:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // nové plagáty po posune sa vypýtajú a prídu – nový základ na porovnanie
+        odpovedz(&mut o);
+        pred = o.kresli(&v, 1.0).p;
+    }
+}

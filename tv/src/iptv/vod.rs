@@ -1,0 +1,801 @@
+//! Knižnica filmov a seriálov IPTV (VOD, I3): záložky **Filmy · Seriály**, vľavo kategórie zdroja (Hľadať,
+//! Výsledky, Všetky, kategórie), vpravo mriežka plagátov ako v knižnici S3 (spoločný výpočet
+//! [`mriezka_plagatov`]). Pri veľkom písme jeden stĺpec – ◀ otvorí kategórie namiesto mriežky.
+//!
+//! **Údaje dodáva hostiteľ** (KLÍČ – F, `lyra-iptv` – A: `xtream_kategorie`, `xtream_filmy`, `xtream_serialy`):
+//! obrazovka si pýta položky kategórie (`potrebne_polozky`, každú raz) a plagáty len viditeľných kariet
+//! (`potrebne_plagaty`); pamäť plagátov je ohraničená. Hľadanie robí hostiteľ. Adresy obrazovka nedostane.
+
+use crate::domov::MIERKA_RIADKOV;
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::Plagat;
+use crate::s3::detail::skrat;
+use crate::s3::kniznica::{medzera, mriezka_plagatov};
+use crate::texty;
+use crate::udalosti::Kluc;
+use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
+use std::collections::{BTreeMap, BTreeSet};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+/// Najviac plagátov v pamäti (≈ 240 kB na plagát) – nad tým sa zahodia neviditeľné.
+const NAJVIAC_PLAGATOV: usize = 60;
+
+/// Filmy alebo seriály.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DruhVod {
+    Filmy,
+    Serialy,
+}
+
+impl DruhVod {
+    fn index(self) -> usize {
+        match self {
+            DruhVod::Filmy => 0,
+            DruhVod::Serialy => 1,
+        }
+    }
+}
+
+/// Kategória zdroja (`category_id`, meno).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KategoriaVod {
+    pub id: String,
+    pub meno: String,
+}
+
+/// Údaje obrazovky od hostiteľa.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UdajeVod {
+    /// meno zdroja, ako ho zadal používateľ
+    pub zdroj: String,
+    pub kategorie_filmov: Vec<KategoriaVod>,
+    pub kategorie_serialov: Vec<KategoriaVod>,
+}
+
+/// Film alebo seriál v mriežke.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PolozkaVod {
+    /// `stream_id` filmu alebo `series_id` seriálu
+    pub id: u64,
+    pub meno: String,
+    pub rok: Option<u32>,
+    /// zdroj má plagát (obrazovka si ho vypýta)
+    pub plagat: bool,
+}
+
+/// Žiadosť o položky: druh a kategória (`None` = všetky).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ZiadostVod {
+    pub druh: DruhVod,
+    pub kategoria: Option<String>,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostVod {
+    Kluc(Kluc),
+    Polozky {
+        ziadost: ZiadostVod,
+        polozky: Vec<PolozkaVod>,
+    },
+    /// položky sa nepodarilo načítať
+    Chyba(ZiadostVod),
+    Plagat(DruhVod, u64, Plagat),
+    /// výsledky hľadania pre druh
+    Vysledky(DruhVod, Vec<PolozkaVod>),
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrikazVod {
+    /// otvoriť detail filmu alebo seriálu
+    Otvor(DruhVod, u64),
+    /// hľadať text v menách → [`UdalostVod::Vysledky`]
+    Hladaj(DruhVod, String),
+    Zavriet,
+}
+
+/// Odozva obrazovky.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaVod {
+    pub prikaz: Option<PrikazVod>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Položka zoznamu kategórií.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolozkaKategorii {
+    Hladat,
+    Vysledky,
+    Vsetky,
+    Kategoria(usize),
+}
+
+/// Časť so zameraním.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZonaVod {
+    Zalozky,
+    Kategorie,
+    Mriezka,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Rozlozenie {
+    dva_stlpce: bool,
+    /// horný okraj a výška záložiek
+    zalozky_y: f32,
+    zalozky_h: f32,
+    kategorie: Obdlznik,
+    riadok_kategorie: f32,
+    mriezka: Obdlznik,
+    stlpcov: usize,
+    karta_w: f32,
+    karta_h: f32,
+    rad_h: f32,
+}
+
+fn rozloz(st: &StupnicaTv) -> Rozlozenie {
+    let r = |b: f32| st.rozmer(b);
+    let dva_stlpce = st.mierka <= MIERKA_RIADKOV;
+    let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+    let zalozky_y = TV_OKRAJ_Y;
+    let zalozky_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
+    let hore = zalozky_y + zalozky_h + r(28.0);
+    let dole = H - TV_OKRAJ_Y;
+    let sirka_kat = if dva_stlpce { r(380.0) } else { x1 - x0 };
+    let kategorie = Obdlznik::novy(x0, hore, sirka_kat, dole - hore);
+    let mx = if dva_stlpce { x0 + sirka_kat + r(32.0) } else { x0 };
+    let mriezka = Obdlznik::novy(mx, hore, x1 - mx, dole - hore);
+    let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(st, mriezka);
+    Rozlozenie {
+        dva_stlpce,
+        zalozky_y,
+        zalozky_h,
+        kategorie,
+        riadok_kategorie: st.text.velkost * (HORE - DOLE) + r(28.0),
+        mriezka,
+        stlpcov,
+        karta_w,
+        karta_h,
+        rad_h,
+    }
+}
+
+const ZALOZKY: [(DruhVod, &str); 2] =
+    [(DruhVod::Filmy, "iptv.vod.filmy"), (DruhVod::Serialy, "iptv.vod.serialy")];
+
+/// Položky kategórie: načítané, alebo chyba.
+type Nacitane = Result<Vec<PolozkaVod>, ()>;
+
+/// Knižnica filmov a seriálov IPTV.
+#[derive(Debug, Clone)]
+pub struct KniznicaVod {
+    stupnica: StupnicaTv,
+    roz: Rozlozenie,
+    u: UdajeVod,
+    druh: DruhVod,
+    /// aktívna kategória pre filmy a pre seriály
+    aktivna: [PolozkaKategorii; 2],
+    zona: ZonaVod,
+    zalozka_i: usize,
+    kat_i: usize,
+    prva_kat: usize,
+    polozka_i: usize,
+    prvy_rad: usize,
+    nacitane: BTreeMap<ZiadostVod, Nacitane>,
+    ziadane: BTreeSet<ZiadostVod>,
+    /// výsledky hľadania pre filmy a seriály (`Some(None)` = čaká sa)
+    vysledky: [Option<Option<Vec<PolozkaVod>>>; 2],
+    plagaty: BTreeMap<(DruhVod, u64), Plagat>,
+    ziadane_plagaty: BTreeSet<(DruhVod, u64)>,
+    hladanie: Option<Box<ZadanieTextu>>,
+}
+
+impl KniznicaVod {
+    /// Nová knižnica na záložke `druh`, kategória Všetky, zameraná prvá karta.
+    pub fn nova(st: StupnicaTv, u: UdajeVod, druh: DruhVod) -> KniznicaVod {
+        KniznicaVod {
+            stupnica: st,
+            roz: rozloz(&st),
+            u,
+            druh,
+            aktivna: [PolozkaKategorii::Vsetky; 2],
+            zona: ZonaVod::Mriezka,
+            zalozka_i: druh.index(),
+            kat_i: 1,
+            prva_kat: 0,
+            polozka_i: 0,
+            prvy_rad: 0,
+            nacitane: BTreeMap::new(),
+            ziadane: BTreeSet::new(),
+            vysledky: [None, None],
+            plagaty: BTreeMap::new(),
+            ziadane_plagaty: BTreeSet::new(),
+            hladanie: None,
+        }
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    pub fn druh(&self) -> DruhVod {
+        self.druh
+    }
+
+    pub fn dva_stlpce(&self) -> bool {
+        self.roz.dva_stlpce
+    }
+
+    pub fn aktivna_kategoria(&self) -> PolozkaKategorii {
+        self.aktivna[self.druh.index()]
+    }
+
+    /// Zoznam kategórií aktuálneho druhu.
+    pub fn polozky_kategorii(&self) -> Vec<PolozkaKategorii> {
+        let mut v = vec![PolozkaKategorii::Hladat];
+        if self.vysledky[self.druh.index()].is_some() {
+            v.push(PolozkaKategorii::Vysledky);
+        }
+        v.push(PolozkaKategorii::Vsetky);
+        v.extend((0..self.kategorie().len()).map(PolozkaKategorii::Kategoria));
+        v
+    }
+
+    fn kategorie(&self) -> &[KategoriaVod] {
+        match self.druh {
+            DruhVod::Filmy => &self.u.kategorie_filmov,
+            DruhVod::Serialy => &self.u.kategorie_serialov,
+        }
+    }
+
+    /// Zameraná časť, zameraná kategória a zameraná karta (id).
+    pub fn zameranie(&self) -> (ZonaVod, Option<PolozkaKategorii>, Option<u64>) {
+        let kat = self.polozky_kategorii().get(self.kat_i).copied();
+        let karta = self.polozky().and_then(|p| p.get(self.polozka_i)).map(|p| p.id);
+        (self.zona, kat, karta)
+    }
+
+    /// Plagátov v pamäti (ohraničené na [`NAJVIAC_PLAGATOV`] okrem viditeľných).
+    pub fn pocet_plagatov(&self) -> usize {
+        self.plagaty.len()
+    }
+
+    pub fn hladanie(&self) -> Option<&ZadanieTextu> {
+        self.hladanie.as_deref()
+    }
+
+    fn ziadost(&self, p: PolozkaKategorii) -> Option<ZiadostVod> {
+        match p {
+            PolozkaKategorii::Vsetky => Some(ZiadostVod { druh: self.druh, kategoria: None }),
+            PolozkaKategorii::Kategoria(i) => {
+                Some(ZiadostVod { druh: self.druh, kategoria: Some(self.kategorie().get(i)?.id.clone()) })
+            }
+            _ => None,
+        }
+    }
+
+    /// Položky aktívnej kategórie (`None` = načítava sa alebo chyba).
+    pub fn polozky(&self) -> Option<&[PolozkaVod]> {
+        match self.aktivna_kategoria() {
+            PolozkaKategorii::Vysledky => self.vysledky[self.druh.index()].as_ref()?.as_deref(),
+            p => self.nacitane.get(&self.ziadost(p)?)?.as_deref().ok(),
+        }
+    }
+
+    fn pocet(&self) -> usize {
+        self.polozky().map_or(0, <[PolozkaVod]>::len)
+    }
+
+    /// Položky, ktoré treba načítať (aktívna kategória) – každá raz.
+    pub fn potrebne_polozky(&mut self) -> Option<ZiadostVod> {
+        let z = self.ziadost(self.aktivna_kategoria())?;
+        if self.nacitane.contains_key(&z) || self.ziadane.contains(&z) {
+            return None;
+        }
+        self.ziadane.insert(z.clone());
+        Some(z)
+    }
+
+    fn radov_na_obrazovke(&self) -> usize {
+        ((self.roz.mriezka.h / self.roz.rad_h).floor() as usize).max(1)
+    }
+
+    fn vidno_mriezku(&self) -> bool {
+        self.roz.dva_stlpce || self.zona != ZonaVod::Kategorie
+    }
+
+    /// Indexy viditeľných kariet (celé rady a naznačený rad pod nimi).
+    fn viditelne_indexy(&self) -> std::ops::Range<usize> {
+        if !self.vidno_mriezku() {
+            return 0..0;
+        }
+        let n = self.roz.stlpcov;
+        let od = self.prvy_rad * n;
+        od.min(self.pocet())..((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.pocet())
+    }
+
+    /// Plagáty viditeľných kariet, ktoré ešte nie sú – každý raz.
+    pub fn potrebne_plagaty(&mut self) -> Vec<(DruhVod, u64)> {
+        let Some(p) = self.polozky() else { return Vec::new() };
+        let v: Vec<(DruhVod, u64)> = p[self.viditelne_indexy()]
+            .iter()
+            .filter(|p| p.plagat)
+            .map(|p| (self.druh, p.id))
+            .filter(|k| !self.plagaty.contains_key(k) && !self.ziadane_plagaty.contains(k))
+            .collect();
+        self.ziadane_plagaty.extend(v.iter().copied());
+        v
+    }
+
+    fn karta(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let (rad, s) = (i / ro.stlpcov, i % ro.stlpcov);
+        let g = medzera(&self.stupnica);
+        let y = ro.mriezka.y + (rad as f32 - self.prvy_rad as f32) * ro.rad_h + ro.karta_h * 0.025 + 12.0;
+        Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.karta_w + g), y, ro.karta_w, ro.karta_h)
+    }
+
+    fn posun_do_pohladu(&mut self) {
+        let n = self.roz.stlpcov;
+        let rad = self.polozka_i / n;
+        let radov = self.radov_na_obrazovke();
+        if rad < self.prvy_rad {
+            self.prvy_rad = rad;
+        } else if rad >= self.prvy_rad + radov {
+            self.prvy_rad = rad + 1 - radov;
+        }
+        let m = ((self.roz.kategorie.h / self.roz.riadok_kategorie).floor() as usize).max(1);
+        if self.kat_i < self.prva_kat {
+            self.prva_kat = self.kat_i;
+        } else if self.kat_i >= self.prva_kat + m {
+            self.prva_kat = self.kat_i + 1 - m;
+        }
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    fn rozsir(o: Obdlznik) -> Obdlznik {
+        let d = 56.0;
+        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d)
+    }
+
+    /// Mriežka s rámikom a zväčšením zameranej karty až po spodok obrazovky (naznačený rad za okrajom).
+    fn oblast_mriezky(&self) -> Option<Obdlznik> {
+        let o = Self::rozsir(self.roz.mriezka);
+        Some(Obdlznik::novy(o.x, o.y, o.w, H - o.y))
+    }
+
+    fn oblast_kategorii(&self) -> Option<Obdlznik> {
+        let o = self.roz.kategorie;
+        Some(Obdlznik::novy(o.x - 16.0, o.y - 16.0, o.w + 32.0, o.h + 32.0))
+    }
+
+    fn oblast_zaloziek(&self) -> Option<Obdlznik> {
+        let ro = &self.roz;
+        Some(Obdlznik::novy(0.0, ro.zalozky_y - 24.0, W, ro.zalozky_h + 48.0))
+    }
+
+    fn spoj(a: Option<Obdlznik>, b: Option<Obdlznik>) -> Option<Obdlznik> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+
+    fn pole_hladania(&self) -> Pole {
+        Pole {
+            nadpis: if self.druh == DruhVod::Filmy {
+                "iptv.vod.hladat_film"
+            } else {
+                "iptv.vod.hladat_serial"
+            },
+            navod: Some("iptv.stanice.hladat_navod"),
+            napoveda: None,
+            klavesnica: DruhKlavesnice::Text,
+            skryte: false,
+            povinne: true,
+            potvrdit: "iptv.stanice.hladat",
+            spat: "s3.spat_zrusit",
+        }
+    }
+
+    fn otvor_kategoriu(&mut self, p: PolozkaKategorii) -> OdozvaVod {
+        if p == PolozkaKategorii::Hladat {
+            self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, self.pole_hladania(), None)));
+            return OdozvaVod { prikaz: None, prekresli: Self::cela() };
+        }
+        // chyba: znova otvorená kategória sa načíta znova
+        if let Some(z) = self.ziadost(p)
+            && matches!(self.nacitane.get(&z), Some(Err(())))
+        {
+            self.nacitane.remove(&z);
+            self.ziadane.remove(&z);
+        }
+        if p != self.aktivna_kategoria() {
+            self.aktivna[self.druh.index()] = p;
+            self.polozka_i = 0;
+            self.prvy_rad = 0;
+        }
+        if self.pocet() > 0 {
+            self.zona = ZonaVod::Mriezka;
+        }
+        self.posun_do_pohladu();
+        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+    }
+
+    fn zamer_aktivnu(&mut self) {
+        let a = self.aktivna_kategoria();
+        self.kat_i = self.polozky_kategorii().iter().position(|&p| p == a).unwrap_or(0);
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostVod) -> OdozvaVod {
+        let nic = OdozvaVod::default();
+        match u {
+            UdalostVod::Kluc(k) if self.hladanie.is_some() => {
+                let z = self.hladanie.as_mut().expect("hľadanie");
+                match z.udalost(UdalostZadania::Kluc(k)) {
+                    OdozvaZadania::Nic => nic,
+                    OdozvaZadania::Prekresli(o) => OdozvaVod { prikaz: None, prekresli: Some(o) },
+                    OdozvaZadania::Hotovo(t) => {
+                        self.hladanie = None;
+                        self.vysledky[self.druh.index()] = Some(None);
+                        self.aktivna[self.druh.index()] = PolozkaKategorii::Vysledky;
+                        self.polozka_i = 0;
+                        self.prvy_rad = 0;
+                        self.zona = ZonaVod::Kategorie;
+                        self.zamer_aktivnu();
+                        self.posun_do_pohladu();
+                        OdozvaVod { prikaz: Some(PrikazVod::Hladaj(self.druh, t)), prekresli: Self::cela() }
+                    }
+                    OdozvaZadania::Spat => {
+                        self.hladanie = None;
+                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                    }
+                }
+            }
+            UdalostVod::Kluc(k) => self.kluc(k),
+            UdalostVod::Polozky { ziadost, polozky } => {
+                self.ziadane.remove(&ziadost);
+                let aktivna = self.ziadost(self.aktivna_kategoria()) == Some(ziadost.clone());
+                self.nacitane.insert(ziadost, Ok(polozky));
+                if !aktivna {
+                    return nic;
+                }
+                self.polozka_i = self.polozka_i.min(self.pocet().saturating_sub(1));
+                self.posun_do_pohladu();
+                self.prekresli_obsah()
+            }
+            UdalostVod::Chyba(ziadost) => {
+                self.ziadane.remove(&ziadost);
+                let aktivna = self.ziadost(self.aktivna_kategoria()) == Some(ziadost.clone());
+                self.nacitane.insert(ziadost, Err(()));
+                if aktivna { self.prekresli_obsah() } else { nic }
+            }
+            UdalostVod::Plagat(druh, id, p) => {
+                self.ziadane_plagaty.remove(&(druh, id));
+                self.plagaty.insert((druh, id), p);
+                let viditelne: BTreeSet<(DruhVod, u64)> = self
+                    .polozky()
+                    .map(|p| p[self.viditelne_indexy()].iter().map(|p| (self.druh, p.id)).collect())
+                    .unwrap_or_default();
+                if self.plagaty.len() > NAJVIAC_PLAGATOV {
+                    self.plagaty.retain(|k, _| viditelne.contains(k));
+                }
+                if viditelne.contains(&(druh, id)) && self.hladanie.is_none() {
+                    OdozvaVod { prikaz: None, prekresli: self.oblast_mriezky() }
+                } else {
+                    nic
+                }
+            }
+            UdalostVod::Vysledky(druh, v) => {
+                self.vysledky[druh.index()] = Some(Some(v));
+                if druh != self.druh || self.aktivna_kategoria() != PolozkaKategorii::Vysledky {
+                    return nic;
+                }
+                self.polozka_i = 0;
+                self.prvy_rad = 0;
+                self.prekresli_obsah()
+            }
+        }
+    }
+
+    /// Prekreslenie po nových údajoch: mriežka a zoznam kategórií (počty, hlásenie pri jednom stĺpci).
+    fn prekresli_obsah(&self) -> OdozvaVod {
+        if self.hladanie.is_some() {
+            return OdozvaVod::default();
+        }
+        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaVod {
+        let nic = OdozvaVod::default();
+        let n = self.roz.stlpcov;
+        match self.zona {
+            ZonaVod::Zalozky => match k {
+                Kluc::Vlavo if self.zalozka_i > 0 => {
+                    self.zalozka_i -= 1;
+                    OdozvaVod { prikaz: None, prekresli: self.oblast_zaloziek() }
+                }
+                Kluc::Vpravo if self.zalozka_i + 1 < ZALOZKY.len() => {
+                    self.zalozka_i += 1;
+                    OdozvaVod { prikaz: None, prekresli: self.oblast_zaloziek() }
+                }
+                Kluc::Ok if ZALOZKY[self.zalozka_i].0 != self.druh => {
+                    self.druh = ZALOZKY[self.zalozka_i].0;
+                    self.polozka_i = 0;
+                    self.prvy_rad = 0;
+                    self.prva_kat = 0;
+                    self.zamer_aktivnu();
+                    self.posun_do_pohladu();
+                    OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                }
+                Kluc::Dole => {
+                    self.zona = if self.pocet() > 0 { ZonaVod::Mriezka } else { ZonaVod::Kategorie };
+                    if self.zona == ZonaVod::Kategorie {
+                        self.zamer_aktivnu();
+                    }
+                    OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                }
+                Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
+                _ => nic,
+            },
+            ZonaVod::Kategorie => {
+                let pk = self.polozky_kategorii();
+                match k {
+                    Kluc::Hore if self.kat_i == 0 => {
+                        self.zona = ZonaVod::Zalozky;
+                        self.zalozka_i = self.druh.index();
+                        OdozvaVod {
+                            prikaz: None,
+                            prekresli: Self::spoj(self.oblast_zaloziek(), self.oblast_kategorii()),
+                        }
+                    }
+                    Kluc::Hore => {
+                        self.kat_i -= 1;
+                        self.posun_do_pohladu();
+                        OdozvaVod { prikaz: None, prekresli: self.oblast_kategorii() }
+                    }
+                    Kluc::Dole if self.kat_i + 1 < pk.len() => {
+                        self.kat_i += 1;
+                        self.posun_do_pohladu();
+                        OdozvaVod { prikaz: None, prekresli: self.oblast_kategorii() }
+                    }
+                    Kluc::Vpravo if self.roz.dva_stlpce && self.pocet() > 0 => {
+                        self.zona = ZonaVod::Mriezka;
+                        OdozvaVod {
+                            prikaz: None,
+                            prekresli: Self::spoj(self.oblast_kategorii(), self.oblast_mriezky()),
+                        }
+                    }
+                    Kluc::Ok => self.otvor_kategoriu(pk[self.kat_i]),
+                    Kluc::Spat if !self.roz.dva_stlpce && self.pocet() > 0 => {
+                        self.zona = ZonaVod::Mriezka;
+                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                    }
+                    Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
+                    _ => nic,
+                }
+            }
+            ZonaVod::Mriezka => {
+                let pocet = self.pocet();
+                let i = self.polozka_i;
+                let presun = |s: &mut Self, ni: usize| {
+                    s.polozka_i = ni;
+                    s.posun_do_pohladu();
+                    OdozvaVod { prikaz: None, prekresli: s.oblast_mriezky() }
+                };
+                match k {
+                    Kluc::Vpravo if i + 1 < pocet && !(i + 1).is_multiple_of(n) => presun(self, i + 1),
+                    Kluc::Vlavo if !i.is_multiple_of(n) => presun(self, i - 1),
+                    Kluc::Vlavo => {
+                        self.zona = ZonaVod::Kategorie;
+                        self.zamer_aktivnu();
+                        self.posun_do_pohladu();
+                        let o = if self.roz.dva_stlpce {
+                            Self::spoj(self.oblast_kategorii(), self.oblast_mriezky())
+                        } else {
+                            Self::cela()
+                        };
+                        OdozvaVod { prikaz: None, prekresli: o }
+                    }
+                    Kluc::Dole if i + n < pocet => presun(self, i + n),
+                    // posledný rad nie je plný: na poslednú kartu
+                    Kluc::Dole if i / n < (pocet.saturating_sub(1)) / n => presun(self, pocet - 1),
+                    Kluc::Hore if i >= n => presun(self, i - n),
+                    Kluc::Hore => {
+                        self.zona = ZonaVod::Zalozky;
+                        self.zalozka_i = self.druh.index();
+                        OdozvaVod {
+                            prikaz: None,
+                            prekresli: Self::spoj(self.oblast_zaloziek(), self.oblast_mriezky()),
+                        }
+                    }
+                    Kluc::Ok if pocet > 0 => OdozvaVod {
+                        prikaz: Some(PrikazVod::Otvor(self.druh, self.polozky().expect("položky")[i].id)),
+                        prekresli: None,
+                    },
+                    Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
+                    _ => nic,
+                }
+            }
+        }
+    }
+
+    fn text_kategorie(&self, j: texty::Jazyk, p: PolozkaKategorii) -> String {
+        match p {
+            PolozkaKategorii::Hladat => texty::text(j, "iptv.stanice.hladat").to_string(),
+            PolozkaKategorii::Vysledky => match &self.vysledky[self.druh.index()] {
+                Some(Some(v)) => format!("{} ({})", texty::text(j, "iptv.stanice.vysledky"), v.len()),
+                _ => texty::text(j, "iptv.stanice.vysledky").to_string(),
+            },
+            PolozkaKategorii::Vsetky => texty::text(j, "iptv.stanice.vsetky").to_string(),
+            PolozkaKategorii::Kategoria(i) => self.kategorie()[i].meno.clone(),
+        }
+    }
+
+    /// Hlásenie pri prázdnej mriežke.
+    fn text_prazdnej(&self) -> &'static str {
+        match self.aktivna_kategoria() {
+            PolozkaKategorii::Vysledky => match &self.vysledky[self.druh.index()] {
+                Some(Some(_)) => "iptv.stanice.nic",
+                _ => "iptv.stanice.hladam",
+            },
+            p => match self.ziadost(p).and_then(|z| self.nacitane.get(&z)) {
+                Some(Ok(_)) => "iptv.stanice.nic",
+                Some(Err(())) => "iptv.vod.chyba",
+                None => "s3.detail.nacitavam",
+            },
+        }
+    }
+
+    /// Obdĺžniky záložiek (podľa šírky textov v jazyku `j`).
+    fn zalozky(&self, k: &Kreslic, j: texty::Jazyk) -> [Obdlznik; 2] {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let mut x = TV_OKRAJ_X;
+        ZALOZKY.map(|(_, kl)| {
+            let w = k.sirka(texty::text(j, kl), st.text) + 2.0 * r(28.0);
+            let o = Obdlznik::novy(x, ro.zalozky_y, w, ro.zalozky_h);
+            x += w + r(16.0);
+            o
+        })
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        if let Some(z) = &self.hladanie {
+            return z.kresli(v, mierka);
+        }
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        // záložky: vybraná s pásikom pod textom, zameraná s akcentovou výplňou a rámikom
+        let zal = self.zalozky(&k, j);
+        for (i, (o, (druh, kl))) in zal.iter().zip(ZALOZKY).enumerate() {
+            let zamerana = self.zona == ZonaVod::Zalozky && i == self.zalozka_i;
+            if zamerana {
+                k.obdlznik(o.x, o.y, o.w, o.h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            let z = zakladna_v_strede(o.y, o.h, st.text);
+            k.text_v_strede(texty::text(j, kl), o.x, o.w, z, st.text, t.text);
+            if druh == self.druh {
+                let w = k.sirka(texty::text(j, kl), st.text);
+                k.obdlznik(o.x + (o.w - w) / 2.0, o.y + o.h - r(10.0), w, r(4.0), r(2.0), t.akcent);
+            }
+            if zamerana {
+                prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
+            }
+        }
+        // vpravo meno zdroja a aktívna kategória (čo sa zmestí)
+        let x1 = W - TV_OKRAJ_X;
+        let volne = x1 - (zal[1].x + zal[1].w) - r(48.0);
+        let kat = self.text_kategorie(j, self.aktivna_kategoria());
+        let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
+            .into_iter()
+            .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
+        if let Some(s) = vpravo {
+            k.text_vpravo(
+                &s,
+                x1,
+                zakladna_v_strede(ro.zalozky_y, ro.zalozky_h, st.text),
+                st.text,
+                t.text_druhy,
+            );
+        }
+        if ro.dva_stlpce || self.zona == ZonaVod::Kategorie {
+            self.kresli_kategorie(&mut k, v);
+        }
+        if self.vidno_mriezku() {
+            self.kresli_mriezku(&mut k, v);
+        } else if self.pocet() == 0 && self.aktivna_kategoria() != PolozkaKategorii::Hladat {
+            // jeden stĺpec: hlásenie pod kategóriami
+            let h = skrat(&k, texty::text(j, self.text_prazdnej()), x1 - TV_OKRAJ_X, st.text);
+            k.text(&h, TV_OKRAJ_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
+        }
+        k
+    }
+
+    fn kresli_kategorie(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let mut o = ro.kategorie;
+        if !ro.dva_stlpce {
+            // pri jednom stĺpci miesto pre hlásenie pod zoznamom
+            o.h -= rozstup_riadkov(st.text) + r(16.0);
+        }
+        k.obdlznik(o.x, o.y, o.w, o.h, r(16.0), zmiesaj(t.okolie, t.plocha, 80));
+        let pod = r(12.0);
+        let m = ((o.h / ro.riadok_kategorie).floor() as usize).max(1);
+        let aktivna = self.aktivna_kategoria();
+        for (n, (i, p)) in
+            self.polozky_kategorii().into_iter().enumerate().skip(self.prva_kat).take(m).enumerate()
+        {
+            let y = o.y + n as f32 * ro.riadok_kategorie;
+            let (x, w, h) = (o.x + pod, o.w - 2.0 * pod, ro.riadok_kategorie - r(6.0));
+            let zamerana = self.zona == ZonaVod::Kategorie && i == self.kat_i;
+            if zamerana {
+                k.obdlznik(x, y, w, h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            if p == aktivna {
+                k.obdlznik(x, y + h * 0.2, r(5.0), h * 0.6, r(2.0), t.akcent);
+            }
+            let txt = skrat(k, &self.text_kategorie(j, p), w - r(40.0), st.text);
+            k.text(&txt, x + r(20.0), zakladna_v_strede(y, h, st.text), st.text, t.text);
+            if zamerana {
+                prvky_tv::zameranie(k, t, x, y, w, h, r(12.0));
+            }
+        }
+    }
+
+    fn kresli_mriezku(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let ro = &self.roz;
+        let Some(polozky) = self.polozky().filter(|p| !p.is_empty()) else {
+            let mut y = ro.mriezka.y + HORE * st.text.velkost + st.rozmer(12.0);
+            for riadok in
+                prvky_tv::zalom(k, texty::text(j, self.text_prazdnej()), ro.mriezka.w, st.text).iter().take(2)
+            {
+                k.text(riadok, ro.mriezka.x, y, st.text, t.text_druhy);
+                y += rozstup_riadkov(st.text);
+            }
+            return;
+        };
+        let n = ro.stlpcov;
+        let vidno = self.radov_na_obrazovke();
+        for i in self.viditelne_indexy() {
+            let o = self.karta(i);
+            let cely = i / n < self.prvy_rad + vidno;
+            if !cely && o.y > H - TV_OKRAJ_Y {
+                continue;
+            }
+            let p = &polozky[i];
+            let nazov = skrat(k, &p.meno, o.w, st.popis);
+            let rok = p.rok.map(|r| r.to_string());
+            let karta = KartaPlagatu {
+                obraz: self.plagaty.get(&(self.druh, p.id)).map(|p| p.obrazok()),
+                nazov: &nazov,
+                podnazov: rok.as_deref(),
+                priebeh: None,
+                stitky: [None, None],
+                tlmena: false,
+            };
+            let zamerana = cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i;
+            prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
+        }
+    }
+}

@@ -275,6 +275,16 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.chyba_okno.znova", "Zkusit znovu", "Skúsiť znova", "Try again"),
     ("iptv.chyba_okno.pridat", "Přidat zdroj", "Pridať zdroj", "Add source"),
     ("iptv.chyba_okno.spat", "Zpět", "Späť", "Back"),
+    ("iptv.vod.filmy", "Filmy", "Filmy", "Movies"),
+    ("iptv.vod.serialy", "Seriály", "Seriály", "Series"),
+    ("iptv.vod.hladat_film", "Hledat film", "Hľadať film", "Search movies"),
+    ("iptv.vod.hladat_serial", "Hledat seriál", "Hľadať seriál", "Search series"),
+    (
+        "iptv.vod.chyba",
+        "Položky se nepodařilo načíst. Zkuste kategorii otevřít znovu.",
+        "Položky sa nepodarilo načítať. Skúste kategóriu otvoriť znova.",
+        "The items could not be loaded. Try opening the category again.",
+    ),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
@@ -544,6 +554,7 @@ mod skusky {
             include_str!("iptv/zdroj.rs"),
             include_str!("iptv/stanice.rs"),
             include_str!("iptv/chyba.rs"),
+            include_str!("iptv/vod.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {
