@@ -345,6 +345,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
 
 /// I2: stanice za sebou v jednom procese. Nová úloha na vstupe ukončí hranie stanice (príkaz `Stop`) a otvorí
 /// novú; po chybe alebo konci prúdu proces počká na ďalšiu úlohu. Koniec: `STOP` od hostiteľa alebo zavretý vstup.
+/// Fáza 2: obrazovka (KMS) ostáva otvorená medzi stanicami a režim sa nastaví znova len pri inej frekvencii –
+/// televízor sa pri prepnutí nesynchronizuje odznova (rovina videa sa medzi stanicami vypne).
 fn prehraj_stanice(
     prva: lyra_prud::UlohaPrudu,
     ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
@@ -352,6 +354,7 @@ fn prehraj_stanice(
     najviac: Option<Duration>,
 ) -> i32 {
     let mut u = prva;
+    let mut obrazovka: Option<Kms> = None;
     loop {
         let mut dalsia: Option<lyra_prud::UlohaPrudu> = None;
         let mut zastavene = false;
@@ -375,6 +378,7 @@ fn prehraj_stanice(
                     najviac,
                     &|riadok| println!("{riadok}"),
                     &mut p,
+                    &mut obrazovka,
                 );
                 st.zastav();
                 r
@@ -419,7 +423,7 @@ pub fn prehraj(
         let zdroj = SuborovyZdroj::otvor(subor).map_err(|e| format!("súbor: {e}"))?;
         kontajner::otvor(zdroj, Limity::default()).map_err(|e| format!("kontajner: {e}"))
     };
-    prehraj_zdroj(&nazov, &otvor, &mut |_, _, _| {}, najviac, hlas, prikazy)
+    prehraj_zdroj(&nazov, &otvor, &mut |_, _, _| {}, najviac, hlas, prikazy, &mut None)
 }
 
 /// Film zo servera médií S3 (D, S3-2): zdroj zo siete vo vlákne, hlásenie priebehu na výstup (len čísla). V riadku
@@ -437,6 +441,7 @@ pub fn prehraj_s3(
         najviac,
         hlas,
         prikazy,
+        &mut None,
     )
 }
 
@@ -449,10 +454,11 @@ fn prehraj_zdroj(
     najviac: Option<Duration>,
     hlas: &dyn Fn(&str),
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
+    obrazovka: &mut Option<Kms>,
 ) -> (Vysledok, Result<(), String>) {
     let start = Instant::now();
     let mut v = Vysledok { teplota: (crate::hevc_meranie::teplota(), None), ..Vysledok::default() };
-    let r = prehraj_vnutro(nazov, otvor, kolo, najviac, hlas, prikazy, start, &mut v);
+    let r = prehraj_vnutro(nazov, otvor, kolo, najviac, hlas, prikazy, start, &mut v, obrazovka);
     v.cas_s = start.elapsed().as_secs_f64();
     v.teplota.1 = crate::hevc_meranie::teplota();
     (v, r)
@@ -468,6 +474,7 @@ fn prehraj_vnutro(
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
     start: Instant,
     v: &mut Vysledok,
+    obrazovka: &mut Option<Kms>,
 ) -> Result<(), String> {
     let k = otvor_kontajner()?;
     // video z kontajnera (rozmery a frekvencia pre režim obrazovky) ešte pred jadrom prehrávania: zvuk na RPi sa dá
@@ -488,18 +495,28 @@ fn prehraj_vnutro(
         .filter(|d| d.vie(fourcc))
         .ok_or_else(|| format!("hardvérový dekodér {} nie je", v4l2::nazov(fourcc)))?;
 
-    let mut obrazovka = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
+    // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
+    let obrazovka = match obrazovka {
+        Some(k) => k,
+        None => obrazovka.insert(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?),
+    };
     if !obrazovka.video_mozne() {
         return Err("karta nemá rovinu videa NV12".into());
     }
     let rezimy = obrazovka.rezimy();
     let ri = kms::rezim_pre_video(&rezimy, fps).ok_or("televízor neponúka vhodný režim")?;
-    obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
+    // rovnaký režim (rozmery a obnova) sa nenastavuje znova – televízor by sa synchronizoval odznova
+    let rovnaky = obrazovka.nastaveny_rezim().is_some_and(|(r, _)| {
+        (r.sirka, r.vyska, r.obnova) == (rezimy[ri].sirka, rezimy[ri].vyska, rezimy[ri].obnova)
+    });
+    if !rovnaky {
+        obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
+    }
     let (rezim, perioda) = obrazovka.nastaveny_rezim().ok_or("režim sa nenastavil")?;
     let ciel = kms::umiestnenie((vw, vh), zobrazene, (rezim.sirka as u32, rezim.vyska as u32));
 
     // A7: zvuk – schopnosti televízora a výstupu, potom jadro prehrávania vyberie cestu
-    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku(&obrazovka);
+    let (schopnosti, vystup, mut popis_zvuku) = schopnosti_zvuku(obrazovka);
     let volby = VolbyPrehravania::default();
     let mut p = Prehravanie::otvor(k, &schopnosti, &volby).map_err(|e| e.to_string())?;
     let mut zvuk = None;
@@ -552,7 +569,7 @@ fn prehraj_vnutro(
     let r = slucka(
         &mut p,
         &mut d,
-        &mut obrazovka,
+        obrazovka,
         &mut snimky,
         &mut zvuk,
         &mut stat,
@@ -578,7 +595,7 @@ fn prehraj_vnutro(
     drop(zvuk);
     // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
     let _ = obrazovka.vypni_video();
-    snimky.zrus(&obrazovka);
+    snimky.zrus(obrazovka);
     drop(d);
     let st = p.stav(sys::monotonny_ns());
     v.zobrazenych = st.synchronizacia.zobrazenych;
