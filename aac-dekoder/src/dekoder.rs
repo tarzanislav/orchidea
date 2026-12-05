@@ -26,9 +26,11 @@ use crate::tabulky::prvok;
 /// Syntax `raw_data_block` je hotová (D4b-1): CI AAC dá príklad `aac_pcm` rozhodcovi (P1).
 pub const SYNTAX_HOTOVA: bool = true;
 
-/// SBR (HE-AAC) je overené rozhodcom. Kým nie je, [`DekoderAac::novy`] vráti pre SBR `MimoRozsahu` (prehrávanie
-/// použije vonkajší dekodér) a SBR dekóduje len [`DekoderAac::novy_vratane_sbr`] (rozhodca, skúšky).
-pub const SBR_OVERENE: bool = false;
+/// SBR (HE-AAC) je overené rozhodcom – **zapnuté 5. 12. 2026 (schválil A, #23):** proti vzorom ISO/IEC 14496-26
+/// (dekodér HQ, PS základnej úrovne) 66 zo 73 tokov ✅ (K 16–23); známe odchýlky: umelé toky `al_sbr_gh_*`
+/// (reset v každom rámci, zlyháva aj FFmpeg) a 3 rámce `al_sbr_cm_96_5`. Pri `false` by [`DekoderAac::novy`]
+/// vrátil pre SBR `MimoRozsahu` (prehrávanie vonkajším dekodérom).
+pub const SBR_OVERENE: bool = true;
 
 /// Počty prvkov a nástrojov – riadok `AAC …` príkladu `aac_pcm` (rozhodca P1 kontroluje, že nástroj sa naozaj použil).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -309,9 +311,9 @@ fn rozlozenie(i: &IcsInfo, idx: u8) -> Vysledok<Rozlozenie<'static>> {
 const NA_JEDNOTKU: f32 = 1.0 / 32768.0;
 
 impl DekoderAac {
-    /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS). Len AAC-LC bez SBR a PS
-    /// s rámcom 1024 a frekvenciou, ktorej pásma má zdroj (8–96 kHz); inak `MimoRozsahu` (príklad `aac_pcm`
-    /// vráti kód 3).
+    /// Dekodér pre konfiguráciu (z `AudioSpecificConfig` alebo hlavičky ADTS): AAC-LC s rámcom 1024 a frekvenciou,
+    /// ktorej pásma má zdroj (8–96 kHz), aj s SBR a PS (HE-AAC v1/v2, ak [`SBR_OVERENE`]); inak `MimoRozsahu`
+    /// (príklad `aac_pcm` vráti kód 3).
     pub fn novy(konf: KonfiguraciaAac) -> Vysledok<DekoderAac> {
         if konf.sbr.is_some() && !SBR_OVERENE {
             return Err(Chyba::MimoRozsahu("AAC: SBR (HE-AAC) ešte nie je overené rozhodcom".into()));
@@ -1031,7 +1033,10 @@ mod skusky {
     fn co_dekoder_nevie() {
         let k = hlavicka_adts(&adts(100, false)).unwrap().konfiguracia;
         assert!(DekoderAac::novy(k.clone()).is_ok(), "AAC-LC 44,1 kHz");
-        let he = KonfiguraciaAac { sbr: Some(44_100), ..k.clone() };
+        // HE-AAC (SBR_OVERENE): dvojnásobná frekvencia aj „downsampled“ (SBR = jadro); iný pomer nie
+        assert!(DekoderAac::novy(KonfiguraciaAac { sbr: Some(88_200), ..k.clone() }).is_ok());
+        assert!(DekoderAac::novy(KonfiguraciaAac { sbr: Some(44_100), ..k.clone() }).is_ok());
+        let he = KonfiguraciaAac { sbr: Some(32_000), ..k.clone() };
         assert!(matches!(DekoderAac::novy(he), Err(Chyba::MimoRozsahu(_))));
         let main = KonfiguraciaAac { typ_objektu: 1, ..k.clone() };
         assert!(matches!(DekoderAac::novy(main), Err(Chyba::MimoRozsahu(_))));

@@ -23,9 +23,10 @@
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
 //! - [`ps`] – parametrické stereo HE-AAC v2 (D4d, základná úroveň podľa 3GPP SP-040428 a Cor 1): syntax `ps_data`,
-//!   hybridná banka, dekorelátor, miešanie (rozpracované).
-//! - [`sbr`] – SBR pre HE-AAC (D4d): banky QMF, frekvenčné tabuľky, záplaty, obmedzovač, generátor a úprava HF,
-//!   syntax MPEG (WG11 N5203); v dekodéri za príznakom `SBR_OVERENE` (kým ho nepotvrdí rozhodca).
+//!   34 → 20 pásiem, hybridná banka, dekorelátor, miešanie Ra.
+//! - [`sbr`] – SBR pre HE-AAC (D4d): banky QMF (aj 32-pásmová syntéza „downsampled“), frekvenčné tabuľky,
+//!   záplaty, obmedzovač, generátor a úprava HF, syntax MPEG (WG11 N5203); sporné miesta rozhodol rozhodca
+//!   proti vzorom ISO (`sbr::varianty`); v dekodéri zapnuté (`SBR_OVERENE`, 5. 12. 2026).
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
 //! - [`syntax`] – syntax AAC-LC (D4b-1): prvky SCE/CPE/LFE, `ics_info`, sekcie, škálovacie faktory, pulzy, TNS,
 //!   spektrálne údaje; DSE, FIL a PCE sa preskočia.

@@ -253,10 +253,16 @@ mod skusky {
             assert!(AacDekoder::novy(konf, parametre(2)).is_ok(), "{konf:?}");
             assert!(AacDekoder::novy_latm(konf, parametre(2)).is_ok(), "{konf:?}");
         }
-        // HE-AAC (explicitné SBR), poškodená konfigurácia a PCE (0 kanálov) → MimoRozsahu, prehrávanie skúsi
-        // vonkajší dekodér
-        let he = KonfiguraciaAac { sbr: Some(48_000), ..konfiguracia_adts(&parametre(2)).unwrap() }.na_asc();
-        for konf in [&he[..], &[0x11][..], &[0x11, 0x80]] {
+        // HE-AAC (explicitné SBR, SBR_OVERENE): vlastný dekodér, výstup na frekvencii SBR
+        let he = KonfiguraciaAac {
+            sbr: Some(48_000),
+            ..konfiguracia_adts(&ParametreZvuku { frekvencia: 24_000, ..parametre(2) }).unwrap()
+        }
+        .na_asc();
+        let d = AacDekoder::novy(&he, ParametreZvuku { frekvencia: 24_000, ..parametre(2) }).unwrap();
+        assert_eq!((d.parametre().frekvencia, d.parametre().kanalov), (48_000, 2));
+        // poškodená konfigurácia a PCE (0 kanálov) → MimoRozsahu, prehrávanie skúsi vonkajší dekodér
+        for konf in [&[0x11][..], &[0x11, 0x80]] {
             let e = AacDekoder::novy(konf, parametre(2)).unwrap_err();
             assert!(matches!(e, Chyba::MimoRozsahu(_)) && e.to_string().contains("AAC"), "{konf:?}: {e}");
         }
@@ -269,7 +275,7 @@ mod skusky {
         assert!(matches!(AacDekoder::novy(&[], p7), Err(Chyba::MimoRozsahu(_))));
     }
 
-    /// Mono HE-AAC (dekodér so SBR aj pred `SBR_OVERENE`): výstup 2 kanály (implicitné PS) a frekvencia SBR;
+    /// Mono HE-AAC: výstup 2 kanály (implicitné PS) a frekvencia SBR;
     /// ADTS sa ďalej overuje proti frekvencii jadra.
     #[test]
     fn mono_he_aac_dava_stereo() {
