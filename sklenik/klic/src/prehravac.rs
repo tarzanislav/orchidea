@@ -247,10 +247,39 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     let (tx_ulohy, rx_ulohy) = std::sync::mpsc::channel();
     // S3: klávesy ovládača pre OSD
     let (tx_tlacidla, rx_tlacidla) = std::sync::mpsc::channel();
+    // S3: súbory titulkov (R446)
+    let (tx_titulky, rx_titulky) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().name("prikazy".into()).spawn(move || {
-        use std::io::BufRead;
+        use std::io::{BufRead, Read};
         let mut citac = lyra_prud::CitacUloh::default();
-        for r in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let mut vstup = std::io::stdin().lock();
+        let mut bajty = Vec::new();
+        loop {
+            // riadky bajtovo – za `S3_TITULKY_SUBOR` idú surové bajty súboru (nemusia byť UTF-8)
+            bajty.clear();
+            match (&mut vstup).take(1 << 16).read_until(b'\n', &mut bajty) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let r = String::from_utf8_lossy(&bajty).trim_end_matches(['\n', '\r']).to_string();
+            if r.starts_with("S3_TITULKY_SUBOR") {
+                let Some((id, dlzka)) = lyra_prud::s3::titulky_z_riadku(&r) else {
+                    println!("FILM_CHYBA titulky: zlá hlavička súboru");
+                    break; // dĺžka neznáma – zvyšok vstupu by sa čítal ako súbor
+                };
+                let mut subor = vec![0u8; dlzka];
+                if vstup.read_exact(&mut subor).is_err() {
+                    break;
+                }
+                match orchidea_media::titulky::rozober(&subor) {
+                    Ok(t) => {
+                        let _ =
+                            tx_titulky.send(crate::prehravac_s3::SuborTitulkov { id, titulky: Box::new(t) });
+                    }
+                    Err(e) => println!("FILM_CHYBA titulky: {e}"),
+                }
+                continue;
+            }
             if let Some(a) = lyra_prud::s3::adresa_z_riadku(&r) {
                 let _ = tx_adresy.send(a.to_string());
                 continue;
@@ -290,7 +319,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     }
     let mut prikazy = || rx.try_recv().ok();
     let vysledok = match uloha {
-        Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy, rx_tlacidla) {
+        Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy, rx_tlacidla, rx_titulky) {
             Ok(film) => {
                 let mut prikazy = || film.prikaz().or_else(|| rx.try_recv().ok());
                 let r = prehraj_s3(&film, najviac, &|riadok| println!("{riadok}"), &mut prikazy);

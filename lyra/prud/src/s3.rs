@@ -136,8 +136,8 @@ const NAJVIAC_RIADKOV: usize = 256;
 /// S3_ADRESA <úplná podpísaná adresa>
 /// S3_KONIEC
 /// ```
-/// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …) a pri obnove adresy
-/// [`riadok_adresy`]. Prehrávač hlási na štandardný výstup len čísla: [`riadok_priebehu`],
+/// Za úlohou ide na ten istý vstup bežné ovládanie (`PAUZA`, `POSUN <s>`, `STOP` …), pri obnove adresy
+/// [`riadok_adresy`] a súbor vybraných titulkov [`zapis_titulky`]. Prehrávač hlási na štandardný výstup len čísla: [`riadok_priebehu`],
 /// [`riadok_novej_adresy`], [`riadok_zmeny`] (iná stopa zvuku alebo titulkov) a [`RIADOK_DALSI`].
 ///
 /// Texty (`<text>`) sú zakódované ako v odkaze (RFC 3986 §2.1, [`orchidea_media::odkaz::zakoduj`]); `-` = nie je.
@@ -374,6 +374,37 @@ pub fn riadok_zmeny(poloha_ms: u64, zvuk: Option<u32>, titulky: Option<&str>) ->
         "S3_ZMENA poloha_ms={poloha_ms} zvuk={} titulky={titulky}",
         zvuk.map_or("-".to_string(), |z| z.to_string())
     )
+}
+
+/// Najviac bajtov súboru titulkov na vstupe prehrávača (bežné SRT a WebVTT majú desiatky až stovky KiB).
+pub const NAJVIAC_TITULKOV: usize = 8 << 20;
+
+/// Súbor titulkov pre prehrávač (R446): hostiteľ ho stiahne z podpísanej adresy plánu (adresa ostáva u neho)
+/// a pošle na štandardný vstup prehrávača riadok `S3_TITULKY_SUBOR id=<id> dlzka=<n>` a hneď za ním presne
+/// `n` bajtov súboru (WebVTT, SRT alebo ASS/SSA, ako ich dal server). Prehrávač ich zobrazí, len ak je stopa
+/// `id` práve vybraná v OSD; vypnutie titulkov rieši prehrávač sám.
+pub fn zapis_titulky(w: &mut dyn std::io::Write, id: &str, bajty: &[u8]) -> std::io::Result<()> {
+    if !platne_id(id) || bajty.len() > NAJVIAC_TITULKOV {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "titulky S3: zlé id alebo priveľký súbor",
+        ));
+    }
+    writeln!(w, "S3_TITULKY_SUBOR id={id} dlzka={}", bajty.len())?;
+    w.write_all(bajty)?;
+    w.flush()
+}
+
+/// Hlavička súboru titulkov ([`zapis_titulky`]): (id, dĺžka). Neplatné id alebo dĺžka nad
+/// [`NAJVIAC_TITULKOV`] = `None` (bajty za takým riadkom treba preskočiť, ak je dĺžka známa).
+pub fn titulky_z_riadku(r: &str) -> Option<(String, usize)> {
+    if r.split_ascii_whitespace().next() != Some("S3_TITULKY_SUBOR") {
+        return None;
+    }
+    let p = polia(r);
+    let id = pole(&p, "id").filter(|i| platne_id(i))?;
+    let dlzka = pole(&p, "dlzka")?.parse::<usize>().ok().filter(|n| *n <= NAJVIAC_TITULKOV)?;
+    Some((id.to_string(), dlzka))
 }
 
 /// Riadok prehrávača pre hostiteľa: prehrať ďalší diel (hostiteľ spustí nový proces prehrávača).
@@ -828,6 +859,19 @@ mod skusky {
         let h = HlasenieS3::nove("diel", None, &p);
         assert_eq!(h.dalsi_diel(2_960_000_000_000), None);
         assert_eq!(h.dalsi_diel(2_970_000_000_000), Some("e2"), "30 s pred koncom");
+    }
+
+    #[test]
+    fn subor_titulkov() {
+        let mut v = Vec::new();
+        zapis_titulky(&mut v, "ext_9", b"1\n00:00:01,000 --> 00:00:02,000\nAhoj\n").unwrap();
+        let t = String::from_utf8_lossy(&v).to_string();
+        let (hlavicka, zvysok) = t.split_once('\n').unwrap();
+        assert_eq!(titulky_z_riadku(hlavicka), Some(("ext_9".into(), zvysok.len())));
+        assert!(zapis_titulky(&mut Vec::new(), "zlé id", b"x").is_err());
+        assert_eq!(titulky_z_riadku("S3_TITULKY_SUBOR id=ext_1 dlzka=999999999"), None);
+        assert_eq!(titulky_z_riadku("S3_TITULKY_SUBOR id=ext_1"), None);
+        assert_eq!(titulky_z_riadku("PAUZA"), None);
     }
 
     #[test]
