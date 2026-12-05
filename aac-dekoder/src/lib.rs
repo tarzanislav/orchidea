@@ -22,6 +22,8 @@
 //! - [`dekoder`] – dekodér `DekoderAac` (raw_data_block → 1024 vzoriek na kanál), rámce ADTS, poradie kanálov.
 //! - [`konfiguracia`] – `AudioSpecificConfig` a hlavička ADTS (D4a, prúd D).
 //! - [`latm`] – LATM a LOAS (`StreamMuxConfig`, `AudioMuxElement`) pre MPEG-TS a DVB.
+//! - [`ps`] – parametrické stereo HE-AAC v2 (D4d, základná úroveň podľa 3GPP SP-040428 a Cor 1): syntax `ps_data`,
+//!   hybridná banka, dekorelátor, miešanie (rozpracované).
 //! - [`sbr`] – SBR pre HE-AAC (D4d): banky QMF, frekvenčné tabuľky, záplaty, obmedzovač, generátor a úprava HF,
 //!   syntax MPEG (WG11 N5203); v dekodéri za príznakom `SBR_OVERENE` (kým ho nepotvrdí rozhodca).
 //! - [`spektrum`] – nástroje spektra (D4b-2): inverzná kvantizácia, M/S, intenzitné stereo, PNS, filter TNS.
@@ -42,6 +44,7 @@ pub mod bity;
 pub mod dekoder;
 pub mod konfiguracia;
 pub mod latm;
+pub mod ps;
 pub mod sbr;
 pub mod spektrum;
 pub mod syntax;
