@@ -209,6 +209,7 @@ fn main() {
                 .collect(),
             oblubene: vec![0, 2, 6],
             posledna: Some(2),
+            vod: true,
         };
         let logo = |i: usize| {
             // kruh farby skupiny na tmavom štvorci 16 : 9 a pásik – vlastný jednoduchý znak
@@ -264,6 +265,12 @@ fn main() {
                 o.udalost(UdalostStanic::Kluc(Kluc::Dole));
             }
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_skupiny{pripona}.png"));
+            // záložky Živé · Filmy · Seriály (zdroj Xtream), zameraná Filmy
+            while o.zameranie().0 != orchidea_tv::iptv::ZonaStanic::Zalozky {
+                o.udalost(UdalostStanic::Kluc(Kluc::Hore));
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Vpravo));
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_zalozky{pripona}.png"));
         }
     }
     // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)
@@ -329,7 +336,7 @@ fn main() {
         };
         for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
             let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
-            let mut o = pripravena(st);
+            let mut o = pripravena(st).so_zivymi();
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_vod{pripona}.png"));
             for _ in 0..6 {
                 o.udalost(UdalostVod::Kluc(Kluc::Vlavo));

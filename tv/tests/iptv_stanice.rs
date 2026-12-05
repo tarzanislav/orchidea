@@ -4,8 +4,8 @@
 
 use orchidea_tv::Kluc;
 use orchidea_tv::iptv::{
-    OdozvaStanic, PolozkaSkupin, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu, UdajeStanic,
-    UdalostStanic, ZonaStanic, ZoznamStanic,
+    DruhVod, OdozvaStanic, PolozkaSkupin, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu, StanicaZoznamu,
+    UdajeStanic, UdalostStanic, ZonaStanic, ZoznamStanic,
 };
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::Plagat;
@@ -46,6 +46,7 @@ fn udaje() -> UdajeStanic {
         stanice,
         oblubene: vec![3, 10],
         posledna: Some(10),
+        vod: true,
     }
 }
 
@@ -256,7 +257,14 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZoznamStanic)> {
     }
     let mut hladam = hladanie.clone();
     k(&mut hladam, Kluc::Ok);
+    let mut zalozky = vsetky.clone();
+    k(&mut zalozky, Kluc::Vlavo);
+    while zalozky.zameranie().0 != ZonaStanic::Zalozky {
+        k(&mut zalozky, Kluc::Hore);
+    }
+    k(&mut zalozky, Kluc::Vpravo);
     vec![
+        ("záložky Filmy", zalozky),
         ("všetky", vsetky),
         ("skupiny", skupiny),
         ("prázdne obľúbené", prazdne),
@@ -383,4 +391,59 @@ fn prekreslenie_len_zmien() {
         }
         pred = po;
     }
+}
+
+/// Záložky Živé · Filmy · Seriály (I4): ▲ z prvej skupiny, ◀▶, OK vydá príkaz VOD, ▼ späť; pri M3U nie sú.
+#[test]
+fn zalozky_filmy_a_serialy() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = ZoznamStanic::nova(StupnicaTv::REFERENCNA, udaje());
+    k(&mut o, Kluc::Vlavo);
+    for _ in 0..30 {
+        if o.zameranie().0 == ZonaStanic::Zalozky {
+            break;
+        }
+        k(&mut o, Kluc::Hore);
+    }
+    assert_eq!((o.zameranie().0, o.zalozka()), (ZonaStanic::Zalozky, 0));
+    // pohyb po záložkách prekreslí len hlavičku
+    let pred = o.kresli(&v, 1.0).p;
+    let a = k(&mut o, Kluc::Vpravo);
+    let po = o.kresli(&v, 1.0).p;
+    let ob = a.prekresli.expect("prekreslenie");
+    for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+        if x != y {
+            let (bx, by) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+            assert!(by >= ob.y.floor() && by < (ob.y + ob.h).ceil(), "bod ({bx}, {by}) mimo {ob:?}");
+        }
+    }
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zalozka(), 2);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
+    assert_eq!(o.zameranie().0, ZonaStanic::Skupiny);
+    // zo stanice: ▲ na prvej stanici, ▼ vráti do staníc
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().0, ZonaStanic::Stanice);
+    for _ in 0..60 {
+        if o.zameranie().0 == ZonaStanic::Zalozky {
+            break;
+        }
+        k(&mut o, Kluc::Hore);
+    }
+    assert_eq!(o.zameranie().0, ZonaStanic::Zalozky);
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie().0, ZonaStanic::Stanice);
+    assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazStanic::Zavriet));
+    // M3U bez VOD: ▲ v prvej skupine nič, hlavička bez záložiek
+    let mut m = ZoznamStanic::nova(StupnicaTv::REFERENCNA, UdajeStanic { vod: false, ..udaje() });
+    k(&mut m, Kluc::Vlavo);
+    for _ in 0..30 {
+        k(&mut m, Kluc::Hore);
+    }
+    assert_eq!(m.zameranie().0, ZonaStanic::Skupiny);
 }

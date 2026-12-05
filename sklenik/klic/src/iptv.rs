@@ -202,6 +202,8 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv) -> UdajeStan
             .collect(),
         oblubene: stav.oblubene.iter().filter_map(|k| index.get(k).copied()).collect(),
         posledna: stav.posledna.as_ref().and_then(|k| index.get(k).copied()),
+        // záložky Živé · Filmy · Seriály – zapne F pri zdroji Xtream (C #22, I4)
+        vod: false,
     }
 }
 
@@ -1088,6 +1090,8 @@ impl RelaciaIptv {
                     }
                     Some(PrikazStanic::Oblubena(i, ano)) => v.prikazy.push(PrikazIptv::Oblubena(i, ano)),
                     Some(PrikazStanic::Hladaj(t)) => v.prikazy.push(PrikazIptv::Hladaj(t)),
+                    // záložky Filmy a Seriály (C, I4) – zapojí F cez `otvor_vod(druh)`
+                    Some(PrikazStanic::Vod(_)) => {}
                     Some(PrikazStanic::Zavriet) => self.zavri(&mut v),
                     None => {}
                 }
@@ -1660,6 +1664,7 @@ mod testy {
                 .collect(),
             oblubene: Vec::new(),
             posledna: None,
+            vod: false,
         }
     }
 

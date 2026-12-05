@@ -167,8 +167,11 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     }
 }
 
-const ZALOZKY: [(DruhVod, &str); 2] =
-    [(DruhVod::Filmy, "iptv.vod.filmy"), (DruhVod::Serialy, "iptv.vod.serialy")];
+const ZALOZKY: [(Option<DruhVod>, &str); 3] = [
+    (None, "iptv.stanice.zive"),
+    (Some(DruhVod::Filmy), "iptv.vod.filmy"),
+    (Some(DruhVod::Serialy), "iptv.vod.serialy"),
+];
 
 /// Položky kategórie: načítané, alebo chyba.
 type Nacitane = Result<Vec<PolozkaVod>, ()>;
@@ -183,7 +186,10 @@ pub struct KniznicaVod {
     /// aktívna kategória pre filmy a pre seriály
     aktivna: [PolozkaKategorii; 2],
     zona: ZonaVod,
+    /// zameraná záložka (index v `ZALOZKY`; Živé len pri `so_zivymi`)
     zalozka_i: usize,
+    /// záložka Živé vľavo (návrat do zoznamu staníc)
+    zive: bool,
     kat_i: usize,
     prva_kat: usize,
     polozka_i: usize,
@@ -207,7 +213,8 @@ impl KniznicaVod {
             druh,
             aktivna: [PolozkaKategorii::Vsetky; 2],
             zona: ZonaVod::Mriezka,
-            zalozka_i: druh.index(),
+            zalozka_i: druh.index() + 1,
+            zive: false,
             kat_i: 1,
             prva_kat: 0,
             polozka_i: 0,
@@ -523,7 +530,7 @@ impl KniznicaVod {
         let n = self.roz.stlpcov;
         match self.zona {
             ZonaVod::Zalozky => match k {
-                Kluc::Vlavo if self.zalozka_i > 0 => {
+                Kluc::Vlavo if self.zalozka_i > self.prva_zalozka() => {
                     self.zalozka_i -= 1;
                     OdozvaVod { prikaz: None, prekresli: self.oblast_zaloziek() }
                 }
@@ -531,8 +538,12 @@ impl KniznicaVod {
                     self.zalozka_i += 1;
                     OdozvaVod { prikaz: None, prekresli: self.oblast_zaloziek() }
                 }
-                Kluc::Ok if ZALOZKY[self.zalozka_i].0 != self.druh => {
-                    self.druh = ZALOZKY[self.zalozka_i].0;
+                // Živé: späť do zoznamu staníc (hostiteľ zavrie knižnicu)
+                Kluc::Ok if ZALOZKY[self.zalozka_i].0.is_none() => {
+                    OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None }
+                }
+                Kluc::Ok if ZALOZKY[self.zalozka_i].0 != Some(self.druh) => {
+                    self.druh = ZALOZKY[self.zalozka_i].0.unwrap_or(self.druh);
                     self.polozka_i = 0;
                     self.prvy_rad = 0;
                     self.prva_kat = 0;
@@ -555,7 +566,7 @@ impl KniznicaVod {
                 match k {
                     Kluc::Hore if self.kat_i == 0 => {
                         self.zona = ZonaVod::Zalozky;
-                        self.zalozka_i = self.druh.index();
+                        self.zalozka_i = self.druh.index() + 1;
                         OdozvaVod {
                             prikaz: None,
                             prekresli: Self::spoj(self.oblast_zaloziek(), self.oblast_kategorii()),
@@ -615,7 +626,7 @@ impl KniznicaVod {
                     Kluc::Hore if i >= n => presun(self, i - n),
                     Kluc::Hore => {
                         self.zona = ZonaVod::Zalozky;
-                        self.zalozka_i = self.druh.index();
+                        self.zalozka_i = self.druh.index() + 1;
                         OdozvaVod {
                             prikaz: None,
                             prekresli: Self::spoj(self.oblast_zaloziek(), self.oblast_mriezky()),
@@ -660,17 +671,31 @@ impl KniznicaVod {
     }
 
     /// Obdĺžniky záložiek (podľa šírky textov v jazyku `j`).
-    fn zalozky(&self, k: &Kreslic, j: texty::Jazyk) -> [Obdlznik; 2] {
+    /// Prvá záložka (Živé len pri `so_zivymi`).
+    fn prva_zalozka(&self) -> usize {
+        if self.zive { 0 } else { 1 }
+    }
+
+    /// Obdĺžniky záložiek (index v `ZALOZKY`, obdĺžnik); Živé len pri `so_zivymi`.
+    fn zalozky(&self, k: &Kreslic, j: texty::Jazyk) -> Vec<(usize, Obdlznik)> {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut x = TV_OKRAJ_X;
-        ZALOZKY.map(|(_, kl)| {
-            let w = k.sirka(texty::text(j, kl), st.text) + 2.0 * r(28.0);
-            let o = Obdlznik::novy(x, ro.zalozky_y, w, ro.zalozky_h);
-            x += w + r(16.0);
-            o
-        })
+        (self.prva_zalozka()..ZALOZKY.len())
+            .map(|i| {
+                let w = k.sirka(texty::text(j, ZALOZKY[i].1), st.text) + 2.0 * r(28.0);
+                let o = Obdlznik::novy(x, ro.zalozky_y, w, ro.zalozky_h);
+                x += w + r(16.0);
+                (i, o)
+            })
+            .collect()
+    }
+
+    /// Záložka Živé vľavo od Filmov a Seriálov (vstup zo zoznamu staníc, I4): OK na nej = [`PrikazVod::Zavriet`].
+    pub fn so_zivymi(mut self) -> KniznicaVod {
+        self.zive = true;
+        self
     }
 
     /// Nakreslí obrazovku v mierke `mierka`.
@@ -685,14 +710,15 @@ impl KniznicaVod {
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         // záložky: vybraná s pásikom pod textom, zameraná s akcentovou výplňou a rámikom
         let zal = self.zalozky(&k, j);
-        for (i, (o, (druh, kl))) in zal.iter().zip(ZALOZKY).enumerate() {
+        for &(i, o) in &zal {
+            let (druh, kl) = ZALOZKY[i];
             let zamerana = self.zona == ZonaVod::Zalozky && i == self.zalozka_i;
             if zamerana {
                 k.obdlznik(o.x, o.y, o.w, o.h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
             }
             let z = zakladna_v_strede(o.y, o.h, st.text);
             k.text_v_strede(texty::text(j, kl), o.x, o.w, z, st.text, t.text);
-            if druh == self.druh {
+            if druh == Some(self.druh) {
                 let w = k.sirka(texty::text(j, kl), st.text);
                 k.obdlznik(o.x + (o.w - w) / 2.0, o.y + o.h - r(10.0), w, r(4.0), r(2.0), t.akcent);
             }
@@ -702,7 +728,8 @@ impl KniznicaVod {
         }
         // vpravo meno zdroja a aktívna kategória (čo sa zmestí)
         let x1 = W - TV_OKRAJ_X;
-        let volne = x1 - (zal[1].x + zal[1].w) - r(48.0);
+        let posledna = zal.last().map_or(TV_OKRAJ_X, |(_, o)| o.x + o.w);
+        let volne = x1 - posledna - r(48.0);
         let kat = self.text_kategorie(j, self.aktivna_kategoria());
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
             .into_iter()

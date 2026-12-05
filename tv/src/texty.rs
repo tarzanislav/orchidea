@@ -445,6 +445,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("doplnky.zaner", "Žánr", "Žáner", "Genre"),
     ("doplnky.hladat_nadpis", "Hledat v doplňcích", "Hľadať v doplnkoch", "Search add-ons"),
     ("iptv.stanice.nadpis", "Živá TV", "Živá TV", "Live TV"),
+    ("iptv.stanice.zive", "Živě", "Živé", "Live"),
     ("iptv.stanice.hladat", "Hledat", "Hľadať", "Search"),
     ("iptv.stanice.vysledky", "Výsledky", "Výsledky", "Results"),
     ("iptv.stanice.oblubene", "Oblíbené", "Obľúbené", "Favourites"),

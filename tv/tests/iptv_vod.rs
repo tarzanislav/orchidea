@@ -217,6 +217,12 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaVod)> {
         k(&mut zalozky, Kluc::Hore);
     }
     k(&mut zalozky, Kluc::Vpravo);
+    // so záložkou Živé (vstup zo zoznamu staníc), zameraná Živé
+    let mut zive = mriezka.clone().so_zivymi();
+    for _ in 0..10 {
+        k(&mut zive, Kluc::Hore);
+    }
+    k(&mut zive, Kluc::Vlavo);
     let mut kategorie = mriezka.clone();
     for _ in 0..8 {
         k(&mut kategorie, Kluc::Vlavo);
@@ -241,6 +247,7 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaVod)> {
     vec![
         ("mriežka", mriezka),
         ("záložky", zalozky),
+        ("záložka Živé", zive),
         ("kategórie", kategorie),
         ("prázdna", prazdna),
         ("načítava", nacitava),
@@ -357,4 +364,29 @@ fn prekreslenie_len_zmien() {
         odpovedz(&mut o);
         pred = o.kresli(&v, 1.0).p;
     }
+}
+
+/// Záložka Živé (vstup zo zoznamu staníc, I4): ◀ z Filmov ju zameria, OK = Zavrieť; bez nej ◀ ostane na Filmoch.
+#[test]
+fn zalozka_zive_vrati_do_stanic() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy).so_zivymi();
+    odpovedz(&mut o);
+    for _ in 0..10 {
+        k(&mut o, Kluc::Hore);
+    }
+    assert_eq!(o.zameranie().0, ZonaVod::Zalozky);
+    k(&mut o, Kluc::Vlavo);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazVod::Zavriet));
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.druh(), DruhVod::Serialy);
+    let mut b = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut b);
+    for _ in 0..10 {
+        k(&mut b, Kluc::Hore);
+    }
+    k(&mut b, Kluc::Vlavo);
+    assert_eq!(k(&mut b, Kluc::Ok).prikaz, None);
+    assert_eq!(b.druh(), DruhVod::Filmy);
 }

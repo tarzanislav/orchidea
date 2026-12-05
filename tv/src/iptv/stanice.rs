@@ -6,7 +6,12 @@
 //! Obrazovka si **pýta** program a logá len pre viditeľné stanice (`potrebny_program`, `potrebne_loga`), každé raz;
 //! program znova, až keď relácia skončí. Hľadanie robí hostiteľ (`ZoznamIptv::hladaj` – bez ohľadu na diakritiku).
 //! **Chladný systém:** bez časovača – čas posiela hostiteľ (raz za minútu), prekreslí sa len zoznam staníc.
+//!
+//! **Filmy a seriály (I4):** pri zdroji s VOD (Xtream – `UdajeStanic::vod`) je v hlavičke namiesto nadpisu záložka
+//! **Živé · Filmy · Seriály**; ▲ z prvej skupiny alebo stanice ju zameria, ◀▶ prechádza, OK na Filmy a Seriály
+//! vydá [`PrikazStanic::Vod`] (hostiteľ otvorí knižnicu VOD), ▼ vráti zameranie do zoznamu. Pri M3U len nadpis.
 
+use super::vod::DruhVod;
 use crate::domov::MIERKA_RIADKOV;
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -54,6 +59,8 @@ pub struct UdajeStanic {
     pub oblubene: Vec<usize>,
     /// naposledy pozeraná (zameria sa)
     pub posledna: Option<usize>,
+    /// zdroj má filmy a seriály (Xtream) – v hlavičke záložky Živé · Filmy · Seriály
+    pub vod: bool,
 }
 
 /// Relácia z programu (XMLTV alebo krátky program Xtream).
@@ -93,6 +100,8 @@ pub enum PrikazStanic {
     Oblubena(usize, bool),
     /// hľadať text v menách staníc → [`UdalostStanic::Vysledky`]
     Hladaj(String),
+    /// otvoriť knižnicu filmov alebo seriálov (záložka v hlavičke; len pri `UdajeStanic::vod`)
+    Vod(DruhVod),
     Zavriet,
 }
 
@@ -116,9 +125,18 @@ pub enum PolozkaSkupin {
 /// Časť so zameraním.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZonaStanic {
+    /// záložky Živé · Filmy · Seriály v hlavičke (len pri VOD)
+    Zalozky,
     Skupiny,
     Stanice,
 }
+
+/// Záložky hlavičky pri zdroji s VOD (`None` = Živé – táto obrazovka).
+const ZALOZKY: [(Option<DruhVod>, &str); 3] = [
+    (None, "iptv.stanice.zive"),
+    (Some(DruhVod::Filmy), "iptv.vod.filmy"),
+    (Some(DruhVod::Serialy), "iptv.vod.serialy"),
+];
 
 #[derive(Debug, Clone, PartialEq)]
 struct Rozlozenie {
@@ -199,6 +217,9 @@ pub struct ZoznamStanic {
     vyziadane_loga: BTreeSet<usize>,
     /// hľadanie – zadanie textu cez celú obrazovku
     hladanie: Option<Box<ZadanieTextu>>,
+    /// zameraná záložka hlavičky a časť, kam sa vráti ▼
+    zalozka_i: usize,
+    zona_pod: ZonaStanic,
 }
 
 const POLE_HLADANIA: Pole = Pole {
@@ -239,6 +260,8 @@ impl ZoznamStanic {
             loga: BTreeMap::new(),
             vyziadane_loga: BTreeSet::new(),
             hladanie: None,
+            zalozka_i: 0,
+            zona_pod: ZonaStanic::Stanice,
         };
         z.obnov_polozky();
         z.obnov_filter();
@@ -310,12 +333,50 @@ impl ZoznamStanic {
         self.hladanie.as_deref()
     }
 
+    /// Zameraná záložka hlavičky (0 Živé, 1 Filmy, 2 Seriály).
+    pub fn zalozka(&self) -> usize {
+        self.zalozka_i
+    }
+
+    /// Časť pod hlavičkou, ktorá je vidieť (pri zameraných záložkách tá, odkiaľ sa prišlo).
+    fn zona_zoznamu(&self) -> ZonaStanic {
+        if self.zona == ZonaStanic::Zalozky { self.zona_pod } else { self.zona }
+    }
+
     fn vidno_stanice(&self) -> bool {
-        self.roz.dva_stlpce || self.zona == ZonaStanic::Stanice
+        self.roz.dva_stlpce || self.zona_zoznamu() == ZonaStanic::Stanice
     }
 
     fn vidno_skupiny(&self) -> bool {
-        self.roz.dva_stlpce || self.zona == ZonaStanic::Skupiny
+        self.roz.dva_stlpce || self.zona_zoznamu() == ZonaStanic::Skupiny
+    }
+
+    /// Zameria záložky hlavičky (z prvej skupiny alebo stanice).
+    fn na_zalozky(&mut self) -> OdozvaStanic {
+        self.zona_pod = self.zona;
+        self.zona = ZonaStanic::Zalozky;
+        self.zalozka_i = 0;
+        OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+    }
+
+    /// Obdĺžniky záložiek hlavičky (na výšku nadpisu, pod nimi ostane medzera k zoznamu).
+    fn zalozky(&self, k: &Kreslic, j: texty::Jazyk) -> [Obdlznik; 3] {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let (y, h) = (TV_OKRAJ_Y - r(4.0), (HORE - DOLE) * st.nadpis.velkost + r(8.0));
+        let mut x = TV_OKRAJ_X;
+        ZALOZKY.map(|(_, kl)| {
+            let w = k.sirka(texty::text(j, kl), st.text) + 2.0 * r(24.0);
+            let o = Obdlznik::novy(x, y, w, h);
+            x += w + r(12.0);
+            o
+        })
+    }
+
+    fn oblast_zaloziek(&self) -> Option<Obdlznik> {
+        let st = &self.stupnica;
+        let h = (HORE - DOLE) * st.nadpis.velkost + st.rozmer(8.0);
+        Some(Obdlznik::novy(0.0, TV_OKRAJ_Y - st.rozmer(4.0) - 24.0, W, h + 48.0))
     }
 
     fn pocet_riadkov_stanic(&self) -> usize {
@@ -529,6 +590,31 @@ impl ZoznamStanic {
     fn kluc(&mut self, k: Kluc) -> OdozvaStanic {
         let nic = OdozvaStanic::default();
         match self.zona {
+            ZonaStanic::Zalozky => match k {
+                Kluc::Vlavo if self.zalozka_i > 0 => {
+                    self.zalozka_i -= 1;
+                    OdozvaStanic { prikaz: None, prekresli: self.oblast_zaloziek() }
+                }
+                Kluc::Vpravo if self.zalozka_i + 1 < ZALOZKY.len() => {
+                    self.zalozka_i += 1;
+                    OdozvaStanic { prikaz: None, prekresli: self.oblast_zaloziek() }
+                }
+                Kluc::Ok if ZALOZKY[self.zalozka_i].0.is_some() => {
+                    OdozvaStanic { prikaz: ZALOZKY[self.zalozka_i].0.map(PrikazStanic::Vod), prekresli: None }
+                }
+                Kluc::Ok | Kluc::Dole => {
+                    // späť do zoznamu; prázdna skupina = zameranie v skupinách
+                    self.zona = if self.zona_pod == ZonaStanic::Stanice && !self.filter.is_empty() {
+                        ZonaStanic::Stanice
+                    } else {
+                        ZonaStanic::Skupiny
+                    };
+                    self.zalozka_i = 0;
+                    OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+                }
+                Kluc::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+                _ => nic,
+            },
             ZonaStanic::Skupiny => {
                 let n = self.polozky.len();
                 match k {
@@ -537,6 +623,7 @@ impl ZoznamStanic {
                         self.posun_do_pohladu();
                         OdozvaStanic { prikaz: None, prekresli: self.oblast_skupin() }
                     }
+                    Kluc::Hore if self.u.vod => self.na_zalozky(),
                     Kluc::Dole if self.skupina_i + 1 < n => {
                         self.skupina_i += 1;
                         self.posun_do_pohladu();
@@ -568,6 +655,7 @@ impl ZoznamStanic {
                         self.posun_do_pohladu();
                         OdozvaStanic { prikaz: None, prekresli: self.oblast_stanic() }
                     }
+                    Kluc::Hore if self.u.vod => self.na_zalozky(),
                     Kluc::Dole if self.stanica_i + 1 < n => {
                         self.stanica_i += 1;
                         self.posun_do_pohladu();
@@ -663,16 +751,43 @@ impl ZoznamStanic {
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
-        // hlavička: Živá TV · vpravo zdroj a aktívna skupina (čo sa zmestí)
-        let nadpis = texty::text(j, "iptv.stanice.nadpis");
-        k.text(nadpis, x0, ro.nadpis, st.nadpis, t.text);
-        let volne = x1 - x0 - k.sirka(nadpis, st.nadpis) - r(48.0);
+        // hlavička: Živá TV (pri VOD záložky Živé · Filmy · Seriály) · vpravo zdroj a aktívna skupina (čo sa zmestí)
+        let koniec_hlavicky = if self.u.vod {
+            let zal = self.zalozky(&k, j);
+            for (i, (o, (druh, kl))) in zal.iter().zip(ZALOZKY).enumerate() {
+                let zamerana = self.zona == ZonaStanic::Zalozky && i == self.zalozka_i;
+                if zamerana {
+                    k.obdlznik(o.x, o.y, o.w, o.h, r(12.0), zmiesaj(t.plocha_vyssia, t.akcent, 70));
+                }
+                let z = zakladna_v_strede(o.y, o.h, st.text);
+                k.text_v_strede(texty::text(j, kl), o.x, o.w, z, st.text, t.text);
+                if druh.is_none() {
+                    // vybraná záložka (táto obrazovka): pásik pod textom
+                    let w = k.sirka(texty::text(j, kl), st.text);
+                    k.obdlznik(o.x + (o.w - w) / 2.0, o.y + o.h - r(8.0), w, r(4.0), r(2.0), t.akcent);
+                }
+                if zamerana {
+                    prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
+                }
+            }
+            zal[2].x + zal[2].w
+        } else {
+            let nadpis = texty::text(j, "iptv.stanice.nadpis");
+            k.text(nadpis, x0, ro.nadpis, st.nadpis, t.text)
+        };
+        let volne = x1 - koniec_hlavicky - r(48.0);
         let skupina = self.text_skupiny(j, self.aktivna);
         let vpravo = [format!("{} · {skupina}", self.u.zdroj), skupina, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
         if let Some(s) = vpravo {
-            k.text_vpravo(&s, x1, ro.nadpis, st.text, t.text_druhy);
+            let z = if self.u.vod {
+                let h = (HORE - DOLE) * st.nadpis.velkost + r(8.0);
+                zakladna_v_strede(TV_OKRAJ_Y - r(4.0), h, st.text)
+            } else {
+                ro.nadpis
+            };
+            k.text_vpravo(&s, x1, z, st.text, t.text_druhy);
         }
         if self.vidno_skupiny() {
             self.kresli_skupiny(&mut k, v);
