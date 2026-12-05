@@ -566,11 +566,45 @@ fn meraj_hevc(
                     // žiadosť B (#20 7411730253, 4. 12. 13:38, c98e538): priepustnosť pamäte dosky (--pamat) a
                     // hardvérové počítadlá PMUv3 (--citace) – 1 vlákno variant 0, 4 vlákna varianty 0–3; riadky
                     // PAMAT, CITAC, CITAC_NEDOSTUPNY bez zmeny, za nimi „vlakna=N variant=V“
+                    // B 5. 12.: rozpis času po etapách pre variant 4 (SAO v páse), 4 vlákna
+                    if let Some(t) = ochlad().filter(|t| *t <= VARIANTY_DO) {
+                        let b = spusti_beh(
+                            program,
+                            &[
+                                "--etapy".into(),
+                                "--rychlost".into(),
+                                "--vlakna".into(),
+                                "4".into(),
+                                "--variant".into(),
+                                "4".into(),
+                                tok.to_string_lossy().to_string(),
+                            ],
+                            strop_behu,
+                        );
+                        match popis_etap(&b.cas) {
+                            Some(p) => pridaj(format!(
+                                "{meno} rozpis času variantu 4 (žiadosť B), štart {} °C, {}: {p}",
+                                cislo(&format!("{t:.1}")),
+                                popis_rychlosti(4, &b)
+                            )),
+                            None => pridaj(format!(
+                                "{meno} rozpis času variantu 4 (žiadosť B): bez riadkov CAS ({})",
+                                b.chyba
+                                    .as_deref()
+                                    .or(b.prerusene.as_deref())
+                                    .unwrap_or("program bez --variant?")
+                            )),
+                        }
+                        for r in &b.cas {
+                            pridaj(format!("    {r} vlakna=4 variant=4"));
+                        }
+                    }
                     let mut behy: Vec<(Vec<String>, String)> = vec![(
                         vec!["--pamat".into(), "--vlakna".into(), "4".into()],
                         "priepustnosť pamäte, 4 vl.".into(),
                     )];
-                    for (n, v) in [("1", "0"), ("4", "0"), ("4", "1"), ("4", "2"), ("4", "3")] {
+                    // B 5. 12. (#20 7436153368): v0 = nové predvolené (bývalé v3), v3 = staré, v4 = SAO v páse bez kópie
+                    for (n, v) in [("1", "0"), ("4", "0"), ("4", "3"), ("4", "4")] {
                         behy.push((
                             vec![
                                 "--rychlost".into(),
@@ -639,7 +673,7 @@ fn meraj_hevc(
                                     n.into(),
                                     "--varianty".into(),
                                     // žiadosť B 4. 12. 13:38: na RPi 3 B+ aj pokus v3
-                                    if rpi3 { "0,1,2,3" } else { "0,1,2" }.into(),
+                                    if rpi3 { "0,3,4" } else { "0,1,2" }.into(),
                                     "--opakovani".into(),
                                     "3".into(),
                                     tok.to_string_lossy().to_string(),
