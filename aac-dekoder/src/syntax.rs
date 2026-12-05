@@ -457,7 +457,8 @@ pub fn citaj_hlavicku_vazby(b: &mut Bity) -> Vysledok<HlavickaVazby> {
 /// inak rozdiely po pásmach s knihou ≠ 0 (DPCM od 0). Pri `gain_element_sign` nesie najnižší bit súčtu
 /// znamienko; zisk = znamienko · `cc_scale`^(−hodnota) (`tabulky::EXPONENT_MIERKY_CCE`). **Záporný exponent je
 /// zmeraný** na konformančných tokoch ISO al07 (4. 12.: RMS 5 LSB proti 319 LSB s kladným, ako ho uvádzajú naše
-/// poznámky k N2203 kap. 16); znamienko zo súčtu, nie z rozdielu (5 proti 23 LSB).
+/// poznámky k N2203 kap. 16); znamienko zo súčtu, nie z rozdielu (5 proti 23 LSB). Pri závislej väzbe je zisk
+/// v pásmach s knihou 0 (a nad `max_sfb`) nulový vo všetkých zoznamoch.
 pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok<Vec<[f32; SKUPIN * KROK]>> {
     let exponent = -tabulky::EXPONENT_MIERKY_CCE[h.mierka as usize & 3];
     let zisk = |a: i32| -> f32 {
@@ -480,6 +481,21 @@ pub fn citaj_zisky_vazby(b: &mut Bity, h: &HlavickaVazby, k: &Kanal) -> Vysledok
                     zoznam[i] = zisk(a);
                 } else {
                     zoznam[i] = 0.0;
+                }
+            }
+        }
+    }
+    if !h.nezavisla {
+        // závislá väzba len v pásmach s knihou ≠ 0 (zisky sú definované len tam) – aj pri zozname 0 a spoločnom
+        // zisku; inak by sa k cieľu pridal aj dozvuk vlastného TNS kanála väzby v pásmach bez kníh. Zmerané na
+        // tokoch ISO al07 (5. 12.): chyba kanála so ziskom 1 bola presne v takom pásme (≈ 15 kHz pri 48 kHz).
+        for g in 0..k.ics.pocet_skupin {
+            for sfb in 0..KROK {
+                let i = g * KROK + sfb;
+                if sfb >= k.ics.max_sfb || k.knihy[i] == 0 {
+                    for zoznam in zisky.iter_mut() {
+                        zoznam[i] = 0.0;
+                    }
                 }
             }
         }
@@ -553,8 +569,9 @@ mod skusky {
         k.knihy[0] = 1;
         let zisky = citaj_zisky_vazby(&mut b, &h, &k).unwrap();
         assert_eq!(zisky.len(), 3);
-        assert!(zisky[0].iter().all(|&x| x == 1.0));
-        assert!(zisky[1].iter().all(|&x| x == 0.5));
+        // závislá väzba: len pásmo 0 má knihu ≠ 0 – v ostatných pásmach je zisk 0 v každom zozname
+        assert_eq!((zisky[0][0], zisky[0][1]), (1.0, 0.0));
+        assert_eq!((zisky[1][0], zisky[1][1]), (0.5, 0.0));
         assert_eq!((zisky[2][0], zisky[2][1]), (-2.0, 0.0));
         // CPE s cc_l = 1, cc_r = 0 → jeden zoznam len pre ľavý kanál; s 0, 0 → spoločný pre oba
         let mut z = Z::default();
