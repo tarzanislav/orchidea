@@ -874,7 +874,7 @@ def iso_he(adresar):
     print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`, `S_IndexMapped`, "
           "`δ` zosilnenia aj pri `lAPrev`, bez vyhladenia pri `lAPrev`); 96 = pri resete len index "
           "šumu a vyhladenie, `bwArray′` ostáva; 512 = pri resete ostanú predošlé obálky a šum; 608 = oboje. "
-          "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), inak FFmpeg.\n")
+          "Vzor ISO = výstup dekodéra HQ (`al_sbr_hq_*`), pri PS dekodéra základnej úrovne (`…_bl`), inak FFmpeg.\n")
     print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
           "reset = reset tabuliek, ps = parametre PS (ps_34 = 34 pásiem, ps_ipd = IPD/OPD, ps_jem = jemná IID, ps_rb = miešanie Rb). Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
           "n noise_bands, l limiter_bands+gains, i interpol_freq, h smoothing_mode.\n")
@@ -898,7 +898,10 @@ def iso_he(adresar):
             ff = nacitaj(z + ".ff.f32", kanalov) if rc == 0 else []
             stem = os.path.splitext(meno)[0].lower()
             nacitany = None
-            for kand in (stem, "al_sbr_hq_" + stem[len("al_sbr_"):]):
+            # PS: vzor dekodéra základnej úrovne (…_bl) – aj k tokom …_new, …_sigN
+            zaklad_ps = re.match(r"^(al_sbr_ps_\d+)", stem)
+            kand_ps = (stem + "_bl", zaklad_ps[1] + "_bl") if zaklad_ps else ()
+            for kand in (stem, *kand_ps, "al_sbr_hq_" + stem[len("al_sbr_"):]):
                 nacitany = iso_vzor(kand, vzory, vzory_kanalov)
                 if nacitany:
                     break

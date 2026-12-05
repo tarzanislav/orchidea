@@ -43,6 +43,8 @@ RODINA = re.compile(r"^([a-z]+(?:_[a-z]+)*)", re.I)
 VZOR_KANALA = re.compile(r"^(al\d+_\d+)_[fsbl]\d{2}$", re.I)
 # HE-AAC: vzor dekodéra HQ `al_sbr_hq_<meno toku>`, viackanálový po kanáloch `…_f00`, `…_l00`
 VZOR_KANALA_HE = re.compile(r"^(al_sbr_\S+?)_[fsbl]\d{2}$", re.I)
+# PS: vzor dekodéra základnej úrovne `…_bl` a neobmedzeného `…_ur` (k toku al_sbr_ps_NN aj …_new, …_sigN)
+VZOR_PS = re.compile(r"^(al_sbr_ps_\d+)_(bl|ur)$", re.I)
 TOKY = (".mp4", ".m4a", ".3gp", ".aac", ".adts", ".adif", ".latm", ".loas")
 HLAVICKY = {"User-Agent": "orchidea-ci/1.0 (overenie konformity AAC)"}
 MAX_ADRESAROV = 2500
@@ -282,6 +284,9 @@ def zoznam(cesta_zoznamu):
         m = VZOR_KANALA.match(stem)
         if stem in kmene or (m and m[1] in kmene):
             return True
+        mp = VZOR_PS.match(stem)
+        if mp:
+            return any(k == mp[1].lower() or k.startswith(mp[1].lower() + "_") for k in kmene)
         if stem.startswith("al_sbr_hq_"):
             zak = "al_sbr_" + stem[len("al_sbr_hq_"):]
             mh = VZOR_KANALA_HE.match(zak)
