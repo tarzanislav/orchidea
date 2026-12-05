@@ -126,6 +126,58 @@ pub fn obsah_suboru(subor: &[u8]) -> Result<ObsahTitulkov, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Predpona id vnútornej stopy titulkov kontajnera (dohoda s C, #23): `kontajner:<index stopy>`.
+const KONTAJNER: &str = "kontajner:";
+
+/// Index stopy kontajnera z id `kontajner:<index>`.
+fn index_kontajnera(id: Option<&str>) -> Option<usize> {
+    id?.strip_prefix(KONTAJNER)?.parse().ok()
+}
+
+/// Id titulkov pre hostiteľa (`S3_ZMENA`): vnútornú stopu kontajnera rieši prehrávač sám – hostiteľ by pre ňu
+/// pýtal nový plán (napálenie titulkov serverom), preto ide ako „bez titulkov“.
+fn titulky_pre_hostitela(id: Option<&str>) -> Option<&str> {
+    id.filter(|i| !i.starts_with(KONTAJNER))
+}
+
+/// Pakety bloku PGS (Matroska `S_HDMV/PGS`, MPEG-TS 0x90 – segmenty bez značky „PG“) → segmenty do zoradeného
+/// zoznamu (čas zobrazenia z času paketu v ms osi média).
+fn pridaj_pakety_pgs(
+    seg: &mut Vec<SegmentPgs>,
+    pakety: Vec<orchidea_media::prehravanie::PaketTitulkov>,
+    ms: impl Fn(i64) -> u64,
+) {
+    for p in pakety {
+        let Some(pts_ns) = p.pts_ns else { continue };
+        let pts_ms = ms(pts_ns);
+        let Ok(casti) = orchidea_formaty::pgs::segmenty_bloku(&p.data) else { continue };
+        let i = seg.partition_point(|x| x.pts_ms <= pts_ms);
+        let nove: Vec<SegmentPgs> =
+            casti.into_iter().map(|(druh, data)| SegmentPgs { pts_ms, druh, data: data.to_vec() }).collect();
+        seg.splice(i..i, nove);
+    }
+}
+
+/// Vnútorné stopy PGS kontajnera ako stopy titulkov OSD (`kontajner:<index>`, názov s „PGS“), ktoré plán ešte nemá.
+fn stopy_pgs_kontajnera(
+    stopy: &[orchidea_media::Stopa],
+    titulky: &mut Vec<orchidea_tv::s3::StopaTitulkovOsd>,
+) {
+    for (i, st) in stopy.iter().enumerate() {
+        let id = format!("{KONTAJNER}{i}");
+        if st.kodek != orchidea_media::Kodek::Pgs || titulky.iter().any(|t| t.id == id) {
+            continue;
+        }
+        titulky.push(orchidea_tv::s3::StopaTitulkovOsd {
+            id,
+            nazov: Some(st.meno.as_deref().map_or_else(|| "PGS".to_string(), |m| format!("{m} (PGS)"))),
+            jazyk: st.jazyk.clone(),
+            sdh: false,
+            vynutene: false,
+        });
+    }
+}
+
 /// PGS sa podáva najviac toľko dopredu (rad obrázkov v `TitulkyS3` je obmedzený).
 const PGS_DOPREDU_MS: u64 = 2000;
 /// Po načítaní alebo posune sa začne o toľko skôr (zobrazenie mohlo začať pred polohou).
@@ -184,6 +236,9 @@ pub struct FilmS3 {
     /// súbory titulkov od hostiteľa a posledný prijatý
     subory_titulkov: Receiver<SuborTitulkov>,
     subor_titulkov: RefCell<Option<SuborTitulkov>>,
+    /// vnútorná stopa PGS kontajnera (`kontajner:<index>`): segmenty z paketov a počet posunov pri poslednom kole
+    vnutorne_titulky: RefCell<Option<SuborTitulkov>>,
+    posunov_titulkov: Cell<u64>,
 }
 
 impl FilmS3 {
@@ -198,6 +253,8 @@ impl FilmS3 {
         Ok(FilmS3 {
             subory_titulkov: titulky,
             subor_titulkov: RefCell::new(None),
+            vnutorne_titulky: RefCell::new(None),
+            posunov_titulkov: Cell::new(0),
             tlacidla,
             prikazy: RefCell::new(VecDeque::new()),
             osd: RefCell::new(None),
@@ -245,9 +302,9 @@ impl FilmS3 {
 
     /// Volá slučka prehrávača v každom kole (s počtom posunov): klávesy a OSD hneď, hlásenie najviac 4× za
     /// sekundu.
-    pub fn kolo(&self, p: &Prehravanie, posunov: u64, kms: Option<&mut Kms>) {
+    pub fn kolo(&self, p: &mut Prehravanie, posunov: u64, kms: Option<&mut Kms>) {
         match kms {
-            Some(kms) => self.kolo_osd(p, kms),
+            Some(kms) => self.kolo_osd(p, posunov, kms),
             // bez obrazovky (len zvuk): klávesy sú príkazy filmu
             None => {
                 let mut pr = self.prikazy.borrow_mut();
@@ -258,7 +315,7 @@ impl FilmS3 {
     }
 
     /// OSD: klávesy, stav prehrávania, prekreslenie zmeneného obdĺžnika na rovine nad videom.
-    fn kolo_osd(&self, p: &Prehravanie, kms: &mut Kms) {
+    fn kolo_osd(&self, p: &mut Prehravanie, posunov: u64, kms: &mut Kms) {
         let tlacidla: Vec<Tlacidlo> = self.tlacidla.try_iter().collect();
         let mut stav = self.osd.borrow_mut();
         if stav.is_none() && !self.bez_osd.get() && kms.osd_mozne() {
@@ -282,8 +339,10 @@ impl FilmS3 {
                     })
                     .collect();
             }
+            stopy_pgs_kontajnera(p.stopy(), &mut udaje.titulky);
             let zvuk = udaje.zvuk_vybrany.and_then(|i| udaje.zvuk.get(i)).and_then(|z| z.prud);
             let titulky = udaje.titulky_vybrane.and_then(|i| udaje.titulky.get(i)).map(|t| t.id.clone());
+            self.vyber_vnutorne(p, titulky.as_deref());
             let osd = OsdS3::z_udajov(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, udaje);
             let mut tit = TitulkyS3::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA);
             let velkost = VelkostTitulkov::VSETKY[usize::from(self.uloha.velkost_titulkov.min(2))];
@@ -319,6 +378,21 @@ impl FilmS3 {
         let st = p.stav(t);
         let h = self.hlasenie.borrow();
         let poloha_ms = st.cas_ns.or(self.cas.get()).map_or(0, |c| h.poloha_ms(c));
+        // vnútorná stopa PGS: pakety prečítané kontajnerom → segmenty; po posune od nových paketov
+        if let Some(ObsahTitulkov::Pgs(seg)) =
+            self.vnutorne_titulky.borrow_mut().as_mut().map(|v| &mut v.obsah)
+        {
+            if self.posunov_titulkov.replace(posunov) != posunov {
+                seg.clear();
+                s.pgs_index = None;
+            }
+            pridaj_pakety_pgs(seg, p.pakety_titulkov(), |ns| h.poloha_ms(ns));
+            // pamäť: segmenty staršie ako 2 min pred polohou preč
+            if seg.len() > 4000 {
+                seg.retain(|x| x.pts_ms + 120_000 >= poloha_ms);
+                s.pgs_index = None;
+            }
+        }
         // dĺžka z úlohy; bez nej (VOD bez servera S3, F) z kontajnera – pri HLS bez posunu prúdu
         let dlzka_ms = self.uloha.dlzka_ms.or_else(|| {
             p.info()
@@ -356,13 +430,21 @@ impl FilmS3 {
                 }
                 Some(PrikazOsd::Zvuk(z)) => {
                     s.zvuk = z;
-                    println!("{}", riadok_zmeny(poloha_ms, s.zvuk, s.titulky.as_deref()));
+                    println!(
+                        "{}",
+                        riadok_zmeny(poloha_ms, s.zvuk, titulky_pre_hostitela(s.titulky.as_deref()))
+                    );
                 }
                 Some(PrikazOsd::Titulky(id)) => {
                     s.titulky = id;
-                    // staré titulky preč hneď; nové ukáže súbor od hostiteľa
+                    // staré titulky preč hneď; nové ukáže súbor od hostiteľa alebo vnútorná stopa kontajnera
                     s.tit_nacitane = false;
-                    println!("{}", riadok_zmeny(poloha_ms, s.zvuk, s.titulky.as_deref()));
+                    s.pgs_index = None;
+                    self.vyber_vnutorne(p, s.titulky.as_deref());
+                    println!(
+                        "{}",
+                        riadok_zmeny(poloha_ms, s.zvuk, titulky_pre_hostitela(s.titulky.as_deref()))
+                    );
                 }
                 Some(PrikazOsd::DalsiDiel) => {
                     println!("{RIADOK_DALSI}");
@@ -405,10 +487,33 @@ impl FilmS3 {
         }
     }
 
+    /// Vnútorná stopa titulkov kontajnera: pri id `kontajner:<index>` stopy PGS odkladá `Prehravanie` jej pakety
+    /// a segmenty sa zbierajú od prázdneho zoznamu; inak sa odkladanie vypne.
+    fn vyber_vnutorne(&self, p: &mut Prehravanie, id: Option<&str>) {
+        let index = index_kontajnera(id)
+            .filter(|&i| p.stopy().get(i).is_some_and(|s| s.kodek == orchidea_media::Kodek::Pgs));
+        let mut v = self.vnutorne_titulky.borrow_mut();
+        match (index, id) {
+            (Some(i), Some(id)) if p.vyber_titulky(Some(i)) => {
+                *v = Some(SuborTitulkov { id: id.to_string(), obsah: ObsahTitulkov::Pgs(Vec::new()) });
+            }
+            _ => {
+                p.vyber_titulky(None);
+                *v = None;
+            }
+        }
+    }
+
     /// Titulky: súbor vybranej stopy, poloha nad OSD a čas – len pri ďalšej zmene alebo po posune.
     fn kolo_titulkov(&self, s: &mut StavOsd, poloha_ms: u64, zmena: &mut Option<(u32, u32, u32, u32)>) {
         let mut udalosti = Vec::new();
-        let subor = self.subor_titulkov.borrow();
+        // súbor od hostiteľa, alebo vnútorná stopa kontajnera (`kontajner:<index>`)
+        let zdroj = if index_kontajnera(s.titulky.as_deref()).is_some() {
+            &self.vnutorne_titulky
+        } else {
+            &self.subor_titulkov
+        };
+        let subor = zdroj.borrow();
         let vybrany = subor.as_ref().filter(|n| s.titulky.as_deref() == Some(n.id.as_str()));
         let pgs = match vybrany.map(|n| &n.obsah) {
             Some(ObsahTitulkov::Pgs(seg)) => Some(seg.as_slice()),
@@ -721,6 +826,47 @@ mod skusky {
 
     /// PGS zo súboru SUP: rozpozná sa podľa „PG“, zapnú sa obrazové titulky a segmenty idú najviac 2 s dopredu;
     /// po posune späť sa rad vymaže a podáva sa znova od 10 s pred polohou.
+    /// Vnútorné titulky PGS kontajnera (`kontajner:<index>`, dohoda s C): id, hostiteľovi „bez titulkov“, stopy do
+    /// zoznamu OSD bez duplicít a pakety blokov PGS → zoradené segmenty.
+    #[test]
+    fn vnutorne_titulky_pgs() {
+        use orchidea_media::prehravanie::PaketTitulkov;
+        assert_eq!(index_kontajnera(Some("kontajner:3")), Some(3));
+        assert_eq!(index_kontajnera(Some("ext_1")), None);
+        assert_eq!(index_kontajnera(Some("kontajner:x")), None);
+        assert_eq!(titulky_pre_hostitela(Some("kontajner:3")), None);
+        assert_eq!(titulky_pre_hostitela(Some("ext_1")), Some("ext_1"));
+        let zl = orchidea_media::cas::zakladna_90k();
+        let mut pgs = orchidea_media::Stopa::nova(4, orchidea_media::Kodek::Pgs, zl);
+        pgs.jazyk = Some("ces".into());
+        let stopy = vec![orchidea_media::Stopa::nova(1, orchidea_media::Kodek::Hevc, zl), pgs];
+        let mut titulky = vec![orchidea_tv::s3::StopaTitulkovOsd {
+            id: "ext_1".into(),
+            nazov: None,
+            jazyk: Some("eng".into()),
+            sdh: false,
+            vynutene: false,
+        }];
+        stopy_pgs_kontajnera(&stopy, &mut titulky);
+        stopy_pgs_kontajnera(&stopy, &mut titulky);
+        assert_eq!(titulky.len(), 2);
+        assert_eq!((titulky[1].id.as_str(), titulky[1].nazov.as_deref()), ("kontajner:1", Some("PGS")));
+        assert_eq!(titulky[1].jazyk.as_deref(), Some("ces"));
+        // blok = 2 segmenty (PCS 0x16, END 0x80); druhý blok skôr → zaradí sa pred prvý
+        let blok = |a: u8| vec![0x16, 0, 2, a, a, 0x80, 0, 0];
+        let mut seg = Vec::new();
+        let pakety = vec![
+            PaketTitulkov { pts_ns: Some(5_000_000_000), data: blok(1) },
+            PaketTitulkov { pts_ns: Some(2_000_000_000), data: blok(2) },
+            PaketTitulkov { pts_ns: None, data: blok(3) },
+            PaketTitulkov { pts_ns: Some(1_000_000_000), data: vec![0x16, 0, 9] },
+        ];
+        pridaj_pakety_pgs(&mut seg, pakety, |ns| 100 + (ns / 1_000_000) as u64);
+        let v: Vec<(u64, u8)> = seg.iter().map(|x| (x.pts_ms, x.druh)).collect();
+        assert_eq!(v, [(2100, 0x16), (2100, 0x80), (5100, 0x16), (5100, 0x80)]);
+        assert_eq!(seg[0].data, [2, 2]);
+    }
+
     #[test]
     fn pgs_zo_suboru_sup() {
         // SUP: segmenty END (0x80, bez dát) každú sekundu – PG, PTS (90 kHz), DTS, druh, veľkosť
