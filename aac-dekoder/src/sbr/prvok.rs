@@ -1,0 +1,332 @@
+//! **SBR jedného prvku AAC** (SCE alebo CPE; LFE len prevzorkuje): drží hlavičku a z nej postavené tabuľky
+//! (frekvenčné, záplaty, obmedzovač – pri resete podľa N5203 kap. 5.3.1), číta `sbr_extension_data` z výplňového
+//! prvku, dekóduje a dekvantizuje obálky a šum (aj pri väzbe kanálov) a spracuje kanály ([`KanalSbr`]).
+//!
+//! Kým nepríde prvá hlavička alebo keď sa údaje nedajú prečítať, rámec sa len prevzorkuje (N5203 kap. 4.1).
+
+use super::frekvencie::{self, ChybaTabuliek, Tabulky, Zaplaty};
+use super::kanal::{KanalSbr, RamecSbr};
+use super::obalky::{
+    StavObaliek, dekoduj_obalky, dekoduj_sum, energia_obalky, energia_vazby, pomer_sumu, pomer_sumu_vazby,
+};
+use super::syntax::{HlavickaSbr, Rozmery, UdajeSbr, citaj_data, citaj_zaciatok};
+use super::uprava::{Mriezka, Nastavenia};
+use crate::bity::Bity;
+use crate::tabulky::sbr::{MAX_KANALOV_SBR, posun_startu_mpeg};
+use orchidea_jadro::Vysledok;
+
+/// Tabuľky postavené z hlavičky.
+#[derive(Debug, Clone)]
+pub struct Nastroje {
+    pub tabulky: Tabulky,
+    pub zaplaty: Zaplaty,
+    pub obmedzovac: Vec<i32>,
+    pub k0: i32,
+}
+
+/// Najviac kanálov v rozsahu SBR pre výstupnú frekvenciu (N5203 príloha B.1.8).
+fn max_kanalov(fs: u32) -> i32 {
+    MAX_KANALOV_SBR.iter().rev().find(|&&(f, _)| fs >= f).map_or(48, |&(_, n)| n as i32)
+}
+
+/// Tabuľky z hlavičky pre výstupnú frekvenciu `fs` (posuny štartu MPEG podľa `fs`).
+pub fn postav_nastroje(h: &HlavickaSbr, fs: u32) -> Result<Nastroje, ChybaTabuliek> {
+    let posun = posun_startu_mpeg(fs).ok_or(ChybaTabuliek("frekvencia bez tabuľky posunov štartu"))?;
+    let k0 = frekvencie::k0(fs, i32::from(posun[usize::from(h.start_freq & 15)]));
+    let k2 = frekvencie::k2(fs, h.stop_freq, k0);
+    if k2 - k0 > 48 {
+        return Err(ChybaTabuliek("rozsah k0 … k2 nad 48 kanálov"));
+    }
+    let f = frekvencie::f_master(k0, k2, h.freq_scale, h.alter_scale)?;
+    let tabulky = frekvencie::odvodene(f, h.xover_band, h.noise_bands, k2)?;
+    if tabulky.m > max_kanalov(fs) {
+        return Err(ChybaTabuliek("rozsah SBR nad obmedzením toku"));
+    }
+    let zaplaty = frekvencie::zaplaty(&tabulky, k0, fs)?;
+    let obmedzovac = frekvencie::obmedzovac(&tabulky, &zaplaty, h.limiter_bands);
+    Ok(Nastroje { tabulky, zaplaty, obmedzovac, k0 })
+}
+
+/// SBR jedného prvku.
+#[derive(Debug, Clone)]
+pub struct PrvokSbr {
+    /// výstupná frekvencia SBR (dvojnásobok jadra)
+    fs: u32,
+    hlavicka: Option<HlavickaSbr>,
+    nastroje: Option<Nastroje>,
+    kanaly: Vec<KanalSbr>,
+    stav: Vec<StavObaliek>,
+    udaje: Option<UdajeSbr>,
+    /// rámcov s prečítanými údajmi SBR (štatistika)
+    pub ramcov_s_udajmi: u64,
+}
+
+impl PrvokSbr {
+    pub fn novy(fs: u32, kanalov: usize) -> PrvokSbr {
+        PrvokSbr {
+            fs,
+            hlavicka: None,
+            nastroje: None,
+            kanaly: (0..kanalov).map(|_| KanalSbr::novy()).collect(),
+            stav: vec![StavObaliek::default(); kanalov],
+            udaje: None,
+            ramcov_s_udajmi: 0,
+        }
+    }
+
+    pub fn kanalov(&self) -> usize {
+        self.kanaly.len()
+    }
+
+    fn reset(&mut self) {
+        for k in &mut self.kanaly {
+            k.reset_hlavicky();
+        }
+        for s in &mut self.stav {
+            s.vynuluj();
+        }
+    }
+
+    /// Prečíta `sbr_extension_data` (za 4-bitovým `extension_type`); `cpe` podľa prvku, ku ktorému patrí. Pri chybe
+    /// sa údaje rámca zahodia (rámec sa len prevzorkuje) a chyba sa vráti volajúcemu na štatistiku.
+    pub fn citaj(&mut self, b: &mut Bity, crc: bool) -> Vysledok<()> {
+        self.udaje = None;
+        let hlavicka = citaj_zaciatok(b, crc)?;
+        if let Some(h) = hlavicka {
+            let reset = self.hlavicka.is_none_or(|p| h.vyzaduje_reset(&p));
+            if reset {
+                self.nastroje = postav_nastroje(&h, self.fs).ok();
+                self.reset();
+            } else if let (Some(n), Some(p)) = (self.nastroje.as_mut(), self.hlavicka)
+                && p.limiter_bands != h.limiter_bands
+            {
+                n.obmedzovac = frekvencie::obmedzovac(&n.tabulky, &n.zaplaty, h.limiter_bands);
+            }
+            self.hlavicka = Some(h);
+        }
+        let (Some(h), Some(n)) = (self.hlavicka, self.nastroje.as_ref()) else {
+            return Ok(());
+        };
+        let t = &n.tabulky;
+        let rozmery =
+            Rozmery { n_low: t.nizke.len() - 1, n_high: t.vysoke.len() - 1, nq: t.sumove.len() - 1 };
+        let (vazba, kanaly) = citaj_data(b, self.kanaly.len() == 2, h.amp_res, &rozmery)?;
+        if kanaly.len() != self.kanaly.len() {
+            return Ok(());
+        }
+        self.udaje = Some(UdajeSbr { hlavicka, vazba, kanaly });
+        self.ramcov_s_udajmi += 1;
+        Ok(())
+    }
+
+    /// Spracuje rámec: `jadra[ch]` = 1024 vzoriek jadra, `vystupy[ch]` = 2048 vzoriek.
+    pub fn spracuj(&mut self, jadra: &[&[f32]], vystupy: &mut [&mut [f32]]) {
+        let udaje = self.udaje.take();
+        let (Some(u), Some(h), Some(n)) = (udaje.as_ref(), self.hlavicka, self.nastroje.as_ref()) else {
+            for ((k, j), v) in self.kanaly.iter_mut().zip(jadra).zip(vystupy.iter_mut()) {
+                k.spracuj(j, None, v);
+            }
+            return;
+        };
+        let t = &n.tabulky;
+        // 1. celočíselné obálky a šum po kanáloch
+        let mut e_int = Vec::with_capacity(u.kanaly.len());
+        let mut q_int = Vec::with_capacity(u.kanaly.len());
+        for (ch, k) in u.kanaly.iter().enumerate() {
+            let vyvazenie = u.vazba && ch == 1;
+            e_int.push(dekoduj_obalky(&mut self.stav[ch], t, &k.obalky, vyvazenie));
+            q_int.push(dekoduj_sum(&mut self.stav[ch], t, &k.sum, vyvazenie));
+        }
+        // 2. dekvantizácia (pri väzbe z úrovne a vyváženia)
+        let mut energie: Vec<Vec<Vec<f32>>> = Vec::with_capacity(u.kanaly.len());
+        let mut sumy: Vec<Vec<Vec<f32>>> = Vec::with_capacity(u.kanaly.len());
+        for (ch, k) in u.kanaly.iter().enumerate() {
+            let amp = h.amp_res && !k.mriezka.amp_res_0;
+            if u.vazba {
+                let vyber = |(l, p): (f32, f32)| if ch == 0 { l } else { p };
+                energie.push(
+                    e_int[0]
+                        .iter()
+                        .zip(&e_int[1])
+                        .map(|(a, b)| {
+                            a.iter().zip(b).map(|(&x, &y)| vyber(energia_vazby(x, y, amp))).collect()
+                        })
+                        .collect(),
+                );
+                sumy.push(
+                    q_int[0]
+                        .iter()
+                        .zip(&q_int[1])
+                        .map(|(a, b)| a.iter().zip(b).map(|(&x, &y)| vyber(pomer_sumu_vazby(x, y))).collect())
+                        .collect(),
+                );
+            } else {
+                energie.push(
+                    e_int[ch].iter().map(|o| o.iter().map(|&e| energia_obalky(e, amp)).collect()).collect(),
+                );
+                sumy.push(q_int[ch].iter().map(|o| o.iter().map(|&q| pomer_sumu(q)).collect()).collect());
+            }
+        }
+        // 3. kanály
+        let nastavenia = Nastavenia {
+            zisk_obmedzovaca: h.limiter_gains,
+            interpolacia: h.interpol_freq,
+            vyhladzovanie: !h.smoothing_mode,
+        };
+        for (ch, ((kanal, j), v)) in self.kanaly.iter_mut().zip(jadra).zip(vystupy.iter_mut()).enumerate() {
+            let k = &u.kanaly[ch];
+            let mriezka = Mriezka {
+                t_e: k.mriezka.t_e.clone(),
+                vysoke: k.mriezka.vysoke.clone(),
+                t_q: k.mriezka.t_q.clone(),
+                l_a: k.mriezka.l_a,
+            };
+            let ramec = RamecSbr {
+                tabulky: t,
+                zaplaty: &n.zaplaty,
+                obmedzovac: &n.obmedzovac,
+                k0: n.k0,
+                mriezka: &mriezka,
+                energie: &energie[ch],
+                sum: &sumy[ch],
+                invf: &k.invf,
+                sinusy: &k.sinusy,
+                nastavenia,
+            };
+            kanal.spracuj(j, Some(&ramec), v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::tabulky::sbr::{kniha_obalky, kniha_sumu};
+
+    #[derive(Default)]
+    struct Zapis {
+        d: Vec<u8>,
+        n: usize,
+    }
+
+    impl Zapis {
+        fn bity(&mut self, hodnota: u32, pocet: u32) {
+            for i in (0..pocet).rev() {
+                if self.n.is_multiple_of(8) {
+                    self.d.push(0);
+                }
+                if (hodnota >> i) & 1 == 1 {
+                    *self.d.last_mut().unwrap() |= 0x80 >> (self.n % 8);
+                }
+                self.n += 1;
+            }
+        }
+    }
+
+    fn hlavicka() -> HlavickaSbr {
+        HlavickaSbr {
+            amp_res: true,
+            start_freq: 5,
+            stop_freq: 9,
+            xover_band: 0,
+            freq_scale: 2,
+            alter_scale: true,
+            noise_bands: 2,
+            limiter_bands: 2,
+            limiter_gains: 2,
+            interpol_freq: true,
+            smoothing_mode: true,
+        }
+    }
+
+    #[test]
+    fn nastroje_pre_bezne_frekvencie() {
+        for fs in [32_000, 44_100, 48_000] {
+            let n = postav_nastroje(&hlavicka(), fs).unwrap();
+            assert!(n.tabulky.kx <= 32 && n.tabulky.m > 0 && n.tabulky.m <= max_kanalov(fs), "Fs {fs}");
+        }
+        assert!(postav_nastroje(&hlavicka(), 40_000).is_err(), "N5203 nemá posuny pre 40 kHz");
+        assert_eq!((max_kanalov(32_000), max_kanalov(44_100), max_kanalov(48_000)), (48, 35, 32));
+    }
+
+    /// Celá cesta: hlavička + údaje SCE (jedna obálka, frekvenčné rozdiely) → vysoké pásmo s energiou.
+    #[test]
+    fn hlavicka_udaje_a_spracovanie() {
+        let fs = 44_100;
+        let h = hlavicka();
+        let n = postav_nastroje(&h, fs).unwrap();
+        let (n_high, nq) = (n.tabulky.vysoke.len() - 1, n.tabulky.sumove.len() - 1);
+        let zapis_ramec = |z: &mut Zapis, s_hlavickou: bool| {
+            z.bity(s_hlavickou as u32, 1);
+            if s_hlavickou {
+                z.bity(1, 1);
+                z.bity(5, 4);
+                z.bity(9, 4);
+                z.bity(0, 3);
+                z.bity(0, 2);
+                z.bity(0, 1);
+                z.bity(0, 1);
+            }
+            z.bity(0, 1); // data_extra
+            z.bity(0, 2); // FIXFIX
+            z.bity(1, 2); // 2 obálky
+            z.bity(1, 1); // vysoké
+            z.bity(0, 2); // df_env
+            z.bity(0, 2); // df_noise
+            for _ in 0..nq {
+                z.bity(2, 2);
+            }
+            let k = kniha_obalky(false, false, true);
+            for _ in 0..2 {
+                z.bity(12, 6); // prvá hodnota (amp_res 1 → 6 bitov): E = 12 → 64·2^12
+                for _ in 1..n_high {
+                    let (d, s) = k.kody[k.lav as usize];
+                    z.bity(s, u32::from(d));
+                }
+            }
+            let ks = kniha_sumu(false, false);
+            for _ in 0..2 {
+                z.bity(8, 5);
+                for _ in 1..nq {
+                    let (d, s) = ks.kody[ks.lav as usize];
+                    z.bity(s, u32::from(d));
+                }
+            }
+            z.bity(0, 1); // bez sínusoviek
+            z.bity(0, 1); // bez rozšírení
+        };
+        let mut p = PrvokSbr::novy(fs, 1);
+        let mut s = 9u32;
+        let jadro: Vec<f32> = (0..1024 * 6)
+            .map(|_| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((s >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.3
+            })
+            .collect();
+        let mut vystup = vec![0f32; 2048 * 6];
+        for r in 0..6 {
+            let mut z = Zapis::default();
+            zapis_ramec(&mut z, r == 0);
+            p.citaj(&mut Bity::nove(&z.d), false).unwrap();
+            let (j, v) = (&jadro[1024 * r..1024 * r + 1024], &mut vystup[2048 * r..2048 * r + 2048]);
+            p.spracuj(&[j], &mut [v]);
+        }
+        assert_eq!(p.ramcov_s_udajmi, 6);
+        assert!(vystup.iter().all(|v| v.is_finite()));
+        // porovnanie s cestou bez SBR: rozdiel = vysoké pásmo
+        let mut bez = PrvokSbr::novy(fs, 1);
+        let mut zaklad = vec![0f32; 2048 * 6];
+        for r in 0..6 {
+            let (j, v) = (&jadro[1024 * r..1024 * r + 1024], &mut zaklad[2048 * r..2048 * r + 2048]);
+            bez.spracuj(&[j], &mut [v]);
+        }
+        let rozdiel: f64 = vystup.iter().zip(&zaklad).skip(4096).map(|(a, b)| f64::from(a - b).powi(2)).sum();
+        assert!(rozdiel > 0.0, "vysoké pásmo chýba");
+        // rámec bez hlavičky pred prvou hlavičkou: údaje sa nečítajú, len prevzorkovanie
+        let mut p2 = PrvokSbr::novy(fs, 1);
+        let mut z = Zapis::default();
+        zapis_ramec(&mut z, false);
+        p2.citaj(&mut Bity::nove(&z.d), false).unwrap();
+        assert_eq!(p2.ramcov_s_udajmi, 0);
+    }
+}

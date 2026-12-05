@@ -8,6 +8,7 @@
 //! alebo FFmpeg ako rozhodca v CI.
 //!
 //! **Moduly:**
+//! - [`prvok`] – SBR jedného prvku (SCE alebo CPE): hlavička, tabuľky pri resete, čítanie, dekvantizácia, kanály.
 //! - [`qmf`] – banky QMF: analýza 32 pásiem, syntéza 64 pásiem (komplexné, „HQ“).
 //! - [`frekvencie`] – frekvenčné tabuľky (`k0`, `k2`, `fMaster`, vysoké, nízke, šumové), záplaty a obmedzovač.
 //! - [`kanal`] – spracovanie jedného kanála v rámci: analýza → generátor → úprava → syntéza, zásobníky medzi rámcami.
@@ -22,6 +23,7 @@ pub mod frekvencie;
 pub mod generator;
 pub mod kanal;
 pub mod obalky;
+pub mod prvok;
 pub mod qmf;
 pub mod syntax;
 pub mod uprava;
