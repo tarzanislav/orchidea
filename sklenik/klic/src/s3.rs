@@ -1115,9 +1115,15 @@ impl std::fmt::Debug for SuborTitulkov {
     }
 }
 
-/// R447: vybraná (alebo vynútená) stopa titulkov plánu doručená samostatným súborom → (id, odkaz).
-fn externe_titulky(plan: &lyra_s3::Plan) -> Option<(String, String)> {
-    let t = plan.titulky.iter().find(|t| t.vybrane).or_else(|| plan.titulky.iter().find(|t| t.vynutene))?;
+/// R447: stopa titulkov doručená samostatným súborom → (id, odkaz): voľba z OSD (`S3_ZMENA titulky=<id>`, D
+/// #27 7434753531), inak vybraná alebo vynútená stopa plánu.
+fn externe_titulky(plan: &lyra_s3::Plan, volba: Option<&str>) -> Option<(String, String)> {
+    let t = match volba {
+        Some(id) => plan.titulky.iter().find(|t| t.id == id)?,
+        None => {
+            plan.titulky.iter().find(|t| t.vybrane).or_else(|| plan.titulky.iter().find(|t| t.vynutene))?
+        }
+    };
     (t.dorucenie == lyra_s3::DorucenieTitulkov::Externe).then_some(())?;
     Some((t.id.clone(), t.url.clone()?))
 }
@@ -1558,7 +1564,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R447: externé titulky plánu filmu → `SpravaS3::Titulky`; do záznamu id a veľkosť, adresa nie.
     fn titulky_filmu(&mut self) {
-        let Some((id, odkaz)) = self.film.as_ref().and_then(|f| externe_titulky(&f.plan)) else { return };
+        let Some((id, odkaz)) =
+            self.film.as_ref().and_then(|f| externe_titulky(&f.plan, f.volby.titulky.as_deref()))
+        else {
+            return;
+        };
         let Some(k) = self.klient() else { return };
         let stiahnute = k
             .adresa(&odkaz)
@@ -3807,13 +3817,14 @@ mod skusky {
             r#"{"method":"direct","url":"/s","subtitles":[{"id":"a","delivery":"embedded","selected":true},
                {"id":"b","delivery":"external","url":"/b.vtt"}]}"#,
         );
-        assert_eq!(externe_titulky(&p), None, "vybrané sú vložené");
+        assert_eq!(externe_titulky(&p, None), None, "vybrané sú vložené");
+        assert_eq!(externe_titulky(&p, Some("b")), Some(("b".into(), "/b.vtt".into())), "voľba z OSD");
         let p = plan(
             r#"{"method":"direct","url":"/s","subtitles":[{"id":"b","delivery":"external","url":"/b.vtt",
                "is_forced":true}]}"#,
         );
-        assert_eq!(externe_titulky(&p), Some(("b".into(), "/b.vtt".into())), "vynútené bez vybraných");
-        assert_eq!(externe_titulky(&plan(r#"{"method":"direct","url":"/s"}"#)), None);
+        assert_eq!(externe_titulky(&p, None), Some(("b".into(), "/b.vtt".into())), "vynútené bez vybraných");
+        assert_eq!(externe_titulky(&plan(r#"{"method":"direct","url":"/s"}"#), None), None);
     }
 
     #[test]
