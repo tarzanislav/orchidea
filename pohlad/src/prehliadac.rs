@@ -427,6 +427,9 @@ pub struct Prehliadac {
     kreslic: Option<Kreslic>,
 }
 
+/// Obdĺžnik na obrazovke daný okrajmi (x0, y0, x1, y1).
+type Okraje = (f32, f32, f32, f32);
+
 /// Ťahanie posuvníka: jeden krok histórie, ktorý sa pri ťahaní nahrádza.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TahPosuvnika {
@@ -975,6 +978,10 @@ impl Prehliadac {
             return None;
         }
         let (x, y) = ((self.sirka - panel_uprav::SIRKA) as f32, self.hore() as f32);
+        let vyska = (self.vyska - self.hore()) as f32;
+        if let Some(o) = &self.orezanie {
+            return Some(panel_uprav::rozloz_orezanie(&self.pismo, x, y, vyska, o.mriezka.is_some()));
+        }
         let kluce = self.zobrazene_kluce();
         let udaje = self.udaje_panela();
         let obsah = panel_uprav::Obsah {
@@ -983,7 +990,7 @@ impl Prehliadac {
             vstup: self.kluc_vstup.as_deref(),
             udaje: &udaje,
         };
-        Some(panel_uprav::rozloz(&self.pismo, x, y, (self.vyska - self.hore()) as f32, &obsah))
+        Some(panel_uprav::rozloz(&self.pismo, x, y, vyska, &obsah))
     }
 
     /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
@@ -1243,6 +1250,18 @@ impl Prehliadac {
                 if let Some(m) = prvok.and_then(PrvokPanela::ako_meta) {
                     return Some(self.akcia_meta(m) || self.zmena);
                 }
+                let na_vysku = self.orezanie.as_ref().is_some_and(|o| o.na_vysku);
+                let povel = match prvok {
+                    Some(PrvokPanela::Pomer(p)) => Some(Povel::OrezPomer(p)),
+                    Some(PrvokPanela::NaSirku) if na_vysku => Some(Povel::OrezOtocPomer),
+                    Some(PrvokPanela::NaVysku) if !na_vysku => Some(Povel::OrezOtocPomer),
+                    Some(PrvokPanela::OrezPotvrd) => Some(Povel::OrezPotvrd),
+                    Some(PrvokPanela::OrezZrus) => Some(Povel::OrezZrus),
+                    _ => None,
+                };
+                if let Some(p) = povel {
+                    return Some(self.vstup(Vstup::Povel(p)));
+                }
                 match prvok {
                     Some(PrvokPanela::Obnovit) => {
                         if self.svetlo() == (0.0, 1.0, 1.0) {
@@ -1269,7 +1288,13 @@ impl Prehliadac {
 
     /// Prvok panela práve niečo urobí (hodnotenie a slová pri vybranej fotke, úpravy pri načítanom obraze).
     fn prvok_panela_aktivny(&self, p: PrvokPanela) -> bool {
+        let o = self.orezanie.as_ref();
         match p {
+            PrvokPanela::Pomer(_) | PrvokPanela::OrezZrus => o.is_some(),
+            PrvokPanela::NaSirku | PrvokPanela::NaVysku => {
+                o.is_some_and(|o| !matches!(o.pomer, Pomer::Volny | Pomer::Stvorec))
+            }
+            PrvokPanela::OrezPotvrd => o.is_some_and(|o| !o.cely_obraz()),
             PrvokPanela::Kluc(usize::MAX) => false,
             p if p.ako_meta().is_some() => self.meta_viditelna(),
             PrvokPanela::Obnovit => self.panel_uprav_aktivny() && self.svetlo() != (0.0, 1.0, 1.0),
@@ -1393,7 +1418,8 @@ impl Prehliadac {
     fn rozlozenie(&self) -> Vec<panel::Umiestnenie> {
         let prvky = if self.katalog {
             panel::KATALOG
-        } else if self.orezanie.is_some() {
+        } else if self.orezanie.is_some() && !self.panel_uprav_viditelny() {
+            // bez panela úprav: pomer strán, Orezať a Zrušiť na lište
             panel::OREZANIE
         } else {
             panel::PREHLIADAC
@@ -1598,16 +1624,8 @@ impl Prehliadac {
             return Some((x + w / 2.0, y + h / 2.0));
         }
         let r = self.rozlozenie_uprav()?;
-        for p in [
-            PrvokPanela::Obnovit,
-            PrvokPanela::Zmensit,
-            PrvokPanela::Posuvnik(Svetlo::Jas),
-            PrvokPanela::Posuvnik(Svetlo::Kontrast),
-            PrvokPanela::Posuvnik(Svetlo::Gama),
-        ] {
-            if p.id() == id {
-                return r.stred(p);
-            }
+        if let Some((p, _)) = r.prvky.iter().find(|(p, _)| p.id() == id) {
+            return r.stred(*p);
         }
         let (meno, viac) = id.rsplit_once('_')?;
         let viac = match viac {
@@ -2402,6 +2420,7 @@ impl Prehliadac {
             self.kresli_katalog(&mut k.p);
         } else {
             self.kresli_prehliadac(&mut k.p);
+            self.kresli_uchopy(&mut k);
             self.kresli_pas(&mut k);
             self.kresli_priblizenie(&mut k);
         }
@@ -2818,35 +2837,67 @@ impl Prehliadac {
         ciara(p, sx0, sy1 - 1, sx1 - sx0, 1, 0xFFFFFF, 255);
         ciara(p, sx0, sy0, 1, sy1 - sy0, 0xFFFFFF, 255);
         ciara(p, sx1 - 1, sy0, 1, sy1 - sy0, 0xFFFFFF, 255);
-        // úchopy v rohoch a v strede okrajov
-        let (cx, cy) = ((sx0 + sx1) / 2, (sy0 + sy1) / 2);
-        for (u, hx, hy) in [
-            (Uchop::LavyHorny, sx0, sy0),
-            (Uchop::PravyHorny, sx1, sy0),
-            (Uchop::LavyDolny, sx0, sy1),
-            (Uchop::PravyDolny, sx1, sy1),
-            (Uchop::Horny, cx, sy0),
-            (Uchop::Dolny, cx, sy1),
-            (Uchop::Lavy, sx0, cy),
-            (Uchop::Pravy, sx1, cy),
+        // úchopy a rozmer kreslí `kresli_uchopy` v dizajnovom systéme
+    }
+
+    /// Výber orezania na obrazovke (x0, y0, x1, y1) a zvislý rozsah plochy fotky.
+    fn vyber_na_obrazovke(&self) -> Option<(Okraje, (f32, f32))> {
+        let (o, s) = (self.orezanie.as_ref()?, self.aktualna()?);
+        let (w, h) = self.plocha();
+        let hore = self.hore() as f32;
+        let z = self.mierka(&s);
+        let ox = w as f32 / 2.0 + self.posun.0 - s.sirka as f32 * z / 2.0;
+        let oy = h as f32 / 2.0 + self.posun.1 - s.vyska as f32 * z / 2.0 + hore;
+        let (x, y, vw, vh) = o.vysledok();
+        let n = |bx: usize, by: usize| ((ox + bx as f32 * z).round(), (oy + by as f32 * z).round());
+        let (x0, y0) = n(x, y);
+        let (x1, y1) = n(x + vw, y + vh);
+        Some(((x0, y0, x1, y1), (hore, hore + h as f32)))
+    }
+
+    /// Úchopy výberu orezania: rohy v tvare L, úchopy v strede hrán (ťahá sa aj za hrany) a rozmer v bodoch
+    /// (variant A návrhu, `pohlad_a_orezanie.png`). Úchop pod myšou je v akcente.
+    fn kresli_uchopy(&self, k: &mut Kreslic) {
+        let (Some(o), Some(((x0, y0, x1, y1), (hore, dolu)))) =
+            (self.orezanie.as_ref(), self.vyber_na_obrazovke())
+        else {
+            return;
+        };
+        let farba = |u: Uchop| if o.pod_mysou == Some(u) { TEMA.akcent } else { 0xFFFFFF };
+        let (d, hr) = (20.0f32.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(6.0), 4.0);
+        // rohy: dve ramená zvonka rámu
+        for (u, x, y, sx, sy) in [
+            (Uchop::LavyHorny, x0, y0, 1.0, 1.0),
+            (Uchop::PravyHorny, x1, y0, -1.0, 1.0),
+            (Uchop::LavyDolny, x0, y1, 1.0, -1.0),
+            (Uchop::PravyDolny, x1, y1, -1.0, -1.0),
         ] {
-            let f = if o.pod_mysou == Some(u) { ZVYRAZNENIE } else { 0xFFFFFF };
-            ciara(p, hx - 5, hy - 5, 10, 10, 0x101113, 255);
-            ciara(p, hx - 4, hy - 4, 8, 8, f, 255);
+            // vodorovné rameno smerom dovnútra (sx), zvislé smerom dovnútra (sy); obe na ráme
+            let ax = if sx > 0.0 { x - hr / 2.0 } else { x - d + hr / 2.0 };
+            let vy = if sy > 0.0 { y - hr / 2.0 } else { y - d + hr / 2.0 };
+            k.obdlznik(ax, y - hr / 2.0, d, hr, 1.0, farba(u));
+            k.obdlznik(x - hr / 2.0, vy, hr, d, 1.0, farba(u));
         }
-        // rozmer v bodoch
-        let mut t = format!("{w} × {vy}");
+        let (cx, cy) = (((x0 + x1) / 2.0).round(), ((y0 + y1) / 2.0).round());
+        k.obdlznik(cx - d / 2.0, y0 - hr / 2.0, d, hr, 1.0, farba(Uchop::Horny));
+        k.obdlznik(cx - d / 2.0, y1 - hr / 2.0, d, hr, 1.0, farba(Uchop::Dolny));
+        k.obdlznik(x0 - hr / 2.0, cy - d / 2.0, hr, d, 1.0, farba(Uchop::Lavy));
+        k.obdlznik(x1 - hr / 2.0, cy - d / 2.0, hr, d, 1.0, farba(Uchop::Pravy));
+        // rozmer v bodoch na tmavom štítku vnútri výberu (pri malom výbere pod ním), vždy v ploche fotky
+        let (_, _, w, h) = o.vysledok();
+        let mut t = format!("{w} × {h}");
         if o.mriezka.is_some() {
             t += " · bezstratovo";
         }
-        let tw = self.pismo.sirka(&t, 13.0, 1.0) as i32 + 12;
-        let (lx, mut ly) = (sx0 + 6, sy0 + 8);
-        if sy1 - sy0 < 40 {
-            ly = sy1 + 8;
+        let tw = k.sirka_cisel(&t, TEXT_REZ) + 20.0;
+        let (lx, mut ly) = (x0 + 8.0, y0 + 8.0);
+        if y1 - y0 < 44.0 {
+            ly = y1 + 8.0;
         }
-        ly = ly.clamp(hore as i32 + 2, (dolu - 22).max(hore as i32 + 2));
-        ciara(p, lx, ly, tw, 20, 0x101113, 200);
-        p.text(&self.pismo, &t, (lx + 6) as f32, (ly + 15) as f32, 13.0, 1.0, 0xFFFFFF);
+        let ly = ly.clamp(hore + 4.0, (dolu - 26.0).max(hore + 4.0));
+        k.obdlznik_a(lx, ly, tw, 22.0, 11.0, 0x101113, 210.0);
+        let z = orchidea_vzhlad::kreslic::zakladna_v_strede(ly, 22.0, TEXT_REZ);
+        k.cisla(&t, lx + 10.0, z, TEXT_REZ, 0xFFFFFF);
     }
 
     /// Lišta nástrojov s bublinou pod kurzorom.
@@ -2858,6 +2909,7 @@ impl Prehliadac {
         let zapnute = |pv: Povel| match (pv, &self.orezanie) {
             (Povel::OrezPomer(x), Some(o)) => o.pomer == x,
             (Povel::Oznac, _) => self.oznaceny.is_some() && self.oznaceny == Some(self.aktualny),
+            (Povel::Orezat, Some(_)) => true,
             (Povel::Rezim, _) => self.oznaceny.is_some() && self.rezim != Rezim::Jeden,
             _ => false,
         };
@@ -2885,6 +2937,16 @@ impl Prehliadac {
             vstup: self.kluc_vstup.as_deref(),
             udaje: &udaje,
             chyba: self.chyba_xmp.as_deref(),
+            orezanie: self.orezanie.as_ref().map(|o| {
+                let (_, _, w, h) = o.vysledok();
+                panel_uprav::StavOrezania {
+                    pomer: o.pomer,
+                    na_vysku: o.na_vysku,
+                    rozmer: (w, h),
+                    mriezka: o.mriezka.map(|m| m.mcu),
+                    potvrdit: !o.cely_obraz(),
+                }
+            }),
         };
         panel_uprav::kresli(k, TEMA, &r, &stav);
         if let Some(pr) = self.pod_mysou_uprav.filter(|_| self.tah_posuvnika.is_none())

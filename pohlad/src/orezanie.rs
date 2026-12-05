@@ -9,9 +9,11 @@
 use orchidea_formaty::jpeg::bezstratovo::Mriezka;
 
 /// Pomer strán výberu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pomer {
     Volny,
+    /// Pomer strán pôvodného obrazu.
+    Povodny,
     Stvorec,
     P4x3,
     P3x2,
@@ -22,7 +24,7 @@ impl Pomer {
     /// Pomer v celých číslach (šírka, výška) na šírku.
     fn cela(self) -> Option<(usize, usize)> {
         match self {
-            Pomer::Volny => None,
+            Pomer::Volny | Pomer::Povodny => None,
             Pomer::Stvorec => Some((1, 1)),
             Pomer::P4x3 => Some((4, 3)),
             Pomer::P3x2 => Some((3, 2)),
@@ -33,7 +35,7 @@ impl Pomer {
     /// Šírka / výška na šírku (na výšku je to prevrátená hodnota).
     fn hodnota(self) -> Option<f32> {
         match self {
-            Pomer::Volny => None,
+            Pomer::Volny | Pomer::Povodny => None,
             Pomer::Stvorec => Some(1.0),
             Pomer::P4x3 => Some(4.0 / 3.0),
             Pomer::P3x2 => Some(1.5),
@@ -127,7 +129,26 @@ impl Orezanie {
     }
 
     fn pomer_hodnota(&self) -> Option<f32> {
-        self.pomer.hodnota().map(|r| if self.na_vysku && r != 1.0 { 1.0 / r } else { r })
+        let r = match self.pomer {
+            Pomer::Povodny => Some(self.obraz.0 as f32 / self.obraz.1.max(1) as f32),
+            p => p.hodnota(),
+        };
+        r.map(|r| if self.na_vysku && r != 1.0 { 1.0 / r } else { r })
+    }
+
+    /// Pomer v celých číslach (šírka, výška) pred otočením na výšku; pôvodný = rozmer obrazu v základnom tvare.
+    fn pomer_cele(&self) -> Option<(usize, usize)> {
+        match self.pomer {
+            Pomer::Povodny => {
+                let (a, b) = (self.obraz.0.max(1), self.obraz.1.max(1));
+                let (mut x, mut y) = (a, b);
+                while y != 0 {
+                    (x, y) = (y, x % y);
+                }
+                Some((a / x, b / x))
+            }
+            p => p.cela(),
+        }
     }
 
     /// Výber orezaný na obraz a s najmenším rozmerom.
@@ -304,7 +325,7 @@ impl Orezanie {
         x1 = x1.clamp(x0 + 1, sw.max(x0 + 1));
         y1 = y1.clamp(y0 + 1, sh.max(y0 + 1));
         // presný pomer strán aj po zarovnaní začiatku a zaokrúhlení: násobok a × b
-        if let Some((a, b)) = self.pomer.cela() {
+        if let Some((a, b)) = self.pomer_cele() {
             let (a, b) = if self.na_vysku { (b, a) } else { (a, b) };
             // najväčší násobok, ktorý sa zmestí do doterajšieho výberu (ten je v obraze)
             let k = ((x1 - x0) / a).min((y1 - y0) / b).max(1);
@@ -487,6 +508,14 @@ mod skusky {
         let (x, y, w, h) = o.vysledok();
         assert_eq!((w, h), (140, 140));
         assert_eq!((x, y), (100, 80));
+        // pôvodný pomer obrazu 600 × 400 = 3 : 2 presne, znova = na výšku 2 : 3
+        let mut o = Orezanie::novy(600, 400, Some((0, 0, 300, 300)), None);
+        o.nastav_pomer(Pomer::Povodny);
+        let (_, _, w, h) = o.vysledok();
+        assert_eq!(w * 2, h * 3, "{w}×{h}");
+        o.nastav_pomer(Pomer::Povodny);
+        let (_, _, w, h) = o.vysledok();
+        assert_eq!(w * 3, h * 2, "{w}×{h}");
     }
 
     #[test]

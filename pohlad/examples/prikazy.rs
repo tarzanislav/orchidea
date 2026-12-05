@@ -178,6 +178,7 @@ fn spusti(a: &[String]) -> Result<(), String> {
                         use orchidea_pohlad::orezanie::Pomer;
                         Vstup::Povel(Povel::OrezPomer(match t {
                             "1x1" => Pomer::Stvorec,
+                            "povodny" => Pomer::Povodny,
                             "4x3" => Pomer::P4x3,
                             "3x2" => Pomer::P3x2,
                             "16x9" => Pomer::P16x9,

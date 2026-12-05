@@ -7,11 +7,14 @@
 //! Kliknutie alebo ťahanie pridá jeden krok histórie s rozdielom k novej hodnote (späť ho vráti celý), hodnoty sú
 //! zaokrúhlené na 1 %. Klávesy J, K, G pridávajú kroky ako doteraz.
 
+use crate::orezanie::Pomer;
 use crate::panel::PrvokMeta;
 use orchidea_pismo::Pismo;
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{NADPIS, PANEL, POLE, POPIS, R, STITOK, TEXT, TLACIDLO_MALE, TLACIDLO_REZ};
+use orchidea_vzhlad::miery::{
+    NADPIS, PANEL, POLE, POPIS, R, STITOK, TEXT, TEXT_SILNY, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ,
+};
 use orchidea_vzhlad::prvky::{self, Druh, Stav};
 use orchidea_vzhlad::tema::Tema;
 
@@ -129,7 +132,34 @@ pub enum PrvokPanela {
     Pridaj,
     /// Pole na písanie nového slova.
     Vstup,
+    /// Pomer strán orezania.
+    Pomer(Pomer),
+    /// Orezanie na šírku / na výšku.
+    NaSirku,
+    NaVysku,
+    /// Orezať na výber (hlavná akcia panela orezania).
+    OrezPotvrd,
+    /// Zrušiť orezanie.
+    OrezZrus,
 }
+
+/// Pomery strán v paneli orezania (text štítku).
+pub const POMERY: [(Pomer, &str); 6] = [
+    (Pomer::Volny, "Voľný"),
+    (Pomer::Povodny, "Pôvodný"),
+    (Pomer::Stvorec, "1:1"),
+    (Pomer::P4x3, "4:3"),
+    (Pomer::P3x2, "3:2"),
+    (Pomer::P16x9, "16:9"),
+];
+
+/// Klávesy a myš v paneli orezania.
+const KLAVESY_OREZANIA: [(&str, &str); 4] = [
+    ("Nakresliť výber", "ťahať ľavým"),
+    ("Posunúť fotku", "ťahať pravým"),
+    ("Orezať", "Enter"),
+    ("Zrušiť", "Esc"),
+];
 
 impl PrvokPanela {
     /// Stále meno (skúšky, samotest okna).
@@ -145,6 +175,16 @@ impl PrvokPanela {
             PrvokPanela::Odober(_) => "odober",
             PrvokPanela::Pridaj => "pridaj",
             PrvokPanela::Vstup => "vstup",
+            PrvokPanela::Pomer(Pomer::Volny) => "orez_volny",
+            PrvokPanela::Pomer(Pomer::Povodny) => "orez_povodny",
+            PrvokPanela::Pomer(Pomer::Stvorec) => "orez_1x1",
+            PrvokPanela::Pomer(Pomer::P4x3) => "orez_4x3",
+            PrvokPanela::Pomer(Pomer::P3x2) => "orez_3x2",
+            PrvokPanela::Pomer(Pomer::P16x9) => "orez_16x9",
+            PrvokPanela::NaSirku => "orez_na_sirku",
+            PrvokPanela::NaVysku => "orez_na_vysku",
+            PrvokPanela::OrezPotvrd => "orez_potvrd",
+            PrvokPanela::OrezZrus => "orez_zrus",
         }
     }
 
@@ -186,6 +226,13 @@ impl PrvokPanela {
             }
             PrvokPanela::Posuvnik(Svetlo::Gama) => ("Gama – stredné tóny", Some("G, Shift+G")),
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
+            PrvokPanela::Pomer(Pomer::Volny) => ("Ľubovoľný pomer strán", None),
+            PrvokPanela::Pomer(Pomer::Povodny) => ("Pomer strán celej fotky – znova = na výšku", None),
+            PrvokPanela::Pomer(_) => ("Pevný pomer strán – znova kliknúť = na výšku", None),
+            PrvokPanela::NaSirku => ("Výber na šírku", None),
+            PrvokPanela::NaVysku => ("Výber na výšku", None),
+            PrvokPanela::OrezPotvrd => ("Orezať na výber", Some("Enter")),
+            PrvokPanela::OrezZrus => ("Zrušiť orezanie, obraz ostane", Some("Esc")),
         }
     }
 }
@@ -224,6 +271,8 @@ pub struct Rozlozenie {
     y_pod_stitkami: f32,
     /// Údaje (y základnej čiary prvého riadku, počet riadkov).
     udaje: Option<(f32, usize)>,
+    /// Panel orezania: rozmer výberu (y polí), bezstratovo (y), klávesy (y základnej čiary prvého riadku).
+    orezanie: Option<(f32, Option<f32>, f32)>,
 }
 
 /// Ďalšie y po nadpise sekcie.
@@ -270,6 +319,7 @@ fn rozloz_s(
         stitky: Vec::new(),
         y_pod_stitkami: 0.0,
         udaje: None,
+        orezanie: None,
     };
     let mut yy = y + OKRAJ;
     let oddel = |r: &mut Rozlozenie, yy: f32| {
@@ -368,6 +418,65 @@ fn rozloz_s(
     r
 }
 
+/// Rozloží panel orezania (variant A, `pohlad_a_orezanie.png`): pomer strán, rozmer výberu, bezstratovo pri JPEG,
+/// Orezať a Zrušiť, klávesy.
+pub fn rozloz_orezanie(pismo: &Pismo, x: f32, y: f32, vyska: f32, bezstratovo: bool) -> Rozlozenie {
+    let (sx, w) = (x + OKRAJ, PANEL - 2.0 * OKRAJ);
+    let mut r = Rozlozenie {
+        x,
+        y,
+        vyska,
+        prvky: Vec::new(),
+        nadpisy: Vec::new(),
+        oddelovace: Vec::new(),
+        y_rozmeru: 0.0,
+        histogram: None,
+        stitky: Vec::new(),
+        y_pod_stitkami: 0.0,
+        udaje: None,
+        orezanie: None,
+    };
+    let mut yy = y + OKRAJ;
+    r.nadpisy.push(("Pomer strán", yy));
+    r.prvky.push((
+        PrvokPanela::NaSirku,
+        [sx + w - 2.0 * TLACIDLO_MALE - 4.0, yy - 7.0, TLACIDLO_MALE, TLACIDLO_MALE],
+    ));
+    r.prvky.push((PrvokPanela::NaVysku, [sx + w - TLACIDLO_MALE, yy - 7.0, TLACIDLO_MALE, TLACIDLO_MALE]));
+    yy = po_nadpise(yy);
+    let mut cx = sx;
+    for (p, t) in POMERY {
+        let tw = pismo.sirka(t, TEXT.velkost, TEXT.hrubka) + 24.0;
+        if cx + tw > sx + w + 0.01 {
+            cx = sx;
+            yy += STITOK + 6.0;
+        }
+        r.prvky.push((PrvokPanela::Pomer(p), [cx, yy, tw, STITOK]));
+        cx += tw + 6.0;
+    }
+    yy += STITOK;
+    r.oddelovace.push(yy + 16.0);
+    yy += 33.0;
+    r.nadpisy.push(("Rozmer výberu", yy));
+    yy = po_nadpise(yy);
+    let y_poli = yy;
+    yy += 18.0 + POLE;
+    let y_bezstratovo = bezstratovo.then(|| {
+        r.oddelovace.push(yy + 16.0);
+        let b = yy + 33.0;
+        yy = b + 36.0;
+        b
+    });
+    yy += 20.0;
+    let ow = pismo.sirka("Orezať", TLACIDLO_REZ.velkost, TLACIDLO_REZ.hrubka) + 32.0;
+    let zw = pismo.sirka("Zrušiť", TLACIDLO_REZ.velkost, TLACIDLO_REZ.hrubka) + 32.0;
+    r.prvky.push((PrvokPanela::OrezPotvrd, [sx, yy, ow, TLACIDLO]));
+    r.prvky.push((PrvokPanela::OrezZrus, [sx + ow + 8.0, yy, zw, TLACIDLO]));
+    yy += TLACIDLO + 28.0;
+    r.orezanie = Some((y_poli, y_bezstratovo, yy));
+    r
+}
+
 impl Rozlozenie {
     /// Spodný okraj obsahu.
     fn dolu(&self) -> f32 {
@@ -433,6 +542,21 @@ pub struct StavPanela<'a> {
     pub udaje: &'a [(String, String)],
     /// Chyba posledného zápisu XMP.
     pub chyba: Option<&'a str>,
+    /// Režim orezania.
+    pub orezanie: Option<StavOrezania>,
+}
+
+/// Stav orezania pre panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StavOrezania {
+    pub pomer: Pomer,
+    pub na_vysku: bool,
+    /// Rozmer výberu v bodoch obrazu.
+    pub rozmer: (usize, usize),
+    /// Mriežka bezstratového orezania JPEG.
+    pub mriezka: Option<(usize, usize)>,
+    /// Výber nie je celý obraz (Orezať niečo urobí).
+    pub potvrdit: bool,
 }
 
 /// Histogram v rámčeku: tri kanály cez seba (odmocnina počtu – vidno aj malé počty), štvrtiny.
@@ -462,6 +586,30 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
     k.obdlznik(r.x, r.y, 1.0, r.vyska, 0.0, t.okraj);
     for &(n, y) in &r.nadpisy {
         k.text(n, sx, y + NADPIS.velkost, NADPIS, t.text);
+    }
+    if let (Some((y_poli, y_bez, y_klaves)), Some(o)) = (r.orezanie, s.orezanie) {
+        // rozmer výberu: šírka a výška s reťazou medzi nimi (zapnutá = pevný pomer strán)
+        let pw = (w - 2.0 * 6.0 - POLE) / 2.0;
+        k.text("Šírka", sx, y_poli + 11.0, POPIS, t.text_druhy);
+        prvky::pole(k, t, Stav::Bezny, sx, y_poli + 18.0, pw, &o.rozmer.0.to_string(), "bodov");
+        let pevny = o.pomer != Pomer::Volny;
+        let (rx, ry) = (sx + pw + 6.0, y_poli + 18.0);
+        prvky::tlacidlo(k, t, Druh::Ikona, Stav::Bezny, pevny, rx, ry, POLE, Some(Ikona::Retaz), None);
+        let vx = sx + pw + 6.0 + POLE + 6.0;
+        k.text("Výška", vx, y_poli + 11.0, POPIS, t.text_druhy);
+        prvky::pole(k, t, Stav::Bezny, vx, y_poli + 18.0, pw, &o.rozmer.1.to_string(), "bodov");
+        if let (Some(yb), Some((mw, mh))) = (y_bez, o.mriezka) {
+            k.text("Bezstratovo", sx, yb + 12.0, TEXT_SILNY, t.text);
+            k.text(&format!("prichytí sa k mriežke {mw} × {mh}"), sx, yb + 28.0, POPIS, t.text_druhy);
+            prvky::prepinac(k, t, Stav::Bezny, sx + w - 40.0, yb + 4.0, true);
+        }
+        for (i, (co, klaves)) in KLAVESY_OREZANIA.iter().enumerate() {
+            let y = y_klaves + i as f32 * 24.0;
+            k.text(co, sx, y, POPIS, t.text_druhy);
+            let kw = k.sirka(klaves, POPIS) + 12.0;
+            k.obdlznik(sx + w - kw, y - 13.0, kw, 18.0, 4.0, t.prvok_pod_mysou);
+            k.text(klaves, sx + w - kw + 6.0, y, POPIS, t.text);
+        }
     }
     if let Some(o) = r.histogram {
         k.text_vpravo("RGB", sx + w, o[1] - 14.0, TEXT, t.text_druhy);
@@ -498,6 +646,27 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             }
         };
         match p {
+            PrvokPanela::Pomer(pm) => {
+                let vybrany = s.orezanie.is_some_and(|o| o.pomer == pm);
+                let text = POMERY.iter().find(|(q, _)| *q == pm).map_or("", |(_, t)| t);
+                prvky::stitok(k, t, stav(true), x, y, text, vybrany, ph);
+            }
+            PrvokPanela::NaSirku | PrvokPanela::NaVysku => {
+                let vysku = p == PrvokPanela::NaVysku;
+                let o = s.orezanie;
+                // štvorec ani voľný pomer nemajú orientáciu
+                let aktivny = o.is_some_and(|o| !matches!(o.pomer, Pomer::Volny | Pomer::Stvorec));
+                let vybrane = aktivny && o.is_some_and(|o| o.na_vysku == vysku);
+                let ik = if vysku { Ikona::NaVysku } else { Ikona::NaSirku };
+                prvky::tlacidlo(k, t, Druh::Ikona, stav(aktivny), vybrane, x, y, ph, Some(ik), None);
+            }
+            PrvokPanela::OrezPotvrd => {
+                let a = s.orezanie.is_some_and(|o| o.potvrdit);
+                prvky::tlacidlo(k, t, Druh::Hlavne, stav(a), false, x, y, ph, None, Some("Orezať"));
+            }
+            PrvokPanela::OrezZrus => {
+                prvky::tlacidlo(k, t, Druh::Druhe, stav(true), false, x, y, ph, None, Some("Zrušiť"));
+            }
             PrvokPanela::Hviezda(n) => {
                 let plna = nahlad.map_or(s.hodnotenie.unwrap_or(0) >= n, |h| h >= n);
                 let (ik, f) = match (plna, nahlad.is_some()) {
@@ -655,5 +824,30 @@ mod skusky {
             .map(|(_, [_, y, _, _])| *y as i32)
             .collect();
         assert!(riadky.len() <= RIADKOV_STITKOV, "{riadky:?}");
+    }
+
+    #[test]
+    fn panel_orezania() {
+        let p = Pismo::stonka();
+        for bez in [false, true] {
+            let r = rozloz_orezanie(&p, 1120.0, 52.0, 848.0, bez);
+            for (q, _) in POMERY {
+                let (x, y) = r.stred(PrvokPanela::Pomer(q)).unwrap();
+                assert_eq!(r.na_bode(x, y), Some(PrvokPanela::Pomer(q)));
+            }
+            for q in
+                [PrvokPanela::NaSirku, PrvokPanela::NaVysku, PrvokPanela::OrezPotvrd, PrvokPanela::OrezZrus]
+            {
+                let (x, y) = r.stred(q).unwrap();
+                assert_eq!(r.na_bode(x, y), Some(q), "{q:?}");
+                assert!(q.id().starts_with("orez_"));
+            }
+            for (i, (_, [x, y, w, h])) in r.prvky.iter().enumerate() {
+                assert!(*x >= 1140.0 && x + w <= 1420.0 + 0.01, "{i}");
+                for (_, [x2, y2, w2, h2]) in &r.prvky[i + 1..] {
+                    assert!(x + w <= *x2 || x2 + w2 <= *x || y + h <= *y2 || y2 + h2 <= *y, "prekryv {i}");
+                }
+            }
+        }
     }
 }
