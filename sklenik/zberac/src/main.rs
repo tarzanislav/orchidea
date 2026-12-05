@@ -38,6 +38,8 @@ mod pocasie;
 mod prehlad;
 mod siet;
 mod sklad;
+// H17: služba sledovania pozretého – nastavenie z okna (PC), odovzdanie serveru a krabičkám, overenie tokenu
+mod sledovanie;
 mod spojenia;
 mod stahovanie;
 mod synchronizacia;
@@ -456,6 +458,9 @@ fn main() {
         // neúspešných hľadaniach servera (ako pri výpadku servera)
         server_nazive: std::sync::atomic::AtomicBool::new(!server),
         spojenia: Default::default(),
+        // H17: nastavenie služby sledovania pozretého – priečinok nastavenia ORCHIDEA (PC %APPDATA%\ORCHIDEA, server
+        // /run/orchidea-zberac v pamäti), nikdy priečinok MERANIA
+        sledovanie: sledovanie::subor(),
     });
     // A3 (2. 12.): server sleduje od štartu aj krabičky známe zo skladu (priečinok „NN …“), posledný čas z denníka
     if z.server {
@@ -555,6 +560,7 @@ fn main() {
             let mut nonce = synchronizacia::Nonce::default();
             let mut neuspechy = 0u32;
             let mut chyba_prevzatia = String::new();
+            let mut chyba_sledovania = String::new();
             // ohlásený stav (None = po štarte ešte nič) – riadok do denníka len pri zmene
             let mut ohlasene: Option<bool> = None;
             loop {
@@ -580,6 +586,24 @@ fn main() {
                                 )),
                                 Ok(_) => {}
                                 Err(e) => hlas(&format!("synchronizácia so serverom zlyhala: {e}")),
+                            }
+                            // H17: nastavenie služby sledovania pozretého z okna – serveru len novšia verzia (do
+                            // denníka len verzia a stav, rovnaká chyba len raz)
+                            if let Some(p) = z.sledovanie.as_deref() {
+                                match sledovanie::posli_serveru(&mut sv, p) {
+                                    Ok(Some(popis)) => {
+                                        chyba_sledovania.clear();
+                                        hlas(&format!(
+                                            "služba sledovania pozretého: nastavenie odovzdané serveru ({popis})"
+                                        ))
+                                    }
+                                    Ok(None) => chyba_sledovania.clear(),
+                                    Err(e) if e != chyba_sledovania => {
+                                        hlas(&format!("služba sledovania pozretého: {e}"));
+                                        chyba_sledovania = e;
+                                    }
+                                    Err(_) => {}
+                                }
                             }
                             // R272: novú verziu zberača pre Windows si PC prevezme zo servera (inštalácia kliknutím
                             // v okne alebo pri ďalšom spustení)
@@ -777,6 +801,7 @@ mod skusky {
             server: true,
             server_nazive: Default::default(),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -849,6 +874,7 @@ mod skusky {
             server: false,
             server_nazive: Default::default(),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, h, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -902,6 +928,7 @@ mod skusky {
             server: false,
             server_nazive: std::sync::atomic::AtomicBool::new(false),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, h, p)) = na_slucke(z.clone()) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -973,6 +1000,7 @@ mod skusky {
             server: false,
             server_nazive: Default::default(),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1076,6 +1104,7 @@ mod skusky {
             server: true,
             server_nazive: Default::default(),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1187,6 +1216,7 @@ mod skusky {
             server: true,
             server_nazive: Default::default(),
             spojenia: Default::default(),
+            sledovanie: None,
         });
         let Some((a, _, p)) = na_slucke(z) else {
             eprintln!("slučka nie je dostupná – skúška vynechaná");
@@ -1220,6 +1250,107 @@ mod skusky {
         );
         let _ = std::fs::remove_dir_all(&ds);
         let _ = std::fs::remove_dir_all(&dp);
+    }
+
+    /// H17: nastavenie služby sledovania pozretého cez slučku – PC ho uloží (okno), pri synchronizácii odovzdá
+    /// serveru (len novšiu verziu), krabička (kód KORENÍ ako v KLÍČI) si ho vyžiada so svojou verziou; odobratie
+    /// príde ako vyššia verzia; PC bez servera odpovedá krabičke sám. Token ani adresa nie sú v riadkoch denníka ani
+    /// v priečinku MERANIA (servera aj PC); cudzí kľúč nedostane nič.
+    #[test]
+    fn h17_sledovanie_pc_server_krabicka() {
+        use sklenik_korene::sledovanie::{self as ks, Prijate};
+        const TOKEN: &str = "tajny-token-123";
+        let (ds, dp, dn) = (docasny("h17-server"), docasny("h17-pc"), docasny("h17-nastavenie"));
+        let (subor_servera, subor_pc) =
+            (dn.join("server").join(sledovanie::SUBOR), dn.join("pc").join(sledovanie::SUBOR));
+        let kluc = [17u8; 32];
+        let hlasene = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let zberac = |koren: &std::path::Path, server: bool, subor: &std::path::Path| {
+            let h = hlasene.clone();
+            Arc::new(siet::Zberac {
+                sklad: sklad::Sklad::novy(koren).unwrap(),
+                ponuky: aktualizacia::Ponuky::novy(koren),
+                kluc: Box::new(move || Some(kluc)),
+                cas: || (2026, 12, 5, 12, 0, 0),
+                hlas: Box::new(move |t| h.lock().unwrap().push(t.to_string())),
+                server,
+                server_nazive: Default::default(),
+                spojenia: Default::default(),
+                sledovanie: Some(subor.to_path_buf()),
+            })
+        };
+        let Some((a, _, p)) = na_slucke(zberac(&ds, true, &subor_servera)) else {
+            eprintln!("slučka nie je dostupná – skúška vynechaná");
+            return;
+        };
+        let server = SocketAddr::from((a, p));
+        let t = Duration::from_secs(5);
+        let identita = Sprava::nova()
+            .s("zariadenie", "Raspberry Pi 5 Model B Rev 1.0")
+            .s("mac", "2c:cf:67:00:00:06")
+            .s("verzia", "h17h17a")
+            .s("beh", "beh-h17");
+        let mut n = 0u8;
+        let mut krabicka = |adresa: SocketAddr, verzia: u64, k: [u8; 32]| {
+            n += 1;
+            let s =
+                identita.clone().s("ziadost", ks::ZIADOST).s(sledovanie::POLE_VERZIE, &verzia.to_string());
+            zber::poziadaj(adresa, &k, &[n; 12], &s, t).map(|b| ks::rozober_odpoved(&b).unwrap())
+        };
+        // server zatiaľ nič nemá
+        assert_eq!(krabicka(server, 0, kluc).unwrap(), Prijate::Nezname);
+        // PC: okno uloží nastavenie, synchronizácia ho odovzdá serveru (druhý raz už nič)
+        let v1 = sledovanie::uloz_platne(&subor_pc, "sluzba.example", TOKEN).unwrap();
+        let mut sv =
+            synchronizacia::SietovyServer { adresa: server, kluc, nonce: synchronizacia::Nonce::default() };
+        assert_eq!(sledovanie::posli_serveru(&mut sv, &subor_pc).unwrap(), Some(v1.popis()));
+        assert_eq!(sledovanie::posli_serveru(&mut sv, &subor_pc).unwrap(), None);
+        // krabička bez nastavenia dostane celé, s rovnakou verziou len verziu
+        assert_eq!(krabicka(server, 0, kluc).unwrap(), Prijate::Nove(v1.clone()));
+        assert_eq!(krabicka(server, v1.verzia, kluc).unwrap(), Prijate::BezZmeny(v1.verzia));
+        assert!(krabicka(server, 0, [1; 32]).is_err(), "cudzí kľúč nedostane nič");
+        // odobratie: vyššia verzia na serveri aj u krabičky
+        let v2 = sledovanie::odober(&subor_pc).unwrap().unwrap();
+        assert_eq!(sledovanie::posli_serveru(&mut sv, &subor_pc).unwrap(), Some(v2.popis()));
+        let Prijate::Nove(o) = krabicka(server, v1.verzia, kluc).unwrap() else {
+            panic!("odobratie neprišlo")
+        };
+        assert_eq!((o.verzia, o.sluzba()), (v2.verzia, None));
+        // server neprijme staršiu verziu (napr. od staršieho PC) – nastav priamo
+        let stara = ks::Nastavenie::platne(v1.verzia, "https://sluzba.example", TOKEN).unwrap();
+        let r = zber::posli(
+            server,
+            &kluc,
+            &[200; 12],
+            &Sprava::nova().s("ziadost", ks::ZIADOST_NASTAV).s_obsahom(stara.do_textu().into_bytes()),
+            t,
+        )
+        .unwrap();
+        assert_eq!(ks::verzia_z_odpovede(&r), Some(v2.verzia));
+        // PC bez servera (server nebeží) odpovedá krabičke sám zo svojho súboru; serverové žiadosti PC odmietne
+        let pc = zberac(&dp, false, &subor_pc);
+        let Some((a2, _, p2)) = na_slucke(pc) else { return };
+        let pc_adresa = SocketAddr::from((a2, p2));
+        assert_eq!(krabicka(pc_adresa, 0, kluc).unwrap(), Prijate::Nove(v2.clone()));
+        let r =
+            zber::posli(pc_adresa, &kluc, &[201; 12], &Sprava::nova().s("ziadost", ks::ZIADOST_VERZIA), t)
+                .unwrap();
+        assert!(r.starts_with("chyba"), "{r}");
+        // token ani adresa nikde v riadkoch denníka a v priečinkoch MERANIA; súbory nastavenia mimo nich
+        let riadky = hlasene.lock().unwrap().clone();
+        assert!(riadky.iter().any(|r| r.contains("služba sledovania pozretého")), "{riadky:?}");
+        for r in &riadky {
+            assert!(!r.contains(TOKEN) && !r.contains("sluzba.example"), "{r}");
+        }
+        for koren in [&ds, &dp] {
+            for c in synchronizacia::zoznam(koren).keys() {
+                let obsah = std::fs::read(koren.join(c)).unwrap_or_default();
+                let obsah = String::from_utf8_lossy(&obsah);
+                assert!(!obsah.contains(TOKEN) && !obsah.contains("sluzba.example"), "{c}");
+            }
+        }
+        assert!(!subor_servera.starts_with(&ds) && !subor_pc.starts_with(&dp));
+        let _ = (std::fs::remove_dir_all(&ds), std::fs::remove_dir_all(&dp), std::fs::remove_dir_all(&dn));
     }
 
     /// R266: denník – riadok s dátumom hneď v súbore; príliš veľký sa presunie do staršieho. Vo WebAssembly

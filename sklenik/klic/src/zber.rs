@@ -380,6 +380,9 @@ fn posli_rad() -> Result<(), String> {
                     s.posledna_chyba = None;
                 }
                 crate::aktualizacia::po_odpovedi(&o);
+                // H17: nastavenie služby sledovania pozretého – najviac raz za 15 min, vo vlastnom vlákne
+                #[cfg(target_pointer_width = "64")]
+                crate::pozrete::po_odpovedi_zberaca();
             }
             Ok(o) => return Err(format!("zberač: {o}")),
             Err(e) => {

@@ -423,6 +423,11 @@ impl Obrazovka {
 
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
+    // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
+    // posiela hostiteľ prehrávača cez `pozrete::nahlas` (F/D)
+    if !crate::pozrete::spusti_v_tv() {
+        println!("sledovanie pozretého: karta s nastavením ORCHIDEA nie je – vlákno nebeží");
+    }
     // tlačidlá od správcu systému (a správy vlákna S3 – R434) v jednom kanáli
     let (tx, rx) = mpsc::channel::<Vstup>();
     let tx_s3 = tx.clone();

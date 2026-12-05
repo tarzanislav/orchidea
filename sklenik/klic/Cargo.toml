@@ -42,6 +42,8 @@ lyra-prud.workspace = true
 lyra-iptv.workspace = true
 # D-DOPLNKY (A): doplnky médií – zbierka na karte, klient cez sieť KLÍČA, skúška `klic --doplnky` (`doplnky.rs`)
 lyra-doplnky.workspace = true
+# H17 (A): služba sledovania pozretého – nastavenie z PC, fronta hlásení na karte, vlákno odosielania (`pozrete.rs`)
+lyra-pozrete.workspace = true
 
 [lints]
 workspace = true

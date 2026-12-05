@@ -42,6 +42,9 @@ pub struct Zberac {
     pub server_nazive: std::sync::atomic::AtomicBool,
     /// A3: posledné spojenie každej krabičky (hlásenie krabičky, ktorá sa dlho neozvala).
     pub spojenia: crate::spojenia::Spojenia,
+    /// H17: súbor nastavenia služby sledovania pozretého (priečinok nastavenia ORCHIDEA, nikdy MERANIA) –
+    /// [`crate::sledovanie`]; `None` = zberač ho nepozná (krabičky dostanú „nezname“).
+    pub sledovanie: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for Zberac {
@@ -217,6 +220,8 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                     | "ponuka-zberaca"
                     | "popis-zberaca"
                     | "kus-zberaca"
+                    | sklenik_korene::sledovanie::ZIADOST_VERZIA
+                    | sklenik_korene::sledovanie::ZIADOST_NASTAV
             )
         ) {
             // R272: zberač sa nevymení, kým krabičky posielajú
@@ -247,6 +252,35 @@ fn obsluz(z: &Zberac, mut t: TcpStream) {
                 (zber::odpoved_bajty(&kluc, &nonce, r.as_deref().map_err(String::as_str)), popis)
             }
             Some("ponuka") => (zber::odpoved(&kluc, &nonce, &format!("ok{}", ponuka(z, &sprava))), None),
+            // H17: krabička si pýta nastavenie služby sledovania pozretého (celé len pri vyššej verzii); do okna len
+            // verzia a stav, raz na krabičku a verziu – nikdy adresa ani token
+            Some(sklenik_korene::sledovanie::ZIADOST) => {
+                let (d, popis) = crate::sledovanie::odpoved_krabicke(z.sledovanie.as_deref(), &sprava);
+                let kto = z.sklad.kto(&sprava);
+                let popis = popis
+                    .filter(|p| z.ponuky.prvy_raz(&kto, &format!("sledovanie {p}")))
+                    .map(|p| format!("{kto}: služba sledovania pozretého – nastavenie odovzdané ({p})"));
+                (zber::odpoved_bajty(&kluc, &nonce, Ok(&d)), popis)
+            }
+            // H17: PC sa pýta na verziu nastavenia servera a posiela novšie (len server ho prijme)
+            Some(sklenik_korene::sledovanie::ZIADOST_VERZIA) if z.server => {
+                let v = z.sledovanie.as_deref().map_or(0, crate::sledovanie::verzia);
+                (zber::odpoved(&kluc, &nonce, &format!("ok verzia={v}")), None)
+            }
+            Some(sklenik_korene::sledovanie::ZIADOST_NASTAV) if z.server => {
+                match z.sledovanie.as_deref().map(|p| crate::sledovanie::prijmi_od_pc(p, &sprava.obsah)) {
+                    Some(Ok((v, ulozene))) => (
+                        zber::odpoved(&kluc, &nonce, &format!("ok verzia={v}")),
+                        ulozene
+                            .map(|p| format!("služba sledovania pozretého: nastavenie od PC prijaté ({p})")),
+                    ),
+                    Some(Err(e)) => (
+                        zber::odpoved(&kluc, &nonce, &format!("chyba {e}")),
+                        Some(format!("{od}: služba sledovania pozretého – {e}")),
+                    ),
+                    None => (zber::odpoved(&kluc, &nonce, "chyba priečinok nastavenia nie je známy"), None),
+                }
+            }
             // A11: záložný zberač (zrkadlo) na PC sa synchronizuje so serverom
             Some("zoznam" | "subor" | "odtlacok") if z.server => {
                 let r = crate::synchronizacia::odpoved_bajty(&z.sklad.koren, &sprava);

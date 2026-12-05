@@ -25,6 +25,8 @@ pub mod oprava_fat;
 /// Počasie Open-Meteo bez siete – adresa, rozbor odpovede, časy otázok; zberač (R276) aj Domov TV (A14, 4. 12. 2026).
 pub mod pocasie;
 mod pole;
+/// Služba sledovania pozretého – prenos nastavenia PC → server zberača → krabičky (H17, 5. 12. 2026).
+pub mod sledovanie;
 pub mod zber;
 
 pub use pole::x25519;
