@@ -438,6 +438,7 @@ def kalendar_z_clankov_dni(wiki):
     vysledok = {"CZ": {}, "SK": {}}
     surove = {}
     najvyssia = 0
+    diagnostika = {}
     for nazov, (m, d) in nazvy.items():
         if nazov not in st:
             continue
@@ -455,6 +456,9 @@ def kalendar_z_clankov_dni(wiki):
                     rozbalene[i] = x
             except Chyba as e:
                 print(f"{wiki} {nazov}: šablóny sa nerozbalili ({e})", file=sys.stderr)
+        if wiki == "cs":
+            diagnostika[f"{m:02}-{d:02}"] = {"t": vyber_na_diagnostiku(text), "r": [
+                [useky[i][2], rozbalene[i]] for i in sablony] if rozbalene else []}
         for k in ("CZ", "SK"):
             mena, sviatky = den_z_usekov(useky, k, rozbalene)
             if mena or sviatky:
@@ -465,9 +469,36 @@ def kalendar_z_clankov_dni(wiki):
             nazov = nazov_dna(wiki, m, d)
             if nazov in st:
                 vypis_ukazku(f"{wiki}:{nazov}", st[nazov][0])
+    if diagnostika:
+        vypis_diagnostiku(diagnostika)
     prvy, posledny = nazov_dna(wiki, 1, 1), nazov_dna(wiki, 12, 31)
     popis = f"{wiki}.wikipedia.org – články dní roka „{prvy}“ … „{posledny}“"
     return vysledok, surove, popis, najvyssia
+
+
+def vyber_na_diagnostiku(text):
+    """DOČASNÉ (H16, 5. 12. 2026): článok dňa bez sekcií Události, Narození, Úmrtí – na rozbor mimo CI."""
+    out, vynechaj = [], False
+    for r in text.split("\n"):
+        h = NADPIS.match(r.strip())
+        if h and len(h.group(1)) == 2:
+            vynechaj = bool(re.search(r"Událost|Narozen|Úmrt", h.group(2)))
+            out.append(r)
+            continue
+        if not vynechaj:
+            out.append(r)
+    return "\n".join(out)
+
+
+def vypis_diagnostiku(diagnostika):
+    """DOČASNÉ (H16): výber článkov dní cs (gzip + base64) do záznamu behu – rozbor sa ladí mimo CI."""
+    import base64
+    import gzip
+    data = base64.b64encode(gzip.compress(json.dumps(diagnostika, ensure_ascii=False).encode())).decode()
+    print(f"@@SUROVE-ZACIATOK@@ {len(data)}", file=sys.stderr)
+    for i in range(0, len(data), 4000):
+        print("@@SUROVE@@ " + data[i:i + 4000], file=sys.stderr)
+    print("@@SUROVE-KONIEC@@", file=sys.stderr)
 
 
 def mesiac_v(text):
