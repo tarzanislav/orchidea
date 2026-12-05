@@ -962,6 +962,14 @@ impl RelaciaIptv {
         (r, vec![PrikazIptv::Otvor])
     }
 
+    /// H26 (5. 12. 2026): relácia otvorená z Nastavení → Zdroje IPTV – rovno pridanie zdroja (zoznam M3U alebo
+    /// Xtream); po overení vlákno pošle stanice, Späť zavrie.
+    pub fn nova_pridanie(st: orchidea_vzhlad::miery::StupnicaTv, mierka: f32) -> RelaciaIptv {
+        let (mut r, _) = RelaciaIptv::nova(st, mierka);
+        r.obrazovka = ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(st)));
+        r
+    }
+
     /// Obraz obrazovky (`None` = čaká sa na vlákno – ostáva Domov).
     pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
         match &self.obrazovka {

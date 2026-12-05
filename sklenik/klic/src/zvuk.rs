@@ -629,12 +629,37 @@ pub mod film {
         sys::ioctl_raz(fd, HW_REFINE, &mut p).is_ok()
     }
 
-    /// Nájde výstup zvuku HDMI: karty s „hdmi“ v mene najprv; na Amlogicu nastaví cestu (R230), na RPi preskočí
-    /// port bez monitora (R263). Vyskúša (bez prehrávania) formáty, frekvencie a kanály, ktoré ovládač prijme.
-    /// Volať až keď beží obraz (vc4 inak zvuk neotvorí – R229).
+    /// H26 (5. 12. 2026): prednostná karta zvuku z Nastavení na TV (meno karty ALSA) v tomto procese.
+    static PREDNOSTNY_VYSTUP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+    /// H26: nastaví prednostnú kartu zvuku pre ďalšie prehrávanie v tomto procese (`None` = predvolené poradie).
+    pub fn nastav_prednostny_vystup(meno: Option<String>) {
+        *PREDNOSTNY_VYSTUP.lock().unwrap_or_else(|e| e.into_inner()) = meno;
+    }
+
+    /// Prednostná karta: nastavená v procese, inak z prostredia (proces prehrávača spustený z Domova).
+    fn prednostny_vystup() -> Option<String> {
+        PREDNOSTNY_VYSTUP
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .or_else(|| std::env::var(crate::nastavenia_tv::PREMENNA_VYSTUP).ok())
+            .filter(|m| !m.is_empty())
+    }
+
+    /// Poradie skúšania kariet: prednostná z Nastavení (ak je), potom karty s „hdmi“ v mene, potom ostatné.
+    pub fn zorad_zariadenia(zariadenia: &mut [(String, String)], prednostny: Option<&str>) {
+        zariadenia.sort_by_key(|(_, meno)| {
+            (Some(meno.as_str()) != prednostny, !meno.to_lowercase().contains("hdmi"))
+        });
+    }
+
+    /// Nájde výstup zvuku: prednostná karta z Nastavení na TV (H26), inak karty s „hdmi“ v mene najprv; na Amlogicu
+    /// nastaví cestu (R230), na RPi preskočí port bez monitora (R263). Vyskúša (bez prehrávania) formáty, frekvencie
+    /// a kanály, ktoré ovládač prijme. Volať až keď beží obraz (vc4 inak zvuk neotvorí – R229).
     pub fn najdi_vystup() -> Result<VystupZvuku, String> {
         let mut zariadenia = zariadenia();
-        zariadenia.sort_by_key(|(_, meno)| !meno.to_lowercase().contains("hdmi"));
+        zorad_zariadenia(&mut zariadenia, prednostny_vystup().as_deref());
         let mut karty = std::collections::BTreeSet::new();
         let mut chyby = Vec::new();
         for (z, meno) in zariadenia {
@@ -876,6 +901,20 @@ pub mod film {
     #[cfg(test)]
     mod skusky {
         use super::*;
+
+        #[test]
+        fn poradie_kariet_s_prednostnou_h26() {
+            let mut z: Vec<(String, String)> = [("pcmC0D0p", "Headphones"), ("pcmC1D0p", "vc4hdmi0")]
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+            zorad_zariadenia(&mut z, None);
+            assert_eq!(z[0].1, "vc4hdmi0", "bez voľby HDMI najprv");
+            zorad_zariadenia(&mut z, Some("Headphones"));
+            assert_eq!(z[0].1, "Headphones");
+            zorad_zariadenia(&mut z, Some("neexistuje"));
+            assert_eq!(z[0].1, "vc4hdmi0");
+        }
 
         /// EDID s blokom CTA-861: základný blok (128 B) + rozšírenie s dátovými blokmi.
         fn edid(bloky: &[&[u8]], priznaky: u8) -> Vec<u8> {
