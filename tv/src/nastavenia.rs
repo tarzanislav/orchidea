@@ -10,6 +10,11 @@
 //! Pohyb ako v nastaveniach servera médií S3: hore a dole po riadkoch (nadpisy skupín sa preskakujú, obrazovka sa
 //! posúva), OK otvorí výber vpravo (šípky, OK vyberie, Späť alebo ◀ zavrie) alebo otvorí obrazovku zdroja; riadky
 //! s informáciou sa dajú zamerať (aby sa k nim dalo posunúť), OK na nich nič nerobí. Späť zavrie nastavenia.
+//!
+//! **Potvrdenie rozlíšenia** (A #22 7440591009): po zmene režimu hostiteľ pošle [`UdalostSystemu::PotvrdRezim`]
+//! s počtom sekúnd do návratu (každú sekundu nové číslo – obrazovka nemá časovač) a obrazovka ukáže okno
+//! „Ponechať toto rozlíšenie?“ – OK na Ponechať vráti [`PrikazSystemu::PonechajRezim`], Vrátiť alebo Späť
+//! [`PrikazSystemu::VratRezim`]; keď čas vyprší, vráti režim hostiteľ a okno zavrie (`PotvrdRezim(None)`).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -125,6 +130,10 @@ pub enum PrikazSystemu {
     Doplnky,
     /// otvoriť zdroje IPTV
     ZdrojeIptv,
+    /// nové rozlíšenie ponechať (potvrdené v čase)
+    PonechajRezim,
+    /// vrátiť predchádzajúce rozlíšenie
+    VratRezim,
     Zavriet,
 }
 
@@ -141,6 +150,8 @@ pub enum UdalostSystemu {
     Udaje(Box<UdajeSystemu>),
     /// nová stupnica (zmena veľkosti písma alebo televízora)
     Stupnica(StupnicaTv),
+    /// potvrdenie nového rozlíšenia: `Some(s)` = otvoriť okno alebo obnoviť odpočet, `None` = zavrieť
+    PotvrdRezim(Option<u32>),
     Kluc(Kluc),
 }
 
@@ -197,6 +208,8 @@ pub enum OknoSystemu {
     Ziadne,
     /// výber hodnoty riadku; zameraná možnosť
     Vyber(RiadokSystemu, usize),
+    /// potvrdenie rozlíšenia: sekundy do návratu, `true` = zamerané Ponechať
+    PotvrdenieRezimu(u32, bool),
 }
 
 /// Obrazovka Nastavenia systému.
@@ -509,8 +522,59 @@ impl NastaveniaSystemu {
                 self.zostav(predtym);
                 OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
             }
+            UdalostSystemu::PotvrdRezim(Some(s)) => {
+                let ponechat = match self.okno {
+                    OknoSystemu::PotvrdenieRezimu(_, p) => p,
+                    _ => true,
+                };
+                let bolo = matches!(self.okno, OknoSystemu::PotvrdenieRezimu(..));
+                self.okno = OknoSystemu::PotvrdenieRezimu(s, ponechat);
+                // otvorenie prekreslí všetko (stmavenie), odpočet len okno
+                OdozvaSystemu {
+                    prikaz: None,
+                    prekresli: if bolo { Some(self.oblast_potvrdenia()) } else { Self::cela() },
+                }
+            }
+            UdalostSystemu::PotvrdRezim(None) => {
+                if !matches!(self.okno, OknoSystemu::PotvrdenieRezimu(..)) {
+                    return OdozvaSystemu::default();
+                }
+                self.okno = OknoSystemu::Ziadne;
+                OdozvaSystemu { prikaz: None, prekresli: Self::cela() }
+            }
             UdalostSystemu::Kluc(k) => self.kluc(k),
         }
+    }
+
+    /// Rozmer okna potvrdenia (šírka, výška) a riadky textu.
+    fn rozmer_potvrdenia(&self, k: &Kreslic, j: Jazyk, s: u32) -> (f32, f32, Vec<String>) {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let w = r(1000.0).min(W - 2.0 * TV_OKRAJ_X);
+        let p = r(48.0);
+        let mut riadky =
+            prvky_tv::zalom(k, texty::text(j, "nastavenia.potvrdenie.otazka"), w - 2.0 * p, st.nadpis);
+        let n_nadpis = riadky.len();
+        let popis = texty::text_s(j, "nastavenia.potvrdenie.popis", &[("s", &s.to_string())]);
+        riadky.extend(prvky_tv::zalom(k, &popis, w - 2.0 * p, st.text));
+        let th = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
+        let h = 2.0 * p
+            + n_nadpis as f32 * prvky_tv::rozstup_riadkov(st.nadpis)
+            + (riadky.len() - n_nadpis) as f32 * prvky_tv::rozstup_riadkov(st.text)
+            + r(16.0)
+            + r(32.0)
+            + th;
+        (w, h.min(H - 2.0 * TV_OKRAJ_Y), riadky)
+    }
+
+    /// Oblasť okna potvrdenia (s rezervou na rámik zamerania) – pri odpočte sa prekreslí len ona. Výška sa počíta
+    /// pre najdlhší text odpočtu (dve číslice), aby sa oblasť medzi sekundami nemenila.
+    fn oblast_potvrdenia(&self) -> Obdlznik {
+        let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let h = Jazyk::VSETKY.iter().map(|j| self.rozmer_potvrdenia(&k, *j, 88).1).fold(0.0, f32::max);
+        let w = self.stupnica.rozmer(1000.0).min(W - 2.0 * TV_OKRAJ_X);
+        let d = 16.0;
+        Obdlznik::novy((W - w) / 2.0 - d, (H - h) / 2.0 - d, w + 2.0 * d, h + 2.0 * d)
     }
 
     fn vyber(&mut self, r: RiadokSystemu, i: usize) -> PrikazSystemu {
@@ -542,6 +606,24 @@ impl NastaveniaSystemu {
 
     fn kluc(&mut self, k: Kluc) -> OdozvaSystemu {
         let nic = OdozvaSystemu::default();
+        if let OknoSystemu::PotvrdenieRezimu(s, ponechat) = self.okno {
+            return match k {
+                Kluc::Vlavo | Kluc::Vpravo => {
+                    self.okno = OknoSystemu::PotvrdenieRezimu(s, !ponechat);
+                    OdozvaSystemu { prikaz: None, prekresli: Some(self.oblast_potvrdenia()) }
+                }
+                Kluc::Ok | Kluc::Spat => {
+                    self.okno = OknoSystemu::Ziadne;
+                    let prikaz = if k == Kluc::Ok && ponechat {
+                        PrikazSystemu::PonechajRezim
+                    } else {
+                        PrikazSystemu::VratRezim
+                    };
+                    OdozvaSystemu { prikaz: Some(prikaz), prekresli: Self::cela() }
+                }
+                _ => nic,
+            };
+        }
         if let OknoSystemu::Vyber(r, i) = self.okno {
             let n = self.moznosti(Jazyk::Sk, r).0.len();
             match k {
@@ -678,10 +760,52 @@ impl NastaveniaSystemu {
                 }
             }
         }
-        if let OknoSystemu::Vyber(rd, zam) = self.okno {
-            self.kresli_vyber(&mut k, v, rd, zam);
+        match self.okno {
+            OknoSystemu::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
+            OknoSystemu::PotvrdenieRezimu(s, ponechat) => self.kresli_potvrdenie(&mut k, v, s, ponechat),
+            OknoSystemu::Ziadne => {}
         }
         k
+    }
+
+    fn kresli_potvrdenie(&self, k: &mut Kreslic, v: &Vzhlad, s: u32, ponechat: bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        k.obdlznik_a(0.0, 0.0, W, H, 0.0, 0x000000, 140.0);
+        let (w, h, riadky) = self.rozmer_potvrdenia(k, j, s);
+        let n_nadpis =
+            prvky_tv::zalom(k, texty::text(j, "nastavenia.potvrdenie.otazka"), w - 2.0 * r(48.0), st.nadpis)
+                .len();
+        let p = r(48.0);
+        let (x, y) = ((W - w) / 2.0, (H - h) / 2.0);
+        // nepriehľadný panel – sklo nad stmaveným obrazom by text stlmilo
+        k.obdlznik(x, y, w, h, R_VELKE, t.plocha);
+        k.ram_dnu(x, y, w, h, R_VELKE, 2.0, t.okraj_silny);
+        let mut z = y + p;
+        for (i, riadok) in riadky.iter().enumerate() {
+            let rez = if i < n_nadpis { st.nadpis } else { st.text };
+            k.text(riadok, x + p, z + HORE * rez.velkost, rez, t.text);
+            z += prvky_tv::rozstup_riadkov(rez);
+            if i + 1 == n_nadpis {
+                // medzera medzi otázkou a vysvetlením
+                z += r(16.0);
+            }
+        }
+        let th = r(72.0).max((HORE - DOLE) * st.text.velkost + r(16.0));
+        let ty = y + h - p - th;
+        let mut tx = x + p;
+        for (i, kl) in ["nastavenia.potvrdenie.ponechat", "nastavenia.potvrdenie.vratit"].iter().enumerate() {
+            let s = texty::text(j, kl);
+            let tw = k.sirka(s, st.text) + r(64.0);
+            let zamerany = (i == 0) == ponechat;
+            let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+            k.obdlznik(tx, ty, tw, th, th / 2.0, fill);
+            k.text_v_strede(s, tx, tw, zakladna_v_strede(ty, th, st.text), st.text, t.text);
+            if zamerany {
+                prvky_tv::zameranie(k, t, tx, ty, tw, th, th / 2.0);
+            }
+            tx += tw + r(24.0);
+        }
     }
 
     fn kresli_vyber(&self, k: &mut Kreslic, v: &Vzhlad, rd: RiadokSystemu, zam: usize) {

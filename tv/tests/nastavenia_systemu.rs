@@ -152,6 +152,26 @@ fn pohyb_vyber_a_prikazy() {
     na(&mut n, R::VystupZvuku);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    // potvrdenie rozlíšenia: odpočet od hostiteľa, OK na Ponechať, Späť alebo Vrátiť = vrátiť
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, true));
+    assert_eq!(k(&mut n, Kluc::Dole), None, "šípky hore a dole okno ignoruje");
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(14)));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(14, true));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::PonechajRezim));
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
+    k(&mut n, Kluc::Vpravo);
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(15, false));
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(9)));
+    assert_eq!(n.okno(), OknoSystemu::PotvrdenieRezimu(9, false), "zameranie ostane pri odpočte");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VratRezim));
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
+    assert_eq!(k(&mut n, Kluc::Spat), Some(PrikazSystemu::VratRezim));
+    n.udalost(UdalostSystemu::PotvrdRezim(Some(1)));
+    assert!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli.is_some());
+    assert_eq!(n.okno(), OknoSystemu::Ziadne);
+    assert_eq!(n.udalost(UdalostSystemu::PotvrdRezim(None)).prekresli, None, "zatvorené už bolo");
     // nová stupnica (väčšie písmo): zameranie ostane
     n.udalost(UdalostSystemu::Stupnica(StupnicaTv::pre(&MeraniaObrazovky::z_edid(
         111,
@@ -220,6 +240,15 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         let mut d = NastaveniaSystemu::nove(st, udaje(false));
         na(&mut d, RiadokSystemu::Krabicka);
         stavy.push(("málo údajov", d));
+        for (s, ponechat) in [(15, true), (8, false)] {
+            let mut e = NastaveniaSystemu::nove(st, udaje(true));
+            na(&mut e, RiadokSystemu::Rezim);
+            e.udalost(UdalostSystemu::PotvrdRezim(Some(s)));
+            if !ponechat {
+                k(&mut e, Kluc::Vpravo);
+            }
+            stavy.push((if ponechat { "potvrdenie ponechať" } else { "potvrdenie vrátiť" }, e));
+        }
         for j in Jazyk::VSETKY {
             for t in &temy {
                 let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
@@ -279,8 +308,21 @@ fn prekreslenie_len_zmien() {
             vec![Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Ok];
         kroky.extend([Kluc::Dole; 14]);
         kroky.extend([Kluc::Hore; 14]);
-        for (i, kl) in kroky.into_iter().enumerate() {
-            let o = n.udalost(UdalostSystemu::Kluc(kl));
+        let mut udalosti: Vec<UdalostSystemu> = kroky.into_iter().map(UdalostSystemu::Kluc).collect();
+        // potvrdenie rozlíšenia: otvorenie, odpočet (len okno), prepnutie, zatvorenie hostiteľom
+        udalosti.extend([
+            UdalostSystemu::PotvrdRezim(Some(15)),
+            UdalostSystemu::PotvrdRezim(Some(14)),
+            UdalostSystemu::PotvrdRezim(Some(9)),
+            UdalostSystemu::Kluc(Kluc::Vpravo),
+            UdalostSystemu::PotvrdRezim(Some(8)),
+            UdalostSystemu::PotvrdRezim(None),
+            UdalostSystemu::PotvrdRezim(Some(15)),
+            UdalostSystemu::Kluc(Kluc::Ok),
+        ]);
+        for (i, u) in udalosti.into_iter().enumerate() {
+            let kl = u.clone();
+            let o = n.udalost(u);
             let po = n.kresli(&v, 1.0).p;
             for (b, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
                 if x != y {

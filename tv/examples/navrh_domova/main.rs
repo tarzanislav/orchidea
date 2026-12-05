@@ -758,7 +758,11 @@ fn main() {
         }
         n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
         uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_obraz{pripona}.png"));
-        n.udalost(UdalostSystemu::Kluc(Kluc::Spat));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Hore));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
+        n.udalost(UdalostSystemu::PotvrdRezim(Some(15)));
+        uloz(&n.kresli(&v, 1.0).p, &var, &format!("nastavenia_systemu_potvrdenie{pripona}.png"));
+        n.udalost(UdalostSystemu::Kluc(Kluc::Ok));
         while n.zameranie() != Some(RiadokSystemu::Teplota) {
             n.udalost(UdalostSystemu::Kluc(Kluc::Dole));
         }
