@@ -17,7 +17,10 @@ fn meniny(j: Jazyk) -> Vec<Meniny> {
     match j {
         Jazyk::Cs => vec![m("CZ", &["Ondřej"]), m("SK", &["Ondrej", "Andrej"])],
         Jazyk::Sk => vec![m("SK", &["Ondrej", "Andrej"]), m("CZ", &["Ondřej"])],
-        Jazyk::En => vec![m("", &["Andrew (Ondřej)"])],
+        // mená bez prekladu (vlastník 5. 12. 2026) – pôvodné meno namiesto „Andrew (Ondřej)“; riadok s oboma
+        // skupinami („Name day: Ondřej · SK Ondrej, Andrej“) v angličtine presiahne bezpečnú plochu (tests/domov.rs)
+        // – zalomenie či skrátenie riadku menín rieši vlákno C
+        Jazyk::En => vec![m("CZ", &["Ondřej"])],
     }
 }
 

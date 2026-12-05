@@ -1,25 +1,20 @@
 //! Kalendár mien (A16, R9; rozhodnutie vlastníka 28. 11. 2026, balík od 4. 12. 2026).
 //!
 //! **Voľba kalendára je nezávislá od jazyka** ([`KalendarMien`]): české mená najprv (potom slovenské), slovenské
-//! najprv (potom české), anglické podoby mien z českého kalendára (ponúka sa len pri anglickom prostredí) alebo
-//! žiadny. Predvolený podľa jazyka (cs → české, sk → slovenské, en → anglické podoby); ak ho používateľ zmení,
-//! zmena jazyka ho neprepíše ([`KalendarMien::zvoleny`]).
+//! najprv (potom české) alebo žiadny. Predvolený podľa jazyka (cs → české, sk → slovenské, en → české); ak ho
+//! používateľ zmení, zmena jazyka ho neprepíše ([`KalendarMien::zvoleny`]).
 //!
-//! **Anglické podoby**: oficiálny anglický kalendár neexistuje – vlastná tabuľka projektu (`data/mena-en.tsv`):
-//! anglická podoba mena z českého kalendára (Ondřej → Andrew, Jan → John, Marie → Mary); kde anglická podoba nie je
-//! (Bohumil, Svatopluk), ostane pôvodné meno. Zobrazenie je poctivé: „Andrew (Ondřej)“.
+//! **Mená sa neprekladajú** (rozhodnutie vlastníka 5. 12. 2026: „mená pre angličtinu vylúč“): v každom jazyku
+//! prostredia, aj v angličtine, sa meniny ukazujú v pôvodnom tvare kalendára CZ a SK.
 //!
 //! **Tvar súborov kalendára** (`data/meniny-cz.tsv`, `data/meniny-sk.tsv`, UTF-8): riadok `MM-DD<TAB>položka|…`,
 //! položka je meno alebo `!sviatok` (štátny sviatok či pamätný deň – deň bez mena ho má namiesto mena); riadky
 //! s `#` na začiatku sú komentár (zdroj, licencia, dátum stiahnutia). Kalendár má všetkých 366 dní (aj 29. 2.).
-//! **Tabuľka anglických podôb** (`data/mena-en.tsv`): `české meno<TAB>anglická podoba`, alebo `-` = bez anglickej
-//! podoby.
 //!
 //! Mená ostávajú v krabičke – nič sa neposiela von.
 
 use crate::Jazyk;
 use crate::datum::dni_v_mesiaci;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 /// Voľba kalendára mien (R9) – nezávislá od jazyka prostredia.
@@ -29,26 +24,21 @@ pub enum KalendarMien {
     CeskePrednostne,
     /// slovenské mená, potom české
     SlovenskePrednostne,
-    /// anglické podoby mien z českého kalendára – „Andrew (Ondřej)“ (ponúka sa len pri anglickom prostredí)
-    Anglicke,
     /// meniny sa nezobrazia
     Ziadny,
 }
 
 impl KalendarMien {
-    pub const VSETKY: [KalendarMien; 4] = [
-        KalendarMien::CeskePrednostne,
-        KalendarMien::SlovenskePrednostne,
-        KalendarMien::Anglicke,
-        KalendarMien::Ziadny,
-    ];
+    /// Voľby v ponuke Nastavení – rovnaké pre každý jazyk prostredia.
+    pub const VSETKY: [KalendarMien; 3] =
+        [KalendarMien::CeskePrednostne, KalendarMien::SlovenskePrednostne, KalendarMien::Ziadny];
 
-    /// Predvolený kalendár pre jazyk: cs → české prednostne, sk → slovenské prednostne, en → anglické podoby.
+    /// Predvolený kalendár pre jazyk: cs → české prednostne, sk → slovenské prednostne, en → české prednostne
+    /// (mená sa neprekladajú; predvolený jazyk systému je čeština).
     pub fn predvoleny(j: Jazyk) -> KalendarMien {
         match j {
-            Jazyk::Cs => KalendarMien::CeskePrednostne,
+            Jazyk::Cs | Jazyk::En => KalendarMien::CeskePrednostne,
             Jazyk::Sk => KalendarMien::SlovenskePrednostne,
-            Jazyk::En => KalendarMien::Anglicke,
         }
     }
 
@@ -57,22 +47,11 @@ impl KalendarMien {
         ulozeny.unwrap_or_else(|| KalendarMien::predvoleny(j))
     }
 
-    /// Voľby v ponuke Nastavení pre jazyk prostredia – anglické podoby len pri anglickom prostredí.
-    pub fn ponuka(j: Jazyk) -> &'static [KalendarMien] {
-        match j {
-            Jazyk::En => &KalendarMien::VSETKY,
-            Jazyk::Cs | Jazyk::Sk => {
-                &[KalendarMien::CeskePrednostne, KalendarMien::SlovenskePrednostne, KalendarMien::Ziadny]
-            }
-        }
-    }
-
-    /// Kód v nastavení karty (`kalendar_mien=`): `cz`, `sk`, `en`, `ziadny`.
+    /// Kód v nastavení karty (`kalendar_mien=`): `cz`, `sk`, `ziadny`.
     pub fn kod(self) -> &'static str {
         match self {
             KalendarMien::CeskePrednostne => "cz",
             KalendarMien::SlovenskePrednostne => "sk",
-            KalendarMien::Anglicke => "en",
             KalendarMien::Ziadny => "ziadny",
         }
     }
@@ -84,7 +63,6 @@ impl KalendarMien {
             "sk" | "slovenske" | "slovenské" | "slovensky" | "slovenský" => {
                 KalendarMien::SlovenskePrednostne
             }
-            "en" | "anglicke" | "anglické" | "english" => KalendarMien::Anglicke,
             "ziadny" | "žiadny" | "zadny" | "žádný" | "nie" | "ne" | "no" | "none" | "0" => {
                 KalendarMien::Ziadny
             }
@@ -100,17 +78,14 @@ pub enum Krajina {
     Cz,
     /// kalendár Slovenska
     Sk,
-    /// anglické podoby mien českého kalendára (vlastná tabuľka projektu) – bez kódu krajiny
-    Anglicke,
 }
 
 impl Krajina {
-    /// Kód krajiny pre obrazovku („CZ“, „SK“; pri anglických podobách prázdny – `tv::udalosti::Meniny`).
+    /// Kód krajiny pre obrazovku („CZ“, „SK“ – `tv::udalosti::Meniny`).
     pub fn kod(self) -> &'static str {
         match self {
             Krajina::Cz => "CZ",
             Krajina::Sk => "SK",
-            Krajina::Anglicke => "",
         }
     }
 }
@@ -128,17 +103,13 @@ pub enum Polozka<'a> {
 pub struct TabulkyMien<'a> {
     pub cz: &'a str,
     pub sk: &'a str,
-    pub en: &'a str,
 }
 
 impl TabulkyMien<'static> {
-    /// Tabuľky vložené do programu. Kým A nevloží údaje z CI (vydanie `udaje-meniny`), majú len hlavičku
-    /// a meniny sú prázdne.
-    pub const VSTAVANE: TabulkyMien<'static> = TabulkyMien {
-        cz: include_str!("../data/meniny-cz.tsv"),
-        sk: include_str!("../data/meniny-sk.tsv"),
-        en: include_str!("../data/mena-en.tsv"),
-    };
+    /// Tabuľky vložené do programu – údaje z CI (vydanie `udaje-meniny`, vložené 5. 12. 2026); súbor len
+    /// s hlavičkou = meniny tej krajiny sú prázdne.
+    pub const VSTAVANE: TabulkyMien<'static> =
+        TabulkyMien { cz: include_str!("../data/meniny-cz.tsv"), sk: include_str!("../data/meniny-sk.tsv") };
 }
 
 /// Riadky s údajmi (bez komentárov a prázdnych riadkov).
@@ -183,7 +154,7 @@ fn polozky_dna(text: &str, mesiac: u8, den: u8) -> Option<&str> {
 impl<'a> TabulkyMien<'a> {
     fn subor(&self, k: Krajina) -> &'a str {
         match k {
-            Krajina::Cz | Krajina::Anglicke => self.cz,
+            Krajina::Cz => self.cz,
             Krajina::Sk => self.sk,
         }
     }
@@ -202,50 +173,28 @@ impl<'a> TabulkyMien<'a> {
             .unwrap_or_default()
     }
 
-    /// Anglická podoba mena z českého kalendára: `None` = meno v tabuľke nie je, `Some(None)` = bez anglickej
-    /// podoby (`-`), `Some(Some(podoba))`.
-    pub fn anglicka_podoba(&self, meno: &str) -> Option<Option<&'a str>> {
-        riadky_udajov(self.en).find_map(|(_, r)| {
-            let (cz, en) = r.split_once('\t')?;
-            (cz.trim() == meno).then(|| Some(en.trim()).filter(|e| *e != "-" && !e.is_empty()))
-        })
-    }
-
-    /// Meno v anglickom kalendári: „Andrew (Ondřej)“; bez anglickej podoby (alebo rovnaká podoba) pôvodné meno.
-    fn anglicke_meno(&self, meno: &'a str) -> Cow<'a, str> {
-        match self.anglicka_podoba(meno) {
-            Some(Some(en)) if en != meno => Cow::Owned(format!("{en} ({meno})")),
-            _ => Cow::Borrowed(meno),
-        }
-    }
-
     fn poradie(k: KalendarMien) -> &'static [Krajina] {
         match k {
             KalendarMien::CeskePrednostne => &[Krajina::Cz, Krajina::Sk],
             KalendarMien::SlovenskePrednostne => &[Krajina::Sk, Krajina::Cz],
-            KalendarMien::Anglicke => &[Krajina::Anglicke],
             KalendarMien::Ziadny => &[],
         }
     }
 
     /// Meniny dňa (`mesiac` 1–12, `den` 1–31) v poradí voľby: skupina na krajinu, prázdne skupiny vynechané; meno,
-    /// ktoré už je v skoršej skupine, sa neopakuje („Adam, Eva“ v CZ aj SK = len raz). Pri [`KalendarMien::Anglicke`]
-    /// dvojice „Andrew (Ondřej)“, pri [`KalendarMien::Ziadny`] nič.
-    pub fn meniny(&self, mesiac: u8, d: u8, k: KalendarMien) -> Vec<(Krajina, Vec<Cow<'a, str>>)> {
+    /// ktoré už je v skoršej skupine, sa neopakuje („Adam, Eva“ v CZ aj SK = len raz). Mená v pôvodnom tvare
+    /// kalendára (bez prekladu), pri [`KalendarMien::Ziadny`] nič.
+    pub fn meniny(&self, mesiac: u8, d: u8, k: KalendarMien) -> Vec<(Krajina, Vec<&'a str>)> {
         let mut uz: Vec<&str> = Vec::new();
         let mut v = Vec::new();
         for &krajina in Self::poradie(k) {
-            let mut mena: Vec<Cow<'a, str>> = Vec::new();
+            let mut mena: Vec<&'a str> = Vec::new();
             for m in self.mena_dna(krajina, mesiac, d) {
                 if uz.contains(&m) {
                     continue;
                 }
                 uz.push(m);
-                mena.push(if krajina == Krajina::Anglicke {
-                    self.anglicke_meno(m)
-                } else {
-                    Cow::Borrowed(m)
-                });
+                mena.push(m);
             }
             if !mena.is_empty() {
                 v.push((krajina, mena));
@@ -254,8 +203,7 @@ impl<'a> TabulkyMien<'a> {
         v
     }
 
-    /// Sviatky a pamätné dni dňa z kalendárov v poradí voľby (pri anglických podobách z českého kalendára – text je
-    /// po česky, preto s krajinou CZ).
+    /// Sviatky a pamätné dni dňa z kalendárov v poradí voľby (text v jazyku kalendára).
     pub fn sviatky(&self, mesiac: u8, d: u8, k: KalendarMien) -> Vec<(Krajina, Vec<&'a str>)> {
         Self::poradie(k)
             .iter()
@@ -270,8 +218,6 @@ impl<'a> TabulkyMien<'a> {
                             .collect()
                     })
                     .unwrap_or_default();
-                // text sviatku je v jazyku kalendára – pri anglických podobách teda český (CZ)
-                let krajina = if krajina == Krajina::Anglicke { Krajina::Cz } else { krajina };
                 (!s.is_empty()).then_some((krajina, s))
             })
             .collect()
@@ -279,7 +225,7 @@ impl<'a> TabulkyMien<'a> {
 }
 
 /// Meniny dňa z kalendárov vložených do programu (pozri [`TabulkyMien::meniny`]).
-pub fn meniny(mesiac: u8, den: u8, k: KalendarMien) -> Vec<(Krajina, Vec<Cow<'static, str>>)> {
+pub fn meniny(mesiac: u8, den: u8, k: KalendarMien) -> Vec<(Krajina, Vec<&'static str>)> {
     TabulkyMien::VSTAVANE.meniny(mesiac, den, k)
 }
 
@@ -288,12 +234,12 @@ pub fn sviatky(mesiac: u8, den: u8, k: KalendarMien) -> Vec<(Krajina, Vec<&'stat
     TabulkyMien::VSTAVANE.sviatky(mesiac, den, k)
 }
 
-/// Výsledok kontroly súboru (kalendára alebo tabuľky anglických podôb).
+/// Výsledok kontroly súboru kalendára.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kontrola {
-    /// dni (kalendár) alebo mená (tabuľka anglických podôb) s údajmi
+    /// dni s údajmi
     pub poloziek: usize,
-    /// mien spolu (kalendár)
+    /// mien spolu
     pub mien: usize,
     /// chyby – súbor sa nesmie vložiť do programu
     pub chyby: Vec<String>,
@@ -376,49 +322,6 @@ pub fn over_kalendar(text: &str) -> Kontrola {
     k
 }
 
-/// Kontrola tabuľky anglických podôb: `české meno<TAB>podoba` alebo `-`, každé české meno raz.
-pub fn over_anglicke(text: &str) -> Kontrola {
-    let mut k = Kontrola::default();
-    let mut mena: BTreeMap<&str, usize> = BTreeMap::new();
-    for (cislo, r) in riadky_udajov(text) {
-        let mut c = r.split('\t');
-        let (Some(cz), Some(en), None) = (c.next(), c.next(), c.next()) else {
-            k.chyby.push(format!("riadok {cislo}: má byť „české meno<TAB>anglická podoba alebo -“"));
-            continue;
-        };
-        let (cz, en) = (cz.trim(), en.trim());
-        if !platne_meno(cz) {
-            k.chyby.push(format!("riadok {cislo}: „{cz}“ nevyzerá ako meno"));
-        }
-        if en != "-" && !platne_meno(en) {
-            k.chyby.push(format!("riadok {cislo}: anglická podoba „{en}“ nevyzerá ako meno (bez podoby: -)"));
-        }
-        if let Some(prvy) = mena.insert(cz, cislo) {
-            k.chyby.push(format!("riadok {cislo}: „{cz}“ je už v riadku {prvy}"));
-        }
-    }
-    k.poloziek = mena.len();
-    k
-}
-
-/// Mená českého kalendára, ktoré v tabuľke anglických podôb chýbajú (každé musí mať podobu alebo `-`).
-pub fn chybajuce_anglicke(cz: &str, en: &str) -> Vec<String> {
-    let t = TabulkyMien { cz, sk: "", en };
-    let mut chybaju: Vec<String> = Vec::new();
-    for (_, r) in riadky_udajov(cz) {
-        let Some((_, p)) = r.split_once('\t') else { continue };
-        for x in polozky(p) {
-            if let Polozka::Meno(m) = x
-                && t.anglicka_podoba(m).is_none()
-                && !chybaju.iter().any(|c| c == m)
-            {
-                chybaju.push(m.to_string());
-            }
-        }
-    }
-    chybaju
-}
-
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -427,13 +330,12 @@ mod skusky {
     const SKUSKA_CZ: &str = "# skúšobný kalendár CZ\n01-01\t!Nový rok\n11-30\tOndřej\n\
                              12-24\tAdam|Eva|!Štědrý den\n02-29\tHorymír\n10-06\tBohumil\n";
     const SKUSKA_SK: &str = "# skúšobný kalendár SK\r\n11-30\tOndrej|Andrej\r\n12-24\tAdam|Eva\r\n";
-    const SKUSKA_EN: &str = "# skúšobná tabuľka\nOndřej\tAndrew\nAdam\tAdam\nEva\tEve\nBohumil\t-\n";
 
     fn t() -> TabulkyMien<'static> {
-        TabulkyMien { cz: SKUSKA_CZ, sk: SKUSKA_SK, en: SKUSKA_EN }
+        TabulkyMien { cz: SKUSKA_CZ, sk: SKUSKA_SK }
     }
 
-    fn texty(v: &[(Krajina, Vec<Cow<'_, str>>)]) -> Vec<(&'static str, Vec<String>)> {
+    fn texty(v: &[(Krajina, Vec<&str>)]) -> Vec<(&'static str, Vec<String>)> {
         v.iter().map(|(k, m)| (k.kod(), m.iter().map(|s| s.to_string()).collect())).collect()
     }
 
@@ -465,25 +367,23 @@ mod skusky {
     }
 
     #[test]
-    fn anglicke_dvojice() {
+    fn mena_bez_prekladu_v_kazdom_jazyku() {
+        // rozhodnutie vlastníka 5. 12. 2026: mená sa neprekladajú – v angličtine české mená v pôvodnom tvare
         let t = t();
-        assert_eq!(texty(&t.meniny(11, 30, KalendarMien::Anglicke)), vec![("", s(&["Andrew (Ondřej)"]))]);
-        // rovnaká podoba bez zátvorky, „-“ = pôvodné meno
-        assert_eq!(texty(&t.meniny(12, 24, KalendarMien::Anglicke)), vec![("", s(&["Adam", "Eve (Eva)"]))]);
-        assert_eq!(texty(&t.meniny(10, 6, KalendarMien::Anglicke)), vec![("", s(&["Bohumil"]))]);
-        assert_eq!(t.anglicka_podoba("Bohumil"), Some(None));
-        assert_eq!(t.anglicka_podoba("Ondřej"), Some(Some("Andrew")));
-        assert_eq!(t.anglicka_podoba("Horymír"), None);
-        // meno bez riadku v tabuľke sa zobrazí pôvodné (CI ho vypíše ako chýbajúce)
-        assert_eq!(texty(&t.meniny(2, 29, KalendarMien::Anglicke)), vec![("", s(&["Horymír"]))]);
-        assert_eq!(chybajuce_anglicke(SKUSKA_CZ, SKUSKA_EN), vec!["Horymír".to_string()]);
+        let en = KalendarMien::zvoleny(None, Jazyk::En);
+        assert_eq!(en, KalendarMien::CeskePrednostne);
+        assert_eq!(
+            texty(&t.meniny(11, 30, en)),
+            vec![("CZ", s(&["Ondřej"])), ("SK", s(&["Ondrej", "Andrej"]))]
+        );
+        assert_eq!(texty(&t.meniny(10, 6, en)), vec![("CZ", s(&["Bohumil"]))]);
     }
 
     #[test]
     fn sviatky_dna() {
         let t = t();
         assert_eq!(t.sviatky(12, 24, KalendarMien::CeskePrednostne), vec![(Krajina::Cz, vec!["Štědrý den"])]);
-        assert_eq!(t.sviatky(1, 1, KalendarMien::Anglicke), vec![(Krajina::Cz, vec!["Nový rok"])]);
+        assert_eq!(t.sviatky(1, 1, KalendarMien::SlovenskePrednostne), vec![(Krajina::Cz, vec!["Nový rok"])]);
         assert!(t.sviatky(11, 30, KalendarMien::CeskePrednostne).is_empty());
         assert!(t.sviatky(1, 1, KalendarMien::Ziadny).is_empty());
     }
@@ -492,23 +392,22 @@ mod skusky {
     fn volba_kalendara_a_kody() {
         assert_eq!(KalendarMien::predvoleny(Jazyk::Cs), KalendarMien::CeskePrednostne);
         assert_eq!(KalendarMien::predvoleny(Jazyk::Sk), KalendarMien::SlovenskePrednostne);
-        assert_eq!(KalendarMien::predvoleny(Jazyk::En), KalendarMien::Anglicke);
+        assert_eq!(KalendarMien::predvoleny(Jazyk::En), KalendarMien::CeskePrednostne);
         // zmena jazyka neprepíše voľbu používateľa
         assert_eq!(
             KalendarMien::zvoleny(Some(KalendarMien::CeskePrednostne), Jazyk::Sk),
             KalendarMien::CeskePrednostne
         );
         assert_eq!(KalendarMien::zvoleny(None, Jazyk::Sk), KalendarMien::SlovenskePrednostne);
-        assert!(KalendarMien::ponuka(Jazyk::En).contains(&KalendarMien::Anglicke));
-        assert!(!KalendarMien::ponuka(Jazyk::Cs).contains(&KalendarMien::Anglicke));
-        assert!(!KalendarMien::ponuka(Jazyk::Sk).contains(&KalendarMien::Anglicke));
         for k in KalendarMien::VSETKY {
             assert_eq!(KalendarMien::z_kodu(k.kod()), Some(k));
         }
         assert_eq!(KalendarMien::z_kodu(" Žiadny "), Some(KalendarMien::Ziadny));
         assert_eq!(KalendarMien::z_kodu("CS"), Some(KalendarMien::CeskePrednostne));
         assert_eq!(KalendarMien::z_kodu("de"), None);
-        assert_eq!((Krajina::Cz.kod(), Krajina::Sk.kod(), Krajina::Anglicke.kod()), ("CZ", "SK", ""));
+        // anglické podoby sa od 5. 12. 2026 nepoužívajú – starý kód „en“ je neznámy (predvolený podľa jazyka)
+        assert_eq!(KalendarMien::z_kodu("en"), None);
+        assert_eq!((Krajina::Cz.kod(), Krajina::Sk.kod()), ("CZ", "SK"));
     }
 
     #[test]
@@ -559,20 +458,8 @@ mod skusky {
         assert_eq!(over_kalendar("# len hlavička\n"), Kontrola::default());
     }
 
-    #[test]
-    fn kontrola_tabulky_anglickych_podob() {
-        let k = over_anglicke(SKUSKA_EN);
-        assert_eq!((k.poloziek, k.chyby.len()), (4, 0));
-        let k = over_anglicke("Jan\tJohn\nJan\tJohn\nPetr\n\tPeter\nMarie\tmary\n");
-        let c = k.chyby.join("\n");
-        assert!(c.contains("riadok 2: „Jan“ je už v riadku 1"), "{c}");
-        assert!(c.contains("riadok 3: má byť"), "{c}");
-        assert!(c.contains("riadok 4: „“ nevyzerá ako meno"), "{c}");
-        assert!(c.contains("riadok 5: anglická podoba „mary“"), "{c}");
-    }
-
     /// Skutočné údaje v `data/` (CI): ak už sú vložené, musia prejsť kontrolou – 366 dní, žiadna položka dvakrát
-    /// v dni, každé meno českého kalendára má riadok v tabuľke anglických podôb. Upozornenia sa vypíšu.
+    /// v dni. Upozornenia sa vypíšu.
     #[test]
     fn skutocne_udaje_su_platne() {
         let t = TabulkyMien::VSTAVANE;
@@ -590,17 +477,6 @@ mod skusky {
             assert!(k.chyby.is_empty(), "{meno}:\n{}", k.chyby.join("\n"));
             assert_eq!(k.poloziek, 366, "{meno}");
             println!("{meno}: 366 dní, {} mien – v poriadku", k.mien);
-        }
-        let k = over_anglicke(t.en);
-        assert!(k.chyby.is_empty(), "mena-en.tsv:\n{}", k.chyby.join("\n"));
-        println!("mena-en.tsv: {} mien", k.poloziek);
-        if ma_udaje(t.cz) {
-            let chybaju = chybajuce_anglicke(t.cz, t.en);
-            assert!(
-                chybaju.is_empty(),
-                "mena-en.tsv: chýbajú mená českého kalendára: {}",
-                chybaju.join(", ")
-            );
         }
         if !ma_udaje(t.cz) && !ma_udaje(t.sk) {
             assert!(
