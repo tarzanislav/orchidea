@@ -2,7 +2,8 @@
 //!
 //! Na 71 hybridných pod-pásmach (10/20): signál `d_k` vznikne všepriepustným filtrom so zlomkovým oneskorením
 //! (pod-pásma 0–29), oneskorením 14 podvzorkov (30–41) alebo 1 podvzorku (42–70), vynásobený ziskom detektora
-//! prechodov po pásmach parametrov. Miešanie `l = H11·s + H21·d`, `r = H12·s + H22·d` s maticou Ra alebo Rb
+//! prechodov po pásmach parametrov. Miešanie `l = H11·s + H21·d`, `r = H12·s + H22·d` s maticou Ra (dekodér
+//! základnej úrovne – potvrdené proti vzoru ISO `_bl`) alebo Rb (variant, neobmedzený dekodér)
 //! z IID a ICC; prvky sa medzi pozíciami obálok lineárne interpolujú, za poslednou sa podržia.
 //!
 //! **[H]** Zisk detektora prechodov v tvare Cor 1 `G = P_SmoothNrg / (γ·P_SmoothPeakDecayDiffNrg)` (výťah kap. 12.7)

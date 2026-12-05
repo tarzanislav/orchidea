@@ -20,11 +20,12 @@
 //! `lAPrev` (N5203); **8** – záplaty: skok na koniec `fMaster` už pri `fMaster(k) − sb < 3`; **9** – pri resete
 //! ostanú predošlé obálky a šumové prahy (delta v čase po resete, napr. šum pri rovnakom `NQ`); **10** – pri
 //! resete ostane index šumu; **11** – pri resete ostane história vyhladenia `G_Temp`, `Q_Temp`; **12** – PS:
-//! miešanie vždy Ra (aj pri `icc_mode` 3–5).
+//! miešanie Rb pri `icc_mode` 3–5 (neobmedzený dekodér; predvolené je vždy Ra ako dekodér základnej úrovne).
 //!
 //! Na 44fe9fc: režim „downsampled“ ✅ (7 tokov, K 22–23); PS proti vzorom základnej úrovne (`…_bl`): ps_00–02,
 //! 04 (IPD/OPD ignorované), 05 ✅, ps_03 (jemná IID a Rb) K 4 (FFmpeg proti nám K 21); varianty resetu 1120 = 96
-//! (K 6–7 pri gh_*), ponechaná história vyhladenia (2144, 3680) K 0.
+//! (K 6–7 pri gh_*), ponechaná história vyhladenia (2144, 3680) K 0. Na 1a58f46: PS s miešaním vždy Ra K 23 pri
+//! ps_03 proti vzoru základnej úrovne `_bl` (Rb: K 4 proti `_bl`, K 23 proti `_ur`) → predvolené Ra.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 
@@ -102,7 +103,7 @@ pub fn reset_zachova_vyhladenie() -> bool {
     variant() & 2048 != 0
 }
 
-/// PS: miešanie Ra aj pri `icc_mode` 3–5 – len variant (overenie proti vzoru základnej úrovne).
+/// PS: miešanie Ra aj pri `icc_mode` 3–5 – potvrdené proti vzoru základnej úrovne (variant: Rb ako neobmedzený).
 pub fn ps_vzdy_ra() -> bool {
-    variant() & 4096 != 0
+    variant() & 4096 == 0
 }
