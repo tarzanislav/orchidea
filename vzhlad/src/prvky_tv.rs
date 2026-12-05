@@ -299,6 +299,76 @@ pub enum PozadieDomova {
 
 /// Nakreslí pozadie Domova na celé plátno 1920 × 1080; pri `Atmosfera` bez obrázka ostane farebné.
 pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option<Obrazok>) {
+    if let (PozadieDomova::Atmosfera, Some(o)) = (p, obraz) {
+        pozadie_z_obrazu(k, t, o);
+        return;
+    }
+    // H27: farebné pozadie (prechod, žiara, clona – na RPi 400 ~0,5 s) nezávisí od toho, čo je na plátne (prechod
+    // ho celé prekryje), ani od obsahu obrazovky – kreslí sa raz pre tému a rozmer a potom sa len kopíruje
+    let kluc = KlucPozadia {
+        okolie: t.okolie,
+        akcent: t.akcent,
+        tmava: t.tmava,
+        vysoky_kontrast: t.vysoky_kontrast,
+        mierka: k.mierka.to_bits(),
+        sirka: k.p.sirka,
+        vyska: k.p.vyska,
+    };
+    let hotove = POZADIE.with(|c| match &*c.borrow() {
+        Some((kl, body)) if *kl == kluc => {
+            k.p.body.copy_from_slice(body);
+            true
+        }
+        _ => false,
+    });
+    if !hotove {
+        pozadie_farebne(k, t);
+        POZADIE.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+    }
+}
+
+/// Od čoho farebné pozadie Domova závisí (téma, mierka, rozmer plátna).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KlucPozadia {
+    okolie: Farba,
+    akcent: Farba,
+    tmava: bool,
+    vysoky_kontrast: bool,
+    mierka: u32,
+    sirka: usize,
+    vyska: usize,
+}
+
+thread_local! {
+    /// Posledné nakreslené farebné pozadie (jedno – pri 1920 × 1080 je to 8 MB).
+    static POZADIE: std::cell::RefCell<Option<(KlucPozadia, Vec<Farba>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pozadie 2 (atmosféra) z obrázka – mení sa s filmom, nekopíruje sa.
+fn pozadie_z_obrazu(k: &mut Kreslic, t: &Tema, o: Obrazok) {
+    let (w, h) = (1920.0, 1080.0);
+    let zaklad = if t.tmava {
+        zmiesaj(t.okolie, t.akcent, if t.okolie == 0x000000 && !t.vysoky_kontrast { 10 } else { 34 })
+    } else {
+        zmiesaj(t.okolie, t.akcent, 26)
+    };
+    k.obraz(o.body, o.w, o.h, 0.0, 0.0, w, h, 0.0);
+    // nízka sýtosť: polovica k sivej rovnakej svietivosti
+    for b in k.p.body.iter_mut() {
+        let (r, g, bb) = ((*b >> 16) & 0xFF, (*b >> 8) & 0xFF, *b & 0xFF);
+        let y = (r * 54 + g * 183 + bb * 19) >> 8;
+        *b = zmiesaj(*b, (y << 16) | (y << 8) | y, 128);
+    }
+    // rezerva 20 % na sklo panelov, ktoré pozadie trochu zosvetlí (skúška meria výsledok)
+    let min = if t.vysoky_kontrast { 7.0 } else { 4.5 } * 1.2;
+    let a = k.potrebna_clona(0.0, 0.0, w, h, t.text_druhy, zaklad, min);
+    k.clona(0.0, 0.0, w, h, zaklad, a.max(150));
+    // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
+    k.clona(0.0, 0.0, w, h, 0x000000, 20);
+}
+
+/// Farebné pozadie: prechod, mäkká žiara akcentu zľava hore a jemné stmavenie.
+fn pozadie_farebne(k: &mut Kreslic, t: &Tema) {
     let (w, h) = (1920.0, 1080.0);
     let polnoc = t.okolie == 0x000000 && !t.vysoky_kontrast;
     let zaklad = if t.tmava {
@@ -307,22 +377,6 @@ pub fn pozadie_domova(k: &mut Kreslic, t: &Tema, p: PozadieDomova, obraz: Option
         zmiesaj(t.okolie, t.akcent, 26)
     };
     let tmavsi = if t.tmava { zmiesaj(t.okolie, 0x000000, 90) } else { zmiesaj(t.okolie, t.akcent, 8) };
-    if let (PozadieDomova::Atmosfera, Some(o)) = (p, obraz) {
-        k.obraz(o.body, o.w, o.h, 0.0, 0.0, w, h, 0.0);
-        // nízka sýtosť: polovica k sivej rovnakej svietivosti
-        for b in k.p.body.iter_mut() {
-            let (r, g, bb) = ((*b >> 16) & 0xFF, (*b >> 8) & 0xFF, *b & 0xFF);
-            let y = (r * 54 + g * 183 + bb * 19) >> 8;
-            *b = zmiesaj(*b, (y << 16) | (y << 8) | y, 128);
-        }
-        // rezerva 20 % na sklo panelov, ktoré pozadie trochu zosvetlí (skúška meria výsledok)
-        let min = if t.vysoky_kontrast { 7.0 } else { 4.5 } * 1.2;
-        let a = k.potrebna_clona(0.0, 0.0, w, h, t.text_druhy, zaklad, min);
-        k.clona(0.0, 0.0, w, h, zaklad, a.max(150));
-        // vlastník 12:43: celé pozadie „iba trošíčku tmavšie“ – o 8 %
-        k.clona(0.0, 0.0, w, h, 0x000000, 20);
-        return;
-    }
     k.obdlznik_s_prechodom(0.0, 0.0, w, h, 0.0, zaklad, tmavsi);
     // mäkká žiara akcentu zľava hore (kruhový prechod, slabne do stratena)
     let (m, pw) = (k.mierka, k.p.sirka);
@@ -616,5 +670,28 @@ pub fn banner(
     }
     if zamerany {
         zameranie(k, t, zx, zy, zw, zh, r);
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use crate::tema::TEMY;
+
+    /// H27: skopírované pozadie je bod po bode rovnaké ako nakreslené znova a nezávisí od toho, čo bolo na plátne.
+    #[test]
+    fn pozadie_z_pamate_rovnake() {
+        for t in TEMY.iter().take(3) {
+            for mierka in [0.25, 0.5] {
+                POZADIE.with(|c| *c.borrow_mut() = None);
+                let mut a = Kreslic::novy(1920.0, 1080.0, mierka, 0x123456);
+                pozadie_domova(&mut a, t, PozadieDomova::Farebne, None);
+                let mut b = Kreslic::novy(1920.0, 1080.0, mierka, 0xABCDEF);
+                pozadie_domova(&mut b, t, PozadieDomova::Atmosfera, None);
+                let mut c = Kreslic::novy(1920.0, 1080.0, mierka, 0);
+                pozadie_farebne(&mut c, t);
+                assert!(a.p.body == b.p.body && b.p.body == c.p.body, "{} {mierka}", t.meno);
+            }
+        }
     }
 }
