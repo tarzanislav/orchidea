@@ -1043,6 +1043,30 @@ mod skusky {
         (z.d, k)
     }
 
+    /// Meranie rýchlosti HE-AAC (len ručne: `cargo test --release -- --ignored meranie_he --nocapture`).
+    #[test]
+    #[ignore]
+    fn meranie_he() {
+        for ps in [false, true] {
+            let (blok, k) = blok_he(ps);
+            let fs = k.sbr.unwrap();
+            let mut d = DekoderAac::novy_vratane_sbr(k).unwrap();
+            let mut v = Vec::new();
+            let ramcov = 2000;
+            let t = std::time::Instant::now();
+            for _ in 0..ramcov {
+                d.dekoduj(&blok, &mut v).unwrap();
+            }
+            let s = t.elapsed().as_secs_f64();
+            let realny = ramcov as f64 * 2048.0 / f64::from(fs);
+            eprintln!(
+                "HE-AAC{}: {ramcov} rámcov za {s:.3} s = {:.0}× reálny čas",
+                if ps { " v2" } else { "" },
+                realny / s
+            );
+        }
+    }
+
     /// HE-AAC: SCE s tichom a výplňový prvok s SBR → 2048 vzoriek, údaje SBR prečítané.
     #[test]
     fn ticho_so_sbr() {

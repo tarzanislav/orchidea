@@ -6,8 +6,8 @@
 //! **Zmerané (skúšky):** analýza → dolných 32 pásiem syntézy dá vstup prevzorkovaný na dvojnásobok – zisk 0,998–1,002,
 //! zvyšok (aliasy, zvlnenie) −71 až −78 dB, oneskorenie presne 578 výstupných vzoriek (H24 aj výťah: 578).
 //!
-//! Výpočet je priamy (súčiny s predpočítanými kosínusmi a sínusmi v `f32`); rýchla cesta cez DCT-IV príde, keď
-//! bude výsledok overený rozhodcom.
+//! Obe banky idú cez vlastnú FFT (analýza dĺžky 64, syntéza 128) – zhoda s priamym súčtom v skúškach; na x86
+//! zmerané asi 6× rýchlejšia syntéza než priamy súčet.
 
 use crate::tabulky::sbr::{MIERKA_ANALYZY, MIERKA_SYNTEZY, OKNO_QMF_MPEG};
 
@@ -68,15 +68,19 @@ impl std::ops::Mul for Komplex {
 }
 
 /// Analýza QMF: na každých 32 nových vzoriek 32 komplexných hodnôt (jeden podvzorok).
+///
+/// `X[k] = 2·Σ_n u[n]·e^{iπ(k+½)(2n−½)/64}` sa počíta rýchlo (vlastné odvodenie, overené skúškou):
+/// `X[k] = 2·e^{−iπ(2k+1)/256}·W[k]`, `W` = FFT dĺžky 64 z `u[n]·e^{iπn/64}`.
 #[derive(Debug, Clone)]
 pub struct AnalyzaQmf {
     /// zásobník 320 vzoriek, najnovšia na indexe 0
     x: Box<[f32; 320]>,
     /// okno pre analýzu (každý druhý koeficient)
     okno: Box<[f32; 320]>,
-    /// `2·cos` a `2·sin` jadra (mierka analýzy): `[k][n]`, k < 32, n < 64
-    cos: Box<[[f32; 64]; PASIEM_ANALYZY]>,
-    sin: Box<[[f32; 64]; PASIEM_ANALYZY]>,
+    fft: Fft<64>,
+    /// `e^{iπn/64}` (n < 64) a `mierka·e^{−iπ(2k+1)/256}` (k < 32)
+    pred: Box<[Komplex; 64]>,
+    po: Box<[Komplex; PASIEM_ANALYZY]>,
 }
 
 impl AnalyzaQmf {
@@ -85,16 +89,17 @@ impl AnalyzaQmf {
         for (n, o) in okno.iter_mut().enumerate() {
             *o = OKNO_QMF_MPEG[2 * n] as f32;
         }
-        let mut cos = Box::new([[0f32; 64]; PASIEM_ANALYZY]);
-        let mut sin = Box::new([[0f32; 64]; PASIEM_ANALYZY]);
-        for k in 0..PASIEM_ANALYZY {
-            for n in 0..64 {
-                let uhol = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 0.5) / 64.0;
-                cos[k][n] = (MIERKA_ANALYZY * uhol.cos()) as f32;
-                sin[k][n] = (MIERKA_ANALYZY * uhol.sin()) as f32;
-            }
+        let mut pred = Box::new([Komplex::NULA; 64]);
+        for (n, p) in pred.iter_mut().enumerate() {
+            let u = std::f64::consts::PI * n as f64 / 64.0;
+            *p = Komplex::new(u.cos() as f32, u.sin() as f32);
         }
-        AnalyzaQmf { x: Box::new([0.0; 320]), okno, cos, sin }
+        let mut po = Box::new([Komplex::NULA; PASIEM_ANALYZY]);
+        for (k, p) in po.iter_mut().enumerate() {
+            let u = -std::f64::consts::PI * (2 * k + 1) as f64 / 256.0;
+            *p = Komplex::new((MIERKA_ANALYZY * u.cos()) as f32, (MIERKA_ANALYZY * u.sin()) as f32);
+        }
+        AnalyzaQmf { x: Box::new([0.0; 320]), okno, fft: Fft::nova(), pred, po }
     }
 
     /// Vynuluje zásobník (nový tok, posun).
@@ -109,42 +114,88 @@ impl AnalyzaQmf {
         for (n, &v) in vstup.iter().enumerate() {
             self.x[31 - n] = v;
         }
-        let mut u = [0f32; 64];
-        for (n, u) in u.iter_mut().enumerate() {
+        let mut a = [Komplex::NULA; 64];
+        for (n, (a, p)) in a.iter_mut().zip(self.pred.iter()).enumerate() {
             let mut s = 0.0;
             for j in 0..5 {
                 let i = n + 64 * j;
                 s += self.x[i] * self.okno[i];
             }
-            *u = s;
+            *a = p.krat(s);
         }
-        for (k, v) in vystup.iter_mut().enumerate() {
-            let (c, s) = (&self.cos[k], &self.sin[k]);
-            let (mut re, mut im) = (0.0f32, 0.0f32);
-            for n in 0..64 {
-                re += u[n] * c[n];
-                im += u[n] * s[n];
-            }
-            *v = Komplex { re, im };
+        self.fft.transformuj(&mut a);
+        for ((v, a), p) in vystup.iter_mut().zip(a.iter()).zip(self.po.iter()) {
+            *v = *a * *p;
         }
     }
-}
-
-/// Syntéza QMF: z 64 komplexných hodnôt podvzorku 64 výstupných vzoriek.
-#[derive(Debug, Clone)]
-pub struct SyntezaQmf {
-    /// zásobník `V` (1280), najnovšie na začiatku
-    v: Box<[f32; 1280]>,
-    okno: Box<[f32; 640]>,
-    /// `cos/64` a `sin/64` jadra: `[n][k]`, n < 128, k < 64
-    cos: Box<[[f32; 64]; 128]>,
-    sin: Box<[[f32; 64]; 128]>,
 }
 
 impl Default for AnalyzaQmf {
     fn default() -> Self {
         Self::nova()
     }
+}
+
+/// Komplexná FFT dĺžky `N` (mocnina 2, radix 2, vlastná) so znamienkom `e^{+i2πkn/N}`.
+#[derive(Debug, Clone)]
+struct Fft<const N: usize> {
+    /// `e^{+i2πj/N}`, j < N/2
+    w: Vec<Komplex>,
+    /// obrátené poradie bitov
+    obrat: Vec<u16>,
+}
+
+impl<const N: usize> Fft<N> {
+    fn nova() -> Fft<N> {
+        let bitov = N.trailing_zeros();
+        let w = (0..N / 2)
+            .map(|j| {
+                let u = 2.0 * std::f64::consts::PI * j as f64 / N as f64;
+                Komplex::new(u.cos() as f32, u.sin() as f32)
+            })
+            .collect();
+        let obrat = (0..N).map(|i| (i as u16).reverse_bits() >> (16 - bitov)).collect();
+        Fft { w, obrat }
+    }
+
+    fn transformuj(&self, a: &mut [Komplex; N]) {
+        for i in 0..N {
+            let j = usize::from(self.obrat[i]);
+            if j > i {
+                a.swap(i, j);
+            }
+        }
+        let mut dlzka = 2;
+        while dlzka <= N {
+            let pol = dlzka / 2;
+            let krok = N / dlzka;
+            for i in (0..N).step_by(dlzka) {
+                for j in 0..pol {
+                    let t = a[i + j + pol] * self.w[j * krok];
+                    let u = a[i + j];
+                    a[i + j] = u + t;
+                    a[i + j + pol] = u - t;
+                }
+            }
+            dlzka *= 2;
+        }
+    }
+}
+
+/// Syntéza QMF: z 64 komplexných hodnôt podvzorku 64 výstupných vzoriek.
+///
+/// Matica `v[n] = (1/64)·Σ_k Re(X[k]·e^{iπ(k+½)(2n−255)/128})` sa počíta rýchlo (vlastné odvodenie, overené skúškou
+/// proti priamemu súčtu): `v[n] = Re(−e^{iπ(n+½)/128}·W[n])`, kde `W` je FFT dĺžky 128 z `X[k]·e^{iπk/128}/64`
+/// (k < 64, zvyšok nuly).
+#[derive(Debug, Clone)]
+pub struct SyntezaQmf {
+    /// zásobník `V` (1280), najnovšie na začiatku
+    v: Box<[f32; 1280]>,
+    okno: Box<[f32; 640]>,
+    fft: Fft<128>,
+    /// `e^{iπk/128}·mierka` (k < 64) a `−e^{iπ(n+½)/128}` (n < 128)
+    pred: Box<[Komplex; 64]>,
+    po: Box<[Komplex; 128]>,
 }
 
 impl Default for SyntezaQmf {
@@ -159,16 +210,17 @@ impl SyntezaQmf {
         for (o, c) in okno.iter_mut().zip(OKNO_QMF_MPEG.iter()) {
             *o = *c as f32;
         }
-        let mut cos = Box::new([[0f32; 64]; 128]);
-        let mut sin = Box::new([[0f32; 64]; 128]);
-        for n in 0..128 {
-            for k in 0..64 {
-                let uhol = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 255.0) / 128.0;
-                cos[n][k] = (uhol.cos() * MIERKA_SYNTEZY) as f32;
-                sin[n][k] = (uhol.sin() * MIERKA_SYNTEZY) as f32;
-            }
+        let mut pred = Box::new([Komplex::NULA; 64]);
+        for (k, p) in pred.iter_mut().enumerate() {
+            let u = std::f64::consts::PI * k as f64 / 128.0;
+            *p = Komplex::new((u.cos() * MIERKA_SYNTEZY) as f32, (u.sin() * MIERKA_SYNTEZY) as f32);
         }
-        SyntezaQmf { v: Box::new([0.0; 1280]), okno, cos, sin }
+        let mut po = Box::new([Komplex::NULA; 128]);
+        for (n, p) in po.iter_mut().enumerate() {
+            let u = std::f64::consts::PI * (n as f64 + 0.5) / 128.0;
+            *p = Komplex::new(-u.cos() as f32, -u.sin() as f32);
+        }
+        SyntezaQmf { v: Box::new([0.0; 1280]), okno, fft: Fft::nova(), pred, po }
     }
 
     pub fn vynuluj(&mut self) {
@@ -179,13 +231,13 @@ impl SyntezaQmf {
     pub fn podvzorok(&mut self, vstup: &[Komplex; PASIEM_SYNTEZY], vystup: &mut [f32]) {
         debug_assert_eq!(vystup.len(), 64);
         self.v.copy_within(0..1152, 128);
-        for n in 0..128 {
-            let (c, s) = (&self.cos[n], &self.sin[n]);
-            let mut a = 0.0f32;
-            for k in 0..64 {
-                a += vstup[k].re * c[k] - vstup[k].im * s[k];
-            }
-            self.v[n] = a;
+        let mut a = [Komplex::NULA; 128];
+        for ((a, x), p) in a.iter_mut().zip(vstup.iter()).zip(self.pred.iter()) {
+            *a = *x * *p;
+        }
+        self.fft.transformuj(&mut a);
+        for ((v, a), p) in self.v.iter_mut().zip(a.iter()).zip(self.po.iter()) {
+            *v = p.re * a.re - p.im * a.im;
         }
         for (i, y) in vystup.iter_mut().enumerate() {
             let mut s = 0.0f32;
@@ -244,6 +296,65 @@ mod skusky {
         ((a * a + b * b).sqrt(), 10.0 * (zvysok.max(1e-30) / ton).log10())
     }
 
+    /// Rýchla analýza = priamy súčet podľa N5203 obr. 4.
+    #[test]
+    fn analyza_rychla_rovna_priamej() {
+        let mut a = AnalyzaQmf::nova();
+        let mut st = 7u32;
+        let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+        let mut vzorky = vec![0f32; 320];
+        for r in 0..10 {
+            let vstup: Vec<f32> = (0..32)
+                .map(|_| {
+                    st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (st >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+                })
+                .collect();
+            a.podvzorok(&vstup, &mut x);
+            vzorky.splice(0..0, vstup.iter().rev().copied());
+            vzorky.truncate(320);
+            if r < 9 {
+                continue;
+            }
+            for (k, xk) in x.iter().enumerate() {
+                let (mut re, mut im) = (0f64, 0f64);
+                for n in 0..64 {
+                    let u: f64 =
+                        (0..5).map(|j| f64::from(vzorky[n + 64 * j]) * OKNO_QMF_MPEG[2 * (n + 64 * j)]).sum();
+                    let f = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 0.5) / 64.0;
+                    re += 2.0 * u * f.cos();
+                    im += 2.0 * u * f.sin();
+                }
+                assert!(
+                    (f64::from(xk.re) - re).abs() < 1e-5 && (f64::from(xk.im) - im).abs() < 1e-5,
+                    "k {k}"
+                );
+            }
+        }
+    }
+
+    /// Rýchla syntéza = priamy súčet podľa N5203 obr. 5.
+    #[test]
+    fn synteza_rychla_rovna_priamej() {
+        let mut s = SyntezaQmf::nova();
+        let mut st = 5u32;
+        let mut nahodne = || {
+            st = st.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (st >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let x: [Komplex; PASIEM_SYNTEZY] = std::array::from_fn(|_| Komplex::new(nahodne(), nahodne()));
+        let mut v = vec![0f32; 64];
+        s.podvzorok(&x, &mut v);
+        for n in 0..128 {
+            let mut priamo = 0f64;
+            for (k, xk) in x.iter().enumerate() {
+                let u = std::f64::consts::PI * (k as f64 + 0.5) * (2.0 * n as f64 - 255.0) / 128.0;
+                priamo += (f64::from(xk.re) * u.cos() - f64::from(xk.im) * u.sin()) / 64.0;
+            }
+            assert!((f64::from(s.v[n]) - priamo).abs() < 2e-6, "n {n}: {} vs {priamo}", s.v[n]);
+        }
+    }
+
     #[test]
     fn rekonstrukcia_zisk_1() {
         for f in [0.013, 0.07, 0.21, 0.37] {
@@ -286,5 +397,34 @@ mod skusky {
         assert!((vrchol.1 - 1.0).abs() < 0.01, "vrchol {}", vrchol.1);
         let sucet: f32 = vystup.iter().sum();
         assert!((sucet - 2.0).abs() < 0.02, "súčet {sucet}");
+    }
+}
+
+#[cfg(test)]
+mod meranie {
+    use super::*;
+
+    /// Len ručne: `cargo test --release -- --ignored meranie_qmf --nocapture`.
+    #[test]
+    #[ignore]
+    fn meranie_qmf() {
+        let mut a = AnalyzaQmf::nova();
+        let mut s = SyntezaQmf::nova();
+        let vstup = vec![0.1f32; 32];
+        let mut x = [Komplex::NULA; PASIEM_ANALYZY];
+        let mut y = [Komplex::new(0.1, 0.2); PASIEM_SYNTEZY];
+        let mut v = vec![0f32; 64];
+        let t = std::time::Instant::now();
+        for _ in 0..2000 * 32 {
+            a.podvzorok(&vstup, &mut x);
+        }
+        let ta = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        for _ in 0..2000 * 32 {
+            y[0] = x[0];
+            s.podvzorok(&y, &mut v);
+        }
+        let ts = t.elapsed().as_secs_f64();
+        eprintln!("2000 rámcov: analýza {ta:.3} s, syntéza {ts:.3} s");
     }
 }
