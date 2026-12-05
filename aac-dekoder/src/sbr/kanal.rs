@@ -1,12 +1,12 @@
 //! **SBR jedného kanála v rámci** (1024 vzoriek jadra → 2048 výstupných). Zásobníky a časovanie podľa WG11 N5203
 //! kap. 5.5 (výťah kap. 16.7): `X_Low` má 40 podvzorkov – 8 z predošlého rámca (`tHFGen`) a 32 nových z analýzy;
 //! mriežka obálok je posunutá o `tHFAdj = 2` (generovanie a úprava zapisujú `Y` od podvzorku `rate·tE(0) + 2`);
-//! syntéza berie podvzorky 0 … 31 – nízke pásma z `X_Low`, vysoké z `Y`. Prvých `lTemp` podvzorkov patrí ešte
+//! syntéza berie podvzorky `tHFAdj` … `tHFAdj + 31` – nízke pásma z `X_Low`, vysoké z `Y`. Prvých `lTemp` podvzorkov patrí ešte
 //! poslednej obálke predošlého rámca (s jeho `kx`); `Y` za koncom rámca sa prenesie.
 //!
-//! Zmerané v skúške: bez údajov SBR je výstup jadro prevzorkované so ziskom 1 a oneskorením 578 + 8·64 = 1090
-//! výstupných vzoriek (výťah H24: 1090). **[!]** N5203 píše v kovariancii a generovaní `tHFGen`, sedí `tHFAdj`
-//! (H24) – rozhodne FFmpeg; vzorec `lTemp = rate·t′E(L′E) + tHFAdj − 32` je oprava [H].
+//! Zmerané v skúške: bez údajov SBR je výstup jadro prevzorkované so ziskom 1 a oneskorením 578 + 6·64 = 962
+//! výstupných vzoriek; rozhodca potvrdil posun 0 proti FFmpeg (N5203 so syntézou od podvzorku 0 by dal 1090).
+//! **[!]** N5203 píše v kovariancii a generovaní `tHFGen`, sedí `tHFAdj` (H24, potvrdené rozhodcom).
 
 use super::frekvencie::{Tabulky, Zaplaty};
 use super::generator::{Predikcia, chirp, generuj, predikcia};
@@ -16,9 +16,9 @@ use crate::tabulky::sbr::{PODVZORKY_NA_USEK, T_HF_ADJ, T_HF_GEN};
 
 /// Podvzorkov QMF v rámci 1024.
 pub const PODVZORKOV: usize = 32;
-/// Od ktorého podvzorku zásobníkov berie syntéza: 0 podľa N5203 kap. 5.5 (oneskorenie bez SBR 1090 vzoriek);
-/// **[H]** `T_HF_ADJ` by zodpovedalo predstihu PS v SP 8.A.3 (`X_Low(k, l + tHFAdj)`) a oneskoreniu 962 – rozhodne
-/// rozhodca ([`super::varianty`]).
+/// Od ktorého podvzorku zásobníkov berie syntéza: **`T_HF_ADJ`** (predstih PS v SP 8.A.3, oneskorenie 962) – potvrdené
+/// rozhodcom proti FFmpeg (posun 0); N5203 kap. 5.5 píše 0 (oneskorenie 1090) – ostáva ako variant
+/// ([`super::varianty`]).
 fn posun_syntezy() -> usize {
     super::varianty::posun_syntezy()
 }
@@ -213,7 +213,7 @@ mod skusky {
     use super::*;
     use crate::tabulky::sbr::posun_startu_mpeg;
 
-    /// Bez údajov SBR: výstup = jadro prevzorkované na dvojnásobok, oneskorenie 578 + 8·64 = 1090.
+    /// Bez údajov SBR: výstup = jadro prevzorkované na dvojnásobok, oneskorenie 578 + 6·64 = 962.
     #[test]
     fn bez_sbr_prevzorkovanie_a_oneskorenie() {
         let mut k = KanalSbr::novy();

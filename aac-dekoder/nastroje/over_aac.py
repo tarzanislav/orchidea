@@ -489,6 +489,10 @@ def nas_dekoduj(forma, vstup, von, asc=None):
     for r in out.splitlines():
         if r.split(" ", 1)[0] in ("AAC", "ZVUK", "VYSLEDOK"):
             polia[r.split(" ", 1)[0]] = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", r)}
+        elif r.startswith("SBR hlavicky="):
+            polia["SBR"] = r.split("=", 1)[1].strip()
+    if "SBR" in polia:
+        polia.setdefault("AAC", {})["hlavicky"] = polia["SBR"]
     return rc, polia.get("AAC", {}), polia.get("ZVUK", {}), polia.get("VYSLEDOK", {}), err.strip()[-300:]
 
 
@@ -830,6 +834,9 @@ def iso_vzor(stem, vzory, vzory_kanalov):
     return None
 
 
+VARIANTY_HE = (0, 4, 8, 16)
+
+
 def iso_he(adresar):
     """Toky HE-AAC (SBR, aj PS) z ISO/IEC 14496-26 proti vzoru ISO (inak FFmpeg) – **informatívne** (D4d): nezhody nejdú
     do chýb, kým dekodér nemá SBR_OVERENE. Okrem K vypíše posun, počet údajov SBR a odchýlku energie v pásmach."""
@@ -844,15 +851,20 @@ def iso_he(adresar):
     if not toky or not PROGRAM:
         print(f"⏭ tokov HE-AAC: {len(toky)}{'' if PROGRAM else ', dekodér nie je'}.")
         return
-    print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): bit 0 = syntéza od tHFAdj (962), bit 1 = Q_M² v zosilnení.\n")
+    print("Varianty `AAC_SBR_VARIANT` (sbr/varianty.rs): 0 = potvrdené (syntéza od tHFAdj, `Q_MLim²`) + N5203; "
+          "4 = `S_M` len v strednom kanáli; 8 = `δ` zosilnenia aj pri `lAPrev`; 16 = fáza sínusovky doslovne.\n")
+    print("Rámce SBR: var = premenná mriežka, sin = sínusovky, vaz = väzba, pre = prechodová obálka `lA`, "
+          "reset = reset tabuliek, ps = parametre PS. Hlavička: a amp_res, s/e štart/koniec, x xover, f freq_scale+alter, "
+          "n noise_bands, l limiter_bands+gains, i interpol_freq, h smoothing_mode.\n")
     print("| tok | fs (FFmpeg) | kanálov | vzor | variant 0: fs, vzoriek / vzor, posun | sbr / chyby | "
-          "K (posun) pre varianty 0 / 1 / 2 / 3 | energia pásiem v0 [dB] | výsledok v0 |")
-    print("|---|---|---|---|---|---|---|---|---|")
+          f"K (posun) pre varianty {' / '.join(map(str, VARIANTY_HE))} | energia pásiem v0 [dB] | rámce SBR | "
+          "hlavičky | výsledok v0 |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     limit = time.monotonic() + 600
     for t in toky:
         meno = os.path.basename(t)
         if time.monotonic() > limit:
-            print(f"| {meno} | – | – | – | – | – | – | – | ⏭ časový limit |")
+            print(f"| {meno} | – | – | – | – | – | – | – | – | – | ⏭ časový limit |")
             continue
         z = os.path.join(PRAC, "he_" + os.path.splitext(meno)[0])
         try:
@@ -876,10 +888,10 @@ def iso_he(adresar):
             else:
                 forma = ("adts", t, None)
         except (RuntimeError, OSError, ValueError, KeyError) as e:
-            print(f"| {meno} | – | – | – | – | – | – | – | ⏭ {str(e)[:80]} |")
+            print(f"| {meno} | – | – | – | – | – | – | – | – | – | ⏭ {str(e)[:80]} |")
             continue
         varianty = []
-        for variant in range(4):
+        for variant in VARIANTY_HE:
             os.environ["AAC_SBR_VARIANT"] = str(variant)
             try:
                 rc, aac, zvuk, vysl, err = nas_dekoduj(forma[0], forma[1], z + f".nas{variant}.f32", forma[2])
@@ -894,13 +906,13 @@ def iso_he(adresar):
             varianty.append((variant, v, nas, aac, zvuk))
         prvy = varianty[0]
         if prvy[1] is None:
-            print(f"| {meno} | {fs} | {kanalov} | {popis} | – | – | – | – | ℹ {prvy[2]} |")
+            print(f"| {meno} | {fs} | {kanalov} | {popis} | – | – | – | – | – | – | ℹ {prvy[2]} |")
             continue
         _, v, nas, aac, zvuk = prvy
         fs_nas = zvuk.get("frekvencia", 0)
         if "chyba" in v:
             print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas} | {aac.get('sbr', 0)} / "
-                  f"{aac.get('sbr_chyby', 0)} | – | – | ℹ {v['chyba'][:80]} |")
+                  f"{aac.get('sbr_chyby', 0)} | – | – | – | – | ℹ {v['chyba'][:80]} |")
             continue
         n0, r0 = (v["posun"], 0) if v["posun"] >= 0 else (0, -v["posun"])
         en = [sum(x) for x in zip(*(energia_pasiem(nas[c][n0:n0 + v["n"]], fs) for c in range(len(nas))))]
@@ -911,8 +923,11 @@ def iso_he(adresar):
         k_var = " / ".join("–" if x[1] is None or "chyba" in x[1] else f"{x[1]['k']} ({x[1]['posun']})"
                            for x in varianty)
         vysledok = "✅" if v["k"] >= K_MIN and fs_nas == fs else f"ℹ K {v['k']}"
+        ramce = " ".join(f"{m} {aac.get('sbr_' + m if m != 'ps' else m, 0)}" for m in ("var", "sin", "vaz", "pre",
+                                                                                     "reset", "ps"))
         print(f"| {meno} | {fs} | {kanalov} | {popis} | {fs_nas}, {v['vzoriek_nas']} / {v['vzoriek_ref']}, "
-              f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {pasma} | {vysledok} |")
+              f"{v['posun']} | {aac.get('sbr', 0)} / {aac.get('sbr_chyby', 0)} | {k_var} | {pasma} | {ramce} | "
+              f"{aac.get('hlavicky', '–')} | {vysledok} |")
 
 def iso(adresar):
     """Toky AAC-LC z ISO/IEC 14496-26 proti ich vzorom PCM (rozhoduje vzor ISO); FFmpeg proti vzoru informatívne."""

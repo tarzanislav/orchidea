@@ -54,6 +54,13 @@ pub struct Pocty {
     pub sbr: u32,
     /// údaje SBR, ktoré sa nedali prečítať (rámec sa len prevzorkoval)
     pub sbr_chyby: u32,
+    /// rámce SBR: premenná mriežka, sínusovky, väzba, prechodová obálka, reset tabuliek, parametre PS
+    pub sbr_var: u32,
+    pub sbr_sin: u32,
+    pub sbr_vaz: u32,
+    pub sbr_pre: u32,
+    pub sbr_reset: u32,
+    pub ps: u32,
 }
 
 impl Pocty {
@@ -84,11 +91,17 @@ impl Pocty {
             pulz: v[16],
             sbr: v[17],
             sbr_chyby: v[18],
+            sbr_var: v[19],
+            sbr_sin: v[20],
+            sbr_vaz: v[21],
+            sbr_pre: v[22],
+            sbr_reset: v[23],
+            ps: v[24],
         };
     }
 
     /// Mená a hodnoty v poradí riadku `AAC …` zmluvy P1.
-    pub fn polozky(&self) -> [(&'static str, u32); 19] {
+    pub fn polozky(&self) -> [(&'static str, u32); 25] {
         [
             ("sce", self.sce),
             ("cpe", self.cpe),
@@ -109,6 +122,12 @@ impl Pocty {
             ("pulz", self.pulz),
             ("sbr", self.sbr),
             ("sbr_chyby", self.sbr_chyby),
+            ("sbr_var", self.sbr_var),
+            ("sbr_sin", self.sbr_sin),
+            ("sbr_vaz", self.sbr_vaz),
+            ("sbr_pre", self.sbr_pre),
+            ("sbr_reset", self.sbr_reset),
+            ("ps", self.ps),
         ]
     }
 }
@@ -255,6 +274,8 @@ pub struct DekoderAac {
     sbr_fs: Option<u32>,
     /// SBR po prvkoch – index = prvý kanál prvku
     sbr: Vec<Option<PrvokSbr>>,
+    /// rôzne hlavičky SBR v toku (najviac 8; štatistika pre rozhodcu)
+    sbr_hlavicky: Vec<crate::sbr::syntax::HlavickaSbr>,
     /// háčik merania (H22): `TNS_MAX_BANDS` (dlhé, krátke okno) namiesto [`tns_max_pasiem`]
     tns_max: Option<[u16; 2]>,
 }
@@ -281,6 +302,31 @@ impl DekoderAac {
             return Err(Chyba::MimoRozsahu("AAC: SBR (HE-AAC) ešte nie je overené rozhodcom".into()));
         }
         Self::novy_vratane_sbr(konf)
+    }
+
+    /// Rôzne hlavičky SBR videné v toku, stručne (štatistika pre rozhodcu): `a` amp_res, `s`/`e` štart/koniec,
+    /// `x` xover, `f` freq_scale a alter_scale, `n` noise_bands, `l` limiter_bands a gains, `i` interpol_freq,
+    /// `h` smoothing_mode.
+    pub fn sbr_opis_hlaviciek(&self) -> Vec<String> {
+        self.sbr_hlavicky
+            .iter()
+            .map(|h| {
+                format!(
+                    "a{}s{}e{}x{}f{}{}n{}l{}{}i{}h{}",
+                    u8::from(h.amp_res),
+                    h.start_freq,
+                    h.stop_freq,
+                    h.xover_band,
+                    h.freq_scale,
+                    u8::from(h.alter_scale),
+                    h.noise_bands,
+                    h.limiter_bands,
+                    h.limiter_gains,
+                    u8::from(h.interpol_freq),
+                    u8::from(h.smoothing_mode)
+                )
+            })
+            .collect()
     }
 
     /// Ako [`DekoderAac::novy`], ale SBR (HE-AAC s dvojnásobnou frekvenciou) dekóduje aj pred overením rozhodcom.
@@ -341,6 +387,7 @@ impl DekoderAac {
             pcm: Box::new([0.0; DLZKA_RAMCA]),
             sbr_fs: konf_sbr,
             sbr: Vec::new(),
+            sbr_hlavicky: Vec::new(),
             tns_max: None,
         };
         let pce = d.konf.pce.clone();
@@ -524,8 +571,27 @@ impl DekoderAac {
         let Ok(typ_rozsirenia) = sb.citaj(4) else { return Ok(()) };
         if typ_rozsirenia == EXT_SBR_DATA || typ_rozsirenia == EXT_SBR_DATA_CRC {
             let kanalov = if typ == prvok::CPE { 2 } else { 1 };
-            match self.sbr_prvok(ch, kanalov, fs).citaj(&mut sb, typ_rozsirenia == EXT_SBR_DATA_CRC) {
-                Ok(()) => p.sbr += 1,
+            let prvok_sbr = self.sbr_prvok(ch, kanalov, fs);
+            let ps_pred = prvok_sbr.ramcov_s_ps;
+            match prvok_sbr.citaj(&mut sb, typ_rozsirenia == EXT_SBR_DATA_CRC) {
+                Ok(()) => {
+                    p.sbr += 1;
+                    if let Some(h) = prvok_sbr.hlavicka()
+                        && !self.sbr_hlavicky.contains(&h)
+                        && self.sbr_hlavicky.len() < 8
+                    {
+                        self.sbr_hlavicky.push(h);
+                    }
+                    let prvok_sbr = self.sbr_prvok(ch, kanalov, fs);
+                    if let Some(v) = prvok_sbr.vlastnosti() {
+                        p.sbr_var += u32::from(v.premenna_mriezka);
+                        p.sbr_sin += u32::from(v.sinusovky);
+                        p.sbr_vaz += u32::from(v.vazba);
+                        p.sbr_pre += u32::from(v.prechod);
+                        p.sbr_reset += u32::from(v.reset);
+                    }
+                    p.ps += (prvok_sbr.ramcov_s_ps - ps_pred) as u32;
+                }
                 Err(_) => p.sbr_chyby += 1,
             }
         }
@@ -1125,6 +1191,9 @@ mod skusky {
         assert!(v[0].len() == 2048 && v[0].iter().all(|x| x.is_finite()));
         assert_eq!(v[0], v[1]);
         assert_eq!((d.pocty().sbr, d.pocty().sbr_chyby, d.pocty().fil), (3, 0, 3));
+        // štatistika pre rozhodcu: jedna hlavička, reset len pri prvej
+        assert_eq!(d.sbr_opis_hlaviciek().len(), 1);
+        assert_eq!(d.pocty().sbr_reset, 1);
         // bez SBR v konfigurácii sa výplňový prvok preskočí a výstup má 1024 vzoriek
         let mut d2 = DekoderAac::novy(hlavicka_adts(&adts(100, false)).unwrap().konfiguracia).unwrap();
         d2.dekoduj(&blok, &mut v).unwrap();

@@ -6,7 +6,8 @@
 //! indexovaný podvzorkami v tomto zmysle. `ε = 1` (MPEG).
 //!
 //! Podľa N5203 kap. 5.7 (výťah kap. 16.8): sínusovka v strede pásma vysokého rozlíšenia od obálky `lA` (ak v predošlom
-//! rámci nebola), `S_M` a vetva zisku pre celé pásmo so sínusovkou (`S_Mapped`), `δ(l) = 0` pri `lA` aj `lAPrev`,
+//! rámci nebola), vetva zisku a `S_M` pre celé pásmo so sínusovkou (`S_Mapped`; variant `S_IndexMapped` v
+//! [`super::varianty`]), `δ(l) = 0` pri `lA` aj `lAPrev`,
 //! index šumu `(indexNoise + j·M + m + 1) mod 512`, fázy sínusoviek, vyhladenie po podvzorkoch okrem `lA`.
 //! **[H]/[!] – rozhodne FFmpeg:** v menovateli zosilnenia je tu obmedzená úroveň šumu `Q_MLim²` (N5203 píše `Q_M²`);
 //! súčty obmedzovača s posunom `kx` (Cor 1); index sínusovky plynulo po spracovaných podvzorkoch.
@@ -105,6 +106,9 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     let posledne_podvz = PODVZORKY_NA_USEK * mr.t_e[mr.t_e.len() - 1] + T_HF_ADJ;
     let lim_zisk = ZISK_OBMEDZOVACA[usize::from(v.nastavenia.zisk_obmedzovaca & 3)] as f32;
     let obmedzeny_sum = super::varianty::zosilnenie_s_obmedzenym_sumom();
+    let sinus_v_pasme = super::varianty::sinusovka_v_celom_pasme();
+    let zosilnenie_po_prechode = super::varianty::zosilnenie_bez_sumu_po_prechode();
+    let faza_doslovne = super::varianty::faza_sinusovky_doslovne();
     for l in 0..mr.vysoke.len() {
         let f = t.podla_rozlisenia(mr.vysoke[l]);
         let prechod = mr.l_a == Some(l);
@@ -161,7 +165,9 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
         for m in 0..m_pocet {
             let (e, q) = (e_orig[m], q_map[m]);
             q_m[m] = (e * q / (1.0 + q)).sqrt();
-            s_m[m] = if s_v_pasme[m] { (e / (1.0 + q)).sqrt() } else { 0.0 };
+            // S_M v celom pásme so sínusovkou (S_Mapped, N5203); variant: len stredný kanál (S_IndexMapped)
+            let so_sinusovkou = if sinus_v_pasme { s_v_pasme[m] } else { s_index[m] };
+            s_m[m] = if so_sinusovkou { (e / (1.0 + q)).sqrt() } else { 0.0 };
             g[m] = if s_v_pasme[m] {
                 (e / (EPS + e_curr[m]) * q / (1.0 + q)).sqrt()
             } else {
@@ -184,7 +190,7 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
             let mut menovatel = EPS_0 as f32;
             for m in a..b {
                 menovatel += e_curr[m] * g[m] * g[m] + s_m[m] * s_m[m];
-                if s_m[m] == 0.0 && !prechod {
+                if s_m[m] == 0.0 && !prechod && !(zosilnenie_po_prechode && prechod_pred) {
                     // [H] Q_MLim² alebo Q_M² (N5203) – super::varianty
                     let q = if obmedzeny_sum { q_m[m] } else { q_neobmedzene[m - a] };
                     menovatel += q * q;
@@ -230,7 +236,8 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
                 let (vr, vi) = SUM_V[(stav.index_sumu + j_rel * m_pocet + m + 1) % SUM_V.len()];
                 y = y + Komplex::new(qf * vr as f32, qf * vi as f32);
                 if s_index[m] {
-                    let (fr, fi) = FAZA_SINUSOVKY[(stav.index_sinusu + j_rel) % 4];
+                    let f = if faza_doslovne { i - T_HF_ADJ } else { j_rel };
+                    let (fr, fi) = FAZA_SINUSOVKY[(stav.index_sinusu + f) % 4];
                     let znamienko = if (m as i32 + kx) % 2 == 0 { 1.0 } else { -1.0 };
                     y = y + Komplex::new(s_m[m] * fr as f32, s_m[m] * znamienko * fi as f32);
                 }
@@ -243,7 +250,11 @@ pub fn uprav(x_high: &mut [[Komplex; PASIEM_SYNTEZY]], v: &Vstup, stav: &mut Sta
     }
     let spracovane = posledne_podvz - prve_podvz;
     stav.index_sumu = (stav.index_sumu + spracovane * m_pocet) % SUM_V.len();
-    stav.index_sinusu = (stav.index_sinusu + spracovane) % 4;
+    stav.index_sinusu = if faza_doslovne {
+        (stav.index_sinusu + posledne_podvz - T_HF_ADJ - 1) % 4
+    } else {
+        (stav.index_sinusu + spracovane) % 4
+    };
     stav.sinusy = sinusy_teraz;
     stav.prechod_na_konci = mr.l_a == Some(mr.vysoke.len());
 }

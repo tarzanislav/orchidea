@@ -63,6 +63,8 @@ struct Vysledky {
     chyb: u64,
     vzoriek: u64,
     pocty: Pocty,
+    /// rôzne hlavičky SBR (stručne)
+    hlavicky: Vec<String>,
 }
 
 fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) -> Vysledok<Vysledky> {
@@ -83,6 +85,7 @@ fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) ->
         chyb: 0,
         vzoriek: 0,
         pocty: Pocty::default(),
+        hlavicky: Vec::new(),
     };
     let mut bajty = Vec::new();
     for au in jednotky {
@@ -110,6 +113,7 @@ fn dekoduj(konf: KonfiguraciaAac, jednotky: &[&[u8]], vystup: &mut dyn Write) ->
         vystup.write_all(&bajty).map_err(|e| Chyba::VstupVystup(e.to_string()))?;
     }
     r.pocty = d.pocty();
+    r.hlavicky = d.sbr_opis_hlaviciek();
     Ok(r)
 }
 
@@ -189,6 +193,9 @@ fn main() -> ExitCode {
             let pocty: Vec<String> = r.pocty.polozky().iter().map(|(m, n)| format!("{m}={n}")).collect();
             println!("AAC aot={} ramcov={} {}", r.aot, r.ramcov, pocty.join(" "));
             println!("ZVUK kanalov={} frekvencia={} vzoriek={}", r.kanalov, r.frekvencia, r.vzoriek);
+            if !r.hlavicky.is_empty() {
+                println!("SBR hlavicky={}", r.hlavicky.join(","));
+            }
             println!("VYSLEDOK ramcov={} chyb={}", r.ramcov, r.chyb);
             ExitCode::SUCCESS
         }

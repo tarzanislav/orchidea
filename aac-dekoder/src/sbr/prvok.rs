@@ -55,6 +55,23 @@ pub fn postav_nastroje(h: &HlavickaSbr, fs: u32) -> Result<Nastroje, ChybaTabuli
     Ok(Nastroje { tabulky, zaplaty, obmedzovac, k0 })
 }
 
+/// Vlastnosti prečítaného rámca SBR (štatistika pre rozhodcu).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VlastnostiRamca {
+    /// trieda mriežky iná ako FIXFIX
+    pub premenna_mriezka: bool,
+    /// aspoň jedna sínusovka
+    pub sinusovky: bool,
+    /// väzba kanálov
+    pub vazba: bool,
+    /// prechodová obálka `lA`
+    pub prechod: bool,
+    /// hlavička spustila reset tabuliek
+    pub reset: bool,
+    /// hlavička v rámci
+    pub hlavicka: bool,
+}
+
 /// Posledné platné údaje pre zakrytie: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`).
 type PosledneUdaje = (bool, Vec<(usize, Vec<u8>)>);
 
@@ -78,6 +95,8 @@ pub struct PrvokSbr {
     pub ramcov_zakrytych: u64,
     /// posledné platné údaje: väzba a po kanáloch (koniec mriežky `tE(LE)`, `invf_mode`)
     posledne: Option<PosledneUdaje>,
+    /// posledné čítanie spustilo reset
+    posledny_reset: bool,
 }
 
 /// Stav PS prvku: syntax, dekorelátor a miešanie, druhá banka syntézy (pravý kanál).
@@ -105,6 +124,7 @@ impl PrvokSbr {
             ramcov_s_ps: 0,
             ramcov_zakrytych: 0,
             posledne: None,
+            posledny_reset: false,
         }
     }
 
@@ -120,6 +140,24 @@ impl PrvokSbr {
             pravy: vec![[Komplex::NULA; PASIEM_SYNTEZY]; 32],
         }));
         p
+    }
+
+    /// Vlastnosti naposledy prečítaného rámca (pred [`PrvokSbr::spracuj`]); `None` = bez údajov.
+    pub fn vlastnosti(&self) -> Option<VlastnostiRamca> {
+        let u = self.udaje.as_ref()?;
+        Some(VlastnostiRamca {
+            premenna_mriezka: u.kanaly.iter().any(|k| k.mriezka.trieda != 0),
+            sinusovky: u.kanaly.iter().any(|k| k.sinusy.iter().any(|&x| x)),
+            vazba: u.vazba,
+            prechod: u.kanaly.iter().any(|k| k.mriezka.l_a.is_some()),
+            reset: self.posledny_reset,
+            hlavicka: u.hlavicka.is_some(),
+        })
+    }
+
+    /// Platná hlavička SBR (posledná prečítaná).
+    pub fn hlavicka(&self) -> Option<HlavickaSbr> {
+        self.hlavicka
     }
 
     /// Počet výstupných kanálov (pri PS 2).
@@ -184,9 +222,11 @@ impl PrvokSbr {
     /// sa údaje rámca zahodia (rámec sa len prevzorkuje) a chyba sa vráti volajúcemu na štatistiku.
     pub fn citaj(&mut self, b: &mut Bity, crc: bool) -> Vysledok<()> {
         self.udaje = None;
+        self.posledny_reset = false;
         let hlavicka = citaj_zaciatok(b, crc)?;
         if let Some(h) = hlavicka {
             let reset = self.hlavicka.is_none_or(|p| h.vyzaduje_reset(&p));
+            self.posledny_reset = reset;
             if reset {
                 self.nastroje = postav_nastroje(&h, self.fs).ok();
                 self.reset();
