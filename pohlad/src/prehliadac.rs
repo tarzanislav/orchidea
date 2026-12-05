@@ -17,7 +17,7 @@ use crate::herbar::{self, Herbar, Zaznam, ZmenaFotky};
 use crate::nahlady::{self, Polozka};
 use crate::orezanie::{Orezanie, Pomer, Uchop};
 use crate::panel::{self, PrvokMeta};
-use crate::panel_uprav::{self, PrvokPanela, Svetlo};
+use crate::panel_uprav::{self, PrvokPanela, Strana, Svetlo};
 use crate::porovnanie;
 use crate::upravy::{self, Historia, Uprava};
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
@@ -422,6 +422,8 @@ pub struct Prehliadac {
     pod_mysou_uprav: Option<PrvokPanela>,
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
+    /// Písanie rozmeru vo Veľkosti (strana, číslice).
+    rozmer_vstup: Option<(Strana, String)>,
     /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
     kreslic: Option<Kreslic>,
 }
@@ -650,6 +652,7 @@ impl Prehliadac {
             katalog_zmeneny: false,
             pod_mysou_uprav: None,
             tah_posuvnika: None,
+            rozmer_vstup: None,
             kreslic: None,
         }
     }
@@ -1208,6 +1211,7 @@ impl Prehliadac {
             return None;
         }
         match v {
+            Vstup::Znak(c) if self.rozmer_vstup.is_some() => Some(self.pis_rozmer(*c)),
             Vstup::Tahaj { dx, .. } if self.tah_posuvnika.is_some() => {
                 self.tah_posuvnika.as_mut()?.x += dx;
                 Some(self.nastav_posuvnik())
@@ -1244,6 +1248,14 @@ impl Prehliadac {
                 self.klik_v_paneli = true;
                 let prvok = r.na_bode(*x, *y).filter(|p| self.prvok_panela_aktivny(*p));
                 if prvok != Some(PrvokPanela::Vstup) && self.kluc_vstup.take().is_some() {
+                    self.zmena = true;
+                }
+                if let Some(PrvokPanela::Rozmer(strana)) = prvok {
+                    self.rozmer_vstup = Some((strana, String::new()));
+                    self.zmena = true;
+                    return Some(true);
+                }
+                if self.rozmer_vstup.take().is_some() {
                     self.zmena = true;
                 }
                 if let Some(m) = prvok.and_then(PrvokPanela::ako_meta) {
@@ -1283,6 +1295,42 @@ impl Prehliadac {
             }
             _ => None,
         }
+    }
+
+    /// Písanie rozmeru: číslice, Backspace, Enter zmenší (pomer strán ostáva; len zmenšenie).
+    fn pis_rozmer(&mut self, c: char) -> bool {
+        let Some((strana, text)) = &mut self.rozmer_vstup else { return false };
+        match c {
+            '\u{8}' => {
+                text.pop();
+            }
+            '\r' | '\n' => {
+                let (strana, n) = (*strana, text.parse::<usize>().unwrap_or(0));
+                self.rozmer_vstup = None;
+                self.zmena = true;
+                let Some(s) = self.aktualna() else { return true };
+                let (w, h) = (s.sirka, s.vyska);
+                // druhá strana podľa pomeru; najdlhšia strana výsledku = parameter kvalitného zmenšenia
+                let (nw, nh) = match strana {
+                    Strana::Sirka => (n, (h as f64 * n as f64 / w as f64).round() as usize),
+                    Strana::Vyska => ((w as f64 * n as f64 / h as f64).round() as usize, n),
+                };
+                if n == 0 || nw >= w || nh >= h {
+                    self.sprava = Some("rozmer musí byť menší ako súčasný (zväčšenie nie je)".into());
+                    return true;
+                }
+                self.historie
+                    .entry(self.aktualny)
+                    .or_default()
+                    .pridaj(Uprava::Zmensi { max: nw.max(nh).max(1) });
+                self.prisposob();
+                self.po_uprave();
+            }
+            c if c.is_ascii_digit() && text.len() < 5 => text.push(c),
+            _ => return false,
+        }
+        self.zmena = true;
+        true
     }
 
     /// Prvok panela práve niečo urobí (hodnotenie a slová pri vybranej fotke, úpravy pri načítanom obraze).
@@ -1450,7 +1498,7 @@ impl Prehliadac {
 
     /// Píše sa do poľa hľadania (okno má posielať znaky ako `Vstup::Znak`, nie ako povely)?
     pub fn pise(&self) -> bool {
-        self.katalog || self.kluc_vstup.is_some()
+        self.katalog || self.kluc_vstup.is_some() || self.rozmer_vstup.is_some()
     }
 
     /// Mriežka katalógu: (x začiatku, y začiatku, stĺpcov, celých riadkov).
@@ -1647,6 +1695,10 @@ impl Prehliadac {
             true
         } else if self.kluc_vstup.is_some() {
             self.kluc_vstup = None;
+            self.zmena = true;
+            true
+        } else if self.rozmer_vstup.is_some() {
+            self.rozmer_vstup = None;
             self.zmena = true;
             true
         } else if self.katalog {
@@ -1926,6 +1978,7 @@ impl Prehliadac {
         // iná fotka: písanie slova a chyba zápisu sa zrušia
         if self.polozky.get(self.aktualny).map(|p| &p.cesta) != pred.as_ref() {
             self.kluc_vstup = None;
+            self.rozmer_vstup = None;
             self.chyba_xmp = None;
             self.pod_mysou_meta = None;
         }
@@ -2981,6 +3034,7 @@ impl Prehliadac {
             vstup: self.kluc_vstup.as_deref(),
             udaje: &udaje,
             chyba: self.chyba_xmp.as_deref(),
+            rozmer_vstup: self.rozmer_vstup.as_ref().map(|(q, t)| (*q, t.as_str())),
             orezanie: self.orezanie.as_ref().map(|o| {
                 let (_, _, w, h) = o.vysledok();
                 panel_uprav::StavOrezania {

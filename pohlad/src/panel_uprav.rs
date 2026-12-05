@@ -122,6 +122,10 @@ pub enum PrvokPanela {
     Posuvnik(Svetlo),
     /// Zmenšiť na polovicu.
     Zmensit,
+    /// Pole šírky alebo výšky obrazu (písanie čísla → kvalitné zmenšenie, pomer strán ostáva).
+    Rozmer(Strana),
+    /// Reťaz medzi šírkou a výškou (pomer strán je vždy zachovaný).
+    Retaz,
     /// Hviezdička 1–5.
     Hviezda(i8),
     /// Štítok kľúčového slova (poradie medzi zobrazenými; `usize::MAX` = „+N“ ďalších).
@@ -141,6 +145,13 @@ pub enum PrvokPanela {
     OrezPotvrd,
     /// Zrušiť orezanie.
     OrezZrus,
+}
+
+/// Strana obrazu v poli Veľkosti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Strana {
+    Sirka,
+    Vyska,
 }
 
 /// Pomery strán v paneli orezania (text štítku).
@@ -170,6 +181,9 @@ impl PrvokPanela {
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => "kontrast",
             PrvokPanela::Posuvnik(Svetlo::Gama) => "gama",
             PrvokPanela::Zmensit => "zmensit",
+            PrvokPanela::Rozmer(Strana::Sirka) => "rozmer_sirka",
+            PrvokPanela::Rozmer(Strana::Vyska) => "rozmer_vyska",
+            PrvokPanela::Retaz => "retaz",
             PrvokPanela::Hviezda(_) => "hviezda",
             PrvokPanela::Kluc(_) => "kluc",
             PrvokPanela::Odober(_) => "odober",
@@ -226,6 +240,8 @@ impl PrvokPanela {
             }
             PrvokPanela::Posuvnik(Svetlo::Gama) => ("Gama – stredné tóny", Some("G, Shift+G")),
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
+            PrvokPanela::Rozmer(_) => ("Napíšte menší rozmer – Enter zmenší, Esc zruší", None),
+            PrvokPanela::Retaz => ("Pomer strán ostáva zachovaný", None),
             PrvokPanela::Pomer(Pomer::Volny) => ("Ľubovoľný pomer strán", None),
             PrvokPanela::Pomer(Pomer::Povodny) => ("Pomer strán celej fotky – znova = na výšku", None),
             PrvokPanela::Pomer(_) => ("Pevný pomer strán – znova kliknúť = na výšku", None),
@@ -287,16 +303,18 @@ fn sirka_stitku(pismo: &Pismo, t: &str) -> f32 {
 
 /// Rozloží panel s ľavým horným rohom (`x`, `y`) a výškou `vyska`. V nízkom okne vypadnú Údaje, potom Histogram.
 pub fn rozloz(pismo: &Pismo, x: f32, y: f32, vyska: f32, o: &Obsah) -> Rozlozenie {
-    let mut r = rozloz_s(pismo, x, y, vyska, o, true, true);
-    for (h, u) in [(true, false), (false, false)] {
+    let mut r = rozloz_s(pismo, x, y, vyska, o, true, true, true);
+    for (h, u, p) in [(true, false, true), (false, false, true), (false, false, false)] {
         if r.dolu() <= y + vyska - OKRAJ {
             break;
         }
-        r = rozloz_s(pismo, x, y, vyska, o, h, u);
+        r = rozloz_s(pismo, x, y, vyska, o, h, u, p);
     }
     r
 }
 
+/// Rozloženie s voliteľnými časťami: histogram, údaje, polia rozmeru (bez nich len Zmenšiť na polovicu).
+#[allow(clippy::too_many_arguments)]
 fn rozloz_s(
     pismo: &Pismo,
     x: f32,
@@ -305,6 +323,7 @@ fn rozloz_s(
     o: &Obsah,
     histogram: bool,
     udaje: bool,
+    polia: bool,
 ) -> Rozlozenie {
     let (sx, w) = (x + OKRAJ, PANEL - 2.0 * OKRAJ);
     let mut r = Rozlozenie {
@@ -343,8 +362,15 @@ fn rozloz_s(
     yy = oddel(&mut r, yy - 8.0);
     r.nadpisy.push(("Veľkosť", yy));
     yy = po_nadpise(yy);
-    r.y_rozmeru = yy + 11.0;
-    yy += 22.0;
+    // šírka a výška s reťazou medzi nimi (návrh B16), popisy nad poľami
+    if polia {
+        r.y_rozmeru = yy + 11.0;
+        let pw = (w - 2.0 * 6.0 - POLE) / 2.0;
+        r.prvky.push((PrvokPanela::Rozmer(Strana::Sirka), [sx, yy + 18.0, pw, POLE]));
+        r.prvky.push((PrvokPanela::Retaz, [sx + pw + 6.0, yy + 18.0, POLE, POLE]));
+        r.prvky.push((PrvokPanela::Rozmer(Strana::Vyska), [sx + pw + 12.0 + POLE, yy + 18.0, pw, POLE]));
+        yy += 18.0 + POLE + 12.0;
+    }
     let zw = pismo.sirka("Zmenšiť na polovicu", TLACIDLO_REZ.velkost, TLACIDLO_REZ.hrubka) + 32.0;
     r.prvky.push((PrvokPanela::Zmensit, [sx, yy, zw, TLACIDLO_MALE]));
     yy += TLACIDLO_MALE;
@@ -542,6 +568,8 @@ pub struct StavPanela<'a> {
     pub udaje: &'a [(String, String)],
     /// Chyba posledného zápisu XMP.
     pub chyba: Option<&'a str>,
+    /// Písanie rozmeru: strana a doteraz napísané číslice.
+    pub rozmer_vstup: Option<(Strana, &'a str)>,
     /// Režim orezania.
     pub orezanie: Option<StavOrezania>,
 }
@@ -732,10 +760,23 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
                 let st = if s.tah == Some(sv) && s.aktivny { Stav::Stlaceny } else { stav(s.aktivny) };
                 prvky::posuvnik(k, t, st, x, y, pw, sv.meno(), &sv.text(h), sv.poloha(h), true);
             }
+            PrvokPanela::Rozmer(strana) => {
+                let popis = if strana == Strana::Sirka { "Šírka" } else { "Výška" };
+                k.text(popis, x, r.y_rozmeru, POPIS, t.text_druhy);
+                let (hodnota, st) = match (s.rozmer_vstup, s.rozmer) {
+                    (Some((q, text)), _) if q == strana => (text.to_string(), Stav::Zamerany),
+                    (_, Some((rw, rh))) => {
+                        ((if strana == Strana::Sirka { rw } else { rh }).to_string(), stav(s.aktivny))
+                    }
+                    _ => (String::new(), Stav::Vypnuty),
+                };
+                prvky::pole(k, t, st, x, y, pw, &hodnota, "bodov");
+            }
+            PrvokPanela::Retaz => {
+                let st = if s.aktivny { Stav::Bezny } else { Stav::Vypnuty };
+                prvky::tlacidlo(k, t, Druh::Ikona, st, true, x, y, ph, Some(Ikona::Retaz), None);
+            }
             PrvokPanela::Zmensit => {
-                if let Some((rw, rh)) = s.rozmer {
-                    k.cisla(&format!("{rw} × {rh} bodov"), sx, r.y_rozmeru, POPIS, t.text_druhy);
-                }
                 prvky::tlacidlo(
                     k,
                     t,
@@ -788,6 +829,9 @@ mod skusky {
         }
         for q in [
             PrvokPanela::Zmensit,
+            PrvokPanela::Rozmer(Strana::Sirka),
+            PrvokPanela::Rozmer(Strana::Vyska),
+            PrvokPanela::Retaz,
             PrvokPanela::Obnovit,
             PrvokPanela::Hviezda(1),
             PrvokPanela::Hviezda(5),

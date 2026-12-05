@@ -394,6 +394,14 @@ def panel_nastrojov(rng):
     ok = (obr is not None and obr2 is not None and not np.array_equal(obr[150:450, 200:600], a)
           and np.array_equal(obr2[150:450, 200:600], a))
     vysledok("panel úprav: posuvník Jas a Späť", ok, "kliknutie na stopu zmení obraz, po Späť pôvodný" if ok else (txt + txt2)[-200:])
+    # Veľkosť: napísaná šírka 200 → kvalitné zmenšenie s pomerom strán (Enter), uloženie vedľa originálu
+    for f in os.listdir(pr):
+        if "_upravene" in f:
+            os.remove(os.path.join(pr, f))
+    obr, txt = snimka("stlac:rozmer_sirka", "pis:200", "enter", "ulozit")
+    ulozene = [f for f in os.listdir(pr) if "_upravene" in f]
+    rozmer = Image.open(os.path.join(pr, ulozene[0])).size if ulozene else None
+    vysledok("panel úprav: Veľkosť – napísaná šírka", rozmer == (200, 150), f"uložené {rozmer}" if rozmer else txt[-200:])
     obr, txt = snimka("stlac:znova", "stlac:otoc_vpravo", "stlac:spat", "stlac:spat", "panel")
     ok = obr is not None and np.array_equal(obr[150:450, 200:600], a)
     vysledok("panel: sivé Znova a Späť bez úprav nič nerobia", ok, "obraz nezmenený" if ok else txt[-200:])
