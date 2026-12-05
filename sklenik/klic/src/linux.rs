@@ -2163,6 +2163,8 @@ pub fn spusti() {
     let mut restarty_linky: Vec<Instant> = Vec::new();
     let (mut hdmi_restartov, mut hdmi_oprav) = (0u32, 0u32);
     let mut stlacenia: std::collections::VecDeque<Instant> = std::collections::VecDeque::new();
+    // H27: odozva ovládača v správcovi systému (čakanie stlačenia v jadre)
+    let mut meranie_vstupu = crate::ovladac::MeranieVstupu::default();
     let mut rucny_restart = false;
     let (mut limit_hlaseny, mut hdmi_zamknuty) = (false, false);
     let straz_hdmi = novinka(&nastavenie, "straz_hdmi");
@@ -4490,11 +4492,18 @@ pub fn spusti() {
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
-                let (bola, vstup, _, stlacene, klavesy) = u.cakaj_so_vstupmi(
+                let (bola, vstup, _, stlacene, klavesy, cakanie) = u.cakaj_so_vstupmi(
                     cakat.as_millis() as u64,
                     &if hybrid.bezi() { Vec::new() } else { vstupy.fds() },
                     &ine,
                 );
+                // H27: čakanie stlačenia v jadre (časť odozvy pred Domovom) – do záznamu po 10 a pri pomalom
+                if let Some(ms) = cakanie
+                    && tv_domov.bezi()
+                    && let Some(r) = meranie_vstupu.stlacenie("klávesnica/IR", ms, Instant::now())
+                {
+                    hlas(&r);
+                }
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 for k in klavesy {
                     film.klaves(k);
@@ -4542,6 +4551,13 @@ pub fn spusti() {
                             }
                             cec::Udalost::InyZdroj => {}
                         }
+                    }
+                    // H27: čakanie tlačidla ovládača TV v jadre – do záznamu po 10 a pri pomalom
+                    if let Some(ms) = c.vezmi_cakanie()
+                        && tv_domov.bezi()
+                        && let Some(r) = meranie_vstupu.stlacenie("CEC", ms, Instant::now())
+                    {
+                        hlas(&r);
                     }
                 }
                 if bola {

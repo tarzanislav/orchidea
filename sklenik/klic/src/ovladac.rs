@@ -142,6 +142,28 @@ pub fn z_riadku(r: &str) -> Option<Prikaz> {
     })
 }
 
+/// H27: meranie odozvy v správcovi systému – ako dlho stlačenie čakalo v jadre (čas udalosti vstupu, pri CEC čas
+/// prijatia správy), kým ho KLÍČ prečítal a poslal Domovu. Riadok do záznamu pri každom 10. stlačení a pri pomalom
+/// (> 150 ms, najviac raz za 10 s). Len časy.
+#[derive(Debug, Default)]
+pub struct MeranieVstupu {
+    stlaceni: u64,
+    posledny_pomaly: Option<std::time::Instant>,
+}
+
+impl MeranieVstupu {
+    pub fn stlacenie(&mut self, zdroj: &str, ms: u64, teraz: std::time::Instant) -> Option<String> {
+        self.stlaceni += 1;
+        let pomaly = ms > 150
+            && self.posledny_pomaly.is_none_or(|t| teraz.saturating_duration_since(t).as_secs() >= 10);
+        if pomaly {
+            self.posledny_pomaly = Some(teraz);
+        }
+        (pomaly || self.stlaceni.is_multiple_of(10))
+            .then(|| format!("TV vstup ({zdroj}): stlačenie → správca systému {ms} ms (čakanie v jadre)"))
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -159,6 +181,25 @@ mod skusky {
         assert_eq!(z_cec(0x61), Some(Tlacidlo::PrehrajPauza));
         assert_eq!(z_cec(0x49), Some(Tlacidlo::Dopredu));
         assert_eq!(z_cec(0x40), None, "Power – nie je tlačidlo ovládania");
+    }
+
+    #[test]
+    fn meranie_vstupu_h27() {
+        let t0 = std::time::Instant::now();
+        let t = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut m = MeranieVstupu::default();
+        assert_eq!(
+            m.stlacenie("klávesnica", 400, t(0)).as_deref(),
+            Some("TV vstup (klávesnica): stlačenie → správca systému 400 ms (čakanie v jadre)")
+        );
+        // pomalé do 10 s len raz
+        assert_eq!(m.stlacenie("CEC", 300, t(2000)), None);
+        let riadky: Vec<_> = (0..8).filter_map(|i| m.stlacenie("CEC", 5, t(3000 + i))).collect();
+        assert_eq!(
+            riadky,
+            vec!["TV vstup (CEC): stlačenie → správca systému 5 ms (čakanie v jadre)".to_string()]
+        );
+        assert!(m.stlacenie("klávesnica", 200, t(10_500)).is_some());
     }
 
     #[test]

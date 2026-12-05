@@ -514,13 +514,15 @@ impl Udalosti {
     /// ovládač; R158 – prebudenie obrazu). Vráti (udalosť jadra, stlačenie/pohyb na vstupe); všetko sa vyberie.
     /// `ine` sa len sledujú (napr. CEC) – čítanie je na volajúcom; tretia hodnota = niektorý je pripravený.
     /// Vráti (udalosť jadra, činnosť človeka, iný popisovač pripravený, počet stlačení tlačidiel – R185, kódy
-    /// stlačených klávesov `KEY_*` – A8 ovládač).
+    /// stlačených klávesov `KEY_*` – A8 ovládač, H27: najdlhšie čakanie stlačenia v jadre v ms – od času udalosti
+    /// po prečítanie).
+    #[allow(clippy::type_complexity)]
     pub fn cakaj_so_vstupmi(
         &self,
         ms: u64,
         vstupy: &[c_int],
         ine: &[c_int],
-    ) -> (bool, bool, bool, u32, Vec<u16>) {
+    ) -> (bool, bool, bool, u32, Vec<u16>, Option<u64>) {
         let mut p: Vec<PollFd> = self
             .fds
             .iter()
@@ -532,7 +534,7 @@ impl Udalosti {
         // SAFETY: p je platné pole struct pollfd s dĺžkou p.len(), žije počas volania.
         let n = unsafe { poll(p.as_mut_ptr(), p.len() as c_ulong, ms) };
         if n <= 0 {
-            return (false, false, false, 0, Vec::new());
+            return (false, false, false, 0, Vec::new(), None);
         }
         let ine_pripravene = p[self.fds.len() + vstupy.len()..].iter().any(|x| x.vratene != 0);
         let mut buf = [0u8; 8192];
@@ -546,6 +548,9 @@ impl Udalosti {
         let mut vstup = false;
         let mut stlacene = 0u32;
         let mut klavesy = Vec::new();
+        let mut cakanie: Option<u64> = None;
+        // čas udalostí vstupu je CLOCK_REALTIME (predvolený v evdev)
+        let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         for (i, &fd) in vstupy.iter().enumerate() {
             if p[self.fds.len() + i].vratene == 0 {
                 continue;
@@ -572,12 +577,36 @@ impl Udalosti {
                         if klavesy.len() < 32 {
                             klavesy.push(u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]));
                         }
+                        if let Some(ms) = cakanie_udalosti(u, teraz) {
+                            cakanie = Some(cakanie.map_or(ms, |c| c.max(ms)));
+                        }
                     }
                 }
             }
         }
-        (bolo, vstup, ine_pripravene, stlacene, klavesy)
+        (bolo, vstup, ine_pripravene, stlacene, klavesy, cakanie)
     }
+}
+
+/// H27: ako dlho čakala udalosť vstupu (`struct input_event` – čas v sekundách a mikrosekundách veľkosti `usize`)
+/// v jadre do času `teraz` (od 1. 1. 1970), v ms; `None`, ak je čas z budúcnosti alebo starší ako minúta (posun
+/// hodín pri nastavení času).
+pub fn cakanie_udalosti(u: &[u8], teraz: std::time::Duration) -> Option<u64> {
+    let n = size_of::<usize>();
+    let cislo = |b: &[u8]| -> Option<u64> {
+        let mut x = [0u8; 8];
+        if cfg!(target_endian = "little") {
+            x[..n].copy_from_slice(b.get(..n)?);
+            Some(u64::from_le_bytes(x))
+        } else {
+            x[8 - n..].copy_from_slice(b.get(..n)?);
+            Some(u64::from_be_bytes(x))
+        }
+    };
+    let (s, us) = (cislo(u)?, cislo(u.get(n..)?)?);
+    let cas = std::time::Duration::from_secs(s).checked_add(std::time::Duration::from_micros(us))?;
+    let d = teraz.checked_sub(cas)?;
+    (d <= std::time::Duration::from_secs(60)).then_some(d.as_millis() as u64)
 }
 
 impl Drop for Udalosti {
@@ -1076,4 +1105,28 @@ pub fn sleduj_priecinok(cesta: &str, maska: u32) -> io::Result<std::fs::File> {
         return Err(io::Error::last_os_error());
     }
     Ok(f)
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use std::time::Duration;
+
+    /// H27: čakanie udalosti vstupu v jadre z času v `struct input_event`.
+    #[test]
+    fn cakanie_udalosti_vstupu() {
+        let n = size_of::<usize>();
+        let udalost = |s: usize, us: usize| {
+            let mut u = vec![0u8; 2 * n + 8];
+            u[..n].copy_from_slice(&s.to_ne_bytes());
+            u[n..2 * n].copy_from_slice(&us.to_ne_bytes());
+            u
+        };
+        let teraz = Duration::from_secs(1_000_000) + Duration::from_millis(250);
+        assert_eq!(cakanie_udalosti(&udalost(1_000_000, 10_000), teraz), Some(240));
+        assert_eq!(cakanie_udalosti(&udalost(999_999, 500_000), teraz), Some(750));
+        assert_eq!(cakanie_udalosti(&udalost(1_000_001, 0), teraz), None, "z budúcnosti");
+        assert_eq!(cakanie_udalosti(&udalost(1, 0), teraz), None, "posun hodín");
+        assert_eq!(cakanie_udalosti(&[0u8; 3], teraz), None);
+    }
 }
