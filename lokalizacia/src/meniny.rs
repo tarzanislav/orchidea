@@ -106,8 +106,8 @@ pub struct TabulkyMien<'a> {
 }
 
 impl TabulkyMien<'static> {
-    /// Tabuľky vložené do programu. Kým A nevloží údaje z CI (vydanie `udaje-meniny`), majú len hlavičku
-    /// a meniny sú prázdne.
+    /// Tabuľky vložené do programu – údaje z CI (vydanie `udaje-meniny`, vložené 5. 12. 2026); súbor len
+    /// s hlavičkou = meniny tej krajiny sú prázdne.
     pub const VSTAVANE: TabulkyMien<'static> =
         TabulkyMien { cz: include_str!("../data/meniny-cz.tsv"), sk: include_str!("../data/meniny-sk.tsv") };
 }
