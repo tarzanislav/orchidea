@@ -25,21 +25,28 @@
 //!   jeho správy idú do toho istého kanála ako tlačidlá ([`Vstup`]) – slučka sa budí len tlačidlom, správou zo
 //!   siete alebo minútou (chladný systém). Tokeny ani adresy servera nejdú na výstup (záznam).
 //!
+//! - **Nastavenia** (H26, 5. 12. 2026 – obrazovka C `orchidea_tv::nastavenia`, strana KLÍČA `nastavenia_tv.rs`):
+//!   Domov → Systém → Nastavenia; jazyk, kalendár mien a veľkosť písma platia hneď, výstup zvuku pri ďalšom
+//!   prehrávaní, rozlíšenie sa nastaví hneď a na kartu (`DOMOV/nastavenia`) sa uloží až po potvrdení – bez neho sa
+//!   o 15 s vráti pôvodné. Teplota a sieť sa obnovujú len pri otvorených Nastaveniach (raz za 3 s).
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
 use crate::kms::{Kms, Kreslenie};
+use crate::nastavenia_tv as nt;
 use crate::ovladac::{self, Tlacidlo};
 use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
 use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
+use orchidea_tv::nastavenia::{NastaveniaSystemu, PrikazSystemu, UdajeSystemu, UdalostSystemu};
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 /// Vstup hlavnej slučky Domova: tlačidlo od správcu systému alebo správa vlákna S3 (R434) – jeden kanál.
@@ -325,9 +332,21 @@ pub fn suradnice(kraj: &str, obec: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// A16 (R9, 4. 12. 2026): kalendár mien Domova – nastaví ho `beh` raz pri štarte z karty (`kalendar_mien=`, inak
-/// predvolený podľa jazyka); kým nie je nastavený, české prednostne (predvolený jazyk čeština).
-static KALENDAR_MIEN: std::sync::OnceLock<KalendarMien> = std::sync::OnceLock::new();
+/// A16 (R9, 4. 12. 2026): kalendár mien Domova – nastaví ho `beh` pri štarte z karty (`kalendar_mien=`, inak
+/// predvolený podľa jazyka) a H26 po zmene v Nastaveniach; kým nie je nastavený, české prednostne (predvolený jazyk
+/// čeština).
+static KALENDAR_MIEN: Mutex<Option<KalendarMien>> = Mutex::new(None);
+
+/// H26: potvrdený režim obrazu z Nastavení (uložený na karte) – [`Obrazovka::otvor`] ho použije, ak ho televízor
+/// ponúka (aj po filme); inak režim Domova (`kms::vyber_rezim_domov`).
+static REZIM_TV: Mutex<Option<nt::UlozenyRezim>> = Mutex::new(None);
+
+/// H26: prostredie pre proces prehrávača spustený z Domova – jazyk OSD a karta zvuku z Nastavení.
+static PROSTREDIE_PREHRAVACA: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+fn prostredie_prehravaca() -> Vec<(&'static str, String)> {
+    PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// Meniny dňa pre Domov v poradí voľby kalendára (R9): kód krajiny „CZ“, „SK“, mená v pôvodnom tvare. Bez údajov
 /// kalendára (súbory len s hlavičkou) prázdne – Domov meniny nezobrazí.
@@ -346,7 +365,8 @@ fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<M
 fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
     let usb = !oddiely_usb().is_empty();
-    let kalendar = KALENDAR_MIEN.get().copied().unwrap_or(KalendarMien::CeskePrednostne);
+    let kalendar =
+        KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(KalendarMien::CeskePrednostne);
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
@@ -366,23 +386,83 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
 struct Obrazovka {
     kms: Kms,
     mierka: f32,
+    /// H26: režimy televízora, nastavený režim (poradie v `rezimy`) a EDID (stupnica písma, meno televízora)
+    rezimy: Vec<crate::kms::Rezim>,
+    rezim: usize,
+    edid: Vec<u8>,
+}
+
+/// Domov v plnom rozlíšení režimu (text a ikony ostré), 32 bitov.
+fn kreslenie_domova(r: &crate::kms::Rezim) -> Kreslenie {
+    Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 32 }
 }
 
 impl Obrazovka {
-    fn otvor() -> Result<(Obrazovka, StupnicaTv), String> {
+    /// Otvorí KMS a nastaví režim: potvrdený režim z Nastavení (H26), ak ho televízor ponúka a dá sa nastaviť, inak
+    /// režim Domova – Full HD s najnižšou obnovou od 49 Hz (A8 – odozva ovládača).
+    fn otvor() -> Result<Obrazovka, String> {
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
         let rezimy = kms.rezimy();
-        let ri = crate::kms::vyber_rezim_domov(&rezimy).ok_or("televízor bez režimu")?;
+        let predvoleny = crate::kms::vyber_rezim_domov(&rezimy).ok_or("televízor bez režimu")?;
+        let ulozeny = REZIM_TV
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .and_then(|u| nt::vyber_ulozeny(&rezimy, &u))
+            .filter(|&u| u != predvoleny);
+        let mut ri = predvoleny;
+        let mut odkial = "";
+        if let Some(u) = ulozeny {
+            match kms.nastav(u, kreslenie_domova(&rezimy[u])) {
+                Ok(()) => {
+                    ri = u;
+                    odkial = " (z Nastavení)";
+                }
+                Err(e) => {
+                    println!("TV obrazovka: režim z Nastavení {} sa nenastavil ({e})", rezimy[u].popis())
+                }
+            }
+        }
+        if ri == predvoleny {
+            let r = rezimy[ri];
+            kms.nastav(ri, kreslenie_domova(&r)).map_err(|e| format!("režim {}: {e}", r.popis()))?;
+        }
         let r = rezimy[ri];
-        // Domov v plnom rozlíšení (text a ikony ostré), 32 bitov; obnova najnižšia od 49 Hz (A8 – odozva ovládača)
-        let k = Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 32 };
-        kms.nastav(ri, k).map_err(|e| format!("režim {}: {e}", r.popis()))?;
-        // R8: veľkosť televízora z EDID (bajty 21, 22 základného bloku), bežná vzdialenosť
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, VelkostPisma::Bezne));
-        println!("TV obrazovka {} · EDID {b21}×{b22} cm", r.popis());
-        Ok((Obrazovka { kms, mierka: r.vyska as f32 / 1080.0 }, st))
+        println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm", r.popis());
+        Ok(Obrazovka { kms, mierka: r.vyska as f32 / 1080.0, rezimy, rezim: ri, edid })
+    }
+
+    /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
+    /// (vzdialenosť diváka – H26 z Nastavení).
+    fn stupnica(&self, velkost: VelkostPisma) -> StupnicaTv {
+        let (b21, b22) = (self.edid.get(21).copied().unwrap_or(0), self.edid.get(22).copied().unwrap_or(0));
+        StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost))
+    }
+
+    /// H26: nový režim obrazu (poradie v `rezimy`) – buffer v plnom rozlíšení; pri chybe ostáva doterajší.
+    fn nastav_rezim(&mut self, ri: usize) -> Result<(), String> {
+        let r = *self.rezimy.get(ri).ok_or("neznámy režim")?;
+        self.kms.nastav(ri, kreslenie_domova(&r)).map_err(|e| e.to_string())?;
+        self.rezim = ri;
+        self.mierka = r.vyska as f32 / 1080.0;
+        Ok(())
+    }
+
+    /// H26: obrazovka Nastavení, nad ňou prípadne okno potvrdenia nového režimu.
+    fn kresli_nastavenia(
+        &mut self,
+        n: &NastaveniaSystemu,
+        v: &Vzhlad,
+        st: &StupnicaTv,
+        p: Option<&nt::PotvrdenieRezimu>,
+    ) {
+        let mut k = n.kresli(v, self.mierka);
+        if let Some(p) = p {
+            let popis = self.rezimy.get(p.novy).map(|r| text_rezimu(r, v.jazyk)).unwrap_or_default();
+            nt::kresli_potvrdenie(&mut k, v, st, p, &popis);
+        }
+        self.prenes(&k);
     }
 
     /// Nakreslí Domov a prenesie ho do obrazového buffra (XRGB8888 – farby 0xRRGGBB sú v pamäti rovnako).
@@ -523,13 +603,25 @@ fn relacia_iptv(
     v: &Vzhlad,
     znaky: &mut crate::s3::VstupZnakov,
     ine: &mut Vec<Vstup>,
+    // H26: z Nastavení → Zdroje IPTV rovno pridanie zdroja
+    pridanie: bool,
 ) -> Result<(Obrazovka, KoniecIptv), String> {
     use crate::iptv::KrokIptv;
-    let (mut r, prikazy) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
-    for p in prikazy {
-        let _ = vlakno.send(p);
-    }
-    println!("TV IPTV: otvorené (Živá TV)");
+    let mut r = if pridanie {
+        let r = crate::iptv::RelaciaIptv::nova_pridanie(st, o.mierka);
+        if let Some(k) = r.kresli(v) {
+            o.prenes(&k);
+        }
+        println!("TV IPTV: otvorené (Nastavenia → Zdroje IPTV)");
+        r
+    } else {
+        let (r, prikazy) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
+        for p in prikazy {
+            let _ = vlakno.send(p);
+        }
+        println!("TV IPTV: otvorené (Živá TV)");
+        r
+    };
     let mut minuta = i64::MIN;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
@@ -602,10 +694,10 @@ fn relacia_iptv(
                     println!("PREHRAVANIE 0");
                     if koniec {
                         let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
-                        let (o2, _) = Obrazovka::otvor()?;
+                        let o2 = Obrazovka::otvor()?;
                         return Ok((o2, KoniecIptv::KoniecVstupu));
                     }
-                    let (o2, _) = Obrazovka::otvor()?;
+                    let o2 = Obrazovka::otvor()?;
                     o = o2;
                     if let Some(k) = r.kresli(v) {
                         o.prenes(&k);
@@ -654,7 +746,7 @@ fn relacia_iptv(
                             x => ine.push(x),
                         }
                     }
-                    let (o2, _) = Obrazovka::otvor()?;
+                    let o2 = Obrazovka::otvor()?;
                     if koniec {
                         let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
                         return Ok((o2, KoniecIptv::KoniecVstupu));
@@ -690,6 +782,8 @@ fn prehraj_prud(
     use std::process::{Command, Stdio};
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--prud"])
+        // H26: jazyk OSD a karta zvuku z Nastavení na TV
+        .envs(prostredie_prehravaca())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -764,7 +858,7 @@ fn prehraj_prud(
                 // rádio: obrazovku má relácia – zoznam staníc
                 if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
                     match Obrazovka::otvor() {
-                        Ok((mut o, _)) => {
+                        Ok(mut o) => {
                             if let Some(k) = r.kresli(v) {
                                 o.prenes(&k);
                             }
@@ -966,6 +1060,8 @@ fn prehraj_s3(
     };
     let mut dieta = match Command::new("/proc/self/exe")
         .args(["--prehraj", "--s3"])
+        // H26: jazyk OSD a karta zvuku z Nastavení na TV
+        .envs(prostredie_prehravaca())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1083,8 +1179,14 @@ fn nastavenie_karty() -> sklenik_karta::NastavenieZariadenia {
 
 /// Jazyk Domova z nastavenia karty (`jazyk=` cs, sk, en – ako KLÍČ); bez nastavenia predvolený jazyk balíka `tv`.
 /// Vlastník 3. 12. 2026 na 05 RPi 400: Domov bol po česky („Domáca síť“), hoci karta má `jazyk sk`.
-/// Jazyk obrazovky z nastavenia karty (aj pre OSD prehrávača S3, D).
+/// Jazyk obrazovky z nastavenia karty (aj pre OSD prehrávača S3, D). H26: proces prehrávača spustený z Domova
+/// dostane jazyk z Nastavení na TV v premennej prostredia (`KLIC_JAZYK`) – ten má prednosť.
 pub fn jazyk_karty() -> orchidea_tv::texty::Jazyk {
+    if let Ok(k) = std::env::var(crate::nastavenia_tv::PREMENNA_JAZYK)
+        && !k.is_empty()
+    {
+        return jazyk_z_kodu(Some(&k));
+    }
     jazyk_z_kodu(nastavenie_karty().jazyk.as_deref())
 }
 
@@ -1149,22 +1251,381 @@ fn prebud(
     cas
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H26 (5. 12. 2026): Nastavenia systému na TV – obrazovka C, voľby na karte, bezpečná zmena rozlíšenia
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Voľby Nastavení: uložené na karte (`DOMOV/nastavenia`) a záložné zo `SKLENIK.TXT` (jazyk, kalendár mien, meno
+/// siete Wi-Fi – to len na obrazovku).
+struct VolbyTv {
+    ulozene: nt::UlozeneNastavenia,
+    karta: Option<pd::KartaDomova>,
+    jazyk_karty: Option<String>,
+    kalendar_karty: Option<String>,
+    wifi: Option<String>,
+}
+
+impl VolbyTv {
+    fn nacitaj(nastavenie: &sklenik_karta::NastavenieZariadenia, karta: Option<pd::KartaDomova>) -> VolbyTv {
+        let ulozene = match karta.as_ref().map(nt::citaj) {
+            Some(Ok(u)) => {
+                println!("TV nastavenia: {}", u.popis());
+                u
+            }
+            Some(Err(e)) => {
+                println!("TV nastavenia: karta sa nedá čítať ({e}) – predvolené");
+                nt::UlozeneNastavenia::default()
+            }
+            None => {
+                println!("TV nastavenia: karta nedostupná – voľby sa neuložia");
+                nt::UlozeneNastavenia::default()
+            }
+        };
+        VolbyTv {
+            ulozene,
+            karta,
+            jazyk_karty: nastavenie.jazyk.clone(),
+            kalendar_karty: nastavenie.kalendar_mien.clone(),
+            wifi: nastavenie.wifi.clone(),
+        }
+    }
+
+    /// Jazyk: z Nastavení, inak `jazyk=` zo `SKLENIK.TXT`, inak predvolený.
+    fn jazyk(&self) -> orchidea_tv::texty::Jazyk {
+        self.ulozene.jazyk.unwrap_or_else(|| jazyk_z_kodu(self.jazyk_karty.as_deref()))
+    }
+
+    /// Uložená voľba kalendára (Nastavenia, inak `SKLENIK.TXT`); `None` = predvolený podľa jazyka.
+    fn kalendar_volba(&self) -> Option<KalendarMien> {
+        self.ulozene.kalendar_mien.or_else(|| self.kalendar_karty.as_deref().and_then(KalendarMien::z_kodu))
+    }
+
+    fn kalendar(&self) -> KalendarMien {
+        KalendarMien::zvoleny(self.kalendar_volba(), self.jazyk())
+    }
+
+    fn velkost(&self) -> VelkostPisma {
+        self.ulozene.velkost_pisma.unwrap_or(VelkostPisma::Bezne)
+    }
+
+    /// Voľby pre tento proces a pre prehrávač: kalendár Domova, režim pre `Obrazovka::otvor`, karta zvuku, jazyk OSD.
+    fn uplatni(&self) {
+        *KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.kalendar());
+        *REZIM_TV.lock().unwrap_or_else(|e| e.into_inner()) = self.ulozene.rezim;
+        crate::zvuk::film::nastav_prednostny_vystup(self.ulozene.vystup_zvuku.clone());
+        let mut p = vec![(nt::PREMENNA_JAZYK, self.jazyk().kod().to_string())];
+        if let Some(z) = &self.ulozene.vystup_zvuku {
+            p.push((nt::PREMENNA_VYSTUP, z.clone()));
+        }
+        *PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    /// Uloží voľby na kartu (oddiel pripojený len na čas zápisu); výsledok do záznamu.
+    fn uloz(&self) {
+        match &self.karta {
+            Some(k) => match nt::uloz(k, &self.ulozene) {
+                Ok(()) => println!("TV nastavenia: uložené ({})", self.ulozene.popis()),
+                Err(e) => println!("TV nastavenia: neuložené ({e})"),
+            },
+            None => println!("TV nastavenia: karta nedostupná – voľba platí len do reštartu"),
+        }
+    }
+}
+
+/// Režim pre okno potvrdenia: „1920 × 1080 · 50 Hz“ (pri neceločíselnom obnovovaní dve desatinné miesta).
+fn text_rezimu(r: &crate::kms::Rezim, j: orchidea_tv::texty::Jazyk) -> String {
+    let mhz = nt::obnovovanie_mhz(r);
+    let hz = mhz as f64 / 1000.0;
+    let hz = orchidea_lokalizacia::cislo(hz, if mhz.is_multiple_of(1000) { 0 } else { 2 }, j);
+    format!("{}\u{a0}×\u{a0}{} · {hz}\u{a0}Hz", r.sirka, r.vyska)
+}
+
+/// Teplota a sieť – menia sa, kým je obrazovka otvorená.
+fn zive_udaje(volby: &VolbyTv, u: &mut UdajeSystemu) {
+    let s = nt::stav_siete(Path::new("/"), volby.wifi.as_deref());
+    u.adresa_ip = s.rozhranie.as_deref().and_then(nt::adresa_ipv4).map(|a| a.to_string());
+    u.pripojenie = s.pripojenie;
+    u.teplota_c = nt::teplota(Path::new("/"));
+}
+
+/// Údaje pre obrazovku Nastavení, poradie režimov v KMS a mená kariet zvuku (podľa riadkov obrazovky).
+fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, Vec<String>) {
+    let z = nt::zoznam_rezimov(&o.rezimy, o.rezim);
+    let televizor = crate::samomeranie::rozloz_edid(&o.edid).and_then(|e| e.nazov);
+    let (vystupy, karty) = nt::vystupy_zvuku(&crate::zvuk::zariadenia(), televizor.as_deref(), |m| {
+        crate::linux::stav_portu_hdmi_vc4(m).is_none_or(|s| s == "connected")
+    });
+    // bez voľby prehrávač skúša najprv HDMI (`zvuk::film::najdi_vystup`)
+    let vystup_zvuku = volby
+        .ulozene
+        .vystup_zvuku
+        .as_ref()
+        .and_then(|v| karty.iter().position(|k| k == v))
+        .or_else(|| karty.iter().position(|k| k.to_lowercase().contains("hdmi")))
+        .unwrap_or(0);
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    let mut u = UdajeSystemu {
+        jazyk: volby.jazyk(),
+        kalendar_mien: volby.kalendar_volba(),
+        velkost_pisma: volby.velkost(),
+        rezimy: z.rezimy,
+        rezim: z.aktualny,
+        televizor,
+        vystupy_zvuku: vystupy,
+        vystup_zvuku,
+        verzia: crate::VERZIA.to_string(),
+        krabicka: nt::krabicka(&model),
+        ..UdajeSystemu::default()
+    };
+    zive_udaje(volby, &mut u);
+    (u, z.kms, karty)
+}
+
+/// Ako sa skončili Nastavenia.
+enum KoniecNastaveni {
+    /// Späť, Domov alebo Zavrieť
+    Domov,
+    /// správca systému zavrel vstup
+    KoniecVstupu,
+    /// otvoriť Zdroje IPTV (potom späť do Nastavení)
+    ZdrojeIptv,
+}
+
+/// H26: relácia Nastavení nad Domovom – vlastná slučka (klávesy, stav obrazu, obnova teploty a siete raz za 3 s,
+/// lehota potvrdenia režimu). Ostatné vstupy (počasie, S3, IPTV) odloží do `ine` pre Domov. Zmenu jazyka a veľkosti
+/// písma vráti cez `v` a `st`.
+#[allow(clippy::too_many_arguments)]
+fn relacia_nastaveni(
+    o: &mut Obrazovka,
+    n: &mut NastaveniaSystemu,
+    volby: &mut VolbyTv,
+    v: &mut Vzhlad,
+    st: &mut StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    ine: &mut Vec<Vstup>,
+) -> KoniecNastaveni {
+    use nt::KrokPotvrdenia;
+    use std::time::Instant;
+    let (mut u, mut mapa, mut karty) = udaje_systemu(volby, o);
+    n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
+    let mut potvrdenie: Option<nt::PotvrdenieRezimu> = None;
+    let mut obraz = StavObrazu::Zapnuty;
+    let mut obnova = Instant::now() + nt::OBNOVA_ZIVYCH;
+    o.kresli_nastavenia(n, v, st, None);
+    // nové údaje po zmene voľby alebo režimu → obrazovka (zameranie ostane) a celé prekreslenie
+    macro_rules! obnov_udaje {
+        () => {{
+            (u, mapa, karty) = udaje_systemu(volby, o);
+            n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
+            o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+        }};
+    }
+    // pôvodný režim späť (Vrátiť, Späť, lehota, zhasnutie obrazu)
+    macro_rules! vrat_rezim {
+        ($p:expr, $dovod:expr) => {{
+            let p: nt::PotvrdenieRezimu = $p;
+            match o.nastav_rezim(p.povodny) {
+                Ok(()) => println!("TV nastavenia: režim vrátený ({})", $dovod),
+                Err(e) => println!("TV nastavenia: pôvodný režim sa nenastavil ({e})"),
+            }
+            obnov_udaje!();
+        }};
+    }
+    loop {
+        let prijate = if obraz == StavObrazu::Zapnuty {
+            let termin = potvrdenie.as_ref().map_or(obnova, |p| p.termin().min(obnova));
+            vstup.recv_timeout(termin.saturating_duration_since(Instant::now()))
+        } else {
+            vstup.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        // tlačidlo pri zhasnutom obraze ho len prebudí (ako na Domove)
+        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+            let _ = o.stav(StavObrazu::Zapnuty);
+            obraz = StavObrazu::Zapnuty;
+            continue;
+        }
+        let k = match prijate {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let teraz = Instant::now();
+                if let Some(p) = potvrdenie.take_if(|p| p.cas(teraz) == KrokPotvrdenia::Vratit) {
+                    vrat_rezim!(p, "nepotvrdený do 15 s");
+                }
+                if teraz >= obnova {
+                    obnova = teraz + nt::OBNOVA_ZIVYCH;
+                    let mut nove = u.clone();
+                    zive_udaje(volby, &mut nove);
+                    // teplota na celé stupne (tak ju obrazovka ukazuje) – inak by sa prekresľovala zbytočne
+                    let stupne = |t: Option<f32>| t.map(|t| t.round() as i32);
+                    if (stupne(nove.teplota_c), &nove.pripojenie, &nove.adresa_ip)
+                        != (stupne(u.teplota_c), &u.pripojenie, &u.adresa_ip)
+                    {
+                        u = nove;
+                        n.udalost(UdalostSystemu::Udaje(Box::new(u.clone())));
+                        o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+                    }
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
+                return KoniecNastaveni::KoniecVstupu;
+            }
+            Ok(Vstup::Obraz(s)) if s == obraz => continue,
+            Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
+                o.kresli_nastavenia(n, v, st, potvrdenie.as_ref());
+                let _ = o.stav(StavObrazu::Zapnuty);
+                obraz = StavObrazu::Zapnuty;
+                continue;
+            }
+            Ok(Vstup::Obraz(s)) => {
+                // nepotvrdený režim sa pri zhasnutí vráti (nikto ho nevidí)
+                if let Some(p) = potvrdenie.take() {
+                    vrat_rezim!(p, "obraz zhasína");
+                }
+                if o.stav(s) {
+                    obraz = s;
+                }
+                continue;
+            }
+            Ok(Vstup::Tlacidlo(t)) => match kluc_domova(t) {
+                Some(k) => k,
+                None => continue,
+            },
+            Ok(Vstup::Klaves(kod)) => match ovladac::z_klavesu(kod).and_then(kluc_domova) {
+                Some(k) => k,
+                None => continue,
+            },
+            Ok(x) => {
+                ine.push(x);
+                continue;
+            }
+        };
+        if let Some(p) = potvrdenie.as_mut() {
+            match p.kluc(k, Instant::now()) {
+                KrokPotvrdenia::Nic => {}
+                KrokPotvrdenia::Prekresli => o.kresli_nastavenia(n, v, st, potvrdenie.as_ref()),
+                KrokPotvrdenia::Ponechat => {
+                    let p = potvrdenie.take().expect("potvrdenie je otvorené");
+                    let r = o.rezimy[p.novy];
+                    volby.ulozene.rezim = Some(nt::UlozenyRezim::z_rezimu(&r));
+                    println!("TV nastavenia: režim {} potvrdený", r.popis());
+                    volby.uloz();
+                    volby.uplatni();
+                    obnov_udaje!();
+                }
+                KrokPotvrdenia::Vratit => {
+                    let p = potvrdenie.take().expect("potvrdenie je otvorené");
+                    vrat_rezim!(p, "vlastník");
+                }
+            }
+            continue;
+        }
+        if k == Kluc::Domov {
+            return KoniecNastaveni::Domov;
+        }
+        let odozva = n.udalost(UdalostSystemu::Kluc(k));
+        let Some(prikaz) = odozva.prikaz else {
+            if odozva.prekresli.is_some() {
+                o.kresli_nastavenia(n, v, st, None);
+            }
+            continue;
+        };
+        match prikaz {
+            PrikazSystemu::Jazyk(j) => {
+                volby.ulozene.jazyk = Some(j);
+                v.jazyk = j;
+                println!("TV nastavenia: jazyk {}", j.kod());
+                volby.uloz();
+                volby.uplatni();
+                obnov_udaje!();
+            }
+            PrikazSystemu::KalendarMien(km) => {
+                volby.ulozene.kalendar_mien = Some(km);
+                println!("TV nastavenia: kalendár mien {}", km.kod());
+                volby.uloz();
+                volby.uplatni();
+                obnov_udaje!();
+            }
+            PrikazSystemu::VelkostPisma(p) => {
+                volby.ulozene.velkost_pisma = Some(p);
+                *st = o.stupnica(p);
+                println!("TV nastavenia: veľkosť písma {}", nt::kod_velkosti(p));
+                volby.uloz();
+                n.udalost(UdalostSystemu::Stupnica(*st));
+                obnov_udaje!();
+            }
+            PrikazSystemu::Rezim(i) => {
+                let Some(&novy) = mapa.get(i) else { continue };
+                if novy == o.rezim {
+                    obnov_udaje!();
+                    continue;
+                }
+                let povodny = o.rezim;
+                let popis = o.rezimy[novy].popis();
+                match o.nastav_rezim(novy) {
+                    Ok(()) => {
+                        println!("TV nastavenia: režim {popis} – čaká na potvrdenie (15 s)");
+                        potvrdenie = Some(nt::PotvrdenieRezimu::nove(povodny, novy, Instant::now()));
+                    }
+                    Err(e) => println!("TV nastavenia: režim {popis} sa nenastavil ({e})"),
+                }
+                obnov_udaje!();
+            }
+            PrikazSystemu::VystupZvuku(i) => {
+                if let Some(karta) = karty.get(i) {
+                    volby.ulozene.vystup_zvuku = Some(karta.clone());
+                    println!("TV nastavenia: výstup zvuku {karta} (pri ďalšom prehrávaní)");
+                    volby.uloz();
+                    volby.uplatni();
+                }
+                obnov_udaje!();
+            }
+            PrikazSystemu::Doplnky => {
+                // obrazovky doplnkov (C) ešte nemajú hostiteľa v KLÍČI – riadok ostáva, nič sa nestane
+                println!("TV nastavenia: Doplnky LÝRY – obrazovka v KLÍČI zatiaľ nie je");
+            }
+            PrikazSystemu::ZdrojeIptv => return KoniecNastaveni::ZdrojeIptv,
+            PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
+        }
+    }
+}
+
+/// I4: vlákno IPTV (raz za beh procesu, až pri prvom otvorení Živej TV alebo Zdrojov IPTV).
+fn vlakno_iptv(
+    iptv: &mut Option<mpsc::Sender<crate::iptv::PrikazIptv>>,
+    odosli: &mpsc::Sender<Vstup>,
+) -> Option<mpsc::Sender<crate::iptv::PrikazIptv>> {
+    if iptv.is_none() {
+        match spusti_iptv(odosli) {
+            Ok(t) => *iptv = Some(t),
+            Err(e) => println!("TV IPTV: {e}"),
+        }
+    }
+    iptv.clone()
+}
+
 fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
     let nastavenie = nastavenie_karty();
-    let jazyk = jazyk_z_kodu(nastavenie.jazyk.as_deref());
-    let v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk };
-    // A16 (R9): kalendár mien raz za beh procesu (zmena nastavenia = nový štart Domova)
-    let (kalendar, neznamy) = kalendar_z_nastavenia(nastavenie.kalendar_mien.as_deref(), jazyk);
-    let _ = KALENDAR_MIEN.set(kalendar);
-    println!(
-        "TV meniny: kalendár {}{}",
-        kalendar.kod(),
-        neznamy.map(|n| format!(" ({n})")).unwrap_or_default()
-    );
-    let (mut o, st) = Obrazovka::otvor()?;
     // A14 (4. 12. 2026): počasie – voľba z karty (`DOMOV/`); služby sa vlákno `pocasie` pýta len pre zadané miesto
     let karta_domova = pd::karta();
+    // H26: voľby Nastavení na TV (`DOMOV/nastavenia`) – jazyk, kalendár, písmo, režim, zvuk; inak `SKLENIK.TXT`
+    let mut volby = VolbyTv::nacitaj(&nastavenie, karta_domova.clone());
+    volby.uplatni();
+    let jazyk = volby.jazyk();
+    let mut v = Vzhlad { tema, pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne, jazyk };
+    // A16 (R9): kalendár mien (H26: aj po zmene v Nastaveniach); neznámy kód zo `SKLENIK.TXT` do záznamu
+    let (_, neznamy) = kalendar_z_nastavenia(nastavenie.kalendar_mien.as_deref(), jazyk);
+    println!(
+        "TV meniny: kalendár {}{}",
+        volby.kalendar().kod(),
+        neznamy
+            .filter(|_| volby.ulozene.kalendar_mien.is_none())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default()
+    );
+    let mut o = Obrazovka::otvor()?;
+    let mut st = o.stupnica(volby.velkost());
     // `None` = karta nedostupná, `Some(None)` = nič uložené (prvé spustenie)
     let volba = karta_domova.as_ref().and_then(|k| pd::citaj(k).ok());
     println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
@@ -1355,7 +1816,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         if koniec_vstupu {
                             return Ok(());
                         }
-                        let (o2, _) = Obrazovka::otvor()?;
+                        let o2 = Obrazovka::otvor()?;
                         o = o2;
                         obraz = StavObrazu::Zapnuty;
                         if let Some(r) = s3.as_mut() {
@@ -1445,7 +1906,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                 if koniec_vstupu {
                                     return Ok(());
                                 }
-                                let (o2, _) = Obrazovka::otvor()?;
+                                let o2 = Obrazovka::otvor()?;
                                 o = o2;
                                 obraz = StavObrazu::Zapnuty;
                                 for x in ine {
@@ -1459,16 +1920,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     }
                     // I4 (F): Živá TV = IPTV – vlastná slučka obrazoviek C a prehrávača D, potom Domov späť
                     Akcia::Spusti(Aplikacia::ZivaTv) => {
-                        if iptv_vlakno.is_none() {
-                            match spusti_iptv(odosli) {
-                                Ok(t) => iptv_vlakno = Some(t),
-                                Err(e) => println!("TV IPTV: {e}"),
-                            }
-                        }
-                        if let Some(t) = iptv_vlakno.clone() {
+                        if let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) {
                             let mut ine = Vec::new();
                             let (o2, koniec) =
-                                relacia_iptv(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine)?;
+                                relacia_iptv(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, false)?;
                             o = o2;
                             if matches!(koniec, KoniecIptv::KoniecVstupu) {
                                 return Ok(());
@@ -1507,6 +1962,39 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             println!("TV obraz: vypnutý (Vypnúť)");
                             obraz = StavObrazu::Vypnuty;
                             po_vypnuti = true;
+                        }
+                    }
+                    // H26: Domov → Systém → Nastavenia (obrazovka C); Zdroje IPTV a späť do Nastavení
+                    Akcia::Spusti(Aplikacia::Nastavenia) => {
+                        println!("TV nastavenia: otvorené");
+                        let mut n = NastaveniaSystemu::nove(st, UdajeSystemu::default());
+                        let mut ine = Vec::new();
+                        loop {
+                            match relacia_nastaveni(
+                                &mut o, &mut n, &mut volby, &mut v, &mut st, vstup, &mut ine,
+                            ) {
+                                KoniecNastaveni::KoniecVstupu => return Ok(()),
+                                KoniecNastaveni::Domov => break,
+                                KoniecNastaveni::ZdrojeIptv => {
+                                    let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) else { continue };
+                                    let (o2, koniec) = relacia_iptv(
+                                        o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine, true,
+                                    )?;
+                                    o = o2;
+                                    if matches!(koniec, KoniecIptv::KoniecVstupu) {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                        }
+                        println!("TV nastavenia: zatvorené");
+                        obraz = StavObrazu::Zapnuty;
+                        // jazyk (cez `v`), kalendár (meniny) a veľkosť písma platia hneď aj na Domove
+                        d.udalost(Udalost::Obrazovka(st));
+                        d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                        o.kresli(&d, &v);
+                        for x in ine {
+                            let _ = odosli.send(x);
                         }
                     }
                     Akcia::Prekresli(_) => o.kresli(&d, &v),

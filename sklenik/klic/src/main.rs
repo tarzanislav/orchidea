@@ -142,6 +142,10 @@ mod tv_obrazovka;
 // A14 (4. 12. 2026): počasie na Domove – voľba miesta na karte (`DOMOV/`), vlákno otázok na Open-Meteo (HTTPS)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pocasie_domova;
+// H26 (5. 12. 2026): Nastavenia systému na TV (obrazovka C) – voľby na karte (`DOMOV/nastavenia`), údaje pre
+// obrazovku, bezpečná zmena rozlíšenia (potvrdenie do 15 s, inak návrat)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod nastavenia_tv;
 // H17 (5. 12. 2026): služba sledovania pozretého – nastavenie od zberača (proces 1), karta `SLEDOVANIE/`, fronta
 // hlásení a vlákno odosielania v procese `klic --tv`; rozhranie `pozrete::nahlas` pre hostiteľa prehrávača (F/D)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
