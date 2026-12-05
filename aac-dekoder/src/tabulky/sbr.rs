@@ -12,9 +12,18 @@
 //! strany. V tab. I.1 sú dve položky v texte zle označené (na mieste 297 stojí „c[207]“, na mieste 305 druhé
 //! „c[304]“) – hodnoty sú tu podľa poradia; symetria okna ich potvrdzuje (skúška nižšie).
 //!
-//! **[H] Zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1):** bitový tok DRM-SBR sa od MPEG líši (hlavička, CRC,
-//! mriežka, bez sínusoviek), tabuľky a postup sú však spoločného pôvodu. Zhoda týchto tabuliek s MPEG-SBR sa
-//! overí z verejného návrhu PDAM 1 (SC29 N4858) a FFmpeg ako rozhodcom v CI; dovtedy platia ako [H].
+//! **Zhoda s MPEG-SBR (ISO/IEC 14496-3 Amd 1):** bitový tok DRM-SBR sa od MPEG líši (hlavička, CRC,
+//! mriežka, bez sínusoviek), tabuľky a postup sú však spoločného pôvodu. Tabuľky sú strojovo porovnané
+//! (H24, dva výťahy textu PDF, všetky položky) s verejným pracovným textom **WG11 N5203** – „Text of
+//! ISO/IEC 14496-3:2001/FPDAM 1, Bandwidth Extension“ (október 2002), príloha A:
+//! - **[F] zhodné:** všetkých desať Huffmanových kníh (tab. 1.A.34 – 1.A.43, 604 kódových slov) a šum `V`
+//!   (tab. 1.A.45, 512 dvojíc na 14 miest);
+//! - **okno QMF (tab. 1.A.44) má iné číslovanie:** posun o 1 a znamienko blokov na tých istých miestach,
+//!   hodnoty odrezané na 10 miest – MPEG okno je [`OKNO_QMF_MPEG`], odvodené z [`OKNO_QMF`].
+//!
+//! Konštanty MPEG, ktoré ES 201 980 nemá (posuny štartu podľa frekvencie, `tHFGen`, `tHFAdj`, `newBw`,
+//! hranica zosilnenia, mierky bánk, fázy sínusoviek), sú na konci súboru s odkazom na kapitolu N5203.
+//! N5203 je návrh (FPDAM); konečné znenie Amd 1:2003 a jeho opravy sa môžu líšiť – rozhodca je FFmpeg v CI.
 
 use super::huffman::{Uzol, postav_strom};
 use crate::bity::Bity;
@@ -32,9 +41,12 @@ pub const DLZKA_OKNA_QMF: usize = 640;
 ///
 /// Vlastnosti (overené skúškami): znamienko sa strieda po blokoch 128 koeficientov a po jeho odstránení je
 /// okno súmerné okolo indexu 319 (`p[i] = p[638 − i]`), posledný koeficient je 0; súčet štvorcov je 64.
-/// [H] V MPEG-SBR je okno zrejme to isté – overiť z PDAM 1. [!] Obr. 14(a) berie pri analýze nepárne
-/// koeficienty `c[2i+1]`, kým 32-pásmové banky MPEG a 3GPP berú párne `c[2n]` (Amd 1/Cor 1 obr. 4.44,
-/// TS 126 405 obr. 4) – pre MPEG-SBR rozhodne PDAM 1 a FFmpeg.
+///
+/// **MPEG (WG11 N5203 tab. 1.A.44) čísluje okno inak:** `c_MPEG[i] = c[i − 1]`, `c_MPEG[0] = 0`, ale
+/// znamienko blokov po 128 je na tých istých absolútnych miestach, takže `c_MPEG[128j] = −c[128j − 1]`
+/// (j = 1 … 4); hodnoty sú tam odrezané na 10 desatinných miest. Overené strojovo na všetkých 640 položkách
+/// (H24). Preto MPEG analýza „`c[2n]`“ (N5203 obr. 4) berie **nepárne** koeficienty tejto tabuľky – tie isté
+/// ako DRM `c[2i+1]`, len o jednu polohu zásobníka posunuté. Pre MPEG-SBR treba [`OKNO_QMF_MPEG`].
 #[rustfmt::skip]
 pub static OKNO_QMF: [f64; DLZKA_OKNA_QMF] = [
     -0.00055252865047, -0.00056176925738, -0.00049475180896, -0.00048752279712, // c[0]–c[3]
@@ -199,11 +211,34 @@ pub static OKNO_QMF: [f64; DLZKA_OKNA_QMF] = [
     -0.00049475180896, -0.00056176925738, -0.00055252865047,               0.0, // c[636]–c[639]
 ];
 
+/// Okno QMF v číslovaní MPEG-SBR (WG11 N5203 tab. 1.A.44) odvodené z [`OKNO_QMF`]: `c_MPEG[0] = 0`,
+/// `c_MPEG[i] = c[i − 1]`, pri `i = 128, 256, 384, 512` s opačným znamienkom. Hodnoty N5203 sú tieto čísla
+/// odrezané na 10 desatinných miest (overené na všetkých 640 položkách; vzorky v skúške). [!] Položka 639 má
+/// v N5203 len 9 miest (−0,000552528) – podľa súmernosti s `c_MPEG[1]` je to tá istá hodnota.
+///
+/// Použitie podľa N5203 kap. 5.4: analýza 32 pásiem `z[n] = x[n]·c_MPEG[2n]` (obr. 4), syntéza 64 pásiem
+/// `w[n] = g[n]·c_MPEG[n]` (obr. 5). **[Z] H24:** analýza → syntéza (dolných 32 kanálov, mierky
+/// [`MIERKA_ANALYZY`] a [`MIERKA_SYNTEZY`]) má zisk 1,000, oneskorenie presne 578 výstupných vzoriek a zvyšok
+/// −74 … −89 dB; to isté s DRM oknom a `c[2n]` dá zlomkové oneskorenie a zvyšok len −34 … −54 dB.
+pub static OKNO_QMF_MPEG: [f64; DLZKA_OKNA_QMF] = okno_mpeg(&OKNO_QMF);
+
+/// Prečíslovanie DRM okna na MPEG (pozri [`OKNO_QMF_MPEG`]) počas prekladu.
+const fn okno_mpeg(drm: &[f64; DLZKA_OKNA_QMF]) -> [f64; DLZKA_OKNA_QMF] {
+    let mut c = [0.0; DLZKA_OKNA_QMF];
+    let mut i = 1;
+    while i < DLZKA_OKNA_QMF {
+        c[i] = if i % 128 == 0 { -drm[i - 1] } else { drm[i - 1] };
+        i += 1;
+    }
+    c
+}
+
 // -----------------------------------------------------------------------------------------------------------
 // Huffmanove knihy SBR (príloha I.3, tab. I.2 – I.12)
 // -----------------------------------------------------------------------------------------------------------
 
 /// `t_huffman_env_1_5dB` – rozdiel obálky v čase, krok 1,5 dB (tab. I.3), LAV 60.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.34.
 #[rustfmt::skip]
 pub static KODY_T_OBALKA_1_5DB: [(u8, u32); 121] = [
     (18, 0x3ffd6), (18, 0x3ffd7), (18, 0x3ffd8), (18, 0x3ffd9), (18, 0x3ffda), (18, 0x3ffdb),       // 0–5
@@ -230,6 +265,7 @@ pub static KODY_T_OBALKA_1_5DB: [(u8, u32); 121] = [
 ];
 
 /// `f_huffman_env_1_5dB` – rozdiel obálky vo frekvencii, krok 1,5 dB (tab. I.4), LAV 60.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.35.
 #[rustfmt::skip]
 pub static KODY_F_OBALKA_1_5DB: [(u8, u32); 121] = [
     (19, 0x7ffe7), (19, 0x7ffe8), (20, 0xfffd2), (20, 0xfffd3), (20, 0xfffd4), (20, 0xfffd5),       // 0–5
@@ -256,6 +292,7 @@ pub static KODY_F_OBALKA_1_5DB: [(u8, u32); 121] = [
 ];
 
 /// `t_huffman_env_bal_1_5dB` – vyváženie (druhý kanál pri väzbe) v čase, krok 1,5 dB (tab. I.5), LAV 24.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.36.
 #[rustfmt::skip]
 pub static KODY_T_OBALKA_BAL_1_5DB: [(u8, u32); 49] = [
     (16, 0xffe4), (16, 0xffe5), (16, 0xffe6), (16, 0xffe7), (16, 0xffe8), (16, 0xffe9),             // 0–5
@@ -270,6 +307,7 @@ pub static KODY_T_OBALKA_BAL_1_5DB: [(u8, u32); 49] = [
 ];
 
 /// `f_huffman_env_bal_1_5dB` – vyváženie vo frekvencii, krok 1,5 dB (tab. I.6), LAV 24.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.37.
 #[rustfmt::skip]
 pub static KODY_F_OBALKA_BAL_1_5DB: [(u8, u32); 49] = [
     (18, 0x3ffe2), (18, 0x3ffe3), (18, 0x3ffe4), (18, 0x3ffe5), (18, 0x3ffe6), (18, 0x3ffe7),       // 0–5
@@ -284,6 +322,7 @@ pub static KODY_F_OBALKA_BAL_1_5DB: [(u8, u32); 49] = [
 ];
 
 /// `t_huffman_env_3_0dB` – rozdiel obálky v čase, krok 3,0 dB (tab. I.7), LAV 31.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.38.
 #[rustfmt::skip]
 pub static KODY_T_OBALKA_3_0DB: [(u8, u32); 63] = [
     (18, 0x3ffed), (18, 0x3ffee), (19, 0x7ffde), (19, 0x7ffdf), (19, 0x7ffe0), (19, 0x7ffe1),       // 0–5
@@ -301,6 +340,7 @@ pub static KODY_T_OBALKA_3_0DB: [(u8, u32); 63] = [
 
 /// `f_huffman_env_3_0dB` – rozdiel obálky vo frekvencii, krok 3,0 dB (tab. I.8), LAV 31. Tú istú knihu
 /// používa šumový prah vo frekvencii (`f_huffman_noise_3_0dB`, pozn. k tab. I.2).
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.39 (aj tam `f_huffman_noise_3_0dB` = táto kniha, tab. 1.A.33).
 #[rustfmt::skip]
 pub static KODY_F_OBALKA_3_0DB: [(u8, u32); 63] = [
     (20, 0xffff0), (20, 0xffff1), (20, 0xffff2), (20, 0xffff3), (20, 0xffff4), (20, 0xffff5),       // 0–5
@@ -317,6 +357,7 @@ pub static KODY_F_OBALKA_3_0DB: [(u8, u32); 63] = [
 ];
 
 /// `t_huffman_env_bal_3_0dB` – vyváženie v čase, krok 3,0 dB (tab. I.9), LAV 12.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.40.
 #[rustfmt::skip]
 pub static KODY_T_OBALKA_BAL_3_0DB: [(u8, u32); 25] = [
     (13, 0x1ff2), (13, 0x1ff3), (13, 0x1ff4), (13, 0x1ff5), (13, 0x1ff6), (13, 0x1ff7),             // 0–5
@@ -328,6 +369,7 @@ pub static KODY_T_OBALKA_BAL_3_0DB: [(u8, u32); 25] = [
 
 /// `f_huffman_env_bal_3_0dB` – vyváženie vo frekvencii, krok 3,0 dB (tab. I.10), LAV 12. Tú istú knihu
 /// používa vyváženie šumového prahu vo frekvencii (`f_huffman_noise_bal_3_0dB`, pozn. k tab. I.2).
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.41 (aj tam `f_huffman_noise_bal_3_0dB` = táto kniha).
 #[rustfmt::skip]
 pub static KODY_F_OBALKA_BAL_3_0DB: [(u8, u32); 25] = [
     (13, 0x1ff7), (13, 0x1ff8), (13, 0x1ff9), (13, 0x1ffa), (13, 0x1ffb), (14, 0x3ff8),             // 0–5
@@ -338,6 +380,7 @@ pub static KODY_F_OBALKA_BAL_3_0DB: [(u8, u32); 25] = [
 ];
 
 /// `t_huffman_noise_3_0dB` – rozdiel šumového prahu v čase (tab. I.11), LAV 31.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.42.
 #[rustfmt::skip]
 pub static KODY_T_SUM_3_0DB: [(u8, u32); 63] = [
     (13, 0x1fce), (13, 0x1fcf), (13, 0x1fd0), (13, 0x1fd1), (13, 0x1fd2), (13, 0x1fd3),             // 0–5
@@ -354,6 +397,7 @@ pub static KODY_T_SUM_3_0DB: [(u8, u32); 63] = [
 ];
 
 /// `t_huffman_noise_bal_3_0dB` – vyváženie šumového prahu v čase (tab. I.12), LAV 12.
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.43.
 #[rustfmt::skip]
 pub static KODY_T_SUM_BAL_3_0DB: [(u8, u32); 25] = [
     (8, 0xec), (8, 0xed), (8, 0xee), (8, 0xef), (8, 0xf0), (8, 0xf1),                               // 0–5
@@ -509,9 +553,11 @@ pub static KNIHY_SBR: [&KnihaSbr; 10] = [
     &T_SUM_BAL_3_0DB,
 ];
 
-/// Kniha pre obálku podľa tab. I.2 a tab. 39 (`sbr_envelope`): `cas` = rozdiel v čase (`dt_env = 1`),
+/// Kniha pre obálku podľa tab. I.2 a tab. 39 (`sbr_envelope`; rovnaký výber má MPEG – N5203 tab. 10):
+/// `cas` = rozdiel v čase (`dt_env = 1`),
 /// `vyvazenie` = druhý kanál dvojice vo väzbe (`coupling = 1`, `ch = 1`), `krok_3db` = `amp_res = 1`.
-/// Prvá hodnota obálky pri rozdiele vo frekvencii sa nečíta Huffmanom (pevný počet bitov – pozri výťah).
+/// Prvá hodnota obálky pri rozdiele vo frekvencii sa nečíta Huffmanom (pevný počet bitov –
+/// [`BITY_PRVEJ_OBALKY`]).
 pub fn kniha_obalky(cas: bool, vyvazenie: bool, krok_3db: bool) -> &'static KnihaSbr {
     match (vyvazenie, krok_3db, cas) {
         (false, false, true) => &T_OBALKA_1_5DB,
@@ -525,7 +571,8 @@ pub fn kniha_obalky(cas: bool, vyvazenie: bool, krok_3db: bool) -> &'static Knih
     }
 }
 
-/// Kniha pre šumový prah podľa tab. I.2 a tab. 40 (`sbr_noise`); šum má vždy krok 3,0 dB.
+/// Kniha pre šumový prah podľa tab. I.2 a tab. 40 (`sbr_noise`; v MPEG N5203 tab. 11 rovnako); šum má vždy
+/// krok 3,0 dB.
 pub fn kniha_sumu(cas: bool, vyvazenie: bool) -> &'static KnihaSbr {
     match (vyvazenie, cas) {
         (false, true) => &T_SUM_3_0DB,
@@ -545,6 +592,7 @@ pub const DLZKA_SUMU_V: usize = 512;
 /// Tabuľka šumu `V` ako dvojice `(Re, Im)` = `(φ_re,noise(i), φ_im,noise(i))` – ES 201 980 príloha I.4,
 /// tab. I.13. Šum sa pridáva k upravenému signálu vysokého pásma s indexom, ktorý postupuje modulo 512
 /// (kap. 5.6.2.7.5). Priemerná energia položky je približne 1 (skúška nižšie).
+/// [F] zhodné s WG11 N5203 príloha A, tab. 1.A.45 (všetkých 512 dvojíc na 14 miest).
 #[rustfmt::skip]
 pub static SUM_V: [(f64, f64); DLZKA_SUMU_V] = [
     (-0.99948153278296, -0.59483417516607), ( 0.97113454393991, -0.67528515225647), // 0–1
@@ -806,72 +854,139 @@ pub static SUM_V: [(f64, f64); DLZKA_SUMU_V] = [
 ];
 
 // -----------------------------------------------------------------------------------------------------------
-// Konštanty postupu (kap. 5.6.2, príloha I.1.3)
+// Konštanty postupu (kap. 5.6.2, príloha I.1.3; MPEG podľa WG11 N5203 kap. 5)
 // -----------------------------------------------------------------------------------------------------------
 
 /// `offset` – posun štartovacieho kanála `k0 = startMin + offset(start_freq)` (kap. 5.6.2.3.1). Platí pre DRM
-/// (výstup 48 kHz; skúška ho overuje proti tab. 44). [H] MPEG-SBR má zrejme posuny podľa vzorkovacej
-/// frekvencie – overiť z PDAM 1.
+/// (výstup 48 kHz; skúška ho overuje proti tab. 44). [F] V N5203 (kap. 5.3.2.1) je to riadok pre
+/// `bs_samplerate_mode = 0`; pre bežné HE-AAC (dvojnásobná frekvencia) platí [`POSUN_STARTU_MPEG`].
 pub const POSUN_STARTU: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 16, 20, 24, 28, 33];
-/// `temp1` – počet pásiem na oktávu pre `freq_scale` 1, 2, 3 (obr. 16; tab. 48).
+/// `offset` pre MPEG-SBR s dvojnásobnou výstupnou frekvenciou (`bs_samplerate_mode = 1`) podľa výstupnej
+/// frekvencie `Fs` – WG11 N5203 kap. 5.3.2.1, s. 31. Položka = `(Fs od, Fs do, offset)` vrátane hraníc.
+/// Iné `Fs` (pod 16 kHz, medzi 32 a 44,1 kHz) N5203 nedefinuje – [`posun_startu_mpeg`] vráti `None`.
+#[rustfmt::skip]
+pub const POSUN_STARTU_MPEG: [(u32, u32, [i8; 16]); 6] = [
+    (16_000, 16_000, [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7]),
+    (22_050, 22_050, [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13]),
+    (24_000, 24_000, [-5, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 16]),
+    (32_000, 32_000, [-6, -4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 16]),
+    (44_100, 64_000, [-4, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 16, 20]),
+    (64_001, u32::MAX, [-2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13, 16, 20, 24]),
+];
+
+/// Riadok [`POSUN_STARTU_MPEG`] pre výstupnú frekvenciu SBR `fs` (Hz), alebo `None`, ak ho N5203 nemá.
+pub fn posun_startu_mpeg(fs: u32) -> Option<&'static [i8; 16]> {
+    POSUN_STARTU_MPEG.iter().find(|(od, po, _)| (*od..=*po).contains(&fs)).map(|(_, _, p)| p)
+}
+
+/// Najviac kanálov QMF v rozsahu SBR podľa výstupnej frekvencie: `(Fs, počet)` – ≤ 32 kHz → 48,
+/// 44,1 kHz → 35, ≥ 48 kHz → 32 (N5203 príloha B.1.8, obmedzenie toku; syntax tab. 3 pozn. 1: najviac 48).
+pub const MAX_KANALOV_SBR: [(u32, usize); 3] = [(32_000, 48), (44_100, 35), (48_000, 32)];
+
+/// `temp1` – počet pásiem na oktávu pre `freq_scale` 1, 2, 3 (obr. 16; tab. 48; [F] N5203 obr. 3).
 pub const PASIEM_NA_OKTAVU: [u8; 3] = [12, 10, 8];
-/// `temp2` – roztiahnutie (`warp`) hornej oblasti pre `alter_scale` 0 a 1 (obr. 16).
+/// `temp2` – roztiahnutie (`warp`) hornej oblasti pre `alter_scale` 0 a 1 (obr. 16; [F] N5203 obr. 3).
 pub const ROZTIAHNUTIE: [f64; 2] = [1.0, 1.3];
-/// Pomer `k2/k0`, nad ktorým má hlavná tabuľka pri `freq_scale > 0` dve oblasti (obr. 16).
+/// Pomer `k2/k0`, nad ktorým má hlavná tabuľka pri `freq_scale > 0` dve oblasti (obr. 16; [F] N5203 obr. 3).
 pub const HRANICA_DVOCH_OBLASTI: f64 = 2.2449;
-/// Čitateľ cieľového kanála záplat `goalSb = NINT(2,048·10⁶ / Fs)` (obr. 17).
+/// Čitateľ cieľového kanála záplat `goalSb = NINT(2,048·10⁶ / Fs)` (obr. 17; [F] N5203 obr. 8).
 pub const CITATEL_CIELA_ZAPLAT: f64 = 2.048e6;
-/// `limiterBandsPerOctave` pre `limiter_bands` 1, 2, 3 (obr. 18; tab. 51).
+/// `limiterBandsPerOctave` pre `limiter_bands` 1, 2, 3 (obr. 18; tab. 51; [F] N5203 obr. 9, tab. 18).
 pub const PASIEM_OBMEDZOVACA_NA_OKTAVU: [f64; 3] = [1.2, 2.0, 3.0];
 /// Susedné hranice obmedzovača bližšie ako tento počet „pásiem“ sa zlúčia
-/// (obr. 18: `nOctaves·limBands < 0,49`).
+/// (obr. 18: `nOctaves·limBands < 0,49`; [F] N5203 obr. 9).
 pub const PRAH_ZLUCENIA_OBMEDZOVACA: f64 = 0.49;
 
-/// `ε_Inv` – uvoľnenie v menovateli výpočtu `α1` kovariančnou metódou (kap. 5.6.2.6).
+/// `ε_Inv` – uvoľnenie v menovateli výpočtu `α1` kovariančnou metódou (kap. 5.6.2.6; [F] N5203 kap. 5.6.1).
 pub const EPS_INV: f64 = 1e-6;
-/// Ak je `|α0|` alebo `|α1|` aspoň táto hodnota, oba koeficienty sa vynulujú (kap. 5.6.2.6).
+/// Ak je `|α0|` alebo `|α1|` aspoň táto hodnota, oba koeficienty sa vynulujú (kap. 5.6.2.6; [F] N5203).
 pub const HRANICA_ALFA: f64 = 4.0;
-/// Chirp `bwFac` (kap. 5.6.2.6): ak nový `newBw` klesá pod predošlý, `tempBw = 0,75·newBw + 0,25·bwFac'`.
+/// Chirp `bwFac` (kap. 5.6.2.6): ak nový `newBw` klesá pod predošlý, `tempBw = 0,75·newBw + 0,25·bwFac'`
+/// ([F] N5203 kap. 5.6.1 – `bwArray`).
 pub const CHIRP_POKLES: [f64; 2] = [0.75, 0.25];
-/// Ak `newBw` neklesá: `tempBw = 0,90625·newBw + 0,09375·bwFac'`.
+/// Ak `newBw` neklesá: `tempBw = 0,90625·newBw + 0,09375·bwFac'` ([F] N5203 kap. 5.6.1).
 pub const CHIRP_NARAST: [f64; 2] = [0.90625, 0.09375];
-/// `tempBw` pod touto hodnotou dáva `bwFac = 0` (kap. 5.6.2.6).
+/// `tempBw` pod touto hodnotou dáva `bwFac = 0` (kap. 5.6.2.6; [F] N5203 kap. 5.6.1 – hornú hranicu
+/// `bwArray` N5203 nemá).
 pub const CHIRP_PRAH: f64 = 0.015625;
+/// `newBw(bs_invf_mode', bs_invf_mode)` – WG11 N5203 tab. 31 (v ES 201 980 chýba): prvý index = režim
+/// inverznej filtrácie v predošlom rámci, druhý = teraz; 0 vypnutá, 1 nízka, 2 stredná, 3 silná.
+/// Režim je pre každé šumové pásmo zvlášť (`bs_invf_mode[ch][n]`, N5203 tab. 9).
+#[rustfmt::skip]
+pub const NEW_BW: [[f64; 4]; 4] = [
+    [0.0, 0.6, 0.9, 0.98],
+    [0.6, 0.75, 0.9, 0.98],
+    [0.0, 0.75, 0.9, 0.98],
+    [0.0, 0.75, 0.9, 0.98],
+];
 
-/// `limGain` pre `limiter_gains` 0–3 (kap. 5.6.2.7.4; tab. 52): −3 dB, 0 dB, +3 dB a „bez obmedzenia“.
+/// `limGain` pre `limiter_gains` 0–3 (kap. 5.6.2.7.4; tab. 52): −3 dB, 0 dB, +3 dB a „bez obmedzenia“
+/// ([F] N5203 kap. 5.7.5).
 pub const ZISK_OBMEDZOVACA: [f64; 4] = [0.70795, 1.0, 1.41254, 1e10];
-/// `ε0` v pomere energií obmedzovača (kap. 5.6.2.7.4).
+/// `ε0` v pomere energií obmedzovača aj zosilnenia (kap. 5.6.2.7.4; [F] N5203 kap. 5.7.5).
 pub const EPS_0: f64 = 1e-12;
-/// Horná hranica zisku `G_Max` (kap. 5.6.2.7.4).
+/// Horná hranica zisku `G_Max` (kap. 5.6.2.7.4; [F] N5203 kap. 5.7.5).
 pub const MAX_ZISK: f64 = 1e5;
+/// Horná hranica zosilnenia `G_Boost` po obmedzovači (≈ +4 dB) – WG11 N5203 kap. 5.7.5 (v ES 201 980 chýba).
+/// Zosilnenie sa počíta pre každé pásmo obmedzovača a násobí zisk, úroveň šumu aj sínusoviek.
+pub const MAX_ZOSILNENIA: f64 = 1.584893192;
 /// `hSmooth` – vyhladenie ziskov a úrovne šumu v čase (kap. 5.6.2.7.5); prvý koeficient patrí najnovšiemu
-/// časovému úseku. Pri `smoothing_mode = 1` a pri prechodovej obálke sa nevyhladzuje.
+/// časovému úseku. Pri `smoothing_mode = 1` a pri prechodovej obálke sa nevyhladzuje
+/// ([F] zhodné s N5203 kap. 5.7.6).
 pub const H_SMOOTH: [f64; 5] =
     [0.33333333333333, 0.30150283239582, 0.21816949906249, 0.11516383427084, 0.03183050093751];
+/// Fázy pridávanej sínusovky `φ_Re,sin`, `φ_Im,sin` podľa `(indexSine + i) mod 4` – WG11 N5203 kap. 5.7.6;
+/// imaginárna zložka sa ešte násobí `(−1)^(m + lsb)`.
+pub const FAZA_SINUSOVKY: [(f64, f64); 4] = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
 
-/// `NOISE_FLOOR_OFFSET` – posun šumového prahu: `Q_Orig = 2^(6 − Q)` (príloha I.1.3, kap. 5.6.2.5.2).
+/// `NOISE_FLOOR_OFFSET` – posun šumového prahu: `Q_Orig = 2^(6 − Q)` (príloha I.1.3, kap. 5.6.2.5.2;
+/// [F] N5203 kap. 5.2).
 pub const POSUN_SUMOVEHO_PRAHU: i32 = 6;
-/// Posun vyváženia obálky pri väzbe kanálov podľa `amp_res` (0 → 24, 1 → 12). ES 201 980 ho píše ako
-/// `UN_MAP = 2^−12` spolu s krokom `amp` (kap. 5.6.2.5.2); v tvare `panOffset = [24, 12]` je v TS 126 402
-/// kap. 3.2.
+/// Posun vyváženia obálky pri väzbe kanálov podľa `amp_res` (0 → 24, 1 → 12). ES 201 980 aj N5203
+/// (kap. 5.3.5) ho píšu ako `UN_MAP = 2^−12` spolu s krokom `amp`; v tvare `panOffset = [24, 12]` je
+/// v TS 126 402 kap. 3.2. [!] Zoznam konštánt N5203 (kap. 5.2) a ES (I.1.3) uvádza `panOffset = [12, 24]`.
 pub const POSUN_VYVAZENIA_OBALKY: [i32; 2] = [24, 12];
-/// Posun vyváženia šumového prahu pri väzbe kanálov (`panOffset(0) = 12` v kap. 5.6.2.5.2).
+/// Posun vyváženia šumového prahu pri väzbe kanálov (`panOffset(0) = 12` v kap. 5.6.2.5.2;
+/// [F] N5203 kap. 5.3.5).
 pub const POSUN_VYVAZENIA_SUMU: i32 = 12;
+/// `δ` – pri väzbe kanálov sa rozdiely druhého kanála (vyváženie obálky aj šumu, vrátane prvej hodnoty)
+/// násobia dvomi – WG11 N5203 kap. 5.3.4 (v ES 201 980 nie je); ostatné kanály 1.
+pub const KROK_VYVAZENIA: i32 = 2;
+/// Počet bitov prvej hodnoty obálky pri rozdiele vo frekvencii: `[vyváženie][amp_res]` – úroveň 7 / 6,
+/// vyváženie 6 / 5 (ES tab. 39; [F] N5203 tab. 10).
+pub const BITY_PRVEJ_OBALKY: [[u8; 2]; 2] = [[7, 6], [6, 5]];
+/// Počet bitov prvej hodnoty šumového prahu pri rozdiele vo frekvencii (ES tab. 40; [F] N5203 tab. 11).
+pub const BITY_PRVEHO_SUMU: u8 = 5;
 
 /// Počet časových úsekov SBR v rámci AAC s 1024 vzorkami (`NO_TIME_SLOTS`, príloha I.1.3;
-/// TS 126 402 kap. 3.2).
+/// TS 126 402 kap. 3.2; [F] N5203 kap. 5.2).
 pub const CASOVE_USEKY_1024: usize = 16;
 /// Počet časových úsekov pri rámci 960 vzoriek (TS 126 402 kap. 3.2). [!] ES 201 980 uvádza aj pre DRM
 /// (rámec 960) hodnotu 16 – zrejme prevzaté z rámca 1024.
 pub const CASOVE_USEKY_960: usize = 15;
-/// Podvzorky QMF v jednom časovom úseku (`RATE`; príloha I.1.1 „multi rate“, TS 126 402 kap. 3.1).
+/// Podvzorky QMF v jednom časovom úseku (`RATE`; príloha I.1.1 „multi rate“, TS 126 402 kap. 3.1;
+/// [F] N5203 kap. 5.6.1: `rate = 2` pri `bs_samplerate_mode = 1`, 1 pri „single rate“ len v návrhu N5203).
 pub const PODVZORKY_NA_USEK: usize = 2;
-/// Najviac obálok v rámci (pozn. k tab. 37).
+/// Najviac obálok v rámci (pozn. k tab. 37; [F] N5203 tab. 7 pozn. 1).
 pub const MAX_OBALOK: usize = 5;
-/// Najviac šumových prahov v rámci (tab. 37: 1 pri jednej obálke, inak 2).
+/// Najviac šumových prahov v rámci (tab. 37: 1 pri jednej obálke, inak 2; [F] N5203 tab. 7).
 pub const MAX_SUMOVYCH_PRAHOV: usize = 2;
-/// Najviac pásiem šumového prahu `N_Q` (pozn. 1 k tab. 40).
+/// Najviac pásiem šumového prahu `N_Q` (pozn. 1 k tab. 40; [F] N5203 tab. 11 pozn. 1).
 pub const MAX_SUMOVYCH_PASIEM: usize = 5;
+
+/// `tHFGen` – oneskorenie výstupu analýzy QMF v podvzorkoch: analýza zapisuje `X_Low(k, l + 8)`,
+/// `0 ≤ l < 32`, a syntéza berie `X_Low(k, l)` – WG11 N5203 kap. 5.5 (v ES 201 980 bez hodnoty).
+/// Zásobník `X_Low` má teda 8 + 32 = 40 podvzorkov (N5203 obr. 7).
+pub const T_HF_GEN: usize = 8;
+/// `tHFAdj` – posun časovej mriežky obálok voči zásobníku: úsek `l` rámca zodpovedá podvzorkom od
+/// `rate·tE(l) + 2` (odhad obálky, `W1`, `Y`) – WG11 N5203 kap. 5.5, 5.7.3, 5.7.6 (v ES 201 980 bez hodnoty).
+/// [!] N5203 kap. 5.6.1 píše v kovariancii (`n = 0 … 37`) a v generovaní HF `tHFGen`; so zásobníkom 0 … 39
+/// a obr. 7 sedí len `tHFAdj` – overí FFmpeg.
+pub const T_HF_ADJ: usize = 2;
+/// Mierka analýzy QMF: `X_Low[k] = Σ u[n]·2·exp(iπ/64·(k + ½)·(2n − ½))` – WG11 N5203 kap. 5.4.1.
+pub const MIERKA_ANALYZY: f64 = 2.0;
+/// Mierka syntézy QMF: `v[n] = Σ Re(X[k]/64·exp(iπ/128·(k + ½)·(2n − 255)))` – WG11 N5203 kap. 5.4.2.
+pub const MIERKA_SYNTEZY: f64 = 1.0 / 64.0;
 
 #[cfg(test)]
 mod skusky {
@@ -1132,5 +1247,114 @@ mod skusky {
                 k += dk[i];
             }
         }
+    }
+
+    #[test]
+    fn okno_qmf_mpeg_podla_n5203() {
+        let c = &OKNO_QMF_MPEG;
+        assert_eq!(c[0], 0.0, "c_MPEG[0] = 0 (N5203 tab. 1.A.44)");
+        // vzorky N5203 tab. 1.A.44 (10 miest): odvodená hodnota odrezaná na 10 miest sa musí zhodovať
+        // (vrátane opačného znamienka na hraniciach blokov 128, 256, 384, 512)
+        let vzorky: [(usize, i64); 16] = [
+            (1, -5_525_286),
+            (44, 134_949),
+            (113, -5_464_280),
+            (127, -121_849_995),
+            (128, 132_718_220),
+            (213, 69_636_862),
+            (255, -3_499_914_122),
+            (256, 3_611_589_903),
+            (319, 8_535_720_573),
+            (320, 8_537_385_600),
+            (384, -3_611_589_903),
+            (426, 19_765_601),
+            (427, 69_636_862),
+            (512, -132_718_220),
+            (597, -617_334),
+            (638, -5_617_692),
+        ];
+        for (i, n5203) in vzorky {
+            assert_eq!((c[i] * 1e10).trunc() as i64, n5203, "c_MPEG[{i}]");
+        }
+        // MPEG okno je súmerné okolo 320 (|c[i]| = |c[640 − i]|) a najväčšie v strede
+        for i in 1..640 {
+            assert_eq!(c[i].abs(), c[640 - i].abs(), "súmernosť c_MPEG[{i}]");
+        }
+        let imax = (0..640).max_by(|&a, &b| c[a].abs().total_cmp(&c[b].abs())).unwrap();
+        assert_eq!(imax, 320);
+        // znamienko blokov po 128 je na tých istých miestach ako v DRM okne
+        for hranica in [128, 256, 384, 512] {
+            assert!(c[hranica - 1] * c[hranica] < 0.0, "znamienko na hranici {hranica}");
+            assert!(OKNO_QMF[hranica - 1] * OKNO_QMF[hranica] < 0.0);
+        }
+        let energia: f64 = c.iter().map(|x| x * x).sum();
+        assert!((energia - 64.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn posuny_startu_mpeg() {
+        for (_, _, riadok) in &POSUN_STARTU_MPEG {
+            assert!(riadok.windows(2).all(|w| w[0] < w[1]), "{riadok:?} rastie");
+        }
+        // výber riadku podľa výstupnej frekvencie
+        let riadok = |fs| posun_startu_mpeg(fs).map(|r| r[0]);
+        assert_eq!(riadok(16_000), Some(-8));
+        assert_eq!(riadok(22_050), Some(-5));
+        assert_eq!(riadok(24_000), Some(-5));
+        assert_eq!(riadok(32_000), Some(-6));
+        assert_eq!(riadok(44_100), Some(-4));
+        assert_eq!(riadok(48_000), Some(-4));
+        assert_eq!(riadok(64_000), Some(-4));
+        assert_eq!(riadok(88_200), Some(-2));
+        assert_eq!(riadok(96_000), Some(-2));
+        assert_eq!(riadok(11_025), None);
+        assert_eq!(riadok(40_000), None);
+        // štartovací kanál k0 = startMin + offset musí ležať v dolných 32 kanáloch (zdroj záplat je X_Low)
+        for fs in [16_000u32, 22_050, 24_000, 32_000, 44_100, 48_000, 64_000, 88_200, 96_000] {
+            let f = fs as f64;
+            let start_min = nint(
+                if fs < 32_000 {
+                    3000.0
+                } else if fs < 64_000 {
+                    4000.0
+                } else {
+                    5000.0
+                } * 128.0
+                    / f,
+            );
+            for &o in posun_startu_mpeg(fs).unwrap() {
+                let k0 = start_min + o as i64;
+                assert!((1..=32).contains(&k0), "Fs {fs}: k0 = {k0}");
+            }
+        }
+        // riadok pre bs_samplerate_mode = 0 v N5203 je DRM tabuľka
+        assert_eq!(POSUN_STARTU[15], 33);
+        assert!(MAX_KANALOV_SBR.iter().all(|&(_, n)| n <= 48));
+    }
+
+    #[test]
+    fn konstanty_mpeg_n5203() {
+        // newBw: pri silnejšej filtrácii teraz nikdy menší chirp (okrem prechodu do „vypnutej“)
+        for riadok in &NEW_BW {
+            assert!(riadok[1..].windows(2).all(|w| w[0] < w[1]));
+            assert!(riadok.iter().all(|&v| (0.0..1.0).contains(&v)));
+        }
+        assert_eq!((NEW_BW[0][0], NEW_BW[1][0], NEW_BW[0][1], NEW_BW[1][1]), (0.0, 0.6, 0.6, 0.75));
+        // hranica zosilnenia = +4 dB v amplitúde
+        assert!((MAX_ZOSILNENIA - 10f64.powf(4.0 / 20.0)).abs() < 1e-9);
+        // zisk analýza → syntéza: 2 · 1/64 · 32 kanálov (meranie H24: 1,000)
+        assert_eq!(MIERKA_ANALYZY * MIERKA_SYNTEZY * 32.0, 1.0);
+        // zásobník X_Low 0 … 39 (N5203 obr. 7): kovariancia n = 0 … 37 s posunom tHFAdj ho práve pokryje
+        assert_eq!(T_HF_GEN + 32, 40);
+        assert_eq!(37 + T_HF_ADJ, T_HF_GEN + 32 - 1);
+        // fázy sínusovky: každý ďalší krok je otočenie o 90°
+        for i in 0..4 {
+            let (a, b) = FAZA_SINUSOVKY[i];
+            let (c, d) = FAZA_SINUSOVKY[(i + 1) % 4];
+            assert_eq!((c, d), (-b, a), "krok {i}");
+        }
+        assert_eq!(KROK_VYVAZENIA, 2);
+        assert_eq!(BITY_PRVEJ_OBALKY, [[7, 6], [6, 5]]);
+        assert_eq!(BITY_PRVEHO_SUMU, 5);
     }
 }
