@@ -35,6 +35,9 @@ pub enum Uprava {
     Zmensi {
         max: usize,
     },
+    /// Obnoviť svetlo (tlačidlo Obnoviť v paneli): bodové úpravy pred týmto krokom sa nepoužijú – presne
+    /// a so späť / znova ako každý iný krok.
+    ObnovSvetlo,
 }
 
 /// História úprav so späť / znova.
@@ -81,12 +84,44 @@ impl Historia {
         &self.kroky[..self.pozicia]
     }
 
+    /// Nahradí poslednú platnú úpravu (ťahanie posuvníka je jeden krok histórie); bez úprav ju pridá.
+    pub fn nahrad_posledny(&mut self, u: Uprava) {
+        if self.pozicia == 0 {
+            return self.pridaj(u);
+        }
+        self.kroky.truncate(self.pozicia);
+        self.kroky[self.pozicia - 1] = u;
+    }
+
+    /// Účinné úpravy na použitie: bez bodových úprav pred posledným „Obnoviť svetlo“ a bez neho samého.
+    pub fn ucinne(&self) -> Vec<Uprava> {
+        let a = self.aktivne();
+        let od = a.iter().rposition(|u| *u == Uprava::ObnovSvetlo).map_or(0, |i| i + 1);
+        a.iter()
+            .enumerate()
+            .filter(|&(i, u)| match u {
+                Uprava::ObnovSvetlo => false,
+                Uprava::Bodova { .. } => i >= od,
+                _ => true,
+            })
+            .map(|(_, u)| u.clone())
+            .collect()
+    }
+
+    /// Súhrn svetla pre posuvníky: súčet jasu a súčin kontrastu a gamy účinných bodových úprav.
+    pub fn svetlo(&self) -> (f32, f32, f32) {
+        self.ucinne().iter().fold((0.0, 1.0, 1.0), |(j, k, g), u| match u {
+            Uprava::Bodova { jas, kontrast, gama } => (j + jas, k * kontrast, g * gama),
+            _ => (j, k, g),
+        })
+    }
+
     /// Ak sú platné úpravy len geometrické s nanajvýš jedným orezaním na konci – výsledná transformácia
     /// a výrez (bezstratová cesta pre JPEG).
     pub fn bezstratova(&self) -> Option<(Transformacia, Option<Vyrez>)> {
         let mut t = Transformacia::Ziadna;
         let mut vyrez = None;
-        for u in self.aktivne() {
+        for u in &self.ucinne() {
             match u {
                 Uprava::Transformacia(x) if vyrez.is_none() => t = t.potom(*x),
                 Uprava::Orez { x, y, sirka, vyska } if vyrez.is_none() => {
@@ -192,6 +227,8 @@ pub fn aplikuj(o: &Obraz, u: &Uprava) -> Vysledok<Obraz> {
             let (w, h) = zmensenie::rozmer_do(o.sirka, o.vyska, *max);
             zmensenie::zmensi(o, w, h)
         }
+        // samotný krok nič nemení – účinok má v `Historia::ucinne`
+        Uprava::ObnovSvetlo => Ok(o.clone()),
     }
 }
 
@@ -295,6 +332,28 @@ mod skusky {
         assert!(!h.znova());
         assert_eq!(h.bezstratova(), None);
         assert!(h.spat() && h.spat() && !h.spat());
+    }
+
+    /// Posuvníky Svetla: súhrn, ťahanie ako jeden krok, Obnoviť presne (bodové úpravy pred ním sa nepoužijú).
+    #[test]
+    fn svetlo_obnovit_a_tahanie() {
+        let b = |jas, kontrast, gama| Uprava::Bodova { jas, kontrast, gama };
+        let mut h = Historia::default();
+        h.pridaj(b(0.05, 1.0, 1.0));
+        h.pridaj(Uprava::Transformacia(Transformacia::Otoc90));
+        h.pridaj(b(0.05, 1.1, 1.0));
+        h.nahrad_posledny(b(0.1, 1.2, 0.9));
+        let (j, k, g) = h.svetlo();
+        assert!((j - 0.15).abs() < 1e-6 && (k - 1.2).abs() < 1e-6 && (g - 0.9).abs() < 1e-6);
+        assert_eq!(h.aktivne().len(), 3);
+        h.pridaj(Uprava::ObnovSvetlo);
+        assert_eq!(h.svetlo(), (0.0, 1.0, 1.0));
+        assert_eq!(h.ucinne(), vec![Uprava::Transformacia(Transformacia::Otoc90)]);
+        assert_eq!(h.bezstratova(), Some((Transformacia::Otoc90, None)));
+        h.pridaj(b(-0.05, 1.0, 1.0));
+        assert_eq!(h.svetlo(), (-0.05, 1.0, 1.0));
+        assert!(h.spat() && h.spat());
+        assert!((h.svetlo().0 - 0.15).abs() < 1e-6);
     }
 
     /// Otočený a orezaný JPEG s neúplným MCU: bezstratový výsledok ukazuje to isté miesto ako náhľad v prehliadači.

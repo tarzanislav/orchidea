@@ -1,6 +1,6 @@
 //! # orchidea-pohlad – prehliadač a editor fotografií (Pohľad), vrstva 3
 //!
-//! Používa len verejné rozhrania balíkov `formaty`, `farba` a `jadro` (R30).
+//! Používa len verejné rozhrania balíkov `formaty`, `farba`, `jadro` a dizajnového systému `vzhlad` (R30).
 //!
 //! - `zmensenie` – Lanczos-3 v lineárnom svetle, s alfou (z balíka `formaty`),
 //! - `davka` – hromadný prevod, premenovanie a zmenšenie (jedno pracovné vlákno, obmedzený počet vlákien,
@@ -10,6 +10,7 @@
 //! - `okno_linux` – okno pre Linux (vlastný klient protokolu Wayland), `klavesnica` – rozloženie XKB,
 //!   `okno` – spoločné pre okná (povely znakov, samotest),
 //! - `prehliadac` – jadro okna (nezávislé od systému): chladné – počíta len po vstupe alebo hotovej práci,
+//! - `panel` – lišta nástrojov a riadok hodnotenia, `panel_uprav` – pravý panel úprav (vzhľad V1, téma Noc),
 //! - `upravy` – otočenie, zrkadlenie, orezanie, jas, kontrast, gama, zmenšenie; história; uloženie (JPEG bezstratovo),
 //! - `herbar` – základ katalógu fotiek: index priečinkov bez importu, metadáta, rýchle vyhľadávanie,
 //! - `nahlady` – zoznam obrázkov priečinka bez importu a náhľady (sRGB, natočené podľa Exif) na pozadí.
@@ -28,6 +29,7 @@ pub mod okno_linux;
 pub mod okno_win;
 pub mod orezanie;
 pub mod panel;
+pub mod panel_uprav;
 pub mod porovnanie;
 pub mod prehliadac;
 pub mod upravy;

@@ -373,30 +373,35 @@ def panel_nastrojov(rng):
     def farba(obr, rgb, oblast):
         return bool(np.any(np.all(obr[oblast] == rgb, axis=-1)))
 
-    TLACIDLO, TIP, RAM = (0x34, 0x37, 0x3B), (0x3B, 0x3F, 0x45), (0x5A, 0x8D, 0xEE)
+    # vzhľad V1 (téma Noc): lišta 52 bodov (plocha 0x1B1D21), bublina vo vyššej vrstve (0x24272C), pravý panel úprav 320
+    LISTA, TIP, RAM = (0x1B, 0x1D, 0x21), (0x24, 0x27, 0x2C), (0x5A, 0x8D, 0xEE)
     obr, txt = snimka()
-    # plocha medzi panelom (34) a riadkom hodnotenia (30): 800 × 536, obraz 400 × 300 v strede
-    ok = (obr is not None and np.array_equal(obr[152:452, 200:600], a) and farba(obr, TLACIDLO, np.s_[:34])
-          and len(np.unique(obr[:34].reshape(-1, 3), axis=0)) > 8 and "POKOJ ok" in txt)
-    vysledok("panel: viditeľný nad obrazom", ok, "tlačidlá s textom, obraz 1:1 pod panelom, v pokoji nič" if ok else txt[-200:])
+    # plocha vľavo od panela úprav (800 - 320 = 480) medzi lištou (52) a riadkom hodnotenia (30): 480 × 518,
+    # obraz 400 × 300 v strede
+    ok = (obr is not None and np.array_equal(obr[161:461, 40:440], a) and farba(obr, LISTA, np.s_[:52])
+          and len(np.unique(obr[:52].reshape(-1, 3), axis=0)) > 8 and "POKOJ ok" in txt)
+    vysledok("panel: viditeľný nad obrazom", ok, "lišta s ikonami, obraz 1:1 pod ňou, v pokoji nič" if ok else txt[-200:])
     obr, txt = snimka("stlac:otoc_vpravo", "panel")
+    # posledný povel „panel“ lištu skryje: obraz v strede celého okna 800 × 600
     ok = obr is not None and np.array_equal(obr[100:500, 250:550], np.rot90(a, -1))
     vysledok("panel: tlačidlo Otočiť vpravo", ok, "rovnaký výsledok ako kláves R (bit po bite)" if ok else txt[-200:])
-    obr, txt = snimka("stlac:jas_viac", "stlac:spat", "panel")
-    ok = obr is not None and np.array_equal(obr[150:450, 200:600], a)
-    vysledok("panel: Jas + a Späť", ok, "po Späť pôvodný obraz" if ok else txt[-200:])
+    obr, txt = snimka("stlac:jas_viac", "panel")
+    obr2, txt2 = snimka("stlac:jas_viac", "stlac:spat", "panel")
+    ok = (obr is not None and obr2 is not None and not np.array_equal(obr[150:450, 200:600], a)
+          and np.array_equal(obr2[150:450, 200:600], a))
+    vysledok("panel úprav: posuvník Jas a Späť", ok, "kliknutie na stopu zmení obraz, po Späť pôvodný" if ok else (txt + txt2)[-200:])
     obr, txt = snimka("stlac:znova", "stlac:otoc_vpravo", "stlac:spat", "stlac:spat", "panel")
     ok = obr is not None and np.array_equal(obr[150:450, 200:600], a)
     vysledok("panel: sivé Znova a Späť bez úprav nič nerobia", ok, "obraz nezmenený" if ok else txt[-200:])
     obr, txt = snimka("mysnad:orezat")
     obr2, _ = snimka()
-    ok = obr is not None and farba(obr, TIP, np.s_[34:70]) and not farba(obr2, TIP, np.s_[34:70])
+    ok = obr is not None and farba(obr, TIP, np.s_[52:100, :480]) and not farba(obr2, TIP, np.s_[52:100, :480])
     vysledok("panel: bublina s klávesom pod kurzorom", ok, "bublina len pri myši nad tlačidlom" if ok else txt[-200:])
     obr, txt = snimka("napoveda")
     obr2, txt2 = snimka("napoveda", "esc")
     obr3, _ = snimka("stlac:napoveda", "klik:10,300")
     ok = (obr is not None and farba(obr, RAM, np.s_[:]) and not farba(obr2, RAM, np.s_[:]) and not farba(obr3, RAM, np.s_[:])
-          and np.array_equal(obr2[152:452, 200:600], a))
+          and np.array_equal(obr2[161:461, 40:440], a))
     vysledok("nápoveda klávesov (F1, ?, tlačidlo)", ok, "otvorí sa, zavrie Esc aj kliknutím" if ok else (txt + txt2)[-200:])
 
 
@@ -672,8 +677,8 @@ def katalog_v_okne(koren, katalog, hladaj):
         vysledok(f"katalóg v okne: písanie „{dotaz}“", nasli(t) == (len(ocak), 300),
                  f"{len(ocak)} nájdených = príkazový riadok" if nasli(t) == (len(ocak), 300) else t)
     obr, t, txt = okno_katalogu("katalog", "pis:kvet")
-    # mriežka: 1000 bodov = 8 stĺpcov po 112, začiatok x 52, y 34 + 40
-    dlazdica = obr[74:74 + 122, 52:52 + 112] if obr is not None else np.zeros((1, 1, 3))
+    # mriežka: 1000 bodov = 8 stĺpcov po 112, začiatok x 52, y 52 (lišta) + 40 (hľadanie)
+    dlazdica = obr[92:92 + 122, 52:52 + 112] if obr is not None else np.zeros((1, 1, 3))
     farieb = len(np.unique(dlazdica.reshape(-1, 3), axis=0))
     vysledok("katalóg v okne: náhľady v mriežke", farieb > 200 and "POKOJ ok" in txt,
              f"prvá dlaždica {farieb} farieb, v pokoji nič" if farieb > 200 else txt[-200:])
@@ -889,13 +894,13 @@ def xmp_vedla_fotky(rng):
           and "POKOJ ok" in r.stdout)
     vysledok("okno: hodnotenie, pridanie a odobratie kľúčového slova", ok, "zapísané do XMP, polia darktable zachované" if ok else r.stdout[-300:])
     obr = np.asarray(Image.open(von).convert("RGB")).astype(int)
-    zlate = int(np.all(obr[34:] == [0xF2, 0xC1, 0x4E], axis=-1).sum())
+    zlate = int(np.all(obr[52:] == [0xF2, 0xC1, 0x4E], axis=-1).sum())
     vysledok("okno: hviezdičky v riadku hodnotenia", zlate > 100, f"{zlate} zlatých bodov")
     r = subprocess.run([PROGRAM, "snimka", c, "1000", "700", von, f"katalog-subor:{kat}", "katalog", "pis:vyber", "hodnotenie:2"],
                        capture_output=True, text=True)
     n = herbar_cmd("hladaj", "hodnotenie=2 kluc:vyber").count("ZAZNAM ")
     obr = np.asarray(Image.open(von).convert("RGB")).astype(int)
-    zlate = int(np.all(obr[74:600] == [0xF2, 0xC1, 0x4E], axis=-1).sum())
+    zlate = int(np.all(obr[92:600] == [0xF2, 0xC1, 0x4E], axis=-1).sum())
     ok = n == 1 and "META 2 | výber" in r.stdout and zlate > 50
     vysledok("katalóg v okne: hodnotenie vybranej fotky, hviezdičky v mriežke", ok,
              "zapísané do XMP aj do katalógu" if ok else f"{n} {zlate} {r.stdout[-300:]}")

@@ -17,12 +17,15 @@ use crate::herbar::{self, Herbar, Zaznam, ZmenaFotky};
 use crate::nahlady::{self, Polozka};
 use crate::orezanie::{Orezanie, Pomer, Uchop};
 use crate::panel::{self, PrvokMeta};
+use crate::panel_uprav::{self, PrvokPanela, Svetlo};
 use crate::porovnanie;
 use crate::upravy::{self, Historia, Uprava};
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_jadro::paralel;
 use orchidea_pismo::{Farba, Pismo, Platno};
+use orchidea_vzhlad::kreslic::Kreslic;
+use orchidea_vzhlad::tema::{NOC, Tema};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -333,7 +336,6 @@ const HLADANIE: usize = 40;
 const DLAZDICA_W: usize = 112;
 const DLAZDICA_H: usize = 122;
 const NAHLAD: usize = 80;
-const POZADIE: Farba = 0x1C1D1F;
 const TEXT: Farba = 0xD8D8D8;
 const ZVYRAZNENIE: Farba = 0x5A8DEE;
 
@@ -413,7 +415,28 @@ pub struct Prehliadac {
     /// Katalóg v pamäti sa zmenil (uloží sa pri zatvorení katalógu alebo okna).
     katalog_zmeneny: bool,
     ziadost_okna: Option<ZiadostOkna>,
+    /// Prvok pravého panela úprav pod kurzorom.
+    pod_mysou_uprav: Option<PrvokPanela>,
+    /// Ťahaný posuvník Svetla.
+    tah_posuvnika: Option<TahPosuvnika>,
+    /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
+    kreslic: Option<Kreslic>,
 }
+
+/// Ťahanie posuvníka: jeden krok histórie, ktorý sa pri ťahaní nahrádza.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TahPosuvnika {
+    svetlo: Svetlo,
+    /// Poloha kurzora (body okna).
+    x: f32,
+    /// Súhrn svetla pred ťahaním.
+    zaklad: (f32, f32, f32),
+    /// Krok už je v histórii.
+    pridany: bool,
+}
+
+/// Téma vzhľadu (V1: predvolená Noc).
+const TEMA: &Tema = &NOC;
 
 impl std::fmt::Debug for Prehliadac {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -619,6 +642,9 @@ impl Prehliadac {
             kluc_vstup: None,
             pod_mysou_meta: None,
             katalog_zmeneny: false,
+            pod_mysou_uprav: None,
+            tah_posuvnika: None,
+            kreslic: None,
         }
     }
 
@@ -914,16 +940,73 @@ impl Prehliadac {
         self.panel && self.prezentacia.is_none()
     }
 
-    /// Výška panela nástrojov nad obrazom.
+    /// Výška lišty nástrojov nad obrazom.
     fn hore(&self) -> usize {
         if self.panel_viditelny() { panel::VYSKA.min(self.vyska.saturating_sub(1)) } else { 0 }
     }
 
+    /// Pravý panel úprav je vidieť (s lištou, mimo katalógu, v dosť veľkom okne).
+    fn panel_uprav_viditelny(&self) -> bool {
+        self.panel_viditelny() && !self.katalog && self.sirka >= 760 && self.vyska >= 360
+    }
+
+    /// Šírka pravého panela úprav.
+    fn sirka_panela(&self) -> usize {
+        if self.panel_uprav_viditelny() { panel_uprav::SIRKA } else { 0 }
+    }
+
+    /// Plocha fotky (vľavo od panela úprav, pod lištou, nad riadkami a pásom náhľadov).
     fn plocha(&self) -> (usize, usize) {
         let pas = if self.pas_viditelny() { PAS } else { 0 };
         let udaje = if self.udaje_viditelne() { 24 } else { 0 };
         let meta = if self.meta_viditelna() && !self.katalog { panel::VYSKA_META } else { 0 };
-        (self.sirka, self.vyska.saturating_sub(pas + udaje + meta + self.hore()).max(1))
+        (
+            self.sirka.saturating_sub(self.sirka_panela()).max(1),
+            self.vyska.saturating_sub(pas + udaje + meta + self.hore()).max(1),
+        )
+    }
+
+    fn rozlozenie_uprav(&self) -> Option<panel_uprav::Rozlozenie> {
+        self.panel_uprav_viditelny().then(|| {
+            let (x, y) = ((self.sirka - panel_uprav::SIRKA) as f32, self.hore() as f32);
+            panel_uprav::rozloz(&self.pismo, x, y, (self.vyska - self.hore()) as f32)
+        })
+    }
+
+    /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
+    fn svetlo(&self) -> (f32, f32, f32) {
+        self.historie.get(&self.aktualny).map_or((0.0, 1.0, 1.0), Historia::svetlo)
+    }
+
+    /// Panel úprav sa dá použiť (obraz načítaný, nie je orezanie).
+    fn panel_uprav_aktivny(&self) -> bool {
+        self.aktualna().is_some() && self.orezanie.is_none()
+    }
+
+    /// Meno a údaje súboru na lište.
+    fn nazov_listy(&self) -> panel::Nazov {
+        if self.katalog {
+            let n = self.herbar.as_ref().map_or(0, |h| h.zaznamy.len());
+            return panel::Nazov {
+                meno: "Katalóg fotografií (Herbár)".into(),
+                udaje: format!("fotiek: {n}"),
+            };
+        }
+        let meno = self
+            .polozky
+            .get(self.aktualny)
+            .and_then(|p| p.cesta.file_name())
+            .map(|m| m.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Bez obrázka".into());
+        let udaje = match self.snimky.get(&self.aktualny) {
+            Some(Ok(s)) => {
+                let format = s.popis.rsplit(" · ").next().unwrap_or("").to_uppercase();
+                let (w, h) = self.aktualna().map_or((s.sirka, s.vyska), |a| (a.sirka, a.vyska));
+                if format.is_empty() { format!("{w} × {h}") } else { format!("{w} × {h} · {format}") }
+            }
+            _ => String::new(),
+        };
+        panel::Nazov { meno, udaje }
     }
 
     /// Riadok hodnotenia a kľúčových slov je vidieť (s panelom nástrojov, keď je vybraná fotka).
@@ -973,7 +1056,8 @@ impl Prehliadac {
         if !self.meta_viditelna() {
             return Vec::new();
         }
-        panel::rozloz_meta(&self.pismo, self.sirka, &self.zobrazene_kluce(), self.kluc_vstup.as_deref())
+        let sirka = if self.katalog { self.sirka } else { self.plocha().0 };
+        panel::rozloz_meta(&self.pismo, sirka, &self.zobrazene_kluce(), self.kluc_vstup.as_deref())
     }
 
     /// Stred prvku riadku hodnotenia (na skúšky a samotest okna).
@@ -1084,6 +1168,100 @@ impl Prehliadac {
         }
     }
 
+    /// Vstupy pravého panela úprav (`None` – vstup patrí inam; `prekreslit` – zmenilo sa zvýraznenie).
+    fn vstup_panela_uprav(&mut self, v: &Vstup, prekreslit: &mut bool) -> Option<bool> {
+        if self.katalog {
+            return None;
+        }
+        match v {
+            Vstup::Tahaj { dx, .. } if self.tah_posuvnika.is_some() => {
+                self.tah_posuvnika.as_mut()?.x += dx;
+                Some(self.nastav_posuvnik())
+            }
+            Vstup::Mys { x, y } => {
+                // pohyb bez tlačidla: ťahanie posuvníka skončilo
+                let mut zmena = self.tah_posuvnika.take().is_some();
+                let r = self.rozlozenie_uprav();
+                let v_paneli = r.as_ref().is_some_and(|r| r.obsahuje(*x, *y));
+                let nove = r
+                    .filter(|_| v_paneli && self.panel_uprav_aktivny() && !self.napoveda)
+                    .and_then(|r| r.na_bode(*x, *y));
+                if nove != self.pod_mysou_uprav {
+                    self.pod_mysou_uprav = nove;
+                    zmena = true;
+                }
+                if v_paneli {
+                    // lišta stratí zvýraznenie
+                    zmena |= self.pod_mysou.take().is_some();
+                }
+                if zmena {
+                    self.zmena = true;
+                    *prekreslit = true;
+                }
+                v_paneli.then_some(zmena)
+            }
+            Vstup::Klik { x, y } => {
+                self.tah_posuvnika = None;
+                let r = self.rozlozenie_uprav()?;
+                if !r.obsahuje(*x, *y) || self.napoveda {
+                    return None;
+                }
+                self.klik_v_paneli = true;
+                self.kluc_vstup = None;
+                if !self.panel_uprav_aktivny() {
+                    return Some(false);
+                }
+                match r.na_bode(*x, *y) {
+                    Some(PrvokPanela::Obnovit) => {
+                        if self.svetlo() == (0.0, 1.0, 1.0) {
+                            return Some(false);
+                        }
+                        self.historie.entry(self.aktualny).or_default().pridaj(Uprava::ObnovSvetlo);
+                        self.po_uprave();
+                        Some(true)
+                    }
+                    Some(PrvokPanela::Zmensit) => Some(self.vstup(Vstup::Povel(Povel::Zmensit))),
+                    Some(PrvokPanela::Posuvnik(s)) => {
+                        self.tah_posuvnika =
+                            Some(TahPosuvnika { svetlo: s, x: *x, zaklad: self.svetlo(), pridany: false });
+                        self.nastav_posuvnik();
+                        self.zmena = true;
+                        Some(true)
+                    }
+                    None => Some(false),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Ťahaný posuvník na polohe kurzora: jeden krok histórie s rozdielom od hodnoty pred ťahaním.
+    fn nastav_posuvnik(&mut self) -> bool {
+        let (Some(r), Some(t)) = (self.rozlozenie_uprav(), self.tah_posuvnika) else { return false };
+        let s = t.svetlo;
+        let nova = s.hodnota(r.poloha_z_x(s, t.x));
+        let (jas, kontrast, gama) = s.rozdiel(s.z(t.zaklad), nova);
+        let neutralny = jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6;
+        if neutralny && !t.pridany {
+            return false;
+        }
+        let u = Uprava::Bodova { jas, kontrast, gama };
+        let h = self.historie.entry(self.aktualny).or_default();
+        if t.pridany {
+            if h.aktivne().last() == Some(&u) {
+                return false;
+            }
+            h.nahrad_posledny(u);
+        } else {
+            h.pridaj(u);
+        }
+        if let Some(t) = self.tah_posuvnika.as_mut() {
+            t.pridany = true;
+        }
+        self.po_uprave();
+        true
+    }
+
     /// Uloží katalóg, ak sa v pamäti zmenil (pri zatvorení katalógu alebo okna).
     pub fn pri_zatvoreni(&mut self) {
         if self.katalog_zmeneny
@@ -1102,7 +1280,11 @@ impl Prehliadac {
         } else {
             panel::PREHLIADAC
         };
-        if self.panel_viditelny() { panel::rozloz(prvky, &self.pismo, self.sirka) } else { Vec::new() }
+        if !self.panel_viditelny() {
+            return Vec::new();
+        }
+        let nazov = panel::sirka_nazvu(&self.pismo, &self.nazov_listy(), 220.0).max(80.0);
+        panel::rozloz(prvky, &self.pismo, self.sirka, self.plocha().0, nazov)
     }
 
     /// Nastaví súbor katalógu fotografií (Herbár); načíta sa, až keď sa katalóg otvorí.
@@ -1287,11 +1469,33 @@ impl Prehliadac {
     }
 
     /// Stred tlačidla panela podľa mena (na skúšky a samotest okna).
+    ///
+    /// Pravý panel úprav: `obnovit_svetlo`, `zmensit`, posuvníky `jas`, `kontrast`, `gama` (stred) a `jas_viac`,
+    /// `jas_menej`, … – bod na stope o jeden krok klávesu od súčasnej hodnoty (kliknutie = ako kláves).
     pub fn tlacidlo(&self, id: &str) -> Option<(f32, f32)> {
-        self.rozlozenie().iter().find_map(|u| match u.prvok {
-            panel::Prvok::Tlacidlo(t) if t.id == id => Some((u.x + u.sirka / 2.0, panel::VYSKA as f32 / 2.0)),
-            _ => None,
-        })
+        if let Some(b) = panel::stred_tlacidla(&self.rozlozenie(), id) {
+            return Some(b);
+        }
+        let r = self.rozlozenie_uprav()?;
+        for p in [
+            PrvokPanela::Obnovit,
+            PrvokPanela::Zmensit,
+            PrvokPanela::Posuvnik(Svetlo::Jas),
+            PrvokPanela::Posuvnik(Svetlo::Kontrast),
+            PrvokPanela::Posuvnik(Svetlo::Gama),
+        ] {
+            if p.id() == id {
+                return r.stred(p);
+            }
+        }
+        let (meno, viac) = id.rsplit_once('_')?;
+        let viac = match viac {
+            "viac" => true,
+            "menej" => false,
+            _ => return None,
+        };
+        let s = Svetlo::VSETKY.into_iter().find(|s| PrvokPanela::Posuvnik(*s).id() == meno)?;
+        r.bod_polohy(s, s.poloha(s.krok(s.z(self.svetlo()), viac)))
     }
 
     /// Esc: zavrie nápovedu alebo prezentáciu; vráti `false`, ak nie je čo zavrieť (okno sa má zavrieť).
@@ -1320,7 +1524,7 @@ impl Prehliadac {
 
     fn viditelne_nahlady(&self) -> (usize, usize) {
         let n = self.polozky.len();
-        let vidno = (self.sirka / PAS).max(1) + 2;
+        let vidno = (self.plocha().0 / PAS).max(1) + 2;
         let od = self.aktualny.saturating_sub(vidno / 2);
         (od, (od + vidno).min(n))
     }
@@ -1343,7 +1547,7 @@ impl Prehliadac {
     /// Po zmene histórie: naplánuje náhľad úprav na pozadí.
     fn po_uprave(&mut self) {
         let i = self.aktualny;
-        let kroky = self.historie.get(&i).map(|h| h.aktivne().to_vec()).unwrap_or_default();
+        let kroky = self.historie.get(&i).map(Historia::ucinne).unwrap_or_default();
         self.sprava = None;
         self.zmena = true;
         if kroky.is_empty() {
@@ -1357,6 +1561,11 @@ impl Prehliadac {
         if let Ok(mut u) = self.ulohy.lock() {
             u.insert(g, kroky);
         }
+        // staršie čakajúce náhľady toho istého obrazu sa nepočítajú (ťahanie posuvníka – chladne)
+        if let Ok(mut f) = self.front.ziadosti.lock() {
+            f.0.retain(|z| !matches!(z, Ziadost::Uprav(j, _) if *j == i));
+        }
+        self.cakajuce.retain(|z| !matches!(z, Ziadost::Uprav(j, _) if *j == i));
         self.posli(Ziadost::Uprav(i, g));
     }
 
@@ -1571,7 +1780,7 @@ impl Prehliadac {
             self.zmena = true;
             prekreslit = true;
         }
-        let r = match self.vstup_meta(&v) {
+        let r = match self.vstup_panela_uprav(&v, &mut prekreslit).or_else(|| self.vstup_meta(&v)) {
             Some(r) => r,
             None if self.katalog => self.vstup_katalogu(v),
             None => self.vstup_prehliadaca(v),
@@ -1715,8 +1924,7 @@ impl Prehliadac {
                     }
                 }
                 Povel::Ulozit => {
-                    let kroky =
-                        self.historie.get(&self.aktualny).map(|h| h.aktivne().to_vec()).unwrap_or_default();
+                    let kroky = self.historie.get(&self.aktualny).map(Historia::ucinne).unwrap_or_default();
                     self.generacia += 1;
                     let g = self.generacia;
                     if let Ok(mut u) = self.ulohy.lock() {
@@ -1801,7 +2009,7 @@ impl Prehliadac {
                 self.zmena = true;
             }
             Vstup::Delic { x } => {
-                let d = (x / self.sirka as f32).clamp(0.0, 1.0);
+                let d = (x / self.plocha().0 as f32).clamp(0.0, 1.0);
                 if self.rezim != Rezim::Deleny || d == self.delic {
                     return false;
                 }
@@ -2025,7 +2233,7 @@ impl Prehliadac {
 
     fn pozicia_pasu(&self, od: usize) -> (f32, f32) {
         // aktuálny náhľad v strede pásu
-        let stred = self.sirka as f32 / 2.0 - PAS as f32 / 2.0;
+        let stred = self.plocha().0 as f32 / 2.0 - PAS as f32 / 2.0;
         (stred - (self.aktualny - od) as f32 * PAS as f32, 0.0)
     }
 
@@ -2055,20 +2263,31 @@ impl Prehliadac {
     pub fn vykresli(&mut self, p: &mut Platno) {
         self.vykresleni += 1;
         self.zmena = false;
-        let pozadie = if self.prezentacia.is_some() { 0 } else { POZADIE };
+        let pozadie = if self.prezentacia.is_some() { 0 } else { TEMA.okolie };
         if p.sirka != self.sirka || p.vyska != self.vyska {
             *p = Platno::nove(self.sirka, self.vyska, pozadie);
         } else {
             p.body.fill(pozadie);
         }
+        // plátno okna sa len vymení s kresličom (bez kopírovania)
+        let mut k = self.kreslic.take().unwrap_or_else(|| Kreslic::novy(0.0, 0.0, 1.0, 0));
+        std::mem::swap(&mut k.p, p);
         if self.katalog {
-            self.kresli_katalog(p);
-            self.kresli_panel(p);
-            if self.napoveda {
-                panel::kresli_napovedu(p, &self.pismo, panel::NAPOVEDA);
-            }
-            return;
+            self.kresli_katalog(&mut k.p);
+        } else {
+            self.kresli_prehliadac(&mut k.p);
         }
+        self.kresli_panel_uprav(&mut k);
+        self.kresli_listu(&mut k);
+        if self.napoveda {
+            panel::kresli_napovedu(&mut k.p, &self.pismo, panel::NAPOVEDA);
+        }
+        std::mem::swap(&mut k.p, p);
+        self.kreslic = Some(k);
+    }
+
+    /// Plocha fotky, riadky pod ňou a pás náhľadov (bez lišty a panela úprav).
+    fn kresli_prehliadac(&self, p: &mut Platno) {
         let (w, h) = self.plocha();
         let hore = self.hore();
         let b = self.aktualna();
@@ -2081,9 +2300,11 @@ impl Prehliadac {
             let delic = (self.delic * w as f32) as usize;
             let rezim = if a.is_some() { self.rezim } else { Rezim::Jeden };
             let (a_ref, b_ref) = (a.as_deref(), b.as_ref());
-            paralel::pre_kusy(&mut p.body[hore * w..(hore + h) * w], w, |y, riadok| {
+            // riadky plátna majú šírku okna, kreslí sa len plocha fotky vľavo od panela úprav
+            let sw = self.sirka;
+            paralel::pre_kusy(&mut p.body[hore * sw..(hore + h) * sw], sw, |y, riadok| {
                 let iy = (y as f32 + 0.5 - oy) / z;
-                for (x, o) in riadok.iter_mut().enumerate() {
+                for (x, o) in riadok[..w].iter_mut().enumerate() {
                     let ix = (x as f32 + 0.5 - ox) / z;
                     if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
                         continue;
@@ -2134,10 +2355,11 @@ impl Prehliadac {
         }
         // riadok s údajmi
         if self.udaje_viditelne() {
-            p.vypln(0, y as i32, self.sirka as i32, 24, 0x26282B);
+            p.vypln(0, y as i32, w as i32, 24, TEMA.plocha);
+            p.vypln(0, y as i32, w as i32, 1, TEMA.okraj);
             let t = self.text_udajov(b.as_deref(), a.as_deref());
-            let t = self.pismo.skrat(&t, self.sirka as f32 - 16.0, 13.0, 1.0);
-            p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, TEXT);
+            let t = self.pismo.skrat(&t, w as f32 - 16.0, 13.0, 1.0);
+            p.text(&self.pismo, &t, 8.0, y as f32 + 17.0, 13.0, 1.0, TEMA.text);
             y += 24;
         }
         // pás náhľadov
@@ -2154,10 +2376,6 @@ impl Prehliadac {
                     kresli_nahlad(p, n, x as i32 + PAS as i32 / 2, y as i32 + PAS as i32 / 2);
                 }
             }
-        }
-        self.kresli_panel(p);
-        if self.napoveda {
-            panel::kresli_napovedu(p, &self.pismo, panel::NAPOVEDA);
         }
     }
 
@@ -2407,18 +2625,46 @@ impl Prehliadac {
         p.text(&self.pismo, &t, (lx + 6) as f32, (ly + 15) as f32, 13.0, 1.0, 0xFFFFFF);
     }
 
-    fn kresli_panel(&self, p: &mut Platno) {
+    /// Lišta nástrojov s bublinou pod kurzorom.
+    fn kresli_listu(&self, k: &mut Kreslic) {
         if !self.panel_viditelny() {
             return;
         }
         let u = self.rozlozenie();
         let zapnute = |pv: Povel| match (pv, &self.orezanie) {
             (Povel::OrezPomer(x), Some(o)) => o.pomer == x,
+            (Povel::Oznac, _) => self.oznaceny.is_some() && self.oznaceny == Some(self.aktualny),
+            (Povel::Rezim, _) => self.oznaceny.is_some() && self.rezim != Rezim::Jeden,
             _ => false,
         };
-        panel::kresli(p, &self.pismo, &u, self.pod_mysou, |pv| self.povel_aktivny(pv), zapnute);
+        let nazov = self.nazov_listy();
+        panel::kresli(k, TEMA, &u, &nazov, self.pod_mysou, |pv| self.povel_aktivny(pv), zapnute);
         if let Some(id) = self.pod_mysou {
-            panel::kresli_tip(p, &self.pismo, &u, id);
+            panel::kresli_tip(k, TEMA, &u, id);
+        }
+    }
+
+    /// Pravý panel úprav s bublinou pod kurzorom.
+    fn kresli_panel_uprav(&self, k: &mut Kreslic) {
+        let Some(r) = self.rozlozenie_uprav() else { return };
+        let stav = panel_uprav::StavPanela {
+            svetlo: self.svetlo(),
+            aktivny: self.panel_uprav_aktivny(),
+            rozmer: self.aktualna().map(|s| (s.sirka, s.vyska)),
+            pod_mysou: self.pod_mysou_uprav,
+            tah: self.tah_posuvnika.map(|t| t.svetlo),
+        };
+        panel_uprav::kresli(k, TEMA, &r, &stav);
+        if let Some(pr) = self.pod_mysou_uprav.filter(|_| self.tah_posuvnika.is_none())
+            && let Some((cx, cy)) = r.stred(pr)
+        {
+            let (tip, klaves) = pr.tip();
+            let tw = k.sirka(tip, orchidea_vzhlad::miery::TEXT);
+            let kw = klaves.map_or(0.0, |s| k.sirka(s, orchidea_vzhlad::miery::POPIS) + 20.0);
+            let w = tw + 20.0 + kw;
+            let cx = cx.min(self.sirka as f32 - 4.0 - w / 2.0).max(4.0 + w / 2.0);
+            let y = if matches!(pr, PrvokPanela::Posuvnik(_)) { cy - 18.0 } else { cy - 16.0 };
+            orchidea_vzhlad::prvky::bublina(k, TEMA, cx, y - 2.0, tip, klaves);
         }
     }
 

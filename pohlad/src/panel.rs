@@ -1,175 +1,270 @@
-//! Panel nástrojov (toolbar) a nápoveda klávesov – kreslí ich jadro na plátno, okno len odovzdá kliknutie
-//! a polohu myši. Chladne: pohyb myši prekreslí len vtedy, keď sa zmení tlačidlo pod kurzorom.
+//! Lišta nástrojov (toolbar) v dizajnovom systéme `vzhlad` (variant A, C2 F1), riadok hodnotenia a nápoveda
+//! klávesov – kreslí ich jadro na plátno, okno len odovzdá kliknutie a polohu myši. Chladne: pohyb myši prekreslí
+//! len vtedy, keď sa zmení tlačidlo pod kurzorom.
 
 use crate::orezanie::Pomer;
 use crate::prehliadac::Povel;
 use orchidea_pismo::{Farba, Pismo, Platno};
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{
+    IKONA, LISTA, POPIS as POPIS_REZ, TEXT as TEXT_REZ, TEXT_SILNY, TLACIDLO as TL, TLACIDLO_REZ,
+};
+use orchidea_vzhlad::prvky::{self, Druh, Stav};
+use orchidea_vzhlad::tema::Tema;
+use orchidea_vzhlad::znak::{self, Znak};
 
-/// Výška panela v bodoch.
-pub const VYSKA: usize = 34;
+/// Výška lišty v bodoch (dizajnový systém `vzhlad`: `miery::LISTA`).
+pub const VYSKA: usize = LISTA as usize;
+/// Starý typ písma riadku hodnotenia a nápovedy (prejdú na `vzhlad` vo fáze F1b).
 const VELKOST: f32 = 12.0;
 const OKRAJ: f32 = 5.0;
-const MEDZI: f32 = 2.0;
-const SKUPINA: f32 = 6.0;
+/// Horný okraj tlačidiel lišty.
+const Y_TLACIDLA: f32 = (LISTA - TL) / 2.0;
+/// Medzera medzi skupinami tlačidiel (s oddeľovačom v strede).
+const SKUPINA: f32 = 21.0;
+/// Ľavý okraj mena súboru (za znakom programu).
+const X_NAZVU: f32 = 48.0;
 
-pub const POZADIE: Farba = 0x26282B;
 const TLACIDLO: Farba = 0x34373B;
 const POD_MYSOU: Farba = 0x474C52;
-/// Zapnutá voľba (napríklad zvolený pomer strán orezania).
-const ZAPNUTE: Farba = 0x2F4F7E;
 const TEXT: Farba = 0xE2E2E2;
-const NEAKTIVNE: Farba = 0x74777B;
 const POPIS: Farba = 0x9A9DA1;
 const TIP: Farba = 0x3B3F45;
 
-/// Tlačidlo panela.
+/// Kde na lište tlačidlo stojí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Miesto {
+    /// v strede nad plochou fotky (nástroje)
+    Stred,
+    /// vpravo (nápoveda, Uložiť)
+    Vpravo,
+}
+
+/// Tlačidlo lišty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tlacidlo {
     /// Stále meno (skúšky, samotest).
     pub id: &'static str,
+    /// Text tlačidla (prázdny = len ikona).
     pub text: &'static str,
     /// Text pri úzkom okne.
     pub kratky: &'static str,
-    /// Bublina s klávesom.
+    /// Bublina.
     pub tip: &'static str,
+    /// Klávesová skratka v bubline.
+    pub klaves: Option<&'static str>,
+    pub ikona: Option<Ikona>,
+    pub druh: Druh,
+    pub miesto: Miesto,
     pub povel: Povel,
 }
 
-/// Prvok panela.
+/// Prvok lišty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prvok {
     Tlacidlo(Tlacidlo),
     /// Nadpis skupiny (pri úzkom okne sa vynechá).
     Popis(&'static str),
-    /// Medzera medzi skupinami.
+    /// Oddeľovač skupín.
     Medzera,
 }
 
-const fn t(
+/// Nástroj s ikonou v strede lišty.
+const fn ik(
+    id: &'static str,
+    ikona: Ikona,
+    tip: &'static str,
+    klaves: Option<&'static str>,
+    povel: Povel,
+) -> Prvok {
+    Prvok::Tlacidlo(Tlacidlo {
+        id,
+        text: "",
+        kratky: "",
+        tip,
+        klaves,
+        ikona: Some(ikona),
+        druh: Druh::Ikona,
+        miesto: Miesto::Stred,
+        povel,
+    })
+}
+
+/// Tlačidlo s textom (režim orezania, katalóg).
+const fn tx(
     id: &'static str,
     text: &'static str,
     kratky: &'static str,
     tip: &'static str,
+    klaves: Option<&'static str>,
     povel: Povel,
 ) -> Prvok {
-    Prvok::Tlacidlo(Tlacidlo { id, text, kratky, tip, povel })
+    Prvok::Tlacidlo(Tlacidlo {
+        id,
+        text,
+        kratky,
+        tip,
+        klaves,
+        ikona: None,
+        druh: Druh::Druhe,
+        miesto: Miesto::Stred,
+        povel,
+    })
 }
 
-/// Panel prehliadača a editora fotografií.
+/// Nápoveda vpravo (vo všetkých režimoch).
+const NAPOVEDA_TL: Prvok = Prvok::Tlacidlo(Tlacidlo {
+    id: "napoveda",
+    text: "",
+    kratky: "",
+    tip: "Nápoveda klávesov",
+    klaves: Some("F1"),
+    ikona: Some(Ikona::Napoveda),
+    druh: Druh::Ikona,
+    miesto: Miesto::Vpravo,
+    povel: Povel::Napoveda,
+});
+
+/// Lišta prehliadača a editora fotografií (variant A návrhu, `vzhlad/navrh/varianty/pohlad_a.png`). Jas, kontrast,
+/// gama a zmenšenie sú v pravom paneli úprav.
 pub const PREHLIADAC: &[Prvok] = &[
-    t(
+    ik(
         "otvorit",
-        "Otvoriť",
-        "Otvoriť",
-        "Otvoriť obrázok – otvorí sa celý jeho priečinok (Ctrl+O)",
+        Ikona::Otvorit,
+        "Otvoriť obrázok – otvorí sa celý jeho priečinok",
+        Some("Ctrl+O"),
         Povel::Otvorit,
     ),
     Prvok::Medzera,
-    Prvok::Popis("Otočiť"),
-    t("otoc_vlavo", "vľavo", "Vľavo", "Otočiť vľavo (Shift+R)", Povel::OtocVlavo),
-    t("otoc_vpravo", "vpravo", "Vpravo", "Otočiť vpravo (R)", Povel::OtocVpravo),
-    t("zrkadlo", "Zrkadliť", "Zrkadliť", "Zrkadliť vodorovne (F)", Povel::Zrkadlo),
-    t(
+    ik("otoc_vlavo", Ikona::OtocVlavo, "Otočiť vľavo", Some("Shift+R"), Povel::OtocVlavo),
+    ik("otoc_vpravo", Ikona::OtocVpravo, "Otočiť vpravo", Some("R"), Povel::OtocVpravo),
+    ik("zrkadlo", Ikona::Zrkadlit, "Zrkadliť vodorovne", Some("F"), Povel::Zrkadlo),
+    ik(
         "orezat",
-        "Orezať",
-        "Orezať",
-        "Orezať (X) – alebo nakreslite výber ťahaním po obraze; Enter oreže, Esc zruší",
+        Ikona::Orezat,
+        "Orezať – alebo nakreslite výber ťahaním po obraze",
+        Some("X"),
         Povel::Orezat,
     ),
     Prvok::Medzera,
-    Prvok::Popis("Jas"),
-    t("jas_menej", "-", "J-", "Jas menej (Shift+J)", Povel::JasMenej),
-    t("jas_viac", "+", "J+", "Jas viac (J)", Povel::JasViac),
-    Prvok::Popis("Kontrast"),
-    t("kontrast_menej", "-", "K-", "Kontrast menej (Shift+K)", Povel::KontrastMenej),
-    t("kontrast_viac", "+", "K+", "Kontrast viac (K)", Povel::KontrastViac),
-    Prvok::Popis("Gama"),
-    t("gama_menej", "-", "G-", "Gama menej – tmavšie stredné tóny (Shift+G)", Povel::GamaMenej),
-    t("gama_viac", "+", "G+", "Gama viac – svetlejšie stredné tóny (G)", Povel::GamaViac),
-    t("zmensit", "Zmenšiť", "Zmenšiť", "Zmenšiť na polovicu – kvalitné zmenšenie (Z)", Povel::Zmensit),
+    ik("spat", Ikona::Vratit, "Späť", Some("Ctrl+Z"), Povel::Spat),
+    ik("znova", Ikona::Znova, "Znova", Some("Ctrl+Y"), Povel::Znova),
     Prvok::Medzera,
-    t("spat", "Späť", "Späť", "Späť (Ctrl+Z)", Povel::Spat),
-    t("znova", "Znova", "Znova", "Znova (Ctrl+Y)", Povel::Znova),
-    t(
-        "ulozit",
-        "Uložiť",
-        "Uložiť",
-        "Uložiť vedľa originálu ako „…_upravene“ (Ctrl+S) – originál ostáva",
-        Povel::Ulozit,
+    Prvok::Tlacidlo(Tlacidlo {
+        id: "oznac",
+        text: "A",
+        kratky: "A",
+        tip: "Označiť obraz A na porovnanie",
+        klaves: Some("M"),
+        ikona: None,
+        druh: Druh::Ikona,
+        miesto: Miesto::Stred,
+        povel: Povel::Oznac,
+    }),
+    ik(
+        "porovnat",
+        Ikona::Porovnat,
+        "Porovnať A s aktuálnym: delený pohľad, rozdiel",
+        Some("C"),
+        Povel::Rezim,
     ),
-    Prvok::Medzera,
-    t("oznac", "Označiť", "A", "Označiť obraz A na porovnanie (M)", Povel::Oznac),
-    t("porovnat", "Porovnať", "A/B", "Porovnať A s aktuálnym: delený pohľad, rozdiel (C)", Povel::Rezim),
-    t(
-        "prezentacia",
-        "Prezentácia",
-        "Prez.",
-        "Prezentácia na celú obrazovku (F5 alebo F11, Esc koniec)",
-        Povel::Prezentacia,
+    ik("prezentacia", Ikona::Prezentacia, "Prezentácia na celú obrazovku", Some("F5"), Povel::Prezentacia),
+    ik(
+        "katalog",
+        Ikona::Katalog,
+        "Katalóg fotografií (Herbár) – hľadanie vo fotkách",
+        Some("F3"),
+        Povel::Katalog,
     ),
-    t("katalog", "Katalóg", "Kat.", "Katalóg fotografií (Herbár) – hľadanie vo fotkách (F3)", Povel::Katalog),
-    t("napoveda", "?", "?", "Nápoveda klávesov (F1 alebo ?)", Povel::Napoveda),
+    NAPOVEDA_TL,
+    Prvok::Tlacidlo(Tlacidlo {
+        id: "ulozit",
+        text: "Uložiť",
+        kratky: "",
+        tip: "Uložiť vedľa originálu ako „…_upravene“ – originál ostáva",
+        klaves: Some("Ctrl+S"),
+        ikona: Some(Ikona::Ulozit),
+        druh: Druh::Hlavne,
+        miesto: Miesto::Vpravo,
+        povel: Povel::Ulozit,
+    }),
 ];
 
-/// Panel v režime orezania.
+/// Lišta v režime orezania (panel orezania vpravo príde vo fáze F2).
 pub const OREZANIE: &[Prvok] = &[
     Prvok::Popis("Pomer strán"),
-    t("orez_volny", "Voľný", "Voľný", "Ľubovoľný pomer strán", Povel::OrezPomer(Pomer::Volny)),
-    t("orez_1x1", "1:1", "1:1", "Štvorec", Povel::OrezPomer(Pomer::Stvorec)),
-    t("orez_4x3", "4:3", "4:3", "4:3 – znova kliknúť = na výšku", Povel::OrezPomer(Pomer::P4x3)),
-    t(
+    tx("orez_volny", "Voľný", "Voľný", "Ľubovoľný pomer strán", None, Povel::OrezPomer(Pomer::Volny)),
+    tx("orez_1x1", "1:1", "1:1", "Štvorec", None, Povel::OrezPomer(Pomer::Stvorec)),
+    tx("orez_4x3", "4:3", "4:3", "4:3 – znova kliknúť = na výšku", None, Povel::OrezPomer(Pomer::P4x3)),
+    tx(
         "orez_3x2",
         "3:2",
         "3:2",
         "3:2 ako fotoaparát – znova kliknúť = na výšku",
+        None,
         Povel::OrezPomer(Pomer::P3x2),
     ),
-    t(
+    tx(
         "orez_16x9",
         "16:9",
         "16:9",
         "16:9 ako obrazovka – znova kliknúť = na výšku",
+        None,
         Povel::OrezPomer(Pomer::P16x9),
     ),
-    t(
+    tx(
         "orez_otoc",
         "Na výšku / na šírku",
         "Otočiť",
         "Vymeniť pomer na výšku a na šírku",
+        None,
         Povel::OrezOtocPomer,
     ),
     Prvok::Medzera,
-    t("orez_potvrd", "Orezať", "Orezať", "Orezať na výber (Enter)", Povel::OrezPotvrd),
-    t("orez_zrus", "Zrušiť", "Zrušiť", "Zrušiť orezanie, obraz ostane (Esc)", Povel::OrezZrus),
-    Prvok::Medzera,
-    t("napoveda", "?", "?", "Nápoveda klávesov (F1)", Povel::Napoveda),
+    tx("orez_zrus", "Zrušiť", "Zrušiť", "Zrušiť orezanie, obraz ostane", Some("Esc"), Povel::OrezZrus),
+    NAPOVEDA_TL,
+    Prvok::Tlacidlo(Tlacidlo {
+        id: "orez_potvrd",
+        text: "Orezať",
+        kratky: "",
+        tip: "Orezať na výber",
+        klaves: Some("Enter"),
+        ikona: Some(Ikona::Orezat),
+        druh: Druh::Hlavne,
+        miesto: Miesto::Vpravo,
+        povel: Povel::OrezPotvrd,
+    }),
 ];
 
-/// Panel katalógu fotografií (Herbár).
+/// Lišta katalógu fotografií (Herbár).
 pub const KATALOG: &[Prvok] = &[
-    t(
+    tx(
         "katalog_pridaj",
         "Pridať priečinok",
         "Pridať",
-        "Pridá priečinok aj s podpriečinkami – fotky ostanú na mieste (priečinok sa dá aj pretiahnuť sem)",
+        "Pridá priečinok aj s podpriečinkami – fotky ostanú na mieste",
+        None,
         Povel::KatalogPridaj,
     ),
-    t(
+    tx(
         "katalog_obnov",
         "Obnoviť",
         "Obnoviť",
         "Prečíta nové a zmenené súbory, zmazané vynechá",
+        None,
         Povel::KatalogObnov,
     ),
     Prvok::Medzera,
-    t(
+    tx(
         "katalog_zavriet",
         "Zavrieť katalóg",
         "Zavrieť",
-        "Späť na prehliadanie priečinka (Esc alebo F3)",
+        "Späť na prehliadanie priečinka",
+        Some("Esc"),
         Povel::Katalog,
     ),
-    t("napoveda", "?", "?", "Nápoveda klávesov (F1)", Povel::Napoveda),
+    NAPOVEDA_TL,
 ];
 
 /// Umiestnený prvok.
@@ -181,52 +276,104 @@ pub struct Umiestnenie {
     pub text: &'static str,
 }
 
-/// Rozloží prvky do šírky okna (pri úzkom okne krátke texty bez nadpisov skupín; čo sa nezmestí, vypadne).
-pub fn rozloz(prvky: &[Prvok], pismo: &Pismo, sirka: usize) -> Vec<Umiestnenie> {
-    let pokus = |prvky: &[Prvok], kratke: bool| {
+/// Šírka tlačidla lišty (ako `prvky::tlacidlo`).
+fn sirka_tlacidla(pismo: &Pismo, ikona: bool, text: &str) -> f32 {
+    let tw = pismo.sirka(text, TLACIDLO_REZ.velkost, TLACIDLO_REZ.hrubka);
+    match (ikona, text.is_empty()) {
+        (true, true) | (false, true) => TL,
+        (false, false) => tw + 32.0,
+        (true, false) => tw + IKONA + 8.0 + 28.0,
+    }
+}
+
+/// Rozloží lištu do šírky okna. Nástroje sú v strede nad plochou fotky (`sirka_plochy`), vpravo nápoveda a hlavná
+/// akcia; vľavo ostane `nazov` bodov na meno súboru. Pri úzkom okne krátke texty, potom vypadnú menej potrebné.
+pub fn rozloz(
+    prvky: &[Prvok],
+    pismo: &Pismo,
+    sirka: usize,
+    sirka_plochy: usize,
+    nazov: f32,
+) -> Vec<Umiestnenie> {
+    let pokus = |prvky: &[Prvok], kratke: bool| -> Option<Vec<Umiestnenie>> {
+        // pravá strana od okraja doľava
         let mut v = Vec::new();
-        let mut x = 6.0f32;
-        for p in prvky {
-            match *p {
-                Prvok::Tlacidlo(t) => {
-                    let text = if kratke { t.kratky } else { t.text };
-                    let w = (pismo.sirka(text, VELKOST, 1.0) + 2.0 * OKRAJ).max(22.0);
-                    v.push(Umiestnenie { prvok: *p, x, sirka: w, text });
-                    x += w + MEDZI;
-                }
-                Prvok::Popis(text) if !kratke => {
-                    let w = pismo.sirka(text, VELKOST, 1.0);
-                    v.push(Umiestnenie { prvok: *p, x: x + 2.0, sirka: w, text });
-                    x += w + 4.0;
-                }
-                Prvok::Popis(_) => {}
-                Prvok::Medzera => x += SKUPINA,
+        let mut xp = sirka as f32 - 16.0;
+        for p in prvky.iter().rev() {
+            if let Prvok::Tlacidlo(t) = *p
+                && t.miesto == Miesto::Vpravo
+            {
+                let text = if kratke && t.ikona.is_some() { t.kratky } else { t.text };
+                let w = sirka_tlacidla(pismo, t.ikona.is_some(), text);
+                xp -= w;
+                v.push(Umiestnenie { prvok: *p, x: xp, sirka: w, text });
+                xp -= 8.0;
             }
         }
-        (v, x)
+        // stred: celková šírka
+        let mut stred = Vec::new();
+        let mut w_spolu = 0.0f32;
+        let mut predosly_tl = false;
+        for p in prvky {
+            match *p {
+                Prvok::Tlacidlo(t) if t.miesto == Miesto::Stred => {
+                    let text = if kratke { t.kratky } else { t.text };
+                    let w = sirka_tlacidla(pismo, t.ikona.is_some(), text);
+                    if predosly_tl {
+                        w_spolu += 4.0;
+                    }
+                    stred.push((*p, w_spolu, w, text));
+                    w_spolu += w;
+                    predosly_tl = true;
+                }
+                Prvok::Popis(text) if !kratke => {
+                    let w = pismo.sirka(text, TEXT_REZ.velkost, TEXT_REZ.hrubka);
+                    if predosly_tl {
+                        w_spolu += 8.0;
+                    }
+                    stred.push((*p, w_spolu, w, text));
+                    w_spolu += w + 8.0;
+                    predosly_tl = false;
+                }
+                Prvok::Medzera if !stred.is_empty() => {
+                    w_spolu += SKUPINA;
+                    predosly_tl = false;
+                }
+                _ => {}
+            }
+        }
+        let lavy = X_NAZVU + nazov + 16.0;
+        let pravy = xp - 8.0;
+        let x0 = ((sirka_plochy as f32 - w_spolu) / 2.0).round().max(lavy);
+        if x0 + w_spolu > pravy {
+            return None;
+        }
+        for (p, dx, w, text) in stred {
+            v.push(Umiestnenie { prvok: p, x: x0 + dx, sirka: w, text });
+        }
+        v.sort_by(|a, b| a.x.total_cmp(&b.x));
+        Some(v)
     };
-    let max = sirka as f32 - 2.0;
-    let (dlhe, koniec) = pokus(prvky, false);
-    if koniec <= max {
-        return dlhe;
+    if let Some(v) = pokus(prvky, false) {
+        return v;
     }
     // úzke okno: krátke texty bez nadpisov, potom vypadnú menej potrebné tlačidlá (nápoveda ostane vždy)
     let mut prvky = prvky.to_vec();
     let mut vypadnu = VYPADNU.iter();
     loop {
-        let (v, koniec) = pokus(&prvky, true);
-        if koniec <= max {
+        if let Some(v) = pokus(&prvky, true) {
             return v;
         }
         match vypadnu.next() {
             Some(id) => prvky.retain(|p| !matches!(p, Prvok::Tlacidlo(t) if t.id == *id)),
             None => {
-                // stále široké: od konca vypadne posledné tlačidlo okrem nápovedy
-                match prvky.iter().rposition(|p| matches!(p, Prvok::Tlacidlo(t) if t.id != "napoveda")) {
+                // stále široké: od konca vypadne posledné tlačidlo v strede
+                match prvky.iter().rposition(|p| matches!(p, Prvok::Tlacidlo(t) if t.miesto == Miesto::Stred))
+                {
                     Some(i) => {
                         prvky.remove(i);
                     }
-                    None => return v,
+                    None => return pokus(&prvky, true).unwrap_or_default(),
                 }
             }
         }
@@ -234,23 +381,11 @@ pub fn rozloz(prvky: &[Prvok], pismo: &Pismo, sirka: usize) -> Vec<Umiestnenie> 
 }
 
 /// Poradie, v akom tlačidlá vypadnú pri úzkom okne.
-const VYPADNU: &[&str] = &[
-    "oznac",
-    "porovnat",
-    "zrkadlo",
-    "gama_menej",
-    "gama_viac",
-    "kontrast_menej",
-    "kontrast_viac",
-    "zmensit",
-    "znova",
-    "prezentacia",
-    "katalog",
-];
+const VYPADNU: &[&str] = &["oznac", "porovnat", "zrkadlo", "znova", "prezentacia", "katalog"];
 
 /// Tlačidlo na bode (x, y v súradniciach okna).
 pub fn na_bode(u: &[Umiestnenie], x: f32, y: f32) -> Option<Tlacidlo> {
-    if !(0.0..VYSKA as f32).contains(&y) {
+    if !(Y_TLACIDLA..Y_TLACIDLA + TL).contains(&y) {
         return None;
     }
     u.iter().find_map(|u| match u.prvok {
@@ -259,55 +394,98 @@ pub fn na_bode(u: &[Umiestnenie], x: f32, y: f32) -> Option<Tlacidlo> {
     })
 }
 
-/// Nakreslí panel; `aktivne` povie, či tlačidlo práve niečo urobí.
+/// Stred tlačidla (na skúšky a samotest okna).
+pub fn stred_tlacidla(u: &[Umiestnenie], id: &str) -> Option<(f32, f32)> {
+    u.iter().find_map(|u| match u.prvok {
+        Prvok::Tlacidlo(t) if t.id == id => Some((u.x + u.sirka / 2.0, Y_TLACIDLA + TL / 2.0)),
+        _ => None,
+    })
+}
+
+/// Meno a údaje súboru vľavo na lište.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Nazov {
+    pub meno: String,
+    pub udaje: String,
+}
+
+/// Šírka ľavého bloku s menom (najviac `max`).
+pub fn sirka_nazvu(pismo: &Pismo, n: &Nazov, max: f32) -> f32 {
+    let a = pismo.sirka(&n.meno, TEXT_SILNY.velkost, TEXT_SILNY.hrubka);
+    let b = pismo.sirka(&n.udaje, POPIS_REZ.velkost, POPIS_REZ.hrubka);
+    a.max(b).min(max)
+}
+
+/// Nakreslí lištu; `aktivne` povie, či tlačidlo práve niečo urobí, `zapnute`, či je nástroj zapnutý.
+#[allow(clippy::too_many_arguments)]
 pub fn kresli(
-    p: &mut Platno,
-    pismo: &Pismo,
+    k: &mut Kreslic,
+    t: &Tema,
     u: &[Umiestnenie],
+    nazov: &Nazov,
     pod_mysou: Option<&str>,
     aktivne: impl Fn(Povel) -> bool,
     zapnute: impl Fn(Povel) -> bool,
 ) {
-    p.vypln(0, 0, p.sirka as i32, VYSKA as i32, POZADIE);
-    p.vypln(0, VYSKA as i32 - 1, p.sirka as i32, 1, 0x1A1B1D);
-    let zakladna = VYSKA as f32 / 2.0 + VELKOST * 0.36;
-    for u in u {
-        match u.prvok {
-            Prvok::Tlacidlo(t) => {
-                let a = aktivne(t.povel);
-                let pozadie = if a && pod_mysou == Some(t.id) {
-                    POD_MYSOU
-                } else if zapnute(t.povel) {
-                    ZAPNUTE
+    let w = k.rozmer().0;
+    k.obdlznik(0.0, 0.0, w, LISTA, 0.0, t.plocha);
+    k.obdlznik(0.0, LISTA - 1.0, w, 1.0, 0.0, t.okraj);
+    znak::kresli(k, Znak::Orchidea, t, 16.0, 16.0, 20.0);
+    // meno súboru a údaje – skrátené, aby nezasiahli do nástrojov
+    let prvy = u.iter().map(|u| u.x).fold(w, f32::min);
+    let max = (prvy - 16.0 - X_NAZVU).max(0.0);
+    if max > 24.0 {
+        let meno = k.pismo.skrat(&nazov.meno, max, TEXT_SILNY.velkost, TEXT_SILNY.hrubka);
+        let udaje = k.pismo.skrat(&nazov.udaje, max, POPIS_REZ.velkost, POPIS_REZ.hrubka);
+        let y_mena = if udaje.is_empty() { zakladna_v_strede(0.0, LISTA, TEXT_SILNY) } else { 23.0 };
+        k.text(&meno, X_NAZVU, y_mena, TEXT_SILNY, t.text);
+        k.cisla(&udaje, X_NAZVU, 40.0, POPIS_REZ, t.text_druhy);
+    }
+    let mut predosly: Option<f32> = None;
+    for m in u {
+        match m.prvok {
+            Prvok::Tlacidlo(tl) => {
+                // oddeľovač skupín pred prvým tlačidlom skupiny (medzera väčšia ako bežná)
+                if let Some(koniec) = predosly
+                    && m.x - koniec > 12.0
+                    && tl.miesto == Miesto::Stred
+                {
+                    k.obdlznik(((koniec + m.x) / 2.0).round(), 16.0, 1.0, 20.0, 0.0, t.okraj);
+                }
+                let stav = if !aktivne(tl.povel) {
+                    Stav::Vypnuty
+                } else if pod_mysou == Some(tl.id) {
+                    Stav::PodMysou
                 } else {
-                    TLACIDLO
+                    Stav::Bezny
                 };
-                p.vypln(u.x as i32, 5, u.sirka as i32, VYSKA as i32 - 10, pozadie);
-                let tw = pismo.sirka(u.text, VELKOST, 1.0);
-                let farba = if a { TEXT } else { NEAKTIVNE };
-                p.text(pismo, u.text, u.x + (u.sirka - tw) / 2.0, zakladna, VELKOST, 1.0, farba);
+                let text = (!m.text.is_empty()).then_some(m.text);
+                prvky::tlacidlo(k, t, tl.druh, stav, zapnute(tl.povel), m.x, Y_TLACIDLA, TL, tl.ikona, text);
+                predosly = (tl.miesto == Miesto::Stred).then_some(m.x + m.sirka);
             }
             Prvok::Popis(_) => {
-                p.text(pismo, u.text, u.x, zakladna, VELKOST, 1.0, POPIS);
+                k.text(m.text, m.x, zakladna_v_strede(0.0, LISTA, TEXT_REZ), TEXT_REZ, t.text_druhy);
+                predosly = None;
             }
             Prvok::Medzera => {}
         }
     }
 }
 
-/// Bublina s popisom tlačidla pod panelom.
-pub fn kresli_tip(p: &mut Platno, pismo: &Pismo, u: &[Umiestnenie], id: &str) {
-    let Some((x, tip)) = u.iter().find_map(|u| match u.prvok {
-        Prvok::Tlacidlo(t) if t.id == id => Some((u.x, t.tip)),
+/// Bublina s popisom a klávesom pod tlačidlom lišty (vnútri okna).
+pub fn kresli_tip(k: &mut Kreslic, t: &Tema, u: &[Umiestnenie], id: &str) {
+    let Some((cx, tl)) = u.iter().find_map(|u| match u.prvok {
+        Prvok::Tlacidlo(tl) if tl.id == id => Some((u.x + u.sirka / 2.0, tl)),
         _ => None,
     }) else {
         return;
     };
-    let w = pismo.sirka(tip, VELKOST, 1.0) + 16.0;
-    let x = x.min(p.sirka as f32 - w - 4.0).max(4.0);
-    let y = VYSKA as i32 + 4;
-    p.vypln(x as i32, y, w as i32, 24, TIP);
-    p.text(pismo, tip, x + 8.0, y as f32 + 16.5, VELKOST, 1.0, TEXT);
+    let tw = k.sirka(tl.tip, TEXT_REZ);
+    let kw = tl.klaves.map(|s| k.sirka(s, POPIS_REZ) + 12.0 + 8.0).unwrap_or(0.0);
+    let w = tw + 20.0 + kw;
+    let sirka = k.rozmer().0;
+    let cx = cx.min(sirka - 4.0 - w / 2.0).max(4.0 + w / 2.0);
+    prvky::bublina(k, t, cx, LISTA + 6.0 + 28.0, tl.tip, tl.klaves);
 }
 
 /// Riadky nápovedy (kláves, čo robí).
@@ -319,13 +497,13 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
     ("ťahanie ľavým tlačidlom", "nakresliť výber na orezanie (Enter oreže, Esc zruší)"),
     ("ťahanie pravým / stredným", "posun priblíženého obrazu (pri porovnaní ľavým; pravým deliaca čiara)"),
     ("0  /  1", "zmestiť do okna  /  skutočná veľkosť"),
-    ("T  /  I  /  Tab", "pás náhľadov  /  riadok s údajmi  /  panel nástrojov"),
+    ("T  /  I  /  Tab", "pás náhľadov  /  riadok s údajmi  /  lišta a panel úprav"),
     ("M, C, pravé tlačidlo", "označiť A, porovnať (delený, rozdiel), posun deliacej čiary"),
     ("F5 alebo F11", "prezentácia na celú obrazovku (P pauza, Esc koniec)"),
     ("", "Úpravy (originál sa neprepíše)"),
     ("R  /  Shift+R", "otočiť vpravo  /  vľavo"),
     ("F  /  X", "zrkadliť  /  orezať: rámik celého obrazu – ťahať rohy a okraje, vnútri posun"),
-    ("J  K  G  (Shift = menej)", "jas, kontrast, gama"),
+    ("J  K  G  (Shift = menej)", "jas, kontrast, gama – aj posuvníky v pravom paneli (Obnoviť vráti)"),
     ("Z", "zmenšiť na polovicu"),
     ("Ctrl+Z  /  Ctrl+Y", "späť  /  znova"),
     ("Ctrl+S", "uložiť vedľa originálu (JPEG s otočením a orezaním bezstratovo)"),
@@ -375,25 +553,40 @@ mod skusky {
         let p = Pismo::stonka();
         let pocet = |u: &[Umiestnenie]| u.iter().filter(|u| matches!(u.prvok, Prvok::Tlacidlo(_))).count();
         let vsetky = PREHLIADAC.iter().filter(|p| matches!(p, Prvok::Tlacidlo(_))).count();
-        // okno 1280 bodov (plocha ≈ 1264): všetko s plnými textami
-        let u = rozloz(PREHLIADAC, &p, 1264);
+        let ma = |u: &[Umiestnenie], id: &str| {
+            u.iter().any(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == id))
+        };
+        // okno 1440 bodov, plocha fotky 1120 (pravý panel 320): všetko, nástroje v strede plochy fotky
+        let u = rozloz(PREHLIADAC, &p, 1440, 1120, 160.0);
         assert_eq!(pocet(&u), vsetky);
-        let l = u.last().unwrap();
-        assert!(u.iter().any(|u| u.text == "Prezentácia"), "{}", l.x + l.sirka);
-        for s in [1000, 800, 600, 400] {
-            let u = rozloz(PREHLIADAC, &p, s);
+        let ot = u.iter().find(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "otvorit")).unwrap();
+        let kat = u.iter().find(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "katalog")).unwrap();
+        assert!(((ot.x + kat.x + kat.sirka) / 2.0 - 560.0).abs() < 2.0, "{} {}", ot.x, kat.x);
+        // Uložiť vpravo, nápoveda pred ním
+        let ul = u.iter().find(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "ulozit")).unwrap();
+        assert!((ul.x + ul.sirka - 1424.0).abs() < 0.5);
+        for (s, plocha) in [(1000, 680), (800, 480), (600, 600), (400, 400)] {
+            let u = rozloz(PREHLIADAC, &p, s, plocha, 120.0);
+            for (a, b) in u.iter().zip(u.iter().skip(1)) {
+                assert!(a.x + a.sirka <= b.x, "{s}: prekryv");
+            }
             let l = u.last().unwrap();
-            assert!(l.x + l.sirka <= s as f32, "{s}");
-            assert!(u.iter().any(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "napoveda")), "{s}");
-            if s >= 800 {
-                assert!(u.iter().any(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "spat")), "{s}");
+            assert!(l.x + l.sirka <= s as f32 - 16.0 + 0.01, "{s}");
+            assert!(ma(&u, "napoveda") && ma(&u, "ulozit"), "{s}");
+            if s >= 600 {
+                assert!(ma(&u, "spat") && ma(&u, "otoc_vpravo"), "{s}");
             }
         }
-        // tlačidlo na bode
-        let u = rozloz(PREHLIADAC, &p, 1264);
-        let t = u.iter().find(|u| matches!(u.prvok, Prvok::Tlacidlo(t) if t.id == "ulozit")).unwrap();
-        assert_eq!(na_bode(&u, t.x + 1.0, 10.0).map(|t| t.id), Some("ulozit"));
-        assert_eq!(na_bode(&u, t.x + 1.0, VYSKA as f32 + 1.0), None);
+        // tlačidlo na bode a jeho stred
+        let u = rozloz(PREHLIADAC, &p, 1440, 1120, 160.0);
+        let (x, y) = stred_tlacidla(&u, "ulozit").unwrap();
+        assert_eq!(na_bode(&u, x, y).map(|t| t.id), Some("ulozit"));
+        assert_eq!(na_bode(&u, x, VYSKA as f32 + 1.0), None);
+        // režimy orezania a katalógu sa zmestia aj do 800 bodov
+        for prvky in [OREZANIE, KATALOG] {
+            let u = rozloz(prvky, &p, 800, 800, 120.0);
+            assert!(ma(&u, "napoveda"));
+        }
     }
 }
 

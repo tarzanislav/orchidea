@@ -29,11 +29,16 @@ Otvorenie obrázkov
   - pohlad.exe C:\Fotky\Dovolenka   (alebo cesta k jednému súboru)
   Formáty: JPEG, PNG, TIFF, OpenEXR, JPEG XL.
 
-Panel nástrojov (hore v okne)
-  Otvoriť, Otočiť vľavo / vpravo, Zrkadliť, Orezať, Jas - / +, Kontrast - / +, Gama - / +, Zmenšiť,
-  Späť, Znova, Uložiť, Označiť, Porovnať, Prezentácia, Katalóg, ? (nápoveda).
+Lišta nástrojov (hore v okne)
+  Vľavo meno súboru a rozmer. V strede ikony: Otvoriť | Otočiť vľavo, vpravo, Zrkadliť, Orezať | Späť, Znova |
+  A (označiť obraz A), Porovnať, Prezentácia, Katalóg. Vpravo ? (nápoveda) a Uložiť.
   Sivé tlačidlo práve nič neurobí (napríklad Späť, kým nie je čo vrátiť).
-  Pri myši nad tlačidlom sa ukáže bublina s klávesom. Tab panel skryje a znova ukáže.
+  Pri myši nad tlačidlom sa ukáže bublina s klávesom. Tab lištu aj panel úprav skryje a znova ukáže.
+
+Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
+  Svetlo: posuvníky Jas, Kontrast, Gama – kliknutie alebo ťahanie; jedno ťahanie je jeden krok Späť.
+  Obnoviť vráti jas, kontrast aj gamu na pôvodné (aj to sa dá vrátiť cez Späť).
+  Veľkosť: rozmer obrazu a Zmenšiť na polovicu.
 
 Nápoveda klávesov: F1 alebo ? (zavrie ju Esc alebo kliknutie)
 
