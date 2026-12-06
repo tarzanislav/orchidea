@@ -1,0 +1,49 @@
+name: H.264 – text normy pre tabuľky (ručne)
+
+# Ručne spúšťaný postup (prúd B): stiahne voľne dostupnú normu ITU-T H.264, overí odtlačok a vypíše **len**
+# zoznam tabuliek alebo zvolené strany s číselnými tabuľkami (CAVLC, CABAC – údaje, ktoré idú do zdrojového kódu
+# s odkazom na číslo tabuľky). Celý dokument sa nevypisuje ani neukladá ako artefakt – repozitár je verejný
+# a norma sa nešíri (rovnaký postup ako media-zdroje.yml prúdu D).
+
+on:
+  workflow_dispatch:
+    inputs:
+      strany:
+        description: "strany na výpis (napr. 220-232), prázdne = len zoznam tabuliek"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  text:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Nástroje
+        run: sudo apt-get install -y --no-install-recommends poppler-utils
+      - name: Stiahnutie a odtlačok
+        shell: bash
+        run: |
+          u='https://www.itu.int/rec/dologin_pub.asp?lang=e&id=T-REC-H.264-202606-I!!PDF-E&type=items'
+          curl -fsSL -A "Mozilla/5.0" "$u" -o "$RUNNER_TEMP/norma.pdf"
+          sha256sum "$RUNNER_TEMP/norma.pdf"
+          pdfinfo "$RUNNER_TEMP/norma.pdf" | grep -E "Title|Pages|Producer"
+      - name: Zoznam tabuliek (číslo strany a nadpis)
+        if: inputs.strany == ''
+        shell: bash
+        run: |
+          n=$(pdfinfo "$RUNNER_TEMP/norma.pdf" | awk '/^Pages/{print $2}')
+          for p in $(seq 1 "$n"); do
+            pdftotext -f "$p" -l "$p" -layout "$RUNNER_TEMP/norma.pdf" - | grep -E "^\s*Table [0-9]+-[0-9]+ " | sed "s/^ */strana $p: /" || true
+          done
+      - name: Zvolené strany (len číselné tabuľky)
+        if: inputs.strany != ''
+        shell: bash
+        env:
+          STRANY: ${{ inputs.strany }}
+        run: |
+          [[ "$STRANY" =~ ^[0-9]+-[0-9]+$ ]] || { echo "strany v tvare od-do"; exit 1; }
+          od=${STRANY%-*}; do_=${STRANY#*-}
+          test "$((do_ - od))" -le 12 || { echo "najviac 13 strán naraz"; exit 1; }
+          pdftotext -f "$od" -l "$do_" -layout "$RUNNER_TEMP/norma.pdf" -
