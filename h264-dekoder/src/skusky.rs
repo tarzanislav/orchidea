@@ -102,6 +102,29 @@ fn mini_mbaff_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0xec0e_d4c2_4b0b_102f);
 }
 
+/// Príznak prekladaného obrazu: MBAFF s horným poľom skôr (x264 tff) – Some(true), progresívny tok – None.
+#[test]
+fn prekladane_polia() {
+    let polia = |tok: &[u8]| {
+        let mut d = Dekoder::novy();
+        let mut v = Vec::new();
+        for j in jednotky_annex_b(tok) {
+            d.spracuj(j).expect("tok");
+            while let Some(o) = d.obraz() {
+                v.push(o.polia);
+            }
+        }
+        d.dokonci_tok().expect("koniec");
+        while let Some(o) = d.obraz() {
+            v.push(o.polia);
+        }
+        v
+    };
+    assert_eq!(polia(MINI_MB), vec![Some(true); 6]);
+    assert_eq!(polia(MINI_B), vec![None; polia(MINI_B).len()]);
+    assert!(!polia(MINI_B).is_empty());
+}
+
 #[test]
 fn mini_mbaff_pb_bitovo_presne() {
     let (out, n, chyba) = dekoduj(MINI_MB);

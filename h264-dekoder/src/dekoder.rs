@@ -36,6 +36,10 @@ pub struct Obraz {
     pub orezanie: [u32; 4],
     popis: PopisObrazu,
     id_paketu: Option<u64>,
+    /// Prekladaný obraz (sekvencia s frame_mbs_only_flag = 0 – obrazy polí, MBAFF): `Some(true)` = horné pole sa
+    /// zobrazuje skôr (TopFieldOrderCnt ≤ BottomFieldOrderCnt), `Some(false)` = dolné skôr; `None` = progresívny.
+    /// Pre odstránenie prekladania pri zobrazení.
+    pub polia: Option<bool>,
 }
 
 impl Obraz {
@@ -163,6 +167,8 @@ struct Ulozeny {
     id_paketu: Option<u64>,
     /// nereferenčný obraz preskočený pri prehrávaní alebo náhradná snímka – nevydáva sa
     preskoceny: bool,
+    /// prekladaný obraz: horné pole skôr (pozri `Obraz::polia`)
+    polia: Option<bool>,
 }
 
 impl Ulozeny {
@@ -173,6 +179,7 @@ impl Ulozeny {
             orezanie: self.orezanie,
             popis: self.popis,
             id_paketu: self.id_paketu,
+            polia: self.polia,
         })
     }
 }
@@ -653,7 +660,11 @@ impl Dekoder {
                 a.poc = z.poc;
                 self.aktivny = Some(a);
                 if let Some(u) = self.obrazy.get_mut(&z.id) {
-                    u.poc = u.poc.min(z.poc_snimky());
+                    // poradie polí podľa POC: prvé pole má POC u.poc, druhé z.poc_snimky()
+                    let (prve, druhe) = (u.poc, z.poc_snimky());
+                    let (horne, dolne) = if hl.spodne_pole { (prve, druhe) } else { (druhe, prve) };
+                    u.polia = Some(horne <= dolne);
+                    u.poc = u.poc.min(druhe);
                 }
                 self.udalosti(&z.udalosti, &sps);
             } else {
@@ -744,6 +755,9 @@ impl Dekoder {
             popis: popis(sps),
             id_paketu: self.id_paketu,
             preskoceny: self.vstup_poc.is_some_and(|p| poc < p),
+            // obraz poľa: zatiaľ podľa parity prvého poľa, spresní sa po druhom poli
+            polia: (!sps.len_snimky)
+                .then(|| if hl.pole { !hl.spodne_pole } else { poc_poli[0] <= poc_poli[1] }),
         };
         self.obrazy.insert(id, u);
         let d = DekodovanieObrazu {
@@ -833,6 +847,7 @@ impl Dekoder {
                         popis: popis(sps),
                         id_paketu: None,
                         preskoceny: true,
+                        polia: None,
                     };
                     self.obrazy.insert(id, u);
                 }
