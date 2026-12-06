@@ -126,6 +126,8 @@ pub struct Referencia<'a> {
     pub id: u32,
     /// PicOrderCnt obrazu
     pub poc: i32,
+    /// TopFieldOrderCnt, BottomFieldOrderCnt
+    pub poc_poli: [i32; 2],
     pub dlhodoby: bool,
     /// vzorky a pohybové údaje (kolokovaný obraz pri priamej predikcii) – zverejňované po pásoch
     pub obraz: &'a ZdielanyObraz,
@@ -184,6 +186,8 @@ pub struct DekoderRezu<'a> {
     pub zoznamy: [Vec<Option<Referencia<'a>>>; 2],
     /// PicOrderCnt dekódovaného obrazu
     pub poc: i32,
+    /// TopFieldOrderCnt, BottomFieldOrderCnt dekódovaného obrazu
+    pub poc_poli: [i32; 2],
     /// LevelScale z matíc kvantovania rezu
     pub kvant: &'a Kvantovanie,
     /// (m, n) kontextov CABAC (tab. 9-12 až 9-33), ak sú k dispozícii
@@ -506,8 +510,8 @@ impl DekoderRezu<'_> {
         // MbaffFrameFlag (7-25) – zatiaľ rezy I
         self.mbaff = self.sps.mbaff && !self.rez.pole;
         self.pole_mb = false;
-        if self.mbaff && self.rez.typ != TypRezu::I {
-            return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ len v rezoch I"));
+        if self.mbaff && self.rez.typ == TypRezu::B {
+            return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ len v rezoch I a P"));
         }
         if self.sps.bezstratovy_qp0 {
             return Err(chyba(
@@ -593,13 +597,39 @@ impl DekoderRezu<'_> {
         pole((x > 0).then(|| 2 * py * w + x - 1)) + pole((py > 0).then(|| 2 * (py - 1) * w + x))
     }
 
-    /// Dáta rezu snímky MBAFF (7.3.4): páry makroblokov, mb_field_decoding_flag pri hornom makrobloku páru –
-    /// zatiaľ rez I.
+    /// Odvodený mb_field_decoding_flag páru bez príznaku (7.4.4): ľavý pár v tom istom reze, inak horný, inak snímka.
+    fn odvod_pole(&self, a: usize) -> bool {
+        let w = self.sirka_mb();
+        let (x, py) = (a % w, a / w / 2);
+        let par = |m: Option<usize>| self.dostupny(m).map(|m| self.mapa[m].pole);
+        par((x > 0).then(|| 2 * py * w + x - 1))
+            .or_else(|| par((py > 0).then(|| 2 * (py - 1) * w + x)))
+            .unwrap_or(false)
+    }
+
+    /// Nastaví mb_field_decoding_flag aktuálneho páru (aj v mape oboch makroblokov a pre kontexty CABAC).
+    fn nastav_pole_paru(&mut self, e: &mut Entropia, a: usize, pole: bool) {
+        let w = self.sirka_mb();
+        let horny = a - (a / w % 2) * w;
+        self.pole_mb = pole;
+        self.mapa[horny].pole = pole;
+        self.mapa[horny + w].pole = pole;
+        e.nastav_pole(pole);
+    }
+
+    /// Dáta rezu snímky MBAFF (7.3.4): páry makroblokov, mb_field_decoding_flag pri hornom makrobloku páru alebo
+    /// pri dolnom, ak bol horný preskočený; pár bez príznaku podľa susedov (7.4.4). Preskočený horný makroblok sa
+    /// rekonštruuje až keď je známy príznak páru (pohyb P_Skip a B_Skip závisí od poľa/snímky).
     fn dekoduj_mbaff(&mut self, e: &mut Entropia) -> Vysledok<()> {
         let pocet = self.mapa.len();
         let mut n = 2 * self.rez.prvy_mb as usize;
         let mut qp = self.rez.qp;
+        let p = self.rez.typ != TypRezu::I;
         self.prir_qp = 0;
+        // preskočený horný makroblok čakajúci na príznak páru; vopred dekódovaný mb_skip_flag dolného (CABAC)
+        let mut cakajuci: Option<usize> = None;
+        let mut skip_dolny: Option<bool> = None;
+        let (mut beh, mut citat_beh) = (0usize, true);
         loop {
             if n >= pocet {
                 return Err(chyba("makroblok mimo obrazu"));
@@ -607,17 +637,92 @@ impl DekoderRezu<'_> {
             let a = self.adresa_mbaff(n);
             let horny = n.is_multiple_of(2);
             if horny {
-                let inc = if e.je_cabac() { self.prir_pole(a) } else { 0 };
-                self.pole_mb = e.pole_mb(inc)?;
+                // pred príznakom páru platí odvodená hodnota (aj pre kontexty mb_skip_flag – 9.3.3.1.1.1)
+                let pole = self.odvod_pole(a);
+                self.nastav_pole_paru(e, a, pole);
             }
-            self.mapa[a].pole = self.pole_mb;
-            e.nastav_pole(self.pole_mb);
-            self.makroblok(e, a, &mut qp)?;
-            self.po_mb(a);
-            e.skontroluj()?;
-            // CABAC: end_of_slice_flag až po dolnom makrobloku páru
-            if (!horny || !e.je_cabac()) && e.koniec_rezu() {
+            // mb_skip_run (CAVLC) alebo mb_skip_flag (CABAC)
+            let mut preskoceny = false;
+            if p {
+                if !e.je_cabac() {
+                    // mb_skip_run sa číta pred každým makroblokom s dátami (a na začiatku rezu)
+                    if citat_beh {
+                        let Entropia::Cavlc(c) = &mut *e else { unreachable!() };
+                        beh = c.ue_najviac(pocet as u32, "mb_skip_run")? as usize;
+                        citat_beh = false;
+                    }
+                    if beh > 0 {
+                        preskoceny = true;
+                        beh -= 1;
+                    } else {
+                        citat_beh = true;
+                    }
+                } else if let Some(sk) = skip_dolny.take() {
+                    preskoceny = sk;
+                } else {
+                    let inc = self.susedia_mb(a)[..2]
+                        .iter()
+                        .filter(|m| m.is_some_and(|m| !self.mapa[m].preskoceny))
+                        .count();
+                    preskoceny = e.preskocenie(self.rez.typ == TypRezu::B, inc);
+                }
+            }
+            if preskoceny {
+                self.prir_qp = 0;
                 if horny {
+                    cakajuci = Some(a);
+                    if e.je_cabac() {
+                        // mb_skip_flag dolného makrobloku hneď (s odvodeným príznakom páru), pri dátach aj jeho príznak;
+                        // horný makroblok je pre kontext dolného (mbAddrB = CurrMbAddr − 1) už preskočený
+                        self.mapa[a] = InfoMb {
+                            rez: self.index_rezu,
+                            druh: DruhMb::Inter,
+                            preskoceny: true,
+                            pole: self.pole_mb,
+                            ..InfoMb::default()
+                        };
+                        let d = a + self.sirka_mb();
+                        let inc = self.susedia_mb(d)[..2]
+                            .iter()
+                            .filter(|m| m.is_some_and(|m| !self.mapa[m].preskoceny))
+                            .count();
+                        let sk = e.preskocenie(self.rez.typ == TypRezu::B, inc);
+                        skip_dolny = Some(sk);
+                        if !sk {
+                            let pole = e.pole_mb(self.prir_pole(a))?;
+                            self.nastav_pole_paru(e, a, pole);
+                        }
+                        let h = cakajuci.take().expect("čakajúci horný makroblok");
+                        self.preskoceny(h, qp)?;
+                        self.po_mb(h);
+                    }
+                } else {
+                    if let Some(h) = cakajuci.take() {
+                        // celý pár preskočený: odvodený príznak (už nastavený)
+                        self.preskoceny(h, qp)?;
+                        self.po_mb(h);
+                    }
+                    self.preskoceny(a, qp)?;
+                    self.po_mb(a);
+                }
+            } else {
+                if horny || cakajuci.is_some() {
+                    let inc = if e.je_cabac() { self.prir_pole(a) } else { 0 };
+                    let pole = e.pole_mb(inc)?;
+                    self.nastav_pole_paru(e, a, pole);
+                }
+                if let Some(h) = cakajuci.take() {
+                    self.preskoceny(h, qp)?;
+                    self.po_mb(h);
+                }
+                self.makroblok(e, a, &mut qp)?;
+                self.po_mb(a);
+            }
+            e.skontroluj()?;
+            // koniec rezu: CAVLC po behu preskočených alebo po makrobloku s dátami, CABAC len po dolnom makrobloku
+            let koniec = if e.je_cabac() { !horny && e.koniec_rezu() } else { beh == 0 && e.koniec_rezu() };
+            if koniec {
+                if horny || cakajuci.is_some() {
                     return Err(chyba("rez MBAFF končí v polovici páru makroblokov"));
                 }
                 return Ok(());

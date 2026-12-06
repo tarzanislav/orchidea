@@ -182,6 +182,7 @@ impl Ulozeny {
 struct OdkazObrazu {
     id: u32,
     poc: i32,
+    poc_poli: [i32; 2],
     dlhodoby: bool,
     obraz: Arc<ZdielanyObraz>,
 }
@@ -206,6 +207,7 @@ struct Chyby {
 /// Dekódovanie jedného obrazu (v hlavnom vlákne alebo vo vlákne obrazu).
 struct DekodovanieObrazu {
     poc: i32,
+    poc_poli: [i32; 2],
     sirka_mb: usize,
     rezov: u32,
     rezy: Vec<ParametreRezu>,
@@ -227,6 +229,7 @@ impl DekodovanieObrazu {
                     o.as_ref().map(|o| Referencia {
                         id: o.id,
                         poc: o.poc,
+                        poc_poli: o.poc_poli,
                         dlhodoby: o.dlhodoby,
                         obraz: &o.obraz,
                     })
@@ -250,6 +253,7 @@ impl DekodovanieObrazu {
             snimka: &mut self.snimka,
             zoznamy,
             poc: self.poc,
+            poc_poli: self.poc_poli,
             kvant: &kvant,
             cabac_mn: crate::cabac_init::tabulka(),
             prir_qp: 0,
@@ -583,7 +587,7 @@ impl Dekoder {
             } else if vstup {
                 self.vstup_poc = Some(z.poc_snimky());
             }
-            self.zacni(z.id, z.poc_snimky(), &sps, &hl);
+            self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
         }
         let zoznamy = match hl.typ {
             TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
@@ -596,6 +600,7 @@ impl Dekoder {
                                 self.obrazy.get(&o.id).map(|u| OdkazObrazu {
                                     id: o.id,
                                     poc: o.poc,
+                                    poc_poli: o.poc_poli,
                                     dlhodoby: o.dlhodoby,
                                     obraz: u.obraz.clone(),
                                 })
@@ -619,7 +624,7 @@ impl Dekoder {
     }
 
     /// Začiatok obrazu: zdieľaný obraz v pamäti obrazov a jeho dekódovanie (priamo alebo vo vlákne).
-    fn zacni(&mut self, id: u32, poc: i32, sps: &Arc<Sps>, hl: &HlavickaRezu) {
+    fn zacni(&mut self, id: u32, poc: i32, poc_poli: [i32; 2], sps: &Arc<Sps>, hl: &HlavickaRezu) {
         let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
         let obraz = Arc::new(ZdielanyObraz::novy(w, v));
         let u = Ulozeny {
@@ -633,6 +638,7 @@ impl Dekoder {
         self.obrazy.insert(id, u);
         let d = DekodovanieObrazu {
             poc,
+            poc_poli,
             sirka_mb: sps.sirka_mb as usize,
             rezov: 0,
             rezy: Vec::new(),

@@ -8,6 +8,7 @@
 use crate::entropia::Entropia;
 use crate::inter;
 use crate::makroblok::{DekoderRezu, DruhMb, InfoMb, Referencia, blok8, median};
+use crate::obraz::{PoleRoviny, ZdielanyObraz};
 use crate::transformacia::{skaluj_4x4, skaluj_8x8, transformuj_4x4, transformuj_8x8};
 use orchidea_h264::rez::TypRezu;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -99,6 +100,21 @@ struct Priestorova {
     r: [i8; 2],
     mvp: [[i16; 2]; 2],
     nulova: bool,
+}
+
+/// Referencia makrobloku (8.4.2.1): snímka, alebo pri makrobloku poľa v MBAFF pole snímky RefPicList[refIdx >> 1]
+/// s paritou aktuálneho makrobloku pri párnom refIdx a opačnou pri nepárnom.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)] // poc a dlhodoby použije MBAFF v rezoch B (priama predikcia, implicitné váhy)
+pub(crate) struct RefMb<'a> {
+    /// id snímky; pole: bit 31 + 2 · id + parita (rozlíšenie polí pri odblokovaní)
+    pub(crate) id: u32,
+    /// PicOrderCnt snímky alebo poľa
+    pub(crate) poc: i32,
+    pub(crate) dlhodoby: bool,
+    pub(crate) obraz: &'a ZdielanyObraz,
+    /// parita poľa (None = snímka)
+    pub(crate) parita: Option<usize>,
 }
 
 fn orez16(v: i32) -> i16 {
@@ -205,8 +221,39 @@ impl DekoderRezu<'_> {
             .ok_or_else(|| chyba(format!("chýba referenčný obraz {r} v zozname {l}")))
     }
 
+    /// Makroblok `a` je makroblok poľa snímky MBAFF.
+    pub(crate) fn mb_pola(&self, a: usize) -> bool {
+        self.mbaff && self.mapa[a].pole
+    }
+
+    /// Parita poľa makrobloku poľa `a` v MBAFF (0 horný makroblok páru, 1 dolný).
+    fn parita_mb(&self, a: usize) -> usize {
+        (a / self.sirka_mb()) % 2
+    }
+
+    /// Referencia `r` zoznamu `l` pre makroblok `a` – pri makrobloku poľa pole snímky (8.4.2.1).
+    pub(crate) fn ref_mb(&self, a: usize, l: usize, r: i8) -> Vysledok<RefMb<'_>> {
+        if !self.mb_pola(a) {
+            let f = self.referencia(l, r)?;
+            return Ok(RefMb { id: f.id, poc: f.poc, dlhodoby: f.dlhodoby, obraz: f.obraz, parita: None });
+        }
+        if r < 0 {
+            return Err(chyba("záporný refIdx"));
+        }
+        let f = self.referencia(l, r >> 1)?;
+        let p = self.parita_mb(a) ^ (r as usize & 1);
+        Ok(RefMb {
+            id: (1 << 31) | (f.id << 1) | p as u32,
+            poc: f.poc_poli[p],
+            dlhodoby: f.dlhodoby,
+            obraz: f.obraz,
+            parita: Some(p),
+        })
+    }
+
     /// Pohybové údaje suseda na polohe (xn, yn) vzhľadom na makroblok `a` pre zoznam `l` (6.4.11.7,
-    /// 8.4.1.3.2): `None` = nedostupný; vnútrosnímkový sused alebo nepoužitý zoznam = (−1, 0).
+    /// 8.4.1.3.2): `None` = nedostupný; vnútrosnímkový sused alebo nepoužitý zoznam = (−1, 0). Pri MBAFF
+    /// sused podľa tab. 6-4 a prepočet medzi makroblokom poľa a snímky (refIdx · 2 a mv_y / 2, alebo naopak).
     fn pohyb_suseda(
         &self,
         a: usize,
@@ -226,6 +273,28 @@ impl DekoderRezu<'_> {
             }
             let b = (yn / 4 * 4 + xn / 4) as usize;
             return hotove[b].then(|| dvojica(info, b));
+        }
+        if self.mbaff {
+            let (m, xw, yw) = self.sused(a, xn, yn, 16)?;
+            let n = &self.mapa[m];
+            if n.je_intra() {
+                return Some((-1, [0, 0]));
+            }
+            let (mut r, mut mv) = dvojica(n, yw / 4 * 4 + xw / 4);
+            if r >= 0 {
+                match (info.pole, n.pole) {
+                    (true, false) => {
+                        r *= 2;
+                        mv[1] /= 2;
+                    }
+                    (false, true) => {
+                        r >>= 1;
+                        mv[1] = mv[1].saturating_mul(2);
+                    }
+                    _ => {}
+                }
+            }
+            return Some((r, mv));
         }
         let [ma, mb, mc, md] = self.susedia_mb(a);
         let m = match (xn < 0, yn < 0) {
@@ -417,7 +486,7 @@ impl DekoderRezu<'_> {
     }
 
     /// Váhy bloku s refIdx `rr` pre jas a farby (`None` = predvolené spojenie).
-    fn vahy(&self, rr: [i8; 2]) -> Vysledok<Option<[Vaha; 3]>> {
+    fn vahy(&self, a: usize, rr: [i8; 2]) -> Vysledok<Option<[Vaha; 3]>> {
         let explicitne = match self.rez.typ {
             TypRezu::P | TypRezu::Sp => self.pps.vazena_predikcia,
             _ => self.pps.vazena_bipredikcia == 1,
@@ -427,9 +496,11 @@ impl DekoderRezu<'_> {
             let mut out = [Vaha { log_wd: v.log2_jas as i32, w: [0; 2], o: [0; 2] }; 3];
             out[1].log_wd = v.log2_farba as i32;
             out[2].log_wd = v.log2_farba as i32;
+            // refIdxLXWP: pri makrobloku poľa v MBAFF refIdx >> 1 (8.4.2.3)
+            let posun = usize::from(self.mb_pola(a));
             for l in 0..2 {
                 let Ok(r) = usize::try_from(rr[l]) else { continue };
-                let vr = v.zoznam[l].get(r);
+                let vr = v.zoznam[l].get(r >> posun);
                 let (wj, oj) = vr.and_then(|v| v.jas).unwrap_or((1 << v.log2_jas, 0));
                 out[0].w[l] = wj;
                 out[0].o[l] = oj;
@@ -458,7 +529,11 @@ impl DekoderRezu<'_> {
     /// Predikcia vzoriek medzisnímkového makrobloku po oblastiach s rovnakým pohybom (celý makroblok, bloky
     /// 8 × 8 alebo 4 × 4): interpolácia z L0 a L1, potom spojenie s váhami (8.4.2.3).
     fn predikcia_inter(&self, a: usize, info: &InfoMb) -> Vysledok<([i32; 256], [[i32; 64]; 2])> {
-        let (px, py) = (((a % self.sirka_mb()) * 16) as i32, ((a / self.sirka_mb()) * 16) as i32);
+        // makroblok poľa: súradnice v poli (riadok poľa páru = 16 · riadok párov)
+        let pole = self.mb_pola(a);
+        let w_mb = self.sirka_mb();
+        let px = ((a % w_mb) * 16) as i32;
+        let py = if pole { ((a / w_mb / 2) * 16) as i32 } else { ((a / w_mb) * 16) as i32 };
         let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
         // rovnaký pohyb blokov 4 × 4 (refIdx a vektory použitých zoznamov)
         let pohyb = |b: usize| {
@@ -498,18 +573,34 @@ impl DekoderRezu<'_> {
                     continue;
                 }
                 je[l] = true;
-                let r = self.referencia(l, rr[l])?;
+                let r = self.ref_mb(a, l, rr[l])?;
                 let (x, y) = (px + bx as i32 * 4, py + by as i32 * 4);
-                inter::predikcia_jasu(&r.obraz.rovina(0), x, y, mv[l], w, w, &mut tj[l][oj..], 16);
-                for k in 0..2 {
-                    let rov = r.obraz.rovina(1 + k);
-                    inter::predikcia_farby(&rov, x / 2, y / 2, mv[l], wc, wc, &mut tf[l][k][of..], 8);
+                if let Some(p) = r.parita {
+                    let rov = PoleRoviny { r: r.obraz.rovina(0), parita: p };
+                    inter::predikcia_jasu(&rov, x, y, mv[l], w, w, &mut tj[l][oj..], 16);
+                    // zvislá zložka vektora farby medzi poľami rôznej parity (tab. 8-10)
+                    let posun = match (p, self.parita_mb(a)) {
+                        (0, 1) => 2,
+                        (1, 0) => -2,
+                        _ => 0,
+                    };
+                    let mvc = [mv[l][0], mv[l][1].saturating_add(posun)];
+                    for k in 0..2 {
+                        let rov = PoleRoviny { r: r.obraz.rovina(1 + k), parita: p };
+                        inter::predikcia_farby(&rov, x / 2, y / 2, mvc, wc, wc, &mut tf[l][k][of..], 8);
+                    }
+                } else {
+                    inter::predikcia_jasu(&r.obraz.rovina(0), x, y, mv[l], w, w, &mut tj[l][oj..], 16);
+                    for k in 0..2 {
+                        let rov = r.obraz.rovina(1 + k);
+                        inter::predikcia_farby(&rov, x / 2, y / 2, mv[l], wc, wc, &mut tf[l][k][of..], 8);
+                    }
                 }
             }
             if !je[0] && !je[1] {
                 return Err(chyba("medzisnímkový blok bez referencie"));
             }
-            let v = self.vahy(rr)?;
+            let v = self.vahy(a, rr)?;
             spoj_oblast(&mut pj, &tj[0], &tj[1], je, v.map(|v| v[0]), oj, w, 16);
             for k in 0..2 {
                 spoj_oblast(&mut pf[k], &tf[0][k], &tf[1][k], je, v.map(|v| v[1 + k]), of, wc, 8);
@@ -561,7 +652,7 @@ impl DekoderRezu<'_> {
             };
             info.ref_idx[0] = [0; 4];
             info.mv[0] = [mv; 16];
-            info.ref_id[0] = [self.referencia(0, 0)?.id; 4];
+            info.ref_id[0] = [self.ref_mb(a, 0, 0)?.id; 4];
         }
         let (pj, pf) = self.predikcia_inter(a, &info)?;
         self.zapis_predikciu(a, &pj, &pf);
@@ -574,6 +665,12 @@ impl DekoderRezu<'_> {
     fn sused_bloku(&self, a: usize, xn: i32, yn: i32) -> Sused<'_> {
         if xn >= 0 && yn >= 0 {
             return Sused::Vnutri((yn / 4 * 4 + xn / 4) as usize);
+        }
+        if self.mbaff {
+            return match self.sused(a, xn, yn, 16) {
+                Some((m, xw, yw)) => Sused::Vonku(&self.mapa[m], yw / 4 * 4 + xw / 4),
+                None => Sused::Ziadny,
+            };
         }
         let [ma, mb, _, _] = self.susedia_mb(a);
         match (xn < 0, ma, mb) {
@@ -590,10 +687,12 @@ impl DekoderRezu<'_> {
             usize::from(match s {
                 Sused::Vnutri(b) => par.priame & (1 << blok8(b)) == 0 && par.r[l][b] > 0,
                 Sused::Vonku(n, b) => {
+                    // snímkový makroblok so susedom poľa: refIdx > 1 (9-12)
+                    let prah = if self.mbaff && !self.pole_mb && n.pole { 1 } else { 0 };
                     !n.preskoceny
                         && !n.je_intra()
                         && n.priame & (1 << blok8(b)) == 0
-                        && n.ref_idx[l][blok8(b)] > 0
+                        && n.ref_idx[l][blok8(b)] > prah
                 }
                 Sused::Ziadny => false,
             })
@@ -606,7 +705,15 @@ impl DekoderRezu<'_> {
         let abs = |s: Sused| -> u32 {
             match s {
                 Sused::Vnutri(b) => u32::from(par.mvd[l][b][z]),
-                Sused::Vonku(n, b) => u32::from(n.mvd[l][b][z]),
+                Sused::Vonku(n, b) => {
+                    // zvislá zložka medzi makroblokom poľa a snímky (9-15, 9-16)
+                    let v = u32::from(n.mvd[l][b][z]);
+                    match (z == 1 && self.mbaff, self.pole_mb, n.pole) {
+                        (true, false, true) => v * 2,
+                        (true, true, false) => v / 2,
+                        _ => v,
+                    }
+                }
                 Sused::Ziadny => 0,
             }
         };
@@ -629,7 +736,8 @@ impl DekoderRezu<'_> {
         o: (i32, i32, i32, i32),
         l: usize,
     ) -> Vysledok<i8> {
-        let n = self.rez.referencii[l];
+        // makroblok poľa v MBAFF: dvojnásobný počet referencií (polia)
+        let n = self.rez.referencii[l] << u32::from(self.mb_pola(a));
         let inc = if e.je_cabac() && n > 1 { self.prir_ref(a, par, o.0, o.1, l) } else { 0 };
         let r = e.ref_idx(n, inc)?;
         for b in bloky(o) {
@@ -792,7 +900,7 @@ impl DekoderRezu<'_> {
                         let p = self.mvp(a, &info, &hotove, o.x, o.y, o.w, o.h, o.r[l], l);
                         let mv =
                             [orez16(i32::from(p[0]) + o.mvd[l][0]), orez16(i32::from(p[1]) + o.mvd[l][1])];
-                        let id = self.referencia(l, o.r[l])?.id;
+                        let id = self.ref_mb(a, l, o.r[l])?.id;
                         for b in bloky.clone() {
                             info.mv[l][b] = mv;
                             info.ref_idx[l][blok8(b)] = o.r[l];
