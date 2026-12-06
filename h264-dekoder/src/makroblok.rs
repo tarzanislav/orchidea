@@ -507,12 +507,9 @@ impl DekoderRezu<'_> {
         if self.rez.pole {
             return Err(chyba("obrazy polí (field_pic_flag, PAFF) zatiaľ nie sú podporované"));
         }
-        // MbaffFrameFlag (7-25) – zatiaľ rezy I
+        // MbaffFrameFlag (7-25)
         self.mbaff = self.sps.mbaff && !self.rez.pole;
         self.pole_mb = false;
-        if self.mbaff && self.rez.typ == TypRezu::B {
-            return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ len v rezoch I a P"));
-        }
         if self.sps.bezstratovy_qp0 {
             return Err(chyba(
                 "bezstratové kódovanie (qpprime_y_zero_transform_bypass) zatiaľ nie je podporované",

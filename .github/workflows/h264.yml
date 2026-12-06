@@ -6,7 +6,7 @@ name: H.264 – rozbor a vlastný dekodér
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
 #   Sada: CAVLC (H2a–H2e – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená predikcia, profil High
 #   s transformáciou 8 × 8 a maticami kvantovania), CABAC (H3 – tie isté nástroje s aritmetickým kódovaním)
-#   a MBAFF (H6a–c – prekladané páry makroblokov s odblokovaním, rezy I a P).
+#   a MBAFF (H6a–d – prekladané páry makroblokov: rezy I, P a B, odblokovanie, priama predikcia, váhy).
 on:
   push:
     paths:
@@ -168,6 +168,15 @@ jobs:
           over m_p_vahy  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 10 $hc -x264-params $mp:ref=4:weightp=2:slices=3
           over m_p_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 10 $hc -crf 20 -x264-params bframes=0:interlaced=1:bff=1:ref=3:partitions=all
           over m_p_1080  -i "testsrc2=size=1920x1080:rate=50,scroll=h=0.005,$ip" -frames:v 12 $hc -crf 23 -x264-params $mp:ref=3
+          # MBAFF v rezoch B (H6d): priama predikcia priestorová aj časová (kolokovaný pár poľa/snímky, tab. 8-8),
+          # implicitné váhy z POC polí, B-pyramída
+          mb3="interlaced=1:tff=1"
+          over m_b_cavlc -i "testsrc2=size=720x576:rate=50,scroll=h=0.01:v=0.007,$ip" -frames:v 15 $c -crf 28 -x264-params bframes=2:ref=3:$mb3:direct=temporal:cabac=0:b-pyramid=none
+          over m_b_spat  -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 12 $hc -x264-params bframes=2:b-adapt=0:ref=2:$mb3:direct=spatial:weightb=0
+          over m_b_temp  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 15 $hc -crf 22 -x264-params bframes=3:ref=4:$mb3:direct=temporal:weightb=1:weightp=2:slices=3
+          over m_b_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 15 $hc -crf 18 -x264-params bframes=3:ref=3:interlaced=1:bff=1:direct=auto:partitions=all:b-pyramid=normal
+          over m_b_sum   -i "testsrc2=size=720x576:rate=50,noise=alls=20:allf=t,$ip" -frames:v 15 $hc -crf 15 -x264-params bframes=2:ref=2:$mb3:direct=spatial:weightb=1
+          over m_b_1080  -i "testsrc2=size=1920x1080:rate=50,scroll=h=0.004,$ip" -frames:v 15 $hc -crf 23 -x264-params bframes=3:ref=3:$mb3
           # súbežné dekódovanie obrazov (H5b): tie isté toky so 4 vláknami
           for t in toky/*.264; do
             if ! ORCHIDEA_H264_VLAKNA=4 "$d" "$t" toky/v4.yuv > /dev/null 2>&1 || ! cmp -s toky/v4.yuv "${t%.264}.ref"; then
