@@ -1,0 +1,58 @@
+//! Skúšky dekodéra na malom toku z x264 (`skusky/mini_i.264`: 48 × 32, 2 obrazy I, Baseline, CAVLC, bez
+//! odblokovania). Odtlačok výstupu overil nezávislý rozhodca (FFmpeg); úplné porovnanie beží v CI (h264.yml).
+
+use crate::Dekoder;
+use orchidea_hevc::nal::jednotky_annex_b;
+
+const MINI: &[u8] = include_bytes!("../skusky/mini_i.264");
+
+/// FNV-1a 64.
+fn odtlacok(d: &[u8]) -> u64 {
+    d.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn dekoduj(tok: &[u8]) -> (Vec<u8>, usize, bool) {
+    let mut d = Dekoder::novy();
+    let (mut out, mut n, mut chyba) = (Vec::new(), 0, false);
+    for j in jednotky_annex_b(tok) {
+        chyba |= d.nal(j).is_err();
+        while let Some(o) = d.obraz() {
+            o.zapis_yuv(&mut out);
+            n += 1;
+        }
+    }
+    chyba |= d.koniec().is_err();
+    while let Some(o) = d.obraz() {
+        o.zapis_yuv(&mut out);
+        n += 1;
+    }
+    (out, n, chyba)
+}
+
+#[test]
+fn mini_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI);
+    assert!(!chyba);
+    assert_eq!((n, out.len()), (2, 2 * 48 * 32 * 3 / 2));
+    assert_eq!(odtlacok(&out), 0x8975_223b_8b5d_020d);
+}
+
+/// Poškodené toky: dekodér nesmie spadnúť (chyba je v poriadku).
+#[test]
+fn poskodene_bez_padu() {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut nahoda = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for _ in 0..300 {
+        let mut t = MINI.to_vec();
+        for _ in 0..1 + nahoda() % 6 {
+            let i = 40 + (nahoda() as usize) % (t.len() - 40);
+            t[i] ^= 1 << (nahoda() % 8);
+        }
+        let _ = dekoduj(&t);
+    }
+}
