@@ -48,6 +48,20 @@ fn spoj(c: &[Vec<u8>]) -> Vec<u8> {
 /// dekodér) `snimok` snímok po `1/fps` s, kľúčová každá 5.; voliteľne zvuk PCM 48 kHz stereo 16 b (ticho);
 /// bez videa = len zvuk dĺžky `snimok/fps`. Zhluky po 0,5 s, Cues pre posun.
 pub fn matroska(w: u32, h: u32, fps: u32, snimok: u32, video: bool, zvuk: bool) -> Vec<u8> {
+    matroska_s_titulkami(w, h, fps, snimok, video, zvuk, &[])
+}
+
+/// Ako [`matroska`] a k tomu stopa textových titulkov `S_TEXT/UTF8` (predvolená, jazyk „slk“) s udalosťami
+/// (od ms, do ms, text) – bloky BlockGroup s BlockDuration.
+pub fn matroska_s_titulkami(
+    w: u32,
+    h: u32,
+    fps: u32,
+    snimok: u32,
+    video: bool,
+    zvuk: bool,
+    titulky: &[(u64, u64, &str)],
+) -> Vec<u8> {
     let trvanie_ms = snimok as u64 * 1000 / fps as u64;
     let hlavicka = prvok(
         0x1A45DFA3,
@@ -109,6 +123,21 @@ pub fn matroska(w: u32, h: u32, fps: u32, snimok: u32, video: bool, zvuk: bool) 
             ]),
         ));
     }
+    let cislo_titulkov = cislo_zvuku + 1;
+    if !titulky.is_empty() {
+        stopy.push(prvok(
+            0xAE,
+            &spoj(&[
+                uint(0xD7, cislo_titulkov),
+                uint(0x73C5, 3),
+                uint(0x83, 0x11),
+                text(0x86, "S_TEXT/UTF8"),
+                uint(0x88, 1),
+                text(0x22B59C, "slk"),
+                text(0x536E, "Vnútorné"),
+            ]),
+        ));
+    }
     let stopy = prvok(0x1654AE6B, &stopy.concat());
     let mut telo = spoj(&[info, stopy]);
     let mut cues = Vec::new();
@@ -143,6 +172,15 @@ pub fn matroska(w: u32, h: u32, fps: u32, snimok: u32, video: bool, zvuk: bool) 
                 let ramcov = (((trvanie_ms - t).min(100)) * 48) as usize;
                 bloky.push((t, 2, blok(cislo_zvuku as u8, (t - t0) as i16, true, &vec![0u8; ramcov * 4])));
                 t += 100;
+            }
+        }
+        for &(od, po, t) in titulky {
+            if od >= t0 && od < t0 + zhluk_ms {
+                let mut b = vec![0x80 | cislo_titulkov as u8];
+                b.extend_from_slice(&((od - t0) as i16).to_be_bytes());
+                b.push(0);
+                b.extend_from_slice(t.as_bytes());
+                bloky.push((od, 3, prvok(0xA0, &spoj(&[prvok(0xA1, &b), uint(0x9B, po - od)]))));
             }
         }
         bloky.sort_by_key(|(t, s, _)| (*t, *s));
@@ -390,6 +428,8 @@ pub trait Kreslenie {
     /// Nakreslí a vráti farby 8 pruhov (R, G, B) v strede rámca.
     fn kresli(&mut self, api: &Api, ctx: H) -> Vec<[u8; 3]>;
     fn popis(&self) -> String;
+    /// Celý posledný nakreslený rámec: (šírka, výška, body R, G, B, x po riadkoch od horného okraja obrazu).
+    fn obraz(&self) -> (usize, usize, Vec<u8>);
 }
 
 /// Softvérové kreslenie (`sw`) ako záložná cesta media_kit: SW_STRIDE ako ukazovateľ na 32-bitové číslo.
@@ -443,6 +483,9 @@ impl Kreslenie for Softverove {
     }
     fn popis(&self) -> String {
         format!("softvérové {}×{}", self.w, self.h)
+    }
+    fn obraz(&self) -> (usize, usize, Vec<u8>) {
+        (self.w, self.h, self.buf.clone())
     }
 }
 
@@ -960,4 +1003,254 @@ pub fn riadok(meno: &str, v: &Vysledok) -> String {
         v.odpovedi,
         v.budeni
     )
+}
+
+// ------------------------------------------------------------------------------------------- titulky
+
+/// Skúšobné titulky SRT (časy na osi `time-pos` skúšobného súboru 3 s).
+pub const SRT: &str = "1\r\n00:00:00,500 --> 00:00:01,500\r\nPrvý <i>titulok</i>\r\n\r\n\
+2\r\n00:00:02,000 --> 00:00:02,800\r\nDruhý\r\nriadok\r\n";
+
+/// Výsledok skúšky titulkov.
+#[derive(Debug, Default, Clone)]
+pub struct VysledokTitulkov {
+    /// zmenené body v dolnej a hornej polovici rámca medzi kreslením s titulkom a bez neho
+    pub zmenenych_dole: usize,
+    pub zmenenych_hore: usize,
+    /// udalosti PROPERTY_CHANGE pre sub-text (hodnoty v poradí)
+    pub udalosti_sub_text: Vec<String>,
+}
+
+/// Titulky cez rozhranie C: `sub-add` SRT → `track-list` s externou stopou → `sid` → `sub-text` v správnom čase
+/// (udalosť PROPERTY_CHANGE), `sub-start`/`sub-end`, kreslenie titulku do snímky (body v dolnej časti),
+/// `sub-visibility`, `sub-remove`, `sub-seek` ako čistá chyba.
+pub fn postup_titulkov(api: &Api, subor: &str, srt: &str, kreslenie: &mut dyn Kreslenie) -> VysledokTitulkov {
+    let mut v = VysledokTitulkov::default();
+    // SAFETY: volania rozhrania podľa client.h a render.h s platnými údajmi
+    unsafe {
+        let h = (api.create)();
+        assert!(!h.is_null());
+        assert_eq!((api.set_option_string)(h, c("pause").as_ptr(), c("yes").as_ptr()), 0);
+        assert_eq!((api.set_option_string)(h, c("keep-open").as_ptr(), c("yes").as_ptr()), 0);
+        assert_eq!((api.initialize)(h), 0);
+        assert_eq!((api.observe_property)(h, 1, c("sub-text").as_ptr(), 6), 0);
+        let mut parametre = kreslenie.parametre();
+        parametre.push(ParamC { typ: 0, data: std::ptr::null_mut() });
+        let mut ctx: H = std::ptr::null_mut();
+        assert_eq!(
+            (api.render_context_create)(&mut ctx, h, parametre.as_mut_ptr()),
+            0,
+            "{}",
+            kreslenie.popis()
+        );
+        let prikaz = |a: &[&str]| -> c_int {
+            let cs: Vec<CString> = a.iter().map(|x| c(x)).collect();
+            let mut pole: Vec<*const c_char> = cs.iter().map(|x| x.as_ptr()).collect();
+            pole.push(std::ptr::null());
+            (api.command)(h, pole.as_mut_ptr())
+        };
+        let text = |m: &str| -> Option<String> {
+            let p = (api.get_property_string)(h, c(m).as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let t = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (api.free)(p as *mut c_void);
+            Some(t)
+        };
+        let uzol = |m: &str| -> V {
+            let mut n = UzolC { u: UzolU { int64: 0 }, format: 0 };
+            let r = (api.get_property)(h, c(m).as_ptr(), 6, &mut n as *mut _ as *mut c_void);
+            let x = if r == 0 { citaj_uzol(&n) } else { V::Nic };
+            (api.free_node_contents)(&mut n);
+            x
+        };
+        // udalosti: zaznamená zmeny sub-text (NODE – reťazec)
+        let mut pumpa = |v: &mut VysledokTitulkov| loop {
+            let e = (api.wait_event)(h, 0.0);
+            if (*e).event_id == 0 {
+                break;
+            }
+            if (*e).event_id == 22 && (*e).reply_userdata == 1 {
+                let p = (*e).data as *const VlastnostC;
+                if (*p).format == 6
+                    && let V::T(t) = citaj_uzol((*p).data as *const UzolC)
+                {
+                    v.udalosti_sub_text.push(t);
+                }
+            }
+        };
+        let cakaj = |co: &str,
+                     podmienka: &dyn Fn() -> bool,
+                     v: &mut VysledokTitulkov,
+                     pumpa: &mut dyn FnMut(&mut VysledokTitulkov)| {
+            let koniec = Instant::now() + Duration::from_secs(10);
+            while !podmienka() {
+                pumpa(v);
+                assert!(Instant::now() < koniec, "čakanie na „{co}“ vypršalo");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pumpa(v);
+        };
+
+        // sub-add bez súboru nejde (ako mpv)
+        let titulky = Docasny::novy("titulky.srt", srt.as_bytes());
+        assert!(prikaz(&["sub-add", &titulky.cesta()]) < 0, "sub-add bez súboru");
+        assert_eq!(prikaz(&["loadfile", subor]), 0);
+        cakaj(
+            "track-list",
+            &|| matches!(uzol("track-list"), V::Pole(p) if !p.is_empty()),
+            &mut v,
+            &mut pumpa,
+        );
+        assert_eq!(prikaz(&["sub-add", &titulky.cesta(), "select", "Slovenčina", "slk"]), 0, "sub-add");
+        let V::Pole(stopy) = uzol("track-list") else { panic!("track-list") };
+        let ext: Vec<&V> = stopy.iter().filter(|s| s.k("type") == Some(&V::T("sub".into()))).collect();
+        assert_eq!(ext.len(), 1, "{stopy:?}");
+        let s = ext[0];
+        assert_eq!(s.k("external"), Some(&V::B(true)));
+        assert_eq!(s.k("selected"), Some(&V::B(true)));
+        assert_eq!(s.k("title"), Some(&V::T("Slovenčina".into())));
+        assert_eq!(s.k("lang"), Some(&V::T("slk".into())));
+        assert_eq!(s.k("codec"), Some(&V::T("subrip".into())));
+        let Some(V::I(id)) = s.k("id") else { panic!("id") };
+        assert_eq!(text("sid").as_deref(), Some(id.to_string().as_str()), "sub-add select nastaví sid");
+        assert!(matches!(uzol("current-tracks").k("sub"), Some(t) if t.k("id") == Some(&V::I(*id))));
+        // memory:// (WebVTT) s príznakom auto: stopa pribudne, výber ostane; sub-remove <id> ju odstráni
+        let vtt = "memory://WEBVTT\n\n00:00.000 --> 00:05.000\nZ pamäte\n";
+        assert_eq!(prikaz(&["sub-add", vtt, "auto"]), 0, "sub-add memory://");
+        let V::Pole(stopy) = uzol("track-list") else { panic!("track-list") };
+        let druha = stopy.iter().find(|s| s.k("codec") == Some(&V::T("webvtt".into()))).expect("webvtt");
+        assert_eq!(druha.k("selected"), Some(&V::B(false)));
+        let Some(V::I(id2)) = druha.k("id") else { panic!("id2") };
+        assert_eq!(*id2, id + 1);
+        assert_eq!(text("sid").as_deref(), Some(id.to_string().as_str()));
+        assert_eq!(prikaz(&["sub-remove", &id2.to_string()]), 0);
+        assert!(prikaz(&["sub-remove", "99"]) < 0, "sub-remove neexistujúcej stopy");
+
+        // posun v pauze: sub-text podľa času (time-pos 1,0 s → prvý titulok)
+        let na_case = |t: f64| {
+            (text("time-pos").and_then(|x| x.parse::<f64>().ok())).is_some_and(|x| (x - t).abs() < 0.06)
+        };
+        assert_eq!(prikaz(&["seek", "1.0", "absolute", "exact"]), 0);
+        cakaj("time-pos 1,0", &|| na_case(1.0), &mut v, &mut pumpa);
+        cakaj("sub-text", &|| text("sub-text").as_deref() == Some("Prvý titulok"), &mut v, &mut pumpa);
+        assert!(
+            v.udalosti_sub_text.iter().any(|t| t == "Prvý titulok"),
+            "udalosť sub-text: {:?}",
+            v.udalosti_sub_text
+        );
+        assert_eq!(text("sub-start").and_then(|x| x.parse::<f64>().ok()), Some(0.5));
+        assert_eq!(text("sub-end").and_then(|x| x.parse::<f64>().ok()), Some(1.5));
+
+        // kreslenie: s titulkom a bez neho (sub-visibility) – rozdiel len v dolnej polovici
+        kreslenie.kresli(api, ctx);
+        let (w, hh, s_titulkom) = kreslenie.obraz();
+        assert_eq!((api.set_property_string)(h, c("sub-visibility").as_ptr(), c("no").as_ptr()), 0);
+        kreslenie.kresli(api, ctx);
+        let (_, _, bez) = kreslenie.obraz();
+        for y in 0..hh {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                if (0..3).any(|k| s_titulkom[i + k].abs_diff(bez[i + k]) > 40) {
+                    if y >= hh / 2 { v.zmenenych_dole += 1 } else { v.zmenenych_hore += 1 }
+                }
+            }
+        }
+        assert_eq!((api.set_property_string)(h, c("sub-visibility").as_ptr(), c("yes").as_ptr()), 0);
+        // sub-text ostáva aj pri sub-visibility=no (media_kit kreslí titulky sám)
+        assert_eq!(text("sub-text").as_deref(), Some("Prvý titulok"));
+
+        // medzi titulkami prázdny text, druhý titulok dva riadky; sub-delay posúva časy
+        assert_eq!(prikaz(&["seek", "1.8", "absolute", "exact"]), 0);
+        cakaj("time-pos 1,8", &|| na_case(1.8), &mut v, &mut pumpa);
+        cakaj("prázdny sub-text", &|| text("sub-text").as_deref() == Some(""), &mut v, &mut pumpa);
+        assert_eq!((api.set_property_string)(h, c("sub-delay").as_ptr(), c("0.5").as_ptr()), 0);
+        cakaj("sub-delay", &|| text("sub-text").as_deref() == Some("Prvý titulok"), &mut v, &mut pumpa);
+        assert_eq!((api.set_property_string)(h, c("sub-delay").as_ptr(), c("0").as_ptr()), 0);
+        assert_eq!(prikaz(&["seek", "2.4", "absolute", "exact"]), 0);
+        cakaj("druhý titulok", &|| text("sub-text").as_deref() == Some("Druhý\nriadok"), &mut v, &mut pumpa);
+
+        // sid=no vypne, sid=<id> zapne; sub-seek zatiaľ čistá chyba; sub-remove odstráni stopu
+        assert_eq!((api.set_property_string)(h, c("sid").as_ptr(), c("no").as_ptr()), 0);
+        cakaj("sid=no", &|| text("sub-text").as_deref() == Some(""), &mut v, &mut pumpa);
+        assert_eq!((api.set_property_string)(h, c("sid").as_ptr(), c(&id.to_string()).as_ptr()), 0);
+        cakaj("sid=id", &|| text("sub-text").as_deref() == Some("Druhý\nriadok"), &mut v, &mut pumpa);
+        assert!(prikaz(&["sub-seek", "1"]) < 0, "sub-seek");
+        assert_eq!(prikaz(&["sub-remove"]), 0);
+        let V::Pole(stopy) = uzol("track-list") else { panic!("track-list") };
+        assert!(!stopy.iter().any(|s| s.k("type") == Some(&V::T("sub".into()))), "{stopy:?}");
+        cakaj("po sub-remove", &|| text("sub-text").as_deref() == Some(""), &mut v, &mut pumpa);
+
+        (api.render_context_free)(ctx);
+        (api.terminate_destroy)(h);
+    }
+    v
+}
+
+/// Stopa titulkov kontajnera (Matroska `S_TEXT/UTF8`, predvolená): `sid=auto` ju vyberie, `sub-text` podľa času,
+/// `sid=no` vypne. Vráti `track-list`.
+pub fn postup_vnutornych_titulkov(api: &Api, subor: &str) -> V {
+    // SAFETY: volania rozhrania podľa client.h s platnými údajmi
+    unsafe {
+        let h = (api.create)();
+        assert_eq!((api.set_option_string)(h, c("pause").as_ptr(), c("yes").as_ptr()), 0);
+        assert_eq!((api.set_option_string)(h, c("keep-open").as_ptr(), c("yes").as_ptr()), 0);
+        assert_eq!((api.initialize)(h), 0);
+        let prikaz = |a: &[&str]| -> c_int {
+            let cs: Vec<CString> = a.iter().map(|x| c(x)).collect();
+            let mut pole: Vec<*const c_char> = cs.iter().map(|x| x.as_ptr()).collect();
+            pole.push(std::ptr::null());
+            (api.command)(h, pole.as_mut_ptr())
+        };
+        let text = |m: &str| -> Option<String> {
+            let p = (api.get_property_string)(h, c(m).as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let t = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (api.free)(p as *mut c_void);
+            Some(t)
+        };
+        let uzol = |m: &str| -> V {
+            let mut n = UzolC { u: UzolU { int64: 0 }, format: 0 };
+            let r = (api.get_property)(h, c(m).as_ptr(), 6, &mut n as *mut _ as *mut c_void);
+            let x = if r == 0 { citaj_uzol(&n) } else { V::Nic };
+            (api.free_node_contents)(&mut n);
+            x
+        };
+        let cakaj = |co: &str, podmienka: &dyn Fn() -> bool| {
+            let koniec = Instant::now() + Duration::from_secs(10);
+            while !podmienka() {
+                while (*(api.wait_event)(h, 0.0)).event_id != 0 {}
+                assert!(
+                    Instant::now() < koniec,
+                    "čakanie na „{co}“ vypršalo; sub-text {:?}",
+                    text("sub-text")
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(prikaz(&["loadfile", subor]), 0);
+        let vybrana = || match uzol("track-list") {
+            V::Pole(p) => p
+                .iter()
+                .any(|s| s.k("type") == Some(&V::T("sub".into())) && s.k("selected") == Some(&V::B(true))),
+            _ => false,
+        };
+        cakaj("vybraná stopa titulkov", &vybrana);
+        let zoznam = uzol("track-list");
+        // posun do zhluku, v ktorom udalosť začína (titulok začatý v predošlom zhluku sa po posune ukáže až
+        // s ďalšou udalosťou – bez „predčítania“ titulkov pred bodom posunu, ako ho robí mpv)
+        assert_eq!(prikaz(&["seek", "0.8", "absolute", "exact"]), 0);
+        cakaj("vnútorný titulok", &|| text("sub-text").as_deref() == Some("Vnútorný titulok"));
+        assert_eq!(prikaz(&["seek", "2.2", "absolute", "exact"]), 0);
+        cakaj("druhý vnútorný", &|| text("sub-text").as_deref() == Some("Druhý"));
+        assert_eq!((api.set_property_string)(h, c("sid").as_ptr(), c("no").as_ptr()), 0);
+        cakaj("sid=no", &|| text("sub-text").as_deref() == Some(""));
+        assert_eq!((api.set_property_string)(h, c("sid").as_ptr(), c("1").as_ptr()), 0);
+        cakaj("sid=1", &|| text("sub-text").as_deref() == Some("Druhý"));
+        (api.terminate_destroy)(h);
+        zoznam
+    }
 }

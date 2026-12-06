@@ -281,6 +281,11 @@ impl VystupVidea {
         }
     }
 
+    /// Oznámi vykresľovaciemu kontextu, že treba prekresliť (zmena titulkov – snímka ostáva).
+    pub(crate) fn oznam(&self) {
+        self.zavolaj_aktualizaciu();
+    }
+
     pub fn zrus_aktualizaciu(&self) {
         *zamkni(&self.aktualizacia) = None;
     }

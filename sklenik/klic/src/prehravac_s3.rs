@@ -856,10 +856,10 @@ mod skusky {
         let blok = |a: u8| vec![0x16, 0, 2, a, a, 0x80, 0, 0];
         let mut seg = Vec::new();
         let pakety = vec![
-            PaketTitulkov { pts_ns: Some(5_000_000_000), data: blok(1) },
-            PaketTitulkov { pts_ns: Some(2_000_000_000), data: blok(2) },
-            PaketTitulkov { pts_ns: None, data: blok(3) },
-            PaketTitulkov { pts_ns: Some(1_000_000_000), data: vec![0x16, 0, 9] },
+            PaketTitulkov { pts_ns: Some(5_000_000_000), trvanie_ns: None, data: blok(1) },
+            PaketTitulkov { pts_ns: Some(2_000_000_000), trvanie_ns: None, data: blok(2) },
+            PaketTitulkov { pts_ns: None, trvanie_ns: None, data: blok(3) },
+            PaketTitulkov { pts_ns: Some(1_000_000_000), trvanie_ns: None, data: vec![0x16, 0, 9] },
         ];
         pridaj_pakety_pgs(&mut seg, pakety, |ns| 100 + (ns / 1_000_000) as u64);
         let v: Vec<(u64, u8)> = seg.iter().map(|x| (x.pts_ms, x.druh)).collect();

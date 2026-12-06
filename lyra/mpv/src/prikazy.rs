@@ -1,6 +1,7 @@
 //! **Príkazy** (`mpv_command`, `mpv_command_string`, `mpv_command_node`) podľa DOCS/man/input.rst: zoznam skladieb
 //! (`loadfile`, `loadlist`, `playlist-*`, `stop`), posun (`seek`), vlastnosti (`set`, `add`, `cycle`, `multiply`,
-//! `cycle-values`, `change-list`), `screenshot-raw`, `quit`. Príkazy bez účinku v LÝRE (OSD, skripty, klávesy) sa
+//! `cycle-values`, `change-list`), titulky (`sub-add`, `sub-remove`, `sub-reload` – [`crate::titulky`]),
+//! `screenshot-raw`, `quit`. Príkazy bez účinku v LÝRE (OSD, skripty, klávesy) sa
 //! prijmú bez chyby; neznáme dajú `MPV_ERROR_COMMAND` a zapíšu sa do záznamu.
 
 use crate::hodnota::{Chyba, Hodnota, cislo_z_textu};
@@ -26,7 +27,7 @@ const PREDPONY: [&str; 11] = [
 ];
 
 /// Príkazy, ktoré LÝRA prijme bez účinku (OSD, skripty, vstup, filtre).
-const BEZ_UCINKU: [&str; 29] = [
+const BEZ_UCINKU: [&str; 27] = [
     "ignore",
     "show-text",
     "show-progress",
@@ -51,9 +52,7 @@ const BEZ_UCINKU: [&str; 29] = [
     "disable-section",
     "define-section",
     "rescan-external-files",
-    "sub-remove",
     "audio-remove",
-    "sub-reload",
     "audio-reload",
     "revert-seek",
 ];
@@ -132,6 +131,8 @@ pub fn argumenty_z_uzla(h: &Hodnota) -> Result<Vec<String>, Chyba> {
                 "playlist-play-index" | "playlist-remove" => &["index"],
                 "playlist-move" => &["index1", "index2"],
                 "stop" => &["flags"],
+                "sub-add" => &["url", "flags", "title", "lang"],
+                "sub-remove" | "sub-reload" => &["id"],
                 _ => &[],
             };
             let mut v = vec![meno];
@@ -144,6 +145,29 @@ pub fn argumenty_z_uzla(h: &Hodnota) -> Result<Vec<String>, Chyba> {
             Ok(v)
         }
         _ => Err(Chyba::ZlyParameter),
+    }
+}
+
+/// Príkaz bez predpôn.
+fn bez_predpon(a: &[String]) -> &[String] {
+    let mut a = a;
+    while a.first().is_some_and(|p| PREDPONY.contains(&p.as_str())) {
+        a = &a[1..];
+    }
+    a
+}
+
+/// `sub-add`/`sub-reload` so sieťovou adresou – asynchrónne volanie ho vybaví vo vlastnom vlákne.
+pub fn je_sietovy_prikaz_titulkov(argumenty: &[String]) -> bool {
+    let a = bez_predpon(argumenty);
+    let sietova = |u: &str| {
+        let m = u.trim().to_ascii_lowercase();
+        m.starts_with("http://") || m.starts_with("https://")
+    };
+    match a.first().map(String::as_str) {
+        Some("sub-add") => a.get(1).is_some_and(|u| sietova(u)),
+        Some("sub-reload") => true,
+        _ => false,
     }
 }
 
@@ -183,12 +207,20 @@ impl Klient {
 
     /// `mpv_command` / `mpv_command_ret` – vykoná príkaz; výsledok (uzol) alebo chyba.
     pub fn prikaz(&self, argumenty: Vec<String>) -> Result<Hodnota, Chyba> {
-        let mut a: &[String] = &argumenty;
-        while a.first().is_some_and(|p| PREDPONY.contains(&p.as_str())) {
-            a = &a[1..];
-        }
+        let a = bez_predpon(&argumenty);
         let Some(meno) = a.first().map(String::as_str) else { return Err(Chyba::ZlyParameter) };
         let arg = |i: usize| a.get(i).map(String::as_str);
+        // titulky sa načítajú mimo zámku stavu (súbor, sieť)
+        if meno == "sub-add" {
+            let r = self.pridaj_titulky(arg(1).ok_or(Chyba::Prikaz)?, arg(2), arg(3), arg(4));
+            self.zobud();
+            return r;
+        }
+        if meno == "sub-reload" {
+            let r = self.znova_titulky(arg(1));
+            self.zobud();
+            return r;
+        }
         if meno == "screenshot-raw" {
             return self.snimka_obrazovky(arg(1).unwrap_or("video"));
         }
@@ -479,7 +511,23 @@ impl Klient {
                 self.pridaj_v(s, Udalost::Vypnutie);
                 Ok(Hodnota::Nic)
             }
-            "audio-add" | "sub-add" | "video-add" | "screenshot" | "screenshot-to-file" | "frame-step"
+            "sub-remove" => {
+                let id = self.id_titulkov(s, arg(1))?;
+                let i = s.externe.iter().position(|e| e.id == id && e.generacia == s.generacia);
+                // odstrániť sa dajú len externé titulky (input.rst)
+                let Some(i) = i else { return Err(Chyba::Prikaz) };
+                s.externe.remove(i);
+                if s.hodnoty.get("sid").and_then(Hodnota::na_text) == Some(id.to_string()) {
+                    uloz(s, "sid", Hodnota::text("no"));
+                }
+                if s.hodnoty.get("secondary-sid").and_then(Hodnota::na_text) == Some(id.to_string()) {
+                    uloz(s, "secondary-sid", Hodnota::text("no"));
+                }
+                crate::klient::obnov_stopy(s);
+                Ok(Hodnota::Nic)
+            }
+            // sub-seek, sub-step (posun podľa udalostí titulkov) zatiaľ nie – čistá chyba príkazu
+            "audio-add" | "video-add" | "screenshot" | "screenshot-to-file" | "frame-step"
             | "frame-back-step" | "ab-loop" | "drop-buffers" | "sub-seek" | "sub-step" => Err(Chyba::Prikaz),
             m if BEZ_UCINKU.contains(&m) || m.starts_with("af") || m.starts_with("vf") => Ok(Hodnota::Nic),
             m => {
@@ -543,6 +591,142 @@ impl Klient {
         }
         obnov_zoznam(s);
         Ok(prve)
+    }
+
+    /// Id stopy titulkov z argumentu (bez neho zvolená hlavná stopa – `sid`).
+    fn id_titulkov(&self, s: &Stav, arg: Option<&str>) -> Result<i64, Chyba> {
+        if let Some(t) = arg {
+            return t.trim().parse().map_err(|_| Chyba::Prikaz);
+        }
+        match s.hodnoty.get("current-tracks").and_then(|c| c.kluc("sub")) {
+            Some(t) => t.kluc("id").and_then(Hodnota::ako_cislo).ok_or(Chyba::Prikaz),
+            None => Err(Chyba::Prikaz),
+        }
+    }
+
+    /// Voľby siete pre externé titulky (hlavičky, user-agent, referrer, network-timeout – ako pri súbore).
+    fn volby_siete_titulkov(&self) -> crate::zdroj::VolbySiete {
+        let s = zamkni(&self.stav);
+        let mut v = crate::zdroj::VolbySiete::default();
+        let polia: Vec<String> = match s.hodnoty.get("http-header-fields") {
+            Some(Hodnota::Pole(p)) => p.iter().filter_map(|h| h.ako_text().map(String::from)).collect(),
+            Some(Hodnota::Text(t)) => t.split(',').map(String::from).collect(),
+            _ => Vec::new(),
+        };
+        for p in polia {
+            if let Some((k, h)) = p.split_once(':') {
+                v.hlavicky.push((k.trim().to_string(), h.trim().to_string()));
+            }
+        }
+        if let Some(ua) = s.hodnoty.get("user-agent").and_then(Hodnota::ako_text).filter(|u| !u.is_empty())
+            && !v.hlavicky.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+        {
+            v.hlavicky.push(("User-Agent".into(), ua.to_string()));
+        }
+        v.cakanie = s
+            .hodnoty
+            .get("network-timeout")
+            .and_then(Hodnota::ako_desatinne)
+            .filter(|&x| x > 0.0)
+            .map(|x| std::time::Duration::from_secs_f64(x.min(600.0)));
+        v
+    }
+
+    /// Načíta a rozloží externé titulky (mimo zámku stavu).
+    fn nacitaj_titulky(&self, url: &str) -> Result<orchidea_media::titulky::Titulky, Chyba> {
+        let siet = self.volby_siete_titulkov();
+        crate::titulky::nacitaj_bajty(url, &siet).and_then(|b| crate::titulky::rozober(&b)).map_err(|e| {
+            self.zaznam(
+                Uroven::Chyba,
+                "cplayer",
+                &format!("sub-add {}: {e}", crate::titulky::meno_suboru(url)),
+            );
+            Chyba::NacitanieZlyhalo
+        })
+    }
+
+    /// `sub-add <url> [<flags> [<title> [<lang>]]]` – príznaky `select` (predvolený), `auto`, `cached`.
+    fn pridaj_titulky(
+        &self,
+        url: &str,
+        priznaky: Option<&str>,
+        titul: Option<&str>,
+        jazyk: Option<&str>,
+    ) -> Result<Hodnota, Chyba> {
+        let priznaky = priznaky.unwrap_or("select");
+        if !matches!(priznaky, "select" | "auto" | "cached") {
+            return Err(Chyba::Prikaz);
+        }
+        let generacia = {
+            let mut s = zamkni(&self.stav);
+            if !s.subor_otvoreny {
+                return Err(Chyba::Prikaz);
+            }
+            // cached: rovnaké titulky už sú – len sa vyberú
+            if priznaky == "cached"
+                && let Some(id) =
+                    s.externe.iter().find(|e| e.url == url && e.generacia == s.generacia).map(|e| e.id)
+            {
+                return self
+                    .nastav_vnutri(&mut s, "sid", Hodnota::text(id.to_string()))
+                    .map(|_| Hodnota::Nic);
+            }
+            s.generacia
+        };
+        let t = self.nacitaj_titulky(url)?;
+        let mut s = zamkni(&self.stav);
+        if s.generacia != generacia {
+            return Err(Chyba::Prikaz);
+        }
+        let n_sub = s
+            .stopy_vnutorne
+            .iter()
+            .filter(|t| t.kluc("type").and_then(Hodnota::ako_text) == Some("sub"))
+            .count() as i64;
+        let id =
+            s.externe.iter().filter(|e| e.generacia == generacia).map(|e| e.id).max().unwrap_or(0).max(n_sub)
+                + 1;
+        let kluc = s.dalsi_kluc_titulkov;
+        s.dalsi_kluc_titulkov += 1;
+        s.externe.push(crate::titulky::ExternaStopa {
+            generacia,
+            id,
+            kluc,
+            url: url.to_string(),
+            titul: titul.filter(|t| !t.is_empty()).map(String::from),
+            jazyk: jazyk.filter(|t| !t.is_empty()).map(String::from),
+            kodek: crate::titulky::meno_formatu(t.format),
+            titulky: std::sync::Arc::new(t),
+        });
+        if priznaky == "auto" {
+            crate::klient::obnov_stopy(&mut s);
+        } else {
+            self.nastav_vnutri(&mut s, "sid", Hodnota::text(id.to_string()))?;
+        }
+        Ok(Hodnota::Nic)
+    }
+
+    /// `sub-reload [<id>]` – externé titulky sa načítajú znova (stopa kontajnera: bez účinku).
+    fn znova_titulky(&self, arg: Option<&str>) -> Result<Hodnota, Chyba> {
+        let (url, generacia, id) = {
+            let s = zamkni(&self.stav);
+            let id = self.id_titulkov(&s, arg)?;
+            match s.externe.iter().find(|e| e.id == id && e.generacia == s.generacia) {
+                Some(e) => (e.url.clone(), s.generacia, id),
+                None => return Ok(Hodnota::Nic),
+            }
+        };
+        let t = self.nacitaj_titulky(&url)?;
+        let mut s = zamkni(&self.stav);
+        let kluc = s.dalsi_kluc_titulkov;
+        s.dalsi_kluc_titulkov += 1;
+        if let Some(e) = s.externe.iter_mut().find(|e| e.id == id && e.generacia == generacia) {
+            e.kodek = crate::titulky::meno_formatu(t.format);
+            e.titulky = std::sync::Arc::new(t);
+            e.kluc = kluc;
+        }
+        crate::klient::obnov_stopy(&mut s);
+        Ok(Hodnota::Nic)
     }
 
     /// `screenshot-raw` – aktuálna snímka ako mapa {w, h, stride, format "bgr0", data} (input.rst).

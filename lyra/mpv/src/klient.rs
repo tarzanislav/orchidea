@@ -12,6 +12,7 @@
 
 use crate::hodnota::{Chyba, Format, Hodnota, cas_z_textu};
 use crate::prehravac::{CielPosunu, Ziadost};
+use crate::titulky::{ExternaStopa, VyberTitulkov, VystupTitulkov};
 use crate::video::VystupVidea;
 use crate::vlastnosti::{self, Druh};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -199,7 +200,17 @@ pub(crate) struct Stav {
     pub(crate) generacia: u64,
     nezname: HashSet<String>,
     pub(crate) posli: Option<Sender<Ziadost>>,
+    /// Stopy súboru od prehrávača (`track-list` bez externých titulkov).
+    pub(crate) stopy_vnutorne: Vec<Hodnota>,
+    /// Externé titulky (`sub-add`) – platia pre generáciu, v ktorej boli pridané.
+    pub(crate) externe: Vec<ExternaStopa>,
+    pub(crate) dalsi_kluc_titulkov: u64,
+    /// Naposledy poslaný výber titulkov (generácia, hlavné, druhé) – posiela sa len zmena.
+    titulky_poslane: Option<KlucVyberuTitulkov>,
 }
+
+/// Generácia súboru a kľúče hlavného a druhého výberu titulkov.
+type KlucVyberuTitulkov = (u64, (u8, u64), (u8, u64));
 
 /// Klient – jedna rukoväť `mpv_handle`.
 pub struct Klient {
@@ -208,6 +219,8 @@ pub struct Klient {
     budenie: Mutex<(Option<Spatne>, bool)>,
     /// Snímky pre vykresľovanie a `video-out-params` (atomicky, bez zámku stavu – rastrovacie vlákno, §7 bod 10).
     pub(crate) video: Arc<VystupVidea>,
+    /// Titulky na obrazovke pre vykresľovanie (obsah a voľby kreslenia – bez zámku stavu).
+    pub(crate) titulky: Arc<VystupTitulkov>,
     vlakno: Mutex<Option<JoinHandle<()>>>,
     zaciatok: Instant,
 }
@@ -265,10 +278,15 @@ impl Klient {
                 generacia: 0,
                 nezname: HashSet::new(),
                 posli: None,
+                stopy_vnutorne: Vec::new(),
+                externe: Vec::new(),
+                dalsi_kluc_titulkov: 1,
+                titulky_poslane: None,
             }),
             cv: Condvar::new(),
             budenie: Mutex::new((None, false)),
             video: Arc::new(VystupVidea::novy()),
+            titulky: Arc::new(VystupTitulkov::novy()),
             vlakno: Mutex::new(None),
             zaciatok: Instant::now(),
         })
@@ -473,6 +491,15 @@ impl Klient {
         let mut s = zamkni(&self.stav);
         let mut zmena = false;
         for (m, h) in zmeny {
+            if m == "track-list" {
+                // stopy súboru – spoja sa s externými titulkami a vyberie sa stopa titulkov (sid)
+                s.stopy_vnutorne = match h {
+                    Hodnota::Pole(p) => p,
+                    _ => Vec::new(),
+                };
+                zmena |= obnov_stopy(&mut s);
+                continue;
+            }
             zmena |= uloz(&mut s, m, h);
         }
         drop(s);
@@ -551,6 +578,15 @@ impl Klient {
             (Druh::Volba, "loop") => {
                 uloz(s, "loop-playlist", h);
             }
+            (Druh::Volba, "sub-visibility" | "sub-scale" | "sub-pos") => {
+                uloz(s, meno, h);
+                self.volby_titulkov(s);
+            }
+            (Druh::Volba, "sub-delay") => {
+                if uloz(s, meno, h) {
+                    posli(s, Ziadost::ObnovTitulky);
+                }
+            }
             (Druh::Volba, _) => {
                 uloz(s, meno, h);
             }
@@ -596,6 +632,11 @@ impl Klient {
             }
             (_, "sid" | "sub") => {
                 uloz(s, "sid", h);
+                obnov_stopy(s);
+            }
+            (_, "secondary-sid") => {
+                uloz(s, "secondary-sid", h);
+                obnov_stopy(s);
             }
             (_, m) => {
                 uloz(s, m, h);
@@ -640,8 +681,23 @@ impl Klient {
         self.udalost(Udalost::OdpovedCitania { ud, chyba, meno: meno.into(), format, hodnota });
     }
 
-    /// `mpv_command_async` – príkaz sa vykoná hneď (krátky), odpoveď do frontu.
-    pub fn prikaz_async(&self, ud: u64, argumenty: Vec<String>) {
+    /// `mpv_command_async` – príkaz sa vykoná hneď (krátky), odpoveď do frontu. Výnimka: `sub-add`/`sub-reload`
+    /// zo siete (`http(s)://`) sťahuje vlastné vlákno – aplikácia na sieť nečaká.
+    pub fn prikaz_async(self: &Arc<Self>, ud: u64, argumenty: Vec<String>) {
+        if crate::prikazy::je_sietovy_prikaz_titulkov(&argumenty) {
+            let k = self.clone();
+            let a = argumenty.clone();
+            let vlakno = std::thread::Builder::new().name("lyra-titulky".into()).spawn(move || {
+                let (chyba, vysledok) = match k.prikaz(a) {
+                    Ok(v) => (0, v),
+                    Err(e) => (e.kod(), Hodnota::Nic),
+                };
+                k.udalost(Udalost::OdpovedPrikazu { ud, chyba, vysledok });
+            });
+            if vlakno.is_ok() {
+                return;
+            }
+        }
         let (chyba, vysledok) = match self.prikaz(argumenty) {
             Ok(v) => (0, v),
             Err(e) => (e.kod(), Hodnota::Nic),
@@ -735,6 +791,7 @@ impl Klient {
     pub(crate) fn spusti(&self, s: &mut Stav, i: usize) {
         let Some(p) = s.zoznam.get(i).cloned() else { return };
         s.generacia += 1;
+        s.stopy_vnutorne.clear();
         s.pozicia = Some(i);
         s.hra = Some(p.id);
         let generacia = s.generacia;
@@ -745,6 +802,7 @@ impl Klient {
     /// Zastaví prehrávanie (`stop`, `playlist-play-index none`, `playlist-pos = -1`).
     pub(crate) fn zastav(&self, s: &mut Stav, ponechaj_zoznam: bool) {
         s.generacia += 1;
+        s.stopy_vnutorne.clear();
         s.pozicia = None;
         s.hra = None;
         if !ponechaj_zoznam {
@@ -851,6 +909,154 @@ impl Klient {
     pub(crate) fn zobud(&self) {
         self.zobud_aplikaciu();
     }
+
+    /// Voľby kreslenia titulkov do schránky (`sub-visibility`, `sub-scale`, `sub-pos`); pri zmene prekreslenie.
+    fn volby_titulkov(&self, s: &Stav) {
+        let d = |m: &str, p: f64| s.hodnoty.get(m).and_then(Hodnota::ako_desatinne).unwrap_or(p);
+        let v = crate::titulky::Volby {
+            viditelne: s.hodnoty.get("sub-visibility").and_then(Hodnota::ako_priznak).unwrap_or(true),
+            mierka: d("sub-scale", 1.0),
+            poloha: d("sub-pos", 100.0),
+        };
+        if self.titulky.nastav_volby(v) {
+            self.video.oznam();
+        }
+    }
+
+    /// Prehrávač zmenil titulky na obrazovke – vlastnosti a prekreslenie.
+    pub(crate) fn zmena_titulkov(
+        &self,
+        zmeny: Vec<(&str, Hodnota)>,
+        obsah: Option<Option<crate::titulky::ObsahTitulkov>>,
+    ) {
+        if let Some(o) = obsah
+            && self.titulky.zobraz(o)
+        {
+            self.video.oznam();
+        }
+        self.aktualizuj(zmeny);
+    }
+}
+
+/// Typ, id a príznak výberu stopy v `track-list`.
+fn typ_stopy(t: &Hodnota) -> Option<&str> {
+    t.kluc("type").and_then(Hodnota::ako_text)
+}
+
+/// Rozhodne stopu titulkov podľa `sid`/`secondary-sid` (id, „auto“, „no“): index v zlúčenom zozname stôp.
+/// „auto“ (len hlavné titulky): stopa s príznakom „default“ alebo „forced“, pri `subs-fallback=yes` (media_kit) aj
+/// prvá stopa kontajnera; externé titulky sa samy nevyberajú (ako mpv – vyberie ich `sub-add … select`).
+fn rozhodni_titulky(s: &Stav, zoznam: &[Hodnota], meno: &str) -> Option<usize> {
+    let sub: Vec<usize> = (0..zoznam.len()).filter(|&i| typ_stopy(&zoznam[i]) == Some("sub")).collect();
+    let priznak = |i: usize, k: &str| zoznam[i].kluc(k).and_then(Hodnota::ako_priznak).unwrap_or(false);
+    match s.hodnoty.get(meno).and_then(Hodnota::na_text).as_deref() {
+        None | Some("no") => None,
+        Some("auto") if meno == "sid" => {
+            let vnutorne: Vec<usize> = sub.iter().copied().filter(|&i| !priznak(i, "external")).collect();
+            let fallback =
+                s.hodnoty.get("subs-fallback").and_then(Hodnota::ako_text).is_some_and(|t| t == "yes");
+            vnutorne
+                .iter()
+                .copied()
+                .find(|&i| priznak(i, "forced") || priznak(i, "default"))
+                .or(if fallback { vnutorne.first().copied() } else { None })
+        }
+        Some("auto") => None,
+        Some(t) => {
+            let id: i64 = t.trim().parse().ok()?;
+            sub.into_iter().find(|&i| zoznam[i].kluc("id").and_then(Hodnota::ako_cislo) == Some(id))
+        }
+    }
+}
+
+/// Zlúči stopy súboru s externými titulkami (`track-list`, `current-tracks`), vyberie titulky podľa `sid` a
+/// `secondary-sid` a pri zmene výberu ho pošle prehrávaču. Vráti, či sa niečo zmenilo.
+pub(crate) fn obnov_stopy(s: &mut Stav) -> bool {
+    let g = s.generacia;
+    s.externe.retain(|e| e.generacia == g);
+    let mut zoznam = s.stopy_vnutorne.clone();
+    // id externých stôp ostávajú (sub-remove ich neposúva); zrážku so stopami kontajnera, ktoré prišli až po
+    // sub-add, vyrieši prečíslovanie za ne
+    let n_sub = zoznam.iter().filter(|t| typ_stopy(t) == Some("sub")).count() as i64;
+    if s.externe.iter().any(|e| e.id <= n_sub) {
+        for (i, e) in s.externe.iter_mut().enumerate() {
+            e.id = n_sub + 1 + i as i64;
+        }
+    }
+    for e in &s.externe {
+        let mut m: Vec<(String, Hodnota)> = vec![
+            ("id".into(), Hodnota::Cislo(e.id)),
+            ("type".into(), Hodnota::text("sub")),
+            ("src-id".into(), Hodnota::Cislo(0)),
+            ("codec".into(), Hodnota::text(e.kodek)),
+            ("default".into(), Hodnota::Priznak(false)),
+            ("forced".into(), Hodnota::Priznak(false)),
+            ("external".into(), Hodnota::Priznak(true)),
+            ("external-filename".into(), Hodnota::text(e.url.clone())),
+            ("selected".into(), Hodnota::Priznak(false)),
+            ("image".into(), Hodnota::Priznak(false)),
+            ("albumart".into(), Hodnota::Priznak(false)),
+        ];
+        m.push((
+            "title".into(),
+            Hodnota::text(e.titul.clone().unwrap_or_else(|| crate::titulky::meno_suboru(&e.url))),
+        ));
+        if let Some(j) = &e.jazyk {
+            m.push(("lang".into(), Hodnota::text(j.clone())));
+        }
+        zoznam.push(Hodnota::Mapa(m));
+    }
+    let hlavne = rozhodni_titulky(s, &zoznam, "sid");
+    let druhe = rozhodni_titulky(s, &zoznam, "secondary-sid").filter(|&i| Some(i) != hlavne);
+    let n_vnutornych = s.stopy_vnutorne.len();
+    let vyber = |i: Option<usize>| -> VyberTitulkov {
+        match i {
+            None => VyberTitulkov::Ziadne,
+            Some(i) if i < n_vnutornych => match zoznam[i].kluc("ff-index").and_then(Hodnota::ako_cislo) {
+                Some(f) if f >= 0 => VyberTitulkov::Vnutorna(f as usize),
+                _ => VyberTitulkov::Ziadne,
+            },
+            Some(i) => {
+                let e = &s.externe[i - n_vnutornych];
+                VyberTitulkov::Externa { kluc: e.kluc, titulky: e.titulky.clone() }
+            }
+        }
+    };
+    let (vh, vd) = (vyber(hlavne), vyber(druhe));
+    for (i, t) in zoznam.iter_mut().enumerate() {
+        if typ_stopy(t) != Some("sub") {
+            continue;
+        }
+        if let Hodnota::Mapa(m) = t {
+            m.retain(|(k, _)| k != "selected" && k != "main-selection");
+            let zvolena = Some(i) == hlavne || Some(i) == druhe;
+            m.push(("selected".into(), Hodnota::Priznak(zvolena)));
+            if zvolena {
+                m.push(("main-selection".into(), Hodnota::Cislo(if Some(i) == hlavne { 0 } else { 1 })));
+            }
+        }
+    }
+    // current-tracks: zvolené stopy podľa druhu (video, audio, sub, sub2)
+    let mut aktualne: Vec<(String, Hodnota)> = Vec::new();
+    for t in &zoznam {
+        let zvolena = t.kluc("selected").and_then(Hodnota::ako_priznak).unwrap_or(false);
+        let kluc = match (typ_stopy(t), t.kluc("main-selection").and_then(Hodnota::ako_cislo)) {
+            (Some("sub"), Some(1)) => "sub2",
+            (Some(k), _) => k,
+            _ => continue,
+        };
+        if zvolena && !aktualne.iter().any(|(k, _)| k == kluc) {
+            aktualne.push((kluc.to_string(), t.clone()));
+        }
+    }
+    let mut zmena = uloz(s, "track-list", Hodnota::Pole(zoznam));
+    zmena |= uloz(s, "current-tracks", Hodnota::Mapa(aktualne));
+    let kluc = (g, vh.kluc(), vd.kluc());
+    if s.titulky_poslane != Some(kluc) {
+        s.titulky_poslane = Some(kluc);
+        posli(s, Ziadost::Titulky { generacia: g, hlavne: vh, druhe: vd });
+    }
+    zmena
 }
 
 /// Uloží hodnotu; pri zmene označí sledovania a dopočíta odvodené vlastnosti. Vráti, či sa niečo zmenilo.
@@ -902,6 +1108,8 @@ pub(crate) fn presny_posun(s: &Stav, prikaz: Option<bool>) -> bool {
 }
 
 fn nastav_necinnost(s: &mut Stav) {
+    s.stopy_vnutorne.clear();
+    s.externe.clear();
     for (m, h) in [
         ("idle-active", Hodnota::Priznak(true)),
         ("core-idle", Hodnota::Priznak(true)),
@@ -913,11 +1121,15 @@ fn nastav_necinnost(s: &mut Stav) {
         ("media-title", Hodnota::Nic),
         ("seekable", Hodnota::Nic),
         ("track-list", Hodnota::Pole(Vec::new())),
+        ("current-tracks", Hodnota::Mapa(Vec::new())),
         ("video-params", Hodnota::Nic),
         ("audio-params", Hodnota::Nic),
         ("width", Hodnota::Nic),
         ("height", Hodnota::Nic),
         ("sub-text", Hodnota::Nic),
+        ("secondary-sub-text", Hodnota::Nic),
+        ("sub-start", Hodnota::Nic),
+        ("sub-end", Hodnota::Nic),
         ("demuxer-cache-time", Hodnota::Nic),
         ("cache-buffering-state", Hodnota::Nic),
     ] {

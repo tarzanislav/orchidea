@@ -1470,6 +1470,7 @@ pub unsafe extern "C" fn mpv_render_context_create(
             }
         }
         let video = r.klient.video.clone();
+        let titulky = r.klient.titulky.clone();
         let kontext = match api.as_deref() {
             Some("opengl") => {
                 let Some(init) = init else { return MPV_ERROR_INVALID_PARAMETER };
@@ -1480,7 +1481,7 @@ pub unsafe extern "C" fn mpv_render_context_create(
                     // SAFETY: get_proc_address aplikácie s jej kontextom a reťazcom ukončeným nulou (render_gl.h)
                     unsafe { f(ctx, c.as_ptr()) as *const c_void }
                 });
-                match gl.and_then(|gl| KontextKreslenia::opengl(video, gl)) {
+                match gl.and_then(|gl| KontextKreslenia::opengl(video, titulky, gl)) {
                     Ok(k) => k,
                     Err(e) => {
                         r.klient.zaznam(crate::klient::Uroven::Chyba, "vo", &format!("OpenGL ES: {e}"));
@@ -1488,7 +1489,7 @@ pub unsafe extern "C" fn mpv_render_context_create(
                     }
                 }
             }
-            Some("sw") => KontextKreslenia::softverovy(video),
+            Some("sw") => KontextKreslenia::softverovy(video, titulky),
             _ => return MPV_ERROR_NOT_IMPLEMENTED,
         };
         r.klient.zaznam(
