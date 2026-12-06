@@ -29,9 +29,9 @@
 //! - **R432 hostiteľ pre S3** – strop toku dosky ([`strop_toku`]: RPi 3 B+ 20 Mb/s, úroveň HEVC 4.1 – hypotéza,
 //!   A #27 7378396046), profil tejto krabičky z karty ([`profil_krabicky`]), odoslanie profilu serveru **len pri
 //!   zmene** ([`posli_profil`] – odtlačok CRC-32 zariadenia a JSON v slote `profil`; karta sa počas siete
-//!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
+//!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C (`stiahni_obrazok` –
 //!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; od 6. 12. zmenšený
-//!   náhľad servera vo WebP `?w=`, pri chybe originál); [`plagat_pre_ziadost`] pre žiadosti obrazoviek C.
+//!   náhľad servera vo WebP `?w=`, pri chybe originál; pamäť stiahnutých obrázkov `PamatObrazkov`).
 //! - **R433 vlákno S3** ([`spusti_vlakno`]) – sieť mimo slučky obrazovky: príkazy ([`PrikazS3`]) dnu, správy
 //!   ([`SpravaS3`] – priamo udalosti obrazoviek C) von cez funkciu hostiteľa (ten ich vloží do svojho jediného
 //!   kanála). Párovanie sa pýta servera podľa jeho `interval` len kým nepríde iný príkaz; inak vlákno spí na
@@ -1082,24 +1082,77 @@ const KROK_SIRKY_OBRAZKA: usize = 40;
 /// originály (stovky kB až MB) sa na 02 načítavali veľmi pomaly → `zmensene`: server zmenší do WebP (`?w=` – šírka
 /// nahor na [`KROK_SIRKY_OBRAZKA`]), dekóduje náš `formaty` (VP8/VP8L, 3. 12.); inak originál a zmenšenie u nás
 /// (`plagat_z_bajtov`, Lanczos). Chyba neobsahuje adresu.
+#[cfg(test)]
 pub fn stiahni_plagat(
     klient: &mut lyra_s3::Klient,
     odkaz: &str,
     sirka: usize,
     zmensene: bool,
 ) -> Result<orchidea_tv::s3::Plagat, String> {
-    let w = zmensene
+    let b = stiahni_obrazok(klient, odkaz, sirka_zo_servera(sirka, zmensene))?;
+    dekoduj_plagat(&b, sirka)
+}
+
+/// Šírka zmenšeného obrázka zo servera (`?w=`): nahor na [`KROK_SIRKY_OBRAZKA`]; `None` = originál.
+fn sirka_zo_servera(sirka: usize, zmensene: bool) -> Option<u32> {
+    zmensene
         .then(|| sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA)
-        .and_then(|w| u32::try_from(w).ok());
+        .and_then(|w| u32::try_from(w).ok())
+}
+
+/// Bajty obrázka zo servera (zmenšený `w`, alebo originál).
+fn stiahni_obrazok(klient: &mut lyra_s3::Klient, odkaz: &str, w: Option<u32>) -> Result<Vec<u8>, String> {
     let url = klient.adresa_obrazka(odkaz, w).map_err(|e| e.to_string())?;
     let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
-    let b = o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())?;
-    orchidea_tv::s3::plagat_z_bajtov(&b, sirka)
+    o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())
+}
+
+fn dekoduj_plagat(b: &[u8], sirka: usize) -> Result<orchidea_tv::s3::Plagat, String> {
+    orchidea_tv::s3::plagat_z_bajtov(b, sirka)
         .ok_or_else(|| format!("S3: obrázok sa nedá dekódovať ({} kB)", b.len() / 1024))
+}
+
+/// Pamäť stiahnutých obrázkov (bajty – zmenšené WebP majú desiatky kB): späť na domov, iná záložka knižnice
+/// alebo ten istý plagát v detaile sa nesťahuje znova. Najviac [`PAMAT_OBRAZKOV`] bajtov, najstaršie použité von.
+const PAMAT_OBRAZKOV: usize = 12 << 20;
+/// Väčší obrázok (originál) sa do pamäte nedáva.
+const NAJVIAC_V_PAMATI: usize = 512 << 10;
+
+#[derive(Debug, Default)]
+struct PamatObrazkov {
+    polozky: std::collections::VecDeque<(String, Vec<u8>)>,
+    bajtov: usize,
+}
+
+impl PamatObrazkov {
+    /// Kľúč: cesta obrázka bez otázky (podpis sa mení) a šírka zo servera.
+    fn kluc(odkaz: &str, w: Option<u32>) -> String {
+        format!("{}#{}", odkaz.split('?').next().unwrap_or(odkaz), w.unwrap_or(0))
+    }
+
+    fn najdi(&mut self, kluc: &str) -> Option<&[u8]> {
+        let i = self.polozky.iter().position(|(k, _)| k == kluc)?;
+        let x = self.polozky.remove(i)?;
+        self.polozky.push_back(x);
+        self.polozky.back().map(|(_, b)| b.as_slice())
+    }
+
+    fn vloz(&mut self, kluc: String, b: Vec<u8>) {
+        if b.len() > NAJVIAC_V_PAMATI || self.polozky.iter().any(|(k, _)| *k == kluc) {
+            return;
+        }
+        self.bajtov += b.len();
+        self.polozky.push_back((kluc, b));
+        while self.bajtov > PAMAT_OBRAZKOV {
+            let Some((_, b)) = self.polozky.pop_front() else { break };
+            self.bajtov -= b.len();
+        }
+    }
 }
 
 /// R432: obrázok podľa žiadosti obrazovky C (`DomovS3` aj `DetailS3::potrebne_obrazky`). `mierka` = šírka výstupu
 /// v pixeloch / 1920 (šírka karty je v bodoch 1920 × 1080).
+#[cfg(test)]
 pub fn plagat_pre_ziadost(
     klient: &mut lyra_s3::Klient,
     z: &orchidea_tv::s3::ZiadostObrazka,
@@ -1575,6 +1628,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             originaly_obrazkov: false,
+            pamat_obrazkov: PamatObrazkov::default(),
         };
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
@@ -1629,6 +1683,8 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
+    /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
+    pamat_obrazkov: PamatObrazkov,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -1798,12 +1854,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             PrikazS3::Obrazok { ziadost, mierka } => {
+                let sirka = ((ziadost.sirka as f32 * mierka).ceil() as usize).max(1);
                 let zmensene = !self.originaly_obrazkov;
+                let w = sirka_zo_servera(sirka, zmensene);
+                let kluc = PamatObrazkov::kluc(&ziadost.odkaz, w);
+                if let Some(p) = self.pamat_obrazkov.najdi(&kluc).and_then(|b| dekoduj_plagat(b, sirka).ok())
+                {
+                    return (self.posli)(SpravaS3::Obrazok(ziadost.id, p));
+                }
                 let Some(k) = self.klient() else { return };
-                let mut r = plagat_pre_ziadost(k, &ziadost, mierka, zmensene);
+                let mut r =
+                    stiahni_obrazok(k, &ziadost.odkaz, w).and_then(|b| Ok((dekoduj_plagat(&b, sirka)?, b)));
+                let mut kluc = kluc;
                 // zmenšenie servera nejde (iná šírka, formát) → odteraz originály, tento obrázok hneď znova
                 if r.is_err() && zmensene {
-                    r = plagat_pre_ziadost(k, &ziadost, mierka, false);
+                    r = stiahni_obrazok(k, &ziadost.odkaz, None)
+                        .and_then(|b| Ok((dekoduj_plagat(&b, sirka)?, b)));
+                    kluc = PamatObrazkov::kluc(&ziadost.odkaz, None);
                     if r.is_ok() {
                         self.originaly_obrazkov = true;
                         (self.posli)(SpravaS3::Zaznam(
@@ -1812,7 +1879,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     }
                 }
                 match r {
-                    Ok(p) => (self.posli)(SpravaS3::Obrazok(ziadost.id, p)),
+                    Ok((p, b)) => {
+                        self.pamat_obrazkov.vloz(kluc, b);
+                        (self.posli)(SpravaS3::Obrazok(ziadost.id, p))
+                    }
                     Err(_) => self.chyba("obrázok", "server alebo formát"),
                 }
             }
@@ -3870,6 +3940,24 @@ mod skusky {
         assert_eq!(posli_profil(&mut k2, &m, &s2), Ok(true));
         assert_eq!(strop_toku(TriedaDosky::S905x3), None);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pamat_obrazkov_lru_a_strop() {
+        let mut p = PamatObrazkov::default();
+        assert_eq!(PamatObrazkov::kluc("/api/v1/images/p1?uid=u&sig=s", Some(160)), "/api/v1/images/p1#160");
+        p.vloz("a".into(), vec![1; 100]);
+        p.vloz("b".into(), vec![2; 100]);
+        assert_eq!(p.najdi("a"), Some(&[1u8; 100][..]));
+        p.vloz("velky".into(), vec![0; NAJVIAC_V_PAMATI + 1]);
+        assert!(p.najdi("velky").is_none(), "originál sa nedáva do pamäte");
+        // plná pamäť: von najstaršie použité („b“), „a“ bolo práve použité
+        let kus = NAJVIAC_V_PAMATI;
+        for i in 0..PAMAT_OBRAZKOV / kus {
+            p.vloz(format!("k{i}"), vec![3; kus]);
+        }
+        assert!(p.bajtov <= PAMAT_OBRAZKOV);
+        assert!(p.najdi("b").is_none());
     }
 
     #[test]

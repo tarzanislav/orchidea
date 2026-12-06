@@ -437,6 +437,8 @@ struct Obrazovka {
     podklad_pocasia: Option<Vec<u32>>,
     /// H36: posun obrazovky a riadok (y) zameraného prvku pri poslednom kreslení Domova – druh pohybu v meraní
     posledny_domov: Option<(f32, f32)>,
+    /// počet prenosov do obrazového buffra (odložené kreslenie plagátov S3 vie, či sa medzitým kreslilo)
+    prenosov: u64,
 }
 
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
@@ -488,6 +490,7 @@ impl Obrazovka {
             edid,
             podklad: None,
             domov_na_obrazovke: false,
+            prenosov: 0,
             meno: "Domov",
             podklad_pocasia: None,
             posledny_domov: None,
@@ -599,6 +602,7 @@ impl Obrazovka {
     /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer); H27: zapíše meranie odozvy, ak
     /// obraz odpovedá na kláves.
     fn prenes_body(&mut self, p: &orchidea_pismo::Platno, x0: usize, y0: usize) {
+        self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
             prenes_do(pamat, riadok, w as usize, h as usize, p, x0, y0);
@@ -1195,6 +1199,18 @@ fn prehraj_prud(
 }
 
 /// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
+/// Skúška 6. 12. (vlastník: plagáty sa načítavajú dlho, „ťažko sa v tom pohybuje“): plagát neprekreslí obrazovku
+/// S3 hneď – celá obrazovka trvá na 02 X96 270–300 ms a každý plagát by zdržal ďalší kláves. Odložené plagáty sa
+/// nakreslia s nasledujúcim klávesom (jeho obraz ich už má), inak po [`PLAGATY_PO_KLAVESE`] od posledného klávesu,
+/// najčastejšie raz za [`PLAGATY_NAJCASTEJSIE`].
+const PLAGATY_PO_KLAVESE: std::time::Duration = std::time::Duration::from_millis(400);
+const PLAGATY_NAJCASTEJSIE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Kedy smú odložené plagáty S3 na obrazovku (po poslednom klávese a poslednom kreslení plagátov).
+fn termin_plagatov(posledny_vstup: std::time::Instant, posledne: std::time::Instant) -> std::time::Instant {
+    (posledny_vstup + PLAGATY_PO_KLAVESE).max(posledne + PLAGATY_NAJCASTEJSIE)
+}
+
 fn vykonaj_s3(
     v: crate::s3::VysledokS3,
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
@@ -2127,6 +2143,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let mut obraz = StavObrazu::Zapnuty;
     // obraz zhasol tlačidlom Vypnúť – po prebudení zameranie na predvolený prvok
     let mut po_vypnuti = false;
+    // skúška 6. 12.: odložené plagáty S3 (počet prenosov obrazovky pri poslednom), čas klávesu a kreslenia plagátov
+    let mut s3_plagaty: Option<u64> = None;
+    let mut posledny_vstup = std::time::Instant::now();
+    let mut kreslenie_plagatov = std::time::Instant::now();
     loop {
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
@@ -2160,6 +2180,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             if let Some(t) = s3.as_ref().and_then(|r| r.najblizsi_termin()) {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
+            if s3_plagaty.is_some() {
+                let t = termin_plagatov(posledny_vstup, kreslenie_plagatov);
+                cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
+            }
             prijmi_do(vstup, cakaj)
         } else {
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
@@ -2170,6 +2194,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             minuta = prebud(&mut o, &mut d, &v, okno.as_ref(), &mut s3, s3_vlakno.as_ref(), &pocasie, po);
             obraz = StavObrazu::Zapnuty;
             continue;
+        }
+        if matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            posledny_vstup = std::time::Instant::now();
         }
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
@@ -2260,7 +2287,19 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             }
             Ok(Vstup::S3(sprava)) => {
                 if let Some(r) = s3.as_mut() {
-                    let krok = r.sprava(sprava);
+                    let plagat = matches!(sprava, crate::s3::SpravaS3::Obrazok(..));
+                    let mut krok = r.sprava(sprava);
+                    // skúška 6. 12.: plagát – kreslenie odložiť (kláves má prednosť), najčastejšie raz za 800 ms
+                    if plagat && matches!(krok.krok, crate::s3::KrokS3::Kresli) {
+                        let teraz = std::time::Instant::now();
+                        if teraz >= termin_plagatov(posledny_vstup, kreslenie_plagatov) {
+                            kreslenie_plagatov = teraz;
+                            s3_plagaty = None;
+                        } else {
+                            krok.krok = crate::s3::KrokS3::Nic;
+                            s3_plagaty = Some(o.prenosov);
+                        }
+                    }
                     // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
                     if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v) {
                         drop(o);
@@ -2553,6 +2592,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 if let Some(r) = s3.as_mut() {
                     let krok = r.termin(std::time::Instant::now());
                     vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                }
+                // odložené plagáty S3: nakresliť, ak sa od posledného plagátu obrazovka nekreslila (kláves)
+                if let Some(n) = s3_plagaty
+                    && std::time::Instant::now() >= termin_plagatov(posledny_vstup, kreslenie_plagatov)
+                {
+                    s3_plagaty = None;
+                    kreslenie_plagatov = std::time::Instant::now();
+                    if o.prenosov == n
+                        && let Some(k) = s3.as_ref().and_then(|r| r.kresli(&v))
+                    {
+                        o.prenes(&k);
+                    }
                 }
             }
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
@@ -2927,6 +2978,15 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    #[test]
+    fn plagaty_s3_po_klavese() {
+        let t0 = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        // kláves práve stlačený → plagáty až o 400 ms; plagáty práve kreslené → najskôr o 800 ms
+        assert_eq!(termin_plagatov(t0, t0 - ms(5000)), t0 + ms(400));
+        assert_eq!(termin_plagatov(t0 - ms(5000), t0), t0 + ms(800));
     }
 
     #[test]
