@@ -331,6 +331,8 @@ jobs:
                 # ladenie: štruktúra obrazov a zoznamy referencií (prvých 40 riadkov)
                 echo "::group::$m – ladenie ($diag)"
                 ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | head -40 || true
+                echo "…"; ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | tail -12 || true
+                find "$adr" -type f -iname '*readme*' -exec head -c 1500 {} \; || true
                 echo "::endgroup::"
               fi
             elif echo "$vystup" | grep -q "zatiaľ"; then
