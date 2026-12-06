@@ -250,13 +250,29 @@ pub fn klient_s_casom(
     https: bool,
     preloz: lyra_doplnky::klient::Prekladac,
 ) -> Result<Klient, &'static str> {
+    Ok(Klient::novy(Box::new(prenos_s_casom(cas, https, preloz)?)))
+}
+
+/// Prenos cez sieť KLÍČA (pre klienta doplnkov aj plagáty – H31): `https` = overenie servera so zoznamom autorít
+/// Mozilla a časom `cas`; bez času chyba [`BEZ_CASU`]. Bez `https` len `http://`.
+pub fn prenos_s_casom(
+    cas: Option<i64>,
+    https: bool,
+    preloz: lyra_doplnky::klient::Prekladac,
+) -> Result<PrenosSiete, &'static str> {
     let overenie: Option<Box<dyn orchidea_siet::tls::Overovac + Send + Sync>> = if https {
         let (o, _) = orchidea_siet::x509::Overenie::mozilla(cas.ok_or(BEZ_CASU)?);
         Some(Box::new(o))
     } else {
         None
     };
-    Ok(Klient::novy(Box::new(PrenosSiete::novy(overenie).s_prekladom(preloz))))
+    Ok(PrenosSiete::novy(overenie).s_prekladom(preloz))
+}
+
+/// Prenos cez sieť KLÍČA (R435): pri `https` počká na čas zo siete najviac 30 s – len mimo vlákna kreslenia.
+pub fn prenos_siete(https: bool) -> Result<PrenosSiete, &'static str> {
+    let cas = if https { crate::s3::cakaj_na_cas() } else { None };
+    prenos_s_casom(cas, https, prekladac_klica())
 }
 
 /// Klient cez sieť KLÍČA (R435): pri `https` počká na čas zo siete najviac 30 s ([`crate::s3::cakaj_na_cas`]).
@@ -273,7 +289,7 @@ fn cas_hned() -> Option<i64> {
 }
 
 /// Niektorý zapnutý doplnok zbierky je na `https://`.
-fn potrebuje_https(z: &Zbierka) -> bool {
+pub fn potrebuje_https(z: &Zbierka) -> bool {
     z.doplnky().iter().any(|d| d.zapnuty && d.adresa().zabezpecena())
 }
 

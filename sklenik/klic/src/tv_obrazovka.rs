@@ -29,6 +29,9 @@
 //!   Domov → Systém → Nastavenia; jazyk, kalendár mien a veľkosť písma platia hneď, výstup zvuku pri ďalšom
 //!   prehrávaní, rozlíšenie sa nastaví hneď a na kartu (`DOMOV/nastavenia`) sa uloží až po potvrdení – bez neho sa
 //!   o 15 s vráti pôvodné. Teplota a sieť sa obnovujú len pri otvorených Nastaveniach (raz za 3 s).
+//! - **Doplnky LÝRY** (H31, 6. 12. 2026 – `doplnky_tv.rs`): Nastavenia → Doplnky LÝRY → obrazovky C (prehľad
+//!   katalógov, správa doplnkov, zoznam prúdov); sieť a karta (`DOPLNKY/`) vo vlákne `doplnky`, prúd hrá prehrávač
+//!   S3 s úlohou bez servera. Adresy doplnkov ani prúdov nejdú do záznamu.
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -59,6 +62,8 @@ enum Vstup {
     S3(crate::s3::SpravaS3),
     /// I4 (F): správa z vlákna IPTV
     Iptv(crate::iptv::SpravaIptv),
+    /// H31 (A): správa z vlákna doplnkov LÝRY
+    Doplnky(crate::doplnky_tv::SpravaVlakna),
     /// správca systému zavrel štandardný vstup – koniec Domova
     Koniec,
     /// R437: riadok výstupu prehrávača `klic --prehraj --s3`
@@ -1342,7 +1347,7 @@ fn prehraj_s3(
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_))) => ine.push(x),
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
@@ -1573,6 +1578,8 @@ enum KoniecNastaveni {
     KoniecVstupu,
     /// otvoriť Zdroje IPTV (potom späť do Nastavení)
     ZdrojeIptv,
+    /// H31: otvoriť Doplnky LÝRY (potom späť do Nastavení)
+    Doplnky,
 }
 
 /// H26: relácia Nastavení nad Domovom – vlastná slučka (klávesy, stav obrazu, obnova teploty a siete raz za 3 s,
@@ -1764,10 +1771,8 @@ fn relacia_nastaveni(
                 }
                 obnov_udaje!();
             }
-            PrikazSystemu::Doplnky => {
-                // obrazovky doplnkov (C) ešte nemajú hostiteľa v KLÍČI – riadok ostáva, nič sa nestane
-                println!("TV nastavenia: Doplnky LÝRY – obrazovka v KLÍČI zatiaľ nie je");
-            }
+            // H31: obrazovky doplnkov (C) v relácii doplnkov – potom späť do Nastavení
+            PrikazSystemu::Doplnky => return KoniecNastaveni::Doplnky,
             // okno potvrdenia od C (f86fdf5, zameranie na Vrátiť od bbe75a8) – okno sa zavrie samo
             PrikazSystemu::PonechajRezim => {
                 if let Some(p) = potvrdenie.take() {
@@ -1802,6 +1807,146 @@ fn vlakno_iptv(
         }
     }
     iptv.clone()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H31 (A): doplnky LÝRY – Nastavenia → Doplnky LÝRY → obrazovky C, vlákno doplnkov, prehrávač S3 bez servera (D)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H31: vlákno doplnkov (raz za beh procesu) – zbierka v `DOPLNKY/` na karte (R429), klient cez sieť KLÍČA.
+fn vlakno_doplnkov(
+    doplnky: &mut Option<mpsc::Sender<crate::doplnky_tv::PrikazVlakna>>,
+    odosli: &mpsc::Sender<Vstup>,
+) -> Option<mpsc::Sender<crate::doplnky_tv::PrikazVlakna>> {
+    if doplnky.is_none() {
+        let tx = odosli.clone();
+        let spustene = crate::doplnky::karta().and_then(|m| {
+            crate::doplnky_tv::spusti_vlakno(
+                Box::new(crate::doplnky::SuborDoplnkov::nove(m)),
+                Box::new(crate::doplnky_tv::prenos_siete),
+                Box::new(move |s| {
+                    let _ = tx.send(Vstup::Doplnky(s));
+                }),
+            )
+            .map_err(|e| format!("vlákno: {e}"))
+        });
+        match spustene {
+            Ok(t) => *doplnky = Some(t),
+            Err(e) => println!("TV Doplnky: {e}"),
+        }
+    }
+    doplnky.clone()
+}
+
+/// H31: relácia doplnkov nad Nastaveniami – vlastná slučka (klávesy, správy vlákna doplnkov, stav obrazu,
+/// prehrávač). Bez udalosti nič nekreslí (chladný systém). Obrazovku vráti (aj po prehrávaní nanovo otvorenú);
+/// ostatné vstupy odloží do `ine`. Vráti `true`, ak správca systému zavrel vstup.
+#[allow(clippy::too_many_arguments)]
+fn relacia_doplnkov(
+    mut o: Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    vlakno: &mpsc::Sender<crate::doplnky_tv::PrikazVlakna>,
+    v: &Vzhlad,
+    znaky: &mut crate::s3::VstupZnakov,
+    ine: &mut Vec<Vstup>,
+) -> Result<(Obrazovka, bool), String> {
+    use crate::doplnky_tv::{KrokDoplnkov, RelaciaDoplnkov};
+    // H27: meno obrazovky v riadku merania odozvy „TV vstup (Doplnky): kláves → obraz …“
+    o.meno = "Doplnky";
+    let (mut r, prikazy) = RelaciaDoplnkov::nova(st, o.mierka, v.jazyk);
+    for p in prikazy {
+        let _ = vlakno.send(p);
+    }
+    println!("TV Doplnky: otvorené (Nastavenia → Doplnky LÝRY)");
+    // správy vlákna, ktoré prišli počas prehrávania – vybavia sa pred ďalším čakaním
+    let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
+    loop {
+        let kroky = if let Some(s) = odlozene.pop_front() {
+            vec![r.sprava(s)]
+        } else {
+            match prijmi(vstup) {
+                Err(_) | Ok(Vstup::Koniec) => return Ok((o, true)),
+                Ok(Vstup::Doplnky(s)) => vec![r.sprava(s)],
+                Ok(Vstup::Klaves(kod)) if r.pise_text() => {
+                    znaky.klaves(kod).map(|k| r.kluc(k)).into_iter().collect()
+                }
+                Ok(Vstup::Klaves(kod)) => {
+                    ovladac::z_klavesu(kod).and_then(kluc_domova).map(|k| r.kluc(k)).into_iter().collect()
+                }
+                Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
+                    znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
+                }
+                Ok(Vstup::Tlacidlo(t)) => kluc_domova(t).map(|k| r.kluc(k)).into_iter().collect(),
+                Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
+                    let _ = o.stav(StavObrazu::Zapnuty);
+                    if let Some(k) = r.kresli(v) {
+                        o.meno = "Doplnky";
+                        o.prenes(&k);
+                    }
+                    Vec::new()
+                }
+                Ok(Vstup::Obraz(s)) => {
+                    let _ = o.stav(s);
+                    Vec::new()
+                }
+                Ok(x) => {
+                    ine.push(x);
+                    Vec::new()
+                }
+            }
+        };
+        for krok in kroky {
+            for z in &krok.zaznam {
+                println!("TV {z}");
+            }
+            for p in krok.prikazy {
+                let _ = vlakno.send(p);
+            }
+            match krok.krok {
+                KrokDoplnkov::Nic => {}
+                KrokDoplnkov::Kresli => {
+                    if let Some(k) = r.kresli(v) {
+                        o.meno = "Doplnky";
+                        o.prenes(&k);
+                    }
+                }
+                KrokDoplnkov::Zavriet => {
+                    println!("TV Doplnky: zatvorené");
+                    return Ok((o, false));
+                }
+                // prúd z doplnku v prehrávači S3 bez servera (ako VOD IPTV – D b978ca5): posun, OSD, časová os
+                KrokDoplnkov::Prehraj(u) => {
+                    drop(o);
+                    println!("PREHRAVANIE 1");
+                    let mut ine_prud = Vec::new();
+                    let mut titulky = Vec::new();
+                    let (koniec, s3, _) = prehraj_s3(&u, vstup, odosli, None, &mut ine_prud, &mut titulky);
+                    println!("PREHRAVANIE 0");
+                    for x in s3 {
+                        let _ = odosli.send(Vstup::S3(x));
+                    }
+                    // správy vlákna doplnkov počas filmu do relácie, ostatné pre Domov
+                    for x in ine_prud {
+                        match x {
+                            Vstup::Doplnky(s) => odlozene.push_back(s),
+                            x => ine.push(x),
+                        }
+                    }
+                    let o2 = Obrazovka::otvor()?;
+                    if koniec {
+                        return Ok((o2, true));
+                    }
+                    o = o2;
+                    o.meno = "Doplnky";
+                    if let Some(k) = r.kresli(v) {
+                        o.prenes(&k);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
@@ -1858,6 +2003,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let mut znaky = crate::s3::VstupZnakov::default();
     // I4 (F): vlákno IPTV (raz za beh procesu, až pri prvom otvorení Živej TV)
     let mut iptv_vlakno: Option<mpsc::Sender<crate::iptv::PrikazIptv>> = None;
+    // H31 (A): vlákno doplnkov LÝRY (raz za beh procesu, až pri prvom otvorení Doplnkov LÝRY)
+    let mut doplnky_vlakno: Option<mpsc::Sender<crate::doplnky_tv::PrikazVlakna>> = None;
     o.kresli(&d, &v);
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
@@ -2193,6 +2340,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                         return Ok(());
                                     }
                                 }
+                                // H31: Nastavenia → Doplnky LÝRY (obrazovky C), potom späť do Nastavení
+                                KoniecNastaveni::Doplnky => {
+                                    let Some(t) = vlakno_doplnkov(&mut doplnky_vlakno, odosli) else {
+                                        continue;
+                                    };
+                                    let (o2, koniec) =
+                                        relacia_doplnkov(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine)?;
+                                    o = o2;
+                                    if koniec {
+                                        return Ok(());
+                                    }
+                                }
                             }
                         }
                         println!("TV nastavenia: zatvorené");
@@ -2223,6 +2382,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             // I4: správa vlákna IPTV po zatvorení Živej TV (napr. „stav uložený“) – len do záznamu
             Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Zaznam(z))) => println!("TV {z}"),
             Ok(Vstup::Iptv(_)) => {}
+            // H31: správa vlákna doplnkov po zatvorení obrazoviek doplnkov – len do záznamu
+            Ok(Vstup::Doplnky(crate::doplnky_tv::SpravaVlakna::Zaznam(z))) => println!("TV {z}"),
+            Ok(Vstup::Doplnky(_)) => {}
             // premenený vyššie
             Ok(Vstup::Klaves(_)) => {}
             // minúta – vybaví sa na začiatku slučky; R440: termín relácie S3 (hľadanie po pauze v písaní)
@@ -2258,7 +2420,7 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             }
             // počas filmu z USB relácia S3 nebeží – správa sa zahodí
             Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_))) => ine.push(x),
+            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
