@@ -1,0 +1,9 @@
+# H30: moduly jadra Raspberry Pi pre hybridný obraz (claude/hybrid-s2.md 3.2, 3.6 bod 1). Zostaví ich CI
+# (sklenik.yml, úloha moduly-rpi) presne pre jadrá karty kernel8.img (RPi 4, 400) a kernel_2712.img (RPi 5) –
+# to isté jadro, ten istý JADRO_TAG a sklenik/jadro.config (jadro sa nemení, nastavenie musí byť zhodné). KLÍČ ich
+# nahrá len tesne pred hybridom a po ňom uvoľní (chladný systém – GPU len počas hybridu).
+# Riadok: voľba jadra a súbor modulu v strome jadra. Zostaví sa len to, čo je v jadre modulom (=m); voľba
+# priamo v jadre (=y) sa preskočí. Poradie nahrávania určí CI zo závislostí modulov (modinfo depends).
+CONFIG_DRM_V3D drivers/gpu/drm/v3d/v3d.ko
+CONFIG_DRM_SCHED drivers/gpu/drm/scheduler/gpu-sched.ko
+CONFIG_DRM_GEM_SHMEM_HELPER drivers/gpu/drm/drm_shmem_helper.ko

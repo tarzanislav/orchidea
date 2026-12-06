@@ -130,8 +130,133 @@ jobs:
           name: jadro-${{ matrix.id }}
           path: jadro-vystup
 
+  # H30 (6. 12. 2026, vlákno A): moduly jadra pre hybridný obraz – grafický procesor V3D (RPi 4, 400, 5). V jadre karty
+  # ostáva modulom (sklenik/jadro.config) – KLÍČ ho nahrá len tesne pred hybridom a po ňom uvoľní (chladný systém).
+  # Jadro sa NEMENÍ: moduly sa zostavia z toho istého JADRO_TAG a sklenik/jadro.config ako kernel8.img a
+  # kernel_2712.img (nastavenie sa porovná s jadrom karty z pamäte CI; verzie symbolov modversions berie modpost
+  # zo zostaveného vmlinux). Zoznam modulov: sklenik/jadro-moduly.txt. Výstup ide do systému v pamäti (initramfs8)
+  # aj do balíka aktualizácie R264 (/usr/lib/orchidea/moduly/<jadro>/) – dostane sa aj na karty zapísané skôr.
+  # Skutočné jadrá karty moduly overia v QEMU (KLÍČ ich nahrá a hneď uvoľní – úloha obraz).
+  moduly-rpi:
+    name: Moduly jadra pre hybrid – ${{ matrix.meno }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: v8, meno: "RPi 4, 400 (kernel8.img)", defconfig: bcm2711_defconfig, subor: kernel8.img,
+              priecinok: kernel8, stranka: 4096 }
+          - { id: v8-2712, meno: "RPi 5 (kernel_2712.img, stránky 16 kB)", defconfig: bcm2712_defconfig,
+              subor: kernel_2712.img, priecinok: kernel_2712, stranka: 16384 }
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      ARCH: arm64
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pamäť zostavených modulov
+        id: pamat
+        uses: actions/cache/restore@v4
+        with:
+          path: moduly-vystup
+          key: moduly-${{ matrix.id }}-${{ env.JADRO_TAG }}-${{ hashFiles('sklenik/jadro.config', 'sklenik/jadro-moduly.txt') }}
+      - name: Jadro karty z pamäte CI (na porovnanie nastavenia a verzie)
+        if: steps.pamat.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: jadro-vystup
+          key: jadro-${{ matrix.id }}-${{ env.JADRO_TAG }}-${{ hashFiles('sklenik/jadro.config') }}
+      - name: Zostavenie modulov (oficiálne zdrojové kódy + nastavenie ORCHIDEA OS – rovnaké ako jadro karty)
+        if: steps.pamat.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          sh nastroje/balicky.sh bc bison flex libssl-dev make gcc kmod
+          curl -sSfL "https://github.com/raspberrypi/linux/archive/refs/tags/${JADRO_TAG}.tar.gz" | tar xz
+          cd "linux-${JADRO_TAG}"
+          make -s ${{ matrix.defconfig }}
+          scripts/kconfig/merge_config.sh -m .config ../sklenik/jadro.config
+          make -s olddefconfig
+          karta="../jadro-vystup/jadro-${{ matrix.id }}.config"
+          if [ -f "$karta" ]; then
+            if ! cmp -s .config "$karta"; then
+              diff "$karta" .config | head -40
+              echo "::error::H30: nastavenie jadra pre moduly sa líši od jadra karty (iný prekladač na behúni?) – moduly by na jadro karty nesedeli"
+              exit 1
+            fi
+            echo "- ✅ H30 ${{ matrix.priecinok }}: nastavenie jadra zhodné s jadrom karty (${{ matrix.subor }} z pamäte CI)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ℹ️ H30 ${{ matrix.priecinok }}: jadro karty sa práve zostavuje súbežne – zhodu nastavenia overí úloha karty" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          grep -qx "CONFIG_ARM64_$(( ${{ matrix.stranka }} / 1024 ))K_PAGES=y" .config \
+            || { echo "::error::H30: jadro ${{ matrix.subor }} nemá stránky ${{ matrix.stranka }} B"; exit 1; }
+          kos=""
+          while read -r volba ko; do
+            case "$volba" in ''|'#'*) continue ;; esac
+            if grep -qx "$volba=m" .config; then kos="$kos $ko"
+            elif grep -qx "$volba=y" .config; then echo "$volba je priamo v jadre – modul netreba"
+            else echo "::error::H30: $volba nie je v jadre ani modulom"; exit 1; fi
+          done < ../sklenik/jadro-moduly.txt
+          test -n "$kos"
+          echo "moduly:$kos"
+          # verzie symbolov (modversions) berie modpost zo zostaveného vmlinux – preto jadro celé, potom len moduly
+          # zo zoznamu (chýbajúca závislosť = nevyriešený symbol = chyba modpost)
+          make -s -j"$(nproc)" vmlinux
+          make -s -j"$(nproc)" $kos
+          rel=$(cat include/config/kernel.release)
+          d="../moduly-vystup/${{ matrix.priecinok }}"
+          mkdir -p "$d"
+          for k in $kos; do cp "$k" "$d/"; done
+          cp .config "../moduly-vystup/jadro-${{ matrix.id }}.config"
+          echo "$rel" > "../moduly-vystup/jadro-${{ matrix.id }}.release"
+          # poradie nahrávania zo závislostí modulov (modinfo depends) – závislosti najprv
+          python3 -I - "$d" "$rel" "${{ matrix.stranka }}" "${{ matrix.subor }} (${JADRO_TAG})" <<'PY'
+          import pathlib, subprocess, sys
+          d, rel, stranka, popis = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          info = lambda k, pole: subprocess.run(["modinfo", "-F", pole, str(k)], check=True, capture_output=True, text=True).stdout.strip()
+          subory = {info(k, "name"): k.name for k in sorted(d.glob("*.ko"))}
+          zavislosti = {m: [z for z in info(d / s, "depends").split(",") if z] for m, s in subory.items()}
+          for m, zz in zavislosti.items():
+              for z in zz:
+                  if z not in subory:
+                      sys.exit(f"::error::H30: modul {m} potrebuje {z} – nie je v jadre ani v sklenik/jadro-moduly.txt")
+          poradie = []
+          while len(poradie) < len(subory):
+              nove = [m for m in sorted(subory) if m not in poradie and all(z in poradie for z in zavislosti[m])]
+              if not nove:
+                  sys.exit("::error::H30: kruhové závislosti modulov")
+              poradie += nove
+          riadky = [f"# H30: moduly jadra pre hybrid – {popis}; poradie nahrávania (závislosti najprv)",
+                    f"jadro={rel}", f"stranka={stranka}"] + [f"modul={subory[m]}" for m in poradie]
+          (d / "poradie.txt").write_text("\n".join(riadky) + "\n")
+          print("\n".join(riadky))
+          PY
+      - name: Uloženie modulov do pamäte
+        if: steps.pamat.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: moduly-vystup
+          key: ${{ steps.pamat.outputs.cache-primary-key }}
+      - name: Kontrola modulov – vermagic = verzia jadra karty
+        run: |
+          d="moduly-vystup/${{ matrix.priecinok }}"
+          rel=$(cat "moduly-vystup/jadro-${{ matrix.id }}.release")
+          grep -qx "jadro=$rel" "$d/poradie.txt"
+          grep -qx "stranka=${{ matrix.stranka }}" "$d/poradie.txt"
+          for k in $(grep '^modul=' "$d/poradie.txt" | cut -d= -f2); do
+            v=$(modinfo -F vermagic "$d/$k")
+            [ "${v%% *}" = "$rel" ] || { echo "::error::H30: $k má vermagic „$v“, jadro je $rel"; exit 1; }
+            echo "- ✅ H30 ${{ matrix.priecinok }}: $k $(stat -c %s "$d/$k") B – vermagic $v" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moduly-${{ matrix.id }}
+          path: moduly-vystup
+
   klic:
     name: KLÍČ – ${{ matrix.meno }}
+    # H30: moduly jadra pre hybrid idú do balíka aktualizácie (úloha v8); bez nich (chyba úlohy modulov) sa KLÍČ
+    # zostaví aj tak – hybrid na RPi 4/400/5 potom kreslí softvérovo
+    needs: [moduly-rpi]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -388,12 +513,33 @@ jobs:
           echo "- syntetický HE-AAC v2: $(echo "$v" | grep '^RYCHLOST')" | tee -a "$GITHUB_STEP_SUMMARY"
           mv /tmp/odtlacky klic-vystup/zvuk/ODTLACKY.TXT
           cat klic-vystup/zvuk/ODTLACKY.TXT
+      - name: H30 – moduly jadra pre hybrid (V3D – RPi 4, 400, 5)
+        if: matrix.id == 'v8'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: moduly-*
+          path: moduly
+          merge-multiple: true
       - name: R264 – balík aktualizácie po sieti (zberač ho rozošle krabičkám bez napaľovania karty)
         if: matrix.id == 'v8'
         run: |
           b=aktualizacia/klic-aarch64
           mkdir -p "$b/usr/bin" "$b/usr/share/orchidea"
           cp klic-vystup/klic "$b/init"
+          # H30: moduly jadra pre hybrid (V3D – RPi 4, 400, 5) – štartér aj starej karty kopíruje do pamäte všetko pod
+          # usr/, takže modul príde aj na karty zapísané skôr (jadro karty sa nemení; KLÍČ porovná verziu jadra)
+          for j in kernel8 kernel_2712; do
+            if [ -f "moduly/$j/poradie.txt" ]; then
+              mkdir -p "$b/usr/lib/orchidea/moduly/$j"
+              cp moduly/$j/*.ko moduly/$j/poradie.txt "$b/usr/lib/orchidea/moduly/$j/"
+              echo "- H30: moduly $j v balíku – $(grep '^modul=' moduly/$j/poradie.txt | cut -d= -f2 | paste -sd' ') ($(cat moduly/$j/*.ko | wc -c) B)" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::H30: moduly $j chýbajú – hybrid na RPi 4/400/5 bude kresliť softvérovo (llvmpipe)"
+              echo "- ⚠️ H30: moduly $j chýbajú v balíku (úloha moduly-rpi?)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
           cp klic-vystup/hevc_meranie "$b/usr/bin/hevc_meranie"
           cp klic-vystup/media_meranie "$b/usr/bin/media_meranie"
           cp klic-vystup/orchidea-zberac "$b/usr/bin/orchidea-zberac"
@@ -740,6 +886,8 @@ jobs:
   obraz-allwinner:
     name: Karta Allwinner (Tanix TX68) a skúška štartu jadra v QEMU
     needs: [jadro-allwinner, uboot-allwinner, klic]
+    # H30: chyba úlohy modulov hybridu (predchodca úlohy klic) kartu nezastaví – rozhodujú len priame závislosti
+    if: ${{ !cancelled() && needs.jadro-allwinner.result == 'success' && needs.uboot-allwinner.result == 'success' && needs.klic.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
@@ -821,6 +969,8 @@ jobs:
   obraz:
     name: Univerzálna karta a skúšky štartu v QEMU
     needs: [jadro, jadro-odroid, uboot-odroid, klic]
+    # H30: chyba úlohy modulov hybridu (predchodca úlohy klic) kartu nezastaví – rozhodujú len priame závislosti
+    if: ${{ !cancelled() && needs.jadro.result == 'success' && needs.jadro-odroid.result == 'success' && needs.uboot-odroid.result == 'success' && needs.klic.result == 'success' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
@@ -840,6 +990,13 @@ jobs:
         with:
           name: uboot-c4
           path: uboot
+      # H30: moduly jadra pre hybrid (V3D – RPi 4, 400, 5); bez nich karta vznikne aj tak (hybrid kreslí softvérovo)
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: moduly-*
+          path: moduly
+          merge-multiple: true
       - name: Firmvér Raspberry Pi
         run: |
           mkdir -p firmver
@@ -868,6 +1025,12 @@ jobs:
             [ "$v" = 8 ] && for t in klic/klic-v8/film/*; do dalsie="$dalsie usr/share/orchidea/film/$(basename "$t")=$t"; done
             # A11: server zberača len v 64-bitovom systéme (RPi 3 B+ č. 7)
             [ "$v" = 8 ] && dalsie="$dalsie usr/bin/orchidea-zberac=klic/klic-v8/orchidea-zberac"
+            # H30: moduly jadra pre hybrid (V3D) – v systéme pre 64-bitové RPi, KLÍČ ich nahrá len počas hybridu
+            if [ "$v" = 8 ]; then
+              for t in moduly/kernel8/* moduly/kernel_2712/*; do
+                case "$t" in *.ko|*/poradie.txt) dalsie="$dalsie usr/lib/orchidea/moduly/$(basename "$(dirname "$t")")/$(basename "$t")=$t" ;; esac
+              done
+            fi
             python3 nastroje/initramfs.py "klic/klic-v$v/klic" "boot/initramfs$v.cpio.gz" $dalsie
           done
           cp firmver/* jadra/*.dtb jadra/*.img jadra/*.config boot/
@@ -976,6 +1139,33 @@ jobs:
             "$GITHUB_SHA" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
           ls -l boot
           du -sh boot
+      - name: H30 – moduly hybridu sedia na jadrá karty (nastavenie, verzia, vermagic)
+        run: |
+          echo "### H30 – moduly jadra pre hybrid (V3D – RPi 4, 400, 5)" >> "$GITHUB_STEP_SUMMARY"
+          chyby=0
+          for p in "v8 kernel8 kernel8.img" "v8-2712 kernel_2712 kernel_2712.img"; do
+            set -- $p
+            if [ ! -f "moduly/$2/poradie.txt" ]; then
+              echo "- ⚠️ moduly $2 chýbajú – hybrid na tomto jadre bude kresliť softvérovo (llvmpipe)" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            rel=$(zcat "jadra/$3" | grep -a -m1 -o 'Linux version [^ ]*' | cut -d' ' -f3)
+            if ! cmp -s "jadra/jadro-$1.config" "moduly/jadro-$1.config"; then
+              echo "- ❌ moduly $2: nastavenie jadra sa líši od $3" | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1)); continue
+            fi
+            if [ -z "$rel" ] || ! grep -qx "jadro=$rel" "moduly/$2/poradie.txt"; then
+              echo "- ❌ moduly $2: verzia jadra $3 „$rel“ nesedí s poradie.txt" | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1)); continue
+            fi
+            for k in moduly/$2/*.ko; do
+              v=$(modinfo -F vermagic "$k")
+              [ "${v%% *}" = "$rel" ] || { echo "- ❌ $k: vermagic „$v“, jadro $rel" | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1)); }
+            done
+            gzip -dc boot/initramfs8.cpio.gz | grep -a -q "usr/lib/orchidea/moduly/$2/poradie.txt" \
+              || { echo "- ❌ moduly $2 nie sú v systéme v pamäti initramfs8" | tee -a "$GITHUB_STEP_SUMMARY"; chyby=$((chyby+1)); }
+            echo "- ✅ moduly $2 pre $3 (jadro $rel): $(grep '^modul=' "moduly/$2/poradie.txt" | cut -d= -f2 | paste -sd' ') – nastavenie zhodné, vermagic sedí, v initramfs8" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          test $chyby -eq 0
       - name: Kontrola – každý model dostane svoje jadro a svoj systém
         run: |
           echo "### Univerzálna karta – výber podľa modelu" >> "$GITHUB_STEP_SUMMARY"
@@ -1151,6 +1341,16 @@ jobs:
           else
             echo "❌ KLÍČ nezmeral rýchlosť karty" | tee -a "$GITHUB_STEP_SUMMARY"; grep -iE "meri|meranie|mmc" qemu-rpi3.log | tail -20; chyby=$((chyby+1))
           fi
+          # H30: skutočné jadro kernel8.img (to isté ako na RPi 4/400) samo overí moduly hybridu – KLÍČ ich v emulátore
+          # nahrá (finit_module: vermagic aj verzie symbolov) a hneď uvoľní; bez zariadenia V3D sa ovládač len zaregistruje
+          if grep -q "KLÍČ: moduly jadra (H30): skúška kernel8 – .* nahraté a uvoľnené" qemu-rpi3.log; then
+            echo "✅ $(grep -o 'KLÍČ: moduly jadra (H30): .*' qemu-rpi3.log | head -1) – jadro kernel8.img ich prijalo" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [ -f moduly/kernel8/poradie.txt ]; then
+            echo "❌ moduly hybridu (H30) jadro kernel8.img neprijalo alebo neuvoľnilo" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -iE "moduly jadra|v3d|gpu_sched|shmem|disagrees|version magic|Unknown symbol" qemu-rpi3.log | head -20; chyby=$((chyby+1))
+          else
+            echo "⚠️ moduly hybridu (H30) na karte nie sú – skúška v emulátore preskočená" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
           skusaj "Raspberry Pi 2 (ARMv7)" qemu-rpi2.log qm-rpi2.sock qemu-system-arm -M raspi2b -m 1G \
             -kernel boot/kernel7.img -dtb boot/bcm2709-rpi-2-b.dtb -initrd boot/initramfs7.cpio.gz \
             -append "earlycon=pl011,mmio32,0x3f201000 console=ttyAMA0,115200 $spolocne" || chyby=$((chyby+1))
@@ -1182,6 +1382,13 @@ jobs:
             -M virt,gic-version=2 -cpu cortex-a76 -m 1G -kernel boot/kernel_2712.img -initrd boot/initramfs8.cpio.gz \
             -append "earlycon=pl011,0x9000000 console=ttyAMA0 $spolocne" \
             || echo "⚠️ jadro RPi 5 na všeobecnom stroji nenaštartovalo – overí sa na skutočnom RPi 5" | tee -a "$GITHUB_STEP_SUMMARY"
+          # H30: jadro kernel_2712.img (stránky 16 kB) a jeho moduly hybridu – len hlásenie (stroj nie je celé RPi 5)
+          if grep -q "KLÍČ: moduly jadra (H30): skúška kernel_2712 – .* nahraté a uvoľnené" qemu-rpi5.log; then
+            echo "✅ $(grep -o 'KLÍČ: moduly jadra (H30): .*' qemu-rpi5.log | head -1) – jadro kernel_2712.img ich prijalo" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "⚠️ moduly hybridu (H30) pre kernel_2712.img v emulátore neoverené: $(grep -o 'KLÍČ: moduly jadra (H30): .*' qemu-rpi5.log | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -iE "v3d|gpu_sched|shmem|disagrees|version magic|Unknown symbol" qemu-rpi5.log | head -10
+          fi
           # Odroid C4 ani X96 QEMU nemá – ich spoločné jadro a systém sa skúšajú na všeobecnom stroji s procesorom
           # Cortex-A55 (ako S905X3); zavádzače a ovládače dosiek sa overia až na skutočných zariadeniach
           skusaj_bez_obrazovky "Jadro Amlogic S905X3 na procesore Cortex-A55 (nie celý Odroid ani X96)" qemu-odroid.log qemu-system-aarch64 \
@@ -1203,7 +1410,7 @@ jobs:
   vydanie-aktualizacie:
     name: R264 – vydanie aktualizácie krabičiek (aktualizacia-klic)
     needs: [obraz]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: ${{ !cancelled() && needs.obraz.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
