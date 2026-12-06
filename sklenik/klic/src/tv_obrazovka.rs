@@ -738,6 +738,37 @@ fn prijmi_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvErro
     r
 }
 
+/// H42: plagáty, ktoré už čakajú v kanáli hneď za prvým (bez čakania) – relácia ich vloží všetky a obrazovka sa
+/// prekreslí **raz** (predtým celé prekreslenie po každom plagáte, 26 ms na x86, X96 [H] 5–8× viac – pohyb čakal).
+/// Prvá iná správa (kláves) sa vráti a spracuje hneď po kreslení.
+fn dalsie_plagaty(
+    vstup: &mpsc::Receiver<Vstup>,
+    je_plagat: fn(&Vstup) -> bool,
+) -> (Vec<Vstup>, Option<Vstup>) {
+    let mut v = Vec::new();
+    while v.len() < 64 {
+        match prijmi_hned(vstup) {
+            Ok(x) if je_plagat(&x) => v.push(x),
+            Ok(x) => return (v, Some(x)),
+            Err(_) => break,
+        }
+    }
+    (v, None)
+}
+
+fn je_plagat_s3(x: &Vstup) -> bool {
+    matches!(x, Vstup::S3(crate::s3::SpravaS3::Obrazok(..)))
+}
+
+fn je_plagat_iptv(x: &Vstup) -> bool {
+    use crate::iptv::SpravaIptv as S;
+    matches!(x, Vstup::Iptv(S::VodPlagat(..) | S::VodPlagatDetailu(_) | S::Logo(..)))
+}
+
+fn je_plagat_doplnkov(x: &Vstup) -> bool {
+    matches!(x, Vstup::Doplnky(crate::doplnky_tv::SpravaVlakna::Plagat { .. }))
+}
+
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
     // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
@@ -745,6 +776,13 @@ pub fn prikaz() -> i32 {
     if !crate::pozrete::spusti_v_tv() {
         println!("sledovanie pozretého: karta s nastavením ORCHIDEA nie je – vlákno nebeží");
     }
+    // H42: spoločná služba plagátov (S3, IPTV VOD, doplnky) – 3 vlákna s nízkou prioritou spia, kým nepríde
+    // žiadosť; pamäť zmenšených plagátov na karte (`PLAGATY/`), bez karty len RAM
+    let karta = crate::s3::disk_karty().and_then(|d| crate::s3::OddielKarty::spustacieho_disku(&d).ok());
+    if karta.is_none() {
+        println!("TV plagáty: karta s nastavením ORCHIDEA nie je – pamäť plagátov len v RAM");
+    }
+    crate::plagaty::spusti_spolocnu(karta);
     // tlačidlá od správcu systému (a správy vlákna S3 – R434) v jednom kanáli
     let (tx, rx) = mpsc::channel::<Vstup>();
     let tx_s3 = tx.clone();
@@ -863,6 +901,8 @@ fn relacia_iptv(
         r
     };
     let mut minuta = i64::MIN;
+    // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
+    let mut navyse: Option<Vstup> = None;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
         let mut kroky = Vec::new();
@@ -876,11 +916,27 @@ fn relacia_iptv(
             if let Some(t) = r.termin() {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
-            let k = match prijmi_do(vstup, cakaj) {
+            let prijate = match navyse.take() {
+                Some(x) => Ok(x),
+                None => prijmi_do(vstup, cakaj),
+            };
+            let k = match prijate {
                 Err(mpsc::RecvTimeoutError::Timeout) => vec![r.cas_vyprsal(std::time::Instant::now())],
                 Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
                     let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
                     return Ok((o, KoniecIptv::KoniecVstupu));
+                }
+                // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
+                Ok(x @ Vstup::Iptv(_)) if je_plagat_iptv(&x) => {
+                    let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_iptv);
+                    navyse = ina;
+                    std::iter::once(x)
+                        .chain(dalsie)
+                        .filter_map(|x| match x {
+                            Vstup::Iptv(s) => Some(r.sprava(s)),
+                            _ => None,
+                        })
+                        .collect()
                 }
                 Ok(Vstup::Iptv(sprava)) => vec![r.sprava(sprava)],
                 Ok(Vstup::Klaves(kod)) if r.pise_text() => {
@@ -909,6 +965,8 @@ fn relacia_iptv(
             };
             kroky = k;
         }
+        // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
+        let mut kresli = false;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -918,11 +976,7 @@ fn relacia_iptv(
             }
             match krok.krok {
                 KrokIptv::Nic => {}
-                KrokIptv::Kresli => {
-                    if let Some(k) = r.kresli(v) {
-                        o.prenes(&k);
-                    }
-                }
+                KrokIptv::Kresli => kresli = true,
                 KrokIptv::Zavriet => return Ok((o, KoniecIptv::Domov)),
                 KrokIptv::Prehraj(u) => {
                     drop(o);
@@ -993,8 +1047,12 @@ fn relacia_iptv(
                     if let Some(k) = r.kresli(v) {
                         o.prenes(&k);
                     }
+                    kresli = false;
                 }
             }
+        }
+        if kresli && let Some(k) = r.kresli(v) {
+            o.prenes(&k);
         }
     }
 }
@@ -1923,12 +1981,30 @@ fn relacia_doplnkov(
     println!("TV Doplnky: otvorené ({odkial})");
     // správy vlákna, ktoré prišli počas prehrávania – vybavia sa pred ďalším čakaním
     let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
+    // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
+    let mut navyse: Option<Vstup> = None;
     loop {
         let kroky = if let Some(s) = odlozene.pop_front() {
             vec![r.sprava(s)]
         } else {
-            match prijmi(vstup) {
+            let prijate = match navyse.take() {
+                Some(x) => Ok(x),
+                None => prijmi(vstup),
+            };
+            match prijate {
                 Err(_) | Ok(Vstup::Koniec) => return Ok((o, true)),
+                // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
+                Ok(x @ Vstup::Doplnky(_)) if je_plagat_doplnkov(&x) => {
+                    let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_doplnkov);
+                    navyse = ina;
+                    std::iter::once(x)
+                        .chain(dalsie)
+                        .filter_map(|x| match x {
+                            Vstup::Doplnky(s) => Some(r.sprava(s)),
+                            _ => None,
+                        })
+                        .collect()
+                }
                 Ok(Vstup::Doplnky(s)) => vec![r.sprava(s)],
                 Ok(Vstup::Klaves(kod)) if r.pise_text() => {
                     znaky.klaves(kod).map(|k| r.kluc(k)).into_iter().collect()
@@ -1956,6 +2032,8 @@ fn relacia_doplnkov(
                 }
             }
         };
+        // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
+        let mut kresli = false;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -1965,12 +2043,7 @@ fn relacia_doplnkov(
             }
             match krok.krok {
                 KrokDoplnkov::Nic => {}
-                KrokDoplnkov::Kresli => {
-                    if let Some(k) = r.kresli(v) {
-                        o.meno = "Doplnky";
-                        o.prenes(&k);
-                    }
-                }
+                KrokDoplnkov::Kresli => kresli = true,
                 KrokDoplnkov::Zavriet => {
                     println!("TV Doplnky: zatvorené");
                     return Ok((o, false));
@@ -2031,8 +2104,13 @@ fn relacia_doplnkov(
                     if let Some(k) = r.kresli(v) {
                         o.prenes(&k);
                     }
+                    kresli = false;
                 }
             }
+        }
+        if kresli && let Some(k) = r.kresli(v) {
+            o.meno = "Doplnky";
+            o.prenes(&k);
         }
     }
 }
@@ -2127,6 +2205,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let mut obraz = StavObrazu::Zapnuty;
     // obraz zhasol tlačidlom Vypnúť – po prebudení zameranie na predvolený prvok
     let mut po_vypnuti = false;
+    // H42: správa vybratá spolu s plagátmi S3 – spracuje sa hneď po ich kreslení
+    let mut navyse: Option<Vstup> = None;
     loop {
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
@@ -2154,7 +2234,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         }
         // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
         // časovača (prebudí ho tlačidlo alebo správca systému)
-        let prijate = if obraz == StavObrazu::Zapnuty {
+        let prijate = if let Some(x) = navyse.take() {
+            Ok(x)
+        } else if obraz == StavObrazu::Zapnuty {
             // R440: čakajúce hľadanie S3 (pauza v písaní) skráti spánok
             let mut cakaj = do_dalsej_minuty(teraz_unix_ms());
             if let Some(t) = s3.as_ref().and_then(|r| r.najblizsi_termin()) {
@@ -2260,7 +2342,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             }
             Ok(Vstup::S3(sprava)) => {
                 if let Some(r) = s3.as_mut() {
-                    let krok = r.sprava(sprava);
+                    let plagat = matches!(sprava, crate::s3::SpravaS3::Obrazok(..));
+                    let mut krok = r.sprava(sprava);
+                    // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
+                    if plagat {
+                        let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_s3);
+                        navyse = ina;
+                        for x in dalsie {
+                            if let Vstup::S3(s) = x {
+                                krok.pridaj(r.sprava(s));
+                            }
+                        }
+                    }
                     // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
                     if let Some(uloha) = vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v) {
                         drop(o);

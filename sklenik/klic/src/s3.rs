@@ -32,6 +32,8 @@
 //!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
 //!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; od 6. 12. zmenšený
 //!   náhľad servera vo WebP `?w=`, pri chybe originál); [`plagat_pre_ziadost`] pre žiadosti obrazoviek C.
+//!   **H42:** v procese TV obrázky sťahuje spoločná služba plagátov ([`crate::plagaty`] – priorita viditeľných,
+//!   súbežne, pamäť RAM a karta); relácia posiela celý zoznam obrazovky (`PrikazS3::Obrazky`) len pri zmene.
 //! - **R433 vlákno S3** ([`spusti_vlakno`]) – sieť mimo slučky obrazovky: príkazy ([`PrikazS3`]) dnu, správy
 //!   ([`SpravaS3`] – priamo udalosti obrazoviek C) von cez funkciu hostiteľa (ten ich vloží do svojho jediného
 //!   kanála). Párovanie sa pýta servera podľa jeho `interval` len kým nepríde iný príkaz; inak vlákno spí na
@@ -1129,6 +1131,9 @@ pub enum PrikazS3 {
     Domov,
     /// obrázok pre domov alebo detail (C `potrebne_obrazky`); `mierka` = šírka výstupu / 1920
     Obrazok { ziadost: orchidea_tv::s3::ZiadostObrazka, mierka: f32 },
+    /// H42: **celý** zoznam chýbajúcich obrázkov obrazovky v poradí priority (nahradí predošlý – čo v ňom nie je,
+    /// sa zruší); s bežiacou službou plagátov ([`crate::plagaty`]) ich sťahuje ona, inak vlákno po jednom
+    Obrazky { ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>, mierka: f32 },
     /// detail položky (`GET /items/{id}`)
     Polozka(String),
     /// deti položky – sezóny seriálu alebo diely sezóny (`GET /items/{id}/children`)
@@ -1563,12 +1568,21 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
+    // H42: plagáty doručuje služba plagátov z vlastných vlákien – posielanie je spoločné
+    let posli = std::sync::Arc::new(std::sync::Mutex::new(posli));
+    let posli_plagatov = std::sync::Arc::clone(&posli);
+    let dorucenie: crate::plagaty::Dorucenie = std::sync::Arc::new(move |id: &str, p| {
+        (posli_plagatov.lock().unwrap_or_else(|e| e.into_inner()))(SpravaS3::Obrazok(id.to_string(), p))
+    });
+    let posli: Box<dyn Fn(SpravaS3) + Send> =
+        Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     std::thread::Builder::new().name("s3".into()).spawn(move || {
         let mut v = VlaknoS3 {
             m: miesto,
             profil,
             vytvor,
             posli,
+            dorucenie,
             klient: None,
             overenie_od: None,
             film: None,
@@ -1601,6 +1615,23 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
                 obrazky.push_back(p);
                 continue;
             }
+            // H42: nový zoznam obrazovky – službe plagátov, inak do fronty vlákna (nepotrebné z nej preč)
+            if let PrikazS3::Obrazky { ziadosti, mierka } = p {
+                match crate::plagaty::sluzba() {
+                    Some(sl) => v.obrazky_sluzbe(sl, ziadosti, mierka),
+                    None => {
+                        obrazky.retain(|x| {
+                            matches!(x, PrikazS3::Obrazok { ziadost, .. } if ziadosti.iter().any(|z| z.id == ziadost.id))
+                        });
+                        for ziadost in ziadosti {
+                            if !obrazky.iter().any(|x| matches!(x, PrikazS3::Obrazok { ziadost: z, .. } if z.id == ziadost.id)) {
+                                obrazky.push_back(PrikazS3::Obrazok { ziadost, mierka });
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if let PrikazS3::Parovanie { meno } = &p {
                 v.parovanie(meno, &rx, &mut odlozeny);
             } else if let PrikazS3::Prepoj(skupina) = &p {
@@ -1618,6 +1649,8 @@ struct VlaknoS3<M> {
     profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
     vytvor: VytvorKlienta,
     posli: Box<dyn Fn(SpravaS3) + Send>,
+    /// H42: doručenie plagátu zo služby plagátov (to isté posielanie)
+    dorucenie: crate::plagaty::Dorucenie,
     klient: Option<lyra_s3::Klient>,
     /// kedy vznikol overovač `https://` (čas v ňom) – po [`OVERENIE_PLATI`] nový klient
     overenie_od: Option<Instant>,
@@ -1664,6 +1697,34 @@ fn siet_z_riadku(r: &str) -> Option<(u64, u64, bool)> {
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     fn chyba(&self, operacia: &'static str, druh: &'static str) {
         (self.posli)(SpravaS3::Chyba { operacia, druh });
+    }
+
+    /// H42: zoznam obrázkov obrazovky → služba plagátov: adresa zmenšeného obrázka servera (`?w=`), potom originál.
+    /// Adresy ostávajú vo vláknach (nikdy do záznamu).
+    fn obrazky_sluzbe(
+        &mut self,
+        sl: &crate::plagaty::Plagaty,
+        ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>,
+        mierka: f32,
+    ) {
+        let d = std::sync::Arc::clone(&self.dorucenie);
+        let len_originaly = self.originaly_obrazkov;
+        let Some(k) = self.klient() else { return };
+        let z: Vec<crate::plagaty::Ziadost> = ziadosti
+            .into_iter()
+            .filter_map(|z| {
+                let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
+                let w = u32::try_from(sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA).ok();
+                let original = k.adresa_obrazka(&z.odkaz, None).ok()?.to_string();
+                let mut adresy = Vec::new();
+                if !len_originaly && let Some(u) = w.and_then(|w| k.adresa_obrazka(&z.odkaz, Some(w)).ok()) {
+                    adresy.push(u.to_string());
+                }
+                adresy.push(original);
+                Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None })
+            })
+            .collect();
+        sl.nastav("s3", d, z);
     }
 
     /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
@@ -1816,8 +1877,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     Err(_) => self.chyba("obrázok", "server alebo formát"),
                 }
             }
-            // R444: obsluhuje slučka vlákna (`prepojenie`) – sem sa nedostane
-            PrikazS3::Prepoj(_) => {}
+            // R444: obsluhuje slučka vlákna (`prepojenie`) – sem sa nedostane; H42 `Obrazky` tiež
+            PrikazS3::Prepoj(_) | PrikazS3::Obrazky { .. } => {}
             PrikazS3::VelkostTitulkov(t) => {
                 let ok = self.m.otvor().and_then(|o| uloz_velkost_titulkov(o.priecinok(), t)).is_ok();
                 (self.posli)(SpravaS3::Zaznam(format!(
@@ -2398,6 +2459,8 @@ pub struct RelaciaS3 {
     mierka: f32,
     /// R444: skupina → meno služby z posledných údajov nastavení (pre obrazovku prepojenia)
     mena_sluzieb: Vec<(String, String)>,
+    /// H42: posledný zoznam obrázkov poslaný vláknu (nový sa pošle len pri zmene)
+    poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
 }
 
 /// Výsledok kroku relácie.
@@ -2411,6 +2474,17 @@ pub struct VysledokS3 {
 impl VysledokS3 {
     fn nic() -> VysledokS3 {
         VysledokS3 { krok: KrokS3::Nic, prikazy: Vec::new(), zaznam: Vec::new() }
+    }
+
+    /// H42: zlúči ďalší výsledok (viac plagátov naraz – jedno kreslenie); iný krok ako kreslenie má prednosť.
+    pub fn pridaj(&mut self, d: VysledokS3) {
+        self.prikazy.extend(d.prikazy);
+        self.zaznam.extend(d.zaznam);
+        match d.krok {
+            KrokS3::Nic => {}
+            KrokS3::Kresli if self.krok != KrokS3::Nic => {}
+            k => self.krok = k,
+        }
     }
 }
 
@@ -2426,6 +2500,7 @@ impl RelaciaS3 {
                 hladanie: None,
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
+                poslane_obrazky: Vec::new(),
                 stupnica,
                 mierka,
             },
@@ -2600,6 +2675,11 @@ impl RelaciaS3 {
         self.obrazovka = ObrazovkaS3::Ziadna;
         self.spat.clear();
         self.hladanie = None;
+        // H42: čakajúce plagáty preč (chladne)
+        if !self.poslane_obrazky.is_empty() {
+            self.poslane_obrazky.clear();
+            v.prikazy.push(PrikazS3::Obrazky { ziadosti: Vec::new(), mierka: self.mierka });
+        }
         v.prikazy.push(PrikazS3::Stav);
         v.krok = KrokS3::Zavriet;
     }
@@ -2608,13 +2688,20 @@ impl RelaciaS3 {
     /// pauzu v písaní (R440).
     fn ziadosti(&mut self, v: &mut VysledokS3, pauza: bool) {
         let mierka = self.mierka;
+        // H42: obrazovka zabudne vypýtané obrázky → celý zoznam chýbajúcich v poradí obrazovky (služba plagátov
+        // nahradí predošlý zoznam, nepotrebné zruší); pošle sa len pri zmene
         let obrazky = match &mut self.obrazovka {
-            ObrazovkaS3::Domov(d) => d.potrebne_obrazky(),
+            ObrazovkaS3::Domov(d) => {
+                d.zabudni_ziadosti();
+                d.potrebne_obrazky()
+            }
             ObrazovkaS3::Detail(detail) => {
                 v.prikazy.extend(detail.potrebne_deti().into_iter().map(PrikazS3::Deti));
+                detail.zabudni_ziadosti();
                 detail.potrebne_obrazky()
             }
             ObrazovkaS3::Kniznica(k) => {
+                k.zabudni_ziadosti();
                 if let Some(f) = k.potrebna_strana() {
                     if pauza {
                         // novšia nahradí staršiu
@@ -2628,7 +2715,10 @@ impl RelaciaS3 {
             }
             _ => Vec::new(),
         };
-        v.prikazy.extend(obrazky.into_iter().map(|ziadost| PrikazS3::Obrazok { ziadost, mierka }));
+        if self.poslane_obrazky != obrazky {
+            self.poslane_obrazky.clone_from(&obrazky);
+            v.prikazy.push(PrikazS3::Obrazky { ziadosti: obrazky, mierka });
+        }
     }
 
     /// Kláves ovládača.
@@ -2839,6 +2929,8 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Obrazok(id, p) => {
+                // H42: prišiel – zo zoznamu poslaného vláknu (ďalší zoznam sa tak pošle len pri skutočnej zmene)
+                self.poslane_obrazky.retain(|z| z.id != id);
                 let a = match &mut self.obrazovka {
                     ObrazovkaS3::Domov(dm) => dm.udalost(orchidea_tv::s3::UdalostDomovaS3::Obrazok(id, p)),
                     ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Obrazok(id, p)),
@@ -4230,9 +4322,9 @@ mod skusky {
         let ziadosti: Vec<String> = v
             .prikazy
             .iter()
-            .filter_map(|p| match p {
-                PrikazS3::Obrazok { ziadost, .. } => Some(ziadost.id.clone()),
-                _ => None,
+            .flat_map(|p| match p {
+                PrikazS3::Obrazky { ziadosti, .. } => ziadosti.iter().map(|z| z.id.clone()).collect(),
+                _ => Vec::new(),
             })
             .collect();
         assert_eq!(ziadosti, ["m1", "m2"]);
@@ -4287,8 +4379,14 @@ mod skusky {
         // po filme sa domov servera obnoví (riadok „Pokračovať“), len raz
         assert!(v.prikazy.contains(&PrikazS3::Domov) && !r.domov_zastaraly, "{:?}", v.prikazy);
         // Domov na ovládači → koniec relácie, vlákno dostane Stav (ukončí prípadné otázky párovania)
+        // (H42: pred ním zrušenie čakajúcich plagátov)
         let v = r.kluc(orchidea_tv::Kluc::Domov);
-        assert_eq!((v.krok, v.prikazy), (KrokS3::Zavriet, vec![PrikazS3::Stav]));
+        assert_eq!((v.krok, v.prikazy.last()), (KrokS3::Zavriet, Some(&PrikazS3::Stav)));
+        assert!(
+            v.prikazy[..v.prikazy.len() - 1]
+                .iter()
+                .all(|p| matches!(p, PrikazS3::Obrazky { ziadosti, .. } if ziadosti.is_empty()))
+        );
         assert!(!r.kresli_sa());
         // záznam bez adries
         assert!(v.zaznam.iter().all(|z| !z.contains("/i/")));
@@ -4578,8 +4676,9 @@ mod skusky {
         // Ponuka na domove → knižnica Filmy a hneď žiadosť o prvú stranu
         let v = r.kluc(Kluc::Ponuka);
         assert_eq!(v.krok, KrokS3::Kresli);
+        // (H42: plagáty domova, ktoré ešte neprišli, sa zrušia – prázdny zoznam)
         let f = match v.prikazy.as_slice() {
-            [PrikazS3::Polozky(f)] => f.clone(),
+            [PrikazS3::Polozky(f), PrikazS3::Obrazky { ziadosti, .. }] if ziadosti.is_empty() => f.clone(),
             x => panic!("{x:?}"),
         };
         assert_eq!(f.druh.as_deref(), Some("movie"));
@@ -4591,7 +4690,9 @@ mod skusky {
         .unwrap();
         let v = r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
         assert!(
-            v.prikazy.iter().any(|p| matches!(p, PrikazS3::Obrazok { ziadost, .. } if ziadost.id == "k1")),
+            v.prikazy.iter().any(
+                |p| matches!(p, PrikazS3::Obrazky { ziadosti, .. } if ziadosti.iter().any(|z| z.id == "k1"))
+            ),
             "{:?}",
             v.prikazy
         );
@@ -4602,8 +4703,10 @@ mod skusky {
         let d = lyra_s3::typy::rozober_detail(br#"{"id":"k1","kind":"movie","title":"K"}"#).unwrap();
         assert_eq!(r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d)))).krok, KrokS3::Kresli);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)) && r.spat.len() == 2);
+        // (H42: knižnica znova vypýta plagát, ktorý ešte nemá – zoznam pre službu plagátov)
         let v = r.kluc(Kluc::Spat);
-        assert_eq!((v.krok, v.prikazy.is_empty()), (KrokS3::Kresli, true));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(v.prikazy.iter().all(|p| matches!(p, PrikazS3::Obrazky { .. })), "{:?}", v.prikazy);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Kniznica(_)));
         // Späť z mriežky ide najprv na záložky (C), zo záložiek zavrie knižnicu
         for _ in 0..3 {
