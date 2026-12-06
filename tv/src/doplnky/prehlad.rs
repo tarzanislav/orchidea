@@ -23,6 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 const NAJVIAC_PLAGATOV: usize = 60;
+/// Medzera medzi kartami v riadku (bodov × mierka) – ako na domove servera médií.
+const MEDZERA_KARIET: f32 = 18.0;
+
 /// Ďalšia strana sa vypýta, keď je zameraná karta najviac toľko od konca.
 const PRED_KONCOM: usize = 3;
 
@@ -39,9 +42,10 @@ impl TvarKarty {
     /// Šírka a výška karty v bodoch referenčnej stupnice.
     fn rozmery(self) -> (f32, f32) {
         match self {
+            // kompaktné ako na domove servera médií (zásada vlastníka 6. 12. 16:46)
             TvarKarty::Plagat => (150.0, 225.0),
-            TvarKarty::Stvorec => (180.0, 180.0),
-            TvarKarty::Siroky => (300.0, 168.75),
+            TvarKarty::Stvorec => (150.0, 150.0),
+            TvarKarty::Siroky => (240.0, 135.0),
         }
     }
 }
@@ -346,7 +350,7 @@ impl PrehladDoplnkov {
 
     fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
         let (w, _, _) = self.rozmery_riadku(tvar);
-        let g = self.stupnica.rozmer(24.0);
+        let g = self.stupnica.rozmer(MEDZERA_KARIET);
         (((W - TV_OKRAJ_X - self.lavy + g) / (w + g)).floor() as usize).max(1)
     }
 
@@ -778,7 +782,7 @@ impl PrehladDoplnkov {
                 y += rozstup_riadkov(st.text);
             }
         }
-        let g = r(24.0);
+        let g = r(MEDZERA_KARIET);
         let vys = self.vysledky.is_some();
         // okno žánrov stojí samo – riadky sa pod ním nekreslia
         // pod viditeľnými riadkami vykuká ďalší (naznak = true)
