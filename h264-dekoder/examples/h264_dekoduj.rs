@@ -14,7 +14,7 @@ fn main() {
     let mut out = Vec::new();
     let mut obrazov = 0;
     for (i, n) in jednotky_annex_b(&tok).into_iter().enumerate() {
-        if let Err(e) = d.nal(n) {
+        if let Err(e) = d.spracuj(n) {
             eprintln!("NAL {i}: {e}");
             std::process::exit(1);
         }
@@ -23,7 +23,7 @@ fn main() {
             obrazov += 1;
         }
     }
-    d.koniec().expect("koniec");
+    d.dokonci_tok().expect("koniec");
     while let Some(o) = d.obraz() {
         o.zapis_yuv(&mut out);
         obrazov += 1;

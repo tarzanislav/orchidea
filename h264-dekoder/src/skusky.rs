@@ -23,13 +23,13 @@ fn dekoduj(tok: &[u8]) -> (Vec<u8>, usize, bool) {
     let mut d = Dekoder::novy();
     let (mut out, mut n, mut chyba) = (Vec::new(), 0, false);
     for j in jednotky_annex_b(tok) {
-        chyba |= d.nal(j).is_err();
+        chyba |= d.spracuj(j).is_err();
         while let Some(o) = d.obraz() {
             o.zapis_yuv(&mut out);
             n += 1;
         }
     }
-    chyba |= d.koniec().is_err();
+    chyba |= d.dokonci_tok().is_err();
     while let Some(o) = d.obraz() {
         o.zapis_yuv(&mut out);
         n += 1;
@@ -87,12 +87,116 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..1000 {
-        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H][k % 5].to_vec();
+    for k in 0..1200 {
+        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O][k % 6].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);
         }
         let _ = dekoduj(&t);
+    }
+}
+
+/// MINI_O: Main s CAVLC, 12 obrazov, I každých 5 obrazov s otvorenou skupinou obrazov (I bez IDR, vedúce obrazy B),
+/// SPS a PPS pred každým obrazom I.
+const MINI_O: &[u8] = include_bytes!("../skusky/mini_o.264");
+
+/// Obrazy prehrávacieho rozhrania ako YUV a POC.
+fn snimky(o: &[crate::Obraz]) -> Vec<(i32, Vec<u8>)> {
+    o.iter()
+        .map(|o| {
+            let mut v = Vec::new();
+            o.zapis_yuv(&mut v);
+            (o.poc(), v)
+        })
+        .collect()
+}
+
+fn prehraj(d: &mut Dekoder, jednotky: &[&[u8]]) -> Vec<crate::Obraz> {
+    let mut out = Vec::new();
+    for (i, j) in jednotky.iter().enumerate() {
+        out.extend(d.nal_s_id(j, i as u64));
+    }
+    out.extend(d.koniec());
+    out
+}
+
+#[test]
+fn mini_o_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI_O);
+    assert!(!chyba);
+    assert_eq!((n, odtlacok(&out)), (12, 0x14a8_9629_6237_1454));
+}
+
+/// Prehrávacie rozhranie dáva tie isté obrazy ako prísne; NV12 s krokom zodpovedá YUV; značky paketov sedia.
+#[test]
+fn prehravanie_nv12_a_znacky() {
+    let jednotky = jednotky_annex_b(MINI_O);
+    let mut d = Dekoder::novy();
+    let obrazy = prehraj(&mut d, &jednotky);
+    assert_eq!(d.chyb(), 0);
+    let (cely, n, _) = dekoduj(MINI_O);
+    assert_eq!(obrazy.len(), n);
+    assert_eq!(snimky(&obrazy).into_iter().flat_map(|(_, v)| v).collect::<Vec<_>>(), cely);
+    let mut idcka: Vec<u64> = obrazy.iter().map(|o| o.id_paketu().expect("značka paketu")).collect();
+    idcka.sort_unstable();
+    idcka.dedup();
+    assert_eq!(idcka.len(), obrazy.len());
+    for o in &obrazy {
+        let (w, v) = (o.sirka_okna(), o.vyska_okna());
+        let (ky, kuv) = (w + 8, w + 6);
+        let (mut y, mut uv) = (vec![0u8; ky * v], vec![0u8; kuv * v / 2]);
+        o.zapis_nv12(&mut y, ky, &mut uv, kuv).unwrap();
+        let mut yuv = Vec::new();
+        o.zapis_yuv(&mut yuv);
+        for r in 0..v {
+            assert_eq!(&y[r * ky..r * ky + w], &yuv[r * w..(r + 1) * w]);
+        }
+        let (cb, cr) = yuv[w * v..].split_at(w * v / 4);
+        for r in 0..v / 2 {
+            for x in 0..w / 2 {
+                assert_eq!(
+                    (uv[r * kuv + 2 * x], uv[r * kuv + 2 * x + 1]),
+                    (cb[r * w / 2 + x], cr[r * w / 2 + x])
+                );
+            }
+        }
+        assert!(o.zapis_nv12(&mut y, w - 1, &mut uv, kuv).is_err());
+    }
+}
+
+/// Vstup do toku v strede (pred druhým obrazom I bez IDR): vedúce obrazy B sa nevydajú, ostatné sú zhodné s
+/// koncom úplného dekódovania; po reset() to isté.
+#[test]
+fn prehravanie_od_stredu_a_reset() {
+    let jednotky = jednotky_annex_b(MINI_O);
+    // druhá SPS = začiatok druhej skupiny obrazov
+    let k = jednotky.iter().enumerate().filter(|(_, j)| j[0] & 0x1f == 7).nth(1).map(|(i, _)| i).unwrap();
+    let cele = snimky(&prehraj(&mut Dekoder::novy(), &jednotky));
+    let mut d = Dekoder::na_prehravanie();
+    let od_stredu = snimky(&prehraj(&mut d, &jednotky[k..]));
+    assert!(!od_stredu.is_empty() && od_stredu.len() < cele.len());
+    let koniec: Vec<_> = cele[cele.len() - od_stredu.len()..].iter().map(|(_, v)| v.clone()).collect();
+    assert_eq!(od_stredu.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), koniec);
+    // reset uprostred a znova od vstupného bodu
+    let mut d = Dekoder::na_prehravanie();
+    let _ = prehraj(&mut d, &jednotky[..k + 3]);
+    d.reset();
+    let po_resete = snimky(&prehraj(&mut d, &jednotky[k..]));
+    assert_eq!(po_resete.len(), od_stredu.len());
+    assert!(po_resete.iter().zip(&od_stredu).all(|(a, b)| a.1 == b.1));
+}
+
+/// Preskakovanie nereferenčných obrazov: menej obrazov, každý zhodný s obrazom s rovnakým POC.
+#[test]
+fn preskakovanie_nereferencnych() {
+    let jednotky = jednotky_annex_b(MINI_B);
+    let cele = snimky(&prehraj(&mut Dekoder::novy(), &jednotky));
+    let mut d = Dekoder::novy();
+    d.preskakuj_nereferencne(true);
+    let vybrane = snimky(&prehraj(&mut d, &jednotky));
+    assert!(!vybrane.is_empty() && vybrane.len() < cele.len());
+    for (poc, v) in &vybrane {
+        assert_eq!(&cele.iter().find(|c| c.0 == *poc).unwrap().1, v);
     }
 }
