@@ -26,6 +26,10 @@ on:
         description: "A/B rýchlosti: commit (sha), s ktorým sa porovná na tom istom stroji (prázdne = bez porovnania)"
         required: false
         default: ""
+      profil:
+        description: "Profil inštrukcií (callgrind) na toku, napr. c_1080 alebo m_b_1080 (prázdne = bez profilu)"
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -389,3 +393,18 @@ jobs:
               echo "| AB $t | $v | $na | $nb | $(( (nb - na) * 100 / (na > 0 ? na : 1) )) % |" | tee -a "$GITHUB_STEP_SUMMARY"
             done
           done
+      - name: Profil inštrukcií (callgrind) – najdrahšie funkcie na danej architektúre
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.profil != '' }}
+        shell: bash
+        env:
+          TOK: ${{ inputs.profil }}
+        run: |
+          case "$TOK" in *[!a-z0-9_]*) echo "neplatné meno toku"; exit 1;; esac
+          sh nastroje/balicky.sh valgrind
+          CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --locked --release -p orchidea-h264-dekoder \
+            --example h264_dekoduj --target-dir /tmp/profil-target
+          valgrind --tool=callgrind --callgrind-out-file=/tmp/cg.out /tmp/profil-target/release/examples/h264_dekoduj \
+            "toky/$TOK.264" /dev/null 2>&1 | tail -3
+          echo "### H.264 – profil $TOK (callgrind), ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          callgrind_annotate /tmp/cg.out | sed -n '/^Ir/,$p' | head -40 | cut -c1-170 | tee -a "$GITHUB_STEP_SUMMARY"
+          callgrind_annotate --inclusive=yes /tmp/cg.out | sed -n '/^Ir/,$p' | head -45 | cut -c1-170
