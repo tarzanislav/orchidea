@@ -143,6 +143,8 @@ struct Rozlozenie {
     /// účarie mena zameraného okrúhleho tlačidla
     napoveda: Option<f32>,
     hero_dole: f32,
+    /// celý opis pod hlavnou časťou (veľké písmo – v hlavnej časti sa skrátil): riadky a účaria
+    dej: Vec<(String, f32)>,
     sezony_y: f32,
     sezony_h: f32,
     karty_y: f32,
@@ -903,11 +905,23 @@ impl DetailS3 {
         let pw = Self::sirka_plagatu(&self.stupnica);
         let s_plagatom = W - 2.0 * TV_OKRAJ_X - pw - r(48.0) >= r(900.0);
         let mut riadkov = if self.je_serial() { RIADKOV_POPISU_SERIALU } else { RIADKOV_POPISU };
-        let mut ro = self.rozloz_s(s_plagatom, riadkov);
+        let plny = riadkov;
+        let mut ro = self.rozloz_s(s_plagatom, riadkov, false);
         let dno = H - TV_OKRAJ_Y;
         while riadkov > 0 && ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) > dno {
             riadkov -= 1;
-            ro = self.rozloz_s(s_plagatom, riadkov);
+            ro = self.rozloz_s(s_plagatom, riadkov, false);
+        }
+        // opis sa skrátil (alebo vypadol): celý pod hlavnou časťou
+        let skrateny = {
+            let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
+            self.detail.suhrn.popis.as_deref().is_some_and(|p| {
+                !p.trim().is_empty()
+                    && prvky_tv::zalom(&m, p, ro.stlpec_w, self.stupnica.text).len() > riadkov
+            })
+        };
+        if riadkov < plny && skrateny {
+            ro = self.rozloz_s(s_plagatom, riadkov, true);
         }
         self.roz = ro;
         self.posun_y = self.posun_y_pre(self.zona);
@@ -918,7 +932,7 @@ impl DetailS3 {
         st.rozmer(300.0).min((H - 2.0 * TV_OKRAJ_Y) * 0.62 / 1.5).min(W * 0.24)
     }
 
-    fn rozloz_s(&self, s_plagatom: bool, riadkov: usize) -> Rozlozenie {
+    fn rozloz_s(&self, s_plagatom: bool, riadkov: usize, dej_pod: bool) -> Rozlozenie {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
@@ -1017,6 +1031,21 @@ impl DetailS3 {
         }
         ro.hero_dole = dole.max(ro.plagat.y + ro.plagat.h) + r(24.0);
         let mut dole = ro.hero_dole;
+        if dej_pod && let Some(p) = s.popis.as_deref() {
+            let sirka = W - 2.0 * TV_OKRAJ_X;
+            let mut riadky = prvky_tv::zalom(&m, p, sirka, st.text);
+            if riadky.len() > 6 {
+                riadky.truncate(6);
+                let posledny = riadky[5].clone() + "…";
+                riadky[5] = skrat(&m, &posledny, sirka, st.text);
+            }
+            let mut z = prvy_pod(dole, r(8.0), st.text);
+            for t in riadky {
+                ro.dej.push((t, z));
+                z += rozstup_riadkov(st.text);
+            }
+            dole = spodok(z - rozstup_riadkov(st.text), st.text) + r(12.0);
+        }
         let pod_kartou =
             |kh: f32| 28.0 + kh * 0.03 + 1.35 * st.popis.velkost + 2.0 * rozstup_riadkov(st.popis) + 4.0;
         // seriál: sezóny a diely
@@ -1906,6 +1935,11 @@ impl DetailS3 {
         for (txt, z) in &ro.popis {
             if vidno(*z, st.text) {
                 k.text(txt, x, z - py, st.text, t.text);
+            }
+        }
+        for (txt, z) in &ro.dej {
+            if vidno(*z, st.text) {
+                k.text(txt, TV_OKRAJ_X, z - py, st.text, t.text);
             }
         }
         self.tlacidla(&mut k, v);

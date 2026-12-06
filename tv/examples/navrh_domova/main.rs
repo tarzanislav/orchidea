@@ -143,6 +143,13 @@ fn main() {
         let mut f = DetailS3::novy(ukazka::detail_filmu_s3(), st);
         obsluz(&mut f);
         uloz(&f.kresli(&v, 1.0).p, &var, &format!("s3_detail_film{pripona}.png"));
+        // pod hlavnou časťou: opis (pri veľkom písme), tvorcovia, herci
+        let mut f2 = f.clone();
+        for k in [Kluc::Dole, Kluc::Dole] {
+            f2.udalost(UdalostDetailuS3::Kluc(k));
+            obsluz(&mut f2);
+        }
+        uloz(&f2.kresli(&v, 1.0).p, &var, &format!("s3_detail_film_tvorcovia{pripona}.png"));
         let mut s = DetailS3::novy(ukazka::detail_serialu_s3(), st);
         obsluz(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_serial{pripona}.png"));
