@@ -2387,6 +2387,8 @@ pub struct Riadenie {
     na_nosic: Vec<String>,
     /// R423: preposielanie fyzických vstupov do virtuálnej klávesnice a myši počas hybridu
     preposielanie: Option<Preposielanie>,
+    /// H30: modul grafického procesora V3D (RPi 4, 400, 5) – nahratý pred hybridom, uvoľnený po ňom
+    grafika: crate::moduly_jadra::Grafika,
 }
 
 impl Riadenie {
@@ -2465,6 +2467,10 @@ impl Riadenie {
                 }
             },
             Faza::Spusta(mut n) => {
+                // H30: GPU V3D (RPi 4/400/5) – modul pred pomocníkom, aby uzol renderD bol v /dev hybridu (R402)
+                if let Some(t) = self.grafika.pred_hybridom() {
+                    h.push((t, false));
+                }
                 // F4: klávesnica uinput pred pomocníkom – jej uzol musí byť v /dev pri kopírovaní do hybridu
                 match Klavesnica::vytvor() {
                     Ok((k, e)) => {
@@ -2547,6 +2553,12 @@ impl Riadenie {
             Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
         };
         self.faza = faza;
+        // H30: mimo hybridu GPU nebeží – nahraté moduly sa uvoľnia (kým ich procesy hybridu držia, skúša sa ďalej)
+        if !self.bezi()
+            && let Some(t) = self.grafika.po_hybride()
+        {
+            h.push((t, false));
+        }
         if let Ok(mut p) = self.priebeh.lock() {
             // priebeh prípravy (dátový obraz) na obrazovku – pred ostatnými hláseniami tohto kroku
             let mut pred: Vec<(String, bool)> = p.drain(..).map(|t| (t, true)).collect();
