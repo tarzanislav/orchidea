@@ -3,7 +3,7 @@
 //! `skusky/mini_d.264` (I + 3 × P s odblokovaním – mení 5134 z 9216 bajtov výstupu), `skusky/mini_b.264`
 //! (Main s CAVLC: I B B P B B P, časová priama predikcia, implicitné váhy B, explicitné váhy P),
 //! `skusky/mini_h.264` (High s CAVLC: transformácia 8 × 8, Intra 8 × 8, vlastná matica 8 × 8, rezy B),
-//! `skusky/mini_c.264` (CABAC) a `skusky/mini_m.264` (MBAFF).
+//! `skusky/mini_c.264` (CABAC), `skusky/mini_m.264` (MBAFF, rezy I) a `skusky/mini_mb.264` (MBAFF, I/P/B).
 //! Odtlačky výstupu overil nezávislý rozhodca (FFmpeg); úplné porovnanie beží v CI (h264.yml).
 
 use crate::Dekoder;
@@ -19,6 +19,9 @@ const MINI_C: &[u8] = include_bytes!("../skusky/mini_c.264");
 /// MINI_M: MBAFF (prekladané páry makroblokov), High s CABAC, 64 × 64, 2 obrazy I bez odblokovania – 3 zo 16 párov
 /// sú páry polí (výrez z testsrc2 po tinterlace).
 const MINI_M: &[u8] = include_bytes!("../skusky/mini_m.264");
+/// MINI_MB: MBAFF s rezmi I, P a B (I B B P B P), časová priama predikcia, odblokovanie, CABAC, 64 × 64 – 62 z 96
+/// makroblokov sú makrobloky poľa.
+const MINI_MB: &[u8] = include_bytes!("../skusky/mini_mb.264");
 
 /// FNV-1a 64.
 fn odtlacok(d: &[u8]) -> u64 {
@@ -99,6 +102,14 @@ fn mini_mbaff_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0xec0e_d4c2_4b0b_102f);
 }
 
+#[test]
+fn mini_mbaff_pb_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI_MB);
+    assert!(!chyba);
+    assert_eq!((n, out.len()), (6, 6 * 64 * 64 * 3 / 2));
+    assert_eq!(odtlacok(&out), 0x549a_0676_060d_e32a);
+}
+
 /// Poškodené toky: dekodér nesmie spadnúť (chyba je v poriadku).
 #[test]
 fn poskodene_bez_padu() {
@@ -109,8 +120,8 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..1600 {
-        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C, MINI_M][k % 8].to_vec();
+    for k in 0..1800 {
+        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C, MINI_M, MINI_MB][k % 9].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);

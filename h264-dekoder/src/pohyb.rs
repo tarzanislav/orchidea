@@ -105,7 +105,6 @@ struct Priestorova {
 /// Referencia makrobloku (8.4.2.1): snímka, alebo pri makrobloku poľa v MBAFF pole snímky RefPicList[refIdx >> 1]
 /// s paritou aktuálneho makrobloku pri párnom refIdx a opačnou pri nepárnom.
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)] // poc a dlhodoby použije MBAFF v rezoch B (priama predikcia, implicitné váhy)
 pub(crate) struct RefMb<'a> {
     /// id snímky; pole: bit 31 + 2 · id + parita (rozlíšenie polí pri odblokovaní)
     pub(crate) id: u32,
@@ -115,6 +114,26 @@ pub(crate) struct RefMb<'a> {
     pub(crate) obraz: &'a ZdielanyObraz,
     /// parita poľa (None = snímka)
     pub(crate) parita: Option<usize>,
+}
+
+/// vertMvScale (tab. 8-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MierkaY {
+    Rovnaka,
+    SnimkaNaPole,
+    PoleNaSnimku,
+}
+
+/// Kolokovaný blok (8.4.1.2.1).
+#[derive(Debug, Clone, Copy)]
+struct Kolokovany {
+    r: i8,
+    mv: [i16; 2],
+    /// id obrazu (snímky alebo poľa), na ktorý ukazoval
+    id: u32,
+    mierka: MierkaY,
+    #[allow(dead_code)]
+    pole: bool,
 }
 
 fn orez16(v: i32) -> i16 {
@@ -378,16 +397,69 @@ impl DekoderRezu<'_> {
         }
     }
 
-    /// Kolokovaný blok k bloku `b` makrobloku `a` (8.4.1.2.1): (refIdxCol, mvCol, id obrazu, na ktorý ukazuje).
-    fn kolokovany(&self, a: usize, b: usize) -> Vysledok<(i8, [i16; 2], u32)> {
+    /// Kolokovaný blok k bloku `b` makrobloku `a` (8.4.1.2.1): refIdxCol, mvCol (bez prepočtu), id obrazu, na ktorý
+    /// ukazuje, a vertMvScale. Pri MBAFF podľa tab. 8-8 (AFRM/AFRM): pár kolokovaného obrazu je pár poľa alebo snímky;
+    /// colPic je vždy snímka RefPicList1[0] (obrazy polí zatiaľ nie sú podporované).
+    fn kolokovany(&self, a: usize, info: &InfoMb, b: usize) -> Vysledok<Kolokovany> {
         let col = self.referencia(1, 0)?;
         let bc = if self.sps.priama_8x8 { roh(b) } else { b };
-        let m = col.obraz.mb(a);
-        if m.je_intra() {
-            return Ok((-1, [0, 0], u32::MAX));
+        let (mut m, mut blok, mut mierka) = (a, bc, MierkaY::Rovnaka);
+        if self.mbaff {
+            let w = self.sirka_mb();
+            let (x, r) = (a % w, a / w);
+            let horny_col = (r / 2) * 2 * w + x;
+            let (xcol, ycol) = ((bc % 4) * 4, (bc / 4) * 4);
+            match (info.pole, col.obraz.mb(horny_col).pole) {
+                (false, true) => {
+                    // mbAddrCol6: pole kolokovaného páru bližšie v POC, yM = 8 · (CurrMbAddr % 2) + 4 · (yCol / 8)
+                    let horne = (col.poc_poli[0] - self.poc).abs() < (col.poc_poli[1] - self.poc).abs();
+                    m = horny_col + if horne { 0 } else { w };
+                    let ym = 8 * (r % 2) + 4 * (ycol / 8);
+                    blok = (ym / 4) * 4 + xcol / 4;
+                    mierka = MierkaY::PoleNaSnimku;
+                }
+                (true, false) => {
+                    // mbAddrCol7 = 2 · (CurrMbAddr / 2) + yCol / 8, yM = (2 · yCol) % 16
+                    m = horny_col + (ycol / 8) * w;
+                    let ym = (2 * ycol) % 16;
+                    blok = (ym / 4) * 4 + xcol / 4;
+                    mierka = MierkaY::SnimkaNaPole;
+                }
+                _ => {}
+            }
         }
-        let l = usize::from(m.ref_idx[0][blok8(bc)] < 0);
-        Ok((m.ref_idx[l][blok8(bc)], m.mv[l][bc], m.ref_id[l][blok8(bc)]))
+        let n = col.obraz.mb(m);
+        if n.je_intra() {
+            return Ok(Kolokovany { r: -1, mv: [0, 0], id: u32::MAX, mierka, pole: n.pole });
+        }
+        let l = usize::from(n.ref_idx[0][blok8(blok)] < 0);
+        Ok(Kolokovany {
+            r: n.ref_idx[l][blok8(blok)],
+            mv: n.mv[l][blok],
+            id: n.ref_id[l][blok8(blok)],
+            mierka,
+            pole: n.pole,
+        })
+    }
+
+    /// MapColToList0 (8.4.1.2.3): refIdxL0 obrazu, na ktorý ukazoval kolokovaný blok (id snímky alebo poľa).
+    fn map_col_list0(&self, a: usize, k: &Kolokovany) -> i8 {
+        // id snímky z id poľa (bit 31 + 2 · id + parita)
+        let snimka = |id: u32| if id & (1 << 31) != 0 { (id & 0x7fff_ffff) >> 1 } else { id };
+        let hladaj = |id: u32| {
+            self.zoznamy[0].iter().position(|o| o.is_some_and(|o| o.id == id)).map_or(0, |i| i as i8)
+        };
+        match k.mierka {
+            MierkaY::Rovnaka if self.mb_pola(a) => {
+                // pole → pole: index snímky · 2, + 1 pri opačnej parite
+                let r = hladaj(snimka(k.id));
+                let opacna = k.id & (1 << 31) != 0 && (k.id & 1) as usize != self.parita_mb(a);
+                (r << 1) + i8::from(opacna)
+            }
+            MierkaY::Rovnaka => hladaj(k.id),
+            MierkaY::SnimkaNaPole => hladaj(k.id) << 1,
+            MierkaY::PoleNaSnimku => hladaj(snimka(k.id)),
+        }
     }
 
     /// Priestorová priama predikcia – časť spoločná pre celý makroblok (8.4.1.2.2).
@@ -438,12 +510,13 @@ impl DekoderRezu<'_> {
             let kratkodoby = !self.referencia(1, 0)?.dlhodoby;
             for l in 0..2 {
                 info.ref_idx[l][i8x8] = p.r[l];
-                info.ref_id[l][i8x8] = if p.r[l] >= 0 { self.referencia(l, p.r[l])?.id } else { u32::MAX };
+                info.ref_id[l][i8x8] = if p.r[l] >= 0 { self.ref_mb(a, l, p.r[l])?.id } else { u32::MAX };
             }
             for b in bloky {
-                let (rc, mc, _) = self.kolokovany(a, b)?;
+                // colZeroFlag: mvCol v jednotkách kolokovaného makrobloku (bez prepočtu – pozn. 2)
+                let k = self.kolokovany(a, info, b)?;
                 let nula_col =
-                    kratkodoby && rc == 0 && (-1..=1).contains(&mc[0]) && (-1..=1).contains(&mc[1]);
+                    kratkodoby && k.r == 0 && (-1..=1).contains(&k.mv[0]) && (-1..=1).contains(&k.mv[1]);
                 for l in 0..2 {
                     info.mv[l][b] =
                         if p.nulova || p.r[l] < 0 || (p.r[l] == 0 && nula_col) { [0, 0] } else { p.mvp[l] };
@@ -451,20 +524,24 @@ impl DekoderRezu<'_> {
             }
         } else {
             // časová priama predikcia (8.4.1.2.3)
-            let (rc, _, id_col) = self.kolokovany(a, bloky[0])?;
-            let r0 = if rc < 0 {
-                0
-            } else {
-                self.zoznamy[0].iter().position(|o| o.is_some_and(|o| o.id == id_col)).map_or(0, |i| i as i8)
-            };
-            let (p0, p1) = (self.referencia(0, r0)?, self.referencia(1, 0)?);
+            let k0 = self.kolokovany(a, info, bloky[0])?;
+            let r0 = if k0.r < 0 { 0 } else { self.map_col_list0(a, &k0) };
+            let (p0, p1) = (self.ref_mb(a, 0, r0)?, self.ref_mb(a, 1, 0)?);
             info.ref_idx[0][i8x8] = r0;
             info.ref_idx[1][i8x8] = 0;
             info.ref_id[0][i8x8] = p0.id;
             info.ref_id[1][i8x8] = p1.id;
-            let dsf = if p0.dlhodoby { None } else { mierka(self.poc, p0.poc, p1.poc) };
+            // currPicOrField: pri makrobloku poľa pole aktuálneho obrazu s paritou makrobloku
+            let poc = if self.mb_pola(a) { self.poc_poli[self.parita_mb(a)] } else { self.poc };
+            let dsf = if p0.dlhodoby { None } else { mierka(poc, p0.poc, p1.poc) };
             for b in bloky {
-                let (_, mc, _) = self.kolokovany(a, b)?;
+                let k = self.kolokovany(a, info, b)?;
+                let mut mc = k.mv;
+                match k.mierka {
+                    MierkaY::SnimkaNaPole => mc[1] /= 2,
+                    MierkaY::PoleNaSnimku => mc[1] = mc[1].saturating_mul(2),
+                    MierkaY::Rovnaka => {}
+                }
                 let (m0, m1) = match dsf {
                     None => (mc, [0, 0]),
                     Some(d) => {
@@ -514,12 +591,11 @@ impl DekoderRezu<'_> {
         }
         if self.rez.typ == TypRezu::B && self.pps.vazena_bipredikcia == 2 && rr[0] >= 0 && rr[1] >= 0 {
             // implicitné váhy (8.4.2.3.1): podľa vzdialeností POC
-            let (p0, p1) = (self.referencia(0, rr[0])?, self.referencia(1, rr[1])?);
-            let w1 = if p0.dlhodoby || p1.dlhodoby {
-                None
-            } else {
-                mierka(self.poc, p0.poc, p1.poc).map(|d| d >> 2)
-            };
+            // pri makrobloku poľa POC polí (currPicOrField, pic0, pic1 – 8.4.2.3.1)
+            let (p0, p1) = (self.ref_mb(a, 0, rr[0])?, self.ref_mb(a, 1, rr[1])?);
+            let poc = if self.mb_pola(a) { self.poc_poli[self.parita_mb(a)] } else { self.poc };
+            let w1 =
+                if p0.dlhodoby || p1.dlhodoby { None } else { mierka(poc, p0.poc, p1.poc).map(|d| d >> 2) };
             let w1 = w1.filter(|w| (-64..=128).contains(w)).unwrap_or(32);
             return Ok(Some([Vaha { log_wd: 5, w: [64 - w1, w1], o: [0; 2] }; 3]));
         }
