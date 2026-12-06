@@ -389,8 +389,10 @@ impl<'a> Entropia<'a> {
                 }
             }
             Entropia::Cabac(s) => {
-                // posledný bit vyprázdnenia kódovača je na polohe pozicia(); za ním zarovnanie nulami
-                let zac = (s.d.pozicia() + 1).div_ceil(8);
+                // Dekodér prečítal 9 bitov pri inicializácii a 1 bit za každé posunutie (RenormD, obchvat);
+                // kódovač zapísal pri vyprázdnení (9.3.4.5) práve toľko bitov – posledný zapísaný bit (rovný 1)
+                // je teda posledný prečítaný. Za ním nasleduje pcm_alignment_zero_bit po hranicu bajtu.
+                let zac = s.d.pozicia().div_ceil(8);
                 let d = s.data.get(zac..zac + 384).ok_or_else(|| chyba("I_PCM za koncom rezu"))?;
                 out.copy_from_slice(d);
                 s.d = Cabac::novy(s.data, (zac + 384) * 8)?;
