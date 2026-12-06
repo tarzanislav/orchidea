@@ -1,65 +1,143 @@
 //! Medzisnímková predikcia vzoriek (8.4.2.2): jas so šesťbodovým filtrom (1, −5, 20, 20, −5, 1) a štvrťvzorkovými
 //! polohami (tab. 8-12), farba 4:2:0 bilineárne v osminách vzorky. Súradnice mimo obrazu sa orezávajú na okraj
-//! (8-228, 8-229). Zatiaľ 8 bitov a priamočiary výpočet po vzorkách (zrýchlenie v kroku H5).
+//! (8-228, 8-229). Po blokoch do 16 × 16: okno referenčných vzoriek sa načíta raz, polovičné polohy b, h, j sa
+//! počítajú len tie, ktoré daná poloha potrebuje (krok H5a).
 
 use crate::makroblok::Snimka;
 
-#[inline]
-fn vzorka(p: &[u8], sirka: usize, vyska: usize, x: i32, y: i32) -> i32 {
-    let x = x.clamp(0, sirka as i32 - 1) as usize;
-    let y = y.clamp(0, vyska as i32 - 1) as usize;
-    i32::from(p[y * sirka + x])
-}
+/// Najväčší blok (makroblok).
+const N: usize = 16;
 
 #[inline]
 fn filter(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
     a - 5 * b + 20 * c + 20 * d - 5 * e + f
 }
 
-/// Predikcia bloku jasu `w × h` na polohe (x0, y0) s vektorom `mv` (štvrtiny vzorky) do `out[w·h]`.
-pub fn predikcia_jasu(r: &Snimka, x0: i32, y0: i32, mv: [i16; 2], w: usize, h: usize, out: &mut [i32]) {
+#[inline]
+fn orez8(v: i32) -> i32 {
+    v.clamp(0, 255)
+}
+
+/// Okno vzoriek roviny `p` (šírka `sirka`, výška `vyska`) od (x0, y0) s rozmermi `w × h` – súradnice mimo
+/// roviny sa orezávajú na okraj. `okno[r][c]` = p[x0 + c, y0 + r].
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn nacitaj<const R: usize, const C: usize>(
+    p: &[u8],
+    sirka: usize,
+    vyska: usize,
+    x0: i32,
+    y0: i32,
+    w: usize,
+    h: usize,
+    okno: &mut [[i32; C]; R],
+) {
+    let vnutri = x0 >= 0 && y0 >= 0 && x0 as usize + w <= sirka && y0 as usize + h <= vyska;
+    for (r, riadok) in okno.iter_mut().enumerate().take(h) {
+        if vnutri {
+            let z = (y0 as usize + r) * sirka + x0 as usize;
+            for (c, v) in riadok.iter_mut().enumerate().take(w) {
+                *v = i32::from(p[z + c]);
+            }
+        } else {
+            let y = (y0 + r as i32).clamp(0, vyska as i32 - 1) as usize * sirka;
+            for (c, v) in riadok.iter_mut().enumerate().take(w) {
+                *v = i32::from(p[y + (x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
+            }
+        }
+    }
+}
+
+/// Predikcia bloku jasu `w × h` (najviac 16 × 16) na polohe (x0, y0) s vektorom `mv` (štvrtiny vzorky) do
+/// `out` s krokom `krok`.
+#[allow(clippy::too_many_arguments)]
+pub fn predikcia_jasu(
+    r: &Snimka,
+    x0: i32,
+    y0: i32,
+    mv: [i16; 2],
+    w: usize,
+    h: usize,
+    out: &mut [i32],
+    krok: usize,
+) {
     let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
     let (xi, yi, fx, fy) = (x0 + (mx >> 2), y0 + (my >> 2), mx & 3, my & 3);
-    let p = |x: i32, y: i32| vzorka(&r.y, r.sirka, r.vyska, x, y);
-    // medzivýsledky b1 (vodorovne) a h1 (zvislo) bez zaokrúhlenia (8-241, 8-242)
-    let b1 =
-        |x: i32, y: i32| filter(p(x - 2, y), p(x - 1, y), p(x, y), p(x + 1, y), p(x + 2, y), p(x + 3, y));
-    let h1 =
-        |x: i32, y: i32| filter(p(x, y - 2), p(x, y - 1), p(x, y), p(x, y + 1), p(x, y + 2), p(x, y + 3));
-    let b = |x: i32, y: i32| ((b1(x, y) + 16) >> 5).clamp(0, 255);
-    let hh = |x: i32, y: i32| ((h1(x, y) + 16) >> 5).clamp(0, 255);
-    let j = |x: i32, y: i32| {
-        let j1 = filter(b1(x, y - 2), b1(x, y - 1), b1(x, y), b1(x, y + 1), b1(x, y + 2), b1(x, y + 3));
-        ((j1 + 512) >> 10).clamp(0, 255)
+    if fx == 0 && fy == 0 {
+        let mut o = [[0i32; N]; N];
+        nacitaj(&r.y, r.sirka, r.vyska, xi, yi, w, h, &mut o);
+        for y in 0..h {
+            out[y * krok..y * krok + w].copy_from_slice(&o[y][..w]);
+        }
+        return;
+    }
+    // okno G: riadky −2 … h + 2, stĺpce −2 … w + 3 (index posunutý o 2)
+    let mut g = [[0i32; N + 6]; N + 5];
+    nacitaj(&r.y, r.sirka, r.vyska, xi - 2, yi - 2, w + 6, h + 5, &mut g);
+    let gg = |rr: usize, cc: usize| g[rr + 2][cc + 2];
+    // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 pre stĺpce 0 … w − 1
+    let treba_j = fx == 2 || (fy == 2 && fx != 0);
+    let treba_b = fx != 0;
+    let treba_h = fy != 0 && fx != 2;
+    let mut b1 = [[0i32; N]; N + 5];
+    if treba_b || treba_j {
+        let (r0, r1) = if treba_j { (0, h + 5) } else { (2, h + 3) };
+        for (rr, riadok) in b1.iter_mut().enumerate().take(r1).skip(r0) {
+            let s = &g[rr];
+            for (c, v) in riadok.iter_mut().enumerate().take(w) {
+                *v = filter(s[c], s[c + 1], s[c + 2], s[c + 3], s[c + 4], s[c + 5]);
+            }
+        }
+    }
+    let b = |rr: usize, cc: usize| orez8((b1[rr + 2][cc] + 16) >> 5);
+    // h: zvislá polovica (8-242) v stĺpcoch 0 … w (stĺpec w pre m)
+    let mut hh = [[0i32; N + 1]; N];
+    if treba_h {
+        for (rr, riadok) in hh.iter_mut().enumerate().take(h) {
+            for (c, v) in riadok.iter_mut().enumerate().take(w + 1) {
+                let h1 = filter(
+                    g[rr][c + 2],
+                    g[rr + 1][c + 2],
+                    g[rr + 2][c + 2],
+                    g[rr + 3][c + 2],
+                    g[rr + 4][c + 2],
+                    g[rr + 5][c + 2],
+                );
+                *v = orez8((h1 + 16) >> 5);
+            }
+        }
+    }
+    let j = |rr: usize, cc: usize| {
+        let c = |k: usize| b1[rr + k][cc];
+        orez8((filter(c(0), c(1), c(2), c(3), c(4), c(5)) + 512) >> 10)
     };
-    for yy in 0..h {
-        for xx in 0..w {
-            let (x, y) = (xi + xx as i32, yi + yy as i32);
-            // G = p(x, y), H = p(x + 1, y), M = p(x, y + 1); m = hh(x + 1, y), s = b(x, y + 1)
-            out[yy * w + xx] = match (fx, fy) {
-                (0, 0) => p(x, y),
-                (0, 1) => (p(x, y) + hh(x, y) + 1) >> 1,
-                (0, 2) => hh(x, y),
-                (0, 3) => (p(x, y + 1) + hh(x, y) + 1) >> 1,
-                (1, 0) => (p(x, y) + b(x, y) + 1) >> 1,
-                (2, 0) => b(x, y),
-                (3, 0) => (p(x + 1, y) + b(x, y) + 1) >> 1,
-                (1, 1) => (b(x, y) + hh(x, y) + 1) >> 1,
-                (3, 1) => (b(x, y) + hh(x + 1, y) + 1) >> 1,
-                (1, 3) => (hh(x, y) + b(x, y + 1) + 1) >> 1,
-                (3, 3) => (hh(x + 1, y) + b(x, y + 1) + 1) >> 1,
-                (2, 1) => (b(x, y) + j(x, y) + 1) >> 1,
-                (2, 3) => (j(x, y) + b(x, y + 1) + 1) >> 1,
-                (1, 2) => (hh(x, y) + j(x, y) + 1) >> 1,
-                (3, 2) => (j(x, y) + hh(x + 1, y) + 1) >> 1,
-                _ => j(x, y),
+    for y in 0..h {
+        let o = &mut out[y * krok..y * krok + w];
+        for (x, v) in o.iter_mut().enumerate() {
+            // G = gg(y, x), H = gg(y, x + 1), M = gg(y + 1, x); m = hh[y][x + 1], s = b(y + 1, x)
+            *v = match (fx, fy) {
+                (0, 1) => (gg(y, x) + hh[y][x] + 1) >> 1,
+                (0, 2) => hh[y][x],
+                (0, 3) => (gg(y + 1, x) + hh[y][x] + 1) >> 1,
+                (1, 0) => (gg(y, x) + b(y, x) + 1) >> 1,
+                (2, 0) => b(y, x),
+                (3, 0) => (gg(y, x + 1) + b(y, x) + 1) >> 1,
+                (1, 1) => (b(y, x) + hh[y][x] + 1) >> 1,
+                (3, 1) => (b(y, x) + hh[y][x + 1] + 1) >> 1,
+                (1, 3) => (hh[y][x] + b(y + 1, x) + 1) >> 1,
+                (3, 3) => (hh[y][x + 1] + b(y + 1, x) + 1) >> 1,
+                (2, 1) => (b(y, x) + j(y, x) + 1) >> 1,
+                (2, 3) => (j(y, x) + b(y + 1, x) + 1) >> 1,
+                (1, 2) => (hh[y][x] + j(y, x) + 1) >> 1,
+                (3, 2) => (j(y, x) + hh[y][x + 1] + 1) >> 1,
+                _ => j(y, x),
             };
         }
     }
 }
 
-/// Predikcia bloku farby `w × h` (rovina `k`: 0 Cb, 1 Cr) na polohe (x0, y0) vo vzorkách farby; `mv` je vektor
-/// jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266).
+/// Predikcia bloku farby `w × h` (najviac 8 × 8; rovina `k`: 0 Cb, 1 Cr) na polohe (x0, y0) vo vzorkách farby
+/// do `out` s krokom `krok`; `mv` je vektor jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266).
 #[allow(clippy::too_many_arguments)]
 pub fn predikcia_farby(
     r: &Snimka,
@@ -70,21 +148,19 @@ pub fn predikcia_farby(
     w: usize,
     h: usize,
     out: &mut [i32],
+    krok: usize,
 ) {
     let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
     let (xi, yi, fx, fy) = (x0 + (mx >> 3), y0 + (my >> 3), mx & 7, my & 7);
     let rov = if k == 0 { &r.cb } else { &r.cr };
     let (sc, vc) = (r.sirka / 2, r.vyska / 2);
-    let p = |x: i32, y: i32| vzorka(rov, sc, vc, x, y);
-    for yy in 0..h {
-        for xx in 0..w {
-            let (x, y) = (xi + xx as i32, yi + yy as i32);
-            out[yy * w + xx] = ((8 - fx) * (8 - fy) * p(x, y)
-                + fx * (8 - fy) * p(x + 1, y)
-                + (8 - fx) * fy * p(x, y + 1)
-                + fx * fy * p(x + 1, y + 1)
-                + 32)
-                >> 6;
+    let mut o = [[0i32; N / 2 + 1]; N / 2 + 1];
+    nacitaj(rov, sc, vc, xi, yi, w + 1, h + 1, &mut o);
+    let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
+    for y in 0..h {
+        let (r0, r1) = (&o[y], &o[y + 1]);
+        for (x, v) in out[y * krok..y * krok + w].iter_mut().enumerate() {
+            *v = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
         }
     }
 }
@@ -97,25 +173,87 @@ mod skusky {
         let mut s = Snimka::nova(32, 32);
         for y in 0..32 {
             for x in 0..32 {
-                s.y[y * 32 + x] = (x * 4 + y) as u8;
+                s.y[y * 32 + x] = ((x * 4 + y) ^ (x * y)) as u8;
             }
+        }
+        for (i, v) in s.cb.iter_mut().enumerate() {
+            *v = (i * 7 % 251) as u8;
         }
         s
     }
 
-    /// Celočíselný vektor kopíruje vzorky; polovičná poloha na lineárnej rampe dá priemer susedov.
+    /// Priamočiary výpočet po vzorkách podľa normy (8-241 až 8-261) – nezávislá kontrola blokovej verzie.
+    fn jas_po_vzorkach(r: &Snimka, x0: i32, y0: i32, mv: [i16; 2], w: usize, h: usize) -> Vec<i32> {
+        let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
+        let (xi, yi, fx, fy) = (x0 + (mx >> 2), y0 + (my >> 2), mx & 3, my & 3);
+        let p = |x: i32, y: i32| {
+            i32::from(
+                r.y[y.clamp(0, r.vyska as i32 - 1) as usize * r.sirka
+                    + x.clamp(0, r.sirka as i32 - 1) as usize],
+            )
+        };
+        let b1 =
+            |x: i32, y: i32| filter(p(x - 2, y), p(x - 1, y), p(x, y), p(x + 1, y), p(x + 2, y), p(x + 3, y));
+        let h1 =
+            |x: i32, y: i32| filter(p(x, y - 2), p(x, y - 1), p(x, y), p(x, y + 1), p(x, y + 2), p(x, y + 3));
+        let b = |x: i32, y: i32| orez8((b1(x, y) + 16) >> 5);
+        let hh = |x: i32, y: i32| orez8((h1(x, y) + 16) >> 5);
+        let j = |x: i32, y: i32| {
+            orez8(
+                (filter(b1(x, y - 2), b1(x, y - 1), b1(x, y), b1(x, y + 1), b1(x, y + 2), b1(x, y + 3))
+                    + 512)
+                    >> 10,
+            )
+        };
+        let mut o = Vec::new();
+        for yy in 0..h as i32 {
+            for xx in 0..w as i32 {
+                let (x, y) = (xi + xx, yi + yy);
+                o.push(match (fx, fy) {
+                    (0, 0) => p(x, y),
+                    (0, 1) => (p(x, y) + hh(x, y) + 1) >> 1,
+                    (0, 2) => hh(x, y),
+                    (0, 3) => (p(x, y + 1) + hh(x, y) + 1) >> 1,
+                    (1, 0) => (p(x, y) + b(x, y) + 1) >> 1,
+                    (2, 0) => b(x, y),
+                    (3, 0) => (p(x + 1, y) + b(x, y) + 1) >> 1,
+                    (1, 1) => (b(x, y) + hh(x, y) + 1) >> 1,
+                    (3, 1) => (b(x, y) + hh(x + 1, y) + 1) >> 1,
+                    (1, 3) => (hh(x, y) + b(x, y + 1) + 1) >> 1,
+                    (3, 3) => (hh(x + 1, y) + b(x, y + 1) + 1) >> 1,
+                    (2, 1) => (b(x, y) + j(x, y) + 1) >> 1,
+                    (2, 3) => (j(x, y) + b(x, y + 1) + 1) >> 1,
+                    (1, 2) => (hh(x, y) + j(x, y) + 1) >> 1,
+                    (3, 2) => (j(x, y) + hh(x + 1, y) + 1) >> 1,
+                    _ => j(x, y),
+                });
+            }
+        }
+        o
+    }
+
+    /// Bloková interpolácia sa zhoduje s výpočtom po vzorkách pre všetkých 16 polôh, rôzne rozmery a okraje.
     #[test]
-    fn cele_a_polovicne() {
+    fn blokova_ako_po_vzorkach() {
         let s = rampa();
-        let mut o = [0i32; 16];
-        predikcia_jasu(&s, 8, 8, [4, 0], 4, 4, &mut o);
-        assert_eq!(o[0], i32::from(s.y[8 * 32 + 9]));
-        predikcia_jasu(&s, 8, 8, [2, 0], 4, 4, &mut o);
-        // (G + H) / 2 na rampe so sklonom 4: G + 2
-        assert_eq!(o[0], i32::from(s.y[8 * 32 + 8]) + 2);
-        predikcia_jasu(&s, 8, 8, [0, 2], 4, 4, &mut o);
-        // zvislý sklon 1: (G + M + 1) / 2 → zaokrúhlené G + 1 (polovica 0,5 nahor)
-        assert_eq!(o[0], i32::from(s.y[8 * 32 + 8]) + 1);
+        for &(w, h) in &[(16, 16), (16, 8), (8, 16), (8, 8), (8, 4), (4, 8), (4, 4)] {
+            for &(x0, y0) in &[(8, 8), (0, 0), (16, 16), (28, 28)] {
+                for fy in 0..4i16 {
+                    for fx in 0..4i16 {
+                        for &(ix, iy) in &[(0i16, 0i16), (-3, 2), (5, -7), (-40, 30)] {
+                            let mv = [ix * 4 + fx, iy * 4 + fy];
+                            let mut o = vec![0i32; w * h];
+                            predikcia_jasu(&s, x0, y0, mv, w, h, &mut o, w);
+                            assert_eq!(
+                                o,
+                                jas_po_vzorkach(&s, x0, y0, mv, w, h),
+                                "{w}×{h} ({x0},{y0}) mv {mv:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Vektor ďaleko mimo obrazu opakuje okrajové vzorky.
@@ -123,9 +261,9 @@ mod skusky {
     fn mimo_obrazu() {
         let s = rampa();
         let mut o = [0i32; 4];
-        predikcia_jasu(&s, 0, 0, [-400, -400], 2, 2, &mut o);
+        predikcia_jasu(&s, 0, 0, [-400, -400], 2, 2, &mut o, 2);
         assert_eq!(o, [i32::from(s.y[0]); 4]);
-        predikcia_farby(&s, 0, 0, 0, [-400, 400], 2, 2, &mut o);
+        predikcia_farby(&s, 1, 0, 0, [-400, 400], 2, 2, &mut o, 2);
         assert_eq!(o, [128; 4]);
     }
 }

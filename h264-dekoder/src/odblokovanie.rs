@@ -159,54 +159,58 @@ fn sila(p: &InfoMb, bp: usize, q: &InfoMb, bq: usize, hrana_mb: bool) -> u8 {
 
 /// Filtrovanie jednej vzorky hrany (8.7.2.3, 8.7.2.4): p_k = s[i − (k + 1)·krok], q_k = s[i + k·krok].
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn filtruj(s: &mut [u8], i: usize, krok: usize, bs: u8, alfa: i32, beta: i32, tc0: i32, farba: bool) {
-    let v = |k: isize| i32::from(s[(i as isize + k * krok as isize) as usize]);
-    let (p0, p1, q0, q1) = (v(-1), v(-2), v(0), v(1));
+    let (ip0, ip1, iq1) = (i - krok, i - 2 * krok, i + krok);
+    let (p0, p1, q0, q1) = (i32::from(s[ip0]), i32::from(s[ip1]), i32::from(s[i]), i32::from(s[iq1]));
     if (p0 - q0).abs() >= alfa || (p1 - p0).abs() >= beta || (q1 - q0).abs() >= beta {
         return;
     }
-    // jas: p0 … p3, q0 … q3 (hrany jasu sú aspoň 4 vzorky od okraja obrazu)
-    let [p2, p3, q2, q3] = if farba { [0; 4] } else { [v(-3), v(-4), v(2), v(3)] };
-    let mut zapis = |k: isize, h: i32| s[(i as isize + k * krok as isize) as usize] = h.clamp(0, 255) as u8;
+    let z = |v: i32| v.clamp(0, 255) as u8;
     if farba {
         if bs < 4 {
             let tc = tc0 + 1;
             let d = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-            zapis(-1, p0 + d);
-            zapis(0, q0 - d);
+            s[ip0] = z(p0 + d);
+            s[i] = z(q0 - d);
         } else {
-            zapis(-1, (2 * p1 + p0 + q1 + 2) >> 2);
-            zapis(0, (2 * q1 + q0 + p1 + 2) >> 2);
+            s[ip0] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
+            s[i] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
         }
         return;
     }
+    // jas: p0 … p3, q0 … q3 (hrany jasu sú aspoň 4 vzorky od okraja obrazu)
+    let (ip2, iq2) = (i - 3 * krok, i + 2 * krok);
+    let (p2, q2) = (i32::from(s[ip2]), i32::from(s[iq2]));
     let (ap, aq) = ((p2 - p0).abs(), (q2 - q0).abs());
     if bs < 4 {
         let tc = tc0 + i32::from(ap < beta) + i32::from(aq < beta);
         let d = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
-        zapis(-1, p0 + d);
-        zapis(0, q0 - d);
+        s[ip0] = z(p0 + d);
+        s[i] = z(q0 - d);
         if ap < beta {
-            zapis(-2, p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).clamp(-tc0, tc0));
+            s[ip1] = z(p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).clamp(-tc0, tc0));
         }
         if aq < beta {
-            zapis(1, q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).clamp(-tc0, tc0));
+            s[iq1] = z(q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).clamp(-tc0, tc0));
         }
     } else {
         let silne = (p0 - q0).abs() < ((alfa >> 2) + 2);
         if ap < beta && silne {
-            zapis(-1, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
-            zapis(-2, (p2 + p1 + p0 + q0 + 2) >> 2);
-            zapis(-3, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
+            let p3 = i32::from(s[i - 4 * krok]);
+            s[ip0] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u8;
+            s[ip1] = ((p2 + p1 + p0 + q0 + 2) >> 2) as u8;
+            s[ip2] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u8;
         } else {
-            zapis(-1, (2 * p1 + p0 + q1 + 2) >> 2);
+            s[ip0] = ((2 * p1 + p0 + q1 + 2) >> 2) as u8;
         }
         if aq < beta && silne {
-            zapis(0, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
-            zapis(1, (p0 + q0 + q1 + q2 + 2) >> 2);
-            zapis(2, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
+            let q3 = i32::from(s[i + 3 * krok]);
+            s[i] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3) as u8;
+            s[iq1] = ((p0 + q0 + q1 + q2 + 2) >> 2) as u8;
+            s[iq2] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u8;
         } else {
-            zapis(0, (2 * q1 + q0 + p1 + 2) >> 2);
+            s[i] = ((2 * q1 + q0 + p1 + 2) >> 2) as u8;
         }
     }
 }
