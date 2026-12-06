@@ -180,6 +180,13 @@ fn zarad_dlzky(fd: i32, typ: u32, index: u32, dlzky: &[u32], pouzite: &[u32], ca
     sys::ioctl_struct(fd, QBUF, &mut b)
 }
 
+/// H47 (A, 6. 12. 2026): chyba volania jadra s menom volania, frontou a buffrom – „Invalid argument“ samo nepovie,
+/// ktoré volanie zlyhalo (X96 a RPi 400: `FILM_CHYBA dekodér: Invalid argument (os error 22)` po 749 paketoch).
+/// Druh chyby ostáva (`ErrorKind`), text: „VIDIOC_QBUF CAPTURE index=3: Invalid argument (os error 22)“.
+fn s_volanim(volanie: std::fmt::Arguments<'_>, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{volanie}: {e}"))
+}
+
 /// Vybraný buffer: (index, príznaky, použité bajty rovín, časová značka v µs).
 pub(crate) type Vybrany = (u32, u32, [u32; 4], i64);
 
@@ -276,6 +283,9 @@ pub struct SnimkyDekodera {
     pub riadok: [u32; 2],
     dlzky: Vec<Vec<u32>>,
     dmabuf: Vec<Vec<OwnedFd>>,
+    /// H47: buffer snímky je v dekodéri (zaradený `QBUF`, ešte nevybraný `DQBUF`) – druhé zaradenie toho istého
+    /// buffra jadro odmietne `EINVAL` („buffer not in dequeued state“, videobuf2).
+    vo_fronte: Vec<bool>,
     /// Najmenej buffrov snímok podľa dekodéra (V4L2_CID_MIN_BUFFERS_FOR_CAPTURE).
     pub min_buffrov: u32,
 }
@@ -328,6 +338,8 @@ pub struct PrudDekodera {
     pub bez_udalosti: bool,
     /// Koľkokrát dekodér ohlásil zmenu zdroja.
     pub zmien: u32,
+    /// H47: koľkokrát volajúci vrátil snímku, ktorá už v dekodéri bola (`vrat` ju preskočí, jadro by vrátilo EINVAL).
+    pub dvojitych_vrateni: u32,
 }
 
 impl PrudDekodera {
@@ -363,6 +375,7 @@ impl PrudDekodera {
             zastaveny: false,
             bez_udalosti: false,
             zmien: 0,
+            dvojitych_vrateni: 0,
         })
     }
 
@@ -388,10 +401,11 @@ impl PrudDekodera {
         if dlzka > buf.dlzky[0] as usize {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "paket je väčší ako buffer dekodéra"));
         }
-        zarad(fd, VSTUP, i, buf, &[dlzka as u32], id as i64)?;
+        zarad(fd, VSTUP, i, buf, &[dlzka as u32], id as i64)
+            .map_err(|e| s_volanim(format_args!("VIDIOC_QBUF OUTPUT index={i} bajtov={dlzka}"), e))?;
         self.volne.retain(|&x| x != i);
         if !self.prud_vstupu {
-            prud(fd, VSTUP, true)?;
+            prud(fd, VSTUP, true).map_err(|e| s_volanim(format_args!("VIDIOC_STREAMON OUTPUT"), e))?;
             self.prud_vstupu = true;
             self.vstup_od = Some(Instant::now());
         }
@@ -444,18 +458,43 @@ impl PrudDekodera {
             self.bez_udalosti = true;
             v.push(UdalostDekodera::ZmenaZdroja);
         }
-        while let Some((i, _, _, _)) = vyber(fd, VSTUP, 1)? {
+        // H47: buffre toku vyberať len z bežiacej fronty – `DQBUF` na fronte bez `STREAMON` (pred prvým paketom
+        // alebo po `vyprazdni` pri posune, keď zo siete ešte nič neprišlo) jadro odmietne `EINVAL` („streaming off,
+        // will not wait for buffers“, videobuf2) a prehrávanie skončilo chybou; po `STREAMOFF` sú aj tak všetky voľné
+        while self.prud_vstupu
+            && let Some((i, _, _, _)) =
+                vyber(fd, VSTUP, 1).map_err(|e| s_volanim(format_args!("VIDIOC_DQBUF OUTPUT"), e))?
+        {
             if !self.volne.contains(&i) {
                 self.volne.push(i);
             }
         }
-        if let Some(s) = self.snimky.as_ref() {
-            while let Some((i, priznaky, pouzite, cas)) = vyber(fd, VYSTUP, s.rovin)? {
+        if let Some(s) = self.snimky.as_mut() {
+            while let Some((i, priznaky, pouzite, cas)) =
+                vyber(fd, VYSTUP, s.rovin).map_err(|e| s_volanim(format_args!("VIDIOC_DQBUF CAPTURE"), e))?
+            {
+                if let Some(q) = s.vo_fronte.get_mut(i as usize) {
+                    *q = false;
+                }
                 let posledny = priznaky & BUF_POSLEDNY != 0;
                 if pouzite[0] > 0 && priznaky & BUF_CHYBA == 0 {
                     v.push(UdalostDekodera::Snimka { index: i, id: cas.max(0) as u64 });
                 } else if !posledny {
-                    zarad_dlzky(fd, VYSTUP, i, &s.dlzky[i as usize], &[], 0)?;
+                    let d = s.dlzky.get(i as usize).ok_or_else(|| {
+                        io::Error::other(format!(
+                            "VIDIOC_DQBUF CAPTURE: index {i} mimo {} buffrov",
+                            s.dlzky.len()
+                        ))
+                    })?;
+                    zarad_dlzky(fd, VYSTUP, i, d, &[], 0).map_err(|e| {
+                        s_volanim(
+                            format_args!(
+                                "VIDIOC_QBUF CAPTURE index={i} (chybná snímka, príznaky {priznaky:#x})"
+                            ),
+                            e,
+                        )
+                    })?;
+                    s.vo_fronte[i as usize] = true;
                     v.push(UdalostDekodera::Chybna);
                 }
                 if posledny {
@@ -476,15 +515,18 @@ impl PrudDekodera {
             let _ = prud(fd, VYSTUP, false);
             let _ = ziadaj(fd, VYSTUP, 0);
         }
-        let mut f = format(fd, VYSTUP)?;
+        let mut f = format(fd, VYSTUP).map_err(|e| s_volanim(format_args!("VIDIOC_G_FMT CAPTURE"), e))?;
         if f.mp.fourcc != NV12M && f.mp.fourcc != NV12 {
             // po zmene zdroja niektoré dekodéry (bcm2835-codec) vrátia predvolený formát – znova NV12 v novom rozmere
-            f = nastav_nv12(fd, f.mp.sirka, f.mp.vyska)?;
+            f = nastav_nv12(fd, f.mp.sirka, f.mp.vyska).map_err(|e| {
+                s_volanim(format_args!("VIDIOC_S_FMT CAPTURE {}x{}", f.mp.sirka, f.mp.vyska), e)
+            })?;
         }
         let mut min = Ovladanie { id: MIN_BUFFROV_VYSTUPU, hodnota: 0 };
         let min = if sys::ioctl_struct(fd, G_CTRL, &mut min).is_ok() { min.hodnota.max(1) as u32 } else { 2 };
         let min_buffrov = min;
-        let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))?;
+        let pocet = ziadaj(fd, VYSTUP, (min + 3).clamp(4, 12))
+            .map_err(|e| s_volanim(format_args!("VIDIOC_REQBUFS CAPTURE"), e))?;
         let rovin = (f.mp.pocet_rovin as usize).clamp(1, 2);
         let mut dlzky = Vec::new();
         let mut dmabuf = Vec::new();
@@ -498,18 +540,23 @@ impl PrudDekodera {
                 pocet_rovin: rovin as u32,
                 ..Default::default()
             };
-            sys::ioctl_struct(fd, QUERYBUF, &mut b)?;
+            sys::ioctl_struct(fd, QUERYBUF, &mut b)
+                .map_err(|e| s_volanim(format_args!("VIDIOC_QUERYBUF CAPTURE index={index}"), e))?;
             dlzky.push(roviny[..rovin].iter().map(|r| r.dlzka).collect::<Vec<u32>>());
             let mut d = Vec::new();
             for rovina in 0..rovin as u32 {
-                d.push(exportuj(fd, index, rovina)?);
+                d.push(exportuj(fd, index, rovina).map_err(|e| {
+                    s_volanim(format_args!("VIDIOC_EXPBUF CAPTURE index={index} rovina={rovina}"), e)
+                })?);
             }
             dmabuf.push(d);
         }
         for (i, d) in dlzky.iter().enumerate() {
-            zarad_dlzky(fd, VYSTUP, i as u32, d, &[], 0)?;
+            zarad_dlzky(fd, VYSTUP, i as u32, d, &[], 0)
+                .map_err(|e| s_volanim(format_args!("VIDIOC_QBUF CAPTURE index={i} (príprava)"), e))?;
         }
-        prud(fd, VYSTUP, true)?;
+        prud(fd, VYSTUP, true).map_err(|e| s_volanim(format_args!("VIDIOC_STREAMON CAPTURE"), e))?;
+        let vo_fronte = vec![true; dlzky.len()];
         self.snimky = Some(SnimkyDekodera {
             sirka: f.mp.sirka,
             vyska: f.mp.vyska,
@@ -518,6 +565,7 @@ impl PrudDekodera {
             riadok: [f.mp.roviny[0].riadok.max(f.mp.sirka), f.mp.roviny[1].riadok.max(f.mp.sirka)],
             dlzky,
             dmabuf,
+            vo_fronte,
             min_buffrov,
         });
         Ok(())
@@ -543,7 +591,7 @@ impl PrudDekodera {
     pub fn vyprazdni(&mut self) -> io::Result<()> {
         let fd = self.fd();
         if self.prud_vstupu {
-            prud(fd, VSTUP, false)?;
+            prud(fd, VSTUP, false).map_err(|e| s_volanim(format_args!("VIDIOC_STREAMOFF OUTPUT"), e))?;
             self.prud_vstupu = false;
         }
         self.volne = (0..self.vstupy.len() as u32).rev().collect();
@@ -555,11 +603,36 @@ impl PrudDekodera {
         Ok(())
     }
 
-    /// Vráti snímku `index` dekodéru (po zobrazení alebo vynechaní).
+    /// Vráti snímku `index` dekodéru (po zobrazení alebo vynechaní). H47: snímku, ktorá už v dekodéri je (druhé
+    /// vrátenie), preskočí a započíta do `dvojitych_vrateni` – jadro by ju odmietlo `EINVAL` a film by skončil.
     pub fn vrat(&mut self, index: u32) -> io::Result<()> {
-        let Some(s) = self.snimky.as_ref() else { return Ok(()) };
+        let fd = self.fd();
+        let Some(s) = self.snimky.as_mut() else { return Ok(()) };
         let Some(d) = s.dlzky.get(index as usize) else { return Ok(()) };
-        zarad_dlzky(self.fd(), VYSTUP, index, d, &[], 0)
+        if s.vo_fronte[index as usize] {
+            self.dvojitych_vrateni += 1;
+            return Ok(());
+        }
+        zarad_dlzky(fd, VYSTUP, index, d, &[], 0)
+            .map_err(|e| s_volanim(format_args!("VIDIOC_QBUF CAPTURE index={index}"), e))?;
+        s.vo_fronte[index as usize] = true;
+        Ok(())
+    }
+
+    /// H47: stav prúdu do záznamu chyby – beží fronta toku, voľné buffre toku, snímky v dekodéri / všetky.
+    pub fn stav(&self) -> String {
+        let (v, n) = self
+            .snimky
+            .as_ref()
+            .map_or((0, 0), |s| (s.vo_fronte.iter().filter(|&&q| q).count(), s.vo_fronte.len()));
+        format!(
+            "tok={} volnych_vstupov={}/{} snimok_v_dekoderi={v}/{n} zastaveny={} dvojitych_vrateni={}",
+            if self.prud_vstupu { "bezi" } else { "stoji" },
+            self.volne.len(),
+            self.vstupy.len(),
+            if self.zastaveny { "ano" } else { "nie" },
+            self.dvojitych_vrateni
+        )
     }
 }
 
@@ -589,6 +662,15 @@ mod skusky {
         assert!(d.vie(crate::HEVC) && !d.vie(NV12));
         assert_eq!(d.popis(), "meson-vdec (/dev/video0): H264 do 3840×2160 · HEVC");
         assert_eq!(text(b"bcm2835-codec\0\0\0"), "bcm2835-codec");
+    }
+
+    #[test]
+    fn chyba_povie_volanie() {
+        // H47: druh chyby ostáva, text povie volanie, frontu a buffer
+        let e = s_volanim(format_args!("VIDIOC_QBUF CAPTURE index={}", 3), io::Error::from_raw_os_error(22));
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(e.to_string().starts_with("VIDIOC_QBUF CAPTURE index=3: "), "{e}");
+        assert!(e.to_string().contains("os error 22"), "{e}");
     }
 
     #[test]

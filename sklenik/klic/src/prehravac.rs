@@ -681,6 +681,12 @@ fn prehraj_vnutro(
         start,
         v,
     );
+    // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
+    // posunov – meno volania jadra a buffer dá chyba sama (`sklenik_v4l2`), číslo paketu `paketov` vo FILM_VYSLEDOK
+    let r = r.map_err(|e| format!("{e} H47: {} posunov={} pauz={}", d.stav(), v.posunov, v.pauz));
+    if d.dvojitych_vrateni > 0 {
+        hlas(&format!("FILM_DEKODER dvojitych_vrateni={}", d.dvojitych_vrateni));
+    }
     if let (Some(z), Some(vy)) = (zvuk.as_ref(), vystup.as_ref()) {
         hlas(&format!(
             "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
