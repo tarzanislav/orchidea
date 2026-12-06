@@ -1,0 +1,207 @@
+//! Obrazovky TV pri režimoch **1280 × 720, 1920 × 1080 a 3840 × 2160** (vlastník 6. 12. 16:47: rozloženie
+//! dynamické pre FHD aj 4K, aj 720p). Obrazovky sú v bodoch 1920 × 1080 a kreslia sa v mierke režimu (2/3, 1, 2):
+//! rozmer obrazu zodpovedá režimu, práve jeden rámik zamerania, text v bezpečnej ploche a nie menší ako popis,
+//! kontrast nameraný na obrazových bodoch daného režimu; pri 4K je obraz **kreslený v plnom rozlíšení** (nie
+//! zväčšenina 1080p) a rozloženie je rovnaké (4K zmenšené 2 × 2 sa zhoduje s 1080p).
+//!
+//! Len na x86-64 (4K plátno má 33 MB – na slabých zariadeniach a ARMv6 s 512 MB sa skúška vynechá).
+
+#![allow(dead_code)]
+
+#[path = "../../vzhlad/examples/navrh/obrazky.rs"]
+mod obrazky;
+#[path = "../examples/navrh_domova/ukazka.rs"]
+mod ukazka;
+
+use orchidea_tv::Domov;
+use orchidea_tv::iptv::{StanicaZoznamu, UdajeStanic, ZivaTv};
+use orchidea_tv::kreslenie::{self, Vzhlad};
+use orchidea_tv::s3::{
+    DetailS3, DomovS3, KniznicaS3, PolozkaNavigacie, UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice,
+    Zalozka, menu_s3,
+};
+use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::NOC;
+
+/// Režimy obrazovky: (meno, mierka kreslenia).
+const REZIMY: [(&str, f32); 3] = [("1280×720", 2.0 / 3.0), ("1920×1080", 1.0), ("3840×2160", 2.0)];
+
+fn stupnica() -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne))
+}
+
+fn vzhlad() -> Vzhlad<'static> {
+    Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }
+}
+
+/// Kreslenie obrazovky v mierke režimu.
+type Kreslenie = Box<dyn Fn(f32) -> Kreslic>;
+
+/// Obrazovky na skúšku: meno, najmenší povolený text (popis jej stupnice) a kreslenie v mierke.
+fn obrazovky() -> Vec<(&'static str, f32, Kreslenie)> {
+    let st = stupnica();
+    let p = st.popis.velkost;
+    let mut v: Vec<(&'static str, f32, Kreslenie)> = Vec::new();
+    // Domov TV (vlastná stupnica – referenčná; obrázky Pokračovať v mierke režimu)
+    v.push((
+        "Domov",
+        StupnicaTv::REFERENCNA.popis.velkost,
+        Box::new(|m| kreslenie::domov(&Domov::novy(ukazka::udaje(Jazyk::Sk, true, m)), &vzhlad(), m)),
+    ));
+    // domov servera médií s ľavým menu
+    let d = ukazka::domov_s3();
+    let obr = ukazka::obrazky_s3(&d);
+    let mut ds = DomovS3::novy(d, st);
+    ds.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::Domov, false).sirka());
+    for (id, p) in obr {
+        ds.udalost(UdalostDomovaS3::Obrazok(id, p));
+    }
+    v.push(("domov S3", p, Box::new(move |m| ds.kresli(&vzhlad(), m))));
+    // knižnica S3
+    let mut kn = KniznicaS3::nova(st, Zalozka::Filmy);
+    kn.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::Filmy, false).sirka());
+    let f = kn.potrebna_strana().expect("žiadosť o stranu");
+    let seria = f.druh.clone().unwrap_or_default();
+    kn.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3(&seria, 0, 60, None))));
+    for (i, z) in kn.potrebne_obrazky().into_iter().enumerate() {
+        kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+    }
+    v.push(("knižnica S3", p, Box::new(move |m| kn.kresli(&vzhlad(), m))));
+    // detail filmu
+    let mut de = DetailS3::novy(ukazka::detail_filmu_s3(), st);
+    for (i, z) in de.potrebne_obrazky().into_iter().enumerate() {
+        let w = z.sirka as usize;
+        de.udalost(UdalostDetailuS3::Obrazok(z.id, ukazka::obrazok_s3(i + 3, w, w * 9 / 16)));
+    }
+    v.push(("detail S3", p, Box::new(move |m| de.kresli(&vzhlad(), m))));
+    // Živá TV
+    let stanice: Vec<StanicaZoznamu> = (0..60)
+        .map(|i| StanicaZoznamu {
+            cislo: i + 1,
+            meno: format!("Stanica {}", i + 1),
+            skupina: Some(["Správy", "Šport", "Filmy"][i as usize % 3].into()),
+            logo: false,
+            archiv: i % 4 == 0,
+        })
+        .collect();
+    let zt = ZivaTv::nova(st, UdajeStanic { zdroj: "Domáca IPTV".into(), stanice, ..UdajeStanic::default() });
+    v.push(("Živá TV", p, Box::new(move |m| zt.kresli(&vzhlad(), m))));
+    v
+}
+
+fn ramiky(p: &orchidea_pismo::Platno, f: u32, min: usize) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= min && y1 - y0 >= min {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+fn v_bezpecnej_ploche(m: &Meranie) -> bool {
+    m.x >= TV_OKRAJ_X - 0.5
+        && m.x + m.w <= 1920.0 - TV_OKRAJ_X + 0.5
+        && m.y >= TV_OKRAJ_Y - 0.5
+        && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+#[test]
+fn obrazovky_pri_720p_1080p_a_4k() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let mut chyby = Vec::new();
+    for (meno, popis, kresli) in obrazovky() {
+        let mut obraz_1080 = None;
+        for (rezim, m) in REZIMY {
+            let n = format!("{meno} {rezim}");
+            merat_kontrast(true);
+            let mut k = kresli(m);
+            merat_kontrast(false);
+            assert_eq!(
+                (k.p.sirka, k.p.vyska),
+                ((1920.0 * m).round() as usize, (1080.0 * m).round() as usize),
+                "{n}: rozmer obrazu"
+            );
+            assert_eq!(ramiky(&k.p, NOC.zameranie, (40.0 * m) as usize), 1, "{n}: rámikov zamerania");
+            let merania = k.merania.take().unwrap_or_default();
+            for mm in merania.iter().filter(|mm| !mm.ikona && !mm.co.trim().is_empty()) {
+                if !v_bezpecnej_ploche(mm) {
+                    chyby.push(format!("{n}: „{}“ mimo bezpečnej plochy", mm.co));
+                }
+                if mm.velkost + 1e-3 < popis {
+                    chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
+                }
+            }
+            for mm in &merania {
+                if let Some(min) = pozadovany_kontrast(&NOC, mm, true)
+                    && mm.najmensi + 1e-6 < min
+                {
+                    chyby.push(format!("{n}: „{}“ {:.2} : 1, treba {min}", mm.co, mm.najmensi));
+                }
+            }
+            if m == 1.0 {
+                obraz_1080 = Some(k.p);
+            } else if m == 2.0 {
+                let p1 = obraz_1080.as_ref().expect("1080p pred 4K");
+                let (rozdiel_zmensene, rozdiel_zvacsene) = porovnaj_4k(&k.p, p1);
+                // rovnaké rozloženie: 4K zmenšené 2 × 2 sa líši od 1080p len vyhladením hrán
+                if rozdiel_zmensene > 2.5 {
+                    chyby.push(format!("{n}: 4K zmenšené sa líši od 1080p (priemer {rozdiel_zmensene:.2})"));
+                }
+                // kreslené v plnom rozlíšení: 4K nie je zväčšenina 1080p (ostrejšie hrany textu)
+                if rozdiel_zvacsene < 0.3 {
+                    chyby.push(format!("{n}: 4K je len zväčšenina 1080p (rozdiel {rozdiel_zvacsene:.2})"));
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// Priemerný rozdiel kanálov (0–255): (4K zmenšené 2 × 2 voči 1080p, 4K voči 1080p zväčšenému zdvojením bodov).
+fn porovnaj_4k(p4: &orchidea_pismo::Platno, p1: &orchidea_pismo::Platno) -> (f64, f64) {
+    let kanal = |c: u32, s: u32| ((c >> s) & 0xFF) as f64;
+    let (mut zm, mut zv, mut n) = (0.0, 0.0, 0.0);
+    for y in 0..p1.vyska {
+        for x in 0..p1.sirka {
+            let c1 = p1.body[y * p1.sirka + x];
+            let b4 = [
+                p4.body[(2 * y) * p4.sirka + 2 * x],
+                p4.body[(2 * y) * p4.sirka + 2 * x + 1],
+                p4.body[(2 * y + 1) * p4.sirka + 2 * x],
+                p4.body[(2 * y + 1) * p4.sirka + 2 * x + 1],
+            ];
+            for s in [0, 8, 16] {
+                let priemer = b4.iter().map(|&c| kanal(c, s)).sum::<f64>() / 4.0;
+                zm += (priemer - kanal(c1, s)).abs();
+                zv += b4.iter().map(|&c| (kanal(c, s) - kanal(c1, s)).abs()).sum::<f64>() / 4.0;
+                n += 1.0;
+            }
+        }
+    }
+    (zm / n, zv / n)
+}
