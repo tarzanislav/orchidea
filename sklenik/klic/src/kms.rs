@@ -1524,6 +1524,243 @@ fn kopiruj_do(
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H28 (žiadosť D) – snímka NV12 v pamäti obrazu pre softvérový dekodér HEVC (vlákno B, `orchidea-hevc-dekoder`)
+// na krabičkách bez HEVC v hardvéri (03 RPi 3 B+ – vc4, neskôr 05 RPi 400). Dekodér zapíše snímku priamo do
+// pamäte, ktorú číta obvod obrazu (CMA), a snímka ide na rovinu videa tou istou cestou ako dmabuf z dekodéra V4L2:
+// `Kms::zobraz_snimku(fb, zdroj, ciel)`.
+//
+// Pamäť: jeden hlúpy buffer (DRM_IOCTL_MODE_CREATE_DUMB, bpp 8, výška × 3/2 – jas aj farba v jednom objekte GEM),
+// z neho framebuffer NV12 s dvoma rovinami (DRM_IOCTL_MODE_ADDFB2: jas od posunu 0, farba od posunu krok × výška,
+// obe s tým istým krokom), namapovaný cez DRM_IOCTL_MODE_MAP_DUMB + mmap. Zdroje (verejné hlavičky a zdrojové kódy
+// jadra Linux, len prečítané – kód je vlastný):
+// - include/uapi/drm/drm_mode.h (`struct drm_mode_create_dumb`, `drm_mode_map_dumb`, `drm_mode_fb_cmd2`) – jadro
+//   samo vyplní `pitch` a `size`; žiadaný krok sa zadať nedá, preto sa zarovnáva šírka (pri bpp 8 = bajty riadka).
+//   Hlavička píše, že hlúpe buffre sú určené na jednorovinné RGB; pri ovládačoch, kde je hlúpy buffer obyčajná
+//   súvislá pamäť DMA/CMA (vc4, meson, vkms), sa NV12 z neho bežne zobrazuje – keby ho niektorý ovládač neprijal,
+//   ADDFB2 vráti chybu a `snimka_nv12_v_pamati` ju ohlási (nič sa neskrýva).
+// - drivers/gpu/drm/vc4/vc4_drv.c (`vc4_dumb_fixup_args`): pitch = šírka × bpp / 8, bez ďalšieho zarovnania;
+//   vc4_plane.c pre lineárne NV12 krok nezarovnáva, posun farby berie z `offsets[1]`. RPi 5 (vc6, vc4_plane.c
+//   `vc6_upm_size`) číta riadok po 32 B slovách – krok zarovnaný na 32 B je najvýhodnejší.
+// - drivers/gpu/drm/meson/meson_drv.c (`meson_dumb_create`): „We need 64bytes aligned stride“ – S905X3 (X96, Odroid)
+//   chce krok zarovnaný na 64 B; drivers/soc/amlogic/meson-canvas.c: adresa roviny v jednotkách 8 B.
+// - drivers/gpu/drm/drm_framebuffer.c (`framebuffer_check`) a drm_gem_framebuffer_helper.c: rovina farby NV12 má
+//   výšku ⌈výška / 2⌉, posun + (riadky − 1) × krok + šírka sa musí zmestiť do objektu.
+// Zvolené bezpečné zarovnanie: **krok = násobok 64 B** (spĺňa meson, vc6 aj riadok vyrovnávacej pamäte Cortex-A53/A72),
+// šírka a výška **párne** (farba NV12 je na každom druhom bode a riadku); začiatok farby = krok × párna výška je
+// potom tiež násobkom 64 B.
+//
+// Teplo a rýchlosť: pamäť je CMA mapovaná bez vyrovnávacej pamäte procesora (write-combine) – zapisovať po riadkoch
+// postupne, nikdy z nej nečítať (čítanie je mnohonásobne pomalšie; dekodér ju nesmie používať ako referenčnú snímku).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Zarovnanie kroku (bajty riadka) snímky NV12 v pamäti – meson_dumb_create chce 64 B, vc4 menej.
+const ZAROVNANIE_KROKU_NV12: u32 = 64;
+/// Najväčší rozmer snímky v pamäti (KMS bežne do 4096/8192 bodov; výpočty v u32 ostanú bez pretečenia).
+const NAJVIAC_BODOV_NV12: u32 = 16384;
+
+/// Rozloženie snímky NV12 v jednom hlúpom buffri: rozmer (párny), krok oboch rovín, posun roviny farby (UV)
+/// a dĺžka, ktorú snímka zaberá (všetko v bajtoch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RozlozenieNv12 {
+    pub sirka: u32,
+    pub vyska: u32,
+    pub krok: u32,
+    pub posun_uv: u32,
+    pub dlzka: u32,
+}
+
+/// Žiadosť DRM_IOCTL_MODE_CREATE_DUMB pre snímku NV12 `sirka` × `vyska`: (šírka buffra, výška buffra, párna šírka,
+/// párna výška). Šírka buffra = párna šírka zaokrúhlená na 64 (pri bpp 8 je to krok v bajtoch), výška buffra =
+/// párna výška × 3/2 (jas + polovičná farba).
+#[allow(dead_code)] // H28: rozhranie pre D – zapojí ho prehrávač so softvérovým dekodérom HEVC
+fn ziadost_nv12(sirka: u32, vyska: u32) -> io::Result<(u32, u32, u32, u32)> {
+    if sirka == 0 || vyska == 0 || sirka > NAJVIAC_BODOV_NV12 || vyska > NAJVIAC_BODOV_NV12 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("snímka NV12 v pamäti: rozmer {sirka}×{vyska} mimo 1–{NAJVIAC_BODOV_NV12}"),
+        ));
+    }
+    let (w, h) = (sirka.next_multiple_of(2), vyska.next_multiple_of(2));
+    Ok((w.next_multiple_of(ZAROVNANIE_KROKU_NV12), h / 2 * 3, w, h))
+}
+
+/// Rozloženie podľa toho, čo vrátil ovládač (`pitch`, `size` z CREATE_DUMB) pre párny rozmer `sirka` × `vyska`.
+/// Chyba, keď krok nie je násobkom 64 B alebo je kratší ako riadok, alebo keď sa snímka do buffra nezmestí.
+#[allow(dead_code)] // H28: rozhranie pre D
+fn rozlozenie_nv12(sirka: u32, vyska: u32, pitch: u32, size: u64) -> io::Result<RozlozenieNv12> {
+    if pitch < sirka || !pitch.is_multiple_of(ZAROVNANIE_KROKU_NV12) {
+        return Err(io::Error::other(format!(
+            "snímka NV12 v pamäti: ovládač dal krok {pitch} B (treba aspoň {sirka} B, násobok {ZAROVNANIE_KROKU_NV12} B)"
+        )));
+    }
+    let posun_uv = pitch as u64 * vyska as u64;
+    let dlzka = posun_uv + posun_uv / 2;
+    if dlzka > size || dlzka > u32::MAX as u64 {
+        return Err(io::Error::other(format!(
+            "snímka NV12 v pamäti: treba {dlzka} B, ovládač dal buffer {size} B (krok {pitch} B)"
+        )));
+    }
+    Ok(RozlozenieNv12 { sirka, vyska, krok: pitch, posun_uv: posun_uv as u32, dlzka: dlzka as u32 })
+}
+
+/// Snímka NV12 v pamäti obrazu (hlúpy buffer KMS) – softvérový dekodér do nej zapíše obraz, KMS ju zobrazí na
+/// rovine videa tou istou cestou ako snímku dmabuf z hardvérového dekodéra.
+///
+/// Životný cyklus ako pri dmabuf (`SnimkaKms`): zapisovať len do snímky, ktorá **nie je na obrazovke ani
+/// v prepínaní** (po `zobraz_snimku` je nahradená snímka voľná až po udalosti prepnutia z `Kms::udalosti`), preto
+/// aspoň 3 snímky (na obrazovke, v prepínaní, v zápise). Na konci filmu najprv `Kms::vypni_video()`, potom snímky
+/// zahodiť. `Drop` je bezpečný aj pre snímku na obrazovke: odmapuje pamäť, `RMFB` (jadro rovinu s touto snímkou
+/// samo vypne – `drm_framebuffer_remove`) a `DESTROY_DUMB`; stav `Kms` však o tom nevie, preto potom
+/// `vypni_video()` pred ďalším filmom. Snímka si drží vlastnú kópiu deskriptora karty (`dup`) – smie žiť aj
+/// v inom vlákne (dekodér) a prežiť `Kms`.
+///
+/// Použitie (prehrávač D):
+/// ```ignore
+/// // pri zmene rozmeru videa: snímky v pamäti (CMA – 1080p ≈ 3,1 MB každá)
+/// let mut snimky: Vec<SnimkaVPamati> =
+///     (0..4).map(|_| obrazovka.snimka_nv12_v_pamati(w, h)).collect::<io::Result<_>>()?;
+/// // dekódovaná snímka do voľnej snímky i (nie je na obrazovke ani v prepínaní)
+/// let (y, krok_y, uv, krok_uv) = snimky[i].roviny();
+/// obraz.zapis_nv12(y, krok_y, uv, krok_uv);
+/// // zobrazenie – rovnako ako dmabuf
+/// obrazovka.zobraz_snimku(snimky[i].fb(), (w, h), ciel)?;
+/// // … udalosť prepnutia z obrazovka.udalosti() → predchádzajúca snímka je znova voľná
+/// // koniec filmu
+/// obrazovka.vypni_video()?;
+/// drop(snimky);
+/// ```
+#[allow(dead_code)] // H28: rozhranie pre D
+pub struct SnimkaVPamati {
+    /// Kópia deskriptora karty (rukoväť GEM a framebuffer patria otvorenému súboru karty).
+    karta: fs::File,
+    fb: u32,
+    rukovat: u32,
+    /// Mapovanie celého buffra (Option – v `Drop` sa odmapuje ako prvé).
+    mapa: Option<sys::Mapa>,
+    rozlozenie: RozlozenieNv12,
+}
+
+impl std::fmt::Debug for SnimkaVPamati {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnimkaVPamati")
+            .field("fb", &self.fb)
+            .field("rukovat", &self.rukovat)
+            .field("rozlozenie", &self.rozlozenie)
+            .finish()
+    }
+}
+
+#[allow(dead_code)] // H28: rozhranie pre D
+impl SnimkaVPamati {
+    /// Číslo framebuffera pre `Kms::zobraz_snimku`.
+    pub fn fb(&self) -> u32 {
+        self.fb
+    }
+
+    /// Rozmer snímky (párny – nepárny rozmer videa sa zaokrúhli nahor; viditeľnú časť určí `zdroj` v
+    /// `zobraz_snimku`).
+    pub fn rozmer(&self) -> (u32, u32) {
+        (self.rozlozenie.sirka, self.rozlozenie.vyska)
+    }
+
+    /// Rozloženie v pamäti (krok, posun farby, dĺžka).
+    pub fn rozlozenie(&self) -> RozlozenieNv12 {
+        self.rozlozenie
+    }
+
+    /// Roviny na zápis: (jas Y, krok Y, farba UV, krok UV) – presne argumenty `zapis_nv12`. Jas má krok × výška B,
+    /// farba krok × výška / 2 B (páry U, V po bodoch).
+    pub fn roviny(&mut self) -> (&mut [u8], usize, &mut [u8], usize) {
+        let RozlozenieNv12 { posun_uv, dlzka, krok, .. } = self.rozlozenie;
+        let bajty = match self.mapa.as_mut() {
+            Some(m) => m.bajty(),
+            None => &mut [],
+        };
+        let (y, uv) = bajty[..dlzka as usize].split_at_mut(posun_uv as usize);
+        (y, krok as usize, uv, krok as usize)
+    }
+
+    /// Vyplní snímku čiernou (jas 16, farba 128 – obmedzený rozsah BT.601/BT.709). Nový buffer od jadra je nulový,
+    /// čo je v NV12 zelená.
+    pub fn vypln_ciernou(&mut self) {
+        let (y, _, uv, _) = self.roviny();
+        y.fill(16);
+        uv.fill(128);
+    }
+}
+
+impl Drop for SnimkaVPamati {
+    fn drop(&mut self) {
+        // poradie: mmap preč, framebuffer preč (jadro vypne rovinu, ak ho ešte zobrazuje), potom rukoväť GEM –
+        // pamäť uvoľní jadro, keď ju nedrží už nič (ani prebiehajúce prepnutie)
+        drop(self.mapa.take());
+        let fd = self.karta.as_raw_fd();
+        let _ = sys::ioctl_struct(fd, RMFB, &mut Rukovat { handle: self.fb });
+        let _ = sys::ioctl_struct(fd, DESTROY_DUMB, &mut Rukovat { handle: self.rukovat });
+    }
+}
+
+#[allow(dead_code)] // H28: rozhranie pre D
+impl Kms {
+    /// H28: nová snímka NV12 `sirka` × `vyska` v pamäti obrazu (hlúpy buffer tej istej karty KMS) pre softvérový
+    /// dekodér – vyplnená čiernou. Zobrazí sa cez `zobraz_snimku(snimka.fb(), …)` ako snímka dmabuf. Chyba, keď
+    /// karta nemá rovinu videa s NV12 (zoznam formátov z GETPLANE) alebo ovládač buffer/framebuffer neprijme.
+    pub fn snimka_nv12_v_pamati(&self, sirka: u32, vyska: u32) -> io::Result<SnimkaVPamati> {
+        if !self.video_mozne() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "snímka NV12 v pamäti: karta nemá rovinu videa s formátom NV12 (GETPLANE) a vlastnosťami",
+            ));
+        }
+        let (w_buffra, h_buffra, w, h) = ziadost_nv12(sirka, vyska)?;
+        let karta = self.karta.try_clone()?;
+        let fd = karta.as_raw_fd();
+        let mut d = HlupyBuffer { width: w_buffra, height: h_buffra, bpp: 8, ..HlupyBuffer::default() };
+        sys::ioctl_struct(fd, CREATE_DUMB, &mut d).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("snímka NV12 v pamäti: CREATE_DUMB {w_buffra}×{h_buffra} bpp 8: {e}"),
+            )
+        })?;
+        let zrus = |e: io::Error| {
+            let _ = sys::ioctl_struct(fd, DESTROY_DUMB, &mut Rukovat { handle: d.handle });
+            e
+        };
+        let r = rozlozenie_nv12(w, h, d.pitch, d.size).map_err(zrus)?;
+        let mut f = Snimka2 {
+            width: w,
+            height: h,
+            pixel_format: NV12,
+            handles: [d.handle, d.handle, 0, 0],
+            pitches: [r.krok, r.krok, 0, 0],
+            offsets: [0, r.posun_uv, 0, 0],
+            ..Snimka2::default()
+        };
+        sys::ioctl_struct(fd, ADDFB2, &mut f)
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "snímka NV12 v pamäti: ADDFB2 NV12 {w}×{h}, krok {}, posun UV {}: {e}",
+                        r.krok, r.posun_uv
+                    ),
+                )
+            })
+            .map_err(zrus)?;
+        let mut m = MapovanieBuffra { handle: d.handle, ..MapovanieBuffra::default() };
+        let mapa = sys::ioctl_struct(fd, MAP_DUMB, &mut m)
+            .and_then(|_| sys::Mapa::otvor(fd, d.size as usize, m.offset))
+            .map_err(|e| {
+                let _ = sys::ioctl_struct(fd, RMFB, &mut Rukovat { handle: f.fb_id });
+                zrus(io::Error::new(e.kind(), format!("snímka NV12 v pamäti: MAP_DUMB/mmap: {e}")))
+            })?;
+        let mut s = SnimkaVPamati { karta, fb: f.fb_id, rukovat: d.handle, mapa: Some(mapa), rozlozenie: r };
+        s.vypln_ciernou();
+        Ok(s)
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -1754,6 +1991,114 @@ mod skusky {
             })
             .popis(),
             "1920×1080 · 24 Hz"
+        );
+    }
+
+    #[test]
+    fn h28_volania_hlupeho_buffra_ako_v_jadre() {
+        // DRM_IOCTL_MODE_CREATE_DUMB, MAP_DUMB, DESTROY_DUMB, RMFB z include/uapi/drm/drm.h (rovnaké na 32 aj 64 bitoch –
+        // štruktúry majú polia u64 zarovnané na 8 B)
+        assert_eq!(CREATE_DUMB, 0xC020_64B2);
+        assert_eq!(MAP_DUMB, 0xC010_64B3);
+        assert_eq!(DESTROY_DUMB, 0xC004_64B4);
+        assert_eq!(RMFB, 0xC004_64AF);
+        assert_eq!(std::mem::align_of::<HlupyBuffer>(), 8);
+        assert_eq!(std::mem::offset_of!(HlupyBuffer, size), 24);
+        assert_eq!(std::mem::offset_of!(MapovanieBuffra, offset), 8);
+        assert_eq!(std::mem::offset_of!(Snimka2, modifier), 72);
+    }
+
+    #[test]
+    fn h28_rozlozenie_nv12_v_pamati() {
+        // 1080p: krok 1920 (násobok 64), farba od 1920 × 1080, spolu 1,5 × jas
+        assert_eq!(ziadost_nv12(1920, 1080).unwrap(), (1920, 1620, 1920, 1080));
+        let r = rozlozenie_nv12(1920, 1080, 1920, 3_110_400).unwrap();
+        assert_eq!(
+            r,
+            RozlozenieNv12 { sirka: 1920, vyska: 1080, krok: 1920, posun_uv: 2_073_600, dlzka: 3_110_400 }
+        );
+        // 1366 × 768: šírka buffra (= krok pri bpp 8) zaokrúhlená na 64
+        assert_eq!(ziadost_nv12(1366, 768).unwrap(), (1408, 1152, 1366, 768));
+        let r = rozlozenie_nv12(1366, 768, 1408, 1408 * 1152).unwrap();
+        assert_eq!((r.krok, r.posun_uv, r.dlzka), (1408, 1408 * 768, 1408 * 1152));
+        assert_eq!(r.posun_uv % 64, 0, "začiatok farby zarovnaný ako krok");
+        // nepárny rozmer → párny (farba NV12 na každom druhom bode a riadku)
+        assert_eq!(ziadost_nv12(721, 481).unwrap(), (768, 723, 722, 482));
+        // meson zaokrúhli veľkosť na stránku, vc4 nie – obe stačia
+        assert!(rozlozenie_nv12(1280, 720, 1280, 1280 * 1080).is_ok());
+        assert!(rozlozenie_nv12(1280, 720, 1280, (1280 * 1080u64).next_multiple_of(4096)).is_ok());
+        // ovládač dal väčší krok (násobok 64) – použije sa ten
+        assert_eq!(rozlozenie_nv12(1280, 720, 1536, 1536 * 1080).unwrap().posun_uv, 1536 * 720);
+        // chyby: krok nie je násobkom 64, krok kratší ako riadok, buffer menší, rozmer 0 alebo priveľký
+        assert!(rozlozenie_nv12(1280, 720, 1300, 1300 * 1080).is_err());
+        assert!(rozlozenie_nv12(1280, 720, 1216, 1216 * 1080).is_err());
+        assert!(rozlozenie_nv12(1280, 720, 1280, 1280 * 1080 - 1).is_err());
+        assert!(ziadost_nv12(0, 720).is_err());
+        assert!(ziadost_nv12(1920, 0).is_err());
+        assert!(ziadost_nv12(16385, 720).is_err());
+        // najväčší povolený rozmer sa zmestí do u32 (16384 × 16384 × 1,5)
+        let (w, h, pw, ph) = ziadost_nv12(16384, 16384).unwrap();
+        assert!(rozlozenie_nv12(pw, ph, w, w as u64 * h as u64).is_ok());
+    }
+
+    /// H28: snímka NV12 v pamäti na virtuálnej obrazovke vkms (CI: `modprobe vkms enable_overlay=1`, práva na
+    /// /dev/dri/card0, `SKLENIK_VKMS=1`). Bez premennej sa preskočí – na PC so skutočnou kartou nič nemení.
+    /// vkms nezväčšuje (DRM_PLANE_NO_SCALING), preto hlavná rovina v plnom rozlíšení a video 1 : 1.
+    #[test]
+    #[ignore]
+    fn h28_snimka_nv12_v_pamati_na_vkms() {
+        if std::env::var_os("SKLENIK_VKMS").is_none() {
+            println!("H28_VKMS preskočené: chýba SKLENIK_VKMS=1 (skúška mení obraz karty)");
+            return;
+        }
+        let mut kms = Kms::otvor().expect("karta KMS (vkms)");
+        let rezimy = kms.rezimy();
+        let ri = rezimy.iter().position(|r| r.preferovany).unwrap_or(0);
+        let rezim = rezimy[ri];
+        println!(
+            "H28_VKMS režim {} · rovina videa {:?} · video možné {}",
+            rezim.popis(),
+            kms.video,
+            kms.video_mozne()
+        );
+        kms.nastav(ri, Kreslenie::povodne(&rezim)).expect("režim s hlavnou rovinou XRGB8888");
+        let (w, h) = (640u32.min(rezim.sirka as u32), 360u32.min(rezim.vyska as u32));
+        let mut a = kms.snimka_nv12_v_pamati(w, h).expect("snímka NV12 v pamäti");
+        let r = a.rozlozenie();
+        println!(
+            "H28_VKMS snímka {}×{} krok {} posun_uv {} dĺžka {}",
+            r.sirka, r.vyska, r.krok, r.posun_uv, r.dlzka
+        );
+        assert_eq!(r.krok % 64, 0);
+        // vzor: jas podľa stĺpca, farba neutrálna
+        let (y, krok_y, uv, krok_uv) = a.roviny();
+        assert!(y.len() >= krok_y * h as usize && uv.len() >= krok_uv * h as usize / 2);
+        for (i, riadok) in y.chunks_mut(krok_y).enumerate().take(h as usize) {
+            for (x, b) in riadok.iter_mut().enumerate().take(w as usize) {
+                *b = ((x + i) & 0xff) as u8;
+            }
+        }
+        uv.fill(128);
+        let cakaj_na_prepnutie = |kms: &mut Kms| {
+            for _ in 0..20 {
+                let r = sys::cakaj_na_viac(&[(kms.fd_udalosti(), 1)], 100).expect("poll");
+                if r[0] & 1 != 0 && kms.udalosti().expect("udalosti").iter().any(|u| u.prepnutie) {
+                    return true;
+                }
+            }
+            false
+        };
+        kms.zobraz_snimku(a.fb(), (w, h), (16, 16, w, h)).expect("prvá snímka v pamäti na rovine videa");
+        assert!(cakaj_na_prepnutie(&mut kms), "udalosť prepnutia po prvej snímke");
+        // druhá snímka – len výmena FB_ID (ako ďalšie snímky filmu), potom zahodená ešte na obrazovke (RMFB rovinu vypne)
+        let b = kms.snimka_nv12_v_pamati(w, h).expect("druhá snímka");
+        kms.zobraz_snimku(b.fb(), (w, h), (16, 16, w, h)).expect("druhá snímka na rovine videa");
+        assert!(cakaj_na_prepnutie(&mut kms), "udalosť prepnutia po druhej snímke");
+        drop(b);
+        kms.vypni_video().expect("vypnutie roviny videa po zahodení snímky na obrazovke");
+        drop(a);
+        println!(
+            "H28_VKMS ✅ snímka NV12 v pamäti: CREATE_DUMB + ADDFB2 NV12 + MAP_DUMB, rovina videa, prepnutie, Drop"
         );
     }
 }
