@@ -1673,6 +1673,7 @@ mod skusky {
 
     /// Skutočný súborový systém (priečinok na disku): ten istý postup cez [`KartaNaDisku`].
     #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
     fn h33_na_disku() {
         let n =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
