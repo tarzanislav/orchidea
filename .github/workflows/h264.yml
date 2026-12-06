@@ -1,0 +1,87 @@
+name: H.264 – rozbor a vlastný dekodér
+
+# Prúd B (H.264 pre 06 RPi 5 a krabičky bez hardvérového dekodéra H.264): beží len pri zmene balíkov h264,
+# h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
+# - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
+# - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
+#   Sada rastie s krokmi H2 (zatiaľ H2a: rezy I, CAVLC, transformácia 4 × 4, bez odblokovania).
+on:
+  push:
+    paths:
+      - "h264/**"
+      - "h264-dekoder/**"
+      - "hevc/**"
+      - "jadro/**"
+      - "Cargo.lock"
+      - ".github/workflows/h264.yml"
+  pull_request:
+    paths:
+      - "h264/**"
+      - "h264-dekoder/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  toky:
+    name: H.264 – ${{ matrix.meno }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { meno: "Linux x86-64", os: ubuntu-latest }
+          - { meno: "Linux ARM64 (ako Raspberry Pi 3/4/5)", os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Skúšky balíkov h264 a h264-dekoder
+        run: cargo test --locked -p orchidea-h264 -p orchidea-h264-dekoder
+      - name: Clippy
+        run: cargo clippy --locked -p orchidea-h264 -p orchidea-h264-dekoder --all-targets
+      - name: Toky x264 a bitová zhoda s nezávislým rozhodcom (FFmpeg)
+        shell: bash
+        run: |
+          sh nastroje/balicky.sh ffmpeg
+          cargo build --locked --release -p orchidea-h264-dekoder --example h264_dekoduj
+          d=target/release/examples/h264_dekoduj
+          mkdir -p toky
+          z="-hide_banner -loglevel error -y -f lavfi"
+          echo "### H.264 – bitová zhoda s FFmpeg – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          zle=0
+          over() {
+            m=$1; shift
+            ffmpeg $z "$@" -pix_fmt yuv420p "toky/$m.264"
+            ffmpeg -hide_banner -loglevel error -y -i "toky/$m.264" -f rawvideo -pix_fmt yuv420p "toky/$m.ref"
+            if n=$("$d" "toky/$m.264" "toky/$m.yuv" 2>&1) && cmp -s "toky/$m.yuv" "toky/$m.ref"; then
+              echo "| $m | $n | zhoda |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $m | $n | **NEZHODA** |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$m: nezhoda s FFmpeg"
+              zle=1
+            fi
+          }
+          # H2a: rezy I, CAVLC, transformácia 4 × 4, bez odblokovania
+          i="-c:v libx264 -profile:v baseline"
+          bez="keyint=1:scenecut=0:no-deblock=1"
+          over i_qcif  -i testsrc2=size=176x144:rate=25 -frames:v 5 $i -x264-params $bez
+          over i_qp1   -i testsrc=size=352x288:rate=25 -frames:v 3 $i -qp 1 -x264-params $bez
+          over i_qp45  -i mandelbrot=size=320x240:rate=25 -frames:v 4 $i -qp 45 -x264-params $bez
+          over i_1080  -i testsrc2=size=1920x1080:rate=25 -frames:v 2 $i -crf 20 -x264-params $bez:chroma-qp-offset=-3
+          over i_aq    -i mandelbrot=size=640x360:rate=25 -frames:v 3 $i -crf 28 -x264-params $bez:aq-mode=2:aq-strength=1.5
+          over i_rezy  -i testsrc2=size=640x480:rate=25 -frames:v 3 $i -crf 23 -x264-params $bez:slices=4
+          over i_sum   -i "nullsrc=s=320x240,geq=random(1)*255:128:128" -frames:v 2 $i -qp 4 -x264-params $bez
+          over i_main  -i testsrc2=size=352x288:rate=25 -frames:v 3 -c:v libx264 -profile:v main -coder 0 -x264-params $bez
+          exit $zle
