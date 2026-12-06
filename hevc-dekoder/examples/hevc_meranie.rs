@@ -1,7 +1,7 @@
 //! Meranie vlastného dekodéra HEVC pre iný program (rozhranie R4 v `ORCHIDEA/rozhrania.md`): jeden súbor .hevc
 //! (Annex B) → na štandardný výstup riadky v pevnom tvare, ktoré sa dajú rozobrať bez knižníc.
 //!
-//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--variant V] [--varianty V,V… [--opakovani K]]
+//! Použitie: `hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--preskakuj] [--variant V] [--varianty V,V… [--opakovani K]]
 //! <súbor.hevc>`
 //! - `--vlakna N` – počet vlákien dekódovania (predvolene počet jadier, najviac 8),
 //! - `--rychlost` – bez MD5 obrazov a bez overovania SEI (čisté dekódovanie ako pri prehrávaní),
@@ -14,6 +14,8 @@
 //! - `--citace` – hardvérové počítadlá procesora za celé dekódovanie, všetky vlákna (riadky `CITAC`; takty,
 //!   inštrukcie, L1D, L2, zbernica – modul `citace`),
 //! - `--pamat` – priepustnosť pamäte dosky v 1 a N vláknach (riadky `PAMAT`, modul `pamat`); bez súboru len to,
+//! - `--preskakuj` – obrazy bez odkazov (typ `*_N` v najvyššej podvrstve) sa nedekódujú ani nevydajú – výkon
+//!   prehrávača, ktorý nestíha (`Dekoder::preskakuj_nereferencne`); `obrazov` vo `VYSLEDOK` je počet vydaných,
 //! - `--variant V` – bežné meranie (aj `--etapy`, `--profil`) s pokusným variantom V (výstup bez zmeny; V od
 //!   `pokus::POCET` vyššie = variant 0).
 //!
@@ -64,7 +66,7 @@ mod profil;
 
 fn pouzitie() -> ! {
     eprintln!(
-        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--variant V] [--varianty V,V… [--opakovani K]] \
+        "použitie: hevc_meranie [--vlakna N] [--rychlost] [--etapy] [--profil] [--citace] [--pamat] [--preskakuj] [--variant V] [--varianty V,V… [--opakovani K]] \
          <súbor.hevc>"
     );
     std::process::exit(2);
@@ -127,7 +129,7 @@ fn porovnaj_varianty(data: &[u8], n_vlakien: usize, varianty: &[u8], opakovani: 
 
 fn main() {
     let (mut vlakna, mut rychlost, mut etapy, mut profiluj, mut subor) = (None, false, false, false, None);
-    let (mut citace, mut pamat) = (false, false);
+    let (mut citace, mut pamat, mut preskakuj) = (false, false, false);
     let (mut varianty, mut opakovani): (Option<Vec<u8>>, usize) = (None, 3);
     let mut variant = 0u8;
     let mut argumenty = std::env::args().skip(1);
@@ -142,6 +144,7 @@ fn main() {
             "--profil" => profiluj = true,
             "--citace" => citace = true,
             "--pamat" => pamat = true,
+            "--preskakuj" => preskakuj = true,
             "--varianty" => {
                 let v: Option<Vec<u8>> = argumenty
                     .next()
@@ -199,6 +202,7 @@ fn main() {
     let citace = citace.then(citace::Citace::spusti);
     let d = if rychlost { Dekoder::na_prehravanie() } else { Dekoder::novy() };
     let mut d = d.s_vlaknami(n_vlakien);
+    d.preskakuj_nereferencne(preskakuj);
     println!(
         "HEVC_MERANIE verzia=1 subor={} vlakna={n_vlakien} rezim={}",
         meno.replace(' ', "_"),

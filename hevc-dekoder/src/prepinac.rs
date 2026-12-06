@@ -124,6 +124,8 @@ pub struct Dekoder {
     id_paketu: Option<u64>,
     /// nový vnútorný dekodér preskočí obrazy pred prvým IRAP (prehrávanie, po [`Dekoder::reset`])
     cakat_na_irap: bool,
+    /// nedekódovať obrazy bez odkazov ([`Dekoder::preskakuj_nereferencne`])
+    preskakovat_nereferencne: bool,
     /// overovať odtlačky obrazov zo SEI (skúšky); pri prehrávaní sa vypne
     pub overovat_odtlacky: bool,
     /// výsledky overenia – úplné po [`Dekoder::koniec`]
@@ -147,6 +149,7 @@ impl Dekoder {
             vlakien: None,
             id_paketu: None,
             cakat_na_irap: false,
+            preskakovat_nereferencne: false,
             overovat_odtlacky: true,
             statistika: Statistika::default(),
         }
@@ -165,6 +168,18 @@ impl Dekoder {
         let v = self.nal(nal);
         self.id_paketu = None;
         v
+    }
+
+    /// Prehrávač nestíha (napr. 1080p50 na RPi 3): obrazy, na ktoré sa žiadny iný obraz neodkazuje, sa nedekódujú
+    /// ani nevydajú – pozri [`b8::dekoder::Dekoder::preskakuj_nereferencne`]. Zapnúť a vypnúť kedykoľvek.
+    pub fn preskakuj_nereferencne(&mut self, ano: bool) {
+        self.preskakovat_nereferencne = ano;
+        match self.vnutorny.as_mut() {
+            Some(Vnutorny::B8(d)) => d.preskakuj_nereferencne(ano),
+            #[cfg(not(test))]
+            Some(Vnutorny::B16(d)) => d.preskakuj_nereferencne(ano),
+            None => {}
+        }
     }
 
     /// Posun v toku: zahodí pamäť obrazov (DPB) a rozpracované obrazy bez výstupu; sady parametrov ostávajú.
@@ -317,6 +332,7 @@ impl Dekoder {
                 if let Some(n) = self.vlakien {
                     d = d.s_vlaknami(n);
                 }
+                d.preskakuj_nereferencne(self.preskakovat_nereferencne);
                 d.s_cakanim_na_irap(self.cakat_na_irap)
             }};
         }
