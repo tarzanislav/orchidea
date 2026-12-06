@@ -239,6 +239,7 @@ impl DekodovanieObrazu {
             posun_a: u.hl.alfa_div2 * 2,
             posun_b: u.hl.beta_div2 * 2,
             posun_qp_farby: u.pps.posun_qp_farby,
+            mbaff: u.sps.mbaff && !u.hl.pole,
         });
         let mut d = DekoderRezu {
             sps: &u.sps,

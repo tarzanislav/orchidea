@@ -1,5 +1,5 @@
-//! Odblokovací filter (deblocking filter, 8.7) pre snímky (bez MBAFF), 8 bitov, 4:2:0, transformácia 4 × 4 aj
-//! 8 × 8.
+//! Odblokovací filter (deblocking filter, 8.7) pre snímky aj snímky MBAFF, 8 bitov, 4:2:0, transformácia 4 × 4
+//! aj 8 × 8.
 //! Makrobloky v poradí adries: najprv zvislé hrany zľava doprava, potom vodorovné zhora nadol; jas a farba
 //! zvlášť. Sila hrany bS (8.7.2.1), prahy α a β (tab. 8-16), tC0 (tab. 8-17).
 //!
@@ -86,6 +86,8 @@ pub struct ParametreRezu {
     pub posun_b: i32,
     /// chroma_qp_index_offset, second_chroma_qp_index_offset
     pub posun_qp_farby: [i32; 2],
+    /// MbaffFrameFlag obrazu
+    pub mbaff: bool,
 }
 
 /// Blok 4 × 4 v rastri → index bloku 8 × 8.
@@ -106,8 +108,10 @@ fn pohyb(m: &InfoMb, b: usize) -> (usize, [u32; 2], [[i16; 2]; 2]) {
     (n, obr, mv)
 }
 
-fn rozne(a: [i16; 2], b: [i16; 2]) -> bool {
-    (i32::from(a[0]) - i32::from(b[0])).abs() >= 4 || (i32::from(a[1]) - i32::from(b[1])).abs() >= 4
+/// Rozdiel vektorov aspoň 4 v štvrtinách vzoriek snímky (8.7.2.1): zvislá zložka v makroblokoch poľa je
+/// v štvrtinách vzoriek poľa, teda prah 2 (pozn. 3).
+fn rozne(a: [i16; 2], b: [i16; 2], prah_y: i32) -> bool {
+    (i32::from(a[0]) - i32::from(b[0])).abs() >= 4 || (i32::from(a[1]) - i32::from(b[1])).abs() >= prah_y
 }
 
 /// Blok s nenulovými koeficientmi: 4 × 4, pri transform_size_8x8_flag celý blok 8 × 8 (8.7.2.1).
@@ -122,12 +126,31 @@ fn nenulovy(m: &InfoMb, b: usize) -> bool {
 
 /// Sila hrany bS medzi blokom `bp` makrobloku `p` a blokom `bq` makrobloku `q` (8.7.2.1, snímky).
 fn sila(p: &InfoMb, bp: usize, q: &InfoMb, bq: usize, hrana_mb: bool) -> u8 {
+    sila_mbaff(p, bp, q, bq, hrana_mb, true, false)
+}
+
+/// Sila hrany bS (8.7.2.1) aj pre MBAFF: `zvisla` = verticalEdgeFlag, `zmiesana` = mixedModeEdgeFlag (páry
+/// rôzneho druhu). bS 4 na hrane makroblokov len pri dvoch snímkových makroblokoch alebo na zvislej hrane.
+fn sila_mbaff(
+    p: &InfoMb,
+    bp: usize,
+    q: &InfoMb,
+    bq: usize,
+    hrana_mb: bool,
+    zvisla: bool,
+    zmiesana: bool,
+) -> u8 {
     if p.je_intra() || q.je_intra() {
-        return if hrana_mb { 4 } else { 3 };
+        return if hrana_mb && (zvisla || (!p.pole && !q.pole)) { 4 } else { 3 };
     }
     if nenulovy(p, bp) || nenulovy(q, bq) {
         return 2;
     }
+    if zmiesana {
+        return 1;
+    }
+    let prah_y = if q.pole { 2 } else { 4 };
+    let rozne = |a, b| rozne(a, b, prah_y);
     let (np, op, vp) = pohyb(p, bp);
     let (nq, oq, vq) = pohyb(q, bq);
     if np != nq {
@@ -231,7 +254,21 @@ pub fn odblokuj(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_m
 }
 
 /// Odblokovanie riadku makroblokov `r` (mení riadok `r` a najviac 3 spodné riadky vzoriek riadku `r − 1`).
+/// Snímka MBAFF sa odblokuje po pároch v poradí adries: párny riadok `r` odblokuje celý riadok párov `r / 2`
+/// (mení aj najviac 6 spodných riadkov vzoriek riadku párov nad ním), nepárny nerobí nič.
 pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize, r: usize) {
+    if rezy.iter().any(|p| p.mbaff) {
+        if r.is_multiple_of(2) {
+            for x in 0..sirka_mb {
+                for a in [r * sirka_mb + x, (r + 1) * sirka_mb + x] {
+                    if a < mapa.len() {
+                        odblokuj_mb_mbaff(s, mapa, rezy, sirka_mb, a);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let (w, wc) = (s.sirka, s.sirka / 2);
     for a in r * sirka_mb..((r + 1) * sirka_mb).min(mapa.len()) {
         let q = &mapa[a];
@@ -310,6 +347,180 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
                         filtruj(rov, idx, krok, b, alfa, beta, t, true);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Filtrovanie úseku hrany: `n` vzoriek od indexu `i0` po `posun`, krok cez hranu `krok`, bS a prahy po vzorkách.
+#[allow(clippy::too_many_arguments)]
+fn filtruj_usek(
+    rov: &mut [u8],
+    i0: usize,
+    posun: usize,
+    krok: usize,
+    bs: &[u8],
+    qp_p: &[i32],
+    qp_q: i32,
+    par: &ParametreRezu,
+    farba: bool,
+) {
+    for (k, (&b, &qpp)) in bs.iter().zip(qp_p).enumerate() {
+        if b == 0 {
+            continue;
+        }
+        let (alfa, beta, tc0) = prahy(qpp, qp_q, par);
+        let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
+        filtruj(rov, i0 + k * posun, krok, b, alfa, beta, t, farba);
+    }
+}
+
+/// Odblokovanie makrobloku `a` snímky MBAFF (8.7, 8.7.1): poloha a krok riadkov podľa druhu makrobloku (6.4.1),
+/// ľavá hrana po riadkoch (makroblok vzorky p0 podľa riadku obrazu), horná hrana snímkového makrobloku pod párom polí
+/// dvakrát v režime poľa (yE = 0 a 1).
+fn odblokuj_mb_mbaff(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize, a: usize) {
+    let q = &mapa[a];
+    let Some(par) = rezy.get(q.rez as usize) else { return };
+    if par.idc == 1 {
+        return;
+    }
+    let (w, wc, sm) = (s.sirka, s.sirka / 2, sirka_mb);
+    let (mx, r) = (a % sm, a / sm);
+    let (py, horny, pole) = (r / 2, r % 2 == 0, q.pole);
+    // (xI, yI) a (xP, yP) farby = ((yI + 1) / 2), dy = 1 + fieldModeInFrameFilteringFlag
+    let (xi, yi, dy) = (mx * 16, if pole { py * 32 + r % 2 } else { r * 16 }, if pole { 2 } else { 1 });
+    let (xc, yc) = (mx * 8, yi.div_ceil(2));
+    let dostupny = |m: usize| mapa[m].rez != u32::MAX && (par.idc == 0 || mapa[m].rez == q.rez);
+    let qc = |qp: i32, k: usize| qp_farby((qp + par.posun_qp_farby[k]).clamp(0, 51));
+    // --- zvislé hrany: ľavá (po riadkoch) a vnútorné ---
+    if let Some(la) = (mx > 0).then(|| 2 * py * sm + mx - 1).filter(|&m| dostupny(m)) {
+        let lpole = mapa[la].pole;
+        let zmiesana = lpole != pole;
+        let (mut bs, mut pm) = ([0u8; 16], [0usize; 16]);
+        for k in 0..16 {
+            // riadok páru vzorky p0 → makroblok ľavého páru a riadok v ňom
+            let rr = yi + dy * k - py * 32;
+            let (m, pr) = match (lpole, rr) {
+                (false, 0..16) => (la, rr),
+                (false, _) => (la + sm, rr - 16),
+                (true, _) if rr % 2 == 0 => (la, rr / 2),
+                (true, _) => (la + sm, rr / 2),
+            };
+            pm[k] = m;
+            bs[k] = sila_mbaff(&mapa[m], (pr / 4) * 4 + 3, q, (k / 4) * 4, true, true, zmiesana);
+        }
+        let qpp: [i32; 16] = std::array::from_fn(|k| mapa[pm[k]].qp);
+        filtruj_usek(&mut s.y, yi * w + xi, dy * w, 1, &bs, &qpp, q.qp, par, false);
+        for k in 0..2 {
+            // bS farby z jasu toho istého poľa: riadok jasu 2k (pole) alebo 4(k/2) + k%2 (snímka); makroblok p0
+            // podľa riadku farby
+            let (mut bc, mut qcp) = ([0u8; 8], [0i32; 8]);
+            for j in 0..8 {
+                let lj = if pole { 2 * j } else { 4 * (j >> 1) + (j & 1) };
+                bc[j] = bs[lj];
+                let rc = yc + dy * j - py * 16;
+                let m = match (lpole, rc) {
+                    (false, 0..8) => la,
+                    (false, _) => la + sm,
+                    (true, _) if rc % 2 == 0 => la,
+                    (true, _) => la + sm,
+                };
+                qcp[j] = qc(mapa[m].qp, k);
+            }
+            let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
+            filtruj_usek(rov, yc * wc + xc, dy * wc, 1, &bc, &qcp, qc(q.qp, k), par, true);
+        }
+    }
+    for e in 1..4 {
+        if q.t8x8 && e % 2 == 1 {
+            continue;
+        }
+        let bs4: [u8; 4] =
+            std::array::from_fn(|k| sila_mbaff(q, k * 4 + e - 1, q, k * 4 + e, false, true, false));
+        if bs4 == [0; 4] {
+            continue;
+        }
+        let bs: [u8; 16] = std::array::from_fn(|k| bs4[k / 4]);
+        filtruj_usek(&mut s.y, yi * w + xi + e * 4, dy * w, 1, &bs, &[q.qp; 16], q.qp, par, false);
+        if e == 2 {
+            for k in 0..2 {
+                let bc: [u8; 8] = std::array::from_fn(|j| bs4[j / 2]);
+                let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
+                let qq = qc(q.qp, k);
+                filtruj_usek(rov, yc * wc + xc + 4, dy * wc, 1, &bc, &[qq; 8], qq, par, true);
+            }
+        }
+    }
+    // --- vodorovné hrany: horná a vnútorné ---
+    let bez_hornej = py == 0 && (pole || horny);
+    if !bez_hornej {
+        // prechody hornej hrany: (makroblok p, yE, krok riadkov cez hranu, zmiesaná, oba snímkové)
+        let mut prechody: [(usize, usize, usize, bool); 2] = [(0, 0, 0, false); 2];
+        let mut n = 0;
+        let b = py.checked_sub(1).map(|p| 2 * p * sm + mx);
+        if !pole && !horny {
+            // dolný snímkový makroblok: hrana s horným makroblokom páru
+            prechody[0] = (a - sm, 0, 1, false);
+            n = 1;
+        } else if let Some(b) = b.filter(|&b| dostupny(b)) {
+            let bpole = mapa[b].pole;
+            if !pole {
+                if bpole {
+                    // snímkový makroblok pod párom polí: dva prechody v režime poľa
+                    prechody = [(b, 0, 2, true), (b + sm, 1, 2, true)];
+                    n = 2;
+                } else {
+                    prechody[0] = (b + sm, 0, 1, false);
+                    n = 1;
+                }
+            } else {
+                // makroblok poľa: riadky tej istej parity nad ním
+                prechody[0] = (if horny && bpole { b } else { b + sm }, 0, 2, !bpole);
+                n = 1;
+            }
+        }
+        for &(pmb, ye, kr, zmiesana) in &prechody[..n] {
+            let p = &mapa[pmb];
+            let bs4: [u8; 4] = std::array::from_fn(|k| sila_mbaff(p, 12 + k, q, k, true, false, zmiesana));
+            if bs4 == [0; 4] {
+                continue;
+            }
+            let bs: [u8; 16] = std::array::from_fn(|k| bs4[k / 4]);
+            filtruj_usek(&mut s.y, (yi + ye) * w + xi, 1, kr * w, &bs, &[p.qp; 16], q.qp, par, false);
+            for k in 0..2 {
+                let bc: [u8; 8] = std::array::from_fn(|j| bs4[j / 2]);
+                let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
+                filtruj_usek(
+                    rov,
+                    (yc + ye) * wc + xc,
+                    1,
+                    kr * wc,
+                    &bc,
+                    &[qc(p.qp, k); 8],
+                    qc(q.qp, k),
+                    par,
+                    true,
+                );
+            }
+        }
+    }
+    for e in 1..4 {
+        if q.t8x8 && e % 2 == 1 {
+            continue;
+        }
+        let bs4: [u8; 4] =
+            std::array::from_fn(|k| sila_mbaff(q, (e - 1) * 4 + k, q, e * 4 + k, false, false, false));
+        if bs4 == [0; 4] {
+            continue;
+        }
+        let bs: [u8; 16] = std::array::from_fn(|k| bs4[k / 4]);
+        filtruj_usek(&mut s.y, (yi + dy * e * 4) * w + xi, 1, dy * w, &bs, &[q.qp; 16], q.qp, par, false);
+        if e == 2 {
+            for k in 0..2 {
+                let bc: [u8; 8] = std::array::from_fn(|j| bs4[j / 2]);
+                let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
+                let qq = qc(q.qp, k);
+                filtruj_usek(rov, (yc + dy * 4) * wc + xc, 1, dy * wc, &bc, &[qq; 8], qq, par, true);
             }
         }
     }
