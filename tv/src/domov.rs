@@ -76,8 +76,8 @@ fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
 /// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
 pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
 
-/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje. Druhý stĺpec (Karta, Stiahnuté – krátke mená) je ďalej
-/// vpravo, aby sa rámik zameranej „Domáca sieť“ nedotkol ikony „Stiahnuté“ (vlastník 6. 12. na 02).
+/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB kľúč, Karta / Stiahnuté). Druhý stĺpec je ďalej
+/// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
 pub fn polozka_zdroja(i: usize) -> Obdlznik {
     polozka_v_paneli(panely()[4], i, 340.0)
 }
@@ -112,7 +112,7 @@ pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
     for (i, k) in karty_pokracovania().iter().enumerate().take(u.pokracovanie.len()) {
         v.push((PrvokDomova::Pokracovat(i), *k));
     }
-    // Zdroje 2 × 2 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
+    // Zdroje 2 + 1 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
     for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
         if u.zdroje.iter().any(|(z, pripojeny)| z == d && *pripojeny) {
             v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(i)));

@@ -113,8 +113,9 @@ pub enum DruhZdroja {
 }
 
 impl DruhZdroja {
-    pub const VSETKY: [DruhZdroja; 4] =
-        [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::DomacaSiet, DruhZdroja::Stiahnute];
+    /// Zdroje na Domove. Domáca sieť (server médií) má vlastnú dlaždicu a riadok v Nastaveniach – v Zdrojoch už
+    /// nie je (jedna cesta, vlastník 6. 12.; F d6581ce); variant ostáva pre hostiteľa.
+    pub const VSETKY: [DruhZdroja; 3] = [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::Stiahnute];
 
     /// Ikona zdroja.
     pub fn ikona(self) -> Aplikacia {
