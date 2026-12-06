@@ -179,6 +179,14 @@ struct Rukovat {
     handle: u32,
 }
 
+/// `struct drm_mode_closefb` (H38).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ZatvorSnimku {
+    fb_id: u32,
+    pad: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Snimka2 {
@@ -232,6 +240,11 @@ const OBJ_GETPROPERTIES: std::ffi::c_ulong = iowr(0xB9, 32);
 const ATOMIC: std::ffi::c_ulong = iowr(0xBC, 56);
 const CREATEPROPBLOB: std::ffi::c_ulong = iowr(0xBD, 16);
 const DESTROYPROPBLOB: std::ffi::c_ulong = iowr(0xBE, 4);
+/// H38: `DRM_IOCTL_MODE_CLOSEFB` (jadro 6.8+) – ako RMFB, ale rovinu ani CRTC nevypne: snímka žije, kým ju rovina
+/// zobrazuje (prechod medzi dvoma procesmi bez bliknutia).
+const CLOSEFB: std::ffi::c_ulong = iowr(0xD0, 8);
+/// H38: `DRM_IOCTL_DROP_MASTER` = `DRM_IO(0x1f)` (bez argumentu).
+const DROP_MASTER: std::ffi::c_ulong = (0x64 << 8) | 0x1f;
 
 const CAP_DUMB_BUFFER: u64 = 1;
 const CLIENT_CAP_UNIVERSAL_PLANES: u64 = 2;
@@ -415,6 +428,8 @@ struct Ids {
 /// Obrazovka riadená priamo cez KMS.
 pub struct Kms {
     karta: fs::File,
+    /// H38: cesta ku karte (`/dev/dri/cardN`) – pre strážcu karty (`otvor_strazcu`).
+    cesta: String,
     crtc: u32,
     konektor: u32,
     rovina: u32,
@@ -496,9 +511,13 @@ impl Kms {
     pub fn otvor() -> io::Result<Kms> {
         let mut chyba = io::Error::other("žiadna grafická karta");
         for i in 0..4 {
-            match fs::OpenOptions::new().read(true).write(true).open(format!("/dev/dri/card{i}")) {
+            let cesta = format!("/dev/dri/card{i}");
+            match fs::OpenOptions::new().read(true).write(true).open(&cesta) {
                 Ok(karta) => match Kms::otvor_kartu(karta) {
-                    Ok(k) => return Ok(k),
+                    Ok(mut k) => {
+                        k.cesta = cesta;
+                        return Ok(k);
+                    }
                     Err(e) => chyba = e,
                 },
                 Err(e) if i == 0 => chyba = e,
@@ -571,6 +590,7 @@ impl Kms {
             let crtc = crtcs[ci];
             let mut kms = Kms {
                 karta,
+                cesta: String::new(),
                 crtc,
                 konektor: k,
                 rovina: 0,
@@ -876,6 +896,114 @@ impl Kms {
 
     pub fn cierny_cez_buffer(&self) -> bool {
         self.cierny_cez_buffer
+    }
+
+    /// H38: strážca karty – druhé otvorenie tej istej karty **bez vlastníctva obrazu** (DROP_MASTER). Kým ho
+    /// správca systému drží, jadro pri zatvorení karty posledným procesom neobnoví svoju konzolu (fbdev
+    /// „lastclose“ – na obrazovke by bol starý text konzoly) a obraz ostane taký, aký ho `Drop` nechal (čierny).
+    /// Vlastníkom obrazu sa stane ďalší proces, ktorý kartu otvorí (Domov, prehrávač) – nikto iný ním nie je.
+    pub fn otvor_strazcu(&self) -> io::Result<fs::File> {
+        let f = fs::OpenOptions::new().read(true).write(true).open(&self.cesta)?;
+        // kým karta patrí tomuto procesu, nové otvorenie vlastníkom nie je (EINVAL – v poriadku); keby už bola
+        // voľná, jadro by ho vlastníkom urobilo – vlastníctvo sa hneď vzdá
+        let _ = sys::ioctl_cislo(f.as_raw_fd(), DROP_MASTER, 0);
+        Ok(f)
+    }
+
+    /// H38: vypnutie roviny (FB_ID 0, CRTC_ID 0) podľa jej vlastností.
+    fn vypnutie_roviny(&self, rovina: u32) -> Option<(u32, Vec<(u32, u64)>)> {
+        if rovina == self.rovina {
+            return Some((rovina, vec![(self.ids.fb_id, 0), (self.ids.crtc_id, 0)]));
+        }
+        if let (Some(v), Some(video)) = (self.ids_videa, self.video)
+            && video == rovina
+        {
+            return Some((rovina, vec![(v.fb_id, 0), (v.crtc_id, 0)]));
+        }
+        let m = self.vlastnosti(rovina, OBJ_PLANE).ok()?;
+        Some((rovina, vec![(m.get("FB_ID")?.0, 0), (m.get("CRTC_ID")?.0, 0)]))
+    }
+
+    /// H38: vedľajšie roviny (video, OSD), ktoré pri odovzdaní obrazovky treba vypnúť.
+    fn vedlajsie_roviny(&self) -> Vec<(u32, Vec<(u32, u64)>)> {
+        let mut r = Vec::new();
+        if let Some(v) = self.video
+            && self.ids_videa.is_some()
+        {
+            r.extend(self.vypnutie_roviny(v));
+        }
+        if let Some(o) = self.osd.as_ref()
+            && o.rovina.0 != self.rovina
+            && Some(o.rovina.0) != self.video
+        {
+            r.extend(self.vypnutie_roviny(o.rovina.0));
+        }
+        r
+    }
+
+    /// H38: čierna obrazovka bez rovín – CRTC beží ďalej v tom istom režime (televízor nestratí signál).
+    fn cierna_bez_rovin(&self) -> io::Result<()> {
+        let mut zmeny = self.vedlajsie_roviny();
+        zmeny.extend(self.vypnutie_roviny(self.rovina));
+        self.uplatni(&zmeny, false)
+    }
+
+    /// H38: čierna obrazovka malým čiernym buffrom na hlavnej rovine (ovládač ju chce stále zapnutú) – snímka sa
+    /// zatvorí cez CLOSEFB, takže zatvorenie karty ju neodstráni (rovina ju zobrazuje, kým ďalší proces nenastaví
+    /// svoju). Vráti číslo snímky ponechanej na obrazovke; `None` = nepodarilo sa (starší ovládač bez CLOSEFB).
+    fn cierna_s_buffrom(&mut self) -> Option<u32> {
+        let m = self.rezimy[self.rezim?];
+        if self.cierny.is_none() {
+            let k = Kreslenie {
+                sirka: (m.hdisplay as u32).div_ceil(5),
+                vyska: (m.vdisplay as u32).div_ceil(5),
+                bitov: 16,
+            };
+            self.cierny = Some(self.novy_buffer(k).ok()?);
+        }
+        let c = self.cierny.as_ref()?;
+        let snimka = c.snimka;
+        let mut zmeny = self.vedlajsie_roviny();
+        zmeny.push((self.rovina, self.rovina_z((snimka, c.sirka, c.vyska), &m)));
+        self.uplatni(&zmeny, false).ok()?;
+        sys::ioctl_struct(self.fd(), CLOSEFB, &mut ZatvorSnimku { fb_id: snimka, pad: 0 }).ok()?;
+        Some(snimka)
+    }
+
+    /// H38: pred zatvorením karty nechá na obrazovke čiernu (bez textu konzoly, ideálne bez zmeny režimu).
+    /// Vráti snímku ponechanú na obrazovke (tá sa už nesmie rušiť cez RMFB).
+    fn odovzdaj_ciernu(&mut self) -> Option<u32> {
+        for krok in plan_odovzdania(self.rezim.is_some(), self.stav, self.cierny_cez_buffer) {
+            match krok {
+                KrokOdovzdania::VypniRoviny if self.cierna_bez_rovin().is_ok() => return None,
+                KrokOdovzdania::CiernyBuffer => {
+                    if let Some(s) = self.cierna_s_buffrom() {
+                        return Some(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// H38: kroky odovzdania obrazovky pri zatvorení karty (skúšajú sa po poradí, kým jeden nevyjde; buffre sa
+/// potom zrušia vždy). Keď obraz nebeží (bez režimu, vypnutý CRTC), niet čo odovzdávať.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KrokOdovzdania {
+    /// všetky roviny vypnuté, CRTC beží – čierna bez zmeny režimu, nič sa nečíta z pamäte
+    VypniRoviny,
+    /// malý čierny buffer na hlavnej rovine + CLOSEFB (ovládač, ktorý hlavnú rovinu vypnúť nedovolí)
+    CiernyBuffer,
+}
+
+fn plan_odovzdania(rezim: bool, stav: StavObrazu, cierny_cez_buffer: bool) -> &'static [KrokOdovzdania] {
+    match (rezim, stav) {
+        (false, _) | (_, StavObrazu::Vypnuty) => &[],
+        // ovládač už raz rovinu vypnúť nedovolil – rovno čierny buffer
+        _ if cierny_cez_buffer => &[KrokOdovzdania::CiernyBuffer],
+        _ => &[KrokOdovzdania::VypniRoviny, KrokOdovzdania::CiernyBuffer],
     }
 }
 
@@ -1426,6 +1554,11 @@ impl Kms {
 
 impl Drop for Kms {
     fn drop(&mut self) {
+        // H38 (vlastník 6. 12. 2026, 02 X96: pred filmom S3 krátko text konzoly Linuxu): najprv čierna na
+        // obrazovke – RMFB snímky, ktorá je na obrazovke, by vypol CRTC (televízor stratí signál) a zatvorenie
+        // karty posledným procesom by vrátilo konzolu jadra (fbdev) so starým textom; to druhé zabráni strážca
+        // karty správcu systému (`otvor_strazcu`)
+        let ponechana = self.odovzdaj_ciernu();
         if let Some(o) = self.osd.take() {
             self.zrus_buffer(o.buffer);
         }
@@ -1436,9 +1569,15 @@ impl Drop for Kms {
             self.zrus_buffer(b);
         }
         if let Some(b) = self.cierny.take() {
-            self.zrus_buffer(b);
+            if Some(b.snimka) == ponechana {
+                // snímka zatvorená cez CLOSEFB ostáva na rovine – zatvorí sa len pamäť a rukoväť (buffer drží snímka)
+                let rukovat = b.rukovat;
+                drop(b.mapa);
+                let _ = sys::ioctl_struct(self.fd(), DESTROY_DUMB, &mut Rukovat { handle: rukovat });
+            } else {
+                self.zrus_buffer(b);
+            }
         }
-        // po zatvorení karty obnoví jadro svoju obrazovku (fbdev) samo
     }
 }
 
@@ -2006,6 +2145,30 @@ mod skusky {
         assert_eq!(std::mem::offset_of!(HlupyBuffer, size), 24);
         assert_eq!(std::mem::offset_of!(MapovanieBuffra, offset), 8);
         assert_eq!(std::mem::offset_of!(Snimka2, modifier), 72);
+    }
+
+    #[test]
+    fn h38_volania_odovzdania_ako_v_jadre() {
+        // DRM_IOCTL_MODE_CLOSEFB = DRM_IOWR(0xD0, struct drm_mode_closefb) (jadro 6.8+), DRM_IOCTL_DROP_MASTER =
+        // DRM_IO(0x1f) – include/uapi/drm/drm.h
+        assert_eq!(CLOSEFB, 0xC008_64D0);
+        assert_eq!(size_of::<ZatvorSnimku>(), 8);
+        assert_eq!(DROP_MASTER, 0x641F);
+    }
+
+    #[test]
+    fn h38_poradie_krokov_odovzdania() {
+        use KrokOdovzdania::*;
+        // bežiaci obraz (Domov, film, stavová obrazovka): najprv čierna bez rovín, potom čierny buffer + CLOSEFB
+        assert_eq!(plan_odovzdania(true, StavObrazu::Zapnuty, false), &[VypniRoviny, CiernyBuffer]);
+        assert_eq!(plan_odovzdania(true, StavObrazu::Cierny, false), &[VypniRoviny, CiernyBuffer]);
+        // ovládač rovinu vypnúť nedovolil – rovno čierny buffer
+        assert_eq!(plan_odovzdania(true, StavObrazu::Zapnuty, true), &[CiernyBuffer]);
+        assert_eq!(plan_odovzdania(true, StavObrazu::Cierny, true), &[CiernyBuffer]);
+        // vypnutý CRTC alebo bez režimu – nič sa neodovzdáva (len zrušenie buffrov ako doteraz)
+        assert!(plan_odovzdania(true, StavObrazu::Vypnuty, false).is_empty());
+        assert!(plan_odovzdania(false, StavObrazu::Zapnuty, false).is_empty());
+        assert!(plan_odovzdania(false, StavObrazu::Cierny, true).is_empty());
     }
 
     #[test]
