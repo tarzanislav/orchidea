@@ -1206,6 +1206,16 @@ pub enum PrikazS3 {
     VelkostTitulkov(orchidea_tv::s3::VelkostTitulkov),
     /// R437: plán prehrávania položky → `SpravaS3::Film`
     Plan { polozka: String, od_zaciatku: bool },
+    /// C 0e92a76: plán so zvolenou verziou a stopami z detailu (Verzia, Stopy) → `SpravaS3::Film`
+    PlanVolby {
+        polozka: String,
+        od_zaciatku: bool,
+        subor: Option<String>,
+        zvuk: Option<u32>,
+        titulky: Option<orchidea_tv::s3::StopaTitulkov>,
+    },
+    /// C 0e92a76: označiť položku ako pozretú / nepozretú (`POST/DELETE /items/{id}/watched`) → nový detail
+    Pozrete { polozka: String, pozrete: bool },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
@@ -1411,6 +1421,8 @@ struct FilmVlakna {
 /// R439: výber stôp pre plán (`PlanZiadost::zvukovy_prud`, `titulky`).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct VolbyFilmu {
+    /// C 0e92a76: zvolená verzia súboru (`media_file_id`) – platí aj pre ďalšie plány toho istého filmu
+    subor: Option<String>,
     zvuk: Option<u32>,
     titulky: Option<String>,
     /// R448: titulky zvolené v OSD (`titulky: None` = vypnuté); inak predvolené servera
@@ -1999,7 +2011,28 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     }
                 }
             }
-            PrikazS3::Plan { polozka, od_zaciatku } => self.plan(polozka, od_zaciatku),
+            PrikazS3::Plan { polozka, od_zaciatku } => self.plan(polozka, od_zaciatku, VolbyFilmu::default()),
+            PrikazS3::PlanVolby { polozka, od_zaciatku, subor, zvuk, titulky } => {
+                let volby = self.volby_z_detailu(&polozka, subor, zvuk, titulky);
+                self.plan(polozka, od_zaciatku, volby)
+            }
+            PrikazS3::Pozrete { polozka, pozrete } => {
+                let Some(k) = self.klient() else { return self.chyba("pozreté", "bez servera") };
+                match k.pozrete(&polozka, pozrete) {
+                    Ok(()) => {
+                        (self.posli)(SpravaS3::Zaznam(format!(
+                            "S3: označené ako {}",
+                            if pozrete { "pozreté" } else { "nepozreté" }
+                        )));
+                        // nový detail (server potvrdí stav; zameranie ostáva)
+                        self.prikaz(PrikazS3::Polozka(polozka));
+                    }
+                    Err(e) => {
+                        let d = druh_chyby(&e);
+                        self.chyba("pozreté", d);
+                    }
+                }
+            }
             PrikazS3::Prehravac(r) => self.riadok_prehravaca(&r),
             PrikazS3::KoniecFilmu => {
                 self.dokonci_meranie_filmu();
@@ -2148,6 +2181,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let k = self.klient().ok_or("bez servera")?;
         let z = lyra_s3::PlanZiadost {
             polozka: polozka.to_string(),
+            subor: volby.subor.clone(),
             zaciatok_ms,
             zvukovy_prud: volby.zvuk,
             titulky: volby.titulky.clone(),
@@ -2172,13 +2206,37 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// R437: Prehrať z detailu – plán → úloha prehrávača → `SpravaS3::Film`.
-    fn plan(&mut self, polozka: String, od_zaciatku: bool) {
+    /// C 0e92a76: voľby z okna Verzia/Stopy detailu → voľby plánu. Titulky: vypnuté; externé `ext_{id}`;
+    /// vložené `emb_{súbor}_{index}` (lyra-s3 `TitulkyPlanu::id`) – súbor zvolený, inak preferovaná verzia z detailu.
+    fn volby_z_detailu(
+        &mut self,
+        polozka: &str,
+        subor: Option<String>,
+        zvuk: Option<u32>,
+        titulky: Option<orchidea_tv::s3::StopaTitulkov>,
+    ) -> VolbyFilmu {
+        use orchidea_tv::s3::StopaTitulkov as T;
+        let titulky = match titulky {
+            None => None,
+            Some(T::Vypnute) => Some(None),
+            Some(T::Externa(id)) => Some(Some(if id.starts_with("ext_") { id } else { format!("ext_{id}") })),
+            Some(T::Prud(i)) => {
+                let s = subor.clone().or_else(|| {
+                    let d = self.klient()?.polozka(polozka).ok()?;
+                    d.preferovana_verzia.or_else(|| d.verzie.first().map(|v| v.id.clone()))
+                });
+                s.map(|s| Some(format!("emb_{s}_{i}")))
+            }
+        };
+        VolbyFilmu { subor, zvuk, titulky_zvolene: titulky.is_some(), titulky: titulky.flatten() }
+    }
+
+    fn plan(&mut self, polozka: String, od_zaciatku: bool, volby: VolbyFilmu) {
         // R430 (6. 12.): bez dekodéra videa sa film nespustí – povedať to rovno, nie chybou prehrávača
         if (self.profil)(&self.m).video.is_empty() {
             (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {BEZ_VIDEA}")));
             return self.chyba("prehrať", "bez dekodéra videa");
         }
-        let volby = VolbyFilmu::default();
         let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
             Ok(x) => x,
             Err(z) => {
@@ -2234,7 +2292,9 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         } else if let Some(poloha) = lyra_prud::s3::nova_adresa_z_riadku(r) {
             let volby = film.volby.clone();
             self.nova_adresa(film, poloha, volby, "nová adresa prúdu");
-        } else if let Some((poloha, volby)) = zmena_z_riadku(r) {
+        } else if let Some((poloha, mut volby)) = zmena_z_riadku(r) {
+            // zvolená verzia súboru (detail) ostáva aj pri zmene stopy v OSD
+            volby.subor.clone_from(&film.volby.subor);
             // R439: iná zvuková stopa alebo titulky – nový plán od polohy, výber ostáva
             (self.posli)(SpravaS3::Zaznam(format!(
                 "S3: zmena stopy – zvuk {}, titulky {}",
@@ -2264,7 +2324,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let _ = k.hls_koniec(rel);
             }
             (self.posli)(SpravaS3::Zaznam("S3: ďalší diel – žiadam plán".into()));
-            self.plan(dalsia, true);
+            self.plan(dalsia, true, VolbyFilmu::default());
         } else {
             self.film = Some(film);
         }
@@ -2741,16 +2801,35 @@ impl RelaciaS3 {
                 self.ziadosti(v, false);
             }
             // C 6. 12.: detail – verzia a stopy; kým F nezapojí verziu a stopy do plánu, prehrá sa ako doteraz
-            A::PrehrajVolbu { id, od_zaciatku, .. } => {
-                v.zaznam.push(
-                    "S3: prehrať so zvolenou verziou/stopami – verzia a stopy zatiaľ nezapojené".into(),
-                );
+            // C 0e92a76: Verzia a Stopy z detailu – plán s nimi (súbor, zvuk, titulky)
+            A::PrehrajVolbu { id, od_zaciatku, verzia, zvuk, titulky } => {
+                v.zaznam.push(format!(
+                    "S3: prehrať{} – verzia {}, zvuk {}, titulky {} – žiadam plán",
+                    if od_zaciatku { " od začiatku" } else { "" },
+                    if verzia.is_some() { "zvolená" } else { "predvolená" },
+                    zvuk.map_or("predvolený".into(), |z| z.to_string()),
+                    match &titulky {
+                        None => "predvolené",
+                        Some(orchidea_tv::s3::StopaTitulkov::Vypnute) => "vypnuté",
+                        Some(_) => "zvolené",
+                    }
+                ));
                 self.film = Some(id.clone());
-                v.prikazy.push(PrikazS3::Plan { polozka: id, od_zaciatku });
+                v.prikazy.push(PrikazS3::PlanVolby {
+                    polozka: id,
+                    od_zaciatku,
+                    subor: verzia,
+                    zvuk,
+                    titulky,
+                });
             }
-            // C 6. 12.: detail – Pozreté, Obľúbené, Chcem vidieť, Do zoznamu zapojí F
+            // C 0e92a76: Pozreté – server; Obľúbené a Chcem vidieť čakajú na klienta (D)
+            A::Oznac { id, co: orchidea_tv::s3::Oznacenie::Pozrete, zapnut } => {
+                self.novy_detail = false;
+                v.prikazy.push(PrikazS3::Pozrete { polozka: id, pozrete: zapnut });
+            }
             A::Oznac { co, zapnut, .. } => {
-                v.zaznam.push(format!("S3: označiť {co:?} = {zapnut} – zatiaľ nezapojené"))
+                v.zaznam.push(format!("S3: označiť {co:?} = {zapnut} – čaká na klienta servera (D)"))
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
         }
@@ -4788,6 +4867,30 @@ mod skusky {
             x => panic!("{x:?}"),
         }
         assert!(log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/subtitles/st2.vtt")));
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        poradie(&tx);
+        // C 0e92a76: Verzia a Stopy z detailu – súbor, zvuk a vložené titulky emb_{súbor}_{index} v pláne
+        tx.send(PrikazS3::PlanVolby {
+            polozka: "film1".into(),
+            od_zaciatku: true,
+            subor: Some("f2".into()),
+            zvuk: Some(2),
+            titulky: Some(orchidea_tv::s3::StopaTitulkov::Prud(3)),
+        })
+        .unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("plán direct")));
+        assert!(matches!(dalsia(), SpravaS3::Film(_)));
+        let posledny =
+            log.lock().unwrap().iter().rev().find(|x| x.1 == "/api/v1/playback/plan").cloned().unwrap();
+        for c in ["\"media_file_id\":\"f2\"", "\"audio_stream\":2", "\"subtitle\":\"emb_f2_3\""] {
+            assert!(posledny.2.contains(c), "{c} v {}", posledny.2);
+        }
+        tx.send(PrikazS3::KoniecFilmu).unwrap();
+        // Pozreté → POST /items/{id}/watched, potom nový detail
+        tx.send(PrikazS3::Pozrete { polozka: "film1".into(), pozrete: true }).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: označené ako pozreté"));
+        assert!(matches!(dalsia(), SpravaS3::Detail(_)));
+        assert!(log.lock().unwrap().iter().any(|x| x.0 == "Post" && x.1 == "/api/v1/items/film1/watched"));
         drop(tx);
         let _ = fs::remove_dir_all(&d);
     }
@@ -5307,6 +5410,7 @@ mod skusky {
             zvuk: z,
             titulky: t.map(String::from),
             titulky_zvolene: true,
+            ..Default::default()
         };
         assert_eq!(
             zmena_z_riadku("S3_ZMENA poloha_ms=5 zvuk=1 titulky=ext_9"),

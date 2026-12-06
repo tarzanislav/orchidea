@@ -858,6 +858,13 @@ impl Klient {
         rozober_deti(&b)
     }
 
+    /// Označí položku ako pozretú (`true`) alebo nepozretú (`POST/DELETE /items/{id}/watched`).
+    pub fn pozrete(&mut self, id: &str, pozrete: bool) -> Result<(), Chyba> {
+        neprazdne(id)?;
+        let o = self.vykonaj(&ziadosti::pozrete(id, pozrete), &[])?;
+        if o.uspech() { Ok(()) } else { Err(Chyba::Server(o.problem())) }
+    }
+
     /// Ukončí reláciu HLS z plánu ([`Plan::relacia`]); už ukončená (404) nie je chyba.
     pub fn hls_koniec(&mut self, relacia: &str) -> Result<(), Chyba> {
         neprazdne(relacia)?;
