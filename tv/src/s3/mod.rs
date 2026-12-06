@@ -65,6 +65,9 @@ pub enum AkciaS3 {
     Prehraj { id: String, od_zaciatku: bool },
     /// adresa servera zo zadania (Hotovo) – hostiteľ ju overí; neplatnú vráti `UdalostAdresy::Neplatna`
     Adresa(AdresaServera),
+    /// karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka (identifikátor bloku; hostiteľ
+    /// otvorí knižnicu s triedením alebo zoznam podľa bloku – A 7456077686)
+    ZobrazVsetko(String),
 }
 
 /// Obrázok, ktorý má hostiteľ stiahnuť (`Klient::adresa_obrazka(odkaz, Some(šírka × mierka))` + `otvor`),

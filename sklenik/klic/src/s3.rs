@@ -2494,6 +2494,8 @@ impl RelaciaS3 {
                 v.zaznam.push("S3: adresa servera zadaná – overuje sa".into());
                 v.prikazy.push(PrikazS3::Adresa(a));
             }
+            // C 6. 12.: karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka zapojí F (A 7456077686)
+            A::ZobrazVsetko(_) => v.zaznam.push("S3: Zobraziť všetko – zatiaľ nezapojené".into()),
         }
     }
 

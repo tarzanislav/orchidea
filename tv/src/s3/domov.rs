@@ -50,6 +50,8 @@ struct Rad {
     nazov: Option<String>,
     /// nadpis z katalógu textov (záchranné rady, keď server bloky nedal alebo sa nepodarilo ich spárovať)
     kluc_nazvu: Option<&'static str>,
+    /// identifikátor bloku pre kartu „Zobraziť všetko“ na konci radu (len rady kariet zo servera)
+    vsetko: Option<String>,
     polozky: Vec<String>,
     /// horný a dolný okraj na stránke (s nadpisom a textami pod kartami)
     hore: f32,
@@ -117,39 +119,43 @@ impl DomovS3 {
         let mut rady = Vec::new();
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
         // rad kariet s nadpisom (od servera alebo z katalógu textov)
-        let rad_kariet =
-            |nazov: Option<String>, kluc_nazvu: Option<&'static str>, polozky: Vec<String>, y: &mut f32| {
-                let hore = *y;
-                let na_sirku = polozky
-                    .iter()
-                    .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
-                let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
-                if nazov.is_some() || kluc_nazvu.is_some() {
-                    *y += text + r(24.0);
-                }
-                // miesto pre zväčšenie a rámik pri zameraní
-                let karty_y = *y + kh * 0.025 + 12.0;
-                let pod = 28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
-                *y = karty_y + kh + pod;
-                Rad {
-                    druh: DruhRadu::Karty { na_sirku },
-                    nazov,
-                    kluc_nazvu,
-                    polozky,
-                    hore,
-                    dole: *y,
-                    karty_y,
-                    karta_w: kw,
-                    karta_h: kh,
-                    posun_x: 0.0,
-                }
-            };
+        let rad_kariet = |nazov: Option<String>,
+                          kluc_nazvu: Option<&'static str>,
+                          vsetko: Option<String>,
+                          polozky: Vec<String>,
+                          y: &mut f32| {
+            let hore = *y;
+            let na_sirku = polozky
+                .iter()
+                .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
+            let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
+            if nazov.is_some() || kluc_nazvu.is_some() {
+                *y += text + r(24.0);
+            }
+            // miesto pre zväčšenie a rámik pri zameraní
+            let karty_y = *y + kh * 0.025 + 12.0;
+            let pod = 28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+            *y = karty_y + kh + pod;
+            Rad {
+                druh: DruhRadu::Karty { na_sirku },
+                nazov,
+                kluc_nazvu,
+                vsetko,
+                polozky,
+                hore,
+                dole: *y,
+                karty_y,
+                karta_w: kw,
+                karta_h: kh,
+                posun_x: 0.0,
+            }
+        };
         for b in &self.domov.bloky {
             let polozky: Vec<String> = self.domov.polozky_bloku(b).map(|p| p.id.clone()).collect();
             let hore = y;
             match &b.druh {
                 DruhBloku::Riadok if !polozky.is_empty() => {
-                    rady.push(rad_kariet(nadpis_radu(b), None, polozky, &mut y));
+                    rady.push(rad_kariet(nadpis_radu(b), None, Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
                     let kh = r(360.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
@@ -159,6 +165,7 @@ impl DomovS3 {
                         druh: DruhRadu::Banner,
                         nazov: nadpis_radu(b),
                         kluc_nazvu: None,
+                        vsetko: None,
                         polozky: polozky[..1].to_vec(),
                         hore,
                         dole: y,
@@ -180,6 +187,7 @@ impl DomovS3 {
                         druh: DruhRadu::Oznam(t),
                         nazov: None,
                         kluc_nazvu: None,
+                        vsetko: None,
                         polozky: Vec::new(),
                         hore,
                         dole: y,
@@ -217,7 +225,7 @@ impl DomovS3 {
                 }
                 v.sort_by_cached_key(|p| (p.nazov.to_lowercase(), p.rok, p.id.clone()));
                 let polozky = v.into_iter().map(|p| p.id.clone()).collect();
-                rady.push(rad_kariet(None, Some(kluc), polozky, &mut y));
+                rady.push(rad_kariet(None, Some(kluc), None, polozky, &mut y));
                 y += r(32.0);
             }
         }
@@ -237,6 +245,12 @@ impl DomovS3 {
             self.posun_riadku(ri, c);
         }
         self.posun_y = self.posun_y_pre(self.zameranie.map(|z| z.0));
+    }
+
+    /// Počet zamerateľných stĺpcov radu – položky a karta „Zobraziť všetko“ na konci (A 7456077686).
+    fn stlpcov(&self, ri: usize) -> usize {
+        let r = &self.rady[ri];
+        r.polozky.len() + usize::from(r.vsetko.is_some() && !r.polozky.is_empty())
     }
 
     /// Posun obrazovky nadol: 0, keď je zameraný rad celý v bezpečnej ploche, inak rad hore.
@@ -336,7 +350,7 @@ impl DomovS3 {
         };
         let nove = match k {
             Kluc::Vlavo if c > 0 => Some((ri, c - 1)),
-            Kluc::Vpravo if c + 1 < self.rady[ri].polozky.len() => Some((ri, c + 1)),
+            Kluc::Vpravo if c + 1 < self.stlpcov(ri) => Some((ri, c + 1)),
             Kluc::Hore | Kluc::Dole => {
                 let smer: isize = if k == Kluc::Hore { -1 } else { 1 };
                 let mut r = ri as isize + smer;
@@ -349,7 +363,7 @@ impl DomovS3 {
                     // stĺpec najbližší stredu zameranej karty na obrazovke
                     let r = r as usize;
                     let stred = self.karta(ri, c).x + self.rady[ri].karta_w / 2.0;
-                    let n = self.rady[r].polozky.len();
+                    let n = self.stlpcov(r);
                     let cc = (0..n)
                         .min_by(|&a, &b| {
                             let d =
@@ -360,7 +374,13 @@ impl DomovS3 {
                     Some((r, cc))
                 }
             }
-            Kluc::Ok => return AkciaS3::Otvor(self.rady[ri].polozky[c].clone()),
+            Kluc::Ok => {
+                return match self.rady[ri].polozky.get(c) {
+                    Some(id) => AkciaS3::Otvor(id.clone()),
+                    // karta „Zobraziť všetko“ – celý rad ako mriežka (hostiteľ podľa bloku)
+                    None => self.rady[ri].vsetko.clone().map_or(AkciaS3::Nic, AkciaS3::ZobrazVsetko),
+                };
+            }
             Kluc::Spat => return AkciaS3::Zavriet,
             _ => None,
         };
@@ -485,6 +505,15 @@ impl DomovS3 {
                         let z = cely && self.zameranie == Some((ri, c));
                         self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
                     }
+                    if self.stlpcov(ri) > rad.polozky.len() {
+                        let c = rad.polozky.len();
+                        let o = self.na_obrazovke(self.karta(ri, c));
+                        if o.x + o.w >= 0.0 && o.x <= W {
+                            let cela_karta = o.x >= TV_OKRAJ_X - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                            let z = cely && self.zameranie == Some((ri, c));
+                            karta_vsetko(&mut k, v, st, o, z, !(cely && cela_karta));
+                        }
+                    }
                 }
             }
         }
@@ -549,6 +578,38 @@ pub(crate) fn stitky(j: Jazyk, p: &SuhrnPolozky) -> Vec<String> {
 
 /// Názov a podnázov karty. Diel: názov seriálu a „S2 · D3 · názov dielu“ (bez názvu dielu, keď sa nezmestí do
 /// šírky `w`); film a seriál: názov a rok.
+/// Karta „Zobraziť všetko“ na konci radu: sklenená plocha v tvare karty, ikona mriežky a text v strede; zameraná
+/// je o 5 % väčšia, s akcentom a rámikom ako ostatné karty.
+fn karta_vsetko(k: &mut Kreslic, v: &Vzhlad, st: &StupnicaTv, o: Obdlznik, zamerana: bool, bez_textu: bool) {
+    use orchidea_vzhlad::miery::{R_VELKE, TV_ZAMERANE_ZVACSENIE};
+    let (t, j) = (v.tema, v.jazyk);
+    let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+    let (w, h) = (o.w * q, o.h * q);
+    let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
+    if zamerana {
+        k.tien(x, y, w, h, R_VELKE, 24.0, t.tien.max(4));
+    }
+    let vypln =
+        if zamerana { orchidea_pismo::zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+    k.obdlznik(x, y, w, h, R_VELKE, vypln);
+    k.lem_svetla(x, y, w, h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+    let s = (w.min(h) * 0.28).min(st.rozmer(72.0));
+    let riadky = prvky_tv::dva_riadky_v_sirke(k, texty::text(j, "s3.domov.vsetko"), w - 24.0, st.popis);
+    let text_h = riadky.len() as f32 * prvky_tv::rozstup_riadkov(st.popis);
+    let y0 = y + (h - s - st.rozmer(16.0) - text_h) / 2.0;
+    k.ikona(orchidea_vzhlad::ikony::Ikona::Katalog, x + (w - s) / 2.0, y0, s, t.text);
+    if !bez_textu {
+        let mut z = y0 + s + st.rozmer(16.0) + st.popis.velkost;
+        for r in riadky {
+            k.text_v_strede(&r, x, w, z, st.popis, t.text);
+            z += prvky_tv::rozstup_riadkov(st.popis);
+        }
+    }
+    if zamerana {
+        prvky_tv::zameranie(k, t, x, y, w, h, R_VELKE);
+    }
+}
+
 pub(crate) fn nazov_a_podnazov(
     k: &Kreslic,
     j: Jazyk,

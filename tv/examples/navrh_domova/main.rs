@@ -115,6 +115,11 @@ fn main() {
             s.udalost(UdalostDomovaS3::Kluc(k));
         }
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_posun{pripona}.png"));
+        // karta „Zobraziť všetko“ na konci radu
+        for _ in 0..40 {
+            s.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+        }
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_vsetko{pripona}.png"));
     }
     // server médií S3 – detail filmu a seriálu (sezóny, diely), bežné a najväčšie písmo
     use orchidea_tv::s3::{DetailS3, UdalostDetailuS3};

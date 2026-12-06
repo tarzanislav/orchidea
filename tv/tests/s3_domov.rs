@@ -53,12 +53,28 @@ fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
         let mut videne = BTreeSet::new();
         let mut stavy = BTreeSet::new();
         let mut front = vec![d0];
+        let mut vsetko = 0;
         while let Some(d) = front.pop() {
-            let id = d.zamerana().unwrap().to_string();
             if !stavy.insert(d.zameranie().unwrap()) {
                 continue;
             }
-            videne.insert(id.clone());
+            // karta „Zobraziť všetko“ na konci radu nemá položku – OK dá ZobrazVsetko(id bloku)
+            let id = match d.zamerana() {
+                Some(id) => id.to_string(),
+                None => {
+                    vsetko += 1;
+                    let mut d2 = d.clone();
+                    assert!(
+                        matches!(d2.udalost(UdalostDomovaS3::Kluc(Kluc::Ok)), AkciaS3::ZobrazVsetko(_)),
+                        "{}: OK na „Zobraziť všetko“",
+                        vp.text()
+                    );
+                    "vsetko".to_string()
+                }
+            };
+            if id != "vsetko" {
+                videne.insert(id.clone());
+            }
             let o = d.zamerana_karta().unwrap();
             assert!(
                 v_bezpecnej_ploche((o.x, o.y, o.w, o.h)),
@@ -72,6 +88,7 @@ fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
             }
         }
         assert_eq!(videne, vsetky, "{}: nedosiahnuteľné karty", vp.text());
+        assert!(vsetko >= 1, "{}: karta „Zobraziť všetko“ na konci radov", vp.text());
     }
 }
 
@@ -163,6 +180,19 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                 }
                 d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
                 stavy.push(d);
+                // zameraná karta „Zobraziť všetko“ na konci prvého radu kariet
+                let mut v = s_obrazkami(st);
+                for _ in 0..6 {
+                    for _ in 0..40 {
+                        v.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+                    }
+                    if v.zamerana().is_none() {
+                        break;
+                    }
+                    v.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+                }
+                assert!(v.zamerana().is_none(), "karta „Zobraziť všetko“ dosiahnuteľná");
+                stavy.push(v);
                 for (n, d) in stavy.iter().enumerate() {
                     let meno = format!("{} {} {} stav {n}", vp.text(), j.kod(), t.meno);
                     merat_kontrast(true);

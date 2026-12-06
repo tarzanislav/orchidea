@@ -131,6 +131,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // server médií S3 – domov a karty položiek
     ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
     ("s3.domov.diely", "Díly", "Diely", "Episodes"),
+    ("s3.domov.vsetko", "Zobrazit vše", "Zobraziť všetko", "See all"),
     // server médií S3 – Moje zoznamy
     ("s3.zoznamy.nadpis", "Moje seznamy", "Moje zoznamy", "My lists"),
     (
