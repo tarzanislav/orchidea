@@ -434,9 +434,10 @@ impl Dekoder {
         d
     }
 
-    /// Počet súbežne dekódovaných obrazov (1 = všetko v hlavnom vlákne).
+    /// Počet súbežne dekódovaných obrazov (1 = všetko v hlavnom vlákne). WebAssembly (WASI) vlákna nemá –
+    /// tam vždy 1.
     pub fn s_vlaknami(mut self, n: usize) -> Dekoder {
-        self.vlakien = n.clamp(1, 16);
+        self.vlakien = if cfg!(target_family = "wasm") { 1 } else { n.clamp(1, 16) };
         self
     }
 

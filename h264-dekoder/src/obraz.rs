@@ -212,6 +212,7 @@ mod skusky {
 
     /// Čitateľ v inom vlákne počká na pás, ktorý sa zverejní neskôr.
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna")]
     fn cakanie_na_pas() {
         let mut s = Snimka::nova(32, 32);
         s.y[20 * 32 + 5] = 77;
