@@ -65,6 +65,8 @@ pub struct UdajeStanic {
     pub vod: bool,
     /// ľavé menu Živej TV s názvami (uložená voľba – [`PrikazStanic::MenuRozbalene`])
     pub menu_rozbalene: bool,
+    /// naposledy pozerané stanice (indexy v `stanice`, najnovšia prvá) – kategória História v Živej TV
+    pub historia: Vec<usize>,
 }
 
 /// Relácia z programu (XMLTV alebo krátky program Xtream).
@@ -108,7 +110,8 @@ pub enum PrikazStanic {
     Hladaj(String),
     /// otvoriť knižnicu filmov alebo seriálov (záložka v hlavičke; len pri `UdajeStanic::vod`)
     Vod(DruhVod),
-    /// Živá TV – ľavé menu: história pozerania (hostiteľ)
+    /// Živá TV – ľavé menu: história pozerania. **Od 6. 12. sa neposiela** – História je kategória
+    /// obrazovky z [`UdajeStanic::historia`]; variant ostáva kvôli hostiteľovi.
     Historia,
     /// Živá TV – ľavé menu: zdroje IPTV (správa zdrojov)
     Zdroje,

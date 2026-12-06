@@ -48,6 +48,7 @@ fn udaje() -> UdajeStanic {
         posledna: Some(10),
         vod: true,
         menu_rozbalene: false,
+        historia: Vec::new(),
     }
 }
 
@@ -146,7 +147,11 @@ fn prikazy_menu_a_prepinac() {
     k(&mut o, Kluc::Hore);
     k(&mut o, Kluc::Hore);
     k(&mut o, Kluc::Hore);
-    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Historia));
+    // História = kategória obrazovky (prázdna: hlásenie, zameranie ostane v menu)
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
+    assert!(o.kategorie().contains(&KategoriaStanic::Historia));
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu);
     k(&mut o, Kluc::Koniec);
     k(&mut o, Kluc::Hore);
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Zdroje));
@@ -249,25 +254,69 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
 }
 
 /// Stavy na kontrolu obrazu: mriežka, kategórie, menu s názvami, menu len s ikonami (bublina), prázdne Obľúbené.
-fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, bool)> {
+#[test]
+fn historia_ako_kategoria() {
+    let n = udaje().stanice.len();
+    let mut o =
+        ZivaTv::nova(StupnicaTv::REFERENCNA, UdajeStanic { historia: vec![5, 2, 5, n + 3], ..udaje() });
+    let kat = o.kategorie().to_vec();
+    let i = kat.iter().position(|&q| q == KategoriaStanic::Historia).expect("História v stĺpci");
+    assert_eq!(kat[i - 1], KategoriaStanic::Oblubene, "História hneď za Obľúbenými");
+    // z menu: kategória História, zameranie v mriežke, poradie od najnovšej, bez opakovania a mimo zoznamu
+    do_zony(&mut o, ZonaZivej::Menu);
+    while o.menu().zamerana() != Some(CastIptv::Historia) {
+        k(&mut o, Kluc::Hore);
+    }
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, None);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
+    assert_eq!(o.stanice(), &[5, 2]);
+    assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(5)));
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Prehraj(5)));
+    // prázdna História zmizne zo stĺpca po prechode inam
+    let mut p = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    assert!(!p.kategorie().contains(&KategoriaStanic::Historia));
+    do_zony(&mut p, ZonaZivej::Menu);
+    while p.menu().zamerana() != Some(CastIptv::Historia) {
+        k(&mut p, Kluc::Hore);
+    }
+    k(&mut p, Kluc::Ok);
+    assert!(p.kategorie().contains(&KategoriaStanic::Historia));
+    while p.menu().zamerana() != Some(CastIptv::ZivaTv) {
+        k(&mut p, Kluc::Dole);
+    }
+    k(&mut p, Kluc::Ok);
+    assert_eq!(p.aktivna_kategoria(), KategoriaStanic::Vsetky);
+    assert!(!p.kategorie().contains(&KategoriaStanic::Historia));
+}
+
+/// Stavy obrazovky na skúšku čitateľnosti: (meno, obrazovka, kľúč mena v bubline menu – leží nad stĺpcom).
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, Option<&'static str>)> {
     let mut v = Vec::new();
     let mut o = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], ..udaje() });
     odpovedz(&mut o);
-    v.push(("mriežka", o.clone(), false));
+    v.push(("mriežka", o.clone(), None));
     do_zony(&mut o, ZonaZivej::Kategorie);
     k(&mut o, Kluc::Dole);
-    v.push(("kategórie", o.clone(), false));
+    v.push(("kategórie", o.clone(), None));
     do_zony(&mut o, ZonaZivej::Menu);
     k(&mut o, Kluc::Dole);
-    v.push(("menu ikony", o.clone(), true));
+    v.push(("menu ikony", o.clone(), Some("menu.filmy")));
     let mut m = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], menu_rozbalene: true, ..udaje() });
     odpovedz(&mut m);
     do_zony(&mut m, ZonaZivej::Menu);
-    v.push(("menu názvy", m, false));
+    v.push(("menu názvy", m, None));
     let mut p = ZivaTv::nova(st, UdajeStanic { oblubene: vec![0], ..udaje() });
     odpovedz(&mut p);
     k(&mut p, Kluc::Ponuka);
-    v.push(("prázdne obľúbené", p, false));
+    v.push(("prázdne obľúbené", p, None));
+    let mut h = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], ..udaje() });
+    odpovedz(&mut h);
+    do_zony(&mut h, ZonaZivej::Menu);
+    while h.menu().zamerana() != Some(CastIptv::Historia) {
+        k(&mut h, Kluc::Hore);
+    }
+    k(&mut h, Kluc::Ok);
+    v.push(("prázdna história", h, Some("menu.historia")));
     v
 }
 
@@ -316,10 +365,10 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                         assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
                     }
                     // bublina mena v menu leží nad stĺpcom kategórií – prekrytie s ňou je zámer
-                    let meno_bubliny = orchidea_tv::texty::text(j, "menu.filmy");
+                    let meno_bubliny = bublina.map(|kl| orchidea_tv::texty::text(j, kl));
                     for (i, a) in texty.iter().enumerate() {
                         for b in &texty[i + 1..] {
-                            if *bublina && (a.co == meno_bubliny || b.co == meno_bubliny) {
+                            if meno_bubliny.is_some_and(|mb| a.co == mb || b.co == mb) {
                                 continue;
                             }
                             let prekryv =

@@ -615,6 +615,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Zatiaľ žiadne obľúbené – pridáte ich tlačidlom Ponuka.",
         "No favourites yet – add them with the Menu button.",
     ),
+    (
+        "iptv.stanice.ziadna_historia",
+        "Zatím jste nesledovali žádnou stanici.",
+        "Zatiaľ ste nepozerali žiadnu stanicu.",
+        "You haven't watched any channel yet.",
+    ),
     ("iptv.stanice.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
     ("iptv.stanice.hladam", "Hledám…", "Hľadám…", "Searching…"),
     ("iptv.stanice.dalej", "Dále {cas} · {nazov}", "Ďalej {cas} · {nazov}", "Next {cas} · {nazov}"),

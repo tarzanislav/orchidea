@@ -150,6 +150,12 @@ fn main() {
             obsluz(&mut f2);
         }
         uloz(&f2.kresli(&v, 1.0).p, &var, &format!("s3_detail_film_tvorcovia{pripona}.png"));
+        // ponuka Verzia so zvukovými stopami a titulkami (postreh vlastníka 6. 12. 16:30)
+        let mut f3 = f.clone();
+        for k in [Kluc::Vpravo, Kluc::Vpravo, Kluc::Ok, Kluc::Dole] {
+            f3.udalost(UdalostDetailuS3::Kluc(k));
+        }
+        uloz(&f3.kresli(&v, 1.0).p, &var, &format!("s3_detail_verzia{pripona}.png"));
         let mut s = DetailS3::novy(ukazka::detail_serialu_s3(), st);
         obsluz(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_detail_serial{pripona}.png"));
@@ -224,6 +230,7 @@ fn main() {
             posledna: Some(2),
             vod: true,
             menu_rozbalene: false,
+            historia: vec![3, 0, 7],
         };
         let logo = |i: usize| {
             // kruh farby skupiny na tmavom štvorci 16 : 9 a pásik – vlastný jednoduchý znak

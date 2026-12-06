@@ -153,6 +153,30 @@ fn film_tlacidla_a_akcie() {
 
 /// Tvorcovia, herci (fotky sa pýtajú raz), verzie a okno Stopy: Prehrať verziu so zvolenou zvukovou stopou
 /// a titulkami.
+/// Postreh vlastníka 6. 12. 16:30: v ponuke Verzia pri každej verzii aj zvukové stopy a titulky.
+#[test]
+fn okno_verzie_so_zvukom_a_titulkami() {
+    let mut d = film(StupnicaTv::REFERENCNA);
+    na_tlacidlo(&mut d, 2);
+    kluc(&mut d, Kluc::Ok);
+    assert_eq!(d.okno(), OknoDetailu::Verzia(0));
+    merat_kontrast(true);
+    let mut k = d.kresli(&Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk }, 1.0);
+    merat_kontrast(false);
+    let texty: Vec<String> = k.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect();
+    for ocak in [
+        "Verzia: automaticky",
+        "4K HDR – SK DD+ 5.1, EN DTS-HD MA 7.1",
+        "titulky SK, CS, EN",
+        "1080p – SK AAC 2.0",
+        "titulky SK",
+    ] {
+        assert!(texty.iter().any(|t| t == ocak), "v okne verzie chýba „{ocak}“: {texty:?}");
+    }
+    // komentár sa v ponuke nevypisuje
+    assert!(!texty.iter().any(|t| t.contains("AAC 2.0") && t.starts_with("4K")));
+}
+
 #[test]
 fn film_tvorcovia_herci_verzie_a_stopy() {
     let mut d = DetailS3::novy(ukazka::detail_filmu_s3(), StupnicaTv::REFERENCNA);

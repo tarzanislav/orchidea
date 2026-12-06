@@ -49,6 +49,7 @@ fn udaje() -> UdajeStanic {
         posledna: Some(10),
         vod: true,
         menu_rozbalene: false,
+        historia: Vec::new(),
     }
 }
 

@@ -396,6 +396,40 @@ fn hlavny_zvuk(v: &Verzia) -> Option<String> {
     })
 }
 
+/// Zvukové stopy verzie skrátene pre ponuku verzie: „CS DTS 5.1, EN DD“ (bez komentárov, každá raz,
+/// najviac [`ZVUKOV_V_PONUKE`], potom „+N“); bez prúdov len kódy jazykov zo servera.
+fn zvuky_verzie(v: &Verzia) -> String {
+    let mut z: Vec<String> = Vec::new();
+    for p in v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk && !p.komentar) {
+        let mut c: Vec<String> = Vec::new();
+        if let Some(k) = p.jazyk.as_deref().map(kod_jazyka).filter(|k| !k.is_empty() && k != "UND") {
+            c.push(k);
+        }
+        if let Some(k) = kodek_zvuku(p.kodek.as_deref(), p.profil.as_deref(), p.priestorovy.as_deref()) {
+            c.push(match p.kanaly {
+                Some(n) => format!("{k} {}", kanaly(n)),
+                None => k,
+            });
+        }
+        let s = c.join(" ");
+        if !s.is_empty() && !z.contains(&s) {
+            z.push(s);
+        }
+    }
+    if z.is_empty() {
+        z = jazyky(v, DruhPrudu::Zvuk);
+    }
+    if z.len() > ZVUKOV_V_PONUKE {
+        let navyse = z.len() - ZVUKOV_V_PONUKE;
+        z.truncate(ZVUKOV_V_PONUKE);
+        z.push(format!("+{navyse}"));
+    }
+    z.join(", ")
+}
+
+/// Koľko zvukových stôp sa vypíše pri verzii v ponuke (ďalšie ako „+N“).
+const ZVUKOV_V_PONUKE: usize = 4;
+
 /// Jazyky zvuku a titulkov verzie (kódy), zo zoznamov servera alebo z prúdov.
 fn jazyky(v: &Verzia, druh: DruhPrudu) -> Vec<String> {
     let zo_servera = if druh == DruhPrudu::Zvuk { &v.jazyky_zvuku } else { &v.jazyky_titulkov };
@@ -704,6 +738,34 @@ impl DetailS3 {
         match i.and_then(|i| self.detail.verzie.get(i).map(|v| (i, v))) {
             None => texty::text(j, "s3.detail.verzia_auto").to_string(),
             Some((i, v)) => self.meno_verzie(j, i, v),
+        }
+    }
+
+    /// Voľby okna verzie (postreh vlastníka 6. 12. 16:30): Automaticky, potom pri každej verzii
+    /// „1080p – CS DTS 5.1, EN DD“ a pod tým titulky („titulky CS, EN“) ako v časti Verzie.
+    fn volby_verzie(&self, j: Jazyk) -> Vec<(String, Option<String>)> {
+        let mut z = vec![(self.meno_volby_verzie(j, None), None)];
+        for (i, ver) in self.detail.verzie.iter().enumerate() {
+            let meno = self.meno_verzie(j, i, ver);
+            let zv = zvuky_verzie(ver);
+            let prvy = if zv.is_empty() { meno } else { format!("{meno} – {zv}") };
+            let ti = jazyky(ver, DruhPrudu::Titulky);
+            let druhy = (!ti.is_empty())
+                .then(|| texty::text_s(j, "s3.detail.titulky_jazyky", &[("j", &ti.join(", "))]));
+            z.push((prvy, druhy));
+        }
+        z
+    }
+
+    /// Výška riadka v okne volieb – s druhým riadkom (popis) vyšší.
+    fn vyska_volby(&self, s_popisom: bool) -> f32 {
+        let st = &self.stupnica;
+        if s_popisom {
+            (orchidea_pismo::HORE - orchidea_pismo::DOLE) * (st.text.velkost + st.popis.velkost)
+                + st.rozmer(8.0)
+                + st.rozmer(28.0)
+        } else {
+            st.text.velkost + st.rozmer(32.0)
         }
     }
 
@@ -2402,36 +2464,50 @@ impl DetailS3 {
         x: f32,
         y: f32,
         w: f32,
-        polozky: &[String],
+        polozky: &[(String, Option<String>)],
         zvolena: Option<usize>,
         kurzor: Option<usize>,
     ) -> f32 {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
-        let rh = st.text.velkost + r(32.0);
         let si = st.text.velkost * 1.1;
         let mut yy = y;
-        for (i, p) in polozky.iter().enumerate() {
+        for (i, (p, popis)) in polozky.iter().enumerate() {
+            let rh = self.vyska_volby(popis.is_some());
             if yy + rh > H - TV_OKRAJ_Y {
                 break;
             }
             let zam = kurzor == Some(i);
+            let zaobl = (st.text.velkost + r(32.0)) / 2.0;
             if zam {
-                k.obdlznik(x, yy, w, rh, rh / 2.0, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+                k.obdlznik(x, yy, w, rh, zaobl, zmiesaj(t.plocha_vyssia, t.akcent, 70));
             }
             if zvolena == Some(i) {
                 k.ikona(Ikona::Fajka, x + r(20.0), yy + (rh - si) / 2.0, si, t.text);
             }
             let tx = x + r(20.0) + si + r(14.0);
-            k.text(
-                &skrat(k, p, x + w - tx - r(20.0), st.text),
-                tx,
-                zakladna_v_strede(yy, rh, st.text),
-                st.text,
-                t.text,
-            );
+            let tw = x + w - tx - r(20.0);
+            match popis {
+                None => {
+                    k.text(
+                        &skrat(k, p, tw, st.text),
+                        tx,
+                        zakladna_v_strede(yy, rh, st.text),
+                        st.text,
+                        t.text,
+                    );
+                }
+                Some(d) => {
+                    let z1 = yy + r(14.0) + orchidea_pismo::HORE * st.text.velkost;
+                    k.text(&skrat(k, p, tw, st.text), tx, z1, st.text, t.text);
+                    let z2 = pod(z1, st.text, r(8.0), st.popis);
+                    // na zameranom riadku (akcentová plocha) plnou farbou – druhá mala málo kontrastu
+                    let f = if zam { t.text } else { t.text_druhy };
+                    k.text(&skrat(k, d, tw, st.popis), tx, z2, st.popis, f);
+                }
+            }
             if zam {
-                prvky_tv::zameranie(k, t, x, yy, w, rh, rh / 2.0);
+                prvky_tv::zameranie(k, t, x, yy, w, rh, zaobl);
             }
             yy += rh + r(6.0);
         }
@@ -2441,16 +2517,18 @@ impl DetailS3 {
     fn okno_verzie(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let mut polozky = vec![self.meno_volby_verzie(j, None)];
-        for (i, ver) in self.detail.verzie.iter().enumerate() {
-            polozky.push(self.meno_verzie(j, i, ver));
-        }
-        let rh = st.text.velkost + r(32.0);
+        let polozky = self.volby_verzie(j);
         let si = st.text.velkost * 1.1;
-        let w =
-            polozky.iter().map(|p| k.sirka(p, st.text)).fold(0.0, f32::max) + si + r(74.0) + 2.0 * r(24.0);
+        let w = polozky
+            .iter()
+            .map(|(p, d)| k.sirka(p, st.text).max(d.as_deref().map_or(0.0, |d| k.sirka(d, st.popis))))
+            .fold(0.0, f32::max)
+            + si
+            + r(74.0)
+            + 2.0 * r(24.0);
         let w = w.min(W - 2.0 * TV_OKRAJ_X);
-        let h = polozky.len() as f32 * (rh + r(6.0)) - r(6.0) + 2.0 * r(24.0);
+        let h = polozky.iter().map(|(_, d)| self.vyska_volby(d.is_some()) + r(6.0)).sum::<f32>() - r(6.0)
+            + 2.0 * r(24.0);
         let i = self.druhy.iter().position(|d| *d == DruhTlacidla::Verzia).unwrap_or(0);
         let o = self.tlacidlo_obd(i);
         let x = o.x.min(W - TV_OKRAJ_X - w).max(TV_OKRAJ_X);
@@ -2494,7 +2572,8 @@ impl DetailS3 {
             let sx = x + p + s as f32 * (sw + p);
             k.text(texty::text(j, kl), sx, zs, st.text, t.text_druhy);
             let yy = spodok(zs, st.text) + r(16.0);
-            let pol: Vec<String> = stopy[s].iter().map(|(t, _)| t.clone()).collect();
+            let pol: Vec<(String, Option<String>)> =
+                stopy[s].iter().map(|(t, _)| (t.clone(), None)).collect();
             let kur = (s == stlpec).then_some(kurzor);
             self.zoznam_volieb(k, v, sx, yy, sw, &pol, zvolene[s], kur);
         }

@@ -264,6 +264,8 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -
         vod,
         // C 52af06a: voľba ľavého menu – jedna pre všetky naše aplikácie (karta DOMOV/MENU)
         menu_rozbalene: crate::s3::lave_menu_rozbalene(),
+        // C: kategória História v Živej TV – posledné pozerané (najnovšia prvá); doplní F
+        historia: Vec::new(),
     }
 }
 
@@ -2183,6 +2185,7 @@ mod testy {
             posledna: None,
             vod: false,
             menu_rozbalene: false,
+            historia: Vec::new(),
         }
     }
 

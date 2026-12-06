@@ -6,7 +6,7 @@
 //!
 //! Rozhranie je rovnaké ako pri [`super::stanice::ZoznamStanic`] – údaje [`UdajeStanic`], udalosti
 //! [`UdalostStanic`], príkazy [`PrikazStanic`]; hostiteľ obrazovku len vymení. Navyše príkazy menu
-//! (`Historia`, `Zdroje`, `MenuRozbalene`) a myš ([`ZivaTv::mys`]).
+//! (`Zdroje`, `MenuRozbalene`), kategória **História** z [`UdajeStanic::historia`] a myš ([`ZivaTv::mys`]).
 //!
 //! Pohyb: šípky v mriežke, ◀ v prvom stĺpci = kategórie, ◀ v kategóriách = menu, ▶ späť; OK = prehrať, Ponuka =
 //! obľúbená; skok na písmeno, Page Up / Down o stranu mriežky, Home / End. **Chladný systém:** bez časovača,
@@ -69,6 +69,8 @@ pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu
 pub enum KategoriaStanic {
     Vysledky,
     Oblubene,
+    /// naposledy pozerané ([`UdajeStanic::historia`]); v stĺpci len keď nie je prázdna alebo je otvorená
+    Historia,
     Vsetky,
     Skupina(usize),
 }
@@ -117,6 +119,7 @@ pub struct ZivaTv {
     stupnica: StupnicaTv,
     u: UdajeStanic,
     oblubene: Vec<usize>,
+    historia: Vec<usize>,
     menu: LaveMenu<CastIptv>,
     stlpec: StlpecKategorii,
     kategorie: Vec<KategoriaStanic>,
@@ -141,6 +144,12 @@ impl ZivaTv {
     pub fn nova(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
         let n = u.stanice.len();
         let oblubene: Vec<usize> = u.oblubene.iter().copied().filter(|&i| i < n).collect();
+        let mut historia: Vec<usize> = Vec::new();
+        for &i in u.historia.iter().filter(|&&i| i < n) {
+            if !historia.contains(&i) {
+                historia.push(i);
+            }
+        }
         let aktivna = if oblubene.is_empty() { KategoriaStanic::Vsetky } else { KategoriaStanic::Oblubene };
         let mut menu = menu_iptv(st, CastIptv::ZivaTv, u.menu_rozbalene);
         menu.nastav_uzke(Self::malo_miesta(&st, &menu));
@@ -149,6 +158,7 @@ impl ZivaTv {
         let mut z = ZivaTv {
             stupnica: st,
             oblubene,
+            historia,
             u,
             menu,
             stlpec,
@@ -221,6 +231,7 @@ impl ZivaTv {
         match k {
             KategoriaStanic::Vysledky => texty::text(j, "iptv.stanice.vysledky").to_string(),
             KategoriaStanic::Oblubene => texty::text(j, "iptv.stanice.oblubene").to_string(),
+            KategoriaStanic::Historia => texty::text(j, "menu.historia").to_string(),
             KategoriaStanic::Vsetky => texty::text(j, "iptv.stanice.vsetky").to_string(),
             KategoriaStanic::Skupina(s) => self.u.skupiny[s].meno.clone(),
         }
@@ -230,6 +241,7 @@ impl ZivaTv {
         let n = match k {
             KategoriaStanic::Vysledky => self.vysledky.as_ref()?.len(),
             KategoriaStanic::Oblubene => self.oblubene.len(),
+            KategoriaStanic::Historia => self.historia.len(),
             KategoriaStanic::Vsetky => self.u.stanice.len(),
             KategoriaStanic::Skupina(s) => self.u.skupiny[s].pocet,
         };
@@ -242,7 +254,11 @@ impl ZivaTv {
         if self.vysledky.is_some() || self.aktivna == KategoriaStanic::Vysledky {
             k.push(KategoriaStanic::Vysledky);
         }
-        k.extend([KategoriaStanic::Oblubene, KategoriaStanic::Vsetky]);
+        k.push(KategoriaStanic::Oblubene);
+        if !self.historia.is_empty() || self.aktivna == KategoriaStanic::Historia {
+            k.push(KategoriaStanic::Historia);
+        }
+        k.push(KategoriaStanic::Vsetky);
         k.extend((0..self.u.skupiny.len()).map(KategoriaStanic::Skupina));
         self.kategorie = k;
         self.nastav_stlpec(texty::Jazyk::Sk);
@@ -264,6 +280,7 @@ impl ZivaTv {
         self.filter = match self.aktivna {
             KategoriaStanic::Vysledky => self.vysledky.clone().unwrap_or_default(),
             KategoriaStanic::Oblubene => self.oblubene.clone(),
+            KategoriaStanic::Historia => self.historia.clone(),
             KategoriaStanic::Vsetky => (0..self.u.stanice.len()).collect(),
             KategoriaStanic::Skupina(s) => {
                 let meno = &self.u.skupiny[s].meno;
@@ -409,10 +426,15 @@ impl ZivaTv {
     /// Otvorí kategóriu (aktívna, prvá stanica, zameranie do mriežky, ak nie je prázdna).
     fn otvor_kategoriu(&mut self, k: KategoriaStanic, do_mriezky: bool) -> Option<Obdlznik> {
         if k != self.aktivna {
+            let bola_historia = self.aktivna == KategoriaStanic::Historia;
             self.aktivna = k;
             self.stanica_i = 0;
             self.prvy_rad = 0;
             self.obnov_filter();
+            // prázdna História je v stĺpci, len kým je otvorená
+            if !self.kategorie.contains(&k) || (bola_historia && self.historia.is_empty()) {
+                self.obnov_kategorie();
+            }
         }
         if let Some(i) = self.kategorie.iter().position(|&q| q == k) {
             self.stlpec.vyber(i);
@@ -581,7 +603,11 @@ impl ZivaTv {
                     }
                     CastIptv::Filmy => PrikazStanic::Vod(DruhVod::Filmy),
                     CastIptv::Serialy => PrikazStanic::Vod(DruhVod::Serialy),
-                    CastIptv::Historia => PrikazStanic::Historia,
+                    CastIptv::Historia => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        let p = self.otvor_kategoriu(KategoriaStanic::Historia, true);
+                        return OdozvaStanic { prikaz: None, prekresli: p };
+                    }
                     CastIptv::Zdroje => PrikazStanic::Zdroje,
                 };
                 self.menu.nastav_aktivnu(CastIptv::ZivaTv);
@@ -857,6 +883,7 @@ impl ZivaTv {
         if self.filter.is_empty() {
             let kl = match self.aktivna {
                 KategoriaStanic::Oblubene => "iptv.stanice.ziadne_oblubene",
+                KategoriaStanic::Historia => "iptv.stanice.ziadna_historia",
                 KategoriaStanic::Vysledky if self.vysledky.is_none() => "iptv.stanice.hladam",
                 KategoriaStanic::Vysledky => "iptv.stanice.nic",
                 _ => "iptv.stanice.nic",
