@@ -299,9 +299,30 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
 }
 
 /// Stav Domova: údaje, rozloženie a zameranie.
+/// Vlastná dlaždica aplikácie: meno a ikona z karty vlastníka (`nastav_dlazdicu`).
+#[derive(Debug, Clone)]
+struct VlastnaDlazdica {
+    aplikacia: Aplikacia,
+    meno: Option<String>,
+    ikona: Option<std::sync::Arc<orchidea_formaty::obraz::Obraz>>,
+    /// pripravený štvorec (strana v obrazových bodoch, body) pre terajšie rozloženie
+    stvorec: Option<(usize, Vec<u32>)>,
+}
+
+/// Poradie aplikácií na Domove: **LÝRA → server médií → doplnok vlastníka** hneď na začiatku (rozhodnutie
+/// vlastníka 6. 12., A 7455405194), ostatné v poradí od hostiteľa.
+fn poradie_aplikacii(v: &mut Vec<Aplikacia>) {
+    let prve = [Aplikacia::Lyra, Aplikacia::MedialnyServer, Aplikacia::Doplnok];
+    let mut nove: Vec<Aplikacia> = prve.iter().copied().filter(|a| v.contains(a)).collect();
+    nove.extend(v.iter().copied().filter(|a| !prve.contains(a)));
+    *v = nove;
+}
+
 #[derive(Debug, Clone)]
 pub struct Domov {
     udaje: UdajeDomova,
+    /// vlastné mená a ikony dlaždíc (z karty vlastníka)
+    dlazdice: Vec<VlastnaDlazdica>,
     stupnica: StupnicaTv,
     riadky: Option<RozlozenieRiadkov>,
     /// polohy na obrazovke (po posune nadol)
@@ -334,9 +355,11 @@ impl Domov {
     }
 
     /// Domov so stupnicou TV `st` (z EDID a voľby „veľkosť písma“) – nad mierkou 1,2 usporiadanie po radoch.
-    pub fn so_stupnicou(u: UdajeDomova, st: StupnicaTv) -> Domov {
+    pub fn so_stupnicou(mut u: UdajeDomova, st: StupnicaTv) -> Domov {
+        poradie_aplikacii(&mut u.aplikacie);
         let mut d = Domov {
             udaje: u,
+            dlazdice: Vec::new(),
             stupnica: st,
             riadky: None,
             prvky: Vec::new(),
@@ -373,6 +396,56 @@ impl Domov {
         self.posun = 0.0;
         self.posun = self.posun_pre(self.zameranie);
         self.premietni();
+        self.priprav_dlazdice();
+    }
+
+    /// Vlastné meno a ikona dlaždice aplikácie `a` z karty vlastníka (KLÍČ ich prečíta; do záznamu nejdú). `meno`
+    /// sa očistí od riadiacich znakov a skráti (`dlazdica::NAJDLHSIE_MENO`); `ikona` = bajty PNG alebo JPEG
+    /// ľubovoľnej veľkosti – nečitateľná ikona alebo `None` = naša ikona. Obe `None` = späť na naše meno a ikonu.
+    pub fn nastav_dlazdicu(&mut self, a: Aplikacia, meno: Option<&str>, ikona: Option<&[u8]>) -> Akcia {
+        let meno = meno.and_then(crate::dlazdica::ocisti_meno);
+        let ikona = ikona.and_then(crate::dlazdica::nacitaj).map(std::sync::Arc::new);
+        self.dlazdice.retain(|d| d.aplikacia != a);
+        if meno.is_some() || ikona.is_some() {
+            self.dlazdice.push(VlastnaDlazdica { aplikacia: a, meno, ikona, stvorec: None });
+        }
+        self.priprav_dlazdice();
+        // H36: iné meno alebo ikona = nové kusy (uložené kusy so starou dlaždicou neplatia)
+        self.verzia = nova_verzia();
+        Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Štvorce vlastných ikon pre rozmer dlaždíc v terajšom rozložení (2 × body, zameraná je o 5 % väčšia).
+    fn priprav_dlazdice(&mut self) {
+        for d in &mut self.dlazdice {
+            let Some(ikona) = &d.ikona else { continue };
+            let Some((_, o)) = self.prvky.iter().find(|(p, _)| *p == PrvokDomova::Aplikacia(d.aplikacia))
+            else {
+                continue;
+            };
+            let px = (o.w * miery::TV_ZAMERANE_ZVACSENIE * 2.0).ceil() as usize;
+            if d.stvorec.as_ref().is_some_and(|(n, _)| *n == px) {
+                continue;
+            }
+            d.stvorec = crate::dlazdica::stvorec(ikona, d.aplikacia, px).map(|b| (px, b));
+        }
+    }
+
+    /// Meno dlaždice aplikácie `a` (vlastné z karty, inak z katalógu textov).
+    pub fn meno_aplikacie(&self, j: crate::texty::Jazyk, a: Aplikacia) -> &str {
+        self.vlastne_meno(a).unwrap_or_else(|| crate::texty::aplikacia(j, a))
+    }
+
+    /// Vlastné meno dlaždice `a` z karty vlastníka (kreslí sa v jednom riadku, dlhé sa skráti „…“).
+    pub fn vlastne_meno(&self, a: Aplikacia) -> Option<&str> {
+        self.dlazdice.iter().find(|d| d.aplikacia == a).and_then(|d| d.meno.as_deref())
+    }
+
+    /// Vlastný štvorec ikony dlaždice `a` (pripravený pre terajšie rozloženie).
+    pub fn ikona_aplikacie(&self, a: Aplikacia) -> Option<orchidea_vzhlad::prvky_tv::Obrazok<'_>> {
+        let d = self.dlazdice.iter().find(|d| d.aplikacia == a)?;
+        let (n, body) = d.stvorec.as_ref()?;
+        Some(orchidea_vzhlad::prvky_tv::Obrazok { body, w: *n, h: *n })
     }
 
     /// Posun obrazovky nadol pre zameranie `i`: terajší posun, keď je rad zameraného prvku celý v bezpečnej ploche;
@@ -524,7 +597,8 @@ impl Domov {
                     Some(_) => Akcia::Nic,
                 }
             }
-            Udalost::Udaje(nove) => {
+            Udalost::Udaje(mut nove) => {
+                poradie_aplikacii(&mut nove.aplikacie);
                 if *nove == self.udaje {
                     return Akcia::Nic;
                 }
@@ -730,13 +804,14 @@ mod skusky {
         // z veľkej karty hore do Aplikácií, potom doprava v rade
         stlac(&mut d, Kluc::Hore);
         assert!(matches!(d.zamerany(), PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul));
+        // poradie LÝRA → server médií → … (rozhodnutie vlastníka 6. 12.)
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
         stlac(&mut d, Kluc::Vpravo);
-        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
         stlac(&mut d, Kluc::Dole);
         assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Subory));
         // z poslednej aplikácie v rade doprava na Počasie (pravý stĺpec)
-        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
+        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Fotografie));
         stlac(&mut d, Kluc::Vpravo);
         assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
         // Vypnúť nie je susedom Aktualizácií (kritika A) – z Aktualizácií doprava ide na Stav krabičky alebo nič

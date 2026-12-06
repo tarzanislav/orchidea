@@ -679,3 +679,120 @@ fn mozaika_bez_prekrytia_pri_vacsej_mierke() {
         }
     }
 }
+
+/// PNG pre skúšku (vygenerované tu, nie od vlastníka): `priehladna` = kruh na priehľadnom pozadí, inak plný
+/// obrázok s pásmi.
+fn skusobna_ikona(strana: usize, priehladna: bool) -> Vec<u8> {
+    use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+    let k = if priehladna { 4 } else { 3 };
+    let mut v = Vec::with_capacity(strana * strana * k);
+    for y in 0..strana {
+        for x in 0..strana {
+            let (dx, dy) = (x as f32 - strana as f32 / 2.0, y as f32 - strana as f32 / 2.0);
+            let vnutri = (dx * dx + dy * dy).sqrt() < strana as f32 * 0.4;
+            if priehladna {
+                v.extend_from_slice(&[0xF0, 0xB0, 0x20, if vnutri { 255 } else { 0 }]);
+            } else {
+                v.extend_from_slice(if (y / 8) % 2 == 0 { &[0x20, 0x90, 0xE0] } else { &[0xE0, 0x40, 0x60] });
+            }
+        }
+    }
+    let o = Obraz::novy(strana, strana, Model::Rgb, priehladna, Vzorky::U8(v)).unwrap();
+    orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+}
+
+/// Poradie aplikácií: LÝRA → server médií → doplnok vlastníka hneď na začiatku, ostatné v poradí hostiteľa
+/// (rozhodnutie vlastníka 6. 12.).
+#[test]
+fn poradie_lyra_server_medii_doplnok() {
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::ZivaTv, A::Doplnok, A::Nastavenia, A::Lyra, A::MedialnyServer, A::StavKrabicky];
+    let mut d = Domov::novy(u.clone());
+    let cakane = vec![A::Lyra, A::MedialnyServer, A::Doplnok, A::ZivaTv, A::Nastavenia, A::StavKrabicky];
+    assert_eq!(d.udaje().aplikacie, cakane);
+    let apl: Vec<A> = d
+        .prvky()
+        .iter()
+        .filter_map(|(p, _)| if let PrvokDomova::Aplikacia(a) = p { Some(*a) } else { None })
+        .collect();
+    assert_eq!(apl[..6], cakane[..]);
+    // tie isté údaje v inom poradí od hostiteľa = žiadna zmena (chladný systém – minúta neprekresľuje celý Domov)
+    assert_eq!(d.udalost(orchidea_tv::Udalost::Udaje(Box::new(u))), orchidea_tv::Akcia::Nic);
+}
+
+/// Vlastné meno a ikona dlaždice z karty vlastníka: meno pod ikonou (očistené, skrátené), ikona v dlaždici
+/// (priehľadná na podklade, plná cez celú dlaždicu), nečitateľná ikona = naša; texty v bezpečnej ploche a bez
+/// prekrytia pri každej veľkosti písma; obe `None` = späť na naše meno.
+#[test]
+fn vlastna_dlazdica_meno_a_ikona() {
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let v = vzhlad(&NOC, PozadieDomova::Farebne, Jazyk::Sk);
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::Lyra, A::ZivaTv, A::MedialnyServer, A::Doplnok, A::Nastavenia];
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    for vp in velkosti {
+        let meno = vp.text();
+        let mut d = Domov::so_stupnicou(u.clone(), stupnica(vp));
+        let povodny = kreslenie::domov(&d, &v, 1.0).p;
+        assert!(matches!(
+            d.nastav_dlazdicu(
+                A::MedialnyServer,
+                Some("  Moje\nkino s veľmi dlhým menom, ktoré sa skráti na dva riadky  "),
+                Some(&skusobna_ikona(300, true))
+            ),
+            orchidea_tv::Akcia::Prekresli(_)
+        ));
+        d.nastav_dlazdicu(A::Doplnok, Some("Doplnok X"), Some(&skusobna_ikona(97, false)));
+        assert!(d.ikona_aplikacie(A::MedialnyServer).is_some() && d.ikona_aplikacie(A::Doplnok).is_some());
+        assert!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer).starts_with("Moje kino s veľmi"));
+        // po radoch (väčšie písmo) je po zapnutí obrazovka posunutá ku Pokračovať – nahor k aplikáciám
+        for _ in 0..20 {
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Hore));
+        }
+        for _ in 0..5 {
+            if matches!(d.zamerany(), PrvokDomova::Aplikacia(_)) {
+                break;
+            }
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Dole));
+        }
+        let (mut kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+        assert!(kr.p != povodny, "{meno}: vlastná dlaždica nezmenila obraz");
+        let texty: Vec<&Meranie> = m.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+        assert!(texty.iter().any(|t| t.co.starts_with("Moje")), "{meno}: vlastné meno chýba");
+        assert!(texty.iter().any(|t| t.co == "Doplnok X"), "{meno}: meno doplnku chýba");
+        for t in &texty {
+            assert!(
+                t.x >= TV_OKRAJ_X - 0.5
+                    && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                    && t.y >= TV_OKRAJ_Y - 0.5
+                    && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                "{meno}: „{}“ mimo bezpečnej plochy",
+                t.co
+            );
+        }
+        for (i, a) in texty.iter().enumerate() {
+            for b in &texty[i + 1..] {
+                let prekryv = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                assert!(
+                    !prekryv,
+                    "{meno}: „{}“ {:?} cez „{}“ {:?}",
+                    a.co,
+                    (a.x, a.y, a.w, a.h),
+                    b.co,
+                    (b.x, b.y, b.w, b.h)
+                );
+            }
+        }
+        let mut chyby = Vec::new();
+        over_kontrast(meno, &NOC, &m, &mut chyby);
+        assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+        drop(kr.merania.take());
+        // nečitateľná ikona = naša ikona; obe None = naše meno aj ikona
+        d.nastav_dlazdicu(A::Doplnok, None, Some(b"nie je to PNG"));
+        assert!(d.ikona_aplikacie(A::Doplnok).is_none());
+        d.nastav_dlazdicu(A::MedialnyServer, None, None);
+        assert_eq!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer), "Server médií");
+        assert!(d.ikona_aplikacie(A::MedialnyServer).is_none());
+    }
+}

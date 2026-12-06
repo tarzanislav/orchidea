@@ -36,6 +36,15 @@ pub struct Vzhlad<'a> {
     pub jazyk: Jazyk,
 }
 
+/// Popis dlaždice aplikácie: vlastné meno z karty v **jednom riadku** (dlhé skrátené „…“ na šírku bunky – dva
+/// riadky ľubovoľného mena by sa dotýkali diakritikou), inak naše meno (môže mať dva riadky).
+fn popis_aplikacie(k: &Kreslic, d: &Domov, j: Jazyk, a: Aplikacia, bunka: f32, rez: Rez) -> String {
+    match d.vlastne_meno(a) {
+        Some(m) => crate::s3::detail::skrat(k, m, bunka - 8.0, rez),
+        None => texty::aplikacia(j, a).to_string(),
+    }
+}
+
 fn nahlad(d: &Domov, i: usize) -> Option<Obrazok<'_>> {
     d.udaje().pokracovanie.get(i)?.nahlad.as_ref().map(|(body, w, h)| Obrazok { body, w: *w, h: *h })
 }
@@ -407,8 +416,12 @@ fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
                     let n =
                         d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
                     let (_, bunka) = bunka_aplikacie(n);
-                    let popis = texty::aplikacia(j, a);
-                    prvky_tv::aplikacia(k, t, a, popis, o.x, o.y, o.w, bunka, st.popis, z, None);
+                    // vlastné meno a ikona z karty vlastníka (`Domov::nastav_dlazdicu`), inak naše
+                    let popis = popis_aplikacie(k, d, j, a, bunka, st.popis);
+                    let ikona = d.ikona_aplikacie(a);
+                    prvky_tv::aplikacia_s_ikonou(
+                        k, t, a, ikona, &popis, o.x, o.y, o.w, bunka, st.popis, z, None,
+                    );
                 }
                 PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, bunka_aplikacie(7).1, z),
                 PrvokDomova::Pocasie => {
@@ -537,8 +550,17 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             match p {
                 PrvokDomova::Pocasie => {}
                 PrvokDomova::Aplikacia(a) | PrvokDomova::System(a) => {
-                    let popis = texty::aplikacia(j, a);
-                    prvky_tv::aplikacia(k, t, a, popis, o.x, o.y, o.w, r.bunka, st.popis, z, None);
+                    // vlastné meno a ikona z karty vlastníka (len aplikácie, nie Systém)
+                    let vlastna = matches!(p, PrvokDomova::Aplikacia(_));
+                    let popis = if vlastna {
+                        popis_aplikacie(k, d, j, a, r.bunka, st.popis)
+                    } else {
+                        texty::aplikacia(j, a).to_string()
+                    };
+                    let ikona = vlastna.then(|| d.ikona_aplikacie(a)).flatten();
+                    prvky_tv::aplikacia_s_ikonou(
+                        k, t, a, ikona, &popis, o.x, o.y, o.w, r.bunka, st.popis, z, None,
+                    );
                 }
                 PrvokDomova::Zdroj(dz) => {
                     let popis = texty::aplikacia(j, dz.ikona());
@@ -567,9 +589,11 @@ fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
             let (p, o, _) = r.prvky[i];
             let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
             match p {
-                PrvokDomova::Aplikacia(a) | PrvokDomova::System(a) => {
-                    ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false)
-                }
+                PrvokDomova::Aplikacia(a) => match d.ikona_aplikacie(a) {
+                    Some(i) => ikony_aplikacii::kresli_obraz(k, i.body, i.w, i.h, o.x, o.y, o.w, false),
+                    None => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),
+                },
+                PrvokDomova::System(a) => ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false),
                 PrvokDomova::Zdroj(dz) => ikony_aplikacii::kresli(k, dz.ikona(), o.x, o.y, o.w, false),
                 PrvokDomova::Pokracovat(f) => {
                     if let Some(n) = nahlad(d, f) {
