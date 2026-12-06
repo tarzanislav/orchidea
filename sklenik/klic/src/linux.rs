@@ -3813,6 +3813,12 @@ pub fn spusti() {
                 if tv_domov.prehrava() {
                     posledna_aktivita = Instant::now();
                 }
+                // A (6. 12. 2026): kým človek používa Domov, reštart do novej verzie počká
+                crate::aktualizacia::pouzivatel_aktivny(crate::aktualizacia::je_pouzivatel_aktivny(
+                    tv_domov.bezi(),
+                    tv_domov.prehrava(),
+                    posledna_aktivita.elapsed(),
+                ));
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
                 if tv_domov.vezmi_vypnut() {
                     vypnute_z_domova = Some(Instant::now());

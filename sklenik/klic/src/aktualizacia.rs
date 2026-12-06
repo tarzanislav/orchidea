@@ -617,6 +617,23 @@ static NECINNA: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicBool = AtomicBool::new(false);
 /// Vlákno F (R410): beží hybridný obraz – krabička sa na ponuky nepýta, nesťahuje ani nereštartuje.
 static HYBRID: AtomicBool = AtomicBool::new(false);
+/// A (6. 12. 2026, skúška na 02 X96): človek práve používa Domov (film v Domove alebo kláves za posledných 10 min) –
+/// reštart do pripravenej verzie počká, kým krabička nebude nečinná (aktualizácia sa stiahne a pripraví ako doteraz).
+static POUZIVATEL: AtomicBool = AtomicBool::new(false);
+
+/// A (6. 12. 2026): človek používa Domov (`true`) alebo už nie (`false`). Pri prechode na nečinnosť sa odložený
+/// reštart do pripravenej verzie dokončí.
+pub fn pouzivatel_aktivny(aktivny: bool) {
+    let predtym = POUZIVATEL.swap(aktivny, Ordering::SeqCst);
+    if predtym && !aktivny {
+        restartuj_ak_mozno();
+    }
+}
+
+/// A (6. 12. 2026): je človek pri Domove aktívny? Film v Domove vždy, inak kláves za posledných 10 minút.
+pub fn je_pouzivatel_aktivny(domov_bezi: bool, prehrava: bool, necinnost: Duration) -> bool {
+    prehrava || (domov_bezi && necinnost < Duration::from_secs(600))
+}
 
 /// Vlákno F (R410): začiatok (`true`) a koniec (`false`) hybridného obrazu. Pri začiatku `false` = hybrid sa nesmie
 /// spustiť – reštart do novej verzie už beží. Po konci sa odložený reštart dokončí.
@@ -914,6 +931,7 @@ pub fn restartuj_ak_mozno() {
     let Some(v) = PRIPRAVENA.lock().ok().and_then(|p| p.clone()) else { return };
     if !NECINNA.load(Ordering::Relaxed)
         || HYBRID.load(Ordering::SeqCst)
+        || POUZIVATEL.load(Ordering::SeqCst)
         || !crate::zber::rad_prazdny()
         || RESTART.swap(true, Ordering::SeqCst)
     {
@@ -921,8 +939,9 @@ pub fn restartuj_ak_mozno() {
     }
     let _ = std::thread::Builder::new().name("restart".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
-        // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false))
-        if HYBRID.load(Ordering::SeqCst) {
+        // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false)); rovnako
+        // keď medzitým človek začal používať Domov (pouzivatel_aktivny(false))
+        if HYBRID.load(Ordering::SeqCst) || POUZIVATEL.load(Ordering::SeqCst) {
             RESTART.store(false, Ordering::SeqCst);
             return;
         }
@@ -936,6 +955,18 @@ pub fn restartuj_ak_mozno() {
 
 #[cfg(test)]
 mod skusky {
+    /// A (6. 12. 2026): reštart do novej verzie počká, kým človek používa Domov.
+    #[test]
+    fn pouzivatel_pri_domove_odklada_restart() {
+        use std::time::Duration;
+        let m = |s| Duration::from_secs(s);
+        assert!(je_pouzivatel_aktivny(true, true, m(3600)), "film v Domove");
+        assert!(je_pouzivatel_aktivny(true, false, m(30)), "kláves pred chvíľou");
+        assert!(!je_pouzivatel_aktivny(true, false, m(600)), "10 min bez klávesu");
+        assert!(!je_pouzivatel_aktivny(false, false, m(5)), "Domov nebeží");
+        assert!(je_pouzivatel_aktivny(false, true, m(5)), "prehráva");
+    }
+
     use super::*;
 
     #[test]
