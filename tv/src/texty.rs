@@ -624,6 +624,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.nic", "Nic se nenašlo.", "Nič sa nenašlo.", "Nothing found."),
     ("iptv.stanice.hladam", "Hledám…", "Hľadám…", "Searching…"),
     ("iptv.stanice.dalej", "Dále {cas} · {nazov}", "Ďalej {cas} · {nazov}", "Next {cas} · {nazov}"),
+    ("iptv.stanice.teraz", "Teď {cas} · {nazov}", "Teraz {cas} · {nazov}", "Now {cas} · {nazov}"),
     ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
     (
         "iptv.stanice.napoveda",

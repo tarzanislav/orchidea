@@ -82,7 +82,7 @@ impl StlpecKategorii {
 
     /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší, najviac tretina obrazovky).
     pub fn odporucana_sirka(st: &StupnicaTv) -> f32 {
-        st.rozmer(400.0).min(1920.0 * 0.28)
+        st.rozmer(320.0).min(1920.0 * 0.24)
     }
 
     /// Poloha a šírka (napr. po prepnutí ľavého menu medzi ikonami a názvami).
@@ -93,7 +93,7 @@ impl StlpecKategorii {
 
     /// Pravý okraj stĺpca s medzerou – tu začína obsah.
     pub fn koniec(&self) -> f32 {
-        self.x + self.w + self.stupnica.rozmer(28.0)
+        self.x + self.w + self.stupnica.rozmer(20.0)
     }
 
     pub fn nastav_nadpis(&mut self, nadpis: &str) {

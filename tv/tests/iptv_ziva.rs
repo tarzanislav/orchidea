@@ -95,7 +95,8 @@ fn odpovedz(o: &mut ZivaTv) {
 
 #[test]
 fn kategorie_mriezka_prehratie_a_oblubene() {
-    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    // väčšie písmo: 60 staníc sa nezmestí na jednu obrazovku (pri Bežnom áno – hustá mriežka)
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Vacsie), udaje());
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
     assert_eq!(o.stanice(), [3, 10]);
     assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(10)), "posledná pozeraná");
@@ -191,7 +192,7 @@ fn hladanie_cez_hostitela() {
 
 #[test]
 fn program_a_loga_len_pre_viditelne_a_raz() {
-    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, UdajeStanic { oblubene: vec![], ..udaje() });
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Vacsie), UdajeStanic { oblubene: vec![], ..udaje() });
     o.udalost(UdalostStanic::Cas { teraz: TERAZ, posun_s: 0 });
     let v = o.viditelne();
     assert!(v.len() >= 6 && v.len() < 60, "viditeľných {}", v.len());
@@ -323,57 +324,67 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, Option<&'static str>)> {
 #[test]
 fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    // televízor pri 05 (95 × 54 cm) vo všetkých jazykoch; 32″ a 55″ (zásada vlastníka 16:46 – kompozícia
+    // pri každej veľkosti písma a viacerých televízoroch) v češtine a téme Noc
+    let televizory: &[(u8, u8)] = if PLNE { &[(95, 54), (71, 40), (121, 68)] } else { &[(95, 54)] };
     let mut chyby = Vec::new();
-    for vp in velkosti {
-        let st = stupnica(vp);
-        let jazyky = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
-            Jazyk::VSETKY.to_vec()
-        } else {
-            vec![Jazyk::Cs]
-        };
-        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
-            TEMY.iter().copied().filter(|t| t.tmava).collect()
-        } else {
-            vec![&NOC]
-        };
-        let stavy = stavy(st);
-        for j in jazyky {
-            for t in &temy {
-                for (n, o, bublina) in &stavy {
-                    let meno = format!("{} {} {} {n}", vp.text(), j.kod(), t.meno);
-                    merat_kontrast(true);
-                    let mut kr =
-                        o.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
-                    merat_kontrast(false);
-                    assert_eq!(ramiky(&kr.p, t.zameranie), 1, "{meno}: rámikov zamerania");
-                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-                    for m in &merania {
-                        if let Some(min) = pozadovany_kontrast(t, m, true)
-                            && m.najmensi + 1e-6 < min
-                        {
-                            chyby.push(format!(
-                                "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
-                                m.co, m.najmensi, m.x, m.y
-                            ));
-                        }
-                    }
-                    let texty: Vec<&Meranie> =
-                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
-                    assert!(texty.len() >= 4, "{meno}: málo textov");
-                    for m in &texty {
-                        assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo", m.co);
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
-                    }
-                    // bublina mena v menu leží nad stĺpcom kategórií – prekrytie s ňou je zámer
-                    let meno_bubliny = bublina.map(|kl| orchidea_tv::texty::text(j, kl));
-                    for (i, a) in texty.iter().enumerate() {
-                        for b in &texty[i + 1..] {
-                            if meno_bubliny.is_some_and(|mb| a.co == mb || b.co == mb) {
-                                continue;
+    for &(sw, sh) in televizory {
+        for &vp in &velkosti {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let hlavny = (sw, sh) == (95, 54);
+            let jazyky = if hlavny && matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
+                Jazyk::VSETKY.to_vec()
+            } else {
+                vec![Jazyk::Cs]
+            };
+            let temy: Vec<&Tema> = if PLNE && hlavny && vp == VelkostPisma::Bezne {
+                TEMY.iter().copied().filter(|t| t.tmava).collect()
+            } else {
+                vec![&NOC]
+            };
+            let stavy = stavy(st);
+            for j in jazyky {
+                for t in &temy {
+                    for (n, o, bublina) in &stavy {
+                        let meno = format!("TV {sw}×{sh} {} {} {} {n}", vp.text(), j.kod(), t.meno);
+                        merat_kontrast(true);
+                        let mut kr =
+                            o.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+                        merat_kontrast(false);
+                        assert_eq!(ramiky(&kr.p, t.zameranie), 1, "{meno}: rámikov zamerania");
+                        let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                        for m in &merania {
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!(
+                                    "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
+                                    m.co, m.najmensi, m.x, m.y
+                                ));
                             }
-                            let prekryv =
-                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-                            assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                        }
+                        let texty: Vec<&Meranie> =
+                            merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                        assert!(texty.len() >= 4, "{meno}: málo textov");
+                        for m in &texty {
+                            assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo", m.co);
+                            assert!(
+                                m.velkost + 1e-3 >= st.popis.velkost,
+                                "{meno}: „{}“ menší ako popis",
+                                m.co
+                            );
+                        }
+                        // bublina mena v menu leží nad stĺpcom kategórií – prekrytie s ňou je zámer
+                        let meno_bubliny = bublina.map(|kl| orchidea_tv::texty::text(j, kl));
+                        for (i, a) in texty.iter().enumerate() {
+                            for b in &texty[i + 1..] {
+                                if meno_bubliny.is_some_and(|mb| a.co == mb || b.co == mb) {
+                                    continue;
+                                }
+                                let prekryv =
+                                    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                                assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                            }
                         }
                     }
                 }
@@ -381,4 +392,30 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         }
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// Hustota mriežky (postreh vlastníka 6. 12. 16:35, zásada 16:46): pri televízore pri 05 (95 × 54 cm), 1080p
+/// a Bežnom písme aspoň 8 × 6 staníc (pred zmenou 5 × 3), pri Najväčšom písme stále aspoň 3 stĺpce.
+#[test]
+fn husta_mriezka_pri_beznom_pisme() {
+    let stanice: Vec<StanicaZoznamu> = (0..100)
+        .map(|i| StanicaZoznamu {
+            cislo: i + 1,
+            meno: format!("S {i}"),
+            skupina: None,
+            logo: true,
+            archiv: false,
+        })
+        .collect();
+    let o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), UdajeStanic { stanice: stanice.clone(), ..udaje() });
+    let (s, r) = o.rozmer_mriezky();
+    assert!(s >= 8 && r >= 6, "Bežné písmo: {s} × {r}");
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let o = ZivaTv::nova(st, UdajeStanic { stanice: stanice.clone(), ..udaje() });
+            let (s, r) = o.rozmer_mriezky();
+            assert!(s >= 3 && r >= 2, "TV {sw}×{sh} {}: {s} × {r}", vp.text());
+        }
+    }
 }

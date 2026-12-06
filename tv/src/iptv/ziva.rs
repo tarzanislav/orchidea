@@ -2,7 +2,8 @@
 //! (Hľadať · Obľúbené · História | Živá TV · Filmy · Seriály | Zdroje, prepínač ikony / názvy), vedľa **stĺpec
 //! kategórií** s počtami (Obľúbené, Všetky, skupiny zdroja, pri hľadaní Výsledky) a vpravo **mriežka staníc**:
 //! tmavá zaoblená karta, **logo v strede**, ikona **archívu** vľavo hore, **hviezda** obľúbenej vpravo hore, dole
-//! **meno** a práve bežiaca relácia s priebehom. Hore nadpis kategórie s počtom, vpravo meno zdroja.
+//! **meno** a tenký priebeh práve bežiacej relácie (hustá mriežka – postreh 16:35; relácia a ďalšia relácia
+//! zameranej stanice sú v riadku pod mriežkou). Hore nadpis kategórie s počtom, vpravo meno zdroja.
 //!
 //! Rozhranie je rovnaké ako pri [`super::stanice::ZoznamStanic`] – údaje [`UdajeStanic`], udalosti
 //! [`UdalostStanic`], príkazy [`PrikazStanic`]; hostiteľ obrazovku len vymení. Navyše príkazy menu
@@ -96,6 +97,14 @@ const POLE_HLADANIA: Pole = Pole {
     potvrdit: "iptv.stanice.hladat",
     spat: "s3.spat_zrusit",
 };
+
+/// Najmenšia šírka karty stanice v bodoch × mierka – hustá mriežka (postreh vlastníka 6. 12. 16:35: pri 1080p
+/// a Bežnom písme ~8 stĺpcov × 6 radov ako v IPTV aplikáciách; kto horšie vidí, zvolí väčšie písmo).
+const KARTA_MIN: f32 = 140.0;
+/// Medzera medzi kartami (bodov × mierka).
+const MEDZERA_KARIET: f32 = 10.0;
+/// Výška plochy loga voči šírke karty (logá staníc sú široké; 2 : 1 namiesto 16 : 9 – o rad viac).
+const POMER_LOGA: f32 = 0.5;
 
 /// Rozloženie obsahu (za menu a stĺpcom kategórií).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -300,15 +309,16 @@ impl ZivaTv {
         let x = self.stlpec.koniec();
         let w = W - TV_OKRAJ_X - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
         let nadpis_z = TV_OKRAJ_Y + r(8.0) + HORE * st.text.velkost - st.text.velkost * 0.3;
-        let y = nadpis_z - DOLE * st.text.velkost + r(24.0) + 12.0;
-        let medzera = r(20.0);
-        let stlpcov = (((w + medzera) / (r(200.0) + medzera)).floor() as usize).max(1);
+        let y = nadpis_z - DOLE * st.text.velkost + r(16.0) + 12.0;
+        let medzera = r(MEDZERA_KARIET);
+        let stlpcov = (((w + medzera) / (r(KARTA_MIN) + medzera)).floor() as usize).max(1);
         let karta_w = (w - (stlpcov as f32 - 1.0) * medzera) / stlpcov as f32;
-        let logo_h = karta_w * 9.0 / 16.0;
-        // pod logom: meno a relácia (dva riadky popisu) a priebeh
-        let karta_h = logo_h + r(12.0) + 2.0 * rozstup_riadkov(st.popis) - DOLE * st.popis.velkost + r(18.0);
+        let logo_h = karta_w * POMER_LOGA;
+        // pod logom meno (riadok popisu); tenký priebeh relácie leží v spodnom okraji plochy loga; relácia
+        // zameranej stanice je v riadku pod mriežkou
+        let karta_h = logo_h + r(4.0) + (HORE - DOLE) * st.popis.velkost + r(4.0);
         let dalej_z = H - TV_OKRAJ_Y + DOLE * st.text.velkost;
-        let dole = dalej_z - HORE * st.text.velkost - r(12.0);
+        let dole = dalej_z - HORE * st.text.velkost - r(10.0);
         let radov = (((dole - y + medzera) / (karta_h + medzera)).floor() as usize).max(1);
         Mriezka { x, w, nadpis_z, y, stlpcov, radov, karta_w, karta_h, logo_h, medzera, dalej_z }
     }
@@ -319,6 +329,12 @@ impl ZivaTv {
         let (rad, s) = (i / m.stlpcov, i % m.stlpcov);
         let y = m.y + (rad as f32 - self.prvy_rad as f32) * (m.karta_h + m.medzera);
         Obdlznik::novy(m.x + s as f32 * (m.karta_w + m.medzera), y, m.karta_w, m.karta_h)
+    }
+
+    /// Mriežka staníc: (stĺpcov, celých radov) – koľko staníc vidno naraz (skúšky hustoty).
+    pub fn rozmer_mriezky(&self) -> (usize, usize) {
+        let m = self.mriezka();
+        (m.stlpcov, m.radov)
     }
 
     /// Zameraná karta stanice (pre skúšky a myš).
@@ -399,7 +415,7 @@ impl ZivaTv {
         pod.chain(nad).copied().filter(|&i| self.u.stanice[i].logo && !self.loga.contains_key(&i)).collect()
     }
 
-    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – logo 16 : 9 cez šírku karty.
+    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – plocha 2 : 1 cez šírku karty.
     pub fn rozmer_loga(&self) -> (f32, f32) {
         let m = self.mriezka();
         (m.karta_w, m.logo_h)
@@ -458,7 +474,7 @@ impl ZivaTv {
         let r = |b: f32| st.rozmer(b);
         let x = menu.sirka_s_nazvami() + StlpecKategorii::odporucana_sirka(st) + r(28.0);
         let w = W - TV_OKRAJ_X - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
-        w < 3.0 * r(200.0) + 2.0 * r(20.0)
+        w < 3.0 * r(KARTA_MIN) + 2.0 * r(MEDZERA_KARIET)
     }
 
     /// Po prepnutí menu (ikony / názvy) sa stĺpec a mriežka posunú.
@@ -921,21 +937,39 @@ impl ZivaTv {
             m.radov as f32,
             radov as f32,
         );
-        // ďalej pre zameranú stanicu
-        if let Some(i) = zam
-            && let Some((_, Some(d))) = self.program.get(&self.filter[i])
-        {
-            let txt =
-                texty::text_s(j, "iptv.stanice.dalej", &[("cas", &self.cas(d.od)), ("nazov", &d.nazov)]);
-            let txt = skrat(k, &txt, m.w, st.text);
+        // zameraná stanica: celé meno (na karte býva skrátené), práve beží · ďalej
+        if let Some(i) = zam {
+            let s_i = self.filter[i];
+            let mut c: Vec<String> = vec![self.u.stanice[s_i].meno.clone()];
+            match self.program.get(&s_i) {
+                Some((None, None)) => c.push(texty::text(j, "iptv.stanice.bez_programu").to_string()),
+                Some((teraz, dalej)) => {
+                    if let Some(rel) = teraz {
+                        c.push(texty::text_s(
+                            j,
+                            "iptv.stanice.teraz",
+                            &[("cas", &self.cas(rel.od)), ("nazov", &rel.nazov)],
+                        ));
+                    }
+                    if let Some(d) = dalej {
+                        c.push(texty::text_s(
+                            j,
+                            "iptv.stanice.dalej",
+                            &[("cas", &self.cas(d.od)), ("nazov", &d.nazov)],
+                        ));
+                    }
+                }
+                None => {}
+            }
+            let txt = skrat(k, &c.join(" · "), m.w, st.text);
             k.text(&txt, m.x, m.dalej_z, st.text, t.text_druhy);
         }
     }
 
-    /// Karta stanice: plocha s lemom, logo 16 : 9 v strede, archív vľavo hore, hviezda vpravo hore, meno
-    /// a relácia pod logom, priebeh dole; zameraná o 5 % väčšia s tieňom a rámikom.
+    /// Karta stanice: plocha s lemom, logo v strede plochy 2 : 1, archív vľavo hore, hviezda vpravo hore, meno
+    /// pod logom, tenký priebeh relácie dole; zameraná o 5 % väčšia s tieňom a rámikom.
     fn karta_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let o = self.karta(i);
         let s_i = self.filter[i];
@@ -951,7 +985,7 @@ impl ZivaTv {
         k.lem_svetla(x, y, w, h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 45 } else { 130 });
         // logo v strede plochy loga (bez loga číslo stanice veľkým písmom)
         let lh = m.logo_h * q;
-        let pad = r(14.0) * q;
+        let pad = r(10.0) * q;
         let (lx, ly, lw, lhh) = (x + pad, y + pad, w - 2.0 * pad, lh - 2.0 * pad);
         match self.loga.get(&s_i) {
             Some(p) => {
@@ -989,31 +1023,21 @@ impl ZivaTv {
             k.obdlznik_a(hx, y + r(8.0), d, d, d / 2.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200.0);
             k.ikona(Ikona::Hviezda, hx + r(5.0), y + r(8.0) + r(5.0), si, t.hviezda);
         }
-        // meno a relácia
-        let tx = x + r(14.0);
-        let tw = w - 2.0 * r(14.0);
+        // meno a tenký priebeh relácie (názov relácie zameranej stanice je v riadku pod mriežkou)
+        let tx = x + r(10.0);
+        let tw = w - 2.0 * r(10.0);
         let z1 = y + lh + r(4.0) + HORE * st.popis.velkost;
         let meno = skrat(k, &s.meno, tw, st.popis);
         k.text(&meno, tx, z1, st.popis, t.text);
-        let druhy = if zamerana { t.text } else { t.text_druhy };
-        let z2 = z1 + rozstup_riadkov(st.popis);
-        match self.program.get(&s_i) {
-            Some((Some(rel), _)) => {
-                let nazov = skrat(k, &rel.nazov, tw, st.popis);
-                k.text(&nazov, tx, z2, st.popis, druhy);
-                if let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od) {
-                    let minuta = self.teraz - (self.teraz + i64::from(self.posun_s)).rem_euclid(60);
-                    let podiel = ((minuta - rel.od) as f32 / (kn - rel.od) as f32).clamp(0.0, 1.0);
-                    let by = y + h - r(10.0) - r(4.0);
-                    k.obdlznik(tx, by, tw, r(4.0), r(2.0), zmiesaj(fill, t.text, 30));
-                    k.obdlznik(tx, by, tw * podiel, r(4.0), r(2.0), t.akcent);
-                }
-            }
-            Some((None, None)) => {
-                let txt = skrat(k, texty::text(j, "iptv.stanice.bez_programu"), tw, st.popis);
-                k.text(&txt, tx, z2, st.popis, druhy);
-            }
-            _ => {}
+        if let Some((Some(rel), _)) = self.program.get(&s_i)
+            && let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od)
+        {
+            let minuta = self.teraz - (self.teraz + i64::from(self.posun_s)).rem_euclid(60);
+            let podiel = ((minuta - rel.od) as f32 / (kn - rel.od) as f32).clamp(0.0, 1.0);
+            // v spodnom okraji plochy loga (logo končí `pad` nad ním)
+            let by = y + lh - r(7.0) * q;
+            k.obdlznik(tx, by, tw, r(4.0), r(2.0), zmiesaj(fill, t.text, 30));
+            k.obdlznik(tx, by, tw * podiel, r(4.0), r(2.0), t.akcent);
         }
         if zamerana {
             prvky_tv::zameranie(k, t, x, y, w, h, R_VELKE);

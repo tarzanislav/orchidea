@@ -155,13 +155,13 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     pub fn sirka(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
         let w = if self.rozbalene && !self.uzke { self.sirka_mien } else { self.vyska_polozky() };
-        TV_OKRAJ_X + w + r(10.0) + r(32.0)
+        TV_OKRAJ_X + w + r(10.0) + r(20.0)
     }
 
     /// Ľavý okraj obsahu, keby menu bolo s názvami (hostiteľ podľa neho určí `nastav_uzke`).
     pub fn sirka_s_nazvami(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
-        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(32.0)
+        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(20.0)
     }
 
     /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
