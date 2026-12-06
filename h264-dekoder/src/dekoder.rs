@@ -43,7 +43,22 @@ impl Obraz {
     }
 }
 
+/// Obraz v pamäti obrazov: POC, vzorky, orezanie a pohybové údaje (pre priamu predikciu).
+struct Ulozeny {
+    poc: i32,
+    snimka: Snimka,
+    orezanie: [u32; 4],
+    pohyb: Vec<InfoMb>,
+}
+
+impl Ulozeny {
+    fn obraz(&self) -> Obraz {
+        Obraz { poc: self.poc, snimka: self.snimka.clone(), orezanie: self.orezanie }
+    }
+}
+
 struct Rozpracovany {
+    poc: i32,
     id: u32,
     sps: Sps,
     posledny: HlavickaRezu,
@@ -60,7 +75,7 @@ pub struct Dekoder {
     sady: Option<Sady>,
     sprava: Option<SpravaObrazov>,
     /// pamäť obrazov: id → snímka
-    obrazy: HashMap<u32, (i32, Snimka, [u32; 4])>,
+    obrazy: HashMap<u32, Ulozeny>,
     rozpracovany: Option<Rozpracovany>,
     vystup: VecDeque<Obraz>,
 }
@@ -143,6 +158,7 @@ impl Dekoder {
             let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
             let pocet = (sps.sirka_mb * sps.vyska_mb()) as usize;
             self.rozpracovany = Some(Rozpracovany {
+                poc: z.poc_snimky(),
                 id: z.id,
                 sps: sps.clone(),
                 posledny: hl.clone(),
@@ -151,7 +167,13 @@ impl Dekoder {
                 mapa: vec![InfoMb::default(); pocet],
                 snimka: Snimka::nova(w, v),
             });
-            self.obrazy.insert(z.id, (z.poc_snimky(), Snimka::nova(0, 0), sps.orezanie));
+            let prazdny = Ulozeny {
+                poc: z.poc_snimky(),
+                snimka: Snimka::nova(0, 0),
+                orezanie: sps.orezanie,
+                pohyb: Vec::new(),
+            };
+            self.obrazy.insert(z.id, prazdny);
         }
         let id_zoznamy = match hl.typ {
             TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
@@ -162,7 +184,15 @@ impl Dekoder {
         let zoznamy = id_zoznamy.map(|l| {
             l.iter()
                 .map(|o| {
-                    o.and_then(|o| obrazy.get(&o.id).map(|(_, s, _)| Referencia { id: o.id, snimka: s }))
+                    o.and_then(|o| {
+                        obrazy.get(&o.id).map(|u| Referencia {
+                            id: o.id,
+                            poc: o.poc,
+                            dlhodoby: o.dlhodoby,
+                            snimka: &u.snimka,
+                            pohyb: &u.pohyb,
+                        })
+                    })
                 })
                 .collect()
         });
@@ -174,6 +204,7 @@ impl Dekoder {
             mapa: &mut a.mapa,
             snimka: &mut a.snimka,
             zoznamy,
+            poc: a.poc,
         };
         let v = d.dekoduj(r);
         a.rezy.push(ParametreRezu {
@@ -192,7 +223,8 @@ impl Dekoder {
         let Some(mut a) = self.rozpracovany.take() else { return Ok(()) };
         odblokovanie::odblokuj(&mut a.snimka, &a.mapa, &a.rezy, a.sps.sirka_mb as usize);
         if let Some(o) = self.obrazy.get_mut(&a.id) {
-            o.1 = a.snimka;
+            o.snimka = a.snimka;
+            o.pohyb = a.mapa;
         }
         let u = self.sprava().ukonci_obraz(&a.sps);
         self.udalosti(&u, &a.sps);
@@ -203,12 +235,14 @@ impl Dekoder {
         for u in u {
             match *u {
                 Udalost::Vytvor { id, poc } => {
+                    // náhradná snímka (8.2.5.2): sivá, pohyb nulový „vnútrosnímkový“
                     let s = Snimka::nova(sps.sirka() as usize, sps.vyska() as usize);
-                    self.obrazy.insert(id, (poc, s, sps.orezanie));
+                    let pohyb = vec![InfoMb::default(); (sps.sirka_mb * sps.vyska_mb()) as usize];
+                    self.obrazy.insert(id, Ulozeny { poc, snimka: s, orezanie: sps.orezanie, pohyb });
                 }
                 Udalost::Vystup(id) => {
-                    if let Some((poc, s, o)) = self.obrazy.get(&id) {
-                        self.vystup.push_back(Obraz { poc: *poc, snimka: s.clone(), orezanie: *o });
+                    if let Some(u) = self.obrazy.get(&id) {
+                        self.vystup.push_back(u.obraz());
                     }
                 }
                 Udalost::Uvolni(id) => {
@@ -225,8 +259,8 @@ impl Dekoder {
         for u in u {
             match u {
                 Udalost::Vystup(id) => {
-                    if let Some((poc, s, o)) = self.obrazy.get(&id) {
-                        self.vystup.push_back(Obraz { poc: *poc, snimka: s.clone(), orezanie: *o });
+                    if let Some(u) = self.obrazy.get(&id) {
+                        self.vystup.push_back(u.obraz());
                     }
                 }
                 Udalost::Uvolni(id) => {

@@ -4,7 +4,8 @@ name: H.264 – rozbor a vlastný dekodér
 # h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
 # - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
-#   Sada rastie s krokmi H2 (zatiaľ H2a–H2c: rezy I a P, CAVLC, transformácia 4 × 4, odblokovanie).
+#   Sada rastie s krokmi H2 (zatiaľ H2a–H2d: rezy I, P a B, CAVLC, transformácia 4 × 4, odblokovanie,
+#   priama predikcia, bipredikcia, vážená predikcia).
 on:
   push:
     paths:
@@ -101,4 +102,16 @@ jobs:
           over d_1080  -i "testsrc2=size=1920x1080:rate=25,noise=alls=12:allf=t" -frames:v 10 $i -crf 38 -x264-params ref=2:slices=4
           over d_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $i -crf 30 -x264-params ref=2:constrained-intra=1:keyint=6:deblock=2,1
           over d_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $i -qp 51 -x264-params deblock=6,6
+          # H2d: rezy B (priama predikcia priestorová a časová, pyramída B, implicitné váhy) a explicitné váhy P
+          m="-c:v libx264 -profile:v main -coder 0"
+          over w_p     -i "testsrc2=size=352x288:rate=25,fade=in:0:10" -frames:v 15 $m -x264-params bframes=0:weightp=2:ref=3
+          over b_prie  -i testsrc2=size=352x288:rate=25 -frames:v 15 $m -x264-params bframes=2:b-adapt=0:direct=spatial:weightb=0:b-pyramid=none
+          over b_cas   -i testsrc2=size=352x288:rate=25 -frames:v 15 $m -x264-params bframes=2:b-adapt=0:direct=temporal:weightb=0:b-pyramid=none
+          over b_pyr   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $m -x264-params bframes=3:b-adapt=0:direct=spatial:weightb=1:b-pyramid=normal:ref=3
+          over b_auto  -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $m -crf 26 -x264-params bframes=3:direct=auto:weightb=1:b-pyramid=normal:ref=4:partitions=all
+          over b_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003:v=0.002" -frames:v 30 $m -crf 24 -x264-params bframes=3:direct=auto:weightb=1:b-pyramid=normal:ref=3:weightp=2
+          over b_strict -i mandelbrot=size=640x360:rate=25 -frames:v 40 $m -crf 22 -x264-params bframes=4:b-adapt=2:direct=temporal:b-pyramid=strict:ref=5
+          over b_fade  -i "testsrc2=size=352x288:rate=25,fade=out:5:15" -frames:v 25 $m -x264-params bframes=2:weightp=2:weightb=1:ref=3:direct=spatial
+          over b_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 20 $m -crf 25 -x264-params bframes=2:slices=4:direct=temporal:ref=2
+          over b_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=20:allf=t" -frames:v 20 $m -crf 18 -x264-params bframes=3:ref=3:partitions=all:direct=auto
           exit $zle
