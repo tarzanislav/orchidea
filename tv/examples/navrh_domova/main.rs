@@ -891,4 +891,34 @@ fn main() {
         let s = SpravaZdrojov::nova(st, Vec::new());
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_prazdna{pripona}.png"));
     }
+    // ľavé menu našich aplikácií (vlastník 6. 12. 14:08) – len ikony (zameraná s bublinou) a ikony s názvami,
+    // vedľa stĺpec kategórií s počtami; obsah vpravo len naznačený
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::lave_menu::UdalostMenu;
+        use orchidea_tv::stlpec_kategorii::StlpecKategorii;
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        for (rozbalene, meno) in [(false, "lave_menu_ikony"), (true, "lave_menu_nazvy")] {
+            let mut m = ukazka::menu_iptv(st, rozbalene);
+            let mut s = StlpecKategorii::novy(
+                st,
+                m.sirka(),
+                StlpecKategorii::odporucana_sirka(&st),
+                orchidea_tv::texty::text(Jazyk::Sk, "menu.kategorie"),
+                ukazka::kategorie_iptv(),
+            );
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, NOC.okolie);
+            orchidea_vzhlad::prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None);
+            if rozbalene {
+                s.zameraj(true);
+                s.udalost(orchidea_tv::stlpec_kategorii::UdalostStlpca::Kluc(Kluc::Dole));
+                s.udalost(orchidea_tv::stlpec_kategorii::UdalostStlpca::Kluc(Kluc::Dole));
+            } else {
+                m.zameraj(true);
+                m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+            }
+            s.kresli_na(&mut k, &v);
+            m.kresli_na(&mut k, &v);
+            uloz(&k.p, &var, &format!("{meno}{pripona}.png"));
+        }
+    }
 }

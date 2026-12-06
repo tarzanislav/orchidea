@@ -1,0 +1,364 @@
+//! **Stĺpec kategórií** vedľa ľavého menu (vlastník 6. 12. 14:08, A 7457931621): nadpis a zoznam kategórií –
+//! meno vľavo, **počet v pilulke** vpravo (napr. „Športové 69“). Vybraná kategória (jej obsah je vpravo) má
+//! akcentovú podložku, zameraná akcentovú plochu a rámik. Dlhý zoznam sa posúva (posuvník), skok na písmeno,
+//! Page Up / Down, Home / End (`tv::zoznam`), myš (kurzor, klik, koliesko).
+//!
+//! Polohu a šírku určí hostiteľ (za ľavým menu – [`StlpecKategorii::umiestni`]); výška je celá bezpečná plocha.
+
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::detail::skrat;
+use crate::udalosti::{Kluc, Mys};
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv;
+
+const H: f32 = 1080.0;
+
+/// Kategória: meno a počet položiek (ak ho zdroj pozná).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kategoria {
+    pub nazov: String,
+    pub pocet: Option<u32>,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UdalostStlpca {
+    Kluc(Kluc),
+    Mys(Mys),
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrikazStlpca {
+    /// vybraná kategória (poradie) – hostiteľ ukáže jej obsah
+    Vyber(usize),
+    /// ◀ – zameranie do ľavého menu
+    DoMenu,
+    /// ▶ – zameranie do obsahu
+    DoObsahu,
+    Spat,
+}
+
+/// Odozva stĺpca.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OdozvaStlpca {
+    pub prikaz: Option<PrikazStlpca>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Stĺpec kategórií.
+#[derive(Debug, Clone)]
+pub struct StlpecKategorii {
+    stupnica: StupnicaTv,
+    x: f32,
+    w: f32,
+    nadpis: String,
+    polozky: Vec<Kategoria>,
+    vybrana: usize,
+    zamerana: usize,
+    prvy: usize,
+    v_stlpci: bool,
+}
+
+impl StlpecKategorii {
+    pub fn novy(st: StupnicaTv, x: f32, w: f32, nadpis: &str, polozky: Vec<Kategoria>) -> StlpecKategorii {
+        let mut s = StlpecKategorii {
+            stupnica: st,
+            x,
+            w,
+            nadpis: nadpis.to_string(),
+            polozky,
+            vybrana: 0,
+            zamerana: 0,
+            prvy: 0,
+            v_stlpci: false,
+        };
+        s.uprav_posun();
+        s
+    }
+
+    /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší, najviac tretina obrazovky).
+    pub fn odporucana_sirka(st: &StupnicaTv) -> f32 {
+        st.rozmer(400.0).min(1920.0 / 3.0)
+    }
+
+    /// Poloha a šírka (napr. po prepnutí ľavého menu medzi ikonami a názvami).
+    pub fn umiestni(&mut self, x: f32, w: f32) {
+        self.x = x;
+        self.w = w;
+    }
+
+    /// Pravý okraj stĺpca s medzerou – tu začína obsah.
+    pub fn koniec(&self) -> f32 {
+        self.x + self.w + self.stupnica.rozmer(28.0)
+    }
+
+    pub fn nastav_nadpis(&mut self, nadpis: &str) {
+        self.nadpis = nadpis.to_string();
+    }
+
+    /// Nové kategórie (napr. iná časť menu); vybraná a zameraná prvá.
+    pub fn nastav_polozky(&mut self, polozky: Vec<Kategoria>) {
+        self.polozky = polozky;
+        self.vybrana = 0;
+        self.zamerana = 0;
+        self.prvy = 0;
+    }
+
+    pub fn vybrana(&self) -> usize {
+        self.vybrana
+    }
+
+    pub fn zamerana(&self) -> Option<usize> {
+        (self.v_stlpci && self.zamerana < self.polozky.len()).then_some(self.zamerana)
+    }
+
+    pub fn v_stlpci(&self) -> bool {
+        self.v_stlpci
+    }
+
+    /// Zameranie do stĺpca alebo von.
+    pub fn zameraj(&mut self, v: bool) -> Option<Obdlznik> {
+        if self.v_stlpci == v {
+            return None;
+        }
+        self.v_stlpci = v;
+        if v {
+            self.zamerana = self.vybrana.min(self.polozky.len().saturating_sub(1));
+            self.uprav_posun();
+        }
+        Some(self.oblast())
+    }
+
+    pub fn oblast(&self) -> Obdlznik {
+        Obdlznik::novy(self.x - 40.0, 0.0, self.w + 80.0, H)
+    }
+
+    fn vyska_riadka(&self) -> f32 {
+        let st = &self.stupnica;
+        st.text.velkost * (1.0 - 2.0 * DOLE) + st.rozmer(22.0)
+    }
+
+    fn krok(&self) -> f32 {
+        self.vyska_riadka() + self.stupnica.rozmer(4.0)
+    }
+
+    /// Účarie nadpisu.
+    fn nadpis_z(&self) -> f32 {
+        TV_OKRAJ_Y + self.stupnica.rozmer(18.0) + HORE * self.stupnica.text.velkost
+            - self.stupnica.text.velkost * 0.3
+    }
+
+    /// Horný okraj zoznamu.
+    fn zoznam_y(&self) -> f32 {
+        self.nadpis_z() - DOLE * self.stupnica.text.velkost + self.stupnica.rozmer(16.0)
+    }
+
+    /// Počet riadkov, ktoré sa zmestia.
+    pub fn viditelnych(&self) -> usize {
+        let miesto = H - TV_OKRAJ_Y - self.stupnica.rozmer(12.0) - self.zoznam_y();
+        ((miesto + self.stupnica.rozmer(4.0)) / self.krok()).floor().max(1.0) as usize
+    }
+
+    /// Riadok `i` na obrazovke (aj mimo viditeľných – poloha podľa posunu).
+    pub fn riadok(&self, i: usize) -> Obdlznik {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let y = self.zoznam_y() + (i as f32 - self.prvy as f32) * self.krok();
+        let posuvnik = if self.polozky.len() > self.viditelnych() {
+            r(prvky_tv::SIRKA_POSUVNIKA) + r(10.0)
+        } else {
+            0.0
+        };
+        Obdlznik::novy(self.x + r(10.0), y, self.w - 2.0 * r(10.0) - posuvnik, self.vyska_riadka())
+    }
+
+    fn uprav_posun(&mut self) {
+        let v = self.viditelnych();
+        if self.zamerana < self.prvy {
+            self.prvy = self.zamerana;
+        } else if self.zamerana >= self.prvy + v {
+            self.prvy = self.zamerana + 1 - v;
+        }
+        self.prvy = self.prvy.min(self.polozky.len().saturating_sub(v));
+    }
+
+    /// Riadok na súradniciach (myš).
+    pub fn na_bode(&self, x: f32, y: f32) -> Option<usize> {
+        let v = self.viditelnych();
+        (self.prvy..(self.prvy + v).min(self.polozky.len())).find(|&i| {
+            let o = self.riadok(i);
+            x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h
+        })
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostStlpca) -> OdozvaStlpca {
+        let n = self.polozky.len();
+        let pred = (self.zamerana, self.prvy, self.v_stlpci, self.vybrana);
+        match u {
+            UdalostStlpca::Kluc(k) => {
+                if !self.v_stlpci {
+                    return OdozvaStlpca::default();
+                }
+                match k {
+                    Kluc::Hore if self.zamerana > 0 => self.zamerana -= 1,
+                    Kluc::Dole if self.zamerana + 1 < n => self.zamerana += 1,
+                    Kluc::Ok if n > 0 => {
+                        self.vybrana = self.zamerana;
+                        return OdozvaStlpca {
+                            prikaz: Some(PrikazStlpca::Vyber(self.vybrana)),
+                            prekresli: Some(self.oblast()),
+                        };
+                    }
+                    Kluc::Vlavo => {
+                        self.v_stlpci = false;
+                        return OdozvaStlpca {
+                            prikaz: Some(PrikazStlpca::DoMenu),
+                            prekresli: Some(self.oblast()),
+                        };
+                    }
+                    Kluc::Vpravo => {
+                        self.v_stlpci = false;
+                        return OdozvaStlpca {
+                            prikaz: Some(PrikazStlpca::DoObsahu),
+                            prekresli: Some(self.oblast()),
+                        };
+                    }
+                    Kluc::Spat => return OdozvaStlpca { prikaz: Some(PrikazStlpca::Spat), prekresli: None },
+                    k if crate::zoznam::je_skok(k) => {
+                        match crate::zoznam::skok(
+                            self.polozky.iter().map(|p| p.nazov.as_str()),
+                            self.zamerana,
+                            k,
+                        ) {
+                            Some(i) => self.zamerana = i,
+                            None => return OdozvaStlpca::default(),
+                        }
+                    }
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, self.zamerana, n, self.viditelnych()) {
+                            Some(i) => self.zamerana = i,
+                            None => return OdozvaStlpca::default(),
+                        }
+                    }
+                    _ => return OdozvaStlpca::default(),
+                }
+                self.uprav_posun();
+            }
+            UdalostStlpca::Mys(m) => match m {
+                Mys::Pohyb { x, y } => match self.na_bode(x, y) {
+                    Some(i) => {
+                        self.zamerana = i;
+                        self.v_stlpci = true;
+                    }
+                    None => return OdozvaStlpca::default(),
+                },
+                Mys::Stlacenie { x, y } => match self.na_bode(x, y) {
+                    Some(i) => {
+                        self.zamerana = i;
+                        self.vybrana = i;
+                        self.v_stlpci = true;
+                        return OdozvaStlpca {
+                            prikaz: Some(PrikazStlpca::Vyber(i)),
+                            prekresli: Some(self.oblast()),
+                        };
+                    }
+                    None => return OdozvaStlpca::default(),
+                },
+                Mys::Koliesko { riadky } if riadky != 0 => {
+                    // koliesko posúva zoznam; zameranie ostane viditeľné
+                    let v = self.viditelnych();
+                    let max = n.saturating_sub(v);
+                    let novy = (self.prvy as i64 + riadky as i64).clamp(0, max as i64) as usize;
+                    if novy == self.prvy {
+                        return OdozvaStlpca::default();
+                    }
+                    self.prvy = novy;
+                    self.zamerana =
+                        self.zamerana.clamp(self.prvy, (self.prvy + v - 1).min(n.saturating_sub(1)));
+                }
+                _ => return OdozvaStlpca::default(),
+            },
+        }
+        if (self.zamerana, self.prvy, self.v_stlpci, self.vybrana) == pred {
+            return OdozvaStlpca::default();
+        }
+        OdozvaStlpca { prikaz: None, prekresli: Some(self.oblast()) }
+    }
+
+    /// Nakreslí stĺpec na obrazovku `k`.
+    pub fn kresli_na(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let (y0, y1) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
+        let rk = R_VELKE + r(6.0);
+        k.tien(self.x, y0, self.w, y1 - y0, rk, 18.0, t.tien.max(3));
+        k.obdlznik(self.x, y0, self.w, y1 - y0, rk, zmiesaj(t.okolie, t.plocha, 210));
+        k.lem_svetla(self.x, y0, self.w, y1 - y0, rk, 1.5, 0xFFFFFF, if t.tmava { 50 } else { 140 });
+        let nadpis = skrat(k, &self.nadpis, self.w - 2.0 * r(20.0), st.text);
+        k.text(&nadpis, self.x + r(20.0), self.nadpis_z(), st.text, t.text);
+        let vid = self.viditelnych();
+        let zam = self.zamerana();
+        for i in self.prvy..(self.prvy + vid).min(self.polozky.len()) {
+            let o = self.riadok(i);
+            let p = &self.polozky[i];
+            let zamerana = zam == Some(i);
+            let vybrana = i == self.vybrana;
+            if zamerana {
+                k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            } else if vybrana {
+                k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, zmiesaj(t.plocha, t.akcent, 55));
+            }
+            let farba = if zamerana {
+                t.text
+            } else if vybrana {
+                t.akcent_v_texte
+            } else {
+                t.text_druhy
+            };
+            let z = zakladna_v_strede(o.y, o.h, st.text);
+            // počet v pilulke vpravo
+            let mut koniec_textu = o.x + o.w - r(14.0);
+            if let Some(n) = p.pocet {
+                let c = n.to_string();
+                let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+                let pw = k.sirka(&c, st.popis) + 2.0 * r(12.0);
+                let px = o.x + o.w - r(12.0) - pw;
+                let py = o.y + (o.h - ph) / 2.0;
+                let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 40) } else { t.plocha_vyssia };
+                k.obdlznik(px, py, pw, ph, ph / 2.0, fill);
+                k.text(
+                    &c,
+                    px + r(12.0),
+                    zakladna_v_strede(py, ph, st.popis),
+                    st.popis,
+                    if zamerana { t.text } else { t.text_druhy },
+                );
+                koniec_textu = px - r(12.0);
+            }
+            let txt = skrat(k, &p.nazov, koniec_textu - (o.x + r(14.0)), st.text);
+            k.text(&txt, o.x + r(14.0), z, st.text, farba);
+            if zamerana {
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, R_VELKE);
+            }
+        }
+        if self.polozky.len() > vid {
+            let pw = r(prvky_tv::SIRKA_POSUVNIKA);
+            let (py, ph) = (self.zoznam_y(), vid as f32 * self.krok() - r(4.0));
+            prvky_tv::posuvnik(
+                k,
+                t,
+                self.x + self.w - r(10.0) - pw,
+                py,
+                pw,
+                ph,
+                self.prvy as f32,
+                vid as f32,
+                self.polozky.len() as f32,
+            );
+        }
+    }
+}

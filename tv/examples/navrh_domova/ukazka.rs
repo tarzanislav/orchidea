@@ -304,3 +304,55 @@ pub fn strana_s3(seria: &str, od: usize, n: usize, dalsi: Option<&str>) -> lyra_
     let json = format!(r#"{{"items":[{}],"next_cursor":{kurzor}}}"#, polozky.join(","));
     lyra_s3::typy::rozober_stranu(json.as_bytes()).expect("strana")
 }
+
+/// Ľavé menu IPTV (ukážka): Hľadať · Obľúbené · História | Živá TV · Filmy · Seriály | dole Zdroje; aktívna Živá TV.
+pub fn menu_iptv(
+    st: orchidea_vzhlad::miery::StupnicaTv,
+    rozbalene: bool,
+) -> orchidea_tv::lave_menu::LaveMenu<u8> {
+    use orchidea_tv::lave_menu::{LaveMenu, PolozkaMenu};
+    use orchidea_vzhlad::ikony::Ikona;
+    let p = |id: u8, ikona: Ikona, kluc: &'static str, skupina: u8, dole: bool| PolozkaMenu {
+        id,
+        ikona,
+        kluc,
+        skupina,
+        dole,
+    };
+    LaveMenu::nove(
+        st,
+        vec![
+            p(0, Ikona::Hladat, "menu.hladat", 0, false),
+            p(1, Ikona::Hviezda, "menu.oblubene", 0, false),
+            p(2, Ikona::Historia, "menu.historia", 0, false),
+            p(3, Ikona::ZivaTv, "menu.ziva_tv", 1, false),
+            p(4, Ikona::Film, "menu.filmy", 1, false),
+            p(5, Ikona::Serial, "menu.serialy", 1, false),
+            p(6, Ikona::Nastavenia, "menu.zdroje", 2, true),
+        ],
+        3,
+        rozbalene,
+    )
+}
+
+/// Kategórie živej TV (vymyslené, s počtami).
+pub fn kategorie_iptv() -> Vec<orchidea_tv::stlpec_kategorii::Kategoria> {
+    [
+        ("Všetky", 356),
+        ("Obľúbené", 12),
+        ("Slovenské", 16),
+        ("České", 24),
+        ("Športové", 69),
+        ("Správy", 18),
+        ("Filmové", 41),
+        ("Deti", 22),
+        ("Hudba", 15),
+        ("Dokumenty", 27),
+        ("Regionálne", 9),
+        ("Rádiá", 31),
+        ("Zahraničné", 72),
+    ]
+    .iter()
+    .map(|(n, p)| orchidea_tv::stlpec_kategorii::Kategoria { nazov: (*n).into(), pocet: Some(*p) })
+    .collect()
+}
