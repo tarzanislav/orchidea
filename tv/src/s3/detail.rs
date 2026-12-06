@@ -1,46 +1,61 @@
-//! Detail položky servera S3 (`GET /items/{id}`): vľavo stĺpec s názvom, údajmi (rok, dĺžka, veková hranica,
-//! hodnotenie), žánrami, štítkami a popisom deja; pod ním tlačidlá Prehrať, prípadne Pokračovať a Od začiatku.
-//! Seriál má pod tlačidlami **sezóny** (záložky) a **diely** vybranej sezóny (karty 16 : 9 s priebehom).
+//! Detail položky servera S3 (`GET /items/{id}`) – návrh podľa vlastníka (6. 12., A 7456082025).
 //!
-//! Pozadie (`backdrop`) je vpravo hore a plynulo zaniká doľava a nadol – pod textom stĺpca a pod dielmi nie je
-//! nič z obrázka, kontrast textu preto nezávisí od obrázka. Pozadie s obrázkom sa skladá raz a pamätá
-//! (chladný systém); kreslí sa znova len po zmene témy, mierky, obrázka alebo posunu.
+//! **Hlavná časť (hero):** pozadie (`backdrop`) cez celú obrazovku, stmavené (pod textom slabšie, vpravo
+//! výraznejšie, nadol zaniká), **vľavo plagát** s tieňom a lemom svetla (hĺbka ako Domov). Vpravo od plagátu štítok
+//! druhu (**FILM** / **SERIÁL** / **DIEL**), veľký názov, riadok údajov (★ hodnotenie · rok · dĺžka · veková
+//! hranica), žánre a pôvodný názov, **štítky kvality** (rozlíšenie, HDR, zvuk ako „DD+ 5.1“, jazyky zvuku
+//! a titulkov, odznaky servera), opis deja a **tlačidlá**: Prehrať (akcentové), Od začiatku, výber verzie
+//! („Automaticky“) a okrúhle Pozreté · Obľúbené · Chcem vidieť · Do zoznamu (meno zameraného pod radom).
+//!
+//! **Pod ním:** sezóny a diely (seriál), **tvorcovia** (réžia, scenár, hudba, kamera – stĺpce), **herci** (rad
+//! fotiek 2 : 3 s menom a postavou) a **verzie** (panely s rozlíšením, dĺžkou, veľkosťou, kontajnerom, zvukom
+//! a titulkami, vpravo Prehrať a Stopy). Okno **Stopy** vyberie zvukovú stopu a titulky pred prehraním.
+//!
+//! Rozloženie nezávisí od jazyka (šírka tlačidla = najširší text zo všetkých jazykov), takže prepnutie jazyka
+//! nič neposunie. Pozadie s obrázkom sa skladá raz a pamätá (chladný systém).
 //!
 //! Údaje si obrazovka pýta: [`DetailS3::potrebne_deti`] (sezóny seriálu, diely vybranej sezóny) a
-//! [`DetailS3::potrebne_obrazky`]; hostiteľ ich pošle späť ([`UdalostDetailuS3::Deti`], [`UdalostDetailuS3::Obrazok`]).
+//! [`DetailS3::potrebne_obrazky`] (pozadie, plagát `id#plagat`, zábery dielov, fotky hercov `id#herec#i`);
+//! hostiteľ ich pošle späť ([`UdalostDetailuS3::Deti`], [`UdalostDetailuS3::Obrazok`]).
 
 use super::plagat::{Plagat, rozmaz};
-use super::{AkciaS3, ZiadostObrazka};
+use super::{AkciaS3, Oznacenie, StopaTitulkov, ZiadostObrazka, meno_jazyka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
-use crate::udalosti::Kluc;
-use lyra_s3::typy::{DetailPolozky, DruhPolozky, SuhrnPolozky};
+use crate::udalosti::{Kluc, Mys};
+use lyra_s3::typy::{DetailPolozky, DruhPolozky, DruhPrudu, Osoba, StavVerzie, SuhrnPolozky, Verzia};
 use orchidea_pismo::zmiesaj;
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
-use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::miery::{R_VELKE, Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, Obrazok, PozadieDomova, rozstup_riadkov};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
-/// Najviac riadkov popisu deja (seriál má pod tlačidlami ešte sezóny a diely – menej, aby sa pri bežnom písme
-/// zmestilo všetko bez posunu).
-const RIADKOV_POPISU: usize = 3;
-const RIADKOV_POPISU_SERIALU: usize = 2;
+/// Najviac riadkov opisu deja (seriál má pod tlačidlami ešte sezóny a diely).
+const RIADKOV_POPISU: usize = 4;
+const RIADKOV_POPISU_SERIALU: usize = 3;
+/// Najviac stĺpcov tvorcov.
+const STLPCOV_TVORCOV: usize = 4;
+/// Viditeľnosť pozadia pod textom a vpravo (zvyšok je téma – kontrast textu nezávisí od obrázka).
+const POZADIE_VLAVO: f32 = 0.16;
+const POZADIE_VPRAVO: f32 = 0.45;
 
 /// Udalosť od hostiteľa.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UdalostDetailuS3 {
-    /// detail položky (aj obnovený po prehrávaní – zameranie ostane)
+    /// detail položky (aj obnovený po prehrávaní alebo po označení – zameranie ostane)
     Udaje(Box<DetailPolozky>),
     /// deti položky `rodič` (`GET /items/{id}/children`): sezóny seriálu alebo diely sezóny
     Deti(String, Vec<SuhrnPolozky>),
-    /// stiahnutý a dekódovaný obrázok: pozadie detailu (identifikátor detailu) alebo záber dielu
+    /// stiahnutý a dekódovaný obrázok podľa [`ZiadostObrazka::id`]
     Obrazok(String, Plagat),
     Kluc(Kluc),
+    /// myš (H39): pohyb zameria prvok pod kurzorom, stlačenie = OK, koliesko = iná časť stránky
+    Mys(Mys),
 }
 
 /// Časť obrazovky so zameraním.
@@ -49,30 +64,107 @@ pub enum Zona {
     Tlacidla,
     Sezony,
     Diely,
+    Tvorcovia,
+    Herci,
+    /// poradie = 2 × panel + tlačidlo (0 = Prehrať, 1 = Stopy)
+    Verzie,
+}
+
+const PORADIE_ZON: [Zona; 6] =
+    [Zona::Tlacidla, Zona::Sezony, Zona::Diely, Zona::Tvorcovia, Zona::Herci, Zona::Verzie];
+
+/// Druh tlačidla hlavnej časti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DruhTlacidla {
+    Prehrat,
+    OdZaciatku,
+    Verzia,
+    Pozrete,
+    Oblubene,
+    ChcemVidiet,
+    DoZoznamu,
+}
+
+impl DruhTlacidla {
+    fn okruhle(self) -> bool {
+        matches!(
+            self,
+            DruhTlacidla::Pozrete
+                | DruhTlacidla::Oblubene
+                | DruhTlacidla::ChcemVidiet
+                | DruhTlacidla::DoZoznamu
+        )
+    }
+}
+
+/// Otvorené okno nad detailom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OknoDetailu {
+    Ziadne,
+    /// výber verzie: kurzor (0 = Automaticky, i + 1 = verzia i)
+    Verzia(usize),
+    /// stopy verzie `verzia`: stĺpec (0 = zvuk, 1 = titulky) a kurzor v ňom
+    Stopy {
+        verzia: usize,
+        stlpec: usize,
+        kurzor: usize,
+    },
+}
+
+/// Stĺpec tvorcov: meno úlohy (kľúč textu alebo text zo servera) a mená.
+#[derive(Debug, Clone, PartialEq)]
+struct Tvorca {
+    kluc: Option<&'static str>,
+    uloha: String,
+    mena: Vec<String>,
 }
 
 /// Rozloženie na stránke (body, pred posunom nadol).
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Rozlozenie {
-    stlpec: f32,
+    plagat: Obdlznik,
+    stlpec_x: f32,
+    stlpec_w: f32,
+    /// štítok druhu: horný okraj a výška
+    druh_y: f32,
+    druh_h: f32,
     /// riadok nad názvom (diel: seriál · S2 · D3) – účarie
     nadtitul: Option<f32>,
-    /// riadky názvu: text, účarie, rez
     titul: Vec<(String, f32, Rez)>,
-    /// účarie riadku údajov
     udaje: f32,
+    /// žánre · pôvodný názov – účarie
     zanre: Option<f32>,
-    /// horný okraj riadku štítkov
+    /// horný okraj riadku štítkov kvality
     stitky: Option<f32>,
     popis: Vec<(String, f32)>,
+    tlacidla: Vec<Obdlznik>,
     tlacidla_y: f32,
-    tlacidla_h: f32,
+    tlacidla_dole: f32,
+    /// účarie mena zameraného okrúhleho tlačidla
+    napoveda: Option<f32>,
+    hero_dole: f32,
     sezony_y: f32,
     sezony_h: f32,
     karty_y: f32,
     karta_w: f32,
     karta_h: f32,
     diely_dole: f32,
+    tvorcovia_nadpis: f32,
+    tvorcovia_y: f32,
+    tvorcovia_h: f32,
+    tvorca_w: f32,
+    herci_nadpis: f32,
+    herci_y: f32,
+    herec_w: f32,
+    herec_h: f32,
+    herci_dole: f32,
+    verzie_nadpis: f32,
+    verzie_y: f32,
+    verzia_h: f32,
+    verzie_dole: f32,
+    /// šírky tlačidiel panela verzie (Prehrať, Stopy)
+    verzia_tl: [f32; 2],
+    dole: f32,
 }
 
 /// Od čoho závisí zložené pozadie.
@@ -82,16 +174,7 @@ struct KlucPozadia {
     pozadie: PozadieDomova,
     mierka: f32,
     verzia: u32,
-    xa: f32,
     yb: f32,
-}
-
-/// Tlačidlo: text, ikona a čo urobí.
-#[derive(Debug, Clone, PartialEq)]
-struct Tlacidlo {
-    text: String,
-    ikona: Ikona,
-    akcia: AkciaS3,
 }
 
 /// Detail položky servera S3 – stav a rozloženie.
@@ -100,16 +183,28 @@ pub struct DetailS3 {
     detail: Box<DetailPolozky>,
     stupnica: StupnicaTv,
     roz: Rozlozenie,
+    druhy: Vec<DruhTlacidla>,
+    tvorcovia: Vec<Tvorca>,
     sezony: Option<Vec<SuhrnPolozky>>,
     diely: BTreeMap<String, Vec<SuhrnPolozky>>,
     zona: Zona,
     tlacidlo: usize,
     sezona: usize,
     diel: usize,
+    tvorca: usize,
+    herec: usize,
+    verzia_kurzor: usize,
     posun_tabov: f32,
     posun_dielov: f32,
+    posun_hercov: f32,
     posun_y: f32,
+    okno: OknoDetailu,
+    /// zvolená verzia (poradie vo `verzie`); `None` = automaticky
+    zvolena_verzia: Option<usize>,
+    /// zvolené stopy podľa poradia verzie: (zvuk, titulky) – poradie v zozname okna Stopy
+    stopy: BTreeMap<usize, (Option<usize>, Option<usize>)>,
     pozadie: Option<Plagat>,
+    plagat: Option<Plagat>,
     verzia_pozadia: u32,
     obrazky: BTreeMap<String, Plagat>,
     ziadane: BTreeSet<String>,
@@ -155,22 +250,219 @@ fn spodok(z: f32, rez: Rez) -> f32 {
     z - orchidea_pismo::DOLE * rez.velkost
 }
 
+/// Účarie prvého riadku pod okrajom `y` s medzerou `medzera`.
+fn prvy_pod(y: f32, medzera: f32, rez: Rez) -> f32 {
+    y + medzera + orchidea_pismo::HORE * rez.velkost
+}
+
+/// Výrez obrázka v pomere `w : h` zo stredu (plagát a fotky hercov sú na výšku 2 : 3).
+fn vyrez(p: &Plagat, w: f32, h: f32) -> Plagat {
+    if p.w == 0 || p.h == 0 {
+        return p.clone();
+    }
+    let ciel = w / h;
+    let (mut x0, mut y0, mut vw, mut vh) = (0, 0, p.w, p.h);
+    if (p.w as f32 / p.h as f32) > ciel {
+        vw = ((p.h as f32 * ciel).round() as usize).clamp(1, p.w);
+        x0 = (p.w - vw) / 2;
+    } else {
+        vh = ((p.w as f32 / ciel).round() as usize).clamp(1, p.h);
+        y0 = (p.h - vh) / 2;
+    }
+    let mut body = Vec::with_capacity(vw * vh);
+    for y in y0..y0 + vh {
+        body.extend_from_slice(&p.body[y * p.w + x0..y * p.w + x0 + vw]);
+    }
+    Plagat { body, w: vw, h: vh }
+}
+
+/// Krátke meno kodeku zvuku (ako na obaloch): eac3 → DD+, dts → DTS …
+fn kodek_zvuku(kodek: Option<&str>, profil: Option<&str>, priestorovy: Option<&str>) -> Option<String> {
+    let k = kodek?.to_ascii_lowercase();
+    let mut s = match k.as_str() {
+        "eac3" | "e-ac-3" => "DD+".to_string(),
+        "ac3" | "ac-3" => "DD".to_string(),
+        "truehd" | "mlp" => "TrueHD".to_string(),
+        "dts" => match profil.map(str::to_ascii_lowercase) {
+            Some(p) if p.contains("ma") => "DTS-HD MA".to_string(),
+            Some(p) if p.contains("hd") => "DTS-HD".to_string(),
+            Some(p) if p.contains("x") => "DTS:X".to_string(),
+            _ => "DTS".to_string(),
+        },
+        "aac" => "AAC".to_string(),
+        "flac" => "FLAC".to_string(),
+        "opus" => "Opus".to_string(),
+        "mp3" => "MP3".to_string(),
+        "pcm_s16le" | "pcm_s24le" | "pcm" => "PCM".to_string(),
+        iny => iny.to_uppercase(),
+    };
+    if priestorovy.is_some_and(|p| p.to_ascii_lowercase().contains("atmos")) {
+        s.push_str(" Atmos");
+    }
+    Some(s)
+}
+
+/// Kanály ako na obaloch: 6 → 5.1, 8 → 7.1.
+fn kanaly(n: u32) -> String {
+    match n {
+        1 => "1.0".into(),
+        2 => "2.0".into(),
+        3 => "2.1".into(),
+        6 => "5.1".into(),
+        7 => "6.1".into(),
+        8 => "7.1".into(),
+        n => n.to_string(),
+    }
+}
+
+/// Dvojpísmenový kód jazyka veľkými písmenami (slk → SK).
+fn kod_jazyka(kod: &str) -> String {
+    let k = kod.to_ascii_lowercase();
+    let dvoj = match k.as_str() {
+        "slk" | "slo" => "sk",
+        "ces" | "cze" => "cs",
+        "eng" => "en",
+        "deu" | "ger" => "de",
+        "pol" => "pl",
+        "hun" => "hu",
+        "ita" => "it",
+        "fra" | "fre" => "fr",
+        "spa" => "es",
+        "nld" | "dut" => "nl",
+        "rus" => "ru",
+        "ukr" => "uk",
+        "jpn" => "ja",
+        iny => iny,
+    };
+    dvoj.to_uppercase()
+}
+
+/// Rozlíšenie verzie: 4K, 1080p, 720p, SD.
+fn rozlisenie(v: &Verzia) -> Option<String> {
+    if let Some(t) = v.trieda_rozlisenia.as_deref().filter(|t| !t.trim().is_empty()) {
+        let t = t.to_ascii_lowercase();
+        return Some(match t.as_str() {
+            "4k" | "2160p" | "uhd" => "4K".into(),
+            "8k" | "4320p" => "8K".into(),
+            "sd" | "480p" | "576p" => "SD".into(),
+            iny => iny.to_string(),
+        });
+    }
+    let vyska = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video).and_then(|p| p.vyska)?;
+    Some(match vyska {
+        v if v >= 2000 => "4K".into(),
+        v if v >= 1000 => "1080p".into(),
+        v if v >= 700 => "720p".into(),
+        _ => "SD".into(),
+    })
+}
+
+/// HDR verzie skrátene (HDR10, DV …), bez opakovania.
+fn hdr(v: &Verzia) -> Vec<String> {
+    let mut z: Vec<String> = v.hdr.clone();
+    if let Some(p) = v.prudy.iter().find(|p| p.druh == DruhPrudu::Video) {
+        z.extend(p.hdr.iter().cloned());
+        if p.dv_profil.is_some() {
+            z.push("DV".into());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for h in z {
+        let h = match h.to_ascii_lowercase().as_str() {
+            "dolby vision" | "dolby_vision" | "dovi" | "dv" => "DV".to_string(),
+            "hdr10plus" | "hdr10+" => "HDR10+".to_string(),
+            "hdr10" => "HDR10".to_string(),
+            "hlg" => "HLG".to_string(),
+            "hdr" => "HDR".to_string(),
+            _ => h,
+        };
+        if !out.contains(&h) {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// Hlavná zvuková stopa verzie skrátene (DD+ 5.1).
+fn hlavny_zvuk(v: &Verzia) -> Option<String> {
+    let zvuky: Vec<_> = v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk && !p.komentar).collect();
+    let p = zvuky.iter().find(|p| p.predvoleny).or(zvuky.first())?;
+    let k = kodek_zvuku(p.kodek.as_deref(), p.profil.as_deref(), p.priestorovy.as_deref())?;
+    Some(match p.kanaly {
+        Some(n) => format!("{k} {}", kanaly(n)),
+        None => k,
+    })
+}
+
+/// Jazyky zvuku a titulkov verzie (kódy), zo zoznamov servera alebo z prúdov.
+fn jazyky(v: &Verzia, druh: DruhPrudu) -> Vec<String> {
+    let zo_servera = if druh == DruhPrudu::Zvuk { &v.jazyky_zvuku } else { &v.jazyky_titulkov };
+    let mut z: Vec<String> = Vec::new();
+    let mut pridaj = |j: &str| {
+        let k = kod_jazyka(j);
+        if !k.is_empty() && k != "UND" && !z.contains(&k) {
+            z.push(k);
+        }
+    };
+    if !zo_servera.is_empty() {
+        zo_servera.iter().for_each(|j| pridaj(j));
+    } else {
+        v.prudy.iter().filter(|p| p.druh == druh).filter_map(|p| p.jazyk.as_deref()).for_each(&mut pridaj);
+        v.externe.iter().filter(|e| e.druh == druh).filter_map(|e| e.jazyk.as_deref()).for_each(&mut pridaj);
+    }
+    z
+}
+
+/// Veľkosť súboru: „18,4 GB“ (desatinná čiarka podľa jazyka).
+fn velkost(j: Jazyk, b: u64) -> String {
+    let (h, j_) = if b >= 1_000_000_000 { (b as f64 / 1e9, "GB") } else { (b as f64 / 1e6, "MB") };
+    let s = format!("{h:.1} {j_}");
+    if j == Jazyk::En { s } else { s.replace('.', ",") }
+}
+
+/// Dĺžka „1 h 52 min“ / „47 min“.
+fn dlzka_text(j: Jazyk, m: u32) -> String {
+    if m >= 60 {
+        texty::text_s(j, "s3.detail.dlzka_h", &[("h", &(m / 60).to_string()), ("m", &(m % 60).to_string())])
+    } else {
+        texty::text_s(j, "s3.detail.dlzka_m", &[("m", &m.to_string())])
+    }
+}
+
+/// Položka okna Stopy.
+#[derive(Debug, Clone, PartialEq)]
+enum StopaOkna {
+    Zvuk(u32),
+    TitulkyVypnute,
+    Titulky(StopaTitulkov),
+}
+
 impl DetailS3 {
     pub fn novy(detail: DetailPolozky, st: StupnicaTv) -> DetailS3 {
         let mut d = DetailS3 {
             detail: Box::new(detail),
             stupnica: st,
             roz: Rozlozenie::default(),
+            druhy: Vec::new(),
+            tvorcovia: Vec::new(),
             sezony: None,
             diely: BTreeMap::new(),
             zona: Zona::Tlacidla,
             tlacidlo: 0,
             sezona: 0,
             diel: 0,
+            tvorca: 0,
+            herec: 0,
+            verzia_kurzor: 0,
             posun_tabov: 0.0,
             posun_dielov: 0.0,
+            posun_hercov: 0.0,
             posun_y: 0.0,
+            okno: OknoDetailu::Ziadne,
+            zvolena_verzia: None,
+            stopy: BTreeMap::new(),
             pozadie: None,
+            plagat: None,
             verzia_pozadia: 0,
             obrazky: BTreeMap::new(),
             ziadane: BTreeSet::new(),
@@ -178,9 +470,6 @@ impl DetailS3 {
             zlozene: RefCell::new(None),
         };
         d.rozloz();
-        if d.pocet_tlacidiel() == 0 && d.je_serial() {
-            d.zona = Zona::Sezony;
-        }
         d
     }
 
@@ -188,27 +477,52 @@ impl DetailS3 {
         &self.stupnica
     }
 
+    /// Otvorené okno (výber verzie, stopy).
+    pub fn okno(&self) -> OknoDetailu {
+        self.okno
+    }
+
     fn je_serial(&self) -> bool {
         self.detail.suhrn.druh == DruhPolozky::Serial
     }
 
-    /// Zameraná časť a poradie v nej (tlačidlo, sezóna alebo diel); `None`, keď niet čo zamerať.
+    fn ma_verzie(&self) -> bool {
+        !self.je_serial() && !self.detail.verzie.is_empty()
+    }
+
+    /// Zameraná časť a poradie v nej; `None`, keď niet čo zamerať.
     pub fn zameranie(&self) -> Option<(Zona, usize)> {
-        match self.zona {
-            Zona::Tlacidla if self.pocet_tlacidiel() > 0 => Some((Zona::Tlacidla, self.tlacidlo)),
-            Zona::Sezony if self.pocet_sezon() > 0 => Some((Zona::Sezony, self.sezona)),
-            Zona::Diely if !self.diely_sezony().is_empty() => Some((Zona::Diely, self.diel)),
-            _ => None,
+        let i = match self.zona {
+            Zona::Tlacidla => self.tlacidlo,
+            Zona::Sezony => self.sezona,
+            Zona::Diely => self.diel,
+            Zona::Tvorcovia => self.tvorca,
+            Zona::Herci => self.herec,
+            Zona::Verzie => self.verzia_kurzor,
+        };
+        (i < self.pocet(self.zona)).then_some((self.zona, i))
+    }
+
+    fn pocet(&self, z: Zona) -> usize {
+        match z {
+            Zona::Tlacidla => self.druhy.len(),
+            Zona::Sezony => self.sezony.as_ref().map_or(0, |s| s.len()),
+            Zona::Diely => self.diely_sezony().len(),
+            Zona::Tvorcovia => self.tvorcovia.len(),
+            Zona::Herci => self.detail.herci.len(),
+            Zona::Verzie => {
+                if self.ma_verzie() {
+                    2 * self.detail.verzie.len()
+                } else {
+                    0
+                }
+            }
         }
     }
 
     /// Identifikátor vybranej sezóny (seriál, keď sú sezóny načítané).
     pub fn vybrana_sezona(&self) -> Option<&str> {
         self.sezony.as_ref()?.get(self.sezona).map(|s| s.id.as_str())
-    }
-
-    fn pocet_sezon(&self) -> usize {
-        self.sezony.as_ref().map_or(0, |s| s.len())
     }
 
     /// Diely vybranej sezóny (prázdne, kým neprišli).
@@ -220,136 +534,28 @@ impl DetailS3 {
             .map_or(&[], |v| v.as_slice())
     }
 
-    /// Rozloží stránku (polohy riadkov nezávisia od jazyka; text tlačidiel a štítkov sa meria pri kreslení).
-    fn rozloz(&mut self) {
-        let st = self.stupnica;
-        let r = |b: f32| st.rozmer(b);
-        let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
-        let s = &self.detail.suhrn;
-        let stlpec = r(880.0).min(W - 2.0 * TV_OKRAJ_X - r(160.0));
-        let mut ro = Rozlozenie { stlpec, ..Default::default() };
-        let (mut z, mut rez) = (TV_OKRAJ_Y, None::<Rez>);
-        let mut dalsi = |medzera: f32, nr: Rez| -> f32 {
-            let n = match rez {
-                None => TV_OKRAJ_Y + nr.velkost,
-                Some(pr) => pod(z, pr, medzera, nr),
-            };
-            z = n;
-            rez = Some(nr);
-            n
-        };
-        if s.druh == DruhPolozky::Diel && (s.serial_nazov.is_some() || s.cislo_dielu.is_some()) {
-            ro.nadtitul = Some(dalsi(0.0, st.text));
-        }
-        let titul: Vec<(String, Rez)> = if m.sirka(&s.nazov, st.titul) <= stlpec {
-            vec![(s.nazov.clone(), st.titul)]
-        } else {
-            let mut v = prvky_tv::dva_riadky(&m, &s.nazov, stlpec, st.nadpis);
-            v.truncate(2);
-            v.into_iter().map(|t| (skrat(&m, &t, stlpec, st.nadpis), st.nadpis)).collect()
-        };
-        for (i, (t, rz)) in titul.into_iter().enumerate() {
-            // ďalší riadok názvu o rozstup_riadkov pod predošlým (medzera = hrúbka ťahu)
-            let y = if i == 0 { dalsi(r(4.0), rz) } else { dalsi(rz.hrubka, rz) };
-            ro.titul.push((t, y, rz));
-        }
-        ro.udaje = dalsi(r(16.0), st.text);
-        if !self.detail.zanre.is_empty() {
-            ro.zanre = Some(dalsi(r(4.0), st.popis));
-        }
-        let mut dole = spodok(z, rez.unwrap_or(st.text));
-        let ma_stitky = s.zamknute || !s.dostupne || !s.odznaky.is_empty() || self.stitok_verzie().is_some();
-        if ma_stitky {
-            let y = dole + r(20.0);
-            ro.stitky = Some(y);
-            dole = y + st.popis.velkost + r(16.0);
-        }
-        if let Some(p) = s.popis.as_deref().filter(|p| !p.trim().is_empty()) {
-            let mut riadky = prvky_tv::zalom(&m, p, stlpec, st.text);
-            let n = if self.detail.suhrn.druh == DruhPolozky::Serial {
-                RIADKOV_POPISU_SERIALU
-            } else {
-                RIADKOV_POPISU
-            };
-            if riadky.len() > n {
-                riadky.truncate(n);
-                let posledny = riadky[n - 1].clone() + "…";
-                riadky[n - 1] = skrat(&m, &posledny, stlpec, st.text);
-            }
-            let mut y = dole + r(24.0) + orchidea_pismo::HORE * st.text.velkost;
-            for t in riadky {
-                ro.popis.push((t, y));
-                y += rozstup_riadkov(st.text);
-            }
-            dole = spodok(y - rozstup_riadkov(st.text), st.text);
-        }
-        ro.tlacidla_y = dole + r(32.0);
-        ro.tlacidla_h = st.text.velkost + r(40.0);
-        dole = ro.tlacidla_y + ro.tlacidla_h;
-        if self.je_serial() {
-            ro.sezony_y = dole + r(28.0);
-            ro.sezony_h = st.popis.velkost + r(28.0);
-            ro.karta_w = r(320.0);
-            ro.karta_h = r(180.0);
-            ro.karty_y = ro.sezony_y + ro.sezony_h + r(20.0) + ro.karta_h * 0.025 + 12.0;
-            let pod =
-                28.0 + ro.karta_h * 0.03 + 1.35 * st.popis.velkost + 2.0 * rozstup_riadkov(st.popis) + 4.0;
-            ro.diely_dole = ro.karty_y + ro.karta_h + pod;
-        }
-        self.roz = ro;
-        self.posun_y = self.posun_y_pre(self.zona);
-    }
-
-    /// Štítok verzie súboru (preferovanej, inak prvej), napr. „4K HDR“.
-    fn stitok_verzie(&self) -> Option<&str> {
-        let d = &self.detail;
-        let v = d
-            .preferovana_verzia
-            .as_ref()
-            .and_then(|id| d.verzie.iter().find(|v| &v.id == id))
-            .or_else(|| d.verzie.first())?;
-        v.stitok.as_deref().filter(|s| !s.trim().is_empty())
-    }
-
-    fn posun_y_pre(&self, z: Zona) -> f32 {
-        let spodok = H - TV_OKRAJ_Y;
-        let ro = &self.roz;
-        let dole = match z {
-            Zona::Tlacidla => ro.tlacidla_y + ro.tlacidla_h + 12.0,
-            Zona::Sezony | Zona::Diely => ro.diely_dole,
-        };
-        (dole - spodok).max(0.0)
-    }
-
-    fn pocet_tlacidiel(&self) -> usize {
-        let s = &self.detail.suhrn;
-        if self.je_serial() {
-            1
-        } else if !s.dostupne {
-            0
-        } else if self.da_sa_pokracovat() {
-            2
-        } else {
-            1
-        }
-    }
+    // ------------------------------------------------------------------------------------- údaje
 
     fn da_sa_pokracovat(&self) -> bool {
         let u = &self.detail.suhrn.pouzivatel;
         !u.pozrete && u.priebeh.is_some_and(|p| p > 0.0 && p < 1.0)
     }
 
+    /// Verzia, ktorej údaje ukazuje hlavná časť: zvolená, inak preferovaná, inak prvá.
+    fn verzia_hlavna(&self) -> Option<&Verzia> {
+        let d = &self.detail;
+        self.zvolena_verzia
+            .and_then(|i| d.verzie.get(i))
+            .or_else(|| d.preferovana_verzia.as_ref().and_then(|id| d.verzie.iter().find(|v| &v.id == id)))
+            .or_else(|| d.verzie.first())
+    }
+
     /// Zostávajúce minúty (zaokrúhlené nahor), ak sa dajú zistiť.
     fn zostava_min(&self) -> Option<u64> {
         let d = &self.detail;
         let u = &d.suhrn.pouzivatel;
-        let dlzka_ms = d
-            .verzie
-            .iter()
-            .find(|v| Some(&v.id) == d.preferovana_verzia.as_ref())
-            .or_else(|| d.verzie.first())
-            .and_then(|v| v.dlzka_ms)
-            .or(d.dlzka_min.map(|m| m as u64 * 60_000))?;
+        let dlzka_ms =
+            self.verzia_hlavna().and_then(|v| v.dlzka_ms).or(d.dlzka_min.map(|m| m as u64 * 60_000))?;
         let zostava = match (u.pozicia_ms, u.priebeh) {
             (Some(p), _) => dlzka_ms.saturating_sub(p),
             (None, Some(pr)) => (dlzka_ms as f64 * (1.0 - pr)) as u64,
@@ -358,51 +564,544 @@ impl DetailS3 {
         Some(zostava.div_ceil(60_000)).filter(|&m| m > 0)
     }
 
+    fn dlzka_min(&self) -> Option<u32> {
+        let d = &self.detail;
+        d.dlzka_min
+            .or_else(|| {
+                self.verzia_hlavna().and_then(|v| v.dlzka_ms).map(|ms| ((ms + 30_000) / 60_000) as u32)
+            })
+            .filter(|&m| m > 0)
+    }
+
     /// Diel v načítaných sezónach.
     fn najdi_diel(&self, id: &str) -> Option<&SuhrnPolozky> {
         self.diely.values().flatten().find(|d| d.id == id)
     }
 
-    fn tlacidla(&self, j: Jazyk) -> Vec<Tlacidlo> {
+    /// Tlačidlá hlavnej časti (poradie zodpovedá `roz.tlacidla`).
+    fn zostav_druhy(&self) -> Vec<DruhTlacidla> {
         let s = &self.detail.suhrn;
-        let prehraj = |id: &str, od_zaciatku: bool| AkciaS3::Prehraj { id: id.to_string(), od_zaciatku };
+        let mut v = Vec::new();
         if self.je_serial() {
-            let ciel = self.detail.dalsia_polozka.clone().unwrap_or_else(|| s.id.clone());
-            let text = match self.najdi_diel(&ciel) {
-                Some(d) => {
-                    let oznacenie = oznacenie_dielu(j, d).unwrap_or_default();
-                    let rozpozerany = !d.pouzivatel.pozrete && d.pouzivatel.priebeh.is_some_and(|p| p > 0.0);
-                    let kluc =
-                        if rozpozerany { "s3.detail.pokracovat_diel" } else { "s3.detail.prehrat_diel" };
-                    texty::text_s(j, kluc, &[("diel", &oznacenie)])
+            v.push(DruhTlacidla::Prehrat);
+        } else if s.dostupne {
+            v.push(DruhTlacidla::Prehrat);
+            if self.da_sa_pokracovat() {
+                v.push(DruhTlacidla::OdZaciatku);
+            }
+            if self.detail.verzie.len() > 1 {
+                v.push(DruhTlacidla::Verzia);
+            }
+        }
+        v.extend([
+            DruhTlacidla::Pozrete,
+            DruhTlacidla::Oblubene,
+            DruhTlacidla::ChcemVidiet,
+            DruhTlacidla::DoZoznamu,
+        ]);
+        v
+    }
+
+    /// Text tlačidla (okrúhle: meno pod radom).
+    fn text_tlacidla(&self, j: Jazyk, d: DruhTlacidla) -> String {
+        let s = &self.detail.suhrn;
+        let u = &s.pouzivatel;
+        match d {
+            DruhTlacidla::Prehrat if self.je_serial() => {
+                let ciel = self.detail.dalsia_polozka.clone().unwrap_or_else(|| s.id.clone());
+                match self.najdi_diel(&ciel) {
+                    Some(d) => {
+                        let oznacenie = oznacenie_dielu(j, d).unwrap_or_default();
+                        let rozpozerany =
+                            !d.pouzivatel.pozrete && d.pouzivatel.priebeh.is_some_and(|p| p > 0.0);
+                        let kluc =
+                            if rozpozerany { "s3.detail.pokracovat_diel" } else { "s3.detail.prehrat_diel" };
+                        texty::text_s(j, kluc, &[("diel", &oznacenie)])
+                    }
+                    None => texty::text(j, "s3.detail.prehrat").to_string(),
                 }
-                None => texty::text(j, "s3.detail.prehrat").to_string(),
-            };
-            return vec![Tlacidlo { text, ikona: Ikona::Prehrat, akcia: prehraj(&ciel, false) }];
-        }
-        if !s.dostupne {
-            return Vec::new();
-        }
-        if self.da_sa_pokracovat() {
-            let text = match self.zostava_min() {
+            }
+            DruhTlacidla::Prehrat if self.da_sa_pokracovat() => match self.zostava_min() {
                 Some(m) => texty::text_s(j, "s3.detail.pokracovat_zostava", &[("min", &m.to_string())]),
                 None => texty::text(j, "s3.detail.pokracovat").to_string(),
-            };
-            vec![
-                Tlacidlo { text, ikona: Ikona::Prehrat, akcia: prehraj(&s.id, false) },
-                Tlacidlo {
-                    text: texty::text(j, "s3.detail.od_zaciatku").to_string(),
-                    ikona: Ikona::Vratit,
-                    akcia: prehraj(&s.id, true),
-                },
-            ]
-        } else {
-            vec![Tlacidlo {
-                text: texty::text(j, "s3.detail.prehrat").to_string(),
-                ikona: Ikona::Prehrat,
-                akcia: prehraj(&s.id, false),
-            }]
+            },
+            DruhTlacidla::Prehrat => texty::text(j, "s3.detail.prehrat").to_string(),
+            DruhTlacidla::OdZaciatku => texty::text(j, "s3.detail.od_zaciatku").to_string(),
+            DruhTlacidla::Verzia => self.meno_volby_verzie(j, self.zvolena_verzia),
+            DruhTlacidla::Pozrete => {
+                texty::text(j, if u.pozrete { "s3.detail.nepozrete" } else { "s3.detail.pozrete" })
+                    .to_string()
+            }
+            DruhTlacidla::Oblubene => texty::text(
+                j,
+                if u.oblubene { "s3.detail.oblubene_odobrat" } else { "s3.detail.oblubene_pridat" },
+            )
+            .to_string(),
+            DruhTlacidla::ChcemVidiet => texty::text(
+                j,
+                if u.na_neskor { "s3.detail.chcem_vidiet_odobrat" } else { "s3.detail.chcem_vidiet" },
+            )
+            .to_string(),
+            DruhTlacidla::DoZoznamu => texty::text(j, "s3.detail.do_zoznamu").to_string(),
         }
+    }
+
+    /// Všetky texty, ktoré tlačidlo môže mať (pre šírku nezávislú od jazyka a stavu).
+    fn mozne_texty(&self, d: DruhTlacidla) -> Vec<String> {
+        let mut v = Vec::new();
+        for j in Jazyk::VSETKY {
+            v.push(self.text_tlacidla(j, d));
+            if d == DruhTlacidla::Prehrat && self.je_serial() {
+                // diel sa dozvie až s dielmi sezóny – šírka pre najdlhšie označenie
+                for kl in ["s3.detail.pokracovat_diel", "s3.detail.prehrat_diel"] {
+                    let diel = texty::text_s(j, "s3.polozka.diel", &[("sezona", "00"), ("diel", "00–00")]);
+                    v.push(texty::text_s(j, kl, &[("diel", &diel)]));
+                }
+            }
+            if d == DruhTlacidla::Verzia {
+                for i in 0..self.detail.verzie.len() {
+                    v.push(self.meno_volby_verzie(j, Some(i)));
+                }
+            }
+        }
+        v
+    }
+
+    fn ikona_tlacidla(&self, d: DruhTlacidla) -> Ikona {
+        let u = &self.detail.suhrn.pouzivatel;
+        match d {
+            DruhTlacidla::Prehrat => Ikona::Prehrat,
+            DruhTlacidla::OdZaciatku => Ikona::Vratit,
+            DruhTlacidla::Verzia => Ikona::Film,
+            DruhTlacidla::Pozrete => Ikona::Fajka,
+            DruhTlacidla::Oblubene => {
+                if u.oblubene {
+                    Ikona::Hviezda
+                } else {
+                    Ikona::HviezdaPrazdna
+                }
+            }
+            DruhTlacidla::ChcemVidiet => Ikona::Zalozka,
+            DruhTlacidla::DoZoznamu => Ikona::Plus,
+        }
+    }
+
+    /// Okrúhle tlačidlo je zapnuté (pozreté, obľúbené, chcem vidieť).
+    fn zapnute(&self, d: DruhTlacidla) -> bool {
+        let u = &self.detail.suhrn.pouzivatel;
+        match d {
+            DruhTlacidla::Pozrete => u.pozrete,
+            DruhTlacidla::Oblubene => u.oblubene,
+            DruhTlacidla::ChcemVidiet => u.na_neskor,
+            _ => false,
+        }
+    }
+
+    /// Meno voľby v okne verzie: `None` = Automaticky.
+    fn meno_volby_verzie(&self, j: Jazyk, i: Option<usize>) -> String {
+        match i.and_then(|i| self.detail.verzie.get(i).map(|v| (i, v))) {
+            None => texty::text(j, "s3.detail.verzia_auto").to_string(),
+            Some((i, v)) => self.meno_verzie(j, i, v),
+        }
+    }
+
+    fn meno_verzie(&self, j: Jazyk, i: usize, v: &Verzia) -> String {
+        if let Some(s) = v.stitok.as_deref().filter(|s| !s.trim().is_empty()) {
+            return s.to_string();
+        }
+        let mut c: Vec<String> = rozlisenie(v).into_iter().collect();
+        c.extend(hdr(v));
+        if c.is_empty() {
+            texty::text_s(j, "s3.detail.verzia_n", &[("n", &(i + 1).to_string())])
+        } else {
+            c.join(" ")
+        }
+    }
+
+    /// Tvorcovia podľa úlohy (réžia, scenár, hudba, kamera, ostatné úlohy v poradí servera), najviac 4 stĺpce.
+    fn zostav_tvorcov(&self) -> Vec<Tvorca> {
+        let mut z: Vec<Tvorca> = Vec::new();
+        let kategoria = |o: &Osoba| -> Option<(Option<&'static str>, String)> {
+            let u = o.uloha.as_deref()?.trim();
+            if u.is_empty() {
+                return None;
+            }
+            let l = u.to_ascii_lowercase();
+            let kluc = match l.as_str() {
+                "director" | "directing" => Some("s3.detail.rezia"),
+                "screenplay" | "writer" | "writing" | "teleplay" | "story" | "author" => {
+                    Some("s3.detail.scenar")
+                }
+                "original music composer" | "composer" | "music" | "sound" => Some("s3.detail.hudba"),
+                "director of photography" | "cinematography" | "camera" | "photography" => {
+                    Some("s3.detail.kamera")
+                }
+                _ => None,
+            };
+            Some((kluc, u.to_string()))
+        };
+        let mut pridaj = |kluc: Option<&'static str>, uloha: String, meno: &str| {
+            let i =
+                match z.iter().position(|t| if kluc.is_some() { t.kluc == kluc } else { t.uloha == uloha }) {
+                    Some(i) => i,
+                    None => {
+                        z.push(Tvorca { kluc, uloha, mena: Vec::new() });
+                        z.len() - 1
+                    }
+                };
+            if !z[i].mena.iter().any(|m| m == meno) {
+                z[i].mena.push(meno.to_string());
+            }
+        };
+        // známe úlohy najprv v pevnom poradí, potom ostatné
+        for kl in ["s3.detail.rezia", "s3.detail.scenar", "s3.detail.hudba", "s3.detail.kamera"] {
+            for o in &self.detail.stab {
+                if let Some((Some(k), u)) = kategoria(o)
+                    && k == kl
+                {
+                    pridaj(Some(k), u, &o.meno);
+                }
+            }
+        }
+        for o in &self.detail.stab {
+            if let Some((None, u)) = kategoria(o) {
+                pridaj(None, u, &o.meno);
+            }
+        }
+        z.truncate(STLPCOV_TVORCOV);
+        z
+    }
+
+    /// Štítky kvality: (ikona, text).
+    fn stitky_kvality(&self, j: Jazyk) -> Vec<(Option<Ikona>, String)> {
+        let s = &self.detail.suhrn;
+        let mut v: Vec<(Option<Ikona>, String)> = Vec::new();
+        if s.zamknute {
+            v.push((None, texty::text(j, "s3.polozka.zamknute").to_string()));
+        }
+        if !s.dostupne {
+            v.push((None, texty::text(j, "s3.polozka.chyba").to_string()));
+        }
+        if let Some(ver) = self.verzia_hlavna() {
+            if let Some(r) = rozlisenie(ver) {
+                v.push((None, r));
+            }
+            for h in hdr(ver) {
+                v.push((None, h));
+            }
+            if let Some(z) = hlavny_zvuk(ver) {
+                v.push((None, z));
+            }
+        }
+        for o in &s.odznaky {
+            let ol = o.to_ascii_lowercase();
+            // „HDR“ zo servera je už v „HDR10“, „Atmos“ v „DD+ Atmos“
+            let uz =
+                v.iter().any(|(_, x)| x.split_whitespace().any(|w| w.to_ascii_lowercase().starts_with(&ol)));
+            if !uz {
+                v.push((None, o.clone()));
+            }
+        }
+        if let Some(ver) = self.verzia_hlavna() {
+            let zv = jazyky(ver, DruhPrudu::Zvuk);
+            if !zv.is_empty() {
+                v.push((Some(Ikona::ZvukovaStopa), zv.join(" · ")));
+            }
+            let ti = jazyky(ver, DruhPrudu::Titulky);
+            if !ti.is_empty() {
+                v.push((Some(Ikona::Titulky), ti.join(" · ")));
+            }
+        }
+        v
+    }
+
+    /// Položky okna Stopy pre verziu `i`: (zvuk, titulky) – text a stopa.
+    fn stopy_verzie(&self, j: Jazyk, i: usize) -> [Vec<(String, StopaOkna)>; 2] {
+        let Some(v) = self.detail.verzie.get(i) else { return [Vec::new(), Vec::new()] };
+        let mut zvuk = Vec::new();
+        for (n, p) in v.prudy.iter().filter(|p| p.druh == DruhPrudu::Zvuk).enumerate() {
+            let mut c = vec![p.jazyk.as_deref().map_or_else(
+                || texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())]),
+                meno_jazyka,
+            )];
+            if let Some(k) = kodek_zvuku(p.kodek.as_deref(), p.profil.as_deref(), p.priestorovy.as_deref()) {
+                c.push(match p.kanaly {
+                    Some(n) => format!("{k} {}", kanaly(n)),
+                    None => k,
+                });
+            }
+            if p.komentar {
+                c.push(texty::text(j, "s3.detail.komentar").to_string());
+            }
+            if let Some(nz) = p.nazov.as_deref().filter(|t| !t.trim().is_empty()) {
+                c.push(nz.to_string());
+            }
+            zvuk.push((c.join(" · "), StopaOkna::Zvuk(p.index.unwrap_or(n as u32))));
+        }
+        let mut titulky =
+            vec![(texty::text(j, "s3.detail.titulky_vypnute").to_string(), StopaOkna::TitulkyVypnute)];
+        let popis_titulkov =
+            |jazyk: Option<&str>, vynutene: bool, sdh: bool, nazov: Option<&str>, n: usize| {
+                let mut c = vec![jazyk.map_or_else(
+                    || texty::text_s(j, "s3.detail.stopa_n", &[("n", &(n + 1).to_string())]),
+                    meno_jazyka,
+                )];
+                if vynutene {
+                    c.push(texty::text(j, "s3.detail.vynutene").to_string());
+                }
+                if sdh {
+                    c.push(texty::text(j, "s3.detail.sdh").to_string());
+                }
+                if let Some(nz) = nazov.filter(|t| !t.trim().is_empty()) {
+                    c.push(nz.to_string());
+                }
+                c.join(" · ")
+            };
+        for (n, p) in v.prudy.iter().filter(|p| p.druh == DruhPrudu::Titulky).enumerate() {
+            let t = popis_titulkov(p.jazyk.as_deref(), p.vynuteny, p.sdh, p.nazov.as_deref(), n);
+            titulky.push((t, StopaOkna::Titulky(StopaTitulkov::Prud(p.index.unwrap_or(n as u32)))));
+        }
+        for (n, e) in v.externe.iter().filter(|e| e.druh == DruhPrudu::Titulky).enumerate() {
+            let Some(id) = e.id.clone() else { continue };
+            let t = popis_titulkov(e.jazyk.as_deref(), e.vynutena, false, e.nazov.as_deref(), n);
+            titulky.push((t, StopaOkna::Titulky(StopaTitulkov::Externa(id))));
+        }
+        [zvuk, titulky]
+    }
+
+    /// Prehrať: bez voľby `Prehraj`, so zvolenou verziou alebo stopami `PrehrajVolbu`.
+    fn prehraj(&self, id: &str, od_zaciatku: bool, verzia: Option<usize>) -> AkciaS3 {
+        let Some(vi) = verzia else {
+            return AkciaS3::Prehraj { id: id.to_string(), od_zaciatku };
+        };
+        let Some(v) = self.detail.verzie.get(vi) else {
+            return AkciaS3::Prehraj { id: id.to_string(), od_zaciatku };
+        };
+        let [zv, ti] = self.stopy_verzie(Jazyk::Sk, vi);
+        let (z, t) = self.stopy.get(&vi).copied().unwrap_or((None, None));
+        let zvuk = z.and_then(|i| zv.get(i)).and_then(|(_, s)| match s {
+            StopaOkna::Zvuk(n) => Some(*n),
+            _ => None,
+        });
+        let titulky = t.and_then(|i| ti.get(i)).map(|(_, s)| match s {
+            StopaOkna::Titulky(st) => st.clone(),
+            _ => StopaTitulkov::Vypnute,
+        });
+        AkciaS3::PrehrajVolbu { id: id.to_string(), od_zaciatku, verzia: Some(v.id.clone()), zvuk, titulky }
+    }
+
+    // ------------------------------------------------------------------------------------- rozloženie
+
+    /// Rozloží stránku (polohy nezávisia od jazyka: šírka tlačidla je najširší text zo všetkých jazykov).
+    ///
+    /// Malý televízor alebo veľké písmo: bez plagátu, keď by stĺpec textu bol príliš úzky, a menej riadkov
+    /// opisu, kým sa názov aj tlačidlá nezmestia na prvú obrazovku.
+    fn rozloz(&mut self) {
+        self.druhy = self.zostav_druhy();
+        self.tvorcovia = self.zostav_tvorcov();
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let pw = Self::sirka_plagatu(&self.stupnica);
+        let s_plagatom = W - 2.0 * TV_OKRAJ_X - pw - r(48.0) >= r(900.0);
+        let mut riadkov = if self.je_serial() { RIADKOV_POPISU_SERIALU } else { RIADKOV_POPISU };
+        let mut ro = self.rozloz_s(s_plagatom, riadkov);
+        let dno = H - TV_OKRAJ_Y;
+        while riadkov > 0 && ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) > dno {
+            riadkov -= 1;
+            ro = self.rozloz_s(s_plagatom, riadkov);
+        }
+        self.roz = ro;
+        self.posun_y = self.posun_y_pre(self.zona);
+    }
+
+    /// Šírka plagátu (2 : 3): najviac 62 % výšky bezpečnej plochy a štvrtina šírky.
+    fn sirka_plagatu(st: &StupnicaTv) -> f32 {
+        st.rozmer(300.0).min((H - 2.0 * TV_OKRAJ_Y) * 0.62 / 1.5).min(W * 0.24)
+    }
+
+    fn rozloz_s(&self, s_plagatom: bool, riadkov: usize) -> Rozlozenie {
+        let st = self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let m = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let s = self.detail.suhrn.clone();
+        let mut ro = Rozlozenie::default();
+        let pw = if s_plagatom { Self::sirka_plagatu(&st) } else { 0.0 };
+        ro.plagat = Obdlznik::novy(TV_OKRAJ_X, TV_OKRAJ_Y + r(8.0), pw, pw * 1.5);
+        ro.stlpec_x = if s_plagatom { TV_OKRAJ_X + pw + r(48.0) } else { TV_OKRAJ_X };
+        ro.stlpec_w = (W - TV_OKRAJ_X - ro.stlpec_x).min(r(1180.0));
+        let sw = ro.stlpec_w;
+        // štítok druhu
+        ro.druh_y = TV_OKRAJ_Y + r(8.0);
+        ro.druh_h = st.popis.velkost + r(14.0);
+        let mut dole = ro.druh_y + ro.druh_h;
+        let mut z;
+        let mut rez;
+        if s.druh == DruhPolozky::Diel && (s.serial_nazov.is_some() || s.cislo_dielu.is_some()) {
+            z = prvy_pod(dole, r(14.0), st.text);
+            rez = st.text;
+            ro.nadtitul = Some(z);
+        } else {
+            z = dole;
+            rez = st.popis;
+        }
+        let titul: Vec<(String, Rez)> = if m.sirka(&s.nazov, st.titul) <= sw {
+            vec![(s.nazov.clone(), st.titul)]
+        } else {
+            let mut v = prvky_tv::dva_riadky(&m, &s.nazov, sw, st.nadpis);
+            v.truncate(2);
+            v.into_iter().map(|t| (skrat(&m, &t, sw, st.nadpis), st.nadpis)).collect()
+        };
+        for (i, (t, rz)) in titul.into_iter().enumerate() {
+            z = if i == 0 {
+                if ro.nadtitul.is_some() { pod(z, rez, r(4.0), rz) } else { prvy_pod(z, r(10.0), rz) }
+            } else {
+                pod(z, rez, rz.hrubka, rz)
+            };
+            rez = rz;
+            ro.titul.push((t, z, rz));
+        }
+        z = pod(z, rez, r(16.0), st.text);
+        rez = st.text;
+        ro.udaje = z;
+        if !self.detail.zanre.is_empty() || s.povodny_nazov.as_deref().is_some_and(|p| p != s.nazov) {
+            z = pod(z, rez, r(6.0), st.popis);
+            rez = st.popis;
+            ro.zanre = Some(z);
+        }
+        dole = spodok(z, rez);
+        if !self.stitky_kvality(Jazyk::Sk).is_empty() {
+            let y = dole + r(20.0);
+            ro.stitky = Some(y);
+            dole = y + st.popis.velkost + r(16.0);
+        }
+        if let Some(p) = s.popis.as_deref().filter(|p| !p.trim().is_empty() && riadkov > 0) {
+            let mut riadky = prvky_tv::zalom(&m, p, sw, st.text);
+            let n = riadkov;
+            if riadky.len() > n {
+                riadky.truncate(n);
+                let posledny = riadky[n - 1].clone() + "…";
+                riadky[n - 1] = skrat(&m, &posledny, sw, st.text);
+            }
+            let mut y = prvy_pod(dole, r(22.0), st.text);
+            for t in riadky {
+                ro.popis.push((t, y));
+                y += rozstup_riadkov(st.text);
+            }
+            dole = spodok(y - rozstup_riadkov(st.text), st.text);
+        }
+        // tlačidlá: s textom (šírka = najširší text zo všetkých jazykov), okrúhle; zalomenie do riadkov
+        let h = st.text.velkost + r(40.0);
+        let s_ikony = st.text.velkost * 1.25;
+        ro.tlacidla_y = dole + r(32.0);
+        let (mut x, mut y) = (ro.stlpec_x, ro.tlacidla_y);
+        let koniec = ro.stlpec_x + sw;
+        for d in self.druhy.clone() {
+            let w = if d.okruhle() {
+                h
+            } else {
+                let tw = self.mozne_texty(d).iter().map(|t| m.sirka(t, st.text)).fold(0.0, f32::max);
+                (r(28.0) + s_ikony + r(14.0) + tw + r(32.0)).min(sw)
+            };
+            if x > ro.stlpec_x && x + w > koniec {
+                x = ro.stlpec_x;
+                y += h + r(20.0);
+            }
+            ro.tlacidla.push(Obdlznik::novy(x, y, w, h));
+            x += w + if d.okruhle() { r(16.0) } else { r(20.0) };
+        }
+        ro.tlacidla_dole = y + h;
+        dole = ro.tlacidla_dole;
+        if self.druhy.iter().any(|d| d.okruhle()) {
+            let z = prvy_pod(dole, r(10.0), st.popis);
+            ro.napoveda = Some(z);
+            dole = spodok(z, st.popis);
+        }
+        ro.hero_dole = dole.max(ro.plagat.y + ro.plagat.h) + r(24.0);
+        let mut dole = ro.hero_dole;
+        let pod_kartou =
+            |kh: f32| 28.0 + kh * 0.03 + 1.35 * st.popis.velkost + 2.0 * rozstup_riadkov(st.popis) + 4.0;
+        // seriál: sezóny a diely
+        if self.je_serial() {
+            ro.sezony_y = dole + r(12.0);
+            ro.sezony_h = st.popis.velkost + r(28.0);
+            ro.karta_w = r(320.0);
+            ro.karta_h = r(180.0);
+            ro.karty_y = ro.sezony_y + ro.sezony_h + r(20.0) + ro.karta_h * 0.025 + 12.0;
+            ro.diely_dole = ro.karty_y + ro.karta_h + pod_kartou(ro.karta_h);
+            dole = ro.diely_dole;
+        }
+        // nadpis časti: účarie a prvý riadok obsahu pod ním
+        let nadpis = |dole: f32| prvy_pod(dole, r(36.0), st.text);
+        if !self.tvorcovia.is_empty() {
+            ro.tvorcovia_nadpis = nadpis(dole);
+            ro.tvorcovia_y = spodok(ro.tvorcovia_nadpis, st.text) + r(20.0);
+            let n = self.tvorcovia.len() as f32;
+            ro.tvorca_w =
+                ((W - 2.0 * TV_OKRAJ_X - (n - 1.0) * r(24.0)) / STLPCOV_TVORCOV as f32).max(r(200.0));
+            // úloha + dve mená
+            ro.tvorcovia_h = r(16.0) + orchidea_pismo::HORE * st.popis.velkost
+                - orchidea_pismo::DOLE * st.popis.velkost
+                + r(8.0)
+                + orchidea_pismo::HORE * st.text.velkost
+                + rozstup_riadkov(st.text)
+                - orchidea_pismo::DOLE * st.text.velkost
+                + r(16.0);
+            dole = ro.tvorcovia_y + ro.tvorcovia_h;
+        }
+        if !self.detail.herci.is_empty() {
+            ro.herci_nadpis = nadpis(dole);
+            ro.herec_w = r(180.0);
+            ro.herec_h = r(270.0);
+            ro.herci_y = spodok(ro.herci_nadpis, st.text) + r(20.0) + ro.herec_h * 0.025 + 12.0;
+            ro.herci_dole = ro.herci_y + ro.herec_h + pod_kartou(ro.herec_h);
+            dole = ro.herci_dole;
+        }
+        if self.ma_verzie() {
+            ro.verzie_nadpis = nadpis(dole);
+            ro.verzie_y = spodok(ro.verzie_nadpis, st.text) + r(20.0);
+            let riadky = orchidea_pismo::HORE * st.text.velkost - orchidea_pismo::DOLE * st.text.velkost
+                + r(8.0)
+                + orchidea_pismo::HORE * st.popis.velkost
+                - orchidea_pismo::DOLE * st.popis.velkost;
+            ro.verzia_h = (riadky + r(36.0)).max(h + r(24.0));
+            ro.verzie_dole =
+                ro.verzie_y + self.detail.verzie.len() as f32 * (ro.verzia_h + r(16.0)) - r(16.0);
+            let tw = |kl: &str| {
+                Jazyk::VSETKY.iter().map(|j| m.sirka(texty::text(*j, kl), st.text)).fold(0.0, f32::max)
+            };
+            ro.verzia_tl = [
+                r(24.0) + s_ikony + r(12.0) + tw("s3.detail.prehrat") + r(28.0),
+                r(24.0) + s_ikony + r(12.0) + tw("s3.detail.stopy") + r(28.0),
+            ];
+            dole = ro.verzie_dole;
+        }
+        ro.dole = dole + r(24.0);
+        ro
+    }
+
+    /// Posun stránky, aby zóna `z` bola celá viditeľná (posledná zóna ukáže aj koniec stránky); horný okraj
+    /// zóny nikdy nezmizne nad obrazovkou.
+    fn posun_y_pre(&self, z: Zona) -> f32 {
+        let dno = H - TV_OKRAJ_Y;
+        let ro = &self.roz;
+        let nad = self.stupnica.text.velkost * orchidea_pismo::HORE + 8.0;
+        let (hore, dole) = match z {
+            Zona::Tlacidla => (
+                ro.tlacidla_y - 16.0,
+                ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) + 12.0,
+            ),
+            Zona::Sezony | Zona::Diely => (ro.sezony_y - 16.0, ro.diely_dole),
+            Zona::Tvorcovia => (ro.tvorcovia_nadpis - nad, ro.tvorcovia_y + ro.tvorcovia_h + 12.0),
+            Zona::Herci => (ro.herci_nadpis - nad, ro.herci_dole),
+            Zona::Verzie => {
+                let i = self.verzia_kurzor / 2;
+                let y = ro.verzie_y + i as f32 * (ro.verzia_h + self.stupnica.rozmer(16.0));
+                let hore = if i == 0 { ro.verzie_nadpis - nad } else { y - 16.0 };
+                (hore, y + ro.verzia_h + 12.0)
+            }
+        };
+        let posledna = PORADIE_ZON.iter().rev().find(|&&q| self.pocet(q) > 0) == Some(&z);
+        let dole = if posledna { dole.max(ro.dole - 12.0) } else { dole };
+        (dole - dno).max(0.0).min((hore - TV_OKRAJ_Y).max(0.0))
     }
 
     // ------------------------------------------------------------------------------------- polohy
@@ -415,6 +1114,24 @@ impl DetailS3 {
         self.stupnica.rozmer(24.0)
     }
 
+    fn krok_tabov(&self) -> f32 {
+        self.sirka_tabu() + self.stupnica.rozmer(16.0)
+    }
+
+    fn krok_dielov(&self) -> f32 {
+        self.roz.karta_w + self.medzera()
+    }
+
+    fn krok_hercov(&self) -> f32 {
+        self.roz.herec_w + self.medzera()
+    }
+
+    /// Tlačidlo hlavnej časti `i` na obrazovke.
+    fn tlacidlo_obd(&self, i: usize) -> Obdlznik {
+        let o = self.roz.tlacidla[i];
+        Obdlznik::novy(o.x, o.y - self.posun_y, o.w, o.h)
+    }
+
     /// Záložka sezóny `i` na obrazovke.
     fn tab(&self, i: usize) -> Obdlznik {
         let g = self.stupnica.rozmer(16.0);
@@ -425,17 +1142,53 @@ impl DetailS3 {
     /// Karta dielu `c` na obrazovke.
     fn karta(&self, c: usize) -> Obdlznik {
         let ro = &self.roz;
-        let x = TV_OKRAJ_X + c as f32 * (ro.karta_w + self.medzera()) - self.posun_dielov;
+        let x = TV_OKRAJ_X + c as f32 * self.krok_dielov() - self.posun_dielov;
         Obdlznik::novy(x, ro.karty_y - self.posun_y, ro.karta_w, ro.karta_h)
     }
 
-    /// Zameraný prvok s pevnou polohou (záložka sezóny alebo karta dielu) – pre skúšky a hostiteľa.
+    /// Stĺpec tvorcu `i` na obrazovke.
+    fn tvorca_obd(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let x = TV_OKRAJ_X + i as f32 * (ro.tvorca_w + self.medzera());
+        Obdlznik::novy(x, ro.tvorcovia_y - self.posun_y, ro.tvorca_w, ro.tvorcovia_h)
+    }
+
+    /// Fotka herca `i` na obrazovke.
+    fn herec_obd(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let x = TV_OKRAJ_X + i as f32 * self.krok_hercov() - self.posun_hercov;
+        Obdlznik::novy(x, ro.herci_y - self.posun_y, ro.herec_w, ro.herec_h)
+    }
+
+    /// Panel verzie `i` na obrazovke.
+    fn panel_verzie(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let y = ro.verzie_y + i as f32 * (ro.verzia_h + self.stupnica.rozmer(16.0)) - self.posun_y;
+        Obdlznik::novy(TV_OKRAJ_X, y, W - 2.0 * TV_OKRAJ_X, ro.verzia_h)
+    }
+
+    /// Tlačidlo `b` (0 = Prehrať, 1 = Stopy) v paneli verzie `i`.
+    fn tlacidlo_verzie(&self, i: usize, b: usize) -> Obdlznik {
+        let p = self.panel_verzie(i);
+        let r = |v: f32| self.stupnica.rozmer(v);
+        let h = self.stupnica.text.velkost + r(32.0);
+        let [w0, w1] = self.roz.verzia_tl;
+        let x1 = p.x + p.w - r(20.0) - w1;
+        let x0 = x1 - r(16.0) - w0;
+        let y = p.y + (p.h - h) / 2.0;
+        if b == 0 { Obdlznik::novy(x0, y, w0, h) } else { Obdlznik::novy(x1, y, w1, h) }
+    }
+
+    /// Zameraný prvok (tlačidlo, záložka, karta, stĺpec, fotka, tlačidlo verzie) – pre skúšky, myš a hostiteľa.
     pub fn zamerany_prvok(&self) -> Option<Obdlznik> {
-        match self.zameranie()? {
-            (Zona::Sezony, i) => Some(self.tab(i)),
-            (Zona::Diely, c) => Some(self.karta(c)),
-            (Zona::Tlacidla, _) => None,
-        }
+        Some(match self.zameranie()? {
+            (Zona::Tlacidla, i) => self.tlacidlo_obd(i),
+            (Zona::Sezony, i) => self.tab(i),
+            (Zona::Diely, c) => self.karta(c),
+            (Zona::Tvorcovia, i) => self.tvorca_obd(i),
+            (Zona::Herci, i) => self.herec_obd(i),
+            (Zona::Verzie, i) => self.tlacidlo_verzie(i / 2, i % 2),
+        })
     }
 
     /// Posun radu, aby bol prvok `i` (šírky `w`, krok `krok`) celý v bezpečnej ploche.
@@ -452,20 +1205,20 @@ impl DetailS3 {
         }
     }
 
-    fn pas_tlacidiel(&self) -> Obdlznik {
+    /// Pás zóny na obrazovke (celá šírka, s miestom pre zväčšenie a rámik).
+    fn pas(&self, z: Zona) -> Obdlznik {
         let ro = &self.roz;
-        Obdlznik::novy(0.0, ro.tlacidla_y - self.posun_y - 32.0, W, ro.tlacidla_h + 64.0)
-    }
-
-    fn pas_sezon_a_dielov(&self) -> Obdlznik {
-        let ro = &self.roz;
-        Obdlznik::novy(0.0, ro.sezony_y - self.posun_y - 32.0, W, ro.diely_dole - ro.sezony_y + 64.0)
-    }
-
-    fn rozsah_karty(&self, c: usize) -> Obdlznik {
-        let o = self.karta(c);
-        let d = 56.0;
-        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, self.roz.diely_dole - self.roz.karty_y + 2.0 * d)
+        let (y0, y1) = match z {
+            Zona::Tlacidla => (
+                ro.tlacidla_y - 32.0,
+                ro.napoveda.map_or(ro.tlacidla_dole, |n| spodok(n, self.stupnica.popis)) + 32.0,
+            ),
+            Zona::Sezony | Zona::Diely => (ro.sezony_y - 32.0, ro.diely_dole + 32.0),
+            Zona::Tvorcovia => (ro.tvorcovia_y - 32.0, ro.tvorcovia_y + ro.tvorcovia_h + 32.0),
+            Zona::Herci => (ro.herci_y - ro.herec_h * 0.05 - 40.0, ro.herci_dole + 32.0),
+            Zona::Verzie => (ro.verzie_y - 32.0, ro.verzie_dole + 32.0),
+        };
+        Obdlznik::novy(0.0, y0 - self.posun_y, W, y1 - y0)
     }
 
     fn cela() -> AkciaS3 {
@@ -484,28 +1237,61 @@ impl DetailS3 {
                 if d.suhrn.id != self.detail.suhrn.id {
                     *self = DetailS3::novy(*d, self.stupnica);
                 } else {
+                    let zamerany = self.druhy.get(self.tlacidlo).copied();
                     self.detail = d;
                     self.rozloz();
-                    self.tlacidlo = self.tlacidlo.min(self.pocet_tlacidiel().saturating_sub(1));
+                    // zameranie ostane na tom istom tlačidle (Pozreté po prehratí a pod.)
+                    if let Some(i) = zamerany.and_then(|z| self.druhy.iter().position(|d| *d == z)) {
+                        self.tlacidlo = i;
+                    }
+                    self.tlacidlo = self.tlacidlo.min(self.druhy.len().saturating_sub(1));
+                    self.posun_y = self.posun_y_pre(self.zona);
                 }
                 Self::cela()
             }
             UdalostDetailuS3::Deti(rodic, mut deti) => self.deti(rodic, &mut deti),
-            UdalostDetailuS3::Obrazok(id, p) => {
-                if id == self.detail.suhrn.id {
-                    let p = if self.detail.suhrn.zamknute { rozmaz(&p) } else { p };
-                    self.pozadie = Some(p);
-                    self.verzia_pozadia += 1;
-                    return Self::cela();
+            UdalostDetailuS3::Obrazok(id, p) => self.obrazok(id, p),
+            UdalostDetailuS3::Kluc(k) => {
+                if self.okno != OknoDetailu::Ziadne {
+                    return self.kluc_okna(k);
                 }
-                let Some(zamknute) = self.najdi_diel(&id).map(|d| d.zamknute) else { return AkciaS3::Nic };
-                self.obrazky.insert(id.clone(), if zamknute { rozmaz(&p) } else { p });
-                match self.diely_sezony().iter().position(|d| d.id == id) {
-                    Some(c) => AkciaS3::Prekresli(self.rozsah_karty(c)),
-                    None => AkciaS3::Nic,
-                }
+                self.kluc(k)
             }
-            UdalostDetailuS3::Kluc(k) => self.kluc(k),
+            UdalostDetailuS3::Mys(m) => self.mys(m),
+        }
+    }
+
+    fn obrazok(&mut self, id: String, p: Plagat) -> AkciaS3 {
+        let s = &self.detail.suhrn;
+        let zamknute = s.zamknute;
+        if id == s.id {
+            self.pozadie = Some(if zamknute { rozmaz(&p) } else { p });
+            self.verzia_pozadia += 1;
+            return Self::cela();
+        }
+        if id == format!("{}#plagat", s.id) {
+            let v = vyrez(&p, 2.0, 3.0);
+            self.plagat = Some(if zamknute { rozmaz(&v) } else { v });
+            let o = self.roz.plagat;
+            return AkciaS3::Prekresli(Obdlznik::novy(
+                o.x - 40.0,
+                o.y - self.posun_y - 40.0,
+                o.w + 80.0,
+                o.h + 80.0,
+            ));
+        }
+        if let Some(i) = id.strip_prefix(&format!("{}#herec#", s.id)).and_then(|i| i.parse::<usize>().ok()) {
+            if i >= self.detail.herci.len() {
+                return AkciaS3::Nic;
+            }
+            self.obrazky.insert(id, vyrez(&p, 2.0, 3.0));
+            return AkciaS3::Prekresli(self.pas(Zona::Herci));
+        }
+        let Some(zamknute) = self.najdi_diel(&id).map(|d| d.zamknute) else { return AkciaS3::Nic };
+        self.obrazky.insert(id.clone(), if zamknute { rozmaz(&p) } else { p });
+        match self.diely_sezony().iter().position(|d| d.id == id) {
+            Some(_) => AkciaS3::Prekresli(self.pas(Zona::Diely)),
+            None => AkciaS3::Nic,
         }
     }
 
@@ -527,9 +1313,6 @@ impl DetailS3 {
                 .unwrap_or(0);
             self.sezony = Some(std::mem::take(deti));
             self.posun_tabov = Self::posun_radu(0.0, self.sezona, self.sirka_tabu(), self.krok_tabov());
-            if self.zameranie().is_none() && self.zona == Zona::Tlacidla && self.pocet_tlacidiel() == 0 {
-                self.zona = Zona::Sezony;
-            }
             return Self::cela();
         }
         let je_sezona = self.sezony.as_ref().is_some_and(|s| s.iter().any(|s| s.id == rodic));
@@ -542,63 +1325,85 @@ impl DetailS3 {
         Self::cela()
     }
 
-    fn krok_tabov(&self) -> f32 {
-        self.sirka_tabu() + self.stupnica.rozmer(16.0)
+    /// Ďalšia (`dole`) alebo predošlá zóna s obsahom.
+    fn susedna_zona(&self, z: Zona, dole: bool) -> Option<Zona> {
+        let i = PORADIE_ZON.iter().position(|q| *q == z)?;
+        if dole {
+            PORADIE_ZON[i + 1..].iter().copied().find(|q| self.pocet(*q) > 0)
+        } else {
+            PORADIE_ZON[..i].iter().rev().copied().find(|q| self.pocet(*q) > 0)
+        }
     }
 
-    fn krok_dielov(&self) -> f32 {
-        self.roz.karta_w + self.medzera()
+    /// Tlačidlo v susednom riadku tlačidiel (zalomené) najbližšie vodorovne.
+    fn tlacidlo_v_riadku(&self, i: usize, dole: bool) -> Option<usize> {
+        let t = &self.roz.tlacidla;
+        let o = t[i];
+        let cx = o.x + o.w / 2.0;
+        let y = t
+            .iter()
+            .map(|q| q.y)
+            .filter(|&y| if dole { y > o.y + 1.0 } else { y < o.y - 1.0 })
+            .fold(None, |a: Option<f32>, y| Some(a.map_or(y, |a| if dole { a.min(y) } else { a.max(y) })))?;
+        t.iter()
+            .enumerate()
+            .filter(|(_, q)| (q.y - y).abs() < 1.0)
+            .min_by(|a, b| {
+                let da = (a.1.x + a.1.w / 2.0 - cx).abs();
+                let db = (b.1.x + b.1.w / 2.0 - cx).abs();
+                da.total_cmp(&db)
+            })
+            .map(|(j, _)| j)
     }
 
     fn kluc(&mut self, k: Kluc) -> AkciaS3 {
         let Some((zona, i)) = self.zameranie() else {
             return if k == Kluc::Spat { AkciaS3::Zavriet } else { AkciaS3::Nic };
         };
+        let vodorovne = |i: usize, n: usize, k: Kluc| -> Option<usize> {
+            if k == Kluc::Vlavo { i.checked_sub(1) } else { Some(i + 1).filter(|&x| x < n) }
+        };
         match (zona, k) {
             (Zona::Tlacidla, Kluc::Spat) => AkciaS3::Zavriet,
             (_, Kluc::Spat) => self.do_zony(Zona::Tlacidla).unwrap_or(AkciaS3::Zavriet),
-            (Zona::Tlacidla, Kluc::Vlavo | Kluc::Vpravo) => {
-                let n = self.pocet_tlacidiel();
-                let nove = if k == Kluc::Vlavo { i.checked_sub(1) } else { Some(i + 1).filter(|&x| x < n) };
-                match nove {
-                    Some(x) => {
-                        self.tlacidlo = x;
-                        AkciaS3::Prekresli(self.pas_tlacidiel())
-                    }
-                    None => AkciaS3::Nic,
+            (Zona::Tlacidla, Kluc::Vlavo | Kluc::Vpravo) => match vodorovne(i, self.druhy.len(), k) {
+                Some(x) => {
+                    self.tlacidlo = x;
+                    AkciaS3::Prekresli(self.pas(Zona::Tlacidla))
                 }
-            }
-            (Zona::Tlacidla, Kluc::Ok) => {
-                // texty tlačidiel nezávisia od akcie – stačí ľubovoľný jazyk
-                self.tlacidla(Jazyk::Sk).swap_remove(i).akcia
-            }
-            (Zona::Tlacidla, Kluc::Dole) => self.do_zony(Zona::Sezony).unwrap_or(AkciaS3::Nic),
-            (Zona::Sezony, Kluc::Hore) => self.do_zony(Zona::Tlacidla).unwrap_or(AkciaS3::Nic),
-            (Zona::Sezony, Kluc::Dole | Kluc::Ok) => self.do_zony(Zona::Diely).unwrap_or(AkciaS3::Nic),
+                None => AkciaS3::Nic,
+            },
+            (Zona::Tlacidla, Kluc::Ok) => self.stlac_tlacidlo(i),
+            (Zona::Tlacidla, Kluc::Dole) => match self.tlacidlo_v_riadku(i, true) {
+                Some(x) => {
+                    self.tlacidlo = x;
+                    AkciaS3::Prekresli(self.pas(Zona::Tlacidla))
+                }
+                None => self.do_susednej(Zona::Tlacidla, true),
+            },
+            (Zona::Tlacidla, Kluc::Hore) => match self.tlacidlo_v_riadku(i, false) {
+                Some(x) => {
+                    self.tlacidlo = x;
+                    AkciaS3::Prekresli(self.pas(Zona::Tlacidla))
+                }
+                None => AkciaS3::Nic,
+            },
+            (Zona::Sezony, Kluc::Ok) => self.do_zony(Zona::Diely).unwrap_or(AkciaS3::Nic),
             (Zona::Sezony, Kluc::Vlavo | Kluc::Vpravo) => {
-                let n = self.pocet_sezon();
-                let nove = if k == Kluc::Vlavo { i.checked_sub(1) } else { Some(i + 1).filter(|&x| x < n) };
-                let Some(x) = nove else { return AkciaS3::Nic };
+                let Some(x) = vodorovne(i, self.pocet(Zona::Sezony), k) else { return AkciaS3::Nic };
                 self.sezona = x;
                 self.diel = 0;
                 self.posun_dielov = 0.0;
                 self.posun_tabov =
                     Self::posun_radu(self.posun_tabov, x, self.sirka_tabu(), self.krok_tabov());
-                AkciaS3::Prekresli(self.pas_sezon_a_dielov())
+                AkciaS3::Prekresli(self.pas(Zona::Sezony))
             }
-            (Zona::Diely, Kluc::Hore) => self.do_zony(Zona::Sezony).unwrap_or(AkciaS3::Nic),
             (Zona::Diely, Kluc::Vlavo | Kluc::Vpravo) => {
-                let n = self.diely_sezony().len();
-                let nove = if k == Kluc::Vlavo { i.checked_sub(1) } else { Some(i + 1).filter(|&x| x < n) };
-                let Some(x) = nove else { return AkciaS3::Nic };
-                let stara = self.rozsah_karty(i);
+                let Some(x) = vodorovne(i, self.pocet(Zona::Diely), k) else { return AkciaS3::Nic };
                 self.diel = x;
-                let posun = Self::posun_radu(self.posun_dielov, x, self.roz.karta_w, self.krok_dielov());
-                if posun != self.posun_dielov {
-                    self.posun_dielov = posun;
-                    return AkciaS3::Prekresli(self.pas_sezon_a_dielov());
-                }
-                AkciaS3::Prekresli(stara.spoj(&self.rozsah_karty(x)))
+                self.posun_dielov =
+                    Self::posun_radu(self.posun_dielov, x, self.roz.karta_w, self.krok_dielov());
+                AkciaS3::Prekresli(self.pas(Zona::Diely))
             }
             // H41: v rade dielov o stranu (CH±, Page Up / Page Down – karty na obrazovke) a prvý / posledný diel
             // (Home / End) – `tv::zoznam`
@@ -626,46 +1431,294 @@ impl DetailS3 {
                     AkciaS3::Nic
                 }
             }
+            (Zona::Tvorcovia, Kluc::Vlavo | Kluc::Vpravo) => {
+                let Some(x) = vodorovne(i, self.pocet(Zona::Tvorcovia), k) else { return AkciaS3::Nic };
+                self.tvorca = x;
+                AkciaS3::Prekresli(self.pas(Zona::Tvorcovia))
+            }
+            (Zona::Herci, Kluc::Vlavo | Kluc::Vpravo) => {
+                let Some(x) = vodorovne(i, self.pocet(Zona::Herci), k) else { return AkciaS3::Nic };
+                self.herec = x;
+                self.posun_hercov =
+                    Self::posun_radu(self.posun_hercov, x, self.roz.herec_w, self.krok_hercov());
+                AkciaS3::Prekresli(self.pas(Zona::Herci))
+            }
+            (Zona::Verzie, Kluc::Vlavo | Kluc::Vpravo) => {
+                let b = i % 2;
+                let nove = if k == Kluc::Vlavo { b.checked_sub(1) } else { Some(b + 1).filter(|&x| x < 2) };
+                let Some(nb) = nove else { return AkciaS3::Nic };
+                self.verzia_kurzor = i - b + nb;
+                AkciaS3::Prekresli(self.pas(Zona::Verzie))
+            }
+            (Zona::Verzie, Kluc::Dole) if i / 2 + 1 < self.detail.verzie.len() => self.verzia_na(i + 2),
+            (Zona::Verzie, Kluc::Hore) if i >= 2 => self.verzia_na(i - 2),
+            (Zona::Verzie, Kluc::Ok) => {
+                let vi = i / 2;
+                let v = &self.detail.verzie[vi];
+                if v.stav != StavVerzie::VPoriadku {
+                    return AkciaS3::Nic;
+                }
+                if i % 2 == 0 {
+                    let id = self.detail.suhrn.id.clone();
+                    self.prehraj(&id, false, Some(vi))
+                } else {
+                    self.okno = OknoDetailu::Stopy { verzia: vi, stlpec: 0, kurzor: 0 };
+                    let [zv, _] = self.stopy_verzie(Jazyk::Sk, vi);
+                    if zv.is_empty() {
+                        self.okno = OknoDetailu::Stopy { verzia: vi, stlpec: 1, kurzor: 0 };
+                    }
+                    Self::cela()
+                }
+            }
+            (z, Kluc::Dole) => self.do_susednej(z, true),
+            (z, Kluc::Hore) => self.do_susednej(z, false),
             _ => AkciaS3::Nic,
         }
     }
 
+    /// Kurzor na tlačidlo verzie `i` (posun stránky, ak treba).
+    fn verzia_na(&mut self, i: usize) -> AkciaS3 {
+        self.verzia_kurzor = i;
+        let p = self.posun_y_pre(Zona::Verzie);
+        if p != self.posun_y {
+            self.posun_y = p;
+            return Self::cela();
+        }
+        AkciaS3::Prekresli(self.pas(Zona::Verzie))
+    }
+
+    fn do_susednej(&mut self, z: Zona, dole: bool) -> AkciaS3 {
+        match self.susedna_zona(z, dole) {
+            Some(n) => self.do_zony(n).unwrap_or(AkciaS3::Nic),
+            None => AkciaS3::Nic,
+        }
+    }
+
+    /// OK na tlačidle hlavnej časti.
+    fn stlac_tlacidlo(&mut self, i: usize) -> AkciaS3 {
+        let s = self.detail.suhrn.clone();
+        match self.druhy[i] {
+            DruhTlacidla::Prehrat if self.je_serial() => {
+                let ciel = self.detail.dalsia_polozka.clone().unwrap_or_else(|| s.id.clone());
+                AkciaS3::Prehraj { id: ciel, od_zaciatku: false }
+            }
+            DruhTlacidla::Prehrat => self.prehraj(&s.id, false, self.volba_prehratia()),
+            DruhTlacidla::OdZaciatku => self.prehraj(&s.id, true, self.volba_prehratia()),
+            DruhTlacidla::Verzia => {
+                self.okno = OknoDetailu::Verzia(self.zvolena_verzia.map_or(0, |v| v + 1));
+                Self::cela()
+            }
+            d @ (DruhTlacidla::Pozrete | DruhTlacidla::Oblubene | DruhTlacidla::ChcemVidiet) => {
+                let u = &mut self.detail.suhrn.pouzivatel;
+                let (co, pole) = match d {
+                    DruhTlacidla::Pozrete => (Oznacenie::Pozrete, &mut u.pozrete),
+                    DruhTlacidla::Oblubene => (Oznacenie::Oblubene, &mut u.oblubene),
+                    _ => (Oznacenie::ChcemVidiet, &mut u.na_neskor),
+                };
+                // hneď ukázať nový stav; server ho potvrdí novými údajmi (UdalostDetailuS3::Udaje)
+                *pole = !*pole;
+                let zapnut = *pole;
+                if co == Oznacenie::Pozrete {
+                    // pozreté mení aj Pokračovať / Od začiatku
+                    let zamerany = self.druhy[i];
+                    self.rozloz();
+                    self.tlacidlo = self.druhy.iter().position(|d| *d == zamerany).unwrap_or(0);
+                    return AkciaS3::Oznac { id: s.id, co, zapnut };
+                }
+                AkciaS3::Oznac { id: s.id, co, zapnut }
+            }
+            DruhTlacidla::DoZoznamu => AkciaS3::DoZoznamu(s.id),
+        }
+    }
+
+    /// Verzia pre Prehrať v hlavnej časti: zvolená, alebo preferovaná so zvolenými stopami.
+    fn volba_prehratia(&self) -> Option<usize> {
+        if self.zvolena_verzia.is_some() {
+            return self.zvolena_verzia;
+        }
+        let d = &self.detail;
+        let pref = d
+            .preferovana_verzia
+            .as_ref()
+            .and_then(|id| d.verzie.iter().position(|v| &v.id == id))
+            .or((!d.verzie.is_empty()).then_some(0))?;
+        self.stopy.contains_key(&pref).then_some(pref)
+    }
+
     /// Presun zamerania do zóny `z` (ak v nej niečo je); `None` = nedá sa.
     fn do_zony(&mut self, z: Zona) -> Option<AkciaS3> {
-        let ma = match z {
-            Zona::Tlacidla => self.pocet_tlacidiel() > 0,
-            Zona::Sezony => self.pocet_sezon() > 0,
-            Zona::Diely => !self.diely_sezony().is_empty(),
-        };
-        if !ma {
+        if self.pocet(z) == 0 {
             return None;
         }
         let stara = self.zona;
         self.zona = z;
+        if z == Zona::Verzie {
+            self.verzia_kurzor = self.verzia_kurzor.min(self.pocet(z) - 1);
+        }
         let posun = self.posun_y_pre(z);
         if posun != self.posun_y {
             self.posun_y = posun;
             return Some(Self::cela());
         }
-        let pas = |s: &Self, z: Zona| match z {
-            Zona::Tlacidla => s.pas_tlacidiel(),
-            _ => s.pas_sezon_a_dielov(),
-        };
-        Some(AkciaS3::Prekresli(pas(self, stara).spoj(&pas(self, z))))
+        Some(AkciaS3::Prekresli(self.pas(stara).spoj(&self.pas(z))))
     }
 
-    /// Obrázky, ktoré ešte chýbajú (pozadie, zábery viditeľných dielov a dvoch za okrajom); každý raz.
+    /// Kláves v otvorenom okne.
+    fn kluc_okna(&mut self, k: Kluc) -> AkciaS3 {
+        match self.okno {
+            OknoDetailu::Ziadne => AkciaS3::Nic,
+            OknoDetailu::Verzia(c) => {
+                let n = self.detail.verzie.len() + 1;
+                match k {
+                    Kluc::Hore if c > 0 => self.okno = OknoDetailu::Verzia(c - 1),
+                    Kluc::Dole if c + 1 < n => self.okno = OknoDetailu::Verzia(c + 1),
+                    Kluc::Ok => {
+                        self.zvolena_verzia = c.checked_sub(1);
+                        self.okno = OknoDetailu::Ziadne;
+                        // štítky kvality ukazujú zvolenú verziu
+                        let zamerany = self.druhy[self.tlacidlo];
+                        self.rozloz();
+                        self.tlacidlo = self.druhy.iter().position(|d| *d == zamerany).unwrap_or(0);
+                    }
+                    Kluc::Spat => self.okno = OknoDetailu::Ziadne,
+                    _ => return AkciaS3::Nic,
+                }
+                Self::cela()
+            }
+            OknoDetailu::Stopy { verzia, stlpec, kurzor } => {
+                let stopy = self.stopy_verzie(Jazyk::Sk, verzia);
+                let n = stopy[stlpec].len();
+                match k {
+                    Kluc::Hore if kurzor > 0 => {
+                        self.okno = OknoDetailu::Stopy { verzia, stlpec, kurzor: kurzor - 1 }
+                    }
+                    Kluc::Dole if kurzor + 1 < n => {
+                        self.okno = OknoDetailu::Stopy { verzia, stlpec, kurzor: kurzor + 1 }
+                    }
+                    Kluc::Vlavo if stlpec == 1 && !stopy[0].is_empty() => {
+                        let kurzor = self.stopy.get(&verzia).and_then(|v| v.0).unwrap_or(0);
+                        self.okno = OknoDetailu::Stopy { verzia, stlpec: 0, kurzor }
+                    }
+                    Kluc::Vpravo if stlpec == 0 => {
+                        let kurzor = self.stopy.get(&verzia).and_then(|v| v.1).unwrap_or(0);
+                        self.okno = OknoDetailu::Stopy { verzia, stlpec: 1, kurzor }
+                    }
+                    Kluc::Ok if kurzor < n => {
+                        let e = self.stopy.entry(verzia).or_insert((None, None));
+                        if stlpec == 0 {
+                            e.0 = Some(kurzor);
+                        } else {
+                            e.1 = Some(kurzor);
+                        }
+                    }
+                    Kluc::Spat => self.okno = OknoDetailu::Ziadne,
+                    _ => return AkciaS3::Nic,
+                }
+                Self::cela()
+            }
+        }
+    }
+
+    /// Prvok pod bodom (x, y) na obrazovke: zóna a poradie.
+    fn prvok_na(&self, x: f32, y: f32) -> Option<(Zona, usize)> {
+        let v = |o: Obdlznik| x >= o.x && x < o.x + o.w && y >= o.y && y < o.y + o.h;
+        for z in PORADIE_ZON {
+            for i in 0..self.pocet(z) {
+                let o = match z {
+                    Zona::Tlacidla => self.tlacidlo_obd(i),
+                    Zona::Sezony => self.tab(i),
+                    Zona::Diely => self.karta(i),
+                    Zona::Tvorcovia => self.tvorca_obd(i),
+                    Zona::Herci => self.herec_obd(i),
+                    Zona::Verzie => self.tlacidlo_verzie(i / 2, i % 2),
+                };
+                if v(o) && o.x >= TV_OKRAJ_X - 1.0 && o.x + o.w <= W - TV_OKRAJ_X + 1.0 {
+                    return Some((z, i));
+                }
+            }
+        }
+        None
+    }
+
+    /// Zameria prvok `(z, i)` bez posunu stránky (myš ukazuje na viditeľný prvok).
+    fn zameraj(&mut self, z: Zona, i: usize) -> bool {
+        if self.zameranie() == Some((z, i)) {
+            return false;
+        }
+        self.zona = z;
+        match z {
+            Zona::Tlacidla => self.tlacidlo = i,
+            Zona::Sezony => self.sezona = i,
+            Zona::Diely => self.diel = i,
+            Zona::Tvorcovia => self.tvorca = i,
+            Zona::Herci => self.herec = i,
+            Zona::Verzie => self.verzia_kurzor = i,
+        }
+        true
+    }
+
+    fn mys(&mut self, m: Mys) -> AkciaS3 {
+        if self.okno != OknoDetailu::Ziadne {
+            return match m {
+                Mys::Koliesko { riadky } if riadky != 0 => {
+                    self.kluc_okna(if riadky > 0 { Kluc::Dole } else { Kluc::Hore })
+                }
+                _ => AkciaS3::Nic,
+            };
+        }
+        match m {
+            Mys::Pohyb { x, y } => match self.prvok_na(x, y) {
+                Some((z, i)) if z != Zona::Sezony => {
+                    if self.zameraj(z, i) {
+                        Self::cela()
+                    } else {
+                        AkciaS3::Nic
+                    }
+                }
+                _ => AkciaS3::Nic,
+            },
+            Mys::Stlacenie { x, y } => match self.prvok_na(x, y) {
+                Some((z, i)) => {
+                    let zmena = self.zameraj(z, i);
+                    match self.kluc(Kluc::Ok) {
+                        AkciaS3::Nic if zmena => Self::cela(),
+                        a => a,
+                    }
+                }
+                None => AkciaS3::Nic,
+            },
+            Mys::Pustenie { .. } => AkciaS3::Nic,
+            Mys::Koliesko { riadky } if riadky != 0 => {
+                let z = self.zona;
+                match self.susedna_zona(z, riadky > 0) {
+                    Some(n) => self.do_zony(n).unwrap_or(AkciaS3::Nic),
+                    None => AkciaS3::Nic,
+                }
+            }
+            Mys::Koliesko { .. } => AkciaS3::Nic,
+        }
+    }
+
+    /// Obrázky, ktoré ešte chýbajú (pozadie, plagát, zábery viditeľných dielov, fotky hercov); každý raz.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
         let mut v = Vec::new();
         let s = &self.detail.suhrn;
+        let o = &s.obrazky;
         if self.pozadie.is_none() && !self.ziadane.contains(&s.id) {
-            let o = &s.obrazky;
             let odkaz = match s.druh {
                 DruhPolozky::Diel => o.zaber.clone().or_else(|| o.pozadie.clone()),
                 _ => o.pozadie.clone(),
             };
             if let Some(odkaz) = odkaz.or_else(|| o.plagat.clone()) {
                 v.push(ZiadostObrazka { id: s.id.clone(), odkaz, sirka: W as u32 });
+            }
+        }
+        let id_plagatu = format!("{}#plagat", s.id);
+        if self.plagat.is_none() && self.roz.plagat.w > 0.0 && !self.ziadane.contains(&id_plagatu) {
+            let odkaz =
+                o.plagat.clone().or_else(|| if s.druh == DruhPolozky::Diel { o.zaber.clone() } else { None });
+            if let Some(odkaz) = odkaz {
+                v.push(ZiadostObrazka { id: id_plagatu, odkaz, sirka: self.roz.plagat.w.ceil() as u32 });
             }
         }
         let krok = self.krok_dielov();
@@ -678,6 +1731,20 @@ impl DetailS3 {
                 }
                 if let Some(odkaz) = d.obrazky.zaber.clone().or_else(|| d.obrazky.pozadie.clone()) {
                     v.push(ZiadostObrazka { id: d.id.clone(), odkaz, sirka: self.roz.karta_w.ceil() as u32 });
+                }
+            }
+        }
+        let krok = self.krok_hercov();
+        if krok > 0.0 && !self.detail.herci.is_empty() {
+            let od = (self.posun_hercov / krok).floor() as usize;
+            let kariet = ((W - 2.0 * TV_OKRAJ_X) / krok).ceil() as usize + 2;
+            for (i, h) in self.detail.herci.iter().enumerate().skip(od).take(kariet) {
+                let id = format!("{}#herec#{i}", s.id);
+                if self.obrazky.contains_key(&id) || self.ziadane.contains(&id) {
+                    continue;
+                }
+                if let Some(odkaz) = h.obrazok.clone() {
+                    v.push(ZiadostObrazka { id, odkaz, sirka: self.roz.herec_w.ceil() as u32 });
                 }
             }
         }
@@ -704,19 +1771,11 @@ impl DetailS3 {
 
     // ------------------------------------------------------------------------------------- kreslenie
 
-    /// Pozadie stránky s obrázkom vpravo hore – zložené raz a zapamätané.
+    /// Pozadie stránky s obrázkom cez celú šírku (stmavené, nadol zaniká) – zložené raz a zapamätané.
     fn podklad(&self, k: &mut Kreslic, v: &Vzhlad, mierka: f32) {
-        let st = &self.stupnica;
-        let xa = TV_OKRAJ_X + self.roz.stlpec + st.rozmer(24.0);
-        let yb = if self.je_serial() { self.roz.sezony_y - self.posun_y - st.rozmer(16.0) } else { H };
-        let kluc = KlucPozadia {
-            tema: v.tema.meno,
-            pozadie: v.pozadie,
-            mierka,
-            verzia: self.verzia_pozadia,
-            xa,
-            yb,
-        };
+        let yb = self.roz.hero_dole - self.posun_y;
+        let kluc =
+            KlucPozadia { tema: v.tema.meno, pozadie: v.pozadie, mierka, verzia: self.verzia_pozadia, yb };
         if let Some((kl, body)) = self.zlozene.borrow().as_ref()
             && *kl == kluc
             && body.len() == k.p.body.len()
@@ -726,7 +1785,8 @@ impl DetailS3 {
         }
         prvky_tv::pozadie_domova(k, v.tema, v.pozadie, None);
         if let Some(p) = &self.pozadie {
-            pozadie_s_maskou(k, p.obrazok(), xa, st.rozmer(480.0), yb, st.rozmer(240.0));
+            let x0 = self.roz.stlpec_x + self.roz.stlpec_w * 0.4;
+            pozadie_s_maskou(k, p.obrazok(), x0, W, yb, self.stupnica.rozmer(320.0));
         }
         *self.zlozene.borrow_mut() = Some((kluc, k.p.body.clone()));
     }
@@ -740,10 +1800,57 @@ impl DetailS3 {
         let ro = &self.roz;
         let py = self.posun_y;
         let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
-        let vidno = |z: f32, rez: Rez| z - rez.velkost - py >= yh && z - py <= yd;
+        let vidno = |z: f32, rez: Rez| {
+            z - rez.velkost - py >= yh
+                && z - rez.velkost * orchidea_pismo::DOLE.abs() - py <= yd
+                && spodok(z, rez) - py <= yd
+        };
+        let vidno_obd = |y: f32, h: f32| y - py >= yh && y + h - py <= yd;
         let s = &self.detail.suhrn;
-        let x = TV_OKRAJ_X;
-        // hlavička
+        let x = ro.stlpec_x;
+        let sw = ro.stlpec_w;
+        // plagát
+        let pl = ro.plagat;
+        if pl.w > 0.0 && vidno_obd(pl.y, pl.h) {
+            let y = pl.y - py;
+            k.tien(pl.x, y, pl.w, pl.h, R_VELKE, 28.0, t.tien.max(5));
+            match &self.plagat {
+                Some(p) => k.obraz(&p.body, p.w, p.h, pl.x, y, pl.w, pl.h, R_VELKE),
+                None => {
+                    k.obdlznik_s_prechodom(
+                        pl.x,
+                        y,
+                        pl.w,
+                        pl.h,
+                        R_VELKE,
+                        zmiesaj(t.plocha_vyssia, t.akcent, 30),
+                        t.plocha,
+                    );
+                    let s_ik = pl.w * 0.3;
+                    k.ikona(
+                        Ikona::Film,
+                        pl.x + (pl.w - s_ik) / 2.0,
+                        y + (pl.h - s_ik) / 2.0,
+                        s_ik,
+                        t.text_druhy,
+                    );
+                }
+            }
+            k.lem_svetla(pl.x, y, pl.w, pl.h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 70 } else { 150 });
+        }
+        // štítok druhu
+        if vidno_obd(ro.druh_y, ro.druh_h) {
+            let kl = match s.druh {
+                DruhPolozky::Serial => "s3.detail.druh_serial",
+                DruhPolozky::Diel => "s3.detail.druh_diel",
+                _ => "s3.detail.druh_film",
+            };
+            let txt = texty::text(j, kl);
+            let w = k.sirka(txt, st.popis) + r(28.0);
+            let y = ro.druh_y - py;
+            k.obdlznik(x, y, w, ro.druh_h, ro.druh_h / 2.0, t.akcent);
+            k.text(txt, x + r(14.0), zakladna_v_strede(y, ro.druh_h, st.popis), st.popis, t.akcent_text);
+        }
         if let Some(z) = ro.nadtitul
             && vidno(z, st.text)
         {
@@ -754,7 +1861,7 @@ impl DetailS3 {
             if let Some(o) = oznacenie_dielu(j, s) {
                 casti.push(o);
             }
-            k.text(&skrat(&k, &casti.join(" · "), ro.stlpec, st.text), x, z - py, st.text, t.text_druhy);
+            k.text(&skrat(&k, &casti.join(" · "), sw, st.text), x, z - py, st.text, t.text_druhy);
         }
         for (txt, z, rez) in &ro.titul {
             if vidno(*z, *rez) {
@@ -767,12 +1874,18 @@ impl DetailS3 {
         if let Some(z) = ro.zanre
             && vidno(z, st.popis)
         {
-            let zanre = skrat(&k, &self.detail.zanre.join(" · "), ro.stlpec, st.popis);
-            k.text(&zanre, x, z - py, st.popis, t.text_druhy);
+            let mut c: Vec<String> = Vec::new();
+            if !self.detail.zanre.is_empty() {
+                c.push(self.detail.zanre.join(", "));
+            }
+            if let Some(p) = s.povodny_nazov.as_deref().filter(|p| *p != s.nazov && !p.trim().is_empty()) {
+                c.push(p.to_string());
+            }
+            let txt = skrat(&k, &c.join(" · "), sw, st.popis);
+            k.text(&txt, x, z - py, st.popis, t.text_druhy);
         }
         if let Some(y) = ro.stitky
-            && y - py >= yh
-            && y + st.popis.velkost + r(16.0) - py <= yd
+            && vidno_obd(y, st.popis.velkost + r(16.0))
         {
             self.stitky(&mut k, v, y - py);
         }
@@ -781,126 +1894,170 @@ impl DetailS3 {
                 k.text(txt, x, z - py, st.text, t.text);
             }
         }
-        // tlačidlá
-        let ty = ro.tlacidla_y - py;
-        if ty >= yh && ty + ro.tlacidla_h <= yd {
-            let mut bx = x;
-            let h = ro.tlacidla_h;
-            for (i, tl) in self.tlacidla(j).iter().enumerate() {
-                let s_ikony = st.text.velkost * 1.25;
-                let tw = k.sirka(&tl.text, st.text);
-                let w = r(28.0) + s_ikony + r(14.0) + tw + r(32.0);
-                if bx + w > W - TV_OKRAJ_X {
-                    break;
-                }
-                let zamerane = self.zameranie() == Some((Zona::Tlacidla, i));
-                let fill = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
-                k.obdlznik(bx, ty, w, h, h / 2.0, fill);
-                k.ikona(tl.ikona, bx + r(28.0), ty + (h - s_ikony) / 2.0, s_ikony, t.text);
-                k.text(
-                    &tl.text,
-                    bx + r(28.0) + s_ikony + r(14.0),
-                    zakladna_v_strede(ty, h, st.text),
-                    st.text,
-                    t.text,
-                );
-                if zamerane {
-                    prvky_tv::zameranie(&mut k, t, bx, ty, w, h, h / 2.0);
-                }
-                bx += w + r(20.0);
-            }
-        }
+        self.tlacidla(&mut k, v);
         if self.je_serial() {
             self.sezony_a_diely(&mut k, v);
+        }
+        self.tvorcovia(&mut k, v);
+        self.herci(&mut k, v);
+        self.verzie(&mut k, v);
+        if self.okno != OknoDetailu::Ziadne
+            && let Some(m) = k.merania.as_mut()
+        {
+            // stránka pod oknom je zakrytá clonou – merajú sa len texty okna
+            m.clear();
+        }
+        match self.okno {
+            OknoDetailu::Ziadne => {}
+            OknoDetailu::Verzia(c) => self.okno_verzie(&mut k, v, c),
+            OknoDetailu::Stopy { verzia, stlpec, kurzor } => {
+                self.okno_stop(&mut k, v, verzia, stlpec, kurzor)
+            }
         }
         k
     }
 
-    /// Riadok údajov: rok · dĺžka · veková hranica · ★ hodnotenie (len to, čo sa zmestí do stĺpca).
+    /// Nadpis časti (Tvorcovia, Herci, Verzie) s účarím `z` na stránke.
+    fn nadpis_casti(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str, z: f32) {
+        let st = &self.stupnica;
+        let z = z - self.posun_y;
+        if z - st.text.velkost >= TV_OKRAJ_Y - 0.5 && spodok(z, st.text) <= H - TV_OKRAJ_Y + 0.5 {
+            k.text(texty::text(v.jazyk, kluc), TV_OKRAJ_X, z, st.text, v.tema.text);
+        }
+    }
+
+    /// Tlačidlá hlavnej časti a meno zameraného okrúhleho pod nimi.
+    fn tlacidla(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
+        let s_ikony = st.text.velkost * 1.25;
+        let zam = self.zameranie();
+        for (i, d) in self.druhy.iter().enumerate() {
+            let o = self.tlacidlo_obd(i);
+            if o.y < yh || o.y + o.h > yd {
+                continue;
+            }
+            let zamerane = zam == Some((Zona::Tlacidla, i));
+            if d.okruhle() {
+                let zap = self.zapnute(*d);
+                let fill = if zap {
+                    zmiesaj(t.plocha_vyssia, t.akcent, 70)
+                } else if zamerane {
+                    zmiesaj(t.plocha_vyssia, t.akcent, 35)
+                } else {
+                    t.plocha_vyssia
+                };
+                k.obdlznik(o.x, o.y, o.w, o.h, o.h / 2.0, fill);
+                if zap {
+                    // zapnuté aj tvarom: vnútorný krúžok
+                    k.ram_dnu(o.x + 4.0, o.y + 4.0, o.w - 8.0, o.h - 8.0, (o.h - 8.0) / 2.0, 2.0, t.text);
+                }
+                let si = o.h * 0.5;
+                k.ikona(self.ikona_tlacidla(*d), o.x + (o.w - si) / 2.0, o.y + (o.h - si) / 2.0, si, t.text);
+            } else {
+                let hlavne = *d == DruhTlacidla::Prehrat;
+                let (fill, ft) = if hlavne {
+                    (t.akcent, t.akcent_text)
+                } else if zamerane {
+                    (zmiesaj(t.plocha_vyssia, t.akcent, 70), t.text)
+                } else {
+                    (t.plocha_vyssia, t.text)
+                };
+                k.obdlznik(o.x, o.y, o.w, o.h, o.h / 2.0, fill);
+                k.ikona(self.ikona_tlacidla(*d), o.x + r(28.0), o.y + (o.h - s_ikony) / 2.0, s_ikony, ft);
+                let txt = self.text_tlacidla(j, *d);
+                let tw = o.w - r(28.0) - s_ikony - r(14.0) - r(24.0);
+                k.text(
+                    &skrat(k, &txt, tw, st.text),
+                    o.x + r(28.0) + s_ikony + r(14.0),
+                    zakladna_v_strede(o.y, o.h, st.text),
+                    st.text,
+                    ft,
+                );
+            }
+            if zamerane {
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, o.h / 2.0);
+            }
+        }
+        // meno zameraného okrúhleho tlačidla
+        if let (Some(z), Some((Zona::Tlacidla, i))) = (self.roz.napoveda, zam)
+            && self.druhy[i].okruhle()
+        {
+            let z = z - self.posun_y;
+            if z - st.popis.velkost >= yh && spodok(z, st.popis) <= yd {
+                let txt = self.text_tlacidla(j, self.druhy[i]);
+                let o = self.tlacidlo_obd(i);
+                let tw = k.sirka(&txt, st.popis);
+                let x = (o.x + o.w / 2.0 - tw / 2.0)
+                    .min(self.roz.stlpec_x + self.roz.stlpec_w - tw)
+                    .max(self.roz.stlpec_x);
+                k.text(&skrat(k, &txt, self.roz.stlpec_w, st.popis), x, z, st.popis, t.text);
+            }
+        }
+    }
+
+    /// Riadok údajov: ★ hodnotenie · rok · dĺžka · veková hranica (len to, čo sa zmestí do stĺpca).
     fn udaje(&self, k: &mut Kreslic, v: &Vzhlad, z: f32) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let d = &self.detail;
-        let mut casti: Vec<String> = Vec::new();
-        if let Some(r) = d.suhrn.rok {
-            casti.push(r.to_string());
-        }
-        let dlzka = d
-            .dlzka_min
-            .or_else(|| d.verzie.first().and_then(|v| v.dlzka_ms).map(|ms| ((ms + 30_000) / 60_000) as u32));
-        if let Some(m) = dlzka.filter(|&m| m > 0) {
-            casti.push(if m >= 60 {
-                texty::text_s(
-                    j,
-                    "s3.detail.dlzka_h",
-                    &[("h", &(m / 60).to_string()), ("m", &(m % 60).to_string())],
-                )
-            } else {
-                texty::text_s(j, "s3.detail.dlzka_m", &[("m", &m.to_string())])
-            });
-        }
-        if let Some(vh) = d.vekova_hranica.as_ref().filter(|v| !v.trim().is_empty()) {
-            casti.push(vh.clone());
-        }
-        let koniec = TV_OKRAJ_X + self.roz.stlpec;
-        let mut x = TV_OKRAJ_X;
+        let koniec = self.roz.stlpec_x + self.roz.stlpec_w;
+        let mut x = self.roz.stlpec_x;
         let bodka = " · ";
-        for (i, c) in casti.iter().enumerate() {
-            let txt = if i == 0 { c.clone() } else { format!("{bodka}{c}") };
-            let w = k.sirka(&txt, st.text);
-            if x + w > koniec {
-                return;
-            }
-            x = k.text(&txt, x, z, st.text, t.text_druhy).max(x + w);
-        }
+        let mut prve = true;
         if let Some(h) = d.suhrn.hodnotenie.filter(|h| *h > 0.0) {
             let cislo = format!("{h:.1}");
             let cislo = if j == Jazyk::En { cislo } else { cislo.replace('.', ",") };
             let s_ikony = st.text.velkost * 1.2;
-            let pred = if casti.is_empty() { String::new() } else { bodka.to_string() };
             let medzera = st.rozmer(8.0);
-            let w = k.sirka(&pred, st.text) + s_ikony + medzera + k.sirka(&cislo, st.text);
+            k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
+            let w = k.sirka(&cislo, st.text);
+            k.text(&cislo, x + s_ikony + medzera, z, st.text, t.text);
+            x += s_ikony + medzera + w;
+            prve = false;
+        }
+        let mut casti: Vec<String> = Vec::new();
+        if let Some(r) = d.suhrn.rok {
+            casti.push(r.to_string());
+        }
+        if let Some(m) = self.dlzka_min() {
+            casti.push(dlzka_text(j, m));
+        }
+        if let Some(vh) = d.vekova_hranica.as_ref().filter(|v| !v.trim().is_empty()) {
+            casti.push(vh.clone());
+        }
+        for c in casti {
+            let txt = if prve { c } else { format!("{bodka}{c}") };
+            let w = k.sirka(&txt, st.text);
             if x + w > koniec {
                 return;
             }
-            if !pred.is_empty() {
-                x = k.text(&pred, x, z, st.text, t.text_druhy).max(x + k.sirka(&pred, st.text));
-            }
-            k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
-            k.text(&cislo, x + s_ikony + medzera, z, st.text, t.text_druhy);
+            k.text(&txt, x, z, st.text, t.text_druhy);
+            x += w;
+            prve = false;
         }
     }
 
-    /// Štítky: zamknuté, chýba, verzia súboru a odznaky servera (bez opakovania), kým sa zmestia do stĺpca.
+    /// Štítky kvality (rozlíšenie, HDR, zvuk, odznaky, jazyky), kým sa zmestia do stĺpca.
     fn stitky(&self, k: &mut Kreslic, v: &Vzhlad, y: f32) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let s = &self.detail.suhrn;
-        let mut stitky: Vec<String> = Vec::new();
-        if s.zamknute {
-            stitky.push(texty::text(j, "s3.polozka.zamknute").to_string());
-        }
-        if !s.dostupne {
-            stitky.push(texty::text(j, "s3.polozka.chyba").to_string());
-        }
-        if let Some(v) = self.stitok_verzie() {
-            stitky.push(v.to_string());
-        }
-        for o in &s.odznaky {
-            let uz = stitky.iter().any(|x| x.split_whitespace().any(|w| w.eq_ignore_ascii_case(o)) || x == o);
-            if !uz {
-                stitky.push(o.clone());
-            }
-        }
         let h = st.popis.velkost + r(16.0);
-        let koniec = TV_OKRAJ_X + self.roz.stlpec;
-        let mut x = TV_OKRAJ_X;
-        for s in &stitky {
-            let w = k.sirka(s, st.popis) + r(28.0);
+        let koniec = self.roz.stlpec_x + self.roz.stlpec_w;
+        let mut x = self.roz.stlpec_x;
+        let si = st.popis.velkost * 1.15;
+        for (ik, s) in self.stitky_kvality(j) {
+            let w_ik = if ik.is_some() { si + r(8.0) } else { 0.0 };
+            let w = k.sirka(&s, st.popis) + r(28.0) + w_ik;
             if x + w > koniec {
                 break;
             }
             k.obdlznik(x, y, w, h, h / 2.0, t.plocha_vyssia);
-            k.text(s, x + r(14.0), zakladna_v_strede(y, h, st.popis), st.popis, t.text);
+            k.lem_svetla(x, y, w, h, h / 2.0, 1.0, 0xFFFFFF, if t.tmava { 40 } else { 120 });
+            if let Some(ik) = ik {
+                k.ikona(ik, x + r(12.0), y + (h - si) / 2.0, si, t.text_druhy);
+            }
+            k.text(&s, x + r(14.0) + w_ik, zakladna_v_strede(y, h, st.popis), st.popis, t.text);
             x += w + r(12.0);
         }
     }
@@ -949,6 +2106,10 @@ impl DetailS3 {
         }
         let (dh, dd) = (ro.karty_y - self.posun_y, ro.diely_dole - self.posun_y);
         let cely_rad = dh - ro.karta_h * 0.025 - 12.0 >= yh && dd <= yd;
+        let ciastocne = dh + ro.karta_h > yh && dh - ro.karta_h * 0.025 - 12.0 < yd;
+        if !ciastocne {
+            return;
+        }
         for (c, d) in diely.iter().enumerate() {
             let o = self.karta(c);
             if o.x + o.w < 0.0 || o.x > W {
@@ -977,6 +2138,9 @@ impl DetailS3 {
                 tlmena: !d.dostupne,
             };
             let z = zam == Some((Zona::Diely, c));
+            if !cely_rad && o.y < yh {
+                continue;
+            }
             prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, z, !cela);
         }
     }
@@ -985,8 +2149,306 @@ impl DetailS3 {
     fn stav_dielov(&self, k: &mut Kreslic, v: &Vzhlad, kluc: &str) {
         let (t, st) = (v.tema, &self.stupnica);
         let z = self.roz.karty_y - self.posun_y + self.roz.karta_h / 2.0 + st.text.velkost / 2.0;
-        if z - st.text.velkost >= TV_OKRAJ_Y && z <= H - TV_OKRAJ_Y {
+        if z - st.text.velkost >= TV_OKRAJ_Y && spodok(z, st.text) <= H - TV_OKRAJ_Y {
             k.text(texty::text(v.jazyk, kluc), TV_OKRAJ_X, z, st.text, t.text_druhy);
+        }
+    }
+
+    /// Tvorcovia: úloha veľkými písmenami, pod ňou najviac dve mená.
+    fn tvorcovia(&self, k: &mut Kreslic, v: &Vzhlad) {
+        if self.tvorcovia.is_empty() {
+            return;
+        }
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        self.nadpis_casti(k, v, "s3.detail.tvorcovia", self.roz.tvorcovia_nadpis);
+        let zam = self.zameranie();
+        for (i, tv) in self.tvorcovia.iter().enumerate() {
+            let o = self.tvorca_obd(i);
+            // pod okrajom len naznačené (bez textu) – vidno, že stránka pokračuje
+            if o.y < TV_OKRAJ_Y - 0.5 || o.y > H - TV_OKRAJ_Y - st.rozmer(24.0) {
+                continue;
+            }
+            let cely = o.y + o.h <= H - TV_OKRAJ_Y + 0.5;
+            let zamerany = cely && zam == Some((Zona::Tvorcovia, i));
+            k.obdlznik(
+                o.x,
+                o.y,
+                o.w,
+                o.h,
+                R_VELKE,
+                if zamerany { zmiesaj(t.plocha, t.akcent, 30) } else { t.plocha },
+            );
+            k.lem_svetla(o.x, o.y, o.w, o.h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 40 } else { 120 });
+            // riadky, ktoré sú celé v bezpečnej ploche (stĺpec pod okrajom je len naznačený)
+            let dno = H - TV_OKRAJ_Y + 0.5;
+            let p = r(16.0);
+            let uloha =
+                tv.kluc.map_or_else(|| tv.uloha.clone(), |kl| texty::text(j, kl).to_string()).to_uppercase();
+            let z1 = prvy_pod(o.y, p, st.popis) - (orchidea_pismo::HORE - 1.0) * st.popis.velkost;
+            if spodok(z1, st.popis) <= dno {
+                k.text(&skrat(k, &uloha, o.w - 2.0 * p, st.popis), o.x + p, z1, st.popis, t.text_druhy);
+            }
+            let mut z = pod(z1, st.popis, r(8.0), st.text);
+            for m in tv.mena.iter().take(2) {
+                if spodok(z, st.text) <= dno {
+                    k.text(&skrat(k, m, o.w - 2.0 * p, st.text), o.x + p, z, st.text, t.text);
+                }
+                z += rozstup_riadkov(st.text);
+            }
+            if zamerany {
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, R_VELKE);
+            }
+        }
+    }
+
+    /// Herci: fotky 2 : 3, pod nimi meno a postava.
+    fn herci(&self, k: &mut Kreslic, v: &Vzhlad) {
+        if self.detail.herci.is_empty() {
+            return;
+        }
+        let (t, st) = (v.tema, &self.stupnica);
+        let ro = &self.roz;
+        self.nadpis_casti(k, v, "s3.detail.herci", ro.herci_nadpis);
+        let (yh, yd) = (TV_OKRAJ_Y - 0.5, H - TV_OKRAJ_Y + 0.5);
+        let (xl, xp) = (TV_OKRAJ_X - 0.5, W - TV_OKRAJ_X + 0.5);
+        let (dh, dd) = (ro.herci_y - self.posun_y, ro.herci_dole - self.posun_y);
+        let cely_rad = dh - ro.herec_h * 0.025 - 12.0 >= yh && dd <= yd;
+        if !cely_rad && (dh < yh || dh + ro.herec_h > yd) {
+            return;
+        }
+        let zam = self.zameranie();
+        let id = &self.detail.suhrn.id;
+        for (i, h) in self.detail.herci.iter().enumerate() {
+            let o = self.herec_obd(i);
+            if o.x + o.w < 0.0 || o.x > W {
+                continue;
+            }
+            let cela = cely_rad && o.x >= xl && o.x + o.w <= xp;
+            let foto = self.obrazky.get(&format!("{id}#herec#{i}"));
+            let karta = KartaPlagatu {
+                obraz: foto.map(|p| p.obrazok()),
+                nazov: &h.meno,
+                podnazov: h.uloha.as_deref().filter(|u| !u.trim().is_empty()),
+                priebeh: None,
+                stitky: [None, None],
+                tlmena: false,
+            };
+            prvky_tv::karta_plagatu(
+                k,
+                t,
+                &karta,
+                o.x,
+                o.y,
+                o.w,
+                o.h,
+                st.popis,
+                zam == Some((Zona::Herci, i)),
+                !cela,
+            );
+        }
+    }
+
+    /// Verzie: panel s údajmi, vpravo Prehrať a Stopy.
+    fn verzie(&self, k: &mut Kreslic, v: &Vzhlad) {
+        if !self.ma_verzie() {
+            return;
+        }
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        self.nadpis_casti(k, v, "s3.detail.verzie", self.roz.verzie_nadpis);
+        let zam = self.zameranie();
+        let s_ikony = st.text.velkost * 1.25;
+        for (i, ver) in self.detail.verzie.iter().enumerate() {
+            let p = self.panel_verzie(i);
+            if p.y < TV_OKRAJ_Y - 0.5 || p.y + p.h > H - TV_OKRAJ_Y + 0.5 {
+                continue;
+            }
+            let ok = ver.stav == StavVerzie::VPoriadku;
+            k.obdlznik(p.x, p.y, p.w, p.h, R_VELKE, t.plocha);
+            k.lem_svetla(p.x, p.y, p.w, p.h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 40 } else { 120 });
+            let b0 = self.tlacidlo_verzie(i, 0);
+            let tw = b0.x - p.x - r(48.0);
+            // prvý riadok: meno · dĺžka · veľkosť · kontajner (· chýba)
+            let mut c = vec![self.meno_verzie(j, i, ver)];
+            if let Some(ms) = ver.dlzka_ms.filter(|&m| m > 0) {
+                c.push(dlzka_text(j, ((ms + 30_000) / 60_000) as u32));
+            }
+            if let Some(b) = ver.velkost.filter(|&b| b > 0) {
+                c.push(velkost(j, b));
+            }
+            if let Some(kn) = ver.kontajner.as_deref().filter(|k| !k.trim().is_empty()) {
+                c.push(kn.to_uppercase());
+            }
+            if !ok {
+                c.push(texty::text(j, "s3.polozka.chyba").to_string());
+            }
+            if self.zvolena_verzia == Some(i) {
+                c.push(texty::text(j, "s3.detail.zvolena").to_string());
+            }
+            let riadky_h = orchidea_pismo::HORE * st.text.velkost - orchidea_pismo::DOLE * st.text.velkost
+                + r(8.0)
+                + orchidea_pismo::HORE * st.popis.velkost
+                - orchidea_pismo::DOLE * st.popis.velkost;
+            let y0 = p.y + (p.h - riadky_h) / 2.0;
+            let z1 = y0 + orchidea_pismo::HORE * st.text.velkost;
+            k.text(
+                &skrat(k, &c.join(" · "), tw, st.text),
+                p.x + r(24.0),
+                z1,
+                st.text,
+                if ok { t.text } else { t.text_druhy },
+            );
+            // druhý riadok: zvuk a titulky
+            let mut d: Vec<String> = Vec::new();
+            if let Some(z) = hlavny_zvuk(ver) {
+                d.push(z);
+            }
+            let zv = jazyky(ver, DruhPrudu::Zvuk);
+            if !zv.is_empty() {
+                d.push(texty::text_s(j, "s3.detail.zvuk_jazyky", &[("j", &zv.join(", "))]));
+            }
+            let ti = jazyky(ver, DruhPrudu::Titulky);
+            if !ti.is_empty() {
+                d.push(texty::text_s(j, "s3.detail.titulky_jazyky", &[("j", &ti.join(", "))]));
+            }
+            let mut hd = hdr(ver);
+            hd.retain(|h| !c[0].contains(h.as_str()));
+            d.extend(hd);
+            if !d.is_empty() {
+                let z2 = pod(z1, st.text, r(8.0), st.popis);
+                k.text(&skrat(k, &d.join(" · "), tw, st.popis), p.x + r(24.0), z2, st.popis, t.text_druhy);
+            }
+            for b in 0..2 {
+                let o = self.tlacidlo_verzie(i, b);
+                let zamerane = zam == Some((Zona::Verzie, 2 * i + b));
+                let fill = if zamerane { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
+                k.obdlznik(o.x, o.y, o.w, o.h, o.h / 2.0, fill);
+                let (ik, kl) = if b == 0 {
+                    (Ikona::Prehrat, "s3.detail.prehrat")
+                } else {
+                    (Ikona::ZvukovaStopa, "s3.detail.stopy")
+                };
+                let ft = if ok { t.text } else { t.text_druhy };
+                k.ikona(ik, o.x + r(24.0), o.y + (o.h - s_ikony) / 2.0, s_ikony, ft);
+                k.text(
+                    texty::text(j, kl),
+                    o.x + r(24.0) + s_ikony + r(12.0),
+                    zakladna_v_strede(o.y, o.h, st.text),
+                    st.text,
+                    ft,
+                );
+                if zamerane {
+                    prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, o.h / 2.0);
+                }
+            }
+        }
+    }
+
+    /// Okno so zoznamom volieb (výber verzie, stĺpec stôp): panel, riadky, zvolená s fajkou, kurzor s rámikom.
+    #[allow(clippy::too_many_arguments)]
+    fn zoznam_volieb(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        x: f32,
+        y: f32,
+        w: f32,
+        polozky: &[String],
+        zvolena: Option<usize>,
+        kurzor: Option<usize>,
+    ) -> f32 {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let rh = st.text.velkost + r(32.0);
+        let si = st.text.velkost * 1.1;
+        let mut yy = y;
+        for (i, p) in polozky.iter().enumerate() {
+            if yy + rh > H - TV_OKRAJ_Y {
+                break;
+            }
+            let zam = kurzor == Some(i);
+            if zam {
+                k.obdlznik(x, yy, w, rh, rh / 2.0, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            }
+            if zvolena == Some(i) {
+                k.ikona(Ikona::Fajka, x + r(20.0), yy + (rh - si) / 2.0, si, t.text);
+            }
+            let tx = x + r(20.0) + si + r(14.0);
+            k.text(
+                &skrat(k, p, x + w - tx - r(20.0), st.text),
+                tx,
+                zakladna_v_strede(yy, rh, st.text),
+                st.text,
+                t.text,
+            );
+            if zam {
+                prvky_tv::zameranie(k, t, x, yy, w, rh, rh / 2.0);
+            }
+            yy += rh + r(6.0);
+        }
+        yy
+    }
+
+    fn okno_verzie(&self, k: &mut Kreslic, v: &Vzhlad, c: usize) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let mut polozky = vec![self.meno_volby_verzie(j, None)];
+        for (i, ver) in self.detail.verzie.iter().enumerate() {
+            polozky.push(self.meno_verzie(j, i, ver));
+        }
+        let rh = st.text.velkost + r(32.0);
+        let si = st.text.velkost * 1.1;
+        let w =
+            polozky.iter().map(|p| k.sirka(p, st.text)).fold(0.0, f32::max) + si + r(74.0) + 2.0 * r(24.0);
+        let w = w.min(W - 2.0 * TV_OKRAJ_X);
+        let h = polozky.len() as f32 * (rh + r(6.0)) - r(6.0) + 2.0 * r(24.0);
+        let i = self.druhy.iter().position(|d| *d == DruhTlacidla::Verzia).unwrap_or(0);
+        let o = self.tlacidlo_obd(i);
+        let x = o.x.min(W - TV_OKRAJ_X - w).max(TV_OKRAJ_X);
+        let y = if o.y + o.h + r(12.0) + h <= H - TV_OKRAJ_Y {
+            o.y + o.h + r(12.0)
+        } else {
+            (o.y - r(12.0) - h).max(TV_OKRAJ_Y)
+        };
+        k.clona(0.0, 0.0, W, H, 0x000000, 110);
+        k.tien(x, y, w, h, R_VELKE, 28.0, t.tien.max(6));
+        k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
+        k.lem_svetla(x, y, w, h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+        let zvolena = Some(self.zvolena_verzia.map_or(0, |v| v + 1));
+        self.zoznam_volieb(k, v, x + r(24.0), y + r(24.0), w - 2.0 * r(24.0), &polozky, zvolena, Some(c));
+    }
+
+    fn okno_stop(&self, k: &mut Kreslic, v: &Vzhlad, verzia: usize, stlpec: usize, kurzor: usize) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let stopy = self.stopy_verzie(j, verzia);
+        let (zv, ti) = self.stopy.get(&verzia).copied().unwrap_or((None, None));
+        // predvolené: predvolený zvuk zo súboru, titulky vypnuté (rozhodne server)
+        let zvolene = [zv.or(Some(0)).filter(|_| !stopy[0].is_empty()), ti.or(Some(0))];
+        let x = TV_OKRAJ_X + r(80.0);
+        let w = W - 2.0 * x;
+        let y = TV_OKRAJ_Y + r(40.0);
+        let h = H - 2.0 * y;
+        k.clona(0.0, 0.0, W, H, 0x000000, 150);
+        k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));
+        k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
+        k.lem_svetla(x, y, w, h, R_VELKE, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+        let p = r(32.0);
+        let meno =
+            self.detail.verzie.get(verzia).map(|ver| self.meno_verzie(j, verzia, ver)).unwrap_or_default();
+        let nadpis = texty::text_s(j, "s3.detail.stopy_verzie", &[("verzia", &meno)]);
+        let z = prvy_pod(y, p, st.nadpis) - (orchidea_pismo::HORE - 1.0) * st.nadpis.velkost;
+        k.text(&skrat(k, &nadpis, w - 2.0 * p, st.nadpis), x + p, z, st.nadpis, t.text);
+        let sw = (w - 3.0 * p) / 2.0;
+        let zs = pod(z, st.nadpis, r(24.0), st.text);
+        for (s, kl) in ["s3.detail.zvuk", "s3.detail.titulky"].iter().enumerate() {
+            let sx = x + p + s as f32 * (sw + p);
+            k.text(texty::text(j, kl), sx, zs, st.text, t.text_druhy);
+            let yy = spodok(zs, st.text) + r(16.0);
+            let pol: Vec<String> = stopy[s].iter().map(|(t, _)| t.clone()).collect();
+            let kur = (s == stlpec).then_some(kurzor);
+            self.zoznam_volieb(k, v, sx, yy, sw, &pol, zvolene[s], kur);
         }
     }
 }
@@ -1001,9 +2463,10 @@ fn oznacenie_dielu(j: Jazyk, p: &SuhrnPolozky) -> Option<String> {
     Some(texty::text_s(j, "s3.polozka.diel", &[("sezona", &s.to_string()), ("diel", &d)]))
 }
 
-/// Obrázok na celú obrazovku (vyplní ju, stred ostane v strede) zmiešaný do plátna s krytím: 0 vľavo od `xa`,
-/// plné od `xa + fx`; 0 pod `yb`, plné nad `yb − fy` (body). Bilineárne vzorkovanie.
-fn pozadie_s_maskou(k: &mut Kreslic, o: Obrazok, xa: f32, fx: f32, yb: f32, fy: f32) {
+/// Obrázok na celú obrazovku (vyplní ju, stred ostane v strede) zmiešaný do plátna s krytím: `POZADIE_VLAVO`
+/// vľavo od `x0`, plynulo do `POZADIE_VPRAVO` pri `x1`; 0 pod `yb`, plné nad `yb − fy` (body). Bilineárne
+/// vzorkovanie.
+fn pozadie_s_maskou(k: &mut Kreslic, o: Obrazok, x0: f32, x1: f32, yb: f32, fy: f32) {
     if o.w == 0 || o.h == 0 {
         return;
     }
@@ -1011,9 +2474,14 @@ fn pozadie_s_maskou(k: &mut Kreslic, o: Obrazok, xa: f32, fx: f32, yb: f32, fy: 
     let (pw, ph) = (k.p.sirka, k.p.vyska);
     let s = (pw as f32 / o.w as f32).max(ph as f32 / o.h as f32);
     let (ox, oy) = ((pw as f32 - o.w as f32 * s) / 2.0, (ph as f32 - o.h as f32 * s) / 2.0);
-    let x0 = ((xa * m).floor().max(0.0) as usize).min(pw);
     let y1 = ((yb * m).ceil().max(0.0) as usize).min(ph);
     let vzorka = |x: usize, y: usize| o.body[y.min(o.h - 1) * o.w + x.min(o.w - 1)];
+    let ax: Vec<f32> = (0..pw)
+        .map(|px| {
+            let u = hladko(((px as f32 + 0.5) / m - x0) / (x1 - x0).max(1.0));
+            POZADIE_VLAVO + (POZADIE_VPRAVO - POZADIE_VLAVO) * u
+        })
+        .collect();
     for py in 0..y1 {
         let ay = hladko((yb - (py as f32 + 0.5) / m) / fy);
         if ay <= 0.0 {
@@ -1021,8 +2489,8 @@ fn pozadie_s_maskou(k: &mut Kreslic, o: Obrazok, xa: f32, fx: f32, yb: f32, fy: 
         }
         let sy = ((py as f32 + 0.5 - oy) / s - 0.5).clamp(0.0, o.h as f32 - 1.0);
         let (iy, fyy) = (sy as usize, sy.fract());
-        for px in x0..pw {
-            let a = ay * hladko(((px as f32 + 0.5) / m - xa) / fx);
+        for (px, &axp) in ax.iter().enumerate() {
+            let a = ay * axp;
             if a <= 0.0 {
                 continue;
             }

@@ -2543,6 +2543,19 @@ impl RelaciaS3 {
             }
             // C 6. 12.: karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka zapojí F (A 7456077686)
             A::ZobrazVsetko(_) => v.zaznam.push("S3: Zobraziť všetko – zatiaľ nezapojené".into()),
+            // C 6. 12.: detail – verzia a stopy; kým F nezapojí verziu a stopy do plánu, prehrá sa ako doteraz
+            A::PrehrajVolbu { id, od_zaciatku, .. } => {
+                v.zaznam.push(
+                    "S3: prehrať so zvolenou verziou/stopami – verzia a stopy zatiaľ nezapojené".into(),
+                );
+                self.film = Some(id.clone());
+                v.prikazy.push(PrikazS3::Plan { polozka: id, od_zaciatku });
+            }
+            // C 6. 12.: detail – Pozreté, Obľúbené, Chcem vidieť, Do zoznamu zapojí F
+            A::Oznac { co, zapnut, .. } => {
+                v.zaznam.push(format!("S3: označiť {co:?} = {zapnut} – zatiaľ nezapojené"))
+            }
+            A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
         }
     }
 

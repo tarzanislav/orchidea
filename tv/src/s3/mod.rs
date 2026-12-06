@@ -23,7 +23,7 @@ pub mod titulky_pgs;
 pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
-pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
+pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
 pub use kniznica::{KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
 pub use nastavenia::{
@@ -70,6 +70,38 @@ pub enum AkciaS3 {
     /// karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka (identifikátor bloku; hostiteľ
     /// otvorí knižnicu s triedením alebo zoznam podľa bloku – A 7456077686)
     ZobrazVsetko(String),
+    /// prehrať so zvolenou verziou alebo stopami (detail – Verzie, Stopy): `verzia` = `media_file_id`, `zvuk` =
+    /// index zvukového prúdu, `titulky` = zvolené titulky (`None` = podľa servera)
+    PrehrajVolbu {
+        id: String,
+        od_zaciatku: bool,
+        verzia: Option<String>,
+        zvuk: Option<u32>,
+        titulky: Option<StopaTitulkov>,
+    },
+    /// označiť položku (detail – okrúhle tlačidlá): `zapnut` = nový stav; obrazovka ho ukáže hneď, server ho
+    /// potvrdí novými údajmi detailu
+    Oznac { id: String, co: Oznacenie, zapnut: bool },
+    /// pridať položku do zoznamu (detail – Do zoznamu): hostiteľ otvorí výber zoznamu (Moje zoznamy)
+    DoZoznamu(String),
+}
+
+/// Čo sa na položke označuje (detail – okrúhle tlačidlá).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Oznacenie {
+    Pozrete,
+    Oblubene,
+    ChcemVidiet,
+}
+
+/// Titulky zvolené v okne Stopy pred prehraním.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopaTitulkov {
+    Vypnute,
+    /// vložené titulky – index prúdu v súbore
+    Prud(u32),
+    /// externé titulky – identifikátor stopy zo servera
+    Externa(String),
 }
 
 /// Obrázok, ktorý má hostiteľ stiahnuť (`Klient::adresa_obrazka(odkaz, Some(šírka × mierka))` + `otvor`),

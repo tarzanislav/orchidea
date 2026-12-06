@@ -10,10 +10,12 @@ mod obrazky;
 #[path = "../examples/navrh_domova/ukazka.rs"]
 mod ukazka;
 
-use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
-use orchidea_tv::s3::{AkciaS3, DetailS3, UdalostDetailuS3, ZonaDetailu};
+use orchidea_tv::s3::{
+    AkciaS3, DetailS3, OknoDetailu, Oznacenie, StopaTitulkov, UdalostDetailuS3, ZonaDetailu,
+};
 use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
@@ -71,27 +73,172 @@ fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
         && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
 }
 
+/// Tlačidlo hlavnej časti podľa poradia (film: Pokračovať, Od začiatku, Verzia, Pozreté, Obľúbené, Chcem vidieť,
+/// Do zoznamu).
+fn na_tlacidlo(d: &mut DetailS3, i: usize) {
+    if d.zameranie().map(|z| z.0) != Some(ZonaDetailu::Tlacidla) {
+        kluc(d, Kluc::Spat);
+    }
+    while d.zameranie().is_some_and(|z| z.1 > 0) {
+        kluc(d, Kluc::Vlavo);
+    }
+    for _ in 0..i {
+        kluc(d, Kluc::Vpravo);
+    }
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, i)));
+}
+
 #[test]
 fn film_tlacidla_a_akcie() {
     let mut d = film(StupnicaTv::REFERENCNA);
     assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)));
     assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::Prehraj { id: "m2".into(), od_zaciatku: false });
     assert!(matches!(kluc(&mut d, Kluc::Vpravo), AkciaS3::Prekresli(_)));
-    assert_eq!(kluc(&mut d, Kluc::Vpravo), AkciaS3::Nic);
     assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::Prehraj { id: "m2".into(), od_zaciatku: true });
-    assert_eq!(kluc(&mut d, Kluc::Dole), AkciaS3::Nic, "film nemá sezóny");
+    // okrúhle tlačidlá: stav sa ukáže hneď, hostiteľ dostane príkaz
+    na_tlacidlo(&mut d, 4);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::Oblubene, zapnut: true }
+    );
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::Oblubene, zapnut: false }
+    );
+    na_tlacidlo(&mut d, 5);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::ChcemVidiet, zapnut: true }
+    );
+    na_tlacidlo(&mut d, 6);
+    assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::DoZoznamu("m2".into()));
+    // výber verzie: okno, druhá verzia → Prehrať s verziou
+    na_tlacidlo(&mut d, 2);
+    kluc(&mut d, Kluc::Ok);
+    assert_eq!(d.okno(), OknoDetailu::Verzia(0));
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Ok);
+    assert_eq!(d.okno(), OknoDetailu::Ziadne);
+    na_tlacidlo(&mut d, 0);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::PrehrajVolbu {
+            id: "m2".into(),
+            od_zaciatku: false,
+            verzia: Some("v2".into()),
+            zvuk: None,
+            titulky: None
+        }
+    );
+    // pozreté: zmizne Od začiatku, zameranie ostane na Pozreté
+    na_tlacidlo(&mut d, 3);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::Pozrete, zapnut: true }
+    );
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 2)));
     assert_eq!(kluc(&mut d, Kluc::Spat), AkciaS3::Zavriet);
     assert!(d.potrebne_deti().is_empty());
-    // pozretý film: len Prehrať; chýbajúci súbor: žiadne tlačidlo
+    // chýbajúci súbor: bez Prehrať, okrúhle tlačidlá ostanú
     let mut f = ukazka::detail_filmu_s3();
-    f.suhrn.pouzivatel.pozrete = true;
-    let mut d = DetailS3::novy(f.clone(), StupnicaTv::REFERENCNA);
-    assert_eq!(kluc(&mut d, Kluc::Vpravo), AkciaS3::Nic);
     f.suhrn.dostupne = false;
     let mut d = DetailS3::novy(f, StupnicaTv::REFERENCNA);
-    assert_eq!(d.zameranie(), None);
-    assert_eq!(kluc(&mut d, Kluc::Ok), AkciaS3::Nic);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::Oznac { id: "m2".into(), co: Oznacenie::Pozrete, zapnut: true }
+    );
     assert_eq!(kluc(&mut d, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+/// Tvorcovia, herci (fotky sa pýtajú raz), verzie a okno Stopy: Prehrať verziu so zvolenou zvukovou stopou
+/// a titulkami.
+#[test]
+fn film_tvorcovia_herci_verzie_a_stopy() {
+    let mut d = DetailS3::novy(ukazka::detail_filmu_s3(), StupnicaTv::REFERENCNA);
+    let z = d.potrebne_obrazky();
+    assert!(z.iter().any(|z| z.id == "m2" && z.odkaz == "/b/m2"), "pozadie");
+    assert!(z.iter().any(|z| z.id == "m2#plagat" && z.odkaz == "/p/m2"), "plagát");
+    assert!(z.iter().any(|z| z.id == "m2#herec#0" && z.odkaz == "/o/1"), "fotka herca");
+    assert!(!z.iter().any(|z| z.id == "m2#herec#3"), "herec bez fotky");
+    assert!(d.potrebne_obrazky().is_empty(), "každý obrázok raz");
+    obsluz(&mut d);
+    // dole: druhý riadok tlačidiel, tvorcovia, herci, verzie
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 2)));
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tvorcovia, 0)));
+    kluc(&mut d, Kluc::Vpravo);
+    kluc(&mut d, Kluc::Vpravo);
+    kluc(&mut d, Kluc::Vpravo);
+    assert_eq!(kluc(&mut d, Kluc::Vpravo), AkciaS3::Nic, "štyria tvorcovia");
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Herci, 0)));
+    for _ in 0..7 {
+        kluc(&mut d, Kluc::Vpravo);
+    }
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Herci, 7)));
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Verzie, 0)));
+    // Stopy prvej verzie: zvuk 2 (angličtina DTS-HD MA), titulky češtiny (vynútené)
+    kluc(&mut d, Kluc::Vpravo);
+    kluc(&mut d, Kluc::Ok);
+    assert_eq!(d.okno(), OknoDetailu::Stopy { verzia: 0, stlpec: 0, kurzor: 0 });
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Ok);
+    kluc(&mut d, Kluc::Vpravo);
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Dole);
+    kluc(&mut d, Kluc::Ok);
+    kluc(&mut d, Kluc::Spat);
+    assert_eq!(d.okno(), OknoDetailu::Ziadne);
+    kluc(&mut d, Kluc::Vlavo);
+    assert_eq!(
+        kluc(&mut d, Kluc::Ok),
+        AkciaS3::PrehrajVolbu {
+            id: "m2".into(),
+            od_zaciatku: false,
+            verzia: Some("v1".into()),
+            zvuk: Some(2),
+            titulky: Some(StopaTitulkov::Prud(5))
+        }
+    );
+    // druhá verzia
+    kluc(&mut d, Kluc::Dole);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Verzie, 2)));
+    assert_eq!(kluc(&mut d, Kluc::Dole), AkciaS3::Nic, "posledná verzia");
+    // Prehrať hore použije zvolené stopy preferovanej verzie
+    kluc(&mut d, Kluc::Spat);
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 2)));
+    na_tlacidlo(&mut d, 0);
+    assert!(matches!(kluc(&mut d, Kluc::Ok), AkciaS3::PrehrajVolbu { zvuk: Some(2), .. }));
+}
+
+/// Myš: pohyb zameria prvok pod kurzorom, stlačenie = OK, koliesko = ďalšia časť stránky.
+#[test]
+fn mys_zameria_stlaci_a_posunie() {
+    let mut d = film(StupnicaTv::REFERENCNA);
+    kluc(&mut d, Kluc::Vpravo);
+    let o = {
+        let mut d2 = d.clone();
+        kluc(&mut d2, Kluc::Vlavo);
+        d2.zamerany_prvok().unwrap()
+    };
+    let (cx, cy) = (o.x + o.w / 2.0, o.y + o.h / 2.0);
+    assert!(matches!(d.udalost(UdalostDetailuS3::Mys(Mys::Pohyb { x: cx, y: cy })), AkciaS3::Prekresli(_)));
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Tlacidla, 0)));
+    assert_eq!(d.udalost(UdalostDetailuS3::Mys(Mys::Pohyb { x: cx, y: cy })), AkciaS3::Nic);
+    assert_eq!(
+        d.udalost(UdalostDetailuS3::Mys(Mys::Stlacenie { x: cx, y: cy })),
+        AkciaS3::Prehraj { id: "m2".into(), od_zaciatku: false }
+    );
+    d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
+    assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Tvorcovia));
+    d.udalost(UdalostDetailuS3::Mys(Mys::Koliesko { riadky: 1 }));
+    assert_eq!(d.zameranie().map(|z| z.0), Some(ZonaDetailu::Herci));
+    let o = d.zamerany_prvok().unwrap();
+    d.udalost(UdalostDetailuS3::Mys(Mys::Pohyb { x: o.x + o.w * 1.5 + 30.0, y: o.y + o.h / 2.0 }));
+    assert_eq!(d.zameranie(), Some((ZonaDetailu::Herci, 1)));
 }
 
 #[test]
@@ -181,11 +328,42 @@ fn kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
                 front.push(d2);
             }
         }
-        // 1 tlačidlo, 3 sezóny, diely: S1 5, S2 7, špeciály 2
+        // 5 tlačidiel, 3 sezóny, diely: S1 5, S2 7, špeciály 2
         let pocet = |zona: &str| videne.iter().filter(|(z, _)| z.contains(zona)).count();
-        assert_eq!(pocet("Tlacidla"), 3, "{}: tlačidlo pri každej sezóne", vp.text());
+        assert_eq!(pocet("Tlacidla"), 5 * 3, "{}: 5 tlačidiel pri každej sezóne", vp.text());
         assert_eq!(pocet("Sezony"), 3, "{}", vp.text());
         assert_eq!(pocet("Diely"), 5 + 7 + 2, "{}", vp.text());
+    }
+}
+
+/// Film: každé tlačidlo, tvorca, herec a tlačidlo verzie je dosiahnuteľné a po presune celé v bezpečnej ploche.
+#[test]
+fn film_kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let mut videne = BTreeSet::new();
+        let mut front = vec![film(stupnica(vp))];
+        while let Some(d) = front.pop() {
+            let Some(z) = d.zameranie() else { continue };
+            if !videne.insert(format!("{z:?}")) {
+                continue;
+            }
+            let o = d.zamerany_prvok().unwrap();
+            assert!(
+                v_bezpecnej_ploche(o.x, o.y, o.w, o.h),
+                "{} {z:?}: {o:?} mimo bezpečnej plochy",
+                vp.text()
+            );
+            for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
+                let mut d2 = d.clone();
+                kluc(&mut d2, k);
+                front.push(d2);
+            }
+        }
+        let pocet = |zona: &str| videne.iter().filter(|z| z.contains(zona)).count();
+        assert_eq!(pocet("Tlacidla"), 7, "{}", vp.text());
+        assert_eq!(pocet("Tvorcovia"), 4, "{}", vp.text());
+        assert_eq!(pocet("Herci"), 8, "{}", vp.text());
+        assert_eq!(pocet("Verzie"), 4, "{}", vp.text());
     }
 }
 
@@ -210,7 +388,26 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         kluc(&mut s2, Kluc::Dole);
         kluc(&mut s2, Kluc::Dole);
         kluc(&mut s2, Kluc::Vpravo);
-        let stavy = [film(st), serial(st), s2];
+        // film posunutý k tvorcom, hercom a verziám; okno verzie a okno Stopy
+        let posun = |kroky: &[Kluc]| {
+            let mut d = film(st);
+            for k in kroky {
+                kluc(&mut d, *k);
+            }
+            d
+        };
+        use Kluc::{Dole as D, Ok as O, Vpravo as P};
+        let stavy = [
+            film(st),
+            serial(st),
+            s2,
+            posun(&[D, D]),
+            posun(&[D, D, D, P, P]),
+            posun(&[D, D, D, D]),
+            posun(&[D, D, D, D, D, P]),
+            posun(&[P, P, O, D]),
+            posun(&[D, D, D, D, P, O, D, O, P]),
+        ];
         for j in jazyky {
             for t in &temy {
                 for (n, d) in stavy.iter().enumerate() {
@@ -231,7 +428,7 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
                     }
                     let texty: Vec<&Meranie> =
                         merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
-                    assert!(texty.len() >= 4, "{meno}: málo textov ({})", texty.len());
+                    assert!(texty.len() >= 3, "{meno}: málo textov ({})", texty.len());
                     for m in &texty {
                         assert!(
                             v_bezpecnej_ploche(m.x, m.y, m.w, m.h),

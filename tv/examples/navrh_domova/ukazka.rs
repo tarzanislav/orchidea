@@ -166,7 +166,33 @@ pub fn detail_filmu_s3() -> lyra_s3::typy::DetailPolozky {
         "images":{"poster":"/p/m2","backdrop":"/b/m2"},"badges":["4K","HDR","Atmos"],
         "user_data":{"position_ms":4200000,"progress":0.62},
         "genres":["Dráma",{"name":"Mysteriózny"}],"runtime_minutes":112,"age_rating":"12+",
-        "preferred_version_id":"v1","versions":[{"id":"v1","label":"4K HDR","duration_ms":6720000}]}"#;
+        "original_title":"Polar Night",
+        "cast":[{"name":"Mária Horská","character":"Ema Lindová","image":"/o/1","person_id":"p1"},
+                {"name":"Tomáš Vrba","character":"Kapitán Ruud","image":"/o/2","person_id":"p2"},
+                {"name":"Lenka Ševčíková","character":"Dr. Saskia","image":"/o/3","person_id":"p3"},
+                {"name":"Ondrej Kalina","character":"Jonas","person_id":"p4"},
+                {"name":"Petra Malá","character":"Hlas v rádiu","image":"/o/5","person_id":"p5"},
+                {"name":"Juraj Benko","character":"Mechanik","image":"/o/6","person_id":"p6"},
+                {"name":"Iveta Krásna","character":"Matka","image":"/o/7","person_id":"p7"},
+                {"name":"Marek Dlhý","character":"Pilot","image":"/o/8","person_id":"p8"}],
+        "crew":[{"name":"Anna Severová","job":"Director"},{"name":"Anna Severová","job":"Screenplay"},
+                {"name":"Pavol Žiak","job":"Screenplay"},{"name":"Viktor Rosa","job":"Original Music Composer"},
+                {"name":"Kristína Hájová","job":"Director of Photography"},{"name":"Igor Lesný","job":"Editor"}],
+        "preferred_version_id":"v1","versions":[
+          {"id":"v1","label":"4K HDR","container":"mkv","duration_ms":6720000,"size":18400000000,
+           "resolution_class":"4k","hdr_formats":["HDR10"],"audio_languages":["slk","eng"],
+           "subtitle_languages":["slk","ces","eng"],
+           "streams":[{"index":0,"kind":"video","codec":"hevc","width":3840,"height":2160,"hdr_formats":["HDR10"]},
+             {"index":1,"kind":"audio","codec":"eac3","channels":6,"language":"slk","is_default":true},
+             {"index":2,"kind":"audio","codec":"dts","profile":"DTS-HD MA","channels":8,"language":"eng"},
+             {"index":3,"kind":"audio","codec":"aac","channels":2,"language":"slk","is_commentary":true,"title":"Komentár režisérky"},
+             {"index":4,"kind":"subtitle","codec":"subrip","language":"slk"},
+             {"index":5,"kind":"subtitle","codec":"subrip","language":"ces","is_forced":true},
+             {"index":6,"kind":"subtitle","codec":"subrip","language":"eng","is_sdh":true}]},
+          {"id":"v2","container":"mp4","duration_ms":6715000,"size":4200000000,"resolution_class":"1080p",
+           "streams":[{"index":0,"kind":"video","codec":"h264","width":1920,"height":1080},
+             {"index":1,"kind":"audio","codec":"aac","channels":2,"language":"slk","is_default":true},
+             {"index":2,"kind":"subtitle","codec":"subrip","language":"slk"}]}]}"#;
     lyra_s3::typy::rozober_detail(json.as_bytes()).expect("ukážkový detail filmu")
 }
 
