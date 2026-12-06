@@ -13,6 +13,16 @@ pub const CIK_CAK_8X8: [usize; 64] = [
     46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
+/// Poradie poľa 4 × 4 pre makrobloky poľa (8.5.6, tab. 8-13, riadok „field“): index skenovania → raster.
+pub const POLE_4X4: [usize; 16] = [0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15];
+
+/// Poradie poľa 8 × 8 pre makrobloky poľa (8.5.7, tab. 8-14, riadok „field“): index skenovania → raster.
+pub const POLE_8X8: [usize; 64] = [
+    0, 8, 16, 1, 9, 24, 32, 17, 2, 25, 40, 48, 56, 33, 10, 3, 18, 41, 49, 57, 26, 11, 4, 19, 34, 42, 50, 58,
+    27, 12, 5, 20, 35, 43, 51, 59, 28, 13, 6, 21, 36, 44, 52, 60, 29, 14, 22, 37, 45, 53, 61, 30, 7, 15, 38,
+    46, 54, 62, 23, 31, 39, 47, 55, 63,
+];
+
 /// normAdjust4x4 – hodnoty v (8-315): stĺpce pre polohy (párna, párna), (nepárna, nepárna), ostatné.
 const V4: [[i32; 3]; 6] =
     [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]];
@@ -242,9 +252,16 @@ mod skusky {
     /// Poradie cik-cak 8 × 8 je permutácia a ploché matice dávajú 16 · normAdjust.
     #[test]
     fn cik_cak_a_matice() {
-        let mut v = CIK_CAK_8X8.to_vec();
+        for t in [&CIK_CAK_8X8[..], &POLE_8X8[..]] {
+            let mut v = t.to_vec();
+            v.sort_unstable();
+            assert_eq!(v, (0..64).collect::<Vec<_>>());
+        }
+        let mut v = POLE_4X4.to_vec();
         v.sort_unstable();
-        assert_eq!(v, (0..64).collect::<Vec<_>>());
+        assert_eq!(v, (0..16).collect::<Vec<_>>());
+        // pole 4 × 4 ide najprv dolu (c10 = riadok 1), pole 8 × 8 končí rovnako ako cik-cak
+        assert_eq!((POLE_4X4[1], POLE_8X8[1], POLE_8X8[63]), (4, 8, 63));
         let k = Kvantovanie::nove(None);
         assert_eq!(
             (k.ls4[0][0][0], k.ls4[3][5][5], k.ls8[1][0][0], k.ls8[0][5][9]),
