@@ -1,8 +1,8 @@
 //! Aritmetické dekódovanie CABAC (9.3.1.2, 9.3.3.2): inicializácia kontextov (9.3.1.1), DecodeDecision,
 //! DecodeBypass, DecodeTerminate a obnova (RenormD).
 //!
-//! Tabuľky rangeTabLPS (tab. 9-44) a transIdxLPS (tab. 9-45) sú prepísané z normy; overujú sa výpisom normy
-//! (ručný postup h264-zdroje) a bitovou zhodou s nezávislým rozhodcom v CI. Hodnoty m, n pre inicializáciu
+//! Tabuľky rangeTabLPS (tab. 9-44) a transIdxLPS (tab. 9-45) sú prepísané z normy a 6. 12. strojovo porovnané
+//! s výpisom normy (ručný postup h264-zdroje, strany 302–303) – zhodné; potvrdzuje ich aj bitová zhoda v CI. Hodnoty m, n pre inicializáciu
 //! kontextov (tab. 9-12 až 9-33) sú v module [`crate::cabac_init`].
 
 use orchidea_jadro::{Chyba, Vysledok};
