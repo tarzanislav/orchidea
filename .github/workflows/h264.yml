@@ -206,7 +206,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: toky/jvt
-          key: h264-jvt-${{ steps.zoznam.outputs.kluc }}
+          key: h264-jvt-v2-${{ steps.zoznam.outputs.kluc }}
       - name: Toky normy JVT – bitová zhoda s referenčným výstupom normy (informatívne)
         shell: bash
         timeout-minutes: 40
@@ -215,16 +215,21 @@ jobs:
           sh nastroje/balicky.sh unzip
           zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
           mkdir -p toky/jvt
-          while read -r z; do
-            m=$(basename "${z%.zip}")
-            [ -d "toky/jvt/$m" ] && continue
-            if curl -sSfL --retry 3 -o "toky/$m.zip" "$zaklad/$z"; then
+          # sťahovanie súbežne (server je pomalý – po jednom to trvalo viac ako 40 min), najviac 5 min na balík
+          stiahni() {
+            z=$1; m=$(basename "${z%.zip}")
+            [ -d "toky/jvt/$m" ] && return 0
+            if curl -sSfL --retry 2 --max-time 300 -o "toky/$m.zip" "$zaklad/$z"; then
               unzip -qo "toky/$m.zip" -d "toky/jvt/$m" || echo "::warning::$m: nedá sa rozbaliť"
               rm -f "toky/$m.zip"
             else
-              echo "::warning::$m: nepodarilo sa stiahnuť"
+              rm -f "toky/$m.zip"; echo "::warning::$m: nepodarilo sa stiahnuť"
             fi
-          done < zoznam.txt
+          }
+          export -f stiahni
+          export zaklad
+          xargs -P 12 -I{} bash -c 'stiahni "$1"' _ {} < zoznam.txt
+          echo "rozbalených balíkov: $(find toky/jvt -mindepth 1 -maxdepth 1 -type d | wc -l)"
           d=target/release/examples/h264_dekoduj
           shopt -s nullglob
           touch jvt.md
@@ -238,7 +243,7 @@ jobs:
             if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
               ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md; continue
             fi
-            if vystup=$("$d" "$tok" moj.yuv 2>&1); then
+            if vystup=$(timeout 120 "$d" "$tok" moj.yuv 2>&1); then
               if cmp -s moj.yuv "$ref"; then
                 zhoda=$((zhoda + 1)); echo "| $m | $vystup | zhoda |" >> jvt.md
               else
