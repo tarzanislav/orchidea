@@ -16,11 +16,18 @@ const CBF_OFF: [usize; 5] = [0, 4, 8, 12, 16];
 const SIG_OFF: [usize; 5] = [0, 15, 29, 44, 47];
 const ABS_OFF: [usize; 5] = [0, 10, 20, 30, 39];
 
-/// ctxIdxInc pre significant_coeff_flag (snímky) a last_significant_coeff_flag blokov 8 × 8 podľa levelListIdx
-/// (tab. 9-43).
+/// ctxIdxInc pre significant_coeff_flag (snímkové makrobloky) a last_significant_coeff_flag blokov 8 × 8 podľa
+/// levelListIdx (tab. 9-43; 6. 12. strojovo porovnané s výpisom normy, strana 297 – zhodné).
 const SIG8: [u8; 63] = [
     0, 1, 2, 3, 4, 5, 5, 4, 4, 3, 3, 4, 4, 4, 5, 5, 4, 4, 4, 4, 3, 3, 6, 7, 7, 7, 8, 9, 10, 9, 8, 7, 7, 6,
     11, 12, 13, 11, 6, 7, 8, 9, 14, 10, 9, 8, 6, 11, 12, 13, 11, 6, 9, 14, 10, 9, 11, 12, 13, 11, 14, 10, 12,
+];
+/// ctxIdxInc pre significant_coeff_flag blokov 8 × 8 poľových makroblokov (tab. 9-43, vygenerované z výpisu normy).
+#[allow(dead_code)]
+const SIG8_POLE: [u8; 63] = [
+    0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 7, 7, 8, 4, 5, 6, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 11, 12, 11,
+    9, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 13, 13, 9, 9, 10, 10, 8, 13, 13, 9, 9, 10, 10, 14, 14, 14,
+    14, 14,
 ];
 const LAST8: [u8; 63] = [
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3,

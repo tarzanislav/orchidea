@@ -214,8 +214,16 @@ impl DekoderRezu<'_> {
         if !matches!(self.rez.typ, TypRezu::I | TypRezu::P | TypRezu::B) {
             return Err(chyba("zatiaľ len rezy I, P a B"));
         }
-        if self.sps.bity_jasu != 8 || self.sps.typ_farby() != 1 {
+        if self.sps.bity_jasu != 8 || self.sps.bity_farby != 8 || self.sps.typ_farby() != 1 {
             return Err(chyba("zatiaľ len 8 bitov, 4:2:0"));
+        }
+        if self.sps.mbaff && !self.rez.pole {
+            return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ nie je podporované"));
+        }
+        if self.sps.bezstratovy_qp0 {
+            return Err(chyba(
+                "bezstratové kódovanie (qpprime_y_zero_transform_bypass) zatiaľ nie je podporované",
+            ));
         }
         if self.pps.skupiny_rezov.is_some() {
             return Err(chyba("skupiny rezov (FMO) zatiaľ nie sú podporované"));
