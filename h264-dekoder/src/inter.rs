@@ -35,8 +35,14 @@ fn nacitaj<P: Rovina + ?Sized, T: Copy + From<u8>, const R: usize, const C: usiz
 ) {
     let (sirka, vyska) = (p.sirka(), p.vyska());
     let vnutri_x = x0 >= 0 && x0 as usize + w <= sirka;
+    // posledný súvislý úsek riadkov (pás) – hľadá sa len pri prechode do ďalšieho
+    let mut usek: (&[u8], usize, usize) = (&[], 0, 0);
     for (r, riadok) in okno.iter_mut().enumerate().take(h) {
-        let zdroj = p.riadok((y0 + r as i32).clamp(0, vyska as i32 - 1) as usize);
+        let yy = (y0 + r as i32).clamp(0, vyska as i32 - 1) as usize;
+        if yy < usek.1 || yy >= usek.1 + usek.2 {
+            usek = p.usek(yy);
+        }
+        let zdroj = &usek.0[(yy - usek.1) * sirka..(yy - usek.1 + 1) * sirka];
         if vnutri_x {
             for (v, &z) in riadok.iter_mut().zip(&zdroj[x0 as usize..x0 as usize + w]) {
                 *v = T::from(z);
@@ -103,8 +109,13 @@ fn nacitaj_do<P: Rovina + ?Sized, const W: usize>(
 ) {
     let (sirka, vyska) = (p.sirka(), p.vyska());
     let vnutri_x = x0 >= 0 && x0 as usize + W <= sirka;
+    let mut usek: (&[u8], usize, usize) = (&[], 0, 0);
     for y in 0..h {
-        let zdroj = p.riadok((y0 + y as i32).clamp(0, vyska as i32 - 1) as usize);
+        let yy = (y0 + y as i32).clamp(0, vyska as i32 - 1) as usize;
+        if yy < usek.1 || yy >= usek.1 + usek.2 {
+            usek = p.usek(yy);
+        }
+        let zdroj = &usek.0[(yy - usek.1) * sirka..(yy - usek.1 + 1) * sirka];
         let o = &mut out[y * krok..y * krok + W];
         if vnutri_x {
             for (v, &z) in o.iter_mut().zip(&zdroj[x0 as usize..x0 as usize + W]) {
