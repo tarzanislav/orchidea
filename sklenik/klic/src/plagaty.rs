@@ -188,6 +188,16 @@ pub fn dekoduj(data: &[u8], sirka: usize) -> Option<Plagat> {
                 .unwrap_or(1);
             jpeg::citaj_zmensene(data, &limity(), mierka).ok()?
         }
+        // H46: WebP – farba zmenšená priamo z rovín Y, U, V (dekódovanie VP8 sa zmenšiť nedá)
+        Some(Format::Webp) => {
+            let p = orchidea_formaty::webp::citaj_popis(data, &limity()).ok()?;
+            let vyska = vyska_pre(p.sirka, p.vyska, sirka);
+            let mierka = [8, 4, 2, 1]
+                .into_iter()
+                .find(|&m| p.sirka / m >= sirka.min(p.sirka) && p.vyska / m >= vyska.min(p.vyska))
+                .unwrap_or(1);
+            orchidea_formaty::webp::citaj_zmensene(data, &limity(), mierka).ok()?
+        }
         _ => orchidea_formaty::citaj(data, &limity()).ok()?,
     };
     let o = orchidea_formaty::nahlad::na_zobrazenie(o).ok()?;

@@ -45,25 +45,45 @@ pub fn rozmery(data: &[u8]) -> Vysledok<(usize, usize)> {
 
 // ----------------------------------------------------------------------------------- booleovský dekodér
 
-/// Booleovský dekodér (RFC 6386, časť 7): okno 2 bajtov, rozsah 128–255. Za koncom údajov číta nuly.
+/// Booleovský dekodér (RFC 6386, časť 7), rozsah 128–255. Za koncom údajov číta nuly.
+///
+/// Namiesto okna 2 bajtov z normy drží `hodnota` až 8 načítaných bajtov a porovnáva sa s deliacim bodom
+/// posunutým o `bitov` (počet bitov pod porovnávanými 8). Porovnanie s číslom, ktoré má dolných `bitov` bitov
+/// nulových, dá rovnaký výsledok ako porovnanie len horných bitov – dekódované bity sú presne rovnaké ako
+/// s oknom 2 bajtov, ale bajty sa dopĺňajú zriedka (raz za 6 a viac bajtov).
 struct Bool<'a> {
     data: &'a [u8],
     poz: usize,
-    hodnota: u32,
+    hodnota: u64,
     rozsah: u32,
-    bitov: u32,
+    bitov: i32,
 }
 
 impl<'a> Bool<'a> {
     fn novy(data: &'a [u8]) -> Bool<'a> {
-        let b = |i: usize| data.get(i).copied().unwrap_or(0) as u32;
-        Bool { data, poz: 2, hodnota: b(0) << 8 | b(1), rozsah: 255, bitov: 0 }
+        let mut b = Bool { data, poz: 0, hodnota: 0, rozsah: 255, bitov: -8 };
+        b.dopln();
+        b
+    }
+
+    /// Doplní bajty, kým je pod porovnávanými bitmi aspoň 49 bitov (spolu najviac 64).
+    #[inline(never)]
+    fn dopln(&mut self) {
+        while self.bitov <= 48 {
+            let bajt = self.data.get(self.poz).copied().unwrap_or(0) as u64;
+            self.poz += 1;
+            self.hodnota = self.hodnota << 8 | bajt;
+            self.bitov += 8;
+        }
     }
 
     #[inline]
     fn bit(&mut self, p: u8) -> bool {
+        if self.bitov < 0 {
+            self.dopln();
+        }
         let delenie = 1 + (((self.rozsah - 1) * p as u32) >> 8);
-        let velke = delenie << 8;
+        let velke = (delenie as u64) << self.bitov;
         let vysledok = if self.hodnota >= velke {
             self.rozsah -= delenie;
             self.hodnota -= velke;
@@ -72,19 +92,10 @@ impl<'a> Bool<'a> {
             self.rozsah = delenie;
             false
         };
-        // normalizácia: rozsah späť na 128–255, po každých 8 bitoch ďalší bajt
-        let posun = self.rozsah.leading_zeros().saturating_sub(24);
-        if posun > 0 {
-            self.rozsah <<= posun;
-            self.hodnota <<= posun;
-            self.bitov += posun;
-            if self.bitov >= 8 {
-                self.bitov -= 8;
-                let bajt = self.data.get(self.poz).copied().unwrap_or(0) as u32;
-                self.poz += 1;
-                self.hodnota |= bajt << self.bitov;
-            }
-        }
+        // normalizácia: rozsah späť na 128–255 (deliaci bod sa posunie o rovnaký počet bitov)
+        let posun = self.rozsah.leading_zeros() - 24;
+        self.rozsah <<= posun;
+        self.bitov -= posun as i32;
         vysledok
     }
 
@@ -318,6 +329,7 @@ pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<Snimka> {
             let uvmod = b.strom(&tab::STROM_UV, &tab::PRAV_UV);
             let i16 = ymod != tab::B;
             let mut koef = [0i32; 25 * 16];
+            let mut stav = [Zvysok::Ziadny; 25];
             let nenulove = if preskoc {
                 nz_nad[mbx].vynuluj(i16);
                 nz_vlavo.vynuluj(i16);
@@ -331,9 +343,10 @@ pub fn dekoduj(data: &[u8], limity: &Limity) -> Vysledok<Snimka> {
                     &mut nz_nad[mbx],
                     &mut nz_vlavo,
                     &mut koef,
+                    &mut stav,
                 )
             };
-            rekonstruuj(&mut s, mbx, mby, mbw, ymod, &bmody, uvmod, &koef);
+            rekonstruuj(&mut s, mbx, mby, mbw, ymod, &bmody, uvmod, &koef, &stav);
             info[mby * mbw + mbx] = InfoMb { segment, b_pred: !i16, vnutri: !i16 || nenulove };
         }
     }
@@ -366,7 +379,32 @@ impl Nenulove {
     }
 }
 
-/// Koeficienty makrobloku: 16 blokov Y, 4 U, 4 V, prípadne Y2 (index 24). Vráti, či bol niektorý nenulový.
+/// Čo treba pripočítať k predikcii bloku 4 × 4 (zisťuje sa už pri čítaní koeficientov).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Zvysok {
+    /// všetky koeficienty nulové
+    Ziadny,
+    /// len jednosmerná zložka – rovnaká hodnota v celom bloku
+    Jednosmerny,
+    /// celá inverzná DCT
+    Cely,
+}
+
+/// Druh zvyšku podľa polohy konca bloku: za jednosmernou zložkou už nič nie je.
+#[inline]
+fn zvysok(koniec: usize, dc: i32) -> Zvysok {
+    if koniec > 1 {
+        Zvysok::Cely
+    } else if dc != 0 {
+        Zvysok::Jednosmerny
+    } else {
+        Zvysok::Ziadny
+    }
+}
+
+/// Koeficienty makrobloku: 16 blokov Y, 4 U, 4 V, prípadne Y2 (index 24). Vráti, či bol niektorý nenulový;
+/// do `stav` zapíše druh zvyšku každého bloku 0–23.
+#[allow(clippy::too_many_arguments)]
 fn koeficienty(
     b: &mut Bool,
     prav: &tab::Pravdepodobnosti,
@@ -375,6 +413,7 @@ fn koeficienty(
     nad: &mut Nenulove,
     vlavo: &mut Nenulove,
     koef: &mut [i32; 400],
+    stav: &mut [Zvysok; 25],
 ) -> bool {
     let mut nenulove = false;
     let prvy = if i16 {
@@ -399,6 +438,7 @@ fn koeficienty(
             let ctx = nad.y[x] as usize + vlavo.y[y] as usize;
             let i = y * 4 + x;
             let n = blok(b, &prav[druh], ctx, prvy, q.y1, &mut koef[i * 16..i * 16 + 16]);
+            stav[i] = zvysok(n, koef[i * 16]);
             let nz = n > prvy;
             nad.y[x] = nz;
             vlavo.y[y] = nz;
@@ -413,6 +453,7 @@ fn koeficienty(
                 let ctx = *n_nad as usize + *n_vlavo as usize;
                 let i = zaciatok + y * 2 + x;
                 let n = blok(b, &prav[2], ctx, 0, q.uv, &mut koef[i * 16..i * 16 + 16]);
+                stav[i] = zvysok(n, koef[i * 16]);
                 *n_nad = n > 0;
                 *n_vlavo = n > 0;
                 nenulove |= n > 0;
@@ -514,47 +555,96 @@ fn s1(x: i32) -> i32 {
     ((x as i64 * 35468) >> 16) as i32
 }
 
-/// Inverzná DCT bloku 4 × 4 pripočítaná k predikcii (14.4).
-fn idct_pripocitaj(k: &[i32], ciel: &mut [u8], krok: usize, poz: usize) {
-    if k.iter().all(|&v| v == 0) {
-        return;
-    }
-    let mut t = [0i32; 16];
-    if k[1..].iter().all(|&v| v == 0) {
-        t = [k[0]; 16];
-        // len jednosmerná zložka: rovnaký výsledok ako celá transformácia
-        for v in &mut t {
-            *v = (*v + 4) >> 3;
-        }
-    } else {
-        let mut m = [0i32; 16];
-        for i in 0..4 {
-            let a = k[i] + k[8 + i];
-            let b = k[i] - k[8 + i];
-            let c = s1(k[4 + i]) - c1(k[12 + i]);
-            let d = c1(k[4 + i]) + s1(k[12 + i]);
-            m[i] = a + d;
-            m[12 + i] = a - d;
-            m[4 + i] = b + c;
-            m[8 + i] = b - c;
-        }
-        for r in 0..4 {
-            let i = 4 * r;
-            let a = m[i] + m[i + 2];
-            let b = m[i] - m[i + 2];
-            let c = s1(m[i + 1]) - c1(m[i + 3]);
-            let d = c1(m[i + 1]) + s1(m[i + 3]);
-            t[i] = (a + d + 4) >> 3;
-            t[i + 3] = (a - d + 4) >> 3;
-            t[i + 1] = (b + c + 4) >> 3;
-            t[i + 2] = (b - c + 4) >> 3;
+/// Inverzná DCT bloku 4 × 4 pripočítaná k predikcii (14.4); `ciel` začína ľavým horným bodom bloku.
+fn idct_pripocitaj(k: &[i32; 16], ciel: &mut [u8], krok: usize) {
+    // Pri |koeficientoch| < 2^13 sú všetky medzivýsledky (aj súčiny s 35468) menšie ako 2^31 – stačí 32 bitov
+    // a výpočet ide po 4 pruhoch vektorovo; inak (poškodené alebo extrémne údaje) 64-bitové súčiny ako v norme.
+    let mala = k.iter().fold(0u32, |m, &v| m | (v + 8192) as u32) < 16384;
+    let t = if mala { idct_32(k) } else { idct_64(k) };
+    for (riadok, t) in ciel.chunks_mut(krok).zip(&t) {
+        for (p, &v) in riadok[..4].iter_mut().zip(t) {
+            *p = (*p as i32 + v).clamp(0, 255) as u8;
         }
     }
-    for r in 0..4 {
-        for c in 0..4 {
-            let p = &mut ciel[poz + r * krok + c];
-            *p = (*p as i32 + t[4 * r + c]).clamp(0, 255) as u8;
+}
+
+/// Štyri pruhy: operácia po pruhoch (prekladač ju vykoná jednou vektorovou inštrukciou).
+#[inline(always)]
+fn po4(a: [i32; 4], b: [i32; 4], f: impl Fn(i32, i32) -> i32) -> [i32; 4] {
+    let mut r = [0i32; 4];
+    for ((r, a), b) in r.iter_mut().zip(a).zip(b) {
+        *r = f(a, b);
+    }
+    r
+}
+
+/// Transpozícia 4 × 4.
+#[inline(always)]
+fn transponuj4(m: [[i32; 4]; 4]) -> [[i32; 4]; 4] {
+    std::array::from_fn(|c| [m[0][c], m[1][c], m[2][c], m[3][c]])
+}
+
+/// Jeden prechod inverznej DCT po 4 pruhoch: vstup 4 vektory (x0 … x3), výstup 4 vektory.
+#[inline(always)]
+fn idct_prechod(x: [[i32; 4]; 4]) -> [[i32; 4]; 4] {
+    let c1 = |x: i32| x + ((x * 20091) >> 16);
+    let s1 = |x: i32| (x * 35468) >> 16;
+    let a = po4(x[0], x[2], |p, q| p + q);
+    let b = po4(x[0], x[2], |p, q| p - q);
+    let c = po4(x[1], x[3], |p, q| s1(p) - c1(q));
+    let d = po4(x[1], x[3], |p, q| c1(p) + s1(q));
+    [po4(a, d, |p, q| p + q), po4(b, c, |p, q| p + q), po4(b, c, |p, q| p - q), po4(a, d, |p, q| p - q)]
+}
+
+/// Inverzná DCT v 32 bitoch: najprv stĺpce (pruh = stĺpec), potom riadky (pruh = riadok) – rovnaké vzorce
+/// ako `idct_64`.
+#[inline]
+fn idct_32(k: &[i32; 16]) -> [[i32; 4]; 4] {
+    let r = |i: usize| -> [i32; 4] { [k[4 * i], k[4 * i + 1], k[4 * i + 2], k[4 * i + 3]] };
+    // prvý prechod: riadky výsledku m (pruh = stĺpec), druhý na transponovanom m (pruh = riadok)
+    let m = idct_prechod([r(0), r(1), r(2), r(3)]);
+    let v = idct_prechod(transponuj4(m)).map(|v| v.map(|x| (x + 4) >> 3));
+    transponuj4(v)
+}
+
+/// Inverzná DCT so 64-bitovými súčinmi (pre ľubovoľné 16-bitové koeficienty).
+fn idct_64(k: &[i32; 16]) -> [[i32; 4]; 4] {
+    let mut m = [0i32; 16];
+    for i in 0..4 {
+        let a = k[i] + k[8 + i];
+        let b = k[i] - k[8 + i];
+        let c = s1(k[4 + i]) - c1(k[12 + i]);
+        let d = c1(k[4 + i]) + s1(k[12 + i]);
+        m[i] = a + d;
+        m[12 + i] = a - d;
+        m[4 + i] = b + c;
+        m[8 + i] = b - c;
+    }
+    std::array::from_fn(|r| {
+        let m = &m[4 * r..4 * r + 4];
+        let a = m[0] + m[2];
+        let b = m[0] - m[2];
+        let c = s1(m[1]) - c1(m[3]);
+        let d = c1(m[1]) + s1(m[3]);
+        [(a + d + 4) >> 3, (b + c + 4) >> 3, (b - c + 4) >> 3, (a - d + 4) >> 3]
+    })
+}
+
+/// Zvyšok bloku 4 × 4 pripočítaný k predikcii. Blok len s jednosmernou zložkou dá v celej transformácii všade
+/// (dc + 4) >> 3 – rovnaký výsledok bez výpočtu.
+#[inline]
+fn pripocitaj_zvysok(z: Zvysok, k: &[i32], ciel: &mut [u8], krok: usize) {
+    match z {
+        Zvysok::Ziadny => {}
+        Zvysok::Jednosmerny => {
+            let v = (k[0] + 4) >> 3;
+            for riadok in ciel.chunks_mut(krok).take(4) {
+                for p in &mut riadok[..4] {
+                    *p = (*p as i32 + v).clamp(0, 255) as u8;
+                }
+            }
         }
+        Zvysok::Cely => idct_pripocitaj(k.try_into().expect("16 koeficientov"), ciel, krok),
     }
 }
 
@@ -614,15 +704,19 @@ fn predikcia_bloku(
         (false, true) => ((sl + (n as u32 >> 1)) >> posun) as u8,
         (false, false) => 128,
     };
-    for r in 0..n {
-        for c in 0..n {
-            rovina[(y + r) * krok + x + c] = match rezim {
-                tab::V => nad[c],
-                tab::H => vlavo[r],
-                tab::TM => (vlavo[r] as i32 + nad[c] as i32 - roh).clamp(0, 255) as u8,
-                _ => dc,
-            };
+    let nad = &nad[..n];
+    let riadky = rovina[y * krok + x..].chunks_mut(krok).take(n).map(|r| &mut r[..n]);
+    match rezim {
+        tab::V => riadky.for_each(|r| r.copy_from_slice(nad)),
+        tab::H => riadky.zip(vlavo).for_each(|(r, l)| r.fill(l)),
+        tab::TM => {
+            for (r, &l) in riadky.zip(&vlavo) {
+                for (p, &a) in r.iter_mut().zip(nad) {
+                    *p = (l as i32 + a as i32 - roh).clamp(0, 255) as u8;
+                }
+            }
         }
+        _ => riadky.for_each(|r| r.fill(dc)),
     }
 }
 
@@ -765,6 +859,7 @@ fn rekonstruuj(
     bmody: &[u8; 16],
     uvmod: u8,
     koef: &[i32; 400],
+    stav: &[Zvysok; 25],
 ) {
     let (x0, y0) = (mbx * 16, mby * 16);
     let yk = s.y_krok;
@@ -790,16 +885,18 @@ fn rekonstruuj(
                 a[4..8].copy_from_slice(&s.y[od..od + 4]);
             }
             let pred = predikcia_4x4(bmody[i], &a, &l, p);
-            for (rr, riadok) in pred.iter().enumerate() {
-                s.y[(y + rr) * yk + x..(y + rr) * yk + x + 4].copy_from_slice(riadok);
+            let ciel = &mut s.y[y * yk + x..];
+            for (riadok, pred) in ciel.chunks_mut(yk).zip(&pred) {
+                riadok[..4].copy_from_slice(pred);
             }
-            idct_pripocitaj(&koef[i * 16..i * 16 + 16], &mut s.y, yk, y * yk + x);
+            pripocitaj_zvysok(stav[i], &koef[i * 16..i * 16 + 16], ciel, yk);
         }
     } else {
         predikcia_bloku(&mut s.y, yk, x0, y0, 16, ymod, mby > 0, mbx > 0);
         for i in 0..16 {
             let (r, c) = (i >> 2, i & 3);
-            idct_pripocitaj(&koef[i * 16..i * 16 + 16], &mut s.y, yk, (y0 + 4 * r) * yk + x0 + 4 * c);
+            let ciel = &mut s.y[(y0 + 4 * r) * yk + x0 + 4 * c..];
+            pripocitaj_zvysok(stav[i], &koef[i * 16..i * 16 + 16], ciel, yk);
         }
     }
     let uk = s.uv_krok;
@@ -809,119 +906,222 @@ fn rekonstruuj(
         for j in 0..4 {
             let (r, c) = (j >> 1, j & 1);
             let i = zaciatok + j;
-            idct_pripocitaj(&koef[i * 16..i * 16 + 16], rovina, uk, (cy + 4 * r) * uk + cx + 4 * c);
+            let ciel = &mut rovina[(cy + 4 * r) * uk + cx + 4 * c..];
+            pripocitaj_zvysok(stav[i], &koef[i * 16..i * 16 + 16], ciel, uk);
         }
     }
 }
 
 // ----------------------------------------------------------------------------------- slučkový filter
 
-#[inline]
-fn c8(v: i32) -> i32 {
-    v.clamp(-128, 127)
+/// Pás 16 bodov rovnobežný s hranou. Hrana sa filtruje naraz v 16 pruhoch kolmých na hranu (16 bodov jasu
+/// makrobloku, alebo 8 bodov U a 8 bodov V) – rovnaké výpočty bez vetiev, aby ich prekladač mohol vykonať
+/// vektorovými inštrukciami (NEON, SSE2). Výsledok je bod po bode rovnaký ako postupný filter z normy.
+type Pas = [u8; 16];
+
+/// 16 pruhov so znamienkom (16 bitov stačí: najväčší medzivýsledok je 27 · 127 + 63). Každá operácia je
+/// jednoduchá slučka cez pruhy, ktorú prekladač zmení na vektorové inštrukcie; podmienky sú masky 0 / −1.
+#[derive(Clone, Copy)]
+struct Pruhy([i16; 16]);
+
+impl Pruhy {
+    #[inline(always)]
+    fn zo_pasu(p: &Pas) -> Pruhy {
+        let mut r = [0i16; 16];
+        for (r, &b) in r.iter_mut().zip(p) {
+            *r = b as i16;
+        }
+        Pruhy(r)
+    }
+
+    #[inline(always)]
+    fn vsade(v: i16) -> Pruhy {
+        Pruhy([v; 16])
+    }
+
+    #[inline(always)]
+    fn po_pruhoch(self, o: Pruhy, f: impl Fn(i16, i16) -> i16) -> Pruhy {
+        let mut r = [0i16; 16];
+        for ((r, &a), &b) in r.iter_mut().zip(&self.0).zip(&o.0) {
+            *r = f(a, b);
+        }
+        Pruhy(r)
+    }
+
+    #[inline(always)]
+    fn kazdy(self, f: impl Fn(i16) -> i16) -> Pruhy {
+        self.po_pruhoch(self, |a, _| f(a))
+    }
+
+    #[inline(always)]
+    fn plus(self, o: Pruhy) -> Pruhy {
+        self.po_pruhoch(o, |a, b| a + b)
+    }
+
+    #[inline(always)]
+    fn minus(self, o: Pruhy) -> Pruhy {
+        self.po_pruhoch(o, |a, b| a - b)
+    }
+
+    /// |a − b|
+    #[inline(always)]
+    fn rozdiel(self, o: Pruhy) -> Pruhy {
+        self.po_pruhoch(o, |a, b| (a - b).abs())
+    }
+
+    /// Orezanie na −128 … 127.
+    #[inline(always)]
+    fn c8(self) -> Pruhy {
+        self.kazdy(|a| a.clamp(-128, 127))
+    }
+
+    /// Maska a ≤ b.
+    #[inline(always)]
+    fn najviac(self, o: Pruhy) -> Pruhy {
+        self.po_pruhoch(o, |a, b| -((a <= b) as i16))
+    }
+
+    #[inline(always)]
+    fn a(self, o: Pruhy) -> Pruhy {
+        self.po_pruhoch(o, |a, b| a & b)
+    }
+
+    /// Podľa masky: kde je −1 `ano`, inde `nie`.
+    #[inline(always)]
+    fn vyber(self, ano: Pruhy, nie: Pruhy) -> Pruhy {
+        let mut r = [0i16; 16];
+        for (((r, &m), &a), &b) in r.iter_mut().zip(&self.0).zip(&ano.0).zip(&nie.0) {
+            *r = (m & a) | (!m & b);
+        }
+        Pruhy(r)
+    }
+
+    /// Hodnoty so znamienkom (bod − 128) späť do pásu bodov 0 … 255.
+    #[inline(always)]
+    fn do_pasu(self, p: &mut Pas) {
+        for (b, &v) in p.iter_mut().zip(&self.0) {
+            *b = (v.clamp(-128, 127) + 128) as u8;
+        }
+    }
 }
 
-#[inline]
-fn u2s(v: u8) -> i32 {
-    v as i32 - 128
+/// Osem pásov okolo hrany pred pásom `c`: p3, p2, p1, p0 | q0, q1, q2, q3.
+#[inline(always)]
+fn okolie_hrany(o: &mut [Pas], c: usize) -> &mut [Pas; 8] {
+    (&mut o[c - 4..c + 4]).try_into().expect("8 pásov")
 }
 
-#[inline]
-fn s2u(v: i32) -> u8 {
-    (c8(v) + 128) as u8
+/// Úprava p0 a q0 (15.2) z hodnoty `w` (už orezanej): q0 − (w + 4) >> 3, p0 + (w + 3) >> 3. Vráti aj prvý
+/// posun (pre úpravu p1 a q1 vnútorného filtra).
+#[inline(always)]
+fn uprava_p0_q0(w: Pruhy, s0: Pruhy, r0: Pruhy) -> (Pruhy, Pruhy, Pruhy) {
+    let f1 = w.plus(Pruhy::vsade(4)).c8().kazdy(|a| a >> 3);
+    let f2 = w.plus(Pruhy::vsade(3)).c8().kazdy(|a| a >> 3);
+    (s0.plus(f2), r0.minus(f1), f1)
 }
 
-/// Úprava dvoch bodov pri hrane (15.2); vráti použitú hodnotu `a`.
-#[inline]
-fn spolocna_uprava(r: &mut [u8], i: usize, k: usize, vonkajsie: bool) -> i32 {
-    let (p1, p0, q0, q1) = (u2s(r[i - 2 * k]), u2s(r[i - k]), u2s(r[i]), u2s(r[i + k]));
-    let a = c8(if vonkajsie { c8(p1 - q1) } else { 0 } + 3 * (q0 - p0));
-    let b = c8(a + 3) >> 3;
-    let a = c8(a + 4) >> 3;
-    r[i] = s2u(q0 - a);
-    r[i - k] = s2u(p0 + b);
-    a
+/// Normálny filter jednej hrany (15.3): `MAKRO` = hrana makrobloku (mení p2 … q2), inak hrana vnútri
+/// makrobloku (mení p1 … q1). Bod sa mení, len ak rozdiely spĺňajú limity; pri vysokom rozdiele na hrane
+/// (HEV) sa upraví len p0 a q0.
+#[inline(always)]
+fn hrana_normalna<const MAKRO: bool>(t: &mut [Pas; 8], limit: i16, vnutorna: i16, prah: i16) {
+    let [p3, p2, p1, p0, q0, q1, q2, q3] = t;
+    let (a3, a2, a1, a0) = (Pruhy::zo_pasu(p3), Pruhy::zo_pasu(p2), Pruhy::zo_pasu(p1), Pruhy::zo_pasu(p0));
+    let (b0, b1, b2, b3) = (Pruhy::zo_pasu(q0), Pruhy::zo_pasu(q1), Pruhy::zo_pasu(q2), Pruhy::zo_pasu(q3));
+    let i = Pruhy::vsade(vnutorna);
+    let hrana = a0.rozdiel(b0).kazdy(|d| d * 2).plus(a1.rozdiel(b1).kazdy(|d| d >> 1));
+    let (d_p, d_q) = (a1.rozdiel(a0), b1.rozdiel(b0));
+    let ok = hrana
+        .najviac(Pruhy::vsade(limit))
+        .a(a3.rozdiel(a2).najviac(i))
+        .a(a2.rozdiel(a1).najviac(i))
+        .a(d_p.najviac(i))
+        .a(b3.rozdiel(b2).najviac(i))
+        .a(b2.rozdiel(b1).najviac(i))
+        .a(d_q.najviac(i));
+    // HEV: |p1 − p0| > prah alebo |q1 − q0| > prah
+    let prah = Pruhy::vsade(prah);
+    let hev = d_p.najviac(prah).a(d_q.najviac(prah)).kazdy(|m| !m);
+    // hodnoty so znamienkom (−128 … 127)
+    let posun = Pruhy::vsade(128);
+    let (s2, s1, s0) = (a2.minus(posun), a1.minus(posun), a0.minus(posun));
+    let (r0, r1, r2) = (b0.minus(posun), b1.minus(posun), b2.minus(posun));
+    let vonkajsie = s1.minus(r1).c8();
+    let tri = r0.minus(s0).kazdy(|d| 3 * d);
+    if MAKRO {
+        let w = vonkajsie.plus(tri).c8();
+        let (hp0, hq0, _) = uprava_p0_q0(w, s0, r0);
+        let vaha = |k: i16| w.kazdy(|w| (k * w + 63) >> 7).c8();
+        let (w27, w18, w9) = (vaha(27), vaha(18), vaha(9));
+        let m0 = hev.vyber(hp0, s0.plus(w27));
+        let n0 = hev.vyber(hq0, r0.minus(w27));
+        let m1 = hev.vyber(s1, s1.plus(w18));
+        let n1 = hev.vyber(r1, r1.minus(w18));
+        let m2 = hev.vyber(s2, s2.plus(w9));
+        let n2 = hev.vyber(r2, r2.minus(w9));
+        // pri nesplnených limitoch ostane pôvodná hodnota
+        ok.vyber(m2, s2).do_pasu(p2);
+        ok.vyber(m1, s1).do_pasu(p1);
+        ok.vyber(m0, s0).do_pasu(p0);
+        ok.vyber(n0, r0).do_pasu(q0);
+        ok.vyber(n1, r1).do_pasu(q1);
+        ok.vyber(n2, r2).do_pasu(q2);
+    } else {
+        let w = hev.a(vonkajsie).plus(tri).c8();
+        let (m0, n0, f1) = uprava_p0_q0(w, s0, r0);
+        let a = f1.kazdy(|f| (f + 1) >> 1);
+        let m1 = hev.vyber(s1, s1.plus(a));
+        let n1 = hev.vyber(r1, r1.minus(a));
+        ok.vyber(m1, s1).do_pasu(p1);
+        ok.vyber(m0, s0).do_pasu(p0);
+        ok.vyber(n0, r0).do_pasu(q0);
+        ok.vyber(n1, r1).do_pasu(q1);
+    }
 }
 
-#[inline]
-fn hrana_ok(r: &[u8], i: usize, k: usize, limit: i32) -> bool {
-    let d = |a: usize, b: usize| (r[a] as i32 - r[b] as i32).abs();
-    d(i - k, i) * 2 + (d(i - 2 * k, i + k) >> 1) <= limit
+/// Jednoduchý filter jednej hrany (15.2): mení len p0 a q0.
+#[inline(always)]
+fn hrana_jednoducha(t: &mut [Pas; 8], limit: i16) {
+    let [_, _, p1, p0, q0, q1, _, _] = t;
+    let (a1, a0, b0, b1) = (Pruhy::zo_pasu(p1), Pruhy::zo_pasu(p0), Pruhy::zo_pasu(q0), Pruhy::zo_pasu(q1));
+    let hrana = a0.rozdiel(b0).kazdy(|d| d * 2).plus(a1.rozdiel(b1).kazdy(|d| d >> 1));
+    let ok = hrana.najviac(Pruhy::vsade(limit));
+    let posun = Pruhy::vsade(128);
+    let (s1, s0, r0, r1) = (a1.minus(posun), a0.minus(posun), b0.minus(posun), b1.minus(posun));
+    let w = s1.minus(r1).c8().plus(r0.minus(s0).kazdy(|d| 3 * d)).c8();
+    let (m0, n0, _) = uprava_p0_q0(w, s0, r0);
+    ok.vyber(m0, s0).do_pasu(p0);
+    ok.vyber(n0, r0).do_pasu(q0);
 }
 
-#[inline]
-fn normalny_ok(r: &[u8], i: usize, k: usize, vnutorna: i32, limit: i32) -> bool {
-    let d = |a: usize, b: usize| (r[a] as i32 - r[b] as i32).abs();
-    hrana_ok(r, i, k, limit)
-        && d(i - 4 * k, i - 3 * k) <= vnutorna
-        && d(i - 3 * k, i - 2 * k) <= vnutorna
-        && d(i - 2 * k, i - k) <= vnutorna
-        && d(i + 3 * k, i + 2 * k) <= vnutorna
-        && d(i + 2 * k, i + k) <= vnutorna
-        && d(i + k, i) <= vnutorna
-}
-
-#[inline]
-fn hev(r: &[u8], i: usize, k: usize, prah: i32) -> bool {
-    let d = |a: usize, b: usize| (r[a] as i32 - r[b] as i32).abs();
-    d(i - 2 * k, i - k) > prah || d(i + k, i) > prah
-}
-
-/// Filtruje hranu: `i` = prvý bod za hranou, `k` = krok cez hranu, `pozdlz` = krok pozdĺž hrany.
-#[allow(clippy::too_many_arguments)]
-fn hrana(
-    r: &mut [u8],
-    i: usize,
-    k: usize,
-    pozdlz: usize,
-    n: usize,
-    limit: i32,
-    f: &SilaFiltra,
-    makro: bool,
-    jednoduchy: bool,
-) {
-    for j in 0..n {
-        let i = i + j * pozdlz;
+/// Hrany v okne pásov: hrana makrobloku pred pásom 4 (ak `okraj`), potom vnútorné hrany pred pásmi `vnutorne`
+/// – v poradí normy.
+#[inline(always)]
+fn filtruj_okno(o: &mut [Pas], okraj: bool, vnutorne: &[usize], f: &SilaFiltra, jednoduchy: bool) {
+    let mb_limit = ((f.uroven + 2) * 2 + f.vnutorna) as i16;
+    let limit = (f.uroven * 2 + f.vnutorna) as i16;
+    let (vnutorna, prah) = (f.vnutorna as i16, f.hev as i16);
+    if okraj {
+        let t = okolie_hrany(o, 4);
         if jednoduchy {
-            if hrana_ok(r, i, k, limit) {
-                spolocna_uprava(r, i, k, true);
-            }
-            continue;
-        }
-        if !normalny_ok(r, i, k, f.vnutorna, limit) {
-            continue;
-        }
-        let vysoka = hev(r, i, k, f.hev);
-        if makro {
-            if vysoka {
-                spolocna_uprava(r, i, k, true);
-            } else {
-                let (p2, p1, p0) = (u2s(r[i - 3 * k]), u2s(r[i - 2 * k]), u2s(r[i - k]));
-                let (q0, q1, q2) = (u2s(r[i]), u2s(r[i + k]), u2s(r[i + 2 * k]));
-                let w = c8(c8(p1 - q1) + 3 * (q0 - p0));
-                let a = c8((27 * w + 63) >> 7);
-                r[i] = s2u(q0 - a);
-                r[i - k] = s2u(p0 + a);
-                let a = c8((18 * w + 63) >> 7);
-                r[i + k] = s2u(q1 - a);
-                r[i - 2 * k] = s2u(p1 + a);
-                let a = c8((9 * w + 63) >> 7);
-                r[i + 2 * k] = s2u(q2 - a);
-                r[i - 3 * k] = s2u(p2 + a);
-            }
+            hrana_jednoducha(t, mb_limit)
         } else {
-            let (p1, q1) = (u2s(r[i - 2 * k]), u2s(r[i + k]));
-            let a = (spolocna_uprava(r, i, k, vysoka) + 1) >> 1;
-            if !vysoka {
-                r[i + k] = s2u(q1 - a);
-                r[i - 2 * k] = s2u(p1 + a);
-            }
+            hrana_normalna::<true>(t, mb_limit, vnutorna, prah)
+        }
+    }
+    for &c in vnutorne {
+        let t = okolie_hrany(o, c);
+        if jednoduchy {
+            hrana_jednoducha(t, limit)
+        } else {
+            hrana_normalna::<false>(t, limit, vnutorna, prah)
         }
     }
 }
 
 /// Slučkový filter celej snímky v poradí makroblokov (15.1): ľavá hrana, vnútorné zvislé, horná hrana,
-/// vnútorné vodorovné.
+/// vnútorné vodorovné. Každý makroblok sa skopíruje do okna pásov (pre zvislé hrany transponovane) so 4 bodmi
+/// susedného makrobloku pred hranou, filtruje sa v okne a zapíše späť.
 fn filtruj_snimku(
     s: &mut Snimka,
     mbw: usize,
@@ -931,6 +1131,8 @@ fn filtruj_snimku(
     jednoduchy: bool,
 ) {
     let (yk, uk) = (s.y_krok, s.uv_krok);
+    const Y_VNUTRI: [usize; 3] = [8, 12, 16];
+    const UV_VNUTRI: [usize; 1] = [8];
     for mby in 0..mbh {
         for mbx in 0..mbw {
             let m = info[mby * mbw + mbx];
@@ -938,40 +1140,73 @@ fn filtruj_snimku(
             if f.uroven == 0 {
                 continue;
             }
-            let mb_limit = (f.uroven + 2) * 2 + f.vnutorna;
-            let limit = f.uroven * 2 + f.vnutorna;
             let (x, y, cx, cy) = (mbx * 16, mby * 16, mbx * 8, mby * 8);
-            if mbx > 0 {
-                hrana(&mut s.y, y * yk + x, 1, yk, 16, mb_limit, &f, true, jednoduchy);
-                if !jednoduchy {
-                    hrana(&mut s.u, cy * uk + cx, 1, uk, 8, mb_limit, &f, true, false);
-                    hrana(&mut s.v, cy * uk + cx, 1, uk, 8, mb_limit, &f, true, false);
+            let y_vnutri: &[usize] = if m.vnutri { &Y_VNUTRI } else { &[] };
+            let uv_vnutri: &[usize] = if m.vnutri { &UV_VNUTRI } else { &[] };
+            // pásy 0–3 patria susedovi (pri okraji snímky chýbajú – prvý platný pás je `od`)
+            // zvislé hrany jasu: pás = stĺpec x − 4 + j, pruh = riadok
+            let mut o = [[0u8; 16]; 20];
+            let od = if mbx > 0 { 0 } else { 4 };
+            for r in 0..16 {
+                let z = (y + r) * yk + x;
+                for (pas, &b) in o[od..].iter_mut().zip(&s.y[z + od - 4..z + 16]) {
+                    pas[r] = b;
                 }
             }
-            if m.vnutri {
-                for d in [4, 8, 12] {
-                    hrana(&mut s.y, y * yk + x + d, 1, yk, 16, limit, &f, false, jednoduchy);
-                }
-                if !jednoduchy {
-                    hrana(&mut s.u, cy * uk + cx + 4, 1, uk, 8, limit, &f, false, false);
-                    hrana(&mut s.v, cy * uk + cx + 4, 1, uk, 8, limit, &f, false, false);
+            filtruj_okno(&mut o, mbx > 0, y_vnutri, &f, jednoduchy);
+            for r in 0..16 {
+                let z = (y + r) * yk + x;
+                for (b, pas) in s.y[z + od - 4..z + 16].iter_mut().zip(&o[od..]) {
+                    *b = pas[r];
                 }
             }
-            if mby > 0 {
-                hrana(&mut s.y, y * yk + x, yk, 1, 16, mb_limit, &f, true, jednoduchy);
-                if !jednoduchy {
-                    hrana(&mut s.u, cy * uk + cx, uk, 1, 8, mb_limit, &f, true, false);
-                    hrana(&mut s.v, cy * uk + cx, uk, 1, 8, mb_limit, &f, true, false);
+            // vodorovné hrany jasu: pás = riadok y − 4 + j
+            let od = if mby > 0 { 0 } else { 4 };
+            for (j, pas) in o.iter_mut().enumerate().skip(od) {
+                let z = (y + j - 4) * yk + x;
+                pas.copy_from_slice(&s.y[z..z + 16]);
+            }
+            filtruj_okno(&mut o, mby > 0, y_vnutri, &f, jednoduchy);
+            for (j, pas) in o.iter().enumerate().skip(od) {
+                let z = (y + j - 4) * yk + x;
+                s.y[z..z + 16].copy_from_slice(pas);
+            }
+            if jednoduchy {
+                continue;
+            }
+            // farebné zložky: pruhy 0–7 = U, 8–15 = V
+            let mut o = [[0u8; 16]; 12];
+            let od = if mbx > 0 { 0 } else { 4 };
+            for r in 0..8 {
+                let z = (cy + r) * uk + cx;
+                for ((pas, &bu), &bv) in
+                    o[od..].iter_mut().zip(&s.u[z + od - 4..z + 8]).zip(&s.v[z + od - 4..z + 8])
+                {
+                    pas[r] = bu;
+                    pas[8 + r] = bv;
                 }
             }
-            if m.vnutri {
-                for d in [4, 8, 12] {
-                    hrana(&mut s.y, (y + d) * yk + x, yk, 1, 16, limit, &f, false, jednoduchy);
+            filtruj_okno(&mut o, mbx > 0, uv_vnutri, &f, false);
+            for r in 0..8 {
+                let z = (cy + r) * uk + cx;
+                for ((bu, bv), pas) in
+                    s.u[z + od - 4..z + 8].iter_mut().zip(s.v[z + od - 4..z + 8].iter_mut()).zip(&o[od..])
+                {
+                    *bu = pas[r];
+                    *bv = pas[8 + r];
                 }
-                if !jednoduchy {
-                    hrana(&mut s.u, (cy + 4) * uk + cx, uk, 1, 8, limit, &f, false, false);
-                    hrana(&mut s.v, (cy + 4) * uk + cx, uk, 1, 8, limit, &f, false, false);
-                }
+            }
+            let od = if mby > 0 { 0 } else { 4 };
+            for (j, pas) in o.iter_mut().enumerate().skip(od) {
+                let z = (cy + j - 4) * uk + cx;
+                pas[..8].copy_from_slice(&s.u[z..z + 8]);
+                pas[8..].copy_from_slice(&s.v[z..z + 8]);
+            }
+            filtruj_okno(&mut o, mby > 0, uv_vnutri, &f, false);
+            for (j, pas) in o.iter().enumerate().skip(od) {
+                let z = (cy + j - 4) * uk + cx;
+                s.u[z..z + 8].copy_from_slice(&pas[..8]);
+                s.v[z..z + 8].copy_from_slice(&pas[8..]);
             }
         }
     }
@@ -979,36 +1214,133 @@ fn filtruj_snimku(
 
 // ----------------------------------------------------------------------------------- YUV → RGB
 
-/// Farebná zložka v bode (x, y) jasu: bilineárna interpolácia 9 : 3 : 3 : 1 zo štyroch najbližších vzoriek
-/// (vzorky farby ležia v strede štvorice bodov jasu), na okrajoch sa opakuje krajná vzorka.
-#[inline]
-fn chroma(c: &[u8], krok: usize, cw: usize, ch: usize, x: usize, y: usize) -> i32 {
-    let (nx, ny) = (x >> 1, y >> 1);
-    let hx = if x & 1 == 0 { nx.saturating_sub(1) } else { (nx + 1).min(cw - 1) };
-    let hy = if y & 1 == 0 { ny.saturating_sub(1) } else { (ny + 1).min(ch - 1) };
-    let v = |xx: usize, yy: usize| c[yy * krok + xx] as i32;
-    (9 * v(nx, ny) + 3 * v(hx, ny) + 3 * v(nx, hy) + v(hx, hy) + 8) >> 4
+/// Bod YUV do RGB (ITU-R BT.601, obmedzený rozsah – ako ho používa VP8); koeficienty × 2^14: 1,164 jas,
+/// 1,596 V→R, 0,391 U→G, 0,813 V→G, 2,018 U→B.
+#[inline(always)]
+fn yuv_rgb(y: i32, u: i32, v: i32) -> [u8; 3] {
+    let (u, v) = (u - 128, v - 128);
+    let l = 19077 * (y - 16) + 8192;
+    let r = (l + 26149 * v) >> 14;
+    let g = (l - 6419 * u - 13320 * v) >> 14;
+    let b = (l + 33050 * u) >> 14;
+    [r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8]
 }
 
-/// Snímka do 8-bitového RGB (prevod podľa ITU-R BT.601, obmedzený rozsah – ako ho používa VP8).
-pub fn na_rgb(s: &Snimka) -> Vec<u8> {
+/// Farebná zložka pre riadok jasu `y` do `von` (šírka jasu): bilineárna interpolácia 9 : 3 : 3 : 1 zo štyroch
+/// najbližších vzoriek (vzorky farby ležia v strede štvorice bodov jasu), na okrajoch sa opakuje krajná vzorka.
+/// Najprv zvisle 3 : 1 do `zvisle` (s opakovaným krajom na oboch koncoch), potom vodorovne 3 : 1 pre body 2i a
+/// 2i + 1 – rovnaké celé čísla ako výpočet bod po bode.
+fn chroma_riadok(c: &[u8], krok: usize, ch: usize, y: usize, zvisle: &mut [i16], von: &mut [u8]) {
+    let cw = zvisle.len() - 2;
+    let ny = y >> 1;
+    let hy = if y & 1 == 0 { ny.saturating_sub(1) } else { (ny + 1).min(ch - 1) };
+    let (a, b) = (&c[ny * krok..ny * krok + cw], &c[hy * krok..hy * krok + cw]);
+    for ((z, &a), &b) in zvisle[1..=cw].iter_mut().zip(a).zip(b) {
+        *z = 3 * a as i16 + b as i16;
+    }
+    zvisle[0] = zvisle[1];
+    zvisle[cw + 1] = zvisle[cw];
+    let mut pary = von.chunks_exact_mut(2);
+    for (((par, &z0), &z1), &z2) in (&mut pary).zip(&zvisle[..]).zip(&zvisle[1..]).zip(&zvisle[2..]) {
+        par[0] = ((3 * z1 + z0 + 8) >> 4) as u8;
+        par[1] = ((3 * z1 + z2 + 8) >> 4) as u8;
+    }
+    if let [posledny] = pary.into_remainder() {
+        // nepárna šírka: posledný bod 2(cw − 1)
+        *posledny = ((3 * zvisle[cw] + zvisle[cw - 1] + 8) >> 4) as u8;
+    }
+}
+
+/// Snímka do RGB s `K` bajtmi na bod (3 = RGB, 4 = RGBA – štvrtý bajt ostane na zapísanie priehľadnosti).
+fn do_rgb<const K: usize>(s: &Snimka, von: &mut [u8]) {
     let (w, h) = (s.sirka, s.vyska);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let mut von = Vec::with_capacity(w * h * 3);
-    for y in 0..h {
-        for x in 0..w {
-            let yy = s.y[y * s.y_krok + x] as i32 - 16;
-            let u = chroma(&s.u, s.uv_krok, cw, ch, x, y) - 128;
-            let v = chroma(&s.v, s.uv_krok, cw, ch, x, y) - 128;
-            // koeficienty × 2^14: 1,164 jas, 1,596 V→R, 0,391 U→G, 0,813 V→G, 2,018 U→B
-            let l = 19077 * yy + 8192;
-            let r = (l + 26149 * v) >> 14;
-            let g = (l - 6419 * u - 13320 * v) >> 14;
-            let b = (l + 33050 * u) >> 14;
-            von.extend_from_slice(&[r.clamp(0, 255) as u8, g.clamp(0, 255) as u8, b.clamp(0, 255) as u8]);
+    let mut zvisle = vec![0i16; cw + 2];
+    let (mut ur, mut vr) = (vec![0u8; w], vec![0u8; w]);
+    for (y, riadok) in von.chunks_exact_mut(w * K).take(h).enumerate() {
+        chroma_riadok(&s.u, s.uv_krok, ch, y, &mut zvisle, &mut ur);
+        chroma_riadok(&s.v, s.uv_krok, ch, y, &mut zvisle, &mut vr);
+        let jas = &s.y[y * s.y_krok..y * s.y_krok + w];
+        for (((p, &l), &u), &v) in riadok.chunks_exact_mut(K).zip(jas).zip(&ur).zip(&vr) {
+            let [r, g, b] = yuv_rgb(l as i32, u as i32, v as i32);
+            p[0] = r;
+            p[1] = g;
+            p[2] = b;
+        }
+    }
+}
+
+/// Snímka do 8-bitového RGB.
+pub fn na_rgb(s: &Snimka) -> Vec<u8> {
+    let mut von = vec![0u8; s.sirka * s.vyska * 3];
+    do_rgb::<3>(s, &mut von);
+    von
+}
+
+/// Snímka do 8-bitového RGBA s priehľadnosťou `alfa` (bod po bode, `šírka × výška`).
+pub fn na_rgba(s: &Snimka, alfa: &[u8]) -> Vec<u8> {
+    let mut von = vec![0u8; s.sirka * s.vyska * 4];
+    do_rgb::<4>(s, &mut von);
+    for (p, &a) in von.chunks_exact_mut(4).zip(alfa) {
+        p[3] = a;
+    }
+    von
+}
+
+/// Priemer plochy `m × m` bodov (zaokrúhlený; `m` je mocnina 2) – zmenšenie roviny alebo prekladaných vzoriek
+/// s `kanalov` zložkami v pomere 1 : `m`. Rozmer výsledku je zaokrúhlený nahor; neúplné bloky na okraji sa priemerujú
+/// len z bodov vnútri obrazu. `krok` = bajtov na riadok vstupu.
+pub(crate) fn priemer_plochy(
+    vstup: &[u8],
+    krok: usize,
+    w: usize,
+    h: usize,
+    kanalov: usize,
+    m: usize,
+) -> Vec<u8> {
+    let (zw, zh) = (w.div_ceil(m), h.div_ceil(m));
+    let mut von = vec![0u8; zw * zh * kanalov];
+    let mut sucty = vec![0u32; w * kanalov];
+    let (plny, posun) = ((m * m) as u32, (m * m).trailing_zeros());
+    for (zy, riadok_von) in von.chunks_exact_mut(zw * kanalov).enumerate() {
+        let (y0, y1) = (zy * m, ((zy + 1) * m).min(h));
+        sucty.fill(0);
+        for y in y0..y1 {
+            for (s, &b) in sucty.iter_mut().zip(&vstup[y * krok..y * krok + w * kanalov]) {
+                *s += b as u32;
+            }
+        }
+        for (zx, bod) in riadok_von.chunks_exact_mut(kanalov).enumerate() {
+            let (x0, x1) = (zx * m, ((zx + 1) * m).min(w));
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            for (c, b) in bod.iter_mut().enumerate() {
+                let s: u32 = (x0..x1).map(|x| sucty[x * kanalov + c]).sum();
+                // celý blok má m² bodov (mocnina 2) – posun namiesto delenia
+                *b = if n == plny { (s + n / 2) >> posun } else { (s + n / 2) / n } as u8;
+            }
         }
     }
     von
+}
+
+/// Snímka zmenšená v pomere 1 : `mierka` (2, 4 alebo 8) priamo z rovín: jas sa priemeruje po blokoch
+/// `mierka × mierka`, farebné zložky po blokoch `mierka / 2` (vzorky 4 : 2 : 0 pokrývajú rovnakú plochu), potom
+/// prevod do RGB. Výsledok: šírka, výška (zaokrúhlené nahor) a body RGB.
+pub fn na_rgb_zmensene(s: &Snimka, mierka: usize) -> Vysledok<(usize, usize, Vec<u8>)> {
+    if !matches!(mierka, 2 | 4 | 8) {
+        return Err(Chyba::MimoRozsahu(format!("mierka WebP {mierka} (2, 4, 8)")));
+    }
+    let (w, h) = (s.sirka, s.vyska);
+    let (zw, zh) = (w.div_ceil(mierka), h.div_ceil(mierka));
+    let y = priemer_plochy(&s.y, s.y_krok, w, h, 1, mierka);
+    let (cw, ch, mc) = (w.div_ceil(2), h.div_ceil(2), mierka / 2);
+    let u = priemer_plochy(&s.u, s.uv_krok, cw, ch, 1, mc);
+    let v = priemer_plochy(&s.v, s.uv_krok, cw, ch, 1, mc);
+    let mut von = vec![0u8; zw * zh * 3];
+    for (((p, &l), &u), &v) in von.chunks_exact_mut(3).zip(&y).zip(&u).zip(&v) {
+        p.copy_from_slice(&yuv_rgb(l as i32, u as i32, v as i32));
+    }
+    Ok((zw, zh, von))
 }
 
 #[cfg(test)]
@@ -1027,8 +1359,156 @@ mod skusky {
         let mut k = [0i32; 16];
         k[0] = 100;
         let mut a = vec![50u8; 16];
-        idct_pripocitaj(&k, &mut a, 4, 0);
+        idct_pripocitaj(&k, &mut a, 4);
         assert!(a.iter().all(|&v| v == 50 + 13));
+        let mut b = vec![50u8; 16];
+        pripocitaj_zvysok(zvysok(1, k[0]), &k, &mut b, 4);
+        assert_eq!(a, b);
+    }
+
+    /// Jednoduchý generátor pseudonáhodných čísel pre skúšky.
+    fn nahodne(stav: &mut u32) -> u32 {
+        *stav = stav.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *stav >> 8
+    }
+
+    /// Filter jednej hrany bod po bode priamo podľa vzorcov normy (15.2, 15.3) – referencia pre filter po
+    /// 16 pruhoch. `r` = 8 bodov p3 … q3 cez hranu.
+    fn hrana_bod_po_bode(
+        r: &mut [i32; 8],
+        limit: i32,
+        vnutorna: i32,
+        prah: i32,
+        makro: bool,
+        jednoduchy: bool,
+    ) {
+        let c = |v: i32| v.clamp(-128, 127);
+        let d = |a: i32, b: i32| (a - b).abs();
+        let [p3, p2, p1, p0, q0, q1, q2, q3] = *r;
+        if d(p0, q0) * 2 + (d(p1, q1) >> 1) > limit {
+            return;
+        }
+        let (s2, s1, s0, t0, t1, t2) = (p2 - 128, p1 - 128, p0 - 128, q0 - 128, q1 - 128, q2 - 128);
+        let spolocna = |r: &mut [i32; 8], vonkajsie: bool| {
+            let a = c(if vonkajsie { c(s1 - t1) } else { 0 } + 3 * (t0 - s0));
+            let f2 = c(a + 3) >> 3;
+            let f1 = c(a + 4) >> 3;
+            r[4] = c(t0 - f1) + 128;
+            r[3] = c(s0 + f2) + 128;
+            f1
+        };
+        if jednoduchy {
+            spolocna(r, true);
+            return;
+        }
+        if [d(p3, p2), d(p2, p1), d(p1, p0), d(q3, q2), d(q2, q1), d(q1, q0)].iter().any(|&x| x > vnutorna) {
+            return;
+        }
+        let hev = d(p1, p0) > prah || d(q1, q0) > prah;
+        if makro {
+            if hev {
+                spolocna(r, true);
+            } else {
+                let w = c(c(s1 - t1) + 3 * (t0 - s0));
+                let a = c((27 * w + 63) >> 7);
+                (r[4], r[3]) = (c(t0 - a) + 128, c(s0 + a) + 128);
+                let a = c((18 * w + 63) >> 7);
+                (r[5], r[2]) = (c(t1 - a) + 128, c(s1 + a) + 128);
+                let a = c((9 * w + 63) >> 7);
+                (r[6], r[1]) = (c(t2 - a) + 128, c(s2 + a) + 128);
+            }
+        } else {
+            let a = (spolocna(r, hev) + 1) >> 1;
+            if !hev {
+                (r[5], r[2]) = (c(t1 - a) + 128, c(s1 + a) + 128);
+            }
+        }
+    }
+
+    #[test]
+    fn filter_po_pruhoch_ako_bod_po_bode() {
+        let mut stav = 7u32;
+        for kolo in 0..4000 {
+            // striedavo plynulé okolie (filter sa uplatní) a náhodné body (limity nesplnené, HEV)
+            let rozptyl = [3, 12, 40, 256][kolo % 4];
+            let mut t = [[0u8; 16]; 8];
+            for j in 0..16 {
+                let zaklad = nahodne(&mut stav) % 256;
+                for p in &mut t {
+                    p[j] = (zaklad + nahodne(&mut stav) % rozptyl).min(255) as u8;
+                }
+            }
+            let uroven = (nahodne(&mut stav) % 64) as i32;
+            let vnutorna = (nahodne(&mut stav) % 10 + 1) as i32;
+            let prah = (nahodne(&mut stav) % 3) as i32;
+            let limit = uroven * 2 + vnutorna + [0, 4][kolo % 2];
+            for (druh, (makro, jednoduchy)) in
+                [(true, false), (false, false), (true, true)].into_iter().enumerate()
+            {
+                let mut v = t;
+                if jednoduchy {
+                    hrana_jednoducha(&mut v, limit as i16);
+                } else if makro {
+                    hrana_normalna::<true>(&mut v, limit as i16, vnutorna as i16, prah as i16);
+                } else {
+                    hrana_normalna::<false>(&mut v, limit as i16, vnutorna as i16, prah as i16);
+                }
+                for j in 0..16 {
+                    let mut r: [i32; 8] = std::array::from_fn(|i| t[i][j] as i32);
+                    hrana_bod_po_bode(&mut r, limit, vnutorna, prah, makro, jednoduchy);
+                    let ocakavane: [u8; 8] = r.map(|x| x as u8);
+                    let vysledok: [u8; 8] = std::array::from_fn(|i| v[i][j]);
+                    assert_eq!(vysledok, ocakavane, "kolo {kolo}, druh {druh}, pruh {j}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn farba_po_riadkoch_ako_bod_po_bode() {
+        let mut stav = 3u32;
+        for (w, h) in [(1usize, 1usize), (2, 3), (5, 4), (17, 9), (33, 2)] {
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let krok = cw + 3;
+            let c: Vec<u8> = (0..krok * ch).map(|_| nahodne(&mut stav) as u8).collect();
+            let mut zvisle = vec![0i16; cw + 2];
+            let mut riadok = vec![0u8; w];
+            for y in 0..h {
+                chroma_riadok(&c, krok, ch, y, &mut zvisle, &mut riadok);
+                for (x, &u) in riadok.iter().enumerate() {
+                    // 9 : 3 : 3 : 1 zo štyroch najbližších vzoriek, kraj sa opakuje
+                    let (nx, ny) = (x >> 1, y >> 1);
+                    let hx = if x & 1 == 0 { nx.saturating_sub(1) } else { (nx + 1).min(cw - 1) };
+                    let hy = if y & 1 == 0 { ny.saturating_sub(1) } else { (ny + 1).min(ch - 1) };
+                    let v = |xx: usize, yy: usize| c[yy * krok + xx] as i32;
+                    let ocakavane = (9 * v(nx, ny) + 3 * v(hx, ny) + 3 * v(nx, hy) + v(hx, hy) + 8) >> 4;
+                    assert_eq!(u as i32, ocakavane, "{w}×{h} bod ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn idct_32_ako_64() {
+        let mut stav = 11u32;
+        for kolo in 0..20_000 {
+            let rozsah = [16, 300, 4000, 8191][kolo % 4];
+            let k: [i32; 16] =
+                std::array::from_fn(|_| (nahodne(&mut stav) % (2 * rozsah + 1)) as i32 - rozsah as i32);
+            assert_eq!(idct_32(&k), idct_64(&k), "kolo {kolo}");
+        }
+    }
+
+    #[test]
+    fn priemer_plochy_okraje() {
+        // 5 × 3, mierka 2: bloky 2 × 2, posledný stĺpec a riadok neúplné
+        let v: Vec<u8> = (0..15).map(|i| i * 10).collect();
+        let z = priemer_plochy(&v, 5, 5, 3, 1, 2);
+        // (0+10+50+60)/4 = 30, (20+30+70+80)/4 = 50, (40+90)/2 = 65, (100+110)/2 = 105, …, 140
+        assert_eq!(z, vec![30, 50, 65, 105, 125, 140]);
+        // prekladané RGB: každá zložka zvlášť
+        let rgb = [10u8, 20, 30, 30, 40, 50];
+        assert_eq!(priemer_plochy(&rgb, 6, 2, 1, 3, 2), vec![20, 30, 40]);
     }
 
     /// Booleovský kodér (RFC 6386, 7.3) – len pre skúšku tam a späť.
