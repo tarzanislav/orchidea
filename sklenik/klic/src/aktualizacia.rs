@@ -16,7 +16,8 @@
 //!    skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú verziu, alebo KLÍČ z karty.
 //!    Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
-//! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení.
+//! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
+//! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]).
 
 use crate::linux::hlas;
 use crate::{sys, zaznam};
@@ -569,6 +570,8 @@ pub fn po_odpovedi(odpoved: &str) {
     // A18: skúšobné médiá – až po ponuke (aktualizácia má vždy prednosť; smu_media() ich pustí, len keď sa nič
     // nesťahuje ani nečaká)
     crate::media::po_odpovedi_zberaca();
+    // H33: zavádzacie súbory RPi po sieti (tryboot) – potvrdenie skúšanej sady, kontrola balíka, reštart do sady
+    crate::zavadzanie::po_odpovedi();
 }
 
 /// A18: smie krabička práve teraz sťahovať skúšobné médiá? Len nečinná (meranie dobehlo), s potvrdenou verziou
@@ -584,6 +587,18 @@ pub fn smu_media() -> bool {
             Rezim::NaSkuske { .. } => POTVRDENE_NA_KARTE.load(Ordering::Relaxed),
             Rezim::Potvrdena(_) | Rezim::ZKarty => true,
         }
+}
+
+/// H33: vyhradí reštart pre skúšobný štart zavádzacích súborov (tryboot) – len za rovnakých podmienok ako sťahovanie
+/// médií ([`smu_media`]) a keď zberač má všetky záznamy. `true` = vyhradený: hybrid ani film sa už nespustia
+/// ([`hybrid_bezi`]), reštart do novej verzie R264 nepríde.
+pub fn vyhrad_restart() -> bool {
+    smu_media() && crate::zber::rad_prazdny() && !RESTART.swap(true, Ordering::SeqCst)
+}
+
+/// H33: vyhradený reštart sa nekoná (skúšobný štart sa nedal pripraviť).
+pub fn zrus_vyhradeny_restart() {
+    RESTART.store(false, Ordering::SeqCst);
 }
 
 fn potvrd(v: &str) -> Result<(), String> {
