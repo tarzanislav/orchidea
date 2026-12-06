@@ -265,10 +265,21 @@ jobs:
           ww = w if pl == 'Y' else w // 2
           x, y = o2 % ww, o2 // ww; k = 1 if pl == 'Y' else 2
           zle = sum(1 for j in range(min(len(a), len(b)) // fs) if a[j*fs:(j+1)*fs] != b[j*fs:(j+1)*fs])
-          print(f'obraz {f} {pl} ({x},{y}) MB ({x*k//16},{y*k//16}), zlých obrazov {zle}')
+          # zlé makrobloky jasu prvého zlého obrazu po paritách riadkov (h = párne, d = nepárne riadky)
+          zl = {0: [], 1: []}
+          for my in range(h // 16):
+              for mx in range(w // 16):
+                  for par in (0, 1):
+                      if any(a[f*fs + (my*16 + yy)*w + mx*16 : f*fs + (my*16 + yy)*w + mx*16 + 16] != b[f*fs + (my*16 + yy)*w + mx*16 : f*fs + (my*16 + yy)*w + mx*16 + 16] for yy in range(par, 16, 2)):
+                          zl[par].append(f'{mx}.{my}')
+          print(f'obraz {f} {pl} ({x},{y}) MB ({x*k//16},{y*k//16}), zlých obrazov {zle}; MB h {len(zl[0])}: {" ".join(zl[0][:6])}; d {len(zl[1])}: {" ".join(zl[1][:6])}')
           PY
                 )
                 nezhoda=$((nezhoda + 1)); echo "| $m | $vystup | **NEZHODA** ($(stat -c %s moj.yuv) / $(stat -c %s "$ref") B; $diag) |" >> jvt.md
+                # ladenie: štruktúra obrazov a zoznamy referencií (prvých 40 riadkov)
+                echo "::group::$m – ladenie ($diag)"
+                ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | head -40 || true
+                echo "::endgroup::"
               fi
             elif echo "$vystup" | grep -q "zatiaľ"; then
               nepodp=$((nepodp + 1)); echo "| $m | – | nepodporované: $(echo "$vystup" | grep -o 'zatiaľ.*' | head -1) |" >> jvt.md
