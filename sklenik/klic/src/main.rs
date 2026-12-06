@@ -113,6 +113,10 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
+// H37 (A): dlaždica aplikácie hybridu na Domove – meno a ikona z balíka na karte (vyrovnávacia pamäť `HYBRID/aplikacia`)
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod aplikacia_hybridu;
 // H30: modul grafického procesora V3D (RPi 4, 400, 5) – nahratý len počas hybridu, potom uvoľnený
 #[cfg(target_os = "linux")]
 mod moduly_jadra;
