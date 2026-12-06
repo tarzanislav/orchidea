@@ -18,6 +18,7 @@ use orchidea_hevc::rez::TypRezu;
 use orchidea_hevc::{HlavickaRezu, Pps, Sps};
 use orchidea_jadro::{Chyba, Vysledok};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn chyba(t: impl Into<String>) -> Chyba {
     Chyba::PoskodeneData(format!("HEVC dekodér: {}", t.into()))
@@ -315,6 +316,8 @@ pub struct StavObrazu {
     /// hotové pásy riadkov CTB pred zverejnením (index = riadok CTB) a voľné pásy na ďalšie použitie
     hotove: Vec<Option<Pas>>,
     zasoba: Vec<Pas>,
+    /// zrušenie rozpracovaného obrazu (reset dekodéra pri posune, koniec prehrávania): ďalší CTB vráti chybu
+    pub zrusene: Option<Arc<AtomicBool>>,
     /// geometria obrazu – zdieľaná (MinTbAddrZs má pri 1080p ≈ 0,5 MB; kópia pre každý obraz stála 0,5 MB
     /// zápisov a novú alokáciu)
     geometria: Arc<Geometria>,
@@ -395,6 +398,7 @@ impl StavObrazu {
             hotove: (0..g.vyska_ctb).map(|_| None).collect(),
             zasoba: Vec::new(),
             geometria: Arc::clone(ga),
+            zrusene: None,
             hlbky: (8, 8),
         }
     }
@@ -853,6 +857,9 @@ fn sao_pruhu(
 impl Koordinator for StavObrazu {
     #[inline]
     fn pred_ctb(&mut self, s: &mut StavRezu, _cx: usize, cy: usize) -> Vysledok<()> {
+        if self.zrusene.as_ref().is_some_and(|z| z.load(Ordering::Relaxed)) {
+            return Err(Chyba::PoskodeneData(ZRUSENE.into()));
+        }
         self.na_riadok(s, cy);
         Ok(())
     }
@@ -862,6 +869,9 @@ impl Koordinator for StavObrazu {
         self.ctb_hotovy(s, cx, cy);
     }
 }
+
+/// Text chyby zrušeného obrazu (nezapisuje sa do štatistiky).
+pub const ZRUSENE: &str = "HEVC dekodér: obraz zrušený";
 
 /// Referenčné obrazy rezu: RefPicList0/1 ako obrazy, ich POC a dlhodobosť.
 #[derive(Debug, Clone, Default)]

@@ -168,16 +168,17 @@ impl Dekoder {
     }
 
     /// Posun v toku: zahodí pamäť obrazov (DPB) a rozpracované obrazy bez výstupu; sady parametrov ostávajú.
-    /// Ďalšie obrazy sa preskočia až po IRAP (po posune príde kľúčový obraz). Rozpracované obrazy pracovné vlákna
-    /// najprv dokončia (najviac toľko obrazov, koľko je vlákien), potom skončia; nové vlákna vzniknú s ďalším
-    /// obrazom.
+    /// Ďalšie obrazy sa preskočia až po IRAP (po posune príde kľúčový obraz). Rozpracované obrazy sa zrušia – vlákna
+    /// skončia po aktuálnom CTB (už vydané nehotové obrazy sa doplnia strednou hodnotou); nové vlákna vzniknú
+    /// s ďalším obrazom.
     pub fn reset(&mut self) {
         let _m = etapy::meraj(Etapa::Rozbor);
-        if let Some(n) = self.vnutorny.take() {
-            let stat = match n {
-                Vnutorny::B8(d) => d.statistika,
+        if let Some(mut n) = self.vnutorny.take() {
+            // rozpracované obrazy sa zrušia (zahodenie vnútorného dekodéra nečaká na ich dokončenie)
+            let stat = match &mut n {
+                Vnutorny::B8(d) => std::mem::take(&mut d.statistika),
                 #[cfg(not(test))]
-                Vnutorny::B16(d) => d.statistika,
+                Vnutorny::B16(d) => std::mem::take(&mut d.statistika),
             };
             self.predosla.pridaj(stat);
         }
@@ -291,12 +292,12 @@ impl Dekoder {
         let stat = match self.vnutorny.take() {
             Some(Vnutorny::B8(mut d)) => {
                 vystup.extend(d.koniec().into_iter().map(Vystup::B8));
-                d.statistika
+                std::mem::take(&mut d.statistika)
             }
             #[cfg(not(test))]
             Some(Vnutorny::B16(mut d)) => {
                 vystup.extend(d.koniec().into_iter().map(Vystup::B16));
-                d.statistika
+                std::mem::take(&mut d.statistika)
             }
             None => return,
         };
