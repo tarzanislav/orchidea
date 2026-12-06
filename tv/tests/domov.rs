@@ -46,7 +46,7 @@ fn vzhlad(t: &Tema, pozadie: PozadieDomova, jazyk: Jazyk) -> Vzhlad<'_> {
 }
 
 fn stupnica(v: VelkostPisma) -> StupnicaTv {
-    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
 }
 
 fn zmeraj(kresli: impl FnOnce() -> Kreslic) -> (Kreslic, Vec<Meranie>) {

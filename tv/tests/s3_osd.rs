@@ -20,7 +20,7 @@ use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 const PLNE: bool = cfg!(target_arch = "x86_64");
 
 fn stupnica(v: VelkostPisma) -> StupnicaTv {
-    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
 }
 
 /// Plán dielu seriálu: 47 min, úvod 1:00–2:10, dve hrateľné zvukové stopy (+ jedna nehrateľná), troje titulky,

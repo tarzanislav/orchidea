@@ -41,7 +41,7 @@ fn parovanie_citatelne_v_kazdom_stave_jazyku_a_velkosti() {
     let mut chyby = Vec::new();
     let mut pocet = 0;
     for vp in velkosti {
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         let pn = rozlozenie(&st).panel;
         assert!(pn.x >= TV_OKRAJ_X && pn.y >= TV_OKRAJ_Y && pn.x + pn.w <= 1920.0 - TV_OKRAJ_X, "{pn:?}");
         // všetky jazyky pri bežnom a najväčšom písme, témy len pri bežnom (chladný systém aj pri skúškach)

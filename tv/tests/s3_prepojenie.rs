@@ -107,7 +107,7 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     };
     let mut chyby = Vec::new();
     for vp in velkosti {
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         let roz = rozlozenie(&st);
         let temy: Vec<&Tema> = if vp == VelkostPisma::Bezne {
             TEMY.iter().copied().filter(|t| t.tmava).collect()

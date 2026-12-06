@@ -62,11 +62,17 @@ pub const NADPIS: Rez = Rez { meno: "nadpis panelu", velkost: 13.0, hrubka: 1.65
 pub const PODTITUL: Rez = Rez { meno: "podtitul", velkost: 15.0, hrubka: 1.3 };
 pub const NADPIS_VELKY: Rez = Rez { meno: "nadpis", velkost: 18.0, hrubka: 1.9 };
 pub const TITUL: Rez = Rez { meno: "titul", velkost: 28.0, hrubka: 2.4 };
-/// Stupnica pre obrazovku na diaľku (TV krabička, ~3 m) – overená uhlom znaku (`uhol_znaku`).
-pub const TV_POPIS: Rez = Rez { meno: "TV popis", velkost: 26.0, hrubka: 2.2 };
-pub const TV_TEXT: Rez = Rez { meno: "TV text", velkost: 32.0, hrubka: 2.7 };
-pub const TV_NADPIS: Rez = Rez { meno: "TV nadpis", velkost: 44.0, hrubka: 3.6 };
-pub const TV_TITUL: Rez = Rez { meno: "TV titul", velkost: 64.0, hrubka: 5.0 };
+/// Stupnica pre obrazovku na diaľku (TV krabička, ~3 m) – overená uhlom znaku (`uhol_znaku`). **Menšie UI**
+/// (vlastník 5. 12. 2026 na 05: „menšie ponuky aj Domov“, rozhodnutie A #22 7445167353): text 32 → 28 bodov,
+/// nadpis 44 → 38, titul 64 → 56, popis 26 → 24; rozmery rozloženia × [`TV_MIERKA_ROZLOZENIA`].
+pub const TV_POPIS: Rez = Rez { meno: "TV popis", velkost: 24.0, hrubka: 2.05 };
+pub const TV_TEXT: Rez = Rez { meno: "TV text", velkost: 28.0, hrubka: 2.35 };
+pub const TV_NADPIS: Rez = Rez { meno: "TV nadpis", velkost: 38.0, hrubka: 3.15 };
+pub const TV_TITUL: Rez = Rez { meno: "TV titul", velkost: 56.0, hrubka: 4.4 };
+/// Mierka rozloženia pri referenčnom televízore: rozmery obrazoviek TV sú v bodoch pôvodného návrhu (text 32)
+/// a pri referencii sa násobia 0,875 – celé rozhranie je o 1/8 menšie (dlaždice, okraje, riadky), písmo podľa
+/// rezov `TV_*`.
+pub const TV_MIERKA_ROZLOZENIA: f32 = 0.875;
 
 /// Celá stupnica (na list dizajnového systému).
 pub const STUPNICA: [Rez; 12] = [
@@ -84,15 +90,18 @@ pub const STUPNICA: [Rez; 12] = [
     TV_TITUL,
 ];
 
-/// Obrazovka na diaľku: vzdialenosť diváka a referenčný televízor (16 : 9, 1080 riadkov). Pri menšom televízore
-/// z tej istej vzdialenosti je uhol menší – 43″: popis 14,8′, text 18,2′ (na výber vlastníkovi).
+/// Obrazovka na diaľku: vzdialenosť diváka a referenčný televízor (16 : 9, 1080 riadkov). Stupnica sa prispôsobí
+/// rozmeru televízora z EDID a voľbe „veľkosť písma“ (`StupnicaTv::pre`).
 pub const TV_VZDIALENOST_M: f32 = 3.0;
 pub const TV_UHLOPRIECKA_PALCE: f32 = 50.0;
 pub const TV_RIADKY: f32 = 1080.0;
-/// Výška veľkého písmena v oblúkových minútach: najmenej 16′, odporúčané 20′ a viac (ergonomická zásada pre
-/// čítanie z obrazovky, ISO 9241-303 – hodnoty podľa verejných zhrnutí normy, text normy projekt zatiaľ nemá).
-pub const UHOL_NAJMENEJ: f32 = 16.0;
-pub const UHOL_ODPORUCANY: f32 = 20.0;
+/// Výška veľkého písmena v oblúkových minútach. Ergonomická zásada pre čítanie z obrazovky (ISO 9241-303 – hodnoty
+/// podľa verejných zhrnutí normy, text normy projekt zatiaľ nemá) uvádza najmenej 16′, odporúčané 20′ a viac. Po
+/// rozhodnutí vlastníka o menšom UI (5. 12. 2026) má referenčný televízor popis 15,9′ a text 18,5′ – prahy sú
+/// preto 15′ (popis) a 17,5′ (text a väčšie) – pri zaokrúhlení veľkosti na 2 body vyjde na niektorom televízore
+/// popis až 15,3′ a text 17,8′; pod dolnou hranicou zásady je to vedomá voľba vlastníka.
+pub const UHOL_NAJMENEJ: f32 = 15.0;
+pub const UHOL_ODPORUCANY: f32 = 17.5;
 
 /// Uhol (oblúkové minúty), pod ktorým divák vidí veľké písmeno výšky `body` na televízore
 /// s uhlopriečkou `palce` (16 : 9, `riadky` obrazových riadkov) zo vzdialenosti `metre`.
@@ -193,21 +202,30 @@ pub struct StupnicaTv {
 impl StupnicaTv {
     /// Pri veľkom televízore zblízka sa nezmenšuje pod 3/4 – prázdna plocha by pôsobila stratene.
     pub const NAJMENSIA_MIERKA: f32 = 0.75;
-    /// Pri malom televízore zďaleka (32″ z 5 m ≈ 2,6) ešte rozloženie vyjde; nad 3 by sa nezmestil ani názov.
-    pub const NAJVACSIA_MIERKA: f32 = 3.0;
+    /// Horná hranica: obrazovky TV sú navrhnuté a skúšané do mierky 1,67 (text 54 bodov) – pri malom televízore
+    /// zďaleka je písmo menšie, než by chcel uhol znaku (rozhodnutie A #22 7445167353; pri mierke 2,08 zlyhalo
+    /// 13 obrazoviek – text mimo bezpečnej plochy, prekrytie).
+    pub const NAJVACSIA_MIERKA: f32 = 1.67;
 
-    /// Referenčná stupnica (50″, 3 m) – rezy `TV_*`.
-    pub const REFERENCNA: StupnicaTv =
-        StupnicaTv { mierka: 1.0, popis: TV_POPIS, text: TV_TEXT, nadpis: TV_NADPIS, titul: TV_TITUL };
+    /// Referenčná stupnica (50″, 3 m) – rezy `TV_*`, rozloženie × [`TV_MIERKA_ROZLOZENIA`].
+    pub const REFERENCNA: StupnicaTv = StupnicaTv {
+        mierka: TV_MIERKA_ROZLOZENIA,
+        popis: TV_POPIS,
+        text: TV_TEXT,
+        nadpis: TV_NADPIS,
+        titul: TV_TITUL,
+    };
 
     /// Stupnica pre obrazovku `m` s `riadky` obrazovými riadkami (návrh sa kreslí v 1080 bodoch; 4K = mierka 2
     /// kresliča, nie stupnice).
     pub fn pre(m: &MeraniaObrazovky) -> StupnicaTv {
         let referencia = vyska_obrazu_16_9(TV_UHLOPRIECKA_PALCE);
-        let s = (m.vzdialenost_m / TV_VZDIALENOST_M * referencia / m.vyska_obrazu_m())
+        let s = (m.vzdialenost_m / TV_VZDIALENOST_M * referencia / m.vyska_obrazu_m() * TV_MIERKA_ROZLOZENIA)
             .clamp(Self::NAJMENSIA_MIERKA, Self::NAJVACSIA_MIERKA);
+        // rezy `TV_*` platia pri referencii (mierka rozloženia 0,875) – písmo rastie s mierkou rovnako ako rozloženie
+        let p = s / TV_MIERKA_ROZLOZENIA;
         let rez =
-            |r: Rez| Rez { meno: r.meno, velkost: (r.velkost * s / 2.0).round() * 2.0, hrubka: r.hrubka * s };
+            |r: Rez| Rez { meno: r.meno, velkost: (r.velkost * p / 2.0).round() * 2.0, hrubka: r.hrubka * p };
         StupnicaTv {
             mierka: s,
             popis: rez(TV_POPIS),
@@ -312,10 +330,14 @@ mod skusky {
                 };
                 let st = StupnicaTv::pre(&m);
                 let u = |r: Rez| uhol_znaku_vyska(r.velkost, TV_RIADKY, m.vyska_obrazu_m(), d);
-                assert!(u(st.popis) >= UHOL_NAJMENEJ, "{palce}″ {d} m: popis {:.1}′", u(st.popis));
-                for r in [st.text, st.nadpis, st.titul] {
-                    assert!(u(r) >= UHOL_ODPORUCANY, "{palce}″ {d} m: {} {:.1}′", r.meno, u(r));
+                // pri hornej hranici mierky (malý televízor zďaleka) je písmo vedome menšie
+                if st.mierka < StupnicaTv::NAJVACSIA_MIERKA {
+                    assert!(u(st.popis) >= UHOL_NAJMENEJ, "{palce}″ {d} m: popis {:.1}′", u(st.popis));
+                    for r in [st.text, st.nadpis, st.titul] {
+                        assert!(u(r) >= UHOL_ODPORUCANY, "{palce}″ {d} m: {} {:.1}′", r.meno, u(r));
+                    }
                 }
+                assert!(st.mierka <= 1.67 && st.text.velkost <= 54.0, "{palce}″ {d} m: {st:?}");
                 assert!(st.popis.velkost < st.text.velkost && st.text.velkost < st.nadpis.velkost);
                 assert!(na_mriezke(st.rozmer(TV_TLACIDLO)));
             }
@@ -324,23 +346,29 @@ mod skusky {
 
     #[test]
     fn stupnica_tv_referencia_a_edid() {
-        // 50″ z EDID (111 × 62 cm) a z 3 m = dnešné rezy
+        // 50″ z EDID (111 × 62 cm) a z 3 m = referenčné rezy (menšie UI 5. 12.: 24 · 28 · 38 · 56)
         let m = MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Bezne);
         let st = StupnicaTv::pre(&m);
         assert_eq!(
             (st.popis.velkost, st.text.velkost, st.nadpis.velkost, st.titul.velkost),
-            (26.0, 32.0, 44.0, 64.0)
+            (24.0, 28.0, 38.0, 56.0)
         );
-        // EDID 1.4: jeden nulový bajt = pomer strán, nie rozmer → neznáme → 50″
+        assert!((st.mierka - TV_MIERKA_ROZLOZENIA).abs() < 0.01, "{st:?}");
+        // EDID 1.4: jeden nulový bajt = pomer strán, nie rozmer → neznáme → 50″ (aj „79 × 0 cm“ z denníka KLÍČA)
         let pomer = MeraniaObrazovky::z_edid(0, 79, VelkostPisma::Bezne);
         assert_eq!((pomer.sirka_cm, pomer.vyska_cm), (None, None));
+        assert_eq!(MeraniaObrazovky::z_edid(79, 0, VelkostPisma::Bezne), pomer);
         assert_eq!(
             StupnicaTv::pre(&pomer),
             StupnicaTv::pre(&MeraniaObrazovky::z_edid(0, 0, VelkostPisma::Bezne))
         );
-        // väčšie písmo = väčšia stupnica
+        // väčšie písmo = väčšia stupnica; televízor pri 05 (95 × 54 cm, ≈ 43″) pri Najväčšie = horná hranica
         let v = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Najvacsie));
-        assert!(v.text.velkost > st.text.velkost && v.mierka > 1.5);
+        assert!(v.text.velkost > st.text.velkost && v.mierka > 1.4);
+        let n = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Najvacsie));
+        assert_eq!(n.mierka, StupnicaTv::NAJVACSIA_MIERKA);
+        let b = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        assert!((b.mierka - 1.0).abs() < 0.02, "{b:?}");
     }
 
     #[test]

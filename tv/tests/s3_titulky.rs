@@ -157,7 +157,7 @@ fn citatelne_pri_kazdej_velkosti_nad_bielym_aj_ciernym() {
     };
     let mut chyby = Vec::new();
     for vp in velkosti {
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         let mut t = titulky(st);
         for ms in [2600, 7000, 9000] {
             cas(&mut t, ms);

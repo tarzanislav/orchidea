@@ -17,7 +17,7 @@ fn c(cislo: u32, cislic: u8, meno: Option<&str>) -> RozpisaneCislo {
 #[test]
 fn panel_citatelny_v_bezpecnej_ploche() {
     for vp in VelkostPisma::VSETKY {
-        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, vp));
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
         for j in Jazyk::VSETKY {
             for cislo in [
                 c(12, 2, Some("Šport Plus")),

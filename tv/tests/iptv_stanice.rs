@@ -24,7 +24,7 @@ const SKUPINY: [&str; 5] =
     ["Správy", "Šport", "Filmy", "Deti", "Dokumenty a príroda z celého sveta vo vysokom rozlíšení"];
 
 fn stupnica(v: VelkostPisma) -> StupnicaTv {
-    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
 }
 
 fn udaje() -> UdajeStanic {

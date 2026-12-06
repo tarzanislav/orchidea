@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 const PLNE: bool = cfg!(target_arch = "x86_64");
 
 fn stupnica(v: VelkostPisma) -> StupnicaTv {
-    StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v))
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
 }
 
 fn s_obrazkami(st: StupnicaTv) -> DomovS3 {
