@@ -195,6 +195,8 @@ struct UlohaRezu {
     sps: Arc<Sps>,
     pps: Arc<Pps>,
     zoznamy: [Vec<Option<OdkazObrazu>>; 2],
+    /// TopFieldOrderCnt a BottomFieldOrderCnt aktuálneho obrazu (pri poli obe rovné POC poľa)
+    poc: [i32; 2],
 }
 
 /// Spoločné počítadlá chýb (aj z vlákien obrazov).
@@ -228,6 +230,8 @@ struct DekodovanieObrazu {
 impl DekodovanieObrazu {
     fn rez(&mut self, u: &UlohaRezu) -> Vysledok<()> {
         let pole = u.hl.pole.then_some(usize::from(u.hl.spodne_pole));
+        // POC aktuálneho obrazu – pri druhom poli snímky POC druhého poľa (časová priama predikcia, implicitné váhy)
+        (self.poc, self.poc_poli) = (u.poc[0].min(u.poc[1]), u.poc);
         if pole != self.pole {
             if let Some(p) = self.pole {
                 // koniec prvého poľa: odblokovanie a kópia pre referencie druhého poľa
@@ -372,6 +376,8 @@ struct Aktivny {
     posledny: HlavickaRezu,
     /// obraz poľa, ktorý nie je druhým poľom (snímka môže pokračovať druhým poľom)
     prve_pole: bool,
+    /// POC aktuálneho obrazu (snímky alebo poľa) – TopFieldOrderCnt, BottomFieldOrderCnt
+    poc: [i32; 2],
     /// pri jednom vlákne dekódovanie priamo, inak kanál do vlákna obrazu
     priamo: Option<DekodovanieObrazu>,
     kanal: Option<Sender<Box<UlohaRezu>>>,
@@ -643,6 +649,7 @@ impl Dekoder {
                 a.posledny = hl.clone();
                 a.prve_pole = false;
                 a.sps = sps.clone();
+                a.poc = z.poc;
                 self.aktivny = Some(a);
                 if let Some(u) = self.obrazy.get_mut(&z.id) {
                     u.poc = u.poc.min(z.poc_snimky());
@@ -712,7 +719,7 @@ impl Dekoder {
         };
         let a = self.aktivny.as_mut().expect("aktívny obraz");
         a.posledny = hl.clone();
-        let uloha = UlohaRezu { hl, rbsp: r, sps, pps, zoznamy };
+        let uloha = UlohaRezu { hl, rbsp: r, sps, pps, zoznamy, poc: a.poc };
         if let Some(d) = a.priamo.as_mut() {
             d.rez(&uloha)
         } else {
@@ -753,8 +760,14 @@ impl Dekoder {
             pole: None,
             prve_pole: None,
         };
-        let mut a =
-            Aktivny { sps: sps.clone(), posledny: hl.clone(), prve_pole: hl.pole, priamo: None, kanal: None };
+        let mut a = Aktivny {
+            sps: sps.clone(),
+            posledny: hl.clone(),
+            prve_pole: hl.pole,
+            poc: poc_poli,
+            priamo: None,
+            kanal: None,
+        };
         if self.vlakien <= 1 {
             a.priamo = Some(d);
         } else {
