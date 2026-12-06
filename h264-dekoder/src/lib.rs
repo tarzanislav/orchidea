@@ -9,6 +9,7 @@ pub mod dekoder;
 pub mod inter;
 pub mod intra;
 pub mod makroblok;
+pub mod odblokovanie;
 pub mod transformacia;
 
 pub use dekoder::{Dekoder, Obraz};

@@ -1,0 +1,314 @@
+//! Odblokovací filter (deblocking filter, 8.7) pre snímky (bez MBAFF), 8 bitov, 4:2:0, transformácia 4 × 4.
+//! Makrobloky v poradí adries: najprv zvislé hrany zľava doprava, potom vodorovné zhora nadol; jas a farba
+//! zvlášť. Sila hrany bS (8.7.2.1), prahy α a β (tab. 8-16), tC0 (tab. 8-17).
+//!
+//! Hodnoty tabuliek 8-16 a 8-17 sú prepísané z normy a overené bitovou zhodou s nezávislým rozhodcom v CI.
+
+use crate::makroblok::{InfoMb, Snimka};
+use crate::transformacia::qp_farby;
+
+/// α′ podľa indexA (tab. 8-16).
+const ALFA: [u8; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 5, 6, 7, 8, 9, 10, 12, 13, 15, 17, 20, 22, 25, 28,
+    32, 36, 40, 45, 50, 56, 63, 71, 80, 90, 101, 113, 127, 144, 162, 182, 203, 226, 255, 255,
+];
+
+/// β′ podľa indexB (tab. 8-16).
+const BETA: [u8; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 6, 6, 7, 7, 8, 8, 9, 9, 10,
+    10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18,
+];
+
+/// tC0′ podľa indexA pre bS = 1, 2, 3 (tab. 8-17).
+const TC0: [[u8; 3]; 52] = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 1],
+    [0, 0, 1],
+    [0, 0, 1],
+    [0, 0, 1],
+    [0, 1, 1],
+    [0, 1, 1],
+    [1, 1, 1],
+    [1, 1, 1],
+    [1, 1, 1],
+    [1, 1, 1],
+    [1, 1, 2],
+    [1, 1, 2],
+    [1, 1, 2],
+    [1, 1, 2],
+    [1, 2, 3],
+    [1, 2, 3],
+    [2, 2, 3],
+    [2, 2, 4],
+    [2, 3, 4],
+    [2, 3, 4],
+    [3, 3, 5],
+    [3, 4, 6],
+    [3, 4, 6],
+    [4, 5, 7],
+    [4, 5, 8],
+    [4, 6, 9],
+    [5, 7, 10],
+    [6, 8, 11],
+    [6, 8, 13],
+    [7, 10, 14],
+    [8, 11, 16],
+    [9, 12, 18],
+    [10, 13, 20],
+    [11, 15, 23],
+    [13, 17, 25],
+];
+
+/// Parametre odblokovania rezu (z hlavičky rezu a PPS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParametreRezu {
+    /// disable_deblocking_filter_idc
+    pub idc: u32,
+    /// FilterOffsetA, FilterOffsetB
+    pub posun_a: i32,
+    pub posun_b: i32,
+    /// chroma_qp_index_offset, second_chroma_qp_index_offset
+    pub posun_qp_farby: [i32; 2],
+}
+
+/// Blok 4 × 4 v rastri → index bloku 8 × 8.
+fn blok8(b: usize) -> usize {
+    (b / 8) * 2 + (b % 4) / 2
+}
+
+/// Pohybové údaje bloku: (počet vektorov, obrazy, vektory) – nepoužitý zoznam sa vynechá.
+fn pohyb(m: &InfoMb, b: usize) -> (usize, [u32; 2], [[i16; 2]; 2]) {
+    let (mut n, mut obr, mut mv) = (0, [u32::MAX; 2], [[0i16; 2]; 2]);
+    for l in 0..2 {
+        if m.ref_idx[l][blok8(b)] >= 0 {
+            obr[n] = m.ref_id[l][blok8(b)];
+            mv[n] = m.mv[l][b];
+            n += 1;
+        }
+    }
+    (n, obr, mv)
+}
+
+fn rozne(a: [i16; 2], b: [i16; 2]) -> bool {
+    (i32::from(a[0]) - i32::from(b[0])).abs() >= 4 || (i32::from(a[1]) - i32::from(b[1])).abs() >= 4
+}
+
+/// Sila hrany bS medzi blokom `bp` makrobloku `p` a blokom `bq` makrobloku `q` (8.7.2.1, snímky).
+fn sila(p: &InfoMb, bp: usize, q: &InfoMb, bq: usize, hrana_mb: bool) -> u8 {
+    if p.je_intra() || q.je_intra() {
+        return if hrana_mb { 4 } else { 3 };
+    }
+    if p.pocty[bp] != 0 || q.pocty[bq] != 0 {
+        return 2;
+    }
+    let (np, op, vp) = pohyb(p, bp);
+    let (nq, oq, vq) = pohyb(q, bq);
+    if np != nq {
+        return 1;
+    }
+    let jeden = match np {
+        0 => false,
+        1 => op[0] != oq[0] || rozne(vp[0], vq[0]),
+        _ => {
+            // rovnaká množina obrazov?
+            let rovnake = (op[0] == oq[0] && op[1] == oq[1]) || (op[0] == oq[1] && op[1] == oq[0]);
+            if !rovnake {
+                true
+            } else if op[0] != op[1] {
+                // dva rôzne obrazy: porovnať vektory k rovnakému obrazu
+                if op[0] == oq[0] {
+                    rozne(vp[0], vq[0]) || rozne(vp[1], vq[1])
+                } else {
+                    rozne(vp[0], vq[1]) || rozne(vp[1], vq[0])
+                }
+            } else {
+                // oba vektory k tomu istému obrazu
+                (rozne(vp[0], vq[0]) || rozne(vp[1], vq[1])) && (rozne(vp[0], vq[1]) || rozne(vp[1], vq[0]))
+            }
+        }
+    };
+    u8::from(jeden)
+}
+
+/// Filtrovanie jednej vzorky hrany (8.7.2.3, 8.7.2.4): p_k = s[i − (k + 1)·krok], q_k = s[i + k·krok].
+#[allow(clippy::too_many_arguments)]
+fn filtruj(s: &mut [u8], i: usize, krok: usize, bs: u8, alfa: i32, beta: i32, tc0: i32, farba: bool) {
+    let v = |k: isize| i32::from(s[(i as isize + k * krok as isize) as usize]);
+    let (p0, p1, q0, q1) = (v(-1), v(-2), v(0), v(1));
+    if (p0 - q0).abs() >= alfa || (p1 - p0).abs() >= beta || (q1 - q0).abs() >= beta {
+        return;
+    }
+    // jas: p0 … p3, q0 … q3 (hrany jasu sú aspoň 4 vzorky od okraja obrazu)
+    let [p2, p3, q2, q3] = if farba { [0; 4] } else { [v(-3), v(-4), v(2), v(3)] };
+    let mut zapis = |k: isize, h: i32| s[(i as isize + k * krok as isize) as usize] = h.clamp(0, 255) as u8;
+    if farba {
+        if bs < 4 {
+            let tc = tc0 + 1;
+            let d = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
+            zapis(-1, p0 + d);
+            zapis(0, q0 - d);
+        } else {
+            zapis(-1, (2 * p1 + p0 + q1 + 2) >> 2);
+            zapis(0, (2 * q1 + q0 + p1 + 2) >> 2);
+        }
+        return;
+    }
+    let (ap, aq) = ((p2 - p0).abs(), (q2 - q0).abs());
+    if bs < 4 {
+        let tc = tc0 + i32::from(ap < beta) + i32::from(aq < beta);
+        let d = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
+        zapis(-1, p0 + d);
+        zapis(0, q0 - d);
+        if ap < beta {
+            zapis(-2, p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).clamp(-tc0, tc0));
+        }
+        if aq < beta {
+            zapis(1, q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).clamp(-tc0, tc0));
+        }
+    } else {
+        let silne = (p0 - q0).abs() < ((alfa >> 2) + 2);
+        if ap < beta && silne {
+            zapis(-1, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
+            zapis(-2, (p2 + p1 + p0 + q0 + 2) >> 2);
+            zapis(-3, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
+        } else {
+            zapis(-1, (2 * p1 + p0 + q1 + 2) >> 2);
+        }
+        if aq < beta && silne {
+            zapis(0, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
+            zapis(1, (p0 + q0 + q1 + q2 + 2) >> 2);
+            zapis(2, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
+        } else {
+            zapis(0, (2 * q1 + q0 + p1 + 2) >> 2);
+        }
+    }
+}
+
+/// Prahy (α, β, tC0 pre bS 1–3) pre priemerný QP a posuny rezu.
+fn prahy(qp_p: i32, qp_q: i32, par: &ParametreRezu) -> (i32, i32, [i32; 3]) {
+    let qav = (qp_p + qp_q + 1) >> 1;
+    let ia = (qav + par.posun_a).clamp(0, 51) as usize;
+    let ib = (qav + par.posun_b).clamp(0, 51) as usize;
+    (i32::from(ALFA[ia]), i32::from(BETA[ib]), TC0[ia].map(i32::from))
+}
+
+/// Odblokovanie celej snímky po dekódovaní všetkých rezov.
+pub fn odblokuj(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize) {
+    let (w, wc) = (s.sirka, s.sirka / 2);
+    for (a, q) in mapa.iter().enumerate() {
+        let Some(par) = rezy.get(q.rez as usize) else { continue };
+        if par.idc == 1 {
+            continue;
+        }
+        let (mx, my) = (a % sirka_mb, a / sirka_mb);
+        let sused = |b: Option<usize>| {
+            b.map(|b| &mapa[b]).filter(|n| n.rez != u32::MAX && (par.idc == 0 || n.rez == q.rez))
+        };
+        let vlavo = sused((mx > 0).then(|| a - 1));
+        let hore = sused((my > 0).then(|| a - sirka_mb));
+        for zvisla in [true, false] {
+            let n = if zvisla { vlavo } else { hore };
+            for e in 0..4 {
+                let (p, hrana_mb) = if e == 0 {
+                    match n {
+                        Some(p) => (p, true),
+                        None => continue,
+                    }
+                } else {
+                    (q, false)
+                };
+                // bS po štyroch vzorkách pozdĺž hrany
+                let mut bs = [0u8; 4];
+                for (k, b) in bs.iter_mut().enumerate() {
+                    let (bq, bp) = if zvisla {
+                        (k * 4 + e, if e == 0 { k * 4 + 3 } else { k * 4 + e - 1 })
+                    } else {
+                        (e * 4 + k, if e == 0 { 12 + k } else { (e - 1) * 4 + k })
+                    };
+                    *b = sila(p, bp, q, bq, hrana_mb);
+                }
+                if bs == [0; 4] {
+                    continue;
+                }
+                // jas
+                let (alfa, beta, tc0) = prahy(p.qp, q.qp, par);
+                for i in 0..16 {
+                    let b = bs[i / 4];
+                    if b == 0 {
+                        continue;
+                    }
+                    let (idx, krok) = if zvisla {
+                        ((my * 16 + i) * w + mx * 16 + e * 4, 1)
+                    } else {
+                        ((my * 16 + e * 4) * w + mx * 16 + i, w)
+                    };
+                    let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
+                    filtruj(&mut s.y, idx, krok, b, alfa, beta, t, false);
+                }
+                // farba 4:2:0: hrany jasu 0 a 8 zodpovedajú hranám farby 0 a 4
+                if e % 2 == 1 {
+                    continue;
+                }
+                for k in 0..2 {
+                    let qc = |qp: i32| qp_farby((qp + par.posun_qp_farby[k]).clamp(0, 51));
+                    let (alfa, beta, tc0) = prahy(qc(p.qp), qc(q.qp), par);
+                    let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
+                    for i in 0..8 {
+                        let b = bs[i / 2];
+                        if b == 0 {
+                            continue;
+                        }
+                        let (idx, krok) = if zvisla {
+                            ((my * 8 + i) * wc + mx * 8 + e * 2, 1)
+                        } else {
+                            ((my * 8 + e * 2) * wc + mx * 8 + i, wc)
+                        };
+                        let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
+                        filtruj(rov, idx, krok, b, alfa, beta, t, true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    #[test]
+    fn tabulky_rastu() {
+        assert!(ALFA.windows(2).all(|w| w[0] <= w[1]) && BETA.windows(2).all(|w| w[0] <= w[1]));
+        assert!(TC0.windows(2).all(|w| (0..3).all(|i| w[0][i] <= w[1][i])));
+        assert!(TC0.iter().all(|t| t[0] <= t[1] && t[1] <= t[2]));
+    }
+
+    /// Silný filter (bS 4) vyhladí schod pod prahom α.
+    #[test]
+    fn silny_filter_schod() {
+        let mut s = [10u8, 10, 10, 10, 14, 14, 14, 14];
+        filtruj(&mut s, 4, 1, 4, 40, 10, 0, false);
+        assert!(s.windows(2).all(|w| w[0] <= w[1]));
+        assert!(s[3] > 10 && s[4] < 14);
+        // nad prahom α (skutočná hrana obrazu) sa nemení
+        let mut t = [10u8, 10, 10, 10, 200, 200, 200, 200];
+        filtruj(&mut t, 4, 1, 4, 40, 10, 0, false);
+        assert_eq!(t, [10, 10, 10, 10, 200, 200, 200, 200]);
+    }
+}

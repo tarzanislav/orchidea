@@ -25,15 +25,23 @@ pub fn qp_farby(qpi: i32) -> i32 {
     if qpi < 30 { qpi } else { T[(qpi.min(51) - 30) as usize] }
 }
 
+/// Hranica medzivýsledkov: v platnom toku sú škálované koeficienty v rozsahu ±2^(7 + bitDepth) (8.5.12);
+/// poškodený tok sa oreže, aby transformácia nepretiekla.
+const HRANICA: i64 = 1 << 20;
+
+fn orez(v: i64) -> i32 {
+    v.clamp(-HRANICA, HRANICA) as i32
+}
+
 /// Škálovanie koeficientov bloku 4 × 4 v rastri (8.5.12.1); `dc` = už škálovaný DC (Intra_16x16, farba).
 pub fn skaluj_4x4(c: &mut [i32; 16], qp: i32, dc: Option<i32>) {
-    let (m, e) = ((qp % 6) as usize, qp / 6);
+    let (m, e) = ((qp % 6) as usize, i64::from(qp / 6));
     for (p, v) in c.iter_mut().enumerate() {
         if p == 0 && dc.is_some() {
             continue;
         }
-        let s = *v * level_scale(m, p);
-        *v = if qp >= 24 { s << (e - 4) } else { (s + (1 << (3 - e))) >> (4 - e) };
+        let s = i64::from(*v) * i64::from(level_scale(m, p));
+        *v = orez(if qp >= 24 { s << (e - 4) } else { (s + (1 << (3 - e))) >> (4 - e) });
     }
     if let Some(d) = dc {
         c[0] = d;
@@ -65,23 +73,23 @@ pub fn transformuj_4x4(d: &mut [i32; 16]) {
 
 /// DC jasu Intra_16x16 (8.5.10): Hadamardova transformácia matice 4 × 4 (raster blokov 4 × 4) a škálovanie.
 pub fn dc_jasu(c: &mut [i32; 16], qp: i32) {
-    let mut f = [0i32; 16];
+    let mut f = [0i64; 16];
     // riadky
     for i in 0..4 {
-        let r = &c[i * 4..i * 4 + 4];
+        let r: [i64; 4] = std::array::from_fn(|k| i64::from(c[i * 4 + k]));
         f[i * 4] = r[0] + r[1] + r[2] + r[3];
         f[i * 4 + 1] = r[0] + r[1] - r[2] - r[3];
         f[i * 4 + 2] = r[0] - r[1] - r[2] + r[3];
         f[i * 4 + 3] = r[0] - r[1] + r[2] - r[3];
     }
-    let ls = level_scale((qp % 6) as usize, 0);
-    let e = qp / 6;
+    let ls = i64::from(level_scale((qp % 6) as usize, 0));
+    let e = i64::from(qp / 6);
     for j in 0..4 {
         let (a, b, cc, d) = (f[j], f[4 + j], f[8 + j], f[12 + j]);
         let g = [a + b + cc + d, a + b - cc - d, a - b - cc + d, a - b + cc - d];
         for (i, v) in g.iter().enumerate() {
             let s = v * ls;
-            c[i * 4 + j] = if qp >= 36 { s << (e - 6) } else { (s + (1 << (5 - e))) >> (6 - e) };
+            c[i * 4 + j] = orez(if qp >= 36 { s << (e - 6) } else { (s + (1 << (5 - e))) >> (6 - e) });
         }
     }
 }

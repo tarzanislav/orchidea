@@ -4,7 +4,7 @@ name: H.264 – rozbor a vlastný dekodér
 # h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
 # - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
-#   Sada rastie s krokmi H2 (zatiaľ H2a/H2b: rezy I a P, CAVLC, transformácia 4 × 4, bez odblokovania).
+#   Sada rastie s krokmi H2 (zatiaľ H2a–H2c: rezy I a P, CAVLC, transformácia 4 × 4, odblokovanie).
 on:
   push:
     paths:
@@ -92,4 +92,13 @@ jobs:
           over p_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 15 $i -crf 22 -x264-params no-deblock=1:ref=3:slices=3:partitions=all
           over p_1080  -i "testsrc2=size=1920x1080:rate=25,noise=alls=8:allf=t" -frames:v 6 $i -crf 23 -x264-params no-deblock=1:ref=2
           over p_qp2   -i mandelbrot=size=320x240:rate=25 -frames:v 10 $i -qp 2 -x264-params no-deblock=1:ref=2:partitions=all
+          # H2c: odblokovanie (predvolené x264, posuny α a β, posun QP farby, silné filtrovanie pri QP 51)
+          over d_i     -i testsrc2=size=176x144:rate=25 -frames:v 3 $i -x264-params keyint=1
+          over d_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $i -x264-params ref=3:partitions=all
+          over d_posun -i mandelbrot=size=320x240:rate=25 -frames:v 15 $i -crf 35 -x264-params ref=2:deblock=3,3
+          over d_farba -i mandelbrot=size=320x240:rate=25 -frames:v 15 $i -crf 20 -x264-params ref=2:deblock=-3,-2:chroma-qp-offset=4
+          over d_720   -i "testsrc2=size=1280x720:rate=25,scroll=h=0.01:v=0.007" -frames:v 30 $i -crf 30 -x264-params ref=3:partitions=all
+          over d_1080  -i "testsrc2=size=1920x1080:rate=25,noise=alls=12:allf=t" -frames:v 10 $i -crf 38 -x264-params ref=2:slices=4
+          over d_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $i -crf 30 -x264-params ref=2:constrained-intra=1:keyint=6:deblock=2,1
+          over d_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $i -qp 51 -x264-params deblock=6,6
           exit $zle
