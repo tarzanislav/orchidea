@@ -27,6 +27,9 @@
 //! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
 //! - **H42:** plagáty VOD (mriežka, detail) v procese TV sťahuje spoločná služba plagátov ([`crate::plagaty`] –
 //!   priorita viditeľných, súbežne, pamäť RAM a karta); relácia posiela celý zoznam mriežky len pri zmene.
+//! - **H45:** logá staníc tiež cez službu plagátov (druh `Logo` – obdĺžnik riadka C, alfa ostane): relácia pošle
+//!   celý zoznam (viditeľné, potom strana pod a nad) len pri zmene; `PrikazIptv::Loga` vybaví **predsieň** vlákna
+//!   ([`spusti_vlakno`]) hneď, bez čakania za programom a VOD vo vlákne IPTV – a program na logá nečaká.
 
 use std::collections::HashMap;
 use std::io;
@@ -291,8 +294,9 @@ pub enum PrikazIptv {
     OtvorZdroj(String),
     /// odobrať zdroj (id) – z karty aj zo stavu
     OdoberZdroj(String),
-    /// logá staníc (indexy), šírka výstupu v pixeloch
-    Loga { stanice: Vec<usize>, sirka: usize },
+    /// logá staníc (indexy, v poradí priority), obdĺžnik loga v pixeloch (H45: služba plagátov ho dodrží, starý
+    /// spôsob zmenšuje na šírku)
+    Loga { stanice: Vec<usize>, sirka: usize, vyska: usize },
     /// VOD: kategórie filmov a seriálov zdroja Xtream → `SpravaIptv::Vod`
     VodOtvor,
     /// VOD: položky kategórie (`None` = všetky)
@@ -381,6 +385,29 @@ pub fn spusti_vlakno(
     vytvor: VytvorKlientaIptv,
     posli: Box<dyn Fn(SpravaIptv) + Send>,
 ) -> io::Result<Sender<PrikazIptv>> {
+    spusti_vlakno_so_sluzbou(u, vytvor, posli, crate::plagaty::sluzba().cloned())
+}
+
+/// H45: adresy log staníc otvoreného zdroja (index = stanica) a generácia zoznamu – vlákno IPTV ich nastaví pri
+/// nových staniciach, predsieň z nich robí žiadosti; logo starého zoznamu sa nedoručí.
+type AdresyLog = std::sync::Arc<std::sync::Mutex<(u64, Vec<Option<String>>)>>;
+
+fn adresy_log(a: &AdresyLog) -> std::sync::MutexGuard<'_, (u64, Vec<Option<String>>)> {
+    a.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Skupina log v službe plagátov.
+const SKUPINA_LOG: crate::plagaty::Skupina = "iptv-loga";
+
+/// Vlákno IPTV; so službou plagátov (`plagaty`) aj **predsieň** (H45): vlákno, ktoré spí na kanáli príkazov, logá
+/// vybaví hneď (žiadosti službe – len zámok a fronta) a ostatné príkazy podá vláknu IPTV. Logo tak nečaká za
+/// programom ani VOD (Xtream krátky program je požiadavka na stanicu) a program nečaká za logami.
+fn spusti_vlakno_so_sluzbou(
+    u: Box<dyn UlozenieZdrojov + Send>,
+    vytvor: VytvorKlientaIptv,
+    posli: Box<dyn Fn(SpravaIptv) + Send>,
+    plagaty: Option<crate::plagaty::Plagaty>,
+) -> io::Result<Sender<PrikazIptv>> {
     let (tx, rx) = std::sync::mpsc::channel();
     // H42: plagáty VOD doručuje služba plagátov z vlastných vlákien – posielanie je spoločné
     let posli = std::sync::Arc::new(std::sync::Mutex::new(posli));
@@ -392,14 +419,82 @@ pub fn spusti_vlakno(
             None => posli(SpravaIptv::VodPlagatDetailu(p)),
         }
     });
+    // H45: logá – kľúč „generácia:stanica“, logo zoznamu, ktorý už neplatí, sa zahodí
+    let adresy: AdresyLog = std::sync::Arc::default();
+    let posli_log = std::sync::Arc::clone(&posli);
+    let adresy_d = std::sync::Arc::clone(&adresy);
+    let dorucenie_log: crate::plagaty::Dorucenie = std::sync::Arc::new(move |kluc: &str, p| {
+        let Some((g, i)) = kluc.split_once(':').and_then(|(g, i)| Some((g.parse().ok()?, i.parse().ok()?)))
+        else {
+            return;
+        };
+        if adresy_log(&adresy_d).0 == g {
+            (posli_log.lock().unwrap_or_else(|e| e.into_inner()))(SpravaIptv::Logo(i, p));
+        }
+    });
     let posli: Box<dyn Fn(SpravaIptv) + Send> =
         Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
+    let adresy_v = plagaty.is_some().then(|| std::sync::Arc::clone(&adresy));
     std::thread::Builder::new().name("iptv".into()).spawn(move || {
         let mut v = VlaknoIptv::nove(u, vytvor, posli);
         v.dorucenie = Some(dorucenie);
+        v.adresy_log = adresy_v;
         v.slucka(&rx);
     })?;
-    Ok(tx)
+    let Some(sl) = plagaty else { return Ok(tx) };
+    let (tx_p, rx_p) = std::sync::mpsc::channel::<PrikazIptv>();
+    std::thread::Builder::new().name("iptv-predsien".into()).spawn(move || {
+        while let Ok(p) = rx_p.recv() {
+            match p {
+                PrikazIptv::Loga { stanice, sirka, vyska } => {
+                    loga_sluzbou(&sl, &adresy, &dorucenie_log, &stanice, sirka, vyska)
+                }
+                p => {
+                    // odchod z IPTV: čakajúce logá zrušiť
+                    if matches!(p, PrikazIptv::Odchod) {
+                        loga_sluzbou(&sl, &adresy, &dorucenie_log, &[], 1, 1);
+                    }
+                    if tx.send(p).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    })?;
+    Ok(tx_p)
+}
+
+/// H45: logá staníc (v poradí priority) službe plagátov – nový zoznam nahradí starý (čo už netreba, sa zruší).
+fn loga_sluzbou(
+    sl: &crate::plagaty::Plagaty,
+    adresy: &AdresyLog,
+    dorucenie: &crate::plagaty::Dorucenie,
+    stanice: &[usize],
+    sirka: usize,
+    vyska: usize,
+) {
+    let ziadosti = {
+        let a = adresy_log(adresy);
+        stanice
+            .iter()
+            .filter_map(|&i| {
+                let adresa = a.1.get(i)?.clone()?;
+                Some(crate::plagaty::Ziadost {
+                    kluc: format!("{}:{i}", a.0),
+                    adresy: vec![adresa],
+                    sirka,
+                    povolena: None,
+                })
+            })
+            .collect()
+    };
+    // zámok adries pustený – doručenie z pamäte RAM ide hneď v tomto vlákne a zámok berie tiež
+    sl.nastav_druh(
+        SKUPINA_LOG,
+        std::sync::Arc::clone(dorucenie),
+        crate::plagaty::Druh::Logo { vyska },
+        ziadosti,
+    );
 }
 
 struct VlaknoIptv {
@@ -422,6 +517,8 @@ struct VlaknoIptv {
     vod: Vod,
     /// H42: doručenie plagátov zo služby plagátov (`None` = skúšky – sťahuje vlákno po jednom)
     dorucenie: Option<crate::plagaty::Dorucenie>,
+    /// H45: adresy log pre predsieň (služba plagátov), `None` = logá po starom
+    adresy_log: Option<AdresyLog>,
 }
 
 /// H42: kľúč plagátu VOD pre službu plagátov – `f<id>` film, `s<id>` seriál, inak plagát detailu.
@@ -463,6 +560,7 @@ impl VlaknoIptv {
             nacitane: None,
             vod: Vod::default(),
             dorucenie: None,
+            adresy_log: None,
         }
     }
 
@@ -532,7 +630,7 @@ impl VlaknoIptv {
                 None => (self.posli)(SpravaIptv::Zdroje(self.zdroje_vyberu())),
             },
             PrikazIptv::OdoberZdroj(id) => self.odober_zdroj(&id),
-            PrikazIptv::Loga { stanice, sirka } => self.loga(&stanice, sirka),
+            PrikazIptv::Loga { stanice, sirka, .. } => self.loga(&stanice, sirka),
             PrikazIptv::VodOtvor => self.vod_otvor(),
             PrikazIptv::VodPolozky(z) => {
                 let p = self.vod_zoznam(z.druh, z.kategoria.clone());
@@ -966,6 +1064,11 @@ impl VlaknoIptv {
         if self.zdroj.as_ref().is_some_and(|d| d.id == id) {
             self.zdroj = None;
             self.zoznam = None;
+            if let Some(a) = &self.adresy_log {
+                let mut a = adresy_log(a);
+                a.0 += 1;
+                a.1.clear();
+            }
             self.nacitane = None;
             self.program = None;
             self.vod = Vod::default();
@@ -1038,6 +1141,12 @@ impl VlaknoIptv {
             z.odchylky.len()
         ));
         let u = udaje_stanic(&zdroj.menovka, &z, &self.stav, zdroj.zdroj.prihlasenie().is_some());
+        // H45: adresy log nového zoznamu (pred správou so stanicami – relácia si logá vypýta hneď)
+        if let Some(a) = &self.adresy_log {
+            let mut a = adresy_log(a);
+            a.0 += 1;
+            a.1 = z.stanice.iter().map(|s| s.logo.clone()).collect();
+        }
         self.zdroj = Some(zdroj);
         self.zoznam = Some(z);
         self.program = None;
@@ -1130,6 +1239,10 @@ pub struct RelaciaIptv {
     id_zdrojov: Vec<String>,
     /// H42: plagáty VOD poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
     poslane_plagaty: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
+    /// H45: logá cez službu plagátov (celý zoznam s prioritou, len pri zmene); `false` = po starom (každé raz)
+    loga_sluzbou: bool,
+    /// H45: logá poslané službe, ktoré ešte neprišli
+    poslane_loga: Vec<usize>,
 }
 
 impl RelaciaIptv {
@@ -1146,6 +1259,8 @@ impl RelaciaIptv {
             cislo: None,
             spat: Vec::new(),
             poslane_plagaty: Vec::new(),
+            loga_sluzbou: crate::plagaty::sluzba().is_some(),
+            poslane_loga: Vec::new(),
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
             id_zdrojov: Vec::new(),
         };
@@ -1373,10 +1488,24 @@ impl RelaciaIptv {
         if !program.is_empty() {
             v.prikazy.push(PrikazIptv::Program { stanice: program, teraz });
         }
+        if self.loga_sluzbou {
+            // H45: celý zoznam chýbajúcich log – viditeľné, potom strana pod a nad – v obdĺžniku riadka; služba
+            // plagátov nahradí predošlý a nepotrebné zruší; pošle sa len pri zmene
+            z.zabudni_ziadosti_log();
+            let mut loga = z.potrebne_loga();
+            loga.extend(z.loga_okolia());
+            if loga != self.poslane_loga {
+                self.poslane_loga.clone_from(&loga);
+                let (w, h) = z.rozmer_loga();
+                let px = |b: f32| (b * self.mierka).round().max(1.0) as usize;
+                v.prikazy.push(PrikazIptv::Loga { stanice: loga, sirka: px(w), vyska: px(h) });
+            }
+            return;
+        }
         let loga = z.potrebne_loga();
         if !loga.is_empty() {
             let sirka = (SIRKA_LOGA * self.mierka).ceil().max(1.0) as usize;
-            v.prikazy.push(PrikazIptv::Loga { stanice: loga, sirka });
+            v.prikazy.push(PrikazIptv::Loga { stanice: loga, sirka, vyska: sirka });
         }
     }
 
@@ -1403,8 +1532,9 @@ impl RelaciaIptv {
             Some(o) => {
                 self.obrazovka = o;
                 v.krok = KrokIptv::Kresli;
-                // H42: knižnica pod detailom vypýta plagáty, ktoré ešte nemá
+                // H42: knižnica pod detailom vypýta plagáty, ktoré ešte nemá (H45: zoznam staníc logá)
                 self.ziadosti_vod(v);
+                self.ziadosti(v);
             }
             None => self.zavri(v),
         }
@@ -1550,6 +1680,7 @@ impl RelaciaIptv {
                 }
                 self.obrazovka = ObrazovkaIptv::Stanice(Box::new(z));
                 v.krok = KrokIptv::Kresli;
+                self.poslane_loga.clear();
                 self.ziadosti(&mut v);
             }
             SpravaIptv::ChybaStanic { druh, zdroj } => {
@@ -1584,6 +1715,7 @@ impl RelaciaIptv {
                 }
             }
             SpravaIptv::Logo(i, p) => {
+                self.poslane_loga.retain(|&x| x != i);
                 if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
                     && z.udalost(UdalostStanic::Logo(i, p)).prekresli.is_some()
                 {
@@ -2214,7 +2346,7 @@ mod testy {
             matches!(dalsia(), SpravaIptv::Program { stanica: 0, .. }),
             "program z pamäte bez nového sťahovania"
         );
-        tx.send(PrikazIptv::Loga { stanice: vec![0, 1], sirka: 64 }).unwrap();
+        tx.send(PrikazIptv::Loga { stanice: vec![0, 1], sirka: 64, vyska: 36 }).unwrap();
         assert!(matches!(dalsia(), SpravaIptv::Logo(0, p) if p.w > 0));
         assert_eq!(cesty.lock().unwrap().iter().filter(|c| *c == "/epg.xml").count(), 1);
         // znova otvoriť: posledná stanica a obľúbená zo stavu
@@ -2227,5 +2359,350 @@ mod testy {
         assert_eq!(cesty.lock().unwrap().iter().filter(|c| *c == "/zoznam.m3u").count(), 1);
         drop(tx);
         let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    /// H45: skúšobné logo PNG s alfou (priehľadné pozadie, biely obdĺžnik v strede).
+    fn logo_s_alfou(w: usize, h: usize) -> Vec<u8> {
+        use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+        let v: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let vnutri = (w / 4..w * 3 / 4).contains(&x) && (h / 4..h * 3 / 4).contains(&y);
+                if vnutri { [255, 255, 255, 255] } else { [0, 0, 0, 0] }
+            })
+            .collect();
+        let o = Obraz::novy(w, h, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+    }
+
+    /// H45: skúšobný server Xtream s `n` stanicami (logo každej `http://tv.test/l<i>.png`, krátky program) a
+    /// oneskorením každej požiadavky; počíta žiadosti log.
+    struct PrenosStanic {
+        n: usize,
+        oneskorenie: Duration,
+        logo: Arc<Vec<u8>>,
+        loga: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl lyra_iptv::Prenos for PrenosStanic {
+        fn posli(
+            &mut self,
+            url: &orchidea_siet::http::Url,
+            _polia: &[(&str, &str)],
+        ) -> Result<lyra_iptv::Odpoved, Chyba> {
+            let c = url.cesta.clone();
+            std::thread::sleep(self.oneskorenie);
+            let akcia = c.split(['?', '&']).find_map(|x| x.strip_prefix("action=")).unwrap_or("");
+            let telo: Vec<u8> = if c.starts_with("/l") && c.ends_with(".png") {
+                self.loga.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.logo.to_vec()
+            } else {
+                match akcia {
+                    "" => br#"{"user_info":{"auth":1,"status":"Active"},"server_info":{}}"#.to_vec(),
+                    "get_live_categories" => br#"[{"category_id":"1","category_name":"Vsetko"}]"#.to_vec(),
+                    "get_live_streams" => {
+                        let v: Vec<String> = (0..self.n)
+                            .map(|i| {
+                                format!(
+                                    r#"{{"stream_id":{},"num":{},"name":"Stanica {i}","category_id":"1","stream_icon":"http://tv.test/l{i}.png"}}"#,
+                                    1000 + i,
+                                    i + 1
+                                )
+                            })
+                            .collect();
+                        format!("[{}]", v.join(",")).into_bytes()
+                    }
+                    "get_short_epg" => br#"{"epg_listings":[{"title":"Spravy","start_timestamp":"1796470000","stop_timestamp":"1796473600"},{"title":"Film","start_timestamp":"1796473600","stop_timestamp":"1796480800"}]}"#.to_vec(),
+                    _ => b"[]".to_vec(),
+                }
+            };
+            Ok(lyra_iptv::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: String::new(),
+                    polia: Vec::new(),
+                },
+                telo: Box::new(io::Cursor::new(telo)),
+            })
+        }
+    }
+
+    /// H45: sťahovač služby plagátov nad tým istým skúšobným serverom (oneskorenie, počítadlo log).
+    struct StahovacStanic(Arc<Vec<u8>>, Duration, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::plagaty::Stahovac for StahovacStanic {
+        fn stiahni(
+            &mut self,
+            a: &str,
+            _: usize,
+            _: Option<fn(&str) -> bool>,
+        ) -> Result<Vec<u8>, &'static str> {
+            std::thread::sleep(self.1);
+            if a.starts_with("http://tv.test/l") && a.ends_with(".png") {
+                self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.0.to_vec())
+            } else {
+                Err("HTTP")
+            }
+        }
+    }
+
+    fn sluzba_stanic(
+        logo: &Arc<Vec<u8>>,
+        oneskorenie: Duration,
+        loga: &Arc<std::sync::atomic::AtomicUsize>,
+    ) -> crate::plagaty::Plagaty {
+        let (l, n) = (Arc::clone(logo), Arc::clone(loga));
+        crate::plagaty::Plagaty::spusti(
+            crate::plagaty::VLAKIEN,
+            Arc::new(move || {
+                Box::new(StahovacStanic(Arc::clone(&l), oneskorenie, Arc::clone(&n)))
+                    as Box<dyn crate::plagaty::Stahovac>
+            }),
+            None,
+            Box::new(|r| assert!(!r.contains("http"), "{r}")),
+        )
+    }
+
+    /// Vlákno IPTV (so službou plagátov alebo po starom) nad serverom `PrenosStanic` – stanice zdroja Xtream.
+    fn vlakno_stanic(
+        meno: &str,
+        n: usize,
+        oneskorenie: Duration,
+        sluzba: Option<crate::plagaty::Plagaty>,
+        loga: &Arc<std::sync::atomic::AtomicUsize>,
+    ) -> (Sender<PrikazIptv>, Receiver<SpravaIptv>, Box<UdajeStanic>, crate::s3::Priecinok) {
+        let p = priecinok(meno);
+        let logo = Arc::new(logo_s_alfou(160, 90));
+        let loga = Arc::clone(loga);
+        let vytvor: VytvorKlientaIptv = Box::new(move || {
+            lyra_iptv::Klient::novy(Box::new(PrenosStanic {
+                n,
+                oneskorenie,
+                logo: Arc::clone(&logo),
+                loga: Arc::clone(&loga),
+            }))
+        });
+        let (stx, srx) = std::sync::mpsc::channel();
+        let tx = spusti_vlakno_so_sluzbou(
+            Box::new(UlozenieIptv(p.clone())),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+            sluzba,
+        )
+        .unwrap();
+        tx.send(PrikazIptv::Pridaj(ZadanyZdroj::Xtream {
+            server: "http://tv.test".into(),
+            meno: "m".into(),
+            heslo: "h".into(),
+            nazov: "Skuska".into(),
+        }))
+        .unwrap();
+        loop {
+            match srx.recv_timeout(Duration::from_secs(30)).expect("stanice") {
+                SpravaIptv::Stanice(u) => return (tx, srx, u, p),
+                SpravaIptv::Zaznam(_) => {}
+                x => panic!("{x:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn loga_cez_sluzbu_plagatov_predsien_a_relacia() {
+        let logo = Arc::new(logo_s_alfou(160, 90));
+        let pocet = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sl = sluzba_stanic(&logo, Duration::ZERO, &pocet);
+        let (tx, srx, u, p) = vlakno_stanic("loga-sluzba", 40, Duration::ZERO, Some(sl), &pocet);
+        assert_eq!(u.stanice.len(), 40);
+        assert!(u.stanice.iter().all(|s| s.logo));
+        // relácia: celý zoznam – viditeľné, potom strana pod (nad prvou stranou nič), v obdĺžniku riadka; len pri zmene
+        let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+        r.loga_sluzbou = true;
+        let v = r.sprava(SpravaIptv::Stanice(u));
+        let ObrazovkaIptv::Stanice(z) = &r.obrazovka else { panic!() };
+        let viditelne = z.viditelne();
+        let (lw, lh) = z.rozmer_loga();
+        let loga = v.prikazy.iter().find_map(|p| match p {
+            PrikazIptv::Loga { stanice, sirka, vyska } => Some((stanice.clone(), *sirka, *vyska)),
+            _ => None,
+        });
+        let (stanice, sirka, vyska) = loga.expect("príkaz log");
+        assert_eq!(stanice[..viditelne.len()], viditelne[..]);
+        assert_eq!(stanice.len(), (2 * viditelne.len()).min(40), "viditeľné + strana pod");
+        assert_eq!((sirka, vyska), (lw.round() as usize, lh.round() as usize));
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazIptv::Program { .. })), "program po starom");
+        let v = r.kluc(orchidea_tv::Kluc::Vpravo);
+        assert!(!v.prikazy.iter().any(|p| matches!(p, PrikazIptv::Loga { .. })), "bez zmeny sa neposiela");
+        // predsieň: logá zo služby (s alfou, v obdĺžniku), program z vlákna
+        for p in v.prikazy {
+            tx.send(p).unwrap();
+        }
+        tx.send(PrikazIptv::Loga { stanice: stanice.clone(), sirka, vyska }).unwrap();
+        let mut prisli = std::collections::BTreeSet::new();
+        while prisli.len() < stanice.len() {
+            match srx.recv_timeout(Duration::from_secs(10)).expect("logo") {
+                SpravaIptv::Logo(i, l) => {
+                    assert!(
+                        l.w <= sirka && l.h <= vyska && (l.w == sirka || l.h == vyska),
+                        "{}×{}",
+                        l.w,
+                        l.h
+                    );
+                    assert!(orchidea_tv::s3::ma_priehladnost(&l));
+                    let rv = r.sprava(SpravaIptv::Logo(i, l));
+                    assert!(viditelne.contains(&i) == matches!(rv.krok, KrokIptv::Kresli), "{i}");
+                    prisli.insert(i);
+                }
+                SpravaIptv::Zaznam(_) | SpravaIptv::Program { .. } => {}
+                x => panic!("{x:?}"),
+            }
+        }
+        assert!(r.poslane_loga.is_empty());
+        assert_eq!(pocet.load(std::sync::atomic::Ordering::SeqCst), stanice.len());
+        // kreslenie s logami s alfou
+        assert!(r.kresli(&vzhlad()).is_some());
+        drop(tx);
+        let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    /// H45 meranie (ručne, x86): `cargo test --release -p sklenik-klic meranie_log_iptv -- --ignored --nocapture`.
+    /// 356 staníc Xtream, server s oneskorením (`IPTV_ONESKORENIE_MS`, predvolene 50 ms) na každú požiadavku: čas,
+    /// kým sú logá a program viditeľnej strany hotové – po otvorení a po rýchlom pohybe (držaný ▼, 40 × po 60 ms);
+    /// práca slučky obrazovky na kláves (relácia + kreslenie). Po starom (vlákno IPTV po jednom) a so službou.
+    #[test]
+    #[ignore]
+    fn meranie_log_iptv() {
+        let ms: u64 = std::env::var("IPTV_ONESKORENIE_MS").ok().and_then(|x| x.parse().ok()).unwrap_or(50);
+        let oneskorenie = Duration::from_millis(ms);
+        for sluzbou in [false, true] {
+            let logo = Arc::new(logo_s_alfou(160, 90));
+            let pocet = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let sl = sluzbou.then(|| sluzba_stanic(&logo, oneskorenie, &pocet));
+            let meno = if sluzbou { "meranie-nove" } else { "meranie-stare" };
+            let (tx, srx, u, p) = vlakno_stanic(meno, 356, oneskorenie, sl, &pocet);
+            let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+            r.loga_sluzbou = sluzbou;
+            let vz = vzhlad();
+            let mut loga = std::collections::BTreeSet::new();
+            let mut program = std::collections::BTreeSet::new();
+            let mut klavesy: Vec<Duration> = Vec::new();
+            let mut sprav = 0usize;
+            let mut praca_sprav = Duration::ZERO;
+            let od = std::time::Instant::now();
+            let v = r.sprava(SpravaIptv::Stanice(u));
+            r.kresli(&vz);
+            for p in v.prikazy {
+                tx.send(p).unwrap();
+            }
+            let viditelne = |r: &RelaciaIptv| match &r.obrazovka {
+                ObrazovkaIptv::Stanice(z) => z.viditelne(),
+                _ => Vec::new(),
+            };
+            // fáza 0: otvorenie; fáza 1: rýchly pohyb (40 × ▼ po 60 ms); fáza 2: po poslednom klávese
+            let mut faza = 0;
+            let mut stlacenych = 0;
+            let mut dalsi_klaves = od;
+            let mut hotove_loga: [Option<Duration>; 2] = [None; 2];
+            let mut hotovy_program: [Option<Duration>; 2] = [None; 2];
+            let mut od_fazy = od;
+            loop {
+                let teraz = std::time::Instant::now();
+                if faza == 1 && teraz >= dalsi_klaves {
+                    let t = std::time::Instant::now();
+                    let v = r.kluc(orchidea_tv::Kluc::Dole);
+                    if matches!(v.krok, KrokIptv::Kresli) {
+                        r.kresli(&vz);
+                    }
+                    for p in v.prikazy {
+                        tx.send(p).unwrap();
+                    }
+                    klavesy.push(t.elapsed());
+                    stlacenych += 1;
+                    dalsi_klaves += Duration::from_millis(60);
+                    if stlacenych == 40 {
+                        faza = 2;
+                        od_fazy = std::time::Instant::now();
+                    }
+                    continue;
+                }
+                let cakaj = if faza == 1 {
+                    dalsi_klaves.saturating_duration_since(teraz)
+                } else {
+                    Duration::from_millis(5)
+                };
+                match srx.recv_timeout(cakaj) {
+                    Ok(s) => {
+                        match &s {
+                            SpravaIptv::Logo(i, _) => {
+                                loga.insert(*i);
+                            }
+                            SpravaIptv::Program { stanica, .. } => {
+                                program.insert(*stanica);
+                            }
+                            _ => {}
+                        }
+                        let t = std::time::Instant::now();
+                        let v = r.sprava(s);
+                        if matches!(v.krok, KrokIptv::Kresli) {
+                            r.kresli(&vz);
+                        }
+                        for p in v.prikazy {
+                            tx.send(p).unwrap();
+                        }
+                        praca_sprav += t.elapsed();
+                        sprav += 1;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(e) => panic!("{e:?}"),
+                }
+                let vid = viditelne(&r);
+                let f = if faza == 0 { 0 } else { 1 };
+                if faza != 1 {
+                    if hotove_loga[f].is_none() && vid.iter().all(|i| loga.contains(i)) {
+                        hotove_loga[f] = Some(od_fazy.elapsed());
+                    }
+                    if hotovy_program[f].is_none() && vid.iter().all(|i| program.contains(i)) {
+                        hotovy_program[f] = Some(od_fazy.elapsed());
+                    }
+                    if hotove_loga[f].is_some() && hotovy_program[f].is_some() {
+                        if faza == 2 {
+                            break;
+                        }
+                        faza = 1;
+                        dalsi_klaves = std::time::Instant::now();
+                    }
+                }
+                assert!(od.elapsed() < Duration::from_secs(120), "meranie trvá priveľa");
+            }
+            let mut k = klavesy.clone();
+            k.sort();
+            // kreslenie zoznamu s logami (všetky viditeľné už sú) a zloženie jedného loga na podklad
+            let t = std::time::Instant::now();
+            for _ in 0..50 {
+                std::hint::black_box(r.kresli(&vz));
+            }
+            let kreslenie = t.elapsed().as_secs_f64() * 1000.0 / 50.0;
+            println!("  kreslenie zoznamu s logami {kreslenie:.2} ms");
+            let ms = |d: Option<Duration>| d.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
+            println!(
+                "{}: viditeľných {}, otvorenie – logá {:.0} ms, program {:.0} ms; po rýchlom pohybe (40 × ▼) – logá \
+                 {:.0} ms, program {:.0} ms; kláves (relácia + kreslenie) medián {:.1} ms, najviac {:.1} ms; správ {sprav} \
+                 (priemer {:.2} ms); stiahnutých log {}",
+                if sluzbou { "služba plagátov" } else { "po starom" },
+                viditelne(&r).len(),
+                ms(hotove_loga[0]),
+                ms(hotovy_program[0]),
+                ms(hotove_loga[1]),
+                ms(hotovy_program[1]),
+                k[k.len() / 2].as_secs_f64() * 1000.0,
+                k[k.len() - 1].as_secs_f64() * 1000.0,
+                praca_sprav.as_secs_f64() * 1000.0 / sprav.max(1) as f64,
+                pocet.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            drop(tx);
+            let _ = std::fs::remove_dir_all(&p.0);
+        }
     }
 }
