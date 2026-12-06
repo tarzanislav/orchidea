@@ -1,0 +1,20 @@
+[package]
+name = "orchidea-h264-dekoder"
+description = "Vlastný softvérový dekodér H.264 (AVC) – 06 RPi 5 a krabičky bez hardvérového dekodéra; rozhranie snímok ako hevc-dekoder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-hevc.workspace = true
+orchidea-h264.workspace = true
+
+[lints]
+workspace = true
