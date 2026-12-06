@@ -25,13 +25,13 @@ fn orez8(v: i32) -> i32 {
 /// Okno vzoriek roviny `p` od (x0, y0) s rozmermi `w × h` – súradnice mimo roviny sa orezávajú na okraj.
 /// `okno[r][c]` = p[x0 + c, y0 + r].
 #[inline]
-fn nacitaj<P: Rovina + ?Sized, const R: usize, const C: usize>(
+fn nacitaj<P: Rovina + ?Sized, T: Copy + From<u8>, const R: usize, const C: usize>(
     p: &P,
     x0: i32,
     y0: i32,
     w: usize,
     h: usize,
-    okno: &mut [[i32; C]; R],
+    okno: &mut [[T; C]; R],
 ) {
     let (sirka, vyska) = (p.sirka(), p.vyska());
     let vnutri_x = x0 >= 0 && x0 as usize + w <= sirka;
@@ -39,12 +39,54 @@ fn nacitaj<P: Rovina + ?Sized, const R: usize, const C: usize>(
         let zdroj = p.riadok((y0 + r as i32).clamp(0, vyska as i32 - 1) as usize);
         if vnutri_x {
             for (v, &z) in riadok.iter_mut().zip(&zdroj[x0 as usize..x0 as usize + w]) {
-                *v = i32::from(z);
+                *v = T::from(z);
             }
         } else {
             for (c, v) in riadok.iter_mut().enumerate().take(w) {
-                *v = i32::from(zdroj[(x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
+                *v = T::from(zdroj[(x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
             }
+        }
+    }
+}
+
+/// Šesťbodový filter v 16 bitoch: pre vzorky 0–255 je výsledok v rozsahu −2550 … 10710.
+#[inline(always)]
+fn filter16(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16) -> i16 {
+    a - 5 * b + 20 * c + 20 * d - 5 * e + f
+}
+
+/// Rovina medzivýsledkov s posunom: riadok `y` predikcie = `a[y + riadok][stlpec ..]`.
+type RovinaPos<'a, const C: usize> = (&'a [[i16; C]], usize, usize);
+
+/// Výstup ako zaokrúhlený priemer dvoch rovín (8-243 až 8-261: (x + y + 1) >> 1).
+#[allow(clippy::needless_range_loop)]
+#[inline(always)]
+fn spoj2<const W: usize, const C1: usize, const C2: usize>(
+    out: &mut [i32],
+    krok: usize,
+    h: usize,
+    a: RovinaPos<'_, C1>,
+    b: RovinaPos<'_, C2>,
+) {
+    for y in 0..h {
+        let ra = &a.0[y + a.1][a.2..a.2 + W];
+        let rb = &b.0[y + b.1][b.2..b.2 + W];
+        let o = &mut out[y * krok..y * krok + W];
+        for x in 0..W {
+            o[x] = (i32::from(ra[x]) + i32::from(rb[x]) + 1) >> 1;
+        }
+    }
+}
+
+/// Výstup priamo z jednej roviny.
+#[allow(clippy::needless_range_loop)]
+#[inline(always)]
+fn spoj1<const W: usize, const C: usize>(out: &mut [i32], krok: usize, h: usize, a: RovinaPos<'_, C>) {
+    for y in 0..h {
+        let ra = &a.0[y + a.1][a.2..a.2 + W];
+        let o = &mut out[y * krok..y * krok + W];
+        for x in 0..W {
+            o[x] = i32::from(ra[x]);
         }
     }
 }
@@ -98,17 +140,6 @@ pub fn predikcia_jasu<P: Rovina + ?Sized>(
     }
 }
 
-/// Zápis bloku `W × h` po vzorkách funkciou polohy (y, x).
-#[inline(always)]
-fn vypln<F: Fn(usize, usize) -> i32, const W: usize>(out: &mut [i32], krok: usize, h: usize, f: F) {
-    for y in 0..h {
-        let o = &mut out[y * krok..y * krok + W];
-        for (x, v) in o.iter_mut().enumerate() {
-            *v = f(y, x);
-        }
-    }
-}
-
 /// Predikcia jasu s pevnou šírkou `W` (16, 8 alebo 4) – výpočet ten istý ako [`jas_obecne`].
 #[allow(clippy::needless_range_loop)]
 fn jas_w<P: Rovina + ?Sized, const W: usize>(
@@ -126,60 +157,80 @@ fn jas_w<P: Rovina + ?Sized, const W: usize>(
         nacitaj_do::<P, W>(r, xi, yi, h, out, krok);
         return;
     }
-    // okno G: riadky −2 … h + 2, stĺpce −2 … W + 3 (index posunutý o 2)
-    let mut g = [[0i32; N + 6]; N + 5];
+    // okno G v 16 bitoch: riadky −2 … h + 2, stĺpce −2 … W + 3 (index posunutý o 2)
+    let mut g = [[0i16; N + 6]; N + 5];
     nacitaj(r, xi - 2, yi - 2, W + 6, h + 5, &mut g);
     let treba_j = fx == 2 || (fy == 2 && fx != 0);
-    let treba_b = fx != 0;
+    let treba_b = fx != 0 && !(fx == 2 && fy == 2);
     let treba_h = fy != 0 && fx != 2;
-    // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 pre stĺpce 0 … W − 1
-    let mut b1 = [[0i32; N]; N + 5];
+    // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 (−2550 … 10710), bc = b orezané na 0–255
+    let mut b1 = [[0i16; N]; N + 5];
+    let mut bc = [[0i16; N]; N + 5];
     if treba_b || treba_j {
         let (r0, r1) = if treba_j { (0, h + 5) } else { (2, h + 3) };
         for rr in r0..r1 {
-            let (s, d) = (&g[rr], &mut b1[rr]);
+            let (s, d, dc) = (&g[rr], &mut b1[rr], &mut bc[rr]);
             for c in 0..W {
-                d[c] = filter(s[c], s[c + 1], s[c + 2], s[c + 3], s[c + 4], s[c + 5]);
+                let v = filter16(s[c], s[c + 1], s[c + 2], s[c + 3], s[c + 4], s[c + 5]);
+                d[c] = v;
+                dc[c] = ((v + 16) >> 5).clamp(0, 255);
             }
         }
     }
-    // h: zvislá polovica (8-242) v stĺpcoch 0 … W (stĺpec W pre m)
-    let mut hh = [[0i32; N + 1]; N];
+    // h: zvislá polovica (8-242) v stĺpcoch 0 … W (stĺpec W pre m), orezaná na 0–255
+    let mut hh = [[0i16; N + 1]; N];
     if treba_h {
         for rr in 0..h {
             let (g0, g1, g2, g3, g4, g5) =
                 (&g[rr], &g[rr + 1], &g[rr + 2], &g[rr + 3], &g[rr + 4], &g[rr + 5]);
             let d = &mut hh[rr];
             for c in 0..W + 1 {
-                d[c] = orez8(
-                    (filter(g0[c + 2], g1[c + 2], g2[c + 2], g3[c + 2], g4[c + 2], g5[c + 2]) + 16) >> 5,
-                );
+                let v = filter16(g0[c + 2], g1[c + 2], g2[c + 2], g3[c + 2], g4[c + 2], g5[c + 2]);
+                d[c] = ((v + 16) >> 5).clamp(0, 255);
             }
         }
     }
-    let gg = |rr: usize, cc: usize| g[rr + 2][cc + 2];
-    let b = |rr: usize, cc: usize| orez8((b1[rr + 2][cc] + 16) >> 5);
-    let j = |rr: usize, cc: usize| {
-        let c = |k: usize| b1[rr + k][cc];
-        orez8((filter(c(0), c(1), c(2), c(3), c(4), c(5)) + 512) >> 10)
-    };
-    // G = gg(y, x), H = gg(y, x + 1), M = gg(y + 1, x); m = hh[y][x + 1], s = b(y + 1, x)
+    // j: zvislý filter medzivýsledkov b1 (8-244) v 32 bitoch, orezaný na 0–255
+    let mut jj = [[0i16; N]; N];
+    if treba_j {
+        for y in 0..h {
+            let (c0, c1, c2, c3, c4, c5) =
+                (&b1[y], &b1[y + 1], &b1[y + 2], &b1[y + 3], &b1[y + 4], &b1[y + 5]);
+            let d = &mut jj[y];
+            for x in 0..W {
+                let v = filter(
+                    i32::from(c0[x]),
+                    i32::from(c1[x]),
+                    i32::from(c2[x]),
+                    i32::from(c3[x]),
+                    i32::from(c4[x]),
+                    i32::from(c5[x]),
+                );
+                d[x] = orez8((v + 512) >> 10) as i16;
+            }
+        }
+    }
+    // roviny s posunom: G = g(y, x), H = g(y, x + 1), M = g(y + 1, x); b(y, x), s = b(y + 1, x); h, m = h(y, x + 1)
+    let (gg, gh, gm) = ((&g[..], 2, 2), (&g[..], 2, 3), (&g[..], 3, 2));
+    let (b0, s1) = ((&bc[..], 2, 0), (&bc[..], 3, 0));
+    let (h0, m1) = ((&hh[..], 0, 0), (&hh[..], 0, 1));
+    let j0 = (&jj[..], 0, 0);
     match (fx, fy) {
-        (0, 1) => vypln::<_, W>(out, krok, h, |y, x| (gg(y, x) + hh[y][x] + 1) >> 1),
-        (0, 2) => vypln::<_, W>(out, krok, h, |y, x| hh[y][x]),
-        (0, 3) => vypln::<_, W>(out, krok, h, |y, x| (gg(y + 1, x) + hh[y][x] + 1) >> 1),
-        (1, 0) => vypln::<_, W>(out, krok, h, |y, x| (gg(y, x) + b(y, x) + 1) >> 1),
-        (2, 0) => vypln::<_, W>(out, krok, h, b),
-        (3, 0) => vypln::<_, W>(out, krok, h, |y, x| (gg(y, x + 1) + b(y, x) + 1) >> 1),
-        (1, 1) => vypln::<_, W>(out, krok, h, |y, x| (b(y, x) + hh[y][x] + 1) >> 1),
-        (3, 1) => vypln::<_, W>(out, krok, h, |y, x| (b(y, x) + hh[y][x + 1] + 1) >> 1),
-        (1, 3) => vypln::<_, W>(out, krok, h, |y, x| (hh[y][x] + b(y + 1, x) + 1) >> 1),
-        (3, 3) => vypln::<_, W>(out, krok, h, |y, x| (hh[y][x + 1] + b(y + 1, x) + 1) >> 1),
-        (2, 1) => vypln::<_, W>(out, krok, h, |y, x| (b(y, x) + j(y, x) + 1) >> 1),
-        (2, 3) => vypln::<_, W>(out, krok, h, |y, x| (j(y, x) + b(y + 1, x) + 1) >> 1),
-        (1, 2) => vypln::<_, W>(out, krok, h, |y, x| (hh[y][x] + j(y, x) + 1) >> 1),
-        (3, 2) => vypln::<_, W>(out, krok, h, |y, x| (j(y, x) + hh[y][x + 1] + 1) >> 1),
-        _ => vypln::<_, W>(out, krok, h, j),
+        (0, 1) => spoj2::<W, _, _>(out, krok, h, gg, h0),
+        (0, 2) => spoj1::<W, _>(out, krok, h, h0),
+        (0, 3) => spoj2::<W, _, _>(out, krok, h, gm, h0),
+        (1, 0) => spoj2::<W, _, _>(out, krok, h, gg, b0),
+        (2, 0) => spoj1::<W, _>(out, krok, h, b0),
+        (3, 0) => spoj2::<W, _, _>(out, krok, h, gh, b0),
+        (1, 1) => spoj2::<W, _, _>(out, krok, h, b0, h0),
+        (3, 1) => spoj2::<W, _, _>(out, krok, h, b0, m1),
+        (1, 3) => spoj2::<W, _, _>(out, krok, h, h0, s1),
+        (3, 3) => spoj2::<W, _, _>(out, krok, h, m1, s1),
+        (2, 1) => spoj2::<W, _, _>(out, krok, h, b0, j0),
+        (2, 3) => spoj2::<W, _, _>(out, krok, h, j0, s1),
+        (1, 2) => spoj2::<W, _, _>(out, krok, h, h0, j0),
+        (3, 2) => spoj2::<W, _, _>(out, krok, h, j0, m1),
+        _ => spoj1::<W, _>(out, krok, h, j0),
     }
 }
 
