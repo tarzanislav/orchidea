@@ -175,6 +175,19 @@ pub(crate) struct Zvysky {
     pub(crate) ac_farby: [[[i32; 16]; 4]; 2],
 }
 
+impl Zvysky {
+    /// Bez koeficientov (všetko 0).
+    pub(crate) fn nove() -> Zvysky {
+        Zvysky {
+            dc16: [0; 16],
+            jas: [[0; 16]; 16],
+            jas8: [[0; 64]; 4],
+            dc_farby: [[0; 4]; 2],
+            ac_farby: [[[0; 16]; 4]; 2],
+        }
+    }
+}
+
 /// Dekodér jedného rezu.
 #[derive(Debug)]
 pub struct DekoderRezu<'a> {
@@ -996,7 +1009,9 @@ impl DekoderRezu<'_> {
             self.prir_qp = 0;
         }
         info.qp = *qp;
-        let z = self.citaj_zvysky(e, &mut info, a, i16, cbp_luma, cbp_farby, *qp)?;
+        // zvyšky do vynulovanej pamäte na zásobníku volajúceho (bez kopírovania 2,6 kB pri návrate)
+        let mut z = Zvysky::nove();
+        self.citaj_zvysky(e, &mut info, a, i16, cbp_luma, cbp_farby, *qp, &mut z)?;
         // rekonštrukcia jasu do okolia (riadok a stĺpec −1 zo susedov); pamäť okolia sa používa opakovane
         let mut o = self.okolie.take().unwrap_or_else(|| {
             Box::new(Okolie {
@@ -1248,19 +1263,13 @@ impl DekoderRezu<'_> {
         cbp_luma: u8,
         cbp_farby: u8,
         qp: i32,
-    ) -> Vysledok<Zvysky> {
+        z: &mut Zvysky,
+    ) -> Vysledok<()> {
         let [ma, mb, _, _] = self.susedia_mb(a);
         let cabac = e.je_cabac();
         let intra = info.je_intra();
         // makroblok poľa: skenovanie poľa (8.5.6, 8.5.7)
         let (sken4, sken8) = if info.pole { (&POLE_4X4, &POLE_8X8) } else { (&CIK_CAK_4X4, &CIK_CAK_8X8) };
-        let mut z = Zvysky {
-            dc16: [0; 16],
-            jas: [[0; 16]; 16],
-            jas8: [[0; 64]; 4],
-            dc_farby: [[0; 4]; 2],
-            ac_farby: [[[0; 16]; 4]; 2],
-        };
         if i16 {
             let mut k = [0i32; 16];
             let (nc, cbf) = if cabac {
@@ -1374,7 +1383,7 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        Ok(z)
+        Ok(())
     }
 
     /// Farba: DC 2 × 2, škálovanie, transformácia a pripočítanie k predikcii `pf` (výsledok v `pf`, 0 … 255).
