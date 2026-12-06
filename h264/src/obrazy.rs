@@ -902,3 +902,61 @@ impl SpravaObrazov {
         udalosti
     }
 }
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+
+    fn snimka(id: u32, ref_pol: [bool; 2]) -> Snimka {
+        let r = |b: bool| if b { Referencia::Kratka } else { Referencia::Nie };
+        Snimka {
+            id,
+            frame_num: id,
+            poc: [2 * id as i32, 2 * id as i32 + 1],
+            referencia: [r(ref_pol[0]), r(ref_pol[1])],
+            ma: [true, true],
+            vystup: false,
+            caka_pole: false,
+        }
+    }
+
+    /// 8.2.4.2.5: striedanie parity od parity aktuálneho poľa, chýbajúce pole sa preskočí, po vyčerpaní jednej
+    /// parity zvyšok druhej v poradí snímok.
+    #[test]
+    fn striedanie_poli() {
+        let s = [
+            snimka(5, [true, true]),
+            snimka(4, [false, true]),
+            snimka(3, [true, true]),
+            snimka(2, [true, false]),
+        ];
+        let r: Vec<&Snimka> = s.iter().collect();
+        let ok = |s: &Snimka, q: usize| s.referencia[q] == Referencia::Kratka;
+        let z: Vec<(u32, usize)> =
+            SpravaObrazov::striedaj(&r, 1, ok).iter().map(|o| (o.id, o.parita.unwrap())).collect();
+        // dolné pole: 5d, 5h, 4d, 3h, 3d, 2h
+        assert_eq!(z, vec![(5, 1), (5, 0), (4, 1), (3, 0), (3, 1), (2, 0)]);
+        let z: Vec<(u32, usize)> =
+            SpravaObrazov::striedaj(&r, 0, ok).iter().map(|o| (o.id, o.parita.unwrap())).collect();
+        // horné pole: 5h, 5d, 3h, 4d, 2h, 3d
+        assert_eq!(z, vec![(5, 0), (5, 1), (3, 0), (4, 1), (2, 0), (3, 1)]);
+        // len horné polia: po vyčerpaní dolných zvyšok horných
+        let t = [snimka(7, [true, false]), snimka(6, [true, false])];
+        let r: Vec<&Snimka> = t.iter().collect();
+        let z: Vec<(u32, usize)> =
+            SpravaObrazov::striedaj(&r, 1, ok).iter().map(|o| (o.id, o.parita.unwrap())).collect();
+        assert_eq!(z, vec![(7, 0), (6, 0)]);
+    }
+
+    /// Stav snímky z polí: referencia snímky len pri oboch poliach rovnakých, POC snímky = Min.
+    #[test]
+    fn snimka_z_poli() {
+        let mut s = snimka(1, [true, true]);
+        assert_eq!((s.ref_snimky(), s.poc()), (Referencia::Kratka, 2));
+        s.referencia[1] = Referencia::Nie;
+        assert_eq!(s.ref_snimky(), Referencia::Nie);
+        assert!(s.je_referencia() && s.ma_kratku());
+        s.ma = [false, true];
+        assert_eq!(s.poc(), 3);
+    }
+}
