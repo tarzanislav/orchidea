@@ -49,6 +49,33 @@ fn nacitaj<P: Rovina + ?Sized, const R: usize, const C: usize>(
     }
 }
 
+/// Vzorky roviny `p` od (x0, y0) s rozmermi `W × h` priamo do `out` s krokom `krok` (celá vzorka – bez okna).
+#[inline]
+fn nacitaj_do<P: Rovina + ?Sized, const W: usize>(
+    p: &P,
+    x0: i32,
+    y0: i32,
+    h: usize,
+    out: &mut [i32],
+    krok: usize,
+) {
+    let (sirka, vyska) = (p.sirka(), p.vyska());
+    let vnutri_x = x0 >= 0 && x0 as usize + W <= sirka;
+    for y in 0..h {
+        let zdroj = p.riadok((y0 + y as i32).clamp(0, vyska as i32 - 1) as usize);
+        let o = &mut out[y * krok..y * krok + W];
+        if vnutri_x {
+            for (v, &z) in o.iter_mut().zip(&zdroj[x0 as usize..x0 as usize + W]) {
+                *v = i32::from(z);
+            }
+        } else {
+            for (c, v) in o.iter_mut().enumerate() {
+                *v = i32::from(zdroj[(x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
+            }
+        }
+    }
+}
+
 /// Predikcia bloku jasu `w × h` (najviac 16 × 16) na polohe (x0, y0) s vektorom `mv` (štvrtiny vzorky) do
 /// `out` s krokom `krok`. Šírky oblastí makrobloku (16, 8, 4) majú vlastnú verziu s pevnou šírkou – cykly bez
 /// kontrol hraníc, ktoré prekladač vektorizuje; iné šírky počíta všeobecná verzia.
@@ -96,11 +123,7 @@ fn jas_w<P: Rovina + ?Sized, const W: usize>(
     let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
     let (xi, yi, fx, fy) = (x0 + (mx >> 2), y0 + (my >> 2), mx & 3, my & 3);
     if fx == 0 && fy == 0 {
-        let mut o = [[0i32; N]; N];
-        nacitaj(r, xi, yi, W, h, &mut o);
-        for y in 0..h {
-            out[y * krok..y * krok + W].copy_from_slice(&o[y][..W]);
-        }
+        nacitaj_do::<P, W>(r, xi, yi, h, out, krok);
         return;
     }
     // okno G: riadky −2 … h + 2, stĺpce −2 … W + 3 (index posunutý o 2)
@@ -282,14 +305,11 @@ fn farba_w<P: Rovina + ?Sized, const W: usize>(
 ) {
     let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
     let (xi, yi, fx, fy) = (x0 + (mx >> 3), y0 + (my >> 3), mx & 7, my & 7);
-    let mut o = [[0i32; N / 2 + 1]; N / 2 + 1];
     if fx == 0 && fy == 0 {
-        nacitaj(rov, xi, yi, W, h, &mut o);
-        for y in 0..h {
-            out[y * krok..y * krok + W].copy_from_slice(&o[y][..W]);
-        }
+        nacitaj_do::<P, W>(rov, xi, yi, h, out, krok);
         return;
     }
+    let mut o = [[0i32; N / 2 + 1]; N / 2 + 1];
     nacitaj(rov, xi, yi, W + 1, h + 1, &mut o);
     let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
     for y in 0..h {
