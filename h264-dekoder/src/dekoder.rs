@@ -3,6 +3,7 @@
 
 use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka};
 use crate::odblokovanie::{self, ParametreRezu};
+use crate::transformacia::Kvantovanie;
 use orchidea_h264::nal::typ;
 use orchidea_h264::parametre::TypPoc;
 use orchidea_h264::{HlavickaNal, HlavickaRezu, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
@@ -196,6 +197,7 @@ impl Dekoder {
                 })
                 .collect()
         });
+        let kvant = Kvantovanie::nove(pps.matice.as_ref().or(sps.matice.as_ref()));
         let mut d = DekoderRezu {
             sps: &sps,
             pps: &pps,
@@ -205,6 +207,7 @@ impl Dekoder {
             snimka: &mut a.snimka,
             zoznamy,
             poc: a.poc,
+            kvant: &kvant,
         };
         let v = d.dekoduj(r);
         a.rezy.push(ParametreRezu {

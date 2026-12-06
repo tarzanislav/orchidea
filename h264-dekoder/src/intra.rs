@@ -1,5 +1,5 @@
-//! Vnútrosnímková predikcia (8.3): bloky jasu 4 × 4 (8.3.1.2, 9 režimov), 16 × 16 (8.3.3) a farba 4:2:0
-//! (8.3.4). Susedné vzorky sú už pripravené: `hore[0..8]` = p[x, −1] (x 4…7 nahradené p[3, −1], ak chýbajú),
+//! Vnútrosnímková predikcia (8.3): bloky jasu 4 × 4 (8.3.1.2, 9 režimov), 8 × 8 s filtrovaním susedov
+//! (8.3.2, 9 režimov), 16 × 16 (8.3.3) a farba 4:2:0 (8.3.4). Susedné vzorky sú už pripravené: `hore[0..8]` = p[x, −1] (x 4…7 nahradené p[3, −1], ak chýbajú),
 //! `vlavo[0..n]` = p[−1, y], `roh` = p[−1, −1]; `None` = sused nie je dostupný.
 
 /// Susedia bloku pre predikciu.
@@ -103,6 +103,140 @@ pub fn predikcia_4x4(rezim: u8, s: Susedia, hlbka: u32) -> Option<[i32; 16]> {
             (None, None) => 1 << (hlbka - 1),
         };
         p = [dc; 16];
+    }
+    Some(p)
+}
+
+/// Predikcia bloku jasu 8 × 8 v režime `rezim` (Intra8x8PredMode) – `hore[0..16]` (x 8…15 už nahradené
+/// p[7, −1], ak chýbajú), `vlavo[0..8]`, roh; susedia sa najprv filtrujú (8.3.2.2.1). Výsledok v rastri 8 × 8.
+pub fn predikcia_8x8(rezim: u8, s: Susedia, hlbka: u32) -> Option<[i32; 64]> {
+    // filtrovanie referenčných vzoriek
+    let roh = s.roh;
+    let hore: Option<[i32; 16]> = s.hore.map(|h| {
+        let mut f = [0i32; 16];
+        f[0] = match roh {
+            Some(r) => (r + 2 * h[0] + h[1] + 2) >> 2,
+            None => (3 * h[0] + h[1] + 2) >> 2,
+        };
+        for x in 1..15 {
+            f[x] = (h[x - 1] + 2 * h[x] + h[x + 1] + 2) >> 2;
+        }
+        f[15] = (h[14] + 3 * h[15] + 2) >> 2;
+        f
+    });
+    let vlavo: Option<[i32; 8]> = s.vlavo.map(|v| {
+        let mut f = [0i32; 8];
+        f[0] = match roh {
+            Some(r) => (r + 2 * v[0] + v[1] + 2) >> 2,
+            None => (3 * v[0] + v[1] + 2) >> 2,
+        };
+        for y in 1..7 {
+            f[y] = (v[y - 1] + 2 * v[y] + v[y + 1] + 2) >> 2;
+        }
+        f[7] = (v[6] + 3 * v[7] + 2) >> 2;
+        f
+    });
+    let roh = roh.map(|r| match (s.hore, s.vlavo) {
+        (Some(h), Some(v)) => (h[0] + 2 * r + v[0] + 2) >> 2,
+        (Some(h), None) => (3 * r + h[0] + 2) >> 2,
+        (None, Some(v)) => (3 * r + v[0] + 2) >> 2,
+        (None, None) => r,
+    });
+    let potrebuje = |h: bool, l: bool, r: bool| {
+        (!h || hore.is_some()) && (!l || vlavo.is_some()) && (!r || roh.is_some())
+    };
+    let ok = match rezim {
+        0 | 3 | 7 => potrebuje(true, false, false),
+        1 | 8 => potrebuje(false, true, false),
+        4..=6 => potrebuje(true, true, true),
+        2 => true,
+        _ => return None,
+    };
+    if !ok {
+        return None;
+    }
+    let t = |x: i32| -> i32 { if x < 0 { roh.unwrap_or(0) } else { hore.map_or(0, |h| h[x as usize]) } };
+    let l = |y: i32| -> i32 { if y < 0 { roh.unwrap_or(0) } else { vlavo.map_or(0, |v| v[y as usize]) } };
+    let mut p = [0i32; 64];
+    if rezim == 2 {
+        let dc = match (hore, vlavo) {
+            (Some(h), Some(v)) => (h[..8].iter().sum::<i32>() + v.iter().sum::<i32>() + 8) >> 4,
+            (None, Some(v)) => (v.iter().sum::<i32>() + 4) >> 3,
+            (Some(h), None) => (h[..8].iter().sum::<i32>() + 4) >> 3,
+            (None, None) => 1 << (hlbka - 1),
+        };
+        return Some([dc; 64]);
+    }
+    for y in 0..8i32 {
+        for x in 0..8i32 {
+            p[(y * 8 + x) as usize] = match rezim {
+                0 => t(x),
+                1 => l(y),
+                3 => {
+                    if x == 7 && y == 7 {
+                        (t(14) + 3 * t(15) + 2) >> 2
+                    } else {
+                        (t(x + y) + 2 * t(x + y + 1) + t(x + y + 2) + 2) >> 2
+                    }
+                }
+                4 => {
+                    if x > y {
+                        (t(x - y - 2) + 2 * t(x - y - 1) + t(x - y) + 2) >> 2
+                    } else if x < y {
+                        (l(y - x - 2) + 2 * l(y - x - 1) + l(y - x) + 2) >> 2
+                    } else {
+                        (t(0) + 2 * t(-1) + l(0) + 2) >> 2
+                    }
+                }
+                5 => {
+                    let z = 2 * x - y;
+                    let x2 = x - (y >> 1);
+                    if z >= 0 && z % 2 == 0 {
+                        (t(x2 - 1) + t(x2) + 1) >> 1
+                    } else if z > 0 {
+                        (t(x2 - 2) + 2 * t(x2 - 1) + t(x2) + 2) >> 2
+                    } else if z == -1 {
+                        (l(0) + 2 * t(-1) + t(0) + 2) >> 2
+                    } else {
+                        (l(y - 2 * x - 1) + 2 * l(y - 2 * x - 2) + l(y - 2 * x - 3) + 2) >> 2
+                    }
+                }
+                6 => {
+                    let z = 2 * y - x;
+                    let y2 = y - (x >> 1);
+                    if z >= 0 && z % 2 == 0 {
+                        (l(y2 - 1) + l(y2) + 1) >> 1
+                    } else if z > 0 {
+                        (l(y2 - 2) + 2 * l(y2 - 1) + l(y2) + 2) >> 2
+                    } else if z == -1 {
+                        (l(0) + 2 * t(-1) + t(0) + 2) >> 2
+                    } else {
+                        (t(x - 2 * y - 1) + 2 * t(x - 2 * y - 2) + t(x - 2 * y - 3) + 2) >> 2
+                    }
+                }
+                7 => {
+                    let x2 = x + (y >> 1);
+                    if y % 2 == 0 {
+                        (t(x2) + t(x2 + 1) + 1) >> 1
+                    } else {
+                        (t(x2) + 2 * t(x2 + 1) + t(x2 + 2) + 2) >> 2
+                    }
+                }
+                _ => {
+                    let z = x + 2 * y;
+                    let y2 = y + (x >> 1);
+                    if z < 13 && z % 2 == 0 {
+                        (l(y2) + l(y2 + 1) + 1) >> 1
+                    } else if z < 13 {
+                        (l(y2) + 2 * l(y2 + 1) + l(y2 + 2) + 2) >> 2
+                    } else if z == 13 {
+                        (l(6) + 3 * l(7) + 2) >> 2
+                    } else {
+                        l(7)
+                    }
+                }
+            };
+        }
     }
     Some(p)
 }

@@ -4,7 +4,10 @@
 
 use crate::cavlc;
 use crate::intra::{self, Susedia};
-use crate::transformacia::{CIK_CAK_4X4, dc_farby, dc_jasu, qp_farby, skaluj_4x4, transformuj_4x4};
+use crate::transformacia::{
+    CIK_CAK_4X4, CIK_CAK_8X8, Kvantovanie, dc_farby, dc_jasu, qp_farby, skaluj_4x4, skaluj_8x8,
+    transformuj_4x4, transformuj_8x8,
+};
 use orchidea_h264::rez::{HlavickaRezu, TypRezu};
 use orchidea_h264::{Pps, Sps};
 use orchidea_hevc::bity::Citac;
@@ -40,6 +43,7 @@ impl Snimka {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DruhMb {
     I4x4,
+    I8x8,
     I16x16,
     Pcm,
     Inter,
@@ -58,6 +62,8 @@ pub struct InfoMb {
     /// TotalCoeff blokov AC farby (Cb, Cr) v rastri 2 × 2
     pub pocty_farby: [[u8; 4]; 2],
     pub qp: i32,
+    /// transform_size_8x8_flag
+    pub t8x8: bool,
     /// refIdxL0/L1 po blokoch 8 × 8 (−1 = zoznam sa nepoužíva)
     pub ref_idx: [[i8; 4]; 2],
     /// id referenčného obrazu po blokoch 8 × 8 (u32::MAX = žiadny) – pre odblokovanie
@@ -75,6 +81,7 @@ impl Default for InfoMb {
             pocty: [0; 16],
             pocty_farby: [[0; 4]; 2],
             qp: 0,
+            t8x8: false,
             ref_idx: [[-1; 4]; 2],
             ref_id: [[u32::MAX; 4]; 2],
             mv: [[[0; 2]; 16]; 2],
@@ -134,6 +141,8 @@ pub(crate) struct Zvysky {
     pub(crate) dc16: [i32; 16],
     /// bloky jasu v rastri blokov (by · 4 + bx)
     pub(crate) jas: [[i32; 16]; 16],
+    /// bloky jasu 8 × 8 pri transform_size_8x8_flag (v rastri 8 × 8)
+    pub(crate) jas8: [[i32; 64]; 4],
     pub(crate) dc_farby: [[i32; 4]; 2],
     pub(crate) ac_farby: [[[i32; 16]; 4]; 2],
 }
@@ -151,6 +160,8 @@ pub struct DekoderRezu<'a> {
     pub zoznamy: [Vec<Option<Referencia<'a>>>; 2],
     /// PicOrderCnt dekódovaného obrazu
     pub poc: i32,
+    /// LevelScale z matíc kvantovania rezu
+    pub kvant: &'a Kvantovanie,
 }
 
 impl DekoderRezu<'_> {
@@ -178,12 +189,8 @@ impl DekoderRezu<'_> {
         if !matches!(self.rez.typ, TypRezu::I | TypRezu::P | TypRezu::B) {
             return Err(chyba("zatiaľ len rezy I, P a B"));
         }
-        if self.pps.cabac
-            || self.pps.transformacia_8x8
-            || self.sps.bity_jasu != 8
-            || self.sps.typ_farby() != 1
-        {
-            return Err(chyba("zatiaľ len CAVLC, transformácia 4 × 4, 8 bitov, 4:2:0"));
+        if self.pps.cabac || self.sps.bity_jasu != 8 || self.sps.typ_farby() != 1 {
+            return Err(chyba("zatiaľ len CAVLC, 8 bitov, 4:2:0"));
         }
         if self.pps.skupiny_rezov.is_some() {
             return Err(chyba("skupiny rezov (FMO) zatiaľ nie sú podporované"));
@@ -242,6 +249,16 @@ impl DekoderRezu<'_> {
         s.map(|m| m.is_some_and(|m| !self.pps.obmedzena_intra || self.mapa[m].je_intra()))
     }
 
+    /// Režim vnútrosnímkovej predikcie suseda pre predikciu režimu (8.3.1.1, 8.3.2.1): `None` = nedostupný
+    /// alebo medzisnímkový pri constrained_intra_pred (dcPredModePredictedFlag); sused bez režimov NxN má 2.
+    fn rezim_suseda(&self, m: Option<usize>, b: usize) -> Option<u8> {
+        let n = &self.mapa[m?];
+        if self.pps.obmedzena_intra && !n.je_intra() {
+            return None;
+        }
+        Some(if matches!(n.druh, DruhMb::I4x4 | DruhMb::I8x8) { n.rezimy[b] } else { 2 })
+    }
+
     pub(crate) fn intra(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
         let s = self.susedia_mb(a);
         let [ma, mb, _, _] = s;
@@ -283,33 +300,38 @@ impl DekoderRezu<'_> {
             cbp_luma = if t >= 12 { 15 } else { 0 };
             info.druh = DruhMb::I16x16;
         } else {
-            // mb_pred: Intra4x4PredMode (8.3.1.1); sused, ktorý nie je I_NxN, má režim 2 (DC)
-            for blk in 0..16 {
-                let (bx, by) = blok_xy(blk);
-                let rezim_suseda = |m: usize, b: usize| {
-                    let n = &self.mapa[m];
-                    if n.druh == DruhMb::I4x4 { n.rezimy[b] } else { 2 }
-                };
+            info.t8x8 = self.pps.transformacia_8x8 && c.bit()?;
+            info.druh = if info.t8x8 { DruhMb::I8x8 } else { DruhMb::I4x4 };
+            // mb_pred: Intra4x4PredMode / Intra8x8PredMode (8.3.1.1, 8.3.2.1), režim 8 × 8 v štyroch blokoch 4 × 4
+            let (n, krok) = if info.t8x8 { (4, 2) } else { (16, 1) };
+            for blk in 0..n {
+                let (bx, by) = if info.t8x8 { ((blk % 2) * 2, (blk / 2) * 2) } else { blok_xy(blk) };
+                // sused A: pri 8 × 8 z ľavého makrobloku horný pravý 4 × 4 bloku 8 × 8, B: dolný ľavý
                 let mod_a = if bx > 0 {
                     Some(info.rezimy[by * 4 + bx - 1])
                 } else {
-                    ma.map(|m| rezim_suseda(m, by * 4 + 3))
+                    self.rezim_suseda(ma, by * 4 + 3)
                 };
                 let mod_b = if by > 0 {
                     Some(info.rezimy[(by - 1) * 4 + bx])
                 } else {
-                    mb.map(|m| rezim_suseda(m, 12 + bx))
+                    self.rezim_suseda(mb, 12 + bx)
                 };
                 let pred = match (mod_a, mod_b) {
                     (Some(x), Some(y)) => x.min(y),
                     _ => 2,
                 };
-                info.rezimy[by * 4 + bx] = if c.bit()? {
+                let r = if c.bit()? {
                     pred
                 } else {
                     let rem = c.u(3)? as u8;
                     if rem < pred { rem } else { rem + 1 }
                 };
+                for y in 0..krok {
+                    for x in 0..krok {
+                        info.rezimy[(by + y) * 4 + bx + x] = r;
+                    }
+                }
             }
         }
         let rezim_farby = c.ue_najviac(3, "intra_chroma_pred_mode")? as u8;
@@ -327,6 +349,7 @@ impl DekoderRezu<'_> {
         // rekonštrukcia jasu
         let w = self.snimka.sirka;
         let dostupne = self.dostupne_intra(s);
+        let ls4 = &self.kvant.ls4[0];
         if i16 {
             let (hore, vlavo, roh) = self.susedia_jasu(px, py, dostupne);
             let mut p = [0i32; 256];
@@ -335,13 +358,45 @@ impl DekoderRezu<'_> {
             for by in 0..4 {
                 for bx in 0..4 {
                     let mut r = z.jas[by * 4 + bx];
-                    skaluj_4x4(&mut r, *qp, Some(z.dc16[by * 4 + bx]));
+                    skaluj_4x4(&mut r, *qp, Some(z.dc16[by * 4 + bx]), ls4);
                     transformuj_4x4(&mut r);
                     for y in 0..4 {
                         for x in 0..4 {
                             let v = p[(by * 4 + y) * 16 + bx * 4 + x] + r[y * 4 + x];
                             self.snimka.y[(py + by * 4 + y) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
                         }
+                    }
+                }
+            }
+        } else if info.t8x8 {
+            for b8 in 0..4 {
+                let (x0, y0) = (px + (b8 % 2) * 8, py + (b8 / 2) * 8);
+                // dostupnosť: hore, vľavo, roh, hore vpravo (bloky 8 × 8 v poradí 0–3)
+                let h = b8 >= 2 || dostupne[1];
+                let l = b8 % 2 == 1 || dostupne[0];
+                let r = [dostupne[3], dostupne[1], dostupne[0], true][b8];
+                let hv = [dostupne[1], dostupne[2], true, false][b8];
+                let hore: Option<Vec<i32>> = h.then(|| {
+                    (0..16)
+                        .map(|i| {
+                            let x = if i < 8 || hv { x0 + i } else { x0 + 7 };
+                            i32::from(self.snimka.y[(y0 - 1) * w + x])
+                        })
+                        .collect()
+                });
+                let vlavo: Option<Vec<i32>> =
+                    l.then(|| (0..8).map(|i| i32::from(self.snimka.y[(y0 + i) * w + x0 - 1])).collect());
+                let roh = r.then(|| i32::from(self.snimka.y[(y0 - 1) * w + x0 - 1]));
+                let su = Susedia { hore: hore.as_deref(), vlavo: vlavo.as_deref(), roh };
+                let p = intra::predikcia_8x8(info.rezimy[(b8 / 2) * 8 + (b8 % 2) * 2], su, 8)
+                    .ok_or_else(|| chyba("Intra_8x8 bez suseda"))?;
+                let mut r = z.jas8[b8];
+                skaluj_8x8(&mut r, *qp, &self.kvant.ls8[0]);
+                transformuj_8x8(&mut r);
+                for y in 0..8 {
+                    for x in 0..8 {
+                        self.snimka.y[(y0 + y) * w + x0 + x] =
+                            (p[y * 8 + x] + r[y * 8 + x]).clamp(0, 255) as u8;
                     }
                 }
             }
@@ -383,7 +438,7 @@ impl DekoderRezu<'_> {
                 let p = intra::predikcia_4x4(info.rezimy[by * 4 + bx], su, 8)
                     .ok_or_else(|| chyba("Intra_4x4 bez suseda"))?;
                 let mut r = z.jas[by * 4 + bx];
-                skaluj_4x4(&mut r, *qp, None);
+                skaluj_4x4(&mut r, *qp, None, ls4);
                 transformuj_4x4(&mut r);
                 for y in 0..4 {
                     for x in 0..4 {
@@ -401,7 +456,7 @@ impl DekoderRezu<'_> {
             intra::predikcia_farby(rezim_farby, su, 8, p)
                 .ok_or_else(|| chyba("predikcia farby bez suseda"))?;
         }
-        self.rekonstrukcia_farby(&z, &pf, px, py, *qp);
+        self.rekonstrukcia_farby(&z, &pf, px, py, *qp, true);
         self.mapa[a] = info;
         Ok(())
     }
@@ -458,15 +513,20 @@ impl DekoderRezu<'_> {
         cbp_farby: u8,
         qp: i32,
     ) -> Vysledok<Zvysky> {
-        let mut z =
-            Zvysky { dc16: [0; 16], jas: [[0; 16]; 16], dc_farby: [[0; 4]; 2], ac_farby: [[[0; 16]; 4]; 2] };
+        let mut z = Zvysky {
+            dc16: [0; 16],
+            jas: [[0; 16]; 16],
+            jas8: [[0; 64]; 4],
+            dc_farby: [[0; 4]; 2],
+            ac_farby: [[[0; 16]; 4]; 2],
+        };
         if i16 {
             let mut k = [0i32; 16];
             cavlc::blok(c, &mut k, 0, 15, 16, self.nc_jasu(info, ma, mb, 0, 0))?;
             for (i, &v) in k.iter().enumerate() {
                 z.dc16[CIK_CAK_4X4[i]] = v;
             }
-            dc_jasu(&mut z.dc16, qp);
+            dc_jasu(&mut z.dc16, qp, &self.kvant.ls4[0]);
         }
         for blk in 0..16 {
             let (bx, by) = blok_xy(blk);
@@ -481,9 +541,17 @@ impl DekoderRezu<'_> {
                 cavlc::blok(c, &mut k, 0, 15, 16, n)?
             };
             info.pocty[by * 4 + bx] = pocet as u8;
-            let r = &mut z.jas[by * 4 + bx];
-            for (i, &v) in k.iter().enumerate() {
-                r[CIK_CAK_4X4[i]] = v;
+            if info.t8x8 {
+                // CAVLC pri transformácii 8 × 8: štyri prekladané bloky 4 × 4 (7.3.5.3.2, lumaLevel8x8[4i + i4x4])
+                let r = &mut z.jas8[blk / 4];
+                for (i, &v) in k.iter().enumerate() {
+                    r[CIK_CAK_8X8[4 * i + blk % 4]] = v;
+                }
+            } else {
+                let r = &mut z.jas[by * 4 + bx];
+                for (i, &v) in k.iter().enumerate() {
+                    r[CIK_CAK_4X4[i]] = v;
+                }
             }
         }
         if cbp_farby & 3 != 0 {
@@ -514,16 +582,19 @@ impl DekoderRezu<'_> {
         px: usize,
         py: usize,
         qp: i32,
+        vnutro: bool,
     ) {
         let wc = self.snimka.sirka / 2;
         for (k, pk) in pf.iter().enumerate() {
             let qpc = qp_farby((qp + self.pps.posun_qp_farby[k]).clamp(0, 51));
+            // matica Cb/Cr vnútro (1, 2) alebo medzi (4, 5)
+            let ls = &self.kvant.ls4[1 + k + if vnutro { 0 } else { 3 }];
             let mut dc = z.dc_farby[k];
-            dc_farby(&mut dc, qpc);
+            dc_farby(&mut dc, qpc, ls);
             for (b, &dcb) in dc.iter().enumerate() {
                 let (bx, by) = (b % 2, b / 2);
                 let mut r = z.ac_farby[k][b];
-                skaluj_4x4(&mut r, qpc, Some(dcb));
+                skaluj_4x4(&mut r, qpc, Some(dcb), ls);
                 transformuj_4x4(&mut r);
                 for y in 0..4 {
                     for x in 0..4 {

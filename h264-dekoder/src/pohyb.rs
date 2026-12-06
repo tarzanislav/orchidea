@@ -7,7 +7,7 @@
 
 use crate::inter;
 use crate::makroblok::{CBP_INTER, DekoderRezu, DruhMb, InfoMb, Referencia, blok8, median};
-use crate::transformacia::{skaluj_4x4, transformuj_4x4};
+use crate::transformacia::{skaluj_4x4, skaluj_8x8, transformuj_4x4, transformuj_8x8};
 use orchidea_h264::rez::TypRezu;
 use orchidea_hevc::bity::Citac;
 use orchidea_jadro::{Chyba, Vysledok};
@@ -562,13 +562,19 @@ impl DekoderRezu<'_> {
         let [ma, mb, _, _] = self.susedia_mb(a);
         let mut info = InfoMb { rez: self.index_rezu, qp: *qp, druh: DruhMb::Inter, ..InfoMb::default() };
         let mut pr = None;
-        if self.rez.typ == TypRezu::B && mb_type == 0 {
+        let priamy16 = self.rez.typ == TypRezu::B && mb_type == 0;
+        // noSubMbPartSizeLessThan8x8Flag (7.3.5)
+        let mut aspon_8x8 = true;
+        if priamy16 {
             // B_Direct_16x16
             for i in 0..4 {
                 self.priamy_8x8(a, &mut info, i, &mut pr)?;
             }
         } else {
             let oblasti = self.citaj_oblasti(c, mb_type)?;
+            aspon_8x8 = oblasti
+                .iter()
+                .all(|o| if o.rezim == PRIAMY { self.sps.priama_8x8 } else { o.w >= 8 && o.h >= 8 });
             // vektory v poradí oblastí (8.4.1)
             let mut hotove = [false; 16];
             for o in &oblasti {
@@ -599,6 +605,9 @@ impl DekoderRezu<'_> {
         }
         let cbp = CBP_INTER[c.ue_najviac(47, "coded_block_pattern")? as usize];
         let (cbp_luma, cbp_farby) = (cbp & 15, cbp >> 4);
+        if cbp_luma > 0 && self.pps.transformacia_8x8 && aspon_8x8 && (!priamy16 || self.sps.priama_8x8) {
+            info.t8x8 = c.bit()?;
+        }
         if cbp != 0 {
             let d = c.se_rozsah(-26, 25, "mb_qp_delta")?;
             *qp = (*qp + d + 52) % 52;
@@ -608,21 +617,38 @@ impl DekoderRezu<'_> {
         let (pj, pf) = self.predikcia_inter(a, &info)?;
         let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
         let w = self.snimka.sirka;
-        for b in 0..16 {
-            let (bx, by) = (b % 4, b / 4);
-            let mut r = z.jas[b];
-            if info.pocty[b] != 0 {
-                skaluj_4x4(&mut r, *qp, None);
-                transformuj_4x4(&mut r);
+        if info.t8x8 {
+            for b8 in 0..4 {
+                let (x8, y8) = ((b8 % 2) * 8, (b8 / 2) * 8);
+                let mut r = z.jas8[b8];
+                if cbp_luma & (1 << b8) != 0 {
+                    skaluj_8x8(&mut r, *qp, &self.kvant.ls8[1]);
+                    transformuj_8x8(&mut r);
+                }
+                for y in 0..8 {
+                    for x in 0..8 {
+                        let v = pj[(y8 + y) * 16 + x8 + x] + r[y * 8 + x];
+                        self.snimka.y[(py + y8 + y) * w + px + x8 + x] = v.clamp(0, 255) as u8;
+                    }
+                }
             }
-            for y in 0..4 {
-                for x in 0..4 {
-                    let v = pj[(by * 4 + y) * 16 + bx * 4 + x] + r[y * 4 + x];
-                    self.snimka.y[(py + by * 4 + y) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
+        } else {
+            for b in 0..16 {
+                let (bx, by) = (b % 4, b / 4);
+                let mut r = z.jas[b];
+                if info.pocty[b] != 0 {
+                    skaluj_4x4(&mut r, *qp, None, &self.kvant.ls4[3]);
+                    transformuj_4x4(&mut r);
+                }
+                for y in 0..4 {
+                    for x in 0..4 {
+                        let v = pj[(by * 4 + y) * 16 + bx * 4 + x] + r[y * 4 + x];
+                        self.snimka.y[(py + by * 4 + y) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
+                    }
                 }
             }
         }
-        self.rekonstrukcia_farby(&z, &pf, px, py, *qp);
+        self.rekonstrukcia_farby(&z, &pf, px, py, *qp, false);
         self.mapa[a] = info;
         Ok(())
     }

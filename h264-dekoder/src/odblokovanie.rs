@@ -1,4 +1,5 @@
-//! Odblokovací filter (deblocking filter, 8.7) pre snímky (bez MBAFF), 8 bitov, 4:2:0, transformácia 4 × 4.
+//! Odblokovací filter (deblocking filter, 8.7) pre snímky (bez MBAFF), 8 bitov, 4:2:0, transformácia 4 × 4 aj
+//! 8 × 8.
 //! Makrobloky v poradí adries: najprv zvislé hrany zľava doprava, potom vodorovné zhora nadol; jas a farba
 //! zvlášť. Sila hrany bS (8.7.2.1), prahy α a β (tab. 8-16), tC0 (tab. 8-17).
 //!
@@ -109,12 +110,22 @@ fn rozne(a: [i16; 2], b: [i16; 2]) -> bool {
     (i32::from(a[0]) - i32::from(b[0])).abs() >= 4 || (i32::from(a[1]) - i32::from(b[1])).abs() >= 4
 }
 
+/// Blok s nenulovými koeficientmi: 4 × 4, pri transform_size_8x8_flag celý blok 8 × 8 (8.7.2.1).
+fn nenulovy(m: &InfoMb, b: usize) -> bool {
+    if m.t8x8 {
+        let (x, y) = ((b % 4) & !1, (b / 4) & !1);
+        [y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x, (y + 1) * 4 + x + 1].iter().any(|&i| m.pocty[i] != 0)
+    } else {
+        m.pocty[b] != 0
+    }
+}
+
 /// Sila hrany bS medzi blokom `bp` makrobloku `p` a blokom `bq` makrobloku `q` (8.7.2.1, snímky).
 fn sila(p: &InfoMb, bp: usize, q: &InfoMb, bq: usize, hrana_mb: bool) -> u8 {
     if p.je_intra() || q.je_intra() {
         return if hrana_mb { 4 } else { 3 };
     }
-    if p.pocty[bp] != 0 || q.pocty[bq] != 0 {
+    if nenulovy(p, bp) || nenulovy(q, bq) {
         return 2;
     }
     let (np, op, vp) = pohyb(p, bp);
@@ -225,6 +236,10 @@ pub fn odblokuj(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_m
         for zvisla in [true, false] {
             let n = if zvisla { vlavo } else { hore };
             for e in 0..4 {
+                // pri transformácii 8 × 8 sa vnútorné hrany jasu 4 a 12 nefiltrujú (8.7); farba 4:2:0 nie je dotknutá
+                if q.t8x8 && e % 2 == 1 {
+                    continue;
+                }
                 let (p, hrana_mb) = if e == 0 {
                     match n {
                         Some(p) => (p, true),
