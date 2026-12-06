@@ -50,6 +50,29 @@ fn s_filmami(st: StupnicaTv) -> KniznicaS3 {
     s
 }
 
+/// Skok na písmeno v mriežke (vlastník 6. 12.): Z → Záhrada, opakované Z → ďalšia, číslica ako na telefóne;
+/// v Hľadať sa písmená píšu do poľa.
+#[test]
+fn skok_na_pismeno_v_mriezke() {
+    // tituly zo `strana_s3`: index % 12 = Svetlo, Mesto, Noc, Prístav, Vlak, Záhrada, Cesta, Hlasy, Ostrov, Hory, …
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    k(&mut s, Kluc::Znak('Z'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(5));
+    k(&mut s, Kluc::Znak('z'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(17));
+    k(&mut s, Kluc::Znak('p'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(27), "Prístav bez diakritiky");
+    k(&mut s, Kluc::Cislica(6));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(32), "6 = m n o → Ostrov");
+    assert_eq!(k(&mut s, Kluc::Znak('q')), AkciaS3::Nic);
+    // z hlavičky skok začne od prvého titulu
+    let mut h = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut h, Kluc::Znak('m'));
+    assert_eq!(h.zameranie(), ZonaKniznice::Mriezka(1));
+}
+
 #[test]
 fn strany_cez_kurzor_a_stara_odpoved() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);

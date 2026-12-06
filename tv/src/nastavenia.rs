@@ -631,6 +631,14 @@ impl NastaveniaSystemu {
             match k {
                 Kluc::Hore if i > 0 => self.okno = OknoSystemu::Vyber(r, i - 1),
                 Kluc::Dole if i + 1 < n => self.okno = OknoSystemu::Vyber(r, i + 1),
+                // skok na písmeno vo výbere (mená v jazyku obrazovky) – `tv::zoznam`
+                k if crate::zoznam::je_skok(k) => {
+                    let (m, _) = self.moznosti(self.udaje.jazyk, r);
+                    match crate::zoznam::skok(m.iter().map(|x| x.as_str()), i, k) {
+                        Some(n) if n != i => self.okno = OknoSystemu::Vyber(r, n),
+                        _ => return nic,
+                    }
+                }
                 Kluc::Ok => {
                     let prikaz = self.vyber(r, i);
                     self.okno = OknoSystemu::Ziadne;
@@ -679,6 +687,23 @@ impl NastaveniaSystemu {
                 };
             }
             Kluc::Spat => return OdozvaSystemu { prikaz: Some(PrikazSystemu::Zavriet), prekresli: None },
+            // skok na písmeno podľa mena riadka (Jazyk, Kalendár mien, …) – `tv::zoznam`
+            k if crate::zoznam::je_skok(k) => {
+                let j = self.udaje.jazyk;
+                let riadky: Vec<(usize, &str)> = self
+                    .prvky
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| match p {
+                        Prvok::Riadok(r) => Some((i, texty::text(j, r.kluc()))),
+                        Prvok::Nadpis(_) => None,
+                    })
+                    .collect();
+                let od = riadky.iter().position(|(i, _)| *i == self.zamerany).unwrap_or(0);
+                let Some(n) = crate::zoznam::skok(riadky.iter().map(|x| x.1), od, k) else { return nic };
+                self.zamerany = riadky[n].0;
+                self.posun();
+            }
             _ => return nic,
         }
         if (self.zamerany, self.posun_y) == stary {

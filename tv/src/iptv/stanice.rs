@@ -733,6 +733,19 @@ impl ZoznamStanic {
                             prekresli: Self::cela(),
                         }
                     }
+                    // napísané písmeno skočí na ďalšiu stanicu, ktorá ním začína (vlastník 6. 12., `tv::zoznam`);
+                    // číslice sú číslo stanice (`UdalostStanic::Cislo`), nie skok
+                    Kluc::Znak(c) if c.is_alphabetic() && n > 0 => {
+                        let mena = self.filter.iter().map(|&i| self.u.stanice[i].meno.as_str());
+                        match crate::zoznam::skok(mena, self.stanica_i, k) {
+                            Some(i) if i != self.stanica_i => {
+                                self.stanica_i = i;
+                                self.posun_do_pohladu();
+                                OdozvaStanic { prikaz: None, prekresli: self.oblast_stanic() }
+                            }
+                            _ => nic,
+                        }
+                    }
                     Kluc::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
                     _ => nic,
                 }

@@ -589,6 +589,18 @@ impl KniznicaS3 {
         let (stara, prvy) = (self.zona, self.prvy_rad);
         let n = self.roz.stlpcov;
         match (self.zona, k) {
+            // Filmy a Seriály: napísané písmeno (alebo číslica ako na telefóne) skočí na ďalší titul, ktorý ním
+            // začína (vlastník 6. 12., `tv::zoznam`); v Hľadať sa znaky píšu do poľa
+            (z, k) if self.zalozka != Zalozka::Hladat && crate::zoznam::je_skok(k) => {
+                let od = match z {
+                    ZonaKniznice::Mriezka(i) => i,
+                    _ => self.polozky.len().saturating_sub(1),
+                };
+                match crate::zoznam::skok(self.polozky.iter().map(|p| p.nazov.as_str()), od, k) {
+                    Some(i) if self.zona != ZonaKniznice::Mriezka(i) => self.zameraj_kartu(i),
+                    _ => return AkciaS3::Nic,
+                }
+            }
             (_, Kluc::Znak(c)) => return self.pis(c.to_lowercase().next().unwrap_or(c)),
             (_, Kluc::Zmaz) => return self.zmaz(),
             (ZonaKniznice::Hlavicka(i), k) => {

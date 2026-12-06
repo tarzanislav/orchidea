@@ -125,6 +125,22 @@ fn zalozky_kategorie_mriezka_a_otvorenie() {
     assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazVod::Zavriet));
 }
 
+/// Skok na písmeno v mriežke VOD (vlastník 6. 12.): F → „Film s veľmi…“, t → ďalší „Titul“.
+#[test]
+fn skok_na_pismeno_v_mriezke() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let id = |o: &KniznicaVod| o.zameranie().2;
+    assert_eq!(id(&o), Some(0));
+    k(&mut o, Kluc::Znak('f'));
+    assert_eq!(id(&o), Some(4));
+    k(&mut o, Kluc::Znak('T'));
+    assert_eq!(id(&o), Some(5));
+    k(&mut o, Kluc::Cislica(8));
+    assert_eq!(id(&o), Some(6), "8 = t u v");
+    assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaVod::default());
+}
+
 #[test]
 fn chyba_a_nove_nacitanie_hladanie() {
     let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);

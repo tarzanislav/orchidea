@@ -467,6 +467,19 @@ impl SpravaDoplnkov {
                         s(None, Self::cela())
                     }
                     Kluc::Spat => s(Some(PrikazDoplnkov::Zavriet), None),
+                    // napísané písmeno skočí na ďalší doplnok, ktorý ním začína (vlastník 6. 12., `tv::zoznam`);
+                    // riadok 0 je Pridať doplnok
+                    k if crate::zoznam::je_skok(k) && !self.doplnky.is_empty() => {
+                        let od = self.riadok.checked_sub(1).unwrap_or(self.doplnky.len() - 1);
+                        match crate::zoznam::skok(self.doplnky.iter().map(|d| d.meno.as_str()), od, k) {
+                            Some(i) if i + 1 != self.riadok => {
+                                self.riadok = i + 1;
+                                self.posun();
+                                s(None, self.oblast_zoznamu())
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 }
             }

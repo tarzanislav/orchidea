@@ -637,6 +637,15 @@ impl KniznicaVod {
                         prikaz: Some(PrikazVod::Otvor(self.druh, self.polozky().expect("položky")[i].id)),
                         prekresli: None,
                     },
+                    // napísané písmeno (alebo číslica ako na telefóne) skočí na ďalší titul, ktorý ním začína
+                    // (vlastník 6. 12., `tv::zoznam`)
+                    k if pocet > 0 && crate::zoznam::je_skok(k) => {
+                        let mena = self.polozky().unwrap_or_default().iter().map(|p| p.meno.as_str());
+                        match crate::zoznam::skok(mena, i, k) {
+                            Some(ni) if ni != i => presun(self, ni),
+                            _ => nic,
+                        }
+                    }
                     Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
                     _ => nic,
                 }

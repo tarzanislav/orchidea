@@ -51,6 +51,20 @@ fn k(o: &mut SpravaDoplnkov, kl: Kluc) -> OdozvaDoplnkov {
     o.udalost(UdalostDoplnkov::Kluc(kl))
 }
 
+/// Skok na písmeno v zozname doplnkov (vlastník 6. 12.): D → Domáci server, t → Titulky…; Pridať doplnok sa
+/// preskočí.
+#[test]
+fn skok_na_pismeno() {
+    let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
+    assert!(k(&mut o, Kluc::Znak('d')).prekresli.is_some());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    k(&mut o, Kluc::Znak('t'));
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(2));
+    k(&mut o, Kluc::Znak('V'));
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(1));
+    assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaDoplnkov::default());
+}
+
 #[test]
 fn akcie_poradie_odobratie() {
     let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());

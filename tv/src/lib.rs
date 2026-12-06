@@ -26,6 +26,7 @@ pub mod skladanie;
 pub mod texty;
 pub mod udalosti;
 pub mod zadanie;
+pub mod zoznam;
 
 pub use domov::{Domov, PrvokDomova};
 pub use udalosti::{Akcia, Kluc, PocasieDomova, UdajeDomova, Udalost};

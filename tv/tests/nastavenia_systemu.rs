@@ -73,6 +73,29 @@ fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
     panic!("riadok {r:?} nie je");
 }
 
+/// Skok na písmeno (vlastník 6. 12.): v zozname podľa mena riadka (V → Veľkosť písma, opakované → Výstup zvuku,
+/// Verzia systému), vo výbere podľa mena voľby.
+#[test]
+fn skok_na_pismeno() {
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
+    k(&mut n, Kluc::Znak('V'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Verzia));
+    k(&mut n, Kluc::Znak('t'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    k(&mut n, Kluc::Cislica(5));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk), "5 = j k l");
+    // výber veľkosti písma: N → Najväčšie
+    na(&mut n, RiadokSystemu::VelkostPisma);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Znak('n'));
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VelkostPisma(VelkostPisma::Najvacsie)));
+}
+
 #[test]
 fn pohyb_vyber_a_prikazy() {
     use RiadokSystemu as R;

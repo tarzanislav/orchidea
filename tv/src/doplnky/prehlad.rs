@@ -627,6 +627,19 @@ impl PrehladDoplnkov {
                         self.posun();
                         cela
                     }
+                    // napísané písmeno skočí v riadku na ďalší titul, ktorý ním začína (vlastník 6. 12.,
+                    // `tv::zoznam`)
+                    k if pocet > 0 && crate::zoznam::je_skok(k) => {
+                        let mena = self.riadky()[riadok].polozky().iter().map(|p| p.nazov.as_str());
+                        match crate::zoznam::skok(mena, i, k) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
+                    }
                     Kluc::Ok if pocet > 0 => OdozvaPrehladu {
                         prikaz: Some(PrikazPrehladu::Otvor {
                             vysledky: self.vysledky.is_some(),

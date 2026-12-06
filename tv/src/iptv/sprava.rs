@@ -220,6 +220,14 @@ impl SpravaZdrojov {
             Kluc::Spat => {
                 return OdozvaSpravyZdrojov { prikaz: Some(PrikazSpravyZdrojov::Zavriet), prekresli: None };
             }
+            // napísané písmeno skočí na ďalší zdroj, ktorý ním začína (vlastník 6. 12., `tv::zoznam`)
+            k if crate::zoznam::je_skok(k) && !self.zdroje.is_empty() => {
+                let od = self.zamerany.min(self.zdroje.len() - 1);
+                match crate::zoznam::skok(self.zdroje.iter().map(|z| z.menovka.as_str()), od, k) {
+                    Some(i) if i != self.zamerany => self.zamerany = i,
+                    _ => return nic,
+                }
+            }
             _ => return nic,
         }
         self.posun();

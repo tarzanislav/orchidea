@@ -28,56 +28,6 @@ pub enum ZameranieOkna {
 /// Krok pri CH+ / CH− (položiek).
 pub const STRANA: usize = 20;
 
-/// Písmená na číslici ovládača ako na klávesnici telefónu (ITU-T E.161), bez diakritiky.
-fn pismena(cislica: u8) -> &'static str {
-    match cislica {
-        2 => "abc",
-        3 => "def",
-        4 => "ghi",
-        5 => "jkl",
-        6 => "mno",
-        7 => "pqrs",
-        8 => "tuv",
-        9 => "wxyz",
-        _ => "",
-    }
-}
-
-/// Prvé písmeno bez diakritiky (malé) – pre skok podľa číslice.
-fn prve_pismeno(s: &str) -> Option<char> {
-    let c = s.chars().next()?.to_lowercase().next()?;
-    Some(match c {
-        'á' | 'ä' => 'a',
-        'č' => 'c',
-        'ď' => 'd',
-        'é' | 'ě' => 'e',
-        'í' => 'i',
-        'ĺ' | 'ľ' => 'l',
-        'ň' | 'ó' | 'ô' => {
-            if c == 'ň' {
-                'n'
-            } else {
-                'o'
-            }
-        }
-        'ŕ' | 'ř' => 'r',
-        'š' => 's',
-        'ť' => 't',
-        'ú' | 'ů' => 'u',
-        'ý' => 'y',
-        'ž' => 'z',
-        c => c,
-    })
-}
-
-/// Ďalšia položka po `od` (dokola), ktorá sa začína písmenom z číslice; `None`, ak taká nie je.
-fn skok_na_pismeno<'a>(polozky: impl Iterator<Item = &'a str>, od: usize, cislica: u8) -> Option<usize> {
-    let skupina = pismena(cislica);
-    let v: Vec<&str> = polozky.collect();
-    let n = v.len();
-    (1..=n).map(|d| (od + d) % n).find(|&i| prve_pismeno(v[i]).is_some_and(|c| skupina.contains(c)))
-}
-
 /// Výsledok klávesu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VysledokOkna {
@@ -178,16 +128,14 @@ impl OknoPocasia {
                 self.obec = 0;
                 VysledokOkna::Prekresli
             }
-            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_), Kraje) => {
+            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_) | Kluc::Znak(_), Kraje) => {
                 let n = self.kraje.len();
                 let novy = match k {
                     Kluc::StranaDole => (self.kraj + STRANA).min(n.saturating_sub(1)),
                     Kluc::StranaHore => self.kraj.saturating_sub(STRANA),
-                    Kluc::Cislica(c) => {
-                        skok_na_pismeno(self.kraje.iter().map(|k| k.kraj.as_str()), self.kraj, c)
-                            .unwrap_or(self.kraj)
-                    }
-                    _ => self.kraj,
+                    // skok na písmeno (napísané alebo číslica ako na telefóne) – `tv::zoznam`
+                    k => crate::zoznam::skok(self.kraje.iter().map(|k| k.kraj.as_str()), self.kraj, k)
+                        .unwrap_or(self.kraj),
                 };
                 if novy == self.kraj {
                     return VysledokOkna::Nic;
@@ -196,15 +144,13 @@ impl OknoPocasia {
                 self.obec = 0;
                 VysledokOkna::Prekresli
             }
-            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_), Obce) => {
+            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_) | Kluc::Znak(_), Obce) => {
                 let obce = &self.kraje[self.kraj].obce;
                 let novy = match k {
                     Kluc::StranaDole => (self.obec + STRANA).min(obce.len().saturating_sub(1)),
                     Kluc::StranaHore => self.obec.saturating_sub(STRANA),
-                    Kluc::Cislica(c) => {
-                        skok_na_pismeno(obce.iter().map(|o| o.as_str()), self.obec, c).unwrap_or(self.obec)
-                    }
-                    _ => self.obec,
+                    k => crate::zoznam::skok(obce.iter().map(|o| o.as_str()), self.obec, k)
+                        .unwrap_or(self.obec),
                 };
                 if novy == self.obec {
                     return VysledokOkna::Nic;
@@ -333,8 +279,18 @@ mod skusky {
         o.kluc(Kluc::Cislica(6));
         assert_eq!(o.vyber(), (0, 0));
         assert_eq!(o.kluc(Kluc::Cislica(1)), VysledokOkna::Nic);
-        assert_eq!(prve_pismeno("Ňa"), Some('n'));
-        assert_eq!(prve_pismeno("Ôsmy"), Some('o'));
+        // napísané písmeno z klávesnice (vlastník 6. 12.): Ž → Žilina, c → Čachtice, o → Obec 00, opakované o → 01
+        o.kluc(Kluc::Znak('Ž'));
+        assert_eq!(o.vyber(), (0, 51));
+        o.kluc(Kluc::Znak('c'));
+        assert_eq!(o.vyber(), (0, 50));
+        o.kluc(Kluc::Znak('o'));
+        assert_eq!(o.vyber(), (0, 0));
+        o.kluc(Kluc::Znak('o'));
+        assert_eq!(o.vyber(), (0, 1));
+        assert_eq!(o.kluc(Kluc::Znak('q')), VysledokOkna::Nic);
+        assert_eq!(crate::zoznam::prve_pismeno("Ňa"), Some('n'));
+        assert_eq!(crate::zoznam::prve_pismeno("Ôsmy"), Some('o'));
     }
 
     #[test]
