@@ -54,6 +54,8 @@ impl Snimka {
 pub struct Odkaz {
     pub id: u32,
     pub poc: i32,
+    /// TopFieldOrderCnt, BottomFieldOrderCnt (makrobloky poľa v MBAFF)
+    pub poc_poli: [i32; 2],
     pub dlhodoby: bool,
 }
 
@@ -271,6 +273,7 @@ impl SpravaObrazov {
         let odkaz = |s: &Snimka| Odkaz {
             id: s.id,
             poc: s.poc(),
+            poc_poli: s.poc,
             dlhodoby: matches!(s.referencia, Referencia::Dlha(_)),
         };
         let kratke = || self.dpb.iter().filter(|s| s.referencia == Referencia::Kratka);
@@ -355,8 +358,12 @@ impl SpravaObrazov {
             let Some(s) = hladany else {
                 return Err(chyba("úprava zoznamu ukazuje na chýbajúcu referenciu"));
             };
-            let novy =
-                Odkaz { id: s.id, poc: s.poc(), dlhodoby: matches!(s.referencia, Referencia::Dlha(_)) };
+            let novy = Odkaz {
+                id: s.id,
+                poc: s.poc(),
+                poc_poli: s.poc,
+                dlhodoby: matches!(s.referencia, Referencia::Dlha(_)),
+            };
             // vloženie na ref_idx a odstránenie tej istej snímky ďalej v zozname (8-37, 8-38)
             z.insert(ref_idx, Some(novy));
             if let Some(i) = z.iter().skip(ref_idx + 1).position(|o| o.is_some_and(|o| o.id == novy.id)) {

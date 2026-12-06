@@ -35,6 +35,26 @@ pub trait Rovina {
     fn riadok(&self, y: usize) -> &[u8];
 }
 
+/// Pole roviny snímky (párne riadky = horné pole, nepárne = dolné) – referencia makrobloku poľa v MBAFF (8.4.2.1).
+#[derive(Debug, Clone, Copy)]
+pub struct PoleRoviny<P> {
+    pub r: P,
+    /// 0 horné pole, 1 dolné pole
+    pub parita: usize,
+}
+
+impl<P: Rovina> Rovina for PoleRoviny<P> {
+    fn sirka(&self) -> usize {
+        self.r.sirka()
+    }
+    fn vyska(&self) -> usize {
+        self.r.vyska() / 2
+    }
+    fn riadok(&self, y: usize) -> &[u8] {
+        self.r.riadok(2 * y + self.parita)
+    }
+}
+
 /// Rovina zdieľaného obrazu: 0 jas, 1 Cb, 2 Cr.
 #[derive(Debug, Clone, Copy)]
 pub struct RovinaObrazu<'a> {
