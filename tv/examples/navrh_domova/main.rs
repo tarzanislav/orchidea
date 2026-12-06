@@ -758,6 +758,13 @@ fn main() {
         }
         s_obrazkami(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_kniznica{pripona}.png"));
+        // tituly zoznamu (Moje zoznamy → zoznam)
+        let mut s = KniznicaS3::zoznamu(st, "z1", "Rodinné večery");
+        let f = s.potrebna_strana().expect("strana");
+        s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("z", 0, 30, None))));
+        s.udalost(UdalostKniznice::Kluc(Kluc::Vpravo));
+        s_obrazkami(&mut s);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_zoznam_tituly{pripona}.png"));
         let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
         for c in "hory".chars() {
             s.udalost(UdalostKniznice::Kluc(Kluc::Znak(c)));

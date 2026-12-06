@@ -10,10 +10,10 @@ mod obrazky;
 #[path = "../examples/navrh_domova/ukazka.rs"]
 mod ukazka;
 
-use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::s3::{AkciaS3, KniznicaS3, UdalostKniznice, Zalozka, ZonaKniznice};
 use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
@@ -71,6 +71,42 @@ fn skok_na_pismeno_v_mriezke() {
     let mut h = s_filmami(StupnicaTv::REFERENCNA);
     k(&mut h, Kluc::Znak('m'));
     assert_eq!(h.zameranie(), ZonaKniznice::Mriezka(1));
+}
+
+/// Tituly zoznamu (Moje zoznamy): žiadosť je len žetón strany, hlavička je meno zoznamu (nedá sa zamerať),
+/// OK otvorí, Späť zavrie; myš – kurzor, klik, koliesko.
+#[test]
+fn tituly_zoznamu_a_mys() {
+    let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "z7", "Rodinné\n večery");
+    assert_eq!(s.zoznam(), Some("z7"));
+    let f = s.potrebna_strana().expect("prvá strana");
+    assert!(f.druh.is_none() && f.triedenie.is_none() && f.hladaj.is_none() && f.kurzor.is_none(), "{f:?}");
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("z", 0, 60, Some("k2")))));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0), "zameranie na prvej karte");
+    assert_eq!(k(&mut s, Kluc::Hore), AkciaS3::Nic, "hlavička sa nezameria");
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::Otvor("z0".into()));
+    // ďalšia strana – žetón s kurzorom
+    for _ in 0..12 {
+        k(&mut s, Kluc::Dole);
+    }
+    let f2 = s.potrebna_strana().expect("ďalšia strana");
+    assert_eq!(f2.kurzor.as_deref(), Some("k2"));
+    assert!(f2.druh.is_none());
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+    // myš
+    let mut m = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "z7", "Zoznam");
+    odpovedz(&mut m, 60, None);
+    let (_, o) = m.karty_na_obrazovke()[3].clone();
+    let (x, y) = (o.x + o.w / 2.0, o.y + o.h / 2.0);
+    assert!(matches!(m.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y })), AkciaS3::Prekresli(_)));
+    assert_eq!(m.zameranie(), ZonaKniznice::Mriezka(3));
+    assert_eq!(m.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y })), AkciaS3::Nic);
+    assert_eq!(m.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y })), AkciaS3::Otvor("3".into()));
+    let prva = m.karty_na_obrazovke()[0].0.clone();
+    assert!(matches!(m.udalost(UdalostKniznice::Mys(Mys::Koliesko { riadky: 2 })), AkciaS3::Prekresli(_)));
+    assert_ne!(m.karty_na_obrazovke()[0].0, prva, "posun kolieskom");
+    let ZonaKniznice::Mriezka(i) = m.zameranie() else { panic!("mriežka") };
+    assert!(m.karty_na_obrazovke().iter().any(|(id, _)| *id == i.to_string()), "zameranie viditeľné");
 }
 
 #[test]
@@ -292,12 +328,16 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let prazdne = KniznicaS3::nova(st, Zalozka::Hladat);
     let mut nic = KniznicaS3::nova(st, Zalozka::Serialy);
     odpovedz(&mut nic, 0, None);
+    let mut zoznam =
+        KniznicaS3::zoznamu(st, "z7", "Zoznam s veľmi dlhým menom, ktorý sa do nadpisu ani náhodou nezmestí");
+    odpovedz(&mut zoznam, 30, None);
     vec![
         ("mriežka", mriezka),
         ("hlavička", hlavicka),
         ("hľadanie", hladanie),
         ("prázdne", prazdne),
         ("nič", nic),
+        ("tituly zoznamu", zoznam),
     ]
 }
 
