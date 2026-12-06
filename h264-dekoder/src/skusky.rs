@@ -1,7 +1,8 @@
 //! Skúšky dekodéra na malých tokoch z x264 (48 × 32, Baseline, CAVLC): `skusky/mini_i.264` (2 obrazy I, bez
 //! odblokovania), `skusky/mini_p.264` (I + 3 × P, 2 referencie, všetky delenia, bez odblokovania),
-//! `skusky/mini_d.264` (I + 3 × P s odblokovaním – mení 5134 z 9216 bajtov výstupu). Odtlačky výstupu overil
-//! nezávislý rozhodca (FFmpeg); úplné porovnanie beží v CI (h264.yml).
+//! `skusky/mini_d.264` (I + 3 × P s odblokovaním – mení 5134 z 9216 bajtov výstupu), `skusky/mini_b.264`
+//! (Main s CAVLC: I B B P B B P, časová priama predikcia, implicitné váhy B, explicitné váhy P). Odtlačky výstupu
+//! overil nezávislý rozhodca (FFmpeg); úplné porovnanie beží v CI (h264.yml).
 
 use crate::Dekoder;
 use orchidea_hevc::nal::jednotky_annex_b;
@@ -9,6 +10,7 @@ use orchidea_hevc::nal::jednotky_annex_b;
 const MINI: &[u8] = include_bytes!("../skusky/mini_i.264");
 const MINI_P: &[u8] = include_bytes!("../skusky/mini_p.264");
 const MINI_D: &[u8] = include_bytes!("../skusky/mini_d.264");
+const MINI_B: &[u8] = include_bytes!("../skusky/mini_b.264");
 
 /// FNV-1a 64.
 fn odtlacok(d: &[u8]) -> u64 {
@@ -57,6 +59,14 @@ fn mini_odblokovanie_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0x56de_426d_25cf_d476);
 }
 
+#[test]
+fn mini_b_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI_B);
+    assert!(!chyba);
+    assert_eq!((n, out.len()), (7, 7 * 48 * 32 * 3 / 2));
+    assert_eq!(odtlacok(&out), 0x3de3_1d85_cd85_24b7);
+}
+
 /// Poškodené toky: dekodér nesmie spadnúť (chyba je v poriadku).
 #[test]
 fn poskodene_bez_padu() {
@@ -67,8 +77,8 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..600 {
-        let mut t = [MINI, MINI_P, MINI_D][k % 3].to_vec();
+    for k in 0..800 {
+        let mut t = [MINI, MINI_P, MINI_D, MINI_B][k % 4].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);

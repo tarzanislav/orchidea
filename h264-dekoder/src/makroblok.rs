@@ -1,9 +1,8 @@
-//! Dekódovanie makroblokov (7.3.4, 7.3.5) – zatiaľ CAVLC s transformáciou 4 × 4, 8 bitov, 4:2:0, bez
-//! odblokovania: rezy I (I_NxN, I_16x16, I_PCM – krok H2a) a rezy P (P_Skip, P_L0_16x16 … P_8x8 s
-//! podoblasťami, predikcia vektorov 8.4.1, interpolácia 8.4.2 – krok H2b).
+//! Dekódovanie makroblokov (7.3.4, 7.3.5) – zatiaľ CAVLC s transformáciou 4 × 4, 8 bitov, 4:2:0: dáta rezu,
+//! vnútrosnímkové makrobloky (I_NxN, I_16x16, I_PCM – krok H2a), zvyšky a rekonštrukcia. Medzisnímkové
+//! makrobloky rezov P a B sú v module [`crate::pohyb`].
 
 use crate::cavlc;
-use crate::inter;
 use crate::intra::{self, Susedia};
 use crate::transformacia::{CIK_CAK_4X4, dc_farby, dc_jasu, qp_farby, skaluj_4x4, transformuj_4x4};
 use orchidea_h264::rez::{HlavickaRezu, TypRezu};
@@ -93,7 +92,12 @@ impl InfoMb {
 #[derive(Debug, Clone, Copy)]
 pub struct Referencia<'a> {
     pub id: u32,
+    /// PicOrderCnt obrazu
+    pub poc: i32,
+    pub dlhodoby: bool,
     pub snimka: &'a Snimka,
+    /// pohybové údaje obrazu po makroblokoch (kolokovaný obraz pri priamej predikcii)
+    pub pohyb: &'a [InfoMb],
 }
 
 /// coded_block_pattern z codeNum me(v) pre ChromaArrayType 1 a 2 (tab. 9-4): vnútrosnímkové makrobloky.
@@ -103,7 +107,7 @@ const CBP_INTRA: [u8; 48] = [
 ];
 
 /// coded_block_pattern z codeNum me(v) pre ChromaArrayType 1 a 2 (tab. 9-4): medzisnímkové makrobloky.
-const CBP_INTER: [u8; 48] = [
+pub(crate) const CBP_INTER: [u8; 48] = [
     0, 16, 1, 2, 4, 8, 32, 3, 5, 10, 12, 15, 47, 7, 11, 13, 14, 6, 9, 31, 35, 37, 42, 44, 33, 34, 36, 40, 39,
     43, 45, 46, 17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
 ];
@@ -114,24 +118,24 @@ fn blok_xy(blk: usize) -> (usize, usize) {
 }
 
 /// Blok 4 × 4 v rastri → index bloku 8 × 8.
-fn blok8(b: usize) -> usize {
+pub(crate) fn blok8(b: usize) -> usize {
     (b / 8) * 2 + (b % 4) / 2
 }
 
 /// Medián zložiek (8-214).
-fn median(a: [i16; 2], b: [i16; 2], c: [i16; 2]) -> [i16; 2] {
+pub(crate) fn median(a: [i16; 2], b: [i16; 2], c: [i16; 2]) -> [i16; 2] {
     let m = |x: i16, y: i16, z: i16| x.max(y).min(x.min(y).max(z));
     [m(a[0], b[0], c[0]), m(a[1], b[1], c[1])]
 }
 
 /// Prečítané zvyšky makrobloku (koeficienty v rastri 4 × 4).
-struct Zvysky {
+pub(crate) struct Zvysky {
     /// DC jasu Intra_16x16 v rastri blokov – už po Hadamardovej transformácii a škálovaní
-    dc16: [i32; 16],
+    pub(crate) dc16: [i32; 16],
     /// bloky jasu v rastri blokov (by · 4 + bx)
-    jas: [[i32; 16]; 16],
-    dc_farby: [[i32; 4]; 2],
-    ac_farby: [[[i32; 16]; 4]; 2],
+    pub(crate) jas: [[i32; 16]; 16],
+    pub(crate) dc_farby: [[i32; 4]; 2],
+    pub(crate) ac_farby: [[[i32; 16]; 4]; 2],
 }
 
 /// Dekodér jedného rezu.
@@ -145,10 +149,12 @@ pub struct DekoderRezu<'a> {
     pub snimka: &'a mut Snimka,
     /// RefPicList0 a RefPicList1 (`None` = chýbajúci obraz)
     pub zoznamy: [Vec<Option<Referencia<'a>>>; 2],
+    /// PicOrderCnt dekódovaného obrazu
+    pub poc: i32,
 }
 
 impl DekoderRezu<'_> {
-    fn sirka_mb(&self) -> usize {
+    pub(crate) fn sirka_mb(&self) -> usize {
         self.sps.sirka_mb as usize
     }
 
@@ -158,7 +164,7 @@ impl DekoderRezu<'_> {
     }
 
     /// Susedné makrobloky A (vľavo), B (hore), C (hore vpravo), D (hore vľavo) – 6.4.9.
-    fn susedia_mb(&self, a: usize) -> [Option<usize>; 4] {
+    pub(crate) fn susedia_mb(&self, a: usize) -> [Option<usize>; 4] {
         let w = self.sirka_mb();
         let (x, y) = (a % w, a / w);
         let mb = |dx: isize, dy: isize| {
@@ -169,8 +175,8 @@ impl DekoderRezu<'_> {
     }
 
     pub fn dekoduj(&mut self, data: &[u8]) -> Vysledok<()> {
-        if !matches!(self.rez.typ, TypRezu::I | TypRezu::P) {
-            return Err(chyba("zatiaľ len rezy I a P"));
+        if !matches!(self.rez.typ, TypRezu::I | TypRezu::P | TypRezu::B) {
+            return Err(chyba("zatiaľ len rezy I, P a B"));
         }
         if self.pps.cabac
             || self.pps.transformacia_8x8
@@ -182,18 +188,15 @@ impl DekoderRezu<'_> {
         if self.pps.skupiny_rezov.is_some() {
             return Err(chyba("skupiny rezov (FMO) zatiaľ nie sú podporované"));
         }
-        if self.rez.typ == TypRezu::P && self.pps.vazena_predikcia {
-            return Err(chyba("vážená predikcia zatiaľ nie je podporovaná"));
-        }
         let mut c = Citac::novy(data);
         c.preskoc(self.rez.bit_dat)?;
         let pocet = self.mapa.len();
         let mut adresa = self.rez.prvy_mb as usize;
         let mut qp = self.rez.qp;
-        let p = self.rez.typ == TypRezu::P;
+        let p = self.rez.typ != TypRezu::I;
         loop {
             if p {
-                // mb_skip_run (7.3.4)
+                // mb_skip_run (7.3.4): P_Skip alebo B_Skip
                 let beh = c.ue_najviac(pocet as u32, "mb_skip_run")? as usize;
                 for _ in 0..beh {
                     if adresa >= pocet {
@@ -218,12 +221,19 @@ impl DekoderRezu<'_> {
     }
 
     fn makroblok(&mut self, c: &mut Citac, a: usize, qp: &mut i32) -> Vysledok<()> {
-        if self.rez.typ == TypRezu::P {
-            let t = c.ue_najviac(30, "mb_type")?;
-            if t < 5 { self.inter(c, a, qp, t) } else { self.intra(c, a, qp, t - 5) }
-        } else {
-            let t = c.ue_najviac(25, "mb_type")?;
-            self.intra(c, a, qp, t)
+        match self.rez.typ {
+            TypRezu::P => {
+                let t = c.ue_najviac(30, "mb_type")?;
+                if t < 5 { self.inter(c, a, qp, t) } else { self.intra(c, a, qp, t - 5) }
+            }
+            TypRezu::B => {
+                let t = c.ue_najviac(48, "mb_type")?;
+                if t < 23 { self.inter(c, a, qp, t) } else { self.intra(c, a, qp, t - 23) }
+            }
+            _ => {
+                let t = c.ue_najviac(25, "mb_type")?;
+                self.intra(c, a, qp, t)
+            }
         }
     }
 
@@ -232,7 +242,7 @@ impl DekoderRezu<'_> {
         s.map(|m| m.is_some_and(|m| !self.pps.obmedzena_intra || self.mapa[m].je_intra()))
     }
 
-    fn intra(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
+    pub(crate) fn intra(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
         let s = self.susedia_mb(a);
         let [ma, mb, _, _] = s;
         let mut info = InfoMb { rez: self.index_rezu, qp: *qp, ..InfoMb::default() };
@@ -437,7 +447,7 @@ impl DekoderRezu<'_> {
 
     /// residual() pre CAVLC (7.3.5.3): jas (DC Intra_16x16 a bloky 4 × 4), DC a AC farby.
     #[allow(clippy::too_many_arguments)]
-    fn citaj_zvysky(
+    pub(crate) fn citaj_zvysky(
         &self,
         c: &mut Citac,
         info: &mut InfoMb,
@@ -497,7 +507,14 @@ impl DekoderRezu<'_> {
     }
 
     /// Farba: DC 2 × 2, škálovanie, transformácia a pripočítanie k predikcii `pf`.
-    fn rekonstrukcia_farby(&mut self, z: &Zvysky, pf: &[[i32; 64]; 2], px: usize, py: usize, qp: i32) {
+    pub(crate) fn rekonstrukcia_farby(
+        &mut self,
+        z: &Zvysky,
+        pf: &[[i32; 64]; 2],
+        px: usize,
+        py: usize,
+        qp: i32,
+    ) {
         let wc = self.snimka.sirka / 2;
         for (k, pk) in pf.iter().enumerate() {
             let qpc = qp_farby((qp + self.pps.posun_qp_farby[k]).clamp(0, 51));
@@ -517,264 +534,6 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-    }
-
-    /// Pohybové údaje suseda na polohe (xn, yn) vzhľadom na makroblok `a` (6.4.11.7, 8.4.1.3.2):
-    /// `None` = nedostupný; vnútrosnímkový sused = (−1, 0).
-    fn pohyb_suseda(
-        &self,
-        a: usize,
-        info: &InfoMb,
-        hotove: &[bool; 16],
-        xn: i32,
-        yn: i32,
-    ) -> Option<(i8, [i16; 2])> {
-        if xn >= 0 && yn >= 0 {
-            if xn > 15 {
-                return None;
-            }
-            let b = (yn / 4 * 4 + xn / 4) as usize;
-            return hotove[b].then(|| (info.ref_idx[0][blok8(b)], info.mv[0][b]));
-        }
-        let [ma, mb, mc, md] = self.susedia_mb(a);
-        let m = match (xn < 0, yn < 0) {
-            (true, true) => md,
-            (true, false) => ma,
-            _ => {
-                if xn > 15 {
-                    mc
-                } else {
-                    mb
-                }
-            }
-        }?;
-        let n = &self.mapa[m];
-        if n.je_intra() {
-            return Some((-1, [0, 0]));
-        }
-        let (xw, yw) = ((xn + 16) % 16, (yn + 16) % 16);
-        let b = (yw / 4 * 4 + xw / 4) as usize;
-        Some((n.ref_idx[0][blok8(b)], n.mv[0][b]))
-    }
-
-    /// Predikcia vektora oblasti (x, y, w, h) s refIdx `r` (8.4.1.3).
-    #[allow(clippy::too_many_arguments)]
-    fn mvp(
-        &self,
-        a: usize,
-        info: &InfoMb,
-        hotove: &[bool; 16],
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        r: i8,
-    ) -> [i16; 2] {
-        let na = self.pohyb_suseda(a, info, hotove, x - 1, y);
-        let nb = self.pohyb_suseda(a, info, hotove, x, y - 1);
-        let nc = self
-            .pohyb_suseda(a, info, hotove, x + w, y - 1)
-            .or_else(|| self.pohyb_suseda(a, info, hotove, x - 1, y - 1));
-        let z = |n: Option<(i8, [i16; 2])>| n.unwrap_or((-1, [0, 0]));
-        let ((ra, va), (rb, vb), (rc, vc)) = (z(na), z(nb), z(nc));
-        if w == 16 && h == 8 {
-            if y == 0 && rb == r {
-                return vb;
-            }
-            if y == 8 && ra == r {
-                return va;
-            }
-        }
-        if w == 8 && h == 16 {
-            if x == 0 && ra == r {
-                return va;
-            }
-            if x == 8 && rc == r {
-                return vc;
-            }
-        }
-        // 8.4.1.3.1: B aj C nedostupné a A dostupné → B = C = A
-        let (rb, vb, rc, vc) =
-            if nb.is_none() && nc.is_none() && na.is_some() { (ra, va, ra, va) } else { (rb, vb, rc, vc) };
-        match (ra == r, rb == r, rc == r) {
-            (true, false, false) => va,
-            (false, true, false) => vb,
-            (false, false, true) => vc,
-            _ => median(va, vb, vc),
-        }
-    }
-
-    /// P_Skip (8.4.1.1): refIdx 0, vektor 0 alebo predikcia 16 × 16, bez zvyškov.
-    fn preskoceny(&mut self, a: usize, qp: i32) -> Vysledok<()> {
-        let mut info = InfoMb { rez: self.index_rezu, qp, druh: DruhMb::Inter, ..InfoMb::default() };
-        let hotove = [false; 16];
-        let na = self.pohyb_suseda(a, &info, &hotove, -1, 0);
-        let nb = self.pohyb_suseda(a, &info, &hotove, 0, -1);
-        let nula = Some((0i8, [0i16, 0]));
-        let mv = if na.is_none() || nb.is_none() || na == nula || nb == nula {
-            [0, 0]
-        } else {
-            self.mvp(a, &info, &hotove, 0, 0, 16, 16, 0)
-        };
-        info.ref_idx[0] = [0; 4];
-        info.mv[0] = [mv; 16];
-        let id = self.referencia(0)?.id;
-        info.ref_id[0] = [id; 4];
-        let (pj, pf) = self.predikcia_inter(a, &info)?;
-        let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
-        let w = self.snimka.sirka;
-        for y in 0..16 {
-            for x in 0..16 {
-                self.snimka.y[(py + y) * w + px + x] = pj[y * 16 + x] as u8;
-            }
-        }
-        for y in 0..8 {
-            for x in 0..8 {
-                let i = (py / 2 + y) * (w / 2) + px / 2 + x;
-                self.snimka.cb[i] = pf[0][y * 8 + x] as u8;
-                self.snimka.cr[i] = pf[1][y * 8 + x] as u8;
-            }
-        }
-        self.mapa[a] = info;
-        Ok(())
-    }
-
-    fn referencia(&self, r: i8) -> Vysledok<Referencia<'_>> {
-        usize::try_from(r)
-            .ok()
-            .and_then(|r| self.zoznamy[0].get(r).copied().flatten())
-            .filter(|r| r.snimka.sirka == self.snimka.sirka && r.snimka.vyska == self.snimka.vyska)
-            .ok_or_else(|| chyba(format!("chýba referenčný obraz {r} v zozname 0")))
-    }
-
-    /// Predikcia vzoriek medzisnímkového makrobloku po blokoch 4 × 4 (jas) a 2 × 2 (farba).
-    fn predikcia_inter(&self, a: usize, info: &InfoMb) -> Vysledok<([i32; 256], [[i32; 64]; 2])> {
-        let (px, py) = (((a % self.sirka_mb()) * 16) as i32, ((a / self.sirka_mb()) * 16) as i32);
-        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
-        let (mut bj, mut bf) = ([0i32; 16], [0i32; 4]);
-        for b in 0..16 {
-            let r = self.referencia(info.ref_idx[0][blok8(b)])?;
-            let mv = info.mv[0][b];
-            let (bx, by) = ((b % 4) as i32, (b / 4) as i32);
-            inter::predikcia_jasu(r.snimka, px + bx * 4, py + by * 4, mv, 4, 4, &mut bj);
-            for y in 0..4 {
-                let o = ((by * 4 + y) * 16 + bx * 4) as usize;
-                pj[o..o + 4].copy_from_slice(&bj[y as usize * 4..y as usize * 4 + 4]);
-            }
-            for (k, p) in pf.iter_mut().enumerate() {
-                inter::predikcia_farby(r.snimka, k, px / 2 + bx * 2, py / 2 + by * 2, mv, 2, 2, &mut bf);
-                for y in 0..2 {
-                    let o = ((by * 2 + y) * 8 + bx * 2) as usize;
-                    p[o..o + 2].copy_from_slice(&bf[y as usize * 2..y as usize * 2 + 2]);
-                }
-            }
-        }
-        Ok((pj, pf))
-    }
-
-    /// Medzisnímkový makroblok v reze P (mb_type 0–4, tab. 7-13).
-    fn inter(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
-        let [ma, mb, _, _] = self.susedia_mb(a);
-        let mut info = InfoMb { rez: self.index_rezu, qp: *qp, druh: DruhMb::Inter, ..InfoMb::default() };
-        let n_ref = self.rez.referencii[0];
-        // ref_idx_l0 te(v): pri dvoch referenciách jeden obrátený bit (9.1.2)
-        let citaj_ref = |c: &mut Citac| -> Vysledok<i8> {
-            if n_ref <= 1 {
-                Ok(0)
-            } else if n_ref == 2 {
-                Ok(i8::from(!c.bit()?))
-            } else {
-                Ok(c.ue_najviac(n_ref - 1, "ref_idx_l0")? as i8)
-            }
-        };
-        // oblasti (x, y, w, h, refIdx, mvd)
-        let mut oblasti: Vec<(i32, i32, i32, i32, i8, [i32; 2])> = Vec::with_capacity(16);
-        if mb_type < 3 {
-            let geo: &[(i32, i32, i32, i32)] = match mb_type {
-                0 => &[(0, 0, 16, 16)],
-                1 => &[(0, 0, 16, 8), (0, 8, 16, 8)],
-                _ => &[(0, 0, 8, 16), (8, 0, 8, 16)],
-            };
-            let mut refs = [0i8; 2];
-            for r in refs.iter_mut().take(geo.len()) {
-                *r = citaj_ref(c)?;
-            }
-            for (i, &(x, y, w, h)) in geo.iter().enumerate() {
-                let mvd = [c.se()?, c.se()?];
-                oblasti.push((x, y, w, h, refs[i], mvd));
-            }
-        } else {
-            let mut sub = [0u32; 4];
-            for s in &mut sub {
-                *s = c.ue_najviac(3, "sub_mb_type")?;
-            }
-            let mut refs = [0i8; 4];
-            if mb_type == 3 {
-                for r in &mut refs {
-                    *r = citaj_ref(c)?;
-                }
-            }
-            for (i, &s) in sub.iter().enumerate() {
-                let (x8, y8) = ((i as i32 % 2) * 8, (i as i32 / 2) * 8);
-                let geo: &[(i32, i32, i32, i32)] = match s {
-                    0 => &[(0, 0, 8, 8)],
-                    1 => &[(0, 0, 8, 4), (0, 4, 8, 4)],
-                    2 => &[(0, 0, 4, 8), (4, 0, 4, 8)],
-                    _ => &[(0, 0, 4, 4), (4, 0, 4, 4), (0, 4, 4, 4), (4, 4, 4, 4)],
-                };
-                for &(x, y, w, h) in geo {
-                    let mvd = [c.se()?, c.se()?];
-                    oblasti.push((x8 + x, y8 + y, w, h, refs[i], mvd));
-                }
-            }
-        }
-        // vektory v poradí oblastí (8.4.1)
-        let mut hotove = [false; 16];
-        for &(x, y, w, h, r, mvd) in &oblasti {
-            let p = self.mvp(a, &info, &hotove, x, y, w, h, r);
-            let mv = [
-                (i32::from(p[0]) + mvd[0]).clamp(i16::MIN.into(), i16::MAX.into()) as i16,
-                (i32::from(p[1]) + mvd[1]).clamp(i16::MIN.into(), i16::MAX.into()) as i16,
-            ];
-            let id = self.referencia(r)?.id;
-            for by in y / 4..(y + h) / 4 {
-                for bx in x / 4..(x + w) / 4 {
-                    let b = (by * 4 + bx) as usize;
-                    info.mv[0][b] = mv;
-                    info.ref_idx[0][blok8(b)] = r;
-                    info.ref_id[0][blok8(b)] = id;
-                    hotove[b] = true;
-                }
-            }
-        }
-        let cbp = CBP_INTER[c.ue_najviac(47, "coded_block_pattern")? as usize];
-        let (cbp_luma, cbp_farby) = (cbp & 15, cbp >> 4);
-        if cbp != 0 {
-            let d = c.se_rozsah(-26, 25, "mb_qp_delta")?;
-            *qp = (*qp + d + 52) % 52;
-        }
-        info.qp = *qp;
-        let z = self.citaj_zvysky(c, &mut info, ma, mb, false, cbp_luma, cbp_farby, *qp)?;
-        let (pj, pf) = self.predikcia_inter(a, &info)?;
-        let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
-        let w = self.snimka.sirka;
-        for b in 0..16 {
-            let (bx, by) = (b % 4, b / 4);
-            let mut r = z.jas[b];
-            if info.pocty[b] != 0 {
-                skaluj_4x4(&mut r, *qp, None);
-                transformuj_4x4(&mut r);
-            }
-            for y in 0..4 {
-                for x in 0..4 {
-                    let v = pj[(by * 4 + y) * 16 + bx * 4 + x] + r[y * 4 + x];
-                    self.snimka.y[(py + by * 4 + y) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
-                }
-            }
-        }
-        self.rekonstrukcia_farby(&z, &pf, px, py, *qp);
-        self.mapa[a] = info;
-        Ok(())
     }
 
     /// Susedné vzorky jasu makrobloku na (x, y): horný riadok (16), ľavý stĺpec (16), roh.
