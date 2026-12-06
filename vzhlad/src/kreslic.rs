@@ -536,8 +536,30 @@ impl Kreslic {
             |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
         let sy =
             |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
-        let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
         let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        // 1 : 1 (obraz pripravený na rozmer cieľa, cieľ na celých bodoch): obe vzorky stĺpca aj riadka sú ten istý
+        // bod obrazu a priemer `zmiesaj(a, a, 128)` = a – vnútro sa len skopíruje, bod po bode rovnako
+        if ow as f32 == w && oh as f32 == h && x.fract() == 0.0 && y.fract() == 0.0 && x >= 0.0 && y >= 0.0 {
+            let (ox, oy) = (x as usize, y as usize);
+            for py in py0..py1 {
+                let riadok = &o[(py - oy) * ow..(py - oy + 1) * ow];
+                let i0 = py * sirka;
+                for px in px0..px1 {
+                    let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let f = riadok[px - ox];
+                    if vnutri(bx, by) {
+                        self.p.body[i0 + px] = f;
+                        continue;
+                    }
+                    let k = (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0);
+                    if k > 0.0 {
+                        self.p.body[i0 + px] = zmiesaj(self.p.body[i0 + px], f, (k * 255.0).round() as u8);
+                    }
+                }
+            }
+            return;
+        }
+        let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
         for py in py0..py1 {
             let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
             for (px, &(s1, s2)) in (px0..px1).zip(&stlpce) {
@@ -697,6 +719,25 @@ fn zaobleny(dx: f32, dy: f32, hx: f32, hy: f32, r: f32) -> f32 {
 mod skusky {
     use super::*;
     use crate::miery::TEXT;
+
+    /// Obraz 1 : 1 (rýchla cesta – vnútro sa kopíruje) je bod po bode rovnaký ako ten istý obraz zväčšený dvakrát
+    /// (pomalá cesta – obe vzorky 2 × 2 padnú na rovnaký bod), aj so zaoblenými rohmi na podklade.
+    #[test]
+    fn obraz_1_1_rovnaky_ako_vzorkovany() {
+        let (w, h) = (40.0f32, 30.0f32);
+        for m in [1.0f32, 2.0] {
+            let (pw, ph) = ((w * m) as usize, (h * m) as usize);
+            let o: Vec<Farba> =
+                (0..pw * ph).map(|i| ((i as u64 * 2_654_435_761) & 0xFF_FFFF) as Farba).collect();
+            let mut a = Kreslic::novy(60.0, 50.0, m, 0x336699);
+            a.obraz(&o, pw, ph, 10.0, 7.0, w, h, 6.0);
+            let (dw, dh) = (2 * pw, 2 * ph);
+            let d: Vec<Farba> = (0..dw * dh).map(|i| o[(i / dw / 2) * pw + (i % dw) / 2]).collect();
+            let mut b = Kreslic::novy(60.0, 50.0, m, 0x336699);
+            b.obraz(&d, dw, dh, 10.0, 7.0, w, h, 6.0);
+            assert!(a.p.body == b.p.body, "mierka {m}");
+        }
+    }
 
     #[test]
     fn ciara_jedneho_bodu_je_ostra_v_kazdej_mierke() {

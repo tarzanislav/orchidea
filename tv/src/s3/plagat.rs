@@ -8,6 +8,7 @@
 use orchidea_formaty::nahlad::nahlad_z_dat;
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
 use orchidea_formaty::zmensenie::zmensi;
+use orchidea_pismo::zmiesaj;
 
 /// Obrázok pripravený na kreslenie (0xRRGGBB po riadkoch).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,55 @@ fn na_body(o: &Obraz) -> Option<Plagat> {
         })
         .collect();
     Some(Plagat { body, w: o.sirka, h: o.vyska })
+}
+
+/// Plagát pripravený na presný rozmer karty v obrazových bodoch `w × h`: vzorky 2 × 2 ako `Kreslic::obraz`, takže
+/// nakreslenie pripraveného obrazu 1 : 1 na celé body dá **bod po bode to isté** ako nakreslenie pôvodného –
+/// ale vnútro karty sa len kopíruje (knižnica S3 na 02: 270–300 ms na kláves, väčšinu brali plagáty).
+pub fn na_rozmer(p: &Plagat, w: usize, h: usize) -> Plagat {
+    if p.w == 0 || p.h == 0 || w == 0 || h == 0 {
+        return p.clone();
+    }
+    let (ow, oh) = (p.w, p.h);
+    let sx =
+        |px: usize, dx: f32| ((px as f32 + dx) / w as f32 * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+    let sy =
+        |py: usize, dy: f32| ((py as f32 + dy) / h as f32 * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+    let stlpce: Vec<(usize, usize)> = (0..w).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+    let mut body = Vec::with_capacity(w * h);
+    for py in 0..h {
+        let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
+        for &(s1, s2) in &stlpce {
+            let a = zmiesaj(p.body[r1 + s1], p.body[r1 + s2], 128);
+            let b = zmiesaj(p.body[r2 + s1], p.body[r2 + s2], 128);
+            body.push(zmiesaj(a, b, 128));
+        }
+    }
+    Plagat { body, w, h }
+}
+
+/// Obdĺžnik (body obrazovky) zarovnaný na celé obrazové body v mierke `m` – poloha aj rozmer.
+pub(crate) fn na_cele_body(o: crate::navigacia::Obdlznik, m: f32) -> crate::navigacia::Obdlznik {
+    let (x, y, w, h) = ((o.x * m).round(), (o.y * m).round(), (o.w * m).round(), (o.h * m).round());
+    crate::navigacia::Obdlznik::novy(x / m, y / m, w / m, h / m)
+}
+
+/// Karta na celé obrazové body v mierke `m` a jej plagát `id` pripravený na presný rozmer ([`na_rozmer`]; pôvodný
+/// sa nahradí – pamäť sa nezdvojí). Vráti zarovnanú kartu (body obrazovky).
+pub(crate) fn karta_na_body(
+    obrazky: &mut std::collections::BTreeMap<String, Plagat>,
+    id: &str,
+    o: crate::navigacia::Obdlznik,
+    m: f32,
+) -> crate::navigacia::Obdlznik {
+    let o = na_cele_body(o, m);
+    let (pw, ph) = ((o.w * m).round() as usize, (o.h * m).round() as usize);
+    if let Some(p) = obrazky.get_mut(id)
+        && (p.w, p.h) != (pw, ph)
+    {
+        *p = na_rozmer(p, pw, ph);
+    }
+    o
 }
 
 /// Silné rozmazanie (rodičovský zámok – plagát nemá byť rozpoznateľný): trikrát rámčekový filter s polomerom
@@ -155,5 +205,28 @@ mod skusky {
         let rozdiel = |q: &Plagat| (0..q.w - 8).map(|x| (modra(q, x) - modra(q, x + 8)).abs()).max().unwrap();
         assert!(rozdiel(&p) > 120, "{}", rozdiel(&p));
         assert!(rozdiel(&r) < 20, "{}", rozdiel(&r));
+    }
+
+    /// Plagát pripravený na rozmer karty a nakreslený 1 : 1 = pôvodný plagát nakreslený so vzorkovaním (bod po
+    /// bode), pri mierke 1 aj 2.
+    #[test]
+    fn pripraveny_plagat_kresli_rovnako() {
+        use orchidea_vzhlad::kreslic::Kreslic;
+        let (ow, oh) = (173usize, 251usize);
+        let p = Plagat {
+            body: (0..ow * oh).map(|i| ((i as u64 * 2_654_435_761) & 0xFF_FFFF) as u32).collect(),
+            w: ow,
+            h: oh,
+        };
+        for m in [1.0f32, 2.0] {
+            let (w, h) = (120.0f32, 180.0f32);
+            let (pw, ph) = ((w * m).round() as usize, (h * m).round() as usize);
+            let q = na_rozmer(&p, pw, ph);
+            let mut a = Kreslic::novy(200.0, 220.0, m, 0x223344);
+            a.obraz(&p.body, p.w, p.h, 20.0, 15.0, w, h, 12.0);
+            let mut b = Kreslic::novy(200.0, 220.0, m, 0x223344);
+            b.obraz(&q.body, q.w, q.h, 20.0, 15.0, w, h, 12.0);
+            assert!(a.p.body == b.p.body, "mierka {m}");
+        }
     }
 }
