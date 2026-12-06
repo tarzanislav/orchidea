@@ -83,6 +83,10 @@ mod zber;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)
 #[cfg(target_os = "linux")]
 mod aktualizacia;
+// H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
+// čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod zavadzanie;
 // R268 (A9): internet – adresa z routera (DHCP), preklad mien (DNS), čas zo siete (SNTP)
 #[cfg(target_os = "linux")]
 mod internet;

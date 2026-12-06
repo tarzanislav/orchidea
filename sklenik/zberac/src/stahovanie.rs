@@ -53,6 +53,18 @@ pub const ZBERAC_WINDOWS: Vydanie = Vydanie {
     priecinok: "zberac-windows-x86_64",
 };
 
+/// H33: zavádzacie súbory Raspberry Pi (jadrá, DTB, prekrytia, config.txt, cmdline.txt, odtlačky firmvéru) – tretí
+/// súbor vydania `aktualizacia-klic`. Krabička si z neho po sieti vezme len súbory svojho modelu a skúša ich
+/// jednorazovým štartom firmvéru (tryboot, `sklenik/klic/src/zavadzanie.rs`).
+pub const ZAVADZANIE: Vydanie = Vydanie {
+    znacka: "aktualizacia-klic",
+    subor: "aktualizacia-zavadzanie-aarch64.tar.gz",
+    priecinok: "zavadzanie-aarch64",
+};
+/// H33: server sťahuje zavádzacie súbory (~25 MB pri každom vydaní) – predvolene **nie**; zapne vlákno A spolu
+/// s prepínačom krabičky (`zavadzanie::ZAPNUTE_KRABICKY`) po prvej skúške s vlastníkom.
+pub const ZAVADZANIE_ZAPNUTE: bool = false;
+
 /// A18: skúšobné médiá – druhý súbor vydania `aktualizacia-klic` (tar bez kompresie – toky a zvuk sú už skomprimované).
 pub const MEDIA: Vydanie = Vydanie {
     znacka: "aktualizacia-klic",
@@ -72,7 +84,13 @@ impl Vydanie {
 /// Zberač vo Windows z GitHubu nesťahuje nič (antivírus vlastníka 28. 11. 2026; od 29. 11. má priečinok meraní
 /// a zberač medzi výnimkami).
 pub fn vydania() -> Vec<Vydanie> {
-    if cfg!(windows) { Vec::new() } else { vec![KLIC, ZBERAC_WINDOWS] }
+    if cfg!(windows) {
+        Vec::new()
+    } else if ZAVADZANIE_ZAPNUTE {
+        vec![KLIC, ZBERAC_WINDOWS, ZAVADZANIE]
+    } else {
+        vec![KLIC, ZBERAC_WINDOWS]
+    }
 }
 
 // ---------------------------------------------------------------- gzip a tar (vlastný kód)
@@ -588,6 +606,36 @@ mod skusky {
         assert!(rozbal_a_over(&zly, &KLIC, &d.join("ciel2")).unwrap_err().contains("nesedí"));
         let mimo = tar(&[("klic-aarch64/../x", b"X")]);
         assert!(rozbal_a_over(&mimo, &KLIC, &d.join("ciel3")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H33: zavádzacie súbory RPi – predvolene sa nesťahujú; archív s priečinkom prekrytí sa rozbalí a overí a zberač
+    /// z neho pošle súbor balíka `zavadzanie`-`aarch64` (rovnaká cesta ako R264).
+    #[test]
+    fn h33_zavadzanie_z_vydania() {
+        assert_eq!(vydania().contains(&ZAVADZANIE), ZAVADZANIE_ZAPNUTE && !cfg!(windows));
+        let d = docasny("zavadzanie");
+        let zdroj = d.join("zdroj").join("zavadzanie-aarch64");
+        std::fs::create_dir_all(zdroj.join("overlays")).unwrap();
+        std::fs::write(zdroj.join("kernel8.img"), b"JADRO").unwrap();
+        std::fs::write(zdroj.join("overlays").join("disable-bt.dtbo"), b"BT").unwrap();
+        aktualizacia::zbal_priecinok(&zdroj, "zavadzanie", "aarch64", "1234567", 5).unwrap();
+        let popis = std::fs::read(zdroj.join("popis.txt")).unwrap();
+        let t = tar(&[
+            ("zavadzanie-aarch64/kernel8.img", b"JADRO"),
+            ("zavadzanie-aarch64/overlays/disable-bt.dtbo", b"BT"),
+            ("zavadzanie-aarch64/popis.txt", &popis),
+        ]);
+        let merania = d.join("merania");
+        let ciel = merania.join(crate::aktualizacia::PRIECINOK).join(ZAVADZANIE.priecinok);
+        let b = rozbal_a_over(&t, &ZAVADZANIE, &ciel).unwrap();
+        assert_eq!((b.druh.as_str(), b.subory.len()), ("zavadzanie", 2));
+        let p = crate::aktualizacia::Ponuky::novy(&merania);
+        assert_eq!(
+            p.kus("zavadzanie", "aarch64", "1234567", "overlays/disable-bt.dtbo", 0, 100).unwrap(),
+            b"BT"
+        );
+        assert!(p.popis("zavadzanie", "aarch64", "1234567").is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 

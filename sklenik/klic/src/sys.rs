@@ -152,6 +152,47 @@ pub fn vypni(restart: bool) -> io::Error {
     io::Error::last_os_error()
 }
 
+/// H33: reštart s argumentom `"0 tryboot"` (`reboot(2)` s `LINUX_REBOOT_CMD_RESTART2`) – jadro Raspberry Pi pošle
+/// firmvéru jednorazový príznak tryboot (`RPI_FIRMWARE_SET_REBOOT_FLAGS`), firmvér potom načíta `tryboot.txt`
+/// namiesto `config.txt`. Číslo `0` = predvolený oddiel. Vráti sa len pri chybe.
+pub fn restart_tryboot() -> io::Error {
+    // jadro berie `int` a `unsigned int` – na 32-bitových systémoch je `c_long` 32-bitový (rovnaké bity)
+    const MAGIC1: std::ffi::c_long = 0xfee1_dead_u32 as std::ffi::c_long;
+    const MAGIC2: std::ffi::c_long = 0x2812_1969;
+    const RESTART2: std::ffi::c_long = 0xa1b2_c3d4_u32 as std::ffi::c_long;
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    const CISLO: std::ffi::c_long = 142;
+    #[cfg(target_arch = "arm")]
+    const CISLO: std::ffi::c_long = 88;
+    #[cfg(target_arch = "x86_64")]
+    const CISLO: std::ffi::c_long = 169;
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "arm",
+        target_arch = "x86_64"
+    )))]
+    {
+        return io::Error::new(io::ErrorKind::Unsupported, "reštart s príznakom tryboot len na ARM");
+    }
+    #[cfg(any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "arm",
+        target_arch = "x86_64"
+    ))]
+    {
+        let argument = c"0 tryboot";
+        // SAFETY: sync nemá parametre; reboot dostane magické čísla jadra, platný príkaz a C reťazec žijúci počas
+        // volania (konštanta programu).
+        unsafe {
+            sync();
+            syscall(CISLO, MAGIC1, MAGIC2, RESTART2, argument.as_ptr());
+        }
+        io::Error::last_os_error()
+    }
+}
+
 /// Zozbiera všetky ukončené procesy (úloha PID 1). Vráti ich počet.
 pub fn zber_procesov() -> usize {
     let mut n = 0;

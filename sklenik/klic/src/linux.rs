@@ -2908,6 +2908,12 @@ pub fn spusti() {
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
                     );
                     crate::zber::zapni(k, identita_zberaca(&model, n));
+                    // H33: zavádzacie súbory RPi po sieti – stav skúšobného štartu (tryboot), prepínač
+                    crate::zavadzanie::pri_starte(
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                        n.meno.clone(),
+                        crate::server_zberaca::je_server(n),
+                    );
                     hlas("zberač meraní (R247): zapnutý – záznamy pôjdu aj do počítača v miestnej sieti");
                 }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),

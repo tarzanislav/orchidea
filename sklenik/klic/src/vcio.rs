@@ -19,6 +19,8 @@ const TAG_TAKT: u32 = 0x0003_0002;
 const TAG_TAKT_NAMERANY: u32 = 0x0003_0047;
 const TAG_NAPATIE: u32 = 0x0003_0003;
 const TAG_SKRTENIE: u32 = 0x0003_0046;
+const TAG_NASTAV_PRIZNAKY_RESTARTU: u32 = 0x0003_8064;
+const TAG_PRIZNAKY_RESTARTU: u32 = 0x0003_0064;
 
 /// Takty VideoCore (id podľa firmvéru) – (id, meno do záznamu).
 pub const TAKTY: [(u32, &str); 8] = [
@@ -67,6 +69,14 @@ impl Schranka {
         let mut b = sprava(tag, poziadavka, slov);
         sys::ioctl_raz(self.subor.as_raw_fd(), IOCTL_MBOX_PROPERTY, &mut b[0]).ok()?;
         odpoved(&b, slov)
+    }
+
+    /// H33: jednorazový príznak tryboot pre najbližší reštart (`RPI_FIRMWARE_SET_REBOOT_FLAGS` = 0x00038064,
+    /// hodnota 1 – to isté pošle jadro Raspberry Pi pri reštarte s argumentom „0 tryboot“). Vráti príznaky prečítané
+    /// späť (`RPI_FIRMWARE_GET_REBOOT_FLAGS` = 0x00030064), ak ich firmvér vie povedať.
+    pub fn nastav_priznak_tryboot(&self) -> Option<u32> {
+        self.vlastnost(TAG_NASTAV_PRIZNAKY_RESTARTU, &[1], 1)?;
+        self.vlastnost(TAG_PRIZNAKY_RESTARTU, &[], 1).map(|v| v[0])
     }
 
     /// Takt v Hz – nameraný (novší firmvér), inak nastavený.
