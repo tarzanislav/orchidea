@@ -538,6 +538,23 @@ impl NastaveniaS3 {
                 }
             }
         }
+        // posuvník vpravo od zoznamu – zoznam pokračuje (vlastník 5. 12.)
+        let dole = H - TV_OKRAJ_Y - 8.0;
+        let koniec = self.prvky.len().checked_sub(1).map_or(hore, |i| {
+            let o = self.prvok(i);
+            o.y + o.h
+        });
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            TV_OKRAJ_X + self.sirka() + r(16.0),
+            hore,
+            r(prvky_tv::SIRKA_POSUVNIKA),
+            dole - hore,
+            self.posun_y,
+            dole - hore,
+            koniec - hore,
+        );
         match self.okno {
             OknoNastaveni::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
             OknoNastaveni::Odhlasenie(ano) => self.kresli_odhlasenie(&mut k, v, ano),

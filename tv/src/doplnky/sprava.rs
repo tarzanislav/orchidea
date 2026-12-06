@@ -509,13 +509,16 @@ impl SpravaDoplnkov {
         let g = r(8.0);
         let zoznam_zamerany = matches!(self.stav, Stav::Zoznam);
         let viditelne = if okno { 0 } else { self.riadkov_na_obrazovke() };
+        // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
+        let pw = r(prvky_tv::SIRKA_POSUVNIKA);
+        let sirka_r = sirka - pw - r(16.0);
         for (n, i) in (self.prvy..=self.doplnky.len()).take(viditelne).enumerate() {
             let y = hore + n as f32 * (rh + g);
             let zamerany = zoznam_zamerany && i == self.riadok;
             let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
-            k.obdlznik(x0, y, sirka, rh, r(12.0), fill);
+            k.obdlznik(x0, y, sirka_r, rh, r(12.0), fill);
             let tx = x0 + r(24.0);
-            let vpravo = x1 - r(24.0);
+            let vpravo = x0 + sirka_r - r(24.0);
             let z1 = y + r(12.0) + HORE * st.text.velkost;
             if i == 0 {
                 let z = zakladna_v_strede(y, rh, st.text);
@@ -546,8 +549,21 @@ impl SpravaDoplnkov {
                 k.text(&riadok, tx, z2, st.popis, druhy);
             }
             if zamerany {
-                prvky_tv::zameranie(&mut k, t, x0, y, sirka, rh, r(12.0));
+                prvky_tv::zameranie(&mut k, t, x0, y, sirka_r, rh, r(12.0));
             }
+        }
+        if !okno {
+            prvky_tv::posuvnik(
+                &mut k,
+                t,
+                x1 - pw,
+                hore,
+                pw,
+                viditelne as f32 * (rh + g) - g,
+                self.prvy as f32,
+                viditelne as f32,
+                (self.doplnky.len() + 1) as f32,
+            );
         }
         if self.doplnky.is_empty() && !okno {
             let y = hore + rh + g + HORE * st.text.velkost + r(8.0);

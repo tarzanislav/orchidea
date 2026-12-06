@@ -762,6 +762,23 @@ impl NastaveniaSystemu {
                 }
             }
         }
+        // posuvník vpravo od zoznamu – zoznam pokračuje (vlastník 5. 12.)
+        let dole = H - TV_OKRAJ_Y - 8.0;
+        let koniec = self.prvky.len().checked_sub(1).map_or(hore, |i| {
+            let o = self.prvok(i);
+            o.y + o.h
+        });
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            TV_OKRAJ_X + sirka + r(16.0),
+            hore,
+            r(prvky_tv::SIRKA_POSUVNIKA),
+            dole - hore,
+            self.posun_y,
+            dole - hore,
+            koniec - hore,
+        );
         match self.okno {
             OknoSystemu::Vyber(rd, zam) => self.kresli_vyber(&mut k, v, rd, zam),
             OknoSystemu::PotvrdenieRezimu(s, ponechat) => self.kresli_potvrdenie(&mut k, v, s, ponechat),

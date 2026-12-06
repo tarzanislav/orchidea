@@ -45,6 +45,34 @@ pub fn zalom(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     riadky
 }
 
+/// Šírka zvislého posuvníka zoznamu na TV v bodoch pri referencii (násobí sa mierkou stupnice).
+pub const SIRKA_POSUVNIKA: f32 = 8.0;
+
+/// Zvislý posuvník zoznamu na TV – **náznak, že zoznam pokračuje** (vlastník 5. 12. 2026): tenká dráha vo farbe
+/// okraja a jazdec v druhej farbe textu s dĺžkou podľa viditeľnej časti. Kreslí sa len, keď sa obsah nezmestí;
+/// `od`, `vidno` a `spolu` v rovnakých jednotkách (riadky alebo body). Vráti, či sa kreslil.
+#[allow(clippy::too_many_arguments)]
+pub fn posuvnik(
+    k: &mut Kreslic,
+    t: &Tema,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    od: f32,
+    vidno: f32,
+    spolu: f32,
+) -> bool {
+    if spolu <= vidno + 0.01 || h <= 0.0 || w <= 0.0 {
+        return false;
+    }
+    k.obdlznik(x, y, w, h, w / 2.0, t.okraj);
+    let jh = (h * vidno / spolu).clamp((3.0 * w).min(h), h);
+    let jy = y + (h - jh) * (od / (spolu - vidno)).clamp(0.0, 1.0);
+    k.obdlznik(x, jy, w, jh, w / 2.0, t.text_druhy);
+    true
+}
+
 /// Rámik zamerania na TV (4 body, odstup 4 body).
 pub fn zameranie(k: &mut Kreslic, t: &Tema, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let o = TV_ZAMERANIE_ODSTUP + TV_ZAMERANIE_HRUBKA / 2.0;

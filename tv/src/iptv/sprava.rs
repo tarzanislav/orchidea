@@ -321,6 +321,22 @@ impl SpravaZdrojov {
                 z += prvky_tv::rozstup_riadkov(st.text);
             }
         }
+        // posuvník vpravo od zoznamu – zoznam pokračuje (vlastník 5. 12.)
+        let koniec = {
+            let o = self.riadok(self.zdroje.len());
+            o.y + o.h
+        };
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            TV_OKRAJ_X + self.sirka() + r(16.0),
+            self.hore(),
+            r(prvky_tv::SIRKA_POSUVNIKA),
+            self.dole() - self.hore(),
+            self.posun_y,
+            self.dole() - self.hore(),
+            koniec - self.hore(),
+        );
         // nápoveda: Ponuka odoberie zameraný zdroj
         if self.zameranie().is_some() && self.okno == OknoSpravyZdrojov::Ziadne {
             let z = H - TV_OKRAJ_Y + DOLE * st.popis.velkost;

@@ -297,7 +297,9 @@ impl KniznicaS3 {
         } else {
             (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, TV_OKRAJ_X)
         };
-        let mriezka = Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0, dole - hore);
+        // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
+        let mriezka =
+            Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0 - r(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore);
         let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(&st, mriezka);
         self.roz = Rozlozenie {
             hlavicka_y,
@@ -312,6 +314,13 @@ impl KniznicaS3 {
             karta_h,
             rad_h,
         };
+    }
+
+    /// Mriežka so zväčšením a rámikom zameranej karty, naznačeným radom až po spodok obrazovky a posuvníkom.
+    fn oblast_mriezky(&self) -> Obdlznik {
+        let m = self.roz.mriezka;
+        let d = 24.0;
+        Obdlznik::novy(m.x - d, m.y - d, W - TV_OKRAJ_X - m.x + 2.0 * d, H - (m.y - d))
     }
 
     /// Radov celých na obrazovke.
@@ -502,7 +511,14 @@ impl KniznicaS3 {
     /// Prekreslenie po presune zameranie z `stara` (posun mriežky = celá obrazovka).
     fn presun(&self, stara: ZonaKniznice, prvy_rad: usize) -> AkciaS3 {
         if prvy_rad != self.prvy_rad {
-            return Self::cela();
+            // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
+            // z hlavičky alebo klávesnice aj ich oblasť
+            let m = self.oblast_mriezky();
+            return AkciaS3::Prekresli(match stara {
+                ZonaKniznice::Mriezka(_) => m,
+                ZonaKniznice::Hlavicka(_) => m.spoj(&self.pas_hlavicky()),
+                ZonaKniznice::Klavesnica(..) => m.spoj(&self.oblast_klavesnice()),
+            });
         }
         let oblast = |z: ZonaKniznice| match z {
             ZonaKniznice::Hlavicka(_) => self.pas_hlavicky(),
@@ -730,6 +746,20 @@ impl KniznicaS3 {
             }
             prvky_tv::karta_plagatu(&mut k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
         }
+        // posuvník: načítané rady (a jeden navyše, keď server má ďalšiu stranu)
+        let w = r(prvky_tv::SIRKA_POSUVNIKA);
+        let radov = self.polozky.len().div_ceil(n) + usize::from(self.kurzor.is_some());
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            W - TV_OKRAJ_X - w,
+            ro.mriezka.y,
+            w,
+            (vidno as f32 * ro.rad_h).min(ro.mriezka.h),
+            self.prvy_rad as f32,
+            vidno as f32,
+            radov as f32,
+        );
         // stav mriežky: načítava sa, nič, chyba, napíšte
         if self.polozky.is_empty() {
             let kluc = if self.chyba {

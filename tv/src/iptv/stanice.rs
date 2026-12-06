@@ -170,7 +170,8 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let sirka_skupin = if dva_stlpce { r(420.0) } else { 0.0 };
     let skupiny = Obdlznik::novy(x0, hore, if dva_stlpce { sirka_skupin } else { x1 - x0 }, dole - hore);
     let sx = if dva_stlpce { x0 + sirka_skupin + r(24.0) } else { x0 };
-    let stanice = Obdlznik::novy(sx, hore, x1 - sx, dole - hore);
+    // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
+    let stanice = Obdlznik::novy(sx, hore, x1 - sx - r(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore);
     Rozlozenie {
         dva_stlpce,
         nadpis,
@@ -458,12 +459,19 @@ impl ZoznamStanic {
         Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d)
     }
 
-    /// Oblasť staníc a riadku „ďalej“ (mení sa s reláciami, časom a zameraním stanice).
+    /// Oblasť staníc, ich posuvníka a riadku „ďalej“ (mení sa s reláciami, časom a zameraním stanice).
     fn oblast_stanic(&self) -> Option<Obdlznik> {
         let ro = &self.roz;
-        let s = Self::rozsir(ro.stanice);
+        let s = Self::rozsir(ro.stanice).spoj(&Self::rozsir(self.posuvnik_stanic()));
         let dolu = ro.dalej + (-DOLE * self.stupnica.text.velkost) + 8.0;
         Some(Obdlznik::novy(s.x, s.y, s.w, dolu - s.y))
+    }
+
+    /// Posuvník staníc pri pravom okraji bezpečnej plochy.
+    fn posuvnik_stanic(&self) -> Obdlznik {
+        let o = self.roz.stanice;
+        let w = self.stupnica.rozmer(prvky_tv::SIRKA_POSUVNIKA);
+        Obdlznik::novy(W - TV_OKRAJ_X - w, o.y, w, o.h)
     }
 
     fn oblast_skupin(&self) -> Option<Obdlznik> {
@@ -879,6 +887,20 @@ impl ZoznamStanic {
                 prvky_tv::zameranie(k, t, x, y, w, h, r(12.0));
             }
         }
+        // posuvník v okraji panela vpravo od riadkov
+        let pw = r(prvky_tv::SIRKA_POSUVNIKA).min(pod - 2.0);
+        let n = self.pocet_riadkov_skupin();
+        prvky_tv::posuvnik(
+            k,
+            t,
+            o.x + o.w - pod + (pod - pw) / 2.0,
+            o.y,
+            pw,
+            n as f32 * ro.riadok_skupiny - r(6.0),
+            self.prva_skupina as f32,
+            n as f32,
+            self.polozky.len() as f32,
+        );
     }
 
     fn kresli_stanice(&self, k: &mut Kreslic, v: &Vzhlad) {
@@ -968,6 +990,20 @@ impl ZoznamStanic {
                 prvky_tv::zameranie(k, t, o.x, y, o.w, h, r(12.0));
             }
         }
+        let p = self.posuvnik_stanic();
+        let n = self.pocet_riadkov_stanic();
+        let vyska = n as f32 * (ro.riadok_stanice + ro.medzera) - ro.medzera;
+        prvky_tv::posuvnik(
+            k,
+            t,
+            p.x,
+            p.y,
+            p.w,
+            vyska.min(p.h),
+            self.prva_stanica as f32,
+            n as f32,
+            self.filter.len() as f32,
+        );
         // ďalej pre zameranú stanicu
         if let Some(&i) = self.filter.get(self.stanica_i)
             && let Some((_, Some(d))) = self.program.get(&i)

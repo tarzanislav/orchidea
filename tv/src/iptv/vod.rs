@@ -151,7 +151,8 @@ fn rozloz(st: &StupnicaTv) -> Rozlozenie {
     let sirka_kat = if dva_stlpce { r(380.0) } else { x1 - x0 };
     let kategorie = Obdlznik::novy(x0, hore, sirka_kat, dole - hore);
     let mx = if dva_stlpce { x0 + sirka_kat + r(32.0) } else { x0 };
-    let mriezka = Obdlznik::novy(mx, hore, x1 - mx, dole - hore);
+    // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
+    let mriezka = Obdlznik::novy(mx, hore, x1 - mx - r(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore);
     let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(st, mriezka);
     Rozlozenie {
         dva_stlpce,
@@ -824,5 +825,17 @@ impl KniznicaVod {
             let zamerana = cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i;
             prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
         }
+        let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
+        prvky_tv::posuvnik(
+            k,
+            t,
+            W - TV_OKRAJ_X - w,
+            ro.mriezka.y,
+            w,
+            (vidno as f32 * ro.rad_h).min(ro.mriezka.h),
+            self.prvy_rad as f32,
+            vidno as f32,
+            self.pocet().div_ceil(n) as f32,
+        );
     }
 }
