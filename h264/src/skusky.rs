@@ -219,3 +219,76 @@ fn poskodene_bez_padu() {
         }
     }
 }
+
+/// POC, zoznamy referencií (aj s úpravou a duplikátmi pri weightp=2), MMCO a poradie výstupu na toku HIGH.
+/// Očakávané zoznamy odvodené ručne podľa 8.2.4 z hodnôt FFmpeg `trace_headers` (úpravy, MMCO).
+#[test]
+fn sprava_obrazov_high() {
+    use crate::obrazy::{SpravaObrazov, Udalost};
+    use std::collections::HashMap;
+    let (sady, rezy) = rozober(&HIGH);
+    let sps = sady.sps(0).unwrap();
+    let mut m = SpravaObrazov::nova();
+    let mut poc_id: HashMap<u32, i32> = HashMap::new();
+    let (mut poc, mut zoznamy, mut vystup) = (Vec::new(), Vec::new(), Vec::new());
+    let zapis = |u: &[Udalost], poc_id: &HashMap<u32, i32>, vystup: &mut Vec<i32>| {
+        for u in u {
+            if let Udalost::Vystup(id) = u {
+                vystup.push(poc_id[id]);
+            }
+        }
+    };
+    for r in &rezy {
+        let z = m.zacni_obraz(r, sps).unwrap();
+        poc_id.insert(z.id, z.poc_snimky());
+        poc.push(z.poc_snimky());
+        zapis(&z.udalosti, &poc_id, &mut vystup);
+        let l = m.zoznamy(r, sps).unwrap();
+        let p =
+            |v: &Vec<Option<crate::obrazy::Odkaz>>| v.iter().map(|o| o.map(|o| o.poc)).collect::<Vec<_>>();
+        zoznamy.push((p(&l[0]), p(&l[1])));
+        let u = m.ukonci_obraz(sps);
+        zapis(&u, &poc_id, &mut vystup);
+    }
+    zapis(&m.vyprazdni(), &poc_id, &mut vystup);
+    assert_eq!(poc, [0, 6, 2, 4, 12, 8, 10, 14]);
+    let s = |v: &[i32]| v.iter().map(|&p| Some(p)).collect::<Vec<_>>();
+    let ocakavane = [
+        (vec![], vec![]),
+        (s(&[0]), vec![]),
+        (s(&[0]), s(&[6])),
+        (s(&[2, 0]), s(&[6])),
+        (s(&[6, 6, 2, 0]), vec![]),
+        (s(&[6, 2, 0]), s(&[12])),
+        (s(&[8, 6]), s(&[12])),
+        (s(&[12, 12, 8, 6]), vec![]),
+    ];
+    for (i, (z, o)) in zoznamy.iter().zip(&ocakavane).enumerate() {
+        assert_eq!(z, o, "obraz {i} (POC {})", poc[i]);
+    }
+    assert_eq!(vystup, [0, 2, 4, 6, 8, 10, 12, 14]);
+}
+
+/// POC typ 2 (Baseline): 2 · (FrameNumOffset + frame_num), IDR uprostred toku vydá predošlé obrazy.
+#[test]
+fn sprava_obrazov_baseline() {
+    use crate::obrazy::{SpravaObrazov, Udalost};
+    let (sady, rezy) = rozober(&BASE);
+    let sps = sady.sps(0).unwrap();
+    let mut m = SpravaObrazov::nova();
+    let mut poc = Vec::new();
+    let mut vydane = 0;
+    for r in &rezy {
+        let z = m.zacni_obraz(r, sps).unwrap();
+        poc.push(z.poc_snimky());
+        vydane += z.udalosti.iter().filter(|u| matches!(u, Udalost::Vystup(_))).count();
+        let l = m.zoznamy(r, sps).unwrap();
+        if r.typ == TypRezu::P {
+            assert!(l[0].iter().all(Option::is_some), "P: referencie existujú");
+        }
+        vydane += m.ukonci_obraz(sps).iter().filter(|u| matches!(u, Udalost::Vystup(_))).count();
+    }
+    vydane += m.vyprazdni().iter().filter(|u| matches!(u, Udalost::Vystup(_))).count();
+    assert_eq!(poc, [0, 2, 4, 6, 0, 2]);
+    assert_eq!(vydane, 6);
+}
