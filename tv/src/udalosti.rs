@@ -125,6 +125,29 @@ pub struct UdajeDomova {
     pub zdroje: Vec<(DruhZdroja, bool)>,
     /// nainštalované aplikácie v poradí na Domove (bez „Všetky“ – tú pridá obrazovka)
     pub aplikacie: Vec<Aplikacia>,
+    /// H37 (A, 6. 12. 2026): aplikácia hybridného obrazu – dlaždica [`Aplikacia::Doplnok`] (súkromný doplnok
+    /// vlastníka S2) s menom a ikonou z jej balíka na karte; `Some` práve vtedy, keď je dlaždica v `aplikacie`
+    pub aplikacia_hybridu: Option<AplikaciaHybridu>,
+}
+
+/// H37 (A, 6. 12. 2026): meno a ikona aplikácie hybridného obrazu pre dlaždicu [`Aplikacia::Doplnok`] – KLÍČ ich
+/// berie len z balíka aplikácie na karte (súbor `.desktop`: `Name`/`Name[jazyk]`, `Icon` → PNG podľa Icon Theme
+/// Specification). **Súkromné:** meno ani ikona nejdú do záznamu (`{:?}` ukáže len áno/nie a rozmer ikony).
+/// `OK` na dlaždici vráti `Akcia::Spusti(Aplikacia::Doplnok)`.
+#[derive(Clone, PartialEq, Default)]
+pub struct AplikaciaHybridu {
+    /// meno aplikácie v jazyku Domova; `None` = ešte nie je známe (balík sa ešte nerozbalil) – všeobecné meno
+    pub meno: Option<String>,
+    /// ikona: body 0xAARRGGBB po riadkoch (alfa nenásobená farbou), šírka, výška – najviac 256 × 256;
+    /// `None` = všeobecná ikona doplnku
+    pub ikona: Option<(Vec<u32>, usize, usize)>,
+}
+
+impl std::fmt::Debug for AplikaciaHybridu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ikona = self.ikona.as_ref().map(|(_, w, h)| format!("{w}×{h}"));
+        write!(f, "AplikaciaHybridu {{ meno: {}, ikona: {ikona:?} }}", self.meno.is_some())
+    }
 }
 
 /// Počasie na Domove.

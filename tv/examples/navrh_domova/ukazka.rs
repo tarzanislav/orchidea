@@ -66,6 +66,7 @@ pub fn udaje(j: Jazyk, s_pocasim: bool, mierka: f32) -> UdajeDomova {
             Aplikacia::WebovyPrehliadac,
             Aplikacia::Subory,
         ],
+        aplikacia_hybridu: None,
     }
 }
 

@@ -604,6 +604,7 @@ mod skusky {
                 Aplikacia::WebovyPrehliadac,
                 Aplikacia::Subory,
             ],
+            aplikacia_hybridu: None,
         }
     }
 
