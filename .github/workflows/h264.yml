@@ -244,6 +244,11 @@ jobs:
               ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md; continue
             fi
             if vystup=$(timeout 120 "$d" "$tok" moj.yuv 2>&1); then
+              # referenčný výstup bez orezania (napr. CVFC1): pri inej veľkosti porovnať celé makrobloky
+              if [ "$(stat -c %s moj.yuv)" != "$(stat -c %s "$ref")" ]; then
+                ORCHIDEA_H264_CELY=1 timeout 120 "$d" "$tok" cely.yuv > /dev/null 2>&1 \
+                  && [ "$(stat -c %s cely.yuv)" = "$(stat -c %s "$ref")" ] && mv cely.yuv moj.yuv
+              fi
               if cmp -s moj.yuv "$ref"; then
                 zhoda=$((zhoda + 1)); echo "| $m | $vystup | zhoda |" >> jvt.md
               else
