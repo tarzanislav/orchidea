@@ -200,3 +200,30 @@ fn preskakovanie_nereferencnych() {
         assert_eq!(&cele.iter().find(|c| c.0 == *poc).unwrap().1, v);
     }
 }
+
+/// Ukrývanie chýb: skrátený najdlhší rez P (tok MINI_B) – chýbajúce makrobloky sa skopírujú z iného obrazu
+/// (nie sivá 128) a započítajú sa; počet obrazov sa nezmení.
+#[test]
+fn ukryvanie_chyb() {
+    let jednotky = jednotky_annex_b(MINI_B);
+    let (k, _) = jednotky
+        .iter()
+        .enumerate()
+        .filter(|(_, j)| j[0] & 0x1f == 1 && j[0] & 0x60 != 0)
+        .max_by_key(|(_, j)| j.len())
+        .unwrap();
+    let mut d = Dekoder::novy();
+    let mut obrazy = Vec::new();
+    for (i, j) in jednotky.iter().enumerate() {
+        let j: &[u8] = if i == k { &j[..j.len() / 3] } else { j };
+        obrazy.extend(d.nal(j));
+    }
+    obrazy.extend(d.koniec());
+    assert_eq!(obrazy.len(), 7);
+    assert!(d.chyb() > 0 && d.ukrytych_mb() > 0);
+    // žiadny obraz nemá posledný riadok makroblokov celý sivý
+    for o in &obrazy {
+        let s = &o.snimka;
+        assert!(s.y[(s.vyska - 16) * s.sirka..].iter().any(|&v| v != 128));
+    }
+}

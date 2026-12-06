@@ -191,6 +191,7 @@ pub struct Dekoder {
     preskakovat_nereferencne: bool,
     id_paketu: Option<u64>,
     chyb: u64,
+    chyb_mb: u64,
     posledna_chyba: Option<String>,
 }
 
@@ -457,12 +458,56 @@ impl Dekoder {
     fn dokonci(&mut self) {
         let Some(mut a) = self.rozpracovany.take() else { return };
         odblokovanie::odblokuj(&mut a.snimka, &a.mapa, &a.rezy, a.sps.sirka_mb as usize);
+        self.ukry_chyby(&mut a);
         if let Some(o) = self.obrazy.get_mut(&a.id) {
             o.snimka = Arc::new(a.snimka);
             o.pohyb = a.mapa;
         }
         let u = self.sprava().ukonci_obraz(&a.sps);
         self.udalosti(&u, &a.sps);
+    }
+
+    /// Ukrývanie chýb (mimo normy): makrobloky, ktoré sa pre poškodený alebo chýbajúci rez nedekódovali, sa
+    /// skopírujú z obrazu s najbližším menším POC (inak ostanú sivé). Platný tok sa tým nemení.
+    fn ukry_chyby(&mut self, a: &mut Rozpracovany) {
+        if a.mapa.iter().all(|m| m.rez != u32::MAX) {
+            return;
+        }
+        self.chyb_mb += a.mapa.iter().filter(|m| m.rez == u32::MAX).count() as u64;
+        let zdroj = self
+            .obrazy
+            .iter()
+            .filter(|(id, u)| {
+                **id != a.id
+                    && !u.preskoceny
+                    && u.snimka.sirka == a.snimka.sirka
+                    && u.snimka.vyska == a.snimka.vyska
+            })
+            .min_by_key(|(_, u)| if u.poc < a.poc { (0, a.poc - u.poc) } else { (1, u.poc - a.poc) })
+            .map(|(_, u)| u.snimka.clone());
+        let Some(z) = zdroj else { return };
+        let (s, w) = (&mut a.snimka, a.sps.sirka_mb as usize);
+        let (sw, swc) = (s.sirka, s.sirka / 2);
+        for (i, m) in a.mapa.iter().enumerate() {
+            if m.rez != u32::MAX {
+                continue;
+            }
+            let (x, y) = ((i % w) * 16, (i / w) * 16);
+            for r in 0..16 {
+                let o = (y + r) * sw + x;
+                s.y[o..o + 16].copy_from_slice(&z.y[o..o + 16]);
+            }
+            for r in 0..8 {
+                let o = (y / 2 + r) * swc + x / 2;
+                s.cb[o..o + 8].copy_from_slice(&z.cb[o..o + 8]);
+                s.cr[o..o + 8].copy_from_slice(&z.cr[o..o + 8]);
+            }
+        }
+    }
+
+    /// Počet makroblokov nahradených ukrývaním chýb.
+    pub fn ukrytych_mb(&self) -> u64 {
+        self.chyb_mb
     }
 
     fn udalosti(&mut self, u: &[Udalost], sps: &Sps) {
