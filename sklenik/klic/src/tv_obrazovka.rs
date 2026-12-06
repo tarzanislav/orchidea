@@ -1390,8 +1390,12 @@ fn prehraj_prud(
                 continue;
             }
             t => {
-                if let Some(p) = ovladac::prikaz_filmu(t) {
-                    let _ = writeln!(vstup_prehravaca, "{}", ovladac::riadok(p));
+                // živé vysielanie: posun (◀ ▶ ⏪ ⏩) nie – v živom HLS by čakal na úsek až 60 s (A H47); pauza áno
+                match ovladac::prikaz_filmu(t) {
+                    Some(ovladac::Prikaz::Posun(_)) | None => {}
+                    Some(p) => {
+                        let _ = writeln!(vstup_prehravaca, "{}", ovladac::riadok(p));
+                    }
                 }
                 continue;
             }

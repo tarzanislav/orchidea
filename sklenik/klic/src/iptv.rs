@@ -56,8 +56,6 @@ const NAJVIAC_CISLIC: u8 = 4;
 const NAJVIAC_VYSLEDKOV_VOD: usize = 200;
 /// Najväčší plagát VOD (bajty).
 const NAJVIAC_BAJTOV_PLAGATU: usize = 2 << 20;
-/// Šírka plagátu VOD v bodoch 1920 × 1080 (mriežka C ho ešte zmenší pri kreslení).
-const SIRKA_PLAGATU: f32 = 240.0;
 /// Šírka loga v bodoch 1920 × 1080 (riadok zoznamu C má logo 16 : 9 výšky riadka; zmenší sa ešte pri kreslení).
 const SIRKA_LOGA: f32 = 200.0;
 
@@ -1636,7 +1634,8 @@ impl RelaciaIptv {
         let plagaty = k.potrebne_plagaty();
         if plagaty != self.poslane_plagaty {
             self.poslane_plagaty.clone_from(&plagaty);
-            let sirka = (SIRKA_PLAGATU * self.mierka).ceil().max(1.0) as usize;
+            // C 4cb644a: presná šírka karty (mení sa s písmom a menu) × mierka režimu – nie viac bodov, než sa kreslí
+            let sirka = (k.sirka_karty() as f32 * self.mierka).ceil().max(1.0) as usize;
             v.prikazy.push(PrikazIptv::VodPlagaty { polozky: plagaty, sirka });
         }
     }
@@ -1876,8 +1875,11 @@ impl RelaciaIptv {
                         v.prikazy.push(PrikazIptv::VodPlagaty { polozky: Vec::new(), sirka: 1 });
                     }
                     let mut d = orchidea_tv::iptv::DetailVod::novy(self.stupnica, *u);
-                    if d.potrebny_plagat() {
-                        let sirka = (SIRKA_PLAGATU * 1.5 * self.mierka).ceil().max(1.0) as usize;
+                    // C 4cb644a: šírka plagátu detailu × mierka; pri veľkom písme sa plagát nekreslí – nesťahovať
+                    if d.potrebny_plagat()
+                        && let Some(w) = d.sirka_plagatu()
+                    {
+                        let sirka = (w as f32 * self.mierka).ceil().max(1.0) as usize;
                         v.prikazy.push(PrikazIptv::VodPlagatDetailu { sirka });
                     }
                     let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::DetailVod(Box::new(d)));
