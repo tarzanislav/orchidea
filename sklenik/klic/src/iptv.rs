@@ -2556,12 +2556,8 @@ mod testy {
         while prisli.len() < stanice.len() {
             match srx.recv_timeout(Duration::from_secs(10)).expect("logo") {
                 SpravaIptv::Logo(i, l) => {
-                    assert!(
-                        l.w <= sirka && l.h <= vyska && (l.w == sirka || l.h == vyska),
-                        "{}×{}",
-                        l.w,
-                        l.h
-                    );
+                    // malé logo sa nezväčšuje (mriežka staníc C 52af06a má väčšie karty ako pôvodný riadok)
+                    assert!(l.w <= sirka && l.h <= vyska, "{}×{}", l.w, l.h);
                     assert!(orchidea_tv::s3::ma_priehladnost(&l));
                     let rv = r.sprava(SpravaIptv::Logo(i, l));
                     assert!(viditelne.contains(&i) == matches!(rv.krok, KrokIptv::Kresli), "{i}");

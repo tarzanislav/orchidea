@@ -361,6 +361,33 @@ impl ZivaTv {
         v
     }
 
+    /// H45 (A): zabudne, ktoré logá si už vypýtala – ďalšie [`potrebne_loga`](Self::potrebne_loga) vráti všetky
+    /// chýbajúce viditeľné v poradí obrazovky (služba plagátov KLÍČA dostane celý zoznam s prioritou).
+    pub fn zabudni_ziadosti_log(&mut self) {
+        self.vyziadane_loga.clear();
+    }
+
+    /// H45 (A): stanice s logom, ktoré ešte nie je, na strane mriežky **pod** a **nad** viditeľnou (v tomto poradí)
+    /// – hostiteľ ich načíta za viditeľnými. Nič neoznačí ako vypýtané.
+    pub fn loga_okolia(&self) -> Vec<usize> {
+        if self.hladanie.is_some() {
+            return Vec::new();
+        }
+        let m = self.mriezka();
+        let strana = m.radov * m.stlpcov;
+        let od = (self.prvy_rad * m.stlpcov).min(self.filter.len());
+        let po = (od + strana).min(self.filter.len());
+        let pod = self.filter.iter().skip(po).take(strana);
+        let nad = self.filter[od.saturating_sub(strana)..od].iter().rev();
+        pod.chain(nad).copied().filter(|&i| self.u.stanice[i].logo && !self.loga.contains_key(&i)).collect()
+    }
+
+    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – logo 16 : 9 cez šírku karty.
+    pub fn rozmer_loga(&self) -> (f32, f32) {
+        let m = self.mriezka();
+        (m.karta_w, m.logo_h)
+    }
+
     fn cela() -> Option<Obdlznik> {
         Some(Obdlznik::novy(0.0, 0.0, W, H))
     }
