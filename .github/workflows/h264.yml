@@ -408,5 +408,8 @@ jobs:
           valgrind --tool=callgrind --callgrind-out-file=/tmp/cg.out /tmp/profil-target/release/examples/h264_dekoduj \
             "toky/$TOK.264" /dev/null 2>&1 | tail -3
           echo "### H.264 – profil $TOK (callgrind), ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
-          callgrind_annotate /tmp/cg.out | sed -n '/^Ir/,$p' | head -40 | cut -c1-170 | tee -a "$GITHUB_STEP_SUMMARY"
-          callgrind_annotate --inclusive=yes /tmp/cg.out | sed -n '/^Ir/,$p' | head -45 | cut -c1-170
+          # bez „head“ v rúre (zatvorená rúra = SIGPIPE a pri pipefail zlyhanie kroku)
+          callgrind_annotate /tmp/cg.out > /tmp/vlastne.txt
+          callgrind_annotate --inclusive=yes /tmp/cg.out > /tmp/vratane.txt
+          sed -n '/^Ir/,$p' /tmp/vlastne.txt | sed -n '1,40p' | cut -c1-170 | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -n '/^Ir/,$p' /tmp/vratane.txt | sed -n '1,45p' | cut -c1-170
