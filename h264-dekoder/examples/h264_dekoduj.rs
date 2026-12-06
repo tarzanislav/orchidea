@@ -1,4 +1,5 @@
 //! Dekóduje tok H.264 (Annex B) do surového YUV 4:2:0: `h264_dekoduj vstup.264 vystup.yuv`.
+//! Premenná prostredia `ORCHIDEA_H264_VLAKNA` = počet súbežne dekódovaných obrazov (predvolene 1).
 
 use orchidea_h264_dekoder::Dekoder;
 use orchidea_hevc::nal::jednotky_annex_b;
@@ -10,7 +11,8 @@ fn main() {
         std::process::exit(2);
     }
     let tok = std::fs::read(&a[1]).expect("vstup");
-    let mut d = Dekoder::novy();
+    let vlakna = std::env::var("ORCHIDEA_H264_VLAKNA").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let mut d = Dekoder::novy().s_vlaknami(vlakna);
     let mut out = Vec::new();
     let mut obrazov = 0;
     for (i, n) in jednotky_annex_b(&tok).into_iter().enumerate() {

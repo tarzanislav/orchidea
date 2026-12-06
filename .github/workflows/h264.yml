@@ -146,14 +146,25 @@ jobs:
           over c_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $hc -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
           over c_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $hc -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
           over c_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $hc -qp 51 -x264-params deblock=6,6:bframes=2
+          # súbežné dekódovanie obrazov (H5b): tie isté toky so 4 vláknami
+          for t in toky/*.264; do
+            if ! ORCHIDEA_H264_VLAKNA=4 "$d" "$t" toky/v4.yuv > /dev/null 2>&1 || ! cmp -s toky/v4.yuv "${t%.264}.ref"; then
+              echo "::error::$(basename "$t"): nezhoda pri 4 vláknach"
+              zle=1
+            fi
+          done
+          echo "Súbežne (4 vlákna): $(ls toky/*.264 | wc -l) tokov, chyba = $zle" >> "$GITHUB_STEP_SUMMARY"
           exit $zle
       - name: Zoznam skúšobných tokov normy (JVT, H.264.1)
         id: zoznam
         shell: bash
         run: |
           zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
-          curl -sSfL --retry 3 "$zaklad/" | grep -oE '[A-Za-z0-9_.-]+\.zip' | sort -u > zoznam.txt || true
+          curl -sSfL --retry 3 "$zaklad/" -o zoznam.html || true
+          grep -oiE '[A-Za-z0-9_.-]+\.zip' zoznam.html | sort -u > zoznam.txt || true
           echo "tokov v zozname: $(wc -l < zoznam.txt)"
+          # rozbor stránky (diagnostika, kým sa ustáli formát zoznamu)
+          grep -oiE 'href="[^"]+"' zoznam.html | head -40 || true
           echo "kluc=$(sha256sum zoznam.txt | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
@@ -176,6 +187,8 @@ jobs:
             fi
           done < zoznam.txt
           d=target/release/examples/h264_dekoduj
+          shopt -s nullglob
+          touch jvt.md
           echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
           zhoda=0; nezhoda=0; nepodp=0; chyba=0; ine=0
           for adr in toky/jvt/*/; do
@@ -202,19 +215,21 @@ jobs:
           echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           sort jvt.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Rýchlosť dekódovania (1 vlákno, informatívne)
+      - name: Rýchlosť dekódovania (informatívne)
         shell: bash
         run: |
           d=target/release/examples/h264_dekoduj
-          echo "### H.264 – rýchlosť (1 vlákno) – ${{ matrix.meno }}, jadier: $(nproc)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### H.264 – rýchlosť (1, 2 a 4 súbežné obrazy) – ${{ matrix.meno }}, jadier: $(nproc)" >> "$GITHUB_STEP_SUMMARY"
           echo "| tok | obrazov | najlepší čas | obr./s |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          for t in h_1080 b_1080 c_1080 c_pohyb; do
-            [ -f "toky/$t.264" ] || continue
-            najlepsi=999999
-            for k in 1 2 3; do
-              s=$(date +%s%N); n=$("$d" "toky/$t.264" /dev/null 2>&1 | grep -oE '^[0-9]+'); e=$(date +%s%N)
-              ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$najlepsi" ] && najlepsi=$ms
+          for v in 1 2 4; do
+            for t in h_1080 b_1080 c_1080 c_pohyb; do
+              [ -f "toky/$t.264" ] || continue
+              najlepsi=999999
+              for k in 1 2 3; do
+                s=$(date +%s%N); n=$(ORCHIDEA_H264_VLAKNA=$v "$d" "toky/$t.264" /dev/null 2>&1 | grep -oE '^[0-9]+'); e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$najlepsi" ] && najlepsi=$ms
+              done
+              echo "| $t ($v vl.) | $n | $najlepsi ms | $(( n * 1000 / (najlepsi > 0 ? najlepsi : 1) )) |" | tee -a "$GITHUB_STEP_SUMMARY"
             done
-            echo "| $t | $n | $najlepsi ms | $(( n * 1000 / (najlepsi > 0 ? najlepsi : 1) )) |" | tee -a "$GITHUB_STEP_SUMMARY"
           done

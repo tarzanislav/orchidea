@@ -15,6 +15,7 @@ pub mod entropia;
 pub mod inter;
 pub mod intra;
 pub mod makroblok;
+pub mod obraz;
 pub mod odblokovanie;
 pub mod pohyb;
 pub mod transformacia;
