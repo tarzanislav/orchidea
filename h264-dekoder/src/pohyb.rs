@@ -546,11 +546,25 @@ impl DekoderRezu<'_> {
                 info.ref_idx[l][i8x8] = p.r[l];
                 info.ref_id[l][i8x8] = if p.r[l] >= 0 { self.ref_mb(a, l, p.r[l])?.id } else { u32::MAX };
             }
+            // colZeroFlag treba len pri refIdx 0 niektorého zoznamu; pri direct_8x8_inference_flag je kolokovaný
+            // blok pre celý blok 8 × 8 ten istý (roh)
+            let treba_col = !p.nulova && (p.r[0] == 0 || p.r[1] == 0);
+            let mut posledny: Option<bool> = None;
             for b in bloky {
                 // colZeroFlag: mvCol v jednotkách kolokovaného makrobloku (bez prepočtu – pozn. 2)
-                let k = self.kolokovany(a, info, b)?;
-                let nula_col =
-                    kratkodoby && k.r == 0 && (-1..=1).contains(&k.mv[0]) && (-1..=1).contains(&k.mv[1]);
+                let nula_col = match (treba_col, posledny) {
+                    (false, _) => false,
+                    (true, Some(n)) if self.sps.priama_8x8 => n,
+                    _ => {
+                        let k = self.kolokovany(a, info, b)?;
+                        let n = kratkodoby
+                            && k.r == 0
+                            && (-1..=1).contains(&k.mv[0])
+                            && (-1..=1).contains(&k.mv[1]);
+                        posledny = Some(n);
+                        n
+                    }
+                };
                 for l in 0..2 {
                     info.mv[l][b] =
                         if p.nulova || p.r[l] < 0 || (p.r[l] == 0 && nula_col) { [0, 0] } else { p.mvp[l] };
@@ -569,7 +583,8 @@ impl DekoderRezu<'_> {
             let poc = if self.mb_pola(a) { self.poc_poli[self.parita_mb(a)] } else { self.poc };
             let dsf = if p0.dlhodoby { None } else { mierka(poc, p0.poc, p1.poc) };
             for b in bloky {
-                let k = self.kolokovany(a, info, b)?;
+                // pri direct_8x8_inference_flag je kolokovaný blok celého bloku 8 × 8 ten istý (roh)
+                let k = if self.sps.priama_8x8 { k0 } else { self.kolokovany(a, info, b)? };
                 let mut mc = k.mv;
                 match k.mierka {
                     MierkaY::SnimkaNaPole => mc[1] /= 2,
