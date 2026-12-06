@@ -239,8 +239,12 @@ jobs:
             m=$(basename "$adr")
             tok=$(find "$adr" -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
               -o -iname '*.26l' -o -iname '*.jvt' -o -iname '*.bit' \) | head -2)
-            # všetky súbory YUV balíka (veľkosť a cesta); predvolene najväčší
-            yuvy=$(find "$adr" -type f -iname '*.yuv' -printf '%s %p\n' | sort -n)
+            # viac tokov v balíku (napr. alphaconformanceG): tok s menom balíka
+            if [ "$(echo "$tok" | grep -c .)" -gt 1 ]; then
+              t1=$(find "$adr" -type f -iname "$m.264" | head -1); [ -n "$t1" ] && tok=$t1
+            fi
+            # všetky súbory YUV balíka (veľkosť a cesta; *_rec.qcif v tokoch MW); predvolene najväčší
+            yuvy=$(find "$adr" -type f \( -iname '*.yuv' -o -iname '*.qcif' \) -printf '%s %p\n' | sort -n)
             ref=$(echo "$yuvy" | tail -1 | cut -d' ' -f2-)
             if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
               ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md
