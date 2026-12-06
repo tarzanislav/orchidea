@@ -107,6 +107,31 @@ fn ovladac_ok_spat_a_skok() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazZoznamov::Znova));
 }
 
+/// H41 (vlastník 6. 12.): Page Up / Page Down (CH±) o stranu mriežky, Home / End = prvý / posledný zoznam; zameraná
+/// karta ostane na obrazovke.
+#[test]
+fn strana_zaciatok_koniec() {
+    let mut o = s_udajmi(StupnicaTv::REFERENCNA, 60);
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(0));
+    k(&mut o, Kluc::Dole);
+    let ZameranieZoznamov::Karta(s) = o.zameranie() else { panic!("karta") };
+    k(&mut o, Kluc::Hore);
+    assert!(k(&mut o, Kluc::StranaDole).prekresli.is_some());
+    let ZameranieZoznamov::Karta(j) = o.zameranie() else { panic!("karta") };
+    assert!(j > s && j % s == 0, "o stranu (viac radov), stĺpec ostane: {j}, {s} stĺpcov");
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(0));
+    assert!(k(&mut o, Kluc::Koniec).prekresli.is_some());
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(59));
+    let kz = o.karta(59);
+    assert!(kz.y + kz.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "posledná karta viditeľná");
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaZoznamov::default());
+    assert_eq!(k(&mut o, Kluc::StranaDole), OdozvaZoznamov::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.zameranie(), ZameranieZoznamov::Karta(0));
+    assert_eq!(k(&mut o, Kluc::Zaciatok), OdozvaZoznamov::default());
+}
+
 #[test]
 fn mys_kurzor_klik_koliesko_posuvnik() {
     let mut o = s_udajmi(StupnicaTv::REFERENCNA, 60);

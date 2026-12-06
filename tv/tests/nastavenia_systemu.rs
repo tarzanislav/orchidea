@@ -73,6 +73,39 @@ fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
     panic!("riadok {r:?} nie je");
 }
 
+/// H41 (vlastník 6. 12.): Home / End = prvý / posledný riadok, Page Up / Page Down (CH±) o stranu – nie o 1;
+/// vo výbere rovnako.
+#[test]
+fn zaciatok_koniec_strana() {
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli.is_some());
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli, None, "na konci nič");
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::StranaDole)).prekresli, None);
+    k(&mut n, Kluc::Zaciatok);
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::StranaHore)).prekresli, None, "na začiatku nič");
+    // strana dole preskočí viac riadkov ako šípka; strana hore sa vráti
+    k(&mut n, Kluc::StranaDole);
+    let z = n.zameranie().unwrap();
+    assert!(
+        !matches!(z, RiadokSystemu::Jazyk | RiadokSystemu::KalendarMien | RiadokSystemu::Format),
+        "strana = viac riadkov: {z:?}"
+    );
+    k(&mut n, Kluc::StranaHore);
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    // výber veľkosti písma: End → Najväčšie, Home → Bežné (prvá), PgDn na koniec krátkeho výberu
+    na(&mut n, RiadokSystemu::VelkostPisma);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Koniec);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+    k(&mut n, Kluc::Zaciatok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 0));
+    k(&mut n, Kluc::StranaDole);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+}
+
 /// Skok na písmeno (vlastník 6. 12.): v zozname podľa mena riadka (V → Veľkosť písma, opakované → Výstup zvuku,
 /// Verzia systému), vo výbere podľa mena voľby.
 #[test]

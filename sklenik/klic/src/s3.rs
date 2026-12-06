@@ -2931,7 +2931,6 @@ impl VstupZnakov {
             108 => Kluc::Dole,                                          // KEY_DOWN
             105 => Kluc::Vlavo,                                         // KEY_LEFT
             106 => Kluc::Vpravo,                                        // KEY_RIGHT
-            102 | 172 => Kluc::Domov,                                   // KEY_HOME, KEY_HOMEPAGE
             71..=73 => Kluc::Znak(char::from(b'7' + (kod - 71) as u8)), // KEY_KP7 … KEY_KP9
             75..=77 => Kluc::Znak(char::from(b'4' + (kod - 75) as u8)), // KEY_KP4 … KEY_KP6
             79..=81 => Kluc::Znak(char::from(b'1' + (kod - 79) as u8)), // KEY_KP1 … KEY_KP3
@@ -2939,6 +2938,11 @@ impl VstupZnakov {
             83 => Kluc::Znak('.'),                                      // KEY_KPDOT
             74 => Kluc::Znak('-'),                                      // KEY_KPMINUS
             98 => Kluc::Znak('/'),                                      // KEY_KPSLASH
+            // H41 (ako `ovladac::z_klavesu`): Domov = KEY_LEFTMETA, KEY_RIGHTMETA (Windows), KEY_HOMEPAGE;
+            // KEY_HOME, KEY_END = prvá / posledná položka
+            125 | 126 | 172 => Kluc::Domov,
+            102 => Kluc::Zaciatok,
+            107 => Kluc::Koniec,
             // rovnaká tabuľka ako R424 (rozloženie US), naopak
             _ => Kluc::Znak((' '..='~').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, shift)))?),
         })
@@ -3518,6 +3522,11 @@ mod skusky {
         assert_eq!(text, "https://10.0.5:8096");
         assert_eq!(napis(&mut z, &[39]), vec![], "bez Shift ';' adresa nepotrebuje – tabuľka R424 ho nemá");
         assert_eq!(napis(&mut z, &[14, 28, 1]), vec![Zmaz, Kluc::Ok, Kluc::Spat]);
+        // H41: Home / End ako v `ovladac::z_klavesu`; Domov = Windows a Home Page
+        assert_eq!(
+            napis(&mut z, &[102, 107, 125, 126, 172]),
+            vec![Kluc::Zaciatok, Kluc::Koniec, Kluc::Domov, Kluc::Domov, Kluc::Domov]
+        );
         assert_eq!(
             napis(&mut z, &[42, 30, 30]),
             vec![Znak('A'), Znak('a')],

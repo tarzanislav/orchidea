@@ -690,6 +690,15 @@ impl KniznicaS3 {
                     _ => return AkciaS3::Nic,
                 }
             }
+            // H41: v mriežke o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce) a prvý / posledný
+            // titul (Home / End) – `tv::zoznam`
+            (ZonaKniznice::Mriezka(i), k) if crate::zoznam::je_presun(k) => {
+                let strana = self.radov_na_obrazovke() * n;
+                match crate::zoznam::presun(k, i, self.polozky.len(), strana) {
+                    Some(ni) if ni != i => self.zameraj_kartu(ni),
+                    _ => return AkciaS3::Nic,
+                }
+            }
             (_, Kluc::Znak(c)) => return self.pis(c.to_lowercase().next().unwrap_or(c)),
             (_, Kluc::Zmaz) => return self.zmaz(),
             (ZonaKniznice::Hlavicka(i), k) => {

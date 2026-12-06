@@ -50,6 +50,40 @@ fn s_filmami(st: StupnicaTv) -> KniznicaS3 {
     s
 }
 
+/// H41 (vlastník 6. 12.): v mriežke Page Up / Page Down (CH±) o rady na obrazovke (stĺpec ostane), Home / End =
+/// prvý / posledný načítaný titul (End pritom vypýta ďalšiu stranu); na kraji nič.
+#[test]
+fn strana_zaciatok_koniec_v_mriezke() {
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    let ZonaKniznice::Mriezka(stlpcov) = s.zameranie() else { panic!("mriežka") };
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(1));
+    let radov = s.karty_na_obrazovke().len().div_ceil(stlpcov);
+    assert!(k(&mut s, Kluc::StranaDole) != AkciaS3::Nic);
+    let ZonaKniznice::Mriezka(j) = s.zameranie() else { panic!("mriežka") };
+    assert!(
+        j > stlpcov && j % stlpcov == 1,
+        "o stranu, stĺpec ostane: {j} ({stlpcov} stĺpcov, {radov} radov)"
+    );
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(1));
+    // v prvom rade strana nahor zarazí na prvom titule, potom nič
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    assert_eq!(k(&mut s, Kluc::StranaHore), AkciaS3::Nic);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(59));
+    assert_eq!(k(&mut s, Kluc::Koniec), AkciaS3::Nic);
+    assert_eq!(k(&mut s, Kluc::StranaDole), AkciaS3::Nic);
+    assert!(s.potrebna_strana().is_some(), "na konci načítaných ďalšia strana");
+    k(&mut s, Kluc::Zaciatok);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    assert_eq!(k(&mut s, Kluc::Zaciatok), AkciaS3::Nic);
+}
+
 /// Skok na písmeno v mriežke (vlastník 6. 12.): Z → Záhrada, opakované Z → ďalšia, číslica ako na telefóne;
 /// v Hľadať sa písmená píšu do poľa.
 #[test]

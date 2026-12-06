@@ -646,6 +646,14 @@ impl KniznicaVod {
                             _ => nic,
                         }
                     }
+                    // H41: o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce) a prvý / posledný
+                    // titul (Home / End) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, i, pocet, self.radov_na_obrazovke() * n) {
+                            Some(ni) if ni != i => presun(self, ni),
+                            _ => nic,
+                        }
+                    }
                     Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
                     _ => nic,
                 }

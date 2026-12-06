@@ -125,6 +125,37 @@ fn serial_sezony_a_diely() {
     assert_eq!(d.potrebne_deti(), vec!["s1x1".to_string()]);
 }
 
+/// H41 (vlastník 6. 12.): v rade dielov Home / End = prvý / posledný diel (zameraný celý na obrazovke), Page Up /
+/// Page Down (CH±) o karty na obrazovke.
+#[test]
+fn diely_zaciatok_koniec_strana() {
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let mut d = DetailS3::novy(ukazka::detail_serialu_s3(), stupnica(vp));
+        d.potrebne_deti();
+        d.udalost(UdalostDetailuS3::Deti("s1".into(), ukazka::sezony_s3()));
+        d.potrebne_deti();
+        d.udalost(UdalostDetailuS3::Deti("s1x2".into(), ukazka::diely_s3("s1x2")));
+        kluc(&mut d, Kluc::Dole);
+        kluc(&mut d, Kluc::Dole);
+        assert_eq!(d.zameranie(), Some((ZonaDetailu::Diely, 0)));
+        assert!(matches!(kluc(&mut d, Kluc::Koniec), AkciaS3::Prekresli(_)));
+        assert_eq!(d.zameranie(), Some((ZonaDetailu::Diely, 6)), "S2 má 7 dielov");
+        let o = d.zamerany_prvok().unwrap();
+        assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h), "{}: posledný diel viditeľný", vp.text());
+        assert_eq!(kluc(&mut d, Kluc::Koniec), AkciaS3::Nic);
+        assert_eq!(kluc(&mut d, Kluc::StranaDole), AkciaS3::Nic);
+        kluc(&mut d, Kluc::Zaciatok);
+        assert_eq!(d.zameranie(), Some((ZonaDetailu::Diely, 0)));
+        let o = d.zamerany_prvok().unwrap();
+        assert!(v_bezpecnej_ploche(o.x, o.y, o.w, o.h));
+        kluc(&mut d, Kluc::StranaDole);
+        let Some((ZonaDetailu::Diely, j)) = d.zameranie() else { panic!("diely") };
+        assert!(j > 1, "{}: o stranu – {j}", vp.text());
+        kluc(&mut d, Kluc::StranaHore);
+        assert_eq!(d.zameranie(), Some((ZonaDetailu::Diely, 0)));
+    }
+}
+
 #[test]
 fn kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
     for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {

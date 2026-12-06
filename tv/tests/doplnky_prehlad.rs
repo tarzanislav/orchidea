@@ -159,6 +159,28 @@ fn riadky_strana_zaner_hladanie() {
     assert_eq!(o.udalost(UdalostPrehladu::Kluc(Kluc::Spat)).prikaz, Some(PrikazPrehladu::Zavriet));
 }
 
+/// H41 (vlastník 6. 12.): v riadku katalógu End = posledný načítaný titul (vypýta ďalšiu stranu), Home = prvý,
+/// Page Up / Page Down (CH±) o karty na obrazovke.
+#[test]
+fn riadok_zaciatok_koniec_strana() {
+    let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
+    odpovedz(&mut o);
+    let i = |o: &PrehladDoplnkov| match o.zameranie() {
+        ZameraniePrehladu::Karta(0, Some(id)) => id.rsplit('-').next().unwrap().parse::<usize>().unwrap(),
+        z => panic!("{z:?}"),
+    };
+    assert_eq!(i(&o), 0);
+    k(&mut o, Kluc::Koniec);
+    assert_eq!(i(&o), 19);
+    assert_eq!(o.potrebne_riadky(), vec![ZiadostRiadku { riadok: 0, zaner: None, od: 20 }]);
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(i(&o), 0);
+    k(&mut o, Kluc::StranaDole);
+    assert!(i(&o) > 1, "o stranu: {}", i(&o));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(i(&o), 0);
+}
+
 #[test]
 fn plagaty_raz_a_ohranicena_pamat() {
     let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());

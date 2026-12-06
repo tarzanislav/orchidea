@@ -67,6 +67,24 @@ fn pohyb_otvorenie_pridanie_a_odobratie() {
     assert_eq!(k(&mut s, Kluc::Ok), Some(PrikazSpravyZdrojov::Pridaj));
 }
 
+/// H41 (vlastník 6. 12.): Home / End = prvý zdroj / Pridať zdroj, Page Up / Page Down (CH±) o stranu (nie o 1).
+#[test]
+fn zaciatok_koniec_strana() {
+    let mut s = SpravaZdrojov::nova(StupnicaTv::REFERENCNA, zdroje(30));
+    assert_eq!(s.zameranie(), Some(1), "aktívny zdroj");
+    assert!(s.udalost(UdalostSpravyZdrojov::Kluc(Kluc::Koniec)).prekresli.is_some());
+    assert_eq!(s.zameranie(), None, "posledný riadok je Pridať zdroj");
+    assert_eq!(s.udalost(UdalostSpravyZdrojov::Kluc(Kluc::Koniec)).prekresli, None);
+    k(&mut s, Kluc::Zaciatok);
+    assert_eq!(s.zameranie(), Some(0));
+    assert_eq!(s.udalost(UdalostSpravyZdrojov::Kluc(Kluc::StranaHore)).prekresli, None);
+    k(&mut s, Kluc::StranaDole);
+    let j = s.zameranie().unwrap();
+    assert!(j > 1, "o stranu: {j}");
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie(), Some(0));
+}
+
 fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
     let (w, h) = (p.sirka, p.vyska);
     let mut videny = vec![false; w * h];

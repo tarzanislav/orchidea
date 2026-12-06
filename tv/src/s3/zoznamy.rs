@@ -360,13 +360,13 @@ impl ZoznamyS3 {
                 Kluc::Dole if i + s < n => self.zameranie = ZameranieZoznamov::Karta(i + s),
                 // posledný neúplný rad: na poslednú kartu
                 Kluc::Dole if i / s < (n - 1) / s => self.zameranie = ZameranieZoznamov::Karta(n - 1),
-                Kluc::StranaDole => {
-                    let o = self.radov_na_obrazovke() * s;
-                    self.zameranie = ZameranieZoznamov::Karta((i + o).min(n - 1));
-                }
-                Kluc::StranaHore => {
-                    let o = self.radov_na_obrazovke() * s;
-                    self.zameranie = ZameranieZoznamov::Karta(i.saturating_sub(o));
+                // o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce), prvý / posledný zoznam
+                // (Home / End; H41) – `tv::zoznam`
+                k if crate::zoznam::je_presun(k) => {
+                    match crate::zoznam::presun(k, i, n, self.radov_na_obrazovke() * s) {
+                        Some(ni) => self.zameranie = ZameranieZoznamov::Karta(ni),
+                        None => return OdozvaZoznamov::default(),
+                    }
                 }
                 Kluc::Ok => {
                     let id = self.zoznamy.as_ref().map(|z| z[i].id.clone()).unwrap_or_default();
