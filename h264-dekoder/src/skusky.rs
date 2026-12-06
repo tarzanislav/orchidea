@@ -2,7 +2,8 @@
 //! odblokovania), `skusky/mini_p.264` (I + 3 × P, 2 referencie, všetky delenia, bez odblokovania),
 //! `skusky/mini_d.264` (I + 3 × P s odblokovaním – mení 5134 z 9216 bajtov výstupu), `skusky/mini_b.264`
 //! (Main s CAVLC: I B B P B B P, časová priama predikcia, implicitné váhy B, explicitné váhy P),
-//! `skusky/mini_h.264` (High s CAVLC: transformácia 8 × 8, Intra 8 × 8, vlastná matica 8 × 8, rezy B).
+//! `skusky/mini_h.264` (High s CAVLC: transformácia 8 × 8, Intra 8 × 8, vlastná matica 8 × 8, rezy B),
+//! `skusky/mini_c.264` (CABAC) a `skusky/mini_m.264` (MBAFF).
 //! Odtlačky výstupu overil nezávislý rozhodca (FFmpeg); úplné porovnanie beží v CI (h264.yml).
 
 use crate::Dekoder;
@@ -15,6 +16,9 @@ const MINI_B: &[u8] = include_bytes!("../skusky/mini_b.264");
 const MINI_H: &[u8] = include_bytes!("../skusky/mini_h.264");
 /// MINI_C: High s CABAC (I B B P B B P, transformácia 8 × 8, priama predikcia, váhy).
 const MINI_C: &[u8] = include_bytes!("../skusky/mini_c.264");
+/// MINI_M: MBAFF (prekladané páry makroblokov), High s CABAC, 64 × 64, 2 obrazy I bez odblokovania – 3 zo 16 párov
+/// sú páry polí (výrez z testsrc2 po tinterlace).
+const MINI_M: &[u8] = include_bytes!("../skusky/mini_m.264");
 
 /// FNV-1a 64.
 fn odtlacok(d: &[u8]) -> u64 {
@@ -87,6 +91,14 @@ fn mini_cabac_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0xdc5b_dc9d_a964_2968);
 }
 
+#[test]
+fn mini_mbaff_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI_M);
+    assert!(!chyba);
+    assert_eq!((n, out.len()), (2, 2 * 64 * 64 * 3 / 2));
+    assert_eq!(odtlacok(&out), 0xec0e_d4c2_4b0b_102f);
+}
+
 /// Poškodené toky: dekodér nesmie spadnúť (chyba je v poriadku).
 #[test]
 fn poskodene_bez_padu() {
@@ -97,8 +109,8 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..1400 {
-        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C][k % 7].to_vec();
+    for k in 0..1600 {
+        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C, MINI_M][k % 8].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);

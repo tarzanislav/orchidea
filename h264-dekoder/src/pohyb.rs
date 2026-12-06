@@ -520,26 +520,28 @@ impl DekoderRezu<'_> {
 
     /// Zápis predikcie (bez zvyškov) do snímky.
     fn zapis_predikciu(&mut self, a: usize, pj: &[i32; 256], pf: &[[i32; 64]; 2]) {
-        let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
+        let (px, py, kr) = self.poloha(a);
         let w = self.snimka.sirka;
         for y in 0..16 {
-            for x in 0..16 {
-                self.snimka.y[(py + y) * w + px + x] = pj[y * 16 + x] as u8;
+            for (d, &v) in
+                self.snimka.y[(py + y * kr) * w + px..][..16].iter_mut().zip(&pj[y * 16..y * 16 + 16])
+            {
+                *d = v as u8;
             }
         }
-        for y in 0..8 {
-            for x in 0..8 {
-                let i = (py / 2 + y) * (w / 2) + px / 2 + x;
-                self.snimka.cb[i] = pf[0][y * 8 + x] as u8;
-                self.snimka.cr[i] = pf[1][y * 8 + x] as u8;
-            }
-        }
+        self.zapis_farby(a, pf);
     }
 
     /// P_Skip (8.4.1.1) alebo B_Skip (priama predikcia) – bez zvyškov.
     pub(crate) fn preskoceny(&mut self, a: usize, qp: i32) -> Vysledok<()> {
-        let mut info =
-            InfoMb { rez: self.index_rezu, qp, druh: DruhMb::Inter, preskoceny: true, ..InfoMb::default() };
+        let mut info = InfoMb {
+            rez: self.index_rezu,
+            qp,
+            druh: DruhMb::Inter,
+            preskoceny: true,
+            pole: self.pole_mb,
+            ..InfoMb::default()
+        };
         if self.rez.typ == TypRezu::B {
             info.priamy16 = true;
             info.priame = 0xf;
@@ -749,7 +751,13 @@ impl DekoderRezu<'_> {
 
     /// Medzisnímkový makroblok rezu P (mb_type 0–4) alebo B (mb_type 0–22).
     pub(crate) fn inter(&mut self, e: &mut Entropia, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
-        let mut info = InfoMb { rez: self.index_rezu, qp: *qp, druh: DruhMb::Inter, ..InfoMb::default() };
+        let mut info = InfoMb {
+            rez: self.index_rezu,
+            qp: *qp,
+            druh: DruhMb::Inter,
+            pole: self.pole_mb,
+            ..InfoMb::default()
+        };
         let mut pr = None;
         let priamy16 = self.rez.typ == TypRezu::B && mb_type == 0;
         // noSubMbPartSizeLessThan8x8Flag (7.3.5)
@@ -814,8 +822,8 @@ impl DekoderRezu<'_> {
         }
         info.qp = *qp;
         let z = self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp)?;
-        let (pj, pf) = self.predikcia_inter(a, &info)?;
-        let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
+        let (pj, mut pf) = self.predikcia_inter(a, &info)?;
+        let (px, py, kr) = self.poloha(a);
         let w = self.snimka.sirka;
         if info.t8x8 {
             for b8 in 0..4 {
@@ -828,7 +836,7 @@ impl DekoderRezu<'_> {
                 for y in 0..8 {
                     for x in 0..8 {
                         let v = pj[(y8 + y) * 16 + x8 + x] + r[y * 8 + x];
-                        self.snimka.y[(py + y8 + y) * w + px + x8 + x] = v.clamp(0, 255) as u8;
+                        self.snimka.y[(py + (y8 + y) * kr) * w + px + x8 + x] = v.clamp(0, 255) as u8;
                     }
                 }
             }
@@ -843,12 +851,13 @@ impl DekoderRezu<'_> {
                 for y in 0..4 {
                     for x in 0..4 {
                         let v = pj[(by * 4 + y) * 16 + bx * 4 + x] + r[y * 4 + x];
-                        self.snimka.y[(py + by * 4 + y) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
+                        self.snimka.y[(py + (by * 4 + y) * kr) * w + px + bx * 4 + x] = v.clamp(0, 255) as u8;
                     }
                 }
             }
         }
-        self.rekonstrukcia_farby(&z, &pf, px, py, *qp, false);
+        self.rekonstrukcia_farby(&z, &mut pf, *qp, false);
+        self.zapis_farby(a, &pf);
         self.mapa[a] = info;
         Ok(())
     }
