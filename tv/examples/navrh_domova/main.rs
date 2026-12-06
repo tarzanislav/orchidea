@@ -965,4 +965,35 @@ fn main() {
             uloz(&k.p, &var, &format!("{meno}{pripona}.png"));
         }
     }
+    // server médií s ľavým menu (spoločné s IPTV a Doplnkami): domov s ikonami, knižnica s názvami
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::s3::{
+            DomovS3, KniznicaS3, PolozkaNavigacie, UdalostDomovaS3, UdalostKniznice, Zalozka, menu_s3,
+        };
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let m = menu_s3(st, PolozkaNavigacie::Domov, false);
+        let d = ukazka::domov_s3();
+        let obr = ukazka::obrazky_s3(&d);
+        let mut domov = DomovS3::novy(d, st);
+        for (id, p) in obr {
+            domov.udalost(UdalostDomovaS3::Obrazok(id, p));
+        }
+        domov.nastav_lavy_okraj(m.sirka());
+        let mut k = domov.kresli(&v, 1.0);
+        m.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_domov_menu{pripona}.png"));
+        let m = menu_s3(st, PolozkaNavigacie::Filmy, true);
+        let mut kn = KniznicaS3::nova(st, Zalozka::Filmy);
+        kn.nastav_lavy_okraj(m.sirka());
+        let f = kn.potrebna_strana().unwrap();
+        kn.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("movie", 0, 30, None))));
+        for z in kn.potrebne_obrazky() {
+            let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+            kn.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+        }
+        kn.udalost(UdalostKniznice::Kluc(Kluc::Dole));
+        let mut k = kn.kresli(&v, 1.0);
+        m.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("s3_kniznica_menu{pripona}.png"));
+    }
 }

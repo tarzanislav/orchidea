@@ -154,6 +154,8 @@ struct Rozlozenie {
 pub struct KniznicaS3 {
     stupnica: StupnicaTv,
     zalozka: Zalozka,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
     triedenie: Triedenie,
     hladaj: String,
     polozky: Vec<SuhrnPolozky>,
@@ -210,6 +212,7 @@ impl KniznicaS3 {
         let mut k = KniznicaS3 {
             stupnica: st,
             zalozka,
+            lavy: TV_OKRAJ_X,
             triedenie: Triedenie::Nazov,
             hladaj: String::new(),
             polozky: Vec::new(),
@@ -256,6 +259,15 @@ impl KniznicaS3 {
             k.nova_ziadost();
         }
         k
+    }
+
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        self.rozloz();
+        if let ZonaKniznice::Mriezka(i) = self.zona {
+            self.zameraj_kartu(i);
+        }
     }
 
     /// Triedenie (vpravo v hlavičke).
@@ -335,10 +347,10 @@ impl KniznicaS3 {
             hore = h0;
             let kw = r(64.0).max(kh);
             let w = STLPCOV_KLAVESNICE as f32 * kw + (STLPCOV_KLAVESNICE - 1) as f32 * mg;
-            let pole = Obdlznik::novy(TV_OKRAJ_X, hore, w, pole_h);
-            (pole, (kw, kh), mg, g_pole, TV_OKRAJ_X + w + r(48.0))
+            let pole = Obdlznik::novy(self.lavy, hore, w, pole_h);
+            (pole, (kw, kh), mg, g_pole, self.lavy + w + r(48.0))
         } else {
-            (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, TV_OKRAJ_X)
+            (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
         };
         // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
         let mriezka =
@@ -933,11 +945,11 @@ impl KniznicaS3 {
         let y = ro.hlavicka_y;
         if let Some((_, meno)) = &self.zoznam {
             // tituly zoznamu: meno zoznamu ako nadpis
-            let meno = skrat(k, meno, W - 2.0 * TV_OKRAJ_X, st.nadpis);
-            k.text(&meno, TV_OKRAJ_X, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            let meno = skrat(k, meno, W - TV_OKRAJ_X - self.lavy, st.nadpis);
+            k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
             return;
         }
-        let mut x = TV_OKRAJ_X;
+        let mut x = self.lavy;
         let prvky = self.prvky_hlavicky();
         for (i, p) in prvky.iter().enumerate() {
             let text = match p {

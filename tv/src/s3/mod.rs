@@ -30,7 +30,9 @@ pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
 };
-pub use navigacia::{NavigaciaS3, OdozvaNavigacie, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie};
+pub use navigacia::{
+    NavigaciaS3, OdozvaNavigacie, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie, menu_s3,
+};
 pub use osd::{
     KapitolaOsd, OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd,
     UdalostOsd, ZonaOsd, argb_roviny,

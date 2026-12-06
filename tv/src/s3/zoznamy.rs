@@ -120,6 +120,8 @@ pub struct ZoznamyS3 {
     /// ťahanie posuvníka myšou
     tahanie: bool,
     roz: Rozlozenie,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
 }
 
 /// Text bez riadiacich znakov (meno zoznamu od servera).
@@ -153,11 +155,19 @@ impl ZoznamyS3 {
             zameranie: ZameranieZoznamov::Novy,
             prvy_rad: 0,
             tahanie: false,
-            roz: Self::rozloz(&st),
+            roz: Self::rozloz(&st, TV_OKRAJ_X),
+            lavy: TV_OKRAJ_X,
         }
     }
 
-    fn rozloz(st: &StupnicaTv) -> Rozlozenie {
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        self.roz = Self::rozloz(&self.stupnica, self.lavy);
+        self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
+    }
+
+    fn rozloz(st: &StupnicaTv, lavy: f32) -> Rozlozenie {
         let r = |b: f32| st.rozmer(b);
         let nadpis_y = TV_OKRAJ_Y;
         let nadpis_h = st.nadpis.velkost * (HORE - DOLE);
@@ -167,13 +177,13 @@ impl ZoznamyS3 {
         let tlacidlo = Obdlznik::novy(W - TV_OKRAJ_X, nadpis_y + (nadpis_h - th).max(0.0) / 2.0, 0.0, th);
         let y0 = nadpis_y + nadpis_h + r(12.0) + popis_h + r(28.0);
         let pw = r(prvky_tv::SIRKA_POSUVNIKA);
-        let sirka = W - 2.0 * TV_OKRAJ_X - pw - r(16.0);
+        let sirka = W - TV_OKRAJ_X - lavy - pw - r(16.0);
         let g = r(24.0);
         let stlpcov = (((sirka + g) / (r(520.0) + g)).floor() as usize).clamp(1, 4);
         let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
         let karta_h = (r(88.0) + 2.0 * r(20.0))
             .max(st.text.velkost * (HORE - DOLE) + rozstup_riadkov(st.popis) + 2.0 * r(20.0));
-        let mriezka = Obdlznik::novy(TV_OKRAJ_X, y0, sirka, H - TV_OKRAJ_Y - y0);
+        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_OKRAJ_Y - y0);
         let posuvnik = Obdlznik::novy(W - TV_OKRAJ_X - pw, y0, pw, mriezka.h);
         Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
     }
@@ -459,12 +469,12 @@ impl ZoznamyS3 {
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         // hlavička: nadpis, vysvetlenie, tlačidlo
         let tl = self.tlacidlo(&k, j);
-        let sirka_nadpisu = tl.x - r(32.0) - TV_OKRAJ_X;
+        let sirka_nadpisu = tl.x - r(32.0) - self.lavy;
         let nadpis = skrat(&k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
-        k.text(&nadpis, TV_OKRAJ_X, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
+        k.text(&nadpis, self.lavy, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
         let zp = TV_OKRAJ_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
-        let popis = skrat(&k, texty::text(j, "s3.zoznamy.popis"), W - 2.0 * TV_OKRAJ_X, st.text);
-        k.text(&popis, TV_OKRAJ_X, zp, st.text, t.text_druhy);
+        let popis = skrat(&k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
+        k.text(&popis, self.lavy, zp, st.text, t.text_druhy);
         let zt = self.zameranie == ZameranieZoznamov::Novy;
         k.obdlznik(
             tl.x,
@@ -496,7 +506,7 @@ impl ZoznamyS3 {
         if let Some(kl) = stav {
             let mut y = ro.mriezka.y + HORE * st.text.velkost;
             for riadok in prvky_tv::zalom(&k, texty::text(j, kl), ro.mriezka.w, st.text).iter().take(3) {
-                k.text(riadok, TV_OKRAJ_X, y, st.text, t.text_druhy);
+                k.text(riadok, self.lavy, y, st.text, t.text_druhy);
                 y += rozstup_riadkov(st.text);
             }
             return k;

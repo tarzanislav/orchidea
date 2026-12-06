@@ -63,13 +63,39 @@ impl PolozkaNavigacie {
         match self {
             PolozkaNavigacie::Domov => Ikona::Domov,
             PolozkaNavigacie::Filmy => Ikona::Film,
-            PolozkaNavigacie::Serialy => Ikona::Katalog,
+            PolozkaNavigacie::Serialy => Ikona::Serial,
             PolozkaNavigacie::MojeZoznamy => Ikona::Zoznam,
             PolozkaNavigacie::Hladat => Ikona::Hladat,
             PolozkaNavigacie::Nastavenia => Ikona::Nastavenia,
             PolozkaNavigacie::Odhlasit => Ikona::Dozadu,
         }
     }
+}
+
+/// **Ľavé menu servera médií** (spoločné `LaveMenu` ako IPTV a Doplnky – vlastník 6. 12. 14:08): Domov · Filmy
+/// · Seriály · Moje zoznamy · Hľadať, dole Nastavenia a Odhlásiť, prepínač ikony / názvy. Obrazovky S3 (domov,
+/// knižnica, Moje zoznamy) dostanú `nastav_lavy_okraj(menu.sirka())`; tento panel (`NavigaciaS3`) ostáva len
+/// dočasne, kým hostiteľ neprejde na trvalé menu.
+pub fn menu_s3(
+    st: StupnicaTv,
+    aktivna: PolozkaNavigacie,
+    rozbalene: bool,
+) -> crate::lave_menu::LaveMenu<PolozkaNavigacie> {
+    use crate::lave_menu::{LaveMenu, PolozkaMenu};
+    let polozky = PolozkaNavigacie::VSETKY
+        .iter()
+        .map(|&p| PolozkaMenu {
+            id: p,
+            ikona: p.ikona(),
+            kluc: p.kluc(),
+            skupina: u8::from(matches!(p, PolozkaNavigacie::Hladat)),
+            dole: matches!(p, PolozkaNavigacie::Nastavenia | PolozkaNavigacie::Odhlasit),
+        })
+        .collect();
+    let mut m = LaveMenu::nove(st, polozky, aktivna, rozbalene);
+    // hlavička knižnice (záložky a triedenie) a karty potrebujú aspoň takúto šírku – inak názvy len pri zameraní
+    m.nastav_uzke(W - TV_OKRAJ_X - m.sirka_s_nazvami() < st.rozmer(1150.0));
+    m
 }
 
 /// Udalosť od hostiteľa.

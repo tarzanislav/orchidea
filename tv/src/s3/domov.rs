@@ -79,6 +79,8 @@ pub struct DomovS3 {
     /// môže byť aj v pruhu)
     pripravene: RefCell<BTreeMap<String, Plagat>>,
     ziadane: BTreeSet<String>,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
 }
 
 fn medzera(st: &StupnicaTv) -> f32 {
@@ -96,6 +98,7 @@ impl DomovS3 {
             obrazky: BTreeMap::new(),
             pripravene: RefCell::new(BTreeMap::new()),
             ziadane: BTreeSet::new(),
+            lavy: TV_OKRAJ_X,
         };
         d.rozloz(None);
         d
@@ -115,8 +118,16 @@ impl DomovS3 {
         self.domov.polozky.get(id)
     }
 
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        let id = self.zamerana().map(str::to_string);
+        self.rozloz(id);
+    }
+
     /// Rozloží rady na stránku.
     fn rozloz(&mut self, predtym: Option<String>) {
+        let lavy = self.lavy;
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
         let (popis, text) = (st.popis.velkost, st.text.velkost);
@@ -185,7 +196,7 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y,
-                        karta_w: W - 2.0 * TV_OKRAJ_X,
+                        karta_w: W - TV_OKRAJ_X - lavy,
                         karta_h: kh,
                         posun_x: 0.0,
                     });
@@ -207,7 +218,7 @@ impl DomovS3 {
                         hore,
                         dole: y,
                         karty_y: hore,
-                        karta_w: W - 2.0 * TV_OKRAJ_X,
+                        karta_w: W - TV_OKRAJ_X - lavy,
                         karta_h: h,
                         posun_x: 0.0,
                     });
@@ -277,7 +288,7 @@ impl DomovS3 {
     /// Poloha karty stĺpca `c` v rade (na stránke, pred posunom nadol).
     fn karta(&self, ri: usize, c: usize) -> Obdlznik {
         let r = &self.rady[ri];
-        let x = TV_OKRAJ_X + c as f32 * (r.karta_w + medzera(&self.stupnica)) - r.posun_x;
+        let x = self.lavy + c as f32 * (r.karta_w + medzera(&self.stupnica)) - r.posun_x;
         Obdlznik::novy(x, r.karty_y, r.karta_w, r.karta_h)
     }
 
@@ -286,7 +297,7 @@ impl DomovS3 {
         let g = medzera(&self.stupnica);
         let r = &mut self.rady[ri];
         let krok = r.karta_w + g;
-        let sirka = W - 2.0 * TV_OKRAJ_X;
+        let sirka = W - TV_OKRAJ_X - self.lavy;
         let x = c as f32 * krok;
         let stary = r.posun_x;
         if x < r.posun_x {
@@ -425,7 +436,7 @@ impl DomovS3 {
             let rad = &self.rady[ri];
             let krok = rad.karta_w + medzera(&self.stupnica);
             let od = (rad.posun_x / krok).floor() as usize;
-            let kariet = ((W - 2.0 * TV_OKRAJ_X) / krok).ceil() as usize + 2;
+            let kariet = ((W - TV_OKRAJ_X - self.lavy) / krok).ceil() as usize + 2;
             for id in rad.polozky.iter().skip(od).take(kariet) {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
                     continue;
@@ -484,7 +495,7 @@ impl DomovS3 {
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
         if self.posun_y == 0.0 {
-            k.text(texty::text(j, "s3.domov.nadpis"), TV_OKRAJ_X, yh + st.nadpis.velkost, st.nadpis, t.text);
+            k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
         }
         for (ri, rad) in self.rady.iter().enumerate() {
             let (hore, dole) = (rad.hore - self.posun_y, rad.dole - self.posun_y);
@@ -499,13 +510,7 @@ impl DomovS3 {
             match &rad.druh {
                 DruhRadu::Oznam(text) => {
                     if cely {
-                        oznam(
-                            &mut k,
-                            v,
-                            st,
-                            text,
-                            Obdlznik::novy(TV_OKRAJ_X, hore, rad.karta_w, rad.karta_h),
-                        );
+                        oznam(&mut k, v, st, text, Obdlznik::novy(self.lavy, hore, rad.karta_w, rad.karta_h));
                     }
                 }
                 DruhRadu::Banner => {
@@ -520,7 +525,7 @@ impl DomovS3 {
                     let z = hore + st.text.velkost;
                     let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
                     if nadpis_vidno && let Some(n) = nazov {
-                        k.text(n, TV_OKRAJ_X, z, st.text, t.text);
+                        k.text(n, self.lavy, z, st.text, t.text);
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
@@ -528,7 +533,7 @@ impl DomovS3 {
                             continue;
                         }
                         // karta za okrajom bezpečnej plochy – len obrázok
-                        let cela_karta = o.x >= TV_OKRAJ_X - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                        let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
                         let z = cely && self.zameranie == Some((ri, c));
                         self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
                     }
@@ -536,7 +541,7 @@ impl DomovS3 {
                         let c = rad.polozky.len();
                         let o = self.na_obrazovke(self.karta(ri, c));
                         if o.x + o.w >= 0.0 && o.x <= W {
-                            let cela_karta = o.x >= TV_OKRAJ_X - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
+                            let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
                             let z = cely && self.zameranie == Some((ri, c));
                             karta_vsetko(&mut k, v, st, o, z, !(cely && cela_karta));
                         }
