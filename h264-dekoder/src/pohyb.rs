@@ -7,7 +7,7 @@
 
 use crate::entropia::Entropia;
 use crate::inter;
-use crate::makroblok::{DekoderRezu, DruhMb, InfoMb, Referencia, blok8, median};
+use crate::makroblok::{DekoderRezu, DruhMb, InfoMb, Referencia, Zvysky, blok8, median};
 use crate::obraz::{PoleRoviny, ZdielanyObraz};
 use crate::transformacia::{skaluj_4x4, skaluj_8x8, transformuj_4x4, transformuj_8x8};
 use orchidea_h264::rez::TypRezu;
@@ -1054,7 +1054,8 @@ impl DekoderRezu<'_> {
             self.prir_qp = 0;
         }
         info.qp = *qp;
-        let z = self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp)?;
+        let mut z = Zvysky::nove();
+        self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp, &mut z)?;
         let (pj, mut pf) = self.predikcia_inter(a, &info)?;
         let (px, py, kr) = self.poloha(a);
         let w = self.snimka.sirka;
