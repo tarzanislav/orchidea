@@ -178,7 +178,7 @@ pub struct KniznicaS3 {
 }
 
 /// Mriežka plagátov 2 : 3 v obdĺžniku `mriezka` (knižnica S3 aj knižnica VOD IPTV): stĺpce, šírka a výška karty
-/// a výška radu s textami. Karta okolo r(200); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
+/// a výška radu s textami. Karta okolo r(130); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
 /// nie užšia ako šesť až sedem znakov), inak aspoň jeden celý rad.
 pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f32, f32, f32) {
     let r = |b: f32| st.rozmer(b);
@@ -190,7 +190,7 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f3
         let pod = 28.0 + karta_h * 0.03 + 1.35 * st.popis.velkost + prvky_tv::rozstup_riadkov(st.popis) + 4.0;
         (karta_w, karta_h, karta_h * 1.025 + 12.0 + pod + r(16.0))
     };
-    let zaklad = (((mriezka.w + g) / (r(200.0) + g)).floor() as usize).max(2);
+    let zaklad = (((mriezka.w + g) / (r(KARTA_PLAGATU) + g)).floor() as usize).max(2);
     // karta aspoň na šesť až sedem znakov názvu
     let siroka = |n: usize| rozmery(n).0 >= 4.5 * st.popis.velkost;
     let stlpcov = (zaklad..=zaklad + 4)
@@ -203,8 +203,12 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f3
 }
 
 pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
-    st.rozmer(24.0)
+    st.rozmer(18.0)
 }
+
+/// Základná šírka plagátu v mriežke (bodov × mierka) – kompaktná podľa zásady vlastníka 6. 12. 16:46
+/// (predtým 200); väčšie písmo zväčší všetko.
+const KARTA_PLAGATU: f32 = 130.0;
 
 impl KniznicaS3 {
     /// Knižnica na záložke `zalozka` (Filmy alebo Seriály z Domova TV, Hľadať z tlačidla hľadania).
@@ -290,6 +294,13 @@ impl KniznicaS3 {
     /// Identifikátor zoznamu (len pri titulov zoznamu).
     pub fn zoznam(&self) -> Option<&str> {
         self.zoznam.as_ref().map(|z| z.0.as_str())
+    }
+
+    /// Mriežka plagátov: (stĺpcov, celých radov na obrazovke) – skúšky hustoty.
+    pub fn rozmer_mriezky(&self) -> (usize, usize) {
+        let ro = &self.roz;
+        let medzi = ro.rad_h - ro.karta_h;
+        (ro.stlpcov, (((ro.mriezka.h + medzi * 0.5) / ro.rad_h).floor() as usize).max(1))
     }
 
     pub fn zalozka(&self) -> Zalozka {

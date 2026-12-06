@@ -348,7 +348,8 @@ fn obrazky_raz_a_prekreslenie_karty() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
     odpovedz(&mut s, 60, Some("k2"));
     let z = s.potrebne_obrazky();
-    assert!(!z.is_empty() && z.len() <= 4 * 8, "viditeľné a rad pod nimi: {}", z.len());
+    let (st, rd) = s.rozmer_mriezky();
+    assert!(!z.is_empty() && z.len() <= st * (rd + 2), "viditeľné a rad pod nimi: {}", z.len());
     assert!(s.potrebne_obrazky().is_empty(), "každý raz");
     let id = z[0].id.clone();
     let a = s.udalost(UdalostKniznice::Obrazok(id, ukazka::obrazok_s3(1, 210, 315)));
@@ -419,56 +420,62 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
 #[test]
 fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    // televízor pri 05 (95 × 54 cm) vo všetkých jazykoch a témach; 32″ a 55″ (zásada vlastníka 6. 12. 16:46 –
+    // kompozícia pri každej veľkosti písma a viacerých televízoroch) v češtine a téme Noc
+    let televizory: &[(u8, u8)] = if PLNE { &[(95, 54), (71, 40), (121, 68)] } else { &[(95, 54)] };
     let mut chyby = Vec::new();
-    for vp in velkosti {
-        let st = stupnica(vp);
-        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
-            TEMY.iter().copied().filter(|t| t.tmava).collect()
-        } else {
-            vec![&NOC]
-        };
-        let stavy = stavy(st);
-        for j in Jazyk::VSETKY {
-            for t in &temy {
-                let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
-                for (meno_stavu, s) in &stavy {
-                    let meno = format!("{} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
-                    merat_kontrast(true);
-                    let mut kr = s.kresli(&v, 1.0);
-                    merat_kontrast(false);
-                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-                    let na_obrazovke =
-                        |m: &Meranie| m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
-                    for m in &merania {
-                        if !na_obrazovke(m) {
-                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
-                        }
-                        if let Some(min) = pozadovany_kontrast(t, m, true)
-                            && m.najmensi + 1e-6 < min
-                        {
-                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
-                        }
-                        if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
-                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
-                        }
-                        if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
-                            chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
-                        }
-                    }
-                    let texty: Vec<&Meranie> = merania
-                        .iter()
-                        .filter(|m| !m.ikona && !m.co.trim().is_empty() && na_obrazovke(m))
-                        .collect();
-                    for (i, a) in texty.iter().enumerate() {
-                        for b in &texty[i + 1..] {
-                            if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
-                                chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+    for &(sw, sh) in televizory {
+        for &vp in &velkosti {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let hlavny = (sw, sh) == (95, 54);
+            let temy: Vec<&Tema> = if PLNE && hlavny && vp == VelkostPisma::Bezne {
+                TEMY.iter().copied().filter(|t| t.tmava).collect()
+            } else {
+                vec![&NOC]
+            };
+            let stavy = stavy(st);
+            for j in if hlavny { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cs] } {
+                for t in &temy {
+                    let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    for (meno_stavu, s) in &stavy {
+                        let meno = format!("TV {sw}×{sh} {} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
+                        merat_kontrast(true);
+                        let mut kr = s.kresli(&v, 1.0);
+                        merat_kontrast(false);
+                        let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                        let na_obrazovke =
+                            |m: &Meranie| m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        for m in &merania {
+                            if !na_obrazovke(m) {
+                                chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
+                            }
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                            }
+                            if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                                chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
+                            }
+                            if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
+                                chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
                             }
                         }
-                    }
-                    let r = ramiky(&kr.p, t.zameranie);
-                    if r != 1 {
-                        chyby.push(format!("{meno}: rámikov {r}"));
+                        let texty: Vec<&Meranie> = merania
+                            .iter()
+                            .filter(|m| !m.ikona && !m.co.trim().is_empty() && na_obrazovke(m))
+                            .collect();
+                        for (i, a) in texty.iter().enumerate() {
+                            for b in &texty[i + 1..] {
+                                if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                                    chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+                                }
+                            }
+                        }
+                        let r = ramiky(&kr.p, t.zameranie);
+                        if r != 1 {
+                            chyby.push(format!("{meno}: rámikov {r}"));
+                        }
                     }
                 }
             }
@@ -524,6 +531,29 @@ fn prekreslenie_len_zmien() {
                 }
             }
             pred = po;
+        }
+    }
+}
+
+/// Hustota mriežky (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno): pri televízore pri 05, Bežnom písme
+/// a ľavom menu aspoň 10 × 2 plagátov (predtým 8 × 2), pri Najväčšom písme aspoň 4 stĺpce.
+#[test]
+fn husta_mriezka_plagatov() {
+    let lavy = |st: &StupnicaTv| {
+        orchidea_tv::s3::menu_s3(*st, orchidea_tv::s3::PolozkaNavigacie::Filmy, false).sirka()
+    };
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+    k.nastav_lavy_okraj(lavy(&st));
+    let (s, r) = k.rozmer_mriezky();
+    assert!(s >= 10 && r >= 2, "Bežné písmo: {s} × {r}");
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+            k.nastav_lavy_okraj(lavy(&st));
+            let (s, r) = k.rozmer_mriezky();
+            assert!(s >= 4 && r >= 1, "TV {sw}×{sh} {}: {s} × {r}", vp.text());
         }
     }
 }

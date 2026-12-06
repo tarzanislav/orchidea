@@ -93,11 +93,23 @@ fn zalozky_kategorie_mriezka_a_otvorenie() {
     let (_, _, id) = o.zameranie();
     assert!(id.unwrap() > 1, "druhý rad");
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazVod::Otvor(DruhVod::Filmy, id.unwrap())));
-    // nadol až na koniec – posledný rad nie je plný
+    // nadol až na koniec – posledný rad nie je plný (z druhého stĺpca: o rad, z predposledného radu na posledný
+    // titul)
     for _ in 0..20 {
         k(&mut o, Kluc::Dole);
     }
-    assert_eq!(o.zameranie().2, Some(36));
+    let (n, c) = (37usize, o.stlpcov());
+    let mut ocak = 1;
+    loop {
+        if ocak + c < n {
+            ocak += c;
+        } else if ocak / c < (n - 1) / c {
+            ocak = n - 1;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(o.zameranie().2, Some(ocak as u64));
     // hore až na záložky, Seriály
     for _ in 0..20 {
         k(&mut o, Kluc::Hore);

@@ -271,6 +271,11 @@ impl KniznicaVod {
     }
 
     /// Plagátov v pamäti (ohraničené na [`NAJVIAC_PLAGATOV`] okrem viditeľných).
+    /// Stĺpcov mriežky plagátov (skúšky).
+    pub fn stlpcov(&self) -> usize {
+        self.roz.stlpcov
+    }
+
     pub fn pocet_plagatov(&self) -> usize {
         self.plagaty.len()
     }

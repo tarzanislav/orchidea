@@ -84,7 +84,7 @@ pub struct DomovS3 {
 }
 
 fn medzera(st: &StupnicaTv) -> f32 {
-    st.rozmer(24.0)
+    st.rozmer(18.0)
 }
 
 impl DomovS3 {
@@ -154,7 +154,8 @@ impl DomovS3 {
             let na_sirku = polozky
                 .iter()
                 .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
-            let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
+            // kompaktné karty (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno; väčšie písmo zväčší všetko)
+            let (kw, kh) = if na_sirku { (r(240.0), r(135.0)) } else { (r(150.0), r(225.0)) };
             if nazov.is_some() || kluc_nazvu.is_some() {
                 *y += text + r(24.0);
             }
@@ -184,7 +185,7 @@ impl DomovS3 {
                     rady.push(rad_kariet(nadpis_radu(b), kluc_radu(b), Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
-                    let kh = r(360.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
+                    let kh = r(300.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
                     let karty_y = y + 12.0 + kh * 0.025;
                     y = karty_y + kh + 12.0 + kh * 0.025;
                     rady.push(Rad {
