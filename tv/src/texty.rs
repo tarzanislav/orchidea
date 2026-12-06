@@ -608,9 +608,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
     (
         "iptv.stanice.napoveda",
-        "OK – přehrát · Nabídka – oblíbená · CH± – strana · Zpět – zavřít",
-        "OK – prehrať · Ponuka – obľúbená · CH± – strana · Späť – zavrieť",
-        "OK – play · Menu – favourite · CH± – page · Back – close",
+        "OK – přehrát · Nabídka – oblíbená · CH +/- – strana · Zpět – zavřít",
+        "OK – prehrať · Ponuka – obľúbená · CH +/- – strana · Späť – zavrieť",
+        "OK – play · Menu – favourite · CH +/- – page · Back – close",
     ),
     ("iptv.stanice.hladat_nadpis", "Hledat stanici", "Hľadať stanicu", "Search channels"),
     (
@@ -840,6 +840,32 @@ mod skusky {
             };
             assert!(par(cs) == par(sk) && par(cs) == par(en), "{k}: parametre sa líšia");
         }
+    }
+
+    /// Každý znak textov katalógu je v písme (chýbajúci by sa nakreslil ako „?“ – napr. „±“ v nápovede IPTV).
+    #[test]
+    fn kazdy_znak_katalogu_je_v_pisme() {
+        let p = orchidea_pismo::Pismo::stonka();
+        let mut chyby = Vec::new();
+        for (k, cs, sk, en) in KATALOG {
+            for t in [cs, sk, en] {
+                // bez parametrov {meno}
+                let mut bez = String::new();
+                let mut v_param = false;
+                for c in t.chars() {
+                    match c {
+                        '{' => v_param = true,
+                        '}' => v_param = false,
+                        c if !v_param => bez.push(c),
+                        _ => {}
+                    }
+                }
+                for c in bez.chars().filter(|c| !p.ma(*c) && !c.is_whitespace()) {
+                    chyby.push(format!("{k}: „{c}“ (U+{:04X})", c as u32));
+                }
+            }
+        }
+        assert!(chyby.is_empty(), "{}", chyby.join("\n"));
     }
 
     /// Každý kľúč napísaný v kóde balíka (reťazec v tvare kľúča) je v katalógu.
