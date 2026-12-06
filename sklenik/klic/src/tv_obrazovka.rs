@@ -387,8 +387,10 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
         // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
         // = doplnky LÝRY
+        // vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU (poradie robí Domov – C 4e8b695)
         aplikacie: vec![
             Aplikacia::Lyra,
+            Aplikacia::MedialnyServer,
             Aplikacia::ZivaTv,
             Aplikacia::FilmySerialy,
             Aplikacia::Nastavenia,
@@ -2070,9 +2072,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     o.kresli(&d, &v);
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
-    let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(|| {
+    let tx_dlazdica = odosli.clone();
+    let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(move || {
         let Some(disk) = crate::s3::disk_karty() else { return };
         let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
+        // vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (S3/APLIKACIA.TXT, S3/IKONA.PNG) – do
+        // záznamu len či sú
+        if let Ok(k) = crate::s3::dlazdica_z_karty(&miesto)
+            && (k.meno.is_some() || k.ikona.is_some())
+        {
+            println!("TV S3: dlaždica z karty – meno {}, ikona {}", k.meno.is_some(), k.ikona.is_some());
+            let _ = tx_dlazdica.send(Vstup::S3(crate::s3::SpravaS3::Dlazdica(k)));
+        }
         let vytvor: crate::s3::VytvorKlienta = Box::new(crate::s3::klient_siete);
         if let Some(r) = crate::s3::skuska_spojenia(&miesto, &vytvor) {
             println!("TV {r}");
@@ -2201,6 +2212,13 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     if zmena && obraz == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
                         o.kresli(&d, &v);
                     }
+                }
+            }
+            // vlastník 6. 12.: vlastné meno a ikona dlaždice servera médií (z karty) – Domov ich nakreslí hneď
+            Ok(Vstup::S3(crate::s3::SpravaS3::Dlazdica(k))) => {
+                let _ = d.nastav_dlazdicu(Aplikacia::MedialnyServer, k.meno.as_deref(), k.ikona.as_deref());
+                if s3.is_none() && okno.is_none() {
+                    o.kresli(&d, &v);
                 }
             }
             Ok(Vstup::S3(sprava)) => {
@@ -2378,8 +2396,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         }
                         o.kresli(&d, &v);
                     }
-                    // R434: Zdroje → Domáca sieť = server médií S3
-                    Akcia::OtvorZdroj(DruhZdroja::DomacaSiet) => {
+                    // R434: server médií S3 – dlaždica na Domove (vlastník 6. 12.; prvé spustenie = zadanie adresy) aj
+                    // skratka Zdroje → Domáca sieť
+                    a @ (Akcia::Spusti(Aplikacia::MedialnyServer)
+                    | Akcia::OtvorZdroj(DruhZdroja::DomacaSiet)) => {
                         if s3_vlakno.is_none() {
                             match spusti_s3(odosli) {
                                 Ok(t) => s3_vlakno = Some(t),
@@ -2392,7 +2412,14 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             let krok = crate::s3::VysledokS3 {
                                 krok: crate::s3::KrokS3::Nic,
                                 prikazy,
-                                zaznam: vec!["S3: otvorené (Domáca sieť)".into()],
+                                zaznam: vec![
+                                    if matches!(a, Akcia::Spusti(_)) {
+                                        "S3: otvorené (dlaždica Domova)"
+                                    } else {
+                                        "S3: otvorené (Domáca sieť)"
+                                    }
+                                    .into(),
+                                ],
                             };
                             vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                         }

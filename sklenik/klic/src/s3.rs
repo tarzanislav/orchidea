@@ -1226,6 +1226,51 @@ fn nastav_jazyk(
     false
 }
 
+/// Vlastník 6. 12.: vlastné meno a ikona dlaždice servera médií na Domove z karty – `Debug` nevypíše nič z nich.
+#[derive(Clone, PartialEq, Default)]
+pub struct DlazdicaKarty {
+    pub meno: Option<String>,
+    /// bajty PNG alebo JPEG (dekóduje a zmenší Domov – C `nastav_dlazdicu`)
+    pub ikona: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for DlazdicaKarty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DlazdicaKarty(meno {}, ikona {})", self.meno.is_some(), self.ikona.is_some())
+    }
+}
+
+/// Súbor s menom dlaždice (riadok `meno=…`) v priečinku `S3/` na karte.
+pub const SUBOR_MENA_DLAZDICE: &str = "APLIKACIA.TXT";
+/// Ikona dlaždice v priečinku `S3/` (prvá, ktorá je).
+pub const SUBORY_IKONY_DLAZDICE: [&str; 3] = ["IKONA.PNG", "IKONA.JPG", "IKONA.JPEG"];
+/// Najväčšia ikona, ktorá sa číta (väčšia sa vynechá).
+const NAJVIAC_IKONA: u64 = 4 << 20;
+
+/// Meno z textu `APLIKACIA.TXT`: riadok `meno=…` (bez ohľadu na veľkosť písmen, BOM), najviac 120 znakov.
+fn meno_dlazdice(text: &str) -> Option<String> {
+    text.lines().find_map(|r| {
+        let (k, h) = r.trim().trim_start_matches('\u{feff}').split_once('=')?;
+        let h = h.trim();
+        (k.trim().eq_ignore_ascii_case("meno") && !h.is_empty()).then(|| h.chars().take(120).collect())
+    })
+}
+
+/// Vlastník 6. 12.: meno a ikona dlaždice servera médií z priečinka `S3/` na karte ([`SUBOR_MENA_DLAZDICE`],
+/// [`SUBORY_IKONY_DLAZDICE`]); chýba alebo sa nedá prečítať = `None` (Domov ukáže naše meno a ikonu).
+pub fn dlazdica_z_karty(m: &impl MiestoS3) -> io::Result<DlazdicaKarty> {
+    let o = m.otvor()?;
+    let p = o.priecinok();
+    let meno =
+        fs::read(p.join(SUBOR_MENA_DLAZDICE)).ok().and_then(|b| meno_dlazdice(&String::from_utf8_lossy(&b)));
+    let ikona = SUBORY_IKONY_DLAZDICE.iter().find_map(|n| {
+        let c = p.join(n);
+        let velkost = fs::metadata(&c).ok()?.len();
+        (velkost > 0 && velkost <= NAJVIAC_IKONA).then(|| fs::read(&c).ok()).flatten()
+    });
+    Ok(DlazdicaKarty { meno, ikona })
+}
+
 /// R447: súbor titulkov (id stopy a bajty) – `Debug` vypíše len id a dĺžku.
 #[derive(Clone, PartialEq)]
 pub struct SuborTitulkov {
@@ -1341,6 +1386,8 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
 /// Správa z vlákna S3 pre hostiteľa – udalosti obrazoviek C a stav; bez adries a tokenov.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpravaS3 {
+    /// vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (pre Domov, nie pre reláciu)
+    Dlazdica(DlazdicaKarty),
     Stav {
         server: bool,
         sparovane: bool,
@@ -2790,6 +2837,8 @@ impl RelaciaS3 {
                 self.akcia(a, &mut v);
             }
             SpravaS3::Zaznam(z) => v.zaznam.push(z),
+            // patrí Domovu (dlaždica) – relácia nič
+            SpravaS3::Dlazdica(_) => {}
             // R437: film len vtedy, keď je detail stále na TV (inak ho vlastník medzitým zavrel)
             SpravaS3::Film(u) => {
                 if matches!(self.obrazovka, ObrazovkaS3::Detail(_)) && self.film.is_some() {
@@ -3798,6 +3847,26 @@ mod skusky {
         zabudni(&m).unwrap();
         assert_eq!(posli_profil(&mut k2, &m, &s2), Ok(true));
         assert_eq!(strop_toku(TriedaDosky::S905x3), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dlazdica_z_karty_meno_a_ikona() {
+        let d = docasny("dlazdica");
+        let m = Priecinok(d.clone());
+        assert_eq!(
+            dlazdica_z_karty(&m).unwrap(),
+            DlazdicaKarty::default(),
+            "bez súborov – naše meno a ikona"
+        );
+        fs::write(d.join(SUBOR_MENA_DLAZDICE), "\u{feff}# poznámka\r\nMENO = Môj server\r\n").unwrap();
+        fs::write(d.join("IKONA.JPG"), [0xFF, 0xD8, 0xFF]).unwrap();
+        let k = dlazdica_z_karty(&m).unwrap();
+        assert_eq!(k.meno.as_deref(), Some("Môj server"));
+        assert_eq!(k.ikona.as_deref(), Some(&[0xFF, 0xD8, 0xFF][..]));
+        assert_eq!(format!("{k:?}"), "DlazdicaKarty(meno true, ikona true)", "meno ani ikona do záznamu");
+        assert_eq!(meno_dlazdice("meno=\n"), None);
+        assert_eq!(meno_dlazdice(&format!("meno={}", "x".repeat(200))).map(|m| m.len()), Some(120));
         let _ = fs::remove_dir_all(&d);
     }
 
