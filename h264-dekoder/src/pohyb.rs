@@ -100,7 +100,8 @@ fn mierka(poc: i32, poc0: i32, poc1: i32) -> Option<i32> {
     Some(((tb * tx + 32) >> 6).clamp(-1024, 1023))
 }
 
-/// Spojenie predikcií jednej vzorky (8.4.2.3.1, 8.4.2.3.2).
+/// Spojenie predikcií jednej vzorky (8.4.2.3.1, 8.4.2.3.2) – vzorový výpočet pre skúšky [`spoj_oblast`].
+#[cfg(test)]
 fn spoj(p0: Option<i32>, p1: Option<i32>, v: Option<Vaha>) -> i32 {
     match (p0, p1, v) {
         (Some(a), Some(b), None) => (a + b + 1) >> 1,
@@ -117,6 +118,55 @@ fn spoj(p0: Option<i32>, p1: Option<i32>, v: Option<Vaha>) -> i32 {
             }
         }
         (None, None, _) => 0,
+    }
+}
+
+/// Spojenie predikcií oblasti `w × w` od indexu `o` s krokom `krok` – rýchle cesty pre jeden zoznam a priemer.
+#[allow(clippy::too_many_arguments)]
+fn spoj_oblast(
+    ciel: &mut [i32],
+    p0: &[i32],
+    p1: &[i32],
+    je: [bool; 2],
+    v: Option<Vaha>,
+    o: usize,
+    w: usize,
+    krok: usize,
+) {
+    for y in 0..w {
+        let r = o + y * krok..o + y * krok + w;
+        let (c, a, b) = (&mut ciel[r.clone()], &p0[r.clone()], &p1[r]);
+        match (je, v) {
+            ([true, false], None) => c.copy_from_slice(a),
+            ([false, true], None) => c.copy_from_slice(b),
+            ([true, true], None) => {
+                for i in 0..w {
+                    c[i] = (a[i] + b[i] + 1) >> 1;
+                }
+            }
+            ([true, true], Some(v)) => {
+                let (w0, w1, z, sh) = (v.w[0], v.w[1], 1 << v.log_wd, v.log_wd + 1);
+                let o = (v.o[0] + v.o[1] + 1) >> 1;
+                for i in 0..w {
+                    c[i] = (((a[i] * w0 + b[i] * w1 + z) >> sh) + o).clamp(0, 255);
+                }
+            }
+            ([l0, _], Some(v)) => {
+                let (p, l) = if l0 { (a, 0) } else { (b, 1) };
+                let (wl, ol, lw) = (v.w[l], v.o[l], v.log_wd);
+                if lw >= 1 {
+                    let z = 1 << (lw - 1);
+                    for i in 0..w {
+                        c[i] = (((p[i] * wl + z) >> lw) + ol).clamp(0, 255);
+                    }
+                } else {
+                    for i in 0..w {
+                        c[i] = (p[i] * wl + ol).clamp(0, 255);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -384,15 +434,43 @@ impl DekoderRezu<'_> {
         Ok(None)
     }
 
-    /// Predikcia vzoriek medzisnímkového makrobloku po blokoch 4 × 4 (jas) a 2 × 2 (farba).
+    /// Predikcia vzoriek medzisnímkového makrobloku po oblastiach s rovnakým pohybom (celý makroblok, bloky
+    /// 8 × 8 alebo 4 × 4): interpolácia z L0 a L1, potom spojenie s váhami (8.4.2.3).
     fn predikcia_inter(&self, a: usize, info: &InfoMb) -> Vysledok<([i32; 256], [[i32; 64]; 2])> {
         let (px, py) = (((a % self.sirka_mb()) * 16) as i32, ((a / self.sirka_mb()) * 16) as i32);
         let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
-        for b in 0..16 {
-            let rr = [info.ref_idx[0][blok8(b)], info.ref_idx[1][blok8(b)]];
-            let (bx, by) = ((b % 4) as i32, (b / 4) as i32);
-            let mut bj = [[0i32; 16]; 2];
-            let mut bf = [[[0i32; 4]; 2]; 2];
+        // rovnaký pohyb blokov 4 × 4 (refIdx a vektory použitých zoznamov)
+        let pohyb = |b: usize| {
+            let r = [info.ref_idx[0][blok8(b)], info.ref_idx[1][blok8(b)]];
+            (r, [0, 1].map(|l| if r[l] >= 0 { info.mv[l][b] } else { [0, 0] }))
+        };
+        let mut kusy: [(usize, usize, usize); 16] = [(0, 0, 0); 16];
+        let mut n = 0;
+        if (1..16).all(|b| pohyb(b) == pohyb(0)) {
+            kusy[0] = (0, 0, 4);
+            n = 1;
+        } else {
+            for q in 0..4 {
+                let (qx, qy) = ((q % 2) * 2, (q / 2) * 2);
+                let b0 = qy * 4 + qx;
+                if [b0 + 1, b0 + 4, b0 + 5].iter().all(|&b| pohyb(b) == pohyb(b0)) {
+                    kusy[n] = (qx, qy, 2);
+                    n += 1;
+                } else {
+                    for b in [b0, b0 + 1, b0 + 4, b0 + 5] {
+                        kusy[n] = (b % 4, b / 4, 1);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        let mut tj = [[0i32; 256]; 2];
+        let mut tf = [[[0i32; 64]; 2]; 2];
+        for &(bx, by, d) in &kusy[..n] {
+            let b = by * 4 + bx;
+            let (rr, mv) = pohyb(b);
+            let (w, wc) = (d * 4, d * 2);
+            let (oj, of) = (by * 4 * 16 + bx * 4, by * 2 * 8 + bx * 2);
             let mut je = [false; 2];
             for l in 0..2 {
                 if rr[l] < 0 {
@@ -400,26 +478,19 @@ impl DekoderRezu<'_> {
                 }
                 je[l] = true;
                 let r = self.referencia(l, rr[l])?;
-                let mv = info.mv[l][b];
-                inter::predikcia_jasu(r.snimka, px + bx * 4, py + by * 4, mv, 4, 4, &mut bj[l]);
-                for (k, f) in bf[l].iter_mut().enumerate() {
-                    inter::predikcia_farby(r.snimka, k, px / 2 + bx * 2, py / 2 + by * 2, mv, 2, 2, f);
+                let (x, y) = (px + bx as i32 * 4, py + by as i32 * 4);
+                inter::predikcia_jasu(r.snimka, x, y, mv[l], w, w, &mut tj[l][oj..], 16);
+                for k in 0..2 {
+                    inter::predikcia_farby(r.snimka, k, x / 2, y / 2, mv[l], wc, wc, &mut tf[l][k][of..], 8);
                 }
             }
             if !je[0] && !je[1] {
                 return Err(chyba("medzisnímkový blok bez referencie"));
             }
             let v = self.vahy(rr)?;
-            let s = |l: usize, x: i32| je[l].then_some(x);
-            for i in 0..16 {
-                let o = ((by * 4 + i as i32 / 4) * 16 + bx * 4 + i as i32 % 4) as usize;
-                pj[o] = spoj(s(0, bj[0][i]), s(1, bj[1][i]), v.map(|v| v[0]));
-            }
-            for (k, p) in pf.iter_mut().enumerate() {
-                for i in 0..4 {
-                    let o = ((by * 2 + i as i32 / 2) * 8 + bx * 2 + i as i32 % 2) as usize;
-                    p[o] = spoj(s(0, bf[0][k][i]), s(1, bf[1][k][i]), v.map(|v| v[1 + k]));
-                }
+            spoj_oblast(&mut pj, &tj[0], &tj[1], je, v.map(|v| v[0]), oj, w, 16);
+            for k in 0..2 {
+                spoj_oblast(&mut pf[k], &tf[0][k], &tf[1][k], je, v.map(|v| v[1 + k]), of, wc, 8);
             }
         }
         Ok((pj, pf))
@@ -672,5 +743,27 @@ mod skusky {
         assert_eq!(spoj(Some(10), Some(21), Some(v)), 16);
         let v = Vaha { log_wd: 6, w: [64, 0], o: [-3, 0] };
         assert_eq!(spoj(Some(100), None, Some(v)), 97);
+    }
+
+    /// Rýchle cesty spoj_oblast sa zhodujú so vzorovým spojením pre všetky kombinácie zoznamov a váh.
+    #[test]
+    fn spoj_oblast_ako_vzor() {
+        let a: Vec<i32> = (0..64).map(|i| i * 37 % 256).collect();
+        let b: Vec<i32> = (0..64).map(|i| i * 91 % 256).collect();
+        let vahy = [
+            None,
+            Some(Vaha { log_wd: 5, w: [20, 44], o: [0, 0] }),
+            Some(Vaha { log_wd: 6, w: [70, -3], o: [-9, 14] }),
+            Some(Vaha { log_wd: 0, w: [1, 2], o: [5, -5] }),
+        ];
+        for je in [[true, false], [false, true], [true, true]] {
+            for v in vahy {
+                let mut c = vec![0i32; 64];
+                spoj_oblast(&mut c, &a, &b, je, v, 0, 8, 8);
+                for i in 0..64 {
+                    assert_eq!(c[i], spoj(je[0].then_some(a[i]), je[1].then_some(b[i]), v), "{je:?} {v:?}");
+                }
+            }
+        }
     }
 }
