@@ -356,6 +356,63 @@ pub fn precitaj(d: &[u8], id: u16, meno: &str, typ: Typ) -> Result<Odpoved, Chyb
     Ok(Odpoved::BezZaznamu { ttl: negativne_ttl(d, &autority) })
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// mDNS: mená „.local“ v domácej sieti (RFC 6762)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Skupina a port mDNS pre IPv4 (RFC 6762 3): 224.0.0.251:5353.
+pub const MDNS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
+
+/// Meno patrí do domény `.local` – prekladá ho mDNS v domácej sieti, nie server DNS (RFC 6762 3).
+pub fn je_mdns(meno: &str) -> bool {
+    let m = meno.trim_end_matches('.').to_ascii_lowercase();
+    m.ends_with(".local") && m.len() > ".local".len()
+}
+
+/// **Jednorazová otázka mDNS** (RFC 6762 5.1 „One-Shot Multicast DNS Queries“) na záznam A: posiela sa zo
+/// zdrojového portu iného než 5353, preto odpovedajúci pošle odpoveď priamo späť s tým istým číslom otázky
+/// a otázkou (6.7 „legacy unicast“). RD = 0 (18.6), bez EDNS.
+pub fn otazka_mdns(id: u16, meno: &str) -> Result<Vec<u8>, Chyba> {
+    let mut v = otazka(id, meno, Typ::A, false)?;
+    v[2] = 0; // QR=0, OPCODE=0, AA=0, TC=0, RD=0
+    Ok(v)
+}
+
+/// Adresy IPv4 z odpovede mDNS na [`otazka_mdns`]: to isté číslo otázky, QR = 1, OPCODE a RCODE 0 (18.3, 18.11);
+/// záznamy A pre pýtané meno v časti odpovede, trieda bez bitu „cache-flush“ (10.2). Iná správa = chyba (zahodí sa).
+pub fn precitaj_mdns(d: &[u8], id: u16, meno: &str) -> Result<Vec<IpAddr>, Chyba> {
+    let pytane = normalizuj(meno)?;
+    if d.len() < 12 {
+        return Err(Chyba::PrilisKratka);
+    }
+    if u16_na(d, 0)? != id {
+        return Err(Chyba::InaOtazka);
+    }
+    let priznaky = u16_na(d, 2)?;
+    if priznaky & 0x8000 == 0 || (priznaky >> 11) & 0xF != 0 || priznaky & 0xF != 0 {
+        return Err(Chyba::NieJeOdpoved);
+    }
+    let (qd, an) = (u16_na(d, 4)?, u16_na(d, 6)?);
+    let mut i = 12;
+    for _ in 0..qd {
+        let (_, za) = citaj_meno(d, i)?;
+        i = za + 4;
+    }
+    let mut adresy = Vec::new();
+    for _ in 0..an {
+        let (z, dalej) = citaj_zaznam(d, i)?;
+        if z.meno == pytane && z.typ == Typ::A as u16 && z.trieda & 0x7FFF == TRIEDA_IN && z.data.len() == 4 {
+            let b = &d[z.data.clone()];
+            adresy.push(IpAddr::V4(Ipv4Addr::new(b[0], b[1], b[2], b[3])));
+        }
+        i = dalej;
+    }
+    if adresy.is_empty() {
+        return Err(Chyba::InaOtazka);
+    }
+    Ok(adresy)
+}
+
 /// Výsledok v pamäti prekladača.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vysledok {
@@ -554,6 +611,36 @@ mod testy {
         v.extend_from_slice(&(data.len() as u16).to_be_bytes());
         v.extend_from_slice(data);
         v
+    }
+
+    #[test]
+    fn mdns_otazka_a_odpoved() {
+        assert!(
+            je_mdns("Server.local")
+                && je_mdns("server.local.")
+                && !je_mdns(".local")
+                && !je_mdns("a.example")
+        );
+        let q = otazka_mdns(0x1234, "kniznica.local").unwrap();
+        assert_eq!(&q[..4], &[0x12, 0x34, 0, 0], "RD = 0");
+        assert_eq!(u16_na(&q, 4).unwrap(), 1);
+        // odpoveď s bitom cache-flush v triede (0x8001) a záznamom iného mena navyše
+        let mut r = q[..2].to_vec();
+        r.extend_from_slice(&[0x84, 0x00, 0, 1, 0, 2, 0, 0, 0, 0]);
+        r.extend_from_slice(&q[12..]);
+        r.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0x80, 0x01, 0, 0, 0, 10, 0, 4, 192, 168, 1, 20]);
+        r.extend_from_slice(&[3, b'i', b'n', b'e', 0, 0, 1, 0, 1, 0, 0, 0, 10, 0, 4, 10, 0, 0, 9]);
+        assert_eq!(
+            precitaj_mdns(&r, 0x1234, "kniznica.local"),
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))])
+        );
+        assert_eq!(precitaj_mdns(&r, 0x9999, "kniznica.local"), Err(Chyba::InaOtazka), "iné číslo otázky");
+        assert_eq!(precitaj_mdns(&r, 0x1234, "ine.local"), Err(Chyba::InaOtazka), "záznam pre iné meno");
+        assert_eq!(
+            precitaj_mdns(&q, 0x1234, "kniznica.local"),
+            Err(Chyba::NieJeOdpoved),
+            "otázka nie je odpoveď"
+        );
     }
 
     const OTAZKA: [u8; 2] = [0xC0, 0x0C];

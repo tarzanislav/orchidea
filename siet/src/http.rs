@@ -691,10 +691,57 @@ pub fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
 }
 
 /// Preklad mena prekladačom systému (knižnica C: `/etc/resolv.conf`, vo Windows služba DNS) – pre programy mimo
-/// správcu systému (zberač meraní na PC a na serveri).
+/// správcu systému (zberač meraní na PC a na serveri). Meno `.local`, ktoré systém nepreloží (knižnica C v
+/// ORCHIDEA OS mDNS nepozná), sa skúsi ešte jednorazovou otázkou mDNS ([`preloz_mdns`]).
 pub fn preloz_systemom(meno: &str) -> io::Result<Vec<IpAddr>> {
     use std::net::ToSocketAddrs as _;
-    Ok((meno, 0).to_socket_addrs()?.map(|a| a.ip()).collect())
+    match (meno, 0).to_socket_addrs() {
+        Ok(a) => Ok(a.map(|a| a.ip()).collect()),
+        Err(_) if dns::je_mdns(meno) => preloz_mdns(meno, MDNS_CAKANIE),
+        Err(e) => Err(e),
+    }
+}
+
+/// Najdlhšie čakanie na odpoveď mDNS (dve otázky – RFC 6762 5.1 pripúšťa opakovanie).
+pub const MDNS_CAKANIE: Duration = Duration::from_millis(1500);
+
+/// Meno `.local` jednorazovou otázkou mDNS (RFC 6762 5.1, 6.7): otázka A zo zásuvky s portom od jadra na
+/// 224.0.0.251:5353 (TTL IP 255 – 11), po polovici času ešte raz; berie sa prvá platná odpoveď s tým istým
+/// číslom otázky. Nikto neodpovie → chyba `NotFound` s textom bez mena (môže ísť do záznamu).
+pub fn preloz_mdns(meno: &str, cakanie: Duration) -> io::Result<Vec<IpAddr>> {
+    let neprelozene = || {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "meno .local nepreložené (mDNS bez odpovede) – zadaj adresu IP",
+        )
+    };
+    let id = nahoda_jadra(2).map(|b| u16::from_be_bytes([b[0], b[1]])).unwrap_or(0x5a5a);
+    let q =
+        dns::otazka_mdns(id, meno).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let s = UdpSocket::bind("0.0.0.0:0")?;
+    s.set_multicast_ttl_v4(255)?;
+    let od = std::time::Instant::now();
+    let mut poslane = 0;
+    let mut b = vec![0u8; 1500];
+    while od.elapsed() < cakanie {
+        if poslane == 0 || (poslane == 1 && od.elapsed() >= cakanie / 2) {
+            s.send_to(&q, dns::MDNS)?;
+            poslane += 1;
+        }
+        let zostava = if poslane == 1 { cakanie / 2 } else { cakanie }.saturating_sub(od.elapsed());
+        s.set_read_timeout(Some(zostava.max(Duration::from_millis(10))))?;
+        match s.recv_from(&mut b) {
+            Ok((n, _)) => {
+                if let Ok(a) = dns::precitaj_mdns(&b[..n], id, meno) {
+                    return Ok(a);
+                }
+            }
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(neprelozene()),
+        }
+    }
+    Err(neprelozene())
 }
 
 /// Otázka DNS cez UDP so zásuvkou spojenou len so serverom (odpoveď od iného sa neprijme).

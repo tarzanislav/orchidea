@@ -146,6 +146,19 @@ pub fn fourcc(tok: TokVidea) -> Option<u32> {
     }
 }
 
+/// Softvérový dekodér HEVC v prehrávači filmu (vlákno D). Kým ho [`prehraj_vnutro`] nepoužíva, je `false` –
+/// prehrávač dnes dekóduje video **len hardvérom V4L2**. D ho po zapojení prepne na `true` a profil S3 (R430,
+/// `s3::profil`) potom hlási HEVC aj na doskách bez hardvérového HEVC (03, 05, 06) podľa tabuľky dosiek v `s3`.
+pub const SOFTVEROVY_HEVC: bool = false;
+
+/// **Jedno miesto:** štvorznaky V4L2, ktoré prehrávač filmu s týmto dekodérom naozaj prehrá – kodek musí mať
+/// [`fourcc`] (tok R5a) a dekodér ho musí ponúkať, presne ako pri výbere stopy v [`prehraj_vnutro`]. Bez dekodéra
+/// (`None` – staré jadro, ovládač chýba) nič. Profil S3 z toho skladá, čo krabička hlási serveru.
+pub fn hardverove_kodeky(dekoder: Option<&sklenik_v4l2::Dekoder>) -> Vec<u32> {
+    let Some(d) = dekoder else { return Vec::new() };
+    [TokVidea::H264, TokVidea::Hevc].into_iter().filter_map(fourcc).filter(|&f| d.vie(f)).collect()
+}
+
 /// Schopnosti HDMI bez zvuku (televízor bez zvuku alebo výstup nejde) – jadro prehrávania potom ide len s obrazom
 /// a s monotónnymi hodinami od prvej snímky.
 fn bez_zvuku() -> SchopnostiHdmi {

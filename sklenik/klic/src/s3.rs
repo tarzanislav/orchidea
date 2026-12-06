@@ -12,13 +12,14 @@
 //!   Šifrovanie nie – kľúč z verejného kódu by bol len zdanie; zmiernenie: odhlásenie zariadenia na serveri.
 //!   **Fakt protokolu:** ak krabička zhasne medzi odpoveďou na obnovu tokenov a dokončeným zápisom, ostanú staré
 //!   tokeny a server zariadenie odhlási → nové párovanie kódom (zriedkavé, nedá sa obísť).
-//! - **R430 profil schopností podľa dosky** ([`profil`]) – server S3 video neprekóduje, preto profil hlási len to,
-//!   čo krabička naozaj prehrá: **tabuľka overených** podľa triedy dosky (čip z `orchidea-zariadenie`) – náš
-//!   softvérový HEVC (vlákno B, limity #20 7374411633) a hardvérový H.264 (prehrávač A6) – a hardvér H.264 len
-//!   vtedy, keď ho dekodér V4L2 naozaj ponúkne (`sklenik_v4l2::najdi`), najviac do jeho rozmerov. 4K nikde, HDR
-//!   a Dolby Vision nie (tone mapping zatiaľ nie je), hardvérový HEVC a VP9 na S905X3 nie (neoverené). Zvuk: naše
-//!   dekodéry (AC-3, FLAC, MP3, MP2, Opus) – AAC prekóduje server, kým nebude vlastný dekodér AAC; priechod
-//!   zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (súhrn do záznamu).
+//! - **R430 profil schopností** ([`profil`]) – server S3 video neprekóduje, preto profil hlási len to, čo
+//!   prehrávač filmu (`klic --prehraj`) **dnes naozaj dekóduje** (6. 12. 2026): video podľa dekodéra V4L2
+//!   **zisteného za behu** – jedno miesto `prehravac::hardverove_kodeky`, to isté ako výber stopy v prehrávači:
+//!   bcm2835-codec → H.264, meson-vdec → H.264 a HEVC (vlastný kodek jadra, len 8 b), najviac 1080p 8 b a rozmery
+//!   dekodéra. Bez dekodéra (staré jadro) profil bez videa a Prehrať povie [`BEZ_VIDEA`]. Softvérový HEVC podľa
+//!   triedy dosky (vlákno B, limity #20 7374411633) až keď ho prehrávač zapojí (`prehravac::SOFTVEROVY_HEVC`, D).
+//!   4K nikde, HDR a Dolby Vision nie (tone mapping zatiaľ nie je), VP9 nie. Zvuk: naše dekodéry (AAC aj HE-AAC,
+//!   AC-3, FLAC, MP3, MP2, Opus); priechod zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (záznam).
 //! - **R431 meranie siete → `max_bitrate`** – dva spôsoby, oba bez ďalšieho servera: **pasívny odhad** počas
 //!   prehrávania ([`OdhadToku`] – prijaté bajty priameho prúdu v úsekoch, keď čítačka nebola pribrzdená plnou
 //!   frontou; žiadne prenosy navyše) a **aktívne meranie** ([`zmeraj_citanie`] – telo odpovede `Range: bytes=0-`
@@ -52,6 +53,10 @@
 //!   tokeny, merania a profil preč. Znaky do poľa ([`VstupZnakov`]): číslice ovládača ako v SMS (R424, ale pre
 //!   adresy číslica najprv: `2` = 2 a b c, `1` = 1 . : / - _) a USB klávesnica (KLÍČ posiela len stlačenia –
 //!   Shift platí pre najbližší kláves). Text adresy nikde v zázname (`AdresaServera` od C ho v `{:?}` skryje).
+//!   **6. 12. 2026:** druh chyby siete presne ([`druh_siete`] – DNS, odmietnuté, čas vypršal, sieť nedostupná, TLS
+//!   s dôvodom certifikátu, HTTP kód; 3. 12. bolo všetko „sieť“), meno `.local` cez mDNS (RFC 6762,
+//!   `http::preloz_systemom`), presmerovanie `/health` (http → https, iná cesta) a stránka HTML / 404 pri ceste
+//!   z prehliadača ([`over_server`]) – uloží sa konečná adresa.
 //! - **R437 Prehrať** – z detailu: vlákno S3 vypýta plán (`POST /playback/plan`, od začiatku alebo od uloženej
 //!   pozície), z neho úlohu prehrávača (`lyra_prud::UlohaS3`, D) a hostiteľ spustí `klic --prehraj --s3` s úlohou
 //!   **ako prvou** na štandardnom vstupe. Riadky prehrávača `S3_PRIEBEH` idú vláknu → `Klient::priebeh`,
@@ -488,6 +493,109 @@ fn skry_ip(t: &str) -> String {
     von
 }
 
+/// Nový klient pre adresu: klient a `https` (overovač s časom), alebo druh chyby.
+type NovyKlient<'a> = dyn FnMut(&str) -> Result<(lyra_s3::Klient, bool), &'static str> + 'a;
+
+/// Najviac presmerovaní pri overení adresy servera.
+const NAJVIAC_PRESMEROVANI: usize = 3;
+
+/// Druh chyby pre stavový kód `/health` (nie 2xx ani presmerovanie).
+fn druh_http(kod: u16) -> &'static str {
+    match kod {
+        401 | 403 => "HTTP 401/403 – sprostredkovateľ žiada prihlásenie alebo prístup odmietol",
+        404 => "HTTP 404 – na tejto adrese (ceste) nie je server S3",
+        300..=399 => "HTTP presmerovanie inam než na server S3",
+        500..=599 => "HTTP 5xx – server alebo sprostredkovateľ má chybu",
+        _ => "HTTP – nečakaný stav",
+    }
+}
+
+/// R436 (6. 12. 2026): overí adresu servera otázkou `/health` – **presmerovanie** 301/302/303/307/308 na `…/health`
+/// (http → https, iná cesta za sprostredkovateľom) sleduje najviac 3× (z `https://` na `http://` nie), pri 404
+/// s cestou v adrese skúsi ešte koreň servera (adresa skopírovaná z prehliadača, napr. s `/web/`). Vráti klienta,
+/// `https` a **konečnú adresu** (tá sa uloží). Riadky do záznamu sú bez adresy ([`bez_adresy`]); chyba = druh.
+fn over_server(
+    adresa: &str,
+    novy: &mut NovyKlient<'_>,
+    zaznam: &mut Vec<String>,
+) -> Result<(lyra_s3::Klient, bool, String), (&'static str, Option<lyra_s3::Chyba>)> {
+    let mut a = adresa.to_string();
+    let mut koren_skuseny = false;
+    for _ in 0..=NAJVIAC_PRESMEROVANI {
+        let (mut k, https) = novy(&a).map_err(|d| (d, None))?;
+        let od = Instant::now();
+        let s_cestou = |a: &str| orchidea_siet::http::Url::rozober(a).is_ok_and(|u| u.cesta.len() > 1);
+        match k.zdravie() {
+            // stránka HTML namiesto rozhrania – adresa z prehliadača (napr. s `/web/`) → skúsiť koreň servera
+            Ok((200..=299, _, true)) if !koren_skuseny && s_cestou(&a) => {
+                koren_skuseny = true;
+                let u = orchidea_siet::http::Url::rozober(&a).map_err(|_| ("neplatná adresa", None))?;
+                zaznam.push(
+                    "S3: adresa – /health s cestou v adrese je stránka HTML – skúšam koreň servera".into(),
+                );
+                a = orchidea_siet::http::Url { cesta: String::new(), ..u }.to_string();
+            }
+            Ok((200..=299, _, html)) => {
+                if html {
+                    zaznam.push(
+                        "S3: adresa – /health odpovedal stránkou HTML (hypotéza: iná aplikácia)".into(),
+                    );
+                }
+                return Ok((k, https, a));
+            }
+            Ok((kod @ (301 | 302 | 303 | 307 | 308), Some(kam), _)) => {
+                let Some(n) = lyra_s3::klient::zaklad_po_presmerovani(&a, &kam) else {
+                    zaznam.push(format!("S3: adresa – server presmeroval (HTTP {kod}) inam než na /health"));
+                    return Err((
+                        if a.starts_with("https://") && kam.trim_start().starts_with("http://") {
+                            "TLS – presmerovanie z https:// na http:// odmietnuté"
+                        } else {
+                            druh_http(kod)
+                        },
+                        None,
+                    ));
+                };
+                zaznam.push(format!(
+                    "S3: adresa – server presmeroval (HTTP {kod}{}) – skúšam novú adresu",
+                    match (a.starts_with("https://"), n.starts_with("https://")) {
+                        (false, true) => ", http → https",
+                        _ => ", iná cesta alebo port",
+                    }
+                ));
+                a = n;
+            }
+            Ok((404, _, _)) if !koren_skuseny && s_cestou(&a) => {
+                koren_skuseny = true;
+                let u = orchidea_siet::http::Url::rozober(&a).map_err(|_| ("neplatná adresa", None))?;
+                zaznam.push("S3: adresa – /health s cestou v adrese 404 – skúšam koreň servera".into());
+                a = orchidea_siet::http::Url { cesta: String::new(), ..u }.to_string();
+            }
+            Ok((kod, _, _)) => {
+                zaznam.push(format!(
+                    "S3: adresa – /health odpovedal HTTP {kod} po {} ms",
+                    od.elapsed().as_millis()
+                ));
+                return Err((druh_http(kod), None));
+            }
+            Err(e) => {
+                zaznam.push(format!(
+                    "S3: adresa – chyba ({}) po {} ms: {}",
+                    druh_chyby(&e),
+                    od.elapsed().as_millis(),
+                    bez_adresy(&bez_adresy(&e.to_string(), &a), adresa)
+                ));
+                // R438: čo server ponúka (TLS 1.2, iná skupina, upozornenie)
+                if https && matches!(e, lyra_s3::Chyba::Siet { .. }) {
+                    zaznam.push(tls_sonda(&a));
+                }
+                return Err((druh_chyby(&e), Some(e)));
+            }
+        }
+    }
+    zaznam.push("S3: adresa – priveľa presmerovaní".into());
+    Err(("priveľa presmerovaní", None))
+}
+
 /// Skúška spojenia po štarte Domova (A 3. 12. 2026): uložená adresa (overená, inak posledná neoverená) → `/health`.
 /// Vráti riadok do záznamu (bez adresy); `None` – adresa nie je uložená. Neoverená adresa, s ktorou sa spojenie
 /// podarí, sa uloží ako adresa servera (párovanie potom netreba písať znova).
@@ -505,34 +613,33 @@ pub fn skuska_spojenia<M: MiestoS3 + Clone + Send + 'static>(
         ),
     };
     drop(o);
-    let overenie: Option<Overovac> = if adresa.starts_with("https://") {
-        let Some(teraz) = cakaj_na_cas() else {
-            return Some(format!("S3: skúška spojenia ({druh} adresa) – čas zo siete ešte nie je"));
+    let mut novy = |a: &str| -> Result<(lyra_s3::Klient, bool), &'static str> {
+        let overenie: Option<Overovac> = if a.starts_with("https://") {
+            let teraz = cakaj_na_cas().ok_or("čas zo siete ešte nie je")?;
+            let (ov, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
+            Some(Box::new(ov))
+        } else {
+            None
         };
-        let (ov, _) = orchidea_siet::x509::Overenie::mozilla(teraz);
-        Some(Box::new(ov))
-    } else {
-        None
-    };
-    let mut k = match vytvor(&adresa, overenie, Box::new(TokenyNaKarte::nove(m.clone()))) {
-        Ok(k) => k,
-        Err(e) => {
-            return Some(format!(
-                "S3: skúška spojenia ({druh} adresa) – chyba ({}): {}",
-                druh_chyby(&e),
-                bez_adresy(&e.to_string(), &adresa)
-            ));
-        }
+        let https = overenie.is_some();
+        vytvor(a, overenie, Box::new(TokenyNaKarte::nove(m.clone())))
+            .map(|k| (k, https))
+            .map_err(|e| druh_chyby(&e))
     };
     let od = Instant::now();
-    Some(match k.stav() {
-        Ok(st) if st.zije => {
+    let mut zaznam = Vec::new();
+    let vysledok = over_server(&adresa, &mut novy, &mut zaznam);
+    let mut r = match &vysledok {
+        Ok((_, _, konecna)) => {
             let mut r = format!(
                 "S3: skúška spojenia ({druh} adresa) – server odpovedá ✓ ({} ms)",
                 od.elapsed().as_millis()
             );
-            if druh == "neoverená" {
-                let ok = zabudni(m).is_ok() && uloz_adresu_servera(m, &adresa).is_ok();
+            // neoverená adresa, alebo server presmeroval na inú (http → https) – uložiť konečnú
+            if druh == "neoverená" || konecna != &adresa {
+                // nový server = staré tokeny preč; ten istý server na novej adrese (presmerovanie) tokeny drží
+                let ok =
+                    (druh != "neoverená" || zabudni(m).is_ok()) && uloz_adresu_servera(m, konecna).is_ok();
                 r.push_str(if ok {
                     " – adresa uložená"
                 } else {
@@ -541,22 +648,15 @@ pub fn skuska_spojenia<M: MiestoS3 + Clone + Send + 'static>(
             }
             r
         }
-        Ok(_) => format!("S3: skúška spojenia ({druh} adresa) – server žije, ale nie je pripravený"),
-        Err(e) => {
-            let mut r = format!(
-                "S3: skúška spojenia ({druh} adresa) – chyba ({}) po {} ms: {}",
-                druh_chyby(&e),
-                od.elapsed().as_millis(),
-                bez_adresy(&e.to_string(), &adresa)
-            );
-            // R438: čo server ponúka (TLS 1.2, iná skupina, upozornenie) – druhý riadok
-            if adresa.starts_with("https://") && matches!(e, lyra_s3::Chyba::Siet { .. }) {
-                r.push('\n');
-                r.push_str(&tls_sonda(&adresa));
-            }
-            r
+        Err((d, _)) => {
+            format!("S3: skúška spojenia ({druh} adresa) – chyba ({d}) po {} ms", od.elapsed().as_millis())
         }
-    })
+    };
+    for z in zaznam {
+        r.push('\n');
+        r.push_str(&z);
+    }
+    Some(r)
 }
 
 /// Riadok pre záznam a zberača – len áno/nie, nič z obsahu.
@@ -797,103 +897,117 @@ pub enum Zdroj {
     Hypoteza(&'static str),
 }
 
-/// Riadok tabuľky overených: kodek, rozmery, bitová hĺbka, hardvér (fourcc V4L2) alebo náš softvér, zdroj.
+/// Riadok profilu videa: kodek, rozmery, bitová hĺbka, zdroj.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverenyKodek {
     kodek: &'static str,
     sirka: u32,
     vyska: u32,
     bitov: u32,
-    hardver: Option<u32>,
     zdroj: Zdroj,
 }
 
-const fn hevc(bitov: u32, zdroj: Zdroj) -> OverenyKodek {
-    OverenyKodek { kodek: "hevc", sirka: 1920, vyska: 1080, bitov, hardver: None, zdroj }
+const fn hevc(sirka: u32, vyska: u32, bitov: u32, zdroj: Zdroj) -> OverenyKodek {
+    OverenyKodek { kodek: "hevc", sirka, vyska, bitov, zdroj }
 }
 
-const fn h264_hardver(zdroj: Zdroj) -> OverenyKodek {
-    OverenyKodek {
-        kodek: "h264",
-        sirka: 1920,
-        vyska: 1080,
-        bitov: 8,
-        hardver: Some(sklenik_v4l2::H264),
-        zdroj,
-    }
+/// Meno kodeku v profile (ako ffprobe) pre štvorznak V4L2.
+fn meno_kodeku_v4l2(fourcc: u32) -> &'static str {
+    if fourcc == sklenik_v4l2::HEVC { "hevc" } else { "h264" }
 }
 
-/// R430: tabuľka overených podľa triedy dosky (jeden riadok na kodek – profil servera má na kodek jeden záznam).
-/// RPi 3 B+: Main 10 1080p ≈ 21 obr./s (< 24) a 720p 10 b sa jedným záznamom nedá vyjadriť popri 1080p 8 b →
-/// HEVC len 8 bitov, kým Main 10 1080p nebude ≥ 24 obr./s (B). RPi 400 a 5: film A6 sa nespustí (E, 3. 12.) →
-/// hardvérový H.264 nie; RPi 5 hardvér H.264 nemá.
-fn overene(t: TriedaDosky) -> &'static [OverenyKodek] {
+/// R430 (6. 12. 2026): čo prehrávač zvládne **hardvérom** podľa ovládača V4L2 a kodeku – najviac 1080p 8 b
+/// (H.264 High, HEVC Main; prehrávač A6 nemá tone mapping ani 10-bitovú rovinu). Rozmery ešte obmedzí maximum,
+/// ktoré dekodér ohlási.
+fn hardver(ovladac: &str, fourcc: u32) -> OverenyKodek {
+    let kodek = meno_kodeku_v4l2(fourcc);
+    let zdroj = match (ovladac, kodek) {
+        ("bcm2835-codec", "h264") => Zdroj::Zmerane("film A6 na 03 (bcm2835-codec) 689 zo 694 snímok"),
+        ("meson-vdec", "h264") => Zdroj::Zmerane("film A6 na 02 (meson-vdec) 696 zo 703 snímok"),
+        ("meson-vdec", _) => {
+            Zdroj::Hypoteza("vlastný kodek HEVC v jadre (R174) len Main 8 b; film HEVC na 02 nezmeraný")
+        }
+        _ => Zdroj::Hypoteza("iný ovládač V4L2 – do 1080p 8 b"),
+    };
+    OverenyKodek { kodek, sirka: 1920, vyska: 1080, bitov: 8, zdroj }
+}
+
+/// R430: **softvérový HEVC** podľa triedy dosky (vlákno B, limity #20 7374411633) – platí, až keď ho prehrávač
+/// použije (`prehravac::SOFTVEROVY_HEVC`). RPi 3 B+: Main 10 1080p ≈ 21 obr./s (< 24) → len 8 bitov.
+fn softver_hevc(t: TriedaDosky) -> OverenyKodek {
     match t {
-        TriedaDosky::Rpi3 => &RPI3,
-        TriedaDosky::S905x3 => &S905X3,
-        TriedaDosky::Rpi4 => &RPI4,
-        TriedaDosky::Rpi5 => &RPI5,
-        TriedaDosky::Ina => &INA,
+        TriedaDosky::Rpi3 => {
+            hevc(1920, 1080, 8, Zdroj::Zmerane("B na 03: 1080p bežný ≈ 30, ťažký ≈ 24 obr./s"))
+        }
+        TriedaDosky::S905x3 => {
+            hevc(1920, 1080, 10, Zdroj::Zmerane("B na 01: Main aj Main 10 1080p ≈ 35 obr./s"))
+        }
+        TriedaDosky::Rpi4 => {
+            hevc(1920, 1080, 10, Zdroj::Hypoteza("Cortex-A72 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))
+        }
+        TriedaDosky::Rpi5 => {
+            hevc(1920, 1080, 10, Zdroj::Hypoteza("Cortex-A76 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))
+        }
+        TriedaDosky::Ina => hevc(1280, 720, 8, Zdroj::Hypoteza("neznáma doska – opatrne")),
     }
 }
 
-const RPI3: [OverenyKodek; 2] = [
-    hevc(8, Zdroj::Zmerane("B na 03: 1080p bežný ≈ 30, ťažký ≈ 24 obr./s")),
-    h264_hardver(Zdroj::Zmerane("film A6 na 03 (bcm2835-codec)")),
-];
-const S905X3: [OverenyKodek; 2] = [
-    hevc(10, Zdroj::Zmerane("B na 01: Main aj Main 10 1080p ≈ 35 obr./s")),
-    h264_hardver(Zdroj::Zmerane("film A6 na 02 (meson-vdec)")),
-];
-const RPI4: [OverenyKodek; 1] =
-    [hevc(10, Zdroj::Hypoteza("Cortex-A72 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))];
-const RPI5: [OverenyKodek; 1] =
-    [hevc(10, Zdroj::Hypoteza("Cortex-A76 rýchlejší než A55 na 01 (35 obr./s); nezmerané"))];
-const INA: [OverenyKodek; 1] = [OverenyKodek {
-    kodek: "hevc",
-    sirka: 1280,
-    vyska: 720,
-    bitov: 8,
-    hardver: None,
-    zdroj: Zdroj::Hypoteza("neznáma doska – opatrne"),
-}];
+/// Naše dekodéry zvuku (balík `media`) a najviac kanálov; LÝRA zmieša na toľko, koľko televízor prijme. AAC
+/// (aj HE-AAC – v profile je to ten istý kodek `aac`, HE-AAC je jeho profil) vlastným dekodérom D (`aac-dekoder`).
+const ZVUK: [(&str, u32); 6] = [("aac", 8), ("ac3", 6), ("flac", 8), ("mp3", 2), ("mp2", 2), ("opus", 8)];
 
-/// Naše dekodéry zvuku (balík `media`) a najviac kanálov; LÝRA zmieša na toľko, koľko televízor prijme.
-const ZVUK: [(&str, u32); 5] = [("ac3", 6), ("flac", 8), ("mp3", 2), ("mp2", 2), ("opus", 8)];
+/// Text pre záznam, keď profil nemá žiadne video.
+pub const BEZ_VIDEA: &str =
+    "táto krabička zatiaľ nevie prehrávať video (prehrávač nenašiel hardvérový dekodér V4L2)";
 
-/// R430: profil schopností krabičky pre server S3 a súhrn do záznamu (bez adries a mien).
-/// `dekoder` = hardvérový dekodér V4L2, ak ho krabička má (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
+/// R430: profil schopností krabičky pre server S3 a súhrn do záznamu (bez adries a mien). Video **len podľa
+/// dekodérov zistených za behu** – to isté zistenie ako prehrávač filmu (`prehravac::hardverove_kodeky`), nie
+/// podľa tabuľky dosky; doska rozhoduje len o softvérovom HEVC, keď ho prehrávač bude mať.
+/// `dekoder` = hardvérový dekodér V4L2 (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
 pub fn profil(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
+    profil_s(t, dekoder, crate::prehravac::SOFTVEROVY_HEVC, max_bitrate)
+}
+
+fn profil_s(
+    t: TriedaDosky,
+    dekoder: Option<&sklenik_v4l2::Dekoder>,
+    sw_hevc: bool,
+    max_bitrate: Option<u64>,
+) -> (lyra_s3::Schopnosti, String) {
     let mut s =
         lyra_s3::Schopnosti::nove().kontajnery(&["mkv", "mp4", "webm", "ts"]).max_bitrate(max_bitrate);
-    let mut suhrn = Vec::new();
-    for k in overene(t) {
-        let (mut sirka, mut vyska) = (k.sirka, k.vyska);
-        let cesta = match k.hardver {
-            Some(f) => {
-                // hardvér len keď ho dekodér naozaj ponúka; rozmery najviac jeho maximum
-                let Some(fmt) = dekoder.and_then(|d| d.formaty.iter().find(|x| x.fourcc == f)) else {
-                    suhrn.push(format!("{} nie (dekodér V4L2 ho neponúka)", k.kodek));
-                    continue;
-                };
-                if let Some((s_max, v_max)) = fmt.max {
-                    sirka = sirka.min(s_max);
-                    vyska = vyska.min(v_max);
-                }
-                format!("hardvér {}", dekoder.map_or("", |d| d.ovladac.as_str()))
+    let mut riadky: Vec<(OverenyKodek, String)> = Vec::new();
+    if let Some(d) = dekoder {
+        for f in crate::prehravac::hardverove_kodeky(Some(d)) {
+            let mut k = hardver(&d.ovladac, f);
+            if let Some((s_max, v_max)) = d.formaty.iter().find(|x| x.fourcc == f).and_then(|x| x.max) {
+                k.sirka = k.sirka.min(s_max);
+                k.vyska = k.vyska.min(v_max);
             }
-            None => "náš softvér".to_string(),
-        };
-        s = s.video(k.kodek, sirka, vyska, k.bitov);
+            riadky.push((k, format!("hardvér {}", d.ovladac)));
+        }
+    }
+    // softvérový HEVC len tam, kde ho hardvér nedáva (hardvér je chladnejší)
+    if sw_hevc && !riadky.iter().any(|(k, _)| k.kodek == "hevc") {
+        riadky.insert(0, (softver_hevc(t), "náš softvér".to_string()));
+    }
+    let mut suhrn = Vec::new();
+    for (k, cesta) in &riadky {
+        s = s.video(k.kodek, k.sirka, k.vyska, k.bitov);
         let zdroj = match k.zdroj {
             Zdroj::Zmerane(z) => format!("zmerané – {z}"),
             Zdroj::Hypoteza(z) => format!("hypotéza – {z}"),
         };
-        suhrn.push(format!("{} {sirka}×{vyska} {} b ({cesta}; {zdroj})", k.kodek, k.bitov));
+        suhrn.push(format!("{} {}×{} {} b ({cesta}; {zdroj})", k.kodek, k.sirka, k.vyska, k.bitov));
+    }
+    if suhrn.is_empty() {
+        suhrn.push(format!("žiadne – {BEZ_VIDEA}"));
+    } else if !riadky.iter().any(|(k, _)| k.kodek == "hevc") {
+        suhrn.push("hevc nie (dekodér V4L2 ho neponúka, softvérový HEVC prehrávač zatiaľ nemá)".into());
     }
     for (kodek, kanalov) in ZVUK {
         s = s.zvuk(kodek, kanalov);
@@ -901,7 +1015,7 @@ pub fn profil(
     let zvuk: Vec<String> = ZVUK.iter().map(|(k, n)| format!("{k} {n}")).collect();
     let tok = max_bitrate.map_or("bez obmedzenia".into(), |b| format!("{:.1} Mb/s", b as f64 / 1e6));
     let text = format!(
-        "S3 profil ({t:?}): video {} · zvuk {} (AAC prekóduje server) · tok {tok}",
+        "S3 profil ({t:?}): video {} · zvuk {} (AAC aj HE-AAC vlastným dekodérom) · tok {tok}",
         suhrn.join(" · "),
         zvuk.join(", ")
     );
@@ -1257,12 +1371,13 @@ pub enum SpravaS3 {
     },
 }
 
-/// Druh chyby bez obsahu (text chyby môže niesť podrobnosti servera – do záznamu ide len toto).
+/// Druh chyby bez obsahu (text chyby môže niesť podrobnosti servera – do záznamu ide len toto). Sieť sa delí na
+/// druhy (6. 12. 2026 – 3. 12. bolo len „sieť“, a to zahŕňalo aj DNS a TLS): [`druh_siete`].
 pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
     use lyra_s3::Chyba::*;
     match e {
         Adresa(_) => "neplatná adresa",
-        Siet { .. } => "sieť",
+        Siet { chyba, .. } => druh_siete(chyba),
         Server(_) => "server",
         Odpoved(_) => "nečakaná odpoveď",
         Nesparovane => "nespárované",
@@ -1270,6 +1385,73 @@ pub fn druh_chyby(e: &lyra_s3::Chyba) -> &'static str {
         Ulozenie(_) => "karta",
         Odlozene(_) => "server preťažený",
     }
+}
+
+/// Druh chyby siete pre obrazovku a záznam – bez mena servera a adries IP: DNS, spojenie odmietnuté, čas vypršal,
+/// sieť nedostupná, TLS (certifikát, ponuka, upozornenie), zlá odpoveď HTTP.
+pub fn druh_siete(c: &orchidea_siet::http::Chyba) -> &'static str {
+    use orchidea_siet::dns::ChybaPrekladu;
+    use orchidea_siet::http::Chyba as H;
+    use orchidea_siet::tls::Chyba as T;
+    match c {
+        H::Preklad(ChybaPrekladu::BezServera) => "DNS – krabička nemá server DNS (DHCP)",
+        H::Preklad(ChybaPrekladu::Zlyhanie(t)) if t.contains(".local") => {
+            "DNS – meno .local nepreložené (mDNS), zadaj adresu IP servera"
+        }
+        H::Preklad(_) => "DNS – meno servera sa nepreložilo",
+        H::Spojenie(e) | H::Tls(T::Spojenie(e)) => druh_io(e),
+        H::Tls(T::Overenie(t)) if t.contains("ešte neplatí") || t.contains("platnosť skončila") => {
+            "TLS – certifikát mimo platnosti (čas krabičky?)"
+        }
+        H::Tls(T::Overenie(t)) if t.contains("nepatrí menu") => "TLS – certifikát nepatrí zadanému menu",
+        H::Tls(T::Overenie(t)) if t.contains("autorit") => {
+            "TLS – certifikát nevydala známa autorita (vydaný sebe alebo miestnou CA)"
+        }
+        H::Tls(T::Overenie(_)) => "TLS – server sa neoveril",
+        H::Tls(T::Nezhoda(_)) => "TLS – server nepodporuje nič z ponuky",
+        H::Tls(T::Upozornenie(_)) => "TLS – server ukončil výmenu (upozornenie)",
+        H::Tls(_) => "TLS – chyba výmeny",
+        H::Zabezpecene(_) => "TLS – presmerovanie z https:// na http:// odmietnuté",
+        H::Poskodena(_) | H::Kodovanie(_) => "zlá odpoveď HTTP",
+        H::PrilisVelaPresmerovani => "priveľa presmerovaní",
+        H::ZlaAdresa(_) => "neplatná adresa",
+    }
+}
+
+/// Druh chyby vstupu a výstupu siete (jadro, knižnica C).
+fn druh_io(e: &io::Error) -> &'static str {
+    use io::ErrorKind as K;
+    let t = e.to_string();
+    match e.kind() {
+        K::ConnectionRefused => "spojenie odmietnuté (zlý port alebo server nebeží)",
+        K::TimedOut | K::WouldBlock => "čas vypršal (server neodpovedá)",
+        K::NetworkUnreachable | K::HostUnreachable | K::AddrNotAvailable => "sieť nedostupná",
+        K::ConnectionReset | K::ConnectionAborted | K::UnexpectedEof | K::BrokenPipe => {
+            "spojenie prerušené serverom"
+        }
+        _ if t.contains(".local") => "DNS – meno .local nepreložené (mDNS), zadaj adresu IP servera",
+        _ if t.contains("lookup address") || t.contains("name resolution") => {
+            "DNS – meno servera sa nepreložilo"
+        }
+        _ => "sieť – iná chyba",
+    }
+}
+
+/// Klient servera S3 cez sieť KLÍČA (6. 12. 2026): mená prekladá systém (`/etc/resolv.conf` z DHCP) a `.local`
+/// mDNS (`http::preloz_systemom`); chyba prekladu je [`orchidea_siet::http::Chyba::Preklad`], nie „spojenie“ –
+/// obrazovka a záznam potom povedia „DNS“.
+pub fn klient_siete(
+    adresa: &str,
+    overenie: Option<Overovac>,
+    ulozenie: Box<dyn UlozenieTokenov + Send>,
+) -> Result<lyra_s3::Klient, lyra_s3::Chyba> {
+    use orchidea_siet::dns::ChybaPrekladu;
+    use orchidea_siet::http;
+    let preloz: lyra_s3::klient::Prekladac = Box::new(|meno: &str| {
+        http::preloz_systemom(meno).map_err(|e| http::Chyba::Preklad(ChybaPrekladu::Zlyhanie(e.to_string())))
+    });
+    let prenos = lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz);
+    lyra_s3::Klient::novy(adresa, Box::new(prenos), ulozenie)
 }
 
 /// Overovač servera pre `https://` (R435).
@@ -1416,8 +1598,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// R436: nová adresa servera – overiť, spýtať sa servera (`/health`), až potom uložiť. Iný server = staré
     /// tokeny, merania a odtlačok profilu preč.
     fn adresa(&mut self, a: orchidea_tv::s3::AdresaServera) {
-        let Ok(adresa) = over_adresu(a.ako_text()) else {
-            return (self.posli)(SpravaS3::AdresaNeplatna);
+        let adresa = match over_adresu(a.ako_text()) {
+            Ok(x) => x,
+            Err(e) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: adresa – {e}")));
+                return (self.posli)(SpravaS3::AdresaNeplatna);
+            }
         };
         // A 3. 12. 2026: adresa, s ktorou sa spojenie nepodarí, sa uloží ako neoverená – Domov ju po štarte skúsi
         // znova ([`skuska_spojenia`]); do záznamu ide aj podrobný dôvod bez adresy
@@ -1426,35 +1612,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let _ = zapis_slot(o.priecinok(), NEOVERENA, adresa.as_bytes());
             }
         };
-        let (mut k, https) = match self.novy_klient(&adresa) {
+        let mut zaznam = Vec::new();
+        let vysledok = over_server(&adresa, &mut |a| self.novy_klient(a), &mut zaznam);
+        for z in zaznam {
+            (self.posli)(SpravaS3::Zaznam(z));
+        }
+        let (k, https, adresa) = match vysledok {
             Ok(x) => x,
-            Err(druh) => {
+            Err((druh, _)) => {
                 neoverena(&self.m);
                 self.chyba("adresa", druh);
                 return (self.posli)(SpravaS3::AdresaNeplatna);
             }
         };
-        match k.stav() {
-            Ok(st) if st.zije => {}
-            Ok(_) => {
-                neoverena(&self.m);
-                self.chyba("adresa", "server neodpovedá");
-                return (self.posli)(SpravaS3::AdresaNeplatna);
-            }
-            Err(e) => {
-                neoverena(&self.m);
-                (self.posli)(SpravaS3::Zaznam(format!(
-                    "S3: adresa – {}",
-                    bez_adresy(&e.to_string(), &adresa)
-                )));
-                // R438: čo server ponúka (TLS 1.2, iná skupina, upozornenie)
-                if https && matches!(e, lyra_s3::Chyba::Siet { .. }) {
-                    (self.posli)(SpravaS3::Zaznam(tls_sonda(&adresa)));
-                }
-                self.chyba("adresa", druh_chyby(&e));
-                return (self.posli)(SpravaS3::AdresaNeplatna);
-            }
-        }
         let doterajsia = adresa_servera(&self.m).ok().flatten();
         if doterajsia.as_deref() != Some(adresa.as_str()) && zabudni(&self.m).is_err() {
             return self.chyba("adresa", "karta");
@@ -1735,6 +1905,11 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R437: Prehrať z detailu – plán → úloha prehrávača → `SpravaS3::Film`.
     fn plan(&mut self, polozka: String, od_zaciatku: bool) {
+        // R430 (6. 12.): bez dekodéra videa sa film nespustí – povedať to rovno, nie chybou prehrávača
+        if (self.profil)(&self.m).video.is_empty() {
+            (self.posli)(SpravaS3::Zaznam(format!("S3: prehrať – {BEZ_VIDEA}")));
+            return self.chyba("prehrať", "bez dekodéra videa");
+        }
         let volby = VolbyFilmu::default();
         let (plan, url) = match self.plan_a_adresa(&polozka, od_zaciatku.then_some(0), &volby) {
             Ok(x) => x,
@@ -2782,17 +2957,18 @@ fn rozober_server_hello(hs: &[u8]) -> Option<String> {
 /// do záznamu bez mena servera a adries IP.
 pub fn tls_sonda(adresa: &str) -> String {
     use std::io::{Read, Write};
-    use std::net::ToSocketAddrs;
     let vysledok = (|| -> Result<String, String> {
         let url = orchidea_siet::http::Url::rozober(adresa).map_err(|_| "adresa".to_string())?;
         if !url.zabezpecene {
             return Err("adresa nie je https://".into());
         }
-        let ciel = (url.hostitel.as_str(), url.port)
-            .to_socket_addrs()
+        // ten istý preklad ako klient (aj `.local` cez mDNS)
+        let ip = orchidea_siet::http::preloz_systemom(&url.hostitel)
             .map_err(|e| format!("preklad mena: {}", e.kind()))?
+            .into_iter()
             .next()
             .ok_or("preklad mena: žiadna adresa")?;
+        let ciel = std::net::SocketAddr::new(ip, url.port);
         let mut s = std::net::TcpStream::connect_timeout(&ciel, Duration::from_secs(5))
             .map_err(|e| format!("spojenie TCP: {}", e.kind()))?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
@@ -3036,49 +3212,67 @@ mod skusky {
                 .map(|x| (x.kodek.clone(), x.max_sirka, x.max_vyska, x.max_bitova_hlbka))
                 .collect::<Vec<_>>()
         };
-        // RPi 3 B+ s bcm2835-codec (H.264 do 1920×1920): HEVC 8 b 1080p, H.264 1080p hardvérom
+        // RPi 3 B+ s bcm2835-codec (H.264 do 1920×1920): dnes len H.264 1080p hardvérom (prehrávač nemá SW HEVC)
         let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1920)))]);
-        let (s, t) = profil(TriedaDosky::Rpi3, Some(&rpi), Some(40_000_000));
-        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8), ("h264".into(), 1920, 1080, 8)]);
+        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), false, Some(40_000_000));
+        assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8)]);
         assert_eq!(s.max_bitrate, Some(40_000_000));
         assert!(
-            t.contains("hevc 1920×1080 8 b (náš softvér; zmerané") && t.contains("hardvér bcm2835-codec"),
+            t.contains("h264 1920×1080 8 b (hardvér bcm2835-codec; zmerané") && t.contains("hevc nie"),
             "{t}"
         );
         assert!(t.contains("tok 40.0 Mb/s") || t.contains("tok 40,0 Mb/s"), "{t}");
-        // bez dekodéra V4L2 (ovládač chýba) → H.264 sa nehlási
-        let (s, t) = profil(TriedaDosky::Rpi3, None, None);
-        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8)]);
-        assert!(t.contains("h264 nie (dekodér V4L2 ho neponúka)") && t.contains("tok bez obmedzenia"), "{t}");
+        // to isté pre RPi 400 (05) po novom jadre – rozhoduje dekodér zistený za behu, nie doska
+        assert_eq!(
+            v(&profil_s(TriedaDosky::Rpi4, Some(&rpi), false, None).0),
+            [("h264".into(), 1920, 1080, 8)]
+        );
+        // D zapne softvérový HEVC → HEVC podľa dosky pred H.264
+        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), true, None);
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8), ("h264".into(), 1920, 1080, 8)]);
+        assert!(t.contains("hevc 1920×1080 8 b (náš softvér; zmerané"), "{t}");
+        // bez dekodéra V4L2 (staré jadro) → bez videa, zrozumiteľný text
+        let (s, t) = profil_s(TriedaDosky::Rpi4, None, false, None);
+        assert!(s.video.is_empty());
+        assert!(
+            t.contains("video žiadne – táto krabička zatiaľ nevie prehrávať video")
+                && t.contains("tok bez obmedzenia"),
+            "{t}"
+        );
+        assert_eq!(v(&profil_s(TriedaDosky::Rpi5, None, true, None).0), [("hevc".into(), 1920, 1080, 10)]);
+        assert_eq!(v(&profil_s(TriedaDosky::Ina, None, true, None).0), [("hevc".into(), 1280, 720, 8)]);
         // dekodér s menším maximom obmedzí rozmery
         let maly = dekoder("x", &[(sklenik_v4l2::H264, Some((1280, 720)))]);
-        assert_eq!(v(&profil(TriedaDosky::S905x3, Some(&maly), None).0)[1], ("h264".into(), 1280, 720, 8));
-        // S905X3: HEVC 10 b softvérom, hardvérový HEVC sa nehlási ani keď ho V4L2 ponúka
+        assert_eq!(
+            v(&profil_s(TriedaDosky::S905x3, Some(&maly), false, None).0),
+            [("h264".into(), 1280, 720, 8)]
+        );
+        // S905X3 (meson-vdec): H.264 a HEVC hardvérom, HEVC len 8 b a 1080p (vlastný kodek jadra); so SW HEVC
+        // ostáva hardvér (chladnejší)
         let meson =
             dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
-        assert_eq!(
-            v(&profil(TriedaDosky::S905x3, Some(&meson), None).0),
-            [("hevc".into(), 1920, 1080, 10), ("h264".into(), 1920, 1080, 8)]
-        );
-        // RPi 400 a 5: len HEVC (hypotéza), H.264 nie
-        let (s, t) = profil(TriedaDosky::Rpi4, Some(&rpi), None);
-        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 10)]);
-        assert!(t.contains("hypotéza"), "{t}");
-        assert_eq!(v(&profil(TriedaDosky::Rpi5, None, None).0), [("hevc".into(), 1920, 1080, 10)]);
-        assert_eq!(v(&profil(TriedaDosky::Ina, None, None).0), [("hevc".into(), 1280, 720, 8)]);
-        // nikde 4K, HDR ani Dolby Vision; zvuk bez AAC, priechod prázdny
+        for sw in [false, true] {
+            let (s, t) = profil_s(TriedaDosky::S905x3, Some(&meson), sw, None);
+            assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 1920, 1080, 8)]);
+            assert!(t.contains("hevc 1920×1080 8 b (hardvér meson-vdec; hypotéza"), "{t}");
+        }
+        // nikde 4K, HDR ani Dolby Vision; zvuk s AAC (aj HE-AAC), priechod prázdny
         for tr in
             [TriedaDosky::Rpi3, TriedaDosky::Rpi4, TriedaDosky::Rpi5, TriedaDosky::S905x3, TriedaDosky::Ina]
         {
-            let (s, _) = profil(tr, Some(&meson), None);
+            let (s, t) = profil_s(tr, Some(&meson), true, None);
             assert!(
                 s.video.iter().all(|x| x.max_sirka <= 1920 && x.hdr.is_empty() && x.dv_profily.is_empty())
             );
-            assert!(s.zvuk.iter().all(|z| z.kodek != "aac"));
+            assert_eq!(s.zvuk.iter().find(|z| z.kodek == "aac").map(|z| z.max_kanalov), Some(8));
+            assert!(t.contains("AAC aj HE-AAC"), "{t}");
             assert!(s.priechod_zvuku.is_empty());
             assert_eq!(s.zvuk.iter().find(|z| z.kodek == "ac3").map(|z| z.max_kanalov), Some(6));
             assert!(s.priamo && s.hls);
         }
+        // jedno miesto s prehrávačom: čo dekodér neponúka, prehrávač ani profil nehlási
+        assert_eq!(crate::prehravac::hardverove_kodeky(Some(&rpi)), [sklenik_v4l2::H264]);
+        assert_eq!(crate::prehravac::hardverove_kodeky(None), Vec::<u32>::new());
     }
 
     /// Adresa servera ako ju dá obrazovka C (typ bez verejného konštruktora – text sa nedá vypísať).
@@ -3282,6 +3476,157 @@ mod skusky {
         (k, ziadosti)
     }
 
+    /// Skúšobný server pre zadanie adresy a Prehrať (6. 12. 2026): `http://10.0.0.5:8096/health` presmeruje (308)
+    /// na `https://kniznica.example/s3/health`; plán podľa uloženého profilu – H.264 a AAC v profile → priamo,
+    /// zvuk AAC kópiou (bez prekódovania), inak „unsupported“ (server video neprekóduje).
+    struct ServerPresmerovania {
+        profil: std::sync::Arc<std::sync::Mutex<String>>,
+    }
+
+    impl lyra_s3::Prenos for ServerPresmerovania {
+        fn posli(
+            &mut self,
+            _: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            _: &[(&str, &str)],
+            telo: Option<&[u8]>,
+        ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+            let t = String::from_utf8_lossy(telo.unwrap_or(&[])).into_owned();
+            let mut polia = vec![("content-type".to_string(), "application/json".to_string())];
+            let (stav, data): (u16, String) = match (url.hostitel.as_str(), url.cesta.as_str()) {
+                ("10.0.0.5", "/health") => {
+                    polia.push(("location".into(), "https://kniznica.example/s3/health".into()));
+                    (308, String::new())
+                }
+                ("kniznica.example", "/s3/health") | ("media.example", "/health") => {
+                    (200, "{\"status\":\"ok\"}".into())
+                }
+                ("media.example", "/web/health") => {
+                    polia[0].1 = "text/html; charset=utf-8".into();
+                    (200, "<html></html>".into())
+                }
+                ("kniznica.example", "/s3/api/v1/devices/zar-1/capabilities") => {
+                    *self.profil.lock().unwrap() = t;
+                    (204, String::new())
+                }
+                ("kniznica.example", "/s3/api/v1/playback/plan") => {
+                    let p = self.profil.lock().unwrap().clone();
+                    if p.contains("\"h264\"") && p.contains("\"aac\"") {
+                        (
+                            200,
+                            r#"{"method":"direct","url":"/s3/api/v1/stream/f?sig=a","container":"mp4",
+                            "video":{"codec":"h264","width":1920,"height":1080},
+                            "audio":{"mode":"copy","output_codec":"aac","channels":2}}"#
+                                .into(),
+                        )
+                    } else {
+                        (200, r#"{"method":"unsupported","url":null,"reasons":["video_codec"]}"#.into())
+                    }
+                }
+                _ => (404, String::new()),
+            };
+            Ok(lyra_s3::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka { stav, dovod: String::new(), polia },
+                telo: Box::new(std::io::Cursor::new(data.into_bytes())),
+            })
+        }
+    }
+
+    #[test]
+    fn druh_chyby_siete() {
+        use orchidea_siet::dns::ChybaPrekladu as P;
+        use orchidea_siet::http::Chyba as H;
+        use orchidea_siet::tls::Chyba as T;
+        let siet = |c: H| druh_chyby(&lyra_s3::Chyba::Siet { chyba: c, odoslane: false });
+        let io = |k: io::ErrorKind, t: &str| io::Error::new(k, t.to_string());
+        assert!(
+            siet(H::Preklad(P::Zlyhanie("meno .local nepreložené (mDNS bez odpovede)".into())))
+                .contains(".local")
+        );
+        assert!(
+            siet(H::Preklad(P::Zlyhanie("failed to lookup address information".into()))).starts_with("DNS")
+        );
+        assert!(
+            siet(H::Spojenie(io(io::ErrorKind::Other, "failed to lookup address information: x")))
+                .starts_with("DNS")
+        );
+        assert!(
+            siet(H::Spojenie(io(io::ErrorKind::ConnectionRefused, "x"))).starts_with("spojenie odmietnuté")
+        );
+        assert!(siet(H::Spojenie(io(io::ErrorKind::TimedOut, "x"))).starts_with("čas vypršal"));
+        assert_eq!(siet(H::Spojenie(io(io::ErrorKind::HostUnreachable, "x"))), "sieť nedostupná");
+        assert!(siet(H::Tls(T::Spojenie(io(io::ErrorKind::ConnectionReset, "x")))).contains("prerušené"));
+        assert!(
+            siet(H::Tls(T::Overenie("chýba dôveryhodná autorita vydavateľa".into()))).contains("vydaný sebe")
+        );
+        assert!(
+            siet(H::Tls(T::Overenie("certifikát servera: ešte neplatí (…)".into()))).contains("čas krabičky")
+        );
+        assert!(siet(H::Tls(T::Upozornenie(40))).starts_with("TLS"));
+        assert!(siet(H::Zabezpecene("x".into())).contains("https:// na http://"));
+        assert_eq!(siet(H::Poskodena("riadok")), "zlá odpoveď HTTP");
+    }
+
+    #[test]
+    fn adresa_s_presmerovanim_a_plan_pre_03() {
+        let profil_servera = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let p = profil_servera.clone();
+        let mut novy = move |a: &str| -> Result<(lyra_s3::Klient, bool), &'static str> {
+            let t = Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-1".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            };
+            lyra_s3::Klient::novy(
+                a,
+                Box::new(ServerPresmerovania { profil: p.clone() }),
+                Box::new(lyra_s3::PametTokenov::s_tokenmi(t)),
+            )
+            .map(|k| (k, a.starts_with("https://")))
+            .map_err(|e| druh_chyby(&e))
+        };
+        // http://IP:port → 308 na https s cestou za sprostredkovateľom → uloží sa konečná adresa
+        let mut zaznam = Vec::new();
+        let (mut k, https, konecna) = over_server("http://10.0.0.5:8096", &mut novy, &mut zaznam).unwrap();
+        assert!(https);
+        assert_eq!(konecna, "https://kniznica.example/s3");
+        assert!(zaznam.iter().any(|z| z.contains("HTTP 308, http → https")), "{zaznam:?}");
+        assert!(zaznam.iter().all(|z| !z.contains("10.0.0.5") && !z.contains("kniznica")), "{zaznam:?}");
+        // zlá cesta (404) bez ďalšej možnosti → druh HTTP 404
+        let mut z2 = Vec::new();
+        let e = over_server("https://kniznica.example/ine/", &mut novy, &mut z2).err().unwrap();
+        assert_eq!(e.0, druh_http(404), "{z2:?}");
+        assert!(z2.iter().any(|z| z.contains("skúšam koreň")), "{z2:?}");
+        // adresa z prehliadača s /web/ – /health je tam stránka HTML → koreň servera
+        let mut z3 = Vec::new();
+        let (_, _, a3) = over_server("https://media.example/web/", &mut novy, &mut z3).unwrap();
+        assert_eq!(a3, "https://media.example", "{z3:?}");
+        // profil 03 (bcm2835-codec): H.264 + AAC → plán priamo, H.264, zvuk AAC kópiou → úloha prehrávača
+        let d = docasny("presmerovanie");
+        let m = Priecinok(d.clone());
+        let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1088)))]);
+        let (s, _) = profil_s(TriedaDosky::Rpi3, Some(&rpi), false, None);
+        assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
+        let ps = profil_servera.lock().unwrap().clone();
+        assert!(ps.contains("\"h264\"") && !ps.contains("\"hevc\"") && ps.contains("\"aac\""), "{ps}");
+        let plan = k.plan(&lyra_s3::PlanZiadost { polozka: "film1".into(), ..Default::default() }).unwrap();
+        assert_eq!(plan.metoda, lyra_s3::MetodaPrehravania::Priamo);
+        assert_eq!(plan.video.as_ref().and_then(|v| v.kodek.as_deref()), Some("h264"));
+        let z = plan.zvuk.as_ref().unwrap();
+        assert_eq!((&z.rezim, z.kodek.as_deref()), (&lyra_s3::RezimZvuku::Kopia, Some("aac")));
+        let url = k.adresa_planu(&plan).unwrap().unwrap().to_string();
+        assert!(url.starts_with("https://kniznica.example/s3/api/v1/stream/f"), "{url}");
+        let u = lyra_prud::UlohaS3::z_planu(&plan, &url).unwrap();
+        assert!(!u.hls);
+        // bez dekodéra (staré jadro na 05) → profil bez videa → server by dal „unsupported“
+        let (s0, t0) = profil_s(TriedaDosky::Rpi4, None, false, None);
+        assert!(s0.video.is_empty() && t0.contains(BEZ_VIDEA), "{t0}");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn profil_len_pri_zmene() {
         let d = docasny("profil");
@@ -3295,7 +3640,7 @@ mod skusky {
             let z = z.lock().unwrap();
             assert_eq!(z.len(), 1);
             assert_eq!((z[0].0.as_str(), z[0].1.as_str()), ("Put", "/api/v1/devices/zar-1/capabilities"));
-            assert!(z[0].2.contains("\"max_bitrate\":20000000") && z[0].2.contains("\"hevc\""), "{}", z[0].2);
+            assert!(z[0].2.contains("\"max_bitrate\":20000000") && z[0].2.contains("\"aac\""), "{}", z[0].2);
         }
         // nové meranie siete → iný max_bitrate → odoslať
         uloz_meranie(&m, &MeranieSiete { bajtov: 2_000_000, trvanie: Duration::from_secs(1) }).unwrap();
@@ -3471,7 +3816,8 @@ mod skusky {
         assert_eq!(skuska_spojenia(&m, &dobry), None, "bez adresy sa neskúša");
         let zly: VytvorKlienta = Box::new(|_, _, _| {
             Err(lyra_s3::Chyba::Siet {
-                chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::other(
+                chyba: orchidea_siet::http::Chyba::Spojenie(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
                     "10.0.0.5:8096 odmietol spojenie",
                 )),
                 odoslane: false,
@@ -3480,7 +3826,9 @@ mod skusky {
         zapis_slot(&d, NEOVERENA, b"http://10.0.0.5:8096").unwrap();
         let r = skuska_spojenia(&m, &zly).unwrap();
         assert!(
-            r.contains("neoverená adresa") && r.contains("chyba (sieť)") && !r.contains("10.0.0.5"),
+            r.contains("neoverená adresa")
+                && r.contains("chyba (spojenie odmietnuté")
+                && !r.contains("10.0.0.5"),
             "{r}"
         );
         assert_eq!(adresa_servera(&m).unwrap(), None);
@@ -3512,7 +3860,8 @@ mod skusky {
         let tx = spusti_vlakno(
             m.clone(),
             Box::new(|m: &Priecinok| {
-                profil(TriedaDosky::Rpi3, None, max_bitrate(m, strop_toku(TriedaDosky::Rpi3))).0
+                let d = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
+                profil_s(TriedaDosky::Rpi3, Some(&d), false, max_bitrate(m, strop_toku(TriedaDosky::Rpi3))).0
             }),
             vytvor,
             Box::new(move |s| {
@@ -3532,6 +3881,7 @@ mod skusky {
         assert_eq!(dalsia(), SpravaS3::AdresaNeplatna);
         // bez hostiteľa → hneď chyba v poli
         tx.send(PrikazS3::Adresa(adresa("http://"))).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z.contains("nemá meno ani adresu")));
         assert_eq!(dalsia(), SpravaS3::AdresaNeplatna);
         tx.send(PrikazS3::Adresa(adresa("10.0.0.5:8096"))).unwrap();
         assert_eq!(dalsia(), SpravaS3::Stav { server: true, sparovane: false });
@@ -3734,7 +4084,7 @@ mod skusky {
         let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
         let tx = spusti_vlakno(
             m,
-            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
             vytvor,
             Box::new(move |s| {
                 let _ = stx.send(s);
@@ -3919,7 +4269,7 @@ mod skusky {
         let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
         let tx = spusti_vlakno(
             m,
-            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
             vytvor,
             Box::new(move |s| {
                 let _ = stx.send(s);
@@ -4193,7 +4543,7 @@ mod skusky {
         let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
         let tx = spusti_vlakno(
             m,
-            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove()),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
             vytvor,
             Box::new(move |s| {
                 let _ = stx.send(s);
