@@ -156,9 +156,11 @@ pub fn predikcia_farby<P: Rovina + ?Sized>(
     nacitaj(rov, xi, yi, w + 1, h + 1, &mut o);
     let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
     for y in 0..h {
-        let (r0, r1) = (&o[y], &o[y + 1]);
-        for (x, v) in out[y * krok..y * krok + w].iter_mut().enumerate() {
-            *v = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
+        // riadky orezané na w + 1 vzoriek – bez kontrol hraníc vo vnútornom cykle
+        let (r0, r1) = (&o[y][..w + 1], &o[y + 1][..w + 1]);
+        let riadok = &mut out[y * krok..y * krok + w];
+        for x in 0..w {
+            riadok[x] = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
         }
     }
 }
