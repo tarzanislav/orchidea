@@ -595,6 +595,9 @@ impl DavkaVstupu {
             // EV_KEY: hodnota 1 = stlačenie, 0 = pustenie, 2 = opakovanie pri držaní (autorepeat jadra, H35)
             let kod = u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]);
             let hodnota = i32::from_ne_bytes([u[dlzka - 4], u[dlzka - 3], u[dlzka - 2], u[dlzka - 1]]);
+            // A (6. 12. 2026): stav Shift a Caps Lock cez všetky dávky – Domov dostáva len stlačenia, preto KLÍČ
+            // pri držanom Shifte zopakuje Shift pred každým ďalším znakom (vlastník: SHIFT + viac veľkých písmen)
+            modifikatory_klavesnice(kod, hodnota);
             match hodnota {
                 1 => {
                     self.stlacene += 1;
@@ -613,6 +616,41 @@ impl DavkaVstupu {
             }
         }
     }
+}
+
+/// A (6. 12. 2026): počet držaných Shiftov (ľavý, pravý) a Caps Lock – cez všetky dávky a zariadenia.
+static SHIFT_DOLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static CAPS_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A (6. 12. 2026): KEY_LEFTSHIFT 42, KEY_RIGHTSHIFT 54 (stlačenie 1 / pustenie 0), KEY_CAPSLOCK 58 (prepne pri
+/// stlačení).
+fn modifikatory_klavesnice(kod: u16, hodnota: i32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match (kod, hodnota) {
+        (42 | 54, 1) => {
+            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_add(1).min(2)));
+        }
+        (42 | 54, 0) => {
+            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
+        }
+        (58, 1) => {
+            CAPS_LOCK.fetch_xor(true, Relaxed);
+        }
+        _ => {}
+    }
+}
+
+/// A (6. 12. 2026): má sa pred kláves `kod` poslať Domovu Shift? Pri držanom Shifte pred každým ďalším klávesom
+/// (okrem samotných modifikátorov), pri Caps Lock pred písmenami (bez Shiftu).
+pub fn shift_pred_klavesom(kod: u16) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    shift_pred(kod, SHIFT_DOLE.load(Relaxed) > 0, CAPS_LOCK.load(Relaxed))
+}
+
+fn shift_pred(kod: u16, shift: bool, caps: bool) -> bool {
+    let modifikator = matches!(kod, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126);
+    let pismeno = matches!(kod, 16..=25 | 30..=38 | 44..=50);
+    !modifikator && (if pismeno { shift != caps } else { shift })
 }
 
 /// H27: ako dlho čakala udalosť vstupu (`struct input_event` – čas v sekundách a mikrosekundách veľkosti `usize`)
@@ -1178,6 +1216,18 @@ pub fn uvolni_modul(meno: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod skusky {
+    /// A (6. 12. 2026): držaný Shift platí pre všetky ďalšie znaky, Caps Lock pre písmená.
+    #[test]
+    fn shift_pre_viac_znakov() {
+        assert!(shift_pred(30, true, false), "A s držaným Shiftom");
+        assert!(shift_pred(3, true, false), "@ (Shift+2)");
+        assert!(!shift_pred(30, false, false));
+        assert!(shift_pred(30, false, true), "Caps Lock – veľké písmeno");
+        assert!(!shift_pred(30, true, true), "Caps Lock + Shift – malé");
+        assert!(!shift_pred(3, false, true), "Caps Lock nemení číslice");
+        assert!(!shift_pred(42, true, false), "samotný Shift nie");
+    }
+
     use super::*;
     use std::time::Duration;
 

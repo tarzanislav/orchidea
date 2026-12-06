@@ -4592,6 +4592,11 @@ pub fn spusti() {
                     if !opakovanie {
                         opakovanie_klavesov.stlacenie(k, teraz);
                         film.klaves(k);
+                        // A (6. 12. 2026): držaný Shift / Caps Lock – Domov pozná len stlačenia (Shift platí pre
+                        // najbližší znak), preto ho pred každým ďalším znakom zopakovať
+                        if sys::shift_pred_klavesom(k) {
+                            tv_domov.klaves(42);
+                        }
                         tv_domov.klaves(k);
                     } else if opakovanie_klavesov.opakovanie(k, teraz) && !tv_domov.prehrava() {
                         // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; film
