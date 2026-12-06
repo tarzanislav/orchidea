@@ -361,3 +361,31 @@ fn jeden_ramik_a_prekreslenie_len_zmien() {
         pred = po;
     }
 }
+
+/// Celý názov zameranej karty vpravo v pase nadpisu radu (pod kompaktnou kartou býva skrátený); pri pohybe v rade
+/// sa prekreslí aj pás nadpisu.
+#[test]
+fn cely_nazov_zameranej_karty_v_nadpise_radu() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+    let vpravo = |d: &DomovS3| {
+        merat_kontrast(true);
+        let mut kr = d.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| !m.ikona && (m.x + m.w - (1920.0 - TV_OKRAJ_X)).abs() < 2.0)
+            .map(|m| m.co)
+            .collect::<Vec<_>>()
+    };
+    let pred = vpravo(&d);
+    assert_eq!(pred.len(), 1, "jeden celý názov vpravo: {pred:?}");
+    let a = d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.x <= 0.0 && o.w >= 1920.0, "prekreslenie s pásom nadpisu: {o:?}");
+    let po = vpravo(&d);
+    assert_eq!(po.len(), 1, "{po:?}");
+    assert_ne!(pred, po, "iná karta – iný názov");
+}

@@ -324,6 +324,14 @@ impl DomovS3 {
         let o = self.na_obrazovke(self.karta(ri, c));
         let d = 56.0;
         Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
+            .spoj(&self.pas_nadpisu(ri))
+    }
+
+    /// Pás nadpisu radu na obrazovke – vpravo v ňom celý názov zameranej karty.
+    fn pas_nadpisu(&self, ri: usize) -> Obdlznik {
+        let st = &self.stupnica;
+        let h = st.text.velkost * (orchidea_pismo::HORE - orchidea_pismo::DOLE);
+        Obdlznik::novy(0.0, self.rady[ri].hore - self.posun_y - 16.0, W, h + 32.0)
     }
 
     /// Pás radu na obrazovke.
@@ -525,8 +533,28 @@ impl DomovS3 {
                     // kategórii plagáty patria (postreh vlastníka 6. 12. 13:39)
                     let z = hore + st.text.velkost;
                     let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
+                    let mut volne_od = self.lavy;
                     if nadpis_vidno && let Some(n) = nazov {
                         k.text(n, self.lavy, z, st.text, t.text);
+                        volne_od += k.sirka(n, st.text) + st.rozmer(32.0);
+                    }
+                    // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený)
+                    if cely
+                        && let Some((zr, zc)) = self.zameranie
+                        && zr == ri
+                        && let Some(p) = rad.polozky.get(zc).and_then(|id| self.polozka(id))
+                    {
+                        let (n, d) = nazov_a_podnazov(&k, j, p, f32::MAX, st.text);
+                        let txt = match d {
+                            Some(d) => format!("{n} · {d}"),
+                            None => n,
+                        };
+                        let miesto = W - TV_OKRAJ_X - volne_od;
+                        if miesto >= 4.0 * st.text.velkost {
+                            let txt = super::detail::skrat(&k, &txt, miesto, st.text);
+                            let w = k.sirka(&txt, st.text);
+                            k.text(&txt, W - TV_OKRAJ_X - w, z, st.text, t.text_druhy);
+                        }
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
