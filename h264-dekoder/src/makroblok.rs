@@ -1077,8 +1077,11 @@ impl DekoderRezu<'_> {
                 let p = intra::predikcia_8x8(info.rezimy[(b8 / 2) * 8 + (b8 % 2) * 2], su, 8)
                     .ok_or_else(|| chyba("Intra_8x8 bez suseda"))?;
                 let mut r = z.jas8[b8];
-                skaluj_8x8(&mut r, *qp, &self.kvant.ls8[0]);
-                transformuj_8x8(&mut r);
+                // blok bez koeficientov: zvyšok je nulový
+                if r.iter().any(|&v| v != 0) {
+                    skaluj_8x8(&mut r, *qp, &self.kvant.ls8[0]);
+                    transformuj_8x8(&mut r);
+                }
                 for y in 0..8 {
                     for x in 0..8 {
                         o.y[y0 + y + 1][x0 + x + 1] = (p[y * 8 + x] + r[y * 8 + x]).clamp(0, 255);
@@ -1119,8 +1122,10 @@ impl DekoderRezu<'_> {
                 let p = intra::predikcia_4x4(info.rezimy[by * 4 + bx], su, 8)
                     .ok_or_else(|| chyba("Intra_4x4 bez suseda"))?;
                 let mut r = z.jas[by * 4 + bx];
-                skaluj_4x4(&mut r, *qp, None, ls4);
-                transformuj_4x4(&mut r);
+                if r.iter().any(|&v| v != 0) {
+                    skaluj_4x4(&mut r, *qp, None, ls4);
+                    transformuj_4x4(&mut r);
+                }
                 for y in 0..4 {
                     for x in 0..4 {
                         o.y[y0 + y + 1][x0 + x + 1] = (p[y * 4 + x] + r[y * 4 + x]).clamp(0, 255);
