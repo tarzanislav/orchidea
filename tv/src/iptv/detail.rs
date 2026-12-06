@@ -190,6 +190,12 @@ impl DetailVod {
     }
 
     /// Plagát treba (raz).
+    /// Šírka plagátu v bodoch (hostiteľ ho pýta v tejto šírke × mierka režimu); `None` – plagát sa nekreslí
+    /// (veľké písmo).
+    pub fn sirka_plagatu(&self) -> Option<u32> {
+        self.roz.plagat.map(|o| o.w.ceil() as u32)
+    }
+
     pub fn potrebny_plagat(&mut self) -> bool {
         if !self.u.plagat || self.plagat.is_some() || self.plagat_ziadany || self.roz.plagat.is_none() {
             return false;

@@ -441,3 +441,18 @@ fn zalozka_zive_vrati_do_stanic() {
     assert_eq!(k(&mut b, Kluc::Ok).prikaz, None);
     assert_eq!(b.druh(), DruhVod::Filmy);
 }
+
+/// F 6. 12.: šírka karty pre hostiteľa (plagáty v presnom rozmere × mierka) – zodpovedá kreslenej karte.
+#[test]
+fn sirka_karty_pre_hostitela() {
+    for vp in VelkostPisma::VSETKY {
+        let o = KniznicaVod::nova(stupnica(vp), udaje(), DruhVod::Filmy);
+        let w = o.sirka_karty();
+        assert!(
+            w > 0 && (w as f32) < 1920.0 / o.stlpcov() as f32,
+            "{}: {w} pri {} stĺpcoch",
+            vp.text(),
+            o.stlpcov()
+        );
+    }
+}

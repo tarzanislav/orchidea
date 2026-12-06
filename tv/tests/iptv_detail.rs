@@ -71,6 +71,8 @@ fn k(o: &mut DetailVod, kl: Kluc) -> OdozvaDetailuVod {
 fn film_a_serial() {
     let mut f = DetailVod::novy(StupnicaTv::REFERENCNA, film());
     assert!(!f.je_serial());
+    // šírka plagátu pre hostiteľa (pýta ho v nej × mierka)
+    assert!(f.sirka_plagatu().is_some_and(|w| w > 100 && w < 600), "{:?}", f.sirka_plagatu());
     assert_eq!(f.zameranie().0, ZonaDetailuVod::Prehrat);
     assert!(f.potrebny_plagat());
     assert!(!f.potrebny_plagat(), "raz");

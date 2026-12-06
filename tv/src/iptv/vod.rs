@@ -276,6 +276,12 @@ impl KniznicaVod {
         self.roz.stlpcov
     }
 
+    /// Šírka karty plagátu v bodoch (F 6. 12.: hostiteľ pýta plagáty v tejto šírke × mierka režimu – po zhustení
+    /// mriežky menej bodov na stiahnutie a dekódovanie). Mení sa s rozložením (veľkosť písma, ľavý okraj).
+    pub fn sirka_karty(&self) -> u32 {
+        self.roz.karta_w.ceil() as u32
+    }
+
     pub fn pocet_plagatov(&self) -> usize {
         self.plagaty.len()
     }
