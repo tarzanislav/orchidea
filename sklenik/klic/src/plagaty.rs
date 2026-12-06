@@ -1,0 +1,1264 @@
+//! **H42 – spoločná rýchla služba plagátov** (vlákno A, 6. 12. 2026) pre obrazovky procesu `klic --tv`: S3 (domov,
+//! knižnica, detail), IPTV VOD (mriežka, detail) a doplnky (prehľad katalógov).
+//!
+//! Vlastník 6. 12. na 02 (X96 Max Plus): plagáty sa načítavali veľmi pomaly, ťažko sa v tom pohybovalo. Meranie
+//! na x86 (H42, 2 jadrá, `--release`): originál JPEG 1000 × 1500 → karta 240 bodov `plagat_z_bajtov` **70 ms**
+//! (dekódovanie 31 ms bez zmenšenia v DCT – podmienka „2 × cieľ“ – a dva Lanczosy v plávajúcej čiarke), nový
+//! overovač `https://` pre každý obrázok IPTV (`Overenie::mozilla`) **46 ms**, celé prekreslenie mriežky po každom
+//! plagáte **26 ms** (1080p); všetko po jednom za sebou v jednom vlákne. X96 [H] ≈ 5–8× pomalší.
+//!
+//! Služba ([`Plagaty`]):
+//! - **fronta s prioritou** – relácia pošle **celý zoznam** chýbajúcich plagátov obrazovky (C `potrebne_*` po
+//!   `zabudni_ziadosti` – viditeľné karty a najbližší rad, v poradí obrazovky); nový zoznam skupiny nahradí starý:
+//!   čo už nie je potrebné, sa zruší (nestiahne), poradie sa zmení podľa posunu. Rozbehnuté sťahovanie dobehne.
+//! - **súbežne** [`VLAKIEN`] spojenia (siet::http je „jedno spojenie = jedna požiadavka“ – keep-alive nevie, preto
+//!   aspoň súbežne); každé vlákno má vlastný sťahovač (overovač `https://` raz za hodinu, nie pre každý obrázok).
+//! - **dekódovanie priamo na veľkosť karty** ([`dekoduj`]): JPEG zmenšený už v DCT (1/2, 1/4, 1/8 – najmenší, ktorý
+//!   je ešte aspoň veľkosti karty), potom jedno **plošné priemerovanie** v lineárnom svetle (celé čísla a tabuľky).
+//! - **pamäť** dekódovaných plagátov v RAM (LRU, [`NAJVIAC_RAM`]) a **na karte** (`PLAGATY/` – zmenšené JPEG,
+//!   meno = odtlačok adresy bez podpisu, nikdy adresa; [`NAJVIAC_KARTA`], mažú sa najstaršie). Karta sa pripojí
+//!   na dávku čítaní alebo zápisov naraz (nie pre každý plagát).
+//! - **chladne:** vlákna s nízkou prioritou spia na podmienke – bez žiadosti nič nerobia; zápis na kartu až keď je
+//!   fronta prázdna (alebo po 12 plagátoch).
+//! - **súkromie:** adresy plagátov ani serverov nikdy do záznamu ani `Debug` – len počty a časy
+//!   (`TV plagáty: 24 ks (sieť 10, karta 4, pamäť 10), priemer 180 ms, najdlhšie 400 ms`).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
+use orchidea_tv::s3::Plagat;
+
+use crate::s3::MiestoS3;
+
+/// Súbežné sťahovania (a dekódovania) – 3 zo 4 jadier X96; jedno ostáva slučke obrazovky.
+pub const VLAKIEN: usize = 3;
+/// Najviac bajtov dekódovaných plagátov v RAM.
+pub const NAJVIAC_RAM: usize = 32 << 20;
+/// Najviac bajtov plagátov na karte (`PLAGATY/`).
+pub const NAJVIAC_KARTA: u64 = 64 << 20;
+/// Priečinok pamäte plagátov na oddiele karty (vedľa `S3/`, `IPTV/`).
+pub const PRIECINOK_PLAGATOV: &str = "PLAGATY";
+/// Najväčší stiahnutý obrázok (originál plagátu má stovky kB až jednotky MB).
+const NAJVIAC_BAJTOV: usize = 8 << 20;
+/// Zápis na kartu po toľkých nových plagátoch, aj keď fronta ešte nie je prázdna.
+const ZAPIS_PO: usize = 12;
+/// Najviac čítaní z karty počas jedného pripojenia.
+const CITANI_NARAZ: usize = 16;
+/// Kvalita zmenšeného JPEG na karte (90 – takmer nerozoznateľný; 240 × 360 ≈ 20 kB).
+const KVALITA_KARTY: u8 = 90;
+
+/// Skupina žiadostí (relácia, prípadne jej časť) – nový zoznam skupiny nahradí jej starý.
+pub type Skupina = &'static str;
+/// Doručenie plagátu: kľúč relácie (id položky) a plagát. Volá sa z vlákien služby.
+pub type Dorucenie = Arc<dyn Fn(&str, Plagat) + Send + Sync>;
+
+/// Žiadosť o plagát.
+#[derive(Clone)]
+pub struct Ziadost {
+    /// kľúč relácie (id položky) – vráti sa s plagátom
+    pub kluc: String,
+    /// adresy v poradí skúšania (napr. zmenšená zo servera, potom originál) – nikdy do záznamu
+    pub adresy: Vec<String>,
+    /// šírka plagátu v pixeloch (výška podľa pomeru strán; nikdy sa nezväčšuje)
+    pub sirka: usize,
+    /// kontrola každej adresy aj po presmerovaní (doplnky: nie miestna sieť); `None` = každá
+    pub povolena: Option<fn(&str) -> bool>,
+}
+
+impl std::fmt::Debug for Ziadost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Ziadost({} adries, šírka {})", self.adresy.len(), self.sirka)
+    }
+}
+
+impl Ziadost {
+    /// Kľúč pamäte: prvá adresa bez podpisu a parametrov veľkosti + šírka. Podpis (`sig`, `uid` …) sa môže meniť,
+    /// obrázok nie.
+    fn pamat(&self) -> String {
+        format!("{}#{}", kluc_adresy(self.adresy.first().map_or("", |a| a.as_str())), self.sirka)
+    }
+}
+
+/// Adresa bez parametrov podpisu a veľkosti (pre kľúč pamäte).
+pub fn kluc_adresy(adresa: &str) -> String {
+    const BEZ: [&str; 9] = ["sig", "signature", "uid", "exp", "expires", "token", "w", "h", "width"];
+    let Some((cesta, dotaz)) = adresa.split_once('?') else { return adresa.to_string() };
+    let ponechane: Vec<&str> = dotaz
+        .split('&')
+        .filter(|p| !BEZ.iter().any(|b| p.split('=').next().is_some_and(|m| m.eq_ignore_ascii_case(b))))
+        .collect();
+    if ponechane.is_empty() { cesta.to_string() } else { format!("{cesta}?{}", ponechane.join("&")) }
+}
+
+/// Odtlačok kľúča pamäte (FNV-1a 64 b, dvakrát s iným základom) – meno súboru na karte bez adresy.
+fn odtlacok(kluc: &str) -> String {
+    let fnv =
+        |zaklad: u64| kluc.bytes().fold(zaklad, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3));
+    format!("{:016x}{:08x}.jpg", fnv(0xcbf2_9ce4_8422_2325), fnv(0x84222325_cbf29ce4) as u32)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Dekódovanie na veľkosť karty
+// ---------------------------------------------------------------------------------------------------------------
+
+fn limity() -> Limity {
+    Limity { pixelov: 50_000_000, bajtov: 256 << 20, metadat: 8 << 20 }
+}
+
+/// Dekóduje obrázok (JPEG, PNG, WebP …) a zmenší ho na šírku `sirka` pixelov (pomer strán ostane, nezväčšuje
+/// sa). JPEG sa zmenší už pri dekódovaní (DCT 1/2–1/8 – najviac, aby bol ešte aspoň veľkosti karty), potom jedno
+/// plošné priemerovanie v lineárnom svetle. Alfa sa zloží na čiernu (ako `plagat_z_bajtov`). `None` = nepoznaný
+/// alebo poškodený súbor.
+pub fn dekoduj(data: &[u8], sirka: usize) -> Option<Plagat> {
+    use orchidea_formaty::{Format, jpeg};
+    let sirka = sirka.max(1);
+    let o = match orchidea_formaty::rozpoznaj(data) {
+        Some(Format::Jpeg) => {
+            let hl = jpeg::citaj_hlavicku(data).ok()?;
+            let vyska = vyska_pre(hl.sirka, hl.vyska, sirka);
+            let mierka = [8, 4, 2, 1]
+                .into_iter()
+                .find(|&m| hl.sirka / m >= sirka.min(hl.sirka) && hl.vyska / m >= vyska.min(hl.vyska))
+                .unwrap_or(1);
+            jpeg::citaj_zmensene(data, &limity(), mierka).ok()?
+        }
+        _ => orchidea_formaty::citaj(data, &limity()).ok()?,
+    };
+    let o = orchidea_formaty::nahlad::na_zobrazenie(o).ok()?;
+    let p = na_body(&o)?;
+    Some(zmensi_plosne(&p, sirka))
+}
+
+/// Výška pri šírke `sirka` (nezväčšuje sa).
+fn vyska_pre(w: usize, h: usize, sirka: usize) -> usize {
+    if sirka >= w { h } else { ((h as f64 * sirka as f64 / w as f64).round() as usize).max(1) }
+}
+
+/// 8-bitové sRGB (sivá, RGB, s alfou alebo bez) → 0xRRGGBB; alfa sa zloží na čiernu.
+fn na_body(o: &Obraz) -> Option<Plagat> {
+    let Vzorky::U8(v) = &o.vzorky else { return None };
+    let k = o.kanaly();
+    let farebnych = if o.alfa { k - 1 } else { k };
+    let body = v
+        .chunks_exact(k)
+        .map(|p| {
+            let a = if o.alfa { p[k - 1] as u32 } else { 255 };
+            let (r, g, b) = match (o.model, farebnych) {
+                (Model::Siva, _) | (_, 1) => (p[0], p[0], p[0]),
+                _ => (p[0], p[1], p[2]),
+            };
+            let s = |c: u8| (c as u32 * a + 127) / 255;
+            (s(r) << 16) | (s(g) << 8) | s(b)
+        })
+        .collect();
+    Some(Plagat { body, w: o.sirka, h: o.vyska })
+}
+
+/// sRGB (8 b) → lineárne svetlo 0–65535 (IEC 61966-2-1).
+fn tabulka_linearna() -> &'static [u16; 256] {
+    static T: OnceLock<[u16; 256]> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = [0u16; 256];
+        for (i, x) in t.iter_mut().enumerate() {
+            let c = i as f64 / 255.0;
+            let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            *x = (l * 65535.0).round() as u16;
+        }
+        t
+    })
+}
+
+/// Lineárne svetlo (12 b – 4096 stupňov) → sRGB 8 b.
+fn tabulka_srgb() -> &'static [u8; 4096] {
+    static T: OnceLock<[u8; 4096]> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = [0u8; 4096];
+        for (i, x) in t.iter_mut().enumerate() {
+            let l = (i as f64 + 0.5) / 4096.0;
+            let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            *x = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        t
+    })
+}
+
+/// Váhy plošného priemerovania jednej osi: pre každý výstupný bod prvý vstupný index a váhy (súčet 65536) – podiel
+/// plochy vstupného bodu, ktorú výstupný bod pokrýva.
+fn vahy_plochy(vstup: usize, vystup: usize) -> Vec<(usize, Vec<u32>)> {
+    let krok = vstup as f64 / vystup as f64;
+    (0..vystup)
+        .map(|x| {
+            let (od, po) = (x as f64 * krok, (x as f64 + 1.0) * krok);
+            let (i0, i1) = (od.floor() as usize, (po.ceil() as usize).min(vstup));
+            let mut w: Vec<u32> = (i0..i1)
+                .map(|i| {
+                    let pokryva = (po.min(i as f64 + 1.0) - od.max(i as f64)).max(0.0);
+                    (pokryva / krok * 65536.0).round() as u32
+                })
+                .collect();
+            // zaokrúhlenie: súčet presne 65536 (jednofarebná plocha ostane presne)
+            let s: u32 = w.iter().sum();
+            if let Some(m) = w.iter_mut().max() {
+                *m = (*m + 65536).saturating_sub(s);
+            }
+            (i0, w)
+        })
+        .collect()
+}
+
+/// Zmenší plagát na šírku `sirka` plošným priemerovaním v lineárnom svetle (oddeliteľne: riadky, potom stĺpce).
+/// Menší plagát sa nezväčšuje.
+pub fn zmensi_plosne(p: &Plagat, sirka: usize) -> Plagat {
+    if sirka >= p.w || p.w == 0 || p.h == 0 {
+        return p.clone();
+    }
+    let (w, h) = (sirka.max(1), vyska_pre(p.w, p.h, sirka));
+    let lin = tabulka_linearna();
+    let srgb = tabulka_srgb();
+    // vodorovne: lineárne 0–65535 → súčty s váhou /65536
+    let vx = vahy_plochy(p.w, w);
+    let mut medzi = vec![[0u32; 3]; w * p.h];
+    for y in 0..p.h {
+        let riadok = &p.body[y * p.w..(y + 1) * p.w];
+        for (x, (od, vahy)) in vx.iter().enumerate() {
+            let mut s = [0u64; 3];
+            for (j, &v) in vahy.iter().enumerate() {
+                let b = riadok[od + j];
+                s[0] += v as u64 * lin[((b >> 16) & 0xFF) as usize] as u64;
+                s[1] += v as u64 * lin[((b >> 8) & 0xFF) as usize] as u64;
+                s[2] += v as u64 * lin[(b & 0xFF) as usize] as u64;
+            }
+            medzi[y * w + x] = s.map(|c| (c >> 16) as u32);
+        }
+    }
+    // zvislo a späť do sRGB (12-bitový index tabuľky)
+    let vy = vahy_plochy(p.h, h);
+    let mut body = vec![0u32; w * h];
+    for (y, (od, vahy)) in vy.iter().enumerate() {
+        for x in 0..w {
+            let mut s = [0u64; 3];
+            for (j, &v) in vahy.iter().enumerate() {
+                for (sc, &mc) in s.iter_mut().zip(&medzi[(od + j) * w + x]) {
+                    *sc += v as u64 * mc as u64;
+                }
+            }
+            let k = |c: u64| srgb[((c >> 16) >> 4).min(4095) as usize] as u32;
+            body[y * w + x] = (k(s[0]) << 16) | (k(s[1]) << 8) | k(s[2]);
+        }
+    }
+    Plagat { body, w, h }
+}
+
+/// Plagát → zmenšený JPEG pre kartu.
+fn na_jpeg(p: &Plagat) -> Option<Vec<u8>> {
+    let v: Vec<u8> = p.body.iter().flat_map(|b| [(b >> 16) as u8, (b >> 8) as u8, *b as u8]).collect();
+    let o = Obraz::novy(p.w, p.h, Model::Rgb, false, Vzorky::U8(v)).ok()?;
+    let n = orchidea_formaty::jpeg::NastavenieJpeg { kvalita: KVALITA_KARTY, ..Default::default() };
+    orchidea_formaty::jpeg::zapis(&o, &n).ok()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sťahovanie
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Sťahovač jedného vlákna služby. Chyba je len druh (bez adresy). `povolena` sa skúsi na každú adresu, aj po
+/// presmerovaní.
+pub trait Stahovac {
+    fn stiahni(
+        &mut self,
+        adresa: &str,
+        najviac: usize,
+        povolena: Option<fn(&str) -> bool>,
+    ) -> Result<Vec<u8>, &'static str>;
+}
+
+/// Vytvorí sťahovač pre vlákno služby (v prevádzke [`StahovacSiete`], v skúškach server v pamäti).
+pub type VytvorStahovac = Arc<dyn Fn() -> Box<dyn Stahovac> + Send + Sync>;
+
+/// Sťahovanie cez sieť KLÍČA: mená prekladá systém (a `.local` mDNS), `https://` s overením servera zoznamom
+/// autorít Mozilla a **časom zo siete** (R435) – overovač sa vytvorí raz a obnoví po hodine, nie pre každý obrázok.
+#[derive(Default)]
+pub struct StahovacSiete {
+    overenie: Option<(orchidea_siet::x509::Overenie, Instant)>,
+}
+
+/// Najviac presmerovaní pri plagáte.
+const PRESMEROVANI: usize = 3;
+
+impl Stahovac for StahovacSiete {
+    fn stiahni(
+        &mut self,
+        adresa: &str,
+        najviac: usize,
+        povolena: Option<fn(&str) -> bool>,
+    ) -> Result<Vec<u8>, &'static str> {
+        use orchidea_siet::dns::ChybaPrekladu;
+        use orchidea_siet::http;
+        let mut url = http::Url::rozober(adresa).map_err(|_| "adresa")?;
+        let mut preloz = |meno: &str| {
+            http::preloz_systemom(meno)
+                .map_err(|e| http::Chyba::Preklad(ChybaPrekladu::Zlyhanie(e.to_string())))
+        };
+        for _ in 0..=PRESMEROVANI {
+            if povolena.is_some_and(|f| !f(&url.to_string())) {
+                return Err("adresa");
+            }
+            if url.zabezpecene
+                && self.overenie.as_ref().is_none_or(|(_, od)| od.elapsed() > Duration::from_secs(3600))
+            {
+                let t = crate::s3::cakaj_na_cas().ok_or("bez času zo siete")?;
+                self.overenie = Some((orchidea_siet::x509::Overenie::mozilla(t).0, Instant::now()));
+            }
+            let n = http::Nastavenie {
+                cakanie: Duration::from_secs(10),
+                necinnost: Duration::from_secs(15),
+                presmerovani: 0,
+                overenie: self.overenie.as_ref().map(|(o, _)| o as &dyn orchidea_siet::tls::Overovac),
+            };
+            let mut o =
+                http::ziadaj_raz(&url, &[("Accept", "image/*")], &mut preloz, &n).map_err(|_| "sieť")?;
+            match (o.hlavicka.stav, o.hlavicka.pole("location")) {
+                (200..=299, _) => return o.telo.cele(najviac).map_err(|_| "sieť"),
+                (301 | 302 | 303 | 307 | 308, Some(kam)) => {
+                    let novy = url.spoj(kam).map_err(|_| "adresa")?;
+                    // nikdy zo zabezpečeného na nezabezpečené
+                    if url.zabezpecene && !novy.zabezpecene {
+                        return Err("presmerovanie");
+                    }
+                    url = novy;
+                }
+                _ => return Err("HTTP"),
+            }
+        }
+        Err("presmerovanie")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Služba
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Úloha vo fronte.
+struct Uloha {
+    skupina: Skupina,
+    z: Ziadost,
+    pamat: String,
+    od: Instant,
+}
+
+/// Čakateľ na plagát, ktorý sa práve sťahuje.
+type Cakatel = (Skupina, String, Instant);
+
+/// Pamäť dekódovaných plagátov v RAM (LRU podľa poradia použitia).
+#[derive(Default)]
+struct PamatRam {
+    mapa: HashMap<String, (Plagat, u64)>,
+    bajtov: usize,
+    takt: u64,
+}
+
+impl PamatRam {
+    fn daj(&mut self, k: &str) -> Option<Plagat> {
+        self.takt += 1;
+        let t = self.takt;
+        self.mapa.get_mut(k).map(|(p, kedy)| {
+            *kedy = t;
+            p.clone()
+        })
+    }
+
+    fn vloz(&mut self, k: String, p: Plagat, limit: usize) {
+        self.takt += 1;
+        self.bajtov += p.body.len() * 4;
+        if let Some((s, _)) = self.mapa.insert(k, (p, self.takt)) {
+            self.bajtov -= s.body.len() * 4;
+        }
+        while self.bajtov > limit && self.mapa.len() > 1 {
+            let Some(k) = self.mapa.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            if let Some((s, _)) = self.mapa.remove(&k) {
+                self.bajtov -= s.body.len() * 4;
+            }
+        }
+    }
+}
+
+/// Štatistika jednej dávky (od prvej žiadosti po prázdnu frontu) – do záznamu len počty a časy.
+#[derive(Default)]
+struct Statistika {
+    siet: usize,
+    karta: usize,
+    ram: usize,
+    chyby: usize,
+    ms_spolu: u128,
+    ms_najviac: u128,
+}
+
+impl Statistika {
+    fn dorucene(&mut self, od: Instant) {
+        let ms = od.elapsed().as_millis();
+        self.ms_spolu += ms;
+        self.ms_najviac = self.ms_najviac.max(ms);
+    }
+
+    fn pocet(&self) -> usize {
+        self.siet + self.karta + self.ram
+    }
+
+    fn riadok(&self) -> Option<String> {
+        let n = self.pocet();
+        (n + self.chyby > 0).then(|| {
+            format!(
+                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}), priemer {} ms, najdlhšie {} ms",
+                self.siet,
+                self.karta,
+                self.ram,
+                if self.chyby > 0 { format!(", chyby {}", self.chyby) } else { String::new() },
+                self.ms_spolu / n.max(1) as u128,
+                self.ms_najviac
+            )
+        })
+    }
+}
+
+/// Stav pamäte na karte.
+#[derive(Default)]
+struct StavKarty {
+    /// súbory na karte: meno → (bajty, čas zápisu); `None` = ešte nečítané
+    index: Option<HashMap<String, (u64, SystemTime)>>,
+    /// zmenšené JPEG na zápis (meno, bajty)
+    na_zapis: Vec<(String, Vec<u8>)>,
+    /// karta nejde – do konca behu bez nej
+    vypnuta: bool,
+}
+
+struct Stav {
+    fronta: VecDeque<Uloha>,
+    bezi: HashMap<String, Vec<Cakatel>>,
+    zlyhane: HashSet<String>,
+    ram: PamatRam,
+    dorucenie: HashMap<Skupina, Dorucenie>,
+    karta: StavKarty,
+    stat: Statistika,
+    /// vlákna, ktoré práve pracujú (sťahujú, čítajú kartu)
+    pracuje: usize,
+    koniec: bool,
+}
+
+struct Vnutro {
+    stav: Mutex<Stav>,
+    zmena: Condvar,
+    stahovac: VytvorStahovac,
+    karta: Option<Box<dyn MiestoS3 + Send + Sync>>,
+    zaznam: Box<dyn Fn(String) + Send + Sync>,
+    limit_ram: usize,
+    limit_karta: u64,
+}
+
+/// Služba plagátov (klon zdieľa tú istú službu).
+#[derive(Clone)]
+pub struct Plagaty {
+    v: Arc<Vnutro>,
+}
+
+impl std::fmt::Debug for Plagaty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = self.v.stav();
+        write!(f, "Plagaty(fronta {}, beží {}, v pamäti {})", s.fronta.len(), s.bezi.len(), s.ram.mapa.len())
+    }
+}
+
+/// Spoločná služba procesu `klic --tv` (S3, IPTV a doplnky ju zdieľajú – jedna pamäť, jedna karta).
+static SLUZBA: OnceLock<Plagaty> = OnceLock::new();
+
+/// Spustí spoločnú službu procesu (raz; ďalšie volanie nič). `karta` = oddiel karty (`PLAGATY/`), `None` = len RAM.
+pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
+    SLUZBA.get_or_init(|| {
+        let karta = karta.map(|o| Box::new(MiestoPlagatov(o)) as Box<dyn MiestoS3 + Send + Sync>);
+        Plagaty::spusti(
+            VLAKIEN,
+            Arc::new(|| Box::new(StahovacSiete::default()) as Box<dyn Stahovac>),
+            karta,
+            Box::new(|r| println!("TV {r}")),
+        )
+    });
+}
+
+/// Spoločná služba, ak beží (v skúškach vlákien nie – tie sťahujú po starom).
+pub fn sluzba() -> Option<&'static Plagaty> {
+    SLUZBA.get()
+}
+
+/// Priečinok `PLAGATY/` na oddiele karty (pripojí sa len na čas dávky).
+#[derive(Debug, Clone)]
+pub struct MiestoPlagatov(pub crate::s3::OddielKarty);
+
+impl MiestoS3 for MiestoPlagatov {
+    fn otvor(&self) -> io::Result<crate::s3::Otvorene> {
+        self.0.otvor_priecinok(PRIECINOK_PLAGATOV)
+    }
+}
+
+impl Vnutro {
+    fn stav(&self) -> MutexGuard<'_, Stav> {
+        self.stav.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Plagaty {
+    /// Spustí službu s `vlakien` vláknami (nízka priorita). `zaznam` dostane riadky bez adries.
+    pub fn spusti(
+        vlakien: usize,
+        stahovac: VytvorStahovac,
+        karta: Option<Box<dyn MiestoS3 + Send + Sync>>,
+        zaznam: Box<dyn Fn(String) + Send + Sync>,
+    ) -> Plagaty {
+        Self::s_limitmi(vlakien, stahovac, karta, zaznam, NAJVIAC_RAM, NAJVIAC_KARTA)
+    }
+
+    fn s_limitmi(
+        vlakien: usize,
+        stahovac: VytvorStahovac,
+        karta: Option<Box<dyn MiestoS3 + Send + Sync>>,
+        zaznam: Box<dyn Fn(String) + Send + Sync>,
+        limit_ram: usize,
+        limit_karta: u64,
+    ) -> Plagaty {
+        let v = Arc::new(Vnutro {
+            stav: Mutex::new(Stav {
+                fronta: VecDeque::new(),
+                bezi: HashMap::new(),
+                zlyhane: HashSet::new(),
+                ram: PamatRam::default(),
+                dorucenie: HashMap::new(),
+                karta: StavKarty::default(),
+                stat: Statistika::default(),
+                pracuje: 0,
+                koniec: false,
+            }),
+            zmena: Condvar::new(),
+            stahovac,
+            karta,
+            zaznam,
+            limit_ram,
+            limit_karta,
+        });
+        for i in 0..vlakien.max(1) {
+            let v = Arc::clone(&v);
+            let _ = std::thread::Builder::new().name(format!("plagaty-{i}")).spawn(move || {
+                let _ = crate::sys::nizka_priorita();
+                pracuj(&v);
+            });
+        }
+        Plagaty { v }
+    }
+
+    /// Nový zoznam chýbajúcich plagátov skupiny (v poradí priority – viditeľné najprv). Nahradí starý zoznam
+    /// skupiny: čo v ňom už nie je, sa zruší; nová skupina ide pred ostatné. Plagát z RAM sa doručí hneď (v tomto
+    /// vlákne), rozbehnutý dobehne a doručí sa aj tejto žiadosti.
+    pub fn nastav(&self, skupina: Skupina, dorucenie: Dorucenie, ziadosti: Vec<Ziadost>) {
+        let mut hned = Vec::new();
+        {
+            let mut s = self.v.stav();
+            s.dorucenie.insert(skupina, dorucenie.clone());
+            let ostatne: VecDeque<Uloha> =
+                std::mem::take(&mut s.fronta).into_iter().filter(|u| u.skupina != skupina).collect();
+            let teraz = Instant::now();
+            let mut v_zozname = HashSet::new();
+            for z in ziadosti {
+                let pamat = z.pamat();
+                if !v_zozname.insert((pamat.clone(), z.kluc.clone())) || s.zlyhane.contains(&pamat) {
+                    continue;
+                }
+                if let Some(p) = s.ram.daj(&pamat) {
+                    s.stat.ram += 1;
+                    hned.push((z.kluc, p));
+                } else if let Some(c) = s.bezi.get_mut(&pamat) {
+                    if !c.iter().any(|(sk, k, _)| *sk == skupina && *k == z.kluc) {
+                        c.push((skupina, z.kluc, teraz));
+                    }
+                } else {
+                    s.fronta.push_back(Uloha { skupina, z, pamat, od: teraz });
+                }
+            }
+            s.fronta.extend(ostatne);
+            if !s.fronta.is_empty() {
+                self.v.zmena.notify_all();
+            }
+        }
+        for (k, p) in hned {
+            dorucenie(&k, p);
+        }
+    }
+
+    /// Počet žiadostí vo fronte (skúšky).
+    #[cfg(test)]
+    fn vo_fronte(&self) -> usize {
+        self.v.stav().fronta.len()
+    }
+}
+
+/// Koniec služby (skúšky): vlákna dobehnú a skončia.
+#[cfg(test)]
+impl Plagaty {
+    fn skonci(&self) {
+        self.v.stav().koniec = true;
+        self.v.zmena.notify_all();
+    }
+}
+
+/// Práca jedného vlákna služby.
+fn pracuj(v: &Vnutro) {
+    let mut stahovac: Option<Box<dyn Stahovac>> = None;
+    loop {
+        // čo robiť: úloha z fronty, alebo zápis na kartu (fronta prázdna), inak spať
+        let (uloha, zapis) = {
+            let mut s = v.stav();
+            loop {
+                if s.koniec {
+                    return;
+                }
+                if let Some(u) = s.fronta.pop_front() {
+                    break (Some(u), Vec::new());
+                }
+                if !s.karta.na_zapis.is_empty() && s.pracuje == 0 {
+                    break (None, std::mem::take(&mut s.karta.na_zapis));
+                }
+                s = v.zmena.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if !zapis.is_empty() {
+            zapis_na_kartu(v, zapis);
+            continue;
+        }
+        let Some(u) = uloha else { continue };
+        // medzitým ho mohlo doniesť iné vlákno, alebo ho práve nesie
+        let dalsie = {
+            let mut s = v.stav();
+            if let Some(p) = s.ram.daj(&u.pamat) {
+                s.stat.ram += 1;
+                s.stat.dorucene(u.od);
+                let d = s.dorucenie.get(u.skupina).cloned();
+                drop(s);
+                if let Some(d) = d {
+                    d(&u.z.kluc, p);
+                }
+                continue;
+            }
+            if let Some(c) = s.bezi.get_mut(&u.pamat) {
+                c.push((u.skupina, u.z.kluc.clone(), u.od));
+                continue;
+            }
+            s.bezi.insert(u.pamat.clone(), vec![(u.skupina, u.z.kluc.clone(), u.od)]);
+            s.pracuje += 1;
+            // ďalšie úlohy z fronty, ktoré sú na karte – jedno pripojenie pre všetky
+            let mut dalsie = Vec::new();
+            if let Some(index) = s.karta.index.as_ref().filter(|_| v.karta.is_some()) {
+                let na_karte: Vec<usize> = s
+                    .fronta
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| {
+                        index.contains_key(&odtlacok(&x.pamat)) && !s.bezi.contains_key(&x.pamat)
+                    })
+                    .map(|(i, _)| i)
+                    .take(CITANI_NARAZ - 1)
+                    .collect();
+                for i in na_karte.into_iter().rev() {
+                    if let Some(x) = s.fronta.remove(i) {
+                        dalsie.push(x);
+                    }
+                }
+                dalsie.reverse();
+                for x in &dalsie {
+                    s.bezi.insert(x.pamat.clone(), vec![(x.skupina, x.z.kluc.clone(), x.od)]);
+                }
+            }
+            dalsie
+        };
+        // karta (dávka), potom sieť
+        let mut ulohy = vec![u];
+        ulohy.extend(dalsie);
+        let z_karty = citaj_z_karty(v, &ulohy);
+        for (u, p) in ulohy.into_iter().zip(z_karty) {
+            let (p, zdroj) = match p {
+                Some(p) => (Some(p), Zdroj::Karta),
+                None => {
+                    let s = stahovac.get_or_insert_with(|| (v.stahovac)());
+                    (stiahni(s.as_mut(), &u.z), Zdroj::Siet)
+                }
+            };
+            hotovo(v, &u, p, zdroj);
+        }
+        let mut s = v.stav();
+        s.pracuje -= 1;
+        if s.pracuje == 0 && s.fronta.is_empty() {
+            if let Some(r) = s.stat.riadok() {
+                (v.zaznam)(r);
+            }
+            s.stat = Statistika::default();
+            if !s.karta.na_zapis.is_empty() {
+                v.zmena.notify_all();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zdroj {
+    Karta,
+    Siet,
+}
+
+/// Stiahne a dekóduje plagát: adresy v poradí, prvá, ktorá sa stiahne aj dekóduje.
+fn stiahni(s: &mut dyn Stahovac, z: &Ziadost) -> Option<Plagat> {
+    z.adresy
+        .iter()
+        .find_map(|a| s.stiahni(a, NAJVIAC_BAJTOV, z.povolena).ok().and_then(|b| dekoduj(&b, z.sirka)))
+}
+
+/// Výsledok úlohy: do RAM, na zápis na kartu (zo siete) a všetkým čakateľom.
+fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
+    let jpeg = match (&p, zdroj) {
+        (Some(p), Zdroj::Siet) if v.karta.is_some() => na_jpeg(p),
+        _ => None,
+    };
+    let mut s = v.stav();
+    let cakatelia = s.bezi.remove(&u.pamat).unwrap_or_default();
+    let Some(p) = p else {
+        s.stat.chyby += 1;
+        s.zlyhane.insert(u.pamat.clone());
+        return;
+    };
+    for (_, _, od) in &cakatelia {
+        match zdroj {
+            Zdroj::Karta => s.stat.karta += 1,
+            Zdroj::Siet => s.stat.siet += 1,
+        }
+        s.stat.dorucene(*od);
+    }
+    s.ram.vloz(u.pamat.clone(), p.clone(), v.limit_ram);
+    if let Some(j) = jpeg
+        && !s.karta.vypnuta
+    {
+        s.karta.na_zapis.push((odtlacok(&u.pamat), j));
+        if s.karta.na_zapis.len() >= ZAPIS_PO {
+            let z = std::mem::take(&mut s.karta.na_zapis);
+            drop(s);
+            zapis_na_kartu(v, z);
+            s = v.stav();
+        }
+    }
+    let dorucit: Vec<(Dorucenie, String)> =
+        cakatelia.into_iter().filter_map(|(sk, k, _)| s.dorucenie.get(sk).cloned().map(|d| (d, k))).collect();
+    drop(s);
+    for (d, k) in dorucit {
+        d(&k, p.clone());
+    }
+}
+
+/// Načíta zoznam súborov na karte (raz), potom plagáty úloh, ktoré na karte sú – jedno pripojenie.
+fn citaj_z_karty(v: &Vnutro, ulohy: &[Uloha]) -> Vec<Option<Plagat>> {
+    let mut vysledok: Vec<Option<Plagat>> = ulohy.iter().map(|_| None).collect();
+    let Some(miesto) = v.karta.as_ref() else { return vysledok };
+    let (treba_index, mena): (bool, Vec<Option<String>>) = {
+        let s = v.stav();
+        if s.karta.vypnuta {
+            return vysledok;
+        }
+        let mena = ulohy
+            .iter()
+            .map(|u| {
+                let m = odtlacok(&u.pamat);
+                let je = s.karta.index.as_ref().is_none_or(|i| i.contains_key(&m));
+                je.then_some(m)
+            })
+            .collect();
+        (s.karta.index.is_none(), mena)
+    };
+    if !treba_index && mena.iter().all(Option::is_none) {
+        return vysledok;
+    }
+    let o = match miesto.otvor() {
+        Ok(o) => o,
+        Err(e) => {
+            vypni_kartu(v, &e);
+            return vysledok;
+        }
+    };
+    let index = if treba_index { Some(citaj_index(o.priecinok())) } else { None };
+    let mut chybne = Vec::new();
+    for (i, m) in mena.iter().enumerate() {
+        let Some(m) = m else { continue };
+        if index.as_ref().is_some_and(|x| !x.contains_key(m)) {
+            continue;
+        }
+        let p = fs::read(o.priecinok().join(m)).ok().and_then(|b| dekoduj(&b, ulohy[i].z.sirka));
+        if p.is_none() {
+            chybne.push(m.clone());
+            let _ = fs::remove_file(o.priecinok().join(m));
+        }
+        vysledok[i] = p;
+    }
+    drop(o);
+    let mut s = v.stav();
+    if let Some(x) = index {
+        s.karta.index.get_or_insert(x);
+    }
+    if let Some(x) = s.karta.index.as_mut() {
+        for m in chybne {
+            x.remove(&m);
+        }
+    }
+    vysledok
+}
+
+/// Súbory pamäte plagátov v priečinku (len naše mená – odtlačok `.jpg`).
+fn citaj_index(p: &Path) -> HashMap<String, (u64, SystemTime)> {
+    let Ok(rd) = fs::read_dir(p) else { return HashMap::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let m = e.file_name().into_string().ok()?;
+            let md = e.metadata().ok()?;
+            (md.is_file() && m.len() == 28 && m.ends_with(".jpg"))
+                .then(|| (m, (md.len(), md.modified().unwrap_or(SystemTime::UNIX_EPOCH))))
+        })
+        .collect()
+}
+
+/// Zapíše zmenšené plagáty na kartu (jedno pripojenie) a zmaže najstaršie nad limit.
+fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
+    let Some(miesto) = v.karta.as_ref() else { return };
+    let o = match miesto.otvor() {
+        Ok(o) => o,
+        Err(e) => return vypni_kartu(v, &e),
+    };
+    let index = if v.stav().karta.index.is_none() { Some(citaj_index(o.priecinok())) } else { None };
+    let mut zapisane = Vec::new();
+    let mut chyba = None;
+    for (m, b) in zapis {
+        match fs::write(o.priecinok().join(&m), &b) {
+            Ok(()) => zapisane.push((m, b.len() as u64)),
+            Err(e) => {
+                chyba = Some(e);
+                break;
+            }
+        }
+    }
+    let mut s = v.stav();
+    if let Some(x) = index {
+        s.karta.index.get_or_insert(x);
+    }
+    let teraz = SystemTime::now();
+    let ix = s.karta.index.get_or_insert_with(HashMap::new);
+    for (m, n) in zapisane {
+        ix.insert(m, (n, teraz));
+    }
+    // limit: najstaršie preč
+    let mut spolu: u64 = ix.values().map(|(n, _)| n).sum();
+    let mut zmaz = Vec::new();
+    if spolu > v.limit_karta {
+        let mut podla_veku: Vec<(String, u64, SystemTime)> =
+            ix.iter().map(|(m, (n, t))| (m.clone(), *n, *t)).collect();
+        podla_veku.sort_by_key(|(_, _, t)| *t);
+        for (m, n, _) in podla_veku {
+            if spolu <= v.limit_karta * 9 / 10 {
+                break;
+            }
+            spolu -= n;
+            ix.remove(&m);
+            zmaz.push(m);
+        }
+    }
+    drop(s);
+    for m in &zmaz {
+        let _ = fs::remove_file(o.priecinok().join(m));
+    }
+    drop(o);
+    if let Some(e) = chyba {
+        vypni_kartu(v, &e);
+    }
+}
+
+/// Karta nejde (nepripojí sa, plná, len na čítanie) – do konca behu len RAM; jeden riadok do záznamu.
+fn vypni_kartu(v: &Vnutro, e: &io::Error) {
+    let mut s = v.stav();
+    if !s.karta.vypnuta {
+        s.karta.vypnuta = true;
+        s.karta.na_zapis.clear();
+        drop(s);
+        (v.zaznam)(format!("plagáty: karta nejde ({:?}) – len pamäť RAM", e.kind()));
+    }
+}
+
+#[cfg(test)]
+mod skusky {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Skúšobný obrázok PNG `w × h` (prechod) – bajty.
+    fn png(w: usize, h: usize) -> Vec<u8> {
+        let v: Vec<u8> =
+            (0..w * h).flat_map(|i| [((i % w) * 255 / w) as u8, ((i / w) * 255 / h) as u8, 90]).collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+    }
+
+    fn jpeg(w: usize, h: usize, pruhy: bool) -> Vec<u8> {
+        let v: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let b = if pruhy && (i % w / 7).is_multiple_of(2) { 40 } else { 200 };
+                [((i % w) * 255 / w) as u8, ((i / w) * 255 / h) as u8, b]
+            })
+            .collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::jpeg::zapis(&o, &Default::default()).unwrap()
+    }
+
+    /// Server v pamäti: adresa → obrázok, oneskorenie, počítadlo žiadostí a najviac súbežných.
+    #[derive(Default)]
+    struct Server {
+        obrazky: Mutex<HashMap<String, Vec<u8>>>,
+        oneskorenie: Duration,
+        ziadosti: Mutex<Vec<String>>,
+        naraz: AtomicUsize,
+        najviac_naraz: AtomicUsize,
+    }
+
+    struct StahovacServera(Arc<Server>);
+
+    impl Stahovac for StahovacServera {
+        fn stiahni(
+            &mut self,
+            a: &str,
+            _: usize,
+            povolena: Option<fn(&str) -> bool>,
+        ) -> Result<Vec<u8>, &'static str> {
+            let s = &self.0;
+            if povolena.is_some_and(|f| !f(a)) {
+                return Err("adresa");
+            }
+            let n = s.naraz.fetch_add(1, Ordering::SeqCst) + 1;
+            s.najviac_naraz.fetch_max(n, Ordering::SeqCst);
+            s.ziadosti.lock().unwrap().push(a.to_string());
+            std::thread::sleep(s.oneskorenie);
+            s.naraz.fetch_sub(1, Ordering::SeqCst);
+            s.obrazky.lock().unwrap().get(a).cloned().ok_or("HTTP")
+        }
+    }
+
+    fn server(n: usize, oneskorenie_ms: u64) -> Arc<Server> {
+        let s = Server { oneskorenie: Duration::from_millis(oneskorenie_ms), ..Default::default() };
+        let b = png(60, 90);
+        for i in 0..n {
+            s.obrazky.lock().unwrap().insert(format!("http://s/p{i}.png?sig=x{i}"), b.clone());
+        }
+        Arc::new(s)
+    }
+
+    fn sluzba(s: &Arc<Server>, vlakien: usize, karta: Option<&Path>) -> Plagaty {
+        let s2 = Arc::clone(s);
+        Plagaty::s_limitmi(
+            vlakien,
+            Arc::new(move || Box::new(StahovacServera(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            karta.map(|p| Box::new(crate::s3::Priecinok(p.to_path_buf())) as Box<dyn MiestoS3 + Send + Sync>),
+            Box::new(|r| assert!(!r.contains("http"), "{r}")),
+            NAJVIAC_RAM,
+            NAJVIAC_KARTA,
+        )
+    }
+
+    fn z(i: usize) -> Ziadost {
+        Ziadost {
+            kluc: format!("k{i}"),
+            adresy: vec![format!("http://s/p{i}.png?sig=x{i}")],
+            sirka: 30,
+            povolena: None,
+        }
+    }
+
+    /// Doručenia do kanála.
+    fn kanal() -> (Dorucenie, std::sync::mpsc::Receiver<(String, Plagat)>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        (Arc::new(move |k: &str, p| tx.lock().unwrap().send((k.to_string(), p)).unwrap()), rx)
+    }
+
+    fn prijmi(rx: &std::sync::mpsc::Receiver<(String, Plagat)>, n: usize) -> Vec<String> {
+        (0..n).map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("plagát").0).collect()
+    }
+
+    #[test]
+    fn kluc_bez_podpisu_a_odtlacok() {
+        assert_eq!(kluc_adresy("http://s/api/i/1?uid=u&sig=s&w=240"), "http://s/api/i/1");
+        assert_eq!(kluc_adresy("http://s/i/1?tag=3&sig=s"), "http://s/i/1?tag=3");
+        assert_eq!(kluc_adresy("http://s/a.jpg"), "http://s/a.jpg");
+        let m = odtlacok("http://s/a.jpg#240");
+        assert_eq!(m.len(), 28);
+        assert!(m[..24].chars().all(|c| c.is_ascii_hexdigit()), "{m}");
+        assert_ne!(m, odtlacok("http://s/a.jpg#200"));
+        let d = format!("{:?}", z(1));
+        assert!(!d.contains("http"), "{d}");
+    }
+
+    #[test]
+    fn zmensenie_plosne_zachova_farbu_a_pomer() {
+        let p = Plagat { body: vec![0x80_40_C0; 100 * 150], w: 100, h: 150 };
+        let q = zmensi_plosne(&p, 37);
+        assert_eq!((q.w, q.h), (37, 56));
+        assert!(q.body.iter().all(|&b| b == 0x80_40_C0), "{:06x}", q.body[0]);
+        // nezväčšuje
+        assert_eq!(zmensi_plosne(&p, 300).w, 100);
+        // šachovnica čierna/biela → priemer v lineárnom svetle ≈ sRGB 188 (nie 128)
+        let s = Plagat {
+            body: (0..64 * 64).map(|i| if (i % 64 + i / 64) % 2 == 0 { 0 } else { 0xFF_FF_FF }).collect(),
+            w: 64,
+            h: 64,
+        };
+        let q = zmensi_plosne(&s, 8);
+        let g = q.body[27] & 0xFF;
+        assert!((186..=190).contains(&g), "{g}");
+    }
+
+    #[test]
+    fn dekodovanie_na_velkost_karty() {
+        // JPEG 960 × 1440 → 240: zmenšenie v DCT 1/4 (240 × 360) a bez ďalšieho zmenšenia
+        let p = dekoduj(&jpeg(960, 1440, true), 240).unwrap();
+        assert_eq!((p.w, p.h), (240, 360));
+        // JPEG 1000 × 1500 → 240: DCT 1/4 (250 × 375) a plošné zmenšenie
+        let p = dekoduj(&jpeg(1000, 1500, true), 240).unwrap();
+        assert_eq!((p.w, p.h), (240, 360));
+        let p = dekoduj(&jpeg(1000, 1500, false), 240).unwrap();
+        // farba ostane (porovnanie s Lanczosom `plagat_z_bajtov` na prechode)
+        let l = orchidea_tv::s3::plagat_z_bajtov(&jpeg(1000, 1500, false), 240).unwrap();
+        let rozdiel: u64 = p
+            .body
+            .iter()
+            .zip(&l.body)
+            .map(|(a, b)| {
+                (0..3)
+                    .map(|i| ((a >> (8 * i) & 0xFF) as i64 - (b >> (8 * i) & 0xFF) as i64).unsigned_abs())
+                    .sum::<u64>()
+            })
+            .sum::<u64>()
+            / (p.body.len() as u64 * 3);
+        assert!(rozdiel < 12, "priemerný rozdiel {rozdiel}");
+        // malý sa nezväčšuje, PNG a WebP
+        let p = dekoduj(&png(120, 180), 240).unwrap();
+        assert_eq!((p.w, p.h), (120, 180));
+        let w = dekoduj(include_bytes!("../../../formaty/tests/data/bezstratovy_velky.webp"), 80).unwrap();
+        assert_eq!((w.w, w.h), (80, 60));
+        assert!(dekoduj(b"nie obrazok", 100).is_none());
+    }
+
+    #[test]
+    fn subezne_a_raz_kazdy() {
+        let s = server(12, 60);
+        let pl = sluzba(&s, 4, None);
+        let (d, rx) = kanal();
+        let od = Instant::now();
+        pl.nastav("a", d.clone(), (0..12).map(z).collect());
+        let mut k = prijmi(&rx, 12);
+        let cas = od.elapsed();
+        k.sort();
+        assert_eq!(k.len(), 12);
+        // 12 × 60 ms po jednom = 720 ms; po štyroch ≈ 180 ms
+        assert!(cas < Duration::from_millis(500), "{cas:?}");
+        assert!((3..=4).contains(&s.najviac_naraz.load(Ordering::SeqCst)));
+        // druhýkrát z RAM – bez servera, hneď (v tomto vlákne)
+        pl.nastav("a", d, (0..12).map(z).collect());
+        assert_eq!(prijmi(&rx, 12).len(), 12);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 12);
+        pl.skonci();
+    }
+
+    #[test]
+    fn priorita_a_zrusenie() {
+        let s = server(40, 30);
+        let pl = sluzba(&s, 1, None);
+        let (d, rx) = kanal();
+        // obrazovka: karty 0–19; posun – teraz chýbajú 20–29 (viditeľné) a 0–19 už nie sú potrebné
+        pl.nastav("a", d.clone(), (0..20).map(z).collect());
+        std::thread::sleep(Duration::from_millis(10));
+        pl.nastav("a", d.clone(), (20..30).map(z).collect());
+        let k = prijmi(&rx, 11);
+        // prvý (k0) už bežal – dobehne; potom nový zoznam v poradí obrazovky
+        assert_eq!(k[0], "k0");
+        assert_eq!(k[1..], (20..30).map(|i| format!("k{i}")).collect::<Vec<_>>()[..]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err(), "zrušené sa nesťahujú");
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 11);
+        // iná skupina nezruší prvú, ide pred ňu
+        pl.nastav("a", d.clone(), (30..34).map(z).collect());
+        pl.nastav("b", d.clone(), vec![z(35)]);
+        let k = prijmi(&rx, 5);
+        assert!(k.iter().position(|x| x == "k35") < k.iter().position(|x| x == "k33"), "{k:?}");
+        // prázdny zoznam = zrušiť čakajúce (relácia sa zavrela)
+        pl.nastav("a", d.clone(), (40..50).map(z).collect());
+        pl.nastav("a", d, Vec::new());
+        assert_eq!(pl.vo_fronte(), 0);
+        pl.skonci();
+    }
+
+    #[test]
+    fn chyba_sa_neopakuje_a_druha_adresa() {
+        let s = server(2, 0);
+        let pl = sluzba(&s, 2, None);
+        let (d, rx) = kanal();
+        let mut zla = z(9);
+        pl.nastav("a", d.clone(), vec![zla.clone()]);
+        std::thread::sleep(Duration::from_millis(100));
+        pl.nastav("a", d.clone(), vec![zla.clone()]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 1, "zlyhaný sa neskúša znova");
+        // zmenšená adresa nejde → originál
+        zla.kluc = "k1".into();
+        zla.adresy = vec!["http://s/p1.png?sig=x1&w=40".into(), "http://s/p1.png?sig=x1".into()];
+        zla.sirka = 20;
+        pl.nastav("a", d.clone(), vec![zla]);
+        assert_eq!(prijmi(&rx, 1), ["k1"]);
+        // nepovolená adresa (doplnky: miestna sieť) sa nestiahne
+        let n = s.ziadosti.lock().unwrap().len();
+        let z0 = Ziadost { povolena: Some(|a: &str| !a.contains("/p0")), ..z(0) };
+        pl.nastav("a", d, vec![z0]);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n);
+        pl.skonci();
+    }
+
+    #[test]
+    fn lru_v_pamati() {
+        let mut m = PamatRam::default();
+        let p = |n| Plagat { body: vec![0; n], w: n, h: 1 };
+        m.vloz("a".into(), p(100), 1000);
+        m.vloz("b".into(), p(100), 1000);
+        assert!(m.daj("a").is_some());
+        m.vloz("c".into(), p(100), 1000);
+        // 3 × 400 B > 1000 → preč najdávnejšie použitý (b)
+        assert!(m.daj("b").is_none());
+        assert!(m.daj("a").is_some() && m.daj("c").is_some());
+        assert_eq!(m.bajtov, 800);
+    }
+
+    #[test]
+    fn pamat_na_karte() {
+        let dir = std::env::temp_dir().join(format!("orchidea-plagaty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let s = server(30, 0);
+        {
+            let pl = sluzba(&s, 2, Some(&dir));
+            let (d, rx) = kanal();
+            pl.nastav("a", d, (0..20).map(z).collect());
+            prijmi(&rx, 20);
+            // zápis až po prázdnej fronte
+            let od = Instant::now();
+            while citaj_index(&dir).len() < 20 && od.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pl.skonci();
+        }
+        let mena = citaj_index(&dir);
+        assert_eq!(mena.len(), 20);
+        // mená bez adresy
+        assert!(mena.keys().all(|m| !m.contains("p1") && m.ends_with(".jpg")));
+        // nový beh (prázdna RAM): z karty, bez servera
+        let pred = s.ziadosti.lock().unwrap().len();
+        let pl = sluzba(&s, 2, Some(&dir));
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..20).map(z).collect());
+        let k = prijmi(&rx, 20);
+        assert_eq!(k.len(), 20);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), pred, "z karty, nie zo siete");
+        pl.skonci();
+        // limit karty: najstaršie preč
+        let pl = Plagaty::s_limitmi(
+            1,
+            {
+                let s2 = Arc::clone(&s);
+                Arc::new(move || Box::new(StahovacServera(Arc::clone(&s2))) as Box<dyn Stahovac>)
+            },
+            Some(Box::new(crate::s3::Priecinok(dir.clone()))),
+            Box::new(|_| {}),
+            NAJVIAC_RAM,
+            mena.values().map(|(n, _)| n).sum::<u64>() + 1000,
+        );
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (20..30).map(z).collect());
+        prijmi(&rx, 10);
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_secs(5) && [20, 30].contains(&citaj_index(&dir).len()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let ix = citaj_index(&dir);
+        assert!(ix.len() < 30, "{}", ix.len());
+        let n: u64 = ix.values().map(|(n, _)| n).sum();
+        assert!(n <= pl.v.limit_karta, "{n}");
+        // najstaršie (prvý beh) preč, nové ostali
+        assert!((20..30).all(|i| ix.contains_key(&odtlacok(&z(i).pamat()))));
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Meranie (H42, ručne): `PLAGATY_MERANIE=<priečinok s obrázkami> cargo test … meranie_dekodovania -- --ignored
+    /// --nocapture` – `plagat_z_bajtov` (Lanczos) proti [`dekoduj`] na kartu 240 bodov.
+    #[test]
+    #[ignore]
+    fn meranie_dekodovania() {
+        let Ok(d) = std::env::var("PLAGATY_MERANIE") else { return };
+        let mut mena: Vec<_> = fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
+        mena.sort();
+        for m in mena {
+            let b = fs::read(&m).unwrap();
+            let cas = |f: &dyn Fn() -> Option<Plagat>| {
+                let od = Instant::now();
+                for _ in 0..5 {
+                    std::hint::black_box(f());
+                }
+                od.elapsed().as_secs_f64() * 1000.0 / 5.0
+            };
+            let stare = cas(&|| orchidea_tv::s3::plagat_z_bajtov(&b, 240));
+            let nove = cas(&|| dekoduj(&b, 240));
+            let j = cas(&|| {
+                dekoduj(&b, 240).and_then(|p| na_jpeg(&p)).map(|_| Plagat { body: Vec::new(), w: 0, h: 0 })
+            });
+            println!(
+                "{:12} {:4} kB → 240: plagat_z_bajtov {stare:6.1} ms, dekoduj {nove:6.1} ms (+ JPEG na kartu {:4.1} ms)",
+                m.file_name().unwrap().to_string_lossy(),
+                b.len() / 1024,
+                j - nove
+            );
+        }
+        // 24 plagátov (originál JPEG 1000 × 1500), server s oneskorením 50 ms: po jednom (doteraz) a služba
+        let b = fs::read(Path::new(&d).join("p1000.jpg")).unwrap();
+        let s = Arc::new(Server { oneskorenie: Duration::from_millis(50), ..Default::default() });
+        for i in 0..24 {
+            s.obrazky.lock().unwrap().insert(format!("http://s/p{i}.png?sig=x{i}"), b.clone());
+        }
+        let od = Instant::now();
+        for i in 0..24 {
+            let mut st = StahovacServera(Arc::clone(&s));
+            let data = st.stiahni(&format!("http://s/p{i}.png?sig=x{i}"), NAJVIAC_BAJTOV, None).unwrap();
+            std::hint::black_box(orchidea_tv::s3::plagat_z_bajtov(&data, 240));
+        }
+        let stare = od.elapsed();
+        let pl = sluzba(&s, VLAKIEN, None);
+        let (dor, rx) = kanal();
+        let od = Instant::now();
+        pl.nastav("a", dor, (0..24).map(|i| Ziadost { sirka: 240, ..z(i) }).collect());
+        prijmi(&rx, 24);
+        println!(
+            "24 plagátov JPEG 1000 × 1500, server 50 ms: po jednom {stare:?}, služba ({VLAKIEN} vlákna) {:?}",
+            od.elapsed()
+        );
+        pl.skonci();
+    }
+}

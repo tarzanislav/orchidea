@@ -391,6 +391,13 @@ impl PrehladDoplnkov {
         v
     }
 
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane_plagaty.clear();
+    }
+
     /// Plagáty viditeľných kariet – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(bool, usize, String)> {
         let vys = self.vysledky.is_some();

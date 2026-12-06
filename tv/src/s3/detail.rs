@@ -1706,6 +1706,13 @@ impl DetailS3 {
         }
     }
 
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala (deti nie) – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane.clear();
+    }
+
     /// Obrázky, ktoré ešte chýbajú (pozadie, plagát, zábery viditeľných dielov, fotky hercov); každý raz.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
         let mut v = Vec::new();
