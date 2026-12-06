@@ -296,7 +296,7 @@ jobs:
                 opak=$((opak + 1)); echo "| $m | $vystup | zhoda po opakovaní polí podľa pic_struct ($(stat -c %s moj.yuv) / $(stat -c %s "$ref") B) |" >> jvt.md
               else
                 # prvý rozdiel: obraz, rovina, poloha a makroblok (rozmer z výpisu dekodéra „N obrazov ŠxV“)
-                diag=$(python3 - "$vystup" moj.yuv "$ref" <<'PY'
+                diag=$(python3 - "$vystup" moj.yuv "$ref" <<'PY' || echo "diagnostika zlyhala"
           import re, sys
           m = re.search(r'(\d+)x(\d+)', sys.argv[1])
           a, b = open(sys.argv[2], 'rb').read(), open(sys.argv[3], 'rb').read()
@@ -306,8 +306,8 @@ jobs:
           n = min(len(a), len(b)); i = n
           for z in range(0, n, 65536):
               if a[z:z + 65536] != b[z:z + 65536]:
-                  i = next(k for k in range(z, min(n, z + 65536)) if a[k] != b[k]); break
-          if i == n: print(f'prvých {n} B zhodných'); sys.exit()
+                  i = next((k for k in range(z, min(n, z + 65536)) if a[k] != b[k]), n); break
+          if i == n: print(f'prvých {n} B zhodných, dĺžka {len(a)} / {len(b)} B ({len(a) // fs} / {len(b) / fs:g} obrazov)'); sys.exit()
           f, o = divmod(i, fs)
           pl, o2 = ('Y', o) if o < w * h else (('Cb', o - w * h) if o < w * h * 5 // 4 else ('Cr', o - w * h * 5 // 4))
           ww = w if pl == 'Y' else w // 2
