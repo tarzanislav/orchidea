@@ -124,6 +124,19 @@ fn nenulovy(m: &InfoMb, b: usize) -> bool {
     }
 }
 
+/// Vnútorné hrany medzisnímkového makrobloku bez koeficientov jasu s jedným pohybom pre celý makroblok majú
+/// všade bS 0 (8.7.2.1) – netreba ich počítať po blokoch (preskočené a priame makrobloky, oblasti 16 × 16).
+fn vnutro_bez_hran(q: &InfoMb) -> bool {
+    if q.je_intra() || q.pocty.iter().any(|&p| p != 0) {
+        return false;
+    }
+    (0..2).all(|l| {
+        let (r, id) = (q.ref_idx[l][0], q.ref_id[l][0]);
+        (1..4).all(|b| q.ref_idx[l][b] == r && q.ref_id[l][b] == id)
+            && (r < 0 || q.mv[l].iter().all(|&m| m == q.mv[l][0]))
+    })
+}
+
 /// Sila hrany bS medzi blokom `bp` makrobloku `p` a blokom `bq` makrobloku `q` (8.7.2.1, snímky).
 fn sila(p: &InfoMb, bp: usize, q: &InfoMb, bq: usize, hrana_mb: bool) -> u8 {
     sila_mbaff(p, bp, q, bq, hrana_mb, true, false)
@@ -294,11 +307,12 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
         };
         let vlavo = sused((mx > 0).then(|| a - 1));
         let hore = sused((my > 0).then(|| a - sirka_mb));
+        let bez_vnutra = vnutro_bez_hran(q);
         for zvisla in [true, false] {
             let n = if zvisla { vlavo } else { hore };
             for e in 0..4 {
                 // pri transformácii 8 × 8 sa vnútorné hrany jasu 4 a 12 nefiltrujú (8.7); farba 4:2:0 nie je dotknutá
-                if q.t8x8 && e % 2 == 1 {
+                if (q.t8x8 && e % 2 == 1) || (e > 0 && bez_vnutra) {
                     continue;
                 }
                 let (p, hrana_mb) = if e == 0 {
@@ -437,6 +451,7 @@ fn odblokuj_mb_mbaff(
     let (xc, yc) = (mx * 8, yi.div_ceil(2));
     let dostupny = |m: usize| mapa[m].rez != u32::MAX && (par.idc == 0 || mapa[m].rez == q.rez);
     let qc = |qp: i32, k: usize| qp_farby((qp + par.posun_qp_farby[k]).clamp(0, 51));
+    let bez_vnutra = vnutro_bez_hran(q);
     // --- zvislé hrany: ľavá (po riadkoch) a vnútorné ---
     // obraz poľa: ľavý sused je makroblok toho istého poľa (v mape a − 1), ostatné ako pár polí
     let lavy = if obraz_pola {
@@ -488,7 +503,7 @@ fn odblokuj_mb_mbaff(
         }
     }
     for e in 1..4 {
-        if q.t8x8 && e % 2 == 1 {
+        if (q.t8x8 && e % 2 == 1) || bez_vnutra {
             continue;
         }
         let bs4: [u8; 4] =
@@ -567,7 +582,7 @@ fn odblokuj_mb_mbaff(
         }
     }
     for e in 1..4 {
-        if q.t8x8 && e % 2 == 1 {
+        if (q.t8x8 && e % 2 == 1) || bez_vnutra {
             continue;
         }
         let bs4: [u8; 4] =
