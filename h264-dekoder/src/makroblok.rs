@@ -289,7 +289,16 @@ impl DekoderRezu<'_> {
     /// so vzorkami (−1, 0), (0, −1), (16, −1) a (−1, −1) podľa 6.4.11.1 a tab. 6-4.
     pub(crate) fn susedia_mb(&self, a: usize) -> [Option<usize>; 4] {
         if self.mbaff || self.pole_obrazu.is_some() {
-            return [(-1, 0), (0, -1), (16, -1), (-1, -1)].map(|(x, y)| self.sused(a, x, y, 16).map(|s| s.0));
+            // pri MBAFF závisia susedia aj od druhu páru (pole/snímka) – kľúč pamäte 2 · a + pole; dostupnosť
+            // susedov sa počas dekódovania makrobloku nemení (horný makroblok páru je už zapísaný, aj dočasne)
+            let kluc = 2 * a + usize::from(self.mapa[a].pole);
+            let (pa, ps) = self.susedia_pamat.get();
+            if pa == kluc {
+                return ps;
+            }
+            let s = [(-1, 0), (0, -1), (16, -1), (-1, -1)].map(|(x, y)| self.sused(a, x, y, 16).map(|s| s.0));
+            self.susedia_pamat.set((kluc, s));
+            return s;
         }
         let (pa, ps) = self.susedia_pamat.get();
         if pa == a {
