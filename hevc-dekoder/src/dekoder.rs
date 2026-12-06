@@ -894,6 +894,15 @@ mod testy {
         v
     }
 
+    /// Prehrávač drží dekodér vo vlastnom vlákne a obrazy posiela ďalej: `Dekoder` je `Send`, `Vystup` `Send + Sync`.
+    #[test]
+    fn dekoder_a_obraz_medzi_vlaknami() {
+        fn send<T: Send>() {}
+        fn send_sync<T: Send + Sync>() {}
+        send::<crate::Dekoder>();
+        send_sync::<crate::Vystup>();
+    }
+
     /// Jednotky NAL toku TOK_EOB: 0 VPS, 1 SPS, 2 PPS, 3 IDR (POC 0), 4 EOB, 5 CRA (POC 8), 6 RASL, 7 TRAIL (POC 12).
     fn jednotky() -> Vec<&'static [u8]> {
         orchidea_hevc::jednotky_annex_b(&TOK_EOB)
