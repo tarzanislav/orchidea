@@ -6,6 +6,7 @@
 
 pub mod cavlc;
 pub mod dekoder;
+pub mod inter;
 pub mod intra;
 pub mod makroblok;
 pub mod transformacia;

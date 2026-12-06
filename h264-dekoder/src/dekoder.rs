@@ -1,10 +1,10 @@
 //! Vrchná vrstva dekodéra: jednotky NAL → obrazy v poradí zobrazenia. Rozpoznanie prvého rezu obrazu (7.4.1.2.4),
 //! správa obrazov z balíka `orchidea-h264` (POC, referencie, výstup C.4.5) a dekódovanie rezov.
 
-use crate::makroblok::{DekoderRezu, InfoMb, Snimka};
+use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka};
 use orchidea_h264::nal::typ;
 use orchidea_h264::parametre::TypPoc;
-use orchidea_h264::{HlavickaNal, HlavickaRezu, Sady, SpravaObrazov, Sps, Udalost};
+use orchidea_h264::{HlavickaNal, HlavickaRezu, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
 use orchidea_hevc::rbsp;
 use orchidea_jadro::Vysledok;
 use std::collections::{HashMap, VecDeque};
@@ -143,7 +143,19 @@ impl Dekoder {
             });
             self.obrazy.insert(z.id, (z.poc_snimky(), Snimka::nova(0, 0), sps.orezanie));
         }
-        let a = self.rozpracovany.as_mut().expect("rozpracovaný obraz");
+        let id_zoznamy = match hl.typ {
+            TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
+            _ => self.sprava().zoznamy(&hl, &sps)?,
+        };
+        let Dekoder { obrazy, rozpracovany, .. } = self;
+        let a = rozpracovany.as_mut().expect("rozpracovaný obraz");
+        let zoznamy = id_zoznamy.map(|l| {
+            l.iter()
+                .map(|o| {
+                    o.and_then(|o| obrazy.get(&o.id).map(|(_, s, _)| Referencia { id: o.id, snimka: s }))
+                })
+                .collect()
+        });
         let mut d = DekoderRezu {
             sps: &sps,
             pps: &pps,
@@ -151,6 +163,7 @@ impl Dekoder {
             index_rezu: a.rezov,
             mapa: &mut a.mapa,
             snimka: &mut a.snimka,
+            zoznamy,
         };
         let v = d.dekoduj(r);
         a.rezov += 1;
