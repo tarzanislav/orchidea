@@ -4,6 +4,7 @@
 
 use crate::entropia::Entropia;
 use crate::intra::{self, Susedia};
+use crate::obraz::ZdielanyObraz;
 use crate::transformacia::{
     CIK_CAK_4X4, CIK_CAK_8X8, Kvantovanie, dc_farby, dc_jasu, qp_farby, skaluj_4x4, skaluj_8x8,
     transformuj_4x4, transformuj_8x8,
@@ -123,9 +124,8 @@ pub struct Referencia<'a> {
     /// PicOrderCnt obrazu
     pub poc: i32,
     pub dlhodoby: bool,
-    pub snimka: &'a Snimka,
-    /// pohybové údaje obrazu po makroblokoch (kolokovaný obraz pri priamej predikcii)
-    pub pohyb: &'a [InfoMb],
+    /// vzorky a pohybové údaje (kolokovaný obraz pri priamej predikcii) – zverejňované po pásoch
+    pub obraz: &'a ZdielanyObraz,
 }
 
 /// coded_block_pattern z codeNum me(v) pre ChromaArrayType 1 a 2 (tab. 9-4): vnútrosnímkové makrobloky.
@@ -187,6 +187,33 @@ pub struct DekoderRezu<'a> {
     pub cabac_mn: Option<&'a [[(i8, i8); 4]]>,
     /// prírastok kontextu mb_qp_delta z predošlého makrobloku (9.3.3.1.1.5)
     pub(crate) prir_qp: usize,
+    /// zverejňovanie hotových pásov počas dekódovania (súbežné dekódovanie obrazov)
+    pub zverejnenie: Option<Zverejnenie<'a>>,
+}
+
+/// Stav zverejňovania pásov rozpracovaného obrazu.
+#[derive(Debug, Clone, Copy)]
+pub struct StavZverejnenia {
+    /// počet odblokovaných riadkov makroblokov
+    pub odblokovane: usize,
+    /// počet zverejnených pásov
+    pub zverejnene: usize,
+    /// všetky doterajšie riadky sú úplné – po prvom neúplnom sa zverejňuje až na konci obrazu
+    pub suvisle: bool,
+}
+
+impl Default for StavZverejnenia {
+    fn default() -> StavZverejnenia {
+        StavZverejnenia { odblokovane: 0, zverejnene: 0, suvisle: true }
+    }
+}
+
+/// Kam a s akými parametrami odblokovania sa zverejňujú hotové pásy.
+#[derive(Debug)]
+pub struct Zverejnenie<'a> {
+    pub obraz: &'a ZdielanyObraz,
+    pub rezy: &'a [crate::odblokovanie::ParametreRezu],
+    pub stav: &'a mut StavZverejnenia,
 }
 
 impl DekoderRezu<'_> {
@@ -255,6 +282,7 @@ impl DekoderRezu<'_> {
                         return Err(chyba("preskočený makroblok mimo obrazu"));
                     }
                     self.preskoceny(adresa, qp)?;
+                    self.po_mb(adresa);
                     adresa += 1;
                 }
                 if beh > 0 && !c.dalsie_data() {
@@ -276,11 +304,40 @@ impl DekoderRezu<'_> {
             } else {
                 self.makroblok(&mut e, adresa, &mut qp)?;
             }
+            self.po_mb(adresa);
             e.skontroluj()?;
             if e.koniec_rezu() {
                 return Ok(());
             }
             adresa += 1;
+        }
+    }
+
+    /// Po makrobloku: pri konci riadku `r` sa odblokujú riadky pred ním (riadok `r − 1` až teraz – vnútrosnímková
+    /// predikcia riadku `r` potrebovala neodblokované vzorky) a zverejní sa pás `r − 2`, ktorý je už konečný.
+    fn po_mb(&mut self, a: usize) {
+        let w = self.sirka_mb();
+        if !(a + 1).is_multiple_of(w) {
+            return;
+        }
+        let DekoderRezu { snimka, mapa, zverejnenie, .. } = self;
+        let Some(z) = zverejnenie.as_mut() else { return };
+        if !z.stav.suvisle {
+            return;
+        }
+        let r = a / w;
+        if mapa[r * w..(r + 1) * w].iter().any(|m| m.rez == u32::MAX) {
+            z.stav.suvisle = false;
+            return;
+        }
+        while z.stav.odblokovane < r {
+            let k = z.stav.odblokovane;
+            crate::odblokovanie::odblokuj_riadok(snimka, mapa, z.rezy, w, k);
+            z.stav.odblokovane += 1;
+            if k >= 1 {
+                z.obraz.zverejni(k - 1, snimka, mapa);
+                z.stav.zverejnene = k;
+            }
         }
     }
 

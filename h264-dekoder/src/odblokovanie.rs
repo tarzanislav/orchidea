@@ -225,8 +225,16 @@ fn prahy(qp_p: i32, qp_q: i32, par: &ParametreRezu) -> (i32, i32, [i32; 3]) {
 
 /// Odblokovanie celej snímky po dekódovaní všetkých rezov.
 pub fn odblokuj(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize) {
+    for r in 0..mapa.len() / sirka_mb.max(1) {
+        odblokuj_riadok(s, mapa, rezy, sirka_mb, r);
+    }
+}
+
+/// Odblokovanie riadku makroblokov `r` (mení riadok `r` a najviac 3 spodné riadky vzoriek riadku `r − 1`).
+pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize, r: usize) {
     let (w, wc) = (s.sirka, s.sirka / 2);
-    for (a, q) in mapa.iter().enumerate() {
+    for a in r * sirka_mb..((r + 1) * sirka_mb).min(mapa.len()) {
+        let q = &mapa[a];
         let Some(par) = rezy.get(q.rez as usize) else { continue };
         if par.idc == 1 {
             continue;

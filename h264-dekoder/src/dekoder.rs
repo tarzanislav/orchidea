@@ -5,25 +5,33 @@
 //! pre skúšky bitovej zhody; **prehrávacie** ([`Dekoder::nal`], [`Dekoder::nal_s_id`], [`Dekoder::koniec`],
 //! [`Dekoder::reset`], [`Dekoder::preskakuj_nereferencne`]) má rovnaké mená a správanie ako dekodér HEVC
 //! (`orchidea_hevc_dekoder::Dekoder`) – chyby sa len počítajú a obrazy sa vydávajú ďalej.
+//!
+//! **Súbežnosť (krok H5b):** hlavné vlákno číta hlavičky, vedie správu obrazov a zoznamy referencií; každý obraz
+//! dekóduje vlastné vlákno ([`Dekoder::s_vlaknami`]), ktoré zverejňuje hotové pásy ([`ZdielanyObraz`]). Obraz, ktorý
+//! sa odkazuje na rozpracovaný obraz, čaká len na potrebné pásy. Pri jednom vlákne beží všetko v hlavnom vlákne
+//! a chyby rezov sa vracajú priamo (prísne rozhranie).
 
-use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka};
+use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka, StavZverejnenia, Zverejnenie};
+use crate::obraz::{Rovina, ZdielanyObraz};
 use crate::odblokovanie::{self, ParametreRezu};
 use crate::transformacia::Kvantovanie;
 use orchidea_h264::nal::typ;
 use orchidea_h264::parametre::TypPoc;
-use orchidea_h264::{HlavickaNal, HlavickaRezu, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
+use orchidea_h264::{HlavickaNal, HlavickaRezu, Pps, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
 use orchidea_hevc::PopisObrazu;
 use orchidea_hevc::rbsp;
 use orchidea_jadro::{Chyba, Vysledok};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
-/// Obraz na výstupe (8 bitov, 4:2:0). Rozhranie zhodné s `orchidea_hevc_dekoder::Vystup`.
+/// Obraz na výstupe (8 bitov, 4:2:0). Rozhranie zhodné s `orchidea_hevc_dekoder::Vystup`; čítanie vzoriek počká,
+/// kým sa obraz dodekóduje.
 #[derive(Debug, Clone)]
 pub struct Obraz {
     pub poc: i32,
-    /// neorezaná snímka (zdieľaná s pamäťou obrazov – kópia je lacná)
-    pub snimka: Arc<Snimka>,
+    obraz: Arc<ZdielanyObraz>,
     /// orezanie v jednotkách vzoriek jasu: vľavo, vpravo, hore, dole
     pub orezanie: [u32; 4],
     popis: PopisObrazu,
@@ -42,20 +50,20 @@ impl Obraz {
 
     /// Rozmery dekódovaného (neorezaného) obrazu.
     pub fn sirka(&self) -> usize {
-        self.snimka.sirka
+        self.obraz.sirka
     }
 
     pub fn vyska(&self) -> usize {
-        self.snimka.vyska
+        self.obraz.vyska
     }
 
     /// Rozmery orezaného obrazu.
     pub fn sirka_okna(&self) -> usize {
-        self.snimka.sirka - (self.orezanie[0] + self.orezanie[1]) as usize
+        self.obraz.sirka - (self.orezanie[0] + self.orezanie[1]) as usize
     }
 
     pub fn vyska_okna(&self) -> usize {
-        self.snimka.vyska - (self.orezanie[2] + self.orezanie[3]) as usize
+        self.obraz.vyska - (self.orezanie[2] + self.orezanie[3]) as usize
     }
 
     /// Bitová hĺbka jasu a farby (zatiaľ len 8).
@@ -77,6 +85,11 @@ impl Obraz {
         self.id_paketu
     }
 
+    /// Kópia celého (neorezaného) obrazu.
+    pub fn snimka(&self) -> Snimka {
+        self.obraz.snimka()
+    }
+
     /// Orezaný obraz ako surové YUV 4:2:0 (Y, potom Cb, Cr).
     pub fn zapis_yuv(&self, ciel: &mut Vec<u8>) {
         self.zapis(ciel, self.okno());
@@ -88,14 +101,15 @@ impl Obraz {
     }
 
     fn zapis(&self, ciel: &mut Vec<u8>, [l, p, h, d]: [usize; 4]) {
-        let s = &*self.snimka;
-        let (w, v) = (s.sirka - l - p, s.vyska - h - d);
+        let (w, v) = (self.obraz.sirka - l - p, self.obraz.vyska - h - d);
+        let jas = self.obraz.rovina(0);
         for y in 0..v {
-            ciel.extend_from_slice(&s.y[(h + y) * s.sirka + l..][..w]);
+            ciel.extend_from_slice(&jas.riadok(h + y)[l..l + w]);
         }
-        for rovina in [&s.cb, &s.cr] {
+        for k in 1..3 {
+            let r = self.obraz.rovina(k);
             for y in 0..v / 2 {
-                ciel.extend_from_slice(&rovina[(h / 2 + y) * (s.sirka / 2) + l / 2..][..w / 2]);
+                ciel.extend_from_slice(&r.riadok(h / 2 + y)[l / 2..l / 2 + w / 2]);
             }
         }
     }
@@ -109,7 +123,6 @@ impl Obraz {
         uv: &mut [u8],
         krok_uv: usize,
     ) -> Result<(), String> {
-        let s = &*self.snimka;
         let [l, _, h, _] = self.okno();
         let (w, v) = (self.sirka_okna(), self.vyska_okna());
         let (wc, vc) = (w.div_ceil(2), v.div_ceil(2));
@@ -123,13 +136,15 @@ impl Obraz {
         {
             return Err(format!("NV12: malá pamäť alebo krok pre {w} × {v} (krok Y {krok_y}, UV {krok_uv})"));
         }
+        let jas = self.obraz.rovina(0);
         for j in 0..v {
-            y[j * krok_y..][..w].copy_from_slice(&s.y[(h + j) * s.sirka + l..][..w]);
+            y[j * krok_y..][..w].copy_from_slice(&jas.riadok(h + j)[l..l + w]);
         }
-        let (lc, hc, sc) = (l / 2, h / 2, s.sirka / 2);
+        let (lc, hc) = (l / 2, h / 2);
+        let (rb, rr) = (self.obraz.rovina(1), self.obraz.rovina(2));
         for j in 0..vc {
             let ciel = &mut uv[j * krok_uv..][..2 * wc];
-            let (b, r) = (&s.cb[(hc + j) * sc + lc..][..wc], &s.cr[(hc + j) * sc + lc..][..wc]);
+            let (b, r) = (&rb.riadok(hc + j)[lc..lc + wc], &rr.riadok(hc + j)[lc..lc + wc]);
             for (i, d) in ciel.chunks_exact_mut(2).enumerate() {
                 d[0] = b[i];
                 d[1] = r[i];
@@ -139,15 +154,14 @@ impl Obraz {
     }
 }
 
-/// Obraz v pamäti obrazov: POC, vzorky, orezanie, popis, značka a pohybové údaje (pre priamu predikciu).
+/// Obraz v pamäti obrazov.
 struct Ulozeny {
     poc: i32,
-    snimka: Arc<Snimka>,
+    obraz: Arc<ZdielanyObraz>,
     orezanie: [u32; 4],
     popis: PopisObrazu,
     id_paketu: Option<u64>,
-    pohyb: Vec<InfoMb>,
-    /// nereferenčný obraz preskočený pri prehrávaní – nevydáva sa
+    /// nereferenčný obraz preskočený pri prehrávaní alebo náhradná snímka – nevydáva sa
     preskoceny: bool,
 }
 
@@ -155,7 +169,7 @@ impl Ulozeny {
     fn obraz(&self) -> Option<Obraz> {
         (!self.preskoceny).then(|| Obraz {
             poc: self.poc,
-            snimka: self.snimka.clone(),
+            obraz: self.obraz.clone(),
             orezanie: self.orezanie,
             popis: self.popis,
             id_paketu: self.id_paketu,
@@ -163,26 +177,164 @@ impl Ulozeny {
     }
 }
 
-struct Rozpracovany {
-    poc: i32,
+/// Referenčný obraz v zozname úlohy rezu.
+#[derive(Clone)]
+struct OdkazObrazu {
     id: u32,
-    sps: Sps,
-    posledny: HlavickaRezu,
+    poc: i32,
+    dlhodoby: bool,
+    obraz: Arc<ZdielanyObraz>,
+}
+
+/// Úloha pre dekodér obrazu: jeden rez s parametrami a zoznamami referencií.
+struct UlohaRezu {
+    hl: HlavickaRezu,
+    rbsp: Vec<u8>,
+    sps: Arc<Sps>,
+    pps: Arc<Pps>,
+    zoznamy: [Vec<Option<OdkazObrazu>>; 2],
+}
+
+/// Spoločné počítadlá chýb (aj z vlákien obrazov).
+#[derive(Default)]
+struct Chyby {
+    chyb: u64,
+    ukrytych_mb: u64,
+    posledna: Option<String>,
+}
+
+/// Dekódovanie jedného obrazu (v hlavnom vlákne alebo vo vlákne obrazu).
+struct DekodovanieObrazu {
+    poc: i32,
+    sirka_mb: usize,
     rezov: u32,
-    /// parametre odblokovania po rezoch (index = InfoMb::rez)
     rezy: Vec<ParametreRezu>,
     mapa: Vec<InfoMb>,
     snimka: Snimka,
+    obraz: Arc<ZdielanyObraz>,
+    stav: StavZverejnenia,
+    /// predošlý obraz v poradí dekódovania – zdroj ukrývania chýb
+    predchodca: Option<Arc<ZdielanyObraz>>,
+    chyby: Arc<Mutex<Chyby>>,
+}
+
+impl DekodovanieObrazu {
+    fn rez(&mut self, u: &UlohaRezu) -> Vysledok<()> {
+        let zoznamy = [0, 1].map(|l| {
+            u.zoznamy[l]
+                .iter()
+                .map(|o| {
+                    o.as_ref().map(|o| Referencia {
+                        id: o.id,
+                        poc: o.poc,
+                        dlhodoby: o.dlhodoby,
+                        obraz: &o.obraz,
+                    })
+                })
+                .collect()
+        });
+        let kvant = Kvantovanie::nove(u.pps.matice.as_ref().or(u.sps.matice.as_ref()));
+        self.rezy.push(ParametreRezu {
+            idc: u.hl.odblokovanie,
+            posun_a: u.hl.alfa_div2 * 2,
+            posun_b: u.hl.beta_div2 * 2,
+            posun_qp_farby: u.pps.posun_qp_farby,
+        });
+        let mut d = DekoderRezu {
+            sps: &u.sps,
+            pps: &u.pps,
+            rez: &u.hl,
+            index_rezu: self.rezov,
+            mapa: &mut self.mapa,
+            snimka: &mut self.snimka,
+            zoznamy,
+            poc: self.poc,
+            kvant: &kvant,
+            cabac_mn: crate::cabac_init::tabulka(),
+            prir_qp: 0,
+            zverejnenie: Some(Zverejnenie { obraz: &self.obraz, rezy: &self.rezy, stav: &mut self.stav }),
+        };
+        let v = d.dekoduj(&u.rbsp);
+        self.rezov += 1;
+        v
+    }
+
+    /// Dokončenie: odblokovanie zvyšných riadkov, ukrývanie chýb, zverejnenie zvyšných pásov.
+    fn dokonci(mut self) {
+        let pasov = self.obraz.pasov();
+        while self.stav.odblokovane < pasov {
+            odblokovanie::odblokuj_riadok(
+                &mut self.snimka,
+                &self.mapa,
+                &self.rezy,
+                self.sirka_mb,
+                self.stav.odblokovane,
+            );
+            self.stav.odblokovane += 1;
+        }
+        self.ukry_chyby();
+        for r in self.stav.zverejnene..pasov {
+            self.obraz.zverejni(r, &self.snimka, &self.mapa);
+        }
+        self.obraz.dokonci();
+    }
+
+    /// Ukrývanie chýb (mimo normy): makrobloky, ktoré sa pre poškodený alebo chýbajúci rez nedekódovali, sa
+    /// skopírujú z predošlého obrazu v poradí dekódovania (inak ostanú sivé). Platný tok sa tým nemení.
+    fn ukry_chyby(&mut self) {
+        let chyba_mb = self.mapa.iter().filter(|m| m.rez == u32::MAX).count();
+        if chyba_mb == 0 {
+            return;
+        }
+        if let Ok(mut c) = self.chyby.lock() {
+            c.ukrytych_mb += chyba_mb as u64;
+        }
+        let Some(z) =
+            self.predchodca.as_ref().filter(|z| z.sirka == self.snimka.sirka && z.vyska == self.snimka.vyska)
+        else {
+            return;
+        };
+        let (w, s) = (self.sirka_mb, &mut self.snimka);
+        let (sw, swc) = (s.sirka, s.sirka / 2);
+        let (jas, cb, cr) = (z.rovina(0), z.rovina(1), z.rovina(2));
+        for (i, m) in self.mapa.iter().enumerate() {
+            if m.rez != u32::MAX {
+                continue;
+            }
+            let (x, y) = ((i % w) * 16, (i / w) * 16);
+            for r in 0..16 {
+                s.y[(y + r) * sw + x..][..16].copy_from_slice(&jas.riadok(y + r)[x..x + 16]);
+            }
+            for r in 0..8 {
+                let o = (y / 2 + r) * swc + x / 2;
+                s.cb[o..o + 8].copy_from_slice(&cb.riadok(y / 2 + r)[x / 2..x / 2 + 8]);
+                s.cr[o..o + 8].copy_from_slice(&cr.riadok(y / 2 + r)[x / 2..x / 2 + 8]);
+            }
+        }
+    }
+}
+
+/// Obraz, ktorého rezy sa práve čítajú.
+struct Aktivny {
+    sps: Arc<Sps>,
+    posledny: HlavickaRezu,
+    /// pri jednom vlákne dekódovanie priamo, inak kanál do vlákna obrazu
+    priamo: Option<DekodovanieObrazu>,
+    kanal: Option<Sender<Box<UlohaRezu>>>,
 }
 
 /// Dekodér H.264.
-#[derive(Default)]
 pub struct Dekoder {
-    sady: Option<Sady>,
-    sprava: Option<SpravaObrazov>,
-    /// pamäť obrazov: id → snímka
+    sady: Sady,
+    sprava: SpravaObrazov,
+    /// pamäť obrazov: id → obraz
     obrazy: HashMap<u32, Ulozeny>,
-    rozpracovany: Option<Rozpracovany>,
+    aktivny: Option<Aktivny>,
+    /// vlákna rozpracovaných obrazov (najstaršie prvé)
+    bezi: VecDeque<JoinHandle<()>>,
+    vlakien: usize,
+    /// posledný obraz v poradí dekódovania (ukrývanie chýb)
+    posledny: Option<Arc<ZdielanyObraz>>,
     vystup: VecDeque<Obraz>,
     /// prehrávanie: obrazy pred prvým IDR alebo obrazom so samými rezmi I sa preskočia
     cakat_na_vstup: bool,
@@ -190,9 +342,13 @@ pub struct Dekoder {
     vstup_poc: Option<i32>,
     preskakovat_nereferencne: bool,
     id_paketu: Option<u64>,
-    chyb: u64,
-    chyb_mb: u64,
-    posledna_chyba: Option<String>,
+    chyby: Arc<Mutex<Chyby>>,
+}
+
+impl Default for Dekoder {
+    fn default() -> Dekoder {
+        Dekoder::novy()
+    }
 }
 
 impl std::fmt::Debug for Dekoder {
@@ -200,8 +356,18 @@ impl std::fmt::Debug for Dekoder {
         f.debug_struct("Dekoder")
             .field("obrazov", &self.obrazy.len())
             .field("vystup", &self.vystup.len())
-            .field("chyb", &self.chyb)
+            .field("vlakien", &self.vlakien)
             .finish()
+    }
+}
+
+impl Drop for Dekoder {
+    fn drop(&mut self) {
+        // rozpracované obrazy sa dokončia (vlákna čakajú len na staršie obrazy)
+        self.dokonci();
+        for v in self.bezi.drain(..) {
+            let _ = v.join();
+        }
     }
 }
 
@@ -228,34 +394,55 @@ fn popis(sps: &Sps) -> PopisObrazu {
         .map_or_else(PopisObrazu::default, |v| PopisObrazu::nove(v.farby, v.plny_rozsah, v.pomer_stran))
 }
 
+fn zaznamenaj(chyby: &Mutex<Chyby>, e: &Chyba) {
+    if let Ok(mut c) = chyby.lock() {
+        c.chyb += 1;
+        c.posledna = Some(e.to_string());
+    }
+}
+
 impl Dekoder {
+    /// Dekodér s jedným vláknom (prísne rozhranie vracia aj chyby rezov).
     pub fn novy() -> Dekoder {
-        Dekoder { sady: Some(Sady::nove()), sprava: Some(SpravaObrazov::nova()), ..Dekoder::default() }
+        Dekoder {
+            sady: Sady::nove(),
+            sprava: SpravaObrazov::nova(),
+            obrazy: HashMap::new(),
+            aktivny: None,
+            bezi: VecDeque::new(),
+            vlakien: 1,
+            posledny: None,
+            vystup: VecDeque::new(),
+            cakat_na_vstup: false,
+            vstup_poc: None,
+            preskakovat_nereferencne: false,
+            id_paketu: None,
+            chyby: Arc::new(Mutex::new(Chyby::default())),
+        }
     }
 
     /// Dekodér na prehrávanie: obrazy pred prvým IDR (alebo obrazom so samými rezmi I) sa preskočia – vstup do
-    /// vysielania v strede toku.
+    /// vysielania v strede toku; súbežne najviac toľko obrazov, koľko je jadier (najviac 4).
     pub fn na_prehravanie() -> Dekoder {
-        Dekoder { cakat_na_vstup: true, ..Dekoder::novy() }
+        let jadier = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let mut d = Dekoder::novy().s_vlaknami(jadier.min(4));
+        d.cakat_na_vstup = true;
+        d
     }
 
-    fn sady(&mut self) -> &mut Sady {
-        self.sady.get_or_insert_with(Sady::nove)
-    }
-
-    fn sprava(&mut self) -> &mut SpravaObrazov {
-        self.sprava.get_or_insert_with(SpravaObrazov::nova)
+    /// Počet súbežne dekódovaných obrazov (1 = všetko v hlavnom vlákne).
+    pub fn s_vlaknami(mut self, n: usize) -> Dekoder {
+        self.vlakien = n.clamp(1, 16);
+        self
     }
 
     // ---------- prehrávacie rozhranie (ako dekodér HEVC) ----------
 
     /// Spracuje jednotku NAL (bez štartovacieho kódu) a vráti obrazy pripravené na výstup (v poradí zobrazenia).
-    /// Chyba poškodeného toku sa len započíta ([`Dekoder::chyb`]) – rozpracovaný obraz sa vydá s tým, čo sa
-    /// podarilo dekódovať.
+    /// Chyba poškodeného toku sa len započíta ([`Dekoder::chyb`]); vzorky vydaných obrazov sa pri čítaní počkajú.
     pub fn nal(&mut self, nal: &[u8]) -> Vec<Obraz> {
         if let Err(e) = self.spracuj(nal) {
-            self.chyb += 1;
-            self.posledna_chyba = Some(e.to_string());
+            zaznamenaj(&self.chyby, &e);
         }
         self.vystup.drain(..).collect()
     }
@@ -272,8 +459,7 @@ impl Dekoder {
     /// Koniec toku: dokončí a vydá všetky obrazy.
     pub fn koniec(&mut self) -> Vec<Obraz> {
         if let Err(e) = self.dokonci_tok() {
-            self.chyb += 1;
-            self.posledna_chyba = Some(e.to_string());
+            zaznamenaj(&self.chyby, &e);
         }
         self.vystup.drain(..).collect()
     }
@@ -281,10 +467,10 @@ impl Dekoder {
     /// Posun v toku: zahodí pamäť obrazov a rozpracovaný obraz bez výstupu; sady parametrov ostávajú. Ďalšie obrazy
     /// sa preskočia až po vstupný bod (IDR alebo obraz so samými rezmi I).
     pub fn reset(&mut self) {
-        self.rozpracovany = None;
+        self.dokonci();
         self.obrazy.clear();
         self.vystup.clear();
-        self.sprava = Some(SpravaObrazov::nova());
+        self.sprava = SpravaObrazov::nova();
         self.cakat_na_vstup = true;
         self.vstup_poc = None;
     }
@@ -294,13 +480,18 @@ impl Dekoder {
         self.preskakovat_nereferencne = ano;
     }
 
-    /// Počet chýb poškodeného toku od začiatku.
+    /// Počet chýb poškodeného toku od začiatku (pri súbežnom dekódovaní aj z vlákien obrazov).
     pub fn chyb(&self) -> u64 {
-        self.chyb
+        self.chyby.lock().map_or(0, |c| c.chyb)
     }
 
-    pub fn posledna_chyba(&self) -> Option<&str> {
-        self.posledna_chyba.as_deref()
+    pub fn posledna_chyba(&self) -> Option<String> {
+        self.chyby.lock().ok().and_then(|c| c.posledna.clone())
+    }
+
+    /// Počet makroblokov nahradených ukrývaním chýb (po dokončení príslušných obrazov).
+    pub fn ukrytych_mb(&self) -> u64 {
+        self.chyby.lock().map_or(0, |c| c.ukrytych_mb)
     }
 
     // ---------- prísne rozhranie ----------
@@ -312,14 +503,14 @@ impl Dekoder {
         match h.typ {
             typ::SPS | typ::PPS => {
                 self.dokonci();
-                self.sady().pridaj(&h, &r)
+                self.sady.pridaj(&h, &r)
             }
             // oddeľovač, SEI a koniec sekvencie či toku začínajú novú prístupovú jednotku (7.4.1.2.3)
             typ::AUD | typ::SEI | typ::EOS | typ::EOB => {
                 self.dokonci();
                 Ok(())
             }
-            _ if h.je_rez() => self.rez(h, &r),
+            _ if h.je_rez() => self.rez(h, r),
             _ => Ok(()),
         }
     }
@@ -327,7 +518,7 @@ impl Dekoder {
     /// Koniec toku: dokončí obraz a vydá všetky čakajúce.
     pub fn dokonci_tok(&mut self) -> Vysledok<()> {
         self.dokonci();
-        let u = self.sprava().vyprazdni();
+        let u = self.sprava.vyprazdni();
         for u in u {
             match u {
                 Udalost::Vystup(id) => {
@@ -341,6 +532,9 @@ impl Dekoder {
                 Udalost::Vytvor { .. } => {}
             }
         }
+        for v in self.bezi.drain(..) {
+            let _ = v.join();
+        }
         Ok(())
     }
 
@@ -349,19 +543,19 @@ impl Dekoder {
         self.vystup.pop_front()
     }
 
-    fn rez(&mut self, h: HlavickaNal, r: &[u8]) -> Vysledok<()> {
-        let hl = HlavickaRezu::citaj(r, h, self.sady())?;
+    fn rez(&mut self, h: HlavickaNal, r: Vec<u8>) -> Vysledok<()> {
+        let hl = HlavickaRezu::citaj(&r, h, &self.sady)?;
         if hl.redundantny > 0 {
             return Ok(());
         }
         let (sps, pps) = {
-            let (s, p) = self.sady().pre_rez(hl.pps_id)?;
-            (s.clone(), p.clone())
+            let (s, p) = self.sady.pre_rez(hl.pps_id)?;
+            (Arc::new(s.clone()), Arc::new(p.clone()))
         };
-        if self.rozpracovany.as_ref().is_some_and(|a| novy_obraz(&a.posledny, &hl, &a.sps)) {
+        if self.aktivny.as_ref().is_some_and(|a| novy_obraz(&a.posledny, &hl, &a.sps)) {
             self.dokonci();
         }
-        if self.rozpracovany.is_none() {
+        if self.aktivny.is_none() {
             let vstup = self.cakat_na_vstup;
             if vstup {
                 // vstupný bod: IDR alebo obraz, ktorého prvý rez (od začiatku obrazu) je I – otvorená skupina obrazov
@@ -377,137 +571,103 @@ impl Dekoder {
             if sps.sirka_mb * sps.vyska_mb() > 139_264 {
                 return Err(Chyba::PoskodeneData("H.264: obraz väčší ako dovoľuje úroveň 6.2".into()));
             }
-            let z = self.sprava().zacni_obraz(&hl, &sps)?;
+            let z = self.sprava.zacni_obraz(&hl, &sps)?;
             self.udalosti(&z.udalosti, &sps);
             if hl.nal.je_idr() {
                 self.vstup_poc = None;
             } else if vstup {
                 self.vstup_poc = Some(z.poc_snimky());
             }
-            let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
-            let pocet = (sps.sirka_mb * sps.vyska_mb()) as usize;
-            self.rozpracovany = Some(Rozpracovany {
-                poc: z.poc_snimky(),
-                id: z.id,
-                sps: sps.clone(),
-                posledny: hl.clone(),
-                rezov: 0,
-                rezy: Vec::new(),
-                mapa: vec![InfoMb::default(); pocet],
-                snimka: Snimka::nova(w, v),
-            });
-            let prazdny = Ulozeny {
-                poc: z.poc_snimky(),
-                snimka: Arc::new(Snimka::nova(0, 0)),
-                orezanie: sps.orezanie,
-                popis: popis(&sps),
-                id_paketu: self.id_paketu,
-                pohyb: Vec::new(),
-                preskoceny: self.vstup_poc.is_some_and(|p| z.poc_snimky() < p),
-            };
-            self.obrazy.insert(z.id, prazdny);
+            self.zacni(z.id, z.poc_snimky(), &sps, &hl);
         }
-        let id_zoznamy = match hl.typ {
+        let zoznamy = match hl.typ {
             TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
-            _ => self.sprava().zoznamy(&hl, &sps)?,
-        };
-        let Dekoder { obrazy, rozpracovany, .. } = self;
-        let a = rozpracovany.as_mut().expect("rozpracovaný obraz");
-        let zoznamy = id_zoznamy.map(|l| {
-            l.iter()
-                .map(|o| {
-                    o.and_then(|o| {
-                        obrazy.get(&o.id).map(|u| Referencia {
-                            id: o.id,
-                            poc: o.poc,
-                            dlhodoby: o.dlhodoby,
-                            snimka: &u.snimka,
-                            pohyb: &u.pohyb,
+            _ => {
+                let l = self.sprava.zoznamy(&hl, &sps)?;
+                l.map(|z| {
+                    z.iter()
+                        .map(|o| {
+                            o.and_then(|o| {
+                                self.obrazy.get(&o.id).map(|u| OdkazObrazu {
+                                    id: o.id,
+                                    poc: o.poc,
+                                    dlhodoby: o.dlhodoby,
+                                    obraz: u.obraz.clone(),
+                                })
+                            })
                         })
-                    })
+                        .collect()
                 })
-                .collect()
-        });
-        let kvant = Kvantovanie::nove(pps.matice.as_ref().or(sps.matice.as_ref()));
-        let mut d = DekoderRezu {
-            sps: &sps,
-            pps: &pps,
-            rez: &hl,
-            index_rezu: a.rezov,
-            mapa: &mut a.mapa,
-            snimka: &mut a.snimka,
-            zoznamy,
-            poc: a.poc,
-            kvant: &kvant,
-            cabac_mn: crate::cabac_init::tabulka(),
-            prir_qp: 0,
+            }
         };
-        let v = d.dekoduj(r);
-        a.rezy.push(ParametreRezu {
-            idc: hl.odblokovanie,
-            posun_a: hl.alfa_div2 * 2,
-            posun_b: hl.beta_div2 * 2,
-            posun_qp_farby: pps.posun_qp_farby,
-        });
-        a.rezov += 1;
-        a.posledny = hl;
-        v
+        let a = self.aktivny.as_mut().expect("aktívny obraz");
+        a.posledny = hl.clone();
+        let uloha = UlohaRezu { hl, rbsp: r, sps, pps, zoznamy };
+        if let Some(d) = a.priamo.as_mut() {
+            d.rez(&uloha)
+        } else {
+            if let Some(k) = &a.kanal {
+                let _ = k.send(Box::new(uloha));
+            }
+            Ok(())
+        }
     }
 
-    /// Ukončí rozpracovaný obraz (odblokovanie, značkovanie, výstup).
+    /// Začiatok obrazu: zdieľaný obraz v pamäti obrazov a jeho dekódovanie (priamo alebo vo vlákne).
+    fn zacni(&mut self, id: u32, poc: i32, sps: &Arc<Sps>, hl: &HlavickaRezu) {
+        let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
+        let obraz = Arc::new(ZdielanyObraz::novy(w, v));
+        let u = Ulozeny {
+            poc,
+            obraz: obraz.clone(),
+            orezanie: sps.orezanie,
+            popis: popis(sps),
+            id_paketu: self.id_paketu,
+            preskoceny: self.vstup_poc.is_some_and(|p| poc < p),
+        };
+        self.obrazy.insert(id, u);
+        let d = DekodovanieObrazu {
+            poc,
+            sirka_mb: sps.sirka_mb as usize,
+            rezov: 0,
+            rezy: Vec::new(),
+            mapa: vec![InfoMb::default(); (sps.sirka_mb * sps.vyska_mb()) as usize],
+            snimka: Snimka::nova(w, v),
+            obraz: obraz.clone(),
+            stav: StavZverejnenia::default(),
+            predchodca: self.posledny.replace(obraz),
+            chyby: self.chyby.clone(),
+        };
+        let mut a = Aktivny { sps: sps.clone(), posledny: hl.clone(), priamo: None, kanal: None };
+        if self.vlakien <= 1 {
+            a.priamo = Some(d);
+        } else {
+            // najviac `vlakien` rozpracovaných obrazov: počkať na najstarší
+            while self.bezi.len() >= self.vlakien {
+                if let Some(v) = self.bezi.pop_front() {
+                    let _ = v.join();
+                }
+            }
+            let (tx, rx) = channel();
+            let vlakno = std::thread::Builder::new()
+                .name("h264-obraz".into())
+                .spawn(move || pracuj(d, rx))
+                .expect("vlákno obrazu H.264");
+            self.bezi.push_back(vlakno);
+            a.kanal = Some(tx);
+        }
+        self.aktivny = Some(a);
+    }
+
+    /// Ukončí rozpracovaný obraz (pri vlákne len zatvorí kanál – vlákno dokončí), značkovanie, výstup.
     fn dokonci(&mut self) {
-        let Some(mut a) = self.rozpracovany.take() else { return };
-        odblokovanie::odblokuj(&mut a.snimka, &a.mapa, &a.rezy, a.sps.sirka_mb as usize);
-        self.ukry_chyby(&mut a);
-        if let Some(o) = self.obrazy.get_mut(&a.id) {
-            o.snimka = Arc::new(a.snimka);
-            o.pohyb = a.mapa;
+        let Some(a) = self.aktivny.take() else { return };
+        if let Some(d) = a.priamo {
+            d.dokonci();
         }
-        let u = self.sprava().ukonci_obraz(&a.sps);
+        drop(a.kanal);
+        let u = self.sprava.ukonci_obraz(&a.sps);
         self.udalosti(&u, &a.sps);
-    }
-
-    /// Ukrývanie chýb (mimo normy): makrobloky, ktoré sa pre poškodený alebo chýbajúci rez nedekódovali, sa
-    /// skopírujú z obrazu s najbližším menším POC (inak ostanú sivé). Platný tok sa tým nemení.
-    fn ukry_chyby(&mut self, a: &mut Rozpracovany) {
-        if a.mapa.iter().all(|m| m.rez != u32::MAX) {
-            return;
-        }
-        self.chyb_mb += a.mapa.iter().filter(|m| m.rez == u32::MAX).count() as u64;
-        let zdroj = self
-            .obrazy
-            .iter()
-            .filter(|(id, u)| {
-                **id != a.id
-                    && !u.preskoceny
-                    && u.snimka.sirka == a.snimka.sirka
-                    && u.snimka.vyska == a.snimka.vyska
-            })
-            .min_by_key(|(_, u)| if u.poc < a.poc { (0, a.poc - u.poc) } else { (1, u.poc - a.poc) })
-            .map(|(_, u)| u.snimka.clone());
-        let Some(z) = zdroj else { return };
-        let (s, w) = (&mut a.snimka, a.sps.sirka_mb as usize);
-        let (sw, swc) = (s.sirka, s.sirka / 2);
-        for (i, m) in a.mapa.iter().enumerate() {
-            if m.rez != u32::MAX {
-                continue;
-            }
-            let (x, y) = ((i % w) * 16, (i / w) * 16);
-            for r in 0..16 {
-                let o = (y + r) * sw + x;
-                s.y[o..o + 16].copy_from_slice(&z.y[o..o + 16]);
-            }
-            for r in 0..8 {
-                let o = (y / 2 + r) * swc + x / 2;
-                s.cb[o..o + 8].copy_from_slice(&z.cb[o..o + 8]);
-                s.cr[o..o + 8].copy_from_slice(&z.cr[o..o + 8]);
-            }
-        }
-    }
-
-    /// Počet makroblokov nahradených ukrývaním chýb.
-    pub fn ukrytych_mb(&self) -> u64 {
-        self.chyb_mb
     }
 
     fn udalosti(&mut self, u: &[Udalost], sps: &Sps) {
@@ -516,14 +676,13 @@ impl Dekoder {
                 Udalost::Vytvor { id, poc } => {
                     // náhradná snímka (8.2.5.2): sivá, pohyb nulový „vnútrosnímkový“, nevydáva sa
                     let s = Snimka::nova(sps.sirka() as usize, sps.vyska() as usize);
-                    let pohyb = vec![InfoMb::default(); (sps.sirka_mb * sps.vyska_mb()) as usize];
+                    let mapa = vec![InfoMb::default(); (sps.sirka_mb * sps.vyska_mb()) as usize];
                     let u = Ulozeny {
                         poc,
-                        snimka: Arc::new(s),
+                        obraz: Arc::new(ZdielanyObraz::zo_snimky(&s, &mapa)),
                         orezanie: sps.orezanie,
                         popis: popis(sps),
                         id_paketu: None,
-                        pohyb,
                         preskoceny: true,
                     };
                     self.obrazy.insert(id, u);
@@ -539,4 +698,24 @@ impl Dekoder {
             }
         }
     }
+}
+
+/// Strážca vlákna obrazu: pri páde (panic) zverejní zvyšné pásy, aby odkazujúce obrazy a výstup nečakali navždy.
+struct Strazca(Arc<ZdielanyObraz>);
+
+impl Drop for Strazca {
+    fn drop(&mut self) {
+        self.0.dokonci_nudzovo();
+    }
+}
+
+/// Vlákno obrazu: dekóduje rezy z kanála, po jeho zatvorení obraz dokončí.
+fn pracuj(mut d: DekodovanieObrazu, rx: Receiver<Box<UlohaRezu>>) {
+    let _strazca = Strazca(d.obraz.clone());
+    for u in rx {
+        if let Err(e) = d.rez(&u) {
+            zaznamenaj(&d.chyby, &e);
+        }
+    }
+    d.dokonci();
 }
