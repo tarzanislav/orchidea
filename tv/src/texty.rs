@@ -131,6 +131,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     // server médií S3 – domov a karty položiek
     ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
     ("s3.domov.diely", "Díly", "Diely", "Episodes"),
+    ("s3.nav.domov", "Domů", "Domov", "Home"),
+    ("s3.nav.odhlasit", "Odhlásit", "Odhlásiť", "Sign out"),
     ("s3.domov.vsetko", "Zobrazit vše", "Zobraziť všetko", "See all"),
     // server médií S3 – Moje zoznamy
     ("s3.zoznamy.nadpis", "Moje seznamy", "Moje zoznamy", "My lists"),
@@ -809,6 +811,7 @@ mod skusky {
             include_str!("s3/parovanie.rs"),
             include_str!("s3/domov.rs"),
             include_str!("s3/zoznamy.rs"),
+            include_str!("s3/navigacia.rs"),
             include_str!("s3/detail.rs"),
             include_str!("s3/adresa.rs"),
             include_str!("s3/osd.rs"),

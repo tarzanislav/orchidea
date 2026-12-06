@@ -498,6 +498,13 @@ fn main() {
         o.udalost(UdalostZoznamov::Zoznamy(v_z));
         o.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy{pripona}.png"));
+        // bočný panel servera médií nad Moje zoznamy (Ponuka)
+        use orchidea_tv::s3::{NavigaciaS3, PolozkaNavigacie, UdalostNavigacie};
+        let mut n = NavigaciaS3::nova(st, PolozkaNavigacie::MojeZoznamy);
+        n.udalost(UdalostNavigacie::Kluc(Kluc::Hore));
+        let mut kr = o.kresli(&v, 1.0);
+        n.kresli_na(&mut kr, &v);
+        uloz(&kr.p, &var, &format!("s3_panel{pripona}.png"));
     }
     // Doplnky – detail titulu so sériami a dielmi (vymyslený seriál)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {

@@ -13,6 +13,7 @@ pub mod detail;
 pub mod domov;
 pub mod kniznica;
 pub mod nastavenia;
+pub mod navigacia;
 pub mod osd;
 pub mod parovanie;
 pub mod plagat;
@@ -29,6 +30,7 @@ pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
 };
+pub use navigacia::{NavigaciaS3, OdozvaNavigacie, PolozkaNavigacie, PrikazNavigacie, UdalostNavigacie};
 pub use osd::{
     KapitolaOsd, OdozvaOsd, OsdS3, PrikazOsd, StopaTitulkovOsd, StopaZvukuOsd, TlacidloOsd, UdajeOsd,
     UdalostOsd, ZonaOsd, argb_roviny,
