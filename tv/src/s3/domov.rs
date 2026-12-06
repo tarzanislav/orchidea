@@ -502,8 +502,12 @@ impl DomovS3 {
                 }
                 DruhRadu::Karty { .. } => {
                     let nazov = rad.nazov.as_deref().or(rad.kluc_nazvu.map(|kl| texty::text(j, kl)));
-                    if cely && let Some(n) = nazov {
-                        k.text(n, TV_OKRAJ_X, hore + st.text.velkost, st.text, t.text);
+                    // nadpis aj pri rade naznačenom pod okrajom, keď sa sám zmestí – je jasné, ku ktorej
+                    // kategórii plagáty patria (postreh vlastníka 6. 12. 13:39)
+                    let z = hore + st.text.velkost;
+                    let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
+                    if nadpis_vidno && let Some(n) = nazov {
+                        k.text(n, TV_OKRAJ_X, z, st.text, t.text);
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
