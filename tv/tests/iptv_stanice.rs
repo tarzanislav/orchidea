@@ -38,6 +38,7 @@ fn udaje() -> UdajeStanic {
             },
             skupina: Some(SKUPINY[i % 5].into()),
             logo: i % 3 != 2,
+            archiv: i % 4 == 0,
         })
         .collect();
     UdajeStanic {
@@ -47,6 +48,7 @@ fn udaje() -> UdajeStanic {
         oblubene: vec![3, 10],
         posledna: Some(10),
         vod: true,
+        menu_rozbalene: false,
     }
 }
 

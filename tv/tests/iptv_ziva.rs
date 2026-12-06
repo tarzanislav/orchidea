@@ -1,0 +1,335 @@
+//! Živá TV v novom rozložení – ľavé menu, kategórie s počtami, mriežka staníc: pohyb medzi časťami, výber
+//! kategórie, prehratie, obľúbená, príkazy menu (Filmy, História, Zdroje, prepínač), hľadanie cez hostiteľa,
+//! program a logá len pre viditeľné (každé raz), myš; obraz pri každej veľkosti písma a v troch jazykoch
+//! (bezpečná plocha, popis, prekrytie, kontrast, jeden rámik).
+
+use orchidea_tv::iptv::{
+    CastIptv, DruhVod, KategoriaStanic, OdozvaStanic, PrikazStanic, RelaciaZoznamu, SkupinaZoznamu,
+    StanicaZoznamu, UdajeStanic, UdalostStanic, ZivaTv, ZonaZivej,
+};
+use orchidea_tv::kreslenie::Vzhlad;
+use orchidea_tv::s3::Plagat;
+use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Kluc, Mys};
+use orchidea_vzhlad::kontrast::pozadovany_kontrast;
+use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
+use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
+use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
+
+const PLNE: bool = cfg!(target_arch = "x86_64");
+const TERAZ: i64 = 1_796_416_200;
+const SKUPINY: [&str; 5] =
+    ["Správy", "Šport", "Filmy", "Deti", "Dokumenty a príroda z celého sveta vo vysokom rozlíšení"];
+
+fn stupnica(v: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, v))
+}
+
+fn udaje() -> UdajeStanic {
+    let stanice: Vec<StanicaZoznamu> = (0..60)
+        .map(|i| StanicaZoznamu {
+            cislo: i as u32 + 1,
+            meno: if i == 7 {
+                "Stanica s veľmi dlhým menom, ktoré sa nezmestí".into()
+            } else {
+                format!("{} {}", SKUPINY[i % 5].split(' ').next().unwrap(), i + 1)
+            },
+            skupina: Some(SKUPINY[i % 5].into()),
+            logo: i % 3 != 2,
+            archiv: i % 4 == 0,
+        })
+        .collect();
+    UdajeStanic {
+        zdroj: "Domáca IPTV".into(),
+        skupiny: SKUPINY.iter().map(|s| SkupinaZoznamu { meno: (*s).into(), pocet: 12 }).collect(),
+        stanice,
+        oblubene: vec![3, 10],
+        posledna: Some(10),
+        vod: true,
+        menu_rozbalene: false,
+    }
+}
+
+fn k(o: &mut ZivaTv, kl: Kluc) -> OdozvaStanic {
+    o.udalost(UdalostStanic::Kluc(kl))
+}
+
+fn do_zony(o: &mut ZivaTv, z: ZonaZivej) {
+    for _ in 0..20 {
+        if o.zameranie().0 == z {
+            return;
+        }
+        k(o, Kluc::Vlavo);
+    }
+    panic!("zóna {z:?} nedosiahnutá");
+}
+
+fn rel(nazov: &str, od: i64, koniec: i64) -> RelaciaZoznamu {
+    RelaciaZoznamu { nazov: nazov.into(), od, koniec: Some(koniec) }
+}
+
+/// Odpovie programom a logami na všetko, čo obrazovka pýta.
+fn odpovedz(o: &mut ZivaTv) {
+    o.udalost(UdalostStanic::Cas { teraz: TERAZ, posun_s: 3600 });
+    for i in o.potrebny_program() {
+        let (teraz, dalej) = match i % 4 {
+            0 => (None, None),
+            1 => (
+                Some(rel("Večerné správy a počasie", TERAZ - 900, TERAZ + 1800)),
+                Some(rel("Šport", TERAZ + 1800, TERAZ + 3600)),
+            ),
+            _ => {
+                (Some(rel("Film", TERAZ - 3000, TERAZ + 2400)), Some(rel("Noc", TERAZ + 2400, TERAZ + 9000)))
+            }
+        };
+        o.udalost(UdalostStanic::Program { stanica: i, teraz, dalej });
+    }
+    for i in o.potrebne_loga() {
+        let (w, h) = if i % 2 == 0 { (160, 90) } else { (64, 64) };
+        let body = (0..w * h).map(|p| if (p / w + p % w) % 16 < 8 { 0xE04040 } else { 0xF0F0F0 }).collect();
+        o.udalost(UdalostStanic::Logo(i, Plagat { body, w, h }));
+    }
+}
+
+#[test]
+fn kategorie_mriezka_prehratie_a_oblubene() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    assert_eq!(o.stanice(), [3, 10]);
+    assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(10)), "posledná pozeraná");
+    // do kategórií, na Všetky
+    do_zony(&mut o, ZonaZivej::Kategorie);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Vsetky);
+    assert_eq!(o.stanice().len(), 60);
+    assert_eq!(o.zameranie(), (ZonaZivej::Mriezka, Some(0)));
+    // mriežka: ▶ o stanicu, ▼ o rad; zameraná stále viditeľná
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(o.zameranie().1, Some(1));
+    for _ in 0..8 {
+        k(&mut o, Kluc::Dole);
+    }
+    let z = o.zameranie().1.unwrap();
+    assert!(z > 8 && o.viditelne().contains(&z) && !o.viditelne().contains(&0), "{z}");
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Prehraj(z)));
+    assert_eq!(k(&mut o, Kluc::Ponuka).prikaz, Some(PrikazStanic::Oblubena(z, true)));
+    assert_eq!(k(&mut o, Kluc::Ponuka).prikaz, Some(PrikazStanic::Oblubena(z, false)));
+    // Home / End, skok na písmeno
+    k(&mut o, Kluc::Koniec);
+    assert_eq!(o.zameranie().1, Some(59));
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.zameranie().1, Some(0));
+    k(&mut o, Kluc::Znak('d'));
+    assert_eq!(o.zameranie().1, Some(3), "Deti 4");
+    // skupina zdroja: len jej stanice
+    do_zony(&mut o, ZonaZivej::Kategorie);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Skupina(1));
+    assert_eq!(o.stanice(), (0..60).filter(|i| i % 5 == 1).collect::<Vec<_>>());
+    assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazStanic::Zavriet));
+}
+
+#[test]
+fn prikazy_menu_a_prepinac() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    do_zony(&mut o, ZonaZivej::Menu);
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::ZivaTv));
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
+    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv, "Živá TV ostáva aktívna, kým hostiteľ neotvorí Filmy");
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Vod(DruhVod::Serialy)));
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Historia));
+    k(&mut o, Kluc::Koniec);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Zdroje));
+    // prepínač: obsah sa posunie (stĺpec ďalej vpravo)
+    let pred = o.menu().sirka();
+    k(&mut o, Kluc::Dole);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::MenuRozbalene(true)));
+    assert!(o.menu().sirka() > pred);
+    // Obľúbené v menu = kategória Obľúbené
+    k(&mut o, Kluc::Zaciatok);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    assert_eq!(o.zameranie().0, ZonaZivej::Mriezka);
+}
+
+#[test]
+fn hladanie_cez_hostitela() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    do_zony(&mut o, ZonaZivej::Menu);
+    k(&mut o, Kluc::Zaciatok);
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some());
+    for c in "šport".chars() {
+        k(&mut o, Kluc::Znak(c));
+    }
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Hladaj("šport".into())));
+    assert!(o.hladanie().is_none());
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Vysledky);
+    assert!(o.kategorie().contains(&KategoriaStanic::Vysledky));
+    assert!(o.stanice().is_empty(), "kým hostiteľ neodpovie");
+    o.udalost(UdalostStanic::Vysledky(vec![1, 6, 999]));
+    assert_eq!(o.stanice(), [1, 6], "neplatný index sa zahodí");
+    k(&mut o, Kluc::Vpravo);
+    assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Prehraj(1)));
+}
+
+#[test]
+fn program_a_loga_len_pre_viditelne_a_raz() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, UdajeStanic { oblubene: vec![], ..udaje() });
+    o.udalost(UdalostStanic::Cas { teraz: TERAZ, posun_s: 0 });
+    let v = o.viditelne();
+    assert!(v.len() >= 6 && v.len() < 60, "viditeľných {}", v.len());
+    assert_eq!(o.potrebny_program(), v);
+    assert!(o.potrebny_program().is_empty(), "každá raz");
+    assert_eq!(o.potrebne_loga(), v.iter().copied().filter(|i| i % 3 != 2).collect::<Vec<_>>());
+    assert!(o.potrebne_loga().is_empty());
+}
+
+#[test]
+fn mys_menu_kategorie_a_karty() {
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, UdajeStanic { oblubene: vec![], ..udaje() });
+    // karta pod kurzorom sa zameria, klik prehrá
+    let karta = o.zamerana_karta().unwrap();
+    let (x, y) = (karta.x + karta.w * 1.5 + 20.0, karta.y + karta.h / 2.0);
+    assert!(o.mys(Mys::Pohyb { x, y }).prekresli.is_some());
+    let z = o.zameranie().1.unwrap();
+    assert_eq!(o.mys(Mys::Stlacenie { x, y }).prikaz, Some(PrikazStanic::Prehraj(z)));
+    // ikona menu: zameranie do menu a OK
+    let m = o.menu().polozka(4);
+    let o2 = o.mys(Mys::Stlacenie { x: m.x + m.w / 2.0, y: m.y + m.h / 2.0 });
+    assert_eq!(o2.prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu);
+}
+
+fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
+    x >= TV_OKRAJ_X - 0.5
+        && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
+        && y >= TV_OKRAJ_Y - 0.5
+        && y + h <= 1080.0 - TV_OKRAJ_Y + 0.5
+}
+
+/// Súvislé oblasti bodov presne farby `f` väčšie ako 40 × 40 (rámiky zamerania).
+fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
+    let (w, h) = (p.sirka, p.vyska);
+    let mut videny = vec![false; w * h];
+    let mut pocet = 0;
+    for start in 0..w * h {
+        if videny[start] || p.body[start] != f {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut z = vec![start];
+        videny[start] = true;
+        while let Some(i) = z.pop() {
+            let (x, y) = (i % w, i / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            for j in [i.wrapping_sub(1), i + 1, i.wrapping_sub(w), i + w] {
+                if j < w * h && (j / w == y || j % w == x) && !videny[j] && p.body[j] == f {
+                    videny[j] = true;
+                    z.push(j);
+                }
+            }
+        }
+        if x1 - x0 >= 40 && y1 - y0 >= 40 {
+            pocet += 1;
+        }
+    }
+    pocet
+}
+
+/// Stavy na kontrolu obrazu: mriežka, kategórie, menu s názvami, menu len s ikonami (bublina), prázdne Obľúbené.
+fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZivaTv, bool)> {
+    let mut v = Vec::new();
+    let mut o = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], ..udaje() });
+    odpovedz(&mut o);
+    v.push(("mriežka", o.clone(), false));
+    do_zony(&mut o, ZonaZivej::Kategorie);
+    k(&mut o, Kluc::Dole);
+    v.push(("kategórie", o.clone(), false));
+    do_zony(&mut o, ZonaZivej::Menu);
+    k(&mut o, Kluc::Dole);
+    v.push(("menu ikony", o.clone(), true));
+    let mut m = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], menu_rozbalene: true, ..udaje() });
+    odpovedz(&mut m);
+    do_zony(&mut m, ZonaZivej::Menu);
+    v.push(("menu názvy", m, false));
+    let mut p = ZivaTv::nova(st, UdajeStanic { oblubene: vec![0], ..udaje() });
+    odpovedz(&mut p);
+    k(&mut p, Kluc::Ponuka);
+    v.push(("prázdne obľúbené", p, false));
+    v
+}
+
+#[test]
+fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    let mut chyby = Vec::new();
+    for vp in velkosti {
+        let st = stupnica(vp);
+        let jazyky = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
+            Jazyk::VSETKY.to_vec()
+        } else {
+            vec![Jazyk::Cs]
+        };
+        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
+            TEMY.iter().copied().filter(|t| t.tmava).collect()
+        } else {
+            vec![&NOC]
+        };
+        let stavy = stavy(st);
+        for j in jazyky {
+            for t in &temy {
+                for (n, o, bublina) in &stavy {
+                    let meno = format!("{} {} {} {n}", vp.text(), j.kod(), t.meno);
+                    merat_kontrast(true);
+                    let mut kr =
+                        o.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+                    merat_kontrast(false);
+                    assert_eq!(ramiky(&kr.p, t.zameranie), 1, "{meno}: rámikov zamerania");
+                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                    for m in &merania {
+                        if let Some(min) = pozadovany_kontrast(t, m, true)
+                            && m.najmensi + 1e-6 < min
+                        {
+                            chyby.push(format!(
+                                "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
+                                m.co, m.najmensi, m.x, m.y
+                            ));
+                        }
+                    }
+                    let texty: Vec<&Meranie> =
+                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                    assert!(texty.len() >= 4, "{meno}: málo textov");
+                    for m in &texty {
+                        assert!(v_bezpecnej_ploche(m.x, m.y, m.w, m.h), "{meno}: „{}“ mimo", m.co);
+                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
+                    }
+                    // bublina mena v menu leží nad stĺpcom kategórií – prekrytie s ňou je zámer
+                    let meno_bubliny = orchidea_tv::texty::text(j, "menu.filmy");
+                    for (i, a) in texty.iter().enumerate() {
+                        for b in &texty[i + 1..] {
+                            if *bublina && (a.co == meno_bubliny || b.co == meno_bubliny) {
+                                continue;
+                            }
+                            let prekryv =
+                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                            assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}

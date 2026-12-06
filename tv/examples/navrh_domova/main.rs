@@ -210,11 +210,13 @@ fn main() {
                     meno: (*m).into(),
                     skupina: Some(skupiny[i % 6].into()),
                     logo: true,
+                    archiv: i % 4 == 0,
                 })
                 .collect(),
             oblubene: vec![0, 2, 6],
             posledna: Some(2),
             vod: true,
+            menu_rozbalene: false,
         };
         let logo = |i: usize| {
             // kruh farby skupiny na tmavom štvorci 16 : 9 a pásik – vlastný jednoduchý znak
@@ -280,6 +282,48 @@ fn main() {
             o.udalost(UdalostStanic::Kluc(Kluc::Dole));
             o.udalost(UdalostStanic::Cislo(Some((5, 1))));
             uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_stanice_cislo{pripona}.png"));
+        }
+        // Živá TV v novom rozložení: ľavé menu, kategórie s počtami, mriežka staníc s logami (vlastník 14:08)
+        use orchidea_tv::iptv::ZivaTv;
+        let ziva = |st: StupnicaTv, rozbalene: bool| {
+            let mut o = ZivaTv::nova(
+                st,
+                UdajeStanic { menu_rozbalene: rozbalene, oblubene: vec![], ..udaje.clone() },
+            );
+            o.udalost(UdalostStanic::Cas { teraz: teraz + 600, posun_s: 3600 });
+            for i in o.potrebny_program() {
+                let od = teraz - 1800 + (i as i64 % 4) * 600;
+                o.udalost(UdalostStanic::Program {
+                    stanica: i,
+                    teraz: Some(RelaciaZoznamu { nazov: relacie[i].into(), od, koniec: Some(od + 3600) }),
+                    dalej: Some(RelaciaZoznamu {
+                        nazov: relacie[(i + 5) % 12].into(),
+                        od: od + 3600,
+                        koniec: Some(od + 7200),
+                    }),
+                });
+            }
+            for i in o.potrebne_loga() {
+                o.udalost(UdalostStanic::Logo(i, logo(i)));
+            }
+            o
+        };
+        for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+            let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+            let mut o = ziva(st, false);
+            o.udalost(UdalostStanic::Kluc(Kluc::Vpravo));
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_ziva{pripona}.png"));
+            // menu s názvami, zamerané na Filmy
+            let mut o = ziva(st, true);
+            for _ in 0..10 {
+                if o.zameranie().0 == orchidea_tv::iptv::ZonaZivej::Menu {
+                    break;
+                }
+                o.udalost(UdalostStanic::Kluc(Kluc::Vlavo));
+            }
+            o.udalost(UdalostStanic::Kluc(Kluc::Dole));
+            uloz(&o.kresli(&v, 1.0).p, &var, &format!("iptv_ziva_menu{pripona}.png"));
         }
     }
     // IPTV – knižnica filmov a seriálov (vymyslené tituly, vlastné obrázky)

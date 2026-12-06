@@ -251,12 +251,16 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -
                 meno: s.meno.clone(),
                 skupina: s.skupina.clone(),
                 logo: s.logo.is_some(),
+                // C 6. 12.: archív stanice pre kartu Živej TV – doplní F (zatiaľ nie)
+                archiv: false,
             })
             .collect(),
         oblubene: stav.oblubene.iter().filter_map(|k| index.get(k).copied()).collect(),
         posledna: stav.posledna.as_ref().and_then(|k| index.get(k).copied()),
         // záložky Živé · Filmy · Seriály pri zdroji Xtream (C 07aea24)
         vod,
+        // C 6. 12.: uložená voľba ľavého menu Živej TV – doplní F
+        menu_rozbalene: false,
     }
 }
 
@@ -1336,6 +1340,16 @@ impl RelaciaIptv {
                         v.zaznam.extend(o.zaznam);
                         v.prikazy.extend(o.prikazy);
                     }
+                    // C 6. 12.: príkazy ľavého menu novej Živej TV (ZivaTv) – zapojí F
+                    Some(PrikazStanic::Historia) => {
+                        v.zaznam.push("IPTV: história – zatiaľ nezapojené".into())
+                    }
+                    Some(PrikazStanic::Zdroje) => {
+                        v.zaznam.push("IPTV: zdroje z menu – zatiaľ nezapojené".into())
+                    }
+                    Some(PrikazStanic::MenuRozbalene(b)) => {
+                        v.zaznam.push(format!("IPTV: menu s názvami = {b} – uloženie zatiaľ nezapojené"))
+                    }
                     Some(PrikazStanic::Zavriet) => self.zavri(&mut v),
                     None => {}
                 }
@@ -2018,11 +2032,13 @@ mod testy {
                     meno: format!("S{i}"),
                     skupina: Some("Spravy".into()),
                     logo: false,
+                    archiv: false,
                 })
                 .collect(),
             oblubene: Vec::new(),
             posledna: None,
             vod: false,
+            menu_rozbalene: false,
         }
     }
 

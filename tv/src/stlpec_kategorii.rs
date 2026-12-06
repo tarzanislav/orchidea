@@ -82,7 +82,7 @@ impl StlpecKategorii {
 
     /// Odporúčaná šírka stĺpca pre stupnicu (pri väčšom písme širší, najviac tretina obrazovky).
     pub fn odporucana_sirka(st: &StupnicaTv) -> f32 {
-        st.rozmer(400.0).min(1920.0 / 3.0)
+        st.rozmer(400.0).min(1920.0 * 0.28)
     }
 
     /// Poloha a šírka (napr. po prepnutí ľavého menu medzi ikonami a názvami).
@@ -106,6 +106,31 @@ impl StlpecKategorii {
         self.vybrana = 0;
         self.zamerana = 0;
         self.prvy = 0;
+    }
+
+    /// Nové kategórie s vybranou `vybrana`; zameranie a posun ostanú, ak sa dá (napr. pribudli Výsledky).
+    pub fn nastav_polozky_s_vyberom(&mut self, polozky: Vec<Kategoria>, vybrana: usize) {
+        self.polozky = polozky;
+        let n = self.polozky.len();
+        self.vybrana = vybrana.min(n.saturating_sub(1));
+        self.zamerana = self.zamerana.min(n.saturating_sub(1));
+        self.uprav_posun();
+    }
+
+    /// Prepíše mená a počty (iný jazyk) – počet kategórií a stav ostanú.
+    pub fn prepis_mena(&mut self, polozky: Vec<Kategoria>) {
+        if polozky.len() == self.polozky.len() {
+            self.polozky = polozky;
+        }
+    }
+
+    /// Vyberie kategóriu `i` (hostiteľ ju otvoril inak – napr. z ľavého menu); zameranie na ňu.
+    pub fn vyber(&mut self, i: usize) {
+        if i < self.polozky.len() {
+            self.vybrana = i;
+            self.zamerana = i;
+            self.uprav_posun();
+        }
     }
 
     pub fn vybrana(&self) -> usize {

@@ -903,6 +903,7 @@ mod skusky {
             include_str!("zadanie.rs"),
             include_str!("iptv/zdroj.rs"),
             include_str!("iptv/stanice.rs"),
+            include_str!("iptv/ziva.rs"),
             include_str!("iptv/chyba.rs"),
             include_str!("iptv/vod.rs"),
             include_str!("iptv/detail.rs"),

@@ -8,6 +8,7 @@ pub mod sprava;
 pub mod stanice;
 pub mod vod;
 pub mod zdroj;
+pub mod ziva;
 
 pub use chyba::{ChybaIptv, DruhChybyIptv, OdozvaChybyIptv, PrikazChybyIptv};
 pub use cislo::{CisloStanice, RozpisaneCislo};
@@ -31,3 +32,4 @@ pub use zdroj::{
     ChybaZdroja, DruhZdroja, OdozvaZdroja, PoleZdroja, PridanieZdroja, PrikazZdroja, StavZdroja,
     UdalostZdroja, ZadanyZdroj,
 };
+pub use ziva::{CastIptv, KategoriaStanic, ZivaTv, ZonaZivej, menu_iptv};

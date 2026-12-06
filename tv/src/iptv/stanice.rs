@@ -39,6 +39,8 @@ pub struct StanicaZoznamu {
     pub skupina: Option<String>,
     /// zdroj má logo (obrazovka si ho vypýta)
     pub logo: bool,
+    /// stanica má archív (spätné prehrávanie) – ikona na karte Živej TV
+    pub archiv: bool,
 }
 
 /// Skupina zdroja (z `lyra_iptv::Skupina`).
@@ -61,6 +63,8 @@ pub struct UdajeStanic {
     pub posledna: Option<usize>,
     /// zdroj má filmy a seriály (Xtream) – v hlavičke záložky Živé · Filmy · Seriály
     pub vod: bool,
+    /// ľavé menu Živej TV s názvami (uložená voľba – [`PrikazStanic::MenuRozbalene`])
+    pub menu_rozbalene: bool,
 }
 
 /// Relácia z programu (XMLTV alebo krátky program Xtream).
@@ -104,6 +108,12 @@ pub enum PrikazStanic {
     Hladaj(String),
     /// otvoriť knižnicu filmov alebo seriálov (záložka v hlavičke; len pri `UdajeStanic::vod`)
     Vod(DruhVod),
+    /// Živá TV – ľavé menu: história pozerania (hostiteľ)
+    Historia,
+    /// Živá TV – ľavé menu: zdroje IPTV (správa zdrojov)
+    Zdroje,
+    /// Živá TV – prepínač ľavého menu: `true` = ikony s názvami; hostiteľ voľbu uloží
+    MenuRozbalene(bool),
     Zavriet,
 }
 

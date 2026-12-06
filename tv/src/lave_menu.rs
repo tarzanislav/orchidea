@@ -82,14 +82,24 @@ pub struct LaveMenu<T> {
     v_menu: bool,
     /// šírka podložky s ikonami s názvami (najdlhší text zo všetkých jazykov)
     sirka_mien: f32,
+    /// obsahu by ostalo málo miesta (veľké písmo, malý TV): menu s názvami len pri zameraní – nad obsahom
+    uzke: bool,
 }
 
 impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Menu s položkami `polozky` (dolné na konci), aktívnou časťou `aktivna`; `rozbalene` = uložená voľba.
     pub fn nove(st: StupnicaTv, polozky: Vec<PolozkaMenu<T>>, aktivna: T, rozbalene: bool) -> LaveMenu<T> {
         let zamerana = polozky.iter().position(|p| p.id == aktivna).unwrap_or(0);
-        let mut m =
-            LaveMenu { stupnica: st, polozky, aktivna, zamerana, rozbalene, v_menu: false, sirka_mien: 0.0 };
+        let mut m = LaveMenu {
+            stupnica: st,
+            polozky,
+            aktivna,
+            zamerana,
+            rozbalene,
+            v_menu: false,
+            sirka_mien: 0.0,
+            uzke: false,
+        };
         m.sirka_mien = m.zmeraj_sirku_mien();
         m
     }
@@ -140,14 +150,42 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         n + usize::from(!self.polozky.iter().any(|p| p.dole))
     }
 
-    /// Ľavý okraj obsahu obrazovky (za pásom menu).
+    /// Ľavý okraj obsahu obrazovky (za pásom menu). Pri `uzke` je pás vždy len s ikonami – názvy sa ukážu nad
+    /// obsahom, len keď je menu zamerané.
     pub fn sirka(&self) -> f32 {
         let r = |b: f32| self.stupnica.rozmer(b);
-        TV_OKRAJ_X + self.sirka_polozky() + r(10.0) + r(32.0)
+        let w = if self.rozbalene && !self.uzke { self.sirka_mien } else { self.vyska_polozky() };
+        TV_OKRAJ_X + w + r(10.0) + r(32.0)
+    }
+
+    /// Ľavý okraj obsahu, keby menu bolo s názvami (hostiteľ podľa neho určí `nastav_uzke`).
+    pub fn sirka_s_nazvami(&self) -> f32 {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(32.0)
+    }
+
+    /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
+    pub fn nastav_uzke(&mut self, uzke: bool) {
+        self.uzke = uzke;
+    }
+
+    /// Menu s názvami je nad obsahom (málo miesta a zamerané) – obsah pod ním je stlmený.
+    pub fn nad_obsahom(&self) -> bool {
+        self.uzke && self.s_nazvami()
+    }
+
+    /// Bublina s menom zameranej položky (len ikony, zamerané menu) – leží nad obsahom vedľa.
+    pub fn bublina(&self) -> bool {
+        !self.s_nazvami() && self.v_menu
+    }
+
+    /// Kreslia sa názvy (s názvami a miesto je, alebo zamerané menu pri `uzke`).
+    fn s_nazvami(&self) -> bool {
+        self.rozbalene && (!self.uzke || self.v_menu)
     }
 
     fn sirka_polozky(&self) -> f32 {
-        if self.rozbalene { self.sirka_mien } else { self.vyska_polozky() }
+        if self.s_nazvami() { self.sirka_mien } else { self.vyska_polozky() }
     }
 
     pub fn rozbalene(&self) -> bool {
@@ -201,7 +239,11 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
 
     /// Oblasť menu na obrazovke (pri ikonách aj s bublinou mena).
     pub fn oblast(&self) -> Obdlznik {
-        let sirka = if self.rozbalene { self.sirka() } else { self.sirka() + self.sirka_mien + 80.0 };
+        if self.uzke && self.rozbalene {
+            // menu nad obsahom stlmí celú obrazovku
+            return Obdlznik::novy(0.0, 0.0, 1920.0, H);
+        }
+        let sirka = self.sirka_s_nazvami().max(self.sirka() + self.sirka_mien + 80.0) + 40.0;
         Obdlznik::novy(0.0, 0.0, sirka, H)
     }
 
@@ -371,6 +413,23 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let w = self.sirka_polozky();
         let x = TV_OKRAJ_X - r(10.0);
         let pw = w + 2.0 * r(10.0);
+        // málo miesta a zamerané menu s názvami: menu je nad obsahom – podklad cez celú výšku, obsah stlmený
+        if self.uzke && self.s_nazvami() {
+            let sw = self.sirka_s_nazvami() - r(16.0);
+            k.obdlznik_a(sw, 0.0, 1920.0 - sw, H, 0.0, 0x000000, if t.tmava { 140.0 } else { 100.0 });
+            k.tien_mimo(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, 0.0, 36.0, if t.tmava { 120 } else { 60 });
+            k.obdlznik(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, t.okolie);
+            k.lem_svetla(
+                -40.0,
+                -40.0,
+                sw + 40.0,
+                H + 80.0,
+                40.0,
+                1.5,
+                0xFFFFFF,
+                if t.tmava { 50 } else { 140 },
+            );
+        }
         // podložky skupín: sklo s lemom svetla a jemným tieňom
         for (y0, y1) in self.podlozky() {
             k.tien(x, y0, pw, y1 - y0, R_VELKE + r(6.0), 18.0, t.tien.max(3));
@@ -396,9 +455,9 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
                 t.text_druhy
             };
             let is = o.h * 0.5;
-            let ix = if self.rozbalene { o.x + r(16.0) } else { o.x + (o.w - is) / 2.0 };
+            let ix = if self.s_nazvami() { o.x + r(16.0) } else { o.x + (o.w - is) / 2.0 };
             k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
-            if self.rozbalene {
+            if self.s_nazvami() {
                 let tx = ix + is + r(16.0);
                 let text = skrat(k, self.text(j, i), o.x + o.w - r(12.0) - tx, st.text);
                 k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.text), st.text, farba);
@@ -408,7 +467,7 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             }
         }
         // bublina s menom zameranej položky (len ikony)
-        if !self.rozbalene
+        if !self.s_nazvami()
             && let Some(i) = zam
         {
             let o = self.polozka(i);
