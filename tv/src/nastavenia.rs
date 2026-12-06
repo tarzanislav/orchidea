@@ -374,6 +374,19 @@ impl NastaveniaSystemu {
         (HORE - DOLE) * st.popis.velkost + st.rozmer(40.0)
     }
 
+    /// H41: riadkov na obrazovke (strana pri CH± / Page Up / Page Down) – bez nadpisov skupín, najmenej 1.
+    fn riadkov_na_obrazovke(&self) -> usize {
+        let vyska = H - TV_OKRAJ_Y - 8.0 - self.hore();
+        ((vyska / (self.vyska_riadku() + self.stupnica.rozmer(8.0))).floor() as usize).max(1)
+    }
+
+    /// H41: možností výberu na obrazovke (rovnaký výpočet ako kreslenie výberu).
+    fn vidno_vyberu(&self) -> usize {
+        let (st, o) = (&self.stupnica, self.oblast_vyberu());
+        let rh = (HORE - DOLE) * st.text.velkost + st.rozmer(24.0);
+        (((o.h - 16.0 - 2.0 * st.rozmer(24.0)) / rh).floor() as usize).max(1)
+    }
+
     /// Horný okraj zoznamu (pod nadpisom obrazovky).
     fn hore(&self) -> f32 {
         TV_OKRAJ_Y + (HORE - DOLE) * self.stupnica.nadpis.velkost + self.stupnica.rozmer(24.0)
@@ -644,6 +657,12 @@ impl NastaveniaSystemu {
                         _ => return nic,
                     }
                 }
+                // H41: o stranu (CH±, Page Up / Page Down), prvá / posledná (Home / End) – `tv::zoznam`
+                k if crate::zoznam::je_presun(k) => match crate::zoznam::presun(k, i, n, self.vidno_vyberu())
+                {
+                    Some(n) if n != i => self.okno = OknoSystemu::Vyber(r, n),
+                    _ => return nic,
+                },
                 Kluc::Ok => {
                     let prikaz = self.vyber(r, i);
                     self.okno = OknoSystemu::Ziadne;
@@ -695,6 +714,17 @@ impl NastaveniaSystemu {
                 };
             }
             Kluc::Spat => return OdozvaSystemu { prikaz: Some(PrikazSystemu::Zavriet), prekresli: None },
+            // H41: o stranu (CH±, Page Up / Page Down) a prvý / posledný riadok (Home / End) – nadpisy skupín sa
+            // preskočia (`tv::zoznam`)
+            k if crate::zoznam::je_presun(k) => {
+                let riadky: Vec<usize> =
+                    (0..self.prvky.len()).filter(|&i| matches!(self.prvky[i], Prvok::Riadok(_))).collect();
+                let od = riadky.iter().position(|&i| i == self.zamerany).unwrap_or(0);
+                let n = crate::zoznam::presun(k, od, riadky.len(), self.riadkov_na_obrazovke());
+                let Some(n) = n else { return nic };
+                self.zamerany = riadky[n];
+                self.posun();
+            }
             // skok na písmeno podľa mena riadka (Jazyk, Kalendár mien, …) – `tv::zoznam`
             k if crate::zoznam::je_skok(k) => {
                 let j = self.udaje.jazyk;
@@ -871,7 +901,7 @@ impl NastaveniaSystemu {
         let (x, y0, w, h) = (o.x + 8.0, o.y + 8.0, o.w - 16.0, o.h - 16.0);
         let p = r(24.0);
         let rh = (HORE - DOLE) * st.text.velkost + r(24.0);
-        let vidno = (((h - 2.0 * p) / rh).floor() as usize).max(1);
+        let vidno = self.vidno_vyberu();
         let n = moznosti.len();
         let pocet = n.min(vidno);
         let od = zam.saturating_sub(pocet - 1).min(n - pocet);

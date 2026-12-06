@@ -453,6 +453,18 @@ impl SpravaDoplnkov {
                         self.posun();
                         s(None, self.oblast_zoznamu())
                     }
+                    // H41: o stranu (CH±, Page Up / Page Down – riadky na obrazovke) a prvý / posledný riadok
+                    // (Home / End; prvý je Pridať doplnok) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, self.riadok, n, self.riadkov_na_obrazovke()) {
+                            Some(i) if i != self.riadok => {
+                                self.riadok = i;
+                                self.posun();
+                                s(None, self.oblast_zoznamu())
+                            }
+                            _ => None,
+                        }
+                    }
                     Kluc::Ok if self.riadok == 0 => {
                         self.hlasenie = None;
                         self.stav =

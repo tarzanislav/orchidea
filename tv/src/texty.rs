@@ -572,9 +572,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
     (
         "iptv.stanice.napoveda",
-        "OK – přehrát · Nabídka – oblíbená · Zpět – zavřít",
-        "OK – prehrať · Ponuka – obľúbená · Späť – zavrieť",
-        "OK – play · Menu – favourite · Back – close",
+        "OK – přehrát · Nabídka – oblíbená · CH± – strana · Zpět – zavřít",
+        "OK – prehrať · Ponuka – obľúbená · CH± – strana · Späť – zavrieť",
+        "OK – play · Menu – favourite · CH± – page · Back – close",
     ),
     ("iptv.stanice.hladat_nadpis", "Hledat stanici", "Hľadať stanicu", "Search channels"),
     (

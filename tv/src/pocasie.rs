@@ -5,7 +5,8 @@
 //! Ovládanie: šípky hore a dole v zozname, vľavo a vpravo medzi krajmi, obcami a tlačidlami; OK na kraji → obce,
 //! OK na obci → tlačidlo Zadať miesto, OK na ňom → [`VysledokOkna::Zadane`]; Bez počasia alebo Späť (v prvom
 //! kroku) → [`VysledokOkna::BezPocasia`]. V dlhom zozname (Středočeský kraj má vyše 1 100 obcí) **CH+ / CH−
-//! o stranu** (20 položiek) a **číslice 2–9 skok na ďalšiu položku s písmenom** ako na klávesnici telefónu (návrh A).
+//! (Page Up / Page Down) o viditeľnú stranu**, **Home / End na prvú / poslednú položku** (H41, `tv::zoznam`) a
+//! **číslice 2–9 skok na ďalšiu položku s písmenom** ako na klávesnici telefónu (návrh A).
 
 use crate::udalosti::Kluc;
 
@@ -25,7 +26,8 @@ pub enum ZameranieOkna {
     BezPocasia,
 }
 
-/// Krok pri CH+ / CH− (položiek).
+/// Krok pri CH+ / CH− (položiek), kým okno nie je nakreslené; potom počet viditeľných riadkov zoznamu
+/// ([`OknoPocasia::zapis_stranu`]).
 pub const STRANA: usize = 20;
 
 /// Výsledok klávesu.
@@ -52,6 +54,8 @@ pub struct OknoPocasia {
     dva_kroky: bool,
     /// krok 1 – text o súkromí (len pri dvoch krokoch)
     krok_sukromie: bool,
+    /// H41: viditeľné riadky zoznamu (strana pri CH± / Page Up / Page Down) – zapíše ich kreslenie
+    strana: std::cell::Cell<usize>,
 }
 
 impl OknoPocasia {
@@ -64,7 +68,18 @@ impl OknoPocasia {
             zameranie: if dva_kroky { ZameranieOkna::ZadatMiesto } else { ZameranieOkna::Kraje },
             dva_kroky,
             krok_sukromie: dva_kroky,
+            strana: std::cell::Cell::new(STRANA),
         }
+    }
+
+    /// H41: kreslenie zapíše, koľko riadkov zoznamu je na obrazovke – o toľko posunie CH± (Page Up / Page Down).
+    pub fn zapis_stranu(&self, riadkov: usize) {
+        self.strana.set(riadkov.max(1));
+    }
+
+    /// Strana pri CH± (Page Up / Page Down) – viditeľné riadky zoznamu.
+    pub fn strana(&self) -> usize {
+        self.strana.get()
     }
 
     pub fn kraje(&self) -> &[KrajObce] {
@@ -128,15 +143,12 @@ impl OknoPocasia {
                 self.obec = 0;
                 VysledokOkna::Prekresli
             }
-            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_) | Kluc::Znak(_), Kraje) => {
-                let n = self.kraje.len();
-                let novy = match k {
-                    Kluc::StranaDole => (self.kraj + STRANA).min(n.saturating_sub(1)),
-                    Kluc::StranaHore => self.kraj.saturating_sub(STRANA),
-                    // skok na písmeno (napísané alebo číslica ako na telefóne) – `tv::zoznam`
-                    k => crate::zoznam::skok(self.kraje.iter().map(|k| k.kraj.as_str()), self.kraj, k)
-                        .unwrap_or(self.kraj),
-                };
+            // strana (CH±, Page Up / Page Down), prvá / posledná (Home / End) a skok na písmeno (napísané alebo
+            // číslica ako na telefóne) – `tv::zoznam`
+            (k, Kraje) if crate::zoznam::je_presun(k) || crate::zoznam::je_skok(k) => {
+                let novy = crate::zoznam::presun(k, self.kraj, self.kraje.len(), self.strana())
+                    .or_else(|| crate::zoznam::skok(self.kraje.iter().map(|k| k.kraj.as_str()), self.kraj, k))
+                    .unwrap_or(self.kraj);
                 if novy == self.kraj {
                     return VysledokOkna::Nic;
                 }
@@ -144,14 +156,11 @@ impl OknoPocasia {
                 self.obec = 0;
                 VysledokOkna::Prekresli
             }
-            (Kluc::StranaDole | Kluc::StranaHore | Kluc::Cislica(_) | Kluc::Znak(_), Obce) => {
+            (k, Obce) if crate::zoznam::je_presun(k) || crate::zoznam::je_skok(k) => {
                 let obce = &self.kraje[self.kraj].obce;
-                let novy = match k {
-                    Kluc::StranaDole => (self.obec + STRANA).min(obce.len().saturating_sub(1)),
-                    Kluc::StranaHore => self.obec.saturating_sub(STRANA),
-                    k => crate::zoznam::skok(obce.iter().map(|o| o.as_str()), self.obec, k)
-                        .unwrap_or(self.obec),
-                };
+                let novy = crate::zoznam::presun(k, self.obec, obce.len(), self.strana())
+                    .or_else(|| crate::zoznam::skok(obce.iter().map(|o| o.as_str()), self.obec, k))
+                    .unwrap_or(self.obec);
                 if novy == self.obec {
                     return VysledokOkna::Nic;
                 }
@@ -289,6 +298,25 @@ mod skusky {
         o.kluc(Kluc::Znak('o'));
         assert_eq!(o.vyber(), (0, 1));
         assert_eq!(o.kluc(Kluc::Znak('q')), VysledokOkna::Nic);
+        // H41: Home / End – prvá / posledná obec; na kraji nič
+        assert_eq!(o.kluc(Kluc::Koniec), VysledokOkna::Prekresli);
+        assert_eq!(o.vyber(), (0, 51));
+        assert_eq!(o.kluc(Kluc::Koniec), VysledokOkna::Nic);
+        assert_eq!(o.kluc(Kluc::Zaciatok), VysledokOkna::Prekresli);
+        assert_eq!(o.vyber(), (0, 0));
+        assert_eq!(o.kluc(Kluc::Zaciatok), VysledokOkna::Nic);
+        assert_eq!(o.kluc(Kluc::StranaHore), VysledokOkna::Nic);
+        // strana = viditeľné riadky, ktoré zapísalo kreslenie
+        o.zapis_stranu(7);
+        o.kluc(Kluc::StranaDole);
+        assert_eq!(o.vyber(), (0, 7));
+        o.kluc(Kluc::StranaDole);
+        assert_eq!(o.vyber(), (0, 14));
+        o.kluc(Kluc::StranaHore);
+        assert_eq!(o.vyber(), (0, 7));
+        // v krajoch tiež (jediný kraj – nič)
+        o.kluc(Kluc::Vlavo);
+        assert_eq!(o.kluc(Kluc::Koniec), VysledokOkna::Nic);
         assert_eq!(crate::zoznam::prve_pismeno("Ňa"), Some('n'));
         assert_eq!(crate::zoznam::prve_pismeno("Ôsmy"), Some('o'));
     }

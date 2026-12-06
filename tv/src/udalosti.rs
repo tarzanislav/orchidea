@@ -21,6 +21,9 @@ pub enum Kluc {
     /// o stranu vyššie / nižšie v zozname (CH+ / CH−, Page Up / Page Down)
     StranaHore,
     StranaDole,
+    /// prvá / posledná položka zoznamu alebo mriežky (Home / End na klávesnici; H41)
+    Zaciatok,
+    Koniec,
     /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
     Cislica(u8),
     /// napísaný znak (USB klávesnica, číslice ovládača písané ako v SMS – prevod robí hostiteľ); len v poliach

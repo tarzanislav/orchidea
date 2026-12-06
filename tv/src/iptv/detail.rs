@@ -273,6 +273,19 @@ impl DetailVod {
                     self.posun();
                     OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
                 }
+                // H41: o stranu (CH±, Page Up / Page Down – diely na obrazovke) a prvý / posledný diel
+                // (Home / End) – `tv::zoznam`
+                (ZonaDetailuVod::Diely, k) if crate::zoznam::je_presun(k) => {
+                    let n = self.diely().len();
+                    match crate::zoznam::presun(k, self.diel_i, n, self.dielov_na_obrazovke()) {
+                        Some(i) if i != self.diel_i => {
+                            self.diel_i = i;
+                            self.posun();
+                            OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                        }
+                        _ => nic,
+                    }
+                }
                 (ZonaDetailuVod::Diely, Kluc::Ok) => match self.diely().get(self.diel_i) {
                     Some(d) => OdozvaDetailuVod {
                         prikaz: Some(PrikazDetailuVod::PrehrajDiel(d.id.clone())),

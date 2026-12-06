@@ -65,6 +65,24 @@ fn skok_na_pismeno() {
     assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaDoplnkov::default());
 }
 
+/// H41 (vlastník 6. 12.): Home / End = Pridať doplnok / posledný doplnok, Page Up / Page Down (CH±) o stranu.
+#[test]
+fn zaciatok_koniec_strana() {
+    let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(1), "zameraný prvý doplnok");
+    assert!(k(&mut o, Kluc::Koniec).prekresli.is_some());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaDoplnkov::default());
+    assert_eq!(k(&mut o, Kluc::StranaDole), OdozvaDoplnkov::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(0));
+    // krátky zoznam (4 riadky sa zmestia) – strana nadol skončí na poslednom
+    k(&mut o, Kluc::StranaDole);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(0));
+}
+
 #[test]
 fn akcie_poradie_odobratie() {
     let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());

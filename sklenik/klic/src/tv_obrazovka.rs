@@ -167,8 +167,28 @@ pub fn kluc_domova(t: Tlacidlo) -> Option<Kluc> {
         Tlacidlo::Spat => Kluc::Spat,
         Tlacidlo::Domov => Kluc::Domov,
         Tlacidlo::Ponuka => Kluc::Ponuka,
+        // H41: číslica ovládača mimo písania – skok na písmeno ako na klávesnici telefónu (okno Počasia, Nastavenia,
+        // Doplnky; IPTV a S3 ju vybavia skôr samé)
+        Tlacidlo::Cislo(c) => Kluc::Cislica(c),
+        // H41: o stranu (Page Up/Down, CH±) a prvá / posledná položka (Home / End) v zoznamoch a mriežkach
+        Tlacidlo::StranaHore => Kluc::StranaHore,
+        Tlacidlo::StranaDole => Kluc::StranaDole,
+        Tlacidlo::Zaciatok => Kluc::Zaciatok,
+        Tlacidlo::Koniec => Kluc::Koniec,
         _ => return None,
     })
+}
+
+/// H41: písmeno z USB klávesnice mimo písania (rozloženie US, tabuľka R424) → `Kluc::Znak` – skok na písmeno
+/// v zoznamoch (`tv::zoznam`). `ovladac::z_klavesu` písmená nepozná – bez tohto sa zahodili (postreh vlastníka
+/// 6. 12. 13:39: skok vo výbere mesta Počasia nefungoval).
+fn pismeno_klavesu(kod: u16) -> Option<Kluc> {
+    ('a'..='z').find(|&c| crate::hybrid::klaves_znaku(c) == Some((kod, false))).map(Kluc::Znak)
+}
+
+/// Kláves klávesnice alebo IR mimo písania → kláves obrazovky: tlačidlo ovládača, inak písmeno (skok v zozname).
+fn kluc_klavesu(kod: u16) -> Option<Kluc> {
+    ovladac::z_klavesu(kod).and_then(kluc_domova).or_else(|| pismeno_klavesu(kod))
 }
 
 /// R436: riadok od správcu systému → vstup slučky (kláves ostáva kódom – pri písaní je z neho znak).
@@ -866,9 +886,7 @@ fn relacia_iptv(
                 Ok(Vstup::Klaves(kod)) if r.pise_text() => {
                     znaky.klaves(kod).map(|k| r.kluc(k)).into_iter().collect()
                 }
-                Ok(Vstup::Klaves(kod)) => {
-                    ovladac::z_klavesu(kod).and_then(kluc_domova).map(|k| r.kluc(k)).into_iter().collect()
-                }
+                Ok(Vstup::Klaves(kod)) => kluc_klavesu(kod).map(|k| r.kluc(k)).into_iter().collect(),
                 Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
                     znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
                 }
@@ -1151,8 +1169,9 @@ fn prehraj_prud(
                 }
                 continue;
             }
-            Tlacidlo::Dalsi | Tlacidlo::Hore => 1,
-            Tlacidlo::Predosly | Tlacidlo::Dole => -1,
+            // H41: CH+ / CH− (aj Page Up / Page Down) – ďalšia / predošlá stanica
+            Tlacidlo::Dalsi | Tlacidlo::Hore | Tlacidlo::StranaHore => 1,
+            Tlacidlo::Predosly | Tlacidlo::Dole | Tlacidlo::StranaDole => -1,
             Tlacidlo::Spat | Tlacidlo::Stop | Tlacidlo::Domov => {
                 stop(&mut vstup_prehravaca);
                 continue;
@@ -1239,9 +1258,12 @@ fn zapis_titulky_prehravacu(w: &mut dyn std::io::Write, t: &crate::s3::SuborTitu
 
 /// R443 (prosba D #27 7411517527): tlačidlo pre prehrávač S3 ako surový riadok `CEC <kód>` – prehrávač ho sám
 /// rozdelí medzi OSD a príkazy filmu (`tlacidlo_z_riadku`). Kód je prvý kód CEC (HDMI 1.4b, tabuľka 27), z ktorého
-/// `ovladac::z_cec` vráti to isté tlačidlo; riadky `KLAVES` idú bez zmeny.
+/// `ovladac::z_cec` vráti to isté tlačidlo; riadky `KLAVES` idú bez zmeny. Home / End (H41) v CEC nie sú – idú ako
+/// `KLAVES` s kódom jadra (`ovladac::z_klavesu` vráti to isté tlačidlo).
 fn riadok_tlacidla_pre_prehravac(t: Tlacidlo) -> String {
     let kod: u8 = match t {
+        Tlacidlo::Zaciatok => return "KLAVES 102".into(),
+        Tlacidlo::Koniec => return "KLAVES 107".into(),
         Tlacidlo::Ok => 0x00,
         Tlacidlo::Hore => 0x01,
         Tlacidlo::Dole => 0x02,
@@ -1262,6 +1284,8 @@ fn riadok_tlacidla_pre_prehravac(t: Tlacidlo) -> String {
         Tlacidlo::Dalsi => 0x4B,
         Tlacidlo::Predosly => 0x4C,
         Tlacidlo::PrehrajPauza => 0x61,
+        Tlacidlo::StranaHore => 0x30,
+        Tlacidlo::StranaDole => 0x31,
     };
     format!("CEC {kod}")
 }
@@ -1725,7 +1749,7 @@ fn relacia_nastaveni(
                 Some(k) => k,
                 None => continue,
             },
-            Ok(Vstup::Klaves(kod)) => match ovladac::z_klavesu(kod).and_then(kluc_domova) {
+            Ok(Vstup::Klaves(kod)) => match kluc_klavesu(kod) {
                 Some(k) => k,
                 None => continue,
             },
@@ -1909,9 +1933,7 @@ fn relacia_doplnkov(
                 Ok(Vstup::Klaves(kod)) if r.pise_text() => {
                     znaky.klaves(kod).map(|k| r.kluc(k)).into_iter().collect()
                 }
-                Ok(Vstup::Klaves(kod)) => {
-                    ovladac::z_klavesu(kod).and_then(kluc_domova).map(|k| r.kluc(k)).into_iter().collect()
-                }
+                Ok(Vstup::Klaves(kod)) => kluc_klavesu(kod).map(|k| r.kluc(k)).into_iter().collect(),
                 Ok(Vstup::Tlacidlo(Tlacidlo::Cislo(c))) if r.pise_text() => {
                     znaky.cislica(c, std::time::Instant::now()).into_iter().map(|k| r.kluc(k)).collect()
                 }
@@ -2161,7 +2183,20 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 }
                 _ => match ovladac::z_klavesu(kod) {
                     Some(t) => Ok(Vstup::Tlacidlo(t)),
-                    None => continue,
+                    // H41: písmeno mimo písania – skok na písmeno v zoznamoch S3 a v okne Počasia (`tv::zoznam`)
+                    None => {
+                        if let Some(k) = pismeno_klavesu(kod) {
+                            if let Some(r) = s3.as_mut() {
+                                let krok = r.kluc(k);
+                                vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                            } else if let Some(w) = okno.as_mut()
+                                && w.kluc(k) == orchidea_tv::pocasie::VysledokOkna::Prekresli
+                            {
+                                o.kresli_pocasie_kluc(&d, &v, w);
+                            }
+                        }
+                        continue;
+                    }
                 },
             },
             // R436: číslica ovládača pri písaní adresy – ako v SMS
@@ -2859,6 +2894,10 @@ mod skusky {
             HlasitostHore,
             HlasitostDole,
             Ticho,
+            StranaHore,
+            StranaDole,
+            Zaciatok,
+            Koniec,
         ];
         vsetky.extend((0..=9).map(Cislo));
         for t in vsetky {
@@ -3131,6 +3170,40 @@ mod skusky {
         assert_eq!(kluc_domova(Tlacidlo::Ok), Some(Kluc::Ok));
         assert_eq!(kluc_domova(Tlacidlo::Ponuka), Some(Kluc::Ponuka));
         assert_eq!(kluc_domova(Tlacidlo::HlasitostHore), None);
+        // H41: číslica ovládača = skok ako na telefóne; písmeno z klávesnice = znak (aj Q/A/Z/M – rozloženie US)
+        assert_eq!(kluc_domova(Tlacidlo::Cislo(7)), Some(Kluc::Cislica(7)));
+        for (kod, z) in [(16, 'q'), (30, 'a'), (44, 'z'), (50, 'm'), (25, 'p'), (38, 'l')] {
+            assert_eq!(kluc_klavesu(kod), Some(Kluc::Znak(z)), "kláves {kod}");
+        }
+        assert_eq!(kluc_klavesu(103), Some(Kluc::Hore), "šípky ostávajú");
+        assert_eq!(kluc_klavesu(57), Some(Kluc::Ok), "medzerník ako doteraz (Prehrať/Pauza = OK)");
+        assert_eq!(kluc_klavesu(42), None, "Shift nič");
+        assert_eq!(kluc_klavesu(115), None, "hlasitosť nie je kláves obrazovky");
+    }
+
+    /// H41 (vlastník 6. 12.): klávesnica a ovládač → kláves obrazoviek TV – Home / End = prvá / posledná položka,
+    /// Page Up / Page Down a CH± = o stranu, Domov z klávesnice kláves Windows (a Home Page), z ovládača Root Menu.
+    #[test]
+    fn strana_zaciatok_koniec_domov_h41() {
+        let k = |r: &str| tlacidlo_z_riadku(r).and_then(kluc_domova);
+        assert_eq!(k("KLAVES 102"), Some(Kluc::Zaciatok), "KEY_HOME");
+        assert_eq!(k("KLAVES 107"), Some(Kluc::Koniec), "KEY_END");
+        assert_eq!(k("KLAVES 104"), Some(Kluc::StranaHore), "KEY_PAGEUP");
+        assert_eq!(k("KLAVES 109"), Some(Kluc::StranaDole), "KEY_PAGEDOWN");
+        assert_eq!(k("KLAVES 402"), Some(Kluc::StranaHore), "KEY_CHANNELUP");
+        assert_eq!(k("KLAVES 403"), Some(Kluc::StranaDole), "KEY_CHANNELDOWN");
+        assert_eq!(k("KLAVES 125"), Some(Kluc::Domov), "KEY_LEFTMETA");
+        assert_eq!(k("KLAVES 126"), Some(Kluc::Domov), "KEY_RIGHTMETA");
+        assert_eq!(k("KLAVES 172"), Some(Kluc::Domov), "KEY_HOMEPAGE");
+        assert_eq!(k(&format!("CEC {}", 0x09)), Some(Kluc::Domov), "CEC Root Menu");
+        assert_eq!(k(&format!("CEC {}", 0x30)), Some(Kluc::StranaHore), "CEC Channel Up");
+        assert_eq!(k(&format!("CEC {}", 0x31)), Some(Kluc::StranaDole), "CEC Channel Down");
+        // počas filmu nič nové: Home / End a strana nie sú príkazy filmu (stanice IPTV prepína `prehraj_prud`)
+        for t in [Tlacidlo::Zaciatok, Tlacidlo::Koniec, Tlacidlo::StranaHore, Tlacidlo::StranaDole] {
+            assert_eq!(ovladac::prikaz_filmu(t), None, "{t:?}");
+        }
+        // Domov z kláves Windows zastaví film ako doteraz Home
+        assert_eq!(ovladac::z_klavesu(125).and_then(ovladac::prikaz_filmu), Some(ovladac::Prikaz::Stop));
     }
 
     #[test]

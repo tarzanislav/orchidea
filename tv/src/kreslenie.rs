@@ -870,6 +870,8 @@ fn kresli_zoznamy(
     let rh = r(52.0).max(st.popis.velkost + r(24.0));
     let zaciatok = hore + r(20.0);
     let riadkov = (((dole - zaciatok) / rh).floor() as usize).max(1);
+    // H41: o toľko riadkov posunie CH± (Page Up / Page Down)
+    okno.zapis_stranu(riadkov);
     let (kraj, obec) = okno.vyber();
     let z = okno.zameranie();
     let stlpec = |k: &mut Kreslic, polozky: &[String], vybrana: usize, zamerany: bool, sx: f32, sw: f32| {

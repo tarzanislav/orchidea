@@ -640,6 +640,19 @@ impl PrehladDoplnkov {
                             _ => nic,
                         }
                     }
+                    // H41: v riadku o stranu (CH±, Page Up / Page Down – karty na obrazovke) a prvý / posledný
+                    // titul (Home / End; na konci načítaných sa vypýta ďalšia strana) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        let tvar = self.riadky()[riadok].r.tvar;
+                        match crate::zoznam::presun(k, i, pocet, self.kariet_v_riadku(tvar)) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
+                    }
                     Kluc::Ok if pocet > 0 => OdozvaPrehladu {
                         prikaz: Some(PrikazPrehladu::Otvor {
                             vysledky: self.vysledky.is_some(),

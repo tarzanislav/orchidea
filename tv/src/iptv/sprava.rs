@@ -205,6 +205,16 @@ impl SpravaZdrojov {
         match k {
             Kluc::Hore if self.zamerany > 0 => self.zamerany -= 1,
             Kluc::Dole if self.zamerany < self.zdroje.len() => self.zamerany += 1,
+            // H41: o stranu (CH±, Page Up / Page Down) a prvý / posledný riadok (Home / End; posledný je Pridať
+            // zdroj) – `tv::zoznam`
+            k if crate::zoznam::je_presun(k) => {
+                let strana = ((self.dole() - self.hore()) / (self.vyska_riadku() + self.stupnica.rozmer(8.0)))
+                    .floor() as usize;
+                match crate::zoznam::presun(k, self.zamerany, self.zdroje.len() + 1, strana) {
+                    Some(i) if i != self.zamerany => self.zamerany = i,
+                    _ => return nic,
+                }
+            }
             Kluc::Ok => {
                 let prikaz = match self.zameranie() {
                     Some(i) => PrikazSpravyZdrojov::Otvor(i),

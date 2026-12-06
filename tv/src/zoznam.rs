@@ -6,6 +6,10 @@
 //!
 //! Funkcia dostane mená položiek v poradí zoznamu a index zameranej; obrazovka potom len presunie zameranie (a
 //! posun) ako pri šípke. Opakovanie podržanej šípky robí hostiteľ (KLÍČ) – obrazovky dostanú rovnaké `Hore`/`Dole`.
+//!
+//! H41 (vlastník 6. 12. – zoznam obcí má tisíce položiek): **Page Up / Page Down (CH+ / CH−) o viditeľnú stranu**
+//! a **Home / End na prvú / poslednú položku** – [`presun`]; v mriežke je strana rady na obrazovke × stĺpce (stĺpec
+//! ostane). Na kraji sa zameranie zarazí (nejde dookola ani von zo zoznamu).
 
 use crate::udalosti::Kluc;
 
@@ -80,6 +84,28 @@ pub fn skok<'a>(mena: impl IntoIterator<Item = &'a str>, od: usize, k: Kluc) -> 
     (1..=n).map(|d| (od + d) % n).find(|&i| v[i].is_some_and(&sedi))
 }
 
+/// Kláves strany alebo kraja zoznamu: `StranaHore`, `StranaDole` (Page Up / Page Down, CH±), `Zaciatok`, `Koniec`
+/// (Home / End).
+pub fn je_presun(k: Kluc) -> bool {
+    matches!(k, Kluc::StranaHore | Kluc::StranaDole | Kluc::Zaciatok | Kluc::Koniec)
+}
+
+/// Index po klávese strany alebo kraja (`je_presun`) v zozname `n` položiek so zameranou `od`; `strana` = koľko
+/// položiek je na obrazovke (v mriežke rady × stĺpce, najmenej 1). `Zaciatok` → 0, `Koniec` → n − 1, strana
+/// o `strana` položiek nahor / nadol, na kraji sa zarazí. `None` = prázdny zoznam alebo iný kláves; obrazovka
+/// porovná výsledok s `od` (rovnaký = nič sa nezmenilo).
+pub fn presun(k: Kluc, od: usize, n: usize, strana: usize) -> Option<usize> {
+    let posledna = n.checked_sub(1)?;
+    let od = od.min(posledna);
+    Some(match k {
+        Kluc::Zaciatok => 0,
+        Kluc::Koniec => posledna,
+        Kluc::StranaHore => od.saturating_sub(strana.max(1)),
+        Kluc::StranaDole => od.saturating_add(strana.max(1)).min(posledna),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -118,5 +144,27 @@ mod skusky {
         assert_eq!(skok(mena, 0, Kluc::Znak('2')), Some(3));
         assert_eq!(skok(mena, 3, Kluc::Znak('a')), Some(0));
         assert_eq!(skok(Vec::<&str>::new(), 0, Kluc::Znak('a')), None);
+    }
+
+    #[test]
+    fn strana_a_kraje_h41() {
+        // 100 položiek, 8 na obrazovke
+        assert_eq!(presun(Kluc::StranaDole, 0, 100, 8), Some(8));
+        assert_eq!(presun(Kluc::StranaDole, 95, 100, 8), Some(99), "na konci sa zarazí");
+        assert_eq!(presun(Kluc::StranaDole, 99, 100, 8), Some(99));
+        assert_eq!(presun(Kluc::StranaHore, 20, 100, 8), Some(12));
+        assert_eq!(presun(Kluc::StranaHore, 3, 100, 8), Some(0), "na začiatku sa zarazí");
+        assert_eq!(presun(Kluc::Zaciatok, 57, 100, 8), Some(0));
+        assert_eq!(presun(Kluc::Koniec, 57, 100, 8), Some(99));
+        // mriežka 5 stĺpcov × 3 rady na obrazovke: strana = 15, stĺpec ostane
+        assert_eq!(presun(Kluc::StranaDole, 7, 40, 15), Some(22));
+        assert_eq!(presun(Kluc::StranaDole, 32, 40, 15), Some(39));
+        // strana 0 (ešte nenakreslené) = aspoň o 1; zameranie za koncom sa najprv zarovná
+        assert_eq!(presun(Kluc::StranaDole, 0, 10, 0), Some(1));
+        assert_eq!(presun(Kluc::StranaHore, 50, 10, 4), Some(5));
+        // prázdny zoznam a iné klávesy – nič
+        assert_eq!(presun(Kluc::Koniec, 0, 0, 8), None);
+        assert_eq!(presun(Kluc::Dole, 0, 10, 8), None);
+        assert!(je_presun(Kluc::Zaciatok) && je_presun(Kluc::StranaHore) && !je_presun(Kluc::Hore));
     }
 }
