@@ -148,7 +148,7 @@ pub fn druh_chyby_iptv(e: &Chyba) -> orchidea_tv::iptv::DruhChybyIptv {
 pub fn druh_chyby(e: &Chyba) -> &'static str {
     match e {
         Chyba::Adresa(_) => "adresa",
-        Chyba::Siet(_) => "sieť",
+        Chyba::Siet(t) => druh_siete(t),
         Chyba::Stav(_) => "stav HTTP",
         Chyba::Prihlasenie(_) => "prihlásenie",
         Chyba::Odpoved(_) => "odpoveď",
@@ -183,6 +183,55 @@ fn teraz_a_dalej(
         None => r.iter().find(|x| x.zaciatok > teraz),
     };
     (t.map(|i| relacia_zoznamu(r[i])), d.map(|x| relacia_zoznamu(x)))
+}
+
+/// Presný druh chyby siete z textu `lyra_iptv::Chyba::Siet` (texty `orchidea_siet` – DNS, spojenie, TLS) – ako pri S3
+/// (H29), aby na skúške stačil jeden pokus. Do záznamu len druh, nikdy text (môže niesť meno servera).
+fn druh_siete(t: &str) -> &'static str {
+    let io = |t: &str| {
+        let t = t.to_ascii_lowercase();
+        if t.contains("refused") {
+            "sieť – spojenie odmietnuté (port, server nebeží)"
+        } else if t.contains("timed out") || t.contains("would block") {
+            "sieť – čas vypršal"
+        } else if t.contains("unreachable") {
+            "sieť – sieť alebo server nedostupný"
+        } else if t.contains("reset") || t.contains("broken pipe") || t.contains("aborted") {
+            "sieť – server spojenie prerušil"
+        } else {
+            "sieť – spojenie zlyhalo"
+        }
+    };
+    if t.contains("server DNS") {
+        "DNS – krabička nemá server DNS (DHCP)"
+    } else if t.contains("preklad zlyhal")
+        || t.contains("neexistuje alebo nemá adresu")
+        || t.contains("neplatné meno")
+    {
+        "DNS – meno servera sa nepreložilo"
+    } else if t.contains("ešte neplatí") || t.contains("platnosť skončila") {
+        "TLS – certifikát mimo platnosti (čas krabičky?)"
+    } else if t.contains("nepatrí menu") {
+        "TLS – certifikát nepatrí zadanému menu"
+    } else if t.contains("autorit") {
+        "TLS – certifikát nevydala známa autorita"
+    } else if t.contains("server sa neoveril") {
+        "TLS – server sa neoveril"
+    } else if t.contains("server nepodporuje") {
+        "TLS – server nepodporuje nič z ponuky"
+    } else if t.contains("upozornenie TLS") || t.contains("protokol TLS") {
+        "TLS – server ukončil výmenu"
+    } else if t.contains("zabezpečené spojenie") {
+        "TLS – presmerovanie z https:// na http:// odmietnuté"
+    } else if t.contains("poškodená odpoveď") || t.contains("kódovanie") {
+        "zlá odpoveď HTTP"
+    } else if t.contains("presmerovaní") {
+        "priveľa presmerovaní"
+    } else if let Some(zvysok) = t.split_once("spojenie: ").map(|(_, z)| z) {
+        io(zvysok)
+    } else {
+        io(t)
+    }
 }
 
 /// Údaje obrazovky staníc (C) zo zoznamu A a stavu – adresy obrazovka nedostane.
@@ -1834,6 +1883,24 @@ mod testy {
         let (t, d) = teraz_a_dalej(&v, 50);
         assert!(t.is_none() && d.unwrap().nazov == "a", "pred programom: len ďalej");
         assert_eq!(teraz_a_dalej(&v, 400), (None, None));
+    }
+
+    #[test]
+    fn druh_chyby_siete_iptv() {
+        let d = |t: &str| druh_chyby(&Chyba::Siet(t.into()));
+        assert_eq!(d("nie je známy server DNS"), "DNS – krabička nemá server DNS (DHCP)");
+        assert_eq!(d("preklad zlyhal: tv.test"), "DNS – meno servera sa nepreložilo");
+        assert_eq!(
+            d("spojenie: Connection refused (os error 111)"),
+            "sieť – spojenie odmietnuté (port, server nebeží)"
+        );
+        assert_eq!(d("spojenie: operation timed out"), "sieť – čas vypršal");
+        assert_eq!(
+            d("server sa neoveril: certifikát nepatrí menu tv.test"),
+            "TLS – certifikát nepatrí zadanému menu"
+        );
+        assert_eq!(d("server nepodporuje TLS 1.3"), "TLS – server nepodporuje nič z ponuky");
+        assert!(!d("preklad zlyhal: tajny.server.test").contains("tajny"), "meno servera nie");
     }
 
     #[test]
