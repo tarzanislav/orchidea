@@ -305,8 +305,20 @@ fn diely_zaciatok_koniec_strana() {
 
 #[test]
 fn kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
+    // len deti (sezóny, diely), bez obrázkov – klony s obrázkami by na ARMv6 s 512 MB minuli pamäť
+    let deti = |d: &mut DetailS3| loop {
+        let v = d.potrebne_deti();
+        if v.is_empty() {
+            return;
+        }
+        for id in v {
+            let x = if id == "s1" { ukazka::sezony_s3() } else { ukazka::diely_s3(&id) };
+            d.udalost(UdalostDetailuS3::Deti(id, x));
+        }
+    };
     for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
-        let d0 = serial(stupnica(vp));
+        let mut d0 = DetailS3::novy(ukazka::detail_serialu_s3(), stupnica(vp));
+        deti(&mut d0);
         let mut videne = BTreeSet::new();
         let mut front = vec![d0];
         while let Some(d) = front.pop() {
@@ -324,7 +336,8 @@ fn kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
             }
             for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
                 let mut d2 = d.clone();
-                kluc(&mut d2, k);
+                d2.udalost(UdalostDetailuS3::Kluc(k));
+                deti(&mut d2);
                 front.push(d2);
             }
         }
@@ -341,7 +354,9 @@ fn kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
 fn film_kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
     for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
         let mut videne = BTreeSet::new();
-        let mut front = vec![film(stupnica(vp))];
+        // bez obrázkov (dosiahnuteľnosť od nich nezávisí; klony s pozadím 1920 × 1080 by na ARMv6 s 512 MB
+        // minuli pamäť – CI a93badd)
+        let mut front = vec![DetailS3::novy(ukazka::detail_filmu_s3(), stupnica(vp))];
         while let Some(d) = front.pop() {
             let Some(z) = d.zameranie() else { continue };
             if !videne.insert(format!("{z:?}")) {
@@ -355,7 +370,7 @@ fn film_kazdy_prvok_dosiahnutelny_a_cely_viditelny() {
             );
             for k in [Kluc::Hore, Kluc::Dole, Kluc::Vlavo, Kluc::Vpravo] {
                 let mut d2 = d.clone();
-                kluc(&mut d2, k);
+                d2.udalost(UdalostDetailuS3::Kluc(k));
                 front.push(d2);
             }
         }
