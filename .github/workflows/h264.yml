@@ -234,23 +234,55 @@ jobs:
           shopt -s nullglob
           touch jvt.md
           echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
-          zhoda=0; nezhoda=0; nepodp=0; chyba=0; ine=0
+          zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0
           for adr in toky/jvt/*/; do
             m=$(basename "$adr")
             tok=$(find "$adr" -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
               -o -iname '*.26l' -o -iname '*.jvt' -o -iname '*.bit' \) | head -2)
-            ref=$(find "$adr" -type f -iname '*.yuv' -printf '%s %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+            # všetky súbory YUV balíka (veľkosť a cesta); predvolene najväčší
+            yuvy=$(find "$adr" -type f -iname '*.yuv' -printf '%s %p\n' | sort -n)
+            ref=$(echo "$yuvy" | tail -1 | cut -d' ' -f2-)
             if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
               ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md; continue
             fi
             if vystup=$(timeout 120 "$d" "$tok" moj.yuv 2>&1); then
-              # referenčný výstup bez orezania (napr. CVFC1): pri inej veľkosti porovnať celé makrobloky
-              if [ "$(stat -c %s moj.yuv)" != "$(stat -c %s "$ref")" ]; then
-                ORCHIDEA_H264_CELY=1 timeout 120 "$d" "$tok" cely.yuv > /dev/null 2>&1 \
-                  && [ "$(stat -c %s cely.yuv)" = "$(stat -c %s "$ref")" ] && mv cely.yuv moj.yuv
+              # viac súborov YUV (napr. zdrojový a dekódovaný): referencia s veľkosťou výstupu dekodéra
+              s_yuv() { echo "$yuvy" | awk -v v="$1" '$1 == v { sub(/^[0-9]+ /, ""); print; exit }'; }
+              r2=$(s_yuv "$(stat -c %s moj.yuv)")
+              if [ -n "$r2" ]; then
+                ref=$r2
+              else
+                # referenčný výstup bez orezania: celé makrobloky
+                vc=$(ORCHIDEA_H264_CELY=1 timeout 120 "$d" "$tok" cely.yuv 2>&1) || true
+                r2=$( [ -f cely.yuv ] && s_yuv "$(stat -c %s cely.yuv)")
+                if [ -n "$r2" ]; then ref=$r2; mv cely.yuv moj.yuv; vystup="$vc (bez orezania)"; fi
+                rm -f cely.yuv
               fi
               if cmp -s moj.yuv "$ref"; then
                 zhoda=$((zhoda + 1)); echo "| $m | $vystup | zhoda |" >> jvt.md
+              elif python3 - "$vystup" moj.yuv "$ref" <<'PY'
+          # referencia opakuje obrazy alebo polia podľa pic_struct (SEI časovania obrazu, tab. D-1): polia každej
+          # parity bez bezprostredných opakovaní sa musia zhodovať s poliami dekodéra (bez opakovaní)
+          import re, sys
+          m = re.search(r'(\d+)x(\d+)', sys.argv[1]); a, b = open(sys.argv[2], 'rb').read(), open(sys.argv[3], 'rb').read()
+          if not m: sys.exit(1)
+          w, h = int(m[1]), int(m[2]); fs = w * h * 3 // 2
+          if len(a) % fs or len(b) % fs or len(b) <= len(a): sys.exit(1)
+          def polia(d, p):
+              out = []
+              for f in range(len(d) // fs):
+                  o = d[f * fs:(f + 1) * fs]
+                  r = [o[y * w:(y + 1) * w] for y in range(p, h, 2)]
+                  c = w // 2; z = w * h
+                  r += [o[z + y * c:z + (y + 1) * c] for y in range(p, h // 2, 2)]
+                  r += [o[z * 5 // 4 + y * c:z * 5 // 4 + (y + 1) * c] for y in range(p, h // 2, 2)]
+                  v = b''.join(r)
+                  if not out or out[-1] != v: out.append(v)
+              return out
+          sys.exit(0 if all(polia(a, p) == polia(b, p) for p in (0, 1)) else 1)
+          PY
+              then
+                opak=$((opak + 1)); echo "| $m | $vystup | zhoda po opakovaní polí podľa pic_struct ($(stat -c %s moj.yuv) / $(stat -c %s "$ref") B) |" >> jvt.md
               else
                 # prvý rozdiel: obraz, rovina, poloha a makroblok (rozmer z výpisu dekodéra „N obrazov ŠxV“)
                 diag=$(python3 - "$vystup" moj.yuv "$ref" <<'PY'
@@ -296,7 +328,7 @@ jobs:
               echo "::endgroup::"
             fi
           done
-          echo "**zhoda $zhoda · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "**zhoda $zhoda · zhoda po opakovaní (pic_struct) $opak · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           # aj do výpisu behu (súhrn kroku sa cez API nedá prečítať): okrem zhodných tokov
