@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::mpsc::{Receiver, Sender};
 
-use lyra_iptv::{Chyba, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, ZoznamIptv, ZoznamZdrojov};
+use lyra_iptv::{Chyba, KlucStanice, StavIptv, UlozenieZdrojov, Zaznam, Zdroj, ZoznamIptv, ZoznamZdrojov};
 use orchidea_tv::iptv::{ChybaZdroja, SkupinaZoznamu, StanicaZoznamu, UdajeStanic, ZadanyZdroj};
 
 use crate::s3::{MiestoS3, OddielKarty, Otvorene, citaj_slot, zapis_slot, zmaz_slot};
@@ -241,7 +241,13 @@ fn druh_siete(t: &str) -> &'static str {
 
 /// Údaje obrazovky staníc (C) zo zoznamu A a stavu – adresy obrazovka nedostane.
 /// `vod` = zdroj Xtream (záložky Živé · Filmy · Seriály, C 07aea24).
-pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -> UdajeStanic {
+pub fn udaje_stanic(
+    menovka: &str,
+    z: &ZoznamIptv,
+    stav: &StavIptv,
+    historia: &[KlucStanice],
+    vod: bool,
+) -> UdajeStanic {
     let index: HashMap<_, usize> = z.stanice.iter().enumerate().map(|(i, s)| (&s.kluc, i)).collect();
     UdajeStanic {
         zdroj: menovka.to_string(),
@@ -264,8 +270,8 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -
         vod,
         // C 52af06a: voľba ľavého menu – jedna pre všetky naše aplikácie (karta DOMOV/MENU)
         menu_rozbalene: crate::s3::lave_menu_rozbalene(),
-        // C: kategória História v Živej TV – posledné pozerané (najnovšia prvá); doplní F
-        historia: Vec::new(),
+        // História Živej TV (C b5dc64f): posledné pozerané stanice otvoreného zdroja, najnovšia prvá
+        historia: historia.iter().filter_map(|k| index.get(k).copied()).collect(),
     }
 }
 
@@ -523,6 +529,44 @@ struct VlaknoIptv {
     dorucenie: Option<crate::plagaty::Dorucenie>,
     /// H45: adresy log pre predsieň (služba plagátov), `None` = logá po starom
     adresy_log: Option<AdresyLog>,
+    /// História Živej TV: posledné pozerané stanice (najnovšia prvá, najviac [`NAJVIAC_HISTORIE`]) a či sa zmenila
+    historia: Vec<KlucStanice>,
+    zmenena_historia: bool,
+}
+
+/// Najviac staníc v Histórii Živej TV.
+const NAJVIAC_HISTORIE: usize = 50;
+
+/// História na kartu: „v1“, potom riadky `zdroj<TAB>stanica` (kľúče sú bez riadiacich znakov – lyra-iptv).
+fn historia_na_text(h: &[KlucStanice]) -> String {
+    std::iter::once("v1".to_string())
+        .chain(h.iter().map(|k| format!("{}\t{}", k.zdroj, k.stanica)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// História z karty (neznámy tvar alebo poškodené riadky = vynechať).
+fn historia_z_textu(t: &str) -> Vec<KlucStanice> {
+    let mut r = t.lines();
+    if r.next() != Some("v1") {
+        return Vec::new();
+    }
+    r.filter_map(|l| l.split_once('\t'))
+        .filter(|(z, s)| !z.is_empty() && !s.is_empty())
+        .map(|(z, s)| KlucStanice { zdroj: z.to_string(), stanica: s.to_string() })
+        .take(NAJVIAC_HISTORIE)
+        .collect()
+}
+
+/// Pridá stanicu na začiatok histórie (bez opakovania, najviac [`NAJVIAC_HISTORIE`]); `false` = už bola prvá.
+fn pridaj_do_historie(h: &mut Vec<KlucStanice>, k: &KlucStanice) -> bool {
+    if h.first() == Some(k) {
+        return false;
+    }
+    h.retain(|x| x != k);
+    h.insert(0, k.clone());
+    h.truncate(NAJVIAC_HISTORIE);
+    true
 }
 
 /// H42: kľúč plagátu VOD pre službu plagátov – `f<id>` film, `s<id>` seriál, inak plagát detailu.
@@ -565,6 +609,8 @@ impl VlaknoIptv {
             vod: Vod::default(),
             dorucenie: None,
             adresy_log: None,
+            historia: Vec::new(),
+            zmenena_historia: false,
         }
     }
 
@@ -614,6 +660,10 @@ impl VlaknoIptv {
                 let mut u = lyra_prud::UlohaPrudu::nova(s.adresa.odkaz(), Vec::new());
                 u.nazov = Some(s.meno.clone());
                 let k = s.kluc.clone();
+                // História Živej TV (C b5dc64f)
+                if pridaj_do_historie(&mut self.historia, &k) {
+                    self.zmenena_historia = true;
+                }
                 if self.stav.posledna.as_ref() != Some(&k) {
                     match self.stav.nastav_poslednu(&k) {
                         Ok(()) => self.zmeneny = true,
@@ -1040,7 +1090,14 @@ impl VlaknoIptv {
             Ok(s) => self.stav = s,
             Err(e) => self.zaznam(format!("IPTV: stav z karty – chyba ({})", druh_chyby(&e))),
         }
+        match self.u.citaj(Zaznam::Historia) {
+            Ok(b) => {
+                self.historia = b.map(|b| historia_z_textu(&String::from_utf8_lossy(&b))).unwrap_or_default()
+            }
+            Err(_) => self.zaznam("IPTV: história z karty – chyba (karta)".into()),
+        }
         self.zmeneny = false;
+        self.zmenena_historia = false;
     }
 
     /// Zdroje pre obrazovku správy zdrojov (bez adries a hesiel).
@@ -1095,7 +1152,13 @@ impl VlaknoIptv {
             && d.id == zdroj.id
             && t.elapsed() < PLATNOST_STANIC
         {
-            let u = udaje_stanic(&zdroj.menovka, z, &self.stav, zdroj.zdroj.prihlasenie().is_some());
+            let u = udaje_stanic(
+                &zdroj.menovka,
+                z,
+                &self.stav,
+                &self.historia,
+                zdroj.zdroj.prihlasenie().is_some(),
+            );
             self.zaznam(format!("IPTV: stanice z pamäte (pred {} min)", t.elapsed().as_secs() / 60));
             return (self.posli)(SpravaIptv::Stanice(Box::new(u)));
         }
@@ -1152,7 +1215,8 @@ impl VlaknoIptv {
             z.stanice.len(),
             z.odchylky.len()
         ));
-        let u = udaje_stanic(&zdroj.menovka, &z, &self.stav, zdroj.zdroj.prihlasenie().is_some());
+        let u =
+            udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, zdroj.zdroj.prihlasenie().is_some());
         // H45: adresy log nového zoznamu (pred správou so stanicami – relácia si logá vypýta hneď)
         if let Some(a) = &self.adresy_log {
             let mut a = adresy_log(a);
@@ -1169,6 +1233,13 @@ impl VlaknoIptv {
 
     /// Stav na kartu len pri zmene (odchod z IPTV, koniec hostiteľa).
     fn uloz_stav(&mut self) {
+        if self.zmenena_historia {
+            let t = historia_na_text(&self.historia);
+            match self.u.zapis(Zaznam::Historia, t.as_bytes()) {
+                Ok(()) => self.zmenena_historia = false,
+                Err(_) => self.zaznam("IPTV: história – chyba (karta)".into()),
+            }
+        }
         if !self.zmeneny {
             return;
         }
@@ -1469,9 +1540,8 @@ impl RelaciaIptv {
                         v.prikazy.extend(o.prikazy);
                     }
                     // C 52af06a: príkazy ľavého menu Živej TV
-                    Some(PrikazStanic::Historia) => {
-                        v.zaznam.push("IPTV: história – čaká na pole histórie v obrazovke (C)".into())
-                    }
+                    // História otvára obrazovka sama (C b5dc64f) – príkaz už nechodí
+                    Some(PrikazStanic::Historia) => {}
                     Some(PrikazStanic::Zdroje) => {
                         let o = self.otvor_spravu_zdrojov();
                         v.zaznam.extend(o.zaznam);
@@ -2126,6 +2196,26 @@ mod testy {
         );
         assert_eq!(d("server nepodporuje TLS 1.3"), "TLS – server nepodporuje nič z ponuky");
         assert!(!d("preklad zlyhal: tajny.server.test").contains("tajny"), "meno servera nie");
+    }
+
+    #[test]
+    fn historia_zivej_tv() {
+        let k = |z: &str, s: &str| KlucStanice { zdroj: z.into(), stanica: s.into() };
+        let mut h = Vec::new();
+        assert!(pridaj_do_historie(&mut h, &k("z1", "a")));
+        assert!(pridaj_do_historie(&mut h, &k("z1", "b")));
+        assert!(!pridaj_do_historie(&mut h, &k("z1", "b")), "tá istá stanica znova – bez zmeny");
+        assert!(pridaj_do_historie(&mut h, &k("z1", "a")));
+        assert_eq!(h, [k("z1", "a"), k("z1", "b")], "najnovšia prvá, bez opakovania");
+        for i in 0..60 {
+            pridaj_do_historie(&mut h, &k("z2", &format!("s{i}")));
+        }
+        assert_eq!(h.len(), NAJVIAC_HISTORIE);
+        assert_eq!(h[0], k("z2", "s59"));
+        // karta: tam a späť; poškodené riadky a iná verzia vynechané
+        assert_eq!(historia_z_textu(&historia_na_text(&h)), h);
+        assert_eq!(historia_z_textu("v1\nz1\ta\nzle\n\tb\nz1\t"), [k("z1", "a")]);
+        assert!(historia_z_textu("v2\nz1\ta").is_empty());
     }
 
     #[test]
