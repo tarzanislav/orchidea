@@ -2,6 +2,7 @@
 //! správa obrazov z balíka `orchidea-h264` (POC, referencie, výstup C.4.5) a dekódovanie rezov.
 
 use crate::makroblok::{DekoderRezu, InfoMb, Referencia, Snimka};
+use crate::odblokovanie::{self, ParametreRezu};
 use orchidea_h264::nal::typ;
 use orchidea_h264::parametre::TypPoc;
 use orchidea_h264::{HlavickaNal, HlavickaRezu, Sady, SpravaObrazov, Sps, TypRezu, Udalost};
@@ -47,6 +48,8 @@ struct Rozpracovany {
     sps: Sps,
     posledny: HlavickaRezu,
     rezov: u32,
+    /// parametre odblokovania po rezoch (index = InfoMb::rez)
+    rezy: Vec<ParametreRezu>,
     mapa: Vec<InfoMb>,
     snimka: Snimka,
 }
@@ -129,6 +132,12 @@ impl Dekoder {
             self.dokonci()?;
         }
         if self.rozpracovany.is_none() {
+            // MaxFS úrovne 6.2 (tab. A-1): väčší obraz je poškodený tok – ochrana pamäte
+            if sps.sirka_mb * sps.vyska_mb() > 139_264 {
+                return Err(orchidea_jadro::Chyba::PoskodeneData(
+                    "H.264: obraz väčší ako dovoľuje úroveň 6.2".into(),
+                ));
+            }
             let z = self.sprava().zacni_obraz(&hl, &sps)?;
             self.udalosti(&z.udalosti, &sps);
             let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
@@ -138,6 +147,7 @@ impl Dekoder {
                 sps: sps.clone(),
                 posledny: hl.clone(),
                 rezov: 0,
+                rezy: Vec::new(),
                 mapa: vec![InfoMb::default(); pocet],
                 snimka: Snimka::nova(w, v),
             });
@@ -166,6 +176,12 @@ impl Dekoder {
             zoznamy,
         };
         let v = d.dekoduj(r);
+        a.rezy.push(ParametreRezu {
+            idc: hl.odblokovanie,
+            posun_a: hl.alfa_div2 * 2,
+            posun_b: hl.beta_div2 * 2,
+            posun_qp_farby: pps.posun_qp_farby,
+        });
         a.rezov += 1;
         a.posledny = hl;
         v
@@ -173,7 +189,8 @@ impl Dekoder {
 
     /// Ukončí rozpracovaný obraz (značkovanie, výstup).
     fn dokonci(&mut self) -> Vysledok<()> {
-        let Some(a) = self.rozpracovany.take() else { return Ok(()) };
+        let Some(mut a) = self.rozpracovany.take() else { return Ok(()) };
+        odblokovanie::odblokuj(&mut a.snimka, &a.mapa, &a.rezy, a.sps.sirka_mb as usize);
         if let Some(o) = self.obrazy.get_mut(&a.id) {
             o.1 = a.snimka;
         }
