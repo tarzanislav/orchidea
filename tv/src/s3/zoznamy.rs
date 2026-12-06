@@ -24,6 +24,10 @@ use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
+/// Najmenšia šírka karty zoznamu (bodov × mierka) – užšia by stratila odznaky prevzatý / zdieľaný.
+const KARTA_ZOZNAMU: f32 = 520.0;
+/// Dlaždica s ikonou druhu zoznamu (bodov × mierka; predtým 88).
+const DLAZDICA: f32 = 72.0;
 
 /// Druh zoznamu (ikona na karte).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -178,10 +182,11 @@ impl ZoznamyS3 {
         let y0 = nadpis_y + nadpis_h + r(12.0) + popis_h + r(28.0);
         let pw = r(prvky_tv::SIRKA_POSUVNIKA);
         let sirka = W - TV_OKRAJ_X - lavy - pw - r(16.0);
-        let g = r(24.0);
-        let stlpcov = (((sirka + g) / (r(520.0) + g)).floor() as usize).clamp(1, 4);
+        // kompaktné karty (zásada vlastníka 6. 12. 16:46): nižšie (dlaždica 72), medzera 18
+        let g = r(18.0);
+        let stlpcov = (((sirka + g) / (r(KARTA_ZOZNAMU) + g)).floor() as usize).clamp(1, 5);
         let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
-        let karta_h = (r(88.0) + 2.0 * r(20.0))
+        let karta_h = (r(DLAZDICA) + 2.0 * r(20.0))
             .max(st.text.velkost * (HORE - DOLE) + rozstup_riadkov(st.popis) + 2.0 * r(20.0));
         let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_OKRAJ_Y - y0);
         let posuvnik = Obdlznik::novy(W - TV_OKRAJ_X - pw, y0, pw, mriezka.h);
