@@ -290,6 +290,10 @@ jobs:
               nepodp=$((nepodp + 1)); echo "| $m | – | nepodporované: $(echo "$vystup" | grep -o 'zatiaľ.*' | head -1) |" >> jvt.md
             else
               chyba=$((chyba + 1)); echo "| $m | – | **CHYBA**: $(echo "$vystup" | tail -1 | cut -c1-120) |" >> jvt.md
+              # ladenie: štruktúra obrazov a zoznamy pred chybou (posledných 40 riadkov)
+              echo "::group::$m – ladenie (chyba)"
+              ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | tail -40 || true
+              echo "::endgroup::"
             fi
           done
           echo "**zhoda $zhoda · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
