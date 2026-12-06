@@ -1104,16 +1104,20 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        // farba (pri MBAFF a constrained_intra_pred s čiastočne dostupným ľavým stĺpcom sa ľavý stĺpec berie
-        // ako nedostupný celý – [H] zjednodušenie, kodéry takéto okolie prakticky nevytvárajú)
+        // farba (pri MBAFF a constrained_intra_pred môže byť ľavý stĺpec dostupný len čiastočne: DC po
+        // polovicách 4 riadkov, ostatné režimy potrebujú celý stĺpec)
         let mut pf = [[0i32; 64]; 2];
         for (k, p) in pf.iter_mut().enumerate() {
             let hore: Option<[i32; 8]> = o.hore.then(|| std::array::from_fn(|i| o.c[k][0][1 + i]));
-            let vlavo: Option<[i32; 8]> =
-                (o.vlavo_c == 0xff).then(|| std::array::from_fn(|i| o.c[k][1 + i][0]));
+            let stlpec: [i32; 8] = std::array::from_fn(|i| o.c[k][1 + i][0]);
+            if rezim_farby == 0 {
+                let pol = |h: usize| ((o.vlavo_c >> (4 * h)) & 0xf == 0xf).then(|| &stlpec[4 * h..4 * h + 4]);
+                intra::dc_farby(hore.as_ref().map(|v| &v[..]), [pol(0), pol(1)], 8, p);
+                continue;
+            }
             let su = Susedia {
                 hore: hore.as_ref().map(|v| &v[..]),
-                vlavo: vlavo.as_ref().map(|v| &v[..]),
+                vlavo: (o.vlavo_c == 0xff).then_some(&stlpec[..]),
                 roh: o.roh.then_some(o.c[k][0][0]),
             };
             intra::predikcia_farby(rezim_farby, su, 8, p)

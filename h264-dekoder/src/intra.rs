@@ -285,34 +285,38 @@ pub fn predikcia_16x16(rezim: u8, s: Susedia, hlbka: u32, cie: &mut [i32; 256]) 
     Some(())
 }
 
+/// DC farby 8 × 8 pre 4:2:0 (8.3.4.1–8.3.4.3) po blokoch 4 × 4. Ľavý stĺpec po polovicách (riadky 0–3 a 4–7):
+/// pri MBAFF s constrained_intra_pred_flag môže byť dostupná len jedna polovica (pár poľa vľavo od snímky).
+pub fn dc_farby(hore: Option<&[i32]>, vlavo: [Option<&[i32]>; 2], hlbka: u32, cie: &mut [i32; 64]) {
+    let pred = 1 << (hlbka - 1);
+    for (by, vl) in vlavo.iter().enumerate() {
+        for bx in 0..2 {
+            let h = hore.map(|h| h[bx * 4..bx * 4 + 4].iter().sum::<i32>());
+            let v = vl.map(|v| v[..4].iter().sum::<i32>());
+            let dc = match (bx, by, h, v) {
+                // (0, 0) a (1, 1): oba susedia, inak ľavý, inak horný
+                (0, 0, Some(h), Some(v)) | (1, 1, Some(h), Some(v)) => (h + v + 4) >> 3,
+                // (1, 0): najprv horný
+                (1, 0, Some(h), _) => (h + 2) >> 2,
+                // (0, 1): najprv ľavý
+                (0, 1, _, Some(v)) => (v + 2) >> 2,
+                (_, _, _, Some(v)) => (v + 2) >> 2,
+                (_, _, Some(h), _) => (h + 2) >> 2,
+                _ => pred,
+            };
+            for y in 0..4 {
+                let r = (by * 4 + y) * 8 + bx * 4;
+                cie[r..r + 4].fill(dc);
+            }
+        }
+    }
+}
+
 /// Predikcia farby 8 × 8 pre 4:2:0 (intra_chroma_pred_mode 0 DC, 1 vodorovná, 2 zvislá, 3 rovina).
 pub fn predikcia_farby(rezim: u8, s: Susedia, hlbka: u32, cie: &mut [i32; 64]) -> Option<()> {
     let max = (1 << hlbka) - 1;
     match rezim {
-        0 => {
-            let pred = 1 << (hlbka - 1);
-            for by in 0..2 {
-                for bx in 0..2 {
-                    let h = s.hore.map(|h| h[bx * 4..bx * 4 + 4].iter().sum::<i32>());
-                    let v = s.vlavo.map(|v| v[by * 4..by * 4 + 4].iter().sum::<i32>());
-                    let dc = match (bx, by, h, v) {
-                        // (0, 0) a (1, 1): oba susedia, inak ľavý, inak horný
-                        (0, 0, Some(h), Some(v)) | (1, 1, Some(h), Some(v)) => (h + v + 4) >> 3,
-                        // (1, 0): najprv horný
-                        (1, 0, Some(h), _) => (h + 2) >> 2,
-                        // (0, 1): najprv ľavý
-                        (0, 1, _, Some(v)) => (v + 2) >> 2,
-                        (_, _, _, Some(v)) => (v + 2) >> 2,
-                        (_, _, Some(h), _) => (h + 2) >> 2,
-                        _ => pred,
-                    };
-                    for y in 0..4 {
-                        let r = (by * 4 + y) * 8 + bx * 4;
-                        cie[r..r + 4].fill(dc);
-                    }
-                }
-            }
-        }
+        0 => dc_farby(s.hore, [s.vlavo.map(|v| &v[..4]), s.vlavo.map(|v| &v[4..8])], hlbka, cie),
         1 => {
             let v = s.vlavo?;
             for y in 0..8 {
