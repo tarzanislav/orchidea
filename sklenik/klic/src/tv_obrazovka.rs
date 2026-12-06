@@ -2407,6 +2407,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(move || {
         let Some(disk) = crate::s3::disk_karty() else { return };
         let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
+        // C 35cf3f7: voľba ľavého menu (ikony / ikony s názvami) – spoločná pre S3, IPTV a doplnky
+        crate::s3::nacitaj_lave_menu(&miesto);
         // vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (S3/APLIKACIA.TXT, S3/IKONA.PNG) – do
         // záznamu len či sú
         if let Ok(k) = crate::s3::dlazdica_z_karty(&miesto)

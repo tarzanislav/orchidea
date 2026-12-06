@@ -1216,6 +1216,8 @@ pub enum PrikazS3 {
     },
     /// C 0e92a76: označiť položku ako pozretú / nepozretú (`POST/DELETE /items/{id}/watched`) → nový detail
     Pozrete { polozka: String, pozrete: bool },
+    /// C 35cf3f7: uložiť voľbu ľavého menu (ikony s názvami / len ikony) – spoločná pre všetky aplikácie
+    LaveMenu(bool),
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
@@ -1293,6 +1295,40 @@ fn nastav_jazyk(
         }
     }
     false
+}
+
+/// Ľavé menu našich aplikácií (S3, IPTV, doplnky – C e87081e): ikony s názvami (`true`) alebo len ikony – jedna
+/// voľba pre všetky, na karte v `DOMOV/` (slot `MENU`, „v1 0|1“). 0 = nenačítané (predvolene s názvami).
+static LAVE_MENU: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const PRIECINOK_DOMOVA: &str = "DOMOV";
+const SLOT_MENU: &str = "MENU";
+
+/// Ľavé menu s názvami? (predvolene áno – vlastník: menu môže byť stále rozbalené)
+pub fn lave_menu_rozbalene() -> bool {
+    LAVE_MENU.load(std::sync::atomic::Ordering::Relaxed) != 1
+}
+
+/// Načíta voľbu ľavého menu z karty (raz po štarte Domova, vo vlákne).
+pub fn nacitaj_lave_menu(o: &OddielKarty) {
+    let Ok(ot) = o.otvor_priecinok(PRIECINOK_DOMOVA) else { return };
+    if let Ok(Some(b)) = citaj_slot(ot.priecinok(), SLOT_MENU) {
+        let t = String::from_utf8_lossy(&b);
+        let h = match t.split_whitespace().collect::<Vec<_>>()[..] {
+            ["v1", "0"] => 1,
+            ["v1", "1"] => 2,
+            _ => return,
+        };
+        LAVE_MENU.store(h, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Uloží voľbu ľavého menu (hneď platí v procese; na kartu, ak je).
+pub fn uloz_lave_menu(rozbalene: bool) -> io::Result<()> {
+    LAVE_MENU.store(if rozbalene { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    let disk = disk_karty().ok_or_else(|| io::Error::other("karta"))?;
+    let o = OddielKarty::spustacieho_disku(&disk)?;
+    let ot = o.otvor_priecinok(PRIECINOK_DOMOVA)?;
+    zapis_slot(ot.priecinok(), SLOT_MENU, format!("v1 {}", u8::from(rozbalene)).as_bytes()).map(|_| ())
 }
 
 /// Vlastník 6. 12.: vlastné meno a ikona dlaždice servera médií na Domove z karty – `Debug` nevypíše nič z nich.
@@ -2016,6 +2052,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let volby = self.volby_z_detailu(&polozka, subor, zvuk, titulky);
                 self.plan(polozka, od_zaciatku, volby)
             }
+            PrikazS3::LaveMenu(b) => {
+                let ok = uloz_lave_menu(b).is_ok();
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: ľavé menu – {}{}",
+                    if b { "ikony s názvami" } else { "len ikony" },
+                    if ok { "" } else { " (na kartu sa neuložilo)" }
+                )));
+            }
             PrikazS3::Pozrete { polozka, pozrete } => {
                 let Some(k) = self.klient() else { return self.chyba("pozreté", "bez servera") };
                 match k.pozrete(&polozka, pozrete) {
@@ -2594,8 +2638,8 @@ pub struct RelaciaS3 {
     poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
     /// vlastník 6. 12.: otvorené z Nastavení → Server médií – po spojení rovno nastavenia S3 (nie domov servera)
     na_nastavenia: bool,
-    /// bočný panel S3 (C 0018141) nad obrazovkou – Ponuka alebo ◀ na ľavom okraji
-    navigacia: Option<orchidea_tv::s3::NavigaciaS3>,
+    /// ľavé menu S3 (C 35cf3f7) pri domove a knižnici – Ponuka alebo ◀ na ľavom okraji ho zameria
+    menu: orchidea_tv::lave_menu::LaveMenu<orchidea_tv::s3::PolozkaNavigacie>,
     /// nastavenia S3 vyžiadané z panela – otvoriť ich nad hocijakou obrazovkou, keď vlákno pošle údaje
     cakaju_nastavenia: bool,
 }
@@ -2639,7 +2683,11 @@ impl RelaciaS3 {
                 mena_sluzieb: Vec::new(),
                 poslane_obrazky: Vec::new(),
                 na_nastavenia: false,
-                navigacia: None,
+                menu: orchidea_tv::s3::menu_s3(
+                    stupnica,
+                    orchidea_tv::s3::PolozkaNavigacie::Domov,
+                    lave_menu_rozbalene(),
+                ),
                 cakaju_nastavenia: false,
                 stupnica,
                 mierka,
@@ -2662,9 +2710,9 @@ impl RelaciaS3 {
     /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov).
     pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
         let mut k = self.kresli_obrazovku(v)?;
-        // bočný panel nad obrazovkou (obsah pod ním stlmený)
-        if let Some(n) = &self.navigacia {
-            n.kresli_na(&mut k, v);
+        // ľavé menu (C 35cf3f7) – po obsahu, len pri domove a knižnici (detail a nastavenia na celú obrazovku)
+        if self.s_menu() {
+            self.menu.kresli_na(&mut k, v);
         }
         Some(k)
     }
@@ -2723,6 +2771,7 @@ impl RelaciaS3 {
         if !matches!(stara, ObrazovkaS3::Ziadna) {
             self.spat.push(stara);
         }
+        self.okraj_obrazovky();
         v.krok = KrokS3::Kresli;
     }
 
@@ -2750,6 +2799,7 @@ impl RelaciaS3 {
                     }
                     self.obrazovka = predosla;
                     self.hladanie = None;
+                    self.okraj_obrazovky();
                     v.krok = KrokS3::Kresli;
                     // po filme obnoviť domov servera (riadok „Pokračovať“)
                     if matches!(self.obrazovka, ObrazovkaS3::Domov(_))
@@ -2931,26 +2981,36 @@ impl RelaciaS3 {
             self.zavri(&mut v);
             return v;
         }
-        // bočný panel S3: klávesy patria jemu
-        if let Some(n) = self.navigacia.as_mut() {
-            let o = n.udalost(orchidea_tv::s3::UdalostNavigacie::Kluc(k));
+        // ľavé menu zamerané: klávesy patria jemu
+        if self.s_menu() && self.menu.v_menu() {
+            use orchidea_tv::lave_menu::{PrikazMenu, UdalostMenu};
+            let o = self.menu.udalost(UdalostMenu::Kluc(k));
             if o.prekresli.is_some() {
                 v.krok = KrokS3::Kresli;
             }
             match o.prikaz {
-                Some(orchidea_tv::s3::PrikazNavigacie::Zavriet) => {
-                    self.navigacia = None;
+                Some(PrikazMenu::Otvor(p)) => {
+                    self.menu.zameraj(false);
+                    self.otvor_z_panela(p, &mut v);
+                }
+                Some(PrikazMenu::DoObsahu) => v.krok = KrokS3::Kresli,
+                Some(PrikazMenu::Spat) => {
+                    self.menu.zameraj(false);
                     v.krok = KrokS3::Kresli;
                 }
-                Some(orchidea_tv::s3::PrikazNavigacie::Otvor(p)) => self.otvor_z_panela(p, &mut v),
+                // ikony / názvy – obsah sa posunie (celé prekreslenie), voľba na kartu (spoločná)
+                Some(PrikazMenu::Rozbalene(b)) => {
+                    self.okraj_obrazovky();
+                    v.prikazy.push(PrikazS3::LaveMenu(b));
+                    v.krok = KrokS3::Kresli;
+                }
                 None => {}
             }
             return v;
         }
-        // Ponuka na domove a v knižnici servera = bočný panel (Domov, Filmy, Seriály, Moje zoznamy, Hľadať,
+        // Ponuka na domove a v knižnici servera = ľavé menu (Domov, Filmy, Seriály, Moje zoznamy, Hľadať,
         // Nastavenia, Odhlásiť); predtým Ponuka na domove otvorila knižnicu (R440) a v knižnici nastavenia (R441)
-        let s_panelom =
-            matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) && !self.pise_text();
+        let s_panelom = self.s_menu() && !self.pise_text();
         if s_panelom && k == Kluc::Ponuka {
             self.otvor_panel(&mut v);
             return v;
@@ -3002,9 +3062,28 @@ impl RelaciaS3 {
         }
     }
 
+    /// Obrazovka s ľavým menu (domov a knižnica; detail, nastavenia, zadanie adresy a párovanie bez neho).
+    fn s_menu(&self) -> bool {
+        matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_))
+    }
+
+    /// Ľavý okraj obsahu za menu a aktívna položka menu – po každej zmene obrazovky alebo šírky menu.
+    fn okraj_obrazovky(&mut self) {
+        let x = self.menu.sirka();
+        match &mut self.obrazovka {
+            ObrazovkaS3::Domov(d) => d.nastav_lavy_okraj(x),
+            ObrazovkaS3::Kniznica(k) => k.nastav_lavy_okraj(x),
+            _ => return,
+        }
+        let a = self.aktivna_polozka();
+        self.menu.nastav_aktivnu(a);
+    }
+
     fn otvor_panel(&mut self, v: &mut VysledokS3) {
-        v.zaznam.push("S3: bočný panel".into());
-        self.navigacia = Some(orchidea_tv::s3::NavigaciaS3::nova(self.stupnica, self.aktivna_polozka()));
+        v.zaznam.push("S3: ľavé menu".into());
+        let a = self.aktivna_polozka();
+        self.menu.nastav_aktivnu(a);
+        self.menu.zameraj(true);
         v.krok = KrokS3::Kresli;
     }
 
@@ -3012,7 +3091,6 @@ impl RelaciaS3 {
     /// Hľadať: knižnica; Nastavenia a Odhlásiť: nastavenia S3 (odhlásenie sa potvrdí tam).
     fn otvor_z_panela(&mut self, p: orchidea_tv::s3::PolozkaNavigacie, v: &mut VysledokS3) {
         use orchidea_tv::s3::{KniznicaS3, PolozkaNavigacie as P, Zalozka};
-        self.navigacia = None;
         v.krok = KrokS3::Kresli;
         if p == self.aktivna_polozka() && p != P::MojeZoznamy {
             return;
@@ -3024,6 +3102,7 @@ impl RelaciaS3 {
                     self.obrazovka = self.spat.remove(i);
                     self.spat.truncate(i);
                     self.hladanie = None;
+                    self.okraj_obrazovky();
                     if std::mem::take(&mut self.domov_zastaraly) {
                         v.prikazy.push(PrikazS3::Domov);
                     }
@@ -3142,6 +3221,7 @@ impl RelaciaS3 {
                         self.spat.clear();
                         self.obrazovka =
                             ObrazovkaS3::Domov(Box::new(orchidea_tv::s3::DomovS3::novy(*d, self.stupnica)));
+                        self.okraj_obrazovky();
                         v.krok = KrokS3::Kresli;
                     }
                 }
@@ -5010,15 +5090,15 @@ mod skusky {
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
         let v = r.kluc(Kluc::Vlavo);
-        assert!(r.navigacia.is_some() && v.krok == KrokS3::Kresli, "◀ na prvej karte = panel");
+        assert!(r.menu.v_menu() && v.krok == KrokS3::Kresli, "◀ na prvej karte = panel");
         assert!(r.kresli(&vzhlad()).is_some());
         assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
-        assert!(r.navigacia.is_none() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        assert!(!r.menu.v_menu() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
         // panel → Seriály → knižnica nad domovom; panel → Domov → späť na ten istý domov
         r.kluc(Kluc::Ponuka);
         r.kluc(Kluc::Dole);
         r.kluc(Kluc::Dole);
-        assert_eq!(r.navigacia.as_ref().map(|n| n.zamerana()), Some(P::Serialy));
+        assert_eq!(r.menu.zamerana(), Some(P::Serialy));
         r.kluc(Kluc::Ok);
         assert!(
             matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zalozka() == orchidea_tv::s3::Zalozka::Serialy)
@@ -5035,6 +5115,16 @@ mod skusky {
         }
         let v = r.kluc(Kluc::Ok);
         assert!(v.zaznam.iter().any(|z| z.contains("Moje zoznamy")), "{:?}", v.zaznam);
+        // prepínač ikony / názvy na konci menu → voľba vláknu (uloží ju na kartu pre všetky aplikácie)
+        r.kluc(Kluc::Ponuka);
+        assert!(r.menu.v_menu());
+        let n = r.menu.pocet();
+        for _ in 0..n {
+            r.kluc(Kluc::Dole);
+        }
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.prikazy.iter().any(|p| matches!(p, PrikazS3::LaveMenu(_))), "{:?}", v.prikazy);
+        assert_eq!(v.krok, KrokS3::Kresli);
         // Zobraziť všetko pri rade KLÍČa „Novo pridané filmy“ → knižnica Filmy, prvá žiadosť sort=added desc
         let mut v = VysledokS3::nic();
         r.akcia(orchidea_tv::s3::AkciaS3::ZobrazVsetko("orchidea:novo-filmy".into()), &mut v);
@@ -5061,10 +5151,10 @@ mod skusky {
         // Ponuka na domove → bočný panel; ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
         let v = r.kluc(Kluc::Ponuka);
         assert_eq!(v.krok, KrokS3::Kresli);
-        assert!(r.navigacia.is_some() && v.prikazy.is_empty());
+        assert!(r.menu.v_menu() && v.prikazy.is_empty());
         assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::Kresli);
         let v = r.kluc(Kluc::Ok);
-        assert!(r.navigacia.is_none());
+        assert!(!r.menu.v_menu());
         assert_eq!(v.krok, KrokS3::Kresli);
         // (H42: plagáty domova, ktoré ešte neprišli, sa zrušia – prázdny zoznam)
         let f = match v.prikazy.as_slice() {
@@ -5241,10 +5331,7 @@ mod skusky {
         );
         // Ponuka v knižnici → panel → Nastavenia (5× ▼) → vlákno načíta údaje → nastavenia nad knižnicou
         r.kluc(Kluc::Ponuka);
-        assert_eq!(
-            r.navigacia.as_ref().map(|n| n.zamerana()),
-            Some(orchidea_tv::s3::PolozkaNavigacie::Filmy)
-        );
+        assert_eq!(r.menu.zamerana(), Some(orchidea_tv::s3::PolozkaNavigacie::Filmy));
         for _ in 0..4 {
             r.kluc(Kluc::Dole);
         }
