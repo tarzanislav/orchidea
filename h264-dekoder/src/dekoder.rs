@@ -253,6 +253,9 @@ impl DekodovanieObrazu {
             cabac_mn: crate::cabac_init::tabulka(),
             prir_qp: 0,
             zverejnenie: Some(Zverejnenie { obraz: &self.obraz, rezy: &self.rezy, stav: &mut self.stav }),
+            mbaff: false,
+            pole_mb: false,
+            okolie: None,
         };
         let v = d.dekoduj(&u.rbsp);
         self.rezov += 1;

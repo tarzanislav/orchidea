@@ -5,7 +5,8 @@ name: H.264 – rozbor a vlastný dekodér
 # - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
 #   Sada: CAVLC (H2a–H2e – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená predikcia, profil High
-#   s transformáciou 8 × 8 a maticami kvantovania) a CABAC (H3 – tie isté nástroje s aritmetickým kódovaním).
+#   s transformáciou 8 × 8 a maticami kvantovania), CABAC (H3 – tie isté nástroje s aritmetickým kódovaním)
+#   a MBAFF (H6a – prekladané páry makroblokov, zatiaľ rezy I bez odblokovania).
 on:
   push:
     paths:
@@ -146,6 +147,17 @@ jobs:
           over c_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $hc -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
           over c_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $hc -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
           over c_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $hc -qp 51 -x264-params deblock=6,6:bframes=2
+          # MBAFF (prekladané páry makroblokov, H6a): zatiaľ rezy I bez odblokovania – prekladaný zdroj (tinterlace),
+          # x264 volí pár poľa alebo snímky; CAVLC aj CABAC, 4 × 4 aj 8 × 8, matice, rezy, constrained_intra_pred
+          ip="tinterlace=mode=interleave_top,setfield=tff"
+          mb="keyint=1:scenecut=0:no-deblock=1:interlaced=1:tff=1"
+          over m_cavlc -i "testsrc2=size=352x288:rate=50,$ip" -frames:v 4 $hc -x264-params $mb:cabac=0
+          over m_cabac -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 3 $hc -x264-params $mb:slices=4
+          over m_mand  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 3 $hc -x264-params $mb:cabac=0:slices=5:constrained-intra=1
+          over m_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 3 $hc -crf 12 -x264-params keyint=1:scenecut=0:no-deblock=1:interlaced=1:bff=1
+          over m_mat   -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 3 $hc -x264-params $mb:cqm=jvt
+          over m_1080  -i "mandelbrot=size=1920x1080:rate=50,$ip" -frames:v 3 $hc -x264-params $mb:slices=4
+          over m_main  -i "life=s=368x208:mold=10:rate=50:ratio=0.5,format=yuv420p,$ip" -frames:v 4 $c -x264-params $mb:cabac=0:slices=3
           # súbežné dekódovanie obrazov (H5b): tie isté toky so 4 vláknami
           for t in toky/*.264; do
             if ! ORCHIDEA_H264_VLAKNA=4 "$d" "$t" toky/v4.yuv > /dev/null 2>&1 || ! cmp -s toky/v4.yuv "${t%.264}.ref"; then
