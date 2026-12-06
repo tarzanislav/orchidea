@@ -35,6 +35,11 @@ pub trait Rovina {
     fn vyska(&self) -> usize;
     /// Riadok `y` (0 ≤ y < výška) – pri zdieľanom obraze počká na zverejnenie pásu.
     fn riadok(&self, y: usize) -> &[u8];
+    /// Súvislý úsek riadkov obsahujúci riadok `y`: (vzorky po riadkoch so šírkou `sirka()`, prvý riadok, počet
+    /// riadkov) – načítanie okna tak hľadá pás raz, nie pri každom riadku. Predvolene jeden riadok.
+    fn usek(&self, y: usize) -> (&[u8], usize, usize) {
+        (self.riadok(y), y, 1)
+    }
 }
 
 /// Pole roviny snímky (párne riadky = horné pole, nepárne = dolné) – referencia makrobloku poľa v MBAFF (8.4.2.1).
@@ -84,6 +89,19 @@ impl Rovina for RovinaObrazu<'_> {
         };
         &d[(y % r) * w..(y % r + 1) * w]
     }
+
+    /// Celý pás (16 riadkov jasu alebo 8 riadkov farby).
+    #[inline]
+    fn usek(&self, y: usize) -> (&[u8], usize, usize) {
+        let r = if self.k == 0 { 16 } else { 8 };
+        let p = self.obraz.pas(y / r);
+        let d = match self.k {
+            0 => &p.y,
+            1 => &p.cb,
+            _ => &p.cr,
+        };
+        (d, y / r * r, r)
+    }
 }
 
 /// Rovina vlastnej snímky (bez čakania).
@@ -111,6 +129,17 @@ impl Rovina for RovinaSnimky<'_> {
             _ => &self.snimka.cr,
         };
         &d[y * w..(y + 1) * w]
+    }
+
+    /// Celá rovina je jeden súvislý úsek.
+    #[inline]
+    fn usek(&self, _y: usize) -> (&[u8], usize, usize) {
+        let d = match self.k {
+            0 => &self.snimka.y,
+            1 => &self.snimka.cb,
+            _ => &self.snimka.cr,
+        };
+        (d, 0, self.vyska())
     }
 }
 
