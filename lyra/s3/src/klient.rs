@@ -116,6 +116,22 @@ pub fn rozober_rozsah(t: &str) -> Option<RozsahObsahu> {
     (od <= po && celkom.is_none_or(|c| po < c)).then_some(RozsahObsahu { od, po, celkom })
 }
 
+/// Nová základná adresa servera po presmerovaní `GET {zaklad}/health` na `location` (RFC 9110 10.2.2 – aj
+/// relatívna adresa): cieľ musí byť opäť `…/health` (bez otázky) – základ je všetko pred ním. Presmerovanie
+/// z `https://` na `http://` ani inam než na `/health` sa neprijme (`None`).
+pub fn zaklad_po_presmerovani(zaklad: &str, location: &str) -> Option<String> {
+    let z = zaklad.trim_end_matches('/');
+    let zdravie = Url::rozober(&format!("{z}/health")).ok()?;
+    let ciel = zdravie.spoj(location).ok()?;
+    if ciel.cesta.contains('?') {
+        return None;
+    }
+    let cesta = ciel.cesta.strip_suffix("/health")?;
+    let novy = Url { cesta: cesta.to_string(), ..ciel };
+    let t = novy.to_string();
+    (t.len() > "http://".len()).then_some(t)
+}
+
 /// Odoslanie jednej požiadavky na server.
 pub trait Prenos {
     /// Pošle požiadavku a vráti odpoveď (aj chybový stav – rozhodne klient). Chyba siete musí byť
@@ -582,6 +598,18 @@ impl Klient {
         Ok(StavServera { zije, pripraveny })
     }
 
+    /// `GET /health` bez prihlásenia – stavový kód, pole `Location` (presmerovanie sa nesleduje) a či je odpoveď
+    /// stránka HTML (`Content-Type: text/html` – webový klient alebo iná aplikácia na tej ceste, nie rozhranie):
+    /// pre zadanie adresy, aby volajúci videl, kam server presmeroval (http → https, iná cesta za sprostredkovateľom).
+    pub fn zdravie(&mut self) -> Result<(u16, Option<String>, bool), Chyba> {
+        let o = self.posli(&ziadosti::zdravie(), None, &[])?;
+        let html = o
+            .hlavicka
+            .pole("content-type")
+            .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("text/html"));
+        Ok((o.stav(), o.hlavicka.pole("location").map(str::to_string), html))
+    }
+
     /// Začne párovanie: kód na obrazovku TV ([`Parovanie::kod`]); vlastník ho potvrdí v telefóne alebo na webe.
     pub fn parovanie_zacni(&mut self, meno_zariadenia: &str) -> Result<Parovanie, Chyba> {
         let platforma = self.platforma.clone();
@@ -943,6 +971,26 @@ mod skusky {
         ) -> Result<Odpoved, Chyba> {
             Err(Chyba::Odpoved("bez siete".into()))
         }
+    }
+
+    #[test]
+    fn zaklad_po_presmerovani_health() {
+        let z = |a: &str, l: &str| zaklad_po_presmerovani(a, l);
+        assert_eq!(
+            z("http://10.0.0.5:8096", "https://kniznica.example/health").as_deref(),
+            Some("https://kniznica.example")
+        );
+        assert_eq!(
+            z("https://kniznica.example/s3", "/s3/health").as_deref(),
+            Some("https://kniznica.example/s3")
+        );
+        assert_eq!(
+            z("https://kniznica.example/s3/", "health").as_deref(),
+            Some("https://kniznica.example/s3")
+        );
+        assert_eq!(z("https://kniznica.example", "http://kniznica.example/health"), None, "https → http nie");
+        assert_eq!(z("https://kniznica.example", "/login?next=/health"), None, "inam než /health nie");
+        assert_eq!(z("http://[fd00::5]:8096", "/health").as_deref(), Some("http://[fd00::5]:8096"));
     }
 
     fn klient(zaklad: &str) -> Klient {
