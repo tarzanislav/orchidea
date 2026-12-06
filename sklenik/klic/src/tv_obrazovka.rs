@@ -32,6 +32,9 @@
 //! - **Doplnky LÝRY** (H31, 6. 12. 2026 – `doplnky_tv.rs`): Nastavenia → Doplnky LÝRY → obrazovky C (prehľad
 //!   katalógov, správa doplnkov, zoznam prúdov); sieť a karta (`DOPLNKY/`) vo vlákne `doplnky`, prúd hrá prehrávač
 //!   S3 s úlohou bez servera. Adresy doplnkov ani prúdov nejdú do záznamu.
+//!   H34 (6. 12. 2026): aj **Domov → Aplikácie → Filmy a seriály** (prehľad, pri prázdnej zbierke správa doplnkov;
+//!   Späť a Domov vrátia na Domov). Po prehrávaní titulu so známym identifikátorom (IMDb, TMDb) a dĺžkou z
+//!   podrobností hlási pozreté ako VOD IPTV (`pozrete::nahlas` – štart, koniec s percentami).
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -382,8 +385,15 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         pocasie,
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
-        // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte)
-        aplikacie: vec![Aplikacia::Lyra, Aplikacia::ZivaTv, Aplikacia::Nastavenia, Aplikacia::StavKrabicky],
+        // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
+        // = doplnky LÝRY
+        aplikacie: vec![
+            Aplikacia::Lyra,
+            Aplikacia::ZivaTv,
+            Aplikacia::FilmySerialy,
+            Aplikacia::Nastavenia,
+            Aplikacia::StavKrabicky,
+        ],
     }
 }
 
@@ -1838,9 +1848,9 @@ fn vlakno_doplnkov(
     doplnky.clone()
 }
 
-/// H31: relácia doplnkov nad Nastaveniami – vlastná slučka (klávesy, správy vlákna doplnkov, stav obrazu,
-/// prehrávač). Bez udalosti nič nekreslí (chladný systém). Obrazovku vráti (aj po prehrávaní nanovo otvorenú);
-/// ostatné vstupy odloží do `ine`. Vráti `true`, ak správca systému zavrel vstup.
+/// H31: relácia doplnkov nad Nastaveniami (H34: aj nad Domovom – `odkial` do záznamu) – vlastná slučka (klávesy,
+/// správy vlákna doplnkov, stav obrazu, prehrávač). Bez udalosti nič nekreslí (chladný systém). Obrazovku vráti
+/// (aj po prehrávaní nanovo otvorenú); ostatné vstupy odloží do `ine`. Vráti `true`, ak správca systému zavrel vstup.
 #[allow(clippy::too_many_arguments)]
 fn relacia_doplnkov(
     mut o: Obrazovka,
@@ -1851,6 +1861,7 @@ fn relacia_doplnkov(
     v: &Vzhlad,
     znaky: &mut crate::s3::VstupZnakov,
     ine: &mut Vec<Vstup>,
+    odkial: &str,
 ) -> Result<(Obrazovka, bool), String> {
     use crate::doplnky_tv::{KrokDoplnkov, RelaciaDoplnkov};
     // H27: meno obrazovky v riadku merania odozvy „TV vstup (Doplnky): kláves → obraz …“
@@ -1859,7 +1870,7 @@ fn relacia_doplnkov(
     for p in prikazy {
         let _ = vlakno.send(p);
     }
-    println!("TV Doplnky: otvorené (Nastavenia → Doplnky LÝRY)");
+    println!("TV Doplnky: otvorené ({odkial})");
     // správy vlákna, ktoré prišli počas prehrávania – vybavia sa pred ďalším čakaním
     let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
     loop {
@@ -1917,13 +1928,42 @@ fn relacia_doplnkov(
                     return Ok((o, false));
                 }
                 // prúd z doplnku v prehrávači S3 bez servera (ako VOD IPTV – D b978ca5): posun, OSD, časová os
-                KrokDoplnkov::Prehraj(u) => {
+                KrokDoplnkov::Prehraj(u, pozrete) => {
                     drop(o);
                     println!("PREHRAVANIE 1");
+                    // H34: pozreté ako VOD IPTV (H17) – štart hneď, koniec s percentami z poslednej polohy a dĺžky
+                    // z podrobností doplnku; titul len z identifikátora doplnku (do záznamu nejde)
+                    if let Some(p) = &pozrete {
+                        crate::pozrete::nahlas(p.titul.clone(), lyra_pozrete::Akcia::Start, 0.0);
+                    }
+                    let (riadky_tx, riadky_rx) = mpsc::channel();
                     let mut ine_prud = Vec::new();
                     let mut titulky = Vec::new();
-                    let (koniec, s3, _) = prehraj_s3(&u, vstup, odosli, None, &mut ine_prud, &mut titulky);
+                    let (koniec, s3, _) =
+                        prehraj_s3(&u, vstup, odosli, Some(&riadky_tx), &mut ine_prud, &mut titulky);
                     println!("PREHRAVANIE 0");
+                    if let Some(p) = pozrete {
+                        let riadky: Vec<String> = riadky_rx
+                            .try_iter()
+                            .filter_map(|x| match x {
+                                crate::s3::PrikazS3::Prehravac(r) => Some(r),
+                                _ => None,
+                            })
+                            .collect();
+                        let percenta = crate::doplnky_tv::percenta_po_filme(
+                            riadky.iter().map(String::as_str),
+                            p.dlzka_ms,
+                        );
+                        if let Some(percenta) = percenta {
+                            crate::pozrete::nahlas(p.titul, lyra_pozrete::Akcia::Stop, percenta);
+                        }
+                        println!(
+                            "TV Doplnky: pozreté – {}",
+                            percenta.map_or("bez polohy, koniec sa nehlási".into(), |x| format!(
+                                "koniec {x:.0} %"
+                            ))
+                        );
+                    }
                     for x in s3 {
                         let _ = odosli.send(Vstup::S3(x));
                     }
@@ -2290,6 +2330,32 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         }
                         o.kresli(&d, &v);
                     }
+                    // H34 (A): Filmy a seriály = doplnky LÝRY (prehľad, pri prázdnej zbierke správa), potom Domov späť
+                    Akcia::Spusti(Aplikacia::FilmySerialy) => {
+                        if let Some(t) = vlakno_doplnkov(&mut doplnky_vlakno, odosli) {
+                            let mut ine = Vec::new();
+                            let (o2, koniec) = relacia_doplnkov(
+                                o,
+                                st,
+                                vstup,
+                                odosli,
+                                &t,
+                                &v,
+                                &mut znaky,
+                                &mut ine,
+                                "Domov → Filmy a seriály",
+                            )?;
+                            o = o2;
+                            if koniec {
+                                return Ok(());
+                            }
+                            obraz = StavObrazu::Zapnuty;
+                            for x in ine {
+                                let _ = odosli.send(x);
+                            }
+                        }
+                        o.kresli(&d, &v);
+                    }
                     // R434: Zdroje → Domáca sieť = server médií S3
                     Akcia::OtvorZdroj(DruhZdroja::DomacaSiet) => {
                         if s3_vlakno.is_none() {
@@ -2345,8 +2411,17 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                     let Some(t) = vlakno_doplnkov(&mut doplnky_vlakno, odosli) else {
                                         continue;
                                     };
-                                    let (o2, koniec) =
-                                        relacia_doplnkov(o, st, vstup, odosli, &t, &v, &mut znaky, &mut ine)?;
+                                    let (o2, koniec) = relacia_doplnkov(
+                                        o,
+                                        st,
+                                        vstup,
+                                        odosli,
+                                        &t,
+                                        &v,
+                                        &mut znaky,
+                                        &mut ine,
+                                        "Nastavenia → Doplnky LÝRY",
+                                    )?;
                                     o = o2;
                                     if koniec {
                                         return Ok(());

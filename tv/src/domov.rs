@@ -757,6 +757,36 @@ mod skusky {
         assert_eq!(d.zamerany(), z);
     }
 
+    /// H34 (A): Filmy a seriály (doplnky LÝRY) ako aplikácia Domova – zoznam ako v `klic --tv`; dosiahnuteľná
+    /// šípkami pri každej veľkosti písma, OK ju spustí, meno je v každom jazyku.
+    #[test]
+    fn filmy_a_serialy_z_domova() {
+        use crate::texty::{Jazyk, aplikacia};
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        let mut u = udaje();
+        u.aplikacie = vec![
+            Aplikacia::Lyra,
+            Aplikacia::ZivaTv,
+            Aplikacia::FilmySerialy,
+            Aplikacia::Nastavenia,
+            Aplikacia::StavKrabicky,
+        ];
+        let filmy = PrvokDomova::Aplikacia(Aplikacia::FilmySerialy);
+        for v in VelkostPisma::VSETKY {
+            let mut d =
+                Domov::so_stupnicou(u.clone(), StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v)));
+            // zo Živej TV doprava (Mozaika aj po radoch – v rade za ňou)
+            d.zamer(PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+            stlac(&mut d, Kluc::Vpravo);
+            assert_eq!(d.zamerany(), filmy, "{}", v.text());
+            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Spusti(Aplikacia::FilmySerialy));
+        }
+        for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+            assert_ne!(aplikacia(j, Aplikacia::FilmySerialy), "?");
+        }
+        assert_eq!(aplikacia(Jazyk::Sk, Aplikacia::FilmySerialy), "Filmy a seriály");
+    }
+
     #[test]
     fn nepripojeny_zdroj_a_menej_aplikacii() {
         let mut u = udaje();

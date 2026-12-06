@@ -42,6 +42,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.web", "Web", "Web", "Web"),
     ("aplikacia.server_medii", "Server médií", "Server médií", "Media server"),
     ("aplikacia.doplnok", "Doplněk", "Doplnok", "Add-on"),
+    // H34 (A): filmy a seriály z doplnkov LÝRY – vstup do prehľadu katalógov z Domova
+    ("aplikacia.filmy_serialy", "Filmy a seriály", "Filmy a seriály", "Movies & TV"),
     ("aplikacia.nastavenia", "Nastavení", "Nastavenia", "Settings"),
     ("aplikacia.stav_krabicky", "Stav krabičky", "Stav krabičky", "Box status"),
     ("aplikacia.aktualizacie", "Aktualizace", "Aktualizácie", "Updates"),
@@ -675,6 +677,7 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
         Aplikacia::WebovyPrehliadac => "aplikacia.web",
         Aplikacia::MedialnyServer => "aplikacia.server_medii",
         Aplikacia::Doplnok => "aplikacia.doplnok",
+        Aplikacia::FilmySerialy => "aplikacia.filmy_serialy",
         Aplikacia::Nastavenia => "aplikacia.nastavenia",
         Aplikacia::StavKrabicky => "aplikacia.stav_krabicky",
         Aplikacia::Aktualizacie => "aplikacia.aktualizacie",
