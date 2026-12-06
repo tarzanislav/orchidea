@@ -760,39 +760,156 @@ pub struct Domov {
 }
 
 impl Domov {
+    /// Diagnostika pre denník **bez názvov a hodnôt**: počty blokov podľa druhu a s kartami, tvar blokov bez
+    /// kariet a neznámych blokov (najviac 6) – podľa nej sa upraví odhad polí na skutočnom serveri.
+    pub fn diagnostika(&self) -> Vec<String> {
+        let mut druhy: BTreeMap<String, usize> = BTreeMap::new();
+        for b in &self.bloky {
+            *druhy.entry(b.druh.text().to_string()).or_default() += 1;
+        }
+        for b in &self.nezname_bloky {
+            let t = text(b, "type").unwrap_or_default();
+            *druhy.entry(format!("iný {}", meno_pola(&t))).or_default() += 1;
+        }
+        let s_kartami = self.bloky.iter().filter(|b| self.polozky_bloku(b).next().is_some()).count();
+        let mut v = vec![format!(
+            "domov – blokov {} ({}), s kartami {s_kartami}, položiek {}",
+            self.bloky.len() + self.nezname_bloky.len(),
+            druhy.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "),
+            self.polozky.len()
+        )];
+        let bez_kariet = self
+            .bloky
+            .iter()
+            .filter(|b| b.druh != DruhBloku::Oznam && self.polozky_bloku(b).next().is_none())
+            .map(|b| (b.druh.text().to_string(), &b.surovy))
+            .chain(self.nezname_bloky.iter().map(|b| ("iný".to_string(), b)));
+        for (druh, j) in bez_kariet.take(6) {
+            let mut t = tvar_json(j, 3);
+            if t.len() > 400 {
+                let mut k = 400;
+                while !t.is_char_boundary(k) {
+                    k -= 1;
+                }
+                t.truncate(k);
+                t.push('…');
+            }
+            v.push(format!("domov – blok {druh} bez kariet: {t}"));
+        }
+        v
+    }
+
     /// Súhrny položiek bloku v poradí (chýbajúce súhrny sa vynechajú).
     pub fn polozky_bloku<'a>(&'a self, b: &'a Blok) -> impl Iterator<Item = &'a SuhrnPolozky> + 'a {
         b.polozky.iter().filter_map(|id| self.polozky.get(id))
     }
 }
 
-/// Identifikátory z poľa: reťazce (čísla ako text) alebo objekty s `id`.
-fn identifikatory(p: &[Json]) -> Vec<String> {
-    p.iter().filter_map(|x| x.neprazdny_text().or_else(|| text(x, "id"))).collect()
+/// \[H\] mená polí s identifikátorom položky v objekte prvku bloku (v tomto poradí).
+const POLIA_ID: [&str; 6] = ["id", "item_id", "itemId", "media_id", "mediaId", "ref"];
+/// \[H\] mená vnoreného objektu položky v prvku bloku (`{"item": {"id": …}}`).
+const POLIA_VNORENEJ: [&str; 4] = ["item", "media", "target", "entry"];
+/// Ako hlboko sa v bloku hľadá pole s položkami (blok → objekt → objekt → pole).
+const HLBKA_BLOKU: u8 = 3;
+
+/// Identifikátor prvku poľa bloku: reťazec alebo číslo, objekt s poľom z [`POLIA_ID`] alebo s vnoreným objektom
+/// z [`POLIA_VNORENEJ`].
+fn identifikator(x: &Json) -> Option<String> {
+    x.neprazdny_text()
+        .or_else(|| POLIA_ID.iter().find_map(|k| text(x, k)))
+        .or_else(|| POLIA_VNORENEJ.iter().find_map(|k| x.kluc(k).and_then(|v| text(v, "id"))))
 }
 
-/// Odhad položiek bloku podľa mapy `items{}` (pozri [`Blok::polozky`]).
-fn polozky_bloku(b: &Json, polozky: &BTreeMap<String, SuhrnPolozky>) -> Vec<String> {
+/// Identifikátory z poľa (prvky bez identifikátora sa vynechajú).
+fn identifikatory(p: &[Json]) -> Vec<String> {
+    p.iter().filter_map(identifikator).collect()
+}
+
+/// Všetky polia v hodnote do hĺbky `hlbka` (polia v objektoch aj objekty v poli – len prvé úrovne).
+fn polia_v<'a>(v: &'a Json, hlbka: u8, von: &mut Vec<&'a [Json]>) {
+    match v {
+        Json::Pole(p) => {
+            von.push(p);
+            if hlbka > 0 {
+                for x in p.iter().take(4) {
+                    if let Json::Objekt(_) = x {
+                        polia_v(x, hlbka - 1, von);
+                    }
+                }
+            }
+        }
+        Json::Objekt(o) if hlbka > 0 => o.iter().for_each(|(_, x)| polia_v(x, hlbka - 1, von)),
+        _ => {}
+    }
+}
+
+/// Odhad položiek bloku podľa mapy `items{}` (pozri [`Blok::polozky`]): pole kdekoľvek v bloku (do
+/// [`HLBKA_BLOKU`]) s najviac identifikátormi z mapy; `aliasy` = kľúč mapy → identifikátor súhrnu, ak sa líšia.
+fn polozky_bloku(
+    b: &Json,
+    polozky: &BTreeMap<String, SuhrnPolozky>,
+    aliasy: &BTreeMap<String, String>,
+) -> Vec<String> {
     let Json::Objekt(o) = b else { return Vec::new() };
-    let mut najlepsie = (0, Vec::new());
+    let kanonicke = |i: String| {
+        if polozky.contains_key(&i) { Some(i) } else { aliasy.get(&i).cloned() }
+    };
+    let mut najlepsie: (usize, Vec<String>) = (0, Vec::new());
     for (_, v) in o.iter().filter(|(k, _)| k != "id" && k != "type") {
-        match v {
-            Json::Pole(p) => {
-                let ids = identifikatory(p);
-                let zhoda = ids.iter().filter(|i| polozky.contains_key(*i)).count();
-                if zhoda > najlepsie.0 {
-                    najlepsie = (zhoda, ids);
-                }
+        let mut polia = Vec::new();
+        polia_v(v, HLBKA_BLOKU, &mut polia);
+        for p in polia {
+            let ids: Vec<String> =
+                identifikatory(p).into_iter().map(|i| kanonicke(i.clone()).unwrap_or(i)).collect();
+            let zhoda = ids.iter().filter(|i| polozky.contains_key(*i)).count();
+            if zhoda > najlepsie.0 {
+                najlepsie = (zhoda, ids);
             }
-            _ if najlepsie.0 == 0 => {
-                if let Some(id) = v.neprazdny_text().filter(|i| polozky.contains_key(i)) {
-                    najlepsie = (0, vec![id]);
-                }
-            }
-            _ => {}
+        }
+        if najlepsie.0 == 0
+            && let Some(id) = identifikator(v).and_then(kanonicke)
+        {
+            najlepsie = (0, vec![id]);
         }
     }
     najlepsie.1
+}
+
+/// Meno poľa pre denník: len písmená a `_` (najviac 24 znakov), inak `…` – identifikátor alebo hodnota servera
+/// ako kľúč mapy sa nevypíše.
+fn meno_pola(k: &str) -> &str {
+    if !k.is_empty() && k.len() <= 24 && k.chars().all(|c| c.is_ascii_alphabetic() || c == '_') {
+        k
+    } else {
+        "…"
+    }
+}
+
+/// Tvar hodnoty JSON pre denník **bez hodnôt**: mená polí, druhy (`t` text, `n` číslo, `b` áno/nie, `-` null)
+/// a dĺžky polí; objekt s viac ako 12 členmi len počtom (mapa podľa identifikátora).
+pub fn tvar_json(j: &Json, hlbka: u8) -> String {
+    match j {
+        Json::Null => "-".into(),
+        Json::Bool(_) => "b".into(),
+        Json::Cislo(_) => "n".into(),
+        Json::Text(_) => "t".into(),
+        Json::Pole(p) => match p.first() {
+            None => "[0]".into(),
+            Some(x) if hlbka > 0 => format!("[{}×{}]", p.len(), tvar_json(x, hlbka - 1)),
+            Some(_) => format!("[{}]", p.len()),
+        },
+        Json::Objekt(o) if o.len() > 12 => format!("{{{} členov}}", o.len()),
+        Json::Objekt(o) if hlbka == 0 => {
+            format!("{{{}}}", o.iter().map(|(k, _)| meno_pola(k)).collect::<Vec<_>>().join(","))
+        }
+        Json::Objekt(o) => format!(
+            "{{{}}}",
+            o.iter()
+                .map(|(k, v)| format!("{}:{}", meno_pola(k), tvar_json(v, hlbka - 1)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
 }
 
 /// Rozloží `GET /home`: súhrny z mapy `items{}` (identifikátor → súhrn), bloky známych druhov s odhadom
@@ -800,10 +917,14 @@ fn polozky_bloku(b: &Json, polozky: &BTreeMap<String, SuhrnPolozky>) -> Vec<Stri
 pub fn rozober_domov(telo: &[u8]) -> Result<Domov, Chyba> {
     let j = rozober_json(telo)?;
     let mut polozky = BTreeMap::new();
+    let mut aliasy = BTreeMap::new();
     match j.kluc("items") {
         Some(Json::Objekt(o)) => {
             for (k, v) in o {
                 if let Some(s) = suhrn(v, Some(k)) {
+                    if s.id != *k {
+                        aliasy.insert(k.clone(), s.id.clone());
+                    }
                     polozky.insert(s.id.clone(), s);
                 }
             }
@@ -826,7 +947,7 @@ pub fn rozober_domov(telo: &[u8]) -> Result<Domov, Chyba> {
             id: text(b, "id").unwrap_or_default(),
             druh,
             nazov: POLIA_NAZVU.iter().find_map(|k| text(b, k)),
-            polozky: polozky_bloku(b, &d.polozky),
+            polozky: polozky_bloku(b, &d.polozky, &aliasy),
             text: POLIA_TEXTU.iter().find_map(|k| text(b, k)),
             surovy: b.clone(),
         });
@@ -1379,6 +1500,38 @@ mod skusky {
         let mut t = p.tokeny.clone();
         t.obnova_odoslana = true;
         assert_eq!(tokeny_z_json(&rozober_json(tokeny_json(&t).zapis().as_bytes()).unwrap()), Some(t));
+    }
+
+    #[test]
+    fn domov_bloky_vnorene_a_diagnostika() {
+        // [H] iný tvar servera: položky vo vnorenom objekte, prvky `{"item": {"id": …}}`, číselné id, kľúč mapy
+        // iný ako id súhrnu; neznámy druh bloku
+        let d = rozober_domov(
+            br#"{"items":{"k1":{"id":"m1","type":"movie","title":"Tajny film"},
+                "m2":{"type":"series","title":"Serial"},"7":{"type":"movie","title":"Sedem"}},
+              "blocks":[
+                {"id":"b1","type":"row","title":"Novinky","content":{"entries":[{"item":{"id":"k1"}},{"item":{"id":"m2"}}]}},
+                {"id":"b2","type":"row","heading":"Cisla","data":{"list":[7,"m2"]}},
+                {"id":"b3","type":"row","title":"Prazdny","source":{"query":"tajne"}},
+                {"id":"b4","type":"carousel","title":"Tajny pas","item_ids":["k1"]}]}"#,
+        )
+        .unwrap();
+        let ids: Vec<&[String]> = d.bloky.iter().map(|b| b.polozky.as_slice()).collect();
+        assert_eq!(ids[0], ["m1", "m2"], "vnorené pole, alias kľúča mapy k1 → m1");
+        assert_eq!(ids[1], ["7", "m2"], "číslo ako identifikátor");
+        assert!(ids[2].is_empty());
+        let diag = d.diagnostika();
+        assert_eq!(diag[0], "domov – blokov 4 (iný carousel 1, row 3), s kartami 2, položiek 3");
+        assert_eq!(diag[1], "domov – blok row bez kariet: {id:t,type:t,title:t,source:{query:t}}");
+        assert_eq!(diag[2], "domov – blok iný bez kariet: {id:t,type:t,title:t,item_ids:[1×t]}");
+        let vsetko = diag.join("\n");
+        for tajne in ["Tajny", "Prazdny", "tajne", "k1", "Novinky"] {
+            assert!(!vsetko.contains(tajne), "hodnota v denníku: {tajne}");
+        }
+        // mapa podľa identifikátora (veľa členov) len počtom; kľúče s číslicami sa nevypíšu
+        let m = format!("{{{}}}", (0..13).map(|i| format!("\"a{i}\":1")).collect::<Vec<_>>().join(","));
+        assert_eq!(tvar_json(&rozober_json(m.as_bytes()).unwrap(), 3), "{13 členov}");
+        assert_eq!(tvar_json(&rozober_json(br#"{"x9":1,"ok":[]}"#).unwrap(), 3), "{…:n,ok:[0]}");
     }
 
     #[test]

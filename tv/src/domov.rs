@@ -11,6 +11,14 @@ use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{self, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::rez_hodin;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// H36: počítadlo verzií obsahu Domova (údaje, stupnica) – kreslenie podľa nej vie, kedy uložené kusy obrazu neplatia.
+static VERZIE: AtomicU64 = AtomicU64::new(1);
+
+fn nova_verzia() -> u64 {
+    VERZIE.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Prvok Domova, na ktorý sa dá zamerať.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,14 +66,20 @@ pub fn karty_pokracovania() -> [Obdlznik; 3] {
 }
 
 /// Položka č. `i` (mriežka 2 × 2, ikona 44 bodov s popisom vpravo) v paneli `panel` (Zdroje, Systém).
-fn polozka_v_paneli(panel: Obdlznik, i: usize) -> Obdlznik {
+/// Položka `i` v paneli (dva stĺpce, druhý `stlpec` bodov od prvého). Rozostup radov 60 bodov: rámik zameranej
+/// položky (odstup a hrúbka) sa nedotkne položky pod ňou (vlastník 6. 12. na 02).
+fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
     let (r, c) = (i / 2, i % 2);
-    Obdlznik::novy(panel.x + 32.0 + c as f32 * 292.0, panel.y + 84.0 + r as f32 * 56.0, 260.0, 44.0)
+    Obdlznik::novy(panel.x + 32.0 + c as f32 * stlpec, panel.y + 76.0 + r as f32 * 60.0, 260.0, 44.0)
 }
 
-/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje.
+/// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
+pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
+
+/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje (USB kľúč, Karta / Stiahnuté). Druhý stĺpec je ďalej
+/// vpravo, aby sa rámik zameranej položky nedotkol susednej ikony (vlastník 6. 12. na 02).
 pub fn polozka_zdroja(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[4], i)
+    polozka_v_paneli(panely()[4], i, 340.0)
 }
 
 /// Položky Systému: Nastavenia, Stav krabičky, Aktualizácie.
@@ -74,7 +88,7 @@ pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
 
 /// Položka Systému č. `i`.
 pub fn polozka_systemu(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[5], i)
+    polozka_v_paneli(panely()[5], i, 292.0)
 }
 
 /// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.
@@ -98,7 +112,7 @@ pub fn rozlozenie(u: &UdajeDomova) -> Vec<(PrvokDomova, Obdlznik)> {
     for (i, k) in karty_pokracovania().iter().enumerate().take(u.pokracovanie.len()) {
         v.push((PrvokDomova::Pokracovat(i), *k));
     }
-    // Zdroje 2 × 2 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
+    // Zdroje 2 + 1 (len pripojené sa dajú otvoriť – nepripojené sú tlmené a preskočia sa)
     for (i, d) in DruhZdroja::VSETKY.iter().enumerate() {
         if u.zdroje.iter().any(|(z, pripojeny)| z == d && *pripojeny) {
             v.push((PrvokDomova::Zdroj(*d), polozka_zdroja(i)));
@@ -291,9 +305,30 @@ pub fn rozlozenie_riadkov(u: &UdajeDomova, st: &StupnicaTv) -> RozlozenieRiadkov
 }
 
 /// Stav Domova: údaje, rozloženie a zameranie.
+/// Vlastná dlaždica aplikácie: meno a ikona z karty vlastníka (`nastav_dlazdicu`).
+#[derive(Debug, Clone)]
+struct VlastnaDlazdica {
+    aplikacia: Aplikacia,
+    meno: Option<String>,
+    ikona: Option<std::sync::Arc<orchidea_formaty::obraz::Obraz>>,
+    /// pripravený štvorec (strana v obrazových bodoch, body) pre terajšie rozloženie
+    stvorec: Option<(usize, Vec<u32>)>,
+}
+
+/// Poradie aplikácií na Domove: **LÝRA → server médií → doplnok vlastníka** hneď na začiatku (rozhodnutie
+/// vlastníka 6. 12., A 7455405194), ostatné v poradí od hostiteľa.
+fn poradie_aplikacii(v: &mut Vec<Aplikacia>) {
+    let prve = [Aplikacia::Lyra, Aplikacia::MedialnyServer, Aplikacia::Doplnok];
+    let mut nove: Vec<Aplikacia> = prve.iter().copied().filter(|a| v.contains(a)).collect();
+    nove.extend(v.iter().copied().filter(|a| !prve.contains(a)));
+    *v = nove;
+}
+
 #[derive(Debug, Clone)]
 pub struct Domov {
     udaje: UdajeDomova,
+    /// vlastné mená a ikony dlaždíc (z karty vlastníka)
+    dlazdice: Vec<VlastnaDlazdica>,
     stupnica: StupnicaTv,
     riadky: Option<RozlozenieRiadkov>,
     /// polohy na obrazovke (po posune nadol)
@@ -304,6 +339,10 @@ pub struct Domov {
     zameranie: usize,
     /// otvorené okno „Vypnúť?“; `true` = zameraný Vypnúť (predvolene Zrušiť)
     potvrdenie: Option<bool>,
+    /// H36: verzia obsahu – nová pri každej zmene údajov (okrem času, dátumu a počasia) alebo stupnice
+    /// ([`Domov::verzia`]); verzia počasia zvlášť ([`Domov::verzia_pocasia`])
+    verzia: u64,
+    verzia_pocasia: u64,
 }
 
 /// Rozsah ikony s popisom pod ňou (bunka `bunka`, rez popisu `popis`): zväčšenie pri zameraní, rámik, tieň zdvihnutej
@@ -322,9 +361,11 @@ impl Domov {
     }
 
     /// Domov so stupnicou TV `st` (z EDID a voľby „veľkosť písma“) – nad mierkou 1,2 usporiadanie po radoch.
-    pub fn so_stupnicou(u: UdajeDomova, st: StupnicaTv) -> Domov {
+    pub fn so_stupnicou(mut u: UdajeDomova, st: StupnicaTv) -> Domov {
+        poradie_aplikacii(&mut u.aplikacie);
         let mut d = Domov {
             udaje: u,
+            dlazdice: Vec::new(),
             stupnica: st,
             riadky: None,
             prvky: Vec::new(),
@@ -332,6 +373,8 @@ impl Domov {
             posun: 0.0,
             zameranie: 0,
             potvrdenie: None,
+            verzia: nova_verzia(),
+            verzia_pocasia: nova_verzia(),
         };
         d.rozloz(None);
         d
@@ -359,6 +402,56 @@ impl Domov {
         self.posun = 0.0;
         self.posun = self.posun_pre(self.zameranie);
         self.premietni();
+        self.priprav_dlazdice();
+    }
+
+    /// Vlastné meno a ikona dlaždice aplikácie `a` z karty vlastníka (KLÍČ ich prečíta; do záznamu nejdú). `meno`
+    /// sa očistí od riadiacich znakov a skráti (`dlazdica::NAJDLHSIE_MENO`); `ikona` = bajty PNG alebo JPEG
+    /// ľubovoľnej veľkosti – nečitateľná ikona alebo `None` = naša ikona. Obe `None` = späť na naše meno a ikonu.
+    pub fn nastav_dlazdicu(&mut self, a: Aplikacia, meno: Option<&str>, ikona: Option<&[u8]>) -> Akcia {
+        let meno = meno.and_then(crate::dlazdica::ocisti_meno);
+        let ikona = ikona.and_then(crate::dlazdica::nacitaj).map(std::sync::Arc::new);
+        self.dlazdice.retain(|d| d.aplikacia != a);
+        if meno.is_some() || ikona.is_some() {
+            self.dlazdice.push(VlastnaDlazdica { aplikacia: a, meno, ikona, stvorec: None });
+        }
+        self.priprav_dlazdice();
+        // H36: iné meno alebo ikona = nové kusy (uložené kusy so starou dlaždicou neplatia)
+        self.verzia = nova_verzia();
+        Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Štvorce vlastných ikon pre rozmer dlaždíc v terajšom rozložení (2 × body, zameraná je o 5 % väčšia).
+    fn priprav_dlazdice(&mut self) {
+        for d in &mut self.dlazdice {
+            let Some(ikona) = &d.ikona else { continue };
+            let Some((_, o)) = self.prvky.iter().find(|(p, _)| *p == PrvokDomova::Aplikacia(d.aplikacia))
+            else {
+                continue;
+            };
+            let px = (o.w * miery::TV_ZAMERANE_ZVACSENIE * 2.0).ceil() as usize;
+            if d.stvorec.as_ref().is_some_and(|(n, _)| *n == px) {
+                continue;
+            }
+            d.stvorec = crate::dlazdica::stvorec(ikona, d.aplikacia, px).map(|b| (px, b));
+        }
+    }
+
+    /// Meno dlaždice aplikácie `a` (vlastné z karty, inak z katalógu textov).
+    pub fn meno_aplikacie(&self, j: crate::texty::Jazyk, a: Aplikacia) -> &str {
+        self.vlastne_meno(a).unwrap_or_else(|| crate::texty::aplikacia(j, a))
+    }
+
+    /// Vlastné meno dlaždice `a` z karty vlastníka (kreslí sa v jednom riadku, dlhé sa skráti „…“).
+    pub fn vlastne_meno(&self, a: Aplikacia) -> Option<&str> {
+        self.dlazdice.iter().find(|d| d.aplikacia == a).and_then(|d| d.meno.as_deref())
+    }
+
+    /// Vlastný štvorec ikony dlaždice `a` (pripravený pre terajšie rozloženie).
+    pub fn ikona_aplikacie(&self, a: Aplikacia) -> Option<orchidea_vzhlad::prvky_tv::Obrazok<'_>> {
+        let d = self.dlazdice.iter().find(|d| d.aplikacia == a)?;
+        let (n, body) = d.stvorec.as_ref()?;
+        Some(orchidea_vzhlad::prvky_tv::Obrazok { body, w: *n, h: *n })
     }
 
     /// Posun obrazovky nadol pre zameranie `i`: terajší posun, keď je rad zameraného prvku celý v bezpečnej ploche;
@@ -412,6 +505,18 @@ impl Domov {
     /// Bez počasia (pozadie okna prvého spustenia Počasia).
     pub(crate) fn zrus_pocasie(&mut self) {
         self.udaje.pocasie = crate::udalosti::PocasieDomova::Bez;
+        self.verzia_pocasia = nova_verzia();
+    }
+
+    /// H36: verzia obsahu – rovnaká, kým sa nezmenia údaje (okrem času, dátumu a počasia) ani stupnica; podľa nej
+    /// kreslenie pozná, že uložené kusy obrazu ešte platia. Zameranie, posun a minúta ju nemenia.
+    pub fn verzia(&self) -> u64 {
+        self.verzia
+    }
+
+    /// H36: verzia počasia – mení sa len so zmenou počasia (rozloženie od počasia nezávisí).
+    pub fn verzia_pocasia(&self) -> u64 {
+        self.verzia_pocasia
     }
 
     pub fn udaje(&self) -> &UdajeDomova {
@@ -449,7 +554,7 @@ impl Domov {
             }
             // ikona s popisom vpravo (Zdroje, Systém) – po susednú bunku a rámik okolo popisu
             (PrvokDomova::Zdroj(_) | PrvokDomova::System(_), None) => {
-                Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)
+                Obdlznik::novy(o.x - 16.0, o.y - 16.0, SIRKA_POLOZKY_VEDLA, o.h + 32.0)
             }
         }
     }
@@ -498,11 +603,29 @@ impl Domov {
                     Some(_) => Akcia::Nic,
                 }
             }
-            Udalost::Udaje(nove) => {
+            Udalost::Udaje(mut nove) => {
+                poradie_aplikacii(&mut nove.aplikacie);
                 if *nove == self.udaje {
                     return Akcia::Nic;
                 }
                 let predtym = self.zamerany();
+                // H36: čo sa zmenilo – čas a dátum majú kusy obrazu v kľúči, počasie má vlastnú verziu
+                let mut nove = nove;
+                let pocasie_ine = nove.pocasie != self.udaje.pocasie;
+                let vymen = |n: &mut UdajeDomova, u: &mut UdajeDomova| {
+                    std::mem::swap(&mut n.cas, &mut u.cas);
+                    std::mem::swap(&mut n.datum, &mut u.datum);
+                    std::mem::swap(&mut n.pocasie, &mut u.pocasie);
+                };
+                vymen(&mut nove, &mut self.udaje);
+                let ostatne_ine = *nove != self.udaje;
+                vymen(&mut nove, &mut self.udaje);
+                if ostatne_ine {
+                    self.verzia = nova_verzia();
+                }
+                if pocasie_ine {
+                    self.verzia_pocasia = nova_verzia();
+                }
                 self.udaje = *nove;
                 self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
@@ -513,6 +636,7 @@ impl Domov {
                 }
                 let predtym = self.zamerany();
                 self.stupnica = st;
+                self.verzia = nova_verzia();
                 self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
             }
@@ -686,13 +810,14 @@ mod skusky {
         // z veľkej karty hore do Aplikácií, potom doprava v rade
         stlac(&mut d, Kluc::Hore);
         assert!(matches!(d.zamerany(), PrvokDomova::Aplikacia(_) | PrvokDomova::PridatModul));
+        // poradie LÝRA → server médií → … (rozhodnutie vlastníka 6. 12.)
         d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Lyra));
         stlac(&mut d, Kluc::Vpravo);
-        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+        assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
         stlac(&mut d, Kluc::Dole);
         assert_eq!(d.zamerany(), PrvokDomova::Aplikacia(Aplikacia::Subory));
         // z poslednej aplikácie v rade doprava na Počasie (pravý stĺpec)
-        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::MedialnyServer));
+        d.zameranie = index(&d, PrvokDomova::Aplikacia(Aplikacia::Fotografie));
         stlac(&mut d, Kluc::Vpravo);
         assert_eq!(d.zamerany(), PrvokDomova::Pocasie);
         // Vypnúť nie je susedom Aktualizácií (kritika A) – z Aktualizácií doprava ide na Stav krabičky alebo nič
@@ -755,6 +880,36 @@ mod skusky {
         u2.zdroje[0].1 = false;
         assert!(matches!(d.udalost(Udalost::Udaje(Box::new(u2))), Akcia::Prekresli(_)));
         assert_eq!(d.zamerany(), z);
+    }
+
+    /// H34 (A): Filmy a seriály (doplnky LÝRY) ako aplikácia Domova – zoznam ako v `klic --tv`; dosiahnuteľná
+    /// šípkami pri každej veľkosti písma, OK ju spustí, meno je v každom jazyku.
+    #[test]
+    fn filmy_a_serialy_z_domova() {
+        use crate::texty::{Jazyk, aplikacia};
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        let mut u = udaje();
+        u.aplikacie = vec![
+            Aplikacia::Lyra,
+            Aplikacia::ZivaTv,
+            Aplikacia::FilmySerialy,
+            Aplikacia::Nastavenia,
+            Aplikacia::StavKrabicky,
+        ];
+        let filmy = PrvokDomova::Aplikacia(Aplikacia::FilmySerialy);
+        for v in VelkostPisma::VSETKY {
+            let mut d =
+                Domov::so_stupnicou(u.clone(), StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, v)));
+            // zo Živej TV doprava (Mozaika aj po radoch – v rade za ňou)
+            d.zamer(PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+            stlac(&mut d, Kluc::Vpravo);
+            assert_eq!(d.zamerany(), filmy, "{}", v.text());
+            assert_eq!(stlac(&mut d, Kluc::Ok), Akcia::Spusti(Aplikacia::FilmySerialy));
+        }
+        for j in [Jazyk::Cs, Jazyk::Sk, Jazyk::En] {
+            assert_ne!(aplikacia(j, Aplikacia::FilmySerialy), "?");
+        }
+        assert_eq!(aplikacia(Jazyk::Sk, Aplikacia::FilmySerialy), "Filmy a seriály");
     }
 
     #[test]

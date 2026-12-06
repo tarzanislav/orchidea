@@ -42,6 +42,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("aplikacia.web", "Web", "Web", "Web"),
     ("aplikacia.server_medii", "Server médií", "Server médií", "Media server"),
     ("aplikacia.doplnok", "Doplněk", "Doplnok", "Add-on"),
+    // H34 (A): filmy a seriály z doplnkov LÝRY – vstup do prehľadu katalógov z Domova
+    ("aplikacia.filmy_serialy", "Filmy a seriály", "Filmy a seriály", "Movies & TV"),
     ("aplikacia.nastavenia", "Nastavení", "Nastavenia", "Settings"),
     ("aplikacia.stav_krabicky", "Stav krabičky", "Stav krabičky", "Box status"),
     ("aplikacia.aktualizacie", "Aktualizace", "Aktualizácie", "Updates"),
@@ -128,6 +130,36 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
     // server médií S3 – domov a karty položiek
     ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
+    ("s3.domov.diely", "Díly", "Diely", "Episodes"),
+    ("s3.nav.domov", "Domů", "Domov", "Home"),
+    ("s3.nav.odhlasit", "Odhlásit", "Odhlásiť", "Sign out"),
+    ("s3.domov.vsetko", "Zobrazit vše", "Zobraziť všetko", "See all"),
+    ("s3.domov.pokracovat", "Pokračovat ve sledování", "Pokračovať v sledovaní", "Continue watching"),
+    ("s3.domov.dalsi_diel", "Další epizoda", "Ďalšia epizóda", "Next episode"),
+    ("s3.domov.chcem_vidiet", "Chci vidět", "Chcem vidieť", "Watchlist"),
+    ("s3.domov.novo_filmy", "Nově přidané filmy", "Novo pridané filmy", "Recently added movies"),
+    ("s3.domov.novo_serialy", "Nově přidané seriály", "Novo pridané seriály", "Recently added TV shows"),
+    // server médií S3 – Moje zoznamy
+    ("s3.zoznamy.nadpis", "Moje seznamy", "Moje zoznamy", "My lists"),
+    (
+        "s3.zoznamy.popis",
+        "Oblíbené, chci vidět a vlastní seznamy",
+        "Obľúbené, chcem vidieť a vlastné zoznamy",
+        "Favourites, watchlist and your own lists",
+    ),
+    ("s3.zoznamy.novy", "Nový seznam", "Nový zoznam", "New list"),
+    ("s3.zoznamy.titul_1", "{n} titul", "{n} titul", "{n} title"),
+    ("s3.zoznamy.titul_2", "{n} tituly", "{n} tituly", "{n} titles"),
+    ("s3.zoznamy.titul_5", "{n} titulů", "{n} titulov", "{n} titles"),
+    ("s3.zoznamy.prevzaty", "převzatý", "prevzatý", "imported"),
+    ("s3.zoznamy.zdielany", "sdílený", "zdieľaný", "shared"),
+    (
+        "s3.zoznamy.ziadne",
+        "Zatím nemáte žádný seznam.",
+        "Zatiaľ nemáte žiadny zoznam.",
+        "You have no lists yet.",
+    ),
+    ("s3.domov.ostatne", "Ostatní", "Ostatné", "Other"),
     ("s3.polozka.zamknute", "zamčeno", "zamknuté", "locked"),
     ("s3.polozka.chyba", "chybí", "chýba", "missing"),
     ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),
@@ -166,6 +198,55 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.detail.dlzka_m", "{m} min", "{m} min", "{m} min"),
     ("s3.detail.nacitavam", "Načítám…", "Načítavam…", "Loading…"),
     ("s3.detail.ziadne_diely", "Žádné díly", "Žiadne diely", "No episodes"),
+    ("menu.rozbalit", "Zobrazit názvy", "Zobraziť názvy", "Show names"),
+    ("menu.zbalit", "Jen ikony", "Len ikony", "Icons only"),
+    ("menu.domov", "Domů", "Domov", "Home"),
+    ("menu.hladat", "Hledat", "Hľadať", "Search"),
+    ("menu.oblubene", "Oblíbené", "Obľúbené", "Favourites"),
+    ("menu.historia", "Historie", "História", "History"),
+    ("menu.ziva_tv", "Živá TV", "Živá TV", "Live TV"),
+    ("menu.filmy", "Filmy", "Filmy", "Movies"),
+    ("menu.serialy", "Seriály", "Seriály", "TV shows"),
+    ("menu.zoznamy", "Moje seznamy", "Moje zoznamy", "My lists"),
+    ("menu.zdroje", "Zdroje", "Zdroje", "Sources"),
+    ("menu.nastavenia", "Nastavení", "Nastavenia", "Settings"),
+    ("menu.kategorie", "Kategorie", "Kategórie", "Categories"),
+    ("s3.detail.druh_film", "FILM", "FILM", "MOVIE"),
+    ("s3.detail.druh_serial", "SERIÁL", "SERIÁL", "TV SHOW"),
+    ("s3.detail.druh_diel", "DÍL", "DIEL", "EPISODE"),
+    ("s3.detail.pozrete", "Označit jako zhlédnuté", "Označiť ako pozreté", "Mark as watched"),
+    ("s3.detail.nepozrete", "Označit jako nezhlédnuté", "Označiť ako nepozreté", "Mark as unwatched"),
+    ("s3.detail.oblubene_pridat", "Přidat do oblíbených", "Pridať do obľúbených", "Add to favorites"),
+    ("s3.detail.oblubene_odobrat", "Odebrat z oblíbených", "Odobrať z obľúbených", "Remove from favorites"),
+    ("s3.detail.chcem_vidiet", "Chci vidět", "Chcem vidieť", "Add to watchlist"),
+    (
+        "s3.detail.chcem_vidiet_odobrat",
+        "Odebrat z Chci vidět",
+        "Odobrať z Chcem vidieť",
+        "Remove from watchlist",
+    ),
+    ("s3.detail.do_zoznamu", "Přidat do seznamu", "Pridať do zoznamu", "Add to list"),
+    ("s3.detail.verzia_auto", "Verze: automaticky", "Verzia: automaticky", "Version: automatic"),
+    ("s3.detail.verzia_n", "Verze {n}", "Verzia {n}", "Version {n}"),
+    ("s3.detail.zvolena", "zvolená", "zvolená", "selected"),
+    ("s3.detail.tvorcovia", "Tvůrci", "Tvorcovia", "Crew"),
+    ("s3.detail.herci", "Herci", "Herci", "Cast"),
+    ("s3.detail.verzie", "Verze", "Verzie", "Versions"),
+    ("s3.detail.rezia", "Režie", "Réžia", "Director"),
+    ("s3.detail.scenar", "Scénář", "Scenár", "Writer"),
+    ("s3.detail.hudba", "Hudba", "Hudba", "Music"),
+    ("s3.detail.kamera", "Kamera", "Kamera", "Cinematography"),
+    ("s3.detail.stopy", "Stopy", "Stopy", "Tracks"),
+    ("s3.detail.stopy_verzie", "Stopy – {verzia}", "Stopy – {verzia}", "Tracks – {verzia}"),
+    ("s3.detail.zvuk", "Zvuk", "Zvuk", "Audio"),
+    ("s3.detail.titulky", "Titulky", "Titulky", "Subtitles"),
+    ("s3.detail.titulky_vypnute", "Vypnuté", "Vypnuté", "Off"),
+    ("s3.detail.stopa_n", "Stopa {n}", "Stopa {n}", "Track {n}"),
+    ("s3.detail.komentar", "komentář", "komentár", "commentary"),
+    ("s3.detail.vynutene", "vynucené", "vynútené", "forced"),
+    ("s3.detail.sdh", "pro neslyšící", "pre nepočujúcich", "SDH"),
+    ("s3.detail.zvuk_jazyky", "zvuk {j}", "zvuk {j}", "audio {j}"),
+    ("s3.detail.titulky_jazyky", "titulky {j}", "titulky {j}", "subtitles {j}"),
     // server médií S3 – ovládanie prehrávania (OSD)
     ("s3.osd.preskocit_uvod", "Přeskočit úvod", "Preskočiť úvod", "Skip intro"),
     ("s3.osd.preskocit_zhrnutie", "Přeskočit shrnutí", "Preskočiť zhrnutie", "Skip recap"),
@@ -407,6 +488,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Neznámy spôsob prehratia",
         "Unknown playback method",
     ),
+    ("doplnky.detail.diely", "Díly", "Diely", "Episodes"),
     ("doplnky.prud.bez_mena", "Proud {n}", "Prúd {n}", "Stream {n}"),
     ("doplnky.prud.titulky", "titulky: {n}", "titulky: {n}", "subtitles: {n}"),
     (
@@ -539,9 +621,9 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("iptv.stanice.bez_programu", "Bez programu", "Bez programu", "No programme guide"),
     (
         "iptv.stanice.napoveda",
-        "OK – přehrát · Nabídka – oblíbená · Zpět – zavřít",
-        "OK – prehrať · Ponuka – obľúbená · Späť – zavrieť",
-        "OK – play · Menu – favourite · Back – close",
+        "OK – přehrát · Nabídka – oblíbená · CH +/- – strana · Zpět – zavřít",
+        "OK – prehrať · Ponuka – obľúbená · CH +/- – strana · Späť – zavrieť",
+        "OK – play · Menu – favourite · CH +/- – page · Back – close",
     ),
     ("iptv.stanice.hladat_nadpis", "Hledat stanici", "Hľadať stanicu", "Search channels"),
     (
@@ -675,6 +757,7 @@ pub fn kluc_aplikacie(a: Aplikacia) -> &'static str {
         Aplikacia::WebovyPrehliadac => "aplikacia.web",
         Aplikacia::MedialnyServer => "aplikacia.server_medii",
         Aplikacia::Doplnok => "aplikacia.doplnok",
+        Aplikacia::FilmySerialy => "aplikacia.filmy_serialy",
         Aplikacia::Nastavenia => "aplikacia.nastavenia",
         Aplikacia::StavKrabicky => "aplikacia.stav_krabicky",
         Aplikacia::Aktualizacie => "aplikacia.aktualizacie",
@@ -772,6 +855,32 @@ mod skusky {
         }
     }
 
+    /// Každý znak textov katalógu je v písme (chýbajúci by sa nakreslil ako „?“ – napr. „±“ v nápovede IPTV).
+    #[test]
+    fn kazdy_znak_katalogu_je_v_pisme() {
+        let p = orchidea_pismo::Pismo::stonka();
+        let mut chyby = Vec::new();
+        for (k, cs, sk, en) in KATALOG {
+            for t in [cs, sk, en] {
+                // bez parametrov {meno}
+                let mut bez = String::new();
+                let mut v_param = false;
+                for c in t.chars() {
+                    match c {
+                        '{' => v_param = true,
+                        '}' => v_param = false,
+                        c if !v_param => bez.push(c),
+                        _ => {}
+                    }
+                }
+                for c in bez.chars().filter(|c| !p.ma(*c) && !c.is_whitespace()) {
+                    chyby.push(format!("{k}: „{c}“ (U+{:04X})", c as u32));
+                }
+            }
+        }
+        assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+    }
+
     /// Každý kľúč napísaný v kóde balíka (reťazec v tvare kľúča) je v katalógu.
     #[test]
     fn kazdy_kluc_z_kodu_je_v_katalogu() {
@@ -779,8 +888,12 @@ mod skusky {
             include_str!("kreslenie.rs"),
             include_str!("domov.rs"),
             include_str!("pocasie.rs"),
+            include_str!("lave_menu.rs"),
+            include_str!("stlpec_kategorii.rs"),
             include_str!("s3/parovanie.rs"),
             include_str!("s3/domov.rs"),
+            include_str!("s3/zoznamy.rs"),
+            include_str!("s3/navigacia.rs"),
             include_str!("s3/detail.rs"),
             include_str!("s3/adresa.rs"),
             include_str!("s3/osd.rs"),
@@ -799,6 +912,7 @@ mod skusky {
             include_str!("doplnky/sprava.rs"),
             include_str!("doplnky/prudy.rs"),
             include_str!("doplnky/prehlad.rs"),
+            include_str!("doplnky/detail.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

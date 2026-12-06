@@ -115,6 +115,11 @@ fn main() {
             s.udalost(UdalostDomovaS3::Kluc(k));
         }
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_posun{pripona}.png"));
+        // karta „Zobraziť všetko“ na konci radu
+        for _ in 0..40 {
+            s.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+        }
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_domov_vsetko{pripona}.png"));
     }
     // server médií S3 – detail filmu a seriálu (sezóny, diely), bežné a najväčšie písmo
     use orchidea_tv::s3::{DetailS3, UdalostDetailuS3};
@@ -464,6 +469,100 @@ fn main() {
         o.udalost(UdalostPrudov::Hotovo);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prudy{pripona}.png"));
     }
+    // Server médií – Moje zoznamy (vymyslené zoznamy)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::s3::{DruhZoznamu, UdalostZoznamov, ZoznamTitulov, ZoznamyS3};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let z = |id: &str, meno: &str, pocet: u32, druh: DruhZoznamu, prevzaty: bool, zdielany: bool| {
+            ZoznamTitulov { id: id.into(), meno: meno.into(), pocet: Some(pocet), druh, prevzaty, zdielany }
+        };
+        let mut v_z = vec![
+            z("1", "Obľúbené", 48, DruhZoznamu::Oblubene, false, false),
+            z("2", "Chcem vidieť", 312, DruhZoznamu::ChcemVidiet, true, false),
+            z("3", "Rodinné večery", 12, DruhZoznamu::Vlastny, false, true),
+            z("4", "Klasika 80. rokov", 64, DruhZoznamu::Vlastny, true, false),
+            z("5", "Dokumenty o prírode", 23, DruhZoznamu::Vlastny, false, false),
+            z("6", "Vianoce", 9, DruhZoznamu::Vlastny, false, true),
+        ];
+        for i in 7..=20 {
+            v_z.push(z(
+                &i.to_string(),
+                &format!("Zoznam {i}"),
+                i * 3,
+                DruhZoznamu::Vlastny,
+                i % 3 == 0,
+                false,
+            ));
+        }
+        let mut o = ZoznamyS3::nova(st);
+        o.udalost(UdalostZoznamov::Zoznamy(v_z));
+        o.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy{pripona}.png"));
+        // bočný panel servera médií nad Moje zoznamy (Ponuka)
+        use orchidea_tv::s3::{NavigaciaS3, PolozkaNavigacie, UdalostNavigacie};
+        let mut n = NavigaciaS3::nova(st, PolozkaNavigacie::MojeZoznamy);
+        n.udalost(UdalostNavigacie::Kluc(Kluc::Hore));
+        let mut kr = o.kresli(&v, 1.0);
+        n.kresli_na(&mut kr, &v);
+        uloz(&kr.p, &var, &format!("s3_panel{pripona}.png"));
+    }
+    // Doplnky – detail titulu so sériami a dielmi (vymyslený seriál)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{DetailDoplnku, DielDoplnku, UdajeDetailuDoplnku, UdalostDetailuDoplnku};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut diely = Vec::new();
+        for s in 1..=3u32 {
+            for e in 1..=8u32 {
+                diely.push(DielDoplnku {
+                    id: format!("{s}:{e}"),
+                    seria: Some(s),
+                    epizoda: Some(e),
+                    nazov: [
+                        "Príchod",
+                        "Búrka nad prístavom",
+                        "Maják",
+                        "Odliv",
+                        "Hmla",
+                        "Sieť",
+                        "Návrat",
+                        "Svitanie",
+                    ][(e - 1) as usize]
+                        .into(),
+                });
+            }
+        }
+        diely.push(DielDoplnku { id: "x".into(), seria: None, epizoda: None, nazov: "Zo zákulisia".into() });
+        let mut o = DetailDoplnku::novy(
+            st,
+            UdajeDetailuDoplnku {
+                nazov: "Prístav".into(),
+                roky: Some("2018–2022".into()),
+                dlzka: Some("45 min".into()),
+                zanre: vec!["Dráma".into(), "Napätie".into()],
+                hodnotenie: Some("8.1".into()),
+                popis: Some("Malé prístavné mesto, ktoré každú zimu odreže búrka od sveta. Keď sa po rokoch vráti stará kapitánka, začnú sa vynárať otázky, na ktoré nikto nechce odpovedať.".into()),
+                reziseri: vec!["Jana Nováková".into()],
+                obsadenie: vec!["Eva Veľká".into(), "Peter Malý".into(), "Ján Stredný".into()],
+                plagat: true,
+                diely,
+            },
+        );
+        if o.potrebny_plagat() {
+            let (w, h) = (120usize, 180usize);
+            o.udalost(UdalostDetailuDoplnku::Plagat(orchidea_tv::s3::Plagat {
+                body: (0..w * h)
+                    .map(|i| {
+                        let (x, y) = ((i % w) as u32, (i / w) as u32);
+                        let b = 60 + y * 120 / h as u32;
+                        (20 + x / 4) << 16 | (40 + y / 3) << 8 | b.min(255)
+                    })
+                    .collect(),
+                w,
+                h,
+            }));
+        }
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_detail{pripona}.png"));
+    }
     // Doplnky – prehľad katalógov (vymyslené katalógy a tituly, vlastné obrázky)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::doplnky::{
@@ -671,6 +770,13 @@ fn main() {
         }
         s_obrazkami(&mut s);
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_kniznica{pripona}.png"));
+        // tituly zoznamu (Moje zoznamy → zoznam)
+        let mut s = KniznicaS3::zoznamu(st, "z1", "Rodinné večery");
+        let f = s.potrebna_strana().expect("strana");
+        s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("z", 0, 30, None))));
+        s.udalost(UdalostKniznice::Kluc(Kluc::Vpravo));
+        s_obrazkami(&mut s);
+        uloz(&s.kresli(&v, 1.0).p, &var, &format!("s3_zoznam_tituly{pripona}.png"));
         let mut s = KniznicaS3::nova(st, Zalozka::Hladat);
         for c in "hory".chars() {
             s.udalost(UdalostKniznice::Kluc(Kluc::Znak(c)));
@@ -784,5 +890,35 @@ fn main() {
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_odobrat{pripona}.png"));
         let s = SpravaZdrojov::nova(st, Vec::new());
         uloz(&s.kresli(&v, 1.0).p, &var, &format!("iptv_sprava_prazdna{pripona}.png"));
+    }
+    // ľavé menu našich aplikácií (vlastník 6. 12. 14:08) – len ikony (zameraná s bublinou) a ikony s názvami,
+    // vedľa stĺpec kategórií s počtami; obsah vpravo len naznačený
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::lave_menu::UdalostMenu;
+        use orchidea_tv::stlpec_kategorii::StlpecKategorii;
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        for (rozbalene, meno) in [(false, "lave_menu_ikony"), (true, "lave_menu_nazvy")] {
+            let mut m = ukazka::menu_iptv(st, rozbalene);
+            let mut s = StlpecKategorii::novy(
+                st,
+                m.sirka(),
+                StlpecKategorii::odporucana_sirka(&st),
+                orchidea_tv::texty::text(Jazyk::Sk, "menu.kategorie"),
+                ukazka::kategorie_iptv(),
+            );
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, 1.0, NOC.okolie);
+            orchidea_vzhlad::prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None);
+            if rozbalene {
+                s.zameraj(true);
+                s.udalost(orchidea_tv::stlpec_kategorii::UdalostStlpca::Kluc(Kluc::Dole));
+                s.udalost(orchidea_tv::stlpec_kategorii::UdalostStlpca::Kluc(Kluc::Dole));
+            } else {
+                m.zameraj(true);
+                m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+            }
+            s.kresli_na(&mut k, &v);
+            m.kresli_na(&mut k, &v);
+            uloz(&k.p, &var, &format!("{meno}{pripona}.png"));
+        }
     }
 }

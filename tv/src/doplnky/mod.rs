@@ -2,10 +2,15 @@
 //! a prúdy. Model a kreslenie nezávislé od hostiteľa (sieť, uloženie a klient doplnkov robí KLÍČ – A, F). Meno
 //! protokolu ani aplikácie sa nikde nepíše (pravidlo S2).
 
+pub mod detail;
 pub mod prehlad;
 pub mod prudy;
 pub mod sprava;
 
+pub use detail::{
+    DetailDoplnku, DielDoplnku, OdozvaDetailuDoplnku, PrikazDetailuDoplnku, UdajeDetailuDoplnku,
+    UdalostDetailuDoplnku,
+};
 pub use prehlad::{
     KartaDoplnku, OdozvaPrehladu, PrehladDoplnkov, PrikazPrehladu, RiadokKatalogu, TvarKarty,
     UdalostPrehladu, ZameraniePrehladu, ZiadostRiadku,

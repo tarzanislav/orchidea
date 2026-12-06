@@ -554,16 +554,16 @@ impl Udalosti {
     /// Čaká na udalosti jadra aj na vstupné zariadenia (`/dev/input/event*` – klávesnica, myš, diaľkový
     /// ovládač; R158 – prebudenie obrazu). Vráti (udalosť jadra, stlačenie/pohyb na vstupe); všetko sa vyberie.
     /// `ine` sa len sledujú (napr. CEC) – čítanie je na volajúcom; tretia hodnota = niektorý je pripravený.
-    /// Vráti (udalosť jadra, činnosť človeka, iný popisovač pripravený, počet stlačení tlačidiel – R185, kódy
-    /// stlačených klávesov `KEY_*` – A8 ovládač, H27: najdlhšie čakanie stlačenia v jadre v ms – od času udalosti
-    /// po prečítanie).
+    /// Vráti (udalosť jadra, činnosť človeka, iný popisovač pripravený, počet stlačení tlačidiel – R185, klávesy
+    /// `KEY_*` – A8 ovládač: (kód, opakovanie pri podržaní – H35), H27: najdlhšie čakanie stlačenia v jadre v ms – od
+    /// času udalosti po prečítanie).
     #[allow(clippy::type_complexity)]
     pub fn cakaj_so_vstupmi(
         &self,
         ms: u64,
         vstupy: &[c_int],
         ine: &[c_int],
-    ) -> (bool, bool, bool, u32, Vec<u16>, Option<u64>) {
+    ) -> (bool, bool, bool, u32, Vec<(u16, bool)>, Option<u64>) {
         let mut p: Vec<PollFd> = self
             .fds
             .iter()
@@ -586,47 +586,112 @@ impl Udalosti {
                 bolo = true;
             }
         }
-        let mut vstup = false;
-        let mut stlacene = 0u32;
-        let mut klavesy = Vec::new();
-        let mut cakanie: Option<u64> = None;
+        let mut d = DavkaVstupu::default();
         // čas udalostí vstupu je CLOCK_REALTIME (predvolený v evdev)
         let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         for (i, &fd) in vstupy.iter().enumerate() {
             if p[self.fds.len() + i].vratene == 0 {
                 continue;
             }
-            // struct input_event: čas (16 B na 64-bitovom, 8 B na 32-bitovom jadre), typ, kód, hodnota
-            let dlzka = 2 * size_of::<usize>() + 8;
             loop {
                 // SAFETY: buf je platná vyrovnávacia pamäť; zariadenie je otvorené bez čakania (O_NONBLOCK).
                 let n = unsafe { read(fd, buf.as_mut_ptr() as *mut c_void, buf.len()) };
                 if n <= 0 {
                     break;
                 }
-                for u in buf[..n as usize].chunks_exact(dlzka) {
-                    let typ = u16::from_ne_bytes([u[dlzka - 8], u[dlzka - 7]]);
-                    // EV_SYN (0) len oddeľuje dávky; EV_KEY, EV_REL, EV_ABS, EV_MSC (ovládač) sú činnosť
-                    if typ != 0 {
-                        vstup = true;
-                    }
-                    // EV_KEY s hodnotou 1 = stlačenie (0 pustenie, 2 opakovanie pri držaní sa nepočíta)
-                    let hodnota =
-                        i32::from_ne_bytes([u[dlzka - 4], u[dlzka - 3], u[dlzka - 2], u[dlzka - 1]]);
-                    if typ == 1 && hodnota == 1 {
-                        stlacene += 1;
-                        if klavesy.len() < 32 {
-                            klavesy.push(u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]));
-                        }
-                        if let Some(ms) = cakanie_udalosti(u, teraz) {
-                            cakanie = Some(cakanie.map_or(ms, |c| c.max(ms)));
-                        }
-                    }
-                }
+                d.pridaj(&buf[..n as usize], teraz);
             }
         }
-        (bolo, vstup, ine_pripravene, stlacene, klavesy, cakanie)
+        (bolo, d.cinnost, ine_pripravene, d.stlacene, d.klavesy, d.cakanie)
     }
+}
+
+/// Rozbor udalostí vstupných zariadení (`struct input_event`) z jedného prebudenia.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DavkaVstupu {
+    /// stlačenie, pohyb alebo iná činnosť (nie len `EV_SYN`)
+    pub cinnost: bool,
+    /// R185: počet stlačení (opakovanie pri držaní sa nepočíta)
+    pub stlacene: u32,
+    /// A8: klávesy `KEY_*` – (kód, `true` = opakovanie pri podržaní, H35); najviac 32
+    pub klavesy: Vec<(u16, bool)>,
+    /// H27: najdlhšie čakanie stlačenia v jadre (ms)
+    pub cakanie: Option<u64>,
+}
+
+impl DavkaVstupu {
+    /// Pridá prečítané udalosti (`struct input_event`: čas – 16 B na 64-bitovom, 8 B na 32-bitovom jadre, typ, kód,
+    /// hodnota); `teraz` = čas prečítania od 1. 1. 1970.
+    pub fn pridaj(&mut self, udalosti: &[u8], teraz: std::time::Duration) {
+        let dlzka = 2 * size_of::<usize>() + 8;
+        for u in udalosti.chunks_exact(dlzka) {
+            let typ = u16::from_ne_bytes([u[dlzka - 8], u[dlzka - 7]]);
+            // EV_SYN (0) len oddeľuje dávky; EV_KEY, EV_REL, EV_ABS, EV_MSC (ovládač) sú činnosť
+            if typ != 0 {
+                self.cinnost = true;
+            }
+            if typ != 1 {
+                continue;
+            }
+            // EV_KEY: hodnota 1 = stlačenie, 0 = pustenie, 2 = opakovanie pri držaní (autorepeat jadra, H35)
+            let kod = u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]);
+            let hodnota = i32::from_ne_bytes([u[dlzka - 4], u[dlzka - 3], u[dlzka - 2], u[dlzka - 1]]);
+            // A (6. 12. 2026): stav Shift a Caps Lock cez všetky dávky – Domov dostáva len stlačenia, preto KLÍČ
+            // pri držanom Shifte zopakuje Shift pred každým ďalším znakom (vlastník: SHIFT + viac veľkých písmen)
+            modifikatory_klavesnice(kod, hodnota);
+            match hodnota {
+                1 => {
+                    self.stlacene += 1;
+                    if self.klavesy.len() < 32 {
+                        self.klavesy.push((kod, false));
+                    }
+                    if let Some(ms) = cakanie_udalosti(u, teraz) {
+                        self.cakanie = Some(self.cakanie.map_or(ms, |c| c.max(ms)));
+                    }
+                }
+                2 if self.klavesy.len() < 32 => self.klavesy.push((kod, true)),
+                // H35: kláves pustený v tej istej dávke – jeho čakajúce opakovania už neplatia (zoznam by po
+                // pustení ešte bežal)
+                0 => self.klavesy.retain(|&(k, opakovanie)| !(opakovanie && k == kod)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A (6. 12. 2026): počet držaných Shiftov (ľavý, pravý) a Caps Lock – cez všetky dávky a zariadenia.
+static SHIFT_DOLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static CAPS_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A (6. 12. 2026): KEY_LEFTSHIFT 42, KEY_RIGHTSHIFT 54 (stlačenie 1 / pustenie 0), KEY_CAPSLOCK 58 (prepne pri
+/// stlačení).
+fn modifikatory_klavesnice(kod: u16, hodnota: i32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match (kod, hodnota) {
+        (42 | 54, 1) => {
+            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_add(1).min(2)));
+        }
+        (42 | 54, 0) => {
+            let _ = SHIFT_DOLE.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
+        }
+        (58, 1) => {
+            CAPS_LOCK.fetch_xor(true, Relaxed);
+        }
+        _ => {}
+    }
+}
+
+/// A (6. 12. 2026): má sa pred kláves `kod` poslať Domovu Shift? Pri držanom Shifte pred každým ďalším klávesom
+/// (okrem samotných modifikátorov), pri Caps Lock pred písmenami (bez Shiftu).
+pub fn shift_pred_klavesom(kod: u16) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    shift_pred(kod, SHIFT_DOLE.load(Relaxed) > 0, CAPS_LOCK.load(Relaxed))
+}
+
+fn shift_pred(kod: u16, shift: bool, caps: bool) -> bool {
+    let modifikator = matches!(kod, 29 | 42 | 54 | 56 | 58 | 97 | 100 | 125 | 126);
+    let pismeno = matches!(kod, 16..=25 | 30..=38 | 44..=50);
+    !modifikator && (if pismeno { shift != caps } else { shift })
 }
 
 /// H27: ako dlho čakala udalosť vstupu (`struct input_event` – čas v sekundách a mikrosekundách veľkosti `usize`)
@@ -1192,6 +1257,18 @@ pub fn uvolni_modul(meno: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod skusky {
+    /// A (6. 12. 2026): držaný Shift platí pre všetky ďalšie znaky, Caps Lock pre písmená.
+    #[test]
+    fn shift_pre_viac_znakov() {
+        assert!(shift_pred(30, true, false), "A s držaným Shiftom");
+        assert!(shift_pred(3, true, false), "@ (Shift+2)");
+        assert!(!shift_pred(30, false, false));
+        assert!(shift_pred(30, false, true), "Caps Lock – veľké písmeno");
+        assert!(!shift_pred(30, true, true), "Caps Lock + Shift – malé");
+        assert!(!shift_pred(3, false, true), "Caps Lock nemení číslice");
+        assert!(!shift_pred(42, true, false), "samotný Shift nie");
+    }
+
     use super::*;
     use std::time::Duration;
 
@@ -1211,5 +1288,49 @@ mod skusky {
         assert_eq!(cakanie_udalosti(&udalost(1_000_001, 0), teraz), None, "z budúcnosti");
         assert_eq!(cakanie_udalosti(&udalost(1, 0), teraz), None, "posun hodín");
         assert_eq!(cakanie_udalosti(&[0u8; 3], teraz), None);
+    }
+
+    /// H35: opakovanie pri podržaní (`EV_KEY` hodnota 2) sa už nezahadzuje – ide ďalej označené; pustenie v tej istej
+    /// dávke zruší čakajúce opakovania toho klávesu. R185 (počet stlačení) a H27 (čakanie) ho nepočítajú.
+    #[test]
+    fn davka_vstupu_s_opakovanim() {
+        let n = size_of::<usize>();
+        let udalost = |s: usize, typ: u16, kod: u16, hodnota: i32| {
+            let mut u = vec![0u8; 2 * n + 8];
+            u[..n].copy_from_slice(&s.to_ne_bytes());
+            u[2 * n..2 * n + 2].copy_from_slice(&typ.to_ne_bytes());
+            u[2 * n + 2..2 * n + 4].copy_from_slice(&kod.to_ne_bytes());
+            u[2 * n + 4..].copy_from_slice(&hodnota.to_ne_bytes());
+            u
+        };
+        let teraz = Duration::from_secs(1000);
+        // šípka dole: stlačenie, dve opakovania, EV_SYN medzi nimi
+        let mut buf = Vec::new();
+        for (typ, kod, h) in [(1, 108, 1), (0, 0, 0), (1, 108, 2), (0, 0, 0), (1, 108, 2), (0, 0, 0)] {
+            buf.extend(udalost(1000, typ, kod, h));
+        }
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&buf, teraz);
+        assert_eq!(
+            d,
+            DavkaVstupu {
+                cinnost: true,
+                stlacene: 1,
+                klavesy: vec![(108, false), (108, true), (108, true)],
+                cakanie: Some(0)
+            }
+        );
+        // opakovanie a pustenie v jednej dávke – opakovanie zanikne, iný kláves ostane
+        let mut buf = Vec::new();
+        for (typ, kod, h) in [(1, 103, 2), (1, 108, 2), (1, 108, 0), (0, 0, 0)] {
+            buf.extend(udalost(1000, typ, kod, h));
+        }
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&buf, teraz);
+        assert_eq!((d.stlacene, d.klavesy, d.cakanie), (0, vec![(103, true)], None));
+        // len EV_SYN – žiadna činnosť
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&udalost(1000, 0, 0, 0), teraz);
+        assert_eq!(d, DavkaVstupu::default());
     }
 }

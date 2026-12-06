@@ -73,6 +73,62 @@ fn na(n: &mut NastaveniaSystemu, r: RiadokSystemu) {
     panic!("riadok {r:?} nie je");
 }
 
+/// H41 (vlastník 6. 12.): Home / End = prvý / posledný riadok, Page Up / Page Down (CH±) o stranu – nie o 1;
+/// vo výbere rovnako.
+#[test]
+fn zaciatok_koniec_strana() {
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    assert!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli.is_some());
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::Koniec)).prekresli, None, "na konci nič");
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::StranaDole)).prekresli, None);
+    k(&mut n, Kluc::Zaciatok);
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    assert_eq!(n.udalost(UdalostSystemu::Kluc(Kluc::StranaHore)).prekresli, None, "na začiatku nič");
+    // strana dole preskočí viac riadkov ako šípka; strana hore sa vráti
+    k(&mut n, Kluc::StranaDole);
+    let z = n.zameranie().unwrap();
+    assert!(
+        !matches!(z, RiadokSystemu::Jazyk | RiadokSystemu::KalendarMien | RiadokSystemu::Format),
+        "strana = viac riadkov: {z:?}"
+    );
+    k(&mut n, Kluc::StranaHore);
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk));
+    // výber veľkosti písma: End → Najväčšie, Home → Bežné (prvá), PgDn na koniec krátkeho výberu
+    na(&mut n, RiadokSystemu::VelkostPisma);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Koniec);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+    k(&mut n, Kluc::Zaciatok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 0));
+    k(&mut n, Kluc::StranaDole);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+}
+
+/// Skok na písmeno (vlastník 6. 12.): v zozname podľa mena riadka (V → Veľkosť písma, opakované → Výstup zvuku,
+/// Verzia systému), vo výbere podľa mena voľby.
+#[test]
+fn skok_na_pismeno() {
+    let mut n = NastaveniaSystemu::nove(StupnicaTv::REFERENCNA, udaje(true));
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VelkostPisma));
+    k(&mut n, Kluc::Znak('V'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::VystupZvuku));
+    k(&mut n, Kluc::Znak('v'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Verzia));
+    k(&mut n, Kluc::Znak('t'));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Teplota));
+    k(&mut n, Kluc::Cislica(5));
+    assert_eq!(n.zameranie(), Some(RiadokSystemu::Jazyk), "5 = j k l");
+    // výber veľkosti písma: N → Najväčšie
+    na(&mut n, RiadokSystemu::VelkostPisma);
+    k(&mut n, Kluc::Ok);
+    k(&mut n, Kluc::Znak('n'));
+    assert_eq!(n.okno(), OknoSystemu::Vyber(RiadokSystemu::VelkostPisma, 3));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VelkostPisma(VelkostPisma::Najvacsie)));
+}
+
 #[test]
 fn pohyb_vyber_a_prikazy() {
     use RiadokSystemu as R;
@@ -89,6 +145,7 @@ fn pohyb_vyber_a_prikazy() {
             R::VystupZvuku,
             R::Pripojenie,
             R::AdresaIp,
+            R::ServerMedii,
             R::Doplnky,
             R::ZdrojeIptv,
             R::Verzia,
@@ -135,8 +192,11 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VystupZvuku(1)));
-    // odkazy na zdroje
-    na(&mut n, R::Doplnky);
+    // odkazy na zdroje (server médií – F 7456956623)
+    na(&mut n, R::ServerMedii);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Doplnky));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));

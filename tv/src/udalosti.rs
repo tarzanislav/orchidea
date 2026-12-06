@@ -21,6 +21,9 @@ pub enum Kluc {
     /// o stranu vyššie / nižšie v zozname (CH+ / CH−, Page Up / Page Down)
     StranaHore,
     StranaDole,
+    /// prvá / posledná položka zoznamu alebo mriežky (Home / End na klávesnici; H41)
+    Zaciatok,
+    Koniec,
     /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
     Cislica(u8),
     /// napísaný znak (USB klávesnica, číslice ovládača písané ako v SMS – prevod robí hostiteľ); len v poliach
@@ -28,6 +31,20 @@ pub enum Kluc {
     Znak(char),
     /// zmazať posledný znak (Backspace)
     Zmaz,
+}
+
+/// Udalosť myši na obrazovke TV (súradnice v bodoch 1920 × 1080, pri 4K prepočíta hostiteľ) – KLÍČ ju prepošle
+/// z evdev (A, H39) obrazovke, ktorá ju vie spracovať (zatiaľ Moje zoznamy servera médií).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mys {
+    /// kurzor sa pohol – prvok pod ním dostane zameranie (pri ťahaní posuvníka posun)
+    Pohyb { x: f32, y: f32 },
+    /// ľavé tlačidlo stlačené (na prvku = OK, na posuvníku = začiatok ťahania)
+    Stlacenie { x: f32, y: f32 },
+    /// ľavé tlačidlo pustené (koniec ťahania)
+    Pustenie { x: f32, y: f32 },
+    /// koliesko – kladné nadol, v riadkoch (jeden zárez = 1)
+    Koliesko { riadky: i32 },
 }
 
 /// Miestny čas (z hodín systému, SNTP).
@@ -96,8 +113,9 @@ pub enum DruhZdroja {
 }
 
 impl DruhZdroja {
-    pub const VSETKY: [DruhZdroja; 4] =
-        [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::DomacaSiet, DruhZdroja::Stiahnute];
+    /// Zdroje na Domove. Domáca sieť (server médií) má vlastnú dlaždicu a riadok v Nastaveniach – v Zdrojoch už
+    /// nie je (jedna cesta, vlastník 6. 12.; F d6581ce); variant ostáva pre hostiteľa.
+    pub const VSETKY: [DruhZdroja; 3] = [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::Stiahnute];
 
     /// Ikona zdroja.
     pub fn ikona(self) -> Aplikacia {

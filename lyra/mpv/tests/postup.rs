@@ -6,7 +6,10 @@
 
 mod spolocne;
 
-use spolocne::{Api, Docasny, Softverove, matroska, over_pruhy, postup, riadok};
+use spolocne::{
+    Api, Docasny, SRT, Softverove, V, matroska, matroska_s_titulkami, over_pruhy, postup, postup_titulkov,
+    postup_vnutornych_titulkov, riadok,
+};
 
 /// Funkcia balíka ako ukazovateľ s typmi skúšky (rovnaké rozloženie – nepriehľadné rukoväte sú `void*`).
 macro_rules! f {
@@ -69,4 +72,35 @@ fn media_kit_samotny_zvuk() {
     let subor = Docasny::novy("zvuk.mkv", &matroska(64, 48, 10, 30, false, true));
     let v = postup(&api(), &subor.cesta(), 3.0, false, &mut Softverove::nove(32, 16));
     println!("{}", riadok("priamo-zvuk", &v));
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna (prehrávač beží vo vlákne)")]
+fn titulky_sub_add_sid_sub_text_a_kreslenie() {
+    // SAFETY: ako vyššie
+    unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
+    let subor = Docasny::novy("titulky.mkv", &matroska(64, 48, 10, 30, true, false));
+    let v = postup_titulkov(&api(), &subor.cesta(), SRT, &mut Softverove::nove(320, 240));
+    println!(
+        "LYRA_TITULKY priamo-sw dole={} hore={} udalosti={:?}",
+        v.zmenenych_dole, v.zmenenych_hore, v.udalosti_sub_text
+    );
+    assert!(v.zmenenych_dole > 100, "titulok v dolnej časti: {}", v.zmenenych_dole);
+    assert_eq!(v.zmenenych_hore, 0, "horná polovica bez zmeny");
+}
+
+#[test]
+#[cfg_attr(target_family = "wasm", ignore = "WASI nemá vlákna (prehrávač beží vo vlákne)")]
+fn titulky_zo_stopy_kontajnera() {
+    // SAFETY: ako vyššie
+    unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
+    let t = [(500, 1500, "Vnútorný <i>titulok</i>"), (2000, 2600, "Druhý")];
+    let subor = Docasny::novy("vnutorne.mkv", &matroska_s_titulkami(64, 48, 10, 30, true, false, &t));
+    let zoznam = postup_vnutornych_titulkov(&api(), &subor.cesta());
+    let V::Pole(p) = zoznam else { panic!("track-list") };
+    let s = p.iter().find(|s| s.k("type") == Some(&V::T("sub".into()))).expect("stopa titulkov");
+    assert_eq!(s.k("codec"), Some(&V::T("subrip".into())));
+    assert_eq!(s.k("external"), Some(&V::B(false)));
+    assert_eq!(s.k("lang"), Some(&V::T("slk".into())));
+    assert_eq!(s.k("id"), Some(&V::I(1)));
 }

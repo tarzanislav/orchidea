@@ -125,6 +125,45 @@ fn zalozky_kategorie_mriezka_a_otvorenie() {
     assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazVod::Zavriet));
 }
 
+/// H41 (vlastník 6. 12.): v mriežke VOD Page Up / Page Down (CH±) o rady na obrazovke, Home / End = prvý /
+/// posledný titul; na kraji nič.
+#[test]
+fn strana_zaciatok_koniec_v_mriezke() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let id = |o: &KniznicaVod| o.zameranie().2.unwrap();
+    k(&mut o, Kluc::Dole);
+    let stlpcov = id(&o);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(id(&o), 0);
+    assert!(k(&mut o, Kluc::StranaDole).prekresli.is_some());
+    assert!(id(&o) > stlpcov && id(&o) % stlpcov == 0, "o stranu: {} ({stlpcov} stĺpcov)", id(&o));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(id(&o), 0);
+    assert_eq!(k(&mut o, Kluc::StranaHore), OdozvaVod::default());
+    k(&mut o, Kluc::Koniec);
+    assert_eq!(id(&o), 36);
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaVod::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(id(&o), 0);
+}
+
+/// Skok na písmeno v mriežke VOD (vlastník 6. 12.): F → „Film s veľmi…“, t → ďalší „Titul“.
+#[test]
+fn skok_na_pismeno_v_mriezke() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let id = |o: &KniznicaVod| o.zameranie().2;
+    assert_eq!(id(&o), Some(0));
+    k(&mut o, Kluc::Znak('f'));
+    assert_eq!(id(&o), Some(4));
+    k(&mut o, Kluc::Znak('T'));
+    assert_eq!(id(&o), Some(5));
+    k(&mut o, Kluc::Cislica(8));
+    assert_eq!(id(&o), Some(6), "8 = t u v");
+    assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaVod::default());
+}
+
 #[test]
 fn chyba_a_nove_nacitanie_hladanie() {
     let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);

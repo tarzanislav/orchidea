@@ -1,0 +1,19 @@
+[package]
+name = "orchidea-h264"
+description = "Rozbor syntaxe H.264 (AVC) – jednotky NAL, parametrické sady, hlavička rezu, POC a správa obrazov; základ vlastného softvérového dekodéra H.264"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-jadro.workspace = true
+orchidea-hevc.workspace = true
+
+[lints]
+workspace = true

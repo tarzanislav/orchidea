@@ -663,6 +663,17 @@ impl ZoznamStanic {
                         self.posun_do_pohladu();
                         OdozvaStanic { prikaz: None, prekresli: self.oblast_skupin() }
                     }
+                    // H41: o stranu (CH±, Page Up / Page Down) a prvá / posledná skupina (Home / End)
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, self.skupina_i, n, self.pocet_riadkov_skupin()) {
+                            Some(i) if i != self.skupina_i => {
+                                self.skupina_i = i;
+                                self.posun_do_pohladu();
+                                OdozvaStanic { prikaz: None, prekresli: self.oblast_skupin() }
+                            }
+                            _ => nic,
+                        }
+                    }
                     Kluc::Vpravo if !self.filter.is_empty() => {
                         self.zona = ZonaStanic::Stanice;
                         let o = if self.roz.dva_stlpce {
@@ -694,6 +705,18 @@ impl ZoznamStanic {
                         self.stanica_i += 1;
                         self.posun_do_pohladu();
                         OdozvaStanic { prikaz: None, prekresli: self.oblast_stanic() }
+                    }
+                    // H41: o stranu (CH±, Page Up / Page Down – viditeľné riadky) a prvá / posledná stanica
+                    // (Home / End) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, self.stanica_i, n, self.pocet_riadkov_stanic()) {
+                            Some(i) if i != self.stanica_i => {
+                                self.stanica_i = i;
+                                self.posun_do_pohladu();
+                                OdozvaStanic { prikaz: None, prekresli: self.oblast_stanic() }
+                            }
+                            _ => nic,
+                        }
                     }
                     Kluc::Vlavo => {
                         self.zona = ZonaStanic::Skupiny;
@@ -731,6 +754,19 @@ impl ZoznamStanic {
                         OdozvaStanic {
                             prikaz: Some(PrikazStanic::Oblubena(i, pridat)),
                             prekresli: Self::cela(),
+                        }
+                    }
+                    // napísané písmeno skočí na ďalšiu stanicu, ktorá ním začína (vlastník 6. 12., `tv::zoznam`);
+                    // číslice sú číslo stanice (`UdalostStanic::Cislo`), nie skok
+                    Kluc::Znak(c) if c.is_alphabetic() && n > 0 => {
+                        let mena = self.filter.iter().map(|&i| self.u.stanice[i].meno.as_str());
+                        match crate::zoznam::skok(mena, self.stanica_i, k) {
+                            Some(i) if i != self.stanica_i => {
+                                self.stanica_i = i;
+                                self.posun_do_pohladu();
+                                OdozvaStanic { prikaz: None, prekresli: self.oblast_stanic() }
+                            }
+                            _ => nic,
                         }
                     }
                     Kluc::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },

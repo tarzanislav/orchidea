@@ -695,6 +695,19 @@ pub fn pred_skusobnym_startom(k: &mut dyn Karta) -> Result<u32, String> {
     Ok(stav.pokusov)
 }
 
+/// H44: reštart po [`pred_skusobnym_startom`] sa nekoná (človek začal používať Domov, spustil sa hybrid alebo film) –
+/// zapísaný pokus sa vráti, aby ho ďalší bežný štart nepočítal ako nevydarený skúšobný štart. Sada a `tryboot.txt`
+/// ostávajú (bez príznaku tryboot ich firmvér nepoužije).
+pub fn zrus_pokus(k: &mut dyn Karta) -> Result<u32, String> {
+    let mut stav = citaj_stav(k);
+    if stav.skusana.is_none() {
+        return Err("nič sa neskúša".into());
+    }
+    stav.pokusov = stav.pokusov.saturating_sub(1);
+    zapis_stav(k, &stav)?;
+    Ok(stav.pokusov)
+}
+
 // ---------------------------------------------------------------- po štarte, potvrdenie, návrat
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -924,6 +937,16 @@ mod beh {
                     ));
                     let _ = std::thread::Builder::new().name("zavadzanie-lehota".into()).spawn(|| {
                         std::thread::sleep(LEHOTA_POTVRDENIA);
+                        // H44: ani návrat nereštartuje uprostred Domova, filmu či hybridu – počká na nečinnosť
+                        let mut ohlasene = false;
+                        while NA_SKUSKE.load(Ordering::SeqCst) && crate::aktualizacia::pouziva_sa() {
+                            if !ohlasene {
+                                ohlas("skúšaná sada sa do 15 min nespojila so zberačom – návrat počká, kým sa \
+                                       krabička nepoužíva");
+                                ohlasene = true;
+                            }
+                            std::thread::sleep(Duration::from_secs(30));
+                        }
                         if NA_SKUSKE.load(Ordering::SeqCst) {
                             ohlas("skúšaná sada sa do 15 min nespojila so zberačom – reštart so starým config.txt");
                             std::thread::sleep(Duration::from_secs(2));
@@ -1135,24 +1158,48 @@ mod beh {
         }
     }
 
-    /// Reštart do skúšanej sady (príznak tryboot), keď je krabička nečinná a zberač má všetky záznamy.
+    /// H44: reštart sa nekoná – človek začal používať Domov, alebo beží hybrid či film. Vyhradenie sa uvoľní, sada
+    /// ostáva pripravená a reštart sa skúsi pri ďalšej odpovedi zberača (`CAKA_NA_RESTART` ostáva).
+    fn odloz_restart(pokus_zapisany: bool) {
+        if pokus_zapisany {
+            let _ = s_kartou(|k| zrus_pokus(k));
+        }
+        crate::aktualizacia::zrus_vyhradeny_restart();
+        hlas(
+            "zavádzacie súbory (H33): krabička sa práve používa (Domov, film, hybrid) – reštart s tryboot počká",
+        );
+    }
+
+    /// Reštart do skúšanej sady (príznak tryboot), keď je krabička nečinná, zberač má všetky záznamy a nikto ju
+    /// nepoužíva (H44: nikdy počas Domova, filmu ani hybridu – rovnako ako reštart R264).
     fn restartuj_do_sady() {
         if !crate::aktualizacia::vyhrad_restart() {
             return;
         }
         let _ = std::thread::Builder::new().name("zavadzanie-restart".into()).spawn(|| {
+            // ako R264: 3 s na to, či človek práve nezačal používať Domov
+            std::thread::sleep(Duration::from_secs(3));
+            if crate::aktualizacia::pouziva_sa() {
+                odloz_restart(false);
+                return;
+            }
             match s_kartou(|k| pred_skusobnym_startom(k)).and_then(|r| r) {
                 Ok(pokus) => {
-                    ohlas(&format!(
-                        "reštart so skúšobným štartom (tryboot), pokus {pokus} z {NAJVIAC_POKUSOV} – pri zlyhaní \
-                         firmvér sám naštartuje predošlú sadu"
-                    ));
                     // hlásenie zberaču stihne odísť (najviac 10 s)
                     let od = Instant::now();
                     std::thread::sleep(Duration::from_secs(1));
                     while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(10) {
                         std::thread::sleep(Duration::from_millis(250));
                     }
+                    // H44: posledná kontrola tesne pred reštartom – medzitým stlačený kláves alebo film v Domove
+                    if crate::aktualizacia::pouziva_sa() {
+                        odloz_restart(true);
+                        return;
+                    }
+                    ohlas(&format!(
+                        "reštart so skúšobným štartom (tryboot), pokus {pokus} z {NAJVIAC_POKUSOV} – pri zlyhaní \
+                         firmvér sám naštartuje predošlú sadu"
+                    ));
                     crate::media::pred_restartom();
                     std::thread::sleep(Duration::from_secs(1));
                     let pf = crate::vcio::Schranka::otvor().ok().map(|s| s.nastav_priznak_tryboot());
@@ -1470,6 +1517,26 @@ mod skusky {
         assert!(!k.je("zavadzanie-a/kernel8.img") && k.je("zavadzanie-b/kernel8.img"));
         assert_eq!(k.s[ZALOHA_CONFIG], CONFIG_V1.as_bytes());
         assert!(String::from_utf8_lossy(&k.s["config.txt"]).ends_with("os_prefix=zavadzanie-b/\n"));
+        nemenne(&k, &povodna);
+    }
+
+    /// H44: reštart po zapísaní pokusu sa nekonal (človek začal používať Domov) – pokus sa vráti, ďalší bežný štart
+    /// nie je nevydarený skúšobný štart; sada a tryboot.txt ostávajú, neskorší reštart je znova pokus 1.
+    #[test]
+    fn h44_odlozeny_restart_vrati_pokus() {
+        let povodna = karta_v1();
+        let mut k = karta_v1();
+        assert_eq!(zrus_pokus(&mut k), Err("nič sa neskúša".into()), "bez skúšky nič nezapíše");
+        assert_eq!(k.s, povodna.s);
+        let (b, d) = balik_v2();
+        let x = priprav(&mut k, &b, &d).unwrap();
+        assert_eq!(pred_skusobnym_startom(&mut k), Ok(1));
+        assert_eq!(zrus_pokus(&mut k), Ok(0));
+        assert_eq!(po_starte(&mut k, CMD), PoStarte::Pripravena(x.sada), "bežný štart len čaká");
+        assert!(k.je(TRYBOOT) && k.je("zavadzanie-a/kernel8.img"));
+        assert_eq!(pred_skusobnym_startom(&mut k), Ok(1));
+        assert_eq!(zrus_pokus(&mut k), Ok(0));
+        assert_eq!(zrus_pokus(&mut k), Ok(0), "nikdy pod nulu");
         nemenne(&k, &povodna);
     }
 

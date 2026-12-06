@@ -9,6 +9,10 @@
 //! mazania, polia vrcholov 0 a 1). Vrcholy idú z vlastného buffera (nie z pamäte klienta) – v kontexte ES 3
 //! (Panfrost dá ES 3.1) s viazaným VAO aplikácie by pole z pamäte klienta bolo GL_INVALID_OPERATION.
 //! Overenie v skutočnom OpenGL ES (Mesa llvmpipe, prísne ES 2.0 aj ES 3.2): `tests/mesa`.
+//!
+//! **Prekryv** (titulky prehrávača LÝRA): obraz RGBA s predvynásobenou priehľadnosťou sa nahrá do vlastnej
+//! textúry len pri zmene ([`Kreslic::nahraj_prekryv`]) a po snímke sa prikryje do obdĺžnika rámca so zmiešaním
+//! `ONE, ONE_MINUS_SRC_ALPHA` ([`Kreslic::kresli_prekryv`]); stav zmiešavania aplikácie sa vráti.
 
 #![allow(unsafe_code)]
 
@@ -33,6 +37,14 @@ const GL_TEXTURE_MAG_FILTER: GLenum = 0x2800;
 const GL_TEXTURE_WRAP_S: GLenum = 0x2802;
 const GL_TEXTURE_WRAP_T: GLenum = 0x2803;
 const GL_LINEAR: GLint = 0x2601;
+const GL_NEAREST: GLint = 0x2600;
+const GL_RGBA: GLenum = 0x1908;
+const GL_ONE: GLenum = 1;
+const GL_ONE_MINUS_SRC_ALPHA: GLenum = 0x0303;
+const GL_BLEND_DST_RGB: GLenum = 0x80C8;
+const GL_BLEND_SRC_RGB: GLenum = 0x80C9;
+const GL_BLEND_DST_ALPHA: GLenum = 0x80CA;
+const GL_BLEND_SRC_ALPHA: GLenum = 0x80CB;
 const GL_CLAMP_TO_EDGE: GLint = 0x812F;
 const GL_LUMINANCE: GLenum = 0x1909;
 const GL_LUMINANCE_ALPHA: GLenum = 0x190A;
@@ -111,6 +123,7 @@ pub struct Gl {
     buffer_data: unsafe extern "C" fn(GLenum, isize, *const c_void, GLenum),
     get_vertex_attribiv: unsafe extern "C" fn(GLuint, GLenum, *mut GLint),
     get_vertex_attrib_pointerv: unsafe extern "C" fn(GLuint, GLenum, *mut *mut c_void),
+    blend_func_separate: unsafe extern "C" fn(GLenum, GLenum, GLenum, GLenum),
 }
 
 macro_rules! funkcia {
@@ -179,6 +192,7 @@ impl Gl {
             buffer_data: funkcia!(ziskaj, "glBufferData"),
             get_vertex_attribiv: funkcia!(ziskaj, "glGetVertexAttribiv"),
             get_vertex_attrib_pointerv: funkcia!(ziskaj, "glGetVertexAttribPointerv"),
+            blend_func_separate: funkcia!(ziskaj, "glBlendFuncSeparate"),
         })
     }
 }
@@ -199,6 +213,10 @@ void main() {\n\
                   (dot(c, vyber_cr) - posun_mierka.z) * posun_mierka.w);\n\
   gl_FragColor = vec4(clamp(vec3(dot(kr, yuv), dot(kg, yuv), dot(kb, yuv)), 0.0, 1.0), 1.0);\n\
 }\n";
+
+// Prekryv: textúra RGBA s predvynásobenou priehľadnosťou bez zmeny.
+const PREKRYV: &str = "precision mediump float;\nvarying vec2 v;\nuniform sampler2D obraz;\n\
+void main() { gl_FragColor = texture2D(obraz, v); }\n";
 
 /// Snímka NV12 v pamäti (rovina jasu a rovina farby Cb/Cr po dvojiciach, krok = bajty na riadok).
 #[derive(Debug, Clone, Copy)]
@@ -224,6 +242,11 @@ pub struct Kreslic {
     norma: Norma,
     /// pomocná pamäť na zhustenie riadkov, keď krok ≠ šírka (ES 2.0 nemá GL_UNPACK_ROW_LENGTH)
     husto: Vec<u8>,
+    /// program a textúra prekryvu (titulky), rozmer nahratého prekryvu
+    program_prekryvu: GLuint,
+    textura_prekryvu: GLuint,
+    u_prekryv: GLint,
+    velkost_prekryvu: (u32, u32),
 }
 
 impl Kreslic {
@@ -260,20 +283,40 @@ impl Kreslic {
                 let c = CString::new(*meno).map_err(|e| e.to_string())?;
                 u[i] = (gl.get_uniform_location)(p, c.as_ptr());
             }
-            let mut t = [0u32; 2];
-            (gl.gen_textures)(2, t.as_mut_ptr());
+            let pp = match program(&gl, PREKRYV) {
+                Ok(pp) => pp,
+                Err(e) => {
+                    (gl.delete_program)(p);
+                    return Err(e);
+                }
+            };
+            let u_prekryv = (gl.get_uniform_location)(pp, c"obraz".as_ptr());
+            let mut t = [0u32; 3];
+            (gl.gen_textures)(3, t.as_mut_ptr());
             let mut b = 0;
             (gl.gen_buffers)(1, &mut b);
             let mut k = Kreslic {
                 gl,
                 program: p,
-                textury: t,
+                textury: [t[0], t[1]],
                 buffer: b,
                 u,
                 velkost: (0, 0),
                 norma: Norma::Bt709,
                 husto: Vec::new(),
+                program_prekryvu: pp,
+                textura_prekryvu: t[2],
+                u_prekryv,
+                velkost_prekryvu: (0, 0),
             };
+            let tp = t[2];
+            k.pouzi_textury(|gl, _| {
+                (gl.bind_texture)(GL_TEXTURE_2D, tp);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            });
             k.pouzi_textury(|gl, t| {
                 for &tx in t {
                     (gl.bind_texture)(GL_TEXTURE_2D, tx);
@@ -438,6 +481,85 @@ impl Kreslic {
     }
 }
 
+impl Kreslic {
+    /// Nahrá prekryv (RGBA s predvynásobenou priehľadnosťou, `sirka`×`vyska`, riadky hore → dole) – len pri zmene.
+    pub fn nahraj_prekryv(&mut self, sirka: u32, vyska: u32, rgba: &[u8]) -> Result<(), String> {
+        if sirka == 0 || vyska == 0 || rgba.len() < sirka as usize * vyska as usize * 4 {
+            return Err(format!("prekryv {sirka}×{vyska}: málo údajov"));
+        }
+        let t = self.textura_prekryvu;
+        // SAFETY: ukazovateľ na údaje s overenou dĺžkou žije počas glTexImage2D (kópia do GL)
+        unsafe {
+            let mut zarovnanie = 4;
+            (self.gl.get_integerv)(GL_UNPACK_ALIGNMENT, &mut zarovnanie);
+            (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+            self.pouzi_textury(|gl, _| {
+                (gl.bind_texture)(GL_TEXTURE_2D, t);
+                (gl.tex_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA as GLint,
+                    sirka as GLsizei,
+                    vyska as GLsizei,
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    rgba.as_ptr().cast(),
+                );
+            });
+            (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, zarovnanie);
+        }
+        self.velkost_prekryvu = (sirka, vyska);
+        Ok(())
+    }
+
+    /// Prikryje rámec `fbo` (w×h) nahratým prekryvom v obdĺžniku `obl` = (x, y, šírka, výška) v bodoch rámca,
+    /// y od horného riadku obrazu (`prevratit_y` ako pri [`Kreslic::kresli`]). Stav GL aplikácie sa vráti.
+    pub fn kresli_prekryv(&mut self, fbo: u32, w: i32, h: i32, prevratit_y: bool, obl: (i32, i32, i32, i32)) {
+        let (x, y, pw, ph) = obl;
+        if w <= 0 || h <= 0 || pw <= 0 || ph <= 0 || self.velkost_prekryvu.0 == 0 {
+            return;
+        }
+        let nx = |px: i32| -1.0 + 2.0 * px as f32 / w as f32;
+        // horný okraj obrazu je riadok 0 rámca (bez otočenia), s otočením je hore
+        let ny = |py: i32| {
+            if prevratit_y { 1.0 - 2.0 * py as f32 / h as f32 } else { -1.0 + 2.0 * py as f32 / h as f32 }
+        };
+        let (x0, x1, y_hore, y_dole) = (nx(x), nx(x + pw), ny(y), ny(y + ph));
+        // vrcholy: hore vľavo, hore vpravo (t = 0 – prvý riadok prekryvu), dole vľavo, dole vpravo (t = 1)
+        let vrcholy: [f32; 16] = [
+            x0, y_hore, x1, y_hore, x0, y_dole, x1, y_dole, //
+            0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+        ];
+        let gl = &self.gl;
+        // SAFETY: volania ES 2.0 v aktuálnom kontexte; `vrcholy` žijú počas glBufferData (kópia do GL)
+        unsafe {
+            let stav = StavAplikacie::uloz(gl);
+            for &t in &TESTY {
+                (gl.disable)(t);
+            }
+            (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
+            (gl.viewport)(0, 0, w, h);
+            (gl.enable)(GL_BLEND);
+            (gl.blend_func_separate)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            (gl.use_program)(self.program_prekryvu);
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, self.textura_prekryvu);
+            (gl.uniform1i)(self.u_prekryv, 0);
+            (gl.bind_buffer)(GL_ARRAY_BUFFER, self.buffer);
+            let bajtov = std::mem::size_of_val(&vrcholy) as isize;
+            (gl.buffer_data)(GL_ARRAY_BUFFER, bajtov, vrcholy.as_ptr().cast(), GL_STREAM_DRAW);
+            (gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, 0, 0, std::ptr::null());
+            (gl.vertex_attrib_pointer)(1, 2, GL_FLOAT, 0, 0, std::ptr::without_provenance(8 * 4));
+            (gl.enable_vertex_attrib_array)(0);
+            (gl.enable_vertex_attrib_array)(1);
+            (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (gl.disable)(GL_BLEND);
+            stav.vrat(gl);
+        }
+    }
+}
+
 /// Testy, ktoré kreslenie vypne (a potom vráti podľa aplikácie).
 const TESTY: [GLenum; 5] = [GL_BLEND, GL_SCISSOR_TEST, GL_DEPTH_TEST, GL_CULL_FACE, GL_STENCIL_TEST];
 
@@ -464,6 +586,8 @@ struct StavAplikacie {
     zapnute: [bool; 5],
     textury: [GLint; 2],
     polia: [PoleVrcholov; 2],
+    /// zmiešavanie: zdroj RGB, cieľ RGB, zdroj A, cieľ A
+    zmiesanie: [GLint; 4],
 }
 
 impl StavAplikacie {
@@ -495,6 +619,12 @@ impl StavAplikacie {
                     buffer: 0,
                     ukazovatel: std::ptr::null_mut(),
                 }; 2],
+                zmiesanie: [
+                    int(GL_BLEND_SRC_RGB),
+                    int(GL_BLEND_DST_RGB),
+                    int(GL_BLEND_SRC_ALPHA),
+                    int(GL_BLEND_DST_ALPHA),
+                ],
             };
             (gl.get_integerv)(GL_VIEWPORT, s.viewport.as_mut_ptr());
             (gl.get_floatv)(GL_COLOR_CLEAR_VALUE, s.farba_mazania.as_mut_ptr());
@@ -543,6 +673,8 @@ impl StavAplikacie {
             (gl.viewport)(self.viewport[0], self.viewport[1], self.viewport[2], self.viewport[3]);
             let c = self.farba_mazania;
             (gl.clear_color)(c[0], c[1], c[2], c[3]);
+            let z = self.zmiesanie.map(|x| x as GLenum);
+            (gl.blend_func_separate)(z[0], z[1], z[2], z[3]);
             for (&t, &z) in TESTY.iter().zip(&self.zapnute) {
                 if z {
                     (gl.enable)(t);
@@ -558,8 +690,40 @@ impl Drop for Kreslic {
         unsafe {
             (self.gl.delete_buffers)(1, &self.buffer);
             (self.gl.delete_textures)(2, self.textury.as_ptr());
+            (self.gl.delete_textures)(1, &self.textura_prekryvu);
             (self.gl.delete_program)(self.program);
+            (self.gl.delete_program)(self.program_prekryvu);
         }
+    }
+}
+
+/// Program z vrcholov [`VRCHOLY`] a shadera bodov `body` (atribúty 0 = poloha, 1 = súradnica).
+unsafe fn program(gl: &Gl, body: &str) -> Result<GLuint, String> {
+    // SAFETY: volania ES 2.0 v aktuálnom kontexte
+    unsafe {
+        let vs = shader(gl, GL_VERTEX_SHADER, VRCHOLY)?;
+        let fs = match shader(gl, GL_FRAGMENT_SHADER, body) {
+            Ok(f) => f,
+            Err(e) => {
+                (gl.delete_shader)(vs);
+                return Err(e);
+            }
+        };
+        let p = (gl.create_program)();
+        (gl.attach_shader)(p, vs);
+        (gl.attach_shader)(p, fs);
+        (gl.bind_attrib_location)(p, 0, c"poloha".as_ptr());
+        (gl.bind_attrib_location)(p, 1, c"suradnica".as_ptr());
+        (gl.link_program)(p);
+        (gl.delete_shader)(vs);
+        (gl.delete_shader)(fs);
+        let mut ok = 0;
+        (gl.get_programiv)(p, GL_LINK_STATUS, &mut ok);
+        if ok == 0 {
+            (gl.delete_program)(p);
+            return Err("OpenGL ES: program prekryvu sa nedá spojiť".into());
+        }
+        Ok(p)
     }
 }
 

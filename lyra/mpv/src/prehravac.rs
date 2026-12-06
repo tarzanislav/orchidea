@@ -18,9 +18,14 @@
 //! sú preň len iný čas.
 //!
 //! `time-pos` pri videu = čas zobrazenej snímky (ako mpv), pri zvuku = hodiny prehrávania.
+//!
+//! **Titulky** ([`crate::titulky`]): zvolenú stopu (`Ziadost::Titulky` od klienta) počíta každý krok v čase
+//! `time-pos − sub-delay`; pakety stopy kontajnera odkladá jadro prehrávania. Výber stopy kontajnera počas
+//! prehrávania urobí tichý posun na ten istý čas (pakety prečítané dopredu by inak chýbali).
 
 use crate::hodnota::{Chyba, Hodnota, cas_z_textu};
 use crate::klient::{DovodKonca, Klient, Udalost, Uroven};
+use crate::titulky::{StavTitulkov, VyberTitulkov, vlastnosti_zmeny};
 use crate::video::{DekoderVidea, PrazdnyDekoder, RozmerVidea, Snimka, SyntetickyDekoder, parametre_mapa};
 use crate::zdroj::{self, StrazSiete, VolbySiete};
 use crate::zvuk::{self, SkutocnyZvuk};
@@ -65,6 +70,14 @@ pub enum Ziadost {
     Rychlost(f64),
     /// Zmena `vid` počas prehrávania – nový dekodér od aktuálneho času.
     ZmenaStopy,
+    /// Výber titulkov (`sid`, `secondary-sid`, `sub-add`) pre súbor generácie `generacia`.
+    Titulky {
+        generacia: u64,
+        hlavne: VyberTitulkov,
+        druhe: VyberTitulkov,
+    },
+    /// Prepočet titulkov (zmena `sub-delay` – aj v pauze).
+    ObnovTitulky,
     Koniec,
 }
 
@@ -222,6 +235,10 @@ struct Subor {
     odhad_pts: Vec<i64>,
     /// Stopy, zvolené video a zvuk, popis dekodéra (`track-list` po odhade frekvencie).
     stopy_suboru: (Vec<Stopa>, Option<usize>, Option<usize>, Option<String>),
+    /// Hlavné a druhé titulky (`sid`, `secondary-sid`) a stopa kontajnera, ktorej pakety jadro odkladá.
+    titulky: Option<StavTitulkov>,
+    titulky2: Option<StavTitulkov>,
+    stopa_titulkov: Option<usize>,
     _straz: Option<StrazSiete>,
 }
 
@@ -523,8 +540,96 @@ impl Prehravac {
                 }
             }
             Ziadost::ZmenaStopy => self.zmen_video(),
+            Ziadost::Titulky { generacia, hlavne, druhe } => self.vyber_titulky(generacia, hlavne, druhe),
+            Ziadost::ObnovTitulky => self.obnov_titulky(),
         }
         true
+    }
+
+    /// Nový výber titulkov: stav stopy, pri stope kontajnera tichý posun na aktuálny čas.
+    fn vyber_titulky(&mut self, generacia: u64, hlavne: VyberTitulkov, druhe: VyberTitulkov) {
+        let Some(s) = self.subor.as_mut() else { return };
+        if s.generacia != generacia {
+            return;
+        }
+        let stopy = s.p.stopy().to_vec();
+        let mut zaznamy = Vec::new();
+        let mut stav = |v: &VyberTitulkov, druhe: bool| -> Option<StavTitulkov> {
+            match v {
+                VyberTitulkov::Ziadne => None,
+                VyberTitulkov::Externa { titulky, .. } => Some(StavTitulkov::externe(titulky.clone())),
+                // druhé titulky len z externého súboru (jadro odkladá pakety jednej stopy)
+                VyberTitulkov::Vnutorna(_) if druhe => {
+                    zaznamy.push("druhé titulky zo stopy kontajnera zatiaľ nejdú (len externé)".to_string());
+                    None
+                }
+                VyberTitulkov::Vnutorna(i) => {
+                    let st = StavTitulkov::zo_stopy(stopy.get(*i)?);
+                    if !st.ma_dekoder() {
+                        zaznamy.push(format!(
+                            "titulky {} zatiaľ bez dekodéra – nezobrazia sa",
+                            stopy[*i].kodek.meno()
+                        ));
+                    }
+                    Some(st)
+                }
+            }
+        };
+        s.titulky = stav(&hlavne, false);
+        s.titulky2 = stav(&druhe, true);
+        // pakety len pre stopu s dekodérom (DVB, VobSub nie)
+        let vnutorna = match hlavne {
+            VyberTitulkov::Vnutorna(i) if s.titulky.as_ref().is_some_and(StavTitulkov::ma_dekoder) => Some(i),
+            _ => None,
+        };
+        let posun = s.stopa_titulkov != vnutorna;
+        if posun {
+            s.p.vyber_titulky(vnutorna);
+            s.stopa_titulkov = vnutorna;
+        }
+        let cas = s.cas_s();
+        // živý prúd (bez dĺžky) sa neposúva – titulky naskočia s ďalšími paketmi
+        let posuvatelny = s.trvanie_s.is_some();
+        for z in zaznamy {
+            self.k.zaznam(Uroven::Varovanie, "sub", &z);
+        }
+        let mut zmeny = vlastnosti_zmeny(
+            &crate::titulky::ZmenaTitulkov { text: String::new(), od_do: None, obsah: None },
+            false,
+        );
+        zmeny.push(("secondary-sub-text", Hodnota::text("")));
+        self.k.zmena_titulkov(zmeny, Some(None));
+        if posun && vnutorna.is_some() && posuvatelny {
+            self.posun_vnutri(CielPosunu::Cas(cas), true, false);
+        } else {
+            self.obnov_titulky();
+        }
+    }
+
+    /// Titulky v aktuálnom čase (`time-pos − sub-delay`): pakety stopy kontajnera, pri zmene vlastnosti a obsah.
+    fn obnov_titulky(&mut self) {
+        let Some(s) = self.subor.as_mut() else { return };
+        let pakety = s.p.pakety_titulkov();
+        if s.titulky.is_none() && s.titulky2.is_none() {
+            return;
+        }
+        let oneskorenie = self.k.hodnota("sub-delay").ako_desatinne().unwrap_or(0.0);
+        let t_ns = ((s.cas_s() - oneskorenie) * 1e9) as i64;
+        let mut zmeny = Vec::new();
+        let mut obsah = None;
+        if let Some(t) = s.titulky.as_mut() {
+            t.pakety(pakety, s.zaciatok_ns);
+            if let Some(z) = t.v_case(t_ns) {
+                zmeny.extend(vlastnosti_zmeny(&z, false));
+                obsah = Some(z.obsah);
+            }
+        }
+        if let Some(z) = s.titulky2.as_mut().and_then(|t| t.v_case(t_ns)) {
+            zmeny.extend(vlastnosti_zmeny(&z, true));
+        }
+        if !zmeny.is_empty() || obsah.is_some() {
+            self.k.zmena_titulkov(zmeny, obsah);
+        }
     }
 
     fn nastav_pauzu(&mut self, b: bool) {
@@ -929,6 +1034,9 @@ impl Prehravac {
             eof: false,
             video_nastavene: false,
             chyb_videa: 0,
+            titulky: None,
+            titulky2: None,
+            stopa_titulkov: None,
             _straz: straz,
         };
         if self.pauza {
@@ -957,6 +1065,7 @@ impl Prehravac {
     fn zatvor(&mut self, dovod: DovodKonca, chyba: i32) {
         let Some(s) = self.subor.take() else { return };
         self.k.spusti_haky("on_unload", None);
+        self.k.titulky.zobraz(None);
         self.k.video.zobraz(None);
         self.k.video.nastav_rozmer(None);
         self.k
@@ -982,6 +1091,11 @@ impl Prehravac {
     }
 
     fn posun(&mut self, ciel: CielPosunu, presny: bool) {
+        self.posun_vnutri(ciel, presny, true);
+    }
+
+    /// Posun; `oznam` = udalosť `SEEK` a `seeking` (tichý posun pri výbere stopy titulkov ich nemá).
+    fn posun_vnutri(&mut self, ciel: CielPosunu, presny: bool, oznam: bool) {
         let Some(s) = self.subor.as_mut() else { return };
         let teraz = s.cas_s();
         let d = s.trvanie_s;
@@ -1026,6 +1140,12 @@ impl Prehravac {
         s.ciel_s = x;
         s.zobrazena_pts = None;
         s.dalsi_krok = Instant::now();
+        if let Some(t) = s.titulky.as_mut() {
+            t.posun();
+        }
+        if !oznam {
+            return;
+        }
         self.k.aktualizuj(vec![
             ("eof-reached", Hodnota::Priznak(false)),
             ("seeking", Hodnota::Priznak(true)),
@@ -1279,6 +1399,7 @@ impl Prehravac {
         for u in udalosti {
             self.k.udalost(u);
         }
+        self.obnov_titulky();
         if koniec {
             self.na_konci();
         }

@@ -122,11 +122,20 @@ impl Geometria {
             return false;
         }
         let (xn, yn, xc, yc) = (xn as usize, yn as usize, xc as usize, yc as usize);
-        if self.z(xn, yn) > self.z(xc, yc) {
-            return false;
-        }
         let (cn, cc) = (self.ctb(xn, yn), self.ctb(xc, yc));
-        adresa_rezu[cn - posun] == adresa_rezu[cc - posun] && self.dlazdica_rs[cn] == self.dlazdica_rs[cc]
+        if cn == cc {
+            // ten istý CTB (najčastejšie): rez aj dlaždica rovnaké, MinTbAddrZs sa líši len Mortonovým poradím
+            let maska = (1usize << self.log2_ctb) - 1;
+            let m = |x: usize, y: usize| {
+                let (xm, ym) = ((x & maska) >> self.log2_min_tb, (y & maska) >> self.log2_min_tb);
+                rozprestri(xm as u32) | (rozprestri(ym as u32) << 1)
+            };
+            return m(xn, yn) <= m(xc, yc);
+        }
+        // iný CTB: MinTbAddrZs porovná CtbAddrRsToTs (Mortonova časť je menšia ako krok CTB)
+        self.rs_na_ts[cn] <= self.rs_na_ts[cc]
+            && adresa_rezu[cn - posun] == adresa_rezu[cc - posun]
+            && self.dlazdica_rs[cn] == self.dlazdica_rs[cc]
     }
 }
 
@@ -201,6 +210,24 @@ mod skusky {
                             zs_podla_normy(&g, x, y),
                             "CTB {ctb}, TB {log2_min_tb}, ({x}, {y})"
                         );
+                    }
+                }
+                // dostupnosť (6.4.1) = MinTbAddrZs podľa normy a tá istá dlaždica (jeden rez, dlaždice 2 × 2)
+                let adresy = vec![0u32; sc * sr];
+                let dlazdica: Vec<u16> =
+                    (0..sc * sr).map(|i| u16::from(i % sc >= 2) + 2 * u16::from(i / sc >= 1)).collect();
+                let g = Geometria { dlazdica_rs: dlazdica.clone(), ..g };
+                let body: Vec<(usize, usize)> = (0..g.vyska)
+                    .step_by(4)
+                    .flat_map(|y| (0..g.sirka).step_by(4).map(move |x| (x, y)))
+                    .collect();
+                for &(xc, yc) in body.iter().step_by(7) {
+                    for &(xn, yn) in body.iter().step_by(3) {
+                        let (cn, cc) = (g.ctb(xn, yn), g.ctb(xc, yc));
+                        let norma = zs_podla_normy(&g, xn, yn) <= zs_podla_normy(&g, xc, yc)
+                            && dlazdica[cn] == dlazdica[cc];
+                        let d = g.dostupny((&adresy, 0), xc as i32, yc as i32, xn as i32, yn as i32);
+                        assert_eq!(d, norma, "CTB {ctb}, TB {log2_min_tb}: ({xc}, {yc}) ← ({xn}, {yn})");
                     }
                 }
             }

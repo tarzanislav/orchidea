@@ -27,8 +27,10 @@ version = "0.1.0"
 dependencies = [
  "lyra-prud",
  "lyra-zvuk",
+ "orchidea-formaty",
  "orchidea-jadro",
  "orchidea-media",
+ "orchidea-pismo",
  "orchidea-siet",
  "sklenik-kreslenie",
  "sklenik-v4l2",
@@ -108,6 +110,14 @@ dependencies = [
 name = "orchidea-gpu"
 version = "0.1.0"
 dependencies = [
+ "orchidea-jadro",
+]
+
+[[package]]
+name = "orchidea-h264"
+version = "0.1.0"
+dependencies = [
+ "orchidea-hevc",
  "orchidea-jadro",
 ]
 

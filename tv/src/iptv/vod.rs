@@ -329,6 +329,13 @@ impl KniznicaVod {
         od.min(self.pocet())..((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.pocet())
     }
 
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane_plagaty.clear();
+    }
+
     /// Plagáty viditeľných kariet, ktoré ešte nie sú – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(DruhVod, u64)> {
         let Some(p) = self.polozky() else { return Vec::new() };
@@ -637,6 +644,23 @@ impl KniznicaVod {
                         prikaz: Some(PrikazVod::Otvor(self.druh, self.polozky().expect("položky")[i].id)),
                         prekresli: None,
                     },
+                    // napísané písmeno (alebo číslica ako na telefóne) skočí na ďalší titul, ktorý ním začína
+                    // (vlastník 6. 12., `tv::zoznam`)
+                    k if pocet > 0 && crate::zoznam::je_skok(k) => {
+                        let mena = self.polozky().unwrap_or_default().iter().map(|p| p.meno.as_str());
+                        match crate::zoznam::skok(mena, i, k) {
+                            Some(ni) if ni != i => presun(self, ni),
+                            _ => nic,
+                        }
+                    }
+                    // H41: o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce) a prvý / posledný
+                    // titul (Home / End) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, i, pocet, self.radov_na_obrazovke() * n) {
+                            Some(ni) if ni != i => presun(self, ni),
+                            _ => nic,
+                        }
+                    }
                     Kluc::Spat => OdozvaVod { prikaz: Some(PrikazVod::Zavriet), prekresli: None },
                     _ => nic,
                 }

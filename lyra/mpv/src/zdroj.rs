@@ -84,6 +84,14 @@ pub fn otvor(adresa: &str, volby: &VolbySiete) -> Vysledok<Otvoreny> {
     Ok(Otvoreny { kontajner, velkost: Some(velkost), ziva: false, straz: None })
 }
 
+/// Stiahne celú adresu `http(s)://` do pamäte (externé titulky – `sub-add`), najviac `najviac` bajtov.
+pub fn stiahni_cele(adresa: &str, volby: &VolbySiete, najviac: usize) -> Vysledok<Vec<u8>> {
+    let overenie = Overenie::mozilla(teraz_s()).0;
+    let o = ziadaj(adresa, volby, None, &overenie)?;
+    let mut telo = o.telo;
+    telo.cele(najviac).map_err(|e| Chyba::VstupVystup(format!("sieť: {e}")))
+}
+
 /// Čas zo systému (sekundy od 1970) pre overenie certifikátov – na krabičke ho nastaví SNTP (KLÍČ).
 fn teraz_s() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

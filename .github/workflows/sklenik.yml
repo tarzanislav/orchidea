@@ -212,8 +212,10 @@ jobs:
           import pathlib, subprocess, sys
           d, rel, stranka, popis = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
           info = lambda k, pole: subprocess.run(["modinfo", "-F", pole, str(k)], check=True, capture_output=True, text=True).stdout.strip()
-          subory = {info(k, "name"): k.name for k in sorted(d.glob("*.ko"))}
-          zavislosti = {m: [z for z in info(d / s, "depends").split(",") if z] for m, s in subory.items()}
+          # mená modulov: jadro v `name` používa „_“, v `depends` môže byť „-“ (gpu-sched) – porovnávať jednotne
+          meno = lambda x: x.strip().replace("-", "_")
+          subory = {meno(info(k, "name")): k.name for k in sorted(d.glob("*.ko"))}
+          zavislosti = {m: [meno(z) for z in info(d / s, "depends").split(",") if z.strip()] for m, s in subory.items()}
           for m, zz in zavislosti.items():
               for z in zz:
                   if z not in subory:

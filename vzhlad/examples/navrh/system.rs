@@ -441,15 +441,16 @@ pub fn ikony_aplikacii(m: f32) -> Kreslic {
         TV_POPIS,
         t.text_druhy,
     );
-    let (s, medzera) = (160.0, 72.0);
+    // 17 ikon (H34: Filmy a seriály) – tri rady po 8, menšie dlaždice, nech sa zmenšené zmestia pod ne
+    let (s, medzera, rad) = (128.0, 104.0, 228.0);
     for (i, a) in ikony_aplikacii::VSETKY.iter().enumerate() {
         let (r, c) = (i / 8, i % 8);
         let x = 96.0 + c as f32 * (s + medzera);
-        let y = 208.0 + r as f32 * (s + 120.0);
+        let y = 208.0 + r as f32 * rad;
         ikony_aplikacii::kresli(&mut k, *a, x, y, s, i == 0);
-        k.text_v_strede(a.meno(), x - 24.0, s + 48.0, y + s + 44.0, TV_POPIS, t.text);
+        k.text_v_strede(a.meno(), x - 40.0, s + 80.0, y + s + 44.0, TV_POPIS, t.text);
     }
-    let y = 208.0 + 2.0 * (s + 120.0) + 24.0;
+    let y = 208.0 + ikony_aplikacii::VSETKY.len().div_ceil(8) as f32 * rad + 24.0;
     k.text("Zmenšené (96 a 64 bodov)", 96.0, y, TV_POPIS, t.text_druhy);
     let mut x = 96.0;
     for a in [Aplikacia::Lyra, Aplikacia::ZivaTv, Aplikacia::Fotografie, Aplikacia::Nastavenia] {

@@ -27,6 +27,36 @@ pub fn dva_riadky(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     }
 }
 
+/// Najviac dva riadky, každý najviac `w` široký: krátky text ako [`dva_riadky`] (rozdelený pri strednej medzere),
+/// dlhší zalomený a druhý riadok skrátený „…“ (meno od vlastníka alebo zdroja môže byť ľubovoľne dlhé).
+pub fn dva_riadky_v_sirke(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
+    let v = dva_riadky(k, text, w, rez);
+    if v.iter().all(|r| k.sirka(r, rez) <= w) {
+        return v;
+    }
+    let skrat = |t: &str| -> String {
+        if k.sirka(t, rez) <= w {
+            return t.to_string();
+        }
+        let mut z: Vec<char> = t.chars().collect();
+        while !z.is_empty() {
+            z.pop();
+            let s = format!("{}…", z.iter().collect::<String>().trim_end());
+            if k.sirka(&s, rez) <= w {
+                return s;
+            }
+        }
+        String::new()
+    };
+    let mut r = zalom(k, text, w, rez);
+    if r.len() > 2 {
+        let zvysok = r[1..].join(" ");
+        r.truncate(1);
+        r.push(format!("{zvysok}…"));
+    }
+    r.iter().map(|t| skrat(t)).filter(|t| !t.is_empty()).collect()
+}
+
 /// Text zalomený do riadkov šírky najviac `w` (pri medzerách; slovo dlhšie ako `w` ostane samo v riadku).
 pub fn zalom(k: &Kreslic, text: &str, w: f32, rez: Rez) -> Vec<String> {
     let mut riadky: Vec<String> = Vec::new();
@@ -95,16 +125,39 @@ pub fn aplikacia(
     zamerana: bool,
     farba_popisu: Option<Farba>,
 ) {
+    aplikacia_s_ikonou(k, t, a, None, popis, x, y, s, bunka, rez, zamerana, farba_popisu);
+}
+
+/// Ako [`aplikacia`], ale dlaždica môže mať vlastný obraz (`vlastna` – štvorec dlaždice, napr. ikona z karty
+/// vlastníka zložená na podklad); bez neho naša ikona aplikácie `a`.
+#[allow(clippy::too_many_arguments)]
+pub fn aplikacia_s_ikonou(
+    k: &mut Kreslic,
+    t: &Tema,
+    a: Aplikacia,
+    vlastna: Option<Obrazok<'_>>,
+    popis: &str,
+    x: f32,
+    y: f32,
+    s: f32,
+    bunka: f32,
+    rez: Rez,
+    zamerana: bool,
+    farba_popisu: Option<Farba>,
+) {
     let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
     let (zs, zx, zy) = (s * q, x - s * (q - 1.0) / 2.0, y - s * (q - 1.0) / 2.0);
-    ikony_aplikacii::kresli(k, a, zx, zy, zs, zamerana);
+    match vlastna {
+        Some(o) => ikony_aplikacii::kresli_obraz(k, o.body, o.w, o.h, zx, zy, zs, zamerana),
+        None => ikony_aplikacii::kresli(k, a, zx, zy, zs, zamerana),
+    }
     if zamerana {
         zameranie(k, t, zx, zy, zs, zs, zs * 0.24);
     }
     let f = farba_popisu.unwrap_or(if zamerana { t.text } else { t.text_druhy });
     // pod zameranou ikonou je rámik – popis o kúsok nižšie, aby sa ho nedotýkal
     let mut zakladna = y + s + rez.velkost + if zamerana { 28.0 } else { 20.0 };
-    for r in dva_riadky(k, popis, bunka - 8.0, rez) {
+    for r in dva_riadky_v_sirke(k, popis, bunka - 8.0, rez) {
         let sirka = k.sirka(&r, rez);
         k.text(&r, x + (s - sirka) / 2.0, zakladna, rez, f);
         zakladna += rez.velkost + 12.0;

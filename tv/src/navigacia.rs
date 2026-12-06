@@ -5,7 +5,7 @@
 //! zameraným prekrýva naprieč, má odchýlku 0. Pri rovnosti vyhráva prvok bližšie k ľavému hornému rohu (stabilné poradie).
 
 /// Obdĺžnik v bodoch obrazovky (1920 × 1080).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Obdlznik {
     pub x: f32,
     pub y: f32,

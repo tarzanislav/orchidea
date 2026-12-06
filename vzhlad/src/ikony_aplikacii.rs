@@ -21,6 +21,8 @@ pub enum Aplikacia {
     MedialnyServer,
     /// súkromný doplnok vlastníka – všeobecná ikona, meno sa neuvádza
     Doplnok,
+    /// filmy a seriály z doplnkov LÝRY (katalógy doplnkov – A, H34)
+    FilmySerialy,
     Nastavenia,
     StavKrabicky,
     Aktualizacie,
@@ -34,7 +36,7 @@ pub enum Aplikacia {
 }
 
 /// Všetky položky (list ikon a skúšky).
-pub const VSETKY: [Aplikacia; 16] = [
+pub const VSETKY: [Aplikacia; 17] = [
     Aplikacia::Lyra,
     Aplikacia::ZivaTv,
     Aplikacia::Fotografie,
@@ -42,6 +44,7 @@ pub const VSETKY: [Aplikacia; 16] = [
     Aplikacia::WebovyPrehliadac,
     Aplikacia::MedialnyServer,
     Aplikacia::Doplnok,
+    Aplikacia::FilmySerialy,
     Aplikacia::Nastavenia,
     Aplikacia::StavKrabicky,
     Aplikacia::Aktualizacie,
@@ -64,6 +67,7 @@ impl Aplikacia {
             Aplikacia::WebovyPrehliadac => "Web",
             Aplikacia::MedialnyServer => "Server médií",
             Aplikacia::Doplnok => "Doplnok",
+            Aplikacia::FilmySerialy => "Filmy a seriály",
             Aplikacia::Nastavenia => "Nastavenia",
             Aplikacia::StavKrabicky => "Stav krabičky",
             Aplikacia::Aktualizacie => "Aktualizácie",
@@ -86,6 +90,7 @@ impl Aplikacia {
             Aplikacia::WebovyPrehliadac => (0x1C4AC9, 0x3372D9),
             Aplikacia::MedialnyServer => (0x3F35B8, 0x5C5FDB),
             Aplikacia::Doplnok => (0x355E45, 0x4C7D5D),
+            Aplikacia::FilmySerialy => (0x6E2350, 0x8F3268),
             Aplikacia::Nastavenia => (0x353A42, 0x555C67),
             Aplikacia::StavKrabicky => (0x165B31, 0x1E8541),
             Aplikacia::Aktualizacie => (0x5B25B8, 0x7E4FE0),
@@ -187,6 +192,31 @@ pub fn kresli(k: &mut Kreslic, a: Aplikacia, x: f32, y: f32, s: f32, zdvihnuta: 
     }
 }
 
+/// Dlaždica s vlastným obrazom (`o` – štvorec `ow × oh`, 0xRRGGBB, napr. ikona z karty vlastníka už zložená na
+/// podklad): rovnaký tieň, zaoblenie a svetlý lem ako [`kresli`], namiesto symbolu obraz.
+#[allow(clippy::too_many_arguments)]
+pub fn kresli_obraz(
+    k: &mut Kreslic,
+    o: &[Farba],
+    ow: usize,
+    oh: usize,
+    x: f32,
+    y: f32,
+    s: f32,
+    zdvihnuta: bool,
+) {
+    let r = s * 0.24;
+    let (posun, rozsah, sila) =
+        if zdvihnuta { (s * 0.10, s * 0.18, 7.0) } else { (s * 0.05, s * 0.105, 7.0) };
+    let n = (rozsah.round() as usize).clamp(3, 24);
+    for i in 0..n {
+        let e = rozsah * (1.0 - i as f32 / n as f32);
+        k.obdlznik_a(x - e / 2.0, y + posun - e / 2.0, s + e, s + e, r + e / 2.0, 0x000000, sila);
+    }
+    k.obraz(o, ow, oh, x, y, s, s, r);
+    k.lem_svetla(x, y, s, s, r, (s * 0.014).max(1.0), 0xFFFFFF, 110);
+}
+
 /// Symbol ikony `a` (bez dlaždice).
 fn symbol(sy: &mut Symbol, a: Aplikacia, stred: Farba) {
     match a {
@@ -255,6 +285,32 @@ fn symbol(sy: &mut Symbol, a: Aplikacia, stred: Farba) {
             sy.obdlznik(28.0, 38.0, 36.0, 36.0, 5.0, b);
             sy.kruh(46.0, 31.0, 8.5);
             sy.kruh(71.0, 56.0, 8.5);
+        }
+        Aplikacia::FilmySerialy => {
+            // filmová klapka: telo s „prehrať“ a šikmá klapka so šikmými pruhmi – filmy a seriály z doplnkov
+            let b = sy.biela;
+            sy.obdlznik(22.0, 44.0, 56.0, 34.0, 5.0, b);
+            sy.plocha(&[(22.0, 30.0), (74.0, 22.0), (76.0, 32.0), (24.0, 40.0)], false);
+            // horná hrana klapky y = 30 − 8 (x − 22) / 52, dolná y = 40 − 8 (x − 24) / 52
+            let hore = |x: f32| 30.0 - 8.0 * (x - 22.0) / 52.0;
+            let dole = |x: f32| 40.0 - 8.0 * (x - 24.0) / 52.0;
+            let vyrez = |sy: &mut Symbol, body: &[(f32, f32)]| {
+                let b: Vec<(f32, f32)> = body.iter().map(|&p| sy.b(p)).collect();
+                sy.k.mnohouholnik(&b, stred);
+            };
+            for i in 0..3 {
+                let x = 32.0 + i as f32 * 14.0;
+                vyrez(
+                    sy,
+                    &[
+                        (x, hore(x)),
+                        (x + 7.0, hore(x + 7.0)),
+                        (x + 11.0, dole(x + 11.0)),
+                        (x + 4.0, dole(x + 4.0)),
+                    ],
+                );
+            }
+            vyrez(sy, &[(44.0, 52.0), (59.0, 61.0), (44.0, 70.0)]);
         }
         Aplikacia::Nastavenia => {
             let (r_paty, r_hlavy) = (20.0, 30.0);

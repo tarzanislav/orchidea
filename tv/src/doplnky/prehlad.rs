@@ -95,6 +95,13 @@ pub enum UdalostPrehladu {
     },
     /// výsledky hľadania: riadky s položkami
     Vysledky(Vec<(RiadokKatalogu, Vec<KartaDoplnku>)>),
+    /// tvar kariet riadku podľa položiek (definícia katalógu tvar nemá – hostiteľ ho pošle napr. podľa
+    /// `posterShape` prvej položky; žiadosť A 7454126555); `vysledky` = riadok výsledkov hľadania
+    TvarRiadku {
+        vysledky: bool,
+        riadok: usize,
+        tvar: TvarKarty,
+    },
 }
 
 /// Príkaz pre hostiteľa.
@@ -384,6 +391,13 @@ impl PrehladDoplnkov {
         v
     }
 
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane_plagaty.clear();
+    }
+
     /// Plagáty viditeľných kariet – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(bool, usize, String)> {
         let vys = self.vysledky.is_some();
@@ -518,6 +532,19 @@ impl PrehladDoplnkov {
                 }
                 OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
             }
+            UdalostPrehladu::TvarRiadku { vysledky, riadok, tvar } => {
+                if vysledky != self.vysledky.is_some() {
+                    return nic;
+                }
+                let Some(r) = self.riadky_mut().get_mut(riadok) else { return nic };
+                if r.r.tvar == tvar {
+                    return nic;
+                }
+                r.r.tvar = tvar;
+                // iná výška riadku a počet kariet – zameranie musí ostať viditeľné
+                self.posun();
+                OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+            }
         }
     }
 
@@ -606,6 +633,32 @@ impl PrehladDoplnkov {
                         self.riadok += 1;
                         self.posun();
                         cela
+                    }
+                    // napísané písmeno skočí v riadku na ďalší titul, ktorý ním začína (vlastník 6. 12.,
+                    // `tv::zoznam`)
+                    k if pocet > 0 && crate::zoznam::je_skok(k) => {
+                        let mena = self.riadky()[riadok].polozky().iter().map(|p| p.nazov.as_str());
+                        match crate::zoznam::skok(mena, i, k) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
+                    }
+                    // H41: v riadku o stranu (CH±, Page Up / Page Down – karty na obrazovke) a prvý / posledný
+                    // titul (Home / End; na konci načítaných sa vypýta ďalšia strana) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        let tvar = self.riadky()[riadok].r.tvar;
+                        match crate::zoznam::presun(k, i, pocet, self.kariet_v_riadku(tvar)) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
                     }
                     Kluc::Ok if pocet > 0 => OdozvaPrehladu {
                         prikaz: Some(PrikazPrehladu::Otvor {

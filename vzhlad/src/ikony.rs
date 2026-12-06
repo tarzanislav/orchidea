@@ -55,10 +55,24 @@ pub enum Ikona {
     Retaz,
     NaSirku,
     NaVysku,
+    /// záložka (zoznam „chcem vidieť“)
+    Zalozka,
+    /// fajka – pozreté, zvolená možnosť
+    Fajka,
+    /// živá televízia – obrazovka so stojanom a znakom prehrávania (ľavé menu IPTV)
+    ZivaTv,
+    /// seriály – dve obrazovky za sebou
+    Serial,
+    /// história – hodiny so šípkou proti smeru hodín
+    Historia,
+    /// rozbaliť ľavé menu (ikony s názvami) – »
+    Rozbalit,
+    /// zbaliť ľavé menu (len ikony) – «
+    Zbalit,
 }
 
 /// Všetky ikony (na list dizajnového systému a skúšky).
-pub const VSETKY: [Ikona; 48] = [
+pub const VSETKY: [Ikona; 55] = [
     Ikona::Otvorit,
     Ikona::OtocVlavo,
     Ikona::OtocVpravo,
@@ -107,6 +121,13 @@ pub const VSETKY: [Ikona; 48] = [
     Ikona::Retaz,
     Ikona::NaSirku,
     Ikona::NaVysku,
+    Ikona::Zalozka,
+    Ikona::Fajka,
+    Ikona::ZivaTv,
+    Ikona::Serial,
+    Ikona::Historia,
+    Ikona::Rozbalit,
+    Ikona::Zbalit,
 ];
 
 /// Lomená čiara – body na mriežke 20 × 20.
@@ -193,6 +214,13 @@ impl Ikona {
             Ikona::Plus => "Pridať",
             Ikona::Upravy => "Úpravy",
             Ikona::Zoznam => "Zoznam",
+            Ikona::Zalozka => "Záložka",
+            Ikona::Fajka => "Pozreté, zvolené",
+            Ikona::ZivaTv => "Živá TV",
+            Ikona::Serial => "Seriály",
+            Ikona::Historia => "História",
+            Ikona::Rozbalit => "Rozbaliť menu",
+            Ikona::Zbalit => "Zbaliť menu",
             Ikona::Tema => "Téma vzhľadu",
             Ikona::Hviezda => "Hodnotenie",
             Ikona::HviezdaPrazdna => "Bez hodnotenia",
@@ -358,6 +386,33 @@ impl Ikona {
                 vec![(5.5, 12.8), (14.5, 12.8)],
             ],
             Ikona::Plus => vec![vec![(10.0, 4.0), (10.0, 16.0)], vec![(4.0, 10.0), (16.0, 10.0)]],
+            // záložka: pás so zárezom dole
+            Ikona::Zalozka => {
+                vec![vec![(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 13.0), (5.5, 17.0), (5.5, 3.0)]]
+            }
+            Ikona::Fajka => vec![vec![(3.5, 10.5), (8.0, 15.0), (16.5, 5.5)]],
+            Ikona::ZivaTv => vec![
+                obdlznik(2.5, 3.5, 17.5, 14.0),
+                vec![(6.5, 17.0), (13.5, 17.0)],
+                vec![(8.6, 6.4), (12.6, 8.75), (8.6, 11.1), (8.6, 6.4)],
+            ],
+            Ikona::Serial => {
+                vec![obdlznik(2.5, 6.5, 14.5, 16.5), vec![(5.5, 3.5), (17.5, 3.5), (17.5, 13.5)]]
+            }
+            // hodiny: oblúk s medzerou vľavo hore, na začiatku šípka; ručičky
+            Ikona::Historia => vec![
+                obluk(10.0, 10.0, 7.0, 200.0, 520.0),
+                vec![(2.0, 5.2), (3.4, 7.6), (6.0, 6.9)],
+                vec![(10.0, 6.0), (10.0, 10.0), (12.8, 11.8)],
+            ],
+            Ikona::Rozbalit => vec![
+                vec![(4.5, 5.0), (9.5, 10.0), (4.5, 15.0)],
+                vec![(10.5, 5.0), (15.5, 10.0), (10.5, 15.0)],
+            ],
+            Ikona::Zbalit => vec![
+                vec![(9.5, 5.0), (4.5, 10.0), (9.5, 15.0)],
+                vec![(15.5, 5.0), (10.5, 10.0), (15.5, 15.0)],
+            ],
             Ikona::Upravy => vec![
                 vec![(2.5, 6.0), (10.2, 6.0)],
                 vec![(13.8, 6.0), (17.5, 6.0)],
