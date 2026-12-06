@@ -149,6 +149,15 @@ fn sila_mbaff(
     if zmiesana {
         return 1;
     }
+    // rýchla cesta: rovnaké použité zoznamy, obrazy a vektory (väčšina blokov vo vnútri oblastí) → bS 0
+    let (b8p, b8q) = (blok8(bp), blok8(bq));
+    let rovnaky_pohyb = (0..2).all(|l| {
+        let (up, uq) = (p.ref_idx[l][b8p] >= 0, q.ref_idx[l][b8q] >= 0);
+        up == uq && (!up || (p.ref_id[l][b8p] == q.ref_id[l][b8q] && p.mv[l][bp] == q.mv[l][bq]))
+    });
+    if rovnaky_pohyb {
+        return 0;
+    }
     let prah_y = if q.pole { 2 } else { 4 };
     let rozne = |a, b| rozne(a, b, prah_y);
     let (np, op, vp) = pohyb(p, bp);
