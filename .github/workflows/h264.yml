@@ -243,7 +243,9 @@ jobs:
             yuvy=$(find "$adr" -type f -iname '*.yuv' -printf '%s %p\n' | sort -n)
             ref=$(echo "$yuvy" | tail -1 | cut -d' ' -f2-)
             if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
-              ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md; continue
+              ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md
+              echo "::group::$m – obsah balíka"; find "$adr" -type f -printf '%s %P\n' | head -20; echo "::endgroup::"
+              continue
             fi
             if vystup=$(timeout 120 "$d" "$tok" moj.yuv 2>&1); then
               # viac súborov YUV (napr. zdrojový a dekódovaný): referencia s veľkosťou výstupu dekodéra
