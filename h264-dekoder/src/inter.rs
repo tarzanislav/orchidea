@@ -248,9 +248,62 @@ fn jas_obecne<P: Rovina + ?Sized>(
 }
 
 /// Predikcia bloku farby `w × h` (najviac 8 × 8) z roviny farby `rov` na polohe (x0, y0) vo vzorkách farby do
-/// `out` s krokom `krok`; `mv` je vektor jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266).
+/// `out` s krokom `krok`; `mv` je vektor jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266). Šírky 8, 4, 2
+/// majú verziu s pevnou šírkou (cykly bez kontrol hraníc).
 #[allow(clippy::too_many_arguments)]
 pub fn predikcia_farby<P: Rovina + ?Sized>(
+    rov: &P,
+    x0: i32,
+    y0: i32,
+    mv: [i16; 2],
+    w: usize,
+    h: usize,
+    out: &mut [i32],
+    krok: usize,
+) {
+    match w {
+        8 => farba_w::<P, 8>(rov, x0, y0, mv, h, out, krok),
+        4 => farba_w::<P, 4>(rov, x0, y0, mv, h, out, krok),
+        2 => farba_w::<P, 2>(rov, x0, y0, mv, h, out, krok),
+        _ => farba_obecne(rov, x0, y0, mv, w, h, out, krok),
+    }
+}
+
+/// Predikcia farby s pevnou šírkou `W` (8, 4 alebo 2); celá vzorka (osminy 0, 0) je kópia.
+#[allow(clippy::needless_range_loop)]
+fn farba_w<P: Rovina + ?Sized, const W: usize>(
+    rov: &P,
+    x0: i32,
+    y0: i32,
+    mv: [i16; 2],
+    h: usize,
+    out: &mut [i32],
+    krok: usize,
+) {
+    let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
+    let (xi, yi, fx, fy) = (x0 + (mx >> 3), y0 + (my >> 3), mx & 7, my & 7);
+    let mut o = [[0i32; N / 2 + 1]; N / 2 + 1];
+    if fx == 0 && fy == 0 {
+        nacitaj(rov, xi, yi, W, h, &mut o);
+        for y in 0..h {
+            out[y * krok..y * krok + W].copy_from_slice(&o[y][..W]);
+        }
+        return;
+    }
+    nacitaj(rov, xi, yi, W + 1, h + 1, &mut o);
+    let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
+    for y in 0..h {
+        let (r0, r1) = (&o[y], &o[y + 1]);
+        let riadok = &mut out[y * krok..y * krok + W];
+        for x in 0..W {
+            riadok[x] = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
+        }
+    }
+}
+
+/// Predikcia farby pre ľubovoľnú šírku `w` (najviac 8) – vzor pre [`farba_w`].
+#[allow(clippy::too_many_arguments)]
+fn farba_obecne<P: Rovina + ?Sized>(
     rov: &P,
     x0: i32,
     y0: i32,
@@ -266,11 +319,9 @@ pub fn predikcia_farby<P: Rovina + ?Sized>(
     nacitaj(rov, xi, yi, w + 1, h + 1, &mut o);
     let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
     for y in 0..h {
-        // riadky orezané na w + 1 vzoriek – bez kontrol hraníc vo vnútornom cykle
-        let (r0, r1) = (&o[y][..w + 1], &o[y + 1][..w + 1]);
-        let riadok = &mut out[y * krok..y * krok + w];
-        for x in 0..w {
-            riadok[x] = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
+        let (r0, r1) = (&o[y], &o[y + 1]);
+        for (x, v) in out[y * krok..y * krok + w].iter_mut().enumerate() {
+            *v = (a * r0[x] + b * r0[x + 1] + c * r1[x] + d * r1[x + 1] + 32) >> 6;
         }
     }
 }
@@ -360,6 +411,26 @@ mod skusky {
                                 "{w}×{h} ({x0},{y0}) mv {mv:?}"
                             );
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Farba s pevnou šírkou sa zhoduje so všeobecnou verziou pre všetkých 64 polôh osminy, šírky 8, 4, 2 a okraje.
+    #[test]
+    fn farba_pevna_ako_obecna() {
+        let s = rampa();
+        let r = RovinaSnimky { snimka: &s, k: 1 };
+        for &w in &[8usize, 4, 2] {
+            for &(x0, y0) in &[(4, 4), (0, 0), (12, 12), (14, 2)] {
+                for f in 0..64i16 {
+                    for &(ix, iy) in &[(0i16, 0i16), (-3, 2), (5, -7), (-40, 30)] {
+                        let mv = [ix * 8 + f % 8, iy * 8 + f / 8];
+                        let (mut a, mut b) = (vec![0i32; w * w], vec![0i32; w * w]);
+                        predikcia_farby(&r, x0, y0, mv, w, w, &mut a, w);
+                        farba_obecne(&r, x0, y0, mv, w, w, &mut b, w);
+                        assert_eq!(a, b, "{w}×{w} ({x0},{y0}) mv {mv:?}");
                     }
                 }
             }
