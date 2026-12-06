@@ -557,3 +557,24 @@ fn husta_mriezka_plagatov() {
         }
     }
 }
+
+/// Celý názov a rok zameranej karty v hlavičke (pod kompaktným plagátom býva skrátený); pri zmene zamerania
+/// sa prekreslí aj pás hlavičky.
+#[test]
+fn cely_nazov_zameranej_karty_v_hlavicke() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    let texty = |s: &KniznicaS3| {
+        merat_kontrast(true);
+        let mut kr = s.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    assert!(!texty(&s).iter().any(|t| t.contains(" · 1990")), "v hlavičke bez zamerania mriežky nič");
+    k(&mut s, Kluc::Dole);
+    assert!(texty(&s).iter().any(|t| t == "Svetlo nad jazerom · 1990"), "{:?}", texty(&s));
+    let a = k(&mut s, Kluc::Vpravo);
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.y <= TV_OKRAJ_Y && o.w > 1000.0, "prekreslenie s pásom hlavičky: {o:?}");
+    assert!(texty(&s).iter().any(|t| t == "Mesto nad jazerom · 1991"));
+}

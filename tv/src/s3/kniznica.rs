@@ -640,17 +640,18 @@ impl KniznicaS3 {
         if prvy_rad != self.prvy_rad {
             // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
             // z hlavičky alebo klávesnice aj ich oblasť
-            let m = self.oblast_mriezky();
+            // v hlavičke je aj celý názov zameranej karty – jej pás sa prekreslí vždy
+            let m = self.oblast_mriezky().spoj(&self.pas_hlavicky());
             return AkciaS3::Prekresli(match stara {
-                ZonaKniznice::Mriezka(_) => m,
-                ZonaKniznice::Hlavicka(_) => m.spoj(&self.pas_hlavicky()),
                 ZonaKniznice::Klavesnica(..) => m.spoj(&self.oblast_klavesnice()),
+                _ => m,
             });
         }
+        // karta v mriežke: aj pás hlavičky s celým názvom zameranej karty
         let oblast = |z: ZonaKniznice| match z {
             ZonaKniznice::Hlavicka(_) => self.pas_hlavicky(),
             ZonaKniznice::Klavesnica(..) => self.oblast_klavesnice(),
-            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i),
+            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i).spoj(&self.pas_hlavicky()),
         };
         AkciaS3::Prekresli(oblast(stara).spoj(&oblast(self.zona)))
     }
@@ -955,12 +956,15 @@ impl KniznicaS3 {
         let h = ro.hlavicka_h;
         let y = ro.hlavicka_y;
         if let Some((_, meno)) = &self.zoznam {
-            // tituly zoznamu: meno zoznamu ako nadpis
-            let meno = skrat(k, meno, W - TV_OKRAJ_X - self.lavy, st.nadpis);
+            // tituly zoznamu: meno zoznamu ako nadpis (najviac polovica šírky – vpravo celý názov zameranej karty)
+            let meno = skrat(k, meno, (W - TV_OKRAJ_X - self.lavy) * 0.5, st.nadpis);
             k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            let x0 = self.lavy + k.sirka(&meno, st.nadpis) + r(32.0);
+            self.kresli_nazov_zameranej(k, v, x0, W - TV_OKRAJ_X);
             return;
         }
         let mut x = self.lavy;
+        let mut triedenie_x = W - TV_OKRAJ_X;
         let prvky = self.prvky_hlavicky();
         for (i, p) in prvky.iter().enumerate() {
             let text = match p {
@@ -972,6 +976,9 @@ impl KniznicaS3 {
             let w = k.sirka(&text, st.text) + r(56.0);
             // triedenie vpravo
             let xi = if p.is_none() { W - TV_OKRAJ_X - w } else { x };
+            if p.is_none() {
+                triedenie_x = xi;
+            }
             let vybrana = *p == Some(self.zalozka);
             let zamerany = self.zona == ZonaKniznice::Hlavicka(i);
             let fill = if zamerany {
@@ -991,8 +998,30 @@ impl KniznicaS3 {
             if zamerany {
                 prvky_tv::zameranie(k, t, xi, y, w, h, h / 2.0);
             }
-            x = xi + w + r(16.0);
+            if p.is_some() {
+                x = xi + w + r(16.0);
+            }
         }
+        self.kresli_nazov_zameranej(k, v, x + r(16.0), triedenie_x - r(24.0));
+    }
+
+    /// Celý názov a rok zameranej karty v hlavičke medzi `x0` a `x1` (pod kompaktnými plagátmi býva skrátený –
+    /// zásada vlastníka 6. 12. 16:46, ako riadok zameranej stanice v Živej TV).
+    fn kresli_nazov_zameranej(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let ZonaKniznice::Mriezka(i) = self.zona else { return };
+        let Some(p) = self.polozky.get(i) else { return };
+        if x1 - x0 < 4.0 * st.text.velkost {
+            return;
+        }
+        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, f32::MAX, st.text);
+        let txt = match podnazov {
+            Some(d) => format!("{nazov} · {d}"),
+            None => nazov,
+        };
+        let txt = skrat(k, &txt, x1 - x0, st.text);
+        let ro = &self.roz;
+        k.text(&txt, x0, zakladna_v_strede(ro.hlavicka_y, ro.hlavicka_h, st.text), st.text, t.text_druhy);
     }
 
     fn kresli_klavesnicu(&self, k: &mut Kreslic, v: &Vzhlad) {
