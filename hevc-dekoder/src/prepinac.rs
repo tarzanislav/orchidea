@@ -69,6 +69,11 @@ impl Vystup {
         oba!(self, o => o.zapis_yuv(ciel))
     }
 
+    /// Popis obrazu pre zobrazenie z VUI (farby BT.709/BT.2020, PQ/HLG, plný rozsah, pomer strán pixela).
+    pub fn popis(&self) -> crate::PopisObrazu {
+        oba!(self, o => o.popis)
+    }
+
     /// Značka paketu z [`Dekoder::nal_s_id`] (prvý segment rezu obrazu), inak `None`.
     pub fn id_paketu(&self) -> Option<u64> {
         oba!(self, o => o.id_paketu)
