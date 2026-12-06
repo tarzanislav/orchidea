@@ -279,7 +279,8 @@ jobs:
           echo "**zhoda $zhoda · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          sort jvt.md >> "$GITHUB_STEP_SUMMARY"
+          # aj do výpisu behu (súhrn kroku sa cez API nedá prečítať): okrem zhodných tokov
+          sort jvt.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| zhoda |" || true
       - name: Rýchlosť dekódovania (informatívne)
         shell: bash
         run: |
