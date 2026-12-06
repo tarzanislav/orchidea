@@ -220,6 +220,9 @@ pub struct DekoderRezu<'a> {
     pub(crate) okolie: Option<Box<Okolie>>,
     /// obraz poľa (field_pic_flag): parita 0 horné, 1 dolné
     pub(crate) pole_obrazu: Option<usize>,
+    /// posledný výsledok susedia_mb pri snímke bez MBAFF: (adresa, A, B, C, D) – susedia sú skôr dekódované
+    /// makrobloky, počas dekódovania makrobloku sa nemenia
+    pub(crate) susedia_pamat: std::cell::Cell<(usize, [Option<usize>; 4])>,
 }
 
 /// Okolie makrobloku pre vnútrosnímkovú predikciu (8.3.1.2, 8.3.2.2, 8.3.3, 8.3.4): riadok −1 a stĺpec −1
@@ -288,13 +291,19 @@ impl DekoderRezu<'_> {
         if self.mbaff || self.pole_obrazu.is_some() {
             return [(-1, 0), (0, -1), (16, -1), (-1, -1)].map(|(x, y)| self.sused(a, x, y, 16).map(|s| s.0));
         }
+        let (pa, ps) = self.susedia_pamat.get();
+        if pa == a {
+            return ps;
+        }
         let w = self.sirka_mb();
         let (x, y) = (a % w, a / w);
         let mb = |dx: isize, dy: isize| {
             let (nx, ny) = (x as isize + dx, y as isize + dy);
             (nx >= 0 && ny >= 0 && (nx as usize) < w).then(|| ny as usize * w + nx as usize)
         };
-        [mb(-1, 0), mb(0, -1), mb(1, -1), mb(-1, -1)].map(|m| self.dostupny(m))
+        let s = [mb(-1, 0), mb(0, -1), mb(1, -1), mb(-1, -1)].map(|m| self.dostupny(m));
+        self.susedia_pamat.set((a, s));
+        s
     }
 
     /// Poloha ľavej hornej vzorky jasu makrobloku `a` v snímke a krok riadkov (6.4.1): makroblok poľa v MBAFF
