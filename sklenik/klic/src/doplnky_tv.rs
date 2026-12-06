@@ -16,6 +16,11 @@
 //!   bez predvoleného dielu zatiaľ nie, obrazovku detailu a výberu dielu C ešte nemá). Prehrateľný prúd HTTP(S)
 //!   hrá prehrávač S3 s úlohou bez servera (ako VOD IPTV). Prúd, ktorý žiada vlastné **hlavičky požiadavky**, sa
 //!   ukáže sivo – úloha prehrávača S3 hlavičky nemá (D).
+//! - **H34 – vstup z Domova** (Aplikácie → Filmy a seriály) aj z Nastavení; Späť/Domov vráti tam, odkiaľ sa prišlo.
+//! - **H34 – pozreté** (ako VOD IPTV, `pozrete::nahlas`): titul **len z identifikátora videa doplnku** – `tt…`
+//!   (IMDb), `tmdb:…`; film bez dielu, diel seriálu `:<séria>:<diel>` ([`ciel_doplnku`]); dĺžka z `runtime`
+//!   podrobností ([`dlzka_z_textu`] – pri filme sa podrobnosti vypýtajú až po prúdoch). Štart pri spustení, koniec
+//!   s percentami z poslednej polohy prehrávača ([`percenta_po_filme`]). Bez identifikátora alebo dĺžky nič.
 //! - **Súkromie:** adresy doplnkov (tokeny v ceste), prúdov a plagátov nikdy do záznamu ani `Debug` – do záznamu
 //!   ide len druh chyby (DNS, spojenie, TLS, HTTP kód, zlá odpoveď) a počty.
 //! - **Chladne:** vlákno pracuje len na príkaz; katalógy a plagáty len pre viditeľné riadky (pýta si ich
@@ -29,6 +34,7 @@ use lyra_doplnky::{
     AdresaDoplnku, Chyba, DefiniciaKatalogu, Klient, Nepodporovane, Podpora, Prenos, Prud, UlozenieDoplnkov,
     Zbierka, ZiadostKatalogu,
 };
+use lyra_pozrete::{Ciel, Identifikatory};
 use orchidea_siet::http::Url;
 use orchidea_tv::Kluc;
 use orchidea_tv::doplnky::{
@@ -165,6 +171,124 @@ fn riadok_katalogu(meno_doplnku: &str, k: &DefiniciaKatalogu) -> RiadokKatalogu 
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H34: pozreté z prehrávania z doplnkov (ako VOD IPTV – `pozrete::nahlas`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Identifikátor IMDb `tt` + 5 až 10 číslic.
+fn je_imdb(t: &str) -> bool {
+    t.strip_prefix("tt").is_some_and(|c| (5..=10).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Číslo série alebo dielu (najviac 4 číslice).
+fn cislo_dielu(t: &str) -> Option<u32> {
+    (!t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_digit())).then(|| t.parse().ok()).flatten()
+}
+
+/// H34: cieľ pozretého z identifikátora videa doplnku (ten, podľa ktorého sa pýtali prúdy). Len známe tvary:
+/// `tt…` (IMDb) a `tmdb:…` (TMDb); typ `movie` bez dielu = film, typ `series` s `:<séria>:<diel>` = diel seriálu.
+/// Iné (vlastné identifikátory doplnkov, živé vysielanie, kanály, seriál bez dielu) → `None` – nehlási sa.
+pub fn ciel_doplnku(typ: &str, id_videa: &str) -> Option<Ciel> {
+    let casti: Vec<&str> = id_videa.trim().split(':').collect();
+    let (ident, diel) = match casti.as_slice() {
+        ["tmdb", n, diel @ ..] => (Identifikatory::tmdb_z_textu(n)?, diel),
+        [t, diel @ ..] if je_imdb(t) => (Identifikatory::imdb(t), diel),
+        _ => return None,
+    };
+    match (typ, diel) {
+        ("movie", []) => Some(Ciel::Film(ident)),
+        ("series", [s, d]) => {
+            let (sezona, cislo) = (cislo_dielu(s)?, cislo_dielu(d)?);
+            (cislo > 0).then_some(Ciel::Diel { serial: ident, sezona, cislo })
+        }
+        _ => None,
+    }
+}
+
+/// H34: dĺžka v ms z poľa `runtime` podrobností – text pre človeka (`120m`, `136 min`, `2h 16min`, `1 h 30 m`,
+/// `PT2H16M`); číslo bez jednotky = minúty, jednotka podľa prvého písmena (h, m, s). Iný text alebo dĺžka mimo
+/// 1 min – 10 h → `None`.
+pub fn dlzka_z_textu(t: &str) -> Option<u64> {
+    let t = t.trim().to_lowercase();
+    let t = t.strip_prefix("pt").unwrap_or(&t);
+    let mut znaky = t.chars().peekable();
+    let mut minuty = 0.0f64;
+    let mut cisel = 0;
+    while let Some(&c) = znaky.peek() {
+        if c.is_whitespace() {
+            znaky.next();
+            continue;
+        }
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        let mut n = String::new();
+        while let Some(&d) = znaky.peek().filter(|d| d.is_ascii_digit() || **d == '.' || **d == ',') {
+            n.push(if d == ',' { '.' } else { d });
+            znaky.next();
+        }
+        while znaky.peek().is_some_and(|c| c.is_whitespace()) {
+            znaky.next();
+        }
+        let mut jednotka = String::new();
+        while let Some(&d) = znaky.peek().filter(|d| d.is_alphabetic()) {
+            jednotka.push(d);
+            znaky.next();
+        }
+        let nasobok = match jednotka.chars().next() {
+            None | Some('m') => 1.0,
+            Some('h') => 60.0,
+            Some('s') => 1.0 / 60.0,
+            Some(_) => return None,
+        };
+        minuty += n.parse::<f64>().ok()? * nasobok;
+        cisel += 1;
+    }
+    (cisel > 0 && (1.0..=600.0).contains(&minuty)).then(|| (minuty * 60_000.0).round() as u64)
+}
+
+/// H34: percentá pozretého z poslednej polohy prehrávača (`S3_PRIEBEH … poloha_ms=…`) a dĺžky (0–100);
+/// bez polohy alebo bez dĺžky `None` – koniec sa nehlási.
+pub fn percenta_po_filme<'a>(riadky: impl IntoIterator<Item = &'a str>, dlzka_ms: u64) -> Option<f64> {
+    if dlzka_ms == 0 {
+        return None;
+    }
+    let ms = riadky
+        .into_iter()
+        .filter_map(|r| {
+            r.strip_prefix("S3_PRIEBEH ")?
+                .split_whitespace()
+                .find_map(|x| x.strip_prefix("poloha_ms="))?
+                .parse::<u64>()
+                .ok()
+        })
+        .last()?;
+    Some((ms as f64 * 100.0 / dlzka_ms as f64).clamp(0.0, 100.0))
+}
+
+/// H34: čo hlásiť po prehrávaní z doplnku – titul (len z identifikátora doplnku, nikdy z názvu) a dĺžka na
+/// percentá. `Debug` titul neukáže (tituly nejdú do záznamu).
+#[derive(Clone, PartialEq)]
+pub struct PozreteDoplnku {
+    pub titul: crate::pozrete::Titul,
+    pub dlzka_ms: u64,
+}
+
+impl std::fmt::Debug for PozreteDoplnku {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PozreteDoplnku(‹titul›, {} min)", self.dlzka_ms / 60_000)
+    }
+}
+
+impl PozreteDoplnku {
+    /// Z typu, identifikátora videa a podrobností titulu (`runtime`); bez cieľa alebo bez dĺžky `None`.
+    pub fn nove(typ: &str, id_videa: &str, meta: Option<&lyra_doplnky::Meta>) -> Option<PozreteDoplnku> {
+        let ciel = ciel_doplnku(typ, id_videa)?;
+        let dlzka_ms = meta.and_then(|m| m.dlzka.as_deref()).and_then(dlzka_z_textu)?;
+        Some(PozreteDoplnku { titul: crate::pozrete::Titul::Ciel(ciel), dlzka_ms })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Vlákno doplnkov
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -290,10 +414,11 @@ pub enum SpravaVlakna {
     BezDielu {
         poradie: u64,
     },
-    /// úloha prehrávača S3 bez servera (adresa skrytá v `Debug`)
+    /// úloha prehrávača S3 bez servera (adresa skrytá v `Debug`); H34: pozreté, ak je titul rozpoznaný
     Uloha {
         poradie: u64,
         uloha: Box<lyra_prud::UlohaS3>,
+        pozrete: Option<PozreteDoplnku>,
     },
     /// riadok do záznamu (bez adries)
     Zaznam(String),
@@ -352,6 +477,8 @@ struct VlaknoDoplnkov {
     nahlady: HashMap<(bool, usize, String), Nahlad>,
     /// otvorený zoznam prúdov: poradie, prúdy (doplnok, prúd), názov titulu
     prudy: (u64, Vec<Prud>, String),
+    /// H34: pozreté pre otvorený zoznam prúdov (titul z identifikátora doplnku a dĺžka) – `None` = nehlási sa
+    pozrete: Option<PozreteDoplnku>,
     klient: Option<Pouzity<Klient>>,
     prenos: Option<Pouzity<Box<dyn Prenos + Send>>>,
 }
@@ -373,6 +500,7 @@ impl VlaknoDoplnkov {
             vysledky: Vec::new(),
             nahlady: HashMap::new(),
             prudy: (0, Vec::new(), String::new()),
+            pozrete: None,
             klient: None,
             prenos: None,
         }
@@ -760,11 +888,14 @@ impl VlaknoDoplnkov {
             },
         };
         self.prudy = (poradie, Vec::new(), nazov);
+        self.pozrete = None;
         let https = crate::doplnky::potrebuje_https(&self.z);
         let z = std::mem::replace(&mut self.z, Zbierka::nova());
         let mut zaznam = Vec::new();
         let mut spravy = Vec::new();
         let mut najdene = Vec::new();
+        let mut pozrete = None;
+        let mut hotovo_poslane = false;
         // klient von zo štruktúry – prúdy idú obrazovke po doplnkoch (`posli`) počas práce klienta
         if let Err(e) = self.klient(https) {
             zaznam.push(format!("doplnky: prúdy – {e}"));
@@ -773,6 +904,8 @@ impl VlaknoDoplnkov {
         match pouzity.as_mut().map(|p| &mut p.t) {
             None => {}
             Some(k) => {
+                // H34: podrobnosti titulu (seriál – diel; aj dĺžka na percentá pozretého)
+                let mut meta = None;
                 let id_videa = if typ == "movie" {
                     Some(id.to_string())
                 } else {
@@ -784,8 +917,9 @@ impl VlaknoDoplnkov {
                             druh_chyby(e)
                         ));
                     }
-                    match m.polozky.first() {
-                        Some((_, meta)) => meta.id_prudov().map(str::to_string),
+                    meta = m.polozky.into_iter().next().map(|(_, m)| m);
+                    match &meta {
+                        Some(meta) => meta.id_prudov().map(str::to_string),
                         // podrobnosti nikto nemá – prúdy podľa identifikátora položky
                         None => Some(id.to_string()),
                     }
@@ -826,7 +960,26 @@ impl VlaknoDoplnkov {
                             "doplnky: prúdy – {} (do prehrávača {prehratelnych}), chýb {chyb}",
                             najdene.len()
                         ));
-                        spravy.push(SpravaVlakna::PrudyHotovo { poradie });
+                        // zoznam prúdov je hotový hneď (záznam pred ním ako doteraz) – podrobnosti filmu až potom
+                        for t in zaznam.drain(..) {
+                            (self.posli)(SpravaVlakna::Zaznam(t));
+                        }
+                        (self.posli)(SpravaVlakna::PrudyHotovo { poradie });
+                        hotovo_poslane = true;
+                        // H34: pozreté len pre titul so známym identifikátorom (IMDb, TMDb); film má dĺžku len
+                        // v podrobnostiach – vypýtajú sa, len keď je titul rozpoznaný a nejaký doplnok ich má
+                        if meta.is_none() && prehratelnych > 0 && ciel_doplnku(&typ, &id_videa).is_some() {
+                            meta = k.meta_zo_zbierky(&z, &typ, id).polozky.into_iter().next().map(|(_, m)| m);
+                        }
+                        pozrete = PozreteDoplnku::nove(&typ, &id_videa, meta.as_ref());
+                        zaznam.push(format!(
+                            "doplnky: pozreté – {}",
+                            match &pozrete {
+                                Some(_) => "titul rozpoznaný",
+                                None if ciel_doplnku(&typ, &id_videa).is_some() => "bez dĺžky – nehlási sa",
+                                None => "titul bez známeho identifikátora – nehlási sa",
+                            }
+                        ));
                     }
                 }
             }
@@ -834,10 +987,11 @@ impl VlaknoDoplnkov {
         self.klient = pouzity;
         self.z = z;
         self.prudy.1 = najdene;
+        self.pozrete = pozrete;
         for t in zaznam {
             self.zaznam(t);
         }
-        if spravy.is_empty() {
+        if spravy.is_empty() && !hotovo_poslane {
             spravy.push(SpravaVlakna::PrudyHotovo { poradie });
         }
         for s in spravy {
@@ -876,7 +1030,8 @@ impl VlaknoDoplnkov {
             velkost_titulkov: 1,
         };
         self.zaznam(format!("doplnky: prúd {} ({})", index + 1, if hls { "HLS" } else { "priamo" }));
-        (self.posli)(SpravaVlakna::Uloha { poradie, uloha: Box::new(u) });
+        let pozrete = self.pozrete.clone();
+        (self.posli)(SpravaVlakna::Uloha { poradie, uloha: Box::new(u), pozrete });
     }
 }
 
@@ -898,9 +1053,9 @@ pub enum ObrazovkaDoplnkov {
 pub enum KrokDoplnkov {
     Nic,
     Kresli,
-    /// prúd v prehrávači S3 (`klic --prehraj --s3`) s úlohou bez servera
-    Prehraj(Box<lyra_prud::UlohaS3>),
-    /// späť (do Nastavení)
+    /// prúd v prehrávači S3 (`klic --prehraj --s3`) s úlohou bez servera; H34: pozreté (štart a koniec s percentami)
+    Prehraj(Box<lyra_prud::UlohaS3>, Option<PozreteDoplnku>),
+    /// späť (do Nastavení alebo na Domov – odkiaľ sa doplnky otvorili)
     Zavriet,
 }
 
@@ -1228,9 +1383,9 @@ impl RelaciaDoplnkov {
                     v.kresli();
                 }
             }
-            SpravaVlakna::Uloha { poradie, uloha } if poradie == self.poradie => {
+            SpravaVlakna::Uloha { poradie, uloha, pozrete } if poradie == self.poradie => {
                 if matches!(self.obrazovka, ObrazovkaDoplnkov::Prudy(_)) {
-                    v.krok = KrokDoplnkov::Prehraj(uloha);
+                    v.krok = KrokDoplnkov::Prehraj(uloha, pozrete);
                 }
             }
             // odpoveď staršej verzie prehľadu alebo zatvoreného zoznamu prúdov
@@ -1631,7 +1786,10 @@ mod skusky {
         // úloha prehrávača: priama adresa, názov titulu, kvalita
         tx.send(PrikazVlakna::Prehraj { poradie: 7, index: 0 }).unwrap();
         let (v, _) = po(&rx, |m| matches!(m, SpravaVlakna::Uloha { .. }));
-        let SpravaVlakna::Uloha { poradie: 7, uloha } = &v[0] else { panic!() };
+        let SpravaVlakna::Uloha { poradie: 7, uloha, pozrete } = &v[0] else { panic!() };
+        // H34: „tt1“ nie je identifikátor IMDb – pozreté sa nehlási a podrobnosti filmu sa nepýtali
+        assert!(pozrete.is_none());
+        assert!(!s.ziadosti().iter().any(|u| u.contains("/meta/movie/")), "{:?}", s.ziadosti());
         assert_eq!(uloha.adresa, "https://cdn.test/tajny-token-123/f.mkv");
         assert!(!uloha.hls);
         assert_eq!(uloha.popis.nazov.as_deref(), Some("Prvý"));
@@ -1868,13 +2026,13 @@ mod skusky {
             popis: Default::default(),
             velkost_titulkov: 1,
         };
-        let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()) });
-        assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_)));
+        let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: None });
+        assert!(matches!(v.krok, KrokDoplnkov::Prehraj(_, None)));
         // Späť → prehľad späť (zameranie ostalo), neskorá úloha sa zahodí
         let v = r.kluc(Kluc::Spat);
         assert!(matches!(v.krok, KrokDoplnkov::Kresli));
         assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Prehlad(_)));
-        let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u) });
+        let v = r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u), pozrete: None });
         assert!(matches!(v.krok, KrokDoplnkov::Nic));
         // seriál bez dielu: nadpis s vysvetlením
         r.kluc(Kluc::Ok);
@@ -1913,6 +2071,255 @@ mod skusky {
             v.prikazy
         );
         assert_eq!(r.nadpis, "Film 0");
+    }
+
+    // ------------------------------------------------------------------------------------- H34: pozreté
+
+    #[test]
+    fn pozrete_ciel_z_identifikatora_doplnku() {
+        let imdb = |t: &str| Identifikatory::imdb(t);
+        assert_eq!(ciel_doplnku("movie", "tt0133093"), Some(Ciel::Film(imdb("tt0133093"))));
+        assert_eq!(
+            ciel_doplnku("series", "tt0944947:1:2"),
+            Some(Ciel::Diel { serial: imdb("tt0944947"), sezona: 1, cislo: 2 })
+        );
+        assert_eq!(ciel_doplnku("movie", "tmdb:603"), Some(Ciel::Film(Identifikatory::tmdb(603))));
+        assert_eq!(
+            ciel_doplnku("series", "tmdb:1399:0:3"),
+            Some(Ciel::Diel { serial: Identifikatory::tmdb(1399), sezona: 0, cislo: 3 })
+        );
+        // neznáme tvary, živé vysielanie, seriál bez dielu, film s dielom, diel 0 → nič
+        for (typ, id) in [
+            ("movie", "tt1"),
+            ("movie", "kitsu:123"),
+            ("movie", "tt0133093x"),
+            ("movie", "tmdb:abc"),
+            ("movie", "tmdb:0"),
+            ("tv", "tt0133093"),
+            ("channel", "tt0133093"),
+            ("series", "tt0944947"),
+            ("series", "tt0944947:1"),
+            ("series", "tt0944947:1:0"),
+            ("series", "tt0944947:x:1"),
+            ("movie", "tt0944947:1:2"),
+            ("movie", ""),
+        ] {
+            assert_eq!(ciel_doplnku(typ, id), None, "{typ} {id}");
+        }
+    }
+
+    #[test]
+    fn pozrete_dlzka_z_textu() {
+        let min = |m: u64| Some(m * 60_000);
+        assert_eq!(dlzka_z_textu("120m"), min(120));
+        assert_eq!(dlzka_z_textu("136 min"), min(136));
+        assert_eq!(dlzka_z_textu("2h 16min"), min(136));
+        assert_eq!(dlzka_z_textu("1 h 30 m"), min(90));
+        assert_eq!(dlzka_z_textu("PT2H16M"), min(136));
+        assert_eq!(dlzka_z_textu("45"), min(45));
+        assert_eq!(dlzka_z_textu("1,5 hod"), min(90));
+        assert_eq!(dlzka_z_textu(" 55 minút "), min(55));
+        for t in ["", "N/A", "dlhý", "0 min", "12 h", "2h abc", "–", "120 km"] {
+            assert_eq!(dlzka_z_textu(t), None, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn pozrete_percenta_z_riadkov_prehravaca() {
+        let riadky = [
+            "S3_PRIEBEH udalost=start poloha_ms=0",
+            "FILM obraz 1920x1080",
+            "S3_PRIEBEH udalost=progress poloha_ms=1800000",
+            "S3_ZMENA poloha_ms=1900000 zvuk=1",
+            "S3_PRIEBEH udalost=stop poloha_ms=5400000",
+        ];
+        // posledná poloha z riadkov priebehu (nie zo S3_ZMENA)
+        assert_eq!(percenta_po_filme(riadky, 6_000_000), Some(90.0));
+        assert_eq!(percenta_po_filme(riadky[..3].iter().copied(), 6_000_000), Some(30.0));
+        // za koncom dĺžky z podrobností najviac 100 %
+        assert_eq!(percenta_po_filme(riadky, 3_000_000), Some(100.0));
+        assert_eq!(percenta_po_filme(["FILM_CHYBA x"], 6_000_000), None);
+        assert_eq!(percenta_po_filme(riadky, 0), None);
+    }
+
+    #[test]
+    fn pozrete_doplnku_z_podrobnosti_a_debug_bez_titulu() {
+        let meta = |dlzka: Option<&str>| lyra_doplnky::Meta {
+            id: "tt0133093".into(),
+            typ: "movie".into(),
+            nazov: "Tajný titul".into(),
+            plagat: None,
+            tvar_plagatu: lyra_doplnky::TvarPlagatu::default(),
+            pozadie: None,
+            logo: None,
+            popis: None,
+            roky: None,
+            vydane: None,
+            zanre: Vec::new(),
+            reziseri: Vec::new(),
+            obsadenie: Vec::new(),
+            hodnotenie: None,
+            dlzka: dlzka.map(str::to_string),
+            jazyk: None,
+            krajina: None,
+            videa: Vec::new(),
+            predvolene_video: None,
+            zive: false,
+            program: false,
+        };
+        let p = PozreteDoplnku::nove("movie", "tt0133093", Some(&meta(Some("136 min")))).unwrap();
+        assert_eq!(p.dlzka_ms, 136 * 60_000);
+        assert_eq!(p.titul, crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))));
+        let d = format!("{p:?}");
+        assert!(!d.contains("tt0133093") && !d.contains("Tajný"), "{d}");
+        // bez dĺžky, bez podrobností alebo bez známeho identifikátora → nič
+        assert_eq!(PozreteDoplnku::nove("movie", "tt0133093", Some(&meta(None))), None);
+        assert_eq!(PozreteDoplnku::nove("movie", "tt0133093", None), None);
+        assert_eq!(PozreteDoplnku::nove("movie", "kitsu:1", Some(&meta(Some("136 min")))), None);
+    }
+
+    /// Vlákno s doplnkom (manifest) – vráti verziu riadkov prehľadu.
+    fn vlakno_s_doplnkom(
+        p: &crate::s3::Priecinok,
+        s: &Pamat,
+    ) -> (Sender<PrikazVlakna>, Receiver<SpravaVlakna>, u64) {
+        let (tx, rx) = vlakno(p, s, false);
+        tx.send(PrikazVlakna::Nacitaj).unwrap();
+        po(&rx, je_zoznam);
+        tx.send(PrikazVlakna::Pridaj(MANIFEST_URL.into())).unwrap();
+        let (v, _) = po(&rx, je_zoznam);
+        let SpravaVlakna::Zoznam { verzia, .. } = v[0] else { panic!() };
+        (tx, rx, verzia)
+    }
+
+    /// Prúdy titulu `id` z riadku prehľadu, potom úloha prvého prúdu – vráti pozreté z úlohy a záznam.
+    fn uloha_s_pozretym(
+        tx: &Sender<PrikazVlakna>,
+        rx: &Receiver<SpravaVlakna>,
+        verzia: u64,
+        poradie: u64,
+        riadok: usize,
+        id: &str,
+    ) -> (Option<PozreteDoplnku>, Vec<String>) {
+        tx.send(PrikazVlakna::Prudy {
+            poradie,
+            verzia,
+            vysledky: false,
+            riadok,
+            id: id.into(),
+            jazyk: Jazyk::Sk,
+        })
+        .unwrap();
+        let (_, mut z) = po(rx, |m| matches!(m, SpravaVlakna::PrudyHotovo { .. }));
+        tx.send(PrikazVlakna::Prehraj { poradie, index: 0 }).unwrap();
+        let (v, z2) = po(rx, |m| matches!(m, SpravaVlakna::Uloha { .. }));
+        z.extend(z2);
+        let Some(SpravaVlakna::Uloha { pozrete, .. }) = v.into_iter().last() else { panic!() };
+        (pozrete, z)
+    }
+
+    #[test]
+    fn vlakno_pozrete_film_a_diel() {
+        let p = priecinok("pozrete");
+        let s = server();
+        let prud = r#"{"streams":[{"name":"1080p","url":"https://cdn.test/tajny-token-123/f.mkv"}]}"#;
+        s.odpovedz(&format!("{ZAKLAD}/stream/movie/tt0133093.json"), 200, prud);
+        s.odpovedz(
+            &format!("{ZAKLAD}/meta/movie/tt0133093.json"),
+            200,
+            r#"{"meta":{"id":"tt0133093","type":"movie","name":"Film","runtime":"2h 16min"}}"#,
+        );
+        // film bez dĺžky v podrobnostiach (podrobnosti nikto nemá – 404)
+        s.odpovedz(&format!("{ZAKLAD}/stream/movie/tt0000002.json"), 200, prud);
+        // seriál s predvoleným dielom a dĺžkou dielu v podrobnostiach
+        s.odpovedz(
+            &format!("{ZAKLAD}/meta/series/tt0944947.json"),
+            200,
+            r#"{"meta":{"id":"tt0944947","type":"series","name":"Seriál","runtime":"55 min",
+                "videos":[{"id":"tt0944947:1:1","season":1,"episode":1},{"id":"tt0944947:1:2","season":1,"episode":2}],
+                "behaviorHints":{"defaultVideoId":"tt0944947:1:2"}}}"#,
+        );
+        s.odpovedz(&format!("{ZAKLAD}/stream/series/tt0944947:1:2.json"), 200, prud);
+        let (tx, rx, verzia) = vlakno_s_doplnkom(&p, &s);
+        // film: IMDb z identifikátora, dĺžka z podrobností (vypýtané až po prúdoch)
+        let (pz, z) = uloha_s_pozretym(&tx, &rx, verzia, 1, 0, "tt0133093");
+        let pz = pz.expect("pozreté filmu");
+        assert_eq!(pz.titul, crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))));
+        assert_eq!(pz.dlzka_ms, 136 * 60_000);
+        assert!(z.iter().any(|t| t == "doplnky: pozreté – titul rozpoznaný"), "{z:?}");
+        let ziadosti = s.ziadosti();
+        let i_prudy = ziadosti.iter().position(|u| u.ends_with("/stream/movie/tt0133093.json")).unwrap();
+        let i_meta = ziadosti.iter().position(|u| u.ends_with("/meta/movie/tt0133093.json")).unwrap();
+        assert!(i_prudy < i_meta, "podrobnosti až po prúdoch");
+        // film bez dĺžky → nehlási sa
+        let (pz, z) = uloha_s_pozretym(&tx, &rx, verzia, 2, 0, "tt0000002");
+        assert!(pz.is_none());
+        assert!(z.iter().any(|t| t.contains("bez dĺžky")), "{z:?}");
+        // diel seriálu (riadok 1 = series): predvolený diel, podrobnosti len raz
+        let pred = s.ziadosti().iter().filter(|u| u.contains("/meta/series/tt0944947")).count();
+        let (pz, _) = uloha_s_pozretym(&tx, &rx, verzia, 3, 1, "tt0944947");
+        let pz = pz.expect("pozreté dielu");
+        assert_eq!(
+            pz.titul,
+            crate::pozrete::Titul::Ciel(Ciel::Diel {
+                serial: Identifikatory::imdb("tt0944947"),
+                sezona: 1,
+                cislo: 2
+            })
+        );
+        assert_eq!(pz.dlzka_ms, 55 * 60_000);
+        assert_eq!(s.ziadosti().iter().filter(|u| u.contains("/meta/series/tt0944947")).count(), pred + 1);
+        // nový zoznam prúdov (iné poradie) bez prehrateľného prúdu – staré pozreté neostane
+        tx.send(PrikazVlakna::Prudy {
+            poradie: 4,
+            verzia,
+            vysledky: false,
+            riadok: 0,
+            id: "tt1".into(),
+            jazyk: Jazyk::Sk,
+        })
+        .unwrap();
+        po(&rx, |m| matches!(m, SpravaVlakna::PrudyHotovo { .. }));
+        tx.send(PrikazVlakna::Prehraj { poradie: 4, index: 0 }).unwrap();
+        let (v, _) = po(&rx, |m| matches!(m, SpravaVlakna::Uloha { .. }));
+        assert!(matches!(v.last(), Some(SpravaVlakna::Uloha { pozrete: None, .. })), "{v:?}");
+        let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    #[test]
+    fn relacia_prehraj_s_pozretym() {
+        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        r.sprava(zoznam(1, 1, 1, true));
+        r.sprava(SpravaVlakna::Polozky {
+            verzia: 1,
+            ziadost: ZiadostRiadku { riadok: 0, zaner: None, od: 0 },
+            polozky: karty(1),
+            koniec: true,
+        });
+        r.kluc(Kluc::Ok);
+        let poradie = r.poradie;
+        let u = lyra_prud::UlohaS3 {
+            adresa: "https://x.test/f.mkv".into(),
+            hls: false,
+            dlzka_ms: None,
+            pokracovat_ms: None,
+            posun_prudu_ms: None,
+            useky: Vec::new(),
+            dalsi_diel: false,
+            popis: Default::default(),
+            velkost_titulkov: 1,
+        };
+        let pz = PozreteDoplnku {
+            titul: crate::pozrete::Titul::Ciel(Ciel::Film(Identifikatory::imdb("tt0133093"))),
+            dlzka_ms: 6_000_000,
+        };
+        let v =
+            r.sprava(SpravaVlakna::Uloha { poradie, uloha: Box::new(u.clone()), pozrete: Some(pz.clone()) });
+        let KrokDoplnkov::Prehraj(_, Some(p)) = v.krok else { panic!("{:?}", v.krok) };
+        assert_eq!(p, pz);
+        // krok ani správa v `Debug` titul neukážu
+        let d = format!("{:?}", KrokDoplnkov::Prehraj(Box::new(u), Some(pz)));
+        assert!(!d.contains("tt0133093"), "{d}");
     }
 
     fn vzhlad() -> orchidea_tv::kreslenie::Vzhlad<'static> {
