@@ -433,6 +433,34 @@ impl ZoznamStanic {
         v
     }
 
+    /// H45 (A): zabudne, ktoré logá si už vypýtala – ďalšie [`potrebne_loga`](Self::potrebne_loga) vráti **všetky**
+    /// chýbajúce viditeľné v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo po posune už nie je potrebné. Logá, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti_log(&mut self) {
+        self.vyziadane_loga.clear();
+    }
+
+    /// H45 (A): stanice s logom, ktoré ešte nie je, na strane **pod** a **nad** viditeľnou (v tomto poradí) – hostiteľ
+    /// ich načíta za viditeľnými, aby pri rýchlom pohybe boli hotové. Nič neoznačí ako vypýtané.
+    pub fn loga_okolia(&self) -> Vec<usize> {
+        if !self.vidno_stanice() {
+            return Vec::new();
+        }
+        let n = self.pocet_riadkov_stanic();
+        let (od, po) = (self.prva_stanica, (self.prva_stanica + n).min(self.filter.len()));
+        let pod = self.filter.iter().skip(po).take(n);
+        let od = od.min(self.filter.len());
+        let nad = self.filter[od.saturating_sub(n)..od].iter().rev();
+        pod.chain(nad).copied().filter(|&i| self.u.stanice[i].logo && !self.loga.contains_key(&i)).collect()
+    }
+
+    /// H45 (A): obdĺžnik loga v riadku stanice (body 1920 × 1080: šírka, výška) – logo 16 : 9 na výšku riadka.
+    /// Hostiteľ pýta logá tejto veľkosti (krát mierka), kreslenie ich už nezmenšuje.
+    pub fn rozmer_loga(&self) -> (f32, f32) {
+        let lh = self.roz.riadok_stanice - 2.0 * self.stupnica.rozmer(12.0);
+        (lh * 16.0 / 9.0, lh)
+    }
+
     fn posun_do_pohladu(&mut self) {
         let n = self.pocet_riadkov_stanic();
         if self.stanica_i < self.prva_stanica {
@@ -977,6 +1005,8 @@ impl ZoznamStanic {
             if let Some(p) = self.loga.get(&i) {
                 let m = (lw / p.w as f32).min(lh / p.h as f32);
                 let (pw, ph) = (p.w as f32 * m, p.h as f32 * m);
+                // H45 (A): logo s priehľadnosťou zložené na podklad (inak by priehľadné miesta boli čierne)
+                let p = crate::s3::na_podklad(p, zmiesaj(t.plocha_vyssia, t.okolie, 40));
                 k.obraz(&p.body, p.w, p.h, x + (lw - pw) / 2.0, ly + (lh - ph) / 2.0, pw, ph, 0.0);
             }
             x += lw + r(20.0);

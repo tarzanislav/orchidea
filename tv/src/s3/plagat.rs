@@ -65,6 +65,61 @@ fn na_body(o: &Obraz) -> Option<Plagat> {
     Some(Plagat { body, w: o.sirka, h: o.vyska })
 }
 
+/// H45 (A): obrázok má priehľadné body. Logá staníc zo služby plagátov KLÍČA nesú priehľadnosť v **hornom bajte**
+/// bodu (`(255 − α) << 24`, farba zložená na čiernu v lineárnom svetle); plagát bez alfy má horný bajt 0.
+pub fn ma_priehladnost(p: &Plagat) -> bool {
+    p.body.iter().any(|b| b >> 24 != 0)
+}
+
+/// H45 (A): obrázok s priehľadnosťou ([`ma_priehladnost`]) zložený na jednofarebný podklad `podklad` (0xRRGGBB)
+/// v lineárnom svetle – výsledok je nepriehľadný, pre `Kreslic::obraz`. Nepriehľadné body sa len skopírujú, úplne
+/// priehľadné dostanú podklad (logo má väčšinou len tieto dva druhy – výpočet len na hranách). Bez priehľadnosti
+/// vráti pôvodný obrázok bez kópie.
+pub fn na_podklad(p: &Plagat, podklad: u32) -> std::borrow::Cow<'_, Plagat> {
+    if !ma_priehladnost(p) {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let (lin, srgb) = tabulky_svetla();
+    let podklad = podklad & 0xFF_FF_FF;
+    let lp = [16, 8, 0].map(|s| lin[((podklad >> s) & 0xFF) as usize] as u32);
+    let body = p
+        .body
+        .iter()
+        .map(|&b| match b >> 24 {
+            0 => b,
+            255 => podklad,
+            t => {
+                let k = |i: usize, s: u32| {
+                    let l = lp[i] * t / 255 + lin[((b >> s) & 0xFF) as usize] as u32;
+                    srgb[(l >> 4).min(4095) as usize] as u32
+                };
+                (k(0, 16) << 16) | (k(1, 8) << 8) | k(2, 0)
+            }
+        })
+        .collect();
+    std::borrow::Cow::Owned(Plagat { body, w: p.w, h: p.h })
+}
+
+/// sRGB 8 b → lineárne 0–65535 a lineárne 12 b → sRGB 8 b (IEC 61966-2-1).
+fn tabulky_svetla() -> &'static ([u16; 256], [u8; 4096]) {
+    static T: std::sync::OnceLock<([u16; 256], [u8; 4096])> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut lin = [0u16; 256];
+        for (i, x) in lin.iter_mut().enumerate() {
+            let c = i as f64 / 255.0;
+            let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            *x = (l * 65535.0).round() as u16;
+        }
+        let mut srgb = [0u8; 4096];
+        for (i, x) in srgb.iter_mut().enumerate() {
+            let l = (i as f64 + 0.5) / 4096.0;
+            let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            *x = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        (lin, srgb)
+    })
+}
+
 /// Plagát pripravený na presný rozmer karty v obrazových bodoch `w × h`: vzorky 2 × 2 ako `Kreslic::obraz`, takže
 /// nakreslenie pripraveného obrazu 1 : 1 na celé body dá **bod po bode to isté** ako nakreslenie pôvodného –
 /// ale vnútro karty sa len kopíruje (knižnica S3 na 02: 270–300 ms na kláves, väčšinu brali plagáty).
@@ -170,6 +225,25 @@ mod skusky {
             .collect();
         let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
         png::zapis(&o, &png::NastaveniePng::default()).unwrap()
+    }
+
+    #[test]
+    fn logo_s_priehladnostou_na_podklad() {
+        // H45: nepriehľadný, úplne priehľadný a polopriehľadný biely bod (farba zložená na čiernu v lineárnom svetle:
+        // 50 % bielej = sRGB 188)
+        let p = Plagat { body: vec![0x00_12_34_56, 0xFF_00_00_00, 0x80_BC_BC_BC], w: 3, h: 1 };
+        assert!(ma_priehladnost(&p));
+        let q = na_podklad(&p, 0x20_40_60);
+        assert_eq!(q.body[0], 0x12_34_56);
+        assert_eq!(q.body[1], 0x20_40_60);
+        // na čiernej ostane 188, na bielej biela (lineárne: 0,5 · 1 + 0,5 = 1)
+        assert_eq!(na_podklad(&p, 0).body[2], 0xBC_BC_BC);
+        let b = na_podklad(&p, 0xFF_FF_FF).body[2];
+        assert!((b & 0xFF) >= 254, "{b:06x}");
+        // obrázok bez priehľadnosti sa nekopíruje
+        let o = Plagat { body: vec![0x11_22_33; 4], w: 2, h: 2 };
+        assert!(!ma_priehladnost(&o));
+        assert!(matches!(na_podklad(&o, 0xFF), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]
