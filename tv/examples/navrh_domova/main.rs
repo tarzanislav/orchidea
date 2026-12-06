@@ -464,6 +464,36 @@ fn main() {
         o.udalost(UdalostPrudov::Hotovo);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prudy{pripona}.png"));
     }
+    // Server médií – Moje zoznamy (vymyslené zoznamy)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::s3::{DruhZoznamu, UdalostZoznamov, ZoznamTitulov, ZoznamyS3};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let z = |id: &str, meno: &str, pocet: u32, druh: DruhZoznamu, prevzaty: bool, zdielany: bool| {
+            ZoznamTitulov { id: id.into(), meno: meno.into(), pocet: Some(pocet), druh, prevzaty, zdielany }
+        };
+        let mut v_z = vec![
+            z("1", "Obľúbené", 48, DruhZoznamu::Oblubene, false, false),
+            z("2", "Chcem vidieť", 312, DruhZoznamu::ChcemVidiet, true, false),
+            z("3", "Rodinné večery", 12, DruhZoznamu::Vlastny, false, true),
+            z("4", "Klasika 80. rokov", 64, DruhZoznamu::Vlastny, true, false),
+            z("5", "Dokumenty o prírode", 23, DruhZoznamu::Vlastny, false, false),
+            z("6", "Vianoce", 9, DruhZoznamu::Vlastny, false, true),
+        ];
+        for i in 7..=20 {
+            v_z.push(z(
+                &i.to_string(),
+                &format!("Zoznam {i}"),
+                i * 3,
+                DruhZoznamu::Vlastny,
+                i % 3 == 0,
+                false,
+            ));
+        }
+        let mut o = ZoznamyS3::nova(st);
+        o.udalost(UdalostZoznamov::Zoznamy(v_z));
+        o.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("s3_zoznamy{pripona}.png"));
+    }
     // Doplnky – detail titulu so sériami a dielmi (vymyslený seriál)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::doplnky::{DetailDoplnku, DielDoplnku, UdajeDetailuDoplnku, UdalostDetailuDoplnku};

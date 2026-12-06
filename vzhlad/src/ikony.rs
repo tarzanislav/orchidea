@@ -55,10 +55,12 @@ pub enum Ikona {
     Retaz,
     NaSirku,
     NaVysku,
+    /// záložka (zoznam „chcem vidieť“)
+    Zalozka,
 }
 
 /// Všetky ikony (na list dizajnového systému a skúšky).
-pub const VSETKY: [Ikona; 48] = [
+pub const VSETKY: [Ikona; 49] = [
     Ikona::Otvorit,
     Ikona::OtocVlavo,
     Ikona::OtocVpravo,
@@ -107,6 +109,7 @@ pub const VSETKY: [Ikona; 48] = [
     Ikona::Retaz,
     Ikona::NaSirku,
     Ikona::NaVysku,
+    Ikona::Zalozka,
 ];
 
 /// Lomená čiara – body na mriežke 20 × 20.
@@ -193,6 +196,7 @@ impl Ikona {
             Ikona::Plus => "Pridať",
             Ikona::Upravy => "Úpravy",
             Ikona::Zoznam => "Zoznam",
+            Ikona::Zalozka => "Záložka",
             Ikona::Tema => "Téma vzhľadu",
             Ikona::Hviezda => "Hodnotenie",
             Ikona::HviezdaPrazdna => "Bez hodnotenia",
@@ -358,6 +362,10 @@ impl Ikona {
                 vec![(5.5, 12.8), (14.5, 12.8)],
             ],
             Ikona::Plus => vec![vec![(10.0, 4.0), (10.0, 16.0)], vec![(4.0, 10.0), (16.0, 10.0)]],
+            // záložka: pás so zárezom dole
+            Ikona::Zalozka => {
+                vec![vec![(5.5, 3.0), (14.5, 3.0), (14.5, 17.0), (10.0, 13.0), (5.5, 17.0), (5.5, 3.0)]]
+            }
             Ikona::Upravy => vec![
                 vec![(2.5, 6.0), (10.2, 6.0)],
                 vec![(13.8, 6.0), (17.5, 6.0)],

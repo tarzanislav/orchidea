@@ -29,4 +29,4 @@ pub mod zadanie;
 pub mod zoznam;
 
 pub use domov::{Domov, PrvokDomova};
-pub use udalosti::{Akcia, Kluc, PocasieDomova, UdajeDomova, Udalost};
+pub use udalosti::{Akcia, Kluc, Mys, PocasieDomova, UdajeDomova, Udalost};

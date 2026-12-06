@@ -19,6 +19,7 @@ pub mod plagat;
 pub mod prepojenie;
 pub mod titulky;
 pub mod titulky_pgs;
+pub mod zoznamy;
 
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, UdalostDetailuS3, Zona as ZonaDetailu};
@@ -37,6 +38,10 @@ pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
 pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepojenia};
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;
+pub use zoznamy::{
+    CielZoznamov, DruhZoznamu, OdozvaZoznamov, PrikazZoznamov, UdalostZoznamov, ZameranieZoznamov,
+    ZoznamTitulov, ZoznamyS3,
+};
 
 use crate::navigacia::Obdlznik;
 

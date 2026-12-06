@@ -30,6 +30,20 @@ pub enum Kluc {
     Zmaz,
 }
 
+/// Udalosť myši na obrazovke TV (súradnice v bodoch 1920 × 1080, pri 4K prepočíta hostiteľ) – KLÍČ ju prepošle
+/// z evdev (A, H39) obrazovke, ktorá ju vie spracovať (zatiaľ Moje zoznamy servera médií).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mys {
+    /// kurzor sa pohol – prvok pod ním dostane zameranie (pri ťahaní posuvníka posun)
+    Pohyb { x: f32, y: f32 },
+    /// ľavé tlačidlo stlačené (na prvku = OK, na posuvníku = začiatok ťahania)
+    Stlacenie { x: f32, y: f32 },
+    /// ľavé tlačidlo pustené (koniec ťahania)
+    Pustenie { x: f32, y: f32 },
+    /// koliesko – kladné nadol, v riadkoch (jeden zárez = 1)
+    Koliesko { riadky: i32 },
+}
+
 /// Miestny čas (z hodín systému, SNTP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cas {
