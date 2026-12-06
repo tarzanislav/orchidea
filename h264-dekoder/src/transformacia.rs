@@ -1,21 +1,81 @@
-//! Škálovanie a spätná transformácia (8.5): bloky 4 × 4 (8.5.12), DC jasu Intra_16x16 (8.5.10) a DC farby
-//! 4:2:0 (8.5.11), QP farby (tab. 8-15). Zatiaľ ploché matice kvantovania (weightScale = 16).
+//! Škálovanie a spätná transformácia (8.5): bloky 4 × 4 (8.5.12) a 8 × 8 (8.5.13), DC jasu Intra_16x16
+//! (8.5.10) a DC farby 4:2:0 (8.5.11), QP farby (tab. 8-15), matice kvantovania (weightScale, 8.5.9).
+
+use orchidea_h264::parametre::Matice;
 
 /// Poradie cik-cak 4 × 4 pre snímky (8.5.6, tab. 8-13): index skenovania → index v rastri (y · 4 + x).
 pub const CIK_CAK_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
-/// normAdjust4x4 – hodnoty v (8-315): stĺpce pre polohy (párna, párna), (nepárna, nepárna), ostatné.
-const V: [[i32; 3]; 6] = [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]];
+/// Poradie cik-cak 8 × 8 pre snímky (8.5.7, tab. 8-14): index skenovania → index v rastri (y · 8 + x).
+pub const CIK_CAK_8X8: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7,
+    14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39,
+    46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
 
-/// LevelScale4x4(m, i, j) pri plochej matici (weightScale 16).
-pub fn level_scale(m: usize, poloha: usize) -> i32 {
-    let (i, j) = (poloha / 4, poloha % 4);
-    let k = match (i % 2, j % 2) {
+/// normAdjust4x4 – hodnoty v (8-315): stĺpce pre polohy (párna, párna), (nepárna, nepárna), ostatné.
+const V4: [[i32; 3]; 6] =
+    [[10, 16, 13], [11, 18, 14], [13, 20, 16], [14, 23, 18], [16, 25, 20], [18, 29, 23]];
+
+/// normAdjust8x8 – hodnoty v (8-318).
+const V8: [[i32; 6]; 6] = [
+    [20, 18, 32, 19, 25, 24],
+    [22, 19, 35, 21, 28, 26],
+    [26, 23, 42, 24, 33, 31],
+    [28, 25, 45, 26, 35, 33],
+    [32, 28, 51, 30, 40, 38],
+    [36, 32, 58, 34, 46, 43],
+];
+
+fn norm4(m: usize, i: usize, j: usize) -> i32 {
+    V4[m][match (i % 2, j % 2) {
         (0, 0) => 0,
         (1, 1) => 1,
         _ => 2,
+    }]
+}
+
+fn norm8(m: usize, i: usize, j: usize) -> i32 {
+    let k = match (i % 4, j % 4) {
+        (0, 0) => 0,
+        (1 | 3, 1 | 3) => 1,
+        (2, 2) => 2,
+        (0, 1 | 3) | (1 | 3, 0) => 3,
+        (0, 2) | (2, 0) => 4,
+        _ => 5,
     };
-    16 * V[m][k]
+    V8[m][k]
+}
+
+/// LevelScale4x4 a LevelScale8x8 (8-315 až 8-319) pre všetky matice: [matica][qP % 6][poloha v rastri].
+/// Matice 4 × 4: 0–2 vnútro Y, Cb, Cr; 3–5 medzi Y, Cb, Cr. Matice 8 × 8: 0 vnútro Y, 1 medzi Y.
+#[derive(Debug, Clone)]
+pub struct Kvantovanie {
+    pub ls4: [[[i32; 16]; 6]; 6],
+    pub ls8: [[[i32; 64]; 6]; 2],
+}
+
+impl Kvantovanie {
+    pub fn nove(matice: Option<&Matice>) -> Kvantovanie {
+        let ploche = Matice::ploche();
+        let mt = matice.unwrap_or(&ploche);
+        let mut k = Kvantovanie { ls4: [[[0; 16]; 6]; 6], ls8: [[[0; 64]; 6]; 2] };
+        for (i, ls) in k.ls4.iter_mut().enumerate() {
+            for (m, r) in ls.iter_mut().enumerate() {
+                for (s, &p) in CIK_CAK_4X4.iter().enumerate() {
+                    r[p] = i32::from(mt.m4[i][s]) * norm4(m, p / 4, p % 4);
+                }
+            }
+        }
+        for (i, ls) in k.ls8.iter_mut().enumerate() {
+            for (m, r) in ls.iter_mut().enumerate() {
+                for (s, &p) in CIK_CAK_8X8.iter().enumerate() {
+                    r[p] = i32::from(mt.m8[i][s]) * norm8(m, p / 8, p % 8);
+                }
+            }
+        }
+        k
+    }
 }
 
 /// QPc z qPi (tab. 8-15).
@@ -33,18 +93,27 @@ fn orez(v: i64) -> i32 {
     v.clamp(-HRANICA, HRANICA) as i32
 }
 
-/// Škálovanie koeficientov bloku 4 × 4 v rastri (8.5.12.1); `dc` = už škálovaný DC (Intra_16x16, farba).
-pub fn skaluj_4x4(c: &mut [i32; 16], qp: i32, dc: Option<i32>) {
-    let (m, e) = ((qp % 6) as usize, i64::from(qp / 6));
+/// Škálovanie koeficientov bloku 4 × 4 v rastri (8.5.12.1) s LevelScale4x4 `ls`; `dc` = už škálovaný DC.
+pub fn skaluj_4x4(c: &mut [i32; 16], qp: i32, dc: Option<i32>, ls: &[[i32; 16]; 6]) {
+    let (l, e) = (&ls[(qp % 6) as usize], i64::from(qp / 6));
     for (p, v) in c.iter_mut().enumerate() {
         if p == 0 && dc.is_some() {
             continue;
         }
-        let s = i64::from(*v) * i64::from(level_scale(m, p));
+        let s = i64::from(*v) * i64::from(l[p]);
         *v = orez(if qp >= 24 { s << (e - 4) } else { (s + (1 << (3 - e))) >> (4 - e) });
     }
     if let Some(d) = dc {
         c[0] = d;
+    }
+}
+
+/// Škálovanie koeficientov bloku 8 × 8 v rastri (8.5.13.1).
+pub fn skaluj_8x8(c: &mut [i32; 64], qp: i32, ls: &[[i32; 64]; 6]) {
+    let (l, e) = (&ls[(qp % 6) as usize], i64::from(qp / 6));
+    for (p, v) in c.iter_mut().enumerate() {
+        let s = i64::from(*v) * i64::from(l[p]);
+        *v = orez(if qp >= 36 { s << (e - 6) } else { (s + (1 << (5 - e))) >> (6 - e) });
     }
 }
 
@@ -71,8 +140,44 @@ pub fn transformuj_4x4(d: &mut [i32; 16]) {
     }
 }
 
-/// DC jasu Intra_16x16 (8.5.10): Hadamardova transformácia matice 4 × 4 (raster blokov 4 × 4) a škálovanie.
-pub fn dc_jasu(c: &mut [i32; 16], qp: i32) {
+/// Jednorozmerná transformácia 8 bodov (8-325 až 8-348).
+fn riadok8(d: [i32; 8]) -> [i32; 8] {
+    let e0 = d[0] + d[4];
+    let e1 = -d[3] + d[5] - d[7] - (d[7] >> 1);
+    let e2 = d[0] - d[4];
+    let e3 = d[1] + d[7] - d[3] - (d[3] >> 1);
+    let e4 = (d[2] >> 1) - d[6];
+    let e5 = -d[1] + d[7] + d[5] + (d[5] >> 1);
+    let e6 = d[2] + (d[6] >> 1);
+    let e7 = d[3] + d[5] + d[1] + (d[1] >> 1);
+    let f0 = e0 + e6;
+    let f1 = e1 + (e7 >> 2);
+    let f2 = e2 + e4;
+    let f3 = e3 + (e5 >> 2);
+    let f4 = e2 - e4;
+    let f5 = (e3 >> 2) - e5;
+    let f6 = e0 - e6;
+    let f7 = e7 - (e1 >> 2);
+    [f0 + f7, f2 + f5, f4 + f3, f6 + f1, f6 - f1, f4 - f3, f2 - f5, f0 - f7]
+}
+
+/// Spätná transformácia 8 × 8 (8.5.13.2) – výsledok r = (m + 32) >> 6 v rastri.
+pub fn transformuj_8x8(d: &mut [i32; 64]) {
+    for i in 0..8 {
+        let r = riadok8(std::array::from_fn(|j| d[i * 8 + j]));
+        d[i * 8..i * 8 + 8].copy_from_slice(&r);
+    }
+    for j in 0..8 {
+        let s = riadok8(std::array::from_fn(|i| d[i * 8 + j]));
+        for (i, v) in s.iter().enumerate() {
+            d[i * 8 + j] = (v + 32) >> 6;
+        }
+    }
+}
+
+/// DC jasu Intra_16x16 (8.5.10): Hadamardova transformácia matice 4 × 4 (raster blokov 4 × 4) a škálovanie
+/// s LevelScale4x4(qP % 6, 0, 0) matice vnútro Y.
+pub fn dc_jasu(c: &mut [i32; 16], qp: i32, ls: &[[i32; 16]; 6]) {
     let mut f = [0i64; 16];
     // riadky
     for i in 0..4 {
@@ -82,29 +187,30 @@ pub fn dc_jasu(c: &mut [i32; 16], qp: i32) {
         f[i * 4 + 2] = r[0] - r[1] - r[2] + r[3];
         f[i * 4 + 3] = r[0] - r[1] + r[2] - r[3];
     }
-    let ls = i64::from(level_scale((qp % 6) as usize, 0));
+    let l = i64::from(ls[(qp % 6) as usize][0]);
     let e = i64::from(qp / 6);
     for j in 0..4 {
         let (a, b, cc, d) = (f[j], f[4 + j], f[8 + j], f[12 + j]);
         let g = [a + b + cc + d, a + b - cc - d, a - b - cc + d, a - b + cc - d];
         for (i, v) in g.iter().enumerate() {
-            let s = v * ls;
+            let s = v * l;
             c[i * 4 + j] = orez(if qp >= 36 { s << (e - 6) } else { (s + (1 << (5 - e))) >> (6 - e) });
         }
     }
 }
 
-/// DC farby 4:2:0 (8.5.11.1, 8.5.11.2): matica 2 × 2 a škálovanie (qP = QP'c).
-pub fn dc_farby(c: &mut [i32; 4], qp: i32) {
+/// DC farby 4:2:0 (8.5.11.1, 8.5.11.2): matica 2 × 2 a škálovanie (qP = QP'c) s LevelScale4x4 matice farby.
+pub fn dc_farby(c: &mut [i32; 4], qp: i32, ls: &[[i32; 16]; 6]) {
+    let k: [i64; 4] = c.map(i64::from);
     let f = [
-        c[0] + c[1] + c[2] + c[3],
-        c[0] - c[1] + c[2] - c[3],
-        c[0] + c[1] - c[2] - c[3],
-        c[0] - c[1] - c[2] + c[3],
+        k[0] + k[1] + k[2] + k[3],
+        k[0] - k[1] + k[2] - k[3],
+        k[0] + k[1] - k[2] - k[3],
+        k[0] - k[1] - k[2] + k[3],
     ];
-    let ls = level_scale((qp % 6) as usize, 0);
+    let l = i64::from(ls[(qp % 6) as usize][0]);
     for (v, f) in c.iter_mut().zip(f) {
-        *v = ((f * ls) << (qp / 6)) >> 5;
+        *v = orez(((f * l) << (qp / 6)) >> 5);
     }
 }
 
@@ -127,5 +233,22 @@ mod skusky {
         d[0] = 64;
         transformuj_4x4(&mut d);
         assert!(d.iter().all(|&v| v == 1));
+        let mut d = [0i32; 64];
+        d[0] = 64;
+        transformuj_8x8(&mut d);
+        assert!(d.iter().all(|&v| v == 1));
+    }
+
+    /// Poradie cik-cak 8 × 8 je permutácia a ploché matice dávajú 16 · normAdjust.
+    #[test]
+    fn cik_cak_a_matice() {
+        let mut v = CIK_CAK_8X8.to_vec();
+        v.sort_unstable();
+        assert_eq!(v, (0..64).collect::<Vec<_>>());
+        let k = Kvantovanie::nove(None);
+        assert_eq!(
+            (k.ls4[0][0][0], k.ls4[3][5][5], k.ls8[1][0][0], k.ls8[0][5][9]),
+            (160, 464, 320, 16 * 32)
+        );
     }
 }

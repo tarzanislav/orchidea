@@ -4,8 +4,8 @@ name: H.264 – rozbor a vlastný dekodér
 # h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
 # - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
-#   Sada rastie s krokmi H2 (zatiaľ H2a–H2d: rezy I, P a B, CAVLC, transformácia 4 × 4, odblokovanie,
-#   priama predikcia, bipredikcia, vážená predikcia).
+#   Sada rastie s krokmi H2 (zatiaľ H2a–H2e: CAVLC – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená
+#   predikcia, profil High s transformáciou 8 × 8 a maticami kvantovania).
 on:
   push:
     paths:
@@ -114,4 +114,18 @@ jobs:
           over b_fade  -i "testsrc2=size=352x288:rate=25,fade=out:5:15" -frames:v 25 $m -x264-params bframes=2:weightp=2:weightb=1:ref=3:direct=spatial
           over b_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 20 $m -crf 25 -x264-params bframes=2:slices=4:direct=temporal:ref=2
           over b_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=20:allf=t" -frames:v 20 $m -crf 18 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          # H2e: profil High s CAVLC (transformácia 8 × 8, Intra 8 × 8, matice kvantovania)
+          h="-c:v libx264 -profile:v high -coder 0"
+          q4i=$(python3 -c "print(','.join(str(6+i*3) for i in range(16)))")
+          q4p=$(python3 -c "print(','.join(str(30-i) for i in range(16)))")
+          q8i=$(python3 -c "print(','.join(str(8+(i%13)*4) for i in range(64)))")
+          q8p=$(python3 -c "print(','.join(str(40-(i%9)*3) for i in range(64)))")
+          over h_i     -i testsrc2=size=352x288:rate=25 -frames:v 3 $h -x264-params keyint=1
+          over h_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $h -x264-params bframes=0:ref=3
+          over h_b     -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $h -crf 24 -x264-params bframes=3:ref=3:b-pyramid=normal:direct=auto:weightb=1:weightp=2
+          over h_jvt   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $h -x264-params bframes=2:ref=2:cqm=jvt
+          over h_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $h -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
+          over h_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $h -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
+          over h_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003" -frames:v 20 $h -crf 23 -x264-params bframes=3:ref=3
+          over h_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=25:allf=t" -frames:v 12 $h -crf 16 -x264-params bframes=3:ref=3:partitions=all:direct=auto
           exit $zle

@@ -1,8 +1,10 @@
 //! **Vlastný softvérový dekodér H.264 (AVC)** podľa ITU-T H.264 – pre 06 RPi 5 a krabičky bez hardvérového
 //! dekodéra H.264. Rozhranie snímok bude rovnaké ako pri `hevc-dekoder` (`zapis_nv12`, `id_paketu`, `popis`).
 //!
-//! Stav: krok H2a – rezy I s CAVLC: entropické dekódovanie ([`cavlc`]), makrobloky ([`makroblok`]),
-//! vnútrosnímková predikcia ([`intra`]), škálovanie a spätná transformácia ([`transformacia`]).
+//! Stav (6. 12.): krok H2 – CAVLC úplne pre profily Baseline (bez FMO/ASO), Main a High s 8 bitmi 4:2:0 a
+//! snímkami: rezy I, P, B ([`makroblok`], [`pohyb`]), vnútrosnímková predikcia 4 × 4, 8 × 8, 16 × 16 ([`intra`]),
+//! interpolácia ([`inter`]), priama, dvojsmerná a vážená predikcia, transformácie 4 × 4 a 8 × 8 s maticami
+//! kvantovania ([`transformacia`]), odblokovanie ([`odblokovanie`]). Chýba CABAC, polia/MBAFF, viac bitov.
 
 pub mod cavlc;
 pub mod dekoder;
