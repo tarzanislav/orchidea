@@ -238,8 +238,11 @@ fn filtruj(s: &mut [u8], i: usize, krok: usize, bs: u8, alfa: i32, beta: i32, tc
     }
 }
 
+/// Prahy α, β a tC0 pre bS 1–3.
+type Prahy = (i32, i32, [i32; 3]);
+
 /// Prahy (α, β, tC0 pre bS 1–3) pre priemerný QP a posuny rezu.
-fn prahy(qp_p: i32, qp_q: i32, par: &ParametreRezu) -> (i32, i32, [i32; 3]) {
+fn prahy(qp_p: i32, qp_q: i32, par: &ParametreRezu) -> Prahy {
     let qav = (qp_p + qp_q + 1) >> 1;
     let ia = (qav + par.posun_a).clamp(0, 51) as usize;
     let ib = (qav + par.posun_b).clamp(0, 51) as usize;
@@ -365,11 +368,20 @@ fn filtruj_usek(
     par: &ParametreRezu,
     farba: bool,
 ) {
+    // prahy sa prepočítajú len pri zmene QP makrobloku p
+    let mut posledne: Option<(i32, Prahy)> = None;
     for (k, (&b, &qpp)) in bs.iter().zip(qp_p).enumerate() {
         if b == 0 {
             continue;
         }
-        let (alfa, beta, tc0) = prahy(qpp, qp_q, par);
+        let (alfa, beta, tc0) = match posledne {
+            Some((q, t)) if q == qpp => t,
+            _ => {
+                let t = prahy(qpp, qp_q, par);
+                posledne = Some((qpp, t));
+                t
+            }
+        };
         let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
         filtruj(rov, i0 + k * posun, krok, b, alfa, beta, t, farba);
     }
@@ -407,7 +419,12 @@ fn odblokuj_mb_mbaff(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], si
                 (true, _) => (la + sm, rr / 2),
             };
             pm[k] = m;
-            bs[k] = sila_mbaff(&mapa[m], (pr / 4) * 4 + 3, q, (k / 4) * 4, true, true, zmiesana);
+            // páry rovnakého druhu: bS po blokoch 4 × 4 (riadky k a p0 v tom istom bloku)
+            bs[k] = if !zmiesana && k % 4 != 0 {
+                bs[k - 1]
+            } else {
+                sila_mbaff(&mapa[m], (pr / 4) * 4 + 3, q, (k / 4) * 4, true, true, zmiesana)
+            };
         }
         let qpp: [i32; 16] = std::array::from_fn(|k| mapa[pm[k]].qp);
         filtruj_usek(&mut s.y, yi * w + xi, dy * w, 1, &bs, &qpp, q.qp, par, false);
