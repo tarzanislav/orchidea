@@ -243,6 +243,8 @@ struct Zvuk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaketTitulkov {
     pub pts_ns: Option<i64>,
+    /// trvanie udalosti z kontajnera (textové titulky Matrosky – `BlockDuration`), ak ho udáva
+    pub trvanie_ns: Option<i64>,
     pub data: Vec<u8>,
 }
 
@@ -484,7 +486,8 @@ impl Prehravanie {
                     t.fronta.pop_front();
                 }
                 let pts_ns = p.pts.and_then(|x| crate::cas::na_ns(x, t.zakladna));
-                t.fronta.push_back(PaketTitulkov { pts_ns, data: p.data });
+                let trvanie_ns = p.trvanie.and_then(|x| crate::cas::na_ns(x, t.zakladna));
+                t.fronta.push_back(PaketTitulkov { pts_ns, trvanie_ns, data: p.data });
             }
         }
     }
@@ -1091,7 +1094,10 @@ mod skusky {
         }
         let t = p.pakety_titulkov();
         assert!(t.len() >= 2, "{}", t.len());
-        assert_eq!(t[1], PaketTitulkov { pts_ns: Some(1_000_000_000), data: vec![0x16, 0, 1, 1] });
+        assert_eq!(
+            t[1],
+            PaketTitulkov { pts_ns: Some(1_000_000_000), trvanie_ns: None, data: vec![0x16, 0, 1, 1] }
+        );
         assert!(p.pakety_titulkov().is_empty(), "odobraté");
         for _ in 0..10 {
             let _ = p.dalsi_paket_videa().unwrap();

@@ -23,6 +23,8 @@
 //!
 //! Zostavenie: súbor `libmpv.so` s menom pre zavádzač `libmpv.so.2` (build.rs); do hybridu ide ako
 //! `HYBRID/lyra/libmpv.so.2` (R426) so značkou verzie `ORCHIDEA-LYRA-VERZIA: …`.
+//! Titulky ([`titulky`]): stopy kontajnera (text, ASS, PGS) a externé (`sub-add` – SRT, WebVTT, ASS/SSA),
+//! `sub-text` pre aplikácie, ktoré kreslia samy (media_kit), a kreslenie do snímky písmom STONKA.
 //! Záznam na štandardný chybový výstup: chyby, varovania a neznáme mená vlastností a príkazov vždy,
 //! všetko s `LYRA_MPV_ZAZNAM=1`. Dekodér: voľba `lyra-dekoder` (`auto` | `v4l2` | `skuska` | `prazdny`) alebo
 //! premenná `LYRA_MPV_DEKODER`. Zvuk: výstup ALSA (`lyra-zvuk`, Linux 64-bit), virtuálny pri `ao=null`, `aid=no`,
@@ -37,6 +39,7 @@ pub mod klient;
 pub mod kreslenie;
 pub mod prehravac;
 pub mod prikazy;
+pub mod titulky;
 pub mod video;
 pub mod vlastnosti;
 pub mod zdroj;

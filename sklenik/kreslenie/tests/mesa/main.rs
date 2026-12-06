@@ -305,6 +305,30 @@ fn kreslenie_v_mesa() {
         chyby.push("kreslenie bez snímky: rámec nie je celý čierny".into());
     }
 
+    // prekryv (titulky): červený obdĺžnik 4×2 s plným krytím a bod s polovičným krytím (predvynásobená farba)
+    // na (2, 1) od horného okraja obrazu; bez otočenia je horný okraj obrazu riadok 0 rámca
+    let mut rgba = [255u8, 0, 0, 255].repeat(8);
+    rgba[28..32].copy_from_slice(&[0, 0, 128, 128]);
+    let pred = mesa.stav();
+    k.nahraj_prekryv(4, 2, &rgba).unwrap_or_else(|e| panic!("prekryv: {e}"));
+    k.kresli_prekryv(ramy[0].fbo, ramy[0].w, ramy[0].h, false, (2, 1, 4, 2));
+    kontrola_stavu("prekryv", &pred, &mut chyby);
+    let body = mesa.citaj(&ramy[0]);
+    let w0 = ramy[0].w as usize;
+    for (i, b) in body.chunks(4).enumerate() {
+        let (x, y) = (i % w0, i / w0);
+        let ocakavane = match (x, y) {
+            (5, 2) => [0, 0, 128, 255],
+            (2..=5, 1..=2) => [255, 0, 0, 255],
+            _ => [0, 0, 0, 255],
+        };
+        if b.iter().zip(ocakavane).any(|(&a, o): (&u8, u8)| (a as i32 - o as i32).abs() > 2) {
+            chyby.push(format!("prekryv: bod ({x}, {y}) je {b:?}, čakané {ocakavane:?}"));
+            break;
+        }
+    }
+    assert!(k.nahraj_prekryv(4, 2, &rgba[..8]).is_err(), "krátky prekryv je chyba");
+
     // nesprávne snímky: chyba, nie pád ani zápis mimo
     let pred = mesa.stav();
     for (meno, w, h, jas, farba) in [

@@ -16,7 +16,8 @@ mod spolocne;
 mod egl;
 
 use spolocne::{
-    Api, Docasny, FboC, InitGlC, Kreslenie, ParamC, Softverove, matroska, over_pruhy, postup, riadok,
+    Api, Docasny, FboC, InitGlC, Kreslenie, ParamC, SRT, Softverove, matroska, over_pruhy, postup,
+    postup_titulkov, riadok,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -238,6 +239,8 @@ struct GlMesa {
     api_typ: CString,
     fbo: Box<FboC>,
     nula: Box<c_int>,
+    /// posledný prečítaný rámec (riadky od horného okraja obrazu – FLIP_Y = 0)
+    posledny: Vec<u8>,
 }
 
 unsafe extern "C" fn ziskaj(ctx: *mut c_void, meno: *const c_char) -> *mut c_void {
@@ -268,6 +271,7 @@ impl Kreslenie for GlMesa {
         assert_eq!(r, 0, "mpv_render_context_render (opengl)");
         assert_eq!(self.mesa.chyba(), 0, "chyba GL po kreslení");
         let body = self.mesa.citaj(&self.ram);
+        self.posledny = body.clone();
         let (w, h) = (self.ram.w as usize, self.ram.h as usize);
         let y = h / 2;
         (0..8)
@@ -281,6 +285,27 @@ impl Kreslenie for GlMesa {
     fn popis(&self) -> String {
         format!("OpenGL ES {}×{} ({})", self.ram.w, self.ram.h, self.mesa.popis)
     }
+    fn obraz(&self) -> (usize, usize, Vec<u8>) {
+        (self.ram.w as usize, self.ram.h as usize, self.posledny.clone())
+    }
+}
+
+impl GlMesa {
+    fn novy(w: i32, h: i32) -> GlMesa {
+        let mesa = Box::new(egl::Mesa::otvor().expect("Mesa EGL"));
+        let ram = mesa.novy_ram(w, h).expect("rámec");
+        let mut gl = GlMesa {
+            mesa,
+            ram,
+            init: Box::new(InitGlC { get_proc_address: Some(ziskaj), ctx: std::ptr::null_mut() }),
+            api_typ: CString::new("opengl").unwrap(),
+            fbo: Box::new(FboC { fbo: 0, w, h, internal_format: 0 }),
+            nula: Box::new(0),
+            posledny: Vec::new(),
+        };
+        gl.fbo.fbo = gl.ram.fbo as c_int;
+        gl
+    }
 }
 
 #[test]
@@ -290,18 +315,8 @@ fn kniznica_cez_dlopen_opengl_es_mesa() {
         return;
     }
     let Some((api, _)) = otvor() else { return };
-    let mesa = Box::new(egl::Mesa::otvor().expect("Mesa EGL"));
-    let verzia = mesa.retazec_gl(egl::GL_VERSION);
-    let ram = mesa.novy_ram(128, 96).expect("rámec");
-    let mut gl = GlMesa {
-        mesa,
-        ram,
-        init: Box::new(InitGlC { get_proc_address: Some(ziskaj), ctx: std::ptr::null_mut() }),
-        api_typ: CString::new("opengl").unwrap(),
-        fbo: Box::new(FboC { fbo: 0, w: 128, h: 96, internal_format: 0 }),
-        nula: Box::new(0),
-    };
-    gl.fbo.fbo = gl.ram.fbo as c_int;
+    let mut gl = GlMesa::novy(128, 96);
+    let verzia = gl.mesa.retazec_gl(egl::GL_VERSION);
     // SAFETY: pred vytvorením rukoväte
     unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
     let subor = Docasny::novy("gl.mkv", &matroska(64, 48, 10, 30, true, false));
@@ -309,5 +324,27 @@ fn kniznica_cez_dlopen_opengl_es_mesa() {
     println!("LYRA_GL {verzia}");
     println!("{}", riadok("dlopen-gl", &v));
     over_pruhy(&v.pruhy, 6);
+    gl.mesa.zmaz_ram(&gl.ram);
+}
+
+/// Titulky cez knižnicu otvorenú `dlopen`: sub-add SRT, sid, sub-text v čase, kreslenie do snímky softvérovo a
+/// s `LYRA_GL=1` aj cez OpenGL ES (prekryv textúrou v Mesa).
+#[test]
+fn kniznica_cez_dlopen_titulky() {
+    let Some((api, _)) = otvor() else { return };
+    // SAFETY: pred vytvorením rukoväte
+    unsafe { std::env::set_var("LYRA_MPV_DEKODER", "skuska") };
+    let subor = Docasny::novy("titulky.mkv", &matroska(64, 48, 10, 30, true, false));
+    let v = postup_titulkov(&api, &subor.cesta(), SRT, &mut Softverove::nove(320, 240));
+    println!("LYRA_TITULKY dlopen-sw dole={} hore={}", v.zmenenych_dole, v.zmenenych_hore);
+    assert!(v.zmenenych_dole > 100 && v.zmenenych_hore == 0, "{v:?}");
+    if std::env::var_os("LYRA_GL").is_none() {
+        println!("LYRA_GL preskočené: titulky cez OpenGL ES bez LYRA_GL=1");
+        return;
+    }
+    let mut gl = GlMesa::novy(320, 240);
+    let v = postup_titulkov(&api, &subor.cesta(), SRT, &mut gl);
+    println!("LYRA_TITULKY dlopen-gl dole={} hore={}", v.zmenenych_dole, v.zmenenych_hore);
+    assert!(v.zmenenych_dole > 100 && v.zmenenych_hore == 0, "{v:?}");
     gl.mesa.zmaz_ram(&gl.ram);
 }
