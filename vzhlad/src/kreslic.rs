@@ -363,29 +363,104 @@ impl Kreslic {
             }
         }
         // okraj: bod po bode všetky vrstvy od najväčšej; keď bod menšiu vrstvu nepokrýva, nepokrýva ani menšie
-        // (každá je o celý bod menšia) – ďalej sa nepočíta
+        // (každá je o celý bod menšia) – ďalej sa nepočíta.
+        //
+        // Rýchlo a bod po bode rovnako (blok 56): v stĺpcoch, kde je bod pre **každú** vrstvu vodorovne v rovnom úseku
+        // (`qx ≤ 0`), závisí výsledok len od riadka – postupnosť krytí sa vypočíta raz na riadok; v riadkoch, kde je
+        // zvisle v rovnom úseku (`qy ≤ 0`), len od stĺpca. Bod po bode sa počítajú len rohy. (Pri `qx ≤ 0` je
+        // vzdialenosť `qy − r` pre `qy > 0`, inak ≤ −r ≤ −1 → krytie 1 – v oboch prípadoch bez `x`.)
         let vrstvy: Vec<_> = (0..n).map(vrstva).collect();
         let (x0, y0, w0, h0, ..) = vrstvy[0];
-        for py in (y0.floor() as i32 - 1).max(0)..(((y0 + h0).ceil() as i32) + 1).min(sh) {
-            for px in (x0.floor() as i32 - 1).max(0)..(((x0 + w0).ceil() as i32) + 1).min(sw) {
-                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+        let (sw_, sh_) = (sw, sh);
+        let px_od = (x0.floor() as i32 - 1).max(0);
+        let px_do = (((x0 + w0).ceil() as i32) + 1).min(sw_);
+        let py_od = (y0.floor() as i32 - 1).max(0);
+        let py_do = (((y0 + h0).ceil() as i32) + 1).min(sh_);
+        // rozsah celých bodov, kde platí pre všetky vrstvy |b − c| ≤ h − r (b = bod + 0,5)
+        let rovny = |od: i32, po: i32, os: usize| -> (i32, i32) {
+            let v = |p: i32| {
+                vrstvy.iter().all(|&(_, _, _, _, cx, cy, hx, hy, r)| {
+                    let (c, h) = if os == 0 { (cx, hx) } else { (cy, hy) };
+                    (p as f32 + 0.5 - c).abs() - (h - r) <= 0.0
+                })
+            };
+            let (stred_c, _) = if os == 0 { (vrstvy[0].4, 0) } else { (vrstvy[0].5, 0) };
+            let stred = (stred_c.floor() as i32).clamp(od, (po - 1).max(od));
+            if !v(stred) {
+                return (0, -1);
+            }
+            let (mut l, mut p) = (stred, stred);
+            while l > od && v(l - 1) {
+                l -= 1;
+            }
+            while p + 1 < po && v(p + 1) {
+                p += 1;
+            }
+            (l, p)
+        };
+        let (rl, rp) = rovny(px_od, px_do, 0);
+        let (rh, rd) = rovny(py_od, py_do, 1);
+        let krytia = |bx: f32, by: f32, z: &mut Vec<u8>| {
+            z.clear();
+            for &(_, _, _, _, cx, cy, hx, hy, r) in &vrstvy {
+                let k = if vnutro_zaobleneho(cx, cy, hx, hy, r)(bx, by) {
+                    1.0
+                } else {
+                    (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
+                };
+                if k <= 0.0 {
+                    break;
+                }
+                z.push((k * sila as f32).round() as u8);
+            }
+        };
+        let pouzi = |b: Farba, z: &[u8]| z.iter().fold(b, |b, &a| zmiesaj(b, 0x000000, a));
+        // postupnosť krytí ako tabuľka pre jeden kanál (zmiesaj s čiernou skladá kanály nezávisle)
+        let tabulka_z = |z: &[u8]| {
+            let mut t = [0u8; 256];
+            for (c, v) in t.iter_mut().enumerate() {
+                *v = z.iter().fold(c as Farba, |c, &a| zmiesaj(c, 0x000000, a) & 0xFF) as u8;
+            }
+            t
+        };
+        let podla = |b: Farba, t: &[u8; 256]| {
+            let k = |s: u32| (t[((b >> s) & 0xFF) as usize] as Farba) << s;
+            k(16) | k(8) | k(0)
+        };
+        let mut stlpce: Vec<Option<[u8; 256]>> = vec![None; (px_do - px_od).max(0) as usize];
+        let mut riadok = [0u8; 256];
+        let mut z: Vec<u8> = Vec::new();
+        for py in py_od..py_do {
+            let by = py as f32 + 0.5;
+            let mut riadok_hotovy = false;
+            for px in px_od..px_do {
+                let bx = px as f32 + 0.5;
                 if vnutri(bx, by) {
                     continue;
                 }
                 let i = py as usize * self.p.sirka + px as usize;
-                let mut b = self.p.body[i];
-                for &(_, _, _, _, cx, cy, hx, hy, r) in &vrstvy {
-                    let k = if vnutro_zaobleneho(cx, cy, hx, hy, r)(bx, by) {
-                        1.0
-                    } else {
-                        (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
-                    };
-                    if k <= 0.0 {
-                        break;
+                let b = self.p.body[i];
+                self.p.body[i] = if px >= rl && px <= rp {
+                    if !riadok_hotovy {
+                        krytia(bx, by, &mut z);
+                        riadok = tabulka_z(&z);
+                        riadok_hotovy = true;
                     }
-                    b = zmiesaj(b, 0x000000, (k * sila as f32).round() as u8);
-                }
-                self.p.body[i] = b;
+                    podla(b, &riadok)
+                } else if py >= rh && py <= rd {
+                    let s = &mut stlpce[(px - px_od) as usize];
+                    let t = match s {
+                        Some(t) => t,
+                        None => {
+                            krytia(bx, by, &mut z);
+                            s.insert(tabulka_z(&z))
+                        }
+                    };
+                    podla(b, t)
+                } else {
+                    krytia(bx, by, &mut z);
+                    pouzi(b, &z)
+                };
             }
         }
     }
@@ -737,6 +812,96 @@ mod skusky {
             b.obraz(&d, dw, dh, 10.0, 7.0, w, h, 6.0);
             assert!(a.p.body == b.p.body, "mierka {m}");
         }
+    }
+
+    /// Pôvodný tieň (pred blokom 56) – vzor pre skúšku rýchleho okraja.
+    #[allow(clippy::too_many_arguments)]
+    fn tien_povodny(k: &mut Kreslic, x: f32, y: f32, w: f32, h: f32, r: f32, rozsah: f32, sila: u8) {
+        let n = (rozsah as usize).max(1);
+        let m = k.mierka;
+        let vrstva = |i: usize| {
+            let s = rozsah - i as f32;
+            let (x, y, w, h, r) =
+                ((x - s) * m, (y - s + rozsah / 2.0) * m, (w + 2.0 * s) * m, (h + 2.0 * s) * m, (r + s) * m);
+            let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+            (x, y, w, h, cx, cy, hx, hy, r.min(hx).min(hy))
+        };
+        let (_, _, _, _, icx, icy, ihx, ihy, ir) = vrstva(n - 1);
+        let vnutri = vnutro_zaobleneho(icx, icy, ihx, ihy, ir);
+        let mut tabulka = [0u8; 256];
+        for (c, t) in tabulka.iter_mut().enumerate() {
+            let mut v = c as Farba;
+            for _ in 0..n {
+                v = zmiesaj(v, 0x000000, sila) & 0xFF;
+            }
+            *t = v as u8;
+        }
+        let (sw, sh) = (k.p.sirka as i32, k.p.vyska as i32);
+        if ihx >= 1.0 && ihy >= 1.0 {
+            for py in ((icy - ihy).floor() as i32).max(0)..((icy + ihy).ceil() as i32).min(sh) {
+                for px in ((icx - ihx).floor() as i32).max(0)..((icx + ihx).ceil() as i32).min(sw) {
+                    if vnutri(px as f32 + 0.5, py as f32 + 0.5) {
+                        let i = py as usize * k.p.sirka + px as usize;
+                        let b = k.p.body[i];
+                        let t = |s: u32| (tabulka[((b >> s) & 0xFF) as usize] as Farba) << s;
+                        k.p.body[i] = t(16) | t(8) | t(0);
+                    }
+                }
+            }
+        }
+        let vrstvy: Vec<_> = (0..n).map(vrstva).collect();
+        let (x0, y0, w0, h0, ..) = vrstvy[0];
+        for py in (y0.floor() as i32 - 1).max(0)..(((y0 + h0).ceil() as i32) + 1).min(sh) {
+            for px in (x0.floor() as i32 - 1).max(0)..(((x0 + w0).ceil() as i32) + 1).min(sw) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                if vnutri(bx, by) {
+                    continue;
+                }
+                let i = py as usize * k.p.sirka + px as usize;
+                let mut b = k.p.body[i];
+                for &(_, _, _, _, cx, cy, hx, hy, r) in &vrstvy {
+                    let kk = if vnutro_zaobleneho(cx, cy, hx, hy, r)(bx, by) {
+                        1.0
+                    } else {
+                        (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
+                    };
+                    if kk <= 0.0 {
+                        break;
+                    }
+                    b = zmiesaj(b, 0x000000, (kk * sila as f32).round() as u8);
+                }
+                k.p.body[i] = b;
+            }
+        }
+    }
+
+    /// Rýchly okraj tieňa (riadky a stĺpce z pamäte) je bod po bode rovnaký ako pôvodný výpočet – rôzne rozmery,
+    /// polomery, rozsahy, sily, mierky a polohy v rámci bodu, aj pri okraji plátna.
+    #[test]
+    fn tien_rychly_rovnaky_ako_povodny() {
+        let mut pocet = 0;
+        for &m in &[1.0f32, 1.5, 2.0] {
+            for &(x, y, w, h, r, rozsah, sila) in &[
+                (40.0f32, 30.0f32, 240.0f32, 360.0f32, 12.0f32, 24.0f32, 6u8),
+                (40.3, 30.7, 241.6, 359.2, 12.0, 24.0, 5),
+                (10.25, 5.5, 60.0, 20.0, 10.0, 8.0, 40),
+                (-20.0, 50.0, 120.0, 80.0, 0.0, 16.0, 12),
+                (200.0, 180.0, 150.0, 90.0, 45.0, 28.0, 9),
+                (100.5, 100.5, 3.0, 3.0, 1.5, 6.0, 30),
+            ] {
+                let podklad = || {
+                    let mut k = Kreslic::novy(380.0, 300.0, m, 0x8090A0);
+                    k.obdlznik(0.0, 0.0, 190.0, 300.0, 0.0, 0xF0E0D0);
+                    k
+                };
+                let (mut a, mut b) = (podklad(), podklad());
+                a.tien(x, y, w, h, r, rozsah, sila);
+                tien_povodny(&mut b, x, y, w, h, r, rozsah, sila);
+                assert!(a.p.body == b.p.body, "mierka {m}: {x} {y} {w} {h} {r} {rozsah} {sila}");
+                pocet += 1;
+            }
+        }
+        assert_eq!(pocet, 18);
     }
 
     #[test]
