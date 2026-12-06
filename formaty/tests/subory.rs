@@ -63,7 +63,7 @@ macro_rules! stratovy {
 /// Stratový súbor: meno, údaje, šírka, výška, priehľadnosť, CRC-32 rovín.
 pub type Stratovy = (&'static str, &'static [u8], usize, usize, bool, u32);
 
-pub const WEBP_STRATOVE: [Stratovy; 9] = [
+pub const WEBP_STRATOVE: [Stratovy; 10] = [
     stratovy!("stratovy_q80.webp", 50, 38, false, 0x30E3_87D2),
     stratovy!("stratovy_q10.webp", 97, 61, false, 0xA5AA_60B3),
     stratovy!("stratovy_q100.webp", 64, 48, false, 0x5794_9B58),
@@ -73,6 +73,7 @@ pub const WEBP_STRATOVE: [Stratovy; 9] = [
     stratovy!("stratovy_alfa_sum.webp", 40, 30, true, 0x367B_CC39),
     stratovy!("stratovy_alfa_schody.webp", 57, 43, true, 0x0F72_16DB),
     stratovy!("stratovy_alfa_schody6.webp", 70, 52, true, 0xDF28_805F),
+    stratovy!("stratovy_plagat.webp", 160, 240, false, 0x8062_C711),
 ];
 
 /// Kus `meno` zo súboru RIFF (pre skúšku rovín pred prevodom do RGB).
@@ -116,6 +117,56 @@ fn webp_stratovy_rovnako_ako_ffmpeg() {
         }
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}
+
+/// Zmenšené čítanie WebP (mierka 1 : 1 až 1 : 8) proti priemeru plochy plného obrazu. Mierka 1 je presne plné
+/// čítanie a bezstratový obraz sa zmenšuje rovnakým priemerom (presná zhoda). Stratový sa zmenšuje priamo
+/// z rovín Y, U, V – farba bez bilineárnej interpolácie a prevod po priemerovaní, preto len malá odchýlka.
+#[test]
+fn webp_zmensene_ako_priemer_plneho() {
+    let l = Limity::default();
+    let stratove = WEBP_STRATOVE.iter().map(|s| (s.0, s.1, true));
+    let bezstratove = [WEBP[2], WEBP[7]].into_iter().map(|s| (s.0, s.1, false));
+    for (meno, data, stratovy) in stratove.chain(bezstratove) {
+        let plny = orchidea_formaty::citaj(data, &l).unwrap();
+        let v = bajty(&plny.vzorky);
+        let k = plny.kanaly();
+        for m in [1, 2, 4, 8] {
+            let z = orchidea_formaty::webp::citaj_zmensene(data, &l, m).unwrap();
+            let (zw, zh) = (plny.sirka.div_ceil(m), plny.vyska.div_ceil(m));
+            assert_eq!((z.sirka, z.vyska, z.kanaly(), z.alfa), (zw, zh, k, plny.alfa), "{meno} 1:{m}");
+            let zv = bajty(&z.vzorky);
+            let (mut najviac, mut sucet) = (0i32, 0i64);
+            for zy in 0..zh {
+                for zx in 0..zw {
+                    for c in 0..k {
+                        let (mut s, mut n) = (0u32, 0u32);
+                        for y in zy * m..((zy + 1) * m).min(plny.vyska) {
+                            for x in zx * m..((zx + 1) * m).min(plny.sirka) {
+                                s += v[(y * plny.sirka + x) * k + c] as u32;
+                                n += 1;
+                            }
+                        }
+                        let d = ((s + n / 2) / n) as i32 - zv[(zy * zw + zx) * k + c] as i32;
+                        najviac = najviac.max(d.abs());
+                        sucet += d.abs() as i64;
+                    }
+                }
+            }
+            let priemer = sucet as f64 / (zw * zh * k) as f64;
+            if m == 1 || !stratovy {
+                assert_eq!(najviac, 0, "{meno} 1:{m}: zmenšené čítanie sa líši od priemeru plného");
+            } else {
+                // skúšobné obrazy majú ostré farebné hrany (najhorší prípad pre 4 : 2 : 0); na fotografiách
+                // 1000 × 1500 je priemerná odchýlka 0,3–1,1 (zmerané pri H46)
+                let hranica = if m == 2 { 4.0 } else { 2.75 };
+                assert!(
+                    priemer <= hranica && najviac <= 80,
+                    "{meno} 1:{m}: odchýlka priemer {priemer:.2}, najviac {najviac}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
