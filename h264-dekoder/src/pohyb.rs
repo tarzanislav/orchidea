@@ -653,13 +653,18 @@ impl DekoderRezu<'_> {
 
     /// Predikcia vzoriek medzisnímkového makrobloku po oblastiach s rovnakým pohybom (celý makroblok, bloky
     /// 8 × 8 alebo 4 × 4): interpolácia z L0 a L1, potom spojenie s váhami (8.4.2.3).
-    fn predikcia_inter(&self, a: usize, info: &InfoMb) -> Vysledok<([i32; 256], [[i32; 64]; 2])> {
+    fn predikcia_inter(
+        &self,
+        a: usize,
+        info: &InfoMb,
+        pj: &mut [i32; 256],
+        pf: &mut [[i32; 64]; 2],
+    ) -> Vysledok<()> {
         // makroblok poľa (MBAFF aj obraz poľa): súradnice v poli (riadok poľa = 16 · riadok párov)
         let pole = self.mapa[a].pole;
         let w_mb = self.sirka_mb();
         let px = ((a % w_mb) * 16) as i32;
         let py = if pole { ((a / w_mb / 2) * 16) as i32 } else { ((a / w_mb) * 16) as i32 };
-        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
         // rovnaký pohyb blokov 4 × 4 (refIdx a vektory použitých zoznamov)
         let pohyb = |b: usize| {
             let r = [info.ref_idx[0][blok8(b)], info.ref_idx[1][blok8(b)]];
@@ -726,12 +731,12 @@ impl DekoderRezu<'_> {
                 return Err(chyba("medzisnímkový blok bez referencie"));
             }
             let v = self.vahy(a, rr)?;
-            spoj_oblast(&mut pj, &tj[0], &tj[1], je, v.map(|v| v[0]), oj, w, 16);
+            spoj_oblast(pj, &tj[0], &tj[1], je, v.map(|v| v[0]), oj, w, 16);
             for k in 0..2 {
                 spoj_oblast(&mut pf[k], &tf[0][k], &tf[1][k], je, v.map(|v| v[1 + k]), of, wc, 8);
             }
         }
-        Ok((pj, pf))
+        Ok(())
     }
 
     /// Zápis predikcie (bez zvyškov) do snímky.
@@ -779,7 +784,9 @@ impl DekoderRezu<'_> {
             info.mv[0] = [mv; 16];
             info.ref_id[0] = [self.ref_mb(a, 0, 0)?.id; 4];
         }
-        let (pj, pf) = self.predikcia_inter(a, &info)?;
+        // predikcia do pamäte volajúceho (bez kopírovania 1,5 kB pri návrate)
+        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
+        self.predikcia_inter(a, &info, &mut pj, &mut pf)?;
         self.zapis_predikciu(a, &pj, &pf);
         self.mapa[a] = info;
         Ok(())
@@ -1056,7 +1063,8 @@ impl DekoderRezu<'_> {
         info.qp = *qp;
         let mut z = Zvysky::nove();
         self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp, &mut z)?;
-        let (pj, mut pf) = self.predikcia_inter(a, &info)?;
+        let (mut pj, mut pf) = ([0i32; 256], [[0i32; 64]; 2]);
+        self.predikcia_inter(a, &info, &mut pj, &mut pf)?;
         let (px, py, kr) = self.poloha(a);
         let w = self.snimka.sirka;
         if info.t8x8 {
