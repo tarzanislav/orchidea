@@ -88,6 +88,57 @@ pub fn z_klavesu(kod: u16) -> Option<Tlacidlo> {
     })
 }
 
+/// H35 (6. 12. 2026): kláves jadra, ktorého opakovanie pri podržaní (autorepeat jadra, `EV_KEY` s hodnotou 2) ide
+/// ďalej ako ďalšie stlačenie – len pohyb v zozname: šípky, Page Up/Down, CH+/CH−. OK, Späť (aj Backspace – mimo
+/// písania je to Späť), Domov (aj Home), Ponuka, Prehrať/Pauza a číslice sa neopakujú – opakovanie by tam robilo
+/// škody (napr. Späť 3× = tri obrazovky späť).
+pub fn opakuje_sa_klaves(kod: u16) -> bool {
+    // KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_PAGEUP, KEY_PAGEDOWN, KEY_CHANNELUP, KEY_CHANNELDOWN
+    matches!(kod, 103 | 108 | 105 | 106 | 104 | 109 | 0x192 | 0x193)
+}
+
+/// H35: tlačidlo CEC, ktorého opakované `<User Control Pressed>` (televízor ho pri podržaní posiela znova) ide do
+/// Domova a prehrávača ako ďalšie stlačenie – šípky a Channel Up/Down (HDMI 1.4b CEC, tabuľka 27).
+pub fn opakuje_sa_cec(kod: u8) -> bool {
+    matches!(kod, 0x01..=0x04 | 0x30 | 0x31)
+}
+
+/// H35: najkratšia medzera medzi dvoma preposlanými opakovaniami klávesu. Jadro opakuje klávesnicu USB predvolene po
+/// 250 ms každých 33 ms (30 Hz – `REP_DELAY`, `REP_PERIOD` vstupného jadra), diaľkový ovládač IR (rc-core) po
+/// 125 ms; Domov kreslí okolo 40 ms – pri 30 Hz by sa klávesy hromadili a zoznam by po pustení ešte bežal.
+/// Pri 60 ms prejde z klávesnice každé druhé opakovanie (≈ 15 Hz).
+pub const MEDZERA_OPAKOVANIA: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// H35: ktoré opakovania klávesov (evdev hodnota 2) poslať ďalej – len navigačné klávesy a najviac jedno za
+/// [`MEDZERA_OPAKOVANIA`]. Bez vlastného časovača: opakovanie robí jadro, KLÍČ ho len preberie alebo zahodí.
+#[derive(Debug, Default)]
+pub struct OpakovanieKlavesov {
+    /// posledný preposlaný kláves (stlačenie alebo opakovanie) a kedy
+    posledny: Option<(u16, std::time::Instant)>,
+}
+
+impl OpakovanieKlavesov {
+    /// Stlačenie klávesu (hodnota 1) – ide ďalej vždy; opakovania sa merajú od neho.
+    pub fn stlacenie(&mut self, kod: u16, teraz: std::time::Instant) {
+        self.posledny = Some((kod, teraz));
+    }
+
+    /// Opakovanie klávesu (hodnota 2): `true` = poslať ako ďalšie stlačenie.
+    pub fn opakovanie(&mut self, kod: u16, teraz: std::time::Instant) -> bool {
+        if !opakuje_sa_klaves(kod) {
+            return false;
+        }
+        if self
+            .posledny
+            .is_some_and(|(k, t)| k == kod && teraz.saturating_duration_since(t) < MEDZERA_OPAKOVANIA)
+        {
+            return false;
+        }
+        self.posledny = Some((kod, teraz));
+        true
+    }
+}
+
 /// Príkaz pre prehrávač filmu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prikaz {
@@ -213,6 +264,51 @@ mod skusky {
         assert_eq!(z_klavesu(11), Some(Tlacidlo::Cislo(0)));
         assert_eq!(z_klavesu(0x203), Some(Tlacidlo::Cislo(3)));
         assert_eq!(z_klavesu(116), None, "KEY_POWER rieši KLÍČ sám");
+    }
+
+    #[test]
+    fn opakovanie_len_navigacnych_klavesov_h35() {
+        // šípky, Page Up/Down, CH± áno
+        for k in [103, 108, 105, 106, 104, 109, 0x192, 0x193] {
+            assert!(opakuje_sa_klaves(k), "kláves {k}");
+        }
+        // Enter, OK, Esc, Backspace, KEY_BACK, Home, KEY_HOMEPAGE, Menu, Play/Pause, medzerník, číslica, Power – nie
+        for k in [28, 96, 0x160, 1, 14, 158, 102, 172, 139, 164, 57, 2, 116] {
+            assert!(!opakuje_sa_klaves(k), "kláves {k}");
+        }
+        // CEC: šípky a Channel Up/Down áno; OK, Späť (Exit), Root Menu (Domov), Play, Pause – nie
+        for k in [0x01, 0x02, 0x03, 0x04, 0x30, 0x31] {
+            assert!(opakuje_sa_cec(k), "CEC {k:#x}");
+        }
+        for k in [0x00, 0x0D, 0x09, 0x0A, 0x44, 0x46, 0x2B] {
+            assert!(!opakuje_sa_cec(k), "CEC {k:#x}");
+        }
+    }
+
+    #[test]
+    fn opakovanie_klavesov_bez_hromadenia_h35() {
+        let t0 = std::time::Instant::now();
+        let t = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        let mut o = OpakovanieKlavesov::default();
+        // šípka dole podržaná: stlačenie, po 250 ms opakovania každých 33 ms (klávesnica USB)
+        o.stlacenie(108, t(0));
+        let preslo: Vec<u64> = (0..10).map(|i| 250 + 33 * i).filter(|&ms| o.opakovanie(108, t(ms))).collect();
+        assert_eq!(preslo, vec![250, 316, 382, 448, 514], "každé druhé – ≈ 15 Hz");
+        // viac opakovaní v jednej dávke (rovnaký čas prečítania) – len jedno
+        assert!(o.opakovanie(108, t(1000)));
+        assert!(!o.opakovanie(108, t(1000)));
+        // IR (rc-core) po 125 ms – prejde každé
+        assert!(o.opakovanie(108, t(1125)));
+        assert!(o.opakovanie(108, t(1250)));
+        // iný kláves hneď po stlačení – nové stlačenie, opakovanie meria od neho
+        o.stlacenie(103, t(1260));
+        assert!(!o.opakovanie(103, t(1290)));
+        assert!(o.opakovanie(103, t(1510)));
+        // OK, Späť, Domov, Backspace sa pri podržaní neopakujú
+        for k in [28, 1, 14, 158, 102, 172, 0x160] {
+            o.stlacenie(k, t(2000));
+            assert!(!o.opakovanie(k, t(2300)), "kláves {k}");
+        }
     }
 
     #[test]

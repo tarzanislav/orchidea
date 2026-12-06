@@ -2292,6 +2292,8 @@ pub fn spusti() {
     let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut tv_domov = BezFilmu;
+    // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
+    let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -4512,9 +4514,17 @@ pub fn spusti() {
                     hlas(&r);
                 }
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
-                for k in klavesy {
-                    film.klaves(k);
-                    tv_domov.klaves(k);
+                let teraz = Instant::now();
+                for (k, opakovanie) in klavesy {
+                    if !opakovanie {
+                        opakovanie_klavesov.stlacenie(k, teraz);
+                        film.klaves(k);
+                        tv_domov.klaves(k);
+                    } else if opakovanie_klavesov.opakovanie(k, teraz) && !tv_domov.prehrava() {
+                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; film
+                        // (posun o 10 s pri 15 Hz) a OK, Späť, Domov opakovanie nedostanú
+                        tv_domov.klaves(k);
+                    }
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
@@ -4543,11 +4553,22 @@ pub fn spusti() {
                                 film.tlacidlo_cec(*k);
                                 tv_domov.tlacidlo_cec(*k);
                             }
+                            // H35: podržané tlačidlo TV – hybrid dostane každé opakovanie ako doteraz (R413, R425);
+                            // prehrávač a Domov len šípky a CH± (OK, Späť, Domov by sa opakovali)
+                            cec::Udalost::Opakovanie(k) => {
+                                hybrid.tlacidlo_cec(*k);
+                                if crate::ovladac::opakuje_sa_cec(*k) {
+                                    film.tlacidlo_cec(*k);
+                                    tv_domov.tlacidlo_cec(*k);
+                                }
+                            }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),
                             _ => {}
                         }
                         match ud {
-                            cec::Udalost::Tlacidlo(_) | cec::Udalost::ChceMa => {
+                            cec::Udalost::Tlacidlo(_)
+                            | cec::Udalost::Opakovanie(_)
+                            | cec::Udalost::ChceMa => {
                                 posledna_aktivita = Instant::now();
                                 tv_spi = false;
                                 clovek_bol = true;
@@ -4593,6 +4614,9 @@ impl BezFilmu {
     }
     fn klaves(&mut self, _kod: u16) {}
     fn tlacidlo_cec(&mut self, _kod: u8) {}
+    fn prehrava(&self) -> bool {
+        false
+    }
     // A8: Domov (stav obrazu) je len na 64-bitových doskách
     fn obraz(&mut self, _stav: StavObrazu) {}
 }
