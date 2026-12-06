@@ -254,16 +254,16 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -
                 meno: s.meno.clone(),
                 skupina: s.skupina.clone(),
                 logo: s.logo.is_some(),
-                // C 6. 12.: archív stanice pre kartu Živej TV – doplní F (zatiaľ nie)
-                archiv: false,
+                // C 52af06a: ikona archívu na karte – zdroj hlási archív (M3U catchup, Xtream tv_archive)
+                archiv: s.archiv.is_some(),
             })
             .collect(),
         oblubene: stav.oblubene.iter().filter_map(|k| index.get(k).copied()).collect(),
         posledna: stav.posledna.as_ref().and_then(|k| index.get(k).copied()),
         // záložky Živé · Filmy · Seriály pri zdroji Xtream (C 07aea24)
         vod,
-        // C 6. 12.: uložená voľba ľavého menu Živej TV – doplní F
-        menu_rozbalene: false,
+        // C 52af06a: voľba ľavého menu – jedna pre všetky naše aplikácie (karta DOMOV/MENU)
+        menu_rozbalene: crate::s3::lave_menu_rozbalene(),
     }
 }
 
@@ -276,6 +276,8 @@ pub fn udaje_stanic(menovka: &str, z: &ZoznamIptv, stav: &StavIptv, vod: bool) -
 pub enum PrikazIptv {
     /// načítať zdroje a stav z karty a stanice zdroja poslednej stanice (inak prvého)
     Otvor,
+    /// C 52af06a: uložiť voľbu ľavého menu (ikony s názvami / len ikony) – spoločná pre všetky aplikácie
+    LaveMenu(bool),
     /// overiť zdroj (stiahnuť stanice) a až potom uložiť
     Pridaj(ZadanyZdroj),
     /// hľadať v menách staníc (bez ohľadu na diakritiku)
@@ -620,6 +622,14 @@ impl VlaknoIptv {
                 (self.posli)(SpravaIptv::Uloha(Box::new(u)));
             }
             PrikazIptv::Odchod => self.uloz_stav(),
+            PrikazIptv::LaveMenu(b) => {
+                let ok = crate::s3::uloz_lave_menu(b).is_ok();
+                self.zaznam(format!(
+                    "IPTV: ľavé menu – {}{}",
+                    if b { "ikony s názvami" } else { "len ikony" },
+                    if ok { "" } else { " (na kartu sa neuložilo)" }
+                ));
+            }
             PrikazIptv::Program { stanice, teraz } => self.program_stanic(&stanice, teraz),
             PrikazIptv::Zdroje => {
                 self.nacitaj_z_karty();
@@ -1179,7 +1189,8 @@ pub enum ObrazovkaIptv {
     /// čaká na vlákno (zdroje z karty, stanice zo siete)
     Ziadna,
     Pridanie(Box<orchidea_tv::iptv::PridanieZdroja>),
-    Stanice(Box<orchidea_tv::iptv::ZoznamStanic>),
+    /// C 52af06a: Živá TV v novom rozložení (ľavé menu, stĺpec kategórií, mriežka staníc)
+    Stanice(Box<orchidea_tv::iptv::ZivaTv>),
     /// stanice uloženého zdroja sa nenačítali (C 77331f3): Skúsiť znova · Pridať zdroj · Späť
     Chyba(Box<orchidea_tv::iptv::ChybaIptv>),
     /// VOD: knižnica filmov a seriálov (C 7186e27)
@@ -1455,16 +1466,17 @@ impl RelaciaIptv {
                         v.zaznam.extend(o.zaznam);
                         v.prikazy.extend(o.prikazy);
                     }
-                    // C 6. 12.: príkazy ľavého menu novej Živej TV (ZivaTv) – zapojí F
+                    // C 52af06a: príkazy ľavého menu Živej TV
                     Some(PrikazStanic::Historia) => {
-                        v.zaznam.push("IPTV: história – zatiaľ nezapojené".into())
+                        v.zaznam.push("IPTV: história – čaká na pole histórie v obrazovke (C)".into())
                     }
                     Some(PrikazStanic::Zdroje) => {
-                        v.zaznam.push("IPTV: zdroje z menu – zatiaľ nezapojené".into())
+                        let o = self.otvor_spravu_zdrojov();
+                        v.zaznam.extend(o.zaznam);
+                        v.prikazy.extend(o.prikazy);
                     }
-                    Some(PrikazStanic::MenuRozbalene(b)) => {
-                        v.zaznam.push(format!("IPTV: menu s názvami = {b} – uloženie zatiaľ nezapojené"))
-                    }
+                    // ikony / názvy – jedna voľba pre všetky aplikácie; na kartu ju uloží vlákno
+                    Some(PrikazStanic::MenuRozbalene(b)) => v.prikazy.push(PrikazIptv::LaveMenu(b)),
                     Some(PrikazStanic::Zavriet) => self.zavri(&mut v),
                     None => {}
                 }
@@ -1674,7 +1686,7 @@ impl RelaciaIptv {
                 }
                 self.cisla = u.stanice.iter().map(|x| x.cislo).collect();
                 self.mena = u.stanice.iter().map(|x| x.meno.clone()).collect();
-                let mut z = orchidea_tv::iptv::ZoznamStanic::nova(self.stupnica, *u);
+                let mut z = orchidea_tv::iptv::ZivaTv::nova(self.stupnica, *u);
                 if let Some((teraz, posun_s)) = self.cas {
                     z.udalost(UdalostStanic::Cas { teraz, posun_s });
                 }
