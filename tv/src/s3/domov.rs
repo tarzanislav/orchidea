@@ -48,6 +48,8 @@ enum DruhRadu {
 struct Rad {
     druh: DruhRadu,
     nazov: Option<String>,
+    /// nadpis z katalógu textov (záchranné rady, keď server bloky nedal alebo sa nepodarilo ich spárovať)
+    kluc_nazvu: Option<&'static str>,
     polozky: Vec<String>,
     /// horný a dolný okraj na stránke (s nadpisom a textami pod kartami)
     hore: f32,
@@ -114,35 +116,40 @@ impl DomovS3 {
         let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
+        // rad kariet s nadpisom (od servera alebo z katalógu textov)
+        let rad_kariet =
+            |nazov: Option<String>, kluc_nazvu: Option<&'static str>, polozky: Vec<String>, y: &mut f32| {
+                let hore = *y;
+                let na_sirku = polozky
+                    .iter()
+                    .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
+                let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
+                if nazov.is_some() || kluc_nazvu.is_some() {
+                    *y += text + r(24.0);
+                }
+                // miesto pre zväčšenie a rámik pri zameraní
+                let karty_y = *y + kh * 0.025 + 12.0;
+                let pod = 28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
+                *y = karty_y + kh + pod;
+                Rad {
+                    druh: DruhRadu::Karty { na_sirku },
+                    nazov,
+                    kluc_nazvu,
+                    polozky,
+                    hore,
+                    dole: *y,
+                    karty_y,
+                    karta_w: kw,
+                    karta_h: kh,
+                    posun_x: 0.0,
+                }
+            };
         for b in &self.domov.bloky {
             let polozky: Vec<String> = self.domov.polozky_bloku(b).map(|p| p.id.clone()).collect();
             let hore = y;
             match &b.druh {
                 DruhBloku::Riadok if !polozky.is_empty() => {
-                    let na_sirku = polozky
-                        .iter()
-                        .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
-                    let (kw, kh) = if na_sirku { (r(320.0), r(180.0)) } else { (r(200.0), r(300.0)) };
-                    let nazov = nadpis_radu(b);
-                    if nazov.is_some() {
-                        y += text + r(24.0);
-                    }
-                    // miesto pre zväčšenie a rámik pri zameraní
-                    let karty_y = y + kh * 0.025 + 12.0;
-                    let pod =
-                        28.0 + kh * 0.03 + 1.35 * popis + 2.0 * prvky_tv::rozstup_riadkov(st.popis) + 4.0;
-                    y = karty_y + kh + pod;
-                    rady.push(Rad {
-                        druh: DruhRadu::Karty { na_sirku },
-                        nazov,
-                        polozky,
-                        hore,
-                        dole: y,
-                        karty_y,
-                        karta_w: kw,
-                        karta_h: kh,
-                        posun_x: 0.0,
-                    });
+                    rady.push(rad_kariet(nadpis_radu(b), None, polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
                     let kh = r(360.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
@@ -151,6 +158,7 @@ impl DomovS3 {
                     rady.push(Rad {
                         druh: DruhRadu::Banner,
                         nazov: nadpis_radu(b),
+                        kluc_nazvu: None,
                         polozky: polozky[..1].to_vec(),
                         hore,
                         dole: y,
@@ -171,6 +179,7 @@ impl DomovS3 {
                     rady.push(Rad {
                         druh: DruhRadu::Oznam(t),
                         nazov: None,
+                        kluc_nazvu: None,
                         polozky: Vec::new(),
                         hore,
                         dole: y,
@@ -183,6 +192,34 @@ impl DomovS3 {
                 _ => continue,
             }
             y += r(32.0);
+        }
+        // záchranné rady (skúška na 02, 6. 12.: server dal 278 položiek, ale žiadny blok sa na ne nenamapoval –
+        // obrazovka ostala prázdna): keď niet radu s kartami, všetky položky po druhoch, v radoch podľa názvu
+        if !rady.iter().any(|r| !r.polozky.is_empty()) && !self.domov.polozky.is_empty() {
+            let mut skupiny: [(&'static str, Vec<&SuhrnPolozky>); 4] = [
+                ("s3.kniznica.filmy", Vec::new()),
+                ("s3.kniznica.serialy", Vec::new()),
+                ("s3.domov.diely", Vec::new()),
+                ("s3.domov.ostatne", Vec::new()),
+            ];
+            for p in self.domov.polozky.values() {
+                let i = match p.druh {
+                    DruhPolozky::Film => 0,
+                    DruhPolozky::Serial => 1,
+                    DruhPolozky::Diel => 2,
+                    _ => 3,
+                };
+                skupiny[i].1.push(p);
+            }
+            for (kluc, mut v) in skupiny {
+                if v.is_empty() {
+                    continue;
+                }
+                v.sort_by_cached_key(|p| (p.nazov.to_lowercase(), p.rok, p.id.clone()));
+                let polozky = v.into_iter().map(|p| p.id.clone()).collect();
+                rady.push(rad_kariet(None, Some(kluc), polozky, &mut y));
+                y += r(32.0);
+            }
         }
         self.rady = rady;
         // zameranie: tá istá položka, inak prvá
@@ -434,7 +471,8 @@ impl DomovS3 {
                     self.banner(&mut k, v, id, o, cely && self.zameranie == Some((ri, 0)), !cely);
                 }
                 DruhRadu::Karty { .. } => {
-                    if cely && let Some(n) = &rad.nazov {
+                    let nazov = rad.nazov.as_deref().or(rad.kluc_nazvu.map(|kl| texty::text(j, kl)));
+                    if cely && let Some(n) = nazov {
                         k.text(n, TV_OKRAJ_X, hore + st.text.velkost, st.text, t.text);
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {

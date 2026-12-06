@@ -130,6 +130,8 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.spat_zrusit", "Zpět – zrušit", "Späť – zrušiť", "Back – cancel"),
     // server médií S3 – domov a karty položiek
     ("s3.domov.nadpis", "Server médií", "Server médií", "Media server"),
+    ("s3.domov.diely", "Díly", "Diely", "Episodes"),
+    ("s3.domov.ostatne", "Ostatní", "Ostatné", "Other"),
     ("s3.polozka.zamknute", "zamčeno", "zamknuté", "locked"),
     ("s3.polozka.chyba", "chybí", "chýba", "missing"),
     ("s3.polozka.diel", "S{sezona} · D{diel}", "S{sezona} · D{diel}", "S{sezona} · E{diel}"),

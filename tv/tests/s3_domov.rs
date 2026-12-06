@@ -75,6 +75,43 @@ fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
     }
 }
 
+/// Záchranné rady (skúška na 02, 6. 12.): server dal položky, ale bloky sa na ne nenamapovali (alebo žiadne
+/// nie sú) – obrazovka ukáže položky po druhoch (Filmy, Seriály, …), dá sa vybrať a otvoriť; texty v bezpečnej
+/// ploche a bez prekrytia.
+#[test]
+fn zachranne_rady_ked_bloky_nedaju_karty() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut bez_zhody = ukazka::domov_s3();
+    for b in &mut bez_zhody.bloky {
+        b.polozky = vec!["neznáme-id".into()];
+    }
+    let mut bez_blokov = ukazka::domov_s3();
+    bez_blokov.bloky.clear();
+    for (meno, d) in [("bez zhody", bez_zhody), ("bez blokov", bez_blokov)] {
+        for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+            let mut s = DomovS3::novy(d.clone(), stupnica(vp));
+            let id = s.zamerana().map(str::to_string);
+            assert!(id.is_some(), "{meno} {}: nič nie je zamerané", vp.text());
+            merat_kontrast(true);
+            let mut kr = s.kresli(&v, 1.0);
+            merat_kontrast(false);
+            let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+            let texty: Vec<&Meranie> = m.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+            assert!(texty.iter().any(|m| m.co == "Filmy"), "{meno} {}: rad Filmy chýba", vp.text());
+            for t in &texty {
+                assert!(v_bezpecnej_ploche((t.x, t.y, t.w, t.h)), "{meno} {}: „{}“ mimo", vp.text(), t.co);
+            }
+            for (i, a) in texty.iter().enumerate() {
+                for b in &texty[i + 1..] {
+                    let prekryv = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                    assert!(!prekryv, "{meno} {}: „{}“ cez „{}“", vp.text(), a.co, b.co);
+                }
+            }
+            assert_eq!(s.udalost(UdalostDomovaS3::Kluc(Kluc::Ok)), AkciaS3::Otvor(id.unwrap()));
+        }
+    }
+}
+
 #[test]
 fn ok_obrazky_a_zamok() {
     let mut d = DomovS3::novy(ukazka::domov_s3(), StupnicaTv::REFERENCNA);
