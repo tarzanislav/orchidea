@@ -244,7 +244,10 @@ impl DekoderRezu<'_> {
         if self.sps.bity_jasu != 8 || self.sps.bity_farby != 8 || self.sps.typ_farby() != 1 {
             return Err(chyba("zatiaľ len 8 bitov, 4:2:0"));
         }
-        if self.sps.mbaff && !self.rez.pole {
+        if self.rez.pole {
+            return Err(chyba("obrazy polí (field_pic_flag, PAFF) zatiaľ nie sú podporované"));
+        }
+        if self.sps.mbaff {
             return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ nie je podporované"));
         }
         if self.sps.bezstratovy_qp0 {
