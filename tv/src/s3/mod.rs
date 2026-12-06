@@ -36,7 +36,7 @@ pub use osd::{
     UdalostOsd, ZonaOsd, argb_roviny,
 };
 pub use parovanie::{ObrazovkaParovania, StavObrazovkyParovania, UdalostParovania};
-pub use plagat::{Plagat, plagat_z_bajtov, rozmaz};
+pub use plagat::{Plagat, na_rozmer, plagat_z_bajtov, rozmaz};
 pub use prepojenie::{ObrazovkaPrepojenia, StavObrazovkyPrepojenia, UdalostPrepojenia};
 pub use titulky::{TitulkyS3, UdalostTitulkov};
 pub use titulky_pgs::TitulkyPgs;

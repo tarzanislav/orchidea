@@ -4571,6 +4571,9 @@ pub fn spusti() {
         // spánok do ďalšieho kroku strážcu alebo do udalosti jadra; hodiny na obrazovke sa posunú pri
         // každom prebudení (v pokoji po 4 s – zbytočné prebúdzanie by doskou len hrialo)
         let cakat = dalsi_krok.saturating_duration_since(Instant::now());
+        // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
+        let cakat =
+            tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
@@ -4589,6 +4592,8 @@ pub fn spusti() {
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 let teraz = Instant::now();
                 for (k, opakovanie) in klavesy {
+                    // H43: Domov a podržané Späť idú aj poistke Domova (neodpovedajúci Domov sa obnoví)
+                    tv_domov.tlacidlo_poistky(crate::ovladac::z_klavesu(k), opakovanie);
                     if !opakovanie {
                         opakovanie_klavesov.stlacenie(k, teraz);
                         film.klaves(k);
@@ -4630,11 +4635,15 @@ pub fn spusti() {
                                 hybrid.tlacidlo_cec(*k);
                                 film.tlacidlo_cec(*k);
                                 tv_domov.tlacidlo_cec(*k);
+                                // H43: Domov (Root Menu) aj pre poistku Domova
+                                tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), false);
                             }
                             // H35: podržané tlačidlo TV – hybrid dostane každé opakovanie ako doteraz (R413, R425);
                             // prehrávač a Domov len šípky a CH± (OK, Späť, Domov by sa opakovali)
                             cec::Udalost::Opakovanie(k) => {
                                 hybrid.tlacidlo_cec(*k);
+                                // H43: podržané Späť (Exit) – poistka Domova
+                                tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), true);
                                 if crate::ovladac::opakuje_sa_cec(*k) {
                                     film.tlacidlo_cec(*k);
                                     tv_domov.tlacidlo_cec(*k);
@@ -4697,6 +4706,11 @@ impl BezFilmu {
     }
     // A8: Domov (stav obrazu) je len na 64-bitových doskách
     fn obraz(&mut self, _stav: StavObrazu) {}
+    // H43: poistka Domova – len na 64-bitových doskách
+    fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
+    fn termin(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Čo ukazujú kontrolky klávesnice v slepom režime (R119).

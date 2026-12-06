@@ -29,11 +29,12 @@
 //! - **R432 hostiteľ pre S3** – strop toku dosky ([`strop_toku`]: RPi 3 B+ 20 Mb/s, úroveň HEVC 4.1 – hypotéza,
 //!   A #27 7378396046), profil tejto krabičky z karty ([`profil_krabicky`]), odoslanie profilu serveru **len pri
 //!   zmene** ([`posli_profil`] – odtlačok CRC-32 zariadenia a JSON v slote `profil`; karta sa počas siete
-//!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
+//!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C (`stiahni_obrazok` –
 //!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; od 6. 12. zmenšený
-//!   náhľad servera vo WebP `?w=`, pri chybe originál); [`plagat_pre_ziadost`] pre žiadosti obrazoviek C.
+//!   náhľad servera vo WebP `?w=`, pri chybe originál; pamäť stiahnutých obrázkov `PamatObrazkov`).
 //!   **H42:** v procese TV obrázky sťahuje spoločná služba plagátov ([`crate::plagaty`] – priorita viditeľných,
 //!   súbežne, pamäť RAM a karta); relácia posiela celý zoznam obrazovky (`PrikazS3::Obrazky`) len pri zmene.
+//!   Vlákno sťahuje po starom (s `PamatObrazkov`) len bez služby (skúšky vlákna).
 //! - **R433 vlákno S3** ([`spusti_vlakno`]) – sieť mimo slučky obrazovky: príkazy ([`PrikazS3`]) dnu, správy
 //!   ([`SpravaS3`] – priamo udalosti obrazoviek C) von cez funkciu hostiteľa (ten ich vloží do svojho jediného
 //!   kanála). Párovanie sa pýta servera podľa jeho `interval` len kým nepríde iný príkaz; inak vlákno spí na
@@ -1084,24 +1085,77 @@ const KROK_SIRKY_OBRAZKA: usize = 40;
 /// originály (stovky kB až MB) sa na 02 načítavali veľmi pomaly → `zmensene`: server zmenší do WebP (`?w=` – šírka
 /// nahor na [`KROK_SIRKY_OBRAZKA`]), dekóduje náš `formaty` (VP8/VP8L, 3. 12.); inak originál a zmenšenie u nás
 /// (`plagat_z_bajtov`, Lanczos). Chyba neobsahuje adresu.
+#[cfg(test)]
 pub fn stiahni_plagat(
     klient: &mut lyra_s3::Klient,
     odkaz: &str,
     sirka: usize,
     zmensene: bool,
 ) -> Result<orchidea_tv::s3::Plagat, String> {
-    let w = zmensene
+    let b = stiahni_obrazok(klient, odkaz, sirka_zo_servera(sirka, zmensene))?;
+    dekoduj_plagat(&b, sirka)
+}
+
+/// Šírka zmenšeného obrázka zo servera (`?w=`): nahor na [`KROK_SIRKY_OBRAZKA`]; `None` = originál.
+fn sirka_zo_servera(sirka: usize, zmensene: bool) -> Option<u32> {
+    zmensene
         .then(|| sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA)
-        .and_then(|w| u32::try_from(w).ok());
+        .and_then(|w| u32::try_from(w).ok())
+}
+
+/// Bajty obrázka zo servera (zmenšený `w`, alebo originál).
+fn stiahni_obrazok(klient: &mut lyra_s3::Klient, odkaz: &str, w: Option<u32>) -> Result<Vec<u8>, String> {
     let url = klient.adresa_obrazka(odkaz, w).map_err(|e| e.to_string())?;
     let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
-    let b = o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())?;
-    orchidea_tv::s3::plagat_z_bajtov(&b, sirka)
+    o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())
+}
+
+fn dekoduj_plagat(b: &[u8], sirka: usize) -> Result<orchidea_tv::s3::Plagat, String> {
+    orchidea_tv::s3::plagat_z_bajtov(b, sirka)
         .ok_or_else(|| format!("S3: obrázok sa nedá dekódovať ({} kB)", b.len() / 1024))
+}
+
+/// Pamäť stiahnutých obrázkov (bajty – zmenšené WebP majú desiatky kB): späť na domov, iná záložka knižnice
+/// alebo ten istý plagát v detaile sa nesťahuje znova. Najviac [`PAMAT_OBRAZKOV`] bajtov, najstaršie použité von.
+const PAMAT_OBRAZKOV: usize = 12 << 20;
+/// Väčší obrázok (originál) sa do pamäte nedáva.
+const NAJVIAC_V_PAMATI: usize = 512 << 10;
+
+#[derive(Debug, Default)]
+struct PamatObrazkov {
+    polozky: std::collections::VecDeque<(String, Vec<u8>)>,
+    bajtov: usize,
+}
+
+impl PamatObrazkov {
+    /// Kľúč: cesta obrázka bez otázky (podpis sa mení) a šírka zo servera.
+    fn kluc(odkaz: &str, w: Option<u32>) -> String {
+        format!("{}#{}", odkaz.split('?').next().unwrap_or(odkaz), w.unwrap_or(0))
+    }
+
+    fn najdi(&mut self, kluc: &str) -> Option<&[u8]> {
+        let i = self.polozky.iter().position(|(k, _)| k == kluc)?;
+        let x = self.polozky.remove(i)?;
+        self.polozky.push_back(x);
+        self.polozky.back().map(|(_, b)| b.as_slice())
+    }
+
+    fn vloz(&mut self, kluc: String, b: Vec<u8>) {
+        if b.len() > NAJVIAC_V_PAMATI || self.polozky.iter().any(|(k, _)| *k == kluc) {
+            return;
+        }
+        self.bajtov += b.len();
+        self.polozky.push_back((kluc, b));
+        while self.bajtov > PAMAT_OBRAZKOV {
+            let Some((_, b)) = self.polozky.pop_front() else { break };
+            self.bajtov -= b.len();
+        }
+    }
 }
 
 /// R432: obrázok podľa žiadosti obrazovky C (`DomovS3` aj `DetailS3::potrebne_obrazky`). `mierka` = šírka výstupu
 /// v pixeloch / 1920 (šírka karty je v bodoch 1920 × 1080).
+#[cfg(test)]
 pub fn plagat_pre_ziadost(
     klient: &mut lyra_s3::Klient,
     z: &orchidea_tv::s3::ZiadostObrazka,
@@ -1589,6 +1643,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             originaly_obrazkov: false,
+            pamat_obrazkov: PamatObrazkov::default(),
         };
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
@@ -1662,6 +1717,8 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
+    /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
+    pamat_obrazkov: PamatObrazkov,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -1859,12 +1916,23 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             PrikazS3::Obrazok { ziadost, mierka } => {
+                let sirka = ((ziadost.sirka as f32 * mierka).ceil() as usize).max(1);
                 let zmensene = !self.originaly_obrazkov;
+                let w = sirka_zo_servera(sirka, zmensene);
+                let kluc = PamatObrazkov::kluc(&ziadost.odkaz, w);
+                if let Some(p) = self.pamat_obrazkov.najdi(&kluc).and_then(|b| dekoduj_plagat(b, sirka).ok())
+                {
+                    return (self.posli)(SpravaS3::Obrazok(ziadost.id, p));
+                }
                 let Some(k) = self.klient() else { return };
-                let mut r = plagat_pre_ziadost(k, &ziadost, mierka, zmensene);
+                let mut r =
+                    stiahni_obrazok(k, &ziadost.odkaz, w).and_then(|b| Ok((dekoduj_plagat(&b, sirka)?, b)));
+                let mut kluc = kluc;
                 // zmenšenie servera nejde (iná šírka, formát) → odteraz originály, tento obrázok hneď znova
                 if r.is_err() && zmensene {
-                    r = plagat_pre_ziadost(k, &ziadost, mierka, false);
+                    r = stiahni_obrazok(k, &ziadost.odkaz, None)
+                        .and_then(|b| Ok((dekoduj_plagat(&b, sirka)?, b)));
+                    kluc = PamatObrazkov::kluc(&ziadost.odkaz, None);
                     if r.is_ok() {
                         self.originaly_obrazkov = true;
                         (self.posli)(SpravaS3::Zaznam(
@@ -1873,7 +1941,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     }
                 }
                 match r {
-                    Ok(p) => (self.posli)(SpravaS3::Obrazok(ziadost.id, p)),
+                    Ok((p, b)) => {
+                        self.pamat_obrazkov.vloz(kluc, b);
+                        (self.posli)(SpravaS3::Obrazok(ziadost.id, p))
+                    }
                     Err(_) => self.chyba("obrázok", "server alebo formát"),
                 }
             }
@@ -2461,6 +2532,12 @@ pub struct RelaciaS3 {
     mena_sluzieb: Vec<(String, String)>,
     /// H42: posledný zoznam obrázkov poslaný vláknu (nový sa pošle len pri zmene)
     poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
+    /// vlastník 6. 12.: otvorené z Nastavení → Server médií – po spojení rovno nastavenia S3 (nie domov servera)
+    na_nastavenia: bool,
+    /// bočný panel S3 (C 0018141) nad obrazovkou – Ponuka alebo ◀ na ľavom okraji
+    navigacia: Option<orchidea_tv::s3::NavigaciaS3>,
+    /// nastavenia S3 vyžiadané z panela – otvoriť ich nad hocijakou obrazovkou, keď vlákno pošle údaje
+    cakaju_nastavenia: bool,
 }
 
 /// Výsledok kroku relácie.
@@ -2501,6 +2578,9 @@ impl RelaciaS3 {
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
                 poslane_obrazky: Vec::new(),
+                na_nastavenia: false,
+                navigacia: None,
+                cakaju_nastavenia: false,
                 stupnica,
                 mierka,
             },
@@ -2508,8 +2588,31 @@ impl RelaciaS3 {
         )
     }
 
+    /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
+    /// párovania párovanie (ako dlaždica), potom rovno nastavenia S3; Späť z nich zavrie reláciu.
+    pub fn nova_na_nastaveniach(
+        stupnica: orchidea_vzhlad::miery::StupnicaTv,
+        mierka: f32,
+    ) -> (RelaciaS3, Vec<PrikazS3>) {
+        let (mut r, p) = RelaciaS3::nova(stupnica, mierka);
+        r.na_nastavenia = true;
+        (r, p)
+    }
+
     /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov).
     pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+        let mut k = self.kresli_obrazovku(v)?;
+        // bočný panel nad obrazovkou (obsah pod ním stlmený)
+        if let Some(n) = &self.navigacia {
+            n.kresli_na(&mut k, v);
+        }
+        Some(k)
+    }
+
+    fn kresli_obrazovku(
+        &self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+    ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
         match &self.obrazovka {
             ObrazovkaS3::Ziadna => None,
             ObrazovkaS3::Adresa(o) => Some(o.kresli(v, self.mierka)),
@@ -2617,7 +2720,26 @@ impl RelaciaS3 {
                 v.prikazy.push(PrikazS3::Adresa(a));
             }
             // C 6. 12.: karta „Zobraziť všetko“ na konci radu domova – celý rad ako mriežka zapojí F (A 7456077686)
-            A::ZobrazVsetko(_) => v.zaznam.push("S3: Zobraziť všetko – zatiaľ nezapojené".into()),
+            // C df8be98/78631ee: „Zobraziť všetko“ na konci radu domova – rady KLÍČa `orchidea:novo-*` = knižnica
+            // s triedením Novo pridané; blok servera zatiaľ knižnica Filmy (filter bloku podľa diagnostiky neskôr)
+            A::ZobrazVsetko(id) => {
+                use orchidea_tv::s3::{KniznicaS3, Triedenie, Zalozka};
+                let kn = match id.as_str() {
+                    "orchidea:novo-filmy" => {
+                        KniznicaS3::s_triedenim(self.stupnica, Zalozka::Filmy, Triedenie::Pridane)
+                    }
+                    "orchidea:novo-serialy" => {
+                        KniznicaS3::s_triedenim(self.stupnica, Zalozka::Serialy, Triedenie::Pridane)
+                    }
+                    _ => KniznicaS3::nova(self.stupnica, Zalozka::Filmy),
+                };
+                v.zaznam.push(format!(
+                    "S3: Zobraziť všetko – {}",
+                    if id.starts_with("orchidea:") { "rad KLÍČa" } else { "blok servera, knižnica Filmy" }
+                ));
+                self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), v);
+                self.ziadosti(v, false);
+            }
             // C 6. 12.: detail – verzia a stopy; kým F nezapojí verziu a stopy do plánu, prehrá sa ako doteraz
             A::PrehrajVolbu { id, od_zaciatku, .. } => {
                 v.zaznam.push(
@@ -2730,6 +2852,30 @@ impl RelaciaS3 {
             self.zavri(&mut v);
             return v;
         }
+        // bočný panel S3: klávesy patria jemu
+        if let Some(n) = self.navigacia.as_mut() {
+            let o = n.udalost(orchidea_tv::s3::UdalostNavigacie::Kluc(k));
+            if o.prekresli.is_some() {
+                v.krok = KrokS3::Kresli;
+            }
+            match o.prikaz {
+                Some(orchidea_tv::s3::PrikazNavigacie::Zavriet) => {
+                    self.navigacia = None;
+                    v.krok = KrokS3::Kresli;
+                }
+                Some(orchidea_tv::s3::PrikazNavigacie::Otvor(p)) => self.otvor_z_panela(p, &mut v),
+                None => {}
+            }
+            return v;
+        }
+        // Ponuka na domove a v knižnici servera = bočný panel (Domov, Filmy, Seriály, Moje zoznamy, Hľadať,
+        // Nastavenia, Odhlásiť); predtým Ponuka na domove otvorila knižnicu (R440) a v knižnici nastavenia (R441)
+        let s_panelom =
+            matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) && !self.pise_text();
+        if s_panelom && k == Kluc::Ponuka {
+            self.otvor_panel(&mut v);
+            return v;
+        }
         let pauza = matches!(k, Kluc::Znak(_) | Kluc::Zmaz) && self.pise_text();
         let a = match &mut self.obrazovka {
             // Späť bez obrazovky (čaká sa na server) zavrie
@@ -2737,21 +2883,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Ziadna => return v,
             ObrazovkaS3::Adresa(o) => o.udalost(orchidea_tv::s3::UdalostAdresy::Kluc(k)),
             ObrazovkaS3::Parovanie(o) => o.udalost(orchidea_tv::s3::UdalostParovania::Kluc(k)),
-            // R440: Ponuka na domove servera = knižnica
-            ObrazovkaS3::Domov(_) if k == Kluc::Ponuka => {
-                v.zaznam.push("S3: knižnica".into());
-                let kn = orchidea_tv::s3::KniznicaS3::nova(self.stupnica, orchidea_tv::s3::Zalozka::Filmy);
-                self.otvor(ObrazovkaS3::Kniznica(Box::new(kn)), &mut v);
-                self.ziadosti(&mut v, false);
-                return v;
-            }
             ObrazovkaS3::Domov(d) => d.udalost(orchidea_tv::s3::UdalostDomovaS3::Kluc(k)),
-            // R441: Ponuka v knižnici = nastavenia (údaje dodá vlákno)
-            ObrazovkaS3::Kniznica(_) if k == Kluc::Ponuka => {
-                v.zaznam.push("S3: nastavenia".into());
-                v.prikazy.push(PrikazS3::Nastavenia);
-                return v;
-            }
             ObrazovkaS3::Kniznica(kn) => kn.udalost(orchidea_tv::s3::UdalostKniznice::Kluc(k)),
             ObrazovkaS3::Nastavenia(n) => {
                 let o = n.udalost(orchidea_tv::s3::UdalostNastaveni::Kluc(k));
@@ -2766,9 +2898,76 @@ impl RelaciaS3 {
             ObrazovkaS3::Detail(detail) => detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Kluc(k)),
             ObrazovkaS3::Prepojenie(o, _) => o.udalost(orchidea_tv::s3::UdalostPrepojenia::Kluc(k)),
         };
+        // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel
+        if s_panelom && k == Kluc::Vlavo && a == orchidea_tv::s3::AkciaS3::Nic {
+            self.otvor_panel(&mut v);
+            return v;
+        }
         self.akcia(a, &mut v);
         self.ziadosti(&mut v, pauza);
         v
+    }
+
+    /// Položka panela pre otvorenú obrazovku.
+    fn aktivna_polozka(&self) -> orchidea_tv::s3::PolozkaNavigacie {
+        use orchidea_tv::s3::{PolozkaNavigacie as P, Zalozka};
+        match &self.obrazovka {
+            ObrazovkaS3::Kniznica(k) if k.zoznam().is_some() => P::MojeZoznamy,
+            ObrazovkaS3::Kniznica(k) => match k.zalozka() {
+                Zalozka::Filmy => P::Filmy,
+                Zalozka::Serialy => P::Serialy,
+                Zalozka::Hladat => P::Hladat,
+            },
+            ObrazovkaS3::Nastavenia(_) | ObrazovkaS3::Prepojenie(..) => P::Nastavenia,
+            _ => P::Domov,
+        }
+    }
+
+    fn otvor_panel(&mut self, v: &mut VysledokS3) {
+        v.zaznam.push("S3: bočný panel".into());
+        self.navigacia = Some(orchidea_tv::s3::NavigaciaS3::nova(self.stupnica, self.aktivna_polozka()));
+        v.krok = KrokS3::Kresli;
+    }
+
+    /// Položka bočného panela → obrazovka. Domov: späť na domov servera v zásobníku (inak nový); Filmy, Seriály,
+    /// Hľadať: knižnica; Nastavenia a Odhlásiť: nastavenia S3 (odhlásenie sa potvrdí tam).
+    fn otvor_z_panela(&mut self, p: orchidea_tv::s3::PolozkaNavigacie, v: &mut VysledokS3) {
+        use orchidea_tv::s3::{KniznicaS3, PolozkaNavigacie as P, Zalozka};
+        self.navigacia = None;
+        v.krok = KrokS3::Kresli;
+        if p == self.aktivna_polozka() && p != P::MojeZoznamy {
+            return;
+        }
+        v.zaznam.push(format!("S3: panel – {p:?}"));
+        match p {
+            P::Domov => match self.spat.iter().position(|o| matches!(o, ObrazovkaS3::Domov(_))) {
+                Some(i) => {
+                    self.obrazovka = self.spat.remove(i);
+                    self.spat.truncate(i);
+                    self.hladanie = None;
+                    if std::mem::take(&mut self.domov_zastaraly) {
+                        v.prikazy.push(PrikazS3::Domov);
+                    }
+                }
+                None => v.prikazy.push(PrikazS3::Domov),
+            },
+            P::Filmy | P::Serialy | P::Hladat => {
+                let z = match p {
+                    P::Filmy => Zalozka::Filmy,
+                    P::Serialy => Zalozka::Serialy,
+                    _ => Zalozka::Hladat,
+                };
+                self.hladanie = None;
+                self.otvor(ObrazovkaS3::Kniznica(Box::new(KniznicaS3::nova(self.stupnica, z))), v);
+                self.ziadosti(v, false);
+            }
+            P::Nastavenia | P::Odhlasit => {
+                self.cakaju_nastavenia = true;
+                v.prikazy.push(PrikazS3::Nastavenia);
+            }
+            // klient zoznamov servera (D) ešte nie je – zatiaľ len riadok záznamu
+            P::MojeZoznamy => v.zaznam.push("S3: Moje zoznamy – čaká na klienta zoznamov servera (D)".into()),
+        }
     }
 
     /// R437: po filme – nakresliť detail znova a obnoviť jeho údaje (nová pozícia „pokračovať“).
@@ -2835,7 +3034,8 @@ impl RelaciaS3 {
                     self.obrazovka,
                     ObrazovkaS3::Ziadna | ObrazovkaS3::Adresa(_) | ObrazovkaS3::Parovanie(_)
                 ) {
-                    v.prikazy.extend([PrikazS3::Profil, PrikazS3::Domov]);
+                    let ciel = if self.na_nastavenia { PrikazS3::Nastavenia } else { PrikazS3::Domov };
+                    v.prikazy.extend([PrikazS3::Profil, ciel]);
                 }
             }
             SpravaS3::Parovanie(u) => {
@@ -2921,9 +3121,22 @@ impl RelaciaS3 {
                             v.krok = KrokS3::Kresli;
                         }
                     }
-                    ObrazovkaS3::Kniznica(_) => {
+                    ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Domov(_) | ObrazovkaS3::Detail(_)
+                        if std::mem::take(&mut self.cakaju_nastavenia) =>
+                    {
                         let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
                         self.otvor(ObrazovkaS3::Nastavenia(Box::new(n)), &mut v);
+                    }
+                    // vlastník 6. 12.: z Nastavení → Server médií – nastavenia S3 ako prvá obrazovka relácie
+                    ObrazovkaS3::Ziadna | ObrazovkaS3::Adresa(_) | ObrazovkaS3::Parovanie(_)
+                        if self.na_nastavenia =>
+                    {
+                        self.na_nastavenia = false;
+                        v.zaznam.push("S3: nastavenia (z Nastavení)".into());
+                        let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
+                        self.spat.clear();
+                        self.obrazovka = ObrazovkaS3::Nastavenia(Box::new(n));
+                        v.krok = KrokS3::Kresli;
                     }
                     _ => {}
                 }
@@ -3965,6 +4178,24 @@ mod skusky {
     }
 
     #[test]
+    fn pamat_obrazkov_lru_a_strop() {
+        let mut p = PamatObrazkov::default();
+        assert_eq!(PamatObrazkov::kluc("/api/v1/images/p1?uid=u&sig=s", Some(160)), "/api/v1/images/p1#160");
+        p.vloz("a".into(), vec![1; 100]);
+        p.vloz("b".into(), vec![2; 100]);
+        assert_eq!(p.najdi("a"), Some(&[1u8; 100][..]));
+        p.vloz("velky".into(), vec![0; NAJVIAC_V_PAMATI + 1]);
+        assert!(p.najdi("velky").is_none(), "originál sa nedáva do pamäte");
+        // plná pamäť: von najstaršie použité („b“), „a“ bolo práve použité
+        let kus = NAJVIAC_V_PAMATI;
+        for i in 0..PAMAT_OBRAZKOV / kus {
+            p.vloz(format!("k{i}"), vec![3; kus]);
+        }
+        assert!(p.bajtov <= PAMAT_OBRAZKOV);
+        assert!(p.najdi("b").is_none());
+    }
+
+    #[test]
     fn dlazdica_z_karty_meno_a_ikona() {
         let d = docasny("dlazdica");
         let m = Priecinok(d.clone());
@@ -4661,6 +4892,57 @@ mod skusky {
         z
     }
 
+    /// Bočný panel S3 (C 0018141): ◀ na ľavom okraji domova ho otvorí, Späť zavrie; z knižnice „Domov“ vráti ten
+    /// istý domov servera zo zásobníka (bez novej žiadosti); Moje zoznamy zatiaľ len záznam.
+    #[test]
+    fn relacia_bocny_panel() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostDomovaS3};
+        let st = stupnica();
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(r.navigacia.is_some() && v.krok == KrokS3::Kresli, "◀ na prvej karte = panel");
+        assert!(r.kresli(&vzhlad()).is_some());
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        assert!(r.navigacia.is_none() && matches!(r.obrazovka, ObrazovkaS3::Domov(_)));
+        // panel → Seriály → knižnica nad domovom; panel → Domov → späť na ten istý domov
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.navigacia.as_ref().map(|n| n.zamerana()), Some(P::Serialy));
+        r.kluc(Kluc::Ok);
+        assert!(
+            matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zalozka() == orchidea_tv::s3::Zalozka::Serialy)
+        );
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Hore);
+        r.kluc(Kluc::Hore);
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty() && v.prikazy.is_empty());
+        // Moje zoznamy: kým nie je klient zoznamov, len záznam
+        r.kluc(Kluc::Ponuka);
+        for _ in 0..3 {
+            r.kluc(Kluc::Dole);
+        }
+        let v = r.kluc(Kluc::Ok);
+        assert!(v.zaznam.iter().any(|z| z.contains("Moje zoznamy")), "{:?}", v.zaznam);
+        // Zobraziť všetko pri rade KLÍČa „Novo pridané filmy“ → knižnica Filmy, prvá žiadosť sort=added desc
+        let mut v = VysledokS3::nic();
+        r.akcia(orchidea_tv::s3::AkciaS3::ZobrazVsetko("orchidea:novo-filmy".into()), &mut v);
+        match v.prikazy.as_slice() {
+            [PrikazS3::Polozky(f)] => {
+                assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("added"), Some("desc")))
+            }
+            x => panic!("{x:?}"),
+        }
+    }
+
     #[test]
     fn relacia_kniznica_a_hladanie() {
         use orchidea_tv::Kluc;
@@ -4673,8 +4955,13 @@ mod skusky {
         )
         .unwrap();
         r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
-        // Ponuka na domove → knižnica Filmy a hneď žiadosť o prvú stranu
+        // Ponuka na domove → bočný panel; ▼ na Filmy, OK → knižnica Filmy a hneď žiadosť o prvú stranu
         let v = r.kluc(Kluc::Ponuka);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(r.navigacia.is_some() && v.prikazy.is_empty());
+        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::Kresli);
+        let v = r.kluc(Kluc::Ok);
+        assert!(r.navigacia.is_none());
         assert_eq!(v.krok, KrokS3::Kresli);
         // (H42: plagáty domova, ktoré ešte neprišli, sa zrušia – prázdny zoznam)
         let f = match v.prikazy.as_slice() {
@@ -4813,6 +5100,32 @@ mod skusky {
         assert!(!nastav_jazyk(&mut Json::Pole(vec![]), KLUCE_JAZYKA_ZVUKU, Json::Null));
     }
 
+    /// Vlastník 6. 12.: Nastavenia → Server médií – bez adresy zadanie adresy; spárovaný → profil a rovno
+    /// nastavenia S3 (nie domov servera); Späť z nich zavrie reláciu.
+    #[test]
+    fn relacia_z_nastaveni_systemu() {
+        use orchidea_tv::Kluc;
+        let st = stupnica();
+        let (mut r, p) = RelaciaS3::nova_na_nastaveniach(st, 1.0);
+        assert_eq!(p, vec![PrikazS3::Stav]);
+        let v = r.sprava(SpravaS3::Stav { server: false, sparovane: false });
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Adresa(_)) && v.krok == KrokS3::Kresli);
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Nastavenia]);
+        let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(v.zaznam.iter().any(|z| z == "S3: nastavenia (z Nastavení)"));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)) && r.spat.is_empty());
+        // ďalšie údaje nastavení (napr. po zmene jazyka) obrazovku neotvárajú znova
+        r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+        // bežná relácia (dlaždica) ide po spojení na domov servera
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Domov]);
+    }
+
     #[test]
     fn relacia_nastavenia() {
         use orchidea_tv::Kluc;
@@ -4823,8 +5136,16 @@ mod skusky {
             ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(st, Zalozka::Filmy))),
             &mut VysledokS3::nic(),
         );
-        // Ponuka v knižnici → vlákno načíta údaje → nastavenia nad knižnicou
-        assert_eq!(r.kluc(Kluc::Ponuka).prikazy, vec![PrikazS3::Nastavenia]);
+        // Ponuka v knižnici → panel → Nastavenia (5× ▼) → vlákno načíta údaje → nastavenia nad knižnicou
+        r.kluc(Kluc::Ponuka);
+        assert_eq!(
+            r.navigacia.as_ref().map(|n| n.zamerana()),
+            Some(orchidea_tv::s3::PolozkaNavigacie::Filmy)
+        );
+        for _ in 0..4 {
+            r.kluc(Kluc::Dole);
+        }
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Nastavenia]);
         let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
         assert_eq!(v.krok, KrokS3::Kresli);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)));

@@ -7,7 +7,7 @@
 //! dekóduje ([`super::plagat_z_bajtov`]) a pošle späť ([`UdalostDomovaS3::Obrazok`]); zamknutá položka
 //! (rodičovský zámok) sa uloží rovno rozmazaná.
 
-use super::plagat::{Plagat, rozmaz};
+use super::plagat::{Plagat, na_cele_body, na_rozmer, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -17,6 +17,7 @@ use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const W: f32 = 1920.0;
@@ -74,6 +75,9 @@ pub struct DomovS3 {
     zameranie: Option<(usize, usize)>,
     posun_y: f32,
     obrazky: BTreeMap<String, Plagat>,
+    /// plagáty kariet pripravené na presný rozmer karty v obrazových bodoch (pôvodné ostávajú – rovnaká položka
+    /// môže byť aj v pruhu)
+    pripravene: RefCell<BTreeMap<String, Plagat>>,
     ziadane: BTreeSet<String>,
 }
 
@@ -90,6 +94,7 @@ impl DomovS3 {
             zameranie: None,
             posun_y: 0.0,
             obrazky: BTreeMap::new(),
+            pripravene: RefCell::new(BTreeMap::new()),
             ziadane: BTreeSet::new(),
         };
         d.rozloz(None);
@@ -333,6 +338,7 @@ impl DomovS3 {
             }
             UdalostDomovaS3::Obrazok(id, p) => {
                 let p = if self.polozka(&id).is_some_and(|s| s.zamknute) { rozmaz(&p) } else { p };
+                self.pripravene.borrow_mut().remove(&id);
                 self.obrazky.insert(id.clone(), p);
                 // prekresliť karty s touto položkou (môže byť vo viacerých radoch)
                 let mut oblast: Option<Obdlznik> = None;
@@ -509,8 +515,12 @@ impl DomovS3 {
                 }
                 DruhRadu::Karty { .. } => {
                     let nazov = rad.nazov.as_deref().or(rad.kluc_nazvu.map(|kl| texty::text(j, kl)));
-                    if cely && let Some(n) = nazov {
-                        k.text(n, TV_OKRAJ_X, hore + st.text.velkost, st.text, t.text);
+                    // nadpis aj pri rade naznačenom pod okrajom, keď sa sám zmestí – je jasné, ku ktorej
+                    // kategórii plagáty patria (postreh vlastníka 6. 12. 13:39)
+                    let z = hore + st.text.velkost;
+                    let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
+                    if nadpis_vidno && let Some(n) = nazov {
+                        k.text(n, TV_OKRAJ_X, z, st.text, t.text);
                     }
                     for (c, id) in rad.polozky.iter().enumerate() {
                         let o = self.na_obrazovke(self.karta(ri, c));
@@ -551,9 +561,18 @@ impl DomovS3 {
         let (t, st) = (v.tema, &self.stupnica);
         let Some(p) = self.polozka(id) else { return };
         let stitky = stitky(j, p);
+        // karta na celé obrazové body a plagát pripravený na jej rozmer – vnútro sa len kopíruje
+        let o = na_cele_body(o, k.mierka);
+        let (pw, ph) = ((o.w * k.mierka).round() as usize, (o.h * k.mierka).round() as usize);
+        let mut pripravene = self.pripravene.borrow_mut();
+        if let Some(pl) = self.obrazky.get(id)
+            && pripravene.get(id).is_none_or(|q| (q.w, q.h) != (pw, ph))
+        {
+            pripravene.insert(id.to_string(), na_rozmer(pl, pw, ph));
+        }
         let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
         let karta = KartaPlagatu {
-            obraz: self.obrazky.get(id).map(|p| p.obrazok()),
+            obraz: pripravene.get(id).map(|p| p.obrazok()),
             nazov: &nazov,
             podnazov: podnazov.as_deref(),
             priebeh: if p.pouzivatel.pozrete { None } else { p.pouzivatel.priebeh.map(|x| x as f32) },

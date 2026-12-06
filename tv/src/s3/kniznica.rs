@@ -14,7 +14,7 @@
 
 use super::detail::skrat;
 use super::domov::{nazov_a_podnazov, stitky};
-use super::plagat::{Plagat, rozmaz};
+use super::plagat::{Plagat, karta_na_body, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -26,6 +26,7 @@ use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const W: f32 = 1920.0;
@@ -166,7 +167,8 @@ pub struct KniznicaS3 {
     zona: ZonaKniznice,
     /// prvý rad mriežky na obrazovke
     prvy_rad: usize,
-    obrazky: BTreeMap<String, Plagat>,
+    /// plagáty; pri kreslení sa pripravia na presný rozmer karty (`na_rozmer`) a pôvodný sa nahradí
+    obrazky: RefCell<BTreeMap<String, Plagat>>,
     ziadane: BTreeSet<String>,
     roz: Rozlozenie,
     /// tituly zoznamu (id, meno) – v hlavičke meno namiesto záložiek, bez triedenia a hľadania (Moje zoznamy)
@@ -218,7 +220,7 @@ impl KniznicaS3 {
             pripravena: None,
             zona: ZonaKniznice::Hlavicka(0),
             prvy_rad: 0,
-            obrazky: BTreeMap::new(),
+            obrazky: RefCell::new(BTreeMap::new()),
             ziadane: BTreeSet::new(),
             roz: Rozlozenie {
                 hlavicka_y: 0.0,
@@ -451,7 +453,7 @@ impl KniznicaS3 {
         self.caka = None;
         self.prvy_rad = 0;
         self.ziadane.clear();
-        self.obrazky.clear();
+        self.obrazky.borrow_mut().clear();
         self.pripravena = if self.zalozka == Zalozka::Hladat && self.hladaj.trim().is_empty() {
             None
         } else {
@@ -489,7 +491,7 @@ impl KniznicaS3 {
         let po = ((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.polozky.len());
         let mut v = Vec::new();
         for p in self.polozky.get(od..po).unwrap_or(&[]) {
-            if self.obrazky.contains_key(&p.id) || self.ziadane.contains(&p.id) {
+            if self.obrazky.borrow().contains_key(&p.id) || self.ziadane.contains(&p.id) {
                 continue;
             }
             if let Some(odkaz) = p.obrazky.plagat.clone() {
@@ -555,7 +557,7 @@ impl KniznicaS3 {
             UdalostKniznice::Obrazok(id, p) => {
                 let Some(i) = self.polozky.iter().position(|x| x.id == id) else { return AkciaS3::Nic };
                 let p = if self.polozky[i].zamknute { rozmaz(&p) } else { p };
-                self.obrazky.insert(id, p);
+                self.obrazky.borrow_mut().insert(id, p);
                 let n = self.roz.stlpcov;
                 if i / n >= self.prvy_rad && i / n < self.prvy_rad + self.radov_na_obrazovke() {
                     AkciaS3::Prekresli(self.rozsah_karty(i))
@@ -857,8 +859,10 @@ impl KniznicaS3 {
         let n = ro.stlpcov;
         let od = self.prvy_rad * n;
         let vidno = self.radov_na_obrazovke();
+        let mut obrazky = self.obrazky.borrow_mut();
         for i in od..((self.prvy_rad + vidno + 1) * n).min(self.polozky.len()) {
-            let o = self.karta(i);
+            // karta na celé obrazové body a plagát presne na jej rozmer – vnútro sa len kopíruje
+            let o = karta_na_body(&mut obrazky, &self.polozky[i].id, self.karta(i), mierka);
             let cely = i / n < self.prvy_rad + vidno;
             let p = &self.polozky[i];
             let st_ = stitky(j, p);
@@ -866,7 +870,7 @@ impl KniznicaS3 {
             // v mriežke názov v jednom riadku (dva celé rady na obrazovke)
             let nazov = skrat(&k, &nazov, o.w, st.popis);
             let karta = KartaPlagatu {
-                obraz: self.obrazky.get(&p.id).map(|p| p.obrazok()),
+                obraz: obrazky.get(&p.id).map(|p| p.obrazok()),
                 nazov: &nazov,
                 podnazov: podnazov.as_deref(),
                 priebeh: if p.pouzivatel.pozrete { None } else { p.pouzivatel.priebeh.map(|x| x as f32) },

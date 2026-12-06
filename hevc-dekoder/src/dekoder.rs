@@ -429,6 +429,7 @@ impl Dekoder {
             let mut obraz =
                 DekodovanyObraz::novy(z.id, z.poc, rozmery.0, rozmery.1, sps.log2_ctb, okno, self.hlbky);
             obraz.id_paketu = self.id_paketu;
+            obraz.popis = crate::popis::PopisObrazu::z_vui(sps.vui.as_ref());
             let ciel = Arc::new(obraz);
             self.dpb.insert(z.id, ciel.clone());
             if let Err(e) = over_profil(&sps, &pps) {

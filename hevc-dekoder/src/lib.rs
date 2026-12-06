@@ -45,6 +45,7 @@ mod neon_transformacia;
 mod neon_u16;
 pub mod pohyb;
 pub mod pokus;
+pub mod popis;
 mod prednacitanie;
 mod prepinac;
 pub mod statistika;
@@ -55,5 +56,6 @@ pub mod b16;
 pub mod b8;
 
 pub use b8::obraz::{Obraz, ObrazPasov, Rovina, RovinaPasov, Vzorka, Zdroj};
+pub use popis::PopisObrazu;
 pub use prepinac::{Dekoder, Vystup};
 pub use statistika::Statistika;

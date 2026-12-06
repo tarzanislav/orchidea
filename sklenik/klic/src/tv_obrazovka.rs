@@ -35,6 +35,10 @@
 //!   H34 (6. 12. 2026): aj **Domov → Aplikácie → Filmy a seriály** (prehľad, pri prázdnej zbierke správa doplnkov;
 //!   Späť a Domov vrátia na Domov). Po prehrávaní titulu so známym identifikátorom (IMDb, TMDb) a dĺžkou z
 //!   podrobností hlási pozreté ako VOD IPTV (`pozrete::nahlas` – štart, koniec s percentami).
+//! - **Poistka Domova** (H43, 6. 12. 2026): proces TV beží vo vlastnej skupine procesov (aj s prehrávačom). Po
+//!   tlačidle Domov (aj podržanom Späť) a po `FILM_VYSLEDOK` sa KLÍČ opýta `ZIJES`; Domov odpovie `ZIJEM`, až keď má
+//!   obrazovku a jeho slučka čaká na vstup ([`Potvrdenie`]). Bez odpovede v lehote KLÍČ skupinu ukončí (SIGTERM,
+//!   po 2 s SIGKILL, proces v stave D opustí) a Domov spustí znova ([`PoistkaDomova`], [`Ukoncenie`]).
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -52,6 +56,7 @@ use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -437,6 +442,79 @@ struct Obrazovka {
     podklad_pocasia: Option<Vec<u32>>,
     /// H36: posun obrazovky a riadok (y) zameraného prvku pri poslednom kreslení Domova – druh pohybu v meraní
     posledny_domov: Option<(f32, f32)>,
+    /// počet prenosov do obrazového buffra (odložené kreslenie plagátov S3 vie, či sa medzitým kreslilo)
+    prenosov: u64,
+    /// H43: Domov má obrazovku (živé potvrdenie pre poistku správcu systému – [`Potvrdenie`])
+    _ziva: ZivaObrazovka,
+}
+
+/// H43 (6. 12. 2026): živé potvrdenie Domova pre poistku správcu systému. KLÍČ po tlačidle Domov (alebo po konci
+/// prehrávania) pošle riadok `ZIJES`; Domov odpovie `ZIJEM`, až keď **má obrazovku a hlavná slučka čaká na vstup**
+/// (vybavila, čo mala) – vlákno vstupu odpovie hneď, ak to tak je práve teraz, inak odpovie hlavná slučka pri
+/// najbližšom čakaní alebo po otvorení obrazovky. Domov, ktorý obrazovku pustil prehrávaču a čaká na jeho koniec
+/// (6. 12. 13:57 – prehrávač IPTV po chybe dekodéra čakal na ďalšiu úlohu), neodpovie a KLÍČ ho obnoví. Nič
+/// periodické – len odpoveď na otázku (chladný systém).
+struct Potvrdenie {
+    /// otázka `ZIJES` čaká na odpoveď
+    otazka: AtomicBool,
+    /// otvorené obrazovky Domova (počas filmu 0 – obrazovku má prehrávač)
+    obrazoviek: AtomicUsize,
+    /// hlavná slučka práve čaká na vstup (`prijmi*`)
+    caka_na_vstup: AtomicBool,
+}
+
+impl Potvrdenie {
+    const fn nove() -> Potvrdenie {
+        Potvrdenie {
+            otazka: AtomicBool::new(false),
+            obrazoviek: AtomicUsize::new(0),
+            caka_na_vstup: AtomicBool::new(false),
+        }
+    }
+
+    /// Vlákno vstupu dostalo `ZIJES` – `true` = odpovedať hneď (slučka čaká na vstup a obrazovka je otvorená).
+    fn otazka(&self) -> bool {
+        self.otazka.store(true, Ordering::SeqCst);
+        self.caka_na_vstup.load(Ordering::SeqCst) && self.skus()
+    }
+
+    /// Hlavná slučka začína čakať na vstup – `true` = odpovedať (čakajúca otázka a otvorená obrazovka).
+    fn zacni_cakanie(&self) -> bool {
+        self.caka_na_vstup.store(true, Ordering::SeqCst);
+        self.skus()
+    }
+
+    fn skonci_cakanie(&self) {
+        self.caka_na_vstup.store(false, Ordering::SeqCst);
+    }
+
+    /// Odpoveď najviac raz na otázku (vlákno vstupu aj hlavná slučka – `swap`).
+    fn skus(&self) -> bool {
+        self.obrazoviek.load(Ordering::SeqCst) > 0 && self.otazka.swap(false, Ordering::SeqCst)
+    }
+}
+
+static POTVRDENIE: Potvrdenie = Potvrdenie::nove();
+
+/// H43: riadok odpovede pre správcu systému.
+const ODPOVED_ZIJEM: &str = "ZIJEM";
+/// H43: otázka správcu systému.
+const OTAZKA_ZIJES: &str = "ZIJES";
+
+/// H43: otvorená obrazovka Domova (počíta [`Potvrdenie::obrazoviek`]; zatvorenie pri zahodení `Obrazovka`).
+struct ZivaObrazovka;
+
+impl ZivaObrazovka {
+    fn nova() -> ZivaObrazovka {
+        POTVRDENIE.obrazoviek.fetch_add(1, Ordering::SeqCst);
+        ZivaObrazovka
+    }
+}
+
+impl Drop for ZivaObrazovka {
+    fn drop(&mut self) {
+        POTVRDENIE.obrazoviek.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
@@ -480,7 +558,7 @@ impl Obrazovka {
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
         println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm", r.popis());
-        Ok(Obrazovka {
+        let o = Obrazovka {
             kms,
             mierka: r.vyska as f32 / 1080.0,
             rezimy,
@@ -488,10 +566,17 @@ impl Obrazovka {
             edid,
             podklad: None,
             domov_na_obrazovke: false,
+            prenosov: 0,
             meno: "Domov",
             podklad_pocasia: None,
             posledny_domov: None,
-        })
+            _ziva: ZivaObrazovka::nova(),
+        };
+        // H43: obrazovka je späť (po filme) – čakajúca otázka správcu systému dostane odpoveď
+        if POTVRDENIE.skus() {
+            println!("{ODPOVED_ZIJEM}");
+        }
+        Ok(o)
     }
 
     /// R8: stupnica písma podľa veľkosti televízora z EDID (bajty 21, 22 základného bloku) a veľkosti písma
@@ -599,6 +684,7 @@ impl Obrazovka {
     /// Plátno `p` do obrazového buffra od bodu `x0`, `y0` (orezané na buffer); H27: zapíše meranie odozvy, ak
     /// obraz odpovedá na kláves.
     fn prenes_body(&mut self, p: &orchidea_pismo::Platno, x0: usize, y0: usize) {
+        self.prenosov += 1;
         let zaciatok = std::time::Instant::now();
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
             prenes_do(pamat, riadok, w as usize, h as usize, p, x0, y0);
@@ -717,23 +803,36 @@ fn zaznac_vstup<E>(prijate: &Result<Vstup, E>) {
     }
 }
 
+/// H43: hlavná slučka začína čakať na vstup – odpoveď na čakajúcu otázku `ZIJES` (len s otvorenou obrazovkou).
+fn zacni_cakanie() {
+    if POTVRDENIE.zacni_cakanie() {
+        println!("{ODPOVED_ZIJEM}");
+    }
+}
+
 /// Správa z kanála slučky (čaká najviac `cakaj`) – H27: so zápisom začiatku merania odozvy.
 fn prijmi_do(vstup: &mpsc::Receiver<Vstup>, cakaj: Duration) -> Result<Vstup, mpsc::RecvTimeoutError> {
+    zacni_cakanie();
     let r = vstup.recv_timeout(cakaj);
+    POTVRDENIE.skonci_cakanie();
     zaznac_vstup(&r);
     r
 }
 
 /// Správa z kanála slučky (čaká bez obmedzenia) – H27: so zápisom začiatku merania odozvy.
 fn prijmi(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::RecvError> {
+    zacni_cakanie();
     let r = vstup.recv();
+    POTVRDENIE.skonci_cakanie();
     zaznac_vstup(&r);
     r
 }
 
 /// Správa z kanála slučky bez čakania – H27: so zápisom začiatku merania odozvy.
 fn prijmi_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvError> {
+    zacni_cakanie();
     let r = vstup.try_recv();
+    POTVRDENIE.skonci_cakanie();
     zaznac_vstup(&r);
     r
 }
@@ -769,6 +868,34 @@ fn je_plagat_doplnkov(x: &Vstup) -> bool {
     matches!(x, Vstup::Doplnky(crate::doplnky_tv::SpravaVlakna::Plagat { .. }))
 }
 
+/// Poistka (skúška IPTV na 02, 6. 12. 13:57 – po chybe prehrávača čierna obrazovka a nefungoval ani Domov): prehrávač,
+/// ktorý po Stop, Domov alebo chybe (`FILM_CHYBA`) neskončí do tohto času, relácia ukončí – zoznam staníc alebo
+/// detail sa vráti a ovládač funguje.
+const POISTKA_PREHRAVACA: Duration = Duration::from_secs(3);
+
+/// Príjem v slučke prehrávača s termínom poistky: `Err(true)` = termín poistky prešiel, `Err(false)` = kanál zavretý.
+fn prijmi_s_poistkou(
+    vstup: &mpsc::Receiver<Vstup>,
+    zastavit_od: Option<std::time::Instant>,
+) -> Result<Vstup, bool> {
+    match zastavit_od {
+        Some(t) => match prijmi_do(
+            vstup,
+            (t + POISTKA_PREHRAVACA).saturating_duration_since(std::time::Instant::now()),
+        ) {
+            Ok(x) => Ok(x),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(true),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(false),
+        },
+        None => prijmi(vstup).map_err(|_| false),
+    }
+}
+
+/// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`).
+fn chyba_prehravaca(r: &str) -> bool {
+    r.starts_with("FILM_CHYBA")
+}
+
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
     // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
@@ -789,6 +916,13 @@ pub fn prikaz() -> i32 {
     let _ = std::thread::Builder::new().name("tlacidla".into()).spawn(move || {
         use std::io::BufRead;
         for r in std::io::stdin().lock().lines().map_while(Result::ok) {
+            // H43: otázka poistky správcu systému – odpovie sa hneď len vtedy, keď slučka čaká a obrazovka je otvorená
+            if r.trim() == OTAZKA_ZIJES {
+                if POTVRDENIE.otazka() {
+                    println!("{ODPOVED_ZIJEM}");
+                }
+                continue;
+            }
             let Some(u) = vstup_z_riadku(&r) else { continue };
             if matches!(u, Vstup::Klaves(_) | Vstup::Tlacidlo(_)) {
                 odozva().prijaty(std::time::Instant::now());
@@ -1121,37 +1255,56 @@ fn prehraj_prud(
         let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
     };
     let mut koniec_vstupu = false;
+    // poistka: od Stop/Späť/Domov alebo chyby prehrávača
+    let mut zastavit_od: Option<std::time::Instant> = None;
     loop {
-        // číslo stanice: čaká sa najviac do termínu výberu
+        if zastavit_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
+            println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+            let _ = dieta.kill();
+            zastavit_od = None;
+        }
+        // číslo stanice: čaká sa najviac do termínu výberu; poistka: najviac do jej termínu (kontrola hore)
+        let poistka = zastavit_od.map(|t| t + POISTKA_PREHRAVACA);
         let prijate = match r.termin() {
-            Some(t) => match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let k = r.cas_vyprsal(std::time::Instant::now());
-                    // panel čísla nad obrazom skryť (D 80b046d)
-                    let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
-                    for z in k.zaznam {
-                        println!("TV {z}");
+            Some(t) if poistka.is_none_or(|p| t <= p) => {
+                match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let k = r.cas_vyprsal(std::time::Instant::now());
+                        // panel čísla nad obrazom skryť (D 80b046d)
+                        let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
+                        for z in k.zaznam {
+                            println!("TV {z}");
+                        }
+                        for p in k.prikazy {
+                            let _ = vlakno.send(p);
+                        }
+                        if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                            && let Some(kr) = r.kresli(v)
+                        {
+                            o.prenes(&kr);
+                        }
+                        continue;
                     }
-                    for p in k.prikazy {
-                        let _ = vlakno.send(p);
-                    }
-                    if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
-                        && let Some(kr) = r.kresli(v)
-                    {
-                        o.prenes(&kr);
-                    }
-                    continue;
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+                    Ok(x) => Ok(x),
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+            }
+            _ => match prijmi_s_poistkou(vstup, zastavit_od) {
+                Err(true) => continue,
+                Err(false) => Err(mpsc::RecvError),
                 Ok(x) => Ok(x),
             },
-            None => prijmi(vstup),
         };
         let tlacidlo = match prijate {
             Ok(Vstup::Prehravac(riadok)) => {
                 // adresy nikdy do záznamu (prehrávač ich podľa D nevypisuje – obrana navyše)
                 if !riadok.contains("://") {
                     println!("TV {riadok}");
+                }
+                // chyba prehrávača: zastaviť a vrátiť zoznam staníc (poistka, ak neskončí sám)
+                if chyba_prehravaca(&riadok) {
+                    stop(&mut vstup_prehravaca);
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
                 }
                 // rádio: obrazovku má relácia – zoznam staníc
                 if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
@@ -1172,6 +1325,7 @@ fn prehraj_prud(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 stop(&mut vstup_prehravaca);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
                 continue;
             }
             // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
@@ -1232,6 +1386,7 @@ fn prehraj_prud(
             Tlacidlo::Predosly | Tlacidlo::Dole | Tlacidlo::StranaDole => -1,
             Tlacidlo::Spat | Tlacidlo::Stop | Tlacidlo::Domov => {
                 stop(&mut vstup_prehravaca);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
                 continue;
             }
             t => {
@@ -1250,6 +1405,54 @@ fn prehraj_prud(
     drop(vstup_prehravaca);
     let _ = dieta.wait();
     koniec_vstupu
+}
+
+/// Server médií S3 (R434): vlákno siete (raz za beh procesu) a nová relácia – z dlaždice Domova (domov servera) alebo
+/// z Nastavení → Server médií (`na_nastavenia` – rovno nastavenia S3). Bez adresy relácia otvorí zadanie adresy.
+#[allow(clippy::too_many_arguments)]
+fn otvor_s3(
+    na_nastavenia: bool,
+    odosli: &mpsc::Sender<Vstup>,
+    s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
+    s3: &mut Option<crate::s3::RelaciaS3>,
+    o: &mut Obrazovka,
+    d: &Domov,
+    v: &Vzhlad,
+    st: StupnicaTv,
+) {
+    if s3_vlakno.is_none() {
+        match spusti_s3(odosli) {
+            Ok(t) => *s3_vlakno = Some(t),
+            Err(e) => println!("TV S3: {e}"),
+        }
+    }
+    if s3_vlakno.is_none() {
+        return;
+    }
+    let (r, prikazy) = if na_nastavenia {
+        crate::s3::RelaciaS3::nova_na_nastaveniach(st, o.mierka)
+    } else {
+        crate::s3::RelaciaS3::nova(st, o.mierka)
+    };
+    *s3 = Some(r);
+    let krok = crate::s3::VysledokS3 {
+        krok: crate::s3::KrokS3::Nic,
+        prikazy,
+        zaznam: vec![if na_nastavenia { "S3: otvorené (Nastavenia)" } else { "S3: otvorené" }.into()],
+    };
+    vykonaj_s3(krok, s3_vlakno.as_ref(), s3, o, d, v);
+}
+
+/// Skúška 6. 12. (vlastník: plagáty sa načítavajú dlho, „ťažko sa v tom pohybuje“): plagát neprekreslí obrazovku
+/// S3 hneď – celá obrazovka trvá na 02 X96 270–300 ms a každý plagát by zdržal ďalší kláves. Odložené plagáty sa
+/// nakreslia s nasledujúcim klávesom (jeho obraz ich už má), inak po [`PLAGATY_PO_KLAVESE`] od posledného klávesu,
+/// najčastejšie raz za [`PLAGATY_NAJCASTEJSIE`].
+const PLAGATY_PO_KLAVESE: std::time::Duration = std::time::Duration::from_millis(400);
+const PLAGATY_NAJCASTEJSIE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Kedy smú odložené plagáty S3 na obrazovku (po poslednom klávese a poslednom kreslení plagátov).
+fn termin_plagatov(posledny_vstup: std::time::Instant, posledne: std::time::Instant) -> std::time::Instant {
+    (posledny_vstup + PLAGATY_PO_KLAVESE).max(posledne + PLAGATY_NAJCASTEJSIE)
 }
 
 /// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
@@ -1425,11 +1628,27 @@ fn prehraj_s3(
     let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
         let _ = writeln!(w, "{}", ovladac::riadok(p));
     };
+    // poistka: od Stop, Domov alebo chyby prehrávača
+    let mut zastavit_od: Option<std::time::Instant> = None;
     loop {
-        match prijmi(vstup) {
+        let prijate = match prijmi_s_poistkou(vstup, zastavit_od) {
+            Err(true) => {
+                println!("TV S3: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+                let _ = dieta.kill();
+                zastavit_od = None;
+                continue;
+            }
+            Err(false) => Err(mpsc::RecvError),
+            Ok(x) => Ok(x),
+        };
+        match prijate {
             Ok(Vstup::Prehravac(r)) => {
                 if riadok_prehravaca_do_zaznamu(&r) {
                     println!("TV {r}");
+                }
+                if chyba_prehravaca(&r) {
+                    posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
                 }
                 if riadok_prehravaca_pre_vlakno(&r)
                     && let Some(t) = vlakno
@@ -1441,6 +1660,10 @@ fn prehraj_s3(
             // R443: surové klávesy – prehrávač ich rozdelí medzi OSD a príkazy (bez roviny OSD len príkazy)
             Ok(Vstup::Tlacidlo(t)) => {
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
+                // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
+                if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
+                }
             }
             Ok(Vstup::Klaves(k)) => {
                 let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
@@ -1461,6 +1684,7 @@ fn prehraj_s3(
             Ok(Vstup::S3(crate::s3::SpravaS3::Film(u))) => {
                 dalsia = Some(u);
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
             Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
@@ -1468,6 +1692,7 @@ fn prehraj_s3(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
         }
     }
@@ -1696,6 +1921,8 @@ enum KoniecNastaveni {
     ZdrojeIptv,
     /// H31: otvoriť Doplnky LÝRY (potom späť do Nastavení)
     Doplnky,
+    /// vlastník 6. 12.: Server médií – Nastavenia sa zavrú, otvorí sa relácia S3 na nastaveniach S3
+    ServerMedii,
 }
 
 /// H26: relácia Nastavení nad Domovom – vlastná slučka (klávesy, stav obrazu, obnova teploty a siete raz za 3 s,
@@ -1906,8 +2133,8 @@ fn relacia_nastaveni(
                 }
             }
             PrikazSystemu::ZdrojeIptv => return KoniecNastaveni::ZdrojeIptv,
-            // C 6. 12.: riadok „Server médií“ v Nastaveniach – otvorenie nastavení S3 zapojí F (7456956623)
-            PrikazSystemu::ServerMedii => println!("TV nastavenia: server médií – zatiaľ nezapojené"),
+            // C 6. 12.: riadok „Server médií“ v Nastaveniach → relácia S3 rovno na nastaveniach S3 (F)
+            PrikazSystemu::ServerMedii => return KoniecNastaveni::ServerMedii,
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
     }
@@ -2165,6 +2392,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
+    // vlastník 6. 12.: Nastavenia → Server médií – po zatvorení Nastavení otvoriť reláciu S3 na nastaveniach S3
+    let mut s3_nastavenia = false;
     // R436: číslice ovládača a USB klávesnica → znaky pri písaní adresy servera
     let mut znaky = crate::s3::VstupZnakov::default();
     // I4 (F): vlákno IPTV (raz za beh procesu, až pri prvom otvorení Živej TV)
@@ -2207,6 +2436,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let mut po_vypnuti = false;
     // H42: správa vybratá spolu s plagátmi S3 – spracuje sa hneď po ich kreslení
     let mut navyse: Option<Vstup> = None;
+    // skúška 6. 12.: odložené plagáty S3 (počet prenosov obrazovky pri poslednom), čas klávesu a kreslenia plagátov
+    let mut s3_plagaty: Option<u64> = None;
+    let mut posledny_vstup = std::time::Instant::now();
+    let mut kreslenie_plagatov = std::time::Instant::now();
     loop {
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
@@ -2242,6 +2475,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             if let Some(t) = s3.as_ref().and_then(|r| r.najblizsi_termin()) {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
+            if s3_plagaty.is_some() {
+                let t = termin_plagatov(posledny_vstup, kreslenie_plagatov);
+                cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
+            }
             prijmi_do(vstup, cakaj)
         } else {
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
@@ -2252,6 +2489,9 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             minuta = prebud(&mut o, &mut d, &v, okno.as_ref(), &mut s3, s3_vlakno.as_ref(), &pocasie, po);
             obraz = StavObrazu::Zapnuty;
             continue;
+        }
+        if matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            posledny_vstup = std::time::Instant::now();
         }
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
@@ -2344,7 +2584,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 if let Some(r) = s3.as_mut() {
                     let plagat = matches!(sprava, crate::s3::SpravaS3::Obrazok(..));
                     let mut krok = r.sprava(sprava);
-                    // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
+                    // H42: plagát – aj ďalšie čakajúce naraz do relácie (jeden krok)
                     if plagat {
                         let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_s3);
                         navyse = ina;
@@ -2352,6 +2592,17 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             if let Vstup::S3(s) = x {
                                 krok.pridaj(r.sprava(s));
                             }
+                        }
+                    }
+                    // skúška 6. 12.: plagát – kreslenie odložiť (kláves má prednosť), najčastejšie raz za 800 ms
+                    if plagat && matches!(krok.krok, crate::s3::KrokS3::Kresli) {
+                        let teraz = std::time::Instant::now();
+                        if teraz >= termin_plagatov(posledny_vstup, kreslenie_plagatov) {
+                            kreslenie_plagatov = teraz;
+                            s3_plagaty = None;
+                        } else {
+                            krok.krok = crate::s3::KrokS3::Nic;
+                            s3_plagaty = Some(o.prenosov);
                         }
                     }
                     // R437: film zo servera – obrazovku uvoľniť, prehrávač, potom detail späť
@@ -2530,29 +2781,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     // skratka Zdroje → Domáca sieť
                     a @ (Akcia::Spusti(Aplikacia::MedialnyServer)
                     | Akcia::OtvorZdroj(DruhZdroja::DomacaSiet)) => {
-                        if s3_vlakno.is_none() {
-                            match spusti_s3(odosli) {
-                                Ok(t) => s3_vlakno = Some(t),
-                                Err(e) => println!("TV S3: {e}"),
-                            }
+                        if matches!(a, Akcia::OtvorZdroj(_)) {
+                            println!("TV S3: otvárané zo Zdrojov (Domáca sieť)");
                         }
-                        if s3_vlakno.is_some() {
-                            let (r, prikazy) = crate::s3::RelaciaS3::nova(st, o.mierka);
-                            s3 = Some(r);
-                            let krok = crate::s3::VysledokS3 {
-                                krok: crate::s3::KrokS3::Nic,
-                                prikazy,
-                                zaznam: vec![
-                                    if matches!(a, Akcia::Spusti(_)) {
-                                        "S3: otvorené (dlaždica Domova)"
-                                    } else {
-                                        "S3: otvorené (Domáca sieť)"
-                                    }
-                                    .into(),
-                                ],
-                            };
-                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
-                        }
+                        otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
                     }
                     // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
                     // pohotovosti cez CEC podľa `cec=`; prebudí ho ľubovoľné tlačidlo
@@ -2575,6 +2807,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             ) {
                                 KoniecNastaveni::KoniecVstupu => return Ok(()),
                                 KoniecNastaveni::Domov => break,
+                                KoniecNastaveni::ServerMedii => {
+                                    s3_nastavenia = true;
+                                    break;
+                                }
                                 KoniecNastaveni::ZdrojeIptv => {
                                     let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) else { continue };
                                     let (o2, koniec) = relacia_iptv(
@@ -2617,6 +2853,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         for x in ine {
                             let _ = odosli.send(x);
                         }
+                        // vlastník 6. 12.: Nastavenia → Server médií – relácia S3 na nastaveniach S3
+                        if std::mem::take(&mut s3_nastavenia) {
+                            otvor_s3(true, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
+                        }
                     }
                     // H27: len zmenená oblasť (zameranie) – nie celý Domov pri každom klávese
                     Akcia::Prekresli(oblast) => o.kresli_oblast(&d, &v, oblast),
@@ -2646,6 +2886,18 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                 if let Some(r) = s3.as_mut() {
                     let krok = r.termin(std::time::Instant::now());
                     vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+                }
+                // odložené plagáty S3: nakresliť, ak sa od posledného plagátu obrazovka nekreslila (kláves)
+                if let Some(n) = s3_plagaty
+                    && std::time::Instant::now() >= termin_plagatov(posledny_vstup, kreslenie_plagatov)
+                {
+                    s3_plagaty = None;
+                    kreslenie_plagatov = std::time::Instant::now();
+                    if o.prenosov == n
+                        && let Some(k) = s3.as_ref().and_then(|r| r.kresli(&v))
+                    {
+                        o.prenes(&k);
+                    }
                 }
             }
             // správca systému zavrel vstup – koniec Domova (obrazovku si vezme späť)
@@ -2750,6 +3002,23 @@ use std::time::Instant;
 
 const NAJVIAC_POKUSOV: u32 = 5;
 
+/// H43: lehota odpovede `ZIJEM` po tlačidle Domov (alebo podržanom Späť), keď Domov nehrá film.
+const LEHOTA_TLACIDLA: Duration = Duration::from_secs(3);
+/// H43: lehota po tlačidle počas filmu – prehrávač sa zastaví a Domov znova otvorí obrazovku (nastavenie režimu).
+const LEHOTA_TLACIDLA_FILM: Duration = Duration::from_secs(6);
+/// H43: lehota po `FILM_VYSLEDOK … stav=chyba` – prehrávač skončil chybou, Domov má do 5 s začať kresliť.
+const LEHOTA_PO_CHYBE: Duration = Duration::from_secs(5);
+/// H43: lehota po `FILM_VYSLEDOK … stav=ok` – zastavenie alebo prepnutie stanice (otvorenie ďalšej ide cez sieť).
+const LEHOTA_PO_FILME: Duration = Duration::from_secs(20);
+/// H43: prvé sekundy po spustení Domova (načítanie, prvé otvorenie obrazovky) – tlačidlo nemá kratšiu lehotu.
+const ROZBEH_DOMOVA: Duration = Duration::from_secs(10);
+/// H43: po SIGTERM (a po SIGKILL) čaká KLÍČ na koniec procesov Domova najviac toľko.
+const LEHOTA_SIGNALU: Duration = Duration::from_secs(2);
+/// H43: ako často sa počas ukončovania pozrie, či procesy skončili.
+const KONTROLA_UKONCENIA: Duration = Duration::from_millis(250);
+/// H43: Domov po obnove znova o 2 s (príčina je známa – nie je to pád, ktorý by sa mohol hneď opakovať).
+const OBNOVA_PO_POISTKE: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 enum FazaTv {
     #[default]
@@ -2758,11 +3027,170 @@ enum FazaTv {
     Bezi {
         riadky: mpsc::Receiver<String>,
         vstup: std::process::ChildStdin,
+        /// H43: číslo procesu Domova = číslo jeho skupiny procesov (aj prehrávač)
+        pid: i32,
+        poistka: PoistkaDomova,
+    },
+    /// H43: Domov neodpovedal – KLÍČ ukončuje jeho skupinu procesov (SIGTERM, po 2 s SIGKILL)
+    Ukoncuje {
+        skupina: i32,
+        ukoncenie: Ukoncenie,
     },
     Konci {
         od: Instant,
+        skupina: i32,
     },
     Vzdane,
+}
+
+/// H43: jedna otázka poistky – od kedy a do kedy má prísť `ZIJEM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Otazka {
+    od: Instant,
+    do_: Instant,
+}
+
+/// H43 (6. 12. 2026): poistka Domova v správcovi systému – stavový automat s časom zvonka (skúšky s falošným časom).
+///
+/// - **Tlačidlo Domov** (aj podržané Späť) počas behu Domova: KLÍČ pošle `ZIJES`; bez `ZIJEM` do 3 s (počas filmu
+///   6 s, v prvých 10 s po spustení Domova až do ich konca) Domov neodpovedá.
+/// - **Strážca prehrávača:** po riadku `FILM_VYSLEDOK` KLÍČ pošle `ZIJES`; bez `ZIJEM` do 5 s po chybe (20 s po
+///   bežnom konci – prepnutie stanice otvára ďalšiu cez sieť) a bez nového filmu (`FILM verzia=`) Domov nekreslí.
+#[derive(Debug)]
+struct PoistkaDomova {
+    spusteny: Instant,
+    tlacidlo: Option<Otazka>,
+    film: Option<Otazka>,
+}
+
+/// H43: Domov neodpovedal – koľko sekúnd a na čo.
+#[derive(Debug, PartialEq, Eq)]
+struct Zlyhanie {
+    sekund: u64,
+    dovod: &'static str,
+}
+
+impl PoistkaDomova {
+    fn nova(spusteny: Instant) -> PoistkaDomova {
+        PoistkaDomova { spusteny, tlacidlo: None, film: None }
+    }
+
+    /// Tlačidlo Domov alebo podržané Späť: `true` = poslať Domovu `ZIJES` (nová otázka; čakajúca sa nepredlžuje).
+    fn tlacidlo(&mut self, teraz: Instant, prehrava: bool) -> bool {
+        if self.tlacidlo.is_some() {
+            return false;
+        }
+        let lehota = if prehrava { LEHOTA_TLACIDLA_FILM } else { LEHOTA_TLACIDLA };
+        let do_ = (teraz + lehota).max(self.spusteny + ROZBEH_DOMOVA);
+        self.tlacidlo = Some(Otazka { od: teraz, do_ });
+        true
+    }
+
+    /// Riadok Domova (aj preposlaný riadok prehrávača `TV …`): `true` = poslať Domovu `ZIJES`.
+    fn riadok(&mut self, r: &str, teraz: Instant) -> bool {
+        let r = r.trim();
+        let r = r.strip_prefix("TV ").unwrap_or(r);
+        if r == ODPOVED_ZIJEM {
+            self.tlacidlo = None;
+            self.film = None;
+            false
+        } else if r.starts_with("FILM verzia=") {
+            // ďalší film alebo stanica začala hrať – obrazovku má prehrávač
+            self.film = None;
+            false
+        } else if r.starts_with("FILM_VYSLEDOK ") {
+            let lehota = if r.contains(" stav=chyba") { LEHOTA_PO_CHYBE } else { LEHOTA_PO_FILME };
+            self.film = Some(Otazka { od: teraz, do_: teraz + lehota });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Uplynula lehota niektorej otázky? Potom poistka zabudne obe (obnova je jedna).
+    fn krok(&mut self, teraz: Instant) -> Option<Zlyhanie> {
+        let otazky = [(self.tlacidlo, "tlačidlo Domov"), (self.film, "po konci prehrávania")];
+        let (o, dovod) =
+            otazky.into_iter().find_map(|(o, d)| o.filter(|o| teraz >= o.do_).map(|o| (o, d)))?;
+        self.tlacidlo = None;
+        self.film = None;
+        Some(Zlyhanie { sekund: teraz.saturating_duration_since(o.od).as_secs(), dovod })
+    }
+
+    /// Najbližší termín (hlavná slučka KLÍČA sa vtedy prebudí) – len keď sa čaká na odpoveď.
+    fn termin(&self) -> Option<Instant> {
+        [self.tlacidlo, self.film].into_iter().flatten().map(|o| o.do_).min()
+    }
+}
+
+/// H43: krok ukončenia skupiny procesov Domova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KrokUkoncenia {
+    /// poslať signál celej skupine
+    Signal(i32),
+    Cakaj,
+    /// všetky procesy skupiny skončili
+    Skoncila,
+    /// proces neskončil ani po SIGKILL (stav D – zaseknuté volanie jadra) – opustí sa, nečaká sa naň
+    Opustena,
+}
+
+/// H43: ukončenie skupiny procesov Domova – SIGTERM, po 2 s SIGKILL, po ďalších 2 s opustiť (proces v stave D
+/// SIGKILL dostane, ale skončí až po návrate z jadra – KLÍČ naň nečaká donekonečna).
+#[derive(Debug)]
+struct Ukoncenie {
+    od: Instant,
+    zabita: bool,
+}
+
+impl Ukoncenie {
+    /// Začiatok: prvý je SIGTERM (volajúci ho pošle hneď).
+    fn zacni(teraz: Instant) -> (Ukoncenie, KrokUkoncenia) {
+        (Ukoncenie { od: teraz, zabita: false }, KrokUkoncenia::Signal(crate::sys::SIGTERM))
+    }
+
+    /// `zije` = v skupine je ešte živý proces (nie zombie).
+    fn krok(&mut self, teraz: Instant, zije: bool) -> KrokUkoncenia {
+        if !zije {
+            KrokUkoncenia::Skoncila
+        } else if teraz.saturating_duration_since(self.od) < LEHOTA_SIGNALU {
+            KrokUkoncenia::Cakaj
+        } else if !self.zabita {
+            self.zabita = true;
+            self.od = teraz;
+            KrokUkoncenia::Signal(crate::sys::SIGKILL)
+        } else {
+            KrokUkoncenia::Opustena
+        }
+    }
+}
+
+/// H43: stav a skupina procesu z riadku `/proc/<pid>/stat` (meno v zátvorkách môže mať medzery aj zátvorky).
+fn stav_a_skupina(stat: &str) -> Option<(char, i32)> {
+    let zvysok = &stat[stat.rfind(')')? + 1..];
+    let mut polia = zvysok.split_whitespace();
+    let stav = polia.next()?.chars().next()?;
+    let _rodic = polia.next()?;
+    Some((stav, polia.next()?.parse().ok()?))
+}
+
+/// H43: stavy živých procesov skupiny `skupina` (bez zombie) – prázdne = skupina skončila.
+fn zive_v_skupine(skupina: i32) -> Vec<char> {
+    let Ok(d) = std::fs::read_dir("/proc") else { return Vec::new() };
+    d.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|m| m.bytes().all(|b| b.is_ascii_digit())))
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter_map(|s| stav_a_skupina(&s))
+        .filter(|&(stav, g)| g == skupina && stav != 'Z' && stav != 'X')
+        .map(|(stav, _)| stav)
+        .collect()
+}
+
+/// H43: signál celej skupine procesov Domova (záporné číslo = skupina).
+fn signal_skupine(skupina: i32, signal: i32) {
+    if skupina > 1 {
+        let _ = crate::sys::posli_signal(-skupina, signal);
+    }
 }
 
 /// Domov TV riadený z hlavnej slučky.
@@ -2777,6 +3205,8 @@ pub struct RiadenieTv {
     vypnut: bool,
     /// Domov prehráva film (`PREHRAVANIE 1` … `PREHRAVANIE 0`)
     prehrava: bool,
+    /// H43: riadky záznamu mimo kroku (tlačidlo Domov po vzdaní) – vyberie ich najbližší krok
+    hlasenia: Vec<String>,
 }
 
 /// A8 (4. 12. 2026): riadok výstupu procesu Domova pre správcu systému.
@@ -2786,6 +3216,8 @@ enum RiadokDomova<'a> {
     Vypnut,
     /// film začal (`true`) alebo skončil
     Prehravanie(bool),
+    /// H43: odpoveď na `ZIJES` (nejde do záznamu)
+    Zijem,
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -2793,6 +3225,7 @@ enum RiadokDomova<'a> {
 fn riadok_domova(r: &str) -> RiadokDomova<'_> {
     match r.trim() {
         "VYPNUT" => RiadokDomova::Vypnut,
+        ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
         _ => RiadokDomova::Zaznam(r),
@@ -2817,12 +3250,15 @@ impl RiadenieTv {
 
     /// Obrazovka patrí Domovu.
     pub fn bezi(&self) -> bool {
-        matches!(self.faza, FazaTv::Uvolnena | FazaTv::Bezi { .. } | FazaTv::Konci { .. })
+        matches!(
+            self.faza,
+            FazaTv::Uvolnena | FazaTv::Bezi { .. } | FazaTv::Ukoncuje { .. } | FazaTv::Konci { .. }
+        )
     }
 
     /// Jeden krok: `smie` = `domov=ano`, TV krabička, meranie, skúšky, skúška prehrávania a hybrid sú za nami.
     pub fn krok(&mut self, smie: bool) -> (Krok, Vec<String>) {
-        let mut h = Vec::new();
+        let mut h = std::mem::take(&mut self.hlasenia);
         let faza = std::mem::take(&mut self.faza);
         let (faza, krok) = match faza {
             FazaTv::Caka if !smie || self.dalsi_pokus.is_some_and(|t| Instant::now() < t) => {
@@ -2833,25 +3269,32 @@ impl RiadenieTv {
                 (FazaTv::Uvolnena, Krok::UvolniObrazovku)
             }
             FazaTv::Uvolnena => match spusti_tv() {
-                Ok((riadky, vstup)) => {
+                Ok((riadky, vstup, pid)) => {
                     // nový proces Domova – stav obrazu dostane znova
                     self.obraz = None;
-                    (FazaTv::Bezi { riadky, vstup }, Krok::Nic)
+                    let poistka = PoistkaDomova::nova(Instant::now());
+                    (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
                 }
                 Err(e) => {
                     h.push(format!("TV (A8): Domov sa nespustil – {e}"));
                     (FazaTv::Vzdane, Krok::ObnovObrazovku)
                 }
             },
-            FazaTv::Bezi { riadky, vstup } => {
+            FazaTv::Bezi { riadky, mut vstup, pid, mut poistka } => {
+                let teraz = Instant::now();
                 let mut koniec = false;
+                let mut opytat = false;
                 loop {
                     match riadky.try_recv() {
-                        Ok(r) => match riadok_domova(&r) {
-                            RiadokDomova::Vypnut => self.vypnut = true,
-                            RiadokDomova::Prehravanie(p) => self.prehrava = p,
-                            RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
-                        },
+                        Ok(r) => {
+                            opytat |= poistka.riadok(&r, teraz);
+                            match riadok_domova(&r) {
+                                RiadokDomova::Vypnut => self.vypnut = true,
+                                RiadokDomova::Prehravanie(p) => self.prehrava = p,
+                                RiadokDomova::Zijem => {}
+                                RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
+                            }
+                        }
                         Err(mpsc::TryRecvError::Empty) => break,
                         Err(mpsc::TryRecvError::Disconnected) => {
                             koniec = true;
@@ -2861,15 +3304,61 @@ impl RiadenieTv {
                 }
                 if koniec {
                     self.prehrava = false;
-                    (FazaTv::Konci { od: Instant::now() }, Krok::Nic)
+                    (FazaTv::Konci { od: Instant::now(), skupina: pid }, Krok::Nic)
+                } else if let Some(z) = poistka.krok(teraz) {
+                    // H43: Domov neodpovedal – celá skupina (Domov aj prehrávač) sa ukončí, Domov sa spustí znova
+                    h.push(format!("TV (A8): Domov neodpovedal {} s – obnovujem ({})", z.sekund, z.dovod));
+                    self.prehrava = false;
+                    drop(vstup);
+                    drop(riadky);
+                    let (ukoncenie, prvy) = Ukoncenie::zacni(teraz);
+                    if let KrokUkoncenia::Signal(s) = prvy {
+                        signal_skupine(pid, s);
+                    }
+                    (FazaTv::Ukoncuje { skupina: pid, ukoncenie }, Krok::Nic)
                 } else {
-                    (FazaTv::Bezi { riadky, vstup }, Krok::Nic)
+                    if opytat {
+                        use std::io::Write;
+                        let _ = writeln!(vstup, "{OTAZKA_ZIJES}");
+                    }
+                    (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
                 }
             }
-            FazaTv::Konci { od } if od.elapsed() < Duration::from_millis(500) => {
-                (FazaTv::Konci { od }, Krok::Nic)
+            FazaTv::Ukoncuje { skupina, mut ukoncenie } => {
+                let zive = zive_v_skupine(skupina);
+                match ukoncenie.krok(Instant::now(), !zive.is_empty()) {
+                    KrokUkoncenia::Cakaj => (FazaTv::Ukoncuje { skupina, ukoncenie }, Krok::Nic),
+                    KrokUkoncenia::Signal(s) => {
+                        h.push(format!(
+                            "TV (A8): Domov neskončil do {} s – SIGKILL",
+                            LEHOTA_SIGNALU.as_secs()
+                        ));
+                        signal_skupine(skupina, s);
+                        (FazaTv::Ukoncuje { skupina, ukoncenie }, Krok::Nic)
+                    }
+                    k => {
+                        if k == KrokUkoncenia::Opustena {
+                            let stavy: String = zive.iter().collect();
+                            h.push(format!(
+                                "TV (A8): procesy Domova neskončili ani po SIGKILL (stav {stavy}) – opúšťam ich"
+                            ));
+                        }
+                        h.push(format!("TV (A8): Domov znova o {} s", OBNOVA_PO_POISTKE.as_secs()));
+                        self.dalsi_pokus = Some(Instant::now() + OBNOVA_PO_POISTKE);
+                        (FazaTv::Caka, Krok::ObnovObrazovku)
+                    }
+                }
             }
-            FazaTv::Konci { .. } => {
+            FazaTv::Konci { od, skupina } if od.elapsed() < Duration::from_millis(500) => {
+                (FazaTv::Konci { od, skupina }, Krok::Nic)
+            }
+            FazaTv::Konci { skupina, .. } => {
+                // H43: po skončení Domova nesmie ostať jeho prehrávač (držal by obrazovku aj dekodér)
+                let zive = zive_v_skupine(skupina);
+                if !zive.is_empty() {
+                    signal_skupine(skupina, crate::sys::SIGKILL);
+                    h.push(format!("TV (A8): po Domove ostali jeho procesy ({}) – SIGKILL", zive.len()));
+                }
                 self.pokusov += 1;
                 if self.pokusov >= NAJVIAC_POKUSOV {
                     h.push(format!("TV (A8): Domov skončil {}× – ostáva stavová obrazovka", self.pokusov));
@@ -2884,6 +3373,39 @@ impl RiadenieTv {
         };
         self.faza = faza;
         (krok, h)
+    }
+
+    /// H43: tlačidlo ovládača pre poistku (ide aj do KLÍČA, nielen Domovu) – Domov (nie opakovanie pri podržaní)
+    /// alebo podržané Späť (opakovanie). Bežiaci Domov dostane `ZIJES`; vzdaný Domov (po 5 pádoch) sa spustí znova.
+    pub fn tlacidlo_poistky(&mut self, t: Option<Tlacidlo>, opakovanie: bool) {
+        if !matches!((t, opakovanie), (Some(Tlacidlo::Domov), false) | (Some(Tlacidlo::Spat), true)) {
+            return;
+        }
+        match &mut self.faza {
+            FazaTv::Bezi { vstup, poistka, .. } => {
+                if poistka.tlacidlo(Instant::now(), self.prehrava) {
+                    use std::io::Write;
+                    let _ = writeln!(vstup, "{OTAZKA_ZIJES}");
+                }
+            }
+            FazaTv::Vzdane => {
+                self.pokusov = 0;
+                self.dalsi_pokus = None;
+                self.faza = FazaTv::Caka;
+                self.hlasenia.push("TV (A8): tlačidlo Domov – Domov sa spúšťa znova".into());
+            }
+            _ => {}
+        }
+    }
+
+    /// H43: kedy sa má hlavná slučka KLÍČA prebudiť kvôli poistke (lehota odpovede, ukončovanie procesov); `None`
+    /// = poistka nič nečaká (bez periodického budenia).
+    pub fn termin(&self) -> Option<Instant> {
+        match &self.faza {
+            FazaTv::Bezi { poistka, .. } => poistka.termin(),
+            FazaTv::Ukoncuje { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
+            _ => None,
+        }
     }
 
     /// Tlačidlo ovládača televízora (CEC) pre Domov.
@@ -2922,13 +3444,16 @@ impl RiadenieTv {
     }
 }
 
-type Tv = (mpsc::Receiver<String>, std::process::ChildStdin);
+type Tv = (mpsc::Receiver<String>, std::process::ChildStdin, i32);
 
 fn spusti_tv() -> std::io::Result<Tv> {
     use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut dieta = Command::new("/proc/self/exe")
         .arg("--tv")
+        // H43: vlastná skupina procesov – poistka ukončí Domov aj jeho prehrávač jedným signálom
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2943,7 +3468,8 @@ fn spusti_tv() -> std::io::Result<Tv> {
             }
         }
     })?;
-    Ok((rx, vstup))
+    let pid = i32::try_from(dieta.id()).unwrap_or(0);
+    Ok((rx, vstup, pid))
 }
 
 #[cfg(test)]
@@ -3020,6 +3546,29 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    #[test]
+    fn poistka_prehravaca() {
+        assert!(chyba_prehravaca("FILM_CHYBA dekodér: Invalid argument (os error 22)"));
+        assert!(!chyba_prehravaca("FILM_ZVUK kodek=aac ramcov=0"));
+        // termín poistky: bez Stop sa čaká bez obmedzenia, po Stop najviac POISTKA_PREHRAVACA
+        let (tx, rx) = mpsc::channel::<Vstup>();
+        let t0 = Instant::now() - POISTKA_PREHRAVACA;
+        assert_eq!(prijmi_s_poistkou(&rx, Some(t0)).err(), Some(true));
+        tx.send(Vstup::Koniec).unwrap();
+        assert!(matches!(prijmi_s_poistkou(&rx, None), Ok(Vstup::Koniec)));
+        drop(tx);
+        assert_eq!(prijmi_s_poistkou(&rx, None).err(), Some(false));
+    }
+
+    #[test]
+    fn plagaty_s3_po_klavese() {
+        let t0 = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        // kláves práve stlačený → plagáty až o 400 ms; plagáty práve kreslené → najskôr o 800 ms
+        assert_eq!(termin_plagatov(t0, t0 - ms(5000)), t0 + ms(400));
+        assert_eq!(termin_plagatov(t0 - ms(5000), t0), t0 + ms(800));
     }
 
     #[test]
@@ -3200,6 +3749,155 @@ mod skusky {
         r.obraz(StavObrazu::Vypnuty);
         assert_eq!(r.obraz, None, "Domov nebeží – stav sa neposiela ani nepamätá");
         assert!(!r.vezmi_vypnut() && !r.prehrava());
+    }
+
+    /// H43: falošný čas – Domov spustený dávno (po rozbehu).
+    fn poistka_po_rozbehu() -> (PoistkaDomova, Instant) {
+        let t0 = Instant::now() + Duration::from_secs(3600);
+        (PoistkaDomova::nova(t0 - Duration::from_secs(60)), t0)
+    }
+
+    #[test]
+    fn poistka_domov_neodpoveda_obnova_h43() {
+        let (mut p, t0) = poistka_po_rozbehu();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(p.tlacidlo(t0, false), "prvé tlačidlo – otázka ZIJES");
+        assert!(!p.tlacidlo(s(1000), false), "ďalšie tlačidlo lehotu nepredĺži ani sa nepýta znova");
+        assert_eq!(p.termin(), Some(s(3000)));
+        // riadky prehrávača ani záznamu odpoveďou nie sú
+        assert!(!p.riadok("TV IPTV: program", s(1500)));
+        assert_eq!(p.krok(s(2999)), None);
+        assert_eq!(p.krok(s(3000)), Some(Zlyhanie { sekund: 3, dovod: "tlačidlo Domov" }));
+        assert_eq!(p.krok(s(9000)), None, "obnova je jedna");
+        assert_eq!(p.termin(), None, "bez otázky žiadne budenie");
+    }
+
+    #[test]
+    fn poistka_domov_odpovie_nic_h43() {
+        let (mut p, t0) = poistka_po_rozbehu();
+        assert!(p.tlacidlo(t0, false));
+        assert!(!p.riadok("ZIJEM", t0 + Duration::from_millis(40)));
+        assert_eq!(p.krok(t0 + Duration::from_secs(60)), None);
+        assert_eq!(p.termin(), None);
+        // počas filmu dlhšia lehota (zastavenie prehrávača, nový režim obrazovky)
+        assert!(p.tlacidlo(t0, true));
+        assert_eq!(p.krok(t0 + Duration::from_millis(5999)), None);
+        assert_eq!(
+            p.krok(t0 + Duration::from_secs(6)),
+            Some(Zlyhanie { sekund: 6, dovod: "tlačidlo Domov" })
+        );
+    }
+
+    #[test]
+    fn poistka_rozbeh_domova_h43() {
+        let t0 = Instant::now();
+        let mut p = PoistkaDomova::nova(t0);
+        assert!(p.tlacidlo(t0 + Duration::from_secs(1), false));
+        assert_eq!(p.termin(), Some(t0 + ROZBEH_DOMOVA), "pri rozbehu Domova najskôr po 10 s");
+        assert_eq!(p.krok(t0 + Duration::from_secs(5)), None);
+        assert!(p.krok(t0 + ROZBEH_DOMOVA).is_some());
+    }
+
+    #[test]
+    fn strazca_prehravaca_po_chybe_h43() {
+        // 6. 12. 13:57 (02): chyba dekodéra, výsledok, potom ani riadok
+        let (mut p, t0) = poistka_po_rozbehu();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        assert!(!p.riadok("TV FILM_CHYBA dekodér: Invalid argument (os error 22)", t0));
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=52.0 prvy_obraz_ms=900 paketov=1 stav=chyba", t0), "ZIJES");
+        assert_eq!(p.krok(s(4999)), None);
+        assert_eq!(p.krok(s(5000)), Some(Zlyhanie { sekund: 5, dovod: "po konci prehrávania" }));
+        // Domov po filme kreslí – odpovie
+        assert!(p.riadok("FILM_VYSLEDOK cas_s=1.0 stav=chyba", t0));
+        assert!(!p.riadok("ZIJEM", s(800)));
+        assert_eq!(p.krok(s(60_000)), None);
+    }
+
+    #[test]
+    fn strazca_prehravaca_prepnutie_stanice_h43() {
+        let (mut p, t0) = poistka_po_rozbehu();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        // bežný koniec (prepnutie stanice) – ďalšia sa otvára cez sieť, lehota 20 s
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=300.0 stav=ok", t0));
+        assert_eq!(p.krok(s(19_999)), None);
+        assert!(!p.riadok("TV FILM verzia=1 subor=prud kontajner=TS", s(4000)), "ďalšia stanica hrá");
+        assert_eq!(p.krok(s(60_000)), None);
+        // bez novej stanice a bez odpovede – obnova po 20 s
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=10.0 stav=ok", t0));
+        assert_eq!(p.krok(s(20_000)), Some(Zlyhanie { sekund: 20, dovod: "po konci prehrávania" }));
+    }
+
+    #[test]
+    fn poradie_ukoncenia_procesov_h43() {
+        let t0 = Instant::now();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        let (mut u, prvy) = Ukoncenie::zacni(t0);
+        assert_eq!(prvy, KrokUkoncenia::Signal(crate::sys::SIGTERM), "najprv SIGTERM");
+        assert_eq!(u.krok(s(1000), true), KrokUkoncenia::Cakaj);
+        assert_eq!(u.krok(s(2000), true), KrokUkoncenia::Signal(crate::sys::SIGKILL), "po 2 s SIGKILL");
+        assert_eq!(u.krok(s(3000), true), KrokUkoncenia::Cakaj);
+        assert_eq!(u.krok(s(4000), true), KrokUkoncenia::Opustena, "stav D – nečaká sa donekonečna");
+        // skupina skončila po SIGTERM
+        let (mut u, _) = Ukoncenie::zacni(t0);
+        assert_eq!(u.krok(s(300), false), KrokUkoncenia::Skoncila);
+    }
+
+    #[test]
+    fn stav_procesu_zo_stat_h43() {
+        assert_eq!(stav_a_skupina("4321 (klic) S 1 4321 4321 0 -1 4194560"), Some(('S', 4321)));
+        assert_eq!(stav_a_skupina("77 (a) b (c)) D 4321 4321 4321 0"), Some(('D', 4321)));
+        assert_eq!(stav_a_skupina("77 (klic) Z"), None);
+        assert_eq!(stav_a_skupina(""), None);
+    }
+
+    #[test]
+    fn skupina_procesov_skonci_po_signale_h43() {
+        use std::os::unix::process::CommandExt;
+        let Ok(mut d) = std::process::Command::new("sleep").arg("30").process_group(0).spawn() else {
+            return;
+        };
+        let pid = d.id() as i32;
+        assert_eq!(zive_v_skupine(pid).len(), 1);
+        signal_skupine(pid, crate::sys::SIGTERM);
+        let _ = d.wait();
+        assert!(zive_v_skupine(pid).is_empty());
+    }
+
+    #[test]
+    fn zive_potvrdenie_domova_h43() {
+        let p = Potvrdenie::nove();
+        // Domov čaká na koniec prehrávača bez obrazovky (13:57) – neodpovie, ani keď čaká na vstup
+        assert!(!p.zacni_cakanie());
+        assert!(!p.otazka());
+        assert!(!p.zacni_cakanie());
+        p.skonci_cakanie();
+        // obrazovka späť (po filme) – odpoveď práve raz
+        p.obrazoviek.store(1, Ordering::SeqCst);
+        assert!(p.skus());
+        assert!(!p.skus() && !p.zacni_cakanie());
+        // slučka čaká s obrazovkou – vlákno vstupu odpovie hneď
+        assert!(p.otazka());
+        p.skonci_cakanie();
+        // slučka práve kreslí – odpovie až pri ďalšom čakaní
+        assert!(!p.otazka());
+        assert!(p.zacni_cakanie());
+        assert_eq!(riadok_domova(ODPOVED_ZIJEM), RiadokDomova::Zijem);
+    }
+
+    #[test]
+    fn tlacidla_poistky_h43() {
+        let mut r = RiadenieTv::nove();
+        r.tlacidlo_poistky(Some(Tlacidlo::Domov), false);
+        assert!(matches!(r.faza, FazaTv::Caka) && r.hlasenia.is_empty(), "Domov nebeží – nič");
+        r.faza = FazaTv::Vzdane;
+        r.pokusov = NAJVIAC_POKUSOV;
+        r.tlacidlo_poistky(Some(Tlacidlo::Spat), false);
+        r.tlacidlo_poistky(Some(Tlacidlo::Domov), true);
+        r.tlacidlo_poistky(Some(Tlacidlo::Ok), false);
+        assert!(matches!(r.faza, FazaTv::Vzdane), "krátke Späť, podržaný Domov ani OK nie");
+        r.tlacidlo_poistky(Some(Tlacidlo::Spat), true);
+        assert!(matches!(r.faza, FazaTv::Caka) && r.pokusov == 0 && r.hlasenia.len() == 1);
+        assert_eq!(r.termin(), None);
     }
 
     #[test]

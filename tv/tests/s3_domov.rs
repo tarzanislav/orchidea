@@ -147,8 +147,14 @@ fn nadpisy_radov_klica_z_katalogu() {
         (Jazyk::En, ["Continue watching", "Recently added movies"]),
     ] {
         let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
-        // rady pod okrajom sa ukážu po posune nadol
         let mut s = DomovS3::novy(d.clone(), stupnica(VelkostPisma::Bezne));
+        // rad pod prvým je naznačený (plagáty bez textu), ale nadpis má hneď (postreh vlastníka 13:39)
+        merat_kontrast(true);
+        let mut kr = s.kresli(&v, 1.0);
+        merat_kontrast(false);
+        let m0: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+        assert!(m0.iter().any(|m| m.co == ocakavane[1]), "{j:?}: nadpis naznačeného radu chýba");
+        // ďalšie rady po posune nadol
         let mut m: Vec<Meranie> = Vec::new();
         for _ in 0..3 {
             merat_kontrast(true);
