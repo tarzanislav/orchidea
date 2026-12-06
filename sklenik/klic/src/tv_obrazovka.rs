@@ -729,7 +729,7 @@ fn spusti_s3(odosli: &mpsc::Sender<Vstup>) -> Result<mpsc::Sender<crate::s3::Pri
             println!("TV {suhrn}");
             s
         }),
-        Box::new(lyra_s3::Klient::cez_siet),
+        Box::new(crate::s3::klient_siete),
         Box::new(move |s| {
             let _ = tx.send(Vstup::S3(s));
         }),
@@ -1864,7 +1864,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     let _ = std::thread::Builder::new().name("s3-skuska".into()).spawn(|| {
         let Some(disk) = crate::s3::disk_karty() else { return };
         let Ok(miesto) = crate::s3::OddielKarty::spustacieho_disku(&disk) else { return };
-        let vytvor: crate::s3::VytvorKlienta = Box::new(lyra_s3::Klient::cez_siet);
+        let vytvor: crate::s3::VytvorKlienta = Box::new(crate::s3::klient_siete);
         if let Some(r) = crate::s3::skuska_spojenia(&miesto, &vytvor) {
             println!("TV {r}");
         }
