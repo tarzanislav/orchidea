@@ -110,11 +110,25 @@ impl TypVzorky for u16 {
         d.iter().for_each(|&v| ciel.extend_from_slice(&v.to_le_bytes()));
     }
     fn do_8_bitov(d: &[u16], hlbka: u32, ciel: &mut [u8]) {
+        if hlbka == 10 {
+            // najčastejší prípad (Main 10) s pevným posunom – prekladač ho vektorizuje (16-bitové dráhy)
+            for (c, &v) in ciel.iter_mut().zip(d) {
+                *c = (v.saturating_add(2) >> 2).min(255) as u8;
+            }
+            return;
+        }
         for (c, &v) in ciel.iter_mut().zip(d) {
             *c = na_8_bitov(v, hlbka);
         }
     }
     fn do_8_bitov_striedavo(cb: &[u16], cr: &[u16], hlbka: u32, ciel: &mut [u8]) {
+        if hlbka == 10 {
+            for ((c, &b), &r) in ciel.chunks_exact_mut(2).zip(cb).zip(cr) {
+                c[0] = (b.saturating_add(2) >> 2).min(255) as u8;
+                c[1] = (r.saturating_add(2) >> 2).min(255) as u8;
+            }
+            return;
+        }
         for ((c, &b), &r) in ciel.chunks_exact_mut(2).zip(cb).zip(cr) {
             c[0] = na_8_bitov(b, hlbka);
             c[1] = na_8_bitov(r, hlbka);
