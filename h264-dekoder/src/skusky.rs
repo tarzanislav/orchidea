@@ -233,7 +233,23 @@ fn ukryvanie_chyb() {
     assert!(d.chyb() > 0 && d.ukrytych_mb() > 0);
     // žiadny obraz nemá posledný riadok makroblokov celý sivý
     for o in &obrazy {
-        let s = &o.snimka;
+        let s = &o.snimka();
         assert!(s.y[(s.vyska - 16) * s.sirka..].iter().any(|&v| v != 128));
+    }
+}
+
+/// Súbežné dekódovanie obrazov (3 vlákna) dáva tie isté obrazy ako jedno vlákno (aj s B-obrazmi, priamou
+/// predikciou, CABAC a otvorenou skupinou obrazov).
+#[test]
+fn subezne_ako_jedno_vlakno() {
+    for tok in [MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C] {
+        let jednotky = jednotky_annex_b(tok);
+        let jedno = snimky(&prehraj(&mut Dekoder::novy(), &jednotky));
+        for n in [2, 3] {
+            let mut d = Dekoder::novy().s_vlaknami(n);
+            let viac = snimky(&prehraj(&mut d, &jednotky));
+            assert_eq!(d.chyb(), 0);
+            assert_eq!(viac, jedno, "{n} vlákna");
+        }
     }
 }

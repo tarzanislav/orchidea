@@ -198,9 +198,9 @@ impl DekoderRezu<'_> {
             .ok()
             .and_then(|r| self.zoznamy[l].get(r).copied().flatten())
             .filter(|r| {
-                r.snimka.sirka == self.snimka.sirka
-                    && r.snimka.vyska == self.snimka.vyska
-                    && r.pohyb.len() == self.mapa.len()
+                r.obraz.sirka == self.snimka.sirka
+                    && r.obraz.vyska == self.snimka.vyska
+                    && r.obraz.pocet_mb() == self.mapa.len()
             })
             .ok_or_else(|| chyba(format!("chýba referenčný obraz {r} v zozname {l}")))
     }
@@ -313,7 +313,7 @@ impl DekoderRezu<'_> {
     fn kolokovany(&self, a: usize, b: usize) -> Vysledok<(i8, [i16; 2], u32)> {
         let col = self.referencia(1, 0)?;
         let bc = if self.sps.priama_8x8 { roh(b) } else { b };
-        let m = &col.pohyb[a];
+        let m = col.obraz.mb(a);
         if m.je_intra() {
             return Ok((-1, [0, 0], u32::MAX));
         }
@@ -500,9 +500,10 @@ impl DekoderRezu<'_> {
                 je[l] = true;
                 let r = self.referencia(l, rr[l])?;
                 let (x, y) = (px + bx as i32 * 4, py + by as i32 * 4);
-                inter::predikcia_jasu(r.snimka, x, y, mv[l], w, w, &mut tj[l][oj..], 16);
+                inter::predikcia_jasu(&r.obraz.rovina(0), x, y, mv[l], w, w, &mut tj[l][oj..], 16);
                 for k in 0..2 {
-                    inter::predikcia_farby(r.snimka, k, x / 2, y / 2, mv[l], wc, wc, &mut tf[l][k][of..], 8);
+                    let rov = r.obraz.rovina(1 + k);
+                    inter::predikcia_farby(&rov, x / 2, y / 2, mv[l], wc, wc, &mut tf[l][k][of..], 8);
                 }
             }
             if !je[0] && !je[1] {

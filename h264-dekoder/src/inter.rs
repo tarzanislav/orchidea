@@ -3,7 +3,11 @@
 //! (8-228, 8-229). Po blokoch do 16 × 16: okno referenčných vzoriek sa načíta raz, polovičné polohy b, h, j sa
 //! počítajú len tie, ktoré daná poloha potrebuje (krok H5a).
 
+#[cfg(test)]
 use crate::makroblok::Snimka;
+use crate::obraz::Rovina;
+#[cfg(test)]
+use crate::obraz::RovinaSnimky;
 
 /// Najväčší blok (makroblok).
 const N: usize = 16;
@@ -18,31 +22,28 @@ fn orez8(v: i32) -> i32 {
     v.clamp(0, 255)
 }
 
-/// Okno vzoriek roviny `p` (šírka `sirka`, výška `vyska`) od (x0, y0) s rozmermi `w × h` – súradnice mimo
-/// roviny sa orezávajú na okraj. `okno[r][c]` = p[x0 + c, y0 + r].
+/// Okno vzoriek roviny `p` od (x0, y0) s rozmermi `w × h` – súradnice mimo roviny sa orezávajú na okraj.
+/// `okno[r][c]` = p[x0 + c, y0 + r].
 #[inline]
-#[allow(clippy::too_many_arguments)]
-fn nacitaj<const R: usize, const C: usize>(
-    p: &[u8],
-    sirka: usize,
-    vyska: usize,
+fn nacitaj<P: Rovina + ?Sized, const R: usize, const C: usize>(
+    p: &P,
     x0: i32,
     y0: i32,
     w: usize,
     h: usize,
     okno: &mut [[i32; C]; R],
 ) {
-    let vnutri = x0 >= 0 && y0 >= 0 && x0 as usize + w <= sirka && y0 as usize + h <= vyska;
+    let (sirka, vyska) = (p.sirka(), p.vyska());
+    let vnutri_x = x0 >= 0 && x0 as usize + w <= sirka;
     for (r, riadok) in okno.iter_mut().enumerate().take(h) {
-        if vnutri {
-            let z = (y0 as usize + r) * sirka + x0 as usize;
-            for (c, v) in riadok.iter_mut().enumerate().take(w) {
-                *v = i32::from(p[z + c]);
+        let zdroj = p.riadok((y0 + r as i32).clamp(0, vyska as i32 - 1) as usize);
+        if vnutri_x {
+            for (v, &z) in riadok.iter_mut().zip(&zdroj[x0 as usize..x0 as usize + w]) {
+                *v = i32::from(z);
             }
         } else {
-            let y = (y0 + r as i32).clamp(0, vyska as i32 - 1) as usize * sirka;
             for (c, v) in riadok.iter_mut().enumerate().take(w) {
-                *v = i32::from(p[y + (x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
+                *v = i32::from(zdroj[(x0 + c as i32).clamp(0, sirka as i32 - 1) as usize]);
             }
         }
     }
@@ -51,8 +52,8 @@ fn nacitaj<const R: usize, const C: usize>(
 /// Predikcia bloku jasu `w × h` (najviac 16 × 16) na polohe (x0, y0) s vektorom `mv` (štvrtiny vzorky) do
 /// `out` s krokom `krok`.
 #[allow(clippy::too_many_arguments)]
-pub fn predikcia_jasu(
-    r: &Snimka,
+pub fn predikcia_jasu<P: Rovina + ?Sized>(
+    r: &P,
     x0: i32,
     y0: i32,
     mv: [i16; 2],
@@ -65,7 +66,7 @@ pub fn predikcia_jasu(
     let (xi, yi, fx, fy) = (x0 + (mx >> 2), y0 + (my >> 2), mx & 3, my & 3);
     if fx == 0 && fy == 0 {
         let mut o = [[0i32; N]; N];
-        nacitaj(&r.y, r.sirka, r.vyska, xi, yi, w, h, &mut o);
+        nacitaj(r, xi, yi, w, h, &mut o);
         for y in 0..h {
             out[y * krok..y * krok + w].copy_from_slice(&o[y][..w]);
         }
@@ -73,7 +74,7 @@ pub fn predikcia_jasu(
     }
     // okno G: riadky −2 … h + 2, stĺpce −2 … w + 3 (index posunutý o 2)
     let mut g = [[0i32; N + 6]; N + 5];
-    nacitaj(&r.y, r.sirka, r.vyska, xi - 2, yi - 2, w + 6, h + 5, &mut g);
+    nacitaj(r, xi - 2, yi - 2, w + 6, h + 5, &mut g);
     let gg = |rr: usize, cc: usize| g[rr + 2][cc + 2];
     // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 pre stĺpce 0 … w − 1
     let treba_j = fx == 2 || (fy == 2 && fx != 0);
@@ -136,12 +137,11 @@ pub fn predikcia_jasu(
     }
 }
 
-/// Predikcia bloku farby `w × h` (najviac 8 × 8; rovina `k`: 0 Cb, 1 Cr) na polohe (x0, y0) vo vzorkách farby
-/// do `out` s krokom `krok`; `mv` je vektor jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266).
+/// Predikcia bloku farby `w × h` (najviac 8 × 8) z roviny farby `rov` na polohe (x0, y0) vo vzorkách farby do
+/// `out` s krokom `krok`; `mv` je vektor jasu – pri 4:2:0 v osminách vzorky farby (8-229, 8-266).
 #[allow(clippy::too_many_arguments)]
-pub fn predikcia_farby(
-    r: &Snimka,
-    k: usize,
+pub fn predikcia_farby<P: Rovina + ?Sized>(
+    rov: &P,
     x0: i32,
     y0: i32,
     mv: [i16; 2],
@@ -152,10 +152,8 @@ pub fn predikcia_farby(
 ) {
     let (mx, my) = (i32::from(mv[0]), i32::from(mv[1]));
     let (xi, yi, fx, fy) = (x0 + (mx >> 3), y0 + (my >> 3), mx & 7, my & 7);
-    let rov = if k == 0 { &r.cb } else { &r.cr };
-    let (sc, vc) = (r.sirka / 2, r.vyska / 2);
     let mut o = [[0i32; N / 2 + 1]; N / 2 + 1];
-    nacitaj(rov, sc, vc, xi, yi, w + 1, h + 1, &mut o);
+    nacitaj(rov, xi, yi, w + 1, h + 1, &mut o);
     let (a, b, c, d) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
     for y in 0..h {
         let (r0, r1) = (&o[y], &o[y + 1]);
@@ -243,7 +241,7 @@ mod skusky {
                         for &(ix, iy) in &[(0i16, 0i16), (-3, 2), (5, -7), (-40, 30)] {
                             let mv = [ix * 4 + fx, iy * 4 + fy];
                             let mut o = vec![0i32; w * h];
-                            predikcia_jasu(&s, x0, y0, mv, w, h, &mut o, w);
+                            predikcia_jasu(&RovinaSnimky { snimka: &s, k: 0 }, x0, y0, mv, w, h, &mut o, w);
                             assert_eq!(
                                 o,
                                 jas_po_vzorkach(&s, x0, y0, mv, w, h),
@@ -261,9 +259,9 @@ mod skusky {
     fn mimo_obrazu() {
         let s = rampa();
         let mut o = [0i32; 4];
-        predikcia_jasu(&s, 0, 0, [-400, -400], 2, 2, &mut o, 2);
+        predikcia_jasu(&RovinaSnimky { snimka: &s, k: 0 }, 0, 0, [-400, -400], 2, 2, &mut o, 2);
         assert_eq!(o, [i32::from(s.y[0]); 4]);
-        predikcia_farby(&s, 1, 0, 0, [-400, 400], 2, 2, &mut o, 2);
+        predikcia_farby(&RovinaSnimky { snimka: &s, k: 2 }, 0, 0, [-400, 400], 2, 2, &mut o, 2);
         assert_eq!(o, [128; 4]);
     }
 }
