@@ -1414,14 +1414,21 @@ impl DetailS3 {
                 let Some(x) = crate::zoznam::presun(k, i, n, vidno).filter(|&x| x != i) else {
                     return AkciaS3::Nic;
                 };
-                let stara = self.rozsah_karty(i);
                 self.diel = x;
-                let posun = Self::posun_radu(self.posun_dielov, x, w, krok);
-                if posun != self.posun_dielov {
-                    self.posun_dielov = posun;
-                    return AkciaS3::Prekresli(self.pas_sezon_a_dielov());
-                }
-                AkciaS3::Prekresli(stara.spoj(&self.rozsah_karty(x)))
+                self.posun_dielov = Self::posun_radu(self.posun_dielov, x, w, krok);
+                AkciaS3::Prekresli(self.pas(Zona::Diely))
+            }
+            // H41 aj v rade hercov
+            (Zona::Herci, k) if crate::zoznam::je_presun(k) => {
+                let n = self.pocet(Zona::Herci);
+                let (w, krok) = (self.roz.herec_w, self.krok_hercov());
+                let vidno = ((W - 2.0 * TV_OKRAJ_X + krok - w) / krok).floor().max(1.0) as usize;
+                let Some(x) = crate::zoznam::presun(k, i, n, vidno).filter(|&x| x != i) else {
+                    return AkciaS3::Nic;
+                };
+                self.herec = x;
+                self.posun_hercov = Self::posun_radu(self.posun_hercov, x, w, krok);
+                AkciaS3::Prekresli(self.pas(Zona::Herci))
             }
             (Zona::Diely, Kluc::Ok) => {
                 let d = &self.diely_sezony()[i];
