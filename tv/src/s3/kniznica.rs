@@ -502,6 +502,13 @@ impl KniznicaS3 {
         v
     }
 
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane.clear();
+    }
+
     /// Karty na obrazovke (id a obdĺžnik) – pre skúšky a hostiteľa.
     pub fn karty_na_obrazovke(&self) -> Vec<(String, Obdlznik)> {
         let n = self.roz.stlpcov;
