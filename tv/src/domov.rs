@@ -11,6 +11,14 @@ use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{self, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::rez_hodin;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// H36: počítadlo verzií obsahu Domova (údaje, stupnica) – kreslenie podľa nej vie, kedy uložené kusy obrazu neplatia.
+static VERZIE: AtomicU64 = AtomicU64::new(1);
+
+fn nova_verzia() -> u64 {
+    VERZIE.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Prvok Domova, na ktorý sa dá zamerať.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +312,10 @@ pub struct Domov {
     zameranie: usize,
     /// otvorené okno „Vypnúť?“; `true` = zameraný Vypnúť (predvolene Zrušiť)
     potvrdenie: Option<bool>,
+    /// H36: verzia obsahu – nová pri každej zmene údajov (okrem času, dátumu a počasia) alebo stupnice
+    /// ([`Domov::verzia`]); verzia počasia zvlášť ([`Domov::verzia_pocasia`])
+    verzia: u64,
+    verzia_pocasia: u64,
 }
 
 /// Rozsah ikony s popisom pod ňou (bunka `bunka`, rez popisu `popis`): zväčšenie pri zameraní, rámik, tieň zdvihnutej
@@ -332,6 +344,8 @@ impl Domov {
             posun: 0.0,
             zameranie: 0,
             potvrdenie: None,
+            verzia: nova_verzia(),
+            verzia_pocasia: nova_verzia(),
         };
         d.rozloz(None);
         d
@@ -412,6 +426,18 @@ impl Domov {
     /// Bez počasia (pozadie okna prvého spustenia Počasia).
     pub(crate) fn zrus_pocasie(&mut self) {
         self.udaje.pocasie = crate::udalosti::PocasieDomova::Bez;
+        self.verzia_pocasia = nova_verzia();
+    }
+
+    /// H36: verzia obsahu – rovnaká, kým sa nezmenia údaje (okrem času, dátumu a počasia) ani stupnica; podľa nej
+    /// kreslenie pozná, že uložené kusy obrazu ešte platia. Zameranie, posun a minúta ju nemenia.
+    pub fn verzia(&self) -> u64 {
+        self.verzia
+    }
+
+    /// H36: verzia počasia – mení sa len so zmenou počasia (rozloženie od počasia nezávisí).
+    pub fn verzia_pocasia(&self) -> u64 {
+        self.verzia_pocasia
     }
 
     pub fn udaje(&self) -> &UdajeDomova {
@@ -503,6 +529,23 @@ impl Domov {
                     return Akcia::Nic;
                 }
                 let predtym = self.zamerany();
+                // H36: čo sa zmenilo – čas a dátum majú kusy obrazu v kľúči, počasie má vlastnú verziu
+                let mut nove = nove;
+                let pocasie_ine = nove.pocasie != self.udaje.pocasie;
+                let vymen = |n: &mut UdajeDomova, u: &mut UdajeDomova| {
+                    std::mem::swap(&mut n.cas, &mut u.cas);
+                    std::mem::swap(&mut n.datum, &mut u.datum);
+                    std::mem::swap(&mut n.pocasie, &mut u.pocasie);
+                };
+                vymen(&mut nove, &mut self.udaje);
+                let ostatne_ine = *nove != self.udaje;
+                vymen(&mut nove, &mut self.udaje);
+                if ostatne_ine {
+                    self.verzia = nova_verzia();
+                }
+                if pocasie_ine {
+                    self.verzia_pocasia = nova_verzia();
+                }
                 self.udaje = *nove;
                 self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
@@ -513,6 +556,7 @@ impl Domov {
                 }
                 let predtym = self.zamerany();
                 self.stupnica = st;
+                self.verzia = nova_verzia();
                 self.rozloz(Some(predtym));
                 Akcia::Prekresli(Obdlznik::novy(0.0, 0.0, W, H))
             }

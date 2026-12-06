@@ -412,6 +412,110 @@ fn prekreslenie_len_zmenenej_oblasti() {
     }
 }
 
+/// H36: výrez zložený z uložených kusov (vyrovnávacia pamäť dlaždíc) je bod po bode rovnaký ako celé kreslenie –
+/// pri Mozaike aj po radoch (posun v rade, zmena radu, posun obrazovky), po minúte, novom počasí, nových údajoch
+/// a v okne „Vypnúť?“; pri druhom prechode tou istou cestou sa pri Mozaike nekreslí nič (všetko z pamäte).
+#[test]
+fn skladanie_z_pamate_bod_po_bode() {
+    use orchidea_tv::udalosti::{Cas, Udalost};
+    use orchidea_tv::{Akcia, PocasieDomova};
+    let velkosti = if PLNE {
+        vec![VelkostPisma::Bezne, VelkostPisma::Vacsie, VelkostPisma::Najvacsie]
+    } else {
+        vec![VelkostPisma::Bezne]
+    };
+    let cesta = [
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Vlavo,
+        Kluc::Hore,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+    ];
+    for vp in velkosti {
+        let j = Jazyk::Cs;
+        let mut d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), stupnica(vp));
+        let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let over = |d: &Domov, p: &mut kreslenie::Podklad, o: Obdlznik, meno: &str| {
+            let (r, vyrez) = kreslenie::oblast(d, &v, p, o);
+            let cely = kreslenie::domov(d, &v, 1.0).p;
+            let (x0, y0) = (r.x as usize, r.y as usize);
+            for yy in 0..vyrez.vyska {
+                let riadok =
+                    &cely.body[(y0 + yy) * cely.sirka + x0..(y0 + yy) * cely.sirka + x0 + vyrez.sirka];
+                assert!(
+                    riadok == &vyrez.body[yy * vyrez.sirka..(yy + 1) * vyrez.sirka],
+                    "{vp:?} {meno}: výrez sa líši v riadku {}",
+                    y0 + yy
+                );
+            }
+            p.meranie().0
+        };
+        over(&d, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0), "prvý obraz");
+        for prechod in 0..2 {
+            // každý prechod od predvoleného prvku
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(Kluc::Domov)) {
+                over(&d, &mut p, o, &format!("prechod {prechod} Domov"));
+            }
+            for (n, k) in cesta.iter().enumerate() {
+                if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(*k)) {
+                    let nakreslene = over(&d, &mut p, o, &format!("prechod {prechod} krok {n} {k:?}"));
+                    if prechod == 1 && d.usporiadanie() == Usporiadanie::Mozaika {
+                        assert_eq!(
+                            nakreslene, 0,
+                            "{vp:?} krok {n} {k:?}: pri druhom prechode všetko z pamäte"
+                        );
+                    }
+                }
+            }
+        }
+        // minúta, nové počasie, nové údaje (iné zdroje)
+        let datum = d.udaje().datum;
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Minuta(Cas { hodina: 21, minuta: 7 }, datum)) {
+            over(&d, &mut p, o, "minúta");
+        }
+        let mut u = d.udaje().clone();
+        u.pocasie = PocasieDomova::Caka("Brno".into());
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Udaje(Box::new(u.clone()))) {
+            over(&d, &mut p, o, "nové počasie");
+        }
+        for k in [Kluc::Dole, Kluc::Vpravo, Kluc::Hore] {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, &format!("po počasí {k:?}"));
+            }
+        }
+        u.zdroje.iter_mut().for_each(|(_, pripojeny)| *pripojeny = true);
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Udaje(Box::new(u))) {
+            over(&d, &mut p, o, "nové údaje");
+        }
+        // okno „Vypnúť?“ – otvoriť, prepnúť, zavrieť, potom zase z pamäte
+        d.zamer(PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Vypnut));
+        over(&d, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0), "Vypnúť zameraný");
+        for (k, meno) in [(Kluc::Ok, "okno"), (Kluc::Vlavo, "okno prepnuté"), (Kluc::Spat, "okno zavreté")]
+        {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, meno);
+            }
+        }
+        for k in [Kluc::Vlavo, Kluc::Hore] {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, &format!("po okne {k:?}"));
+            }
+        }
+        assert!(p.meranie().1 <= orchidea_tv::skladanie::LIMIT_BAJTOV, "pamäť kusov nad limitom");
+    }
+}
+
 /// Počasie čaká na údaje (miesto zadané, bez siete) a okno „Vypnúť?“ pri každej veľkosti písma a jazyku: text
 /// v bezpečnej ploche, nie menší ako popis, kontrast; v okne práve jeden rámik (Zrušiť, potom Vypnúť).
 #[test]

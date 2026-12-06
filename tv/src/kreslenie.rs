@@ -12,6 +12,7 @@ use crate::domov::{
 };
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
+use crate::skladanie::{Kandidat, Rozsah, Skladanie};
 use crate::texty::{self, Jazyk};
 use crate::udalosti::{Cas, DruhZdroja, PocasieDomova};
 use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
@@ -40,12 +41,23 @@ fn nahlad(d: &Domov, i: usize) -> Option<Obrazok<'_>> {
 }
 
 /// Statický podklad Domova (pozadie a pri Mozaike sklenené panely s nadpismi) – kreslí sa raz a uloží; pri zmene
-/// zamerania sa naň nakreslia len prvky v oblasti ([`oblast`]) – chladný systém.
+/// zamerania sa výrez zloží z podkladu a uložených kusov ([`oblast`], H36) – chladný systém.
 #[derive(Debug)]
 pub struct Podklad {
+    /// plátno celej obrazovky – pri skladaní s podkladom so značkami (kreslia sa naň chýbajúce kusy)
     k: Kreslic,
     zaklad: Vec<u32>,
     kluc: KlucPodkladu,
+    /// H36: uložené kusy (prvky v stave normálny a zameraný, panel Dnes, hlavička …) pre verziu obsahu `verzia`
+    kusy: Skladanie<KlucKusu>,
+    verzia: u64,
+}
+
+impl Podklad {
+    /// H36: koľko kusov sa pri poslednom [`oblast`] kreslilo (0 = celý výrez z pamäte) a koľko bajtov má pamäť kusov.
+    pub fn meranie(&self) -> (usize, usize) {
+        (self.kusy.nakreslene, self.kusy.bajty())
+    }
 }
 
 /// Od čoho podklad závisí – pri zmene sa nakreslí znova.
@@ -89,7 +101,7 @@ pub fn podklad(d: &Domov, v: &Vzhlad, mierka: f32) -> Podklad {
         mozaika_podklad(&mut k, d, v);
     }
     let zaklad = k.p.body.clone();
-    Podklad { k, zaklad, kluc: kluc_podkladu(d, v, mierka) }
+    Podklad { k, zaklad, kluc: kluc_podkladu(d, v, mierka), kusy: Skladanie::default(), verzia: d.verzia() }
 }
 
 /// Domovská obrazovka TV celá v mierke `mierka` (1 = 1920 × 1080, 2 = 4K).
@@ -99,32 +111,53 @@ pub fn domov(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
     p.k
 }
 
-/// Prekreslí len oblasť `o` (z `Akcia::Prekresli`, body) na uložený podklad a vráti **skutočne prekreslený
-/// obdĺžnik** (body) a jeho obraz. Keď sa podklad musel nakresliť znova (iná téma, jazyk, stupnica alebo film
-/// v pozadí 2), vráti celú obrazovku. Výrez je bod po bode rovnaký ako ten istý kus z [`domov`].
+/// Prekreslí len oblasť `o` (z `Akcia::Prekresli`, body) a vráti **skutočne prekreslený obdĺžnik** (body) a jeho
+/// obraz. Keď sa podklad musel nakresliť znova (iná téma, jazyk, stupnica alebo film v pozadí 2), vráti celú
+/// obrazovku. Výrez je bod po bode rovnaký ako ten istý kus z [`domov`].
+///
+/// H36: výrez sa **skladá z uložených kusov** ([`crate::skladanie`]) – posun zamerania je kópia podkladu a dvoch
+/// prvkov z pamäte; nakreslí sa len kus, ktorý v pamäti ešte nie je (prvé zameranie prvku, nová minúta, iný posun
+/// obrazovky). Okno „Vypnúť?“ sa kreslí celé ako doteraz.
 pub fn oblast(d: &Domov, v: &Vzhlad, p: &mut Podklad, o: Obdlznik) -> (Obdlznik, Platno) {
     let mierka = p.kluc.mierka;
     let mut o = o;
     if kluc_podkladu(d, v, mierka) != p.kluc {
         *p = podklad(d, v, mierka);
         o = Obdlznik::novy(0.0, 0.0, W, H);
-    } else {
-        p.k.p.body.copy_from_slice(&p.zaklad);
     }
-    kresli_obsah_v(&mut p.k, d, v, &|r: Obdlznik| {
-        r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y
-    });
+    if p.verzia != d.verzia() {
+        p.kusy.vycisti();
+        p.verzia = d.verzia();
+    }
     // výrez v bodoch plátna (zaokrúhlený von)
     let (pw, ph) = (p.k.p.sirka, p.k.p.vyska);
     let x0 = ((o.x * mierka).floor().max(0.0) as usize).min(pw);
     let y0 = ((o.y * mierka).floor().max(0.0) as usize).min(ph);
     let x1 = (((o.x + o.w) * mierka).ceil().max(0.0) as usize).min(pw);
     let y1 = (((o.y + o.h) * mierka).ceil().max(0.0) as usize).min(ph);
-    let mut vyrez = Platno::nove(x1 - x0, y1 - y0, 0);
-    for r in y0..y1 {
-        vyrez.body[(r - y0) * (x1 - x0)..(r - y0 + 1) * (x1 - x0)]
-            .copy_from_slice(&p.k.p.body[r * pw + x0..r * pw + x1]);
-    }
+    let vyrez = if d.potvrdenie_vypnutia().is_some() {
+        // okno „Vypnúť?“ stmaví celý Domov – kreslí sa všetko ako doteraz
+        p.k.p.body.copy_from_slice(&p.zaklad);
+        p.kusy.platno_zmenene();
+        kresli_obsah_v(&mut p.k, d, v, &|r: Obdlznik| {
+            r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y
+        });
+        let mut vyrez = Platno::nove(x1 - x0, y1 - y0, 0);
+        for r in y0..y1 {
+            vyrez.body[(r - y0) * (x1 - x0)..(r - y0 + 1) * (x1 - x0)]
+                .copy_from_slice(&p.k.p.body[r * pw + x0..r * pw + x1]);
+        }
+        vyrez
+    } else {
+        let zoznam = kusy(d);
+        let kandidati: Vec<Kandidat<KlucKusu>> = zoznam
+            .iter()
+            .map(|(kus, r)| Kandidat { kluc: kluc_kusu(d, *kus), odhad: odhad(*r, mierka) })
+            .collect();
+        let Podklad { k, zaklad, kusy: pamat, .. } = p;
+        let mut kresli = |k: &mut Kreslic, i: usize| kresli_kus(k, d, v, zoznam[i].0);
+        pamat.zloz(k, zaklad, &kandidati, Rozsah { x0, y0, x1, y1 }, &mut kresli)
+    };
     let skutocna = Obdlznik::novy(
         x0 as f32 / mierka,
         y0 as f32 / mierka,
@@ -134,6 +167,144 @@ pub fn oblast(d: &Domov, v: &Vzhlad, p: &mut Podklad, o: Obdlznik) -> (Obdlznik,
     (skutocna, vyrez)
 }
 
+/// Odhad, kam kus kreslí (obrazové body): jeho rozsah s rezervou – ak kus siaha až po okraj, skladanie prezrie celé
+/// plátno.
+fn odhad(r: Obdlznik, mierka: f32) -> Rozsah {
+    let rezerva = 32.0;
+    let bod = |x: f32| ((x * mierka).max(0.0)) as usize;
+    Rozsah {
+        x0: bod((r.x - rezerva).floor()),
+        y0: bod((r.y - rezerva).floor()),
+        x1: bod((r.x + r.w + rezerva).ceil()),
+        y1: bod((r.y + r.h + rezerva).ceil()),
+    }
+}
+
+/// Kus obsahu Domova – kreslí sa samostatne, v poradí z [`kusy`]; z uložených kusov sa skladá výrez (H36).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Kus {
+    /// Mozaika: prvok `i` z `Domov::prvky` (aplikácia, Pridať modul, Počasie, karta, položka Systému, Vypnúť)
+    Prvok { i: usize, z: bool },
+    /// Mozaika: panel Dnes (hodiny, dátum, meniny)
+    Dnes,
+    /// Mozaika: zdroj č. `i` z `DruhZdroja::VSETKY` (nepripojený tlmene)
+    Zdroj { i: usize, z: bool },
+    /// po radoch: hlavička (hodiny, počasie, dátum, meniny); `z` – zamerané Počasie
+    Hlavicka { z: bool },
+    /// po radoch: nadpis skupiny č. `i`
+    Nadpis(usize),
+    /// po radoch: nepripojený zdroj č. `i` z rozloženia (tlmene)
+    TlmenyZdroj(usize),
+    /// po radoch: prvok `i` z rozloženia – celý rad je na obrazovke
+    Rad { i: usize, z: bool },
+    /// po radoch: prvok `i` z rozloženia – rad len naznačený (ikona či obrázok bez textu, stlmené)
+    Naznaceny(usize),
+}
+
+/// Kľúč uloženého kusu: kus a čím sa mení okrem verzie obsahu Domova a stavu v [`Kus`] – hodiny a dátum (Dnes,
+/// hlavička), posun obrazovky (po radoch – polohy na obrazovke) a verzia počasia (Počasie, hlavička).
+type KlucKusu = (Kus, u64, u32, u64);
+
+fn kluc_kusu(d: &Domov, kus: Kus) -> KlucKusu {
+    let (c, dt) = (d.udaje().cas, d.udaje().datum);
+    let cas = (dt.rok as u64) << 40
+        | (dt.mesiac as u64) << 32
+        | (dt.den as u64) << 24
+        | (dt.den_v_tyzdni as u64) << 16
+        | (c.hodina as u64) << 8
+        | c.minuta as u64;
+    let (posun, pocasie) = (d.posun().to_bits(), d.verzia_pocasia());
+    match kus {
+        Kus::Dnes => (kus, cas, 0, 0),
+        Kus::Hlavicka { .. } => (kus, cas, posun, pocasie),
+        Kus::Prvok { i, .. } if d.prvky()[i].0 == PrvokDomova::Pocasie => (kus, 0, 0, pocasie),
+        Kus::Prvok { .. } | Kus::Zdroj { .. } => (kus, 0, 0, 0),
+        _ => (kus, 0, posun, 0),
+    }
+}
+
+/// Kusy Domova v poradí kreslenia a ich rozsah (body) – pri Mozaike podľa neho kreslenie výrezu vyberá prvky.
+fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
+    let mut v = Vec::new();
+    let zamerany = d.zamerany();
+    let index = |p: PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p);
+    if d.usporiadanie() == Usporiadanie::Mozaika {
+        let [_, dn, _, _, _, _] = panely();
+        let prvok = |v: &mut Vec<(Kus, Obdlznik)>, i: usize| {
+            v.push((Kus::Prvok { i, z: d.prvky()[i].0 == zamerany }, d.rozsah(i)))
+        };
+        for (i, (p, _)) in d.prvky().iter().enumerate() {
+            if matches!(p, PrvokDomova::Aplikacia(_)) {
+                prvok(&mut v, i);
+            }
+        }
+        if let Some(i) = index(PrvokDomova::PridatModul) {
+            prvok(&mut v, i);
+        }
+        v.push((Kus::Dnes, dn));
+        if let Some(i) = index(PrvokDomova::Pocasie) {
+            prvok(&mut v, i);
+        }
+        for (i, (p, _)) in d.prvky().iter().enumerate() {
+            if matches!(p, PrvokDomova::Pokracovat(_)) {
+                prvok(&mut v, i);
+            }
+        }
+        for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
+            let o = polozka_zdroja(i);
+            let z = zamerany == PrvokDomova::Zdroj(*dz);
+            v.push((Kus::Zdroj { i, z }, Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)));
+        }
+        for a in POLOZKY_SYSTEMU.iter().chain([&Aplikacia::Vypnut]) {
+            if let Some(i) = index(PrvokDomova::System(*a)) {
+                prvok(&mut v, i);
+            }
+        }
+        return v;
+    }
+    let Some(r) = d.rozlozenie_riadkov() else { return v };
+    let (u, posun) = (d.udaje(), d.posun());
+    let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
+    let cely = |rad: usize| {
+        let (h, dn) = r.riadky[rad];
+        h - posun >= yh - 0.5 && dn - posun <= yd + 0.5
+    };
+    let naznaceny = |rad: usize| {
+        let (h, dn) = r.riadky[rad];
+        !cely(rad) && dn - posun > yh && h - posun < H
+    };
+    // rozsah: pás radu cez celú šírku
+    let pas = |rad: usize| {
+        let (h, dn) = r.riadky[rad];
+        Obdlznik::novy(0.0, h - posun - 16.0, W, dn - h + 32.0)
+    };
+    if cely(0) {
+        v.push((Kus::Hlavicka { z: zamerany == PrvokDomova::Pocasie }, pas(0)));
+    }
+    for (i, (_, _, rad)) in r.nadpisy.iter().enumerate() {
+        if cely(*rad) {
+            v.push((Kus::Nadpis(i), pas(*rad)));
+        }
+    }
+    for (i, (dz, _, rad)) in r.zdroje.iter().enumerate() {
+        let pripojeny = u.zdroje.iter().any(|(q, p)| q == dz && *p);
+        if !pripojeny && cely(*rad) {
+            v.push((Kus::TlmenyZdroj(i), pas(*rad)));
+        }
+    }
+    for (i, (p, _, rad)) in r.prvky.iter().enumerate() {
+        if cely(*rad) {
+            // Počasie kreslí hlavička
+            if *p != PrvokDomova::Pocasie {
+                v.push((Kus::Rad { i, z: *p == zamerany }, pas(*rad)));
+            }
+        } else if naznaceny(*rad) && !matches!(p, PrvokDomova::PridatModul | PrvokDomova::Pocasie) {
+            v.push((Kus::Naznaceny(i), pas(*rad)));
+        }
+    }
+    v
+}
+
 fn kresli_obsah(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     if d.usporiadanie() == Usporiadanie::Mozaika {
         mozaika_podklad(k, d, v);
@@ -141,12 +312,14 @@ fn kresli_obsah(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     kresli_obsah_v(k, d, v, &|_| true);
 }
 
-/// Obsah Domova (bez podkladu) – len prvky, ktorých rozsah splní `vidno`; navrchu okno „Vypnúť?“, ak je otvorené.
+/// Obsah Domova (bez podkladu) – len kusy, ktorých rozsah splní `vidno`; navrchu okno „Vypnúť?“, ak je otvorené.
 fn kresli_obsah_v(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlznik) -> bool) {
-    match d.usporiadanie() {
-        Usporiadanie::Mozaika => kresli_mozaiku(k, d, v, vidno),
-        // po radoch sa pri posune prekresľuje celé – kreslí sa všetko
-        Usporiadanie::Riadky => kresli_riadky(k, d, v),
+    // po radoch sa kreslí všetko (okno „Vypnúť?“ stmaví celú obrazovku)
+    let vsetko = d.usporiadanie() == Usporiadanie::Riadky;
+    for (kus, r) in kusy(d) {
+        if vsetko || vidno(r) {
+            kresli_kus(k, d, v, kus);
+        }
     }
     if let Some(ano) = d.potvrdenie_vypnutia() {
         potvrdenie_vypnutia(k, d, v, ano);
@@ -212,194 +385,202 @@ fn mozaika_podklad(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     }
 }
 
-fn kresli_mozaiku(k: &mut Kreslic, d: &Domov, v: &Vzhlad, vidno: &dyn Fn(Obdlznik) -> bool) {
+/// Nakreslí jeden kus Domova (poloha a stav z modelu).
+fn kresli_kus(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
+    if d.usporiadanie() == Usporiadanie::Mozaika {
+        kresli_kus_mozaiky(k, d, v, kus);
+    } else {
+        kresli_kus_radov(k, d, v, kus);
+    }
+}
+
+fn kresli_kus_mozaiky(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let u = d.udaje();
     let [_, dn, po, _, _, _] = panely();
-    let zamerany = d.zamerany();
-    let rozsah = |p: PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p).map(|i| d.rozsah(i));
-    // Aplikácie
-    for (i, (p, o)) in d.prvky().iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).enumerate() {
-        let PrvokDomova::Aplikacia(a) = p else { continue };
-        if !rozsah(*p).is_some_and(vidno) {
-            continue;
-        }
-        let (_, bunka) = bunka_aplikacie(i);
-        let popis = texty::aplikacia(j, *a);
-        prvky_tv::aplikacia(k, t, *a, popis, o.x, o.y, o.w, bunka, st.popis, *p == zamerany, None);
-    }
-    if let Some((_, o)) = d.prvky().iter().find(|(p, _)| *p == PrvokDomova::PridatModul)
-        && rozsah(PrvokDomova::PridatModul).is_some_and(vidno)
-    {
-        pridat_modul(k, t, st, j, *o, bunka_aplikacie(7).1, zamerany == PrvokDomova::PridatModul);
-    }
-    // Dnes (prekreslí sa raz za minútu)
-    if vidno(dn) {
-        znak::kresli(k, Znak::Orchidea, t, dn.x + dn.w - 32.0 - 48.0, dn.y + 32.0, 48.0);
-        // meniny pri dolnom okraji panela; pri väčšej mierke (menší televízor alebo voľba písma) by dátum pod hodinami
-        // zasiahol do menín – hodiny sa vtedy zmenšia (vlastník 5. 12. na 05: „dátum prekrýva meno a meniny“)
-        let zm = dn.y + dn.h - 28.0;
-        let mut nasobok = 1.4f32;
-        let (hodiny, zd) = loop {
-            let h = rez_hodin(st, nasobok);
-            let zd = dn.y + 32.0 + h.velkost + 24.0 + st.text.velkost;
-            if zd - DOLE * st.text.velkost <= zm - HORE * st.popis.velkost || nasobok <= 0.8 {
-                break (h, zd);
+    match kus {
+        Kus::Prvok { i, z } => {
+            let (p, o) = d.prvky()[i];
+            match p {
+                PrvokDomova::Aplikacia(a) => {
+                    // bunka podľa poradia medzi aplikáciami
+                    let n =
+                        d.prvky()[..i].iter().filter(|(p, _)| matches!(p, PrvokDomova::Aplikacia(_))).count();
+                    let (_, bunka) = bunka_aplikacie(n);
+                    let popis = texty::aplikacia(j, a);
+                    prvky_tv::aplikacia(k, t, a, popis, o.x, o.y, o.w, bunka, st.popis, z, None);
+                }
+                PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, bunka_aplikacie(7).1, z),
+                PrvokDomova::Pocasie => {
+                    pocasie(k, t, st, j, &u.pocasie, po);
+                    if z {
+                        zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
+                    }
+                }
+                PrvokDomova::Pokracovat(f) => {
+                    let fi = &u.pokracovanie[f];
+                    let rez = if f == 0 { st.text } else { st.popis };
+                    prvky_tv::karta(k, t, nahlad(d, f), &fi.nazov, fi.postup, o.x, o.y, o.w, o.h, rez, z);
+                }
+                // Vypnúť vpravo hore, obsah zarovnaný vpravo
+                PrvokDomova::System(Aplikacia::Vypnut) => {
+                    let o = tlacidlo_vypnut();
+                    let popis = texty::aplikacia(j, Aplikacia::Vypnut);
+                    let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
+                    prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
+                }
+                PrvokDomova::System(a) => {
+                    let n = POLOZKY_SYSTEMU.iter().position(|b| *b == a).unwrap_or(0);
+                    let o = polozka_systemu(n);
+                    prvky_tv::polozka_vedla(
+                        k,
+                        t,
+                        a,
+                        texty::aplikacia(j, a),
+                        o.x,
+                        o.y,
+                        o.h,
+                        st.popis,
+                        z,
+                        false,
+                    );
+                }
+                // zdroje kreslí `Kus::Zdroj` (aj nepripojené)
+                PrvokDomova::Zdroj(_) => {}
             }
-            nasobok -= 0.05;
-        };
-        k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
-        let datum = texty::datum(j, u.datum);
-        k.text(&datum, dn.x + 32.0, zd, st.text, t.text);
-        if let Some(m) = riadok_menin(k, j, &u.meniny, dn.w - 32.0 - 20.0, st.popis) {
-            k.text(&m, dn.x + 32.0, zm, st.popis, t.text_druhy);
         }
-    }
-    // Počasie
-    if rozsah(PrvokDomova::Pocasie).is_some_and(vidno) {
-        pocasie(k, t, st, j, &u.pocasie, po);
-        if zamerany == PrvokDomova::Pocasie {
-            zameranie(k, t, po.x, po.y, po.w, po.h, 24.0);
+        // Dnes (prekreslí sa raz za minútu)
+        Kus::Dnes => {
+            znak::kresli(k, Znak::Orchidea, t, dn.x + dn.w - 32.0 - 48.0, dn.y + 32.0, 48.0);
+            // meniny pri dolnom okraji panela; pri väčšej mierke (menší televízor alebo voľba písma) by dátum pod
+            // hodinami zasiahol do menín – hodiny sa vtedy zmenšia (vlastník 5. 12. na 05: „dátum prekrýva meno
+            // a meniny“)
+            let zm = dn.y + dn.h - 28.0;
+            let mut nasobok = 1.4f32;
+            let (hodiny, zd) = loop {
+                let h = rez_hodin(st, nasobok);
+                let zd = dn.y + 32.0 + h.velkost + 24.0 + st.text.velkost;
+                if zd - DOLE * st.text.velkost <= zm - HORE * st.popis.velkost || nasobok <= 0.8 {
+                    break (h, zd);
+                }
+                nasobok -= 0.05;
+            };
+            k.cisla(&cas(u.cas), dn.x + 32.0, dn.y + 32.0 + hodiny.velkost, hodiny, t.text);
+            let datum = texty::datum(j, u.datum);
+            k.text(&datum, dn.x + 32.0, zd, st.text, t.text);
+            if let Some(m) = riadok_menin(k, j, &u.meniny, dn.w - 32.0 - 20.0, st.popis) {
+                k.text(&m, dn.x + 32.0, zm, st.popis, t.text_druhy);
+            }
         }
-    }
-    // Pokračovať
-    for (p, o) in d.prvky() {
-        if let PrvokDomova::Pokracovat(i) = p
-            && rozsah(*p).is_some_and(vidno)
-        {
-            let f = &u.pokracovanie[*i];
-            let rez = if *i == 0 { st.text } else { st.popis };
-            let z = *p == zamerany;
-            prvky_tv::karta(k, t, nahlad(d, *i), &f.nazov, f.postup, o.x, o.y, o.w, o.h, rez, z);
+        // Zdroje – nepripojené tlmene (nedajú sa zamerať)
+        Kus::Zdroj { i, z } => {
+            let dz = DruhZdroja::VSETKY[i];
+            let o = polozka_zdroja(i);
+            let pripojeny = u.zdroje.iter().any(|(q, p)| *q == dz && *p);
+            let popis = texty::aplikacia(j, dz.ikona());
+            prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
         }
-    }
-    // Zdroje – nepripojené tlmene (nedajú sa zamerať)
-    for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
-        let o = polozka_zdroja(i);
-        if !vidno(Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)) {
-            continue;
-        }
-        let pripojeny = u.zdroje.iter().any(|(z, p)| z == dz && *p);
-        let z = zamerany == PrvokDomova::Zdroj(*dz);
-        let popis = texty::aplikacia(j, dz.ikona());
-        prvky_tv::polozka_vedla(k, t, dz.ikona(), popis, o.x, o.y, o.h, st.popis, z, !pripojeny);
-    }
-    // Systém; Vypnúť vpravo hore, obsah zarovnaný vpravo
-    for (i, a) in POLOZKY_SYSTEMU.iter().enumerate() {
-        let o = polozka_systemu(i);
-        if !rozsah(PrvokDomova::System(*a)).is_some_and(vidno) {
-            continue;
-        }
-        let z = zamerany == PrvokDomova::System(*a);
-        prvky_tv::polozka_vedla(k, t, *a, texty::aplikacia(j, *a), o.x, o.y, o.h, st.popis, z, false);
-    }
-    if rozsah(PrvokDomova::System(Aplikacia::Vypnut)).is_some_and(vidno) {
-        let o = tlacidlo_vypnut();
-        let popis = texty::aplikacia(j, Aplikacia::Vypnut);
-        let x = o.x + o.w - (o.h + 14.0 + k.sirka(popis, st.popis));
-        let z = zamerany == PrvokDomova::System(Aplikacia::Vypnut);
-        prvky_tv::polozka_vedla(k, t, Aplikacia::Vypnut, popis, x, o.y, o.h, st.popis, z, false);
+        _ => {}
     }
 }
 
 /// Usporiadanie po radoch (väčšie písmo): hlavička, nadpisy skupín a prvky; rad, ktorý nie je celý v bezpečnej
 /// ploche (nad ňou aj pod ňou), je len naznačený (ikony a obrázky bez textu, stlmené) – obsah pokračuje.
-fn kresli_riadky(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
+fn kresli_kus_radov(k: &mut Kreslic, d: &Domov, v: &Vzhlad, kus: Kus) {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
     let Some(r) = d.rozlozenie_riadkov() else { return };
-    let (u, posun, zamerany) = (d.udaje(), d.posun(), d.zamerany());
-    let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
-    let cely = |rad: usize| {
-        let (h, dn) = r.riadky[rad];
-        h - posun >= yh - 0.5 && dn - posun <= yd + 0.5
-    };
-    let naznaceny = |rad: usize| {
-        let (h, dn) = r.riadky[rad];
-        !cely(rad) && dn - posun > yh && h - posun < H
-    };
-    // hlavička
-    if cely(0) {
-        k.cisla(&cas(u.cas), TV_OKRAJ_X, r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
-        let po = r.pocasie;
-        pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
-        if zamerany == PrvokDomova::Pocasie {
-            zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
+    let (u, posun) = (d.udaje(), d.posun());
+    match kus {
+        Kus::Hlavicka { z } => {
+            k.cisla(&cas(u.cas), TV_OKRAJ_X, r.zaklad_hodin - posun, rez_hodin(st, 1.5), t.text);
+            let po = r.pocasie;
+            pocasie_v_hlavicke(k, t, st, j, &u.pocasie, Obdlznik::novy(po.x, po.y - posun, po.w, po.h));
+            if z {
+                zameranie(k, t, po.x - 12.0, po.y - posun - 8.0, po.w + 12.0, po.h + 8.0, R_VELKE);
+            }
+            k.text(&texty::datum(j, u.datum), TV_OKRAJ_X, r.zaklad_datumu - posun, st.text, t.text);
+            if let Some(m) = riadok_menin(k, j, &u.meniny, r.pocasie.x - 24.0 - TV_OKRAJ_X, st.popis) {
+                k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
+            }
+            if let Some(p) = u.pocasie.udaje() {
+                let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
+                k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
+            }
         }
-        k.text(&texty::datum(j, u.datum), TV_OKRAJ_X, r.zaklad_datumu - posun, st.text, t.text);
-        if let Some(m) = riadok_menin(k, j, &u.meniny, r.pocasie.x - 24.0 - TV_OKRAJ_X, st.popis) {
-            k.text(&m, TV_OKRAJ_X, r.zaklad_menin - posun, st.popis, t.text_druhy);
-        }
-        if let Some(p) = u.pocasie.udaje() {
-            let zdroj = format!("{} · {}", p.obec, texty::text(j, "pocasie.zdroj_kratko"));
-            k.text(&zdroj, TV_OKRAJ_X, r.zaklad_zdroja - posun, st.popis, t.text_druhy);
-        }
-    }
-    for (tx, z, rad) in &r.nadpisy {
-        if cely(*rad) {
+        Kus::Nadpis(i) => {
+            let (tx, z, _) = r.nadpisy[i];
             k.text(texty::text(j, tx), TV_OKRAJ_X, z - posun, st.text, t.text);
         }
-    }
-    let tlmit = |k: &mut Kreslic, o: &Obdlznik| {
-        k.obdlznik_a(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0, R_VELKE, 0x000000, 150.0)
-    };
-    // nepripojené zdroje – tlmene, nedajú sa zamerať
-    for (dz, o, rad) in &r.zdroje {
-        let pripojeny = u.zdroje.iter().any(|(q, p)| q == dz && *p);
-        if pripojeny || !cely(*rad) {
-            continue;
+        // nepripojené zdroje – tlmene, nedajú sa zamerať
+        Kus::TlmenyZdroj(i) => {
+            let (dz, o, _) = r.zdroje[i];
+            let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
+            let popis = texty::aplikacia(j, dz.ikona());
+            prvky_tv::aplikacia(
+                k,
+                t,
+                dz.ikona(),
+                popis,
+                o.x,
+                o.y,
+                o.w,
+                r.bunka,
+                st.popis,
+                false,
+                Some(t.text_vypnuty),
+            );
+            k.obdlznik_a(o.x - 2.0, o.y - 2.0, o.w + 4.0, o.h + 4.0, o.w * 0.24, 0x000000, 150.0);
         }
-        let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
-        let popis = texty::aplikacia(j, dz.ikona());
-        prvky_tv::aplikacia(
-            k,
-            t,
-            dz.ikona(),
-            popis,
-            o.x,
-            o.y,
-            o.w,
-            r.bunka,
-            st.popis,
-            false,
-            Some(t.text_vypnuty),
-        );
-        k.obdlznik_a(o.x - 2.0, o.y - 2.0, o.w + 4.0, o.h + 4.0, o.w * 0.24, 0x000000, 150.0);
-    }
-    for (p, o, rad) in &r.prvky {
-        let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
-        let z = *p == zamerany;
-        if cely(*rad) {
+        Kus::Rad { i, z } => {
+            let (p, o, _) = r.prvky[i];
+            let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
             match p {
                 PrvokDomova::Pocasie => {}
                 PrvokDomova::Aplikacia(a) | PrvokDomova::System(a) => {
-                    let popis = texty::aplikacia(j, *a);
-                    prvky_tv::aplikacia(k, t, *a, popis, o.x, o.y, o.w, r.bunka, st.popis, z, None);
+                    let popis = texty::aplikacia(j, a);
+                    prvky_tv::aplikacia(k, t, a, popis, o.x, o.y, o.w, r.bunka, st.popis, z, None);
                 }
                 PrvokDomova::Zdroj(dz) => {
                     let popis = texty::aplikacia(j, dz.ikona());
                     prvky_tv::aplikacia(k, t, dz.ikona(), popis, o.x, o.y, o.w, r.bunka, st.popis, z, None);
                 }
                 PrvokDomova::PridatModul => pridat_modul(k, t, st, j, o, r.bunka, z),
-                PrvokDomova::Pokracovat(i) => {
-                    let f = &u.pokracovanie[*i];
-                    prvky_tv::karta(k, t, nahlad(d, *i), &f.nazov, f.postup, o.x, o.y, o.w, o.h, st.popis, z);
+                PrvokDomova::Pokracovat(f) => {
+                    let fi = &u.pokracovanie[f];
+                    prvky_tv::karta(
+                        k,
+                        t,
+                        nahlad(d, f),
+                        &fi.nazov,
+                        fi.postup,
+                        o.x,
+                        o.y,
+                        o.w,
+                        o.h,
+                        st.popis,
+                        z,
+                    );
                 }
             }
-        } else if naznaceny(*rad) {
+        }
+        Kus::Naznaceny(i) => {
+            let (p, o, _) = r.prvky[i];
+            let o = Obdlznik::novy(o.x, o.y - posun, o.w, o.h);
             match p {
                 PrvokDomova::Aplikacia(a) | PrvokDomova::System(a) => {
-                    ikony_aplikacii::kresli(k, *a, o.x, o.y, o.w, false)
+                    ikony_aplikacii::kresli(k, a, o.x, o.y, o.w, false)
                 }
                 PrvokDomova::Zdroj(dz) => ikony_aplikacii::kresli(k, dz.ikona(), o.x, o.y, o.w, false),
-                PrvokDomova::Pokracovat(i) => {
-                    if let Some(n) = nahlad(d, *i) {
+                PrvokDomova::Pokracovat(f) => {
+                    if let Some(n) = nahlad(d, f) {
                         k.obraz(n.body, n.w, n.h, o.x, o.y, o.w, o.h, R_VELKE);
                     }
                 }
-                PrvokDomova::PridatModul | PrvokDomova::Pocasie => continue,
+                PrvokDomova::PridatModul | PrvokDomova::Pocasie => return,
             }
-            tlmit(k, &o);
+            k.obdlznik_a(o.x - 8.0, o.y - 8.0, o.w + 16.0, o.h + 16.0, R_VELKE, 0x000000, 150.0);
         }
+        _ => {}
     }
 }
 

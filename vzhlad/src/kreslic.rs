@@ -521,26 +521,37 @@ impl Kreslic {
     }
 
     /// Obraz (body 0xRRGGBB, `ow × oh`) zmenšený do obdĺžnika so zaoblenými rohmi `r` (priemer 2 × 2 vzoriek).
+    ///
+    /// H36: polohy vzoriek sa počítajú raz pre stĺpec a riadok a vnútro tvaru bez vzdialenosti – tie isté výpočty,
+    /// výsledok bod po bode rovnaký (karta Pokračovať kreslí obraz dvakrát – odozva Domova).
     #[allow(clippy::too_many_arguments)]
     pub fn obraz(&mut self, o: &[Farba], ow: usize, oh: usize, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let m = self.mierka;
         let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let sirka = self.p.sirka;
-        for py in (y.floor().max(0.0) as usize)..((y + h).ceil() as usize).min(self.p.vyska) {
-            for px in (x.floor().max(0.0) as usize)..((x + w).ceil() as usize).min(sirka) {
-                let k =
-                    (0.5 - zaobleny(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, hx, hy, r)).clamp(0.0, 1.0);
+        let (px0, px1) = (x.floor().max(0.0) as usize, ((x + w).ceil() as usize).min(sirka));
+        let (py0, py1) = (y.floor().max(0.0) as usize, ((y + h).ceil() as usize).min(self.p.vyska));
+        let sx =
+            |px: usize, dx: f32| ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+        let sy =
+            |py: usize, dy: f32| ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+        let stlpce: Vec<(usize, usize)> = (px0..px1).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+        let vnutri = vnutro_zaobleneho(cx, cy, hx, hy, r);
+        for py in py0..py1 {
+            let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
+            for (px, &(s1, s2)) in (px0..px1).zip(&stlpce) {
+                let (bx, by) = (px as f32 + 0.5, py as f32 + 0.5);
+                let k = if vnutri(bx, by) {
+                    1.0
+                } else {
+                    (0.5 - zaobleny(bx - cx, by - cy, hx, hy, r)).clamp(0.0, 1.0)
+                };
                 if k <= 0.0 {
                     continue;
                 }
-                let vzorka = |dx: f32, dy: f32| {
-                    let sx = ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
-                    let sy = ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
-                    o[sy * ow + sx]
-                };
-                let a = zmiesaj(vzorka(0.25, 0.25), vzorka(0.75, 0.25), 128);
-                let b = zmiesaj(vzorka(0.25, 0.75), vzorka(0.75, 0.75), 128);
+                let a = zmiesaj(o[r1 + s1], o[r1 + s2], 128);
+                let b = zmiesaj(o[r2 + s1], o[r2 + s2], 128);
                 let i = py * sirka + px;
                 self.p.body[i] = zmiesaj(self.p.body[i], zmiesaj(a, b, 128), (k * 255.0).round() as u8);
             }
@@ -840,5 +851,64 @@ mod skusky {
         assert_eq!((b.p.sirka, b.p.vyska), (2 * a.p.sirka, 2 * a.p.vyska));
         assert_eq!(a.rozmer(), b.rozmer());
         assert!((b.sirka("Uložiť", TEXT) - a.sirka("Uložiť", TEXT)).abs() < 0.6);
+    }
+
+    /// H36: zrýchlený obraz je bod po bode rovnaký ako pôvodný výpočet (vzorky a vzdialenosť po bodoch) – rôzne
+    /// polohy, rozmery, polomery, mierky aj presah cez okraj plátna.
+    #[test]
+    fn obraz_bod_po_bode_ako_po_bodoch() {
+        #[allow(clippy::too_many_arguments)]
+        fn povodny(
+            k: &mut Kreslic,
+            o: &[Farba],
+            ow: usize,
+            oh: usize,
+            x: f32,
+            y: f32,
+            w: f32,
+            h: f32,
+            r: f32,
+        ) {
+            let m = k.mierka;
+            let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
+            let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+            let sirka = k.p.sirka;
+            for py in (y.floor().max(0.0) as usize)..((y + h).ceil() as usize).min(k.p.vyska) {
+                for px in (x.floor().max(0.0) as usize)..((x + w).ceil() as usize).min(sirka) {
+                    let kr = (0.5 - zaobleny(px as f32 + 0.5 - cx, py as f32 + 0.5 - cy, hx, hy, r))
+                        .clamp(0.0, 1.0);
+                    if kr <= 0.0 {
+                        continue;
+                    }
+                    let vzorka = |dx: f32, dy: f32| {
+                        let sx = ((px as f32 + dx - x) / w * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+                        let sy = ((py as f32 + dy - y) / h * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+                        o[sy * ow + sx]
+                    };
+                    let a = zmiesaj(vzorka(0.25, 0.25), vzorka(0.75, 0.25), 128);
+                    let b = zmiesaj(vzorka(0.25, 0.75), vzorka(0.75, 0.75), 128);
+                    let i = py * sirka + px;
+                    k.p.body[i] = zmiesaj(k.p.body[i], zmiesaj(a, b, 128), (kr * 255.0).round() as u8);
+                }
+            }
+        }
+        let (ow, oh) = (97usize, 61usize);
+        let obr: Vec<Farba> =
+            (0..ow * oh).map(|i| (i as u32).wrapping_mul(2_654_435_761) & 0xFF_FFFF).collect();
+        for m in [1.0, 1.5, 2.0] {
+            for (x, y, w, h, r) in [
+                (10.0, 12.0, 120.0, 70.0, 24.0),
+                (3.3, 7.7, 63.4, 40.2, 12.0),
+                (-20.5, -9.25, 90.0, 50.0, 30.0),
+                (150.0, 80.0, 80.0, 60.0, 100.0),
+                (20.0, 20.0, 1.5, 0.75, 0.0),
+            ] {
+                let mut a = Kreslic::novy(200.0, 120.0, m, 0x203040);
+                let mut b = Kreslic::novy(200.0, 120.0, m, 0x203040);
+                a.obraz(&obr, ow, oh, x, y, w, h, r);
+                povodny(&mut b, &obr, ow, oh, x, y, w, h, r);
+                assert!(a.p.body == b.p.body, "mierka {m}, obdĺžnik {x} {y} {w} {h} {r}");
+            }
+        }
     }
 }
