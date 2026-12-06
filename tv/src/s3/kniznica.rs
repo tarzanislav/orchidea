@@ -245,6 +245,22 @@ impl KniznicaS3 {
         k
     }
 
+    /// Knižnica `zalozka` s triedením `triedenie` už pri prvej žiadosti (Zobraziť všetko pri „Novo pridané“ –
+    /// F 7456956623).
+    pub fn s_triedenim(st: StupnicaTv, zalozka: Zalozka, triedenie: Triedenie) -> KniznicaS3 {
+        let mut k = KniznicaS3::nova(st, zalozka);
+        if k.triedenie != triedenie {
+            k.triedenie = triedenie;
+            k.nova_ziadost();
+        }
+        k
+    }
+
+    /// Triedenie (vpravo v hlavičke).
+    pub fn triedenie(&self) -> Triedenie {
+        self.triedenie
+    }
+
     /// **Tituly zoznamu** (Moje zoznamy – A 7455961189): mriežka plagátov ako knižnica, v hlavičke meno zoznamu,
     /// bez záložiek, triedenia a hľadania. Žiadosť z [`KniznicaS3::potrebna_strana`] je tu len žetón strany
     /// (kurzor, limit) – hostiteľ pýta položky zoznamu [`KniznicaS3::zoznam`] a odpoveď pošle s tým istým žetónom.

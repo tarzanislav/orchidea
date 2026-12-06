@@ -112,6 +112,7 @@ fn pohyb_vyber_a_prikazy() {
             R::VystupZvuku,
             R::Pripojenie,
             R::AdresaIp,
+            R::ServerMedii,
             R::Doplnky,
             R::ZdrojeIptv,
             R::Verzia,
@@ -158,8 +159,11 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::VystupZvuku(1)));
-    // odkazy na zdroje
-    na(&mut n, R::Doplnky);
+    // odkazy na zdroje (server médií – F 7456956623)
+    na(&mut n, R::ServerMedii);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ServerMedii));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Doplnky));
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));

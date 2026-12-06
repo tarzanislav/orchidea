@@ -11,7 +11,7 @@ mod obrazky;
 mod ukazka;
 
 use orchidea_tv::kreslenie::Vzhlad;
-use orchidea_tv::s3::{AkciaS3, KniznicaS3, UdalostKniznice, Zalozka, ZonaKniznice};
+use orchidea_tv::s3::{AkciaS3, KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
 use orchidea_tv::texty::Jazyk;
 use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -177,6 +177,19 @@ fn zalozky_a_triedenie() {
     }
     assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "na kraji");
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+/// Zobraziť všetko pri „Novo pridané“ (F 7456956623): knižnica s triedením už pri prvej žiadosti.
+#[test]
+fn kniznica_s_triedenim_od_prvej_ziadosti() {
+    let mut s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Serialy, Triedenie::Pridane);
+    assert_eq!((s.zalozka(), s.triedenie()), (Zalozka::Serialy, Triedenie::Pridane));
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(f.druh.as_deref(), Some("series"));
+    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("added"), Some("desc")));
+    assert!(s.potrebna_strana().is_none(), "žiadosť raz");
+    let s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, Triedenie::Nazov);
+    assert_eq!(s.triedenie(), Triedenie::Nazov);
 }
 
 #[test]

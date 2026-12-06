@@ -134,6 +134,11 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("s3.nav.domov", "Domů", "Domov", "Home"),
     ("s3.nav.odhlasit", "Odhlásit", "Odhlásiť", "Sign out"),
     ("s3.domov.vsetko", "Zobrazit vše", "Zobraziť všetko", "See all"),
+    ("s3.domov.pokracovat", "Pokračovat ve sledování", "Pokračovať v sledovaní", "Continue watching"),
+    ("s3.domov.dalsi_diel", "Další epizoda", "Ďalšia epizóda", "Next episode"),
+    ("s3.domov.chcem_vidiet", "Chci vidět", "Chcem vidieť", "Watchlist"),
+    ("s3.domov.novo_filmy", "Nově přidané filmy", "Novo pridané filmy", "Recently added movies"),
+    ("s3.domov.novo_serialy", "Nově přidané seriály", "Novo pridané seriály", "Recently added TV shows"),
     // server médií S3 – Moje zoznamy
     ("s3.zoznamy.nadpis", "Moje seznamy", "Moje zoznamy", "My lists"),
     (

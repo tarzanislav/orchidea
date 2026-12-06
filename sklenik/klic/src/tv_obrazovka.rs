@@ -1824,6 +1824,8 @@ fn relacia_nastaveni(
                 }
             }
             PrikazSystemu::ZdrojeIptv => return KoniecNastaveni::ZdrojeIptv,
+            // C 6. 12.: riadok „Server médií“ v Nastaveniach – otvorenie nastavení S3 zapojí F (7456956623)
+            PrikazSystemu::ServerMedii => println!("TV nastavenia: server médií – zatiaľ nezapojené"),
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
     }

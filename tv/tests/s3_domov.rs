@@ -129,6 +129,41 @@ fn zachranne_rady_ked_bloky_nedaju_karty() {
     }
 }
 
+/// Rady, ktoré zostaví KLÍČ (id `orchidea:…`, bez nadpisu zo servera – F 7456956623): nadpis z katalógu textov
+/// v každom jazyku; nadpis zo servera má prednosť.
+#[test]
+fn nadpisy_radov_klica_z_katalogu() {
+    let mut d = ukazka::domov_s3();
+    // len rady (banner by posunul ďalšie rady pod okraj obrazovky)
+    d.bloky.retain(|b| b.druh == lyra_s3::typy::DruhBloku::Riadok);
+    d.bloky[0].id = "orchidea:pokracovat".into();
+    d.bloky[0].nazov = None;
+    d.bloky[1].id = "orchidea:novo-filmy".into();
+    d.bloky[1].nazov = None;
+    d.bloky[2].id = "orchidea:novo-serialy".into();
+    for (j, ocakavane) in [
+        (Jazyk::Sk, ["Pokračovať v sledovaní", "Novo pridané filmy"]),
+        (Jazyk::Cs, ["Pokračovat ve sledování", "Nově přidané filmy"]),
+        (Jazyk::En, ["Continue watching", "Recently added movies"]),
+    ] {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        // rady pod okrajom sa ukážu po posune nadol
+        let mut s = DomovS3::novy(d.clone(), stupnica(VelkostPisma::Bezne));
+        let mut m: Vec<Meranie> = Vec::new();
+        for _ in 0..3 {
+            merat_kontrast(true);
+            let mut kr = s.kresli(&v, 1.0);
+            merat_kontrast(false);
+            m.extend(kr.merania.take().unwrap_or_default());
+            s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+        }
+        for o in ocakavane {
+            assert!(m.iter().any(|m| m.co == o), "{j:?}: nadpis „{o}“ chýba");
+        }
+        assert!(m.iter().any(|m| m.co == "Seriály"), "{j:?}: nadpis zo servera má prednosť");
+    }
+}
+
 #[test]
 fn ok_obrazky_a_zamok() {
     let mut d = DomovS3::novy(ukazka::domov_s3(), StupnicaTv::REFERENCNA);

@@ -131,6 +131,8 @@ pub enum PrikazSystemu {
     Doplnky,
     /// otvoriť zdroje IPTV
     ZdrojeIptv,
+    /// otvoriť nastavenia servera médií (adresa, odhlásenie, jazyky; bez adresy jej zadanie – F 7456956623)
+    ServerMedii,
     /// nové rozlíšenie ponechať (potvrdené v čase)
     PonechajRezim,
     /// vrátiť predchádzajúce rozlíšenie
@@ -170,6 +172,7 @@ pub enum RiadokSystemu {
     AdresaIp,
     Doplnky,
     ZdrojeIptv,
+    ServerMedii,
     Verzia,
     Krabicka,
     Teplota,
@@ -189,6 +192,7 @@ impl RiadokSystemu {
             RiadokSystemu::AdresaIp => "nastavenia.adresa_ip",
             RiadokSystemu::Doplnky => "nastavenia.doplnky",
             RiadokSystemu::ZdrojeIptv => "nastavenia.zdroje_iptv",
+            RiadokSystemu::ServerMedii => "aplikacia.server_medii",
             RiadokSystemu::Verzia => "nastavenia.verzia",
             RiadokSystemu::Krabicka => "nastavenia.krabicka",
             RiadokSystemu::Teplota => "nastavenia.teplota",
@@ -335,6 +339,7 @@ impl NastaveniaSystemu {
         }
         p.extend([
             Prvok::Nadpis("nastavenia.skupina.zdroje"),
+            Prvok::Riadok(R::ServerMedii),
             Prvok::Riadok(R::Doplnky),
             Prvok::Riadok(R::ZdrojeIptv),
             Prvok::Nadpis("nastavenia.skupina.o_systeme"),
@@ -675,6 +680,9 @@ impl NastaveniaSystemu {
                     RiadokSystemu::ZdrojeIptv => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::ZdrojeIptv), prekresli: None }
                     }
+                    RiadokSystemu::ServerMedii => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::ServerMedii), prekresli: None }
+                    }
                     r if self.ma_vyber(r) => {
                         let (_, i) = self.moznosti(Jazyk::Sk, r);
                         self.okno = OknoSystemu::Vyber(r, i);
@@ -770,7 +778,7 @@ impl NastaveniaSystemu {
                     let z = zakladna_v_strede(o.y, o.h, st.text);
                     // odkaz na inú obrazovku má vpravo „Otvoriť“, hodnota dostane najviac 55 % šírky
                     let hodnota = match rd {
-                        RiadokSystemu::Doplnky | RiadokSystemu::ZdrojeIptv => {
+                        RiadokSystemu::Doplnky | RiadokSystemu::ZdrojeIptv | RiadokSystemu::ServerMedii => {
                             Some(texty::text(j, "nastavenia.otvorit").to_string())
                         }
                         _ => self.hodnota(j, *rd).map(|h| skrat(&k, &h, (o.w - 2.0 * p) * 0.55, st.text)),

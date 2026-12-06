@@ -118,6 +118,16 @@ impl DomovS3 {
         let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
+        // rady, ktoré zostaví KLÍČ, keď sa bloky servera nespárujú (id `orchidea:…` – F 7456956623): nadpis
+        // z katalógu textov
+        let kluc_radu = |b: &Blok| match b.id.as_str() {
+            "orchidea:pokracovat" => Some("s3.domov.pokracovat"),
+            "orchidea:dalsi-diel" => Some("s3.domov.dalsi_diel"),
+            "orchidea:chcem-vidiet" => Some("s3.domov.chcem_vidiet"),
+            "orchidea:novo-filmy" => Some("s3.domov.novo_filmy"),
+            "orchidea:novo-serialy" => Some("s3.domov.novo_serialy"),
+            _ => None,
+        };
         // rad kariet s nadpisom (od servera alebo z katalógu textov)
         let rad_kariet = |nazov: Option<String>,
                           kluc_nazvu: Option<&'static str>,
@@ -155,7 +165,7 @@ impl DomovS3 {
             let hore = y;
             match &b.druh {
                 DruhBloku::Riadok if !polozky.is_empty() => {
-                    rady.push(rad_kariet(nadpis_radu(b), None, Some(b.id.clone()), polozky, &mut y));
+                    rady.push(rad_kariet(nadpis_radu(b), kluc_radu(b), Some(b.id.clone()), polozky, &mut y));
                 }
                 DruhBloku::Banner if !polozky.is_empty() => {
                     let kh = r(360.0).min(H - 2.0 * TV_OKRAJ_Y - r(120.0));
