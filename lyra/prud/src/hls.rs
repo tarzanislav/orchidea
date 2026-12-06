@@ -9,6 +9,9 @@
 //! - **Rastúci zoznam** (`EXT-X-PLAYLIST-TYPE:EVENT` bez `EXT-X-ENDLIST` – server ešte prekladá): keď segmenty
 //!   dôjdu, zoznam sa načíta znova (RFC 8216 §6.3.4: po cieľovom trvaní, bez zmeny po polovici) a kým nepribudnú,
 //!   [`Kontajner::caka_na_udaje`] = `true` (nič nečaká naprázdno).
+//! - **Živý zoznam s posuvným oknom** (IPTV, bez `EXT-X-PLAYLIST-TYPE`; H47): zmena sa pozná aj podľa
+//!   `EXT-X-MEDIA-SEQUENCE` a posledného segmentu (počet segmentov ostáva rovnaký); keď okno ušlo za segmenty, ktoré
+//!   sme ešte nestiahli, pokračuje sa najstarším v okne ako nespojitosťou.
 //! - **Posun za vygenerovaný úsek**: volanie [`VolbyHls::posun_mimo`] (S3: `POST /hls/{id}/seek`), potom sa čaká,
 //!   kým zoznam cieľ nedosiahne (najviac [`VolbyHls::cakanie_na_segment`]).
 //! - **Výber variantu** z hlavného zoznamu podľa schopností krabičky (`orchidea_media::hls::vyber_variant`).
@@ -285,6 +288,15 @@ impl Podavac {
             }
             return Ok(Podanie::Pokrok);
         }
+        // H47: živý zoznam ušiel – segmenty, ktoré sme ešte nestiahli, z neho už zmizli (prehrávanie zaostalo
+        // alebo zoznam sa dlho nenačítal) → pokračovať najstarším, ktorý v ňom je, ako nespojitosťou (inak by
+        // `segment` navždy vracal `None` a prúd by stál)
+        if let Some(prvy) = z.segmenty.first().map(|s| s.cislo)
+            && self.dalsi < prvy
+        {
+            self.dalsi = prvy;
+            self.zivy.nespojitost();
+        }
         let Some(seg) = Podavac::segment(z, self.dalsi) else { return Ok(Podanie::Nic) };
         let desifrovanie = match &seg.sifrovanie {
             None => None,
@@ -443,7 +455,15 @@ impl KontajnerHls {
             Hls::Medialny(m) => m,
             Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
         };
-        let zmena = z.segmenty.len() != self.zoznam.segmenty.len() || z.koniec != self.zoznam.koniec;
+        // H47 (A, 6. 12. 2026): živý zoznam s posuvným oknom (IPTV) má stále rovnaký počet segmentov – mení sa
+        // `EXT-X-MEDIA-SEQUENCE` a posledný segment. Porovnanie len počtu zmenu nevidelo, zoznam ostal prvý
+        // a prehrávanie sa zaseklo po jeho segmentoch (krabice 02 a 05: vždy 749 paketov = 3 × 10 s bez
+        // posledného, ktorý čítačka MPEG-TS odovzdá až so začiatkom ďalšieho).
+        let posledny = |m: &MedialnyZoznam| m.segmenty.last().map(|s| s.cislo);
+        let zmena = z.segmenty.len() != self.zoznam.segmenty.len()
+            || z.koniec != self.zoznam.koniec
+            || z.prve_cislo != self.zoznam.prve_cislo
+            || posledny(&z) != posledny(&self.zoznam);
         let ciel = Duration::from_secs(z.cielove_trvanie_s.max(1));
         self.dalsie_nacitanie = Some(teraz + if zmena { ciel } else { ciel / 2 });
         if zmena {

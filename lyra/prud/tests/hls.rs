@@ -310,3 +310,114 @@ fn ziadna_adresa_vo_vypise() {
     let t = format!("{k:?}");
     assert!(!t.contains("s3.test") && !t.contains("tajny") && !t.contains("seg_"), "{t}");
 }
+
+/// Živý zoznam (IPTV) s posuvným oknom: `okno` segmentov od čísla `od`, bez `EXT-X-PLAYLIST-TYPE` a bez konca –
+/// počet segmentov sa nemení, mení sa `EXT-X-MEDIA-SEQUENCE`.
+fn zivy_zoznam(od: usize, okno: usize, celkom: usize, koniec: bool) -> String {
+    let mut t = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{od}\n\
+         #EXT-X-MAP:URI=\"init.mp4\"\n"
+    );
+    for k in od..(od + okno).min(celkom) {
+        t.push_str(&format!("#EXTINF:1.000,\nseg_{k:05}.m4s\n"));
+    }
+    if koniec {
+        t.push_str("#EXT-X-ENDLIST\n");
+    }
+    t
+}
+
+/// H47 (A, 6. 12. 2026): pakety živého zoznamu; keď čítačka čaká a od posledného posunu okna si zoznam znova
+/// načítala, okno sa posunie (`dalsie` vráti nový začiatok okna, `None` = už nie).
+fn zivy_prud(
+    s: &Arc<Server>,
+    k: &mut dyn Kontajner,
+    celkom: usize,
+    mut dalsie: impl FnMut(usize) -> Option<usize>,
+) -> Vec<Paket> {
+    let mut v = Vec::new();
+    let zaciatok = Instant::now();
+    let mut od = 0usize;
+    let mut nacitani = s.pocet("index.m3u8");
+    loop {
+        match k.dalsi_paket().unwrap() {
+            Some(p) => v.push(p),
+            None if k.caka_na_udaje() => {
+                assert!(
+                    zaciatok.elapsed() < Duration::from_secs(20),
+                    "živý prúd stojí po {} paketoch (zoznam sa posunul, čítačka to nevidí)",
+                    v.len()
+                );
+                let n = s.pocet("index.m3u8");
+                if n > nacitani {
+                    nacitani = n;
+                    if let Some(novy) = dalsie(od) {
+                        od = novy;
+                        let koniec = od + 3 >= celkom;
+                        s.subory.lock().unwrap().insert(
+                            format!("{ZAKLAD}index.m3u8"),
+                            zivy_zoznam(od, 3, celkom, koniec).into_bytes(),
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None => return v,
+        }
+    }
+}
+
+#[test]
+fn zivy_zoznam_s_posuvnym_oknom() {
+    // H47: do 6. 12. sa zoznam s rovnakým počtom segmentov považoval za nezmenený – prúd stál po prvých troch
+    // segmentoch (na krabiciach vždy 749 paketov); teraz dôjdu všetky
+    let s = Server::novy(None, SEGMENTOV, false, "EVENT");
+    s.subory
+        .lock()
+        .unwrap()
+        .insert(format!("{ZAKLAD}index.m3u8"), zivy_zoznam(0, 3, SEGMENTOV, false).into_bytes());
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), VolbyHls::default());
+    let v = zivy_prud(&s, &mut k, SEGMENTOV, |od| (od + 3 < SEGMENTOV).then_some(od + 1));
+    assert_eq!(v.len(), 200, "všetkých 8 segmentov, nie len prvé 3 (75 paketov)");
+    assert_eq!(obsah(&v), obsah(&zo_suboru()));
+    assert!(s.pocet("index.m3u8") >= 6, "zoznam sa načítaval znova");
+}
+
+#[test]
+fn zivy_zoznam_ktory_usiel() {
+    // H47: okno sa posunulo za segmenty, ktoré sme ešte nestiahli (3 a 4 zmizli) → pokračuje sa najstarším
+    // v okne ako nespojitosťou, prúd nestojí
+    let s = Server::novy(None, SEGMENTOV, false, "EVENT");
+    s.subory
+        .lock()
+        .unwrap()
+        .insert(format!("{ZAKLAD}index.m3u8"), zivy_zoznam(0, 3, SEGMENTOV, false).into_bytes());
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), VolbyHls::default());
+    let v = zivy_prud(&s, &mut k, SEGMENTOV, |od| (od == 0).then_some(5));
+    let subor = zo_suboru();
+    let cakane: Vec<Obsah> = obsah(&subor[..75]).into_iter().chain(obsah(&subor[125..])).collect();
+    // (nespojitosť živého zdroja uplatní čítačka MPEG-TS; fMP4 má časy z `tfdt`)
+    assert_eq!(obsah(&v), cakane);
+}
+
+#[test]
+fn zivy_zoznam_viac_ako_2000_paketov() {
+    // H47: dlhý živý prúd – 12 segmentov po 200 paketoch (každý segment = všetkých 40 fragmentov), okno 3, posun
+    // o 2 pri každom načítaní; na krabiciach sa prúd zastavil po 749 paketoch, tu musí dôjsť všetkých 2400
+    let s = Server::novy(None, SEGMENTOV, false, "EVENT");
+    let (_, init, segmenty) = fmp4();
+    let telo = segmenty.concat();
+    const CELKOM: usize = 12;
+    {
+        let mut m = s.subory.lock().unwrap();
+        m.insert(format!("{ZAKLAD}init.mp4"), init);
+        for k in 0..CELKOM {
+            m.insert(format!("{ZAKLAD}seg_{k:05}.m4s"), telo.clone());
+        }
+        m.insert(format!("{ZAKLAD}index.m3u8"), zivy_zoznam(0, 3, CELKOM, false).into_bytes());
+    }
+    let mut k = otvor(&s, &format!("{ZAKLAD}index.m3u8"), VolbyHls::default());
+    let v = zivy_prud(&s, &mut k, CELKOM, |od| (od + 3 < CELKOM).then_some((od + 2).min(CELKOM - 3)));
+    assert_eq!(v.len(), CELKOM * 200);
+    assert_eq!(s.pocet(".m4s"), CELKOM, "každý segment raz");
+}
