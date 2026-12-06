@@ -124,6 +124,9 @@ mod iptv;
 // sloty ako S3), klient cez sieť KLÍČA a skúška `klic --doplnky …`; obrazovky urobí C
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod doplnky;
+// H31 (A, 6. 12. 2026): doplnky LÝRY v procese `klic --tv` – obrazovky C (správa, prehľad, prúdy), vlákno doplnkov
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod doplnky_tv;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
