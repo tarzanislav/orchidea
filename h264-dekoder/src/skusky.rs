@@ -13,6 +13,8 @@ const MINI_P: &[u8] = include_bytes!("../skusky/mini_p.264");
 const MINI_D: &[u8] = include_bytes!("../skusky/mini_d.264");
 const MINI_B: &[u8] = include_bytes!("../skusky/mini_b.264");
 const MINI_H: &[u8] = include_bytes!("../skusky/mini_h.264");
+/// MINI_C: High s CABAC (I B B P B B P, transformácia 8 × 8, priama predikcia, váhy).
+const MINI_C: &[u8] = include_bytes!("../skusky/mini_c.264");
 
 /// FNV-1a 64.
 fn odtlacok(d: &[u8]) -> u64 {
@@ -77,6 +79,14 @@ fn mini_high_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0x6149_70b4_88ac_5f32);
 }
 
+#[test]
+fn mini_cabac_bitovo_presne() {
+    let (out, n, chyba) = dekoduj(MINI_C);
+    assert!(!chyba);
+    assert_eq!((n, out.len()), (7, 7 * 48 * 32 * 3 / 2));
+    assert_eq!(odtlacok(&out), 0xdc5b_dc9d_a964_2968);
+}
+
 /// Poškodené toky: dekodér nesmie spadnúť (chyba je v poriadku).
 #[test]
 fn poskodene_bez_padu() {
@@ -87,8 +97,8 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..1200 {
-        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O][k % 6].to_vec();
+    for k in 0..1400 {
+        let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C][k % 7].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);

@@ -4,8 +4,8 @@ name: H.264 – rozbor a vlastný dekodér
 # h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
 # - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
 # - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
-#   Sada rastie s krokmi H2 (zatiaľ H2a–H2e: CAVLC – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená
-#   predikcia, profil High s transformáciou 8 × 8 a maticami kvantovania).
+#   Sada: CAVLC (H2a–H2e – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená predikcia, profil High
+#   s transformáciou 8 × 8 a maticami kvantovania) a CABAC (H3 – tie isté nástroje s aritmetickým kódovaním).
 on:
   push:
     paths:
@@ -129,4 +129,21 @@ jobs:
           over h_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $h -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
           over h_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003" -frames:v 20 $h -crf 23 -x264-params bframes=3:ref=3
           over h_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=25:allf=t" -frames:v 12 $h -crf 16 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          # H3: CABAC (Main a High – I, P, B, váhy, priama predikcia, 8 × 8, matice, rezy, veľké úrovne a vektory)
+          c="-c:v libx264 -profile:v main -coder 1"
+          hc="-c:v libx264 -profile:v high"
+          over c_i     -i testsrc2=size=176x144:rate=25 -frames:v 3 $c -x264-params keyint=1:no-deblock=1
+          over c_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=0:ref=3:weightp=0
+          over c_pw    -i "testsrc2=size=352x288:rate=25,fade=in:0:10" -frames:v 15 $c -x264-params bframes=0:ref=3:weightp=2
+          over c_b     -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=2:b-adapt=0:direct=spatial:weightb=0:b-pyramid=none
+          over c_bt    -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=2:b-adapt=0:direct=temporal:weightb=1
+          over c_h     -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $hc -crf 24 -x264-params bframes=3:ref=3:b-pyramid=normal:direct=auto:weightb=1:weightp=2
+          over c_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003:v=0.002" -frames:v 30 $hc -crf 23 -x264-params bframes=3:ref=3
+          over c_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=25:allf=t" -frames:v 12 $hc -crf 10 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          over c_qp1   -i mandelbrot=size=320x240:rate=25 -frames:v 8 $hc -qp 1 -x264-params bframes=2:ref=2
+          over c_pohyb -i "testsrc2=size=1280x720:rate=25,scroll=h=0.05:v=0.03" -frames:v 15 $hc -crf 26 -x264-params bframes=2:ref=3:merange=128:me=umh
+          over c_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 20 $hc -crf 25 -x264-params bframes=2:slices=4:direct=temporal:ref=2
+          over c_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $hc -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
+          over c_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $hc -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
+          over c_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $hc -qp 51 -x264-params deblock=6,6:bframes=2
           exit $zle
