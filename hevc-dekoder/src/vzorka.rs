@@ -13,6 +13,21 @@ pub trait TypVzorky: Copy + Send + Sync + 'static {
     fn sucet(d: &[Self], w: usize, h: usize, krok: usize, hlbka: u32) -> u32;
     /// Pridá vzorky ako bajty (1 bajt pre `u8`, 2 bajty – malý koniec – pre `u16`, ako yuv420p10le).
     fn pridaj_bajty(ciel: &mut Vec<u8>, d: &[Self]);
+    /// Vzorky hĺbky `hlbka` na 8 bitov do `ciel` (rovnaká dĺžka): pri hĺbke > 8 so zaokrúhlením
+    /// `(v + 2^(hlbka − 9)) >> (hlbka − 8)`, nasýtené na 255 (pri obmedzenom rozsahu 10 b → 8 b presne ×¼).
+    fn do_8_bitov(d: &[Self], hlbka: u32, ciel: &mut [u8]);
+    /// Ako [`TypVzorky::do_8_bitov`], ale Cb a Cr striedavo (NV12): `ciel[2i] = Cb[i]`, `ciel[2i + 1] = Cr[i]`.
+    fn do_8_bitov_striedavo(cb: &[Self], cr: &[Self], hlbka: u32, ciel: &mut [u8]);
+}
+
+/// Jedna vzorka hĺbky `hlbka` (8 … 16) na 8 bitov so zaokrúhlením a nasýtením.
+#[inline]
+fn na_8_bitov(v: u16, hlbka: u32) -> u8 {
+    if hlbka <= 8 {
+        return v.min(255) as u8;
+    }
+    let posun = hlbka - 8;
+    ((u32::from(v) + (1 << (posun - 1))) >> posun).min(255) as u8
 }
 
 impl TypVzorky for u8 {
@@ -27,6 +42,15 @@ impl TypVzorky for u8 {
     }
     fn pridaj_bajty(ciel: &mut Vec<u8>, d: &[u8]) {
         ciel.extend_from_slice(d);
+    }
+    fn do_8_bitov(d: &[u8], _hlbka: u32, ciel: &mut [u8]) {
+        ciel.copy_from_slice(d);
+    }
+    fn do_8_bitov_striedavo(cb: &[u8], cr: &[u8], _hlbka: u32, ciel: &mut [u8]) {
+        for ((c, &b), &r) in ciel.chunks_exact_mut(2).zip(cb).zip(cr) {
+            c[0] = b;
+            c[1] = r;
+        }
     }
 }
 
@@ -85,11 +109,39 @@ impl TypVzorky for u16 {
     fn pridaj_bajty(ciel: &mut Vec<u8>, d: &[u16]) {
         d.iter().for_each(|&v| ciel.extend_from_slice(&v.to_le_bytes()));
     }
+    fn do_8_bitov(d: &[u16], hlbka: u32, ciel: &mut [u8]) {
+        for (c, &v) in ciel.iter_mut().zip(d) {
+            *c = na_8_bitov(v, hlbka);
+        }
+    }
+    fn do_8_bitov_striedavo(cb: &[u16], cr: &[u16], hlbka: u32, ciel: &mut [u8]) {
+        for ((c, &b), &r) in ciel.chunks_exact_mut(2).zip(cb).zip(cr) {
+            c[0] = na_8_bitov(b, hlbka);
+            c[1] = na_8_bitov(r, hlbka);
+        }
+    }
 }
 
 #[cfg(test)]
 mod testy {
     use super::*;
+
+    /// 10 bitov na 8: zaokrúhlenie, nasýtenie, obmedzený rozsah (64 → 16, 940 → 235) a striedanie Cb/Cr.
+    #[test]
+    fn do_8_bitov_desat() {
+        let v: [u16; 8] = [0, 1, 2, 64, 513, 940, 1021, 1023];
+        let mut c = [0u8; 8];
+        u16::do_8_bitov(&v, 10, &mut c);
+        assert_eq!(c, [0, 0, 1, 16, 128, 235, 255, 255]);
+        let mut s = [0u8; 4];
+        u16::do_8_bitov_striedavo(&[64, 960], &[512, 3], 10, &mut s);
+        assert_eq!(s, [16, 128, 240, 1]);
+        u16::do_8_bitov(&[17, 255, 300], 8, &mut c[..3]);
+        assert_eq!(c[..3], [17, 255, 255]);
+        let mut b = [0u8; 4];
+        u8::do_8_bitov_striedavo(&[1, 2], &[3, 4], 8, &mut b);
+        assert_eq!(b, [1, 3, 2, 4]);
+    }
 
     /// 16-bitové odtlačky pri hĺbke 8 sa rovnajú 8-bitovým (rovnaké bajty).
     #[test]

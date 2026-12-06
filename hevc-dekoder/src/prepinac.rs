@@ -69,6 +69,24 @@ impl Vystup {
         oba!(self, o => o.zapis_yuv(ciel))
     }
 
+    /// Značka paketu z [`Dekoder::nal_s_id`] (prvý segment rezu obrazu), inak `None`.
+    pub fn id_paketu(&self) -> Option<u64> {
+        oba!(self, o => o.id_paketu)
+    }
+
+    /// Orezaný obraz ako NV12 (8 bitov, Cb a Cr striedavo) priamo do pamäte cieľa s krokmi – pozri
+    /// [`b8::syntax::DekodovanyObraz::zapis_nv12`]; 10 bitov sa zníži na 8 so zaokrúhlením. Počká na nehotové
+    /// riadky.
+    pub fn zapis_nv12(
+        &self,
+        y: &mut [u8],
+        krok_y: usize,
+        uv: &mut [u8],
+        krok_uv: usize,
+    ) -> Result<(), String> {
+        oba!(self, o => o.zapis_nv12(y, krok_y, uv, krok_uv))
+    }
+
     /// Celý (neorezaný) obraz v tom istom tvare ako [`Vystup::zapis_yuv`].
     pub fn zapis_yuv_cely(&self, ciel: &mut Vec<u8>) {
         oba!(self, o => o.zapis_yuv_cely(ciel))
@@ -102,6 +120,10 @@ pub struct Dekoder {
     cakajuce: Vec<Vec<u8>>,
     predosla: Statistika,
     vlakien: Option<usize>,
+    /// značka paketu práve spracúvanej jednotky NAL ([`Dekoder::nal_s_id`])
+    id_paketu: Option<u64>,
+    /// nový vnútorný dekodér preskočí obrazy pred prvým IRAP (prehrávanie, po [`Dekoder::reset`])
+    cakat_na_irap: bool,
     /// overovať odtlačky obrazov zo SEI (skúšky); pri prehrávaní sa vypne
     pub overovat_odtlacky: bool,
     /// výsledky overenia – úplné po [`Dekoder::koniec`]
@@ -123,14 +145,44 @@ impl Dekoder {
             cakajuce: Vec::new(),
             predosla: Statistika::default(),
             vlakien: None,
+            id_paketu: None,
+            cakat_na_irap: false,
             overovat_odtlacky: true,
             statistika: Statistika::default(),
         }
     }
 
-    /// Dekodér na prehrávanie: bez overovania odtlačkov.
+    /// Dekodér na prehrávanie: bez overovania odtlačkov; obrazy pred prvým IRAP sa preskočia (vstup do vysielania
+    /// v strede toku).
     pub fn na_prehravanie() -> Dekoder {
-        Dekoder { overovat_odtlacky: false, ..Self::novy() }
+        Dekoder { overovat_odtlacky: false, cakat_na_irap: true, ..Self::novy() }
+    }
+
+    /// Ako [`Dekoder::nal`], ale obraz, ktorého prvý segment rezu je v tejto jednotke NAL, dostane značku `id`
+    /// ([`Vystup::id_paketu`]) – prehrávač páruje vydaný obraz s paketom. Výstup v poradí zobrazenia.
+    pub fn nal_s_id(&mut self, nal: &[u8], id: u64) -> Vec<Vystup> {
+        self.id_paketu = Some(id);
+        let v = self.nal(nal);
+        self.id_paketu = None;
+        v
+    }
+
+    /// Posun v toku: zahodí pamäť obrazov (DPB) a rozpracované obrazy bez výstupu; sady parametrov ostávajú.
+    /// Ďalšie obrazy sa preskočia až po IRAP (po posune príde kľúčový obraz). Rozpracované obrazy pracovné vlákna
+    /// najprv dokončia (najviac toľko obrazov, koľko je vlákien), potom skončia; nové vlákna vzniknú s ďalším
+    /// obrazom.
+    pub fn reset(&mut self) {
+        let _m = etapy::meraj(Etapa::Rozbor);
+        if let Some(n) = self.vnutorny.take() {
+            let stat = match n {
+                Vnutorny::B8(d) => d.statistika,
+                #[cfg(not(test))]
+                Vnutorny::B16(d) => d.statistika,
+            };
+            self.predosla.pridaj(stat);
+        }
+        self.cakajuce.clear();
+        self.cakat_na_irap = true;
     }
 
     /// Počet vlákien dekódovania (predvolene 1,5-násobok jadier, najviac 8; 1 = všetko v hlavnom vlákne).
@@ -200,10 +252,21 @@ impl Dekoder {
         if self.vnutorny.is_none() {
             self.prepni(false, &mut vystup);
         }
+        let id = self.id_paketu;
+        let nal_s = |d: &mut b8::dekoder::Dekoder| match id {
+            Some(id) => d.nal_s_id(nal, id),
+            None => d.nal(nal),
+        };
         match self.vnutorny.as_mut() {
-            Some(Vnutorny::B8(d)) => vystup.extend(d.nal(nal).into_iter().map(Vystup::B8)),
+            Some(Vnutorny::B8(d)) => vystup.extend(nal_s(d).into_iter().map(Vystup::B8)),
             #[cfg(not(test))]
-            Some(Vnutorny::B16(d)) => vystup.extend(d.nal(nal).into_iter().map(Vystup::B16)),
+            Some(Vnutorny::B16(d)) => {
+                let v = match id {
+                    Some(id) => d.nal_s_id(nal, id),
+                    None => d.nal(nal),
+                };
+                vystup.extend(v.into_iter().map(Vystup::B16));
+            }
             None => {}
         }
         vystup
@@ -253,7 +316,7 @@ impl Dekoder {
                 if let Some(n) = self.vlakien {
                     d = d.s_vlaknami(n);
                 }
-                d
+                d.s_cakanim_na_irap(self.cakat_na_irap)
             }};
         }
         #[cfg(not(test))]

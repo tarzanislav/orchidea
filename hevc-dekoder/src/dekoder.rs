@@ -111,6 +111,10 @@ pub struct Dekoder {
     nezavisla: Option<HlavickaRezu>,
     cakajuce_odtlacky: Vec<OdtlacokObrazu>,
     preskakuje: bool,
+    /// obrazy pred prvým IRAP sa preskočia (prehrávanie od stredu toku, po [`Dekoder::reset`])
+    cakat_na_irap: bool,
+    /// značka paketu práve spracúvanej jednotky NAL ([`Dekoder::nal_s_id`])
+    id_paketu: Option<u64>,
     vystup: Vec<Arc<DekodovanyObraz>>,
     geometria: Option<(Pps, Sps, Arc<Geometria>)>,
     faktory: Option<(Pps, Sps, Arc<FaktorySkalovania>)>,
@@ -196,6 +200,8 @@ impl Dekoder {
             nezavisla: None,
             cakajuce_odtlacky: Vec::new(),
             preskakuje: false,
+            cakat_na_irap: false,
+            id_paketu: None,
             vystup: Vec::new(),
             geometria: None,
             faktory: None,
@@ -210,9 +216,25 @@ impl Dekoder {
         }
     }
 
-    /// Dekodér na prehrávanie: bez overovania odtlačkov MD5.
+    /// Dekodér na prehrávanie: bez overovania odtlačkov MD5; obrazy pred prvým IRAP sa preskočia (vstup do toku
+    /// v strede, napr. živé vysielanie – bez sivých obrazov z chýbajúcich referencií).
     pub fn na_prehravanie() -> Dekoder {
-        Dekoder { overovat_odtlacky: false, ..Self::novy() }
+        Dekoder { overovat_odtlacky: false, cakat_na_irap: true, ..Self::novy() }
+    }
+
+    /// Preskakovať obrazy pred prvým IRAP (predvolene len [`Dekoder::na_prehravanie`]).
+    pub fn s_cakanim_na_irap(mut self, ano: bool) -> Dekoder {
+        self.cakat_na_irap = ano;
+        self
+    }
+
+    /// Ako [`Dekoder::nal`], ale obraz, ktorého prvý segment rezu je v tejto jednotke NAL, dostane značku `id`
+    /// ([`DekodovanyObraz::id_paketu`]) – prehrávač páruje vydaný obraz s paketom (čas zobrazenia).
+    pub fn nal_s_id(&mut self, nal: &[u8], id: u64) -> Vec<Arc<DekodovanyObraz>> {
+        self.id_paketu = Some(id);
+        let v = self.nal(nal);
+        self.id_paketu = None;
+        v
     }
 
     /// Počet vlákien dekódovania (predvolene [`predvolene_vlakna`]; 1 = všetko v hlavnom vlákne).
@@ -327,6 +349,17 @@ impl Dekoder {
         let prvy = data.first().is_some_and(|b| b & 0x80 != 0);
         if prvy {
             self.dokonci_obraz();
+            // vstup do toku: obraz pred prvým IRAP nemá referencie – preskočiť celý (aj jeho ďalšie segmenty)
+            if self.cakat_na_irap {
+                if !h.je_irap() {
+                    self.preskakuje = true;
+                    zamkni(&self.spolocne.statistika).preskocene += 1;
+                    return Ok(());
+                }
+                self.cakat_na_irap = false;
+            }
+        } else if self.preskakuje {
+            return Ok(()); // ďalší segment preskočeného obrazu – hlavička sa ani nečíta
         }
         let rez = HlavickaRezu::citaj(&data, h, &self.sady, self.nezavisla.as_ref())?;
         if !rez.zavisly {
@@ -353,15 +386,10 @@ impl Dekoder {
                 (sps.okno[3] * sy) as usize,
             ];
             // obraz je v pamäti dekodéra hneď – ďalšie obrazy ho môžu mať ako referenciu už počas dekódovania
-            let ciel = Arc::new(DekodovanyObraz::novy(
-                z.id,
-                z.poc,
-                rozmery.0,
-                rozmery.1,
-                sps.log2_ctb,
-                okno,
-                self.hlbky,
-            ));
+            let mut obraz =
+                DekodovanyObraz::novy(z.id, z.poc, rozmery.0, rozmery.1, sps.log2_ctb, okno, self.hlbky);
+            obraz.id_paketu = self.id_paketu;
+            let ciel = Arc::new(obraz);
             self.dpb.insert(z.id, ciel.clone());
             if let Err(e) = over_profil(&sps, &pps) {
                 // obraz sa nedekóduje – v pamäti ostane sivý, aby referencie ostali konzistentné
@@ -763,6 +791,47 @@ impl DekodovanyObraz {
         self.zapis(ciel, [0; 4]);
     }
 
+    /// Zapíše orezaný obraz (okno SPS) ako **NV12** (8 bitov: rovina Y, potom Cb a Cr striedavo) priamo do pamäte
+    /// cieľa s krokmi `krok_y` a `krok_uv` (napr. buffer roviny videa) – bez medzikópie. Vyššie hĺbky sa znížia na
+    /// 8 bitov so zaokrúhlením ([`TypVzorky::do_8_bitov`]). Počká na nehotové riadky. Chyba (nič sa nezapíše):
+    /// farba nie je 4:2:0, krok je menší ako šírka alebo pamäť je krátka.
+    pub fn zapis_nv12(
+        &self,
+        y: &mut [u8],
+        krok_y: usize,
+        uv: &mut [u8],
+        krok_uv: usize,
+    ) -> Result<(), String> {
+        let [l, p, h, d] = self.okno;
+        let [jas, cb, cr] = &self.obraz.roviny;
+        if cb.sirka != jas.sirka.div_ceil(2) || cb.vyska != jas.vyska.div_ceil(2) || l % 2 != 0 || h % 2 != 0
+        {
+            return Err("NV12: obraz nie je 4:2:0".into());
+        }
+        let (w, v) = (jas.sirka.saturating_sub(l + p), jas.vyska.saturating_sub(h + d));
+        let (wc, vc) = (w.div_ceil(2), v.div_ceil(2));
+        let treba = |krok: usize, riadkov: usize, sirka: usize| {
+            if riadkov == 0 { 0 } else { (riadkov - 1) * krok + sirka }
+        };
+        if krok_y < w
+            || krok_uv < 2 * wc
+            || y.len() < treba(krok_y, v, w)
+            || uv.len() < treba(krok_uv, vc, 2 * wc)
+        {
+            return Err(format!("NV12: malá pamäť alebo krok pre {w} × {v} (krok Y {krok_y}, UV {krok_uv})"));
+        }
+        let (hj, hf) = (self.obraz.bitova_hlbka, self.obraz.bitova_hlbka_farby);
+        for j in 0..v {
+            Vzorka::do_8_bitov(&jas.riadok(h + j)[l..l + w], hj, &mut y[j * krok_y..][..w]);
+        }
+        let (lc, hc) = (l / 2, h / 2);
+        for j in 0..vc {
+            let (b, r) = (&cb.riadok(hc + j)[lc..lc + wc], &cr.riadok(hc + j)[lc..lc + wc]);
+            Vzorka::do_8_bitov_striedavo(b, r, hf, &mut uv[j * krok_uv..][..2 * wc]);
+        }
+        Ok(())
+    }
+
     fn zapis(&self, ciel: &mut Vec<u8>, [l, p, h, d]: [usize; 4]) {
         for c in 0..3 {
             let r = &self.obraz.roviny[c];
@@ -779,6 +848,7 @@ impl DekodovanyObraz {
 #[cfg(test)]
 mod testy {
     use super::*;
+    use orchidea_jadro::nahoda::Nahoda;
 
     /// Najmenší tok 16 × 16 (nezávislá kontrola): IDR (POC 0), koniec toku (EOB), CRA (POC 8), RASL (POC 6)
     /// s referenciou na POC 4 z predošlého toku a TRAIL (POC 12). Za EOB začína nový tok (7.4.3.6), CRA je jeho
@@ -822,6 +892,132 @@ mod testy {
             o.zapis_yuv(&mut v);
         }
         v
+    }
+
+    /// Jednotky NAL toku TOK_EOB: 0 VPS, 1 SPS, 2 PPS, 3 IDR (POC 0), 4 EOB, 5 CRA (POC 8), 6 RASL, 7 TRAIL (POC 12).
+    fn jednotky() -> Vec<&'static [u8]> {
+        orchidea_hevc::jednotky_annex_b(&TOK_EOB)
+    }
+
+    /// Značka paketu prejde od jednotky NAL prvého segmentu rezu až do vydaného obrazu (v poradí zobrazenia).
+    #[test]
+    fn id_paketu_az_do_obrazu() {
+        for vlakien in [1, 4] {
+            let mut d = crate::Dekoder::na_prehravanie().s_vlaknami(vlakien);
+            let mut v = Vec::new();
+            for (i, j) in jednotky().into_iter().enumerate() {
+                v.extend(d.nal_s_id(j, 100 + i as u64));
+            }
+            v.extend(d.koniec());
+            let z: Vec<(i32, Option<u64>)> = v.iter().map(|o| (o.poc(), o.id_paketu())).collect();
+            assert_eq!(z, vec![(0, Some(103)), (8, Some(105)), (12, Some(107))], "{vlakien} vlákien");
+        }
+        // bez značky
+        let mut d = crate::Dekoder::na_prehravanie().s_vlaknami(1);
+        let mut v: Vec<_> = jednotky().into_iter().flat_map(|j| d.nal(j)).collect();
+        v.extend(d.koniec());
+        assert!(v.iter().all(|o| o.id_paketu().is_none()));
+    }
+
+    /// NV12 s krokmi = orezané YUV 4:2:0 (Y, potom Cb a Cr striedavo); okolie riadkov v kroku sa nezmení;
+    /// malá pamäť = chyba bez zápisu.
+    #[test]
+    fn zapis_nv12_ako_yuv() {
+        let mut d = crate::Dekoder::novy().s_vlaknami(1);
+        let mut v: Vec<_> = jednotky().into_iter().flat_map(|j| d.nal(j)).collect();
+        v.extend(d.koniec());
+        assert_eq!(v.len(), 3);
+        for o in &v {
+            let (w, h) = (o.sirka() - o.okno()[0] - o.okno()[1], o.vyska() - o.okno()[2] - o.okno()[3]);
+            let mut yuv = Vec::new();
+            o.zapis_yuv(&mut yuv);
+            let (ky, kuv) = (w + 8, w + 4);
+            let mut y = vec![0xAAu8; ky * h];
+            let mut uv = vec![0xAAu8; kuv * h / 2];
+            o.zapis_nv12(&mut y, ky, &mut uv, kuv).unwrap();
+            let (wc, hc) = (w / 2, h / 2);
+            for r in 0..h {
+                assert_eq!(&y[r * ky..r * ky + w], &yuv[r * w..(r + 1) * w], "Y riadok {r}");
+                assert!(y[r * ky + w..(r + 1) * ky].iter().all(|&b| b == 0xAA), "okolie Y");
+            }
+            let (u0, v0) = (w * h, w * h + wc * hc);
+            for r in 0..hc {
+                for i in 0..wc {
+                    assert_eq!(uv[r * kuv + 2 * i], yuv[u0 + r * wc + i], "Cb {r} {i}");
+                    assert_eq!(uv[r * kuv + 2 * i + 1], yuv[v0 + r * wc + i], "Cr {r} {i}");
+                }
+                assert!(uv[r * kuv + 2 * wc..(r + 1) * kuv].iter().all(|&b| b == 0xAA), "okolie UV");
+            }
+            let mut maly = vec![0u8; (h - 1) * ky + w - 1];
+            assert!(o.zapis_nv12(&mut maly, ky, &mut uv, kuv).is_err());
+            assert!(o.zapis_nv12(&mut y, w - 1, &mut uv, kuv).is_err());
+        }
+    }
+
+    /// Prehrávanie od stredu toku: obrazy pred prvým IRAP sa preskočia (bez sivých obrazov a bez chýb).
+    #[test]
+    fn prehravanie_caka_na_irap() {
+        let j = jednotky();
+        let mut d = crate::Dekoder::na_prehravanie().s_vlaknami(1);
+        let mut v = Vec::new();
+        for i in [0, 1, 2, 7, 5, 7] {
+            v.extend(d.nal(j[i]));
+        }
+        v.extend(d.koniec());
+        assert_eq!(v.iter().map(|o| o.poc()).collect::<Vec<_>>(), vec![8, 12]);
+        assert!(d.statistika.chyby.is_empty(), "{:?}", d.statistika.chyby);
+    }
+
+    /// Posun: `reset` zahodí rozpracovaný a nevydaný obraz, ďalej sa dekóduje od IRAP (RASL sa preskočí).
+    #[test]
+    fn reset_pri_posune() {
+        for vlakien in [1, 4] {
+            let j = jednotky();
+            let mut d = crate::Dekoder::na_prehravanie().s_vlaknami(vlakien);
+            let mut v = Vec::new();
+            for &n in &j[..4] {
+                v.extend(d.nal(n));
+            }
+            d.reset();
+            for &n in &j[4..] {
+                v.extend(d.nal(n));
+            }
+            v.extend(d.koniec());
+            assert_eq!(v.iter().map(|o| o.poc()).collect::<Vec<_>>(), vec![8, 12], "{vlakien} vlákien");
+            assert!(d.statistika.chyby.is_empty(), "{:?}", d.statistika.chyby);
+        }
+    }
+
+    /// Poškodený tok (náhodne zmenené bajty, aj štartovacie kódy) nikdy nespôsobí pád ani zaseknutie; každý
+    /// vydaný obraz sa dá zapísať (čakanie na riadky skončí).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore)]
+    fn poskodeny_tok_bez_padu() {
+        let mut n = Nahoda::zo_semienka(0x5E1F_0B0D);
+        for pokus in 0..400 {
+            let mut tok = TOK_EOB.to_vec();
+            for _ in 0..1 + n.mensie_ako(4) {
+                let i = n.mensie_ako(tok.len() as u64) as usize;
+                tok[i] ^= 1 << n.mensie_ako(8);
+            }
+            let vlakien = if pokus % 2 == 0 { 1 } else { 3 };
+            let mut d = crate::Dekoder::na_prehravanie().s_vlaknami(vlakien);
+            let mut v = Vec::new();
+            for j in orchidea_hevc::jednotky_annex_b(&tok) {
+                v.extend(d.nal(j));
+                if pokus % 7 == 0 && v.len() == 1 {
+                    d.reset();
+                }
+            }
+            v.extend(d.koniec());
+            let mut yuv = Vec::new();
+            for o in &v {
+                o.zapis_yuv(&mut yuv);
+                let (w, h) = (o.sirka(), o.vyska());
+                let (mut y, mut uv) = (vec![0u8; w * h], vec![0u8; w * h / 2]);
+                let _ = o.zapis_nv12(&mut y, w, &mut uv, w);
+            }
+        }
     }
 
     /// Súbežnosť po obrazoch nesmie zmeniť ani poradie výstupu, ani jeden bit (1 vlákno = rozhodca).
