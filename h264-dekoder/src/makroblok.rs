@@ -503,14 +503,11 @@ impl DekoderRezu<'_> {
         if self.rez.pole {
             return Err(chyba("obrazy polí (field_pic_flag, PAFF) zatiaľ nie sú podporované"));
         }
-        // MbaffFrameFlag (7-25) – zatiaľ rezy I bez odblokovania
+        // MbaffFrameFlag (7-25) – zatiaľ rezy I
         self.mbaff = self.sps.mbaff && !self.rez.pole;
         self.pole_mb = false;
         if self.mbaff && self.rez.typ != TypRezu::I {
             return Err(chyba("MBAFF (prekladané makrobloky) zatiaľ len v rezoch I"));
-        }
-        if self.mbaff && self.rez.odblokovanie != 1 {
-            return Err(chyba("MBAFF s odblokovaním zatiaľ nie je podporované"));
         }
         if self.sps.bezstratovy_qp0 {
             return Err(chyba(
@@ -631,9 +628,11 @@ impl DekoderRezu<'_> {
 
     /// Po makrobloku: pri konci riadku `r` sa odblokujú riadky pred ním (riadok `r − 1` až teraz – vnútrosnímková
     /// predikcia riadku `r` potrebovala neodblokované vzorky) a zverejní sa pás `r − 2`, ktorý je už konečný.
+    /// Pri MBAFF až po dolnom riadku páru: riadok párov `q − 1` sa odblokuje po dekódovaní riadku párov `q`.
     fn po_mb(&mut self, a: usize) {
         let w = self.sirka_mb();
-        if !(a + 1).is_multiple_of(w) {
+        let mbaff = self.mbaff;
+        if !(a + 1).is_multiple_of(w) || (mbaff && (a / w).is_multiple_of(2)) {
             return;
         }
         let DekoderRezu { snimka, mapa, zverejnenie, .. } = self;
@@ -642,11 +641,13 @@ impl DekoderRezu<'_> {
             return;
         }
         let r = a / w;
-        if mapa[r * w..(r + 1) * w].iter().any(|m| m.rez == u32::MAX) {
+        let od = if mbaff { r - 1 } else { r };
+        if mapa[od * w..(r + 1) * w].iter().any(|m| m.rez == u32::MAX) {
             z.stav.suvisle = false;
             return;
         }
-        while z.stav.odblokovane < r {
+        // MBAFF: odblokovanie párneho riadku k spracuje celý riadok párov k / 2 (nepárny nič nerobí)
+        while z.stav.odblokovane < od {
             let k = z.stav.odblokovane;
             crate::odblokovanie::odblokuj_riadok(snimka, mapa, z.rezy, w, k);
             z.stav.odblokovane += 1;
