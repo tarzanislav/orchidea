@@ -623,6 +623,7 @@ static POUZIVATEL: AtomicBool = AtomicBool::new(false);
 
 /// A (6. 12. 2026): človek používa Domov (`true`) alebo už nie (`false`). Pri prechode na nečinnosť sa odložený
 /// reštart do pripravenej verzie dokončí.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
 pub fn pouzivatel_aktivny(aktivny: bool) {
     let predtym = POUZIVATEL.swap(aktivny, Ordering::SeqCst);
     if predtym && !aktivny {
@@ -631,6 +632,7 @@ pub fn pouzivatel_aktivny(aktivny: bool) {
 }
 
 /// A (6. 12. 2026): je človek pri Domove aktívny? Film v Domove vždy, inak kláves za posledných 10 minút.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
 pub fn je_pouzivatel_aktivny(domov_bezi: bool, prehrava: bool, necinnost: Duration) -> bool {
     prehrava || (domov_bezi && necinnost < Duration::from_secs(600))
 }
