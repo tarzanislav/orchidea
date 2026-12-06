@@ -1,5 +1,5 @@
 //! Zoznam prúdov doplnkov – nepodporované sa preskočia, postupné doplnenie, stavy; obraz pri každej veľkosti
-//! písma a v troch jazykoch (bezpečná plocha, popis, prekrytie, kontrast, rámik), prekreslenie len zmien.
+//! písma a v troch jazykoch (bezpečná plocha, popis, prekrytie, kontrast, rámik), posuvník, prekreslenie len zmien.
 
 use orchidea_tv::Kluc;
 use orchidea_tv::doplnky::{
@@ -10,7 +10,7 @@ use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
-use orchidea_vzhlad::prvky_tv::PozadieDomova;
+use orchidea_vzhlad::prvky_tv::{PozadieDomova, SIRKA_POSUVNIKA};
 use orchidea_vzhlad::tema::{NOC, TEMY, Tema};
 
 const PLNE: bool = cfg!(target_arch = "x86_64");
@@ -129,6 +129,27 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
         }
     }
     pocet
+}
+
+/// Posuvník vpravo (náznak, že zoznam pokračuje – vlastník 5. 12.) len pri zozname dlhšom ako obrazovka.
+#[test]
+fn posuvnik_len_pri_dlhom_zozname() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in VelkostPisma::VSETKY {
+        let st = stupnica(vp);
+        let posuvnik = |n: usize| {
+            let mut o = ZoznamPrudov::novy(st, "Film");
+            o.udalost(UdalostPrudov::Dalsie(
+                (0..n).map(|i| prud(Some(&format!("Prúd {i}")), None, "Doplnok", 0, None)).collect(),
+            ));
+            o.udalost(UdalostPrudov::Hotovo);
+            let kr = o.kresli(&v, 1.0);
+            let x = (1920.0 - TV_OKRAJ_X - st.rozmer(SIRKA_POSUVNIKA) / 2.0) as usize;
+            (0..kr.p.vyska).any(|y| kr.p.body[y * kr.p.sirka + x] == NOC.text_druhy)
+        };
+        assert!(!posuvnik(2), "{}: krátky zoznam bez posuvníka", vp.text());
+        assert!(posuvnik(30), "{}: dlhý zoznam s posuvníkom", vp.text());
+    }
 }
 
 fn stavy(st: StupnicaTv) -> Vec<(&'static str, ZoznamPrudov, usize)> {

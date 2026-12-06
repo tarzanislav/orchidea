@@ -1,7 +1,8 @@
 //! Prehľad katalógov doplnkov (`claude/lyra-doplnky.md`, časť 4 – C): hlavička **Hľadať · Spravovať doplnky**,
 //! pod ňou riadky katalógov (`Zbierka::katalogy_prehladu`) s kartami podľa tvaru plagátu (2 : 3, štvorec, 16 : 9).
 //! **Ponuka** na karte otvorí žánre katalógu (`DefiniciaKatalogu::zanre`); pri konci riadku si obrazovka vypýta
-//! ďalšiu stranu (stránkovaný katalóg). Hľadanie robí hostiteľ – výsledky prídu ako riadky.
+//! ďalšiu stranu (stránkovaný katalóg). Hľadanie robí hostiteľ – výsledky prídu ako riadky. Pod viditeľnými
+//! riadkami vykuká ďalší katalóg (nadpis a vrch kariet) – náznak, že zoznam pokračuje, ako na Domove.
 //!
 //! Údaje si obrazovka pýta len pre viditeľné riadky a karty, každé raz; pamäť plagátov je ohraničená. Mená
 //! a texty od doplnku sú bez riadiacich znakov; meno protokolu ani aplikácie sa nepíše (S2).
@@ -307,6 +308,26 @@ impl PrehladDoplnkov {
         v
     }
 
+    /// Ďalší riadok pod viditeľnými (index, horný okraj) – vykuká dole ako na Domove: náznak, že zoznam pokračuje
+    /// (vlastník 5. 12.). Kreslí sa z neho nadpis (len v bezpečnej ploche) a vrch kariet bez textov.
+    fn naznaceny_riadok(&self) -> Option<(usize, f32)> {
+        let v = self.viditelne_riadky();
+        let &(i, y) = v.last()?;
+        let (_, _, rh) = self.rozmery_riadku(self.riadky()[i].r.tvar);
+        let st = &self.stupnica;
+        // najviac o medzeru za riadkom (bez textov) vyššie, aby sa nadpis zmestil do bezpečnej plochy
+        let y = (y + rh).min(H - TV_OKRAJ_Y - HORE * st.text.velkost).max(y + rh - st.rozmer(12.0) - 12.0);
+        let n = i + 1;
+        (n < self.riadky().len() && y + rozstup_riadkov(st.text) + st.rozmer(8.0) < H).then_some((n, y))
+    }
+
+    /// Viditeľné riadky a pod nimi naznačený (údaje a plagáty sa pýtajú aj preň).
+    fn riadky_s_naznakom(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.viditelne_riadky().into_iter().map(|(i, _)| i).collect();
+        v.extend(self.naznaceny_riadok().map(|(i, _)| i));
+        v
+    }
+
     fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
         let (w, _, _) = self.rozmery_riadku(tvar);
         let g = self.stupnica.rozmer(24.0);
@@ -345,7 +366,7 @@ impl PrehladDoplnkov {
             return Vec::new();
         }
         let mut v = Vec::new();
-        for (i, _) in self.viditelne_riadky() {
+        for i in self.riadky_s_naznakom() {
             let r = &self.katalogy[i];
             let z = match &r.stav {
                 Stav::Nacitava => Some(ZiadostRiadku { riadok: i, zaner: r.zaner.clone(), od: 0 }),
@@ -367,7 +388,7 @@ impl PrehladDoplnkov {
     pub fn potrebne_plagaty(&mut self) -> Vec<(bool, usize, String)> {
         let vys = self.vysledky.is_some();
         let mut v = Vec::new();
-        for (i, _) in self.viditelne_riadky() {
+        for i in self.riadky_s_naznakom() {
             let r = &self.riadky()[i];
             let n = self.kariet_v_riadku(r.r.tvar);
             for k in r.polozky().iter().skip(r.prvy).take(n + 1).filter(|k| k.plagat) {
@@ -698,18 +719,25 @@ impl PrehladDoplnkov {
         let g = r(24.0);
         let vys = self.vysledky.is_some();
         // okno žánrov stojí samo – riadky sa pod ním nekreslia
-        let riadky_vidno =
-            if matches!(self.zona, Zona::Zanre(_)) { Vec::new() } else { self.viditelne_riadky() };
-        for (ri, y) in riadky_vidno {
+        // pod viditeľnými riadkami vykuká ďalší (naznak = true)
+        let mut riadky_vidno: Vec<(usize, f32, bool)> = Vec::new();
+        if !matches!(self.zona, Zona::Zanre(_)) {
+            riadky_vidno.extend(self.viditelne_riadky().into_iter().map(|(i, y)| (i, y, false)));
+            riadky_vidno.extend(self.naznaceny_riadok().map(|(i, y)| (i, y, true)));
+        }
+        for (ri, y, naznak) in riadky_vidno {
             let rd = &riadky[ri];
             let (w, h, _) = self.rozmery_riadku(rd.r.tvar);
-            // nadpis riadku (so žánrom)
+            // nadpis riadku (so žánrom); naznačeného len vtedy, keď je jeho pás po výšku veľkých písmen v bezpečnej
+            // ploche (ako merajú skúšky čitateľnosti)
             let mut nadpis = rd.r.nazov.clone();
             if let Some(z) = &rd.zaner {
                 nadpis = format!("{nadpis} · {z}");
             }
-            let nadpis = skrat(&k, &nadpis, x1 - TV_OKRAJ_X, st.text);
-            k.text(&nadpis, TV_OKRAJ_X, y + HORE * st.text.velkost, st.text, t.text);
+            if !naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y {
+                let nadpis = skrat(&k, &nadpis, x1 - TV_OKRAJ_X, st.text);
+                k.text(&nadpis, TV_OKRAJ_X, y + HORE * st.text.velkost, st.text, t.text);
+            }
             let ky = y + rozstup_riadkov(st.text) + r(8.0) + h * 0.0125 + 12.0;
             // stav bez kariet: text v riadku; zameraný riadok má rámik okolo neho (vždy jedno zameranie)
             let stav_riadku = match &rd.stav {
@@ -718,7 +746,7 @@ impl PrehladDoplnkov {
                 Stav::Polozky(p, _) if p.is_empty() => Some("iptv.stanice.nic"),
                 _ => None,
             };
-            if let Some(kl) = stav_riadku {
+            if let Some(kl) = stav_riadku.filter(|_| !naznak) {
                 let txt = texty::text(j, kl);
                 let (tx, th) = (TV_OKRAJ_X + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
                 k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
@@ -744,11 +772,12 @@ impl PrehladDoplnkov {
                             stitky: [None, None],
                             tlmena: false,
                         };
-                        let zam = self.zona == Zona::Riadky && ri == self.riadok && ki == rd.i;
+                        let zam = !naznak && self.zona == Zona::Riadky && ri == self.riadok && ki == rd.i;
                         if x > x1 {
                             continue;
                         }
-                        prvky_tv::karta_plagatu(&mut k, t, &kp, x, ky, w, h, st.popis, zam, !cela_karta);
+                        let bez_textu = !cela_karta || naznak;
+                        prvky_tv::karta_plagatu(&mut k, t, &kp, x, ky, w, h, st.popis, zam, bez_textu);
                     }
                 }
             }

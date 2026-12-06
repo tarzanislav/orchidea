@@ -1,7 +1,8 @@
 //! Zoznam prúdov doplnkov pre film alebo diel (`claude/lyra-doplnky.md`, časť 4 – C): riadok = názov (zvyčajne
 //! kvalita), popis a meno doplnku; **nepodporované prúdy sivo s dôvodom** (torrent, YouTube, Usenet, archív,
 //! otvoriť inde, iný protokol, miestna či neplatná adresa) – nedajú sa zamerať (ako nepripojený zdroj na Domove).
-//! OK na prehrateľnom prúde = prehrať. Adresu prúdu obrazovka nedostane (prehrá ju hostiteľ, D/F).
+//! OK na prehrateľnom prúde = prehrať. Adresu prúdu obrazovka nedostane (prehrá ju hostiteľ, D/F). Pri dlhom
+//! zozname vpravo posuvník (náznak, že zoznam pokračuje).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -235,6 +236,10 @@ impl ZoznamPrudov {
         let hore = self.hore();
         let (rh, g) = (self.riadok_h(), r(8.0));
         let n = self.riadkov();
+        // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.); kreslí sa len pri dlhom zozname
+        let pw = r(prvky_tv::SIRKA_POSUVNIKA);
+        let sirka = sirka - pw - r(16.0);
+        let x1 = x0 + sirka;
         for (riadok, i) in (self.prvy..self.prudy.len()).take(n).enumerate() {
             let p = &self.prudy[i];
             let y = hore + riadok as f32 * (rh + g);
@@ -283,6 +288,17 @@ impl ZoznamPrudov {
                 prvky_tv::zameranie(&mut k, t, x0, y, sirka, rh, r(12.0));
             }
         }
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            W - TV_OKRAJ_X - pw,
+            hore,
+            pw,
+            n as f32 * (rh + g) - g,
+            self.prvy as f32,
+            n as f32,
+            self.prudy.len() as f32,
+        );
         // stav dole: hľadám ďalšie / žiadny prehrateľný / nič
         let stav = if !self.hotovo {
             Some("doplnky.prud.hladam")

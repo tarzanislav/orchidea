@@ -176,6 +176,45 @@ fn plagaty_raz_a_ohranicena_pamat() {
     assert!(o.pocet_plagatov() <= 61, "{}", o.pocet_plagatov());
 }
 
+/// Pod viditeľnými riadkami vykuká ďalší katalóg – nadpis a vrch kariet bez textov (náznak, že zoznam pokračuje,
+/// vlastník 5. 12.); údaje sa pýtajú aj preň.
+#[test]
+fn dalsi_riadok_vykuka_pri_kazdej_velkosti() {
+    let mena = ["Populárne", "Kanály", "Novinky", "Seriály", "Hudba", "Rádiá"];
+    let tvary = [TvarKarty::Plagat, TvarKarty::Stvorec, TvarKarty::Siroky];
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in VelkostPisma::VSETKY {
+        let katalogy = mena
+            .iter()
+            .enumerate()
+            .map(|(i, n)| RiadokKatalogu {
+                nazov: (*n).into(),
+                tvar: tvary[i % 3],
+                zanre: Vec::new(),
+                strankovany: false,
+            })
+            .collect();
+        let mut o = PrehladDoplnkov::novy(stupnica(vp), katalogy);
+        let ziadane = o.potrebne_riadky().len();
+        odpovedz(&mut o);
+        merat_kontrast(true);
+        let mut kr = o.kresli(&v, 1.0);
+        merat_kontrast(false);
+        let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+        let nadpisy: Vec<&Meranie> = m.iter().filter(|m| mena.contains(&m.co.as_str())).collect();
+        let pod_kartami = m.iter().filter(|m| m.co.starts_with("Titul")).map(|m| m.y).fold(0.0, f32::max);
+        let posledny = nadpisy.iter().map(|m| m.y).fold(0.0, f32::max);
+        assert!(
+            nadpisy.len() >= 2 && nadpisy.len() < mena.len(),
+            "{}: nadpisov {}",
+            vp.text(),
+            nadpisy.len()
+        );
+        assert!(posledny > pod_kartami, "{}: ďalší riadok nevykuká pod kartami", vp.text());
+        assert_eq!(ziadane, nadpisy.len(), "{}: údaje pre každý nakreslený riadok", vp.text());
+    }
+}
+
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {
     x >= TV_OKRAJ_X - 0.5
         && x + w <= 1920.0 - TV_OKRAJ_X + 0.5
