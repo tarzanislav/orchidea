@@ -176,6 +176,30 @@ fn plagaty_raz_a_ohranicena_pamat() {
     assert!(o.pocet_plagatov() <= 61, "{}", o.pocet_plagatov());
 }
 
+/// Tvar kariet riadku podľa položiek (žiadosť A 7454126555): zmena prekreslí celú obrazovku, rovnaký tvar nič;
+/// riadok výsledkov sa nemení udalosťou pre katalógy.
+#[test]
+fn tvar_riadku_podla_poloziek() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = PrehladDoplnkov::novy(stupnica(VelkostPisma::Bezne), katalogy());
+    odpovedz(&mut o);
+    let pred = o.kresli(&v, 1.0).p;
+    let tvar = |riadok, tvar| UdalostPrehladu::TvarRiadku { vysledky: false, riadok, tvar };
+    assert!(o.udalost(tvar(0, TvarKarty::Plagat)).prekresli.is_none(), "rovnaký tvar");
+    assert!(
+        o.udalost(UdalostPrehladu::TvarRiadku { vysledky: true, riadok: 0, tvar: TvarKarty::Siroky })
+            .prekresli
+            .is_none()
+    );
+    assert!(o.udalost(tvar(99, TvarKarty::Siroky)).prekresli.is_none(), "neexistujúci riadok");
+    let a = o.udalost(tvar(0, TvarKarty::Siroky));
+    assert!(a.prekresli.is_some_and(|ob| ob.w >= 1920.0 && ob.h >= 1080.0), "celá obrazovka");
+    let po = o.kresli(&v, 1.0).p;
+    assert!(pred != po, "iný tvar kariet");
+    // zameranie ostane na zameranej karte prvého riadku
+    assert!(matches!(o.zameranie(), ZameraniePrehladu::Karta(0, _)), "{:?}", o.zameranie());
+}
+
 /// Pod viditeľnými riadkami vykuká ďalší katalóg – nadpis a vrch kariet bez textov (náznak, že zoznam pokračuje,
 /// vlastník 5. 12.); údaje sa pýtajú aj preň.
 #[test]

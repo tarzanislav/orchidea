@@ -95,6 +95,13 @@ pub enum UdalostPrehladu {
     },
     /// výsledky hľadania: riadky s položkami
     Vysledky(Vec<(RiadokKatalogu, Vec<KartaDoplnku>)>),
+    /// tvar kariet riadku podľa položiek (definícia katalógu tvar nemá – hostiteľ ho pošle napr. podľa
+    /// `posterShape` prvej položky; žiadosť A 7454126555); `vysledky` = riadok výsledkov hľadania
+    TvarRiadku {
+        vysledky: bool,
+        riadok: usize,
+        tvar: TvarKarty,
+    },
 }
 
 /// Príkaz pre hostiteľa.
@@ -516,6 +523,19 @@ impl PrehladDoplnkov {
                 if self.zona == Zona::Hlavicka(0) && !riadky.is_empty() {
                     self.zona = Zona::Riadky;
                 }
+                OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+            }
+            UdalostPrehladu::TvarRiadku { vysledky, riadok, tvar } => {
+                if vysledky != self.vysledky.is_some() {
+                    return nic;
+                }
+                let Some(r) = self.riadky_mut().get_mut(riadok) else { return nic };
+                if r.r.tvar == tvar {
+                    return nic;
+                }
+                r.r.tvar = tvar;
+                // iná výška riadku a počet kariet – zameranie musí ostať viditeľné
+                self.posun();
                 OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
             }
         }

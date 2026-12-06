@@ -409,6 +409,7 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
         "Neznámy spôsob prehratia",
         "Unknown playback method",
     ),
+    ("doplnky.detail.diely", "Díly", "Diely", "Episodes"),
     ("doplnky.prud.bez_mena", "Proud {n}", "Prúd {n}", "Stream {n}"),
     ("doplnky.prud.titulky", "titulky: {n}", "titulky: {n}", "subtitles: {n}"),
     (
@@ -802,6 +803,7 @@ mod skusky {
             include_str!("doplnky/sprava.rs"),
             include_str!("doplnky/prudy.rs"),
             include_str!("doplnky/prehlad.rs"),
+            include_str!("doplnky/detail.rs"),
         ];
         let mut pocet = 0;
         for z in zdroje {

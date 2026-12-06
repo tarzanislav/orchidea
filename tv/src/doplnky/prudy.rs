@@ -87,7 +87,7 @@ pub struct OdozvaPrudov {
 }
 
 /// Text od doplnku bez riadiacich znakov (aj nový riadok v popise → medzera).
-fn ocisti(t: &str) -> String {
+pub(super) fn ocisti(t: &str) -> String {
     t.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()

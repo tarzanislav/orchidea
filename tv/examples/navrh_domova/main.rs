@@ -464,6 +464,63 @@ fn main() {
         o.udalost(UdalostPrudov::Hotovo);
         uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_prudy{pripona}.png"));
     }
+    // Doplnky – detail titulu so sériami a dielmi (vymyslený seriál)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{DetailDoplnku, DielDoplnku, UdajeDetailuDoplnku, UdalostDetailuDoplnku};
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let mut diely = Vec::new();
+        for s in 1..=3u32 {
+            for e in 1..=8u32 {
+                diely.push(DielDoplnku {
+                    id: format!("{s}:{e}"),
+                    seria: Some(s),
+                    epizoda: Some(e),
+                    nazov: [
+                        "Príchod",
+                        "Búrka nad prístavom",
+                        "Maják",
+                        "Odliv",
+                        "Hmla",
+                        "Sieť",
+                        "Návrat",
+                        "Svitanie",
+                    ][(e - 1) as usize]
+                        .into(),
+                });
+            }
+        }
+        diely.push(DielDoplnku { id: "x".into(), seria: None, epizoda: None, nazov: "Zo zákulisia".into() });
+        let mut o = DetailDoplnku::novy(
+            st,
+            UdajeDetailuDoplnku {
+                nazov: "Prístav".into(),
+                roky: Some("2018–2022".into()),
+                dlzka: Some("45 min".into()),
+                zanre: vec!["Dráma".into(), "Napätie".into()],
+                hodnotenie: Some("8.1".into()),
+                popis: Some("Malé prístavné mesto, ktoré každú zimu odreže búrka od sveta. Keď sa po rokoch vráti stará kapitánka, začnú sa vynárať otázky, na ktoré nikto nechce odpovedať.".into()),
+                reziseri: vec!["Jana Nováková".into()],
+                obsadenie: vec!["Eva Veľká".into(), "Peter Malý".into(), "Ján Stredný".into()],
+                plagat: true,
+                diely,
+            },
+        );
+        if o.potrebny_plagat() {
+            let (w, h) = (120usize, 180usize);
+            o.udalost(UdalostDetailuDoplnku::Plagat(orchidea_tv::s3::Plagat {
+                body: (0..w * h)
+                    .map(|i| {
+                        let (x, y) = ((i % w) as u32, (i / w) as u32);
+                        let b = 60 + y * 120 / h as u32;
+                        (20 + x / 4) << 16 | (40 + y / 3) << 8 | b.min(255)
+                    })
+                    .collect(),
+                w,
+                h,
+            }));
+        }
+        uloz(&o.kresli(&v, 1.0).p, &var, &format!("doplnky_detail{pripona}.png"));
+    }
     // Doplnky – prehľad katalógov (vymyslené katalógy a tituly, vlastné obrázky)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         use orchidea_tv::doplnky::{
