@@ -48,6 +48,9 @@ pub const PREPINAC: &str = "JADRO-PO-SIETI.TXT";
 pub const ZAPNUTE_VSADE: bool = false;
 /// Prepínač podľa čísla krabičky (začiatok mena z nastavenia karty, napr. `"05"`) – bez vyberania karty.
 pub const ZAPNUTE_KRABICKY: &[&str] = &[];
+/// Prepínač podľa modelu dosky – vlastník 6. 12. 2026 16:35 schválil prvú skúšku na **06 RPi 5** (jediná RPi 5
+/// medzi krabičkami; meno na karte nemusí začínať číslom).
+pub const ZAPNUTE_MODELY: &[Model] = &[Model::Rpi5];
 /// Stav na karte (priečinok `zavadzanie/`).
 const STAV: &str = "zavadzanie/stav.txt";
 const ZALOHA_CONFIG: &str = "zavadzanie/config-z-karty.txt";
@@ -807,9 +810,10 @@ pub fn je_pre_model(b: &Balik, r: Rodina) -> bool {
 }
 
 /// Je funkcia zapnutá? Konštanta, číslo krabičky (začiatok mena z nastavenia karty) alebo prepínač na karte.
-pub fn zapnute(meno: Option<&str>, prepinac_na_karte: bool) -> bool {
+pub fn zapnute(meno: Option<&str>, model: Model, prepinac_na_karte: bool) -> bool {
     ZAPNUTE_VSADE
         || prepinac_na_karte
+        || ZAPNUTE_MODELY.contains(&model)
         || meno.is_some_and(|m| {
             let cislo: String = m.trim().chars().take_while(char::is_ascii_digit).collect();
             !cislo.is_empty() && ZAPNUTE_KRABICKY.contains(&cislo.as_str())
@@ -923,7 +927,7 @@ mod beh {
                     }
                 }
             };
-            let zap = zapnute(meno.as_deref(), prepinac);
+            let zap = zapnute(meno.as_deref(), model, prepinac);
             if !zap && !stav_je {
                 return;
             }
@@ -1398,12 +1402,13 @@ mod skusky {
     fn h33_prepinac_predvolene_vypnuty() {
         // predvolene vypnuté (ZAPNUTE_VSADE = false, ZAPNUTE_KRABICKY prázdny) – zapína A po skúške na 05
         let pre_05 = ZAPNUTE_VSADE || ZAPNUTE_KRABICKY.contains(&"05");
-        assert_eq!(zapnute(Some("05 RPi 400"), false), pre_05);
-        assert_eq!(zapnute(Some(" 05"), false), pre_05);
-        assert_eq!(zapnute(Some("RPi 400"), false), ZAPNUTE_VSADE, "meno bez čísla");
-        assert_eq!(zapnute(None, false), ZAPNUTE_VSADE);
-        assert!(zapnute(Some("05 RPi 400"), true), "súbor na karte zapne");
-        assert!(zapnute(None, true));
+        assert_eq!(zapnute(Some("05 RPi 400"), Model::Rpi400, false), pre_05);
+        assert_eq!(zapnute(Some(" 05"), Model::Rpi400, false), pre_05);
+        assert_eq!(zapnute(Some("RPi 400"), Model::Rpi400, false), ZAPNUTE_VSADE, "meno bez čísla");
+        assert_eq!(zapnute(None, Model::Rpi400, false), ZAPNUTE_VSADE);
+        assert!(zapnute(Some("05 RPi 400"), Model::Rpi400, true), "súbor na karte zapne");
+        assert!(zapnute(None, Model::Rpi400, true));
+        assert!(zapnute(Some("rpi5"), Model::Rpi5, false), "06 RPi 5 – prvá skúška (vlastník 6. 12.)");
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub const ZAVADZANIE: Vydanie = Vydanie {
 };
 /// H33: server sťahuje zavádzacie súbory (~25 MB pri každom vydaní) – predvolene **nie**; zapne vlákno A spolu
 /// s prepínačom krabičky (`zavadzanie::ZAPNUTE_KRABICKY`) po prvej skúške s vlastníkom.
-pub const ZAVADZANIE_ZAPNUTE: bool = false;
+pub const ZAVADZANIE_ZAPNUTE: bool = true; // vlastník 6. 12. 16:35 – prvá skúška na 06 RPi 5
 
 /// A18: skúšobné médiá – druhý súbor vydania `aktualizacia-klic` (tar bez kompresie – toky a zvuk sú už skomprimované).
 pub const MEDIA: Vydanie = Vydanie {
