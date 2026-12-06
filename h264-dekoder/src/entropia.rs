@@ -23,7 +23,6 @@ const SIG8: [u8; 63] = [
     11, 12, 13, 11, 6, 7, 8, 9, 14, 10, 9, 8, 6, 11, 12, 13, 11, 6, 9, 14, 10, 9, 11, 12, 13, 11, 14, 10, 12,
 ];
 /// ctxIdxInc pre significant_coeff_flag blokov 8 × 8 poľových makroblokov (tab. 9-43, vygenerované z výpisu normy).
-#[allow(dead_code)]
 const SIG8_POLE: [u8; 63] = [
     0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 7, 7, 8, 4, 5, 6, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 11, 12, 11,
     9, 9, 10, 10, 8, 11, 12, 11, 9, 9, 10, 10, 8, 13, 13, 9, 9, 10, 10, 8, 13, 13, 9, 9, 10, 10, 14, 14, 14,
@@ -40,6 +39,8 @@ pub struct StavCabac<'a> {
     d: Cabac<'a>,
     k: [Kontext; POCET_KONTEXTOV],
     data: &'a [u8],
+    /// aktuálny makroblok je makroblok poľa (MBAFF) – iné kontexty mapy významnosti (tab. 9-34)
+    pole: bool,
 }
 
 /// Entropický dekodér rezu.
@@ -116,7 +117,7 @@ impl<'a> Entropia<'a> {
             let (m, n) = mn[i][stlpec];
             *s = inicializuj(i32::from(m), i32::from(n), qp);
         }
-        Ok(Entropia::Cabac(Box::new(StavCabac { d: Cabac::novy(data, poz)?, k, data })))
+        Ok(Entropia::Cabac(Box::new(StavCabac { d: Cabac::novy(data, poz)?, k, data, pole: false })))
     }
 
     pub fn je_cabac(&self) -> bool {
@@ -143,6 +144,21 @@ impl<'a> Entropia<'a> {
         match self {
             Entropia::Cabac(s) => s.bin(if b_rez { 24 } else { 11 } + inc),
             Entropia::Cavlc(_) => false,
+        }
+    }
+
+    /// mb_field_decoding_flag (`inc` = condTermFlagA + condTermFlagB párov, 9.3.3.1.1.2).
+    pub fn pole_mb(&mut self, inc: usize) -> Vysledok<bool> {
+        match self {
+            Entropia::Cavlc(c) => c.bit(),
+            Entropia::Cabac(s) => Ok(s.bin(70 + inc)),
+        }
+    }
+
+    /// Makroblok poľa (MBAFF): kontexty significant/last_significant_coeff_flag pre polia (tab. 9-34).
+    pub fn nastav_pole(&mut self, pole: bool) {
+        if let Entropia::Cabac(s) = self {
+            s.pole = pole;
         }
     }
 
@@ -406,15 +422,19 @@ impl<'a> Entropia<'a> {
         {
             return Ok(0);
         }
-        // mapa významnosti (7.3.5.3.3) nad zoznamom 0 … max − 1 (koef[od + i])
-        let (sig_b, last_b, abs_b) = if kat == 5 {
-            (402, 417, 426)
-        } else {
-            (105 + SIG_OFF[kat], 166 + SIG_OFF[kat], 227 + ABS_OFF[kat])
+        // mapa významnosti (7.3.5.3.3) nad zoznamom 0 … max − 1 (koef[od + i]); makroblok poľa má vlastné
+        // kontexty significant/last (tab. 9-34: 277, 338, 436, 451) a pri 8 × 8 iný stĺpec tab. 9-43
+        let pole = s.pole;
+        let (sig_b, last_b, abs_b) = match (kat == 5, pole) {
+            (true, false) => (402, 417, 426),
+            (true, true) => (436, 451, 426),
+            (false, false) => (105 + SIG_OFF[kat], 166 + SIG_OFF[kat], 227 + ABS_OFF[kat]),
+            (false, true) => (277 + SIG_OFF[kat], 338 + SIG_OFF[kat], 227 + ABS_OFF[kat]),
         };
+        let sig8 = if pole { &SIG8_POLE } else { &SIG8 };
         let prir = |i: usize, posledny: bool| -> usize {
             match kat {
-                5 => usize::from(if posledny { LAST8[i] } else { SIG8[i] }),
+                5 => usize::from(if posledny { LAST8[i] } else { sig8[i] }),
                 3 => i.min(2),
                 _ => i,
             }
