@@ -1690,6 +1690,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             film: None,
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
+            detail_opisany: false,
             originaly_obrazkov: false,
             pamat_obrazkov: PamatObrazkov::default(),
         };
@@ -1763,6 +1764,8 @@ struct VlaknoS3<M> {
     meranie_filmu: MeranieFilmu,
     /// tvar blokov domova už v zázname (raz za beh vlákna)
     domov_opisany: bool,
+    /// polia detailu už v zázname (raz za beh vlákna)
+    detail_opisany: bool,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
@@ -2036,9 +2039,21 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.stav();
             }
             PrikazS3::Polozka(id) => {
+                let opisat = !self.detail_opisany;
                 let Some(k) = self.klient() else { return self.chyba("detail", "bez servera") };
-                match k.polozka(&id) {
-                    Ok(d) => {
+                // diagnostika raz za beh: mená polí detailu bez hodnôt (či server posiela externé id – obľúbené)
+                let r = if opisat {
+                    k.polozka_s_tvarom(&id).map(|(d, t)| (d, Some(t)))
+                } else {
+                    k.polozka(&id).map(|d| (d, None))
+                };
+                match r {
+                    Ok((d, tvar)) => {
+                        if let Some(t) = tvar {
+                            self.detail_opisany = true;
+                            let t: String = t.chars().take(600).collect();
+                            (self.posli)(SpravaS3::Zaznam(format!("S3: detail – polia {t}")));
+                        }
                         (self.posli)(SpravaS3::Detail(orchidea_tv::s3::UdalostDetailuS3::Udaje(Box::new(d))))
                     }
                     Err(e) => {
@@ -4969,6 +4984,13 @@ mod skusky {
         // Pozreté → POST /items/{id}/watched, potom nový detail
         tx.send(PrikazS3::Pozrete { polozka: "film1".into(), pozrete: true }).unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: označené ako pozreté"));
+        // prvý detail za beh: polia bez hodnôt (názov filmu ani id nie)
+        match dalsia() {
+            SpravaS3::Zaznam(z) => {
+                assert!(z.starts_with("S3: detail – polia {id:t,") && !z.contains("Film jeden"), "{z}")
+            }
+            x => panic!("{x:?}"),
+        }
         assert!(matches!(dalsia(), SpravaS3::Detail(_)));
         assert!(log.lock().unwrap().iter().any(|x| x.0 == "Post" && x.1 == "/api/v1/items/film1/watched"));
         drop(tx);

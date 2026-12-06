@@ -851,6 +851,15 @@ impl Klient {
         rozober_detail(&b)
     }
 
+    /// Detail a jeho tvar pre denník **bez hodnôt** ([`crate::typy::tvar_json`], hĺbka 1: mená polí a druhy) –
+    /// diagnostika polí, ktoré server posiela (napr. externé identifikátory pre obľúbené a „chcem vidieť“).
+    pub fn polozka_s_tvarom(&mut self, id: &str) -> Result<(DetailPolozky, String), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::tvar_json(&j, 1)).unwrap_or_default();
+        Ok((rozober_detail(&b)?, tvar))
+    }
+
     /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).
     pub fn deti(&mut self, id: &str) -> Result<Vec<SuhrnPolozky>, Chyba> {
         neprazdne(id)?;
