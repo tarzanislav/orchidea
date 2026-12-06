@@ -15,6 +15,7 @@ fn main() {
     let mut d = Dekoder::novy().s_vlaknami(vlakna);
     let mut out = Vec::new();
     let mut obrazov = 0;
+    let mut rozmer = (0, 0);
     for (i, n) in jednotky_annex_b(&tok).into_iter().enumerate() {
         if let Err(e) = d.spracuj(n) {
             eprintln!("NAL {i}: {e}");
@@ -22,14 +23,16 @@ fn main() {
         }
         while let Some(o) = d.obraz() {
             o.zapis_yuv(&mut out);
+            rozmer = (o.sirka_okna(), o.vyska_okna());
             obrazov += 1;
         }
     }
     d.dokonci_tok().expect("koniec");
     while let Some(o) = d.obraz() {
         o.zapis_yuv(&mut out);
+        rozmer = (o.sirka_okna(), o.vyska_okna());
         obrazov += 1;
     }
     std::fs::write(&a[2], &out).expect("výstup");
-    eprintln!("{obrazov} obrazov");
+    eprintln!("{obrazov} obrazov {}x{}", rozmer.0, rozmer.1);
 }

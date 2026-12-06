@@ -2,7 +2,8 @@
 //! referencií – posuvné okno a MMCO (8.2.5), počiatočné zoznamy referencií a ich úprava (8.2.4) a poradie výstupu
 //! z pamäte obrazov (C.4.4, C.4.5). Obrazy sú len identifikátory – vzorky drží dekodér.
 //!
-//! Zatiaľ len snímky (progresívne a MBAFF); obrazy polí (field_pic_flag = 1) – krok H4.
+//! Snímky (progresívne a MBAFF) aj obrazy polí (field_pic_flag = 1): dve polia jednej snímky zdieľajú id
+//! (druhé pole sa dekóduje do tej istej snímky), referencie a zoznamy po poliach (8.2.4.2.2, 8.2.4.2.4, 8.2.4.2.5).
 
 use crate::parametre::{Sps, TypPoc};
 use crate::rez::{HlavickaRezu, Mmco, Oznacovanie, TypRezu, UpravaZoznamu};
@@ -38,14 +39,50 @@ struct Snimka {
     frame_num: u32,
     /// TopFieldOrderCnt, BottomFieldOrderCnt
     poc: [i32; 2],
-    referencia: Referencia,
+    /// stav referencie horného a dolného poľa
+    referencia: [Referencia; 2],
+    /// dekódované polia (snímka: obe)
+    ma: [bool; 2],
     vystup: bool,
+    /// prvé pole čaká na druhé – snímka sa ešte nevydá
+    caka_pole: bool,
 }
 
 impl Snimka {
-    /// PicOrderCnt(snímka) = Min(TopFieldOrderCnt, BottomFieldOrderCnt).
+    /// PicOrderCnt (8-1): snímka alebo pár polí Min(Top, Bottom), samotné pole jeho POC.
     fn poc(&self) -> i32 {
-        self.poc[0].min(self.poc[1])
+        match self.ma {
+            [true, false] => self.poc[0],
+            [false, true] => self.poc[1],
+            _ => self.poc[0].min(self.poc[1]),
+        }
+    }
+
+    /// Stav snímky ako celku pre dekódovanie snímok: obe polia dekódované a označené rovnako.
+    fn ref_snimky(&self) -> Referencia {
+        if self.ma == [true, true] && self.referencia[0] == self.referencia[1] {
+            self.referencia[0]
+        } else {
+            Referencia::Nie
+        }
+    }
+
+    /// Aspoň jedno pole je referencia.
+    fn je_referencia(&self) -> bool {
+        self.referencia.iter().any(|&r| r != Referencia::Nie)
+    }
+
+    fn ma_kratku(&self) -> bool {
+        self.referencia.contains(&Referencia::Kratka)
+    }
+
+    /// LongTermFrameIdx, ak má aspoň jedno pole dlhodobé.
+    fn dlhy_index(&self) -> Option<u32> {
+        self.referencia.iter().find_map(|r| if let Referencia::Dlha(i) = *r { Some(i) } else { None })
+    }
+
+    fn nastav(&mut self, r: Referencia) {
+        self.referencia = [r, r];
     }
 }
 
@@ -53,23 +90,30 @@ impl Snimka {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Odkaz {
     pub id: u32,
+    /// PicOrderCnt snímky alebo poľa
     pub poc: i32,
     /// TopFieldOrderCnt, BottomFieldOrderCnt (makrobloky poľa v MBAFF)
     pub poc_poli: [i32; 2],
     pub dlhodoby: bool,
+    /// pole snímky (0 horné, 1 dolné) pri dekódovaní obrazu poľa, inak None
+    pub parita: Option<usize>,
 }
 
 /// Výsledok začiatku obrazu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZaciatokObrazu {
     pub id: u32,
-    /// TopFieldOrderCnt, BottomFieldOrderCnt
+    /// TopFieldOrderCnt, BottomFieldOrderCnt (pri poli obe rovnaké – POC poľa)
     pub poc: [i32; 2],
+    /// obraz poľa: parita (0 horné, 1 dolné)
+    pub pole: Option<usize>,
+    /// druhé pole snímky, ktorá už je v pamäti obrazov (id prvého poľa)
+    pub druhe_pole: bool,
     pub udalosti: Vec<Udalost>,
 }
 
 impl ZaciatokObrazu {
-    /// PicOrderCnt aktuálnej snímky.
+    /// PicOrderCnt aktuálneho obrazu (snímky alebo poľa).
     pub fn poc_snimky(&self) -> i32 {
         self.poc[0].min(self.poc[1])
     }
@@ -83,6 +127,10 @@ struct Aktualny {
     referencny: bool,
     oznacovanie: Option<Oznacovanie>,
     idr: bool,
+    /// obraz poľa: parita
+    pole: Option<usize>,
+    /// druhé pole snímky v pamäti obrazov
+    druhe: bool,
 }
 
 /// Správa obrazov dekodéra (DPB podľa prílohy C, výstup v poradí POC).
@@ -136,7 +184,8 @@ impl SpravaObrazov {
                     prev_msb
                 };
                 let horne = msb + lsb;
-                let spodne = horne + rez.delta_poc_spodne;
+                // pole (8-4, 8-5): horné aj dolné pole majú PicOrderCntMsb + pic_order_cnt_lsb
+                let spodne = if rez.pole { horne } else { horne + rez.delta_poc_spodne };
                 if ref_idc != 0 {
                     // prevPicOrderCntMsb/Lsb pre ďalší obraz (pri mmco 5 sa upraví v ukonci_obraz)
                     (self.prev_msb, self.prev_lsb) = (msb, lsb);
@@ -161,8 +210,18 @@ impl SpravaObrazov {
                 if ref_idc == 0 {
                     ocakavany += i64::from(*posun_nereferencneho);
                 }
+                // pole (8-10): horné expected + delta[0], dolné expected + posun + delta[0]
                 let horne = ocakavany + i64::from(rez.delta_poc[0]);
-                let spodne = horne + i64::from(*posun_spodneho_pola) + i64::from(rez.delta_poc[1]);
+                let spodne = if !rez.pole {
+                    horne + i64::from(*posun_spodneho_pola) + i64::from(rez.delta_poc[1])
+                } else if rez.spodne_pole {
+                    ocakavany + i64::from(*posun_spodneho_pola) + i64::from(rez.delta_poc[0])
+                } else {
+                    horne
+                };
+                if rez.pole && rez.spodne_pole {
+                    return [spodne as i32, spodne as i32];
+                }
                 [horne as i32, spodne as i32]
             }
             TypPoc::Dekodovanie => {
@@ -197,13 +256,48 @@ impl SpravaObrazov {
         if self.aktualny.is_some() {
             return Err(chyba("nový obraz pred ukončením predošlého"));
         }
-        if rez.pole {
-            return Err(chyba("obrazy polí (field_pic_flag = 1) zatiaľ nie sú podporované"));
-        }
         self.velkost = sps.velkost_dpb() as usize;
         self.preusporiadanie = sps.vui.as_ref().and_then(|v| v.preusporiadanie).map(|(r, _)| r as usize);
         let mut udalosti = Vec::new();
         let idr = rez.nal.je_idr();
+        // druhé pole páru (3.30, 3.31): predošlý obraz bolo prvé pole opačnej parity s tým istým frame_num, oba
+        // referenčné alebo oba nereferenčné, druhé nie je IDR
+        let pole = rez.pole.then_some(usize::from(rez.spodne_pole));
+        let referencny = rez.nal.ref_idc != 0;
+        let mut druhe = None;
+        for s in self.dpb.iter_mut().filter(|s| s.caka_pole) {
+            s.caka_pole = false;
+            if let Some(p) = pole
+                && !idr
+                && !s.ma[p]
+                && s.frame_num == rez.frame_num
+                && s.je_referencia() == referencny
+            {
+                druhe = Some(s.id);
+            }
+        }
+        if let Some(id) = druhe {
+            // druhé pole: POC poľa, bez medzier a bez uvoľnenia pamäte
+            let poc = self.poc(rez, sps);
+            self.prev_frame_num = rez.frame_num;
+            self.prev_mmco5 = false;
+            if let Some(s) = self.dpb.iter_mut().find(|s| s.id == id) {
+                s.caka_pole = true;
+            }
+            self.aktualny = Some(Aktualny {
+                id,
+                frame_num: rez.frame_num,
+                poc,
+                referencny,
+                oznacovanie: rez.oznacovanie.clone(),
+                idr,
+                pole,
+                druhe: true,
+            });
+            return Ok(ZaciatokObrazu { id, poc, pole, druhe_pole: true, udalosti });
+        }
+        // nespárované prvé pole sa už môže vydať
+        self.uvolni_miesto(&mut udalosti);
         if idr {
             // C.4.4: no_output_of_prior_pics_flag → bez výstupu, inak všetko na výstup
             let bez_vystupu =
@@ -222,11 +316,13 @@ impl SpravaObrazov {
             id,
             frame_num: rez.frame_num,
             poc,
-            referencny: rez.nal.ref_idc != 0,
+            referencny,
             oznacovanie: rez.oznacovanie.clone(),
             idr,
+            pole,
+            druhe: false,
         });
-        Ok(ZaciatokObrazu { id, poc, udalosti })
+        Ok(ZaciatokObrazu { id, poc, pole, druhe_pole: false, udalosti })
     }
 
     /// 8.2.5.2 – chýbajúce frame_num (aj bez gaps_in_frame_num_value_allowed_flag – ukrytie chyby).
@@ -235,7 +331,7 @@ impl SpravaObrazov {
         if rez.frame_num == self.prev_ref_frame_num || rez.frame_num == (self.prev_ref_frame_num + 1) % max {
             return;
         }
-        if self.dpb.iter().all(|s| s.referencia == Referencia::Nie) {
+        if self.dpb.iter().all(|s| !s.je_referencia()) {
             return; // začiatok toku bez IDR – nie je od čoho počítať
         }
         let mut f = (self.prev_ref_frame_num + 1) % max;
@@ -250,8 +346,10 @@ impl SpravaObrazov {
                 id,
                 frame_num: f,
                 poc: [poc, poc],
-                referencia: Referencia::Kratka,
+                referencia: [Referencia::Kratka; 2],
+                ma: [true, true],
                 vystup: false,
+                caka_pole: false,
             });
             self.uvolni_miesto(udalosti);
             self.prev_ref_frame_num = f;
@@ -266,44 +364,15 @@ impl SpravaObrazov {
     }
 
     /// Zoznamy referencií rezu (8.2.4): počiatočné poradie a úprava; dĺžka = num_ref_idx_active, `None` = „žiadna
-    /// referencia“ (chyba toku – dekodér použije náhradu).
+    /// referencia“ (chyba toku – dekodér použije náhradu). Pri obraze poľa sú položky polia (Odkaz::parita).
     pub fn zoznamy(&self, rez: &HlavickaRezu, sps: &Sps) -> Vysledok<[Vec<Option<Odkaz>>; 2]> {
         let a = self.aktualny.as_ref().ok_or_else(|| chyba("zoznamy bez začiatku obrazu"))?;
         let max = sps.max_frame_num();
-        let odkaz = |s: &Snimka| Odkaz {
-            id: s.id,
-            poc: s.poc(),
-            poc_poli: s.poc,
-            dlhodoby: matches!(s.referencia, Referencia::Dlha(_)),
+        let zoznamy = match a.pole {
+            None => self.zoznamy_snimok(a, rez, max),
+            Some(p) => self.zoznamy_poli(a, rez, max, p),
         };
-        let kratke = || self.dpb.iter().filter(|s| s.referencia == Referencia::Kratka);
-        let mut dlhe: Vec<&Snimka> =
-            self.dpb.iter().filter(|s| matches!(s.referencia, Referencia::Dlha(_))).collect();
-        dlhe.sort_by_key(|s| match s.referencia {
-            Referencia::Dlha(i) => i,
-            _ => 0,
-        });
-        let mut zoznamy = [Vec::new(), Vec::new()];
-        match rez.typ {
-            TypRezu::P | TypRezu::Sp => {
-                let mut k: Vec<&Snimka> = kratke().collect();
-                k.sort_by_key(|s| std::cmp::Reverse(Self::wrap(s.frame_num, a.frame_num, max)));
-                zoznamy[0] = k.into_iter().chain(dlhe.iter().copied()).map(odkaz).collect();
-            }
-            TypRezu::B => {
-                let poc = a.poc[0].min(a.poc[1]);
-                let mut pred: Vec<&Snimka> = kratke().filter(|s| s.poc() < poc).collect();
-                pred.sort_by_key(|s| std::cmp::Reverse(s.poc()));
-                let mut po: Vec<&Snimka> = kratke().filter(|s| s.poc() > poc).collect();
-                po.sort_by_key(|s| s.poc());
-                zoznamy[0] = pred.iter().chain(po.iter()).chain(dlhe.iter()).map(|s| odkaz(s)).collect();
-                zoznamy[1] = po.iter().chain(pred.iter()).chain(dlhe.iter()).map(|s| odkaz(s)).collect();
-                if zoznamy[1].len() > 1 && zoznamy[1] == zoznamy[0] {
-                    zoznamy[1].swap(0, 1);
-                }
-            }
-            _ => return Ok([Vec::new(), Vec::new()]),
-        }
+        let Some(zoznamy) = zoznamy else { return Ok([Vec::new(), Vec::new()]) };
         let mut vysledok = [Vec::new(), Vec::new()];
         for l in 0..2 {
             let n = rez.referencii[l] as usize;
@@ -313,68 +382,240 @@ impl SpravaObrazov {
             let mut z: Vec<Option<Odkaz>> = zoznamy[l].iter().copied().map(Some).collect();
             z.resize(n.max(z.len()), None);
             z.truncate(n);
-            self.uprav(&mut z, &rez.upravy[l], a.frame_num, max)?;
+            self.uprav(&mut z, &rez.upravy[l], a, max)?;
             vysledok[l] = z;
         }
         Ok(vysledok)
     }
 
-    /// 8.2.4.3 – úprava zoznamu (snímky: CurrPicNum = frame_num, MaxPicNum = MaxFrameNum).
+    fn odkaz_snimky(s: &Snimka) -> Odkaz {
+        Odkaz {
+            id: s.id,
+            poc: s.poc(),
+            poc_poli: s.poc,
+            dlhodoby: matches!(s.ref_snimky(), Referencia::Dlha(_)),
+            parita: None,
+        }
+    }
+
+    fn odkaz_pola(s: &Snimka, p: usize) -> Odkaz {
+        Odkaz {
+            id: s.id,
+            poc: s.poc[p],
+            poc_poli: s.poc,
+            dlhodoby: matches!(s.referencia[p], Referencia::Dlha(_)),
+            parita: Some(p),
+        }
+    }
+
+    /// Počiatočné zoznamy pre snímku (8.2.4.2.1, 8.2.4.2.3): len snímky s oboma poľami referenčnými.
+    fn zoznamy_snimok(&self, a: &Aktualny, rez: &HlavickaRezu, max: u32) -> Option<[Vec<Odkaz>; 2]> {
+        let kratke = || self.dpb.iter().filter(|s| s.ref_snimky() == Referencia::Kratka);
+        let mut dlhe: Vec<&Snimka> =
+            self.dpb.iter().filter(|s| matches!(s.ref_snimky(), Referencia::Dlha(_))).collect();
+        dlhe.sort_by_key(|s| s.dlhy_index());
+        let mut zoznamy = [Vec::new(), Vec::new()];
+        match rez.typ {
+            TypRezu::P | TypRezu::Sp => {
+                let mut k: Vec<&Snimka> = kratke().collect();
+                k.sort_by_key(|s| std::cmp::Reverse(Self::wrap(s.frame_num, a.frame_num, max)));
+                zoznamy[0] = k.into_iter().chain(dlhe.iter().copied()).map(Self::odkaz_snimky).collect();
+            }
+            TypRezu::B => {
+                let poc = a.poc[0].min(a.poc[1]);
+                let mut pred: Vec<&Snimka> = kratke().filter(|s| s.poc() < poc).collect();
+                pred.sort_by_key(|s| std::cmp::Reverse(s.poc()));
+                let mut po: Vec<&Snimka> = kratke().filter(|s| s.poc() > poc).collect();
+                po.sort_by_key(|s| s.poc());
+                zoznamy[0] =
+                    pred.iter().chain(po.iter()).chain(dlhe.iter()).map(|s| Self::odkaz_snimky(s)).collect();
+                zoznamy[1] =
+                    po.iter().chain(pred.iter()).chain(dlhe.iter()).map(|s| Self::odkaz_snimky(s)).collect();
+                if zoznamy[1].len() > 1 && zoznamy[1] == zoznamy[0] {
+                    zoznamy[1].swap(0, 1);
+                }
+            }
+            _ => return None,
+        }
+        Some(zoznamy)
+    }
+
+    /// Počiatočné zoznamy pre pole (8.2.4.2.2, 8.2.4.2.4): zoznamy snímok s aspoň jedným referenčným poľom (aj prvé
+    /// pole aktuálnej snímky), potom striedanie parity od parity aktuálneho poľa (8.2.4.2.5).
+    fn zoznamy_poli(&self, a: &Aktualny, rez: &HlavickaRezu, max: u32, p: usize) -> Option<[Vec<Odkaz>; 2]> {
+        let kratka = |s: &Snimka, q: usize| s.ma[q] && s.referencia[q] == Referencia::Kratka;
+        let dlha = |s: &Snimka, q: usize| s.ma[q] && matches!(s.referencia[q], Referencia::Dlha(_));
+        let kratke = || self.dpb.iter().filter(|s| s.ma_kratku());
+        let mut dlhe: Vec<&Snimka> = self.dpb.iter().filter(|s| s.dlhy_index().is_some()).collect();
+        dlhe.sort_by_key(|s| s.dlhy_index());
+        // POC položky: len referenčné polia (pozn. 3 – prvé pole aktuálnej snímky jeho POC)
+        let poc_polozky = |s: &Snimka| -> i32 {
+            match (kratka(s, 0), kratka(s, 1)) {
+                (true, false) => s.poc[0],
+                (false, true) => s.poc[1],
+                _ => s.poc(),
+            }
+        };
+        let dlhe_polia = Self::striedaj(&dlhe, p, dlha);
+        let mut zoznamy = [Vec::new(), Vec::new()];
+        match rez.typ {
+            TypRezu::P | TypRezu::Sp => {
+                let mut k: Vec<&Snimka> = kratke().collect();
+                k.sort_by_key(|s| std::cmp::Reverse(Self::wrap(s.frame_num, a.frame_num, max)));
+                zoznamy[0] = Self::striedaj(&k, p, kratka).into_iter().chain(dlhe_polia).collect();
+            }
+            TypRezu::B => {
+                let poc = a.poc[p];
+                let mut pred: Vec<&Snimka> = kratke().filter(|s| poc_polozky(s) <= poc).collect();
+                pred.sort_by_key(|s| std::cmp::Reverse(poc_polozky(s)));
+                let mut po: Vec<&Snimka> = kratke().filter(|s| poc_polozky(s) > poc).collect();
+                po.sort_by_key(|s| poc_polozky(s));
+                let l0: Vec<&Snimka> = pred.iter().chain(po.iter()).copied().collect();
+                let l1: Vec<&Snimka> = po.iter().chain(pred.iter()).copied().collect();
+                zoznamy[0] =
+                    Self::striedaj(&l0, p, kratka).into_iter().chain(dlhe_polia.iter().copied()).collect();
+                zoznamy[1] = Self::striedaj(&l1, p, kratka).into_iter().chain(dlhe_polia).collect();
+                if zoznamy[1].len() > 1 && zoznamy[1] == zoznamy[0] {
+                    zoznamy[1].swap(0, 1);
+                }
+            }
+            _ => return None,
+        }
+        Some(zoznamy)
+    }
+
+    /// 8.2.4.2.5: polia zo zoznamu snímok striedavo podľa parity, od parity `p`; chýbajúce pole sa preskočí, po
+    /// vyčerpaní jednej parity zvyšné polia druhej v poradí snímok.
+    fn striedaj(snimky: &[&Snimka], p: usize, ok: impl Fn(&Snimka, usize) -> bool) -> Vec<Odkaz> {
+        let mut out = Vec::new();
+        let mut ix = [0usize; 2];
+        let mut q = p;
+        loop {
+            while ix[q] < snimky.len() && !ok(snimky[ix[q]], q) {
+                ix[q] += 1;
+            }
+            if ix[q] < snimky.len() {
+                out.push(Self::odkaz_pola(snimky[ix[q]], q));
+                ix[q] += 1;
+                q ^= 1;
+                continue;
+            }
+            // táto parita sa minula: zvyšok druhej
+            let r = q ^ 1;
+            for s in &snimky[ix[r]..] {
+                if ok(s, r) {
+                    out.push(Self::odkaz_pola(s, r));
+                }
+            }
+            break;
+        }
+        out
+    }
+
+    /// PicNum snímky alebo poľa `q` (8.2.4.1) voči aktuálnemu obrazu.
+    fn pic_num(s: &Snimka, q: usize, a: &Aktualny, max: u32) -> i64 {
+        let w = Self::wrap(s.frame_num, a.frame_num, max);
+        match a.pole {
+            None => w,
+            Some(p) => 2 * w + i64::from(q == p),
+        }
+    }
+
+    /// LongTermPicNum snímky alebo poľa `q`.
+    fn long_term_pic_num(i: u32, q: usize, a: &Aktualny) -> i64 {
+        match a.pole {
+            None => i64::from(i),
+            Some(p) => 2 * i64::from(i) + i64::from(q == p),
+        }
+    }
+
+    /// Krátkodobá referencia s PicNum `x`: (index v DPB, pole) – pri snímke pole 0.
+    fn najdi_kratku(&self, x: i64, a: &Aktualny, max: u32) -> Option<(usize, usize)> {
+        (0..self.dpb.len()).find_map(|i| {
+            let s = &self.dpb[i];
+            match a.pole {
+                None => (s.ref_snimky() == Referencia::Kratka && Self::pic_num(s, 0, a, max) == x)
+                    .then_some((i, 0)),
+                Some(_) => (0..2)
+                    .find(|&q| {
+                        s.ma[q] && s.referencia[q] == Referencia::Kratka && Self::pic_num(s, q, a, max) == x
+                    })
+                    .map(|q| (i, q)),
+            }
+        })
+    }
+
+    /// Dlhodobá referencia s LongTermPicNum `x`.
+    fn najdi_dlhu(&self, x: i64, a: &Aktualny) -> Option<(usize, usize)> {
+        (0..self.dpb.len()).find_map(|i| {
+            let s = &self.dpb[i];
+            match a.pole {
+                None => match s.ref_snimky() {
+                    Referencia::Dlha(j) if i64::from(j) == x => Some((i, 0)),
+                    _ => None,
+                },
+                Some(_) => (0..2).find(|&q| {
+                    s.ma[q] && matches!(s.referencia[q], Referencia::Dlha(j) if Self::long_term_pic_num(j, q, a) == x)
+                }).map(|q| (i, q)),
+            }
+        })
+    }
+
+    /// 8.2.4.3 – úprava zoznamu: CurrPicNum = frame_num (snímka) alebo 2 · frame_num + 1 (pole), MaxPicNum podobne.
     fn uprav(
         &self,
         z: &mut Vec<Option<Odkaz>>,
         upravy: &[UpravaZoznamu],
-        aktualny: u32,
+        a: &Aktualny,
         max: u32,
     ) -> Vysledok<()> {
         let n = z.len();
-        let (curr, max) = (i64::from(aktualny), i64::from(max));
+        let (curr, max_pic) = match a.pole {
+            None => (i64::from(a.frame_num), i64::from(max)),
+            Some(_) => (2 * i64::from(a.frame_num) + 1, 2 * i64::from(max)),
+        };
         let mut pred = curr;
         for (ref_idx, u) in upravy.iter().enumerate() {
             if ref_idx >= n {
                 return Err(chyba("viac úprav zoznamu ako referencií"));
             }
-            let hladany: Option<&Snimka> = match *u {
+            let hladany = match *u {
                 UpravaZoznamu::Odcitaj(d) | UpravaZoznamu::Pripocitaj(d) => {
                     let d = i64::from(d) + 1;
                     let mut bez_zabalenia =
                         if matches!(u, UpravaZoznamu::Odcitaj(_)) { pred - d } else { pred + d };
                     if bez_zabalenia < 0 {
-                        bez_zabalenia += max;
-                    } else if bez_zabalenia >= max {
-                        bez_zabalenia -= max;
+                        bez_zabalenia += max_pic;
+                    } else if bez_zabalenia >= max_pic {
+                        bez_zabalenia -= max_pic;
                     }
                     pred = bez_zabalenia;
-                    let pic_num = if bez_zabalenia > curr { bez_zabalenia - max } else { bez_zabalenia };
-                    self.dpb.iter().find(|s| {
-                        s.referencia == Referencia::Kratka
-                            && Self::wrap(s.frame_num, aktualny, max as u32) == pic_num
-                    })
+                    let pic_num = if bez_zabalenia > curr { bez_zabalenia - max_pic } else { bez_zabalenia };
+                    self.najdi_kratku(pic_num, a, max)
                 }
-                UpravaZoznamu::Dlhodoby(cislo) => {
-                    self.dpb.iter().find(|s| s.referencia == Referencia::Dlha(cislo))
-                }
+                UpravaZoznamu::Dlhodoby(cislo) => self.najdi_dlhu(i64::from(cislo), a),
             };
-            let Some(s) = hladany else {
+            let Some((i, q)) = hladany else {
                 return Err(chyba("úprava zoznamu ukazuje na chýbajúcu referenciu"));
             };
-            let novy = Odkaz {
-                id: s.id,
-                poc: s.poc(),
-                poc_poli: s.poc,
-                dlhodoby: matches!(s.referencia, Referencia::Dlha(_)),
-            };
-            // vloženie na ref_idx a odstránenie tej istej snímky ďalej v zozname (8-37, 8-38)
+            let s = &self.dpb[i];
+            let novy = if a.pole.is_some() { Self::odkaz_pola(s, q) } else { Self::odkaz_snimky(s) };
+            // vloženie na ref_idx a odstránenie toho istého obrazu ďalej v zozname (8-37, 8-38)
             z.insert(ref_idx, Some(novy));
-            if let Some(i) = z.iter().skip(ref_idx + 1).position(|o| o.is_some_and(|o| o.id == novy.id)) {
-                z.remove(ref_idx + 1 + i);
+            if let Some(j) = z
+                .iter()
+                .skip(ref_idx + 1)
+                .position(|o| o.is_some_and(|o| o.id == novy.id && o.parita == novy.parita))
+            {
+                z.remove(ref_idx + 1 + j);
             }
             z.truncate(n);
         }
         Ok(())
     }
 
-    /// Koniec obrazu: značkovanie (8.2.5), uloženie do pamäte obrazov a výstup (C.4.5).
+    /// Koniec obrazu: značkovanie (8.2.5), uloženie do pamäte obrazov a výstup (C.4.5). Prvé pole sa uloží ako
+    /// snímka s jedným poľom (čaká na druhé), druhé pole sa doplní do tej istej snímky.
     pub fn ukonci_obraz(&mut self, sps: &Sps) -> Vec<Udalost> {
         let mut udalosti = Vec::new();
         let Some(a) = self.aktualny.take() else { return udalosti };
@@ -382,6 +623,13 @@ impl SpravaObrazov {
         let mut referencia = if a.referencny { Referencia::Kratka } else { Referencia::Nie };
         let mut poc = a.poc;
         let mut frame_num = a.frame_num;
+        // druhé pole s krátkodobým prvým poľom bez MMCO: rovnaké označenie, bez posuvného okna (8.2.5.3)
+        let prve_kratke = a.druhe
+            && self
+                .dpb
+                .iter()
+                .find(|s| s.id == a.id)
+                .is_some_and(|s| s.referencia.contains(&Referencia::Kratka));
         if a.referencny {
             match &a.oznacovanie {
                 Some(Oznacovanie::Idr { dlhodoby, .. }) => {
@@ -394,87 +642,69 @@ impl SpravaObrazov {
                 }
                 Some(Oznacovanie::Adaptivne(operacie)) => {
                     for &m in operacie {
-                        match m {
-                            Mmco::KratkyNeref(d) => {
-                                let pic_num = i64::from(a.frame_num) - (i64::from(d) + 1);
-                                if let Some(s) = self.dpb.iter_mut().find(|s| {
-                                    s.referencia == Referencia::Kratka
-                                        && Self::wrap(s.frame_num, a.frame_num, max) == pic_num
-                                }) {
-                                    s.referencia = Referencia::Nie;
-                                }
-                            }
-                            Mmco::DlhyNeref(cislo) => {
-                                if let Some(s) =
-                                    self.dpb.iter_mut().find(|s| s.referencia == Referencia::Dlha(cislo))
-                                {
-                                    s.referencia = Referencia::Nie;
-                                }
-                            }
-                            Mmco::NaDlhy { rozdiel, index } => {
-                                let pic_num = i64::from(a.frame_num) - (i64::from(rozdiel) + 1);
-                                for s in
-                                    self.dpb.iter_mut().filter(|s| s.referencia == Referencia::Dlha(index))
-                                {
-                                    s.referencia = Referencia::Nie;
-                                }
-                                if let Some(s) = self.dpb.iter_mut().find(|s| {
-                                    s.referencia == Referencia::Kratka
-                                        && Self::wrap(s.frame_num, a.frame_num, max) == pic_num
-                                }) {
-                                    s.referencia = Referencia::Dlha(index);
-                                }
-                            }
-                            Mmco::MaxDlhy(m) => {
-                                self.max_dlhy = m;
-                                for s in &mut self.dpb {
-                                    if matches!(s.referencia, Referencia::Dlha(i) if i + 1 > m) {
-                                        s.referencia = Referencia::Nie;
-                                    }
-                                }
-                            }
-                            Mmco::Vsetko => {
-                                for s in &mut self.dpb {
-                                    s.referencia = Referencia::Nie;
-                                }
-                                self.max_dlhy = 0;
-                                // 8.2.1: POC aktuálnej snímky voči sebe, frame_num = 0
-                                let t = poc[0].min(poc[1]);
-                                poc = [poc[0] - t, poc[1] - t];
-                                frame_num = 0;
-                                self.prev_mmco5 = true;
-                                (self.prev_msb, self.prev_lsb) = (0, poc[0]);
-                                self.prev_frame_num = 0;
-                                self.prev_offset = 0;
-                            }
-                            Mmco::AktualnyDlhy(index) => {
-                                for s in
-                                    self.dpb.iter_mut().filter(|s| s.referencia == Referencia::Dlha(index))
-                                {
-                                    s.referencia = Referencia::Nie;
-                                }
-                                referencia = Referencia::Dlha(index);
-                            }
-                        }
+                        self.mmco(m, &a, max, &mut referencia, &mut poc, &mut frame_num);
                     }
                 }
-                _ => self.posuvne_okno(sps.max_referencii, a.frame_num, max, &mut udalosti),
+                _ => {
+                    if !(a.druhe && prve_kratke) {
+                        self.posuvne_okno(sps.max_referencii, a.frame_num, max, &mut udalosti);
+                    }
+                }
             }
             self.prev_ref_frame_num = frame_num;
         }
         if self.prev_mmco5 {
             // C.4.4: mmco 5 → ako IDR (no_output_of_prior_pics_flag sa odvodí ako 0)
-            self.vyprazdni_vsetko(true, &mut udalosti);
+            let ponechat = a.druhe.then_some(a.id);
+            self.vyprazdni_okrem(ponechat, &mut udalosti);
         }
         let _ = a.idr;
         self.uvolni_nepotrebne(&mut udalosti);
-        // aktuálna snímka sa pridá a pamäť sa zmenší na veľkosť DPB (C.4.5.2, C.4.5.3): nereferenčná snímka
-        // s najmenším POC sa tak vydá hneď a neuloží
-        self.dpb.push(Snimka { id: a.id, frame_num, poc, referencia, vystup: true });
+        match (a.pole, a.druhe) {
+            (Some(p), true) => {
+                if let Some(s) = self.dpb.iter_mut().find(|s| s.id == a.id) {
+                    s.ma[p] = true;
+                    s.poc[p] = poc[p];
+                    s.referencia[p] = referencia;
+                    s.caka_pole = false;
+                    if self.prev_mmco5 {
+                        s.frame_num = 0;
+                    }
+                }
+            }
+            (Some(p), false) => {
+                // prvé pole: snímka s jedným poľom, čaká na druhé (C.4.5.2)
+                let mut sn = Snimka {
+                    id: a.id,
+                    frame_num,
+                    poc: [poc[p]; 2],
+                    referencia: [Referencia::Nie; 2],
+                    ma: [false; 2],
+                    vystup: true,
+                    caka_pole: true,
+                };
+                sn.ma[p] = true;
+                sn.referencia[p] = referencia;
+                self.dpb.push(sn);
+            }
+            (None, _) => {
+                // aktuálna snímka sa pridá a pamäť sa zmenší na veľkosť DPB (C.4.5.2, C.4.5.3): nereferenčná snímka
+                // s najmenším POC sa tak vydá hneď a neuloží
+                self.dpb.push(Snimka {
+                    id: a.id,
+                    frame_num,
+                    poc,
+                    referencia: [referencia; 2],
+                    ma: [true, true],
+                    vystup: true,
+                    caka_pole: false,
+                });
+            }
+        }
         self.uvolni_miesto(&mut udalosti);
         // výstup čo najskôr: viac čakajúcich ako max_num_reorder_frames (VUI)
         if let Some(r) = self.preusporiadanie {
-            while self.dpb.iter().filter(|s| s.vystup).count() > r {
+            while self.dpb.iter().filter(|s| s.vystup && !s.caka_pole).count() > r {
                 if !self.vydaj_najmensi(&mut udalosti) {
                     break;
                 }
@@ -484,24 +714,124 @@ impl SpravaObrazov {
         udalosti
     }
 
-    /// Posuvné okno (8.2.5.3) pred pridaním referenčnej snímky `frame_num`.
+    /// Jedna operácia MMCO (8.2.5.4) pre snímku alebo pole aktuálneho obrazu `a`.
+    fn mmco(
+        &mut self,
+        m: Mmco,
+        a: &Aktualny,
+        max: u32,
+        referencia: &mut Referencia,
+        poc: &mut [i32; 2],
+        frame_num: &mut u32,
+    ) {
+        let curr = match a.pole {
+            None => i64::from(a.frame_num),
+            Some(_) => 2 * i64::from(a.frame_num) + 1,
+        };
+        // pole snímky v pamäti, ktoré patrí k aktuálnemu obrazu (prvé pole tej istej snímky)
+        let vlastna = |s: &Snimka| a.druhe && s.id == a.id;
+        match m {
+            Mmco::KratkyNeref(d) => {
+                if let Some((i, q)) = self.najdi_kratku(curr - (i64::from(d) + 1), a, max) {
+                    match a.pole {
+                        None => self.dpb[i].nastav(Referencia::Nie),
+                        Some(_) => self.dpb[i].referencia[q] = Referencia::Nie,
+                    }
+                }
+            }
+            Mmco::DlhyNeref(cislo) => {
+                if let Some((i, q)) = self.najdi_dlhu(i64::from(cislo), a) {
+                    match a.pole {
+                        None => self.dpb[i].nastav(Referencia::Nie),
+                        Some(_) => self.dpb[i].referencia[q] = Referencia::Nie,
+                    }
+                }
+            }
+            Mmco::NaDlhy { rozdiel, index } => {
+                let ciel = self.najdi_kratku(curr - (i64::from(rozdiel) + 1), a, max);
+                // LongTermFrameIdx už pridelený inej snímke (alebo poľu inej snímky) → nepoužívaná
+                for (i, s) in self.dpb.iter_mut().enumerate() {
+                    if ciel.is_some_and(|(c, _)| c == i) && a.pole.is_some() {
+                        continue;
+                    }
+                    for r in &mut s.referencia {
+                        if *r == Referencia::Dlha(index) {
+                            *r = Referencia::Nie;
+                        }
+                    }
+                }
+                if let Some((i, q)) = ciel {
+                    match a.pole {
+                        None => self.dpb[i].nastav(Referencia::Dlha(index)),
+                        Some(_) => self.dpb[i].referencia[q] = Referencia::Dlha(index),
+                    }
+                }
+            }
+            Mmco::MaxDlhy(mx) => {
+                self.max_dlhy = mx;
+                for s in &mut self.dpb {
+                    for r in &mut s.referencia {
+                        if matches!(*r, Referencia::Dlha(i) if i + 1 > mx) {
+                            *r = Referencia::Nie;
+                        }
+                    }
+                }
+            }
+            Mmco::Vsetko => {
+                for s in &mut self.dpb {
+                    s.nastav(Referencia::Nie);
+                }
+                self.max_dlhy = 0;
+                // 8.2.1: POC aktuálneho obrazu voči sebe (tempPicOrderCnt = PicOrderCnt(CurrPic)), frame_num = 0
+                let t = match a.pole {
+                    None => poc[0].min(poc[1]),
+                    Some(p) => poc[p],
+                };
+                *poc = [poc[0] - t, poc[1] - t];
+                *frame_num = 0;
+                self.prev_mmco5 = true;
+                // prevPicOrderCntLsb: TopFieldOrderCnt, pri dolnom poli 0 (8.2.1.1)
+                let lsb = if a.pole == Some(1) { 0 } else { poc[0] };
+                (self.prev_msb, self.prev_lsb) = (0, lsb);
+                self.prev_frame_num = 0;
+                self.prev_offset = 0;
+            }
+            Mmco::AktualnyDlhy(index) => {
+                for s in self.dpb.iter_mut().filter(|s| !vlastna(s)) {
+                    for r in &mut s.referencia {
+                        if *r == Referencia::Dlha(index) {
+                            *r = Referencia::Nie;
+                        }
+                    }
+                }
+                *referencia = Referencia::Dlha(index);
+            }
+        }
+    }
+
+    /// Posuvné okno (8.2.5.3) pred pridaním referenčného obrazu `frame_num`: počítajú sa snímky, páry a nespárované
+    /// polia s aspoň jedným referenčným poľom.
     fn posuvne_okno(&mut self, max_referencii: u32, frame_num: u32, max: u32, _udalosti: &mut [Udalost]) {
-        let referencii = self.dpb.iter().filter(|s| s.referencia != Referencia::Nie).count();
+        let referencii = self.dpb.iter().filter(|s| s.je_referencia()).count();
         if referencii >= max_referencii.max(1) as usize
             && let Some(s) = self
                 .dpb
                 .iter_mut()
-                .filter(|s| s.referencia == Referencia::Kratka)
+                .filter(|s| s.ma_kratku())
                 .min_by_key(|s| Self::wrap(s.frame_num, frame_num, max))
         {
-            s.referencia = Referencia::Nie;
+            for r in &mut s.referencia {
+                if *r == Referencia::Kratka {
+                    *r = Referencia::Nie;
+                }
+            }
         }
     }
 
     /// Snímky, ktoré nie sú referencie ani nečakajú na výstup, sa uvoľnia.
     fn uvolni_nepotrebne(&mut self, udalosti: &mut Vec<Udalost>) {
         self.dpb.retain(|s| {
-            let ostane = s.vystup || s.referencia != Referencia::Nie;
+            let ostane = s.vystup || s.caka_pole || s.je_referencia();
             if !ostane {
                 udalosti.push(Udalost::Uvolni(s.id));
             }
@@ -514,7 +844,9 @@ impl SpravaObrazov {
         while self.dpb.len() > self.velkost.max(1) {
             if !self.vydaj_najmensi(udalosti) {
                 // plná pamäť len referencií (chyba toku) – najstaršia referencia preč
-                if let Some(i) = (0..self.dpb.len()).min_by_key(|&i| self.dpb[i].poc()) {
+                if let Some(i) =
+                    (0..self.dpb.len()).filter(|&i| !self.dpb[i].caka_pole).min_by_key(|&i| self.dpb[i].poc())
+                {
                     let s = self.dpb.remove(i);
                     udalosti.push(Udalost::Uvolni(s.id));
                 } else {
@@ -527,7 +859,9 @@ impl SpravaObrazov {
 
     /// Vydá čakajúcu snímku s najmenším POC; `false` = nič nečaká.
     fn vydaj_najmensi(&mut self, udalosti: &mut Vec<Udalost>) -> bool {
-        let Some(s) = self.dpb.iter_mut().filter(|s| s.vystup).min_by_key(|s| s.poc()) else { return false };
+        let Some(s) = self.dpb.iter_mut().filter(|s| s.vystup && !s.caka_pole).min_by_key(|s| s.poc()) else {
+            return false;
+        };
         s.vystup = false;
         udalosti.push(Udalost::Vystup(s.id));
         true
@@ -535,11 +869,29 @@ impl SpravaObrazov {
 
     /// Všetky čakajúce na výstup (v poradí POC) alebo bez výstupu, potom všetko preč.
     fn vyprazdni_vsetko(&mut self, s_vystupom: bool, udalosti: &mut Vec<Udalost>) {
+        for s in &mut self.dpb {
+            s.caka_pole = false;
+        }
         if s_vystupom {
             while self.vydaj_najmensi(udalosti) {}
         }
         for s in self.dpb.drain(..) {
             udalosti.push(Udalost::Uvolni(s.id));
+        }
+    }
+
+    /// Ako [`Self::vyprazdni_vsetko`] s výstupom, ale snímka `ponechat` (prvé pole aktuálneho obrazu pri mmco 5
+    /// v druhom poli) ostane.
+    fn vyprazdni_okrem(&mut self, ponechat: Option<u32>, udalosti: &mut Vec<Udalost>) {
+        let Some(id) = ponechat else {
+            self.vyprazdni_vsetko(true, udalosti);
+            return;
+        };
+        let i = self.dpb.iter().position(|s| s.id == id);
+        let vlastna = i.map(|i| self.dpb.remove(i));
+        self.vyprazdni_vsetko(true, udalosti);
+        if let Some(v) = vlastna {
+            self.dpb.push(v);
         }
     }
 
