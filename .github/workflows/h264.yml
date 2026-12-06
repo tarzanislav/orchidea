@@ -171,14 +171,18 @@ jobs:
         id: zoznam
         shell: bash
         run: |
+          # koreň je zoznam priečinkov (6. 12.: AVCv1, FRExt, MVC, SVC, Professional_profiles) – toky sú v AVCv1 a FRExt
           zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
-          : > zoznam.html
-          kod=$(curl -sSL --retry 3 -A "Mozilla/5.0" -o zoznam.html -w '%{http_code}' "$zaklad/" || true)
-          echo "HTTP $kod, $(wc -c < zoznam.html) B"
-          grep -oiE '[A-Za-z0-9_.-]+\.zip' zoznam.html | sort -u > zoznam.txt || true
+          : > zoznam.txt
+          for adr in AVCv1 FRExt; do
+            : > zoznam.html
+            kod=$(curl -sSL --retry 3 -A "Mozilla/5.0" -o zoznam.html -w '%{http_code}' "$zaklad/$adr/" || true)
+            grep -oiE 'href="[^"]+\.zip"' zoznam.html | sed -E 's/^href="//I; s/"$//; s#.*/##' | sort -u \
+              | sed "s#^#$adr/#" > cast.txt || true
+            echo "$adr: HTTP $kod, $(wc -c < zoznam.html) B, balíkov $(wc -l < cast.txt)"
+            cat cast.txt >> zoznam.txt
+          done
           echo "tokov v zozname: $(wc -l < zoznam.txt)"
-          # rozbor stránky (diagnostika, kým sa ustáli formát zoznamu)
-          grep -oiE 'href="[^"]+"' zoznam.html | head -40 || true
           echo "kluc=$(sha256sum zoznam.txt | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
@@ -186,16 +190,18 @@ jobs:
           key: h264-jvt-${{ steps.zoznam.outputs.kluc }}
       - name: Toky normy JVT – bitová zhoda s referenčným výstupom normy (informatívne)
         shell: bash
+        timeout-minutes: 40
+        continue-on-error: true
         run: |
           sh nastroje/balicky.sh unzip
           zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
           mkdir -p toky/jvt
           while read -r z; do
-            m="${z%.zip}"
+            m=$(basename "${z%.zip}")
             [ -d "toky/jvt/$m" ] && continue
-            if curl -sSfL --retry 3 -o "toky/$z" "$zaklad/$z"; then
-              unzip -qo "toky/$z" -d "toky/jvt/$m" || echo "::warning::$m: nedá sa rozbaliť"
-              rm -f "toky/$z"
+            if curl -sSfL --retry 3 -o "toky/$m.zip" "$zaklad/$z"; then
+              unzip -qo "toky/$m.zip" -d "toky/jvt/$m" || echo "::warning::$m: nedá sa rozbaliť"
+              rm -f "toky/$m.zip"
             else
               echo "::warning::$m: nepodarilo sa stiahnuť"
             fi
