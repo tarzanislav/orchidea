@@ -254,7 +254,12 @@ impl DekoderRezu<'_> {
     pub(crate) fn ref_mb(&self, a: usize, l: usize, r: i8) -> Vysledok<RefMb<'_>> {
         if !self.mb_pola(a) {
             let f = self.referencia(l, r)?;
-            return Ok(RefMb { id: f.id, poc: f.poc, dlhodoby: f.dlhodoby, obraz: f.obraz, parita: None });
+            // obraz poľa: položka zoznamu je pole snímky
+            let id = match f.parita {
+                Some(p) => (1 << 31) | (f.id << 1) | p as u32,
+                None => f.id,
+            };
+            return Ok(RefMb { id, poc: f.poc, dlhodoby: f.dlhodoby, obraz: f.obraz, parita: f.parita });
         }
         if r < 0 {
             return Err(chyba("záporný refIdx"));
@@ -404,11 +409,27 @@ impl DekoderRezu<'_> {
         let col = self.referencia(1, 0)?;
         let bc = if self.sps.priama_8x8 { roh(b) } else { b };
         let (mut m, mut blok, mut mierka) = (a, bc, MierkaY::Rovnaka);
-        if self.mbaff {
-            let w = self.sirka_mb();
-            let (x, r) = (a % w, a / w);
-            let horny_col = (r / 2) * 2 * w + x;
-            let (xcol, ycol) = ((bc % 4) * 4, (bc / 4) * 4);
+        let w = self.sirka_mb();
+        let (x, r) = (a % w, a / w);
+        let horny_col = (r / 2) * 2 * w + x;
+        let (xcol, ycol) = ((bc % 4) * 4, (bc / 4) * 4);
+        if let Some(cp) = self.pole_obrazu {
+            // aktuálny obraz je pole (tab. 8-6, 8-8, riadky FLD)
+            if col.obraz.kodovany_polami {
+                // FLD/FLD: tá istá adresa v poli RefPicList1[0]
+                m = (r / 2 * 2 + col.parita.unwrap_or(cp)) * w + x;
+            } else if col.obraz.mb(horny_col).pole {
+                // FLD/AFRM, pár poľa: mbAddrCol3 = 2 · CurrMbAddr + bottom_field_flag
+                m = (r / 2 * 2 + cp) * w + x;
+            } else {
+                // FLD/FRM alebo pár snímky: mbAddrCol1/2 (+ yCol / 8), yM = (2 · yCol) % 16
+                m = horny_col + (ycol / 8) * w;
+                let ym = (2 * ycol) % 16;
+                blok = (ym / 4) * 4 + xcol / 4;
+                mierka = MierkaY::SnimkaNaPole;
+            }
+        } else if self.mbaff || col.obraz.mb(horny_col).pole {
+            // snímka MBAFF, alebo snímka s kolokovanou snímkou kódovanou ako polia (FRM/FLD ako snímkový makroblok)
             match (info.pole, col.obraz.mb(horny_col).pole) {
                 (false, true) => {
                     // mbAddrCol6: pole kolokovaného páru bližšie v POC, yM = 8 · (CurrMbAddr % 2) + 4 · (yCol / 8)
@@ -449,6 +470,19 @@ impl DekoderRezu<'_> {
         let hladaj = |id: u32| {
             self.zoznamy[0].iter().position(|o| o.is_some_and(|o| o.id == id)).map_or(0, |i| i as i8)
         };
+        if let Some(cp) = self.pole_obrazu {
+            // obraz poľa: zoznam polí – pole, na ktoré ukazoval kolokovaný blok, pri snímke jej pole s paritou
+            // aktuálneho obrazu (8.4.1.2.3)
+            let (id, par) = if k.id & (1 << 31) != 0 {
+                ((k.id & 0x7fff_ffff) >> 1, (k.id & 1) as usize)
+            } else {
+                (k.id, cp)
+            };
+            return self.zoznamy[0]
+                .iter()
+                .position(|o| o.is_some_and(|o| o.id == id && o.parita == Some(par)))
+                .map_or(0, |i| i as i8);
+        }
         match k.mierka {
             MierkaY::Rovnaka if self.mb_pola(a) => {
                 // pole → pole: index snímky · 2, + 1 pri opačnej parite
@@ -605,8 +639,8 @@ impl DekoderRezu<'_> {
     /// Predikcia vzoriek medzisnímkového makrobloku po oblastiach s rovnakým pohybom (celý makroblok, bloky
     /// 8 × 8 alebo 4 × 4): interpolácia z L0 a L1, potom spojenie s váhami (8.4.2.3).
     fn predikcia_inter(&self, a: usize, info: &InfoMb) -> Vysledok<([i32; 256], [[i32; 64]; 2])> {
-        // makroblok poľa: súradnice v poli (riadok poľa páru = 16 · riadok párov)
-        let pole = self.mb_pola(a);
+        // makroblok poľa (MBAFF aj obraz poľa): súradnice v poli (riadok poľa = 16 · riadok párov)
+        let pole = self.mapa[a].pole;
         let w_mb = self.sirka_mb();
         let px = ((a % w_mb) * 16) as i32;
         let py = if pole { ((a / w_mb / 2) * 16) as i32 } else { ((a / w_mb) * 16) as i32 };

@@ -265,7 +265,7 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
             for x in 0..sirka_mb {
                 for a in [r * sirka_mb + x, (r + 1) * sirka_mb + x] {
                     if a < mapa.len() {
-                        odblokuj_mb_mbaff(s, mapa, rezy, sirka_mb, a);
+                        odblokuj_mb_mbaff(s, mapa, rezy, sirka_mb, a, false);
                     }
                 }
             }
@@ -355,6 +355,23 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
     }
 }
 
+/// Odblokovanie obrazu poľa s paritou `parita` (makrobloky v riadkoch mapy 2 · r + parita): susedia v tom istom
+/// poli, bS ako pri makroblokoch poľa (8.7.2.1).
+pub fn odblokuj_pole(
+    s: &mut Snimka,
+    mapa: &[InfoMb],
+    rezy: &[ParametreRezu],
+    sirka_mb: usize,
+    parita: usize,
+) {
+    let riadkov = mapa.len() / sirka_mb.max(1) / 2;
+    for r in 0..riadkov {
+        for x in 0..sirka_mb {
+            odblokuj_mb_mbaff(s, mapa, rezy, sirka_mb, (2 * r + parita) * sirka_mb + x, true);
+        }
+    }
+}
+
 /// Filtrovanie úseku hrany: `n` vzoriek od indexu `i0` po `posun`, krok cez hranu `krok`, bS a prahy po vzorkách.
 #[allow(clippy::too_many_arguments)]
 fn filtruj_usek(
@@ -390,7 +407,14 @@ fn filtruj_usek(
 /// Odblokovanie makrobloku `a` snímky MBAFF (8.7, 8.7.1): poloha a krok riadkov podľa druhu makrobloku (6.4.1),
 /// ľavá hrana po riadkoch (makroblok vzorky p0 podľa riadku obrazu), horná hrana snímkového makrobloku pod párom polí
 /// dvakrát v režime poľa (yE = 0 a 1).
-fn odblokuj_mb_mbaff(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], sirka_mb: usize, a: usize) {
+fn odblokuj_mb_mbaff(
+    s: &mut Snimka,
+    mapa: &[InfoMb],
+    rezy: &[ParametreRezu],
+    sirka_mb: usize,
+    a: usize,
+    obraz_pola: bool,
+) {
     let q = &mapa[a];
     let Some(par) = rezy.get(q.rez as usize) else { return };
     if par.idc == 1 {
@@ -405,8 +429,14 @@ fn odblokuj_mb_mbaff(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], si
     let dostupny = |m: usize| mapa[m].rez != u32::MAX && (par.idc == 0 || mapa[m].rez == q.rez);
     let qc = |qp: i32, k: usize| qp_farby((qp + par.posun_qp_farby[k]).clamp(0, 51));
     // --- zvislé hrany: ľavá (po riadkoch) a vnútorné ---
-    if let Some(la) = (mx > 0).then(|| 2 * py * sm + mx - 1).filter(|&m| dostupny(m)) {
-        let lpole = mapa[la].pole;
+    // obraz poľa: ľavý sused je makroblok toho istého poľa (v mape a − 1), ostatné ako pár polí
+    let lavy = if obraz_pola {
+        (mx > 0).then(|| a - 1).filter(|&m| dostupny(m)).map(|m| m - (r % 2) * sm)
+    } else {
+        (mx > 0).then(|| 2 * py * sm + mx - 1).filter(|&m| dostupny(m))
+    };
+    if let Some(la) = lavy {
+        let lpole = obraz_pola || mapa[la].pole;
         let zmiesana = lpole != pole;
         let (mut bs, mut pm) = ([0u8; 16], [0usize; 16]);
         for k in 0..16 {
@@ -475,7 +505,13 @@ fn odblokuj_mb_mbaff(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], si
         let mut prechody: [(usize, usize, usize, bool); 2] = [(0, 0, 0, false); 2];
         let mut n = 0;
         let b = py.checked_sub(1).map(|p| 2 * p * sm + mx);
-        if !pole && !horny {
+        if obraz_pola {
+            // obraz poľa: makroblok toho istého poľa o riadok poľa vyššie
+            if let Some(h) = py.checked_sub(1).map(|p| (2 * p + r % 2) * sm + mx).filter(|&h| dostupny(h)) {
+                prechody[0] = (h, 0, 2, false);
+                n = 1;
+            }
+        } else if !pole && !horny {
             // dolný snímkový makroblok: hrana s horným makroblokom páru
             prechody[0] = (a - sm, 0, 1, false);
             n = 1;

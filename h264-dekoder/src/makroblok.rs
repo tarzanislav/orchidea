@@ -129,6 +129,8 @@ pub struct Referencia<'a> {
     /// TopFieldOrderCnt, BottomFieldOrderCnt
     pub poc_poli: [i32; 2],
     pub dlhodoby: bool,
+    /// pole snímky pri dekódovaní obrazu poľa (None = snímka)
+    pub parita: Option<usize>,
     /// vzorky a pohybové údaje (kolokovaný obraz pri priamej predikcii) – zverejňované po pásoch
     pub obraz: &'a ZdielanyObraz,
 }
@@ -203,6 +205,8 @@ pub struct DekoderRezu<'a> {
     pub(crate) pole_mb: bool,
     /// pamäť okolia vnútrosnímkovej predikcie (bez nulovania pri každom makrobloku)
     pub(crate) okolie: Option<Box<Okolie>>,
+    /// obraz poľa (field_pic_flag): parita 0 horné, 1 dolné
+    pub(crate) pole_obrazu: Option<usize>,
 }
 
 /// Okolie makrobloku pre vnútrosnímkovú predikciu (8.3.1.2, 8.3.2.2, 8.3.3, 8.3.4): riadok −1 a stĺpec −1
@@ -268,7 +272,7 @@ impl DekoderRezu<'_> {
     /// Susedné makrobloky A (vľavo), B (hore), C (hore vpravo), D (hore vľavo) – 6.4.9; pri MBAFF makrobloky
     /// so vzorkami (−1, 0), (0, −1), (16, −1) a (−1, −1) podľa 6.4.11.1 a tab. 6-4.
     pub(crate) fn susedia_mb(&self, a: usize) -> [Option<usize>; 4] {
-        if self.mbaff {
+        if self.mbaff || self.pole_obrazu.is_some() {
             return [(-1, 0), (0, -1), (16, -1), (-1, -1)].map(|(x, y)| self.sused(a, x, y, 16).map(|s| s.0));
         }
         let w = self.sirka_mb();
@@ -285,14 +289,14 @@ impl DekoderRezu<'_> {
     pub(crate) fn poloha(&self, a: usize) -> (usize, usize, usize) {
         let w = self.sirka_mb();
         let (x, r) = (a % w, a / w);
-        if self.mbaff && self.mapa[a].pole { (x * 16, (r / 2) * 32 + r % 2, 2) } else { (x * 16, r * 16, 1) }
+        if self.mapa[a].pole { (x * 16, (r / 2) * 32 + r % 2, 2) } else { (x * 16, r * 16, 1) }
     }
 
     /// Poloha ľavej hornej vzorky farby 4:2:0 makrobloku `a` a krok riadkov.
     pub(crate) fn poloha_farby(&self, a: usize) -> (usize, usize, usize) {
         let w = self.sirka_mb();
         let (x, r) = (a % w, a / w);
-        if self.mbaff && self.mapa[a].pole { (x * 8, (r / 2) * 16 + r % 2, 2) } else { (x * 8, r * 8, 1) }
+        if self.mapa[a].pole { (x * 8, (r / 2) * 16 + r % 2, 2) } else { (x * 8, r * 8, 1) }
     }
 
     /// Susedná poloha (xN, yN) voči makrobloku `a` (6.4.12): (makroblok, xW, yW), `max` = 16 pre jas, 8 pre farbu
@@ -317,11 +321,16 @@ impl DekoderRezu<'_> {
                 0
             };
             let dy = if yn < 0 { -1 } else { 0 };
-            let (nx, ny) = (x as isize + dx, r as isize + dy);
+            // obraz poľa: riadky mapy jednej parity (riadok poľa r/2, parita r%2)
+            let (riadok, p, krok) = match self.pole_obrazu {
+                Some(p) => (r / 2, p, 2),
+                None => (r, 0, 1),
+            };
+            let (nx, ny) = (x as isize + dx, riadok as isize + dy);
             if nx < 0 || ny < 0 || nx as usize >= w {
                 return None;
             }
-            let m = self.dostupny(Some(ny as usize * w + nx as usize))?;
+            let m = self.dostupny(Some((ny as usize * krok + p) * w + nx as usize))?;
             return Some((m, xw, ((yn + max) % max) as usize));
         }
         // MBAFF: páry A, B, C, D (6.4.10) – index horného makrobloku páru; mbAddrX + 1 = dolný (+ w)
@@ -444,14 +453,14 @@ impl DekoderRezu<'_> {
         if !self.mbaff {
             if let Some((m, xw, _)) = sus(-1, 0, 16) {
                 (o.vlavo, o.vlavo_c) = (0xffff, 0xff);
-                let (px, py, _) = self.poloha(m);
+                let (px, py, kr) = self.poloha(m);
                 for y in 0..16 {
-                    o.y[y + 1][0] = i32::from(s.y[(py + y) * w + px + xw]);
+                    o.y[y + 1][0] = i32::from(s.y[(py + y * kr) * w + px + xw]);
                 }
-                let (cx, cy, _) = self.poloha_farby(m);
+                let (cx, cy, kr) = self.poloha_farby(m);
                 for (k, p) in roviny.iter().enumerate() {
                     for y in 0..8 {
-                        o.c[k][y + 1][0] = i32::from(p[(cy + y) * wc + cx + 7]);
+                        o.c[k][y + 1][0] = i32::from(p[(cy + y * kr) * wc + cx + 7]);
                     }
                 }
             }
@@ -504,12 +513,10 @@ impl DekoderRezu<'_> {
         if self.sps.bity_jasu != 8 || self.sps.bity_farby != 8 || self.sps.typ_farby() != 1 {
             return Err(chyba("zatiaľ len 8 bitov, 4:2:0"));
         }
-        if self.rez.pole {
-            return Err(chyba("obrazy polí (field_pic_flag, PAFF) zatiaľ nie sú podporované"));
-        }
-        // MbaffFrameFlag (7-25)
+        // MbaffFrameFlag (7-25); obraz poľa: všetky makrobloky sú makrobloky poľa jednej parity
         self.mbaff = self.sps.mbaff && !self.rez.pole;
-        self.pole_mb = false;
+        self.pole_obrazu = self.rez.pole.then_some(usize::from(self.rez.spodne_pole));
+        self.pole_mb = self.pole_obrazu.is_some();
         if self.sps.bezstratovy_qp0 {
             return Err(chyba(
                 "bezstratové kódovanie (qpprime_y_zero_transform_bypass) zatiaľ nie je podporované",
@@ -533,7 +540,9 @@ impl DekoderRezu<'_> {
         if self.mbaff {
             return self.dekoduj_mbaff(&mut e);
         }
-        let pocet = self.mapa.len();
+        e.nastav_pole(self.pole_mb);
+        // obraz poľa: adresy makroblokov v poli (polovica snímky), v mape riadky jednej parity
+        let pocet = if self.pole_obrazu.is_some() { self.mapa.len() / 2 } else { self.mapa.len() };
         let mut adresa = self.rez.prvy_mb as usize;
         let mut qp = self.rez.qp;
         let p = self.rez.typ != TypRezu::I;
@@ -547,8 +556,11 @@ impl DekoderRezu<'_> {
                     if adresa >= pocet {
                         return Err(chyba("preskočený makroblok mimo obrazu"));
                     }
-                    self.preskoceny(adresa, qp)?;
-                    self.po_mb(adresa);
+                    let a = self.adresa_mapy(adresa);
+                    // poloha makrobloku poľa (poloha(a)) sa číta z mapy už počas dekódovania
+                    self.mapa[a].pole = self.pole_mb;
+                    self.preskoceny(a, qp)?;
+                    self.po_mb(a);
                     adresa += 1;
                 }
                 if beh > 0 && !c.dalsie_data() {
@@ -558,24 +570,38 @@ impl DekoderRezu<'_> {
             if adresa >= pocet {
                 return Err(chyba("makroblok mimo obrazu"));
             }
+            let a = self.adresa_mapy(adresa);
+            self.mapa[a].pole = self.pole_mb;
             if p && e.je_cabac() && {
-                let inc = self.susedia_mb(adresa)[..2]
+                let inc = self.susedia_mb(a)[..2]
                     .iter()
                     .filter(|m| m.is_some_and(|m| !self.mapa[m].preskoceny))
                     .count();
                 e.preskocenie(self.rez.typ == TypRezu::B, inc)
             } {
-                self.preskoceny(adresa, qp)?;
+                self.preskoceny(a, qp)?;
                 self.prir_qp = 0;
             } else {
-                self.makroblok(&mut e, adresa, &mut qp)?;
+                self.makroblok(&mut e, a, &mut qp)?;
             }
-            self.po_mb(adresa);
+            self.po_mb(a);
             e.skontroluj()?;
             if e.koniec_rezu() {
                 return Ok(());
             }
             adresa += 1;
+        }
+    }
+
+    /// Adresa makrobloku v obraze → index v mape: pri obraze poľa riadok poľa `r` je riadok mapy 2 · r + parita.
+    #[inline]
+    fn adresa_mapy(&self, k: usize) -> usize {
+        match self.pole_obrazu {
+            None => k,
+            Some(p) => {
+                let w = self.sirka_mb();
+                (2 * (k / w) + p) * w + k % w
+            }
         }
     }
 

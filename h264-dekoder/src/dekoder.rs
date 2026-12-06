@@ -183,6 +183,7 @@ struct OdkazObrazu {
     id: u32,
     poc: i32,
     poc_poli: [i32; 2],
+    parita: Option<usize>,
     dlhodoby: bool,
     obraz: Arc<ZdielanyObraz>,
 }
@@ -218,20 +219,47 @@ struct DekodovanieObrazu {
     /// predošlý obraz v poradí dekódovania – zdroj ukrývania chýb
     predchodca: Option<Arc<ZdielanyObraz>>,
     chyby: Arc<Mutex<Chyby>>,
+    /// snímka kódovaná ako polia: parita práve dekódovaného poľa
+    pole: Option<usize>,
+    /// kópia snímky po prvom poli (odblokovanom) – referencia druhého poľa na prvé pole tej istej snímky
+    prve_pole: Option<Arc<ZdielanyObraz>>,
 }
 
 impl DekodovanieObrazu {
     fn rez(&mut self, u: &UlohaRezu) -> Vysledok<()> {
+        let pole = u.hl.pole.then_some(usize::from(u.hl.spodne_pole));
+        if pole != self.pole {
+            if let Some(p) = self.pole {
+                // koniec prvého poľa: odblokovanie a kópia pre referencie druhého poľa
+                odblokovanie::odblokuj_pole(&mut self.snimka, &self.mapa, &self.rezy, self.sirka_mb, p);
+                let mut kopia = ZdielanyObraz::zo_snimky(&self.snimka, &self.mapa);
+                kopia.kodovany_polami = true;
+                self.prve_pole = Some(Arc::new(kopia));
+            }
+            self.pole = pole;
+            if pole.is_some() {
+                // polia sa zverejnia až po celej snímke
+                self.stav.suvisle = false;
+            }
+        }
+        let prve = self.prve_pole.clone();
+        let vlastny = self.obraz.clone();
         let zoznamy = [0, 1].map(|l| {
             u.zoznamy[l]
                 .iter()
                 .map(|o| {
-                    o.as_ref().map(|o| Referencia {
-                        id: o.id,
-                        poc: o.poc,
-                        poc_poli: o.poc_poli,
-                        dlhodoby: o.dlhodoby,
-                        obraz: &o.obraz,
+                    o.as_ref().and_then(|o| {
+                        // prvé pole tej istej snímky: z kópie (zdieľaný obraz ešte nie je zverejnený)
+                        let obraz: &ZdielanyObraz =
+                            if Arc::ptr_eq(&o.obraz, &vlastny) { prve.as_deref()? } else { &o.obraz };
+                        Some(Referencia {
+                            id: o.id,
+                            poc: o.poc,
+                            poc_poli: o.poc_poli,
+                            dlhodoby: o.dlhodoby,
+                            parita: o.parita,
+                            obraz,
+                        })
                     })
                 })
                 .collect()
@@ -261,6 +289,7 @@ impl DekodovanieObrazu {
             mbaff: false,
             pole_mb: false,
             okolie: None,
+            pole_obrazu: None,
         };
         let v = d.dekoduj(&u.rbsp);
         self.rezov += 1;
@@ -270,6 +299,11 @@ impl DekodovanieObrazu {
     /// Dokončenie: odblokovanie zvyšných riadkov, ukrývanie chýb, zverejnenie zvyšných pásov.
     fn dokonci(mut self) {
         let pasov = self.obraz.pasov();
+        if let Some(p) = self.pole {
+            // snímka z polí: odblokovanie posledného poľa (prvé pole sa odblokovalo pri prechode na druhé)
+            odblokovanie::odblokuj_pole(&mut self.snimka, &self.mapa, &self.rezy, self.sirka_mb, p);
+            self.stav.odblokovane = pasov;
+        }
         while self.stav.odblokovane < pasov {
             odblokovanie::odblokuj_riadok(
                 &mut self.snimka,
@@ -302,6 +336,7 @@ impl DekodovanieObrazu {
         else {
             return;
         };
+        let polia = self.pole.is_some();
         let (w, s) = (self.sirka_mb, &mut self.snimka);
         let (sw, swc) = (s.sirka, s.sirka / 2);
         let (jas, cb, cr) = (z.rovina(0), z.rovina(1), z.rovina(2));
@@ -309,14 +344,23 @@ impl DekodovanieObrazu {
             if m.rez != u32::MAX {
                 continue;
             }
-            let (x, y) = ((i % w) * 16, (i / w) * 16);
+            // snímka z polí: makroblok poľa zaberá riadky jednej parity páru (ako pole v MBAFF)
+            let x = (i % w) * 16;
+            let (y, yc, kr) = if polia {
+                let r = i / w;
+                ((r / 2) * 32 + r % 2, (r / 2) * 16 + r % 2, 2)
+            } else {
+                ((i / w) * 16, (i / w) * 8, 1)
+            };
             for r in 0..16 {
-                s.y[(y + r) * sw + x..][..16].copy_from_slice(&jas.riadok(y + r)[x..x + 16]);
+                let ry = y + r * kr;
+                s.y[ry * sw + x..][..16].copy_from_slice(&jas.riadok(ry)[x..x + 16]);
             }
             for r in 0..8 {
-                let o = (y / 2 + r) * swc + x / 2;
-                s.cb[o..o + 8].copy_from_slice(&cb.riadok(y / 2 + r)[x / 2..x / 2 + 8]);
-                s.cr[o..o + 8].copy_from_slice(&cr.riadok(y / 2 + r)[x / 2..x / 2 + 8]);
+                let ry = yc + r * kr;
+                let o = ry * swc + x / 2;
+                s.cb[o..o + 8].copy_from_slice(&cb.riadok(ry)[x / 2..x / 2 + 8]);
+                s.cr[o..o + 8].copy_from_slice(&cr.riadok(ry)[x / 2..x / 2 + 8]);
             }
         }
     }
@@ -326,6 +370,8 @@ impl DekodovanieObrazu {
 struct Aktivny {
     sps: Arc<Sps>,
     posledny: HlavickaRezu,
+    /// obraz poľa, ktorý nie je druhým poľom (snímka môže pokračovať druhým poľom)
+    prve_pole: bool,
     /// pri jednom vlákne dekódovanie priamo, inak kanál do vlákna obrazu
     priamo: Option<DekodovanieObrazu>,
     kanal: Option<Sender<Box<UlohaRezu>>>,
@@ -338,6 +384,8 @@ pub struct Dekoder {
     /// pamäť obrazov: id → obraz
     obrazy: HashMap<u32, Ulozeny>,
     aktivny: Option<Aktivny>,
+    /// snímka po prvom poli, ktorá čaká na druhé pole (dekódovanie pokračuje v tej istej snímke)
+    cakajuce_pole: Option<Aktivny>,
     /// vlákna rozpracovaných obrazov (najstaršie prvé)
     bezi: VecDeque<JoinHandle<()>>,
     vlakien: usize,
@@ -373,6 +421,7 @@ impl Drop for Dekoder {
     fn drop(&mut self) {
         // rozpracované obrazy sa dokončia (vlákna čakajú len na staršie obrazy)
         self.dokonci();
+        self.dokonci_cakajuce();
         for v in self.bezi.drain(..) {
             let _ = v.join();
         }
@@ -417,6 +466,7 @@ impl Dekoder {
             sprava: SpravaObrazov::nova(),
             obrazy: HashMap::new(),
             aktivny: None,
+            cakajuce_pole: None,
             bezi: VecDeque::new(),
             vlakien: 1,
             posledny: None,
@@ -477,6 +527,7 @@ impl Dekoder {
     /// sa preskočia až po vstupný bod (IDR alebo obraz so samými rezmi I).
     pub fn reset(&mut self) {
         self.dokonci();
+        self.dokonci_cakajuce();
         self.obrazy.clear();
         self.vystup.clear();
         self.sprava = SpravaObrazov::nova();
@@ -527,6 +578,7 @@ impl Dekoder {
     /// Koniec toku: dokončí obraz a vydá všetky čakajúce.
     pub fn dokonci_tok(&mut self) -> Vysledok<()> {
         self.dokonci();
+        self.dokonci_cakajuce();
         let u = self.sprava.vyprazdni();
         for u in u {
             match u {
@@ -581,13 +633,29 @@ impl Dekoder {
                 return Err(Chyba::PoskodeneData("H.264: obraz väčší ako dovoľuje úroveň 6.2".into()));
             }
             let z = self.sprava.zacni_obraz(&hl, &sps)?;
-            self.udalosti(&z.udalosti, &sps);
-            if hl.nal.je_idr() {
-                self.vstup_poc = None;
-            } else if vstup {
-                self.vstup_poc = Some(z.poc_snimky());
+            if z.druhe_pole
+                && let Some(mut a) = self.cakajuce_pole.take()
+            {
+                // druhé pole: dekódovanie pokračuje v tej istej snímke
+                a.posledny = hl.clone();
+                a.prve_pole = false;
+                a.sps = sps.clone();
+                self.aktivny = Some(a);
+                if let Some(u) = self.obrazy.get_mut(&z.id) {
+                    u.poc = u.poc.min(z.poc_snimky());
+                }
+                self.udalosti(&z.udalosti, &sps);
+            } else {
+                // snímka po nespárovanom prvom poli sa dokončí skôr, ako sa môže vydať
+                self.dokonci_cakajuce();
+                self.udalosti(&z.udalosti, &sps);
+                if hl.nal.je_idr() {
+                    self.vstup_poc = None;
+                } else if vstup {
+                    self.vstup_poc = Some(z.poc_snimky());
+                }
+                self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
             }
-            self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
         }
         let zoznamy = match hl.typ {
             TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
@@ -601,6 +669,7 @@ impl Dekoder {
                                     id: o.id,
                                     poc: o.poc,
                                     poc_poli: o.poc_poli,
+                                    parita: o.parita,
                                     dlhodoby: o.dlhodoby,
                                     obraz: u.obraz.clone(),
                                 })
@@ -626,7 +695,9 @@ impl Dekoder {
     /// Začiatok obrazu: zdieľaný obraz v pamäti obrazov a jeho dekódovanie (priamo alebo vo vlákne).
     fn zacni(&mut self, id: u32, poc: i32, poc_poli: [i32; 2], sps: &Arc<Sps>, hl: &HlavickaRezu) {
         let (w, v) = (sps.sirka() as usize, sps.vyska() as usize);
-        let obraz = Arc::new(ZdielanyObraz::novy(w, v));
+        let mut obraz = ZdielanyObraz::novy(w, v);
+        obraz.kodovany_polami = hl.pole;
+        let obraz = Arc::new(obraz);
         let u = Ulozeny {
             poc,
             obraz: obraz.clone(),
@@ -648,8 +719,11 @@ impl Dekoder {
             stav: StavZverejnenia::default(),
             predchodca: self.posledny.replace(obraz),
             chyby: self.chyby.clone(),
+            pole: None,
+            prve_pole: None,
         };
-        let mut a = Aktivny { sps: sps.clone(), posledny: hl.clone(), priamo: None, kanal: None };
+        let mut a =
+            Aktivny { sps: sps.clone(), posledny: hl.clone(), prve_pole: hl.pole, priamo: None, kanal: None };
         if self.vlakien <= 1 {
             a.priamo = Some(d);
         } else {
@@ -670,15 +744,34 @@ impl Dekoder {
         self.aktivny = Some(a);
     }
 
-    /// Ukončí rozpracovaný obraz (pri vlákne len zatvorí kanál – vlákno dokončí), značkovanie, výstup.
+    /// Ukončí rozpracovaný obraz (pri vlákne len zatvorí kanál – vlákno dokončí), značkovanie, výstup. Prvé pole
+    /// sa len označí v pamäti obrazov – snímka čaká na druhé pole.
     fn dokonci(&mut self) {
         let Some(a) = self.aktivny.take() else { return };
+        if a.prve_pole {
+            let u = self.sprava.ukonci_obraz(&a.sps);
+            let sps = a.sps.clone();
+            self.dokonci_cakajuce();
+            self.cakajuce_pole = Some(a);
+            self.udalosti(&u, &sps);
+            return;
+        }
         if let Some(d) = a.priamo {
             d.dokonci();
         }
         drop(a.kanal);
         let u = self.sprava.ukonci_obraz(&a.sps);
         self.udalosti(&u, &a.sps);
+    }
+
+    /// Dokončí snímku, ktorá čakala na druhé pole (nespárované pole alebo koniec toku).
+    fn dokonci_cakajuce(&mut self) {
+        if let Some(a) = self.cakajuce_pole.take() {
+            if let Some(d) = a.priamo {
+                d.dokonci();
+            }
+            drop(a.kanal);
+        }
     }
 
     fn udalosti(&mut self, u: &[Udalost], sps: &Sps) {

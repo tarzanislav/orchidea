@@ -25,6 +25,8 @@ pub struct ZdielanyObraz {
     zamok: Mutex<()>,
     signal: Condvar,
     hotovy: AtomicBool,
+    /// snímka kódovaná ako dva obrazy polí (PicCodingStruct FLD – kolokovaný obraz, tab. 8-6, 8-8)
+    pub kodovany_polami: bool,
 }
 
 /// Rovina vzoriek s prístupom po riadkoch (vlastná snímka alebo zdieľaný obraz).
@@ -123,6 +125,7 @@ impl ZdielanyObraz {
             zamok: Mutex::new(()),
             signal: Condvar::new(),
             hotovy: AtomicBool::new(false),
+            kodovany_polami: false,
         }
     }
 
