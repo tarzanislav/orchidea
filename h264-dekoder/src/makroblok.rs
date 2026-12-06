@@ -2,7 +2,7 @@
 //! vnútrosnímkové makrobloky (I_NxN, I_16x16, I_PCM – krok H2a), zvyšky a rekonštrukcia. Medzisnímkové
 //! makrobloky rezov P a B sú v module [`crate::pohyb`].
 
-use crate::cavlc;
+use crate::entropia::Entropia;
 use crate::intra::{self, Susedia};
 use crate::transformacia::{
     CIK_CAK_4X4, CIK_CAK_8X8, Kvantovanie, dc_farby, dc_jasu, qp_farby, skaluj_4x4, skaluj_8x8,
@@ -70,6 +70,20 @@ pub struct InfoMb {
     pub ref_id: [[u32; 4]; 2],
     /// mvL0/L1 po blokoch 4 × 4 v rastri
     pub mv: [[[i16; 2]; 16]; 2],
+    // --- stav pre kontexty CABAC (9.3.3.1.1) ---
+    /// P_Skip alebo B_Skip
+    pub preskoceny: bool,
+    /// B_Skip alebo B_Direct_16x16
+    pub priamy16: bool,
+    /// bloky 8 × 8 s priamou predikciou (bit = blok 8 × 8)
+    pub priame: u8,
+    /// coded_block_pattern (jas bity 0–3, farba << 4)
+    pub cbp: u8,
+    pub rezim_farby: u8,
+    /// |mvd| po blokoch 4 × 4 (L0/L1, zložky; orezané na 255)
+    pub mvd: [[[u8; 2]; 16]; 2],
+    /// coded_block_flag: bity 0–15 jas 4 × 4 v rastri, 16 DC Intra_16x16, 17–18 DC Cb/Cr, 19–22 AC Cb, 23–26 AC Cr
+    pub cbf: u32,
 }
 
 impl Default for InfoMb {
@@ -85,6 +99,13 @@ impl Default for InfoMb {
             ref_idx: [[-1; 4]; 2],
             ref_id: [[u32::MAX; 4]; 2],
             mv: [[[0; 2]; 16]; 2],
+            preskoceny: false,
+            priamy16: false,
+            priame: 0,
+            cbp: 0,
+            rezim_farby: 0,
+            mvd: [[[0; 2]; 16]; 2],
+            cbf: 0,
         }
     }
 }
@@ -108,7 +129,7 @@ pub struct Referencia<'a> {
 }
 
 /// coded_block_pattern z codeNum me(v) pre ChromaArrayType 1 a 2 (tab. 9-4): vnútrosnímkové makrobloky.
-const CBP_INTRA: [u8; 48] = [
+pub(crate) const CBP_INTRA: [u8; 48] = [
     47, 31, 15, 0, 23, 27, 29, 30, 7, 11, 13, 14, 39, 43, 45, 46, 16, 3, 5, 10, 12, 19, 21, 26, 28, 35, 37,
     42, 44, 1, 2, 4, 8, 17, 18, 20, 24, 6, 9, 22, 25, 32, 33, 34, 36, 40, 38, 41,
 ];
@@ -162,6 +183,10 @@ pub struct DekoderRezu<'a> {
     pub poc: i32,
     /// LevelScale z matíc kvantovania rezu
     pub kvant: &'a Kvantovanie,
+    /// (m, n) kontextov CABAC (tab. 9-12 až 9-33), ak sú k dispozícii
+    pub cabac_mn: Option<&'a [[(i8, i8); 4]]>,
+    /// prírastok kontextu mb_qp_delta z predošlého makrobloku (9.3.3.1.1.5)
+    pub(crate) prir_qp: usize,
 }
 
 impl DekoderRezu<'_> {
@@ -189,21 +214,33 @@ impl DekoderRezu<'_> {
         if !matches!(self.rez.typ, TypRezu::I | TypRezu::P | TypRezu::B) {
             return Err(chyba("zatiaľ len rezy I, P a B"));
         }
-        if self.pps.cabac || self.sps.bity_jasu != 8 || self.sps.typ_farby() != 1 {
-            return Err(chyba("zatiaľ len CAVLC, 8 bitov, 4:2:0"));
+        if self.sps.bity_jasu != 8 || self.sps.typ_farby() != 1 {
+            return Err(chyba("zatiaľ len 8 bitov, 4:2:0"));
         }
         if self.pps.skupiny_rezov.is_some() {
             return Err(chyba("skupiny rezov (FMO) zatiaľ nie sú podporované"));
         }
-        let mut c = Citac::novy(data);
-        c.preskoc(self.rez.bit_dat)?;
+        let mut e = if self.pps.cabac {
+            let mn = self
+                .cabac_mn
+                .ok_or_else(|| chyba("CABAC zatiaľ nie je podporované (chýbajú tabuľky m, n)"))?;
+            // cabac_alignment_one_bit, inicializácia kontextov podľa typu rezu a cabac_init_idc
+            let stlpec = if self.rez.typ == TypRezu::I { 0 } else { 1 + self.rez.cabac_init as usize };
+            Entropia::cabac(data, self.rez.bit_dat.div_ceil(8) * 8, mn, stlpec, self.rez.qp)?
+        } else {
+            let mut c = Citac::novy(data);
+            c.preskoc(self.rez.bit_dat)?;
+            Entropia::Cavlc(c)
+        };
         let pocet = self.mapa.len();
         let mut adresa = self.rez.prvy_mb as usize;
         let mut qp = self.rez.qp;
         let p = self.rez.typ != TypRezu::I;
+        self.prir_qp = 0;
         loop {
-            if p {
+            if p && !e.je_cabac() {
                 // mb_skip_run (7.3.4): P_Skip alebo B_Skip
+                let Entropia::Cavlc(c) = &mut e else { unreachable!() };
                 let beh = c.ue_najviac(pocet as u32, "mb_skip_run")? as usize;
                 for _ in 0..beh {
                     if adresa >= pocet {
@@ -219,29 +256,106 @@ impl DekoderRezu<'_> {
             if adresa >= pocet {
                 return Err(chyba("makroblok mimo obrazu"));
             }
-            self.makroblok(&mut c, adresa, &mut qp)?;
-            if !c.dalsie_data() {
+            if p && e.je_cabac() && {
+                let inc = self.susedia_mb(adresa)[..2]
+                    .iter()
+                    .filter(|m| m.is_some_and(|m| !self.mapa[m].preskoceny))
+                    .count();
+                e.preskocenie(self.rez.typ == TypRezu::B, inc)
+            } {
+                self.preskoceny(adresa, qp)?;
+                self.prir_qp = 0;
+            } else {
+                self.makroblok(&mut e, adresa, &mut qp)?;
+            }
+            e.skontroluj()?;
+            if e.koniec_rezu() {
                 return Ok(());
             }
             adresa += 1;
         }
     }
 
-    fn makroblok(&mut self, c: &mut Citac, a: usize, qp: &mut i32) -> Vysledok<()> {
+    fn makroblok(&mut self, e: &mut Entropia, a: usize, qp: &mut i32) -> Vysledok<()> {
+        // prírastok kontextu mb_type (9.3.3.1.1.3): sused dostupný a nie je I_NxN (rez I) / B_Skip, B_Direct_16x16
+        let inc = |f: &dyn Fn(&InfoMb) -> bool| {
+            self.susedia_mb(a)[..2].iter().filter(|m| m.is_some_and(|m| f(&self.mapa[m]))).count()
+        };
         match self.rez.typ {
             TypRezu::P => {
-                let t = c.ue_najviac(30, "mb_type")?;
-                if t < 5 { self.inter(c, a, qp, t) } else { self.intra(c, a, qp, t - 5) }
+                let t = e.mb_type_p()?;
+                if t < 5 { self.inter(e, a, qp, t) } else { self.intra(e, a, qp, t - 5) }
             }
             TypRezu::B => {
-                let t = c.ue_najviac(48, "mb_type")?;
-                if t < 23 { self.inter(c, a, qp, t) } else { self.intra(c, a, qp, t - 23) }
+                let i = if e.je_cabac() { inc(&|n| !n.priamy16) } else { 0 };
+                let t = e.mb_type_b(i)?;
+                if t < 23 { self.inter(e, a, qp, t) } else { self.intra(e, a, qp, t - 23) }
             }
             _ => {
-                let t = c.ue_najviac(25, "mb_type")?;
-                self.intra(c, a, qp, t)
+                let i =
+                    if e.je_cabac() { inc(&|n| !matches!(n.druh, DruhMb::I4x4 | DruhMb::I8x8)) } else { 0 };
+                let t = e.mb_type_i(i)?;
+                self.intra(e, a, qp, t)
             }
         }
+    }
+
+    /// Prírastok kontextu podľa susedov A a B makrobloku: `f` = condTermFlagN pre dostupného suseda,
+    /// nedostupný = `nedostupny`; výsledok A + `vaha_b` · B.
+    pub(crate) fn prir_susedia(
+        &self,
+        a: usize,
+        vaha_b: usize,
+        nedostupny: bool,
+        f: impl Fn(&InfoMb) -> bool,
+    ) -> usize {
+        let [ma, mb, _, _] = self.susedia_mb(a);
+        let c = |m: Option<usize>| usize::from(m.map_or(nedostupny, |m| f(&self.mapa[m])));
+        c(ma) + vaha_b * c(mb)
+    }
+
+    /// Prírastky kontextov coded_block_pattern pre jas (bin bloku 8 × 8 `b8`, doteraz dekódované bity `doteraz`)
+    /// a farbu (9.3.3.1.1.4).
+    pub(crate) fn prir_cbp(&self, a: usize) -> (impl Fn(usize, u8) -> usize + '_, [usize; 2]) {
+        let [ma, mb, _, _] = self.susedia_mb(a);
+        let jas = move |b8: usize, doteraz: u8| {
+            // condTermFlagN = 0: nedostupný, I_PCM, alebo blok 8 × 8 suseda má kódovaný jas
+            let cond = |m: Option<usize>, b: usize, vnutri: bool| -> usize {
+                if vnutri {
+                    return usize::from(doteraz & (1 << b) == 0);
+                }
+                match m.map(|m| &self.mapa[m]) {
+                    None => 0,
+                    Some(n) if n.druh == DruhMb::Pcm => 0,
+                    Some(n) if !n.preskoceny && n.cbp & (1 << b) != 0 => 0,
+                    _ => 1,
+                }
+            };
+            let (x, y) = (b8 % 2, b8 / 2);
+            let ca = if x == 1 { cond(None, b8 - 1, true) } else { cond(ma, b8 + 1, false) };
+            let cb = if y == 1 { cond(None, b8 - 2, true) } else { cond(mb, b8 + 2, false) };
+            ca + 2 * cb
+        };
+        let farba = |dva: bool| {
+            let cond = |m: Option<usize>| -> usize {
+                match m.map(|m| &self.mapa[m]) {
+                    None => 0,
+                    Some(n) if n.preskoceny => 0,
+                    Some(n) if n.druh == DruhMb::Pcm => 1,
+                    Some(n) => usize::from(if dva { n.cbp >> 4 == 2 } else { n.cbp >> 4 != 0 }),
+                }
+            };
+            cond(ma) + 2 * cond(mb)
+        };
+        (jas, [farba(false), farba(true)])
+    }
+
+    /// Prírastok kontextu mb_qp_delta a jeho aktualizácia po makrobloku.
+    pub(crate) fn qp_delta(&mut self, e: &mut Entropia, qp: &mut i32) -> Vysledok<()> {
+        let d = e.qp_delta(self.prir_qp)?;
+        self.prir_qp = usize::from(d != 0);
+        *qp = (*qp + d + 52) % 52;
+        Ok(())
     }
 
     /// Dostupnosť susedných makroblokov pre vnútrosnímkovú predikciu (constrained_intra_pred_flag, 8.3.1.2).
@@ -259,32 +373,27 @@ impl DekoderRezu<'_> {
         Some(if matches!(n.druh, DruhMb::I4x4 | DruhMb::I8x8) { n.rezimy[b] } else { 2 })
     }
 
-    pub(crate) fn intra(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
+    pub(crate) fn intra(&mut self, e: &mut Entropia, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
         let s = self.susedia_mb(a);
         let [ma, mb, _, _] = s;
         let mut info = InfoMb { rez: self.index_rezu, qp: *qp, ..InfoMb::default() };
         let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
         if mb_type == 25 {
             // I_PCM (7.3.5): zarovnanie a surové vzorky
-            while !c.je_zarovnany() {
-                c.bit()?;
-            }
+            let v = e.pcm()?;
             let w = self.snimka.sirka;
             for y in 0..16 {
-                for x in 0..16 {
-                    self.snimka.y[(py + y) * w + px + x] = c.u(8)? as u8;
-                }
+                self.snimka.y[(py + y) * w + px..][..16].copy_from_slice(&v[y * 16..y * 16 + 16]);
             }
-            for k in 0..2 {
-                for y in 0..8 {
-                    for x in 0..8 {
-                        let v = c.u(8)? as u8;
-                        let i = (py / 2 + y) * (w / 2) + px / 2 + x;
-                        if k == 0 { self.snimka.cb[i] = v } else { self.snimka.cr[i] = v }
-                    }
-                }
+            for y in 0..8 {
+                let i = (py / 2 + y) * (w / 2) + px / 2;
+                self.snimka.cb[i..i + 8].copy_from_slice(&v[256 + y * 8..256 + y * 8 + 8]);
+                self.snimka.cr[i..i + 8].copy_from_slice(&v[320 + y * 8..320 + y * 8 + 8]);
             }
+            self.prir_qp = 0;
             info.druh = DruhMb::Pcm;
+            info.cbp = 0x2f;
+            info.cbf = u32::MAX;
             info.pocty = [16; 16];
             info.pocty_farby = [[16; 4]; 2];
             info.qp = 0;
@@ -300,7 +409,10 @@ impl DekoderRezu<'_> {
             cbp_luma = if t >= 12 { 15 } else { 0 };
             info.druh = DruhMb::I16x16;
         } else {
-            info.t8x8 = self.pps.transformacia_8x8 && c.bit()?;
+            if self.pps.transformacia_8x8 {
+                let inc = if e.je_cabac() { self.prir_susedia(a, 1, false, |n| n.t8x8) } else { 0 };
+                info.t8x8 = e.t8x8(inc)?;
+            }
             info.druh = if info.t8x8 { DruhMb::I8x8 } else { DruhMb::I4x4 };
             // mb_pred: Intra4x4PredMode / Intra8x8PredMode (8.3.1.1, 8.3.2.1), režim 8 × 8 v štyroch blokoch 4 × 4
             let (n, krok) = if info.t8x8 { (4, 2) } else { (16, 1) };
@@ -321,11 +433,15 @@ impl DekoderRezu<'_> {
                     (Some(x), Some(y)) => x.min(y),
                     _ => 2,
                 };
-                let r = if c.bit()? {
-                    pred
-                } else {
-                    let rem = c.u(3)? as u8;
-                    if rem < pred { rem } else { rem + 1 }
+                let r = match e.intra_rezim()? {
+                    None => pred,
+                    Some(rem) => {
+                        if rem < pred {
+                            rem
+                        } else {
+                            rem + 1
+                        }
+                    }
                 };
                 for y in 0..krok {
                     for x in 0..krok {
@@ -334,18 +450,29 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        let rezim_farby = c.ue_najviac(3, "intra_chroma_pred_mode")? as u8;
+        let inc = if e.je_cabac() {
+            self.prir_susedia(a, 1, false, |n| n.je_intra() && n.druh != DruhMb::Pcm && n.rezim_farby != 0)
+        } else {
+            0
+        };
+        let rezim_farby = e.rezim_farby(inc)?;
+        info.rezim_farby = rezim_farby;
         if !i16 {
-            let cbp = CBP_INTRA[c.ue_najviac(47, "coded_block_pattern")? as usize];
+            let cbp = {
+                let (jas, farba) = self.prir_cbp(a);
+                e.cbp(true, jas, farba)?
+            };
             cbp_luma = cbp & 15;
             cbp_farby = cbp >> 4;
         }
+        info.cbp = cbp_luma | (cbp_farby << 4);
         if i16 || cbp_luma != 0 || cbp_farby != 0 {
-            let d = c.se_rozsah(-26, 25, "mb_qp_delta")?;
-            *qp = (*qp + d + 52) % 52;
+            self.qp_delta(e, qp)?;
+        } else {
+            self.prir_qp = 0;
         }
         info.qp = *qp;
-        let z = self.citaj_zvysky(c, &mut info, ma, mb, i16, cbp_luma, cbp_farby, *qp)?;
+        let z = self.citaj_zvysky(e, &mut info, a, i16, cbp_luma, cbp_farby, *qp)?;
         // rekonštrukcia jasu
         let w = self.snimka.sirka;
         let dostupne = self.dostupne_intra(s);
@@ -502,17 +629,53 @@ impl DekoderRezu<'_> {
 
     /// residual() pre CAVLC (7.3.5.3): jas (DC Intra_16x16 a bloky 4 × 4), DC a AC farby.
     #[allow(clippy::too_many_arguments)]
+    /// condTermFlagN pre coded_block_flag suseda mimo makrobloku (9.3.3.1.1.9): nedostupný = 1 pri vnútrosnímkovom
+    /// makrobloku, I_PCM = 1, inak coded_block_flag bloku `f` (None = blok nie je k dispozícii → 0).
+    fn cbf_sused(&self, m: Option<usize>, intra: bool, f: impl Fn(&InfoMb) -> Option<bool>) -> usize {
+        match m.map(|m| &self.mapa[m]) {
+            None => usize::from(intra),
+            Some(n) if n.druh == DruhMb::Pcm => 1,
+            Some(n) if n.preskoceny => 0,
+            Some(n) => usize::from(f(n).unwrap_or(false)),
+        }
+    }
+
+    /// coded_block_flag bloku jasu 4 × 4 (x, y) makrobloku `n` ako suseda (blok 8 × 8 pri transformácii 8 × 8 = 1).
+    fn cbf_jas(n: &InfoMb, x: usize, y: usize) -> Option<bool> {
+        (n.cbp & (1 << blok8(y * 4 + x)) != 0).then(|| n.t8x8 || n.cbf & (1 << (y * 4 + x)) != 0)
+    }
+
+    /// Prírastok kontextu coded_block_flag bloku jasu (x, y) (kategórie 1, 2).
+    fn prir_cbf_jas(&self, info: &InfoMb, ma: Option<usize>, mb: Option<usize>, x: usize, y: usize) -> usize {
+        let intra = info.je_intra();
+        let a = if x > 0 {
+            usize::from(Self::cbf_jas(info, x - 1, y).unwrap_or(false))
+        } else {
+            self.cbf_sused(ma, intra, |n| Self::cbf_jas(n, 3, y))
+        };
+        let b = if y > 0 {
+            usize::from(Self::cbf_jas(info, x, y - 1).unwrap_or(false))
+        } else {
+            self.cbf_sused(mb, intra, |n| Self::cbf_jas(n, x, 3))
+        };
+        a + 2 * b
+    }
+
+    /// residual() (7.3.5.3): jas (DC Intra_16x16 a bloky 4 × 4 alebo 8 × 8), DC a AC farby – CAVLC aj CABAC.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn citaj_zvysky(
         &self,
-        c: &mut Citac,
+        e: &mut Entropia,
         info: &mut InfoMb,
-        ma: Option<usize>,
-        mb: Option<usize>,
+        a: usize,
         i16: bool,
         cbp_luma: u8,
         cbp_farby: u8,
         qp: i32,
     ) -> Vysledok<Zvysky> {
+        let [ma, mb, _, _] = self.susedia_mb(a);
+        let cabac = e.je_cabac();
+        let intra = info.je_intra();
         let mut z = Zvysky {
             dc16: [0; 16],
             jas: [[0; 16]; 16],
@@ -522,49 +685,109 @@ impl DekoderRezu<'_> {
         };
         if i16 {
             let mut k = [0i32; 16];
-            cavlc::blok(c, &mut k, 0, 15, 16, self.nc_jasu(info, ma, mb, 0, 0))?;
+            let (nc, cbf) = if cabac {
+                let f = |n: &InfoMb| (n.druh == DruhMb::I16x16).then_some(n.cbf & (1 << 16) != 0);
+                (0, Some(self.cbf_sused(ma, intra, f) + 2 * self.cbf_sused(mb, intra, f)))
+            } else {
+                (self.nc_jasu(info, ma, mb, 0, 0), None)
+            };
+            if e.blok(&mut k, 0, 15, 16, nc, 0, cbf)? > 0 {
+                info.cbf |= 1 << 16;
+            }
             for (i, &v) in k.iter().enumerate() {
                 z.dc16[CIK_CAK_4X4[i]] = v;
             }
             dc_jasu(&mut z.dc16, qp, &self.kvant.ls4[0]);
         }
-        for blk in 0..16 {
-            let (bx, by) = blok_xy(blk);
-            if cbp_luma & (1 << (blk / 4)) == 0 {
-                continue;
-            }
-            let mut k = [0i32; 16];
-            let n = self.nc_jasu(info, ma, mb, bx, by);
-            let pocet = if i16 {
-                cavlc::blok(c, &mut k, 1, 15, 15, n)?
-            } else {
-                cavlc::blok(c, &mut k, 0, 15, 16, n)?
-            };
-            info.pocty[by * 4 + bx] = pocet as u8;
-            if info.t8x8 {
-                // CAVLC pri transformácii 8 × 8: štyri prekladané bloky 4 × 4 (7.3.5.3.2, lumaLevel8x8[4i + i4x4])
-                let r = &mut z.jas8[blk / 4];
-                for (i, &v) in k.iter().enumerate() {
-                    r[CIK_CAK_8X8[4 * i + blk % 4]] = v;
+        if cabac && info.t8x8 {
+            // CABAC pri transformácii 8 × 8: blok 64 koeficientov bez coded_block_flag (4:2:0)
+            for b8 in 0..4 {
+                if cbp_luma & (1 << b8) == 0 {
+                    continue;
                 }
-            } else {
-                let r = &mut z.jas[by * 4 + bx];
+                let mut k = [0i32; 64];
+                let pocet = e.blok(&mut k, 0, 63, 64, 0, 5, None)?.min(255) as u8;
+                let (x, y) = ((b8 % 2) * 2, (b8 / 2) * 2);
+                for i in [y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x, (y + 1) * 4 + x + 1] {
+                    info.pocty[i] = pocet;
+                }
                 for (i, &v) in k.iter().enumerate() {
-                    r[CIK_CAK_4X4[i]] = v;
+                    z.jas8[b8][CIK_CAK_8X8[i]] = v;
+                }
+            }
+        } else {
+            for blk in 0..16 {
+                let (bx, by) = blok_xy(blk);
+                if cbp_luma & (1 << (blk / 4)) == 0 {
+                    continue;
+                }
+                let mut k = [0i32; 16];
+                let (nc, cbf) = if cabac {
+                    (0, Some(self.prir_cbf_jas(info, ma, mb, bx, by)))
+                } else {
+                    (self.nc_jasu(info, ma, mb, bx, by), None)
+                };
+                let pocet = if i16 {
+                    e.blok(&mut k, 1, 15, 15, nc, 1, cbf)?
+                } else {
+                    e.blok(&mut k, 0, 15, 16, nc, 2, cbf)?
+                };
+                info.pocty[by * 4 + bx] = pocet as u8;
+                if pocet > 0 {
+                    info.cbf |= 1 << (by * 4 + bx);
+                }
+                if info.t8x8 {
+                    // CAVLC pri transformácii 8 × 8: štyri prekladané bloky 4 × 4 (7.3.5.3.2, lumaLevel8x8[4i + i4x4])
+                    let r = &mut z.jas8[blk / 4];
+                    for (i, &v) in k.iter().enumerate() {
+                        r[CIK_CAK_8X8[4 * i + blk % 4]] = v;
+                    }
+                } else {
+                    let r = &mut z.jas[by * 4 + bx];
+                    for (i, &v) in k.iter().enumerate() {
+                        r[CIK_CAK_4X4[i]] = v;
+                    }
                 }
             }
         }
         if cbp_farby & 3 != 0 {
-            for d in &mut z.dc_farby {
-                cavlc::blok(c, d, 0, 3, 4, -1)?;
+            for (k, d) in z.dc_farby.iter_mut().enumerate() {
+                let cbf = cabac.then(|| {
+                    let f = |n: &InfoMb| (n.cbp >> 4 != 0).then_some(n.cbf & (1 << (17 + k)) != 0);
+                    self.cbf_sused(ma, intra, f) + 2 * self.cbf_sused(mb, intra, f)
+                });
+                if e.blok(d, 0, 3, 4, -1, 3, cbf)? > 0 {
+                    info.cbf |= 1 << (17 + k);
+                }
             }
         }
         if cbp_farby & 2 != 0 {
             for k in 0..2 {
                 for b in 0..4 {
-                    let n = self.nc_farby(info, ma, mb, k, b);
+                    let (bx, by) = (b % 2, b / 2);
+                    let bit = |b: usize| 1u32 << (19 + 4 * k + b);
+                    let (nc, cbf) = if cabac {
+                        let f = |n: &InfoMb, b: usize| (n.cbp >> 4 == 2).then_some(n.cbf & bit(b) != 0);
+                        let ca = if bx > 0 {
+                            usize::from(info.cbf & bit(b - 1) != 0)
+                        } else {
+                            self.cbf_sused(ma, intra, |n| f(n, by * 2 + 1))
+                        };
+                        let cb = if by > 0 {
+                            usize::from(info.cbf & bit(b - 2) != 0)
+                        } else {
+                            self.cbf_sused(mb, intra, |n| f(n, 2 + bx))
+                        };
+                        (0, Some(ca + 2 * cb))
+                    } else {
+                        (self.nc_farby(info, ma, mb, k, b), None)
+                    };
                     let mut kk = [0i32; 16];
-                    info.pocty_farby[k][b] = cavlc::blok(c, &mut kk, 1, 15, 15, n)? as u8;
+                    let pocet = e.blok(&mut kk, 1, 15, 15, nc, 4, cbf)?;
+                    info.pocty_farby[k][b] = pocet as u8;
+                    if pocet > 0 {
+                        info.cbf |= bit(b);
+                    }
                     for (i, &v) in kk.iter().enumerate() {
                         z.ac_farby[k][b][CIK_CAK_4X4[i]] = v;
                     }
