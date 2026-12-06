@@ -1517,6 +1517,7 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             overenie_od: None,
             film: None,
             meranie_filmu: MeranieFilmu::default(),
+            domov_opisany: false,
         };
         let mut odlozeny: Option<PrikazS3> = None;
         loop {
@@ -1551,6 +1552,8 @@ struct VlaknoS3<M> {
     film: Option<FilmVlakna>,
     /// S3-6 (d): pasívne meranie siete počas filmu (riadky `S3_SIET`)
     meranie_filmu: MeranieFilmu,
+    /// tvar blokov domova už v zázname (raz za beh vlákna)
+    domov_opisany: bool,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -1704,6 +1707,13 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let Some(k) = self.klient() else { return self.chyba("domov", "bez servera") };
                 match k.domov() {
                     Ok(d) => {
+                        // diagnostika blokov bez názvov a hodnôt (6. 12.: domov servera bez kariet) – tvary raz
+                        let diag = d.diagnostika();
+                        let n = if self.domov_opisany { 1 } else { diag.len() };
+                        self.domov_opisany = true;
+                        for r in diag.into_iter().take(n) {
+                            (self.posli)(SpravaS3::Zaznam(format!("S3: {r}")));
+                        }
                         (self.posli)(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))))
                     }
                     Err(e) => {
@@ -3990,8 +4000,11 @@ mod skusky {
         assert_eq!(dalsia(), SpravaS3::Profil(true));
         tx.send(PrikazS3::Profil).unwrap();
         assert_eq!(dalsia(), SpravaS3::Profil(false));
-        // domov a plagát pre DomovS3
+        // domov a plagát pre DomovS3; najprv diagnostika blokov (bez názvov a hodnôt)
         tx.send(PrikazS3::Domov).unwrap();
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: domov – blokov 1 (row 1), s kartami 1, položiek 1")
+        );
         match dalsia() {
             SpravaS3::Domov(D::Udaje(d)) => assert!(d.polozky.contains_key("m1")),
             x => panic!("{x:?}"),
