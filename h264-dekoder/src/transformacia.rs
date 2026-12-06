@@ -106,8 +106,9 @@ fn orez(v: i64) -> i32 {
 /// Škálovanie koeficientov bloku 4 × 4 v rastri (8.5.12.1) s LevelScale4x4 `ls`; `dc` = už škálovaný DC.
 pub fn skaluj_4x4(c: &mut [i32; 16], qp: i32, dc: Option<i32>, ls: &[[i32; 16]; 6]) {
     let (l, e) = (&ls[(qp % 6) as usize], i64::from(qp / 6));
+    // väčšina koeficientov je nulová – nula ostáva nulou
     for (p, v) in c.iter_mut().enumerate() {
-        if p == 0 && dc.is_some() {
+        if *v == 0 || (p == 0 && dc.is_some()) {
             continue;
         }
         let s = i64::from(*v) * i64::from(l[p]);
@@ -122,6 +123,9 @@ pub fn skaluj_4x4(c: &mut [i32; 16], qp: i32, dc: Option<i32>, ls: &[[i32; 16]; 
 pub fn skaluj_8x8(c: &mut [i32; 64], qp: i32, ls: &[[i32; 64]; 6]) {
     let (l, e) = (&ls[(qp % 6) as usize], i64::from(qp / 6));
     for (p, v) in c.iter_mut().enumerate() {
+        if *v == 0 {
+            continue;
+        }
         let s = i64::from(*v) * i64::from(l[p]);
         *v = orez(if qp >= 36 { s << (e - 6) } else { (s + (1 << (5 - e))) >> (6 - e) });
     }
