@@ -766,7 +766,6 @@ pub fn zmeraj_citanie(
 /// R431: pasívny odhad toku počas prehrávania priameho prúdu – bez prenosov navyše. Volajúci dáva vzorky: čas,
 /// prijaté bajty zdroja (`lyra_prud::rozsah::Ovladanie::statistika().bajtov`) a či čítačka mohla čítať naplno
 /// (fronta pod 3/4 rozpočtu a nie koniec súboru – `StavFronty`). Rátajú sa len úseky medzi dvoma voľnými vzorkami.
-#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
 #[derive(Debug, Default, Clone)]
 pub struct OdhadToku {
     posledna: Option<(Instant, u64, bool)>,
@@ -775,7 +774,6 @@ pub struct OdhadToku {
     prijate_celkom: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // zapojenie do prehrávania S3 (S3-6 d)
 impl OdhadToku {
     pub fn vzorka(&mut self, teraz: Instant, prijate: u64, volne: bool) {
         if let Some((t, b, v)) = self.posledna
@@ -1510,8 +1508,16 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
     std::thread::Builder::new().name("s3".into()).spawn(move || {
-        let mut v =
-            VlaknoS3 { m: miesto, profil, vytvor, posli, klient: None, overenie_od: None, film: None };
+        let mut v = VlaknoS3 {
+            m: miesto,
+            profil,
+            vytvor,
+            posli,
+            klient: None,
+            overenie_od: None,
+            film: None,
+            meranie_filmu: MeranieFilmu::default(),
+        };
         let mut odlozeny: Option<PrikazS3> = None;
         loop {
             let p = match odlozeny.take() {
@@ -1543,6 +1549,38 @@ struct VlaknoS3<M> {
     overenie_od: Option<Instant>,
     /// R437: film, ktorý práve hrá
     film: Option<FilmVlakna>,
+    /// S3-6 (d): pasívne meranie siete počas filmu (riadky `S3_SIET`)
+    meranie_filmu: MeranieFilmu,
+}
+
+/// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
+const OKNO_MERANIA_FILMU: Duration = Duration::from_secs(50);
+
+/// S3-6 (d): stav pasívneho merania jedného filmu – čas prvej vzorky (tu a v prehrávači), uložené raz za film.
+#[derive(Debug, Default)]
+struct MeranieFilmu {
+    odhad: OdhadToku,
+    /// (čas tu, `cas_ms` prehrávača) prvej vzorky; prehrávač s novým časom → nový základ
+    zaklad: Option<(Instant, u64)>,
+    posledny_cas: u64,
+    hotove: bool,
+}
+
+/// S3-6 (d): rozbor `S3_SIET cas_ms=<ms> bajtov=<n> volne=<0|1>` (D 82d6dde, #27 7406046803) – len čísla.
+/// Po zlúčení D (`lyra_prud::s3::siet_z_riadku`) sa nahradí jeho funkciou.
+fn siet_z_riadku(r: &str) -> Option<(u64, u64, bool)> {
+    let telo = r.strip_prefix("S3_SIET ")?;
+    let (mut cas, mut bajtov, mut volne) = (None, None, None);
+    for c in telo.split_whitespace() {
+        match c.split_once('=')? {
+            ("cas_ms", x) => cas = Some(x.parse().ok()?),
+            ("bajtov", x) => bajtov = Some(x.parse().ok()?),
+            ("volne", "0") => volne = Some(false),
+            ("volne", "1") => volne = Some(true),
+            _ => {}
+        }
+    }
+    Some((cas?, bajtov?, volne?))
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
@@ -1735,6 +1773,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             PrikazS3::Plan { polozka, od_zaciatku } => self.plan(polozka, od_zaciatku),
             PrikazS3::Prehravac(r) => self.riadok_prehravaca(&r),
             PrikazS3::KoniecFilmu => {
+                self.dokonci_meranie_filmu();
                 if let Some(f) = self.film.take()
                     && let Some(rel) = f.plan.relacia.as_deref()
                     && let Some(k) = self.klient()
@@ -1935,6 +1974,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     u.pokracovat_ms.map_or(String::new(), |p| format!(", pokračovať od {} s", p / 1000))
                 )));
                 self.film = Some(FilmVlakna { polozka, plan, volby, nazov });
+                self.meranie_filmu = MeranieFilmu::default();
                 (self.posli)(SpravaS3::Film(u));
                 self.titulky_filmu();
             }
@@ -1947,6 +1987,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
 
     /// R437: riadok prehrávača – priebeh na server, alebo nová adresa prúdu od polohy.
     fn riadok_prehravaca(&mut self, r: &str) {
+        if let Some((cas, bajtov, volne)) = siet_z_riadku(r) {
+            if self.film.is_some() {
+                self.vzorka_siete(cas, bajtov, volne);
+            }
+            return;
+        }
         let Some(film) = self.film.take() else { return };
         if let Some(p) = lyra_prud::s3::priebeh_z_riadku(r, &film.polozka, None, &film.plan) {
             if let Some(k) = self.klient()
@@ -1992,6 +2038,51 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             self.plan(dalsia, true);
         } else {
             self.film = Some(film);
+        }
+    }
+
+    /// S3-6 (d): vzorka `S3_SIET` do odhadu toku; po [`OKNO_MERANIA_FILMU`] meranie uloží (raz za film).
+    fn vzorka_siete(&mut self, cas: u64, bajtov: u64, volne: bool) {
+        let m = &mut self.meranie_filmu;
+        if m.hotove {
+            return;
+        }
+        // prehrávač s vlastným časom od nuly (nový proces po zmene stopy pri HLS) → nový základ
+        if m.zaklad.is_none() || cas < m.posledny_cas {
+            m.zaklad = Some((Instant::now(), cas));
+        }
+        m.posledny_cas = cas;
+        let Some((t0, c0)) = m.zaklad else { return };
+        let uplynulo = Duration::from_millis(cas - c0);
+        m.odhad.vzorka(t0 + uplynulo, bajtov, volne);
+        if uplynulo >= OKNO_MERANIA_FILMU {
+            self.dokonci_meranie_filmu();
+        }
+    }
+
+    /// S3-6 (d): platné meranie na kartu (posledné 3, R431) a profil serveru len pri zmene (R432).
+    fn dokonci_meranie_filmu(&mut self) {
+        if self.meranie_filmu.hotove {
+            return;
+        }
+        let Some(meranie) = self.meranie_filmu.odhad.vysledok() else { return };
+        self.meranie_filmu.hotove = true;
+        if uloz_meranie(&self.m, &meranie).is_err() {
+            return self.chyba("meranie siete", "karta");
+        }
+        let tok = meranie.tok_bps();
+        (self.posli)(SpravaS3::Zaznam(format!(
+            "S3: meranie siete počas filmu – {}.{} Mb/s, uložené",
+            tok / 1_000_000,
+            tok / 100_000 % 10
+        )));
+        let s = (self.profil)(&self.m);
+        let m = self.m.clone();
+        let Some(k) = self.klient() else { return };
+        match posli_profil(k, &m, &s) {
+            Ok(true) => (self.posli)(SpravaS3::Zaznam("S3: profil odoslaný (nové meranie siete)".into())),
+            Ok(false) => (self.posli)(SpravaS3::Zaznam("S3: profil bez zmeny".into())),
+            Err(_) => self.chyba("profil", "server alebo karta"),
         }
     }
 
@@ -4117,6 +4208,18 @@ mod skusky {
             }
             x => panic!("{x:?}"),
         }
+        // S3-6 (d): S3_SIET každé 2 s, 1 MiB/s voľne → po 50 s meranie na kartu a profil (len pri zmene)
+        for i in 0..=30u64 {
+            let cas = 7_000 + i * 2_000;
+            let bajtov = i * 2 * 1_048_576;
+            tx.send(PrikazS3::Prehravac(format!("S3_SIET cas_ms={cas} bajtov={bajtov} volne=1"))).unwrap();
+        }
+        assert!(
+            matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: meranie siete počas filmu – 8.3 Mb/s, uložené")
+        );
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: profil odoslaný (nové meranie siete)"));
+        assert_eq!(merania(&Priecinok(d.clone())).unwrap(), vec![8_388_608]);
+        assert!(log.lock().unwrap().iter().any(|x| x.1.ends_with("/capabilities")), "profil serveru");
         // priebeh na server; nová adresa od polohy → S3_ADRESA (text skrytý v {:?})
         tx.send(PrikazS3::Prehravac("S3_PRIEBEH udalost=start poloha_ms=1000".into())).unwrap();
         tx.send(PrikazS3::Prehravac("S3_NOVA_ADRESA poloha_ms=60000".into())).unwrap();
@@ -4636,6 +4739,15 @@ mod skusky {
         assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=1 titulky=http://x"), None, "adresa nie");
         assert_eq!(zmena_z_riadku("S3_ZMENA poloha_ms=1 iny=2"), None);
         assert_eq!(zmena_z_riadku("S3_PRIEBEH poloha_ms=1"), None);
+        // S3-6 (d)
+        assert_eq!(
+            siet_z_riadku("S3_SIET cas_ms=2000 bajtov=1048576 volne=1"),
+            Some((2000, 1_048_576, true))
+        );
+        assert_eq!(siet_z_riadku("S3_SIET cas_ms=4000 bajtov=5 volne=0"), Some((4000, 5, false)));
+        assert_eq!(siet_z_riadku("S3_SIET cas_ms=4000 bajtov=5"), None);
+        assert_eq!(siet_z_riadku("S3_SIET cas_ms=x bajtov=5 volne=1"), None);
+        assert_eq!(siet_z_riadku("S3_PRIEBEH poloha_ms=1"), None);
     }
 
     #[test]

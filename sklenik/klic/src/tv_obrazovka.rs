@@ -1209,14 +1209,19 @@ fn vykonaj_s3(
 }
 
 /// Riadok prehrávača S3 smie do záznamu? Úloha a adresy (`S3_ULOHA`, `S3_USEK`, `S3_ADRESA`) nikdy; ani riadok
-/// s adresou (`://`) – obrana navyše, prehrávač ich podľa D nevypisuje.
+/// s adresou (`://`) – obrana navyše, prehrávač ich podľa D nevypisuje. `S3_SIET` (každé 2 s) len vláknu –
+/// do záznamu ide výsledok merania.
 fn riadok_prehravaca_do_zaznamu(r: &str) -> bool {
-    !r.contains("://") && (!r.starts_with("S3_") || riadok_prehravaca_pre_vlakno(r))
+    !r.contains("://")
+        && !r.starts_with("S3_SIET ")
+        && (!r.starts_with("S3_") || riadok_prehravaca_pre_vlakno(r))
 }
 
-/// Riadky prehrávača pre vlákno S3 (len čísla a id): priebeh, nová adresa, zmena stopy, ďalší diel (R437, R439).
+/// Riadky prehrávača pre vlákno S3 (len čísla a id): priebeh, nová adresa, zmena stopy, ďalší diel (R437, R439),
+/// meranie siete (S3-6 d).
 fn riadok_prehravaca_pre_vlakno(r: &str) -> bool {
     r.starts_with("S3_PRIEBEH ")
+        || r.starts_with("S3_SIET ")
         || r.starts_with("S3_NOVA_ADRESA ")
         || r.starts_with("S3_ZMENA ")
         || r.trim() == "S3_DALSI"
@@ -2868,6 +2873,9 @@ mod skusky {
         assert!(riadok_prehravaca_do_zaznamu("S3_ZMENA poloha_ms=1 zvuk=2 titulky=-"));
         assert!(riadok_prehravaca_pre_vlakno("S3_DALSI") && !riadok_prehravaca_pre_vlakno("S3_ADRESA x"));
         assert!(!riadok_prehravaca_pre_vlakno("FILM subor=s3"));
+        // S3-6 (d): meranie siete len vláknu
+        assert!(riadok_prehravaca_pre_vlakno("S3_SIET cas_ms=2000 bajtov=1048576 volne=1"));
+        assert!(!riadok_prehravaca_do_zaznamu("S3_SIET cas_ms=2000 bajtov=1048576 volne=1"));
     }
 
     /// H36: druh pohybu na Domove v riadku merania – posun v rade, zmena radu, posun obrazovky; celé kreslenie
