@@ -147,3 +147,19 @@ jobs:
           over c_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $hc -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
           over c_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $hc -qp 51 -x264-params deblock=6,6:bframes=2
           exit $zle
+      - name: Rýchlosť dekódovania (1 vlákno, informatívne)
+        shell: bash
+        run: |
+          d=target/release/examples/h264_dekoduj
+          echo "### H.264 – rýchlosť (1 vlákno) – ${{ matrix.meno }}, jadier: $(nproc)" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | obrazov | najlepší čas | obr./s |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for t in h_1080 b_1080 c_1080 c_pohyb; do
+            [ -f "toky/$t.264" ] || continue
+            najlepsi=999999
+            for k in 1 2 3; do
+              s=$(date +%s%N); n=$("$d" "toky/$t.264" /dev/null 2>&1 | grep -oE '^[0-9]+'); e=$(date +%s%N)
+              ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$najlepsi" ] && najlepsi=$ms
+            done
+            echo "| $t | $n | $najlepsi ms | $(( n * 1000 / (najlepsi > 0 ? najlepsi : 1) )) |" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
