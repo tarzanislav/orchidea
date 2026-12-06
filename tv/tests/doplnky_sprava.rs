@@ -341,3 +341,40 @@ fn prekreslenie_len_zmien() {
         }
     }
 }
+
+/// S ľavým menu Doplnkov: zoznam doplnkov za menu – žiadny text pod menu, bezpečná plocha, prekrytie.
+#[test]
+fn s_lavym_menu() {
+    use orchidea_tv::doplnky::{CastDoplnkov, menu_doplnkov};
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        for rozbalene in [false, true] {
+            let m = menu_doplnkov(st, CastDoplnkov::Spravovat, rozbalene);
+            let mut o = SpravaDoplnkov::nova(st, doplnky());
+            o.nastav_lavy_okraj(m.sirka());
+            for j in Jazyk::VSETKY {
+                let meno = format!("{} {} názvy {rozbalene}", vp.text(), j.kod());
+                let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                merat_kontrast(true);
+                let mut kr = o.kresli(&v, 1.0);
+                merat_kontrast(false);
+                let obsah: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                let texty: Vec<&Meranie> =
+                    obsah.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                assert!(texty.len() >= 3, "{meno}");
+                for t in &texty {
+                    assert!(t.x >= m.sirka() - 0.5, "{meno}: „{}“ pod menu", t.co);
+                    assert!(t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5, "{meno}: „{}“ mimo", t.co);
+                }
+                for (i, a) in texty.iter().enumerate() {
+                    for b in &texty[i + 1..] {
+                        let prekryv =
+                            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                        assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                    }
+                }
+                m.kresli_na(&mut kr, &v);
+            }
+        }
+    }
+}

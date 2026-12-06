@@ -395,3 +395,56 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// S ľavým menu Doplnkov (vlastník 6. 12. 14:08): obsah za menu – žiadny text pod menu, bezpečná plocha, popis,
+/// prekrytie, kontrast; menu len s ikonami aj s názvami, bežné aj najväčšie písmo.
+#[test]
+fn s_lavym_menu() {
+    use orchidea_tv::doplnky::{CastDoplnkov, menu_doplnkov};
+    let mut chyby = Vec::new();
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        for rozbalene in [false, true] {
+            let m = menu_doplnkov(st, CastDoplnkov::Domov, rozbalene);
+            let mut o = PrehladDoplnkov::novy(st, katalogy());
+            o.nastav_lavy_okraj(m.sirka());
+            odpovedz(&mut o);
+            for j in Jazyk::VSETKY {
+                let meno = format!("{} {} názvy {rozbalene}", vp.text(), j.kod());
+                let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                merat_kontrast(true);
+                let mut kr = o.kresli(&v, 1.0);
+                let obsah: Vec<Meranie> = kr.merania.replace(Vec::new()).unwrap_or_default();
+                m.kresli_na(&mut kr, &v);
+                merat_kontrast(false);
+                let texty: Vec<&Meranie> =
+                    obsah.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                for t in &texty {
+                    assert!(t.x >= m.sirka() - 0.5, "{meno}: „{}“ pod menu", t.co);
+                    assert!(
+                        t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                            && t.y >= TV_OKRAJ_Y - 0.5
+                            && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                        "{meno}: „{}“ mimo",
+                        t.co
+                    );
+                }
+                for (i, a) in texty.iter().enumerate() {
+                    for b in &texty[i + 1..] {
+                        let prekryv =
+                            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                        assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                    }
+                }
+                for mm in obsah.iter().chain(kr.merania.take().unwrap_or_default().iter()) {
+                    if let Some(min) = pozadovany_kontrast(&NOC, mm, true)
+                        && mm.najmensi + 1e-6 < min
+                    {
+                        chyby.push(format!("{meno}: „{}“ {:.2} : 1", mm.co, mm.najmensi));
+                    }
+                }
+            }
+        }
+    }
+    assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+}

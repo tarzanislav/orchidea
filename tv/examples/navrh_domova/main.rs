@@ -996,4 +996,53 @@ fn main() {
         m.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_kniznica_menu{pripona}.png"));
     }
+    // Doplnky s ľavým menu (vymyslené katalógy a tituly)
+    for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
+        use orchidea_tv::doplnky::{
+            CastDoplnkov, KartaDoplnku, PrehladDoplnkov, RiadokKatalogu, TvarKarty, UdalostPrehladu,
+            menu_doplnkov,
+        };
+        let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);
+        let m = menu_doplnkov(st, CastDoplnkov::Domov, false);
+        let r = |n: &str, t: TvarKarty| RiadokKatalogu {
+            nazov: n.into(),
+            tvar: t,
+            zanre: Vec::new(),
+            strankovany: false,
+        };
+        let mut o = PrehladDoplnkov::novy(
+            st,
+            vec![
+                r("Populárne filmy · Verejné filmy", TvarKarty::Plagat),
+                r("Kanály · Domáci server", TvarKarty::Stvorec),
+                r("Novinky · Verejné filmy", TvarKarty::Siroky),
+            ],
+        );
+        o.nastav_lavy_okraj(m.sirka());
+        loop {
+            let z = o.potrebne_riadky();
+            if z.is_empty() {
+                break;
+            }
+            for z in z {
+                let polozky = (0..12)
+                    .map(|i| KartaDoplnku {
+                        id: format!("{}-{i}", z.riadok),
+                        nazov: format!("Titul {}", i + 1),
+                        rok: Some(format!("{}", 2010 + i)),
+                        plagat: true,
+                    })
+                    .collect();
+                o.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec: true });
+            }
+        }
+        for (vysledky, riadok, id) in o.potrebne_plagaty() {
+            let i: usize = id.rsplit('-').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            let p = ukazka::obrazok_s3(i + riadok + 1, 120, 180);
+            o.udalost(UdalostPrehladu::Plagat { vysledky, riadok, id, plagat: p });
+        }
+        let mut k = o.kresli(&v, 1.0);
+        m.kresli_na(&mut k, &v);
+        uloz(&k.p, &var, &format!("doplnky_menu{pripona}.png"));
+    }
 }

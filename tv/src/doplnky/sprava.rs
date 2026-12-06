@@ -176,6 +176,8 @@ pub struct SpravaDoplnkov {
     prvy: usize,
     /// hlásenie pod zoznamom (chyba obnovy, uloženia)
     hlasenie: Option<ChybaDoplnku>,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
 }
 
 impl std::fmt::Debug for SpravaDoplnkov {
@@ -198,6 +200,7 @@ impl SpravaDoplnkov {
             riadok,
             prvy: 0,
             hlasenie: None,
+            lavy: TV_OKRAJ_X,
         }
     }
 
@@ -509,7 +512,7 @@ impl SpravaDoplnkov {
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+        let (x0, x1) = (self.lavy, W - TV_OKRAJ_X);
         let sirka = x1 - x0;
         // okno (akcie, potvrdenie, pridávam, poškodený zoznam) stojí samo – zoznam ani nadpis sa pod ním nekreslia
         let okno = !matches!(self.stav, Stav::Zoznam);
@@ -613,6 +616,11 @@ impl SpravaDoplnkov {
             _ => {}
         }
         k
+    }
+
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
     }
 
     /// Okno v strede: text (najviac 3 riadky) a tlačidlá pod sebou (prvé zamerané, `zamerane` = index).
