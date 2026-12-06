@@ -465,3 +465,21 @@ fn s_lavym_menu() {
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// Celý názov a rok zameranej karty vpravo v nadpise riadku (pod kompaktnou kartou býva skrátený) – rovnako ako
+/// na domove a v knižnici servera médií a v Živej TV.
+#[test]
+fn cely_nazov_zameranej_karty_v_nadpise_riadku() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
+    odpovedz(&mut o);
+    let texty = |o: &PrehladDoplnkov| {
+        merat_kontrast(true);
+        let mut kr = o.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    assert!(texty(&o).iter().any(|t| t == "Titul 0 · 2000"), "{:?}", texty(&o));
+    k(&mut o, Kluc::Vpravo);
+    assert!(texty(&o).iter().any(|t| t == "Titul s veľmi dlhým názvom pod kartou"), "{:?}", texty(&o));
+}

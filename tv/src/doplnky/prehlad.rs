@@ -803,6 +803,25 @@ impl PrehladDoplnkov {
             if !naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y {
                 let nadpis = skrat(&k, &nadpis, x1 - self.lavy, st.text);
                 k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
+                // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
+                // rovnako ako na domove a v knižnici servera médií a v Živej TV)
+                if !naznak
+                    && self.zona == Zona::Riadky
+                    && ri == self.riadok
+                    && let Stav::Polozky(p, _) = &rd.stav
+                    && let Some(karta) = p.get(rd.i)
+                {
+                    let txt = match karta.rok.as_deref() {
+                        Some(r) => format!("{} · {r}", karta.nazov),
+                        None => karta.nazov.clone(),
+                    };
+                    let od = self.lavy + k.sirka(&nadpis, st.text) + r(32.0);
+                    if x1 - od >= 4.0 * st.text.velkost {
+                        let txt = skrat(&k, &txt, x1 - od, st.text);
+                        let tw = k.sirka(&txt, st.text);
+                        k.text(&txt, x1 - tw, y + HORE * st.text.velkost, st.text, t.text_druhy);
+                    }
+                }
             }
             let ky = y + rozstup_riadkov(st.text) + r(8.0) + h * 0.0125 + 12.0;
             // stav bez kariet: text v riadku; zameraný riadok má rámik okolo neho (vždy jedno zameranie)
