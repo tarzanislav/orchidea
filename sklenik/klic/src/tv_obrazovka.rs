@@ -1199,6 +1199,42 @@ fn prehraj_prud(
 }
 
 /// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
+/// Server médií S3 (R434): vlákno siete (raz za beh procesu) a nová relácia – z dlaždice Domova (domov servera) alebo
+/// z Nastavení → Server médií (`na_nastavenia` – rovno nastavenia S3). Bez adresy relácia otvorí zadanie adresy.
+#[allow(clippy::too_many_arguments)]
+fn otvor_s3(
+    na_nastavenia: bool,
+    odosli: &mpsc::Sender<Vstup>,
+    s3_vlakno: &mut Option<mpsc::Sender<crate::s3::PrikazS3>>,
+    s3: &mut Option<crate::s3::RelaciaS3>,
+    o: &mut Obrazovka,
+    d: &Domov,
+    v: &Vzhlad,
+    st: StupnicaTv,
+) {
+    if s3_vlakno.is_none() {
+        match spusti_s3(odosli) {
+            Ok(t) => *s3_vlakno = Some(t),
+            Err(e) => println!("TV S3: {e}"),
+        }
+    }
+    if s3_vlakno.is_none() {
+        return;
+    }
+    let (r, prikazy) = if na_nastavenia {
+        crate::s3::RelaciaS3::nova_na_nastaveniach(st, o.mierka)
+    } else {
+        crate::s3::RelaciaS3::nova(st, o.mierka)
+    };
+    *s3 = Some(r);
+    let krok = crate::s3::VysledokS3 {
+        krok: crate::s3::KrokS3::Nic,
+        prikazy,
+        zaznam: vec![if na_nastavenia { "S3: otvorené (Nastavenia)" } else { "S3: otvorené" }.into()],
+    };
+    vykonaj_s3(krok, s3_vlakno.as_ref(), s3, o, d, v);
+}
+
 /// Skúška 6. 12. (vlastník: plagáty sa načítavajú dlho, „ťažko sa v tom pohybuje“): plagát neprekreslí obrazovku
 /// S3 hneď – celá obrazovka trvá na 02 X96 270–300 ms a každý plagát by zdržal ďalší kláves. Odložené plagáty sa
 /// nakreslia s nasledujúcim klávesom (jeho obraz ich už má), inak po [`PLAGATY_PO_KLAVESE`] od posledného klávesu,
@@ -1654,6 +1690,8 @@ enum KoniecNastaveni {
     ZdrojeIptv,
     /// H31: otvoriť Doplnky LÝRY (potom späť do Nastavení)
     Doplnky,
+    /// vlastník 6. 12.: Server médií – Nastavenia sa zavrú, otvorí sa relácia S3 na nastaveniach S3
+    ServerMedii,
 }
 
 /// H26: relácia Nastavení nad Domovom – vlastná slučka (klávesy, stav obrazu, obnova teploty a siete raz za 3 s,
@@ -1864,8 +1902,8 @@ fn relacia_nastaveni(
                 }
             }
             PrikazSystemu::ZdrojeIptv => return KoniecNastaveni::ZdrojeIptv,
-            // C 6. 12.: riadok „Server médií“ v Nastaveniach – otvorenie nastavení S3 zapojí F (7456956623)
-            PrikazSystemu::ServerMedii => println!("TV nastavenia: server médií – zatiaľ nezapojené"),
+            // C 6. 12.: riadok „Server médií“ v Nastaveniach → relácia S3 rovno na nastaveniach S3 (F)
+            PrikazSystemu::ServerMedii => return KoniecNastaveni::ServerMedii,
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
         }
     }
@@ -2103,6 +2141,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
+    // vlastník 6. 12.: Nastavenia → Server médií – po zatvorení Nastavení otvoriť reláciu S3 na nastaveniach S3
+    let mut s3_nastavenia = false;
     // R436: číslice ovládača a USB klávesnica → znaky pri písaní adresy servera
     let mut znaky = crate::s3::VstupZnakov::default();
     // I4 (F): vlákno IPTV (raz za beh procesu, až pri prvom otvorení Živej TV)
@@ -2476,29 +2516,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     // skratka Zdroje → Domáca sieť
                     a @ (Akcia::Spusti(Aplikacia::MedialnyServer)
                     | Akcia::OtvorZdroj(DruhZdroja::DomacaSiet)) => {
-                        if s3_vlakno.is_none() {
-                            match spusti_s3(odosli) {
-                                Ok(t) => s3_vlakno = Some(t),
-                                Err(e) => println!("TV S3: {e}"),
-                            }
+                        if matches!(a, Akcia::OtvorZdroj(_)) {
+                            println!("TV S3: otvárané zo Zdrojov (Domáca sieť)");
                         }
-                        if s3_vlakno.is_some() {
-                            let (r, prikazy) = crate::s3::RelaciaS3::nova(st, o.mierka);
-                            s3 = Some(r);
-                            let krok = crate::s3::VysledokS3 {
-                                krok: crate::s3::KrokS3::Nic,
-                                prikazy,
-                                zaznam: vec![
-                                    if matches!(a, Akcia::Spusti(_)) {
-                                        "S3: otvorené (dlaždica Domova)"
-                                    } else {
-                                        "S3: otvorené (Domáca sieť)"
-                                    }
-                                    .into(),
-                                ],
-                            };
-                            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
-                        }
+                        otvor_s3(false, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
                     }
                     // A8 (4. 12. 2026): obraz hneď vypnúť; správca systému potom ako po nečinnosti – televízor do
                     // pohotovosti cez CEC podľa `cec=`; prebudí ho ľubovoľné tlačidlo
@@ -2521,6 +2542,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             ) {
                                 KoniecNastaveni::KoniecVstupu => return Ok(()),
                                 KoniecNastaveni::Domov => break,
+                                KoniecNastaveni::ServerMedii => {
+                                    s3_nastavenia = true;
+                                    break;
+                                }
                                 KoniecNastaveni::ZdrojeIptv => {
                                     let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) else { continue };
                                     let (o2, koniec) = relacia_iptv(
@@ -2562,6 +2587,10 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         o.kresli(&d, &v);
                         for x in ine {
                             let _ = odosli.send(x);
+                        }
+                        // vlastník 6. 12.: Nastavenia → Server médií – relácia S3 na nastaveniach S3
+                        if std::mem::take(&mut s3_nastavenia) {
+                            otvor_s3(true, odosli, &mut s3_vlakno, &mut s3, &mut o, &d, &v, st);
                         }
                     }
                     // H27: len zmenená oblasť (zameranie) – nie celý Domov pri každom klávese

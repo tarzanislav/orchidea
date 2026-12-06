@@ -2468,6 +2468,8 @@ pub struct RelaciaS3 {
     mierka: f32,
     /// R444: skupina → meno služby z posledných údajov nastavení (pre obrazovku prepojenia)
     mena_sluzieb: Vec<(String, String)>,
+    /// vlastník 6. 12.: otvorené z Nastavení → Server médií – po spojení rovno nastavenia S3 (nie domov servera)
+    na_nastavenia: bool,
 }
 
 /// Výsledok kroku relácie.
@@ -2496,11 +2498,23 @@ impl RelaciaS3 {
                 hladanie: None,
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
+                na_nastavenia: false,
                 stupnica,
                 mierka,
             },
             vec![PrikazS3::Stav],
         )
+    }
+
+    /// Vlastník 6. 12.: Nastavenia → Server médií – adresa, odhlásenie, jazyky. Bez adresy zadanie adresy, bez
+    /// párovania párovanie (ako dlaždica), potom rovno nastavenia S3; Späť z nich zavrie reláciu.
+    pub fn nova_na_nastaveniach(
+        stupnica: orchidea_vzhlad::miery::StupnicaTv,
+        mierka: f32,
+    ) -> (RelaciaS3, Vec<PrikazS3>) {
+        let (mut r, p) = RelaciaS3::nova(stupnica, mierka);
+        r.na_nastavenia = true;
+        (r, p)
     }
 
     /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov).
@@ -2815,7 +2829,8 @@ impl RelaciaS3 {
                     self.obrazovka,
                     ObrazovkaS3::Ziadna | ObrazovkaS3::Adresa(_) | ObrazovkaS3::Parovanie(_)
                 ) {
-                    v.prikazy.extend([PrikazS3::Profil, PrikazS3::Domov]);
+                    let ciel = if self.na_nastavenia { PrikazS3::Nastavenia } else { PrikazS3::Domov };
+                    v.prikazy.extend([PrikazS3::Profil, ciel]);
                 }
             }
             SpravaS3::Parovanie(u) => {
@@ -2904,6 +2919,17 @@ impl RelaciaS3 {
                     ObrazovkaS3::Kniznica(_) => {
                         let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
                         self.otvor(ObrazovkaS3::Nastavenia(Box::new(n)), &mut v);
+                    }
+                    // vlastník 6. 12.: z Nastavení → Server médií – nastavenia S3 ako prvá obrazovka relácie
+                    ObrazovkaS3::Ziadna | ObrazovkaS3::Adresa(_) | ObrazovkaS3::Parovanie(_)
+                        if self.na_nastavenia =>
+                    {
+                        self.na_nastavenia = false;
+                        v.zaznam.push("S3: nastavenia (z Nastavení)".into());
+                        let n = orchidea_tv::s3::NastaveniaS3::nove(self.stupnica, *u);
+                        self.spat.clear();
+                        self.obrazovka = ObrazovkaS3::Nastavenia(Box::new(n));
+                        v.krok = KrokS3::Kresli;
                     }
                     _ => {}
                 }
@@ -4796,6 +4822,32 @@ mod skusky {
         assert_eq!(jazyk_z_predvolieb(&j, KLUCE_JAZYKA_ZVUKU), Some("cs".into()));
         assert!(!nastav_jazyk(&mut j, KLUCE_JAZYKA_TITULKOV, Json::Null), "neznámy kľúč sa nepridáva");
         assert!(!nastav_jazyk(&mut Json::Pole(vec![]), KLUCE_JAZYKA_ZVUKU, Json::Null));
+    }
+
+    /// Vlastník 6. 12.: Nastavenia → Server médií – bez adresy zadanie adresy; spárovaný → profil a rovno
+    /// nastavenia S3 (nie domov servera); Späť z nich zavrie reláciu.
+    #[test]
+    fn relacia_z_nastaveni_systemu() {
+        use orchidea_tv::Kluc;
+        let st = stupnica();
+        let (mut r, p) = RelaciaS3::nova_na_nastaveniach(st, 1.0);
+        assert_eq!(p, vec![PrikazS3::Stav]);
+        let v = r.sprava(SpravaS3::Stav { server: false, sparovane: false });
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Adresa(_)) && v.krok == KrokS3::Kresli);
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Nastavenia]);
+        let v = r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert_eq!(v.krok, KrokS3::Kresli);
+        assert!(v.zaznam.iter().any(|z| z == "S3: nastavenia (z Nastavení)"));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)) && r.spat.is_empty());
+        // ďalšie údaje nastavení (napr. po zmene jazyka) obrazovku neotvárajú znova
+        r.sprava(SpravaS3::Nastavenia(Box::default()));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Nastavenia(_)));
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Zavriet);
+        // bežná relácia (dlaždica) ide po spojení na domov servera
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        let v = r.sprava(SpravaS3::Stav { server: true, sparovane: true });
+        assert_eq!(v.prikazy, vec![PrikazS3::Profil, PrikazS3::Domov]);
     }
 
     #[test]
