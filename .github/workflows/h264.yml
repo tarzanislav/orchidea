@@ -160,7 +160,9 @@ jobs:
         shell: bash
         run: |
           zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
-          curl -sSfL --retry 3 "$zaklad/" -o zoznam.html || true
+          : > zoznam.html
+          kod=$(curl -sSL --retry 3 -A "Mozilla/5.0" -o zoznam.html -w '%{http_code}' "$zaklad/" || true)
+          echo "HTTP $kod, $(wc -c < zoznam.html) B"
           grep -oiE '[A-Za-z0-9_.-]+\.zip' zoznam.html | sort -u > zoznam.txt || true
           echo "tokov v zozname: $(wc -l < zoznam.txt)"
           # rozbor stránky (diagnostika, kým sa ustáli formát zoznamu)
