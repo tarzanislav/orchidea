@@ -742,6 +742,34 @@ fn prijmi_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvErro
     r
 }
 
+/// Poistka (skúška IPTV na 02, 6. 12. 13:57 – po chybe prehrávača čierna obrazovka a nefungoval ani Domov): prehrávač,
+/// ktorý po Stop, Domov alebo chybe (`FILM_CHYBA`) neskončí do tohto času, relácia ukončí – zoznam staníc alebo
+/// detail sa vráti a ovládač funguje.
+const POISTKA_PREHRAVACA: Duration = Duration::from_secs(3);
+
+/// Príjem v slučke prehrávača s termínom poistky: `Err(true)` = termín poistky prešiel, `Err(false)` = kanál zavretý.
+fn prijmi_s_poistkou(
+    vstup: &mpsc::Receiver<Vstup>,
+    zastavit_od: Option<std::time::Instant>,
+) -> Result<Vstup, bool> {
+    match zastavit_od {
+        Some(t) => match prijmi_do(
+            vstup,
+            (t + POISTKA_PREHRAVACA).saturating_duration_since(std::time::Instant::now()),
+        ) {
+            Ok(x) => Ok(x),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(true),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(false),
+        },
+        None => prijmi(vstup).map_err(|_| false),
+    }
+}
+
+/// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`).
+fn chyba_prehravaca(r: &str) -> bool {
+    r.starts_with("FILM_CHYBA")
+}
+
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
     // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
@@ -1067,37 +1095,56 @@ fn prehraj_prud(
         let _ = writeln!(w, "{}", ovladac::riadok(ovladac::Prikaz::Stop));
     };
     let mut koniec_vstupu = false;
+    // poistka: od Stop/Späť/Domov alebo chyby prehrávača
+    let mut zastavit_od: Option<std::time::Instant> = None;
     loop {
-        // číslo stanice: čaká sa najviac do termínu výberu
+        if zastavit_od.is_some_and(|t| t.elapsed() >= POISTKA_PREHRAVACA) {
+            println!("TV IPTV: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+            let _ = dieta.kill();
+            zastavit_od = None;
+        }
+        // číslo stanice: čaká sa najviac do termínu výberu; poistka: najviac do jej termínu (kontrola hore)
+        let poistka = zastavit_od.map(|t| t + POISTKA_PREHRAVACA);
         let prijate = match r.termin() {
-            Some(t) => match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let k = r.cas_vyprsal(std::time::Instant::now());
-                    // panel čísla nad obrazom skryť (D 80b046d)
-                    let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
-                    for z in k.zaznam {
-                        println!("TV {z}");
+            Some(t) if poistka.is_none_or(|p| t <= p) => {
+                match prijmi_do(vstup, t.saturating_duration_since(std::time::Instant::now())) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let k = r.cas_vyprsal(std::time::Instant::now());
+                        // panel čísla nad obrazom skryť (D 80b046d)
+                        let _ = writeln!(vstup_prehravaca, "{}", lyra_prud::riadok_cisla(None));
+                        for z in k.zaznam {
+                            println!("TV {z}");
+                        }
+                        for p in k.prikazy {
+                            let _ = vlakno.send(p);
+                        }
+                        if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                            && let Some(kr) = r.kresli(v)
+                        {
+                            o.prenes(&kr);
+                        }
+                        continue;
                     }
-                    for p in k.prikazy {
-                        let _ = vlakno.send(p);
-                    }
-                    if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
-                        && let Some(kr) = r.kresli(v)
-                    {
-                        o.prenes(&kr);
-                    }
-                    continue;
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+                    Ok(x) => Ok(x),
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+            }
+            _ => match prijmi_s_poistkou(vstup, zastavit_od) {
+                Err(true) => continue,
+                Err(false) => Err(mpsc::RecvError),
                 Ok(x) => Ok(x),
             },
-            None => prijmi(vstup),
         };
         let tlacidlo = match prijate {
             Ok(Vstup::Prehravac(riadok)) => {
                 // adresy nikdy do záznamu (prehrávač ich podľa D nevypisuje – obrana navyše)
                 if !riadok.contains("://") {
                     println!("TV {riadok}");
+                }
+                // chyba prehrávača: zastaviť a vrátiť zoznam staníc (poistka, ak neskončí sám)
+                if chyba_prehravaca(&riadok) {
+                    stop(&mut vstup_prehravaca);
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
                 }
                 // rádio: obrazovku má relácia – zoznam staníc
                 if riadok.trim() == "PRUD_LEN_ZVUK" && obraz_radia.is_none() {
@@ -1118,6 +1165,7 @@ fn prehraj_prud(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 stop(&mut vstup_prehravaca);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
                 continue;
             }
             // prepnutie stanice: úloha ďalšej stanice tomu istému prehrávaču (obrazovku rádia uvoľniť)
@@ -1178,6 +1226,7 @@ fn prehraj_prud(
             Tlacidlo::Predosly | Tlacidlo::Dole | Tlacidlo::StranaDole => -1,
             Tlacidlo::Spat | Tlacidlo::Stop | Tlacidlo::Domov => {
                 stop(&mut vstup_prehravaca);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
                 continue;
             }
             t => {
@@ -1198,7 +1247,6 @@ fn prehraj_prud(
     koniec_vstupu
 }
 
-/// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
 /// Server médií S3 (R434): vlákno siete (raz za beh procesu) a nová relácia – z dlaždice Domova (domov servera) alebo
 /// z Nastavení → Server médií (`na_nastavenia` – rovno nastavenia S3). Bez adresy relácia otvorí zadanie adresy.
 #[allow(clippy::too_many_arguments)]
@@ -1247,6 +1295,7 @@ fn termin_plagatov(posledny_vstup: std::time::Instant, posledne: std::time::Inst
     (posledny_vstup + PLAGATY_PO_KLAVESE).max(posledne + PLAGATY_NAJCASTEJSIE)
 }
 
+/// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
 fn vykonaj_s3(
     v: crate::s3::VysledokS3,
     vlakno: Option<&mpsc::Sender<crate::s3::PrikazS3>>,
@@ -1419,11 +1468,27 @@ fn prehraj_s3(
     let posli = |w: &mut std::process::ChildStdin, p: ovladac::Prikaz| {
         let _ = writeln!(w, "{}", ovladac::riadok(p));
     };
+    // poistka: od Stop, Domov alebo chyby prehrávača
+    let mut zastavit_od: Option<std::time::Instant> = None;
     loop {
-        match prijmi(vstup) {
+        let prijate = match prijmi_s_poistkou(vstup, zastavit_od) {
+            Err(true) => {
+                println!("TV S3: prehrávač neskončil do 3 s po Stop alebo chybe – ukončený (poistka)");
+                let _ = dieta.kill();
+                zastavit_od = None;
+                continue;
+            }
+            Err(false) => Err(mpsc::RecvError),
+            Ok(x) => Ok(x),
+        };
+        match prijate {
             Ok(Vstup::Prehravac(r)) => {
                 if riadok_prehravaca_do_zaznamu(&r) {
                     println!("TV {r}");
+                }
+                if chyba_prehravaca(&r) {
+                    posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
                 }
                 if riadok_prehravaca_pre_vlakno(&r)
                     && let Some(t) = vlakno
@@ -1435,6 +1500,10 @@ fn prehraj_s3(
             // R443: surové klávesy – prehrávač ich rozdelí medzi OSD a príkazy (bez roviny OSD len príkazy)
             Ok(Vstup::Tlacidlo(t)) => {
                 let _ = writeln!(vstup_prehravaca, "{}", riadok_tlacidla_pre_prehravac(t));
+                // Domov a Stop film vždy zastavia – keď prehrávač neodpovedá, poistka
+                if matches!(t, Tlacidlo::Domov | Tlacidlo::Stop) {
+                    zastavit_od.get_or_insert_with(std::time::Instant::now);
+                }
             }
             Ok(Vstup::Klaves(k)) => {
                 let _ = writeln!(vstup_prehravaca, "KLAVES {k}");
@@ -1455,6 +1524,7 @@ fn prehraj_s3(
             Ok(Vstup::S3(crate::s3::SpravaS3::Film(u))) => {
                 dalsia = Some(u);
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
             Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
@@ -1462,6 +1532,7 @@ fn prehraj_s3(
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
                 posli(&mut vstup_prehravaca, ovladac::Prikaz::Stop);
+                zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
         }
     }
@@ -3007,6 +3078,20 @@ mod skusky {
             let (r, m, d) = datum_z_dni(dni);
             assert_eq!(dni_z_datumu(r, m, d), dni);
         }
+    }
+
+    #[test]
+    fn poistka_prehravaca() {
+        assert!(chyba_prehravaca("FILM_CHYBA dekodér: Invalid argument (os error 22)"));
+        assert!(!chyba_prehravaca("FILM_ZVUK kodek=aac ramcov=0"));
+        // termín poistky: bez Stop sa čaká bez obmedzenia, po Stop najviac POISTKA_PREHRAVACA
+        let (tx, rx) = mpsc::channel::<Vstup>();
+        let t0 = Instant::now() - POISTKA_PREHRAVACA;
+        assert_eq!(prijmi_s_poistkou(&rx, Some(t0)).err(), Some(true));
+        tx.send(Vstup::Koniec).unwrap();
+        assert!(matches!(prijmi_s_poistkou(&rx, None), Ok(Vstup::Koniec)));
+        drop(tx);
+        assert_eq!(prijmi_s_poistkou(&rx, None).err(), Some(false));
     }
 
     #[test]
