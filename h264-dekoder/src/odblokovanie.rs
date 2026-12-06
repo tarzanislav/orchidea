@@ -260,6 +260,53 @@ fn filtruj(s: &mut [u8], i: usize, krok: usize, bs: u8, alfa: i32, beta: i32, tc
     }
 }
 
+/// Filtrovanie 16 vzoriek hrany jasu naraz (8.7.2.3, 8.7.2.4) bez vetvenia po vzorkách – prekladač to
+/// vektorizuje (16 dráh po 16 bitoch). `v` = riadky p3, p2, p1, p0, q0, q1, q2, q3 kolmo na hranu, `bs` a `tc0`
+/// po vzorkách (tC0 = 0 pri bS 0 a 4). Výsledok je po vzorkách totožný s [`filtruj`].
+#[allow(clippy::needless_range_loop)]
+fn filtruj_jas_16(v: &mut [[i16; 16]; 8], bs: &[i16; 16], tc0: &[i16; 16], alfa: i16, beta: i16) {
+    let silny_prah = (alfa >> 2) + 2;
+    for x in 0..16 {
+        let (p3, p2, p1, p0) = (v[0][x], v[1][x], v[2][x], v[3][x]);
+        let (q0, q1, q2, q3) = (v[4][x], v[5][x], v[6][x], v[7][x]);
+        let filtrovat = bs[x] > 0 && (p0 - q0).abs() < alfa && (p1 - p0).abs() < beta && (q1 - q0).abs() < beta;
+        let (ap, aq) = ((p2 - p0).abs() < beta, (q2 - q0).abs() < beta);
+        // bS < 4
+        let t0 = tc0[x];
+        let tc = t0 + i16::from(ap) + i16::from(aq);
+        let d = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).clamp(-tc, tc);
+        let (p0n, q0n) = ((p0 + d).clamp(0, 255), (q0 - d).clamp(0, 255));
+        let pq = (p0 + q0 + 1) >> 1;
+        let p1n = if ap { (p1 + ((p2 + pq - (p1 << 1)) >> 1).clamp(-t0, t0)).clamp(0, 255) } else { p1 };
+        let q1n = if aq { (q1 + ((q2 + pq - (q1 << 1)) >> 1).clamp(-t0, t0)).clamp(0, 255) } else { q1 };
+        // bS 4
+        let silne = (p0 - q0).abs() < silny_prah;
+        let (sp, sq) = (ap && silne, aq && silne);
+        let p0s = if sp { (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3 } else { (2 * p1 + p0 + q1 + 2) >> 2 };
+        let p1s = if sp { (p2 + p1 + p0 + q0 + 2) >> 2 } else { p1 };
+        let p2s = if sp { (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3 } else { p2 };
+        let q0s = if sq { (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3 } else { (2 * q1 + q0 + p1 + 2) >> 2 };
+        let q1s = if sq { (p0 + q0 + q1 + q2 + 2) >> 2 } else { q1 };
+        let q2s = if sq { (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3 } else { q2 };
+        let stvorka = bs[x] >= 4;
+        let vyber = |n: i16, silny: i16, povodny: i16| {
+            if !filtrovat {
+                povodny
+            } else if stvorka {
+                silny
+            } else {
+                n
+            }
+        };
+        v[1][x] = vyber(p2, p2s, p2);
+        v[2][x] = vyber(p1n, p1s, p1);
+        v[3][x] = vyber(p0n, p0s, p0);
+        v[4][x] = vyber(q0n, q0s, q0);
+        v[5][x] = vyber(q1n, q1s, q1);
+        v[6][x] = vyber(q2, q2s, q2);
+    }
+}
+
 /// Prahy α, β a tC0 pre bS 1–3.
 type Prahy = (i32, i32, [i32; 3]);
 
@@ -336,20 +383,40 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
                 if bs == [0; 4] {
                     continue;
                 }
-                // jas
+                // jas: 16 vzoriek hrany naraz – riadky p3 … q3 kolmo na hranu (pri zvislej hrane transponované)
                 let (alfa, beta, tc0) = prahy(p.qp, q.qp, par);
-                for i in 0..16 {
-                    let b = bs[i / 4];
-                    if b == 0 {
-                        continue;
+                let bsl: [i16; 16] = std::array::from_fn(|i| i16::from(bs[i / 4]));
+                let tcl: [i16; 16] = std::array::from_fn(|i| match bs[i / 4] {
+                    b @ 1..=3 => tc0[b as usize - 1] as i16,
+                    _ => 0,
+                });
+                let mut v = [[0i16; 16]; 8];
+                if zvisla {
+                    let x0 = mx * 16 + e * 4 - 4;
+                    for (i, riadok) in s.y[(my * 16) * w..].chunks_exact(w).take(16).enumerate() {
+                        for (r, vr) in v.iter_mut().enumerate() {
+                            vr[i] = i16::from(riadok[x0 + r]);
+                        }
                     }
-                    let (idx, krok) = if zvisla {
-                        ((my * 16 + i) * w + mx * 16 + e * 4, 1)
-                    } else {
-                        ((my * 16 + e * 4) * w + mx * 16 + i, w)
-                    };
-                    let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
-                    filtruj(&mut s.y, idx, krok, b, alfa, beta, t, false);
+                    filtruj_jas_16(&mut v, &bsl, &tcl, alfa as i16, beta as i16);
+                    for (i, riadok) in s.y[(my * 16) * w..].chunks_exact_mut(w).take(16).enumerate() {
+                        for (r, vr) in v.iter().enumerate().take(7).skip(1) {
+                            riadok[x0 + r] = vr[i] as u8;
+                        }
+                    }
+                } else {
+                    let i0 = (my * 16 + e * 4 - 4) * w + mx * 16;
+                    for (r, vr) in v.iter_mut().enumerate() {
+                        for (d, &z) in vr.iter_mut().zip(&s.y[i0 + r * w..i0 + r * w + 16]) {
+                            *d = i16::from(z);
+                        }
+                    }
+                    filtruj_jas_16(&mut v, &bsl, &tcl, alfa as i16, beta as i16);
+                    for (r, vr) in v.iter().enumerate().take(7).skip(1) {
+                        for (d, &z) in s.y[i0 + r * w..i0 + r * w + 16].iter_mut().zip(vr) {
+                            *d = z as u8;
+                        }
+                    }
                 }
                 // farba 4:2:0: hrany jasu 0 a 8 zodpovedajú hranám farby 0 a 4
                 if e % 2 == 1 {
@@ -612,6 +679,52 @@ mod skusky {
         assert!(ALFA.windows(2).all(|w| w[0] <= w[1]) && BETA.windows(2).all(|w| w[0] <= w[1]));
         assert!(TC0.windows(2).all(|w| (0..3).all(|i| w[0][i] <= w[1][i])));
         assert!(TC0.iter().all(|t| t[0] <= t[1] && t[1] <= t[2]));
+    }
+
+    /// Filter 16 vzoriek naraz sa zhoduje s filtrom po vzorkách pre všetky bS, prahy a náhodné okolie.
+    #[test]
+    fn jas_16_ako_po_vzorkach() {
+        let mut x: u32 = 12345;
+        let mut nahodne = |m: u32| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 16) % m
+        };
+        for kolo in 0..4000 {
+            let ia = nahodne(52) as usize;
+            let ib = nahodne(52) as usize;
+            let (alfa, beta) = (i32::from(ALFA[ia]), i32::from(BETA[ib]));
+            // vzorky blízko seba (aby sa filtrovalo) aj náhodné
+            let zaklad = nahodne(256) as i32;
+            let rozptyl = [2, 6, 20, 256][kolo % 4];
+            let mut stlpce = [[0u8; 8]; 16];
+            for c in stlpce.iter_mut() {
+                for v in c.iter_mut() {
+                    *v = (zaklad + nahodne(rozptyl) as i32 - rozptyl as i32 / 2).clamp(0, 255) as u8;
+                }
+            }
+            let bs: [u8; 16] = std::array::from_fn(|_| nahodne(5) as u8);
+            let mut tc = [0i16; 16];
+            let mut bsl = [0i16; 16];
+            let mut v = [[0i16; 16]; 8];
+            let mut ocak = stlpce;
+            for k in 0..16 {
+                let t = if bs[k] > 0 && bs[k] < 4 { i32::from(TC0[ia][bs[k] as usize - 1]) } else { 0 };
+                tc[k] = t as i16;
+                bsl[k] = i16::from(bs[k]);
+                for r in 0..8 {
+                    v[r][k] = i16::from(stlpce[k][r]);
+                }
+                if bs[k] > 0 {
+                    filtruj(&mut ocak[k], 4, 1, bs[k], alfa, beta, t, false);
+                }
+            }
+            filtruj_jas_16(&mut v, &bsl, &tc, alfa as i16, beta as i16);
+            for k in 0..16 {
+                for r in 0..8 {
+                    assert_eq!(v[r][k], i16::from(ocak[k][r]), "kolo {kolo}, stĺpec {k}, riadok {r}, bS {}", bs[k]);
+                }
+            }
+        }
     }
 
     /// Silný filter (bS 4) vyhladí schod pod prahom α.
