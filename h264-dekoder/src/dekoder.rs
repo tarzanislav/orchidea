@@ -397,6 +397,8 @@ pub struct Dekoder {
     /// POC vstupného obrazu I bez IDR: obrazy s menším POC (vedúce, odkazujú na chýbajúce obrazy) sa nevydajú
     vstup_poc: Option<i32>,
     preskakovat_nereferencne: bool,
+    /// ladiaci výpis štruktúry obrazov a zoznamov referencií na stderr (premenná ORCHIDEA_H264_LADENIE)
+    ladenie: bool,
     id_paketu: Option<u64>,
     chyby: Arc<Mutex<Chyby>>,
 }
@@ -474,6 +476,7 @@ impl Dekoder {
             cakat_na_vstup: false,
             vstup_poc: None,
             preskakovat_nereferencne: false,
+            ladenie: std::env::var_os("ORCHIDEA_H264_LADENIE").is_some(),
             id_paketu: None,
             chyby: Arc::new(Mutex::new(Chyby::default())),
         }
@@ -657,10 +660,38 @@ impl Dekoder {
                 self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
             }
         }
+        if self.ladenie {
+            eprintln!(
+                "REZ frame_num={} pole={} spodne={} typ={:?} ref_idc={} idr={} prvy_mb={} poc_lsb={} ref={:?}",
+                hl.frame_num,
+                u8::from(hl.pole),
+                u8::from(hl.spodne_pole),
+                hl.typ,
+                hl.nal.ref_idc,
+                u8::from(hl.nal.je_idr()),
+                hl.prvy_mb,
+                hl.poc_lsb,
+                hl.referencii
+            );
+        }
         let zoznamy = match hl.typ {
             TypRezu::I | TypRezu::Si => [Vec::new(), Vec::new()],
             _ => {
                 let l = self.sprava.zoznamy(&hl, &sps)?;
+                if self.ladenie {
+                    for (k, z) in l.iter().enumerate() {
+                        let t: Vec<String> = z
+                            .iter()
+                            .map(|o| {
+                                o.map_or("-".into(), |o| {
+                                    let p = o.parita.map_or("", |p| ["h", "d"][p]);
+                                    format!("{}{p}:{}", o.id, o.poc)
+                                })
+                            })
+                            .collect();
+                        eprintln!("  L{k} {}", t.join(" "));
+                    }
+                }
                 l.map(|z| {
                     z.iter()
                         .map(|o| {
