@@ -18,6 +18,7 @@ use orchidea_hevc::{
 use orchidea_jadro::{Chyba, Vysledok};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -74,6 +75,8 @@ struct Spolocne {
     statistika: Mutex<Statistika>,
     dokoncene: Mutex<usize>,
     zmena: Condvar,
+    /// rozpracované a čakajúce obrazy sa zrušia (dekodér sa zahadzuje – reset, koniec prehrávania)
+    zrusene: Arc<AtomicBool>,
 }
 
 fn zamkni<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,6 +138,14 @@ pub struct Dekoder {
 impl Default for Dekoder {
     fn default() -> Self {
         Self::novy()
+    }
+}
+
+/// Zahodenie dekodéra (reset, koniec prehrávania) nečaká na dokončenie rozpracovaných obrazov – zruší ich a vlákna
+/// skončia hneď po aktuálnom CTB.
+impl Drop for Dekoder {
+    fn drop(&mut self) {
+        self.zrus_rozpracovane();
     }
 }
 
@@ -219,7 +230,9 @@ impl Dekoder {
     /// Dekodér na prehrávanie: bez overovania odtlačkov MD5; obrazy pred prvým IRAP sa preskočia (vstup do toku
     /// v strede, napr. živé vysielanie – bez sivých obrazov z chýbajúcich referencií).
     pub fn na_prehravanie() -> Dekoder {
-        Dekoder { overovat_odtlacky: false, cakat_na_irap: true, ..Self::novy() }
+        let mut d = Self::novy();
+        (d.overovat_odtlacky, d.cakat_na_irap) = (false, true);
+        d
     }
 
     /// Preskakovať obrazy pred prvým IRAP (predvolene len [`Dekoder::na_prehravanie`]).
@@ -261,6 +274,12 @@ impl Dekoder {
             zamkni(&self.spolocne.statistika).chyby.push(e.to_string());
         }
         std::mem::take(&mut self.vystup)
+    }
+
+    /// Zruší rozpracované a čakajúce obrazy (rýchly reset): pracovné vlákna ich nedokončia, zostatok sa doplní
+    /// strednou hodnotou. Dekodér sa potom už nepoužíva (zavolá sa aj pri jeho zahodení).
+    pub fn zrus_rozpracovane(&self) {
+        self.spolocne.zrusene.store(true, Ordering::Relaxed);
     }
 
     /// Koniec toku: dokončí posledný obraz, počká na všetky rozpracované a vydá všetky zostávajúce.
@@ -608,16 +627,23 @@ impl Drop for Strazca<'_> {
 fn vykonaj(u: Uloha, rezerva: &mut Option<StavObrazu>, spolocne: &Spolocne) {
     let meranie = etapy::meraj(Etapa::Ostatne);
     let strazca = Strazca { ciel: &u.ciel, spolocne };
-    let chyby = match std::panic::catch_unwind(AssertUnwindSafe(|| dekoduj_obraz(&u, rezerva))) {
-        Ok(chyby) => chyby,
-        Err(_) => {
-            *rezerva = None;
-            vec![format!("HEVC dekodér: vnútorná chyba pri dekódovaní obrazu POC {}", u.ciel.poc)]
+    let zrusene = || spolocne.zrusene.load(Ordering::Relaxed);
+    // zrušený dekodér: čakajúci obraz sa nedekóduje (strážca ho doplní, aby naň nikto nečakal)
+    let chyby = if zrusene() {
+        Vec::new()
+    } else {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| dekoduj_obraz(&u, rezerva, &spolocne.zrusene))) {
+            Ok(chyby) => chyby,
+            Err(_) => {
+                *rezerva = None;
+                vec![format!("HEVC dekodér: vnútorná chyba pri dekódovaní obrazu POC {}", u.ciel.poc)]
+            }
         }
     };
+    let chyby = if zrusene() { Vec::new() } else { chyby };
     u.ciel.dopln();
     // odtlačok obrazu (D.3.19): MD5, CRC alebo kontrolný súčet každej zložky
-    let zhoda = if u.overovat {
+    let zhoda = if u.overovat && !zrusene() {
         let _m = etapy::meraj(Etapa::Odtlacok);
         u.odtlacky.first().map(|o| over_odtlacok(o, &u.ciel.obraz))
     } else {
@@ -659,7 +685,7 @@ fn rez_filtra(s: &SegmentUlohy) -> RezFiltra {
     }
 }
 
-fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
+fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>, zrusene: &Arc<AtomicBool>) -> Vec<String> {
     let g = &u.geometria;
     let mut stav = match rezerva.take() {
         Some(mut s) => {
@@ -686,6 +712,7 @@ fn dekoduj_obraz(u: &Uloha, rezerva: &mut Option<StavObrazu>) -> Vec<String> {
     stav.info.cr_qp_offset = u.pps.cr_qp_offset;
     stav.info.cez_dlazdice = u.pps.dlazdice.as_ref().is_none_or(|d| d.filter_cez_dlazdice);
     stav.ciel = Some(u.ciel.clone());
+    stav.zrusene = Some(zrusene.clone());
     if u.riadkov > 1
         && let [s] = &u.segmenty[..]
         && riadky::vhodny(g, &u.pps, 1, &s.rez, s.podprudy.len())
