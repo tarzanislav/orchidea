@@ -63,14 +63,15 @@ jobs:
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           zle=0
           over() {
-            m=$1; shift
-            ffmpeg $z "$@" -pix_fmt yuv420p "toky/$m.264"
-            ffmpeg -hide_banner -loglevel error -y -i "toky/$m.264" -f rawvideo -pix_fmt yuv420p "toky/$m.ref"
-            if n=$("$d" "toky/$m.264" "toky/$m.yuv" 2>&1) && cmp -s "toky/$m.yuv" "toky/$m.ref"; then
-              echo "| $m | $n | zhoda |" >> "$GITHUB_STEP_SUMMARY"
+            local t=$1
+            shift
+            ffmpeg $z "$@" -pix_fmt yuv420p "toky/$t.264"
+            ffmpeg -hide_banner -loglevel error -y -i "toky/$t.264" -f rawvideo -pix_fmt yuv420p "toky/$t.ref"
+            if n=$("$d" "toky/$t.264" "toky/$t.yuv" 2>&1) && cmp -s "toky/$t.yuv" "toky/$t.ref"; then
+              echo "| $t | $n | zhoda |" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "| $m | $n | **NEZHODA** |" >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::$m: nezhoda s FFmpeg"
+              echo "| $t | $n | **NEZHODA** |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$t: nezhoda s FFmpeg"
               zle=1
             fi
           }
