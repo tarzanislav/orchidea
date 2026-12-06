@@ -30,8 +30,8 @@
 //!   A #27 7378396046), profil tejto krabičky z karty ([`profil_krabicky`]), odoslanie profilu serveru **len pri
 //!   zmene** ([`posli_profil`] – odtlačok CRC-32 zariadenia a JSON v slote `profil`; karta sa počas siete
 //!   nedrží pripojená, lebo obnova tokenov ju otvára sama) a plagát pre obrazovky C ([`stiahni_plagat`] –
-//!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; zatiaľ originál, lebo
-//!   zmenšený náhľad servera je WebP); [`plagat_pre_ziadost`] pre žiadosti obrazoviek C.
+//!   `lyra_s3::Klient::adresa_obrazka` + `otvor`, dekódovanie `tv::s3::plagat_z_bajtov`; od 6. 12. zmenšený
+//!   náhľad servera vo WebP `?w=`, pri chybe originál); [`plagat_pre_ziadost`] pre žiadosti obrazoviek C.
 //! - **R433 vlákno S3** ([`spusti_vlakno`]) – sieť mimo slučky obrazovky: príkazy ([`PrikazS3`]) dnu, správy
 //!   ([`SpravaS3`] – priamo udalosti obrazoviek C) von cez funkciu hostiteľa (ten ich vloží do svojho jediného
 //!   kanála). Párovanie sa pýta servera podľa jeho `interval` len kým nepríde iný príkaz; inak vlákno spí na
@@ -1075,19 +1075,27 @@ pub fn posli_profil(
 /// Najväčší obrázok zo servera (originál plagátu JPEG má stovky kB až jednotky MB).
 const NAJVIAC_BAJTOV_OBRAZKA: usize = 8 << 20;
 
-/// R432: plagát alebo pozadie položky pre obrazovky C (`AkciaS3` žiada obrázok, hostiteľ ho stiahne). Server
-/// zmenšuje len do WebP (`?w=`), ktorý ešte nedekódujeme → zatiaľ originál a zmenšenie u nás (`plagat_z_bajtov`,
-/// Lanczos). Chyba neobsahuje adresu.
+/// Krok šírky zmenšeného obrázka zo servera (rovnaké šírky = server ich môže mať v pamäti).
+const KROK_SIRKY_OBRAZKA: usize = 40;
+
+/// R432: plagát alebo pozadie položky pre obrazovky C (`AkciaS3` žiada obrázok, hostiteľ ho stiahne). Skúška 6. 12.:
+/// originály (stovky kB až MB) sa na 02 načítavali veľmi pomaly → `zmensene`: server zmenší do WebP (`?w=` – šírka
+/// nahor na [`KROK_SIRKY_OBRAZKA`]), dekóduje náš `formaty` (VP8/VP8L, 3. 12.); inak originál a zmenšenie u nás
+/// (`plagat_z_bajtov`, Lanczos). Chyba neobsahuje adresu.
 pub fn stiahni_plagat(
     klient: &mut lyra_s3::Klient,
     odkaz: &str,
     sirka: usize,
+    zmensene: bool,
 ) -> Result<orchidea_tv::s3::Plagat, String> {
-    let url = klient.adresa_obrazka(odkaz, None).map_err(|e| e.to_string())?;
+    let w = zmensene
+        .then(|| sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA)
+        .and_then(|w| u32::try_from(w).ok());
+    let url = klient.adresa_obrazka(odkaz, w).map_err(|e| e.to_string())?;
     let mut o = klient.otvor(&url, orchidea_siet::http::Metoda::Get, None).map_err(|e| e.to_string())?;
     let b = o.cele(NAJVIAC_BAJTOV_OBRAZKA).map_err(|e| e.to_string())?;
     orchidea_tv::s3::plagat_z_bajtov(&b, sirka)
-        .ok_or_else(|| format!("S3: obrázok sa nedá dekódovať ({} kB, WebP zatiaľ nie)", b.len() / 1024))
+        .ok_or_else(|| format!("S3: obrázok sa nedá dekódovať ({} kB)", b.len() / 1024))
 }
 
 /// R432: obrázok podľa žiadosti obrazovky C (`DomovS3` aj `DetailS3::potrebne_obrazky`). `mierka` = šírka výstupu
@@ -1096,9 +1104,10 @@ pub fn plagat_pre_ziadost(
     klient: &mut lyra_s3::Klient,
     z: &orchidea_tv::s3::ZiadostObrazka,
     mierka: f32,
+    zmensene: bool,
 ) -> Result<orchidea_tv::s3::Plagat, String> {
     let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
-    stiahni_plagat(klient, &z.odkaz, sirka)
+    stiahni_plagat(klient, &z.odkaz, sirka, zmensene)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1518,16 +1527,33 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             film: None,
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
+            originaly_obrazkov: false,
         };
         let mut odlozeny: Option<PrikazS3> = None;
+        // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
+        let mut obrazky: std::collections::VecDeque<PrikazS3> = std::collections::VecDeque::new();
         loop {
-            let p = match odlozeny.take() {
-                Some(p) => p,
-                None => match rx.recv() {
-                    Ok(p) => p,
-                    Err(_) => return,
+            let (p, z_fronty) = match odlozeny.take() {
+                Some(p) => (p, false),
+                None => match rx.try_recv() {
+                    Ok(p) => (p, false),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => match obrazky.pop_front() {
+                        Some(p) => (p, true),
+                        None => match rx.recv() {
+                            Ok(p) => (p, false),
+                            Err(_) => return,
+                        },
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => match obrazky.pop_front() {
+                        Some(p) => (p, true),
+                        None => return,
+                    },
                 },
             };
+            if !z_fronty && matches!(p, PrikazS3::Obrazok { .. }) {
+                obrazky.push_back(p);
+                continue;
+            }
             if let PrikazS3::Parovanie { meno } = &p {
                 v.parovanie(meno, &rx, &mut odlozeny);
             } else if let PrikazS3::Prepoj(skupina) = &p {
@@ -1554,6 +1580,8 @@ struct VlaknoS3<M> {
     meranie_filmu: MeranieFilmu,
     /// tvar blokov domova už v zázname (raz za beh vlákna)
     domov_opisany: bool,
+    /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
+    originaly_obrazkov: bool,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -1723,8 +1751,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 }
             }
             PrikazS3::Obrazok { ziadost, mierka } => {
+                let zmensene = !self.originaly_obrazkov;
                 let Some(k) = self.klient() else { return };
-                match plagat_pre_ziadost(k, &ziadost, mierka) {
+                let mut r = plagat_pre_ziadost(k, &ziadost, mierka, zmensene);
+                // zmenšenie servera nejde (iná šírka, formát) → odteraz originály, tento obrázok hneď znova
+                if r.is_err() && zmensene {
+                    r = plagat_pre_ziadost(k, &ziadost, mierka, false);
+                    if r.is_ok() {
+                        self.originaly_obrazkov = true;
+                        (self.posli)(SpravaS3::Zaznam(
+                            "S3: obrázky – zmenšené zo servera nejdú, beriem originály".into(),
+                        ));
+                    }
+                }
+                match r {
                     Ok(p) => (self.posli)(SpravaS3::Obrazok(ziadost.id, p)),
                     Err(_) => self.chyba("obrázok", "server alebo formát"),
                 }
@@ -3763,22 +3803,30 @@ mod skusky {
     fn plagat_zo_servera() {
         let png = orchidea_pismo::Platno::nove(400, 600, 0x33_66_99).png();
         let (mut k, z) = klient_s3("zar-1", png);
-        let p = stiahni_plagat(&mut k, "/api/v1/images/p1?uid=u&sig=s", 200).unwrap();
+        let p = stiahni_plagat(&mut k, "/api/v1/images/p1?uid=u&sig=s", 200, false).unwrap();
         assert_eq!((p.w, p.h), (200, 300));
         assert!(p.body.iter().all(|&b| b == 0x33_66_99));
-        // originál – bez `w` (náhľad servera je WebP)
+        // originál – bez `w`
         assert_eq!(z.lock().unwrap()[0].1, "/api/v1/images/p1?uid=u&sig=s");
+        // 6. 12.: zmenšený náhľad servera – šírka nahor na krok 40
+        stiahni_plagat(&mut k, "/api/v1/images/p1?uid=u&sig=s", 134, true).unwrap();
+        assert_eq!(z.lock().unwrap()[1].1, "/api/v1/images/p1?uid=u&sig=s&w=160");
         // žiadosť domova C: karta 200 bodov, výstup 1280 × 720 → 134 pixelov
         let z = orchidea_tv::s3::ZiadostObrazka {
             id: "x1".into(),
             odkaz: "/api/v1/images/p1".into(),
             sirka: 200,
         };
-        let p = plagat_pre_ziadost(&mut k, &z, 1280.0 / 1920.0).unwrap();
+        let p = plagat_pre_ziadost(&mut k, &z, 1280.0 / 1920.0, false).unwrap();
         assert_eq!((p.w, p.h), (134, 201));
         let (mut k, _) = klient_s3("zar-1", b"RIFF\0\0\0\0WEBPVP8 ".to_vec());
-        let e = stiahni_plagat(&mut k, "/api/v1/images/p2", 200).unwrap_err();
+        let e = stiahni_plagat(&mut k, "/api/v1/images/p2", 200, true).unwrap_err();
         assert!(e.contains("nedá dekódovať") && !e.contains("10.0.0.5"), "{e}");
+        // stratový WebP (náhľad servera) dekóduje náš `formaty`
+        let webp = include_bytes!("../../../formaty/tests/data/stratovy_q80.webp").to_vec();
+        let (mut k, _) = klient_s3("zar-1", webp);
+        let p = stiahni_plagat(&mut k, "/api/v1/images/p3", 40, true).unwrap();
+        assert_eq!(p.w, 40);
     }
 
     /// Skúšobný server pre vlákno S3: párovanie (prvá otázka „pending“, druhá tokeny), profil, domov, obrázok.
