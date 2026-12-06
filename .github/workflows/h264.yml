@@ -21,6 +21,11 @@ on:
       - "h264/**"
       - "h264-dekoder/**"
   workflow_dispatch:
+    inputs:
+      porovnaj:
+        description: "A/B rýchlosti: commit (sha), s ktorým sa porovná na tom istom stroji (prázdne = bez porovnania)"
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -347,7 +352,7 @@ jobs:
           echo "| tok | obrazov | najlepší čas | obr./s |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           for v in 1 2 4; do
-            for t in h_1080 b_1080 c_1080 c_pohyb; do
+            for t in h_1080 b_1080 c_1080 c_pohyb m_b_1080; do
               [ -f "toky/$t.264" ] || continue
               najlepsi=999999
               for k in 1 2 3; do
@@ -355,5 +360,32 @@ jobs:
                 ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$najlepsi" ] && najlepsi=$ms
               done
               echo "| $t ($v vl.) | $n | $najlepsi ms | $(( n * 1000 / (najlepsi > 0 ? najlepsi : 1) )) |" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: A/B rýchlosti s commitom z „porovnaj“ (striedavo na tom istom stroji, najlepší z 7)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.porovnaj != '' }}
+        shell: bash
+        env:
+          ZAKLAD: ${{ inputs.porovnaj }}
+        run: |
+          git fetch --depth=1 origin "$ZAKLAD"
+          git worktree add /tmp/zaklad FETCH_HEAD
+          (cd /tmp/zaklad && cargo build --locked --release -p orchidea-h264-dekoder --example h264_dekoduj \
+            --target-dir /tmp/zaklad-target)
+          a=/tmp/zaklad-target/release/examples/h264_dekoduj; b=target/release/examples/h264_dekoduj
+          echo "### H.264 – A/B rýchlosti (${ZAKLAD:0:7} → ${GITHUB_SHA:0:7}), ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | vlákna | základ ms | nové ms | zmena |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for v in 1 4; do
+            for t in b_1080 c_1080 m_b_1080; do
+              [ -f "toky/$t.264" ] || continue
+              na=999999; nb=999999
+              for k in 1 2 3 4 5 6 7; do
+                s=$(date +%s%N); ORCHIDEA_H264_VLAKNA=$v "$a" "toky/$t.264" /dev/null > /dev/null 2>&1; e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$na" ] && na=$ms
+                s=$(date +%s%N); ORCHIDEA_H264_VLAKNA=$v "$b" "toky/$t.264" /dev/null > /dev/null 2>&1; e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$nb" ] && nb=$ms
+              done
+              echo "| AB $t | $v | $na | $nb | $(( (nb - na) * 100 / (na > 0 ? na : 1) )) % |" | tee -a "$GITHUB_STEP_SUMMARY"
             done
           done
