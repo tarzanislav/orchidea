@@ -35,6 +35,8 @@ pub struct DekodovanyObraz {
     pub kol: PoleKolPasov,
     /// okno orezania (conformance window) v jase: vľavo, vpravo, hore, dole
     pub okno: [usize; 4],
+    /// popis obrazu z VUI SPS (farby, rozsah, pomer strán pixela) – pre zobrazenie
+    pub popis: crate::popis::PopisObrazu,
     /// značka paketu prvého segmentu rezu obrazu ([`super::dekoder::Dekoder::nal_s_id`]); chýbajúci referenčný
     /// obraz a obraz z `nal` bez značky majú `None`
     pub id_paketu: Option<u64>,
@@ -60,6 +62,7 @@ impl DekodovanyObraz {
             obraz,
             kol: PoleKolPasov::nove(sirka.div_ceil(16), vyska.div_ceil(16), ctb / 16, poc),
             okno,
+            popis: crate::popis::PopisObrazu::default(),
             id_paketu: None,
         }
     }
