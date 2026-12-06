@@ -413,6 +413,8 @@ struct Obrazovka {
     meno: &'static str,
     /// H27: podklad okna Počasia (Domov pod clonou, tieň, plocha okna) – pri klávese v okne sa kreslí len obsah
     podklad_pocasia: Option<Vec<u32>>,
+    /// H36: posun obrazovky a riadok (y) zameraného prvku pri poslednom kreslení Domova – druh pohybu v meraní
+    posledny_domov: Option<(f32, f32)>,
 }
 
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
@@ -466,6 +468,7 @@ impl Obrazovka {
             domov_na_obrazovke: false,
             meno: "Domov",
             podklad_pocasia: None,
+            posledny_domov: None,
         })
     }
 
@@ -509,9 +512,12 @@ impl Obrazovka {
     /// prenos len prekresleného obdĺžnika – na RPi 400 bolo celé kreslenie pri každom klávese ~1 s.
     fn kresli_domov(&mut self, d: &Domov, v: &Vzhlad, oblast: Option<orchidea_tv::navigacia::Obdlznik>) {
         use orchidea_tv::navigacia::Obdlznik;
-        self.meno = "Domov";
         let cela = Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
         let o = if self.domov_na_obrazovke { oblast.unwrap_or(cela) } else { cela };
+        // H36: druh pohybu pre riadok merania odozvy (posun v rade, zmena radu, posun obrazovky)
+        let teraz = (d.posun(), d.prvky().iter().find(|(p, _)| *p == d.zamerany()).map_or(0.0, |(_, r)| r.y));
+        self.meno = druh_pohybu(self.domov_na_obrazovke && oblast.is_some(), self.posledny_domov, teraz);
+        self.posledny_domov = Some(teraz);
         let mierka = self.mierka;
         let p = self.podklad.get_or_insert_with(|| kreslenie::podklad(d, v, mierka));
         let (r, vyrez) = kreslenie::oblast(d, v, p, o);
@@ -579,6 +585,17 @@ impl Obrazovka {
         if let Some(r) = riadok {
             println!("{r}");
         }
+    }
+}
+
+/// H36: meno obrazovky v riadku merania podľa pohybu na Domove – `cast`: kreslí sa len oblasť (inak celý Domov);
+/// `predtym` a `teraz`: posun obrazovky a riadok (y) zameraného prvku.
+fn druh_pohybu(cast: bool, predtym: Option<(f32, f32)>, teraz: (f32, f32)) -> &'static str {
+    match predtym {
+        Some((posun, _)) if cast && posun != teraz.0 => "Domov, posun obrazovky",
+        Some((_, y)) if cast && y != teraz.1 => "Domov, zmena radu",
+        Some(_) if cast => "Domov, v rade",
+        _ => "Domov",
     }
 }
 
@@ -2851,6 +2868,18 @@ mod skusky {
         assert!(riadok_prehravaca_do_zaznamu("S3_ZMENA poloha_ms=1 zvuk=2 titulky=-"));
         assert!(riadok_prehravaca_pre_vlakno("S3_DALSI") && !riadok_prehravaca_pre_vlakno("S3_ADRESA x"));
         assert!(!riadok_prehravaca_pre_vlakno("FILM subor=s3"));
+    }
+
+    /// H36: druh pohybu na Domove v riadku merania – posun v rade, zmena radu, posun obrazovky; celé kreslenie
+    /// (prvý obraz, iná obrazovka predtým) je len „Domov“.
+    #[test]
+    fn druh_pohybu_h36() {
+        assert_eq!(druh_pohybu(false, None, (0.0, 400.0)), "Domov");
+        assert_eq!(druh_pohybu(false, Some((0.0, 400.0)), (0.0, 500.0)), "Domov");
+        assert_eq!(druh_pohybu(true, None, (0.0, 400.0)), "Domov");
+        assert_eq!(druh_pohybu(true, Some((0.0, 400.0)), (0.0, 400.0)), "Domov, v rade");
+        assert_eq!(druh_pohybu(true, Some((0.0, 400.0)), (0.0, 600.0)), "Domov, zmena radu");
+        assert_eq!(druh_pohybu(true, Some((0.0, 400.0)), (214.8, 600.0)), "Domov, posun obrazovky");
     }
 
     /// H27: meranie odozvy s falošným časom – časti sedia, riadok pri pomalom a pri každom 10. obraze, kláves

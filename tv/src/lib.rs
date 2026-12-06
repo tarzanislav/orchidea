@@ -21,6 +21,7 @@ pub mod nastavenia;
 pub mod navigacia;
 pub mod pocasie;
 pub mod s3;
+pub mod skladanie;
 pub mod texty;
 pub mod udalosti;
 pub mod zadanie;
