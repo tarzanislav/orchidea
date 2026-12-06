@@ -66,14 +66,20 @@ pub fn karty_pokracovania() -> [Obdlznik; 3] {
 }
 
 /// Položka č. `i` (mriežka 2 × 2, ikona 44 bodov s popisom vpravo) v paneli `panel` (Zdroje, Systém).
-fn polozka_v_paneli(panel: Obdlznik, i: usize) -> Obdlznik {
+/// Položka `i` v paneli (dva stĺpce, druhý `stlpec` bodov od prvého). Rozostup radov 60 bodov: rámik zameranej
+/// položky (odstup a hrúbka) sa nedotkne položky pod ňou (vlastník 6. 12. na 02).
+fn polozka_v_paneli(panel: Obdlznik, i: usize, stlpec: f32) -> Obdlznik {
     let (r, c) = (i / 2, i % 2);
-    Obdlznik::novy(panel.x + 32.0 + c as f32 * 292.0, panel.y + 84.0 + r as f32 * 56.0, 260.0, 44.0)
+    Obdlznik::novy(panel.x + 32.0 + c as f32 * stlpec, panel.y + 76.0 + r as f32 * 60.0, 260.0, 44.0)
 }
 
-/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje.
+/// Šírka rozsahu položky s popisom vpravo (Zdroje, Systém): ikona, popis a rámik pri zameraní – po susednú bunku.
+pub const SIRKA_POLOZKY_VEDLA: f32 = 340.0;
+
+/// Zdroj č. `i` z `DruhZdroja::VSETKY` v paneli Zdroje. Druhý stĺpec (Karta, Stiahnuté – krátke mená) je ďalej
+/// vpravo, aby sa rámik zameranej „Domáca sieť“ nedotkol ikony „Stiahnuté“ (vlastník 6. 12. na 02).
 pub fn polozka_zdroja(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[4], i)
+    polozka_v_paneli(panely()[4], i, 340.0)
 }
 
 /// Položky Systému: Nastavenia, Stav krabičky, Aktualizácie.
@@ -82,7 +88,7 @@ pub const POLOZKY_SYSTEMU: [Aplikacia; 3] =
 
 /// Položka Systému č. `i`.
 pub fn polozka_systemu(i: usize) -> Obdlznik {
-    polozka_v_paneli(panely()[5], i)
+    polozka_v_paneli(panely()[5], i, 292.0)
 }
 
 /// Vypnúť – samostatne vpravo hore v paneli Systém (ďaleko od Aktualizácií); obsah sa zarovná vpravo.
@@ -548,7 +554,7 @@ impl Domov {
             }
             // ikona s popisom vpravo (Zdroje, Systém) – po susednú bunku a rámik okolo popisu
             (PrvokDomova::Zdroj(_) | PrvokDomova::System(_), None) => {
-                Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)
+                Obdlznik::novy(o.x - 16.0, o.y - 16.0, SIRKA_POLOZKY_VEDLA, o.h + 32.0)
             }
         }
     }

@@ -7,8 +7,8 @@
 //! Usporiadanie podľa stupnice v modeli: Mozaika pri menšom a bežnom písme, po radoch pri väčšom a najväčšom.
 
 use crate::domov::{
-    Domov, IKONA_APLIKACIE, POLOZKY_SYSTEMU, PrvokDomova, Usporiadanie, bunka_aplikacie, panely,
-    polozka_systemu, polozka_zdroja, tlacidlo_vypnut,
+    Domov, IKONA_APLIKACIE, POLOZKY_SYSTEMU, PrvokDomova, SIRKA_POLOZKY_VEDLA, Usporiadanie, bunka_aplikacie,
+    panely, polozka_systemu, polozka_zdroja, tlacidlo_vypnut,
 };
 use crate::navigacia::Obdlznik;
 use crate::pocasie::{OknoPocasia, ZameranieOkna, prvy_viditelny};
@@ -262,7 +262,10 @@ fn kusy(d: &Domov) -> Vec<(Kus, Obdlznik)> {
         for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
             let o = polozka_zdroja(i);
             let z = zamerany == PrvokDomova::Zdroj(*dz);
-            v.push((Kus::Zdroj { i, z }, Obdlznik::novy(o.x - 16.0, o.y - 16.0, 320.0, o.h + 32.0)));
+            v.push((
+                Kus::Zdroj { i, z },
+                Obdlznik::novy(o.x - 16.0, o.y - 16.0, SIRKA_POLOZKY_VEDLA, o.h + 32.0),
+            ));
         }
         for a in POLOZKY_SYSTEMU.iter().chain([&Aplikacia::Vypnut]) {
             if let Some(i) = index(PrvokDomova::System(*a)) {

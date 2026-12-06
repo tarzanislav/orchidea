@@ -796,3 +796,68 @@ fn vlastna_dlazdica_meno_a_ikona() {
         assert!(d.ikona_aplikacie(A::MedialnyServer).is_none());
     }
 }
+
+/// Rad Zdroje na Mozaike (vlastník 6. 12. na 02: rámik zameranej „Domáca sieť“ prekryl ikonu „Stiahnuté“): pri
+/// zameraní každého zdroja sa rámik nedotkne susednej ikony ani jej popisu – vo všetkých jazykoch, pri mierke
+/// 1,0–1,2 (väčšia už ide po radoch).
+#[test]
+fn ramik_zdroja_nezasahuje_do_suseda() {
+    use orchidea_tv::domov::polozka_zdroja;
+    use orchidea_tv::udalosti::DruhZdroja;
+    let rozmery: &[(u8, u8, VelkostPisma)] = if PLNE {
+        &[
+            (95, 54, VelkostPisma::Bezne),
+            (100, 57, VelkostPisma::Bezne),
+            (88, 50, VelkostPisma::Bezne),
+            (70, 39, VelkostPisma::Mensie),
+        ]
+    } else {
+        &[(88, 50, VelkostPisma::Bezne)]
+    };
+    for &(sw, sh, vp) in rozmery {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+        if Usporiadanie::pre(&st) != Usporiadanie::Mozaika {
+            continue;
+        }
+        for j in jazyky() {
+            let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+            for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
+                let mut d = Domov::so_stupnicou(ukazka::udaje(j, false, 1.0), st);
+                if d.zamer(PrvokDomova::Zdroj(*dz)) == orchidea_tv::Akcia::Nic
+                    && d.zamerany() != PrvokDomova::Zdroj(*dz)
+                {
+                    continue;
+                }
+                let (kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+                for (n, _) in DruhZdroja::VSETKY.iter().enumerate().filter(|(n, _)| *n != i) {
+                    let o = polozka_zdroja(n);
+                    // ikona suseda a jeho popis (meranie textu vpravo od ikony v tom istom riadku)
+                    let mut oblasti = vec![(o.x, o.y, o.h, o.h)];
+                    oblasti.extend(
+                        m.iter()
+                            .filter(|t| {
+                                !t.ikona
+                                    && t.y >= o.y - 4.0
+                                    && t.y + t.h <= o.y + o.h + 4.0
+                                    && t.x >= o.x + o.h
+                            })
+                            .filter(|t| t.x < o.x + 300.0)
+                            .map(|t| (t.x, t.y, t.w, t.h)),
+                    );
+                    for (x, y, w, h) in oblasti {
+                        let zasah = (y as usize..(y + h) as usize).any(|py| {
+                            (x as usize..(x + w) as usize)
+                                .any(|px| kr.p.body[py * kr.p.sirka + px] == NOC.zameranie)
+                        });
+                        assert!(
+                            !zasah,
+                            "{sw}×{sh} {} {}: rámik {dz:?} zasahuje do suseda č. {n}",
+                            vp.text(),
+                            j.kod()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
