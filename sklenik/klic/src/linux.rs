@@ -1768,6 +1768,13 @@ pub fn spusti() {
     let model = citaj("/proc/device-tree/model").unwrap_or_else(|| "neznáme zariadenie".into());
     let mut poda = orchidea_zariadenie::nacitaj(Path::new("/"));
     test_jadier(&mut poda);
+    // H30: v emulátore (CI) skutočné jadro karty overí moduly hybridu – nahratie a hneď uvoľnenie; na krabičke nie
+    if pid1
+        && skuska
+        && let Some(t) = crate::moduly_jadra::skuska_pri_starte()
+    {
+        hlas(&t);
+    }
     // R120: skúška pamäte vo vlastnom vlákne (zlomok sekundy) – výsledok sa ukáže, keď dobehne
     let test_pamate: Arc<Mutex<Option<Result<usize, usize>>>> = Arc::new(Mutex::new(None));
     {

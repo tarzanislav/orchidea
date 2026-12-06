@@ -1107,6 +1107,48 @@ pub fn sleduj_priecinok(cesta: &str, maska: u32) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H30: moduly jadra pre hybrid (`moduly_jadra.rs`) – grafický procesor V3D (RPi 4, 400, 5) sa nahrá len počas
+// hybridu a potom uvoľní (chladný systém). Vlastné volania jadra bez modprobe. Len doplnené funkcie.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Čísla volaní `finit_module` a `delete_module` (unistd.h jadra: arm64 generické, ARM EABI, x86-64).
+#[cfg(target_arch = "aarch64")]
+const VOLANIA_MODULOV: Option<(std::ffi::c_long, std::ffi::c_long)> = Some((273, 106));
+#[cfg(target_arch = "arm")]
+const VOLANIA_MODULOV: Option<(std::ffi::c_long, std::ffi::c_long)> = Some((379, 129));
+#[cfg(target_arch = "x86_64")]
+const VOLANIA_MODULOV: Option<(std::ffi::c_long, std::ffi::c_long)> = Some((313, 176));
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
+const VOLANIA_MODULOV: Option<(std::ffi::c_long, std::ffi::c_long)> = None;
+
+fn bez_volani_modulov() -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, "moduly jadra nie sú pre tento procesor")
+}
+
+/// H30: nahrá modul jadra z otvoreného súboru (`finit_module(fd, "", 0)` – jadro samo overí vermagic a verzie
+/// symbolov). Chyba EEXIST (17) = modul už je v jadre.
+pub fn nahraj_modul(subor: &std::fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (cislo, _) = VOLANIA_MODULOV.ok_or_else(bez_volani_modulov)?;
+    let parametre = c"";
+    // SAFETY: platný deskriptor (žije počas volania), prázdny C reťazec parametrov a príznaky 0.
+    let r = unsafe {
+        syscall(cislo, subor.as_raw_fd() as std::ffi::c_long, parametre.as_ptr(), 0 as std::ffi::c_long)
+    };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// H30: uvoľní modul jadra (`delete_module(meno, O_NONBLOCK)`) – nečaká: používaný modul vráti EWOULDBLOCK/EBUSY.
+pub fn uvolni_modul(meno: &str) -> io::Result<()> {
+    const O_NONBLOCK: std::ffi::c_long = 0o4000;
+    let (_, cislo) = VOLANIA_MODULOV.ok_or_else(bez_volani_modulov)?;
+    let c = cstr(meno)?;
+    // SAFETY: platný C reťazec žijúci počas volania; príznak je konštanta jadra.
+    let r = unsafe { syscall(cislo, c.as_ptr(), O_NONBLOCK) };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;

@@ -113,6 +113,9 @@ mod pokoj;
 // vlákno F (F3, R400–R408): spúšťač hybridného obrazu – cudzia aplikácia v Debiane 13 bez zmeny správcu systému
 #[cfg(target_os = "linux")]
 mod hybrid;
+// H30: modul grafického procesora V3D (RPi 4, 400, 5) – nahratý len počas hybridu, potom uvoľnený
+#[cfg(target_os = "linux")]
+mod moduly_jadra;
 /// S3-6 (vlákno F): strana KLÍČA pre klient servera S3 – úložisko na karte (R429); len 64-bitový Linux (`sys`, práva
 /// súborov, profil podľa dekodéra `sklenik_v4l2`, ktorý je len 64-bitový – ako prehrávač A6)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
