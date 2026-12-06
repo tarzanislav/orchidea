@@ -5,11 +5,11 @@
 // indexy zoznamov L0/L1 a blokov sú v slučkách čitateľnejšie ako iterátory cez viac polí naraz
 #![allow(clippy::needless_range_loop)]
 
+use crate::entropia::Entropia;
 use crate::inter;
-use crate::makroblok::{CBP_INTER, DekoderRezu, DruhMb, InfoMb, Referencia, blok8, median};
+use crate::makroblok::{DekoderRezu, DruhMb, InfoMb, Referencia, blok8, median};
 use crate::transformacia::{skaluj_4x4, skaluj_8x8, transformuj_4x4, transformuj_8x8};
 use orchidea_h264::rez::TypRezu;
-use orchidea_hevc::bity::Citac;
 use orchidea_jadro::{Chyba, Vysledok};
 
 fn chyba(t: impl Into<String>) -> Chyba {
@@ -62,6 +62,27 @@ struct Oblast {
     rezim: u8,
     r: [i8; 2],
     mvd: [[i32; 2]; 2],
+}
+
+/// Sused bloku pre kontexty CABAC: blok tohto makrobloku, blok susedného makrobloku, alebo nedostupný.
+enum Sused<'s> {
+    Vnutri(usize),
+    Vonku(&'s InfoMb, usize),
+    Ziadny,
+}
+
+/// Stav rozboru medzisnímkového makrobloku pre kontexty CABAC: prečítané refIdx a |mvd| po blokoch 4 × 4,
+/// bloky 8 × 8 s priamou predikciou.
+#[derive(Debug, Clone, Copy)]
+struct ParsMb {
+    r: [[i8; 16]; 2],
+    mvd: [[[u8; 2]; 16]; 2],
+    priame: u8,
+}
+
+/// Bloky 4 × 4 (raster) oblasti (x, y, w, h).
+fn bloky((x, y, w, h): (i32, i32, i32, i32)) -> impl Iterator<Item = usize> + Clone {
+    (y / 4..(y + h) / 4).flat_map(move |by| (x / 4..(x + w) / 4).map(move |bx| (by * 4 + bx) as usize))
 }
 
 /// Váhy predikcie bloku (8.4.2.3): logWD, w0, w1, o0, o1.
@@ -516,8 +537,11 @@ impl DekoderRezu<'_> {
 
     /// P_Skip (8.4.1.1) alebo B_Skip (priama predikcia) – bez zvyškov.
     pub(crate) fn preskoceny(&mut self, a: usize, qp: i32) -> Vysledok<()> {
-        let mut info = InfoMb { rez: self.index_rezu, qp, druh: DruhMb::Inter, ..InfoMb::default() };
+        let mut info =
+            InfoMb { rez: self.index_rezu, qp, druh: DruhMb::Inter, preskoceny: true, ..InfoMb::default() };
         if self.rez.typ == TypRezu::B {
+            info.priamy16 = true;
+            info.priame = 0xf;
             let mut pr = None;
             for i in 0..4 {
                 self.priamy_8x8(a, &mut info, i, &mut pr)?;
@@ -542,18 +566,103 @@ impl DekoderRezu<'_> {
         Ok(())
     }
 
-    /// Oblasti makrobloku zo syntaxe mb_pred / sub_mb_pred (7.3.5.1, 7.3.5.2).
-    fn citaj_oblasti(&self, c: &mut Citac, mb_type: u32) -> Vysledok<Vec<Oblast>> {
-        let b = self.rez.typ == TypRezu::B;
-        let n_ref = self.rez.referencii;
-        // ref_idx_lX te(v): pri dvoch referenciách jeden obrátený bit (9.1.2)
-        let citaj_ref = |c: &mut Citac, l: usize| -> Vysledok<i8> {
-            match n_ref[l] {
-                0 | 1 => Ok(0),
-                2 => Ok(i8::from(!c.bit()?)),
-                n => Ok(c.ue_najviac(n - 1, "ref_idx")? as i8),
+    /// Sused bloku na polohe (xn, yn) vzhľadom na makroblok `a` pre kontexty CABAC (A = (x − 1, y),
+    /// B = (x, y − 1)).
+    fn sused_bloku(&self, a: usize, xn: i32, yn: i32) -> Sused<'_> {
+        if xn >= 0 && yn >= 0 {
+            return Sused::Vnutri((yn / 4 * 4 + xn / 4) as usize);
+        }
+        let [ma, mb, _, _] = self.susedia_mb(a);
+        match (xn < 0, ma, mb) {
+            (true, Some(m), _) => Sused::Vonku(&self.mapa[m], (yn / 4 * 4 + 3) as usize),
+            (false, _, Some(m)) => Sused::Vonku(&self.mapa[m], (12 + xn / 4) as usize),
+            _ => Sused::Ziadny,
+        }
+    }
+
+    /// Prírastok kontextu ref_idx_lX oblasti na (x, y) (9.3.3.1.1.6): refIdx > 0 suseda, ktorý nie je
+    /// preskočený, vnútrosnímkový ani s priamou predikciou.
+    fn prir_ref(&self, a: usize, par: &ParsMb, x: i32, y: i32, l: usize) -> usize {
+        let cond = |s: Sused| -> usize {
+            usize::from(match s {
+                Sused::Vnutri(b) => par.priame & (1 << blok8(b)) == 0 && par.r[l][b] > 0,
+                Sused::Vonku(n, b) => {
+                    !n.preskoceny
+                        && !n.je_intra()
+                        && n.priame & (1 << blok8(b)) == 0
+                        && n.ref_idx[l][blok8(b)] > 0
+                }
+                Sused::Ziadny => false,
+            })
+        };
+        cond(self.sused_bloku(a, x - 1, y)) + 2 * cond(self.sused_bloku(a, x, y - 1))
+    }
+
+    /// Prírastok kontextu mvd_lX zložky `z` oblasti na (x, y) zo súčtu |mvd| susedov A a B (9.3.3.1.1.7).
+    fn prir_mvd(&self, a: usize, par: &ParsMb, x: i32, y: i32, l: usize, z: usize) -> usize {
+        let abs = |s: Sused| -> u32 {
+            match s {
+                Sused::Vnutri(b) => u32::from(par.mvd[l][b][z]),
+                Sused::Vonku(n, b) => u32::from(n.mvd[l][b][z]),
+                Sused::Ziadny => 0,
             }
         };
+        let sucet = abs(self.sused_bloku(a, x - 1, y)) + abs(self.sused_bloku(a, x, y - 1));
+        if sucet < 3 {
+            0
+        } else if sucet <= 32 {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// ref_idx_lX a mvd_lX jednej oblasti so zápisom do stavu rozboru makrobloku.
+    fn citaj_ref(
+        &self,
+        e: &mut Entropia,
+        a: usize,
+        par: &mut ParsMb,
+        o: (i32, i32, i32, i32),
+        l: usize,
+    ) -> Vysledok<i8> {
+        let n = self.rez.referencii[l];
+        let inc = if e.je_cabac() && n > 1 { self.prir_ref(a, par, o.0, o.1, l) } else { 0 };
+        let r = e.ref_idx(n, inc)?;
+        for b in bloky(o) {
+            par.r[l][b] = r;
+        }
+        Ok(r)
+    }
+
+    fn citaj_mvd(
+        &self,
+        e: &mut Entropia,
+        a: usize,
+        par: &mut ParsMb,
+        o: (i32, i32, i32, i32),
+        l: usize,
+    ) -> Vysledok<[i32; 2]> {
+        let mut v = [0i32; 2];
+        for (z, vz) in v.iter_mut().enumerate() {
+            let inc = if e.je_cabac() { self.prir_mvd(a, par, o.0, o.1, l, z) } else { 0 };
+            *vz = e.mvd(z, inc)?;
+        }
+        for b in bloky(o) {
+            par.mvd[l][b] = v.map(|x| x.unsigned_abs().min(255) as u8);
+        }
+        Ok(v)
+    }
+
+    /// Oblasti makrobloku zo syntaxe mb_pred / sub_mb_pred (7.3.5.1, 7.3.5.2).
+    fn citaj_oblasti(
+        &self,
+        e: &mut Entropia,
+        a: usize,
+        mb_type: u32,
+        par: &mut ParsMb,
+    ) -> Vysledok<Vec<Oblast>> {
+        let b = self.rez.typ == TypRezu::B;
         let mut oblasti = Vec::with_capacity(16);
         let osem = if b { mb_type == 22 } else { mb_type >= 3 };
         if !osem {
@@ -568,42 +677,51 @@ impl DekoderRezu<'_> {
                     }
                 }
             };
-            let mut r = [[0i8; 2]; 2];
+            let mut r = [[-1i8; 2]; 2];
             for l in 0..2 {
-                for (i, _) in geo.iter().enumerate() {
+                for (i, &g) in geo.iter().enumerate() {
                     if rezimy[i] & (1 << l) != 0 {
-                        r[i][l] = citaj_ref(c, l)?;
+                        r[i][l] = self.citaj_ref(e, a, par, g, l)?;
                     }
                 }
             }
             let mut mvd = [[[0i32; 2]; 2]; 2];
             for l in 0..2 {
-                for (i, _) in geo.iter().enumerate() {
+                for (i, &g) in geo.iter().enumerate() {
                     if rezimy[i] & (1 << l) != 0 {
-                        mvd[i][l] = [c.se()?, c.se()?];
+                        mvd[i][l] = self.citaj_mvd(e, a, par, g, l)?;
                     }
                 }
             }
             for (i, &(x, y, w, h)) in geo.iter().enumerate() {
-                let rezim = rezimy[i];
-                let r = [0, 1].map(|l| if rezim & (1 << l) != 0 { r[i][l] } else { -1 });
-                oblasti.push(Oblast { x, y, w, h, rezim, r, mvd: mvd[i] });
+                oblasti.push(Oblast { x, y, w, h, rezim: rezimy[i], r: r[i], mvd: mvd[i] });
             }
         } else {
             let mut sub = [(G8X8, L0); 4];
-            for s in &mut sub {
+            for (i, s) in sub.iter_mut().enumerate() {
                 *s = if b {
-                    B_PODOBLASTI[c.ue_najviac(12, "sub_mb_type")? as usize]
+                    B_PODOBLASTI[e.sub_mb_type_b()? as usize]
                 } else {
-                    ([G8X8, G8X4, G4X8, G4X4][c.ue_najviac(3, "sub_mb_type")? as usize], L0)
+                    ([G8X8, G8X4, G4X8, G4X4][e.sub_mb_type_p()? as usize], L0)
                 };
+                if s.1 == PRIAMY {
+                    par.priame |= 1 << i;
+                }
             }
             let ref0 = !b && mb_type == 4; // P_8x8ref0
-            let mut r = [[0i8; 2]; 4];
+            let blok8x8 = |i: usize| ((i as i32 % 2) * 8, (i as i32 / 2) * 8, 8, 8);
+            let mut r = [[-1i8; 2]; 4];
             for l in 0..2 {
                 for i in 0..4 {
-                    if sub[i].1 & (1 << l) != 0 && !ref0 {
-                        r[i][l] = citaj_ref(c, l)?;
+                    if sub[i].1 & (1 << l) != 0 {
+                        r[i][l] = if ref0 {
+                            for bb in bloky(blok8x8(i)) {
+                                par.r[l][bb] = 0;
+                            }
+                            0
+                        } else {
+                            self.citaj_ref(e, a, par, blok8x8(i), l)?
+                        };
                     }
                 }
             }
@@ -611,17 +729,17 @@ impl DekoderRezu<'_> {
             for l in 0..2 {
                 for i in 0..4 {
                     if sub[i].1 & (1 << l) != 0 {
-                        for m in mvd[i].iter_mut().take(sub[i].0.len()) {
-                            m[l] = [c.se()?, c.se()?];
+                        let (x8, y8, _, _) = blok8x8(i);
+                        for (j, &(x, y, w, h)) in sub[i].0.iter().enumerate() {
+                            mvd[i][j][l] = self.citaj_mvd(e, a, par, (x8 + x, y8 + y, w, h), l)?;
                         }
                     }
                 }
             }
             for (i, &(geo, rezim)) in sub.iter().enumerate() {
-                let (x8, y8) = ((i as i32 % 2) * 8, (i as i32 / 2) * 8);
-                let r = [0, 1].map(|l| if rezim & (1 << l) != 0 { r[i][l] } else { -1 });
+                let (x8, y8, _, _) = blok8x8(i);
                 for (j, &(x, y, w, h)) in geo.iter().enumerate() {
-                    oblasti.push(Oblast { x: x8 + x, y: y8 + y, w, h, rezim, r, mvd: mvd[i][j] });
+                    oblasti.push(Oblast { x: x8 + x, y: y8 + y, w, h, rezim, r: r[i], mvd: mvd[i][j] });
                 }
             }
         }
@@ -629,8 +747,7 @@ impl DekoderRezu<'_> {
     }
 
     /// Medzisnímkový makroblok rezu P (mb_type 0–4) alebo B (mb_type 0–22).
-    pub(crate) fn inter(&mut self, c: &mut Citac, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
-        let [ma, mb, _, _] = self.susedia_mb(a);
+    pub(crate) fn inter(&mut self, e: &mut Entropia, a: usize, qp: &mut i32, mb_type: u32) -> Vysledok<()> {
         let mut info = InfoMb { rez: self.index_rezu, qp: *qp, druh: DruhMb::Inter, ..InfoMb::default() };
         let mut pr = None;
         let priamy16 = self.rez.typ == TypRezu::B && mb_type == 0;
@@ -638,11 +755,16 @@ impl DekoderRezu<'_> {
         let mut aspon_8x8 = true;
         if priamy16 {
             // B_Direct_16x16
+            info.priamy16 = true;
+            info.priame = 0xf;
             for i in 0..4 {
                 self.priamy_8x8(a, &mut info, i, &mut pr)?;
             }
         } else {
-            let oblasti = self.citaj_oblasti(c, mb_type)?;
+            let mut par = ParsMb { r: [[-1; 16]; 2], mvd: [[[0; 2]; 16]; 2], priame: 0 };
+            let oblasti = self.citaj_oblasti(e, a, mb_type, &mut par)?;
+            info.mvd = par.mvd;
+            info.priame = par.priame;
             aspon_8x8 = oblasti
                 .iter()
                 .all(|o| if o.rezim == PRIAMY { self.sps.priama_8x8 } else { o.w >= 8 && o.h >= 8 });
@@ -674,17 +796,23 @@ impl DekoderRezu<'_> {
                 }
             }
         }
-        let cbp = CBP_INTER[c.ue_najviac(47, "coded_block_pattern")? as usize];
+        let cbp = {
+            let (jas, farba) = self.prir_cbp(a);
+            e.cbp(false, jas, farba)?
+        };
         let (cbp_luma, cbp_farby) = (cbp & 15, cbp >> 4);
+        info.cbp = cbp;
         if cbp_luma > 0 && self.pps.transformacia_8x8 && aspon_8x8 && (!priamy16 || self.sps.priama_8x8) {
-            info.t8x8 = c.bit()?;
+            let inc = if e.je_cabac() { self.prir_susedia(a, 1, false, |n| n.t8x8) } else { 0 };
+            info.t8x8 = e.t8x8(inc)?;
         }
         if cbp != 0 {
-            let d = c.se_rozsah(-26, 25, "mb_qp_delta")?;
-            *qp = (*qp + d + 52) % 52;
+            self.qp_delta(e, qp)?;
+        } else {
+            self.prir_qp = 0;
         }
         info.qp = *qp;
-        let z = self.citaj_zvysky(c, &mut info, ma, mb, false, cbp_luma, cbp_farby, *qp)?;
+        let z = self.citaj_zvysky(e, &mut info, a, false, cbp_luma, cbp_farby, *qp)?;
         let (pj, pf) = self.predikcia_inter(a, &info)?;
         let (px, py) = ((a % self.sirka_mb()) * 16, (a / self.sirka_mb()) * 16);
         let w = self.snimka.sirka;

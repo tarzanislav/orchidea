@@ -6,8 +6,11 @@
 //! interpolácia ([`inter`]), priama, dvojsmerná a vážená predikcia, transformácie 4 × 4 a 8 × 8 s maticami
 //! kvantovania ([`transformacia`]), odblokovanie ([`odblokovanie`]). Chýba CABAC, polia/MBAFF, viac bitov.
 
+pub mod cabac;
+pub mod cabac_init;
 pub mod cavlc;
 pub mod dekoder;
+pub mod entropia;
 pub mod inter;
 pub mod intra;
 pub mod makroblok;

@@ -438,6 +438,8 @@ impl Dekoder {
             zoznamy,
             poc: a.poc,
             kvant: &kvant,
+            cabac_mn: crate::cabac_init::tabulka(),
+            prir_qp: 0,
         };
         let v = d.dekoduj(r);
         a.rezy.push(ParametreRezu {
