@@ -164,6 +164,82 @@ pub(crate) fn odblokuj_jas_4(
     }
 }
 
+/// Hrana farby 8 vzoriek (makroblok 4:2:0) s bS po dvojiciach vzoriek (8.7.2.3, 8.7.2.4 pre chromaEdgeFlag = 1),
+/// bitovo ako osem volaní `odblokovanie::filtruj` s `farba`. `i` = q0 prvej línie; zvislá hrana – línia k je riadok
+/// `i + k · riadok` (p1, p0, q0, q1 okolo `i`), vodorovná – línia k je stĺpec `i + k`, vzorky cez hranu po `riadok`.
+/// `tc0` = tC0 pre bS 1 … 3 (tC = tC0 + 1).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn odblokuj_farbu_8(
+    data: &mut [u8],
+    i: usize,
+    riadok: usize,
+    zvisla: bool,
+    bs: [u8; 4],
+    alfa: i32,
+    beta: i32,
+    tc0: [i32; 3],
+) {
+    // bS a tC po dráhach (dvojice vzoriek)
+    let bsl: [i16; 8] = std::array::from_fn(|k| i16::from(bs[k / 2]));
+    let tcl: [i16; 8] = std::array::from_fn(|k| match bs[k / 2] {
+        b @ 1..=3 => tc0[b as usize - 1] as i16 + 1,
+        _ => 0,
+    });
+    // p1, p0, q0, q1 po dráhach
+    let mut v = [[0u8; 8]; 4];
+    if zvisla {
+        assert!(i >= 2 && i + 7 * riadok + 2 <= data.len(), "H.264: hrana farby mimo roviny");
+        for k in 0..8 {
+            let r = i + k * riadok;
+            (v[0][k], v[1][k], v[2][k], v[3][k]) = (data[r - 2], data[r - 1], data[r], data[r + 1]);
+        }
+    } else {
+        assert!(i >= 2 * riadok && i + riadok + 8 <= data.len(), "H.264: hrana farby mimo roviny");
+        for (j, vj) in v.iter_mut().enumerate() {
+            let r = i + j * riadok - 2 * riadok;
+            vj.copy_from_slice(&data[r..r + 8]);
+        }
+    }
+    // SAFETY: načítanie z polí s 8 prvkami (v, bsl, tcl), inak len aritmetika v registroch.
+    let (p0n, q0n) = unsafe {
+        let w = |x: &[u8; 8]| vreinterpretq_s16_u16(vmovl_u8(vld1_u8(x.as_ptr())));
+        let (p1, p0, q0, q1) = (w(&v[0]), w(&v[1]), w(&v[2]), w(&v[3]));
+        let b = vld1q_s16(bsl.as_ptr());
+        let tc = vld1q_s16(tcl.as_ptr());
+        let (a, be) = (vdupq_n_s16(alfa as i16), vdupq_n_s16(beta as i16));
+        let m = vandq_u16(
+            vandq_u16(vcgtq_s16(b, vdupq_n_s16(0)), vcltq_s16(vabdq_s16(p0, q0), a)),
+            vandq_u16(vcltq_s16(vabdq_s16(p1, p0), be), vcltq_s16(vabdq_s16(q1, q0), be)),
+        );
+        if vmaxvq_u16(m) == 0 {
+            return;
+        }
+        let silny = vceqq_s16(b, vdupq_n_s16(4));
+        // bS < 4: Δ = Clip3(−tC, tC, ((((q0 − p0) << 2) + (p1 − q1) + 4) >> 3)), tC = tC0 + 1
+        let d = vrshrq_n_s16::<3>(vaddq_s16(vshlq_n_s16::<2>(vsubq_s16(q0, p0)), vsubq_s16(p1, q1)));
+        let d = vmaxq_s16(vminq_s16(d, tc), vnegq_s16(tc));
+        // bS 4: p0′ = (2p1 + p0 + q1 + 2) >> 2, q0′ = (2q1 + q0 + p1 + 2) >> 2
+        let p0s = vrshrq_n_s16::<2>(vaddq_s16(vaddq_s16(vshlq_n_s16::<1>(p1), p0), q1));
+        let q0s = vrshrq_n_s16::<2>(vaddq_s16(vaddq_s16(vshlq_n_s16::<1>(q1), q0), p1));
+        let p0n = vbslq_s16(m, vbslq_s16(silny, p0s, vaddq_s16(p0, d)), p0);
+        let q0n = vbslq_s16(m, vbslq_s16(silny, q0s, vsubq_s16(q0, d)), q0);
+        let mut pn = [0u8; 8];
+        let mut qn = [0u8; 8];
+        vst1_u8(pn.as_mut_ptr(), vqmovun_s16(p0n));
+        vst1_u8(qn.as_mut_ptr(), vqmovun_s16(q0n));
+        (pn, qn)
+    };
+    if zvisla {
+        for k in 0..8 {
+            let r = i + k * riadok;
+            (data[r - 1], data[r]) = (p0n[k], q0n[k]);
+        }
+    } else {
+        data[i - riadok..i - riadok + 8].copy_from_slice(&p0n);
+        data[i..i + 8].copy_from_slice(&q0n);
+    }
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -197,6 +273,43 @@ mod skusky {
                     filtruj(&mut b, idx, krok, bs, alfa, beta, tc0);
                 }
                 assert_eq!(a, b, "kolo {kolo}, zvislá {zvisla}, bS {bs}, α {alfa}, β {beta}, tC0 {tc0}");
+            }
+        }
+    }
+
+    /// NEON hrana farby (8 vzoriek, bS po dvojiciach vrátane 0) sa zhoduje so skalárnym filtrom farby.
+    #[test]
+    fn neon_farba_ako_skalarne() {
+        use crate::odblokovanie::filtruj_farbu_pre_skusky;
+        let mut x: u32 = 4242;
+        let mut nahodne = |m: u32| {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (x >> 16) % m
+        };
+        let w = 16usize;
+        for kolo in 0..6000 {
+            let (alfa, beta) = (nahodne(256) as i32, nahodne(19) as i32);
+            let bs: [u8; 4] = std::array::from_fn(|_| nahodne(5) as u8);
+            let tc0: [i32; 3] = std::array::from_fn(|_| nahodne(26) as i32);
+            let zaklad = nahodne(256) as i32;
+            let rozptyl = [2u32, 6, 20, 256][kolo % 4];
+            let povodne: Vec<u8> = (0..w * w)
+                .map(|_| (zaklad + nahodne(rozptyl) as i32 - rozptyl as i32 / 2).clamp(0, 255) as u8)
+                .collect();
+            for zvisla in [true, false] {
+                let (mut a, mut b) = (povodne.clone(), povodne.clone());
+                let i = if zvisla { 4 * w + 8 } else { 8 * w + 4 };
+                odblokuj_farbu_8(&mut a, i, w, zvisla, bs, alfa, beta, tc0);
+                for k in 0..8 {
+                    let bk = bs[k / 2];
+                    if bk == 0 {
+                        continue;
+                    }
+                    let t = if bk < 4 { tc0[bk as usize - 1] } else { 0 };
+                    let (idx, krok) = if zvisla { (i + k * w, 1) } else { (i + k, w) };
+                    filtruj_farbu_pre_skusky(&mut b, idx, krok, bk, alfa, beta, t);
+                }
+                assert_eq!(a, b, "kolo {kolo}, zvislá {zvisla}, bS {bs:?}, α {alfa}, β {beta}, tC0 {tc0:?}");
             }
         }
     }
