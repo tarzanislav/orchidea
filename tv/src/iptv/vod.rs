@@ -362,7 +362,8 @@ impl KniznicaVod {
     }
 
     /// H58 (A): plagáty na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – ďalšia obrazovka radov pod
-    /// viditeľnými, potom rad nad nimi. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
+    /// viditeľnými, potom rad nad nimi; H65 (A 7491027490 – ďalšie hostiteľ berie len z karty do RAM): potom druhá
+    /// obrazovka pod a druhý rad nad. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
     pub fn predcitanie_plagatov(&self) -> Vec<(DruhVod, u64)> {
         let Some(p) = self.polozky() else { return Vec::new() };
         let viditelne = self.viditelne_indexy();
@@ -370,10 +371,15 @@ impl KniznicaVod {
             return Vec::new();
         }
         let (n, radov) = (self.roz.stlpcov, self.radov_na_obrazovke());
-        let dalej = viditelne.end..(viditelne.end + radov * n).min(p.len());
-        let nad = viditelne.start.saturating_sub(n)..viditelne.start;
+        let (od, po) = (viditelne.start, viditelne.end);
+        let dalej = po..(po + radov * n).min(p.len());
+        let nad = od.saturating_sub(n)..od;
+        let dalej2 = (po + radov * n).min(p.len())..(po + 2 * radov * n).min(p.len());
+        let nad2 = od.saturating_sub(2 * n)..od.saturating_sub(n);
         dalej
             .chain(nad)
+            .chain(dalej2)
+            .chain(nad2)
             .map(|i| &p[i])
             .filter(|x| x.plagat)
             .map(|x| (self.druh, x.id))

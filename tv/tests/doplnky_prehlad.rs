@@ -198,6 +198,38 @@ fn plagaty_raz_a_ohranicena_pamat() {
     assert!(o.pocet_plagatov() <= 61, "{}", o.pocet_plagatov());
 }
 
+/// H65 (A 7491027490): predčítanie plagátov – ďalšie karty viditeľných riadkov (v poradí blízkosti), bez tých,
+/// čo už sú alebo sú vypýtané, každý raz; nič nemení. Po posune riadka doprava sú predčítané karty viditeľné
+/// a pýtajú sa obyčajne (už nie ako predčítanie).
+#[test]
+fn predcitanie_plagatov_dalsie_karty() {
+    let mut o = PrehladDoplnkov::novy(StupnicaTv::REFERENCNA, katalogy());
+    odpovedz(&mut o);
+    let p = o.predcitanie_plagatov();
+    assert!(!p.is_empty(), "riadok 0 má 20 kariet – ďalšie sa predčítajú");
+    let ids: std::collections::BTreeSet<_> = p.iter().cloned().collect();
+    assert_eq!(ids.len(), p.len(), "každý raz");
+    assert_eq!(o.predcitanie_plagatov(), p, "nič nemení");
+    assert!(o.potrebne_plagaty().is_empty(), "viditeľné už sú – predčítanie ich neobsahuje");
+    assert!(p.iter().any(|x| x.1 == 0), "aj ďalšie karty prvého riadka");
+    // plagát, ktorý prišiel, sa už nepredčítava
+    let prvy = p[0].clone();
+    o.udalost(UdalostPrehladu::Plagat {
+        vysledky: prvy.0,
+        riadok: prvy.1,
+        id: prvy.2.clone(),
+        plagat: Plagat { body: vec![0; 4], w: 2, h: 2 },
+    });
+    assert!(!o.predcitanie_plagatov().contains(&prvy));
+    // posun v prvom riadku doprava: predčítané karty sa stanú viditeľnými a pýtajú sa obyčajne
+    for _ in 0..12 {
+        k(&mut o, Kluc::Vpravo);
+    }
+    let viditelne = o.potrebne_plagaty();
+    assert!(viditelne.iter().any(|x| p.contains(x)), "predčítané sú teraz viditeľné");
+    assert!(o.predcitanie_plagatov().iter().all(|x| !viditelne.contains(x)), "vypýtané sa nepredčítavajú");
+}
+
 /// Tvar kariet riadku podľa položiek (žiadosť A 7454126555): zmena prekreslí celú obrazovku, rovnaký tvar nič;
 /// riadok výsledkov sa nemení udalosťou pre katalógy.
 #[test]

@@ -582,14 +582,19 @@ impl KniznicaS3 {
     }
 
     /// H58 (A): obrázky na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – ďalšia obrazovka radov
-    /// pod tými z [`Self::potrebne_obrazky`], potom rad nad obrazovkou. Bez tých, čo už sú alebo sú vypýtané.
+    /// pod tými z [`Self::potrebne_obrazky`], potom rad nad obrazovkou; H65 (A 7491027490 – ďalšie hostiteľ berie
+    /// len z karty do RAM): potom druhá obrazovka pod a druhý rad nad. Bez tých, čo už sú alebo sú vypýtané.
     pub fn predcitanie_obrazkov(&self) -> Vec<ZiadostObrazka> {
-        let (n, radov) = (self.roz.stlpcov, self.radov_na_obrazovke());
-        let dalej = (self.prvy_rad + radov + 1) * n..(self.prvy_rad + 2 * radov + 1) * n;
-        let nad = self.prvy_rad.saturating_sub(1) * n..self.prvy_rad * n;
+        let (n, radov, p) = (self.roz.stlpcov, self.radov_na_obrazovke(), self.prvy_rad);
+        let dalej = (p + radov + 1) * n..(p + 2 * radov + 1) * n;
+        let nad = p.saturating_sub(1) * n..p * n;
+        let dalej2 = (p + 2 * radov + 1) * n..(p + 3 * radov + 1) * n;
+        let nad2 = p.saturating_sub(2) * n..p.saturating_sub(1) * n;
         let obrazky = self.obrazky.borrow();
         dalej
             .chain(nad)
+            .chain(dalej2)
+            .chain(nad2)
             .filter_map(|i| self.polozky.get(i))
             .filter(|p| !obrazky.contains_key(&p.id) && !self.ziadane.contains(&p.id))
             .filter_map(|p| {

@@ -573,9 +573,24 @@ impl DomovS3 {
 
     /// H58 (A): obrázky na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – v radoch na obrazovke
     /// ďalšie karty za tými z [`Self::potrebne_obrazky`] (o šírku obrazovky), potom prvé karty dvoch radov pod
-    /// obrazovkou. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
+    /// obrazovkou. H65 (A 7491027490 – ďalšie hostiteľ berie len z karty do RAM): potom druhá šírka obrazovky
+    /// a ďalšie dva rady pod. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
     pub fn predcitanie_obrazkov(&self) -> Vec<ZiadostObrazka> {
         let mut v = Vec::new();
+        for (faza, rady_pod) in [(1, 1..=2), (2, 3..=4)] {
+            self.predcitanie_fazy(&mut v, faza, rady_pod);
+        }
+        v
+    }
+
+    /// Jedna fáza predčítania: v radoch na obrazovke `faza`-tá šírka obrazovky za viditeľnými kartami, z radov
+    /// pod obrazovkou tie s poradím `rady_pod` (prvé karty).
+    fn predcitanie_fazy(
+        &self,
+        v: &mut Vec<ZiadostObrazka>,
+        faza: usize,
+        rady_pod: std::ops::RangeInclusive<usize>,
+    ) {
         let mut pod = 0;
         for ri in 0..self.rady.len() {
             let pas = self.pas(ri);
@@ -587,12 +602,15 @@ impl DomovS3 {
             let kariet = ((W - TV_OKRAJ_X - self.lavy) / krok).ceil() as usize + 2;
             let (od, n) = if pas.y > H {
                 pod += 1;
-                if pod > 2 {
+                if pod > *rady_pod.end() {
                     break;
+                }
+                if !rady_pod.contains(&pod) {
+                    continue;
                 }
                 ((rad.posun_x / krok).floor() as usize, kariet)
             } else {
-                ((rad.posun_x / krok).floor() as usize + kariet, kariet)
+                ((rad.posun_x / krok).floor() as usize + faza * kariet, kariet)
             };
             for id in rad.polozky.iter().skip(od).take(n) {
                 if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
@@ -610,7 +628,6 @@ impl DomovS3 {
                 }
             }
         }
-        v
     }
 
     /// Prvky na obrazovke (karty a banner) – pre skúšky a hostiteľa.

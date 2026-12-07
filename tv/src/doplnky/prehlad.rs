@@ -485,6 +485,49 @@ impl PrehladDoplnkov {
         v
     }
 
+    /// H65 (A 7491027490): plagáty na **predčítanie** (nižšia priorita; hostiteľ prvé berie aj zo siete, ďalšie
+    /// len z karty do RAM) – v poradí blízkosti: vo viditeľných riadkoch ďalšia šírka obrazovky za kartami
+    /// z [`Self::potrebne_plagaty`], prvé karty dvoch riadkov pod nimi a riadku nad, potom druhá šírka obrazovky
+    /// a ďalšie dva riadky pod. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
+    pub fn predcitanie_plagatov(&self) -> Vec<(bool, usize, String)> {
+        let vys = self.vysledky.is_some();
+        let riadky = self.riadky();
+        let viditelne = self.riadky_s_naznakom();
+        let Some(&posledny) = viditelne.iter().max() else { return Vec::new() };
+        let mut v: Vec<(bool, usize, String)> = Vec::new();
+        let mut pridaj = |i: usize, od: usize, n: usize| {
+            let Some(r) = riadky.get(i) else { return };
+            for k in r.polozky().iter().skip(od).take(n).filter(|k| k.plagat) {
+                let kl = (vys, i, k.id.clone());
+                if !self.plagaty.contains_key(&kl) && !self.ziadane_plagaty.contains(&kl) && !v.contains(&kl)
+                {
+                    v.push(kl);
+                }
+            }
+        };
+        let n_riadku = |i: usize| riadky.get(i).map_or(0, |r| self.kariet_v_riadku(r.r.tvar));
+        // 1. ďalšia šírka obrazovky vo viditeľných riadkoch, dva riadky pod a riadok nad
+        for &i in &viditelne {
+            let (prvy, n) = (riadky[i].prvy, n_riadku(i));
+            pridaj(i, prvy + n + 1, n);
+        }
+        for i in posledny + 1..=posledny + 2 {
+            pridaj(i, riadky.get(i).map_or(0, |r| r.prvy), n_riadku(i) + 1);
+        }
+        if let Some(i) = self.prvy_riadok.checked_sub(1) {
+            pridaj(i, riadky.get(i).map_or(0, |r| r.prvy), n_riadku(i) + 1);
+        }
+        // 2. druhá šírka obrazovky a ďalšie dva riadky pod (z karty – H65)
+        for &i in &viditelne {
+            let (prvy, n) = (riadky[i].prvy, n_riadku(i));
+            pridaj(i, prvy + 2 * n + 1, n);
+        }
+        for i in posledny + 3..=posledny + 4 {
+            pridaj(i, riadky.get(i).map_or(0, |r| r.prvy), n_riadku(i) + 1);
+        }
+        v
+    }
+
     fn cela() -> Option<Obdlznik> {
         Some(Obdlznik::novy(0.0, 0.0, W, H))
     }
