@@ -252,6 +252,10 @@ struct DekodovanieObrazu {
     pole: Option<usize>,
     /// kópia snímky po prvom poli (odblokovanom) – referencia druhého poľa na prvé pole tej istej snímky
     prve_pole: Option<Arc<ZdielanyObraz>>,
+    /// dekódované parity polí (horné, dolné)
+    polia: [bool; 2],
+    /// režim len kľúčových obrazov: chýbajúce druhé pole snímky doplniť z prvého ([`dopln_pole`])
+    doplnit_pole: bool,
 }
 
 impl DekodovanieObrazu {
@@ -259,6 +263,9 @@ impl DekodovanieObrazu {
         let pole = u.hl.pole.then_some(usize::from(u.hl.spodne_pole));
         // POC aktuálneho obrazu – pri druhom poli snímky POC druhého poľa (časová priama predikcia, implicitné váhy)
         (self.poc, self.poc_poli) = (u.poc[0].min(u.poc[1]), u.poc);
+        if let Some(p) = pole {
+            self.polia[p] = true;
+        }
         if pole != self.pole {
             if let Some(p) = self.pole {
                 // koniec prvého poľa: odblokovanie a kópia pre referencie druhého poľa
@@ -347,6 +354,12 @@ impl DekodovanieObrazu {
             self.stav.odblokovane += 1;
         }
         self.ukry_chyby();
+        if let Some(p) = self.pole
+            && self.doplnit_pole
+            && !self.polia[1 - p]
+        {
+            dopln_pole(&mut self.snimka, p);
+        }
         for r in self.stav.zverejnene..pasov {
             self.obraz.zverejni(r, &self.snimka, &self.mapa);
         }
@@ -586,10 +599,12 @@ impl Dekoder {
 
     /// Najvyšší stupeň chladu: dekódujú sa **len kľúčové obrazy** (vstupné body: IDR alebo obraz, ktorého prvý rez
     /// je I) a každý sa vydá hneď, ako príde začiatok ďalšieho obrazu (pamäť obrazov sa vyprázdni ako na konci
-    /// toku a ďalší kľúčový obraz začína ako po [`Dekoder::reset`], no bez straty výstupu). Pri kódovaní polami sa
-    /// s kľúčovým poľom dekóduje aj druhé pole tej istej snímky (pár I + P). Ostatné obrazy sa zahodia už po
-    /// hlavičke rezu. Po vypnutí sa ďalšie obrazy preskakujú až po nasledujúci vstupný bod. Zapnúť a vypnúť
-    /// kedykoľvek (platí od ďalšieho obrazu). Obdoba `len_irap` dekodéra HEVC.
+    /// toku a ďalší kľúčový obraz začína ako po [`Dekoder::reset`], no bez straty výstupu). Ostatné obrazy sa
+    /// zahodia už po hlavičke rezu; dekódujú sa len rezy I (rezy P a B by nemali referencie – ich makrobloky sa
+    /// ukryjú). Pri kódovaní polami sa druhé pole kľúčovej snímky dekóduje, ak je I; pole P alebo B (bežný pár
+    /// I + P) sa doplní z poľa I priemerom susedných riadkov (mimo normy, len pre prehrávanie). Po vypnutí sa ďalšie
+    /// obrazy preskakujú až po nasledujúci vstupný bod. Zapnúť a vypnúť kedykoľvek (platí od ďalšieho obrazu).
+    /// Obdoba `len_irap` dekodéra HEVC.
     pub fn len_klucove(&mut self, ano: bool) {
         if self.len_klucove && !ano {
             self.po_klucovych = true;
@@ -693,6 +708,10 @@ impl Dekoder {
         if self.aktivny.as_ref().is_some_and(|a| novy_obraz(&a.posledny, &hl, &a.sps)) {
             self.dokonci();
         }
+        if self.aktivny.is_some() && self.len_klucove && !matches!(hl.typ, TypRezu::I | TypRezu::Si) {
+            // ďalší rez kľúčového obrazu, ktorý nie je I: bez referencií – nedekóduje sa (makrobloky sa ukryjú)
+            return Ok(());
+        }
         if self.aktivny.is_none() {
             // režim len kľúčových obrazov: na začiatku každého obrazu (okrem druhého poľa kľúčovej snímky) sa
             // predošlý kľúčový obraz vydá a pamäť obrazov začne odznova; prejdú len vstupné body
@@ -704,6 +723,11 @@ impl Dekoder {
                 }
                 self.po_klucovych = false;
                 self.cakat_na_vstup = true;
+            }
+            // rezy P a B (aj druhé pole P kľúčovej snímky) by nemali referencie – nedekódujú sa
+            if self.len_klucove && !matches!(hl.typ, TypRezu::I | TypRezu::Si) {
+                self.pocty[3] += usize::from(hl.prvy_mb == 0);
+                return Ok(());
             }
             let vstup = self.cakat_na_vstup;
             if vstup {
@@ -850,6 +874,8 @@ impl Dekoder {
             chyby: self.chyby.clone(),
             pole: None,
             prve_pole: None,
+            polia: [false; 2],
+            doplnit_pole: self.len_klucove,
         };
         let mut a = Aktivny {
             sps: sps.clone(),
@@ -949,6 +975,27 @@ impl Drop for Strazca {
     }
 }
 
+/// Režim len kľúčových obrazov (mimo normy, len pre prehrávanie): snímka s jediným dekódovaným poľom parity `p`
+/// (druhé pole P alebo B sa bez referencií nedá dekódovať) – riadky druhého poľa sa doplnia priemerom susedných
+/// riadkov dekódovaného poľa (na okraji kópiou), jas aj farba.
+fn dopln_pole(s: &mut Snimka, p: usize) {
+    let (w, v) = (s.sirka, s.vyska);
+    for (r, w, v) in [(&mut s.y, w, v), (&mut s.cb, w / 2, v / 2), (&mut s.cr, w / 2, v / 2)] {
+        for y in (1 - p..v).step_by(2) {
+            let (hore, dole) = (y.checked_sub(1), (y + 1 < v).then_some(y + 1));
+            match (hore, dole) {
+                (Some(a), Some(b)) => {
+                    for x in 0..w {
+                        r[y * w + x] = ((u16::from(r[a * w + x]) + u16::from(r[b * w + x]) + 1) >> 1) as u8;
+                    }
+                }
+                (Some(a), None) | (None, Some(a)) => r.copy_within(a * w..(a + 1) * w, y * w),
+                (None, None) => {}
+            }
+        }
+    }
+}
+
 /// Vlákno obrazu: dekóduje rezy z kanála, po jeho zatvorení obraz dokončí.
 fn pracuj(mut d: DekodovanieObrazu, rx: Receiver<Box<UlohaRezu>>) {
     let _strazca = Strazca(d.obraz.clone());
@@ -958,4 +1005,35 @@ fn pracuj(mut d: DekodovanieObrazu, rx: Receiver<Box<UlohaRezu>>) {
         }
     }
     d.dokonci();
+}
+
+#[cfg(test)]
+mod skusky_pola {
+    use super::*;
+
+    /// Doplnenie dolného poľa z horného: vnútri priemer susedných riadkov, posledný riadok kópia; horné pole bez
+    /// zmeny. A naopak pre horné pole z dolného (prvý riadok kópia).
+    #[test]
+    fn dopln_pole_priemerom() {
+        let mut s = Snimka::nova(16, 16);
+        for y in 0..16 {
+            s.y[y * 16..(y + 1) * 16].fill((10 * y) as u8);
+        }
+        for y in 0..8 {
+            s.cb[y * 8..(y + 1) * 8].fill((20 * y + 1) as u8);
+        }
+        let mut h = s.clone();
+        dopln_pole(&mut h, 0);
+        for y in 0..16 {
+            let ocak = if y % 2 == 0 || y == 15 { 10 * y.min(14) } else { 10 * y };
+            assert!(h.y[y * 16..(y + 1) * 16].iter().all(|&v| usize::from(v) == ocak), "jas riadok {y}");
+        }
+        assert_eq!(h.cb[7 * 8], 20 * 6 + 1, "farba: posledný riadok dolného poľa kópia riadka 6");
+        assert_eq!(h.cb[3 * 8], 61, "farba: priemer riadkov 2 a 4");
+        let mut d = s.clone();
+        dopln_pole(&mut d, 1);
+        assert_eq!(d.y[0], 10, "prvý riadok horného poľa kópia riadka 1");
+        assert_eq!(d.y[2 * 16], 20, "priemer riadkov 1 a 3");
+        assert_eq!(&d.y[16..32], &s.y[16..32], "dolné pole bez zmeny");
+    }
 }
