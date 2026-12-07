@@ -559,3 +559,60 @@ fn obnova_udajov_len_zmenene_h71() {
     assert_eq!(d.zmien_pri_obnove(), 1, "jedna nová položka");
     assert_eq!(d.zamerana(), zamerana.as_deref(), "zameranie ostane na tej istej položke");
 }
+
+/// Postreh vlastníka 7. 12. 20:48: pohyb nadol medzi radmi, ktoré sú celé na obrazovke, stránku neposúva (presunie
+/// sa len zameranie a prekreslia sa len časti); rad pod okrajom posunie stránku o celé rady. Zameraná karta je vždy
+/// celá v bezpečnej ploche; späť nahor k viditeľnému radu bez posunu.
+#[test]
+fn stranka_stoji_kym_je_rad_viditelny() {
+    let mut d = ukazka::domov_s3();
+    d.bloky.retain(|b| b.druh == lyra_s3::typy::DruhBloku::Riadok);
+    let kopie = d.bloky.clone();
+    for i in 0..3 {
+        for b in &kopie {
+            let mut b = b.clone();
+            b.id = format!("{}-{i}", b.id);
+            d.bloky.push(b);
+        }
+    }
+    let cela = |a: &AkciaS3| matches!(a, AkciaS3::Prekresli(o) if o.w >= 1920.0 && o.h >= 1080.0);
+    for vp in [VelkostPisma::Mensie, VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let mut s = DomovS3::novy(d.clone(), stupnica(vp));
+        let hore = |s: &DomovS3| s.karty_na_obrazovke()[0].1.y;
+        let (mut bez_posunu, mut s_posunom) = (0, 0);
+        for _ in 0..d.bloky.len() + 2 {
+            let pred = hore(&s);
+            let a = s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+            let z = s.zamerana_karta().unwrap();
+            assert!(z.y >= TV_OKRAJ_Y - 0.5 && z.y + z.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "{vp:?}: karta {z:?}");
+            if hore(&s) == pred {
+                assert!(!cela(&a), "{vp:?}: bez posunu stránky sa kreslia len časti");
+                if matches!(a, AkciaS3::Prekresli(_)) {
+                    bez_posunu += 1;
+                }
+            } else {
+                assert!(hore(&s) < pred, "{vp:?}: nadol");
+                s_posunom += 1;
+            }
+        }
+        assert!(s_posunom >= 1, "{vp:?}: posledné rady sú pod okrajom");
+        if vp != VelkostPisma::Najvacsie {
+            assert!(bez_posunu >= 1, "{vp:?}: aspoň jeden pohyb bez posunu stránky");
+        }
+        // späť nahor: rady nad zameraným sú na obrazovke celé – stránka stojí (predtým prišiel každý rad hore)
+        let mut hore_bez_posunu = 0;
+        for _ in 0..3 {
+            let pred = hore(&s);
+            let a = s.udalost(UdalostDomovaS3::Kluc(Kluc::Hore));
+            if hore(&s) == pred {
+                assert!(!cela(&a), "{vp:?}: nahor bez posunu len časti");
+                hore_bez_posunu += 1;
+            }
+            let z = s.zamerana_karta().unwrap();
+            assert!(z.y >= TV_OKRAJ_Y - 0.5 && z.y + z.h <= 1080.0 - TV_OKRAJ_Y + 0.5, "{vp:?}: hore {z:?}");
+        }
+        if vp != VelkostPisma::Najvacsie {
+            assert!(hore_bez_posunu >= 1, "{vp:?}: nahor k viditeľnému radu stránka stojí");
+        }
+    }
+}
