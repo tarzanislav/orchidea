@@ -2447,7 +2447,7 @@ pub fn spusti() {
     let mut zlucenych_ir: u64 = 0;
     let mut posledne_hlasenie_ir: Option<Instant> = None;
     // H73: tlačidlá hlasitosti – CEC na TV (AV prijímač), inak softvér v prehrávači (Domov)
-    let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::default();
+    let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::new(novinka(&nastavenie, "hlasitost_cec"));
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -4895,6 +4895,10 @@ pub fn spusti() {
                 // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
                 for k in &zlucene {
                     opakovanie_klavesov.zlucene(*k, Instant::now());
+                    // H73: aj + a − – opakovanie jadra po zlúčení nie je ďalší krok hlasitosti
+                    if let Some(krok) = crate::hlasitost::Krok::z_klavesu(*k) {
+                        hlasitost.zlucene(krok, Instant::now());
+                    }
                     zlucenych_ir += 1;
                     if posledne_hlasenie_ir.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(10)) {
                         posledne_hlasenie_ir = Some(Instant::now());
