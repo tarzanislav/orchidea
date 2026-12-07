@@ -21,6 +21,7 @@
 //!
 //! Výstup na stdout – riadky v pevnom tvare (rozoberá ich KLÍČ a E v prehľade):
 //! ```text
+//! FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->   (H66: pred riadkom FILM)
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
@@ -46,6 +47,10 @@
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
 //! H61 (A, 7. 12. 2026): to isté pre H.264 bez hardvérového H.264 (06 RPi 5) – `dekoder=sw-h264 vlakien=<n>`.
+//!
+//! H66 (A, 7. 12. 2026): film v režime, v ktorom CRTC už beží (Domov 1080p50 a video 50 snímok/s alebo bez známej
+//! frekvencie – `rezim_pre_video` vyberie najnižšiu od 50 Hz), sa otvorí bez zmeny režimu – `Kms::nastav` nastaví
+//! len rovinu; `FILM_OBRAZOVKA` hlási čas otvorenia karty a `modeset=ano dovod=…|nie` s časom commitu.
 
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
@@ -209,6 +214,15 @@ fn vyber_dekodera(tok: TokVidea, hw: Option<sklenik_v4l2::Dekoder>) -> Option<Ce
 pub fn hardverove_kodeky(dekoder: Option<&sklenik_v4l2::Dekoder>) -> Vec<u32> {
     let Some(d) = dekoder else { return Vec::new() };
     [TokVidea::H264, TokVidea::Hevc].into_iter().filter_map(fourcc).filter(|&f| d.vie(f)).collect()
+}
+
+/// H66: riadok `FILM_OBRAZOVKA karta_ms=<n|-> modeset=ano|nie [dovod=<slovo>] commit_ms=<n|->` – otvorenie karty
+/// (`-` = otvorená z predošlej stanice) a nastavenie režimu pre video (`modeset=nie` = len rovina, televízor sa
+/// nesynchronizuje znova; `commit_ms=-` = ten istý režim v tom istom procese – nič sa nenastavovalo).
+fn riadok_obrazovky(karta: Option<Duration>, nastavenie: Option<kms::NastavenieObrazu>) -> String {
+    let karta = karta.map_or_else(|| "-".to_string(), |k| k.as_millis().to_string());
+    let nastavenie = nastavenie.map_or_else(|| "modeset=nie commit_ms=-".to_string(), |n| n.kluce());
+    format!("FILM_OBRAZOVKA karta_ms={karta} {nastavenie}")
 }
 
 /// Schopnosti HDMI bez zvuku (televízor bez zvuku alebo výstup nejde) – jadro prehrávania potom ide len s obrazom
@@ -716,22 +730,28 @@ fn prehraj_vnutro(
     };
 
     // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
-    let obrazovka = match obrazovka {
-        Some(k) => k,
-        None => obrazovka.insert(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?),
+    let zaciatok_karty = Instant::now();
+    let karta = if obrazovka.is_none() {
+        *obrazovka = Some(Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?);
+        Some(zaciatok_karty.elapsed())
+    } else {
+        None
     };
+    let Some(obrazovka) = obrazovka.as_mut() else { return Err("obrazovka (KMS) sa neotvorila".into()) };
     if !obrazovka.video_mozne() {
         return Err("karta nemá rovinu videa NV12".into());
     }
     let rezimy = obrazovka.rezimy();
     let ri = kms::rezim_pre_video(&rezimy, fps).ok_or("televízor neponúka vhodný režim")?;
-    // rovnaký režim (rozmery a obnova) sa nenastavuje znova – televízor by sa synchronizoval odznova
+    // rovnaký režim (rozmery a obnova) sa v tom istom procese nenastavuje znova – televízor by sa synchronizoval
+    // odznova; H66: v novom procese to isté rozhodne `Kms::nastav` podľa režimu CRTC v jadre (len rovina, bez modesetu)
     let rovnaky = obrazovka.nastaveny_rezim().is_some_and(|(r, _)| {
         (r.sirka, r.vyska, r.obnova) == (rezimy[ri].sirka, rezimy[ri].vyska, rezimy[ri].obnova)
     });
     if !rovnaky {
         obrazovka.nastav_pre_video(ri).map_err(|e| format!("režim {}: {e}", rezimy[ri].popis()))?;
     }
+    hlas(&riadok_obrazovky(karta, (!rovnaky).then(|| obrazovka.posledne_nastavenie()).flatten()));
     let (rezim, perioda) = obrazovka.nastaveny_rezim().ok_or("režim sa nenastavil")?;
     let ciel = kms::umiestnenie((vw, vh), zobrazene, (rezim.sirka as u32, rezim.vyska as u32));
 
@@ -1598,6 +1618,23 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H66: riadok `FILM_OBRAZOVKA` – nová karta s modesetom, bez neho, karta z predošlej stanice bez nastavenia.
+    #[test]
+    fn h66_riadok_obrazovky() {
+        use kms::{DovodModesetu, NastavenieObrazu};
+        let s = NastavenieObrazu { modeset: Some(DovodModesetu::InyRezim), commit_us: 139_200 };
+        assert_eq!(
+            riadok_obrazovky(Some(Duration::from_millis(85)), Some(s)),
+            "FILM_OBRAZOVKA karta_ms=85 modeset=ano dovod=iny_rezim commit_ms=140"
+        );
+        let bez = NastavenieObrazu { modeset: None, commit_us: 20_000 };
+        assert_eq!(
+            riadok_obrazovky(Some(Duration::from_millis(7)), Some(bez)),
+            "FILM_OBRAZOVKA karta_ms=7 modeset=nie commit_ms=20"
+        );
+        assert_eq!(riadok_obrazovky(None, None), "FILM_OBRAZOVKA karta_ms=- modeset=nie commit_ms=-");
+    }
 
     /// Analógová karta zvolená v Nastaveniach: schopnosti len z karty (bez EDID), stereo; HDMI: prienik s EDID,
     /// bez zvuku v EDID nič.

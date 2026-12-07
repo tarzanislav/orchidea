@@ -223,9 +223,27 @@ struct NovyBlob {
     blob_id: u32,
 }
 
+/// H66: `struct drm_mode_crtc` (DRM_IOCTL_MODE_GETCRTC) – stav CRTC v jadre: snímka hlavnej roviny a režim
+/// (`mode_valid` = CRTC má režim). Na 32-bitovom ARM rovnaké rozloženie (u64 zarovnaný na 8 B, 104 B bez výplne).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct StavCrtc {
+    set_connectors_ptr: u64,
+    count_connectors: u32,
+    crtc_id: u32,
+    fb_id: u32,
+    x: u32,
+    y: u32,
+    gamma_size: u32,
+    mode_valid: u32,
+    mode: ModeInfo,
+}
+
 const SET_CLIENT_CAP: std::ffi::c_ulong = iow(0x0D, 16);
 const GET_CAP: std::ffi::c_ulong = iowr(0x0C, 16);
 const GETRESOURCES: std::ffi::c_ulong = iowr(0xA0, 64);
+/// H66: `DRM_IOCTL_MODE_GETCRTC` = `DRM_IOWR(0xA1, struct drm_mode_crtc)`.
+const GETCRTC: std::ffi::c_ulong = iowr(0xA1, 104);
 const GETENCODER: std::ffi::c_ulong = iowr(0xA6, 20);
 const GETCONNECTOR: std::ffi::c_ulong = iowr(0xA7, 80);
 const GETPROPERTY: std::ffi::c_ulong = iowr(0xAA, 64);
@@ -257,6 +275,9 @@ const ATOMIC_ALLOW_MODESET: u32 = 0x0400;
 const MODE_TYPE_PREFERRED: u32 = 1 << 3;
 const MODE_FLAG_INTERLACE: u32 = 1 << 4;
 const MODE_FLAG_3D_MASK: u32 = 0x1f << 14;
+/// H66: `DRM_MODE_FLAG_PIC_AR_MASK` – pomer strán obrazu v príznakoch režimu (jadro ho klientovi bez
+/// `DRM_CLIENT_CAP_ASPECT_RATIO` odstráni; Weston túto schopnosť zapína).
+const MODE_FLAG_PIC_AR_MASK: u32 = 0x0f << 19;
 const PLANE_TYPE_PRIMARY: u64 = 1;
 const PLANE_TYPE_OVERLAY: u64 = 0;
 
@@ -437,6 +458,165 @@ pub fn zvacsenie_roviny(ovladac: &str, src: (u32, u32), dst: (u32, u32)) -> Opti
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// H66 (7. 12. 2026) – rýchle otvorenie obrazovky: bez novej zmeny režimu (modesetu), keď je režim CRTC už ten istý.
+//
+// Každý proces KLÍČA (Domov, prehrávač, stavová obrazovka) si obrazovku otvára sám a doteraz pri `nastav` vždy
+// posielal MODE_ID, ACTIVE a CRTC_ID konektora s príznakom ALLOW_MODESET. Teraz `nastav` najprv prečíta stav jadra
+// (`DRM_IOCTL_MODE_GETCRTC` – režim CRTC, vlastnosť ACTIVE, vlastnosť CRTC_ID konektora); keď CRTC beží v režime
+// s rovnakým časovaním a výstup je na ňom, nastaví **len hlavnú rovinu** – skúška nanečisto aj naostro **bez
+// ALLOW_MODESET**. Jadro vtedy zmenu režimu nikdy neurobí: `drm_atomic_check_only` (drivers/gpu/drm/drm_atomic.c)
+// odmietne nastavenie, ktoré by ju potrebovalo („requires full modeset“, -EINVAL), keď ALLOW_MODESET chýba. Takéto
+// odmietnutie (alebo hocijaká chyba) = pôvodná cesta so zmenou režimu – nič sa nezhorší.
+//
+// Porovnanie režimov ako `drm_mode_equal` (drivers/gpu/drm/drm_modes.c: časovanie, takt, príznaky, 3D) **bez pomeru
+// strán**: Weston (hybrid S2) a konzola jadra nastavujú režim s pomerom strán z EDID, KLÍČ bez neho – pri MODE_ID
+// v nastavení by jadro (`drm_atomic_helper_check_modeset`, `drm_mode_equal` vrátane `picture_aspect_ratio`) režim
+// menilo aj pri rovnakom časovaní; bez MODE_ID ostáva režim jadra nedotknutý.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H66: prečo sa pri `nastav` menil režim (atómové nastavenie s ALLOW_MODESET – televízor sa môže znova
+/// synchronizovať, čierna 1–3 s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DovodModesetu {
+    /// stav CRTC sa nedal prečítať (GETCRTC, vlastnosti ACTIVE / CRTC_ID)
+    StavNeznamy,
+    /// CRTC nemá režim (prvé nastavenie po štarte, CRTC vypnutý jadrom)
+    BezRezimu,
+    /// CRTC má režim, ale obraz je vypnutý (ACTIVE 0 – `StavObrazu::Vypnuty`)
+    Vypnuty,
+    /// výstup (konektor) nie je na tomto CRTC
+    InyVystup,
+    /// iné časovanie – napr. film 23,976 Hz → Domov 50 Hz, stavová obrazovka 24 Hz → Domov 50 Hz
+    InyRezim,
+    /// režim rovnaký, ale nastavenie bez zmeny režimu jadro neprijalo (skúška nanečisto alebo naostro) – pôvodná cesta
+    SkuskaZlyhala,
+}
+
+impl DovodModesetu {
+    /// Slovo pre riadky `kľúč=hodnota` (`FILM_OBRAZOVKA … dovod=`).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn slovo(self) -> &'static str {
+        match self {
+            DovodModesetu::StavNeznamy => "stav_neznamy",
+            DovodModesetu::BezRezimu => "bez_rezimu",
+            DovodModesetu::Vypnuty => "vypnuty",
+            DovodModesetu::InyVystup => "iny_vystup",
+            DovodModesetu::InyRezim => "iny_rezim",
+            DovodModesetu::SkuskaZlyhala => "skuska_zlyhala",
+        }
+    }
+
+    pub fn popis(self) -> &'static str {
+        match self {
+            DovodModesetu::StavNeznamy => "stav CRTC neznámy",
+            DovodModesetu::BezRezimu => "CRTC bez režimu",
+            DovodModesetu::Vypnuty => "obraz bol vypnutý",
+            DovodModesetu::InyVystup => "výstup na inom CRTC",
+            DovodModesetu::InyRezim => "iný režim",
+            DovodModesetu::SkuskaZlyhala => "jadro bez zmeny režimu neprijalo",
+        }
+    }
+}
+
+/// H66: ako sa naposledy nastavil obraz (`Kms::nastav`) – do riadkov merania (`modeset áno|nie`, čas).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NastavenieObrazu {
+    /// `None` = bez zmeny režimu (len rovina – televízor sa nesynchronizuje znova); `Some` = so zmenou režimu a prečo
+    pub modeset: Option<DovodModesetu>,
+    /// čítanie stavu CRTC a atómové nastavenia (nanečisto aj naostro – naostro čaká na obnovenie displeja), µs
+    pub commit_us: u64,
+}
+
+impl NastavenieObrazu {
+    /// „modeset nie · commit 21 ms“ / „modeset áno (iný režim) · commit 140 ms“.
+    pub fn popis(&self) -> String {
+        let ms = self.commit_us.div_ceil(1000);
+        match self.modeset {
+            None => format!("modeset nie · commit {ms} ms"),
+            Some(d) => format!("modeset áno ({}) · commit {ms} ms", d.popis()),
+        }
+    }
+
+    /// `modeset=nie commit_ms=21` / `modeset=ano dovod=iny_rezim commit_ms=140`.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn kluce(&self) -> String {
+        let ms = self.commit_us.div_ceil(1000);
+        match self.modeset {
+            None => format!("modeset=nie commit_ms={ms}"),
+            Some(d) => format!("modeset=ano dovod={} commit_ms={ms}", d.slovo()),
+        }
+    }
+}
+
+/// H66: stav CRTC a výstupu v jadre pred nastavením obrazu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AktivnyStav {
+    /// režim CRTC (GETCRTC `mode_valid`, `mode`); `None` = CRTC bez režimu
+    rezim: Option<ModeInfo>,
+    /// vlastnosť ACTIVE CRTC
+    aktivny: bool,
+    /// vlastnosť CRTC_ID konektora (0 = výstup nikde)
+    crtc_konektora: u32,
+}
+
+/// H66: rovnaké časovanie ako `drm_mode_equal` (drivers/gpu/drm/drm_modes.c – `drm_mode_match_timings`, `_clock`,
+/// `_flags`, `_3d_flags`) bez pomeru strán; meno, typ a zaokrúhlená obnova (`vrefresh`) sa neporovnávajú (jadro ich
+/// pri porovnaní tiež nepoužíva). Takt presne v kHz (jadro porovnáva pikosekundy – prísnejšie tu nevadí).
+fn rovnake_casovanie(a: &ModeInfo, b: &ModeInfo) -> bool {
+    let casovanie = |m: &ModeInfo| {
+        (
+            m.clock,
+            [m.hdisplay, m.hsync_start, m.hsync_end, m.htotal, m.hskew],
+            [m.vdisplay, m.vsync_start, m.vsync_end, m.vtotal, m.vscan],
+            m.flags & !MODE_FLAG_PIC_AR_MASK,
+        )
+    };
+    casovanie(a) == casovanie(b)
+}
+
+/// H66: dá sa obraz nastaviť bez zmeny režimu? `Ok` = CRTC beží v rovnakom režime a výstup je na ňom.
+fn bez_zmeny_rezimu(s: &AktivnyStav, crtc: u32, ziadany: &ModeInfo) -> Result<(), DovodModesetu> {
+    let Some(r) = s.rezim else { return Err(DovodModesetu::BezRezimu) };
+    if !s.aktivny {
+        return Err(DovodModesetu::Vypnuty);
+    }
+    if s.crtc_konektora != crtc {
+        return Err(DovodModesetu::InyVystup);
+    }
+    if !rovnake_casovanie(&r, ziadany) {
+        return Err(DovodModesetu::InyRezim);
+    }
+    Ok(())
+}
+
+/// Atómové zmeny: objekt → (vlastnosť, hodnota).
+type Zmeny = [(u32, Vec<(u32, u64)>)];
+/// Atómové zmeny vo vlastnom zozname.
+type ZoznamZmien = Vec<(u32, Vec<(u32, u64)>)>;
+
+/// H66: postup atómového nastavenia obrazu. `rovnaky` = rozhodnutie zo stavu jadra ([`bez_zmeny_rezimu`]).
+/// Bez zmeny režimu len `rovina` – nanečisto (TEST_ONLY) a naostro, obe **bez ALLOW_MODESET**; keď jadro niečo
+/// odmietne, pôvodná cesta: `s_rezimom()` (MODE_ID, ACTIVE, CRTC_ID konektora, rovina – blob režimu sa vytvorí až
+/// tu) nanečisto a naostro s ALLOW_MODESET. `jadro(zmeny, priznaky)` = DRM_IOCTL_MODE_ATOMIC (v skúškach falošné
+/// rozhranie). Vráti dôvod zmeny režimu (`None` = bez nej).
+fn postup_nastavenia(
+    rovnaky: Result<(), DovodModesetu>,
+    rovina: &Zmeny,
+    s_rezimom: impl FnOnce() -> io::Result<ZoznamZmien>,
+    jadro: impl Fn(&Zmeny, u32) -> io::Result<()>,
+) -> io::Result<Option<DovodModesetu>> {
+    let dovod = match rovnaky {
+        Ok(()) if jadro(rovina, ATOMIC_TEST_ONLY).is_ok() && jadro(rovina, 0).is_ok() => return Ok(None),
+        Ok(()) => DovodModesetu::SkuskaZlyhala,
+        Err(d) => d,
+    };
+    let zmeny = s_rezimom()?;
+    jadro(&zmeny, ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET)?;
+    jadro(&zmeny, ATOMIC_ALLOW_MODESET)?;
+    Ok(Some(dovod))
+}
+
 struct Buffer {
     rukovat: u32,
     snimka: u32,
@@ -497,6 +677,8 @@ pub struct Kms {
     osd_kandidati: Vec<u32>,
     /// A20: OSD nad videom (buffer, rovina).
     osd: Option<Osd>,
+    /// H66: posledné nastavenie obrazu (`nastav`) – modeset áno/nie a čas, do riadkov merania
+    posledne: Option<NastavenieObrazu>,
 }
 
 /// A6: vlastnosti roviny, ktoré sa menia pri zobrazení snímky.
@@ -513,8 +695,8 @@ fn meno(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|&c| c == 0).next().unwrap_or(&[])).into_owned()
 }
 
-/// Vlastnosti objektu KMS: meno → (číslo vlastnosti, hodnota).
-fn vlastnosti_fd(fd: i32, obj: u32, typ: u32) -> io::Result<HashMap<String, (u32, u64)>> {
+/// Hodnoty vlastností objektu KMS: (číslo vlastnosti, hodnota) – bez mien (OBJ_GETPROPERTIES dvakrát: počet, polia).
+fn hodnoty_fd(fd: i32, obj: u32, typ: u32) -> io::Result<Vec<(u32, u64)>> {
     let mut v = VlastnostiObjektu { obj_id: obj, obj_type: typ, ..VlastnostiObjektu::default() };
     sys::ioctl_struct(fd, OBJ_GETPROPERTIES, &mut v)?;
     let mut ids = vec![0u32; v.count_props as usize];
@@ -529,11 +711,16 @@ fn vlastnosti_fd(fd: i32, obj: u32, typ: u32) -> io::Result<HashMap<String, (u32
     };
     sys::ioctl_struct(fd, OBJ_GETPROPERTIES, &mut v2)?;
     let n = (v2.count_props as usize).min(ids.len());
+    Ok(ids.into_iter().zip(hodnoty).take(n).collect())
+}
+
+/// Vlastnosti objektu KMS: meno → (číslo vlastnosti, hodnota).
+fn vlastnosti_fd(fd: i32, obj: u32, typ: u32) -> io::Result<HashMap<String, (u32, u64)>> {
     let mut mapa = HashMap::new();
-    for i in 0..n {
-        let mut p = Vlastnost { prop_id: ids[i], ..Vlastnost::default() };
+    for (id, hodnota) in hodnoty_fd(fd, obj, typ)? {
+        let mut p = Vlastnost { prop_id: id, ..Vlastnost::default() };
         if sys::ioctl_struct(fd, GETPROPERTY, &mut p).is_ok() {
-            mapa.insert(meno(&p.name), (ids[i], hodnoty[i]));
+            mapa.insert(meno(&p.name), (id, hodnota));
         }
     }
     Ok(mapa)
@@ -587,16 +774,31 @@ impl Kms {
         konektory.truncate((z2.count_connectors as usize).min(konektory.len()));
         // hdmi_force_hotplug: firmvér hlási HDMI-A-1 ako pripojený aj bez monitora (RPi 400 č. 5 kreslil na prázdny
         // výstup 1024×768, monitor bol na HDMI-A-2 – 28. 11. 2026) – prednosť má výstup s popisom monitora (EDID)
+        // H66: GETCONNECTOR s `count_modes` 0 = jadro znova zisťuje monitor a číta EDID cez DDC (drm_mode_getconnector
+        // → `fill_modes`, drivers/gpu/drm/drm_connector.c) – výsledok z triedenia sa použije aj nižšie (doteraz sa
+        // vybraný výstup zisťoval dvakrát)
+        let mut zistene: HashMap<u32, Konektor> = HashMap::new();
         konektory.sort_by_cached_key(|&k| {
             // GETCONNECTOR najprv zistí monitor (jadro pri tom prečíta EDID), potom sa číta vlastnosť EDID
             let mut kon = Konektor { connector_id: k, ..Konektor::default() };
-            let edid = sys::ioctl_struct(fd, GETCONNECTOR, &mut kon).is_ok()
+            let ok = sys::ioctl_struct(fd, GETCONNECTOR, &mut kon).is_ok();
+            if ok {
+                zistene.insert(k, kon);
+            }
+            let edid = ok
                 && vlastnosti_fd(fd, k, OBJ_CONNECTOR).is_ok_and(|m| m.get("EDID").is_some_and(|v| v.1 != 0));
             !edid
         });
         for &k in &konektory {
-            let mut kon = Konektor { connector_id: k, ..Konektor::default() };
-            sys::ioctl_struct(fd, GETCONNECTOR, &mut kon)?;
+            // jediný výstup sa netriedi (kľúč sa nepočíta) – zistí sa tu
+            let kon = match zistene.get(&k) {
+                Some(&kon) => kon,
+                None => {
+                    let mut kon = Konektor { connector_id: k, ..Konektor::default() };
+                    sys::ioctl_struct(fd, GETCONNECTOR, &mut kon)?;
+                    kon
+                }
+            };
             if kon.connection != 1 || kon.count_modes == 0 {
                 continue;
             }
@@ -644,6 +846,7 @@ impl Kms {
                 video_zapnute: false,
                 osd_kandidati: Vec::new(),
                 osd: None,
+                posledne: None,
             };
             kms.najdi_roviny(1 << ci)?;
             kms.najdi_vlastnosti()?;
@@ -794,6 +997,30 @@ impl Kms {
         Ok(b.blob_id)
     }
 
+    /// H66: stav CRTC a výstupu v jadre – režim (GETCRTC), ACTIVE a CRTC_ID konektora (vlastnosti podľa čísel z
+    /// `najdi_vlastnosti`).
+    fn aktivny_stav(&self) -> io::Result<AktivnyStav> {
+        let mut c = StavCrtc { crtc_id: self.crtc, ..StavCrtc::default() };
+        sys::ioctl_struct(self.fd(), GETCRTC, &mut c)?;
+        let hodnota = |obj: u32, typ: u32, vlastnost: u32| -> io::Result<u64> {
+            hodnoty_fd(self.fd(), obj, typ)?
+                .into_iter()
+                .find(|&(id, _)| id == vlastnost)
+                .map(|(_, h)| h)
+                .ok_or_else(|| io::Error::other("chýba vlastnosť"))
+        };
+        Ok(AktivnyStav {
+            rezim: (c.mode_valid != 0).then_some(c.mode),
+            aktivny: hodnota(self.crtc, OBJ_CRTC, self.ids.active)? != 0,
+            crtc_konektora: hodnota(self.konektor, OBJ_CONNECTOR, self.ids.kon_crtc)? as u32,
+        })
+    }
+
+    /// H66: posledné nastavenie obrazu (`nastav`) – modeset áno/nie, dôvod a čas; `None` = ešte nebolo.
+    pub fn posledne_nastavenie(&self) -> Option<NastavenieObrazu> {
+        self.posledne
+    }
+
     /// Jedno atómové nastavenie: najprv nanečisto, potom naozaj.
     fn uplatni(&self, zmeny: &[(u32, Vec<(u32, u64)>)], modeset: bool) -> io::Result<()> {
         let mut objekty: Vec<u32> = zmeny.iter().map(|z| z.0).collect();
@@ -840,42 +1067,67 @@ impl Kms {
     }
 
     /// Nastaví režim a kreslenie (nový buffer; starý sa zruší až po úspešnej zmene). Obraz sa zapne.
+    ///
+    /// H66: keď CRTC už beží v rovnakom režime a výstup je na ňom (iný proces KLÍČA ho tak nechal – H38 – alebo
+    /// ten istý proces), nastaví sa len hlavná rovina bez ALLOW_MODESET – televízor sa nesynchronizuje znova; inak
+    /// (aj keď jadro rovinu bez zmeny režimu odmietne) pôvodná cesta. Výsledok: [`Kms::posledne_nastavenie`].
     pub fn nastav(&mut self, rezim: usize, k: Kreslenie) -> io::Result<()> {
         let m = *self.rezimy.get(rezim).ok_or_else(|| io::Error::other("neznámy režim"))?;
         if !self.formaty.contains(&k.format()) {
             return Err(io::Error::other("rovina nemá tento formát"));
         }
         let b = self.novy_buffer(k)?;
-        let blob = match self.novy_blob(&m) {
-            Ok(x) => x,
+        let zaciatok = std::time::Instant::now();
+        let rovnaky = match self.aktivny_stav() {
+            Ok(s) => bez_zmeny_rezimu(&s, self.crtc, &m),
+            Err(_) => Err(DovodModesetu::StavNeznamy),
+        };
+        let rovina = [(self.rovina, self.rovina_s(&b, &m))];
+        // blob režimu len pre cestu so zmenou režimu (bez nej sa MODE_ID neposiela – režim jadra ostáva)
+        let novy_blob = std::cell::Cell::new(0u32);
+        let i = self.ids;
+        let vysledok = postup_nastavenia(
+            rovnaky,
+            &rovina,
+            || {
+                let blob = self.novy_blob(&m)?;
+                novy_blob.set(blob);
+                Ok(vec![
+                    (self.crtc, vec![(i.mode_id, blob as u64), (i.active, 1)]),
+                    (self.konektor, vec![(i.kon_crtc, self.crtc as u64)]),
+                    rovina[0].clone(),
+                ])
+            },
+            |zmeny, priznaky| self.atomicky(zmeny, priznaky),
+        );
+        let commit_us = zaciatok.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let blob = novy_blob.get();
+        let modeset = match vysledok {
+            Ok(d) => d,
             Err(e) => {
                 self.zrus_buffer(b);
+                if blob != 0 {
+                    let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: blob });
+                }
                 return Err(e);
             }
         };
-        let i = &self.ids;
-        let zmeny = vec![
-            (self.crtc, vec![(i.mode_id, blob as u64), (i.active, 1)]),
-            (self.konektor, vec![(i.kon_crtc, self.crtc as u64)]),
-            (self.rovina, self.rovina_s(&b, &m)),
-        ];
-        if let Err(e) = self.uplatni(&zmeny, true) {
-            self.zrus_buffer(b);
-            let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: blob });
-            return Err(e);
-        }
         if let Some(stary) = self.buffer.replace(b) {
             self.zrus_buffer(stary);
         }
         if let Some(c) = self.cierny.take() {
             self.zrus_buffer(c);
         }
-        if self.blob != 0 {
-            let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: self.blob });
+        // bez zmeny režimu ostáva doterajší blob (ak je z tohto procesu, CRTC ho stále používa)
+        if blob != 0 {
+            if self.blob != 0 {
+                let _ = sys::ioctl_struct(self.fd(), DESTROYPROPBLOB, &mut Rukovat { handle: self.blob });
+            }
+            self.blob = blob;
         }
-        self.blob = blob;
         self.rezim = Some(rezim);
         self.stav = StavObrazu::Zapnuty;
+        self.posledne = Some(NastavenieObrazu { modeset, commit_us });
         Ok(())
     }
 
@@ -2234,6 +2486,235 @@ mod skusky {
         assert_eq!(CLOSEFB, 0xC008_64D0);
         assert_eq!(size_of::<ZatvorSnimku>(), 8);
         assert_eq!(DROP_MASTER, 0x641F);
+    }
+
+    #[test]
+    fn h66_struktury_a_volania_ako_v_jadre() {
+        // DRM_IOCTL_MODE_GETCRTC = DRM_IOWR(0xA1, struct drm_mode_crtc) – include/uapi/drm/drm.h, drm_mode.h; rozloženie
+        // rovnaké na 32 aj 64 bitoch (u64 na začiatku, 104 B bez výplne)
+        assert_eq!(GETCRTC, 0xC068_64A1);
+        assert_eq!(size_of::<StavCrtc>(), 104);
+        assert_eq!(std::mem::align_of::<StavCrtc>(), 8);
+        assert_eq!(std::mem::offset_of!(StavCrtc, crtc_id), 12);
+        assert_eq!(std::mem::offset_of!(StavCrtc, mode_valid), 32);
+        assert_eq!(std::mem::offset_of!(StavCrtc, mode), 36);
+        // DRM_MODE_FLAG_PIC_AR_MASK = 0x0F << 19 (include/uapi/drm/drm_mode.h)
+        assert_eq!(MODE_FLAG_PIC_AR_MASK, 0x0078_0000);
+    }
+
+    /// CTA-861 1080p50 (148,5 MHz, 2640 × 1125), 1080p24 (74,25 MHz, 2750 × 1125) a 1080p23,976 (74,176 MHz).
+    fn m(clock: u32, hsync: (u16, u16), htotal: u16) -> ModeInfo {
+        ModeInfo {
+            clock,
+            hdisplay: 1920,
+            hsync_start: hsync.0,
+            hsync_end: hsync.1,
+            htotal,
+            vdisplay: 1080,
+            vsync_start: 1084,
+            vsync_end: 1089,
+            vtotal: 1125,
+            vrefresh: (clock as u64 * 1000 / (htotal as u64 * 1125)) as u32,
+            flags: 0x1 | 0x4, // PHSYNC | PVSYNC
+            typ: 0x40,        // DRIVER
+            ..ModeInfo::default()
+        }
+    }
+
+    #[test]
+    fn h66_rovnaky_rezim_bez_modesetu() {
+        let p50 = m(148_500, (2448, 2492), 2640);
+        let p24 = m(74_250, (2558, 2602), 2750);
+        let p23 = m(74_176, (2558, 2602), 2750);
+        let stav = |rezim: Option<ModeInfo>, aktivny: bool, crtc_konektora: u32| AktivnyStav {
+            rezim,
+            aktivny,
+            crtc_konektora,
+        };
+        // Domov → prehrávač → Domov: CRTC 41 beží v 1080p50, výstup na ňom – len rovina
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p50), true, 41), 41, &p50), Ok(()));
+        // pomer strán (Weston, konzola jadra), meno, typ a zaokrúhlená obnova sa neporovnávajú
+        let mut od_westona = p50;
+        od_westona.flags |= 2 << 19; // DRM_MODE_FLAG_PIC_AR_16_9
+        od_westona.typ = 0x48;
+        od_westona.name[..9].copy_from_slice(b"1920x1080");
+        od_westona.vrefresh = 49;
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(od_westona), true, 41), 41, &p50), Ok(()));
+        // iné časovanie: stavová obrazovka 24 Hz → Domov 50 Hz; film 23,976 Hz ≠ 24 Hz (len iný takt)
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p24), true, 41), 41, &p50), Err(DovodModesetu::InyRezim));
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p24), true, 41), 41, &p23), Err(DovodModesetu::InyRezim));
+        let mut prekladany = p50;
+        prekladany.flags |= MODE_FLAG_INTERLACE;
+        assert_eq!(
+            bez_zmeny_rezimu(&stav(Some(prekladany), true, 41), 41, &p50),
+            Err(DovodModesetu::InyRezim)
+        );
+        let mut sikmy = p50;
+        sikmy.hskew = 1;
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(sikmy), true, 41), 41, &p50), Err(DovodModesetu::InyRezim));
+        // CRTC bez režimu, vypnutý obraz (ACTIVE 0), výstup nikde alebo na inom CRTC
+        assert_eq!(bez_zmeny_rezimu(&stav(None, false, 0), 41, &p50), Err(DovodModesetu::BezRezimu));
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p50), false, 41), 41, &p50), Err(DovodModesetu::Vypnuty));
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p50), true, 0), 41, &p50), Err(DovodModesetu::InyVystup));
+        assert_eq!(bez_zmeny_rezimu(&stav(Some(p50), true, 52), 41, &p50), Err(DovodModesetu::InyVystup));
+        // riadky merania
+        let bez = NastavenieObrazu { modeset: None, commit_us: 20_500 };
+        assert_eq!(bez.popis(), "modeset nie · commit 21 ms");
+        assert_eq!(bez.kluce(), "modeset=nie commit_ms=21");
+        let s = NastavenieObrazu { modeset: Some(DovodModesetu::InyRezim), commit_us: 140_000 };
+        assert_eq!(s.popis(), "modeset áno (iný režim) · commit 140 ms");
+        assert_eq!(s.kluce(), "modeset=ano dovod=iny_rezim commit_ms=140");
+    }
+
+    /// H66: postup nastavenia na falošnom rozhraní jadra – zapisuje volania (príznaky, objekty) a odpovedá ako jadro.
+    #[test]
+    fn h66_postup_na_falosnom_rozhrani() {
+        use std::cell::{Cell, RefCell};
+        const CRTC: u32 = 41;
+        const KON: u32 = 33;
+        const ROVINA: u32 = 31;
+        let rovina = [(ROVINA, vec![(16, 77u64), (20, CRTC as u64)])];
+        type Volania = RefCell<Vec<(u32, Vec<u32>)>>;
+        /// pôvodná cesta: blob MODE_ID (počíta sa) a zmeny CRTC, konektora a roviny
+        fn s_rezimom(blobov: &Cell<u32>, ok: bool) -> impl FnOnce() -> io::Result<ZoznamZmien> + '_ {
+            move || {
+                blobov.set(blobov.get() + 1);
+                if !ok {
+                    return Err(io::Error::other("CREATEPROPBLOB"));
+                }
+                Ok(vec![
+                    (CRTC, vec![(23, 99u64), (22, 1)]),
+                    (KON, vec![(19, CRTC as u64)]),
+                    (ROVINA, vec![(16, 77u64), (20, CRTC as u64)]),
+                ])
+            }
+        }
+        /// jadro: zapisuje volania (príznaky, objekty), `odpoved(príznaky)` rozhodne – nanečisto EINVAL, naostro EBUSY
+        fn jadro(volania: &Volania, odpoved: fn(u32) -> bool) -> impl Fn(&Zmeny, u32) -> io::Result<()> + '_ {
+            move |z: &Zmeny, p: u32| {
+                volania.borrow_mut().push((p, z.iter().map(|o| o.0).collect()));
+                match (odpoved(p), p & ATOMIC_TEST_ONLY != 0) {
+                    (true, _) => Ok(()),
+                    (false, true) => Err(io::Error::from_raw_os_error(22)),
+                    (false, false) => Err(io::Error::from_raw_os_error(16)),
+                }
+            }
+        }
+        let cela = vec![CRTC, KON, ROVINA];
+        let vsetko = |_: u32| true;
+
+        // 1. rovnaký režim: len rovina, nanečisto a naostro, nikdy ALLOW_MODESET; blob sa nevytvorí
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let r = postup_nastavenia(Ok(()), &rovina, s_rezimom(&b, true), jadro(&v, vsetko)).unwrap();
+        assert_eq!(r, None);
+        assert_eq!(*v.borrow(), vec![(ATOMIC_TEST_ONLY, vec![ROVINA]), (0, vec![ROVINA])]);
+        assert_eq!(b.get(), 0, "bez blobu MODE_ID");
+
+        // 2. iný režim: pôvodná cesta – CRTC, konektor, rovina s ALLOW_MODESET (nanečisto, naostro)
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let r =
+            postup_nastavenia(Err(DovodModesetu::InyRezim), &rovina, s_rezimom(&b, true), jadro(&v, vsetko));
+        assert_eq!(r.unwrap(), Some(DovodModesetu::InyRezim));
+        let s_modesetom = ATOMIC_TEST_ONLY | ATOMIC_ALLOW_MODESET;
+        assert_eq!(*v.borrow(), vec![(s_modesetom, cela.clone()), (ATOMIC_ALLOW_MODESET, cela.clone())]);
+        assert_eq!(b.get(), 1);
+
+        // 3. rovnaký režim, ale jadro bez ALLOW_MODESET odmietne (ovládač chce modeset – „requires full modeset“):
+        //    naostro bez modesetu sa nič nepošle, pôvodná cesta
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let len_s_modesetom = |p: u32| p & ATOMIC_ALLOW_MODESET != 0;
+        let r = postup_nastavenia(Ok(()), &rovina, s_rezimom(&b, true), jadro(&v, len_s_modesetom));
+        assert_eq!(r.unwrap(), Some(DovodModesetu::SkuskaZlyhala));
+        assert_eq!(
+            *v.borrow(),
+            vec![
+                (ATOMIC_TEST_ONLY, vec![ROVINA]),
+                (s_modesetom, cela.clone()),
+                (ATOMIC_ALLOW_MODESET, cela.clone())
+            ]
+        );
+
+        // 4. nanečisto prešlo, naostro nie (EBUSY) – pôvodná cesta
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let naostro_bez_nie = |p: u32| p != 0;
+        let r = postup_nastavenia(Ok(()), &rovina, s_rezimom(&b, true), jadro(&v, naostro_bez_nie));
+        assert_eq!(r.unwrap(), Some(DovodModesetu::SkuskaZlyhala));
+        assert_eq!(v.borrow().len(), 4);
+        assert_eq!(v.borrow()[2], (s_modesetom, cela.clone()));
+
+        // 5. ani pôvodná cesta nejde (nanečisto zlyhá) – chyba, naostro sa nič nepošle
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let nic = |_: u32| false;
+        let r =
+            postup_nastavenia(Err(DovodModesetu::BezRezimu), &rovina, s_rezimom(&b, true), jadro(&v, nic));
+        assert_eq!(r.unwrap_err().raw_os_error(), Some(22));
+        assert_eq!(*v.borrow(), vec![(s_modesetom, cela.clone())]);
+
+        // 6. blob sa nevytvoril – chyba bez ďalšieho volania jadra
+        let (v, b) = (RefCell::new(Vec::new()), Cell::new(0));
+        let r = postup_nastavenia(
+            Err(DovodModesetu::StavNeznamy),
+            &rovina,
+            s_rezimom(&b, false),
+            jadro(&v, vsetko),
+        );
+        assert!(r.is_err());
+        assert!(v.borrow().is_empty());
+        assert_eq!(b.get(), 1);
+    }
+
+    /// H66: rovnaký režim bez zmeny režimu na virtuálnej obrazovke vkms (CI: ako H28 – `modprobe vkms`,
+    /// `SKLENIK_VKMS=1`). Dve otvorenia karty za sebou (ako Domov → prehrávač): rovnaký režim ide bez ALLOW_MODESET,
+    /// iný režim a vypnutý obraz s ním. Bez premennej sa preskočí.
+    #[test]
+    #[ignore]
+    fn h66_rovnaky_rezim_na_vkms() {
+        if std::env::var_os("SKLENIK_VKMS").is_none() {
+            println!("H66_VKMS preskočené: chýba SKLENIK_VKMS=1 (skúška mení obraz karty)");
+            return;
+        }
+        let mut a = Kms::otvor().expect("karta KMS (vkms)");
+        let rezimy = a.rezimy();
+        let ri = rezimy.iter().position(|r| r.preferovany).unwrap_or(0);
+        let r = rezimy[ri];
+        a.nastav(ri, Kreslenie::povodne(&r)).expect("prvé nastavenie");
+        let n = a.posledne_nastavenie().expect("nastavenie");
+        println!("H66_VKMS 1. otvorenie {}: {}", r.popis(), n.popis());
+        a.nastav(ri, Kreslenie::povodne(&r)).expect("ten istý režim znova");
+        let n = a.posledne_nastavenie().expect("nastavenie");
+        println!("H66_VKMS ten istý proces, ten istý režim: {}", n.popis());
+        assert_eq!(n.modeset, None, "ten istý režim v tom istom procese bez ALLOW_MODESET");
+        // H38: zatvorenie nechá CRTC bežať (roviny vypnuté) – ďalší „proces“ režim len prevezme
+        drop(a);
+        let mut b = Kms::otvor().expect("druhé otvorenie karty");
+        b.nastav(ri, Kreslenie::povodne(&r)).expect("druhé otvorenie, rovnaký režim");
+        let n = b.posledne_nastavenie().expect("nastavenie");
+        println!("H66_VKMS 2. otvorenie, rovnaký režim: {}", n.popis());
+        assert_eq!(n.modeset, None, "druhé otvorenie karty v rovnakom režime bez ALLOW_MODESET");
+        // iný režim: najmenší s iným rozmerom (malý buffer)
+        let iny = rezimy
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| (x.sirka, x.vyska) != (r.sirka, r.vyska) && !x.prekladany)
+            .min_by_key(|(_, x)| x.sirka as u32 * x.vyska as u32)
+            .map(|(i, _)| i);
+        if let Some(ji) = iny {
+            b.nastav(ji, Kreslenie::povodne(&rezimy[ji])).expect("iný režim");
+            let n = b.posledne_nastavenie().expect("nastavenie");
+            println!("H66_VKMS iný režim {}: {}", rezimy[ji].popis(), n.popis());
+            assert_eq!(n.modeset, Some(DovodModesetu::InyRezim));
+            b.nastav(ri, Kreslenie::povodne(&r)).expect("späť");
+            assert_eq!(b.posledne_nastavenie().expect("nastavenie").modeset, Some(DovodModesetu::InyRezim));
+        }
+        // vypnutý obraz (ACTIVE 0) – zapnutie len so zmenou režimu
+        b.stav_obrazu(StavObrazu::Vypnuty).expect("vypnutý obraz");
+        b.nastav(ri, Kreslenie::povodne(&r)).expect("zapnutie");
+        let n = b.posledne_nastavenie().expect("nastavenie");
+        println!("H66_VKMS po vypnutom obraze: {}", n.popis());
+        assert_eq!(n.modeset, Some(DovodModesetu::Vypnuty));
+        println!(
+            "H66_VKMS ✅ rovnaký režim bez ALLOW_MODESET (aj v ďalšom otvorení karty), iný režim a zapnutie s ním"
+        );
     }
 
     #[test]
