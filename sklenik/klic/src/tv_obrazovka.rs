@@ -1737,6 +1737,10 @@ fn prehraj_s3(
         return (false, odlozene, None);
     }
     println!("TV S3: film – prehrávač spustený ({uloha:?})");
+    // H51b (A 7476299056): ďalší diel, zmena stopy pri HLS – nový prehrávač otvára cez sieť; poistka KLÍČA po konci
+    // predošlého (`FILM_VYSLEDOK … stav=ok`) počká na otvorenie (najviac 30 s + rezerva), nie len 20 s. Bez čakajúcej
+    // otázky poistky riadok nič nerobí a do záznamu nejde.
+    println!("TV {}", crate::prehravac_prud::riadok_otvarania());
     for t in titulky.drain(..) {
         zapis_titulky_prehravacu(&mut vstup_prehravaca, &t);
     }
