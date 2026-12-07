@@ -15,7 +15,7 @@
 //! okna a výsledky obsahujú len mená polí. Nič sa nezapisuje do denníka.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -812,9 +812,12 @@ pub fn ciele_objavenia(dalsie: &[&str]) -> Vec<SocketAddr> {
         c.push(SocketAddr::from((vysielanie_24(a), PORT_OBJAVENIA)));
     }
     for d in dalsie {
-        if let Ok(a) = d.to_socket_addrs() {
-            c.extend(a.filter(|a| je_lan(a.ip())));
-        }
+        // bez DNS: adresa IP s portom alebo bez neho (port objavenia)
+        let a = d
+            .parse::<SocketAddr>()
+            .ok()
+            .or_else(|| d.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, PORT_OBJAVENIA)));
+        c.extend(a.filter(|a| je_lan(a.ip())));
     }
     c
 }
@@ -1216,6 +1219,12 @@ mod skusky {
         );
         assert_eq!(ciele_objavenia(&[])[0], SocketAddr::from((Ipv4Addr::BROADCAST, PORT_OBJAVENIA)));
         assert!(ciele_objavenia(&["127.0.0.1:47474"]).contains(&"127.0.0.1:47474".parse().unwrap()));
+        assert!(ciele_objavenia(&["192.168.1.5"]).contains(&"192.168.1.5:47474".parse().unwrap()));
+        assert!(
+            !ciele_objavenia(&["8.8.8.8", "nieco.example"])
+                .iter()
+                .any(|a| a.port() != PORT_OBJAVENIA || a.ip() == IpAddr::from([8, 8, 8, 8]))
+        );
         assert_eq!(vysielanie_24(Ipv4Addr::new(192, 168, 1, 23)), Ipv4Addr::new(192, 168, 1, 255));
     }
 
