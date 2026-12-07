@@ -1,0 +1,415 @@
+name: H.264 – rozbor a vlastný dekodér
+
+# Prúd B (H.264 pre 06 RPi 5 a krabičky bez hardvérového dekodéra H.264): beží len pri zmene balíkov h264,
+# h264-dekoder a ich závislostí – ostatné prúdy nebrzdí.
+# - skúšky balíkov (rozbor, správa obrazov, CAVLC, makrobloky, poškodené toky),
+# - bitová zhoda: toky x264 dekóduje vlastný dekodér aj FFmpeg (nezávislý rozhodca) a výstupy YUV sa porovnajú.
+#   Sada: CAVLC (H2a–H2e – rezy I, P a B, odblokovanie, priama, dvojsmerná a vážená predikcia, profil High
+#   s transformáciou 8 × 8 a maticami kvantovania), CABAC (H3 – tie isté nástroje s aritmetickým kódovaním)
+#   a MBAFF (H6a–d – prekladané páry makroblokov: rezy I, P a B, odblokovanie, priama predikcia, váhy).
+on:
+  push:
+    paths:
+      - "h264/**"
+      - "h264-dekoder/**"
+      - "hevc/**"
+      - "jadro/**"
+      - "Cargo.lock"
+      - ".github/workflows/h264.yml"
+  pull_request:
+    paths:
+      - "h264/**"
+      - "h264-dekoder/**"
+  workflow_dispatch:
+    inputs:
+      porovnaj:
+        description: "A/B rýchlosti: commit (sha), s ktorým sa porovná na tom istom stroji (prázdne = bez porovnania)"
+        required: false
+        default: ""
+      profil:
+        description: "Profil inštrukcií (callgrind) na toku, napr. c_1080 alebo m_b_1080 (prázdne = bez profilu)"
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  toky:
+    name: H.264 – ${{ matrix.meno }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { meno: "Linux x86-64", os: ubuntu-latest }
+          - { meno: "Linux ARM64 (ako Raspberry Pi 3/4/5)", os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prekladač podľa rust-toolchain.toml
+        run: rustup toolchain install && rustup show
+      - name: Skúšky balíkov h264 a h264-dekoder
+        run: cargo test --locked -p orchidea-h264 -p orchidea-h264-dekoder
+      - name: Clippy
+        run: cargo clippy --locked -p orchidea-h264 -p orchidea-h264-dekoder --all-targets
+      - name: Toky x264 a bitová zhoda s nezávislým rozhodcom (FFmpeg)
+        shell: bash
+        run: |
+          sh nastroje/balicky.sh ffmpeg
+          cargo build --locked --release -p orchidea-h264-dekoder --example h264_dekoduj
+          d=target/release/examples/h264_dekoduj
+          mkdir -p toky
+          z="-hide_banner -loglevel error -y -f lavfi"
+          echo "### H.264 – bitová zhoda s FFmpeg – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          zle=0
+          over() {
+            local t=$1
+            shift
+            ffmpeg $z "$@" -pix_fmt yuv420p "toky/$t.264"
+            ffmpeg -hide_banner -loglevel error -y -i "toky/$t.264" -f rawvideo -pix_fmt yuv420p "toky/$t.ref"
+            if n=$("$d" "toky/$t.264" "toky/$t.yuv" 2>&1) && cmp -s "toky/$t.yuv" "toky/$t.ref"; then
+              echo "| $t | $n | zhoda |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $t | $n | **NEZHODA** |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$t: nezhoda s FFmpeg"
+              zle=1
+            fi
+          }
+          # H2a: rezy I, CAVLC, transformácia 4 × 4, bez odblokovania
+          i="-c:v libx264 -profile:v baseline"
+          bez="keyint=1:scenecut=0:no-deblock=1"
+          over i_qcif  -i testsrc2=size=176x144:rate=25 -frames:v 5 $i -x264-params $bez
+          over i_qp1   -i testsrc=size=352x288:rate=25 -frames:v 3 $i -qp 1 -x264-params $bez
+          over i_qp45  -i mandelbrot=size=320x240:rate=25 -frames:v 4 $i -qp 45 -x264-params $bez
+          over i_1080  -i testsrc2=size=1920x1080:rate=25 -frames:v 2 $i -crf 20 -x264-params $bez:chroma-qp-offset=-3
+          over i_aq    -i mandelbrot=size=640x360:rate=25 -frames:v 3 $i -crf 28 -x264-params $bez:aq-mode=2:aq-strength=1.5
+          over i_rezy  -i testsrc2=size=640x480:rate=25 -frames:v 3 $i -crf 23 -x264-params $bez:slices=4
+          over i_sum   -i "nullsrc=s=320x240,geq=random(1)*255:128:128" -frames:v 2 $i -qp 4 -x264-params $bez
+          over i_main  -i testsrc2=size=352x288:rate=25 -frames:v 3 -c:v libx264 -profile:v main -coder 0 -x264-params $bez
+          # H2b: rezy P (P_Skip, všetky delenia, viac referencií, pohyb mimo obrazu, constrained_intra_pred)
+          over p_qcif  -i testsrc2=size=176x144:rate=25 -frames:v 10 $i -x264-params no-deblock=1:ref=1
+          over p_ref4  -i testsrc2=size=352x288:rate=25 -frames:v 20 $i -x264-params no-deblock=1:ref=4:partitions=all:subme=9:me=umh
+          over p_posun -i "testsrc2=size=1280x720:rate=25,scroll=h=0.01:v=0.007" -frames:v 15 $i -crf 26 -x264-params no-deblock=1:ref=3:partitions=all:merange=64
+          over p_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $i -crf 24 -x264-params no-deblock=1:ref=2:constrained-intra=1:keyint=5
+          over p_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 15 $i -crf 22 -x264-params no-deblock=1:ref=3:slices=3:partitions=all
+          over p_1080  -i "testsrc2=size=1920x1080:rate=25,noise=alls=8:allf=t" -frames:v 6 $i -crf 23 -x264-params no-deblock=1:ref=2
+          over p_qp2   -i mandelbrot=size=320x240:rate=25 -frames:v 10 $i -qp 2 -x264-params no-deblock=1:ref=2:partitions=all
+          # H2c: odblokovanie (predvolené x264, posuny α a β, posun QP farby, silné filtrovanie pri QP 51)
+          over d_i     -i testsrc2=size=176x144:rate=25 -frames:v 3 $i -x264-params keyint=1
+          over d_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $i -x264-params ref=3:partitions=all
+          over d_posun -i mandelbrot=size=320x240:rate=25 -frames:v 15 $i -crf 35 -x264-params ref=2:deblock=3,3
+          over d_farba -i mandelbrot=size=320x240:rate=25 -frames:v 15 $i -crf 20 -x264-params ref=2:deblock=-3,-2:chroma-qp-offset=4
+          over d_720   -i "testsrc2=size=1280x720:rate=25,scroll=h=0.01:v=0.007" -frames:v 30 $i -crf 30 -x264-params ref=3:partitions=all
+          over d_1080  -i "testsrc2=size=1920x1080:rate=25,noise=alls=12:allf=t" -frames:v 10 $i -crf 38 -x264-params ref=2:slices=4
+          over d_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $i -crf 30 -x264-params ref=2:constrained-intra=1:keyint=6:deblock=2,1
+          over d_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $i -qp 51 -x264-params deblock=6,6
+          # H2d: rezy B (priama predikcia priestorová a časová, pyramída B, implicitné váhy) a explicitné váhy P
+          m="-c:v libx264 -profile:v main -coder 0"
+          over w_p     -i "testsrc2=size=352x288:rate=25,fade=in:0:10" -frames:v 15 $m -x264-params bframes=0:weightp=2:ref=3
+          over b_prie  -i testsrc2=size=352x288:rate=25 -frames:v 15 $m -x264-params bframes=2:b-adapt=0:direct=spatial:weightb=0:b-pyramid=none
+          over b_cas   -i testsrc2=size=352x288:rate=25 -frames:v 15 $m -x264-params bframes=2:b-adapt=0:direct=temporal:weightb=0:b-pyramid=none
+          over b_pyr   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $m -x264-params bframes=3:b-adapt=0:direct=spatial:weightb=1:b-pyramid=normal:ref=3
+          over b_auto  -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $m -crf 26 -x264-params bframes=3:direct=auto:weightb=1:b-pyramid=normal:ref=4:partitions=all
+          over b_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003:v=0.002" -frames:v 30 $m -crf 24 -x264-params bframes=3:direct=auto:weightb=1:b-pyramid=normal:ref=3:weightp=2
+          over b_strict -i mandelbrot=size=640x360:rate=25 -frames:v 40 $m -crf 22 -x264-params bframes=4:b-adapt=2:direct=temporal:b-pyramid=strict:ref=5
+          over b_fade  -i "testsrc2=size=352x288:rate=25,fade=out:5:15" -frames:v 25 $m -x264-params bframes=2:weightp=2:weightb=1:ref=3:direct=spatial
+          over b_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 20 $m -crf 25 -x264-params bframes=2:slices=4:direct=temporal:ref=2
+          over b_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=20:allf=t" -frames:v 20 $m -crf 18 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          # H2e: profil High s CAVLC (transformácia 8 × 8, Intra 8 × 8, matice kvantovania)
+          h="-c:v libx264 -profile:v high -coder 0"
+          q4i=$(python3 -c "print(','.join(str(6+i*3) for i in range(16)))")
+          q4p=$(python3 -c "print(','.join(str(30-i) for i in range(16)))")
+          q8i=$(python3 -c "print(','.join(str(8+(i%13)*4) for i in range(64)))")
+          q8p=$(python3 -c "print(','.join(str(40-(i%9)*3) for i in range(64)))")
+          over h_i     -i testsrc2=size=352x288:rate=25 -frames:v 3 $h -x264-params keyint=1
+          over h_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $h -x264-params bframes=0:ref=3
+          over h_b     -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $h -crf 24 -x264-params bframes=3:ref=3:b-pyramid=normal:direct=auto:weightb=1:weightp=2
+          over h_jvt   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $h -x264-params bframes=2:ref=2:cqm=jvt
+          over h_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $h -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
+          over h_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $h -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
+          over h_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003" -frames:v 20 $h -crf 23 -x264-params bframes=3:ref=3
+          over h_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=25:allf=t" -frames:v 12 $h -crf 16 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          # H3: CABAC (Main a High – I, P, B, váhy, priama predikcia, 8 × 8, matice, rezy, veľké úrovne a vektory)
+          c="-c:v libx264 -profile:v main -coder 1"
+          hc="-c:v libx264 -profile:v high"
+          over c_i     -i testsrc2=size=176x144:rate=25 -frames:v 3 $c -x264-params keyint=1:no-deblock=1
+          over c_p     -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=0:ref=3:weightp=0
+          over c_pw    -i "testsrc2=size=352x288:rate=25,fade=in:0:10" -frames:v 15 $c -x264-params bframes=0:ref=3:weightp=2
+          over c_b     -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=2:b-adapt=0:direct=spatial:weightb=0:b-pyramid=none
+          over c_bt    -i testsrc2=size=352x288:rate=25 -frames:v 15 $c -x264-params bframes=2:b-adapt=0:direct=temporal:weightb=1
+          over c_h     -i "testsrc2=size=640x360:rate=25,scroll=h=0.004" -frames:v 25 $hc -crf 24 -x264-params bframes=3:ref=3:b-pyramid=normal:direct=auto:weightb=1:weightp=2
+          over c_1080  -i "testsrc2=size=1920x1080:rate=25,scroll=h=0.003:v=0.002" -frames:v 30 $hc -crf 23 -x264-params bframes=3:ref=3
+          over c_sum   -i "testsrc2=size=352x288:rate=25,noise=alls=25:allf=t" -frames:v 12 $hc -crf 10 -x264-params bframes=3:ref=3:partitions=all:direct=auto
+          over c_qp1   -i mandelbrot=size=320x240:rate=25 -frames:v 8 $hc -qp 1 -x264-params bframes=2:ref=2
+          over c_pohyb -i "testsrc2=size=1280x720:rate=25,scroll=h=0.05:v=0.03" -frames:v 15 $hc -crf 26 -x264-params bframes=2:ref=3:merange=128:me=umh
+          over c_rezy  -i "testsrc2=size=640x480:rate=25,scroll=h=0.005" -frames:v 20 $hc -crf 25 -x264-params bframes=2:slices=4:direct=temporal:ref=2
+          over c_cip   -i mandelbrot=size=352x288:rate=25 -frames:v 20 $hc -crf 28 -x264-params bframes=2:ref=2:constrained-intra=1:keyint=7
+          over c_mat   -i mandelbrot=size=352x288:rate=25 -frames:v 15 $hc -x264-params "bframes=2:ref=2:cqm4i=$q4i:cqm4p=$q4p:cqm8i=$q8i:cqm8p=$q8p"
+          over c_qp51  -i mandelbrot=size=320x240:rate=25 -frames:v 10 $hc -qp 51 -x264-params deblock=6,6:bframes=2
+          # MBAFF (prekladané páry makroblokov, H6a–b): zatiaľ rezy I – prekladaný zdroj (tinterlace), x264 volí pár
+          # poľa alebo snímky; CAVLC aj CABAC, 4 × 4 aj 8 × 8, matice, rezy, constrained_intra_pred, odblokovanie
+          ip="tinterlace=mode=interleave_top,setfield=tff"
+          mi="keyint=1:scenecut=0:interlaced=1:tff=1"
+          mb="$mi:no-deblock=1"
+          over m_cavlc -i "testsrc2=size=352x288:rate=50,$ip" -frames:v 4 $hc -x264-params $mb:cabac=0
+          over m_mand  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 3 $hc -x264-params $mb:cabac=0:slices=5:constrained-intra=1
+          over m_cabac -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 3 $hc -x264-params $mi:slices=4
+          over m_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 3 $hc -crf 45 -x264-params keyint=1:scenecut=0:interlaced=1:bff=1:constrained-intra=1
+          over m_mat   -i "life=s=368x208:mold=10:rate=50:ratio=0.5,format=yuv420p,$ip" -frames:v 3 $hc -crf 28 -x264-params $mi:cqm=jvt
+          over m_1080  -i "mandelbrot=size=1920x1080:rate=50,$ip" -frames:v 3 $hc -crf 30 -x264-params $mi:deblock=3,3:slices=4
+          over m_main  -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 3 $c -crf 40 -x264-params $mi:cabac=0:deblock=-2,4:slices=3
+          over m_sum   -i "testsrc2=size=1280x720:rate=50,noise=alls=30:allf=t,$ip" -frames:v 3 $hc -crf 20 -x264-params $mi:deblock=6,6
+          over m_qp51  -i "cellauto=s=720x480:rate=50,format=yuv420p,$ip" -frames:v 3 $hc -qp 51 -x264-params $mi
+          # MBAFF v rezoch P (H6c): referencie polí, vektory susedov medzi poľom a snímkou, P_Skip, odvodený príznak páru
+          mp="bframes=0:interlaced=1:tff=1"
+          over m_p_cavlc -i "testsrc2=size=720x576:rate=50,scroll=h=0.01:v=0.005,$ip" -frames:v 10 $c -crf 30 -x264-params $mp:ref=2:cabac=0:weightp=1
+          over m_p_cabac -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 10 $hc -x264-params $mp:ref=3:weightp=0
+          over m_p_vahy  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 10 $hc -x264-params $mp:ref=4:weightp=2:slices=3
+          over m_p_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 10 $hc -crf 20 -x264-params bframes=0:interlaced=1:bff=1:ref=3:partitions=all
+          over m_p_1080  -i "testsrc2=size=1920x1080:rate=50,scroll=h=0.005,$ip" -frames:v 12 $hc -crf 23 -x264-params $mp:ref=3
+          # MBAFF v rezoch B (H6d): priama predikcia priestorová aj časová (kolokovaný pár poľa/snímky, tab. 8-8),
+          # implicitné váhy z POC polí, B-pyramída
+          mb3="interlaced=1:tff=1"
+          over m_b_cavlc -i "testsrc2=size=720x576:rate=50,scroll=h=0.01:v=0.007,$ip" -frames:v 15 $c -crf 28 -x264-params bframes=2:ref=3:$mb3:direct=temporal:cabac=0:b-pyramid=none
+          over m_b_spat  -i "testsrc2=size=720x576:rate=50,$ip" -frames:v 12 $hc -x264-params bframes=2:b-adapt=0:ref=2:$mb3:direct=spatial:weightb=0
+          over m_b_temp  -i "mandelbrot=size=720x576:rate=50,$ip" -frames:v 15 $hc -crf 22 -x264-params bframes=3:ref=4:$mb3:direct=temporal:weightb=1:weightp=2:slices=3
+          over m_b_bff   -i "mandelbrot=size=720x576:rate=50,tinterlace=mode=interleave_bottom,setfield=bff" -frames:v 15 $hc -crf 18 -x264-params bframes=3:ref=3:interlaced=1:bff=1:direct=auto:partitions=all:b-pyramid=normal
+          over m_b_sum   -i "testsrc2=size=720x576:rate=50,noise=alls=20:allf=t,$ip" -frames:v 15 $hc -crf 15 -x264-params bframes=2:ref=2:$mb3:direct=spatial:weightb=1
+          over m_b_1080  -i "testsrc2=size=1920x1080:rate=50,scroll=h=0.004,$ip" -frames:v 15 $hc -crf 23 -x264-params bframes=3:ref=3:$mb3
+          # súbežné dekódovanie obrazov (H5b): tie isté toky so 4 vláknami
+          for t in toky/*.264; do
+            if ! ORCHIDEA_H264_VLAKNA=4 "$d" "$t" toky/v4.yuv > /dev/null 2>&1 || ! cmp -s toky/v4.yuv "${t%.264}.ref"; then
+              echo "::error::$(basename "$t"): nezhoda pri 4 vláknach"
+              zle=1
+            fi
+          done
+          echo "Súbežne (4 vlákna): $(ls toky/*.264 | wc -l) tokov, chyba = $zle" >> "$GITHUB_STEP_SUMMARY"
+          exit $zle
+      - name: Zoznam skúšobných tokov normy (JVT, H.264.1)
+        id: zoznam
+        shell: bash
+        run: |
+          # koreň je zoznam priečinkov (6. 12.: AVCv1, FRExt, MVC, SVC, Professional_profiles) – toky sú v AVCv1 a FRExt
+          zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
+          : > zoznam.txt
+          for adr in AVCv1 FRExt; do
+            : > zoznam.html
+            kod=$(curl -sSL --retry 3 -A "Mozilla/5.0" -o zoznam.html -w '%{http_code}' "$zaklad/$adr/" || true)
+            grep -oiE 'href="[^"]+\.zip"' zoznam.html | sed -E 's/^href="//I; s/"$//; s#.*/##' | sort -u \
+              | sed "s#^#$adr/#" > cast.txt || true
+            echo "$adr: HTTP $kod, $(wc -c < zoznam.html) B, balíkov $(wc -l < cast.txt)"
+            cat cast.txt >> zoznam.txt
+          done
+          echo "tokov v zozname: $(wc -l < zoznam.txt)"
+          echo "kluc=$(sha256sum zoznam.txt | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: toky/jvt
+          key: h264-jvt-v2-${{ steps.zoznam.outputs.kluc }}
+      - name: Toky normy JVT – bitová zhoda s referenčným výstupom normy (informatívne)
+        shell: bash
+        timeout-minutes: 40
+        continue-on-error: true
+        run: |
+          sh nastroje/balicky.sh unzip
+          zaklad=https://www.itu.int/wftp3/av-arch/jvt-site/draft_conformance
+          mkdir -p toky/jvt
+          # sťahovanie súbežne (server je pomalý – po jednom to trvalo viac ako 40 min), najviac 5 min na balík
+          stiahni() {
+            z=$1; m=$(basename "${z%.zip}")
+            [ -d "toky/jvt/$m" ] && return 0
+            if curl -sSfL --retry 2 --max-time 300 -o "toky/$m.zip" "$zaklad/$z"; then
+              unzip -qo "toky/$m.zip" -d "toky/jvt/$m" || echo "::warning::$m: nedá sa rozbaliť"
+              rm -f "toky/$m.zip"
+            else
+              rm -f "toky/$m.zip"; echo "::warning::$m: nepodarilo sa stiahnuť"
+            fi
+          }
+          export -f stiahni
+          export zaklad
+          xargs -P 12 -I{} bash -c 'stiahni "$1"' _ {} < zoznam.txt
+          echo "rozbalených balíkov: $(find toky/jvt -mindepth 1 -maxdepth 1 -type d | wc -l)"
+          d=target/release/examples/h264_dekoduj
+          shopt -s nullglob
+          touch jvt.md
+          echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0
+          for adr in toky/jvt/*/; do
+            m=$(basename "$adr")
+            tok=$(find "$adr" -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
+              -o -iname '*.26l' -o -iname '*.jvt' -o -iname '*.bit' \) | head -2)
+            # viac tokov v balíku (napr. alphaconformanceG): tok s menom balíka
+            if [ "$(echo "$tok" | grep -c .)" -gt 1 ]; then
+              t1=$(find "$adr" -type f -iname "$m.264" | head -1); [ -n "$t1" ] && tok=$t1
+            fi
+            # všetky súbory YUV balíka (veľkosť a cesta; *_rec.qcif v tokoch MW); predvolene najväčší
+            yuvy=$(find "$adr" -type f \( -iname '*.yuv' -o -iname '*.qcif' \) -printf '%s %p\n' | sort -n)
+            ref=$(echo "$yuvy" | tail -1 | cut -d' ' -f2-)
+            if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
+              ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md
+              echo "::group::$m – obsah balíka"; find "$adr" -type f -printf '%s %P\n' | head -20; echo "::endgroup::"
+              continue
+            fi
+            if vystup=$(timeout 120 "$d" "$tok" moj.yuv 2>&1); then
+              # viac súborov YUV (napr. zdrojový a dekódovaný): referencia s veľkosťou výstupu dekodéra
+              s_yuv() { echo "$yuvy" | awk -v v="$1" '$1 == v { sub(/^[0-9]+ /, ""); print; exit }'; }
+              r2=$(s_yuv "$(stat -c %s moj.yuv)")
+              if [ -n "$r2" ]; then
+                ref=$r2
+              else
+                # referenčný výstup bez orezania: celé makrobloky
+                vc=$(ORCHIDEA_H264_CELY=1 timeout 120 "$d" "$tok" cely.yuv 2>&1) || true
+                r2=$( [ -f cely.yuv ] && s_yuv "$(stat -c %s cely.yuv)")
+                if [ -n "$r2" ]; then ref=$r2; mv cely.yuv moj.yuv; vystup="$vc (bez orezania)"; fi
+                rm -f cely.yuv
+              fi
+              if cmp -s moj.yuv "$ref"; then
+                zhoda=$((zhoda + 1)); echo "| $m | $vystup | zhoda |" >> jvt.md
+              elif python3 - "$vystup" moj.yuv "$ref" <<'PY'
+          # referencia opakuje obrazy alebo polia podľa pic_struct (SEI časovania obrazu, tab. D-1): polia každej
+          # parity bez bezprostredných opakovaní sa musia zhodovať s poliami dekodéra (bez opakovaní)
+          import re, sys
+          m = re.search(r'(\d+)x(\d+)', sys.argv[1]); a, b = open(sys.argv[2], 'rb').read(), open(sys.argv[3], 'rb').read()
+          if not m: sys.exit(1)
+          w, h = int(m[1]), int(m[2]); fs = w * h * 3 // 2
+          if len(a) % fs or len(b) % fs or len(b) <= len(a): sys.exit(1)
+          def polia(d, p):
+              out = []
+              for f in range(len(d) // fs):
+                  o = d[f * fs:(f + 1) * fs]
+                  r = [o[y * w:(y + 1) * w] for y in range(p, h, 2)]
+                  c = w // 2; z = w * h
+                  r += [o[z + y * c:z + (y + 1) * c] for y in range(p, h // 2, 2)]
+                  r += [o[z * 5 // 4 + y * c:z * 5 // 4 + (y + 1) * c] for y in range(p, h // 2, 2)]
+                  v = b''.join(r)
+                  if not out or out[-1] != v: out.append(v)
+              return out
+          sys.exit(0 if all(polia(a, p) == polia(b, p) for p in (0, 1)) else 1)
+          PY
+              then
+                opak=$((opak + 1)); echo "| $m | $vystup | zhoda po opakovaní polí podľa pic_struct ($(stat -c %s moj.yuv) / $(stat -c %s "$ref") B) |" >> jvt.md
+              else
+                # prvý rozdiel: obraz, rovina, poloha a makroblok (rozmer z výpisu dekodéra „N obrazov ŠxV“)
+                diag=$(python3 - "$vystup" moj.yuv "$ref" <<'PY' || echo "diagnostika zlyhala"
+          import re, sys
+          m = re.search(r'(\d+)x(\d+)', sys.argv[1])
+          a, b = open(sys.argv[2], 'rb').read(), open(sys.argv[3], 'rb').read()
+          if not m or not a or not b:
+              print('bez rozmeru'); sys.exit()
+          w, h = int(m[1]), int(m[2]); fs = w * h * 3 // 2
+          n = min(len(a), len(b)); i = n
+          for z in range(0, n, 65536):
+              if a[z:z + 65536] != b[z:z + 65536]:
+                  i = next((k for k in range(z, min(n, z + 65536)) if a[k] != b[k]), n); break
+          if i == n: print(f'prvých {n} B zhodných, dĺžka {len(a)} / {len(b)} B ({len(a) // fs} / {len(b) / fs:g} obrazov)'); sys.exit()
+          f, o = divmod(i, fs)
+          pl, o2 = ('Y', o) if o < w * h else (('Cb', o - w * h) if o < w * h * 5 // 4 else ('Cr', o - w * h * 5 // 4))
+          ww = w if pl == 'Y' else w // 2
+          x, y = o2 % ww, o2 // ww; k = 1 if pl == 'Y' else 2
+          zle = sum(1 for j in range(min(len(a), len(b)) // fs) if a[j*fs:(j+1)*fs] != b[j*fs:(j+1)*fs])
+          # zlé makrobloky jasu prvého zlého obrazu po paritách riadkov (h = párne, d = nepárne riadky)
+          zl = {0: [], 1: []}
+          for my in range(h // 16):
+              for mx in range(w // 16):
+                  for par in (0, 1):
+                      if any(a[f*fs + (my*16 + yy)*w + mx*16 : f*fs + (my*16 + yy)*w + mx*16 + 16] != b[f*fs + (my*16 + yy)*w + mx*16 : f*fs + (my*16 + yy)*w + mx*16 + 16] for yy in range(par, 16, 2)):
+                          zl[par].append(f'{mx}.{my}')
+          print(f'obraz {f} {pl} ({x},{y}) MB ({x*k//16},{y*k//16}), zlých obrazov {zle}; MB h {len(zl[0])}: {" ".join(zl[0][:6])}; d {len(zl[1])}: {" ".join(zl[1][:6])}')
+          PY
+                )
+                nezhoda=$((nezhoda + 1)); echo "| $m | $vystup | **NEZHODA** ($(stat -c %s moj.yuv) / $(stat -c %s "$ref") B; $diag) |" >> jvt.md
+                # ladenie: štruktúra obrazov a zoznamy referencií (prvých 40 riadkov)
+                echo "::group::$m – ladenie ($diag)"
+                ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | head -40 || true
+                echo "…"; ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | tail -12 || true
+                find "$adr" -type f -iname '*readme*' -exec head -c 1500 {} \; || true
+                echo "::endgroup::"
+              fi
+            elif echo "$vystup" | grep -q "zatiaľ"; then
+              nepodp=$((nepodp + 1)); echo "| $m | – | nepodporované: $(echo "$vystup" | grep -o 'zatiaľ.*' | head -1) |" >> jvt.md
+            else
+              chyba=$((chyba + 1)); echo "| $m | – | **CHYBA**: $(echo "$vystup" | tail -1 | cut -c1-120) |" >> jvt.md
+              # ladenie: štruktúra obrazov a zoznamy pred chybou (posledných 40 riadkov)
+              echo "::group::$m – ladenie (chyba)"
+              ORCHIDEA_H264_LADENIE=1 timeout 120 "$d" "$tok" /dev/null 2>&1 | tail -40 || true
+              echo "::endgroup::"
+            fi
+          done
+          echo "**zhoda $zhoda · zhoda po opakovaní (pic_struct) $opak · nezhoda $nezhoda · chyba $chyba · nepodporované $nepodp · iný obsah $ine**" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "| tok | obrazov | výsledok |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          # aj do výpisu behu (súhrn kroku sa cez API nedá prečítať): okrem zhodných tokov
+          sort jvt.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| zhoda |" || true
+      - name: Rýchlosť dekódovania (informatívne)
+        shell: bash
+        run: |
+          d=target/release/examples/h264_dekoduj
+          echo "### H.264 – rýchlosť (1, 2 a 4 súbežné obrazy) – ${{ matrix.meno }}, jadier: $(nproc)" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | obrazov | najlepší čas | obr./s |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for v in 1 2 4; do
+            for t in h_1080 b_1080 c_1080 c_pohyb m_b_1080; do
+              [ -f "toky/$t.264" ] || continue
+              najlepsi=999999
+              for k in 1 2 3; do
+                s=$(date +%s%N); n=$(ORCHIDEA_H264_VLAKNA=$v "$d" "toky/$t.264" /dev/null 2>&1 | grep -oE '^[0-9]+'); e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$najlepsi" ] && najlepsi=$ms
+              done
+              echo "| $t ($v vl.) | $n | $najlepsi ms | $(( n * 1000 / (najlepsi > 0 ? najlepsi : 1) )) |" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: A/B rýchlosti s commitom z „porovnaj“ (striedavo na tom istom stroji, najlepší z 7)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.porovnaj != '' }}
+        shell: bash
+        env:
+          ZAKLAD: ${{ inputs.porovnaj }}
+        run: |
+          git fetch --depth=1 origin "$ZAKLAD"
+          git worktree add /tmp/zaklad FETCH_HEAD
+          (cd /tmp/zaklad && cargo build --locked --release -p orchidea-h264-dekoder --example h264_dekoduj \
+            --target-dir /tmp/zaklad-target)
+          a=/tmp/zaklad-target/release/examples/h264_dekoduj; b=target/release/examples/h264_dekoduj
+          echo "### H.264 – A/B rýchlosti (${ZAKLAD:0:7} → ${GITHUB_SHA:0:7}), ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "| tok | vlákna | základ ms | nové ms | zmena |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for v in 1 4; do
+            for t in b_1080 c_1080 m_b_1080; do
+              [ -f "toky/$t.264" ] || continue
+              na=999999; nb=999999
+              for k in 1 2 3 4 5 6 7; do
+                s=$(date +%s%N); ORCHIDEA_H264_VLAKNA=$v "$a" "toky/$t.264" /dev/null > /dev/null 2>&1; e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$na" ] && na=$ms
+                s=$(date +%s%N); ORCHIDEA_H264_VLAKNA=$v "$b" "toky/$t.264" /dev/null > /dev/null 2>&1; e=$(date +%s%N)
+                ms=$(( (e - s) / 1000000 )); [ "$ms" -lt "$nb" ] && nb=$ms
+              done
+              echo "| AB $t | $v | $na | $nb | $(( (nb - na) * 100 / (na > 0 ? na : 1) )) % |" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
+      - name: Profil inštrukcií (callgrind) – najdrahšie funkcie na danej architektúre
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.profil != '' }}
+        shell: bash
+        env:
+          TOK: ${{ inputs.profil }}
+        run: |
+          case "$TOK" in *[!a-z0-9_]*) echo "neplatné meno toku"; exit 1;; esac
+          sh nastroje/balicky.sh valgrind
+          CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --locked --release -p orchidea-h264-dekoder \
+            --example h264_dekoduj --target-dir /tmp/profil-target
+          valgrind --tool=callgrind --callgrind-out-file=/tmp/cg.out /tmp/profil-target/release/examples/h264_dekoduj \
+            "toky/$TOK.264" /dev/null 2>&1 | tail -3
+          echo "### H.264 – profil $TOK (callgrind), ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
+          # bez „head“ v rúre (zatvorená rúra = SIGPIPE a pri pipefail zlyhanie kroku)
+          callgrind_annotate /tmp/cg.out > /tmp/vlastne.txt
+          callgrind_annotate --inclusive=yes /tmp/cg.out > /tmp/vratane.txt
+          sed -n '/^Ir/,$p' /tmp/vlastne.txt | sed -n '1,40p' | cut -c1-170 | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -n '/^Ir/,$p' /tmp/vratane.txt | sed -n '1,45p' | cut -c1-170

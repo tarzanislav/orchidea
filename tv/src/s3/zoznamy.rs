@@ -1,0 +1,625 @@
+//! **Moje zoznamy** servera médií (priorita vlastníka 6. 12., A 7455961189): obľúbené, chcem vidieť a vlastné
+//! zoznamy (aj prevzaté zo služby sledovania – jej meno sa nepíše; zdieľané vidia všetci používatelia servera).
+//!
+//! Hore nadpis, pod ním vysvetlenie a vpravo tlačidlo **+ Nový zoznam**; pod tým **mriežka kariet** – sklenený
+//! panel s tieňom a svetlým lemom ako na Domove (hĺbka tieňovaním), vľavo dlaždica s ikonou podľa druhu (hviezda –
+//! Obľúbené, záložka – Chcem vidieť, zoznam – ostatné), meno zoznamu, počet titulov a vpravo hore štítok
+//! „prevzatý“ / „zdieľaný“. Zameraná karta je o 5 % väčšia, s akcentovou výplňou a rámikom. Počet stĺpcov podľa
+//! stupnice TV (1–4), pri dlhom zozname posuvník.
+//!
+//! Ovládač: šípky, OK = otvoriť zoznam (titulov – hostiteľ otvorí knižnicu zoznamu), Späť. **Myš** (KLÍČ, H39):
+//! kurzor nad kartou = zameranie, klik = otvoriť, koliesko = posun po radoch, ťahanie posuvníka. Údaje dodá
+//! hostiteľ (klient servera – D, relácia – F); obrazovka nemá časovač (chladný systém) a prekreslí len zmenu.
+
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::detail::skrat;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::{Kluc, Mys};
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANE_ZVACSENIE};
+use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+/// Najmenšia šírka karty zoznamu (bodov × mierka) – užšia by stratila odznaky prevzatý / zdieľaný.
+const KARTA_ZOZNAMU: f32 = 520.0;
+/// Dlaždica s ikonou druhu zoznamu (bodov × mierka; predtým 88).
+const DLAZDICA: f32 = 72.0;
+
+/// Druh zoznamu (ikona na karte).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DruhZoznamu {
+    Oblubene,
+    ChcemVidiet,
+    #[default]
+    Vlastny,
+}
+
+/// Zoznam (od hostiteľa – z klienta servera).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZoznamTitulov {
+    /// identifikátor zoznamu na serveri
+    pub id: String,
+    pub meno: String,
+    /// počet titulov (`None` = server nepovedal)
+    pub pocet: Option<u32>,
+    pub druh: DruhZoznamu,
+    /// prevzatý zo služby sledovania (meno služby sa nepíše)
+    pub prevzaty: bool,
+    /// zdieľaný – vidia ho všetci používatelia servera
+    pub zdielany: bool,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdalostZoznamov {
+    Kluc(Kluc),
+    Mys(Mys),
+    /// zoznamy zo servera (nahradia doterajšie)
+    Zoznamy(Vec<ZoznamTitulov>),
+    /// server neodpovedal
+    Chyba,
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrikazZoznamov {
+    /// otvoriť zoznam (tituly) – id zoznamu
+    Otvor(String),
+    /// vytvoriť nový zoznam (hostiteľ sa spýta na meno)
+    Novy,
+    /// skúsiť načítať znova (po chybe)
+    Znova,
+    Zavriet,
+}
+
+/// Odozva obrazovky.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OdozvaZoznamov {
+    pub prikaz: Option<PrikazZoznamov>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+/// Zameraný prvok.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZameranieZoznamov {
+    /// tlačidlo + Nový zoznam
+    Novy,
+    /// karta zoznamu (index)
+    Karta(usize),
+}
+
+/// Prvok na súradniciach (myš).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CielZoznamov {
+    Novy,
+    Karta(usize),
+    Posuvnik,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rozlozenie {
+    /// horný okraj mriežky a jej šírka (bez posuvníka)
+    mriezka: Obdlznik,
+    stlpcov: usize,
+    karta_w: f32,
+    karta_h: f32,
+    /// medzera medzi kartami
+    g: f32,
+    tlacidlo: Obdlznik,
+    posuvnik: Obdlznik,
+}
+
+/// Obrazovka Moje zoznamy.
+#[derive(Debug, Clone)]
+pub struct ZoznamyS3 {
+    stupnica: StupnicaTv,
+    zoznamy: Option<Vec<ZoznamTitulov>>,
+    chyba: bool,
+    zameranie: ZameranieZoznamov,
+    prvy_rad: usize,
+    /// ťahanie posuvníka myšou
+    tahanie: bool,
+    roz: Rozlozenie,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
+}
+
+/// Text bez riadiacich znakov (meno zoznamu od servera).
+fn ocisti(t: &str) -> String {
+    t.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// „N titulov“ so správnym tvarom (sk, cs: 1 · 2–4 · 5+; en: 1 · iné).
+fn text_poctu(j: Jazyk, n: u32) -> String {
+    let kl = match (j, n) {
+        (_, 1) => "s3.zoznamy.titul_1",
+        (Jazyk::En, _) => "s3.zoznamy.titul_5",
+        (_, 2..=4) => "s3.zoznamy.titul_2",
+        _ => "s3.zoznamy.titul_5",
+    };
+    texty::text_s(j, kl, &[("n", &orchidea_lokalizacia::cislo(f64::from(n), 0, j))])
+}
+
+impl ZoznamyS3 {
+    /// Nová obrazovka – zoznamy sa načítavajú (pošle ich hostiteľ).
+    pub fn nova(st: StupnicaTv) -> ZoznamyS3 {
+        ZoznamyS3 {
+            stupnica: st,
+            zoznamy: None,
+            chyba: false,
+            zameranie: ZameranieZoznamov::Novy,
+            prvy_rad: 0,
+            tahanie: false,
+            roz: Self::rozloz(&st, TV_OKRAJ_X),
+            lavy: TV_OKRAJ_X,
+        }
+    }
+
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        self.roz = Self::rozloz(&self.stupnica, self.lavy);
+        self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
+    }
+
+    fn rozloz(st: &StupnicaTv, lavy: f32) -> Rozlozenie {
+        let r = |b: f32| st.rozmer(b);
+        let nadpis_y = TV_OKRAJ_Y;
+        let nadpis_h = st.nadpis.velkost * (HORE - DOLE);
+        let popis_h = rozstup_riadkov(st.text);
+        // tlačidlo vpravo hore, na výšku nadpisu
+        let th = st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0);
+        let tlacidlo = Obdlznik::novy(W - TV_OKRAJ_X, nadpis_y + (nadpis_h - th).max(0.0) / 2.0, 0.0, th);
+        let y0 = nadpis_y + nadpis_h + r(12.0) + popis_h + r(28.0);
+        let pw = r(prvky_tv::SIRKA_POSUVNIKA);
+        let sirka = W - TV_OKRAJ_X - lavy - pw - r(16.0);
+        // kompaktné karty (zásada vlastníka 6. 12. 16:46): nižšie (dlaždica 72), medzera 18
+        let g = r(18.0);
+        let stlpcov = (((sirka + g) / (r(KARTA_ZOZNAMU) + g)).floor() as usize).clamp(1, 5);
+        let karta_w = ((sirka - (stlpcov - 1) as f32 * g) / stlpcov as f32).floor();
+        let karta_h = (r(DLAZDICA) + 2.0 * r(20.0))
+            .max(st.text.velkost * (HORE - DOLE) + rozstup_riadkov(st.popis) + 2.0 * r(20.0));
+        let mriezka = Obdlznik::novy(lavy, y0, sirka, H - TV_OKRAJ_Y - y0);
+        let posuvnik = Obdlznik::novy(W - TV_OKRAJ_X - pw, y0, pw, mriezka.h);
+        Rozlozenie { mriezka, stlpcov, karta_w, karta_h, g, tlacidlo, posuvnik }
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    pub fn zameranie(&self) -> ZameranieZoznamov {
+        self.zameranie
+    }
+
+    pub fn zoznamy(&self) -> Option<&[ZoznamTitulov]> {
+        self.zoznamy.as_deref()
+    }
+
+    fn pocet(&self) -> usize {
+        self.zoznamy.as_ref().map_or(0, Vec::len)
+    }
+
+    fn radov(&self) -> usize {
+        self.pocet().div_ceil(self.roz.stlpcov)
+    }
+
+    /// Celých radov na obrazovke (aspoň jeden).
+    fn radov_na_obrazovke(&self) -> usize {
+        let ro = &self.roz;
+        (((ro.mriezka.h + ro.g) / (ro.karta_h + ro.g)).floor() as usize).max(1)
+    }
+
+    /// Karta `i` na obrazovke (pri terajšom posune).
+    pub fn karta(&self, i: usize) -> Obdlznik {
+        let ro = &self.roz;
+        let (rad, st) = (i / ro.stlpcov, i % ro.stlpcov);
+        let y = ro.mriezka.y + (rad as f32 - self.prvy_rad as f32) * (ro.karta_h + ro.g);
+        Obdlznik::novy(ro.mriezka.x + st as f32 * (ro.karta_w + ro.g), y, ro.karta_w, ro.karta_h)
+    }
+
+    /// Tlačidlo + Nový zoznam (šírka podľa textu v jazyku `j`).
+    fn tlacidlo(&self, k: &Kreslic, j: Jazyk) -> Obdlznik {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let t = self.roz.tlacidlo;
+        let w = k.sirka(texty::text(j, "s3.zoznamy.novy"), st.text) + t.h * 0.6 + r(56.0);
+        Obdlznik::novy(t.x - w, t.y, w, t.h)
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    fn oblast_mriezky(&self) -> Obdlznik {
+        let ro = &self.roz;
+        Obdlznik::novy(0.0, ro.mriezka.y - 24.0, W, H - ro.mriezka.y + 24.0)
+    }
+
+    fn oblast_hlavicky(&self) -> Obdlznik {
+        Obdlznik::novy(0.0, 0.0, W, self.roz.mriezka.y)
+    }
+
+    /// Posun tak, aby bol zameraný rad celý viditeľný.
+    fn posun(&mut self) {
+        let ZameranieZoznamov::Karta(i) = self.zameranie else { return };
+        let rad = i / self.roz.stlpcov;
+        let n = self.radov_na_obrazovke();
+        if rad < self.prvy_rad {
+            self.prvy_rad = rad;
+        } else if rad >= self.prvy_rad + n {
+            self.prvy_rad = rad + 1 - n;
+        }
+    }
+
+    /// Oblasť zmeny medzi stavom (zameranie, prvý rad) pred a po.
+    fn zmena(&self, pred: (ZameranieZoznamov, usize)) -> Option<Obdlznik> {
+        if pred == (self.zameranie, self.prvy_rad) {
+            return None;
+        }
+        if pred.1 != self.prvy_rad {
+            return Some(self.oblast_mriezky());
+        }
+        let o = |z: ZameranieZoznamov| match z {
+            ZameranieZoznamov::Novy => self.oblast_hlavicky(),
+            ZameranieZoznamov::Karta(i) => {
+                let k = self.karta(i);
+                // zväčšenie, rámik a tieň pod kartou (rozsah 30, posun 14)
+                let d = k.w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + 40.0;
+                Obdlznik::novy(k.x - d, k.y - d, k.w + 2.0 * d, k.h + 2.0 * d + 16.0)
+            }
+        };
+        Some(o(pred.0).spoj(&o(self.zameranie)))
+    }
+
+    /// Prvok na súradniciach (body 1920 × 1080) – pre myš.
+    pub fn na_bode(&self, x: f32, y: f32) -> Option<CielZoznamov> {
+        let ro = &self.roz;
+        let p = ro.posuvnik;
+        if self.radov() > self.radov_na_obrazovke()
+            && x >= p.x - 8.0
+            && x <= p.x + p.w + 8.0
+            && y >= p.y
+            && y <= p.y + p.h
+        {
+            return Some(CielZoznamov::Posuvnik);
+        }
+        // tlačidlo: šírka podľa textu – odhad v najdlhšom jazyku (bez kresliča)
+        let t = ro.tlacidlo;
+        if y >= t.y && y <= t.y + t.h && x <= t.x && x >= t.x - self.stupnica.rozmer(520.0) {
+            return Some(CielZoznamov::Novy);
+        }
+        if y < ro.mriezka.y || y > ro.mriezka.y + ro.mriezka.h {
+            return None;
+        }
+        (0..self.pocet())
+            .find(|&i| {
+                let k = self.karta(i);
+                x >= k.x
+                    && x <= k.x + k.w
+                    && y >= k.y
+                    && y <= k.y + k.h
+                    && k.y + k.h <= ro.mriezka.y + ro.mriezka.h + 0.5
+            })
+            .map(CielZoznamov::Karta)
+    }
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostZoznamov) -> OdozvaZoznamov {
+        match u {
+            UdalostZoznamov::Zoznamy(v) => {
+                let v: Vec<ZoznamTitulov> =
+                    v.into_iter().map(|z| ZoznamTitulov { meno: ocisti(&z.meno), id: z.id, ..z }).collect();
+                // zameranie ostane na tom istom zozname, ak ešte je
+                let id = match self.zameranie {
+                    ZameranieZoznamov::Karta(i) => {
+                        self.zoznamy.as_ref().and_then(|z| z.get(i)).map(|z| z.id.clone())
+                    }
+                    ZameranieZoznamov::Novy => None,
+                };
+                self.zameranie = match id.and_then(|id| v.iter().position(|z| z.id == id)) {
+                    Some(i) => ZameranieZoznamov::Karta(i),
+                    None if !v.is_empty() => ZameranieZoznamov::Karta(0),
+                    None => ZameranieZoznamov::Novy,
+                };
+                self.zoznamy = Some(v);
+                self.chyba = false;
+                self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
+                self.posun();
+                OdozvaZoznamov { prikaz: None, prekresli: Self::cela() }
+            }
+            UdalostZoznamov::Chyba => {
+                self.chyba = true;
+                OdozvaZoznamov { prikaz: None, prekresli: Self::cela() }
+            }
+            UdalostZoznamov::Kluc(k) => self.kluc(k),
+            UdalostZoznamov::Mys(m) => self.mys(m),
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaZoznamov {
+        let pred = (self.zameranie, self.prvy_rad);
+        let (n, s) = (self.pocet(), self.roz.stlpcov);
+        match (self.zameranie, k) {
+            (_, Kluc::Spat) => {
+                return OdozvaZoznamov { prikaz: Some(PrikazZoznamov::Zavriet), prekresli: None };
+            }
+            (ZameranieZoznamov::Novy, Kluc::Ok) => {
+                return OdozvaZoznamov { prikaz: Some(PrikazZoznamov::Novy), prekresli: None };
+            }
+            (_, Kluc::Ok) if self.chyba => {
+                return OdozvaZoznamov { prikaz: Some(PrikazZoznamov::Znova), prekresli: None };
+            }
+            (ZameranieZoznamov::Novy, Kluc::Dole) if n > 0 => {
+                self.zameranie = ZameranieZoznamov::Karta(self.prvy_rad * s);
+            }
+            (ZameranieZoznamov::Karta(i), k) => match k {
+                Kluc::Vlavo if i % s > 0 => self.zameranie = ZameranieZoznamov::Karta(i - 1),
+                Kluc::Vpravo if i % s + 1 < s && i + 1 < n => {
+                    self.zameranie = ZameranieZoznamov::Karta(i + 1)
+                }
+                Kluc::Hore if i >= s => self.zameranie = ZameranieZoznamov::Karta(i - s),
+                Kluc::Hore => {
+                    self.zameranie = ZameranieZoznamov::Novy;
+                    self.prvy_rad = 0;
+                }
+                Kluc::Dole if i + s < n => self.zameranie = ZameranieZoznamov::Karta(i + s),
+                // posledný neúplný rad: na poslednú kartu
+                Kluc::Dole if i / s < (n - 1) / s => self.zameranie = ZameranieZoznamov::Karta(n - 1),
+                // o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce), prvý / posledný zoznam
+                // (Home / End; H41) – `tv::zoznam`
+                k if crate::zoznam::je_presun(k) => {
+                    match crate::zoznam::presun(k, i, n, self.radov_na_obrazovke() * s) {
+                        Some(ni) => self.zameranie = ZameranieZoznamov::Karta(ni),
+                        None => return OdozvaZoznamov::default(),
+                    }
+                }
+                Kluc::Ok => {
+                    let id = self.zoznamy.as_ref().map(|z| z[i].id.clone()).unwrap_or_default();
+                    return OdozvaZoznamov { prikaz: Some(PrikazZoznamov::Otvor(id)), prekresli: None };
+                }
+                // skok na písmeno podľa mena zoznamu (`tv::zoznam`)
+                k if crate::zoznam::je_skok(k) => {
+                    let mena = self.zoznamy.iter().flatten().map(|z| z.meno.as_str());
+                    match crate::zoznam::skok(mena, i, k) {
+                        Some(ni) => self.zameranie = ZameranieZoznamov::Karta(ni),
+                        None => return OdozvaZoznamov::default(),
+                    }
+                }
+                _ => return OdozvaZoznamov::default(),
+            },
+            _ => return OdozvaZoznamov::default(),
+        }
+        self.posun();
+        OdozvaZoznamov { prikaz: None, prekresli: self.zmena(pred) }
+    }
+
+    /// Posun mriežky na rad `rad` (myš: koliesko, posuvník); zameraná karta ostane na obrazovke.
+    fn posun_na(&mut self, rad: usize) {
+        let najviac = self.radov().saturating_sub(self.radov_na_obrazovke());
+        self.prvy_rad = rad.min(najviac);
+        if let ZameranieZoznamov::Karta(i) = self.zameranie {
+            let s = self.roz.stlpcov;
+            let r = i / s;
+            let n = self.radov_na_obrazovke();
+            let novy = r.clamp(self.prvy_rad, self.prvy_rad + n - 1);
+            if novy != r {
+                self.zameranie = ZameranieZoznamov::Karta((novy * s + i % s).min(self.pocet() - 1));
+            }
+        }
+    }
+
+    fn mys(&mut self, m: Mys) -> OdozvaZoznamov {
+        let pred = (self.zameranie, self.prvy_rad);
+        match m {
+            Mys::Pohyb { y, .. } if self.tahanie => self.tahaj(y),
+            Mys::Pohyb { x, y } => match self.na_bode(x, y) {
+                Some(CielZoznamov::Novy) => self.zameranie = ZameranieZoznamov::Novy,
+                Some(CielZoznamov::Karta(i)) => self.zameranie = ZameranieZoznamov::Karta(i),
+                _ => return OdozvaZoznamov::default(),
+            },
+            Mys::Stlacenie { x, y } => match self.na_bode(x, y) {
+                Some(CielZoznamov::Posuvnik) => {
+                    self.tahanie = true;
+                    self.tahaj(y);
+                }
+                Some(CielZoznamov::Novy) => {
+                    return OdozvaZoznamov { prikaz: Some(PrikazZoznamov::Novy), prekresli: None };
+                }
+                Some(CielZoznamov::Karta(i)) => {
+                    let id = self.zoznamy.as_ref().map(|z| z[i].id.clone()).unwrap_or_default();
+                    self.zameranie = ZameranieZoznamov::Karta(i);
+                    return OdozvaZoznamov {
+                        prikaz: Some(PrikazZoznamov::Otvor(id)),
+                        prekresli: self.zmena(pred),
+                    };
+                }
+                None => return OdozvaZoznamov::default(),
+            },
+            Mys::Pustenie { .. } => {
+                self.tahanie = false;
+                return OdozvaZoznamov::default();
+            }
+            Mys::Koliesko { riadky } => {
+                let rad = (self.prvy_rad as i64 + i64::from(riadky)).max(0) as usize;
+                self.posun_na(rad);
+            }
+        }
+        OdozvaZoznamov { prikaz: None, prekresli: self.zmena(pred) }
+    }
+
+    /// Ťahanie posuvníka: poloha kurzora na dráhe → prvý rad.
+    fn tahaj(&mut self, y: f32) {
+        let p = self.roz.posuvnik;
+        let najviac = self.radov().saturating_sub(self.radov_na_obrazovke());
+        let podiel = ((y - p.y) / p.h.max(1.0)).clamp(0.0, 1.0);
+        self.posun_na((podiel * najviac as f32).round() as usize);
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let ro = &self.roz;
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        // hlavička: nadpis, vysvetlenie, tlačidlo
+        let tl = self.tlacidlo(&k, j);
+        let sirka_nadpisu = tl.x - r(32.0) - self.lavy;
+        let nadpis = skrat(&k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
+        k.text(&nadpis, self.lavy, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
+        let zp = TV_OKRAJ_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
+        let popis = skrat(&k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
+        k.text(&popis, self.lavy, zp, st.text, t.text_druhy);
+        let zt = self.zameranie == ZameranieZoznamov::Novy;
+        k.obdlznik(
+            tl.x,
+            tl.y,
+            tl.w,
+            tl.h,
+            r(12.0),
+            if zt { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia },
+        );
+        let is = tl.h * 0.5;
+        k.ikona(Ikona::Plus, tl.x + r(24.0), tl.y + (tl.h - is) / 2.0, is, t.text);
+        k.text(
+            texty::text(j, "s3.zoznamy.novy"),
+            tl.x + r(24.0) + is + r(12.0),
+            zakladna_v_strede(tl.y, tl.h, st.text),
+            st.text,
+            t.text,
+        );
+        if zt {
+            prvky_tv::zameranie(&mut k, t, tl.x, tl.y, tl.w, tl.h, r(12.0));
+        }
+        // stav bez kariet
+        let stav = match &self.zoznamy {
+            _ if self.chyba => Some("s3.kniznica.chyba"),
+            None => Some("s3.detail.nacitavam"),
+            Some(z) if z.is_empty() => Some("s3.zoznamy.ziadne"),
+            Some(_) => None,
+        };
+        if let Some(kl) = stav {
+            let mut y = ro.mriezka.y + HORE * st.text.velkost;
+            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), ro.mriezka.w, st.text).iter().take(3) {
+                k.text(riadok, self.lavy, y, st.text, t.text_druhy);
+                y += rozstup_riadkov(st.text);
+            }
+            return k;
+        }
+        let zoznamy = self.zoznamy.as_deref().unwrap_or_default();
+        let n = self.radov_na_obrazovke();
+        let od = self.prvy_rad * ro.stlpcov;
+        let do_ = ((self.prvy_rad + n) * ro.stlpcov).min(zoznamy.len());
+        // najprv nezamerané, zameraná navrch (zväčšená a s tieňom nad susedmi)
+        let zamerana = match self.zameranie {
+            ZameranieZoznamov::Karta(i) if (od..do_).contains(&i) => Some(i),
+            _ => None,
+        };
+        for i in (od..do_).filter(|&i| Some(i) != zamerana).chain(zamerana) {
+            self.kresli_kartu(&mut k, v, i, &zoznamy[i], Some(i) == zamerana);
+        }
+        prvky_tv::posuvnik(
+            &mut k,
+            t,
+            ro.posuvnik.x,
+            ro.posuvnik.y,
+            ro.posuvnik.w,
+            n as f32 * (ro.karta_h + ro.g) - ro.g,
+            self.prvy_rad as f32,
+            n as f32,
+            self.radov() as f32,
+        );
+        k
+    }
+
+    fn kresli_kartu(&self, k: &mut Kreslic, v: &Vzhlad, i: usize, z: &ZoznamTitulov, zamerana: bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let o = self.karta(i);
+        let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+        let (w, h) = (o.w * q, o.h * q);
+        let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
+        // sklenený panel s tieňom pod sebou (hĺbka ako na Domove); zameraný vyššie, s akcentom
+        let rk = r(20.0);
+        k.tien_mimo(
+            x,
+            y,
+            w,
+            h,
+            rk,
+            if zamerana { 14.0 } else { 8.0 },
+            if zamerana { 30.0 } else { 20.0 },
+            if t.tmava { 110 } else { 50 },
+        );
+        let vypln = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
+        k.obdlznik(x, y, w, h, rk, vypln);
+        k.lem_svetla(x, y, w, h, rk, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+        // dlaždica s ikonou druhu
+        let p = r(20.0) * q;
+        let s = h - 2.0 * p;
+        let ikona = match z.druh {
+            DruhZoznamu::Oblubene => Ikona::Hviezda,
+            DruhZoznamu::ChcemVidiet => Ikona::Zalozka,
+            DruhZoznamu::Vlastny => Ikona::Zoznam,
+        };
+        k.obdlznik_s_prechodom(
+            x + p,
+            y + p,
+            s,
+            s,
+            s * 0.24,
+            zmiesaj(t.plocha_vyssia, t.akcent, 90),
+            zmiesaj(t.plocha_vyssia, t.akcent, 40),
+        );
+        k.lem_svetla(x + p, y + p, s, s, s * 0.24, 1.0, 0xFFFFFF, 90);
+        k.ikona(ikona, x + p + s * 0.2, y + p + s * 0.2, s * 0.6, 0xFFFFFF);
+        // meno v prvom riadku cez celú šírku; v druhom počet titulov a vpravo štítok (prevzatý / zdieľaný)
+        let tx = x + p + s + r(20.0);
+        let vpravo = x + w - p;
+        let z1 = y + p + HORE * st.text.velkost;
+        let meno = skrat(k, &z.meno, vpravo - tx, st.text);
+        k.text(&meno, tx, z1, st.text, t.text);
+        let z2 = z1 - DOLE * st.text.velkost + r(8.0) + HORE * st.popis.velkost;
+        let pocet = z.pocet.map(|n| text_poctu(j, n));
+        let w_poctu = pocet.as_ref().map_or(0.0, |p| k.sirka(p, st.popis));
+        let stitok = if z.prevzaty {
+            Some(texty::text(j, "s3.zoznamy.prevzaty"))
+        } else if z.zdielany {
+            Some(texty::text(j, "s3.zoznamy.zdielany"))
+        } else {
+            None
+        };
+        let mut koniec_poctu = vpravo;
+        if let Some(sk) = stitok {
+            let sw = k.sirka(sk, st.popis) + r(20.0);
+            let sh = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(10.0);
+            if sw + w_poctu + r(16.0) <= vpravo - tx {
+                let sx = vpravo - sw;
+                // štítok na výšku veľkých písmen počtu (stred na strede)
+                let sy = z2 - st.popis.velkost - (sh - st.popis.velkost) / 2.0;
+                let podklad =
+                    if zamerana { t.plocha_vyssia } else { zmiesaj(t.plocha, t.plocha_vyssia, 160) };
+                k.obdlznik(sx, sy, sw, sh, sh / 2.0, podklad);
+                k.text_v_strede(sk, sx, sw, zakladna_v_strede(sy, sh, st.popis), st.popis, t.text);
+                koniec_poctu = sx - r(16.0);
+            }
+        }
+        if let Some(pc) = pocet {
+            let pc = skrat(k, &pc, koniec_poctu - tx, st.popis);
+            k.text(&pc, tx, z2, st.popis, if zamerana { t.text } else { t.text_druhy });
+        }
+        if zamerana {
+            prvky_tv::zameranie(k, t, x, y, w, h, rk);
+        }
+    }
+}

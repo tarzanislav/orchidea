@@ -407,6 +407,67 @@ struct Displej {
     kms_nastavenie: Option<(kms::Rezim, kms::Kreslenie)>,
 }
 
+/// H38: strážca grafickej karty – otvorenie bez vlastníctva obrazu, ktoré správca systému drží od prvého obrazu
+/// cez KMS. Vlastník 6. 12. 2026 (02 X96, S905X3): pred filmom zo S3 krátko čierna obrazovka s textom konzoly
+/// Linuxu. Príčina: Domov kartu zatvoril, prehrávač ju ešte neotvoril a správca systému ju pri odovzdaní tiež
+/// zatvoril – kartu nemal otvorenú nikto, jadro (drm_fb_helper, „lastclose“) obnovilo svoju konzolu fbdev a v jej
+/// pamäti bol text zo štartu (pred grafickým režimom konzoly). Kým je strážca otvorený, jadro konzolu neobnoví;
+/// obraz ostane čierny (`kms::Kms` pri zatvorení) až do ďalšieho procesu.
+static STRAZCA_KARTY: Mutex<Option<fs::File>> = Mutex::new(None);
+/// H38: pamäť konzoly fbdev už je čierna (raz za beh – v grafickom režime do nej jadro nepíše).
+static FB_VYMAZANE: AtomicBool = AtomicBool::new(false);
+
+/// H38: strážcu otvorí raz (pri obraze cez KMS – karta patrí správcovi systému, strážca vlastníkom nie je).
+fn drz_strazcu(k: &kms::Kms) {
+    let Ok(mut s) = STRAZCA_KARTY.lock() else { return };
+    if s.is_none() {
+        match k.otvor_strazcu() {
+            Ok(f) => *s = Some(f),
+            Err(e) => hlas(&format!(
+                "obraz: strážca karty sa neotvoril ({e}) – pri odovzdaní môže byť text konzoly"
+            )),
+        }
+    }
+}
+
+/// H38: strážcu pustí – pred obyčajnou obrazovkou `/dev/fb0` (záloha, keď KMS nejde): jadro po zatvorení karty
+/// obnoví svoju konzolu ako doteraz, takže stavová obrazovka správcu systému je vidieť.
+fn pust_strazcu() {
+    if let Ok(mut s) = STRAZCA_KARTY.lock() {
+        s.take();
+    }
+}
+
+/// H38: veľkosť pamäte konzoly fbdev v bajtoch – riadok (`stride` zo sysfs, inak šírka × bity) × virtuálna výška.
+fn velkost_fb(v: &[u32; 40], riadok: Option<u64>) -> u64 {
+    let riadok = riadok.unwrap_or(v[2] as u64 * (v[6] as u64).div_ceil(8));
+    riadok * v[3] as u64
+}
+
+/// H38: pamäť konzoly fbdev načierno (raz) – keby ju jadro predsa obnovilo (zapojenie HDMI medzi procesmi, chyba
+/// strážcu), ukáže čiernu, nie text zo štartu. Volá sa až v grafickom režime konzoly (jadro do nej nepíše).
+fn vymaz_fb_konzoly() {
+    if FB_VYMAZANE.load(Ordering::Relaxed) {
+        return;
+    }
+    // bez /dev/fb0 (konzola fbdev sa ešte nevytvorila) sa skúsi pri ďalšom otvorení obrazu
+    let Ok(fb) = fs::OpenOptions::new().read(true).write(true).open("/dev/fb0") else { return };
+    let Ok(v) = sys::fb_vlastnosti(&fb) else { return };
+    FB_VYMAZANE.store(true, Ordering::Relaxed);
+    let riadok = citaj("/sys/class/graphics/fb0/stride").and_then(|s| s.trim().parse().ok());
+    // najviac 64 MB (8K × 2 obrazovky × 32 b) – pri nezmyselnom popise sa nezapisuje donekonečna
+    let spolu = velkost_fb(&v, riadok).min(64 << 20);
+    let nuly = vec![0u8; 1 << 20];
+    let mut posun = 0u64;
+    while posun < spolu {
+        let n = ((spolu - posun) as usize).min(nuly.len());
+        match fb.write_at(&nuly[..n], posun) {
+            Ok(0) | Err(_) => break,
+            Ok(z) => posun += z as u64,
+        }
+    }
+}
+
 /// Konzola v grafickom režime: jadro do obrazovky nepíše.
 fn graficka_konzola() -> Option<fs::File> {
     let tty = fs::OpenOptions::new().read(true).write(true).open("/dev/tty1").ok();
@@ -454,6 +515,8 @@ fn nastav_kms(k: &mut kms::Kms, ciel: Ciel, ostre: bool) -> Option<(kms::Rezim, 
 
 impl Displej {
     fn otvor() -> Option<Displej> {
+        // H38: bez strážcu – po zatvorení karty jadro obnoví konzolu fbdev (inak by kreslenie do /dev/fb0 nebolo vidieť)
+        pust_strazcu();
         let fb = fs::OpenOptions::new().read(true).write(true).open("/dev/fb0").ok()?;
         let v = sys::fb_vlastnosti(&fb).ok()?;
         let format = FormatBodu::z_jadra(&v)?;
@@ -490,6 +553,10 @@ impl Displej {
             }
         };
         let nastavenie = nastav_kms(&mut k, ciel, ostre)?;
+        // H38: strážca karty (odovzdanie obrazovky Domovu a prehrávaču bez textu konzoly) a čierna pamäť fbdev
+        drz_strazcu(&k);
+        let tty = graficka_konzola();
+        vymaz_fb_konzoly();
         let mut d = Displej {
             vystup: Vystup::Kms(Box::new(k)),
             sirka: 0,
@@ -498,7 +565,7 @@ impl Displej {
             zaciatok: 0,
             format: format_kms(kms::XRGB8888),
             predosle: None,
-            _tty: graficka_konzola(),
+            _tty: tty,
             kms_nastavenie: None,
         };
         d.prevezmi_kms(nastavenie);
@@ -2292,6 +2359,8 @@ pub fn spusti() {
     let mut tv_domov = crate::tv_obrazovka::RiadenieTv::nove();
     #[cfg(not(target_pointer_width = "64"))]
     let mut tv_domov = BezFilmu;
+    // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
+    let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -2839,6 +2908,12 @@ pub fn spusti() {
                         nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
                     );
                     crate::zber::zapni(k, identita_zberaca(&model, n));
+                    // H33: zavádzacie súbory RPi po sieti – stav skúšobného štartu (tryboot), prepínač
+                    crate::zavadzanie::pri_starte(
+                        nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string()),
+                        n.meno.clone(),
+                        crate::server_zberaca::je_server(n),
+                    );
                     hlas("zberač meraní (R247): zapnutý – záznamy pôjdu aj do počítača v miestnej sieti");
                 }
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),
@@ -3744,6 +3819,12 @@ pub fn spusti() {
                 if tv_domov.prehrava() {
                     posledna_aktivita = Instant::now();
                 }
+                // A (6. 12. 2026): kým človek používa Domov, reštart do novej verzie počká
+                crate::aktualizacia::pouzivatel_aktivny(crate::aktualizacia::je_pouzivatel_aktivny(
+                    tv_domov.bezi(),
+                    tv_domov.prehrava(),
+                    posledna_aktivita.elapsed(),
+                ));
                 // A8 (4. 12. 2026): Vypnúť na Domove – v ďalšom kroku ako nečinnosť (vyššie: vypnutý obraz, CEC)
                 if tv_domov.vezmi_vypnut() {
                     vypnute_z_domova = Some(Instant::now());
@@ -4501,6 +4582,9 @@ pub fn spusti() {
         // spánok do ďalšieho kroku strážcu alebo do udalosti jadra; hodiny na obrazovke sa posunú pri
         // každom prebudení (v pokoji po 4 s – zbytočné prebúdzanie by doskou len hrialo)
         let cakat = dalsi_krok.saturating_duration_since(Instant::now());
+        // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
+        let cakat =
+            tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
@@ -4517,9 +4601,24 @@ pub fn spusti() {
                     hlas(&r);
                 }
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
-                for k in klavesy {
-                    film.klaves(k);
-                    tv_domov.klaves(k);
+                let teraz = Instant::now();
+                for (k, opakovanie) in klavesy {
+                    // H43: Domov a podržané Späť idú aj poistke Domova (neodpovedajúci Domov sa obnoví)
+                    tv_domov.tlacidlo_poistky(crate::ovladac::z_klavesu(k), opakovanie);
+                    if !opakovanie {
+                        opakovanie_klavesov.stlacenie(k, teraz);
+                        film.klaves(k);
+                        // A (6. 12. 2026): držaný Shift / Caps Lock – Domov pozná len stlačenia (Shift platí pre
+                        // najbližší znak), preto ho pred každým ďalším znakom zopakovať
+                        if sys::shift_pred_klavesom(k) {
+                            tv_domov.klaves(42);
+                        }
+                        tv_domov.klaves(k);
+                    } else if opakovanie_klavesov.opakovanie(k, teraz) && !tv_domov.prehrava() {
+                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; film
+                        // (posun o 10 s pri 15 Hz) a OK, Späť, Domov opakovanie nedostanú
+                        tv_domov.klaves(k);
+                    }
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
@@ -4547,12 +4646,27 @@ pub fn spusti() {
                                 hybrid.tlacidlo_cec(*k);
                                 film.tlacidlo_cec(*k);
                                 tv_domov.tlacidlo_cec(*k);
+                                // H43: Domov (Root Menu) aj pre poistku Domova
+                                tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), false);
+                            }
+                            // H35: podržané tlačidlo TV – hybrid dostane každé opakovanie ako doteraz (R413, R425);
+                            // prehrávač a Domov len šípky a CH± (OK, Späť, Domov by sa opakovali)
+                            cec::Udalost::Opakovanie(k) => {
+                                hybrid.tlacidlo_cec(*k);
+                                // H43: podržané Späť (Exit) – poistka Domova
+                                tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), true);
+                                if crate::ovladac::opakuje_sa_cec(*k) {
+                                    film.tlacidlo_cec(*k);
+                                    tv_domov.tlacidlo_cec(*k);
+                                }
                             }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),
                             _ => {}
                         }
                         match ud {
-                            cec::Udalost::Tlacidlo(_) | cec::Udalost::ChceMa => {
+                            cec::Udalost::Tlacidlo(_)
+                            | cec::Udalost::Opakovanie(_)
+                            | cec::Udalost::ChceMa => {
                                 posledna_aktivita = Instant::now();
                                 tv_spi = false;
                                 clovek_bol = true;
@@ -4598,8 +4712,16 @@ impl BezFilmu {
     }
     fn klaves(&mut self, _kod: u16) {}
     fn tlacidlo_cec(&mut self, _kod: u8) {}
+    fn prehrava(&self) -> bool {
+        false
+    }
     // A8: Domov (stav obrazu) je len na 64-bitových doskách
     fn obraz(&mut self, _stav: StavObrazu) {}
+    // H43: poistka Domova – len na 64-bitových doskách
+    fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
+    fn termin(&self) -> Option<Instant> {
+        None
+    }
 }
 
 /// Čo ukazujú kontrolky klávesnice v slepom režime (R119).
@@ -5214,6 +5336,21 @@ fn dolezite_hlasenie(zaznam: &str, najvyssia_uroven: u32) -> Option<String> {
 
 #[cfg(test)]
 mod skusky {
+    #[test]
+    fn h38_velkost_pamate_konzoly_fbdev() {
+        // fb_var_screeninfo: [0] xres, [1] yres, [2] xres_virtual, [3] yres_virtual, [6] bits_per_pixel
+        let mut v = [0u32; 40];
+        (v[0], v[1], v[2], v[3], v[6]) = (1920, 1080, 1920, 2160, 32);
+        // stride zo sysfs má prednosť (zarovnaný riadok), inak šírka × bajty na bod
+        assert_eq!(super::velkost_fb(&v, Some(7680)), 7680 * 2160);
+        assert_eq!(super::velkost_fb(&v, Some(8192)), 8192 * 2160);
+        assert_eq!(super::velkost_fb(&v, None), 1920 * 4 * 2160);
+        (v[2], v[3], v[6]) = (1366, 768, 16);
+        assert_eq!(super::velkost_fb(&v, None), 1366 * 2 * 768);
+        // prázdny popis – nič sa nezapisuje
+        assert_eq!(super::velkost_fb(&[0u32; 40], None), 0);
+    }
+
     #[test]
     fn r238_vyklad_zamrznutia_po_spanku() {
         // Odroid C4 26. 11.: posledné riadky predošlého štartu

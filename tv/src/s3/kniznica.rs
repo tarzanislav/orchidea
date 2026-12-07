@@ -14,7 +14,7 @@
 
 use super::detail::skrat;
 use super::domov::{nazov_a_podnazov, stitky};
-use super::plagat::{Plagat, rozmaz};
+use super::plagat::{Plagat, karta_na_body, rozmaz};
 use super::{AkciaS3, ZiadostObrazka};
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -26,6 +26,7 @@ use orchidea_pismo::{DOLE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const W: f32 = 1920.0;
@@ -103,6 +104,8 @@ pub enum UdalostKniznice {
     /// stiahnutý a dekódovaný obrázok položky `id`
     Obrazok(String, Plagat),
     Kluc(Kluc),
+    /// myš (KLÍČ, H39): kurzor nad kartou = zameranie, klik = otvoriť, koliesko = posun po radoch
+    Mys(crate::udalosti::Mys),
 }
 
 /// Kláves klávesnice hľadania.
@@ -151,6 +154,8 @@ struct Rozlozenie {
 pub struct KniznicaS3 {
     stupnica: StupnicaTv,
     zalozka: Zalozka,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
     triedenie: Triedenie,
     hladaj: String,
     polozky: Vec<SuhrnPolozky>,
@@ -164,13 +169,16 @@ pub struct KniznicaS3 {
     zona: ZonaKniznice,
     /// prvý rad mriežky na obrazovke
     prvy_rad: usize,
-    obrazky: BTreeMap<String, Plagat>,
+    /// plagáty; pri kreslení sa pripravia na presný rozmer karty (`na_rozmer`) a pôvodný sa nahradí
+    obrazky: RefCell<BTreeMap<String, Plagat>>,
     ziadane: BTreeSet<String>,
     roz: Rozlozenie,
+    /// tituly zoznamu (id, meno) – v hlavičke meno namiesto záložiek, bez triedenia a hľadania (Moje zoznamy)
+    zoznam: Option<(String, String)>,
 }
 
 /// Mriežka plagátov 2 : 3 v obdĺžniku `mriezka` (knižnica S3 aj knižnica VOD IPTV): stĺpce, šírka a výška karty
-/// a výška radu s textami. Karta okolo r(200); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
+/// a výška radu s textami. Karta okolo r(130); keď sa nezmestia dva celé rady, o stĺpec viac (najviac o štyri, karta
 /// nie užšia ako šesť až sedem znakov), inak aspoň jeden celý rad.
 pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f32, f32, f32) {
     let r = |b: f32| st.rozmer(b);
@@ -182,7 +190,7 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f3
         let pod = 28.0 + karta_h * 0.03 + 1.35 * st.popis.velkost + prvky_tv::rozstup_riadkov(st.popis) + 4.0;
         (karta_w, karta_h, karta_h * 1.025 + 12.0 + pod + r(16.0))
     };
-    let zaklad = (((mriezka.w + g) / (r(200.0) + g)).floor() as usize).max(2);
+    let zaklad = (((mriezka.w + g) / (r(KARTA_PLAGATU) + g)).floor() as usize).max(2);
     // karta aspoň na šesť až sedem znakov názvu
     let siroka = |n: usize| rozmery(n).0 >= 4.5 * st.popis.velkost;
     let stlpcov = (zaklad..=zaklad + 4)
@@ -195,8 +203,12 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f3
 }
 
 pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
-    st.rozmer(24.0)
+    st.rozmer(18.0)
 }
+
+/// Základná šírka plagátu v mriežke (bodov × mierka) – kompaktná podľa zásady vlastníka 6. 12. 16:46
+/// (predtým 200); väčšie písmo zväčší všetko.
+const KARTA_PLAGATU: f32 = 130.0;
 
 impl KniznicaS3 {
     /// Knižnica na záložke `zalozka` (Filmy alebo Seriály z Domova TV, Hľadať z tlačidla hľadania).
@@ -204,6 +216,7 @@ impl KniznicaS3 {
         let mut k = KniznicaS3 {
             stupnica: st,
             zalozka,
+            lavy: TV_OKRAJ_X,
             triedenie: Triedenie::Nazov,
             hladaj: String::new(),
             polozky: Vec::new(),
@@ -214,7 +227,7 @@ impl KniznicaS3 {
             pripravena: None,
             zona: ZonaKniznice::Hlavicka(0),
             prvy_rad: 0,
-            obrazky: BTreeMap::new(),
+            obrazky: RefCell::new(BTreeMap::new()),
             ziadane: BTreeSet::new(),
             roz: Rozlozenie {
                 hlavicka_y: 0.0,
@@ -229,6 +242,7 @@ impl KniznicaS3 {
                 karta_h: 0.0,
                 rad_h: 0.0,
             },
+            zoznam: None,
         };
         k.zona = if zalozka == Zalozka::Hladat {
             ZonaKniznice::Klavesnica(0, 0)
@@ -238,6 +252,55 @@ impl KniznicaS3 {
         k.rozloz();
         k.nova_ziadost();
         k
+    }
+
+    /// Knižnica `zalozka` s triedením `triedenie` už pri prvej žiadosti (Zobraziť všetko pri „Novo pridané“ –
+    /// F 7456956623).
+    pub fn s_triedenim(st: StupnicaTv, zalozka: Zalozka, triedenie: Triedenie) -> KniznicaS3 {
+        let mut k = KniznicaS3::nova(st, zalozka);
+        if k.triedenie != triedenie {
+            k.triedenie = triedenie;
+            k.nova_ziadost();
+        }
+        k
+    }
+
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        self.rozloz();
+        if let ZonaKniznice::Mriezka(i) = self.zona {
+            self.zameraj_kartu(i);
+        }
+    }
+
+    /// Triedenie (vpravo v hlavičke).
+    pub fn triedenie(&self) -> Triedenie {
+        self.triedenie
+    }
+
+    /// **Tituly zoznamu** (Moje zoznamy – A 7455961189): mriežka plagátov ako knižnica, v hlavičke meno zoznamu,
+    /// bez záložiek, triedenia a hľadania. Žiadosť z [`KniznicaS3::potrebna_strana`] je tu len žetón strany
+    /// (kurzor, limit) – hostiteľ pýta položky zoznamu [`KniznicaS3::zoznam`] a odpoveď pošle s tým istým žetónom.
+    pub fn zoznamu(st: StupnicaTv, id: &str, meno: &str) -> KniznicaS3 {
+        let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+        let meno: String = meno.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        k.zoznam = Some((id.to_string(), meno.split_whitespace().collect::<Vec<_>>().join(" ")));
+        k.zona = ZonaKniznice::Hlavicka(0);
+        k.nova_ziadost();
+        k
+    }
+
+    /// Identifikátor zoznamu (len pri titulov zoznamu).
+    pub fn zoznam(&self) -> Option<&str> {
+        self.zoznam.as_ref().map(|z| z.0.as_str())
+    }
+
+    /// Mriežka plagátov: (stĺpcov, celých radov na obrazovke) – skúšky hustoty.
+    pub fn rozmer_mriezky(&self) -> (usize, usize) {
+        let ro = &self.roz;
+        let medzi = ro.rad_h - ro.karta_h;
+        (ro.stlpcov, (((ro.mriezka.h + medzi * 0.5) / ro.rad_h).floor() as usize).max(1))
     }
 
     pub fn zalozka(&self) -> Zalozka {
@@ -259,6 +322,9 @@ impl KniznicaS3 {
 
     /// Prvky hlavičky: záložky (`Some`) a triedenie (`None`, nie pri hľadaní).
     fn prvky_hlavicky(&self) -> Vec<Option<Zalozka>> {
+        if self.zoznam.is_some() {
+            return Vec::new();
+        }
         let mut v = vec![Some(Zalozka::Filmy), Some(Zalozka::Serialy), Some(Zalozka::Hladat)];
         if self.zalozka != Zalozka::Hladat {
             v.push(None);
@@ -292,10 +358,10 @@ impl KniznicaS3 {
             hore = h0;
             let kw = r(64.0).max(kh);
             let w = STLPCOV_KLAVESNICE as f32 * kw + (STLPCOV_KLAVESNICE - 1) as f32 * mg;
-            let pole = Obdlznik::novy(TV_OKRAJ_X, hore, w, pole_h);
-            (pole, (kw, kh), mg, g_pole, TV_OKRAJ_X + w + r(48.0))
+            let pole = Obdlznik::novy(self.lavy, hore, w, pole_h);
+            (pole, (kw, kh), mg, g_pole, self.lavy + w + r(48.0))
         } else {
-            (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, TV_OKRAJ_X)
+            (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
         };
         // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
         let mriezka =
@@ -383,6 +449,10 @@ impl KniznicaS3 {
 
     fn filter(&self, kurzor: Option<String>) -> FilterPoloziek {
         let mut f = FilterPoloziek { limit: Some(NA_STRANU), kurzor, ..Default::default() };
+        if self.zoznam.is_some() {
+            // žetón strany zoznamu – položky vyberá hostiteľ podľa `zoznam()`
+            return f;
+        }
         match self.zalozka {
             Zalozka::Hladat => f.hladaj = Some(self.hladaj.trim().to_string()),
             z => {
@@ -406,7 +476,7 @@ impl KniznicaS3 {
         self.caka = None;
         self.prvy_rad = 0;
         self.ziadane.clear();
-        self.obrazky.clear();
+        self.obrazky.borrow_mut().clear();
         self.pripravena = if self.zalozka == Zalozka::Hladat && self.hladaj.trim().is_empty() {
             None
         } else {
@@ -444,7 +514,7 @@ impl KniznicaS3 {
         let po = ((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.polozky.len());
         let mut v = Vec::new();
         for p in self.polozky.get(od..po).unwrap_or(&[]) {
-            if self.obrazky.contains_key(&p.id) || self.ziadane.contains(&p.id) {
+            if self.obrazky.borrow().contains_key(&p.id) || self.ziadane.contains(&p.id) {
                 continue;
             }
             if let Some(odkaz) = p.obrazky.plagat.clone() {
@@ -455,6 +525,13 @@ impl KniznicaS3 {
             self.ziadane.insert(z.id.clone());
         }
         v
+    }
+
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane.clear();
     }
 
     /// Karty na obrazovke (id a obdĺžnik) – pre skúšky a hostiteľa.
@@ -483,6 +560,13 @@ impl KniznicaS3 {
                 self.polozky.extend(s.polozky.into_iter().filter(|p| !znamych.contains(&p.id)));
                 self.koniec = s.dalsi_kurzor.is_none();
                 self.kurzor = s.dalsi_kurzor;
+                // tituly zoznamu nemajú hlavičku na zameranie – zameranie na prvú kartu
+                if self.zoznam.is_some()
+                    && matches!(self.zona, ZonaKniznice::Hlavicka(_))
+                    && !self.polozky.is_empty()
+                {
+                    self.zameraj_kartu(0);
+                }
                 if prva { Self::cela() } else { AkciaS3::Prekresli(self.roz.mriezka) }
             }
             UdalostKniznice::Chyba(f) => {
@@ -496,7 +580,7 @@ impl KniznicaS3 {
             UdalostKniznice::Obrazok(id, p) => {
                 let Some(i) = self.polozky.iter().position(|x| x.id == id) else { return AkciaS3::Nic };
                 let p = if self.polozky[i].zamknute { rozmaz(&p) } else { p };
-                self.obrazky.insert(id, p);
+                self.obrazky.borrow_mut().insert(id, p);
                 let n = self.roz.stlpcov;
                 if i / n >= self.prvy_rad && i / n < self.prvy_rad + self.radov_na_obrazovke() {
                     AkciaS3::Prekresli(self.rozsah_karty(i))
@@ -505,7 +589,50 @@ impl KniznicaS3 {
                 }
             }
             UdalostKniznice::Kluc(k) => self.kluc(k),
+            UdalostKniznice::Mys(m) => self.mys(m),
         }
+    }
+
+    /// Myš: kurzor nad kartou ju zameria, klik ju otvorí, koliesko posunie mriežku (zameranie ostane viditeľné).
+    fn mys(&mut self, m: crate::udalosti::Mys) -> AkciaS3 {
+        use crate::udalosti::Mys;
+        let (stara, prvy) = (self.zona, self.prvy_rad);
+        let na_bode = |s: &Self, x: f32, y: f32| {
+            let n = s.roz.stlpcov;
+            let od = s.prvy_rad * n;
+            let po = ((s.prvy_rad + s.radov_na_obrazovke()) * n).min(s.polozky.len());
+            (od..po).find(|&i| {
+                let k = s.karta(i);
+                x >= k.x && x <= k.x + k.w && y >= k.y && y <= k.y + k.h
+            })
+        };
+        match m {
+            Mys::Pohyb { x, y } => match na_bode(self, x, y) {
+                Some(i) if self.zona != ZonaKniznice::Mriezka(i) => self.zona = ZonaKniznice::Mriezka(i),
+                _ => return AkciaS3::Nic,
+            },
+            Mys::Stlacenie { x, y } => match na_bode(self, x, y) {
+                Some(i) => return AkciaS3::Otvor(self.polozky[i].id.clone()),
+                None => return AkciaS3::Nic,
+            },
+            Mys::Pustenie { .. } => return AkciaS3::Nic,
+            Mys::Koliesko { riadky } => {
+                let n = self.roz.stlpcov;
+                let radov = self.polozky.len().div_ceil(n.max(1));
+                let najviac = radov.saturating_sub(self.radov_na_obrazovke());
+                self.prvy_rad = ((self.prvy_rad as i64 + i64::from(riadky)).max(0) as usize).min(najviac);
+                if let ZonaKniznice::Mriezka(i) = self.zona {
+                    let vidno = self.radov_na_obrazovke();
+                    let r = (i / n).clamp(self.prvy_rad, self.prvy_rad + vidno - 1);
+                    self.zona =
+                        ZonaKniznice::Mriezka((r * n + i % n).min(self.polozky.len().saturating_sub(1)));
+                }
+                if self.prvy_rad == prvy && self.zona == stara {
+                    return AkciaS3::Nic;
+                }
+            }
+        }
+        self.presun(stara, prvy)
     }
 
     /// Prekreslenie po presune zameranie z `stara` (posun mriežky = celá obrazovka).
@@ -513,17 +640,18 @@ impl KniznicaS3 {
         if prvy_rad != self.prvy_rad {
             // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
             // z hlavičky alebo klávesnice aj ich oblasť
-            let m = self.oblast_mriezky();
+            // v hlavičke je aj celý názov zameranej karty – jej pás sa prekreslí vždy
+            let m = self.oblast_mriezky().spoj(&self.pas_hlavicky());
             return AkciaS3::Prekresli(match stara {
-                ZonaKniznice::Mriezka(_) => m,
-                ZonaKniznice::Hlavicka(_) => m.spoj(&self.pas_hlavicky()),
                 ZonaKniznice::Klavesnica(..) => m.spoj(&self.oblast_klavesnice()),
+                _ => m,
             });
         }
+        // karta v mriežke: aj pás hlavičky s celým názvom zameranej karty
         let oblast = |z: ZonaKniznice| match z {
             ZonaKniznice::Hlavicka(_) => self.pas_hlavicky(),
             ZonaKniznice::Klavesnica(..) => self.oblast_klavesnice(),
-            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i),
+            ZonaKniznice::Mriezka(i) => self.rozsah_karty(i).spoj(&self.pas_hlavicky()),
         };
         AkciaS3::Prekresli(oblast(stara).spoj(&oblast(self.zona)))
     }
@@ -589,6 +717,37 @@ impl KniznicaS3 {
         let (stara, prvy) = (self.zona, self.prvy_rad);
         let n = self.roz.stlpcov;
         match (self.zona, k) {
+            // tituly zoznamu: hlavička je len meno zoznamu – Späť zavrie, Dole do mriežky, Hore z prvého radu nič
+            (ZonaKniznice::Hlavicka(_), k) if self.zoznam.is_some() => match k {
+                Kluc::Dole if !self.polozky.is_empty() => self.zameraj_kartu(self.prvy_rad * n),
+                Kluc::Spat => return AkciaS3::Zavriet,
+                _ => return AkciaS3::Nic,
+            },
+            (ZonaKniznice::Mriezka(i), Kluc::Hore | Kluc::Spat) if self.zoznam.is_some() && i < n => {
+                return if k == Kluc::Spat { AkciaS3::Zavriet } else { AkciaS3::Nic };
+            }
+            (ZonaKniznice::Mriezka(_), Kluc::Spat) if self.zoznam.is_some() => return AkciaS3::Zavriet,
+            // Filmy a Seriály: napísané písmeno (alebo číslica ako na telefóne) skočí na ďalší titul, ktorý ním
+            // začína (vlastník 6. 12., `tv::zoznam`); v Hľadať sa znaky píšu do poľa
+            (z, k) if self.zalozka != Zalozka::Hladat && crate::zoznam::je_skok(k) => {
+                let od = match z {
+                    ZonaKniznice::Mriezka(i) => i,
+                    _ => self.polozky.len().saturating_sub(1),
+                };
+                match crate::zoznam::skok(self.polozky.iter().map(|p| p.nazov.as_str()), od, k) {
+                    Some(i) if self.zona != ZonaKniznice::Mriezka(i) => self.zameraj_kartu(i),
+                    _ => return AkciaS3::Nic,
+                }
+            }
+            // H41: v mriežke o stranu (CH±, Page Up / Page Down – rady na obrazovke × stĺpce) a prvý / posledný
+            // titul (Home / End) – `tv::zoznam`
+            (ZonaKniznice::Mriezka(i), k) if crate::zoznam::je_presun(k) => {
+                let strana = self.radov_na_obrazovke() * n;
+                match crate::zoznam::presun(k, i, self.polozky.len(), strana) {
+                    Some(ni) if ni != i => self.zameraj_kartu(ni),
+                    _ => return AkciaS3::Nic,
+                }
+            }
             (_, Kluc::Znak(c)) => return self.pis(c.to_lowercase().next().unwrap_or(c)),
             (_, Kluc::Zmaz) => return self.zmaz(),
             (ZonaKniznice::Hlavicka(i), k) => {
@@ -724,8 +883,10 @@ impl KniznicaS3 {
         let n = ro.stlpcov;
         let od = self.prvy_rad * n;
         let vidno = self.radov_na_obrazovke();
+        let mut obrazky = self.obrazky.borrow_mut();
         for i in od..((self.prvy_rad + vidno + 1) * n).min(self.polozky.len()) {
-            let o = self.karta(i);
+            // karta na celé obrazové body a plagát presne na jej rozmer – vnútro sa len kopíruje
+            let o = karta_na_body(&mut obrazky, &self.polozky[i].id, self.karta(i), mierka);
             let cely = i / n < self.prvy_rad + vidno;
             let p = &self.polozky[i];
             let st_ = stitky(j, p);
@@ -733,7 +894,7 @@ impl KniznicaS3 {
             // v mriežke názov v jednom riadku (dva celé rady na obrazovke)
             let nazov = skrat(&k, &nazov, o.w, st.popis);
             let karta = KartaPlagatu {
-                obraz: self.obrazky.get(&p.id).map(|p| p.obrazok()),
+                obraz: obrazky.get(&p.id).map(|p| p.obrazok()),
                 nazov: &nazov,
                 podnazov: podnazov.as_deref(),
                 priebeh: if p.pouzivatel.pozrete { None } else { p.pouzivatel.priebeh.map(|x| x as f32) },
@@ -794,7 +955,16 @@ impl KniznicaS3 {
         let ro = &self.roz;
         let h = ro.hlavicka_h;
         let y = ro.hlavicka_y;
-        let mut x = TV_OKRAJ_X;
+        if let Some((_, meno)) = &self.zoznam {
+            // tituly zoznamu: meno zoznamu ako nadpis (najviac polovica šírky – vpravo celý názov zameranej karty)
+            let meno = skrat(k, meno, (W - TV_OKRAJ_X - self.lavy) * 0.5, st.nadpis);
+            k.text(&meno, self.lavy, zakladna_v_strede(y, h, st.nadpis), st.nadpis, t.text);
+            let x0 = self.lavy + k.sirka(&meno, st.nadpis) + r(32.0);
+            self.kresli_nazov_zameranej(k, v, x0, W - TV_OKRAJ_X);
+            return;
+        }
+        let mut x = self.lavy;
+        let mut triedenie_x = W - TV_OKRAJ_X;
         let prvky = self.prvky_hlavicky();
         for (i, p) in prvky.iter().enumerate() {
             let text = match p {
@@ -806,6 +976,9 @@ impl KniznicaS3 {
             let w = k.sirka(&text, st.text) + r(56.0);
             // triedenie vpravo
             let xi = if p.is_none() { W - TV_OKRAJ_X - w } else { x };
+            if p.is_none() {
+                triedenie_x = xi;
+            }
             let vybrana = *p == Some(self.zalozka);
             let zamerany = self.zona == ZonaKniznice::Hlavicka(i);
             let fill = if zamerany {
@@ -825,8 +998,30 @@ impl KniznicaS3 {
             if zamerany {
                 prvky_tv::zameranie(k, t, xi, y, w, h, h / 2.0);
             }
-            x = xi + w + r(16.0);
+            if p.is_some() {
+                x = xi + w + r(16.0);
+            }
         }
+        self.kresli_nazov_zameranej(k, v, x + r(16.0), triedenie_x - r(24.0));
+    }
+
+    /// Celý názov a rok zameranej karty v hlavičke medzi `x0` a `x1` (pod kompaktnými plagátmi býva skrátený –
+    /// zásada vlastníka 6. 12. 16:46, ako riadok zameranej stanice v Živej TV).
+    fn kresli_nazov_zameranej(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let ZonaKniznice::Mriezka(i) = self.zona else { return };
+        let Some(p) = self.polozky.get(i) else { return };
+        if x1 - x0 < 4.0 * st.text.velkost {
+            return;
+        }
+        let (nazov, podnazov) = nazov_a_podnazov(k, j, p, f32::MAX, st.text);
+        let txt = match podnazov {
+            Some(d) => format!("{nazov} · {d}"),
+            None => nazov,
+        };
+        let txt = skrat(k, &txt, x1 - x0, st.text);
+        let ro = &self.roz;
+        k.text(&txt, x0, zakladna_v_strede(ro.hlavicka_y, ro.hlavicka_h, st.text), st.text, t.text_druhy);
     }
 
     fn kresli_klavesnicu(&self, k: &mut Kreslic, v: &Vzhlad) {

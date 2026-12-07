@@ -23,6 +23,7 @@ use crate::sys;
 const IMAGE_VIEW_ON: u8 = 0x04;
 const STANDBY: u8 = 0x36;
 const USER_CONTROL_PRESSED: u8 = 0x44;
+const USER_CONTROL_RELEASED: u8 = 0x45;
 const ROUTING_CHANGE: u8 = 0x80;
 const ACTIVE_SOURCE: u8 = 0x82;
 const REQUEST_ACTIVE_SOURCE: u8 = 0x85;
@@ -62,6 +63,9 @@ impl Rezim {
 pub enum Udalost {
     /// Tlačidlo ovládača televízora (kód CEC UI command).
     Tlacidlo(u8),
+    /// H35: to isté tlačidlo podržané – televízor opakuje `<User Control Pressed>` bez `<User Control Released>`
+    /// medzi nimi (do [`MEDZERA_DRZANIA_NS`] od predošlého).
+    Opakovanie(u8),
     /// Televízor ide spať.
     TvSpi,
     /// Televízor chce ukazovať krabičku (zvolil jej vstup).
@@ -149,6 +153,41 @@ pub fn spracuj(
         }
         MENU_REQUEST if komu == ja => (None, Some(vec![ja << 4 | od, MENU_STATUS, 0])),
         _ => (None, None),
+    }
+}
+
+/// H35: `<User Control Released>` pre krabičku (alebo všetkým) – tlačidlo ovládača TV pustené.
+fn pustene(sprava: &[u8], ja: u8) -> bool {
+    sprava.len() >= 2
+        && sprava[1] == USER_CONTROL_RELEASED
+        && sprava[0] >> 4 != ja
+        && (sprava[0] & 0xF == ja || sprava[0] & 0xF == VSETKYM)
+}
+
+/// H35: najdlhšia medzera opakovaného `<User Control Pressed>` pri podržaní tlačidla. HDMI 1.4b CEC: televízor
+/// pri držaní opakuje správu každých 200–500 ms; R425 v hybride počíta s medzerami do 0,8 s.
+const MEDZERA_DRZANIA_NS: u64 = 800_000_000;
+
+/// H35: rozlíšenie nového stlačenia od opakovania pri podržaní (CEC nemá príznak opakovania).
+#[derive(Debug, Default)]
+pub(crate) struct DrzanieCec {
+    /// podržané tlačidlo a čas jeho posledného `<User Control Pressed>` (monotónne ns)
+    drzane: Option<(u8, u64)>,
+}
+
+impl DrzanieCec {
+    /// `<User Control Pressed>` s tlačidlom `kod` v čase `ns`: `true` = opakovanie podržaného (to isté tlačidlo bez
+    /// `<User Control Released>` medzi nimi, do 0,8 s od predošlého).
+    pub(crate) fn stlacene(&mut self, kod: u8, ns: u64) -> bool {
+        let opakovanie =
+            self.drzane.is_some_and(|(k, t)| k == kod && ns.saturating_sub(t) <= MEDZERA_DRZANIA_NS);
+        self.drzane = Some((kod, ns));
+        opakovanie
+    }
+
+    /// `<User Control Released>` – ďalšie stlačenie je nové.
+    pub(crate) fn pustene(&mut self) {
+        self.drzane = None;
     }
 }
 
@@ -263,6 +302,8 @@ pub struct Cec {
     pub preprihlaseni: u32,
     /// H27: najdlhšie čakanie tlačidla v jadre (čas prijatia správy → prečítanie) od posledného [`Cec::vezmi_cakanie`].
     cakanie_ms: Option<u64>,
+    /// H35: podržané tlačidlo ovládača TV (opakovanie vs. nové stlačenie)
+    drzanie: DrzanieCec,
 }
 
 impl Cec {
@@ -306,6 +347,7 @@ impl Cec {
             uspati_tv: 0,
             tlacidiel: 0,
             cakanie_ms: None,
+            drzanie: DrzanieCec::default(),
             tv_spal: 0,
             odoslanych_ok: 0,
             odoslanych_chyba: 0,
@@ -553,16 +595,26 @@ impl Cec {
             }
             let Some((ja, pa)) = adresy else { continue };
             let n = (s.len as usize).min(16);
-            let (u, odpoved) = spracuj(&s.msg[..n], ja, pa, obraz, self.aktivny);
+            if pustene(&s.msg[..n], ja) {
+                self.drzanie.pustene();
+                continue;
+            }
+            let (mut u, odpoved) = spracuj(&s.msg[..n], ja, pa, obraz, self.aktivny);
             match u {
-                Some(Udalost::Tlacidlo(_)) => {
+                Some(Udalost::Tlacidlo(k)) => {
                     self.tlacidiel += 1;
                     // rx_ts je CLOCK_MONOTONIC v ns (linux/cec.h)
-                    let ms = (sys::monotonny_ns().max(0) as u64).saturating_sub(s.rx_ts) / 1_000_000;
+                    let teraz_ns = sys::monotonny_ns().max(0) as u64;
+                    let ms = teraz_ns.saturating_sub(s.rx_ts) / 1_000_000;
                     if s.rx_ts > 0 && ms <= 60_000 {
                         self.cakanie_ms = Some(self.cakanie_ms.map_or(ms, |c| c.max(ms)));
                     }
+                    // H35: televízor pri podržaní opakuje Pressed – volajúci pošle ďalej len navigačné tlačidlá
+                    if self.drzanie.stlacene(k, if s.rx_ts > 0 { s.rx_ts } else { teraz_ns }) {
+                        u = Some(Udalost::Opakovanie(k));
+                    }
                 }
+                Some(Udalost::Opakovanie(_)) => {}
                 Some(Udalost::TvSpi) => {
                     self.tv_spal += 1;
                     self.aktivny = false;
@@ -704,5 +756,34 @@ mod skusky {
         assert_eq!(spracuj(&[0x04, 0x8D, 0x00], JA, PA, true, true), (None, Some(vec![0x40, 0x8E, 0])));
         // správa pre iné zariadenie
         assert_eq!(spracuj(&[0x08, 0x8F], JA, PA, true, true), (None, None));
+    }
+
+    /// H35: televízor pri podržaní opakuje `<User Control Pressed>` – opakovanie sa rozlíši od nového stlačenia.
+    #[test]
+    fn podrzane_tlacidlo_tv() {
+        let ms = |m: u64| m * 1_000_000;
+        // pustenie od televízora (pre krabičku aj všetkým); vlastná správa ani pre iného nie
+        assert!(pustene(&[0x04, 0x45], JA));
+        assert!(pustene(&[0x0F, 0x45], JA));
+        assert!(!pustene(&[0x44, 0x45], JA));
+        assert!(!pustene(&[0x08, 0x45], JA));
+        assert!(!pustene(&[0x04, 0x44, 0x02], JA));
+        assert!(!pustene(&[0x04], JA));
+        // Released sa ako udalosť ďalej neposiela
+        assert_eq!(spracuj(&[0x04, 0x45], JA, PA, true, true), (None, None));
+        let mut d = DrzanieCec::default();
+        // šípka dole podržaná: Pressed každých 450 ms → prvé nové, ďalšie opakovania
+        assert!(!d.stlacene(0x02, ms(1000)));
+        assert!(d.stlacene(0x02, ms(1450)));
+        assert!(d.stlacene(0x02, ms(1900)));
+        // po pustení je to isté tlačidlo nové stlačenie
+        d.pustene();
+        assert!(!d.stlacene(0x02, ms(2000)));
+        // iné tlačidlo je nové; po dlhej pauze (televízor bez Released) tiež
+        assert!(!d.stlacene(0x01, ms(2100)));
+        assert!(!d.stlacene(0x01, ms(3000)));
+        // OK podržané – opakovanie (volajúci ho Domovu ani prehrávaču nepošle, hybrid ho dostane)
+        assert!(!d.stlacene(0x00, ms(4000)));
+        assert!(d.stlacene(0x00, ms(4500)));
     }
 }

@@ -25,6 +25,8 @@
 //!   ide len druh chyby (DNS, spojenie, TLS, HTTP kód, zlá odpoveď) a počty.
 //! - **Chladne:** vlákno pracuje len na príkaz; katalógy a plagáty len pre viditeľné riadky (pýta si ich
 //!   obrazovka C, každé raz); klient (overenie servera) sa používa znova najviac 10 min.
+//! - **H42:** plagáty prehľadu v procese TV sťahuje spoločná služba plagátov ([`crate::plagaty`]) – len verejné
+//!   adresy (aj po presmerovaní), nikdy z `https://` na `http://`.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -439,8 +441,20 @@ pub fn spusti_vlakno(
     posli: Box<dyn Fn(SpravaVlakna) + Send>,
 ) -> std::io::Result<Sender<PrikazVlakna>> {
     let (tx, rx) = std::sync::mpsc::channel();
+    // H42: plagáty doručuje služba plagátov z vlastných vlákien – posielanie je spoločné
+    let posli = std::sync::Arc::new(std::sync::Mutex::new(posli));
+    let posli_plagatov = std::sync::Arc::clone(&posli);
+    let dorucenie: crate::plagaty::Dorucenie = std::sync::Arc::new(move |kluc: &str, plagat| {
+        if let Some((verzia, vysledky, riadok, id)) = z_kluca_plagatu(kluc) {
+            let posli = posli_plagatov.lock().unwrap_or_else(|e| e.into_inner());
+            posli(SpravaVlakna::Plagat { verzia, vysledky, riadok, id, plagat });
+        }
+    });
+    let posli: Box<dyn Fn(SpravaVlakna) + Send> =
+        Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     std::thread::Builder::new().name("doplnky".into()).spawn(move || {
         let mut v = VlaknoDoplnkov::nove(u, vytvor, posli);
+        v.dorucenie = Some(dorucenie);
         v.slucka(&rx);
     })?;
     Ok(tx)
@@ -481,6 +495,26 @@ struct VlaknoDoplnkov {
     pozrete: Option<PozreteDoplnku>,
     klient: Option<Pouzity<Klient>>,
     prenos: Option<Pouzity<Box<dyn Prenos + Send>>>,
+    /// H42: doručenie plagátov zo služby plagátov (`None` = skúšky – sťahuje vlákno po jednom)
+    dorucenie: Option<crate::plagaty::Dorucenie>,
+}
+
+/// H42: kľúč plagátu pre službu plagátov – verzia, výsledky, riadok a id karty (id posledné, môže mať čokoľvek).
+fn kluc_plagatu(verzia: u64, vysledky: bool, riadok: usize, id: &str) -> String {
+    format!("{verzia}|{}|{riadok}|{id}", u8::from(vysledky))
+}
+
+fn z_kluca_plagatu(k: &str) -> Option<(u64, bool, usize, String)> {
+    let mut c = k.splitn(4, '|');
+    let verzia = c.next()?.parse().ok()?;
+    let vysledky = c.next()? == "1";
+    let riadok = c.next()?.parse().ok()?;
+    Some((verzia, vysledky, riadok, c.next()?.to_string()))
+}
+
+/// H42: plagát doplnku len z verejnej adresy (nie miestna sieť ani toto zariadenie – aj po presmerovaní).
+fn verejna_adresa(a: &str) -> bool {
+    Url::rozober(a).is_ok_and(|u| !lyra_doplnky::adresa::je_miestna(&u))
 }
 
 impl VlaknoDoplnkov {
@@ -503,6 +537,7 @@ impl VlaknoDoplnkov {
             pozrete: None,
             klient: None,
             prenos: None,
+            dorucenie: None,
         }
     }
 
@@ -852,6 +887,23 @@ impl VlaknoDoplnkov {
 
     fn plagaty(&mut self, karty: &[(bool, usize, String)], sirka: usize) {
         let verzia = self.verzia;
+        // H42: celý zoznam obrazovky službe plagátov (priorita, súbežne, pamäť; nepotrebné zruší)
+        if let (Some(sl), Some(d)) = (crate::plagaty::sluzba(), &self.dorucenie) {
+            let z = karty
+                .iter()
+                .filter_map(|(vysledky, riadok, id)| {
+                    let a =
+                        self.nahlady.get(&(*vysledky, *riadok, id.clone())).and_then(|n| n.plagat.clone())?;
+                    Some(crate::plagaty::Ziadost {
+                        kluc: kluc_plagatu(verzia, *vysledky, *riadok, id),
+                        adresy: vec![a],
+                        sirka,
+                        povolena: Some(verejna_adresa),
+                    })
+                })
+                .collect();
+            return sl.nastav("doplnky", std::sync::Arc::clone(d), z);
+        }
         let mut chyb = 0;
         for (vysledky, riadok, id) in karty {
             let Some(adresa) =
@@ -1097,6 +1149,8 @@ pub struct RelaciaDoplnkov {
     poradie: u64,
     /// nadpis otvoreného zoznamu prúdov
     nadpis: String,
+    /// H42: plagáty poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
+    poslane_plagaty: (u64, Vec<(bool, usize, String)>),
 }
 
 impl RelaciaDoplnkov {
@@ -1114,6 +1168,7 @@ impl RelaciaDoplnkov {
             mena: HashMap::new(),
             poradie: 0,
             nadpis: String::new(),
+            poslane_plagaty: (0, Vec::new()),
         };
         (r, vec![PrikazVlakna::Nacitaj])
     }
@@ -1163,8 +1218,11 @@ impl RelaciaDoplnkov {
         for ziadost in p.potrebne_riadky() {
             v.prikazy.push(PrikazVlakna::Katalog { verzia, ziadost });
         }
+        // H42: celý zoznam chýbajúcich plagátov v poradí obrazovky (služba plagátov nahradí predošlý); len pri zmene
+        p.zabudni_ziadosti();
         let karty = p.potrebne_plagaty();
-        if !karty.is_empty() {
+        if (verzia, &karty) != (self.poslane_plagaty.0, &self.poslane_plagaty.1) {
+            self.poslane_plagaty = (verzia, karty.clone());
             v.prikazy.push(PrikazVlakna::Plagaty { verzia, karty, sirka: SIRKA_PLAGATU });
         }
     }
@@ -1350,6 +1408,7 @@ impl RelaciaDoplnkov {
                 self.do_prehladu(UdalostPrehladu::Vysledky(riadky), &mut v);
             }
             SpravaVlakna::Plagat { verzia, vysledky, riadok, id, plagat } if verzia == self.verzia => {
+                self.poslane_plagaty.1.retain(|(v, r, i)| (*v, *r, i) != (vysledky, riadok, &id));
                 self.do_prehladu(UdalostPrehladu::Plagat { vysledky, riadok, id, plagat }, &mut v);
             }
             SpravaVlakna::Prudy { poradie, prudy } if poradie == self.poradie => {

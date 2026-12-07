@@ -102,12 +102,28 @@ fn metadata(k: &Kusy, limity: &Limity) -> Vysledok<(Farba, Metadata)> {
 
 /// Prečíta obrázok WebP (RGB alebo RGBA, 8 bitov).
 pub fn citaj(data: &[u8], limity: &Limity) -> Vysledok<Obraz> {
+    citaj_v_mierke(data, limity, 1)
+}
+
+/// Prečíta obrázok zmenšený v pomere 1 : `mierka` (1, 2, 4 alebo 8; rozmer zaokrúhlený nahor) – pre náhľady
+/// a plagáty. Stratový obraz (VP8) sa zmenší priamo z rovín Y, U, V priemerom plochy, bez prevodu plného
+/// rozlíšenia do RGB (samotné dekódovanie VP8 zmenšiť nejde – predikcia potrebuje celé roviny). Bezstratový
+/// obraz sa dekóduje celý a zmenší priemerom plochy v RGB. Výsledok sa od zmenšenia plného obrazu líši len
+/// zaokrúhlením a interpoláciou farby (o niekoľko stupňov).
+pub fn citaj_zmensene(data: &[u8], limity: &Limity, mierka: usize) -> Vysledok<Obraz> {
+    if !matches!(mierka, 1 | 2 | 4 | 8) {
+        return Err(Chyba::MimoRozsahu(format!("mierka WebP {mierka} (1, 2, 4, 8)")));
+    }
+    citaj_v_mierke(data, limity, mierka)
+}
+
+fn citaj_v_mierke(data: &[u8], limity: &Limity, mierka: usize) -> Vysledok<Obraz> {
     let k = kusy(data)?;
     if k.animacia {
         return Err(nepodporovane("animovaný WebP"));
     }
     let (farba, metadata) = metadata(&k, limity)?;
-    if let Some(v) = k.vp8l {
+    let (w, h, alfa, vzorky) = if let Some(v) = k.vp8l {
         let (h, body) = vp8l::dekoduj(v, limity)?;
         if let Some((_, w, vy)) = k.vp8x
             && (w, vy) != (h.sirka, h.vyska)
@@ -123,13 +139,13 @@ pub fn citaj(data: &[u8], limity: &Limity) -> Vysledok<Obraz> {
                 v.push((p >> 24) as u8);
             }
         }
-        let mut o = Obraz::novy(h.sirka, h.vyska, Model::Rgb, alfa, Vzorky::U8(v))?;
-        o.bitov = 8;
-        o.farba = farba;
-        o.metadata = metadata;
-        return Ok(o);
-    }
-    if let Some(v) = k.vp8 {
+        if mierka > 1 {
+            let z = vp8::priemer_plochy(&v, h.sirka * kanaly, h.sirka, h.vyska, kanaly, mierka);
+            (h.sirka.div_ceil(mierka), h.vyska.div_ceil(mierka), alfa, z)
+        } else {
+            (h.sirka, h.vyska, alfa, v)
+        }
+    } else if let Some(v) = k.vp8 {
         let snimka = vp8::dekoduj(v, limity)?;
         let (w, h) = (snimka.sirka, snimka.vyska);
         if let Some((_, cw, ch)) = k.vp8x
@@ -137,25 +153,30 @@ pub fn citaj(data: &[u8], limity: &Limity) -> Vysledok<Obraz> {
         {
             return Err(chyba("rozmer plátna VP8X nesedí s obrazom"));
         }
-        let rgb = vp8::na_rgb(&snimka);
-        let (alfa, vzorky) = match k.alph {
-            Some(a) => {
-                let a = priehladnost(a, w, h, limity)?;
-                let mut v = Vec::with_capacity(w * h * 4);
-                for (p, a) in rgb.chunks_exact(3).zip(a) {
-                    v.extend_from_slice(&[p[0], p[1], p[2], a]);
+        let a = k.alph.map(|a| priehladnost(a, w, h, limity)).transpose()?;
+        match (a, mierka > 1) {
+            (Some(a), false) => (w, h, true, vp8::na_rgba(&snimka, &a)),
+            (None, false) => (w, h, false, vp8::na_rgb(&snimka)),
+            (a, true) => {
+                let (zw, zh, rgb) = vp8::na_rgb_zmensene(&snimka, mierka)?;
+                match a {
+                    Some(a) => {
+                        let a = vp8::priemer_plochy(&a, w, w, h, 1, mierka);
+                        let v = rgb.chunks_exact(3).zip(a).flat_map(|(p, a)| [p[0], p[1], p[2], a]).collect();
+                        (zw, zh, true, v)
+                    }
+                    None => (zw, zh, false, rgb),
                 }
-                (true, v)
             }
-            None => (false, rgb),
-        };
-        let mut o = Obraz::novy(w, h, Model::Rgb, alfa, Vzorky::U8(vzorky))?;
-        o.bitov = 8;
-        o.farba = farba;
-        o.metadata = metadata;
-        return Ok(o);
-    }
-    Err(chyba("chýba obraz (VP8L ani VP8)"))
+        }
+    } else {
+        return Err(chyba("chýba obraz (VP8L ani VP8)"));
+    };
+    let mut o = Obraz::novy(w, h, Model::Rgb, alfa, Vzorky::U8(vzorky))?;
+    o.bitov = 8;
+    o.farba = farba;
+    o.metadata = metadata;
+    Ok(o)
 }
 
 /// Priehľadnosť stratového WebP (kus `ALPH`, RFC 9649, 2.7.1.2): bez kompresie alebo tok VP8L bez hlavičky

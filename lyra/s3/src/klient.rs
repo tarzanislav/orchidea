@@ -851,11 +851,27 @@ impl Klient {
         rozober_detail(&b)
     }
 
+    /// Detail a jeho tvar pre denník **bez hodnôt** ([`crate::typy::tvar_json`], hĺbka 1: mená polí a druhy) –
+    /// diagnostika polí, ktoré server posiela (napr. externé identifikátory pre obľúbené a „chcem vidieť“).
+    pub fn polozka_s_tvarom(&mut self, id: &str) -> Result<(DetailPolozky, String), Chyba> {
+        neprazdne(id)?;
+        let b = self.telo(&ziadosti::polozka(id))?;
+        let tvar = crate::typy::rozober_json(&b).map(|j| crate::typy::tvar_json(&j, 1)).unwrap_or_default();
+        Ok((rozober_detail(&b)?, tvar))
+    }
+
     /// Sezóny seriálu alebo diely sezóny (aj chýbajúce – [`SuhrnPolozky::dostupne`]).
     pub fn deti(&mut self, id: &str) -> Result<Vec<SuhrnPolozky>, Chyba> {
         neprazdne(id)?;
         let b = self.telo(&ziadosti::deti(id))?;
         rozober_deti(&b)
+    }
+
+    /// Označí položku ako pozretú (`true`) alebo nepozretú (`POST/DELETE /items/{id}/watched`).
+    pub fn pozrete(&mut self, id: &str, pozrete: bool) -> Result<(), Chyba> {
+        neprazdne(id)?;
+        let o = self.vykonaj(&ziadosti::pozrete(id, pozrete), &[])?;
+        if o.uspech() { Ok(()) } else { Err(Chyba::Server(o.problem())) }
     }
 
     /// Ukončí reláciu HLS z plánu ([`Plan::relacia`]); už ukončená (404) nie je chyba.

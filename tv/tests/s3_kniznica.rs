@@ -10,10 +10,10 @@ mod obrazky;
 #[path = "../examples/navrh_domova/ukazka.rs"]
 mod ukazka;
 
-use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
-use orchidea_tv::s3::{AkciaS3, KniznicaS3, UdalostKniznice, Zalozka, ZonaKniznice};
+use orchidea_tv::s3::{AkciaS3, KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
 use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Kluc, Mys};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
@@ -48,6 +48,99 @@ fn s_filmami(st: StupnicaTv) -> KniznicaS3 {
         s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
     }
     s
+}
+
+/// H41 (vlastník 6. 12.): v mriežke Page Up / Page Down (CH±) o rady na obrazovke (stĺpec ostane), Home / End =
+/// prvý / posledný načítaný titul (End pritom vypýta ďalšiu stranu); na kraji nič.
+#[test]
+fn strana_zaciatok_koniec_v_mriezke() {
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    let ZonaKniznice::Mriezka(stlpcov) = s.zameranie() else { panic!("mriežka") };
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Vpravo);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(1));
+    let radov = s.karty_na_obrazovke().len().div_ceil(stlpcov);
+    assert!(k(&mut s, Kluc::StranaDole) != AkciaS3::Nic);
+    let ZonaKniznice::Mriezka(j) = s.zameranie() else { panic!("mriežka") };
+    assert!(
+        j > stlpcov && j % stlpcov == 1,
+        "o stranu, stĺpec ostane: {j} ({stlpcov} stĺpcov, {radov} radov)"
+    );
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(1));
+    // v prvom rade strana nahor zarazí na prvom titule, potom nič
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    assert_eq!(k(&mut s, Kluc::StranaHore), AkciaS3::Nic);
+    k(&mut s, Kluc::Koniec);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(59));
+    assert_eq!(k(&mut s, Kluc::Koniec), AkciaS3::Nic);
+    assert_eq!(k(&mut s, Kluc::StranaDole), AkciaS3::Nic);
+    assert!(s.potrebna_strana().is_some(), "na konci načítaných ďalšia strana");
+    k(&mut s, Kluc::Zaciatok);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    assert_eq!(k(&mut s, Kluc::Zaciatok), AkciaS3::Nic);
+}
+
+/// Skok na písmeno v mriežke (vlastník 6. 12.): Z → Záhrada, opakované Z → ďalšia, číslica ako na telefóne;
+/// v Hľadať sa písmená píšu do poľa.
+#[test]
+fn skok_na_pismeno_v_mriezke() {
+    // tituly zo `strana_s3`: index % 12 = Svetlo, Mesto, Noc, Prístav, Vlak, Záhrada, Cesta, Hlasy, Ostrov, Hory, …
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0));
+    k(&mut s, Kluc::Znak('Z'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(5));
+    k(&mut s, Kluc::Znak('z'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(17));
+    k(&mut s, Kluc::Znak('p'));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(27), "Prístav bez diakritiky");
+    k(&mut s, Kluc::Cislica(6));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(32), "6 = m n o → Ostrov");
+    assert_eq!(k(&mut s, Kluc::Znak('q')), AkciaS3::Nic);
+    // z hlavičky skok začne od prvého titulu
+    let mut h = s_filmami(StupnicaTv::REFERENCNA);
+    k(&mut h, Kluc::Znak('m'));
+    assert_eq!(h.zameranie(), ZonaKniznice::Mriezka(1));
+}
+
+/// Tituly zoznamu (Moje zoznamy): žiadosť je len žetón strany, hlavička je meno zoznamu (nedá sa zamerať),
+/// OK otvorí, Späť zavrie; myš – kurzor, klik, koliesko.
+#[test]
+fn tituly_zoznamu_a_mys() {
+    let mut s = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "z7", "Rodinné\n večery");
+    assert_eq!(s.zoznam(), Some("z7"));
+    let f = s.potrebna_strana().expect("prvá strana");
+    assert!(f.druh.is_none() && f.triedenie.is_none() && f.hladaj.is_none() && f.kurzor.is_none(), "{f:?}");
+    s.udalost(UdalostKniznice::Strana(Box::new(f), Box::new(ukazka::strana_s3("z", 0, 60, Some("k2")))));
+    assert_eq!(s.zameranie(), ZonaKniznice::Mriezka(0), "zameranie na prvej karte");
+    assert_eq!(k(&mut s, Kluc::Hore), AkciaS3::Nic, "hlavička sa nezameria");
+    assert_eq!(k(&mut s, Kluc::Ok), AkciaS3::Otvor("z0".into()));
+    // ďalšia strana – žetón s kurzorom
+    for _ in 0..12 {
+        k(&mut s, Kluc::Dole);
+    }
+    let f2 = s.potrebna_strana().expect("ďalšia strana");
+    assert_eq!(f2.kurzor.as_deref(), Some("k2"));
+    assert!(f2.druh.is_none());
+    assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+    // myš
+    let mut m = KniznicaS3::zoznamu(StupnicaTv::REFERENCNA, "z7", "Zoznam");
+    odpovedz(&mut m, 60, None);
+    let (_, o) = m.karty_na_obrazovke()[3].clone();
+    let (x, y) = (o.x + o.w / 2.0, o.y + o.h / 2.0);
+    assert!(matches!(m.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y })), AkciaS3::Prekresli(_)));
+    assert_eq!(m.zameranie(), ZonaKniznice::Mriezka(3));
+    assert_eq!(m.udalost(UdalostKniznice::Mys(Mys::Pohyb { x, y })), AkciaS3::Nic);
+    assert_eq!(m.udalost(UdalostKniznice::Mys(Mys::Stlacenie { x, y })), AkciaS3::Otvor("3".into()));
+    let prva = m.karty_na_obrazovke()[0].0.clone();
+    assert!(matches!(m.udalost(UdalostKniznice::Mys(Mys::Koliesko { riadky: 2 })), AkciaS3::Prekresli(_)));
+    assert_ne!(m.karty_na_obrazovke()[0].0, prva, "posun kolieskom");
+    let ZonaKniznice::Mriezka(i) = m.zameranie() else { panic!("mriežka") };
+    assert!(m.karty_na_obrazovke().iter().any(|(id, _)| *id == i.to_string()), "zameranie viditeľné");
 }
 
 #[test]
@@ -118,6 +211,19 @@ fn zalozky_a_triedenie() {
     }
     assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "na kraji");
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
+}
+
+/// Zobraziť všetko pri „Novo pridané“ (F 7456956623): knižnica s triedením už pri prvej žiadosti.
+#[test]
+fn kniznica_s_triedenim_od_prvej_ziadosti() {
+    let mut s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Serialy, Triedenie::Pridane);
+    assert_eq!((s.zalozka(), s.triedenie()), (Zalozka::Serialy, Triedenie::Pridane));
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(f.druh.as_deref(), Some("series"));
+    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("added"), Some("desc")));
+    assert!(s.potrebna_strana().is_none(), "žiadosť raz");
+    let s = KniznicaS3::s_triedenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, Triedenie::Nazov);
+    assert_eq!(s.triedenie(), Triedenie::Nazov);
 }
 
 #[test]
@@ -242,7 +348,8 @@ fn obrazky_raz_a_prekreslenie_karty() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
     odpovedz(&mut s, 60, Some("k2"));
     let z = s.potrebne_obrazky();
-    assert!(!z.is_empty() && z.len() <= 4 * 8, "viditeľné a rad pod nimi: {}", z.len());
+    let (st, rd) = s.rozmer_mriezky();
+    assert!(!z.is_empty() && z.len() <= st * (rd + 2), "viditeľné a rad pod nimi: {}", z.len());
     assert!(s.potrebne_obrazky().is_empty(), "každý raz");
     let id = z[0].id.clone();
     let a = s.udalost(UdalostKniznice::Obrazok(id, ukazka::obrazok_s3(1, 210, 315)));
@@ -269,12 +376,16 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let prazdne = KniznicaS3::nova(st, Zalozka::Hladat);
     let mut nic = KniznicaS3::nova(st, Zalozka::Serialy);
     odpovedz(&mut nic, 0, None);
+    let mut zoznam =
+        KniznicaS3::zoznamu(st, "z7", "Zoznam s veľmi dlhým menom, ktorý sa do nadpisu ani náhodou nezmestí");
+    odpovedz(&mut zoznam, 30, None);
     vec![
         ("mriežka", mriezka),
         ("hlavička", hlavicka),
         ("hľadanie", hladanie),
         ("prázdne", prazdne),
         ("nič", nic),
+        ("tituly zoznamu", zoznam),
     ]
 }
 
@@ -309,56 +420,62 @@ fn ramiky(p: &orchidea_pismo::Platno, f: u32) -> usize {
 #[test]
 fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    // televízor pri 05 (95 × 54 cm) vo všetkých jazykoch a témach; 32″ a 55″ (zásada vlastníka 6. 12. 16:46 –
+    // kompozícia pri každej veľkosti písma a viacerých televízoroch) v češtine a téme Noc
+    let televizory: &[(u8, u8)] = if PLNE { &[(95, 54), (71, 40), (121, 68)] } else { &[(95, 54)] };
     let mut chyby = Vec::new();
-    for vp in velkosti {
-        let st = stupnica(vp);
-        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
-            TEMY.iter().copied().filter(|t| t.tmava).collect()
-        } else {
-            vec![&NOC]
-        };
-        let stavy = stavy(st);
-        for j in Jazyk::VSETKY {
-            for t in &temy {
-                let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
-                for (meno_stavu, s) in &stavy {
-                    let meno = format!("{} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
-                    merat_kontrast(true);
-                    let mut kr = s.kresli(&v, 1.0);
-                    merat_kontrast(false);
-                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-                    let na_obrazovke =
-                        |m: &Meranie| m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
-                    for m in &merania {
-                        if !na_obrazovke(m) {
-                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
-                        }
-                        if let Some(min) = pozadovany_kontrast(t, m, true)
-                            && m.najmensi + 1e-6 < min
-                        {
-                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
-                        }
-                        if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
-                            chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
-                        }
-                        if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
-                            chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
-                        }
-                    }
-                    let texty: Vec<&Meranie> = merania
-                        .iter()
-                        .filter(|m| !m.ikona && !m.co.trim().is_empty() && na_obrazovke(m))
-                        .collect();
-                    for (i, a) in texty.iter().enumerate() {
-                        for b in &texty[i + 1..] {
-                            if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
-                                chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+    for &(sw, sh) in televizory {
+        for &vp in &velkosti {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let hlavny = (sw, sh) == (95, 54);
+            let temy: Vec<&Tema> = if PLNE && hlavny && vp == VelkostPisma::Bezne {
+                TEMY.iter().copied().filter(|t| t.tmava).collect()
+            } else {
+                vec![&NOC]
+            };
+            let stavy = stavy(st);
+            for j in if hlavny { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cs] } {
+                for t in &temy {
+                    let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                    for (meno_stavu, s) in &stavy {
+                        let meno = format!("TV {sw}×{sh} {} {} {} {meno_stavu}", vp.text(), j.kod(), t.meno);
+                        merat_kontrast(true);
+                        let mut kr = s.kresli(&v, 1.0);
+                        merat_kontrast(false);
+                        let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                        let na_obrazovke =
+                            |m: &Meranie| m.y >= TV_OKRAJ_Y - 0.5 && m.y + m.h <= 1080.0 - TV_OKRAJ_Y + 0.5;
+                        for m in &merania {
+                            if !na_obrazovke(m) {
+                                chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy (zvisle)", m.co));
+                            }
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                            }
+                            if m.x < TV_OKRAJ_X - 0.5 || m.x + m.w > 1920.0 - TV_OKRAJ_X + 0.5 {
+                                chyby.push(format!("{meno}: „{}“ mimo bezpečnej plochy", m.co));
+                            }
+                            if !m.ikona && m.velkost + 1e-3 < st.popis.velkost {
+                                chyby.push(format!("{meno}: „{}“ menší ako popis", m.co));
                             }
                         }
-                    }
-                    let r = ramiky(&kr.p, t.zameranie);
-                    if r != 1 {
-                        chyby.push(format!("{meno}: rámikov {r}"));
+                        let texty: Vec<&Meranie> = merania
+                            .iter()
+                            .filter(|m| !m.ikona && !m.co.trim().is_empty() && na_obrazovke(m))
+                            .collect();
+                        for (i, a) in texty.iter().enumerate() {
+                            for b in &texty[i + 1..] {
+                                if a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y {
+                                    chyby.push(format!("{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co));
+                                }
+                            }
+                        }
+                        let r = ramiky(&kr.p, t.zameranie);
+                        if r != 1 {
+                            chyby.push(format!("{meno}: rámikov {r}"));
+                        }
                     }
                 }
             }
@@ -416,4 +533,48 @@ fn prekreslenie_len_zmien() {
             pred = po;
         }
     }
+}
+
+/// Hustota mriežky (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno): pri televízore pri 05, Bežnom písme
+/// a ľavom menu aspoň 10 × 2 plagátov (predtým 8 × 2), pri Najväčšom písme aspoň 4 stĺpce.
+#[test]
+fn husta_mriezka_plagatov() {
+    let lavy = |st: &StupnicaTv| {
+        orchidea_tv::s3::menu_s3(*st, orchidea_tv::s3::PolozkaNavigacie::Filmy, false).sirka()
+    };
+    let st = stupnica(VelkostPisma::Bezne);
+    let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+    k.nastav_lavy_okraj(lavy(&st));
+    let (s, r) = k.rozmer_mriezky();
+    assert!(s >= 10 && r >= 2, "Bežné písmo: {s} × {r}");
+    for vp in VelkostPisma::VSETKY {
+        for (sw, sh) in [(95, 54), (71, 40), (121, 68)] {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let mut k = KniznicaS3::nova(st, Zalozka::Filmy);
+            k.nastav_lavy_okraj(lavy(&st));
+            let (s, r) = k.rozmer_mriezky();
+            assert!(s >= 4 && r >= 1, "TV {sw}×{sh} {}: {s} × {r}", vp.text());
+        }
+    }
+}
+
+/// Celý názov a rok zameranej karty v hlavičke (pod kompaktným plagátom býva skrátený); pri zmene zamerania
+/// sa prekreslí aj pás hlavičky.
+#[test]
+fn cely_nazov_zameranej_karty_v_hlavicke() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut s = s_filmami(StupnicaTv::REFERENCNA);
+    let texty = |s: &KniznicaS3| {
+        merat_kontrast(true);
+        let mut kr = s.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    assert!(!texty(&s).iter().any(|t| t.contains(" · 1990")), "v hlavičke bez zamerania mriežky nič");
+    k(&mut s, Kluc::Dole);
+    assert!(texty(&s).iter().any(|t| t == "Svetlo nad jazerom · 1990"), "{:?}", texty(&s));
+    let a = k(&mut s, Kluc::Vpravo);
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.y <= TV_OKRAJ_Y && o.w > 1000.0, "prekreslenie s pásom hlavičky: {o:?}");
+    assert!(texty(&s).iter().any(|t| t == "Mesto nad jazerom · 1991"));
 }

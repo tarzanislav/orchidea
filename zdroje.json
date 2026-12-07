@@ -135,7 +135,7 @@
       "meno": "jadro Linux Raspberry Pi (raspberrypi/linux, značka stable_20250916)",
       "trieda": "B",
       "licencia": "GPL-2.0",
-      "kde": "obraz SKLENÍKA – samostatný program (jadro systému), zostavený bez úprav zdrojového kódu, len s vlastným nastavením sklenik/jadro.config",
+      "kde": "obraz SKLENÍKA – samostatný program (jadro systému), zostavený bez úprav zdrojového kódu, len s vlastným nastavením sklenik/jadro.config; H33: to isté jadro aj v balíku aktualizácie zavadzanie-aarch64 (s ZDROJE.txt a jadro-*.config)",
       "ucel": "ovládače všetkých modelov Raspberry Pi",
       "posudenie_charty": "platforma; ORCHIDEA a KLÍČ sa s jadrom nezlučujú (hranica jadro – používateľský priestor); zdroje a nastavenie sú uvedené v obraze (ZDROJE.txt, jadro.config)"
     },

@@ -13,17 +13,22 @@
 //! Pohyb zamerania je **priestorový** ([`navigacia`]): šípka vyberie najbližší prvok v danom smere podľa polohy na
 //! obrazovke – funguje pre každé rozloženie (aj pri väčšom písme), skúška overuje, že sa dá dostať ku každému prvku.
 
+mod dlazdica;
 pub mod domov;
 pub mod doplnky;
 pub mod iptv;
 pub mod kreslenie;
+pub mod lave_menu;
 pub mod nastavenia;
 pub mod navigacia;
 pub mod pocasie;
 pub mod s3;
+pub mod skladanie;
+pub mod stlpec_kategorii;
 pub mod texty;
 pub mod udalosti;
 pub mod zadanie;
+pub mod zoznam;
 
 pub use domov::{Domov, PrvokDomova};
-pub use udalosti::{Akcia, AplikaciaHybridu, Kluc, PocasieDomova, UdajeDomova, Udalost};
+pub use udalosti::{Akcia, Kluc, Mys, PocasieDomova, UdajeDomova, Udalost};

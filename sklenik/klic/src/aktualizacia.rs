@@ -16,7 +16,8 @@
 //!    skúšky sú pokus. Po 2 nepotvrdených pokusoch štartér spustí poslednú potvrdenú verziu, alebo KLÍČ z karty.
 //!    Zlyhaná verzia sa už nikdy znova nenainštaluje.
 //!
-//! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení.
+//! KLÍČ z karty sa nikdy neprepíše – je to vždy poistka. Jadro, popis hardvéru a firmvér táto fáza nemení – tie
+//! (okrem firmvéru) mení po sieti H33 so skúšobným štartom firmvéru, predvolene vypnuté ([`crate::zavadzanie`]).
 
 use crate::linux::hlas;
 use crate::{sys, zaznam};
@@ -569,6 +570,8 @@ pub fn po_odpovedi(odpoved: &str) {
     // A18: skúšobné médiá – až po ponuke (aktualizácia má vždy prednosť; smu_media() ich pustí, len keď sa nič
     // nesťahuje ani nečaká)
     crate::media::po_odpovedi_zberaca();
+    // H33: zavádzacie súbory RPi po sieti (tryboot) – potvrdenie skúšanej sady, kontrola balíka, reštart do sady
+    crate::zavadzanie::po_odpovedi();
 }
 
 /// A18: smie krabička práve teraz sťahovať skúšobné médiá? Len nečinná (meranie dobehlo), s potvrdenou verziou
@@ -584,6 +587,28 @@ pub fn smu_media() -> bool {
             Rezim::NaSkuske { .. } => POTVRDENE_NA_KARTE.load(Ordering::Relaxed),
             Rezim::Potvrdena(_) | Rezim::ZKarty => true,
         }
+}
+
+/// H33: vyhradí reštart pre skúšobný štart zavádzacích súborov (tryboot) – len za rovnakých podmienok ako sťahovanie
+/// médií ([`smu_media`]), keď zberač má všetky záznamy a človek nepoužíva Domov (H44: rovnaký odklad ako reštart
+/// R264 – [`pouzivatel_aktivny`]). `true` = vyhradený: hybrid ani film sa už nespustia ([`hybrid_bezi`]), reštart do
+/// novej verzie R264 nepríde.
+pub fn vyhrad_restart() -> bool {
+    smu_media()
+        && !POUZIVATEL.load(Ordering::SeqCst)
+        && crate::zber::rad_prazdny()
+        && !RESTART.swap(true, Ordering::SeqCst)
+}
+
+/// H44: používa sa krabička práve teraz – hybrid alebo film (R410, A18) alebo človek pri Domove? Vtedy sa
+/// nereštartuje: ani do skúšobného štartu (tryboot), ani návratom zo skúšanej sady (H33).
+pub fn pouziva_sa() -> bool {
+    HYBRID.load(Ordering::SeqCst) || POUZIVATEL.load(Ordering::SeqCst)
+}
+
+/// H33: vyhradený reštart sa nekoná (skúšobný štart sa nedal pripraviť).
+pub fn zrus_vyhradeny_restart() {
+    RESTART.store(false, Ordering::SeqCst);
 }
 
 fn potvrd(v: &str) -> Result<(), String> {
@@ -617,6 +642,25 @@ static NECINNA: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicBool = AtomicBool::new(false);
 /// Vlákno F (R410): beží hybridný obraz – krabička sa na ponuky nepýta, nesťahuje ani nereštartuje.
 static HYBRID: AtomicBool = AtomicBool::new(false);
+/// A (6. 12. 2026, skúška na 02 X96): človek práve používa Domov (film v Domove alebo kláves za posledných 10 min) –
+/// reštart do pripravenej verzie počká, kým krabička nebude nečinná (aktualizácia sa stiahne a pripraví ako doteraz).
+static POUZIVATEL: AtomicBool = AtomicBool::new(false);
+
+/// A (6. 12. 2026): človek používa Domov (`true`) alebo už nie (`false`). Pri prechode na nečinnosť sa odložený
+/// reštart do pripravenej verzie dokončí.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
+pub fn pouzivatel_aktivny(aktivny: bool) {
+    let predtym = POUZIVATEL.swap(aktivny, Ordering::SeqCst);
+    if predtym && !aktivny {
+        restartuj_ak_mozno();
+    }
+}
+
+/// A (6. 12. 2026): je človek pri Domove aktívny? Film v Domove vždy, inak kláves za posledných 10 minút.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
+pub fn je_pouzivatel_aktivny(domov_bezi: bool, prehrava: bool, necinnost: Duration) -> bool {
+    prehrava || (domov_bezi && necinnost < Duration::from_secs(600))
+}
 
 /// Vlákno F (R410): začiatok (`true`) a koniec (`false`) hybridného obrazu. Pri začiatku `false` = hybrid sa nesmie
 /// spustiť – reštart do novej verzie už beží. Po konci sa odložený reštart dokončí.
@@ -914,6 +958,7 @@ pub fn restartuj_ak_mozno() {
     let Some(v) = PRIPRAVENA.lock().ok().and_then(|p| p.clone()) else { return };
     if !NECINNA.load(Ordering::Relaxed)
         || HYBRID.load(Ordering::SeqCst)
+        || POUZIVATEL.load(Ordering::SeqCst)
         || !crate::zber::rad_prazdny()
         || RESTART.swap(true, Ordering::SeqCst)
     {
@@ -921,8 +966,9 @@ pub fn restartuj_ak_mozno() {
     }
     let _ = std::thread::Builder::new().name("restart".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
-        // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false))
-        if HYBRID.load(Ordering::SeqCst) {
+        // R410: medzitým sa spustil hybridný obraz – reštart počká na jeho koniec (hybrid_bezi(false)); rovnako
+        // keď medzitým človek začal používať Domov (pouzivatel_aktivny(false))
+        if HYBRID.load(Ordering::SeqCst) || POUZIVATEL.load(Ordering::SeqCst) {
             RESTART.store(false, Ordering::SeqCst);
             return;
         }
@@ -936,6 +982,18 @@ pub fn restartuj_ak_mozno() {
 
 #[cfg(test)]
 mod skusky {
+    /// A (6. 12. 2026): reštart do novej verzie počká, kým človek používa Domov.
+    #[test]
+    fn pouzivatel_pri_domove_odklada_restart() {
+        use std::time::Duration;
+        let m = |s| Duration::from_secs(s);
+        assert!(je_pouzivatel_aktivny(true, true, m(3600)), "film v Domove");
+        assert!(je_pouzivatel_aktivny(true, false, m(30)), "kláves pred chvíľou");
+        assert!(!je_pouzivatel_aktivny(true, false, m(600)), "10 min bez klávesu");
+        assert!(!je_pouzivatel_aktivny(false, false, m(5)), "Domov nebeží");
+        assert!(je_pouzivatel_aktivny(false, true, m(5)), "prehráva");
+    }
+
     use super::*;
 
     #[test]

@@ -412,6 +412,110 @@ fn prekreslenie_len_zmenenej_oblasti() {
     }
 }
 
+/// H36: výrez zložený z uložených kusov (vyrovnávacia pamäť dlaždíc) je bod po bode rovnaký ako celé kreslenie –
+/// pri Mozaike aj po radoch (posun v rade, zmena radu, posun obrazovky), po minúte, novom počasí, nových údajoch
+/// a v okne „Vypnúť?“; pri druhom prechode tou istou cestou sa pri Mozaike nekreslí nič (všetko z pamäte).
+#[test]
+fn skladanie_z_pamate_bod_po_bode() {
+    use orchidea_tv::udalosti::{Cas, Udalost};
+    use orchidea_tv::{Akcia, PocasieDomova};
+    let velkosti = if PLNE {
+        vec![VelkostPisma::Bezne, VelkostPisma::Vacsie, VelkostPisma::Najvacsie]
+    } else {
+        vec![VelkostPisma::Bezne]
+    };
+    let cesta = [
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Vlavo,
+        Kluc::Hore,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+    ];
+    for vp in velkosti {
+        let j = Jazyk::Cs;
+        let mut d = Domov::so_stupnicou(ukazka::udaje(j, true, 1.0), stupnica(vp));
+        let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let over = |d: &Domov, p: &mut kreslenie::Podklad, o: Obdlznik, meno: &str| {
+            let (r, vyrez) = kreslenie::oblast(d, &v, p, o);
+            let cely = kreslenie::domov(d, &v, 1.0).p;
+            let (x0, y0) = (r.x as usize, r.y as usize);
+            for yy in 0..vyrez.vyska {
+                let riadok =
+                    &cely.body[(y0 + yy) * cely.sirka + x0..(y0 + yy) * cely.sirka + x0 + vyrez.sirka];
+                assert!(
+                    riadok == &vyrez.body[yy * vyrez.sirka..(yy + 1) * vyrez.sirka],
+                    "{vp:?} {meno}: výrez sa líši v riadku {}",
+                    y0 + yy
+                );
+            }
+            p.meranie().0
+        };
+        over(&d, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0), "prvý obraz");
+        for prechod in 0..2 {
+            // každý prechod od predvoleného prvku
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(Kluc::Domov)) {
+                over(&d, &mut p, o, &format!("prechod {prechod} Domov"));
+            }
+            for (n, k) in cesta.iter().enumerate() {
+                if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(*k)) {
+                    let nakreslene = over(&d, &mut p, o, &format!("prechod {prechod} krok {n} {k:?}"));
+                    if prechod == 1 && d.usporiadanie() == Usporiadanie::Mozaika {
+                        assert_eq!(
+                            nakreslene, 0,
+                            "{vp:?} krok {n} {k:?}: pri druhom prechode všetko z pamäte"
+                        );
+                    }
+                }
+            }
+        }
+        // minúta, nové počasie, nové údaje (iné zdroje)
+        let datum = d.udaje().datum;
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Minuta(Cas { hodina: 21, minuta: 7 }, datum)) {
+            over(&d, &mut p, o, "minúta");
+        }
+        let mut u = d.udaje().clone();
+        u.pocasie = PocasieDomova::Caka("Brno".into());
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Udaje(Box::new(u.clone()))) {
+            over(&d, &mut p, o, "nové počasie");
+        }
+        for k in [Kluc::Dole, Kluc::Vpravo, Kluc::Hore] {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, &format!("po počasí {k:?}"));
+            }
+        }
+        u.zdroje.iter_mut().for_each(|(_, pripojeny)| *pripojeny = true);
+        if let Akcia::Prekresli(o) = d.udalost(Udalost::Udaje(Box::new(u))) {
+            over(&d, &mut p, o, "nové údaje");
+        }
+        // okno „Vypnúť?“ – otvoriť, prepnúť, zavrieť, potom zase z pamäte
+        d.zamer(PrvokDomova::System(orchidea_vzhlad::ikony_aplikacii::Aplikacia::Vypnut));
+        over(&d, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0), "Vypnúť zameraný");
+        for (k, meno) in [(Kluc::Ok, "okno"), (Kluc::Vlavo, "okno prepnuté"), (Kluc::Spat, "okno zavreté")]
+        {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, meno);
+            }
+        }
+        for k in [Kluc::Vlavo, Kluc::Hore] {
+            if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                over(&d, &mut p, o, &format!("po okne {k:?}"));
+            }
+        }
+        assert!(p.meranie().1 <= orchidea_tv::skladanie::LIMIT_BAJTOV, "pamäť kusov nad limitom");
+    }
+}
+
 /// Počasie čaká na údaje (miesto zadané, bez siete) a okno „Vypnúť?“ pri každej veľkosti písma a jazyku: text
 /// v bezpečnej ploche, nie menší ako popis, kontrast; v okne práve jeden rámik (Zrušiť, potom Vypnúť).
 #[test]
@@ -570,6 +674,188 @@ fn mozaika_bez_prekrytia_pri_vacsej_mierke() {
                         a.co,
                         b.co
                     );
+                }
+            }
+        }
+    }
+}
+
+/// PNG pre skúšku (vygenerované tu, nie od vlastníka): `priehladna` = kruh na priehľadnom pozadí, inak plný
+/// obrázok s pásmi.
+fn skusobna_ikona(strana: usize, priehladna: bool) -> Vec<u8> {
+    use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+    let k = if priehladna { 4 } else { 3 };
+    let mut v = Vec::with_capacity(strana * strana * k);
+    for y in 0..strana {
+        for x in 0..strana {
+            let (dx, dy) = (x as f32 - strana as f32 / 2.0, y as f32 - strana as f32 / 2.0);
+            let vnutri = (dx * dx + dy * dy).sqrt() < strana as f32 * 0.4;
+            if priehladna {
+                v.extend_from_slice(&[0xF0, 0xB0, 0x20, if vnutri { 255 } else { 0 }]);
+            } else {
+                v.extend_from_slice(if (y / 8) % 2 == 0 { &[0x20, 0x90, 0xE0] } else { &[0xE0, 0x40, 0x60] });
+            }
+        }
+    }
+    let o = Obraz::novy(strana, strana, Model::Rgb, priehladna, Vzorky::U8(v)).unwrap();
+    orchidea_formaty::png::zapis(&o, &Default::default()).unwrap()
+}
+
+/// Poradie aplikácií: LÝRA → server médií → doplnok vlastníka hneď na začiatku, ostatné v poradí hostiteľa
+/// (rozhodnutie vlastníka 6. 12.).
+#[test]
+fn poradie_lyra_server_medii_doplnok() {
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::ZivaTv, A::Doplnok, A::Nastavenia, A::Lyra, A::MedialnyServer, A::StavKrabicky];
+    let mut d = Domov::novy(u.clone());
+    let cakane = vec![A::Lyra, A::MedialnyServer, A::Doplnok, A::ZivaTv, A::Nastavenia, A::StavKrabicky];
+    assert_eq!(d.udaje().aplikacie, cakane);
+    let apl: Vec<A> = d
+        .prvky()
+        .iter()
+        .filter_map(|(p, _)| if let PrvokDomova::Aplikacia(a) = p { Some(*a) } else { None })
+        .collect();
+    assert_eq!(apl[..6], cakane[..]);
+    // tie isté údaje v inom poradí od hostiteľa = žiadna zmena (chladný systém – minúta neprekresľuje celý Domov)
+    assert_eq!(d.udalost(orchidea_tv::Udalost::Udaje(Box::new(u))), orchidea_tv::Akcia::Nic);
+}
+
+/// Vlastné meno a ikona dlaždice z karty vlastníka: meno pod ikonou (očistené, skrátené), ikona v dlaždici
+/// (priehľadná na podklade, plná cez celú dlaždicu), nečitateľná ikona = naša; texty v bezpečnej ploche a bez
+/// prekrytia pri každej veľkosti písma; obe `None` = späť na naše meno.
+#[test]
+fn vlastna_dlazdica_meno_a_ikona() {
+    use orchidea_vzhlad::ikony_aplikacii::Aplikacia as A;
+    let v = vzhlad(&NOC, PozadieDomova::Farebne, Jazyk::Sk);
+    let mut u = ukazka::udaje(Jazyk::Sk, false, 1.0);
+    u.aplikacie = vec![A::Lyra, A::ZivaTv, A::MedialnyServer, A::Doplnok, A::Nastavenia];
+    let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    for vp in velkosti {
+        let meno = vp.text();
+        let mut d = Domov::so_stupnicou(u.clone(), stupnica(vp));
+        let povodny = kreslenie::domov(&d, &v, 1.0).p;
+        assert!(matches!(
+            d.nastav_dlazdicu(
+                A::MedialnyServer,
+                Some("  Moje\nkino s veľmi dlhým menom, ktoré sa skráti na dva riadky  "),
+                Some(&skusobna_ikona(300, true))
+            ),
+            orchidea_tv::Akcia::Prekresli(_)
+        ));
+        d.nastav_dlazdicu(A::Doplnok, Some("Doplnok X"), Some(&skusobna_ikona(97, false)));
+        assert!(d.ikona_aplikacie(A::MedialnyServer).is_some() && d.ikona_aplikacie(A::Doplnok).is_some());
+        assert!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer).starts_with("Moje kino s veľmi"));
+        // po radoch (väčšie písmo) je po zapnutí obrazovka posunutá ku Pokračovať – nahor k aplikáciám
+        for _ in 0..20 {
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Hore));
+        }
+        for _ in 0..5 {
+            if matches!(d.zamerany(), PrvokDomova::Aplikacia(_)) {
+                break;
+            }
+            d.udalost(orchidea_tv::Udalost::Kluc(Kluc::Dole));
+        }
+        let (mut kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+        assert!(kr.p != povodny, "{meno}: vlastná dlaždica nezmenila obraz");
+        let texty: Vec<&Meranie> = m.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+        assert!(texty.iter().any(|t| t.co.starts_with("Moje")), "{meno}: vlastné meno chýba");
+        assert!(texty.iter().any(|t| t.co == "Doplnok X"), "{meno}: meno doplnku chýba");
+        for t in &texty {
+            assert!(
+                t.x >= TV_OKRAJ_X - 0.5
+                    && t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5
+                    && t.y >= TV_OKRAJ_Y - 0.5
+                    && t.y + t.h <= 1080.0 - TV_OKRAJ_Y + 0.5,
+                "{meno}: „{}“ mimo bezpečnej plochy",
+                t.co
+            );
+        }
+        for (i, a) in texty.iter().enumerate() {
+            for b in &texty[i + 1..] {
+                let prekryv = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                assert!(
+                    !prekryv,
+                    "{meno}: „{}“ {:?} cez „{}“ {:?}",
+                    a.co,
+                    (a.x, a.y, a.w, a.h),
+                    b.co,
+                    (b.x, b.y, b.w, b.h)
+                );
+            }
+        }
+        let mut chyby = Vec::new();
+        over_kontrast(meno, &NOC, &m, &mut chyby);
+        assert!(chyby.is_empty(), "{}", chyby.join("\n"));
+        drop(kr.merania.take());
+        // nečitateľná ikona = naša ikona; obe None = naše meno aj ikona
+        d.nastav_dlazdicu(A::Doplnok, None, Some(b"nie je to PNG"));
+        assert!(d.ikona_aplikacie(A::Doplnok).is_none());
+        d.nastav_dlazdicu(A::MedialnyServer, None, None);
+        assert_eq!(d.meno_aplikacie(Jazyk::Sk, A::MedialnyServer), "Server médií");
+        assert!(d.ikona_aplikacie(A::MedialnyServer).is_none());
+    }
+}
+
+/// Rad Zdroje na Mozaike (vlastník 6. 12. na 02: rámik zameranej „Domáca sieť“ prekryl ikonu „Stiahnuté“): pri
+/// zameraní každého zdroja sa rámik nedotkne susednej ikony ani jej popisu – vo všetkých jazykoch, pri mierke
+/// 1,0–1,2 (väčšia už ide po radoch).
+#[test]
+fn ramik_zdroja_nezasahuje_do_suseda() {
+    use orchidea_tv::domov::polozka_zdroja;
+    use orchidea_tv::udalosti::DruhZdroja;
+    let rozmery: &[(u8, u8, VelkostPisma)] = if PLNE {
+        &[
+            (95, 54, VelkostPisma::Bezne),
+            (100, 57, VelkostPisma::Bezne),
+            (88, 50, VelkostPisma::Bezne),
+            (70, 39, VelkostPisma::Mensie),
+        ]
+    } else {
+        &[(88, 50, VelkostPisma::Bezne)]
+    };
+    for &(sw, sh, vp) in rozmery {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+        if Usporiadanie::pre(&st) != Usporiadanie::Mozaika {
+            continue;
+        }
+        for j in jazyky() {
+            let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+            for (i, dz) in DruhZdroja::VSETKY.iter().enumerate() {
+                let mut d = Domov::so_stupnicou(ukazka::udaje(j, false, 1.0), st);
+                if d.zamer(PrvokDomova::Zdroj(*dz)) == orchidea_tv::Akcia::Nic
+                    && d.zamerany() != PrvokDomova::Zdroj(*dz)
+                {
+                    continue;
+                }
+                let (kr, m) = zmeraj(|| kreslenie::domov(&d, &v, 1.0));
+                for (n, _) in DruhZdroja::VSETKY.iter().enumerate().filter(|(n, _)| *n != i) {
+                    let o = polozka_zdroja(n);
+                    // ikona suseda a jeho popis (meranie textu vpravo od ikony v tom istom riadku)
+                    let mut oblasti = vec![(o.x, o.y, o.h, o.h)];
+                    oblasti.extend(
+                        m.iter()
+                            .filter(|t| {
+                                !t.ikona
+                                    && t.y >= o.y - 4.0
+                                    && t.y + t.h <= o.y + o.h + 4.0
+                                    && t.x >= o.x + o.h
+                            })
+                            .filter(|t| t.x < o.x + 300.0)
+                            .map(|t| (t.x, t.y, t.w, t.h)),
+                    );
+                    for (x, y, w, h) in oblasti {
+                        let zasah = (y as usize..(y + h) as usize).any(|py| {
+                            (x as usize..(x + w) as usize)
+                                .any(|px| kr.p.body[py * kr.p.sirka + px] == NOC.zameranie)
+                        });
+                        assert!(
+                            !zasah,
+                            "{sw}×{sh} {} {}: rámik {dz:?} zasahuje do suseda č. {n}",
+                            vp.text(),
+                            j.kod()
+                        );
+                    }
                 }
             }
         }

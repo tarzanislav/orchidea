@@ -83,6 +83,10 @@ mod zber;
 // R264: aktualizácia systému v pamäti po sieti (štartér, skúška, návrat)
 #[cfg(target_os = "linux")]
 mod aktualizacia;
+// H33: zavádzacie súbory RPi po sieti (jadro, initramfs, DTB) – skúšobný štart firmvéru (tryboot) a návrat;
+// čisté časti (porovnanie, zápis sady, potvrdenie) sa skúšajú na každom systéme na falošnej karte
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod zavadzanie;
 // R268 (A9): internet – adresa z routera (DHCP), preklad mien (DNS), čas zo siete (SNTP)
 #[cfg(target_os = "linux")]
 mod internet;
@@ -134,6 +138,10 @@ mod doplnky;
 // H31 (A, 6. 12. 2026): doplnky LÝRY v procese `klic --tv` – obrazovky C (správa, prehľad, prúdy), vlákno doplnkov
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod doplnky_tv;
+// H42 (A, 6. 12. 2026): spoločná rýchla služba plagátov pre S3, IPTV VOD a doplnky (priorita viditeľných, súbežne,
+// dekódovanie na veľkosť karty, pamäť RAM a `PLAGATY/` na karte)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod plagaty;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;

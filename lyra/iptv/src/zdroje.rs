@@ -430,6 +430,8 @@ pub enum Zaznam {
     Zdroje,
     /// obľúbené a posledná stanica ([`StavIptv`])
     Stav,
+    /// posledné pozerané stanice (História Živej TV – KLÍČ, vlákno F)
+    Historia,
 }
 
 impl Zaznam {
@@ -438,6 +440,7 @@ impl Zaznam {
         match self {
             Zaznam::Zdroje => "zdroje",
             Zaznam::Stav => "stav",
+            Zaznam::Historia => "historia",
         }
     }
 }

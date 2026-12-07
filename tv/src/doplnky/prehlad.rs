@@ -23,6 +23,9 @@ use std::collections::{BTreeMap, BTreeSet};
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
 const NAJVIAC_PLAGATOV: usize = 60;
+/// Medzera medzi kartami v riadku (bodov × mierka) – ako na domove servera médií.
+const MEDZERA_KARIET: f32 = 18.0;
+
 /// Ďalšia strana sa vypýta, keď je zameraná karta najviac toľko od konca.
 const PRED_KONCOM: usize = 3;
 
@@ -39,9 +42,10 @@ impl TvarKarty {
     /// Šírka a výška karty v bodoch referenčnej stupnice.
     fn rozmery(self) -> (f32, f32) {
         match self {
+            // kompaktné ako na domove servera médií (zásada vlastníka 6. 12. 16:46)
             TvarKarty::Plagat => (150.0, 225.0),
-            TvarKarty::Stvorec => (180.0, 180.0),
-            TvarKarty::Siroky => (300.0, 168.75),
+            TvarKarty::Stvorec => (150.0, 150.0),
+            TvarKarty::Siroky => (240.0, 135.0),
         }
     }
 }
@@ -95,6 +99,13 @@ pub enum UdalostPrehladu {
     },
     /// výsledky hľadania: riadky s položkami
     Vysledky(Vec<(RiadokKatalogu, Vec<KartaDoplnku>)>),
+    /// tvar kariet riadku podľa položiek (definícia katalógu tvar nemá – hostiteľ ho pošle napr. podľa
+    /// `posterShape` prvej položky; žiadosť A 7454126555); `vysledky` = riadok výsledkov hľadania
+    TvarRiadku {
+        vysledky: bool,
+        riadok: usize,
+        tvar: TvarKarty,
+    },
 }
 
 /// Príkaz pre hostiteľa.
@@ -194,9 +205,17 @@ pub struct PrehladDoplnkov {
     plagaty: BTreeMap<(bool, usize, String), Plagat>,
     ziadane_plagaty: BTreeSet<(bool, usize, String)>,
     hladanie: Option<Box<ZadanieTextu>>,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
 }
 
 impl PrehladDoplnkov {
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
+        self.posun();
+    }
+
     /// Nový prehľad s riadkami katalógov (zameraná prvá karta prvého riadku, bez katalógov Hľadať).
     pub fn novy(st: StupnicaTv, katalogy: Vec<RiadokKatalogu>) -> PrehladDoplnkov {
         let katalogy: Vec<Riadok> = katalogy
@@ -221,6 +240,7 @@ impl PrehladDoplnkov {
             plagaty: BTreeMap::new(),
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
+            lavy: TV_OKRAJ_X,
         }
     }
 
@@ -330,8 +350,8 @@ impl PrehladDoplnkov {
 
     fn kariet_v_riadku(&self, tvar: TvarKarty) -> usize {
         let (w, _, _) = self.rozmery_riadku(tvar);
-        let g = self.stupnica.rozmer(24.0);
-        (((W - 2.0 * TV_OKRAJ_X + g) / (w + g)).floor() as usize).max(1)
+        let g = self.stupnica.rozmer(MEDZERA_KARIET);
+        (((W - TV_OKRAJ_X - self.lavy + g) / (w + g)).floor() as usize).max(1)
     }
 
     fn posun(&mut self) {
@@ -382,6 +402,13 @@ impl PrehladDoplnkov {
             }
         }
         v
+    }
+
+    /// H42 (A): zabudne, ktoré obrázky si už vypýtala – ďalšie `potrebne_*` vráti **všetky** chýbajúce viditeľné
+    /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
+    /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
+    pub fn zabudni_ziadosti(&mut self) {
+        self.ziadane_plagaty.clear();
     }
 
     /// Plagáty viditeľných kariet – každý raz.
@@ -518,6 +545,19 @@ impl PrehladDoplnkov {
                 }
                 OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
             }
+            UdalostPrehladu::TvarRiadku { vysledky, riadok, tvar } => {
+                if vysledky != self.vysledky.is_some() {
+                    return nic;
+                }
+                let Some(r) = self.riadky_mut().get_mut(riadok) else { return nic };
+                if r.r.tvar == tvar {
+                    return nic;
+                }
+                r.r.tvar = tvar;
+                // iná výška riadku a počet kariet – zameranie musí ostať viditeľné
+                self.posun();
+                OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+            }
         }
     }
 
@@ -607,6 +647,32 @@ impl PrehladDoplnkov {
                         self.posun();
                         cela
                     }
+                    // napísané písmeno skočí v riadku na ďalší titul, ktorý ním začína (vlastník 6. 12.,
+                    // `tv::zoznam`)
+                    k if pocet > 0 && crate::zoznam::je_skok(k) => {
+                        let mena = self.riadky()[riadok].polozky().iter().map(|p| p.nazov.as_str());
+                        match crate::zoznam::skok(mena, i, k) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
+                    }
+                    // H41: v riadku o stranu (CH±, Page Up / Page Down – karty na obrazovke) a prvý / posledný
+                    // titul (Home / End; na konci načítaných sa vypýta ďalšia strana) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        let tvar = self.riadky()[riadok].r.tvar;
+                        match crate::zoznam::presun(k, i, pocet, self.kariet_v_riadku(tvar)) {
+                            Some(ni) if ni != i => {
+                                self.riadky_mut()[riadok].i = ni;
+                                self.posun();
+                                cela
+                            }
+                            _ => nic,
+                        }
+                    }
                     Kluc::Ok if pocet > 0 => OdozvaPrehladu {
                         prikaz: Some(PrikazPrehladu::Otvor {
                             vysledky: self.vysledky.is_some(),
@@ -654,7 +720,7 @@ impl PrehladDoplnkov {
         if self.vysledky.is_none() {
             texty_tl.push(texty::text(j, "doplnky.spravovat").to_string());
         }
-        let mut x = TV_OKRAJ_X;
+        let mut x = self.lavy;
         texty_tl
             .into_iter()
             .map(|t| {
@@ -693,7 +759,7 @@ impl PrehladDoplnkov {
                 prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
             }
         }
-        let posledne = tl.last().map_or(TV_OKRAJ_X, |(o, _)| o.x + o.w);
+        let posledne = tl.last().map_or(self.lavy, |(o, _)| o.x + o.w);
         let vpravo = match &self.vysledky {
             Some((h, _)) => texty::text_s(j, "doplnky.vysledky", &[("text", h)]),
             None => texty::text(j, "doplnky.nadpis").to_string(),
@@ -711,12 +777,12 @@ impl PrehladDoplnkov {
         if riadky.is_empty() {
             let kl = if self.vysledky.is_some() { "iptv.stanice.hladam" } else { "doplnky.ziadne_katalogy" };
             let mut y = self.hore() + HORE * st.text.velkost;
-            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), x1 - TV_OKRAJ_X, st.text).iter().take(3) {
-                k.text(riadok, TV_OKRAJ_X, y, st.text, t.text_druhy);
+            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), x1 - self.lavy, st.text).iter().take(3) {
+                k.text(riadok, self.lavy, y, st.text, t.text_druhy);
                 y += rozstup_riadkov(st.text);
             }
         }
-        let g = r(24.0);
+        let g = r(MEDZERA_KARIET);
         let vys = self.vysledky.is_some();
         // okno žánrov stojí samo – riadky sa pod ním nekreslia
         // pod viditeľnými riadkami vykuká ďalší (naznak = true)
@@ -735,8 +801,27 @@ impl PrehladDoplnkov {
                 nadpis = format!("{nadpis} · {z}");
             }
             if !naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y {
-                let nadpis = skrat(&k, &nadpis, x1 - TV_OKRAJ_X, st.text);
-                k.text(&nadpis, TV_OKRAJ_X, y + HORE * st.text.velkost, st.text, t.text);
+                let nadpis = skrat(&k, &nadpis, x1 - self.lavy, st.text);
+                k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
+                // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
+                // rovnako ako na domove a v knižnici servera médií a v Živej TV)
+                if !naznak
+                    && self.zona == Zona::Riadky
+                    && ri == self.riadok
+                    && let Stav::Polozky(p, _) = &rd.stav
+                    && let Some(karta) = p.get(rd.i)
+                {
+                    let txt = match karta.rok.as_deref() {
+                        Some(r) => format!("{} · {r}", karta.nazov),
+                        None => karta.nazov.clone(),
+                    };
+                    let od = self.lavy + k.sirka(&nadpis, st.text) + r(32.0);
+                    if x1 - od >= 4.0 * st.text.velkost {
+                        let txt = skrat(&k, &txt, x1 - od, st.text);
+                        let tw = k.sirka(&txt, st.text);
+                        k.text(&txt, x1 - tw, y + HORE * st.text.velkost, st.text, t.text_druhy);
+                    }
+                }
             }
             let ky = y + rozstup_riadkov(st.text) + r(8.0) + h * 0.0125 + 12.0;
             // stav bez kariet: text v riadku; zameraný riadok má rámik okolo neho (vždy jedno zameranie)
@@ -748,11 +833,11 @@ impl PrehladDoplnkov {
             };
             if let Some(kl) = stav_riadku.filter(|_| !naznak) {
                 let txt = texty::text(j, kl);
-                let (tx, th) = (TV_OKRAJ_X + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
+                let (tx, th) = (self.lavy + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
                 k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
                 if self.zona == Zona::Riadky && ri == self.riadok {
                     let tw = k.sirka(txt, st.text) + r(40.0);
-                    prvky_tv::zameranie(&mut k, t, TV_OKRAJ_X, ky, tw, th, r(12.0));
+                    prvky_tv::zameranie(&mut k, t, self.lavy, ky, tw, th, r(12.0));
                 }
             }
             match &rd.stav {
@@ -761,7 +846,7 @@ impl PrehladDoplnkov {
                 Stav::Polozky(p, _) => {
                     let n = self.kariet_v_riadku(rd.r.tvar);
                     for (s, (ki, karta)) in p.iter().enumerate().skip(rd.prvy).take(n + 1).enumerate() {
-                        let x = TV_OKRAJ_X + s as f32 * (w + g);
+                        let x = self.lavy + s as f32 * (w + g);
                         let cela_karta = s < n;
                         let nazov = skrat(&k, &karta.nazov, w, st.popis);
                         let kp = KartaPlagatu {

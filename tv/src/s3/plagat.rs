@@ -8,6 +8,7 @@
 use orchidea_formaty::nahlad::nahlad_z_dat;
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
 use orchidea_formaty::zmensenie::zmensi;
+use orchidea_pismo::zmiesaj;
 
 /// Obrázok pripravený na kreslenie (0xRRGGBB po riadkoch).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,110 @@ fn na_body(o: &Obraz) -> Option<Plagat> {
         })
         .collect();
     Some(Plagat { body, w: o.sirka, h: o.vyska })
+}
+
+/// H45 (A): obrázok má priehľadné body. Logá staníc zo služby plagátov KLÍČA nesú priehľadnosť v **hornom bajte**
+/// bodu (`(255 − α) << 24`, farba zložená na čiernu v lineárnom svetle); plagát bez alfy má horný bajt 0.
+pub fn ma_priehladnost(p: &Plagat) -> bool {
+    p.body.iter().any(|b| b >> 24 != 0)
+}
+
+/// H45 (A): obrázok s priehľadnosťou ([`ma_priehladnost`]) zložený na jednofarebný podklad `podklad` (0xRRGGBB)
+/// v lineárnom svetle – výsledok je nepriehľadný, pre `Kreslic::obraz`. Nepriehľadné body sa len skopírujú, úplne
+/// priehľadné dostanú podklad (logo má väčšinou len tieto dva druhy – výpočet len na hranách). Bez priehľadnosti
+/// vráti pôvodný obrázok bez kópie.
+pub fn na_podklad(p: &Plagat, podklad: u32) -> std::borrow::Cow<'_, Plagat> {
+    if !ma_priehladnost(p) {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let (lin, srgb) = tabulky_svetla();
+    let podklad = podklad & 0xFF_FF_FF;
+    let lp = [16, 8, 0].map(|s| lin[((podklad >> s) & 0xFF) as usize] as u32);
+    let body = p
+        .body
+        .iter()
+        .map(|&b| match b >> 24 {
+            0 => b,
+            255 => podklad,
+            t => {
+                let k = |i: usize, s: u32| {
+                    let l = lp[i] * t / 255 + lin[((b >> s) & 0xFF) as usize] as u32;
+                    srgb[(l >> 4).min(4095) as usize] as u32
+                };
+                (k(0, 16) << 16) | (k(1, 8) << 8) | k(2, 0)
+            }
+        })
+        .collect();
+    std::borrow::Cow::Owned(Plagat { body, w: p.w, h: p.h })
+}
+
+/// sRGB 8 b → lineárne 0–65535 a lineárne 12 b → sRGB 8 b (IEC 61966-2-1).
+fn tabulky_svetla() -> &'static ([u16; 256], [u8; 4096]) {
+    static T: std::sync::OnceLock<([u16; 256], [u8; 4096])> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut lin = [0u16; 256];
+        for (i, x) in lin.iter_mut().enumerate() {
+            let c = i as f64 / 255.0;
+            let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            *x = (l * 65535.0).round() as u16;
+        }
+        let mut srgb = [0u8; 4096];
+        for (i, x) in srgb.iter_mut().enumerate() {
+            let l = (i as f64 + 0.5) / 4096.0;
+            let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            *x = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        (lin, srgb)
+    })
+}
+
+/// Plagát pripravený na presný rozmer karty v obrazových bodoch `w × h`: vzorky 2 × 2 ako `Kreslic::obraz`, takže
+/// nakreslenie pripraveného obrazu 1 : 1 na celé body dá **bod po bode to isté** ako nakreslenie pôvodného –
+/// ale vnútro karty sa len kopíruje (knižnica S3 na 02: 270–300 ms na kláves, väčšinu brali plagáty).
+pub fn na_rozmer(p: &Plagat, w: usize, h: usize) -> Plagat {
+    if p.w == 0 || p.h == 0 || w == 0 || h == 0 {
+        return p.clone();
+    }
+    let (ow, oh) = (p.w, p.h);
+    let sx =
+        |px: usize, dx: f32| ((px as f32 + dx) / w as f32 * ow as f32).clamp(0.0, ow as f32 - 1.0) as usize;
+    let sy =
+        |py: usize, dy: f32| ((py as f32 + dy) / h as f32 * oh as f32).clamp(0.0, oh as f32 - 1.0) as usize;
+    let stlpce: Vec<(usize, usize)> = (0..w).map(|px| (sx(px, 0.25), sx(px, 0.75))).collect();
+    let mut body = Vec::with_capacity(w * h);
+    for py in 0..h {
+        let (r1, r2) = (sy(py, 0.25) * ow, sy(py, 0.75) * ow);
+        for &(s1, s2) in &stlpce {
+            let a = zmiesaj(p.body[r1 + s1], p.body[r1 + s2], 128);
+            let b = zmiesaj(p.body[r2 + s1], p.body[r2 + s2], 128);
+            body.push(zmiesaj(a, b, 128));
+        }
+    }
+    Plagat { body, w, h }
+}
+
+/// Obdĺžnik (body obrazovky) zarovnaný na celé obrazové body v mierke `m` – poloha aj rozmer.
+pub(crate) fn na_cele_body(o: crate::navigacia::Obdlznik, m: f32) -> crate::navigacia::Obdlznik {
+    let (x, y, w, h) = ((o.x * m).round(), (o.y * m).round(), (o.w * m).round(), (o.h * m).round());
+    crate::navigacia::Obdlznik::novy(x / m, y / m, w / m, h / m)
+}
+
+/// Karta na celé obrazové body v mierke `m` a jej plagát `id` pripravený na presný rozmer ([`na_rozmer`]; pôvodný
+/// sa nahradí – pamäť sa nezdvojí). Vráti zarovnanú kartu (body obrazovky).
+pub(crate) fn karta_na_body(
+    obrazky: &mut std::collections::BTreeMap<String, Plagat>,
+    id: &str,
+    o: crate::navigacia::Obdlznik,
+    m: f32,
+) -> crate::navigacia::Obdlznik {
+    let o = na_cele_body(o, m);
+    let (pw, ph) = ((o.w * m).round() as usize, (o.h * m).round() as usize);
+    if let Some(p) = obrazky.get_mut(id)
+        && (p.w, p.h) != (pw, ph)
+    {
+        *p = na_rozmer(p, pw, ph);
+    }
+    o
 }
 
 /// Silné rozmazanie (rodičovský zámok – plagát nemá byť rozpoznateľný): trikrát rámčekový filter s polomerom
@@ -123,6 +228,25 @@ mod skusky {
     }
 
     #[test]
+    fn logo_s_priehladnostou_na_podklad() {
+        // H45: nepriehľadný, úplne priehľadný a polopriehľadný biely bod (farba zložená na čiernu v lineárnom svetle:
+        // 50 % bielej = sRGB 188)
+        let p = Plagat { body: vec![0x00_12_34_56, 0xFF_00_00_00, 0x80_BC_BC_BC], w: 3, h: 1 };
+        assert!(ma_priehladnost(&p));
+        let q = na_podklad(&p, 0x20_40_60);
+        assert_eq!(q.body[0], 0x12_34_56);
+        assert_eq!(q.body[1], 0x20_40_60);
+        // na čiernej ostane 188, na bielej biela (lineárne: 0,5 · 1 + 0,5 = 1)
+        assert_eq!(na_podklad(&p, 0).body[2], 0xBC_BC_BC);
+        let b = na_podklad(&p, 0xFF_FF_FF).body[2];
+        assert!((b & 0xFF) >= 254, "{b:06x}");
+        // obrázok bez priehľadnosti sa nekopíruje
+        let o = Plagat { body: vec![0x11_22_33; 4], w: 2, h: 2 };
+        assert!(!ma_priehladnost(&o));
+        assert!(matches!(na_podklad(&o, 0xFF), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn zmensi_plagat_a_zachova_pomer() {
         let p = plagat_z_bajtov(&png_obrazok(400, 600), 200).unwrap();
         assert_eq!((p.w, p.h), (200, 300));
@@ -155,5 +279,28 @@ mod skusky {
         let rozdiel = |q: &Plagat| (0..q.w - 8).map(|x| (modra(q, x) - modra(q, x + 8)).abs()).max().unwrap();
         assert!(rozdiel(&p) > 120, "{}", rozdiel(&p));
         assert!(rozdiel(&r) < 20, "{}", rozdiel(&r));
+    }
+
+    /// Plagát pripravený na rozmer karty a nakreslený 1 : 1 = pôvodný plagát nakreslený so vzorkovaním (bod po
+    /// bode), pri mierke 1 aj 2.
+    #[test]
+    fn pripraveny_plagat_kresli_rovnako() {
+        use orchidea_vzhlad::kreslic::Kreslic;
+        let (ow, oh) = (173usize, 251usize);
+        let p = Plagat {
+            body: (0..ow * oh).map(|i| ((i as u64 * 2_654_435_761) & 0xFF_FFFF) as u32).collect(),
+            w: ow,
+            h: oh,
+        };
+        for m in [1.0f32, 2.0] {
+            let (w, h) = (120.0f32, 180.0f32);
+            let (pw, ph) = ((w * m).round() as usize, (h * m).round() as usize);
+            let q = na_rozmer(&p, pw, ph);
+            let mut a = Kreslic::novy(200.0, 220.0, m, 0x223344);
+            a.obraz(&p.body, p.w, p.h, 20.0, 15.0, w, h, 12.0);
+            let mut b = Kreslic::novy(200.0, 220.0, m, 0x223344);
+            b.obraz(&q.body, q.w, q.h, 20.0, 15.0, w, h, 12.0);
+            assert!(a.p.body == b.p.body, "mierka {m}");
+        }
     }
 }

@@ -375,6 +375,12 @@ pub fn deti(id: &str) -> Ziadost {
     Ziadost::nova(Metoda::Get, format!("/items/{}/children", usek(id)), None, true)
 }
 
+/// `POST /items/{id}/watched` (`pozrete = true`) alebo `DELETE` – označiť položku ako pozretú / nepozretú.
+pub fn pozrete(id: &str, pozrete: bool) -> Ziadost {
+    let m = if pozrete { Metoda::Post } else { Metoda::Delete };
+    Ziadost::nova(m, format!("/items/{}/watched", usek(id)), None, true)
+}
+
 /// `DELETE /hls/{id}` – koniec relácie HLS (server prestane pripravovať úseky).
 pub fn hls_koniec(relacia: &str) -> Ziadost {
     Ziadost::nova(Metoda::Delete, format!("/hls/{}", usek(relacia)), None, true)
@@ -442,6 +448,11 @@ mod skusky {
             (Metoda::Put, Some(r#"{"values":{"api_key":""},"reset":["sync"]}"#))
         );
         assert_eq!(hls_koniec("s/1").cesta, "/hls/s%2F1");
+        assert_eq!(
+            (pozrete("m1", true).metoda, pozrete("m1", true).cesta.as_str()),
+            (Metoda::Post, "/items/m1/watched")
+        );
+        assert_eq!(pozrete("m1", false).metoda, Metoda::Delete);
         assert_eq!(polozka("..").cesta, "/items/%2E%2E", "identifikátor nikdy neskočí v ceste");
         assert_eq!(deti("serial 1").cesta, "/items/serial%201/children");
         assert_eq!(schopnosti_uloz("17", &Schopnosti::nove()).metoda, Metoda::Put);

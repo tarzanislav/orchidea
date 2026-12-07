@@ -93,11 +93,23 @@ fn zalozky_kategorie_mriezka_a_otvorenie() {
     let (_, _, id) = o.zameranie();
     assert!(id.unwrap() > 1, "druhý rad");
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazVod::Otvor(DruhVod::Filmy, id.unwrap())));
-    // nadol až na koniec – posledný rad nie je plný
+    // nadol až na koniec – posledný rad nie je plný (z druhého stĺpca: o rad, z predposledného radu na posledný
+    // titul)
     for _ in 0..20 {
         k(&mut o, Kluc::Dole);
     }
-    assert_eq!(o.zameranie().2, Some(36));
+    let (n, c) = (37usize, o.stlpcov());
+    let mut ocak = 1;
+    loop {
+        if ocak + c < n {
+            ocak += c;
+        } else if ocak / c < (n - 1) / c {
+            ocak = n - 1;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(o.zameranie().2, Some(ocak as u64));
     // hore až na záložky, Seriály
     for _ in 0..20 {
         k(&mut o, Kluc::Hore);
@@ -123,6 +135,45 @@ fn zalozky_kategorie_mriezka_a_otvorenie() {
     assert_eq!(o.potrebne_polozky(), Some(ZiadostVod { druh: DruhVod::Filmy, kategoria: Some("2".into()) }));
     assert_eq!(o.zameranie().0, ZonaVod::Kategorie, "kým sa nenačíta, zameranie ostane");
     assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazVod::Zavriet));
+}
+
+/// H41 (vlastník 6. 12.): v mriežke VOD Page Up / Page Down (CH±) o rady na obrazovke, Home / End = prvý /
+/// posledný titul; na kraji nič.
+#[test]
+fn strana_zaciatok_koniec_v_mriezke() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let id = |o: &KniznicaVod| o.zameranie().2.unwrap();
+    k(&mut o, Kluc::Dole);
+    let stlpcov = id(&o);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(id(&o), 0);
+    assert!(k(&mut o, Kluc::StranaDole).prekresli.is_some());
+    assert!(id(&o) > stlpcov && id(&o) % stlpcov == 0, "o stranu: {} ({stlpcov} stĺpcov)", id(&o));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(id(&o), 0);
+    assert_eq!(k(&mut o, Kluc::StranaHore), OdozvaVod::default());
+    k(&mut o, Kluc::Koniec);
+    assert_eq!(id(&o), 36);
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaVod::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(id(&o), 0);
+}
+
+/// Skok na písmeno v mriežke VOD (vlastník 6. 12.): F → „Film s veľmi…“, t → ďalší „Titul“.
+#[test]
+fn skok_na_pismeno_v_mriezke() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    odpovedz(&mut o);
+    let id = |o: &KniznicaVod| o.zameranie().2;
+    assert_eq!(id(&o), Some(0));
+    k(&mut o, Kluc::Znak('f'));
+    assert_eq!(id(&o), Some(4));
+    k(&mut o, Kluc::Znak('T'));
+    assert_eq!(id(&o), Some(5));
+    k(&mut o, Kluc::Cislica(8));
+    assert_eq!(id(&o), Some(6), "8 = t u v");
+    assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaVod::default());
 }
 
 #[test]
@@ -389,4 +440,19 @@ fn zalozka_zive_vrati_do_stanic() {
     k(&mut b, Kluc::Vlavo);
     assert_eq!(k(&mut b, Kluc::Ok).prikaz, None);
     assert_eq!(b.druh(), DruhVod::Filmy);
+}
+
+/// F 6. 12.: šírka karty pre hostiteľa (plagáty v presnom rozmere × mierka) – zodpovedá kreslenej karte.
+#[test]
+fn sirka_karty_pre_hostitela() {
+    for vp in VelkostPisma::VSETKY {
+        let o = KniznicaVod::nova(stupnica(vp), udaje(), DruhVod::Filmy);
+        let w = o.sirka_karty();
+        assert!(
+            w > 0 && (w as f32) < 1920.0 / o.stlpcov() as f32,
+            "{}: {w} pri {} stĺpcoch",
+            vp.text(),
+            o.stlpcov()
+        );
+    }
 }

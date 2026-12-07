@@ -1141,7 +1141,44 @@ jobs:
             "$GITHUB_SHA" "$JADRO_TAG" "$FIRMVER_TAG" "$ODROID_JADRO" "$UBOOT_TAG" "$FIP_COMMIT" "$UBOOT_TAG" > boot/ZDROJE.txt
           ls -l boot
           du -sh boot
+      # H33: chyba tejto časti nezastaví kartu ani vydanie aktualizácie (continue-on-error; vydanie berie balík, len ak je)
+      - name: H33 – zavádzacie súbory RPi pre aktualizáciu po sieti (jadrá, DTB, prekrytia; skúšobný štart tryboot)
+        id: zavadzanie
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          # Balík zavadzanie-aarch64: presne súbory karty z tohto behu – jadrá 64-bitových RPi (kernel8.img,
+          # kernel_2712.img), ich popisy hardvéru, prekrytia, config.txt a cmdline.txt. Systém v pamäti (initramfs8) nie:
+          # mení ho každá verzia KLÍČA (prináša ju R264), sada ho berie z koreňa karty. Firmvér len ako odtlačky
+          # (firmver.txt) – krabička rozdiel ohlási, po sieti ho nemení.
+          z=zavadzanie-vystup/zavadzanie-aarch64
+          f=/tmp/firmver-h33
+          rm -rf zavadzanie-vystup "$f" && mkdir -p "$z/overlays" "$f"
+          cp boot/kernel8.img boot/kernel_2712.img boot/bcm2710-*.dtb boot/bcm2711-*.dtb boot/bcm2712*.dtb "$z/"
+          cp boot/overlays/*.dtbo "$z/overlays/"
+          cp boot/config.txt boot/cmdline.txt "$z/"
+          # zdroj jadra (GPL-2.0) a jeho nastavenie – ako na karte; krabička ich na kartu nezapisuje
+          cp boot/ZDROJE.txt boot/jadro-v8.config boot/jadro-v8-2712.config "$z/"
+          cp boot/bootcode.bin boot/start.elf boot/fixup.dat boot/start4.elf boot/fixup4.dat "$f/"
+          zb=klic/klic-v8/orchidea-zberac
+          chmod +x "$zb"
+          cas="$(git show -s --format=%ct HEAD)"
+          "$zb" --balik "$f" firmver aarch64 "${GITHUB_SHA::7}" "$cas" > /dev/null
+          cp "$f/popis.txt" "$z/firmver.txt"
+          "$zb" --balik "$z" zavadzanie aarch64 "${GITHUB_SHA::7}" "$cas" > /tmp/popis-zavadzanie.txt
+          grep -q '^subor=kernel8.img ' /tmp/popis-zavadzanie.txt
+          grep -q '^subor=kernel_2712.img ' /tmp/popis-zavadzanie.txt
+          { echo "### H33 – balík zavadzanie-aarch64 ($(du -sh "$z" | cut -f1), $(grep -c '^subor=' /tmp/popis-zavadzanie.txt) súborov) – ${GITHUB_SHA::7}"
+            echo '```'; grep -E '^(druh|arch|verzia)=|^subor=(kernel|config|cmdline|firmver)' /tmp/popis-zavadzanie.txt; echo '```'; } \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: steps.zavadzanie.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: aktualizacia-zavadzanie-aarch64
+          path: zavadzanie-vystup
       - name: H30 – moduly hybridu sedia na jadrá karty (nastavenie, verzia, vermagic)
+        continue-on-error: true   # A: nezhoda modulov nesmie zastaviť kartu ani vydanie aktualizácie
         run: |
           echo "### H30 – moduly jadra pre hybrid (V3D – RPi 4, 400, 5)" >> "$GITHUB_STEP_SUMMARY"
           chyby=0
@@ -1238,6 +1275,42 @@ jobs:
           sudo losetup -d "$l"
           rm -rf von akt1 akt2 "$k"
           echo "- ✅ karta so starým obsahom vo voľnej časti oddielu: fsck.fat bez chýb, súbory obrazu zhodné, jadro vfat zapísalo a prečítalo 2 × 37 MB a 200 súborov" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: H33 – druhá sada, tryboot.txt a potvrdenie na skutočnom obraze karty (jadro vfat, fsck.fat, mtools)
+        if: steps.zavadzanie.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          # Vlastný kód KLÍČA (zavadzanie.rs) na zavádzacom oddiele obrazu tejto karty, pripojenom jadrom (vfat): balík
+          # z tohto behu je s kartou zhodný; balík s iným jadrom → sada A, overenie, tryboot.txt, pokus, potvrdenie
+          # (config.txt s os_prefix). Samotný príznak tryboot QEMU nevie (nemá firmvér RPi) – ten len logikou.
+          k="$PWD/h33-karta.img"
+          o=$((8192 * 512))
+          cp obraz/sklenik-rpi.img "$k"
+          truncate -s 1028M "$k"
+          l=$(sudo losetup -o "$o" --sizelimit $((2097152 * 512)) -f --show "$k")
+          sudo mkdir -p /mnt/h33
+          sudo mount -t vfat -o "uid=$(id -u),gid=$(id -g),flush,utf8" "$l" /mnt/h33
+          ORCHIDEA_H33_KARTA=/mnt/h33 ORCHIDEA_H33_BALIK="$PWD/zavadzanie-vystup/zavadzanie-aarch64" \
+            cargo test --locked -p sklenik-klic -- --ignored --nocapture h33_skutocna_karta 2>&1 | grep -E "^H33|test result" | tee h33.txt
+          sudo umount /mnt/h33
+          grep -q "test result: ok. 1 passed" h33.txt
+          sudo fsck.fat -n "$l" | tail -1
+          sudo losetup -d "$l"
+          # nezávislý rozhodca mtools: config.txt štartuje zo sady A, pôvodný odložený, tryboot.txt preč, jadro sady je
+          # nové (o 3 B dlhšie), jadro v koreni karty nezmenené
+          mtype -i "$k@@$o" ::config.txt | tail -1 | grep -qx "os_prefix=zavadzanie-a/"
+          mtype -i "$k@@$o" ::config.txt | grep -q "^initramfs /initramfs8.cpio.gz followkernel"
+          mtype -i "$k@@$o" ::zavadzanie/config-z-karty.txt | cmp - boot/config.txt
+          mtype -i "$k@@$o" ::zavadzanie-a/cmdline.txt | grep -q " sklenik.sada=a"
+          mtype -i "$k@@$o" ::zavadzanie-a/overlays/README > /dev/null
+          if mtype -i "$k@@$o" ::tryboot.txt > /dev/null 2>&1; then echo "::error::tryboot.txt po potvrdení ostal"; exit 1; fi
+          mcopy -n -i "$k@@$o" ::kernel8.img /tmp/h33-k8 && cmp /tmp/h33-k8 boot/kernel8.img
+          mcopy -n -i "$k@@$o" ::zavadzanie-a/kernel8.img /tmp/h33-k8a
+          test "$(stat -c %s /tmp/h33-k8a)" -eq "$(( $(stat -c %s boot/kernel8.img) + 3 ))"
+          rm -f "$k" /tmp/h33-k8 /tmp/h33-k8a
+          { echo "### H33 – skúška na obraze karty (RPi 400)"; sed 's/^/- /' h33.txt
+            echo "- ✅ fsck.fat bez chýb; mtools: config.txt so sadou A, záloha config.txt, jadro v koreni nedotknuté"; } \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Kontrola – Odroid C4 a X96 Max Plus (zavádzače, tabuľka oddielov, jadro, popisy hardvéru, skripty)
         run: |
@@ -1421,6 +1494,12 @@ jobs:
         with:
           name: aktualizacia-klic-aarch64
           path: aktualizacia
+      # H33: zavádzacie súbory RPi – bez nich sa vydá aktualizácia ako doteraz
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: aktualizacia-zavadzanie-aarch64
+          path: zavadzanie
       - name: Predbežné vydanie (nahradí predošlé)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1430,6 +1509,11 @@ jobs:
           # A18: skúšobné médiá – druhý súbor toho istého vydania (nie je, keď je balík po starom s médiami)
           media=""
           if [ -f aktualizacia/skusobne-media.tar ]; then media=aktualizacia/skusobne-media.tar; fi
+          # H33: zavádzacie súbory RPi (tretí súbor vydania) – server zberača ich stiahne, len keď je to zapnuté
+          zav=""
+          if [ -f zavadzanie/zavadzanie-aarch64/popis.txt ]; then
+            tar -czf aktualizacia-zavadzanie-aarch64.tar.gz -C zavadzanie zavadzanie-aarch64 && zav=aktualizacia-zavadzanie-aarch64.tar.gz
+          fi
           # Príčina HTTP 403 pri tvorbe (28. 11. 2026, behy d82cc2b a ae1f1ed): GITHUB_TOKEN nesmie vytvoriť značku na
           # commite, ktorého pracovné postupy CI (.github/workflows) sa líšia od main – stalo sa vždy, keď medzitým
           # prišiel push so zmenou CI. Vtedy sa staré vydanie NEZMAŽE a vydá ho novší beh (ten už má rovnaké CI ako main).
@@ -1444,9 +1528,9 @@ jobs:
           # Pre istotu (napr. push so zmenou CI práve teraz) sa tvorba skúsi až 4× s pauzou 20, 40, 60 s.
           for pokus in 1 2 3 4; do
             [ "$pokus" -gt 1 ] && { echo "pokus $pokus o vydanie aktualizacia-klic"; sleep $(( (pokus - 1) * 20 )); }
-            gh release create aktualizacia-klic aktualizacia-klic-aarch64.tar.gz $media --prerelease --target "$GITHUB_SHA" \
+            gh release create aktualizacia-klic aktualizacia-klic-aarch64.tar.gz $media $zav --prerelease --target "$GITHUB_SHA" \
               --title "Aktualizácia krabičiek ORCHIDEA OS ${GITHUB_SHA::7}" \
-              --notes "R264 – systém v pamäti (KLÍČ, merania, knižnice LÝRA) pre zberač meraní: priečinok klic-aarch64 patrí do MERANIA\\_aktualizacia. A18: skúšobné médiá sú v skusobne-media.tar – server zberača si ich stiahne sám a krabičky si ich vezmú na 2. oddiel karty. Jadro a popis hardvéru sa takto nemenia." && break
+              --notes "R264 – systém v pamäti (KLÍČ, merania, knižnice LÝRA) pre zberač meraní: priečinok klic-aarch64 patrí do MERANIA\\_aktualizacia. A18: skúšobné médiá sú v skusobne-media.tar – server zberača si ich stiahne sám a krabičky si ich vezmú na 2. oddiel karty. H33: zavádzacie súbory RPi (jadrá, popisy hardvéru, prekrytia) sú v aktualizacia-zavadzanie-aarch64.tar.gz – krabička ich skúša jednorazovým štartom firmvéru (tryboot), predvolene vypnuté." && break
             [ "$pokus" -eq 4 ] && exit 1
           done
           echo "### ✅ Vydanie aktualizacia-klic: ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"

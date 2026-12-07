@@ -17,6 +17,8 @@
 //! nerobí) – vtedy dlaždica ukáže všeobecné meno a ikonu až do prvého spustenia aplikácie.
 //!
 //! Dlaždica je len vtedy, keď je na karte hybridný obraz (`HYBRID/debian13-arm64.sqfs`) aj balík s aplikáciou.
+//! Kreslí ju Domov **rovnakým mechanizmom ako vlastnú dlaždicu servera médií** (C `Domov::nastav_dlazdicu` – meno
+//! a bajty PNG; dekódovanie, zmenšenie a priehľadná ikona s alfou na podklade dlaždice robí Domov).
 //!
 //! **Súkromie:** meno, ikona, meno balíka ani cesty nejdú do záznamu, zberaču ani na GitHub – riadky záznamu
 //! hovoria len „meno a ikona aplikácie z balíka – áno/nie, ikona Š×V“.
@@ -39,8 +41,6 @@ const NAJVIAC_SPOLU: usize = 32 << 20;
 const NAJVIAC_INE_PNG: usize = 16 << 20;
 /// Zbalený `data.tar.gz` sa číta celý do pamäte – väčší sa nečíta (RPi 3 B+ má 1 GB).
 const NAJVIAC_GZIP: u64 = 384 << 20;
-/// Ikona pre Domov: najviac 256 × 256 bodov (dlaždica na 4K má ikonu do ~200 bodov).
-pub const STRANA_IKONY: usize = 256;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Súbor .desktop a výber ikony
@@ -666,33 +666,28 @@ fn vyber_z_taru(tar: &CitacTar) -> ZBalika {
 // Domov: dlaždica pri štarte (pamäť) a vo vlákne (balík)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// PNG → body 0xAARRGGBB (alfa nenásobená), zmenšené do [`STRANA_IKONY`] (Lanczos v lineárnom svetle).
-pub fn ikona_rgba(png: &[u8]) -> Option<(Vec<u32>, usize, usize)> {
-    use orchidea_formaty::obraz::{Limity, Model, Vzorky};
-    let limity = Limity { pixelov: 16 << 20, bajtov: 128 << 20, metadat: 1 << 20 };
-    let o = orchidea_formaty::nahlad::nahlad_z_dat(png, STRANA_IKONY, &limity).ok()?;
-    let Vzorky::U8(v) = &o.vzorky else { return None };
-    let k = o.kanaly();
-    let farebnych = if o.alfa { k - 1 } else { k };
-    let body = v
-        .chunks_exact(k)
-        .map(|p| {
-            let a = if o.alfa { u32::from(p[k - 1]) } else { 255 };
-            let (r, g, b) = match (o.model, farebnych) {
-                (Model::Siva, _) | (_, 1) => (p[0], p[0], p[0]),
-                _ => (p[0], p[1], p[2]),
-            };
-            (a << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
-        })
-        .collect();
-    Some((body, o.sirka, o.vyska))
+/// Meno a ikona dlaždice aplikácie hybridu pre Domov – rovnaký mechanizmus ako vlastná dlaždica servera médií
+/// (vlastník 6. 12., C `Domov::nastav_dlazdicu`): ikona ako bajty PNG, dekóduje a zmenší ju Domov (priehľadná na
+/// podklade dlaždice, alfa). `Debug` nevypíše nič z mena ani ikony (súkromné).
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Dlazdica {
+    /// meno aplikácie v jazyku Domova; `None` = ešte nie je známe – meno z katalógu Domova
+    pub meno: Option<String>,
+    /// bajty PNG; `None` = naša ikona doplnku
+    pub ikona: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Dlazdica {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Dlazdica(meno {}, ikona {})", self.meno.is_some(), self.ikona.is_some())
+    }
 }
 
 /// Dlaždica pre Domov a riadok záznamu (bez mena).
 #[derive(Debug, Default)]
 pub struct PreDomov {
     /// `Some` = dlaždica sa ukáže (meno a ikona, ak sú známe)
-    pub dlazdica: Option<orchidea_tv::AplikaciaHybridu>,
+    pub dlazdica: Option<Dlazdica>,
     /// pamäť nie je platná a balík sa ešte dá skúsiť prečítať (volať znova s `z_balika`, vo vlákne)
     pub treba_balik: bool,
     pub zaznam: String,
@@ -725,9 +720,9 @@ pub fn dlazdica_z_nosica(
         p.zaznam = format!("dlaždica aplikácie: nie (v {DOPLNKY_NA_NOSICI}/ nie je balík .deb)");
         return p;
     }
-    let dlazdica = |mena: &[(String, String)], png: Option<&[u8]>| orchidea_tv::AplikaciaHybridu {
+    let dlazdica = |mena: &[(String, String)], png: Option<&[u8]>| Dlazdica {
         meno: meno_pre_jazyk(mena, jazyk),
-        ikona: png.and_then(ikona_rgba),
+        ikona: png.map(<[u8]>::to_vec),
     };
     let priecinok = koren.join(PAMAT_NA_NOSICI);
     if let Some(m) = citaj_pamat(&priecinok).filter(|m| balicky.iter().any(|(k, _)| *k == m.kluc)) {
@@ -738,7 +733,7 @@ pub fn dlazdica_z_nosica(
     }
     if !z_balika {
         p.zaznam = "dlaždica aplikácie: áno, meno a ikona zatiaľ všeobecné (čítam balík)".into();
-        p.dlazdica = Some(orchidea_tv::AplikaciaHybridu::default());
+        p.dlazdica = Some(Dlazdica::default());
         p.treba_balik = true;
         return p;
     }
@@ -765,7 +760,7 @@ pub fn dlazdica_z_nosica(
         // balík sa nedal prečítať (xz, zstd …) – aplikácia v ňom asi je: dlaždica so všeobecným menom a ikonou
         Some(e) => {
             p.zaznam = format!("dlaždica aplikácie: áno, meno a ikona všeobecné – {e}");
-            p.dlazdica = Some(orchidea_tv::AplikaciaHybridu::default());
+            p.dlazdica = Some(Dlazdica::default());
         }
         None => p.zaznam = "dlaždica aplikácie: nie (v balíku nie je súbor .desktop aplikácie)".into(),
     }
@@ -825,7 +820,8 @@ pub fn pre_domov(disk: &str, jazyk: &str, z_balika: bool, zrusit: &AtomicBool) -
     }
 }
 
-/// Poradie na Domove (rozhodnutie vlastníka 6. 12.): LÝRA → S3 (server médií) → aplikácia hybridu.
+/// Poradie na Domove (rozhodnutie vlastníka 6. 12.): LÝRA → S3 (server médií) → aplikácia hybridu. (Domov
+/// rovnaké poradie zaistí aj sám – C `poradie_aplikacii`; tu kvôli zoznamu v údajoch a skúškam.)
 pub fn zarad_dlazdicu(aplikacie: &mut Vec<orchidea_vzhlad::ikony_aplikacii::Aplikacia>) {
     use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
     if aplikacie.contains(&Aplikacia::Doplnok) {
@@ -937,19 +933,6 @@ mod skusky {
         fs::remove_file(d.join(SUBOR_MENO)).unwrap();
         assert_eq!(citaj_pamat(&d), None);
         let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn ikona_rgba_zmensena_s_alfou() {
-        let (b, w, h) = ikona_rgba(&png_skusobny(512, 512)).unwrap();
-        assert_eq!((w, h), (256, 256));
-        assert_eq!(b.len(), 256 * 256);
-        let (b, w, h) = ikona_rgba(&png_skusobny(2, 1)).unwrap();
-        assert_eq!((w, h), (2, 1));
-        assert_eq!(b[0] >> 24, 255);
-        assert_eq!(b[1] >> 24, 0);
-        assert_eq!(b[0] & 0xFF, 200);
-        assert!(ikona_rgba(b"nie je png").is_none());
     }
 
     /// Hlavička tar ustar s kontrolným súčtom.
@@ -1121,13 +1104,9 @@ mod skusky {
         fs::write(k.join("HYBRID/doplnky/aplikacia_1.0_arm64.deb"), &deb).unwrap();
         let p = dlazdica_z_nosica(&k, None, "sk", false, &nic);
         assert!(p.treba_balik);
-        assert_eq!(p.dlazdica, Some(orchidea_tv::AplikaciaHybridu::default()));
+        assert_eq!(p.dlazdica, Some(Dlazdica::default()));
         let p = dlazdica_z_nosica(&k, None, "sk", true, &nic);
-        assert!(
-            !p.treba_balik && p.dlazdica == Some(orchidea_tv::AplikaciaHybridu::default()),
-            "{}",
-            p.zaznam
-        );
+        assert!(!p.treba_balik && p.dlazdica == Some(Dlazdica::default()), "{}", p.zaznam);
         // doplnok= iného balíka – nič nevybrané
         assert!(dlazdica_z_nosica(&k, Some("iny"), "sk", true, &nic).dlazdica.is_none());
         // pomocník po rozbalení: vrstva doplnku v „dátovom obraze“ → pamäť na nosiči
@@ -1154,7 +1133,8 @@ mod skusky {
         let d = p.dlazdica.unwrap();
         assert!(!p.treba_balik && !p.zaznam.contains("Skúš"), "{}", p.zaznam);
         assert_eq!(d.meno.as_deref(), Some("Skúška SK"));
-        assert_eq!(d.ikona.as_ref().map(|(_, w, h)| (*w, *h)), Some((64, 64)));
+        let h = orchidea_formaty::png::citaj_hlavicku(d.ikona.as_deref().unwrap()).unwrap();
+        assert_eq!((h.sirka, h.vyska), (64, 64), "ikona ako bajty PNG – dekóduje ju Domov (nastav_dlazdicu)");
         assert!(!format!("{d:?}").contains("Skúš"), "Debug neukáže meno");
         // zmenený balík (iná veľkosť) – pamäť neplatí
         fs::write(k.join("HYBRID/doplnky/aplikacia_1.0_arm64.deb"), [&deb[..], b"xx"].concat()).unwrap();

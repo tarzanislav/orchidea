@@ -53,12 +53,28 @@ fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
         let mut videne = BTreeSet::new();
         let mut stavy = BTreeSet::new();
         let mut front = vec![d0];
+        let mut vsetko = 0;
         while let Some(d) = front.pop() {
-            let id = d.zamerana().unwrap().to_string();
             if !stavy.insert(d.zameranie().unwrap()) {
                 continue;
             }
-            videne.insert(id.clone());
+            // karta „Zobraziť všetko“ na konci radu nemá položku – OK dá ZobrazVsetko(id bloku)
+            let id = match d.zamerana() {
+                Some(id) => id.to_string(),
+                None => {
+                    vsetko += 1;
+                    let mut d2 = d.clone();
+                    assert!(
+                        matches!(d2.udalost(UdalostDomovaS3::Kluc(Kluc::Ok)), AkciaS3::ZobrazVsetko(_)),
+                        "{}: OK na „Zobraziť všetko“",
+                        vp.text()
+                    );
+                    "vsetko".to_string()
+                }
+            };
+            if id != "vsetko" {
+                videne.insert(id.clone());
+            }
             let o = d.zamerana_karta().unwrap();
             assert!(
                 v_bezpecnej_ploche((o.x, o.y, o.w, o.h)),
@@ -72,6 +88,85 @@ fn kazda_karta_dosiahnutelna_a_cela_viditelna() {
             }
         }
         assert_eq!(videne, vsetky, "{}: nedosiahnuteľné karty", vp.text());
+        assert!(vsetko >= 1, "{}: karta „Zobraziť všetko“ na konci radov", vp.text());
+    }
+}
+
+/// Záchranné rady (skúška na 02, 6. 12.): server dal položky, ale bloky sa na ne nenamapovali (alebo žiadne
+/// nie sú) – obrazovka ukáže položky po druhoch (Filmy, Seriály, …), dá sa vybrať a otvoriť; texty v bezpečnej
+/// ploche a bez prekrytia.
+#[test]
+fn zachranne_rady_ked_bloky_nedaju_karty() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut bez_zhody = ukazka::domov_s3();
+    for b in &mut bez_zhody.bloky {
+        b.polozky = vec!["neznáme-id".into()];
+    }
+    let mut bez_blokov = ukazka::domov_s3();
+    bez_blokov.bloky.clear();
+    for (meno, d) in [("bez zhody", bez_zhody), ("bez blokov", bez_blokov)] {
+        for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+            let mut s = DomovS3::novy(d.clone(), stupnica(vp));
+            let id = s.zamerana().map(str::to_string);
+            assert!(id.is_some(), "{meno} {}: nič nie je zamerané", vp.text());
+            merat_kontrast(true);
+            let mut kr = s.kresli(&v, 1.0);
+            merat_kontrast(false);
+            let m: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+            let texty: Vec<&Meranie> = m.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+            assert!(texty.iter().any(|m| m.co == "Filmy"), "{meno} {}: rad Filmy chýba", vp.text());
+            for t in &texty {
+                assert!(v_bezpecnej_ploche((t.x, t.y, t.w, t.h)), "{meno} {}: „{}“ mimo", vp.text(), t.co);
+            }
+            for (i, a) in texty.iter().enumerate() {
+                for b in &texty[i + 1..] {
+                    let prekryv = a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                    assert!(!prekryv, "{meno} {}: „{}“ cez „{}“", vp.text(), a.co, b.co);
+                }
+            }
+            assert_eq!(s.udalost(UdalostDomovaS3::Kluc(Kluc::Ok)), AkciaS3::Otvor(id.unwrap()));
+        }
+    }
+}
+
+/// Rady, ktoré zostaví KLÍČ (id `orchidea:…`, bez nadpisu zo servera – F 7456956623): nadpis z katalógu textov
+/// v každom jazyku; nadpis zo servera má prednosť.
+#[test]
+fn nadpisy_radov_klica_z_katalogu() {
+    let mut d = ukazka::domov_s3();
+    // len rady (banner by posunul ďalšie rady pod okraj obrazovky)
+    d.bloky.retain(|b| b.druh == lyra_s3::typy::DruhBloku::Riadok);
+    d.bloky[0].id = "orchidea:pokracovat".into();
+    d.bloky[0].nazov = None;
+    d.bloky[1].id = "orchidea:novo-filmy".into();
+    d.bloky[1].nazov = None;
+    d.bloky[2].id = "orchidea:novo-serialy".into();
+    for (j, ocakavane) in [
+        (Jazyk::Sk, ["Pokračovať v sledovaní", "Novo pridané filmy"]),
+        (Jazyk::Cs, ["Pokračovat ve sledování", "Nově přidané filmy"]),
+        (Jazyk::En, ["Continue watching", "Recently added movies"]),
+    ] {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+        let mut s = DomovS3::novy(d.clone(), stupnica(VelkostPisma::Bezne));
+        // rad pod prvým je naznačený (plagáty bez textu), ale nadpis má hneď (postreh vlastníka 13:39)
+        merat_kontrast(true);
+        let mut kr = s.kresli(&v, 1.0);
+        merat_kontrast(false);
+        let m0: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+        assert!(m0.iter().any(|m| m.co == ocakavane[1]), "{j:?}: nadpis naznačeného radu chýba");
+        // ďalšie rady po posune nadol
+        let mut m: Vec<Meranie> = Vec::new();
+        for _ in 0..3 {
+            merat_kontrast(true);
+            let mut kr = s.kresli(&v, 1.0);
+            merat_kontrast(false);
+            m.extend(kr.merania.take().unwrap_or_default());
+            s.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+        }
+        for o in ocakavane {
+            assert!(m.iter().any(|m| m.co == o), "{j:?}: nadpis „{o}“ chýba");
+        }
+        assert!(m.iter().any(|m| m.co == "Seriály"), "{j:?}: nadpis zo servera má prednosť");
     }
 }
 
@@ -103,61 +198,85 @@ fn ok_obrazky_a_zamok() {
 #[test]
 fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    // televízor pri 05 (95 × 54 cm) vo všetkých jazykoch a témach; 32″ a 55″ (zásada vlastníka 6. 12. 16:46 –
+    // kompozícia pri každej veľkosti písma a viacerých televízoroch) v češtine a téme Noc
+    let televizory: &[(u8, u8)] = if PLNE { &[(95, 54), (71, 40), (121, 68)] } else { &[(95, 54)] };
     let mut chyby = Vec::new();
-    for vp in velkosti {
-        let st = stupnica(vp);
-        let jazyky = if matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
-            Jazyk::VSETKY.to_vec()
-        } else {
-            vec![Jazyk::Cs]
-        };
-        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
-            TEMY.iter().copied().filter(|t| t.tmava).collect()
-        } else {
-            vec![&NOC]
-        };
-        for j in jazyky {
-            for t in &temy {
-                // stavy: začiatok a zameranie v poslednom riadku (obrazovka posunutá)
-                let mut d = s_obrazkami(st);
-                let mut stavy = vec![d.clone()];
-                for _ in 0..6 {
-                    d.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
-                }
-                d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
-                stavy.push(d);
-                for (n, d) in stavy.iter().enumerate() {
-                    let meno = format!("{} {} {} stav {n}", vp.text(), j.kod(), t.meno);
-                    merat_kontrast(true);
-                    let mut k = d.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
-                    merat_kontrast(false);
-                    let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
-                    for m in &merania {
-                        if let Some(min) = pozadovany_kontrast(t, m, true)
-                            && m.najmensi + 1e-6 < min
-                        {
-                            chyby.push(format!(
-                                "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
-                                m.co, m.najmensi, m.x, m.y
-                            ));
+    for &(sw, sh) in televizory {
+        for &vp in &velkosti {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let hlavny = (sw, sh) == (95, 54);
+            let jazyky = if hlavny && matches!(vp, VelkostPisma::Bezne | VelkostPisma::Najvacsie) {
+                Jazyk::VSETKY.to_vec()
+            } else {
+                vec![Jazyk::Cs]
+            };
+            let temy: Vec<&Tema> = if PLNE && hlavny && vp == VelkostPisma::Bezne {
+                TEMY.iter().copied().filter(|t| t.tmava).collect()
+            } else {
+                vec![&NOC]
+            };
+            for j in jazyky {
+                for t in &temy {
+                    // stavy: začiatok a zameranie v poslednom riadku (obrazovka posunutá)
+                    let mut d = s_obrazkami(st);
+                    let mut stavy = vec![d.clone()];
+                    for _ in 0..6 {
+                        d.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
+                    }
+                    d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+                    stavy.push(d);
+                    // zameraná karta „Zobraziť všetko“ na konci prvého radu kariet
+                    let mut v = s_obrazkami(st);
+                    for _ in 0..6 {
+                        for _ in 0..40 {
+                            v.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
                         }
+                        if v.zamerana().is_none() {
+                            break;
+                        }
+                        v.udalost(UdalostDomovaS3::Kluc(Kluc::Dole));
                     }
-                    let texty: Vec<&Meranie> =
-                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
-                    assert!(texty.len() >= 4, "{meno}: málo textov ({})", texty.len());
-                    for m in &texty {
-                        assert!(
-                            v_bezpecnej_ploche((m.x, m.y, m.w, m.h)),
-                            "{meno}: „{}“ mimo bezpečnej plochy",
-                            m.co
-                        );
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
-                    }
-                    for (i, a) in texty.iter().enumerate() {
-                        for b in &texty[i + 1..] {
-                            let prekryv =
-                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-                            assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                    assert!(v.zamerana().is_none(), "karta „Zobraziť všetko“ dosiahnuteľná");
+                    stavy.push(v);
+                    for (n, d) in stavy.iter().enumerate() {
+                        let meno = format!("TV {sw}×{sh} {} {} {} stav {n}", vp.text(), j.kod(), t.meno);
+                        merat_kontrast(true);
+                        let mut k =
+                            d.kresli(&Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j }, 1.0);
+                        merat_kontrast(false);
+                        let merania: Vec<Meranie> = k.merania.take().unwrap_or_default();
+                        for m in &merania {
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!(
+                                    "{meno}: „{}“ {:.2} : 1, treba {min} ({:.0}, {:.0})",
+                                    m.co, m.najmensi, m.x, m.y
+                                ));
+                            }
+                        }
+                        let texty: Vec<&Meranie> =
+                            merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                        assert!(texty.len() >= 4, "{meno}: málo textov ({})", texty.len());
+                        for m in &texty {
+                            assert!(
+                                v_bezpecnej_ploche((m.x, m.y, m.w, m.h)),
+                                "{meno}: „{}“ mimo bezpečnej plochy",
+                                m.co
+                            );
+                            assert!(
+                                m.velkost + 1e-3 >= st.popis.velkost,
+                                "{meno}: „{}“ menší ako popis",
+                                m.co
+                            );
+                        }
+                        for (i, a) in texty.iter().enumerate() {
+                            for b in &texty[i + 1..] {
+                                let prekryv =
+                                    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                                assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                            }
                         }
                     }
                 }
@@ -241,4 +360,32 @@ fn jeden_ramik_a_prekreslenie_len_zmien() {
         }
         pred = po;
     }
+}
+
+/// Celý názov zameranej karty vpravo v pase nadpisu radu (pod kompaktnou kartou býva skrátený); pri pohybe v rade
+/// sa prekreslí aj pás nadpisu.
+#[test]
+fn cely_nazov_zameranej_karty_v_nadpise_radu() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+    let vpravo = |d: &DomovS3| {
+        merat_kontrast(true);
+        let mut kr = d.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| !m.ikona && (m.x + m.w - (1920.0 - TV_OKRAJ_X)).abs() < 2.0)
+            .map(|m| m.co)
+            .collect::<Vec<_>>()
+    };
+    let pred = vpravo(&d);
+    assert_eq!(pred.len(), 1, "jeden celý názov vpravo: {pred:?}");
+    let a = d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+    let AkciaS3::Prekresli(o) = a else { panic!("{a:?}") };
+    assert!(o.x <= 0.0 && o.w >= 1920.0, "prekreslenie s pásom nadpisu: {o:?}");
+    let po = vpravo(&d);
+    assert_eq!(po.len(), 1, "{po:?}");
+    assert_ne!(pred, po, "iná karta – iný názov");
 }

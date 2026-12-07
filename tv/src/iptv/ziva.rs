@@ -1,0 +1,1049 @@
+//! **Živá TV v novom rozložení** (vlastník 6. 12. 14:08–14:09, A 7457931621): vľavo spoločné **ľavé menu**
+//! (Hľadať · Obľúbené · História | Živá TV · Filmy · Seriály | Zdroje, prepínač ikony / názvy), vedľa **stĺpec
+//! kategórií** s počtami (Obľúbené, Všetky, skupiny zdroja, pri hľadaní Výsledky) a vpravo **mriežka staníc**:
+//! tmavá zaoblená karta, **logo v strede**, ikona **archívu** vľavo hore, **hviezda** obľúbenej vpravo hore, dole
+//! **meno** a tenký priebeh práve bežiacej relácie (hustá mriežka – postreh 16:35; relácia a ďalšia relácia
+//! zameranej stanice sú v riadku pod mriežkou). Hore nadpis kategórie s počtom, vpravo meno zdroja.
+//!
+//! Rozhranie je rovnaké ako pri [`super::stanice::ZoznamStanic`] – údaje [`UdajeStanic`], udalosti
+//! [`UdalostStanic`], príkazy [`PrikazStanic`]; hostiteľ obrazovku len vymení. Navyše príkazy menu
+//! (`Zdroje`, `MenuRozbalene`), kategória **História** z [`UdajeStanic::historia`] a myš ([`ZivaTv::mys`]).
+//!
+//! Pohyb: šípky v mriežke, ◀ v prvom stĺpci = kategórie, ◀ v kategóriách = menu, ▶ späť; OK = prehrať, Ponuka =
+//! obľúbená; skok na písmeno, Page Up / Down o stranu mriežky, Home / End. **Chladný systém:** bez časovača,
+//! program a logá len pre viditeľné stanice, každé raz.
+
+use super::stanice::{PrikazStanic, RelaciaZoznamu, UdajeStanic, UdalostStanic};
+use super::vod::DruhVod;
+use crate::kreslenie::Vzhlad;
+use crate::lave_menu::{LaveMenu, PolozkaMenu, PrikazMenu, UdalostMenu};
+use crate::navigacia::Obdlznik;
+use crate::s3::Plagat;
+use crate::s3::detail::skrat;
+use crate::stlpec_kategorii::{Kategoria, PrikazStlpca, StlpecKategorii, UdalostStlpca};
+use crate::texty;
+use crate::udalosti::{Kluc, Mys};
+use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
+use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANE_ZVACSENIE};
+use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
+use std::collections::{BTreeMap, BTreeSet};
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+
+/// Časť ľavého menu IPTV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastIptv {
+    Hladat,
+    Oblubene,
+    Historia,
+    ZivaTv,
+    Filmy,
+    Serialy,
+    Zdroje,
+}
+
+/// Položky ľavého menu IPTV.
+pub fn menu_iptv(st: StupnicaTv, aktivna: CastIptv, rozbalene: bool) -> LaveMenu<CastIptv> {
+    let p = |id, ikona, kluc, skupina, dole| PolozkaMenu { id, ikona, kluc, skupina, dole };
+    LaveMenu::nove(
+        st,
+        vec![
+            p(CastIptv::Hladat, Ikona::Hladat, "menu.hladat", 0, false),
+            p(CastIptv::Oblubene, Ikona::Hviezda, "menu.oblubene", 0, false),
+            p(CastIptv::Historia, Ikona::Historia, "menu.historia", 0, false),
+            p(CastIptv::ZivaTv, Ikona::ZivaTv, "menu.ziva_tv", 1, false),
+            p(CastIptv::Filmy, Ikona::Film, "menu.filmy", 1, false),
+            p(CastIptv::Serialy, Ikona::Serial, "menu.serialy", 1, false),
+            p(CastIptv::Zdroje, Ikona::Nastavenia, "menu.zdroje", 2, true),
+        ],
+        aktivna,
+        rozbalene,
+    )
+}
+
+/// Kategória stĺpca.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KategoriaStanic {
+    Vysledky,
+    Oblubene,
+    /// naposledy pozerané ([`UdajeStanic::historia`]); v stĺpci len keď nie je prázdna alebo je otvorená
+    Historia,
+    Vsetky,
+    Skupina(usize),
+}
+
+/// Časť so zameraním.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZonaZivej {
+    Menu,
+    Kategorie,
+    Mriezka,
+}
+
+/// Program stanice: teraz, ďalej.
+type ProgramStanice = (Option<RelaciaZoznamu>, Option<RelaciaZoznamu>);
+
+const POLE_HLADANIA: Pole = Pole {
+    nadpis: "iptv.stanice.hladat_nadpis",
+    navod: Some("iptv.stanice.hladat_navod"),
+    napoveda: None,
+    klavesnica: DruhKlavesnice::Text,
+    skryte: false,
+    povinne: true,
+    potvrdit: "iptv.stanice.hladat",
+    spat: "s3.spat_zrusit",
+};
+
+/// Najmenšia šírka karty stanice v bodoch × mierka – hustá mriežka (postreh vlastníka 6. 12. 16:35: pri 1080p
+/// a Bežnom písme ~8 stĺpcov × 6 radov ako v IPTV aplikáciách; kto horšie vidí, zvolí väčšie písmo).
+const KARTA_MIN: f32 = 140.0;
+/// Medzera medzi kartami (bodov × mierka).
+const MEDZERA_KARIET: f32 = 10.0;
+/// Výška plochy loga voči šírke karty (logá staníc sú široké; 2 : 1 namiesto 16 : 9 – o rad viac).
+const POMER_LOGA: f32 = 0.5;
+
+/// Rozloženie obsahu (za menu a stĺpcom kategórií).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mriezka {
+    x: f32,
+    w: f32,
+    nadpis_z: f32,
+    y: f32,
+    stlpcov: usize,
+    radov: usize,
+    karta_w: f32,
+    karta_h: f32,
+    logo_h: f32,
+    medzera: f32,
+    dalej_z: f32,
+}
+
+/// Živá TV – ľavé menu, kategórie, mriežka staníc.
+#[derive(Debug, Clone)]
+pub struct ZivaTv {
+    stupnica: StupnicaTv,
+    u: UdajeStanic,
+    oblubene: Vec<usize>,
+    historia: Vec<usize>,
+    menu: LaveMenu<CastIptv>,
+    stlpec: StlpecKategorii,
+    kategorie: Vec<KategoriaStanic>,
+    aktivna: KategoriaStanic,
+    filter: Vec<usize>,
+    vysledky: Option<Vec<usize>>,
+    zona: ZonaZivej,
+    stanica_i: usize,
+    prvy_rad: usize,
+    teraz: i64,
+    posun_s: i32,
+    program: BTreeMap<usize, ProgramStanice>,
+    vyziadany_program: BTreeSet<usize>,
+    loga: BTreeMap<usize, Plagat>,
+    vyziadane_loga: BTreeSet<usize>,
+    hladanie: Option<Box<ZadanieTextu>>,
+    cislo: Option<super::cislo::RozpisaneCislo>,
+}
+
+impl ZivaTv {
+    /// Nová obrazovka: aktívne Obľúbené (ak nejaké sú), inak Všetky; zameraná posledná pozeraná stanica.
+    pub fn nova(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
+        let n = u.stanice.len();
+        let oblubene: Vec<usize> = u.oblubene.iter().copied().filter(|&i| i < n).collect();
+        let mut historia: Vec<usize> = Vec::new();
+        for &i in u.historia.iter().filter(|&&i| i < n) {
+            if !historia.contains(&i) {
+                historia.push(i);
+            }
+        }
+        let aktivna = if oblubene.is_empty() { KategoriaStanic::Vsetky } else { KategoriaStanic::Oblubene };
+        let mut menu = menu_iptv(st, CastIptv::ZivaTv, u.menu_rozbalene);
+        menu.nastav_uzke(Self::malo_miesta(&st, &menu));
+        let stlpec =
+            StlpecKategorii::novy(st, menu.sirka(), StlpecKategorii::odporucana_sirka(&st), "", Vec::new());
+        let mut z = ZivaTv {
+            stupnica: st,
+            oblubene,
+            historia,
+            u,
+            menu,
+            stlpec,
+            kategorie: Vec::new(),
+            aktivna,
+            filter: Vec::new(),
+            vysledky: None,
+            zona: ZonaZivej::Mriezka,
+            stanica_i: 0,
+            prvy_rad: 0,
+            teraz: 0,
+            posun_s: 0,
+            program: BTreeMap::new(),
+            vyziadany_program: BTreeSet::new(),
+            loga: BTreeMap::new(),
+            vyziadane_loga: BTreeSet::new(),
+            hladanie: None,
+            cislo: None,
+        };
+        z.obnov_kategorie();
+        z.obnov_filter();
+        if let Some(p) = z.u.posledna.and_then(|p| z.filter.iter().position(|&i| i == p)) {
+            z.stanica_i = p;
+        }
+        if z.filter.is_empty() {
+            z.zona = ZonaZivej::Kategorie;
+            z.stlpec.zameraj(true);
+        }
+        z.posun_do_pohladu();
+        z
+    }
+
+    pub fn stupnica(&self) -> &StupnicaTv {
+        &self.stupnica
+    }
+
+    /// Zameraná časť a zameraná stanica (index v zozname hostiteľa).
+    pub fn zameranie(&self) -> (ZonaZivej, Option<usize>) {
+        (self.zona, self.filter.get(self.stanica_i).copied())
+    }
+
+    pub fn aktivna_kategoria(&self) -> KategoriaStanic {
+        self.aktivna
+    }
+
+    /// Stanice aktívnej kategórie (indexy).
+    pub fn stanice(&self) -> &[usize] {
+        &self.filter
+    }
+
+    pub fn menu(&self) -> &LaveMenu<CastIptv> {
+        &self.menu
+    }
+
+    pub fn kategorie(&self) -> &[KategoriaStanic] {
+        &self.kategorie
+    }
+
+    /// Je otvorené hľadanie (zadanie textu)?
+    pub fn hladanie(&self) -> Option<&ZadanieTextu> {
+        self.hladanie.as_deref()
+    }
+
+    /// Rozpísané číslo stanice (na skúšky).
+    pub fn cislo(&self) -> Option<&super::cislo::RozpisaneCislo> {
+        self.cislo.as_ref()
+    }
+
+    fn text_kategorie(&self, j: texty::Jazyk, k: KategoriaStanic) -> String {
+        match k {
+            KategoriaStanic::Vysledky => texty::text(j, "iptv.stanice.vysledky").to_string(),
+            KategoriaStanic::Oblubene => texty::text(j, "iptv.stanice.oblubene").to_string(),
+            KategoriaStanic::Historia => texty::text(j, "menu.historia").to_string(),
+            KategoriaStanic::Vsetky => texty::text(j, "iptv.stanice.vsetky").to_string(),
+            KategoriaStanic::Skupina(s) => self.u.skupiny[s].meno.clone(),
+        }
+    }
+
+    fn pocet_kategorie(&self, k: KategoriaStanic) -> Option<u32> {
+        let n = match k {
+            KategoriaStanic::Vysledky => self.vysledky.as_ref()?.len(),
+            KategoriaStanic::Oblubene => self.oblubene.len(),
+            KategoriaStanic::Historia => self.historia.len(),
+            KategoriaStanic::Vsetky => self.u.stanice.len(),
+            KategoriaStanic::Skupina(s) => self.u.skupiny[s].pocet,
+        };
+        u32::try_from(n).ok()
+    }
+
+    /// Kategórie stĺpca (jazyk stĺpca: mená skupín sú zo zdroja, ostatné texty sa prekreslia pri kreslení).
+    fn obnov_kategorie(&mut self) {
+        let mut k = Vec::new();
+        if self.vysledky.is_some() || self.aktivna == KategoriaStanic::Vysledky {
+            k.push(KategoriaStanic::Vysledky);
+        }
+        k.push(KategoriaStanic::Oblubene);
+        if !self.historia.is_empty() || self.aktivna == KategoriaStanic::Historia {
+            k.push(KategoriaStanic::Historia);
+        }
+        k.push(KategoriaStanic::Vsetky);
+        k.extend((0..self.u.skupiny.len()).map(KategoriaStanic::Skupina));
+        self.kategorie = k;
+        self.nastav_stlpec(texty::Jazyk::Sk);
+    }
+
+    /// Položky stĺpca v jazyku `j` (vybraná = aktívna kategória; zameranie a posun ostanú).
+    fn nastav_stlpec(&mut self, j: texty::Jazyk) {
+        let polozky: Vec<Kategoria> = self
+            .kategorie
+            .iter()
+            .map(|&k| Kategoria { nazov: self.text_kategorie(j, k), pocet: self.pocet_kategorie(k) })
+            .collect();
+        let vybrana = self.kategorie.iter().position(|&k| k == self.aktivna).unwrap_or(0);
+        self.stlpec.nastav_polozky_s_vyberom(polozky, vybrana);
+        self.stlpec.nastav_nadpis(texty::text(j, "menu.kategorie"));
+    }
+
+    fn obnov_filter(&mut self) {
+        self.filter = match self.aktivna {
+            KategoriaStanic::Vysledky => self.vysledky.clone().unwrap_or_default(),
+            KategoriaStanic::Oblubene => self.oblubene.clone(),
+            KategoriaStanic::Historia => self.historia.clone(),
+            KategoriaStanic::Vsetky => (0..self.u.stanice.len()).collect(),
+            KategoriaStanic::Skupina(s) => {
+                let meno = &self.u.skupiny[s].meno;
+                (0..self.u.stanice.len())
+                    .filter(|&i| self.u.stanice[i].skupina.as_ref() == Some(meno))
+                    .collect()
+            }
+        };
+        self.stanica_i = self.stanica_i.min(self.filter.len().saturating_sub(1));
+    }
+
+    // ------------------------------------------------------------------------------------- rozloženie
+
+    fn mriezka(&self) -> Mriezka {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let x = self.stlpec.koniec();
+        let w = W - TV_OKRAJ_X - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
+        let nadpis_z = TV_OKRAJ_Y + r(8.0) + HORE * st.text.velkost - st.text.velkost * 0.3;
+        let y = nadpis_z - DOLE * st.text.velkost + r(16.0) + 12.0;
+        let medzera = r(MEDZERA_KARIET);
+        let stlpcov = (((w + medzera) / (r(KARTA_MIN) + medzera)).floor() as usize).max(1);
+        let karta_w = (w - (stlpcov as f32 - 1.0) * medzera) / stlpcov as f32;
+        let logo_h = karta_w * POMER_LOGA;
+        // pod logom meno (riadok popisu); tenký priebeh relácie leží v spodnom okraji plochy loga; relácia
+        // zameranej stanice je v riadku pod mriežkou
+        let karta_h = logo_h + r(4.0) + (HORE - DOLE) * st.popis.velkost + r(4.0);
+        let dalej_z = H - TV_OKRAJ_Y + DOLE * st.text.velkost;
+        let dole = dalej_z - HORE * st.text.velkost - r(10.0);
+        let radov = (((dole - y + medzera) / (karta_h + medzera)).floor() as usize).max(1);
+        Mriezka { x, w, nadpis_z, y, stlpcov, radov, karta_w, karta_h, logo_h, medzera, dalej_z }
+    }
+
+    /// Karta stanice č. `i` (poradie vo filtri) na obrazovke.
+    fn karta(&self, i: usize) -> Obdlznik {
+        let m = self.mriezka();
+        let (rad, s) = (i / m.stlpcov, i % m.stlpcov);
+        let y = m.y + (rad as f32 - self.prvy_rad as f32) * (m.karta_h + m.medzera);
+        Obdlznik::novy(m.x + s as f32 * (m.karta_w + m.medzera), y, m.karta_w, m.karta_h)
+    }
+
+    /// Mriežka staníc: (stĺpcov, celých radov) – koľko staníc vidno naraz (skúšky hustoty).
+    pub fn rozmer_mriezky(&self) -> (usize, usize) {
+        let m = self.mriezka();
+        (m.stlpcov, m.radov)
+    }
+
+    /// Zameraná karta stanice (pre skúšky a myš).
+    pub fn zamerana_karta(&self) -> Option<Obdlznik> {
+        (self.zona == ZonaZivej::Mriezka && self.stanica_i < self.filter.len())
+            .then(|| self.karta(self.stanica_i))
+    }
+
+    fn posun_do_pohladu(&mut self) {
+        let m = self.mriezka();
+        let rad = self.stanica_i / m.stlpcov;
+        if rad < self.prvy_rad {
+            self.prvy_rad = rad;
+        } else if rad >= self.prvy_rad + m.radov {
+            self.prvy_rad = rad + 1 - m.radov;
+        }
+        let radov = self.filter.len().div_ceil(m.stlpcov);
+        self.prvy_rad = self.prvy_rad.min(radov.saturating_sub(m.radov));
+    }
+
+    /// Viditeľné stanice (indexy v zozname hostiteľa).
+    pub fn viditelne(&self) -> Vec<usize> {
+        if self.hladanie.is_some() {
+            return Vec::new();
+        }
+        let m = self.mriezka();
+        self.filter.iter().skip(self.prvy_rad * m.stlpcov).take(m.radov * m.stlpcov).copied().collect()
+    }
+
+    /// Stanice, ktorým treba program (viditeľné bez programu alebo s reláciou, ktorá skončila) – každá raz.
+    pub fn potrebny_program(&mut self) -> Vec<usize> {
+        let v: Vec<usize> = self
+            .viditelne()
+            .into_iter()
+            .filter(|i| !self.vyziadany_program.contains(i))
+            .filter(|i| match self.program.get(i) {
+                None => true,
+                Some((Some(t), _)) => t.koniec.is_some_and(|k| k <= self.teraz),
+                Some((None, Some(d))) => d.od <= self.teraz,
+                Some((None, None)) => false,
+            })
+            .collect();
+        self.vyziadany_program.extend(&v);
+        v
+    }
+
+    /// Stanice s logom, ktoré treba (viditeľné, ešte nie sú) – každá raz.
+    pub fn potrebne_loga(&mut self) -> Vec<usize> {
+        let v: Vec<usize> = self
+            .viditelne()
+            .into_iter()
+            .filter(|&i| {
+                self.u.stanice[i].logo && !self.loga.contains_key(&i) && !self.vyziadane_loga.contains(&i)
+            })
+            .collect();
+        self.vyziadane_loga.extend(&v);
+        v
+    }
+
+    /// H45 (A): zabudne, ktoré logá si už vypýtala – ďalšie [`potrebne_loga`](Self::potrebne_loga) vráti všetky
+    /// chýbajúce viditeľné v poradí obrazovky (služba plagátov KLÍČA dostane celý zoznam s prioritou).
+    pub fn zabudni_ziadosti_log(&mut self) {
+        self.vyziadane_loga.clear();
+    }
+
+    /// H45 (A): stanice s logom, ktoré ešte nie je, na strane mriežky **pod** a **nad** viditeľnou (v tomto poradí)
+    /// – hostiteľ ich načíta za viditeľnými. Nič neoznačí ako vypýtané.
+    pub fn loga_okolia(&self) -> Vec<usize> {
+        if self.hladanie.is_some() {
+            return Vec::new();
+        }
+        let m = self.mriezka();
+        let strana = m.radov * m.stlpcov;
+        let od = (self.prvy_rad * m.stlpcov).min(self.filter.len());
+        let po = (od + strana).min(self.filter.len());
+        let pod = self.filter.iter().skip(po).take(strana);
+        let nad = self.filter[od.saturating_sub(strana)..od].iter().rev();
+        pod.chain(nad).copied().filter(|&i| self.u.stanice[i].logo && !self.loga.contains_key(&i)).collect()
+    }
+
+    /// H45 (A): obdĺžnik loga na karte mriežky (body 1920 × 1080: šírka, výška) – plocha 2 : 1 cez šírku karty.
+    pub fn rozmer_loga(&self) -> (f32, f32) {
+        let m = self.mriezka();
+        (m.karta_w, m.logo_h)
+    }
+
+    fn cela() -> Option<Obdlznik> {
+        Some(Obdlznik::novy(0.0, 0.0, W, H))
+    }
+
+    /// Oblasť obsahu (nadpis, mriežka, posuvník, „ďalej“).
+    fn oblast_obsahu(&self) -> Option<Obdlznik> {
+        let x = self.stlpec.koniec() - 40.0;
+        Some(Obdlznik::novy(x, 0.0, W - x, H))
+    }
+
+    fn spoj(a: Option<Obdlznik>, b: Option<Obdlznik>) -> Option<Obdlznik> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.spoj(&b)),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+
+    /// Otvorí kategóriu (aktívna, prvá stanica, zameranie do mriežky, ak nie je prázdna).
+    fn otvor_kategoriu(&mut self, k: KategoriaStanic, do_mriezky: bool) -> Option<Obdlznik> {
+        if k != self.aktivna {
+            let bola_historia = self.aktivna == KategoriaStanic::Historia;
+            self.aktivna = k;
+            self.stanica_i = 0;
+            self.prvy_rad = 0;
+            self.obnov_filter();
+            // prázdna História je v stĺpci, len kým je otvorená
+            if !self.kategorie.contains(&k) || (bola_historia && self.historia.is_empty()) {
+                self.obnov_kategorie();
+            }
+        }
+        if let Some(i) = self.kategorie.iter().position(|&q| q == k) {
+            self.stlpec.vyber(i);
+        }
+        if do_mriezky && !self.filter.is_empty() {
+            self.do_zony(ZonaZivej::Mriezka);
+        }
+        self.posun_do_pohladu();
+        Self::cela()
+    }
+
+    /// Presun zamerania do časti (menu, stĺpec a mriežka vedia, kde je zameranie).
+    fn do_zony(&mut self, z: ZonaZivej) {
+        self.zona = z;
+        self.menu.zameraj(z == ZonaZivej::Menu);
+        self.stlpec.zameraj(z == ZonaZivej::Kategorie);
+    }
+
+    /// Menu s názvami by mriežke nechalo menej ako tri stĺpce – názvy len pri zameranom menu.
+    fn malo_miesta(st: &StupnicaTv, menu: &LaveMenu<CastIptv>) -> bool {
+        let r = |b: f32| st.rozmer(b);
+        let x = menu.sirka_s_nazvami() + StlpecKategorii::odporucana_sirka(st) + r(28.0);
+        let w = W - TV_OKRAJ_X - x - r(prvky_tv::SIRKA_POSUVNIKA + 16.0);
+        w < 3.0 * r(KARTA_MIN) + 2.0 * r(MEDZERA_KARIET)
+    }
+
+    /// Po prepnutí menu (ikony / názvy) sa stĺpec a mriežka posunú.
+    fn po_zmene_menu(&mut self) {
+        let w = StlpecKategorii::odporucana_sirka(&self.stupnica);
+        self.stlpec.umiestni(self.menu.sirka(), w);
+        self.posun_do_pohladu();
+    }
+
+    // ------------------------------------------------------------------------------------- udalosti
+
+    /// Odozva na udalosť.
+    pub fn udalost(&mut self, u: UdalostStanic) -> OdozvaStanic {
+        let nic = OdozvaStanic::default();
+        match u {
+            UdalostStanic::Kluc(k) if self.hladanie.is_some() => {
+                let z = self.hladanie.as_mut().expect("hľadanie");
+                match z.udalost(UdalostZadania::Kluc(k)) {
+                    OdozvaZadania::Nic => nic,
+                    OdozvaZadania::Prekresli(o) => OdozvaStanic { prikaz: None, prekresli: Some(o) },
+                    OdozvaZadania::Hotovo(t) => {
+                        self.hladanie = None;
+                        self.vysledky = None;
+                        self.aktivna = KategoriaStanic::Vysledky;
+                        self.obnov_kategorie();
+                        self.obnov_filter();
+                        self.stanica_i = 0;
+                        self.prvy_rad = 0;
+                        self.do_zony(ZonaZivej::Kategorie);
+                        self.posun_do_pohladu();
+                        OdozvaStanic { prikaz: Some(PrikazStanic::Hladaj(t)), prekresli: Self::cela() }
+                    }
+                    OdozvaZadania::Spat => {
+                        self.hladanie = None;
+                        OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+                    }
+                }
+            }
+            UdalostStanic::Kluc(k) => self.kluc(k),
+            UdalostStanic::Cas { teraz, posun_s } => {
+                let minuta = |t: i64| (t + i64::from(posun_s)).div_euclid(60);
+                let zmena = minuta(teraz) != minuta(self.teraz) || posun_s != self.posun_s;
+                self.teraz = teraz;
+                self.posun_s = posun_s;
+                let skoncene: Vec<usize> = self
+                    .program
+                    .iter()
+                    .filter(|(_, (t, d))| match (t, d) {
+                        (Some(t), _) => t.koniec.is_some_and(|k| k <= teraz),
+                        (None, Some(d)) => d.od <= teraz,
+                        _ => false,
+                    })
+                    .map(|(&i, _)| i)
+                    .collect();
+                for i in skoncene {
+                    self.vyziadany_program.remove(&i);
+                }
+                if zmena && self.hladanie.is_none() {
+                    OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+                } else {
+                    nic
+                }
+            }
+            UdalostStanic::Program { stanica, teraz, dalej } => {
+                self.vyziadany_program.remove(&stanica);
+                let novy = (teraz, dalej);
+                if self.program.get(&stanica) == Some(&novy) {
+                    return nic;
+                }
+                self.program.insert(stanica, novy);
+                if self.viditelne().contains(&stanica) {
+                    OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+                } else {
+                    nic
+                }
+            }
+            UdalostStanic::Logo(i, p) => {
+                self.vyziadane_loga.remove(&i);
+                self.loga.insert(i, p);
+                if self.viditelne().contains(&i) {
+                    OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+                } else {
+                    nic
+                }
+            }
+            UdalostStanic::Vysledky(v) => {
+                let n = self.u.stanice.len();
+                self.vysledky = Some(v.into_iter().filter(|&i| i < n).collect());
+                self.obnov_kategorie();
+                if self.aktivna != KategoriaStanic::Vysledky {
+                    return OdozvaStanic { prikaz: None, prekresli: Some(self.stlpec.oblast()) };
+                }
+                self.obnov_filter();
+                self.posun_do_pohladu();
+                if self.hladanie.is_some() {
+                    nic
+                } else {
+                    OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+                }
+            }
+            UdalostStanic::Cislo(c) => {
+                let nove = c.map(|(cislo, cislic)| super::cislo::RozpisaneCislo {
+                    cislo,
+                    cislic,
+                    meno: self.u.stanice.iter().find(|s| s.cislo == cislo).map(|s| s.meno.clone()),
+                });
+                if nove == self.cislo {
+                    return nic;
+                }
+                let stara = super::cislo::oblast(&self.stupnica, self.cislo.as_ref());
+                self.cislo = nove;
+                if self.hladanie.is_some() {
+                    return nic;
+                }
+                let nova = super::cislo::oblast(&self.stupnica, self.cislo.as_ref());
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(stara, nova) }
+            }
+        }
+    }
+
+    /// Príkaz menu → príkaz pre hostiteľa (a zmena obrazovky).
+    fn prikaz_menu(&mut self, p: PrikazMenu<CastIptv>, prekresli: Option<Obdlznik>) -> OdozvaStanic {
+        match p {
+            PrikazMenu::Otvor(c) => {
+                // menu ukáže aktívnu časť len pri časti tejto obrazovky; Filmy, Seriály, História a Zdroje
+                // otvorí hostiteľ (aktívna ostane Živá TV, kým sa nevráti)
+                let prikaz = match c {
+                    CastIptv::Hladat => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        self.hladanie =
+                            Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+                        return OdozvaStanic { prikaz: None, prekresli: Self::cela() };
+                    }
+                    CastIptv::Oblubene => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        let p = self.otvor_kategoriu(KategoriaStanic::Oblubene, true);
+                        return OdozvaStanic { prikaz: None, prekresli: p };
+                    }
+                    CastIptv::ZivaTv => {
+                        let p = self.otvor_kategoriu(KategoriaStanic::Vsetky, true);
+                        return OdozvaStanic { prikaz: None, prekresli: p };
+                    }
+                    CastIptv::Filmy => PrikazStanic::Vod(DruhVod::Filmy),
+                    CastIptv::Serialy => PrikazStanic::Vod(DruhVod::Serialy),
+                    CastIptv::Historia => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        let p = self.otvor_kategoriu(KategoriaStanic::Historia, true);
+                        return OdozvaStanic { prikaz: None, prekresli: p };
+                    }
+                    CastIptv::Zdroje => PrikazStanic::Zdroje,
+                };
+                self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                OdozvaStanic { prikaz: Some(prikaz), prekresli: Self::cela() }
+            }
+            PrikazMenu::DoObsahu => {
+                self.do_zony(ZonaZivej::Kategorie);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(prekresli, Some(self.stlpec.oblast())) }
+            }
+            PrikazMenu::Rozbalene(b) => {
+                self.po_zmene_menu();
+                OdozvaStanic { prikaz: Some(PrikazStanic::MenuRozbalene(b)), prekresli: Self::cela() }
+            }
+            PrikazMenu::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+        }
+    }
+
+    /// Príkaz stĺpca kategórií.
+    fn prikaz_stlpca(&mut self, p: PrikazStlpca, prekresli: Option<Obdlznik>) -> OdozvaStanic {
+        match p {
+            PrikazStlpca::Vyber(i) => {
+                let k = self.kategorie[i];
+                let p = self.otvor_kategoriu(k, true);
+                OdozvaStanic { prikaz: None, prekresli: p }
+            }
+            PrikazStlpca::DoMenu => {
+                self.do_zony(ZonaZivej::Menu);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(prekresli, Some(self.menu.oblast())) }
+            }
+            PrikazStlpca::DoObsahu => {
+                if self.filter.is_empty() {
+                    self.do_zony(ZonaZivej::Kategorie);
+                    return OdozvaStanic::default();
+                }
+                self.do_zony(ZonaZivej::Mriezka);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(prekresli, self.oblast_obsahu()) }
+            }
+            PrikazStlpca::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+        }
+    }
+
+    fn kluc(&mut self, k: Kluc) -> OdozvaStanic {
+        match self.zona {
+            ZonaZivej::Menu => {
+                let o = self.menu.udalost(UdalostMenu::Kluc(k));
+                match o.prikaz {
+                    Some(p) => self.prikaz_menu(p, o.prekresli),
+                    None => OdozvaStanic { prikaz: None, prekresli: o.prekresli },
+                }
+            }
+            ZonaZivej::Kategorie => {
+                let o = self.stlpec.udalost(UdalostStlpca::Kluc(k));
+                match o.prikaz {
+                    Some(p) => self.prikaz_stlpca(p, o.prekresli),
+                    None => OdozvaStanic { prikaz: None, prekresli: o.prekresli },
+                }
+            }
+            ZonaZivej::Mriezka => self.kluc_mriezky(k),
+        }
+    }
+
+    fn kluc_mriezky(&mut self, k: Kluc) -> OdozvaStanic {
+        let nic = OdozvaStanic::default();
+        let n = self.filter.len();
+        if n == 0 {
+            if k == Kluc::Vlavo {
+                self.do_zony(ZonaZivej::Kategorie);
+                return OdozvaStanic { prikaz: None, prekresli: Self::cela() };
+            }
+            return if k == Kluc::Spat {
+                OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None }
+            } else {
+                nic
+            };
+        }
+        let m = self.mriezka();
+        let i = self.stanica_i;
+        let nove = match k {
+            Kluc::Vlavo if i.is_multiple_of(m.stlpcov) => {
+                self.do_zony(ZonaZivej::Kategorie);
+                return OdozvaStanic {
+                    prikaz: None,
+                    prekresli: Self::spoj(self.oblast_obsahu(), Some(self.stlpec.oblast())),
+                };
+            }
+            Kluc::Vlavo => Some(i - 1),
+            Kluc::Vpravo => Some(i + 1).filter(|&x| x < n && x / m.stlpcov == i / m.stlpcov),
+            Kluc::Hore => i.checked_sub(m.stlpcov),
+            Kluc::Dole => Some(i + m.stlpcov).filter(|&x| x < n).or_else(|| {
+                // posledný rad je neúplný: na poslednú stanicu
+                let posledny_rad = (n - 1) / m.stlpcov;
+                (i / m.stlpcov < posledny_rad).then_some(n - 1)
+            }),
+            Kluc::Ok => {
+                return OdozvaStanic { prikaz: Some(PrikazStanic::Prehraj(self.filter[i])), prekresli: None };
+            }
+            Kluc::Ponuka => {
+                let s = self.filter[i];
+                let pridat = !self.oblubene.contains(&s);
+                if pridat {
+                    self.oblubene.push(s);
+                } else {
+                    self.oblubene.retain(|&x| x != s);
+                }
+                let k = self.aktivna;
+                self.obnov_kategorie();
+                if k == KategoriaStanic::Oblubene {
+                    self.obnov_filter();
+                    self.posun_do_pohladu();
+                    // posledná obľúbená odobratá: zameranie do kategórií
+                    if self.filter.is_empty() {
+                        self.do_zony(ZonaZivej::Kategorie);
+                    }
+                }
+                return OdozvaStanic {
+                    prikaz: Some(PrikazStanic::Oblubena(s, pridat)),
+                    prekresli: Self::cela(),
+                };
+            }
+            Kluc::Spat => return OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+            k if crate::zoznam::je_skok(k) => {
+                let mena: Vec<&str> = self.filter.iter().map(|&s| self.u.stanice[s].meno.as_str()).collect();
+                crate::zoznam::skok(mena, i, k)
+            }
+            k if crate::zoznam::je_presun(k) => crate::zoznam::presun(k, i, n, m.radov * m.stlpcov),
+            _ => None,
+        };
+        let Some(x) = nove.filter(|&x| x != i) else { return nic };
+        self.stanica_i = x;
+        self.posun_do_pohladu();
+        OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+    }
+
+    /// Myš (H39): menu, stĺpec a karty staníc – kurzor zameria, klik = OK, koliesko posunie.
+    pub fn mys(&mut self, m: Mys) -> OdozvaStanic {
+        if self.hladanie.is_some() {
+            return OdozvaStanic::default();
+        }
+        let (x, y) = match m {
+            Mys::Pohyb { x, y } | Mys::Stlacenie { x, y } | Mys::Pustenie { x, y } => (x, y),
+            Mys::Koliesko { riadky } => {
+                return match self.zona {
+                    ZonaZivej::Menu => {
+                        let o = self.menu.udalost(UdalostMenu::Mys(m));
+                        OdozvaStanic { prikaz: None, prekresli: o.prekresli }
+                    }
+                    ZonaZivej::Kategorie => {
+                        let o = self.stlpec.udalost(UdalostStlpca::Mys(m));
+                        OdozvaStanic { prikaz: None, prekresli: o.prekresli }
+                    }
+                    ZonaZivej::Mriezka => self.kluc_mriezky(if riadky > 0 { Kluc::Dole } else { Kluc::Hore }),
+                };
+            }
+        };
+        if x < self.menu.sirka() {
+            let o = self.menu.udalost(UdalostMenu::Mys(m));
+            if self.menu.v_menu() && self.zona != ZonaZivej::Menu {
+                self.do_zony(ZonaZivej::Menu);
+            }
+            return match o.prikaz {
+                Some(p) => self.prikaz_menu(p, o.prekresli),
+                None => OdozvaStanic {
+                    prikaz: None,
+                    prekresli: Self::spoj(o.prekresli, Some(self.stlpec.oblast())),
+                },
+            };
+        }
+        if x < self.stlpec.koniec() {
+            let o = self.stlpec.udalost(UdalostStlpca::Mys(m));
+            if self.stlpec.v_stlpci() && self.zona != ZonaZivej::Kategorie {
+                self.zona = ZonaZivej::Kategorie;
+                self.menu.zameraj(false);
+            }
+            return match o.prikaz {
+                Some(p) => self.prikaz_stlpca(p, o.prekresli),
+                None => OdozvaStanic {
+                    prikaz: None,
+                    prekresli: Self::spoj(o.prekresli, Some(self.menu.oblast())),
+                },
+            };
+        }
+        let mr = self.mriezka();
+        let od = self.prvy_rad * mr.stlpcov;
+        let po = (od + mr.radov * mr.stlpcov).min(self.filter.len());
+        let Some(i) = (od..po).find(|&i| {
+            let o = self.karta(i);
+            x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h
+        }) else {
+            return OdozvaStanic::default();
+        };
+        let zmena = self.zona != ZonaZivej::Mriezka || self.stanica_i != i;
+        self.stanica_i = i;
+        if self.zona != ZonaZivej::Mriezka {
+            self.do_zony(ZonaZivej::Mriezka);
+        }
+        match m {
+            Mys::Stlacenie { .. } => OdozvaStanic {
+                prikaz: Some(PrikazStanic::Prehraj(self.filter[i])),
+                prekresli: zmena.then(Self::cela).flatten(),
+            },
+            _ if zmena => OdozvaStanic { prikaz: None, prekresli: Self::cela() },
+            _ => OdozvaStanic::default(),
+        }
+    }
+
+    // ------------------------------------------------------------------------------------- kreslenie
+
+    fn cas(&self, t: i64) -> String {
+        let m = (t + i64::from(self.posun_s)).rem_euclid(86_400) / 60;
+        format!("{}:{:02}", m / 60, m % 60)
+    }
+
+    /// Nakreslí obrazovku v mierke `mierka`.
+    pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        let t = v.tema;
+        if let Some(z) = &self.hladanie {
+            return z.kresli(v, mierka);
+        }
+        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
+        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        // stĺpec v jazyku obrazovky (texty Obľúbené, Všetky, Výsledky a nadpis)
+        let mut s = self.stlpec.clone();
+        let polozky: Vec<Kategoria> = self
+            .kategorie
+            .iter()
+            .map(|&kat| Kategoria {
+                nazov: self.text_kategorie(v.jazyk, kat),
+                pocet: self.pocet_kategorie(kat),
+            })
+            .collect();
+        s.prepis_mena(polozky);
+        s.nastav_nadpis(texty::text(v.jazyk, "menu.kategorie"));
+        s.kresli_na(&mut k, v);
+        self.obsah(&mut k, v);
+        if self.menu.nad_obsahom()
+            && let Some(m) = k.merania.as_mut()
+        {
+            // obsah pod menu je stlmený a zakrytý – merajú sa len texty menu
+            m.clear();
+        }
+        self.menu.kresli_na(&mut k, v);
+        if let Some(c) = &self.cislo {
+            super::cislo::kresli(&mut k, v, &self.stupnica, c);
+        }
+        k
+    }
+
+    fn obsah(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let m = self.mriezka();
+        // nadpis kategórie s počtom, vpravo zdroj so stavom
+        let nadpis = self.text_kategorie(j, self.aktivna);
+        let zdroj_w = (k.sirka(&self.u.zdroj, st.popis) + r(28.0)).min(m.w * 0.4);
+        let pocet = self.filter.len().to_string();
+        let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+        let pw = k.sirka(&pocet, st.popis) + 2.0 * r(12.0);
+        let nadpis = skrat(k, &nadpis, m.w - zdroj_w - pw - r(40.0), st.text);
+        let nx = k.text(&nadpis, m.x, m.nadpis_z, st.text, t.text).max(m.x + k.sirka(&nadpis, st.text));
+        let py = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
+        k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
+        k.text(&pocet, nx + r(14.0) + r(12.0), zakladna_v_strede(py, ph, st.popis), st.popis, t.text_druhy);
+        if !self.u.zdroj.is_empty() {
+            let zdroj = skrat(k, &self.u.zdroj, zdroj_w - r(28.0), st.popis);
+            let zw = k.sirka(&zdroj, st.popis);
+            let zx = W - TV_OKRAJ_X - zw;
+            let zz = zakladna_v_strede(py, ph, st.popis);
+            k.text(&zdroj, zx, zz, st.popis, t.text_druhy);
+            // bodka stavu (zdroj načítaný)
+            let d = st.popis.velkost * 0.45;
+            k.kruh(zx - r(10.0) - d / 2.0, py + ph / 2.0, d / 2.0, t.uspech);
+        }
+        if self.filter.is_empty() {
+            let kl = match self.aktivna {
+                KategoriaStanic::Oblubene => "iptv.stanice.ziadne_oblubene",
+                KategoriaStanic::Historia => "iptv.stanice.ziadna_historia",
+                KategoriaStanic::Vysledky if self.vysledky.is_none() => "iptv.stanice.hladam",
+                KategoriaStanic::Vysledky => "iptv.stanice.nic",
+                _ => "iptv.stanice.nic",
+            };
+            for (n, riadok) in prvky_tv::zalom(k, texty::text(j, kl), m.w, st.text).iter().take(3).enumerate()
+            {
+                k.text(
+                    riadok,
+                    m.x,
+                    m.y + HORE * st.text.velkost + n as f32 * rozstup_riadkov(st.text),
+                    st.text,
+                    t.text_druhy,
+                );
+            }
+            return;
+        }
+        let od = self.prvy_rad * m.stlpcov;
+        let po = (od + m.radov * m.stlpcov).min(self.filter.len());
+        let zam = (self.zona == ZonaZivej::Mriezka).then_some(self.stanica_i);
+        for i in od..po {
+            self.karta_stanice(k, v, &m, i, zam == Some(i));
+        }
+        // posuvník
+        let radov = self.filter.len().div_ceil(m.stlpcov);
+        let sw = r(prvky_tv::SIRKA_POSUVNIKA);
+        let vyska = m.radov as f32 * (m.karta_h + m.medzera) - m.medzera;
+        prvky_tv::posuvnik(
+            k,
+            t,
+            W - TV_OKRAJ_X - sw,
+            m.y,
+            sw,
+            vyska,
+            self.prvy_rad as f32,
+            m.radov as f32,
+            radov as f32,
+        );
+        // zameraná stanica: celé meno (na karte býva skrátené), práve beží · ďalej
+        if let Some(i) = zam {
+            let s_i = self.filter[i];
+            let mut c: Vec<String> = vec![self.u.stanice[s_i].meno.clone()];
+            match self.program.get(&s_i) {
+                Some((None, None)) => c.push(texty::text(j, "iptv.stanice.bez_programu").to_string()),
+                Some((teraz, dalej)) => {
+                    if let Some(rel) = teraz {
+                        c.push(texty::text_s(
+                            j,
+                            "iptv.stanice.teraz",
+                            &[("cas", &self.cas(rel.od)), ("nazov", &rel.nazov)],
+                        ));
+                    }
+                    if let Some(d) = dalej {
+                        c.push(texty::text_s(
+                            j,
+                            "iptv.stanice.dalej",
+                            &[("cas", &self.cas(d.od)), ("nazov", &d.nazov)],
+                        ));
+                    }
+                }
+                None => {}
+            }
+            let txt = skrat(k, &c.join(" · "), m.w, st.text);
+            k.text(&txt, m.x, m.dalej_z, st.text, t.text_druhy);
+        }
+    }
+
+    /// Karta stanice: plocha s lemom, logo v strede plochy 2 : 1, archív vľavo hore, hviezda vpravo hore, meno
+    /// pod logom, tenký priebeh relácie dole; zameraná o 5 % väčšia s tieňom a rámikom.
+    fn karta_stanice(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka, i: usize, zamerana: bool) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
+        let o = self.karta(i);
+        let s_i = self.filter[i];
+        let s = &self.u.stanice[s_i];
+        let q = if zamerana { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
+        let (w, h) = (o.w * q, o.h * q);
+        let (x, y) = (o.x - (w - o.w) / 2.0, o.y - (h - o.h) / 2.0);
+        if zamerana {
+            k.tien(x, y, w, h, R_VELKE, 24.0, t.tien.max(4));
+        }
+        let fill = if zamerana { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
+        k.obdlznik(x, y, w, h, R_VELKE, fill);
+        k.lem_svetla(x, y, w, h, R_VELKE, 1.0, 0xFFFFFF, if t.tmava { 45 } else { 130 });
+        // logo v strede plochy loga (bez loga číslo stanice veľkým písmom)
+        let lh = m.logo_h * q;
+        let pad = r(10.0) * q;
+        let (lx, ly, lw, lhh) = (x + pad, y + pad, w - 2.0 * pad, lh - 2.0 * pad);
+        match self.loga.get(&s_i) {
+            Some(p) => {
+                let mm = (lw / p.w as f32).min(lhh / p.h as f32);
+                let (pw, phh) = (p.w as f32 * mm, p.h as f32 * mm);
+                k.obraz(&p.body, p.w, p.h, lx + (lw - pw) / 2.0, ly + (lhh - phh) / 2.0, pw, phh, 0.0);
+            }
+            None => {
+                let c = s.cislo.to_string();
+                let cw = k.sirka_cisel(&c, st.nadpis);
+                k.cisla(
+                    &c,
+                    x + (w - cw) / 2.0,
+                    ly + lhh / 2.0 + st.nadpis.velkost * 0.35,
+                    st.nadpis,
+                    t.text_druhy,
+                );
+            }
+        }
+        // archív a obľúbená: ikony na tmavej clone (ležia nad logom – kontrast nezávisí od loga)
+        let si = st.popis.velkost * 1.1;
+        let d = si + r(10.0);
+        if s.archiv {
+            k.obdlznik_a(x + r(8.0), y + r(8.0), d, d, d / 2.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200.0);
+            k.ikona(
+                Ikona::Historia,
+                x + r(8.0) + r(5.0),
+                y + r(8.0) + r(5.0),
+                si,
+                orchidea_vzhlad::tema::TEXT_NA_OBRAZE,
+            );
+        }
+        if self.oblubene.contains(&s_i) {
+            let hx = x + w - r(8.0) - d;
+            k.obdlznik_a(hx, y + r(8.0), d, d, d / 2.0, orchidea_vzhlad::tema::CLONA_OBRAZU, 200.0);
+            k.ikona(Ikona::Hviezda, hx + r(5.0), y + r(8.0) + r(5.0), si, t.hviezda);
+        }
+        // meno a tenký priebeh relácie (názov relácie zameranej stanice je v riadku pod mriežkou)
+        let tx = x + r(10.0);
+        let tw = w - 2.0 * r(10.0);
+        let z1 = y + lh + r(4.0) + HORE * st.popis.velkost;
+        let meno = skrat(k, &s.meno, tw, st.popis);
+        k.text(&meno, tx, z1, st.popis, t.text);
+        if let Some((Some(rel), _)) = self.program.get(&s_i)
+            && let Some(kn) = rel.koniec.filter(|&kn| kn > rel.od)
+        {
+            let minuta = self.teraz - (self.teraz + i64::from(self.posun_s)).rem_euclid(60);
+            let podiel = ((minuta - rel.od) as f32 / (kn - rel.od) as f32).clamp(0.0, 1.0);
+            // v spodnom okraji plochy loga (logo končí `pad` nad ním)
+            let by = y + lh - r(7.0) * q;
+            k.obdlznik(tx, by, tw, r(4.0), r(2.0), zmiesaj(fill, t.text, 30));
+            k.obdlznik(tx, by, tw * podiel, r(4.0), r(2.0), t.akcent);
+        }
+        if zamerana {
+            prvky_tv::zameranie(k, t, x, y, w, h, R_VELKE);
+        }
+    }
+}
+
+/// Odozva obrazovky (rovnaká ako pri zozname staníc).
+pub type OdozvaStanic = super::stanice::OdozvaStanic;

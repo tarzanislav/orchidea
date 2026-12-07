@@ -1,0 +1,485 @@
+//! **Ľavé menu** našich aplikácií – IPTV, server médií, doplnky LÝRY (vlastník 6. 12. 14:08–14:09, A 7457931621):
+//! jednotné vo všetkých častiach, „je to zvyk“. Vlastný moderný vzhľad ORCHIDEE (z cudzích aplikácií len princíp).
+//!
+//! - **Pás vľavo** cez celú výšku; položky v **skupinách** na sklenených podložkách (hĺbka ako Domov), medzi
+//!   skupinami medzera. Skupina označená `dole` (Nastavenia) je pri dolnom okraji, na jej konci **prepínač**.
+//! - **Prepínač: len ikony / ikony s názvami** (`PrikazMenu::Rozbalene` – hostiteľ voľbu uloží). Pri ikonách má
+//!   zameraná položka vpravo **bublinu s menom**.
+//! - **Aktívna** položka (otvorená časť): akcentová podložka, ikona a text v akcente. **Zameraná**: akcentová plocha
+//!   a rámik ako ostatné prvky TV.
+//! - Šípky hore a dole, OK = otvoriť, ▶ = do obsahu, Späť = hostiteľ; skok na písmeno, Page Up / Down, Home / End
+//!   (`tv::zoznam`); myš: kurzor = zameranie, klik = otvoriť, koliesko = posun.
+//!
+//! Obsah obrazovky začína za [`LaveMenu::sirka`]. Šírka nezávisí od jazyka (najdlhší text zo všetkých jazykov).
+
+use crate::kreslenie::Vzhlad;
+use crate::navigacia::Obdlznik;
+use crate::s3::detail::skrat;
+use crate::texty::{self, Jazyk};
+use crate::udalosti::{Kluc, Mys};
+use orchidea_pismo::{DOLE, zmiesaj};
+use orchidea_vzhlad::ikony::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
+use orchidea_vzhlad::prvky_tv;
+
+const H: f32 = 1080.0;
+
+/// Položka menu: identifikátor časti (určuje aplikácia), ikona, kľúč textu, skupina a či patrí do dolnej skupiny.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolozkaMenu<T> {
+    pub id: T,
+    pub ikona: Ikona,
+    pub kluc: &'static str,
+    /// susedné položky s rovnakou skupinou ležia na jednej podložke
+    pub skupina: u8,
+    /// dolná skupina (Nastavenia) – pri dolnom okraji
+    pub dole: bool,
+}
+
+/// Udalosť od hostiteľa.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UdalostMenu {
+    Kluc(Kluc),
+    Mys(Mys),
+}
+
+/// Príkaz pre hostiteľa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrikazMenu<T> {
+    /// otvoriť časť (položka je už aktívna)
+    Otvor(T),
+    /// zameranie do obsahu vpravo (▶)
+    DoObsahu,
+    /// prepínač: `true` = ikony s názvami, `false` = len ikony – hostiteľ voľbu uloží; obsah sa posunie
+    Rozbalene(bool),
+    /// Späť v menu
+    Spat,
+}
+
+/// Odozva menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OdozvaMenu<T> {
+    pub prikaz: Option<PrikazMenu<T>>,
+    pub prekresli: Option<Obdlznik>,
+}
+
+impl<T> Default for OdozvaMenu<T> {
+    fn default() -> Self {
+        OdozvaMenu { prikaz: None, prekresli: None }
+    }
+}
+
+/// Ľavé menu aplikácie.
+#[derive(Debug, Clone)]
+pub struct LaveMenu<T> {
+    stupnica: StupnicaTv,
+    polozky: Vec<PolozkaMenu<T>>,
+    aktivna: T,
+    /// zameraná položka; `polozky.len()` = prepínač
+    zamerana: usize,
+    rozbalene: bool,
+    v_menu: bool,
+    /// šírka podložky s ikonami s názvami (najdlhší text zo všetkých jazykov)
+    sirka_mien: f32,
+    /// obsahu by ostalo málo miesta (veľké písmo, malý TV): menu s názvami len pri zameraní – nad obsahom
+    uzke: bool,
+}
+
+impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
+    /// Menu s položkami `polozky` (dolné na konci), aktívnou časťou `aktivna`; `rozbalene` = uložená voľba.
+    pub fn nove(st: StupnicaTv, polozky: Vec<PolozkaMenu<T>>, aktivna: T, rozbalene: bool) -> LaveMenu<T> {
+        let zamerana = polozky.iter().position(|p| p.id == aktivna).unwrap_or(0);
+        let mut m = LaveMenu {
+            stupnica: st,
+            polozky,
+            aktivna,
+            zamerana,
+            rozbalene,
+            v_menu: false,
+            sirka_mien: 0.0,
+            uzke: false,
+        };
+        m.sirka_mien = m.zmeraj_sirku_mien();
+        m
+    }
+
+    fn texty_prepinaca() -> [&'static str; 2] {
+        ["menu.rozbalit", "menu.zbalit"]
+    }
+
+    fn zmeraj_sirku_mien(&self) -> f32 {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let k = Kreslic::novy(1.0, 1.0, 1.0, 0);
+        let najdlhsi = Jazyk::VSETKY
+            .iter()
+            .flat_map(|&j| {
+                self.polozky
+                    .iter()
+                    .map(move |p| texty::text(j, p.kluc))
+                    .chain(Self::texty_prepinaca().map(move |kl| texty::text(j, kl)))
+            })
+            .map(|t| k.sirka(t, st.text))
+            .fold(0.0, f32::max);
+        let h = self.vyska_polozky();
+        (r(16.0) + h * 0.5 + r(16.0) + najdlhsi + r(20.0)).min(1920.0 * 0.32)
+    }
+
+    /// Výška (a pri ikonách aj šírka) položky: text s okrajmi; pri malom TV a veľkom písme menšia, aby sa všetky
+    /// položky so skupinami zmestili do bezpečnej plochy.
+    fn vyska_polozky(&self) -> f32 {
+        let st = &self.stupnica;
+        let r = |b: f32| st.rozmer(b);
+        let text = st.text.velkost * (1.0 - 2.0 * DOLE);
+        let n = self.polozky.len() as f32 + 1.0;
+        let medzier =
+            self.pocet_skupin() as f32 * r(28.0) + n * r(4.0) + 2.0 * r(10.0) * self.pocet_skupin() as f32;
+        let miesto = H - 2.0 * TV_OKRAJ_Y - medzier;
+        (text + r(28.0)).min(miesto / n).max(text + r(6.0))
+    }
+
+    fn pocet_skupin(&self) -> usize {
+        let mut n = 0;
+        for (i, p) in self.polozky.iter().enumerate() {
+            if i == 0 || p.skupina != self.polozky[i - 1].skupina || p.dole != self.polozky[i - 1].dole {
+                n += 1;
+            }
+        }
+        // prepínač patrí do dolnej skupiny; ak ju aplikácia nemá, má vlastnú
+        n + usize::from(!self.polozky.iter().any(|p| p.dole))
+    }
+
+    /// Ľavý okraj obsahu obrazovky (za pásom menu). Pri `uzke` je pás vždy len s ikonami – názvy sa ukážu nad
+    /// obsahom, len keď je menu zamerané.
+    pub fn sirka(&self) -> f32 {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let w = if self.rozbalene && !self.uzke { self.sirka_mien } else { self.vyska_polozky() };
+        TV_OKRAJ_X + w + r(10.0) + r(20.0)
+    }
+
+    /// Ľavý okraj obsahu, keby menu bolo s názvami (hostiteľ podľa neho určí `nastav_uzke`).
+    pub fn sirka_s_nazvami(&self) -> f32 {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        TV_OKRAJ_X + self.sirka_mien + r(10.0) + r(20.0)
+    }
+
+    /// Málo miesta pre obsah: názvy len pri zameranom menu (nad obsahom), inak ikony.
+    pub fn nastav_uzke(&mut self, uzke: bool) {
+        self.uzke = uzke;
+    }
+
+    /// Menu s názvami je nad obsahom (málo miesta a zamerané) – obsah pod ním je stlmený.
+    pub fn nad_obsahom(&self) -> bool {
+        self.uzke && self.s_nazvami()
+    }
+
+    /// Bublina s menom zameranej položky (len ikony, zamerané menu) – leží nad obsahom vedľa.
+    pub fn bublina(&self) -> bool {
+        !self.s_nazvami() && self.v_menu
+    }
+
+    /// Kreslia sa názvy (s názvami a miesto je, alebo zamerané menu pri `uzke`).
+    fn s_nazvami(&self) -> bool {
+        self.rozbalene && (!self.uzke || self.v_menu)
+    }
+
+    fn sirka_polozky(&self) -> f32 {
+        if self.s_nazvami() { self.sirka_mien } else { self.vyska_polozky() }
+    }
+
+    pub fn rozbalene(&self) -> bool {
+        self.rozbalene
+    }
+
+    /// Zameranie je v menu.
+    pub fn v_menu(&self) -> bool {
+        self.v_menu
+    }
+
+    pub fn aktivna(&self) -> T {
+        self.aktivna
+    }
+
+    /// Zameraná položka (`None` = prepínač).
+    pub fn zamerana(&self) -> Option<T> {
+        self.polozky.get(self.zamerana).map(|p| p.id)
+    }
+
+    /// Počet položiek s prepínačom.
+    pub fn pocet(&self) -> usize {
+        self.polozky.len() + 1
+    }
+
+    /// Otvorená časť (napr. po prechode v obsahu) – zameranie v menu sa presunie na ňu.
+    pub fn nastav_aktivnu(&mut self, id: T) -> Option<Obdlznik> {
+        if self.aktivna == id {
+            return None;
+        }
+        self.aktivna = id;
+        if !self.v_menu
+            && let Some(i) = self.polozky.iter().position(|p| p.id == id)
+        {
+            self.zamerana = i;
+        }
+        Some(self.oblast())
+    }
+
+    /// Zameranie do menu (`true`, napr. ◀ na ľavom okraji obsahu) alebo von (`false`).
+    pub fn zameraj(&mut self, v_menu: bool) -> Option<Obdlznik> {
+        if self.v_menu == v_menu {
+            return None;
+        }
+        self.v_menu = v_menu;
+        if v_menu && let Some(i) = self.polozky.iter().position(|p| p.id == self.aktivna) {
+            self.zamerana = i;
+        }
+        Some(self.oblast())
+    }
+
+    /// Oblasť menu na obrazovke (pri ikonách aj s bublinou mena).
+    pub fn oblast(&self) -> Obdlznik {
+        if self.uzke && self.rozbalene {
+            // menu nad obsahom stlmí celú obrazovku
+            return Obdlznik::novy(0.0, 0.0, 1920.0, H);
+        }
+        let sirka = self.sirka_s_nazvami().max(self.sirka() + self.sirka_mien + 80.0) + 40.0;
+        Obdlznik::novy(0.0, 0.0, sirka, H)
+    }
+
+    /// Obdĺžnik položky `i` na obrazovke (prepínač = `polozky.len()`).
+    pub fn polozka(&self, i: usize) -> Obdlznik {
+        let r = |b: f32| self.stupnica.rozmer(b);
+        let h = self.vyska_polozky();
+        let w = self.sirka_polozky();
+        let (krok, skupina_medzera, okraj) = (h + r(4.0), r(28.0), r(10.0));
+        let dolne_od = self.polozky.iter().position(|p| p.dole).unwrap_or(self.polozky.len());
+        if i < dolne_od {
+            // horné skupiny zhora
+            let mut y = TV_OKRAJ_Y + okraj;
+            for j in 0..i {
+                y += krok;
+                if self.polozky[j + 1].skupina != self.polozky[j].skupina {
+                    y += skupina_medzera + 2.0 * okraj;
+                }
+            }
+            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+        } else {
+            // dolná skupina a prepínač zdola
+            let od_konca = self.polozky.len() - i;
+            let y = H - TV_OKRAJ_Y - okraj - h - od_konca as f32 * krok;
+            Obdlznik::novy(TV_OKRAJ_X, y, w, h)
+        }
+    }
+
+    /// Podložky skupín: (horný, dolný okraj) na obrazovke.
+    fn podlozky(&self) -> Vec<(f32, f32)> {
+        let okraj = self.stupnica.rozmer(10.0);
+        let mut v: Vec<(f32, f32)> = Vec::new();
+        let n = self.pocet();
+        let mut od = 0;
+        for i in 1..=n {
+            let koniec = i == n || {
+                let (a, b) = (self.polozky.get(i - 1), self.polozky.get(i));
+                match (a, b) {
+                    (Some(a), Some(b)) => a.skupina != b.skupina || a.dole != b.dole,
+                    // prepínač: k dolnej skupine, inak samostatne
+                    (Some(a), None) => !a.dole,
+                    _ => false,
+                }
+            };
+            if koniec {
+                let (h, d) = (self.polozka(od), self.polozka(i - 1));
+                v.push((h.y - okraj, d.y + d.h + okraj));
+                od = i;
+            }
+        }
+        v
+    }
+
+    /// Položka na súradniciach (myš).
+    pub fn na_bode(&self, x: f32, y: f32) -> Option<usize> {
+        (0..self.pocet()).find(|&i| {
+            let o = self.polozka(i);
+            x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h
+        })
+    }
+
+    fn text(&self, j: Jazyk, i: usize) -> &'static str {
+        match self.polozky.get(i) {
+            Some(p) => texty::text(j, p.kluc),
+            None => texty::text(j, if self.rozbalene { "menu.zbalit" } else { "menu.rozbalit" }),
+        }
+    }
+
+    fn ikona(&self, i: usize) -> Ikona {
+        match self.polozky.get(i) {
+            Some(p) => p.ikona,
+            None if self.rozbalene => Ikona::Zbalit,
+            None => Ikona::Rozbalit,
+        }
+    }
+
+    /// OK na položke `i`.
+    fn stlac(&mut self, i: usize) -> OdozvaMenu<T> {
+        match self.polozky.get(i) {
+            Some(p) => {
+                self.aktivna = p.id;
+                OdozvaMenu { prikaz: Some(PrikazMenu::Otvor(p.id)), prekresli: Some(self.oblast()) }
+            }
+            None => {
+                // prepínač: menu zmení šírku – obsah sa posunie, prekreslí sa celá obrazovka
+                self.rozbalene = !self.rozbalene;
+                OdozvaMenu {
+                    prikaz: Some(PrikazMenu::Rozbalene(self.rozbalene)),
+                    prekresli: Some(Obdlznik::novy(0.0, 0.0, 1920.0, H)),
+                }
+            }
+        }
+    }
+
+    /// Odozva na udalosť (menu musí byť zamerané – `zameraj(true)`; myš ho zameria sama).
+    pub fn udalost(&mut self, u: UdalostMenu) -> OdozvaMenu<T> {
+        let n = self.pocet();
+        let pred = (self.zamerana, self.v_menu);
+        match u {
+            UdalostMenu::Kluc(k) => {
+                if !self.v_menu {
+                    return OdozvaMenu::default();
+                }
+                match k {
+                    Kluc::Hore if self.zamerana > 0 => self.zamerana -= 1,
+                    Kluc::Dole if self.zamerana + 1 < n => self.zamerana += 1,
+                    Kluc::Ok => return self.stlac(self.zamerana),
+                    Kluc::Vpravo => {
+                        self.v_menu = false;
+                        return OdozvaMenu {
+                            prikaz: Some(PrikazMenu::DoObsahu),
+                            prekresli: Some(self.oblast()),
+                        };
+                    }
+                    Kluc::Spat => return OdozvaMenu { prikaz: Some(PrikazMenu::Spat), prekresli: None },
+                    k if crate::zoznam::je_skok(k) => {
+                        let mena: Vec<&str> = (0..n).map(|i| self.text(Jazyk::Sk, i)).collect();
+                        match crate::zoznam::skok(mena, self.zamerana, k) {
+                            Some(i) => self.zamerana = i,
+                            None => return OdozvaMenu::default(),
+                        }
+                    }
+                    k if crate::zoznam::je_presun(k) => match crate::zoznam::presun(k, self.zamerana, n, n) {
+                        Some(i) => self.zamerana = i,
+                        None => return OdozvaMenu::default(),
+                    },
+                    _ => return OdozvaMenu::default(),
+                }
+            }
+            UdalostMenu::Mys(m) => match m {
+                Mys::Pohyb { x, y } => match self.na_bode(x, y) {
+                    Some(i) => {
+                        self.zamerana = i;
+                        self.v_menu = true;
+                    }
+                    None => return OdozvaMenu::default(),
+                },
+                Mys::Stlacenie { x, y } => match self.na_bode(x, y) {
+                    Some(i) => {
+                        self.zamerana = i;
+                        self.v_menu = true;
+                        return self.stlac(i);
+                    }
+                    None => return OdozvaMenu::default(),
+                },
+                Mys::Koliesko { riadky } if self.v_menu && riadky != 0 => {
+                    let z = self.zamerana as i64 + riadky.signum() as i64;
+                    if z < 0 || z >= n as i64 {
+                        return OdozvaMenu::default();
+                    }
+                    self.zamerana = z as usize;
+                }
+                _ => return OdozvaMenu::default(),
+            },
+        }
+        if (self.zamerana, self.v_menu) == pred {
+            return OdozvaMenu::default();
+        }
+        OdozvaMenu { prikaz: None, prekresli: Some(self.oblast()) }
+    }
+
+    /// Nakreslí menu na obrazovku `k` (obrazovka aplikácie, ktorú hostiteľ práve nakreslil; jej obsah začína za
+    /// [`LaveMenu::sirka`]).
+    pub fn kresli_na(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let w = self.sirka_polozky();
+        let x = TV_OKRAJ_X - r(10.0);
+        let pw = w + 2.0 * r(10.0);
+        // málo miesta a zamerané menu s názvami: menu je nad obsahom – podklad cez celú výšku, obsah stlmený
+        if self.uzke && self.s_nazvami() {
+            let sw = self.sirka_s_nazvami() - r(16.0);
+            k.obdlznik_a(sw, 0.0, 1920.0 - sw, H, 0.0, 0x000000, if t.tmava { 140.0 } else { 100.0 });
+            k.tien_mimo(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, 0.0, 36.0, if t.tmava { 120 } else { 60 });
+            k.obdlznik(-40.0, -40.0, sw + 40.0, H + 80.0, 40.0, t.okolie);
+            k.lem_svetla(
+                -40.0,
+                -40.0,
+                sw + 40.0,
+                H + 80.0,
+                40.0,
+                1.5,
+                0xFFFFFF,
+                if t.tmava { 50 } else { 140 },
+            );
+        }
+        // podložky skupín: sklo s lemom svetla a jemným tieňom
+        for (y0, y1) in self.podlozky() {
+            k.tien(x, y0, pw, y1 - y0, R_VELKE + r(6.0), 18.0, t.tien.max(3));
+            k.obdlznik(x, y0, pw, y1 - y0, R_VELKE + r(6.0), zmiesaj(t.okolie, t.plocha, 210));
+            k.lem_svetla(x, y0, pw, y1 - y0, R_VELKE + r(6.0), 1.5, 0xFFFFFF, if t.tmava { 50 } else { 140 });
+        }
+        let zam = self.v_menu.then_some(self.zamerana);
+        for i in 0..self.pocet() {
+            let o = self.polozka(i);
+            let aktivna = self.polozky.get(i).is_some_and(|p| p.id == self.aktivna);
+            let zamerana = zam == Some(i);
+            let rp = R_VELKE;
+            if zamerana {
+                k.obdlznik(o.x, o.y, o.w, o.h, rp, zmiesaj(t.plocha_vyssia, t.akcent, 70));
+            } else if aktivna {
+                k.obdlznik(o.x, o.y, o.w, o.h, rp, zmiesaj(t.plocha, t.akcent, 55));
+            }
+            let farba = if zamerana {
+                t.text
+            } else if aktivna {
+                t.akcent_v_texte
+            } else {
+                t.text_druhy
+            };
+            let is = o.h * 0.5;
+            let ix = if self.s_nazvami() { o.x + r(16.0) } else { o.x + (o.w - is) / 2.0 };
+            k.ikona(self.ikona(i), ix, o.y + (o.h - is) / 2.0, is, farba);
+            if self.s_nazvami() {
+                let tx = ix + is + r(16.0);
+                let text = skrat(k, self.text(j, i), o.x + o.w - r(12.0) - tx, st.text);
+                k.text(&text, tx, zakladna_v_strede(o.y, o.h, st.text), st.text, farba);
+            }
+            if zamerana {
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, rp);
+            }
+        }
+        // bublina s menom zameranej položky (len ikony)
+        if !self.s_nazvami()
+            && let Some(i) = zam
+        {
+            let o = self.polozka(i);
+            let txt = self.text(j, i);
+            let bh = st.text.velkost * (1.0 - 2.0 * DOLE) + r(20.0);
+            let bw = k.sirka(txt, st.text) + 2.0 * r(18.0);
+            let bx = o.x + o.w + r(10.0) + r(18.0);
+            let by = (o.y + (o.h - bh) / 2.0).clamp(TV_OKRAJ_Y, H - TV_OKRAJ_Y - bh);
+            k.tien(bx, by, bw, bh, bh / 2.0, 16.0, t.tien.max(4));
+            k.obdlznik(bx, by, bw, bh, bh / 2.0, t.plocha_vyssia);
+            k.lem_svetla(bx, by, bw, bh, bh / 2.0, 1.5, 0xFFFFFF, if t.tmava { 60 } else { 150 });
+            k.text(txt, bx + r(18.0), zakladna_v_strede(by, bh, st.text), st.text, t.text);
+        }
+    }
+}

@@ -117,12 +117,23 @@ fn rozloz(st: &StupnicaTv, serial: bool) -> Rozlozenie {
     Rozlozenie { plagat, sirka, popis, dole_y, riadok_dielu }
 }
 
+/// Údaj v riadku pod názvom, ktorý dáva iná obrazovka (detail doplnku): text od zdroja alebo hodnotenie 0–10.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Udaj {
+    Text(String),
+    Hodnotenie(f32),
+}
+
 /// Detail filmu alebo seriálu IPTV.
 #[derive(Debug, Clone)]
 pub struct DetailVod {
     stupnica: StupnicaTv,
     roz: Rozlozenie,
     u: UdajeDetailuVod,
+    /// riadok údajov namiesto roka, dĺžky, žánru a hodnotenia z `u` (detail doplnku – roky a dĺžka textom)
+    udaje: Option<Vec<Udaj>>,
+    /// diely bez čísla série – záložka „Diely“ namiesto „Špeciály“
+    bez_serii: bool,
     plagat: Option<Plagat>,
     plagat_ziadany: bool,
     zona: ZonaDetailuVod,
@@ -139,6 +150,8 @@ impl DetailVod {
             stupnica: st,
             roz: rozloz(&st, serial),
             u,
+            udaje: None,
+            bez_serii: false,
             plagat: None,
             plagat_ziadany: false,
             zona: if serial { ZonaDetailuVod::Diely } else { ZonaDetailuVod::Prehrat },
@@ -146,6 +159,13 @@ impl DetailVod {
             diel_i: 0,
             prvy_diel: 0,
         }
+    }
+
+    /// Riadok údajov a záložka dielov pre detail doplnku (`tv::doplnky::DetailDoplnku`).
+    pub(crate) fn pre_doplnok(mut self, udaje: Vec<Udaj>, bez_serii: bool) -> DetailVod {
+        self.udaje = Some(udaje);
+        self.bez_serii = bez_serii;
+        self
     }
 
     pub fn stupnica(&self) -> &StupnicaTv {
@@ -170,6 +190,12 @@ impl DetailVod {
     }
 
     /// Plagát treba (raz).
+    /// Šírka plagátu v bodoch (hostiteľ ho pýta v tejto šírke × mierka režimu); `None` – plagát sa nekreslí
+    /// (veľké písmo).
+    pub fn sirka_plagatu(&self) -> Option<u32> {
+        self.roz.plagat.map(|o| o.w.ceil() as u32)
+    }
+
     pub fn potrebny_plagat(&mut self) -> bool {
         if !self.u.plagat || self.plagat.is_some() || self.plagat_ziadany || self.roz.plagat.is_none() {
             return false;
@@ -253,6 +279,19 @@ impl DetailVod {
                     self.posun();
                     OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
                 }
+                // H41: o stranu (CH±, Page Up / Page Down – diely na obrazovke) a prvý / posledný diel
+                // (Home / End) – `tv::zoznam`
+                (ZonaDetailuVod::Diely, k) if crate::zoznam::je_presun(k) => {
+                    let n = self.diely().len();
+                    match crate::zoznam::presun(k, self.diel_i, n, self.dielov_na_obrazovke()) {
+                        Some(i) if i != self.diel_i => {
+                            self.diel_i = i;
+                            self.posun();
+                            OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
+                        }
+                        _ => nic,
+                    }
+                }
                 (ZonaDetailuVod::Diely, Kluc::Ok) => match self.diely().get(self.diel_i) {
                     Some(d) => OdozvaDetailuVod {
                         prikaz: Some(PrikazDetailuVod::PrehrajDiel(d.id.clone())),
@@ -273,8 +312,10 @@ impl DetailVod {
         OdozvaDetailuVod { prikaz: None, prekresli: self.oblast_dole() }
     }
 
-    fn text_sezony(j: Jazyk, s: u32) -> String {
-        if s == 0 {
+    fn text_sezony(&self, j: Jazyk, s: u32) -> String {
+        if s == 0 && self.bez_serii {
+            texty::text(j, "doplnky.detail.diely").to_string()
+        } else if s == 0 {
             texty::text(j, "s3.detail.specialy").to_string()
         } else {
             texty::text_s(j, "s3.detail.sezona", &[("n", &s.to_string())])
@@ -335,7 +376,16 @@ impl DetailVod {
             + HORE * st.text.velkost
             + r(12.0);
         let mut udaje: Vec<String> = Vec::new();
-        if let Some(rok) = self.u.rok {
+        for u in self.udaje.iter().flatten() {
+            match u {
+                Udaj::Text(t) if !t.trim().is_empty() => udaje.push(t.trim().to_string()),
+                Udaj::Text(_) => {}
+                Udaj::Hodnotenie(h) => {
+                    udaje.push(format!("{}/10", orchidea_lokalizacia::cislo(f64::from(*h), 1, j)))
+                }
+            }
+        }
+        if let (None, Some(rok)) = (&self.udaje, self.u.rok) {
             udaje.push(rok.to_string());
         }
         if let Some(m) = self.u.trvanie_min.filter(|&m| m > 0) {
@@ -408,7 +458,7 @@ impl DetailVod {
             let mut sx = so.x;
             let mut vidno = false;
             for i in od..self.u.sezony.len() {
-                let w = k.sirka(&Self::text_sezony(j, self.u.sezony[i]), st.text) + 2.0 * r(24.0);
+                let w = k.sirka(&self.text_sezony(j, self.u.sezony[i]), st.text) + 2.0 * r(24.0);
                 if sx + w > so.x + so.w {
                     break;
                 }
@@ -423,7 +473,7 @@ impl DetailVod {
             od += 1;
         }
         for i in od..self.u.sezony.len() {
-            let txt = Self::text_sezony(j, self.u.sezony[i]);
+            let txt = self.text_sezony(j, self.u.sezony[i]);
             let w = k.sirka(&txt, st.text) + 2.0 * r(24.0);
             if x + w > so.x + so.w {
                 break;
@@ -456,14 +506,28 @@ impl DetailVod {
             return;
         }
         let n = self.dielov_na_obrazovke();
+        // vpravo miesto na posuvník (náznak, že diely pokračujú – vlastník 5. 12.)
+        let pw = r(prvky_tv::SIRKA_POSUVNIKA);
+        let sw = so.w - pw - r(16.0);
+        prvky_tv::posuvnik(
+            k,
+            t,
+            so.x + so.w - pw,
+            y0,
+            pw,
+            n as f32 * ro.riadok_dielu - r(6.0),
+            self.prvy_diel as f32,
+            n as f32,
+            diely.len() as f32,
+        );
         for (riadok, (i, d)) in diely.iter().enumerate().skip(self.prvy_diel).take(n).enumerate() {
             let y = y0 + riadok as f32 * ro.riadok_dielu;
             let h = ro.riadok_dielu - r(6.0);
             let zamerany = self.zona == ZonaDetailuVod::Diely && i == self.diel_i;
             let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha };
-            k.obdlznik(so.x, y, so.w, h, r(12.0), fill);
+            k.obdlznik(so.x, y, sw, h, r(12.0), fill);
             let z = zakladna_v_strede(y, h, st.text);
-            let vpravo = so.x + so.w - r(24.0);
+            let vpravo = so.x + sw - r(24.0);
             let mut koniec = vpravo;
             if let Some(m) = d.trvanie_min.filter(|&m| m > 0) {
                 let dl = Self::dlzka(j, m);
@@ -475,7 +539,7 @@ impl DetailVod {
             let txt = skrat(k, &format!("{cislo}{}", d.meno), koniec - so.x - r(24.0), st.text);
             k.text(&txt, so.x + r(24.0), z, st.text, t.text);
             if zamerany {
-                prvky_tv::zameranie(k, t, so.x, y, so.w, h, r(12.0));
+                prvky_tv::zameranie(k, t, so.x, y, sw, h, r(12.0));
             }
         }
     }

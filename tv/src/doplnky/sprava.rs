@@ -176,6 +176,8 @@ pub struct SpravaDoplnkov {
     prvy: usize,
     /// hlásenie pod zoznamom (chyba obnovy, uloženia)
     hlasenie: Option<ChybaDoplnku>,
+    /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
+    lavy: f32,
 }
 
 impl std::fmt::Debug for SpravaDoplnkov {
@@ -198,6 +200,7 @@ impl SpravaDoplnkov {
             riadok,
             prvy: 0,
             hlasenie: None,
+            lavy: TV_OKRAJ_X,
         }
     }
 
@@ -453,6 +456,18 @@ impl SpravaDoplnkov {
                         self.posun();
                         s(None, self.oblast_zoznamu())
                     }
+                    // H41: o stranu (CH±, Page Up / Page Down – riadky na obrazovke) a prvý / posledný riadok
+                    // (Home / End; prvý je Pridať doplnok) – `tv::zoznam`
+                    k if crate::zoznam::je_presun(k) => {
+                        match crate::zoznam::presun(k, self.riadok, n, self.riadkov_na_obrazovke()) {
+                            Some(i) if i != self.riadok => {
+                                self.riadok = i;
+                                self.posun();
+                                s(None, self.oblast_zoznamu())
+                            }
+                            _ => None,
+                        }
+                    }
                     Kluc::Ok if self.riadok == 0 => {
                         self.hlasenie = None;
                         self.stav =
@@ -467,6 +482,19 @@ impl SpravaDoplnkov {
                         s(None, Self::cela())
                     }
                     Kluc::Spat => s(Some(PrikazDoplnkov::Zavriet), None),
+                    // napísané písmeno skočí na ďalší doplnok, ktorý ním začína (vlastník 6. 12., `tv::zoznam`);
+                    // riadok 0 je Pridať doplnok
+                    k if crate::zoznam::je_skok(k) && !self.doplnky.is_empty() => {
+                        let od = self.riadok.checked_sub(1).unwrap_or(self.doplnky.len() - 1);
+                        match crate::zoznam::skok(self.doplnky.iter().map(|d| d.meno.as_str()), od, k) {
+                            Some(i) if i + 1 != self.riadok => {
+                                self.riadok = i + 1;
+                                self.posun();
+                                s(None, self.oblast_zoznamu())
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 }
             }
@@ -484,7 +512,7 @@ impl SpravaDoplnkov {
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        let (x0, x1) = (TV_OKRAJ_X, W - TV_OKRAJ_X);
+        let (x0, x1) = (self.lavy, W - TV_OKRAJ_X);
         let sirka = x1 - x0;
         // okno (akcie, potvrdenie, pridávam, poškodený zoznam) stojí samo – zoznam ani nadpis sa pod ním nekreslia
         let okno = !matches!(self.stav, Stav::Zoznam);
@@ -588,6 +616,11 @@ impl SpravaDoplnkov {
             _ => {}
         }
         k
+    }
+
+    /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
+    pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.lavy = x.max(TV_OKRAJ_X);
     }
 
     /// Okno v strede: text (najviac 3 riadky) a tlačidlá pod sebou (prvé zamerané, `zamerane` = index).

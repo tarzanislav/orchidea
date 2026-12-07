@@ -21,6 +21,9 @@ pub enum Kluc {
     /// o stranu vyššie / nižšie v zozname (CH+ / CH−, Page Up / Page Down)
     StranaHore,
     StranaDole,
+    /// prvá / posledná položka zoznamu alebo mriežky (Home / End na klávesnici; H41)
+    Zaciatok,
+    Koniec,
     /// číslica 0–9 na ovládači (v zoznamoch skok na písmeno ako na klávesnici telefónu: 2 = a b c …)
     Cislica(u8),
     /// napísaný znak (USB klávesnica, číslice ovládača písané ako v SMS – prevod robí hostiteľ); len v poliach
@@ -28,6 +31,20 @@ pub enum Kluc {
     Znak(char),
     /// zmazať posledný znak (Backspace)
     Zmaz,
+}
+
+/// Udalosť myši na obrazovke TV (súradnice v bodoch 1920 × 1080, pri 4K prepočíta hostiteľ) – KLÍČ ju prepošle
+/// z evdev (A, H39) obrazovke, ktorá ju vie spracovať (zatiaľ Moje zoznamy servera médií).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mys {
+    /// kurzor sa pohol – prvok pod ním dostane zameranie (pri ťahaní posuvníka posun)
+    Pohyb { x: f32, y: f32 },
+    /// ľavé tlačidlo stlačené (na prvku = OK, na posuvníku = začiatok ťahania)
+    Stlacenie { x: f32, y: f32 },
+    /// ľavé tlačidlo pustené (koniec ťahania)
+    Pustenie { x: f32, y: f32 },
+    /// koliesko – kladné nadol, v riadkoch (jeden zárez = 1)
+    Koliesko { riadky: i32 },
 }
 
 /// Miestny čas (z hodín systému, SNTP).
@@ -96,8 +113,9 @@ pub enum DruhZdroja {
 }
 
 impl DruhZdroja {
-    pub const VSETKY: [DruhZdroja; 4] =
-        [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::DomacaSiet, DruhZdroja::Stiahnute];
+    /// Zdroje na Domove. Domáca sieť (server médií) má vlastnú dlaždicu a riadok v Nastaveniach – v Zdrojoch už
+    /// nie je (jedna cesta, vlastník 6. 12.; F d6581ce); variant ostáva pre hostiteľa.
+    pub const VSETKY: [DruhZdroja; 3] = [DruhZdroja::UsbKluc, DruhZdroja::Karta, DruhZdroja::Stiahnute];
 
     /// Ikona zdroja.
     pub fn ikona(self) -> Aplikacia {
@@ -125,29 +143,6 @@ pub struct UdajeDomova {
     pub zdroje: Vec<(DruhZdroja, bool)>,
     /// nainštalované aplikácie v poradí na Domove (bez „Všetky“ – tú pridá obrazovka)
     pub aplikacie: Vec<Aplikacia>,
-    /// H37 (A, 6. 12. 2026): aplikácia hybridného obrazu – dlaždica [`Aplikacia::Doplnok`] (súkromný doplnok
-    /// vlastníka S2) s menom a ikonou z jej balíka na karte; `Some` práve vtedy, keď je dlaždica v `aplikacie`
-    pub aplikacia_hybridu: Option<AplikaciaHybridu>,
-}
-
-/// H37 (A, 6. 12. 2026): meno a ikona aplikácie hybridného obrazu pre dlaždicu [`Aplikacia::Doplnok`] – KLÍČ ich
-/// berie len z balíka aplikácie na karte (súbor `.desktop`: `Name`/`Name[jazyk]`, `Icon` → PNG podľa Icon Theme
-/// Specification). **Súkromné:** meno ani ikona nejdú do záznamu (`{:?}` ukáže len áno/nie a rozmer ikony).
-/// `OK` na dlaždici vráti `Akcia::Spusti(Aplikacia::Doplnok)`.
-#[derive(Clone, PartialEq, Default)]
-pub struct AplikaciaHybridu {
-    /// meno aplikácie v jazyku Domova; `None` = ešte nie je známe (balík sa ešte nerozbalil) – všeobecné meno
-    pub meno: Option<String>,
-    /// ikona: body 0xAARRGGBB po riadkoch (alfa nenásobená farbou), šírka, výška – najviac 256 × 256;
-    /// `None` = všeobecná ikona doplnku
-    pub ikona: Option<(Vec<u32>, usize, usize)>,
-}
-
-impl std::fmt::Debug for AplikaciaHybridu {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ikona = self.ikona.as_ref().map(|(_, w, h)| format!("{w}×{h}"));
-        write!(f, "AplikaciaHybridu {{ meno: {}, ikona: {ikona:?} }}", self.meno.is_some())
-    }
 }
 
 /// Počasie na Domove.

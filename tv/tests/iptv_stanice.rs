@@ -38,6 +38,7 @@ fn udaje() -> UdajeStanic {
             },
             skupina: Some(SKUPINY[i % 5].into()),
             logo: i % 3 != 2,
+            archiv: i % 4 == 0,
         })
         .collect();
     UdajeStanic {
@@ -47,6 +48,8 @@ fn udaje() -> UdajeStanic {
         oblubene: vec![3, 10],
         posledna: Some(10),
         vod: true,
+        menu_rozbalene: false,
+        historia: Vec::new(),
     }
 }
 
@@ -129,6 +132,76 @@ fn start_skupiny_prehratie_a_oblubene() {
     assert!(o.stanice().is_empty());
     assert_eq!(o.zameranie().0, ZonaStanic::Skupiny);
     assert_eq!(k(&mut o, Kluc::Spat).prikaz, Some(PrikazStanic::Zavriet));
+}
+
+/// H41 (vlastník 6. 12.): v staniciach Page Up / Page Down (CH±) o viditeľnú stranu (nie o 1), Home / End =
+/// prvá / posledná stanica; v skupinách rovnako; na kraji nič.
+#[test]
+fn strana_zaciatok_koniec() {
+    let mut o = ZoznamStanic::nova(StupnicaTv::REFERENCNA, udaje());
+    k(&mut o, Kluc::Vlavo);
+    k(&mut o, Kluc::Dole);
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie(), (ZonaStanic::Stanice, Some(PolozkaSkupin::Vsetky), Some(0)));
+    let strana = o.viditelne().len();
+    assert!(strana > 1);
+    assert!(k(&mut o, Kluc::StranaDole).prekresli.is_some());
+    assert_eq!(o.zameranie().2, Some(strana), "o viditeľnú stranu");
+    assert!(o.viditelne().contains(&strana));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(o.zameranie().2, Some(0));
+    assert_eq!(k(&mut o, Kluc::StranaHore), OdozvaStanic::default(), "na začiatku nič");
+    assert!(k(&mut o, Kluc::Koniec).prekresli.is_some());
+    assert_eq!(o.zameranie().2, Some(59));
+    assert!(o.viditelne().contains(&59));
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaStanic::default());
+    assert_eq!(k(&mut o, Kluc::StranaDole), OdozvaStanic::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.zameranie().2, Some(0));
+    // skupiny: End → posledná, Home → prvá
+    k(&mut o, Kluc::Vlavo);
+    let skupiny = o.polozky_skupin().to_vec();
+    k(&mut o, Kluc::Koniec);
+    assert_eq!(o.zameranie().1, skupiny.last().copied());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.zameranie().1, skupiny.first().copied());
+    assert_eq!(k(&mut o, Kluc::Zaciatok), OdozvaStanic::default());
+}
+
+/// Skok na písmeno v zozname staníc (vlastník 6. 12.): D → Deti, opakované → ďalšia; s = š; číslica je číslo
+/// stanice, nie skok.
+#[test]
+fn skok_na_pismeno_v_staniciach() {
+    let mut o = ZoznamStanic::nova(StupnicaTv::REFERENCNA, udaje());
+    odpovedz(&mut o);
+    k(&mut o, Kluc::Vlavo);
+    // skupina Všetky (všetky stanice v poradí), potom do staníc
+    let vsetky = o.polozky_skupin().iter().position(|p| *p == PolozkaSkupin::Vsetky).unwrap();
+    for _ in 0..20 {
+        if o.zameranie().1 == Some(PolozkaSkupin::Vsetky) {
+            break;
+        }
+        let pos = o.polozky_skupin().iter().position(|p| Some(*p) == o.zameranie().1).unwrap_or(0);
+        let kl = if pos < vsetky { Kluc::Dole } else { Kluc::Hore };
+        k(&mut o, kl);
+    }
+    k(&mut o, Kluc::Ok);
+    k(&mut o, Kluc::Vpravo);
+    let meno =
+        |o: &ZoznamStanic| o.zameranie().2.map(|i| udaje().stanice[i].meno.clone()).unwrap_or_default();
+    let a = k(&mut o, Kluc::Znak('d'));
+    assert!(meno(&o).starts_with("Deti"), "{}", meno(&o));
+    assert!(a.prekresli.is_some());
+    let prva = o.zameranie().2;
+    k(&mut o, Kluc::Znak('D'));
+    assert!(meno(&o).starts_with('D') && o.zameranie().2 != prva, "ďalšia na D: {}", meno(&o));
+    k(&mut o, Kluc::Znak('s'));
+    assert!(
+        meno(&o).starts_with("Správy") || meno(&o).starts_with("Šport") || meno(&o).starts_with("Stanica")
+    );
+    let pred = o.zameranie();
+    assert_eq!(k(&mut o, Kluc::Znak('5')), OdozvaStanic::default(), "číslica nie je skok");
+    assert_eq!(o.zameranie(), pred);
 }
 
 #[test]

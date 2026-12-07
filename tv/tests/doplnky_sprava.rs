@@ -51,6 +51,38 @@ fn k(o: &mut SpravaDoplnkov, kl: Kluc) -> OdozvaDoplnkov {
     o.udalost(UdalostDoplnkov::Kluc(kl))
 }
 
+/// Skok na písmeno v zozname doplnkov (vlastník 6. 12.): D → Domáci server, t → Titulky…; Pridať doplnok sa
+/// preskočí.
+#[test]
+fn skok_na_pismeno() {
+    let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
+    assert!(k(&mut o, Kluc::Znak('d')).prekresli.is_some());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    k(&mut o, Kluc::Znak('t'));
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(2));
+    k(&mut o, Kluc::Znak('V'));
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(1));
+    assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaDoplnkov::default());
+}
+
+/// H41 (vlastník 6. 12.): Home / End = Pridať doplnok / posledný doplnok, Page Up / Page Down (CH±) o stranu.
+#[test]
+fn zaciatok_koniec_strana() {
+    let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(1), "zameraný prvý doplnok");
+    assert!(k(&mut o, Kluc::Koniec).prekresli.is_some());
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    assert_eq!(k(&mut o, Kluc::Koniec), OdozvaDoplnkov::default());
+    assert_eq!(k(&mut o, Kluc::StranaDole), OdozvaDoplnkov::default());
+    k(&mut o, Kluc::Zaciatok);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(0));
+    // krátky zoznam (4 riadky sa zmestia) – strana nadol skončí na poslednom
+    k(&mut o, Kluc::StranaDole);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(3));
+    k(&mut o, Kluc::StranaHore);
+    assert_eq!(o.stav(), StavDoplnkov::Zoznam(0));
+}
+
 #[test]
 fn akcie_poradie_odobratie() {
     let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
@@ -210,55 +242,65 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, SpravaDoplnkov, usize)> {
 #[test]
 fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     let velkosti = if PLNE { VelkostPisma::VSETKY.to_vec() } else { vec![VelkostPisma::Najvacsie] };
+    // televízor pri 05 (95 × 54 cm) vo všetkých jazykoch a témach; 32″ a 55″ (zásada vlastníka 6. 12. 16:46 –
+    // kompozícia pri každej veľkosti písma a viacerých televízoroch) v češtine a téme Noc
+    let televizory: &[(u8, u8)] = if PLNE { &[(95, 54), (71, 40), (121, 68)] } else { &[(95, 54)] };
     let mut chyby = Vec::new();
-    for vp in velkosti {
-        let st = stupnica(vp);
-        let temy: Vec<&Tema> = if PLNE && vp == VelkostPisma::Bezne {
-            TEMY.iter().copied().filter(|t| t.tmava).collect()
-        } else {
-            vec![&NOC]
-        };
-        let stavy = stavy(st);
-        for j in Jazyk::VSETKY {
-            for t in &temy {
-                for (n, o, ramikov) in &stavy {
-                    let meno = format!("{} {} {} {n}", vp.text(), j.kod(), t.meno);
-                    let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
-                    merat_kontrast(true);
-                    let mut kr = o.kresli(&v, 1.0);
-                    merat_kontrast(false);
-                    let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
-                    for m in &merania {
-                        if let Some(min) = pozadovany_kontrast(t, m, true)
-                            && m.najmensi + 1e-6 < min
-                        {
-                            chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+    for &(sw, sh) in televizory {
+        for &vp in &velkosti {
+            let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(sw, sh, vp));
+            let hlavny = (sw, sh) == (95, 54);
+            let temy: Vec<&Tema> = if PLNE && hlavny && vp == VelkostPisma::Bezne {
+                TEMY.iter().copied().filter(|t| t.tmava).collect()
+            } else {
+                vec![&NOC]
+            };
+            let stavy = stavy(st);
+            for j in if hlavny { Jazyk::VSETKY.to_vec() } else { vec![Jazyk::Cs] } {
+                for t in &temy {
+                    for (n, o, ramikov) in &stavy {
+                        let meno = format!("TV {sw}×{sh} {} {} {} {n}", vp.text(), j.kod(), t.meno);
+                        let v = Vzhlad { tema: t, pozadie: PozadieDomova::Farebne, jazyk: j };
+                        merat_kontrast(true);
+                        let mut kr = o.kresli(&v, 1.0);
+                        merat_kontrast(false);
+                        let merania: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                        for m in &merania {
+                            if let Some(min) = pozadovany_kontrast(t, m, true)
+                                && m.najmensi + 1e-6 < min
+                            {
+                                chyby.push(format!("{meno}: „{}“ {:.2} : 1, treba {min}", m.co, m.najmensi));
+                            }
                         }
-                    }
-                    let texty: Vec<&Meranie> =
-                        merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
-                    assert!(!texty.is_empty(), "{meno}: žiadny text");
-                    for m in &texty {
-                        assert!(
-                            v_bezpecnej_ploche(m.x, m.y, m.w, m.h),
-                            "{meno}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
-                            m.co,
-                            m.x,
-                            m.y,
-                            m.w,
-                            m.h
-                        );
-                        assert!(m.velkost + 1e-3 >= st.popis.velkost, "{meno}: „{}“ menší ako popis", m.co);
-                    }
-                    for (i, a) in texty.iter().enumerate() {
-                        for b in &texty[i + 1..] {
-                            let prekryv =
-                                a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-                            assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                        let texty: Vec<&Meranie> =
+                            merania.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                        assert!(!texty.is_empty(), "{meno}: žiadny text");
+                        for m in &texty {
+                            assert!(
+                                v_bezpecnej_ploche(m.x, m.y, m.w, m.h),
+                                "{meno}: „{}“ mimo bezpečnej plochy ({:.0}, {:.0}, {:.0} × {:.0})",
+                                m.co,
+                                m.x,
+                                m.y,
+                                m.w,
+                                m.h
+                            );
+                            assert!(
+                                m.velkost + 1e-3 >= st.popis.velkost,
+                                "{meno}: „{}“ menší ako popis",
+                                m.co
+                            );
                         }
-                    }
-                    if PLNE && t.meno == NOC.meno && j == Jazyk::Sk {
-                        assert_eq!(ramiky(&kr.p, t.zameranie), *ramikov, "{meno}: rámikov zamerania");
+                        for (i, a) in texty.iter().enumerate() {
+                            for b in &texty[i + 1..] {
+                                let prekryv =
+                                    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                                assert!(!prekryv, "{meno}: „{}“ sa prekrýva s „{}“", a.co, b.co);
+                            }
+                        }
+                        if PLNE && t.meno == NOC.meno && j == Jazyk::Sk {
+                            assert_eq!(ramiky(&kr.p, t.zameranie), *ramikov, "{meno}: rámikov zamerania");
+                        }
                     }
                 }
             }
@@ -306,6 +348,43 @@ fn prekreslenie_len_zmien() {
                 }
             }
             pred = po;
+        }
+    }
+}
+
+/// S ľavým menu Doplnkov: zoznam doplnkov za menu – žiadny text pod menu, bezpečná plocha, prekrytie.
+#[test]
+fn s_lavym_menu() {
+    use orchidea_tv::doplnky::{CastDoplnkov, menu_doplnkov};
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        let st = stupnica(vp);
+        for rozbalene in [false, true] {
+            let m = menu_doplnkov(st, CastDoplnkov::Spravovat, rozbalene);
+            let mut o = SpravaDoplnkov::nova(st, doplnky());
+            o.nastav_lavy_okraj(m.sirka());
+            for j in Jazyk::VSETKY {
+                let meno = format!("{} {} názvy {rozbalene}", vp.text(), j.kod());
+                let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+                merat_kontrast(true);
+                let mut kr = o.kresli(&v, 1.0);
+                merat_kontrast(false);
+                let obsah: Vec<Meranie> = kr.merania.take().unwrap_or_default();
+                let texty: Vec<&Meranie> =
+                    obsah.iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect();
+                assert!(texty.len() >= 3, "{meno}");
+                for t in &texty {
+                    assert!(t.x >= m.sirka() - 0.5, "{meno}: „{}“ pod menu", t.co);
+                    assert!(t.x + t.w <= 1920.0 - TV_OKRAJ_X + 0.5, "{meno}: „{}“ mimo", t.co);
+                }
+                for (i, a) in texty.iter().enumerate() {
+                    for b in &texty[i + 1..] {
+                        let prekryv =
+                            a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+                        assert!(!prekryv, "{meno}: „{}“ cez „{}“", a.co, b.co);
+                    }
+                }
+                m.kresli_na(&mut kr, &v);
+            }
         }
     }
 }

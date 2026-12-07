@@ -71,6 +71,8 @@ fn k(o: &mut DetailVod, kl: Kluc) -> OdozvaDetailuVod {
 fn film_a_serial() {
     let mut f = DetailVod::novy(StupnicaTv::REFERENCNA, film());
     assert!(!f.je_serial());
+    // šírka plagátu pre hostiteľa (pýta ho v nej × mierka)
+    assert!(f.sirka_plagatu().is_some_and(|w| w > 100 && w < 600), "{:?}", f.sirka_plagatu());
     assert_eq!(f.zameranie().0, ZonaDetailuVod::Prehrat);
     assert!(f.potrebny_plagat());
     assert!(!f.potrebny_plagat(), "raz");
@@ -98,6 +100,27 @@ fn film_a_serial() {
         k(&mut s, Kluc::Vpravo);
     }
     assert_eq!(s.zameranie().1, Some(0));
+}
+
+/// H41 (vlastník 6. 12.): v dieloch Home / End = prvý / posledný diel sezóny, Page Up / Page Down (CH±) o stranu.
+#[test]
+fn diely_zaciatok_koniec_strana() {
+    let mut s = DetailVod::novy(StupnicaTv::REFERENCNA, serial());
+    k(&mut s, Kluc::Hore);
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Dole);
+    assert_eq!(s.zameranie(), (ZonaDetailuVod::Diely, Some(2), Some("2-1")));
+    assert!(k(&mut s, Kluc::Koniec).prekresli.is_some());
+    assert_eq!(s.zameranie().2, Some("2-12"));
+    assert_eq!(k(&mut s, Kluc::Koniec), OdozvaDetailuVod::default());
+    k(&mut s, Kluc::Zaciatok);
+    assert_eq!(s.zameranie().2, Some("2-1"));
+    k(&mut s, Kluc::StranaDole);
+    let z = s.zameranie().2.unwrap();
+    assert!(z != "2-1" && z != "2-2", "o stranu: {z}");
+    k(&mut s, Kluc::StranaHore);
+    assert_eq!(s.zameranie().2, Some("2-1"));
+    assert_eq!(k(&mut s, Kluc::StranaHore), OdozvaDetailuVod::default(), "na začiatku nič (nie do sezón)");
 }
 
 fn v_bezpecnej_ploche(x: f32, y: f32, w: f32, h: f32) -> bool {

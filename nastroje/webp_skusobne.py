@@ -127,6 +127,8 @@ def main():
     uloz_stratovy(obraz_stratovy(40, 30, 17, "sum"), "stratovy_alfa_sum.webp", ciel, quality=50, method=3)
     uloz_stratovy(obraz_stratovy(57, 43, 18, "schody"), "stratovy_alfa_schody.webp", ciel, quality=80, method=4)
     uloz_stratovy(obraz_stratovy(70, 52, 19, "schody"), "stratovy_alfa_schody6.webp", ciel, quality=60, method=6)
+    # väčší obraz (plagát): viac radov makroblokov, segmenty a slučkový filter na mnohých hranách
+    uloz_stratovy(obraz_stratovy(160, 240, 20), "stratovy_plagat.webp", ciel, quality=75, method=4)
 
 
 main()

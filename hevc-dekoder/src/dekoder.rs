@@ -118,6 +118,8 @@ pub struct Dekoder {
     cakat_na_irap: bool,
     /// značka paketu práve spracúvanej jednotky NAL ([`Dekoder::nal_s_id`])
     id_paketu: Option<u64>,
+    /// nedekódovať obrazy, na ktoré sa nič neodkazuje ([`Dekoder::preskakuj_nereferencne`])
+    preskakovat_nereferencne: bool,
     vystup: Vec<Arc<DekodovanyObraz>>,
     geometria: Option<(Pps, Sps, Arc<Geometria>)>,
     faktory: Option<(Pps, Sps, Arc<FaktorySkalovania>)>,
@@ -213,6 +215,7 @@ impl Dekoder {
             preskakuje: false,
             cakat_na_irap: false,
             id_paketu: None,
+            preskakovat_nereferencne: false,
             vystup: Vec::new(),
             geometria: None,
             faktory: None,
@@ -233,6 +236,14 @@ impl Dekoder {
         let mut d = Self::novy();
         (d.overovat_odtlacky, d.cakat_na_irap) = (false, true);
         d
+    }
+
+    /// Prehrávač nestíha: obrazy, na ktoré sa žiadny iný obraz neodkazuje (sub-layer non-reference – typ `*_N`
+    /// v najvyššej časovej podvrstve SPS), sa nedekódujú ani nevydajú. Ostatné obrazy ostanú bitovo presné (na
+    /// vynechané sa podľa 8.3.1 a 8.3.2 nič neodkazuje). Pri x265 bez časových podvrstiev ≈ polovica obrazov.
+    /// Dá sa zapnúť a vypnúť kedykoľvek (platí od ďalšieho obrazu).
+    pub fn preskakuj_nereferencne(&mut self, ano: bool) {
+        self.preskakovat_nereferencne = ano;
     }
 
     /// Preskakovať obrazy pred prvým IRAP (predvolene len [`Dekoder::na_prehravanie`]).
@@ -387,6 +398,16 @@ impl Dekoder {
         if prvy {
             let (sps, pps) = self.sady.pre_rez(rez.pps_id)?;
             let (sps, pps) = (sps.clone(), pps.clone());
+            // SLNR (typ *_N, 7.4.2.2) v najvyššej podvrstve: nikto naň neodkazuje a nemení ani prevTid0Pic (8.3.1)
+            if self.preskakovat_nereferencne
+                && h.typ <= 14
+                && h.typ.is_multiple_of(2)
+                && u32::from(h.casova_vrstva) == sps.max_podvrstiev_minus1
+            {
+                self.preskakuje = true;
+                zamkni(&self.spolocne.statistika).preskocene += 1;
+                return Ok(());
+            }
             let z = self.sprava.zacni_obraz(&rez, &sps)?;
             self.hlbky = (sps.bity_jasu, sps.bity_farby);
             let rozmery = (sps.sirka as usize, sps.vyska as usize);
@@ -408,6 +429,7 @@ impl Dekoder {
             let mut obraz =
                 DekodovanyObraz::novy(z.id, z.poc, rozmery.0, rozmery.1, sps.log2_ctb, okno, self.hlbky);
             obraz.id_paketu = self.id_paketu;
+            obraz.popis = crate::popis::PopisObrazu::z_vui(sps.vui.as_ref());
             let ciel = Arc::new(obraz);
             self.dpb.insert(z.id, ciel.clone());
             if let Err(e) = over_profil(&sps, &pps) {
