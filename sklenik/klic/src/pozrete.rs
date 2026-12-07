@@ -188,13 +188,14 @@ pub fn po_odpovedi_zberaca() {
 // Karta: nastavenie a fronta (dva sloty R429)
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Miesto na karte – priečinok `SLEDOVANIE/` (oddiel pripojený len na čas čítania alebo zápisu, ako `S3/`).
+/// Miesto na karte – priečinok `SLEDOVANIE/` (oddiel pripojený len na čas čítania alebo zápisu, ako `S3/`); H76:
+/// `ORCHIDEA/NASTAVENIA/SLEDOVANIE/` na 2. oddiele ([`crate::nastavenia_oddiel`]).
 #[derive(Debug, Clone)]
 pub struct KartaSledovania(pub OddielKarty);
 
 impl MiestoS3 for KartaSledovania {
     fn otvor(&self) -> io::Result<Otvorene> {
-        self.0.otvor_priecinok(PRIECINOK)
+        crate::nastavenia_oddiel::otvor(&self.0, PRIECINOK)
     }
 }
 

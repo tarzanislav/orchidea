@@ -64,13 +64,13 @@ const NAJVIAC_BAJTOV_PLAGATU: usize = 2 << 20;
 /// Šírka loga v bodoch 1920 × 1080 (riadok zoznamu C má logo 16 : 9 výšky riadka; zmenší sa ešte pri kreslení).
 const SIRKA_LOGA: f32 = 200.0;
 
-/// Miesto nastavení IPTV na karte.
+/// Miesto nastavení IPTV na karte – H76: `ORCHIDEA/NASTAVENIA/IPTV/` na 2. oddiele ([`crate::nastavenia_oddiel`]).
 #[derive(Debug, Clone)]
 pub struct MiestoIptv(pub OddielKarty);
 
 impl MiestoS3 for MiestoIptv {
     fn otvor(&self) -> io::Result<Otvorene> {
-        self.0.otvor_priecinok(PRIECINOK_IPTV)
+        crate::nastavenia_oddiel::otvor(&self.0, PRIECINOK_IPTV)
     }
 }
 

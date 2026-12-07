@@ -333,8 +333,9 @@ impl OddielKarty {
 }
 
 impl MiestoS3 for OddielKarty {
+    /// H76: `ORCHIDEA/NASTAVENIA/S3/` na 2. oddiele (prechod zo `S3/`, bez 2. oddielu `S3/` ako doteraz).
     fn otvor(&self) -> io::Result<Otvorene> {
-        self.otvor_priecinok(PRIECINOK_NA_NOSICI)
+        crate::nastavenia_oddiel::otvor(self, PRIECINOK_NA_NOSICI)
     }
 }
 
@@ -445,6 +446,21 @@ impl OddielKarty {
         let _ = sys::odpoj(BOD_PRIPOJENIA);
         Ok(n)
     }
+
+    /// **H76:** každý oddiel karty v poradí zoznamu (ako výber v [`Self::otvor_priecinok`]) na chvíľu pripojí
+    /// a zavolá `f(číslo oddielu, koreň)`; nepripojiteľný oddiel preskočí. Prechod nastavení aplikácií na 2. oddiel
+    /// (`nastavenia_oddiel`).
+    pub fn pre_kazdy_oddiel(&self, f: &mut dyn FnMut(usize, &Path)) -> io::Result<()> {
+        let _zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
+        for (i, o) in self.oddiely.iter().enumerate() {
+            if Self::pripoj(o).is_ok() {
+                f(i, Path::new(BOD_PRIPOJENIA));
+                let _ = sys::odpoj(BOD_PRIPOJENIA);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// H60: spoločný priečinok krabičky na 2. oddiele karty.
@@ -465,9 +481,13 @@ PAMAT\\           vyrovnávacia pamäť – dá sa kedykoľvek zmazať, krabičk
                  120 dní\r
 REGISTER\\        register titulov – TITULY.TXT: jeden riadok na film alebo seriál (TMDB, IMDb, id v S3,\r
                  id v službe sledovania, rok, názov); zdieľajú ho S3, Moje zoznamy, IPTV a doplnky\r
-NASTAVENIA\\      (pripravuje sa) nastavenia aplikácií a inštalácií krabičky\r
+NASTAVENIA\\      nastavenia aplikácií – S3, DOMOV (jazyky, počasie, hlasitosť), IPTV, DOPLNKY,\r
+                 SLEDOVANIE; súbory -1 a -2 sú dva zápisy s kontrolným súčtom (platí novší),\r
+                 APLIKACIA.TXT a IKONA.PNG v S3 a SLEDOVANIE môže dať vlastník; súbory starých\r
+                 priečinkov v koreni oddielov (S3\\, DOMOV\\ …) majú po presune príponu .presunute\r
 \r
-Súbory píše a maže len krabička. Mená počítačov ani adresy serverov sa sem nezapisujú.\r
+Súbory píše a maže len krabička. Mená počítačov sa sem nezapisujú; adresy serverov, tokeny a heslá\r
+sú len v NASTAVENIA (súbory len pre krabičku, nikdy v denníku).\r
 ";
 
 /// H63: opis `ORCHIDEA/CITAJ.TXT` už bol v tomto behu overený (raz za beh – nie pri každom pripojení).
@@ -1489,7 +1509,7 @@ pub fn lave_menu_rozbalene() -> bool {
 
 /// Načíta voľbu ľavého menu z karty (raz po štarte Domova, vo vlákne).
 pub fn nacitaj_lave_menu(o: &OddielKarty) {
-    let Ok(ot) = o.otvor_priecinok(PRIECINOK_DOMOVA) else { return };
+    let Ok(ot) = crate::nastavenia_oddiel::otvor(o, PRIECINOK_DOMOVA) else { return };
     if let Ok(Some(b)) = citaj_slot(ot.priecinok(), SLOT_MENU) {
         let t = String::from_utf8_lossy(&b);
         let h = match t.split_whitespace().collect::<Vec<_>>()[..] {
@@ -1506,7 +1526,7 @@ pub fn uloz_lave_menu(rozbalene: bool) -> io::Result<()> {
     LAVE_MENU.store(if rozbalene { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
     let disk = disk_karty().ok_or_else(|| io::Error::other("karta"))?;
     let o = OddielKarty::spustacieho_disku(&disk)?;
-    let ot = o.otvor_priecinok(PRIECINOK_DOMOVA)?;
+    let ot = crate::nastavenia_oddiel::otvor(&o, PRIECINOK_DOMOVA)?;
     zapis_slot(ot.priecinok(), SLOT_MENU, format!("v1 {}", u8::from(rozbalene)).as_bytes()).map(|_| ())
 }
 

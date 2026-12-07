@@ -159,13 +159,14 @@ fn zapis_slot(priecinok: &Path, udaje: &[u8]) -> io::Result<u64> {
 // Miesto na karte a uloženie zbierky
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Miesto zbierky na karte – priečinok `DOPLNKY/` (oddiel sa pripojí len na čas čítania alebo zápisu, ako `S3/`).
+/// Miesto zbierky na karte – priečinok `DOPLNKY/` (oddiel sa pripojí len na čas čítania alebo zápisu, ako `S3/`);
+/// H76: `ORCHIDEA/NASTAVENIA/DOPLNKY/` na 2. oddiele ([`crate::nastavenia_oddiel`]).
 #[derive(Debug, Clone)]
 pub struct MiestoDoplnkov(pub OddielKarty);
 
 impl MiestoS3 for MiestoDoplnkov {
     fn otvor(&self) -> io::Result<Otvorene> {
-        self.0.otvor_priecinok(PRIECINOK_DOPLNKOV)
+        crate::nastavenia_oddiel::otvor(&self.0, PRIECINOK_DOPLNKOV)
     }
 }
 
