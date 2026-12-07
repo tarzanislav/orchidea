@@ -861,3 +861,38 @@ fn ramik_zdroja_nezasahuje_do_suseda() {
         }
     }
 }
+
+/// H57 bod 5: podklad okna Počasia zložený z podkladu Domova hostiteľa (uložené kusy) je bod po bode rovnaký ako
+/// nakreslený celý znova – s počasím aj bez neho, po pohybe po Domove, pri 720p, 1080p a 4K.
+#[test]
+fn podklad_pocasia_z_podkladu_domova() {
+    use orchidea_tv::udalosti::Udalost;
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0, 2.0] } else { &[1.0] };
+    let j = Jazyk::Sk;
+    let v = vzhlad(&NOC, PozadieDomova::Farebne, j);
+    for &m in mierky {
+        for s_pocasim in [true, false] {
+            let mut d = Domov::so_stupnicou(ukazka::udaje(j, s_pocasim, m), stupnica(VelkostPisma::Bezne));
+            let mut p = kreslenie::podklad(&d, &v, m);
+            // Domov na obrazovke hostiteľa (kusy v pamäti), pohyb
+            let _ = kreslenie::oblast(&d, &v, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0));
+            for k in [Kluc::Vpravo, Kluc::Dole] {
+                if let orchidea_tv::Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(k)) {
+                    let _ = kreslenie::oblast(&d, &v, &mut p, o);
+                }
+            }
+            let zlozeny = kreslenie::podklad_pocasia_z(&mut p, &d, &v);
+            let vzor = kreslenie::podklad_pocasia(&d, &v, m);
+            assert!(zlozeny.p == vzor.p, "mierka {m}, počasie {s_pocasim}: podklad z kusov iný");
+            // Domov po zavretí okna sa ďalej skladá správne (podklad hostiteľa sa nepokazil)
+            let (r, vyrez) = kreslenie::oblast(&d, &v, &mut p, Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0));
+            let cely = kreslenie::domov(&d, &v, m);
+            assert!(kreslenie::vyrez(&cely, r).1 == vyrez, "mierka {m}: Domov po okne iný");
+            // okno celé = podklad z kusov + obsah okna
+            let okno = OknoPocasia::nove(ukazka::kraje(), false);
+            let a =
+                kreslenie::pocasie_na_podklade(kreslenie::podklad_pocasia_z(&mut p, &d, &v), &d, &v, &okno);
+            assert!(a.p == kreslenie::prve_spustenie_pocasia(&d, &v, m, &okno).p, "mierka {m}: okno iné");
+        }
+    }
+}

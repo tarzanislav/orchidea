@@ -791,21 +791,48 @@ pub fn oblast_okna_pocasia(d: &Domov) -> Obdlznik {
 /// Hostiteľ si ho môže uložiť a pri klávese v okne kresliť len [`pocasie_na_podklade`] (na RPi 400 bolo celé
 /// okno pri každom klávese ~3 s). `prve_spustenie_pocasia` = toto + `pocasie_na_podklade`, bod po bode.
 pub fn podklad_pocasia(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
-    let (t, st) = (v.tema, d.stupnica());
+    let t = v.tema;
     let mut k = Kreslic::novy(W, H, mierka, t.okolie);
     prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
     let mut bez = d.clone();
     bez.zrus_pocasie();
     kresli_obsah(&mut k, &bez, v);
+    clona_a_okno_pocasia(&mut k, d, v);
+    k
+}
+
+/// H57 (A 7483156962 bod 5): podklad okna Počasia z podkladu Domova hostiteľa (H36) – Domov bez počasia sa
+/// **zloží z uložených kusov** (nakreslí sa len kus počasia, prípadne kusy, ktoré v pamäti ešte nie sú), nie celý
+/// znova; potom clona, tieň a plocha okna. Bod po bode rovnaké ako [`podklad_pocasia`] v mierke podkladu `p`.
+/// Okno má vždy farebné pozadie – pri pozadí 2 (atmosféra) sa preto kreslí ako [`podklad_pocasia`].
+pub fn podklad_pocasia_z(p: &mut Podklad, d: &Domov, v: &Vzhlad) -> Kreslic {
+    let mierka = p.kluc.mierka;
+    if v.pozadie != PozadieDomova::Farebne {
+        return podklad_pocasia(d, v, mierka);
+    }
+    let mut bez = d.clone();
+    bez.zrus_pocasie();
+    let (_, vyrez) = oblast(&bez, v, p, Obdlznik::novy(0.0, 0.0, W, H));
+    let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+    if (vyrez.sirka, vyrez.vyska) != (k.p.sirka, k.p.vyska) {
+        return podklad_pocasia(d, v, mierka);
+    }
+    k.p.body = vyrez.body;
+    clona_a_okno_pocasia(&mut k, d, v);
+    k
+}
+
+/// Tmavá clona cez Domov, tieň a plocha okna Počasia.
+fn clona_a_okno_pocasia(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
+    let t = v.tema;
     k.clona(0.0, 0.0, W, H, CLONA_OBRAZU, 200);
     // Domov pod tmavou clonou nie je na čítanie – meria sa len okno
     if let Some(m) = k.merania.as_mut() {
         m.clear();
     }
-    let (x, y, w, h) = okno_pocasia(st);
+    let (x, y, w, h) = okno_pocasia(d.stupnica());
     k.tien(x, y, w, h, R_VELKE, 32.0, t.tien.max(6));
     k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
-    k
 }
 
 /// H27: obsah okna Počasia (symbol, nadpis, text o súkromí, zoznamy, tlačidlá) na podklade z [`podklad_pocasia`].
