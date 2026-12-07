@@ -201,6 +201,10 @@ mod pozrete;
 // súbor API-TOKENY.TXT na 1. oddiele karty, ovládač v Nastaveniach; uloženie cez vlákno sledovania
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod api_tokeny;
+// H76 (A, 7. 12. 2026): nastavenia aplikácií (S3, Domov, IPTV, doplnky, služba sledovania) na 2. oddiele karty
+// v `ORCHIDEA/NASTAVENIA/` – prechod zo starých priečinkov (`.presunute`), záložná cesta na 1. oddiele
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod nastavenia_oddiel;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

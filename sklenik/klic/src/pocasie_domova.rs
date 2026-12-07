@@ -125,13 +125,14 @@ impl VolbaPocasia {
     }
 }
 
-/// Karta krabičky – priečinok `DOMOV/` (oddiel sa pripojí len na čas čítania alebo zápisu, ako `S3/`).
+/// Karta krabičky – priečinok `DOMOV/` (oddiel sa pripojí len na čas čítania alebo zápisu, ako `S3/`); H76:
+/// `ORCHIDEA/NASTAVENIA/DOMOV/` na 2. oddiele ([`crate::nastavenia_oddiel`]).
 #[derive(Debug, Clone)]
 pub struct KartaDomova(pub OddielKarty);
 
 impl MiestoS3 for KartaDomova {
     fn otvor(&self) -> io::Result<Otvorene> {
-        self.0.otvor_priecinok(PRIECINOK)
+        crate::nastavenia_oddiel::otvor(&self.0, PRIECINOK)
     }
 }
 
