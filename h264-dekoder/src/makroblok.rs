@@ -188,6 +188,35 @@ impl Zvysky {
     }
 }
 
+/// MBAFF, ľavý sused v stĺpci xN < 0 a riadku 0 ≤ yN < maxH podľa tab. 6-4: z horného makrobloku `m` ľavého páru
+/// a príznakov (aktuálny pár snímkový, aktuálny makroblok horný, ľavý pár snímkový) vráti (makroblok, yM).
+#[inline]
+pub(crate) fn vlavo_tab64(m: usize, w: usize, f: (bool, bool, bool), yn: i32, max: i32) -> (usize, i32) {
+    let polovica = yn < max / 2;
+    match f {
+        (true, true, true) => (m, yn),
+        (true, true, false) => (if yn % 2 == 0 { m } else { m + w }, yn >> 1),
+        (true, false, true) => (m + w, yn),
+        (true, false, false) => (if yn % 2 == 0 { m } else { m + w }, (yn + max) >> 1),
+        (false, true, true) => {
+            if polovica {
+                (m, yn << 1)
+            } else {
+                (m + w, (yn << 1) - max)
+            }
+        }
+        (false, true, false) => (m, yn),
+        (false, false, true) => {
+            if polovica {
+                (m, (yn << 1) + 1)
+            } else {
+                (m + w, (yn << 1) + 1 - max)
+            }
+        }
+        (false, false, false) => (m + w, yn),
+    }
+}
+
 /// Dekodér jedného rezu.
 #[derive(Debug)]
 pub struct DekoderRezu<'a> {
@@ -402,31 +431,21 @@ impl DekoderRezu<'_> {
         } else {
             // ľavý stĺpec: A
             let m = par(-1, 0)?;
-            let polovica = yn < max / 2;
-            match (snimkovy, horny, snim(m)) {
-                (true, true, true) => (m, yn),
-                (true, true, false) => (if yn % 2 == 0 { m } else { m + w }, yn >> 1),
-                (true, false, true) => (m + w, yn),
-                (true, false, false) => (if yn % 2 == 0 { m } else { m + w }, (yn + max) >> 1),
-                (false, true, true) => {
-                    if polovica {
-                        (m, yn << 1)
-                    } else {
-                        (m + w, (yn << 1) - max)
-                    }
-                }
-                (false, true, false) => (m, yn),
-                (false, false, true) => {
-                    if polovica {
-                        (m, (yn << 1) + 1)
-                    } else {
-                        (m + w, (yn << 1) + 1 - max)
-                    }
-                }
-                (false, false, false) => (m + w, yn),
-            }
+            vlavo_tab64(m, w, (snimkovy, horny, snim(m)), yn, max)
         };
         Some((mn, xw, ((ym + max) % max) as usize))
+    }
+
+    /// MBAFF: ľavý pár makroblokov (6.4.10) pre ľavý stĺpec – horný makroblok ľavého páru a príznaky pre
+    /// [`vlavo_tab64`] (aktuálny pár snímkový, aktuálny makroblok horný, ľavý pár snímkový); nedostupný = None.
+    pub(crate) fn par_vlavo(&self, a: usize) -> Option<(usize, (bool, bool, bool))> {
+        let w = self.sirka_mb();
+        let (x, r) = (a % w, a / w);
+        if x == 0 {
+            return None;
+        }
+        let m = self.dostupny(Some((r / 2) * 2 * w + x - 1))?;
+        Some((m, (!self.mapa[a].pole, r.is_multiple_of(2), !self.mapa[m].pole)))
     }
 
     /// Ľavý sused v riadku `y` makrobloku (6.4.11.4, 6.4.11.5, 6.4.11.2): (makroblok, riadok yW v ňom);
@@ -497,19 +516,24 @@ impl DekoderRezu<'_> {
             }
             return;
         }
+        // ľavý pár raz, riadky podľa tab. 6-4 (ako `sused` s xN = −1)
+        let Some((m0, f)) = self.par_vlavo(a) else { return };
+        let wm = self.sirka_mb();
         for y in 0..16 {
-            if let Some((m, xw, yw)) = sus(-1, y as i32, 16) {
+            let (m, yw) = vlavo_tab64(m0, wm, f, y as i32, 16);
+            if intra_ok(m) {
                 o.vlavo |= 1 << y;
                 let (px, py, kr) = self.poloha(m);
-                o.y[y + 1][0] = i32::from(s.y[(py + yw * kr) * w + px + xw]);
+                o.y[y + 1][0] = i32::from(s.y[(py + yw as usize * kr) * w + px + 15]);
             }
         }
         for y in 0..8 {
-            if let Some((m, xw, yw)) = sus(-1, y as i32, 8) {
+            let (m, yw) = vlavo_tab64(m0, wm, f, y as i32, 8);
+            if intra_ok(m) {
                 o.vlavo_c |= 1 << y;
                 let (cx, cy, kr) = self.poloha_farby(m);
                 for (k, p) in roviny.iter().enumerate() {
-                    o.c[k][y + 1][0] = i32::from(p[(cy + yw * kr) * wc + cx + xw]);
+                    o.c[k][y + 1][0] = i32::from(p[(cy + yw as usize * kr) * wc + cx + 7]);
                 }
             }
         }
