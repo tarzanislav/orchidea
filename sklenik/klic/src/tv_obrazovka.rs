@@ -1456,10 +1456,12 @@ fn relacia_iptv(
             };
             // H57: čakajúce smerové klávesy (podržaná šípka) do toho istého kreslenia – kým krok len kreslí
             if klaves {
-                while k
-                    .iter()
-                    .all(|x| matches!(x.krok, KrokIptv::Nic | KrokIptv::Kresli | KrokIptv::KresliMenu))
-                    && !r.pise_text()
+                while k.iter().all(|x| {
+                    matches!(
+                        x.krok,
+                        KrokIptv::Nic | KrokIptv::Kresli | KrokIptv::KresliMenu | KrokIptv::KresliOblast(_)
+                    )
+                }) && !r.pise_text()
                     && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
                 {
                     k.push(r.kluc(kl));
@@ -1471,6 +1473,8 @@ fn relacia_iptv(
         let mut kresli = false;
         // H57-4: len ľavé menu Živej TV (pohyb v ňom) – pás menu na uloženom obsahu
         let mut kresli_menu = false;
+        // H57-3: len oblasti Živej TV (spoločný obdĺžnik, počet krokov)
+        let mut oblast: Option<(orchidea_tv::navigacia::Obdlznik, usize)> = None;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -1482,6 +1486,12 @@ fn relacia_iptv(
                 KrokIptv::Nic => {}
                 KrokIptv::Kresli => kresli = true,
                 KrokIptv::KresliMenu => kresli_menu = true,
+                KrokIptv::KresliOblast(p) => {
+                    oblast = Some(match oblast {
+                        Some((a, n)) => (a.spoj(&p), n + 1),
+                        None => (p, 1),
+                    });
+                }
                 KrokIptv::Zavriet => return Ok((o, KoniecIptv::Domov)),
                 KrokIptv::Prehraj(u) => {
                     drop(o);
@@ -1556,10 +1566,29 @@ fn relacia_iptv(
                 }
             }
         }
+        // H57-3: oblasť len vtedy, keď nič iné nekreslí (menu aj oblasť naraz → celé)
+        let casti = match oblast {
+            Some((a, n)) if !kresli && !kresli_menu => r.kresli_casti(v, a, n == 1),
+            _ => None,
+        };
+        if oblast.is_some() && casti.is_none() {
+            kresli = true;
+        }
         if kresli {
             if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
             }
+        } else if let Some(casti) = casti {
+            // meranie „TV vstup (IPTV, oblasť)“ – prenos len výrezov
+            let meno = o.meno;
+            o.meno = "IPTV, oblasť";
+            for (c, p) in &casti {
+                let x0 = (c.x * o.mierka).round().max(0.0) as usize;
+                let y0 = (c.y * o.mierka).round().max(0.0) as usize;
+                o.prenes_body(p, x0, y0);
+            }
+            o.domov_na_obrazovke = false;
+            o.meno = meno;
         } else if kresli_menu {
             // meranie „TV vstup (IPTV, menu)“; bez uloženého pásu celé kreslenie
             if let Some((p, x0, y0)) = r.kresli_menu(v) {
@@ -1662,8 +1691,12 @@ fn prehraj_prud(
                         for p in k.prikazy {
                             let _ = vlakno.send(p);
                         }
-                        if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
-                            (&mut obraz_radia, &k.krok)
+                        if let (
+                            Some(o),
+                            crate::iptv::KrokIptv::Kresli
+                            | crate::iptv::KrokIptv::KresliMenu
+                            | crate::iptv::KrokIptv::KresliOblast(_),
+                        ) = (&mut obraz_radia, &k.krok)
                             && let Some(kr) = r.kresli(v)
                         {
                             o.prenes(&kr);
@@ -1730,8 +1763,12 @@ fn prehraj_prud(
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
                 }
-                if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
-                    (&mut obraz_radia, &k.krok)
+                if let (
+                    Some(o),
+                    crate::iptv::KrokIptv::Kresli
+                    | crate::iptv::KrokIptv::KresliMenu
+                    | crate::iptv::KrokIptv::KresliOblast(_),
+                ) = (&mut obraz_radia, &k.krok)
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);
@@ -1760,8 +1797,12 @@ fn prehraj_prud(
                     let _ = vlakno.send(p);
                 }
                 // pri rádiu je rozpísané číslo v hlavičke zoznamu
-                if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
-                    (&mut obraz_radia, &k.krok)
+                if let (
+                    Some(o),
+                    crate::iptv::KrokIptv::Kresli
+                    | crate::iptv::KrokIptv::KresliMenu
+                    | crate::iptv::KrokIptv::KresliOblast(_),
+                ) = (&mut obraz_radia, &k.krok)
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);

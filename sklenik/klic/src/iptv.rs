@@ -1337,6 +1337,9 @@ pub enum ObrazovkaIptv {
     Zdroje(Box<orchidea_tv::iptv::SpravaZdrojov>),
 }
 
+/// H57-3: tieň podložiek ľavého menu za jeho šírkou (body; C 1235af3 – `LaveMenu::oblast` pri názvoch).
+const TIEN_MENU: f32 = 40.0;
+
 /// Čo má hostiteľ urobiť po kroku relácie.
 #[derive(Debug)]
 pub enum KrokIptv {
@@ -1345,6 +1348,9 @@ pub enum KrokIptv {
     /// H57-4: len ľavé menu Živej TV sa pohlo – pás menu na uloženom obsahu ([`RelaciaIptv::kresli_menu`]); keď
     /// ho relácia nedá, celé kreslenie
     KresliMenu,
+    /// H57-3 (C 1f9de5d): v Živej TV sa zmenila len oblasť (body) – výrezy z [`RelaciaIptv::kresli_casti`]; viac
+    /// krokov naraz → ich spoločný obdĺžnik
+    KresliOblast(orchidea_tv::navigacia::Obdlznik),
     /// živá stanica – prehrávač (`klic --prehraj --prud`), alebo ďalšia úloha bežiacemu prehrávaču
     Prehraj(Box<lyra_prud::UlohaPrudu>),
     /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`) a titul pre hlásenie pozretého
@@ -1467,6 +1473,34 @@ impl RelaciaIptv {
             return None;
         }
         self.pas_menu.as_mut()?.kresli(z.menu(), v)
+    }
+
+    /// H57-3 (C 1f9de5d): po kroku [`KrokIptv::KresliOblast`] len zmenené časti Živej TV – (obdĺžnik v bodoch,
+    /// obraz) bod po bode rovnaké ako tie isté kusy celého kreslenia. `oblast` = spoločný obdĺžnik krokov; jeden
+    /// krok (`jeden`) → časti z obrazovky (stará a nová karta, riadok pod mriežkou). Časť cez ľavé menu alebo iná
+    /// obrazovka → `None` (celé kreslenie) – obraz bez menu má ten istý podklad v pamäti ako celé kreslenie.
+    pub fn kresli_casti(
+        &self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+        oblast: orchidea_tv::navigacia::Obdlznik,
+        jeden: bool,
+    ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
+        let ObrazovkaIptv::Stanice(z) = &self.obrazovka else { return None };
+        let casti: Vec<_> = match z.casti_prekreslenia() {
+            c if jeden && !c.is_empty() => c.to_vec(),
+            _ => vec![oblast],
+        };
+        // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: `sirka() + 40`; `oblast()` je pri
+        // ikonách široká kvôli bubline zameraného menu); menu nad obsahom (celá obrazovka) → celé kreslenie
+        let menu = z.menu();
+        if menu.v_menu() || menu.oblast().w >= 1920.0 {
+            return None;
+        }
+        let pas = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, menu.sirka() + TIEN_MENU, 1080.0);
+        if casti.iter().any(|c| c.prekryva(&pas)) {
+            return None;
+        }
+        Some(z.kresli_casti(v, self.mierka, &casti, false))
     }
 
     /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ako v SMS.
@@ -1626,12 +1660,16 @@ impl RelaciaIptv {
                     return self.cislica(c, std::time::Instant::now());
                 }
                 // H57-4: ▲/▼ v zameranom menu mení len menu (výber položky OK, ◀/▶ a ostatné kreslia celé)
-                let len_menu =
-                    z.menu().v_menu() && matches!(k, orchidea_tv::Kluc::Hore | orchidea_tv::Kluc::Dole);
+                let menu_pred = z.menu().v_menu();
+                let len_menu = menu_pred && matches!(k, orchidea_tv::Kluc::Hore | orchidea_tv::Kluc::Dole);
                 let o = z.udalost(UdalostStanic::Kluc(k));
-                if o.prekresli.is_some() {
+                if let Some(p) = o.prekresli {
                     v.krok = if len_menu && o.prikaz.is_none() && z.menu().v_menu() {
                         KrokIptv::KresliMenu
+                    } else if o.prikaz.is_none() && !menu_pred && !z.menu().v_menu() {
+                        // H57-3: pohyb v mriežke a kategóriách – len zmenená oblasť (menu zamerané alebo zameranie
+                        // do menu či z neho: celé, kvôli pásu menu)
+                        KrokIptv::KresliOblast(p)
                     } else {
                         KrokIptv::Kresli
                     };
@@ -2548,6 +2586,76 @@ mod testy {
             // ▶ späť do obsahu – celé kreslenie, pás sa zahodí
             assert!(matches!(r.kluc(Kluc::Vpravo).krok, KrokIptv::Kresli));
             assert!(r.kresli(&v).is_some() && r.kresli_menu(&v).is_none() && r.pas_menu.is_none());
+        }
+    }
+
+    /// H57-3 (C 1f9de5d): pohyb v mriežke a kategóriách Živej TV prenesie len zmenené časti – obraz po nich je bod
+    /// po bode rovnaký ako celé kreslenie; aj dva kroky naraz (spoločný obdĺžnik).
+    #[test]
+    fn h57_3_casti_zivej_tv_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        let v = vzhlad();
+        for (mierka, rozbalene) in [(2.0 / 3.0, false), (1.0, false), (1.0, true)] {
+            let nova = || {
+                let (mut r, _) = RelaciaIptv::nova(stupnica(), mierka);
+                r.minuta(1_800_000_000, 3600);
+                r.sprava(SpravaIptv::Stanice(Box::new(UdajeStanic {
+                    menu_rozbalene: rozbalene,
+                    ..udaje(40)
+                })));
+                r
+            };
+            let (mut r, mut vzor) = (nova(), nova());
+            let k = r.kresli(&v).unwrap();
+            let (sirka, vyska) = (k.p.sirka, k.p.vyska);
+            let mut tv = k.p.body;
+            let prenes =
+                |tv: &mut Vec<u32>, casti: &[(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)]| {
+                    for (c, p) in casti {
+                        let x0 = (c.x * mierka).round() as usize;
+                        let y0 = (c.y * mierka).round() as usize;
+                        assert!(x0 + p.sirka <= sirka && y0 + p.vyska <= vyska);
+                        for y in 0..p.vyska {
+                            let i = (y0 + y) * sirka + x0;
+                            tv[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                        }
+                    }
+                };
+            let mut casti_spolu = 0;
+            // jednotlivé kroky
+            for kl in
+                [Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vlavo, Kluc::Dole, Kluc::Dole, Kluc::Hore]
+            {
+                let krok = r.kluc(kl).krok;
+                vzor.kluc(kl);
+                match krok {
+                    KrokIptv::Nic => continue,
+                    KrokIptv::KresliOblast(p) => match r.kresli_casti(&v, p, true) {
+                        Some(c) => {
+                            casti_spolu += 1;
+                            prenes(&mut tv, &c);
+                        }
+                        None => tv = r.kresli(&v).unwrap().p.body,
+                    },
+                    KrokIptv::Kresli => tv = r.kresli(&v).unwrap().p.body,
+                    x => panic!("{mierka} {kl:?}: {x:?}"),
+                }
+                let cele = vzor.kresli(&v).unwrap().p.body;
+                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{mierka} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+            }
+            assert!(casti_spolu >= 4, "{mierka}: krokov len s časťami {casti_spolu}");
+            // dva kroky naraz (podržaná šípka) – spoločný obdĺžnik
+            let (a, b) = (r.kluc(Kluc::Vpravo).krok, r.kluc(Kluc::Dole).krok);
+            vzor.kluc(Kluc::Vpravo);
+            vzor.kluc(Kluc::Dole);
+            let (KrokIptv::KresliOblast(pa), KrokIptv::KresliOblast(pb)) = (a, b) else {
+                panic!("dva kroky")
+            };
+            let c = r.kresli_casti(&v, pa.spoj(&pb), false).expect("spoločný obdĺžnik");
+            prenes(&mut tv, &c);
+            let cele = vzor.kresli(&v).unwrap().p.body;
+            assert_eq!(tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count(), 0, "{mierka}: dva kroky");
         }
     }
 
