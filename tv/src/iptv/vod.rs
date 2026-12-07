@@ -540,6 +540,19 @@ impl KniznicaVod {
             UdalostVod::Kluc(k) if self.hladanie.is_some() => {
                 let z = self.hladanie.as_mut().expect("hľadanie");
                 match z.udalost(UdalostZadania::Kluc(k)) {
+                    // H70 (vlastník 7. 12. 21:01): ◀ na ľavom okraji klávesnice zavrie hľadanie – zameranie na Hľadať
+                    // v stĺpci kategórií (vľavo od obsahu)
+                    OdozvaZadania::Nic if k == Kluc::Vlavo => {
+                        self.hladanie = None;
+                        self.zona = ZonaVod::Kategorie;
+                        if let Some(i) =
+                            self.polozky_kategorii().iter().position(|&p| p == PolozkaKategorii::Hladat)
+                        {
+                            self.kat_i = i;
+                        }
+                        self.posun_do_pohladu();
+                        OdozvaVod { prikaz: None, prekresli: Self::cela() }
+                    }
                     OdozvaZadania::Nic => nic,
                     OdozvaZadania::Prekresli(o) => OdozvaVod { prikaz: None, prekresli: Some(o) },
                     OdozvaZadania::Hotovo(t) => {

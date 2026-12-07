@@ -190,6 +190,37 @@ fn hladanie_cez_hostitela() {
     assert_eq!(k(&mut o, Kluc::Ok).prikaz, Some(PrikazStanic::Prehraj(1)));
 }
 
+/// H70 (vlastník 7. 12. 21:01 na 02): v hľadaní ◀ najprv pohyb v klávesnici, na ľavom okraji zavrie hľadanie
+/// a zameria ľavé menu na Hľadať (aktívna časť ostane Živá TV); OK v menu otvorí hľadanie znova, Späť ho zavrie.
+#[test]
+fn h70_hladanie_vlavo_do_menu() {
+    use orchidea_tv::iptv::CastIptv;
+    let mut o = ZivaTv::nova(StupnicaTv::REFERENCNA, udaje());
+    do_zony(&mut o, ZonaZivej::Menu);
+    k(&mut o, Kluc::Zaciatok);
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some());
+    k(&mut o, Kluc::Znak('a'));
+    k(&mut o, Kluc::Hore);
+    k(&mut o, Kluc::Vpravo);
+    k(&mut o, Kluc::Vlavo);
+    assert!(o.hladanie().is_some(), "◀ v klávesnici = pohyb");
+    let mut n = 0;
+    while o.hladanie().is_some() && n < 20 {
+        k(&mut o, Kluc::Vlavo);
+        n += 1;
+    }
+    assert!(o.hladanie().is_none(), "◀ na ľavom okraji zavrie hľadanie");
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu);
+    assert!(o.menu().v_menu());
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Hladat));
+    assert_eq!(o.menu().aktivna(), CastIptv::ZivaTv);
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some(), "OK v menu = hľadanie znova");
+    k(&mut o, Kluc::Spat);
+    assert!(o.hladanie().is_none());
+}
+
 #[test]
 fn program_a_loga_len_pre_viditelne_a_raz() {
     let mut o = ZivaTv::nova(stupnica(VelkostPisma::Vacsie), UdajeStanic { oblubene: vec![], ..udaje() });
