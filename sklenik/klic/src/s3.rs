@@ -2435,6 +2435,34 @@ const PREDPONA_MIMO_KNIZNICE: &str = "mimo-kniznice:";
 /// Najviac zoznamov s titulmi v pamäti.
 const NAJVIAC_ZOZNAMOV_V_PAMATI: usize = 8;
 
+/// Moje zoznamy: Obľúbené a Chcem vidieť zo služby sledovania (zbierky `/favorites`, `/watchlist` – len čítanie).
+const ID_OBLUBENE: &str = "orchidea:oblubene";
+const ID_CHCEM_VIDIET: &str = "orchidea:chcem-vidiet";
+
+/// Karty Moje zoznamy: najprv Obľúbené a Chcem vidieť (ikona hviezdy a záložky – C), potom zoznamy služby.
+fn zbierky_a_zoznamy(
+    j: orchidea_tv::texty::Jazyk,
+    z: Vec<lyra_pozrete::Zoznam>,
+) -> Vec<orchidea_tv::s3::ZoznamTitulov> {
+    use orchidea_tv::s3::{DruhZoznamu, ZoznamTitulov};
+    let mut v = vec![
+        ZoznamTitulov {
+            id: ID_OBLUBENE.into(),
+            meno: orchidea_tv::texty::text(j, "menu.oblubene").into(),
+            druh: DruhZoznamu::Oblubene,
+            ..Default::default()
+        },
+        ZoznamTitulov {
+            id: ID_CHCEM_VIDIET.into(),
+            meno: orchidea_tv::texty::text(j, "s3.domov.chcem_vidiet").into(),
+            druh: DruhZoznamu::ChcemVidiet,
+            ..Default::default()
+        },
+    ];
+    v.extend(zoznamy_titulov(z));
+    v
+}
+
 /// Zoznamy služby → karty obrazovky Moje zoznamy (C). Meno služby sa nikde nepíše; bez mena zoznamu jeho id.
 fn zoznamy_titulov(z: Vec<lyra_pozrete::Zoznam>) -> Vec<orchidea_tv::s3::ZoznamTitulov> {
     z.into_iter()
@@ -3220,7 +3248,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let (riadok, u) = match r {
             Some(Ok(z)) => (
                 format!("S3: Moje zoznamy – zoznamov {}{}", z.len(), crate::doplnky::text_spojeni(spojenia)),
-                orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy_titulov(z)),
+                orchidea_tv::s3::UdalostZoznamov::Zoznamy(zbierky_a_zoznamy(
+                    crate::tv_obrazovka::jazyk_karty(),
+                    z,
+                )),
             ),
             Some(Err(e)) => (
                 format!("S3: Moje zoznamy – služba sledovania: chyba ({})", self.chyba_sledovania(&e)),
@@ -3323,13 +3354,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             let Some(k) = self.sledovanie() else {
                 return Err("služba sledovania nie je nastavená".into());
             };
-            let d = match k.zoznam(zoznam, &strana) {
+            // Obľúbené a Chcem vidieť sú zbierky služby (bez celkového počtu – koniec pri kratšej strane)
+            let d = match zoznam {
+                ID_OBLUBENE => k.oblubene(&strana).map(|p| (p, None)),
+                ID_CHCEM_VIDIET => k.chcem_vidiet(&strana).map(|p| (p, None)),
+                _ => k.zoznam(zoznam, &strana).map(|d| (d.polozky, d.zoznam.pocet)),
+            };
+            let (polozky, pocet) = match d {
                 Ok(d) => d,
                 Err(e) => return Err(self.chyba_sledovania(&e)),
             };
-            let n = d.polozky.len();
-            tituly.extend(d.polozky);
-            let koniec = match d.zoznam.pocet {
+            let n = polozky.len();
+            tituly.extend(polozky);
+            let koniec = match pocet {
                 Some(celkom) => tituly.len() >= celkom as usize,
                 None => n < STRANA_ZOZNAMU as usize,
             };
@@ -9253,7 +9290,9 @@ mod skusky {
         ) -> Result<lyra_pozrete::Odpoved, lyra_pozrete::Chyba> {
             assert!(polia.iter().any(|(k, v)| *k == "Authorization" && *v == "Bearer skuska"));
             self.ziadosti.lock().unwrap().push((Instant::now(), format!("{metoda:?} {}", url.cesta)));
-            let telo = if url.cesta.starts_with("/api/v1/lists/z1") {
+            let telo = if url.cesta.starts_with("/api/v1/favorites") {
+                r#"[{"type":"movie","movie":{"title":"K","year":2020,"ids":{"tmdb":5}}}]"#
+            } else if url.cesta.starts_with("/api/v1/lists/z1") {
                 r#"{"id":"z1","name":"Na víkend","item_count":2,"items":[
                     {"type":"movie","movie":{"title":"K","year":2020,"ids":{"tmdb":5}}},
                     {"type":"movie","movie":{"title":"Iný film","year":2001,"ids":{"tmdb":7},"poster_path":"/abc.jpg"}}]}"#
@@ -9317,8 +9356,11 @@ mod skusky {
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – zoznamov 2"));
         match dalsia() {
             SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(v)) => {
-                assert_eq!((v[0].id.as_str(), v[0].meno.as_str(), v[0].pocet), ("z1", "Na víkend", Some(2)));
-                assert_eq!(v[1].meno, "z2", "bez mena id");
+                use orchidea_tv::s3::DruhZoznamu as D;
+                assert_eq!((v[0].id.as_str(), v[0].druh), (ID_OBLUBENE, D::Oblubene));
+                assert_eq!((v[1].id.as_str(), v[1].druh), (ID_CHCEM_VIDIET, D::ChcemVidiet));
+                assert_eq!((v[2].id.as_str(), v[2].meno.as_str(), v[2].pocet), ("z1", "Na víkend", Some(2)));
+                assert_eq!(v[3].meno, "z2", "bez mena id");
             }
             x => panic!("{x:?}"),
         }
@@ -9351,8 +9393,16 @@ mod skusky {
                 x => panic!("{x:?}"),
             }
         }
+        // Obľúbené: zbierka služby (len GET), spárovaná rovnako
+        tx.send(PrikazS3::PolozkyZoznamu { zoznam: ID_OBLUBENE.into(), filter: Box::new(f.clone()) })
+            .unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – titulov 1, v knižnici 1"));
+        assert!(
+            matches!(dalsia(), SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(_, s)) if s.polozky[0].id == "k1")
+        );
         let z = ziadosti.lock().unwrap();
-        assert_eq!(z.len(), 2, "druhé otvorenie z pamäte: {:?}", z.iter().map(|x| &x.1).collect::<Vec<_>>());
+        assert_eq!(z.len(), 3, "druhé otvorenie z pamäte: {:?}", z.iter().map(|x| &x.1).collect::<Vec<_>>());
+        assert!(z[2].1.starts_with("Get /api/v1/favorites"), "{}", z[2].1);
         assert!(z.iter().all(|(_, c)| c.starts_with("Get ")), "len čítanie");
         assert!(z[1].1.contains("limit=500") && z[1].1.contains("extended=full"), "{}", z[1].1);
         assert!(
