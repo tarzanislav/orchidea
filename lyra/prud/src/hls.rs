@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 
 use orchidea_jadro::{Chyba, Vysledok};
 use orchidea_kryptografia::aes::{DesifrovanieCbc, bez_vyplne_pkcs7};
-use orchidea_media::cas::na_ns;
+use orchidea_media::cas::{na_ns, z_ns};
 use orchidea_media::hls::{
     self, DruhVydania, Hls, Inicializacia, MedialnyZoznam, MoznostiPrehravania, Sifrovanie, Vydanie,
 };
@@ -331,6 +331,10 @@ fn s_otazkou(otazka: Option<&str>, adresa: &str) -> String {
 const PORADIE_JAZYKOV: [&str; 3] = ["cs", "sk", "en"];
 /// H75: o koľko smie jeden prúd (obraz/zvuk) predbehnúť druhý, ktorý práve čaká na segment (ns).
 const PREDSTIH_NS: i64 = 2_000_000_000;
+/// H75: väčší rozdiel prvých časov obrazu a zvuku = iná časová os (napr. zvuk ADTS bez času zo značky ID3,
+/// RFC 8216 §3.4, začína nulou; PTS obrazu MPEG-TS býva hodiny) – zvuk sa posunie na začiatok obrazu (ns). Bežný
+/// rozdiel živých zoznamov je najviac pár segmentov.
+const INA_OS_NS: i64 = 60_000_000_000;
 
 /// H75: základný jazyk zo značky BCP 47 alebo ISO 639-2 (`cs-CZ`, `ces`, `cze` → `cs`) – len písmená, najviac 8.
 fn zakladny_jazyk(j: &str) -> String {
@@ -675,6 +679,9 @@ pub struct KontajnerHls {
     /// čas posledného odovzdaného paketu každého prúdu (ns)
     spoj_posledny: [Option<i64>; 2],
     spoj_caka: bool,
+    /// H75: časové osi obrazu a zvuku porovnané (prvé pakety); posun času zvuku v tikoch jeho stopy
+    spoj_zladene: bool,
+    zvuk_posun: Option<i64>,
 }
 
 impl std::fmt::Debug for KontajnerHls {
@@ -812,6 +819,8 @@ impl KontajnerHls {
             spoj_skonceny: [false, false],
             spoj_posledny: [None, None],
             spoj_caka: false,
+            spoj_zladene: false,
+            zvuk_posun: None,
         })
     }
 
@@ -1150,6 +1159,10 @@ impl KontajnerHls {
             match z.dalsi_paket() {
                 Ok(Some(mut p)) => {
                     p.stopa += od;
+                    if let Some(d) = self.zvuk_posun {
+                        p.pts = p.pts.map(|t| t.saturating_add(d));
+                        p.dts = p.dts.map(|t| t.saturating_add(d));
+                    }
                     self.spoj_cakajuci[1] = Some(p);
                 }
                 Ok(None) => self.spoj_skonceny[1] = !z.caka_na_udaje(),
@@ -1159,6 +1172,9 @@ impl KontajnerHls {
                     self.spoj_skonceny[1] = true;
                 }
             }
+        }
+        if !self.spoj_zladene {
+            self.zlad_casy();
         }
         let cas = |p: &Option<Paket>| p.as_ref().and_then(|p| cas_paketu(&self.stopy, p));
         let vyber = match (&self.spoj_cakajuci[0], &self.spoj_cakajuci[1]) {
@@ -1182,6 +1198,35 @@ impl KontajnerHls {
         }
         self.spoj_caka = true;
         Ok(None)
+    }
+
+    /// H75: prvé pakety obrazu a zvuku – ak sa ich časy líšia o viac ako [`INA_OS_NS`], zvuk má inú časovú os
+    /// (\[H\]: zvuk ADTS/MP3 v segmentoch bez času zo značky ID3 PRIV, RFC 8216 §3.4 – čítačka ho zatiaľ neberie)
+    /// a jeho časy sa posunú na začiatok obrazu (presnosť ~ jeden segment). Inak sa nemení nič.
+    fn zlad_casy(&mut self) {
+        if self.spoj_skonceny[0] || self.spoj_skonceny[1] {
+            self.spoj_zladene = true;
+            return;
+        }
+        let cas = |i: usize| self.spoj_cakajuci[i].as_ref().and_then(|p| cas_paketu(&self.stopy, p));
+        let (Some(obraz), Some(zvuk)) = (cas(0), cas(1)) else { return };
+        self.spoj_zladene = true;
+        let rozdiel = obraz.saturating_sub(zvuk);
+        if rozdiel.saturating_abs() <= INA_OS_NS {
+            return;
+        }
+        let Some(p) = self.spoj_cakajuci[1].as_mut() else { return };
+        let Some(d) = self.stopy.get(p.stopa).and_then(|t| z_ns(rozdiel, t.zakladna)) else { return };
+        p.pts = p.pts.map(|t| t.saturating_add(d));
+        p.dts = p.dts.map(|t| t.saturating_add(d));
+        self.zvuk_posun = Some(d);
+        hlas_text(
+            &self.volby,
+            &format!(
+                "HLS: časy zvuku a obrazu sa líšia o {} s – zvuk posunutý na začiatok obrazu",
+                rozdiel / 1_000_000_000
+            ),
+        );
     }
 
     fn posun_vlastny(&mut self, ciel_ns: i64, _sposob: Posun) -> Vysledok<i64> {

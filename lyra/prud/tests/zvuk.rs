@@ -233,3 +233,65 @@ fn zivy_zvuk_404_obraz_sa_nezastavi() {
     let zvuku = p.iter().filter(|p| p.stopa == zvuk).count() as u64;
     assert!(zvuku >= 47, "{zvuku}");
 }
+
+/// Segment „packed audio“ (RFC 8216 §3.4): značka ID3v2.4 s PRIV `com.apple.streaming.transportStreamTimestamp`
+/// (čas 90 kHz) a rámce ADTS bez MPEG-TS.
+fn segment_adts(k: u64, v: u8) -> Vec<u8> {
+    let od = (k * 48_000).div_ceil(1024);
+    let po = ((k + 1) * 48_000).div_ceil(1024).min(RAMCOV);
+    let mut priv_ = b"com.apple.streaming.transportStreamTimestamp\0".to_vec();
+    priv_.extend_from_slice(&(od * 1920).to_be_bytes());
+    let synch =
+        |n: usize| [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F];
+    let mut ramec = b"PRIV".to_vec();
+    ramec.extend_from_slice(&synch(priv_.len()));
+    ramec.extend_from_slice(&[0, 0]);
+    ramec.extend_from_slice(&priv_);
+    let mut d = b"ID3\x04\x00\x00".to_vec();
+    d.extend_from_slice(&synch(ramec.len()));
+    d.extend_from_slice(&ramec);
+    for _ in od..po {
+        d.extend_from_slice(&ts::adts(200, v));
+    }
+    d
+}
+
+#[test]
+fn zvuk_adts_bez_casu_posunuty_na_obraz() {
+    // obraz od 100 s (MPEG-TS), zvuk „packed audio“ ADTS – čítačka čas zo značky ID3 zatiaľ neberie (začína 0)
+    let mut s = Arc::into_inner(server()).unwrap();
+    for k in 0..SEGMENTOV {
+        let mut z = ts::Zapisovac::novy(188);
+        z.pat(&[(1, 0x1000)]);
+        z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+        for f in 0..25 {
+            let t = 9_000_000 + (k * 25 + f) * 3600;
+            z.pes(0x100, 0xE0, Some(t), Some(t), f == 0, &ts::h264(f == 0, 300, f as u8), false);
+        }
+        s.subory.insert(format!("{ZAKLAD}obraz/o{k}.ts"), z.data);
+        s.subory.insert(format!("{ZAKLAD}cs/z{k}.aac"), segment_adts(k, 0xC5));
+    }
+    let zoznam = medialny("z").replace(".ts", ".aac");
+    s.subory.insert(format!("{ZAKLAD}cs/zvuk.m3u8"), zoznam.into_bytes());
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        ..VolbyHls::default()
+    };
+    let mut k = hls::otvor(Arc::new(s), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("stopa zvuku");
+    let p = citaj_obraz(&mut k, 0, usize::MAX);
+    let zvuku: Vec<_> = p.iter().filter(|p| p.stopa == zvuk).collect();
+    assert_eq!(p.len() as u64 - zvuku.len() as u64, 25 * SEGMENTOV, "všetok obraz");
+    assert_eq!(zvuku.len() as u64, RAMCOV, "všetok zvuk (ID3 na začiatku každého segmentu)");
+    let prvy = na_ns(zvuku[0].pts.unwrap(), stopy[zvuk].zakladna).unwrap();
+    assert!((prvy - 100_000_000_000).abs() < 50_000_000, "zvuk na začiatku obrazu: {prvy}");
+    let casy: Vec<i64> = p.iter().map(|p| na_ns(p.pts.unwrap(), stopy[p.stopa].zakladna).unwrap()).collect();
+    assert!(casy.windows(2).all(|w| w[0] <= w[1]), "pakety podľa času");
+    assert_eq!(
+        riadky.lock().unwrap()[1],
+        "HLS: časy zvuku a obrazu sa líšia o 100 s – zvuk posunutý na začiatok obrazu"
+    );
+}
