@@ -412,7 +412,8 @@ jobs:
       - name: H50 – softvérový HEVC v prehrávači (MD5 snímok proti referencii B, slučka s falošnou obrazovkou)
         if: matrix.id == 'v8'
         run: |
-          # toky R223 (x265, MD5 v SEI) cez vlákno dekodéra prehrávača – každá snímka bitovo zhodná s dekodérom B;
+          # toky R223 (x265, MD5 v SEI) cez vlákno dekodéra prehrávača – každá snímka bitovo zhodná s dekodérom B
+          # (aj Main 10 s rozptylom a režim len IRAP, H50b);
           # film HEVC (nastroje/skusobne_media.sh) cez celú slučku prehrávača s falošnou obrazovkou: posun, koniec
           set -o pipefail
           SKLENIK_HEVC_TOKY="$PWD/klic-vystup/hevc" SKLENIK_FILM_HEVC="$PWD/klic-vystup/film/film_hevc.mkv" \

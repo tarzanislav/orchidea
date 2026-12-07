@@ -22,7 +22,9 @@
 //!   prehrávania vynecháva snímky – dekódovať snímky, ktoré sa aj tak nezobrazia, je len teplo).
 //! - Riadky: `FILM … dekoder=sw-hevc vlakien=N` (v `prehravac.rs`) a priebežne každých [`HLASENIE_S`] s
 //!   `FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<plna|bez_nereferencnych|len_klucove>
-//!   zobrazenych=<n> dekodovanych=<n> zahodenych_paketov=<n> nestiha=<n>`.
+//!   zobrazenych=<n> dekodovanych=<n> chyb=<n> preskocene=<n> preskocene_nereferencne=<n>
+//!   preskocene_len_irap=<n> nestiha=<n>` (H50b: chyby a preskočené obrazy z `Dekoder::statistika_teraz`, B 5877e66).
+//!   Nové chyby dekodéra (poškodený tok – film hrá ďalej) ako `FILM_UPOZORNENIE sw-hevc: …` (H51b).
 
 use crate::kms::{self, Kms, SnimkaVPamati, UdalostObrazu};
 use crate::ovladac::Prikaz;
@@ -96,12 +98,10 @@ fn rozmer_obrazu(o: &Vystup) -> (u32, u32) {
 
 /// Správa slučky prehrávača vláknu dekodéra.
 enum Sprava<S> {
-    /// Paket R5a (Annex B). `vyprazdni` = po ňom vydať všetky obrazy (režim len kľúčových obrazov), `prerusenie` =
-    /// pred ním vydať obrazy predošlého toku (nespojitosť živého prúdu).
+    /// Paket R5a (Annex B). `prerusenie` = pred ním vydať obrazy predošlého toku (nespojitosť živého prúdu).
     Paket {
         data: Vec<u8>,
         id: u64,
-        vyprazdni: bool,
         prerusenie: bool,
     },
     KoniecToku,
@@ -111,6 +111,10 @@ enum Sprava<S> {
     Snimka(S),
     /// Nedekódovať obrazy bez odkazov (chlad, nestíha).
     Nereferencne(bool),
+    /// H50b: najvyšší stupeň chladu – len obrazy IRAP (B `len_irap`).
+    LenIrap(bool),
+    /// H50b: priebežná štatistika dekodéra (`statistika_teraz`).
+    Statistika,
 }
 
 /// Odpoveď vlákna dekodéra (s generáciou – po posune sa staré zahodia).
@@ -127,6 +131,31 @@ enum Odpoved<S> {
     /// Koniec toku: všetky obrazy sú vydané.
     Koniec,
     Chyba(String),
+    Statistika(StatDekodera),
+}
+
+/// H50b: priebežná štatistika softvérového dekodéra (z `Dekoder::statistika_teraz`, B 5877e66).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatDekodera {
+    /// chyby dekódovania (poškodený tok) a posledná z nich
+    pub chyb: usize,
+    pub posledna_chyba: Option<String>,
+    /// RASL po náhodnom prístupe a obrazy pred prvým IRAP
+    pub preskocene: usize,
+    pub preskocene_nereferencne: usize,
+    pub preskocene_len_irap: usize,
+}
+
+impl StatDekodera {
+    fn z(s: &orchidea_hevc_dekoder::Statistika) -> StatDekodera {
+        StatDekodera {
+            chyb: s.chyby.len(),
+            posledna_chyba: s.chyby.last().cloned(),
+            preskocene: s.preskocene,
+            preskocene_nereferencne: s.preskocene_nereferencne,
+            preskocene_len_irap: s.preskocene_len_irap,
+        }
+    }
 }
 
 /// Udalosť softvérového dekodéra pre slučku prehrávača (už len aktuálnej generácie).
@@ -135,6 +164,7 @@ pub enum UdalostSw<S> {
     Rozmer((u32, u32)),
     Koniec,
     Chyba(String),
+    Statistika(StatDekodera),
 }
 
 /// Softvérový dekodér HEVC vo vlastnom vlákne – rozhranie pre slučku prehrávača (ako `PrudDekodera` pri V4L2):
@@ -202,8 +232,8 @@ impl<S: SnimkaNv12> SwHevc<S> {
         self.v_rade < PAKETOV_V_RADE && !self.koniec_poslany
     }
 
-    pub fn posli(&mut self, data: Vec<u8>, id: u64, vyprazdni: bool, prerusenie: bool) -> Result<(), String> {
-        self.posli_spravu(Sprava::Paket { data, id, vyprazdni, prerusenie })?;
+    pub fn posli(&mut self, data: Vec<u8>, id: u64, prerusenie: bool) -> Result<(), String> {
+        self.posli_spravu(Sprava::Paket { data, id, prerusenie })?;
         self.v_rade += 1;
         Ok(())
     }
@@ -234,6 +264,16 @@ impl<S: SnimkaNv12> SwHevc<S> {
         self.posli_spravu(Sprava::Nereferencne(ano))
     }
 
+    /// H50b: len obrazy IRAP (najvyšší stupeň chladu); po vypnutí dekodér čaká na ďalší IRAP.
+    pub fn len_irap(&self, ano: bool) -> Result<(), String> {
+        self.posli_spravu(Sprava::LenIrap(ano))
+    }
+
+    /// H50b: žiadosť o priebežnú štatistiku – príde ako [`UdalostSw::Statistika`].
+    pub fn ziadaj_statistiku(&self) -> Result<(), String> {
+        self.posli_spravu(Sprava::Statistika)
+    }
+
     /// Deskriptor na čakanie (poll POLLIN – vlákno má odpoveď).
     pub fn fd(&self) -> i32 {
         self.budic.as_raw_fd()
@@ -258,6 +298,7 @@ impl<S: SnimkaNv12> SwHevc<S> {
                 Ok((_, Odpoved::Rozmer(r))) => u.push(UdalostSw::Rozmer(r)),
                 Ok((_, Odpoved::Koniec)) => u.push(UdalostSw::Koniec),
                 Ok((_, Odpoved::Chyba(e))) => u.push(UdalostSw::Chyba(e)),
+                Ok((_, Odpoved::Statistika(s))) => u.push(UdalostSw::Statistika(s)),
                 Err(mpsc::TryRecvError::Empty) => return Ok(u),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     if !u.is_empty() {
@@ -301,7 +342,7 @@ fn vlakno_dekodera<S: SnimkaNv12>(
     let mut generacia = 0u64;
     let mut volne: Vec<S> = Vec::new();
     let mut vystupy: VecDeque<Vystup> = VecDeque::new();
-    let mut pakety: VecDeque<(Vec<u8>, u64, bool, bool)> = VecDeque::new();
+    let mut pakety: VecDeque<(Vec<u8>, u64, bool)> = VecDeque::new();
     let mut koniec_toku = false;
     // posledné obrazy po konci toku sa zapisujú – `Koniec` až po nich
     let mut ohlasit_koniec = false;
@@ -351,15 +392,12 @@ fn vlakno_dekodera<S: SnimkaNv12>(
                 return dek.statistika.chyby;
             }
             // 2. ďalší paket (len keď je všetko zapísané)
-            if let Some((data, id, vyprazdni, prerusenie)) = pakety.pop_front() {
+            if let Some((data, id, prerusenie)) = pakety.pop_front() {
                 if prerusenie {
                     vystupy.extend(dek.koniec());
                 }
                 for nal in orchidea_hevc::jednotky_annex_b(&data) {
                     vystupy.extend(dek.nal_s_id(nal, id));
-                }
-                if vyprazdni {
-                    vystupy.extend(dek.koniec());
                 }
                 if !posli(generacia, Odpoved::Spracovany) {
                     return dek.statistika.chyby;
@@ -396,11 +434,15 @@ fn vlakno_dekodera<S: SnimkaNv12>(
             }
             // pakety a koniec staršej generácie (poslané pred posunom) sa zahodia
             _ if g != generacia => {}
-            Sprava::Paket { data, id, vyprazdni, prerusenie } => {
-                pakety.push_back((data, id, vyprazdni, prerusenie))
-            }
+            Sprava::Paket { data, id, prerusenie } => pakety.push_back((data, id, prerusenie)),
             Sprava::KoniecToku => koniec_toku = true,
             Sprava::Nereferencne(a) => dek.preskakuj_nereferencne(a),
+            Sprava::LenIrap(a) => dek.len_irap(a),
+            Sprava::Statistika => {
+                if !posli(generacia, Odpoved::Statistika(StatDekodera::z(&dek.statistika_teraz()))) {
+                    return dek.statistika.chyby;
+                }
+            }
         }
     }
 }
@@ -417,7 +459,7 @@ pub enum Uroven {
     /// Obrazy bez odkazov sa nedekódujú (B `preskakuj_nereferencne`) – pri filme s obrazmi B zhruba tretina až
     /// polovica práce menej, obraz ostáva správny (žiadny iný obraz z nich nečíta).
     BezNereferencnych,
-    /// Do dekodéra len kľúčové pakety (obraz stojí do ďalšieho kľúčového, zvuk ide ďalej).
+    /// Len obrazy IRAP (B `len_irap`, H50b) – obraz stojí do ďalšieho kľúčového, zvuk ide ďalej.
     LenKlucove,
 }
 
@@ -544,7 +586,8 @@ impl ObrazovkaSw for Kms {
 /// Priebežná štatistika pre `FILM_SW` (a skúšky).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatSw {
-    pub zahodenych_paketov: u64,
+    /// H50b: posledná priebežná štatistika dekodéra (B `statistika_teraz`).
+    pub dekoder: StatDekodera,
     /// Koľkokrát dekodér nestíhal (zapnuté vynechávanie obrazov bez odkazov).
     pub nestiha: u32,
     pub najvyssia_uroven: Option<Uroven>,
@@ -568,6 +611,8 @@ pub struct ParametreObrazu {
     /// Rozmer režimu obrazovky.
     pub rezim: (u32, u32),
     pub perioda_ns: i64,
+    /// Ako často `FILM_SW` (prehrávač [`HLASENIE_S`], skúšky kratšie).
+    pub hlasenie: Duration,
 }
 
 /// Prehrá video softvérovým dekodérom: snímky v pamäti obrazu, vlákno dekodéra, slučka; na konci rovina videa
@@ -620,8 +665,13 @@ pub fn prehraj<O: ObrazovkaSw>(
     sw.vratenych_na_konci = drzane.len();
     drop(drzane);
     d.zastav();
-    if !d.chyby.is_empty() {
-        hlas(&format!("FILM_SW chyby_dekodera={} prva={}", d.chyby.len(), d.chyby[0].replace(' ', "_")));
+    // H51b: chyby dekodéra film nezastavili – len upozornenie (tie, ktoré ešte neboli v priebežnom hlásení)
+    if d.chyby.len() > sw.dekoder.chyb {
+        hlas(&format!(
+            "FILM_UPOZORNENIE sw-hevc: chyby dekodéra spolu {}, posledná: {}",
+            d.chyby.len(),
+            d.chyby[d.chyby.len() - 1]
+        ));
     }
     (r, sw)
 }
@@ -656,6 +706,9 @@ fn slucka<O: ObrazovkaSw>(
     let mut chlad = Chlad::novy(profil_dosky());
     let mut uroven = Uroven::Plna;
     let mut nereferencne = false;
+    let mut len_irap = false;
+    // H50b: hlásenie FILM_SW čaká na štatistiku z vlákna dekodéra (obr./s, teplota, úroveň v čase hlásenia)
+    let mut cakajuce_hlasenie: Option<(f64, Option<f64>, Uroven)> = None;
     let mut nestiha_do: Option<Instant> = None;
     let mut posledna_teplota: Option<f64> = None;
     let mut meranie_teploty: Option<Instant> = None;
@@ -735,12 +788,8 @@ fn slucka<O: ObrazovkaSw>(
             match p.dalsi_paket_videa() {
                 Ok(Some(pv)) => {
                     v.paketov += 1;
-                    let klucove = uroven == Uroven::LenKlucove;
-                    if klucove && !pv.klucovy {
-                        sw.zahodenych_paketov += 1;
-                        continue;
-                    }
-                    d.posli(pv.data, pv.id, klucove, pv.prerusenie)?;
+                    // H50b: aj pri najvyššom stupni chladu všetky pakety – iné ako IRAP zahodí dekodér po hlavičke
+                    d.posli(pv.data, pv.id, pv.prerusenie)?;
                 }
                 Ok(None) => {
                     koniec_toku = p.stav(sys::monotonny_ns()).koniec_videa;
@@ -793,9 +842,26 @@ fn slucka<O: ObrazovkaSw>(
                 }
                 UdalostSw::Koniec => koniec_dekodera = true,
                 UdalostSw::Chyba(e) => {
+                    // H51b: snímka sa nezapísala, film hrá ďalej – upozornenie, nie FILM_CHYBA
                     v.chybnych += 1;
                     if v.chybnych <= 3 {
-                        hlas(&format!("FILM_SW chyba={}", e.replace(' ', "_")));
+                        hlas(&format!("FILM_UPOZORNENIE sw-hevc: {e}"));
+                    }
+                }
+                UdalostSw::Statistika(st) => {
+                    // H50b: nové chyby dekodéra (poškodený tok) – film hrá ďalej (H51b)
+                    if st.chyb > sw.dekoder.chyb {
+                        hlas(&format!(
+                            "FILM_UPOZORNENIE sw-hevc: chyby dekodéra +{} (spolu {}), posledná: {}",
+                            st.chyb - sw.dekoder.chyb,
+                            st.chyb,
+                            st.posledna_chyba.as_deref().unwrap_or("-")
+                        ));
+                    }
+                    sw.dekoder = st;
+                    if let Some((obr_s, teplota, u)) = cakajuce_hlasenie.take() {
+                        sw.hlaseni += 1;
+                        hlas(&riadok_sw(obr_s, p, teplota, u, v, sw));
                     }
                 }
             }
@@ -910,12 +976,19 @@ fn slucka<O: ObrazovkaSw>(
                 d.nereferencne(chce)?;
                 nereferencne = chce;
             }
+            // H50b: najvyšší stupeň – len obrazy IRAP (B `len_irap`); po návrate dekodér počká na ďalší IRAP
+            let irap = uroven == Uroven::LenKlucove;
+            if irap != len_irap {
+                d.len_irap(irap)?;
+                len_irap = irap;
+            }
         }
-        if hlasenie.elapsed() >= Duration::from_secs(HLASENIE_S) {
+        if hlasenie.elapsed() >= par.hlasenie {
+            // H50b: riadok FILM_SW, keď vlákno pošle priebežnú štatistiku dekodéra
             let s = okno_hlasenia(&mut dekodovanych_pri_hlaseni, v.dekodovanych, hlasenie.elapsed());
             hlasenie = Instant::now();
-            sw.hlaseni += 1;
-            hlas(&riadok_sw(s, p, posledna_teplota, uroven, v, sw));
+            cakajuce_hlasenie = Some((s, posledna_teplota, uroven));
+            d.ziadaj_statistiku()?;
         }
         // 6. koniec: dekodér vydal všetko, obrazovka ukazuje poslednú snímku a zvuk je odovzdaný
         let zvuk_hotovy = zvuk.is_none() || (cakajuci.is_none() && p.stav(sys::monotonny_ns()).koniec_zvuku);
@@ -953,15 +1026,19 @@ fn riadok_sw(
     sw: &StatSw,
 ) -> String {
     let st = p.stav(sys::monotonny_ns()).synchronizacia;
+    let d = &sw.dekoder;
     format!(
-        "FILM_SW obr/s={obr_s:.1} vynechanych={} teplota={} uroven={} zobrazenych={} dekodovanych={} \
-         zahodenych_paketov={} nestiha={}",
+        "FILM_SW obr/s={obr_s:.1} vynechanych={} teplota={} uroven={} zobrazenych={} dekodovanych={} chyb={} \
+         preskocene={} preskocene_nereferencne={} preskocene_len_irap={} nestiha={}",
         st.vynechanych,
         teplota.map_or("?".into(), |t| format!("{t:.1}")),
         uroven.meno(),
         st.zobrazenych,
         v.dekodovanych,
-        sw.zahodenych_paketov,
+        d.chyb,
+        d.preskocene,
+        d.preskocene_nereferencne,
+        d.preskocene_len_irap,
         sw.nestiha,
     )
 }
@@ -1066,9 +1143,20 @@ mod skusky {
     /// Tok cez vlákno dekodéra prehrávača: jednotky NAL po jednej ako „pakety“ (značka = poradie), [`SNIMOK`] snímok
     /// v pamäti, slučka vracia snímky hneď po prečítaní. Vráti MD5 snímok v poradí príchodu.
     fn cez_vlakno(tok: &[u8], vlakien: usize, rozmer: (u32, u32)) -> Vec<String> {
+        cez_vlakno_s(tok, vlakien, rozmer, false).0
+    }
+
+    /// Ako [`cez_vlakno`], `len_irap` = najvyšší stupeň chladu (B `len_irap`); vráti aj štatistiku dekodéra na konci.
+    fn cez_vlakno_s(
+        tok: &[u8],
+        vlakien: usize,
+        rozmer: (u32, u32),
+        len_irap: bool,
+    ) -> (Vec<String>, StatDekodera) {
         let por = Arc::new(AtomicUsize::new(0));
         let snimky = (0..SNIMOK as u32).map(|i| Pamat::nova(rozmer.0, rozmer.1, i, por.clone())).collect();
         let mut d = SwHevc::spusti(vlakien, snimky).unwrap();
+        d.len_irap(len_irap).unwrap();
         let mut pakety: VecDeque<&[u8]> = orchidea_hevc::jednotky_annex_b(tok).into();
         let mut id = 0u64;
         let mut md5 = Vec::new();
@@ -1081,7 +1169,7 @@ mod skusky {
                 id += 1;
                 let mut data = orchidea_media::r5::STARTOVACI_KOD.to_vec();
                 data.extend_from_slice(n);
-                d.posli(data, id, false, false).unwrap();
+                d.posli(data, id, false).unwrap();
             }
             if pakety.is_empty() {
                 d.koniec_toku().unwrap();
@@ -1101,6 +1189,7 @@ mod skusky {
                     }
                     UdalostSw::Koniec => koniec = true,
                     UdalostSw::Chyba(e) => panic!("{e}"),
+                    UdalostSw::Statistika(_) => {}
                 }
             }
             if koniec {
@@ -1108,9 +1197,22 @@ mod skusky {
             }
             sys::cakaj_na_viac(&[(d.fd(), POLLIN)], 100).unwrap();
         }
+        // priebežná štatistika (H50b) – vlákno ešte beží
+        d.ziadaj_statistiku().unwrap();
+        let stat = loop {
+            assert!(start.elapsed() < Duration::from_secs(120), "štatistika neprišla");
+            sys::cakaj_na_viac(&[(d.fd(), POLLIN)], 100).unwrap();
+            if let Some(s) = d.udalosti().unwrap().into_iter().find_map(|u| match u {
+                UdalostSw::Statistika(s) => Some(s),
+                _ => None,
+            }) {
+                break s;
+            }
+        };
         d.zastav();
         assert!(d.chyby.is_empty(), "{:?}", d.chyby);
-        md5
+        assert_eq!(stat.chyb, 0);
+        (md5, stat)
     }
 
     /// Bitová zhoda cesty prehrávača s referenciou B (MD5 každej snímky) pre toky HEVC z priečinka
@@ -1140,6 +1242,20 @@ mod skusky {
             if i == 0 {
                 assert_eq!(cez_vlakno(&tok, 1, (4096, 2304)), r, "{meno}: 1 vlákno, veľké snímky");
             }
+            // H50b: najvyšší stupeň chladu – len obrazy IRAP: podmnožina referencie v poradí, ostatné preskočené
+            let (irap, st) = cez_vlakno_s(&tok, n, (16, 16), true);
+            assert!(!irap.is_empty(), "{meno}: aspoň prvý IRAP");
+            let mut zvysok = r.iter();
+            assert!(
+                irap.iter().all(|m| zvysok.any(|x| x == m)),
+                "{meno}: obrazy IRAP bitovo ako B a v poradí"
+            );
+            assert_eq!(st.preskocene_len_irap + irap.len(), r.len(), "{meno}: {st:?}");
+            println!(
+                "H50_IRAP tok={meno} irap={} preskocene_len_irap={}",
+                irap.len(),
+                st.preskocene_len_irap
+            );
             println!(
                 "H50_MD5 tok={meno} snimok={} zhoda=ano vlakien={n} obr/s={:.1} (x86/CI – len informatívne)",
                 r.len(),
@@ -1330,6 +1446,7 @@ mod skusky {
             zobrazene: None,
             rezim: (1920, 1080),
             perioda_ns: o.perioda.as_nanos() as i64,
+            hlasenie: Duration::from_secs(2),
         };
         let start = Instant::now();
         let mut v = Vysledok::default();
@@ -1375,6 +1492,13 @@ mod skusky {
             sw.hlaseni
         );
         r.unwrap();
+        let riadky = riadky.into_inner().unwrap();
+        for l in &riadky {
+            println!("{l}");
+        }
+        // H50b: FILM_SW každé 2 s so štatistikou dekodéra, žiadne upozornenie (tok je v poriadku)
+        assert!(riadky.iter().any(|l| l.starts_with("FILM_SW ") && l.contains(" chyb=0 ")), "{riadky:?}");
+        assert!(riadky.iter().all(|l| !l.starts_with("FILM_UPOZORNENIE") && !l.starts_with("FILM_CHYBA")));
         assert!(start.elapsed() < Duration::from_secs(55), "film skončil sám (koniec), nie po limite");
         assert_eq!(v.posunov, 1);
         assert_eq!(v.chybnych, 0);
