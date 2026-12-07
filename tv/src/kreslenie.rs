@@ -120,6 +120,24 @@ pub fn domov(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
     p.k
 }
 
+/// H57: výrez oblasti `o` (body 1920 × 1080) z nakresleného plátna – zaokrúhlený von na celé obrazové body
+/// a orezaný na plátno; vráti skutočný obdĺžnik výrezu (body) a jeho obraz.
+pub fn vyrez(k: &Kreslic, o: Obdlznik) -> (Obdlznik, Platno) {
+    let m = k.mierka;
+    let (pw, ph) = (k.p.sirka, k.p.vyska);
+    let x0 = ((o.x * m).floor().max(0.0) as usize).min(pw);
+    let y0 = ((o.y * m).floor().max(0.0) as usize).min(ph);
+    let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(pw).max(x0);
+    let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(ph).max(y0);
+    let mut v = Platno::nove(x1 - x0, y1 - y0, 0);
+    for r in y0..y1 {
+        v.body[(r - y0) * (x1 - x0)..(r - y0 + 1) * (x1 - x0)]
+            .copy_from_slice(&k.p.body[r * pw + x0..r * pw + x1]);
+    }
+    let skutocna = Obdlznik::novy(x0 as f32 / m, y0 as f32 / m, (x1 - x0) as f32 / m, (y1 - y0) as f32 / m);
+    (skutocna, v)
+}
+
 /// Prekreslí len oblasť `o` (z `Akcia::Prekresli`, body) a vráti **skutočne prekreslený obdĺžnik** (body) a jeho
 /// obraz. Keď sa podklad musel nakresliť znova (iná téma, jazyk, stupnica alebo film v pozadí 2), vráti celú
 /// obrazovku. Výrez je bod po bode rovnaký ako ten istý kus z [`domov`].

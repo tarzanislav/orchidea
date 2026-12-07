@@ -462,3 +462,97 @@ fn bez_menu_a_menu_hostitela_ako_cele() {
         }
     }
 }
+
+/// H57 bod 3: pri pohybe v mriežke (bez posunu) sa prekreslí len stará a nová karta a riadok pod mriežkou (dve
+/// časti); `kresli_oblast` aj `kresli_casti` dajú výrezy bod po bode rovnaké ako tie isté kusy z celého kreslenia
+/// a zmenené body ležia v častiach – v mriežke, v kategóriách aj v menu, s menu aj bez neho, pri 720p a 1080p.
+#[test]
+fn kresli_oblast_ako_kus_celeho() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0] } else { &[1.0] };
+    let kroky = [
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Vlavo,
+        Kluc::Hore,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Hore,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Vpravo,
+    ];
+    for &m in mierky {
+        for s_menu in [true, false] {
+            let mut o = ZivaTv::nova(st, UdajeStanic { oblubene: vec![], ..udaje() });
+            odpovedz(&mut o);
+            let kresli = |o: &ZivaTv| if s_menu { o.kresli(&v, m) } else { o.kresli_bez_menu(&v, m) };
+            let mut pred = kresli(&o).p;
+            let mut male = 0;
+            for (n, &kl) in kroky.iter().enumerate() {
+                let odozva = k(&mut o, kl);
+                odpovedz(&mut o);
+                let cele = kresli(&o);
+                let Some(oblast) = odozva.prekresli else {
+                    assert!(cele.p == pred, "krok {n} {kl:?}: bez prekreslenia, ale obraz sa zmenil");
+                    continue;
+                };
+                let casti = if o.casti_prekreslenia().is_empty() {
+                    vec![oblast]
+                } else {
+                    o.casti_prekreslenia().to_vec()
+                };
+                if casti.iter().map(|c| c.w * c.h).sum::<f32>() < 1920.0 * 1080.0 / 4.0 {
+                    male += 1;
+                }
+                let v_castiach = |bx: f32, by: f32| {
+                    casti.iter().any(|c| {
+                        bx >= (c.x * m).floor()
+                            && bx < ((c.x + c.w) * m).ceil()
+                            && by >= (c.y * m).floor()
+                            && by < ((c.y + c.h) * m).ceil()
+                    })
+                };
+                for (i, (a, b)) in pred.body.iter().zip(&cele.p.body).enumerate() {
+                    if a != b {
+                        let (bx, by) = ((i % cele.p.sirka) as f32, (i / cele.p.sirka) as f32);
+                        assert!(
+                            v_castiach(bx, by),
+                            "krok {n} {kl:?} (mierka {m}, menu {s_menu}): zmenený bod ({bx}, {by}) mimo {casti:?}"
+                        );
+                    }
+                }
+                let (skutocna, vyrez) = o.kresli_oblast(&v, m, oblast, s_menu);
+                let (skutocna2, vzor) = orchidea_tv::kreslenie::vyrez(&cele, oblast);
+                assert_eq!(skutocna, skutocna2);
+                assert!(
+                    vyrez == vzor,
+                    "krok {n} {kl:?} (mierka {m}, menu {s_menu}): výrez iný ako kus celého"
+                );
+                for ((sk, vy), c) in o.kresli_casti(&v, m, &casti, s_menu).into_iter().zip(&casti) {
+                    let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, *c);
+                    assert!(
+                        sk == sk2 && vy == vz,
+                        "krok {n} {kl:?} (mierka {m}, menu {s_menu}): časť {c:?} iná"
+                    );
+                }
+                pred = cele.p;
+            }
+            assert!(male >= 5, "pohyb v mriežke prekreslí malú oblasť ({male}×)");
+        }
+    }
+}

@@ -21,6 +21,11 @@ impl Obdlznik {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
     /// Najmenší obdĺžnik, ktorý obsahuje oba.
+    /// H57: majú dva obdĺžniky spoločnú plochu?
+    pub fn prekryva(&self, o: &Obdlznik) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
     pub fn spoj(&self, o: &Obdlznik) -> Obdlznik {
         let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
         let (x1, y1) = ((self.x + self.w).max(o.x + o.w), (self.y + self.h).max(o.y + o.h));

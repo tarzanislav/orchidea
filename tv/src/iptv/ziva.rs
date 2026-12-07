@@ -24,7 +24,7 @@ use crate::stlpec_kategorii::{Kategoria, PrikazStlpca, StlpecKategorii, UdalostS
 use crate::texty;
 use crate::udalosti::{Kluc, Mys};
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
-use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANE_ZVACSENIE};
@@ -146,6 +146,8 @@ pub struct ZivaTv {
     vyziadane_loga: BTreeSet<usize>,
     hladanie: Option<Box<ZadanieTextu>>,
     cislo: Option<super::cislo::RozpisaneCislo>,
+    /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`ZivaTv::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
 }
 
 impl ZivaTv {
@@ -186,6 +188,7 @@ impl ZivaTv {
             vyziadane_loga: BTreeSet::new(),
             hladanie: None,
             cislo: None,
+            casti: Vec::new(),
         };
         z.obnov_kategorie();
         z.obnov_filter();
@@ -488,6 +491,7 @@ impl ZivaTv {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostStanic) -> OdozvaStanic {
+        self.casti.clear();
         let nic = OdozvaStanic::default();
         match u {
             UdalostStanic::Kluc(k) if self.hladanie.is_some() => {
@@ -752,13 +756,22 @@ impl ZivaTv {
             _ => None,
         };
         let Some(x) = nove.filter(|&x| x != i) else { return nic };
+        let prvy = self.prvy_rad;
         self.stanica_i = x;
         self.posun_do_pohladu();
-        OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() }
+        if self.prvy_rad != prvy {
+            return OdozvaStanic { prikaz: None, prekresli: self.oblast_obsahu() };
+        }
+        // H57: bez posunu mriežky sa mení len stará a nová karta a riadok pod mriežkou – dve časti
+        // (`casti_prekreslenia`), `prekresli` je ich spoločný obdĺžnik
+        let karty = self.rozsah_karty(i).spoj(&self.rozsah_karty(x));
+        self.casti = vec![karty, self.oblast_dalej()];
+        OdozvaStanic { prikaz: None, prekresli: Some(karty.spoj(&self.oblast_dalej())) }
     }
 
     /// Myš (H39): menu, stĺpec a karty staníc – kurzor zameria, klik = OK, koliesko posunie.
     pub fn mys(&mut self, m: Mys) -> OdozvaStanic {
+        self.casti.clear();
         if self.hladanie.is_some() {
             return OdozvaStanic::default();
         }
@@ -838,17 +851,48 @@ impl ZivaTv {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
-        self.kresli_s(v, mierka, true)
+        self.kresli_s(v, mierka, true, None)
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` (z `prekresli`, body) – podklad a prvky, ktoré do nej
+    /// zasahujú (s rezervou na tieň a zväčšenie zameranej karty), v pôvodnom poradí. Vráti skutočný obdĺžnik
+    /// výrezu (body, na celé obrazové body) a jeho obraz – bod po bode rovnaký ako ten istý kus z [`Self::kresli`].
+    /// `s_menu = false` ako [`Self::kresli_bez_menu`].
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik, s_menu: bool) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, s_menu, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: časti poslednej oblasti `prekresli` – zmenené body ležia len v nich (pri pohybe v mriežke stará a nová
+    /// karta a riadok pod mriežkou, ktoré sú od seba ďaleko). Prázdne = celá oblasť `prekresli`. Platí do
+    /// ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57: nakreslí naraz len časti `casti` (napr. [`Self::casti_prekreslenia`]) a vráti výrez každej z nich
+    /// (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(
+        &self,
+        v: &Vzhlad,
+        mierka: f32,
+        casti: &[Obdlznik],
+        s_menu: bool,
+    ) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, s_menu, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
     /// H57 (A 7483156962 bod 4): obrazovka **bez ľavého menu** – menu ([`Self::menu`]) nakreslí hostiteľ na
     /// obsah sám (pás menu z pamäte ako pri S3 a Doplnkoch: `kresli_podlozky` + `kresli_polozky`). S menu
     /// nakresleným hostiteľom je obraz bod po bode rovnaký ako [`Self::kresli`].
     pub fn kresli_bez_menu(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
-        self.kresli_s(v, mierka, false)
+        self.kresli_s(v, mierka, false, None)
     }
 
-    fn kresli_s(&self, v: &Vzhlad, mierka: f32, s_menu: bool) -> Kreslic {
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len podklad).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, s_menu: bool, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let t = v.tema;
         if let Some(z) = &self.hladanie {
             return z.kresli(v, mierka);
@@ -869,9 +913,11 @@ impl ZivaTv {
         // H57: pozadie a sklenené podložky stĺpca a menu (tieň, lem) sa nemenia s obsahom – podklad v pamäti
         let menu_v_podklade = s_menu && !self.menu.nad_obsahom();
         podklad(&mut k, v, &s, menu_v_podklade.then_some(&self.menu));
-        s.kresli_polozky(&mut k, v);
-        self.obsah(&mut k, v);
-        if s_menu {
+        if dnu(rozsirene(s.oblast(), REZERVA)) {
+            s.kresli_polozky(&mut k, v);
+        }
+        self.obsah(&mut k, v, &dnu);
+        if s_menu && (!menu_v_podklade || dnu(rozsirene(self.menu.oblast(), REZERVA))) {
             if self.menu.nad_obsahom()
                 && let Some(m) = k.merania.as_mut()
             {
@@ -884,54 +930,42 @@ impl ZivaTv {
                 self.menu.kresli_na(&mut k, v);
             }
         }
-        if let Some(c) = &self.cislo {
+        if let Some(c) = &self.cislo
+            && super::cislo::oblast(&self.stupnica, Some(c)).is_some_and(dnu)
+        {
             super::cislo::kresli(&mut k, v, &self.stupnica, c);
         }
         k
     }
 
-    fn obsah(&self, k: &mut Kreslic, v: &Vzhlad) {
+    /// Rozsah karty `i` na obrazovke aj so zväčšením a tieňom pri zameraní (pre čiastočné prekreslenie).
+    fn rozsah_karty(&self, i: usize) -> Obdlznik {
+        rozsirene(self.karta(i), REZERVA)
+    }
+
+    /// Kam karta `i` naozaj kreslí: zameraná so zväčšením a tieňom, inak len lem a vyhladenie okraja.
+    fn kresba_karty(&self, i: usize, zamerana: bool) -> Obdlznik {
+        rozsirene(self.karta(i), if zamerana { REZERVA } else { 2.0 })
+    }
+
+    /// Riadok pod mriežkou s celým menom zameranej stanice a reláciami (body).
+    fn oblast_dalej(&self) -> Obdlznik {
+        let (m, st) = (self.mriezka(), &self.stupnica);
+        let v = st.text.velkost;
+        rozsirene(Obdlznik::novy(m.x, m.dalej_z - 1.3 * v, m.w, 1.8 * v), 4.0)
+    }
+
+    fn obsah(&self, k: &mut Kreslic, v: &Vzhlad, dnu: &dyn Fn(Obdlznik) -> bool) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let m = self.mriezka();
-        // nadpis kategórie s počtom, vpravo zdroj so stavom
-        let nadpis = self.text_kategorie(j, self.aktivna);
-        let zdroj_w = (k.sirka(&self.u.zdroj, st.popis) + r(28.0)).min(m.w * 0.4);
-        let pocet = self.filter.len().to_string();
-        let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
-        let pw = k.sirka(&pocet, st.popis) + 2.0 * r(12.0);
-        let nadpis = skrat(k, &nadpis, m.w - zdroj_w - pw - r(40.0), st.text);
-        let nx = k.text(&nadpis, m.x, m.nadpis_z, st.text, t.text).max(m.x + k.sirka(&nadpis, st.text));
-        let py = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
-        k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
-        k.text(&pocet, nx + r(14.0) + r(12.0), zakladna_v_strede(py, ph, st.popis), st.popis, t.text_druhy);
-        if !self.u.zdroj.is_empty() {
-            let zdroj = skrat(k, &self.u.zdroj, zdroj_w - r(28.0), st.popis);
-            let zw = k.sirka(&zdroj, st.popis);
-            let zx = W - TV_OKRAJ_X - zw;
-            let zz = zakladna_v_strede(py, ph, st.popis);
-            k.text(&zdroj, zx, zz, st.popis, t.text_druhy);
-            // bodka stavu (zdroj načítaný)
-            let d = st.popis.velkost * 0.45;
-            k.kruh(zx - r(10.0) - d / 2.0, py + ph / 2.0, d / 2.0, t.uspech);
+        // nadpis kategórie, počet a zdroj (pás nad mriežkou)
+        if dnu(Obdlznik::novy(m.x - REZERVA, 0.0, W - m.x + REZERVA, m.y)) {
+            self.hlavicka(k, v, &m);
         }
         if self.filter.is_empty() {
-            let kl = match self.aktivna {
-                KategoriaStanic::Oblubene => "iptv.stanice.ziadne_oblubene",
-                KategoriaStanic::Historia => "iptv.stanice.ziadna_historia",
-                KategoriaStanic::Vysledky if self.vysledky.is_none() => "iptv.stanice.hladam",
-                KategoriaStanic::Vysledky => "iptv.stanice.nic",
-                _ => "iptv.stanice.nic",
-            };
-            for (n, riadok) in prvky_tv::zalom(k, texty::text(j, kl), m.w, st.text).iter().take(3).enumerate()
-            {
-                k.text(
-                    riadok,
-                    m.x,
-                    m.y + HORE * st.text.velkost + n as f32 * rozstup_riadkov(st.text),
-                    st.text,
-                    t.text_druhy,
-                );
+            if dnu(Obdlznik::novy(m.x - REZERVA, m.y - REZERVA, W - m.x + REZERVA, H - m.y + REZERVA)) {
+                self.prazdna(k, v, &m);
             }
             return;
         }
@@ -939,25 +973,31 @@ impl ZivaTv {
         let po = (od + m.radov * m.stlpcov).min(self.filter.len());
         let zam = (self.zona == ZonaZivej::Mriezka).then_some(self.stanica_i);
         for i in od..po {
-            self.karta_stanice(k, v, &m, i, zam == Some(i));
+            if dnu(self.kresba_karty(i, zam == Some(i))) {
+                self.karta_stanice(k, v, &m, i, zam == Some(i));
+            }
         }
         // posuvník
         let radov = self.filter.len().div_ceil(m.stlpcov);
         let sw = r(prvky_tv::SIRKA_POSUVNIKA);
         let vyska = m.radov as f32 * (m.karta_h + m.medzera) - m.medzera;
-        prvky_tv::posuvnik(
-            k,
-            t,
-            W - TV_OKRAJ_X - sw,
-            m.y,
-            sw,
-            vyska,
-            self.prvy_rad as f32,
-            m.radov as f32,
-            radov as f32,
-        );
+        if dnu(rozsirene(Obdlznik::novy(W - TV_OKRAJ_X - sw, m.y, sw, vyska), 4.0)) {
+            prvky_tv::posuvnik(
+                k,
+                t,
+                W - TV_OKRAJ_X - sw,
+                m.y,
+                sw,
+                vyska,
+                self.prvy_rad as f32,
+                m.radov as f32,
+                radov as f32,
+            );
+        }
         // zameraná stanica: celé meno (na karte býva skrátené), práve beží · ďalej
-        if let Some(i) = zam {
+        if let Some(i) = zam
+            && dnu(self.oblast_dalej())
+        {
             let s_i = self.filter[i];
             let mut c: Vec<String> = vec![self.u.stanice[s_i].meno.clone()];
             match self.program.get(&s_i) {
@@ -982,6 +1022,53 @@ impl ZivaTv {
             }
             let txt = skrat(k, &c.join(" · "), m.w, st.text);
             k.text(&txt, m.x, m.dalej_z, st.text, t.text_druhy);
+        }
+    }
+
+    /// Nadpis kategórie s počtom, vpravo zdroj so stavom.
+    fn hlavicka(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
+        let nadpis = self.text_kategorie(j, self.aktivna);
+        let zdroj_w = (k.sirka(&self.u.zdroj, st.popis) + r(28.0)).min(m.w * 0.4);
+        let pocet = self.filter.len().to_string();
+        let ph = st.popis.velkost * (1.0 - 2.0 * DOLE) + r(8.0);
+        let pw = k.sirka(&pocet, st.popis) + 2.0 * r(12.0);
+        let nadpis = skrat(k, &nadpis, m.w - zdroj_w - pw - r(40.0), st.text);
+        let nx = k.text(&nadpis, m.x, m.nadpis_z, st.text, t.text).max(m.x + k.sirka(&nadpis, st.text));
+        let py = m.nadpis_z - st.text.velkost * 0.5 - ph / 2.0 + st.text.velkost * 0.1;
+        k.obdlznik(nx + r(14.0), py, pw, ph, ph / 2.0, t.plocha_vyssia);
+        k.text(&pocet, nx + r(14.0) + r(12.0), zakladna_v_strede(py, ph, st.popis), st.popis, t.text_druhy);
+        if !self.u.zdroj.is_empty() {
+            let zdroj = skrat(k, &self.u.zdroj, zdroj_w - r(28.0), st.popis);
+            let zw = k.sirka(&zdroj, st.popis);
+            let zx = W - TV_OKRAJ_X - zw;
+            let zz = zakladna_v_strede(py, ph, st.popis);
+            k.text(&zdroj, zx, zz, st.popis, t.text_druhy);
+            // bodka stavu (zdroj načítaný)
+            let d = st.popis.velkost * 0.45;
+            k.kruh(zx - r(10.0) - d / 2.0, py + ph / 2.0, d / 2.0, t.uspech);
+        }
+    }
+
+    /// Prázdna kategória: hlásenie namiesto mriežky.
+    fn prazdna(&self, k: &mut Kreslic, v: &Vzhlad, m: &Mriezka) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let kl = match self.aktivna {
+            KategoriaStanic::Oblubene => "iptv.stanice.ziadne_oblubene",
+            KategoriaStanic::Historia => "iptv.stanice.ziadna_historia",
+            KategoriaStanic::Vysledky if self.vysledky.is_none() => "iptv.stanice.hladam",
+            KategoriaStanic::Vysledky => "iptv.stanice.nic",
+            _ => "iptv.stanice.nic",
+        };
+        for (n, riadok) in prvky_tv::zalom(k, texty::text(j, kl), m.w, st.text).iter().take(3).enumerate() {
+            k.text(
+                riadok,
+                m.x,
+                m.y + HORE * st.text.velkost + n as f32 * rozstup_riadkov(st.text),
+                st.text,
+                t.text_druhy,
+            );
         }
     }
 
@@ -1068,6 +1155,15 @@ impl ZivaTv {
 
 /// Odozva obrazovky (rovnaká ako pri zozname staníc).
 pub type OdozvaStanic = super::stanice::OdozvaStanic;
+
+/// H57: rezerva okolo prvku pri čiastočnom prekreslení (body) – zväčšenie zameranej karty o 5 % a mäkký tieň
+/// (rozsah 24 bodov).
+const REZERVA: f32 = 40.0;
+
+/// Obdĺžnik rozšírený o `d` bodov na každú stranu.
+fn rozsirene(o: Obdlznik, d: f32) -> Obdlznik {
+    Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, o.h + 2.0 * d)
+}
 
 /// H57: od čoho podklad Živej TV závisí – téma, mierka, rozmer plátna, stĺpec kategórií a podložky menu.
 #[derive(Debug, Clone, PartialEq)]
