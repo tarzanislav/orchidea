@@ -327,10 +327,26 @@ impl DomovS3 {
         r.polozky.len() + usize::from(r.vsetko.is_some() && !r.polozky.is_empty())
     }
 
-    /// Posun obrazovky nadol: 0, keď je zameraný rad celý v bezpečnej ploche, inak rad hore.
+    /// Posun obrazovky nadol pre zameraný rad (postreh vlastníka 7. 12. 20:48): stránka stojí, kým je rad celý
+    /// v bezpečnej ploche – presúva sa len zameranie. Rad mimo nej: nad ňou príde hore (na prvej obrazovke posun 0),
+    /// pod ňou sa stránka posunie o najmenej celých radov, aby bol celý viditeľný (horný rad je vždy celý).
     fn posun_y_pre(&self, rad: Option<usize>) -> f32 {
         let Some(r) = rad.and_then(|r| self.rady.get(r)) else { return 0.0 };
-        if r.dole <= H - TV_OKRAJ_Y { 0.0 } else { r.hore - TV_OKRAJ_Y }
+        let (yh, yd, p) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y, self.posun_y);
+        if r.hore - p >= yh - 0.5 && r.dole - p <= yd + 0.5 {
+            return p;
+        }
+        if r.dole <= yd + 0.5 {
+            return 0.0;
+        }
+        if r.hore - p < yh {
+            return r.hore - yh;
+        }
+        self.rady
+            .iter()
+            .map(|q| q.hore - yh)
+            .filter(|&n| n > p && r.dole - n <= yd + 0.5)
+            .fold(r.hore - yh, f32::min)
     }
 
     /// Poloha karty stĺpca `c` v rade (na stránke, pred posunom nadol).
