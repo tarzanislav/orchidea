@@ -63,6 +63,9 @@
 //!   z uložených kusov (nie kresleného znova). Po hybride (nový proces) obraz Domova z `/run` (RAM, najviac
 //!   1920 × 1080, po prečítaní zmazaný). Riadky `TV návrat (Domov): obraz z pamäte N ms, dokreslenie M ms` a pri
 //!   štarte `TV štart Domova: obrazovka K ms, prvý obraz L ms`.
+//! - **Plagáty okamžite** (H65, 7. 12. 2026): služba plagátov dostane každý kláves (z karty do RAM vopred len pri
+//!   pokoji), prvý obraz Domova (raz po 5 s pokoja úvod S3 a najnovšie plagáty z karty do RAM), otvorenie S3, IPTV
+//!   a Doplnkov (ich prvé plagáty = úvod) a či Domov má obrazovku (počas filmu nič vopred) – `crate::plagaty`.
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -608,13 +611,18 @@ struct ZivaObrazovka;
 impl ZivaObrazovka {
     fn nova() -> ZivaObrazovka {
         POTVRDENIE.obrazoviek.fetch_add(1, Ordering::SeqCst);
+        // H65: Domov má obrazovku – plagáty z karty do RAM vopred smú (pri pokoji a chlade)
+        crate::plagaty::obrazovka(true);
         ZivaObrazovka
     }
 }
 
 impl Drop for ZivaObrazovka {
     fn drop(&mut self) {
-        POTVRDENIE.obrazoviek.fetch_sub(1, Ordering::SeqCst);
+        // H65: obrazovku má prehrávač (film) – z karty vopred nič, nech sa krabička venuje filmu
+        if POTVRDENIE.obrazoviek.fetch_sub(1, Ordering::SeqCst) == 1 {
+            crate::plagaty::obrazovka(false);
+        }
     }
 }
 
@@ -1721,6 +1729,8 @@ pub fn prikaz() -> i32 {
             let Some(u) = vstup_z_riadku(&r) else { continue };
             if matches!(u, Vstup::Klaves(_) | Vstup::Tlacidlo(_)) {
                 odozva().prijaty(std::time::Instant::now());
+                // H65: plagáty z karty do RAM vopred len pri pokoji – kláves ich preruší
+                crate::plagaty::klaves();
             }
             if tx.send(u).is_err() {
                 return;
@@ -1817,6 +1827,8 @@ fn relacia_iptv(
 ) -> Result<(Obrazovka, KoniecIptv), String> {
     use crate::iptv::KrokIptv;
     o.meno = "IPTV";
+    // H65: prvé viditeľné plagáty IPTV sú úvod (rozohriatie po štarte)
+    crate::plagaty::otvorena("iptv");
     let mut r = if sprava_zdrojov {
         let (mut r, _) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
         for p in r.otvor_spravu_zdrojov().prikazy {
@@ -2304,6 +2316,8 @@ fn otvor_s3(
         crate::s3::RelaciaS3::nova(st, o.mierka)
     };
     *s3 = Some(r);
+    // H65: prvé viditeľné plagáty S3 (domov) sú úvod – rozohriatie po ďalšom štarte ich načíta najprv
+    crate::plagaty::otvorena("s3");
     let krok = crate::s3::VysledokS3 {
         krok: crate::s3::KrokS3::Nic,
         prikazy,
@@ -3166,6 +3180,8 @@ fn relacia_doplnkov(
         let _ = vlakno.send(p);
     }
     println!("TV Doplnky: otvorené ({odkial})");
+    // H65: prvé viditeľné plagáty doplnkov sú úvod (rozohriatie po štarte)
+    crate::plagaty::otvorena("doplnky");
     // správy vlákna, ktoré prišli počas prehrávania – vybavia sa pred ďalším čakaním
     let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
     // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
@@ -3427,6 +3443,9 @@ fn beh(
             start.elapsed().as_millis()
         ),
     }
+    // H65: po prvom obraze Domova a 5 s pokoja raz z karty do RAM plagáty úvodu S3 (a ďalších obrazoviek)
+    // a najnovšie použité – prvé otvorenie S3 bez čakania na kartu
+    crate::plagaty::po_starte_domova();
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
     let tx_dlazdica = odosli.clone();

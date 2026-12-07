@@ -120,11 +120,32 @@
 //!   nového kľúča ako pred H64;
 //! - **súkromie:** kľúč TMDB ani adresy API nikdy do záznamu ani `Debug` – v riadku dávky len počty
 //!   (`jazyk TMDB: otázky API 3 – cs 1, sk 0, en 1, originál 0, bez vhodného 1; z registra 12`).
+//!
+//! **H65 – plagáty okamžite** (vlákno A, 7. 12. 2026; vlastník: „zobrazovanie posterov treba urýchliť na čo
+//! maximálnejšiu mieru … rýchlu a chladnú krabičku, ak je to z karty rýchlejšie, treba postupne používať kartu“):
+//! - **RAM podľa krabičky** ([`limity_ram`]): plagáty **3 % pamäte** (`MemTotal` z `/proc/meminfo`), aspoň 32 MiB
+//!   (1 GB krabička – ako doteraz), najviac 256 MiB; logá 1/8 z toho (8–32 MiB). Plagát 240 × 360 v RAM je
+//!   345 600 B: 1 GB → 32 MiB ≈ 97 plagátov, 4 GB (`MemTotal` ≈ 3,8 GB) → ≈ 110 MiB ≈ 330 plagátov, 8 GB → ≈ 235
+//!   MiB ≈ 710 plagátov. Riadok pri štarte: `plagáty: RAM 110 MiB (3 % z 3,7 GiB pamäte; ≈ 333 plagátov 240 × 360),
+//!   logá 13 MiB`. Hybrid (S2) potrebuje RAM – Domov pred ním skončí (proces `klic --tv` aj s touto pamäťou);
+//! - **z karty do RAM vopred** ([`Plagaty::predcitaj`] – zoznam obrazovky H58 nad [`NAJVIAC_PREDCITANIA`]): susedné
+//!   rady a strana dole, ktoré sú **na karte**, sa načítajú do RAM v tvare pre obrazovku (dekódované, šírka karty),
+//!   **len pri pokoji** (žiadny kláves [`POKOJ_VOPRED`]) a **chlade** (pod cieľom strážcu − 3 °C), keď nič iné
+//!   nebeží; jedno vlákno, nízka priorita, najviac [`VOPRED_NARAZ`] na jedno pripojenie karty; kláves alebo viditeľná
+//!   žiadosť ho preruší (pokračuje po ďalšom pokoji); nikdy zo siete; najviac štvrtina pamäte RAM;
+//! - **po štarte Domova** ([`po_starte_domova`]): po prvom obraze a [`ROZOHRIATIE_PO`] pokoja raz z karty do RAM
+//!   plagáty **úvodu obrazoviek** (prvé plagáty po otvorení S3 – domov, IPTV, doplnkov: [`otvorena`], zapamätané
+//!   v `STAV.TXT`) a potom najnovšie použité podľa času použitia v indexe karty – najviac polovica RAM; aj zoznam
+//!   súborov karty sa tak načíta pred prvým otvorením S3. Súbor sa v RAM drží pod menom súboru, žiadosť s tým menom
+//!   ho prevezme bez čakania;
+//! - riadok dávky: `plagáty: N ks (z RAM a, z karty b (z toho vopred c), zo siete d)` – „vopred“ = doručené hneď
+//!   z RAM, lebo sa z karty načítali vopred (H58 aj H65); `; z karty vopred do RAM K` a čas v rozpise (`vopred`).
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -226,6 +247,37 @@ const NAJDLHSIE_CAKANIE_TEMPA: Duration = Duration::from_secs(2);
 const PREDCITANIE_POD_CIELOM: f64 = 3.0;
 /// H58: teplota sa číta najviac raz za tento čas (súbor jadra, len keď je práca).
 const OBNOVA_TEPLOTY: Duration = Duration::from_secs(2);
+/// H65: plagáty v RAM – toľko percent pamäte krabičky (`MemTotal`) …
+pub const RAM_PERCENT: u64 = 3;
+/// H65: … aspoň (1 GB krabička – ako pred H65) …
+pub const RAM_ASPON: usize = NAJVIAC_RAM;
+/// H65: … a najviac.
+pub const RAM_NAJVIAC: usize = 256 << 20;
+/// H65: logá v RAM – diel limitu plagátov (aspoň [`NAJVIAC_RAM_LOG`], najviac [`RAM_LOG_NAJVIAC`]).
+pub const RAM_LOG_DIEL: usize = 8;
+/// H65: logá v RAM najviac.
+pub const RAM_LOG_NAJVIAC: usize = 32 << 20;
+/// H65: plagát 240 × 360 v RAM (body po 4 B) – na odhad počtu plagátov v limite.
+pub const PLAGAT_BAJTOV: usize = 240 * 360 * 4;
+/// H65: z karty do RAM vopred až toľko po poslednom klávese ovládača (pokoj).
+pub const POKOJ_VOPRED: Duration = Duration::from_millis(1500);
+/// H65: najviac súborov z karty vopred na jedno pripojenie karty (potom sa podmienky overia znova).
+pub const VOPRED_NARAZ: usize = 16;
+/// H65: vopred zo zoznamu obrazovky najviac štvrtina RAM plagátov (v plagátoch 240 × 360), aspoň 8, najviac 48.
+const VOPRED_ZOZNAM: (usize, usize, usize) = (4, 8, 48);
+/// H65: rozohriatie po štarte Domova najviac polovica RAM plagátov (v plagátoch 240 × 360), aspoň 16, najviac 256.
+const VOPRED_ROZOHRIATIE: (usize, usize, usize) = (2, 16, 256);
+/// H65: rozohriatie po štarte Domova – po prvom obraze a toľko pokoja (žiadny kláves).
+pub const ROZOHRIATIE_PO: Duration = Duration::from_secs(5);
+/// H65: rozohriatie len súbory karty najviac takéto (plagát 240 × 360 ≈ 20 kB; pás/pozadie Full HD ≈ 300 kB) – nie
+/// obrovské obrázky, ktoré by zabrali RAM mnohých plagátov.
+const ROZOHRIATIE_SUBOR_NAJVIAC: u64 = 512 << 10;
+/// H65: úvod obrazovky – plagáty viditeľných žiadostí počas toľkých sekúnd od prvého zoznamu po otvorení.
+const UVOD_OKNO: Duration = Duration::from_secs(5);
+/// H65: najviac súborov v úvode jednej skupiny (≈ prvé tri rady S3 domova).
+const UVOD_NAJVIAC: usize = 48;
+/// H65: najviac skupín s úvodom v stave (S3, IPTV, doplnky …).
+const UVOD_SKUPIN: usize = 8;
 
 /// H45: druh obrázka služby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1182,6 +1234,8 @@ struct Uloha {
     od: Instant,
     /// H58: predčítanie – bez čakateľa, výsledok len do pamäte
     predcitanie: bool,
+    /// H65: z karty do RAM vopred (len karta, pri pokoji a chlade – [`vopred_z_karty`]); vždy aj `predcitanie`
+    vopred: bool,
 }
 
 impl Uloha {
@@ -1189,6 +1243,19 @@ impl Uloha {
     fn meno(&self) -> String {
         odtlacok_druhu(&self.pamat, self.druh)
     }
+}
+
+/// H65: z karty do RAM vopred – zoznam obrazovky (susedné rady, strana dole) alebo súbor karty (rozohriatie po
+/// štarte Domova – v RAM pod menom súboru, [`kluc_suboru`]).
+enum Vopred {
+    Uloha(Uloha),
+    Subor(String),
+}
+
+/// H65: kľúč RAM súboru karty načítaného vopred bez žiadosti (meno súboru – odtlačok; kľúč pamäte sa z neho
+/// zistiť nedá). Kľúč pamäte nikdy nezačína `@`.
+fn kluc_suboru(meno: &str) -> String {
+    format!("@{meno}")
 }
 
 /// Čakateľ na plagát, ktorý sa práve sťahuje.
@@ -1200,6 +1267,10 @@ struct PamatRam {
     mapa: HashMap<String, (Plagat, u64)>,
     bajtov: usize,
     takt: u64,
+    /// H65: kľúče načítané z karty vopred a ešte nedoručené (riadok dávky: „z karty – z toho vopred“)
+    vopred: HashSet<String>,
+    /// H65: počet súborov karty pod menom súboru ([`kluc_suboru`]) – bez nich sa meno súboru pri žiadosti nepočíta
+    subory: usize,
 }
 
 impl PamatRam {
@@ -1210,6 +1281,34 @@ impl PamatRam {
             *kedy = t;
             p.clone()
         })
+    }
+
+    /// H65: [`PamatRam::daj`] a či bol z karty načítaný vopred (prvé doručenie – potom už bežne z RAM).
+    fn daj_povod(&mut self, k: &str) -> Option<(Plagat, bool)> {
+        let p = self.daj(k)?;
+        Some((p, self.vopred.remove(k)))
+    }
+
+    /// H65: vyberie z pamäte (súbor karty prevezme kľúč pamäte žiadosti).
+    fn vezmi(&mut self, k: &str) -> Option<Plagat> {
+        let (p, _) = self.mapa.remove(k)?;
+        self.bajtov -= p.body.len() * 4;
+        self.vopred.remove(k);
+        self.subory -= usize::from(k.starts_with('@'));
+        Some(p)
+    }
+
+    /// H65: vloží plagát načítaný z karty vopred (LRU ako [`PamatRam::vloz`]).
+    fn vloz_vopred(&mut self, k: String, p: Plagat, limit: usize) {
+        self.vloz(k.clone(), p, limit);
+        if self.mapa.contains_key(&k) {
+            self.vopred.insert(k);
+        }
+    }
+
+    /// H65: súbor karty načítaný vopred (pod menom súboru)?
+    fn ma_subor(&self, meno: &str) -> bool {
+        self.subory > 0 && self.mapa.contains_key(&kluc_suboru(meno))
     }
 
     /// Je v pamäti (bez zmeny poradia LRU).
@@ -1249,16 +1348,18 @@ impl PamatRam {
     fn vloz(&mut self, k: String, p: Plagat, limit: usize) {
         self.takt += 1;
         self.bajtov += p.body.len() * 4;
-        if let Some((s, _)) = self.mapa.insert(k, (p, self.takt)) {
-            self.bajtov -= s.body.len() * 4;
+        // H65: nový obsah kľúča – pôvod „vopred“ platí len pre [`PamatRam::vloz_vopred`]
+        self.vopred.remove(&k);
+        let subor = k.starts_with('@');
+        match self.mapa.insert(k, (p, self.takt)) {
+            Some((s, _)) => self.bajtov -= s.body.len() * 4,
+            None => self.subory += usize::from(subor),
         }
         while self.bajtov > limit && self.mapa.len() > 1 {
             let Some(k) = self.mapa.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) else {
                 break;
             };
-            if let Some((s, _)) = self.mapa.remove(&k) {
-                self.bajtov -= s.body.len() * 4;
-            }
+            self.vezmi(&k);
         }
     }
 }
@@ -1294,9 +1395,11 @@ impl Cast {
 /// - `karta` – čítanie a dekódovanie zmenšeného plagátu z karty,
 /// - `doručenie` – odovzdanie obrazovke (správa do slučky obrazovky),
 /// - `kódovanie` – zmenšený JPEG (logo PNG) pre kartu, už po doručení,
-/// - `zápis` – zápis jedného súboru na kartu (dávka, keď je fronta prázdna – môže padnúť do riadku ďalšej dávky).
+/// - `zápis` – zápis jedného súboru na kartu (dávka, keď je fronta prázdna – môže padnúť do riadku ďalšej dávky),
+/// - `vopred` – H65: čítanie a dekódovanie jedného plagátu z karty do RAM vopred (pri pokoji, nikto nečaká).
 #[derive(Default)]
 struct Rozpis {
+    vopred: Cast,
     fronta: Cast,
     dns: Cast,
     tcp: Cast,
@@ -1341,6 +1444,7 @@ impl Rozpis {
             self.dorucenie.text("doručenie"),
             self.kodovanie.text("kódovanie"),
             self.zapis.text("zápis"),
+            self.vopred.text("vopred"),
         ]
         .into_iter()
         .flatten()
@@ -1383,6 +1487,12 @@ struct Statistika {
     api_ziadny: usize,
     api_nejde: usize,
     z_registra: usize,
+    /// H65: z toho `karta` doručené hneď z RAM, lebo sa z karty načítali vopred (H58, H65)
+    karta_vopred: usize,
+    /// H65: z karty do RAM vopred načítané (pri pokoji a chlade; nikto nečakal)
+    vopred_nacitane: usize,
+    /// H65: vopred zahodené – krabička teplá (pod cieľom strážcu menej ako 3 °C)
+    vopred_teplo: usize,
 }
 
 impl Statistika {
@@ -1396,14 +1506,23 @@ impl Statistika {
         self.siet + self.karta + self.ram
     }
 
+    /// H65: dávka len z karty do RAM vopred (nič doručené) – riadok až keď vopred skončí.
+    fn len_vopred(&self) -> bool {
+        self.pocet() + self.chyby + self.predcitane + self.odlozene + self.api == 0
+    }
+
     fn riadok(&self) -> Option<String> {
         let n = self.pocet();
-        (n + self.chyby + self.predcitane + self.odlozene + self.api > 0).then(|| {
+        let vopred = self.vopred_nacitane + self.vopred_teplo;
+        (n + self.chyby + self.predcitane + self.odlozene + self.api + vopred > 0).then(|| {
+            // H65: odkiaľ – z RAM, z karty (z toho načítané vopred), zo siete; len čísla
             let mut r = format!(
-                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms{}{}",
-                self.siet,
-                self.karta,
+                "plagáty: {n} ks (z RAM {}, z karty {} (z toho vopred {}), zo siete {}{}{}), priemer {} ms, \
+                 najdlhšie {} ms{}{}",
                 self.ram,
+                self.karta,
+                self.karta_vopred,
+                self.siet,
                 if self.chyby > 0 { format!(", chyby {}", self.chyby) } else { String::new() },
                 if self.loga > 0 { format!("; z toho logá {}", self.loga) } else { String::new() },
                 self.ms_spolu / n.max(1) as u128,
@@ -1428,6 +1547,13 @@ impl Statistika {
             );
             if self.predcitane > 0 {
                 r += &format!("; predčítané {}", self.predcitane);
+            }
+            // H65: z karty do RAM vopred (pri pokoji a chlade) a zahodené v teple
+            if self.vopred_nacitane > 0 {
+                r += &format!("; z karty vopred do RAM {}", self.vopred_nacitane);
+            }
+            if self.vopred_teplo > 0 {
+                r += &format!("; vopred zahodené v teple {}", self.vopred_teplo);
             }
             if self.ina_sirka > 0 {
                 r += &format!("; z inej šírky {}", self.ina_sirka);
@@ -1497,6 +1623,9 @@ struct StavKarty {
     zmazane_pre_vek: HashMap<String, SystemTime>,
     /// H63: zoznam zmazaných sa zmenil – zapíše sa pri údržbe
     zmazane_zmenene: bool,
+    /// H65: úvod skupín – plagáty viditeľné po otvorení obrazovky (S3 domov …): skupina → (kedy, mená súborov);
+    /// v `STAV.TXT` (zapíše sa s najbližším zápisom na kartu), rozohriatie po štarte ich načíta najprv
+    uvod: BTreeMap<String, (SystemTime, Vec<String>)>,
 }
 
 /// H63: kôš veku zásahu z karty: index v [`KOSE_VEKU_DNI`] (vek ≤ toľko dní), inak posledný (nad 120 d).
@@ -1628,6 +1757,23 @@ struct Stav {
     api_neplatny: Option<u64>,
     /// H64: výber zapísaný do pamäte výberu – uloží sa na konci dávky
     vyber_zmeneny: bool,
+    /// H65: z karty do RAM vopred – len pri pokoji a chlade, keď nič iné nebeží ([`vopred_z_karty`])
+    vopred: VecDeque<Vopred>,
+    /// H65: rozohriatie po štarte Domova – (nie skôr ako, pokoj od posledného klávesu); `None` = nie je / hotové
+    rozohriatie: Option<(Instant, Duration)>,
+    /// H65: pokoj (bez klávesu) pred vopred – v prevádzke [`POKOJ_VOPRED`]
+    pokoj: Duration,
+    /// H65: jedno vlákno čaká s časovačom na pokoj (ostatné bez časovača)
+    vopred_budik: bool,
+    /// H65: zvyšok RAM (bajty) pre súbory rozohriatia po štarte – polovica limitu plagátov
+    rozpocet_rozohriatia: usize,
+    /// H65: obrazovku má prehrávač (film) – z karty vopred nič ([`Plagaty::obrazovka`])
+    bez_obrazovky: bool,
+    /// H65: úvod obrazovky – skupina otvorená ([`Plagaty::otvorena`]) → začiatok okna (prvý zoznam); `None` = ešte
+    /// žiadny zoznam
+    uvod_zber: HashMap<Skupina, Option<Instant>>,
+    /// H65: okno úvodu – v prevádzke [`UVOD_OKNO`]
+    uvod_okno: Duration,
     koniec: bool,
 }
 
@@ -1683,6 +1829,11 @@ struct Vnutro {
     stary: Option<ZmazStary>,
     /// H64: výber plagátu podľa jazyka (kľúč TMDB, register) – nastaví sa raz po spustení
     vyber: OnceLock<VyberJazyka>,
+    /// H65: začiatok služby, posledný kláves ovládača (ms od začiatku + 1; 0 = ešte žiadny) a počet klávesov – bez
+    /// zámku, vlákno tlačidiel ich len zapíše
+    od: Instant,
+    klaves: AtomicU64,
+    klavesov: AtomicU64,
 }
 
 /// H60: zmazanie starej pamäte plagátov na inom oddiele – počet zmazaných súborov.
@@ -1726,6 +1877,53 @@ fn limity_pre(datovy: bool) -> LimityPamate {
         (NAJVIAC_KARTA, NAJVIAC_KARTA_LOG, VOLNE_ASPON_PRVY)
     };
     LimityPamate { ram: NAJVIAC_RAM, karta, ram_log: NAJVIAC_RAM_LOG, karta_log, volne_aspon }
+}
+
+/// **H65:** limity RAM (plagáty, logá) podľa pamäte krabičky (`MemTotal` v bajtoch): plagáty [`RAM_PERCENT`] %,
+/// aspoň [`RAM_ASPON`] a najviac [`RAM_NAJVIAC`]; logá 1/[`RAM_LOG_DIEL`] z toho, aspoň [`NAJVIAC_RAM_LOG`]
+/// a najviac [`RAM_LOG_NAJVIAC`]. `None` (pamäť neznáma) = ako pred H65 ([`NAJVIAC_RAM`], [`NAJVIAC_RAM_LOG`]).
+pub fn limity_ram(pamat: Option<u64>) -> (usize, usize) {
+    let Some(b) = pamat.filter(|&b| b > 0) else { return (NAJVIAC_RAM, NAJVIAC_RAM_LOG) };
+    let ram = (b / 100).saturating_mul(RAM_PERCENT).clamp(RAM_ASPON as u64, RAM_NAJVIAC as u64) as usize;
+    (ram, (ram / RAM_LOG_DIEL).clamp(NAJVIAC_RAM_LOG, RAM_LOG_NAJVIAC))
+}
+
+/// H65: `MemTotal` z textu `/proc/meminfo` v bajtoch (`None` = riadok chýba alebo je iný).
+pub fn pamat_z_meminfo(t: &str) -> Option<u64> {
+    t.lines()
+        .find_map(|r| r.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+}
+
+/// H65: riadok limitu RAM pri štarte služby – len čísla (pamäť, limit, koľko plagátov 240 × 360 sa zmestí).
+fn opis_ram(pamat: Option<u64>) -> String {
+    let (ram, log) = limity_ram(pamat);
+    let odkial = match pamat.filter(|&b| b > 0) {
+        None => "pamäť krabičky neznáma – ako pred H65".to_string(),
+        Some(b) => {
+            let percenta = (b / 100).saturating_mul(RAM_PERCENT);
+            let hranica = if percenta < RAM_ASPON as u64 {
+                format!(", aspoň {} MiB", RAM_ASPON >> 20)
+            } else if percenta > RAM_NAJVIAC as u64 {
+                format!(", najviac {} MiB", RAM_NAJVIAC >> 20)
+            } else {
+                String::new()
+            };
+            let desatiny_gib = (b >> 20) * 10 / 1024;
+            format!("{RAM_PERCENT} % z {},{} GiB pamäte{hranica}", desatiny_gib / 10, desatiny_gib % 10)
+        }
+    };
+    format!(
+        "plagáty: RAM {} MiB ({odkial}; ≈ {} plagátov 240 × 360), logá {} MiB",
+        ram >> 20,
+        ram / PLAGAT_BAJTOV,
+        log >> 20
+    )
+}
+
+/// H65: najviac plagátov vopred: (diel RAM, aspoň, najviac) v plagátoch 240 × 360 z limitu RAM.
+fn najviac_vopred(limit_ram: usize, (diel, aspon, najviac): (usize, usize, usize)) -> usize {
+    (limit_ram / diel / PLAGAT_BAJTOV).clamp(aspon, najviac)
 }
 
 /// H63: `percent` % z `velkost`, ale v rozsahu `aspon..=najviac`; (bajty, `true` = platí hranica, nie percentá).
@@ -1799,9 +1997,10 @@ impl std::fmt::Debug for Plagaty {
         let n = s.ram.mapa.len() + s.ram_log.mapa.len();
         write!(
             f,
-            "Plagaty(fronta {}, predčítanie {}, beží {}, v pamäti {n})",
+            "Plagaty(fronta {}, predčítanie {}, vopred {}, beží {}, v pamäti {n})",
             s.fronta.len(),
             s.predcitanie.len(),
+            s.vopred.len(),
             s.bezi.len()
         )
     }
@@ -1834,12 +2033,16 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
                 KartaPlagatov::prvy(Box::new(MiestoPlagatov::Prvy(o)))
             }
         });
+        // H65: RAM plagátov podľa pamäte krabičky (riadok do záznamu – len čísla)
+        let pamat = fs::read_to_string("/proc/meminfo").ok().and_then(|t| pamat_z_meminfo(&t));
+        println!("TV {}", opis_ram(pamat));
         Plagaty::s_kartou(
             pocet_vlakien(),
             Arc::new(|| Box::new(StahovacSiete::default()) as Box<dyn Stahovac>),
             karta,
             Box::new(|r| println!("TV {r}")),
             Teplo::krabicky(),
+            pamat,
         )
         // H64: kľúč TMDB vlastníka (od zberača) a register titulov – plagáty podľa jazyka
         .s_vyberom_jazyka(VyberJazyka {
@@ -1852,6 +2055,38 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
 /// Spoločná služba, ak beží (v skúškach vlákien nie – tie sťahujú po starom).
 pub fn sluzba() -> Option<&'static Plagaty> {
     SLUZBA.get()
+}
+
+/// **H65:** kláves ovládača (vlákno tlačidiel procesu TV) – z karty do RAM vopred sa preruší a čaká na pokoj
+/// ([`POKOJ_VOPRED`]). Len zápis času bez zámku; služba sa nebudí.
+pub fn klaves() {
+    if let Some(sl) = sluzba() {
+        sl.klaves();
+    }
+}
+
+/// **H65:** prvý obraz Domova (po štarte krabičky, aj po hybride – nový proces) – po [`ROZOHRIATIE_PO`] pokoja raz
+/// z karty do RAM úvod obrazoviek a najnovšie použité plagáty ([`Plagaty::rozohrej`]).
+pub fn po_starte_domova() {
+    if let Some(sl) = sluzba() {
+        sl.rozohrej(Instant::now() + ROZOHRIATIE_PO, ROZOHRIATIE_PO);
+    }
+}
+
+/// **H65:** Domov má obrazovku (`false` = má ju prehrávač – film): bez obrazovky sa z karty vopred nič nenačítava
+/// ([`Plagaty::obrazovka`]).
+pub fn obrazovka(ma: bool) {
+    if let Some(sl) = sluzba() {
+        sl.obrazovka(ma);
+    }
+}
+
+/// **H65:** obrazovka skupiny sa otvorila (S3, IPTV, doplnky) – jej prvé viditeľné plagáty sú úvod
+/// ([`Plagaty::otvorena`]).
+pub fn otvorena(skupina: Skupina) {
+    if let Some(sl) = sluzba() {
+        sl.otvorena(skupina);
+    }
 }
 
 /// Priečinok pamäte plagátov na oddiele karty (pripojí sa len na čas dávky).
@@ -1894,6 +2129,19 @@ impl Vnutro {
         if druh.je_logo() { self.limity.ram_log } else { self.limity.ram }
     }
 
+    /// H65: počet klávesov – zmena = kláves medzitým.
+    fn znacka_klavesu(&self) -> u64 {
+        self.klavesov.load(Ordering::Relaxed)
+    }
+
+    /// H65: kedy bol posledný kláves (`None` = ešte žiadny).
+    fn posledny_klaves(&self) -> Option<Instant> {
+        match self.klaves.load(Ordering::Relaxed) {
+            0 => None,
+            ms => Some(self.od + Duration::from_millis(ms - 1)),
+        }
+    }
+
     /// H58: teplota (najviac raz za [`OBNOVA_TEPLOTY`] – čítanie súboru jadra len pri práci).
     fn teplota(&self, s: &mut Stav) -> Option<f64> {
         match s.teplota {
@@ -1926,6 +2174,14 @@ impl Stav {
             api_bezi: HashSet::new(),
             api_neplatny: None,
             vyber_zmeneny: false,
+            vopred: VecDeque::new(),
+            rozohriatie: None,
+            pokoj: POKOJ_VOPRED,
+            vopred_budik: false,
+            rozpocet_rozohriatia: 0,
+            bez_obrazovky: false,
+            uvod_zber: HashMap::new(),
+            uvod_okno: UVOD_OKNO,
             koniec: false,
         }
     }
@@ -1934,6 +2190,94 @@ impl Stav {
     fn ram(&mut self, druh: Druh) -> &mut PamatRam {
         if druh.je_logo() { &mut self.ram_log } else { &mut self.ram }
     }
+}
+
+/// H65: úvod obrazovky – viditeľné plagáty skupiny počas [`UVOD_OKNO`] od jej prvého zoznamu po otvorení
+/// ([`Plagaty::otvorena`]): `Some(true)` = prvý zoznam (nahradí starý úvod), `Some(false)` = ďalší (doplní), `None`
+/// = skupina nie je otvorená alebo okno prešlo (zber sa skončí).
+fn uvod_okna(s: &mut Stav, skupina: Skupina, teraz: Instant) -> Option<bool> {
+    let okno = s.uvod_okno;
+    let od = s.uvod_zber.get_mut(skupina)?;
+    let prvy = od.is_none();
+    let zaciatok = *od.get_or_insert(teraz);
+    if teraz.saturating_duration_since(zaciatok) <= okno {
+        Some(prvy)
+    } else {
+        s.uvod_zber.remove(skupina);
+        None
+    }
+}
+
+/// H65: mená súborov úvodu skupiny do stavu karty – prvý zoznam nahradí starý úvod, ďalšie ho doplnia (najviac
+/// [`UVOD_NAJVIAC`], najviac [`UVOD_SKUPIN`] skupín); `STAV.TXT` sa zapíše s najbližším zápisom na kartu, len pri
+/// zmene (bez pripojenia navyše).
+fn pridaj_uvod(v: &Vnutro, s: &mut Stav, skupina: Skupina, mena: Vec<String>, prvy: bool) {
+    let k = &mut s.karta;
+    let stary = k.uvod.get(skupina);
+    let mut novy: Vec<String> =
+        if prvy { Vec::new() } else { stary.map(|x| x.1.clone()).unwrap_or_default() };
+    for m in mena {
+        if novy.len() >= UVOD_NAJVIAC {
+            break;
+        }
+        if !novy.contains(&m) {
+            novy.push(m);
+        }
+    }
+    if novy.is_empty() || stary.is_some_and(|x| x.1 == novy) {
+        return;
+    }
+    let kedy = (v.hodiny)().unwrap_or_else(SystemTime::now);
+    k.uvod.insert(skupina.to_string(), (kedy, novy));
+    while k.uvod.len() > UVOD_SKUPIN {
+        let Some(najstarsi) = k.uvod.iter().min_by_key(|(_, (t, _))| *t).map(|(sk, _)| sk.clone()) else {
+            break;
+        };
+        k.uvod.remove(&najstarsi);
+    }
+    k.stav_zmeneny = true;
+}
+
+/// H65: meno skupiny v `STAV.TXT` (len malé písmená, číslice a pomlčka – mená skupín služby).
+fn je_meno_skupiny(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 32
+        && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// H65: súbory na rozohriatie po štarte: úvod obrazoviek (S3 najprv, potom podľa času), potom ostatné plagáty
+/// podľa času použitia v indexe karty (najnovšie najprv) – len tie, ktoré na karte sú a v RAM ešte nie; najviac
+/// `najviac`. Vráti (mená, z toho z úvodu).
+fn mena_rozohriatia(k: &StavKarty, ram: &PamatRam, najviac: usize) -> (Vec<String>, usize) {
+    let Some(ix) = k.index.as_ref() else { return (Vec::new(), 0) };
+    let mut uvod: Vec<(&String, &(SystemTime, Vec<String>))> = k.uvod.iter().collect();
+    uvod.sort_by_key(|(sk, (t, _))| (sk.as_str() != "s3", std::cmp::Reverse(*t)));
+    // už v RAM pod kľúčom pamäte (obrazovka ich medzitým ukázala) – meno súboru z kľúča
+    let mut videne: HashSet<String> =
+        ram.mapa.keys().filter(|k| !k.starts_with('@')).map(|k| odtlacok_druhu(k, Druh::Plagat)).collect();
+    let mut mena = Vec::new();
+    let mut pridaj = |m: &String, mena: &mut Vec<String>| {
+        let na_karte = ix.get(m).is_some_and(|(n, _)| *n <= ROZOHRIATIE_SUBOR_NAJVIAC);
+        if mena.len() < najviac && na_karte && !ram.ma_subor(m) && videne.insert(m.clone()) {
+            mena.push(m.clone());
+        }
+    };
+    for (_, (_, u)) in uvod {
+        for m in u.iter().filter(|m| m.ends_with(".jpg")) {
+            pridaj(m, &mut mena);
+        }
+    }
+    let z_uvodu = mena.len();
+    let mut podla_casu: Vec<(&String, SystemTime)> =
+        ix.iter().filter(|(m, _)| m.ends_with(".jpg")).map(|(m, (_, t))| (m, *t)).collect();
+    podla_casu.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (m, _) in podla_casu {
+        if mena.len() >= najviac {
+            break;
+        }
+        pridaj(m, &mut mena);
+    }
+    (mena, z_uvodu)
 }
 
 impl Plagaty {
@@ -1946,18 +2290,21 @@ impl Plagaty {
         karta: Option<Box<dyn MiestoS3 + Send + Sync>>,
         zaznam: Box<dyn Fn(String) + Send + Sync>,
     ) -> Plagaty {
-        Self::s_kartou(vlakien, stahovac, karta.map(KartaPlagatov::prvy), zaznam, Teplo::ziadne())
+        Self::s_kartou(vlakien, stahovac, karta.map(KartaPlagatov::prvy), zaznam, Teplo::ziadne(), None)
     }
 
-    /// H60: služba s miestom na karte (limity podľa miesta).
+    /// H60: služba s miestom na karte (limity podľa miesta). H65: RAM podľa pamäte krabičky ([`limity_ram`];
+    /// `pamat` = `MemTotal` v bajtoch, `None` = ako pred H65).
     fn s_kartou(
         vlakien: usize,
         stahovac: VytvorStahovac,
         karta: Option<KartaPlagatov>,
         zaznam: Box<dyn Fn(String) + Send + Sync>,
         teplo: Teplo,
+        pamat: Option<u64>,
     ) -> Plagaty {
-        let limity = limity_pre(karta.as_ref().is_some_and(|k| k.datovy));
+        let (ram, ram_log) = limity_ram(pamat);
+        let limity = LimityPamate { ram, ram_log, ..limity_pre(karta.as_ref().is_some_and(|k| k.datovy)) };
         Self::s_limitmi(vlakien, stahovac, karta, zaznam, limity, teplo)
     }
 
@@ -1994,6 +2341,9 @@ impl Plagaty {
             stary,
             oddiel,
             vyber: OnceLock::new(),
+            od: Instant::now(),
+            klaves: AtomicU64::new(0),
+            klavesov: AtomicU64::new(0),
         });
         for i in 0..vlakien {
             let v = Arc::clone(&v);
@@ -2039,6 +2389,11 @@ impl Plagaty {
             let ostatne: VecDeque<Uloha> =
                 std::mem::take(&mut s.fronta).into_iter().filter(|u| u.skupina != skupina).collect();
             let teraz = Instant::now();
+            // H65: úvod obrazovky (prvé viditeľné plagáty po otvorení) – mená súborov pre rozohriatie po štarte
+            let uvod =
+                if druh.je_logo() || ziadosti.is_empty() { None } else { uvod_okna(&mut s, skupina, teraz) };
+            let mut uvod_mena = Vec::new();
+            let limit = self.v.limit_ram(druh);
             let mut v_zozname = HashSet::new();
             for z in ziadosti {
                 let z = if jazyk { s_jazykom(z) } else { z };
@@ -2047,17 +2402,53 @@ impl Plagaty {
                 {
                     continue;
                 }
-                if let Some(p) = s.ram(druh).daj(&pamat) {
-                    s.stat.ram += 1;
+                let subor = (uvod.is_some() || s.ram(druh).subory > 0).then(|| odtlacok_druhu(&pamat, druh));
+                if uvod.is_some()
+                    && let Some(m) = &subor
+                {
+                    uvod_mena.push(m.clone());
+                }
+                if let Some((p, vopred)) = s.ram(druh).daj_povod(&pamat) {
+                    // H65: načítaný z karty vopred – prvé doručenie sa počíta ako z karty
+                    if vopred {
+                        s.stat.karta += 1;
+                        s.stat.karta_vopred += 1;
+                    } else {
+                        s.stat.ram += 1;
+                    }
                     s.stat.loga += druh.je_logo() as usize;
+                    hned.push((z.kluc, p));
+                } else if let Some(p) = subor
+                    .as_deref()
+                    .filter(|_| s.ram(druh).subory > 0)
+                    .and_then(|m| s.ram(druh).vezmi(&kluc_suboru(m)))
+                {
+                    // H65: súbor karty z rozohriatia po štarte – prevezme kľúč pamäte žiadosti, bez čakania
+                    s.ram(druh).vloz(pamat, p.clone(), limit);
+                    s.stat.karta += 1;
+                    s.stat.karta_vopred += 1;
+                    if let Some(m) = &subor {
+                        pouzity_subor(&self.v, &mut s.karta, m);
+                    }
                     hned.push((z.kluc, p));
                 } else if let Some(c) = s.bezi.get_mut(&pamat) {
                     if !c.iter().any(|(sk, k, _)| *sk == skupina && *k == z.kluc) {
                         c.push((skupina, z.kluc, teraz));
                     }
                 } else {
-                    s.fronta.push_back(Uloha { skupina, z, druh, pamat, od: teraz, predcitanie: false });
+                    s.fronta.push_back(Uloha {
+                        skupina,
+                        z,
+                        druh,
+                        pamat,
+                        od: teraz,
+                        predcitanie: false,
+                        vopred: false,
+                    });
                 }
+            }
+            if let Some(prvy) = uvod {
+                pridaj_uvod(&self.v, &mut s, skupina, uvod_mena, prvy);
             }
             s.fronta.extend(ostatne);
             if !s.fronta.is_empty() {
@@ -2075,34 +2466,91 @@ impl Plagaty {
     /// sa: keď ho obrazovka zažiada ([`Plagaty::nastav`]), doručí sa hneď z RAM. Nový zoznam skupiny nahradí starý
     /// (čo v ňom nie je, sa nestiahne; rozbehnuté dobehne); najviac [`NAJVIAC_PREDCITANIA`]. Prázdny zoznam =
     /// koniec predčítania skupiny (obrazovka sa zavrela).
+    ///
+    /// **H65:** ďalšie zo zoznamu (najviac štvrtina RAM – [`VOPRED_ZOZNAM`]), ktoré sú **na karte**, sa načítajú z karty
+    /// do RAM vopred – len pri pokoji (bez klávesu [`POKOJ_VOPRED`]) a chlade, keď nič iné nebeží, nikdy zo siete
+    /// ([`vopred_z_karty`]); nový zoznam skupiny nahradí jej starý.
     pub fn predcitaj(&self, skupina: Skupina, druh: Druh, ziadosti: Vec<Ziadost>) {
         let jazyk = self.jazyk_aktivny(druh);
+        let najviac_vopred = najviac_vopred(self.v.limit_ram(druh), VOPRED_ZOZNAM);
         let mut s = self.v.stav();
         let ostatne: VecDeque<Uloha> =
             std::mem::take(&mut s.predcitanie).into_iter().filter(|u| u.skupina != skupina).collect();
+        let ostatne_vopred: VecDeque<Vopred> = std::mem::take(&mut s.vopred)
+            .into_iter()
+            .filter(|x| !matches!(x, Vopred::Uloha(u) if u.skupina == skupina))
+            .collect();
+        let s_kartou = self.v.karta.is_some() && !s.karta.vypnuta;
         let teraz = Instant::now();
         let mut v_zozname = HashSet::new();
         let mut nove = Vec::new();
+        let mut vopred = Vec::new();
         for z in ziadosti {
             let z = if jazyk { s_jazykom(z) } else { z };
             let pamat = z.pamat_druhu(druh);
             // H60: aj ten istý obrázok v inej šírke v RAM – zmenší sa, až keď ho obrazovka zažiada
             let netreba = s.ram(druh).ma(&pamat)
                 || (!druh.je_logo() && s.ram(druh).ina_sirka(&z.obraz(druh), z.sirka).is_some())
+                || (s.ram(druh).subory > 0 && s.ram(druh).ma_subor(&odtlacok_druhu(&pamat, druh)))
                 || s.bezi.contains_key(&pamat)
                 || s.zlyhane.contains(&z.zlyhanie(druh))
                 || s.fronta.iter().any(|u| u.pamat == pamat);
             if netreba || !v_zozname.insert(pamat.clone()) {
                 continue;
             }
-            nove.push(Uloha { skupina, z, druh, pamat, od: teraz, predcitanie: true });
-            if nove.len() >= NAJVIAC_PREDCITANIA {
+            let u = Uloha { skupina, z, druh, pamat, od: teraz, predcitanie: true, vopred: false };
+            if nove.len() < NAJVIAC_PREDCITANIA {
+                nove.push(u);
+                continue;
+            }
+            // H65: ďalšie len z karty do RAM (zoznam súborov už známy → len tie, ktoré na karte sú)
+            if !s_kartou || vopred.len() >= najviac_vopred {
                 break;
             }
+            if s.karta.index.as_ref().is_none_or(|ix| na_karte(&u, ix, &s.karta.sirky).is_some()) {
+                vopred.push(Vopred::Uloha(Uloha { vopred: true, ..u }));
+            }
         }
-        let je = !nove.is_empty();
+        let je = !nove.is_empty() || !vopred.is_empty();
         s.predcitanie = nove.into_iter().chain(ostatne).collect();
+        // H65: zoznam obrazovky pred rozohriatím po štarte (bližšie k tomu, čo sa ukáže)
+        s.vopred = vopred.into_iter().chain(ostatne_vopred).collect();
         if je {
+            self.v.zmena.notify_all();
+        }
+    }
+
+    /// **H65:** kláves ovládača – z karty do RAM vopred sa preruší (aj rozbehnuté – po ďalšom súbore) a pokračuje
+    /// po pokoji. Bez zámku a bez budenia vlákien.
+    pub fn klaves(&self) {
+        let ms = self.v.od.elapsed().as_millis() as u64 + 1;
+        self.v.klaves.store(ms, Ordering::Relaxed);
+        self.v.klavesov.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// **H65: rozohriatie po štarte Domova** – raz: nie skôr ako `od` a po `pokoj` bez klávesu (a v chlade, keď nič
+    /// iné nebeží) sa z karty do RAM načítajú plagáty úvodu obrazoviek (S3 najprv) a potom najnovšie použité podľa
+    /// času použitia v indexe karty – najviac polovica RAM ([`VOPRED_ROZOHRIATIE`]). Prerušiteľné klávesom.
+    pub fn rozohrej(&self, od: Instant, pokoj: Duration) {
+        if self.v.karta.is_none() {
+            return;
+        }
+        self.v.stav().rozohriatie = Some((od, pokoj));
+        self.v.zmena.notify_all();
+    }
+
+    /// **H65:** obrazovka skupiny sa otvorila – viditeľné plagáty počas [`UVOD_OKNO`] od jej prvého zoznamu sú jej
+    /// úvod (do `STAV.TXT`; rozohriatie po ďalšom štarte ich načíta najprv).
+    pub fn otvorena(&self, skupina: Skupina) {
+        self.v.stav().uvod_zber.insert(skupina, None);
+    }
+
+    /// **H65:** Domov má obrazovku (`false` = film – obrazovku má prehrávač): bez nej sa z karty vopred nič
+    /// nenačítava (ani rozbehnuté ďalej) – zoznamy počkajú na návrat obrazovky a ďalší pokoj.
+    pub fn obrazovka(&self, ma: bool) {
+        let mut s = self.v.stav();
+        s.bez_obrazovky = !ma;
+        if ma {
             self.v.zmena.notify_all();
         }
     }
@@ -2129,26 +2577,40 @@ enum Praca {
     Zapis(Vec<(String, Vec<u8>)>),
     /// H60: údržba karty (staré, limity, voľné miesto) – raz za deň, keď služba nemá prácu
     Udrzba,
+    /// H65: z karty do RAM vopred (pri pokoji a chlade, keď nič iné nebeží) – [`vopred_z_karty`]
+    Vopred,
+    /// H65: rozohriatie po štarte Domova (raz) – [`rozohrej_z_karty`]
+    Rozohriatie,
 }
 
 /// H58: ďalšia práca – viditeľné, potom predčítanie (nie v teple), potom zápis na kartu; inak spánok na podmienke
 /// (bez časovača – vlákno naprázdno nebeží). V teple (cieľ strážcu) pracuje len jedno vlákno. H60: po zápise
-/// údržba karty, ak je čas (rozhodne koniec dávky – [`treba_udrzbu`]).
+/// údržba karty, ak je čas (rozhodne koniec dávky – [`treba_udrzbu`]). H65: nakoniec z karty do RAM vopred – keď nič
+/// iné nebeží ani nečaká, pri pokoji a chlade; kým pokoj nenastal, čaká jedno vlákno s časovačom do konca pokoja
+/// (len keď vopred niečo čaká – inak bez časovača).
 fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
     let mut s = v.stav();
     loop {
         if s.koniec {
             return None;
         }
-        let ma_pracu = !s.fronta.is_empty() || !s.predcitanie.is_empty();
+        let ma_pracu = !s.fronta.is_empty()
+            || !s.predcitanie.is_empty()
+            || !s.vopred.is_empty()
+            || s.rozohriatie.is_some();
         let teplota = if ma_pracu { v.teplota(&mut s) } else { None };
         let povolenych = if teplota.is_some_and(|t| t >= v.teplo.ciel) { 1 } else { v.vlakien };
+        let teplo = teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM);
+        if teplo {
+            // H65: chladný systém – v teple ani z karty vopred (obrazovka pošle nový zoznam pri ďalšom pohybe)
+            zahod_vopred(&mut s);
+        }
         if s.pracuje < povolenych {
             if let Some(u) = s.fronta.pop_front() {
                 s.pracuje += 1;
                 return Some(Praca::Uloha(u));
             }
-            if teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM) {
+            if teplo {
                 // chladný systém: v teple sa nepredčítava (obrazovka pošle nový zoznam pri ďalšom pohybe)
                 s.predcitanie.clear();
             } else if let Some(u) = s.predcitanie.pop_front() {
@@ -2164,8 +2626,75 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             s.karta.udrzba_v_behu = Some(Instant::now());
             return Some(Praca::Udrzba);
         }
-        s = v.zmena.wait(s).unwrap_or_else(|e| e.into_inner());
+        // H65: z karty do RAM vopred – posledné (nič iné nebeží ani nečaká)
+        let mut budik = None;
+        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
+            match vopred_praca(v, &mut s) {
+                Ok(p) => {
+                    s.pracuje += 1;
+                    return Some(p);
+                }
+                Err(t) => budik = t,
+            }
+        }
+        s = match budik {
+            Some(t) if !s.vopred_budik => {
+                s.vopred_budik = true;
+                let d = t.saturating_duration_since(Instant::now()) + Duration::from_millis(5);
+                let mut g = match v.zmena.wait_timeout(s, d) {
+                    Ok((g, _)) => g,
+                    Err(e) => e.into_inner().0,
+                };
+                g.vopred_budik = false;
+                g
+            }
+            _ => v.zmena.wait(s).unwrap_or_else(|e| e.into_inner()),
+        };
     }
+}
+
+/// H65: v teple sa vopred z karty nenačítava – zoznamy obrazoviek aj rozohriatie po štarte sa zahodia (počet do
+/// riadku dávky).
+fn zahod_vopred(s: &mut Stav) {
+    let n = s.vopred.len() + usize::from(s.rozohriatie.is_some());
+    if n > 0 {
+        s.vopred.clear();
+        s.rozohriatie = None;
+        s.stat.vopred_teplo += n;
+    }
+}
+
+/// H65: z karty do RAM vopred teraz? `Ok` = práca (rozohriatie, potom zoznamy), `Err(Some(t))` = až po pokoji
+/// (čas `t`), `Err(None)` = nič. Teplo rozhodol volajúci ([`zahod_vopred`]).
+fn vopred_praca(v: &Vnutro, s: &mut Stav) -> Result<Praca, Option<Instant>> {
+    // film: obrazovku má prehrávač – nič (bez časovača; návrat obrazovky zobudí)
+    if (s.vopred.is_empty() && s.rozohriatie.is_none()) || s.bez_obrazovky {
+        return Err(None);
+    }
+    if v.karta.is_none() || s.karta.vypnuta {
+        s.vopred.clear();
+        s.rozohriatie = None;
+        return Err(None);
+    }
+    let teraz = Instant::now();
+    let klaves = v.posledny_klaves();
+    let mut budik = None;
+    if let Some((od, pokoj)) = s.rozohriatie {
+        let start = klaves.map_or(od, |k| od.max(k + pokoj));
+        if teraz >= start {
+            s.rozohriatie = None;
+            return Ok(Praca::Rozohriatie);
+        }
+        budik = Some(start);
+    }
+    if !s.vopred.is_empty() {
+        let start = klaves.map_or(teraz, |k| k + s.pokoj);
+        if teraz >= start {
+            return Ok(Praca::Vopred);
+        }
+        budik = Some(budik.map_or(start, |b: Instant| b.min(start)));
+    }
+    Err(budik)
 }
 
 /// H60: treba údržbu karty? Karta sa už v tomto behu použila, posledná údržba (podľa `STAV.TXT` a času zo siete)
@@ -2194,6 +2723,17 @@ fn pracuj(v: &Vnutro) {
             }
             Praca::Udrzba => {
                 udrzba(v);
+                continue;
+            }
+            // H65: z karty do RAM vopred (jedno vlákno, nič iné nebeží)
+            Praca::Vopred => {
+                vopred_z_karty(v, None);
+                koniec_prace(v);
+                continue;
+            }
+            Praca::Rozohriatie => {
+                rozohrej_z_karty(v);
+                koniec_prace(v);
                 continue;
             }
             Praca::Uloha(u) => u,
@@ -2232,33 +2772,43 @@ fn pracuj(v: &Vnutro) {
                 }
             }
         }
-        let mut s = v.stav();
-        s.pracuje -= 1;
-        let mut ulozit_vyber = false;
-        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
-            if let Some(r) = s.stat.riadok() {
-                (v.zaznam)(r);
-            }
-            s.stat = Statistika::default();
-            // H60: koniec dávky = nečinnosť – údržba karty, ak je čas (raz za deň)
-            if treba_udrzbu(v, &s) {
-                s.karta.udrzba_caka = true;
-            }
-            // H64: výber plagátov podľa jazyka do registra na karte – raz za dávku
-            ulozit_vyber = std::mem::take(&mut s.vyber_zmeneny);
-        }
-        // ďalšie vlákno smie pracovať (teplo), alebo zápis na kartu, alebo údržba
-        if !s.fronta.is_empty()
-            || !s.predcitanie.is_empty()
-            || !s.karta.na_zapis.is_empty()
-            || s.karta.udrzba_caka
-        {
-            v.zmena.notify_all();
-        }
-        drop(s);
-        if ulozit_vyber && let Some(r) = v.vyber.get().and_then(|vj| vj.pamat.uloz()) {
+        koniec_prace(v);
+    }
+}
+
+/// Koniec práce vlákna: na konci dávky (nič nebeží ani nečaká) riadok do záznamu, údržba karty, ak je čas, a výber
+/// podľa jazyka do registra; ďalšie vlákno sa zobudí, ak je práca. H65: dávka len z karty vopred (nič doručené) –
+/// riadok až keď vopred skončí (nie po každom pripojení karty).
+fn koniec_prace(v: &Vnutro) {
+    let mut s = v.stav();
+    s.pracuje -= 1;
+    let mut ulozit_vyber = false;
+    let vopred_caka = !s.vopred.is_empty() && s.stat.len_vopred();
+    if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() && !vopred_caka {
+        if let Some(r) = s.stat.riadok() {
             (v.zaznam)(r);
         }
+        s.stat = Statistika::default();
+        // H60: koniec dávky = nečinnosť – údržba karty, ak je čas (raz za deň)
+        if treba_udrzbu(v, &s) {
+            s.karta.udrzba_caka = true;
+        }
+        // H64: výber plagátov podľa jazyka do registra na karte – raz za dávku
+        ulozit_vyber = std::mem::take(&mut s.vyber_zmeneny);
+    }
+    // ďalšie vlákno smie pracovať (teplo), alebo zápis na kartu, alebo údržba; H65: alebo vopred z karty
+    if !s.fronta.is_empty()
+        || !s.predcitanie.is_empty()
+        || !s.karta.na_zapis.is_empty()
+        || s.karta.udrzba_caka
+        || !s.vopred.is_empty()
+        || s.rozohriatie.is_some()
+    {
+        v.zmena.notify_all();
+    }
+    drop(s);
+    if ulozit_vyber && let Some(r) = v.vyber.get().and_then(|vj| vj.pamat.uloz()) {
+        (v.zaznam)(r);
     }
 }
 
@@ -2267,11 +2817,17 @@ fn pracuj(v: &Vnutro) {
 /// karte (jedno pripojenie pre všetky). `None` = hotovo.
 fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
     let mut s = v.stav();
-    if let Some(p) = s.ram(u.druh).daj(&u.pamat) {
-        if u.predcitanie {
-            return None;
+    if u.predcitanie && s.ram(u.druh).ma(&u.pamat) {
+        return None;
+    }
+    if let Some((p, vopred)) = s.ram(u.druh).daj_povod(&u.pamat) {
+        // H65: načítaný z karty vopred – prvé doručenie sa počíta ako z karty
+        if vopred {
+            s.stat.karta += 1;
+            s.stat.karta_vopred += 1;
+        } else {
+            s.stat.ram += 1;
         }
-        s.stat.ram += 1;
         s.stat.loga += u.druh.je_logo() as usize;
         s.stat.dorucene(u.od);
         let d = s.dorucenie.get(u.skupina).cloned();
@@ -2286,6 +2842,28 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
             c.push((u.skupina, u.z.kluc.clone(), u.od));
         }
         return None;
+    }
+    // H65: súbor karty z rozohriatia po štarte (v RAM pod menom súboru) – táto šírka, iná šírka, meno spred H60
+    let subor = if u.druh.je_logo() || s.ram.subory == 0 {
+        None
+    } else {
+        najdi_subor(u, |m| s.ram.ma_subor(m), &s.karta.sirky)
+    };
+    if let Some((m, ina)) = subor {
+        if u.predcitanie {
+            return None;
+        }
+        // tá istá šírka: súbor prevezme kľúč pamäte (v [`hotovo`]); iná: zmenší sa, súbor ostane
+        let k = kluc_suboru(&m);
+        let p = if ina { s.ram.daj(&k) } else { s.ram.vezmi(&k) };
+        if let Some(p) = p {
+            s.bezi.insert(u.pamat.clone(), vec![(u.skupina, u.z.kluc.clone(), u.od)]);
+            pouzity_subor(v, &mut s.karta, &m);
+            drop(s);
+            let p = if p.w > u.z.sirka { zmensi_plosne(&p, u.z.sirka) } else { p };
+            hotovo(v, u, Some(p), Zdroj::Vopred(ina));
+            return None;
+        }
     }
     let ina = if u.druh.je_logo() {
         None
@@ -2303,11 +2881,19 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
     s.stat.rozpis.fronta.pridaj(u.od.elapsed());
     let mut dalsie = Vec::new();
     if let Some(index) = s.karta.index.as_ref().filter(|_| v.karta.is_some()) {
+        // H65: čo je už v RAM (aj súbor karty z rozohriatia), sa z karty nečíta – vybaví sa samo bez karty
+        let v_ram = |x: &Uloha| {
+            !x.druh.je_logo()
+                && (s.ram.ma(&x.pamat)
+                    || (s.ram.subory > 0 && najdi_subor(x, |m| s.ram.ma_subor(m), &s.karta.sirky).is_some()))
+        };
         let na_karte_v_fronte: Vec<usize> = s
             .fronta
             .iter()
             .enumerate()
-            .filter(|(_, x)| !s.bezi.contains_key(&x.pamat) && na_karte(x, index, &s.karta.sirky).is_some())
+            .filter(|(_, x)| {
+                !s.bezi.contains_key(&x.pamat) && !v_ram(x) && na_karte(x, index, &s.karta.sirky).is_some()
+            })
             .map(|(i, _)| i)
             .take(CITANI_NARAZ - 1)
             .collect();
@@ -2332,15 +2918,21 @@ fn na_karte(
     ix: &HashMap<String, (u64, SystemTime)>,
     sirky: &BTreeSet<usize>,
 ) -> Option<(String, bool)> {
+    najdi_subor(u, |m| ix.contains_key(m), sirky)
+}
+
+/// H60: meno súboru úlohy, ak je (`je` – v indexe karty; H65: aj súbor karty v RAM z rozohriatia) – táto šírka, ten
+/// istý obrázok v inej šírke (`true`), meno spred H60.
+fn najdi_subor(u: &Uloha, je: impl Fn(&str) -> bool, sirky: &BTreeSet<usize>) -> Option<(String, bool)> {
     let m = u.meno();
-    if ix.contains_key(&m) {
+    if je(&m) {
         return Some((m, false));
     }
     if !u.druh.je_logo() {
         let obraz = u.z.obraz(u.druh);
         let kandidati = sirky.iter().filter(|&&w| w != u.z.sirka).filter_map(|&w| {
             let m = odtlacok_druhu(&kluc_pamate(&obraz, u.druh, w), u.druh);
-            ix.contains_key(&m).then_some((w, m))
+            je(&m).then_some((w, m))
         });
         if let Some(m) = najlepsia_sirka(kandidati, u.z.sirka) {
             return Some((m, true));
@@ -2350,7 +2942,7 @@ fn na_karte(
     let stara = u.z.stara_pamat(u.druh);
     if stara != u.pamat && !u.z.titul.as_deref().is_some_and(|t| titul_jazyk(t).is_some()) {
         let m = odtlacok_druhu(&stara, u.druh);
-        if ix.contains_key(&m) {
+        if je(&m) {
             return Some((m, false));
         }
     }
@@ -2367,6 +2959,8 @@ enum Zdroj {
     Siet,
     /// H64: zo siete, ale len do RAM (API TMDB teraz nejde – nabudúce sa jazyk overí)
     SietLenRam,
+    /// H65: súbor karty načítaný vopred (rozohriatie po štarte) – `true` = v inej šírke
+    Vopred(bool),
 }
 
 /// H60: výsledok sťahovania.
@@ -2777,17 +3371,32 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
             Zdroj::Karta | Zdroj::KartaIna => s.stat.karta += 1,
             Zdroj::Siet | Zdroj::SietLenRam => s.stat.siet += 1,
             Zdroj::RamIna => s.stat.ram += 1,
+            Zdroj::Vopred(_) => {
+                s.stat.karta += 1;
+                s.stat.karta_vopred += 1;
+            }
         }
         s.stat.loga += u.druh.je_logo() as usize;
         s.stat.dorucene(*od);
     }
-    if matches!(zdroj, Zdroj::KartaIna | Zdroj::RamIna) {
+    if matches!(zdroj, Zdroj::KartaIna | Zdroj::RamIna | Zdroj::Vopred(true)) {
         s.stat.ina_sirka += 1;
     }
+    // H65: z karty vopred (H58 predčítanie aj H65 vopred) – nikto nečakal; prvé doručenie z RAM sa počíta ako z karty
+    let z_karty_vopred =
+        u.predcitanie && cakatelia.is_empty() && matches!(zdroj, Zdroj::Karta | Zdroj::KartaIna);
     if u.predcitanie && cakatelia.is_empty() {
-        s.stat.predcitane += 1;
+        if u.vopred {
+            s.stat.vopred_nacitane += 1;
+        } else {
+            s.stat.predcitane += 1;
+        }
     }
-    s.ram(u.druh).vloz(u.pamat.clone(), p.clone(), v.limit_ram(u.druh));
+    if z_karty_vopred {
+        s.ram(u.druh).vloz_vopred(u.pamat.clone(), p.clone(), v.limit_ram(u.druh));
+    } else {
+        s.ram(u.druh).vloz(u.pamat.clone(), p.clone(), v.limit_ram(u.druh));
+    }
     let dorucit: Vec<(Dorucenie, String)> =
         cakatelia.into_iter().filter_map(|(sk, k, _)| s.dorucenie.get(sk).cloned().map(|d| (d, k))).collect();
     drop(s);
@@ -2845,9 +3454,140 @@ fn preskocene(v: &Vnutro, u: &Uloha) {
             pamat: u.pamat.clone(),
             od,
             predcitanie: false,
+            vopred: false,
         });
     }
     v.zmena.notify_all();
+}
+
+/// **H65: z karty do RAM vopred** – jedno pripojenie karty, najviac [`VOPRED_NARAZ`] položiek z fronty vopred
+/// (zoznamy obrazoviek, súbory rozohriatia), po jednej: pred každou sa overí, či medzitým neprišiel kláves, viditeľná
+/// žiadosť, koniec alebo teplo – vtedy sa prestane (zvyšok ostane vo fronte, pokračuje po ďalšom pokoji). Len čo je
+/// na karte (nikdy sieť); dekódované v tvare pre obrazovku (šírka karty), do RAM s pôvodom „vopred“. Súbory
+/// rozohriatia len do `rozpocet` bajtov RAM (polovica limitu). `otvorene` = karta už pripojená (rozohriatie).
+fn vopred_z_karty(v: &Vnutro, otvorene: Option<&crate::s3::Otvorene>) {
+    let Some(miesto) = v.karta.as_ref() else { return };
+    let znacka = v.znacka_klavesu();
+    let vlastne;
+    let o = match otvorene {
+        Some(o) => o,
+        None => {
+            vlastne = match miesto.otvor() {
+                Ok(o) => o,
+                Err(e) => return vypni_kartu(v, &e),
+            };
+            nacitaj_kartu(v, vlastne.priecinok());
+            &vlastne
+        }
+    };
+    let limit = v.limit_ram(Druh::Plagat);
+    for _ in 0..VOPRED_NARAZ {
+        let x = {
+            let mut s = v.stav();
+            let teplota = v.teplota(&mut s);
+            if teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM) {
+                zahod_vopred(&mut s);
+            }
+            if s.koniec
+                || !s.fronta.is_empty()
+                || v.znacka_klavesu() != znacka
+                || s.karta.vypnuta
+                || s.bez_obrazovky
+            {
+                break;
+            }
+            let Some(x) = s.vopred.pop_front() else { break };
+            // čo už je v RAM alebo beží, netreba; inak meno súboru na karte
+            let subor = match &x {
+                Vopred::Uloha(u) => {
+                    let v_ram =
+                        s.ram(u.druh).ma(&u.pamat) || (!u.druh.je_logo() && s.ram.ma_subor(&u.meno()));
+                    if v_ram || s.bezi.contains_key(&u.pamat) {
+                        continue;
+                    }
+                    let Some(ix) = s.karta.index.as_ref() else { continue };
+                    let Some((m, _)) = na_karte(u, ix, &s.karta.sirky) else { continue };
+                    s.bezi.insert(u.pamat.clone(), Vec::new());
+                    m
+                }
+                Vopred::Subor(m) => {
+                    let na_karte = s.karta.index.as_ref().is_some_and(|ix| ix.contains_key(m));
+                    if s.ram.ma_subor(m) || !na_karte || s.rozpocet_rozohriatia == 0 {
+                        continue;
+                    }
+                    m.clone()
+                }
+            };
+            (x, subor)
+        };
+        let (x, m) = x;
+        let t = Instant::now();
+        let c = cesta(v, o.priecinok(), &m);
+        let b = fs::read(&c).ok();
+        match x {
+            Vopred::Uloha(u) => {
+                let p = b.and_then(|b| dekoduj_druh(&b, u.druh, u.z.sirka));
+                v.stav().stat.rozpis.vopred.pridaj(t.elapsed());
+                match p {
+                    Some(p) => {
+                        // ako H58 (citaj_z_karty): vek zásahu a čas použitia súboru na karte
+                        {
+                            let mut s = v.stav();
+                            zasah_z_karty(&mut s.karta, &m, (v.hodiny)());
+                            pouzity(v, &mut s.karta, &m);
+                        }
+                        let ina = m != u.meno();
+                        hotovo(v, &u, Some(p), if ina { Zdroj::KartaIna } else { Zdroj::Karta });
+                    }
+                    // súbor nejde (zmazaný, poškodený) – nič; čakateľ (obrazovka ho medzitým zažiadala) do fronty
+                    None => preskocene(v, &u),
+                }
+            }
+            Vopred::Subor(_) => {
+                // prirodzená šírka súboru = šírka karty, pre ktorú sa zapísal (bez ďalšieho zmenšenia)
+                let p = b.and_then(|b| dekoduj(&b, usize::MAX));
+                let mut s = v.stav();
+                s.stat.rozpis.vopred.pridaj(t.elapsed());
+                // čas použitia na karte až pri doručení ([`pouzity_subor`]) – rozohriatie samo nič „nepoužije“
+                if let Some(p) = p.filter(|p| p.body.len() * 4 <= s.rozpocet_rozohriatia) {
+                    s.rozpocet_rozohriatia -= p.body.len() * 4;
+                    s.stat.vopred_nacitane += 1;
+                    s.ram.vloz(kluc_suboru(&m), p, limit);
+                }
+            }
+        }
+    }
+}
+
+/// **H65: rozohriatie po štarte Domova** (raz) – pripojí kartu, načíta zoznam súborov (ak ešte nie je – prvé
+/// otvorenie S3 ho už nečaká), vyberie úvod obrazoviek a najnovšie použité ([`mena_rozohriatia`]) a v tom istom
+/// pripojení začne z karty do RAM vopred ([`vopred_z_karty`]); zvyšok pokračuje po dávkach pri pokoji.
+fn rozohrej_z_karty(v: &Vnutro) {
+    let Some(miesto) = v.karta.as_ref() else { return };
+    let t = Instant::now();
+    let o = match miesto.otvor() {
+        Ok(o) => o,
+        Err(e) => return vypni_kartu(v, &e),
+    };
+    nacitaj_kartu(v, o.priecinok());
+    let limit = v.limit_ram(Druh::Plagat);
+    let (n, z_uvodu, suborov) = {
+        let mut s = v.stav();
+        let (mena, z_uvodu) = mena_rozohriatia(&s.karta, &s.ram, najviac_vopred(limit, VOPRED_ROZOHRIATIE));
+        let suborov = s.karta.index.as_ref().map_or(0, HashMap::len);
+        s.rozpocet_rozohriatia = limit / VOPRED_ROZOHRIATIE.0;
+        let n = mena.len();
+        // pred zoznamy obrazoviek nie – tie sú bližšie k tomu, čo sa ukáže
+        s.vopred.extend(mena.into_iter().map(Vopred::Subor));
+        (n, z_uvodu, suborov)
+    };
+    (v.zaznam)(format!(
+        "plagáty: vopred po štarte Domova – z karty do RAM {n} (úvod obrazoviek {z_uvodu}, podľa času použitia {}), \
+         súborov na karte {suborov}, zoznam {} ms",
+        n - z_uvodu,
+        t.elapsed().as_millis()
+    ));
+    vopred_z_karty(v, Some(&o));
 }
 
 /// Cesta súboru pamäte na karte (H60: na 2. oddiele v podpriečinku podľa prvého znaku mena).
@@ -2890,6 +3630,12 @@ fn pouzity(v: &Vnutro, k: &mut StavKarty, meno: &str) {
         *t = teraz;
         k.pouzite.insert(meno.to_string());
     }
+}
+
+/// H65: súbor karty z rozohriatia doručený obrazovke – vek zásahu (H63) a čas použitia (H60) ako pri čítaní z karty.
+fn pouzity_subor(v: &Vnutro, k: &mut StavKarty, meno: &str) {
+    zasah_z_karty(k, meno, (v.hodiny)());
+    pouzity(v, k, meno);
 }
 
 /// H60: čas použitia na karte (čas zmeny súboru) pre použité súbory – jeden zápis priečinka na súbor a deň.
@@ -3236,6 +3982,8 @@ struct StavSuboru {
     /// H63: zásahy z karty podľa veku a znova stiahnuté po zmazaní – od predošlej údržby
     vek_zasahov: [u64; 6],
     znova_stiahnute: u64,
+    /// H65: úvod skupín – (skupina, kedy, mená súborov)
+    uvod: Vec<(String, SystemTime, Vec<String>)>,
 }
 
 fn sekundy(t: SystemTime) -> u64 {
@@ -3261,6 +4009,20 @@ fn citaj_stav(p: &Path) -> StavSuboru {
                 }
             }
             ["znova", n] => st.znova_stiahnute = n.parse().unwrap_or(0),
+            // H65: úvod skupiny – len mená súborov pamäte (odtlačky), nikdy adresy
+            ["uvod", skupina, t, mena @ ..] if je_meno_skupiny(skupina) && st.uvod.len() < UVOD_SKUPIN => {
+                if let Some(t) = cas(t) {
+                    let m: Vec<String> = mena
+                        .iter()
+                        .filter(|m| je_odtlacok(m))
+                        .take(UVOD_NAJVIAC)
+                        .map(|m| m.to_string())
+                        .collect();
+                    if !m.is_empty() {
+                        st.uvod.push((skupina.to_string(), t, m));
+                    }
+                }
+            }
             ["sirky", w @ ..] => {
                 st.sirky =
                     w.iter().filter_map(|x| x.parse().ok()).filter(|&x| x > 0).take(NAJVIAC_SIRIEK).collect()
@@ -3290,6 +4052,10 @@ fn prijmi_stav(v: &Vnutro, s: &mut Stav, st: StavSuboru) -> Vec<String> {
         *x += n;
     }
     s.karta.znova_stiahnute += st.znova_stiahnute;
+    // H65: úvod skupín z karty – ak ho tento beh ešte nezapísal
+    for (skupina, kedy, mena) in st.uvod {
+        s.karta.uvod.entry(skupina).or_insert((kedy, mena));
+    }
     let teraz = (v.hodiny)().unwrap_or_else(SystemTime::now);
     let mut riadky = Vec::new();
     for (kluc, od, dovod) in st.prva {
@@ -3323,6 +4089,10 @@ fn text_stavu(k: &StavKarty, prva: &HashMap<String, PrvaAdresa>) -> String {
     }
     if k.znova_stiahnute > 0 {
         t += &format!("znova {}\n", k.znova_stiahnute);
+    }
+    // H65: úvod skupín (mená súborov – odtlačky)
+    for (skupina, (kedy, mena)) in &k.uvod {
+        t += &format!("uvod {skupina} {} {}\n", sekundy(*kedy), mena.join(" "));
     }
     let mut p: Vec<(&String, &PrvaAdresa)> =
         prva.iter().filter(|(_, p)| p.preskocit && p.od.is_some()).collect();
@@ -4724,7 +5494,7 @@ mod skusky {
         assert_eq!(sirky, [30, 36, 36, 36]);
         assert_eq!(s.ziadosti.lock().unwrap().len(), n, "z karty, nie zo siete");
         let r = cakaj_riadok(&riadky, "plagáty: 4 ks");
-        assert!(r.contains("karta 4") && r.contains("z inej šírky 3"), "{r}");
+        assert!(r.contains("z karty 4 (z toho vopred 0)") && r.contains("z inej šírky 3"), "{r}");
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
     }
@@ -5580,5 +6350,505 @@ mod skusky {
                 psnr(&p, &spat)
             );
         }
+    }
+
+    // ------------------------------------------------------------------------------------------------- H65
+
+    #[test]
+    fn limit_ram_podla_pamate_krabicky() {
+        // falošný `/proc/meminfo` – RPi 3 B+ (1 GB), 4 GB (X96 Max Plus, Odroid C4, RPi 400), RPi 5 8 GB, 16 GB
+        let mi = |kb: u64| {
+            format!("MemTotal:       {kb} kB\nMemFree:          1000 kB\nMemAvailable:    2000 kB\n")
+        };
+        assert_eq!(pamat_z_meminfo(&mi(927_232)), Some(927_232 * 1024));
+        for zle in ["", "MemFree: 1 kB\n", "MemTotal: x kB\n", "MemTotal: 12 MB\n"] {
+            assert_eq!(pamat_z_meminfo(zle), None, "{zle}");
+        }
+        // 1 GB: 3 % = 27 MiB < 32 MiB → 32 MiB a logá 8 MiB (ako pred H65)
+        let b1 = pamat_z_meminfo(&mi(927_232));
+        assert_eq!(limity_ram(b1), (32 << 20, 8 << 20));
+        assert_eq!(
+            opis_ram(b1),
+            "plagáty: RAM 32 MiB (3 % z 0,8 GiB pamäte, aspoň 32 MiB; ≈ 97 plagátov 240 × 360), logá 8 MiB"
+        );
+        // 4 GB (MemTotal ≈ 3,9 GB): presne 3 %, logá 1/8
+        let b4 = pamat_z_meminfo(&mi(3_884_000)).unwrap();
+        let (r4, l4) = limity_ram(Some(b4));
+        assert_eq!(r4 as u64, b4 / 100 * 3);
+        assert_eq!(l4, r4 / 8);
+        assert_eq!(
+            opis_ram(Some(b4)),
+            "plagáty: RAM 113 MiB (3 % z 3,7 GiB pamäte; ≈ 345 plagátov 240 × 360), logá 14 MiB"
+        );
+        // 8 GB: ≈ 236 MiB – ešte pod hranicou 256 MiB
+        let (r8, l8) = limity_ram(pamat_z_meminfo(&mi(8_052_000)));
+        assert_eq!((r8 >> 20, l8 >> 20), (235, 29));
+        // 16 GB: najviac 256 MiB, logá najviac 32 MiB
+        assert_eq!(limity_ram(Some(16 << 30)), (RAM_NAJVIAC, RAM_LOG_NAJVIAC));
+        assert!(opis_ram(Some(16 << 30)).contains("(3 % z 16,0 GiB pamäte, najviac 256 MiB; ≈ 776 plagátov"));
+        // pamäť neznáma – ako pred H65
+        assert_eq!(limity_ram(None), (NAJVIAC_RAM, NAJVIAC_RAM_LOG));
+        assert_eq!(limity_ram(Some(0)), (NAJVIAC_RAM, NAJVIAC_RAM_LOG));
+        assert!(opis_ram(None).contains("pamäť krabičky neznáma"));
+        // plagát 240 × 360 v RAM; vopred zo zoznamu štvrtina RAM, rozohriatie polovica (v plagátoch)
+        assert_eq!(PLAGAT_BAJTOV, 345_600);
+        assert_eq!(
+            (najviac_vopred(32 << 20, VOPRED_ZOZNAM), najviac_vopred(32 << 20, VOPRED_ROZOHRIATIE)),
+            (24, 48)
+        );
+        assert_eq!((najviac_vopred(r4, VOPRED_ZOZNAM), najviac_vopred(r4, VOPRED_ROZOHRIATIE)), (48, 172));
+        assert_eq!(najviac_vopred(RAM_NAJVIAC, VOPRED_ROZOHRIATIE), 256);
+        // služba krabičky: limit RAM podľa pamäte (karta – limity karty ako doteraz)
+        let s = server(0, 0);
+        let s2 = Arc::clone(&s);
+        let pl = Plagaty::s_kartou(
+            1,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            None,
+            Box::new(|_| {}),
+            Teplo::ziadne(),
+            Some(b4),
+        );
+        assert_eq!((pl.v.limity.ram, pl.v.limity.ram_log, pl.v.limity.karta), (r4, l4, NAJVIAC_KARTA));
+        pl.skonci();
+    }
+
+    /// H65: služba s kartou, záznamom a krátkym pokojom (skúška).
+    fn sluzba_h65(
+        s: &Arc<Server>,
+        karta: KartaPlagatov,
+        limity: LimityPamate,
+        teplo: Teplo,
+        pokoj: Duration,
+    ) -> (Plagaty, Arc<Mutex<Vec<String>>>) {
+        let riadky = Arc::new(Mutex::new(Vec::new()));
+        let (s2, r2) = (Arc::clone(s), Arc::clone(&riadky));
+        let pl = Plagaty::s_limitmi(
+            1,
+            Arc::new(move || Box::new(StahovacServera::novy(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            Some(karta),
+            Box::new(move |r| {
+                assert!(!r.contains("http") && !r.contains("://"), "{r}");
+                r2.lock().unwrap().push(r);
+            }),
+            limity,
+            teplo,
+        );
+        pl.v.stav().pokoj = pokoj;
+        (pl, riadky)
+    }
+
+    /// H65: prvý beh – plagáty `ziadosti` zo siete na kartu (skupina `skupina`, otvorená = úvod).
+    fn na_kartu(s: &Arc<Server>, dir: &Path, skupina: Skupina, otvorena: bool, ziadosti: Vec<Ziadost>) {
+        let (pl, _) = sluzba_s_kartou(s, karta_skusky(dir), limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG));
+        if otvorena {
+            pl.otvorena(skupina);
+        }
+        let n = citaj_index(dir, false).len() + ziadosti.len();
+        let (d, rx) = kanal();
+        let k = ziadosti.len();
+        pl.nastav(skupina, d, ziadosti);
+        prijmi(&rx, k);
+        // súbory, stav a údržba karty (prvý beh ju má vždy) – ďalší beh už údržbu nepotrebuje
+        let od = Instant::now();
+        while citaj_index(dir, false).len() < n
+            || !fs::read_to_string(dir.join(SUBOR_STAVU)).is_ok_and(|t| t.contains("udrzba "))
+            || !pl.v.stav().karta.na_zapis.is_empty()
+        {
+            assert!(od.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        pl.skonci();
+    }
+
+    /// H65: čaká, kým z karty vopred nie je hotové (fronta vopred prázdna a nič nebeží).
+    fn cakaj_vopred(pl: &Plagaty) {
+        let od = Instant::now();
+        loop {
+            {
+                let s = pl.v.stav();
+                let hotovo = s.vopred.is_empty()
+                    && s.rozohriatie.is_none()
+                    && s.pracuje == 0
+                    && s.fronta.is_empty()
+                    && s.predcitanie.is_empty();
+                if hotovo {
+                    return;
+                }
+            }
+            assert!(od.elapsed() < Duration::from_secs(30), "{pl:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// H65: plagát žiadosti `i` je v RAM (pod kľúčom pamäte).
+    fn v_ram(pl: &Plagaty, i: usize) -> bool {
+        pl.v.stav().ram.ma(&z(i).pamat())
+    }
+
+    /// H65: všetky doručenia, ktoré už prišli (bez čakania).
+    fn hned(rx: &std::sync::mpsc::Receiver<(String, Plagat)>) -> Vec<String> {
+        rx.try_iter().map(|(k, _)| k).collect()
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn vopred_z_karty_pri_pokoji_len_z_karty_a_potom_hned_z_ram() {
+        let dir = priecinok("h65-vopred");
+        let s = server(40, 0);
+        na_kartu(&s, &dir, "a", false, (0..30).map(z).collect());
+        let n = s.ziadosti.lock().unwrap().len();
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, riadky) =
+            sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::from_millis(400));
+        let (d, rx) = kanal();
+        pl.nastav("a", d.clone(), (0..2).map(z).collect());
+        prijmi(&rx, 2);
+        // susedné rady: prvých 12 ako H58 (karta – inak by šla sieť), ďalšie len z karty (30–39 na karte nie sú)
+        pl.klaves();
+        pl.predcitaj("a", Druh::Plagat, (2..40).map(z).collect());
+        assert_eq!(pl.v.stav().vopred.len(), 16, "len tie, ktoré sú na karte (zoznam súborov už známy)");
+        // kým chodia klávesy, z karty vopred nič
+        let od = Instant::now();
+        while od.elapsed() < Duration::from_millis(600) {
+            pl.klaves();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pl.v.stav().vopred.len(), 16, "pri klávesoch nič vopred");
+        assert!((14..30).all(|i| !v_ram(&pl, i)));
+        // pokoj: vopred z karty – všetky, ktoré na karte sú; zo siete nič
+        cakaj_vopred(&pl);
+        assert!((2..30).all(|i| v_ram(&pl, i)));
+        assert!((30..40).all(|i| !v_ram(&pl, i)));
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n, "vopred nikdy zo siete");
+        let r = cakaj_riadok(&riadky, "z karty vopred do RAM 16");
+        assert!(r.contains("vopred ") && r.contains("rozpis ms"), "{r}");
+        // obrazovka sa posunula: plagáty z RAM bez čakania (v tomto vlákne), 30 zo siete
+        pl.nastav("a", d, (2..31).map(z).collect());
+        assert_eq!(hned(&rx), (2..30).map(|i| format!("k{i}")).collect::<Vec<_>>());
+        assert_eq!(prijmi(&rx, 1), ["k30"]);
+        let r = cakaj_riadok(&riadky, "plagáty: 29 ks");
+        assert!(r.contains("(z RAM 0, z karty 28 (z toho vopred 28), zo siete 1)"), "{r}");
+        // druhýkrát už bežne z RAM
+        let (d2, rx2) = kanal();
+        pl.nastav("b", d2, (2..4).map(z).collect());
+        assert_eq!(hned(&rx2).len(), 2);
+        assert_eq!(pl.v.stav().stat.ram, 2);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// H65: karta, ktorá pri každom pripojení zavolá háčik (skúška: kláves práve vtedy, keď sa vopred pripojí).
+    struct KartaSHacikom(PathBuf, Arc<dyn Fn() + Send + Sync>);
+
+    impl MiestoS3 for KartaSHacikom {
+        fn otvor(&self) -> io::Result<crate::s3::Otvorene> {
+            (self.1)();
+            crate::s3::Priecinok(self.0.clone()).otvor()
+        }
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn vopred_preruseny_klavesom_a_v_teple_nic() {
+        let dir = priecinok("h65-klaves");
+        let s = server(30, 0);
+        na_kartu(&s, &dir, "a", false, (0..20).map(z).collect());
+        let n = s.ziadosti.lock().unwrap().len();
+        // háčik: po zapnutí pri najbližšom pripojení stlačí kláves a zapíše, koľko je v RAM
+        let sluzba: Arc<Mutex<Option<Plagaty>>> = Arc::new(Mutex::new(None));
+        let zapnuty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let v_ram_pri_pripojeni = Arc::new(Mutex::new(Vec::new()));
+        let hacik = {
+            let (sluzba, zapnuty, zapis) =
+                (Arc::clone(&sluzba), Arc::clone(&zapnuty), Arc::clone(&v_ram_pri_pripojeni));
+            Arc::new(move || {
+                let Some(pl) = sluzba.lock().unwrap().clone() else { return };
+                zapis.lock().unwrap().push(pl.v.stav().ram.mapa.len());
+                if zapnuty.swap(false, Ordering::SeqCst) {
+                    pl.klaves();
+                }
+            })
+        };
+        let karta =
+            KartaPlagatov { miesto: Box::new(KartaSHacikom(dir.clone(), hacik)), ..karta_skusky(&dir) };
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, riadky) = sluzba_h65(&s, karta, lim, Teplo::ziadne(), Duration::from_millis(300));
+        *sluzba.lock().unwrap() = Some(pl.clone());
+        // klávesy, kým H58 (prvých 12) nie je hotové; potom háčik a pokoj
+        pl.klaves();
+        pl.predcitaj("a", Druh::Plagat, (0..20).map(z).collect());
+        let od = Instant::now();
+        loop {
+            pl.klaves();
+            {
+                let s = pl.v.stav();
+                if s.ram.mapa.len() >= 12
+                    && s.pracuje == 0
+                    && s.predcitanie.is_empty()
+                    && !s.karta.udrzba_caka
+                {
+                    break;
+                }
+            }
+            assert!(od.elapsed() < Duration::from_secs(30), "{pl:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cakaj_riadok(&riadky, "predčítané 12");
+        pl.klaves();
+        assert_eq!(pl.v.stav().vopred.len(), 8);
+        let pred = v_ram_pri_pripojeni.lock().unwrap().len();
+        zapnuty.store(true, Ordering::SeqCst);
+        cakaj_vopred(&pl);
+        // 1. pripojenie vopred: kláves – nič neprečítané (v RAM ostalo 12); 2. po ďalšom pokoji všetky
+        let pri = v_ram_pri_pripojeni.lock().unwrap()[pred..].to_vec();
+        assert_eq!(pri, [12, 12], "prerušené hneď, potom zvyšok");
+        assert!((0..20).all(|i| v_ram(&pl, i)));
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n);
+        pl.skonci();
+        // v teple (pod cieľom strážcu menej ako 3 °C): ani H58, ani vopred – nič z karty, nič zo siete
+        let teplo = Teplo { citaj: Box::new(|| Some(53.0)), ciel: 55.0 };
+        let (pl, riadky) = sluzba_h65(&s, karta_skusky(&dir), lim, teplo, Duration::ZERO);
+        let (d, rx) = kanal();
+        pl.nastav("a", d.clone(), vec![z(0)]);
+        prijmi(&rx, 1);
+        cakaj_riadok(&riadky, "plagáty: 1 ks");
+        pl.predcitaj("a", Druh::Plagat, (1..20).map(z).collect());
+        cakaj_vopred(&pl);
+        assert!((1..20).all(|i| !v_ram(&pl, i)));
+        pl.nastav("a", d, vec![z(1)]);
+        prijmi(&rx, 1);
+        let r = cakaj_riadok(&riadky, "vopred zahodené v teple 7");
+        assert!(!r.contains("z karty vopred do RAM"), "{r}");
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn vopred_nezahlti_ram() {
+        let dir = priecinok("h65-ram");
+        let s = server(40, 0);
+        na_kartu(&s, &dir, "a", false, (0..40).map(z).collect());
+        // RAM na 10 plagátov skúšky (30 × 45): vopred zo zoznamu najviac 8 (spodná hranica), LRU drží limit
+        let jeden = 30 * 45 * 4;
+        let lim = LimityPamate { ram: 10 * jeden, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) };
+        let (pl, _) = sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::ZERO);
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..4).map(z).collect());
+        prijmi(&rx, 4);
+        pl.predcitaj("a", Druh::Plagat, (4..40).map(z).collect());
+        assert_eq!(pl.v.stav().vopred.len(), najviac_vopred(lim.ram, VOPRED_ZOZNAM));
+        assert_eq!(najviac_vopred(lim.ram, VOPRED_ZOZNAM), 8);
+        cakaj_vopred(&pl);
+        let st = pl.v.stav();
+        assert!(st.ram.bajtov <= lim.ram, "{} > {}", st.ram.bajtov, lim.ram);
+        assert_eq!(st.ram.mapa.len(), 10);
+        // najnovšie (posledné vopred) ostali, najstaršie (viditeľné spred chvíle) LRU vytlačilo
+        assert!(st.ram.ma(&z(23).pamat()) && !st.ram.ma(&z(0).pamat()));
+        assert!(st.ram.vopred.len() <= 10);
+        drop(st);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn vopred_nie_pocas_filmu() {
+        let dir = priecinok("h65-film");
+        let s = server(20, 0);
+        na_kartu(&s, &dir, "a", false, (0..20).map(z).collect());
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, _) = sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::ZERO);
+        // obrazovku má prehrávač: H58 (prvých 12) áno, z karty vopred nič – zoznam počká
+        pl.obrazovka(false);
+        pl.predcitaj("a", Druh::Plagat, (0..20).map(z).collect());
+        let od = Instant::now();
+        while {
+            let s = pl.v.stav();
+            s.ram.mapa.len() < 12 || s.pracuje > 0
+        } {
+            assert!(od.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let st = pl.v.stav();
+        assert_eq!((st.ram.mapa.len(), st.vopred.len()), (12, 8));
+        drop(st);
+        // po filme (obrazovka späť) a pokoji – zvyšok z karty
+        pl.obrazovka(true);
+        cakaj_vopred(&pl);
+        assert!((0..20).all(|i| v_ram(&pl, i)));
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn rozohriatie_po_starte_uvod_s3_a_najnovsie() {
+        let dir = priecinok("h65-start");
+        let s = server(30, 0);
+        // prvý beh: S3 otvorené – prvé plagáty (0–9) sú úvod; potom iná obrazovka (10–19) – nie
+        na_kartu(&s, &dir, "s3", true, (0..10).map(z).collect());
+        na_kartu(&s, &dir, "a", false, (10..20).map(z).collect());
+        let st = citaj_stav(&dir.join(SUBOR_STAVU));
+        assert_eq!(st.uvod.len(), 1);
+        assert_eq!(st.uvod[0].0, "s3");
+        assert_eq!(st.uvod[0].2, (0..10).map(|i| odtlacok(&z(i).pamat())).collect::<Vec<_>>());
+        let text = fs::read_to_string(dir.join(SUBOR_STAVU)).unwrap();
+        assert!(text.contains("uvod s3 ") && !text.contains("http"), "{text}");
+        // úvod je starší ako ostatné (čas použitia na karte o deň skôr) – aj tak ide najprv
+        let vcera = SystemTime::now() - Duration::from_secs(86_400);
+        for i in 0..10 {
+            let f = fs::OpenOptions::new().write(true).open(dir.join(odtlacok(&z(i).pamat()))).unwrap();
+            f.set_modified(vcera).unwrap();
+        }
+        // najnovší súbor na karte je obrovský (nad 512 kB) – rozohriatie ho vynechá
+        fs::write(dir.join(odtlacok("velky")), vec![0u8; 600 << 10]).unwrap();
+        let n = s.ziadosti.lock().unwrap().len();
+        // nový štart: RAM na rozohriatie najviac 16 súborov (spodná hranica)
+        let lim = LimityPamate { ram: 1 << 20, ..limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG) };
+        assert_eq!(najviac_vopred(lim.ram, VOPRED_ROZOHRIATIE), 16);
+        let (pl, riadky) =
+            sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::from_millis(20));
+        // kláves pred koncom pokoja – rozohriatie počká
+        pl.rozohrej(Instant::now(), Duration::from_millis(600));
+        pl.klaves();
+        std::thread::sleep(Duration::from_millis(100));
+        let st = pl.v.stav();
+        assert!(st.rozohriatie.is_some() && st.karta.index.is_none(), "ešte nie");
+        drop(st);
+        let r = cakaj_riadok(&riadky, "vopred po štarte Domova");
+        assert!(
+            r.contains("z karty do RAM 16 (úvod obrazoviek 10, podľa času použitia 6), súborov na karte 21"),
+            "{r}"
+        );
+        cakaj_vopred(&pl);
+        assert_eq!(pl.v.stav().ram.subory, 16);
+        // S3 sa otvorí: úvod z RAM bez čakania, bez karty a siete
+        let (d, rx) = kanal();
+        pl.otvorena("s3");
+        pl.nastav("s3", d.clone(), (0..10).map(z).collect());
+        assert_eq!(hned(&rx), (0..10).map(|i| format!("k{i}")).collect::<Vec<_>>());
+        assert_eq!(pl.v.stav().ram.subory, 6);
+        assert!((0..10).all(|i| v_ram(&pl, i)));
+        // iná šírka (o málo užšia karta) – zo súboru v RAM cez vlákno, bez karty
+        let mut uzsia: Vec<Ziadost> = (10..20).map(|i| Ziadost { sirka: 28, ..z(i) }).collect();
+        uzsia.push(z(20));
+        pl.nastav("a", d, uzsia);
+        let mut k = prijmi(&rx, 11);
+        k.sort();
+        assert_eq!(k.len(), 11);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), n + 1, "4 mimo rozohriatia z karty, zo siete len 20");
+        let r = cakaj_riadok(&riadky, "plagáty: 21 ks");
+        assert!(r.contains("z karty 20 (z toho vopred 16), zo siete 1"), "{r}");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stav_s_uvodom_tam_a_spat() {
+        let mut k = StavKarty::default();
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_000_000);
+        let mena: Vec<String> = (0..3).map(|i| odtlacok(&z(i).pamat())).collect();
+        k.uvod.insert("s3".into(), (t, mena.clone()));
+        k.uvod.insert("iptv".into(), (t, mena[..1].to_vec()));
+        let text = text_stavu(&k, &HashMap::new());
+        let dir = std::env::temp_dir().join(format!("orchidea-h65-stav-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join(SUBOR_STAVU);
+        // cudzie a poškodené riadky sa preskočia
+        fs::write(&p, format!("{text}uvod S3 1 {}\nuvod x zle {}\nuvod y 5 http://a\n", mena[0], mena[0]))
+            .unwrap();
+        let st = citaj_stav(&p);
+        assert_eq!(
+            st.uvod,
+            vec![("iptv".to_string(), t, mena[..1].to_vec()), ("s3".to_string(), t, mena.clone())]
+        );
+        let _ = fs::remove_dir_all(&dir);
+        // úvod: prvý zoznam nahradí, ďalší doplní, bez opakovania; okno prejde – koniec zberu
+        let pl = sluzba(&server(0, 0), 1, None);
+        let mut s = pl.v.stav();
+        s.uvod_zber.insert("s3", None);
+        let teraz = Instant::now();
+        assert_eq!(uvod_okna(&mut s, "s3", teraz), Some(true));
+        pridaj_uvod(&pl.v, &mut s, "s3", mena[..2].to_vec(), true);
+        assert_eq!(uvod_okna(&mut s, "s3", teraz + Duration::from_secs(1)), Some(false));
+        pridaj_uvod(&pl.v, &mut s, "s3", mena[1..].to_vec(), false);
+        assert_eq!(s.karta.uvod["s3"].1, mena);
+        assert_eq!(uvod_okna(&mut s, "s3", teraz + UVOD_OKNO + Duration::from_secs(1)), None);
+        assert!(s.uvod_zber.is_empty() && uvod_okna(&mut s, "a", teraz).is_none());
+        drop(s);
+        pl.skonci();
+    }
+
+    /// H65: meranie na x86 – plagát 240 × 360 z RAM a z karty (čítanie súboru + dekódovanie), aj celá cesta služby
+    /// (`nastav` → doručenie). `cargo test -p sklenik-klic --bin klic meranie_ram_a_karty -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn meranie_ram_a_karty() {
+        let dir = priecinok("h65-meranie");
+        // súbor na karte ako po stiahnutí: originál 1000 × 1500 → 240 bodov → JPEG q90
+        let p = dekoduj(&synteticky_plagat(1000, 1500, 90), 240).unwrap();
+        let karta = na_jpeg(&p).unwrap();
+        println!(
+            "plagát {} × {} v RAM {} kB, na karte {} kB",
+            p.w,
+            p.h,
+            p.body.len() * 4 / 1024,
+            karta.len() / 1024
+        );
+        fs::write(dir.join("p.jpg"), &karta).unwrap();
+        let n = 200u32;
+        let od = Instant::now();
+        for _ in 0..n {
+            let b = fs::read(dir.join("p.jpg")).unwrap();
+            std::hint::black_box(dekoduj_druh(&b, Druh::Plagat, 240));
+        }
+        let z_karty = od.elapsed() / n;
+        let mut ram = PamatRam::default();
+        ram.vloz("p".into(), p.clone(), NAJVIAC_RAM);
+        let od = Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(ram.daj("p"));
+        }
+        let z_ram = od.elapsed() / n;
+        println!("jeden plagát: z karty (čítanie + dekódovanie) {z_karty:?}, z RAM (kópia bodov) {z_ram:?}");
+        // celá cesta služby: 24 plagátov obrazovky – z karty (nový beh) a z RAM po vopred
+        let s = Arc::new(Server::default());
+        for i in 0..24 {
+            s.obrazky
+                .lock()
+                .unwrap()
+                .insert(format!("http://s/p{i}.png?sig=x{i}"), synteticky_plagat(1000, 1500, 90));
+        }
+        let ziadosti = || (0..24).map(|i| Ziadost { sirka: 240, ..z(i) }).collect::<Vec<_>>();
+        na_kartu(&s, &dir, "a", false, ziadosti());
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, _) = sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::ZERO);
+        let (d, rx) = kanal();
+        let od = Instant::now();
+        pl.nastav("a", d, ziadosti());
+        prijmi(&rx, 24);
+        let karta_24 = od.elapsed();
+        pl.skonci();
+        let (pl, _) = sluzba_h65(&s, karta_skusky(&dir), lim, Teplo::ziadne(), Duration::ZERO);
+        let od = Instant::now();
+        pl.predcitaj("a", Druh::Plagat, ziadosti());
+        cakaj_vopred(&pl);
+        let vopred_24 = od.elapsed();
+        let (d, rx) = kanal();
+        let od = Instant::now();
+        pl.nastav("a", d, ziadosti());
+        let ram_24 = od.elapsed();
+        assert_eq!(hned(&rx).len(), 24);
+        println!(
+            "24 plagátov obrazovky: z karty {karta_24:?} (nový beh – pripojenie, zoznam súborov, 1 vlákno), \
+             z RAM po vopred {ram_24:?} (vopred z karty pri pokoji {vopred_24:?})"
+        );
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
