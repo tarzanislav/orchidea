@@ -4,7 +4,10 @@
 //! `rozhodca prenos <meno> <do|z>` – jednotlivé hodnoty
 //! `rozhodca matica <zdroj> <ciel>` – matica lineárne RGB → RGB (Bradford), 9 čísel
 //! `rozhodca icc <zdroj.icc|srgb> <ciel.icc|srgb> <zamer> <kanalov_vstup>` – 8-bitové bajty zo vstupu → výstup
+//! `rozhodca bob <sirka> <vyska> <tff|bff>` – prekladané snímky yuv420p (8 b) zo vstupu → dvojnásobok progresívnych
+//! snímok yuv420p (odstránenie prekladania, bob)
 
+use orchidea_farba::prekladanie::{Rovina, bob_snimky};
 use orchidea_farba::{Adaptacia, Prenos, Prevod, Priestor, Zamer, aces, primarne};
 use std::io::{Read, Write};
 
@@ -97,6 +100,26 @@ fn main() {
                 p.preved_u8(&vstup, k, p.vystupov()).expect("prevod bajtov")
             };
             von.write_all(&o).unwrap();
+        }
+        "bob" => {
+            let (w, h): (usize, usize) = (a[1].parse().expect("šírka"), a[2].parse().expect("výška"));
+            let horne_skor = a[3] == "tff";
+            let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+            let velkost = w * h + 2 * cw * ch;
+            for s in vstup.chunks_exact(velkost) {
+                let (y, uv) = s.split_at(w * h);
+                let (u, v) = uv.split_at(cw * ch);
+                let roviny = [
+                    Rovina { vzorky: y, sirka: w, vyska: h, krok: w },
+                    Rovina { vzorky: u, sirka: cw, vyska: ch, krok: cw },
+                    Rovina { vzorky: v, sirka: cw, vyska: ch, krok: cw },
+                ];
+                for snimka in bob_snimky(&roviny, horne_skor) {
+                    for r in snimka {
+                        von.write_all(&r).unwrap();
+                    }
+                }
+            }
         }
         _ => panic!("neznámy režim"),
     }

@@ -211,7 +211,84 @@ def icc():
             zlyhania.append(os.path.basename(cesta))
 
 
-for cast in (prenosy, matice, aces, icc):
+def prekladanie():
+    """Odstránenie prekladania (bob): FFmpeg separatefields dá polia a ich poradie (riadky poľa sa musia zhodovať
+    bod po bode, chýbajúce riadky sú priemerom susedných riadkov poľa), yadif send_field časové zarovnanie
+    (pri pohybe by zlé poradie polí dalo nízke PSNR)."""
+    import shutil
+    import tempfile
+
+    if not shutil.which("ffmpeg"):
+        raise ImportError("ffmpeg")
+    w, h, n = 720, 576, 12
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "src.yuv")
+        # 50p pohyb → 25i (horné pole z nepárnych, dolné z párnych snímok)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        f"testsrc2=size={w}x{h}:rate=50", "-frames:v", str(2 * n), "-vf",
+                        "tinterlace=mode=interleave_top", "-pix_fmt", "yuv420p", "-f", "rawvideo", src],
+                       check=True)
+        vstup = open(src, "rb").read()
+        for poradie in ("tff", "bff"):
+            nase = np.frombuffer(spusti(["bob", str(w), str(h), poradie], vstup), dtype=np.uint8)
+            polia = os.path.join(d, f"polia_{poradie}.yuv")
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt",
+                            "yuv420p", "-s", f"{w}x{h}", "-r", "25", "-i", src, "-vf",
+                            f"setfield={poradie},separatefields", "-f", "rawvideo", polia], check=True)
+            ich = np.fromfile(polia, dtype=np.uint8)
+            velkost = w * h * 3 // 2
+            pocet = len(ich) // (velkost // 2)
+            if len(nase) != pocet * velkost:
+                raise RuntimeError(f"bob {poradie}: {len(nase) // velkost} snímok, FFmpeg {pocet} polí")
+            roviny = [(w, h), (w // 2, h // 2), (w // 2, h // 2)]
+            chyba_poli, chyba_priemeru = 0, 0
+            for k in range(pocet):
+                s_n = nase[k * velkost:(k + 1) * velkost]
+                s_p = ich[k * velkost // 2:(k + 1) * velkost // 2]
+                # parita poľa k: tff → horné, dolné, …; bff → dolné, horné, …
+                parita = (k % 2) if poradie == "tff" else 1 - (k % 2)
+                o_n, o_p = 0, 0
+                for (rw, rh) in roviny:
+                    r_n = s_n[o_n:o_n + rw * rh].reshape(rh, rw).astype(np.int32)
+                    r_p = s_p[o_p:o_p + rw * rh // 2].reshape(rh // 2, rw).astype(np.int32)
+                    o_n += rw * rh
+                    o_p += rw * rh // 2
+                    chyba_poli = max(chyba_poli, int(np.abs(r_n[parita::2] - r_p).max()))
+                    # chýbajúce riadky: priemer susedných riadkov poľa (na okraji krajný riadok poľa)
+                    for y in range(1 - parita, rh, 2):
+                        hore = r_p[max((y - 1 - parita) // 2, 0)] if y - 1 >= 0 else r_p[0]
+                        dole = r_p[min((y + 1 - parita) // 2, rh // 2 - 1)]
+                        if y - 1 < 0:
+                            ocak = dole
+                        elif y + 1 >= rh:
+                            ocak = hore
+                        else:
+                            ocak = (hore + dole + 1) >> 1
+                        chyba_priemeru = max(chyba_priemeru, int(np.abs(r_n[y] - ocak).max()))
+            porovnaj(f"bob {poradie}: riadky polí ako FFmpeg separatefields ({pocet} polí)", chyba_poli, 0, 0)
+            porovnaj(f"bob {poradie}: chýbajúce riadky = priemer riadkov poľa", chyba_priemeru, 0, 0)
+            # časové zarovnanie s yadif (send_field): PSNR jasu, pri zlom poradí polí pohyb pokazí zhodu
+            yad = os.path.join(d, f"yadif_{poradie}.yuv")
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt",
+                            "yuv420p", "-s", f"{w}x{h}", "-r", "25", "-i", src, "-vf",
+                            f"yadif=mode=send_field:parity={poradie}:deint=all", "-f", "rawvideo", yad], check=True)
+            y_ich = np.fromfile(yad, dtype=np.uint8)
+            psnr = []
+            for k in range(pocet):
+                a_ = nase[k * velkost:k * velkost + w * h].astype(np.float64)
+                b_ = y_ich[k * velkost:k * velkost + w * h].astype(np.float64)
+                mse = max(float(np.mean((a_ - b_) ** 2)), 1e-9)
+                psnr.append(10 * np.log10(255 ** 2 / mse))
+            najhorsie = min(psnr)
+            global skusok
+            skusok += 1
+            stav = "OK" if najhorsie >= 33 else "ZLYHALO"
+            print(f"{stav:8} bob {poradie}: PSNR jasu voči yadif send_field najmenej {najhorsie:.1f} dB (aspoň 33; zlé poradie polí ≈ 27)")
+            if stav != "OK":
+                zlyhania.append(f"bob {poradie} yadif")
+
+
+for cast in (prenosy, matice, aces, icc, prekladanie):
     try:
         cast()
     except RuntimeError as e:

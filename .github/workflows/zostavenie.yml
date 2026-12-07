@@ -954,7 +954,7 @@ jobs:
           done
 
   farba:
-    name: Farba – nezávislé overenie (colour-science, Little CMS, OpenColorIO) a fuzzer ICC (R211)
+    name: Farba – nezávislé overenie (colour-science, Little CMS, OpenColorIO, FFmpeg) a fuzzer ICC (R211)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -963,7 +963,7 @@ jobs:
       - name: Rozhodcovia (colour-science, OpenColorIO, Little CMS cez Pillow) a profily ICC (icc-profiles-free, Ghostscript)
         run: |
           python3 -m pip install --user --break-system-packages numpy Pillow colour-science opencolorio
-          sh nastroje/balicky.sh icc-profiles-free libgs-common
+          sh nastroje/balicky.sh icc-profiles-free libgs-common ffmpeg
       - name: Zostavenie
         run: cargo build --locked --release -p orchidea-farba --example rozhodca
       - name: Porovnanie s rozhodcami
