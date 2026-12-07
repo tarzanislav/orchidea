@@ -104,20 +104,26 @@ pub fn otvor(karta: &OddielKarty, aplikacia: &str) -> io::Result<Otvorene> {
         }
     });
     otvor_s(karta, aplikacia, &mut |r| {
-        if !ZALOZNA_OHLASENA.swap(true, Ordering::Relaxed) {
+        // riadok o záložnej ceste raz za beh (otvára sa pri každom čítaní a zápise); obnovenie je raz samo od seba
+        if !r.ends_with(ZALOZNA) || !ZALOZNA_OHLASENA.swap(true, Ordering::Relaxed) {
             println!("{r}");
         }
     })
 }
 
-/// [`otvor`] bez prechodu; `ohlas` dostane riadok denníka pri záložnej ceste.
+/// Koniec riadku denníka o záložnej ceste.
+const ZALOZNA: &str = "(záložná cesta)";
+
+/// [`otvor`] bez prechodu; `ohlas` dostane riadky denníka pri záložnej ceste (aj o obnovení [`obnov_presunute`]).
 pub fn otvor_s<K: KartaNastaveni + ?Sized>(
     k: &K,
     aplikacia: &str,
     ohlas: &mut dyn FnMut(String),
 ) -> io::Result<Otvorene> {
     if !k.ma_datovy() {
-        ohlas("nastavenia: karta nemá 2. oddiel – nastavenia aplikácií ostávajú na 1. oddiele".into());
+        ohlas(format!(
+            "nastavenia: karta nemá 2. oddiel – nastavenia aplikácií ostávajú na 1. oddiele {ZALOZNA}"
+        ));
         return k.otvor_zalozne(aplikacia);
     }
     match k.otvor_nove(aplikacia) {
@@ -125,13 +131,52 @@ pub fn otvor_s<K: KartaNastaveni + ?Sized>(
         Err(e) => match dovod_zaloznej(&e) {
             Some(d) => {
                 ohlas(format!(
-                    "nastavenia: 2. oddiel {d} ({e}) – nastavenia aplikácií na 1. oddiele (záložná cesta)"
+                    "nastavenia: 2. oddiel {d} ({e}) – nastavenia aplikácií na 1. oddiele {ZALOZNA}"
                 ));
-                k.otvor_zalozne(aplikacia)
+                let o = k.otvor_zalozne(aplikacia)?;
+                let n = obnov_presunute(o.priecinok());
+                if n > 0 {
+                    ohlas(format!(
+                        "nastavenia: {aplikacia} – posledné prenesené nastavenia obnovené na 1. oddiele z \
+                         {PRIPONA_PRESUNUTE} – {}",
+                        subory(n)
+                    ));
+                }
+                Ok(o)
             }
             None => Err(e),
         },
     }
+}
+
+/// **Záložná cesta po prechode** (2. oddiel už nejde): skupiny, ktoré sú v starom priečinku len ako
+/// `.presunute`, sa obnovia kópiou (atomicky) – aplikácia uvidí posledné prenesené nastavenia namiesto prázdnych.
+/// `.presunute` ostávajú; keď 2. oddiel znova pôjde, rovnaké kópie sa pri prechode len premenujú späť
+/// ([`presun`]). Vráti počet obnovených súborov.
+fn obnov_presunute(p: &Path) -> usize {
+    let Ok(aktivne) = mena_aktivnych(p) else { return 0 };
+    let skupiny: HashSet<String> = aktivne.iter().map(|m| skupina(m)).collect();
+    let Ok(rd) = fs::read_dir(p) else { return 0 };
+    let mut presunute: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.file_name().to_string_lossy().into_owned();
+            let povodne = m.strip_suffix(PRIPONA_PRESUNUTE)?;
+            (je_aktivny(povodne) && e.file_type().ok()?.is_file()).then(|| povodne.to_string())
+        })
+        .collect();
+    presunute.sort();
+    let mut n = 0;
+    for m in presunute {
+        if skupiny.contains(&skupina(&m)) {
+            continue;
+        }
+        let Ok(obsah) = fs::read(p.join(format!("{m}{PRIPONA_PRESUNUTE}"))) else { continue };
+        if zapis_atomicky(p, &m, &obsah).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Chyba 2. oddielu, pri ktorej sa nastavenia čítajú a píšu na 1. oddiele: len na čítanie (EROFS, EACCES pri
@@ -273,31 +318,46 @@ pub struct Presun {
     pub chyby: Vec<String>,
 }
 
-/// Zapíše na nové miesto skupiny, ktoré tam ešte nie sú. Vráti (mená zapísaných, počet ponechaných). Pri chybe
-/// zápisu odstráni kópie zapísané v tomto volaní (starý priečinok ostáva celý a platný).
-fn prenes<K: KartaNastaveni + ?Sized>(
-    k: &K,
-    aplikacia: &str,
-    subory: &[Subor],
-) -> io::Result<(Vec<String>, usize)> {
+/// Výsledok prenesenia jednej aplikácie.
+#[derive(Debug, Default)]
+struct Prenesene {
+    /// zapísané na nové miesto
+    zapisane: Vec<String>,
+    /// skupiny, ktoré na novom mieste už sú s rovnakým obsahom (kópia zo záložnej cesty) – len premenovať
+    rovnake: Vec<String>,
+    /// skupiny, ktoré na novom mieste už sú s iným obsahom – ponechané bez zmeny (platí 2. oddiel)
+    ostali: usize,
+}
+
+/// Zapíše na nové miesto skupiny, ktoré tam ešte nie sú. Pri chybe zápisu odstráni kópie zapísané v tomto volaní
+/// (starý priečinok ostáva celý a platný).
+fn prenes<K: KartaNastaveni + ?Sized>(k: &K, aplikacia: &str, subory: &[Subor]) -> io::Result<Prenesene> {
     let o = k.otvor_nove(aplikacia)?;
     let p = o.priecinok();
     let na_novom: HashSet<String> = mena_aktivnych(p)?.iter().map(|m| skupina(m)).collect();
-    let (mut zapisane, mut ostali) = (Vec::new(), 0);
-    for s in subory {
-        if na_novom.contains(&skupina(&s.meno)) {
-            ostali += 1;
-            continue;
+    let mut v = Prenesene::default();
+    // skupina, ktorá na novom už je: celá rovnaká → len premenovať, inak ponechať celú
+    let mut skupiny: std::collections::BTreeMap<String, Vec<&Subor>> = Default::default();
+    for s in subory.iter().filter(|s| na_novom.contains(&skupina(&s.meno))) {
+        skupiny.entry(skupina(&s.meno)).or_default().push(s);
+    }
+    for g in skupiny.values() {
+        if g.iter().all(|s| fs::read(p.join(&s.meno)).is_ok_and(|b| b == s.obsah)) {
+            v.rovnake.extend(g.iter().map(|s| s.meno.clone()));
+        } else {
+            v.ostali += g.len();
         }
+    }
+    for s in subory.iter().filter(|s| !na_novom.contains(&skupina(&s.meno))) {
         if let Err(e) = zapis_atomicky(p, &s.meno, &s.obsah) {
-            for m in &zapisane {
+            for m in &v.zapisane {
                 let _ = fs::remove_file(p.join(m));
             }
             return Err(e);
         }
-        zapisane.push(s.meno.clone());
+        v.zapisane.push(s.meno.clone());
     }
-    Ok((zapisane, ostali))
+    Ok(v)
 }
 
 /// **Prechod** starých nastavení aplikácií na 2. oddiel (pozri opis modulu). Bez 2. oddielu nič. Bezpečné
@@ -337,11 +397,14 @@ pub fn presun<K: KartaNastaveni + ?Sized>(k: &K, aplikacie: &[&str]) -> Presun {
     let mut premenuj: Vec<(&str, usize, Vec<String>)> = Vec::new();
     for (a, i, subory) in &stare {
         match prenes(k, a, subory) {
-            Ok((mena, ostali)) => {
-                v.ostali += ostali;
-                if !mena.is_empty() {
-                    v.subory += mena.len();
+            Ok(pr) => {
+                v.ostali += pr.ostali;
+                if !pr.zapisane.is_empty() {
+                    v.subory += pr.zapisane.len();
                     v.aplikacie.push(a.to_string());
+                }
+                let mena: Vec<String> = pr.zapisane.into_iter().chain(pr.rovnake).collect();
+                if !mena.is_empty() {
                     premenuj.push((*a, *i, mena));
                 }
             }
@@ -367,7 +430,7 @@ pub fn presun<K: KartaNastaveni + ?Sized>(k: &K, aplikacie: &[&str]) -> Presun {
                 }
             }
         });
-        v.nepremenovane = v.subory - hotove;
+        v.nepremenovane = premenuj.iter().map(|x| x.2.len()).sum::<usize>().saturating_sub(hotove);
         if let Err(e) = r {
             v.chyby.push(format!("premenovanie starých: {e}"));
         }
@@ -613,7 +676,12 @@ mod testy {
         let o = otvor_s(&k, "S3", &mut |r| log.push(r)).unwrap();
         assert_eq!(o.priecinok(), s3);
         assert_eq!(citaj_slot(o.priecinok(), "tokeny").unwrap().unwrap(), TOKEN.as_bytes());
-        assert_eq!(log, ["nastavenia: karta nemá 2. oddiel – nastavenia aplikácií ostávajú na 1. oddiele"]);
+        assert_eq!(
+            log,
+            [
+                "nastavenia: karta nemá 2. oddiel – nastavenia aplikácií ostávajú na 1. oddiele (záložná cesta)"
+            ]
+        );
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -652,6 +720,48 @@ mod testy {
         assert!(log[0].contains("sa nedá pripojiť"));
         k.chyba_noveho = Some(5); // EIO
         assert_eq!(otvor_s(&k, "S3", &mut |_| ()).unwrap_err().raw_os_error(), Some(5));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zalozna_cesta_po_prechode_obnovi_presunute() {
+        let d = docasny("obnova");
+        let mut k = Karta::nova(&d, true);
+        let stary = k.prvy().join("S3");
+        fs::create_dir_all(&stary).unwrap();
+        zapis_slot(&stary, "tokeny", TOKEN.as_bytes()).unwrap();
+        zapis_slot(&stary, "server", ADRESA.as_bytes()).unwrap();
+        assert_eq!(presun(&k, &["S3"]).subory, 2);
+        assert!(aktivne(&stary).is_empty());
+
+        // 2. oddiel už nejde → záložná cesta vidí posledné prenesené nastavenia (nie prázdne)
+        k.chyba_noveho = Some(30);
+        let mut log = Vec::new();
+        let o = otvor_s(&k, "S3", &mut |r| log.push(r)).unwrap();
+        assert_eq!(o.priecinok(), stary);
+        assert_eq!(citaj_slot(&stary, "tokeny").unwrap().unwrap(), TOKEN.as_bytes());
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log[0].ends_with("(záložná cesta)"));
+        assert_eq!(
+            log[1],
+            "nastavenia: S3 – posledné prenesené nastavenia obnovené na 1. oddiele z .presunute – 2 súbory"
+        );
+        assert!(stary.join("tokeny-1.presunute").exists(), ".presunute ostávajú");
+        // druhé otvorenie už nič neobnovuje
+        let mut log = Vec::new();
+        let _ = otvor_s(&k, "S3", &mut |r| log.push(r)).unwrap();
+        assert_eq!(log.len(), 1);
+        // v záložnej ceste sa zmenili tokeny (server nie)
+        zapis_slot(&stary, "tokeny", b"zmenene").unwrap();
+
+        // 2. oddiel znova ide: rovnaký server sa len premenuje späť, zmenené tokeny ostanú (platí 2. oddiel)
+        k.chyba_noveho = None;
+        let v = presun(&k, &["S3"]);
+        assert_eq!((v.subory, v.ostali, v.nepremenovane), (0, 2, 0), "{v:?}");
+        assert!(v.chyby.is_empty());
+        assert_eq!(aktivne(&stary), ["tokeny-1", "tokeny-2"]);
+        assert!(stary.join("server-1.presunute").exists());
+        assert_eq!(citaj_slot(&k.nove("S3"), "tokeny").unwrap().unwrap(), TOKEN.as_bytes());
         let _ = fs::remove_dir_all(&d);
     }
 
