@@ -180,6 +180,7 @@ fn obrazovky() -> Vec<(&'static str, f32, Kreslenie)> {
                 rezim(1280, 720, 60000, false),
             ],
             rezim: 1,
+            ostrost_4k: None,
             televizor: Some("Televízor".into()),
             vystupy_zvuku: vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() }],
             vystup_zvuku: 0,
