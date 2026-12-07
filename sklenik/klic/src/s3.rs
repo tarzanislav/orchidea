@@ -3142,6 +3142,9 @@ pub enum KrokS3 {
     Nic,
     /// nakresliť obrazovku relácie ([`RelaciaS3::kresli`])
     Kresli,
+    /// H57: zmenilo sa len ľavé menu (pohyb v zameranom menu) – pás menu na uloženom obsahu
+    /// ([`RelaciaS3::kresli_menu`]); keď ho relácia nedá, celé kreslenie
+    KresliMenu,
     /// relácia skončila – späť na Domov TV
     Zavriet,
     /// R437: prehrať film zo servera – hostiteľ uvoľní obrazovku a spustí `klic --prehraj --s3` s touto úlohou
@@ -3177,6 +3180,8 @@ pub struct RelaciaS3 {
     menu: orchidea_tv::lave_menu::LaveMenu<orchidea_tv::s3::PolozkaNavigacie>,
     /// nastavenia S3 vyžiadané z panela – otvoriť ich nad hocijakou obrazovkou, keď vlákno pošle údaje
     cakaju_nastavenia: bool,
+    /// H57: obsah pod pásom ľavého menu a podložky menu – len kým je menu zamerané (`crate::pas_menu`)
+    pas_menu: Option<crate::pas_menu::PasMenu>,
 }
 
 /// Výsledok kroku relácie.
@@ -3193,12 +3198,14 @@ impl VysledokS3 {
     }
 
     /// H42: zlúči ďalší výsledok (viac plagátov naraz – jedno kreslenie); iný krok ako kreslenie má prednosť.
+    /// H57: aj zlúčené klávesy – celé kreslenie má prednosť pred pásom menu.
     pub fn pridaj(&mut self, d: VysledokS3) {
         self.prikazy.extend(d.prikazy);
         self.zaznam.extend(d.zaznam);
         match d.krok {
             KrokS3::Nic => {}
-            KrokS3::Kresli if self.krok != KrokS3::Nic => {}
+            KrokS3::KresliMenu if self.krok != KrokS3::Nic => {}
+            KrokS3::Kresli if !matches!(self.krok, KrokS3::Nic | KrokS3::KresliMenu) => {}
             k => self.krok = k,
         }
     }
@@ -3224,6 +3231,7 @@ impl RelaciaS3 {
                     lave_menu_rozbalene(),
                 ),
                 cakaju_nastavenia: false,
+                pas_menu: None,
                 stupnica,
                 mierka,
             },
@@ -3242,14 +3250,37 @@ impl RelaciaS3 {
         (r, p)
     }
 
-    /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov).
-    pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+    /// Nakreslí aktuálnu obrazovku (`None` – žiadna, na TV ostáva Domov). H57: keď je zamerané ľavé menu, uloží
+    /// obsah pod jeho pásom pre [`RelaciaS3::kresli_menu`] (inak nie – pohyb v obsahu nič nekopíruje).
+    pub fn kresli(
+        &mut self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+    ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
         let mut k = self.kresli_obrazovku(v)?;
         // ľavé menu (C 35cf3f7) – po obsahu, len pri domove a knižnici (detail a nastavenia na celú obrazovku)
-        if self.s_menu() {
+        let s_menu = self.s_menu();
+        self.pas_menu = if s_menu && self.menu.v_menu() {
+            crate::pas_menu::PasMenu::z_obrazovky(&k, self.menu.oblast(), self.pas_menu.take())
+        } else {
+            None
+        };
+        if s_menu {
             self.menu.kresli_na(&mut k, v);
         }
         Some(k)
+    }
+
+    /// H57: po pohybe v zameranom ľavom menu (obsah sa nezmenil) – menu na uloženom obsahu, len v páse menu, podložky
+    /// s tieňom z pamäte. Vráti obraz pásu a jeho ľavý horný bod v bodoch plátna – bod po bode rovnaký ako ten istý
+    /// kus z [`RelaciaS3::kresli`]. `None` = treba celé kreslenie (prvé zameranie menu, iná šírka menu).
+    pub fn kresli_menu(
+        &mut self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+    ) -> Option<(&orchidea_pismo::Platno, usize, usize)> {
+        if !(self.s_menu() && self.menu.v_menu()) {
+            return None;
+        }
+        self.pas_menu.as_mut()?.kresli(&self.menu, v)
     }
 
     fn kresli_obrazovku(
@@ -3529,7 +3560,8 @@ impl RelaciaS3 {
             use orchidea_tv::lave_menu::{PrikazMenu, UdalostMenu};
             let o = self.menu.udalost(UdalostMenu::Kluc(k));
             if o.prekresli.is_some() {
-                v.krok = KrokS3::Kresli;
+                // H57: pohyb v menu (bez príkazu) mení len menu – pás menu na uloženom obsahu; príkaz kreslí celé
+                v.krok = if o.prikaz.is_none() { KrokS3::KresliMenu } else { KrokS3::Kresli };
             }
             match o.prikaz {
                 // C 1235af3: zameranie späť do obsahu – obsah znova s rámikom (aj ten, ktorý pôjde do zásobníka)
@@ -3774,6 +3806,9 @@ impl RelaciaS3 {
     /// Správa z vlákna S3.
     pub fn sprava(&mut self, s: SpravaS3) -> VysledokS3 {
         let mut v = VysledokS3::nic();
+        // H57: obsah sa mohol zmeniť (plagát, údaje) – aj keď hostiteľ kreslenie odloží (plagáty), pás menu z pamäte
+        // by mal starý obsah; ďalší pohyb v menu nakreslí celú obrazovku
+        self.pas_menu = None;
         match s {
             SpravaS3::Stav { server: false, .. } => {
                 // R436: bez adresy → zadanie adresy (server vlastníka používa HTTPS – predvyplnené)
@@ -5862,6 +5897,111 @@ mod skusky {
         }
     }
 
+    /// H57: pohyb v ľavom menu S3 – pás menu z pamäte (obsah + podložky s tieňom, kreslia sa len položky) je bod po
+    /// bode rovnaký ako celé kreslenie: 720p, 1080p (a 4K na x86-64), všetky 4 veľkosti písma, menu s názvami aj len
+    /// ikony. Druhá relácia s tými istými klávesmi kreslí vždy celé (porovnanie po každom kroku bez zásahu do pamäte
+    /// pásu prvej); podložky sa pri pohybe nakreslia len raz.
+    #[test]
+    fn h57_pas_menu_s3_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::UdalostDomovaS3;
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+        let v = vzhlad();
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1","m2","m3"]},
+                {"id":"b2","type":"row","layout":"poster","item_ids":["m2","m3"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"Alfa","images":{"poster":"/i/1"}},
+                         "m2":{"id":"m2","kind":"movie","title":"Beta","images":{"poster":"/i/2"}},
+                         "m3":{"id":"m3","kind":"series","title":"Gama","images":{"poster":"/i/3"}}}}"#,
+        )
+        .unwrap();
+        let mut rezimy = vec![("720p", 2.0 / 3.0), ("1080p", 1.0)];
+        if cfg!(target_arch = "x86_64") {
+            rezimy.push(("4K", 2.0));
+        }
+        for (rezim, mierka) in rezimy {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                for prepnut in [false, true] {
+                    let meno = format!("{rezim} {vp:?} prepnuté menu {prepnut}");
+                    let nova = || {
+                        let (mut r, _) = RelaciaS3::nova(st, mierka);
+                        r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov.clone()))));
+                        r
+                    };
+                    let (mut r, mut vzor) = (nova(), nova());
+                    // do menu (celé kreslenie – obsah bez zamerania), voliteľne prepínač ikony ↔ názvy
+                    let mut uvod = vec![Kluc::Ponuka];
+                    if prepnut {
+                        uvod.extend(std::iter::repeat_n(Kluc::Dole, r.menu.pocet()));
+                        uvod.push(Kluc::Ok);
+                    }
+                    for kl in &uvod {
+                        r.kluc(*kl);
+                        vzor.kluc(*kl);
+                    }
+                    assert!(r.menu.v_menu(), "{meno}");
+                    let k = r.kresli(&v).unwrap();
+                    let sirka = k.p.sirka;
+                    assert_eq!(
+                        (sirka, k.p.vyska),
+                        ((1920.0 * mierka).round() as usize, (1080.0 * mierka).round() as usize),
+                        "{meno}"
+                    );
+                    let mut tv = k.p.body;
+                    let mut pasov = 0;
+                    for kl in [Kluc::Dole, Kluc::Dole, Kluc::Hore, Kluc::Dole, Kluc::Zaciatok, Kluc::Dole] {
+                        let krok = r.kluc(kl).krok;
+                        assert_eq!(vzor.kluc(kl).krok, krok, "{meno} {kl:?}");
+                        match krok {
+                            KrokS3::Nic => continue,
+                            KrokS3::KresliMenu => {}
+                            x => panic!("{meno} {kl:?}: pohyb v menu {x:?}"),
+                        }
+                        let uzky = r.menu.oblast().w < 1920.0;
+                        let (pas, x0, y0) = r.kresli_menu(&v).expect("pás menu z pamäte");
+                        assert_eq!((x0, y0), (0, 0), "{meno}");
+                        if uzky {
+                            assert!(pas.sirka < sirka, "{meno}: pás {} z {sirka}", pas.sirka);
+                        }
+                        for y in 0..pas.vyska {
+                            let z = (y0 + y) * sirka + x0;
+                            tv[z..z + pas.sirka]
+                                .copy_from_slice(&pas.body[y * pas.sirka..(y + 1) * pas.sirka]);
+                        }
+                        pasov += 1;
+                        let cele = vzor.kresli(&v).unwrap().p.body;
+                        let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                        assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+                    }
+                    assert!(pasov >= 3, "{meno}: pohybov v menu {pasov}");
+                    let p = r.pas_menu.as_ref().expect("pás");
+                    assert_eq!(p.kreslenia_podloziek, 1, "{meno}: podložky z pamäte");
+                    // správa vlákna (plagát, údaje – hostiteľ môže kreslenie odložiť) – pás z pamäte už nie
+                    r.sprava(SpravaS3::Zaznam("x".into()));
+                    assert!(r.kresli_menu(&v).is_none(), "{meno}: po správe celé kreslenie");
+                    assert!(r.kresli(&v).is_some() && r.kresli_menu(&v).is_some(), "{meno}");
+                    // ▶ späť do obsahu – obsah znova so zameraním (celé kreslenie), pás sa zahodí
+                    assert_eq!(r.kluc(Kluc::Vpravo).krok, KrokS3::Kresli, "{meno}");
+                    assert!(r.kresli_menu(&v).is_none() && r.kresli(&v).is_some() && r.pas_menu.is_none());
+                }
+            }
+        }
+        // H57: zlúčené výsledky – celé kreslenie má prednosť pred pásom, iný krok pred kreslením
+        let s = |k: KrokS3| VysledokS3 { krok: k, prikazy: Vec::new(), zaznam: Vec::new() };
+        for (a, b, c) in [
+            (KrokS3::Nic, KrokS3::KresliMenu, KrokS3::KresliMenu),
+            (KrokS3::KresliMenu, KrokS3::Nic, KrokS3::KresliMenu),
+            (KrokS3::KresliMenu, KrokS3::Kresli, KrokS3::Kresli),
+            (KrokS3::Kresli, KrokS3::KresliMenu, KrokS3::Kresli),
+            (KrokS3::KresliMenu, KrokS3::Zavriet, KrokS3::Zavriet),
+        ] {
+            let mut x = s(a.clone());
+            x.pridaj(s(b.clone()));
+            assert_eq!(x.krok, c, "{a:?} + {b:?}");
+        }
+    }
+
     #[test]
     fn relacia_kniznica_a_hladanie() {
         use orchidea_tv::Kluc;
@@ -5878,7 +6018,8 @@ mod skusky {
         let v = r.kluc(Kluc::Ponuka);
         assert_eq!(v.krok, KrokS3::Kresli);
         assert!(r.menu.v_menu() && v.prikazy.is_empty());
-        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::Kresli);
+        // H57: pohyb v menu = len pás menu
+        assert_eq!(r.kluc(Kluc::Dole).krok, KrokS3::KresliMenu);
         let v = r.kluc(Kluc::Ok);
         assert!(!r.menu.v_menu());
         assert_eq!(v.krok, KrokS3::Kresli);

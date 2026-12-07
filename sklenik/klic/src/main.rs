@@ -138,6 +138,9 @@ mod doplnky;
 // H31 (A, 6. 12. 2026): doplnky LÝRY v procese `klic --tv` – obrazovky C (správa, prehľad, prúdy), vlákno doplnkov
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod doplnky_tv;
+// H57 (A, 7. 12. 2026): pás ľavého menu (S3, doplnky) na uloženom obsahu s podložkami v pamäti
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod pas_menu;
 // H42 (A, 6. 12. 2026): spoločná rýchla služba plagátov pre S3, IPTV VOD a doplnky (priorita viditeľných, súbežne,
 // dekódovanie na veľkosť karty, pamäť RAM a `PLAGATY/` na karte)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
