@@ -40,6 +40,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use crate::pas_menu::PasMenu;
 use lyra_doplnky::{
     AdresaDoplnku, Chyba, DefiniciaKatalogu, Klient, Nepodporovane, Podpora, Prenos, Prud, UlozenieDoplnkov,
     Zbierka, ZiadostKatalogu,
@@ -1246,65 +1247,9 @@ pub struct RelaciaDoplnkov {
     mapa: Vec<usize>,
     /// H53: načítané strany riadkov vlákna bez žánru (karty, koniec) – prepnutie časti bez siete
     strany: HashMap<usize, (Vec<KartaDoplnku>, bool)>,
-    /// H53: obsah pod pásom menu (podklad) a plátno pásu – len kým je menu zamerané
-    podklad: Option<PodkladMenu>,
-}
-
-/// H53: pás ľavého menu (`LaveMenu::oblast` – vždy od ľavého horného rohu) v bodoch plátna: obsah obrazovky bez menu
-/// (podklad) a plátno pásu, na ktoré sa pri pohybe v menu kreslí len menu. Len pás, nie celá obrazovka – menej
-/// kopírovania a pamäte; plátno ostáva (aj pamäť znakov písma).
-#[derive(Debug)]
-struct PodkladMenu {
-    /// pás `[0, sirka) × [0, vyska)` v bodoch plátna; `plna` = rozmer celej obrazovky v bodoch
-    sirka: usize,
-    vyska: usize,
-    plna: (usize, usize),
-    /// obsah obrazovky (bez menu) v páse, body po riadkoch
-    obsah: Vec<u32>,
-    k: Kreslic,
-}
-
-/// H53: pás menu (`LaveMenu::oblast`, body 1920 × 1080) v bodoch plátna `sirka × vyska` v mierke `m` – zaokrúhlený
-/// von, orezaný na plátno. `None` = nezačína v ľavom hornom rohu (pás by sa nedal kresliť na vlastné plátno).
-fn pas_menu(
-    o: orchidea_tv::navigacia::Obdlznik,
-    m: f32,
-    sirka: usize,
-    vyska: usize,
-) -> Option<(usize, usize)> {
-    let x0 = (o.x * m).floor().max(0.0) as usize;
-    let y0 = (o.y * m).floor().max(0.0) as usize;
-    let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(sirka);
-    let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(vyska);
-    (x0 == 0 && y0 == 0 && x1 > 0 && y1 > 0).then_some((x1, y1))
-}
-
-impl PodkladMenu {
-    /// Obsah pod pásom menu z celej obrazovky `k` (pred kreslením menu); `stary` = plátno pásu na znovupoužitie.
-    fn z_obrazovky(
-        k: &Kreslic,
-        o: orchidea_tv::navigacia::Obdlznik,
-        stary: Option<PodkladMenu>,
-    ) -> Option<Self> {
-        let plna = (k.p.sirka, k.p.vyska);
-        let (sirka, vyska) = pas_menu(o, k.mierka, plna.0, plna.1)?;
-        let mut p = match stary {
-            Some(p) if (p.sirka, p.vyska, p.plna) == (sirka, vyska, plna) => p,
-            _ => {
-                let m = k.mierka;
-                let kp = Kreslic::novy(sirka as f32 / m, vyska as f32 / m, m, 0);
-                if (kp.p.sirka, kp.p.vyska) != (sirka, vyska) {
-                    return None;
-                }
-                PodkladMenu { sirka, vyska, plna, obsah: Vec::with_capacity(sirka * vyska), k: kp }
-            }
-        };
-        p.obsah.clear();
-        for y in 0..vyska {
-            p.obsah.extend_from_slice(&k.p.body[y * plna.0..y * plna.0 + sirka]);
-        }
-        Some(p)
-    }
+    /// H53: obsah pod pásom menu (podklad) a plátno pásu – len kým je menu zamerané; H57: aj podložky menu
+    /// (`crate::pas_menu`, spoločné s S3)
+    podklad: Option<PasMenu>,
 }
 
 impl RelaciaDoplnkov {
@@ -1351,7 +1296,7 @@ impl RelaciaDoplnkov {
         };
         let s_menu = self.s_menu();
         self.podklad = if s_menu && self.menu.v_menu() {
-            PodkladMenu::z_obrazovky(&k, self.menu.oblast(), self.podklad.take())
+            PasMenu::z_obrazovky(&k, self.menu.oblast(), self.podklad.take())
         } else {
             None
         };
@@ -1369,14 +1314,8 @@ impl RelaciaDoplnkov {
         if !self.s_menu() {
             return None;
         }
-        let o = self.menu.oblast();
-        let p = self.podklad.as_mut()?;
-        if pas_menu(o, p.k.mierka, p.plna.0, p.plna.1) != Some((p.sirka, p.vyska)) {
-            return None;
-        }
-        p.k.p.body.copy_from_slice(&p.obsah);
-        self.menu.kresli_na(&mut p.k, v);
-        Some((&p.k.p, 0, 0))
+        // H57: podložky s tieňom z pamäte, kreslia sa len položky (`crate::pas_menu`)
+        self.podklad.as_mut()?.kresli(&self.menu, v)
     }
 
     /// H53: obrazovka s ľavým menu – prehľad (nie pri písaní hľadaného textu) a zoznam správy (nie okno ani písanie
@@ -1742,6 +1681,8 @@ impl RelaciaDoplnkov {
     /// Správa vlákna doplnkov.
     pub fn sprava(&mut self, s: SpravaVlakna) -> VysledokDoplnkov {
         let mut v = VysledokDoplnkov::nic();
+        // H57: obsah sa mohol zmeniť (plagát, riadky) – pás menu z pamäte by mal starý obsah
+        self.podklad = None;
         match s {
             SpravaVlakna::Zaznam(t) => v.zaznam.push(t),
             SpravaVlakna::Zoznam { verzia, doplnky, katalogy, typy, obrazovke } => {

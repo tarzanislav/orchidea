@@ -762,6 +762,13 @@ fn okno_pocasia(st: &StupnicaTv) -> (f32, f32, f32, f32) {
     ((W - w) / 2.0, (H - h) / 2.0, w, h)
 }
 
+/// H57 (A, 7. 12. 2026): obdĺžnik okna Počasia (body) – [`pocasie_na_podklade`] kreslí len vnútri neho, hostiteľ
+/// tak pri klávese v okne obnoví z podkladu a prenesie na obrazovku len tento obdĺžnik (nie celú obrazovku).
+pub fn oblast_okna_pocasia(d: &Domov) -> Obdlznik {
+    let (x, y, w, h) = okno_pocasia(d.stupnica());
+    Obdlznik::novy(x, y, w, h)
+}
+
 /// H27: podklad okna Počasia – Domov bez počasia pod tmavou clonou, tieň a plocha okna; od stavu okna nezávisí.
 /// Hostiteľ si ho môže uložiť a pri klávese v okne kresliť len [`pocasie_na_podklade`] (na RPi 400 bolo celé
 /// okno pri každom klávese ~3 s). `prve_spustenie_pocasia` = toto + `pocasie_na_podklade`, bod po bode.

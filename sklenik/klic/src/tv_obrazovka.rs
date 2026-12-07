@@ -50,6 +50,12 @@
 //!   a po jeho konci Domov znova (`--po-hybride` = zameranie na dlaždicu). Poistka H43 počas hybridu nebeží (Domov
 //!   nebeží – `RiadenieTv` čaká na koniec hybridu). Meno ani ikona nejdú do záznamu.
 //!
+//! - **Odozva ovládača** (H57, 7. 12. 2026 – vlastník: „pohyb po menu musí byť svižný a rýchly“): čakajúce smerové
+//!   klávesy (podržaná šípka) sa vybavia naraz a obrazovka sa nakreslí raz (Domov, okno Počasia, Nastavenia, IPTV,
+//!   S3, Doplnky – [`dalsi_smerovy`]); pohyb v ľavom menu S3 aj Doplnkov kreslí len pás menu s podložkami z pamäte
+//!   (`pas_menu.rs`); kláves v okne Počasia obnoví z podkladu a prenesie len obdĺžnik okna. Riadok merania
+//!   `TV vstup …` má za zátvorkou „zlúčených klávesov N“ a „údaje po N ms“ (obraz čakal na sieť, nie na kreslenie).
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
@@ -520,6 +526,9 @@ struct Obrazovka {
     meno: &'static str,
     /// H27: podklad okna Počasia (Domov pod clonou, tieň, plocha okna) – pri klávese v okne sa kreslí len obsah
     podklad_pocasia: Option<Vec<u32>>,
+    /// H57: plátno okna Počasia z posledného kreslenia (mimo okna = podklad) – pri klávese sa z podkladu obnoví a na
+    /// obrazovku prenesie len obdĺžnik okna (bez novej pamäte 8 MB a kópie celej obrazovky pri každom klávese)
+    platno_pocasia: Option<orchidea_vzhlad::kreslic::Kreslic>,
     /// H36: posun obrazovky a riadok (y) zameraného prvku pri poslednom kreslení Domova – druh pohybu v meraní
     posledny_domov: Option<(f32, f32)>,
     /// počet prenosov do obrazového buffra (odložené kreslenie plagátov S3 vie, či sa medzitým kreslilo)
@@ -691,6 +700,7 @@ impl Obrazovka {
             prenosov: 0,
             meno: "Domov",
             podklad_pocasia: None,
+            platno_pocasia: None,
             posledny_domov: None,
             _ziva: ZivaObrazovka::nova(),
         };
@@ -765,10 +775,25 @@ impl Obrazovka {
     }
 
     /// H27: okno Počasia po klávese v okne – obsah okna na uloženom podklade (Domov pod oknom sa nemenil).
+    /// H57: na plátne z minulého kreslenia sa z podkladu obnoví len obdĺžnik okna a len ten ide na obrazovku –
+    /// bod po bode rovnaké ako celé kreslenie (`okno_pocasia_len_obdlznik_h57`).
     fn kresli_pocasie_kluc(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
         self.meno = "Počasie";
+        let n = self.kms_body();
+        if let (Some(body), Some(mut k)) = (&self.podklad_pocasia, self.platno_pocasia.take())
+            && body.len() == n
+            && k.p.body.len() == n
+        {
+            let r = obdlznik_bodov(kreslenie::oblast_okna_pocasia(d), self.mierka, k.p.sirka, k.p.vyska);
+            obnov_obdlznik(&mut k.p.body, body, k.p.sirka, r);
+            let k = kreslenie::pocasie_na_podklade(k, d, v, w);
+            self.domov_na_obrazovke = false;
+            self.prenes_obdlznik(&k.p, r);
+            self.platno_pocasia = Some(k);
+            return;
+        }
         let k = match &self.podklad_pocasia {
-            Some(body) if body.len() == self.kms_body() => {
+            Some(body) if body.len() == n => {
                 let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, self.mierka, 0);
                 k.p.body.copy_from_slice(body);
                 k
@@ -781,6 +806,13 @@ impl Obrazovka {
         };
         let k = kreslenie::pocasie_na_podklade(k, d, v, w);
         self.prenes(&k);
+        self.platno_pocasia = Some(k);
+    }
+
+    /// H57: okno Počasia zavreté – podklad a plátno okna (spolu ~17 MB pri 1080p) sa uvoľnia.
+    fn zavri_pocasie(&mut self) {
+        self.podklad_pocasia = None;
+        self.platno_pocasia = None;
     }
 
     /// Počet bodov plátna v mierke režimu (ako `Kreslic::novy` pre plochu TV).
@@ -813,9 +845,77 @@ impl Obrazovka {
         if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
             prenes_do(pamat, riadok, w as usize, h as usize, p, x0, y0);
         }
+        self.zmeraj(zaciatok);
+    }
+
+    /// H57: z celého plátna `p` (rozmer obrazovky) len obdĺžnik `r` (body plátna `x0, y0, x1, y1`) na to isté miesto
+    /// obrazového buffra – ovládače meson a vc4 čítajú buffer priamo (bez kópie v jadre), stačí zapísať zmenu.
+    fn prenes_obdlznik(&mut self, p: &orchidea_pismo::Platno, r: (usize, usize, usize, usize)) {
+        self.prenosov += 1;
+        let zaciatok = std::time::Instant::now();
+        if let Some((pamat, riadok, w, h, _)) = self.kms.pamat() {
+            prenes_obdlznik_do(pamat, riadok, w as usize, h as usize, p, r);
+        }
+        self.zmeraj(zaciatok);
+    }
+
+    /// H27: riadok merania odozvy (ak obraz odpovedá na kláves) – prenos od `zaciatok` po teraz.
+    fn zmeraj(&mut self, zaciatok: std::time::Instant) {
         let riadok = odozva().obraz(self.meno, zaciatok, std::time::Instant::now());
         if let Some(r) = riadok {
             println!("{r}");
+        }
+    }
+}
+
+/// H57: obdĺžnik `o` (body 1920 × 1080) v bodoch plátna `sirka × vyska` v mierke `m` – zaokrúhlený von, orezaný na
+/// plátno: (x0, y0, x1, y1).
+fn obdlznik_bodov(
+    o: orchidea_tv::navigacia::Obdlznik,
+    m: f32,
+    sirka: usize,
+    vyska: usize,
+) -> (usize, usize, usize, usize) {
+    let x0 = ((o.x * m).floor().max(0.0) as usize).min(sirka);
+    let y0 = ((o.y * m).floor().max(0.0) as usize).min(vyska);
+    let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).clamp(x0, sirka);
+    let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).clamp(y0, vyska);
+    (x0, y0, x1, y1)
+}
+
+/// H57: obdĺžnik `r` (body plátna) z `zdroj` do `ciel` – obe celé plátna so šírkou `sirka`.
+fn obnov_obdlznik(
+    ciel: &mut [u32],
+    zdroj: &[u32],
+    sirka: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) {
+    for y in y0..y1 {
+        let z = y * sirka;
+        ciel[z + x0..z + x1].copy_from_slice(&zdroj[z + x0..z + x1]);
+    }
+}
+
+/// H57: z plátna `p` len obdĺžnik `r` (body plátna) na to isté miesto pamäte XRGB8888 (`riadok` bajtov na riadok,
+/// `w × h` bodov) – orezané na buffer.
+fn prenes_obdlznik_do(
+    pamat: &mut [u8],
+    riadok: usize,
+    w: usize,
+    h: usize,
+    p: &orchidea_pismo::Platno,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) {
+    let x1 = x1.min(w).min(p.sirka);
+    let y1 = y1.min(h).min(p.vyska);
+    if x0 >= x1 {
+        return;
+    }
+    for y in y0..y1 {
+        let zac = y * riadok + x0 * 4;
+        let Some(ciel) = pamat.get_mut(zac..zac + (x1 - x0) * 4) else { return };
+        for (b, z) in ciel.chunks_exact_mut(4).zip(&p.body[y * p.sirka + x0..y * p.sirka + x1]) {
+            b.copy_from_slice(&z.to_le_bytes());
         }
     }
 }
@@ -829,6 +929,16 @@ fn druh_pohybu(cast: bool, predtym: Option<(f32, f32)>, teraz: (f32, f32)) -> &'
         Some(_) if cast => "Domov, v rade",
         _ => "Domov",
     }
+}
+
+/// H57: najmenší obdĺžnik (body), ktorý obsahuje oba – oblasť niekoľkých zlúčených posunov zamerania na Domove.
+fn zjednot(
+    a: orchidea_tv::navigacia::Obdlznik,
+    b: orchidea_tv::navigacia::Obdlznik,
+) -> orchidea_tv::navigacia::Obdlznik {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    orchidea_tv::navigacia::Obdlznik::novy(x0, y0, x1 - x0, y1 - y0)
 }
 
 /// Plátno `p` (0xRRGGBB) do pamäte XRGB8888 (`riadok` bajtov na riadok, `w × h` bodov) od bodu `x0`, `y0`.
@@ -861,6 +971,10 @@ struct SledovanieOdozvy {
     prijate: std::collections::VecDeque<std::time::Instant>,
     /// kláves, ktorý slučka vybrala a ešte naň neodpovedala obrazom: (prijatý, vybraný)
     vybrany: Option<(std::time::Instant, std::time::Instant)>,
+    /// H57: klávesov, na ktoré odpovie najbližší obraz (čakajúce smerové klávesy zlúčené do jedného kreslenia)
+    klavesov: u32,
+    /// H57: po vybranom klávese slučka vybrala správu (sieť, vlákno) – obraz čakal na údaje (čas poslednej)
+    udaje: Option<std::time::Instant>,
     /// obrazov po klávese od štartu
     obrazov: u64,
 }
@@ -883,11 +997,36 @@ impl SledovanieOdozvy {
     fn vybrany(&mut self, t: std::time::Instant) {
         if let Some(p) = self.prijate.pop_front() {
             self.vybrany = Some((p, t));
+            self.klavesov = 1;
+            self.udaje = None;
+        }
+    }
+
+    /// H57: slučka zlúčila ďalší čakajúci kláves do kreslenia, ktoré ešte nebolo – meria sa od **najstaršieho**
+    /// klávesu bez obrazu (najdlhšia odozva v rade), počet klávesov ide do riadku.
+    fn zluceny(&mut self, t: std::time::Instant) {
+        let Some(p) = self.prijate.pop_front() else { return };
+        match self.vybrany {
+            Some(_) => self.klavesov += 1,
+            None => {
+                self.vybrany = Some((p, t));
+                self.klavesov = 1;
+                self.udaje = None;
+            }
+        }
+    }
+
+    /// H57: slučka vybrala inú správu ako kláves (sieť, vlákno) – ak ešte čaká kláves na obraz, obraz bude až po
+    /// údajoch (napr. otvorenie domova servera); riadok to povie, aby sa čakanie na sieť nepočítalo ako kreslenie.
+    fn sprava(&mut self, t: std::time::Instant) {
+        if self.vybrany.is_some() {
+            self.udaje = Some(t);
         }
     }
 
     /// Obraz je v buffri (prenos od `zaciatok` po `koniec`): prvý obraz po vybranom klávese uzavrie meranie; riadok
-    /// do záznamu pri každom 10. alebo pomalom.
+    /// do záznamu pri každom 10. alebo pomalom. H57: za zátvorkou počet zlúčených klávesov a čakanie na údaje
+    /// (začiatok riadku ostáva rovnaký ako v H27 – rozbor denníka ho číta rovnako).
     fn obraz(
         &mut self,
         obrazovka: &str,
@@ -895,6 +1034,7 @@ impl SledovanieOdozvy {
         koniec: std::time::Instant,
     ) -> Option<String> {
         let (prijaty, vybrany) = self.vybrany.take()?;
+        let (klavesov, udaje) = (std::mem::take(&mut self.klavesov), self.udaje.take());
         // kláves bez obrazu a neskorší obraz z iného dôvodu (minúta, správa siete) – nemeria sa
         if koniec.saturating_duration_since(vybrany) > Duration::from_secs(5) {
             return None;
@@ -903,28 +1043,97 @@ impl SledovanieOdozvy {
         let ms = |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_millis();
         let spolu = ms(prijaty, koniec);
         (spolu > POMALA_ODOZVA_MS || self.obrazov.is_multiple_of(KAZDY_ODOZVY)).then(|| {
-            format!(
+            let mut r = format!(
                 "TV vstup ({obrazovka}): kláves → obraz {spolu} ms (čítanie {} ms, kreslenie {} ms, prenos {} ms)",
                 ms(prijaty, vybrany),
                 ms(vybrany, zaciatok),
                 ms(zaciatok, koniec)
-            )
+            );
+            if klavesov > 1 {
+                r += &format!(" · zlúčených klávesov {klavesov}");
+            }
+            if let Some(u) = udaje {
+                r += &format!(" · údaje po {} ms", ms(vybrany, u));
+            }
+            r
         })
     }
 }
 
-static ODOZVA: Mutex<SledovanieOdozvy> =
-    Mutex::new(SledovanieOdozvy { prijate: std::collections::VecDeque::new(), vybrany: None, obrazov: 0 });
+static ODOZVA: Mutex<SledovanieOdozvy> = Mutex::new(SledovanieOdozvy {
+    prijate: std::collections::VecDeque::new(),
+    vybrany: None,
+    klavesov: 0,
+    udaje: None,
+    obrazov: 0,
+});
 
 fn odozva() -> std::sync::MutexGuard<'static, SledovanieOdozvy> {
     ODOZVA.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// H27: slučka obrazovky vybrala z kanála správu – pri klávese začína meranie odozvy.
+/// H27: slučka obrazovky vybrala z kanála správu – pri klávese začína meranie odozvy. H57: iná správa (sieť,
+/// vlákno) po klávese bez obrazu sa poznačí (obraz čakal na údaje).
 fn zaznac_vstup<E>(prijate: &Result<Vstup, E>) {
-    if matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_))) {
-        odozva().vybrany(std::time::Instant::now());
+    match prijate {
+        Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)) => odozva().vybrany(std::time::Instant::now()),
+        Ok(Vstup::Obraz(_) | Vstup::Koniec) | Err(_) => {}
+        Ok(_) => odozva().sprava(std::time::Instant::now()),
     }
+}
+
+/// H57: správa odložená pri zlučovaní (plagáty H42, klávesy H57) – vybraná z kanála skôr, spracuje sa až teraz;
+/// meranie odozvy klávesu začína až tu (pri odložení by prepísalo meranie klávesu, ktorý ešte čaká na obraz).
+fn z_odlozenych(navyse: &mut Option<Vstup>) -> Option<Vstup> {
+    let x: Result<Vstup, ()> = Ok(navyse.take()?);
+    zaznac_vstup(&x);
+    x.ok()
+}
+
+/// H57: smerové tlačidlo – šípky a o stranu; pri podržaní sa opakuje (ovládač aj klávesnica), čakajúce sa zlúčia.
+fn smerove(t: Tlacidlo) -> bool {
+    matches!(
+        t,
+        Tlacidlo::Hore
+            | Tlacidlo::Dole
+            | Tlacidlo::Vlavo
+            | Tlacidlo::Vpravo
+            | Tlacidlo::StranaHore
+            | Tlacidlo::StranaDole
+    )
+}
+
+/// H57 (vlastník 7. 12.: „pohyb po menu musí byť svižný“): ďalší **už čakajúci** smerový kláves (tlačidlo
+/// ovládača alebo šípka klávesnice) – volajúci ho vybaví bez kreslenia a nakreslí raz po celom rade. Podržaná
+/// šípka tak nečaká na kreslenie každého medzikroku (denník 6. 12.: IPTV na 02 – 6 klávesov za sekundu, každý
+/// ~175 ms kreslenia, posledný čakal 534 ms) a zameranie po pustení nebeží ďalej. Nečaká sa nič – len to, čo už je
+/// v kanáli. Iná správa sa odloží do `navyse` (spracuje sa po kreslení) a vráti sa `None`. Volajúci sa nesmie
+/// pýtať pri písaní textu (kláves je vtedy znak).
+fn dalsi_smerovy(vstup: &mpsc::Receiver<Vstup>, navyse: &mut Option<Vstup>) -> Option<Tlacidlo> {
+    if navyse.is_some() {
+        return None;
+    }
+    let x = vyber_hned(vstup).ok()?;
+    let t = match &x {
+        Vstup::Tlacidlo(t) => Some(*t),
+        Vstup::Klaves(kod) => ovladac::z_klavesu(*kod),
+        _ => None,
+    };
+    match t {
+        Some(t) if smerove(t) => {
+            odozva().zluceny(std::time::Instant::now());
+            Some(t)
+        }
+        _ => {
+            *navyse = Some(x);
+            None
+        }
+    }
+}
+
+/// H57: ďalší čakajúci smerový kláves ako kláves obrazovky (pozri [`dalsi_smerovy`]).
+fn dalsi_smerovy_kluc(vstup: &mpsc::Receiver<Vstup>, navyse: &mut Option<Vstup>) -> Option<Kluc> {
+    dalsi_smerovy(vstup, navyse).and_then(kluc_domova)
 }
 
 /// H43: hlavná slučka začína čakať na vstup – odpoveď na čakajúcu otázku `ZIJES` (len s otvorenou obrazovkou).
@@ -954,23 +1163,30 @@ fn prijmi(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::RecvError> {
 
 /// Správa z kanála slučky bez čakania – H27: so zápisom začiatku merania odozvy.
 fn prijmi_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvError> {
+    let r = vyber_hned(vstup);
+    zaznac_vstup(&r);
+    r
+}
+
+/// H57: správa z kanála bez čakania a bez merania – pri zlučovaní (plagáty, klávesy); odložená správa sa zmeria
+/// až pri spracovaní ([`z_odlozenych`]).
+fn vyber_hned(vstup: &mpsc::Receiver<Vstup>) -> Result<Vstup, mpsc::TryRecvError> {
     zacni_cakanie();
     let r = vstup.try_recv();
     POTVRDENIE.skonci_cakanie();
-    zaznac_vstup(&r);
     r
 }
 
 /// H42: plagáty, ktoré už čakajú v kanáli hneď za prvým (bez čakania) – relácia ich vloží všetky a obrazovka sa
 /// prekreslí **raz** (predtým celé prekreslenie po každom plagáte, 26 ms na x86, X96 [H] 5–8× viac – pohyb čakal).
-/// Prvá iná správa (kláves) sa vráti a spracuje hneď po kreslení.
+/// Prvá iná správa (kláves) sa vráti a spracuje hneď po kreslení (H57: meranie klávesu až vtedy – [`z_odlozenych`]).
 fn dalsie_plagaty(
     vstup: &mpsc::Receiver<Vstup>,
     je_plagat: fn(&Vstup) -> bool,
 ) -> (Vec<Vstup>, Option<Vstup>) {
     let mut v = Vec::new();
     while v.len() < 64 {
-        match prijmi_hned(vstup) {
+        match vyber_hned(vstup) {
             Ok(x) if je_plagat(&x) => v.push(x),
             Ok(x) => return (v, Some(x)),
             Err(_) => break,
@@ -1178,11 +1394,12 @@ fn relacia_iptv(
             if let Some(t) = r.termin() {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
-            let prijate = match navyse.take() {
+            let prijate = match z_odlozenych(&mut navyse) {
                 Some(x) => Ok(x),
                 None => prijmi_do(vstup, cakaj),
             };
-            let k = match prijate {
+            let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
+            let mut k = match prijate {
                 Err(mpsc::RecvTimeoutError::Timeout) => vec![r.cas_vyprsal(std::time::Instant::now())],
                 Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
                     let _ = vlakno.send(crate::iptv::PrikazIptv::Odchod);
@@ -1225,6 +1442,15 @@ fn relacia_iptv(
                     Vec::new()
                 }
             };
+            // H57: čakajúce smerové klávesy (podržaná šípka) do toho istého kreslenia – kým krok len kreslí
+            if klaves {
+                while k.iter().all(|x| matches!(x.krok, KrokIptv::Nic | KrokIptv::Kresli))
+                    && !r.pise_text()
+                    && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
+                {
+                    k.push(r.kluc(kl));
+                }
+            }
             kroky = k;
         }
         // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
@@ -1607,8 +1833,19 @@ fn vykonaj_s3(
     }
     match v.krok {
         crate::s3::KrokS3::Nic => {}
+        // H57: pohyb v ľavom menu – len pás menu na uloženom obsahu (meranie „TV vstup (S3, menu)“); keď ho
+        // relácia nedá (prvé zameranie menu), celé kreslenie
+        crate::s3::KrokS3::KresliMenu => {
+            if let Some((p, x0, y0)) = relacia.as_mut().and_then(|r| r.kresli_menu(vz)) {
+                o.meno = "S3, menu";
+                o.prenes_body(p, x0, y0);
+                o.domov_na_obrazovke = false;
+            } else if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
+                o.prenes(&k);
+            }
+        }
         crate::s3::KrokS3::Kresli => {
-            if let Some(k) = relacia.as_ref().and_then(|r| r.kresli(vz)) {
+            if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
                 o.prenes(&k);
             }
         }
@@ -1916,7 +2153,7 @@ fn prebud(
         let krok = r.minuta(crate::s3::teraz_ms());
         vykonaj_s3(krok, s3_vlakno, s3, o, d, v);
     }
-    match (s3.as_ref(), okno) {
+    match (s3.as_mut(), okno) {
         (Some(r), _) => {
             if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
@@ -2093,6 +2330,8 @@ fn relacia_nastaveni(
     let mut ohlasene_s: u32 = 0;
     let mut obraz = StavObrazu::Zapnuty;
     let mut obnova = Instant::now() + nt::OBNOVA_ZIVYCH;
+    // H57: správa vybratá pri zlučovaní klávesov – spracuje sa hneď po kreslení
+    let mut navyse: Option<Vstup> = None;
     o.kresli_nastavenia(n, v);
     // nové údaje po zmene voľby alebo režimu → obrazovka (zameranie ostane) a celé prekreslenie
     macro_rules! obnov_udaje {
@@ -2115,7 +2354,9 @@ fn relacia_nastaveni(
         }};
     }
     loop {
-        let prijate = if obraz == StavObrazu::Zapnuty {
+        let prijate = if let Some(x) = z_odlozenych(&mut navyse) {
+            Ok(x)
+        } else if obraz == StavObrazu::Zapnuty {
             let termin = potvrdenie.as_ref().map_or(obnova, |p| p.dalsi_tik(Instant::now()).min(obnova));
             prijmi_do(vstup, termin.saturating_duration_since(Instant::now()))
         } else {
@@ -2199,13 +2440,28 @@ fn relacia_nastaveni(
         if k == Kluc::Domov {
             return KoniecNastaveni::Domov;
         }
-        let odozva = n.udalost(UdalostSystemu::Kluc(k));
+        let mut odozva = n.udalost(UdalostSystemu::Kluc(k));
+        // H57: čakajúce smerové klávesy (podržaná šípka) do toho istého kreslenia – kým kláves nie je príkaz
+        let mut prekresli = odozva.prekresli.is_some();
+        let mut klavesov = 1;
+        while odozva.prikaz.is_none()
+            && potvrdenie.is_none()
+            && let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse)
+        {
+            odozva = n.udalost(UdalostSystemu::Kluc(k2));
+            prekresli |= odozva.prekresli.is_some();
+            klavesov += 1;
+        }
         let Some(prikaz) = odozva.prikaz else {
-            if odozva.prekresli.is_some() {
+            if prekresli {
                 o.kresli_nastavenia(n, v);
             }
             continue;
         };
+        // príkaz po zlúčených pohyboch: pohyb nakresliť hneď (nie každá vetva príkazu kreslí)
+        if klavesov > 1 && prekresli {
+            o.kresli_nastavenia(n, v);
+        }
         match prikaz {
             PrikazSystemu::Jazyk(j) => {
                 volby.ulozene.jazyk = Some(j);
@@ -2377,11 +2633,12 @@ fn relacia_doplnkov(
         let kroky = if let Some(s) = odlozene.pop_front() {
             vec![r.sprava(s)]
         } else {
-            let prijate = match navyse.take() {
+            let prijate = match z_odlozenych(&mut navyse) {
                 Some(x) => Ok(x),
                 None => prijmi(vstup),
             };
-            match prijate {
+            let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
+            let mut k = match prijate {
                 Err(_) | Ok(Vstup::Koniec) => return Ok((o, true)),
                 // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
                 Ok(x @ Vstup::Doplnky(_)) if je_plagat_doplnkov(&x) => {
@@ -2420,7 +2677,18 @@ fn relacia_doplnkov(
                     ine.push(x);
                     Vec::new()
                 }
+            };
+            // H57: čakajúce smerové klávesy (podržaná šípka) do toho istého kreslenia – kým krok len kreslí
+            if klaves {
+                while k.iter().all(|x| {
+                    matches!(x.krok, KrokDoplnkov::Nic | KrokDoplnkov::Kresli | KrokDoplnkov::KresliMenu)
+                }) && !r.pise_text()
+                    && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
+                {
+                    k.push(r.kluc(kl));
+                }
             }
+            k
         };
         // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
         let mut kresli = false;
@@ -2657,7 +2925,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         }
         // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
         // časovača (prebudí ho tlačidlo alebo správca systému)
-        let prijate = if let Some(x) = navyse.take() {
+        let prijate = if let Some(x) = z_odlozenych(&mut navyse) {
             Ok(x)
         } else if obraz == StavObrazu::Zapnuty {
             // R440: čakajúce hľadanie S3 (pauza v písaní) skráti spánok
@@ -2859,13 +3127,38 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             Ok(Vstup::Tlacidlo(t)) => {
                 let Some(k) = kluc_domova(t) else { continue };
                 if let Some(r) = s3.as_mut() {
-                    let krok = r.kluc(k);
+                    let mut krok = r.kluc(k);
+                    // H57: čakajúce smerové klávesy do toho istého kreslenia – kým krok len kreslí
+                    while matches!(
+                        krok.krok,
+                        crate::s3::KrokS3::Nic | crate::s3::KrokS3::Kresli | crate::s3::KrokS3::KresliMenu
+                    ) && !r.pise_text()
+                        && let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse)
+                    {
+                        krok.pridaj(r.kluc(k2));
+                        posledny_vstup = std::time::Instant::now();
+                    }
                     vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                     continue;
                 }
                 if let Some(w) = okno.as_mut() {
                     use orchidea_tv::pocasie::VysledokOkna;
-                    match w.kluc(k) {
+                    // H57: čakajúce smerové klávesy v okne – jedno kreslenie po celom rade
+                    let mut vysledok = w.kluc(k);
+                    let mut prekresli = false;
+                    loop {
+                        match vysledok {
+                            VysledokOkna::Nic => {}
+                            VysledokOkna::Prekresli => prekresli = true,
+                            _ => break,
+                        }
+                        let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse) else { break };
+                        vysledok = w.kluc(k2);
+                    }
+                    if prekresli && matches!(vysledok, VysledokOkna::Nic | VysledokOkna::Prekresli) {
+                        vysledok = VysledokOkna::Prekresli;
+                    }
+                    match vysledok {
                         VysledokOkna::Nic => {}
                         // H27: len obsah okna na uloženom podklade
                         VysledokOkna::Prekresli => o.kresli_pocasie_kluc(&d, &v, w),
@@ -2892,6 +3185,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                                 d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                             }
                             okno = None;
+                            o.zavri_pocasie();
                             o.kresli(&d, &v);
                         }
                         VysledokOkna::BezPocasia => {
@@ -2903,12 +3197,31 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                             pocasie = PocasieDomova::Bez;
                             d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
                             okno = None;
+                            o.zavri_pocasie();
                             o.kresli(&d, &v);
                         }
                     }
                     continue;
                 }
-                match d.udalost(Udalost::Kluc(k)) {
+                let mut akcia = d.udalost(Udalost::Kluc(k));
+                // H57: čakajúce smerové klávesy (podržaná šípka) – zameranie sa posunie celým radom a oblasť sa
+                // nakreslí raz (zjednotenie oblastí z H27/H36); iná akcia v rade sa vybaví potom
+                if let Akcia::Prekresli(prva) = akcia {
+                    let mut oblast = prva;
+                    akcia = Akcia::Nic;
+                    while let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse) {
+                        match d.udalost(Udalost::Kluc(k2)) {
+                            Akcia::Nic => {}
+                            Akcia::Prekresli(dalsia) => oblast = zjednot(oblast, dalsia),
+                            a => {
+                                akcia = a;
+                                break;
+                            }
+                        }
+                    }
+                    o.kresli_oblast(&d, &v, oblast);
+                }
+                match akcia {
                     Akcia::Nic => {}
                     Akcia::OtvorZdroj(DruhZdroja::UsbKluc) => {
                         match filmy_na_usb() {
@@ -3102,7 +3415,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     s3_plagaty = None;
                     kreslenie_plagatov = std::time::Instant::now();
                     if o.prenosov == n
-                        && let Some(k) = s3.as_ref().and_then(|r| r.kresli(&v))
+                        && let Some(k) = s3.as_mut().and_then(|r| r.kresli(&v))
                     {
                         o.prenes(&k);
                     }
@@ -3970,6 +4283,372 @@ mod skusky {
             s.prijaty(ms(40_000 + i));
         }
         assert_eq!(s.prijate.len(), 64);
+    }
+
+    /// H57: zlúčené klávesy – meria sa od najstaršieho klávesu bez obrazu, počet za zátvorkou; obraz po údajoch zo
+    /// siete to povie; začiatok riadku ostáva ako v H27.
+    #[test]
+    fn meranie_zlucenych_klavesov_h57() {
+        let t0 = Instant::now();
+        let ms = |x: u64| t0 + Duration::from_millis(x);
+        let mut s = SledovanieOdozvy::default();
+        // tri klávesy prišli počas kreslenia predošlého obrazu – vybavené naraz, jedno kreslenie
+        s.prijaty(ms(0));
+        s.prijaty(ms(100));
+        s.prijaty(ms(200));
+        s.vybrany(ms(250));
+        s.zluceny(ms(251));
+        s.zluceny(ms(252));
+        assert!(s.prijate.is_empty());
+        let r = s.obraz("IPTV", ms(430), ms(433)).expect("pomalé");
+        assert_eq!(
+            r,
+            "TV vstup (IPTV): kláves → obraz 433 ms (čítanie 250 ms, kreslenie 180 ms, prenos 3 ms) · zlúčených \
+             klávesov 3"
+        );
+        // ďalší obraz už nie je odozva; nový kláves meria znova od 1
+        assert_eq!(s.obraz("IPTV", ms(500), ms(503)), None);
+        s.prijaty(ms(1000));
+        s.vybrany(ms(1000));
+        let r = s.obraz("IPTV", ms(1180), ms(1183)).unwrap();
+        assert!(!r.contains("zlúčených"), "{r}");
+        // zlúčenie bez vybraného klávesu (odložený kláves) začne meranie
+        s.prijaty(ms(2000));
+        s.zluceny(ms(2010));
+        assert_eq!(s.vybrany, Some((ms(2000), ms(2010))));
+        let _ = s.obraz("S3", ms(2020), ms(2021));
+        // OK otvorí domov servera: obraz až po správe zo siete – čakanie na údaje v riadku
+        s.prijaty(ms(3000));
+        s.vybrany(ms(3001));
+        s.sprava(ms(3900));
+        let r = s.obraz("S3", ms(3901), ms(4300)).unwrap();
+        assert!(r.starts_with(
+            "TV vstup (S3): kláves → obraz 1300 ms (čítanie 1 ms, kreslenie 900 ms, prenos 399 ms)"
+        ));
+        assert!(r.ends_with(" · údaje po 899 ms"), "{r}");
+        // správa bez čakajúceho klávesu nič nemení
+        s.sprava(ms(5000));
+        assert_eq!(s.udaje, None);
+    }
+
+    /// H57: zo zásobníka kanála sa berú len čakajúce smerové klávesy (tlačidlá aj šípky klávesnice); prvá iná správa
+    /// sa odloží a ďalšie ostanú v kanáli; odložený kláves sa zmeria až pri spracovaní.
+    #[test]
+    fn zlucenie_smerovych_klavesov_h57() {
+        let (tx, rx) = mpsc::channel();
+        for x in [
+            Vstup::Tlacidlo(Tlacidlo::Dole),
+            Vstup::Klaves(108), // KEY_DOWN
+            Vstup::Tlacidlo(Tlacidlo::StranaDole),
+            Vstup::Tlacidlo(Tlacidlo::Ok),
+            Vstup::Tlacidlo(Tlacidlo::Dole),
+        ] {
+            tx.send(x).unwrap();
+        }
+        let mut navyse = None;
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), Some(Kluc::Dole));
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), Some(Kluc::Dole));
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), Some(Kluc::StranaDole));
+        // OK sa odloží, za ním už nič (poradie klávesov ostáva)
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), None);
+        assert!(matches!(navyse, Some(Vstup::Tlacidlo(Tlacidlo::Ok))));
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), None);
+        assert!(matches!(z_odlozenych(&mut navyse), Some(Vstup::Tlacidlo(Tlacidlo::Ok))));
+        assert!(navyse.is_none());
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), Some(Kluc::Dole));
+        // prázdny kanál – nič sa nečaká
+        let t = Instant::now();
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), None);
+        assert!(navyse.is_none() && t.elapsed() < Duration::from_millis(100));
+        // správa siete sa odloží (spracuje sa po kreslení)
+        tx.send(Vstup::Pocasie(None)).unwrap();
+        assert_eq!(dalsi_smerovy_kluc(&rx, &mut navyse), None);
+        assert!(matches!(navyse, Some(Vstup::Pocasie(None))));
+        assert!(smerove(Tlacidlo::Vlavo) && !smerove(Tlacidlo::Spat) && !smerove(Tlacidlo::Cislo(1)));
+    }
+
+    /// H57: zlúčené posuny zamerania na Domove – jedna oblasť (zjednotenie) na obrazovke je bod po bode rovnaká ako
+    /// celé kreslenie po poslednom klávese (720p, 1080p, 4K na x86-64; 4 veľkosti písma – Mozaika aj po radoch).
+    #[test]
+    fn zlucene_posuny_domova_h57() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let mut rezimy = vec![2.0 / 3.0, 1.0];
+        if cfg!(target_arch = "x86_64") {
+            rezimy.push(2.0);
+        }
+        for mierka in rezimy {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                let mut p = kreslenie::podklad(&d, &v, mierka);
+                let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+                let (_, prvy) = kreslenie::oblast(&d, &v, &mut p, cela);
+                let (sirka, vyska) = (prvy.sirka, prvy.vyska);
+                let mut tv = prvy.body;
+                let mut radov = 0;
+                // rady klávesov (podržaná šípka): vpravo cez rad, dole cez rady (aj posun obrazovky), späť hore
+                for rad in
+                    [&[Kluc::Vpravo; 3][..], &[Kluc::Dole; 4][..], &[Kluc::Hore, Kluc::Vlavo, Kluc::Hore][..]]
+                {
+                    let meno = format!("mierka {mierka} {vp:?} {rad:?}");
+                    let mut oblast: Option<orchidea_tv::navigacia::Obdlznik> = None;
+                    for kl in rad {
+                        match d.udalost(Udalost::Kluc(*kl)) {
+                            Akcia::Nic => {}
+                            Akcia::Prekresli(o) => oblast = Some(oblast.map_or(o, |a| zjednot(a, o))),
+                            a => panic!("{meno}: {a:?}"),
+                        }
+                    }
+                    let Some(oblast) = oblast else { continue };
+                    let (r, vyrez) = kreslenie::oblast(&d, &v, &mut p, oblast);
+                    let x0 = (r.x * mierka).round().max(0.0) as usize;
+                    let y0 = (r.y * mierka).round().max(0.0) as usize;
+                    let mut pamat = vec![0u8; sirka * vyska * 4];
+                    for (i, b) in tv.iter().enumerate() {
+                        pamat[i * 4..i * 4 + 4].copy_from_slice(&b.to_le_bytes());
+                    }
+                    prenes_do(&mut pamat, sirka * 4, sirka, vyska, &vyrez, x0, y0);
+                    for (i, b) in tv.iter_mut().enumerate() {
+                        *b = u32::from_le_bytes(pamat[i * 4..i * 4 + 4].try_into().unwrap());
+                    }
+                    let cele = kreslenie::domov(&d, &v, mierka).p.body;
+                    let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                    assert_eq!(rozdiel, 0, "{meno}: {rozdiel} bodov iných ako celé kreslenie");
+                    radov += 1;
+                }
+                assert!(radov >= 2, "mierka {mierka} {vp:?}: zlúčených radov {radov}");
+            }
+        }
+    }
+
+    /// H57: meranie pred/po na x86 (len ručne: `cargo test --release -p sklenik-klic -- --ignored --nocapture
+    /// h57_cas_pred_po`) – medián z 15 po zahriatí, 1080p, Bežné písmo. Prenos do „obrazového buffra“ v RAM (na
+    /// krabičke je buffer v pamäti s kombinovaným zápisom – pomer sa líši, poradie nie).
+    #[test]
+    #[ignore]
+    fn h57_cas_pred_po() {
+        let median = |f: &mut dyn FnMut()| {
+            f();
+            let mut t: Vec<f64> = (0..15)
+                .map(|_| {
+                    let z = Instant::now();
+                    f();
+                    z.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            t.sort_by(f64::total_cmp);
+            t[7]
+        };
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let (sirka, vyska) = (1920usize, 1080usize);
+        let mut buffer = vec![0u8; sirka * vyska * 4];
+        // 1) kláves v okne Počasia: predtým nové plátno + kópia celého podkladu + celý prenos; teraz obdĺžnik okna
+        let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        let podklad = kreslenie::podklad_pocasia(&d, &v, 1.0).p.body;
+        let mut w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), false);
+        w.kluc(Kluc::Ok);
+        let pred = median(&mut || {
+            let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, 1.0, 0);
+            k.p.body.copy_from_slice(&podklad);
+            let k = kreslenie::pocasie_na_podklade(k, &d, &v, &w);
+            prenes_do(&mut buffer, sirka * 4, sirka, vyska, &k.p, 0, 0);
+        });
+        let mut k = Some(orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, 1.0, 0));
+        let r = obdlznik_bodov(kreslenie::oblast_okna_pocasia(&d), 1.0, sirka, vyska);
+        let po = median(&mut || {
+            let mut x = k.take().unwrap();
+            obnov_obdlznik(&mut x.p.body, &podklad, sirka, r);
+            let x = kreslenie::pocasie_na_podklade(x, &d, &v, &w);
+            prenes_obdlznik_do(&mut buffer, sirka * 4, sirka, vyska, &x.p, r);
+            k = Some(x);
+        });
+        println!(
+            "Počasie, kláves v okne: predtým {pred:.1} ms, teraz {po:.1} ms (okno {}×{} bodov)",
+            r.2 - r.0,
+            r.3 - r.1
+        );
+        // 2) pohyb v ľavom menu S3: celé kreslenie + prenos; pás (H53: obsah + celé menu); pás s podložkami z pamäte
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1","m2","m3"]},
+                {"id":"b2","type":"row","layout":"poster","item_ids":["m2","m3"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"Alfa","images":{"poster":"/i/1"}},
+                         "m2":{"id":"m2","kind":"movie","title":"Beta","images":{"poster":"/i/2"}},
+                         "m3":{"id":"m3","kind":"series","title":"Gama","images":{"poster":"/i/3"}}}}"#,
+        )
+        .unwrap();
+        let (mut r3, _) = crate::s3::RelaciaS3::nova(st, 1.0);
+        r3.sprava(crate::s3::SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(domov))));
+        r3.kluc(Kluc::Ponuka);
+        let mut smer = Kluc::Hore;
+        let cele = median(&mut || {
+            let k = r3.kresli(&v).unwrap();
+            prenes_do(&mut buffer, sirka * 4, sirka, vyska, &k.p, 0, 0);
+        });
+        let menu = orchidea_tv::s3::menu_s3(st, orchidea_tv::s3::PolozkaNavigacie::Domov, true);
+        let k = r3.kresli(&v).unwrap();
+        // H53 kreslil pri každom pohybe obsah + celé menu (podložky s tieňom aj položky) na plátno pásu
+        let mut stary = None;
+        let pas_h53 = median(&mut || {
+            let mut p = crate::pas_menu::PasMenu::z_obrazovky(&k, menu.oblast(), stary.take()).unwrap();
+            let (x, x0, y0) = p.kresli(&menu, &v).unwrap();
+            prenes_do(&mut buffer, sirka * 4, sirka, vyska, x, x0, y0);
+            stary = Some(p);
+        });
+        let pas = median(&mut || {
+            smer = if smer == Kluc::Dole { Kluc::Hore } else { Kluc::Dole };
+            assert_eq!(r3.kluc(smer).krok, crate::s3::KrokS3::KresliMenu);
+            let (x, x0, y0) = r3.kresli_menu(&v).unwrap();
+            prenes_do(&mut buffer, sirka * 4, sirka, vyska, x, x0, y0);
+        });
+        println!(
+            "S3, pohyb v ľavom menu: celé {cele:.1} ms, pás H53 (obsah + celé menu) {pas_h53:.1} ms, pás H57 \
+             (podložky z pamäte) {pas:.1} ms"
+        );
+        // 3) Domov: tri posuny zamerania – tri oblasti (predtým) a jedna zjednotená (H57)
+        let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let _ = kreslenie::oblast(&d, &v, &mut p, cela);
+        let mut tam = true;
+        let mut tri = |zjednotit: bool| {
+            let kl = if tam { Kluc::Vpravo } else { Kluc::Vlavo };
+            tam = !tam;
+            let mut oblasti = Vec::new();
+            for _ in 0..3 {
+                if let Akcia::Prekresli(o) = d.udalost(Udalost::Kluc(kl)) {
+                    oblasti.push(o);
+                }
+            }
+            if zjednotit && let Some(&a) = oblasti.first() {
+                oblasti = vec![oblasti.iter().fold(a, |x, &y| zjednot(x, y))];
+            }
+            for o in oblasti {
+                let (r, x) = kreslenie::oblast(&d, &v, &mut p, o);
+                prenes_do(&mut buffer, sirka * 4, sirka, vyska, &x, r.x as usize, r.y as usize);
+            }
+        };
+        let pred = median(&mut || tri(false));
+        let po = median(&mut || tri(true));
+        println!("Domov, tri posuny zamerania: tri oblasti {pred:.1} ms, jedna zjednotená {po:.1} ms");
+    }
+
+    /// H57: oblasť zlúčených posunov zamerania na Domove obsahuje všetky.
+    #[test]
+    fn zjednotenie_oblasti_h57() {
+        use orchidea_tv::navigacia::Obdlznik;
+        let o = zjednot(Obdlznik::novy(100.0, 200.0, 50.0, 40.0), Obdlznik::novy(300.0, 150.0, 20.0, 20.0));
+        assert_eq!((o.x, o.y, o.w, o.h), (100.0, 150.0, 220.0, 90.0));
+        let o = zjednot(o, Obdlznik::novy(120.0, 160.0, 10.0, 10.0));
+        assert_eq!((o.x, o.y, o.w, o.h), (100.0, 150.0, 220.0, 90.0));
+    }
+
+    /// H57: prenos obdĺžnika z celého plátna – len obdĺžnik na tom istom mieste, orezaný na buffer.
+    #[test]
+    fn prenos_obdlznika_h57() {
+        let (w, h, riadok) = (6usize, 4usize, 32usize);
+        let mut pamat = vec![0u8; riadok * h];
+        let mut p = orchidea_pismo::Platno::nove(6, 4, 0);
+        for (i, b) in p.body.iter_mut().enumerate() {
+            *b = 0x100 + i as u32;
+        }
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (2, 1, 4, 3));
+        let bod = |pamat: &[u8], x: usize, y: usize| {
+            u32::from_le_bytes(pamat[y * riadok + x * 4..y * riadok + x * 4 + 4].try_into().unwrap())
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let ocakavany =
+                    if (2..4).contains(&x) && (1..3).contains(&y) { 0x100 + (y * 6 + x) as u32 } else { 0 };
+                assert_eq!(bod(&pamat, x, y), ocakavany, "{x},{y}");
+            }
+        }
+        // za okrajom orezané, prázdny nič
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (5, 3, 9, 9));
+        assert_eq!(bod(&pamat, 5, 3), 0x100 + 23);
+        prenes_obdlznik_do(&mut pamat, riadok, w, h, &p, (4, 0, 4, 4));
+        assert_eq!(bod(&pamat, 4, 0), 0);
+        // obdĺžnik okna v bodoch plátna – zaokrúhlený von, orezaný
+        use orchidea_tv::navigacia::Obdlznik;
+        assert_eq!(
+            obdlznik_bodov(Obdlznik::novy(10.5, 20.2, 100.0, 50.0), 1.0, 1920, 1080),
+            (10, 20, 111, 71)
+        );
+        assert_eq!(
+            obdlznik_bodov(Obdlznik::novy(-5.0, 0.0, 3000.0, 2000.0), 2.0 / 3.0, 1280, 720),
+            (0, 0, 1280, 720)
+        );
+    }
+
+    /// H57: okno Počasia – na plátne z minulého kreslenia sa z podkladu obnoví len obdĺžnik okna a len ten ide na
+    /// obrazovku; obrazovka je po každom klávese bod po bode rovnaká ako celé okno na podklade (= celé kreslenie,
+    /// `okno_pocasia_na_podklade_h27`). 720p, 1080p (4K na x86-64), 4 veľkosti písma, jeden aj dva kroky.
+    #[test]
+    fn okno_pocasia_len_obdlznik_h57() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let mut rezimy = vec![2.0 / 3.0, 1.0];
+        if cfg!(target_arch = "x86_64") {
+            rezimy.push(2.0);
+        }
+        for mierka in rezimy {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                let podklad = kreslenie::podklad_pocasia(&d, &v, mierka).p.body;
+                for dva_kroky in [false, true] {
+                    let meno = format!("mierka {mierka} {vp:?} dva kroky {dva_kroky}");
+                    let mut w = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), dva_kroky);
+                    // prvé kreslenie celé (ako `kresli_pocasie`)
+                    let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, mierka, 0);
+                    k.p.body.copy_from_slice(&podklad);
+                    let mut k = kreslenie::pocasie_na_podklade(k, &d, &v, &w);
+                    let mut tv = k.p.body.clone();
+                    let (sirka, vyska) = (k.p.sirka, k.p.vyska);
+                    let r = obdlznik_bodov(kreslenie::oblast_okna_pocasia(&d), mierka, sirka, vyska);
+                    assert!((r.2 - r.0) * (r.3 - r.1) < sirka * vyska, "{meno}: okno menšie ako obrazovka");
+                    for kl in [
+                        Kluc::Ok,
+                        Kluc::Dole,
+                        Kluc::Dole,
+                        Kluc::StranaDole,
+                        Kluc::Vpravo,
+                        Kluc::Dole,
+                        Kluc::Hore,
+                    ] {
+                        if w.kluc(kl) != orchidea_tv::pocasie::VysledokOkna::Prekresli {
+                            continue;
+                        }
+                        obnov_obdlznik(&mut k.p.body, &podklad, sirka, r);
+                        k = kreslenie::pocasie_na_podklade(k, &d, &v, &w);
+                        let mut pamat = vec![0u8; sirka * vyska * 4];
+                        prenes_obdlznik_do(&mut pamat, sirka * 4, sirka, vyska, &k.p, r);
+                        for y in r.1..r.3 {
+                            for x in r.0..r.2 {
+                                let i = y * sirka + x;
+                                tv[i] = u32::from_le_bytes(pamat[i * 4..i * 4 + 4].try_into().unwrap());
+                            }
+                        }
+                        let mut cele = orchidea_vzhlad::kreslic::Kreslic::novy(PLOCHA.0, PLOCHA.1, mierka, 0);
+                        cele.p.body.copy_from_slice(&podklad);
+                        let cele = kreslenie::pocasie_na_podklade(cele, &d, &v, &w).p.body;
+                        let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                        assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+                    }
+                }
+            }
+        }
     }
 
     /// H27: okno Počasia po klávese na podklade z pamäte (ako `kresli_pocasie_kluc`) je bod po bode rovnaké ako
