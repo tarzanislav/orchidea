@@ -101,15 +101,26 @@ pub(crate) fn ochlad() -> Option<f64> {
     let od = Instant::now();
     loop {
         let t = teplota();
-        if t.is_none_or(|t| t < CHLADNA) || od.elapsed() >= CAKANIE_NA_CHLAD {
+        // H67: kláves počas merania pri nečinnosti – nečakať (ďalší beh sa ani nespustí)
+        if t.is_none_or(|t| t < CHLADNA)
+            || od.elapsed() >= CAKANIE_NA_CHLAD
+            || crate::odklad_merania::prerusene()
+        {
             return t;
         }
         std::thread::sleep(Duration::from_secs(5));
     }
 }
 
+/// H67: beh ukončený klávesom (meranie pri nečinnosti na krabičke s Domovom) – meranie sa zopakuje celé.
+pub(crate) const PRERUSENE_KLAVESOM: &str = "prerušené klávesom – zopakuje sa pri nečinnosti (H67)";
+
 /// Spustí program s argumentmi, sleduje teplotu a takt; pri `strop_behu` alebo po čase ho ukončí.
 pub(crate) fn spusti_beh(program: &Path, argumenty: &[String], strop_behu: f64) -> Beh {
+    // H67: kláves počas merania pri nečinnosti (krabička s Domovom) – ďalší beh sa nespustí, bežiaci sa ukončí
+    if crate::odklad_merania::prerusene() {
+        return Beh { prerusene: Some(PRERUSENE_KLAVESOM.into()), ..Beh::default() };
+    }
     let mut potomok = match Command::new(program)
         .args(argumenty)
         .stdin(Stdio::null())
@@ -153,6 +164,9 @@ pub(crate) fn spusti_beh(program: &Path, argumenty: &[String], strop_behu: f64) 
         }
         if prerusene.is_none() && od.elapsed() >= NAJDLHSI_BEH {
             prerusene = Some(format!("prerušené po {} s", NAJDLHSI_BEH.as_secs()));
+        }
+        if prerusene.is_none() && crate::odklad_merania::prerusene() {
+            prerusene = Some(PRERUSENE_KLAVESOM.into());
         }
         if prerusene.is_some() {
             let _ = potomok.kill();
@@ -428,6 +442,11 @@ fn meraj_hevc(
             }
         ));
         for tok in toky {
+            // H67: kláves počas merania pri nečinnosti – ďalšie toky až pri ďalšej nečinnosti
+            if crate::odklad_merania::prerusene() {
+                pridaj(format!("meranie HEVC {PRERUSENE_KLAVESOM}"));
+                break;
+            }
             let meno = tok.file_stem().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
             let start = ochlad();
             let overenie = spusti_beh(program, &[tok.to_string_lossy().to_string()], strop_behu);
@@ -711,7 +730,9 @@ fn meraj_hevc(
             }
         }
         drop(takt);
-        pridaj("meranie HEVC hotové".into());
+        if !crate::odklad_merania::prerusene() {
+            pridaj("meranie HEVC hotové".into());
+        }
     }
 }
 

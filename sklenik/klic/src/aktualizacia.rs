@@ -738,9 +738,18 @@ fn prechodna_chyba(e: &str) -> bool {
 
 /// Má sa krabička sama pýtať zberača na novú verziu? (po meraní, a nová verzia hneď po štarte)
 pub fn pytat_sa() -> bool {
-    !HYBRID.load(Ordering::SeqCst)
-        && (NECINNA.load(Ordering::Relaxed)
-            || (matches!(rezim(), Rezim::NaSkuske { .. }) && !POTVRDENE.load(Ordering::Relaxed)))
+    pytat_sa_z(
+        HYBRID.load(Ordering::SeqCst),
+        NECINNA.load(Ordering::Relaxed),
+        matches!(rezim(), Rezim::NaSkuske { .. }),
+        POTVRDENE.load(Ordering::Relaxed),
+    )
+}
+
+/// [`pytat_sa`] zo stavu: `hybrid` beží, `meranie_hotove` (HOTOVÉ), verzia `na_skuske`, už `potvrdena`. H67: nová
+/// verzia na skúške sa ozve zberaču hneď – potvrdenie nečaká na meranie (na krabičke s Domovom až pri nečinnosti).
+fn pytat_sa_z(hybrid: bool, meranie_hotove: bool, na_skuske: bool, potvrdena: bool) -> bool {
+    !hybrid && (meranie_hotove || (na_skuske && !potvrdena))
 }
 
 /// Zberač ponúka verziu `v` – stiahne ju vo vlastnom vlákne (raz naraz), až keď meranie dobehlo (sťahovanie
@@ -1015,6 +1024,17 @@ mod skusky {
         // proces Domova nebeží, posledný kláves pred 88 s → človek je pri TV, reštart počká
         assert!(je_pouzivatel_aktivny(true, false, m(88)), "obnova Domova po poistke");
         assert!(!je_pouzivatel_aktivny(true, false, NECINNOST_PRED_RESTARTOM), "po 10 min nečinnosti áno");
+    }
+
+    /// H67: po reštarte do novej verzie sa potvrdenie nezdrží – krabička s Domovom meria až pri nečinnosti (HOTOVÉ
+    /// ešte nie je), nová verzia na skúške sa zberaču ozve hneď; na ďalšie verzie sa pýta až po meraní.
+    #[test]
+    fn h67_potvrdenie_necaka_na_meranie() {
+        assert!(pytat_sa_z(false, false, true, false), "na skúške, meranie odložené – pýta sa hneď");
+        assert!(!pytat_sa_z(false, false, true, true), "potvrdená, meranie ešte nie – zatiaľ nie");
+        assert!(!pytat_sa_z(false, false, false, false), "z karty, meranie ešte nie – zatiaľ nie");
+        assert!(pytat_sa_z(false, true, false, false), "po meraní (HOTOVÉ) áno");
+        assert!(!pytat_sa_z(true, true, true, false), "počas hybridu nie");
     }
 
     use super::*;

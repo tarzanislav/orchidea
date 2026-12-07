@@ -964,7 +964,8 @@ impl Obrazovka {
 
     /// H62: Domov končí kvôli aplikácii hybridu – posledný obraz Domova (ak je na obrazovke a zodpovedá stavu `d`)
     /// do `/run` ([`OBRAZ_PO_HYBRIDE`], RAM); nový proces Domova po hybride ho ukáže hneď po otvorení obrazovky.
-    fn uloz_pre_hybrid(&self, d: &Domov, v: &Vzhlad) {
+    /// H67: aj keď správca systému zavrie vstup (obrazovka pre meranie pri nečinnosti) – `kto` = začiatok riadku.
+    fn uloz_pre_hybrid(&self, d: &Domov, v: &Vzhlad, kto: &str) {
         let Some(ob) = self.pamat.obraz.as_ref() else { return };
         if !self.domov_na_obrazovke || ob.stav != StavDomova::z(d) || !self.pamat.plati(d, v) {
             return;
@@ -972,14 +973,12 @@ impl Obrazovka {
         let z = std::time::Instant::now();
         match zapis_obraz(Path::new(OBRAZ_PO_HYBRIDE), &ob.kluc, &ob.platno) {
             Ok(true) => println!(
-                "TV aplikácia hybridu: obraz Domova v pamäti /run ({:.1} MB, {} ms)",
+                "TV {kto}: obraz Domova v pamäti /run ({:.1} MB, {} ms)",
                 (ob.platno.body.len() * 4) as f64 / 1e6,
                 z.elapsed().as_millis()
             ),
-            Ok(false) => {
-                println!("TV aplikácia hybridu: obraz Domova väčší ako 1920×1080 – do /run sa neukladá")
-            }
-            Err(e) => println!("TV aplikácia hybridu: obraz Domova do /run sa nezapísal ({e})"),
+            Ok(false) => println!("TV {kto}: obraz Domova väčší ako 1920×1080 – do /run sa neukladá"),
+            Err(e) => println!("TV {kto}: obraz Domova do /run sa nezapísal ({e})"),
         }
     }
 
@@ -3415,7 +3414,9 @@ fn beh(
     // H62: po hybride (Domov je nový proces) obraz Domova z `/run` hneď, kým sa Domov nakreslí celý; inak sa
     // prípadný starý súbor zmaže (obraz sa ukáže najviac raz)
     let po_hybride = std::env::args().any(|a| a == ARG_PO_HYBRIDE);
-    let obraz_run = if po_hybride {
+    // H67: po meraní pri nečinnosti (film A6, tepelný pokus) tiež obraz z `/run` – Domov ho uložil pri zavretí vstupu
+    let po_merani = std::env::args().any(|a| a == ARG_Z_PAMATE);
+    let obraz_run = if po_hybride || po_merani {
         let z = std::time::Instant::now();
         o.obraz_po_hybride(&KlucObrazu::novy(&v, st, o.mierka)).then(|| (z, std::time::Instant::now()))
     } else {
@@ -3472,10 +3473,18 @@ fn beh(
     // H66: na konci otvorenie karty, modeset áno (dôvod)|nie a čas commitu
     match obraz_run {
         Some((z, t)) => println!(
-            "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms · po hybride (štart → obrazovka {} ms) · {}",
+            "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms · po {} (štart → obrazovka {} ms) · {}",
             t.saturating_duration_since(z).as_millis(),
             t.elapsed().as_millis(),
+            if po_hybride { "hybride" } else { "meraní" },
             obrazovka_po.as_millis(),
+            o.otvorenie
+        ),
+        // H67: po meraní bez obrazu v `/run` (Domov bol v Nastaveniach, S3, IPTV, doplnkoch, okne Počasia) – celý
+        None if po_merani => println!(
+            "TV návrat (Domov) po meraní: obraz v pamäti nebol – kreslený celý · obrazovka {} ms, prvý obraz {} ms · {}",
+            obrazovka_po.as_millis(),
+            start.elapsed().as_millis(),
             o.otvorenie
         ),
         None => println!(
@@ -4024,7 +4033,7 @@ fn beh(
                     Akcia::Spusti(Aplikacia::Doplnok) if je_aplikacia_hybridu() => {
                         println!("TV aplikácia hybridu: spúšťam (Domov sa po jej konci vráti)");
                         // H62: obraz Domova do `/run` – nový Domov po hybride ho ukáže hneď
-                        o.uloz_pre_hybrid(&d, &v);
+                        o.uloz_pre_hybrid(&d, &v, "aplikácia hybridu");
                         println!("{RIADOK_HYBRID} {}", volby.jazyk().kod());
                         return Ok(());
                     }
@@ -4034,7 +4043,12 @@ fn beh(
                     }
                 }
             }
-            Ok(Vstup::Koniec) => return Ok(()),
+            // H67: správca systému zavrel vstup (obrazovka pre meranie pri nečinnosti) – obraz Domova do `/run`, ďalší
+            // Domov (`--z-pamate`) ho ukáže hneď
+            Ok(Vstup::Koniec) => {
+                o.uloz_pre_hybrid(&d, &v, "koniec Domova");
+                return Ok(());
+            }
             // I4: správa vlákna IPTV po zatvorení Živej TV (napr. „stav uložený“) – len do záznamu
             Ok(Vstup::Iptv(crate::iptv::SpravaIptv::Zaznam(z))) => println!("TV {z}"),
             Ok(Vstup::Iptv(_)) => {}
@@ -4160,8 +4174,10 @@ impl HlaseniePozreteho {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Riadenie Domova z hlavnej slučky správcu systému (KLÍČ): `domov=ano` v SKLENIK.TXT – po meraní, skúškach,
-// skúške prehrávania a hybride KLÍČ uvoľní obrazovku a spustí `klic --tv`; tlačidlá CEC a IR mu posiela riadkami.
+// Riadenie Domova z hlavnej slučky správcu systému (KLÍČ): `domov=ano` v SKLENIK.TXT – H67 (7. 12. 2026): hneď po
+// štarte (po HYBRID.TXT), meranie až pri nečinnosti (`odklad_merania`); KLÍČ uvoľní obrazovku a spustí `klic --tv`;
+// tlačidlá CEC a IR mu posiela riadkami. Film A6 a tepelný pokus pri nečinnosti: Domov dostane koniec vstupu, uloží
+// obraz do `/run` a skončí; po meraní (alebo po klávese) znova s obrazom z pamäte (`--z-pamate`).
 // Pri páde ho spustí znova o 10 s (najviac 5×), potom ostane stavová obrazovka.
 // A8 (4. 12. 2026): Domov dostáva aj stav obrazu (`OBRAZ …` – zhasínanie ako stavová obrazovka) a hlási `VYPNUT`
 // (tlačidlo Vypnúť) a `PREHRAVANIE 1|0` (film = činnosť); tieto riadky nejdú do záznamu.
@@ -4194,6 +4210,8 @@ const KONTROLA_UKONCENIA: Duration = Duration::from_millis(250);
 const LEHOTA_KONCA_PRED_HYBRIDOM: Duration = Duration::from_secs(5);
 /// H43: Domov po obnove znova o 2 s (príčina je známa – nie je to pád, ktorý by sa mohol hneď opakovať).
 const OBNOVA_PO_POISTKE: Duration = Duration::from_secs(2);
+/// Domov skončil – obrazovka sa vezme späť po tejto chvíli (jadro ju uvoľní až po zavretí všetkých jeho súborov).
+const KONIEC_DOMOVA: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 enum FazaTv {
@@ -4217,6 +4235,13 @@ enum FazaTv {
         skupina: i32,
     },
     Vzdane,
+    /// H67: Domov odovzdáva obrazovku meraniu pri nečinnosti (film A6, tepelný pokus) – vstup je zatvorený, Domov
+    /// uloží obraz do `/run` (H62) a skončí sám; keby do [`LEHOTA_KONCA_PRED_HYBRIDOM`] neskončil, KLÍČ ho ukončí
+    Odovzdava {
+        riadky: mpsc::Receiver<String>,
+        pid: i32,
+        od: Instant,
+    },
 }
 
 /// H43: jedna otázka poistky – od kedy a do kedy má prísť `ZIJEM`.
@@ -4404,12 +4429,21 @@ pub struct RiadenieTv {
     po_hybride: bool,
     /// H37: žiadosť o hybrid pre hlavnú slučku (Domov už skončil, obrazovka je voľná)
     hybrid_pre_slucku: Option<String>,
+    /// H67: Domov končí kvôli meraniu pri nečinnosti (nie pád) – `Some(true)` = obrazovku potom dostane KLÍČ
+    /// (tepelný pokus), `Some(false)` = prehrávač skúšky A6
+    meranie: Option<bool>,
+    /// H67: ďalší Domov po meraní – obraz Domova z `/run` hneď po otvorení obrazovky (`--z-pamate`, H62)
+    po_merani: bool,
+    /// H67: Domov už bežal (pri štarte sa stavová obrazovka KLÍČA neukáže, kým Domov nenabehne)
+    bezal: bool,
 }
 
 /// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
 const RIADOK_HYBRID: &str = "HYBRID";
 /// H37: argument `klic --tv` po návrate z hybridu – zameranie na dlaždicu aplikácie.
 const ARG_PO_HYBRIDE: &str = "--po-hybride";
+/// H67: argument `klic --tv` po meraní pri nečinnosti – obraz Domova z `/run` hneď (H62), bez zmeny zamerania.
+const ARG_Z_PAMATE: &str = "--z-pamate";
 
 /// A8 (4. 12. 2026): riadok výstupu procesu Domova pre správcu systému.
 #[derive(Debug, PartialEq, Eq)]
@@ -4462,8 +4496,46 @@ impl RiadenieTv {
     pub fn bezi(&self) -> bool {
         matches!(
             self.faza,
-            FazaTv::Uvolnena | FazaTv::Bezi { .. } | FazaTv::Ukoncuje { .. } | FazaTv::Konci { .. }
+            FazaTv::Uvolnena
+                | FazaTv::Bezi { .. }
+                | FazaTv::Ukoncuje { .. }
+                | FazaTv::Konci { .. }
+                | FazaTv::Odovzdava { .. }
         )
+    }
+
+    /// H67: Domov sa po 5 pádoch vzdal – ostáva stavová obrazovka KLÍČA.
+    pub fn vzdany(&self) -> bool {
+        matches!(self.faza, FazaTv::Vzdane)
+    }
+
+    /// H67: Domov od štartu krabičky už raz bežal.
+    pub fn bezal(&self) -> bool {
+        self.bezal
+    }
+
+    /// H67: meranie pri nečinnosti potrebuje obrazovku (film A6, tepelný pokus) – Domov zavretím vstupu dostane koniec,
+    /// uloží obraz do `/run` (H62) a skončí; nie je to pád. Po meraní (alebo po klávese) ho hlavná slučka spustí znova
+    /// s obrazom z pamäte. `obrazovka_klicu` = po konci Domova obrazovku otvorí KLÍČ (tepelný pokus). Inak nič
+    /// (Domov nebeží, končí kvôli hybridu alebo už odovzdáva).
+    pub fn odovzdaj_meraniu(&mut self, obrazovka_klicu: bool) {
+        if self.hybrid.is_some() || self.meranie.is_some() {
+            return;
+        }
+        self.faza = match std::mem::take(&mut self.faza) {
+            FazaTv::Bezi { riadky, vstup, pid, .. } => {
+                // koniec vstupu = `Koniec` v slučke Domova (aj v Nastaveniach, S3, IPTV, doplnkoch)
+                drop(vstup);
+                self.prehrava = false;
+                self.meranie = Some(obrazovka_klicu);
+                self.hlasenia.push(format!(
+                    "TV (A8): Domov odovzdáva obrazovku meraniu pri nečinnosti ({}) – H67",
+                    if obrazovka_klicu { "tepelný pokus" } else { "skúška prehrávania A6" }
+                ));
+                FazaTv::Odovzdava { riadky, pid, od: Instant::now() }
+            }
+            f => f,
+        };
     }
 
     /// Jeden krok: `smie` = `domov=ano`, TV krabička, meranie, skúšky, skúška prehrávania a hybrid sú za nami.
@@ -4478,18 +4550,21 @@ impl RiadenieTv {
                 h.push("TV (A8): domovská obrazovka – obrazovku preberá Domov".into());
                 (FazaTv::Uvolnena, Krok::UvolniObrazovku)
             }
-            FazaTv::Uvolnena => match spusti_tv(std::mem::take(&mut self.po_hybride)) {
-                Ok((riadky, vstup, pid)) => {
-                    // nový proces Domova – stav obrazu dostane znova
-                    self.obraz = None;
-                    let poistka = PoistkaDomova::nova(Instant::now());
-                    (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
+            FazaTv::Uvolnena => {
+                match spusti_tv(std::mem::take(&mut self.po_hybride), std::mem::take(&mut self.po_merani)) {
+                    Ok((riadky, vstup, pid)) => {
+                        // nový proces Domova – stav obrazu dostane znova
+                        self.obraz = None;
+                        self.bezal = true;
+                        let poistka = PoistkaDomova::nova(Instant::now());
+                        (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
+                    }
+                    Err(e) => {
+                        h.push(format!("TV (A8): Domov sa nespustil – {e}"));
+                        (FazaTv::Vzdane, Krok::ObnovObrazovku)
+                    }
                 }
-                Err(e) => {
-                    h.push(format!("TV (A8): Domov sa nespustil – {e}"));
-                    (FazaTv::Vzdane, Krok::ObnovObrazovku)
-                }
-            },
+            }
             FazaTv::Bezi { riadky, mut vstup, pid, mut poistka } => {
                 let teraz = Instant::now();
                 let mut koniec = false;
@@ -4576,15 +4651,55 @@ impl RiadenieTv {
                             ));
                         }
                         // H48: Domov končil kvôli aplikácii hybridu – hybrid sa spustí (Domov až po ňom)
-                        if !self.odovzdaj_hybridu(&mut h) {
+                        if self.odovzdaj_hybridu(&mut h) {
+                            (FazaTv::Caka, Krok::ObnovObrazovku)
+                        } else if let Some(krok) = self.odovzdaj_meraniu_hotove(&mut h) {
+                            // H67: obrazovka pre meranie (Domov po ňom alebo po klávese znova, z pamäte)
+                            (FazaTv::Caka, krok)
+                        } else {
                             h.push(format!("TV (A8): Domov znova o {} s", OBNOVA_PO_POISTKE.as_secs()));
                             self.dalsi_pokus = Some(Instant::now() + OBNOVA_PO_POISTKE);
+                            (FazaTv::Caka, Krok::ObnovObrazovku)
                         }
-                        (FazaTv::Caka, Krok::ObnovObrazovku)
                     }
                 }
             }
-            FazaTv::Konci { od, skupina } if od.elapsed() < Duration::from_millis(500) => {
+            FazaTv::Odovzdava { riadky, pid, od } => {
+                // H67: Domov po zatvorení vstupu ukladá obraz a končí – riadky ešte do záznamu
+                let teraz = Instant::now();
+                let mut koniec = false;
+                loop {
+                    match riadky.try_recv() {
+                        Ok(r) => {
+                            if let RiadokDomova::Zaznam(r) = riadok_domova(&r) {
+                                h.push(format!("TV (A8): {r}"));
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            koniec = true;
+                            break;
+                        }
+                    }
+                }
+                if koniec {
+                    (FazaTv::Konci { od: teraz, skupina: pid }, Krok::Nic)
+                } else if teraz.saturating_duration_since(od) >= LEHOTA_KONCA_PRED_HYBRIDOM {
+                    h.push(format!(
+                        "TV (A8): Domov po odovzdaní obrazovky meraniu neskončil do {} s – ukončujem",
+                        LEHOTA_KONCA_PRED_HYBRIDOM.as_secs()
+                    ));
+                    drop(riadky);
+                    let (ukoncenie, prvy) = Ukoncenie::zacni(teraz);
+                    if let KrokUkoncenia::Signal(s) = prvy {
+                        signal_skupine(pid, s);
+                    }
+                    (FazaTv::Ukoncuje { skupina: pid, ukoncenie }, Krok::Nic)
+                } else {
+                    (FazaTv::Odovzdava { riadky, pid, od }, Krok::Nic)
+                }
+            }
+            FazaTv::Konci { od, skupina } if od.elapsed() < KONIEC_DOMOVA => {
                 (FazaTv::Konci { od, skupina }, Krok::Nic)
             }
             FazaTv::Konci { skupina, .. } => {
@@ -4597,6 +4712,9 @@ impl RiadenieTv {
                 // H37: Domov skončil kvôli aplikácii hybridu – nie pád; stavová obrazovka ukáže prípravu hybridu
                 if self.odovzdaj_hybridu(&mut h) {
                     (FazaTv::Caka, Krok::ObnovObrazovku)
+                } else if let Some(krok) = self.odovzdaj_meraniu_hotove(&mut h) {
+                    // H67: Domov skončil kvôli meraniu – nie pád (počet pokusov sa nemení)
+                    (FazaTv::Caka, krok)
                 } else {
                     self.pokusov += 1;
                     if self.pokusov >= NAJVIAC_POKUSOV {
@@ -4651,6 +4769,9 @@ impl RiadenieTv {
             FazaTv::Bezi { .. } if let Some((_, od)) = &self.hybrid => Some(*od + LEHOTA_KONCA_PRED_HYBRIDOM),
             FazaTv::Bezi { poistka, .. } => poistka.termin(),
             FazaTv::Ukoncuje { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
+            // H67: Domov odovzdáva obrazovku meraniu – koniec procesu a uvoľnenie obrazovky načas
+            FazaTv::Odovzdava { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
+            FazaTv::Konci { od, .. } => Some(*od + KONIEC_DOMOVA),
             // H51: Domov znova po obnove (2 s) alebo po páde (10 s) načas – hlavná slučka v pokoji spí až 4 s
             // (05 RPi 400, 6. 12.: „Domov znova o 2 s“ 16:39:50, Domov až 16:39:54)
             FazaTv::Caka => self.dalsi_pokus.filter(|t| *t > Instant::now()),
@@ -4694,6 +4815,20 @@ impl RiadenieTv {
         true
     }
 
+    /// H67: Domov skončil kvôli meraniu pri nečinnosti – ďalší Domov s obrazom z `/run`, nie je to pád (počet pokusov
+    /// sa nemení, bez čakania). Vráti krok pre obrazovku KLÍČA (`ObnovObrazovku` pri tepelnom pokuse), `None` =
+    /// Domov neodovzdával.
+    fn odovzdaj_meraniu_hotove(&mut self, h: &mut Vec<String>) -> Option<Krok> {
+        let obrazovka_klicu = self.meranie.take()?;
+        self.po_merani = true;
+        self.dalsi_pokus = None;
+        h.push(
+            "TV (A8): Domov skončil – obrazovka pre meranie pri nečinnosti (H67); po ňom Domov z pamäte"
+                .into(),
+        );
+        Some(if obrazovka_klicu { Krok::ObnovObrazovku } else { Krok::Nic })
+    }
+
     /// H37: Domov skončil kvôli dlaždici aplikácie hybridu – kód jazyka Domova pre [`crate::hybrid::Riadenie`]
     /// (`spusti_z_domova`); po konci hybridu sa Domov spustí znova sám (`hybrid.hotovo()`).
     pub fn vezmi_hybrid(&mut self) -> Option<String> {
@@ -4715,13 +4850,14 @@ impl RiadenieTv {
 
 type Tv = (mpsc::Receiver<String>, std::process::ChildStdin, i32);
 
-fn spusti_tv(po_hybride: bool) -> std::io::Result<Tv> {
+fn spusti_tv(po_hybride: bool, po_merani: bool) -> std::io::Result<Tv> {
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut dieta = Command::new("/proc/self/exe")
         .arg("--tv")
         .args(po_hybride.then_some(ARG_PO_HYBRIDE))
+        .args(po_merani.then_some(ARG_Z_PAMATE))
         // H43: vlastná skupina procesov – poistka ukončí Domov aj jeho prehrávač jedným signálom
         .process_group(0)
         .stdin(Stdio::piped())
@@ -5471,6 +5607,61 @@ mod skusky {
         assert!(h.iter().any(|t| t.contains("aplikácii hybridu")), "{h:?}");
         assert_eq!((r.pokusov, r.dalsi_pokus), (0, None));
         assert_eq!(r.vezmi_hybrid().as_deref(), Some("cs"));
+        drop(tx);
+    }
+
+    /// H67: obrazovka pre meranie pri nečinnosti (skúška A6) – Domov dostane koniec vstupu, uloží obraz a skončí sám:
+    /// nie pád (žiadny pokus ani čakanie 10 s), KLÍČ obrazovku neotvára (vezme ju prehrávač skúšky); kým skúška beží
+    /// (smie = false), Domov čaká, potom (alebo po klávese) hneď – s obrazom z pamäte (`--z-pamate`).
+    #[test]
+    fn h67_domov_odovzda_obrazovku_meraniu() {
+        let (mut dieta, mut r, tx) = falosny_domov();
+        r.odovzdaj_meraniu(false);
+        assert!(matches!(r.faza, FazaTv::Odovzdava { .. }) && r.bezi() && !r.prehrava());
+        r.tlacidlo_poistky(Some(Tlacidlo::Domov), false);
+        assert!(r.termin().is_some(), "koniec Domova sa sleduje načas");
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert!(h.iter().any(|t| t.contains("odovzdáva obrazovku meraniu")), "{h:?}");
+        let _ = dieta.wait(); // vstup zatvorený – `cat` skončí sám
+        tx.send("TV koniec Domova: obraz Domova v pamäti /run (8.3 MB, 12 ms)".to_string()).unwrap();
+        drop(tx); // Domov skončil
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert_eq!(h, ["TV (A8): TV koniec Domova: obraz Domova v pamäti /run (8.3 MB, 12 ms)"]);
+        assert!(r.bezi(), "Domov ešte končí (0,5 s)");
+        if let FazaTv::Konci { od, .. } = &mut r.faza {
+            *od -= Duration::from_secs(1);
+        }
+        let (k, h) = r.krok(false);
+        assert_eq!(k, Krok::Nic, "obrazovku vezme prehrávač skúšky – KLÍČ ju neotvára");
+        assert!(h.iter().any(|t| t.contains("obrazovka pre meranie")), "{h:?}");
+        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None), "nie pád Domova");
+        assert!(!r.bezi() && r.po_merani && r.meranie.is_none());
+        assert_eq!(r.krok(false), (Krok::Nic, Vec::new()), "skúška beží – Domov čaká");
+        assert_eq!(r.krok(true).0, Krok::UvolniObrazovku, "po skúške (alebo klávese) Domov hneď");
+    }
+
+    /// H67: Domov po zatvorení vstupu neskončil do 5 s – KLÍČ ukončí jeho skupinu (ako H48); pri tepelnom pokuse
+    /// potom obrazovku otvorí KLÍČ (fázy menia obraz). Nie pád.
+    #[test]
+    fn h67_domov_neskoncil_pred_meranim() {
+        let (mut dieta, mut r, tx) = falosny_domov();
+        r.odovzdaj_meraniu(true);
+        r.odovzdaj_meraniu(false); // druhá žiadosť nič nemení
+        if let FazaTv::Odovzdava { od, .. } = &mut r.faza {
+            *od -= LEHOTA_KONCA_PRED_HYBRIDOM + Duration::from_millis(10);
+        }
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert!(h.iter().any(|t| t.contains("neskončil do 5 s")), "{h:?}");
+        assert!(matches!(r.faza, FazaTv::Ukoncuje { .. }));
+        let _ = dieta.wait();
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::ObnovObrazovku, "tepelný pokus – obrazovku otvorí KLÍČ");
+        assert!(h.iter().any(|t| t.contains("obrazovka pre meranie")), "{h:?}");
+        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None));
+        assert!(r.po_merani);
         drop(tx);
     }
 

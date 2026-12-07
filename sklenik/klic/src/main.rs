@@ -76,6 +76,10 @@ mod hevc_meranie;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod media;
 mod media_meranie;
+// H67 (A, 7. 12. 2026): Domov hneď po zapnutí, meranie (rýchla skúška) až pri nečinnosti – stavový automat a príznak
+// prerušenia skúšok na pozadí (skúša sa na každom systéme s falošnými hodinami)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod odklad_merania;
 // R226: zvuk cez HDMI – vlastný zápis do ALSA, skúšobný tón pri štarte
 // R247: záznamy merania pre zberač meraní (LOVEC ZBERAČ) v miestnej sieti
 #[cfg(target_os = "linux")]
