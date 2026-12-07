@@ -697,18 +697,22 @@ pub fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
 /// H52: cez **spoločnú pamäť procesu** ([`crate::odolnost`]) – platný preklad bez otázky, po dočasnej chybe
 /// (`EAI_AGAIN`, čas vypršal) posledná známa adresa, bez nej ešte 2 pokusy (0,3 s a 1 s); meno, ktoré
 /// neexistuje, hneď chyba.
+///
+/// H55: v procesoch správcu systému (KLÍČ zapne [`crate::preklad::zapni`]) prekladá najprv **vlastný prekladač**
+/// (záznam A, skutočný TTL, opakovanie po 1 s a 2 s) a knižnica C až pri jeho neúspechu; preklady sa delia
+/// s ostatnými procesmi KLÍČA cez spoločnú pamäť v tmpfs. Chyba je vždy chyba knižnice C (ako doteraz).
 pub fn preloz_systemom(meno: &str) -> io::Result<Vec<IpAddr>> {
     // WebAssembly bez systému (wasm32-unknown-unknown) nemá hodiny ani prekladač – len jeden pokus (chyba)
     if cfg!(all(target_family = "wasm", target_os = "unknown")) {
         return preloz_systemom_raz(meno);
     }
-    crate::odolnost::preloz_odolne(meno, &mut preloz_systemom_raz, &|e: &io::Error| {
+    crate::odolnost::preloz_odolne_ttl(meno, &mut crate::preklad::preloz_raz, &|e: &io::Error| {
         !crate::odolnost::trvala_chyba_systemu(e)
     })
 }
 
-/// Jeden pokus prekladu systémom (a mDNS pre `.local`) – bez pamäte.
-fn preloz_systemom_raz(meno: &str) -> io::Result<Vec<IpAddr>> {
+/// Jeden pokus prekladu systémom (a mDNS pre `.local`) – bez pamäte (H55: aj záloha vlastného prekladača).
+pub(crate) fn preloz_systemom_raz(meno: &str) -> io::Result<Vec<IpAddr>> {
     use std::net::ToSocketAddrs as _;
     match (meno, 0).to_socket_addrs() {
         Ok(a) => Ok(a.map(|a| a.ip()).collect()),

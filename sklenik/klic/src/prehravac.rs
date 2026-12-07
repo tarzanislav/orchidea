@@ -28,12 +28,14 @@
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
 //! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
-//! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n>   (H52: S3 a stanica, pred FILM_VYSLEDOK)
+//! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n>   (H52, H55: S3 a stanica, pred FILM_VYSLEDOK)
 //! ```
 //!
 //! H52 (A, 7. 12. 2026): `FILM_SIET` – za film (S3, stanica IPTV) počet opakovaní po dočasnej chybe siete (preklad
 //! mena, požiadavka, segment HLS, nové spojenie), prekladov z pamäte procesu, prekladov poslednou známou adresou
 //! po zlyhaní servera DNS a neúspešných prekladov ([`riadok_siete`]); len čísla – nikdy mená serverov ani adresy.
+//! H55: navyše preklady vlastným prekladačom (`dns_vlastny`), knižnicou C (`dns_c` – v KLÍČI len po neúspechu
+//! vlastného) a platné preklady prevzaté zo spoločnej pamäte procesov od Domova (`dns_spolocne`).
 //!
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
@@ -465,8 +467,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
 fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
     let d = orchidea_siet::odolnost::pocitadla().od(od);
     format!(
-        "FILM_SIET opakovani={} dns_z_pamate={} dns_zastarane={} dns_chyb={}",
-        d.opakovani, d.dns_z_pamate, d.dns_zastarane, d.dns_chyb
+        "FILM_SIET opakovani={} dns_z_pamate={} dns_zastarane={} dns_chyb={} dns_vlastny={} dns_c={} dns_spolocne={}",
+        d.opakovani, d.dns_z_pamate, d.dns_zastarane, d.dns_chyb, d.dns_vlastny, d.dns_c, d.dns_spolocne
     )
 }
 
@@ -1633,7 +1635,18 @@ mod skusky {
         let r = riadok_siete(&od);
         assert!(r.starts_with("FILM_SIET opakovani="), "{r}");
         let polia: Vec<&str> = r.split(' ').skip(1).map(|p| p.split('=').next().unwrap()).collect();
-        assert_eq!(polia, ["opakovani", "dns_z_pamate", "dns_zastarane", "dns_chyb"]);
+        assert_eq!(
+            polia,
+            [
+                "opakovani",
+                "dns_z_pamate",
+                "dns_zastarane",
+                "dns_chyb",
+                "dns_vlastny",
+                "dns_c",
+                "dns_spolocne"
+            ]
+        );
         assert!(r.split(' ').skip(1).all(|p| p.split('=').nth(1).is_some_and(|c| c.parse::<u64>().is_ok())));
         orchidea_siet::odolnost::zapocitaj_opakovanie();
         assert!(!riadok_siete(&od).contains("opakovani=0 "), "rozdiel od začiatku filmu");
