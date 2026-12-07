@@ -306,3 +306,27 @@ fn porovnaj_4k(p4: &orchidea_pismo::Platno, p1: &orchidea_pismo::Platno) -> (f64
     }
     (zm / n, zv / n)
 }
+
+/// Meranie času kreslenia (len ručne: `cargo test --release -p orchidea-tv --test rezimy_obrazovky -- --ignored
+/// --nocapture`) – medián z 9 kreslení po zahriatí.
+#[test]
+#[ignore]
+fn cas_kreslenia() {
+    for (meno, _, kresli) in obrazovky() {
+        let mut riadok = format!("{meno}:");
+        for (rezim, m) in REZIMY {
+            let _ = kresli(m);
+            let mut t: Vec<f64> = (0..9)
+                .map(|_| {
+                    let z = std::time::Instant::now();
+                    let k = kresli(m);
+                    std::hint::black_box(&k);
+                    z.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            t.sort_by(f64::total_cmp);
+            riadok += &format!(" {rezim} {:.1} ms", t[4]);
+        }
+        println!("{riadok}");
+    }
+}
