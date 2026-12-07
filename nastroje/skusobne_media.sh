@@ -51,6 +51,14 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc=size=1920x1080:rate=
   -c:v libx264 -preset fast -profile:v high -crf 28 -g 48 -pix_fmt yuv420p -c:a flac -ac 2 \
   "$ciel/film/film_a6.mkv"
 
+# H50 (A, 7. 12. 2026): skúšobný film HEVC pre softvérový dekodér v prehrávači (03, 05, 06 – bez hardvérového HEVC):
+# x265 Main 640 × 360 23,976 snímok/s s MD5 každého obrazu v SEI, kľúčový obraz každú sekundu (posun), FLAC, Matroska;
+# deterministicky (1 vlákno x265) – rovnaké bajty pri každom behu CI
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=24000/1001" \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 10 \
+  -c:v libx265 -preset fast -crf 28 -g 24 -pix_fmt yuv420p -x265-params "log-level=error:hash=1:pools=1:frame-threads=1" \
+  -c:a flac -ac 2 "$ciel/film/film_hevc.mkv"
+
 # A13, R6: skúšobné súbory zvuku (prúd D) – neutrálna prípona: prenos k zberaču (počítač vlastníka) menil súbory
 # .mp3 a .flac (E 28. 11., 7243280231); media_meranie rozpozná formát podľa obsahu, nie podľa mena.
 # Odtlačky dekódovaného zvuku (ODTLACKY.TXT) sa sem nedávajú – počíta ich CI pri každom behu binárkou toho behu.

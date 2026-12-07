@@ -409,6 +409,15 @@ jobs:
           set -o pipefail
           SKLENIK_FILM="$PWD/klic-vystup/film/film_a6.mkv" cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
             -- --ignored --nocapture film_bez_hardveru | grep -E "^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: H50 – softvérový HEVC v prehrávači (MD5 snímok proti referencii B, slučka s falošnou obrazovkou)
+        if: matrix.id == 'v8'
+        run: |
+          # toky R223 (x265, MD5 v SEI) cez vlákno dekodéra prehrávača – každá snímka bitovo zhodná s dekodérom B;
+          # film HEVC (nastroje/skusobne_media.sh) cez celú slučku prehrávača s falošnou obrazovkou: posun, koniec
+          set -o pipefail
+          SKLENIK_HEVC_TOKY="$PWD/klic-vystup/hevc" SKLENIK_FILM_HEVC="$PWD/klic-vystup/film/film_hevc.mkv" \
+            cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h50_ \
+            | grep -E "^H50|^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: R271 – druhý oddiel karty servera zberača (MERANIA) na obraze karty, nezávislá kontrola
         if: matrix.id == 'v8'
         run: |

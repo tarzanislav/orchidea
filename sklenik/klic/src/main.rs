@@ -147,6 +147,9 @@ mod prehravac;
 // D (S3-2): režim `klic --prehraj --s3` – film zo servera médií S3, úloha len zo štandardného vstupu
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac_s3;
+// H50 (A, 7. 12. 2026): softvérový dekodér HEVC v prehrávači filmu (vlákno B) – dosky bez hardvérového HEVC
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod prehravac_sw;
 // D (I2): režim `klic --prehraj --prud` – živá stanica IPTV, úloha len zo štandardného vstupu, prepnutie stanice
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac_prud;

@@ -47,5 +47,11 @@ lyra-doplnky.workspace = true
 # H17 (A): služba sledovania pozretého – nastavenie z PC, fronta hlásení na karte, vlákno odosielania (`pozrete.rs`)
 lyra-pozrete.workspace = true
 
+# H50 (A, 7. 12. 2026): vlastný softvérový dekodér HEVC (vlákno B, výnimka vlastníka R214 – patentovaný formát) a rozbor
+# jednotiek NAL v prehrávači filmu (`prehravac_sw.rs`) – len kde prehrávač je (64-bitový Linux), nie ARMv6/ARMv7 ani WASI
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+orchidea-hevc.workspace = true
+orchidea-hevc-dekoder.workspace = true
+
 [lints]
 workspace = true

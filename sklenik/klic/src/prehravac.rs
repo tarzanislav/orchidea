@@ -25,7 +25,11 @@
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>
+//! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
 //! ```
+//!
+//! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
+//! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
 
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
@@ -146,10 +150,30 @@ pub fn fourcc(tok: TokVidea) -> Option<u32> {
     }
 }
 
-/// Softvérový dekodér HEVC v prehrávači filmu (vlákno D). Kým ho [`prehraj_vnutro`] nepoužíva, je `false` –
-/// prehrávač dnes dekóduje video **len hardvérom V4L2**. D ho po zapojení prepne na `true` a profil S3 (R430,
-/// `s3::profil`) potom hlási HEVC aj na doskách bez hardvérového HEVC (03, 05, 06) podľa tabuľky dosiek v `s3`.
-pub const SOFTVEROVY_HEVC: bool = false;
+/// Softvérový dekodér HEVC v prehrávači filmu. **H50 (A, 7. 12. 2026): zapojený** (`prehravac_sw`) – HEVC bez
+/// hardvérového dekodéra (03, 05, 06) dekóduje vlastný dekodér B v prehrávači; profil S3 (R430, `s3::profil`) preto
+/// hlási HEVC aj na doskách bez hardvérového HEVC podľa tabuľky dosiek v `s3`. H.264 ostáva len hardvérom.
+pub const SOFTVEROVY_HEVC: bool = true;
+
+/// H50: ktorým dekodérom pôjde video – hardvér V4L2 (tok ho vie), inak HEVC softvérom.
+enum CestaVidea {
+    Hw(sklenik_v4l2::Dekoder),
+    /// Softvérový HEVC s počtom vlákien dekódovania.
+    SwHevc(usize),
+}
+
+/// H50: výber dekodéra pre tok – hardvér má prednosť (chladnejší); HEVC bez hardvérového HEVC softvérom
+/// ([`SOFTVEROVY_HEVC`]); inak `None` (H.264 bez hardvéru, iné kodeky).
+fn vyber_dekodera(tok: TokVidea, hw: Option<sklenik_v4l2::Dekoder>) -> Option<CestaVidea> {
+    let f = fourcc(tok)?;
+    match hw.filter(|d| d.vie(f)) {
+        Some(d) => Some(CestaVidea::Hw(d)),
+        None if SOFTVEROVY_HEVC && tok == TokVidea::Hevc => {
+            Some(CestaVidea::SwHevc(crate::prehravac_sw::vlakien()))
+        }
+        None => None,
+    }
+}
 
 /// **Jedno miesto:** štvorznaky V4L2, ktoré prehrávač filmu s týmto dekodérom naozaj prehrá – kodek musí mať
 /// [`fourcc`] (tok R5a) a dekodér ho musí ponúkať, presne ako pri výbere stopy v [`prehraj_vnutro`]. Bez dekodéra
@@ -590,9 +614,13 @@ fn prehraj_vnutro(
     let (vw, vh) = (par.sirka, par.vyska);
     let zobrazene = par.zobrazena_sirka.zip(par.zobrazena_vyska);
     let fps = par.snimkova_frekvencia.map(|z| z.ako_f64());
-    let dekoder = v4l2::najdi()
-        .filter(|d| d.vie(fourcc))
+    // H50: hardvér V4L2, ak tok vie; HEVC bez hardvérového HEVC softvérom (vlastný dekodér B)
+    let cesta = vyber_dekodera(tok, v4l2::najdi())
         .ok_or_else(|| format!("hardvérový dekodér {} nie je", v4l2::nazov(fourcc)))?;
+    let popis_dekodera = match &cesta {
+        CestaVidea::Hw(d) => d.ovladac.clone(),
+        CestaVidea::SwHevc(n) => format!("sw-hevc vlakien={n}"),
+    };
 
     // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
     let obrazovka = match obrazovka {
@@ -645,7 +673,7 @@ fn prehraj_vnutro(
         p.info().format.meno(),
         v4l2::nazov(fourcc),
         fps.map_or("?".into(), |f| format!("{f:.3}")),
-        dekoder.ovladac,
+        popis_dekodera,
         rezim.sirka,
         rezim.vyska,
         rezim.obnova,
@@ -657,6 +685,36 @@ fn prehraj_vnutro(
         popis_zvuku.replace(' ', "_"),
     ));
 
+    // H50: softvérový HEVC – vlastná slučka (`prehravac_sw`): snímky NV12 v pamäti obrazu (H28), vlákno dekodéra,
+    // chladný systém; hlásenie zvuku a štatistika synchronizácie spoločné s hardvérovou cestou
+    let dekoder = match cesta {
+        CestaVidea::Hw(d) => d,
+        CestaVidea::SwHevc(vlakien) => {
+            let par_sw = crate::prehravac_sw::ParametreObrazu {
+                video: (vw, vh),
+                zobrazene,
+                rezim: (rezim.sirka as u32, rezim.vyska as u32),
+                perioda_ns: perioda,
+            };
+            let mut stat = StatZvuku::default();
+            let (r, sw) = crate::prehravac_sw::prehraj(
+                &mut p, obrazovka, &mut zvuk, &mut stat, prikazy, kolo, par_sw, vlakien, najviac, start, v,
+                hlas,
+            );
+            let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
+            hlas(&format!(
+                "FILM_SW koniec hlaseni={} najvyssia_uroven={} zahodenych_paketov={} nestiha={}",
+                sw.hlaseni,
+                sw.najvyssia_uroven.map_or("-", |u| u.meno()),
+                sw.zahodenych_paketov,
+                sw.nestiha
+            ));
+            riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
+            drop(zvuk);
+            synchronizacia_do_vysledku(&p, v);
+            return r;
+        }
+    };
     let mut d = PrudDekodera::otvor(&dekoder.cesta, fourcc, vw, vh).map_err(|e| format!("dekodér: {e}"))?;
     // meson-vdec (S905X3 – X96, Odroid C4): značkám snímok sa neverí od začiatku – 1. 12. 14:26 (65cacd4) vrátil
     // pred prvou neznámou značkou aj značku o ~157 paketov dopredu (preskocenych=157, dekodovanych 546 zo ~700)
@@ -687,7 +745,24 @@ fn prehraj_vnutro(
     if d.dvojitych_vrateni > 0 {
         hlas(&format!("FILM_DEKODER dvojitych_vrateni={}", d.dvojitych_vrateni));
     }
-    if let (Some(z), Some(vy)) = (zvuk.as_ref(), vystup.as_ref()) {
+    riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
+    drop(zvuk);
+    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
+    let _ = obrazovka.vypni_video();
+    snimky.zrus(obrazovka);
+    drop(d);
+    synchronizacia_do_vysledku(&p, v);
+    r
+}
+
+/// Riadok `FILM_ZVUK` (H50: spoločný pre hardvérový aj softvérový dekodér).
+fn riadok_zvuku(
+    zvuk: Option<&PrudZvuku>,
+    vystup: Option<&VystupZvuku>,
+    stat: &StatZvuku,
+    hlas: &dyn Fn(&str),
+) {
+    if let (Some(z), Some(vy)) = (zvuk, vystup) {
         hlas(&format!(
             "FILM_ZVUK zariadenie={} nastavenie={} ramcov={} podteceni={} oneskorenie_ms={:.0}",
             vy.zariadenie,
@@ -697,11 +772,10 @@ fn prehraj_vnutro(
             stat.oneskorenie_max as f64 * 1000.0 / z.takt().max(1) as f64
         ));
     }
-    drop(zvuk);
-    // upratanie: rovina videa preč, až potom snímky (obvod obrazu ich nesmie čítať po zrušení)
-    let _ = obrazovka.vypni_video();
-    snimky.zrus(obrazovka);
-    drop(d);
+}
+
+/// Štatistika synchronizácie jadra prehrávania do výsledku (H50: spoločná pre obe cesty).
+fn synchronizacia_do_vysledku(p: &Prehravanie, v: &mut Vysledok) {
     let st = p.stav(sys::monotonny_ns());
     v.zobrazenych = st.synchronizacia.zobrazenych;
     v.vynechanych = st.synchronizacia.vynechanych;
@@ -709,7 +783,6 @@ fn prehraj_vnutro(
     v.skratenych = st.synchronizacia.skratenych;
     v.odchylka_priemer_ms = st.synchronizacia.priemerna_odchylka_ns() as f64 / 1e6;
     v.odchylka_najviac_ms = st.synchronizacia.najvacsia_odchylka_ns as f64 / 1e6;
-    r
 }
 
 /// Prúd len so zvukom (rádio, I2): bez obrazovky. Riadok `PRUD_LEN_ZVUK` povie hostiteľovi, že obrazovka ostáva
@@ -862,10 +935,10 @@ fn slucka_zvuku(
     }
 }
 
-/// Štatistika zvuku počas prehrávania.
+/// Štatistika zvuku počas prehrávania (H50: aj pre slučku softvérového dekodéra `prehravac_sw`).
 #[derive(Default)]
-struct StatZvuku {
-    oneskorenie_max: i64,
+pub(crate) struct StatZvuku {
+    pub(crate) oneskorenie_max: i64,
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -243,6 +243,8 @@ dependencies = [
  "lyra-prud",
  "lyra-s3",
  "orchidea-formaty",
+ "orchidea-hevc",
+ "orchidea-hevc-dekoder",
  "orchidea-kryptografia",
  "orchidea-lokalizacia",
  "orchidea-media",
