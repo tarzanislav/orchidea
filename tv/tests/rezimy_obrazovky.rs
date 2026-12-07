@@ -1,5 +1,5 @@
-//! Obrazovky TV pri režimoch **1280 × 720, 1920 × 1080 a 3840 × 2160** (vlastník 6. 12. 16:47: rozloženie
-//! dynamické pre FHD aj 4K, aj 720p). Obrazovky sú v bodoch 1920 × 1080 a kreslia sa v mierke režimu (2/3, 1, 2):
+//! Obrazovky TV (Domov, server médií, Živá TV, knižnica VOD, Doplnky, Nastavenia) pri režimoch **1280 × 720,
+//! 1920 × 1080 a 3840 × 2160** (vlastník 6. 12. 16:47: rozloženie dynamické pre FHD aj 4K, aj 720p). Obrazovky sú v bodoch 1920 × 1080 a kreslia sa v mierke režimu (2/3, 1, 2):
 //! rozmer obrazu zodpovedá režimu, práve jeden rámik zamerania, text v bezpečnej ploche a nie menší ako popis,
 //! kontrast nameraný na obrazových bodoch daného režimu; pri 4K je obraz **kreslený v plnom rozlíšení** (nie
 //! zväčšenina 1080p) a rozloženie je rovnaké (4K zmenšené 2 × 2 sa zhoduje s 1080p).
@@ -13,14 +13,20 @@ mod obrazky;
 #[path = "../examples/navrh_domova/ukazka.rs"]
 mod ukazka;
 
-use orchidea_tv::Domov;
-use orchidea_tv::iptv::{StanicaZoznamu, UdajeStanic, ZivaTv};
+use orchidea_tv::doplnky::{KartaDoplnku, PrehladDoplnkov, RiadokKatalogu, TvarKarty, UdalostPrehladu};
+use orchidea_tv::iptv::{
+    DruhVod, KniznicaVod, PolozkaVod, StanicaZoznamu, UdajeStanic, UdajeVod, UdalostVod, ZivaTv,
+};
 use orchidea_tv::kreslenie::{self, Vzhlad};
+use orchidea_tv::nastavenia::{
+    DruhVystupu, NastaveniaSystemu, Pripojenie, RezimObrazu, UdajeSystemu, VystupZvuku,
+};
 use orchidea_tv::s3::{
-    DetailS3, DomovS3, KniznicaS3, PolozkaNavigacie, UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice,
-    Zalozka, menu_s3,
+    DetailS3, DomovS3, DruhZoznamu, KniznicaS3, PolozkaNavigacie, UdalostDetailuS3, UdalostDomovaS3,
+    UdalostKniznice, UdalostZoznamov, Zalozka, ZoznamTitulov, ZoznamyS3, menu_s3,
 };
 use orchidea_tv::texty::Jazyk;
+use orchidea_tv::{Domov, Kluc};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
@@ -90,6 +96,101 @@ fn obrazovky() -> Vec<(&'static str, f32, Kreslenie)> {
         .collect();
     let zt = ZivaTv::nova(st, UdajeStanic { zdroj: "Domáca IPTV".into(), stanice, ..UdajeStanic::default() });
     v.push(("Živá TV", p, Box::new(move |m| zt.kresli(&vzhlad(), m))));
+    // Moje zoznamy
+    let mut zo = ZoznamyS3::nova(st);
+    zo.nastav_lavy_okraj(menu_s3(st, PolozkaNavigacie::MojeZoznamy, false).sirka());
+    zo.udalost(UdalostZoznamov::Zoznamy(
+        (1..=12)
+            .map(|i| ZoznamTitulov {
+                id: i.to_string(),
+                meno: format!("Zoznam {i}"),
+                pocet: Some(i * 7),
+                druh: if i == 1 { DruhZoznamu::Oblubene } else { DruhZoznamu::Vlastny },
+                prevzaty: i % 3 == 0,
+                zdielany: i % 4 == 0,
+            })
+            .collect(),
+    ));
+    zo.udalost(UdalostZoznamov::Kluc(Kluc::Vpravo));
+    v.push(("Moje zoznamy", p, Box::new(move |m| zo.kresli(&vzhlad(), m))));
+    // knižnica VOD (IPTV)
+    let mut vod = KniznicaVod::nova(
+        st,
+        UdajeVod { zdroj: "Domáca IPTV".into(), ..UdajeVod::default() },
+        DruhVod::Filmy,
+    );
+    while let Some(z) = vod.potrebne_polozky() {
+        let polozky = (0..40)
+            .map(|i| PolozkaVod {
+                id: i,
+                meno: format!("Film {i}"),
+                rok: Some(2000 + i as u32),
+                plagat: true,
+            })
+            .collect();
+        vod.udalost(UdalostVod::Polozky { ziadost: z, polozky });
+    }
+    vod.udalost(UdalostVod::Kluc(Kluc::Vpravo));
+    vod.udalost(UdalostVod::Kluc(Kluc::Vpravo));
+    for (d, id) in vod.potrebne_plagaty() {
+        vod.udalost(UdalostVod::Plagat(d, id, ukazka::obrazok_s3(id as usize, 200, 300)));
+    }
+    v.push(("knižnica VOD", p, Box::new(move |m| vod.kresli(&vzhlad(), m))));
+    // prehľad Doplnkov
+    let r = |n: &str, t: TvarKarty| RiadokKatalogu {
+        nazov: n.into(),
+        tvar: t,
+        zanre: vec![],
+        strankovany: false,
+    };
+    let mut dp = PrehladDoplnkov::novy(
+        st,
+        vec![
+            r("Populárne filmy", TvarKarty::Plagat),
+            r("Kanály", TvarKarty::Stvorec),
+            r("Novinky", TvarKarty::Siroky),
+        ],
+    );
+    for _ in 0..3 {
+        for z in dp.potrebne_riadky() {
+            let polozky = (0..12)
+                .map(|i| KartaDoplnku {
+                    id: format!("{}-{i}", z.riadok),
+                    nazov: format!("Titul {i}"),
+                    rok: Some(format!("{}", 2010 + i)),
+                    plagat: true,
+                })
+                .collect();
+            dp.udalost(UdalostPrehladu::Polozky { ziadost: z, polozky, koniec: true });
+        }
+    }
+    v.push(("prehľad Doplnkov", p, Box::new(move |m| dp.kresli(&vzhlad(), m))));
+    // Nastavenia systému
+    let rezim =
+        |sirka, vyska, obnovovanie_mhz, odporucany| RezimObrazu { sirka, vyska, obnovovanie_mhz, odporucany };
+    let ns = NastaveniaSystemu::nove(
+        st,
+        UdajeSystemu {
+            jazyk: Jazyk::Sk,
+            kalendar_mien: None,
+            velkost_pisma: VelkostPisma::Bezne,
+            rezimy: vec![
+                rezim(3840, 2160, 60000, false),
+                rezim(1920, 1080, 60000, true),
+                rezim(1280, 720, 60000, false),
+            ],
+            rezim: 1,
+            televizor: Some("Televízor".into()),
+            vystupy_zvuku: vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() }],
+            vystup_zvuku: 0,
+            pripojenie: Pripojenie::Ethernet { rychlost_mbit: Some(100) },
+            adresa_ip: Some("192.168.1.25".into()),
+            verzia: "7. 12. 2026".into(),
+            krabicka: "05".into(),
+            teplota_c: Some(48.0),
+        },
+    );
+    v.push(("Nastavenia systému", p, Box::new(move |m| ns.kresli(&vzhlad(), m))));
     v
 }
 
