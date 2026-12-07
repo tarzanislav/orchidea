@@ -1247,8 +1247,20 @@ pub fn prikaz() -> i32 {
     // H42: spoločná služba plagátov (S3, IPTV VOD, doplnky) – 3 vlákna s nízkou prioritou spia, kým nepríde
     // žiadosť; pamäť zmenšených plagátov na karte (`PLAGATY/`), bez karty len RAM
     let karta = crate::s3::disk_karty().and_then(|d| crate::s3::OddielKarty::spustacieho_disku(&d).ok());
-    if karta.is_none() {
-        println!("TV plagáty: karta s nastavením ORCHIDEA nie je – pamäť plagátov len v RAM");
+    match &karta {
+        None => println!("TV plagáty: karta s nastavením ORCHIDEA nie je – pamäť plagátov len v RAM"),
+        // H60: plagáty a register titulov vždy na 2. oddiele (spoločný priečinok `ORCHIDEA/`); bez neho ako doteraz
+        Some(o) if o.ma_datovy() => {
+            println!(
+                "TV plagáty: pamäť na 2. oddiele karty (ORCHIDEA/PAMAT/PLAGATY), register titulov ORCHIDEA/REGISTER"
+            );
+            crate::register_titulov::nastav_miesto(Box::new(crate::register_titulov::MiestoRegistra(
+                o.clone(),
+            )));
+        }
+        Some(_) => {
+            println!("TV plagáty: karta bez 2. oddielu – pamäť PLAGATY/ na 1. oddiele, register len v pamäti")
+        }
     }
     crate::plagaty::spusti_spolocnu(karta);
     // tlačidlá od správcu systému (a správy vlákna S3 – R434) v jednom kanáli

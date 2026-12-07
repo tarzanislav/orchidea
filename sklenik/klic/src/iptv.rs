@@ -506,6 +506,7 @@ fn loga_sluzbou(
                     adresy: vec![adresa],
                     sirka,
                     povolena: None,
+                    titul: None,
                 })
             })
             .collect()
@@ -743,18 +744,25 @@ impl VlaknoIptv {
                 None => self.zaznam("IPTV: VOD – film alebo diel nie je v otvorenom detaile".into()),
             },
             PrikazIptv::VodPlagatDetailu { sirka } => {
-                let adresa = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
-                    (Some(f), _) => f.plagat_velky.clone().or_else(|| f.film.plagat.clone()),
-                    (None, Some(s)) => s.serial.obal.clone(),
-                    _ => None,
+                let (adresa, titul) = match (&self.vod.detail_filmu, &self.vod.detail_serialu) {
+                    (Some(f), _) => (
+                        f.plagat_velky.clone().or_else(|| f.film.plagat.clone()),
+                        f.film.tmdb.as_deref().and_then(|t| crate::plagaty::titul_tmdb(false, t)),
+                    ),
+                    (None, Some(s)) => (
+                        s.serial.obal.clone(),
+                        s.serial.tmdb.as_deref().and_then(|t| crate::plagaty::titul_tmdb(true, t)),
+                    ),
+                    _ => (None, None),
                 };
-                // H42: cez službu plagátov (pamäť RAM a karta), inak po starom
+                // H42: cez službu plagátov (pamäť RAM a karta), inak po starom; H60: spoločný kľúč titulu (TMDB)
                 if let (Some(sl), Some(d), Some(a)) = (crate::plagaty::sluzba(), &self.dorucenie, &adresa) {
                     let z = crate::plagaty::Ziadost {
                         kluc: "d".into(),
                         adresy: vec![a.clone()],
                         sirka,
                         povolena: None,
+                        titul,
                     };
                     sl.nastav("iptv-detail", std::sync::Arc::clone(d), vec![z]);
                 } else if let Some(p) = adresa.and_then(|a| self.obrazok(&a, sirka, NAJVIAC_BAJTOV_PLAGATU)) {
@@ -869,23 +877,34 @@ impl VlaknoIptv {
         predcitanie: &[(orchidea_tv::iptv::DruhVod, u64)],
     ) {
         use orchidea_tv::iptv::DruhVod;
-        let adresa = |druh, id| match druh {
-            DruhVod::Filmy => {
-                self.vod.filmy.values().flatten().find(|f| f.id == id).and_then(|f| f.plagat.clone())
-            }
-            DruhVod::Serialy => {
-                self.vod.serialy.values().flatten().find(|x| x.id == id).and_then(|x| x.obal.clone())
-            }
+        // H60: adresa a spoločný kľúč titulu (TMDB) – ten istý film z Mojich zoznamov či doplnkov sa nesťahuje znova
+        let adresa_titul = |druh, id| match druh {
+            DruhVod::Filmy => self.vod.filmy.values().flatten().find(|f| f.id == id).and_then(|f| {
+                Some((
+                    f.plagat.clone()?,
+                    f.tmdb.as_deref().and_then(|t| crate::plagaty::titul_tmdb(false, t)),
+                ))
+            }),
+            DruhVod::Serialy => self.vod.serialy.values().flatten().find(|x| x.id == id).and_then(|x| {
+                Some((x.obal.clone()?, x.tmdb.as_deref().and_then(|t| crate::plagaty::titul_tmdb(true, t))))
+            }),
         };
+        let adresa = |druh, id| adresa_titul(druh, id).map(|(a, _)| a);
         // H42: celý zoznam obrazovky službe plagátov (priorita, súbežne, pamäť; nepotrebné zruší)
         if let (Some(sl), Some(d)) = (crate::plagaty::sluzba(), &self.dorucenie) {
             let ziadosti = |polozky: &[(DruhVod, u64)]| -> Vec<crate::plagaty::Ziadost> {
                 polozky
                     .iter()
                     .filter_map(|&(druh, id)| {
-                        let a = adresa(druh, id)?;
+                        let (a, titul) = adresa_titul(druh, id)?;
                         let k = format!("{}{id}", if druh == DruhVod::Filmy { 'f' } else { 's' });
-                        Some(crate::plagaty::Ziadost { kluc: k, adresy: vec![a], sirka, povolena: None })
+                        Some(crate::plagaty::Ziadost {
+                            kluc: k,
+                            adresy: vec![a],
+                            sirka,
+                            povolena: None,
+                            titul,
+                        })
                     })
                     .collect()
             };

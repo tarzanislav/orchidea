@@ -502,6 +502,8 @@ struct Nahlad {
     typ: String,
     nazov: String,
     plagat: Option<String>,
+    /// H60: tvar plagátu je plagát (nie na šírku, štvorec) – smie mať spoločný kľúč titulu
+    tvar_plagatu: bool,
 }
 
 /// Prenos alebo klient s časom vytvorenia a tým, či vie `https://`.
@@ -538,6 +540,20 @@ struct VlaknoDoplnkov {
     uloz_menu: Option<UlozenieMenu>,
     /// H59: strany katalógov od poslednej prázdnej fronty príkazov – strán, chýb, spojenia (nové, znova)
     davka: (usize, usize, (usize, usize)),
+}
+
+/// H60: spoločný kľúč titulu plagátu doplnku (film, seriál): `tmdb:603` → TMDB, `tt…` → IMDb (register titulov ho
+/// preloží na TMDB, ak ho pozná – ten istý kľúč ako IPTV a Moje zoznamy). Kanály a iné typy nie.
+fn kluc_plagatu_titulu(id: &str, typ: &str) -> Option<String> {
+    let serial = match typ {
+        "movie" => false,
+        "series" => true,
+        _ => return None,
+    };
+    if let Some(x) = id.strip_prefix("tmdb:") {
+        return crate::plagaty::titul_tmdb(serial, x);
+    }
+    crate::plagaty::titul_imdb(id).and_then(|_| crate::register_titulov::kluc_plagatu_imdb(id))
 }
 
 /// H42: kľúč plagátu pre službu plagátov – verzia, výsledky, riadok a id karty (id posledné, môže mať čokoľvek).
@@ -877,7 +893,12 @@ impl VlaknoDoplnkov {
                         };
                         self.nahlady.insert(
                             (false, ziadost.riadok, n.id),
-                            Nahlad { typ: n.typ, nazov: n.nazov, plagat: n.plagat },
+                            Nahlad {
+                                typ: n.typ,
+                                nazov: n.nazov,
+                                plagat: n.plagat,
+                                tvar_plagatu: n.tvar_plagatu == lyra_doplnky::TvarPlagatu::Plagat,
+                            },
                         );
                         karta
                     })
@@ -934,8 +955,11 @@ impl VlaknoDoplnkov {
                             rok: p.roky.clone(),
                             plagat: p.plagat.is_some(),
                         });
-                        self.nahlady
-                            .insert((true, r, p.id), Nahlad { typ: p.typ, nazov: p.nazov, plagat: p.plagat });
+                        let tvar_plagatu = p.tvar_plagatu == lyra_doplnky::TvarPlagatu::Plagat;
+                        self.nahlady.insert(
+                            (true, r, p.id),
+                            Nahlad { typ: p.typ, nazov: p.nazov, plagat: p.plagat, tvar_plagatu },
+                        );
                     }
                     riadky.push((riadok, karty));
                 }
@@ -979,13 +1003,16 @@ impl VlaknoDoplnkov {
             let z = karty
                 .iter()
                 .filter_map(|(vysledky, riadok, id)| {
-                    let a =
-                        self.nahlady.get(&(*vysledky, *riadok, id.clone())).and_then(|n| n.plagat.clone())?;
+                    let n = self.nahlady.get(&(*vysledky, *riadok, id.clone()))?;
+                    let a = n.plagat.clone()?;
+                    // H60: spoločný kľúč titulu (IMDb – register ho preloží na TMDB, ak ho pozná) len pre plagát
+                    let titul = n.tvar_plagatu.then(|| kluc_plagatu_titulu(id, &n.typ)).flatten();
                     Some(crate::plagaty::Ziadost {
                         kluc: kluc_plagatu(verzia, *vysledky, *riadok, id),
                         adresy: vec![a],
                         sirka,
                         povolena: Some(verejna_adresa),
+                        titul,
                     })
                 })
                 .collect();
