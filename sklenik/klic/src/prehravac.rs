@@ -27,7 +27,7 @@
 //! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
 //! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
-//! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
+//! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50, H61: softvérový HEVC a H.264, každých 10 s – `prehravac_sw`)
 //! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n> tls_chacha=<n> tls_aes=<n> aes_hw=0|1   (H52, H54, H55, H56: S3 a stanica, pred FILM_VYSLEDOK)
 //! ```
 //!
@@ -45,6 +45,7 @@
 //!
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
+//! H61 (A, 7. 12. 2026): to isté pre H.264 bez hardvérového H.264 (06 RPi 5) – `dekoder=sw-h264 vlakien=<n>`.
 
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
@@ -167,26 +168,38 @@ pub fn fourcc(tok: TokVidea) -> Option<u32> {
 
 /// Softvérový dekodér HEVC v prehrávači filmu. **H50 (A, 7. 12. 2026): zapojený** (`prehravac_sw`) – HEVC bez
 /// hardvérového dekodéra (03, 05, 06) dekóduje vlastný dekodér B v prehrávači; profil S3 (R430, `s3::profil`) preto
-/// hlási HEVC aj na doskách bez hardvérového HEVC podľa tabuľky dosiek v `s3`. H.264 ostáva len hardvérom.
+/// hlási HEVC aj na doskách bez hardvérového HEVC podľa tabuľky dosiek v `s3`.
 pub const SOFTVEROVY_HEVC: bool = true;
 
-/// H50: ktorým dekodérom pôjde video – hardvér V4L2 (tok ho vie), inak HEVC softvérom.
+/// H61 (A, 7. 12. 2026): softvérový dekodér **H.264** (vlákno B, `orchidea_h264_dekoder`) v prehrávači filmu –
+/// H.264 bez hardvérového H.264 (06 RPi 5; inde, keď dekodér V4L2 H.264 chýba) ide tou istou slučkou ako HEVC
+/// (`prehravac_sw`); profil S3 hlási H.264 podľa tabuľky dosiek v `s3`, kde ho hardvér nedáva.
+pub const SOFTVEROVY_H264: bool = true;
+
+/// H50, H61: ktorým dekodérom pôjde video – hardvér V4L2 (tok ho vie), inak softvérom.
 enum CestaVidea {
     Hw(sklenik_v4l2::Dekoder),
-    /// Softvérový HEVC s počtom vlákien dekódovania.
-    SwHevc(usize),
+    /// H61: softvérový dekodér (HEVC alebo H.264) s počtom vlákien dekódovania.
+    Sw(crate::prehravac_sw::Kodek, usize),
 }
 
-/// H50: výber dekodéra pre tok – hardvér má prednosť (chladnejší); HEVC bez hardvérového HEVC softvérom
-/// ([`SOFTVEROVY_HEVC`]); inak `None` (H.264 bez hardvéru, iné kodeky).
+/// H61: kodek, ktorý prehrávač vie dekódovať softvérom ([`SOFTVEROVY_HEVC`], [`SOFTVEROVY_H264`]).
+pub fn softverovy_kodek(tok: TokVidea) -> Option<crate::prehravac_sw::Kodek> {
+    use crate::prehravac_sw::Kodek;
+    match tok {
+        TokVidea::Hevc if SOFTVEROVY_HEVC => Some(Kodek::Hevc),
+        TokVidea::H264 if SOFTVEROVY_H264 => Some(Kodek::H264),
+        _ => None,
+    }
+}
+
+/// H50, H61: výber dekodéra pre tok – hardvér má prednosť (chladnejší); HEVC a H.264 bez hardvéru pre tento kodek
+/// softvérom ([`softverovy_kodek`]); inak `None` (iné kodeky).
 fn vyber_dekodera(tok: TokVidea, hw: Option<sklenik_v4l2::Dekoder>) -> Option<CestaVidea> {
     let f = fourcc(tok)?;
     match hw.filter(|d| d.vie(f)) {
         Some(d) => Some(CestaVidea::Hw(d)),
-        None if SOFTVEROVY_HEVC && tok == TokVidea::Hevc => {
-            Some(CestaVidea::SwHevc(crate::prehravac_sw::vlakien()))
-        }
-        None => None,
+        None => softverovy_kodek(tok).map(|k| CestaVidea::Sw(k, k.vlakien())),
     }
 }
 
@@ -694,12 +707,12 @@ fn prehraj_vnutro(
     let (vw, vh) = (par.sirka, par.vyska);
     let zobrazene = par.zobrazena_sirka.zip(par.zobrazena_vyska);
     let fps = par.snimkova_frekvencia.map(|z| z.ako_f64());
-    // H50: hardvér V4L2, ak tok vie; HEVC bez hardvérového HEVC softvérom (vlastný dekodér B)
+    // H50, H61: hardvér V4L2, ak tok vie; HEVC a H.264 bez hardvéru softvérom (vlastné dekodéry B)
     let cesta = vyber_dekodera(tok, v4l2::najdi())
         .ok_or_else(|| format!("hardvérový dekodér {} nie je", v4l2::nazov(fourcc)))?;
     let popis_dekodera = match &cesta {
         CestaVidea::Hw(d) => d.ovladac.clone(),
-        CestaVidea::SwHevc(n) => format!("sw-hevc vlakien={n}"),
+        CestaVidea::Sw(k, n) => format!("{} vlakien={n}", k.meno()),
     };
 
     // obrazovka môže ostať otvorená z predošlej stanice (I2 fáza 2)
@@ -765,11 +778,11 @@ fn prehraj_vnutro(
         popis_zvuku.replace(' ', "_"),
     ));
 
-    // H50: softvérový HEVC – vlastná slučka (`prehravac_sw`): snímky NV12 v pamäti obrazu (H28), vlákno dekodéra,
-    // chladný systém; hlásenie zvuku a štatistika synchronizácie spoločné s hardvérovou cestou
+    // H50, H61: softvérový HEVC a H.264 – vlastná slučka (`prehravac_sw`): snímky NV12 v pamäti obrazu (H28), vlákno
+    // dekodéra, chladný systém; hlásenie zvuku a štatistika synchronizácie spoločné s hardvérovou cestou
     let dekoder = match cesta {
         CestaVidea::Hw(d) => d,
-        CestaVidea::SwHevc(vlakien) => {
+        CestaVidea::Sw(kodek, vlakien) => {
             let par_sw = crate::prehravac_sw::ParametreObrazu {
                 video: (vw, vh),
                 zobrazene,
@@ -779,20 +792,11 @@ fn prehraj_vnutro(
             };
             let mut stat = StatZvuku::default();
             let (r, sw) = crate::prehravac_sw::prehraj(
-                &mut p, obrazovka, &mut zvuk, &mut stat, prikazy, kolo, par_sw, vlakien, najviac, start, v,
-                hlas,
+                &mut p, obrazovka, &mut zvuk, &mut stat, prikazy, kolo, par_sw, kodek, vlakien, najviac,
+                start, v, hlas,
             );
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
-            hlas(&format!(
-                "FILM_SW koniec hlaseni={} najvyssia_uroven={} chyb={} preskocene_nereferencne={} \
-                 preskocene_len_irap={} nestiha={}",
-                sw.hlaseni,
-                sw.najvyssia_uroven.map_or("-", |u| u.meno()),
-                sw.dekoder.chyb,
-                sw.dekoder.preskocene_nereferencne,
-                sw.dekoder.preskocene_len_irap,
-                sw.nestiha
-            ));
+            hlas(&crate::prehravac_sw::riadok_konca(kodek, &sw));
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
             drop(zvuk);
             synchronizacia_do_vysledku(&p, v);
@@ -1647,6 +1651,47 @@ mod skusky {
              zahodenych=0 obnoveni=0 bez_snimky=0 dvojitych=0 neznamych=0 preskocenych=0 priklady=- neprijatych=0 poradie_od=- stav=ok"
         );
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
+    }
+
+    /// H61: výber dekodéra – hardvér V4L2 má prednosť (chladnejší); HEVC aj H.264 bez hardvéru pre ten kodek idú
+    /// softvérom (06 RPi 5 – žiadny stavový dekodér V4L2), iné kodeky nie.
+    #[test]
+    fn h61_vyber_dekodera_hardver_ma_prednost() {
+        use crate::prehravac_sw::Kodek;
+        let dekoder = |f: &[u32]| sklenik_v4l2::Dekoder {
+            cesta: "/dev/video10".into(),
+            ovladac: "bcm2835-codec".into(),
+            karta: String::new(),
+            formaty: f
+                .iter()
+                .map(|&fourcc| sklenik_v4l2::FormatDekodera { fourcc, popis: String::new(), max: None })
+                .collect(),
+        };
+        let sw = |c: Option<CestaVidea>| match c {
+            Some(CestaVidea::Sw(k, n)) => Some((k, n)),
+            _ => None,
+        };
+        let hw = |c: Option<CestaVidea>| matches!(c, Some(CestaVidea::Hw(_)));
+        let n = Kodek::H264.vlakien();
+        // 06 RPi 5: oba softvérom
+        assert_eq!(sw(vyber_dekodera(TokVidea::H264, None)), Some((Kodek::H264, n)));
+        assert_eq!(sw(vyber_dekodera(TokVidea::Hevc, None)), Some((Kodek::Hevc, Kodek::Hevc.vlakien())));
+        // 03 (bcm2835-codec): H.264 hardvérom, HEVC softvérom
+        assert!(hw(vyber_dekodera(TokVidea::H264, Some(dekoder(&[v4l2::H264])))));
+        assert_eq!(
+            sw(vyber_dekodera(TokVidea::Hevc, Some(dekoder(&[v4l2::H264])))).map(|x| x.0),
+            Some(Kodek::Hevc)
+        );
+        // dekodér len s HEVC: H.264 softvérom; oba kodeky hardvérom (meson-vdec) – softvér nikdy
+        assert_eq!(
+            sw(vyber_dekodera(TokVidea::H264, Some(dekoder(&[v4l2::HEVC])))).map(|x| x.0),
+            Some(Kodek::H264)
+        );
+        assert!(hw(vyber_dekodera(TokVidea::H264, Some(dekoder(&[v4l2::H264, v4l2::HEVC])))));
+        assert!(hw(vyber_dekodera(TokVidea::Hevc, Some(dekoder(&[v4l2::H264, v4l2::HEVC])))));
+        // iné kodeky ani softvérom
+        assert!(vyber_dekodera(TokVidea::Vp9, None).is_none());
+        assert_eq!(softverovy_kodek(TokVidea::Av1), None);
     }
 
     /// H52: riadok `FILM_SIET` – len počty od začiatku filmu (bez mien a adries).
