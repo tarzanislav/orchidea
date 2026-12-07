@@ -1119,6 +1119,12 @@ impl<S> Tls<S> {
     pub fn prud(&self) -> &S {
         &self.prud
     }
+
+    /// H54: v spojení nič nezostalo – žiadne dešifrované a neprečítané dáta, žiadna rozpracovaná správa výmeny
+    /// a server spojenie neukončil (close_notify, koniec TCP). Len také smie čakať v bazéne na ďalšiu požiadavku.
+    pub fn bez_zvysku(&self) -> bool {
+        !self.koniec && self.precitane >= self.prijate.len() && self.vymena.is_empty()
+    }
 }
 
 impl<S: Read + Write> Tls<S> {

@@ -441,4 +441,110 @@ mod tcp {
         assert!(e.is_err());
         assert_eq!(s.pocet("/hls/nie.m3u8"), 1, "4xx je trvalá chyba");
     }
+
+    // ------------------------------------------------------------------ H54: trvalé spojenia (bazén)
+
+    /// H54: server s trvalými spojeniami – požiadavky za sebou na jednom spojení (`Content-Length`, bez
+    /// `Connection: close`); po `zavriet_po` odpovediach spojenie zavrie bez ohlásenia (ako po čase nečinnosti).
+    /// Vráti port, počet spojení a cesty požiadaviek.
+    fn server_trvaly(
+        subory: HashMap<String, Vec<u8>>,
+        zavriet_po: usize,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (spojeni, cesty) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (sp, ce, subory) = (spojeni.clone(), cesty.clone(), Arc::new(subory));
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                sp.fetch_add(1, Ordering::SeqCst);
+                let (ce, subory) = (ce.clone(), subory.clone());
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut s = s;
+                    for _ in 0..zavriet_po {
+                        let mut prvy = String::new();
+                        loop {
+                            let mut riadok = String::new();
+                            if r.read_line(&mut riadok).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            if riadok.trim_end().is_empty() {
+                                break;
+                            }
+                            if prvy.is_empty() {
+                                prvy = riadok;
+                            }
+                        }
+                        let cesta = prvy.split(' ').nth(1).unwrap_or("/").to_string();
+                        ce.lock().unwrap().push(cesta.clone());
+                        let d = subory.get(&cesta).cloned().unwrap_or_default();
+                        let h = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", d.len());
+                        if s.write_all(&[h.as_bytes(), &d].concat()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, spojeni, cesty)
+    }
+
+    fn bazen() -> &'static orchidea_siet::bazen::Bazen {
+        use orchidea_siet::bazen::{Bazen, NA_HOSTITELA, NECINNOST, SPOLU};
+        Box::leak(Box::new(Bazen::novy(NA_HOSTITELA, SPOLU, NECINNOST)))
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn h54_hls_zoznam_a_segmenty_po_jednom_spojeni() {
+        let (d, subory) = subory_segmentov();
+        let (port, spojeni, cesty) = server_trvaly(subory, usize::MAX);
+        let b = bazen();
+        let k = klient().s_bazenom(b);
+        let mut h =
+            hls::otvor(Arc::new(k), &format!("http://127.0.0.1:{port}/hls/index.m3u8"), volby()).unwrap();
+        assert_eq!(vsetky(&mut h), zo_suboru(&d));
+        assert_eq!(cesty.lock().unwrap().len(), 1 + 1 + SEGMENTOV, "zoznam, init a segmenty");
+        assert_eq!(spojeni.load(std::sync::atomic::Ordering::SeqCst), 1, "všetko po jednom spojení");
+        assert_eq!((b.stav().nove, b.stav().znova), (1, 1 + SEGMENTOV as u64));
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn h54_obnova_ziveho_zoznamu_na_tom_istom_spojeni() {
+        let (_, subory) = subory_segmentov();
+        let (port, spojeni, _) = server_trvaly(subory, usize::MAX);
+        let k = klient().s_bazenom(bazen());
+        let a = format!("http://127.0.0.1:{port}/hls/index.m3u8");
+        // obnova zoznamu (živý prúd: po cieľovom trvaní znova) – každé stiahnutie celé
+        for _ in 0..5 {
+            let mut v = Vec::new();
+            Stahovac::stiahni(&k, &a, None).unwrap().read_to_end(&mut v).unwrap();
+            assert!(v.starts_with(b"#EXTM3U"));
+        }
+        assert_eq!(spojeni.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn h54_server_zavrie_necinne_prud_pokracuje() {
+        // server zavrie spojenie po každých 3 odpovediach bez ohlásenia – ďalší GET ide na nové (skúška živosti
+        // alebo jedno opakovanie), prúd bez straty
+        let (d, subory) = subory_segmentov();
+        let (port, spojeni, cesty) = server_trvaly(subory, 3);
+        let b = bazen();
+        let mut h = hls::otvor(
+            Arc::new(klient().s_bazenom(b)),
+            &format!("http://127.0.0.1:{port}/hls/index.m3u8"),
+            volby(),
+        )
+        .unwrap();
+        assert_eq!(vsetky(&mut h), zo_suboru(&d));
+        let n = 1 + 1 + SEGMENTOV;
+        assert_eq!(cesty.lock().unwrap().len(), n, "žiadna požiadavka dvakrát na server");
+        assert_eq!(spojeni.load(std::sync::atomic::Ordering::SeqCst), n.div_ceil(3));
+        assert_eq!(b.stav().nove as usize, n.div_ceil(3));
+    }
 }

@@ -150,6 +150,10 @@ pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + S
 
 /// Prenos cez sieť: vlastné HTTP/1.1 (`orchidea_siet::http`) a pri `https://` TLS 1.3 s overením servera.
 /// Mená prekladá systém ([`http::preloz_systemom`]) alebo prekladač volajúceho (KLÍČ – vlastné DNS).
+///
+/// H54: cez **bazén trvalých spojení** procesu (`orchidea_siet::bazen`) – GET a HEAD (domov, knižnica, detail,
+/// titulky) na znovu použitom spojení bez novej výmeny TLS; POST, PUT, PATCH a DELETE vždy na novom spojení, takže
+/// `odoslane: false` ostáva pravdivé (jednorazový obnovovací token sa nikdy nestratí na zavretom starom spojení).
 pub struct PrenosSiete {
     /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
     pub cakanie: Duration,
@@ -210,11 +214,17 @@ impl Prenos for PrenosSiete {
             presmerovani: 0,
             overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
         };
-        // kým sa spojenie nenadviaže, z požiadavky nič neodišlo
-        let prud = http::otvor(url, &mut *self.preloz, &n)
-            .map_err(|chyba| Chyba::Siet { chyba, odoslane: false })?;
-        let o = http::ziadaj_s(prud, metoda, url, polia, telo)
-            .map_err(|chyba| Chyba::Siet { chyba, odoslane: true })?;
+        // kým sa spojenie nenadviaže, z požiadavky nič neodišlo (H54: bazén to povie v `odoslane`)
+        let o = orchidea_siet::bazen::ziadaj(
+            orchidea_siet::bazen::spolocny(),
+            metoda,
+            url,
+            polia,
+            telo,
+            &mut *self.preloz,
+            &n,
+        )
+        .map_err(|z| Chyba::Siet { chyba: z.chyba, odoslane: z.odoslane })?;
         Ok(Odpoved { hlavicka: o.hlavicka, telo: Box::new(o.telo) })
     }
 }

@@ -18,8 +18,9 @@
 //!   a meno sa z pamäte zabudne – neexistujúce meno sa nikdy nenahradí starou adresou. Negatívna odpoveď sa
 //!   nedrží: knižnica C nedá TTL zo záznamu SOA (RFC 2308 5 – bez SOA sa negatívna odpoveď držať nemá).
 //! - **Počítadlá** ([`pocitadla`]): opakovania (DNS aj vyššie vrstvy – HTTP, segmenty HLS – cez
-//!   [`zapocitaj_opakovanie`]), odpovede z pamäte, zastarané odpovede a zlyhania. Len čísla – **nikdy mená
-//!   serverov ani adresy** (do záznamu ide riadok `FILM_SIET`).
+//!   [`zapocitaj_opakovanie`]), odpovede z pamäte, zastarané odpovede a zlyhania; H54 aj spojenia spoločného
+//!   bazéna ([`crate::bazen`] – nové, znovu použité, zahodené). Len čísla – **nikdy mená serverov ani adresy** (do
+//!   záznamu ide riadok `FILM_SIET`).
 
 use std::io;
 use std::net::IpAddr;
@@ -156,6 +157,7 @@ impl Pocitadla {
             dns_z_pamate: self.z_pamate.load(Ordering::Relaxed),
             dns_zastarane: self.zastarane.load(Ordering::Relaxed),
             dns_chyb: self.chyb.load(Ordering::Relaxed),
+            spojenia: crate::bazen::StavBazena::default(),
         }
     }
 }
@@ -171,6 +173,8 @@ pub struct StavSiete {
     pub dns_zastarane: u64,
     /// preklady, ktoré zlyhali aj po opakovaní (bez známej adresy) alebo trvalo
     pub dns_chyb: u64,
+    /// H54: spojenia spoločného bazéna procesu ([`crate::bazen::spolocny`]) – nové, znovu použité, zahodené
+    pub spojenia: crate::bazen::StavBazena,
 }
 
 impl StavSiete {
@@ -181,6 +185,7 @@ impl StavSiete {
             dns_z_pamate: self.dns_z_pamate.saturating_sub(zaciatok.dns_z_pamate),
             dns_zastarane: self.dns_zastarane.saturating_sub(zaciatok.dns_zastarane),
             dns_chyb: self.dns_chyb.saturating_sub(zaciatok.dns_chyb),
+            spojenia: self.spojenia.od(&zaciatok.spojenia),
         }
     }
 }
@@ -188,9 +193,9 @@ impl StavSiete {
 static PAMAT: Mutex<PamatPrekladov> = Mutex::new(PamatPrekladov::nova());
 static POCITADLA: Pocitadla = Pocitadla::nove();
 
-/// Počítadlá siete tohto procesu.
+/// Počítadlá siete tohto procesu (H54: aj spojenia spoločného bazéna).
 pub fn pocitadla() -> StavSiete {
-    POCITADLA.stav()
+    StavSiete { spojenia: crate::bazen::spolocny().stav(), ..POCITADLA.stav() }
 }
 
 /// Vyššia vrstva (HTTP, HLS, živý prúd) opakuje po dočasnej chybe – do počítadla `opakovani`.

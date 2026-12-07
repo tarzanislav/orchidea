@@ -11,8 +11,10 @@
 //! - **fronta s prioritou** – relácia pošle **celý zoznam** chýbajúcich plagátov obrazovky (C `potrebne_*` po
 //!   `zabudni_ziadosti` – viditeľné karty a najbližší rad, v poradí obrazovky); nový zoznam skupiny nahradí starý:
 //!   čo už nie je potrebné, sa zruší (nestiahne), poradie sa zmení podľa posunu. Rozbehnuté sťahovanie dobehne.
-//! - **súbežne** [`VLAKIEN`] spojenia (siet::http je „jedno spojenie = jedna požiadavka“ – keep-alive nevie, preto
-//!   aspoň súbežne); každé vlákno má vlastný sťahovač (overovač `https://` raz za hodinu, nie pre každý obrázok).
+//! - **súbežne** [`VLAKIEN`] spojenia; každé vlákno má vlastný sťahovač (overovač `https://` raz za hodinu, nie pre
+//!   každý obrázok). **H54:** spojenia sú trvalé (keep-alive, bazén procesu `orchidea_siet::bazen`) – ďalší plagát
+//!   z toho istého servera ide po tom istom spojení bez nového TCP a bez novej výmeny TLS; riadok dávky v zázname
+//!   hovorí `spojenia nové X, znova Y`.
 //! - **dekódovanie priamo na veľkosť karty** ([`dekoduj`]): JPEG zmenšený už v DCT (1/2, 1/4, 1/8 – najmenší, ktorý
 //!   je ešte aspoň veľkosti karty), potom jedno **plošné priemerovanie** v lineárnom svetle (celé čísla a tabuľky).
 //! - **pamäť** dekódovaných plagátov v RAM (LRU, [`NAJVIAC_RAM`]) a **na karte** (`PLAGATY/` – zmenšené JPEG,
@@ -21,7 +23,7 @@
 //! - **chladne:** vlákna s nízkou prioritou spia na podmienke – bez žiadosti nič nerobia; zápis na kartu až keď je
 //!   fronta prázdna (alebo po 12 plagátoch).
 //! - **súkromie:** adresy plagátov ani serverov nikdy do záznamu ani `Debug` – len počty a časy
-//!   (`TV plagáty: 24 ks (sieť 10, karta 4, pamäť 10), priemer 180 ms, najdlhšie 400 ms`).
+//!   (`TV plagáty: 24 ks (sieť 10, karta 4, pamäť 10), priemer 180 ms, najdlhšie 400 ms; spojenia nové 3, znova 7`).
 //!
 //! **H45 – logá staníc IPTV** (druh [`Druh::Logo`], 6. 12. 2026): vlastník má Xtream s 356 stanicami a chce mriežku
 //! staníc s logom a rýchly pohyb; logá išli po starom (vo vlákne IPTV po jednom, jeden klient na dávku – a program
@@ -478,6 +480,11 @@ pub trait Stahovac {
         najviac: usize,
         povolena: Option<fn(&str) -> bool>,
     ) -> Result<Vec<u8>, &'static str>;
+
+    /// H54: spojenia od posledného volania – (nové, znovu použité z bazéna); potom od nuly.
+    fn spojenia(&mut self) -> (usize, usize) {
+        (0, 0)
+    }
 }
 
 /// Vytvorí sťahovač pre vlákno služby (v prevádzke [`StahovacSiete`], v skúškach server v pamäti).
@@ -488,10 +495,14 @@ pub type VytvorStahovac = Arc<dyn Fn() -> Box<dyn Stahovac> + Send + Sync>;
 #[derive(Default)]
 pub struct StahovacSiete {
     overenie: Option<(orchidea_siet::x509::Overenie, Instant)>,
+    /// H54: (nové, znovu použité) spojenia od posledného [`Stahovac::spojenia`]
+    spojenia: (usize, usize),
 }
 
 /// Najviac presmerovaní pri plagáte.
 const PRESMEROVANI: usize = 3;
+/// H54: najväčší zvyšok tela presmerovania alebo chybovej stránky, ktorý sa dočíta, aby spojenie ostalo v bazéne.
+const ZVYSOK_TELA: u64 = 16 << 10;
 
 impl Stahovac for StahovacSiete {
     fn stiahni(
@@ -523,8 +534,22 @@ impl Stahovac for StahovacSiete {
                 presmerovani: 0,
                 overenie: self.overenie.as_ref().map(|(o, _)| o as &dyn orchidea_siet::tls::Overovac),
             };
-            let mut o =
-                http::ziadaj_raz(&url, &[("Accept", "image/*")], &mut preloz, &n).map_err(|_| "sieť")?;
+            // H54: spojenie z bazéna procesu (ten istý server – bez nového TCP a výmeny TLS)
+            let mut o = orchidea_siet::bazen::ziadaj(
+                orchidea_siet::bazen::spolocny(),
+                http::Metoda::Get,
+                &url,
+                &[("Accept", "image/*")],
+                None,
+                &mut preloz,
+                &n,
+            )
+            .map_err(|_| "sieť")?;
+            if o.znova {
+                self.spojenia.1 += 1;
+            } else {
+                self.spojenia.0 += 1;
+            }
             match (o.hlavicka.stav, o.hlavicka.pole("location")) {
                 (200..=299, _) => return o.telo.cele(najviac).map_err(|_| "sieť"),
                 (301 | 302 | 303 | 307 | 308, Some(kam)) => {
@@ -534,11 +559,19 @@ impl Stahovac for StahovacSiete {
                         return Err("presmerovanie");
                     }
                     url = novy;
+                    o.telo.zahod_zvysok(ZVYSOK_TELA);
                 }
-                _ => return Err("HTTP"),
+                _ => {
+                    o.telo.zahod_zvysok(ZVYSOK_TELA);
+                    return Err("HTTP");
+                }
             }
         }
         Err("presmerovanie")
+    }
+
+    fn spojenia(&mut self) -> (usize, usize) {
+        std::mem::take(&mut self.spojenia)
     }
 }
 
@@ -611,6 +644,9 @@ struct Statistika {
     ms_najviac: u128,
     /// z toho logá (H45)
     loga: usize,
+    /// H54: spojenia sťahovačov – nové a znovu použité z bazéna
+    spojenia_nove: usize,
+    spojenia_znova: usize,
 }
 
 impl Statistika {
@@ -628,14 +664,20 @@ impl Statistika {
         let n = self.pocet();
         (n + self.chyby > 0).then(|| {
             format!(
-                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms",
+                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms{}",
                 self.siet,
                 self.karta,
                 self.ram,
                 if self.chyby > 0 { format!(", chyby {}", self.chyby) } else { String::new() },
                 if self.loga > 0 { format!("; z toho logá {}", self.loga) } else { String::new() },
                 self.ms_spolu / n.max(1) as u128,
-                self.ms_najviac
+                self.ms_najviac,
+                // H54: účinok trvalých spojení (len počty)
+                if self.spojenia_nove + self.spojenia_znova > 0 {
+                    format!("; spojenia nové {}, znova {}", self.spojenia_nove, self.spojenia_znova)
+                } else {
+                    String::new()
+                }
             )
         })
     }
@@ -929,7 +971,15 @@ fn pracuj(v: &Vnutro) {
                 Some(p) => (Some(p), Zdroj::Karta),
                 None => {
                     let s = stahovac.get_or_insert_with(|| (v.stahovac)());
-                    (stiahni(s.as_mut(), &u.z, u.druh), Zdroj::Siet)
+                    let p = stiahni(s.as_mut(), &u.z, u.druh);
+                    // H54: spojenia do riadku dávky
+                    let (nove, znova) = s.spojenia();
+                    if nove + znova > 0 {
+                        let mut st = v.stav();
+                        st.stat.spojenia_nove += nove;
+                        st.stat.spojenia_znova += znova;
+                    }
+                    (p, Zdroj::Siet)
                 }
             };
             hotovo(v, &u, p, zdroj);

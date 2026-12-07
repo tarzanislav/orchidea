@@ -1,6 +1,9 @@
 //! **Klient HTTP** pre prehrávanie zo siete: vlastné HTTP/1.1 a pri `https://` TLS 1.3 s overením servera
-//! (`orchidea-siet`). Každá požiadavka je jedno spojenie (súvislé čítanie ho drží celé – nová požiadavka len pri
-//! skoku), presmerovania 301, 302, 303, 307 a 308 sa nasledujú (najviac 5).
+//! (`orchidea-siet`). Presmerovania 301, 302, 303, 307 a 308 sa nasledujú (najviac 5).
+//!
+//! H54: požiadavky idú cez **bazén trvalých spojení** procesu (`orchidea_siet::bazen`) – segmenty HLS a obnova
+//! živého zoznamu na tom istom spojení (bez novej výmeny TLS). Spojenie sa vráti len po celom prečítanom tele;
+//! súvislé čítanie súboru po rozsahoch a živý prúd ho držia, kým ich niekto nezahodí – potom sa zavrie.
 //!
 //! - [`OtvaracHttp`] – požiadavky od pozície na jeden súbor pre [`crate::rozsah::ZdrojRozsahu`],
 //! - [`KlientHttp`] – celé zdroje (zoznamy a segmenty HLS) pre [`crate::hls`].
@@ -13,13 +16,14 @@
 //!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orchidea_jadro::{Chyba, Vysledok};
-use orchidea_siet::http::{self, Prud, Url};
+use orchidea_siet::bazen::{self, Bazen};
+use orchidea_siet::http::{self, Url};
 use orchidea_siet::tls::Overovac;
 
 use crate::hls::Stahovac;
@@ -30,6 +34,8 @@ pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + S
 
 /// Najviac nasledovaných presmerovaní.
 const NAJVIAC_PRESMEROVANI: usize = 5;
+/// H54: najväčší zvyšok tela presmerovania, ktorý sa dočíta, aby spojenie ostalo v bazéne.
+const ZVYSOK_PRESMEROVANIA: u64 = 64 << 10;
 
 /// Chyba siete bez adresy a mena servera (podpísaná adresa S3 nesmie do záznamov ani do zberača).
 fn chyba_siete(e: http::Chyba) -> Chyba {
@@ -58,6 +64,8 @@ pub struct KlientHttp {
     pub prvy_odstup: Duration,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
     preloz: Mutex<Prekladac>,
+    /// H54: bazén trvalých spojení (predvolený spoločný bazén procesu)
+    bazen: &'static Bazen,
 }
 
 impl std::fmt::Debug for KlientHttp {
@@ -87,7 +95,13 @@ impl KlientHttp {
             prvy_odstup: Duration::from_millis(500),
             overenie,
             preloz: Mutex::new(Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie))),
+            bazen: bazen::spolocny(),
         }
+    }
+
+    /// H54: iný bazén spojení (skúšky – vlastné počty).
+    pub fn s_bazenom(self, bazen: &'static Bazen) -> KlientHttp {
+        KlientHttp { bazen, ..self }
     }
 
     /// Ďalšie polia hlavičky (napr. `User-Agent`, voľby prehrávača `http-header-fields`).
@@ -102,16 +116,12 @@ impl KlientHttp {
     }
 
     /// Požiadavka GET s poliami navyše; presmerovania sa nasledujú.
-    fn ziadaj(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<http::Odpoved<BufReader<Prud>>> {
+    fn ziadaj(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<bazen::Odpoved> {
         self.ziadaj_http(url, navyse).map_err(chyba_siete)
     }
 
     /// Ako [`KlientHttp::ziadaj`], ale chyba ostane chybou siete (druh pre opakovanie, H52).
-    fn ziadaj_http(
-        &self,
-        url: &Url,
-        navyse: &[(&str, &str)],
-    ) -> Result<http::Odpoved<BufReader<Prud>>, http::Chyba> {
+    fn ziadaj_http(&self, url: &Url, navyse: &[(&str, &str)]) -> Result<bazen::Odpoved, http::Chyba> {
         let mut polia: Vec<(&str, &str)> =
             self.hlavicky.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         polia.extend_from_slice(navyse);
@@ -122,16 +132,16 @@ impl KlientHttp {
             overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
         };
         let mut url = url.clone();
+        // prekladač sa zamkne len na preklad (nie na čakanie na odpoveď)
+        let mut preloz = |m: &str| (*self.preloz.lock().unwrap_or_else(|e| e.into_inner()))(m);
         for _ in 0..=NAJVIAC_PRESMEROVANI {
-            let spojenie = {
-                let mut p = self.preloz.lock().unwrap_or_else(|e| e.into_inner());
-                http::otvor(&url, &mut **p, &n)?
-            };
-            let o = http::ziadaj(spojenie, &url, &polia)?;
+            // H54: GET z bazéna (živé nečinné spojenie, inak nové); preklad a výmena TLS len pri novom
+            let mut o = bazen::ziadaj(self.bazen, http::Metoda::Get, &url, &polia, None, &mut preloz, &n)?;
             if matches!(o.hlavicka.stav, 301 | 302 | 303 | 307 | 308)
                 && let Some(kam) = o.hlavicka.pole("location")
             {
                 url = url.spoj(kam)?;
+                o.telo.zahod_zvysok(ZVYSOK_PRESMEROVANIA);
                 continue;
             }
             return Ok(o);
@@ -142,11 +152,7 @@ impl KlientHttp {
     /// H52: požiadavka GET s opakovaním po dočasnej chybe siete alebo prechodnom stave servera (408, 429, 5xx) –
     /// najviac [`KlientHttp::opakovani`]-krát, odstup od [`KlientHttp::prvy_odstup`] dvojnásobne (0,5 s, 1 s, 2 s,
     /// 4 s). Chladne: medzi pokusmi vlákno spí.
-    fn ziadaj_s_opakovanim(
-        &self,
-        url: &Url,
-        navyse: &[(&str, &str)],
-    ) -> Vysledok<http::Odpoved<BufReader<Prud>>> {
+    fn ziadaj_s_opakovanim(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<bazen::Odpoved> {
         let mut odstup = self.prvy_odstup;
         let mut pokus = 0;
         loop {

@@ -1025,6 +1025,31 @@ mod skusky {
     /// ktorým klient výmenu ukončil („upozornenie 47“).
     fn server(mut tcp: TcpStream, n: Nastavenie) -> Result<String, String> {
         let chyba = |e: Chyba| e.to_string();
+        let (mut od_klienta, mut klientovi) = vymena_servera(&mut tcp, n)?;
+
+        // aplikačné dáta a upozornenia klienta
+        let mut prijate = String::new();
+        while !prijate.contains("ping") || (n.hello_request && !prijate.contains("varovanie 100")) {
+            let (_, h, telo) = citaj_zaznam(&mut tcp).map_err(chyba)?;
+            let (typ, d) = od_klienta.desifruj(&h, &telo).map_err(chyba)?;
+            match (typ, d.as_slice()) {
+                (ZAZNAM_UPOZORNENIE, [2, kod]) => return Err(format!("upozornenie {kod}")),
+                (ZAZNAM_UPOZORNENIE, [1, kod]) => prijate.push_str(&format!("varovanie {kod} ")),
+                (ZAZNAM_DATA, d) => prijate.push_str(&String::from_utf8_lossy(d)),
+                _ => return Err("neočakávaný záznam klienta".into()),
+            }
+        }
+        let mut von = klientovi.zasifruj(ZAZNAM_DATA, b"po");
+        von.extend(klientovi.zasifruj(ZAZNAM_DATA, b""));
+        von.extend(klientovi.zasifruj(ZAZNAM_DATA, b"ng"));
+        von.extend(klientovi.zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]));
+        tcp.write_all(&von).map_err(|e| e.to_string())?;
+        Ok(prijate)
+    }
+
+    /// Výmena TLS 1.2 skúšobného servera (podľa `n` aj zle) – vráti kľúče prenosu (od klienta, klientovi).
+    fn vymena_servera(mut tcp: &mut TcpStream, n: Nastavenie) -> Result<(Smer, Smer), String> {
+        let chyba = |e: Chyba| e.to_string();
         let (typ, _, ch) = citaj_zaznam(&mut tcp).map_err(chyba)?;
         if typ != ZAZNAM_VYMENA || ch[0] != 1 {
             return Err("očakávaný ClientHello".into());
@@ -1162,25 +1187,7 @@ mod skusky {
             von.extend(klientovi.zasifruj(ZAZNAM_VYMENA, &[HELLO_REQUEST, 0, 0, 0]));
         }
         tcp.write_all(&von).map_err(|e| e.to_string())?;
-
-        // aplikačné dáta a upozornenia klienta
-        let mut prijate = String::new();
-        while !prijate.contains("ping") || (n.hello_request && !prijate.contains("varovanie 100")) {
-            let (_, h, telo) = citaj_zaznam(&mut tcp).map_err(chyba)?;
-            let (typ, d) = od_klienta.desifruj(&h, &telo).map_err(chyba)?;
-            match (typ, d.as_slice()) {
-                (ZAZNAM_UPOZORNENIE, [2, kod]) => return Err(format!("upozornenie {kod}")),
-                (ZAZNAM_UPOZORNENIE, [1, kod]) => prijate.push_str(&format!("varovanie {kod} ")),
-                (ZAZNAM_DATA, d) => prijate.push_str(&String::from_utf8_lossy(d)),
-                _ => return Err("neočakávaný záznam klienta".into()),
-            }
-        }
-        let mut von = klientovi.zasifruj(ZAZNAM_DATA, b"po");
-        von.extend(klientovi.zasifruj(ZAZNAM_DATA, b""));
-        von.extend(klientovi.zasifruj(ZAZNAM_DATA, b"ng"));
-        von.extend(klientovi.zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]));
-        tcp.write_all(&von).map_err(|e| e.to_string())?;
-        Ok(prijate)
+        Ok((od_klienta, klientovi))
     }
 
     /// Klient (tls::nadviaz – tá istá cesta ako HTTPS) proti skúšobnému serveru cez TCP na 127.0.0.1. Klient
@@ -1542,5 +1549,126 @@ mod skusky {
         let (k, s) = pripad(Nastavenie { skupina: 0x0019, ..Nastavenie::sada(0xc02f) });
         assert!(matches!(&k, Chyba::Protokol(t) if t.contains("mimo ponuky")), "{k}");
         assert_eq!(s, "upozornenie 47");
+    }
+
+    // ---- H54: HTTPS s trvalými spojeniami (bazén) proti skúšobnému serveru TLS 1.2 ----
+
+    /// Skúšobný server HTTPS: výmena TLS 1.2 ([`vymena_servera`], ECDHE X25519 + ChaCha20-Poly1305 – prvá sada
+    /// ponuky klienta), potom požiadavky HTTP/1.1 za sebou na tom istom spojení – každá dostane `telo`
+    /// s `Content-Length`; po požiadavke s `Connection: close` close_notify a koniec. Vráti port a počet výmen TLS.
+    fn server_https(telo: Vec<u8>) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let vymen = std::sync::Arc::new(AtomicUsize::new(0));
+        let v = vymen.clone();
+        std::thread::spawn(move || {
+            for tcp in l.incoming().flatten() {
+                let (v, telo) = (v.clone(), telo.clone());
+                std::thread::spawn(move || {
+                    let mut tcp = tcp;
+                    let Ok((mut od_klienta, mut klientovi)) =
+                        vymena_servera(&mut tcp, Nastavenie::sada(0xcca9))
+                    else {
+                        return;
+                    };
+                    v.fetch_add(1, Ordering::SeqCst);
+                    let mut prijate = Vec::new();
+                    loop {
+                        while let Some(k) = prijate.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let z: Vec<u8> = prijate.drain(..k + 4).collect();
+                            let zavriet = String::from_utf8_lossy(&z)
+                                .to_ascii_lowercase()
+                                .contains("connection: close");
+                            let mut o = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", telo.len())
+                                .into_bytes();
+                            o.extend_from_slice(&telo);
+                            let mut von = Vec::new();
+                            for kus in o.chunks(16 * 1024) {
+                                von.extend(klientovi.zasifruj(ZAZNAM_DATA, kus));
+                            }
+                            if zavriet {
+                                von.extend(klientovi.zasifruj(ZAZNAM_UPOZORNENIE, &[1, 0]));
+                            }
+                            if tcp.write_all(&von).is_err() || zavriet {
+                                return;
+                            }
+                        }
+                        let Ok((_, h, z)) = citaj_zaznam(&mut tcp) else { return };
+                        match od_klienta.desifruj(&h, &z) {
+                            Ok((ZAZNAM_DATA, d)) => prijate.extend_from_slice(&d),
+                            _ => return,
+                        }
+                    }
+                });
+            }
+        });
+        (port, vymen)
+    }
+
+    /// Preklad mena skúšobného servera na 127.0.0.1.
+    fn na_miestny(_: &str) -> Result<Vec<std::net::IpAddr>, crate::http::Chyba> {
+        Ok(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn https_bazen_desat_poziadaviek_jedna_vymena() {
+        use crate::bazen::{self, Bazen};
+        use crate::http::{Metoda, Url};
+        let (port, vymen) = server_https(b"plagat".to_vec());
+        let b: &'static Bazen =
+            Box::leak(Box::new(Bazen::novy(bazen::NA_HOSTITELA, bazen::SPOLU, bazen::NECINNOST)));
+        let n = crate::http::Nastavenie { overenie: Some(&Skusobny), ..Default::default() };
+        for k in 0..10 {
+            let u = Url::rozober(&format!("https://skuska.orchidea:{port}/p{k}.jpg")).unwrap();
+            let mut o = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &n).unwrap();
+            assert_eq!(o.telo.cele(100).unwrap(), b"plagat");
+            assert_eq!(o.znova, k > 0, "požiadavka {k}");
+        }
+        assert_eq!(vymen.load(std::sync::atomic::Ordering::SeqCst), 1, "10 požiadaviek HTTPS = 1 výmena TLS");
+        assert_eq!(b.stav(), bazen::StavBazena { nove: 1, znova: 9, zahodene: 0 });
+        // https:// bez overovača ani znovu použité spojenie nedostane
+        let u = Url::rozober(&format!("https://skuska.orchidea:{port}/x")).unwrap();
+        let bez = crate::http::Nastavenie::default();
+        let e = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &bez).unwrap_err();
+        assert!(matches!(e.chyba, crate::http::Chyba::Zabezpecene(_)));
+    }
+
+    /// Meranie (len informatívne, x86): 100 malých GET cez HTTPS (TLS 1.2, ECDHE X25519, ChaCha20-Poly1305;
+    /// overenie servera skúšobné – bez reťaze certifikátov a podpisu ECDSA/RSA, skutočná výmena je drahšia) – nové
+    /// spojenie a výmena pre každú (`Connection: close`, ako pred H54) a cez bazén.
+    /// `cargo test -p orchidea-siet --release -- --ignored --nocapture meranie`
+    #[test]
+    #[ignore = "meranie – spúšťa sa ručne"]
+    fn meranie_100_get_https() {
+        use crate::bazen::{self, Bazen};
+        use crate::http::{Metoda, Url};
+        let (port, vymen) = server_https(vec![b'p'; 2048]);
+        let u = Url::rozober(&format!("https://skuska.orchidea:{port}/plagat.jpg")).unwrap();
+        let n = crate::http::Nastavenie { overenie: Some(&Skusobny), ..Default::default() };
+        let t = std::time::Instant::now();
+        for _ in 0..100 {
+            let mut o = crate::http::ziadaj_raz(&u, &[], &mut na_miestny, &n).unwrap();
+            assert_eq!(o.telo.cele(1 << 20).unwrap().len(), 2048);
+        }
+        let pred = t.elapsed();
+        let b: &'static Bazen =
+            Box::leak(Box::new(Bazen::novy(bazen::NA_HOSTITELA, bazen::SPOLU, bazen::NECINNOST)));
+        let t = std::time::Instant::now();
+        for _ in 0..100 {
+            let mut o = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &n).unwrap();
+            assert_eq!(o.telo.cele(1 << 20).unwrap().len(), 2048);
+        }
+        let po = t.elapsed();
+        println!(
+            "H54 meranie HTTPS 100× GET 2 KiB: pred {:.1} ms ({:.0} µs/ks), bazén {:.1} ms ({:.0} µs/ks), výmen TLS {}",
+            pred.as_secs_f64() * 1e3,
+            pred.as_secs_f64() * 1e4,
+            po.as_secs_f64() * 1e3,
+            po.as_secs_f64() * 1e4,
+            vymen.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert_eq!(b.stav().nove, 1);
     }
 }
