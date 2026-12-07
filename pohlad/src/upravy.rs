@@ -178,18 +178,29 @@ pub fn orez(o: &Obraz, x: usize, y: usize, sirka: usize, vyska: usize) -> Vysled
 }
 
 /// Bodová úprava jasu, kontrastu a gamy (alfa sa nemení).
+/// Bodová úprava hodnoty 0–1 (pred orezaním na 0–1): gama, potom kontrast okolo stredu a jas.
+fn bodova_hodnota(v: f32, jas: f32, kontrast: f32, gama: f32) -> f32 {
+    let g = if gama > 0.0 { mocnina(v.max(0.0) as f64, 1.0 / gama as f64) as f32 } else { v };
+    (g - 0.5) * kontrast + 0.5 + jas
+}
+
+/// Tabuľka bodovej úpravy pre 8-bitové hodnoty – tá istá ako v [`bodova`] (živý náhľad posuvníka v Pohľade).
+pub fn tabulka_bodovej(jas: f32, kontrast: f32, gama: f32) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    for (i, x) in t.iter_mut().enumerate() {
+        *x = (bodova_hodnota(i as f32 / 255.0, jas, kontrast, gama).clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    t
+}
+
 pub fn bodova(o: &Obraz, jas: f32, kontrast: f32, gama: f32) -> Obraz {
-    let f = |v: f32| -> f32 {
-        let g = if gama > 0.0 { mocnina(v.max(0.0) as f64, 1.0 / gama as f64) as f32 } else { v };
-        (g - 0.5) * kontrast + 0.5 + jas
-    };
+    let f = |v: f32| -> f32 { bodova_hodnota(v, jas, kontrast, gama) };
     let k = o.kanaly();
     let alfa = o.alfa.then_some(k - 1);
     let mut r = o.clone();
     match &mut r.vzorky {
         Vzorky::U8(d) => {
-            let t: Vec<u8> =
-                (0..256).map(|i| (f(i as f32 / 255.0).clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+            let t = tabulka_bodovej(jas, kontrast, gama);
             for (i, x) in d.iter_mut().enumerate() {
                 if Some(i % k) != alfa {
                     *x = t[*x as usize];

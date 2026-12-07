@@ -219,12 +219,16 @@ pub enum Rezim {
 pub struct Snimka {
     pub sirka: usize,
     pub vyska: usize,
-    urovne: Vec<(usize, usize, Vec<[u8; 4]>)>,
+    /// pyramída po polovici; úrovne zdieľané (živý náhľad úpravy mení len hrubšie úrovne)
+    urovne: Vec<Arc<Uroven>>,
     /// Pôvodný obraz na zobrazenie (8 b sRGB, natočený) – na porovnanie.
-    obraz: Obraz,
+    obraz: Arc<Obraz>,
     /// Krátky popis (rozmery, hĺbka, formát).
     pub popis: String,
 }
+
+/// Úroveň pyramídy: šírka, výška, body RGBA.
+type Uroven = (usize, usize, Vec<[u8; 4]>);
 
 fn rgba(o: &Obraz) -> Vec<[u8; 4]> {
     let Vzorky::U8(d) = &o.vzorky else { return Vec::new() };
@@ -292,7 +296,49 @@ impl Snimka {
             let p = polovica(*uw, *uh, d);
             urovne.push(p);
         }
-        Ok(Snimka { sirka: w, vyska: h, urovne, obraz: o, popis })
+        let urovne = urovne.into_iter().map(Arc::new).collect();
+        Ok(Snimka { sirka: w, vyska: h, urovne, obraz: Arc::new(o), popis })
+    }
+
+    /// Úroveň pyramídy, z ktorej kreslí [`Self::bod`] pri mierke `z`.
+    fn uroven(&self, z: f32) -> usize {
+        if z >= 2.0 {
+            return 0;
+        }
+        let mut l = 0;
+        while l + 1 < self.urovne.len() && z * (1 << (l + 1)) as f32 <= 1.0 {
+            l += 1;
+        }
+        l
+    }
+
+    /// V2 – živý náhľad bodovej úpravy (posuvník Svetlo počas ťahania): tabuľka 8-bitových hodnôt len na úrovniach
+    /// pyramídy, z ktorých sa pri mierke `z` kreslí (od [`Self::uroven`] po najhrubšiu); jemnejšie úrovne
+    /// a pôvodný obraz sa zdieľajú. Plný výpočet príde po pustení posuvníka.
+    fn s_bodovou(&self, z: f32, jas: f32, kontrast: f32, gama: f32) -> Snimka {
+        let t = upravy::tabulka_bodovej(jas, kontrast, gama);
+        let l = self.uroven(z);
+        let urovne = self
+            .urovne
+            .iter()
+            .enumerate()
+            .map(|(k, u)| {
+                if k < l {
+                    return u.clone();
+                }
+                let (w, h, d) = &**u;
+                let d =
+                    d.iter().map(|p| [t[p[0] as usize], t[p[1] as usize], t[p[2] as usize], p[3]]).collect();
+                Arc::new((*w, *h, d))
+            })
+            .collect();
+        Snimka {
+            sirka: self.sirka,
+            vyska: self.vyska,
+            urovne,
+            obraz: self.obraz.clone(),
+            popis: self.popis.clone(),
+        }
     }
 
     /// Farba bodu v súradniciach plného rozlíšenia pri mierke `z` (bodov obrazovky na bod obrazu).
@@ -305,12 +351,9 @@ impl Snimka {
             return self.urovne[0].2[yi as usize * self.sirka + xi as usize];
         }
         // úroveň, ktorá je ešte aspoň taká jemná ako obrazovka
-        let mut l = 0;
-        while l + 1 < self.urovne.len() && z * (1 << (l + 1)) as f32 <= 1.0 {
-            l += 1;
-        }
+        let l = self.uroven(z);
         let k = (1 << l) as f32;
-        let (uw, uh, d) = &self.urovne[l];
+        let (uw, uh, d) = &*self.urovne[l];
         let (fx, fy) = (x / k - 0.5, y / k - 0.5);
         if x < 0.0 || y < 0.0 || x >= self.sirka as f32 || y >= self.vyska as f32 {
             return [0; 4];
@@ -484,6 +527,10 @@ pub struct Prehliadac {
     pod_mysou_uprav: Option<PrvokPanela>,
     /// Ťahaný posuvník Svetla.
     tah_posuvnika: Option<TahPosuvnika>,
+    /// V2 – živý náhľad počas ťahania posuvníka Svetlo: obraz pred ťahaním a jeho náhľad s ťahanou úpravou
+    nahlad_tahu: Option<NahladTahu>,
+    /// náhľad po pustení posuvníka, kým nepríde plný výpočet: (obraz, generácia úprav, náhľad, mierka náhľadu)
+    nahlad_do: Option<(usize, u64, Arc<Snimka>, f32)>,
     /// Písanie rozmeru: pole (Veľkosť obrazu alebo rozmer výberu orezania) a číslice.
     rozmer_vstup: Option<(PrvokPanela, String)>,
     /// Kreslič dizajnového systému (plátno okna sa doň len vymení, písmo si pamätá tvary znakov).
@@ -492,6 +539,16 @@ pub struct Prehliadac {
 
 /// Obdĺžnik na obrazovke daný okrajmi (x0, y0, x1, y1).
 type Okraje = (f32, f32, f32, f32);
+
+/// V2 – živý náhľad ťahaného posuvníka (len keď je obraz pred ťahaním hotový – nič sa nepočíta na pozadí).
+struct NahladTahu {
+    /// index obrazu
+    i: usize,
+    /// obraz pred ťahaním (s doterajšími úpravami)
+    zaklad: Arc<Snimka>,
+    /// náhľad s ťahanou bodovou úpravou a mierka (pixelov obrazovky na bod fotky), pre ktorú platí
+    nahlad: Option<(Arc<Snimka>, f32)>,
+}
 
 /// Ťahanie posuvníka: jeden krok histórie, ktorý sa pri ťahaní nahrádza.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -722,6 +779,8 @@ impl Prehliadac {
             katalog_zmeneny: false,
             pod_mysou_uprav: None,
             tah_posuvnika: None,
+            nahlad_tahu: None,
+            nahlad_do: None,
             rozmer_vstup: None,
             kreslic: None,
         }
@@ -949,6 +1008,9 @@ impl Prehliadac {
                     // platí len najnovšia generácia úprav daného obrazu
                     let aktivna = self.historie.get(&i).is_some_and(|h| !h.aktivne().is_empty());
                     if aktivna && Some(&g) == self.posledna_uprava.get(&i) {
+                        if self.nahlad_do.as_ref().is_some_and(|n| n.0 == i && n.1 == g) {
+                            self.nahlad_do = None;
+                        }
                         match r {
                             Ok(s) => {
                                 self.upravene.insert(i, (g, s));
@@ -1319,6 +1381,7 @@ impl Prehliadac {
             Vstup::Mys { x, y } => {
                 // pohyb bez tlačidla: ťahanie posuvníka skončilo
                 let mut zmena = self.tah_posuvnika.take().is_some();
+                self.koniec_nahladu_tahu();
                 let r = self.rozlozenie_uprav();
                 let v_paneli = r.as_ref().is_some_and(|r| r.obsahuje(*x, *y));
                 let nove = r
@@ -1341,6 +1404,7 @@ impl Prehliadac {
             }
             Vstup::Klik { x, y } => {
                 self.tah_posuvnika = None;
+                self.koniec_nahladu_tahu();
                 let r = self.rozlozenie_uprav()?;
                 if !r.obsahuje(*x, *y) || self.napoveda {
                     return None;
@@ -1386,6 +1450,15 @@ impl Prehliadac {
                     Some(PrvokPanela::Posuvnik(s)) => {
                         self.tah_posuvnika =
                             Some(TahPosuvnika { svetlo: s, x: *x, zaklad: self.svetlo(), pridany: false });
+                        // V2: živý náhľad z hotového obrazu pred ťahaním (keď sa nič nepočíta na pozadí)
+                        let i = self.aktualny;
+                        let pocita =
+                            self.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(j, _) if *j == i));
+                        self.nahlad_tahu = if pocita {
+                            None
+                        } else {
+                            self.aktualna().map(|zaklad| NahladTahu { i, zaklad, nahlad: None })
+                        };
                         self.nastav_posuvnik();
                         self.zmena = true;
                         Some(true)
@@ -1531,7 +1604,7 @@ impl Prehliadac {
     /// Histogram zobrazeného obrazu z malej úrovne pyramídy (najviac ~65 000 bodov – chladne).
     fn histogram(&self) -> Option<[[u32; 64]; 3]> {
         let s = self.aktualna()?;
-        let (_, _, d) = s.urovne.iter().find(|(w, h, _)| w * h <= 65_536).or(s.urovne.last())?;
+        let (_, _, d) = &**s.urovne.iter().find(|u| u.0 * u.1 <= 65_536).or(s.urovne.last())?;
         let mut hist = [[0u32; 64]; 3];
         for b in d {
             for c in 0..3 {
@@ -1564,8 +1637,38 @@ impl Prehliadac {
         if let Some(t) = self.tah_posuvnika.as_mut() {
             t.pridany = true;
         }
+        // V2: počas ťahania len náhľad z obrazu pred ťahaním (úrovne pyramídy na obrazovke), plný výpočet po pustení
+        let z = self.nahlad_tahu.as_ref().filter(|n| n.i == self.aktualny).map(|n| self.mierka(&n.zaklad));
+        if let (Some(z), Some(n)) = (z, self.nahlad_tahu.as_mut()) {
+            let neutralna = jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6;
+            let zp = z * self.mierka_ui;
+            n.nahlad = Some((
+                if neutralna {
+                    n.zaklad.clone()
+                } else {
+                    Arc::new(n.zaklad.s_bodovou(zp, jas, kontrast, gama))
+                },
+                zp,
+            ));
+            self.sprava = None;
+            self.zmena = true;
+            return true;
+        }
         self.po_uprave();
         true
+    }
+
+    /// Koniec ťahania posuvníka so živým náhľadom: plný výpočet na pozadí; náhľad sa ukazuje, kým nepríde.
+    fn koniec_nahladu_tahu(&mut self) {
+        let Some(n) = self.nahlad_tahu.take() else { return };
+        let Some((nahlad, zp)) = n.nahlad else { return };
+        if n.i != self.aktualny {
+            return;
+        }
+        self.po_uprave();
+        if let Some(&g) = self.posledna_uprava.get(&n.i) {
+            self.nahlad_do = Some((n.i, g, nahlad, zp));
+        }
     }
 
     /// Uloží katalóg, ak sa v pamäti zmenil (pri zatvorení katalógu alebo okna).
@@ -2100,6 +2203,21 @@ impl Prehliadac {
     }
 
     fn aktualna(&self) -> Option<Arc<Snimka>> {
+        // V2: živý náhľad počas ťahania posuvníka a po pustení, kým nepríde plný výpočet tej istej generácie
+        if let Some(n) = self.nahlad_tahu.as_ref().filter(|n| n.i == self.aktualny)
+            && let Some((s, _)) = &n.nahlad
+        {
+            return Some(s.clone());
+        }
+        // po pustení, kým nepríde plný výpočet – len pri mierke, pre ktorú má náhľad upravené úrovne
+        if let Some((i, g, s, zp)) = &self.nahlad_do
+            && *i == self.aktualny
+            && self.posledna_uprava.get(i) == Some(g)
+            && self.upravene.get(i).is_none_or(|u| u.0 != *g)
+            && s.uroven(self.mierka(s) * self.mierka_ui) >= s.uroven(*zp)
+        {
+            return Some(s.clone());
+        }
         if self.historie.get(&self.aktualny).is_some_and(|h| !h.aktivne().is_empty())
             && let Some((_, s)) = self.upravene.get(&self.aktualny)
         {
@@ -2117,6 +2235,7 @@ impl Prehliadac {
         if kroky.is_empty() {
             self.upravene.remove(&i);
             self.posledna_uprava.remove(&i);
+            self.nahlad_do = None;
             return;
         }
         self.generacia += 1;
@@ -2336,6 +2455,11 @@ impl Prehliadac {
 
     /// Spracuje vstup; vráti, či treba prekresliť.
     pub fn vstup(&mut self, v: Vstup) -> bool {
+        // V2: živý náhľad posuvníka platí len počas ťahania – iný vstup (pustenie a pohyb, kláves, priblíženie…)
+        // spustí plný výpočet (náhľad má upravené len úrovne pyramídy pre súčasnú mierku)
+        if self.nahlad_tahu.is_some() && !matches!(v, Vstup::Tahaj { .. }) {
+            self.koniec_nahladu_tahu();
+        }
         if let Vstup::Mierka(m) = v {
             return self.nastav_rozmer(self.px, m);
         }
@@ -3658,6 +3782,87 @@ mod skusky_mierky {
             }
         }
         sucet as f64 / (a.sirka * a.vyska * 3) as f64
+    }
+
+    /// V2 – živý náhľad posuvníka: počas ťahania sa na pozadí nič nepočíta a obraz sa mení hneď (náhľad z úrovní
+    /// pyramídy); po pustení plný výpočet a výsledok blízky náhľadu (pri mierke 1 aj 2, fotka väčšia ako okno).
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn zivy_nahlad_posuvnika_svetla() {
+        let koren = std::env::temp_dir().join(format!("pohlad_v2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&koren);
+        std::fs::create_dir_all(&koren).unwrap();
+        let (fw, fh) = (1600u32, 1100u32);
+        let mut v = Vec::with_capacity((fw * fh * 3) as usize);
+        for y in 0..fh {
+            for x in 0..fw {
+                v.extend_from_slice(&[
+                    (x * 255 / fw) as u8,
+                    (y * 255 / fh) as u8,
+                    ((x + y) % 256) as u8 / 2 + 40,
+                ]);
+            }
+        }
+        let o = Obraz::novy(fw as usize, fh as usize, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        std::fs::write(
+            koren.join("b.png"),
+            orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap(),
+        )
+        .unwrap();
+        for m in [1.0f32, 2.0] {
+            let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            let pred = snimka(&mut p);
+            let r = p.rozlozenie_uprav().expect("panel úprav");
+            let (x0, y) = r.bod_polohy(Svetlo::Jas, 0.0).unwrap();
+            let (x1, _) = r.bod_polohy(Svetlo::Jas, 0.5).unwrap();
+            p.vstup(Vstup::Klik { x: x0, y });
+            p.vstup(Vstup::Tahaj { dx: x1 - x0, dy: 0.0 });
+            let nic_na_pozadi = !p.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(..)));
+            assert!(nic_na_pozadi, "mierka {m}: počas ťahania sa plný výpočet nespúšťa");
+            let nahlad = snimka(&mut p);
+            let jas = |pl: &Platno| pl.body.iter().map(|b| ((b >> 8) & 0xFF) as u64).sum::<u64>();
+            assert!(jas(&nahlad) > jas(&pred), "mierka {m}: náhľad je hneď svetlejší");
+            // pustenie: pohyb bez tlačidla → plný výpočet, kým nepríde, ostáva náhľad
+            p.vstup(Vstup::Mys { x: x1, y });
+            assert!(
+                p.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(..))),
+                "mierka {m}: plný výpočet po pustení"
+            );
+            // kým nepríde plný výpočet, ukazuje sa náhľad (nie obraz pred ťahaním)
+            if !p.upravene.contains_key(&p.aktualny) {
+                let s = p.aktualna().unwrap();
+                assert!(
+                    p.nahlad_do.as_ref().is_some_and(|n| Arc::ptr_eq(&s, &n.2)),
+                    "mierka {m}: náhľad do výsledku"
+                );
+            }
+            cakaj(&mut p);
+            let plny = snimka(&mut p);
+            assert_eq!(
+                p.historie.get(&p.aktualny).map(|h| h.aktivne().len()),
+                Some(1),
+                "jeden krok histórie"
+            );
+            // náhľad (tabuľka na zmenšených úrovniach) a plný výpočet sa líšia len zaokrúhlením a poradím priemeru;
+            // len plocha fotky (lišta a panel sa po pustení menia podľa myši)
+            let (pw, ph) = p.plocha();
+            let x_po = (pw as f32 * m) as usize;
+            let (y_od, y_po) = ((p.hore() as f32 * m) as usize, ((p.hore() + ph) as f32 * m) as usize);
+            let (mut sucet, mut n) = (0f64, 0f64);
+            for yy in y_od..y_po {
+                for xx in 0..x_po {
+                    let (a, b) = (nahlad.body[yy * nahlad.sirka + xx], plny.body[yy * plny.sirka + xx]);
+                    for c in 0..3 {
+                        sucet +=
+                            (((a >> (8 * c)) & 0xFF) as i32 - ((b >> (8 * c)) & 0xFF) as i32).abs() as f64;
+                    }
+                    n += 3.0;
+                }
+            }
+            let r = sucet / n;
+            assert!(r < 1.5, "mierka {m}: náhľad sa od plného výpočtu líši priemerne o {r:.2}");
+        }
+        let _ = std::fs::remove_dir_all(&koren);
     }
 
     /// Kurzor pri orezaní (plán V1 – kurzory pri úchopoch): okraj vodorovne / zvisle, rohy šikmo, vnútri posun, mimo
