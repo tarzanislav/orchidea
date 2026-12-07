@@ -448,20 +448,38 @@ fn filtruj_usek(
 ) {
     // prahy sa prepočítajú len pri zmene QP makrobloku p
     let mut posledne: Option<(i32, Prahy)> = None;
-    for (k, (&b, &qpp)) in bs.iter().zip(qp_p).enumerate() {
+    let mut prahy_qp = |qpp: i32| match posledne {
+        Some((q, t)) if q == qpp => t,
+        _ => {
+            let t = prahy(qpp, qp_q, par);
+            posledne = Some((qpp, t));
+            t
+        }
+    };
+    // jas: úseky 4 vzoriek s rovnakým bS a QP naraz (zvislá hrana: krok 1, vodorovná: posun 1)
+    let usek4 = !farba && (krok == 1 || posun == 1);
+    let mut k = 0;
+    while k < bs.len() {
+        let (b, qpp) = (bs[k], qp_p[k]);
         if b == 0 {
+            k += 1;
             continue;
         }
-        let (alfa, beta, tc0) = match posledne {
-            Some((q, t)) if q == qpp => t,
-            _ => {
-                let t = prahy(qpp, qp_q, par);
-                posledne = Some((qpp, t));
-                t
-            }
-        };
+        let (alfa, beta, tc0) = prahy_qp(qpp);
         let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
+        if usek4
+            && k % 4 == 0
+            && k + 4 <= bs.len()
+            && bs[k + 1..k + 4].iter().all(|&x| x == b)
+            && qp_p[k + 1..k + 4].iter().all(|&x| x == qpp)
+        {
+            let (riadok, zvisla) = if krok == 1 { (posun, true) } else { (krok, false) };
+            filtruj_jas_4(rov, i0 + k * posun, riadok, zvisla, b, alfa, beta, t);
+            k += 4;
+            continue;
+        }
         filtruj(rov, i0 + k * posun, krok, b, alfa, beta, t, farba);
+        k += 1;
     }
 }
 
