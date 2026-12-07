@@ -189,6 +189,86 @@ fn spoj_oblast(
     w: usize,
     krok: usize,
 ) {
+    match w {
+        16 => spoj_w::<16>(ciel, p0, p1, je, v, o, krok),
+        8 => spoj_w::<8>(ciel, p0, p1, je, v, o, krok),
+        4 => spoj_w::<4>(ciel, p0, p1, je, v, o, krok),
+        2 => spoj_w::<2>(ciel, p0, p1, je, v, o, krok),
+        _ => spoj_obecne(ciel, p0, p1, je, v, o, w, krok),
+    }
+}
+
+/// Spojenie oblasti `W × W` s pevnou šírkou – druh spojenia sa vyberie raz, riadky majú známu dĺžku (bez kontrol
+/// hraníc vo vnútornom cykle, vektorizácia).
+#[allow(clippy::needless_range_loop)]
+#[inline]
+fn spoj_w<const W: usize>(
+    ciel: &mut [i32],
+    p0: &[i32],
+    p1: &[i32],
+    je: [bool; 2],
+    v: Option<Vaha>,
+    o: usize,
+    krok: usize,
+) {
+    let riadok = |y: usize| o + y * krok..o + y * krok + W;
+    match (je, v) {
+        ([true, false], None) => {
+            for y in 0..W {
+                ciel[riadok(y)].copy_from_slice(&p0[riadok(y)]);
+            }
+        }
+        ([false, true], None) => {
+            for y in 0..W {
+                ciel[riadok(y)].copy_from_slice(&p1[riadok(y)]);
+            }
+        }
+        ([true, true], None) => {
+            for y in 0..W {
+                let (c, a, b) = (&mut ciel[riadok(y)], &p0[riadok(y)], &p1[riadok(y)]);
+                for i in 0..W {
+                    c[i] = (a[i] + b[i] + 1) >> 1;
+                }
+            }
+        }
+        ([true, true], Some(v)) => {
+            let (w0, w1, z, sh) = (v.w[0], v.w[1], 1 << v.log_wd, v.log_wd + 1);
+            let ob = (v.o[0] + v.o[1] + 1) >> 1;
+            for y in 0..W {
+                let (c, a, b) = (&mut ciel[riadok(y)], &p0[riadok(y)], &p1[riadok(y)]);
+                for i in 0..W {
+                    c[i] = (((a[i] * w0 + b[i] * w1 + z) >> sh) + ob).clamp(0, 255);
+                }
+            }
+        }
+        ([l0, _], Some(v)) => {
+            let (p, l) = if l0 { (p0, 0) } else { (p1, 1) };
+            let (wl, ol, lw) = (v.w[l], v.o[l], v.log_wd);
+            // log_wd = 0: bez zaokrúhlenia (8-270)
+            let (z, sh) = if lw >= 1 { (1 << (lw - 1), lw) } else { (0, 0) };
+            for y in 0..W {
+                let (c, a) = (&mut ciel[riadok(y)], &p[riadok(y)]);
+                for i in 0..W {
+                    c[i] = (((a[i] * wl + z) >> sh) + ol).clamp(0, 255);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Spojenie oblasti ľubovoľnej šírky – vzor pre [`spoj_w`].
+#[allow(clippy::too_many_arguments)]
+fn spoj_obecne(
+    ciel: &mut [i32],
+    p0: &[i32],
+    p1: &[i32],
+    je: [bool; 2],
+    v: Option<Vaha>,
+    o: usize,
+    w: usize,
+    krok: usize,
+) {
     for y in 0..w {
         let r = o + y * krok..o + y * krok + w;
         let (c, a, b) = (&mut ciel[r.clone()], &p0[r.clone()], &p1[r]);
@@ -1142,6 +1222,15 @@ mod skusky {
                 spoj_oblast(&mut c, &a, &b, je, v, 0, 8, 8);
                 for i in 0..64 {
                     assert_eq!(c[i], spoj(je[0].then_some(a[i]), je[1].then_some(b[i]), v), "{je:?} {v:?}");
+                }
+                // pevné šírky 16, 4, 2 a všeobecná 3 v okne s krokom 16 sa zhodujú so všeobecnou verziou
+                let a16: Vec<i32> = (0..256).map(|i| i * 37 % 256).collect();
+                let b16: Vec<i32> = (0..256).map(|i| i * 91 % 256).collect();
+                for w in [16usize, 4, 2, 3] {
+                    let (mut c1, mut c2) = (vec![7i32; 256], vec![7i32; 256]);
+                    spoj_oblast(&mut c1, &a16, &b16, je, v, 0, w, 16);
+                    spoj_obecne(&mut c2, &a16, &b16, je, v, 0, w, 16);
+                    assert_eq!(c1, c2, "{je:?} {v:?} šírka {w}");
                 }
             }
         }
