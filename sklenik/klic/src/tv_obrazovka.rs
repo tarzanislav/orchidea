@@ -3645,14 +3645,19 @@ impl RiadenieTv {
         }
     }
 
-    /// H43: kedy sa má hlavná slučka KLÍČA prebudiť kvôli poistke (lehota odpovede, ukončovanie procesov); `None`
-    /// = poistka nič nečaká (bez periodického budenia).
+    /// H43: kedy sa má hlavná slučka KLÍČA prebudiť kvôli poistke (lehota odpovede, ukončovanie procesov), H51 aj
+    /// kvôli novému štartu Domova; `None` = nič sa nečaká (bez periodického budenia).
     pub fn termin(&self) -> Option<Instant> {
         match &self.faza {
             // H48: Domov končí kvôli hybridu – prebudiť sa po lehote konca
             FazaTv::Bezi { .. } if let Some((_, od)) = &self.hybrid => Some(*od + LEHOTA_KONCA_PRED_HYBRIDOM),
             FazaTv::Bezi { poistka, .. } => poistka.termin(),
             FazaTv::Ukoncuje { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
+            // H51: Domov znova po obnove (2 s) alebo po páde (10 s) načas – hlavná slučka v pokoji spí až 4 s
+            // (05 RPi 400, 6. 12.: „Domov znova o 2 s“ 16:39:50, Domov až 16:39:54)
+            FazaTv::Caka => self.dalsi_pokus.filter(|t| *t > Instant::now()),
+            // H51: obrazovka je uvoľnená – Domov sa spustí v najbližšom kroku hneď, nie až po ďalšom tiku slučky
+            FazaTv::Uvolnena => Some(Instant::now()),
             _ => None,
         }
     }
@@ -4173,6 +4178,22 @@ mod skusky {
         // bez novej stanice a bez odpovede – obnova po 20 s
         assert!(p.riadok("TV FILM_VYSLEDOK cas_s=10.0 stav=ok", t0));
         assert_eq!(p.krok(s(20_000)), Some(Zlyhanie { sekund: 20, dovod: "po konci prehrávania" }));
+    }
+
+    /// H51: po obnove (2 s) alebo páde (10 s) sa hlavná slučka KLÍČA prebudí na nový štart Domova; prešlý termín
+    /// ju nebudí naprázdno.
+    #[test]
+    fn termin_noveho_startu_domova_h51() {
+        let mut r = RiadenieTv::nove();
+        assert_eq!(r.termin(), None, "nič sa nečaká");
+        let t = Instant::now() + OBNOVA_PO_POISTKE;
+        r.dalsi_pokus = Some(t);
+        assert_eq!(r.termin(), Some(t));
+        r.dalsi_pokus = Instant::now().checked_sub(Duration::from_millis(5));
+        assert_eq!(r.termin(), None, "termín prešiel");
+        // obrazovka uvoľnená – Domov sa spúšťa v najbližšom kroku
+        r.faza = FazaTv::Uvolnena;
+        assert!(r.termin().is_some_and(|t| t <= Instant::now()));
     }
 
     #[test]

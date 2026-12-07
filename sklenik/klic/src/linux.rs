@@ -3819,9 +3819,12 @@ pub fn spusti() {
                 if tv_domov.prehrava() {
                     posledna_aktivita = Instant::now();
                 }
-                // A (6. 12. 2026): kým človek používa Domov, reštart do novej verzie počká
+                // A (6. 12. 2026): kým človek používa Domov, reštart do novej verzie počká. H51: podľa toho, či je
+                // Domov obrazovkou krabičky (`domov=ano` na TV), nie či jeho proces práve beží – počas obnovy
+                // poistkou (2 s), po páde (10 s) a pri odovzdaní hybridu proces nebeží, človek však pri TV je
+                // (05 RPi 400, 6. 12. 16:39:50: obnova Domova → reštart do 52af06a 88 s po poslednom klávese)
                 crate::aktualizacia::pouzivatel_aktivny(crate::aktualizacia::je_pouzivatel_aktivny(
-                    tv_domov.bezi(),
+                    tv && domov,
                     tv_domov.prehrava(),
                     posledna_aktivita.elapsed(),
                 ));

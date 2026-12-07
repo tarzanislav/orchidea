@@ -414,7 +414,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         }
     });
     if let Some(u) = uloha_prudu {
-        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, najviac);
+        return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, najviac, &|riadok| println!("{riadok}"));
     }
     let mut prikazy = || rx.try_recv().ok();
     let vysledok = match uloha {
@@ -443,44 +443,68 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
 }
 
 /// I2: stanice za sebou v jednom procese. Nová úloha na vstupe ukončí hranie stanice (príkaz `Stop`) a otvorí
-/// novú; po chybe alebo konci prúdu proces počká na ďalšiu úlohu. Koniec: `STOP` od hostiteľa alebo zavretý vstup.
-/// Fáza 2: obrazovka (KMS) ostáva otvorená medzi stanicami a režim sa nastaví znova len pri inej frekvencii –
-/// televízor sa pri prepnutí nesynchronizuje odznova (rovina videa sa medzi stanicami vypne).
+/// novú. Koniec: `STOP` od hostiteľa, zavretý vstup alebo (H51) stanica skončila sama – chybou alebo koncom prúdu –
+/// a ďalšia úloha nečaká. Fáza 2: obrazovka (KMS) ostáva otvorená medzi stanicami a režim sa nastaví znova len pri
+/// inej frekvencii – televízor sa pri prepnutí nesynchronizuje odznova (rovina videa sa medzi stanicami vypne).
+///
+/// H51 (6. 12. 2026, 05 RPi 400): predtým proces po chybe alebo konci prúdu spal na kanáli úloh. Domov po chybe
+/// posiela `STOP` – ten ide do kanála príkazov, ktorý spiaci proces nečítal (16:36:19 a 16:37:07: „neskončil do 3 s“,
+/// zabila ho poistka Domova); po konci prúdu (16:39:30, `stav=ok`) Domov nečaká nič a ostal bez obrazovky, kým ho
+/// po 20 s neobnovila poistka KLÍČA. Teraz proces skončí hneď a hostiteľ vráti zoznam staníc. `STOP` aj ďalšia úloha
+/// prerušia aj otváranie stanice (DNS, prvé bajty – inak až 30 s, [`crate::prehravac_prud::PRERUSENE`]).
 fn prehraj_stanice(
     prva: lyra_prud::UlohaPrudu,
     ulohy: &std::sync::mpsc::Receiver<lyra_prud::UlohaPrudu>,
     prikazy: &std::sync::mpsc::Receiver<Prikaz>,
     cisla: &std::sync::mpsc::Receiver<Option<lyra_prud::CisloPrudu>>,
     najviac: Option<Duration>,
+    vypis: &dyn Fn(&str),
 ) -> i32 {
+    use std::cell::{Cell, RefCell};
     let mut u = prva;
     let mut obrazovka: Option<Kms> = None;
     let mut osd_cisla = crate::prehravac_prud::OsdCisla::nove();
     loop {
-        let mut dalsia: Option<lyra_prud::UlohaPrudu> = None;
-        let mut zastavene = false;
+        // H51: ďalšia úloha a Stop pozerá kolo prehrávania aj čakanie na otvorenie stanice (preto Cell)
+        let dalsia: RefCell<Option<lyra_prud::UlohaPrudu>> = RefCell::new(None);
+        let zastavene = Cell::new(false);
+        // H51: iný príkaz prijatý počas otvárania (pauza) – dostane ho prvé kolo prehrávania
+        let odlozeny: Cell<Option<Prikaz>> = Cell::new(None);
+        let pokyn = || {
+            let bez_dalsej = dalsia.borrow().is_none();
+            if bez_dalsej && let Ok(n) = ulohy.try_recv() {
+                dalsia.replace(Some(n));
+            }
+            if dalsia.borrow().is_some() || zastavene.get() {
+                return Some(Prikaz::Stop);
+            }
+            let p = prikazy.try_recv().ok();
+            if p == Some(Prikaz::Stop) {
+                zastavene.set(true);
+            }
+            p
+        };
         let vysledok = match crate::prehravac_prud::StanicaPrudu::nova(u) {
             Ok(st) => {
-                let mut p = || {
-                    if dalsia.is_none() {
-                        dalsia = ulohy.try_recv().ok();
+                let prerusit = || match pokyn() {
+                    Some(Prikaz::Stop) => true,
+                    p => {
+                        if p.is_some() {
+                            odlozeny.set(p);
+                        }
+                        false
                     }
-                    if dalsia.is_some() {
-                        return Some(Prikaz::Stop);
-                    }
-                    let p = prikazy.try_recv().ok();
-                    zastavene |= p == Some(Prikaz::Stop);
-                    p
                 };
+                let mut p = || odlozeny.take().or_else(&pokyn);
                 let r = prehraj_zdroj(
                     "prud",
-                    &|| st.otvor(),
+                    &|| st.otvor(&prerusit),
                     &mut |pr, n, kms| {
                         st.kolo(pr, n);
                         osd_cisla.kolo(cisla.try_iter().last(), kms);
                     },
                     najviac,
-                    &|riadok| println!("{riadok}"),
+                    vypis,
                     &mut p,
                     &mut obrazovka,
                 );
@@ -491,25 +515,28 @@ fn prehraj_stanice(
         };
         let kod = match vysledok {
             (v, Ok(())) => {
-                println!("{}", v.riadok("ok"));
+                vypis(&v.riadok("ok"));
+                0
+            }
+            // H51: otváranie prerušil Stop alebo ďalšia stanica – nie chyba (Domov by po FILM_CHYBA zastavil aj ďalšiu)
+            (v, Err(e)) if e == crate::prehravac_prud::PRERUSENE => {
+                vypis(&v.riadok("ok"));
                 0
             }
             (v, Err(e)) => {
-                println!("FILM_CHYBA {e}");
-                println!("{}", v.riadok("chyba"));
+                vypis(&format!("FILM_CHYBA {e}"));
+                vypis(&v.riadok("chyba"));
                 1
             }
         };
-        if zastavene && dalsia.is_none() {
+        // H51: Stop má prednosť; inak ďalšia úloha, ktorá už prišla (prepnutie). Stanica skončila sama a úloha
+        // nečaká → koniec procesu (nespať na kanáli úloh – `STOP` by nikto nečítal).
+        if zastavene.get() {
             return kod;
         }
-        // ďalšia stanica: už prišla, alebo sa na ňu čaká (spí na kanáli – nič nebeží naprázdno)
-        u = match dalsia {
+        u = match dalsia.into_inner().or_else(|| ulohy.try_recv().ok()) {
             Some(n) => n,
-            None => match ulohy.recv() {
-                Ok(n) => n,
-                Err(_) => return kod,
-            },
+            None => return kod,
         };
     }
 }
@@ -1757,5 +1784,96 @@ mod skusky {
         assert_eq!(fourcc(TokVidea::H264), Some(v4l2::H264));
         assert_eq!(fourcc(TokVidea::Hevc), Some(v4l2::HEVC));
         assert_eq!(fourcc(TokVidea::Av1), None);
+    }
+
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// H51: vstupy prehrávača staníc (úlohy, príkazy, čísla) a koniec (kód, riadky výstupu).
+    type Stanice = (
+        Sender<lyra_prud::UlohaPrudu>,
+        Sender<Prikaz>,
+        Sender<Option<lyra_prud::CisloPrudu>>,
+        Receiver<(i32, Vec<String>)>,
+    );
+
+    /// H51: prehrávač staníc (`klic --prehraj --prud`) vo vlákne ako proces pod Domovom – kanály úloh a príkazov
+    /// drží skúška otvorené (Domov drží vstup prehrávača). Výsledok: (kód, riadky výstupu), keď prehrávač skončí.
+    fn stanice_vo_vlakne(prva: &str) -> Stanice {
+        let (tu, ru) = channel();
+        let (tp, rp) = channel();
+        let (tc, rc) = channel();
+        let (tv, rv) = channel();
+        let prva = lyra_prud::UlohaPrudu::nova(prva, Vec::new());
+        std::thread::spawn(move || {
+            let riadky = std::cell::RefCell::new(Vec::new());
+            let kod =
+                prehraj_stanice(prva, &ru, &rp, &rc, None, &|r| riadky.borrow_mut().push(r.to_string()));
+            let _ = tv.send((kod, riadky.into_inner()));
+        });
+        (tu, tp, tc, rv)
+    }
+
+    /// H51: stanica prijme spojenie a nikdy neodpovie (otváranie by čakalo až 30 s) – port.
+    fn mlciaca_stanica() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut drzane = Vec::new();
+            for s in l.incoming().flatten() {
+                drzane.push(s);
+            }
+        });
+        port
+    }
+
+    /// Stanica, ktorá sa hneď neotvorí (spojenie odmietnuté – zoznam HLS sa nenačíta).
+    const ODMIETNUTA: &str = "http://127.0.0.1:1/stanica.m3u8";
+
+    /// H51 (05 RPi 400, 6. 12. 16:37:05 – DNS „Try again“, 16:36:17 – chyba dekodéra): stanica skončila chybou
+    /// a ďalšia úloha nečaká → prehrávač skončí sám. Predtým spal na kanáli úloh a `STOP` Domova nečítal – po 3 s
+    /// ho zabila poistka Domova; po konci prúdu bez chyby (16:39:30) nečakal nikto a Domov obnovila až poistka KLÍČA.
+    #[test]
+    fn stanica_s_chybou_skonci_bez_cakania_na_ulohu() {
+        let (_ulohy, _prikazy, _cisla, koniec) = stanice_vo_vlakne(ODMIETNUTA);
+        let (kod, riadky) =
+            koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač po chybe stanice skončil sám");
+        assert_eq!(kod, 1);
+        assert_eq!(riadky.len(), 2, "{riadky:?}");
+        assert!(riadky[0].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
+        assert!(riadky[1].starts_with("FILM_VYSLEDOK ") && riadky[1].ends_with(" stav=chyba"), "{riadky:?}");
+    }
+
+    /// H51: `STOP` počas otvárania stanice (DNS, prvé bajty) ukončí prehrávač do 1 s – bez `FILM_CHYBA` (Domov by
+    /// ju bral ako chybu stanice).
+    #[test]
+    fn stop_prerusi_otvaranie_stanice() {
+        let port = mlciaca_stanica();
+        let (_ulohy, prikazy, _cisla, koniec) =
+            stanice_vo_vlakne(&format!("http://127.0.0.1:{port}/zivo.m3u8"));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(koniec.try_recv().is_err(), "stanica sa ešte otvára");
+        let t = Instant::now();
+        prikazy.send(Prikaz::Stop).unwrap();
+        let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(5)).expect("Stop prerušil otváranie");
+        assert!(t.elapsed() < Duration::from_secs(1), "Stop → koniec {:?}", t.elapsed());
+        assert_eq!(kod, 0);
+        assert_eq!(riadky.len(), 1, "{riadky:?}");
+        assert!(riadky[0].starts_with("FILM_VYSLEDOK ") && riadky[0].ends_with(" stav=ok"), "{riadky:?}");
+    }
+
+    /// H51: prepnutie stanice (CH+) počas otvárania – prvá skončí bez `FILM_CHYBA`, hrá sa ďalšia; keď aj tá zlyhá
+    /// a ďalšia úloha nečaká, prehrávač skončí.
+    #[test]
+    fn dalsia_stanica_prerusi_otvaranie() {
+        let port = mlciaca_stanica();
+        let (ulohy, _prikazy, _cisla, koniec) = stanice_vo_vlakne(&format!("http://127.0.0.1:{port}/a.m3u8"));
+        std::thread::sleep(Duration::from_millis(300));
+        ulohy.send(lyra_prud::UlohaPrudu::nova(ODMIETNUTA, Vec::new())).unwrap();
+        let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač skončil");
+        assert_eq!(kod, 1);
+        assert_eq!(riadky.len(), 3, "{riadky:?}");
+        assert!(riadky[0].starts_with("FILM_VYSLEDOK ") && riadky[0].ends_with(" stav=ok"), "{riadky:?}");
+        assert!(riadky[1].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
+        assert!(riadky[2].ends_with(" stav=chyba"), "{riadky:?}");
     }
 }

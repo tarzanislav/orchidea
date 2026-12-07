@@ -657,10 +657,17 @@ pub fn pouzivatel_aktivny(aktivny: bool) {
 }
 
 /// A (6. 12. 2026): je človek pri Domove aktívny? Film v Domove vždy, inak kláves za posledných 10 minút.
+/// H51: `domov` = Domov je obrazovkou krabičky (`domov=ano` na TV) – nie „proces Domova práve beží“: medzi
+/// koncom a novým spustením Domova (obnova poistkou H43, pád, odovzdanie hybridu) sa nesmie reštartovať, keď
+/// človek pred chvíľou stlačil kláves (05 RPi 400, 6. 12. 16:39:50).
 #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
-pub fn je_pouzivatel_aktivny(domov_bezi: bool, prehrava: bool, necinnost: Duration) -> bool {
-    prehrava || (domov_bezi && necinnost < Duration::from_secs(600))
+pub fn je_pouzivatel_aktivny(domov: bool, prehrava: bool, necinnost: Duration) -> bool {
+    prehrava || (domov && necinnost < NECINNOST_PRED_RESTARTOM)
 }
+
+/// Po koľkých minútach bez klávesu je človek pri Domove nečinný (reštart do pripravenej verzie smie prísť).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))] // Domov je len na 64-bitovom Linuxe
+const NECINNOST_PRED_RESTARTOM: Duration = Duration::from_secs(600);
 
 /// Vlákno F (R410): začiatok (`true`) a koniec (`false`) hybridného obrazu. Pri začiatku `false` = hybrid sa nesmie
 /// spustiť – reštart do novej verzie už beží. Po konci sa odložený reštart dokončí.
@@ -973,12 +980,24 @@ pub fn restartuj_ak_mozno() {
             return;
         }
         hlas(&format!("aktualizácia (R264): reštart do verzie {v}"));
+        // H51: aj zberaču – v denníku servera bolo vidieť len „pripravená … – reštart hneď“, ktoré môže byť o desiatky
+        // minút skôr (05 RPi 400, 6. 12.: 16:18:13, reštart až 16:39:5x). Zberač text „reštart do verzie“ berie ako
+        // ohlásený reštart (A3b).
+        crate::zber::hlasenie(&format!("reštart do verzie {v} – {DOVOD_RESTARTU}"));
         // A18: médium, ktoré sa práve zapisuje na 2. oddiel, sa dopíše a oddiel odpojí (najviac 10 s)
         crate::media::pred_restartom();
+        // H51: hlásenie odíde pred reštartom (najviac 3 s – bez zberača sa nečaká dlhšie)
+        let od = Instant::now();
+        while !crate::zber::rad_prazdny() && od.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         std::thread::sleep(Duration::from_secs(1));
         let _ = sys::vypni(true);
     });
 }
+
+/// H51: prečo reštart do pripravenej verzie prišiel práve teraz (riadok zberaču).
+const DOVOD_RESTARTU: &str = "krabička nečinná (meranie dobehlo, nebeží hybrid, film ani človek pri Domove)";
 
 #[cfg(test)]
 mod skusky {
@@ -990,8 +1009,12 @@ mod skusky {
         assert!(je_pouzivatel_aktivny(true, true, m(3600)), "film v Domove");
         assert!(je_pouzivatel_aktivny(true, false, m(30)), "kláves pred chvíľou");
         assert!(!je_pouzivatel_aktivny(true, false, m(600)), "10 min bez klávesu");
-        assert!(!je_pouzivatel_aktivny(false, false, m(5)), "Domov nebeží");
+        assert!(!je_pouzivatel_aktivny(false, false, m(5)), "krabička bez Domova (domov=nie)");
         assert!(je_pouzivatel_aktivny(false, true, m(5)), "prehráva");
+        // H51 (05 RPi 400, 6. 12. 16:39:50): poistka KLÍČA ukončila Domov (film = nie) a nový sa spúšťa o 2 s –
+        // proces Domova nebeží, posledný kláves pred 88 s → človek je pri TV, reštart počká
+        assert!(je_pouzivatel_aktivny(true, false, m(88)), "obnova Domova po poistke");
+        assert!(!je_pouzivatel_aktivny(true, false, NECINNOST_PRED_RESTARTOM), "po 10 min nečinnosti áno");
     }
 
     use super::*;
