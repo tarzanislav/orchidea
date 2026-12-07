@@ -1015,7 +1015,8 @@ fn prijmi_s_poistkou(
     }
 }
 
-/// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`).
+/// Riadok prehrávača hlási chybu, po ktorej prehrávanie skončilo (`FILM_CHYBA …`). H51b: o fatálnosti rozhoduje
+/// prehrávač – nefatálne (OSD, titulky, riadok od hostiteľa) píše ako `FILM_UPOZORNENIE …`, tie idú len do záznamu.
 fn chyba_prehravaca(r: &str) -> bool {
     r.starts_with("FILM_CHYBA")
 }
@@ -3202,6 +3203,9 @@ const LEHOTA_TLACIDLA_FILM: Duration = Duration::from_secs(6);
 const LEHOTA_PO_CHYBE: Duration = Duration::from_secs(5);
 /// H43: lehota po `FILM_VYSLEDOK … stav=ok` – zastavenie alebo prepnutie stanice (otvorenie ďalšej ide cez sieť).
 const LEHOTA_PO_FILME: Duration = Duration::from_secs(20);
+/// H51b: rezerva nad lehotou otvárania stanice po `FILM_OTVARA najviac_s=<n>` (n najviac 30 s – prehrávač prúdu
+/// otváranie potom vzdá chybou) – pomalá stanica Domov neobnoví, zaseknutý Domov najneskôr po 35 s.
+const REZERVA_OTVARANIA: Duration = Duration::from_secs(5);
 /// H43: prvé sekundy po spustení Domova (načítanie, prvé otvorenie obrazovky) – tlačidlo nemá kratšiu lehotu.
 const ROZBEH_DOMOVA: Duration = Duration::from_secs(10);
 /// H43: po SIGTERM (a po SIGKILL) čaká KLÍČ na koniec procesov Domova najviac toľko.
@@ -3251,6 +3255,7 @@ struct Otazka {
 ///   6 s, v prvých 10 s po spustení Domova až do ich konca) Domov neodpovedá.
 /// - **Strážca prehrávača:** po riadku `FILM_VYSLEDOK` KLÍČ pošle `ZIJES`; bez `ZIJEM` do 5 s po chybe (20 s po
 ///   bežnom konci – prepnutie stanice otvára ďalšiu cez sieť) a bez nového filmu (`FILM verzia=`) Domov nekreslí.
+///   H51b: po `FILM_OTVARA najviac_s=<n>` (prepnutie stanice) až n + 5 s, najviac 35 s.
 #[derive(Debug)]
 struct PoistkaDomova {
     spusteny: Instant,
@@ -3297,6 +3302,19 @@ impl PoistkaDomova {
             let lehota = if r.contains(" stav=chyba") { LEHOTA_PO_CHYBE } else { LEHOTA_PO_FILME };
             self.film = Some(Otazka { od: teraz, do_: teraz + lehota });
             true
+        } else if let Some(z) = r.strip_prefix("FILM_OTVARA ") {
+            // H51b: prehrávač otvára ďalšiu stanicu (prepnutie) – čakajúca otázka po konci prehrávania počká na
+            // otvorenie (najviac `OTVORENIE` prúdu) a rezervu; bez čakajúcej otázky nič
+            if let Some(o) = self.film.as_mut() {
+                let najviac = z
+                    .split_whitespace()
+                    .find_map(|p| p.strip_prefix("najviac_s="))
+                    .and_then(|n| n.parse().ok())
+                    .map_or(Duration::ZERO, Duration::from_secs)
+                    .min(crate::prehravac_prud::OTVORENIE);
+                o.do_ = o.do_.max(teraz + najviac + REZERVA_OTVARANIA);
+            }
+            false
         } else {
             false
         }
@@ -3425,6 +3443,8 @@ enum RiadokDomova<'a> {
     Prehravanie(bool),
     /// H43: odpoveď na `ZIJES` (nejde do záznamu)
     Zijem,
+    /// H51b: znamenie prehrávača pre poistku (`TV FILM_OTVARA …`) – nejde do záznamu
+    LenPoistke,
     /// H37: dlaždica aplikácie hybridu – Domov končí, spustiť hybrid (jazyk Domova)
     Hybrid(&'a str),
     /// ostatné – do záznamu
@@ -3437,6 +3457,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
+        t if t.starts_with("TV FILM_OTVARA ") => RiadokDomova::LenPoistke,
         t => match t.strip_prefix(RIADOK_HYBRID).and_then(|j| j.strip_prefix(' ')) {
             Some(j) if !j.trim().is_empty() => RiadokDomova::Hybrid(j.trim()),
             _ => RiadokDomova::Zaznam(r),
@@ -3503,7 +3524,7 @@ impl RiadenieTv {
                             match riadok_domova(&r) {
                                 RiadokDomova::Vypnut => self.vypnut = true,
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,
-                                RiadokDomova::Zijem => {}
+                                RiadokDomova::Zijem | RiadokDomova::LenPoistke => {}
                                 RiadokDomova::Hybrid(j) => self.hybrid = Some((j.to_string(), teraz)),
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
@@ -3824,6 +3845,12 @@ mod skusky {
     fn poistka_prehravaca() {
         assert!(chyba_prehravaca("FILM_CHYBA dekodér: Invalid argument (os error 22)"));
         assert!(!chyba_prehravaca("FILM_ZVUK kodek=aac ramcov=0"));
+        // H51b: nefatálne chyby prehrávača film nezastavia – len do záznamu
+        for r in
+            ["FILM_UPOZORNENIE OSD: Permission denied (os error 13)", "FILM_UPOZORNENIE titulky: zlý súbor"]
+        {
+            assert!(!chyba_prehravaca(r) && riadok_prehravaca_do_zaznamu(r), "{r}");
+        }
         // termín poistky: bez Stop sa čaká bez obmedzenia, po Stop najviac POISTKA_PREHRAVACA
         let (tx, rx) = mpsc::channel::<Vstup>();
         let t0 = Instant::now() - POISTKA_PREHRAVACA;
@@ -4178,6 +4205,35 @@ mod skusky {
         // bez novej stanice a bez odpovede – obnova po 20 s
         assert!(p.riadok("TV FILM_VYSLEDOK cas_s=10.0 stav=ok", t0));
         assert_eq!(p.krok(s(20_000)), Some(Zlyhanie { sekund: 20, dovod: "po konci prehrávania" }));
+    }
+
+    /// H51b: prepnutie stanice – prehrávač po `FILM_VYSLEDOK … stav=ok` otvára ďalšiu (`FILM_OTVARA`, najviac 30 s):
+    /// pomalá stanica (otvorená po 28 s) Domov neobnoví; zaseknutý Domov sa obnoví najneskôr po 35 s.
+    #[test]
+    fn strazca_prehravaca_pomala_stanica_h51b() {
+        let (mut p, t0) = poistka_po_rozbehu();
+        let s = |ms: u64| t0 + Duration::from_millis(ms);
+        let otvara = format!("TV {}", crate::prehravac_prud::riadok_otvarania());
+        // pomalá stanica: otvorená po 28 s (predtým obnova po 20 s)
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=300.0 stav=ok", t0));
+        assert!(!p.riadok(&otvara, s(10)), "znamenie otvárania – bez otázky ZIJES");
+        assert_eq!(p.krok(s(20_000)), None);
+        assert_eq!(p.krok(s(34_000)), None);
+        assert!(!p.riadok("TV FILM verzia=1 subor=prud kontajner=MPEG-TS", s(28_000)), "stanica hrá");
+        assert_eq!(p.krok(s(120_000)), None);
+        // stanica sa neotvorila a Domov neodpovedá – obnova po 35 s (otvorenie 30 s + rezerva 5 s)
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=40.0 stav=ok", t0));
+        assert!(!p.riadok(&otvara, s(10)));
+        assert_eq!(p.krok(s(35_009)), None);
+        assert_eq!(p.krok(s(35_010)), Some(Zlyhanie { sekund: 35, dovod: "po konci prehrávania" }));
+        // väčšie číslo než otváranie prúdu sa oreže (najviac 35 s); bez čakajúcej otázky znamenie nič nezmení
+        assert!(p.riadok("TV FILM_VYSLEDOK cas_s=40.0 stav=ok", t0));
+        assert!(!p.riadok("TV FILM_OTVARA najviac_s=600", t0));
+        assert_eq!(p.krok(s(35_000)), Some(Zlyhanie { sekund: 35, dovod: "po konci prehrávania" }));
+        assert!(!p.riadok(&otvara, t0));
+        assert_eq!(p.termin(), None, "bez otázky sa nečaká");
+        // do záznamu nejde
+        assert_eq!(riadok_domova(&otvara), RiadokDomova::LenPoistke);
     }
 
     /// H51: po obnove (2 s) alebo páde (10 s) sa hlavná slučka KLÍČA prebudí na nový štart Domova; prešlý termín

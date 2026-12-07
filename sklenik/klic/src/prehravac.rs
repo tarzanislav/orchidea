@@ -24,7 +24,9 @@
 //! FILM verzia=1 subor=<meno> kontajner=<f> tok=<H264|HEVC> video=<š>x<v> fps=<x.xxx> dekoder=<ovládač> rezim=<š>x<v>@<hz> ciel=<x>,<y>,<š>x<v> monotonne=ano|nie zvuk=<popis>
 //! FILM_ZVUK zariadenie=<pcm> nastavenie=<popis> ramcov=<n> podteceni=<n> oneskorenie_ms=<najviac>
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
-//! FILM_CHYBA <text>
+//! FILM_CHYBA <text>              (prehrávanie skončilo – hostiteľ zastaví a vráti obrazovku)
+//! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
+//! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
 //! ```
 //!
@@ -354,6 +356,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
             let r = String::from_utf8_lossy(&bajty).trim_end_matches(['\n', '\r']).to_string();
             if r.starts_with("S3_TITULKY_SUBOR") {
                 let Some((id, dlzka)) = lyra_prud::s3::titulky_z_riadku(&r) else {
+                    // H51b: ostáva FILM_CHYBA (fatálna) – vstup príkazov končí, prehrávač by už Stop neprečítal
                     println!("FILM_CHYBA titulky: zlá hlavička súboru");
                     break; // dĺžka neznáma – zvyšok vstupu by sa čítal ako súbor
                 };
@@ -366,7 +369,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                     Ok(obsah) => {
                         let _ = tx_titulky.send(crate::prehravac_s3::SuborTitulkov { id, obsah });
                     }
-                    Err(e) => println!("FILM_CHYBA titulky: {e}"),
+                    // H51b: zlý súbor titulkov – film hrá ďalej (predtým ho Domov po FILM_CHYBA zastavil)
+                    Err(e) => println!("FILM_UPOZORNENIE titulky: {e}"),
                 }
                 continue;
             }
@@ -379,7 +383,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                     Some(c) => {
                         let _ = tx_cisla.send(c);
                     }
-                    None => println!("FILM_CHYBA prúd: zlý riadok PRUD_CISLO"),
+                    None => println!("FILM_UPOZORNENIE prúd: zlý riadok PRUD_CISLO"), // H51b: stanica hrá ďalej
                 }
                 continue;
             }
@@ -391,7 +395,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
                     continue;
                 }
                 lyra_prud::RiadokUlohy::Chyba(e) => {
-                    println!("FILM_CHYBA prúd: úloha: {e}");
+                    println!("FILM_UPOZORNENIE prúd: úloha: {e}"); // H51b: hrá doterajšia stanica
                     continue;
                 }
             }
@@ -470,6 +474,8 @@ fn prehraj_stanice(
         let zastavene = Cell::new(false);
         // H51: iný príkaz prijatý počas otvárania (pauza) – dostane ho prvé kolo prehrávania
         let odlozeny: Cell<Option<Prikaz>> = Cell::new(None);
+        // H51b: znamenie pre poistku KLÍČA – otváranie stanice smie trvať až 30 s (pri prepnutí po FILM_VYSLEDOK)
+        vypis(&crate::prehravac_prud::riadok_otvarania());
         let pokyn = || {
             let bez_dalsej = dalsia.borrow().is_none();
             if bez_dalsej && let Ok(n) = ulohy.try_recv() {
@@ -1838,9 +1844,11 @@ mod skusky {
         let (kod, riadky) =
             koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač po chybe stanice skončil sám");
         assert_eq!(kod, 1);
-        assert_eq!(riadky.len(), 2, "{riadky:?}");
-        assert!(riadky[0].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
-        assert!(riadky[1].starts_with("FILM_VYSLEDOK ") && riadky[1].ends_with(" stav=chyba"), "{riadky:?}");
+        assert_eq!(riadky.len(), 3, "{riadky:?}");
+        // H51b: znamenie otvárania pre poistku KLÍČA pred každou stanicou
+        assert_eq!(riadky[0], "FILM_OTVARA najviac_s=30");
+        assert!(riadky[1].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
+        assert!(riadky[2].starts_with("FILM_VYSLEDOK ") && riadky[2].ends_with(" stav=chyba"), "{riadky:?}");
     }
 
     /// H51: `STOP` počas otvárania stanice (DNS, prvé bajty) ukončí prehrávač do 1 s – bez `FILM_CHYBA` (Domov by
@@ -1857,8 +1865,9 @@ mod skusky {
         let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(5)).expect("Stop prerušil otváranie");
         assert!(t.elapsed() < Duration::from_secs(1), "Stop → koniec {:?}", t.elapsed());
         assert_eq!(kod, 0);
-        assert_eq!(riadky.len(), 1, "{riadky:?}");
-        assert!(riadky[0].starts_with("FILM_VYSLEDOK ") && riadky[0].ends_with(" stav=ok"), "{riadky:?}");
+        assert_eq!(riadky.len(), 2, "{riadky:?}");
+        assert!(riadky[0].starts_with("FILM_OTVARA "), "{riadky:?}");
+        assert!(riadky[1].starts_with("FILM_VYSLEDOK ") && riadky[1].ends_with(" stav=ok"), "{riadky:?}");
     }
 
     /// H51: prepnutie stanice (CH+) počas otvárania – prvá skončí bez `FILM_CHYBA`, hrá sa ďalšia; keď aj tá zlyhá
@@ -1871,9 +1880,12 @@ mod skusky {
         ulohy.send(lyra_prud::UlohaPrudu::nova(ODMIETNUTA, Vec::new())).unwrap();
         let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač skončil");
         assert_eq!(kod, 1);
-        assert_eq!(riadky.len(), 3, "{riadky:?}");
-        assert!(riadky[0].starts_with("FILM_VYSLEDOK ") && riadky[0].ends_with(" stav=ok"), "{riadky:?}");
-        assert!(riadky[1].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
-        assert!(riadky[2].ends_with(" stav=chyba"), "{riadky:?}");
+        assert_eq!(riadky.len(), 5, "{riadky:?}");
+        assert!(riadky[0].starts_with("FILM_OTVARA "), "{riadky:?}");
+        assert!(riadky[1].starts_with("FILM_VYSLEDOK ") && riadky[1].ends_with(" stav=ok"), "{riadky:?}");
+        // H51b: po konci prvej stanice (prepnutie) znamenie otvárania ďalšej – poistka KLÍČA počká až 35 s
+        assert!(riadky[2].starts_with("FILM_OTVARA "), "{riadky:?}");
+        assert!(riadky[3].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
+        assert!(riadky[4].ends_with(" stav=chyba"), "{riadky:?}");
     }
 }
