@@ -144,16 +144,17 @@ pub fn predikcia_jasu<P: Rovina + ?Sized>(
     krok: usize,
 ) {
     match w {
-        16 => jas_w::<P, 16>(r, x0, y0, mv, h, out, krok),
-        8 => jas_w::<P, 8>(r, x0, y0, mv, h, out, krok),
-        4 => jas_w::<P, 4>(r, x0, y0, mv, h, out, krok),
+        16 => jas_w::<P, 16, 22, 17>(r, x0, y0, mv, h, out, krok),
+        8 => jas_w::<P, 8, 14, 9>(r, x0, y0, mv, h, out, krok),
+        4 => jas_w::<P, 4, 10, 5>(r, x0, y0, mv, h, out, krok),
         _ => jas_obecne(r, x0, y0, mv, w, h, out, krok),
     }
 }
 
-/// Predikcia jasu s pevnou šírkou `W` (16, 8 alebo 4) – výpočet ten istý ako [`jas_obecne`].
+/// Predikcia jasu s pevnou šírkou `W` (16, 8 alebo 4) – výpočet ten istý ako [`jas_obecne`]. `G` = W + 6 (šírka
+/// okna), `H` = W + 1 (stĺpce h); medzivýsledky sa počítajú (a pamäť nuluje) len pre roviny, ktoré poloha potrebuje.
 #[allow(clippy::needless_range_loop)]
-fn jas_w<P: Rovina + ?Sized, const W: usize>(
+fn jas_w<P: Rovina + ?Sized, const W: usize, const G: usize, const H: usize>(
     r: &P,
     x0: i32,
     y0: i32,
@@ -169,79 +170,114 @@ fn jas_w<P: Rovina + ?Sized, const W: usize>(
         return;
     }
     // okno G v 16 bitoch: riadky −2 … h + 2, stĺpce −2 … W + 3 (index posunutý o 2)
-    let mut g = [[0i16; N + 6]; N + 5];
+    let mut g = [[0i16; G]; N + 5];
     nacitaj(r, xi - 2, yi - 2, W + 6, h + 5, &mut g);
-    let treba_j = fx == 2 || (fy == 2 && fx != 0);
-    let treba_b = fx != 0 && !(fx == 2 && fy == 2);
+    // potrebné roviny: b pri fx ≠ 0 a fy ≠ 2, h pri fy ≠ 0 a fx ≠ 2, j pri polovici v oboch smeroch alebo
+    // polovici v jednom a štvrtine v druhom
+    let treba_b = fx != 0 && fy != 2;
     let treba_h = fy != 0 && fx != 2;
-    // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 (−2550 … 10710), bc = b orezané na 0–255
-    let mut b1 = [[0i16; N]; N + 5];
-    let mut bc = [[0i16; N]; N + 5];
-    if treba_b || treba_j {
-        let (r0, r1) = if treba_j { (0, h + 5) } else { (2, h + 3) };
-        for rr in r0..r1 {
-            let (s, d, dc) = (&g[rr], &mut b1[rr], &mut bc[rr]);
+    let treba_j = (fx == 2 && fy != 0) || (fy == 2 && fx != 0);
+    let vodorovne = |rr: usize, c: usize| {
+        let s = &g[rr];
+        filter16(s[c], s[c + 1], s[c + 2], s[c + 3], s[c + 4], s[c + 5])
+    };
+    // b1: vodorovný medzivýsledok (8-241) v riadkoch −2 … h + 2 (−2550 … 10710) – len pre j
+    let b1_pam;
+    let b1 = if treba_j {
+        let mut b1 = [[0i16; W]; N + 5];
+        for rr in 0..h + 5 {
             for c in 0..W {
-                let v = filter16(s[c], s[c + 1], s[c + 2], s[c + 3], s[c + 4], s[c + 5]);
-                d[c] = v;
-                dc[c] = ((v + 16) >> 5).clamp(0, 255);
+                b1[rr][c] = vodorovne(rr, c);
             }
         }
-    }
+        b1_pam = b1;
+        Some(&b1_pam)
+    } else {
+        None
+    };
+    // b orezané na 0–255 v riadkoch 0 … h (index + 2)
+    let bc_pam;
+    let bc = if treba_b {
+        let mut bc = [[0i16; W]; N + 5];
+        for rr in 2..h + 3 {
+            for c in 0..W {
+                let v = match b1 {
+                    Some(b1) => b1[rr][c],
+                    None => vodorovne(rr, c),
+                };
+                bc[rr][c] = ((v + 16) >> 5).clamp(0, 255);
+            }
+        }
+        bc_pam = bc;
+        Some(&bc_pam)
+    } else {
+        None
+    };
     // h: zvislá polovica (8-242) v stĺpcoch 0 … W (stĺpec W pre m), orezaná na 0–255
-    let mut hh = [[0i16; N + 1]; N];
-    if treba_h {
+    let hh_pam;
+    let hh = if treba_h {
+        let mut hh = [[0i16; H]; N];
         for rr in 0..h {
             let (g0, g1, g2, g3, g4, g5) =
                 (&g[rr], &g[rr + 1], &g[rr + 2], &g[rr + 3], &g[rr + 4], &g[rr + 5]);
             let d = &mut hh[rr];
-            for c in 0..W + 1 {
+            for c in 0..H {
                 let v = filter16(g0[c + 2], g1[c + 2], g2[c + 2], g3[c + 2], g4[c + 2], g5[c + 2]);
                 d[c] = ((v + 16) >> 5).clamp(0, 255);
             }
         }
-    }
+        hh_pam = hh;
+        Some(&hh_pam)
+    } else {
+        None
+    };
     // j: zvislý filter medzivýsledkov b1 (8-244) v 32 bitoch, orezaný na 0–255
-    let mut jj = [[0i16; N]; N];
-    if treba_j {
-        for y in 0..h {
-            let (c0, c1, c2, c3, c4, c5) =
-                (&b1[y], &b1[y + 1], &b1[y + 2], &b1[y + 3], &b1[y + 4], &b1[y + 5]);
-            let d = &mut jj[y];
-            for x in 0..W {
-                let v = filter(
-                    i32::from(c0[x]),
-                    i32::from(c1[x]),
-                    i32::from(c2[x]),
-                    i32::from(c3[x]),
-                    i32::from(c4[x]),
-                    i32::from(c5[x]),
-                );
-                d[x] = orez8((v + 512) >> 10) as i16;
+    let jj_pam;
+    let jj = match b1 {
+        Some(b1) => {
+            let mut jj = [[0i16; W]; N];
+            for y in 0..h {
+                let (c0, c1, c2, c3, c4, c5) =
+                    (&b1[y], &b1[y + 1], &b1[y + 2], &b1[y + 3], &b1[y + 4], &b1[y + 5]);
+                let d = &mut jj[y];
+                for x in 0..W {
+                    let v = filter(
+                        i32::from(c0[x]),
+                        i32::from(c1[x]),
+                        i32::from(c2[x]),
+                        i32::from(c3[x]),
+                        i32::from(c4[x]),
+                        i32::from(c5[x]),
+                    );
+                    d[x] = orez8((v + 512) >> 10) as i16;
+                }
             }
+            jj_pam = jj;
+            Some(&jj_pam)
         }
-    }
+        None => None,
+    };
     // roviny s posunom: G = g(y, x), H = g(y, x + 1), M = g(y + 1, x); b(y, x), s = b(y + 1, x); h, m = h(y, x + 1)
     let (gg, gh, gm) = ((&g[..], 2, 2), (&g[..], 2, 3), (&g[..], 3, 2));
-    let (b0, s1) = ((&bc[..], 2, 0), (&bc[..], 3, 0));
-    let (h0, m1) = ((&hh[..], 0, 0), (&hh[..], 0, 1));
-    let j0 = (&jj[..], 0, 0);
+    let b = |r: usize| (&bc.expect("rovina b")[..], r, 0);
+    let hv = |c: usize| (&hh.expect("rovina h")[..], 0, c);
+    let j0 = || (&jj.expect("rovina j")[..], 0, 0);
     match (fx, fy) {
-        (0, 1) => spoj2::<W, _, _>(out, krok, h, gg, h0),
-        (0, 2) => spoj1::<W, _>(out, krok, h, h0),
-        (0, 3) => spoj2::<W, _, _>(out, krok, h, gm, h0),
-        (1, 0) => spoj2::<W, _, _>(out, krok, h, gg, b0),
-        (2, 0) => spoj1::<W, _>(out, krok, h, b0),
-        (3, 0) => spoj2::<W, _, _>(out, krok, h, gh, b0),
-        (1, 1) => spoj2::<W, _, _>(out, krok, h, b0, h0),
-        (3, 1) => spoj2::<W, _, _>(out, krok, h, b0, m1),
-        (1, 3) => spoj2::<W, _, _>(out, krok, h, h0, s1),
-        (3, 3) => spoj2::<W, _, _>(out, krok, h, m1, s1),
-        (2, 1) => spoj2::<W, _, _>(out, krok, h, b0, j0),
-        (2, 3) => spoj2::<W, _, _>(out, krok, h, j0, s1),
-        (1, 2) => spoj2::<W, _, _>(out, krok, h, h0, j0),
-        (3, 2) => spoj2::<W, _, _>(out, krok, h, j0, m1),
-        _ => spoj1::<W, _>(out, krok, h, j0),
+        (0, 1) => spoj2::<W, _, _>(out, krok, h, gg, hv(0)),
+        (0, 2) => spoj1::<W, _>(out, krok, h, hv(0)),
+        (0, 3) => spoj2::<W, _, _>(out, krok, h, gm, hv(0)),
+        (1, 0) => spoj2::<W, _, _>(out, krok, h, gg, b(2)),
+        (2, 0) => spoj1::<W, _>(out, krok, h, b(2)),
+        (3, 0) => spoj2::<W, _, _>(out, krok, h, gh, b(2)),
+        (1, 1) => spoj2::<W, _, _>(out, krok, h, b(2), hv(0)),
+        (3, 1) => spoj2::<W, _, _>(out, krok, h, b(2), hv(1)),
+        (1, 3) => spoj2::<W, _, _>(out, krok, h, hv(0), b(3)),
+        (3, 3) => spoj2::<W, _, _>(out, krok, h, hv(1), b(3)),
+        (2, 1) => spoj2::<W, _, _>(out, krok, h, b(2), j0()),
+        (2, 3) => spoj2::<W, _, _>(out, krok, h, j0(), b(3)),
+        (1, 2) => spoj2::<W, _, _>(out, krok, h, hv(0), j0()),
+        (3, 2) => spoj2::<W, _, _>(out, krok, h, j0(), hv(1)),
+        _ => spoj1::<W, _>(out, krok, h, j0()),
     }
 }
 
