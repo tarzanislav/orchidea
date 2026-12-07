@@ -321,9 +321,9 @@
       "posudenie_charty": "otvorené normové dáta (protokol X11, Unicode) bez vojenského účelu; žiadny cudzí kód – rozbor XKB a prevod znakov je vlastný"
     },
     {
-      "meno": "rozhodcovia okna pre Linux v CI: weston (kompozitor Wayland bez obrazovky, weston-screenshooter) a libxkbcommon (xkbcli, knižnica cez ctypes)",
+      "meno": "rozhodcovia okna pre Linux v CI: weston (kompozitor Wayland bez obrazovky, weston-screenshooter), sway (kompozitor wlroots bez obrazovky – zlomková mierka) a libxkbcommon (xkbcli, knižnica cez ctypes)",
       "trieda": "B",
-      "licencia": "MIT (weston, libxkbcommon)",
+      "licencia": "MIT (weston, sway, libxkbcommon)",
       "kde": "len v CI (úloha pohlad-okno-linux) a v nástroji pohlad/nastroje/over_klavesnicu.py – program ich nepoužíva",
       "ucel": "nezávislé overenie: okno sa ukáže v skutočnom kompozitore (samotest, snímka obrazovky) a rozbor rozložení XKB dá rovnaké symboly a znaky ako libxkbcommon",
       "posudenie_charty": "slobodné nástroje bez vojenského účelu, len na skúšky"
