@@ -2811,6 +2811,10 @@ fn vykonaj_s3(
             if let Some(r) = relacia.as_mut()
                 && let Some(k) = r.kresli(vz)
             {
+                // H71: pohyb, ktorý kreslí celé – dôvod do riadku merania odozvy (posun radov, nová strana)
+                if let Some(m) = r.vezmi_dovod_celeho() {
+                    o.meno = m;
+                }
                 o.prenes(&k);
                 r.vrat_kreslic(k);
             }
@@ -2818,6 +2822,7 @@ fn vykonaj_s3(
         // H57-3: pohyb na domove a v knižnici – len zmenené časti (meranie „TV vstup (S3, oblasť)“); keď ich
         // relácia nedá alebo je na obraze ešte Domov TV, celé kreslenie
         crate::s3::KrokS3::KresliOblast { casti } => {
+            let domov_tv = o.domov_na_obrazovke;
             let casti = if o.domov_na_obrazovke {
                 None
             } else {
@@ -2833,6 +2838,10 @@ fn vykonaj_s3(
             } else if let Some(r) = relacia.as_mut()
                 && let Some(k) = r.kresli(vz)
             {
+                // H71: prečo výrez nešiel – do riadku merania odozvy
+                let dovod = r.vezmi_dovod_celeho();
+                o.meno =
+                    if domov_tv { "S3, celé – Domov TV na obraze" } else { dovod.unwrap_or("S3, celé") };
                 o.prenes(&k);
                 // H62: obraz na televízore si drží relácia (výrezy, návrat zo zásobníka)
                 r.vrat_kreslic(k);

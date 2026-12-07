@@ -4198,6 +4198,9 @@ pub struct RelaciaS3 {
     /// plátna, výška, body po riadkoch); časť, ktorá pod pás siaha, sa smie preniesť len za ním, ak sa obsah
     /// pod pásom nezmenil
     obsah_pod_menu: Option<(usize, usize, Vec<u32>)>,
+    /// H71: prečo pohyb kreslí celú obrazovku (posun radov, nová strana, zamerané menu, iný obsah pod pásom
+    /// menu) – hostiteľ ho dá do riadku merania odozvy namiesto „S3“ ([`RelaciaS3::vezmi_dovod_celeho`])
+    dovod_celeho: std::cell::Cell<Option<&'static str>>,
     /// H57-6 (C c3e3007): kreslič na celé kreslenie a výrezy – plátno aj písmo sa znova použijú
     kreslic: Option<orchidea_vzhlad::kreslic::Kreslic>,
     /// H62: obraz na televízore (po celom kreslení ho hostiteľ vráti – [`RelaciaS3::vrat_kreslic`]; výrezy a pás
@@ -4304,6 +4307,7 @@ impl RelaciaS3 {
                 cakaju_nastavenia: false,
                 pas_menu: None,
                 obsah_pod_menu: None,
+                dovod_celeho: std::cell::Cell::new(None),
                 kreslic: None,
                 obraz: None,
                 obraz_meta: None,
@@ -4530,6 +4534,13 @@ impl RelaciaS3 {
         self.obraz_meta = self.cakajuci_meta.take();
     }
 
+    /// **H71:** prečo posledný pohyb kreslil celú obrazovku (napr. „S3, celé – posun radov“) – raz, potom `None`.
+    /// Hostiteľ ho dá do riadku merania odozvy klávesu (`TV vstup (…)`) – na krabičke sa tak zmeria, ktoré pohyby
+    /// ešte kreslia celé a prečo.
+    pub fn vezmi_dovod_celeho(&self) -> Option<&'static str> {
+        self.dovod_celeho.take()
+    }
+
     /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
     fn verzia_obrazovky(&self) -> Option<u64> {
         match &self.obrazovka {
@@ -4567,8 +4578,15 @@ impl RelaciaS3 {
         casti: &[orchidea_tv::navigacia::Obdlznik],
     ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
         if self.menu.v_menu() || self.menu.oblast().w >= 1920.0 || casti.is_empty() {
+            self.dovod_celeho.set(Some(if self.menu.v_menu() {
+                "S3, celé – zamerané menu"
+            } else {
+                "S3, celé – menu nad obsahom"
+            }));
             return None;
         }
+        // H71: bez obsahu pod pásom menu (prvé kreslenie) – celé
+        self.dovod_celeho.set(Some("S3, celé – bez obsahu pod menu"));
         // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: šírka + 40) – a ten sa pri pohybe
         // nemení. Časť, ktorá pod pás siaha (pás nadpisu radu cez celú šírku, tieň prvej karty), sa nakreslí od
         // ľavého okraja; ak sa jej obsah pod pásom nezmenil (porovnanie s obsahom z posledného celého kreslenia),
@@ -4598,6 +4616,8 @@ impl RelaciaS3 {
         };
         self.kreslic = Some(kr);
         let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
+        // H71: odtiaľ `None` = časť pod pásom menu sa zmenila (posun radu, tieň prvej karty)
+        self.dovod_celeho.set(Some("S3, celé – iný obsah pod menu"));
         let mut vysledok = Vec::with_capacity(vyrezy.len());
         for (r, p) in vyrezy {
             let x0 = (r.x * m).round().max(0.0) as usize;
@@ -4630,6 +4650,7 @@ impl RelaciaS3 {
             let r2 = orchidea_tv::navigacia::Obdlznik::novy((x0 + pod) as f32 / m, r.y, w as f32 / m, r.h);
             vysledok.push((r2, o));
         }
+        self.dovod_celeho.set(None);
         // H62: výrezy aj do obrazu na televízore – ten potom zodpovedá aktuálnej verzii obrazovky
         if self.obraz_meta.is_some() {
             for (r, p) in &vysledok {
@@ -5094,7 +5115,17 @@ impl RelaciaS3 {
                     || v.prikazy
                         .iter()
                         .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
-                v.krok = if strana { KrokS3::Kresli } else { KrokS3::KresliOblast { casti } };
+                // H71: posun radov (oblasť cez celú obrazovku) – rovno celé kreslenie: výrez celej obrazovky by sa
+                // nakreslil a pri inom obsahu pod pásom menu zahodil (na 02 tak dvakrát celé kreslenie)
+                let cela = casti.iter().any(|c| c.x <= 0.0 && c.y <= 0.0 && c.w >= 1920.0 && c.h >= 1080.0);
+                self.dovod_celeho.set(if strana {
+                    Some("S3, celé – nová strana")
+                } else if cela {
+                    Some("S3, celé – posun radov")
+                } else {
+                    None
+                });
+                v.krok = if strana || cela { KrokS3::Kresli } else { KrokS3::KresliOblast { casti } };
                 return v;
             }
         }
@@ -9517,6 +9548,40 @@ mod skusky {
         assert!(pamat.citaj().is_none() && nacitaj_domov(&m).unwrap().is_none());
         drop(tx);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// H71 (pohyby v S3): posun radov domova kreslí rovno celú obrazovku (nie výrez celej obrazovky, ktorý by sa
+    /// pri inom obsahu pod pásom menu zahodil a kreslil znova) a dôvod ide hostiteľovi do merania odozvy; pohyb
+    /// v rade bez posunu ostáva výrez.
+    #[test]
+    fn h71_posun_radov_rovno_cele() {
+        let d = lyra_s3::typy::rozober_domov(domov_vlastnika("x", "Prvý film").as_bytes()).unwrap();
+        let u = UlozenyDomov { domov: d, obsah: 0, od: Instant::now(), zdroj: ZdrojDomova::Karta };
+        let vz = vzhlad();
+        let (mut r, v) = RelaciaS3::nova_z_pamate(stupnica(), 1.0, Some(u), None);
+        assert_eq!(v.krok, KrokS3::Kresli);
+        let k = r.kresli(&vz).expect("obraz");
+        r.vrat_kreslic(k);
+        let v = r.kluc(orchidea_tv::Kluc::Vpravo);
+        assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
+        assert_eq!(r.vezmi_dovod_celeho(), None, "pohyb v rade bez posunu – výrez");
+        let mut posun = false;
+        for _ in 0..5 {
+            let v = r.kluc(orchidea_tv::Kluc::Dole);
+            if v.krok == KrokS3::Nic {
+                break;
+            }
+            if v.krok == KrokS3::Kresli {
+                assert_eq!(r.vezmi_dovod_celeho(), Some("S3, celé – posun radov"));
+                assert_eq!(r.vezmi_dovod_celeho(), None, "dôvod len raz");
+                posun = true;
+                let k = r.kresli(&vz).expect("obraz");
+                r.vrat_kreslic(k);
+            } else {
+                assert!(matches!(v.krok, KrokS3::KresliOblast { .. }), "{:?}", v.krok);
+            }
+        }
+        assert!(posun, "5 radov sa na obrazovku nezmestí – aspoň jeden posun");
     }
 
     /// H71: rozpis času cez skutočnú sieť (vlastný server HTTP/1.1 na 127.0.0.1 s trvalým spojením): druhá
