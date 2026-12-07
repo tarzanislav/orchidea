@@ -412,3 +412,27 @@ fn prekreslenie_len_zmien() {
         }
     }
 }
+
+/// H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania je v skupine O systéme pod posledným riadkom
+/// a pri jeho zameraní je celá na obrazovke (každá veľkosť písma, každý jazyk; anglická veta vždy).
+#[test]
+fn veta_tmdb_v_o_systeme() {
+    for vp in VelkostPisma::VSETKY {
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+        for j in Jazyk::VSETKY {
+            let mut n = NastaveniaSystemu::nove(st, udaje(true));
+            k(&mut n, Kluc::Koniec);
+            let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: j };
+            merat_kontrast(true);
+            let mut kr = n.kresli(&v, 1.0);
+            merat_kontrast(false);
+            let texty: String =
+                kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>().join(" ");
+            assert!(
+                texty.contains("This product uses the TMDB API but is not endorsed or certified by TMDB."),
+                "{vp:?} {j:?}: veta TMDB nie je na obrazovke: …{}",
+                &texty[texty.len().saturating_sub(200)..]
+            );
+        }
+    }
+}

@@ -601,6 +601,12 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.krabicka", "Krabička", "Krabička", "Box"),
     ("nastavenia.teplota", "Teplota procesoru", "Teplota procesora", "Processor temperature"),
     (
+        "nastavenia.tmdb",
+        "Tento produkt používá rozhraní TMDB, ale TMDB ho neschvaluje ani necertifikuje. (This product uses the TMDB API but is not endorsed or certified by TMDB.)",
+        "Tento produkt používa rozhranie TMDB, ale TMDB ho neschvaľuje ani necertifikuje. (This product uses the TMDB API but is not endorsed or certified by TMDB.)",
+        "This product uses the TMDB API but is not endorsed or certified by TMDB.",
+    ),
+    (
         "nastavenia.potvrdenie.otazka",
         "Ponechat toto rozlišení?",
         "Ponechať toto rozlíšenie?",

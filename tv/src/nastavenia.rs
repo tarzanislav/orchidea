@@ -31,7 +31,7 @@ use orchidea_lokalizacia::{KalendarMien, cislo, datum_cislami};
 use orchidea_pismo::{DOLE, HORE, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{R_VELKE, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
-use orchidea_vzhlad::prvky_tv::{self, PozadieDomova};
+use orchidea_vzhlad::prvky_tv::{self, PozadieDomova, rozstup_riadkov};
 
 const W: f32 = 1920.0;
 const H: f32 = 1080.0;
@@ -234,11 +234,16 @@ impl RiadokSystemu {
     }
 }
 
+/// Najviac riadkov poznámky pod skupinou.
+const RIADKOV_POZNAMKY: usize = 4;
+
 /// Prvok na obrazovke: nadpis skupiny alebo riadok.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Prvok {
     Nadpis(&'static str),
     Riadok(RiadokSystemu),
+    /// Poznámka pod skupinou (nedá sa zamerať) – kľúč textu; napr. uvedenie zdroja údajov o filmoch.
+    Poznamka(&'static str),
 }
 
 /// Čo je otvorené nad zoznamom.
@@ -340,7 +345,7 @@ impl NastaveniaSystemu {
             .iter()
             .filter_map(|p| match p {
                 Prvok::Riadok(r) => Some(*r),
-                Prvok::Nadpis(_) => None,
+                Prvok::Nadpis(_) | Prvok::Poznamka(_) => None,
             })
             .collect()
     }
@@ -386,6 +391,8 @@ impl NastaveniaSystemu {
         if u.teplota_c.is_some() {
             p.push(Prvok::Riadok(R::Teplota));
         }
+        // H64 (A 7488953200): podmienky TMDB – veta o použití rozhrania (plagáty a údaje o filmoch)
+        p.push(Prvok::Poznamka("nastavenia.tmdb"));
         self.prvky = p;
         self.zamerany = predtym
             .and_then(|r| self.prvky.iter().position(|x| *x == Prvok::Riadok(r)))
@@ -409,6 +416,12 @@ impl NastaveniaSystemu {
     fn vyska_nadpisu(&self) -> f32 {
         let st = &self.stupnica;
         (HORE - DOLE) * st.popis.velkost + st.rozmer(40.0)
+    }
+
+    /// Poznámka: najviac [`RIADKOV_POZNAMKY`] riadkov popisu pod sebou.
+    fn vyska_poznamky(&self) -> f32 {
+        let st = &self.stupnica;
+        st.rozmer(16.0) + RIADKOV_POZNAMKY as f32 * rozstup_riadkov(st.popis)
     }
 
     /// H41: riadkov na obrazovke (strana pri CH± / Page Up / Page Down) – bez nadpisov skupín, najmenej 1.
@@ -440,13 +453,14 @@ impl NastaveniaSystemu {
             let h = match p {
                 Prvok::Nadpis(_) => self.vyska_nadpisu(),
                 Prvok::Riadok(_) => self.vyska_riadku(),
+                Prvok::Poznamka(_) => self.vyska_poznamky(),
             };
             if j == i {
                 return Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), h);
             }
             y += h + match p {
                 Prvok::Riadok(_) => self.stupnica.rozmer(8.0),
-                Prvok::Nadpis(_) => 0.0,
+                Prvok::Nadpis(_) | Prvok::Poznamka(_) => 0.0,
             };
         }
         Obdlznik::novy(TV_OKRAJ_X, y, self.sirka(), 0.0)
@@ -466,10 +480,21 @@ impl NastaveniaSystemu {
             o.y
         };
         let dole = H - TV_OKRAJ_Y - 8.0;
+        // poznámky hneď pod zameraným riadkom (posledným v zozname) sa ukážu s ním, ak sa zmestia
+        let mut spodok = o.y + o.h;
+        for i in self.zamerany + 1..self.prvky.len() {
+            if !matches!(self.prvky[i], Prvok::Poznamka(_)) {
+                break;
+            }
+            let p = self.prvok(i);
+            if p.y + p.h - hore <= dole - self.hore() {
+                spodok = p.y + p.h;
+            }
+        }
         if hore - self.posun_y < self.hore() {
             self.posun_y = (hore - self.hore()).max(0.0);
-        } else if o.y + o.h - self.posun_y > dole {
-            self.posun_y = o.y + o.h - dole;
+        } else if spodok - self.posun_y > dole {
+            self.posun_y = spodok - dole;
         }
     }
 
@@ -783,7 +808,7 @@ impl NastaveniaSystemu {
                     .enumerate()
                     .filter_map(|(i, p)| match p {
                         Prvok::Riadok(r) => Some((i, texty::text(j, r.kluc()))),
-                        Prvok::Nadpis(_) => None,
+                        Prvok::Nadpis(_) | Prvok::Poznamka(_) => None,
                     })
                     .collect();
                 let od = riadky.iter().position(|(i, _)| *i == self.zamerany).unwrap_or(0);
@@ -841,6 +866,15 @@ impl NastaveniaSystemu {
                     }
                     let z = o.y + o.h - r(12.0) + DOLE * st.popis.velkost;
                     k.text(&skrat(&k, texty::text(j, kl), sirka, st.popis), o.x, z, st.popis, t.text_druhy);
+                }
+                Prvok::Poznamka(kl) => {
+                    let mut z = o.y + r(16.0) + HORE * st.popis.velkost;
+                    for riadok in
+                        prvky_tv::zalom(&k, texty::text(j, kl), sirka, st.popis).iter().take(RIADKOV_POZNAMKY)
+                    {
+                        k.text(riadok, o.x, z, st.popis, t.text_druhy);
+                        z += rozstup_riadkov(st.popis);
+                    }
                 }
                 Prvok::Riadok(rd) => {
                     let zamerany = i == self.zamerany && self.okno == OknoSystemu::Ziadne;
