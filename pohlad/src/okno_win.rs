@@ -482,6 +482,8 @@ fn povel_klavesu(vk: usize) -> Option<Povel> {
         0x72 => Povel::Katalog,
         0x6B | 0xBB => Povel::Priblizit,
         0x6D | 0xBD => Povel::Oddialit,
+        // Delete – presunúť fotku do koša (s potvrdením)
+        0x2E => Povel::DoKosa,
         _ => return None,
     })
 }

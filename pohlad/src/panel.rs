@@ -520,6 +520,7 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
     ("", "Hodnotenie a kľúčové slová – do súboru XMP vedľa fotky (foto.jpg.xmp), fotka sa nemení"),
     ("Ctrl+1 … Ctrl+5, Ctrl+0", "hviezdičky (aj kliknutím); Ctrl+0 zruší hodnotenie"),
     ("Ctrl+−", "odmietnuť fotku (hodnotenie −1); v katalógu hľadať „odmietnute“"),
+    ("Delete", "presunúť fotku do koša (s potvrdením, aj súbor XMP vedľa nej)"),
     ("Ctrl+K", "pridať kľúčové slovo (Enter uloží, Esc zruší); × slovo odoberie"),
     ("", "Katalóg fotografií (Herbár) – bez importu, fotky ostanú na mieste"),
     ("F3 alebo Katalóg", "otvoriť a zavrieť katalóg; písanie hneď hľadá"),

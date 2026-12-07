@@ -21,6 +21,7 @@
 pub mod davka;
 pub mod herbar;
 pub mod klavesnica;
+pub mod kos;
 pub mod nahlady;
 pub mod nastavenia;
 pub mod okno;

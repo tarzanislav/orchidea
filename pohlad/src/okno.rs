@@ -38,6 +38,8 @@ pub fn povel_znaku(c: char) -> Option<Povel> {
         '\u{b}' => Povel::PridajKluc,
         // Enter mimo písania: potvrdiť orezanie
         '\r' => Povel::OrezPotvrd,
+        // Delete mimo písania: presunúť fotku do koša (s potvrdením)
+        '\u{7f}' => Povel::DoKosa,
         _ => return None,
     })
 }

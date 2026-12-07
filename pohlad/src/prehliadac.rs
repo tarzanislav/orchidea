@@ -105,6 +105,8 @@ pub enum Povel {
     Hodnotenie(i8),
     /// Pole na nové kľúčové slovo.
     PridajKluc,
+    /// Presunúť aktuálnu fotku (a súbory XMP vedľa nej) do koša – najprv karta potvrdenia (kláves Delete).
+    DoKosa,
 }
 
 /// Žiadosť jadra na okno – systémový dialóg (jadro ho nevie ukázať samo).
@@ -370,6 +372,11 @@ pub struct Prehliadac {
     subor_nastaveni: Option<PathBuf>,
     /// Otvorená karta nastavení: riadok so zameraním a či sa ovláda klávesnicou (rámik zamerania).
     karta_nastaveni: Option<(usize, bool)>,
+    /// Karta potvrdenia presunu do koša: (zameranie na Presunúť – predvolene Zrušiť, tlačidlo pod myšou).
+    karta_kosa: Option<(bool, Option<bool>)>,
+    /// Kôš na skúšky (inak kôš systému).
+    #[cfg(all(unix, not(target_os = "android")))]
+    kos_priecinok: Option<PathBuf>,
     pod_mysou_nastaveni: Option<Volba>,
     chyba_nastaveni: Option<String>,
     pismo: Pismo,
@@ -625,6 +632,9 @@ impl Prehliadac {
             nastavenia: Nastavenia::default(),
             subor_nastaveni: None,
             karta_nastaveni: None,
+            karta_kosa: None,
+            #[cfg(all(unix, not(target_os = "android")))]
+            kos_priecinok: None,
             pod_mysou_nastaveni: None,
             chyba_nastaveni: None,
             pismo: Pismo::stonka(),
@@ -1680,6 +1690,13 @@ impl Prehliadac {
             Povel::Rezim => self.oznaceny.is_some() && self.polozky.len() > 1,
             Povel::Prezentacia => !self.polozky.is_empty(),
             Povel::Napoveda | Povel::Nastavenia => true,
+            Povel::DoKosa => {
+                obraz
+                    && !self.katalog
+                    && self.prezentacia.is_none()
+                    && self.orezanie.is_none()
+                    && self.priecinok.is_some()
+            }
             Povel::OrezPomer(_) | Povel::OrezOtocPomer | Povel::OrezZrus => self.orezanie.is_some(),
             Povel::OrezPotvrd => self.orezanie.as_ref().is_some_and(|o| !o.cely_obraz()),
             _ => obraz,
@@ -1833,9 +1850,123 @@ impl Prehliadac {
         Some(r)
     }
 
+    /// Otvorená karta potvrdenia presunu do koša.
+    pub fn karta_kosa(&self) -> bool {
+        self.karta_kosa.is_some()
+    }
+
+    /// Kôš na skúšky a samotest (inak kôš systému).
+    #[cfg(all(unix, not(target_os = "android")))]
+    pub fn nastav_kos(&mut self, priecinok: PathBuf) {
+        self.kos_priecinok = Some(priecinok);
+    }
+
+    fn do_kosa(&self, cesta: &Path) -> std::io::Result<()> {
+        #[cfg(all(unix, not(target_os = "android")))]
+        if let Some(k) = &self.kos_priecinok {
+            return crate::kos::unix::do_kosa(cesta, k);
+        }
+        crate::kos::do_kosa(cesta)
+    }
+
+    /// Presunie aktuálnu fotku a súbory XMP vedľa nej do koša; otvorí ďalšiu (pri poslednej predošlú).
+    fn presun_do_kosa(&mut self) {
+        let Some(foto) = self.polozky.get(self.aktualny).map(|p| p.cesta.clone()) else { return };
+        let dalsia = self
+            .polozky
+            .get(self.aktualny + 1)
+            .or_else(|| self.aktualny.checked_sub(1).and_then(|i| self.polozky.get(i)))
+            .map(|p| p.cesta.clone());
+        for s in crate::kos::subory_fotky(&foto) {
+            if let Err(e) = self.do_kosa(&s) {
+                let meno = s.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+                self.sprava = Some(format!("Do koša sa nepresunulo ({meno}): {e}"));
+                self.zmena = true;
+                return;
+            }
+        }
+        let meno = foto.file_name().map(|m| m.to_string_lossy().into_owned()).unwrap_or_default();
+        match dalsia {
+            Some(d) => self.otvor(&d),
+            None => {
+                // posledná fotka priečinka: prázdny zoznam
+                self.polozky.clear();
+                self.aktualny = 0;
+                self.snimky.clear();
+                self.nahlady.clear();
+                self.historie.clear();
+                self.upravene.clear();
+                self.oznaceny = None;
+            }
+        }
+        self.sprava = Some(format!("Presunuté do koša: {meno}"));
+        self.zmena = true;
+    }
+
+    /// Vstup pri karte potvrdenia presunu do koša (modálna); bez karty ju otvorí povel DoKosa.
+    fn vstup_kosa(&mut self, v: &Vstup) -> Option<bool> {
+        let Some((presunut, pod_mysou)) = self.karta_kosa else {
+            if *v == Vstup::Povel(Povel::DoKosa) && self.povel_aktivny(Povel::DoKosa) {
+                self.karta_kosa = Some((false, None));
+                self.napoveda = false;
+                self.kluc_vstup = None;
+                self.rozmer_vstup = None;
+                self.zmena = true;
+                return Some(true);
+            }
+            return None;
+        };
+        let karta = crate::kos::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
+        let r = match v {
+            Vstup::Velkost { .. } | Vstup::Tik => return None,
+            Vstup::Povel(Povel::Dalsi | Povel::Predosly) => {
+                self.karta_kosa = Some((!presunut, pod_mysou));
+                true
+            }
+            Vstup::Povel(Povel::OrezPotvrd) | Vstup::Znak('\r') => {
+                self.karta_kosa = None;
+                if presunut {
+                    self.presun_do_kosa();
+                }
+                true
+            }
+            Vstup::Povel(Povel::DoKosa) => {
+                self.karta_kosa = None;
+                true
+            }
+            Vstup::Klik { x, y } => {
+                match karta.na_bode(*x, *y) {
+                    Some(true) => {
+                        self.karta_kosa = None;
+                        self.presun_do_kosa();
+                    }
+                    Some(false) => self.karta_kosa = None,
+                    None if !karta.obsahuje(*x, *y) => self.karta_kosa = None,
+                    None => return Some(false),
+                }
+                true
+            }
+            Vstup::Mys { x, y } => {
+                let nove = karta.na_bode(*x, *y);
+                if nove == pod_mysou {
+                    return Some(false);
+                }
+                self.karta_kosa = Some((presunut, nove));
+                true
+            }
+            _ => false,
+        };
+        self.zmena |= r;
+        Some(r)
+    }
+
     pub fn esc(&mut self) -> bool {
         if self.karta_nastaveni.is_some() {
             self.zavri_nastavenia();
+            return true;
+        }
+        if self.karta_kosa.take().is_some() {
+            self.zmena = true;
             return true;
         }
         // najprv písanie rozmeru (aj pri orezaní – Esc zruší len písanie)
@@ -2124,6 +2255,9 @@ impl Prehliadac {
             prekreslit = true;
         }
         if let Some(r) = self.vstup_nastaveni(&v) {
+            return r;
+        }
+        if let Some(r) = self.vstup_kosa(&v) {
             return r;
         }
         let r = match self.vstup_panela_uprav(&v, &mut prekreslit).or_else(|| self.vstup_meta(&v)) {
@@ -2644,6 +2778,16 @@ impl Prehliadac {
                 chyba: self.chyba_nastaveni.as_deref(),
             };
             nastavenia::kresli(&mut k, self.tema(), &karta, &stav);
+        }
+        if let Some((presunut, pod_mysou)) = self.karta_kosa {
+            let karta = crate::kos::rozloz(&self.pismo, self.sirka as f32, self.vyska as f32);
+            let meno = self
+                .polozky
+                .get(self.aktualny)
+                .and_then(|p| p.cesta.file_name())
+                .map(|m| m.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            crate::kos::kresli(&mut k, self.tema(), &karta, &meno, presunut, pod_mysou);
         }
         if self.napoveda {
             panel::kresli_napovedu(&mut k, self.tema(), panel::NAPOVEDA);
