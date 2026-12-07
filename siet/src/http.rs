@@ -6,7 +6,9 @@
 //!
 //! Telo sa číta **prúdom** ([`Telo`] je `Read`) – živý prúd MPEG-TS nikdy nekončí a nesmie sa celý načítať do pamäte.
 //! Klient žiada `Accept-Encoding: identity` (bez kompresie) a `Connection: close` (jedno spojenie = jedna
-//! požiadavka – jednoduché a bez skrytých stavov).
+//! požiadavka – jednoduché a bez skrytých stavov). **H54:** trvalé spojenia (keep-alive, RFC 9112 9.3) má bazén
+//! [`crate::bazen`] – požiadavka bez `Connection: close` ([`ziadost_trvala`]), verzia odpovede
+//! ([`precitaj_hlavicku_s_verziou`]) a koniec tela ([`Telo::dokoncene`]) mu povedia, či sa spojenie smie vrátiť.
 //!
 //! Okrem GET vie aj HEAD, POST, PUT, PATCH a DELETE s telom ([`Metoda`], [`ziadost_s`], [`ziadaj_s`]) – pre
 //! rozhrania JSON, napr. klient domáceho mediálneho servera S3 (`lyra-s3`) a klient služby sledovania pozretého
@@ -263,6 +265,22 @@ pub fn ziadost(url: &Url, navyse: &[(&str, &str)]) -> Vec<u8> {
 /// tela pošlú `Content-Length: 0` (RFC 9110 8.6, RFC 5789). Pole `Accept` alebo `User-Agent` v `navyse` nahradí
 /// predvolené; `Host`, `Connection`, `Content-Length` a `Transfer-Encoding` nastavuje len klient.
 pub fn ziadost_s(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Option<&[u8]>) -> Vec<u8> {
+    ziadost_spojenia(metoda, url, navyse, telo, true)
+}
+
+/// H54: ako [`ziadost_s`], ale **bez** `Connection: close` – spojenie HTTP/1.1 ostáva trvalé (RFC 9112 9.3), kým ho
+/// server nezavrie; pre bazén spojení ([`crate::bazen`]).
+pub fn ziadost_trvala(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Option<&[u8]>) -> Vec<u8> {
+    ziadost_spojenia(metoda, url, navyse, telo, false)
+}
+
+fn ziadost_spojenia(
+    metoda: Metoda,
+    url: &Url,
+    navyse: &[(&str, &str)],
+    telo: Option<&[u8]>,
+    zavriet: bool,
+) -> Vec<u8> {
     let ma = |m: &str| navyse.iter().any(|(k, _)| k.eq_ignore_ascii_case(m));
     let mut t = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", metoda.meno(), url.cesta, url.host());
     if !ma("user-agent") {
@@ -271,7 +289,10 @@ pub fn ziadost_s(metoda: Metoda, url: &Url, navyse: &[(&str, &str)], telo: Optio
     if !ma("accept") {
         t += "Accept: */*\r\n";
     }
-    t += "Accept-Encoding: identity\r\nConnection: close\r\n";
+    t += "Accept-Encoding: identity\r\n";
+    if zavriet {
+        t += "Connection: close\r\n";
+    }
     for (k, v) in navyse {
         let platne =
             !k.is_empty() && !k.bytes().any(|b| b < 0x21) && !v.bytes().any(|b| b == b'\r' || b == b'\n');
@@ -348,8 +369,24 @@ fn citaj_riadok<R: BufRead>(r: &mut R, spolu: &mut usize) -> Result<String, Chyb
     Ok(text)
 }
 
+/// Verzia protokolu v stavovom riadku odpovede (RFC 9112 2.3) – rozhoduje, či spojenie ostane trvalé (9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verzia {
+    /// HTTP/1.0 – trvalé len s `Connection: keep-alive`
+    Http10,
+    /// HTTP/1.1 (aj vyššia menšia verzia 1.x) – predvolene trvalé
+    Http11,
+    /// „ICY“ starých serverov rádií – telo do konca spojenia, nikdy trvalé
+    Icy,
+}
+
 /// Prečíta stavový riadok a polia; medziodpovede 1xx (okrem 101) preskočí (RFC 9110 15.2).
 pub fn precitaj_hlavicku<R: BufRead>(r: &mut R) -> Result<Hlavicka, Chyba> {
+    precitaj_hlavicku_s_verziou(r).map(|(h, _)| h)
+}
+
+/// H54: ako [`precitaj_hlavicku`], navyše verzia protokolu konečnej odpovede (pre trvalé spojenia).
+pub fn precitaj_hlavicku_s_verziou<R: BufRead>(r: &mut R) -> Result<(Hlavicka, Verzia), Chyba> {
     let mut spolu = 0;
     loop {
         let riadok = citaj_riadok(r, &mut spolu)?;
@@ -358,6 +395,11 @@ pub fn precitaj_hlavicku<R: BufRead>(r: &mut R) -> Result<Hlavicka, Chyba> {
         if verzia != "ICY" && (!verzia.starts_with("HTTP/1.") || verzia.len() != 8) {
             return Err(Chyba::Poskodena("nie je HTTP/1.x"));
         }
+        let verzia = match verzia {
+            "ICY" => Verzia::Icy,
+            "HTTP/1.0" => Verzia::Http10,
+            _ => Verzia::Http11,
+        };
         let (kod, dovod) = zvysok.split_once(' ').unwrap_or((zvysok, ""));
         if kod.len() != 3 {
             return Err(Chyba::Poskodena("stavový kód"));
@@ -386,7 +428,7 @@ pub fn precitaj_hlavicku<R: BufRead>(r: &mut R) -> Result<Hlavicka, Chyba> {
         if (100..200).contains(&stav) && stav != 101 {
             continue;
         }
-        return Ok(Hlavicka { stav, dovod: dovod.to_string(), polia });
+        return Ok((Hlavicka { stav, dovod: dovod.to_string(), polia }, verzia));
     }
 }
 
@@ -466,6 +508,27 @@ impl<R: BufRead> Telo<R> {
 
     pub fn ramec(&self) -> Ramec {
         self.ramec
+    }
+
+    /// H54: telo je ohraničené (bez tela, dĺžka, kúsky) a prečítané **celé** – ďalšia odpoveď na tom istom
+    /// spojení začne presne za ním (RFC 9112 9.3). Telo „do konca spojenia“ nikdy.
+    pub fn dokoncene(&self) -> bool {
+        match self.ramec {
+            Ramec::Ziadne => true,
+            Ramec::Dlzka(_) => self.zostava == 0,
+            Ramec::Kusy => self.kusy == StavKusov::Hotovo,
+            Ramec::DoKonca => false,
+        }
+    }
+
+    /// Čítačka pod telom (H54: bazén skontroluje, či v nej nič nezostalo).
+    pub fn vnutro(&self) -> &R {
+        &self.r
+    }
+
+    /// Čítačka pod telom – spojenie na ďalšiu požiadavku (H54).
+    pub fn do_vnutra(self) -> R {
+        self.r
     }
 
     /// Prečíta celé telo, najviac `najviac` bajtov (zoznam staníc, malý súbor) – viac je chyba.
@@ -635,6 +698,16 @@ impl std::fmt::Debug for Nastavenie<'_> {
 pub enum Prud {
     Tcp(TcpStream),
     Tls(Box<crate::tls::Tls<TcpStream>>),
+}
+
+impl Prud {
+    /// Spojenie TCP (pod TLS) – limity čakania, H54 skúška živosti nečinného spojenia.
+    pub fn tcp(&self) -> &TcpStream {
+        match self {
+            Prud::Tcp(t) => t,
+            Prud::Tls(t) => t.prud(),
+        }
+    }
 }
 
 impl Read for Prud {
@@ -861,10 +934,7 @@ pub fn otvor(
         Prud::Tcp(s)
     };
     // po výmene TLS platí pre čítanie a zápis limit nečinnosti
-    let tcp = match &prud {
-        Prud::Tcp(t) => t,
-        Prud::Tls(t) => t.prud(),
-    };
+    let tcp = prud.tcp();
     tcp.set_read_timeout(Some(nastavenie.necinnost))?;
     tcp.set_write_timeout(Some(nastavenie.necinnost))?;
     Ok(prud)
@@ -985,6 +1055,45 @@ mod testy {
         let z = String::from_utf8(ziadost_s(Metoda::Delete, &u, &[], None)).unwrap();
         assert!(z.starts_with("DELETE ") && !z.contains("Content-Length"));
         assert_eq!(ziadost(&u, &[]), ziadost_s(Metoda::Get, &u, &[], None), "GET ostáva bez zmeny");
+    }
+
+    #[test]
+    fn h54_trvala_poziadavka_verzia_a_koniec_tela() {
+        let u = Url::rozober("http://iptv.priklad.sk:8000/seg_1.ts").unwrap();
+        let z = String::from_utf8(ziadost_trvala(Metoda::Get, &u, &[("Connection", "close")], None)).unwrap();
+        assert_eq!(
+            z,
+            "GET /seg_1.ts HTTP/1.1\r\nHost: iptv.priklad.sk:8000\r\nUser-Agent: ORCHIDEA/0.1\r\nAccept: */*\r\n\
+             Accept-Encoding: identity\r\n\r\n",
+            "bez Connection: close (ani z polí volajúceho)"
+        );
+        let v = |t: &str| precitaj_hlavicku_s_verziou(&mut Cursor::new(t.as_bytes().to_vec())).unwrap().1;
+        assert_eq!(
+            v("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 OK\r\n\r\n"),
+            Verzia::Http10,
+            "konečná odpoveď"
+        );
+        assert_eq!(v("HTTP/1.1 200 OK\r\n\r\n"), Verzia::Http11);
+        assert_eq!(v("HTTP/1.2 200 OK\r\n\r\n"), Verzia::Http11, "vyššia menšia verzia");
+        assert_eq!(v("ICY 200 OK\r\n\r\n"), Verzia::Icy);
+        // koniec tela: dĺžka, kúsky až po záverečný kúsok, „do konca“ nikdy
+        let (_, mut t) = odpoved(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcDALSIA");
+        assert!(!t.dokoncene());
+        let mut b = [0u8; 3];
+        t.read_exact(&mut b).unwrap();
+        assert!(t.dokoncene());
+        assert_eq!(t.vnutro().position(), 41, "ďalšia odpoveď začne za telom");
+        let (_, mut t) =
+            odpoved(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n");
+        t.read_exact(&mut b).unwrap();
+        assert!(!t.dokoncene(), "záverečný kúsok ešte neprečítaný");
+        assert_eq!(t.read(&mut b).unwrap(), 0);
+        assert!(t.dokoncene());
+        let (_, mut t) = odpoved(b"HTTP/1.1 200 OK\r\n\r\nvsetko");
+        t.cele(100).unwrap();
+        assert!(!t.dokoncene(), "telo do konca spojenia");
+        let (_, t) = odpoved(b"HTTP/1.1 204 No Content\r\n\r\n");
+        assert!(t.dokoncene());
     }
 
     #[test]

@@ -18,11 +18,13 @@
 //! | [`http`] | sťahovanie prúdom (zoznamy staníc, súbory, živé prúdy) – rozhranie R7; HTTPS až s A12 | RFC 9112, RFC 9110, RFC 3986 |
 //! | [`odolnost`] | H52: spoločná pamäť prekladov procesu, posledná známa adresa, opakovanie po dočasnej chybe; H55: pamäť spoločná pre procesy (tmpfs) | RFC 1035, RFC 2308, RFC 8767 |
 //! | [`preklad`] | H55: vlastný prekladač v procesoch správcu systému (A cez UDP, TTL, opakovanie, striedanie serverov), záloha knižnica C | RFC 1035, RFC 1536, RFC 5452, RFC 8767 |
+//! | [`bazen`] | H54: trvalé spojenia HTTP/1.1 (keep-alive) – bazén nečinných spojení, jedno opakovanie GET po zavretom | RFC 9112, RFC 9110 |
 //!
 //! **Chladný systém:** nič sa neopakuje naprázdno – automat DHCP povie volajúcemu, kedy ho má zobudiť
 //! ([`dhcp::Klient::kedy`]), a medzi tým nič nebeží; pri platnom prenájme je to až čas obnovy (T1, bežne
 //! polovica prenájmu).
 
+pub mod bazen;
 pub mod dhcp;
 pub mod dns;
 pub mod dns_sprostredkovatel;
