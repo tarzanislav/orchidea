@@ -55,25 +55,46 @@ fn cervene(b: &[u32], w: usize) -> Option<(usize, usize)> {
     (x1 >= x0 && x0 != usize::MAX).then(|| (x1 - x0 + 1, y1 - y0 + 1))
 }
 
+/// Odkiaľ okno dostane mierku (HiDPI).
+#[derive(Clone, Copy, PartialEq)]
+enum Cesta {
+    /// wl_compositor v4, obrazovka v mierke 1
+    Ziadna,
+    /// wl_compositor v6: wl_surface.preferred_buffer_scale
+    V6,
+    /// wl_compositor v4: wl_output.scale + wl_surface.enter
+    Obrazovka,
+    /// wp_fractional_scale_v1 + wp_viewporter (popri preferred_buffer_scale 2, ktorú musí prebiť)
+    Zlomkova,
+}
+
 #[test]
 fn okno_so_zdanlivym_kompozitorom() {
-    skuska_okna(1, false);
+    skuska_okna(120, Cesta::Ziadna);
 }
 
 /// HiDPI (krok 3): kompozitor s wl_compositor v6 odporučí mierku buffra 2 – okno pošle buffer 1600 × 1200
 /// s `set_buffer_scale(2)`, lišta má 64 riadkov, myš (logické body) trafí „zavrieť“ rovnako.
 #[test]
 fn okno_v_mierke_2() {
-    skuska_okna(2, false);
+    skuska_okna(240, Cesta::V6);
 }
 
 /// Starší kompozitor (wl_compositor v4): mierka z obrazovky – wl_output.scale 2 a wl_surface.enter.
 #[test]
 fn okno_v_mierke_obrazovky() {
-    skuska_okna(2, true);
+    skuska_okna(240, Cesta::Obrazovka);
 }
 
-fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
+/// HiDPI (krok 4): zlomková mierka 150 % – buffer 1200 × 900, buffer scale 1, wp_viewport.set_destination
+/// 800 × 600, lišta 48 riadkov.
+#[test]
+fn okno_v_zlomkovej_mierke() {
+    skuska_okna(180, Cesta::Zlomkova);
+}
+
+/// `m120` – mierka × 120 (ako vo wp_fractional_scale_v1).
+fn skuska_okna(m120: usize, cesta: Cesta) {
     use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
     let cas = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let priecinok = std::env::temp_dir().join(format!("pohlad_wayland_{cas}"));
@@ -113,8 +134,12 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
     let mut koniec_spojenia = false;
     let mut poslana_mierka = 1;
     let mut obrazovka = 0;
-    let v6 = mierka > 1 && !cez_obrazovku;
-    let (sw, sh, lista) = (800 * mierka, 600 * mierka, super::LISTA * mierka);
+    let (mut zlomok, mut ciel) = (0, (0, 0));
+    let v6 = matches!(cesta, Cesta::V6 | Cesta::Zlomkova);
+    // buffer round(logický × mierka) – zaokrúhlenie od nuly
+    let px = |v: usize| (v * m120 + 60) / 120;
+    let (sw, sh, lista) = (px(800), px(600), px(super::LISTA));
+    let mierka_buffra = if cesta == Cesta::Zlomkova { 1 } else { m120 / 120 };
 
     while zaciatok.elapsed() < Duration::from_secs(30) && !koniec_spojenia {
         let mut prijate = Vec::new();
@@ -142,7 +167,12 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
                         ("wl_seat", (4, 7)),
                         ("wl_data_device_manager", (5, 3)),
                         ("wl_output", (6, 3)),
+                        ("wp_viewporter", (7, 1)),
+                        ("wp_fractional_scale_manager_v1", (8, 1)),
                     ] {
+                        if meno.starts_with("wp_") && cesta != Cesta::Zlomkova {
+                            continue;
+                        }
                         s.posli(Sprava::nova(id, 0).u(i).s(meno).u(v));
                     }
                 }
@@ -160,7 +190,7 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
                         assert!(!v6, "s wl_compositor v6 netreba wl_output");
                         obrazovka = id;
                         // scale (v2) a done
-                        s.posli(Sprava::nova(id, 3).i(mierka as i32));
+                        s.posli(Sprava::nova(id, 3).i((m120 / 120) as i32));
                         s.posli(Sprava::nova(id, 2));
                     }
                     rozhrania.insert(id, rozhranie);
@@ -210,6 +240,16 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
                 }
                 ("wl_surface", 1) if u.objekt == okno_surface => pripojeny = c.u(),
                 ("wl_surface", 8) if u.objekt == okno_surface => poslana_mierka = c.i(),
+                ("wp_fractional_scale_manager_v1", 1) => {
+                    zlomok = c.u();
+                    assert_eq!(c.u(), okno_surface);
+                    rozhrania.insert(zlomok, "wp_fractional_scale_v1".into());
+                }
+                ("wp_viewporter", 1) => {
+                    let id = c.u();
+                    rozhrania.insert(id, "wp_viewport".into());
+                }
+                ("wp_viewport", 2) => ciel = (c.i(), c.i()),
                 ("wl_surface", 3) if u.objekt == okno_surface => {
                     snimok = c.u();
                     rozhrania.insert(snimok, "wl_callback".into());
@@ -217,13 +257,23 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
                 ("wl_surface", 6) if u.objekt == okno_surface => {
                     if !nakonfigurovane {
                         nakonfigurovane = true;
-                        if cez_obrazovku {
-                            // wl_surface.enter
-                            assert_ne!(obrazovka, 0, "okno si nepripojilo wl_output");
-                            s.posli(Sprava::nova(okno_surface, 0).u(obrazovka));
-                        } else if mierka > 1 {
-                            // wl_surface.preferred_buffer_scale (v6)
-                            s.posli(Sprava::nova(okno_surface, 2).i(mierka as i32));
+                        match cesta {
+                            Cesta::Obrazovka => {
+                                // wl_surface.enter
+                                assert_ne!(obrazovka, 0, "okno si nepripojilo wl_output");
+                                s.posli(Sprava::nova(okno_surface, 0).u(obrazovka));
+                            }
+                            Cesta::V6 => {
+                                // wl_surface.preferred_buffer_scale (v6)
+                                s.posli(Sprava::nova(okno_surface, 2).i((m120 / 120) as i32));
+                            }
+                            Cesta::Zlomkova => {
+                                // kompozitor pošle aj celočíselnú (zaokrúhlenú nahor) – zlomková má prednosť
+                                assert_ne!(zlomok, 0, "okno si nevypýtalo wp_fractional_scale_v1");
+                                s.posli(Sprava::nova(okno_surface, 2).i(2));
+                                s.posli(Sprava::nova(zlomok, 0).u(m120 as u32));
+                            }
+                            Cesta::Ziadna => {}
                         }
                         s.posli(Sprava::nova(toplevel, 0).i(800).i(600).a(&4u32.to_ne_bytes()));
                         s.posli(Sprava::nova(xdg_surface, 0).u(77));
@@ -242,7 +292,10 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
                         }
                         continue;
                     }
-                    assert_eq!(poslana_mierka as usize, mierka, "set_buffer_scale s buffrom v mierke");
+                    assert_eq!(poslana_mierka as usize, mierka_buffra, "set_buffer_scale s buffrom v mierke");
+                    if cesta == Cesta::Zlomkova {
+                        assert_eq!(ciel, (800, 600), "wp_viewport.set_destination na logický rozmer");
+                    }
                     let mut b = vec![0u8; riadok * h];
                     zasobniky[&pool].read_exact_at(&mut b, posun as u64).unwrap();
                     let body: Vec<u32> =
@@ -288,7 +341,7 @@ fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
     }
     let kod = okno.join().unwrap();
     let _ = std::fs::remove_dir_all(&priecinok);
-    assert_eq!(krok, 3, "mierka {mierka}, kroky: obrázok {pred_otocenim:?}, snímkov {snimkov}");
+    assert_eq!(krok, 3, "mierka {m120}/120, kroky: obrázok {pred_otocenim:?}, snímkov {snimkov}");
     assert_eq!(kod, 0);
     assert!(
         titulky

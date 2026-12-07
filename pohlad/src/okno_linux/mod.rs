@@ -93,6 +93,12 @@ enum Druh {
     TvarZariadenie,
     /// wl_output – mierka obrazovky pre kompozitory bez `preferred_buffer_scale` (wl_compositor < v6)
     Vystup,
+    /// wp_fractional_scale_manager_v1 a jeho wp_fractional_scale_v1 (zlomková mierka, napr. 150 %)
+    ZlomokManager,
+    Zlomok,
+    /// wp_viewporter a wp_viewport (cieľový logický rozmer buffra v zlomkovej mierke)
+    Viewporter,
+    Viewport,
 }
 
 /// Obraz v zdieľanej pamäti.
@@ -124,6 +130,9 @@ struct Okno {
     data_manager: u32,
     dekor_manager: u32,
     tvar_manager: u32,
+    zlomok_manager: u32,
+    viewporter: u32,
+    viewport: u32,
     surface: u32,
     xdg_surface: u32,
     toplevel: u32,
@@ -156,6 +165,12 @@ struct Okno {
     mierka: u32,
     /// mierka poslaná kompozitoru (`wl_surface.set_buffer_scale`)
     poslana_mierka: u32,
+    /// HiDPI krok 4: zlomková mierka × 120 (`wp_fractional_scale_v1.preferred_scale`) – má prednosť pred
+    /// celočíselnou; buffer má round(logický × mierka) pixelov, buffer scale 1 a wp_viewport ho zobrazí
+    /// v logickom rozmere
+    zlomkova: Option<u32>,
+    /// logický rozmer poslaný `wp_viewport.set_destination`
+    poslany_ciel: (usize, usize),
     /// obrazovky (wl_output v2+): id → mierka; a tie, na ktorých okno leží (wl_surface.enter/leave)
     vystupy: HashMap<u32, u32>,
     na_vystupoch: Vec<u32>,
@@ -313,17 +328,51 @@ impl Okno {
         (id, v)
     }
 
-    /// HiDPI: nová celočíselná mierka buffra (1–4) – jadro dostane mierku aj rozmer v pixeloch.
-    fn nastav_mierku(&mut self, n: i32) {
-        let n = n.clamp(1, 4) as u32;
-        if n != self.mierka {
-            self.mierka = n;
-            self.vstup(Vstup::Mierka(n as f32));
+    /// Zlomková mierka sa používa (kompozitor ju poslal a máme wp_viewport).
+    fn zlomkova_mierka(&self) -> Option<u32> {
+        self.zlomkova.filter(|_| self.viewport != 0)
+    }
+
+    /// Mierka, v ktorej jadro kreslí (pixely buffra na logický bod).
+    fn mierka_kreslenia(&self) -> f32 {
+        match self.zlomkova_mierka() {
+            Some(z) => z as f32 / 120.0,
+            None => self.mierka as f32,
+        }
+    }
+
+    /// Logické body → pixely buffra; pri zlomkovej mierke round(v × z / 120) (zaokrúhlenie podľa
+    /// wp_fractional_scale_v1), inak v × mierka.
+    fn px(&self, v: usize) -> usize {
+        match self.zlomkova_mierka() {
+            Some(z) => (v * z as usize + 60) / 120,
+            None => v * self.mierka as usize,
+        }
+    }
+
+    /// HiDPI: zmena mierky (celočíselnej `n` alebo zlomkovej `z`/120) – jadro dostane mierku aj rozmer
+    /// v pixeloch, ak sa mierka kreslenia zmenila.
+    fn zmen_mierku(&mut self, n: Option<i32>, z: Option<u32>) {
+        let pred = self.mierka_kreslenia();
+        if let Some(n) = n {
+            self.mierka = n.clamp(1, 4) as u32;
+        }
+        if let Some(z) = z {
+            // 0,5 až 4 (60–480 / 120)
+            self.zlomkova = Some(z.clamp(60, 480));
+        }
+        let m = self.mierka_kreslenia();
+        if m != pred {
+            self.vstup(Vstup::Mierka(m));
             if self.nakonfigurovane {
                 self.posli_velkost();
             }
             self.prekreslit = true;
         }
+    }
+
+    fn nastav_mierku(&mut self, n: i32) {
+        self.zmen_mierku(Some(n), None);
     }
 
     /// Kompozitor bez `preferred_buffer_scale` (wl_compositor < v6): najväčšia mierka obrazoviek, na ktorých
@@ -441,11 +490,12 @@ impl Okno {
         Some(Vyrovnavac { id, subor, sirka: w, vyska: h, obsadeny: false })
     }
 
-    /// Vlastná lišta šírky `w` bodov v mierke buffra (plátno `w × LISTA` bodov × mierka).
+    /// Vlastná lišta šírky `w` bodov v mierke buffra (plátno `w × LISTA` bodov v pixeloch buffra).
     fn kresli_listu(&mut self, w: usize) {
-        let n = self.mierka as usize;
-        if self.lista.sirka != w * n || self.lista.vyska != LISTA * n {
-            self.lista = Platno::nove(w * n, LISTA * n, 0);
+        let (pw, ph) = (self.px(w), self.px(LISTA));
+        let m = self.mierka_kreslenia();
+        if self.lista.sirka != pw || self.lista.vyska != ph {
+            self.lista = Platno::nove(pw, ph, 0);
         }
         // rám vo farbách témy Pohľadu: aktívne okno má lištu jednoliatu s lištou nástrojov (plocha témy),
         // neaktívne okolie témy a tlmený text
@@ -453,7 +503,7 @@ impl Okno {
         let (pozadie, text) =
             if self.aktivne { (tema.plocha, tema.text) } else { (tema.okolie, tema.text_druhy) };
         self.lista.body.fill(pozadie);
-        let p = &mut crate::panel::PlatnoVMierke { p: &mut self.lista, m: n as f32 };
+        let p = &mut crate::panel::PlatnoVMierke { p: &mut self.lista, m };
         let tlacidla = [TlacidloListy::Minimalizovat, TlacidloListy::Maximalizovat, TlacidloListy::Zavriet];
         let x0 = w as i32 - (TLACIDLO * 3) as i32;
         for (i, t) in tlacidla.iter().enumerate() {
@@ -511,10 +561,9 @@ impl Okno {
             return;
         }
         // logický rozmer (body kompozitora) a buffer v pixeloch (× mierka, HiDPI)
-        let n = self.mierka as usize;
         let (lw, lh) = (self.sirka.max(1), self.vyska.max(1));
-        let (w, h) = (lw * n, lh * n);
-        let lista = self.vyska_listy().min(lh - 1) * n;
+        let (w, h) = (self.px(lw), self.px(lh));
+        let lista = self.px(self.vyska_listy().min(lh - 1));
         if self.jadro.potrebuje_prekreslit() || self.platno.sirka != w || self.platno.vyska != h - lista {
             self.jadro.vykresli(&mut self.platno);
         }
@@ -540,10 +589,17 @@ impl Okno {
         self.vyrovnavace[i].obsadeny = true;
         let s = self.surface;
         self.posli(Ziadost::nova(s, 1).u(id).i(0).i(0));
-        if self.mierka != self.poslana_mierka && self.verzia_compositor >= 3 {
+        // zlomková mierka: buffer scale 1 a wp_viewport.set_destination na logický rozmer
+        let zlomkova = self.zlomkova_mierka().is_some();
+        let mierka_buffra = if zlomkova { 1 } else { self.mierka };
+        if mierka_buffra != self.poslana_mierka && self.verzia_compositor >= 3 {
             // wl_surface.set_buffer_scale – platí s týmto buffrom pri commit
-            self.posli(Ziadost::nova(s, 8).i(self.mierka as i32));
-            self.poslana_mierka = self.mierka;
+            self.posli(Ziadost::nova(s, 8).i(mierka_buffra as i32));
+            self.poslana_mierka = mierka_buffra;
+        }
+        if zlomkova && self.poslany_ciel != (lw, lh) {
+            self.posli(Ziadost::nova(self.viewport, 2).i(lw as i32).i(lh as i32));
+            self.poslany_ciel = (lw, lh);
         }
         if self.verzia_compositor >= 4 {
             self.posli(Ziadost::nova(s, 9).i(0).i(0).i(w as i32).i(h as i32));
@@ -702,6 +758,11 @@ impl Okno {
                 }
                 self.mierka_z_vystupov();
             }
+            (Druh::Zlomok, 0) => {
+                // wp_fractional_scale_v1.preferred_scale – mierka × 120
+                let z = c.u();
+                self.zmen_mierku(None, Some(z));
+            }
             (Druh::Vystup, 3) => {
                 // wl_output.scale (v2)
                 let n = c.i().clamp(1, 4) as u32;
@@ -742,11 +803,11 @@ impl Okno {
         self.posli_velkost();
     }
 
-    /// Rozmer plochy jadra v pixeloch buffra (logický rozmer bez lišty × mierka).
+    /// Rozmer plochy jadra v pixeloch buffra (buffer bez lišty – rovnako ako v `kresli`).
     fn posli_velkost(&mut self) {
-        let n = self.mierka as usize;
-        let lista = self.vyska_listy();
-        let (sirka, vyska) = (self.sirka * n, self.vyska.saturating_sub(lista).max(1) * n);
+        let (lw, lh) = (self.sirka.max(1), self.vyska.max(1));
+        let lista = self.px(self.vyska_listy().min(lh - 1));
+        let (sirka, vyska) = (self.px(lw), self.px(lh) - lista);
         self.vstup(Vstup::Velkost { sirka, vyska });
     }
 
@@ -1191,7 +1252,7 @@ impl Okno {
             Dalej::Koniec => {
                 let kod = t.dokonci(&mut self.jadro, &mut self.platno);
                 // aj celé okno tak, ako išlo do kompozitora (s lištou)
-                let lista = self.vyska_listy() * self.mierka as usize;
+                let lista = self.px(self.vyska_listy());
                 if self.lista.sirka == self.platno.sirka && lista > 0 {
                     self.kresli_listu(self.sirka.max(1));
                 }
@@ -1209,8 +1270,14 @@ impl Okno {
                     self.snimkov,
                     self.sirka,
                     self.vyska,
-                    self.mierka,
-                    if self.verzia_compositor >= 6 { "preferred_buffer_scale" } else { "wl_output.scale" },
+                    self.mierka_kreslenia(),
+                    if self.zlomkova_mierka().is_some() {
+                        "wp_fractional_scale_v1"
+                    } else if self.verzia_compositor >= 6 {
+                        "preferred_buffer_scale"
+                    } else {
+                        "wl_output.scale"
+                    },
                     if self.server_dekoruje { "kompozitora" } else { "vlastný" }
                 );
                 self.kod = kod;
@@ -1335,6 +1402,9 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
         data_manager: 0,
         dekor_manager: 0,
         tvar_manager: 0,
+        zlomok_manager: 0,
+        viewporter: 0,
+        viewport: 0,
         surface: 0,
         xdg_surface: 0,
         toplevel: 0,
@@ -1362,6 +1432,8 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
         chce_celu: false,
         mierka: 1,
         poslana_mierka: 1,
+        zlomkova: None,
+        poslany_ciel: (0, 0),
         vystupy: HashMap::new(),
         na_vystupoch: Vec::new(),
         mys: (0.0, 0.0),
@@ -1427,6 +1499,11 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
     o.data_manager = o.bind("wl_data_device_manager", 3, Druh::DataManager).0;
     o.dekor_manager = o.bind("zxdg_decoration_manager_v1", 1, Druh::DekorManager).0;
     o.tvar_manager = o.bind("wp_cursor_shape_manager_v1", 1, Druh::TvarManager).0;
+    // zlomková mierka (napr. 125 %, 150 %) – len spolu s wp_viewporter
+    o.viewporter = o.bind("wp_viewporter", 1, Druh::Viewporter).0;
+    if o.viewporter != 0 {
+        o.zlomok_manager = o.bind("wp_fractional_scale_manager_v1", 1, Druh::ZlomokManager).0;
+    }
     // obrazovky – mierka len pre kompozitory bez preferred_buffer_scale
     let obrazovky: Vec<(u32, u32)> =
         o.globaly.iter().filter(|g| g.1 == "wl_output").map(|g| (g.0, g.2)).collect();
@@ -1436,6 +1513,12 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
     if !o.koniec {
         o.surface = o.nove(Druh::Surface);
         o.posli(Ziadost::nova(o.compositor, 0).u(o.surface));
+        if o.zlomok_manager != 0 {
+            let z = o.nove(Druh::Zlomok);
+            o.posli(Ziadost::nova(o.zlomok_manager, 1).u(z).u(o.surface));
+            o.viewport = o.nove(Druh::Viewport);
+            o.posli(Ziadost::nova(o.viewporter, 1).u(o.viewport).u(o.surface));
+        }
         o.xdg_surface = o.nove(Druh::XdgSurface);
         o.posli(Ziadost::nova(o.wm_base, 2).u(o.xdg_surface).u(o.surface));
         o.toplevel = o.nove(Druh::Toplevel);
