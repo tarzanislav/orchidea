@@ -300,25 +300,47 @@ fn teraz_s() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// Najviac presmerovaní otázky na službu počasia.
+const PRESMEROVANI: usize = 2;
+/// H59: najväčší zvyšok tela presmerovania alebo chybovej odpovede, ktorý sa dočíta (spojenie ostane v bazéne).
+const ZVYSOK_TELA: u64 = 16 << 10;
+
 /// Jedna otázka na službu (HTTPS s overením servera časom `teraz_s`). Text chyby sa nevracia – môže obsahovať
-/// adresu so súradnicami.
+/// adresu so súradnicami. H59: spojenie z bazéna procesu (`orchidea_siet::bazen`) – otázky sú hodiny od seba
+/// (spojenie dovtedy zanikne), znova sa použije len pri rýchlej zmene miesta.
 fn stiahni(m: &MiestoPocasia, teraz_s: i64) -> Result<om::Odpoved, DruhChyby> {
+    use orchidea_siet::{bazen, http};
     let (overenie, _) = orchidea_siet::x509::Overenie::mozilla(teraz_s);
-    let nastavenie = orchidea_siet::http::Nastavenie {
+    let nastavenie = http::Nastavenie {
         cakanie: Duration::from_secs(15),
         necinnost: Duration::from_secs(30),
-        presmerovani: 2,
+        presmerovani: 0,
         overenie: Some(&overenie),
     };
-    let mut preloz =
-        |meno: &str| orchidea_siet::http::preloz_systemom(meno).map_err(orchidea_siet::http::Chyba::Spojenie);
-    let mut odp = orchidea_siet::http::stiahni_s(&om::adresa(m.sirka, m.dlzka), &[], &mut preloz, nastavenie)
-        .map_err(|e| druh(&e))?;
-    if odp.hlavicka.stav != 200 {
-        return Err(DruhChyby::Odpoved);
+    let mut preloz = |meno: &str| http::preloz_systemom(meno).map_err(http::Chyba::Spojenie);
+    let mut url = http::Url::rozober(&om::adresa(m.sirka, m.dlzka)).map_err(|e| druh(&e))?;
+    for _ in 0..=PRESMEROVANI {
+        let mut odp =
+            bazen::ziadaj(bazen::spolocny(), http::Metoda::Get, &url, &[], None, &mut preloz, &nastavenie)
+                .map_err(|z| druh(&z.chyba))?;
+        match (odp.hlavicka.stav, odp.hlavicka.pole("location")) {
+            (200, _) => {
+                let telo = odp.telo.cele(1 << 20).map_err(|_| DruhChyby::Siet)?;
+                return om::rozober_odpoved(&String::from_utf8_lossy(&telo)).map_err(|_| DruhChyby::Odpoved);
+            }
+            // nikdy zo zabezpečeného na nezabezpečené (`Url::spoj`)
+            (301 | 302 | 303 | 307 | 308, Some(kam)) => {
+                let novy = url.spoj(kam).map_err(|e| druh(&e))?;
+                odp.telo.zahod_zvysok(ZVYSOK_TELA);
+                url = novy;
+            }
+            _ => {
+                odp.telo.zahod_zvysok(ZVYSOK_TELA);
+                return Err(DruhChyby::Odpoved);
+            }
+        }
     }
-    let telo = odp.telo.cele(1 << 20).map_err(|_| DruhChyby::Siet)?;
-    om::rozober_odpoved(&String::from_utf8_lossy(&telo)).map_err(|_| DruhChyby::Odpoved)
+    Err(druh(&http::Chyba::PrilisVelaPresmerovani))
 }
 
 /// Spustí vlákno počasia: `karta` = kam sa ukladá voľba, `miesto` = uložené miesto (alebo `None`), `posli` = vloží

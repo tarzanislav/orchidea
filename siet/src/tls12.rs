@@ -1671,4 +1671,40 @@ mod skusky {
         );
         assert_eq!(b.stav().nove, 1);
     }
+
+    /// H59 meranie (len informatívne, x86): 20 strán katalógu doplnku (≈ 15 KiB JSON) cez HTTPS – nové spojenie
+    /// a výmena TLS pre každú (ako pred H59 v klientoch IPTV a Doplnkov) a cez bazén (`PrenosSiete` doplnkov aj IPTV
+    /// volá práve [`crate::bazen::ziadaj`]). Skúšobný server TLS 1.2, overenie bez reťaze certifikátov.
+    /// `cargo test -p orchidea-siet --lib -- --ignored --nocapture meranie_20`
+    #[test]
+    #[ignore = "meranie – spúšťa sa ručne"]
+    fn meranie_20_stran_katalogu_https() {
+        use crate::bazen::{self, Bazen};
+        use crate::http::{Metoda, Url};
+        let (port, vymen) = server_https(vec![b'k'; 15 * 1024]);
+        let u = Url::rozober(&format!("https://skuska.orchidea:{port}/catalog/movie/top.json")).unwrap();
+        let n = crate::http::Nastavenie { overenie: Some(&Skusobny), ..Default::default() };
+        let cas = |b: &'static Bazen| {
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                let mut o = bazen::ziadaj(b, Metoda::Get, &u, &[], None, &mut na_miestny, &n).unwrap();
+                assert_eq!(o.telo.cele(1 << 20).unwrap().len(), 15 * 1024);
+            }
+            (t.elapsed(), b.stav())
+        };
+        let (pred, s_pred) = cas(Box::leak(Box::new(Bazen::novy(0, 0, bazen::NECINNOST))));
+        let (po, s_po) =
+            cas(Box::leak(Box::new(Bazen::novy(bazen::NA_HOSTITELA, bazen::SPOLU, bazen::NECINNOST))));
+        println!(
+            "H59 meranie HTTPS 20 strán katalógu (15 KiB): pred {:.1} ms (nové {}), bazén {:.1} ms (nové {}, znova {}), \
+             výmen TLS {}",
+            pred.as_secs_f64() * 1e3,
+            s_pred.nove,
+            po.as_secs_f64() * 1e3,
+            s_po.nove,
+            s_po.znova,
+            vymen.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert_eq!((s_pred.nove, s_po.nove, s_po.znova), (20, 1, 19));
+    }
 }

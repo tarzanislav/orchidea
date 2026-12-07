@@ -25,6 +25,9 @@
 //!   ostal pravdivý (S3: jednorazový obnovovací token) –, po úplnej odpovedi ho však do bazéna vrátia.
 //! - **Počítadlá** ([`StavBazena`]): nové spojenia, znovu použité, zahodené – len čísla, nikdy adresy ani mená.
 //!   Spoločný bazén procesu ([`spolocny`]) ich dáva aj do [`crate::odolnost::pocitadla`] (riadok `FILM_SIET`).
+//! - **Zapojené** (H54): prúd LÝRY (HLS, rozsahy), S3, plagáty; **H59:** aj IPTV (Xtream, M3U, XMLTV), Doplnky,
+//!   služba sledovania pozretého (aj Moje zoznamy) a počasie. Rozhrania, ktoré odpoveď len odovzdajú ďalej,
+//!   berú krátke telo cez [`Telo::kratke_do_pamate`] – zahodené neprečítané by spojenie zavrelo.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
@@ -478,6 +481,26 @@ impl Telo {
         self.docitane()
     }
 
+    /// **H59:** telo pre rozhranie, ktoré odpoveď len odovzdá ďalej (`Box<dyn Read>`) a krátku odpoveď
+    /// (presmerovanie, chybová stránka, 404 doplnku, stav služby) často zahodí neprečítanú – spojenie by sa
+    /// zavrelo. Telo s dĺžkou najviac `najviac` bajtov (aj po kúskoch, bez tela) sa prečíta hneď do pamäte
+    /// a spojenie sa vráti do bazéna; obsah ostane ten istý. Dlhšie telo a telo do konca spojenia ostanú prúdom
+    /// (pri kúskoch nad limit začiatok z pamäte, zvyšok zo spojenia) – spojenie sa vráti až po dočítaní.
+    pub fn kratke_do_pamate(mut self, najviac: u64) -> io::Result<Box<dyn Read + Send>> {
+        match self.ramec {
+            Ramec::Dlzka(n) if n > najviac => return Ok(Box::new(self)),
+            Ramec::DoKonca => return Ok(Box::new(self)),
+            _ => {}
+        }
+        let mut v = Vec::new();
+        Read::by_ref(&mut self).take(najviac + 1).read_to_end(&mut v)?;
+        if self.docitane() {
+            Ok(Box::new(io::Cursor::new(v)))
+        } else {
+            Ok(Box::new(io::Cursor::new(v).chain(self)))
+        }
+    }
+
     /// Koniec tela: spojenie do bazéna (celé, bez zvyšku, trvalé), inak zavrieť.
     fn dokonci(&mut self) {
         let Some(t) = self.telo.take() else { return };
@@ -928,6 +951,39 @@ mod skusky {
         drop(o);
         assert_eq!(get_text(b, &ciel), "ciel");
         assert_eq!(s.spojeni(), 1);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+    fn kratke_telo_do_pamate_spojenie_necha() {
+        // H59: 404 s krátkym telom, 302 po kúskoch, 204 bez tela – do pamäte, spojenie späť; dlhé ostane prúdom
+        let dlhe = "d".repeat(5000);
+        let s = server(Arc::new(move |i, _: &str| {
+            let t = match i {
+                0 => b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnenajdene".to_vec(),
+                1 => b"HTTP/1.1 302 Found\r\nLocation: /x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+                    .to_vec(),
+                2 => b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(),
+                3 => format!("HTTP/1.1 500 Chyba\r\nContent-Length: {}\r\n\r\n{dlhe}", dlhe.len()).into_bytes(),
+                _ => b"HTTP/1.1 503 Chyba\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n0\r\n\r\n".to_vec(),
+            };
+            (t, false)
+        }));
+        let b = novy_bazen(NA_HOSTITELA, SPOLU, NECINNOST);
+        let citaj = |najviac: u64| {
+            let mut r = get(b, &s.url("/")).unwrap().telo.kratke_do_pamate(najviac).unwrap();
+            let necinnych = b.necinnych();
+            let mut t = String::new();
+            r.read_to_string(&mut t).unwrap();
+            (t, necinnych)
+        };
+        assert_eq!(citaj(1024), ("nenajdene".into(), 1), "spojenie späť ešte pred čítaním");
+        assert_eq!(citaj(1024), ("abc".into(), 1));
+        assert_eq!(citaj(1024), (String::new(), 1));
+        assert_eq!(citaj(1024), ("d".repeat(5000), 0), "dlhé telo prúdom – spojenie vráti až dočítanie");
+        assert_eq!(b.necinnych(), 1);
+        assert_eq!(citaj(4), ("abcdef".into(), 0), "kúsky nad limit: začiatok z pamäte, zvyšok prúdom");
+        assert_eq!((s.spojeni(), b.necinnych(), b.stav().znova), (1, 1, 4));
     }
 
     /// Meranie (len informatívne, x86): 100 malých GET na miestny server – nové spojenie pre každú (`Connection:

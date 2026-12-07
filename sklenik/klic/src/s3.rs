@@ -2232,13 +2232,20 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         druh_chyby_sledovania(e)
     }
 
+    /// H59: odpovede klienta služby sledovania na (novom, znovu použitom) spojení od posledného volania.
+    fn spojenia_sledovania(&mut self) -> (usize, usize) {
+        self.klient_sledovania.as_mut().map_or((0, 0), |(k, _)| k.spojenia())
+    }
+
     /// Moje zoznamy: zoznamy zo služby sledovania (jedna požiadavka pri každom otvorení obrazovky).
     fn zoznamy(&mut self) {
         self.tempo_sledovania();
+        let _ = self.spojenia_sledovania();
         let r = self.sledovanie().map(|k| k.zoznamy());
+        let spojenia = self.spojenia_sledovania();
         let (riadok, u) = match r {
             Some(Ok(z)) => (
-                format!("S3: Moje zoznamy – zoznamov {}", z.len()),
+                format!("S3: Moje zoznamy – zoznamov {}{}", z.len(), crate::doplnky::text_spojeni(spojenia)),
                 orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy_titulov(z)),
             ),
             Some(Err(e)) => (
@@ -2265,14 +2272,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .map(|(_, p)| p.clone());
         let polozky = match v_pamati {
             Some(p) => Ok(p),
-            None => self.nacitaj_zoznam(zoznam),
+            None => {
+                let _ = self.spojenia_sledovania();
+                self.nacitaj_zoznam(zoznam)
+            }
         };
+        let spojenia = self.spojenia_sledovania();
         let u = match polozky {
             Ok(polozky) => {
                 let v_kniznici = polozky.iter().filter(|p| p.dostupne).count();
                 (self.posli)(SpravaS3::Zaznam(format!(
-                    "S3: Moje zoznamy – titulov {}, v knižnici {v_kniznici}",
-                    polozky.len()
+                    "S3: Moje zoznamy – titulov {}, v knižnici {v_kniznici}{}",
+                    polozky.len(),
+                    crate::doplnky::text_spojeni(spojenia)
                 )));
                 if self.pamat_zoznamov.len() >= NAJVIAC_ZOZNAMOV_V_PAMATI {
                     self.pamat_zoznamov.clear();

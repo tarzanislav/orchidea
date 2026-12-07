@@ -297,6 +297,12 @@ fn cas_hned() -> Option<i64> {
     crate::s3::cas_pre_overenie(teraz, crate::aktualizacia::cas() as i64)
 }
 
+/// H59: dodatok súhrnného riadka záznamu „, spojenia nové X, znova Y“ (odpovede na novom a na znovu použitom
+/// spojení z bazéna procesu) – len čísla, nikdy adresy; prenos bez počítadiel (skúšky, bez siete) nič nepridá.
+pub fn text_spojeni((nove, znova): (usize, usize)) -> String {
+    if nove + znova == 0 { String::new() } else { format!(", spojenia nové {nove}, znova {znova}") }
+}
+
 /// Niektorý zapnutý doplnok zbierky je na `https://`.
 pub fn potrebuje_https(z: &Zbierka) -> bool {
     z.doplnky().iter().any(|d| d.zapnuty && d.adresa().zabezpecena())
@@ -530,6 +536,8 @@ fn beh(
             } else {
                 let mut k = klient(potrebuje_https(&z))?;
                 let _ = writeln!(von, "DOPLNKY katalógy na prehľad: {}", katalogy.len());
+                // H59: počty spojení len za strany katalógov
+                let _ = k.spojenia();
                 let (mut spolu, mut chyb) = (0, 0);
                 for &(i, kat) in katalogy.iter().take(NAJVIAC_KATALOGOV) {
                     let d = &z.doplnky()[i];
@@ -552,7 +560,12 @@ fn beh(
                         katalogy.len() - NAJVIAC_KATALOGOV
                     );
                 }
-                let _ = writeln!(von, "DOPLNKY spolu: {}, chýb {chyb}", poloziek(spolu));
+                let _ = writeln!(
+                    von,
+                    "DOPLNKY spolu: {}, chýb {chyb}{}",
+                    poloziek(spolu),
+                    text_spojeni(k.spojenia())
+                );
             }
         }
         Prikaz::Hladaj(text) => {
@@ -582,7 +595,13 @@ fn beh(
                     let d = &z.doplnky()[*i];
                     let _ = writeln!(von, "DOPLNKY {}. {}: CHYBA {e}", i + 1, cisty(&d.manifest.nazov, 40));
                 }
-                let _ = writeln!(von, "DOPLNKY spolu: {}, chýb {}", poloziek(spolu), v.chyby.len());
+                let _ = writeln!(
+                    von,
+                    "DOPLNKY spolu: {}, chýb {}{}",
+                    poloziek(spolu),
+                    v.chyby.len(),
+                    text_spojeni(k.spojenia())
+                );
             }
         }
     }

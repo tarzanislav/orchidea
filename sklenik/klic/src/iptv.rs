@@ -15,7 +15,10 @@
 //! - **Stav (obľúbené, posledná stanica) sa zapíše až pri odchode z IPTV** (návrh A) – menej zápisov na kartu.
 //! - **Heslá a adresy nikdy do záznamu:** do záznamu ide len druh chyby a počty; `ZadanyZdroj`, `Zdroj`,
 //!   `TajnaAdresa` aj `UlohaPrudu` ich v `Debug` skryjú.
-//! - **Chladne:** žiadne dopytovanie na pozadí – vlákno pracuje len na príkaz; jedna požiadavka = jedno spojenie.
+//! - **Chladne:** žiadne dopytovanie na pozadí – vlákno pracuje len na príkaz. **H59:** spojenia z bazéna procesu
+//!   (`orchidea_siet::bazen`) – účet, kategórie, stanice, VOD a krátky program na ten istý server bez nového TCP
+//!   a výmeny TLS; riadky „IPTV: … staníc …“, „IPTV: VOD – …“ a „IPTV: program – …“ končia
+//!   „spojenia nové X, znova Y“ (len čísla).
 //! - **Teraz/ďalej a logá** len pre viditeľné stanice, každé raz (obrazovka C si ich pýta): Xtream krátky program
 //!   (`get_short_epg`) po staniciach, M3U program XMLTV prúdom raz na okno ±hodiny (`FiltrProgramu::okolo`) a v pamäti
 //!   vlákna; logo stiahnuté a zmenšené (`plagat_z_bajtov`, PNG/JPEG).
@@ -778,7 +781,12 @@ impl VlaknoIptv {
                 (self.posli)(SpravaIptv::VodChyba(druh_chyby_iptv(&e)));
             }
             (Ok(f), Ok(s)) => {
-                self.zaznam(format!("IPTV: VOD – {} kategórií filmov, {} seriálov", f.len(), s.len()));
+                self.zaznam(format!(
+                    "IPTV: VOD – {} kategórií filmov, {} seriálov{}",
+                    f.len(),
+                    s.len(),
+                    crate::doplnky::text_spojeni(k.spojenia())
+                ));
                 let zdroj = self.zdroj.as_ref().map(|d| d.menovka.clone()).unwrap_or_default();
                 let u = UdajeVod { zdroj, kategorie_filmov: kat(f), kategorie_serialov: kat(s) };
                 (self.posli)(SpravaIptv::Vod(Box::new(u)));
@@ -1011,9 +1019,14 @@ impl VlaknoIptv {
             if !z.program.is_empty() && self.program.as_ref().is_none_or(|(_, po)| teraz + 3600 > *po) {
                 let f = lyra_iptv::FiltrProgramu::okolo(teraz);
                 let po = f.po;
-                match (self.vytvor)().program_zdroja(z, &f) {
+                let mut k = (self.vytvor)();
+                match k.program_zdroja(z, &f) {
                     Ok(p) => {
-                        self.zaznam(format!("IPTV: program – {} relácií", p.pocet_relacii()));
+                        self.zaznam(format!(
+                            "IPTV: program – {} relácií{}",
+                            p.pocet_relacii(),
+                            crate::doplnky::text_spojeni(k.spojenia())
+                        ));
                         self.program = Some((p, po));
                     }
                     Err(e) => {
@@ -1166,14 +1179,15 @@ impl VlaknoIptv {
             self.zaznam(format!("IPTV: stanice z pamäte (pred {} min)", t.elapsed().as_secs() / 60));
             return (self.posli)(SpravaIptv::Stanice(Box::new(u)));
         }
-        match (self.vytvor)().stanice(&zdroj) {
+        let mut k = (self.vytvor)();
+        match k.stanice(&zdroj) {
             // prázdny zoznam = chyba zoznamu (C: „zoznam je prázdny alebo sa nedá prečítať“)
             Ok(z) if z.stanice.is_empty() => {
                 self.zaznam(format!("IPTV: stanice zdroja {} – prázdny zoznam", zdroj.id));
                 let druh = orchidea_tv::iptv::DruhChybyIptv::Zoznam;
                 (self.posli)(SpravaIptv::ChybaStanic { druh, zdroj: zdroj.menovka });
             }
-            Ok(z) => self.nove_stanice(zdroj, z),
+            Ok(z) => self.nove_stanice(zdroj, z, k.spojenia()),
             Err(e) => {
                 let d = druh_chyby(&e);
                 self.zaznam(format!("IPTV: stanice zdroja {} – chyba ({d})", zdroj.id));
@@ -1196,7 +1210,8 @@ impl VlaknoIptv {
                 return (self.posli)(SpravaIptv::ChybaZdroja(chyba_zdroja(&e)));
             }
         };
-        let stanice = match (self.vytvor)().stanice(&novy) {
+        let mut k = (self.vytvor)();
+        let stanice = match k.stanice(&novy) {
             Ok(s) => s,
             Err(e) => {
                 self.zaznam(format!("IPTV: overenie zdroja – chyba ({})", druh_chyby(&e)));
@@ -1209,15 +1224,17 @@ impl VlaknoIptv {
         }
         self.zdroje = zdroje;
         self.zaznam(format!("IPTV: zdroj {} pridaný", novy.id));
-        self.nove_stanice(novy, stanice);
+        self.nove_stanice(novy, stanice, k.spojenia());
     }
 
-    fn nove_stanice(&mut self, zdroj: lyra_iptv::ZdrojIptv, z: ZoznamIptv) {
+    /// `spojenia` – H59: odpovede na novom a znovu použitom spojení pri načítaní staníc (do záznamu len čísla).
+    fn nove_stanice(&mut self, zdroj: lyra_iptv::ZdrojIptv, z: ZoznamIptv, spojenia: (usize, usize)) {
         let skupin = z.skupiny.len();
         self.zaznam(format!(
-            "IPTV: {} staníc, {skupin} skupín, odchýlok {}",
+            "IPTV: {} staníc, {skupin} skupín, odchýlok {}{}",
             z.stanice.len(),
-            z.odchylky.len()
+            z.odchylky.len(),
+            crate::doplnky::text_spojeni(spojenia)
         ));
         let u =
             udaje_stanic(&zdroj.menovka, &z, &self.stav, &self.historia, zdroj.zdroj.prihlasenie().is_some());
@@ -2012,6 +2029,85 @@ mod testy {
         let d = std::env::temp_dir().join(format!("iptv-{meno}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         crate::s3::Priecinok(d)
+    }
+
+    /// H59: prenos s počítadlom spojení ako bazén – prvá odpoveď na novom spojení, ďalšie na znovu použitom
+    /// (počet odpovedí spoločný pre všetkých klientov vlákna, ako spoločný bazén procesu).
+    struct SBazenom(PrenosXtream, Arc<Mutex<usize>>, (usize, usize));
+
+    impl lyra_iptv::Prenos for SBazenom {
+        fn posli(
+            &mut self,
+            url: &orchidea_siet::http::Url,
+            polia: &[(&str, &str)],
+        ) -> Result<lyra_iptv::Odpoved, Chyba> {
+            let o = self.0.posli(url, polia)?;
+            let mut n = self.1.lock().unwrap();
+            if *n == 0 {
+                self.2.0 += 1;
+            } else {
+                self.2.1 += 1;
+            }
+            *n += 1;
+            Ok(o)
+        }
+
+        fn spojenia(&mut self) -> (usize, usize) {
+            std::mem::take(&mut self.2)
+        }
+    }
+
+    #[test]
+    fn stanice_a_vod_so_spojeniami_v_zazname() {
+        // H59: riadky „IPTV: … staníc …“ a „IPTV: VOD – …“ končia počtami spojení (len čísla)
+        let p = priecinok("h59");
+        let (cesty, odpovedi) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(0)));
+        let vytvor: VytvorKlientaIptv = Box::new(move || {
+            let prenos = SBazenom(PrenosXtream(cesty.clone()), odpovedi.clone(), (0, 0));
+            lyra_iptv::Klient::novy(Box::new(prenos))
+        });
+        let (stx, srx) = std::sync::mpsc::channel();
+        let tx = spusti_vlakno(
+            Box::new(UlozenieIptv(p.clone())),
+            vytvor,
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let zaznam_po = |kym: &dyn Fn(&SpravaIptv) -> bool| {
+            let mut z = Vec::new();
+            loop {
+                match srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna IPTV") {
+                    SpravaIptv::Zaznam(t) => {
+                        assert!(!t.contains("tajne") && !t.contains("tv.test"), "{t}");
+                        z.push(t);
+                    }
+                    s if kym(&s) => return z,
+                    _ => {}
+                }
+            }
+        };
+        tx.send(PrikazIptv::Pridaj(ZadanyZdroj::Xtream {
+            server: "http://tv.test".into(),
+            meno: "ja".into(),
+            heslo: "tajne".into(),
+            nazov: "Doma".into(),
+        }))
+        .unwrap();
+        let z = zaznam_po(&|s| matches!(s, SpravaIptv::Stanice(_)));
+        assert!(
+            z.iter().any(|t| t == "IPTV: 1 staníc, 1 skupín, odchýlok 0, spojenia nové 1, znova 2"),
+            "{z:?}"
+        );
+        tx.send(PrikazIptv::VodOtvor).unwrap();
+        let z = zaznam_po(&|s| matches!(s, SpravaIptv::Vod(_)));
+        assert!(
+            z.iter().any(|t| t == "IPTV: VOD – 1 kategórií filmov, 1 seriálov, spojenia nové 0, znova 2"),
+            "{z:?}"
+        );
+        drop(tx);
+        let _ = std::fs::remove_dir_all(&p.0);
     }
 
     #[test]
