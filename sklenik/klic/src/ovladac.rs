@@ -93,8 +93,8 @@ pub fn z_klavesu(kod: u16) -> Option<Tlacidlo> {
         128 | 166 => Stop,                           // KEY_STOP, KEY_STOPCD
         208 => Dopredu,                              // KEY_FASTFORWARD
         168 => Dozadu,                               // KEY_REWIND
-        163 => Dalsi,                                // KEY_NEXTSONG
-        165 => Predosly,                             // KEY_PREVIOUSSONG
+        163 | 0x197 => Dalsi,                        // KEY_NEXTSONG, KEY_NEXT (⏭ ovládača X96 – H70)
+        165 | 0x19C => Predosly,                     // KEY_PREVIOUSSONG, KEY_PREVIOUS (⏮ ovládača X96 – H70)
         115 => HlasitostHore,                        // KEY_VOLUMEUP
         114 => HlasitostDole,                        // KEY_VOLUMEDOWN
         113 => Ticho,                                // KEY_MUTE
@@ -132,7 +132,15 @@ pub const MEDZERA_OPAKOVANIA: std::time::Duration = std::time::Duration::from_mi
 pub struct OpakovanieKlavesov {
     /// posledný preposlaný kláves (stlačenie alebo opakovanie) a kedy
     posledny: Option<(u16, std::time::Instant)>,
+    /// H70: kláves, ktorého stlačenie jadro zlúčilo s držaním (prijímač IR, NEC), a do kedy jeho opakovanie nejde
+    /// ďalej
+    zlucene: Option<(u16, std::time::Instant)>,
 }
+
+/// H70: po zlúčenom stlačení ([`OpakovanieKlavesov::zlucene`]) sa opakovanie toho klávesu takto dlho nepustí – jadro
+/// ho po zlúčení drží dlhšie a opakovanie pri držaní (rc-core po 500 ms od prvého stlačenia) by bolo druhým krokom
+/// toho istého stlačenia.
+pub const BEZ_OPAKOVANIA_PO_ZLUCENI: std::time::Duration = std::time::Duration::from_millis(450);
 
 impl OpakovanieKlavesov {
     /// Stlačenie klávesu (hodnota 1) – ide ďalej vždy; opakovania sa merajú od neho.
@@ -140,9 +148,19 @@ impl OpakovanieKlavesov {
         self.posledny = Some((kod, teraz));
     }
 
+    /// H70: stlačenie z prijímača IR, ktoré jadro zlúčilo s držaním (`sys::StavIr`) – ide ďalej ako stlačenie;
+    /// opakovanie toho klávesu [`BEZ_OPAKOVANIA_PO_ZLUCENI`] nie.
+    pub fn zlucene(&mut self, kod: u16, teraz: std::time::Instant) {
+        self.posledny = Some((kod, teraz));
+        self.zlucene = Some((kod, teraz + BEZ_OPAKOVANIA_PO_ZLUCENI));
+    }
+
     /// Opakovanie klávesu (hodnota 2): `true` = poslať ako ďalšie stlačenie.
     pub fn opakovanie(&mut self, kod: u16, teraz: std::time::Instant) -> bool {
         if !opakuje_sa_klaves(kod) {
+            return false;
+        }
+        if self.zlucene.is_some_and(|(k, do_)| k == kod && teraz < do_) {
             return false;
         }
         if self
@@ -291,6 +309,9 @@ mod skusky {
         assert_eq!(z_klavesu(125), Some(Tlacidlo::Domov));
         assert_eq!(z_klavesu(126), Some(Tlacidlo::Domov));
         assert_eq!(z_klavesu(172), Some(Tlacidlo::Domov));
+        // H70: ⏭ ⏮ ovládača X96 (rc-x96max: KEY_NEXT, KEY_PREVIOUS) – ďalšia / predošlá (stanica IPTV)
+        assert_eq!(z_klavesu(0x197), Some(Tlacidlo::Dalsi));
+        assert_eq!(z_klavesu(0x19C), Some(Tlacidlo::Predosly));
         assert_eq!(z_cec(0x30), Some(Tlacidlo::StranaHore));
         assert_eq!(z_cec(0x31), Some(Tlacidlo::StranaDole));
     }
@@ -339,6 +360,14 @@ mod skusky {
             o.stlacenie(k, t(2000));
             assert!(!o.opakovanie(k, t(2300)), "kláves {k}");
         }
+        // H70: po zlúčenom stlačení (IR, NEC) opakovanie toho klávesu 450 ms nie – jadro ho drží dlhšie a opakovanie
+        // (rc-core po 500 ms od prvého stlačenia) by bolo druhým krokom; iný kláves áno, potom zasa áno
+        o.stlacenie(108, t(3000));
+        o.zlucene(108, t(3300));
+        assert!(!o.opakovanie(108, t(3567)), "opakovanie jadra po zlúčení");
+        assert!(!o.opakovanie(108, t(3692)));
+        assert!(o.opakovanie(103, t(3700)));
+        assert!(o.opakovanie(108, t(3817)), "skutočné držanie pokračuje");
     }
 
     #[test]

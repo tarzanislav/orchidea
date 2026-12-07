@@ -1572,7 +1572,20 @@ impl RelaciaDoplnkov {
             }
             ObrazovkaDoplnkov::Prehlad(p) => {
                 let pred = p.zameranie();
+                let pise = p.hladanie().is_some();
                 let o = p.udalost(UdalostPrehladu::Kluc(k));
+                // H70 (vlastník 7. 12. 21:01 na 02: „aby sa dalo šípkou doľava presunúť späť do ľavého menu“): ◀ na
+                // ľavom okraji klávesnice hľadania (pole sa nepohlo) zavrie hľadanie (ako Späť) a zameria ľavé menu
+                // na Hľadať
+                if pise && k == Kluc::Vlavo && o == OdozvaPrehladu::default() {
+                    let _ = p.udalost(UdalostPrehladu::Kluc(Kluc::Spat));
+                    v.kresli();
+                    self.menu.nastav_aktivnu(CastDoplnkov::Hladat);
+                    if self.menu.zameraj(true).is_some() {
+                        v.zaznam.push("Doplnky: ľavé menu (◀ z hľadania)".into());
+                    }
+                    return;
+                }
                 // H53: ◀ na ľavom okraji prehľadu (prvá karta, Hľadať; nie v okne žánrov) = ľavé menu
                 if s_menu
                     && k == Kluc::Vlavo
@@ -2920,6 +2933,45 @@ mod skusky {
                 _ => None,
             })
             .collect()
+    }
+
+    /// H70 (vlastník 7. 12. 21:01): v poli Hľadať ◀ v klávesnici najprv pohyb, na ľavom okraji zavrie hľadanie
+    /// a zameria ľavé menu na Hľadať (celé kreslenie – pole zmizne); Domov z písania aj z menu zavrie Doplnky.
+    #[test]
+    fn h70_hladanie_vlavo_do_menu_a_domov() {
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        // menu → Hľadať → OK = pole hľadania
+        r.kluc(Kluc::Zaciatok);
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        while r.menu.zamerana() != Some(CastDoplnkov::Hladat) {
+            r.kluc(Kluc::Dole);
+        }
+        r.kluc(Kluc::Ok);
+        assert!(r.pise_text() && !r.menu.v_menu());
+        // písmeno, ▶ v klávesnici a ◀ späť = pohyb v klávesnici (pole ostáva)
+        r.kluc(Kluc::Znak('m'));
+        r.kluc(Kluc::Hore);
+        r.kluc(Kluc::Vpravo);
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(r.pise_text() && !r.menu.v_menu(), "{:?}", v.krok);
+        // ◀ na ľavom okraji = menu na Hľadať, hľadanie zavreté
+        for _ in 0..12 {
+            if !r.pise_text() {
+                break;
+            }
+            r.kluc(Kluc::Vlavo);
+        }
+        assert!(!r.pise_text() && r.menu.v_menu());
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Hladat));
+        // OK v menu = znova hľadanie; Domov z písania aj z menu zavrie Doplnky
+        r.kluc(Kluc::Ok);
+        assert!(r.pise_text());
+        assert!(matches!(r.kluc(Kluc::Domov).krok, KrokDoplnkov::Zavriet));
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        assert!(matches!(r.kluc(Kluc::Domov).krok, KrokDoplnkov::Zavriet));
     }
 
     /// Menu sa kreslí naľavo (obsah za ním); ◀ na ľavom okraji obsahu ho zameria (len pás menu), ▲ ▼ v ňom, ▶
