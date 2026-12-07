@@ -559,6 +559,57 @@ fn prekreslenie_len_zmien() {
     }
 }
 
+/// **H72** (vlastník 7. 12. 20:56 na 02: „keď som klikol na Filmy, … v poslednom riadku sa nenačítali, až keď som
+/// stlačil nejaké tlačidlo … posledný riadok vždy nezobrazí“): každý vypýtaný plagát, ktorý po doručení **bez
+/// klávesu** zmení obraz, si vyžiada prekreslenie oblasti so všetkými zmenenými bodmi – aj v naznačenom rade pod
+/// celými (kreslí sa aj pýta sa); pri každej veľkosti písma, na začiatku aj po posune mriežky.
+#[test]
+fn h72_dorucenie_plagatu_prekresli_aj_naznaceny_rad() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let velkosti: &[VelkostPisma] = if PLNE { &VelkostPisma::VSETKY } else { &[VelkostPisma::Bezne] };
+    let mut naznacenych = 0;
+    for &vp in velkosti {
+        for posun in [0, 5] {
+            let mut s = KniznicaS3::nova(stupnica(vp), Zalozka::Filmy);
+            odpovedz(&mut s, 60, Some("k2"));
+            for _ in 0..posun {
+                k(&mut s, Kluc::Dole);
+            }
+            // hostiteľ po každom kroku zabudne vypýtané a pošle celý zoznam chýbajúcich (H42)
+            s.zabudni_ziadosti();
+            let cele: BTreeSet<String> = s.karty_na_obrazovke().into_iter().map(|(id, _)| id).collect();
+            let mut pred = s.kresli(&v, 1.0).p;
+            for z in s.potrebne_obrazky() {
+                let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+                let a =
+                    s.udalost(UdalostKniznice::Obrazok(z.id.clone(), ukazka::obrazok_s3(i + 1, 210, 315)));
+                let po = s.kresli(&v, 1.0).p;
+                if po.body == pred.body {
+                    continue;
+                }
+                naznacenych += usize::from(!cele.contains(&z.id));
+                for (j, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                    if x != y {
+                        let (bx, by) = ((j % po.sirka) as f32 + 0.5, (j / po.sirka) as f32 + 0.5);
+                        match &a {
+                            AkciaS3::Prekresli(o)
+                                if bx >= o.x && bx <= o.x + o.w && by >= o.y && by <= o.y + o.h => {}
+                            _ => panic!(
+                                "{} posun {posun}: plagát {} (naznačený rad: {}) zmenil bod {bx},{by}, ale {a:?}",
+                                vp.text(),
+                                z.id,
+                                !cele.contains(&z.id)
+                            ),
+                        }
+                    }
+                }
+                pred = po;
+            }
+        }
+    }
+    assert!(naznacenych > 0, "naznačený rad pod celými je na obraze a pýta sa");
+}
+
 /// Hustota mriežky (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno): pri televízore pri 05, Bežnom písme
 /// a ľavom menu aspoň 10 × 2 plagátov (predtým 8 × 2), pri Najväčšom písme aspoň 4 stĺpce.
 #[test]

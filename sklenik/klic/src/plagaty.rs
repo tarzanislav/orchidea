@@ -140,6 +140,21 @@
 //!   ho prevezme bez čakania;
 //! - riadok dávky: `plagáty: N ks (z RAM a, z karty b (z toho vopred c), zo siete d)` – „vopred“ = doručené hneď
 //!   z RAM, lebo sa z karty načítali vopred (H58 aj H65); `; z karty vopred do RAM K` a čas v rozpise (`vopred`).
+//!
+//! **H72 – posledný riadok a riadky denníka** (vlákno A, 7. 12. 2026; vlastník na 02: „v poslednom riadku sa
+//! nenačítali, až keď som stlačil nejaké tlačidlo“; denník 20:36–20:56 bez jediného riadku dávky):
+//! - posledný riadok: knižnica S3 (Filmy, Seriály, Moje zoznamy) kreslí a pýta aj naznačený rad pod celými, ale
+//!   doručený plagát toho radu neprekreslil – oprava v C (`KniznicaS3`, udalosť obrázka), skúška hostiteľa S3 so
+//!   službou plagátov (`s3::h72_plagat_kniznice_prekresli_bez_klavesu`);
+//! - **riadok dávky v teple:** predčítanie zahodené v teple po poslednom konci práce dávku skončí (predtým riadok
+//!   čakal na prácu, ktorá v teple neprišla); riadok aj **priebežne** ([`RIADOK_PRIEBEZNE`] – pri ďalšom zozname
+//!   obrazovky alebo konci práce, bez časovača) a **pri zatvorení obrazovky** ([`zatvorena`]) s počtom, čo ešte beží
+//!   a čaká; navyše `predčítanie zahodené v teple N`, `teplota najviac X °C`, `chyby vlákna (panika) N`;
+//! - **rozohriatie po štarte Domova sa v teple odloží** (riadok raz s teplotou), nezahodí – 02 po skúške filmu
+//!   (52–53 °C) ho stratil bez riadku; beží pri ďalšej práci, keď krabička vychladne;
+//! - **panika** pri jednej práci vlákno nezastaví (úlohy vlákna → zlyhanie, nie večné „beží“; riadok do záznamu);
+//! - zmenšený obrázok servera, ktorý nejde (4xx), má v dôvode aj **opis problému** RFC 9457 ([`opis_problemu`] –
+//!   kód a polia, bez adries); rozhodnutie spred H72 len s kódom sa raz overí znova.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -278,6 +293,17 @@ const UVOD_OKNO: Duration = Duration::from_secs(5);
 const UVOD_NAJVIAC: usize = 48;
 /// H65: najviac skupín s úvodom v stave (S3, IPTV, doplnky …).
 const UVOD_SKUPIN: usize = 8;
+/// H72: riadok dávky aj počas prechádzania – najviac raz za toľko (keď dávka ešte neskončila); pri zatvorení
+/// obrazovky hneď ([`Plagaty::zatvorena`]).
+pub const RIADOK_PRIEBEZNE: Duration = Duration::from_secs(30);
+/// **H72:** logo, ktoré server nemá (HTTP 404, 410), sa nepýta znova toľko – zapamätá sa aj na karte (`STAV.TXT`,
+/// len odtlačok adresy).
+pub const NEEXISTUJE_PLATI: Duration = Duration::from_secs(7 * 86_400);
+/// H72: najviac zapamätaných chýbajúcich log.
+const NAJVIAC_NEEXISTUJUCICH: usize = 4096;
+/// **H72:** logo po dočasnej chybe (sieť, 5xx, 408) sa skúsi znova, keď ho obrazovka zažiada – najskôr po tomto čase
+/// (bez časovača; predtým sa v tomto behu nepýtalo nikdy).
+pub const DOCASNA_ZNOVA: Duration = Duration::from_secs(60);
 
 /// H45: druh obrázka služby.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1030,6 +1056,11 @@ pub trait Stahovac {
         CasySiete::default()
     }
 
+    /// **H72:** opis problému poslednej chybovej odpovede 4xx ([`opis_problemu`]); potom `None`.
+    fn problem(&mut self) -> Option<String> {
+        None
+    }
+
     /// **H64:** `GET` na API (JSON) s poľami hlavičky, bez presmerovaní – adresa a polia nesú kľúč, nikdy do
     /// záznamu; stav HTTP a `Retry-After` v [`Stahovac::casy`]. Bez API → chyba.
     fn ziadaj_api(
@@ -1077,12 +1108,41 @@ pub struct StahovacSiete {
     sady: (usize, usize),
     /// H58: časti času posledného sťahovania
     casy: CasySiete,
+    /// H72: opis problému poslednej chybovej odpovede 4xx (RFC 9457 – kód a polia, bez adries)
+    problem: Option<String>,
 }
 
 /// Najviac presmerovaní pri plagáte.
 const PRESMEROVANI: usize = 3;
 /// H54: najväčší zvyšok tela presmerovania alebo chybovej stránky, ktorý sa dočíta, aby spojenie ostalo v bazéne.
 const ZVYSOK_TELA: u64 = 16 << 10;
+/// H72: najväčšie telo chybovej odpovede 4xx, ktoré sa číta kvôli opisu problému (RFC 9457).
+const PROBLEM_NAJVIAC: usize = 8 << 10;
+
+/// **H72:** opis problému chybovej odpovede (RFC 9457 – `code`, `errors[].field` a `message`, inak `title`) na dôvod
+/// v zázname – len krátke texty bez adries (nič s `/`, `?`, `=`, `&`, `://`); `None` = nič použiteľné. Server S3
+/// 7. 12. na 02 odmietol zmenšený plagát (`?w=`) kódom 422 – bez tela nevieme prečo.
+pub fn opis_problemu(stav: u16, telo: &[u8]) -> Option<String> {
+    let bezpecny = |t: &str| {
+        !t.trim().is_empty()
+            && t.len() <= 100
+            && !t.chars().any(|c| c.is_control() || matches!(c, '/' | '?' | '=' | '&' | '\\' | '<' | '>'))
+    };
+    let p = lyra_s3::typy::rozober_problem(stav, telo);
+    let mut casti: Vec<String> = p.kod.iter().filter(|k| bezpecny(k)).cloned().collect();
+    for c in p.chyby.iter().take(3) {
+        let t = if c.sprava.is_empty() { c.pole.clone() } else { format!("{}: {}", c.pole, c.sprava) };
+        if bezpecny(&t) {
+            casti.push(t.trim().to_string());
+        }
+    }
+    if casti.is_empty()
+        && let Some(n) = p.nazov.filter(|n| bezpecny(n))
+    {
+        casti.push(n.trim().to_string());
+    }
+    (!casti.is_empty()).then(|| casti.join(", ").chars().take(160).collect())
+}
 
 impl StahovacSiete {
     /// `GET` s poľami hlavičky a najviac `presmerovani` presmerovaniami (H64: API – žiadne, kľúč v poli
@@ -1098,6 +1158,7 @@ impl StahovacSiete {
         use orchidea_siet::dns::ChybaPrekladu;
         use orchidea_siet::http;
         self.casy = CasySiete::default();
+        self.problem = None;
         let mut url = http::Url::rozober(adresa).map_err(|_| "adresa")?;
         // H58: čas prekladu mena (volá sa len pri novom spojení)
         let dns = std::cell::Cell::new(Duration::ZERO);
@@ -1176,7 +1237,18 @@ impl StahovacSiete {
                 _ => {
                     // H60: odstup, o ktorý server žiada (429, 503)
                     self.casy.opakovat_po = crate::tempo::retry_after(o.hlavicka.pole("retry-after"));
-                    o.telo.zahod_zvysok(ZVYSOK_TELA);
+                    // H72: chyba klienta (4xx okrem 404) – prečo (RFC 9457), bez adries
+                    let stav = o.hlavicka.stav;
+                    if (400..500).contains(&stav) && stav != 404 {
+                        match o.telo.cele(PROBLEM_NAJVIAC) {
+                            Ok(b) => self.problem = opis_problemu(stav, &b),
+                            Err(_) => {
+                                o.telo.zahod_zvysok(ZVYSOK_TELA);
+                            }
+                        }
+                    } else {
+                        o.telo.zahod_zvysok(ZVYSOK_TELA);
+                    }
                     return Err("HTTP");
                 }
             }
@@ -1218,6 +1290,10 @@ impl Stahovac for StahovacSiete {
 
     fn casy(&mut self) -> CasySiete {
         std::mem::take(&mut self.casy)
+    }
+
+    fn problem(&mut self) -> Option<String> {
+        self.problem.take()
     }
 }
 
@@ -1493,9 +1569,53 @@ struct Statistika {
     vopred_nacitane: usize,
     /// H65: vopred zahodené – krabička teplá (pod cieľom strážcu menej ako 3 °C)
     vopred_teplo: usize,
+    /// H72: predčítanie (H58, sieť) zahodené – krabička teplá (pod cieľom strážcu menej ako 3 °C)
+    predcitanie_teplo: usize,
+    /// H72: najvyššia teplota prečítaná počas dávky (°C) – rozhoduje o predčítaní a počte vlákien
+    teplota_najviac: Option<f64>,
+    /// H72: chyba vlákna (panika) – úloha vynechaná, vlákno pracuje ďalej
+    paniky: usize,
+    /// **H72 – logá staníc** (riadok `TV IPTV logá: …`): z karty, zo siete, z RAM; čakanie od zoznamu obrazovky po
+    /// doručenie (súčet, najdlhšie, počet); chyby 404 (z toho zapamätané – bez žiadosti) a iné
+    loga_karta: usize,
+    loga_siet: usize,
+    loga_ram: usize,
+    loga_cakanie: Duration,
+    loga_cakanie_max: Duration,
+    loga_cakani: usize,
+    loga_404: usize,
+    loga_404_zname: usize,
+    loga_ine: usize,
+    /// **H72:** v teple práca CPU po jednom – koľkokrát vlákno čakalo na bránu a ako dlho spolu
+    brana_cakani: usize,
+    brana_cakanie: Duration,
 }
 
 impl Statistika {
+    /// **H72:** riadok log staníc (len čísla) – `None`, keď dávka nemala logo.
+    fn riadok_log(&self) -> Option<String> {
+        let chyb = self.loga_404 + self.loga_ine;
+        (self.loga_karta + self.loga_siet + self.loga_ram + chyb > 0).then(|| {
+            let ms = |d: Duration| d.as_millis();
+            let mut r = format!(
+                "TV IPTV logá: z karty {}, zo siete {}, čakanie priemer {} ms / max {} ms, chýb {chyb} (404 {}, iné {})",
+                self.loga_karta,
+                self.loga_siet,
+                ms(self.loga_cakanie) / self.loga_cakani.max(1) as u128,
+                ms(self.loga_cakanie_max),
+                self.loga_404,
+                self.loga_ine
+            );
+            if self.loga_404_zname > 0 {
+                r += &format!("; z toho 404 zapamätané (bez žiadosti) {}", self.loga_404_zname);
+            }
+            if self.loga_ram > 0 {
+                r += &format!("; z RAM {}", self.loga_ram);
+            }
+            r
+        })
+    }
+
     fn dorucene(&mut self, od: Instant) {
         let ms = od.elapsed().as_millis();
         self.ms_spolu += ms;
@@ -1511,10 +1631,17 @@ impl Statistika {
         self.pocet() + self.chyby + self.predcitane + self.odlozene + self.api == 0
     }
 
+    /// H72: je čo zapísať (riadok dávky nie je prázdny)?
+    fn je_co(&self) -> bool {
+        let vopred = self.vopred_nacitane + self.vopred_teplo;
+        // H72: aj len zahodené predčítanie v teple a chyba vlákna
+        let ine = self.predcitanie_teplo + self.paniky;
+        self.pocet() + self.chyby + self.predcitane + self.odlozene + self.api + vopred + ine > 0
+    }
+
     fn riadok(&self) -> Option<String> {
         let n = self.pocet();
-        let vopred = self.vopred_nacitane + self.vopred_teplo;
-        (n + self.chyby + self.predcitane + self.odlozene + self.api + vopred > 0).then(|| {
+        self.je_co().then(|| {
             // H65: odkiaľ – z RAM, z karty (z toho načítané vopred), zo siete; len čísla
             let mut r = format!(
                 "plagáty: {n} ks (z RAM {}, z karty {} (z toho vopred {}), zo siete {}{}{}), priemer {} ms, \
@@ -1555,6 +1682,24 @@ impl Statistika {
             if self.vopred_teplo > 0 {
                 r += &format!("; vopred zahodené v teple {}", self.vopred_teplo);
             }
+            // H72: predčítanie zo siete zahodené v teple, najvyššia teplota dávky, chyby vlákna
+            if self.predcitanie_teplo > 0 {
+                r += &format!("; predčítanie zahodené v teple {}", self.predcitanie_teplo);
+            }
+            if let Some(t) = self.teplota_najviac {
+                r += &format!("; teplota najviac {} °C", format!("{t:.1}").replace('.', ","));
+            }
+            if self.paniky > 0 {
+                r += &format!("; chyby vlákna (panika) {}", self.paniky);
+            }
+            // H72: v teple sťahovanie súbežne, dekódovanie a kódovanie po jednom
+            if self.brana_cakani > 0 {
+                r += &format!(
+                    "; v teple CPU po jednom – čakalo {}×, priemer {} ms",
+                    self.brana_cakani,
+                    self.brana_cakanie.as_millis() / self.brana_cakani as u128
+                );
+            }
             if self.ina_sirka > 0 {
                 r += &format!("; z inej šírky {}", self.ina_sirka);
             }
@@ -1588,11 +1733,19 @@ impl Statistika {
 /// Stav pamäte na karte.
 #[derive(Default)]
 struct StavKarty {
+    /// **H72:** logá, ktoré server nemá (404, 410): odtlačok adresy ([`kluc_neexistujuceho`]) → kedy; v `STAV.TXT`
+    /// [`NEEXISTUJE_PLATI`]
+    neexistuju: HashMap<u64, SystemTime>,
+    /// H72: nové chýbajúce logo – stav na kartu aj bez súboru na zápis
+    neexistuju_zapisat: bool,
     /// súbory na karte: meno → (bajty, čas posledného použitia – H60; na karte čas zmeny súboru); `None` = ešte
     /// nečítané
     index: Option<HashMap<String, (u64, SystemTime)>>,
     /// zmenšené JPEG na zápis (meno, bajty)
     na_zapis: Vec<(String, Vec<u8>)>,
+    /// **H72:** stiahnuté obrázky na kódovanie pre kartu (meno, logo, body) – kóduje sa až pri zápise (fronta
+    /// prázdna), nie medzi dvoma viditeľnými plagátmi; najviac [`ZAPIS_PO`], potom hneď ako doteraz
+    na_kodovanie: Vec<(String, bool, Plagat)>,
     /// karta nejde – do konca behu bez nej
     vypnuta: bool,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
@@ -1774,10 +1927,21 @@ struct Stav {
     uvod_zber: HashMap<Skupina, Option<Instant>>,
     /// H65: okno úvodu – v prevádzke [`UVOD_OKNO`]
     uvod_okno: Duration,
+    /// H72: začiatok okna riadku dávky (priebežný riadok najviac raz za `riadok_kazdych`)
+    riadok_od: Instant,
+    /// H72: priebežný riadok dávky – v prevádzke [`RIADOK_PRIEBEZNE`]
+    riadok_kazdych: Duration,
+    /// H72: rozohriatie po štarte odložené pre teplo – riadok len raz
+    rozohriatie_odlozene: bool,
+    /// **H72:** logá po dočasnej chybe (kľúč zlyhania → kedy) – znova najskôr po [`DOCASNA_ZNOVA`]
+    docasne: HashMap<String, Instant>,
+    /// **H72:** krabička na cieli strážcu – práca CPU (dekódovanie, kódovanie) po jednom ([`brana_cpu`])
+    cpu_po_jednom: bool,
     koniec: bool,
 }
 
-/// H58: teplota krabičky pre chladnú prácu služby: pri cieli strážcu len jedno vlákno a bez predčítania.
+/// H58: teplota krabičky pre chladnú prácu služby: pri cieli strážcu bez predčítania; H72: práca CPU po jednom
+/// ([`brana_cpu`] – sťahovanie súbežne; predtým len jedno vlákno).
 pub struct Teplo {
     /// aktuálna teplota v °C (`None` = nevie sa)
     pub citaj: Box<dyn Fn() -> Option<f64> + Send + Sync>,
@@ -1834,6 +1998,59 @@ struct Vnutro {
     od: Instant,
     klaves: AtomicU64,
     klavesov: AtomicU64,
+    /// **H72:** brána práce CPU v teple ([`brana_cpu`]); koľko vlákien práve robí prácu CPU a najviac naraz
+    cpu: Mutex<()>,
+    cpu_bezi: AtomicU64,
+    cpu_najviac: AtomicU64,
+}
+
+/// **H72 – tepelná brána len pre prácu CPU** (vlákno A, 7. 12. 2026; denník 02 X96: IPTV pri 57–59 °C, cieľ
+/// strážcu 55 °C → celý večer len jedno vlákno služby; rozpis log 21:11: fronta 25,4 s priemer / 38,5 s max, server
+/// 33 ms, prenos 2 ms, dekódovanie 160 ms – čas bol čakanie v rade za jedným vláknom, ktoré väčšinu času čakalo na
+/// sieť a kartu). Teraz v teple pracujú všetky vlákna (sťahovanie a čítanie karty – čakanie, nie CPU – súbežne), ale
+/// dekódovanie a kódovanie (CPU) len **po jednom** – záťaž CPU v teple ostáva najviac ako jedno vlákno doteraz.
+/// Mimo tepla brána nečaká. Poradie zámkov: brána, potom stav (nikdy naopak).
+struct BranaCpu<'a> {
+    v: &'a Vnutro,
+    _z: Option<std::sync::MutexGuard<'a, ()>>,
+}
+
+impl BranaCpu<'_> {
+    /// Vykoná `f` cez bránu (brána sa uvoľní hneď po ňom).
+    fn pusti<T>(self, f: impl FnOnce() -> T) -> T {
+        f()
+    }
+}
+
+impl Drop for BranaCpu<'_> {
+    fn drop(&mut self) {
+        self.v.cpu_bezi.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// H72: vstup do brány práce CPU – v teple ([`Stav::cpu_po_jednom`]) čaká, kým ju iné vlákno neuvoľní (bez časovača;
+/// čakanie do riadku dávky). Volať bez zámku stavu.
+fn brana_cpu(v: &Vnutro) -> BranaCpu<'_> {
+    let po_jednom = v.stav().cpu_po_jednom;
+    let z = po_jednom.then(|| {
+        let t = Instant::now();
+        let g = v.cpu.lock().unwrap_or_else(|e| e.into_inner());
+        let c = t.elapsed();
+        if c >= Duration::from_millis(1) {
+            let mut s = v.stav();
+            s.stat.brana_cakani += 1;
+            s.stat.brana_cakanie += c;
+        }
+        g
+    });
+    let n = v.cpu_bezi.fetch_add(1, Ordering::SeqCst) + 1;
+    v.cpu_najviac.fetch_max(n, Ordering::SeqCst);
+    BranaCpu { v, _z: z }
+}
+
+/// H72: odtlačok adresy loga pre zoznam chýbajúcich (bez podpisu – na kartu nikdy adresa).
+fn kluc_neexistujuceho(z: &Ziadost) -> u64 {
+    odtlacok_kluca(&kluc_obrazka(z.prva_adresa()))
 }
 
 /// H60: zmazanie starej pamäte plagátov na inom oddiele – počet zmazaných súborov.
@@ -2089,6 +2306,13 @@ pub fn otvorena(skupina: Skupina) {
     }
 }
 
+/// **H72:** obrazovka skupiny sa zatvorila (S3, IPTV, doplnky) – riadok dávky hneď ([`Plagaty::zatvorena`]).
+pub fn zatvorena(skupina: Skupina) {
+    if let Some(sl) = sluzba() {
+        sl.zatvorena(skupina);
+    }
+}
+
 /// Priečinok pamäte plagátov na oddiele karty (pripojí sa len na čas dávky).
 #[derive(Debug, Clone)]
 pub enum MiestoPlagatov {
@@ -2149,6 +2373,10 @@ impl Vnutro {
             _ => {
                 let t = (self.teplo.citaj)();
                 s.teplota = Some((Instant::now(), t));
+                // H72: najvyššia teplota dávky do riadku (rozhoduje o predčítaní a počte vlákien)
+                if let Some(x) = t {
+                    s.stat.teplota_najviac = Some(s.stat.teplota_najviac.map_or(x, |m| m.max(x)));
+                }
                 t
             }
         }
@@ -2182,8 +2410,22 @@ impl Stav {
             bez_obrazovky: false,
             uvod_zber: HashMap::new(),
             uvod_okno: UVOD_OKNO,
+            riadok_od: Instant::now(),
+            riadok_kazdych: RIADOK_PRIEBEZNE,
+            rozohriatie_odlozene: false,
+            docasne: HashMap::new(),
+            cpu_po_jednom: false,
             koniec: false,
         }
+    }
+
+    /// **H72:** obrázok sa teraz nepýta – zlyhal v tomto behu, logo po dočasnej chybe pred [`DOCASNA_ZNOVA`] alebo
+    /// logo, ktoré server nemá (404 – [`NEEXISTUJE_PLATI`], aj z karty).
+    fn nejde(&self, z: &Ziadost, druh: Druh) -> bool {
+        let k = z.zlyhanie(druh);
+        self.zlyhane.contains(&k)
+            || self.docasne.get(&k).is_some_and(|t| t.elapsed() < DOCASNA_ZNOVA)
+            || (druh.je_logo() && self.karta.neexistuju.contains_key(&kluc_neexistujuceho(z)))
     }
 
     /// Pamäť RAM druhu.
@@ -2344,6 +2586,9 @@ impl Plagaty {
             od: Instant::now(),
             klaves: AtomicU64::new(0),
             klavesov: AtomicU64::new(0),
+            cpu: Mutex::new(()),
+            cpu_bezi: AtomicU64::new(0),
+            cpu_najviac: AtomicU64::new(0),
         });
         for i in 0..vlakien {
             let v = Arc::clone(&v);
@@ -2398,8 +2643,7 @@ impl Plagaty {
             for z in ziadosti {
                 let z = if jazyk { s_jazykom(z) } else { z };
                 let pamat = z.pamat_druhu(druh);
-                if !v_zozname.insert((pamat.clone(), z.kluc.clone())) || s.zlyhane.contains(&z.zlyhanie(druh))
-                {
+                if !v_zozname.insert((pamat.clone(), z.kluc.clone())) || s.nejde(&z, druh) {
                     continue;
                 }
                 let subor = (uvod.is_some() || s.ram(druh).subory > 0).then(|| odtlacok_druhu(&pamat, druh));
@@ -2417,6 +2661,8 @@ impl Plagaty {
                         s.stat.ram += 1;
                     }
                     s.stat.loga += druh.je_logo() as usize;
+                    // H72: logo hneď z RAM (bez čakania)
+                    s.stat.loga_ram += druh.je_logo() as usize;
                     hned.push((z.kluc, p));
                 } else if let Some(p) = subor
                     .as_deref()
@@ -2454,6 +2700,8 @@ impl Plagaty {
             if !s.fronta.is_empty() {
                 self.v.zmena.notify_all();
             }
+            // H72: riadok dávky aj počas prechádzania (každý zoznam obrazovky – bez časovača)
+            riadok_priebezne(&self.v, &mut s);
         }
         for (k, p) in hned {
             dorucenie(&k, p);
@@ -2493,7 +2741,7 @@ impl Plagaty {
                 || (!druh.je_logo() && s.ram(druh).ina_sirka(&z.obraz(druh), z.sirka).is_some())
                 || (s.ram(druh).subory > 0 && s.ram(druh).ma_subor(&odtlacok_druhu(&pamat, druh)))
                 || s.bezi.contains_key(&pamat)
-                || s.zlyhane.contains(&z.zlyhanie(druh))
+                || s.nejde(&z, druh)
                 || s.fronta.iter().any(|u| u.pamat == pamat);
             if netreba || !v_zozname.insert(pamat.clone()) {
                 continue;
@@ -2545,6 +2793,17 @@ impl Plagaty {
         self.v.stav().uvod_zber.insert(skupina, None);
     }
 
+    /// **H72:** obrazovka skupiny sa zatvorila – riadok dávky hneď, ak v nej niečo je (aj plagáty doručené len z RAM,
+    /// pri ktorých žiadne vlákno nepracovalo – na konci dávky by sa nezapísali); dávka, ktorá ešte beží, má v riadku
+    /// koľko beží a čaká. Úvod obrazovky (H65) sa skončí.
+    pub fn zatvorena(&self, skupina: Skupina) {
+        let mut s = self.v.stav();
+        s.uvod_zber.remove(skupina);
+        if s.stat.je_co() {
+            zapis_riadok(&self.v, &mut s, Some(&format!("pri zatvorení {skupina}")));
+        }
+    }
+
     /// **H65:** Domov má obrazovku (`false` = film – obrazovku má prehrávač): bez nej sa z karty vopred nič
     /// nenačítava (ani rozbehnuté ďalej) – zoznamy počkajú na návrat obrazovky a ďalší pokoj.
     pub fn obrazovka(&self, ma: bool) {
@@ -2584,7 +2843,7 @@ enum Praca {
 }
 
 /// H58: ďalšia práca – viditeľné, potom predčítanie (nie v teple), potom zápis na kartu; inak spánok na podmienke
-/// (bez časovača – vlákno naprázdno nebeží). V teple (cieľ strážcu) pracuje len jedno vlákno. H60: po zápise
+/// (bez časovača – vlákno naprázdno nebeží). V teple (cieľ strážcu) práca CPU po jednom (H72). H60: po zápise
 /// údržba karty, ak je čas (rozhodne koniec dávky – [`treba_udrzbu`]). H65: nakoniec z karty do RAM vopred – keď nič
 /// iné nebeží ani nečaká, pri pokoji a chlade; kým pokoj nenastal, čaká jedno vlákno s časovačom do konca pokoja
 /// (len keď vopred niečo čaká – inak bez časovača).
@@ -2599,26 +2858,52 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             || !s.vopred.is_empty()
             || s.rozohriatie.is_some();
         let teplota = if ma_pracu { v.teplota(&mut s) } else { None };
-        let povolenych = if teplota.is_some_and(|t| t >= v.teplo.ciel) { 1 } else { v.vlakien };
+        // H72: na cieli strážcu pracujú všetky vlákna (sťahovanie a karta – čakanie), ale práca CPU po jednom
+        // ([`brana_cpu`]); predtým len jedno vlákno – rad log na 02 čakal 25 s
+        let horuca = teplota.is_some_and(|t| t >= v.teplo.ciel);
+        if ma_pracu {
+            s.cpu_po_jednom = horuca;
+        }
+        let povolenych = v.vlakien;
         let teplo = teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM);
+        // H72: zahodené v teple v tomto kroku (predčítanie, vopred)
+        let mut zahodene = 0;
         if teplo {
-            // H65: chladný systém – v teple ani z karty vopred (obrazovka pošle nový zoznam pri ďalšom pohybe)
-            zahod_vopred(&mut s);
+            // H65: chladný systém – v teple ani z karty vopred (obrazovka pošle nový zoznam pri ďalšom pohybe);
+            // H72: rozohriatie po štarte sa len odloží
+            zahodene += zahod_vopred(v, &mut s, teplota);
         }
         if s.pracuje < povolenych {
-            if let Some(u) = s.fronta.pop_front() {
+            // H72: v teple logá (malé, lacné dekódovanie) pred plagátmi – plagáty ich nepredbiehajú
+            let i = if horuca { s.fronta.iter().position(|u| u.druh.je_logo()).unwrap_or(0) } else { 0 };
+            if let Some(u) = s.fronta.remove(i) {
                 s.pracuje += 1;
                 return Some(Praca::Uloha(u));
             }
             if teplo {
-                // chladný systém: v teple sa nepredčítava (obrazovka pošle nový zoznam pri ďalšom pohybe)
+                // chladný systém: v teple sa nepredčítava (obrazovka pošle nový zoznam pri ďalšom pohybe); H72: počet
+                // do riadku dávky (na 02 je 52–53 °C bežných – predčítanie potom nebeží vôbec)
+                zahodene += s.predcitanie.len();
+                s.stat.predcitanie_teplo += s.predcitanie.len();
                 s.predcitanie.clear();
             } else if let Some(u) = s.predcitanie.pop_front() {
                 s.pracuje += 1;
                 return Some(Praca::Uloha(u));
             }
         }
-        if !s.karta.na_zapis.is_empty() && s.pracuje == 0 && s.fronta.is_empty() {
+        // **H72 – príčina chýbajúceho riadku dávky na 02:** predčítanie (a vopred) zahodené v teple **po** poslednom
+        // konci práce – nič už nebeží ani nečaká, dávka sa skončila tu. Predtým sa riadok písal len na konci práce
+        // vlákna, keď je predčítanie prázdne; v teple (≥ cieľ − 3 °C, na 02 bežne 52–53 °C) obrazovka po každom
+        // klávese poslala predčítanie, to pri poslednom konci práce ešte čakalo – riadok sa nezapísal nikdy.
+        if zahodene > 0 && s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
+            s.vyber_zmeneny |= koniec_davky(v, &mut s);
+        }
+        // H72: aj len nové chýbajúce logá (stav na kartu bez súboru)
+        if (!s.karta.na_zapis.is_empty() || !s.karta.na_kodovanie.is_empty() || s.karta.neexistuju_zapisat)
+            && s.pracuje == 0
+            && s.fronta.is_empty()
+        {
+            s.karta.neexistuju_zapisat = false;
             return Some(Praca::Zapis(std::mem::take(&mut s.karta.na_zapis)));
         }
         if s.karta.udrzba_caka && s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
@@ -2626,9 +2911,10 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             s.karta.udrzba_v_behu = Some(Instant::now());
             return Some(Praca::Udrzba);
         }
-        // H65: z karty do RAM vopred – posledné (nič iné nebeží ani nečaká)
+        // H65: z karty do RAM vopred – posledné (nič iné nebeží ani nečaká); H72: v teple nie (rozohriatie čaká bez
+        // časovača – skúsi sa pri ďalšej práci, keď vychladne)
         let mut budik = None;
-        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
+        if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() && !teplo {
             match vopred_praca(v, &mut s) {
                 Ok(p) => {
                     s.pracuje += 1;
@@ -2653,15 +2939,25 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
     }
 }
 
-/// H65: v teple sa vopred z karty nenačítava – zoznamy obrazoviek aj rozohriatie po štarte sa zahodia (počet do
-/// riadku dávky).
-fn zahod_vopred(s: &mut Stav) {
-    let n = s.vopred.len() + usize::from(s.rozohriatie.is_some());
+/// H65: v teple sa vopred z karty nenačítava – zoznamy obrazoviek sa zahodia (počet do riadku dávky).
+/// **H72:** rozohriatie po štarte Domova sa nezahodí, len **odloží** (raz riadok s teplotou): skúsi sa pri ďalšej
+/// práci služby, keď krabička vychladne (bez časovača). Predtým sa v teple zahodilo bez riadku – 02 X96 7. 12.
+/// 20:07 po skúške filmu (52,0–53,1 °C) riadok „vopred po štarte Domova“ chýbal, 19:43 pri 51,3–51,7 °C bol.
+fn zahod_vopred(v: &Vnutro, s: &mut Stav, teplota: Option<f64>) -> usize {
+    let n = s.vopred.len();
     if n > 0 {
         s.vopred.clear();
-        s.rozohriatie = None;
         s.stat.vopred_teplo += n;
     }
+    if s.rozohriatie.is_some() && !std::mem::replace(&mut s.rozohriatie_odlozene, true) {
+        let t = teplota.map_or_else(|| "?".to_string(), |t| format!("{t:.1}").replace('.', ","));
+        let pod = format!("{:.1}", v.teplo.ciel - PREDCITANIE_POD_CIELOM).replace('.', ",");
+        (v.zaznam)(format!(
+            "plagáty: vopred po štarte Domova – odložené, krabička teplá ({t} °C; z karty do RAM len pod {pod} °C) – \
+             skúsi sa pri ďalšej práci v chlade"
+        ));
+    }
+    n
 }
 
 /// H65: z karty do RAM vopred teraz? `Ok` = práca (rozohriatie, potom zoznamy), `Err(Some(t))` = až po pokoji
@@ -2712,67 +3008,157 @@ fn treba_udrzbu(v: &Vnutro, s: &Stav) -> bool {
     }
 }
 
-/// Práca jedného vlákna služby.
+/// Práca jedného vlákna služby. **H72:** panika pri jednej práci (poškodený obrázok, chyba v kóde) vlákno
+/// nezastaví – úlohy, ktoré vybavovalo, sa uvoľnia (zlyhanie, nie večné „beží“) a počet pracujúcich sa vráti; inak by
+/// služba prišla o vlákno a riadok dávky by sa už nikdy nezapísal (výstup chýb procesu TV nikam nejde).
 fn pracuj(v: &Vnutro) {
     let mut stahovac: Option<Box<dyn Stahovac>> = None;
     while let Some(p) = dalsia_praca(v) {
-        let u = match p {
-            Praca::Zapis(z) => {
-                zapis_na_kartu(v, z);
-                continue;
-            }
-            Praca::Udrzba => {
-                udrzba(v);
-                continue;
-            }
-            // H65: z karty do RAM vopred (jedno vlákno, nič iné nebeží)
-            Praca::Vopred => {
-                vopred_z_karty(v, None);
-                koniec_prace(v);
-                continue;
-            }
-            Praca::Rozohriatie => {
-                rozohrej_z_karty(v);
-                koniec_prace(v);
-                continue;
-            }
-            Praca::Uloha(u) => u,
-        };
-        if let Some(dalsie) = zacni(v, &u) {
-            // karta (dávka), potom sieť
-            let mut ulohy = vec![u];
-            ulohy.extend(dalsie);
-            let z_karty = citaj_z_karty(v, &ulohy);
-            for (u, p) in ulohy.into_iter().zip(z_karty) {
-                match p {
-                    Some((p, ina)) => {
-                        hotovo(v, &u, Some(p), if ina { Zdroj::KartaIna } else { Zdroj::Karta })
-                    }
-                    None => {
-                        let s = stahovac.get_or_insert_with(|| (v.stahovac)());
-                        let r = stiahni(v, s.as_mut(), &u);
-                        // H54: spojenia do riadku dávky; H56: sady TLS nových spojení
-                        let (nove, znova) = s.spojenia();
-                        let (chacha, aes) = s.sady_tls();
-                        if nove + znova + chacha + aes > 0 {
-                            let mut st = v.stav();
-                            st.stat.spojenia_nove += nove;
-                            st.stat.spojenia_znova += znova;
-                            st.stat.tls_chacha += chacha;
-                            st.stat.tls_aes += aes;
-                        }
-                        match r {
-                            Vysledok::Plagat(p) => hotovo(v, &u, Some(p), Zdroj::Siet),
-                            Vysledok::PlagatLenRam(p) => hotovo(v, &u, Some(p), Zdroj::SietLenRam),
-                            Vysledok::Zlyhanie => hotovo(v, &u, None, Zdroj::Siet),
-                            Vysledok::Odlozene => odlozene(v, &u),
-                            Vysledok::Preskocene => preskocene(v, &u),
-                        }
-                    }
+        // zápis na kartu a údržba sa medzi pracujúce nepočítajú (bez konca práce)
+        let pocita = matches!(p, Praca::Uloha(_) | Praca::Vopred | Praca::Rozohriatie);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vykonaj(v, p, &mut stahovac)));
+        if let Err(e) = r {
+            stahovac = None;
+            po_panike(v, e.as_ref());
+        }
+        if pocita {
+            koniec_prace(v);
+        }
+    }
+}
+
+/// Jedna práca vlákna (bez konca práce – ten volá [`pracuj`] aj po panike).
+fn vykonaj(v: &Vnutro, p: Praca, stahovac: &mut Option<Box<dyn Stahovac>>) {
+    let u = match p {
+        Praca::Zapis(z) => return zapis_na_kartu(v, z),
+        Praca::Udrzba => return udrzba(v),
+        // H65: z karty do RAM vopred (jedno vlákno, nič iné nebeží)
+        Praca::Vopred => return vopred_z_karty(v, None),
+        Praca::Rozohriatie => return rozohrej_z_karty(v),
+        Praca::Uloha(u) => u,
+    };
+    let Some(dalsie) = zacni(v, &u) else { return };
+    // karta (dávka), potom sieť
+    let mut ulohy = vec![u];
+    ulohy.extend(dalsie);
+    let z_karty = citaj_z_karty(v, &ulohy);
+    for (u, p) in ulohy.into_iter().zip(z_karty) {
+        match p {
+            Some((p, ina)) => hotovo(v, &u, Some(p), if ina { Zdroj::KartaIna } else { Zdroj::Karta }),
+            None => {
+                let s = stahovac.get_or_insert_with(|| (v.stahovac)());
+                let r = stiahni(v, s.as_mut(), &u);
+                // H54: spojenia do riadku dávky; H56: sady TLS nových spojení
+                let (nove, znova) = s.spojenia();
+                let (chacha, aes) = s.sady_tls();
+                if nove + znova + chacha + aes > 0 {
+                    let mut st = v.stav();
+                    st.stat.spojenia_nove += nove;
+                    st.stat.spojenia_znova += znova;
+                    st.stat.tls_chacha += chacha;
+                    st.stat.tls_aes += aes;
+                }
+                match r {
+                    Vysledok::Plagat(p) => hotovo(v, &u, Some(p), Zdroj::Siet),
+                    Vysledok::PlagatLenRam(p) => hotovo(v, &u, Some(p), Zdroj::SietLenRam),
+                    Vysledok::Zlyhanie(ch) => zlyhalo(v, &u, ch),
+                    Vysledok::Odlozene => odlozene(v, &u),
+                    Vysledok::Preskocene => preskocene(v, &u),
                 }
             }
         }
-        koniec_prace(v);
+    }
+}
+
+thread_local! {
+    /// H72: úlohy, ktoré toto vlákno služby práve vybavuje (kľúč pamäte, kľúč zlyhania) – po panike sa uvoľnia.
+    static ROZBEHNUTE: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Koniec dávky (nič nebeží ani nečaká): riadok do záznamu, údržba karty, ak je čas (H60 – nečinnosť, raz za deň);
+/// `true` = výber plagátov podľa jazyka uložiť do registra na karte (H64 – raz za dávku, mimo zámku).
+fn koniec_davky(v: &Vnutro, s: &mut Stav) -> bool {
+    zapis_riadok(v, s, None);
+    if treba_udrzbu(v, s) {
+        s.karta.udrzba_caka = true;
+    }
+    std::mem::take(&mut s.vyber_zmeneny)
+}
+
+/// H72: vlákno začalo vybavovať úlohu (je v `bezi`).
+fn rozbehnuta(u: &Uloha) {
+    let k = (u.pamat.clone(), u.z.zlyhanie(u.druh));
+    ROZBEHNUTE.with(|r| r.borrow_mut().push(k));
+}
+
+/// H72: úloha vybavená (hotovo, odložená, preskočená).
+fn dobehnuta(pamat: &str) {
+    ROZBEHNUTE.with(|r| r.borrow_mut().retain(|(p, _)| p != pamat));
+}
+
+/// H72: panika pri práci vlákna – rozbehnuté úlohy vlákna preč z `bezi` (zlyhanie – v tomto behu sa neskúšajú
+/// znova, nepadne to isté dookola), počet do riadku dávky a jeden riadok do záznamu: len text paniky (bez adries).
+fn po_panike(v: &Vnutro, e: &(dyn std::any::Any + Send)) {
+    let rozbehnute = ROZBEHNUTE.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    let text =
+        e.downcast_ref::<&str>().map(|x| x.to_string()).or_else(|| e.downcast_ref::<String>().cloned());
+    let text = match text {
+        Some(t) if t.contains("://") || t.contains("http") => "text s adresou – vynechaný".to_string(),
+        Some(t) => t.chars().take(160).collect(),
+        None => "bez textu".to_string(),
+    };
+    let mut vynechane = 0;
+    {
+        let mut s = v.stav();
+        s.stat.paniky += 1;
+        for (pamat, zlyhanie) in rozbehnute {
+            if s.bezi.remove(&pamat).is_some() {
+                s.zlyhane.insert(zlyhanie);
+                s.stat.chyby += 1;
+                vynechane += 1;
+            }
+        }
+    }
+    (v.zaznam)(format!(
+        "plagáty: chyba vlákna služby (panika: {text}) – vynechané plagáty {vynechane}, vlákno pracuje ďalej"
+    ));
+}
+
+/// **H72:** riadok dávky do záznamu a nová dávka. `dovod` = dávka ešte neskončila alebo sa obrazovka zatvorila
+/// („priebežne“, „pri zatvorení s3“) – navyše koľko ešte beží a čaká (zaseknuté vlákno by bolo vidno).
+fn zapis_riadok(v: &Vnutro, s: &mut Stav, dovod: Option<&str>) {
+    if s.stat.teplota_najviac.is_none() {
+        s.stat.teplota_najviac = s.teplota.and_then(|(_, t)| t);
+    }
+    if let Some(mut r) = s.stat.riadok() {
+        if let Some(d) = dovod {
+            r += &format!("; {d}");
+            if s.pracuje + s.fronta.len() + s.predcitanie.len() > 0 {
+                r += &format!(
+                    " – ešte beží {}, vo fronte {}, predčítanie {}",
+                    s.pracuje,
+                    s.fronta.len(),
+                    s.predcitanie.len()
+                );
+            }
+        }
+        (v.zaznam)(r);
+    }
+    // H72: logá staníc vlastným riadkom (odkiaľ, čakanie, chyby 404 a iné)
+    if let Some(r) = s.stat.riadok_log() {
+        (v.zaznam)(r);
+    }
+    s.stat = Statistika::default();
+    s.riadok_od = Instant::now();
+}
+
+/// **H72:** dávka ešte neskončila (vlastník prechádza dlhšie, než trvá dávka; zaseknuté vlákno) – riadok najviac raz
+/// za [`RIADOK_PRIEBEZNE`]. Prázdna štatistika začne nové okno (riadok nepríde hneď po prvom plagáte po nečinnosti).
+fn riadok_priebezne(v: &Vnutro, s: &mut Stav) {
+    if !s.stat.je_co() {
+        s.riadok_od = Instant::now();
+    } else if s.riadok_od.elapsed() >= s.riadok_kazdych {
+        zapis_riadok(v, s, Some("priebežne"));
     }
 }
 
@@ -2785,21 +3171,16 @@ fn koniec_prace(v: &Vnutro) {
     let mut ulozit_vyber = false;
     let vopred_caka = !s.vopred.is_empty() && s.stat.len_vopred();
     if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() && !vopred_caka {
-        if let Some(r) = s.stat.riadok() {
-            (v.zaznam)(r);
-        }
-        s.stat = Statistika::default();
-        // H60: koniec dávky = nečinnosť – údržba karty, ak je čas (raz za deň)
-        if treba_udrzbu(v, &s) {
-            s.karta.udrzba_caka = true;
-        }
-        // H64: výber plagátov podľa jazyka do registra na karte – raz za dávku
-        ulozit_vyber = std::mem::take(&mut s.vyber_zmeneny);
+        ulozit_vyber = koniec_davky(v, &mut s);
+    } else {
+        // H72: dávka beží dlhšie (prechádzanie) – riadok aj priebežne
+        riadok_priebezne(v, &mut s);
     }
     // ďalšie vlákno smie pracovať (teplo), alebo zápis na kartu, alebo údržba; H65: alebo vopred z karty
     if !s.fronta.is_empty()
         || !s.predcitanie.is_empty()
         || !s.karta.na_zapis.is_empty()
+        || !s.karta.na_kodovanie.is_empty()
         || s.karta.udrzba_caka
         || !s.vopred.is_empty()
         || s.rozohriatie.is_some()
@@ -2858,6 +3239,7 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
         let p = if ina { s.ram.daj(&k) } else { s.ram.vezmi(&k) };
         if let Some(p) = p {
             s.bezi.insert(u.pamat.clone(), vec![(u.skupina, u.z.kluc.clone(), u.od)]);
+            rozbehnuta(u);
             pouzity_subor(v, &mut s.karta, &m);
             drop(s);
             let p = if p.w > u.z.sirka { zmensi_plosne(&p, u.z.sirka) } else { p };
@@ -2872,6 +3254,7 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
     };
     let cakatelia = if u.predcitanie { Vec::new() } else { vec![(u.skupina, u.z.kluc.clone(), u.od)] };
     s.bezi.insert(u.pamat.clone(), cakatelia);
+    rozbehnuta(u);
     if let Some(p) = ina {
         drop(s);
         let p = if p.w > u.z.sirka { zmensi_plosne(&p, u.z.sirka) } else { p };
@@ -2905,6 +3288,7 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
         dalsie.reverse();
         for x in &dalsie {
             s.bezi.insert(x.pamat.clone(), vec![(x.skupina, x.z.kluc.clone(), x.od)]);
+            rozbehnuta(x);
             s.stat.rozpis.fronta.pridaj(x.od.elapsed());
         }
     }
@@ -2970,10 +3354,21 @@ enum Vysledok {
     PlagatLenRam(Plagat),
     /// H64: predčítanie titulu bez výberu jazyka – nič (API len pre tituly na obrazovke)
     Preskocene,
-    /// nejde (zapamätá sa – v tomto behu sa neskúša znova)
-    Zlyhanie,
+    /// nejde (zapamätá sa – v tomto behu sa neskúša znova); H72: logo podľa druhu chyby ([`zlyhalo`])
+    Zlyhanie(Chyba),
     /// server žiada odstup (429, 503) – skúsi sa, až ho obrazovka znova zažiada
     Odlozene,
+}
+
+/// **H72:** druh zlyhania obrázka (posledná skúšaná adresa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chyba {
+    /// server ho nemá (404, 410); `znama` = zapamätané z predošlej odpovede (karta, 7 dní) – bez žiadosti
+    Neexistuje { znama: bool },
+    /// server ho dá rovnako aj nabudúce (iná chyba 4xx, formát, ktorý nevieme)
+    Trvala,
+    /// sieť, časový limit, 5xx, 408 – skúsi sa neskôr
+    Docasna,
 }
 
 /// H58: druh dát (dôvod „formát …“ do záznamu – nikdy obsah ani adresa).
@@ -3237,6 +3632,10 @@ pub fn over_kluc_tmdb_api(kluc: &str, st: &mut dyn Stahovac) -> Option<bool> {
 /// vybraný plagát TMDB ([`plan_jazyka`]), potom len vlastné adresy aplikácie.
 fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
     let z = &u.z;
+    // H72: logo, ktoré server nemá (zapamätané aj z karty – tá sa načíta až pri prvej práci), sa nepýta
+    if u.druh.je_logo() && v.stav().karta.neexistuju.contains_key(&kluc_neexistujuceho(z)) {
+        return Vysledok::Zlyhanie(Chyba::Neexistuje { znama: true });
+    }
     // H64: plagát podľa jazyka – overený plagát TMDB najprv; neoverené adresy TMDB nie
     let plan = plan_jazyka(v, st, u);
     let zaklad: Vec<&String> = match &plan {
@@ -3265,6 +3664,8 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
     }
     let mut dovod_prvej: Option<(String, bool)> = None;
     let mut odlozit = false;
+    // H72: druh chyby poslednej skúšanej adresy (logo: 404 → 7 dní nie, dočasná → neskôr znova)
+    let mut chyba = Chyba::Docasna;
     for (poradie, (a, prva)) in adresy.iter().enumerate() {
         let server = odtlacok_servera(a);
         let tmdb = je_tmdb(a);
@@ -3278,6 +3679,7 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
         }
         let r = st.stiahni(a, najviac, z.povolena);
         let c = st.casy();
+        let problem = st.problem();
         if c != CasySiete::default() {
             v.stav().stat.rozpis.siet(&c);
         }
@@ -3293,7 +3695,8 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
             }
         }
         let r = match r {
-            Ok(b) => match dekoduj_druh_s_casmi(&b, u.druh, z.sirka) {
+            // H72: dekódovanie je práca CPU – v teple po jednom (sťahovanie ostatných vlákien beží ďalej)
+            Ok(b) => match brana_cpu(v).pusti(|| dekoduj_druh_s_casmi(&b, u.druh, z.sirka)) {
                 Some((p, (dek, zm))) => {
                     let mut s = v.stav();
                     s.stat.rozpis.dekodovanie.pridaj(dek);
@@ -3305,11 +3708,24 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
                 // formát, ktorý nevieme – server ho dá aj nabudúce
                 None => Err((format!("formát {}", druh_dat(&b)), true)),
             },
+            // H72: pri 4xx (okrem 404) aj prečo – kód a polia problému (RFC 9457), inak „bez podrobností“
             Err(_) if c.stav != 0 && !(200..300).contains(&c.stav) => {
-                Err((format!("HTTP {}", c.stav), jednoznacny_stav(c.stav)))
+                let preco = match problem {
+                    Some(p) => format!(" – {p}"),
+                    None if (400..500).contains(&c.stav) && c.stav != 404 => " – bez podrobností".to_string(),
+                    None => String::new(),
+                };
+                Err((format!("HTTP {}{preco}", c.stav), jednoznacny_stav(c.stav)))
             }
             Err(e) => Err((e.to_string(), false)),
         };
+        if let Err((_, jednoznacne)) = &r {
+            chyba = match c.stav {
+                404 | 410 => Chyba::Neexistuje { znama: false },
+                _ if *jednoznacne => Chyba::Trvala,
+                _ => Chyba::Docasna,
+            };
+        }
         match r {
             Ok(p) => {
                 prva_adresa(v, u.skupina, kluc, *prva, dovod_prvej);
@@ -3331,7 +3747,7 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
             Err(_) => {}
         }
     }
-    if odlozit { Vysledok::Odlozene } else { Vysledok::Zlyhanie }
+    if odlozit { Vysledok::Odlozene } else { Vysledok::Zlyhanie(chyba) }
 }
 
 /// H60: server plagátov odpovedal 429 alebo 503 – odstup podľa `Retry-After`, inak 30 s, potom dvojnásobok (najviac
@@ -3390,6 +3806,7 @@ fn prva_adresa(v: &Vnutro, skupina: Skupina, kluc: String, prva_sla: bool, dovod
 
 /// Výsledok úlohy: do RAM, všetkým čakateľom, potom (zo siete) kódovanie a zápis na kartu.
 fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
+    dobehnuta(&u.pamat);
     let mut s = v.stav();
     let cakatelia = s.bezi.remove(&u.pamat).unwrap_or_default();
     let Some(p) = p else {
@@ -3409,6 +3826,18 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
         }
         s.stat.loga += u.druh.je_logo() as usize;
         s.stat.dorucene(*od);
+        // H72: logá – odkiaľ a ako dlho čakali (od zoznamu obrazovky po doručenie)
+        if u.druh.je_logo() {
+            match zdroj {
+                Zdroj::Siet | Zdroj::SietLenRam => s.stat.loga_siet += 1,
+                Zdroj::RamIna => s.stat.loga_ram += 1,
+                Zdroj::Karta | Zdroj::KartaIna | Zdroj::Vopred(_) => s.stat.loga_karta += 1,
+            }
+            let c = od.elapsed();
+            s.stat.loga_cakanie += c;
+            s.stat.loga_cakanie_max = s.stat.loga_cakanie_max.max(c);
+            s.stat.loga_cakani += 1;
+        }
     }
     if matches!(zdroj, Zdroj::KartaIna | Zdroj::RamIna | Zdroj::Vopred(true)) {
         s.stat.ina_sirka += 1;
@@ -3441,28 +3870,87 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     if zdroj != Zdroj::Siet || v.karta.is_none() {
         return;
     }
-    let t = Instant::now();
-    let subor = if u.druh.je_logo() { logo_na_png(&p) } else { na_jpeg(&p) };
+    // H72: kódovanie pre kartu (JPEG q90 – x86 9 ms, A55 odhad 50 ms) až pri zápise, keď je fronta prázdna –
+    // ďalší viditeľný plagát nečaká; po ZAPIS_PO kódovanie a zápis hneď (pamäť RAM ohraničená)
     let mut s = v.stav();
-    s.stat.rozpis.kodovanie.pridaj(t.elapsed());
     stiahnuty_znova(&mut s.karta, u);
-    if let Some(j) = subor
-        && !s.karta.vypnuta
-    {
-        s.karta.na_zapis.push((u.meno(), j));
-        if !u.druh.je_logo() && s.karta.sirky.len() < NAJVIAC_SIRIEK && s.karta.sirky.insert(u.z.sirka) {
-            s.karta.stav_zmeneny = true;
+    if s.karta.vypnuta {
+        return;
+    }
+    s.karta.na_kodovanie.push((u.meno(), u.druh.je_logo(), p));
+    if !u.druh.je_logo() && s.karta.sirky.len() < NAJVIAC_SIRIEK && s.karta.sirky.insert(u.z.sirka) {
+        s.karta.stav_zmeneny = true;
+    }
+    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= ZAPIS_PO {
+        let z = std::mem::take(&mut s.karta.na_zapis);
+        drop(s);
+        zapis_na_kartu(v, z);
+    }
+}
+
+/// **H72:** zakóduje odložené obrázky pre kartu (JPEG, logá PNG) – práca CPU cez bránu ([`brana_cpu`]); pridá ich
+/// k `zapis`.
+fn zakoduj_odlozene(v: &Vnutro, zapis: &mut Vec<(String, Vec<u8>)>) {
+    let odlozene = std::mem::take(&mut v.stav().karta.na_kodovanie);
+    for (meno, logo, p) in odlozene {
+        let brana = brana_cpu(v);
+        let t = Instant::now();
+        let subor = if logo { logo_na_png(&p) } else { na_jpeg(&p) };
+        drop(brana);
+        v.stav().stat.rozpis.kodovanie.pridaj(t.elapsed());
+        if let Some(j) = subor {
+            zapis.push((meno, j));
         }
-        if s.karta.na_zapis.len() >= ZAPIS_PO {
-            let z = std::mem::take(&mut s.karta.na_zapis);
-            drop(s);
-            zapis_na_kartu(v, z);
+    }
+}
+
+/// **H72:** obrázok nejde – čakatelia nedostanú nič. Plagát: zlyhanie (v tomto behu sa neskúša znova – ako doteraz).
+/// Logo podľa druhu chyby: **404/410** – server ho nemá → zlyhanie a na kartu ([`NEEXISTUJE_PLATI`], len odtlačok
+/// adresy); **trvalá** (iná 4xx, formát) → zlyhanie v tomto behu; **dočasná** (sieť, 5xx) → skúsi sa znova, keď ho
+/// obrazovka zažiada, najskôr po [`DOCASNA_ZNOVA`]. Na 02 7. 12. zlyhalo 32 log bez rozlíšenia a v behu sa už
+/// nepýtali.
+fn zlyhalo(v: &Vnutro, u: &Uloha, ch: Chyba) {
+    dobehnuta(&u.pamat);
+    let mut s = v.stav();
+    s.bezi.remove(&u.pamat);
+    s.stat.chyby += 1;
+    let k = u.z.zlyhanie(u.druh);
+    if !u.druh.je_logo() {
+        s.zlyhane.insert(k);
+        return;
+    }
+    match ch {
+        Chyba::Neexistuje { znama } => {
+            s.stat.loga_404 += 1;
+            if znama {
+                s.stat.loga_404_zname += 1;
+            } else if s.karta.neexistuju.len() < NAJVIAC_NEEXISTUJUCICH {
+                let teraz = (v.hodiny)().unwrap_or_else(SystemTime::now);
+                s.karta.neexistuju.insert(kluc_neexistujuceho(&u.z), teraz);
+                if v.karta.is_some() && !s.karta.vypnuta {
+                    s.karta.stav_zmeneny = true;
+                    s.karta.neexistuju_zapisat = true;
+                }
+            }
+            s.zlyhane.insert(k);
+        }
+        Chyba::Trvala => {
+            s.stat.loga_ine += 1;
+            s.zlyhane.insert(k);
+        }
+        Chyba::Docasna => {
+            s.stat.loga_ine += 1;
+            if s.docasne.len() >= NAJVIAC_NEEXISTUJUCICH {
+                s.docasne.retain(|_, t| t.elapsed() < DOCASNA_ZNOVA);
+            }
+            s.docasne.insert(k, Instant::now());
         }
     }
 }
 
 /// H60: server žiada odstup – čakatelia nedostanú nič, nezapíše sa zlyhanie (obrazovka plagát zažiada znova).
 fn odlozene(v: &Vnutro, u: &Uloha) {
+    dobehnuta(&u.pamat);
     let mut s = v.stav();
     s.bezi.remove(&u.pamat);
     s.stat.odlozene += 1;
@@ -3471,6 +3959,7 @@ fn odlozene(v: &Vnutro, u: &Uloha) {
 /// H64: predčítanie titulu bez výberu jazyka sa nestiahlo; ak ho obrazovka medzitým zažiadala (čakateľ), ide do
 /// fronty ako viditeľný – na začiatok (API sa spýta).
 fn preskocene(v: &Vnutro, u: &Uloha) {
+    dobehnuta(&u.pamat);
     let mut s = v.stav();
     let cakatelia = s.bezi.remove(&u.pamat).unwrap_or_default();
     if cakatelia.is_empty() {
@@ -3517,7 +4006,7 @@ fn vopred_z_karty(v: &Vnutro, otvorene: Option<&crate::s3::Otvorene>) {
             let mut s = v.stav();
             let teplota = v.teplota(&mut s);
             if teplota.is_some_and(|t| t >= v.teplo.ciel - PREDCITANIE_POD_CIELOM) {
-                zahod_vopred(&mut s);
+                zahod_vopred(v, &mut s, teplota);
             }
             if s.koniec
                 || !s.fronta.is_empty()
@@ -3539,6 +4028,7 @@ fn vopred_z_karty(v: &Vnutro, otvorene: Option<&crate::s3::Otvorene>) {
                     let Some(ix) = s.karta.index.as_ref() else { continue };
                     let Some((m, _)) = na_karte(u, ix, &s.karta.sirky) else { continue };
                     s.bezi.insert(u.pamat.clone(), Vec::new());
+                    rozbehnuta(u);
                     m
                 }
                 Vopred::Subor(m) => {
@@ -3727,7 +4217,8 @@ fn citaj_z_karty(v: &Vnutro, ulohy: &[Uloha]) -> Vec<Option<(Plagat, bool)>> {
         let t = Instant::now();
         let u = &ulohy[i];
         let c = cesta(v, o.priecinok(), &m);
-        let p = fs::read(&c).ok().and_then(|b| dekoduj_druh(&b, u.druh, u.z.sirka));
+        // H72: čítanie karty súbežne, dekódovanie (CPU) v teple po jednom
+        let p = fs::read(&c).ok().and_then(|b| brana_cpu(v).pusti(|| dekoduj_druh(&b, u.druh, u.z.sirka)));
         match p {
             None => {
                 let _ = fs::remove_file(&c);
@@ -3865,8 +4356,10 @@ fn limity_karty(v: &Vnutro, velkost: Option<u64>) -> LimityPamate {
 /// Zapíše zmenšené plagáty na kartu (jedno pripojenie) a zmaže najmenej nedávno použité nad limit. H60: pred
 /// zápisom voľné miesto (vždy aspoň `volne_aspon`; keď sa nedá uvoľniť, nezapíše sa nič), čas použitia použitých
 /// súborov a stav služby, ak sa zmenil. H63: limity 2. oddielu podľa jeho veľkosti ([`miesto_a_limity`]).
-fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
+fn zapis_na_kartu(v: &Vnutro, mut zapis: Vec<(String, Vec<u8>)>) {
     let Some(miesto) = v.karta.as_ref() else { return };
+    // H72: odložené kódovanie (fronta je prázdna alebo ich je ZAPIS_PO)
+    zakoduj_odlozene(v, &mut zapis);
     let o = match miesto.otvor() {
         Ok(o) => o,
         Err(e) => return vypni_kartu(v, &e),
@@ -4015,6 +4508,8 @@ struct StavSuboru {
     znova_stiahnute: u64,
     /// H65: úvod skupín – (skupina, kedy, mená súborov)
     uvod: Vec<(String, SystemTime, Vec<String>)>,
+    /// H72: logá, ktoré server nemá – (odtlačok adresy, kedy)
+    neexistuju: Vec<(u64, SystemTime)>,
 }
 
 fn sekundy(t: SystemTime) -> u64 {
@@ -4058,6 +4553,12 @@ fn citaj_stav(p: &Path) -> StavSuboru {
                 st.sirky =
                     w.iter().filter_map(|x| x.parse().ok()).filter(|&x| x > 0).take(NAJVIAC_SIRIEK).collect()
             }
+            // H72: logo, ktoré server nemá – len odtlačok adresy
+            ["neexistuje", h, t] if h.len() == 16 && st.neexistuju.len() < NAJVIAC_NEEXISTUJUCICH => {
+                if let (Ok(h), Some(t)) = (u64::from_str_radix(h, 16), cas(t)) {
+                    st.neexistuju.push((h, t));
+                }
+            }
             ["prva", skupina, server, t, dovod @ ..]
                 if server.len() == 16 && server.bytes().all(|b| b.is_ascii_hexdigit()) =>
             {
@@ -4088,10 +4589,20 @@ fn prijmi_stav(v: &Vnutro, s: &mut Stav, st: StavSuboru) -> Vec<String> {
         s.karta.uvod.entry(skupina).or_insert((kedy, mena));
     }
     let teraz = (v.hodiny)().unwrap_or_else(SystemTime::now);
+    // H72: chýbajúce logá – len platné (7 dní)
+    for (h, kedy) in st.neexistuju {
+        if teraz.duration_since(kedy).unwrap_or(Duration::ZERO) <= NEEXISTUJE_PLATI
+            && s.karta.neexistuju.len() < NAJVIAC_NEEXISTUJUCICH
+        {
+            s.karta.neexistuju.entry(h).or_insert(kedy);
+        }
+    }
     let mut riadky = Vec::new();
     for (kluc, od, dovod) in st.prva {
         let vek = teraz.duration_since(od).unwrap_or(Duration::ZERO);
-        if vek > PLATNOST_PRVEJ || s.prva.contains_key(&kluc) {
+        // H72: rozhodnutie spred H72 len s kódom 4xx (bez opisu problému) sa raz overí znova – dôvod z tela
+        // odpovede povie, prečo server zmenšenie odmieta (jedna žiadosť navyše)
+        if vek > PLATNOST_PRVEJ || s.prva.contains_key(&kluc) || holy_kod_4xx(&dovod) {
             continue;
         }
         let skupina = kluc.split(' ').next().unwrap_or("").to_string();
@@ -4102,6 +4613,13 @@ fn prijmi_stav(v: &Vnutro, s: &mut Stav, st: StavSuboru) -> Vec<String> {
         s.prva.insert(kluc, PrvaAdresa { zlyhani: 0, preskocit: true, od: Some(od), dovod });
     }
     riadky
+}
+
+/// H72: dôvod spred H72 – len „HTTP 4xx“ (okrem 404) bez opisu problému.
+fn holy_kod_4xx(dovod: &str) -> bool {
+    dovod
+        .strip_prefix("HTTP 4")
+        .is_some_and(|k| k.len() == 2 && k.bytes().all(|b| b.is_ascii_digit()) && k != "04")
 }
 
 /// H60: text súboru stavu.
@@ -4124,6 +4642,12 @@ fn text_stavu(k: &StavKarty, prva: &HashMap<String, PrvaAdresa>) -> String {
     // H65: úvod skupín (mená súborov – odtlačky)
     for (skupina, (kedy, mena)) in &k.uvod {
         t += &format!("uvod {skupina} {} {}\n", sekundy(*kedy), mena.join(" "));
+    }
+    // H72: logá, ktoré server nemá (odtlačok adresy, kedy)
+    let mut n: Vec<(&u64, &SystemTime)> = k.neexistuju.iter().collect();
+    n.sort();
+    for (h, kedy) in n {
+        t += &format!("neexistuje {h:016x} {}\n", sekundy(*kedy));
     }
     let mut p: Vec<(&String, &PrvaAdresa)> =
         prva.iter().filter(|(_, p)| p.preskocit && p.od.is_some()).collect();
@@ -4155,6 +4679,7 @@ fn vypni_kartu(v: &Vnutro, e: &io::Error) {
     if !s.karta.vypnuta {
         s.karta.vypnuta = true;
         s.karta.na_zapis.clear();
+        s.karta.na_kodovanie.clear();
         drop(s);
         (v.zaznam)(format!("plagáty: karta nejde ({:?}) – len pamäť RAM", e.kind()));
     }
@@ -5093,20 +5618,24 @@ mod skusky {
         assert_eq!(pl.v.stav().predcitanie.len(), NAJVIAC_PREDCITANIA);
     }
 
+    /// H58 + **H72:** na cieli strážcu sťahovanie súbežne (čakanie na sieť), dekódovanie a kódovanie (CPU) po jednom;
+    /// v teple bez predčítania.
     #[test]
     fn v_teple_jedno_vlakno_a_bez_predcitania() {
-        let s = server(12, 20);
+        let s = server(12, 40);
         let teplota = Arc::new(Mutex::new(56.0));
         let t2 = Arc::clone(&teplota);
         let teplo = Teplo { citaj: Box::new(move || Some(*t2.lock().unwrap())), ciel: 55.0 };
-        let (pl, _) = sluzba_so_zaznamom(&s, 3, teplo);
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 3, teplo);
         let (d, rx) = kanal();
         pl.nastav("a", d.clone(), (0..6).map(z).collect());
         pl.predcitaj("a", Druh::Plagat, (6..12).map(z).collect());
         prijmi(&rx, 6);
         cakaj_ziadosti(&s, &pl, 6);
-        assert_eq!(s.najviac_naraz.load(Ordering::SeqCst), 1, "na cieli strážcu len jedno vlákno");
+        assert!(s.najviac_naraz.load(Ordering::SeqCst) >= 2, "v teple sťahovanie súbežne");
+        assert_eq!(pl.v.cpu_najviac.load(Ordering::SeqCst), 1, "na cieli strážcu práca CPU po jednom");
         assert_eq!(s.ziadosti.lock().unwrap().len(), 6, "v teple sa nepredčítava");
+        cakaj_riadok(&riadky, "plagáty: 6 ks");
         // vychladla (o viac ako PREDCITANIE_POD_CIELOM pod cieľ): opäť súbežne aj predčítanie
         *teplota.lock().unwrap() = 45.0;
         pl.v.stav().teplota = None;
@@ -6276,6 +6805,15 @@ mod skusky {
     /// H64: syntetický „plagát“ `w × h` (nikdy obrázok vlastníka): hladký prechod, šum (zrno), svetlé a tmavé pásy
     /// ako písmo názvu a ostré hrany – JPEG s kvalitou `q`.
     fn synteticky_plagat(w: usize, h: usize, q: u8) -> Vec<u8> {
+        orchidea_formaty::jpeg::zapis(
+            &synteticky_obraz(w, h),
+            &orchidea_formaty::jpeg::NastavenieJpeg { kvalita: q, ..Default::default() },
+        )
+        .unwrap()
+    }
+
+    /// Syntetický plagát `w × h` (prechody, „písmo“ názvu, šum) – H72: aj na iné nastavenia JPEG.
+    fn synteticky_obraz(w: usize, h: usize) -> Obraz {
         let mut x: u64 = 0x2545_f491_4f6c_dd1d;
         let mut sum = || {
             x ^= x << 13;
@@ -6302,12 +6840,129 @@ mod skusky {
                 px.map(|p| (p + n).clamp(0, 255) as u8)
             })
             .collect();
-        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
-        orchidea_formaty::jpeg::zapis(
-            &o,
-            &orchidea_formaty::jpeg::NastavenieJpeg { kvalita: q, ..Default::default() },
-        )
-        .unwrap()
+        Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap()
+    }
+
+    /// H72 (meranie): zväčšenie bilineárne v sRGB na `w × h` (návrh „1/8 a lacné zväčšenie“).
+    fn zvacsi_bilinearne(p: &Plagat, w: usize, h: usize) -> Plagat {
+        let mut body = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let sy = ((y as f32 + 0.5) * p.h as f32 / h as f32 - 0.5).clamp(0.0, (p.h - 1) as f32);
+            let (y0, fy) = (sy as usize, sy.fract());
+            let y1 = (y0 + 1).min(p.h - 1);
+            for x in 0..w {
+                let sx = ((x as f32 + 0.5) * p.w as f32 / w as f32 - 0.5).clamp(0.0, (p.w - 1) as f32);
+                let (x0, fx) = (sx as usize, sx.fract());
+                let x1 = (x0 + 1).min(p.w - 1);
+                let k = |b: u32, s: u32| ((b >> s) & 0xFF) as f32;
+                let mut bod = 0u32;
+                for s in [16, 8, 0] {
+                    let a = k(p.body[y0 * p.w + x0], s) * (1.0 - fx) + k(p.body[y0 * p.w + x1], s) * fx;
+                    let b = k(p.body[y1 * p.w + x0], s) * (1.0 - fx) + k(p.body[y1 * p.w + x1], s) * fx;
+                    bod |= ((a * (1.0 - fy) + b * fy).round().clamp(0.0, 255.0) as u32) << s;
+                }
+                body.push(bod);
+            }
+        }
+        Plagat { body, w, h }
+    }
+
+    /// **Meranie H72** (ručne: `cargo test -p sklenik-klic --bin klic h72_meranie_retazca -- --ignored --nocapture`,
+    /// hrubý model A55: `taskset -c 0`): originál S3 1000 × 1500 q90 (4:4:4, 4:2:0, 4:2:0 progresívny) → karta 240 –
+    /// entropické dekódovanie, dekódovanie so zmenšením v DCT 1/4, plošné zmenšenie, PSNR voči celému dekódovaniu
+    /// a plošnému zmenšeniu; návrh 1/8 + bilineárne zväčšenie (čas, PSNR); súbor na karte (JPEG q90 – kódovanie,
+    /// čítanie) proti surovým bodom. Najlepší z 15 behov, jedno vlákno.
+    #[test]
+    #[ignore]
+    fn h72_meranie_retazca() {
+        use orchidea_formaty::jpeg::{self, NastavenieJpeg, Podvzorkovanie};
+        let najlepsi = |f: &mut dyn FnMut()| {
+            orchidea_jadro::paralel::v_jednom_vlakne(|| {
+                (0..15)
+                    .map(|_| {
+                        let t = Instant::now();
+                        f();
+                        t.elapsed()
+                    })
+                    .min()
+                    .unwrap()
+            })
+        };
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let o = synteticky_obraz(1000, 1500);
+        let mut plagat_420 = None;
+        for (meno, pv, progresivny) in [
+            ("4:4:4", Podvzorkovanie::S444, false),
+            ("4:2:0", Podvzorkovanie::S420, false),
+            ("4:2:0 progresívny", Podvzorkovanie::S420, true),
+        ] {
+            let b =
+                jpeg::zapis(&o, &NastavenieJpeg { kvalita: 90, podvzorkovanie: pv, progresivny }).unwrap();
+            let cele = jpeg::citaj(&b, &limity()).unwrap();
+            let cele = na_body(&orchidea_formaty::nahlad::na_zobrazenie(cele).unwrap()).unwrap();
+            let referencia = zmensi_plosne(&cele, 240);
+            let entropia = najlepsi(&mut || {
+                jpeg::citaj_koeficienty(&b, &limity()).unwrap();
+            });
+            let mut casti = (Duration::MAX, Duration::MAX);
+            let spolu = najlepsi(&mut || {
+                let (_, (d, z)) = dekoduj_s_casmi(&b, 240).unwrap();
+                casti = (casti.0.min(d), casti.1.min(z));
+            });
+            let dnes = dekoduj(&b, 240).unwrap();
+            let mut osmina = None;
+            let t8 = najlepsi(&mut || {
+                let m = jpeg::citaj_zmensene(&b, &limity(), 8).unwrap();
+                let p = na_body(&orchidea_formaty::nahlad::na_zobrazenie(m).unwrap()).unwrap();
+                osmina = Some(zvacsi_bilinearne(&p, referencia.w, referencia.h));
+            });
+            let osmina = osmina.unwrap();
+            println!(
+                "originál {meno}: {} kB; entropické dekódovanie {:.1} ms; dnes 1/4 + plošné {:.1} ms (dekódovanie {:.1}, \
+                 zmenšenie {:.1}), PSNR {:.1} dB; 1/8 + bilineárne {:.1} ms, PSNR {:.1} dB",
+                b.len() / 1024,
+                ms(entropia),
+                ms(spolu),
+                ms(casti.0),
+                ms(casti.1),
+                psnr(&dnes, &referencia),
+                ms(t8),
+                psnr(&osmina, &referencia)
+            );
+            if pv == Podvzorkovanie::S420 && !progresivny {
+                plagat_420 = Some(dnes);
+            }
+        }
+        // súbor na karte: JPEG q90 (dnes) proti surovým bodom RGB (čítanie zo súboru v pamäti – bez karty)
+        let p = plagat_420.unwrap();
+        let kodovanie = najlepsi(&mut || {
+            na_jpeg(&p).unwrap();
+        });
+        let j = na_jpeg(&p).unwrap();
+        let citanie = najlepsi(&mut || {
+            dekoduj(&j, p.w).unwrap();
+        });
+        let surove: Vec<u8> =
+            p.body.iter().flat_map(|b| [(b >> 16) as u8, (b >> 8) as u8, *b as u8]).collect();
+        let z_surovych = najlepsi(&mut || {
+            let body: Vec<u32> = surove
+                .chunks_exact(3)
+                .map(|c| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
+                .collect();
+            assert_eq!(body.len(), p.body.len());
+        });
+        println!(
+            "karta {} × {}: JPEG q90 {} kB, kódovanie {:.1} ms, čítanie (dekódovanie) {:.2} ms; surové RGB {} kB \
+             (RGB565 {} kB), prevod na body {:.2} ms",
+            p.w,
+            p.h,
+            j.len() / 1024,
+            ms(kodovanie),
+            ms(citanie),
+            surove.len() / 1024,
+            p.body.len() * 2 / 1024,
+            ms(z_surovych)
+        );
     }
 
     /// H64: PSNR (dB) dvoch plagátov rovnakého rozmeru.
@@ -6485,6 +7140,7 @@ mod skusky {
         while citaj_index(dir, false).len() < n
             || !fs::read_to_string(dir.join(SUBOR_STAVU)).is_ok_and(|t| t.contains("udrzba "))
             || !pl.v.stav().karta.na_zapis.is_empty()
+            || !pl.v.stav().karta.na_kodovanie.is_empty()
         {
             assert!(od.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(5));
@@ -6881,5 +7537,304 @@ mod skusky {
         );
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// H72: opis problému RFC 9457 – kód a polia, nikdy nič, čo vyzerá ako adresa; holý kód 4xx spred H72.
+    #[test]
+    fn h72_opis_problemu_bez_adries() {
+        let t = br#"{"type":"about:blank","status":422,"code":"validation_failed","title":"Neplatny vstup",
+            "errors":[{"field":"w","message":"nepodporovana sirka"},{"field":"sig","message":"/api/v1/images/x?w=1"}]}"#;
+        assert_eq!(opis_problemu(422, t).as_deref(), Some("validation_failed, w: nepodporovana sirka"));
+        assert_eq!(opis_problemu(422, br#"{"title":"Zly obrazok"}"#).as_deref(), Some("Zly obrazok"));
+        assert_eq!(opis_problemu(422, br#"{"title":"pozri https://s/x"}"#), None);
+        assert_eq!(opis_problemu(400, b"<html>nie</html>"), None);
+        assert!(holy_kod_4xx("HTTP 422") && holy_kod_4xx("HTTP 400"));
+        assert!(!holy_kod_4xx("HTTP 404") && !holy_kod_4xx("HTTP 422 – bez podrobností"));
+        assert!(!holy_kod_4xx("HTTP 503") && !holy_kod_4xx("formát WebP"));
+    }
+
+    /// H72: sťahovač, ktorého prvá adresa (zmenšená, `w=`) vráti 422 s opisom problému.
+    struct Stahovac422(Arc<Server>, CasySiete, Option<String>);
+
+    impl Stahovac for Stahovac422 {
+        fn stiahni(
+            &mut self,
+            a: &str,
+            n: usize,
+            p: Option<fn(&str) -> bool>,
+        ) -> Result<Vec<u8>, &'static str> {
+            if a.contains("w=") {
+                self.1 = CasySiete { stav: 422, ..Default::default() };
+                self.2 = Some("validation_failed, w: nepodporovana sirka".into());
+                return Err("HTTP");
+            }
+            let mut st = StahovacServera::novy(Arc::clone(&self.0));
+            let r = st.stiahni(a, n, p);
+            self.1 = st.casy();
+            r
+        }
+
+        fn casy(&mut self) -> CasySiete {
+            std::mem::take(&mut self.1)
+        }
+
+        fn problem(&mut self) -> Option<String> {
+            self.2.take()
+        }
+    }
+
+    /// **H72:** zmenšený obrázok servera nejde (422) – riadok povie aj prečo (opis problému z tela odpovede).
+    #[test]
+    fn h72_prva_adresa_s_opisom_problemu() {
+        let s = server(3, 0);
+        let riadky = Arc::new(Mutex::new(Vec::new()));
+        let (s2, r2) = (Arc::clone(&s), Arc::clone(&riadky));
+        let pl = Plagaty::s_limitmi(
+            1,
+            Arc::new(move || {
+                Box::new(Stahovac422(Arc::clone(&s2), CasySiete::default(), None)) as Box<dyn Stahovac>
+            }),
+            None,
+            Box::new(move |r| r2.lock().unwrap().push(r)),
+            limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG),
+            Teplo::ziadne(),
+        );
+        let (d, rx) = kanal();
+        let ziadost = |i: usize| Ziadost {
+            adresy: vec![format!("http://s/p{i}.png?sig=x{i}&w=40"), format!("http://s/p{i}.png?sig=x{i}")],
+            ..z(i)
+        };
+        pl.nastav("a", d, (0..3).map(ziadost).collect());
+        prijmi(&rx, 3);
+        let r = cakaj_riadok(&riadky, "zmenšené zo servera nejdú");
+        assert!(r.contains("(HTTP 422 – validation_failed, w: nepodporovana sirka, jednoznačné)"), "{r}");
+        pl.skonci();
+    }
+
+    /// **H72:** riadok dávky aj počas prechádzania (dávka ešte beží – s počtom rozbehnutých) a pri zatvorení
+    /// obrazovky (aj plagáty len z RAM, pri ktorých žiadne vlákno nepracovalo).
+    #[test]
+    fn h72_riadok_davky_priebezne_a_pri_zatvoreni() {
+        let s = server(6, 150);
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 1, Teplo::ziadne());
+        pl.v.stav().riadok_kazdych = Duration::from_millis(30);
+        let (d, rx) = kanal();
+        pl.nastav("a", d.clone(), (0..4).map(z).collect());
+        prijmi(&rx, 1);
+        std::thread::sleep(Duration::from_millis(40));
+        // ďalší zoznam obrazovky (kláves) – dávka beží, riadok priebežne
+        pl.nastav("a", d.clone(), (0..4).map(z).collect());
+        let r = cakaj_riadok(&riadky, "; priebežne – ešte beží");
+        assert!(r.starts_with("plagáty: ") && r.contains(" ks (z RAM"), "{r}");
+        prijmi(&rx, 3);
+        cakaj_riadok(&riadky, "zo siete");
+        cakaj_ziadosti(&s, &pl, 4);
+        // druhý zoznam doručil k0 z RAM ešte raz – preč
+        hned(&rx);
+        // druhé zobrazenie – všetko z RAM (žiadne vlákno) → riadok pri zatvorení obrazovky
+        pl.v.stav().riadok_kazdych = RIADOK_PRIEBEZNE;
+        let pred = riadky.lock().unwrap().len();
+        pl.nastav("a", d, (0..4).map(z).collect());
+        assert_eq!(hned(&rx).len(), 4);
+        assert_eq!(riadky.lock().unwrap().len(), pred, "z RAM bez vlákna – riadok až pri zatvorení");
+        pl.zatvorena("a");
+        let r = riadky.lock().unwrap()[pred..].join("\n");
+        assert!(r.contains("plagáty: 4 ks (z RAM 4,") && r.ends_with("; pri zatvorení a"), "{r}");
+        pl.zatvorena("a");
+        assert_eq!(riadky.lock().unwrap().len(), pred + 1, "prázdna dávka – nič");
+        pl.skonci();
+    }
+
+    /// H72: sťahovač, ktorý pri adrese s `panika` spanikári (poškodený obrázok, chyba v kóde).
+    struct StahovacPanika(Arc<Server>);
+
+    impl Stahovac for StahovacPanika {
+        fn stiahni(
+            &mut self,
+            a: &str,
+            n: usize,
+            p: Option<fn(&str) -> bool>,
+        ) -> Result<Vec<u8>, &'static str> {
+            assert!(!a.contains("panika"), "skúšobná panika");
+            StahovacServera::novy(Arc::clone(&self.0)).stiahni(a, n, p)
+        }
+    }
+
+    /// **H72:** panika vo vlákne služby vlákno nezastaví – plagát sa vynechá (zlyhanie, nie večné „beží“), ostatné
+    /// prídu, riadok dávky sa zapíše (počet pracujúcich sa vrátil) a povie to.
+    #[test]
+    fn h72_panika_vo_vlakne_sluzbu_nezastavi() {
+        let s = server(4, 0);
+        let riadky = Arc::new(Mutex::new(Vec::new()));
+        let (s2, r2) = (Arc::clone(&s), Arc::clone(&riadky));
+        let pl = Plagaty::s_limitmi(
+            1,
+            Arc::new(move || Box::new(StahovacPanika(Arc::clone(&s2))) as Box<dyn Stahovac>),
+            None,
+            Box::new(move |r| r2.lock().unwrap().push(r)),
+            limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG),
+            Teplo::ziadne(),
+        );
+        let (d, rx) = kanal();
+        let zla = Ziadost { adresy: vec!["http://s/panika.png".into()], ..z(9) };
+        pl.nastav("a", d.clone(), vec![z(0), zla.clone(), z(1), z(2)]);
+        let mut prisli = prijmi(&rx, 3);
+        prisli.sort();
+        assert_eq!(prisli, ["k0", "k1", "k2"]);
+        let r = cakaj_riadok(&riadky, "chyba vlákna služby (panika: skúšobná panika)");
+        assert!(r.ends_with("vynechané plagáty 1, vlákno pracuje ďalej"), "{r}");
+        let r = cakaj_riadok(&riadky, "plagáty: 3 ks");
+        assert!(r.contains("chyby 1") && r.contains("; chyby vlákna (panika) 1"), "{r}");
+        // zlyhaný sa v tomto behu nepýta znova (nespanikári dookola), služba pracuje ďalej
+        pl.nastav("a", d, vec![zla, z(3)]);
+        assert_eq!(prijmi(&rx, 1), ["k3"]);
+        assert!(pl.v.stav().bezi.is_empty());
+        pl.skonci();
+    }
+
+    /// **H72:** rozohriatie po štarte Domova sa v teple nezahodí, len odloží (riadok s teplotou raz) – keď krabička
+    /// vychladne, beží pri ďalšej práci služby. Predčítanie v teple ide do riadku dávky aj s teplotou.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h72_rozohriatie_v_teple_odlozene_nie_zahodene() {
+        let dir = priecinok("h72-teplo");
+        let s = server(8, 0);
+        na_kartu(&s, &dir, "a", true, (0..4).map(z).collect());
+        let teplota = Arc::new(Mutex::new(53.0));
+        let t2 = Arc::clone(&teplota);
+        let teplo = Teplo { citaj: Box::new(move || Some(*t2.lock().unwrap())), ciel: 55.0 };
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        let (pl, riadky) = sluzba_h65(&s, karta_skusky(&dir), lim, teplo, Duration::ZERO);
+        pl.rozohrej(Instant::now(), Duration::ZERO);
+        let r = cakaj_riadok(&riadky, "vopred po štarte Domova – odložené, krabička teplá (53,0 °C");
+        assert!(r.contains("z karty do RAM len pod 52,0 °C"), "{r}");
+        assert!(pl.v.stav().rozohriatie.is_some(), "odložené, nie zahodené");
+        // v teple: viditeľný plagát áno, predčítanie nie – v riadku dávky počet a teplota
+        let (d, rx) = kanal();
+        pl.nastav("a", d.clone(), vec![z(4)]);
+        pl.predcitaj("a", Druh::Plagat, (5..8).map(z).collect());
+        prijmi(&rx, 1);
+        let r = cakaj_riadok(&riadky, "plagáty: 1 ks");
+        assert!(r.contains("; teplota najviac 53,0 °C"), "{r}");
+        cakaj_riadok(&riadky, "predčítanie zahodené v teple 3");
+        assert!(pl.v.stav().rozohriatie.is_some());
+        // vychladla – pri ďalšej práci rozohriatie beží (z karty do RAM úvod obrazovky)
+        *teplota.lock().unwrap() = 45.0;
+        pl.v.stav().teplota = None;
+        pl.nastav("a", d, vec![z(5)]);
+        prijmi(&rx, 1);
+        let r = cakaj_riadok(&riadky, "plagáty: vopred po štarte Domova – z karty do RAM");
+        assert!(!r.contains("z karty do RAM 0 "), "{r}");
+        cakaj_vopred(&pl);
+        assert_eq!(riadky.lock().unwrap().iter().filter(|r| r.contains("odložené")).count(), 1);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H72 – príčina chýbajúceho riadku dávky na 02** (7. 12. 20:36–20:56 ani jeden): v teple (≥ cieľ − 3 °C)
+    /// obrazovka po klávese pošle viditeľné aj predčítanie; predčítanie pri poslednom konci práce ešte čaká a zahodí sa
+    /// až potom – dávka sa skončí tam a riadok sa zapíše (predtým nikdy).
+    #[test]
+    fn h72_riadok_davky_v_teple_s_predcitanim() {
+        let s = server(6, 60);
+        let teplo = Teplo { citaj: Box::new(|| Some(53.0)), ciel: 55.0 };
+        let (pl, riadky) = sluzba_so_zaznamom(&s, 1, teplo);
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..2).map(z).collect());
+        pl.predcitaj("a", Druh::Plagat, (2..6).map(z).collect());
+        prijmi(&rx, 2);
+        let r = cakaj_riadok(&riadky, "plagáty: 2 ks");
+        assert!(
+            r.contains("; predčítanie zahodené v teple 4") && r.contains("; teplota najviac 53,0 °C"),
+            "{r}"
+        );
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 2, "v teple sa nepredčítava");
+        pl.skonci();
+    }
+
+    /// **H72 – logá staníc** (02 X96 7. 12.: 32 log zlyhalo, v behu sa už nepýtali): 404 sa zapamätá aj na karte
+    /// (nový beh sa servera nepýta), dočasná chyba (500) sa skúsi znova, keď ho obrazovka zažiada po
+    /// [`DOCASNA_ZNOVA`]; riadok `TV IPTV logá: …` s odkiaľ, čakaním a chybami (404, iné) – bez adries.
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI nemá dočasný priečinok")]
+    fn h72_loga_404_na_karte_docasna_chyba_znova() {
+        let dir = priecinok("h72-loga");
+        let s = server_log(4, 0);
+        let lim = limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG);
+        {
+            let (pl, riadky) = sluzba_s_kartou(&s, karta_skusky(&dir), lim);
+            let (d, rx) = kanal();
+            // l4, l5 server nemá (404)
+            pl.nastav_druh("loga", d.clone(), LOGO, (0..6).map(zl).collect());
+            let mut k = prijmi(&rx, 4);
+            k.sort();
+            assert_eq!(k, ["l0", "l1", "l2", "l3"]);
+            let r = cakaj_riadok(&riadky, "TV IPTV logá:");
+            assert!(r.starts_with("TV IPTV logá: z karty 0, zo siete 4, čakanie priemer "), "{r}");
+            assert!(r.contains(" ms / max ") && r.contains(", chýb 2 (404 2, iné 0)"), "{r}");
+            // dočasná chyba (500): v behu sa nepýta hneď znova, po DOCASNA_ZNOVA áno
+            s.stav_chyby.store(500, Ordering::SeqCst);
+            pl.nastav_druh("loga", d.clone(), LOGO, vec![zl(6)]);
+            cakaj_riadok(&riadky, "(404 0, iné 1)");
+            let n = s.ziadosti.lock().unwrap().len();
+            pl.nastav_druh("loga", d.clone(), LOGO, (4..7).map(zl).collect());
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(s.ziadosti.lock().unwrap().len(), n, "404 ani dočasná chyba hneď znova nie");
+            for t in pl.v.stav().docasne.values_mut() {
+                *t = Instant::now().checked_sub(DOCASNA_ZNOVA + Duration::from_secs(1)).unwrap_or(*t);
+            }
+            s.obrazky.lock().unwrap().insert("http://s/l6.png".into(), logo_png(160, 90));
+            pl.nastav_druh("loga", d, LOGO, (4..7).map(zl).collect());
+            assert_eq!(prijmi(&rx, 1), ["l6"]);
+            assert_eq!(s.ziadosti.lock().unwrap().len(), n + 1, "len dočasná chyba znova");
+            // stav na kartu: dve chýbajúce logá (len odtlačky)
+            let od = Instant::now();
+            while !fs::read_to_string(dir.join(SUBOR_STAVU))
+                .is_ok_and(|t| t.matches("\nneexistuje ").count() == 2)
+            {
+                assert!(od.elapsed() < Duration::from_secs(30), "STAV.TXT bez chýbajúcich log");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            pl.skonci();
+        }
+        let stav = fs::read_to_string(dir.join(SUBOR_STAVU)).unwrap();
+        assert!(!stav.contains("l4") && !stav.contains("http"), "{stav}");
+        // nový beh: logá z karty, chýbajúce sa servera nepýtajú (7 dní)
+        let pred = s.ziadosti.lock().unwrap().len();
+        let (pl, riadky) = sluzba_s_kartou(&s, karta_skusky(&dir), lim);
+        let (d, rx) = kanal();
+        pl.nastav_druh("loga", d, LOGO, (0..6).map(zl).collect());
+        prijmi(&rx, 4);
+        let r = cakaj_riadok(&riadky, "TV IPTV logá:");
+        assert!(r.starts_with("TV IPTV logá: z karty 4, zo siete 0,"), "{r}");
+        assert!(r.contains("chýb 2 (404 2, iné 0); z toho 404 zapamätané (bez žiadosti) 2"), "{r}");
+        assert_eq!(s.ziadosti.lock().unwrap().len(), pred, "z karty a zapamätané 404 – bez servera");
+        pl.skonci();
+        // staršie ako 7 dní sa zabudne
+        let mut st = citaj_stav(&dir.join(SUBOR_STAVU));
+        assert_eq!(st.neexistuju.len(), 2);
+        st.neexistuju[0].1 = SystemTime::now() - NEEXISTUJE_PLATI - Duration::from_secs(60);
+        let (pl, _) = sluzba_s_kartou(&s, karta_skusky(&dir), lim);
+        let mut novy = Stav::novy();
+        prijmi_stav(&pl.v, &mut novy, st);
+        assert_eq!(novy.karta.neexistuju.len(), 1);
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H72:** v teple logá pred plagátmi (plagáty iných obrazoviek ich nepredbiehajú).
+    #[test]
+    fn h72_v_teple_loga_pred_plagatmi() {
+        let s = server(4, 30);
+        s.obrazky.lock().unwrap().extend(server_log(4, 0).obrazky.lock().unwrap().clone());
+        let teplo = Teplo { citaj: Box::new(|| Some(56.0)), ciel: 55.0 };
+        let (pl, _) = sluzba_so_zaznamom(&s, 1, teplo);
+        let (d, rx) = kanal();
+        // plagáty inej obrazovky prídu po logách (nový zoznam ide inak na začiatok fronty)
+        pl.nastav_druh("loga", d.clone(), LOGO, (0..4).map(zl).collect());
+        pl.nastav("a", d, (0..4).map(z).collect());
+        let k = prijmi(&rx, 8);
+        assert!(k[..4].iter().all(|x| x.starts_with('l')), "v teple logá prvé: {k:?}");
+        pl.skonci();
     }
 }

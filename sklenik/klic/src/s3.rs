@@ -4682,7 +4682,16 @@ impl RelaciaS3 {
                     }
                     _ => orchidea_tv::s3::AkciaS3::Nic,
                 };
-                self.akcia(a, &mut v);
+                match a {
+                    // H72 (A): plagát domova a knižnice mení len svoju kartu – výrez (H57-3), nie celé kreslenie
+                    // (meranie H72 na x86: celé 30 ms, karta 0,7 ms; 02 celé 150–210 ms)
+                    orchidea_tv::s3::AkciaS3::Prekresli(o)
+                        if matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) =>
+                    {
+                        v.krok = KrokS3::KresliOblast { casti: vec![o] };
+                    }
+                    a => self.akcia(a, &mut v),
+                }
             }
             SpravaS3::Zaznam(z) => v.zaznam.push(z),
             // patrí Domovu (dlaždica) – relácia nič
@@ -6238,9 +6247,9 @@ mod skusky {
             .collect();
         assert_eq!(ziadosti, ["m1", "m2"]);
         assert!(v.zaznam[0].contains("položiek 2"));
-        // plagát → prekresliť; chyba plagátu domov nezatvára
+        // plagát → prekresliť (H72: len výrez karty); chyba plagátu domov nezatvára
         let p = orchidea_tv::s3::Plagat { body: vec![0; 4 * 6], w: 4, h: 6 };
-        assert_eq!(r.sprava(SpravaS3::Obrazok("m1".into(), p)).krok, KrokS3::Kresli);
+        assert!(matches!(r.sprava(SpravaS3::Obrazok("m1".into(), p)).krok, KrokS3::KresliOblast { .. }));
         assert_eq!(
             r.sprava(SpravaS3::Chyba { operacia: "obrázok", druh: "server alebo formát" }).krok,
             KrokS3::Nic
@@ -8054,5 +8063,278 @@ mod skusky {
             log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?") && x.1.contains("movie"))
         );
         let _ = fs::remove_dir_all(d);
+    }
+
+    /// H72: falošný sťahovač služby plagátov – každá adresa dá ten istý malý JPEG.
+    struct FalosnyStahovac(Vec<u8>);
+
+    impl crate::plagaty::Stahovac for FalosnyStahovac {
+        fn stiahni(
+            &mut self,
+            _: &str,
+            _: usize,
+            _: Option<fn(&str) -> bool>,
+        ) -> Result<Vec<u8>, &'static str> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// H72: strana knižnice so `n` filmami s plagátom (`k0` … ).
+    fn strana_s_plagatmi(n: usize) -> lyra_s3::typy::StranaPoloziek {
+        lyra_s3::typy::rozober_stranu(
+            format!(
+                r#"{{"items":[{}],"next_cursor":null}}"#,
+                (0..n)
+                    .map(|i| format!(
+                        r#"{{"id":"k{i}","kind":"movie","title":"K {i}","images":{{"poster":"/i/k{i}"}}}}"#
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    /// H72: relácia s knižnicou (Filmy alebo zoznam Mojich zoznamov) a prvou stranou; vráti reláciu a výsledok
+    /// posledného kroku (príkazy vláknu – zoznam obrázkov).
+    fn kniznica_so_stranou(
+        st: orchidea_vzhlad::miery::StupnicaTv,
+        mierka: f32,
+        zoznam: bool,
+        strana: &lyra_s3::typy::StranaPoloziek,
+    ) -> (RelaciaS3, VysledokS3) {
+        use orchidea_tv::s3::{KniznicaS3, UdalostKniznice, Zalozka};
+        let (mut r, _) = RelaciaS3::nova(st, mierka);
+        let mut v = VysledokS3::nic();
+        let k = if zoznam {
+            KniznicaS3::zoznamu(st, "z1", "Pozrieť")
+        } else {
+            KniznicaS3::nova(st, Zalozka::Filmy)
+        };
+        r.otvor(ObrazovkaS3::Kniznica(Box::new(k)), &mut v);
+        r.ziadosti(&mut v, false);
+        let f = v
+            .prikazy
+            .iter()
+            .find_map(|p| match p {
+                PrikazS3::Polozky(f) => Some(f.clone()),
+                PrikazS3::PolozkyZoznamu { filter, .. } => Some(filter.clone()),
+                _ => None,
+            })
+            .expect("strana knižnice");
+        let v = r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana.clone()))));
+        (r, v)
+    }
+
+    /// Posledný zoznam obrázkov, ktorý relácia poslala vláknu.
+    fn posledne_obrazky(v: &VysledokS3) -> Option<Vec<orchidea_tv::s3::ZiadostObrazka>> {
+        v.prikazy.iter().rev().find_map(|p| match p {
+            PrikazS3::Obrazky { ziadosti, .. } => Some(ziadosti.clone()),
+            _ => None,
+        })
+    }
+
+    /// **H72** (vlastník 7. 12. 20:56 na 02: „keď som klikol na Filmy, … v poslednom riadku sa nenačítali, až keď
+    /// som stlačil nejaké tlačidlo … posledný riadok vždy nezobrazí“): hostiteľ S3 – **každý** plagát, ktorý si
+    /// knižnica vypýta (Filmy pri každej veľkosti písma, po posune mriežky, zoznam Mojich zoznamov), po doručení
+    /// **bez klávesu** prekreslí obrazovku. Doručuje služba plagátov (falošný sťahovač) ako v prevádzke. Pred H72
+    /// plagát naznačeného radu pod celými (kreslí sa a pýta sa) vrátil „nič“ – čakal na ďalší kláves.
+    #[test]
+    fn h72_plagat_kniznice_prekresli_bez_klavesu() {
+        use orchidea_tv::Kluc;
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, VelkostPisma};
+        let jpeg = {
+            let v: Vec<u8> =
+                (0..60 * 90).flat_map(|i| [(i % 60 * 4) as u8, (i / 60 * 2) as u8, 90]).collect();
+            let o = orchidea_formaty::obraz::Obraz::novy(
+                60,
+                90,
+                orchidea_formaty::obraz::Model::Rgb,
+                false,
+                orchidea_formaty::obraz::Vzorky::U8(v),
+            )
+            .unwrap();
+            orchidea_formaty::jpeg::zapis(&o, &Default::default()).unwrap()
+        };
+        let sl = crate::plagaty::Plagaty::spusti(
+            2,
+            std::sync::Arc::new(move || {
+                Box::new(FalosnyStahovac(jpeg.clone())) as Box<dyn crate::plagaty::Stahovac>
+            }),
+            None,
+            Box::new(|r| assert!(!r.contains("://"), "{r}")),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<(String, orchidea_tv::s3::Plagat)>();
+        let tx = std::sync::Mutex::new(tx);
+        let d: crate::plagaty::Dorucenie = std::sync::Arc::new(move |k: &str, p| {
+            let _ = tx.lock().unwrap().send((k.to_string(), p));
+        });
+        let strana = strana_s_plagatmi(60);
+        let mut naznacenych = 0;
+        let mut pripady = Vec::new();
+        for vp in VelkostPisma::VSETKY {
+            pripady.push((StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp)), false, 0));
+        }
+        pripady.extend([(stupnica(), false, 5), (stupnica(), true, 0), (stupnica(), true, 3)]);
+        for (st, zoznam, posun) in pripady {
+            let (mut r, mut v) = kniznica_so_stranou(st, 1.0, zoznam, &strana);
+            for _ in 0..posun {
+                v.pridaj(r.kluc(Kluc::Dole));
+            }
+            let ziadosti = posledne_obrazky(&v).expect("zoznam obrázkov");
+            assert!(!ziadosti.is_empty());
+            let cele: std::collections::HashSet<String> = match &r.obrazovka {
+                ObrazovkaS3::Kniznica(k) => k.karty_na_obrazovke().into_iter().map(|(id, _)| id).collect(),
+                _ => panic!("knižnica"),
+            };
+            naznacenych += ziadosti.iter().filter(|z| !cele.contains(&z.id)).count();
+            let z = ziadosti
+                .iter()
+                .map(|z| crate::plagaty::Ziadost {
+                    kluc: z.id.clone(),
+                    adresy: vec![format!("http://s{}", z.odkaz)],
+                    sirka: 30,
+                    povolena: None,
+                    titul: None,
+                })
+                .collect();
+            sl.nastav("s3", d.clone(), z);
+            for _ in 0..ziadosti.len() {
+                let (id, p) = rx.recv_timeout(Duration::from_secs(30)).expect("plagát zo služby");
+                let krok = r.sprava(SpravaS3::Obrazok(id.clone(), p)).krok;
+                assert!(
+                    matches!(krok, KrokS3::KresliOblast { .. }),
+                    "písmo {} zoznam {zoznam} posun {posun}: plagát {id} (naznačený rad: {}) neprekreslil: {krok:?}",
+                    st.text.velkost,
+                    !cele.contains(&id)
+                );
+            }
+        }
+        assert!(naznacenych > 0, "knižnica pýta aj naznačený rad pod celými");
+    }
+
+    /// **H72:** plagát doručený na domov aj do knižnice prenesie len výrez svojej karty – obraz po ňom je **bod po
+    /// bode** rovnaký ako celé kreslenie (1080p a 720p; aj naznačený rad pod celými, aj po posune mriežky).
+    #[test]
+    fn h72_vyrez_plagatu_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::UdalostDomovaS3;
+        let v = vzhlad();
+        let st = stupnica();
+        let strana = strana_s_plagatmi(60);
+        let domov = lyra_s3::typy::rozober_domov(
+            format!(
+                r#"{{"blocks":[{{"id":"b1","type":"row","item_ids":[{}]}},{{"id":"b2","type":"row","layout":"poster","item_ids":[{}]}}],"items":{{{}}}}}"#,
+                (0..12).map(|i| format!(r#""m{i}""#)).collect::<Vec<_>>().join(","),
+                (12..24).map(|i| format!(r#""m{i}""#)).collect::<Vec<_>>().join(","),
+                (0..24)
+                    .map(|i| format!(
+                        r#""m{i}":{{"id":"m{i}","kind":"movie","title":"Film {i}","images":{{"poster":"/i/m{i}","backdrop":"/i/b{i}"}}}}"#
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let plagat = |i: usize| orchidea_tv::s3::Plagat {
+            body: (0..60 * 90).map(|j| ((i * 40) as u32 % 256) << 16 | (j % 60 * 4) as u32).collect(),
+            w: 60,
+            h: 90,
+        };
+        let mut s_vyrezom = 0;
+        for (mierka, kniznica, posun) in
+            [(1.0, true, 0), (2.0 / 3.0, true, 0), (1.0, true, 5), (1.0, false, 0)]
+        {
+            let meno = format!("mierka {mierka} knižnica {kniznica} posun {posun}");
+            // dve rovnaké relácie: `r` prenáša výrezy (ako televízor), `vzor` kreslí vždy celé
+            let nova = || {
+                let (mut r, mut v0) = if kniznica {
+                    kniznica_so_stranou(st, mierka, false, &strana)
+                } else {
+                    let (mut r, _) = RelaciaS3::nova(st, mierka);
+                    let v0 = r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov.clone()))));
+                    (r, v0)
+                };
+                for _ in 0..posun {
+                    v0.pridaj(r.kluc(Kluc::Dole));
+                }
+                (r, v0)
+            };
+            let ((mut r, v0), (mut vzor, _)) = (nova(), nova());
+            let ziadosti = posledne_obrazky(&v0).expect("zoznam obrázkov");
+            let mut tv = r.kresli(&v).unwrap().p;
+            for (n, z) in ziadosti.iter().enumerate() {
+                let krok = r.sprava(SpravaS3::Obrazok(z.id.clone(), plagat(n))).krok;
+                vzor.sprava(SpravaS3::Obrazok(z.id.clone(), plagat(n)));
+                match krok {
+                    KrokS3::KresliOblast { casti } => match r.kresli_casti(&v, &casti) {
+                        Some(c) => {
+                            s_vyrezom += 1;
+                            for (c, p) in c {
+                                let (x0, y0) =
+                                    ((c.x * mierka).round() as usize, (c.y * mierka).round() as usize);
+                                for y in 0..p.vyska.min(tv.vyska.saturating_sub(y0)) {
+                                    let w = p.sirka.min(tv.sirka.saturating_sub(x0));
+                                    let i = (y0 + y) * tv.sirka + x0;
+                                    tv.body[i..i + w].copy_from_slice(&p.body[y * p.sirka..y * p.sirka + w]);
+                                }
+                            }
+                        }
+                        None => tv = r.kresli(&v).unwrap().p,
+                    },
+                    KrokS3::Kresli => tv = r.kresli(&v).unwrap().p,
+                    KrokS3::Nic => {}
+                    x => panic!("{meno} {}: {x:?}", z.id),
+                }
+                let cele = vzor.kresli(&v).unwrap().p;
+                let rozdiel = tv.body.iter().zip(&cele.body).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{meno}: plagát {} – {rozdiel} bodov iných ako celé kreslenie", z.id);
+            }
+        }
+        assert!(s_vyrezom >= 20, "výrezov {s_vyrezom}");
+    }
+
+    /// **Meranie H72** (ručne: `cargo test -p sklenik-klic --bin klic h72_meranie_kreslenia -- --ignored
+    /// --nocapture`): knižnica Filmy 1080p s plagátmi – celé kreslenie relácie (ako po dávke plagátov) a výrez jednej
+    /// karty (H57-3), najlepší z 10.
+    #[test]
+    #[ignore]
+    fn h72_meranie_kreslenia() {
+        use orchidea_tv::s3::UdalostKniznice;
+        let v = vzhlad();
+        let strana = strana_s_plagatmi(60);
+        let (mut r, v0) = kniznica_so_stranou(stupnica(), 1.0, false, &strana);
+        let p = orchidea_tv::s3::Plagat {
+            body: (0..240 * 360).map(|i| 0x30_50_70 + (i % 240) as u32).collect(),
+            w: 240,
+            h: 360,
+        };
+        for z in posledne_obrazky(&v0).unwrap() {
+            r.sprava(SpravaS3::Kniznica(UdalostKniznice::Obrazok(z.id, p.clone())));
+        }
+        let karta = match &r.obrazovka {
+            ObrazovkaS3::Kniznica(k) => k.karty_na_obrazovke()[3].1,
+            _ => panic!(),
+        };
+        let najlepsi = |f: &mut dyn FnMut()| {
+            (0..10)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let cele = najlepsi(&mut || {
+            let k = r.kresli(&v).unwrap();
+            r.vrat_kreslic(k);
+        });
+        let vyrez = najlepsi(&mut || {
+            let _ = r.kresli_casti(&v, &[karta]);
+        });
+        println!("knižnica 1080p: celé kreslenie {cele:?}, výrez jednej karty {vyrez:?} ({karta:?})");
     }
 }
