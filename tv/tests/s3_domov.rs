@@ -389,3 +389,28 @@ fn cely_nazov_zameranej_karty_v_nadpise_radu() {
     assert_eq!(po.len(), 1, "{po:?}");
     assert_ne!(pred, po, "iná karta – iný názov");
 }
+
+/// H57: obrázok banneru sa pripraví na rozmer v obrazových bodoch raz a potom sa len kopíruje – opakované kreslenie
+/// a kreslenie po pohybe zamerania (banner zameraný aj nezameraný) dajú bod po bode ten istý obraz ako obrazovka
+/// bez pamäte v rovnakom stave (pri 720p, 1080p aj 4K).
+#[test]
+fn banner_z_pamate_rovnaky_obraz() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0, 2.0] } else { &[1.0] };
+    for &m in mierky {
+        let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+        let prve = d.kresli(&v, m).p;
+        assert!(d.kresli(&v, m).p == prve, "mierka {m}: druhé kreslenie z pamäte iné");
+        let mut kroky = Vec::new();
+        for k in [Kluc::Dole, Kluc::Hore, Kluc::Dole, Kluc::Vpravo, Kluc::Hore] {
+            d.udalost(UdalostDomovaS3::Kluc(k));
+            kroky.push(k);
+            let s_pamatou = d.kresli(&v, m).p;
+            let mut nova = s_obrazkami(StupnicaTv::REFERENCNA);
+            for &k in &kroky {
+                nova.udalost(UdalostDomovaS3::Kluc(k));
+            }
+            assert!(nova.kresli(&v, m).p == s_pamatou, "mierka {m}, kroky {kroky:?}: s pamäťou iný obraz");
+        }
+    }
+}

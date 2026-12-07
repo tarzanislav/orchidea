@@ -622,6 +622,20 @@ pub struct Banner<'a> {
     pub tlmeny: bool,
 }
 
+/// H57: obdĺžnik banneru – pri zameraní zväčšený o [`TV_ZAMERANE_ZVACSENIE`] okolo stredu a zarovnaný na celé
+/// obrazové body v mierke `m` (obrázok pripravený na tento rozmer sa len skopíruje). Bez zamerania bez zmeny.
+pub fn zvacseny_na_body(x: f32, y: f32, w: f32, h: f32, zamerany: bool, m: f32) -> (f32, f32, f32, f32) {
+    if !zamerany {
+        return (x, y, w, h);
+    }
+    let q = TV_ZAMERANE_ZVACSENIE;
+    let (zw, zh) = (w * q, h * q);
+    let (zx, zy) = (x - (zw - w) / 2.0, y - (zh - h) / 2.0);
+    let (x0, y0) = ((zx * m).round(), (zy * m).round());
+    let (x1, y1) = (((zx + zw) * m).round(), ((zy + zh) * m).round());
+    (x0 / m, y0 / m, (x1 - x0) / m, (y1 - y0) / m)
+}
+
 /// Nakreslí banner; `nadpis` je rez názvu, `text` rez podnázvu a popisu. Texty, ktoré sa nezmestia na výšku,
 /// sa vynechajú odspodu (najprv popis, potom podnázov). `bez_textu` – len obrázok (banner mimo bezpečnej plochy).
 #[allow(clippy::too_many_arguments)]
@@ -638,9 +652,7 @@ pub fn banner(
     zamerany: bool,
     bez_textu: bool,
 ) {
-    let q = if zamerany { TV_ZAMERANE_ZVACSENIE } else { 1.0 };
-    let (zw, zh) = (w * q, h * q);
-    let (zx, zy) = (x - (zw - w) / 2.0, y - (zh - h) / 2.0);
+    let (zx, zy, zw, zh) = zvacseny_na_body(x, y, w, h, zamerany, k.mierka);
     let r = R_VELKE;
     if zamerany {
         k.tien(zx, zy, zw, zh, r, 24.0, t.tien.max(4));

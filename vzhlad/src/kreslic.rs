@@ -602,7 +602,13 @@ impl Kreslic {
     #[allow(clippy::too_many_arguments)]
     pub fn obraz(&mut self, o: &[Farba], ow: usize, oh: usize, x: f32, y: f32, w: f32, h: f32, r: f32) {
         let m = self.mierka;
-        let (x, y, w, h, r) = (x * m, y * m, w * m, h * m, r * m);
+        let (mut x, mut y, mut w, mut h, r) = (x * m, y * m, w * m, h * m, r * m);
+        // H57: takmer celé obrazové body (zaokrúhlenie pri mierke 2/3 – 720p) sa berú ako celé, aby obraz
+        // pripravený na rozmer cieľa išiel rýchlou cestou 1 : 1
+        let blizko = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        if blizko(w, ow as f32) && blizko(h, oh as f32) && blizko(x, x.round()) && blizko(y, y.round()) {
+            (x, y, w, h) = (x.round(), y.round(), ow as f32, oh as f32);
+        }
         let (cx, cy, hx, hy) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
         let sirka = self.p.sirka;
         let (px0, px1) = (x.floor().max(0.0) as usize, ((x + w).ceil() as usize).min(sirka));

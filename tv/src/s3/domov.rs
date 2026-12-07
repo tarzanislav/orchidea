@@ -78,12 +78,18 @@ pub struct DomovS3 {
     /// plagáty kariet pripravené na presný rozmer karty v obrazových bodoch (pôvodné ostávajú – rovnaká položka
     /// môže byť aj v pruhu)
     pripravene: RefCell<BTreeMap<String, Plagat>>,
+    /// H57: obrázky bannerov pripravené na rozmer v obrazových bodoch (bez zamerania aj zväčšený) – najviac
+    /// [`BANNEROV_V_PAMATI`], najstarší vypadne
+    pripravene_bannery: RefCell<Vec<(String, Plagat)>>,
     ziadane: BTreeSet<String>,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
     /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
     aktivny: bool,
 }
+
+/// H57: najviac toľko pripravených obrázkov bannerov (napr. 2 bannery × bez zamerania a zväčšený).
+const BANNEROV_V_PAMATI: usize = 4;
 
 fn medzera(st: &StupnicaTv) -> f32 {
     st.rozmer(18.0)
@@ -99,6 +105,7 @@ impl DomovS3 {
             posun_y: 0.0,
             obrazky: BTreeMap::new(),
             pripravene: RefCell::new(BTreeMap::new()),
+            pripravene_bannery: RefCell::new(Vec::new()),
             ziadane: BTreeSet::new(),
             lavy: TV_OKRAJ_X,
             aktivny: true,
@@ -371,6 +378,7 @@ impl DomovS3 {
             UdalostDomovaS3::Obrazok(id, p) => {
                 let p = if self.polozka(&id).is_some_and(|s| s.zamknute) { rozmaz(&p) } else { p };
                 self.pripravene.borrow_mut().remove(&id);
+                self.pripravene_bannery.borrow_mut().retain(|(i, _)| *i != id);
                 self.obrazky.insert(id.clone(), p);
                 // prekresliť karty s touto položkou (môže byť vo viacerých radoch)
                 let mut oblast: Option<Obdlznik> = None;
@@ -677,8 +685,27 @@ impl DomovS3 {
         let Some(p) = self.polozka(id) else { return };
         let stitky = stitky(j, p);
         let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w * 0.55, st.text);
+        // H57: banner na celé obrazové body a obrázok pripravený na jeho rozmer (aj zväčšený pri zameraní) – kreslenie
+        // ho len skopíruje (zmenšovanie obrázka bolo ~69 % času domova S3, A 7483156962)
+        let m = k.mierka;
+        let o = na_cele_body(o, m);
+        let (_, _, zw, zh) = prvky_tv::zvacseny_na_body(o.x, o.y, o.w, o.h, zamerany, m);
+        let (pw, ph) = ((zw * m).round() as usize, (zh * m).round() as usize);
+        let mut bannery = self.pripravene_bannery.borrow_mut();
+        let i = self.obrazky.get(id).map(|pl| {
+            match bannery.iter().position(|(i, q)| i == id && (q.w, q.h) == (pw, ph)) {
+                Some(i) => i,
+                None => {
+                    if bannery.len() >= BANNEROV_V_PAMATI {
+                        bannery.remove(0);
+                    }
+                    bannery.push((id.to_string(), na_rozmer(pl, pw, ph)));
+                    bannery.len() - 1
+                }
+            }
+        });
         let b = prvky_tv::Banner {
-            obraz: self.obrazky.get(id).map(|p| p.obrazok()),
+            obraz: i.map(|i| bannery[i].1.obrazok()),
             nazov: &nazov,
             podnazov: podnazov.as_deref(),
             popis: p.popis.as_deref(),
