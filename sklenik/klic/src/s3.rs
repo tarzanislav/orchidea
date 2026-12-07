@@ -2713,6 +2713,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             profil_overeny: None,
             // skúšky: teplota stroja nerozhoduje
             teplo: if cfg!(test) { || false } else { je_teplo_krabicky },
+            predohrev_naprazdno: None,
         };
         let mut odlozeny: Option<PrikazS3> = None;
         // skúška 6. 12.: obrázky nesmú zdržať iné príkazy (detail, plán, knižnica) – idú, až keď nič iné nečaká
@@ -2815,6 +2816,9 @@ struct VlaknoS3<M> {
     profil_overeny: Option<(Instant, String)>,
     /// H71: krabička je teplá (predohrev nejde na server)
     teplo: fn() -> bool,
+    /// H71: posledný predohrev bez domova v pamäti a bez klienta (S3 nenastavené) – karta sa potom skúša najviac
+    /// raz za [`PREDOHREV_PO`] (každé zameranie dlaždice by inak pripájalo oddiely)
+    predohrev_naprazdno: Option<Instant>,
 }
 
 /// S3-6 (d): okno merania od prvého riadku `S3_SIET` (prehrávač ich posiela každé 2 s počas prvých 60 s – D).
@@ -3413,6 +3417,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// adresy alebo tokenov nič – ani chyba): najprv profil schopností (raz za beh – [`PLATNOST_PROFILU`]), potom
     /// domov. Relácii nič – len riadky do záznamu.
     fn predohrev(&mut self) {
+        if self.pamat_domova.obsah().is_none() && self.klient.is_none() {
+            if self.predohrev_naprazdno.is_some_and(|t| t.elapsed() < PREDOHREV_PO) {
+                return;
+            }
+            self.predohrev_naprazdno = Some(Instant::now());
+        }
         if self.pamat_domova.obsah().is_none() {
             let t = Instant::now();
             match nacitaj_domov(&self.m) {
