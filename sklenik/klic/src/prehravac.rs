@@ -756,6 +756,7 @@ fn prehraj_vnutro(
                 zobrazene,
                 rezim: (rezim.sirka as u32, rezim.vyska as u32),
                 perioda_ns: perioda,
+                hlasenie: Duration::from_secs(crate::prehravac_sw::HLASENIE_S),
             };
             let mut stat = StatZvuku::default();
             let (r, sw) = crate::prehravac_sw::prehraj(
@@ -764,10 +765,13 @@ fn prehraj_vnutro(
             );
             let r = r.map_err(|e| format!("{e} H50: posunov={} pauz={}", v.posunov, v.pauz));
             hlas(&format!(
-                "FILM_SW koniec hlaseni={} najvyssia_uroven={} zahodenych_paketov={} nestiha={}",
+                "FILM_SW koniec hlaseni={} najvyssia_uroven={} chyb={} preskocene_nereferencne={} \
+                 preskocene_len_irap={} nestiha={}",
                 sw.hlaseni,
                 sw.najvyssia_uroven.map_or("-", |u| u.meno()),
-                sw.zahodenych_paketov,
+                sw.dekoder.chyb,
+                sw.dekoder.preskocene_nereferencne,
+                sw.dekoder.preskocene_len_irap,
                 sw.nestiha
             ));
             riadok_zvuku(zvuk.as_ref(), vystup.as_ref(), &stat, hlas);
