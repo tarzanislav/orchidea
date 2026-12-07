@@ -773,12 +773,25 @@ pub fn oblast_okna_pocasia(d: &Domov) -> Obdlznik {
 /// Hostiteľ si ho môže uložiť a pri klávese v okne kresliť len [`pocasie_na_podklade`] (na RPi 400 bolo celé
 /// okno pri každom klávese ~3 s). `prve_spustenie_pocasia` = toto + `pocasie_na_podklade`, bod po bode.
 pub fn podklad_pocasia(d: &Domov, v: &Vzhlad, mierka: f32) -> Kreslic {
-    let (t, st) = (v.tema, d.stupnica());
-    let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-    prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+    let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+    prvky_tv::pozadie_domova(&mut k, v.tema, PozadieDomova::Farebne, None);
+    kresli_obsah(&mut k, &bez_pocasia(d), v);
+    podklad_pocasia_na(k, d, v)
+}
+
+/// H62 (A, 7. 12. 2026): Domov bez počasia – obsah pod clonou okna Počasia ([`podklad_pocasia`]).
+pub fn bez_pocasia(d: &Domov) -> Domov {
     let mut bez = d.clone();
     bez.zrus_pocasie();
-    kresli_obsah(&mut k, &bez, v);
+    bez
+}
+
+/// H62 (A, 7. 12. 2026 – žiadosť H57 bod 5): podklad okna Počasia na **hotovom obraze** Domova bez počasia `k`
+/// (plátno celej obrazovky – [`domov`] z [`bez_pocasia`] s pozadím Farebne): clona, tieň a plocha okna. Hostiteľ
+/// tak obraz pod oknom zloží z uložených kusov (H36) a Domov sa nekreslí znova; bod po bode rovnaké ako
+/// [`podklad_pocasia`].
+pub fn podklad_pocasia_na(mut k: Kreslic, d: &Domov, v: &Vzhlad) -> Kreslic {
+    let (t, st) = (v.tema, d.stupnica());
     k.clona(0.0, 0.0, W, H, CLONA_OBRAZU, 200);
     // Domov pod tmavou clonou nie je na čítanie – meria sa len okno
     if let Some(m) = k.merania.as_mut() {

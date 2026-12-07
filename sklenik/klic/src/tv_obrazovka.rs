@@ -56,6 +56,14 @@
 //!   (`pas_menu.rs`); kláves v okne Počasia obnoví z podkladu a prenesie len obdĺžnik okna. Riadok merania
 //!   `TV vstup …` má za zátvorkou „zlúčených klávesov N“ a „údaje po N ms“ (obraz čakal na sieť, nie na kreslenie).
 //!
+//! - **Domov okamžite** (H62, 7. 12. 2026 – vlastník: menu „ako formula 1“): posledný hotový obraz Domova je
+//!   v pamäti ([`PamatDomova`]); pri návrate na Domov (zo S3, IPTV, Doplnkov, Nastavení, okna Počasia, po filme –
+//!   pamäť prežije zatvorenie obrazovky) ide na obrazovku hneď a dokreslí sa len zmena (hodiny, počasie, zameranie).
+//!   Iný režim, mierka, jazyk, téma alebo písmo – obraz sa zahodí. Okno Počasia má podklad z Domova zloženého
+//!   z uložených kusov (nie kresleného znova). Po hybride (nový proces) obraz Domova z `/run` (RAM, najviac
+//!   1920 × 1080, po prečítaní zmazaný). Riadky `TV návrat (Domov): obraz z pamäte N ms, dokreslenie M ms` a pri
+//!   štarte `TV štart Domova: obrazovka K ms, prvý obraz L ms`.
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
@@ -518,9 +526,13 @@ struct Obrazovka {
     rezimy: Vec<crate::kms::Rezim>,
     rezim: usize,
     edid: Vec<u8>,
-    /// H27: statický podklad Domova (pozadie, panely Mozaiky) – pri zmene zamerania sa prekreslí len oblasť
-    podklad: Option<kreslenie::Podklad>,
-    /// H27: v obrazovom buffri je Domov z `podklad` (inak – iná obrazovka, nový režim – sa Domov kreslí celý)
+    /// H27: statický podklad Domova (pozadie, panely Mozaiky) – pri zmene zamerania sa prekreslí len oblasť;
+    /// H62: aj posledný hotový obraz Domova (návrat na Domov bez celého kreslenia)
+    pamat: PamatDomova,
+    /// H62: pamäť Domova prevzatá po prehrávaní (obrazovka zatvorená a otvorená znova) – do riadku merania návratu
+    po_prehravani: bool,
+    /// H27: v obrazovom buffri je Domov z `pamat` (inak – iná obrazovka, nový režim – obraz z pamäte, ak platí, alebo
+    /// celé kreslenie)
     domov_na_obrazovke: bool,
     /// H27: obrazovka pre riadok merania odozvy (Domov, Nastavenia, Počasie, IPTV, S3 …)
     meno: &'static str,
@@ -688,6 +700,9 @@ impl Obrazovka {
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
         println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {}", r.popis(), rozhranie.popis(&r));
+        // H62: pamäť Domova z obrazovky zatvorenej kvôli prehrávaniu – platí pre rovnakú mierku (rozmer plátna)
+        let odlozena = ODLOZENA_PAMAT.with(|o| o.borrow_mut().take());
+        let (pamat, po_prehravani) = PamatDomova::prevezmi(odlozena, rozhranie.mierka);
         let o = Obrazovka {
             kms,
             mierka: rozhranie.mierka,
@@ -695,7 +710,8 @@ impl Obrazovka {
             rezimy,
             rezim: ri,
             edid,
-            podklad: None,
+            pamat,
+            po_prehravani,
             domov_na_obrazovke: false,
             prenosov: 0,
             meno: "Domov",
@@ -726,9 +742,12 @@ impl Obrazovka {
         println!("TV obrazovka {} · {}", r.popis(), roz.popis(&r));
         self.rezim = ri;
         self.mierka = roz.mierka;
-        self.podklad = None;
+        // H62: nová snímka KMS – podklad aj obraz Domova z pamäte neplatia
+        self.pamat = PamatDomova::nova(roz.mierka);
+        self.po_prehravani = false;
         self.domov_na_obrazovke = false;
         self.podklad_pocasia = None;
+        self.platno_pocasia = None;
         Ok(())
     }
 
@@ -751,27 +770,67 @@ impl Obrazovka {
 
     /// H27: Domov cez uložený podklad (`kreslenie::oblast` – výrez je bod po bode rovnaký ako celé kreslenie) a
     /// prenos len prekresleného obdĺžnika – na RPi 400 bolo celé kreslenie pri každom klávese ~1 s.
+    ///
+    /// H62: **návrat na Domov** (v buffri je iná obrazovka – S3, IPTV, Doplnky, Nastavenia, okno Počasia, nová snímka
+    /// po filme): platný obraz z pamäte ide na obrazovku hneď (len prenos) a dokreslí sa len to, čo sa od neho zmenilo
+    /// ([`PamatDomova::dokresli`]); riadok `TV návrat (Domov): obraz z pamäte N ms, dokreslenie M ms`. Aj Domov na
+    /// obrazovke (`oblast` `None` – nové počasie, dlaždica, prebudenie) sa prekreslí len v zmenenej oblasti.
     fn kresli_domov(&mut self, d: &Domov, v: &Vzhlad, oblast: Option<orchidea_tv::navigacia::Obdlznik>) {
-        use orchidea_tv::navigacia::Obdlznik;
-        let cela = Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
-        let o = if self.domov_na_obrazovke { oblast.unwrap_or(cela) } else { cela };
+        let zaciatok = std::time::Instant::now();
         // H36: druh pohybu pre riadok merania odozvy (posun v rade, zmena radu, posun obrazovky)
         let teraz = (d.posun(), d.prvky().iter().find(|(p, _)| *p == d.zamerany()).map_or(0.0, |(_, r)| r.y));
-        self.meno = druh_pohybu(self.domov_na_obrazovke && oblast.is_some(), self.posledny_domov, teraz);
+        let mut z_pamate = None;
+        if !self.domov_na_obrazovke && self.pamat.plati(d, v) {
+            // H62: obraz z pamäte hneď – riadok merania odozvy klávesu ho nazve „Domov, z pamäte“
+            self.meno = "Domov, z pamäte";
+            if let Some(ob) = self.pamat.obraz.take() {
+                self.prenes_body(&ob.platno, 0, 0);
+                self.pamat.obraz = Some(ob);
+            }
+            self.domov_na_obrazovke = true;
+            z_pamate = Some(std::time::Instant::now());
+        } else {
+            self.meno = druh_pohybu(self.domov_na_obrazovke && oblast.is_some(), self.posledny_domov, teraz);
+        }
         self.posledny_domov = Some(teraz);
-        let mierka = self.mierka;
-        let p = self.podklad.get_or_insert_with(|| kreslenie::podklad(d, v, mierka));
-        let (r, vyrez) = kreslenie::oblast(d, v, p, o);
-        let x0 = (r.x * mierka).round().max(0.0) as usize;
-        let y0 = (r.y * mierka).round().max(0.0) as usize;
-        self.prenes_body(&vyrez, x0, y0);
+        // bez platného obrazu z pamäte (prvé kreslenie, iný jazyk, písmo, mierka) celý Domov
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let oblast = if self.domov_na_obrazovke { oblast } else { Some(cela) };
+        let obdlzniky = self.pamat.dokresli(d, v, oblast);
+        if let Some(ob) = self.pamat.obraz.take() {
+            for r in obdlzniky {
+                self.prenes_obdlznik(&ob.platno, r);
+            }
+            self.pamat.obraz = Some(ob);
+        }
         self.domov_na_obrazovke = true;
+        if let Some(t) = z_pamate {
+            let ms =
+                |a: std::time::Instant, b: std::time::Instant| b.saturating_duration_since(a).as_millis();
+            println!(
+                "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms{}",
+                ms(zaciatok, t),
+                ms(t, std::time::Instant::now()),
+                if std::mem::take(&mut self.po_prehravani) { " · po prehrávaní" } else { "" }
+            );
+        }
     }
 
     /// Okno výberu miesta pre Počasie nad Domovom (A14) – celé (otvorenie, prebudenie; H27: podklad znova).
     fn kresli_pocasie(&mut self, d: &Domov, v: &Vzhlad, w: &orchidea_tv::pocasie::OknoPocasia) {
         self.podklad_pocasia = None;
         self.kresli_pocasie_kluc(d, v, w);
+    }
+
+    /// H62 (žiadosť H57 bod 5): podklad okna Počasia – Domov bez počasia **zložený z uložených kusov** (H36; nie
+    /// kreslený znova) a na ňom clona, tieň a plocha okna (C `podklad_pocasia_na`); bod po bode rovnaký ako
+    /// `kreslenie::podklad_pocasia`. Pri inom pozadí ako farebnom (atmosféra) celé kreslenie C.
+    fn novy_podklad_pocasia(&mut self, d: &Domov, v: &Vzhlad) -> orchidea_vzhlad::kreslic::Kreslic {
+        if v.pozadie != orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne {
+            return kreslenie::podklad_pocasia(d, v, self.mierka);
+        }
+        let k = self.pamat.domov_bez_pocasia(d, v);
+        kreslenie::podklad_pocasia_na(k, d, v)
     }
 
     /// H27: okno Počasia po klávese v okne – obsah okna na uloženom podklade (Domov pod oknom sa nemenil).
@@ -799,7 +858,7 @@ impl Obrazovka {
                 k
             }
             _ => {
-                let k = kreslenie::podklad_pocasia(d, v, self.mierka);
+                let k = self.novy_podklad_pocasia(d, v);
                 self.podklad_pocasia = Some(k.p.body.clone());
                 k
             }
@@ -866,6 +925,387 @@ impl Obrazovka {
             println!("{r}");
         }
     }
+
+    /// H62: Domov končí kvôli aplikácii hybridu – posledný obraz Domova (ak je na obrazovke a zodpovedá stavu `d`)
+    /// do `/run` ([`OBRAZ_PO_HYBRIDE`], RAM); nový proces Domova po hybride ho ukáže hneď po otvorení obrazovky.
+    fn uloz_pre_hybrid(&self, d: &Domov, v: &Vzhlad) {
+        let Some(ob) = self.pamat.obraz.as_ref() else { return };
+        if !self.domov_na_obrazovke || ob.stav != StavDomova::z(d) || !self.pamat.plati(d, v) {
+            return;
+        }
+        let z = std::time::Instant::now();
+        match zapis_obraz(Path::new(OBRAZ_PO_HYBRIDE), &ob.kluc, &ob.platno) {
+            Ok(true) => println!(
+                "TV aplikácia hybridu: obraz Domova v pamäti /run ({:.1} MB, {} ms)",
+                (ob.platno.body.len() * 4) as f64 / 1e6,
+                z.elapsed().as_millis()
+            ),
+            Ok(false) => {
+                println!("TV aplikácia hybridu: obraz Domova väčší ako 1920×1080 – do /run sa neukladá")
+            }
+            Err(e) => println!("TV aplikácia hybridu: obraz Domova do /run sa nezapísal ({e})"),
+        }
+    }
+
+    /// H62: po hybride (nový proces Domova) obraz Domova z `/run` hneď na obrazovku, ak zodpovedá tejto obrazovke
+    /// (mierka, jazyk, téma, veľkosť písma – `kluc`); súbor sa zmaže vždy. `true` = obraz je na obrazovke.
+    fn obraz_po_hybride(&mut self, kluc: &KlucObrazu) -> bool {
+        let Some(p) = citaj_obraz(Path::new(OBRAZ_PO_HYBRIDE), kluc) else { return false };
+        self.meno = "Domov, z pamäte";
+        self.prenes_body(&p, 0, 0);
+        true
+    }
+}
+
+impl Drop for Obrazovka {
+    /// H62: obrazovku dostane prehrávač (film, rádio) – pamäť Domova (podklad, kusy, posledný obraz) prevezme ďalšia
+    /// otvorená obrazovka ([`Obrazovka::otvor`]), návrat po filme tak nekreslí Domov celý.
+    fn drop(&mut self) {
+        let p = std::mem::replace(&mut self.pamat, PamatDomova::nova(self.mierka));
+        ODLOZENA_PAMAT.with(|o| *o.borrow_mut() = Some(p));
+    }
+}
+
+thread_local! {
+    /// H62: pamäť Domova zatvorenej obrazovky (obrazovky sa otvárajú a zatvárajú len v hlavnej slučke Domova).
+    static ODLOZENA_PAMAT: std::cell::RefCell<Option<PamatDomova>> = const { std::cell::RefCell::new(None) };
+}
+
+/// H62 (7. 12. 2026 – vlastník: „pohyb po menu musí byť svižný a rýchly“, menu „ako formula 1“): pamäť Domova –
+/// podklad s uloženými kusmi (H27, H36) a **posledný hotový obraz** Domova so stavom, ktorý ukazuje. Pri návrate na
+/// Domov ide obraz z pamäte na obrazovku hneď a dokreslí sa len zmena ([`oblast_zmeny`] – hodiny, počasie,
+/// zameranie; iný obsah celý). Iný režim, mierka, jazyk, téma alebo veľkosť písma ([`KlucObrazu`]) – obraz sa
+/// zahodí a Domov sa nakreslí celý. Pamäť: obraz = jedno plátno (1080p 8,3 MB, 4K Ostrá 33 MB) navyše k podkladu
+/// (dve plátna) a kusom (do 16 MB); nič sa nekreslí vopred ani periodicky.
+struct PamatDomova {
+    mierka: f32,
+    /// rozmer plátna v mierke (body)
+    sirka: usize,
+    vyska: usize,
+    podklad: Option<kreslenie::Podklad>,
+    obraz: Option<ObrazDomova>,
+}
+
+/// H62: posledný hotový obraz Domova (plátno v mierke), od čoho závisí (`kluc`) a stav Domova, ktorý ukazuje.
+struct ObrazDomova {
+    platno: orchidea_pismo::Platno,
+    kluc: KlucObrazu,
+    stav: StavDomova,
+}
+
+/// H62: od čoho závisí celý obraz Domova – pri zmene sa obraz z pamäte zahodí (nie dokresľuje).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct KlucObrazu {
+    sirka: usize,
+    vyska: usize,
+    mierka: f32,
+    jazyk: orchidea_tv::texty::Jazyk,
+    tema: &'static str,
+    pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova,
+    stupnica: StupnicaTv,
+}
+
+impl KlucObrazu {
+    fn novy(v: &Vzhlad, stupnica: StupnicaTv, mierka: f32) -> KlucObrazu {
+        KlucObrazu {
+            sirka: (PLOCHA.0 * mierka).round() as usize,
+            vyska: (PLOCHA.1 * mierka).round() as usize,
+            mierka,
+            jazyk: v.jazyk,
+            tema: v.tema.meno,
+            pozadie: v.pozadie,
+            stupnica,
+        }
+    }
+}
+
+/// H62: stav Domova v obraze – čo sa môže zmeniť, kým je na obrazovke iná obrazovka. Verzia obsahu (C, H36) sa mení
+/// s každou zmenou údajov okrem času, dátumu a počasia (tie majú vlastné položky) aj so stupnicou.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct StavDomova {
+    verzia: u64,
+    verzia_pocasia: u64,
+    cas: Cas,
+    datum: Datum,
+    zamerany: orchidea_tv::PrvokDomova,
+    posun: f32,
+    potvrdenie: Option<bool>,
+}
+
+impl StavDomova {
+    fn z(d: &Domov) -> StavDomova {
+        StavDomova {
+            verzia: d.verzia(),
+            verzia_pocasia: d.verzia_pocasia(),
+            cas: d.udaje().cas,
+            datum: d.udaje().datum,
+            zamerany: d.zamerany(),
+            posun: d.posun(),
+            potvrdenie: d.potvrdenie_vypnutia(),
+        }
+    }
+}
+
+/// H62: oblasti Domova (body), ktoré sa od stavu `stary` zmenili – ako `Akcia::Prekresli` Domova C: hodiny
+/// a dátum (Mozaika panel Dnes, po radoch hlavička, ak je na obrazovke), počasie (Mozaika prvok Počasie, po radoch
+/// hlavička), zameranie (rozsah starého a nového prvku); iný obsah, posun obrazovky alebo okno „Vypnúť?“ celá
+/// obrazovka. Prázdne = nič. Skúška `navrat_z_pamate_bod_po_bode_h62` overuje, že dokreslenie dá to isté ako celé
+/// kreslenie.
+fn oblast_zmeny(stary: &StavDomova, d: &Domov) -> Vec<orchidea_tv::navigacia::Obdlznik> {
+    use orchidea_tv::navigacia::Obdlznik;
+    let novy = StavDomova::z(d);
+    if novy == *stary {
+        return Vec::new();
+    }
+    let cela = vec![Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1)];
+    if novy.verzia != stary.verzia || novy.posun != stary.posun || novy.potvrdenie != stary.potvrdenie {
+        return cela;
+    }
+    // po radoch: hlavička (hodiny, dátum, meniny, počasie) – kreslí sa len celá na obrazovke (posun 0)
+    let hlavicka = |d: &Domov| match d.rozlozenie_riadkov() {
+        None => None,
+        Some(r) if d.posun() == 0.0 => {
+            r.riadky.first().map(|&(_, dole)| Obdlznik::novy(0.0, 0.0, PLOCHA.0, dole))
+        }
+        Some(_) => None,
+    };
+    let index = |p: orchidea_tv::PrvokDomova| d.prvky().iter().position(|(q, _)| *q == p);
+    let mut oblasti = Vec::new();
+    if (novy.cas, novy.datum) != (stary.cas, stary.datum) {
+        match d.rozlozenie_riadkov() {
+            None => oblasti.push(orchidea_tv::domov::panely()[1]),
+            Some(_) => oblasti.extend(hlavicka(d)),
+        }
+    }
+    if novy.verzia_pocasia != stary.verzia_pocasia {
+        match d.rozlozenie_riadkov() {
+            None => match index(orchidea_tv::PrvokDomova::Pocasie) {
+                Some(i) => oblasti.push(d.rozsah(i)),
+                None => return cela,
+            },
+            Some(_) => oblasti.extend(hlavicka(d)),
+        }
+    }
+    if novy.zamerany != stary.zamerany {
+        for p in [stary.zamerany, novy.zamerany] {
+            match index(p) {
+                Some(i) => oblasti.push(d.rozsah(i)),
+                None => return cela,
+            }
+        }
+    }
+    oblasti
+}
+
+/// H62: oblasti, ktoré sa prekrývajú, spojí do jednej (zjednotenie) – vzdialené ostanú zvlášť (po radoch hlavička
+/// hore a zameraný prvok dole: jedno zjednotenie by bolo skoro celá obrazovka).
+fn zluc_prekryvajuce(
+    mut oblasti: Vec<orchidea_tv::navigacia::Obdlznik>,
+) -> Vec<orchidea_tv::navigacia::Obdlznik> {
+    let prekryva = |a: &orchidea_tv::navigacia::Obdlznik, b: &orchidea_tv::navigacia::Obdlznik| {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    };
+    let mut i = 0;
+    while i < oblasti.len() {
+        match (i + 1..oblasti.len()).find(|&j| prekryva(&oblasti[i], &oblasti[j])) {
+            Some(j) => {
+                let b = oblasti.swap_remove(j);
+                oblasti[i] = zjednot(oblasti[i], b);
+                // zjednotenie môže zasiahnuť aj skoršie – znova od začiatku
+                i = 0;
+            }
+            None => i += 1,
+        }
+    }
+    oblasti
+}
+
+/// H62: výrez `v` do plátna `ciel` od bodu `x0`, `y0` (orezané na plátno).
+fn vloz_vyrez(ciel: &mut orchidea_pismo::Platno, v: &orchidea_pismo::Platno, x0: usize, y0: usize) {
+    if x0 >= ciel.sirka || y0 >= ciel.vyska {
+        return;
+    }
+    let sirka = v.sirka.min(ciel.sirka - x0);
+    for y in 0..v.vyska.min(ciel.vyska - y0) {
+        let z = (y0 + y) * ciel.sirka + x0;
+        ciel.body[z..z + sirka].copy_from_slice(&v.body[y * v.sirka..y * v.sirka + sirka]);
+    }
+}
+
+impl PamatDomova {
+    /// Prázdna pamäť pre mierku `mierka` (nič nealokuje).
+    fn nova(mierka: f32) -> PamatDomova {
+        PamatDomova {
+            mierka,
+            sirka: (PLOCHA.0 * mierka).round() as usize,
+            vyska: (PLOCHA.1 * mierka).round() as usize,
+            podklad: None,
+            obraz: None,
+        }
+    }
+
+    /// Pamäť zatvorenej obrazovky pre novú s mierkou `mierka`: rovnaký rozmer plátna – prevezme sa (`true`), inak
+    /// prázdna.
+    fn prevezmi(odlozena: Option<PamatDomova>, mierka: f32) -> (PamatDomova, bool) {
+        let nova = PamatDomova::nova(mierka);
+        match odlozena {
+            Some(p) if p.mierka == mierka && (p.sirka, p.vyska) == (nova.sirka, nova.vyska) => {
+                let s_obrazom = p.obraz.is_some();
+                (p, s_obrazom)
+            }
+            _ => (nova, false),
+        }
+    }
+
+    /// Obraz z pamäte platí pre Domov `d` vo vzhľade `v` (rovnaký rozmer, jazyk, téma, pozadie, stupnica).
+    fn plati(&self, d: &Domov, v: &Vzhlad) -> bool {
+        self.obraz.as_ref().is_some_and(|o| o.kluc == KlucObrazu::novy(v, *d.stupnica(), self.mierka))
+    }
+
+    /// Zloží do obrazu v pamäti oblasti, ktoré sa od neho zmenili ([`oblast_zmeny`]), a `oblast` volajúceho (zmena
+    /// zamerania); vráti obdĺžniky na prenos (body plátna: x0, y0, x1, y1). Neplatný obraz (iný [`KlucObrazu`]) sa
+    /// zahodí a Domov sa zloží celý. Prázdne = obraz už ukazuje stav `d` (nič na prenos).
+    fn dokresli(
+        &mut self,
+        d: &Domov,
+        v: &Vzhlad,
+        oblast: Option<orchidea_tv::navigacia::Obdlznik>,
+    ) -> Vec<(usize, usize, usize, usize)> {
+        let kluc = KlucObrazu::novy(v, *d.stupnica(), self.mierka);
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let oblasti = match &self.obraz {
+            Some(ob) if ob.kluc == kluc => {
+                let mut o = oblast_zmeny(&ob.stav, d);
+                o.extend(oblast);
+                zluc_prekryvajuce(o)
+            }
+            _ => {
+                self.obraz = None;
+                vec![cela]
+            }
+        };
+        oblasti.into_iter().map(|o| self.zloz(d, v, kluc, o)).collect()
+    }
+
+    /// Jedna oblasť `o` (body) do obrazu v pamäti (bez obrazu – celé plátno sa ním stane); obdĺžnik v bodoch plátna.
+    fn zloz(
+        &mut self,
+        d: &Domov,
+        v: &Vzhlad,
+        kluc: KlucObrazu,
+        o: orchidea_tv::navigacia::Obdlznik,
+    ) -> (usize, usize, usize, usize) {
+        let mierka = self.mierka;
+        let p = self.podklad.get_or_insert_with(|| kreslenie::podklad(d, v, mierka));
+        let (r, vyrez) = kreslenie::oblast(d, v, p, o);
+        let x0 = ((r.x * mierka).round().max(0.0) as usize).min(self.sirka);
+        let y0 = ((r.y * mierka).round().max(0.0) as usize).min(self.vyska);
+        let (x1, y1) = ((x0 + vyrez.sirka).min(self.sirka), (y0 + vyrez.vyska).min(self.vyska));
+        let stav = StavDomova::z(d);
+        match &mut self.obraz {
+            Some(ob) => {
+                vloz_vyrez(&mut ob.platno, &vyrez, x0, y0);
+                ob.stav = stav;
+            }
+            // celé plátno (prvé kreslenie) – výrez sa stane obrazom v pamäti bez kópie
+            None if (x0, y0, vyrez.sirka, vyrez.vyska) == (0, 0, self.sirka, self.vyska) => {
+                self.obraz = Some(ObrazDomova { platno: vyrez, kluc, stav });
+            }
+            None => {
+                let mut platno = orchidea_pismo::Platno::nove(self.sirka, self.vyska, 0);
+                vloz_vyrez(&mut platno, &vyrez, x0, y0);
+                // časť plátna by chýbala – obraz nesmie platiť pre návrat (len pre tento prenos; kľúč neplatný)
+                let kluc = if (x0, y0, x1, y1) == (0, 0, self.sirka, self.vyska) {
+                    kluc
+                } else {
+                    KlucObrazu { sirka: 0, ..kluc }
+                };
+                self.obraz = Some(ObrazDomova { platno, kluc, stav });
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    /// H62: Domov bez počasia (pod oknom Počasia) celý – zložený z uložených kusov podkladu (obraz Domova v pamäti
+    /// sa nemení); kreslič s plátnom celej obrazovky pre C `podklad_pocasia_na`.
+    fn domov_bez_pocasia(&mut self, d: &Domov, v: &Vzhlad) -> orchidea_vzhlad::kreslic::Kreslic {
+        let bez;
+        let d = if d.udaje().pocasie == PocasieDomova::Bez {
+            d
+        } else {
+            bez = kreslenie::bez_pocasia(d);
+            &bez
+        };
+        let mierka = self.mierka;
+        let p = self.podklad.get_or_insert_with(|| kreslenie::podklad(d, v, mierka));
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let (_, vyrez) = kreslenie::oblast(d, v, p, cela);
+        // kreslič bez vlastného plátna (žiadna pamäť 8 MB navyše) – plátno je zložený Domov
+        let mut k = orchidea_vzhlad::kreslic::Kreslic::novy(0.0, 0.0, mierka, 0);
+        k.p = vyrez;
+        k
+    }
+}
+
+/// H62: obraz Domova pre návrat po aplikácii hybridu – Domov skončí a po hybride sa spustí znova ako nový proces;
+/// obraz je len v RAM (`/run` je tmpfs), nikam nejde a po prečítaní sa hneď zmaže.
+const OBRAZ_PO_HYBRIDE: &str = "/run/sklenik/domov-obraz";
+const HLAVICKA_OBRAZU: &str = "ORCHIDEA DOMOV H62";
+/// H62: do `/run` najviac plátno 1920 × 1080 (8,3 MB) – pri 4K Ostrej (33 MB) sa neukladá: počas hybridu
+/// potrebuje pamäť hybrid [H].
+const NAJVIAC_BODOV_PO_HYBRIDE: usize = 1920 * 1080;
+
+/// H62: obraz `p` s kľúčom `kluc` do súboru `cesta` (práva 0600, najprv dočasný súbor, potom premenovanie).
+/// `Ok(false)` = obraz je väčší ako [`NAJVIAC_BODOV_PO_HYBRIDE`] (neukladá sa).
+fn zapis_obraz(cesta: &Path, kluc: &KlucObrazu, p: &orchidea_pismo::Platno) -> std::io::Result<bool> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(cesta);
+    if p.body.len() > NAJVIAC_BODOV_PO_HYBRIDE {
+        return Ok(false);
+    }
+    if let Some(r) = cesta.parent() {
+        std::fs::create_dir_all(r)?;
+    }
+    let docasny = cesta.with_extension("novy");
+    let subor =
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&docasny)?;
+    let mut w = std::io::BufWriter::with_capacity(1 << 16, subor);
+    write!(w, "{HLAVICKA_OBRAZU}\n{kluc:?}\n{} {}\n", p.sirka, p.vyska)?;
+    let mut bajty = Vec::with_capacity(p.sirka * 4);
+    for riadok in p.body.chunks(p.sirka.max(1)) {
+        bajty.clear();
+        bajty.extend(riadok.iter().flat_map(|b| b.to_le_bytes()));
+        w.write_all(&bajty)?;
+    }
+    w.flush()?;
+    drop(w);
+    std::fs::rename(&docasny, cesta)?;
+    Ok(true)
+}
+
+/// H62: obraz zo súboru `cesta`, ak má rovnaký kľúč `kluc` (rozmer, mierka, jazyk, téma, písmo – inak `None`);
+/// súbor sa zmaže vždy (obraz sa ukáže najviac raz).
+fn citaj_obraz(cesta: &Path, kluc: &KlucObrazu) -> Option<orchidea_pismo::Platno> {
+    let data = std::fs::read(cesta).ok();
+    let _ = std::fs::remove_file(cesta);
+    let data = data?;
+    let mut casti = data.splitn(4, |&b| b == b'\n');
+    let (hlavicka, k, rozmer, body) = (casti.next()?, casti.next()?, casti.next()?, casti.next()?);
+    if hlavicka != HLAVICKA_OBRAZU.as_bytes() || k != format!("{kluc:?}").as_bytes() {
+        return None;
+    }
+    let rozmer = std::str::from_utf8(rozmer).ok()?;
+    let (sirka, vyska) = rozmer.split_once(' ')?;
+    let (sirka, vyska): (usize, usize) = (sirka.parse().ok()?, vyska.parse().ok()?);
+    if (sirka, vyska) != (kluc.sirka, kluc.vyska) || body.len() != sirka * vyska * 4 {
+        return None;
+    }
+    let mut p = orchidea_pismo::Platno::nove(sirka, vyska, 0);
+    for (b, z) in p.body.iter_mut().zip(body.chunks_exact(4)) {
+        *b = u32::from_le_bytes([z[0], z[1], z[2], z[3]]);
+    }
+    Some(p)
 }
 
 /// H57: obdĺžnik `o` (body 1920 × 1080) v bodoch plátna `sirka × vyska` v mierke `m` – zaokrúhlený von, orezaný na
@@ -1239,6 +1679,8 @@ fn chyba_prehravaca(r: &str) -> bool {
 
 /// `klic --tv` – Domov na obrazovke, kým ho správca systému nezastaví (koniec vstupu). Návratový kód 0 / 1.
 pub fn prikaz() -> i32 {
+    // H62: čas štartu procesu Domova (riadok `TV štart Domova` / návrat po hybride)
+    let start = std::time::Instant::now();
     // H17: vlákno služby sledovania pozretého (nastavenie od zberača na kartu, fronta hlásení) – hlásenia prehrávania
     // posiela hostiteľ prehrávača cez `pozrete::nahlas` (F/D)
     if !crate::pozrete::spusti_v_tv() {
@@ -1286,7 +1728,7 @@ pub fn prikaz() -> i32 {
         }
         let _ = tx.send(Vstup::Koniec);
     });
-    let kod = match beh(&rx, &tx_s3) {
+    let kod = match beh(&rx, &tx_s3, start) {
         Ok(()) => 0,
         Err(e) => {
             println!("TV CHYBA {e}");
@@ -2801,7 +3243,11 @@ fn relacia_doplnkov(
     }
 }
 
-fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<(), String> {
+fn beh(
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    start: std::time::Instant,
+) -> Result<(), String> {
     let tema = orchidea_vzhlad::tema::TEMY[0];
     let nastavenie = nastavenie_karty();
     // A14 (4. 12. 2026): počasie – voľba z karty (`DOMOV/`); služby sa vlákno `pocasie` pýta len pre zadané miesto
@@ -2823,6 +3269,17 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     );
     let mut o = Obrazovka::otvor()?;
     let mut st = o.stupnica(volby.velkost());
+    let obrazovka_po = start.elapsed();
+    // H62: po hybride (Domov je nový proces) obraz Domova z `/run` hneď, kým sa Domov nakreslí celý; inak sa
+    // prípadný starý súbor zmaže (obraz sa ukáže najviac raz)
+    let po_hybride = std::env::args().any(|a| a == ARG_PO_HYBRIDE);
+    let obraz_run = if po_hybride {
+        let z = std::time::Instant::now();
+        o.obraz_po_hybride(&KlucObrazu::novy(&v, st, o.mierka)).then(|| (z, std::time::Instant::now()))
+    } else {
+        let _ = std::fs::remove_file(OBRAZ_PO_HYBRIDE);
+        None
+    };
     // `None` = karta nedostupná, `Some(None)` = nič uložené (prvé spustenie)
     let volba = karta_domova.as_ref().and_then(|k| pd::citaj(k).ok());
     println!("TV počasie: {}", pd::popis_volby(volba.as_ref().map(Option::as_ref)));
@@ -2854,7 +3311,7 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
         let _ = nastav_dlazdicu_hybridu(&mut d);
     }
     // H37: po návrate z aplikácie hybridu zameranie na jej dlaždicu
-    if std::env::args().any(|a| a == ARG_PO_HYBRIDE) {
+    if po_hybride {
         d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::Doplnok));
     }
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
@@ -2869,6 +3326,20 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
     // H31 (A): vlákno doplnkov LÝRY (raz za beh procesu, až pri prvom otvorení Doplnkov LÝRY)
     let mut doplnky_vlakno: Option<mpsc::Sender<crate::doplnky_tv::PrikazVlakna>> = None;
     o.kresli(&d, &v);
+    // H62: čas štartu – po otvorenie obrazovky (KMS) a po prvý obraz Domova; po hybride obraz z `/run`
+    match obraz_run {
+        Some((z, t)) => println!(
+            "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms · po hybride (štart → obrazovka {} ms)",
+            t.saturating_duration_since(z).as_millis(),
+            t.elapsed().as_millis(),
+            obrazovka_po.as_millis()
+        ),
+        None => println!(
+            "TV štart Domova: obrazovka {} ms, prvý obraz {} ms",
+            obrazovka_po.as_millis(),
+            start.elapsed().as_millis()
+        ),
+    }
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
     // chyby ide do záznamu bez adresy servera; vlastník nemusí nič stláčať ani mať zapojený televízor
     let tx_dlazdica = odosli.clone();
@@ -3396,6 +3867,8 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     // po konci aplikácie ho správca systému spustí znova)
                     Akcia::Spusti(Aplikacia::Doplnok) if je_aplikacia_hybridu() => {
                         println!("TV aplikácia hybridu: spúšťam (Domov sa po jej konci vráti)");
+                        // H62: obraz Domova do `/run` – nový Domov po hybride ho ukáže hneď
+                        o.uloz_pre_hybrid(&d, &v);
                         println!("{RIADOK_HYBRID} {}", volby.jazyk().kod());
                         return Ok(());
                     }
@@ -5179,5 +5652,409 @@ mod skusky {
             filmy(&d).iter().map(|p| p.file_name().unwrap().to_string_lossy().into()).collect();
         assert_eq!(f, vec!["a.mp4", "b.MKV", "z.ts"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H62: vzhľad Domova v skúškach.
+    fn vzhlad_h62(jazyk: orchidea_tv::texty::Jazyk) -> Vzhlad<'static> {
+        Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk,
+        }
+    }
+
+    /// H62: mierky skúšok – 720p, 1080p, na x86-64 aj 4K (Ostrá, mierka 2).
+    fn mierky_h62() -> Vec<f32> {
+        let mut m = vec![2.0 / 3.0, 1.0];
+        if cfg!(target_arch = "x86_64") {
+            m.push(2.0);
+        }
+        m
+    }
+
+    /// H62: „obrazovka“ skúšky (pamäť XRGB8888 ako buffer KMS) – kreslenie Domova v rovnakom poradí ako
+    /// `Obrazovka::kresli_domov`: pri návrate najprv obraz z pamäte, potom dokreslenie. Vráti, či šiel obraz z pamäte,
+    /// a dokreslený obdĺžnik.
+    fn kresli_na_tv_h62(
+        tv: &mut [u8],
+        pamat: &mut PamatDomova,
+        d: &Domov,
+        v: &Vzhlad,
+        oblast: Option<orchidea_tv::navigacia::Obdlznik>,
+        na_obrazovke: bool,
+    ) -> (bool, Vec<(usize, usize, usize, usize)>) {
+        let (w, h) = (pamat.sirka, pamat.vyska);
+        let navrat = !na_obrazovke && pamat.plati(d, v);
+        if navrat {
+            prenes_do(tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, 0, 0);
+        }
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let oblast = if na_obrazovke || navrat { oblast } else { Some(cela) };
+        let r = pamat.dokresli(d, v, oblast);
+        for &o in &r {
+            prenes_obdlznik_do(tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, o);
+        }
+        (navrat, r)
+    }
+
+    /// H62: body „obrazovky“ skúšky proti celému kresleniu Domova – počet iných bodov.
+    fn rozdiel_h62(tv: &[u8], d: &Domov, v: &Vzhlad, mierka: f32) -> usize {
+        let cele = kreslenie::domov(d, v, mierka).p.body;
+        assert_eq!(tv.len(), cele.len() * 4);
+        tv.chunks_exact(4)
+            .zip(&cele)
+            .filter(|(b, c)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != **c)
+            .count()
+    }
+
+    /// H62: návrat na Domov – obraz z pamäte a dokreslenie len zmenenej oblasti (minúta, počasie, zameranie, spolu)
+    /// je bod po bode rovnaký ako celé kreslenie; nový obsah (dlaždica) a posun obrazovky celé. 720p, 1080p (4K na
+    /// x86-64), 4 veľkosti písma – Mozaika aj po radoch.
+    #[test]
+    fn navrat_z_pamate_bod_po_bode_h62() {
+        use orchidea_tv::PrvokDomova;
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        let pocasie = PocasieDomova::Udaje(Pocasie {
+            obec: "Banská Bystrica".into(),
+            teplota_c: -3,
+            stav: orchidea_vzhlad::prvky_tv::StavPocasia::Polojasno,
+            predpoved: (1..=3)
+                .map(|i| orchidea_tv::udalosti::DenPredpovede {
+                    den_v_tyzdni: i,
+                    stav: orchidea_vzhlad::prvky_tv::StavPocasia::Zamracene,
+                    max_c: 2,
+                    min_c: -5,
+                })
+                .collect(),
+        });
+        for mierka in mierky_h62() {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                let mut pamat = PamatDomova::nova(mierka);
+                let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+                let plocha = pamat.sirka * pamat.vyska;
+                let (z, r) = kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                assert!(!z && r == vec![(0, 0, pamat.sirka, pamat.vyska)], "prvé kreslenie celé");
+                assert_eq!(rozdiel_h62(&tv, &d, &v, mierka), 0, "mierka {mierka} {vp:?}: prvé kreslenie");
+                let mut minuta = 0u8;
+                // (meno, zmena Domova, očakávaná oblasť menšia ako obrazovka)
+                type Zmena = fn(&mut Domov, &PocasieDomova, &mut u8);
+                let zmeny: [(&str, Zmena, bool); 7] = [
+                    ("minúta", |d, _, m| minuta_h62(d, m), true),
+                    ("počasie", |d, p, _| pocasie_h62(d, p.clone()), true),
+                    ("bez počasia", |d, _, _| pocasie_h62(d, PocasieDomova::Bez), true),
+                    ("zameranie", |d, _, _| zamer_h62(d, PrvokDomova::Pocasie), true),
+                    (
+                        "minúta, počasie a zameranie",
+                        |d, p, m| {
+                            minuta_h62(d, m);
+                            pocasie_h62(d, p.clone());
+                            zamer_h62(d, PrvokDomova::Aplikacia(Aplikacia::ZivaTv));
+                        },
+                        true,
+                    ),
+                    (
+                        "dlaždica (nový obsah)",
+                        |d, _, _| {
+                            let _ = d.nastav_dlazdicu(Aplikacia::MedialnyServer, Some("Server"), None);
+                        },
+                        false,
+                    ),
+                    ("nič", |_, _, _| {}, true),
+                ];
+                for (meno, zmen, mala) in zmeny {
+                    let meno = format!("mierka {mierka} {vp:?} {meno}");
+                    // na obrazovke iná obrazovka (S3, IPTV …), medzitým zmena Domova
+                    tv.fill(0x5A);
+                    let posun = d.posun();
+                    zmen(&mut d, &pocasie, &mut minuta);
+                    let (z, r) = kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    assert!(z, "{meno}: obraz z pamäte");
+                    let rozdiel = rozdiel_h62(&tv, &d, &v, mierka);
+                    assert_eq!(rozdiel, 0, "{meno}: {rozdiel} bodov iných ako celé kreslenie");
+                    let dokreslene: usize = r.iter().map(|(x0, y0, x1, y1)| (x1 - x0) * (y1 - y0)).sum();
+                    // posun obrazovky (po radoch, zameranie mimo obrazovky) – celá, inak len zmena
+                    if mala && d.posun() == posun {
+                        assert!(
+                            dokreslene < plocha / 2,
+                            "{meno}: dokreslených {dokreslene} z {plocha} bodov"
+                        );
+                    } else {
+                        assert_eq!(dokreslene, plocha, "{meno}: nový obsah celý");
+                    }
+                }
+                // Domov na obrazovke: pohyb (oblasť od Domova) a nové počasie bez oblasti – len zmena
+                for kl in [Kluc::Vpravo, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Hore, Kluc::Vlavo] {
+                    let oblast = match d.udalost(Udalost::Kluc(kl)) {
+                        Akcia::Prekresli(o) => Some(o),
+                        _ => None,
+                    };
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, oblast, true);
+                    let rozdiel = rozdiel_h62(&tv, &d, &v, mierka);
+                    assert_eq!(rozdiel, 0, "mierka {mierka} {vp:?} {kl:?}: {rozdiel} bodov");
+                }
+                pocasie_h62(&mut d, PocasieDomova::Caka("Žilina".into()));
+                minuta_h62(&mut d, &mut minuta);
+                kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+                assert_eq!(rozdiel_h62(&tv, &d, &v, mierka), 0, "mierka {mierka} {vp:?}: počasie na Domove");
+                // po posune obrazovky (po radoch) návrat celý, ale správny
+                tv.fill(0);
+                minuta_h62(&mut d, &mut minuta);
+                kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                assert_eq!(rozdiel_h62(&tv, &d, &v, mierka), 0, "mierka {mierka} {vp:?}: návrat po pohybe");
+            }
+        }
+    }
+
+    /// H62: prekrývajúce sa oblasti sa spoja (aj cez tretiu), vzdialené ostanú zvlášť.
+    #[test]
+    fn zlucenie_oblasti_h62() {
+        use orchidea_tv::navigacia::Obdlznik;
+        let o = |x, y, w, h| Obdlznik::novy(x, y, w, h);
+        let v = zluc_prekryvajuce(vec![
+            o(0.0, 0.0, 100.0, 50.0),
+            o(500.0, 800.0, 50.0, 50.0),
+            o(90.0, 40.0, 20.0, 20.0),
+        ]);
+        assert_eq!(v, vec![o(0.0, 0.0, 110.0, 60.0), o(500.0, 800.0, 50.0, 50.0)]);
+        // C prekrýva A aj B až po spojení – jedna
+        let v = zluc_prekryvajuce(vec![
+            o(0.0, 0.0, 10.0, 10.0),
+            o(20.0, 0.0, 10.0, 10.0),
+            o(5.0, 5.0, 20.0, 2.0),
+        ]);
+        assert_eq!(v, vec![o(0.0, 0.0, 30.0, 10.0)]);
+        assert!(zluc_prekryvajuce(Vec::new()).is_empty());
+    }
+
+    /// H62: ďalšia minúta na Domove (ako slučka – `Udalost::Minuta`).
+    fn minuta_h62(d: &mut Domov, m: &mut u8) {
+        *m = (*m + 1) % 60;
+        let datum = d.udaje().datum;
+        let _ = d.udalost(Udalost::Minuta(Cas { hodina: 21, minuta: *m }, datum));
+    }
+
+    /// H62: nové počasie (ako slučka – údaje Domova s rovnakým časom).
+    fn pocasie_h62(d: &mut Domov, p: PocasieDomova) {
+        let mut u = d.udaje().clone();
+        u.pocasie = p;
+        let _ = d.udalost(Udalost::Udaje(Box::new(u)));
+    }
+
+    /// H62: zameranie prvku (ako po návrate z hybridu alebo tlačidlo Domov po prebudení).
+    fn zamer_h62(d: &mut Domov, p: orchidea_tv::PrvokDomova) {
+        let _ = d.zamer(p);
+    }
+
+    /// H62: obraz z pamäte sa zahodí pri inom jazyku, téme, veľkosti písma (stupnici) a mierke – Domov sa nakreslí
+    /// celý a správne; pamäť zatvorenej obrazovky prevezme len obrazovka s rovnakou mierkou.
+    #[test]
+    fn pamat_sa_zahodi_pri_zmene_h62() {
+        use orchidea_tv::texty::Jazyk;
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        let mut v = vzhlad_h62(Jazyk::Sk);
+        let mut pamat = PamatDomova::nova(1.0);
+        let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+        assert!(pamat.plati(&d, &v));
+        let cele = vec![(0, 0, pamat.sirka, pamat.vyska)];
+        // jazyk
+        v.jazyk = Jazyk::En;
+        assert!(!pamat.plati(&d, &v), "iný jazyk");
+        tv.fill(0);
+        assert_eq!(kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false), (false, cele.clone()));
+        assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "jazyk");
+        // téma
+        v.tema = orchidea_vzhlad::tema::TEMY[1];
+        assert!(!pamat.plati(&d, &v), "iná téma");
+        tv.fill(0);
+        assert_eq!(kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false), (false, cele.clone()));
+        assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "téma");
+        // veľkosť písma (stupnica)
+        let st2 = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Najvacsie));
+        let _ = d.udalost(Udalost::Obrazovka(st2));
+        assert!(!pamat.plati(&d, &v), "iná veľkosť písma");
+        tv.fill(0);
+        assert_eq!(kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false), (false, cele.clone()));
+        assert_eq!(rozdiel_h62(&tv, &d, &v, 1.0), 0, "veľkosť písma");
+        assert!(pamat.plati(&d, &v));
+        // mierka (iný režim, 4K Ostrá) – zatvorená obrazovka: pamäť len pre rovnakú mierku
+        let (p, s_obrazom) = PamatDomova::prevezmi(Some(pamat), 2.0);
+        assert!(!s_obrazom && p.obraz.is_none() && p.podklad.is_none() && p.sirka == 3840, "iná mierka");
+        let mut pamat = PamatDomova::nova(1.0);
+        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+        let (p, s_obrazom) = PamatDomova::prevezmi(Some(pamat), 1.0);
+        assert!(s_obrazom && p.plati(&d, &v) && p.podklad.is_some(), "rovnaká mierka – prevezme sa");
+        let (p, s_obrazom) = PamatDomova::prevezmi(None, 2.0 / 3.0);
+        assert!(!s_obrazom && (p.sirka, p.vyska) == (1280, 720));
+    }
+
+    /// H62: okno Počasia na Domove zloženom z uložených kusov (C `podklad_pocasia_na`) je bod po bode rovnaké ako
+    /// podklad kreslený celý (`kreslenie::podklad_pocasia`) – bez počasia aj s ním, zameranie na Počasí; obraz
+    /// Domova v pamäti sa nezmení. 720p, 1080p (4K na x86-64), 4 veľkosti písma.
+    #[test]
+    fn okno_pocasia_z_kusov_h62() {
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        for mierka in mierky_h62() {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+                let _ = d.zamer(orchidea_tv::PrvokDomova::Pocasie);
+                let mut pamat = PamatDomova::nova(mierka);
+                let mut tv = vec![0u8; pamat.sirka * pamat.vyska * 4];
+                kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                for p in [PocasieDomova::Bez, PocasieDomova::Caka("Trenčín".into()), PocasieDomova::Bez] {
+                    pocasie_h62(&mut d, p.clone());
+                    kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+                    let obraz = pamat.obraz.as_ref().unwrap().platno.clone();
+                    let k = kreslenie::podklad_pocasia_na(pamat.domov_bez_pocasia(&d, &v), &d, &v);
+                    let cele = kreslenie::podklad_pocasia(&d, &v, mierka);
+                    assert!(k.p == cele.p, "mierka {mierka} {vp:?} {p:?}: podklad okna z kusov");
+                    assert!(pamat.obraz.as_ref().unwrap().platno == obraz, "obraz Domova v pamäti ostal");
+                    // návrat z okna – obraz z pamäte platí
+                    tv.fill(0);
+                    let (z, _) = kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+                    assert!(
+                        z && rozdiel_h62(&tv, &d, &v, mierka) == 0,
+                        "mierka {mierka} {vp:?}: návrat z okna"
+                    );
+                }
+            }
+        }
+    }
+
+    /// H62: obraz Domova pre návrat po hybride – zápis a čítanie (rovnaký obraz, súbor sa po prečítaní zmaže), iný
+    /// kľúč (jazyk, mierka) nič neukáže, 4K sa neukladá.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore)]
+    fn obraz_po_hybride_h62() {
+        use orchidea_tv::texty::Jazyk;
+        let priecinok = std::env::temp_dir().join(format!("orchidea-h62-{}", std::process::id()));
+        let cesta = priecinok.join("domov-obraz");
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let v = vzhlad_h62(Jazyk::Sk);
+        let kluc = KlucObrazu::novy(&v, st, 2.0 / 3.0);
+        let mut p = orchidea_pismo::Platno::nove(kluc.sirka, kluc.vyska, 0);
+        for (i, b) in p.body.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(2_654_435_761) & 0xFF_FFFF;
+        }
+        assert!(zapis_obraz(&cesta, &kluc, &p).unwrap());
+        assert_eq!(citaj_obraz(&cesta, &kluc), Some(p.clone()));
+        assert!(!cesta.exists(), "po prečítaní zmazaný");
+        assert_eq!(citaj_obraz(&cesta, &kluc), None, "druhý raz nič");
+        // iný jazyk – nič, súbor zmazaný
+        zapis_obraz(&cesta, &kluc, &p).unwrap();
+        assert_eq!(citaj_obraz(&cesta, &KlucObrazu::novy(&vzhlad_h62(Jazyk::Cs), st, 2.0 / 3.0)), None);
+        assert!(!cesta.exists());
+        // iná mierka – nič
+        zapis_obraz(&cesta, &kluc, &p).unwrap();
+        assert_eq!(citaj_obraz(&cesta, &KlucObrazu::novy(&v, st, 1.0)), None);
+        // 4K Ostrá (33 MB) sa do /run neukladá
+        let kluc4 = KlucObrazu::novy(&v, st, 2.0);
+        let p4 = orchidea_pismo::Platno::nove(kluc4.sirka, kluc4.vyska, 0);
+        assert!(!zapis_obraz(&cesta, &kluc4, &p4).unwrap());
+        assert!(!cesta.exists());
+        let _ = std::fs::remove_dir_all(&priecinok);
+    }
+
+    /// H62: meranie pred/po na x86 (len ručne: `cargo test -p sklenik-klic -- --ignored --nocapture h62_cas_pred_po`,
+    /// profil skúšok opt-level 2) – medián z 9 po zahriatí, 1080p, Bežné písmo. Prenos do „obrazového buffra“ v RAM.
+    #[test]
+    #[ignore]
+    fn h62_cas_pred_po() {
+        let median = |f: &mut dyn FnMut()| {
+            f();
+            let mut t: Vec<f64> = (0..9)
+                .map(|_| {
+                    let z = Instant::now();
+                    f();
+                    z.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            t.sort_by(f64::total_cmp);
+            t[4]
+        };
+        let v = vzhlad_h62(orchidea_tv::texty::Jazyk::Sk);
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne));
+        let (w, h) = (1920usize, 1080usize);
+        let mut tv = vec![0u8; w * h * 4];
+        let cela = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, PLOCHA.0, PLOCHA.1);
+        let mut d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), st);
+        let mut m = 0u8;
+        // 1) návrat po filme: predtým nová obrazovka = podklad aj kusy znova; teraz obraz z pamäte + minúta
+        let pred_film = median(&mut || {
+            minuta_h62(&mut d, &mut m);
+            let mut p = kreslenie::podklad(&d, &v, 1.0);
+            let (_, x) = kreslenie::oblast(&d, &v, &mut p, cela);
+            prenes_do(&mut tv, w * 4, w, h, &x, 0, 0);
+        });
+        // 2) návrat zo S3, IPTV, Nastavení: predtým celý Domov z uložených kusov; teraz obraz z pamäte + minúta
+        let mut p = kreslenie::podklad(&d, &v, 1.0);
+        let pred_kusy = median(&mut || {
+            minuta_h62(&mut d, &mut m);
+            let (_, x) = kreslenie::oblast(&d, &v, &mut p, cela);
+            prenes_do(&mut tv, w * 4, w, h, &x, 0, 0);
+        });
+        // 3) návrat po nových údajoch (počasie, prebudenie, Nastavenia): pred opravou verzie C (H62) sa zahodili
+        //    všetky kusy – ako nová verzia obsahu
+        let pred_udaje = median(&mut || {
+            minuta_h62(&mut d, &mut m);
+            let _ = d.nastav_dlazdicu(Aplikacia::MedialnyServer, None, None);
+            let (_, x) = kreslenie::oblast(&d, &v, &mut p, cela);
+            prenes_do(&mut tv, w * 4, w, h, &x, 0, 0);
+        });
+        let mut pamat = PamatDomova::nova(1.0);
+        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, false);
+        let (mut obraz, mut dokreslenie) = (Vec::new(), Vec::new());
+        let po = median(&mut || {
+            minuta_h62(&mut d, &mut m);
+            let z = Instant::now();
+            prenes_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, 0, 0);
+            let t = Instant::now();
+            for r in pamat.dokresli(&d, &v, None) {
+                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r);
+            }
+            obraz.push((t - z).as_secs_f64() * 1000.0);
+            dokreslenie.push(t.elapsed().as_secs_f64() * 1000.0);
+        });
+        let med = |mut x: Vec<f64>| {
+            x.sort_by(f64::total_cmp);
+            x[x.len() / 2]
+        };
+        let (obraz, dokreslenie) = (med(obraz), med(dokreslenie));
+        let po_pocasi = median(&mut || {
+            let p = if matches!(d.udaje().pocasie, PocasieDomova::Bez) {
+                PocasieDomova::Caka("Obec".into())
+            } else {
+                PocasieDomova::Bez
+            };
+            pocasie_h62(&mut d, p);
+            prenes_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, 0, 0);
+            for r in pamat.dokresli(&d, &v, None) {
+                prenes_obdlznik_do(&mut tv, w * 4, w, h, &pamat.obraz.as_ref().unwrap().platno, r);
+            }
+        });
+        println!(
+            "Návrat na Domov (1080p, minúta medzitým): po filme predtým {pred_film:.1} ms, z kusov predtým \
+             {pred_kusy:.1} ms, po nových údajoch predtým {pred_udaje:.1} ms; teraz {po:.1} ms (obraz z pamäte \
+             {obraz:.1} ms, dokreslenie {dokreslenie:.1} ms), po novom počasí {po_pocasi:.1} ms"
+        );
+        // 3) otvorenie okna Počasia: predtým podklad okna kreslený celý; teraz Domov z kusov + clona, tieň, plocha
+        let _ = d.zamer(orchidea_tv::PrvokDomova::Pocasie);
+        kresli_na_tv_h62(&mut tv, &mut pamat, &d, &v, None, true);
+        let w0 = orchidea_tv::pocasie::OknoPocasia::nove(kraje_obce(v.jazyk), false);
+        let pred_okno = median(&mut || {
+            let k = kreslenie::podklad_pocasia(&d, &v, 1.0);
+            let k = kreslenie::pocasie_na_podklade(k, &d, &v, &w0);
+            prenes_do(&mut tv, w * 4, w, h, &k.p, 0, 0);
+        });
+        let po_okno = median(&mut || {
+            let k = kreslenie::podklad_pocasia_na(pamat.domov_bez_pocasia(&d, &v), &d, &v);
+            let k = kreslenie::pocasie_na_podklade(k, &d, &v, &w0);
+            prenes_do(&mut tv, w * 4, w, h, &k.p, 0, 0);
+        });
+        println!("Otvorenie okna Počasia: predtým {pred_okno:.1} ms, teraz {po_okno:.1} ms");
     }
 }
