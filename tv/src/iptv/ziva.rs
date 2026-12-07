@@ -890,14 +890,39 @@ impl ZivaTv {
         self.kresli_s(v, mierka, false, None)
     }
 
-    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len podklad).
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, s_menu: bool, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_s_do(&mut k, v, s_menu, oblast);
+        k
+    }
+
+    /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
+    /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`] / [`Self::kresli_bez_menu`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad, s_menu: bool) {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, s_menu, None);
+    }
+
+    /// H57: ako [`Self::kresli_casti`], ale do kresliča `k` (bez novej pamäte).
+    pub fn kresli_casti_do(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        casti: &[Obdlznik],
+        s_menu: bool,
+    ) -> Vec<(Obdlznik, Platno)> {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, s_menu, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len podklad).
+    fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, s_menu: bool, oblast: Option<&[Obdlznik]>) {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
-        let t = v.tema;
         if let Some(z) = &self.hladanie {
-            return z.kresli(v, mierka);
+            *k = z.kresli(v, k.mierka);
+            return;
         }
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         // stĺpec v jazyku obrazovky (texty Obľúbené, Všetky, Výsledky a nadpis)
         let mut s = self.stlpec.clone();
         let polozky: Vec<Kategoria> = self
@@ -912,11 +937,11 @@ impl ZivaTv {
         s.nastav_nadpis(texty::text(v.jazyk, "menu.kategorie"));
         // H57: pozadie a sklenené podložky stĺpca a menu (tieň, lem) sa nemenia s obsahom – podklad v pamäti
         let menu_v_podklade = s_menu && !self.menu.nad_obsahom();
-        podklad(&mut k, v, &s, menu_v_podklade.then_some(&self.menu));
+        podklad(k, v, &s, menu_v_podklade.then_some(&self.menu));
         if dnu(rozsirene(s.oblast(), REZERVA)) {
-            s.kresli_polozky(&mut k, v);
+            s.kresli_polozky(k, v);
         }
-        self.obsah(&mut k, v, &dnu);
+        self.obsah(k, v, &dnu);
         if s_menu && (!menu_v_podklade || dnu(rozsirene(self.menu.oblast(), REZERVA))) {
             if self.menu.nad_obsahom()
                 && let Some(m) = k.merania.as_mut()
@@ -925,17 +950,16 @@ impl ZivaTv {
                 m.clear();
             }
             if menu_v_podklade {
-                self.menu.kresli_polozky(&mut k, v);
+                self.menu.kresli_polozky(k, v);
             } else {
-                self.menu.kresli_na(&mut k, v);
+                self.menu.kresli_na(k, v);
             }
         }
         if let Some(c) = &self.cislo
             && super::cislo::oblast(&self.stupnica, Some(c)).is_some_and(dnu)
         {
-            super::cislo::kresli(&mut k, v, &self.stupnica, c);
+            super::cislo::kresli(k, v, &self.stupnica, c);
         }
-        k
     }
 
     /// Rozsah karty `i` na obrazovke aj so zväčšením a tieňom pri zameraní (pre čiastočné prekreslenie).

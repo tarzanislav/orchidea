@@ -942,19 +942,44 @@ impl KniznicaS3 {
         self.kresli_s(v, mierka, None)
     }
 
-    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_s_do(&mut k, v, oblast);
+        k
+    }
+
+    /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
+    /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, None);
+    }
+
+    /// H57: ako [`Self::kresli_casti`], ale do kresliča `k` (bez novej pamäte).
+    pub fn kresli_casti_do(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        casti: &[Obdlznik],
+    ) -> Vec<(Obdlznik, Platno)> {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
+        let mierka = k.mierka;
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
         if dnu(self.pas_hlavicky()) {
-            self.kresli_hlavicku(&mut k, v);
+            self.kresli_hlavicku(k, v);
         }
         if self.zalozka == Zalozka::Hladat && dnu(self.oblast_klavesnice()) {
-            self.kresli_klavesnicu(&mut k, v);
+            self.kresli_klavesnicu(k, v);
         }
         // mriežka
         let n = ro.stlpcov;
@@ -978,9 +1003,9 @@ impl KniznicaS3 {
             let o = karta_na_body(&mut obrazky, &self.polozky[i].id, self.karta(i), mierka);
             let p = &self.polozky[i];
             let st_ = stitky(j, p);
-            let (nazov, podnazov) = nazov_a_podnazov(&k, j, p, o.w, st.popis);
+            let (nazov, podnazov) = nazov_a_podnazov(k, j, p, o.w, st.popis);
             // v mriežke názov v jednom riadku (dva celé rady na obrazovke)
-            let nazov = skrat(&k, &nazov, o.w, st.popis);
+            let nazov = skrat(k, &nazov, o.w, st.popis);
             let karta = KartaPlagatu {
                 obraz: obrazky.get(&p.id).map(|p| p.obrazok()),
                 nazov: &nazov,
@@ -992,7 +1017,7 @@ impl KniznicaS3 {
             if !cely && o.y > H - TV_OKRAJ_Y {
                 continue;
             }
-            prvky_tv::karta_plagatu(&mut k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
+            prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
         }
         // posuvník: načítané rady (a jeden navyše, keď server má ďalšiu stranu)
         let w = r(prvky_tv::SIRKA_POSUVNIKA);
@@ -1000,7 +1025,7 @@ impl KniznicaS3 {
         let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
         if dnu(Obdlznik::novy(W - TV_OKRAJ_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
             prvky_tv::posuvnik(
-                &mut k,
+                k,
                 t,
                 W - TV_OKRAJ_X - w,
                 ro.mriezka.y,
@@ -1023,7 +1048,7 @@ impl KniznicaS3 {
                 "s3.kniznica.nic"
             };
             let text = texty::text(j, kluc);
-            for riadok in prvky_tv::zalom(&k, text, ro.mriezka.w, st.text).iter().take(2).enumerate() {
+            for riadok in prvky_tv::zalom(k, text, ro.mriezka.w, st.text).iter().take(2).enumerate() {
                 k.text(
                     riadok.1,
                     ro.mriezka.x,
@@ -1036,7 +1061,6 @@ impl KniznicaS3 {
                 );
             }
         }
-        k
     }
 
     fn kresli_hlavicku(&self, k: &mut Kreslic, v: &Vzhlad) {

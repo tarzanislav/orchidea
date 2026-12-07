@@ -66,6 +66,17 @@ impl Kreslic {
         Kreslic { p: Platno::nove(pw, ph, f), pismo: Pismo::stonka(), mierka, merania }
     }
 
+    /// H57: pripraví kreslič na nové kreslenie `w × h` bodov v jeho mierke – pri rovnakom rozmere plátno aj písmo
+    /// (pamäť znakov) ostanú, nová pamäť (8 MB pri 1080p) len pri inom rozmere; merania podľa [`merat_kontrast`].
+    /// Obsah plátna sa nemaže – kreslenie obrazovky ho celé prekryje (pozadie).
+    pub fn priprav(&mut self, w: f32, h: f32, f: Farba) {
+        let (pw, ph) = ((w * self.mierka).round() as usize, (h * self.mierka).round() as usize);
+        if (self.p.sirka, self.p.vyska) != (pw, ph) {
+            self.p = Platno::nove(pw, ph, f);
+        }
+        self.merania = MERAT.with(Cell::get).then(Vec::new);
+    }
+
     /// Zmeria kontrast farby `farba` voči bodom plátna v obdĺžniku (v bodoch) – volá sa **pred** nakreslením.
     #[allow(clippy::too_many_arguments)]
     fn zmeraj(&mut self, co: &str, ikona: bool, farba: Farba, velkost: f32, x: f32, y: f32, w: f32, h: f32) {

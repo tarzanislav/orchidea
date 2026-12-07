@@ -796,19 +796,44 @@ impl KniznicaVod {
         self.kresli_s(v, mierka, None)
     }
 
-    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_s_do(&mut k, v, oblast);
+        k
+    }
+
+    /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
+    /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, None);
+    }
+
+    /// H57: ako [`Self::kresli_casti`], ale do kresliča `k` (bez novej pamäte).
+    pub fn kresli_casti_do(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        casti: &[Obdlznik],
+    ) -> Vec<(Obdlznik, Platno)> {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         if let Some(z) = &self.hladanie {
-            return z.kresli(v, mierka);
+            *k = z.kresli(v, k.mierka);
+            return;
         }
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
         // záložky: vybraná s pásikom pod textom, zameraná s akcentovou výplňou a rámikom
-        let zal = self.zalozky(&k, j);
+        let zal = self.zalozky(k, j);
         let v_zalozkach = self.oblast_zaloziek().is_some_and(dnu);
         for &(i, o) in zal.iter().filter(|_| v_zalozkach) {
             let (druh, kl) = ZALOZKY[i];
@@ -823,7 +848,7 @@ impl KniznicaVod {
                 k.obdlznik(o.x + (o.w - w) / 2.0, o.y + o.h - r(10.0), w, r(4.0), r(2.0), t.akcent);
             }
             if zamerana {
-                prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, r(12.0));
             }
         }
         // vpravo meno zdroja a aktívna kategória (čo sa zmestí)
@@ -844,10 +869,10 @@ impl KniznicaVod {
             );
         }
         if (ro.dva_stlpce || self.zona == ZonaVod::Kategorie) && self.oblast_kategorii().is_some_and(dnu) {
-            self.kresli_kategorie(&mut k, v);
+            self.kresli_kategorie(k, v);
         }
         if self.vidno_mriezku() {
-            self.kresli_mriezku(&mut k, v, &dnu);
+            self.kresli_mriezku(k, v, &dnu);
         } else if self.pocet() == 0
             && self.aktivna_kategoria() != PolozkaKategorii::Hladat
             && dnu(Obdlznik::novy(
@@ -858,10 +883,9 @@ impl KniznicaVod {
             ))
         {
             // jeden stĺpec: hlásenie pod kategóriami
-            let h = skrat(&k, texty::text(j, self.text_prazdnej()), x1 - TV_OKRAJ_X, st.text);
+            let h = skrat(k, texty::text(j, self.text_prazdnej()), x1 - TV_OKRAJ_X, st.text);
             k.text(&h, TV_OKRAJ_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
         }
-        k
     }
 
     fn kresli_kategorie(&self, k: &mut Kreslic, v: &Vzhlad) {

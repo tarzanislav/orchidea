@@ -880,19 +880,44 @@ impl PrehladDoplnkov {
         self.kresli_s(v, mierka, None)
     }
 
-    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_s_do(&mut k, v, oblast);
+        k
+    }
+
+    /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
+    /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, None);
+    }
+
+    /// H57: ako [`Self::kresli_casti`], ale do kresliča `k` (bez novej pamäte).
+    pub fn kresli_casti_do(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        casti: &[Obdlznik],
+    ) -> Vec<(Obdlznik, Platno)> {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         if let Some(z) = &self.hladanie {
-            return z.kresli(v, mierka);
+            *k = z.kresli(v, k.mierka);
+            return;
         }
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
         let x1 = W - TV_OKRAJ_X;
         // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
-        let tl = self.tlacidla(&k, j);
+        let tl = self.tlacidla(k, j);
         let v_hlavicke = dnu(Obdlznik::novy(0.0, 0.0, W, TV_OKRAJ_Y + self.hlavicka_h() + 24.0));
         for (i, (o, txt)) in tl.iter().enumerate().filter(|_| v_hlavicke) {
             let zam = self.aktivny && self.zona == Zona::Hlavicka(i);
@@ -906,7 +931,7 @@ impl PrehladDoplnkov {
             );
             k.text_v_strede(txt, o.x, o.w, zakladna_v_strede(o.y, o.h, st.text), st.text, t.text);
             if zam {
-                prvky_tv::zameranie(&mut k, t, o.x, o.y, o.w, o.h, r(12.0));
+                prvky_tv::zameranie(k, t, o.x, o.y, o.w, o.h, r(12.0));
             }
         }
         let posledne = tl.last().map_or(self.lavy, |(o, _)| o.x + o.w);
@@ -914,7 +939,7 @@ impl PrehladDoplnkov {
             Some((h, _)) => texty::text_s(j, "doplnky.vysledky", &[("text", h)]),
             None => texty::text(j, "doplnky.nadpis").to_string(),
         };
-        let vpravo = skrat(&k, &vpravo, x1 - posledne - r(48.0), st.text);
+        let vpravo = skrat(k, &vpravo, x1 - posledne - r(48.0), st.text);
         if v_hlavicke {
             k.text_vpravo(
                 &vpravo,
@@ -929,7 +954,7 @@ impl PrehladDoplnkov {
         if riadky.is_empty() && dnu(Obdlznik::novy(0.0, self.hore() - 8.0, W, H - self.hore() + 8.0)) {
             let kl = if self.vysledky.is_some() { "iptv.stanice.hladam" } else { "doplnky.ziadne_katalogy" };
             let mut y = self.hore() + HORE * st.text.velkost;
-            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), x1 - self.lavy, st.text).iter().take(3) {
+            for riadok in prvky_tv::zalom(k, texty::text(j, kl), x1 - self.lavy, st.text).iter().take(3) {
                 k.text(riadok, self.lavy, y, st.text, t.text_druhy);
                 y += rozstup_riadkov(st.text);
             }
@@ -954,7 +979,7 @@ impl PrehladDoplnkov {
             }
             let pas = Obdlznik::novy(0.0, y - 8.0, W, rozstup_riadkov(st.text) + 16.0);
             if (!naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y) && dnu(pas) {
-                let nadpis = skrat(&k, &nadpis, x1 - self.lavy, st.text);
+                let nadpis = skrat(k, &nadpis, x1 - self.lavy, st.text);
                 k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
                 // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
                 // rovnako ako na domove a v knižnici servera médií a v Živej TV)
@@ -971,7 +996,7 @@ impl PrehladDoplnkov {
                     };
                     let od = self.lavy + k.sirka(&nadpis, st.text) + r(32.0);
                     if x1 - od >= 4.0 * st.text.velkost {
-                        let txt = skrat(&k, &txt, x1 - od, st.text);
+                        let txt = skrat(k, &txt, x1 - od, st.text);
                         let tw = k.sirka(&txt, st.text);
                         k.text(&txt, x1 - tw, y + HORE * st.text.velkost, st.text, t.text_druhy);
                     }
@@ -994,7 +1019,7 @@ impl PrehladDoplnkov {
                 k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
                 if self.aktivny && self.zona == Zona::Riadky && ri == self.riadok {
                     let tw = k.sirka(txt, st.text) + r(40.0);
-                    prvky_tv::zameranie(&mut k, t, self.lavy, ky, tw, th, r(12.0));
+                    prvky_tv::zameranie(k, t, self.lavy, ky, tw, th, r(12.0));
                 }
             }
             match &rd.stav {
@@ -1005,7 +1030,7 @@ impl PrehladDoplnkov {
                     for (s, (ki, karta)) in p.iter().enumerate().skip(rd.prvy).take(n + 1).enumerate() {
                         let x = self.lavy + s as f32 * (w + g);
                         let cela_karta = s < n;
-                        let nazov = skrat(&k, &karta.nazov, w, st.popis);
+                        let nazov = skrat(k, &karta.nazov, w, st.popis);
                         let kp = KartaPlagatu {
                             obraz: self.plagaty.get(&(vys, ri, karta.id.clone())).map(|p| p.obrazok()),
                             nazov: &nazov,
@@ -1027,15 +1052,14 @@ impl PrehladDoplnkov {
                             continue;
                         }
                         let bez_textu = !cela_karta || naznak;
-                        prvky_tv::karta_plagatu(&mut k, t, &kp, x, ky, w, h, st.popis, zam, bez_textu);
+                        prvky_tv::karta_plagatu(k, t, &kp, x, ky, w, h, st.popis, zam, bez_textu);
                     }
                 }
             }
         }
         if let Zona::Zanre(z) = self.zona {
-            self.kresli_zanre(&mut k, v, z);
+            self.kresli_zanre(k, v, z);
         }
-        k
     }
 
     fn kresli_zanre(&self, k: &mut Kreslic, v: &Vzhlad, zamerany: usize) {

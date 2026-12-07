@@ -618,12 +618,36 @@ impl DomovS3 {
         self.kresli_s(v, mierka, None)
     }
 
-    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
     fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let mut k = Kreslic::novy(W, H, mierka, v.tema.okolie);
+        self.kresli_s_do(&mut k, v, oblast);
+        k
+    }
+
+    /// H57 (A 7483156962 bod 6): nakreslí obrazovku do kresliča `k` (jeho mierka) – plátno a písmo (pamäť znakov) sa
+    /// znova použijú, nová pamäť len pri inom rozmere. Bod po bode ako [`Self::kresli`].
+    pub fn kresli_do(&self, k: &mut Kreslic, v: &Vzhlad) {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, None);
+    }
+
+    /// H57: ako [`Self::kresli_casti`], ale do kresliča `k` (bez novej pamäte).
+    pub fn kresli_casti_do(
+        &self,
+        k: &mut Kreslic,
+        v: &Vzhlad,
+        casti: &[Obdlznik],
+    ) -> Vec<(Obdlznik, Platno)> {
+        k.priprav(W, H, v.tema.okolie);
+        self.kresli_s_do(k, v, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(k, o)).collect()
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s_do(&self, k: &mut Kreslic, v: &Vzhlad, oblast: Option<&[Obdlznik]>) {
         let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
-        let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        prvky_tv::pozadie_domova(k, t, PozadieDomova::Farebne, None);
         let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
         if self.posun_y == 0.0 && dnu(Obdlznik::novy(0.0, 0.0, W, yh + st.nadpis.velkost * 1.6)) {
             k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
@@ -643,14 +667,14 @@ impl DomovS3 {
             match &rad.druh {
                 DruhRadu::Oznam(text) => {
                     if cely && dnu(self.pas(ri)) {
-                        oznam(&mut k, v, st, text, Obdlznik::novy(self.lavy, hore, rad.karta_w, rad.karta_h));
+                        oznam(k, v, st, text, Obdlznik::novy(self.lavy, hore, rad.karta_w, rad.karta_h));
                     }
                 }
                 DruhRadu::Banner => {
                     let id = &rad.polozky[0];
                     let o = self.na_obrazovke(self.karta(ri, 0));
                     if dnu(self.pas(ri)) {
-                        self.banner(&mut k, v, id, o, cely && zameranie == Some((ri, 0)), !cely);
+                        self.banner(k, v, id, o, cely && zameranie == Some((ri, 0)), !cely);
                     }
                 }
                 DruhRadu::Karty { .. } => {
@@ -674,14 +698,14 @@ impl DomovS3 {
                         && zr == ri
                         && let Some(p) = rad.polozky.get(zc).and_then(|id| self.polozka(id))
                     {
-                        let (n, d) = nazov_a_podnazov(&k, j, p, f32::MAX, st.text);
+                        let (n, d) = nazov_a_podnazov(k, j, p, f32::MAX, st.text);
                         let txt = match d {
                             Some(d) => format!("{n} · {d}"),
                             None => n,
                         };
                         let miesto = W - TV_OKRAJ_X - volne_od;
                         if miesto >= 4.0 * st.text.velkost {
-                            let txt = super::detail::skrat(&k, &txt, miesto, st.text);
+                            let txt = super::detail::skrat(k, &txt, miesto, st.text);
                             let w = k.sirka(&txt, st.text);
                             k.text(&txt, W - TV_OKRAJ_X - w, z, st.text, t.text_druhy);
                         }
@@ -695,7 +719,7 @@ impl DomovS3 {
                         let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
                         let z = cely && zameranie == Some((ri, c));
                         if dnu(self.kresba_karty(ri, c, z)) {
-                            self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
+                            self.karta_polozky(k, v, j, id, o, z, !(cely && cela_karta));
                         }
                     }
                     if self.stlpcov(ri) > rad.polozky.len() {
@@ -704,13 +728,12 @@ impl DomovS3 {
                         let z = cely && zameranie == Some((ri, c));
                         if o.x + o.w >= 0.0 && o.x <= W && dnu(self.kresba_karty(ri, c, z)) {
                             let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
-                            karta_vsetko(&mut k, v, st, o, z, !(cely && cela_karta));
+                            karta_vsetko(k, v, st, o, z, !(cely && cela_karta));
                         }
                     }
                 }
             }
         }
-        k
     }
 
     #[allow(clippy::too_many_arguments)]
