@@ -15,7 +15,7 @@ use crate::s3::kniznica::{medzera, mriezka_plagatov};
 use crate::texty;
 use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
-use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
@@ -202,6 +202,8 @@ pub struct KniznicaVod {
     plagaty: BTreeMap<(DruhVod, u64), Plagat>,
     ziadane_plagaty: BTreeSet<(DruhVod, u64)>,
     hladanie: Option<Box<ZadanieTextu>>,
+    /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`KniznicaVod::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
 }
 
 impl KniznicaVod {
@@ -226,6 +228,7 @@ impl KniznicaVod {
             plagaty: BTreeMap::new(),
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
+            casti: Vec::new(),
         }
     }
 
@@ -388,6 +391,32 @@ impl KniznicaVod {
         Obdlznik::novy(ro.mriezka.x + s as f32 * (ro.karta_w + g), y, ro.karta_w, ro.karta_h)
     }
 
+    /// Kam karta `i` naozaj kreslí (s textami pod ňou): zameraná so zväčšením, rámikom a tieňom.
+    fn kresba_karty(&self, i: usize, zamerana: bool) -> Obdlznik {
+        let o = self.karta(i);
+        let d = if zamerana { 56.0 } else { 4.0 };
+        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, self.roz.rad_h + 2.0 * d)
+    }
+
+    /// H57: časti poslednej oblasti `prekresli` – zmenené body ležia len v nich (pri pohybe v mriežke stará
+    /// a nová karta). Prázdne = celá oblasť. Platí do ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` – výrez bod po bode rovnaký ako ten istý kus z
+    /// [`Self::kresli`] (vráti skutočný obdĺžnik na celých obrazových bodoch a obraz).
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
+    }
+
     fn posun_do_pohladu(&mut self) {
         let n = self.roz.stlpcov;
         let rad = self.polozka_i / n;
@@ -486,6 +515,7 @@ impl KniznicaVod {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostVod) -> OdozvaVod {
+        self.casti.clear();
         let nic = OdozvaVod::default();
         match u {
             UdalostVod::Kluc(k) if self.hladanie.is_some() => {
@@ -641,9 +671,16 @@ impl KniznicaVod {
                 let pocet = self.pocet();
                 let i = self.polozka_i;
                 let presun = |s: &mut Self, ni: usize| {
+                    let (stara, prvy) = (s.polozka_i, s.prvy_rad);
                     s.polozka_i = ni;
                     s.posun_do_pohladu();
-                    OdozvaVod { prikaz: None, prekresli: s.oblast_mriezky() }
+                    if s.prvy_rad != prvy {
+                        return OdozvaVod { prikaz: None, prekresli: s.oblast_mriezky() };
+                    }
+                    // H57: bez posunu len stará a nová karta (s rezervou na zväčšenie, tieň a texty)
+                    let (a, b) = (s.kresba_karty(stara, true), s.kresba_karty(ni, true));
+                    s.casti = vec![a, b];
+                    OdozvaVod { prikaz: None, prekresli: Some(a.spoj(&b)) }
                 };
                 match k {
                     Kluc::Vpravo if i + 1 < pocet && !(i + 1).is_multiple_of(n) => presun(self, i + 1),
@@ -756,9 +793,15 @@ impl KniznicaVod {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, None)
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
         if let Some(z) = &self.hladanie {
             return z.kresli(v, mierka);
         }
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
@@ -766,7 +809,8 @@ impl KniznicaVod {
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         // záložky: vybraná s pásikom pod textom, zameraná s akcentovou výplňou a rámikom
         let zal = self.zalozky(&k, j);
-        for &(i, o) in &zal {
+        let v_zalozkach = self.oblast_zaloziek().is_some_and(dnu);
+        for &(i, o) in zal.iter().filter(|_| v_zalozkach) {
             let (druh, kl) = ZALOZKY[i];
             let zamerana = self.zona == ZonaVod::Zalozky && i == self.zalozka_i;
             if zamerana {
@@ -790,7 +834,7 @@ impl KniznicaVod {
         let vpravo = [format!("{} · {kat}", self.u.zdroj), kat, self.u.zdroj.clone()]
             .into_iter()
             .find(|s| !s.is_empty() && k.sirka(s, st.text) <= volne);
-        if let Some(s) = vpravo {
+        if let Some(s) = vpravo.filter(|_| v_zalozkach) {
             k.text_vpravo(
                 &s,
                 x1,
@@ -799,12 +843,20 @@ impl KniznicaVod {
                 t.text_druhy,
             );
         }
-        if ro.dva_stlpce || self.zona == ZonaVod::Kategorie {
+        if (ro.dva_stlpce || self.zona == ZonaVod::Kategorie) && self.oblast_kategorii().is_some_and(dnu) {
             self.kresli_kategorie(&mut k, v);
         }
         if self.vidno_mriezku() {
-            self.kresli_mriezku(&mut k, v);
-        } else if self.pocet() == 0 && self.aktivna_kategoria() != PolozkaKategorii::Hladat {
+            self.kresli_mriezku(&mut k, v, &dnu);
+        } else if self.pocet() == 0
+            && self.aktivna_kategoria() != PolozkaKategorii::Hladat
+            && dnu(Obdlznik::novy(
+                0.0,
+                H - TV_OKRAJ_Y - 2.0 * st.text.velkost,
+                W,
+                2.0 * st.text.velkost + TV_OKRAJ_Y,
+            ))
+        {
             // jeden stĺpec: hlásenie pod kategóriami
             let h = skrat(&k, texty::text(j, self.text_prazdnej()), x1 - TV_OKRAJ_X, st.text);
             k.text(&h, TV_OKRAJ_X, H - TV_OKRAJ_Y + DOLE * st.text.velkost, st.text, t.text_druhy);
@@ -845,10 +897,13 @@ impl KniznicaVod {
         }
     }
 
-    fn kresli_mriezku(&self, k: &mut Kreslic, v: &Vzhlad) {
+    fn kresli_mriezku(&self, k: &mut Kreslic, v: &Vzhlad, dnu: &dyn Fn(Obdlznik) -> bool) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let ro = &self.roz;
         let Some(polozky) = self.polozky().filter(|p| !p.is_empty()) else {
+            if !self.oblast_mriezky().is_some_and(dnu) {
+                return;
+            }
             let mut y = ro.mriezka.y + HORE * st.text.velkost + st.rozmer(12.0);
             for riadok in
                 prvky_tv::zalom(k, texty::text(j, self.text_prazdnej()), ro.mriezka.w, st.text).iter().take(2)
@@ -866,6 +921,9 @@ impl KniznicaVod {
             if !cely && o.y > H - TV_OKRAJ_Y {
                 continue;
             }
+            if !dnu(self.kresba_karty(i, cely && self.zona == ZonaVod::Mriezka && i == self.polozka_i)) {
+                continue;
+            }
             let p = &polozky[i];
             let nazov = skrat(k, &p.meno, o.w, st.popis);
             let rok = p.rok.map(|r| r.to_string());
@@ -881,16 +939,19 @@ impl KniznicaVod {
             prvky_tv::karta_plagatu(k, t, &karta, o.x, o.y, o.w, o.h, st.popis, zamerana, !cely);
         }
         let w = st.rozmer(prvky_tv::SIRKA_POSUVNIKA);
-        prvky_tv::posuvnik(
-            k,
-            t,
-            W - TV_OKRAJ_X - w,
-            ro.mriezka.y,
-            w,
-            (vidno as f32 * ro.rad_h).min(ro.mriezka.h),
-            self.prvy_rad as f32,
-            vidno as f32,
-            self.pocet().div_ceil(n) as f32,
-        );
+        let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
+        if dnu(Obdlznik::novy(W - TV_OKRAJ_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
+            prvky_tv::posuvnik(
+                k,
+                t,
+                W - TV_OKRAJ_X - w,
+                ro.mriezka.y,
+                w,
+                vyska,
+                self.prvy_rad as f32,
+                vidno as f32,
+                self.pocet().div_ceil(n) as f32,
+            );
+        }
     }
 }

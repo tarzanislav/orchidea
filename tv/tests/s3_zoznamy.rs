@@ -411,3 +411,62 @@ fn prekreslenie_len_zmien() {
         }
     }
 }
+
+/// H57 bod 3: `kresli_casti` a `kresli_oblast` dajú výrezy bod po bode rovnaké ako tie isté kusy z celého
+/// kreslenia; zmenené body ležia v častiach (720p a 1080p).
+#[test]
+fn kresli_casti_ako_kusy_celeho() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0] } else { &[1.0] };
+    let kroky = [
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+    ];
+    for &m in mierky {
+        let mut z = s_udajmi(stupnica(VelkostPisma::Bezne), 14);
+        let mut pred = z.kresli(&v, m).p;
+        for (n, &kl) in kroky.iter().enumerate() {
+            let a = k(&mut z, kl);
+            let cele = z.kresli(&v, m);
+            let Some(oblast) = a.prekresli else {
+                assert!(cele.p == pred, "krok {n} {kl:?}: bez prekreslenia, ale obraz sa zmenil");
+                continue;
+            };
+            let casti = if z.casti_prekreslenia().is_empty() {
+                vec![oblast]
+            } else {
+                z.casti_prekreslenia().to_vec()
+            };
+            for (i, (x, y)) in pred.body.iter().zip(&cele.p.body).enumerate() {
+                if x != y {
+                    let (bx, by) = ((i % cele.p.sirka) as f32, (i / cele.p.sirka) as f32);
+                    assert!(
+                        casti.iter().any(|c| bx >= (c.x * m).floor()
+                            && bx < ((c.x + c.w) * m).ceil()
+                            && by >= (c.y * m).floor()
+                            && by < ((c.y + c.h) * m).ceil()),
+                        "krok {n} {kl:?} (mierka {m}): zmenený bod ({bx}, {by}) mimo {casti:?}"
+                    );
+                }
+            }
+            let (sk, vy) = z.kresli_oblast(&v, m, oblast);
+            let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, oblast);
+            assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): výrez oblasti iný");
+            for ((sk, vy), c) in z.kresli_casti(&v, m, &casti).into_iter().zip(&casti) {
+                let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, *c);
+                assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): časť {c:?} iná");
+            }
+            pred = cele.p;
+        }
+    }
+}

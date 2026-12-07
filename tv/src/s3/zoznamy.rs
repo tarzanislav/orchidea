@@ -16,7 +16,7 @@ use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::{Kluc, Mys};
-use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::ikony::Ikona;
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, TV_ZAMERANE_ZVACSENIE};
@@ -128,6 +128,8 @@ pub struct ZoznamyS3 {
     lavy: f32,
     /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
     aktivny: bool,
+    /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`ZoznamyS3::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
 }
 
 /// Text bez riadiacich znakov (meno zoznamu od servera).
@@ -164,6 +166,7 @@ impl ZoznamyS3 {
             roz: Self::rozloz(&st, TV_OKRAJ_X),
             lavy: TV_OKRAJ_X,
             aktivny: true,
+            casti: Vec::new(),
         }
     }
 
@@ -274,7 +277,7 @@ impl ZoznamyS3 {
     }
 
     /// Oblasť zmeny medzi stavom (zameranie, prvý rad) pred a po.
-    fn zmena(&self, pred: (ZameranieZoznamov, usize)) -> Option<Obdlznik> {
+    fn zmena(&mut self, pred: (ZameranieZoznamov, usize)) -> Option<Obdlznik> {
         if pred == (self.zameranie, self.prvy_rad) {
             return None;
         }
@@ -283,14 +286,44 @@ impl ZoznamyS3 {
         }
         let o = |z: ZameranieZoznamov| match z {
             ZameranieZoznamov::Novy => self.oblast_hlavicky(),
-            ZameranieZoznamov::Karta(i) => {
-                let k = self.karta(i);
-                // zväčšenie, rámik a tieň pod kartou (rozsah 30, posun 14)
-                let d = k.w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + 40.0;
-                Obdlznik::novy(k.x - d, k.y - d, k.w + 2.0 * d, k.h + 2.0 * d + 16.0)
-            }
+            ZameranieZoznamov::Karta(i) => self.kresba_karty(i, true),
         };
-        Some(o(pred.0).spoj(&o(self.zameranie)))
+        let (a, b) = (o(pred.0), o(self.zameranie));
+        // H57: dve časti (pri pohybe medzi hlavičkou a kartou ďaleko od seba)
+        self.casti = vec![a, b];
+        Some(a.spoj(&b))
+    }
+
+    /// Kam karta `i` naozaj kreslí: zameraná so zväčšením, rámikom a tieňom (rozsah 30, posun 14), inak tieň
+    /// (rozsah 20, posun 8).
+    fn kresba_karty(&self, i: usize, zamerana: bool) -> Obdlznik {
+        let k = self.karta(i);
+        if zamerana {
+            let d = k.w * (TV_ZAMERANE_ZVACSENIE - 1.0) / 2.0 + 40.0;
+            Obdlznik::novy(k.x - d, k.y - d, k.w + 2.0 * d, k.h + 2.0 * d + 16.0)
+        } else {
+            let d = 22.0;
+            Obdlznik::novy(k.x - d, k.y - d, k.w + 2.0 * d, k.h + 2.0 * d + 10.0)
+        }
+    }
+
+    /// H57: časti poslednej oblasti `prekresli` – zmenené body ležia len v nich. Prázdne = celá oblasť. Platí do
+    /// ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` – výrez bod po bode rovnaký ako ten istý kus z
+    /// [`Self::kresli`] (vráti skutočný obdĺžnik na celých obrazových bodoch a obraz).
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
     /// Prvok na súradniciach (body 1920 × 1080) – pre myš.
@@ -327,6 +360,7 @@ impl ZoznamyS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostZoznamov) -> OdozvaZoznamov {
+        self.casti.clear();
         match u {
             UdalostZoznamov::Zoznamy(v) => {
                 let v: Vec<ZoznamTitulov> =
@@ -479,18 +513,33 @@ impl ZoznamyS3 {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
-        let r = |b: f32| st.rozmer(b);
-        let ro = &self.roz;
+        self.kresli_s(v, mierka, None)
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
+        let t = v.tema;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
+        if dnu(self.oblast_hlavicky()) {
+            self.kresli_hlavicku(&mut k, v);
+        }
+        self.kresli_obsah(&mut k, v, &dnu);
+        k
+    }
+
+    /// Hlavička: nadpis, vysvetlenie, tlačidlo Nový zoznam.
+    fn kresli_hlavicku(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
         // hlavička: nadpis, vysvetlenie, tlačidlo
-        let tl = self.tlacidlo(&k, j);
+        let tl = self.tlacidlo(k, j);
         let sirka_nadpisu = tl.x - r(32.0) - self.lavy;
-        let nadpis = skrat(&k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
+        let nadpis = skrat(k, texty::text(j, "s3.zoznamy.nadpis"), sirka_nadpisu, st.nadpis);
         k.text(&nadpis, self.lavy, TV_OKRAJ_Y + HORE * st.nadpis.velkost, st.nadpis, t.text);
         let zp = TV_OKRAJ_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
-        let popis = skrat(&k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
+        let popis = skrat(k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
         k.text(&popis, self.lavy, zp, st.text, t.text_druhy);
         let zt = self.aktivny && self.zameranie == ZameranieZoznamov::Novy;
         k.obdlznik(
@@ -511,8 +560,14 @@ impl ZoznamyS3 {
             t.text,
         );
         if zt {
-            prvky_tv::zameranie(&mut k, t, tl.x, tl.y, tl.w, tl.h, r(12.0));
+            prvky_tv::zameranie(k, t, tl.x, tl.y, tl.w, tl.h, r(12.0));
         }
+    }
+
+    /// Obsah: stav bez kariet alebo karty zoznamov (zameraná navrch) a posuvník – len prvky v oblasti.
+    fn kresli_obsah(&self, k: &mut Kreslic, v: &Vzhlad, dnu: &dyn Fn(Obdlznik) -> bool) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let ro = &self.roz;
         // stav bez kariet
         let stav = match &self.zoznamy {
             _ if self.chyba => Some("s3.kniznica.chyba"),
@@ -521,12 +576,15 @@ impl ZoznamyS3 {
             Some(_) => None,
         };
         if let Some(kl) = stav {
+            if !dnu(self.oblast_mriezky()) {
+                return;
+            }
             let mut y = ro.mriezka.y + HORE * st.text.velkost;
-            for riadok in prvky_tv::zalom(&k, texty::text(j, kl), ro.mriezka.w, st.text).iter().take(3) {
+            for riadok in prvky_tv::zalom(k, texty::text(j, kl), ro.mriezka.w, st.text).iter().take(3) {
                 k.text(riadok, self.lavy, y, st.text, t.text_druhy);
                 y += rozstup_riadkov(st.text);
             }
-            return k;
+            return;
         }
         let zoznamy = self.zoznamy.as_deref().unwrap_or_default();
         let n = self.radov_na_obrazovke();
@@ -538,20 +596,25 @@ impl ZoznamyS3 {
             _ => None,
         };
         for i in (od..do_).filter(|&i| Some(i) != zamerana).chain(zamerana) {
-            self.kresli_kartu(&mut k, v, i, &zoznamy[i], Some(i) == zamerana);
+            if dnu(self.kresba_karty(i, Some(i) == zamerana)) {
+                self.kresli_kartu(k, v, i, &zoznamy[i], Some(i) == zamerana);
+            }
         }
-        prvky_tv::posuvnik(
-            &mut k,
-            t,
-            ro.posuvnik.x,
-            ro.posuvnik.y,
-            ro.posuvnik.w,
-            n as f32 * (ro.karta_h + ro.g) - ro.g,
-            self.prvy_rad as f32,
-            n as f32,
-            self.radov() as f32,
-        );
-        k
+        let vyska = n as f32 * (ro.karta_h + ro.g) - ro.g;
+        let p = ro.posuvnik;
+        if dnu(Obdlznik::novy(p.x - 4.0, p.y - 4.0, p.w + 8.0, vyska + 8.0)) {
+            prvky_tv::posuvnik(
+                k,
+                t,
+                p.x,
+                p.y,
+                p.w,
+                vyska,
+                self.prvy_rad as f32,
+                n as f32,
+                self.radov() as f32,
+            );
+        }
     }
 
     fn kresli_kartu(&self, k: &mut Kreslic, v: &Vzhlad, i: usize, z: &ZoznamTitulov, zamerana: bool) {

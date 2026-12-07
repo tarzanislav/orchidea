@@ -14,7 +14,7 @@ use crate::s3::detail::skrat;
 use crate::texty;
 use crate::udalosti::Kluc;
 use crate::zadanie::{DruhKlavesnice, OdozvaZadania, Pole, UdalostZadania, ZadanieTextu};
-use orchidea_pismo::{DOLE, HORE, zmiesaj};
+use orchidea_pismo::{DOLE, HORE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova, rozstup_riadkov};
@@ -211,6 +211,8 @@ pub struct PrehladDoplnkov {
     aktivny: bool,
     /// Hľadať · Spravovať v hlavičke – [`Self::nastav_tlacidla_hlavicky`]
     tlacidla_hlavicky: bool,
+    /// H57: časti poslednej oblasti `prekresli` (prázdne = celá oblasť) – [`PrehladDoplnkov::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
 }
 
 impl PrehladDoplnkov {
@@ -278,6 +280,7 @@ impl PrehladDoplnkov {
             lavy: TV_OKRAJ_X,
             aktivny: true,
             tlacidla_hlavicky: true,
+            casti: Vec::new(),
         }
     }
 
@@ -472,6 +475,7 @@ impl PrehladDoplnkov {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostPrehladu) -> OdozvaPrehladu {
+        self.casti.clear();
         let nic = OdozvaPrehladu::default();
         match u {
             UdalostPrehladu::Kluc(k) if self.hladanie.is_some() => {
@@ -669,21 +673,22 @@ impl PrehladDoplnkov {
                 let riadok = self.riadok;
                 let pocet = self.riadky()[riadok].polozky().len();
                 let i = self.riadky()[riadok].i;
+                let pred = self.stav_posunu();
                 match k {
                     Kluc::Vlavo if i > 0 => {
                         self.riadky_mut()[riadok].i = i - 1;
                         self.posun();
-                        cela
+                        self.zmena_v_riadkoch(pred)
                     }
                     Kluc::Vpravo if i + 1 < pocet => {
                         self.riadky_mut()[riadok].i = i + 1;
                         self.posun();
-                        cela
+                        self.zmena_v_riadkoch(pred)
                     }
                     Kluc::Hore if riadok > 0 => {
                         self.riadok -= 1;
                         self.posun();
-                        cela
+                        self.zmena_v_riadkoch(pred)
                     }
                     Kluc::Hore if !self.s_menu() => {
                         self.zona = Zona::Hlavicka(0);
@@ -692,7 +697,7 @@ impl PrehladDoplnkov {
                     Kluc::Dole if riadok + 1 < self.riadky().len() => {
                         self.riadok += 1;
                         self.posun();
-                        cela
+                        self.zmena_v_riadkoch(pred)
                     }
                     // napísané písmeno skočí v riadku na ďalší titul, ktorý ním začína (vlastník 6. 12.,
                     // `tv::zoznam`)
@@ -702,7 +707,7 @@ impl PrehladDoplnkov {
                             Some(ni) if ni != i => {
                                 self.riadky_mut()[riadok].i = ni;
                                 self.posun();
-                                cela
+                                self.zmena_v_riadkoch(pred.clone())
                             }
                             _ => nic,
                         }
@@ -715,7 +720,7 @@ impl PrehladDoplnkov {
                             Some(ni) if ni != i => {
                                 self.riadky_mut()[riadok].i = ni;
                                 self.posun();
-                                cela
+                                self.zmena_v_riadkoch(pred.clone())
                             }
                             _ => nic,
                         }
@@ -743,6 +748,93 @@ impl PrehladDoplnkov {
                 }
             }
         }
+    }
+
+    /// Stav pred pohybom v riadkoch: prvý viditeľný riadok, zameraný riadok, karta v ňom a prvé karty riadkov.
+    fn stav_posunu(&self) -> (usize, usize, usize, Vec<usize>) {
+        let r = self.riadky();
+        (
+            self.prvy_riadok,
+            self.riadok,
+            r.get(self.riadok).map_or(0, |x| x.i),
+            r.iter().map(|x| x.prvy).collect(),
+        )
+    }
+
+    /// H57: po pohybe v riadkoch bez posunu sa mení len stará a nová karta a pásy nadpisov ich riadkov (celý
+    /// názov zameranej karty vpravo) – časti; pri posune celá obrazovka ako doteraz.
+    fn zmena_v_riadkoch(&mut self, pred: (usize, usize, usize, Vec<usize>)) -> OdozvaPrehladu {
+        let cela = OdozvaPrehladu { prikaz: None, prekresli: Self::cela() };
+        let prvy: Vec<usize> = self.riadky().iter().map(|x| x.prvy).collect();
+        if pred.0 != self.prvy_riadok || pred.3 != prvy {
+            return cela;
+        }
+        let nove = (self.riadok, self.riadky().get(self.riadok).map_or(0, |x| x.i));
+        let casti = [
+            self.kresba_karty(pred.1, pred.2, true),
+            self.pas_nadpisu(pred.1),
+            self.kresba_karty(nove.0, nove.1, true),
+            self.pas_nadpisu(nove.0),
+        ];
+        let mut v: Vec<Obdlznik> = Vec::new();
+        for o in casti {
+            let Some(o) = o else { return cela };
+            if !v.contains(&o) {
+                v.push(o);
+            }
+        }
+        let spolu = v.iter().skip(1).fold(v[0], |a, b| a.spoj(b));
+        self.casti = v;
+        OdozvaPrehladu { prikaz: None, prekresli: Some(spolu) }
+    }
+
+    /// Horný okraj viditeľného riadku `ri` (alebo naznačeného pod nimi).
+    fn y_riadku(&self, ri: usize) -> Option<(f32, bool)> {
+        self.viditelne_riadky()
+            .into_iter()
+            .map(|(i, y)| (i, y, false))
+            .chain(self.naznaceny_riadok().map(|(i, y)| (i, y, true)))
+            .find(|&(i, _, _)| i == ri)
+            .map(|(_, y, n)| (y, n))
+    }
+
+    /// Pás nadpisu riadku `ri` na obrazovke.
+    fn pas_nadpisu(&self, ri: usize) -> Option<Obdlznik> {
+        let (y, _) = self.y_riadku(ri)?;
+        Some(Obdlznik::novy(0.0, y - 8.0, W, rozstup_riadkov(self.stupnica.text) + 16.0))
+    }
+
+    /// Kam karta `ki` riadku `ri` naozaj kreslí (aj texty pod ňou): zameraná so zväčšením, rámikom a tieňom.
+    fn kresba_karty(&self, ri: usize, ki: usize, zamerana: bool) -> Option<Obdlznik> {
+        let (y, _) = self.y_riadku(ri)?;
+        let rd = self.riadky().get(ri)?;
+        let st = &self.stupnica;
+        let (w, h, rh) = self.rozmery_riadku(rd.r.tvar);
+        let g = st.rozmer(MEDZERA_KARIET);
+        let s = ki.checked_sub(rd.prvy)?;
+        let x = self.lavy + s as f32 * (w + g);
+        let ky = y + rozstup_riadkov(st.text) + st.rozmer(8.0) + h * 0.0125 + 12.0;
+        let d = if zamerana { 56.0 } else { 4.0 };
+        Some(Obdlznik::novy(x - d, ky - d, w + 2.0 * d, (y + rh - ky) + 2.0 * d))
+    }
+
+    /// H57: časti poslednej oblasti `prekresli` – zmenené body ležia len v nich. Prázdne = celá oblasť. Platí do
+    /// ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` – výrez bod po bode rovnaký ako ten istý kus z
+    /// [`Self::kresli`] (vráti skutočný obdĺžnik na celých obrazových bodoch a obraz).
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
     /// Späť: z výsledkov na katalógy, inak zavrieť.
@@ -785,9 +877,15 @@ impl PrehladDoplnkov {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, None)
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
         if let Some(z) = &self.hladanie {
             return z.kresli(v, mierka);
         }
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
@@ -795,7 +893,8 @@ impl PrehladDoplnkov {
         let x1 = W - TV_OKRAJ_X;
         // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
         let tl = self.tlacidla(&k, j);
-        for (i, (o, txt)) in tl.iter().enumerate() {
+        let v_hlavicke = dnu(Obdlznik::novy(0.0, 0.0, W, TV_OKRAJ_Y + self.hlavicka_h() + 24.0));
+        for (i, (o, txt)) in tl.iter().enumerate().filter(|_| v_hlavicke) {
             let zam = self.aktivny && self.zona == Zona::Hlavicka(i);
             k.obdlznik(
                 o.x,
@@ -816,16 +915,18 @@ impl PrehladDoplnkov {
             None => texty::text(j, "doplnky.nadpis").to_string(),
         };
         let vpravo = skrat(&k, &vpravo, x1 - posledne - r(48.0), st.text);
-        k.text_vpravo(
-            &vpravo,
-            x1,
-            zakladna_v_strede(TV_OKRAJ_Y, self.hlavicka_h(), st.text),
-            st.text,
-            t.text_druhy,
-        );
+        if v_hlavicke {
+            k.text_vpravo(
+                &vpravo,
+                x1,
+                zakladna_v_strede(TV_OKRAJ_Y, self.hlavicka_h(), st.text),
+                st.text,
+                t.text_druhy,
+            );
+        }
         // riadky
         let riadky = self.riadky();
-        if riadky.is_empty() {
+        if riadky.is_empty() && dnu(Obdlznik::novy(0.0, self.hore() - 8.0, W, H - self.hore() + 8.0)) {
             let kl = if self.vysledky.is_some() { "iptv.stanice.hladam" } else { "doplnky.ziadne_katalogy" };
             let mut y = self.hore() + HORE * st.text.velkost;
             for riadok in prvky_tv::zalom(&k, texty::text(j, kl), x1 - self.lavy, st.text).iter().take(3) {
@@ -851,7 +952,8 @@ impl PrehladDoplnkov {
             if let Some(z) = &rd.zaner {
                 nadpis = format!("{nadpis} · {z}");
             }
-            if !naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y {
+            let pas = Obdlznik::novy(0.0, y - 8.0, W, rozstup_riadkov(st.text) + 16.0);
+            if (!naznak || y + HORE * st.text.velkost <= H - TV_OKRAJ_Y) && dnu(pas) {
                 let nadpis = skrat(&k, &nadpis, x1 - self.lavy, st.text);
                 k.text(&nadpis, self.lavy, y + HORE * st.text.velkost, st.text, t.text);
                 // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
@@ -883,7 +985,10 @@ impl PrehladDoplnkov {
                 Stav::Polozky(p, _) if p.is_empty() => Some("iptv.stanice.nic"),
                 _ => None,
             };
-            if let Some(kl) = stav_riadku.filter(|_| !naznak) {
+            let (_, _, rh) = self.rozmery_riadku(rd.r.tvar);
+            if let Some(kl) =
+                stav_riadku.filter(|_| !naznak && dnu(Obdlznik::novy(0.0, ky - 8.0, W, y + rh - ky + 16.0)))
+            {
                 let txt = texty::text(j, kl);
                 let (tx, th) = (self.lavy + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
                 k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
@@ -915,6 +1020,10 @@ impl PrehladDoplnkov {
                             && ri == self.riadok
                             && ki == rd.i;
                         if x > x1 {
+                            continue;
+                        }
+                        let d = if zam { 56.0 } else { 4.0 };
+                        if !dnu(Obdlznik::novy(x - d, ky - d, w + 2.0 * d, (y + rh - ky) + 2.0 * d)) {
                             continue;
                         }
                         let bez_textu = !cela_karta || naznak;

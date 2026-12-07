@@ -456,3 +456,68 @@ fn sirka_karty_pre_hostitela() {
         );
     }
 }
+
+/// H57 bod 3: pri pohybe v mriežke (bez posunu) sa menia len stará a nová karta; `kresli_casti` a `kresli_oblast`
+/// dajú výrezy bod po bode rovnaké ako tie isté kusy z celého kreslenia (720p a 1080p).
+#[test]
+fn kresli_casti_ako_kusy_celeho() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0] } else { &[1.0] };
+    let kroky = [
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+    ];
+    for &m in mierky {
+        let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+        odpovedz(&mut o);
+        let mut pred = o.kresli(&v, m).p;
+        let mut male = 0;
+        for (n, &kl) in kroky.iter().enumerate() {
+            let a = k(&mut o, kl);
+            let casti = o.casti_prekreslenia().to_vec();
+            odpovedz(&mut o);
+            let cele = o.kresli(&v, m);
+            let Some(oblast) = a.prekresli else {
+                pred = cele.p;
+                continue;
+            };
+            let casti = if casti.is_empty() { vec![oblast] } else { casti };
+            if casti.iter().map(|c| c.w * c.h).sum::<f32>() < oblast.w * oblast.h * 0.8 || casti.len() == 2 {
+                male += 1;
+            }
+            let (sk, vy) = o.kresli_oblast(&v, m, oblast);
+            let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, oblast);
+            assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): výrez oblasti iný");
+            for ((sk, vy), c) in o.kresli_casti(&v, m, &casti).into_iter().zip(&casti) {
+                let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, *c);
+                assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): časť {c:?} iná");
+            }
+            for (i, (x, y)) in pred.body.iter().zip(&cele.p.body).enumerate() {
+                if x != y {
+                    let (bx, by) = ((i % cele.p.sirka) as f32, (i / cele.p.sirka) as f32);
+                    assert!(
+                        casti.iter().any(|c| bx >= (c.x * m).floor()
+                            && bx < ((c.x + c.w) * m).ceil()
+                            && by >= (c.y * m).floor()
+                            && by < ((c.y + c.h) * m).ceil()),
+                        "krok {n} {kl:?} (mierka {m}): zmenený bod ({bx}, {by}) mimo {casti:?}"
+                    );
+                }
+            }
+            pred = cele.p;
+        }
+        assert!(male >= 3, "pohyb v mriežke prekreslí len časti ({male}×)");
+    }
+}
