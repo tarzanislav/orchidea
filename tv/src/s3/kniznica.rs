@@ -156,6 +156,8 @@ pub struct KniznicaS3 {
     zalozka: Zalozka,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
+    /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
+    aktivny: bool,
     triedenie: Triedenie,
     hladaj: String,
     polozky: Vec<SuhrnPolozky>,
@@ -217,6 +219,7 @@ impl KniznicaS3 {
             stupnica: st,
             zalozka,
             lavy: TV_OKRAJ_X,
+            aktivny: true,
             triedenie: Triedenie::Nazov,
             hladaj: String::new(),
             polozky: Vec::new(),
@@ -263,6 +266,15 @@ impl KniznicaS3 {
             k.nova_ziadost();
         }
         k
+    }
+
+    /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
+    /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
+    /// či sa stav zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        let zmena = self.aktivny != aktivny;
+        self.aktivny = aktivny;
+        zmena
     }
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
@@ -901,7 +913,7 @@ impl KniznicaS3 {
                 stitky: [st_.first().map(|s| s.as_str()), st_.get(1).map(|s| s.as_str())],
                 tlmena: !p.dostupne,
             };
-            let zamerana = cely && self.zona == ZonaKniznice::Mriezka(i);
+            let zamerana = cely && self.aktivny && self.zona == ZonaKniznice::Mriezka(i);
             if !cely && o.y > H - TV_OKRAJ_Y {
                 continue;
             }
@@ -980,7 +992,7 @@ impl KniznicaS3 {
                 triedenie_x = xi;
             }
             let vybrana = *p == Some(self.zalozka);
-            let zamerany = self.zona == ZonaKniznice::Hlavicka(i);
+            let zamerany = self.aktivny && self.zona == ZonaKniznice::Hlavicka(i);
             let fill = if zamerany {
                 zmiesaj(t.plocha_vyssia, t.akcent, 70)
             } else if vybrana {
@@ -1010,6 +1022,9 @@ impl KniznicaS3 {
     fn kresli_nazov_zameranej(&self, k: &mut Kreslic, v: &Vzhlad, x0: f32, x1: f32) {
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let ZonaKniznice::Mriezka(i) = self.zona else { return };
+        if !self.aktivny {
+            return;
+        }
         let Some(p) = self.polozky.get(i) else { return };
         if x1 - x0 < 4.0 * st.text.velkost {
             return;
@@ -1059,7 +1074,7 @@ impl KniznicaS3 {
                 if rad == RADY_ZNAKOV.len() && s % 3 != 0 {
                     continue;
                 }
-                let zamerany = self.zona == ZonaKniznice::Klavesnica(rad, s);
+                let zamerany = self.aktivny && self.zona == ZonaKniznice::Klavesnica(rad, s);
                 let fill = if zamerany { zmiesaj(t.plocha_vyssia, t.akcent, 70) } else { t.plocha_vyssia };
                 let rk = r(12.0);
                 k.obdlznik(o.x, o.y, o.w, o.h, rk, fill);

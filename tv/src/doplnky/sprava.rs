@@ -178,6 +178,8 @@ pub struct SpravaDoplnkov {
     hlasenie: Option<ChybaDoplnku>,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
+    /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
+    aktivny: bool,
 }
 
 impl std::fmt::Debug for SpravaDoplnkov {
@@ -201,6 +203,7 @@ impl SpravaDoplnkov {
             prvy: 0,
             hlasenie: None,
             lavy: TV_OKRAJ_X,
+            aktivny: true,
         }
     }
 
@@ -535,7 +538,7 @@ impl SpravaDoplnkov {
         // zoznam: Pridať doplnok a doplnky
         let rh = self.riadok_h();
         let g = r(8.0);
-        let zoznam_zamerany = matches!(self.stav, Stav::Zoznam);
+        let zoznam_zamerany = self.aktivny && matches!(self.stav, Stav::Zoznam);
         let viditelne = if okno { 0 } else { self.riadkov_na_obrazovke() };
         // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
         let pw = r(prvky_tv::SIRKA_POSUVNIKA);
@@ -616,6 +619,15 @@ impl SpravaDoplnkov {
             _ => {}
         }
         k
+    }
+
+    /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
+    /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
+    /// či sa stav zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        let zmena = self.aktivny != aktivny;
+        self.aktivny = aktivny;
+        zmena
     }
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.

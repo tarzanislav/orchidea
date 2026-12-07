@@ -207,9 +207,44 @@ pub struct PrehladDoplnkov {
     hladanie: Option<Box<ZadanieTextu>>,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
+    /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
+    aktivny: bool,
+    /// Hľadať · Spravovať v hlavičke – [`Self::nastav_tlacidla_hlavicky`]
+    tlacidla_hlavicky: bool,
 }
 
 impl PrehladDoplnkov {
+    /// Hľadať a Spravovať doplnky sú v ľavom menu – hlavička bez tlačidiel ([`Self::nastav_tlacidla_hlavicky`]).
+    fn s_menu(&self) -> bool {
+        !self.tlacidla_hlavicky
+    }
+
+    /// Tlačidlá Hľadať · Spravovať doplnky v hlavičke (predvolene áno). Hostiteľ s ľavým menu ich vypne – v menu
+    /// sú tie isté položky (žiadosť A 7. 12., H53); hľadanie potom otvorí [`Self::otvor_hladanie`].
+    pub fn nastav_tlacidla_hlavicky(&mut self, ano: bool) {
+        self.tlacidla_hlavicky = ano;
+        if !ano && matches!(self.zona, Zona::Hlavicka(_)) && !self.riadky().is_empty() {
+            self.zona = Zona::Riadky;
+            self.posun();
+        }
+    }
+
+    /// Otvorí hľadanie (položka Hľadať v ľavom menu – žiadosť A 7. 12., H53); zameranie v obsahu ostane, takže po
+    /// zrušení je obrazovka ako predtým.
+    pub fn otvor_hladanie(&mut self) -> OdozvaPrehladu {
+        self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
+        OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
+    }
+
+    /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
+    /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
+    /// či sa stav zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        let zmena = self.aktivny != aktivny;
+        self.aktivny = aktivny;
+        zmena
+    }
+
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
         self.lavy = x.max(TV_OKRAJ_X);
@@ -241,6 +276,8 @@ impl PrehladDoplnkov {
             ziadane_plagaty: BTreeSet::new(),
             hladanie: None,
             lavy: TV_OKRAJ_X,
+            aktivny: true,
+            tlacidla_hlavicky: true,
         }
     }
 
@@ -565,6 +602,16 @@ impl PrehladDoplnkov {
         let nic = OdozvaPrehladu::default();
         let cela = OdozvaPrehladu { prikaz: None, prekresli: Self::cela() };
         match self.zona {
+            // s ľavým menu sú Hľadať a Spravovať v menu – hlavička nemá tlačidlá
+            Zona::Hlavicka(_) if self.s_menu() => match k {
+                Kluc::Dole if !self.riadky().is_empty() => {
+                    self.zona = Zona::Riadky;
+                    self.posun();
+                    cela
+                }
+                Kluc::Spat => self.spat(),
+                _ => nic,
+            },
             Zona::Hlavicka(i) => match k {
                 Kluc::Vlavo if i > 0 => {
                     self.zona = Zona::Hlavicka(0);
@@ -638,7 +685,7 @@ impl PrehladDoplnkov {
                         self.posun();
                         cela
                     }
-                    Kluc::Hore => {
+                    Kluc::Hore if !self.s_menu() => {
                         self.zona = Zona::Hlavicka(0);
                         cela
                     }
@@ -716,6 +763,10 @@ impl PrehladDoplnkov {
     fn tlacidla(&self, k: &Kreslic, j: texty::Jazyk) -> Vec<(Obdlznik, String)> {
         let st = &self.stupnica;
         let r = |b: f32| st.rozmer(b);
+        if self.s_menu() {
+            // s ľavým menu sú Hľadať a Spravovať doplnky v menu (žiadosť A 7. 12., H53)
+            return Vec::new();
+        }
         let mut texty_tl = vec![texty::text(j, "iptv.stanice.hladat").to_string()];
         if self.vysledky.is_none() {
             texty_tl.push(texty::text(j, "doplnky.spravovat").to_string());
@@ -745,7 +796,7 @@ impl PrehladDoplnkov {
         // hlavička: tlačidlá, vpravo „Doplnky“ alebo „Výsledky: text“
         let tl = self.tlacidla(&k, j);
         for (i, (o, txt)) in tl.iter().enumerate() {
-            let zam = self.zona == Zona::Hlavicka(i);
+            let zam = self.aktivny && self.zona == Zona::Hlavicka(i);
             k.obdlznik(
                 o.x,
                 o.y,
@@ -806,6 +857,7 @@ impl PrehladDoplnkov {
                 // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený –
                 // rovnako ako na domove a v knižnici servera médií a v Živej TV)
                 if !naznak
+                    && self.aktivny
                     && self.zona == Zona::Riadky
                     && ri == self.riadok
                     && let Stav::Polozky(p, _) = &rd.stav
@@ -835,7 +887,7 @@ impl PrehladDoplnkov {
                 let txt = texty::text(j, kl);
                 let (tx, th) = (self.lavy + r(20.0), st.text.velkost * (1.0 - 2.0 * DOLE) + r(24.0));
                 k.text(txt, tx, zakladna_v_strede(ky, th, st.text), st.text, t.text_druhy);
-                if self.zona == Zona::Riadky && ri == self.riadok {
+                if self.aktivny && self.zona == Zona::Riadky && ri == self.riadok {
                     let tw = k.sirka(txt, st.text) + r(40.0);
                     prvky_tv::zameranie(&mut k, t, self.lavy, ky, tw, th, r(12.0));
                 }
@@ -857,7 +909,11 @@ impl PrehladDoplnkov {
                             stitky: [None, None],
                             tlmena: false,
                         };
-                        let zam = !naznak && self.zona == Zona::Riadky && ri == self.riadok && ki == rd.i;
+                        let zam = self.aktivny
+                            && !naznak
+                            && self.zona == Zona::Riadky
+                            && ri == self.riadok
+                            && ki == rd.i;
                         if x > x1 {
                             continue;
                         }

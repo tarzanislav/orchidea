@@ -264,3 +264,69 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
     }
     assert!(chyby.is_empty(), "{}", chyby.join("\n"));
 }
+
+/// Žiadosť A 7. 12. (H53): statické podložky a položky zvlášť – spolu bod po bode ako `kresli_na`; kľúč podložiek
+/// sa pri pohybe v menu nemení; oblasť pri názvoch bez bubliny (užšia).
+#[test]
+fn podlozky_a_polozky_zvlast_a_uzsia_oblast() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in VelkostPisma::VSETKY {
+        let st = stupnica(vp);
+        for rozbalene in [false, true] {
+            let mut m = ukazka::menu_iptv(st, rozbalene);
+            m.zameraj(true);
+            let kluc = m.kluc_podloziek();
+            m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+            assert_eq!(m.kluc_podloziek(), kluc, "pohyb v menu podložky nemení");
+            for mierka in [2.0 / 3.0, 1.0] {
+                let mut a = Kreslic::novy(1920.0, 1080.0, mierka, NOC.okolie);
+                prvky_tv::pozadie_domova(&mut a, &NOC, PozadieDomova::Farebne, None);
+                let mut b = Kreslic::novy(1920.0, 1080.0, mierka, NOC.okolie);
+                prvky_tv::pozadie_domova(&mut b, &NOC, PozadieDomova::Farebne, None);
+                m.kresli_na(&mut a, &v);
+                m.kresli_podlozky(&mut b, &v);
+                m.kresli_polozky(&mut b, &v);
+                assert!(a.p.body == b.p.body, "{} názvy {rozbalene}: zvlášť = spolu", vp.text());
+            }
+            let o = m.oblast();
+            if rozbalene && !m.nad_obsahom() {
+                assert!(o.w <= m.sirka() + 40.0 + 1e-3, "{}: pri názvoch len menu s tieňom", vp.text());
+            }
+            assert!(o.w >= m.sirka(), "{}: oblasť pokryje menu", vp.text());
+        }
+    }
+}
+
+/// Pás `oblast()` po pohybe v menu = celé kreslenie (to, čo sa mení, je v páse).
+#[test]
+fn pas_menu_pokryje_zmenu_pri_pohybe() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    for vp in [VelkostPisma::Bezne, VelkostPisma::Najvacsie] {
+        for rozbalene in [false, true] {
+            let mut m = ukazka::menu_iptv(stupnica(vp), rozbalene);
+            m.zameraj(true);
+            let kresli = |m: &orchidea_tv::lave_menu::LaveMenu<u8>| {
+                let mut k = Kreslic::novy(1920.0, 1080.0, 1.0, NOC.okolie);
+                prvky_tv::pozadie_domova(&mut k, &NOC, PozadieDomova::Farebne, None);
+                m.kresli_na(&mut k, &v);
+                k.p
+            };
+            let pred = kresli(&m);
+            m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+            let po = kresli(&m);
+            let o = m.oblast();
+            for y in 0..1080usize {
+                for x in 0..1920usize {
+                    let i = y * 1920 + x;
+                    if pred.body[i] != po.body[i] {
+                        assert!(
+                            (x as f32) < o.x + o.w && (y as f32) < o.y + o.h,
+                            "{} názvy {rozbalene}: zmena ({x}, {y}) mimo pásu {o:?}",
+                            vp.text()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

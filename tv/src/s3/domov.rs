@@ -81,6 +81,8 @@ pub struct DomovS3 {
     ziadane: BTreeSet<String>,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
+    /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
+    aktivny: bool,
 }
 
 fn medzera(st: &StupnicaTv) -> f32 {
@@ -99,6 +101,7 @@ impl DomovS3 {
             pripravene: RefCell::new(BTreeMap::new()),
             ziadane: BTreeSet::new(),
             lavy: TV_OKRAJ_X,
+            aktivny: true,
         };
         d.rozloz(None);
         d
@@ -116,6 +119,15 @@ impl DomovS3 {
 
     fn polozka(&self, id: &str) -> Option<&SuhrnPolozky> {
         self.domov.polozky.get(id)
+    }
+
+    /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
+    /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
+    /// či sa stav zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        let zmena = self.aktivny != aktivny;
+        self.aktivny = aktivny;
+        zmena
     }
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
@@ -506,6 +518,8 @@ impl DomovS3 {
         if self.posun_y == 0.0 {
             k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
         }
+        // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
+        let zameranie = if self.aktivny { self.zameranie } else { None };
         for (ri, rad) in self.rady.iter().enumerate() {
             let (hore, dole) = (rad.hore - self.posun_y, rad.dole - self.posun_y);
             if dole < 0.0 || hore > H {
@@ -525,7 +539,7 @@ impl DomovS3 {
                 DruhRadu::Banner => {
                     let id = &rad.polozky[0];
                     let o = self.na_obrazovke(self.karta(ri, 0));
-                    self.banner(&mut k, v, id, o, cely && self.zameranie == Some((ri, 0)), !cely);
+                    self.banner(&mut k, v, id, o, cely && zameranie == Some((ri, 0)), !cely);
                 }
                 DruhRadu::Karty { .. } => {
                     let nazov = rad.nazov.as_deref().or(rad.kluc_nazvu.map(|kl| texty::text(j, kl)));
@@ -540,7 +554,7 @@ impl DomovS3 {
                     }
                     // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený)
                     if cely
-                        && let Some((zr, zc)) = self.zameranie
+                        && let Some((zr, zc)) = zameranie
                         && zr == ri
                         && let Some(p) = rad.polozky.get(zc).and_then(|id| self.polozka(id))
                     {
@@ -563,7 +577,7 @@ impl DomovS3 {
                         }
                         // karta za okrajom bezpečnej plochy – len obrázok
                         let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
-                        let z = cely && self.zameranie == Some((ri, c));
+                        let z = cely && zameranie == Some((ri, c));
                         self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
                     }
                     if self.stlpcov(ri) > rad.polozky.len() {
@@ -571,7 +585,7 @@ impl DomovS3 {
                         let o = self.na_obrazovke(self.karta(ri, c));
                         if o.x + o.w >= 0.0 && o.x <= W {
                             let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
-                            let z = cely && self.zameranie == Some((ri, c));
+                            let z = cely && zameranie == Some((ri, c));
                             karta_vsetko(&mut k, v, st, o, z, !(cely && cela_karta));
                         }
                     }

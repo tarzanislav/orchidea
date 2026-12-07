@@ -126,6 +126,8 @@ pub struct ZoznamyS3 {
     roz: Rozlozenie,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
     lavy: f32,
+    /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
+    aktivny: bool,
 }
 
 /// Text bez riadiacich znakov (meno zoznamu od servera).
@@ -161,7 +163,17 @@ impl ZoznamyS3 {
             tahanie: false,
             roz: Self::rozloz(&st, TV_OKRAJ_X),
             lavy: TV_OKRAJ_X,
+            aktivny: true,
         }
+    }
+
+    /// Zameranie je v obsahu. Hostiteľ dá `false`, keď je zamerané ľavé menu – obsah sa potom kreslí bez rámika
+    /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
+    /// či sa stav zmenil (vtedy prekresliť celý obsah).
+    pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        let zmena = self.aktivny != aktivny;
+        self.aktivny = aktivny;
+        zmena
     }
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
@@ -480,7 +492,7 @@ impl ZoznamyS3 {
         let zp = TV_OKRAJ_Y + st.nadpis.velkost * (HORE - DOLE) + r(12.0) + HORE * st.text.velkost;
         let popis = skrat(&k, texty::text(j, "s3.zoznamy.popis"), W - TV_OKRAJ_X - self.lavy, st.text);
         k.text(&popis, self.lavy, zp, st.text, t.text_druhy);
-        let zt = self.zameranie == ZameranieZoznamov::Novy;
+        let zt = self.aktivny && self.zameranie == ZameranieZoznamov::Novy;
         k.obdlznik(
             tl.x,
             tl.y,
@@ -522,7 +534,7 @@ impl ZoznamyS3 {
         let do_ = ((self.prvy_rad + n) * ro.stlpcov).min(zoznamy.len());
         // najprv nezamerané, zameraná navrch (zväčšená a s tieňom nad susedmi)
         let zamerana = match self.zameranie {
-            ZameranieZoznamov::Karta(i) if (od..do_).contains(&i) => Some(i),
+            ZameranieZoznamov::Karta(i) if self.aktivny && (od..do_).contains(&i) => Some(i),
             _ => None,
         };
         for i in (od..do_).filter(|&i| Some(i) != zamerana).chain(zamerana) {

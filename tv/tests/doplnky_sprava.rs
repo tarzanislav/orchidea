@@ -388,3 +388,14 @@ fn s_lavym_menu() {
         }
     }
 }
+
+/// Žiadosť A 7. 12. (H53): pri zameranom ľavom menu správa doplnkov bez zamerania (jedno zameranie – v menu).
+#[test]
+fn bez_zamerania_pri_zameranom_menu() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut o = SpravaDoplnkov::nova(StupnicaTv::REFERENCNA, doplnky());
+    assert_eq!(ramiky(&o.kresli(&v, 1.0).p, NOC.zameranie), 1);
+    assert!(o.nastav_aktivny(false));
+    assert_eq!(ramiky(&o.kresli(&v, 1.0).p, NOC.zameranie), 0);
+    assert!(!o.nastav_aktivny(false), "bez zmeny");
+}

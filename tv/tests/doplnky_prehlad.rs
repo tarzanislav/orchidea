@@ -483,3 +483,46 @@ fn cely_nazov_zameranej_karty_v_nadpise_riadku() {
     k(&mut o, Kluc::Vpravo);
     assert!(texty(&o).iter().any(|t| t == "Titul s veľmi dlhým názvom pod kartou"), "{:?}", texty(&o));
 }
+
+/// Žiadosti A 7. 12. (H53): s ľavým menu (`nastav_tlacidla_hlavicky(false)`) hlavička bez Hľadať · Spravovať (sú
+/// v menu), hľadanie otvorí menu
+/// (`otvor_hladanie`, po zrušení zameranie v obsahu ako predtým), ▲ z prvého riadku nikam; pri zameranom menu
+/// obsah bez zamerania.
+#[test]
+fn s_lavym_menu_hlavicka_hladanie_a_jedno_zameranie() {
+    use orchidea_tv::doplnky::{CastDoplnkov, menu_doplnkov};
+    let st = StupnicaTv::REFERENCNA;
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mut m = menu_doplnkov(st, CastDoplnkov::Domov, false);
+    let mut o = PrehladDoplnkov::novy(st, katalogy());
+    o.nastav_lavy_okraj(m.sirka());
+    o.nastav_tlacidla_hlavicky(false);
+    odpovedz(&mut o);
+    let texty = |o: &PrehladDoplnkov| {
+        merat_kontrast(true);
+        let mut kr = o.kresli(&v, 1.0);
+        merat_kontrast(false);
+        kr.merania.take().unwrap_or_default().into_iter().map(|m| m.co).collect::<Vec<_>>()
+    };
+    let t = texty(&o);
+    assert!(!t.iter().any(|t| t == "Hľadať" || t == "Spravovať doplnky"), "{t:?}");
+    let pred = o.zameranie();
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie(), pred, "▲ z prvého riadku nikam (hlavička nemá tlačidlá)");
+    // hľadanie z menu a zrušenie
+    o.otvor_hladanie();
+    assert!(o.kresli(&v, 1.0).merania.is_none());
+    k(&mut o, Kluc::Spat);
+    assert_eq!(o.zameranie(), pred, "po zrušení hľadania zameranie ako predtým");
+    // jedno zameranie: pri zameranom menu obsah bez rámika
+    m.zameraj(true);
+    o.nastav_aktivny(false);
+    let mut kr = o.kresli(&v, 1.0);
+    assert_eq!(ramiky(&kr.p, NOC.zameranie), 0, "obsah bez zamerania");
+    m.kresli_na(&mut kr, &v);
+    assert_eq!(ramiky(&kr.p, NOC.zameranie), 1, "len rámik v menu");
+    // bez menu ostáva hlavička s tlačidlami
+    let mut b = PrehladDoplnkov::novy(st, katalogy());
+    odpovedz(&mut b);
+    assert!(texty(&b).iter().any(|t| t == "Hľadať"));
+}

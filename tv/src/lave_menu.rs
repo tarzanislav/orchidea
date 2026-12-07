@@ -243,6 +243,11 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             // menu nad obsahom stlmí celú obrazovku
             return Obdlznik::novy(0.0, 0.0, 1920.0, H);
         }
+        if self.rozbalene {
+            // s názvami bublina nie je – stačí menu s tieňom podložiek (žiadosť A 7. 12., H53)
+            return Obdlznik::novy(0.0, 0.0, self.sirka() + 40.0, H);
+        }
+        // len ikony: aj bublina s menom zameranej položky vedľa menu
         let sirka = self.sirka_s_nazvami().max(self.sirka() + self.sirka_mien + 80.0) + 40.0;
         Obdlznik::novy(0.0, 0.0, sirka, H)
     }
@@ -408,7 +413,20 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// Nakreslí menu na obrazovku `k` (obrazovka aplikácie, ktorú hostiteľ práve nakreslil; jej obsah začína za
     /// [`LaveMenu::sirka`]).
     pub fn kresli_na(&self, k: &mut Kreslic, v: &Vzhlad) {
-        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        self.kresli_podlozky(k, v);
+        self.kresli_polozky(k, v);
+    }
+
+    /// Kľúč statických podložiek – kým je rovnaký, hostiteľ môže podložky (aj s obsahom pod nimi) držať v pamäti
+    /// a pri pohybe v menu kresliť len [`Self::kresli_polozky`] (žiadosť A 7. 12., H53). Mení sa s voľbou názvov,
+    /// režimom málo miesta a pri ňom so zameraním menu.
+    pub fn kluc_podloziek(&self) -> (bool, bool, bool) {
+        (self.rozbalene, self.uzke, self.uzke && self.v_menu)
+    }
+
+    /// Statická časť menu: pri málo miesta podklad nad obsahom, sklenené podložky skupín s tieňom a lemom.
+    pub fn kresli_podlozky(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let w = self.sirka_polozky();
         let x = TV_OKRAJ_X - r(10.0);
@@ -436,6 +454,12 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             k.obdlznik(x, y0, pw, y1 - y0, R_VELKE + r(6.0), zmiesaj(t.okolie, t.plocha, 210));
             k.lem_svetla(x, y0, pw, y1 - y0, R_VELKE + r(6.0), 1.5, 0xFFFFFF, if t.tmava { 50 } else { 140 });
         }
+    }
+
+    /// Položky menu (aktívna, zameraná s rámikom, ikony a názvy) a bublina s menom – kreslí sa na podložky.
+    pub fn kresli_polozky(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
+        let r = |b: f32| st.rozmer(b);
         let zam = self.v_menu.then_some(self.zamerana);
         for i in 0..self.pocet() {
             let o = self.polozka(i);
