@@ -96,6 +96,8 @@ pub const NAJVIAC_KARTA: u64 = 64 << 20;
 /// Priečinok pamäte plagátov na oddiele karty (vedľa `S3/`, `IPTV/`).
 pub const PRIECINOK_PLAGATOV: &str = "PLAGATY";
 /// Najväčší stiahnutý obrázok (originál plagátu má stovky kB až jednotky MB).
+/// Pole `Accept` žiadosti o plagát: JPEG prednostne, PNG a WebP ako náhrada (iné formáty služba nečíta).
+const PRIJIMA_OBRAZKY: &str = "image/jpeg, image/png;q=0.9, image/webp;q=0.8";
 const NAJVIAC_BAJTOV: usize = 8 << 20;
 /// Zápis na kartu po toľkých nových plagátoch, aj keď fronta ešte nie je prázdna.
 const ZAPIS_PO: usize = 12;
@@ -800,7 +802,9 @@ impl Stahovac for StahovacSiete {
                 orchidea_siet::bazen::spolocny(),
                 http::Metoda::Get,
                 &url,
-                &[("Accept", "image/*")],
+                // JPEG najprv (RFC 9110 12.5.1): server, ktorý vie ten istý obrázok dať aj ako WebP/AVIF, pošle JPEG –
+                // ten sa zmenší už pri dekódovaní (DCT 1/2–1/8, H42/H58), WebP/AVIF by sa dekódoval celý
+                &[("Accept", PRIJIMA_OBRAZKY)],
                 None,
                 &mut preloz,
                 &n,

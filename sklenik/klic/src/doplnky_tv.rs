@@ -983,7 +983,7 @@ impl VlaknoDoplnkov {
                 return None;
             }
             let p = self.prenos(url.zabezpecene).ok()?;
-            let mut o = p.posli(&url, &[("Accept", "image/*")]).ok()?;
+            let mut o = p.posli(&url, &[("Accept", "image/jpeg, image/png;q=0.9, image/webp;q=0.8")]).ok()?;
             match o.stav() {
                 200..=299 => {
                     let b = o.cele(NAJVIAC_BAJTOV_PLAGATU).ok()?;
