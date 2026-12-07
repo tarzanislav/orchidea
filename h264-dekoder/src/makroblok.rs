@@ -369,7 +369,9 @@ impl DekoderRezu<'_> {
         if yn >= max || (xn >= max && yn >= 0) {
             return None;
         }
-        let xw = ((xn + max) % max) as usize;
+        // max je 16 alebo 8 (mocnina 2): zvyšok modulo max bez delenia, aj pre −1
+        debug_assert!(max == 16 || max == 8);
+        let xw = (xn & (max - 1)) as usize;
         let w = self.sirka_mb();
         let (x, r) = (a % w, a / w);
         if !self.mbaff {
@@ -391,7 +393,7 @@ impl DekoderRezu<'_> {
                 return None;
             }
             let m = self.dostupny(Some((ny as usize * krok + p) * w + nx as usize))?;
-            return Some((m, xw, ((yn + max) % max) as usize));
+            return Some((m, xw, (yn & (max - 1)) as usize));
         }
         // MBAFF: páry A, B, C, D (6.4.10) – index horného makrobloku páru; mbAddrX + 1 = dolný (+ w)
         let (py, horny, snimkovy) = (r / 2, r % 2 == 0, !self.mapa[a].pole);
@@ -433,7 +435,7 @@ impl DekoderRezu<'_> {
             let m = par(-1, 0)?;
             vlavo_tab64(m, w, (snimkovy, horny, snim(m)), yn, max)
         };
-        Some((mn, xw, ((ym + max) % max) as usize))
+        Some((mn, xw, (ym & (max - 1)) as usize))
     }
 
     /// MBAFF: ľavý pár makroblokov (6.4.10) pre ľavý stĺpec – horný makroblok ľavého páru a príznaky pre
