@@ -799,6 +799,76 @@ impl Domov {
         v
     }
 
+    /// Má aspoň jeden blok karty (spárované položky)?
+    pub fn ma_karty(&self) -> bool {
+        self.bloky.iter().any(|b| self.polozky_bloku(b).next().is_some())
+    }
+
+    /// Záchranné rady KLÍČa, keď sa bloky servera nespárovali (vlastník 6. 12.: Pokračovať v sledovaní · Ďalšia
+    /// epizóda · Chcem vidieť · Novo pridané filmy · Novo pridané seriály): prvé tri z `user_data` položiek domova,
+    /// novo pridané z knižnice (`sort=added`, `order=desc`). Bloky majú id `orchidea:…` a nadpis bez textu –
+    /// nadpis berie obrazovka zo svojho katalógu. Prázdny rad sa nepridá.
+    pub fn pridaj_rady_klica(&mut self, novo_filmy: Vec<SuhrnPolozky>, novo_serialy: Vec<SuhrnPolozky>) {
+        const NAJVIAC: usize = 20;
+        let mut polozky: Vec<&SuhrnPolozky> = self.polozky.values().collect();
+        polozky.sort_by_cached_key(|p| {
+            (
+                p.serial_nazov.clone().unwrap_or_default().to_lowercase(),
+                p.cislo_sezony,
+                p.cislo_dielu,
+                p.nazov.to_lowercase(),
+            )
+        });
+        let rozpozerane = |p: &&SuhrnPolozky| {
+            !p.pouzivatel.pozrete
+                && p.pouzivatel.priebeh.is_some_and(|x| x > 0.0 && x < 0.95)
+                && matches!(p.druh, DruhPolozky::Film | DruhPolozky::Diel)
+        };
+        let mut pokracovat: Vec<&SuhrnPolozky> = polozky.iter().copied().filter(rozpozerane).collect();
+        pokracovat.sort_by(|a, b| {
+            b.pouzivatel.priebeh.partial_cmp(&a.pouzivatel.priebeh).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let dalsi: Vec<String> = polozky
+            .iter()
+            .filter(|p| p.druh == DruhPolozky::Diel && !p.pouzivatel.pozrete && !rozpozerane(p))
+            .map(|p| p.id.clone())
+            .take(NAJVIAC)
+            .collect();
+        let chcem: Vec<String> =
+            polozky.iter().filter(|p| p.pouzivatel.na_neskor).map(|p| p.id.clone()).take(NAJVIAC).collect();
+        let pokracovat: Vec<String> = pokracovat.into_iter().map(|p| p.id.clone()).take(NAJVIAC).collect();
+        let mut nove = |v: Vec<SuhrnPolozky>| -> Vec<String> {
+            v.into_iter()
+                .take(NAJVIAC)
+                .map(|p| {
+                    let id = p.id.clone();
+                    self.polozky.entry(id.clone()).or_insert(p);
+                    id
+                })
+                .collect()
+        };
+        let filmy = nove(novo_filmy);
+        let serialy = nove(novo_serialy);
+        for (id, ids) in [
+            ("orchidea:pokracovat", pokracovat),
+            ("orchidea:dalsi-diel", dalsi),
+            ("orchidea:chcem-vidiet", chcem),
+            ("orchidea:novo-filmy", filmy),
+            ("orchidea:novo-serialy", serialy),
+        ] {
+            if !ids.is_empty() {
+                self.bloky.push(Blok {
+                    id: id.into(),
+                    druh: DruhBloku::Riadok,
+                    nazov: None,
+                    polozky: ids,
+                    text: None,
+                    surovy: Json::Null,
+                });
+            }
+        }
+    }
+
     /// Súhrny položiek bloku v poradí (chýbajúce súhrny sa vynechajú).
     pub fn polozky_bloku<'a>(&'a self, b: &'a Blok) -> impl Iterator<Item = &'a SuhrnPolozky> + 'a {
         b.polozky.iter().filter_map(|id| self.polozky.get(id))
@@ -1532,6 +1602,40 @@ mod skusky {
         let m = format!("{{{}}}", (0..13).map(|i| format!("\"a{i}\":1")).collect::<Vec<_>>().join(","));
         assert_eq!(tvar_json(&rozober_json(m.as_bytes()).unwrap(), 3), "{13 členov}");
         assert_eq!(tvar_json(&rozober_json(br#"{"x9":1,"ok":[]}"#).unwrap(), 3), "{…:n,ok:[0]}");
+    }
+
+    #[test]
+    fn domov_rady_klica_ked_bloky_nemaju_karty() {
+        let mut d = rozober_domov(
+            br#"{"items":{
+                "f1":{"id":"f1","kind":"movie","title":"B film","user_data":{"progress":0.4}},
+                "f2":{"id":"f2","kind":"movie","title":"A film","user_data":{"progress":0.8,"watchlist":true}},
+                "f3":{"id":"f3","kind":"movie","title":"Pozrety","user_data":{"progress":0.5,"watched":true}},
+                "e1":{"id":"e1","kind":"episode","title":"Diel","series_title":"Serial","season_number":1,"episode_number":2}},
+              "blocks":[{"id":"b1","type":"row","title":"Neznamy tvar","source":{"x":1}}]}"#,
+        )
+        .unwrap();
+        assert!(!d.ma_karty());
+        let novy = |id: &str| {
+            let j =
+                rozober_json(format!(r#"{{"id":"{id}","kind":"movie","title":"N"}}"#).as_bytes()).unwrap();
+            suhrn(&j, None).unwrap()
+        };
+        d.pridaj_rady_klica(vec![novy("n1"), novy("f1")], Vec::new());
+        let rady: Vec<(&str, &[String])> =
+            d.bloky[1..].iter().map(|b| (b.id.as_str(), b.polozky.as_slice())).collect();
+        assert_eq!(
+            rady,
+            [
+                ("orchidea:pokracovat", &["f2".to_string(), "f1".to_string()][..]),
+                ("orchidea:dalsi-diel", &["e1".to_string()][..]),
+                ("orchidea:chcem-vidiet", &["f2".to_string()][..]),
+                ("orchidea:novo-filmy", &["n1".to_string(), "f1".to_string()][..]),
+            ],
+            "rozpozerané podľa priebehu, pozreté nie; prázdny rad (seriály) sa nepridá"
+        );
+        assert!(d.ma_karty() && d.polozky.contains_key("n1"));
+        assert!(d.bloky[1..].iter().all(|b| b.nazov.is_none()), "nadpis z katalógu obrazovky");
     }
 
     #[test]

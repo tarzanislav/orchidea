@@ -1958,6 +1958,31 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                         for r in diag.into_iter().take(n) {
                             (self.posli)(SpravaS3::Zaznam(format!("S3: {r}")));
                         }
+                        // vlastník 6. 12.: rady domova nikdy prázdne – keď sa bloky servera nespárovali, KLÍČ zostaví
+                        // Pokračovať · Ďalšia epizóda · Chcem vidieť (z user_data) a Novo pridané filmy/seriály
+                        let mut d = d;
+                        if !d.ma_karty() {
+                            let novo = |k: &mut lyra_s3::Klient, druh: &str| {
+                                let f = lyra_s3::FilterPoloziek {
+                                    druh: Some(druh.into()),
+                                    triedenie: Some("added".into()),
+                                    poradie: Some("desc".into()),
+                                    limit: Some(20),
+                                    ..Default::default()
+                                };
+                                k.polozky(&f).map(|s| s.polozky).unwrap_or_default()
+                            };
+                            let (filmy, serialy) = match self.klient() {
+                                Some(k) => (novo(k, "movie"), novo(k, "series")),
+                                None => (Vec::new(), Vec::new()),
+                            };
+                            let pred = d.bloky.len();
+                            d.pridaj_rady_klica(filmy, serialy);
+                            (self.posli)(SpravaS3::Zaznam(format!(
+                                "S3: domov – rady KLÍČa {} (bloky servera bez kariet)",
+                                d.bloky.len() - pred
+                            )));
+                        }
                         (self.posli)(SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(d))))
                     }
                     Err(e) => {
