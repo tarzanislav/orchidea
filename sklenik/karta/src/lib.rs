@@ -557,7 +557,7 @@ pub fn blok_prepinacov() -> String {
 
 /// R183 – novinky od karty 4edb1db (posledná overená na televízore), ktoré sa dajú vypnúť v SKLENIK.TXT:
 /// (kľúč, čo robí).
-pub const NOVINKY: [(&str, &str); 20] = [
+pub const NOVINKY: [(&str, &str); 21] = [
     ("merac_pamate", "merač toku pamäte DDR (R162, R176)"),
     ("takt_obrazu", "takt obvodu obrazu VPU (R166, R182)"),
     ("merac_taktov", "merač taktov čipu a debugfs (R166)"),
@@ -595,6 +595,10 @@ pub const NOVINKY: [(&str, &str); 20] = [
     (
         "internet",
         "internet – adresa z routera (DHCP), preklad mien (DNS), čas zo siete (SNTP); KLÍČ nepočúva na žiadnom porte (R268)",
+    ),
+    (
+        "hlasitost_cec",
+        "+ / − / stlmiť ovládača krabičky cez CEC televízoru (AV prijímaču) – nie = len softvérová hlasitosť (H73)",
     ),
 ];
 

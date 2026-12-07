@@ -713,7 +713,10 @@ impl DavkaVstupu {
                         if std::mem::take(&mut s.kandidat)
                             && let Some(k) = s.drzany
                         {
-                            self.stlacene += 1;
+                            // H73: hlasitosť ani zlúčená sa do R185 nepočíta (ako pri EV_KEY nižšie)
+                            if !matches!(k, 113..=115) {
+                                self.stlacene += 1;
+                            }
                             if self.klavesy.len() < 32 {
                                 self.klavesy.push((k, false));
                             }
@@ -753,7 +756,11 @@ impl DavkaVstupu {
             }
             match hodnota {
                 1 => {
-                    self.stlacene += 1;
+                    // H73: +, − a stlmiť sa do R185 (5× tlačidlo do 4 s = reštart linky HDMI) nepočítajú – rýchle
+                    // stíšenie piatimi stlačeniami nesmie na 1,5 s zhasnúť obraz
+                    if !matches!(kod, 113..=115) {
+                        self.stlacene += 1;
+                    }
                     if self.klavesy.len() < 32 {
                         self.klavesy.push((kod, false));
                     }
@@ -1513,6 +1520,16 @@ mod skusky {
         let mut d = DavkaVstupu::default();
         d.pridaj(&ram_nec(0, Some(102)), teraz);
         assert_eq!(d.klavesy, vec![(102, false)]);
+        // H73: rýchle dvojité − ovládača X96 (KEY_VOLUMEDOWN 114) – dva kroky hlasitosti, ale do R185 (5× tlačidlo =
+        // reštart linky HDMI) sa nepočíta ani zlúčené stlačenie (bez pustenia – príznak pustenia hlasitosti je
+        // spoločný a skúšky bežia súbežne)
+        let mut ir = StavIr::default();
+        let mut d = DavkaVstupu::default();
+        for b in [ram_nec(0, Some(114)), ram_nec(120, None), ram_nec(350, None)] {
+            d.pridaj_ir(&b, teraz, &mut ir);
+        }
+        assert_eq!(d.klavesy, vec![(114, false), (114, false)]);
+        assert_eq!((d.stlacene, d.zlucene.clone(), d.cinnost), (0, vec![114], true));
     }
 
     /// H35: opakovanie pri podržaní (`EV_KEY` hodnota 2) sa už nezahadzuje – ide ďalej označené; pustenie v tej istej
@@ -1554,6 +1571,20 @@ mod skusky {
         let mut d = DavkaVstupu::default();
         d.pridaj(&buf, teraz);
         assert_eq!((d.stlacene, d.klavesy, d.cakanie), (0, vec![(103, true)], None));
+        // H73: hlasitosť – stlačenia idú ďalej, ale R185 ich nepočíta; pustenie sa zapamätá
+        let _ = vezmi_pustenie_hlasitosti();
+        let mut buf = Vec::new();
+        for (typ, kod, h) in [(1, 114, 1), (0, 0, 0), (1, 114, 0), (1, 115, 1), (1, 113, 1), (1, 108, 1)] {
+            buf.extend(udalost(1000, typ, kod, h));
+        }
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&buf, teraz);
+        assert_eq!(
+            (d.stlacene, d.klavesy),
+            (1, vec![(114, false), (115, false), (113, false), (108, false)])
+        );
+        assert!(vezmi_pustenie_hlasitosti());
+        assert!(!vezmi_pustenie_hlasitosti(), "raz");
         // len EV_SYN – žiadna činnosť
         let mut d = DavkaVstupu::default();
         d.pridaj(&udalost(1000, 0, 0, 0), teraz);

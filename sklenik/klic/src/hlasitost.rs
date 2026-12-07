@@ -27,6 +27,8 @@
 //!   zmena, najviac [`NAJVIAC_RIADKOV`]× za beh) a `TV hlasitosť: záloha softvér N % (…)` (Domov, 5 s po poslednej
 //!   zmene). Ukazovateľ na obrazovke (OSD) KLÍČ zatiaľ nemá – pri CEC ukáže hlasitosť televízor; žiadne citlivé
 //!   údaje.
+//! - **SKLENIK.TXT `hlasitost_cec=nie`** (novinka R183): hlasitosť len softvérom – keď televízor krok cez CEC
+//!   potvrdí, ale hlasitosť nezmení (NACK ani `<Feature Abort>` nepríde, záloha by sa nezapla).
 //! - Tlačidlá hlasitosti z ovládača televízora (CEC od televízora) KLÍČ televízoru späť neposiela – hlasitosť si
 //!   televízor rieši sám.
 
@@ -233,6 +235,8 @@ pub enum PrecoTv {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrecoSoftver {
+    /// SKLENIK.TXT `hlasitost_cec=nie` (televízor krok potvrdí, ale hlasitosť nezmení)
+    Vypnute,
     BezCec,
     BezTelevizora,
     TvOdmietol,
@@ -310,12 +314,21 @@ pub struct RiadenieHlasitosti {
     posledny: Option<(Krok, Instant)>,
     /// cieľ CEC s podržaným + alebo − (`<User Control Pressed>` bez `<User Control Released>`)
     drzane: Option<u8>,
+    /// SKLENIK.TXT `hlasitost_cec=nie` – hlasitosť len softvérom
+    bez_cec: bool,
+    /// H70: po stlačení zlúčenom jadrom (IR, NEC) sa opakovanie toho tlačidla do tohto času nevykoná
+    bez_opakovania: Option<(Krok, Instant)>,
     /// posledný zapísaný riadok denníka (rovnaký sa neopakuje)
     zapisane: Option<String>,
     riadkov: u8,
 }
 
 impl RiadenieHlasitosti {
+    /// `cec` = hlasitosť smie ísť cez CEC (novinka `hlasitost_cec`, predvolene áno).
+    pub fn new(cec: bool) -> RiadenieHlasitosti {
+        RiadenieHlasitosti { bez_cec: !cec, ..Default::default() }
+    }
+
     /// Kláves hlasitosti (stlačenie, alebo `opakovanie` pri podržaní) → vykonať krok? Stlačenie vždy; opakovanie
     /// len + a − a najskôr [`MEDZERA_OPAKOVANIA`] po poslednom kroku toho istého tlačidla.
     pub fn prijmi(&mut self, k: Krok, opakovanie: bool, teraz: Instant) -> bool {
@@ -323,12 +336,20 @@ impl RiadenieHlasitosti {
             && (!k.opakuje_sa()
                 || self
                     .posledny
-                    .is_some_and(|(p, t)| p == k && teraz.saturating_duration_since(t) < MEDZERA_OPAKOVANIA))
+                    .is_some_and(|(p, t)| p == k && teraz.saturating_duration_since(t) < MEDZERA_OPAKOVANIA)
+                || self.bez_opakovania.is_some_and(|(p, do_)| p == k && teraz < do_))
         {
             return false;
         }
         self.posledny = Some((k, teraz));
         true
+    }
+
+    /// H70: stlačenie z prijímača IR, ktoré jadro (rc-core, NEC) zlúčilo s držaním (`sys::StavIr`) – ide ako
+    /// stlačenie; opakovanie toho tlačidla [`crate::ovladac::BEZ_OPAKOVANIA_PO_ZLUCENI`] nie (jadro po zlúčení drží
+    /// kláves dlhšie a jeho opakovanie by bolo druhým krokom toho istého stlačenia – ako pri šípkach).
+    pub fn zlucene(&mut self, k: Krok, teraz: Instant) {
+        self.bez_opakovania = Some((k, teraz + crate::ovladac::BEZ_OPAKOVANIA_PO_ZLUCENI));
     }
 
     /// Po odmietnutí (Feature Abort, NACK): posledný krok, ak bol pred menej ako 2 s – zopakuje sa novou cestou
@@ -425,7 +446,11 @@ pub fn vykonaj<Z: ZbernicaHlasitosti + ?Sized>(
     cec: Option<&mut Z>,
     domov: &mut dyn FnMut(Krok) -> bool,
 ) -> Option<String> {
-    let c = cesta(cec.as_deref().map(|x| (x.ma_adresu(), x.stav_zvuku())));
+    let c = if r.bez_cec {
+        Cesta::Softver(PrecoSoftver::Vypnute)
+    } else {
+        cesta(cec.as_deref().map(|x| (x.ma_adresu(), x.stav_zvuku())))
+    };
     let drzat = opakovanie && k.opakuje_sa();
     let predtym = r.drzane.take();
     let mut cec = cec;
@@ -437,6 +462,7 @@ pub fn vykonaj<Z: ZbernicaHlasitosti + ?Sized>(
         x.pust(p);
     }
     let mut preco = match c {
+        Cesta::Softver(PrecoSoftver::Vypnute) => "CEC vypnuté (SKLENIK.TXT hlasitost_cec=nie) · ",
         Cesta::Softver(PrecoSoftver::BezCec) => "bez CEC (adaptér nie je alebo cec=nie) · ",
         Cesta::Softver(PrecoSoftver::BezTelevizora) => {
             "CEC bez adresy (televízor nepripojený alebo bez CEC) · "
@@ -735,6 +761,15 @@ mod skusky {
         assert!(r.prijmi(Krok::Ticho, false, t(2000)));
         assert!(!r.prijmi(Krok::Ticho, true, t(2500)));
         assert!(!r.prijmi(Krok::Ticho, true, t(3000)));
+        // H70: rýchle dvojité − ovládača X96 (NEC) – druhé stlačenie zlúčené jadrom ide, opakovanie jadra po ňom
+        // (rc-core 500 ms od prvého) 450 ms nie; iné tlačidlo a neskoršie držanie áno
+        let mut r = RiadenieHlasitosti::default();
+        assert!(r.prijmi(Krok::Dole, false, t(0)));
+        r.zlucene(Krok::Dole, t(300));
+        assert!(r.prijmi(Krok::Dole, false, t(300)));
+        assert!(!r.prijmi(Krok::Dole, true, t(625)));
+        assert!(r.prijmi(Krok::Hore, true, t(700)));
+        assert!(r.prijmi(Krok::Dole, true, t(760)));
     }
 
     /// Simulovaná zbernica CEC: zapisuje rámce a odpovedá ako televízor a AV prijímač (ACK, NACK, `<Feature
@@ -933,6 +968,18 @@ mod skusky {
         );
         assert!(sim.ramce.is_empty());
         assert_eq!(domov, vec!["HLASITOST hore".to_string()]);
+
+        // 7) SKLENIK.TXT hlasitost_cec=nie – aj s televízorom len softvér, na zbernicu nič
+        let (mut r, mut domov) = (RiadenieHlasitosti::new(false), Vec::new());
+        let mut sim = SimCec { tv: true, ..Default::default() };
+        let riadky = krok(&mut r, &mut sim, Krok::Dole, false, t(0), &mut domov);
+        assert_eq!(
+            riadky,
+            vec!["TV hlasitosť: CEC vypnuté (SKLENIK.TXT hlasitost_cec=nie) · záloha softvér".to_string()]
+        );
+        assert!(sim.ramce.is_empty());
+        assert_eq!(domov, vec!["HLASITOST dole".to_string()]);
+        assert!(!RiadenieHlasitosti::new(true).bez_cec);
     }
 
     /// Podržané + podľa normy: stlačenie = Pressed a Released, opakovanie len Pressed (≥ 250 ms, ≤ 450 ms),
