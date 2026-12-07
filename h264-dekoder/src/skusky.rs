@@ -125,6 +125,65 @@ fn statistika_teraz_nereferencne() {
     assert_eq!(s1.obrazov + s1.preskocene_nereferencne, s0.obrazov);
 }
 
+/// Režim len kľúčových obrazov (MINI_O: IDR a dva obrazy I s otvorenou skupinou): vydajú sa len kľúčové obrazy,
+/// každý hneď pri začiatku ďalšieho obrazu, bitovo rovnaké ako pri úplnom dekódovaní; ostatné sa preskočia.
+#[test]
+fn len_klucove_vydava_hned() {
+    let jednotky = jednotky_annex_b(MINI_O);
+    let uplne = snimky(&prehraj(&mut Dekoder::novy(), &jednotky));
+    let mut d = Dekoder::novy();
+    d.len_klucove(true);
+    let mut obrazy = Vec::new();
+    let mut hned = 0;
+    for j in &jednotky {
+        let v = d.nal(j);
+        hned += v.len();
+        obrazy.extend(v);
+    }
+    obrazy.extend(d.koniec());
+    let s = d.statistika_teraz();
+    assert_eq!((s.chyb, s.obrazov, s.preskocene_len_klucove), (0, 3, 9), "{s:?}");
+    assert_eq!(
+        (obrazy.len(), hned),
+        (3, 3),
+        "aj posledný kľúčový obraz hneď (po ňom ešte prídu obrazy B a P)"
+    );
+    let mut zvysok = uplne.iter();
+    for (poc, o) in snimky(&obrazy) {
+        assert!(
+            zvysok.any(|(_, u)| *u == o),
+            "kľúčový obraz POC {poc} nie je podmnožinou úplného výstupu v poradí"
+        );
+    }
+
+    // vypnutie po druhom kľúčovom obraze: ďalšie obrazy až od vstupného bodu (tretí obraz I), potom ako úplne
+    let mut d = Dekoder::novy();
+    d.len_klucove(true);
+    let mut obrazy = Vec::new();
+    let mut vypnute = false;
+    for j in &jednotky {
+        if d.statistika_teraz().obrazov == 2 && !vypnute {
+            vypnute = true;
+            d.len_klucove(false);
+        }
+        obrazy.extend(d.nal(j));
+    }
+    obrazy.extend(d.koniec());
+    let s = d.statistika_teraz();
+    assert_eq!(s.chyb, 0, "{s:?}");
+    let obrazy = snimky(&obrazy);
+    assert!(obrazy.len() > 3, "po vypnutí sa dekóduje ďalej: {s:?}");
+    let mut zvysok = uplne.iter();
+    for (poc, o) in &obrazy {
+        assert!(zvysok.any(|(_, u)| u == o), "obraz POC {poc} nie je podmnožinou úplného výstupu v poradí");
+    }
+    assert_eq!(
+        obrazy.last().map(|o| &o.1),
+        uplne.last().map(|o| &o.1),
+        "koniec toku ako pri úplnom dekódovaní"
+    );
+}
+
 /// Príznak prekladaného obrazu: MBAFF s horným poľom skôr (x264 tff) – Some(true), progresívny tok – None.
 #[test]
 fn prekladane_polia() {

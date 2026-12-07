@@ -166,6 +166,20 @@ impl SpravaObrazov {
         id
     }
 
+    /// Bude obraz s touto hlavičkou rezu druhým poľom čakajúcej snímky? Bez zmeny stavu, podmienka ako
+    /// v [`SpravaObrazov::zacni_obraz`] (3.30, 3.31).
+    pub fn bude_druhe_pole(&self, rez: &HlavickaRezu) -> bool {
+        let Some(p) = rez.pole.then_some(usize::from(rez.spodne_pole)) else {
+            return false;
+        };
+        let referencny = rez.nal.ref_idc != 0;
+        self.aktualny.is_none()
+            && !rez.nal.je_idr()
+            && self.dpb.iter().any(|s| {
+                s.caka_pole && !s.ma[p] && s.frame_num == rez.frame_num && s.je_referencia() == referencny
+            })
+    }
+
     /// POC aktuálneho obrazu (8.2.1).
     fn poc(&mut self, rez: &HlavickaRezu, sps: &Sps) -> [i32; 2] {
         let idr = rez.nal.je_idr();

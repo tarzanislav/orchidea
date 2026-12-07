@@ -243,7 +243,29 @@ jobs:
           shopt -s nullglob
           touch jvt.md
           echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
-          zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0
+          zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0; kok=0; kzle=0
+          touch kluce.md
+          # režim len kľúčových obrazov (najvyšší stupeň chladu prehrávača): výstup musí byť bitovo presná
+          # podmnožina referencie v poradí; argumenty: meno, tok, referencia
+          kluce() {
+            if vk=$(ORCHIDEA_H264_LEN_KLUCOVE=1 timeout 120 "$d" "$2" kluc.yuv 2>&1) && python3 - "$vk" kluc.yuv "$3" <<'PY'
+          import hashlib, re, sys
+          m = re.search(r'(\d+) obrazov (\d+)x(\d+)', sys.argv[1])
+          if not m or m[1] == '0': sys.exit(1)
+          fs = int(m[2]) * int(m[3]) * 3 // 2
+          def hashe(cesta):
+              with open(cesta, 'rb') as f:
+                  return [hashlib.sha1(b).digest() for b in iter(lambda: f.read(fs), b'') if len(b) == fs]
+          a, b = hashe(sys.argv[2]), iter(hashe(sys.argv[3]))
+          sys.exit(0 if all(any(x == y for y in b) for x in a) else 1)
+          PY
+            then
+              kok=$((kok + 1)); echo "| $1 | $vk | podmnožina |" >> kluce.md
+            else
+              kzle=$((kzle + 1)); echo "| $1 | $(echo "$vk" | tail -1 | cut -c1-100) | **nie je podmnožinou** |" >> kluce.md
+            fi
+            rm -f kluc.yuv
+          }
           for adr in toky/jvt/*/; do
             m=$(basename "$adr")
             tok=$(find "$adr" -type f \( -iname '*.264' -o -iname '*.h264' -o -iname '*.jsv' -o -iname '*.avc' \
@@ -287,6 +309,8 @@ jobs:
               fi
               if cmp -s moj.yuv "$ref"; then
                 zhoda=$((zhoda + 1)); echo "| $m | $vystup | zhoda |" >> jvt.md
+                # bez orezania (celé makrobloky) sa režim len kľúčových obrazov neskúša
+                case "$vystup" in *"bez orezania"*) ;; *) kluce "$m" "$tok" "$ref" ;; esac
               elif python3 - "$vystup" moj.yuv "$ref" <<'PY'
           # referencia opakuje obrazy alebo polia podľa pic_struct (SEI časovania obrazu, tab. D-1): polia každej
           # parity bez bezprostredných opakovaní sa musia zhodovať s poliami dekodéra (bez opakovaní)
@@ -362,6 +386,10 @@ jobs:
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           # aj do výpisu behu (súhrn kroku sa cez API nedá prečítať): okrem zhodných tokov
           sort jvt.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| zhoda |" || true
+          echo "**len kľúčové obrazy (zhodné toky): podmnožina referencie $kok · nie $kzle**" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "| tok | výstup | len kľúčové |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          sort kluce.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| podmnožina |" || true
       - name: Rýchlosť dekódovania (informatívne)
         shell: bash
         run: |
