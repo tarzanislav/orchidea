@@ -838,6 +838,17 @@ impl ZivaTv {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, true)
+    }
+
+    /// H57 (A 7483156962 bod 4): obrazovka **bez ľavého menu** – menu ([`Self::menu`]) nakreslí hostiteľ na
+    /// obsah sám (pás menu z pamäte ako pri S3 a Doplnkoch: `kresli_podlozky` + `kresli_polozky`). S menu
+    /// nakresleným hostiteľom je obraz bod po bode rovnaký ako [`Self::kresli`].
+    pub fn kresli_bez_menu(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, false)
+    }
+
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, s_menu: bool) -> Kreslic {
         let t = v.tema;
         if let Some(z) = &self.hladanie {
             return z.kresli(v, mierka);
@@ -856,20 +867,22 @@ impl ZivaTv {
         s.prepis_mena(polozky);
         s.nastav_nadpis(texty::text(v.jazyk, "menu.kategorie"));
         // H57: pozadie a sklenené podložky stĺpca a menu (tieň, lem) sa nemenia s obsahom – podklad v pamäti
-        let menu_v_podklade = !self.menu.nad_obsahom();
+        let menu_v_podklade = s_menu && !self.menu.nad_obsahom();
         podklad(&mut k, v, &s, menu_v_podklade.then_some(&self.menu));
         s.kresli_polozky(&mut k, v);
         self.obsah(&mut k, v);
-        if self.menu.nad_obsahom()
-            && let Some(m) = k.merania.as_mut()
-        {
-            // obsah pod menu je stlmený a zakrytý – merajú sa len texty menu
-            m.clear();
-        }
-        if menu_v_podklade {
-            self.menu.kresli_polozky(&mut k, v);
-        } else {
-            self.menu.kresli_na(&mut k, v);
+        if s_menu {
+            if self.menu.nad_obsahom()
+                && let Some(m) = k.merania.as_mut()
+            {
+                // obsah pod menu je stlmený a zakrytý – merajú sa len texty menu
+                m.clear();
+            }
+            if menu_v_podklade {
+                self.menu.kresli_polozky(&mut k, v);
+            } else {
+                self.menu.kresli_na(&mut k, v);
+            }
         }
         if let Some(c) = &self.cislo {
             super::cislo::kresli(&mut k, v, &self.stupnica, c);

@@ -443,3 +443,22 @@ fn podklad_z_pamate_rovnaky_obraz() {
         }
     }
 }
+
+/// H57 bod 4: obrazovka bez menu a menu nakreslené hostiteľom (`kresli_podlozky` + `kresli_polozky`) dajú ten istý
+/// obraz ako celé kreslenie – bod po bode, vo všetkých stavoch (aj menu s názvami a zamerané).
+#[test]
+fn bez_menu_a_menu_hostitela_ako_cele() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0] } else { &[1.0] };
+    for &m in mierky {
+        let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+        for (meno, s, _) in stavy(st) {
+            let cele = s.kresli(&v, m).p;
+            let mut k = s.kresli_bez_menu(&v, m);
+            s.menu().kresli_podlozky(&mut k, &v);
+            s.menu().kresli_polozky(&mut k, &v);
+            let rozdiel = cele.body.iter().zip(&k.p.body).filter(|(a, b)| a != b).count();
+            assert_eq!(rozdiel, 0, "{meno}, mierka {m}: {rozdiel} bodov iných ako celé kreslenie");
+        }
+    }
+}
