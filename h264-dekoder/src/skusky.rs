@@ -102,6 +102,29 @@ fn mini_mbaff_bitovo_presne() {
     assert_eq!(odtlacok(&out), 0xec0e_d4c2_4b0b_102f);
 }
 
+/// Priebežná štatistika: pri preskakovaní nereferenčných obrazov sa každý obraz toku buď začne, alebo preskočí
+/// (počet obrazov je ten istý ako bez preskakovania); bez chýb.
+#[test]
+fn statistika_teraz_nereferencne() {
+    let obrazy = |preskakovat: bool| {
+        let mut d = Dekoder::novy();
+        d.preskakuj_nereferencne(preskakovat);
+        let mut vydane = 0;
+        for j in jednotky_annex_b(MINI_MB) {
+            vydane += d.nal(j).len();
+        }
+        vydane += d.koniec().len();
+        (vydane, d.statistika_teraz())
+    };
+    let (vsetky, s0) = obrazy(false);
+    let (bez_neref, s1) = obrazy(true);
+    assert_eq!((s0.chyb, s1.chyb), (0, 0), "{s0:?} {s1:?}");
+    assert_eq!((s0.obrazov, s0.preskocene_nereferencne), (vsetky, 0));
+    assert!(s1.preskocene_nereferencne > 0, "MINI_MB má nereferenčné obrazy B: {s1:?}");
+    assert_eq!(s1.obrazov, bez_neref);
+    assert_eq!(s1.obrazov + s1.preskocene_nereferencne, s0.obrazov);
+}
+
 /// Príznak prekladaného obrazu: MBAFF s horným poľom skôr (x264 tff) – Some(true), progresívny tok – None.
 #[test]
 fn prekladane_polia() {

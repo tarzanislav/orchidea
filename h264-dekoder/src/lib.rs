@@ -22,7 +22,7 @@ pub mod odblokovanie;
 pub mod pohyb;
 pub mod transformacia;
 
-pub use dekoder::{Dekoder, Obraz};
+pub use dekoder::{Dekoder, Obraz, Statistika};
 
 #[cfg(test)]
 mod skusky;

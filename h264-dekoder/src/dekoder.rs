@@ -214,6 +214,24 @@ struct Chyby {
     posledna: Option<String>,
 }
 
+/// Priebežná štatistika dekodéra (pre prehrávač, ako `Statistika` dekodéra HEVC) – [`Dekoder::statistika_teraz`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Statistika {
+    /// začaté obrazy (snímky alebo nespárované polia; druhé pole snímky sa nepočíta zvlášť)
+    pub obrazov: usize,
+    /// chyby poškodeného toku (aj z vlákien obrazov)
+    pub chyb: u64,
+    /// posledná chyba
+    pub posledna_chyba: Option<String>,
+    /// makrobloky nahradené ukrývaním chýb (po dokončení príslušných obrazov)
+    pub ukrytych_mb: u64,
+    /// obrazy pred vstupným bodom (IDR alebo obraz so samými rezmi I) po štarte prehrávania alebo posune;
+    /// pri kódovaní polami sa každé preskočené pole počíta zvlášť
+    pub preskocene: usize,
+    /// nereferenčné obrazy preskočené pri [`Dekoder::preskakuj_nereferencne`] (polia zvlášť ako pri `preskocene`)
+    pub preskocene_nereferencne: usize,
+}
+
 /// Dekódovanie jedného obrazu (v hlavnom vlákne alebo vo vlákne obrazu).
 struct DekodovanieObrazu {
     poc: i32,
@@ -411,6 +429,8 @@ pub struct Dekoder {
     /// POC vstupného obrazu I bez IDR: obrazy s menším POC (vedúce, odkazujú na chýbajúce obrazy) sa nevydajú
     vstup_poc: Option<i32>,
     preskakovat_nereferencne: bool,
+    /// počty pre [`Dekoder::statistika_teraz`]: začaté obrazy, preskočené pred vstupom, nereferenčné
+    pocty: [usize; 3],
     /// ladiaci výpis štruktúry obrazov a zoznamov referencií na stderr (premenná ORCHIDEA_H264_LADENIE)
     ladenie: bool,
     id_paketu: Option<u64>,
@@ -490,6 +510,7 @@ impl Dekoder {
             cakat_na_vstup: false,
             vstup_poc: None,
             preskakovat_nereferencne: false,
+            pocty: [0; 3],
             ladenie: std::env::var_os("ORCHIDEA_H264_LADENIE").is_some(),
             id_paketu: None,
             chyby: Arc::new(Mutex::new(Chyby::default())),
@@ -555,6 +576,20 @@ impl Dekoder {
     /// Prehrávač nestíha: nereferenčné obrazy (nal_ref_idc = 0) sa nedekódujú ani nevydajú. Kedykoľvek.
     pub fn preskakuj_nereferencne(&mut self, ano: bool) {
         self.preskakovat_nereferencne = ano;
+    }
+
+    /// Kópia štatistiky kedykoľvek počas dekódovania (pre prehrávač – riadok `FILM_SW`).
+    pub fn statistika_teraz(&self) -> Statistika {
+        let (chyb, posledna_chyba, ukrytych_mb) =
+            self.chyby.lock().map_or((0, None, 0), |c| (c.chyb, c.posledna.clone(), c.ukrytych_mb));
+        Statistika {
+            obrazov: self.pocty[0],
+            chyb,
+            posledna_chyba,
+            ukrytych_mb,
+            preskocene: self.pocty[1],
+            preskocene_nereferencne: self.pocty[2],
+        }
     }
 
     /// Počet chýb poškodeného toku od začiatku (pri súbežnom dekódovaní aj z vlákien obrazov).
@@ -638,11 +673,14 @@ impl Dekoder {
             if vstup {
                 // vstupný bod: IDR alebo obraz, ktorého prvý rez (od začiatku obrazu) je I – otvorená skupina obrazov
                 if !(hl.nal.je_idr() || (hl.prvy_mb == 0 && matches!(hl.typ, TypRezu::I | TypRezu::Si))) {
+                    // počíta sa obraz (prvý rez), nie každý rez
+                    self.pocty[1] += usize::from(hl.prvy_mb == 0);
                     return Ok(());
                 }
                 self.cakat_na_vstup = false;
             }
             if self.preskakovat_nereferencne && hl.nal.ref_idc == 0 {
+                self.pocty[2] += usize::from(hl.prvy_mb == 0);
                 return Ok(());
             }
             // MaxFS úrovne 6.2 (tab. A-1): väčší obraz je poškodený tok – ochrana pamäte
@@ -676,6 +714,7 @@ impl Dekoder {
                 } else if vstup {
                     self.vstup_poc = Some(z.poc_snimky());
                 }
+                self.pocty[0] += 1;
                 self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
             }
         }
