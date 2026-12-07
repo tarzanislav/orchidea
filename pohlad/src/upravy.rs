@@ -424,10 +424,22 @@ fn teplota_maticou(r: &mut Obraz, k: usize, m: &M3, krivky: &[orchidea_farba::Pr
                 .iter()
                 .map(|p| (0..256).map(|i| p.do_linearneho(i as f64 / 255.0)).collect())
                 .collect();
+            // prahy: výsledok v je počet prahov lineárneho svetla (v − ½) / 255 … pod hodnotou – to isté ako
+            // round(krivka⁻¹(c) · 255) pri rastúcej krivke, bez mocniny po každom bode (chladný systém); krivka, ktorá
+            // nerastie (poškodená tabuľka ICC), sa počíta priamo
+            let prahy: Vec<Vec<f64>> = krivky
+                .iter()
+                .map(|p| (0..255).map(|j| p.do_linearneho((j as f64 + 0.5) / 255.0)).collect())
+                .collect();
+            let rastie: Vec<bool> = prahy.iter().map(|t| t.windows(2).all(|w| w[0] <= w[1])).collect();
             for p in d.chunks_exact_mut(k) {
                 let c = nasob([lin[0][p[0] as usize], lin[1][p[1] as usize], lin[2][p[2] as usize]]);
                 for i in 0..3 {
-                    p[i] = (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8;
+                    p[i] = if rastie[i] {
+                        prahy[i].partition_point(|&t| t <= c[i]) as u8
+                    } else {
+                        (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8
+                    };
                 }
             }
         }
@@ -788,6 +800,18 @@ mod skusky {
             assert!(rozdiel(&a, &p3) > 1, "poloha {poloha}: priestor súboru sa použije");
         }
         assert!(matches!(cesta_teploty(&icc, 0.6), Some(CestaTeploty::Matica { .. })), "profil s maticou");
+        // 8-bitové kódovanie prahmi = priame round(krivka⁻¹(c) · 255) bod po bode
+        let m = matica_teploty(0.45).unwrap();
+        let Vzorky::U8(zdroj) = &srgb.vzorky else { panic!() };
+        let Vzorky::U8(prahmi) = teplota(&srgb, 0.45).vzorky else { panic!() };
+        let s = Prenos::Srgb;
+        for (p, q) in zdroj.chunks_exact(3).zip(prahmi.chunks_exact(3)) {
+            let l = p.iter().map(|&v| s.do_linearneho(v as f64 / 255.0)).collect::<Vec<_>>();
+            for i in 0..3 {
+                let c = m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2];
+                assert_eq!(q[i], (s.z_linearneho(c.clamp(0.0, 1.0)) * 255.0).round() as u8, "{p:?}");
+            }
+        }
         let profil = std::sync::Arc::new(Profil::citaj(p3_icc.farba.icc.as_ref().unwrap()).unwrap());
         let mut cez_pcs = p3_icc.clone();
         assert!(teplota_cez_pcs(&mut cez_pcs, 3, profil, &matica_teploty_xyz(D50, -0.7).unwrap()));
