@@ -805,6 +805,9 @@ const ID_SL_TOKEN: i32 = 34;
 const ID_SL_STAV: i32 = 35;
 const ID_SL_OVERIT: i32 = 36;
 const ID_SL_ODOBRAT: i32 = 37;
+// H64: kľúč TMDB (nepovinný) – menšie plagáty v CZ/SK/EN na krabičkách
+const ID_SL_TMDB_POPIS: i32 = 38;
+const ID_SL_TMDB: i32 = 39;
 
 /// Prvky kariet (skrývajú sa podľa vybranej karty).
 const PRVKY_KARIET: [i32; 50] = [
@@ -1452,7 +1455,11 @@ pub fn opytaj_priecinok(predvoleny: &Path) -> Option<PathBuf> {
 fn stav_sledovania() -> String {
     match crate::sledovanie::subor().map(|p| crate::sledovanie::nacitaj(&p)) {
         Some(Ok(Some(n))) if n.sluzba().is_some() => {
-            format!("Služba je nastavená ({}). Uložený token sa nezobrazuje.", n.popis())
+            format!("Služba je nastavená ({}). Uložený token ani kľúč sa nezobrazujú.", n.popis())
+        }
+        // H64: len kľúč TMDB, bez služby sledovania
+        Some(Ok(Some(n))) if n.tmdb.is_some() => {
+            format!("Služba sledovania nie je nastavená, kľúč TMDB je uložený ({}).", n.popis())
         }
         Some(Ok(Some(n))) => format!("Služba je odobratá ({}).", n.popis()),
         Some(Ok(None)) => "Služba zatiaľ nie je nastavená.".into(),
@@ -1496,9 +1503,12 @@ extern "system" fn sledovanie_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
                             p,
                             &text(prvok(hwnd, ID_SL_ADRESA)),
                             &text(prvok(hwnd, ID_SL_TOKEN)),
+                            &text(prvok(hwnd, ID_SL_TMDB)),
                         ) {
                             Ok(n) => {
                                 nastav_text(prvok(hwnd, ID_SL_TOKEN), "");
+                                // H64: uložený kľúč TMDB sa tiež nezobrazuje
+                                nastav_text(prvok(hwnd, ID_SL_TMDB), "");
                                 format!(
                                     "Uložené ({}). Krabičky ho dostanú pri najbližšom spojení so zberačom.",
                                     n.popis()
@@ -1511,14 +1521,17 @@ extern "system" fn sledovanie_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
                     stav(&t);
                 }
                 ID_SL_ODOBRAT => {
-                    let otazka = "Odobrať službu sledovania pozretého? Krabičky token zmažú a prestanú hlásiť pozreté.";
+                    let otazka = "Odobrať službu sledovania pozretého aj kľúč TMDB? Krabičky ich zmažú a prestanú hlásiť \
+                                  pozreté.";
                     if sprava(hwnd, otazka, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
                         let t = match subor.as_deref().map(crate::sledovanie::odober) {
                             Some(Ok(Some(n))) => {
                                 nastav_text(prvok(hwnd, ID_SL_ADRESA), "");
                                 nastav_text(prvok(hwnd, ID_SL_TOKEN), "");
+                                nastav_text(prvok(hwnd, ID_SL_TMDB), "");
                                 format!(
-                                    "Odobraté ({}). Krabičky token zmažú pri najbližšom spojení so zberačom.",
+                                    "Odobraté ({}). Krabičky token aj kľúč TMDB zmažú pri najbližšom spojení so \
+                                     zberačom.",
                                     n.popis()
                                 )
                             }
@@ -1561,6 +1574,8 @@ extern "system" fn sledovanie_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> 
 /// H17: okno **Služba sledovania pozretého** (tlačidlo v okne zberača alebo ponuka ikony): adresa služby, osobný
 /// token (pole s bodkami – uložený token sa nikdy nezobrazí), **Overiť** (len platný / neplatný / sieť), **Uložiť**,
 /// **Odobrať**. Nastavenie je v priečinku nastavenia ORCHIDEA (`%APPDATA%\ORCHIDEA\`), nie v priečinku MERANIA.
+/// **H64:** nepovinné pole **Kľúč TMDB** (tiež s bodkami, uložený sa nezobrazí) – krabičky si s ním vyberú malý
+/// plagát s názvom v CZ/SK/EN.
 fn sledovanie_okno(rodic: Hwnd) {
     let otvorene = SLEDOVANIE_OKNO.with(|o| o.get());
     if otvorene != 0 {
@@ -1574,6 +1589,7 @@ fn sledovanie_okno(rodic: Hwnd) {
     let ulozene = crate::sledovanie::subor().and_then(|p| crate::sledovanie::nacitaj(&p).ok().flatten());
     let adresa = ulozene.as_ref().and_then(|n| n.sluzba()).map(|(a, _)| a.to_string()).unwrap_or_default();
     let ma_token = ulozene.as_ref().is_some_and(|n| n.sluzba().is_some());
+    let ma_tmdb = ulozene.as_ref().is_some_and(|n| n.tmdb.is_some());
     // SAFETY: obyčajné volania Win32; reťazce a štruktúry žijú počas volaní; okno žije, kým beží malá slučka.
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
@@ -1597,7 +1613,7 @@ fn sledovanie_okno(rodic: Hwnd) {
         let dpi = GetDpiForWindow(rodic).max(96);
         let k = |v: i32| skaluj(v, dpi);
         let styl = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let mut r = Rect { l: 0, t: 0, r: k(620), b: k(318) };
+        let mut r = Rect { l: 0, t: 0, r: k(620), b: k(376) };
         AdjustWindowRectExForDpi(&mut r, styl, 0, WS_EX_CONTROLPARENT, dpi);
         let nazov = w("ORCHIDEA – služba sledovania pozretého");
         let hwnd = CreateWindowExW(
@@ -1634,22 +1650,40 @@ fn sledovanie_okno(rodic: Hwnd) {
             "osobný token zo stránky služby"
         });
         SendMessageW(token, EM_SETCUEBANNER, 1, napoveda.as_ptr() as isize);
+        // H64: kľúč TMDB – pole s bodkami ako token (uložený kľúč sa nikdy nezobrazí)
+        let tmdb = prvok_novy(
+            hwnd,
+            "EDIT",
+            "",
+            WS_TABSTOP | ES_AUTOHSCROLL | ES_PASSWORD,
+            WS_EX_CLIENTEDGE,
+            ID_SL_TMDB,
+        );
+        SendMessageW(tmdb, EM_LIMITTEXT, sklenik_korene::sledovanie::NAJDLHSI_KLUC_TMDB, 0);
+        let napoveda_tmdb = w(if ma_tmdb {
+            "uložený kľúč sa nezobrazuje – prázdne pole ho ponechá"
+        } else {
+            "nepovinné – kľúč API zo stránky TMDB (zadarmo)"
+        });
+        SendMessageW(tmdb, EM_SETCUEBANNER, 1, napoveda_tmdb.as_ptr() as isize);
         let prvky = [
             (
                 prvok_novy(
                     hwnd,
                     "STATIC",
                     "Krabičky hlásia službe sledovania pozretého, čo pozeráte z karty, USB a IPTV (obsah zo servera \
-                     S3 sleduje server sám). Osobný token si vytvorte na stránke služby a vložte ho sem – nikam inam.",
+                     S3 sleduje server sám). Osobný token si vytvorte na stránke služby a vložte ho sem – nikam inam. \
+                     Kľúč TMDB (nepovinný): krabičky s ním berú menšie plagáty s názvom v češtine, slovenčine \
+                     alebo angličtine.",
                     SS_NOPREFIX,
                     0,
                     ID_SL_INFO,
                 ),
-                (16, 12, 588, 58),
+                (16, 12, 588, 80),
             ),
             (
                 prvok_novy(hwnd, "STATIC", "Adresa služby:", SS_NOPREFIX, 0, ID_SL_ADRESA_POPIS),
-                (16, 84, 130, 24),
+                (16, 106, 130, 24),
             ),
             (
                 prvok_novy(
@@ -1660,21 +1694,23 @@ fn sledovanie_okno(rodic: Hwnd) {
                     WS_EX_CLIENTEDGE,
                     ID_SL_ADRESA,
                 ),
-                (150, 80, 454, 28),
+                (150, 102, 454, 28),
             ),
             (
                 prvok_novy(hwnd, "STATIC", "Osobný token:", SS_NOPREFIX, 0, ID_SL_TOKEN_POPIS),
-                (16, 124, 130, 24),
+                (16, 146, 130, 24),
             ),
-            (token, (150, 120, 454, 28)),
-            (prvok_novy(hwnd, "STATIC", &stav_sledovania(), SS_NOPREFIX, 0, ID_SL_STAV), (16, 164, 588, 64)),
-            (prvok_novy(hwnd, "BUTTON", "Overiť", WS_TABSTOP, 0, ID_SL_OVERIT), (16, 266, 110, 34)),
-            (prvok_novy(hwnd, "BUTTON", "Odobrať", WS_TABSTOP, 0, ID_SL_ODOBRAT), (136, 266, 110, 34)),
+            (token, (150, 142, 454, 28)),
+            (prvok_novy(hwnd, "STATIC", "Kľúč TMDB:", SS_NOPREFIX, 0, ID_SL_TMDB_POPIS), (16, 186, 130, 24)),
+            (tmdb, (150, 182, 454, 28)),
+            (prvok_novy(hwnd, "STATIC", &stav_sledovania(), SS_NOPREFIX, 0, ID_SL_STAV), (16, 224, 588, 64)),
+            (prvok_novy(hwnd, "BUTTON", "Overiť", WS_TABSTOP, 0, ID_SL_OVERIT), (16, 324, 110, 34)),
+            (prvok_novy(hwnd, "BUTTON", "Odobrať", WS_TABSTOP, 0, ID_SL_ODOBRAT), (136, 324, 110, 34)),
             (
                 prvok_novy(hwnd, "BUTTON", "Uložiť", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDOK),
-                (374, 266, 110, 34),
+                (374, 324, 110, 34),
             ),
-            (prvok_novy(hwnd, "BUTTON", "Zavrieť", WS_TABSTOP, 0, IDCANCEL), (494, 266, 110, 34)),
+            (prvok_novy(hwnd, "BUTTON", "Zavrieť", WS_TABSTOP, 0, IDCANCEL), (494, 324, 110, 34)),
         ];
         for (h, (x, y, sirka, vyska)) in prvky {
             MoveWindow(h, k(x), k(y), k(sirka), k(vyska), 1);

@@ -9,8 +9,13 @@
 //!   a plagát toho istého filmu má vo všetkých aplikáciách **jeden kľúč** ([`Titul::kluc_plagatu`] → služba
 //!   plagátov stiahne obrázok raz). **Kto číta:** S3 (kľúč plagátu položky, ktorej plagát je ten spárovaný), doplnky
 //!   (`tt…` → kľúč TMDB, ak ho register pozná).
-//! - **Nikdy sa preň nič nepýta** – zapisuje sa len to, čo aplikácie aj tak dostali (žiadna požiadavka navyše).
+//! - **Nikdy sa preň nič nepýta** – zapisuje sa len to, čo aplikácie aj tak dostali (žiadna požiadavka navyše;
+//!   H64: odpoveď API TMDB, ktorú si služba plagátov aj tak vypýtala pre plagát na obrazovke).
 //! - Najviac [`NAJVIAC_TITULOV`] záznamov; nad limit preč najdlhšie nevidené. Do záznamu (denníka) len počty.
+//! - **H64 – plagát podľa jazyka** (7. 12. 2026): služba plagátov sa pri titule s TMDB id (a kľúčom TMDB vlastníka)
+//!   **raz** spýta API TMDB a výsledok zapíše sem ([`Titul::plagat`] – cesta súboru TMDB a jazyk `cs`/`sk`/`en`/
+//!   originál, alebo „žiadny vhodný“ s dňom) aj s pôvodným jazykom titulu ([`Titul::jazyk`]). Potom už len obrázkový
+//!   server a karta – aj po reštarte. Súbor verzie 2 (dva nové stĺpce); verzia 1 sa prečíta.
 
 use std::collections::HashMap;
 use std::io;
@@ -22,10 +27,12 @@ use crate::s3::MiestoS3;
 pub const PRIECINOK: &str = "ORCHIDEA/REGISTER";
 /// Súbor registra.
 const SUBOR: &str = "TITULY.TXT";
-/// Prvý riadok súboru – verzia formátu.
-const HLAVICKA: &str = "ORCHIDEA register titulov 1";
+/// Prvý riadok súboru – verzia formátu (H64: 2 – stĺpce `jazyk` a `plagat`).
+const HLAVICKA: &str = "ORCHIDEA register titulov 2";
+/// Prvý riadok súboru verzie 1 (pred H64 – prečíta sa, zapíše sa už verzia 2).
+const HLAVICKA_1: &str = "ORCHIDEA register titulov 1";
 /// Popis stĺpcov (druhý riadok).
-const STLPCE: &str = "# tmdb\timdb\ts3\ts3_plagat\tsledovanie\trok\tvidene\tnazov";
+const STLPCE: &str = "# tmdb\timdb\ts3\ts3_plagat\tsledovanie\trok\tvidene\tjazyk\tplagat\tnazov";
 /// Najviac titulov v registri (≈ 100 B na riadok → 2 MB).
 pub const NAJVIAC_TITULOV: usize = 20_000;
 
@@ -46,6 +53,54 @@ pub struct Titul {
     pub rok: Option<u32>,
     /// deň (dni od 1970) posledného zápisu alebo použitia
     pub videne: u64,
+    /// H64: pôvodný jazyk titulu (ISO 639-1 z TMDB `original_language`, napr. `ja`)
+    pub jazyk: Option<String>,
+    /// H64: plagát vybraný podľa jazyka (API TMDB – raz na titul)
+    pub plagat: Option<PlagatTitulu>,
+}
+
+/// **H64:** výsledok výberu plagátu titulu podľa jazyka (cs → sk → en → pôvodný jazyk titulu; bez textu ani iný
+/// jazyk nikdy).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlagatTitulu {
+    /// cesta súboru na obrázkovom serveri TMDB (`/abc.jpg`) a jazyk plagátu
+    Vybrany { jazyk: String, cesta: String },
+    /// TMDB nemá plagát v žiadnom z týchto jazykov – deň otázky (po čase sa spýta znova)
+    Ziadny { den: u64 },
+}
+
+impl PlagatTitulu {
+    /// Stĺpec súboru: `cs:/abc.jpg`, `ziadny:20430`.
+    fn text(&self) -> String {
+        match self {
+            PlagatTitulu::Vybrany { jazyk, cesta } => format!("{jazyk}:{cesta}"),
+            PlagatTitulu::Ziadny { den } => format!("ziadny:{den}"),
+        }
+    }
+
+    fn z_textu(t: &str) -> Option<PlagatTitulu> {
+        let (a, b) = t.split_once(':')?;
+        if a == "ziadny" {
+            return b.parse().ok().map(|den| PlagatTitulu::Ziadny { den });
+        }
+        (je_jazyk(a) && je_cesta_tmdb(b))
+            .then(|| PlagatTitulu::Vybrany { jazyk: a.to_string(), cesta: b.to_string() })
+    }
+}
+
+/// H64: kód jazyka ISO 639-1 (dve malé písmená).
+pub fn je_jazyk(j: &str) -> bool {
+    j.len() == 2 && j.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// H64: cesta súboru obrázkového servera TMDB (`/abc.jpg` – písmená, číslice, `.`, `_`, `-`).
+pub fn je_cesta_tmdb(c: &str) -> bool {
+    c.strip_prefix('/').is_some_and(|s| {
+        !s.is_empty()
+            && s.len() <= 100
+            && !s.starts_with('.')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    })
 }
 
 impl Titul {
@@ -62,7 +117,7 @@ impl Titul {
         let p = |o: Option<&str>| o.map_or("-".to_string(), |t| t.replace(['\t', '\n', '\r'], " "));
         let tmdb = self.tmdb.map(|(s, id)| format!("{}:{id}", if s { "tv" } else { "film" }));
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             p(tmdb.as_deref()),
             p(self.imdb.as_deref()),
             p(self.s3.as_deref()),
@@ -70,13 +125,21 @@ impl Titul {
             p(self.sledovanie.as_deref()),
             self.rok.map_or("-".into(), |r| r.to_string()),
             self.videne,
+            p(self.jazyk.as_deref()),
+            p(self.plagat.as_ref().map(PlagatTitulu::text).as_deref()),
             p(Some(&self.nazov)),
         )
     }
 
-    fn z_riadku(r: &str) -> Option<Titul> {
+    /// Riadok súboru verzie 2 (10 stĺpcov) alebo 1 (8 stĺpcov – bez jazyka a plagátu).
+    fn z_riadku(r: &str, verzia: u32) -> Option<Titul> {
         let c: Vec<&str> = r.split('\t').collect();
-        let [tmdb, imdb, s3, s3_plagat, sledovanie, rok, videne, nazov] = c.as_slice() else { return None };
+        let (tmdb, imdb, s3, s3_plagat, sledovanie, rok, videne, jazyk, plagat, nazov) =
+            match (verzia, c.as_slice()) {
+                (2, [a, b, c, d, e, f, g, j, p, n]) => (a, b, c, d, e, f, g, Some(j), Some(p), n),
+                (1, [a, b, c, d, e, f, g, n]) => (a, b, c, d, e, f, g, None, None, n),
+                _ => return None,
+            };
         let t = |x: &str| (x != "-" && !x.is_empty()).then(|| x.to_string());
         let tmdb = t(tmdb).and_then(|x| {
             let (d, id) = x.split_once(':')?;
@@ -96,6 +159,8 @@ impl Titul {
             nazov: t(nazov).unwrap_or_default(),
             rok: rok.parse().ok(),
             videne: videne.parse().unwrap_or(0),
+            jazyk: jazyk.filter(|j| je_jazyk(j)).map(|j| j.to_string()),
+            plagat: plagat.and_then(|p| PlagatTitulu::z_textu(p)),
         };
         (titul.tmdb.is_some() || titul.imdb.is_some()).then_some(titul)
     }
@@ -117,10 +182,16 @@ impl Register {
     pub fn z_textu(t: &str) -> Register {
         let mut r = Register::default();
         let mut riadky = t.lines();
-        if riadky.next().map(str::trim) != Some(HLAVICKA) {
-            return r;
-        }
-        for t in riadky.filter(|l| !l.starts_with('#')).filter_map(Titul::z_riadku).take(NAJVIAC_TITULOV) {
+        let verzia = match riadky.next().map(str::trim) {
+            Some(HLAVICKA) => 2,
+            Some(HLAVICKA_1) => 1,
+            _ => return r,
+        };
+        for t in riadky
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| Titul::z_riadku(l, verzia))
+            .take(NAJVIAC_TITULOV)
+        {
             r.vloz(t);
         }
         r.zmeneny = false;
@@ -158,6 +229,44 @@ impl Register {
     /// Titul podľa IMDb.
     pub fn podla_imdb(&self, imdb: &str) -> Option<&Titul> {
         self.imdb.get(imdb).map(|&i| &self.tituly[i])
+    }
+
+    /// H64: výber plagátu a pôvodný jazyk titulu TMDB (`None` = register ho nepozná).
+    pub fn plagat_tmdb(&self, serial: bool, id: u64) -> (Option<PlagatTitulu>, Option<String>) {
+        match self.tmdb.get(&(serial, id)).map(|&i| &self.tituly[i]) {
+            Some(t) => (t.plagat.clone(), t.jazyk.clone()),
+            None => (None, None),
+        }
+    }
+
+    /// H64: zapamätá výber plagátu (a pôvodný jazyk) titulu TMDB – nový záznam, ak ho register nemá. `true` = zmena.
+    pub fn zapamataj_plagat(
+        &mut self,
+        serial: bool,
+        id: u64,
+        plagat: PlagatTitulu,
+        jazyk: Option<String>,
+        dnes: u64,
+    ) -> bool {
+        self.zapamataj(Titul {
+            tmdb: Some((serial, id)),
+            jazyk,
+            plagat: Some(plagat),
+            videne: dnes,
+            ..Default::default()
+        })
+    }
+
+    /// H64: zabudne výber plagátu titulu (súbor na serveri TMDB už nie je) – nabudúce sa spýta znova. `true` = zmena.
+    pub fn zabudni_plagat(&mut self, serial: bool, id: u64) -> bool {
+        match self.tmdb.get(&(serial, id)).copied() {
+            Some(i) if self.tituly[i].plagat.is_some() => {
+                self.tituly[i].plagat = None;
+                self.zmeneny = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Zapamätá titul: zlúči sa so záznamom s rovnakým TMDB, IMDb alebo id v S3 (prázdne polia doplní, nové
@@ -198,6 +307,8 @@ impl Register {
             n.nazov = t.nazov;
         }
         n.rok = t.rok.or(n.rok);
+        n.jazyk = t.jazyk.or(n.jazyk);
+        n.plagat = t.plagat.or(n.plagat);
         // deň použitia sa zapíše najviac raz za deň (bez zbytočného zápisu na kartu)
         n.videne = n.videne.max(t.videne);
         if n == stary {
@@ -333,6 +444,21 @@ pub fn kluc_plagatu_s3(id: &str, odkaz: &str) -> Option<String> {
     s_registrom(|r| r.kluc_plagatu_s3(id, odkaz))
 }
 
+/// H64: výber plagátu titulu TMDB z registra procesu (a pôvodný jazyk titulu).
+pub fn plagat_titulu(serial: bool, id: u64) -> (Option<PlagatTitulu>, Option<String>) {
+    s_registrom(|r| r.plagat_tmdb(serial, id))
+}
+
+/// H64: zapamätá výber plagátu titulu v registri procesu (na kartu pri [`uloz`]).
+pub fn zapamataj_plagat(serial: bool, id: u64, plagat: PlagatTitulu, jazyk: Option<String>) -> bool {
+    s_registrom(|r| r.zapamataj_plagat(serial, id, plagat, jazyk, dnes()))
+}
+
+/// H64: zabudne výber plagátu titulu v registri procesu.
+pub fn zabudni_plagat(serial: bool, id: u64) -> bool {
+    s_registrom(|r| r.zabudni_plagat(serial, id))
+}
+
 /// Kľúč plagátu pre IMDb `tt…`: TMDB, ak ho register pozná (ten istý kľúč ako IPTV a Moje zoznamy), inak IMDb.
 pub fn kluc_plagatu_imdb(imdb: &str) -> Option<String> {
     let z_registra = s_registrom(|r| r.podla_imdb(imdb).and_then(Titul::kluc_plagatu));
@@ -386,6 +512,38 @@ mod skusky {
         assert_eq!(r.kluc_plagatu_s3("m9", "/api/v1/images/m9/poster"), None);
     }
 
+    /// H64: výber plagátu a pôvodný jazyk – zápis, zlúčenie s párovaním, súbor verzie 2 a čítanie verzie 1.
+    #[test]
+    fn vyber_plagatu_v_registri_a_verzia_suboru() {
+        let mut r = Register::default();
+        assert_eq!(r.plagat_tmdb(false, 603), (None, None));
+        let cs = PlagatTitulu::Vybrany { jazyk: "cs".into(), cesta: "/abc.jpg".into() };
+        assert!(r.zapamataj_plagat(false, 603, cs.clone(), Some("en".into()), 20_400));
+        assert!(!r.zapamataj_plagat(false, 603, cs.clone(), Some("en".into()), 20_400), "bez zmeny");
+        // párovanie neskôr výber nezmaže
+        assert!(r.zapamataj(film(603, Some("tt0133093"), Some("m1"))));
+        assert_eq!(r.plagat_tmdb(false, 603), (Some(cs.clone()), Some("en".into())));
+        assert_eq!(r.pocet(), 1);
+        let ja = PlagatTitulu::Ziadny { den: 20_401 };
+        r.zapamataj_plagat(true, 77, ja.clone(), Some("ja".into()), 20_401);
+        let t = r.text();
+        assert!(t.contains("\ten\tcs:/abc.jpg\tFilm 603\n") && t.contains("\tja\tziadny:20401\t"), "{t}");
+        let r2 = Register::z_textu(&t);
+        assert_eq!(r2.tituly, r.tituly);
+        assert_eq!(r2.plagat_tmdb(true, 77), (Some(ja), Some("ja".into())));
+        // zabudnúť (súbor TMDB už nie je)
+        let mut r3 = Register::z_textu(&t);
+        assert!(r3.zabudni_plagat(false, 603) && !r3.zabudni_plagat(false, 603));
+        assert_eq!(r3.plagat_tmdb(false, 603).0, None);
+        // súbor verzie 1 (pred H64) sa prečíta; zlé hodnoty nových stĺpcov sa vynechajú
+        let v1 = format!("{HLAVICKA_1}\n# x\nfilm:603\ttt0133093\tm1\t/p\t-\t1999\t20000\tMatrix\n");
+        let r4 = Register::z_textu(&v1);
+        assert_eq!((r4.pocet(), r4.podla_s3("m1").map(|t| t.nazov.as_str())), (1, Some("Matrix")));
+        let zle = format!("{HLAVICKA}\nfilm:5\t-\t-\t-\t-\t-\t1\tJAP\tcs:abc.jpg\tx\n");
+        assert_eq!(Register::z_textu(&zle).plagat_tmdb(false, 5), (None, None));
+        assert!(je_cesta_tmdb("/a-b_c.jpg") && !je_cesta_tmdb("/a/b.jpg") && !je_cesta_tmdb("/../x"));
+    }
+
     #[test]
     fn subor_tam_a_spat_a_limit() {
         let mut r = Register::default();
@@ -393,7 +551,7 @@ mod skusky {
         r.zapamataj(Titul { nazov: "Názov\tso\nzlými znakmi".into(), ..film(1399, None, None) });
         r.zapamataj(Titul { tmdb: None, imdb: Some("tt0944947".into()), ..Default::default() });
         let t = r.text();
-        assert!(t.starts_with("ORCHIDEA register titulov 1\n# tmdb\t"), "{t}");
+        assert!(t.starts_with("ORCHIDEA register titulov 2\n# tmdb\t"), "{t}");
         assert_eq!(t.lines().count(), 5);
         let r2 = Register::z_textu(&t);
         assert_eq!(
@@ -412,7 +570,8 @@ mod skusky {
         // iná verzia alebo poškodené riadky
         assert_eq!(Register::z_textu("iný súbor\nfilm:1\t-").pocet(), 0);
         assert_eq!(
-            Register::z_textu(&format!("{HLAVICKA}\nzlý riadok\nfilm:0\t-\t-\t-\t-\t-\t0\tx\n")).pocet(),
+            Register::z_textu(&format!("{HLAVICKA}\nzlý riadok\nfilm:0\t-\t-\t-\t-\t-\t0\t-\t-\tx\n"))
+                .pocet(),
             0
         );
         // limit: preč najdlhšie nevidený

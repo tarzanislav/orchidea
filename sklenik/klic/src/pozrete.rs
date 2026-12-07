@@ -27,6 +27,11 @@
 //!   meno súboru → hľadanie v katalógu služby a **len jednoznačná zhoda** (názov a rok); domáce video bez roku a dielu
 //!   sa nehlási.
 //!
+//! **H64 – kľúč TMDB** (7. 12. 2026): nastavenie môže niesť aj kľúč TMDB vlastníka ([`Nastavenie::tmdb`] – zadá ho
+//! v tom istom okne zberača). Vlákno sledovania ho po štarte a po každom novom nastavení **sprístupní procesu TV**
+//! v pamäti ([`kluc_tmdb`] – služba plagátov, výber plagátu podľa jazyka); na kartu ide len v slotoch nastavenia
+//! (ako token). Nikdy do záznamu, zberača ani `Debug`.
+//!
 //! **Súkromie:** token ani adresa služby sa nikde nevypíšu (záznam, zberač, chyby, `Debug`) – nastavenie je
 //! [`sklenik_korene::sledovanie::Nastavenie`] s `Debug` bez obsahu; tituly nejdú do záznamu ani do zberača, von ide
 //! len súhrn číslami (`TrvalaFronta::suhrn`). Meno služby sa nepíše.
@@ -359,6 +364,8 @@ pub struct Sledovanie<M: MiestoS3 + Clone> {
     /// posledný známy stav tokenu pre súhrn
     stav_tokenu: &'static str,
     posledny_suhrn: Option<(String, Instant)>,
+    /// H64: kľúč TMDB z nastavenia sprístupniť procesu TV ([`kluc_tmdb`]) – len vlákno procesu TV, nie skúšky
+    zverejni_tmdb: bool,
 }
 
 impl<M: MiestoS3 + Clone + Send + 'static> std::fmt::Debug for Sledovanie<M> {
@@ -394,6 +401,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
             odmietnute: 0,
             stav_tokenu: "",
             posledny_suhrn: None,
+            zverejni_tmdb: false,
+        }
+    }
+
+    /// H64: kľúč TMDB z nastavenia sa sprístupní procesu TV ([`kluc_tmdb`]) pri štarte a pri novom nastavení.
+    pub fn so_zverejnenim_tmdb(mut self) -> Self {
+        self.zverejni_tmdb = true;
+        self
+    }
+
+    fn zverejni(&self) {
+        if self.zverejni_tmdb {
+            nastav_kluc_tmdb(self.nastavenie.as_ref().and_then(|n| n.tmdb.clone()));
         }
     }
 
@@ -404,6 +424,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
             Err(e) => (self.hlas)(&format!("sledovanie pozretého: karta sa nedá prečítať ({:?})", e.kind())),
         }
         self.skontroluj_prijate();
+        self.zverejni();
     }
 
     /// Je služba nastavená (platné nastavenie s tokenom)?
@@ -463,6 +484,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> Sledovanie<M> {
             };
         }
         self.nastavenie = Some(n);
+        self.zverejni();
         (self.hlas)(&t);
         self.suhrn(true);
     }
@@ -746,6 +768,29 @@ const OPAKOVANI_ZOZNAMOV: u32 = 2;
 /// Dlhší odstup (`Retry-After`) klient nečaká – vlákno servera médií by stálo; skúsi sa pri ďalšom otvorení.
 const NAJDLHSIE_CAKANIE_ZOZNAMOV: Duration = Duration::from_secs(10);
 
+/// H64: kľúč TMDB pre proces TV – `None` = ešte nečítaný; `Some(None)` = nie je.
+static KLUC_TMDB: Mutex<Option<Option<ks::Tajne>>> = Mutex::new(None);
+
+/// H64: nastaví kľúč TMDB procesu TV (vlákno sledovania po štarte a pri novom nastavení).
+fn nastav_kluc_tmdb(k: Option<ks::Tajne>) {
+    *KLUC_TMDB.lock().unwrap_or_else(|e| e.into_inner()) = Some(k);
+}
+
+/// **H64:** kľúč TMDB vlastníka pre proces TV (služba plagátov – výber plagátu podľa jazyka); `None` = nie je
+/// (plagáty ako pred H64). Prvý raz (kým ho vlákno sledovania nesprístupnilo) sa prečíta z karty `SLEDOVANIE/` –
+/// jedno pripojenie. Nikdy do záznamu ([`ks::Tajne`] má `Debug` bez obsahu).
+pub fn kluc_tmdb() -> Option<ks::Tajne> {
+    let mut k = KLUC_TMDB.lock().unwrap_or_else(|e| e.into_inner());
+    if k.is_none() {
+        let z_karty = crate::s3::disk_karty()
+            .and_then(|d| OddielKarty::spustacieho_disku(&d).ok())
+            .and_then(|o| nastavenie_na_karte(&KartaSledovania(o)).ok().flatten())
+            .and_then(|n| n.tmdb);
+        *k = Some(z_karty);
+    }
+    k.clone().flatten()
+}
+
 /// Hlásič – rozhranie pre hostiteľa prehrávača. Nikdy neblokuje (kanál do vlákna `sledovanie`).
 #[derive(Debug, Clone)]
 pub struct Hlasic(mpsc::Sender<Prikaz>);
@@ -786,7 +831,8 @@ pub fn spusti_v_tv() -> bool {
         Box::new(klient_siete),
         Box::new(cas_siete),
         Box::new(|t: &str| println!("{t}")),
-    );
+    )
+    .so_zverejnenim_tmdb();
     match Hlasic::spusti(s) {
         Ok(h) => HLASIC.set(h).is_ok() || HLASIC.get().is_some(),
         Err(_) => false,
@@ -1126,6 +1172,52 @@ mod skusky {
         assert!(riadky.iter().any(|r| r.contains("odobraté – token zmazaný z karty")), "{riadky:?}");
         hlas(&mut s, film(8), Akcia::Start, 0.0, 1_796_472_700);
         assert!(s.s.text_suhrnu().contains("bez nastavenia 1"));
+        let _ = std::fs::remove_dir_all(s.karta.parent().unwrap().parent().unwrap());
+    }
+
+    /// **H64:** kľúč TMDB zberač → krabička: odpoveď zberača (kód KORENÍ) → súbor od procesu 1 → vlákno sledovania →
+    /// karta (sloty nastavenia) a pamäť procesu TV ([`kluc_tmdb`]); v riadkoch záznamu, súhrne ani `Debug` nie je;
+    /// odobratie ho zmaže z karty aj z pamäte procesu TV. (Jediná skúška, ktorá mení spoločný kľúč procesu.)
+    #[test]
+    fn kluc_tmdb_zo_zberaca_na_krabicku_bez_uniku() {
+        const KLUC: &str = "fedcba9876543210fedcba9876543210";
+        let mut s = skuska("tmdb", Some(1_796_472_000));
+        s.s = s.s.so_zverejnenim_tmdb();
+        let n = Nastavenie::platne(60, ADRESA, TOKEN).unwrap().s_tmdb(ks::over_kluc_tmdb(KLUC).ok());
+        let mut zberac = |z: Sprava| -> Result<Vec<u8>, String> {
+            let mam = z.pole(POLE_VERZIE).and_then(|v| v.parse().ok()).unwrap_or(0);
+            Ok(ks::odpoved_krabicke(Some(&n), mam))
+        };
+        let (_, riadok) = opytaj_sa_zberaca(&mut zberac, Sprava::nova(), &s.prijate);
+        assert_eq!(
+            riadok.as_deref(),
+            Some("sledovanie pozretého: zberač poslal nastavenie (verzia 60, platné, kľúč TMDB)")
+        );
+        s.s.start();
+        assert_eq!(kluc_tmdb().as_ref().map(ks::Tajne::odhal), Some(KLUC), "procesu TV v pamäti");
+        let na_karte = nastavenie_na_karte(&crate::s3::Priecinok(s.karta.clone())).unwrap().unwrap();
+        assert_eq!(na_karte.kluc_tmdb(), Some(KLUC));
+        let mut vypisy = s.riadky.lock().unwrap().clone();
+        vypisy.extend([
+            format!("{:?}", s.s),
+            s.s.text_suhrnu(),
+            format!("{:?}", kluc_tmdb()),
+            format!("{na_karte:?}"),
+            riadok.unwrap_or_default(),
+        ]);
+        for v in &vypisy {
+            assert!(!v.contains(KLUC) && !v.contains(TOKEN), "{v}");
+        }
+        assert!(
+            vypisy.iter().any(|v| v.contains("verzia 60, platné, kľúč TMDB – uložené na kartu")),
+            "{vypisy:?}"
+        );
+        // odobratie: kľúč preč z karty aj z pamäte procesu TV
+        s.s.pouzi(Nastavenie::odobrate(61));
+        assert!(kluc_tmdb().is_none());
+        for (c, t) in subory(&s.karta) {
+            assert!(!t.contains(KLUC), "{c}: kľúč TMDB ostal");
+        }
         let _ = std::fs::remove_dir_all(s.karta.parent().unwrap().parent().unwrap());
     }
 

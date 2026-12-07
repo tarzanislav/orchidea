@@ -17,6 +17,12 @@
 //! - **Token ani adresa služby sa nikde nevypíšu:** [`Tajne`] a [`Nastavenie`] majú `Debug` bez obsahu, chyby
 //!   rozboru sú pevné texty bez obsahu správy; do záznamu ide len [`Nastavenie::popis`] (verzia, platné/odobraté).
 //!   Meno služby sa nepíše.
+//! - **H64 – kľúč TMDB** (vlákno A, 7. 12. 2026): voliteľné pole nastavenia ([`Nastavenie::tmdb`], riadok `tmdb=`) –
+//!   vlastný bezplatný kľúč vlastníka pre API TMDB (kľúč API v3 alebo token na čítanie v4, [`over_kluc_tmdb`]).
+//!   Krabička si s ním vyberie plagát v jazyku cs/sk/en/originál (proces TV, služba plagátov). Ide **tou istou cestou**
+//!   (verzia, len vyššia verzia, šifrovaný protokol zberača); je [`Tajne`] – `Debug` ani [`Nastavenie::popis`] ho
+//!   neukážu (popis len „kľúč TMDB“). Starší zberač či krabička riadok `tmdb=` prečíta ako neznámy a vynechá. Kľúč
+//!   platí aj bez služby sledovania (stav „odobraté“ s kľúčom TMDB); **Odobrať** zmaže token aj kľúč TMDB.
 
 /// Krabička → zberač: pole `verzia` (verzia, ktorú krabička má, 0 = žiadna); odpoveď bajtmi ([`odpoved_krabicke`]).
 pub const ZIADOST: &str = "sledovanie";
@@ -28,6 +34,8 @@ pub const ZIADOST_NASTAV: &str = "sledovanie-nastav";
 pub const NAJDLHSIA_ADRESA: usize = 200;
 /// Najdlhší osobný token.
 pub const NAJDLHSI_TOKEN: usize = 1024;
+/// H64: najdlhší kľúč TMDB (token na čítanie v4 má ≈ 220 znakov).
+pub const NAJDLHSI_KLUC_TMDB: usize = 1024;
 
 /// Tajný text (adresa služby, osobný token): `Debug` nikdy neukáže obsah, `Display` nemá.
 #[derive(Clone, PartialEq, Eq)]
@@ -93,6 +101,35 @@ pub fn over_token(t: &str) -> Result<Tajne, &'static str> {
     Ok(Tajne(t.to_string()))
 }
 
+/// **H64:** kľúč TMDB, ako ho vlastník skopíruje zo stránky TMDB: **kľúč API (v3)** – 32 šestnástkových znakov,
+/// alebo **token na čítanie (v4)** – dlhý text s dvoma bodkami (JWT: písmená, číslice, `-`, `_`). Chyba je pevný text
+/// bez kľúča.
+pub fn over_kluc_tmdb(k: &str) -> Result<Tajne, &'static str> {
+    let k = k.trim();
+    if k.is_empty() {
+        return Err("kľúč TMDB je prázdny");
+    }
+    if k.len() > NAJDLHSI_KLUC_TMDB {
+        return Err("kľúč TMDB je pridlhý");
+    }
+    let v3 = k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit());
+    let v4 = k.len() >= 60
+        && k.bytes().filter(|&b| b == b'.').count() == 2
+        && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if !(v3 || v4) {
+        return Err(
+            "kľúč TMDB nemá tvar kľúča API (32 znakov) ani tokenu na čítanie (dlhý text s dvoma bodkami)",
+        );
+    }
+    Ok(Tajne(k.to_string()))
+}
+
+/// H64: kľúč TMDB je token na čítanie v4 (ide v poli `Authorization: Bearer`), inak kľúč API v3 (parameter
+/// `api_key`).
+pub fn je_token_tmdb(k: &str) -> bool {
+    k.len() > 60 && k.bytes().filter(|&b| b == b'.').count() == 2
+}
+
 /// Nová verzia nastavenia: čas teraz (s od 1970), ale vždy aspoň o 1 vyššia než predošlá (hodiny PC sa môžu
 /// vrátiť – verzia nie).
 pub fn nova_verzia(predosla: u64, teraz_s: u64) -> u64 {
@@ -113,6 +150,8 @@ pub enum Stav {
 pub struct Nastavenie {
     pub verzia: u64,
     pub stav: Stav,
+    /// **H64:** kľúč TMDB vlastníka (plagáty v jazyku cs/sk/en/originál) – voliteľný, nezávislý od služby
+    pub tmdb: Option<Tajne>,
 }
 
 impl std::fmt::Debug for Nastavenie {
@@ -131,12 +170,24 @@ impl Nastavenie {
         Ok(Nastavenie {
             verzia,
             stav: Stav::Platne { adresa: over_adresu(adresa)?, token: over_token(token)? },
+            tmdb: None,
         })
     }
 
     /// Odobratá služba (krabička token zmaže).
     pub fn odobrate(verzia: u64) -> Nastavenie {
-        Nastavenie { verzia, stav: Stav::Odobrate }
+        Nastavenie { verzia, stav: Stav::Odobrate, tmdb: None }
+    }
+
+    /// H64: s kľúčom TMDB (`None` = bez neho).
+    pub fn s_tmdb(mut self, kluc: Option<Tajne>) -> Nastavenie {
+        self.tmdb = kluc;
+        self
+    }
+
+    /// H64: kľúč TMDB, ak je – len na odoslanie API TMDB, nikdy do záznamu.
+    pub fn kluc_tmdb(&self) -> Option<&str> {
+        self.tmdb.as_ref().map(Tajne::odhal)
     }
 
     /// Adresa a token, ak je služba nastavená.
@@ -147,18 +198,18 @@ impl Nastavenie {
         }
     }
 
-    /// Popis do záznamu – len verzia a stav, nikdy adresa ani token.
+    /// Popis do záznamu – len verzia a stav, nikdy adresa ani token (H64: kľúč TMDB len slovom, či je).
     pub fn popis(&self) -> String {
         let s = match self.stav {
             Stav::Platne { .. } => "platné",
             Stav::Odobrate => "odobraté",
         };
-        format!("verzia {}, {s}", self.verzia)
+        format!("verzia {}, {s}{}", self.verzia, if self.tmdb.is_some() { ", kľúč TMDB" } else { "" })
     }
 
-    /// Zápis (riadky `kľúč=hodnota`) – do súboru nastavenia a do správy zberača.
+    /// Zápis (riadky `kľúč=hodnota`) – do súboru nastavenia a do správy zberača. H64: `tmdb=` len s kľúčom TMDB.
     pub fn do_textu(&self) -> String {
-        match &self.stav {
+        let mut t = match &self.stav {
             Stav::Platne { adresa, token } => format!(
                 "{HLAVICKA}\nverzia={}\nstav=platne\nadresa={}\ntoken={}\n",
                 self.verzia,
@@ -166,7 +217,11 @@ impl Nastavenie {
                 token.odhal()
             ),
             Stav::Odobrate => format!("{HLAVICKA}\nverzia={}\nstav=odobrate\n", self.verzia),
+        };
+        if let Some(k) = &self.tmdb {
+            t += &format!("tmdb={}\n", k.odhal());
         }
+        t
     }
 
     /// Nastavenie zo zápisu ([`Nastavenie::do_textu`]). Chyba je pevný text – obsah zápisu sa nevypíše.
@@ -181,15 +236,21 @@ impl Nastavenie {
         if verzia == 0 {
             return Err("zápis s verziou 0");
         }
-        match pole("stav").map(str::trim) {
+        // H64: kľúč TMDB je voliteľný; zlý tvar = poškodený zápis (chyba bez kľúča)
+        let tmdb = match pole("tmdb") {
+            Some(k) => Some(over_kluc_tmdb(k).map_err(|_| "zápis s neplatným kľúčom TMDB")?),
+            None => None,
+        };
+        let n = match pole("stav").map(str::trim) {
             Some("platne") => Nastavenie::platne(
                 verzia,
                 pole("adresa").ok_or("zápis bez adresy služby")?,
                 pole("token").ok_or("zápis bez tokenu")?,
-            ),
-            Some("odobrate") => Ok(Nastavenie::odobrate(verzia)),
-            _ => Err("zápis bez platného stavu"),
-        }
+            )?,
+            Some("odobrate") => Nastavenie::odobrate(verzia),
+            _ => return Err("zápis bez platného stavu"),
+        };
+        Ok(n.s_tmdb(tmdb))
     }
 }
 
@@ -282,6 +343,44 @@ mod skusky {
             "http://10.0.0.5:8080/sluzba"
         );
         assert!(over_token(&"a".repeat(NAJDLHSI_TOKEN + 1)).is_err() && over_token(" ").is_err());
+    }
+
+    /// H64: kľúč TMDB – tam a späť, `Debug` a popis bez kľúča, starší zápis bez neho, zlý tvar, kľúč bez služby.
+    #[test]
+    fn kluc_tmdb_tam_a_spat_bez_obsahu() {
+        const V3: &str = "0123456789abcdef0123456789ABCDEF";
+        let v4 = format!("eyJhbGciOiJIUzI1NiJ9.{}.podpis-_x", "e".repeat(80));
+        assert!(over_kluc_tmdb(V3).is_ok() && over_kluc_tmdb(&format!(" {v4} ")).is_ok());
+        assert!(!je_token_tmdb(V3) && je_token_tmdb(&v4));
+        for zly in
+            ["", "abc", "0123456789abcdef0123456789abcdeg", "a.b.c", "kľúč s medzerou 0123456789abcdef"]
+        {
+            let e = over_kluc_tmdb(zly).unwrap_err();
+            assert!(!e.contains("0123") && !e.contains("abc"), "{e}");
+        }
+        let n = Nastavenie::platne(9, "sluzba.example", TOKEN).unwrap().s_tmdb(over_kluc_tmdb(V3).ok());
+        assert_eq!(n.kluc_tmdb(), Some(V3));
+        let t = n.do_textu();
+        assert!(t.contains(&format!("\ntmdb={V3}\n")), "{t}");
+        assert_eq!(Nastavenie::z_textu(&t).unwrap(), n);
+        assert_eq!(n.popis(), "verzia 9, platné, kľúč TMDB");
+        for v in [format!("{n:?}"), n.popis(), format!("{:?}", n.tmdb)] {
+            assert!(!v.contains(V3) && !v.contains(TOKEN), "{v}");
+        }
+        // starší zápis bez kľúča TMDB a kľúč bez služby (odobraté)
+        let bez = Nastavenie::platne(9, "sluzba.example", TOKEN).unwrap();
+        assert_eq!(Nastavenie::z_textu(&bez.do_textu()).unwrap().tmdb, None);
+        let len_tmdb = Nastavenie::odobrate(10).s_tmdb(over_kluc_tmdb(&v4).ok());
+        assert_eq!(Nastavenie::z_textu(&len_tmdb.do_textu()).unwrap(), len_tmdb);
+        assert_eq!(len_tmdb.sluzba(), None);
+        assert_eq!(len_tmdb.popis(), "verzia 10, odobraté, kľúč TMDB");
+        // zlý kľúč v zápise: chyba bez obsahu
+        let e = Nastavenie::z_textu(&format!("{}tmdb=zly kluc\n", bez.do_textu())).unwrap_err();
+        assert!(!e.contains("zly") && !e.contains(TOKEN), "{e}");
+        // krabička s nižšou verziou dostane celé nastavenie aj s kľúčom
+        let b = odpoved_krabicke(Some(&n), 3);
+        assert_eq!(rozober_odpoved(&b).unwrap(), Prijate::Nove(n.clone()));
+        assert!(!String::from_utf8_lossy(&odpoved_krabicke(Some(&n), 9)).contains(V3));
     }
 
     #[test]

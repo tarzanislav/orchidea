@@ -2217,6 +2217,8 @@ fn zaznam_registra(
         nazov: t.nazov.clone().or_else(|| t.povodny_nazov.clone()).unwrap_or_default(),
         rok: t.rok,
         videne: dnes,
+        // H64: výber plagátu podľa jazyka a pôvodný jazyk zapisuje služba plagátov (párovanie ich nemení)
+        ..Default::default()
     })
 }
 
