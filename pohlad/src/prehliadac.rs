@@ -3612,6 +3612,7 @@ mod skusky_mierky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn mierka_2_je_ostrejsia_kopia_mierky_1() {
         let koren = fotky("dva");
         for povely in [vec![], vec![Povel::Pas, Povel::Udaje], vec![Povel::Orezat], vec![Povel::Napoveda]] {
@@ -3633,6 +3634,7 @@ mod skusky_mierky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn zasahy_mysou_v_bodoch() {
         // tie isté body rozhrania zvýraznia to isté pri mierke 1 aj 2 (lišta a pravý panel)
         let koren = fotky("mys");
@@ -3656,6 +3658,7 @@ mod skusky_mierky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn sto_percent_je_pixel_na_bod_fotky() {
         let koren = fotky("sto");
         let mut p = prehliadac(&koren, (1000, 700), 2.0);
@@ -3686,6 +3689,7 @@ mod skusky_mierky {
     }
 
     #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
     fn zlomkova_mierka_a_neparne_rozmery() {
         let koren = fotky("zlomok");
         for m in [1.25f32, 1.5, 1.75, 3.0] {
