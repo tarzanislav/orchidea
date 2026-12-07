@@ -420,34 +420,20 @@ fn teplota_maticou(r: &mut Obraz, k: usize, m: &M3, krivky: &[orchidea_farba::Pr
     };
     match &mut r.vzorky {
         Vzorky::U8(d) => {
-            let lin: Vec<Vec<f64>> = krivky
-                .iter()
-                .map(|p| (0..256).map(|i| p.do_linearneho(i as f64 / 255.0)).collect())
-                .collect();
-            // prahy: výsledok v je počet prahov lineárneho svetla (v − ½) / 255 … pod hodnotou – to isté ako
-            // round(krivka⁻¹(c) · 255) pri rastúcej krivke, bez mocniny po každom bode (chladný systém); krivka, ktorá
-            // nerastie (poškodená tabuľka ICC), sa počíta priamo
-            let prahy: Vec<Vec<f64>> = krivky
-                .iter()
-                .map(|p| (0..255).map(|j| p.do_linearneho((j as f64 + 0.5) / 255.0)).collect())
-                .collect();
-            let rastie: Vec<bool> = prahy.iter().map(|t| t.windows(2).all(|w| w[0] <= w[1])).collect();
+            let kk = krivky.each_ref().map(|p| KrivkaKanala::nova(p, 255));
             for p in d.chunks_exact_mut(k) {
-                let c = nasob([lin[0][p[0] as usize], lin[1][p[1] as usize], lin[2][p[2] as usize]]);
+                let c = nasob([0, 1, 2].map(|i| kk[i].lin[p[i] as usize]));
                 for i in 0..3 {
-                    p[i] = if rastie[i] {
-                        prahy[i].partition_point(|&t| t <= c[i]) as u8
-                    } else {
-                        (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8
-                    };
+                    p[i] = kk[i].kod(c[i]) as u8;
                 }
             }
         }
         Vzorky::U16(d) => {
+            let kk = krivky.each_ref().map(|p| KrivkaKanala::nova(p, 65535));
             for p in d.chunks_exact_mut(k) {
-                let c = nasob([0, 1, 2].map(|i| krivky[i].do_linearneho(p[i] as f64 / 65535.0)));
+                let c = nasob([0, 1, 2].map(|i| kk[i].lin[p[i] as usize]));
                 for i in 0..3 {
-                    p[i] = (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 65535.0).round() as u16;
+                    p[i] = kk[i].kod(c[i]) as u16;
                 }
             }
         }
@@ -462,6 +448,40 @@ fn teplota_maticou(r: &mut Obraz, k: usize, m: &M3, krivky: &[orchidea_farba::Pr
                     p[i] = if lin[i] { c[i] as f32 } else { krivky[i].z_linearneho(c[i].max(0.0)) as f32 };
                 }
             }
+        }
+    }
+}
+
+/// Krivka kanála pre celočíselné vzorky 0–`max`: dekódovanie tabuľkou; pri 8 bitoch kódovanie prahmi – výsledok v je
+/// počet prahov lineárneho svetla krivka((v − ½) / max) pod hodnotou, to isté ako round(krivka⁻¹(c) · max) pri rastúcej
+/// krivke, bez mocniny po každom bode (chladný systém). Pri 16 bitoch a pri krivke, ktorá nerastie (poškodená tabuľka
+/// ICC), sa kóduje priamo – prahy 16 bitov by na zlome krivky ICC (sRGB pri 0,04045) dali v ojedinelých bodoch o 1 viac.
+struct KrivkaKanala<'a> {
+    krivka: &'a orchidea_farba::Prenos,
+    max: f64,
+    lin: Vec<f64>,
+    prahy: Vec<f64>,
+    rastie: bool,
+}
+
+impl<'a> KrivkaKanala<'a> {
+    fn nova(krivka: &'a orchidea_farba::Prenos, max: u32) -> Self {
+        let m = max as f64;
+        let lin = (0..=max).map(|i| krivka.do_linearneho(i as f64 / m)).collect();
+        let prahy: Vec<f64> = if max <= 255 {
+            (0..max).map(|j| krivka.do_linearneho((j as f64 + 0.5) / m)).collect()
+        } else {
+            Vec::new()
+        };
+        let rastie = !prahy.is_empty() && prahy.windows(2).all(|w| w[0] <= w[1]);
+        KrivkaKanala { krivka, max: m, lin, prahy, rastie }
+    }
+
+    fn kod(&self, c: f64) -> u32 {
+        if self.rastie {
+            self.prahy.partition_point(|&t| t <= c) as u32
+        } else {
+            (self.krivka.z_linearneho(c.clamp(0.0, 1.0)) * self.max).round() as u32
         }
     }
 }
