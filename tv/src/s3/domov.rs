@@ -167,6 +167,7 @@ impl DomovS3 {
         let (popis, text) = (st.popis.velkost, st.text.velkost);
         let mut y = TV_OKRAJ_Y + st.nadpis.velkost + r(40.0);
         let mut rady = Vec::new();
+        let plagat_w = crate::s3::kniznica::sirka_karty_kniznice(&st, lavy);
         let nadpis_radu = |b: &Blok| b.nazov.clone().filter(|n| !n.trim().is_empty());
         // rady, ktoré zostaví KLÍČ, keď sa bloky servera nespárujú (id `orchidea:…` – F 7456956623): nadpis
         // z katalógu textov
@@ -188,8 +189,15 @@ impl DomovS3 {
             let na_sirku = polozky
                 .iter()
                 .all(|id| self.domov.polozky.get(id).is_some_and(|p| p.druh == DruhPolozky::Diel));
-            // kompaktné karty (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno; väčšie písmo zväčší všetko)
-            let (kw, kh) = if na_sirku { (r(240.0), r(135.0)) } else { (r(150.0), r(225.0)) };
+            // kompaktné karty (zásada vlastníka 6. 12. 16:46 – plocha využitá naplno; väčšie písmo zväčší všetko);
+            // plagáty v šírke karty knižnice pri tom istom ľavom okraji (H60 – jeden plagát pre domov, knižnicu
+            // aj Moje zoznamy, kreslený 1 : 1), 2 : 3 ako v knižnici
+            let (kw, kh) = if na_sirku {
+                (r(240.0), r(135.0))
+            } else {
+                let kw = plagat_w;
+                (kw, (kw * 1.5).floor())
+            };
             if nazov.is_some() || kluc_nazvu.is_some() {
                 *y += text + r(24.0);
             }

@@ -208,6 +208,27 @@ pub(crate) fn mriezka_plagatov(st: &StupnicaTv, mriezka: Obdlznik) -> (usize, f3
     (stlpcov, karta_w, karta_h, rad_h)
 }
 
+/// Hlavička knižnice (záložky, triedenie): `(y, výška)` – spoločné pre rozloženie a [`sirka_karty_kniznice`].
+fn hlavicka(st: &StupnicaTv) -> (f32, f32) {
+    let r = |b: f32| st.rozmer(b);
+    (TV_OKRAJ_Y, r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0)))
+}
+
+/// Mriežka plagátov knižnice bez klávesnice (Filmy, Seriály, tituly Mojich zoznamov) od ľavého okraja `x0`
+/// a hornej hrany `hore`; vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.).
+fn obdlznik_mriezky(st: &StupnicaTv, x0: f32, hore: f32) -> Obdlznik {
+    let dole = H - TV_OKRAJ_Y;
+    Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0 - st.rozmer(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore)
+}
+
+/// H60 (A 7484329507): šírka karty plagátu knižnice (Filmy, Seriály, Moje zoznamy) pri ľavom okraji `lavy` (za
+/// menu). Domov S3 má karty plagátov v tejto šírke – ten istý titul na domove, v knižnici aj v Mojich zoznamoch
+/// má plagát v jednej šírke: pamäť plagátov hostiteľa ho má presne (bez zmenšenia či zväčšenia) a kreslí sa 1 : 1.
+pub(crate) fn sirka_karty_kniznice(st: &StupnicaTv, lavy: f32) -> f32 {
+    let (y, h) = hlavicka(st);
+    mriezka_plagatov(st, obdlznik_mriezky(st, lavy, y + h + st.rozmer(32.0))).1
+}
+
 pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
     st.rozmer(18.0)
 }
@@ -361,8 +382,7 @@ impl KniznicaS3 {
     fn rozloz(&mut self) {
         let st = self.stupnica;
         let r = |b: f32| st.rozmer(b);
-        let hlavicka_y = TV_OKRAJ_Y;
-        let hlavicka_h = r(64.0).max(st.text.velkost * (1.0 - 2.0 * DOLE) + r(16.0));
+        let (hlavicka_y, hlavicka_h) = hlavicka(&st);
         let mut hore = hlavicka_y + hlavicka_h + r(32.0);
         let dole = H - TV_OKRAJ_Y;
         let (pole, klaves, klaves_mg, klaves_odstup, x0) = if self.zalozka == Zalozka::Hladat {
@@ -389,9 +409,7 @@ impl KniznicaS3 {
         } else {
             (Obdlznik::novy(0.0, 0.0, 0.0, 0.0), (0.0, 0.0), 0.0, 0.0, self.lavy)
         };
-        // vpravo miesto na posuvník (náznak, že zoznam pokračuje – vlastník 5. 12.)
-        let mriezka =
-            Obdlznik::novy(x0, hore, W - TV_OKRAJ_X - x0 - r(prvky_tv::SIRKA_POSUVNIKA + 16.0), dole - hore);
+        let mriezka = obdlznik_mriezky(&st, x0, hore);
         let (stlpcov, karta_w, karta_h, rad_h) = mriezka_plagatov(&st, mriezka);
         self.roz = Rozlozenie {
             hlavicka_y,
