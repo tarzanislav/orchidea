@@ -186,6 +186,9 @@ fn main() {
     if argumenty.iter().any(|a| a == "--internet") {
         std::process::exit(internet::skuska(&argumenty));
     }
+    // H55: všetky procesy KLÍČA (proces 1, Domov, prehrávač, pomocníci) prekladajú mená vlastným prekladačom
+    // a delia sa o preklady cez spoločnú pamäť v /run (len nastavenie – nič sa neprekladá vopred)
+    internet::zapni_vlastny_preklad();
     // vlákno F (R400, R408): pomocné procesy hybridu (spúšťa ich KLÍČ sám cez /proc/self/exe) a skúška
     // `klic --hybrid …` – len ako prvý argument
     match argumenty.get(1).map(String::as_str) {

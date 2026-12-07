@@ -152,18 +152,50 @@ fn kabel(meno: &str) -> bool {
 }
 
 /// `/etc/resolv.conf` v systéme v pamäti: servery DNS z prenájmu pre programy, ktoré prekladajú mená cez knižnicu C
-/// (server zberača meraní – sťahovanie vydaní z GitHubu, A11; hybridný obraz si ho preberie). Chyba sa len oznámi.
+/// (server zberača meraní – sťahovanie vydaní z GitHubu, A11; hybridný obraz si ho preberie) a pre vlastný
+/// prekladač procesov KLÍČA (H55, [`zapni_vlastny_preklad`]). Chyba sa len oznámi.
 fn zapis_resolv(dns: &[std::net::Ipv4Addr]) {
     // len ako proces 1 (krabička): skúška R268 v CI beží v sieťovom priestore so súborovým systémom behúňa – zápis
     // tam prepísal /etc/resolv.conf behúňa a ďalšie kroky stratili preklad mien (beh 29a7bc0, úloha visela 66 min)
     if dns.is_empty() || std::process::id() != 1 {
         return;
     }
-    let text: String = dns.iter().map(|a| format!("nameserver {a}\n")).collect();
     let _ = std::fs::create_dir_all("/etc");
-    if let Err(e) = std::fs::write("/etc/resolv.conf", text) {
+    if let Err(e) = std::fs::write(RESOLV, text_resolv(dns)) {
         crate::linux::hlas(&format!("internet (R268): /etc/resolv.conf sa nedá zapísať ({e})"));
     }
+}
+
+/// Súbor so servermi DNS pre knižnicu C a vlastný prekladač.
+const RESOLV: &str = "/etc/resolv.conf";
+
+/// H55: voľby knižnice C. V musl je `timeout` **celé** čakanie a `attempts` počet poslaní v ňom
+/// (`res_msend.c`: `retry_interval = timeout / attempts`): otázka sa pošle znova každých 0,67 s a po 2 s je koniec
+/// (predvolené 5 s a 2 poslania – stratený paket znamenal 2,5 s čakania alebo `EAI_AGAIN` po 5 s). V glibc je
+/// `timeout` čakanie na jeden server a `attempts` počet kôl.
+const VOLBY_RESOLV: &str = "options timeout:2 attempts:3";
+
+/// Text `/etc/resolv.conf`: servery z prenájmu a voľby knižnice C.
+fn text_resolv(dns: &[std::net::Ipv4Addr]) -> String {
+    let mut t: String = dns.iter().map(|a| format!("nameserver {a}\n")).collect();
+    t.push_str(VOLBY_RESOLV);
+    t.push('\n');
+    t
+}
+
+/// H55: spoločná pamäť prekladov mien procesov KLÍČA (tmpfs; súbor 0600 – len root; mená a adresy nikdy do záznamu).
+pub const PAMAT_PREKLADOV: &str = "/run/sklenik/dns";
+
+/// H55: každý proces KLÍČA (proces 1, Domov `--tv`, prehrávač `--prehraj`) prekladá mená v
+/// `orchidea_siet::http::preloz_systemom` vlastným prekladačom (záznam A, TTL, opakovanie po 1 s a 2 s) so servermi
+/// z `/etc/resolv.conf` (zapisuje ho proces 1 z prenájmu) a knižnicou C až pri jeho neúspechu; preklady si procesy
+/// odovzdávajú cez [`PAMAT_PREKLADOV`]. Nič sa neprekladá vopred – len nastavenie.
+pub fn zapni_vlastny_preklad() {
+    orchidea_siet::preklad::zapni(orchidea_siet::preklad::Nastavenie {
+        resolv: RESOLV.into(),
+        port: dns::PORT,
+        spolocna_pamat: Some(PAMAT_PREKLADOV.into()),
+    });
 }
 
 /// Je rozhranie vypnuté (bez príznaku IFF_UP)? Tak uspáva čip siete správca systému (R191) – na rozdiel od
@@ -856,6 +888,18 @@ mod testy {
             t1: None,
             t2: None,
         }
+    }
+
+    /// H55: `/etc/resolv.conf` so servermi z prenájmu a voľbami knižnice C; vlastný prekladač z neho číta servery.
+    #[test]
+    fn resolv_conf_s_volbami() {
+        let t = text_resolv(&[Ipv4Addr::new(192, 168, 1, 1), Ipv4Addr::new(10, 0, 0, 2)]);
+        assert_eq!(t, "nameserver 192.168.1.1\nnameserver 10.0.0.2\noptions timeout:2 attempts:3\n");
+        let servery = orchidea_siet::preklad::servery_z_resolv(&t, dns::PORT);
+        assert_eq!(
+            servery,
+            [SocketAddr::from(([192, 168, 1, 1], 53)), SocketAddr::from(([10, 0, 0, 2], 53))]
+        );
     }
 
     #[test]

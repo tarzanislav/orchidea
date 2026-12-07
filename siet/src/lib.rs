@@ -16,7 +16,8 @@
 //! | [`x509`] | overenie servera: certifikáty X.509, reťaz k autorite, meno | RFC 5280, RFC 9525, X.690 |
 //! | [`korene`] | dôveryhodné koreňové autority (zoznam Mozilla CA ako dáta) | – |
 //! | [`http`] | sťahovanie prúdom (zoznamy staníc, súbory, živé prúdy) – rozhranie R7; HTTPS až s A12 | RFC 9112, RFC 9110, RFC 3986 |
-//! | [`odolnost`] | H52: spoločná pamäť prekladov procesu, posledná známa adresa, opakovanie po dočasnej chybe | RFC 1035, RFC 2308, RFC 8767 |
+//! | [`odolnost`] | H52: spoločná pamäť prekladov procesu, posledná známa adresa, opakovanie po dočasnej chybe; H55: pamäť spoločná pre procesy (tmpfs) | RFC 1035, RFC 2308, RFC 8767 |
+//! | [`preklad`] | H55: vlastný prekladač v procesoch správcu systému (A cez UDP, TTL, opakovanie, striedanie serverov), záloha knižnica C | RFC 1035, RFC 1536, RFC 5452, RFC 8767 |
 //!
 //! **Chladný systém:** nič sa neopakuje naprázdno – automat DHCP povie volajúcemu, kedy ho má zobudiť
 //! ([`dhcp::Klient::kedy`]), a medzi tým nič nebeží; pri platnom prenájme je to až čas obnovy (T1, bežne
@@ -28,6 +29,7 @@ pub mod dns_sprostredkovatel;
 pub mod http;
 pub mod korene;
 pub mod odolnost;
+pub mod preklad;
 pub mod sntp;
 pub mod tls;
 pub mod x509;

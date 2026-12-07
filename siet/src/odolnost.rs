@@ -20,9 +20,26 @@
 //! - **Počítadlá** ([`pocitadla`]): opakovania (DNS aj vyššie vrstvy – HTTP, segmenty HLS – cez
 //!   [`zapocitaj_opakovanie`]), odpovede z pamäte, zastarané odpovede a zlyhania. Len čísla – **nikdy mená
 //!   serverov ani adresy** (do záznamu ide riadok `FILM_SIET`).
+//!
+//! **H55** (7. 12. 2026):
+//! - Pokus o preklad vracia aj **TTL** ([`preloz_odolne_ttl`]) – vlastný prekladač ([`crate::preklad`]) ho pozná
+//!   zo záznamu A (RFC 1035 3.2.1), knižnica C nie (vtedy ako doteraz [`NAJKRATSIE_TTL`]). Pokus sa dozvie, či je
+//!   známa posledná adresa – vtedy čaká na server DNS kratšie (RFC 8767 5, „client response timer“ 1,8 s).
+//! - **Spoločná pamäť procesov** (súbor v tmpfs, napr. `/run/sklenik/dns`, ak ju proces zapol –
+//!   [`crate::preklad::zapni`]): úspešný preklad sa zapíše (meno → adresy, kedy preložené, dokedy platí) atomicky
+//!   (dočasný súbor a premenovanie), práva 0600. Keď proces nemá platný preklad (po štarte, po uplynutí TTL),
+//!   najprv sa pozrie do súboru – prehrávač (samostatný proces) tak dostane adresu servera IPTV a S3, ktorú
+//!   preložil proces Domova, bez otázky na server DNS; ak už neplatí, je aspoň poslednou známou adresou (RFC 8767).
+//!   Neexistujúce meno sa zo súboru vymaže. Poškodený súbor sa ignoruje (prepíše ho ďalší úspešný preklad).
+//!   Časy sú v ms hodín od štartu jadra (`/proc/uptime` – nastavenie času zo siete ich nemení; tmpfs sa pri štarte
+//!   vyprázdni), inde v čase UNIX. Súbor obsahuje mená a adresy – **nikdy nejde do záznamu**.
+//! - Počítadlá rozlišujú **vlastný prekladač** a **knižnicu C** (`dns_vlastny`, `dns_c`) a preklady prevzaté zo
+//!   spoločnej pamäte (`dns_spolocne`).
 
 use std::io;
+use std::io::{Read as _, Write as _};
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -42,6 +59,11 @@ pub const ZNOVA_PO: Duration = Duration::from_secs(30);
 pub const ODSTUPY: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(1000)];
 /// Najviac mien v pamäti – krabička sa pýta na pár serverov; potom sa vyhodí najdlhšie neúspešné.
 pub const NAJVIAC_MIEN: usize = 32;
+
+/// TTL úspešného prekladu orezané na [`NAJKRATSIE_TTL`] až [`NAJDLHSIE_TTL`] (`None` = nevedno – najkratšie).
+fn orez_ttl(ttl: Option<Duration>) -> Duration {
+    ttl.unwrap_or(NAJKRATSIE_TTL).clamp(NAJKRATSIE_TTL, NAJDLHSIE_TTL)
+}
 
 #[derive(Debug, Clone)]
 struct Zaznam {
@@ -105,15 +127,32 @@ impl PamatPrekladov {
         if adresy.is_empty() {
             return;
         }
+        let ttl = orez_ttl(ttl);
+        self.vloz(Zaznam { meno: kluc(meno), adresy, platne_do: teraz + ttl, uspech: teraz, znova_od: None });
+    }
+
+    /// H55: preklad z iného procesu (spoločná pamäť) – prevezme sa, len ak je aspoň o 1 s novší ako vlastný
+    /// (vlastný zápis prečítaný späť nič nezmení). `uspech` = kedy bol preložený, `platne_do` = koniec TTL.
+    pub fn prevezmi(&mut self, meno: &str, adresy: Vec<IpAddr>, uspech: Instant, platne_do: Instant) -> bool {
         let k = kluc(meno);
-        let ttl = ttl.unwrap_or(NAJKRATSIE_TTL).clamp(NAJKRATSIE_TTL, NAJDLHSIE_TTL);
-        self.zaznamy.retain(|z| z.meno != k);
+        if adresy.is_empty()
+            || self.zaznamy.iter().any(|z| z.meno == k && uspech <= z.uspech + Duration::from_secs(1))
+        {
+            return false;
+        }
+        self.vloz(Zaznam { meno: k, adresy, platne_do, uspech, znova_od: None });
+        true
+    }
+
+    /// Nový záznam mena (starý sa nahradí); v plnej pamäti sa vyhodí najdlhšie neúspešné meno.
+    fn vloz(&mut self, z: Zaznam) {
+        self.zaznamy.retain(|x| x.meno != z.meno);
         if self.zaznamy.len() >= NAJVIAC_MIEN
             && let Some(i) = self.zaznamy.iter().enumerate().min_by_key(|(_, z)| z.uspech).map(|(i, _)| i)
         {
             self.zaznamy.swap_remove(i);
         }
-        self.zaznamy.push(Zaznam { meno: k, adresy, platne_do: teraz + ttl, uspech: teraz, znova_od: None });
+        self.zaznamy.push(z);
     }
 
     /// Dočasné zlyhanie nového prekladu: posledná známa adresa ostáva, nový pokus až o [`ZNOVA_PO`].
@@ -138,6 +177,10 @@ struct Pocitadla {
     z_pamate: AtomicU64,
     zastarane: AtomicU64,
     chyb: AtomicU64,
+    // H55
+    vlastny: AtomicU64,
+    c: AtomicU64,
+    spolocne: AtomicU64,
 }
 
 impl Pocitadla {
@@ -147,6 +190,9 @@ impl Pocitadla {
             z_pamate: AtomicU64::new(0),
             zastarane: AtomicU64::new(0),
             chyb: AtomicU64::new(0),
+            vlastny: AtomicU64::new(0),
+            c: AtomicU64::new(0),
+            spolocne: AtomicU64::new(0),
         }
     }
 
@@ -156,6 +202,9 @@ impl Pocitadla {
             dns_z_pamate: self.z_pamate.load(Ordering::Relaxed),
             dns_zastarane: self.zastarane.load(Ordering::Relaxed),
             dns_chyb: self.chyb.load(Ordering::Relaxed),
+            dns_vlastny: self.vlastny.load(Ordering::Relaxed),
+            dns_c: self.c.load(Ordering::Relaxed),
+            dns_spolocne: self.spolocne.load(Ordering::Relaxed),
         }
     }
 }
@@ -171,6 +220,12 @@ pub struct StavSiete {
     pub dns_zastarane: u64,
     /// preklady, ktoré zlyhali aj po opakovaní (bez známej adresy) alebo trvalo
     pub dns_chyb: u64,
+    /// H55: preklady (odpovede servera DNS) vlastným prekladačom ([`crate::preklad`])
+    pub dns_vlastny: u64,
+    /// H55: preklady knižnicou C (mimo správcu systému vždy; v KLÍČI až po neúspechu vlastného) a mDNS
+    pub dns_c: u64,
+    /// H55: platné preklady prevzaté zo spoločnej pamäte procesov (napr. prehrávač od procesu Domova)
+    pub dns_spolocne: u64,
 }
 
 impl StavSiete {
@@ -181,6 +236,9 @@ impl StavSiete {
             dns_z_pamate: self.dns_z_pamate.saturating_sub(zaciatok.dns_z_pamate),
             dns_zastarane: self.dns_zastarane.saturating_sub(zaciatok.dns_zastarane),
             dns_chyb: self.dns_chyb.saturating_sub(zaciatok.dns_chyb),
+            dns_vlastny: self.dns_vlastny.saturating_sub(zaciatok.dns_vlastny),
+            dns_c: self.dns_c.saturating_sub(zaciatok.dns_c),
+            dns_spolocne: self.dns_spolocne.saturating_sub(zaciatok.dns_spolocne),
         }
     }
 }
@@ -198,37 +256,96 @@ pub fn zapocitaj_opakovanie() {
     POCITADLA.opakovani.fetch_add(1, Ordering::Relaxed);
 }
 
+/// H55: meno preložil vlastný prekladač ([`crate::preklad`]).
+pub(crate) fn zapocitaj_vlastny() {
+    POCITADLA.vlastny.fetch_add(1, Ordering::Relaxed);
+}
+
+/// H55: meno preložila knižnica C (alebo mDNS).
+pub(crate) fn zapocitaj_c() {
+    POCITADLA.c.fetch_add(1, Ordering::Relaxed);
+}
+
 fn zamkni(p: &Mutex<PamatPrekladov>) -> MutexGuard<'_, PamatPrekladov> {
     p.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// H55: výsledok jedného pokusu prekladu – adresy a TTL (`None` = nevedno, napr. knižnica C).
+pub type Preklad = (Vec<IpAddr>, Option<Duration>);
+
 /// **Preklad cez spoločnú pamäť procesu** s opakovaním a poslednou známou adresou (pravidlá v hlavičke modulu).
 /// `preloz` = jeden pokus (knižnica C, vlastné DNS), `docasna` = či je chyba dočasná (inak trvalá – hneď von).
-/// Číselná adresa sa vráti bez pamäte.
+/// Číselná adresa sa vráti bez pamäte. Úspech platí [`NAJKRATSIE_TTL`] (pokus TTL nevracia – [`preloz_odolne_ttl`]).
 pub fn preloz_odolne<E>(
     meno: &str,
     preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, E>,
     docasna: &dyn Fn(&E) -> bool,
 ) -> Result<Vec<IpAddr>, E> {
+    preloz_odolne_ttl(meno, &mut |m: &str, _| preloz(m).map(|a| (a, None)), docasna)
+}
+
+/// H55: ako [`preloz_odolne`], ale pokus `preloz(meno, zalozne)` vracia aj TTL a `zalozne` mu povie, že je
+/// známa posledná adresa (má čakať na server kratšie – RFC 8767 5). Ak proces zapol spoločnú pamäť
+/// ([`crate::preklad::zapni`]), preklady sa delia s ostatnými procesmi (hlavička modulu).
+pub fn preloz_odolne_ttl<E>(
+    meno: &str,
+    preloz: &mut dyn FnMut(&str, bool) -> Result<Preklad, E>,
+    docasna: &dyn Fn(&E) -> bool,
+) -> Result<Vec<IpAddr>, E> {
     if let Ok(a) = meno.trim().parse::<IpAddr>() {
         return Ok(vec![a]);
     }
-    preloz_v(&PAMAT, &POCITADLA, meno, preloz, docasna, &Instant::now, &std::thread::sleep)
+    let spolocna = crate::preklad::spolocna_pamat();
+    preloz_v(
+        &PAMAT,
+        &POCITADLA,
+        spolocna.as_deref(),
+        meno,
+        preloz,
+        docasna,
+        &Instant::now,
+        &std::thread::sleep,
+    )
 }
 
+/// H55: preklad zo spoločnej pamäte (platný alebo posledná známa adresa) prevezme do pamäte procesu, ak je novší;
+/// vráti, či niečo prevzal.
+fn zo_spolocnej(pamat: &Mutex<PamatPrekladov>, cesta: &Path, meno: &str, teraz: Instant) -> bool {
+    // súbor sa číta bez zámku pamäte procesu
+    let Some((adresy, uspech, platne_do)) = spolocny_zaznam(cesta, meno, teraz) else { return false };
+    zamkni(pamat).prevezmi(meno, adresy, uspech, platne_do)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn preloz_v<E>(
     pamat: &Mutex<PamatPrekladov>,
     poc: &Pocitadla,
+    spolocna: Option<&Path>,
     meno: &str,
-    preloz: &mut dyn FnMut(&str) -> Result<Vec<IpAddr>, E>,
+    preloz: &mut dyn FnMut(&str, bool) -> Result<Preklad, E>,
     docasna: &dyn Fn(&E) -> bool,
     hodiny: &dyn Fn() -> Instant,
     spi: &dyn Fn(Duration),
 ) -> Result<Vec<IpAddr>, E> {
     // zámok sa nedrží počas prekladu (môže trvať sekundy) – iné vlákna medzitým berú z pamäte
-    let zalozne = match zamkni(pamat).najdi(meno, hodiny()) {
+    let mut najdene = zamkni(pamat).najdi(meno, hodiny());
+    // H55: bez platného prekladu v procese (po štarte procesu, po uplynutí TTL) najprv spoločná pamäť procesov;
+    // počas čakania po nedávnom zlyhaní (skusit = false) nie – vtedy posledná známa adresa bez ďalšej práce
+    let mut zo_suboru = false;
+    if let Some(cesta) = spolocna
+        && matches!(najdene, Najdene::Nic | Najdene::Zastarane { skusit: true, .. })
+        && zo_spolocnej(pamat, cesta, meno, hodiny())
+    {
+        najdene = zamkni(pamat).najdi(meno, hodiny());
+        zo_suboru = true;
+    }
+    let zalozne = match najdene {
         Najdene::Platne(a) => {
-            poc.z_pamate.fetch_add(1, Ordering::Relaxed);
+            if zo_suboru {
+                poc.spolocne.fetch_add(1, Ordering::Relaxed);
+            } else {
+                poc.z_pamate.fetch_add(1, Ordering::Relaxed);
+            }
             return Ok(a);
         }
         Najdene::Zastarane { adresy, skusit: false } => {
@@ -240,13 +357,20 @@ fn preloz_v<E>(
     };
     let mut odstupy = ODSTUPY.iter();
     loop {
-        match preloz(meno) {
-            Ok(a) => {
-                zamkni(pamat).uloz(meno, a.clone(), None, hodiny());
+        match preloz(meno, zalozne.is_some()) {
+            Ok((a, ttl)) => {
+                let ttl = orez_ttl(ttl);
+                zamkni(pamat).uloz(meno, a.clone(), Some(ttl), hodiny());
+                if let Some(cesta) = spolocna {
+                    uloz_spolocne(cesta, meno, &a, ttl);
+                }
                 return Ok(a);
             }
             Err(e) if !docasna(&e) => {
                 zamkni(pamat).zabudni(meno);
+                if let Some(cesta) = spolocna {
+                    zabudni_spolocne(cesta, meno);
+                }
                 poc.chyb.fetch_add(1, Ordering::Relaxed);
                 return Err(e);
             }
@@ -263,14 +387,203 @@ fn preloz_v<E>(
                 };
                 poc.opakovani.fetch_add(1, Ordering::Relaxed);
                 spi(odstup);
-                // medzitým ho mohlo preložiť iné vlákno
+                // medzitým ho mohlo preložiť iné vlákno (H55: alebo iný proces – spoločná pamäť)
                 if let Najdene::Platne(a) = zamkni(pamat).najdi(meno, hodiny()) {
                     poc.z_pamate.fetch_add(1, Ordering::Relaxed);
+                    return Ok(a);
+                }
+                if let Some(cesta) = spolocna
+                    && zo_spolocnej(pamat, cesta, meno, hodiny())
+                    && let Najdene::Platne(a) = zamkni(pamat).najdi(meno, hodiny())
+                {
+                    poc.spolocne.fetch_add(1, Ordering::Relaxed);
                     return Ok(a);
                 }
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H55: spoločná pamäť prekladov procesov (súbor v tmpfs)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Prvý riadok súboru spoločnej pamäte (tvar a verzia). Ďalšie riadky:
+/// `<meno> <preložené_ms> <platí_do_ms> <adresa>[,<adresa>…]` – meno malými písmenami (RFC 4343), časy v ms
+/// hodín systému ([`hodiny_systemu`]).
+const HLAVICKA_SPOLOCNEJ: &str = "orchidea-dns 1";
+/// Najväčší súbor spoločnej pamäte – väčší je poškodený.
+const NAJVIAC_BAJTOV_SPOLOCNEJ: u64 = 16 * 1024;
+/// Najviac adries jedného mena v spoločnej pamäti.
+const NAJVIAC_ADRIES: usize = 16;
+/// Záznam „z budúcnosti“ o viac (iné hodiny, poškodenie) sa nepoužije.
+const TOLERANCIA_HODIN_MS: u64 = 1000;
+
+/// Záznam spoločnej pamäte (časy v ms hodín systému).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spolocny {
+    meno: String,
+    uspech_ms: u64,
+    platne_do_ms: u64,
+    adresy: Vec<IpAddr>,
+}
+
+/// Hodiny spoločné pre všetky procesy, v ms: Linux – čas od štartu jadra (`/proc/uptime`; nastavenie času zo
+/// siete ich nemení a súbor v tmpfs po reštarte nezostane), inde čas UNIX. `None` = hodiny nedostupné (bez
+/// spoločnej pamäte).
+fn hodiny_systemu() -> Option<u64> {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        ms_z_uptime(&std::fs::read_to_string("/proc/uptime").ok()?)
+    } else {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64)
+    }
+}
+
+/// Prvé číslo `/proc/uptime` („12345.67 …“, sekundy) v ms.
+fn ms_z_uptime(t: &str) -> Option<u64> {
+    let s = t.split_whitespace().next()?;
+    let (cele, zlomok) = s.split_once('.').unwrap_or((s, ""));
+    let mut ms = cele.parse::<u64>().ok()?.checked_mul(1000)?;
+    for (i, c) in zlomok.bytes().take(3).enumerate() {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        ms += u64::from(c - b'0') * [100, 10, 1][i];
+    }
+    Some(ms)
+}
+
+/// Rozoberie súbor spoločnej pamäte; `None` = poškodený (zlá hlavička, meno, adresa, čas, priveľa záznamov).
+fn rozober_spolocnu(t: &str) -> Option<Vec<Spolocny>> {
+    let mut riadky = t.lines();
+    if riadky.next()? != HLAVICKA_SPOLOCNEJ {
+        return None;
+    }
+    let mut v = Vec::new();
+    for r in riadky {
+        let c: Vec<&str> = r.split(' ').collect();
+        let [meno, uspech, platne_do, adresy] = c[..] else { return None };
+        if crate::dns::normalizuj(meno).ok()? != meno {
+            return None;
+        }
+        let (uspech_ms, platne_do_ms) = (uspech.parse::<u64>().ok()?, platne_do.parse::<u64>().ok()?);
+        if platne_do_ms < uspech_ms || platne_do_ms - uspech_ms > NAJDLHSIE_TTL.as_millis() as u64 {
+            return None;
+        }
+        let adresy: Vec<IpAddr> = adresy.split(',').map(|a| a.parse().ok()).collect::<Option<_>>()?;
+        if adresy.is_empty() || adresy.len() > NAJVIAC_ADRIES || v.len() >= NAJVIAC_MIEN {
+            return None;
+        }
+        v.push(Spolocny { meno: meno.to_string(), uspech_ms, platne_do_ms, adresy });
+    }
+    Some(v)
+}
+
+fn zostav_spolocnu(zaznamy: &[Spolocny]) -> String {
+    let mut t = format!("{HLAVICKA_SPOLOCNEJ}\n");
+    for z in zaznamy {
+        let adresy: Vec<String> = z.adresy.iter().map(IpAddr::to_string).collect();
+        t.push_str(&format!("{} {} {} {}\n", z.meno, z.uspech_ms, z.platne_do_ms, adresy.join(",")));
+    }
+    t
+}
+
+/// Záznamy spoločnej pamäte; chýbajúci, poškodený, priveľký alebo cudzím zapisovateľný súbor = prázdna pamäť.
+fn precitaj_spolocnu(cesta: &Path) -> Vec<Spolocny> {
+    let Ok(f) = std::fs::File::open(cesta) else { return Vec::new() };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // zapisovať doň smie len vlastník (0600) – iný súbor sa nepoužije
+        if f.metadata().map_or(true, |m| !m.is_file() || m.permissions().mode() & 0o022 != 0) {
+            return Vec::new();
+        }
+    }
+    let mut t = String::new();
+    if f.take(NAJVIAC_BAJTOV_SPOLOCNEJ + 1).read_to_string(&mut t).is_err()
+        || t.len() as u64 > NAJVIAC_BAJTOV_SPOLOCNEJ
+    {
+        return Vec::new();
+    }
+    rozober_spolocnu(&t).unwrap_or_default()
+}
+
+/// Zapíše spoločnú pamäť **atomicky**: nový dočasný súbor (0600) v tom istom priečinku a premenovanie – iný
+/// proces vždy prečíta celý starý alebo celý nový súbor. Chýbajúci priečinok sa vytvorí s bežnými právami (ako
+/// ho vytvára správca systému – v `/run/sklenik` sú aj súbory pre iné programy); chráni súbor sám (0600).
+fn zapis_spolocnu(cesta: &Path, zaznamy: &[Spolocny]) -> io::Result<()> {
+    static POCET: AtomicU64 = AtomicU64::new(0);
+    let priecinok = cesta.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(priecinok)?;
+    let meno = cesta.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let docasny = priecinok.join(format!(
+        ".{}.{}.{}",
+        meno.to_string_lossy(),
+        std::process::id(),
+        POCET.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut o = std::fs::OpenOptions::new();
+    // create_new: nikdy cez existujúci súbor ani odkaz
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let r = o
+        .open(&docasny)
+        .and_then(|mut f| f.write_all(zostav_spolocnu(zaznamy).as_bytes()))
+        .and_then(|_| std::fs::rename(&docasny, cesta));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&docasny);
+    }
+    r
+}
+
+/// Úspešný preklad do spoločnej pamäte (prečíta, nahradí meno, zapíše). Chyba sa ticho ignoruje – je to len
+/// pamäť; do záznamu nikdy nič (mená a adresy).
+fn uloz_spolocne(cesta: &Path, meno: &str, adresy: &[IpAddr], ttl: Duration) {
+    let (Some(teraz), Ok(k)) = (hodiny_systemu(), crate::dns::normalizuj(&kluc(meno))) else { return };
+    let mut v = precitaj_spolocnu(cesta);
+    let najstarsie = NAJSTARSIA_ADRESA.as_millis() as u64;
+    v.retain(|z| {
+        z.meno != k
+            && z.uspech_ms <= teraz + TOLERANCIA_HODIN_MS
+            && teraz.saturating_sub(z.uspech_ms) <= najstarsie
+    });
+    if v.len() >= NAJVIAC_MIEN
+        && let Some(i) = v.iter().enumerate().min_by_key(|(_, z)| z.uspech_ms).map(|(i, _)| i)
+    {
+        v.swap_remove(i);
+    }
+    let adresy: Vec<IpAddr> = adresy.iter().take(NAJVIAC_ADRIES).copied().collect();
+    v.push(Spolocny { meno: k, uspech_ms: teraz, platne_do_ms: teraz + ttl.as_millis() as u64, adresy });
+    let _ = zapis_spolocnu(cesta, &v);
+}
+
+/// Neexistujúce meno zo spoločnej pamäte vymaže (iný proces ho nepoužije ako poslednú známu adresu).
+fn zabudni_spolocne(cesta: &Path, meno: &str) {
+    let k = kluc(meno);
+    let mut v = precitaj_spolocnu(cesta);
+    let pred = v.len();
+    v.retain(|z| z.meno != k);
+    if v.len() != pred {
+        let _ = zapis_spolocnu(cesta, &v);
+    }
+}
+
+/// Záznam mena zo spoločnej pamäte prevedený na hodiny procesu (`teraz`): (adresy, kedy preložené, dokedy platí).
+/// Záznam z budúcnosti alebo starší ako [`NAJSTARSIA_ADRESA`] sa nepoužije.
+fn spolocny_zaznam(cesta: &Path, meno: &str, teraz: Instant) -> Option<(Vec<IpAddr>, Instant, Instant)> {
+    let k = kluc(meno);
+    let z = precitaj_spolocnu(cesta).into_iter().find(|z| z.meno == k)?;
+    let sys = hodiny_systemu()?;
+    if z.uspech_ms > sys + TOLERANCIA_HODIN_MS {
+        return None;
+    }
+    let vek = Duration::from_millis(sys.saturating_sub(z.uspech_ms));
+    if vek > NAJSTARSIA_ADRESA {
+        return None;
+    }
+    let uspech = teraz.checked_sub(vek)?;
+    Some((z.adresy, uspech, uspech + Duration::from_millis(z.platne_do_ms - z.uspech_ms)))
 }
 
 /// Texty, podľa ktorých je chyba prekladu **trvalá** – meno neexistuje alebo nemá adresu. Knižnica C dáva len
@@ -374,9 +687,29 @@ mod skusky {
         meno: &str,
         f: &mut dyn FnMut(&str) -> io::Result<Vec<IpAddr>>,
     ) -> io::Result<Vec<IpAddr>> {
-        preloz_v(pamat, poc, meno, f, &|e: &io::Error| !trvala_chyba_systemu(e), &|| cas.teraz(), &|d| {
-            cas.spi(d)
-        })
+        let mut s_ttl = |m: &str, _| f(m).map(|a| (a, None));
+        preloz_ttl(pamat, poc, cas, None, meno, &mut s_ttl)
+    }
+
+    /// H55: pokus s TTL a voliteľnou spoločnou pamäťou.
+    fn preloz_ttl(
+        pamat: &Mutex<PamatPrekladov>,
+        poc: &Pocitadla,
+        cas: &Cas,
+        spolocna: Option<&Path>,
+        meno: &str,
+        f: &mut dyn FnMut(&str, bool) -> io::Result<Preklad>,
+    ) -> io::Result<Vec<IpAddr>> {
+        preloz_v(
+            pamat,
+            poc,
+            spolocna,
+            meno,
+            f,
+            &|e: &io::Error| !trvala_chyba_systemu(e),
+            &|| cas.teraz(),
+            &|d| cas.spi(d),
+        )
     }
 
     #[test]
@@ -529,5 +862,192 @@ mod skusky {
             preloz_odolne("::1", &mut nikdy, &docasna).unwrap(),
             vec![IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1])]
         );
+    }
+
+    // --- H55 ---
+
+    #[test]
+    fn ttl_vlastneho_prekladaca_sa_dodrzi() {
+        let (pamat, poc, cas) = (Mutex::new(PamatPrekladov::nova()), Pocitadla::nove(), Cas::novy());
+        let pokusy = RefCell::new(Vec::new());
+        let mut f = |_: &str, zalozne: bool| -> io::Result<Preklad> {
+            pokusy.borrow_mut().push(zalozne);
+            Ok((ip(4), Some(Duration::from_secs(120))))
+        };
+        preloz_ttl(&pamat, &poc, &cas, None, "iptv.test", &mut f).unwrap();
+        cas.pockaj(Duration::from_secs(119));
+        preloz_ttl(&pamat, &poc, &cas, None, "iptv.test", &mut f).unwrap();
+        assert_eq!(*pokusy.borrow(), [false], "TTL 120 s – do 119 s z pamäte");
+        cas.pockaj(Duration::from_secs(2));
+        preloz_ttl(&pamat, &poc, &cas, None, "iptv.test", &mut f).unwrap();
+        assert_eq!(
+            *pokusy.borrow(),
+            [false, true],
+            "po TTL nový preklad; známa posledná adresa → kratšie čakanie"
+        );
+        // TTL 5 s sa predĺži na 60 s, 1 deň sa skráti na 10 min
+        let mut kratke = |_: &str, _| -> io::Result<Preklad> { Ok((ip(5), Some(Duration::from_secs(5)))) };
+        preloz_ttl(&pamat, &poc, &cas, None, "kratke.test", &mut kratke).unwrap();
+        let mut dlhe = |_: &str, _| -> io::Result<Preklad> { Ok((ip(6), Some(Duration::from_secs(86_400)))) };
+        preloz_ttl(&pamat, &poc, &cas, None, "dlhe.test", &mut dlhe).unwrap();
+        cas.pockaj(Duration::from_secs(59));
+        assert!(matches!(zamkni(&pamat).najdi("kratke.test", cas.teraz()), Najdene::Platne(_)));
+        cas.pockaj(NAJDLHSIE_TTL);
+        assert!(matches!(zamkni(&pamat).najdi("dlhe.test", cas.teraz()), Najdene::Zastarane { .. }));
+    }
+
+    /// Dočasný priečinok skúšky (jedinečný v procese aj medzi súbežnými behmi).
+    fn priecinok(meno: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("orchidea-h55-{}-{meno}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        p
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI bez priečinka pre súbory skúšky")]
+    fn spolocna_pamat_proces_a_zapise_proces_b_precita() {
+        let pr = priecinok("zapis");
+        let cesta = pr.join("sklenik").join("dns");
+        // proces A (Domov): preklad zo siete sa zapíše
+        let (pamat_a, poc_a, cas) = (Mutex::new(PamatPrekladov::nova()), Pocitadla::nove(), Cas::novy());
+        let mut siet = |_: &str, _| -> io::Result<Preklad> { Ok((ip(8), Some(Duration::from_secs(300)))) };
+        preloz_ttl(&pamat_a, &poc_a, &cas, Some(&cesta), "IPTV.h55.test.", &mut siet).unwrap();
+        let text = std::fs::read_to_string(&cesta).unwrap();
+        assert!(text.starts_with("orchidea-dns 1\niptv.h55.test "), "{text}");
+        let zaznamy = rozober_spolocnu(&text).unwrap();
+        assert_eq!(zaznamy.len(), 1);
+        assert_eq!(zaznamy[0].platne_do_ms - zaznamy[0].uspech_ms, 300_000, "TTL zo servera");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&cesta).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "len pre root"
+            );
+        }
+        let subory: Vec<_> = std::fs::read_dir(cesta.parent().unwrap()).unwrap().collect();
+        assert_eq!(subory.len(), 1, "bez dočasných súborov – zápis premenovaním");
+        // proces B (prehrávač, prázdna pamäť): adresa zo spoločnej pamäte bez otázky
+        let (pamat_b, poc_b) = (Mutex::new(PamatPrekladov::nova()), Pocitadla::nove());
+        let mut nikdy = |_: &str, _| -> io::Result<Preklad> { panic!("spoločná pamäť nepoužitá") };
+        assert_eq!(
+            preloz_ttl(&pamat_b, &poc_b, &cas, Some(&cesta), "iptv.h55.test", &mut nikdy).unwrap(),
+            ip(8)
+        );
+        assert_eq!(
+            preloz_ttl(&pamat_b, &poc_b, &cas, Some(&cesta), "iptv.h55.test", &mut nikdy).unwrap(),
+            ip(8)
+        );
+        let s = poc_b.stav();
+        assert_eq!((s.dns_spolocne, s.dns_z_pamate), (1, 1), "raz zo súboru, potom z pamäte procesu");
+        // druhé meno sa pridá, prvé ostane
+        let mut iny = |_: &str, _| -> io::Result<Preklad> { Ok((ip(9), None)) };
+        preloz_ttl(&pamat_b, &poc_b, &cas, Some(&cesta), "s3.h55.test", &mut iny).unwrap();
+        let mena: Vec<String> =
+            precitaj_spolocnu(&cesta).into_iter().map(|z| format!("{} {}", z.meno, z.adresy[0])).collect();
+        assert_eq!(mena, ["iptv.h55.test 192.0.2.8", "s3.h55.test 192.0.2.9"]);
+        let _ = std::fs::remove_dir_all(&pr);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI bez priečinka pre súbory skúšky")]
+    fn posledna_znama_adresa_zo_spolocnej_pamate() {
+        let pr = priecinok("stara");
+        let cesta = pr.join("dns");
+        // iný proces preložil meno pred 61 s s TTL 60 s – už neplatí, ale je poslednou známou adresou
+        let Some(sys) = hodiny_systemu().and_then(|t| t.checked_sub(61_000)) else { return };
+        let z = Spolocny {
+            meno: "iptv.h55.test".into(),
+            uspech_ms: sys,
+            platne_do_ms: sys + 60_000,
+            adresy: ip(3),
+        };
+        zapis_spolocnu(&cesta, &[z]).unwrap();
+        let (pamat, poc, cas) = (Mutex::new(PamatPrekladov::nova()), Pocitadla::nove(), Cas::novy());
+        let pokusy = RefCell::new(Vec::new());
+        let mut vypadok = |_: &str, zalozne: bool| -> io::Result<Preklad> {
+            pokusy.borrow_mut().push(zalozne);
+            Err(eai("Try again"))
+        };
+        assert_eq!(
+            preloz_ttl(&pamat, &poc, &cas, Some(&cesta), "iptv.h55.test", &mut vypadok).unwrap(),
+            ip(3)
+        );
+        assert_eq!(*pokusy.borrow(), [true], "jeden pokus s krátkym čakaním, potom stará adresa");
+        assert!(cas.spanky.borrow().is_empty());
+        let s = poc.stav();
+        assert_eq!((s.dns_zastarane, s.dns_spolocne, s.dns_chyb), (1, 0, 0));
+        // neexistujúce meno sa zo spoločnej pamäte vymaže
+        cas.pockaj(ZNOVA_PO);
+        let mut nxdomain = |_: &str, _| -> io::Result<Preklad> { Err(eai("Name does not resolve")) };
+        assert!(preloz_ttl(&pamat, &poc, &cas, Some(&cesta), "iptv.h55.test", &mut nxdomain).is_err());
+        assert!(precitaj_spolocnu(&cesta).is_empty());
+        let _ = std::fs::remove_dir_all(&pr);
+    }
+
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI bez priečinka pre súbory skúšky")]
+    fn poskodena_spolocna_pamat_sa_ignoruje() {
+        let pr = priecinok("poskodena");
+        let cesta = pr.join("dns");
+        std::fs::create_dir_all(&pr).unwrap();
+        std::fs::write(&cesta, "orchidea-dns 1\niptv.h55.test 1 2 nie-je-adresa\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cesta, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (pamat, poc, cas) = (Mutex::new(PamatPrekladov::nova()), Pocitadla::nove(), Cas::novy());
+        let mut pokusov = 0;
+        let mut siet = |_: &str, _| -> io::Result<Preklad> {
+            pokusov += 1;
+            Ok((ip(1), Some(Duration::from_secs(60))))
+        };
+        assert_eq!(preloz_ttl(&pamat, &poc, &cas, Some(&cesta), "iptv.h55.test", &mut siet).unwrap(), ip(1));
+        assert_eq!(pokusov, 1, "poškodený súbor sa nepoužil");
+        assert_eq!(precitaj_spolocnu(&cesta).len(), 1, "prepísaný platným");
+        #[cfg(unix)]
+        {
+            // súbor, do ktorého smú písať iní, sa nepoužije
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&cesta, std::fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(precitaj_spolocnu(&cesta).is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&pr);
+    }
+
+    #[test]
+    fn tvar_spolocnej_pamate() {
+        let z = Spolocny {
+            meno: "a.h55.test".into(),
+            uspech_ms: 1000,
+            platne_do_ms: 61_000,
+            adresy: vec!["192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap()],
+        };
+        let t = zostav_spolocnu(std::slice::from_ref(&z));
+        assert_eq!(t, "orchidea-dns 1\na.h55.test 1000 61000 192.0.2.1,192.0.2.2\n");
+        assert_eq!(rozober_spolocnu(&t), Some(vec![z]));
+        assert_eq!(rozober_spolocnu("orchidea-dns 1\n"), Some(Vec::new()));
+        for zle in [
+            "",
+            "orchidea-dns 2\n",
+            "orchidea-dns 1\nA.h55.test 1 2 192.0.2.1\n",
+            "orchidea-dns 1\nzle meno 1 2 192.0.2.1\n",
+            "orchidea-dns 1\na.h55.test 1 2 192.0.2.1 navyse\n",
+            "orchidea-dns 1\na.h55.test 5 2 192.0.2.1\n",
+            "orchidea-dns 1\na.h55.test 0 600001 192.0.2.1\n",
+            "orchidea-dns 1\na.h55.test x 2 192.0.2.1\n",
+            "orchidea-dns 1\na.h55.test 1 2 \n",
+            "orchidea-dns 1\na.h55.test 1 2 192.0.2.1,\n",
+            "orchidea-dns 1\n\n",
+        ] {
+            assert_eq!(rozober_spolocnu(zle), None, "{zle:?}");
+        }
+        let privela: String = (0..=NAJVIAC_MIEN).map(|i| format!("m{i}.test 1 2 192.0.2.1\n")).collect();
+        assert_eq!(rozober_spolocnu(&format!("orchidea-dns 1\n{privela}")), None);
+        assert_eq!(ms_z_uptime("12345.67 54321.00\n"), Some(12_345_670));
+        assert_eq!(ms_z_uptime("7 1"), Some(7000));
+        assert_eq!(ms_z_uptime("x"), None);
     }
 }
