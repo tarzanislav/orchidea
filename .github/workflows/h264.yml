@@ -255,6 +255,18 @@ jobs:
             # všetky súbory YUV balíka (veľkosť a cesta; *_rec.qcif v tokoch MW); predvolene najväčší
             yuvy=$(find "$adr" -type f \( -iname '*.yuv' -o -iname '*.qcif' \) -printf '%s %p\n' | sort -n)
             ref=$(echo "$yuvy" | tail -1 | cut -d' ' -f2-)
+            # ďalšie toky balíka s vlastnou referenciou rovnakého mena (napr. test8b43.264 a test8b43.yuv
+            # v alphaconformanceG) – každý ako samostatný riadok
+            while IFS= read -r t2; do
+              [ -z "$t2" ] || [ "$t2" = "$tok" ] && continue
+              r2="${t2%.*}.yuv"; [ -f "$r2" ] || continue
+              if v2=$(timeout 120 "$d" "$t2" moj2.yuv 2>&1) && cmp -s moj2.yuv "$r2"; then
+                zhoda=$((zhoda + 1)); echo "| $m/$(basename "$t2") | $v2 | zhoda |" >> jvt.md
+              else
+                nezhoda=$((nezhoda + 1))
+                echo "| $m/$(basename "$t2") | $(echo "$v2" | tail -1 | cut -c1-80) | **NEZHODA** (ďalší tok balíka) |" >> jvt.md
+              fi
+            done < <(find "$adr" -type f -iname '*.264')
             if [ "$(echo "$tok" | grep -c .)" != 1 ] || [ -z "$ref" ]; then
               ine=$((ine + 1)); echo "| $m | – | iný obsah balíka |" >> jvt.md
               echo "::group::$m – obsah balíka"; find "$adr" -type f -printf '%s %P\n' | head -20; echo "::endgroup::"
