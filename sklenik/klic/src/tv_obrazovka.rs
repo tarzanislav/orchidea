@@ -1923,6 +1923,25 @@ fn vykonaj_s3(
                 o.prenes(&k);
             }
         }
+        // H57-3: pohyb na domove a v knižnici – len zmenené časti (meranie „TV vstup (S3, oblasť)“); keď ich
+        // relácia nedá alebo je na obraze ešte Domov TV, celé kreslenie
+        crate::s3::KrokS3::KresliOblast { casti } => {
+            let casti = if o.domov_na_obrazovke {
+                None
+            } else {
+                relacia.as_ref().and_then(|r| r.kresli_casti(vz, &casti))
+            };
+            if let Some(casti) = casti {
+                o.meno = "S3, oblasť";
+                for (c, p) in &casti {
+                    let x0 = (c.x * o.mierka).round().max(0.0) as usize;
+                    let y0 = (c.y * o.mierka).round().max(0.0) as usize;
+                    o.prenes_body(p, x0, y0);
+                }
+            } else if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
+                o.prenes(&k);
+            }
+        }
         crate::s3::KrokS3::Zavriet => {
             *relacia = None;
             o.kresli(d, vz);
@@ -3205,12 +3224,20 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     // H57: čakajúce smerové klávesy do toho istého kreslenia – kým krok len kreslí
                     while matches!(
                         krok.krok,
-                        crate::s3::KrokS3::Nic | crate::s3::KrokS3::Kresli | crate::s3::KrokS3::KresliMenu
+                        crate::s3::KrokS3::Nic
+                            | crate::s3::KrokS3::Kresli
+                            | crate::s3::KrokS3::KresliMenu
+                            | crate::s3::KrokS3::KresliOblast { .. }
                     ) && !r.pise_text()
                         && let Some(k2) = dalsi_smerovy_kluc(vstup, &mut navyse)
                     {
                         krok.pridaj(r.kluc(k2));
                         posledny_vstup = std::time::Instant::now();
+                    }
+                    // H57-3: odložené plagáty (skúška 6. 12.) prídu s ďalším klávesom – výrezy by ich mimo častí
+                    // nenakreslili a časovač by ich potom vynechal (obrazovka sa kreslila)
+                    if s3_plagaty.is_some() && matches!(krok.krok, crate::s3::KrokS3::KresliOblast { .. }) {
+                        krok.krok = crate::s3::KrokS3::Kresli;
                     }
                     vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
                     continue;

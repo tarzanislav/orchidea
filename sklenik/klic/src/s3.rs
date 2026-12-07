@@ -3510,11 +3510,19 @@ pub enum KrokS3 {
     /// H57: zmenilo sa len ľavé menu (pohyb v zameranom menu) – pás menu na uloženom obsahu
     /// ([`RelaciaS3::kresli_menu`]); keď ho relácia nedá, celé kreslenie
     KresliMenu,
+    /// H57-3 (C 424bb0f): na domove alebo v knižnici servera sa zmenili len časti (body; z obrazovky po každom
+    /// klávese – zlúčené klávesy ich spoja) – výrezy z [`RelaciaS3::kresli_casti`]
+    KresliOblast {
+        casti: Vec<orchidea_tv::navigacia::Obdlznik>,
+    },
     /// relácia skončila – späť na Domov TV
     Zavriet,
     /// R437: prehrať film zo servera – hostiteľ uvoľní obrazovku a spustí `klic --prehraj --s3` s touto úlohou
     Prehraj(lyra_prud::UlohaS3),
 }
+
+/// H57-3: tieň podložiek ľavého menu za jeho šírkou (body; C 1235af3 – `LaveMenu::oblast` pri názvoch).
+const TIEN_MENU: f32 = 40.0;
 
 /// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“).
 const PAUZA_HLADANIA: Duration = Duration::from_millis(600);
@@ -3549,6 +3557,10 @@ pub struct RelaciaS3 {
     cakaju_nastavenia: bool,
     /// H57: obsah pod pásom ľavého menu a podložky menu – len kým je menu zamerané (`crate::pas_menu`)
     pas_menu: Option<crate::pas_menu::PasMenu>,
+    /// H57-3: obsah (bez menu) pod pásom ľavého menu z posledného celého kreslenia – (šírka pásu v bodoch
+    /// plátna, výška, body po riadkoch); časť, ktorá pod pás siaha, sa smie preniesť len za ním, ak sa obsah
+    /// pod pásom nezmenil
+    obsah_pod_menu: Option<(usize, usize, Vec<u32>)>,
 }
 
 /// Výsledok kroku relácie.
@@ -3571,8 +3583,19 @@ impl VysledokS3 {
         self.zaznam.extend(d.zaznam);
         match d.krok {
             KrokS3::Nic => {}
+            // H57-3: oblasti sa spoja; oblasť s pásom menu → celé kreslenie
+            KrokS3::KresliOblast { casti } => match &mut self.krok {
+                KrokS3::Nic => self.krok = KrokS3::KresliOblast { casti },
+                KrokS3::KresliOblast { casti: a } => a.extend(casti),
+                KrokS3::KresliMenu => self.krok = KrokS3::Kresli,
+                _ => {}
+            },
+            KrokS3::KresliMenu if matches!(self.krok, KrokS3::KresliOblast { .. }) => {
+                self.krok = KrokS3::Kresli
+            }
             KrokS3::KresliMenu if self.krok != KrokS3::Nic => {}
-            KrokS3::Kresli if !matches!(self.krok, KrokS3::Nic | KrokS3::KresliMenu) => {}
+            KrokS3::Kresli
+                if !matches!(self.krok, KrokS3::Nic | KrokS3::KresliMenu | KrokS3::KresliOblast { .. }) => {}
             k => self.krok = k,
         }
     }
@@ -3600,6 +3623,7 @@ impl RelaciaS3 {
                 ),
                 cakaju_nastavenia: false,
                 pas_menu: None,
+                obsah_pod_menu: None,
                 stupnica,
                 mierka,
             },
@@ -3627,6 +3651,20 @@ impl RelaciaS3 {
         let mut k = self.kresli_obrazovku(v)?;
         // ľavé menu (C 35cf3f7) – po obsahu, len pri domove a knižnici (detail a nastavenia na celú obrazovku)
         let s_menu = self.s_menu();
+        // H57-3: obsah pod pásom menu pre výrezy (domov a knižnica) – skopíruje sa len pás
+        self.obsah_pod_menu =
+            if s_menu && matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) {
+                let (pw, ph) = (k.p.sirka, k.p.vyska);
+                let za = (((self.menu.sirka() + TIEN_MENU) * k.mierka).ceil() as usize).min(pw);
+                let mut body = self.obsah_pod_menu.take().map(|(_, _, b)| b).unwrap_or_default();
+                body.clear();
+                for y in 0..ph {
+                    body.extend_from_slice(&k.p.body[y * pw..y * pw + za]);
+                }
+                Some((za, ph, body))
+            } else {
+                None
+            };
         self.pas_menu = if s_menu && self.menu.v_menu() {
             crate::pas_menu::PasMenu::z_obrazovky(&k, self.menu.oblast(), self.pas_menu.take())
         } else {
@@ -3636,6 +3674,74 @@ impl RelaciaS3 {
             self.menu.kresli_na(&mut k, v);
         }
         Some(k)
+    }
+
+    /// H57-3 (C 424bb0f): po kroku [`KrokS3::KresliOblast`] len zmenené časti domova alebo knižnice – (obdĺžnik
+    /// v bodoch, obraz) bod po bode ako tie isté kusy celého kreslenia. Zamerané menu, menu nad obsahom alebo
+    /// časť karty pod pásom menu → `None` (celé kreslenie).
+    pub fn kresli_casti(
+        &self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+        casti: &[orchidea_tv::navigacia::Obdlznik],
+    ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
+        if self.menu.v_menu() || self.menu.oblast().w >= 1920.0 || casti.is_empty() {
+            return None;
+        }
+        // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: šírka + 40) – a ten sa pri pohybe
+        // nemení. Časť, ktorá pod pás siaha (pás nadpisu radu cez celú šírku, tieň prvej karty), sa nakreslí od
+        // ľavého okraja; ak sa jej obsah pod pásom nezmenil (porovnanie s obsahom z posledného celého kreslenia),
+        // prenesie sa len za pásom, inak celé kreslenie (skúška `h57_3_casti_s3_ako_cele_kreslenie` bod po bode)
+        let m = self.mierka;
+        let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
+        let za_menu = *za as f32 / m;
+        let rozsirene: Vec<_> = casti
+            .iter()
+            .map(|c| {
+                if c.x < za_menu && c.x > 0.0 {
+                    orchidea_tv::navigacia::Obdlznik::novy(0.0, c.y, c.x + c.w, c.h)
+                } else {
+                    *c
+                }
+            })
+            .collect();
+        let vyrezy = match &self.obrazovka {
+            ObrazovkaS3::Domov(d) => d.kresli_casti(v, m, &rozsirene),
+            ObrazovkaS3::Kniznica(k) => k.kresli_casti(v, m, &rozsirene),
+            _ => return None,
+        };
+        let mut vysledok = Vec::with_capacity(vyrezy.len());
+        for (r, p) in vyrezy {
+            let x0 = (r.x * m).round().max(0.0) as usize;
+            let y0 = (r.y * m).round().max(0.0) as usize;
+            if x0 >= *za {
+                vysledok.push((r, p));
+                continue;
+            }
+            // stĺpce pod pásom menu: obsah ten istý ako pri poslednom celom kreslení?
+            let pod = (*za - x0).min(p.sirka);
+            for y in 0..p.vyska {
+                if y0 + y >= *vyska {
+                    return None;
+                }
+                let nove = &p.body[y * p.sirka..y * p.sirka + pod];
+                let stare = &pod_menu[(y0 + y) * za + x0..(y0 + y) * za + x0 + pod];
+                if nove != stare {
+                    return None;
+                }
+            }
+            if pod == p.sirka {
+                continue;
+            }
+            // len stĺpce za pásom
+            let w = p.sirka - pod;
+            let mut o = orchidea_pismo::Platno::nove(w, p.vyska, 0);
+            for y in 0..p.vyska {
+                o.body[y * w..(y + 1) * w].copy_from_slice(&p.body[y * p.sirka + pod..(y + 1) * p.sirka]);
+            }
+            let r2 = orchidea_tv::navigacia::Obdlznik::novy((x0 + pod) as f32 / m, r.y, w as f32 / m, r.h);
+            vysledok.push((r2, o));
+        }
+        Some(vysledok)
     }
 
     /// H57: po pohybe v zameranom ľavom menu (obsah sa nezmenil) – menu na uloženom obsahu, len v páse menu, podložky
@@ -4012,6 +4118,26 @@ impl RelaciaS3 {
         if s_panelom && k == Kluc::Vlavo && a == orchidea_tv::s3::AkciaS3::Nic {
             self.otvor_panel(&mut v);
             return v;
+        }
+        // H57-3 (C 424bb0f): pohyb na domove a v knižnici mení len oblasť – výrezy namiesto celého kreslenia
+        if let orchidea_tv::s3::AkciaS3::Prekresli(oblast) = a {
+            let casti = match &self.obrazovka {
+                ObrazovkaS3::Domov(d) => Some(d.casti_prekreslenia()),
+                ObrazovkaS3::Kniznica(k) => Some(k.casti_prekreslenia()),
+                _ => None,
+            };
+            if let Some(c) = casti {
+                // časti platia len do ďalšej udalosti – hneď do kroku; prázdne = celá oblasť
+                let casti = if c.is_empty() { vec![oblast] } else { c.to_vec() };
+                self.ziadosti(&mut v, pauza);
+                // nová strana knižnice (iná záložka, hľadanie) mení mriežku mimo častí – celé kreslenie
+                let strana = self.hladanie.is_some()
+                    || v.prikazy
+                        .iter()
+                        .any(|p| matches!(p, PrikazS3::Polozky(_) | PrikazS3::PolozkyZoznamu { .. }));
+                v.krok = if strana { KrokS3::Kresli } else { KrokS3::KresliOblast { casti } };
+                return v;
+            }
         }
         self.akcia(a, &mut v);
         self.ziadosti(&mut v, pauza);
@@ -6310,6 +6436,157 @@ mod skusky {
     /// bode rovnaký ako celé kreslenie: 720p, 1080p (a 4K na x86-64), všetky 4 veľkosti písma, menu s názvami aj len
     /// ikony. Druhá relácia s tými istými klávesmi kreslí vždy celé (porovnanie po každom kroku bez zásahu do pamäte
     /// pásu prvej); podložky sa pri pohybe nakreslia len raz.
+    /// H57-3 (C 424bb0f): pohyb na domove a v knižnici servera prenesie len zmenené časti – obraz po nich je bod
+    /// po bode rovnaký ako celé kreslenie (720p a 1080p, menu ikony aj názvy, jeden krok aj dva zlúčené).
+    #[test]
+    fn h57_3_casti_s3_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{UdalostDomovaS3, UdalostKniznice, Zalozka};
+        let v = vzhlad();
+        let st = stupnica();
+        let polozky: Vec<String> = (0..24)
+            .map(|i| {
+                format!(r#""m{i}":{{"id":"m{i}","kind":"movie","title":"Film {i}","year":{}}}"#, 2000 + i)
+            })
+            .collect();
+        let ids: Vec<String> = (0..24).map(|i| format!(r#""m{i}""#)).collect();
+        let domov = lyra_s3::typy::rozober_domov(
+            format!(
+                r#"{{"blocks":[{{"id":"b1","type":"row","item_ids":[{}]}},{{"id":"b2","type":"row","layout":"poster","item_ids":[{}]}}],"items":{{{}}}}}"#,
+                ids[..12].join(","),
+                ids[12..].join(","),
+                polozky.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let strana = lyra_s3::typy::rozober_stranu(
+            format!(
+                r#"{{"items":[{}],"next_cursor":null}}"#,
+                (0..24)
+                    .map(|i| format!(r#"{{"id":"k{i}","kind":"movie","title":"K {i}"}}"#))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        for (mierka, rozbalene, kniznica) in
+            [(2.0 / 3.0, false, false), (1.0, true, false), (2.0 / 3.0, false, true), (1.0, false, true)]
+        {
+            let meno = format!("{mierka} menu názvy {rozbalene} knižnica {kniznica}");
+            let nova = || {
+                let (mut r, _) = RelaciaS3::nova(st, mierka);
+                r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov.clone()))));
+                // menu s názvami: prepínač na konci menu, potom ▶ späť do obsahu
+                if rozbalene != r.menu.rozbalene() {
+                    r.kluc(Kluc::Ponuka);
+                    for _ in 0..r.menu.pocet() {
+                        r.kluc(Kluc::Dole);
+                    }
+                    r.kluc(Kluc::Ok);
+                    r.kluc(Kluc::Vpravo);
+                    assert!(r.menu.rozbalene() == rozbalene && !r.menu.v_menu());
+                }
+                if kniznica {
+                    let mut v = VysledokS3::nic();
+                    r.otvor(
+                        ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(
+                            st,
+                            Zalozka::Filmy,
+                        ))),
+                        &mut v,
+                    );
+                    r.ziadosti(&mut v, false);
+                    let f = v
+                        .prikazy
+                        .iter()
+                        .find_map(|p| match p {
+                            PrikazS3::Polozky(f) => Some(f.clone()),
+                            _ => None,
+                        })
+                        .expect("strana knižnice");
+                    r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana.clone()))));
+                    r.kluc(Kluc::Dole);
+                }
+                r
+            };
+            let (mut r, mut vzor) = (nova(), nova());
+            let k = r.kresli(&v).unwrap();
+            let (sirka, vyska) = (k.p.sirka, k.p.vyska);
+            let mut tv = k.p.body;
+            let prenes =
+                |tv: &mut Vec<u32>, casti: &[(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)]| {
+                    for (c, p) in casti {
+                        let (x0, y0) = ((c.x * mierka).round() as usize, (c.y * mierka).round() as usize);
+                        assert!(x0 + p.sirka <= sirka && y0 + p.vyska <= vyska);
+                        for y in 0..p.vyska {
+                            let i = (y0 + y) * sirka + x0;
+                            tv[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                        }
+                    }
+                };
+            let mut s_castami = 0;
+            for kl in [Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo, Kluc::Hore, Kluc::Vpravo] {
+                let krok = r.kluc(kl).krok;
+                assert_eq!(vzor.kluc(kl).krok, krok, "{meno} {kl:?}");
+                match krok {
+                    KrokS3::Nic => continue,
+                    KrokS3::KresliOblast { casti } => match r.kresli_casti(&v, &casti) {
+                        Some(c) => {
+                            s_castami += 1;
+                            prenes(&mut tv, &c);
+                        }
+                        None => tv = r.kresli(&v).unwrap().p.body,
+                    },
+                    KrokS3::Kresli => tv = r.kresli(&v).unwrap().p.body,
+                    x => panic!("{meno} {kl:?}: {x:?}"),
+                }
+                let cele = vzor.kresli(&v).unwrap().p.body;
+                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+            }
+            assert!(s_castami >= 3, "{meno}: krokov len s časťami {s_castami}");
+            // dva kroky naraz (podržaná šípka) – časti oboch klávesov; aj od prvej karty (tieň pod menu → celé)
+            for zaciatok in [false, true] {
+                if zaciatok {
+                    for kl in [Kluc::Zaciatok, Kluc::Hore] {
+                        r.kluc(kl);
+                        vzor.kluc(kl);
+                    }
+                    tv = r.kresli(&v).unwrap().p.body;
+                }
+                let mut spolu = r.kluc(Kluc::Vpravo);
+                spolu.pridaj(r.kluc(Kluc::Vpravo));
+                vzor.kluc(Kluc::Vpravo);
+                vzor.kluc(Kluc::Vpravo);
+                let KrokS3::KresliOblast { casti } = &spolu.krok else { panic!("{meno}: {:?}", spolu.krok) };
+                match r.kresli_casti(&v, casti) {
+                    Some(c) => prenes(&mut tv, &c),
+                    None => tv = r.kresli(&v).unwrap().p.body,
+                }
+                let cele = vzor.kresli(&v).unwrap().p.body;
+                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{meno}: dva kroky od začiatku {zaciatok}");
+            }
+        }
+        // zlúčenie: oblasť + pás menu → celé; oblasť + plagát (celé) → celé
+        let s = |k: KrokS3| VysledokS3 { krok: k, prikazy: Vec::new(), zaznam: Vec::new() };
+        let o = orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 10.0, 10.0);
+        let o2 = orchidea_tv::navigacia::Obdlznik::novy(50.0, 0.0, 10.0, 10.0);
+        let mut a = s(KrokS3::KresliOblast { casti: vec![o] });
+        a.pridaj(s(KrokS3::KresliOblast { casti: vec![o2] }));
+        assert_eq!(a.krok, KrokS3::KresliOblast { casti: vec![o, o2] }, "časti oboch klávesov");
+        a.pridaj(s(KrokS3::KresliMenu));
+        assert_eq!(a.krok, KrokS3::Kresli);
+        let mut a = s(KrokS3::KresliOblast { casti: vec![o] });
+        a.pridaj(s(KrokS3::Kresli));
+        assert_eq!(a.krok, KrokS3::Kresli);
+        let mut a = s(KrokS3::Kresli);
+        a.pridaj(s(KrokS3::KresliOblast { casti: vec![o] }));
+        assert_eq!(a.krok, KrokS3::Kresli);
+    }
+
     #[test]
     fn h57_pas_menu_s3_ako_cele_kreslenie() {
         use orchidea_tv::Kluc;
@@ -6469,7 +6746,8 @@ mod skusky {
             if matches!(r.obrazovka, ObrazovkaS3::Domov(_)) {
                 break;
             }
-            assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+            // H57-3: na záložky len oblasť, zatvorenie knižnice celé
+            assert!(matches!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli | KrokS3::KresliOblast { .. }));
         }
         assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty());
         // hľadanie: písanie čaká na pauzu 0,6 s, potom jedna žiadosť s posledným textom
