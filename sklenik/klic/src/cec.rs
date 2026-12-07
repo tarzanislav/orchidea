@@ -9,6 +9,10 @@
 //! - **Ovládač televízora** (tlačidlá cez CEC) zobudí krabičku ako jej vlastný ovládač.
 //! - Odpovedá na otázky televízora (stav napájania, aktívny zdroj, ponuka); meno „SKLENIK“, typ prehrávač.
 //!
+//! - **H73: tlačidlá hlasitosti ovládača krabičky** (+, −, stlmiť) idú televízoru, alebo AV prijímaču, keď zvuk
+//!   ide cez neho (System Audio Mode) – `<User Control Pressed>` a `<User Control Released>` ([`Cec::hlasitost`],
+//!   cestu vyberá `crate::hlasitost`).
+//!
 //! Nastavenie `cec=` v SKLENIK.TXT: `ano` (predvolené – zapína aj uspáva televízor), `zapni` (len zapína),
 //! `nie` (CEC nepoužíva). Správy sa tvoria a čítajú čistými funkciami – skúšky bežia aj bez televízora.
 
@@ -33,8 +37,16 @@ const MENU_STATUS: u8 = 0x8E;
 const GIVE_DEVICE_POWER_STATUS: u8 = 0x8F;
 const REPORT_POWER_STATUS: u8 = 0x90;
 const INACTIVE_SOURCE: u8 = 0x9D;
+// H73: hlasitosť – Remote Control Pass Through a System Audio Control (HDMI 1.4b, dodatok CEC)
+const FEATURE_ABORT: u8 = 0x00;
+const SET_SYSTEM_AUDIO_MODE: u8 = 0x72;
+const GIVE_SYSTEM_AUDIO_MODE_STATUS: u8 = 0x7D;
+const SYSTEM_AUDIO_MODE_STATUS: u8 = 0x7E;
 
-const TV: u8 = 0;
+pub(crate) const TV: u8 = 0;
+/// H73: logická adresa „Audio System“ (AV prijímač, soundbar) – HDMI 1.4b CEC, tabuľka 5; aj typ zariadenia 5
+/// v `<Report Physical Address>`.
+pub(crate) const AUDIO_SYSTEM: u8 = 5;
 const VSETKYM: u8 = 0xF;
 
 /// Čo KLÍČ s televízorom robí (SKLENIK.TXT `cec=`).
@@ -109,6 +121,137 @@ pub fn uspi_tv(ja: u8) -> Vec<u8> {
 pub fn neaktivny_zdroj(ja: u8, pa: u16) -> Vec<u8> {
     let a = adresa(pa);
     vec![ja << 4 | TV, INACTIVE_SOURCE, a[0], a[1]]
+}
+
+/// H73: `<User Control Pressed>` [UI command] pre `komu` (televízor 0 alebo Audio System 5) – Volume Up 0x41,
+/// Volume Down 0x42, Mute 0x43 (HDMI 1.4b CEC, tabuľka 27).
+pub fn stlac_tlacidlo(ja: u8, komu: u8, kod: u8) -> Vec<u8> {
+    vec![ja << 4 | komu, USER_CONTROL_PRESSED, kod]
+}
+
+/// H73: `<User Control Released>` pre `komu` – hneď po stlačení: jeden krok hlasitosti, nič neostane „držané“.
+pub fn pust_tlacidlo(ja: u8, komu: u8) -> Vec<u8> {
+    vec![ja << 4 | komu, USER_CONTROL_RELEASED]
+}
+
+/// H73: `<Give System Audio Mode Status>` pre Audio System (5) – ide zvuk cez AV prijímač? Odpoveď
+/// `<System Audio Mode Status>` [0x7E]; keď prijímač nie je, správu nikto nepotvrdí (NACK).
+pub fn otazka_zvuku(ja: u8) -> Vec<u8> {
+    vec![ja << 4 | AUDIO_SYSTEM, GIVE_SYSTEM_AUDIO_MODE_STATUS]
+}
+
+/// H73: čo krabička vie o zvuku na zbernici CEC – podľa toho ide hlasitosť AV prijímaču, televízoru alebo do
+/// softvéru (`crate::hlasitost::cesta`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ZvukCec {
+    /// Audio System (5): `Some(true)` = ozval sa, `Some(false)` = otázku nepotvrdil (nie je), `None` = nevie sa
+    pub av_pritomny: Option<bool>,
+    /// System Audio Mode (zvuk hrá AV prijímač) – posledné `<Set System Audio Mode>` alebo
+    /// `<System Audio Mode Status>` od Audio Systému
+    pub av_rezim: Option<bool>,
+    /// hlasitosť odmietol (`<Feature Abort>` na `<User Control Pressed>` alebo NACK) televízor, AV prijímač
+    pub odmietol_tv: bool,
+    pub odmietol_av: bool,
+    /// otázka [`otazka_zvuku`] už odišla (raz, kým sa nezmení fyzická adresa)
+    pub opytane: bool,
+}
+
+/// H73: potvrdenie kroku hlasitosti na zbernici.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AckHlasitosti {
+    /// cieľ `<User Control Pressed>` potvrdil (ACK)
+    Ano,
+    /// cieľ nepotvrdil (NACK – na zbernici nie je)
+    Nie,
+    /// potvrdil, ale odpovedal `<Feature Abort>` [0x44] (hlasitosť nevie alebo nechce)
+    Odmietol,
+}
+
+/// H73: prijatá správa o zvuku (pre krabičku alebo všetkým) → stav `z`. Vráti `(od koho, Odmietol)`, keď
+/// televízor alebo AV prijímač odmietol `<User Control Pressed>` (`<Feature Abort>` [0x44]).
+pub fn zvuk_zo_spravy(z: &mut ZvukCec, sprava: &[u8], ja: u8) -> Option<(u8, AckHlasitosti)> {
+    if sprava.len() < 2 {
+        return None;
+    }
+    let od = sprava[0] >> 4;
+    let komu = sprava[0] & 0xF;
+    if od == ja || (komu != ja && komu != VSETKYM) {
+        return None;
+    }
+    // ktorákoľvek správa od Audio Systému (aj `<Report Physical Address>` všetkým po jeho zapnutí) – prijímač je
+    if od == AUDIO_SYSTEM {
+        z.av_pritomny = Some(true);
+    }
+    let data = &sprava[2..];
+    match (sprava[1], data.first().copied()) {
+        (FEATURE_ABORT, Some(USER_CONTROL_PRESSED)) if komu == ja => {
+            match od {
+                TV => z.odmietol_tv = true,
+                AUDIO_SYSTEM => z.odmietol_av = true,
+                _ => return None,
+            }
+            Some((od, AckHlasitosti::Odmietol))
+        }
+        // prijímač otázke nerozumie – zvuk ide z televízora
+        (FEATURE_ABORT, Some(GIVE_SYSTEM_AUDIO_MODE_STATUS)) if od == AUDIO_SYSTEM && komu == ja => {
+            z.av_rezim = Some(false);
+            None
+        }
+        (SET_SYSTEM_AUDIO_MODE | SYSTEM_AUDIO_MODE_STATUS, Some(s)) if od == AUDIO_SYSTEM => {
+            z.av_rezim = Some(s == 1);
+            None
+        }
+        _ => None,
+    }
+}
+
+/// H73: výsledok nášho odoslania so stavom jadra `tx_status` (`linux/cec.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OdoslanieZvuku {
+    /// nič o zvuku
+    Nic,
+    /// otázku [`otazka_zvuku`] nikto nepotvrdil – AV prijímač nie je (odpoveď, nie chyba)
+    AvNieJe,
+    /// výsledok `<User Control Pressed>` pre televízor (0) alebo AV prijímač (5): ACK, alebo NACK – cieľ na
+    /// zbernici nie je, hlasitosť pôjde inou cestou
+    Hlasitost(u8, AckHlasitosti),
+}
+
+const TX_STATUS_NACK: u8 = 1 << 2;
+
+/// H73: výsledok odoslania (správa, ako ju jadro vrátilo, a `tx_status`) → stav `z`. ACK hlasitosti, alebo NACK –
+/// cieľ správu nepotvrdil (prehratý boj o zbernicu či chybu jadro opakuje samo).
+pub fn zvuk_z_odoslania(z: &mut ZvukCec, sprava: &[u8], tx_status: u8) -> OdoslanieZvuku {
+    if sprava.len() < 2 {
+        return OdoslanieZvuku::Nic;
+    }
+    if tx_status & TX_STATUS_OK != 0 {
+        return match (sprava[1], sprava[0] & 0xF) {
+            (USER_CONTROL_PRESSED, k @ (TV | AUDIO_SYSTEM)) => {
+                OdoslanieZvuku::Hlasitost(k, AckHlasitosti::Ano)
+            }
+            _ => OdoslanieZvuku::Nic,
+        };
+    }
+    if tx_status & TX_STATUS_NACK == 0 {
+        return OdoslanieZvuku::Nic;
+    }
+    match (sprava[1], sprava[0] & 0xF) {
+        (GIVE_SYSTEM_AUDIO_MODE_STATUS, AUDIO_SYSTEM) => {
+            z.av_pritomny = Some(false);
+            z.av_rezim = Some(false);
+            OdoslanieZvuku::AvNieJe
+        }
+        (USER_CONTROL_PRESSED, TV) => {
+            z.odmietol_tv = true;
+            OdoslanieZvuku::Hlasitost(TV, AckHlasitosti::Nie)
+        }
+        (USER_CONTROL_PRESSED, AUDIO_SYSTEM) => {
+            z.odmietol_av = true;
+            OdoslanieZvuku::Hlasitost(AUDIO_SYSTEM, AckHlasitosti::Nie)
+        }
+        _ => OdoslanieZvuku::Nic,
+    }
 }
 
 /// Spracuje prijatú správu: vráti udalosť a prípadnú odpoveď. `obraz` = krabička má zapnutý obraz,
@@ -304,6 +447,12 @@ pub struct Cec {
     cakanie_ms: Option<u64>,
     /// H35: podržané tlačidlo ovládača TV (opakovanie vs. nové stlačenie)
     drzanie: DrzanieCec,
+    /// H73: zvuk na zbernici (AV prijímač, odmietnutie hlasitosti) a fyzická adresa, pre ktorú platí
+    zvuk: ZvukCec,
+    zvuk_pa: Option<u16>,
+    /// H73: výsledok posledného kroku hlasitosti od [`Cec::vezmi_vysledok_hlasitosti`] (NACK, odmietnutie má
+    /// prednosť pred ACK)
+    vysledok_hlasitosti: Option<(u8, AckHlasitosti)>,
 }
 
 impl Cec {
@@ -353,6 +502,9 @@ impl Cec {
             odoslanych_chyba: 0,
             preprihlasenie: None,
             preprihlaseni: 0,
+            zvuk: ZvukCec::default(),
+            zvuk_pa: None,
+            vysledok_hlasitosti: None,
         })
     }
 
@@ -457,6 +609,8 @@ impl Cec {
             self.zapnutie_caka = false;
             self.bez_adresy_naposledy = None;
             self.bez_adresy_pokusov = 0;
+            // H73: iný výstup – zvuk na zbernici sa zistí znova
+            self.zvuk_pre(None);
             return Some(format!(
                 "CEC: televízor je na {} (nie na {}) – krabička prepla adaptér (R181)",
                 ADAPTERY[i], ADAPTERY[od]
@@ -515,6 +669,63 @@ impl Cec {
         if self.posli(&zapni_tv(ja)) && self.posli(&aktivny_zdroj(ja, pa)) {
             self.zapnuti_tv += 1;
             self.aktivny = true;
+            // H73: ide zvuk cez AV prijímač? – vopred, aby prvé + / − išlo hneď správnemu zariadeniu
+            self.opytaj_zvuk(ja, pa);
+        }
+    }
+
+    /// H73: iná fyzická adresa (televízor odpojený alebo v pohotovosti bez HPD, iný vstup, iný televízor) – zvuk
+    /// na zbernici (AV prijímač, odmietnutie hlasitosti) sa zisťuje odznova.
+    fn zvuk_pre(&mut self, pa: Option<u16>) {
+        if pa != self.zvuk_pa {
+            self.zvuk = ZvukCec::default();
+            self.zvuk_pa = pa;
+        }
+    }
+
+    /// H73: raz (kým sa nezmení fyzická adresa) otázka Audio Systému na System Audio Mode.
+    fn opytaj_zvuk(&mut self, ja: u8, pa: u16) {
+        self.zvuk_pre(Some(pa));
+        if !self.zvuk.opytane {
+            self.zvuk.opytane = true;
+            self.posli(&otazka_zvuku(ja));
+        }
+    }
+
+    /// H73: čo krabička vie o zvuku na zbernici (pre výber cesty hlasitosti).
+    pub fn zvuk(&self) -> ZvukCec {
+        self.zvuk
+    }
+
+    /// H73: jeden krok hlasitosti pre `komu` ([`TV`] alebo [`AUDIO_SYSTEM`]) – `<User Control Pressed>` s kódom
+    /// a hneď `<User Control Released>` (HDMI 1.4b CEC, Remote Control Pass Through); `drzat` = podržané tlačidlo
+    /// (opakovanie) – len `<User Control Pressed>`, pustenie [`Cec::pust_hlasitost`]. Zariadenie zmení hlasitosť
+    /// a ukáže svoj ukazovateľ. `false` = krabička nemá adresu alebo jadro správu neprijalo.
+    pub fn hlasitost(&mut self, komu: u8, kod: u8, drzat: bool) -> bool {
+        let Some((ja, pa)) = self.adresy() else { return false };
+        let ok =
+            self.posli(&stlac_tlacidlo(ja, komu, kod)) && (drzat || self.posli(&pust_tlacidlo(ja, komu)));
+        // otázka až po kroku – krok má prednosť na pomalej zbernici (≈ 130 ms za oba rámce)
+        self.opytaj_zvuk(ja, pa);
+        ok
+    }
+
+    /// H73: pustené podržané + alebo − – `<User Control Released>` pre `komu`.
+    pub fn pust_hlasitost(&mut self, komu: u8) -> bool {
+        let Some((ja, _)) = self.adresy() else { return false };
+        self.posli(&pust_tlacidlo(ja, komu))
+    }
+
+    /// H73: výsledok krokov hlasitosti od posledného volania – (cieľ, ACK / NACK / Feature Abort).
+    pub fn vezmi_vysledok_hlasitosti(&mut self) -> Option<(u8, AckHlasitosti)> {
+        self.vysledok_hlasitosti.take()
+    }
+
+    /// H73: zapamätá výsledok kroku hlasitosti – NACK a odmietnutie majú prednosť pred ACK (do vyzdvihnutia).
+    fn vysledok(&mut self, v: (u8, AckHlasitosti)) {
+        if v.1 != AckHlasitosti::Ano || self.vysledok_hlasitosti.is_none_or(|(_, a)| a == AckHlasitosti::Ano)
+        {
+            self.vysledok_hlasitosti = Some(v);
         }
     }
 
@@ -569,6 +780,7 @@ impl Cec {
         let mut udalosti = Vec::new();
         self.oprav_adresu(self.adresy());
         let adresy = self.adresy();
+        self.zvuk_pre(adresy.map(|(_, pa)| pa));
         if self.zapnutie_caka && obraz {
             if adresy.is_some() {
                 self.obraz_zapnuty();
@@ -581,8 +793,15 @@ impl Cec {
             if sys::ioctl_raz(self.subor.as_raw_fd(), RECEIVE, &mut s).is_err() {
                 break;
             }
+            let n = (s.len as usize).min(16);
             // výsledok nášho odoslania
             if s.tx_status != 0 {
+                // H73: AV prijímač nie je (odpoveď na otázku, nie chyba) / hlasitosť cieľ nepotvrdil
+                match zvuk_z_odoslania(&mut self.zvuk, &s.msg[..n], s.tx_status) {
+                    OdoslanieZvuku::AvNieJe => continue,
+                    OdoslanieZvuku::Hlasitost(komu, ack) => self.vysledok((komu, ack)),
+                    OdoslanieZvuku::Nic => {}
+                }
                 if s.tx_status & TX_STATUS_OK != 0 {
                     self.odoslanych_ok += 1;
                 } else {
@@ -594,7 +813,10 @@ impl Cec {
                 continue;
             }
             let Some((ja, pa)) = adresy else { continue };
-            let n = (s.len as usize).min(16);
+            // H73: System Audio Mode, AV prijímač, odmietnutá hlasitosť
+            if let Some(v) = zvuk_zo_spravy(&mut self.zvuk, &s.msg[..n], ja) {
+                self.vysledok(v);
+            }
             if pustene(&s.msg[..n], ja) {
                 self.drzanie.pustene();
                 continue;
@@ -756,6 +978,95 @@ mod skusky {
         assert_eq!(spracuj(&[0x04, 0x8D, 0x00], JA, PA, true, true), (None, Some(vec![0x40, 0x8E, 0])));
         // správa pre iné zariadenie
         assert_eq!(spracuj(&[0x08, 0x8F], JA, PA, true, true), (None, None));
+    }
+
+    /// H73: bajty správ hlasitosti podľa HDMI 1.4b CEC – hlavička (odosielateľ << 4 | cieľ), operačný kód, operand.
+    #[test]
+    fn spravy_hlasitosti_podla_normy_h73() {
+        // televízor (0): Volume Up 0x41, Volume Down 0x42, Mute 0x43 a hneď pustenie
+        assert_eq!(stlac_tlacidlo(JA, TV, 0x41), [0x40, 0x44, 0x41]);
+        assert_eq!(stlac_tlacidlo(JA, TV, 0x42), [0x40, 0x44, 0x42]);
+        assert_eq!(stlac_tlacidlo(JA, TV, 0x43), [0x40, 0x44, 0x43]);
+        assert_eq!(pust_tlacidlo(JA, TV), [0x40, 0x45]);
+        // AV prijímač (Audio System 5)
+        assert_eq!(stlac_tlacidlo(JA, AUDIO_SYSTEM, 0x41), [0x45, 0x44, 0x41]);
+        assert_eq!(pust_tlacidlo(JA, AUDIO_SYSTEM), [0x45, 0x45]);
+        // otázka na System Audio Mode len Audio Systému
+        assert_eq!(otazka_zvuku(JA), [0x45, 0x7D]);
+        // prehrávač 2 (logická adresa 8)
+        assert_eq!(stlac_tlacidlo(8, TV, 0x41), [0x80, 0x44, 0x41]);
+    }
+
+    /// H73: AV prijímač, System Audio Mode a odmietnutie hlasitosti zo správ a z výsledkov odoslania.
+    #[test]
+    fn zvuk_na_zbernici_h73() {
+        let mut z = ZvukCec::default();
+        // `<Set System Audio Mode>` [zapnutý] všetkým od Audio Systému
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x5F, 0x72, 0x01], JA));
+        assert_eq!((z.av_pritomny, z.av_rezim), (Some(true), Some(true)));
+        // `<System Audio Mode Status>` [vypnutý] ako odpoveď krabičke
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x54, 0x7E, 0x00], JA));
+        assert_eq!(z.av_rezim, Some(false));
+        // System Audio Mode od iného zariadenia (televízor) sa neberie; správa pre iného tiež nie
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x0F, 0x72, 0x01], JA));
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x58, 0x7E, 0x01], JA));
+        assert_eq!(z.av_rezim, Some(false));
+        // `<Report Physical Address>` od Audio Systému – prijímač je
+        let mut z = ZvukCec::default();
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x5F, 0x84, 0x10, 0x00, 0x05], JA));
+        assert_eq!((z.av_pritomny, z.av_rezim), (Some(true), None));
+        // `<Feature Abort>` [0x44][dôvod 4 = Refused] od televízora – odmietol
+        assert_eq!(
+            zvuk_zo_spravy(&mut z, &[0x04, 0x00, 0x44, 0x04], JA),
+            Some((TV, AckHlasitosti::Odmietol))
+        );
+        assert!(z.odmietol_tv && !z.odmietol_av);
+        // od prijímača
+        assert_eq!(
+            zvuk_zo_spravy(&mut z, &[0x54, 0x00, 0x44, 0x00], JA),
+            Some((AUDIO_SYSTEM, AckHlasitosti::Odmietol))
+        );
+        assert!(z.odmietol_av);
+        // Feature Abort na iný operačný kód nie je odmietnutie hlasitosti; prijímač otázke nerozumie → zvuk z TV
+        let mut z = ZvukCec::default();
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x04, 0x00, 0x8E, 0x00], JA));
+        assert_eq!(None, zvuk_zo_spravy(&mut z, &[0x54, 0x00, 0x7D, 0x00], JA));
+        assert_eq!((z.odmietol_tv, z.av_rezim), (false, Some(false)));
+        // výsledky odoslania: otázku Audio Systému nikto nepotvrdil (NACK + MAX_RETRIES) → prijímač nie je
+        let mut z = ZvukCec::default();
+        assert_eq!(zvuk_z_odoslania(&mut z, &[0x45, 0x7D], 0x24), OdoslanieZvuku::AvNieJe);
+        assert_eq!((z.av_pritomny, z.av_rezim), (Some(false), Some(false)));
+        // potvrdené – ACK hlasitosti (iné správy nič); stratený boj o zbernicu (bez NACK) – nič
+        assert_eq!(
+            zvuk_z_odoslania(&mut z, &[0x40, 0x44, 0x41], TX_STATUS_OK),
+            OdoslanieZvuku::Hlasitost(TV, AckHlasitosti::Ano)
+        );
+        assert_eq!(
+            zvuk_z_odoslania(&mut z, &[0x45, 0x44, 0x41], TX_STATUS_OK),
+            OdoslanieZvuku::Hlasitost(AUDIO_SYSTEM, AckHlasitosti::Ano)
+        );
+        assert_eq!(zvuk_z_odoslania(&mut z, &[0x40, 0x45], TX_STATUS_OK), OdoslanieZvuku::Nic);
+        assert_eq!(zvuk_z_odoslania(&mut z, &[0x40, 0x04], TX_STATUS_OK), OdoslanieZvuku::Nic);
+        assert_eq!(zvuk_z_odoslania(&mut z, &[0x40, 0x44, 0x41], 0x02), OdoslanieZvuku::Nic);
+        assert!(!z.odmietol_tv);
+        // hlasitosť televízoru / prijímaču nepotvrdená
+        assert_eq!(
+            zvuk_z_odoslania(&mut z, &[0x40, 0x44, 0x41], 0x24),
+            OdoslanieZvuku::Hlasitost(TV, AckHlasitosti::Nie)
+        );
+        assert!(z.odmietol_tv);
+        assert_eq!(
+            zvuk_z_odoslania(&mut z, &[0x45, 0x44, 0x42], 0x04),
+            OdoslanieZvuku::Hlasitost(AUDIO_SYSTEM, AckHlasitosti::Nie)
+        );
+        assert!(z.odmietol_av);
+        // iné správy (Image View On) nepotvrdené – nie je to vec hlasitosti
+        let mut z = ZvukCec::default();
+        assert_eq!(zvuk_z_odoslania(&mut z, &[0x40, 0x04], 0x24), OdoslanieZvuku::Nic);
+        assert_eq!(z, ZvukCec::default());
+        // správy o zvuku nejdú do udalostí ovládača
+        assert_eq!(spracuj(&[0x5F, 0x72, 0x01], JA, PA, true, true), (None, None));
+        assert_eq!(spracuj(&[0x04, 0x00, 0x44, 0x04], JA, PA, true, true), (None, None));
     }
 
     /// H35: televízor pri podržaní opakuje `<User Control Pressed>` – opakovanie sa rozlíši od nového stlačenia.

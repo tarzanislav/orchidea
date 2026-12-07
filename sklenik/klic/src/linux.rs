@@ -2363,6 +2363,8 @@ pub fn spusti() {
     let mut tv_domov = BezFilmu;
     // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
     let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
+    // H73: tlačidlá hlasitosti – CEC na TV (AV prijímač), inak softvér v prehrávači (Domov)
+    let mut hlasitost = crate::hlasitost::RiadenieHlasitosti::default();
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -4608,6 +4610,20 @@ pub fn spusti() {
                 // A8: tlačidlá ovládača (IR, klávesnica) počas filmu → príkazy prehrávača
                 let teraz = Instant::now();
                 for (k, opakovanie) in klavesy {
+                    // H73: + / − / stlmiť ovládača krabičky (IR, USB) – televízoru (AV prijímaču) cez CEC, inak
+                    // softvérová hlasitosť prehrávača cez Domov; podržané + a − najviac 4× za sekundu
+                    if let Some(krok) = crate::hlasitost::Krok::z_klavesu(k)
+                        && hlasitost.prijmi(krok, opakovanie, teraz)
+                        && let Some(r) = crate::hlasitost::vykonaj(
+                            &mut hlasitost,
+                            krok,
+                            opakovanie,
+                            cec.as_mut(),
+                            &mut |kr| tv_domov.hlasitost(kr),
+                        )
+                    {
+                        hlas(&r);
+                    }
                     // H43: Domov a podržané Späť idú aj poistke Domova (neodpovedajúci Domov sa obnoví)
                     tv_domov.tlacidlo_poistky(crate::ovladac::z_klavesu(k), opakovanie);
                     if !opakovanie {
@@ -4624,6 +4640,10 @@ pub fn spusti() {
                         // (posun o 10 s pri 15 Hz) a OK, Späť, Domov opakovanie nedostanú
                         tv_domov.klaves(k);
                     }
+                }
+                // H73: pustené podržané + / − – televízoru (AV prijímaču) `<User Control Released>`
+                if sys::vezmi_pustenie_hlasitosti() {
+                    hlasitost.pustenie(cec.as_mut());
                 }
                 // R158: stlačenie na ovládači, klávesnici alebo pohyb myši prebudí obraz
                 if vstup {
@@ -4683,6 +4703,14 @@ pub fn spusti() {
                             cec::Udalost::InyZdroj => {}
                         }
                     }
+                    // H73: potvrdenie hlasitosti (ACK) do denníka; NACK alebo odmietnutie – posledný krok ešte raz
+                    // ďalšou cestou (raz)
+                    if let Some((komu, ack)) = c.vezmi_vysledok_hlasitosti()
+                        && let Some(r) =
+                            hlasitost.vysledok(komu, ack, Instant::now(), c, &mut |kr| tv_domov.hlasitost(kr))
+                    {
+                        hlas(&r);
+                    }
                     // H27: čakanie tlačidla ovládača TV v jadre – do záznamu po 10 a pri pomalom
                     if let Some(ms) = c.vezmi_cakanie()
                         && tv_domov.bezi()
@@ -4724,6 +4752,10 @@ impl BezFilmu {
     fn obraz(&mut self, _stav: StavObrazu) {}
     // H43: poistka Domova – len na 64-bitových doskách
     fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
+    // H73: softvérová hlasitosť je v prehrávači Domova – na 32-bitových doskách len CEC
+    fn hlasitost(&mut self, _k: crate::hlasitost::Krok) -> bool {
+        false
+    }
     fn termin(&self) -> Option<Instant> {
         None
     }

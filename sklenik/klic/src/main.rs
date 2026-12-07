@@ -53,6 +53,10 @@ mod hdmi;
 // vlastný ovládač CEC – televízor a krabička sa dohovoria cez HDMI (R181)
 #[cfg(target_os = "linux")]
 mod cec;
+// H73: tlačidlá hlasitosti – CEC na TV (AV prijímač), náhrada softvérom v prehrávači
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+mod hlasitost;
 #[cfg(target_os = "linux")]
 mod kms;
 #[cfg(target_os = "linux")]

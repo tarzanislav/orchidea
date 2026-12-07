@@ -1754,6 +1754,10 @@ pub fn prikaz() -> i32 {
                 }
                 continue;
             }
+            // H73: softvérová hlasitosť (KLÍČ: hlasitosť nejde cez CEC) – úroveň pre prehrávač hneď, aj počas filmu
+            if crate::hlasitost::riadok_domova(&r) {
+                continue;
+            }
             let Some(u) = vstup_z_riadku(&r) else { continue };
             if matches!(u, Vstup::Klaves(_) | Vstup::Tlacidlo(_)) {
                 odozva().prijaty(std::time::Instant::now());
@@ -1775,6 +1779,8 @@ pub fn prikaz() -> i32 {
     };
     // H37: čítanie balíka aplikácie hybridu (oddiel karty pripojený) – zastaviť pred koncom procesu
     zastav_citanie_balika();
+    // H73: čakajúca zmena hlasitosti na kartu
+    crate::hlasitost::dokonci_domov();
     kod
 }
 
@@ -3394,6 +3400,8 @@ fn beh(
     let nastavenie = nastavenie_karty();
     // A14 (4. 12. 2026): počasie – voľba z karty (`DOMOV/`); služby sa vlákno `pocasie` pýta len pre zadané miesto
     let karta_domova = pd::karta();
+    // H73: softvérová hlasitosť – úroveň z karty (vo vlákne) a jej ukladanie
+    crate::hlasitost::spusti_domov(karta_domova.clone());
     // H26: voľby Nastavení na TV (`DOMOV/nastavenia`) – jazyk, kalendár, písmo, režim, zvuk; inak `SKLENIK.TXT`
     let mut volby = VolbyTv::nacitaj(&nastavenie, karta_domova.clone());
     volby.uplatni();
@@ -4668,6 +4676,14 @@ impl RiadenieTv {
     /// Kláves IR alebo klávesnice (`KEY_*`) pre Domov.
     pub fn klaves(&mut self, kod: u16) {
         self.posli(&format!("KLAVES {kod}"));
+    }
+
+    /// H73: krok softvérovej hlasitosti (`HLASITOST hore|dole|ticho`) – Domov zmení úroveň prehrávača. `false` =
+    /// Domov nebeží (hlasitosť sa nezmení).
+    pub fn hlasitost(&mut self, k: crate::hlasitost::Krok) -> bool {
+        let bezi = matches!(self.faza, FazaTv::Bezi { .. });
+        self.posli(&crate::hlasitost::riadok_domovu(k));
+        bezi
     }
 
     /// A8 (4. 12. 2026): stav obrazu podľa nečinnosti (aj po Vypnúť) pre bežiaci Domov – `OBRAZ …`, len pri zmene.
