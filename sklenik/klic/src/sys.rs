@@ -747,6 +747,10 @@ impl DavkaVstupu {
             // A (6. 12. 2026): stav Shift a Caps Lock cez všetky dávky – Domov dostáva len stlačenia, preto KLÍČ
             // pri držanom Shifte zopakuje Shift pred každým ďalším znakom (vlastník: SHIFT + viac veľkých písmen)
             modifikatory_klavesnice(kod, hodnota);
+            // H73: pustené +, − alebo stlmiť – koniec podržania hlasitosti na zbernici CEC
+            if hodnota == 0 && matches!(kod, 113..=115) {
+                PUSTENA_HLASITOST.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             match hodnota {
                 1 => {
                     self.stlacene += 1;
@@ -765,6 +769,15 @@ impl DavkaVstupu {
             }
         }
     }
+}
+
+/// H73: od posledného [`vezmi_pustenie_hlasitosti`] bol pustený kláves hlasitosti (`KEY_MUTE` 113,
+/// `KEY_VOLUMEDOWN` 114, `KEY_VOLUMEUP` 115).
+static PUSTENA_HLASITOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// H73: bol od posledného volania pustený kláves hlasitosti? (podržané + / − → `<User Control Released>`)
+pub fn vezmi_pustenie_hlasitosti() -> bool {
+    PUSTENA_HLASITOST.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A (6. 12. 2026): počet držaných Shiftov (ľavý, pravý) a Caps Lock – cez všetky dávky a zariadenia.

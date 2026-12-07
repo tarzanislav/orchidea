@@ -729,6 +729,12 @@ pub mod film {
         pub buffer: u32,
         pub perioda: u32,
         prevod: Vec<u8>,
+        /// H73: softvérová hlasitosť (keď hlasitosť nejde cez CEC – Domov mení spoločnú úroveň)
+        hlasitost: crate::hlasitost::ZiskPrehravaca,
+        zoslabene: Vec<u8>,
+        /// H73: priechod (IEC 61937) – komprimovaný prúd sa zoslabiť nedá; hlásenie o tom už odišlo
+        priechod: bool,
+        priechod_hlaseny: bool,
     }
 
     impl PrudZvuku {
@@ -782,7 +788,28 @@ pub mod film {
                 buffer,
                 perioda,
                 prevod: Vec::new(),
+                hlasitost: crate::hlasitost::ZiskPrehravaca::default(),
+                zoslabene: Vec::new(),
+                priechod: n.priechod.is_some(),
+                priechod_hlaseny: false,
             })
+        }
+
+        /// H73: zisk softvérovej hlasitosti pre tento zápis (Q16); `None` = bez zmeny. Pri priechode nič – raz
+        /// hlásenie, keď je softvérová hlasitosť nastavená.
+        fn zisk_hlasitosti(&mut self) -> Option<u32> {
+            let zisk = self.hlasitost.zisk(std::time::Instant::now());
+            if !self.priechod {
+                return zisk;
+            }
+            if zisk.is_some() && !self.priechod_hlaseny {
+                self.priechod_hlaseny = true;
+                println!(
+                    "FILM_UPOZORNENIE hlasitosť: zvuk ide priechodom (IEC 61937) – softvérová hlasitosť nejde, len \
+                     na televízore"
+                );
+            }
+            None
         }
 
         pub fn fd(&self) -> i32 {
@@ -818,6 +845,8 @@ pub mod film {
             if ramcov == 0 {
                 return Ok(0);
             }
+            // H73: softvérová hlasitosť – vzorky sa zoslabia pred zápisom (0 dB: bez zmeny a bez kópie)
+            let zisk = self.zisk_hlasitosti();
             // IEC 60958: vzorky (24 bitov hore v 32-bitovom slove) → podrámce so stavom kanála; preambula bloku
             // podľa poradia rámca v zariadení – prevádza sa až pri zápise, od prvého nezapísaného rámca
             let buf: &[u8] = if self.format == Format::Iec958 {
@@ -825,12 +854,17 @@ pub mod film {
                 for (i, ramec) in data[..ramcov * na_ramec].chunks_exact(na_ramec).enumerate() {
                     let r = (self.zapisanych as usize + i) % 192;
                     for (k, v) in ramec.chunks_exact(4).enumerate() {
-                        let s = i32::from_le_bytes([v[0], v[1], v[2], v[3]]) >> 8;
+                        let s = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                        let s = zisk.map_or(s, |g| crate::hlasitost::zoslab_vzorku(s, g)) >> 8;
                         self.prevod
                             .extend_from_slice(&podramec(s, r, k % 2 == 1, &self.stav_kanala).to_le_bytes());
                     }
                 }
                 &self.prevod
+            } else if let Some(g) = zisk {
+                let s16 = self.format == Format::S16Le;
+                crate::hlasitost::zoslab_pcm(&data[..ramcov * na_ramec], s16, g, &mut self.zoslabene);
+                &self.zoslabene
             } else {
                 &data[..ramcov * na_ramec]
             };
