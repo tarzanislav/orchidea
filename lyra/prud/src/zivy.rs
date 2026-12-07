@@ -9,9 +9,13 @@
 //! - **ICY** (rádiá): žiadosť nesie `Icy-MetaData: 1`; ak server odpovie `icy-metaint`, metaúdaje sa oddelia
 //!   ([`OddelovacIcy`]) a názov skladby je v [`ZivyPrud::nazov_skladby`]. Stavový riadok `ICY 200 OK` číta
 //!   `orchidea-siet`.
-//! - **Výpadok spojenia:** nové pripojenie najviac [`VolbyZiveho::pokusov`]-krát za sebou (prestávka rastie), pred
-//!   novými bajtmi [`ZivyZdroj::nespojitost`] – čítačka nadviaže časovú os. Úspešné čítanie počítadlo vynuluje.
+//! - **Výpadok spojenia:** nové pripojenie s prestávkou 0,5 s, 1 s, 2 s, 4 s a potom stále 4 s (8-násobok
+//!   [`VolbyZiveho::prestavka`]), pred novými bajtmi [`ZivyZdroj::nespojitost`] – čítačka nadviaže časovú os.
+//!   Úspešné čítanie počítadlo vynuluje. Kým sa prúd ani raz nepripojil, najviac [`VolbyZiveho::pokusov`]-krát
+//!   (neexistujúca stanica = chyba); **H75:** po prvom pripojení donekonečna ([`VolbyZiveho::bez_konca`]) – živá
+//!   stanica neskončí sama. Každý pokus sa ohlási ([`VolbyZiveho::hlasenie_obnovy`], riadok `FILM_OBNOVA`).
 //! - **Koniec:** [`ZivyPrud::zastav`], alebo keď čítačka (posledný iný držiteľ zdroja) zanikne.
+//!   Medzi pokusmi vlákno spí po najviac 250 ms a medzitým pozerá na zastavenie.
 //!
 //! Adresa ani hodnoty hlavičiek sa nikde nevypíšu.
 
@@ -26,10 +30,11 @@ use orchidea_media::icy::OddelovacIcy;
 use orchidea_media::kontajner::{self, Kontajner};
 use orchidea_media::zivy::ZivyZdroj;
 
+use crate::hls::{HlasenieObnovy, Obnova};
 use crate::http::KlientHttp;
 
 /// Nastavenie živého prúdu.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VolbyZiveho {
     /// okno živého zdroja (B)
     pub okno: usize,
@@ -37,10 +42,30 @@ pub struct VolbyZiveho {
     pub na_otvorenie: usize,
     /// najdlhšie čakanie na tieto bajty
     pub cakanie_na_otvorenie: Duration,
-    /// nových pripojení za sebou po výpadku (potom koniec prúdu)
+    /// nových pripojení za sebou, kým sa prúd ani raz nepripojil (potom koniec prúdu); po výpadku pripojeného
+    /// prúdu len pri `bez_konca == false`
     pub pokusov: u32,
-    /// prvá prestávka pred novým pripojením (ďalšie dvojnásobné, najviac 8 s)
+    /// prvá prestávka pred novým pripojením (ďalšie dvojnásobné, najviac 8-násobok – 0,5 s → 4 s)
     pub prestavka: Duration,
+    /// H75: po prvom pripojení skúšať znova donekonečna (koniec len zvonka)
+    pub bez_konca: bool,
+    /// H75: hlásenie každého nového pripojenia po výpadku (`FILM_OBNOVA`)
+    pub hlasenie_obnovy: Option<HlasenieObnovy>,
+}
+
+impl std::fmt::Debug for VolbyZiveho {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "VolbyZiveho(okno {} B, na otvorenie {} B, čakanie {:?}, pokusov {}, prestávka {:?}, bez konca {})",
+            self.okno,
+            self.na_otvorenie,
+            self.cakanie_na_otvorenie,
+            self.pokusov,
+            self.prestavka,
+            self.bez_konca
+        )
+    }
 }
 
 impl Default for VolbyZiveho {
@@ -51,6 +76,8 @@ impl Default for VolbyZiveho {
             cakanie_na_otvorenie: Duration::from_secs(10),
             pokusov: 5,
             prestavka: Duration::from_millis(500),
+            bez_konca: true,
+            hlasenie_obnovy: None,
         }
     }
 }
@@ -72,7 +99,8 @@ pub struct ZivyPrud {
 }
 
 const KUS: usize = 64 << 10;
-const NAJDLHSIA_PRESTAVKA: Duration = Duration::from_secs(8);
+/// H75: najdlhšie súvislé spanie medzi pokusmi (potom pohľad na zastavenie).
+const NAJDLHSIE_SPANIE: Duration = Duration::from_millis(250);
 
 impl ZivyPrud {
     /// Spustí vlákno sťahovania (prvé pripojenie už vo vlákne).
@@ -162,6 +190,21 @@ fn zivy_drzitel(z: &Arc<ZivyZdroj>) -> bool {
     Arc::strong_count(z) > 1
 }
 
+/// H75: prestávka pred novým pripojením po kúskoch; `false` = medzitým zastavené alebo čítačka zanikla.
+fn pockaj(d: Duration, z: &Arc<ZivyZdroj>, s: &Stav) -> bool {
+    let do_kedy = Instant::now() + d;
+    loop {
+        if s.zastav.load(Ordering::Acquire) || !zivy_drzitel(z) {
+            return false;
+        }
+        let teraz = Instant::now();
+        if teraz >= do_kedy {
+            return true;
+        }
+        std::thread::sleep((do_kedy - teraz).min(NAJDLHSIE_SPANIE));
+    }
+}
+
 fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>, s: &Stav) {
     let mut zlyhani = 0u32;
     let mut prestavka = v.prestavka;
@@ -169,6 +212,24 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
     let koniec = |dovod: String| {
         *s.chyba.lock().unwrap_or_else(|e| e.into_inner()) = Some(dovod);
         z.ukonci();
+    };
+    // H75: po výpadku – vzdať sa len pred prvým pripojením (alebo bez `bez_konca`); inak chladne počkať a ohlásiť
+    let znova = |zlyhani: u32, prestavka: &mut Duration| -> bool {
+        let pripojeny = s.pripojeni.load(Ordering::Acquire) > 0;
+        if zlyhani > v.pokusov && !(v.bez_konca && pripojeny) {
+            return false;
+        }
+        orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52: do riadku FILM_SIET
+        let d = *prestavka;
+        *prestavka = (d * 2).min(v.prestavka * 8);
+        if !pockaj(d, z, s) {
+            return true; // zastavené – vonkajšia slučka skončí bez chyby
+        }
+        if let Some(h) = &v.hlasenie_obnovy {
+            let cakanie_ms = d.as_millis().min(u128::from(u64::MAX)) as u64;
+            h(&Obnova { pokus: zlyhani, cakanie_ms, skok_na_okraj: false });
+        }
+        true
     };
     loop {
         if s.zastav.load(Ordering::Acquire) || !zivy_drzitel(z) {
@@ -179,13 +240,10 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
         let (hlavicka, mut telo) = match odpoved {
             Ok(o) => o,
             Err(e) => {
-                zlyhani += 1;
-                if zlyhani > v.pokusov {
+                zlyhani = zlyhani.saturating_add(1);
+                if !znova(zlyhani, &mut prestavka) {
                     return koniec(e.to_string());
                 }
-                orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52: do riadku FILM_SIET
-                std::thread::sleep(prestavka);
-                prestavka = (prestavka * 2).min(NAJDLHSIA_PRESTAVKA);
                 continue;
             }
         };
@@ -220,12 +278,9 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
                 return;
             }
         }
-        zlyhani += 1;
-        if zlyhani > v.pokusov {
+        zlyhani = zlyhani.saturating_add(1);
+        if !znova(zlyhani, &mut prestavka) {
             return koniec("spojenie sa opakovane prerušilo".into());
         }
-        orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52: do riadku FILM_SIET
-        std::thread::sleep(prestavka);
-        prestavka = (prestavka * 2).min(NAJDLHSIA_PRESTAVKA);
     }
 }

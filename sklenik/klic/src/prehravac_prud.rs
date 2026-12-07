@@ -7,6 +7,11 @@
 //!   slučka prehrávača nečaká na sieť.
 //! - **Výstup:** riadok `FILM` so `subor=prud` (adresa nikdy); pri zmene názvu skladby (ICY)
 //!   `PRUD_SKLADBA nazov=<text>` (zakódovaný ako v odkaze).
+//! - **H75 – živá stanica neskončí sama:** po výpadku siete HLS aj MPEG-TS cez HTTP skúšajú znova donekonečna
+//!   (0,5 s → 1 s → 2 s → 4 s, potom stále 4 s); každý pokus ide do záznamu ako
+//!   `FILM_OBNOVA pokus=<n> cakanie_ms=<n> skok_na_okraj=ano|nie` (`lyra_prud::Obnova::riadok` – len počty, bez adresy). Koniec len Stop alebo
+//!   prepnutie stanice. Ďalšie riadky z HLS (`HLS: zvukových vydaní …`) idú do záznamu tak, ako ich pošle
+//!   `lyra_prud::VolbyHls::hlasenie` (len počty a jazyky, nikdy adresa).
 //! - Obrazovka (KMS) ostáva medzi stanicami (fáza 2, 237666b).
 //! - **H51:** stanica skončila sama (chyba, koniec prúdu) a ďalšia úloha nečaká → proces skončí (nespí na kanáli
 //!   úloh); `STOP` aj ďalšia úloha prerušia aj otváranie stanice ([`PRERUSENE`]).
@@ -17,10 +22,12 @@
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lyra_prud::{
-    CisloPrudu, OtvorenyPrud, UlohaPrudu, VolbyVlakna, VolbyZiveho, otvor_prud, predvoleny_rozpocet,
+    CisloPrudu, HlasenieObnovy, Obnova, OtvorenyPrud, UlohaPrudu, VolbyHls, VolbyVlakna, VolbyZiveho,
+    otvor_prud, predvoleny_rozpocet,
 };
 use orchidea_media::kontajner::Kontajner;
 use orchidea_media::prehravanie::Prehravanie;
@@ -69,8 +76,16 @@ impl StanicaPrudu {
         self.zastav();
         let overenie = crate::prehravac_s3::overenie(&self.uloha.adresa)?;
         let vlakno = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };
-        let mut o = otvor_prud(&self.uloha, overenie, vlakno, VolbyZiveho::default())
-            .map_err(|e| format!("prúd: {e}"))?;
+        // H75: obnova po výpadku do záznamu (z vlákna siete – riadok je celý, println! zamyká výstup)
+        let hlasenie: HlasenieObnovy = Arc::new(|o: &Obnova| println!("{}", o.riadok()));
+        let zivy = VolbyZiveho { hlasenie_obnovy: Some(hlasenie.clone()), ..VolbyZiveho::default() };
+        let volby_hls = VolbyHls {
+            hlasenie_obnovy: Some(hlasenie),
+            hlasenie: Some(Arc::new(|r: &str| println!("{r}"))),
+            ..VolbyHls::default()
+        };
+        let mut o =
+            otvor_prud(&self.uloha, overenie, vlakno, zivy, volby_hls).map_err(|e| format!("prúd: {e}"))?;
         let zaciatok = Instant::now();
         let k = loop {
             if let Some(r) = o.otvaranie.hotove() {

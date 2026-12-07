@@ -1,0 +1,297 @@
+//! H75 – **zvuk v samostatnom vydaní HLS** (`EXT-X-MEDIA:TYPE=AUDIO` s `URI`, RFC 8216 §4.3.4.1, príklad §8.6):
+//! hlavný zoznam s variantom len s obrazom (MPEG-TS, H.264) a dvoma zvukovými vydaniami (MPEG-TS, ADTS) v
+//! samostatných zoznamoch. Výstup má stopu obrazu aj zvuku, pakety spojené podľa času (PTS) a zvuk vybratý podľa
+//! poradia jazykov cs → sk → en → `DEFAULT=YES` → prvé. Skúšobný server v pamäti.
+
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lyra_prud::{Stahovac, VolbyHls, hls, vyber_zvuk};
+use orchidea_jadro::{Chyba, Vysledok};
+use orchidea_media::cas::na_ns;
+use orchidea_media::hls::{DruhVydania, Vydanie};
+use orchidea_media::kontajner::Kontajner;
+use orchidea_media::stopa::DruhStopy;
+
+#[allow(dead_code, clippy::too_many_arguments)]
+#[path = "../../../media/tests/spolocne/ts.rs"]
+mod ts;
+
+const ZAKLAD: &str = "http://iptv.test/kanal/";
+const SEGMENTOV: u64 = 3;
+/// rámcov ADTS (1024 vzoriek pri 48 kHz) v `SEGMENTOV` sekundách
+const RAMCOV: u64 = (SEGMENTOV * 48_000).div_ceil(1024);
+const ZACIATOK: u64 = 900_000; // 10 s – časy ako v skutočnom vysielaní nezačínajú nulou
+
+/// Segment obrazu `k` (1 s, 25 snímok H.264, PTS = DTS).
+fn segment_obrazu(k: u64) -> Vec<u8> {
+    let mut z = ts::Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+    for s in 0..25 {
+        let t = ZACIATOK + (k * 25 + s) * 3600;
+        z.pes(0x100, 0xE0, Some(t), Some(t), s == 0, &ts::h264(s == 0, 300, s as u8), false);
+    }
+    z.data
+}
+
+/// Segment zvuku `k`: rámce ADTS, ktoré začínajú v sekunde `k`, každý vo vlastnom PES; výplň `v` (jazyk).
+fn segment_zvuku(k: u64, v: u8) -> Vec<u8> {
+    let mut z = ts::Zapisovac::novy(188);
+    z.pat(&[(1, 0x1000)]);
+    z.pmt(0x1000, 1, &[], &[(0x0F, 0x101, vec![])]);
+    let od = (k * 48_000).div_ceil(1024);
+    let po = ((k + 1) * 48_000).div_ceil(1024).min(RAMCOV);
+    for f in od..po {
+        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, v), true);
+    }
+    z.data
+}
+
+fn medialny(predpona: &str) -> String {
+    let mut t = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n");
+    for k in 0..SEGMENTOV {
+        t += &format!("#EXTINF:1.000,\n{predpona}{k}.ts\n");
+    }
+    t + "#EXT-X-ENDLIST\n"
+}
+
+/// Hlavný zoznam podľa RFC 8216 §8.6 (zvuk v samostatných zoznamoch, variant bez zvuku).
+const HLAVNY: &str = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"en\",NAME=\"English\",DEFAULT=YES,AUTOSELECT=YES,URI=\"en/zvuk.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",LANGUAGE=\"cs\",NAME=\"Cesky\",DEFAULT=NO,AUTOSELECT=YES,URI=\"cs/zvuk.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=2560000,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=50,AUDIO=\"aac\"\n\
+obraz/index.m3u8\n";
+
+struct Server {
+    subory: HashMap<String, Vec<u8>>,
+    poziadavky: Mutex<Vec<String>>,
+}
+
+impl Stahovac for Server {
+    fn stiahni(&self, adresa: &str, _rozsah: Option<(u64, u64)>) -> Vysledok<Box<dyn Read + Send>> {
+        self.poziadavky.lock().unwrap().push(adresa.to_string());
+        let d = self.subory.get(adresa).cloned();
+        let d = d.ok_or_else(|| Chyba::VstupVystup("sieť: server odpovedal 404".into()))?;
+        Ok(Box::new(Cursor::new(d)))
+    }
+}
+
+fn server() -> Arc<Server> {
+    let mut m = HashMap::from([
+        (format!("{ZAKLAD}hlavny.m3u8"), HLAVNY.as_bytes().to_vec()),
+        (format!("{ZAKLAD}obraz/index.m3u8"), medialny("o").into_bytes()),
+        (format!("{ZAKLAD}en/zvuk.m3u8"), medialny("z").into_bytes()),
+        (format!("{ZAKLAD}cs/zvuk.m3u8"), medialny("z").into_bytes()),
+    ]);
+    for k in 0..SEGMENTOV {
+        m.insert(format!("{ZAKLAD}obraz/o{k}.ts"), segment_obrazu(k));
+        m.insert(format!("{ZAKLAD}en/z{k}.ts"), segment_zvuku(k, 0xE7));
+        m.insert(format!("{ZAKLAD}cs/z{k}.ts"), segment_zvuku(k, 0xC5));
+    }
+    Arc::new(Server { subory: m, poziadavky: Mutex::new(Vec::new()) })
+}
+
+#[test]
+fn rfc8216_8_6_samostatny_zvuk_spojeny_podla_pts() {
+    let s = server();
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        ..VolbyHls::default()
+    };
+    let mut k = hls::otvor(s.clone(), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).expect("stopa obrazu");
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("stopa zvuku navyše");
+    let mut pakety = Vec::new();
+    let zaciatok = Instant::now();
+    loop {
+        match k.dalsi_paket().unwrap() {
+            Some(p) => pakety.push(p),
+            None if k.caka_na_udaje() => {
+                assert!(zaciatok.elapsed() < Duration::from_secs(20), "zaseklo sa");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None => break,
+        }
+    }
+    let obrazu: Vec<_> = pakety.iter().filter(|p| p.stopa == obraz).collect();
+    let zvuku: Vec<_> = pakety.iter().filter(|p| p.stopa == zvuk).collect();
+    assert_eq!(obrazu.len() as u64, 25 * SEGMENTOV);
+    assert_eq!(zvuku.len() as u64, RAMCOV);
+    // vybratá čeština (výplň 0xC5), nie predvolená angličtina
+    assert!(zvuku.iter().all(|p| p.data.len() == 200 && p.data[199] == 0xC5));
+    // časy zladené: spolu podľa PTS (neklesajú), oba prúdy od toho istého začiatku
+    let casy: Vec<i64> =
+        pakety.iter().map(|p| na_ns(p.pts.unwrap(), stopy[p.stopa].zakladna).unwrap()).collect();
+    assert!(casy.windows(2).all(|w| w[0] <= w[1]), "pakety podľa času");
+    assert_eq!(obrazu[0].pts, Some(ZACIATOK as i64));
+    assert_eq!(zvuku[0].pts.map(|t| na_ns(t, stopy[zvuk].zakladna).unwrap()), Some(10_000_000_000));
+    assert_eq!(*riadky.lock().unwrap(), ["HLS: zvukových vydaní 2 (jazyky en,cs), vybraté cs"]);
+    // anglický zvuk sa nesťahuje
+    assert!(!s.poziadavky.lock().unwrap().iter().any(|a| a.contains("/en/")));
+}
+
+fn vydanie(jazyk: Option<&str>, predvolene: bool, automaticky: bool, adresa: bool) -> Vydanie {
+    Vydanie {
+        druh: DruhVydania::Zvuk,
+        skupina: "a".into(),
+        meno: "x".into(),
+        jazyk: jazyk.map(Into::into),
+        predvolene,
+        automaticky,
+        adresa: adresa.then(|| "http://x/z.m3u8".to_string()),
+        kanalov: Some(2),
+    }
+}
+
+#[test]
+fn poradie_jazykov_zvuku() {
+    let v =
+        |j: &[(Option<&str>, bool)]| j.iter().map(|&(j, d)| vydanie(j, d, true, true)).collect::<Vec<_>>();
+    // cs → sk → en → DEFAULT=YES → prvé
+    assert_eq!(vyber_zvuk(&v(&[(Some("en"), true), (Some("de"), false), (Some("cs"), false)]), "a"), Some(2));
+    assert_eq!(vyber_zvuk(&v(&[(Some("en"), true), (Some("slk"), false)]), "a"), Some(1));
+    assert_eq!(vyber_zvuk(&v(&[(Some("cs-CZ"), false), (Some("sk"), true)]), "a"), Some(0));
+    assert_eq!(vyber_zvuk(&v(&[(Some("de"), false), (Some("ENG"), false)]), "a"), Some(1));
+    assert_eq!(vyber_zvuk(&v(&[(Some("de"), false), (Some("fr"), true)]), "a"), Some(1));
+    assert_eq!(vyber_zvuk(&v(&[(Some("de"), false), (None, false)]), "a"), Some(0));
+    assert_eq!(vyber_zvuk(&v(&[(Some("cs"), false)]), "iná skupina"), None);
+    // v rámci jazyka hlavný zvuk (DEFAULT, AUTOSELECT) pred komentárom
+    let mut w = vec![vydanie(Some("en"), false, false, true), vydanie(Some("en"), true, true, true)];
+    assert_eq!(vyber_zvuk(&w, "a"), Some(1));
+    // titulky sa nepočítajú
+    w[1].druh = DruhVydania::Titulky;
+    assert_eq!(vyber_zvuk(&w, "a"), Some(0));
+    assert_eq!(
+        lyra_prud::riadok_zvuku(
+            &[vydanie(Some("ces"), true, true, false), vydanie(None, false, false, true)],
+            "a",
+            Some(0)
+        ),
+        "HLS: zvukových vydaní 2 (jazyky cs,?), vybraté cs (vo variante)"
+    );
+}
+
+/// Pakety do konca (VOD) alebo kým nie je `n` paketov obrazu (živý).
+fn citaj_obraz(k: &mut dyn Kontajner, obraz: usize, n: usize) -> Vec<orchidea_media::Paket> {
+    let mut v = Vec::new();
+    let zaciatok = Instant::now();
+    while v.iter().filter(|p: &&orchidea_media::Paket| p.stopa == obraz).count() < n {
+        match k.dalsi_paket().unwrap() {
+            Some(p) => v.push(p),
+            None if k.caka_na_udaje() => {
+                assert!(zaciatok.elapsed() < Duration::from_secs(20), "obraz čaká na zvuk – zaseklo sa");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            None => break,
+        }
+    }
+    v
+}
+
+#[test]
+fn zvukovy_zoznam_chyba_obraz_hra() {
+    let mut s = Arc::into_inner(server()).unwrap();
+    s.subory.remove(&format!("{ZAKLAD}cs/zvuk.m3u8"));
+    let s = Arc::new(s);
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        ..VolbyHls::default()
+    };
+    let mut k = hls::otvor(s, &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    assert_eq!(k.stopy().len(), 1, "len obraz");
+    let p = citaj_obraz(&mut k, 0, usize::MAX);
+    assert_eq!(p.len() as u64, 25 * SEGMENTOV);
+    assert_eq!(riadky.lock().unwrap()[1], "HLS: zvukové vydanie sa neotvorilo – len obraz");
+}
+
+#[test]
+fn zivy_zvuk_404_obraz_sa_nezastavi() {
+    // živé zoznamy (bez ENDLIST); zvukový segment 1 server nemá (404) – zvuk sa obnoví skokom, obraz ide ďalej
+    let mut s = Arc::into_inner(server()).unwrap();
+    for z in ["obraz/index.m3u8", "cs/zvuk.m3u8"] {
+        let t = String::from_utf8(s.subory[&format!("{ZAKLAD}{z}")].clone()).unwrap();
+        s.subory.insert(format!("{ZAKLAD}{z}"), t.replace("#EXT-X-ENDLIST\n", "").into_bytes());
+    }
+    s.subory.remove(&format!("{ZAKLAD}cs/z1.ts"));
+    let s = Arc::new(s);
+    let volby = VolbyHls { prvy_odstup: Duration::from_millis(2), ..VolbyHls::default() };
+    let mut k = hls::otvor(s, &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let obraz = k.stopy().iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = k.stopy().iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    // živý zoznam: začiatok 3 cieľové trvania od konca = segment 0; posledná snímka príde až s ďalším segmentom
+    let p = citaj_obraz(&mut k, obraz, 25 * SEGMENTOV as usize - 1);
+    assert!(p.iter().any(|p| p.stopa == zvuk), "zvuk segmentu 0 prišiel");
+    // po 404 v okne skok za chýbajúci segment – zvuk segmentu 2 tiež
+    let zvuku = p.iter().filter(|p| p.stopa == zvuk).count() as u64;
+    assert!(zvuku >= 47, "{zvuku}");
+}
+
+/// Segment „packed audio“ (RFC 8216 §3.4): značka ID3v2.4 s PRIV `com.apple.streaming.transportStreamTimestamp`
+/// (čas 90 kHz) a rámce ADTS bez MPEG-TS.
+fn segment_adts(k: u64, v: u8) -> Vec<u8> {
+    let od = (k * 48_000).div_ceil(1024);
+    let po = ((k + 1) * 48_000).div_ceil(1024).min(RAMCOV);
+    let mut priv_ = b"com.apple.streaming.transportStreamTimestamp\0".to_vec();
+    priv_.extend_from_slice(&(od * 1920).to_be_bytes());
+    let synch =
+        |n: usize| [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F];
+    let mut ramec = b"PRIV".to_vec();
+    ramec.extend_from_slice(&synch(priv_.len()));
+    ramec.extend_from_slice(&[0, 0]);
+    ramec.extend_from_slice(&priv_);
+    let mut d = b"ID3\x04\x00\x00".to_vec();
+    d.extend_from_slice(&synch(ramec.len()));
+    d.extend_from_slice(&ramec);
+    for _ in od..po {
+        d.extend_from_slice(&ts::adts(200, v));
+    }
+    d
+}
+
+#[test]
+fn zvuk_adts_bez_casu_posunuty_na_obraz() {
+    // obraz od 100 s (MPEG-TS), zvuk „packed audio“ ADTS – čítačka čas zo značky ID3 zatiaľ neberie (začína 0)
+    let mut s = Arc::into_inner(server()).unwrap();
+    for k in 0..SEGMENTOV {
+        let mut z = ts::Zapisovac::novy(188);
+        z.pat(&[(1, 0x1000)]);
+        z.pmt(0x1000, 1, &[], &[(0x1B, 0x100, vec![])]);
+        for f in 0..25 {
+            let t = 9_000_000 + (k * 25 + f) * 3600;
+            z.pes(0x100, 0xE0, Some(t), Some(t), f == 0, &ts::h264(f == 0, 300, f as u8), false);
+        }
+        s.subory.insert(format!("{ZAKLAD}obraz/o{k}.ts"), z.data);
+        s.subory.insert(format!("{ZAKLAD}cs/z{k}.aac"), segment_adts(k, 0xC5));
+    }
+    let zoznam = medialny("z").replace(".ts", ".aac");
+    s.subory.insert(format!("{ZAKLAD}cs/zvuk.m3u8"), zoznam.into_bytes());
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    let volby = VolbyHls {
+        hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))),
+        ..VolbyHls::default()
+    };
+    let mut k = hls::otvor(Arc::new(s), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("stopa zvuku");
+    let p = citaj_obraz(&mut k, 0, usize::MAX);
+    let zvuku: Vec<_> = p.iter().filter(|p| p.stopa == zvuk).collect();
+    assert_eq!(p.len() as u64 - zvuku.len() as u64, 25 * SEGMENTOV, "všetok obraz");
+    assert_eq!(zvuku.len() as u64, RAMCOV, "všetok zvuk (ID3 na začiatku každého segmentu)");
+    let prvy = na_ns(zvuku[0].pts.unwrap(), stopy[zvuk].zakladna).unwrap();
+    assert!((prvy - 100_000_000_000).abs() < 50_000_000, "zvuk na začiatku obrazu: {prvy}");
+    let casy: Vec<i64> = p.iter().map(|p| na_ns(p.pts.unwrap(), stopy[p.stopa].zakladna).unwrap()).collect();
+    assert!(casy.windows(2).all(|w| w[0] <= w[1]), "pakety podľa času");
+    assert_eq!(
+        riadky.lock().unwrap()[1],
+        "HLS: časy zvuku a obrazu sa líšia o 100 s – zvuk posunutý na začiatok obrazu"
+    );
+}

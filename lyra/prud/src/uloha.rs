@@ -206,19 +206,21 @@ impl OtvorenyPrud {
     }
 }
 
-/// Otvorí úlohu: HLS cez [`hls::otvor`], inak [`ZivyPrud`] – oboje s hlavičkami stanice, kontajner vo vlákne.
+/// Otvorí úlohu: HLS cez [`hls::otvor`] (voľby `volby_hls` – H75: živý zoznam bez konca, hlásenie obnovy),
+/// inak [`ZivyPrud`] – oboje s hlavičkami stanice, kontajner vo vlákne.
 pub fn otvor_prud(
     u: &UlohaPrudu,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
     vlakno: VolbyVlakna,
     zivy: VolbyZiveho,
+    volby_hls: VolbyHls,
 ) -> Vysledok<OtvorenyPrud> {
     let klient = KlientHttp::novy(overenie).s_hlavickami(u.hlavicky.clone());
     let a = u.adresa.clone();
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(klient);
         let otvaranie = Otvaranie::spusti(
-            move || Ok(Box::new(hls::otvor(st, &a, VolbyHls::default())?) as Box<dyn Kontajner>),
+            move || Ok(Box::new(hls::otvor(st, &a, volby_hls)?) as Box<dyn Kontajner>),
             vlakno,
         )?;
         return Ok(OtvorenyPrud { otvaranie, zivy: None });

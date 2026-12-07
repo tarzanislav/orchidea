@@ -83,6 +83,8 @@ fn radio_icy_vypadok_a_koniec() {
         na_otvorenie: 1024,
         pokusov: 2,
         prestavka: Duration::from_millis(20),
+        // H75: obmedzený počet pokusov aj po pripojení (predvolene živá stanica skúša donekonečna)
+        bez_konca: false,
         ..VolbyZiveho::default()
     };
     let p = ZivyPrud::spusti(Arc::new(klient), &format!("http://127.0.0.1:{port}/radio?heslo=tajne"), &volby)
@@ -128,4 +130,79 @@ fn nic_neprislo_je_chyba() {
         .unwrap();
     let e = p.otvor_kontajner(&volby).unwrap_err().to_string();
     assert!(e.contains("404") && !e.contains("127.0.0.1"), "{e}");
+}
+
+/// H75: server, ktorého i-te spojenie dostane `odpovede[i]` – `None` = zavrie bez odpovede (výpadok); potom už
+/// nik nepočúva (spojenie odmietnuté).
+fn server_s_vypadkom(odpovede: Vec<Option<Vec<u8>>>) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for odpoved in odpovede {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut riadok = String::new();
+            while r.read_line(&mut riadok).is_ok_and(|n| n > 2) {
+                riadok.clear();
+            }
+            if let Some(o) = odpoved {
+                let _ = s.write_all(&o);
+            }
+        }
+    });
+    port
+}
+
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h75_pripojena_stanica_neskonci_sama() {
+    let ramce: Vec<Vec<u8>> = (0..60u8).map(|k| adts(150 + k as usize, k)).collect();
+    let hlavicka = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    // prvé spojenie, 6 spojení bez odpovede (výpadok), druhé spojenie; potom spojenia odmietnuté (trvalý výpadok)
+    let mut odpovede = vec![Some([hlavicka.clone(), ramce[..30].concat()].concat())];
+    odpovede.extend(std::iter::repeat_n(None, 6));
+    odpovede.push(Some([hlavicka, ramce[30..].concat()].concat()));
+    let port = server_s_vypadkom(odpovede);
+    let hlasenia = Arc::new(Mutex::new(Vec::new()));
+    let h = hlasenia.clone();
+    let volby = VolbyZiveho {
+        na_otvorenie: 1024,
+        pokusov: 2,
+        prestavka: Duration::from_millis(2),
+        hlasenie_obnovy: Some(Arc::new(move |o: &lyra_prud::Obnova| h.lock().unwrap().push(*o))),
+        ..VolbyZiveho::default()
+    };
+    let p =
+        ZivyPrud::spusti(Arc::new(KlientHttp::novy(None)), &format!("http://127.0.0.1:{port}/tv"), &volby)
+            .unwrap();
+    let mut k = p.otvor_kontajner(&volby).unwrap();
+    let zaciatok = Instant::now();
+    let mut pakety = Vec::new();
+    while pakety.len() < ramce.len() {
+        match k.dalsi_paket().unwrap() {
+            Some(paket) => pakety.push(paket.data),
+            None if k.caka_na_udaje() => std::thread::sleep(Duration::from_millis(2)),
+            None => panic!("stanica skončila sama po {} rámcoch: {:?}", pakety.len(), p.chyba()),
+        }
+        assert!(zaciatok.elapsed() < Duration::from_secs(20), "zaseklo sa");
+    }
+    assert_eq!(pakety, ramce, "po výpadku (viac pokusov ako `pokusov`) pokračuje");
+    // trvalý výpadok: stále čaká a skúša (koniec len zvonka)
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(matches!(k.dalsi_paket(), Ok(None)) && k.caka_na_udaje(), "{:?}", p.chyba());
+    assert!(p.chyba().is_none());
+    {
+        let h = hlasenia.lock().unwrap();
+        assert!(h.len() > 10, "{}", h.len());
+        assert!(h.iter().all(|o| o.cakanie_ms <= 16 && !o.skok_na_okraj), "{h:?}");
+    }
+    p.zastav();
+    let zaciatok = Instant::now();
+    loop {
+        match k.dalsi_paket().unwrap() {
+            None if !k.caka_na_udaje() => break,
+            _ => std::thread::sleep(Duration::from_millis(5)),
+        }
+        assert!(zaciatok.elapsed() < Duration::from_secs(5), "Stop neukončil prúd");
+    }
 }
