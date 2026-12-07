@@ -1396,6 +1396,18 @@ pub struct RelaciaIptv {
     /// H57-4 (C 1faeb5e): obsah Živej TV pod pásom ľavého menu a podložky menu – len kým je menu zamerané
     /// (`crate::pas_menu`, ako S3 a Doplnky)
     pas_menu: Option<crate::pas_menu::PasMenu>,
+    /// H57-6 (C c3e3007): kreslič Živej TV a knižnice VOD – plátno a písmo sa znova použijú
+    kreslic: Option<orchidea_vzhlad::kreslic::Kreslic>,
+    /// H62: obraz na televízore (hostiteľ ho po prenose vráti – [`RelaciaIptv::vrat_kreslic`]; výrezy a pás menu
+    /// sa doň dopĺňajú) a (verzia obrazovky, vzhľad), pre ktoré platí; meta čakajúca na vrátenie
+    obraz: Option<orchidea_vzhlad::kreslic::Kreslic>,
+    obraz_meta: Option<(u64, String)>,
+    cakajuci_meta: Option<(u64, String)>,
+    /// H62 (A 7488953200, C 5020d9f): obrazy obrazoviek v zásobníku (verzia, vzhľad, obraz) – najviac
+    /// [`OBRAZOV_V_ZASOBNIKU`]; pri návrate s rovnakou verziou sa len prenesú
+    obrazy: Vec<(u64, String, orchidea_vzhlad::kreslic::Kreslic)>,
+    /// H62: návrat na obrazovku so zhodným obrazom – najbližšie kreslenie ho len vráti
+    navrat: Option<(String, orchidea_vzhlad::kreslic::Kreslic)>,
     /// H42: plagáty VOD poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
     poslane_plagaty: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
     /// H58: predčítanie VOD poslané vláknu
@@ -1426,6 +1438,12 @@ impl RelaciaIptv {
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
             id_zdrojov: Vec::new(),
             pas_menu: None,
+            kreslic: None,
+            obraz: None,
+            obraz_meta: None,
+            cakajuci_meta: None,
+            obrazy: Vec::new(),
+            navrat: None,
         };
         (r, vec![PrikazIptv::Otvor])
     }
@@ -1437,14 +1455,33 @@ impl RelaciaIptv {
         &mut self,
         v: &orchidea_tv::kreslenie::Vzhlad,
     ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+        let vzhlad = crate::s3::kluc_vzhladu(v);
+        // H62: návrat zo zásobníka s nezmeneným obrazom – len ho vrátiť (bez kreslenia)
+        if let Some((vz, k)) = self.navrat.take()
+            && vz == vzhlad
+            && let Some(verzia) = self.verzia_obrazovky()
+        {
+            self.pas_menu = None;
+            if let Some(stary) = self.obraz.take() {
+                self.kreslic.get_or_insert(stary);
+            }
+            self.cakajuci_meta = Some((verzia, vzhlad));
+            return Some(k);
+        }
         if !matches!(self.obrazovka, ObrazovkaIptv::Stanice(_)) {
             self.pas_menu = None;
         }
-        match &self.obrazovka {
+        let m = self.mierka;
+        let k = match &self.obrazovka {
             ObrazovkaIptv::Ziadna => None,
-            ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, self.mierka)),
+            ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, m)),
             ObrazovkaIptv::Stanice(z) => {
-                let mut k = z.kresli_bez_menu(v, self.mierka);
+                // H57-6: bez menu do znova použitého kresliča (ten istý podklad v pamäti ako výrezy)
+                let mut k = self
+                    .kreslic
+                    .take()
+                    .unwrap_or_else(|| orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, m, 0));
+                z.kresli_do(&mut k, v, false);
                 let menu = z.menu();
                 self.pas_menu = if menu.v_menu() {
                     crate::pas_menu::PasMenu::z_obrazovky(&k, menu.oblast(), self.pas_menu.take())
@@ -1454,10 +1491,79 @@ impl RelaciaIptv {
                 menu.kresli_na(&mut k, v);
                 Some(k)
             }
-            ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, self.mierka)),
-            ObrazovkaIptv::Vod(k) => Some(k.kresli(v, self.mierka)),
-            ObrazovkaIptv::DetailVod(d) => Some(d.kresli(v, self.mierka)),
-            ObrazovkaIptv::Zdroje(z) => Some(z.kresli(v, self.mierka)),
+            ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, m)),
+            ObrazovkaIptv::Vod(kn) => {
+                let mut k = self
+                    .kreslic
+                    .take()
+                    .unwrap_or_else(|| orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, m, 0));
+                kn.kresli_do(&mut k, v);
+                Some(k)
+            }
+            ObrazovkaIptv::DetailVod(d) => Some(d.kresli(v, m)),
+            ObrazovkaIptv::Zdroje(z) => Some(z.kresli(v, m)),
+        }?;
+        // H62: nový obraz platí, keď ho hostiteľ vráti; dovtedy žiadny
+        if let Some(stary) = self.obraz.take() {
+            self.kreslic.get_or_insert(stary);
+        }
+        self.obraz_meta = None;
+        self.cakajuci_meta = self.verzia_obrazovky().map(|x| (x, vzhlad));
+        Some(k)
+    }
+
+    /// H62: hostiteľ vráti kreslič z [`RelaciaIptv::kresli`] po prenose – relácia ho drží ako obraz na televízore
+    /// (výrezy a pás menu sa doň dopĺňajú; pri odchode do zásobníka sa uloží), predošlý obraz je kreslič na ďalšie
+    /// kreslenie (H57-6).
+    pub fn vrat_kreslic(&mut self, k: orchidea_vzhlad::kreslic::Kreslic) {
+        if let Some(stary) = self.obraz.replace(k) {
+            self.kreslic = Some(stary);
+        }
+        self.obraz_meta = self.cakajuci_meta.take();
+    }
+
+    /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
+    fn verzia_obrazovky(&self) -> Option<u64> {
+        match &self.obrazovka {
+            ObrazovkaIptv::Stanice(z) => Some(z.verzia_obrazu()),
+            ObrazovkaIptv::Vod(k) => Some(k.verzia_obrazu()),
+            ObrazovkaIptv::DetailVod(d) => Some(d.verzia_obrazu()),
+            _ => None,
+        }
+    }
+
+    /// H62: výrez alebo pás menu aj do obrazu na televízore.
+    fn dopln_obraz(&mut self, x0: usize, y0: usize, p: &orchidea_pismo::Platno) {
+        let Some(k) = self.obraz.as_mut() else { return };
+        let pw = k.p.sirka;
+        if x0 + p.sirka > pw || y0 + p.vyska > k.p.vyska {
+            self.obraz = None;
+            self.obraz_meta = None;
+            return;
+        }
+        for y in 0..p.vyska {
+            let i = (y0 + y) * pw + x0;
+            k.p.body[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+        }
+    }
+
+    /// H62: nová obrazovka nad aktuálnou – aktuálna ide do zásobníka, jej obraz (ak zodpovedá jej verzii) tiež.
+    fn do_zasobnika(&mut self, nova: ObrazovkaIptv) {
+        let verzia = self.verzia_obrazovky();
+        if let (Some(k), Some((ver, vz))) = (self.obraz.take(), self.obraz_meta.take()) {
+            if verzia == Some(ver) {
+                if self.obrazy.len() >= crate::s3::OBRAZOV_V_ZASOBNIKU {
+                    let (_, _, stary) = self.obrazy.remove(0);
+                    self.kreslic.get_or_insert(stary);
+                }
+                self.obrazy.push((ver, vz, k));
+            } else {
+                self.kreslic.get_or_insert(k);
+            }
+        }
+        let pod = std::mem::replace(&mut self.obrazovka, nova);
+        if !matches!(pod, ObrazovkaIptv::Ziadna) {
+            self.spat.push(pod);
         }
     }
 
@@ -1472,7 +1578,21 @@ impl RelaciaIptv {
         if !z.menu().v_menu() {
             return None;
         }
-        self.pas_menu.as_mut()?.kresli(z.menu(), v)
+        let (p, x0, y0) = self.pas_menu.as_mut()?.kresli(z.menu(), v)?;
+        // H62: pás menu aj do obrazu na televízore
+        if let Some(k) = self.obraz.as_mut() {
+            let pw = k.p.sirka;
+            if x0 + p.sirka <= pw && y0 + p.vyska <= k.p.vyska {
+                for y in 0..p.vyska {
+                    let i = (y0 + y) * pw + x0;
+                    k.p.body[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                }
+            } else {
+                self.obraz = None;
+                self.obraz_meta = None;
+            }
+        }
+        Some((p, x0, y0))
     }
 
     /// H57-3 (C 1f9de5d, e2b4f43): po kroku [`KrokIptv::KresliOblast`] len zmenené časti Živej TV alebo knižnice VOD
@@ -1480,13 +1600,42 @@ impl RelaciaIptv {
     /// TV, zamerané menu alebo menu nad obsahom → `None` (celé kreslenie); Živá TV bez menu má ten istý podklad
     /// v pamäti ako celé kreslenie.
     pub fn kresli_casti(
-        &self,
+        &mut self,
         v: &orchidea_tv::kreslenie::Vzhlad,
         casti: &[orchidea_tv::navigacia::Obdlznik],
     ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
         if casti.is_empty() {
             return None;
         }
+        let m = self.mierka;
+        // H57-6: do znova použitého kresliča (plátno a písmo)
+        let mut kr = self
+            .kreslic
+            .take()
+            .unwrap_or_else(|| orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, m, 0));
+        let vyrezy = self.vyrezy(&mut kr, v, casti);
+        self.kreslic = Some(kr);
+        let vyrezy = vyrezy?;
+        // H62: výrezy aj do obrazu na televízore – ten potom zodpovedá aktuálnej verzii obrazovky
+        if self.obraz_meta.is_some() {
+            for (r, p) in &vyrezy {
+                self.dopln_obraz((r.x * m).round().max(0.0) as usize, (r.y * m).round().max(0.0) as usize, p);
+            }
+            let verzia = self.verzia_obrazovky();
+            match (&mut self.obraz_meta, verzia) {
+                (Some(meta), Some(x)) if self.obraz.is_some() => meta.0 = x,
+                _ => self.obraz_meta = None,
+            }
+        }
+        Some(vyrezy)
+    }
+
+    fn vyrezy(
+        &self,
+        kr: &mut orchidea_vzhlad::kreslic::Kreslic,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+        casti: &[orchidea_tv::navigacia::Obdlznik],
+    ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
         match &self.obrazovka {
             ObrazovkaIptv::Stanice(z) => {
                 // nezamerané menu kreslí len svoj pás s tieňom podložiek (C 1235af3: `sirka() + 40`; `oblast()` je
@@ -1499,9 +1648,9 @@ impl RelaciaIptv {
                 if casti.iter().any(|c| c.prekryva(&pas)) {
                     return None;
                 }
-                Some(z.kresli_casti(v, self.mierka, casti, false))
+                Some(z.kresli_casti_do(kr, v, casti, false))
             }
-            ObrazovkaIptv::Vod(k) => Some(k.kresli_casti(v, self.mierka, casti)),
+            ObrazovkaIptv::Vod(k) => Some(k.kresli_casti_do(kr, v, casti)),
             _ => None,
         }
     }
@@ -1521,6 +1670,26 @@ impl RelaciaIptv {
 
     /// Kláves ovládača alebo klávesnice.
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
+        // H62: návrat platí len pre kreslenie hneď po ňom
+        self.navrat = None;
+        let pred = self.verzia_obrazovky();
+        let druh = std::mem::discriminant(&self.obrazovka);
+        let zasobnik = self.spat.len();
+        let v = self.kluc_obrazovky(k);
+        // H62: kláves bez kreslenia (OK otvorí detail, Prehrať) obraz nezmenil – obraz na televízore platí ďalej
+        let teraz = self.verzia_obrazovky();
+        if matches!(v.krok, KrokIptv::Nic)
+            && druh == std::mem::discriminant(&self.obrazovka)
+            && zasobnik == self.spat.len()
+            && let (Some(meta), Some(pred), Some(teraz)) = (self.obraz_meta.as_mut(), pred, teraz)
+            && meta.0 == pred
+        {
+            meta.0 = teraz;
+        }
+        v
+    }
+
+    fn kluc_obrazovky(&mut self, k: orchidea_tv::Kluc) -> VysledokIptv {
         use orchidea_tv::iptv::{PrikazStanic, PrikazZdroja, UdalostStanic, UdalostZdroja};
         let mut v = VysledokIptv::nic();
         match &mut self.obrazovka {
@@ -1618,13 +1787,8 @@ impl RelaciaIptv {
                         }
                     }
                     Some(P::Pridaj) => {
-                        let pod = std::mem::replace(
-                            &mut self.obrazovka,
-                            ObrazovkaIptv::Pridanie(Box::new(orchidea_tv::iptv::PridanieZdroja::nova(
-                                self.stupnica,
-                            ))),
-                        );
-                        self.spat.push(pod);
+                        let p = orchidea_tv::iptv::PridanieZdroja::nova(self.stupnica);
+                        self.do_zasobnika(ObrazovkaIptv::Pridanie(Box::new(p)));
                         v.krok = KrokIptv::Kresli;
                     }
                     Some(P::Odober(i)) => {
@@ -1782,6 +1946,14 @@ impl RelaciaIptv {
         match self.spat.pop() {
             Some(o) => {
                 self.obrazovka = o;
+                // H62: obraz tejto obrazovky v zásobníku s tou istou verziou – pred otázkami na plagáty (aj tie
+                // menia verziu, nie obraz)
+                if let Some(ver) = self.verzia_obrazovky()
+                    && let Some(i) = self.obrazy.iter().position(|u| u.0 == ver)
+                {
+                    let (_, vz, k) = self.obrazy.remove(i);
+                    self.navrat = Some((vz, k));
+                }
                 v.krok = KrokIptv::Kresli;
                 // H42: knižnica pod detailom vypýta plagáty, ktoré ešte nemá (H45: zoznam staníc logá)
                 self.ziadosti_vod(v);
@@ -1823,6 +1995,7 @@ impl RelaciaIptv {
     pub fn minuta(&mut self, teraz: i64, posun_s: i32) -> VysledokIptv {
         // H57-4: obsah sa mohol zmeniť (teraz/ďalej) – pás menu z pamäte už nie, najbližšie celé kreslenie
         self.pas_menu = None;
+        self.navrat = None;
         self.cas = Some((teraz, posun_s));
         let mut v = VysledokIptv::nic();
         if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
@@ -1917,6 +2090,7 @@ impl RelaciaIptv {
         use orchidea_tv::iptv::{UdalostStanic, UdalostZdroja};
         // H57-4: správa vlákna (logo, program, stanice) mení obsah – pás menu z pamäte už nie
         self.pas_menu = None;
+        self.navrat = None;
         let mut v = VysledokIptv::nic();
         match s {
             SpravaIptv::Zaznam(t) => v.zaznam.push(t),
@@ -2001,18 +2175,14 @@ impl RelaciaIptv {
                     }
                 } else {
                     let s = orchidea_tv::iptv::SpravaZdrojov::nova(self.stupnica, zoznam);
-                    let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::Zdroje(Box::new(s)));
-                    if !matches!(pod, ObrazovkaIptv::Ziadna) {
-                        self.spat.push(pod);
-                    }
+                    self.do_zasobnika(ObrazovkaIptv::Zdroje(Box::new(s)));
                     v.krok = KrokIptv::Kresli;
                 }
             }
             SpravaIptv::Vod(u) => {
                 // záložky Živé · Filmy · Seriály aj v knižnici (OK na Živé = Zavriet → stanice)
                 let k = orchidea_tv::iptv::KniznicaVod::nova(self.stupnica, *u, self.vod_druh).so_zivymi();
-                let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::Vod(Box::new(k)));
-                self.spat.push(pod);
+                self.do_zasobnika(ObrazovkaIptv::Vod(Box::new(k)));
                 v.krok = KrokIptv::Kresli;
                 self.ziadosti_vod(&mut v);
             }
@@ -2065,8 +2235,7 @@ impl RelaciaIptv {
                         let sirka = (w as f32 * self.mierka).ceil().max(1.0) as usize;
                         v.prikazy.push(PrikazIptv::VodPlagatDetailu { sirka });
                     }
-                    let pod = std::mem::replace(&mut self.obrazovka, ObrazovkaIptv::DetailVod(Box::new(d)));
-                    self.spat.push(pod);
+                    self.do_zasobnika(ObrazovkaIptv::DetailVod(Box::new(d)));
                     v.krok = KrokIptv::Kresli;
                 }
             }
@@ -2740,6 +2909,65 @@ mod testy {
             }
             assert!(s_castami >= 3, "{mierka}: krokov len s časťami {s_castami}");
         }
+    }
+
+    /// H62: Živá TV (pohyb výrezmi) → knižnica VOD → Späť: obraz Živej TV z pamäte relácie bez kreslenia, bod po
+    /// bode ako nové kreslenie aj ako obraz na televízore.
+    #[test]
+    fn h62_navrat_iptv_z_pamate() {
+        use orchidea_tv::Kluc;
+        let v = vzhlad();
+        let nakresli = |r: &mut RelaciaIptv| {
+            let k = r.kresli(&v).unwrap();
+            let body = k.p.body.clone();
+            r.vrat_kreslic(k);
+            body
+        };
+        let nova = || {
+            let (mut r, _) = RelaciaIptv::nova(stupnica(), 1.0);
+            r.minuta(1_800_000_000, 3600);
+            r.sprava(SpravaIptv::Stanice(Box::new(udaje(20))));
+            r
+        };
+        let (mut r, mut vzor) = (nova(), nova());
+        let mut tv = nakresli(&mut r);
+        for kl in [Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo] {
+            vzor.kluc(kl);
+            match r.kluc(kl).krok {
+                KrokIptv::KresliOblast(c) => match r.kresli_casti(&v, &c) {
+                    Some(c) => {
+                        for (o, p) in &c {
+                            let (x0, y0) = (o.x.round() as usize, o.y.round() as usize);
+                            for y in 0..p.vyska {
+                                let i = (y0 + y) * 1920 + x0;
+                                tv[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                            }
+                        }
+                    }
+                    None => tv = nakresli(&mut r),
+                },
+                KrokIptv::Kresli => tv = nakresli(&mut r),
+                KrokIptv::Nic => {}
+                x => panic!("{x:?}"),
+            }
+        }
+        // knižnica VOD nad Živou TV (Živá TV do zásobníka aj s obrazom)
+        r.otvor_vod(orchidea_tv::iptv::DruhVod::Filmy);
+        let u = orchidea_tv::iptv::UdajeVod { zdroj: "Doma".into(), ..Default::default() };
+        assert!(matches!(r.sprava(SpravaIptv::Vod(Box::new(u))).krok, KrokIptv::Kresli));
+        assert_eq!(r.obrazy.len(), 1, "obraz Živej TV v zásobníku");
+        nakresli(&mut r);
+        // Späť → obraz Živej TV z pamäte
+        assert!(matches!(r.kluc(Kluc::Spat).krok, KrokIptv::Kresli));
+        assert!(matches!(r.obrazovka, ObrazovkaIptv::Stanice(_)) && r.navrat.is_some());
+        let z_pamate = nakresli(&mut r);
+        let cele = vzor.kresli(&v).unwrap().p.body;
+        assert_eq!(
+            z_pamate.iter().zip(cele.iter()).filter(|(a, b)| a != b).count(),
+            0,
+            "obraz z pamäte = celé"
+        );
+        assert_eq!(z_pamate, tv, "to isté, čo bolo na televízore");
     }
 
     #[test]

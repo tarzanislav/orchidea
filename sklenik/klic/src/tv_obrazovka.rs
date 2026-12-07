@@ -1924,7 +1924,10 @@ fn relacia_iptv(
                 Ok(Vstup::Tlacidlo(t)) => kluc_domova(t).map(|k| r.kluc(k)).into_iter().collect(),
                 Ok(Vstup::Obraz(StavObrazu::Zapnuty)) => {
                     let _ = o.stav(StavObrazu::Zapnuty);
-                    r.kresli(v).iter().for_each(|k| o.prenes(k));
+                    if let Some(k) = r.kresli(v) {
+                        o.prenes(&k);
+                        r.vrat_kreslic(k);
+                    }
                     Vec::new()
                 }
                 Ok(Vstup::Obraz(s)) => {
@@ -1985,6 +1988,7 @@ fn relacia_iptv(
                     o = o2;
                     if let Some(k) = r.kresli(v) {
                         o.prenes(&k);
+                        r.vrat_kreslic(k);
                     }
                 }
                 // VOD: film alebo diel v prehrávači S3 bez servera (D b978ca5) – posun, OSD, časová os
@@ -2038,6 +2042,7 @@ fn relacia_iptv(
                     o = o2;
                     if let Some(k) = r.kresli(v) {
                         o.prenes(&k);
+                        r.vrat_kreslic(k);
                     }
                     kresli = false;
                 }
@@ -2054,6 +2059,7 @@ fn relacia_iptv(
         if kresli {
             if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
+                r.vrat_kreslic(k);
             }
         } else if let Some(casti) = casti {
             // meranie „TV vstup (IPTV, oblasť)“ – prenos len výrezov
@@ -2076,6 +2082,7 @@ fn relacia_iptv(
                 o.meno = meno;
             } else if let Some(k) = r.kresli(v) {
                 o.prenes(&k);
+                r.vrat_kreslic(k);
             }
         }
     }
@@ -2177,6 +2184,7 @@ fn prehraj_prud(
                             && let Some(kr) = r.kresli(v)
                         {
                             o.prenes(&kr);
+                            r.vrat_kreslic(kr);
                         }
                         continue;
                     }
@@ -2208,6 +2216,7 @@ fn prehraj_prud(
                             o.meno = "IPTV";
                             if let Some(k) = r.kresli(v) {
                                 o.prenes(&k);
+                                r.vrat_kreslic(k);
                             }
                             obraz_radia = Some(o);
                         }
@@ -2249,6 +2258,7 @@ fn prehraj_prud(
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);
+                    r.vrat_kreslic(kr);
                 }
                 continue;
             }
@@ -2283,6 +2293,7 @@ fn prehraj_prud(
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);
+                    r.vrat_kreslic(kr);
                 }
                 continue;
             }

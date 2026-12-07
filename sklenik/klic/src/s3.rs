@@ -3541,7 +3541,7 @@ pub enum KrokS3 {
 const TIEN_MENU: f32 = 40.0;
 
 /// H62: najviac obrazov obrazoviek v zásobníku (8 MB každý pri 1080p).
-const OBRAZOV_V_ZASOBNIKU: usize = 2;
+pub(crate) const OBRAZOV_V_ZASOBNIKU: usize = 2;
 
 /// H62: obraz obrazovky v zásobníku – verzia obrazovky (C 5020d9f), vzhľad a šírka menu, pre ktoré platí.
 struct UlozenyObraz {
@@ -3554,7 +3554,7 @@ struct UlozenyObraz {
 
 /// H62: vzhľad, od ktorého závisí obraz (téma, pozadie, jazyk) – C: „kľúč: verzia + vzhľad + mierka“ (mierka je
 /// relácie).
-fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
+pub(crate) fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
     format!("{:p} {:?} {:?}", v.tema, v.pozadie, v.jazyk)
 }
 
