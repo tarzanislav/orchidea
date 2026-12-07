@@ -843,7 +843,6 @@ impl ZivaTv {
             return z.kresli(v, mierka);
         }
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
-        prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         // stĺpec v jazyku obrazovky (texty Obľúbené, Všetky, Výsledky a nadpis)
         let mut s = self.stlpec.clone();
         let polozky: Vec<Kategoria> = self
@@ -856,7 +855,10 @@ impl ZivaTv {
             .collect();
         s.prepis_mena(polozky);
         s.nastav_nadpis(texty::text(v.jazyk, "menu.kategorie"));
-        s.kresli_na(&mut k, v);
+        // H57: pozadie a sklenené podložky stĺpca a menu (tieň, lem) sa nemenia s obsahom – podklad v pamäti
+        let menu_v_podklade = !self.menu.nad_obsahom();
+        podklad(&mut k, v, &s, menu_v_podklade.then_some(&self.menu));
+        s.kresli_polozky(&mut k, v);
         self.obsah(&mut k, v);
         if self.menu.nad_obsahom()
             && let Some(m) = k.merania.as_mut()
@@ -864,7 +866,11 @@ impl ZivaTv {
             // obsah pod menu je stlmený a zakrytý – merajú sa len texty menu
             m.clear();
         }
-        self.menu.kresli_na(&mut k, v);
+        if menu_v_podklade {
+            self.menu.kresli_polozky(&mut k, v);
+        } else {
+            self.menu.kresli_na(&mut k, v);
+        }
         if let Some(c) = &self.cislo {
             super::cislo::kresli(&mut k, v, &self.stupnica, c);
         }
@@ -1049,3 +1055,46 @@ impl ZivaTv {
 
 /// Odozva obrazovky (rovnaká ako pri zozname staníc).
 pub type OdozvaStanic = super::stanice::OdozvaStanic;
+
+/// H57: od čoho podklad Živej TV závisí – téma, mierka, rozmer plátna, stĺpec kategórií a podložky menu.
+#[derive(Debug, Clone, PartialEq)]
+struct KlucPodkladu {
+    tema: orchidea_vzhlad::tema::Tema,
+    mierka: u32,
+    rozmer: (usize, usize),
+    stlpec: (StupnicaTv, u32, u32),
+    menu: Option<crate::lave_menu::KlucPodkladuMenu>,
+}
+
+thread_local! {
+    /// Posledný podklad Živej TV (jeden – pri 1920 × 1080 je to 8 MB).
+    static PODKLAD: std::cell::RefCell<Option<(KlucPodkladu, Vec<u32>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// H57 (A 7483156962 bod 2): farebné pozadie, podložka stĺpca kategórií a podložky ľavého menu – tiene, lemy
+/// a sklo boli ~85 % kreslenia Živej TV a s obsahom sa nemenia; nakreslia sa raz a potom sa len skopírujú.
+fn podklad(k: &mut Kreslic, v: &Vzhlad, s: &StlpecKategorii, menu: Option<&LaveMenu<CastIptv>>) {
+    let kluc = KlucPodkladu {
+        tema: *v.tema,
+        mierka: k.mierka.to_bits(),
+        rozmer: (k.p.sirka, k.p.vyska),
+        stlpec: s.kluc_podlozky(),
+        menu: menu.map(|m| m.kluc_podkladu()),
+    };
+    let hotove = PODKLAD.with(|c| match &*c.borrow() {
+        Some((kl, body)) if *kl == kluc => {
+            k.p.body.copy_from_slice(body);
+            true
+        }
+        _ => false,
+    });
+    if hotove {
+        return;
+    }
+    prvky_tv::pozadie_domova(k, v.tema, PozadieDomova::Farebne, None);
+    s.kresli_podlozku(k, v);
+    if let Some(m) = menu {
+        m.kresli_podlozky(k, v);
+    }
+    PODKLAD.with(|c| *c.borrow_mut() = Some((kluc, k.p.body.clone())));
+}

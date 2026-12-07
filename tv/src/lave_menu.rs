@@ -64,6 +64,9 @@ pub struct OdozvaMenu<T> {
     pub prekresli: Option<Obdlznik>,
 }
 
+/// H57: kľúč podložiek menu – stupnica, [`LaveMenu::kluc_podloziek`], šírka položky a podložky (bity `f32`).
+pub type KlucPodkladuMenu = (StupnicaTv, (bool, bool, bool), u32, Vec<(u32, u32)>);
+
 impl<T> Default for OdozvaMenu<T> {
     fn default() -> Self {
         OdozvaMenu { prikaz: None, prekresli: None }
@@ -422,6 +425,17 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
     /// režimom málo miesta a pri ňom so zameraním menu.
     pub fn kluc_podloziek(&self) -> (bool, bool, bool) {
         (self.rozbalene, self.uzke, self.uzke && self.v_menu)
+    }
+
+    /// H57: úplný kľúč statických podložiek (aj ich poloha) – pre obrazovku, ktorá podložky drží v podklade
+    /// pod obsahom ([`Self::nad_obsahom`] musí byť `false`).
+    pub fn kluc_podkladu(&self) -> KlucPodkladuMenu {
+        (
+            self.stupnica,
+            self.kluc_podloziek(),
+            self.sirka_polozky().to_bits(),
+            self.podlozky().into_iter().map(|(a, b)| (a.to_bits(), b.to_bits())).collect(),
+        )
     }
 
     /// Statická časť menu: pri málo miesta podklad nad obsahom, sklenené podložky skupín s tieňom a lemom.

@@ -316,6 +316,18 @@ impl StlpecKategorii {
 
     /// Nakreslí stĺpec na obrazovku `k`.
     pub fn kresli_na(&self, k: &mut Kreslic, v: &Vzhlad) {
+        self.kresli_podlozku(k, v);
+        self.kresli_polozky(k, v);
+    }
+
+    /// H57: kľúč statickej podložky – kým je rovnaký (s témou a mierkou), podložku môže obrazovka držať v pamäti
+    /// a kresliť len [`Self::kresli_polozky`].
+    pub fn kluc_podlozky(&self) -> (StupnicaTv, u32, u32) {
+        (self.stupnica, self.x.to_bits(), self.w.to_bits())
+    }
+
+    /// Statická časť stĺpca: sklenená podložka s tieňom a lemom svetla.
+    pub fn kresli_podlozku(&self, k: &mut Kreslic, v: &Vzhlad) {
         let (t, st) = (v.tema, &self.stupnica);
         let r = |b: f32| st.rozmer(b);
         let (y0, y1) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
@@ -323,6 +335,12 @@ impl StlpecKategorii {
         k.tien(self.x, y0, self.w, y1 - y0, rk, 18.0, t.tien.max(3));
         k.obdlznik(self.x, y0, self.w, y1 - y0, rk, zmiesaj(t.okolie, t.plocha, 210));
         k.lem_svetla(self.x, y0, self.w, y1 - y0, rk, 1.5, 0xFFFFFF, if t.tmava { 50 } else { 140 });
+    }
+
+    /// Nadpis, kategórie (vybraná, zameraná s rámikom, počty) a posuvník – kreslí sa na podložku.
+    pub fn kresli_polozky(&self, k: &mut Kreslic, v: &Vzhlad) {
+        let (t, st) = (v.tema, &self.stupnica);
+        let r = |b: f32| st.rozmer(b);
         let nadpis = skrat(k, &self.nadpis, self.w - 2.0 * r(20.0), st.text);
         k.text(&nadpis, self.x + r(20.0), self.nadpis_z(), st.text, t.text);
         let vid = self.viditelnych();

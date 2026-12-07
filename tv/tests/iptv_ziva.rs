@@ -419,3 +419,27 @@ fn husta_mriezka_pri_beznom_pisme() {
         }
     }
 }
+
+/// H57: pozadie a podložky stĺpca a menu v pamäti – obraz z pamäte je bod po bode rovnaký ako po novom nakreslení
+/// podkladu (aj po prepnutí stavu menu, témy či mierky a späť).
+#[test]
+fn podklad_z_pamate_rovnaky_obraz() {
+    let st = stupnica(VelkostPisma::Bezne);
+    let stavy = stavy(st);
+    let temy: &[&Tema] = if PLNE { &[&NOC, TEMY[1]] } else { &[&NOC] };
+    for &tema in temy {
+        let v = Vzhlad { tema, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+        // vzor: pred každým kreslením iná mierka – podklad sa nakreslí nanovo
+        let vzory: Vec<_> = stavy
+            .iter()
+            .map(|(_, s, _)| {
+                let _ = s.kresli(&v, 0.5);
+                s.kresli(&v, 1.0).p
+            })
+            .collect();
+        for (i, (meno, s, _)) in stavy.iter().enumerate().rev() {
+            assert!(s.kresli(&v, 1.0).p == vzory[i], "{meno}: obraz z pamäte iný");
+            assert!(s.kresli(&v, 1.0).p == vzory[i], "{meno}: druhé kreslenie z pamäte iné");
+        }
+    }
+}
