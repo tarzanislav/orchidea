@@ -548,34 +548,32 @@ impl Udalosti {
 
     /// Čaká najviac `ms` milisekúnd. Vráti `true`, ak prišla aspoň jedna udalosť (všetky sa vyberú).
     pub fn cakaj(&self, ms: u64) -> bool {
-        self.cakaj_so_vstupmi(ms, &[], &[]).0
+        self.cakaj_so_vstupmi(ms, &mut [], &[]).0
     }
 
     /// Čaká na udalosti jadra aj na vstupné zariadenia (`/dev/input/event*` – klávesnica, myš, diaľkový
-    /// ovládač; R158 – prebudenie obrazu). Vráti (udalosť jadra, stlačenie/pohyb na vstupe); všetko sa vyberie.
-    /// `ine` sa len sledujú (napr. CEC) – čítanie je na volajúcom; tretia hodnota = niektorý je pripravený.
-    /// Vráti (udalosť jadra, činnosť človeka, iný popisovač pripravený, počet stlačení tlačidiel – R185, klávesy
-    /// `KEY_*` – A8 ovládač: (kód, opakovanie pri podržaní – H35), H27: najdlhšie čakanie stlačenia v jadre v ms – od
-    /// času udalosti po prečítanie).
-    #[allow(clippy::type_complexity)]
+    /// ovládač; R158 – prebudenie obrazu); všetko sa vyberie. `ine` sa len sledujú (napr. CEC) – čítanie je na
+    /// volajúcom. Vráti (udalosť jadra, iný popisovač pripravený, dávka vstupu – činnosť človeka, počet stlačení
+    /// R185, klávesy `KEY_*` (A8, H35), čakanie v jadre H27, H70 zlúčené stlačenia prijímača IR).
     pub fn cakaj_so_vstupmi(
         &self,
         ms: u64,
-        vstupy: &[c_int],
+        vstupy: &mut [VstupneZariadenie],
         ine: &[c_int],
-    ) -> (bool, bool, bool, u32, Vec<(u16, bool)>, Option<u64>) {
+    ) -> (bool, bool, DavkaVstupu) {
         let mut p: Vec<PollFd> = self
             .fds
             .iter()
-            .chain(vstupy)
-            .chain(ine)
-            .map(|&fd| PollFd { fd, udalosti: POLLIN, vratene: 0 })
+            .copied()
+            .chain(vstupy.iter().map(|v| v.fd))
+            .chain(ine.iter().copied())
+            .map(|fd| PollFd { fd, udalosti: POLLIN, vratene: 0 })
             .collect();
         let ms = ms.min(i32::MAX as u64) as c_int;
         // SAFETY: p je platné pole struct pollfd s dĺžkou p.len(), žije počas volania.
         let n = unsafe { poll(p.as_mut_ptr(), p.len() as c_ulong, ms) };
         if n <= 0 {
-            return (false, false, false, 0, Vec::new(), None);
+            return (false, false, DavkaVstupu::default());
         }
         let ine_pripravene = p[self.fds.len() + vstupy.len()..].iter().any(|x| x.vratene != 0);
         let mut buf = [0u8; 8192];
@@ -589,21 +587,78 @@ impl Udalosti {
         let mut d = DavkaVstupu::default();
         // čas udalostí vstupu je CLOCK_REALTIME (predvolený v evdev)
         let teraz = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        for (i, &fd) in vstupy.iter().enumerate() {
+        for (i, v) in vstupy.iter_mut().enumerate() {
             if p[self.fds.len() + i].vratene == 0 {
                 continue;
             }
             loop {
                 // SAFETY: buf je platná vyrovnávacia pamäť; zariadenie je otvorené bez čakania (O_NONBLOCK).
-                let n = unsafe { read(fd, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+                let n = unsafe { read(v.fd, buf.as_mut_ptr() as *mut c_void, buf.len()) };
                 if n <= 0 {
                     break;
                 }
-                d.pridaj(&buf[..n as usize], teraz);
+                match v.ir.as_mut() {
+                    Some(ir) => d.pridaj_ir(&buf[..n as usize], teraz, ir),
+                    None => d.pridaj(&buf[..n as usize], teraz),
+                }
             }
         }
-        (bolo, d.cinnost, ine_pripravene, d.stlacene, d.klavesy, d.cakanie)
+        (bolo, ine_pripravene, d)
     }
+}
+
+/// H70: vstupné zariadenie pre [`Udalosti::cakaj_so_vstupmi`] – popisovač a pri prijímači IR (rc-core, napr.
+/// meson-ir na X96) jeho stav medzi dávkami ([`StavIr`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VstupneZariadenie {
+    pub fd: c_int,
+    pub ir: Option<StavIr>,
+}
+
+/// H70: stav prijímača IR (rc-core) medzi dávkami udalostí.
+///
+/// Jadro (rc-core, `ir_do_keydown`) pri protokole NEC – ovládač X96, mapa `rc-x96max` – nové stlačenie toho istého
+/// tlačidla, kým kláves ešte drží (do 125 ms časového limitu prijímača + 110 ms opakovania NEC po poslednom kóde),
+/// **nepošle ako stlačenie**: NEC nemá prepínací bit, takže rýchle druhé stlačenie vyzerá ako držanie – príde len
+/// kód ovládača (`EV_MSC`/`MSC_SCAN`) bez `EV_KEY`. Pri držaní prichádzajú kódy opakovania každých ~108 ms; kód po
+/// medzere dlhšej ako [`MEDZERA_NOVEHO_STLACENIA_US`] bez nového `EV_KEY` je preto nové stlačenie, ktoré jadro
+/// zlúčilo – KLÍČ ho pošle ako stlačenie (postreh vlastníka 7. 12. na 02: „občas musím dvakrát kliknúť“).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StavIr {
+    /// kláves stlačený a ešte nepustený (kód po preklade – [`kod_ir`])
+    drzany: Option<u16>,
+    /// čas (µs od 1970) posledného kódu ovládača
+    posledny_kod_us: Option<u64>,
+    /// kód ovládača po dlhej medzere v rozpracovanom ráme (do `EV_SYN`) – ak v ňom nepríde `EV_KEY` 1, je to zlúčené
+    /// stlačenie
+    kandidat: bool,
+}
+
+/// H70: medzera medzi kódmi ovládača NEC (µs), nad ktorou je kód nové stlačenie, nie držanie: kódy opakovania
+/// prichádzajú každých 108 ms (prvý ~52 ms po ráme), 160 ms je s rezervou nad nimi a pod hranicou zlúčenia jadrom
+/// (235 ms + 67,5 ms rámu).
+pub const MEDZERA_NOVEHO_STLACENIA_US: u64 = 160_000;
+
+/// H70: kód klávesu z prijímača IR pre Domov – tlačidlo s domčekom ovládača X96 posiela `KEY_HOME` (102, mapa
+/// jadra `rc-x96max` 0x111), ktorý je na klávesnici „prvá položka“ (H41); z ovládača IR je to Domov (`KEY_HOMEPAGE`).
+pub fn kod_ir(kod: u16) -> u16 {
+    if kod == 102 { 172 } else { kod }
+}
+
+/// Čas udalosti vstupu v µs od 1970 (polia `struct input_event`: sekundy, mikrosekundy).
+fn cas_udalosti_us(u: &[u8]) -> Option<u64> {
+    let n = size_of::<usize>();
+    let cislo = |b: &[u8]| -> Option<u64> {
+        let mut x = [0u8; 8];
+        if cfg!(target_endian = "little") {
+            x[..n].copy_from_slice(b.get(..n)?);
+            Some(u64::from_le_bytes(x))
+        } else {
+            x[8 - n..].copy_from_slice(b.get(..n)?);
+            Some(u64::from_be_bytes(x))
+        }
+    };
+    Some(cislo(u)?.saturating_mul(1_000_000).saturating_add(cislo(u.get(n..)?)?))
 }
 
 /// Rozbor udalostí vstupných zariadení (`struct input_event`) z jedného prebudenia.
@@ -617,25 +672,78 @@ pub struct DavkaVstupu {
     pub klavesy: Vec<(u16, bool)>,
     /// H27: najdlhšie čakanie stlačenia v jadre (ms)
     pub cakanie: Option<u64>,
+    /// H70: stlačenia z prijímača IR, ktoré jadro zlúčilo s držaním (sú aj v `klavesy` ako stlačenia) – volajúci
+    /// po nich chvíľu nepustí opakovanie pri držaní toho klávesu (inak by bol krok dvakrát)
+    pub zlucene: Vec<u16>,
 }
 
 impl DavkaVstupu {
     /// Pridá prečítané udalosti (`struct input_event`: čas – 16 B na 64-bitovom, 8 B na 32-bitovom jadre, typ, kód,
     /// hodnota); `teraz` = čas prečítania od 1. 1. 1970.
     pub fn pridaj(&mut self, udalosti: &[u8], teraz: std::time::Duration) {
+        self.pridaj_zo(udalosti, teraz, None);
+    }
+
+    /// H70: ako [`Self::pridaj`] pre prijímač IR – domček = Domov ([`kod_ir`]) a zlúčené stlačenia ([`StavIr`]).
+    pub fn pridaj_ir(&mut self, udalosti: &[u8], teraz: std::time::Duration, ir: &mut StavIr) {
+        self.pridaj_zo(udalosti, teraz, Some(ir));
+    }
+
+    fn pridaj_zo(&mut self, udalosti: &[u8], teraz: std::time::Duration, mut ir: Option<&mut StavIr>) {
         let dlzka = 2 * size_of::<usize>() + 8;
         for u in udalosti.chunks_exact(dlzka) {
             let typ = u16::from_ne_bytes([u[dlzka - 8], u[dlzka - 7]]);
+            let kod = u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]);
             // EV_SYN (0) len oddeľuje dávky; EV_KEY, EV_REL, EV_ABS, EV_MSC (ovládač) sú činnosť
             if typ != 0 {
                 self.cinnost = true;
+            }
+            if let Some(s) = ir.as_deref_mut() {
+                match (typ, kod) {
+                    // EV_MSC / MSC_SCAN: kód ovládača (nové stlačenie, opakovanie pri držaní alebo zlúčené stlačenie)
+                    (4, 4) => {
+                        let t = cas_udalosti_us(u).unwrap_or(0);
+                        s.kandidat = s.drzany.is_some()
+                            && s.posledny_kod_us
+                                .is_some_and(|p| t.saturating_sub(p) > MEDZERA_NOVEHO_STLACENIA_US);
+                        s.posledny_kod_us = Some(t);
+                    }
+                    // EV_SYN / SYN_REPORT: koniec rámu – kód po dlhej medzere bez nového EV_KEY = zlúčené stlačenie
+                    (0, 0) => {
+                        if std::mem::take(&mut s.kandidat)
+                            && let Some(k) = s.drzany
+                        {
+                            self.stlacene += 1;
+                            if self.klavesy.len() < 32 {
+                                self.klavesy.push((k, false));
+                            }
+                            self.zlucene.push(k);
+                        }
+                    }
+                    _ => {}
+                }
             }
             if typ != 1 {
                 continue;
             }
             // EV_KEY: hodnota 1 = stlačenie, 0 = pustenie, 2 = opakovanie pri držaní (autorepeat jadra, H35)
-            let kod = u16::from_ne_bytes([u[dlzka - 6], u[dlzka - 5]]);
+            let kod = if ir.is_some() { kod_ir(kod) } else { kod };
             let hodnota = i32::from_ne_bytes([u[dlzka - 4], u[dlzka - 3], u[dlzka - 2], u[dlzka - 1]]);
+            if let Some(s) = ir.as_deref_mut() {
+                match hodnota {
+                    1 => {
+                        s.drzany = Some(kod);
+                        s.kandidat = false;
+                    }
+                    0 => {
+                        if s.drzany == Some(kod) {
+                            s.drzany = None;
+                        }
+                        s.kandidat = false;
+                    }
+                    _ => {}
+                }
+            }
             // A (6. 12. 2026): stav Shift a Caps Lock cez všetky dávky – Domov dostáva len stlačenia, preto KLÍČ
             // pri držanom Shifte zopakuje Shift pred každým ďalším znakom (vlastník: SHIFT + viac veľkých písmen)
             modifikatory_klavesnice(kod, hodnota);
@@ -1297,6 +1405,103 @@ mod skusky {
         assert_eq!(cakanie_udalosti(&[0u8; 3], teraz), None);
     }
 
+    /// H70: udalosť vstupu s časom v ms (od 1000 s) – typ, kód, hodnota.
+    fn udalost_ms(ms: u64, typ: u16, kod: u16, hodnota: i32) -> Vec<u8> {
+        let n = size_of::<usize>();
+        let (s, us) = ((1000 + ms / 1000) as usize, ((ms % 1000) * 1000) as usize);
+        let mut u = vec![0u8; 2 * n + 8];
+        u[..n].copy_from_slice(&s.to_ne_bytes());
+        u[n..2 * n].copy_from_slice(&us.to_ne_bytes());
+        u[2 * n..2 * n + 2].copy_from_slice(&typ.to_ne_bytes());
+        u[2 * n + 2..2 * n + 4].copy_from_slice(&kod.to_ne_bytes());
+        u[2 * n + 4..].copy_from_slice(&hodnota.to_ne_bytes());
+        u
+    }
+
+    /// H70: rámy jadra rc-core (NEC) – `ir_do_keydown`: MSC_SCAN, pri novom stlačení EV_KEY 1, EV_SYN; opakovanie pri
+    /// držaní (`rc_repeat`) a zlúčené stlačenie: len MSC_SCAN a EV_SYN; pustenie (časovač) EV_KEY 0 a EV_SYN.
+    fn ram_nec(ms: u64, kod: Option<u16>) -> Vec<u8> {
+        let mut v = udalost_ms(ms, 4, 4, 0x11a);
+        if let Some(k) = kod {
+            v.extend(udalost_ms(ms, 1, k, 1));
+        }
+        v.extend(udalost_ms(ms, 0, 0, 0));
+        v
+    }
+
+    fn pustenie(ms: u64, kod: u16) -> Vec<u8> {
+        let mut v = udalost_ms(ms, 1, kod, 0);
+        v.extend(udalost_ms(ms, 0, 0, 0));
+        v
+    }
+
+    /// H70 (vlastník 7. 12. na 02: „občas musím dvakrát kliknúť“): ovládač X96 (NEC) – rýchle druhé stlačenie toho
+    /// istého tlačidla jadro zlúči s držaním (len kód bez EV_KEY po medzere 230 ms) a KLÍČ ho pošle ako stlačenie;
+    /// držanie (kódy opakovania každých 108 ms) ostane jedno stlačenie s opakovaniami jadra; iné tlačidlo, kód po
+    /// pustení a klávesnica nič navyše. Domček ovládača (KEY_HOME) z prijímača IR = KEY_HOMEPAGE (Domov).
+    #[test]
+    fn h70_zlucene_stlacenie_nec_a_domcek() {
+        let teraz = Duration::from_secs(1010);
+        // rýchle dvojité stlačenie ▼: rám (0 ms), kód opakovania (120 ms), druhé stlačenie (350 ms – zlúčené), pustenie
+        let mut ir = StavIr::default();
+        let mut d = DavkaVstupu::default();
+        for b in [ram_nec(0, Some(108)), ram_nec(120, None), ram_nec(350, None), pustenie(585, 108)] {
+            d.pridaj_ir(&b, teraz, &mut ir);
+        }
+        assert_eq!(d.klavesy, vec![(108, false), (108, false)], "dve stlačenia");
+        assert_eq!((d.stlacene, d.zlucene.clone()), (2, vec![108]));
+        // dávky môžu prísť po jednej (KLÍČ číta, keď príde rám)
+        let mut ir = StavIr::default();
+        let mut spolu = Vec::new();
+        for b in [ram_nec(0, Some(108)), ram_nec(60, None), ram_nec(350, None), pustenie(585, 108)] {
+            let mut d = DavkaVstupu::default();
+            d.pridaj_ir(&b, teraz, &mut ir);
+            spolu.extend(d.klavesy);
+        }
+        assert_eq!(spolu, vec![(108, false), (108, false)]);
+        // držanie 1 s: kódy opakovania každých 108 ms, opakovania jadra (EV_KEY 2) – jedno stlačenie
+        let mut ir = StavIr::default();
+        let mut d = DavkaVstupu::default();
+        d.pridaj_ir(&ram_nec(0, Some(108)), teraz, &mut ir);
+        let mut t = 52;
+        while t < 1000 {
+            d.pridaj_ir(&ram_nec(t, None), teraz, &mut ir);
+            if t > 500 {
+                let mut r = udalost_ms(t + 5, 1, 108, 2);
+                r.extend(udalost_ms(t + 5, 0, 0, 0));
+                d.pridaj_ir(&r, teraz, &mut ir);
+            }
+            t += 108;
+        }
+        d.pridaj_ir(&pustenie(t + 235, 108), teraz, &mut ir);
+        assert_eq!(d.stlacene, 1, "{:?}", d.klavesy);
+        assert!(d.zlucene.is_empty() && d.klavesy.iter().skip(1).all(|&(k, o)| k == 108 && o));
+        // ▼ a hneď ▶: jadro pustí ▼ a pošle nové stlačenie ▶ – nič navyše
+        let mut ir = StavIr::default();
+        let mut d = DavkaVstupu::default();
+        let mut b = ram_nec(0, Some(108));
+        b.extend(udalost_ms(300, 1, 108, 0));
+        b.extend(ram_nec(300, Some(106)));
+        d.pridaj_ir(&b, teraz, &mut ir);
+        assert_eq!(d.klavesy, vec![(108, false), (106, false)]);
+        assert!(d.zlucene.is_empty());
+        // kód po pustení (jadro ho už nedrží) – nič
+        let mut d = DavkaVstupu::default();
+        d.pridaj_ir(&pustenie(500, 106), teraz, &mut ir);
+        d.pridaj_ir(&ram_nec(900, None), teraz, &mut ir);
+        assert!(d.klavesy.is_empty() && d.zlucene.is_empty());
+        // domček X96 (KEY_HOME 102) z prijímača IR = KEY_HOMEPAGE (172) aj pri pustení; z klávesnice ostáva 102 (H41)
+        let mut ir = StavIr::default();
+        let mut d = DavkaVstupu::default();
+        d.pridaj_ir(&ram_nec(0, Some(102)), teraz, &mut ir);
+        d.pridaj_ir(&pustenie(300, 102), teraz, &mut ir);
+        assert_eq!(d.klavesy, vec![(172, false)]);
+        assert_eq!(ir, StavIr { drzany: None, posledny_kod_us: ir.posledny_kod_us, kandidat: false });
+        let mut d = DavkaVstupu::default();
+        d.pridaj(&ram_nec(0, Some(102)), teraz);
+        assert_eq!(d.klavesy, vec![(102, false)]);
+    }
+
     /// H35: opakovanie pri podržaní (`EV_KEY` hodnota 2) sa už nezahadzuje – ide ďalej označené; pustenie v tej istej
     /// dávke zruší čakajúce opakovania toho klávesu. R185 (počet stlačení) a H27 (čakanie) ho nepočítajú.
     #[test]
@@ -1324,7 +1529,8 @@ mod skusky {
                 cinnost: true,
                 stlacene: 1,
                 klavesy: vec![(108, false), (108, true), (108, true)],
-                cakanie: Some(0)
+                cakanie: Some(0),
+                zlucene: Vec::new(),
             }
         );
         // opakovanie a pustenie v jednej dávke – opakovanie zanikne, iný kláves ostane

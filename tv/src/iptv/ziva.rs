@@ -510,6 +510,15 @@ impl ZivaTv {
             UdalostStanic::Kluc(k) if self.hladanie.is_some() => {
                 let z = self.hladanie.as_mut().expect("hľadanie");
                 match z.udalost(UdalostZadania::Kluc(k)) {
+                    // H70 (vlastník 7. 12. 21:01 na 02: „aby sa dalo šípkou doľava presunúť späť do ľavého menu“):
+                    // ◀ na ľavom okraji klávesnice (pole sa nepohlo) zavrie hľadanie a zameria menu na Hľadať
+                    OdozvaZadania::Nic if k == Kluc::Vlavo => {
+                        self.hladanie = None;
+                        self.menu.nastav_aktivnu(CastIptv::Hladat);
+                        self.do_zony(ZonaZivej::Menu);
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        OdozvaStanic { prikaz: None, prekresli: Self::cela() }
+                    }
                     OdozvaZadania::Nic => nic,
                     OdozvaZadania::Prekresli(o) => OdozvaStanic { prikaz: None, prekresli: Some(o) },
                     OdozvaZadania::Hotovo(t) => {

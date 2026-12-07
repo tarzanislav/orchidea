@@ -1542,27 +1542,51 @@ fn otvor_displej(chlad: bool, ciel: Ciel, ostre: bool) -> Option<Displej> {
 
 /// Vstupné zariadenia (klávesnica, myš, diaľkový ovládač) – stlačenie prebudí obraz (R158).
 struct Vstupy {
-    subory: Vec<fs::File>,
+    /// otvorené súbory zariadení – držia popisovače v `zariadenia` platné (zatvoria sa s nimi)
+    _subory: Vec<fs::File>,
+    /// H70: popisovače a pri prijímači IR (rc-core) jeho stav medzi dávkami – `sys::StavIr`
+    zariadenia: Vec<sys::VstupneZariadenie>,
 }
 
 impl Vstupy {
     fn otvor() -> Vstupy {
+        use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let mut subory = Vec::new();
+        let mut zariadenia = Vec::new();
         for z in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
-            if z.file_name().to_string_lossy().starts_with("event")
+            let meno = z.file_name().to_string_lossy().into_owned();
+            if meno.starts_with("event")
                 && let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(0o4000).open(z.path())
             {
+                let ir = prijimac_ir(&meno).then(sys::StavIr::default);
+                zariadenia.push(sys::VstupneZariadenie { fd: f.as_raw_fd(), ir });
                 subory.push(f);
             }
         }
-        Vstupy { subory }
+        Vstupy { _subory: subory, zariadenia }
     }
 
-    fn fds(&self) -> Vec<i32> {
-        use std::os::fd::AsRawFd;
-        self.subory.iter().map(|f| f.as_raw_fd()).collect()
+    fn zariadenia(&mut self) -> &mut [sys::VstupneZariadenie] {
+        &mut self.zariadenia
     }
+
+    /// H70: počet prijímačov IR (do záznamu pri štarte).
+    fn prijimacov_ir(&self) -> usize {
+        self.zariadenia.iter().filter(|z| z.ir.is_some()).count()
+    }
+}
+
+/// H70: je vstupné zariadenie `eventN` prijímač diaľkového ovládača IR jadra (rc-core – napr. meson-ir na X96)?
+/// Vstupné zariadenie rc-core je v sysfs pod zariadením triedy `rc` (`…/rc/rcN/inputM`).
+fn prijimac_ir(event: &str) -> bool {
+    fs::canonicalize(format!("/sys/class/input/{event}/device"))
+        .is_ok_and(|p| je_cesta_rc(&p.to_string_lossy()))
+}
+
+/// H70: cesta zariadenia v sysfs je pod triedou `rc` (prijímač IR).
+fn je_cesta_rc(cesta: &str) -> bool {
+    cesta.split('/').collect::<Vec<_>>().windows(2).any(|w| w[0] == "rc" && w[1].starts_with("rc"))
 }
 
 /// R174: firmvér dekodéra videa Amlogic (mikrokód jeho procesora, linux-firmware) je na karte ako samostatné
@@ -2235,6 +2259,14 @@ pub fn spusti() {
     let mut slepy_hlaseny = false;
     let mut eee = SledovanieEee::nove(&supis);
     let mut vstupy = Vstupy::otvor();
+    // H70: prijímač IR rozpoznaný (domček ovládača = Domov, zlúčené rýchle stlačenia NEC)
+    if vstupy.prijimacov_ir() > 0 {
+        hlas(&format!(
+            "vstup: prijímač diaľkového ovládača IR (rc-core) {}× – domček = Domov, rýchle opakované stlačenie \
+             sa nestratí (H70)",
+            vstupy.prijimacov_ir()
+        ));
+    }
     let mut posledna_aktivita = Instant::now();
     let mut alr = SietPodlaPotreby::nova();
     let mut alr_vzorka: Option<(String, u64, u64)> = None;
@@ -2411,6 +2443,9 @@ pub fn spusti() {
     let mut tv_domov = BezFilmu;
     // H35: opakovanie podržaného klávesu (evdev hodnota 2) – len navigačné, bez hromadenia
     let mut opakovanie_klavesov = crate::ovladac::OpakovanieKlavesov::default();
+    // H70: stlačenia z prijímača IR zlúčené jadrom (počet od štartu a posledný riadok záznamu)
+    let mut zlucenych_ir: u64 = 0;
+    let mut posledne_hlasenie_ir: Option<Instant> = None;
     loop {
         // krok strážcu: v pokoji každé 4 s, inak každú sekundu (udalosti ho neurýchľujú – sklon teploty
         // sa počíta z rovnomerných krokov)
@@ -4848,11 +4883,25 @@ pub fn spusti() {
         udalost = match &udalosti {
             Some(u) => {
                 let ine: Vec<i32> = cec.as_ref().map(|c| vec![c.fd()]).unwrap_or_default();
-                let (bola, vstup, _, stlacene, klavesy, cakanie) = u.cakaj_so_vstupmi(
+                let (bola, _, davka) = u.cakaj_so_vstupmi(
                     cakat.as_millis() as u64,
-                    &if hybrid.bezi() { Vec::new() } else { vstupy.fds() },
+                    if hybrid.bezi() { &mut [] } else { vstupy.zariadenia() },
                     &ine,
                 );
+                let sys::DavkaVstupu { cinnost: vstup, stlacene, klavesy, cakanie, zlucene } = davka;
+                // H70: stlačenie, ktoré jadro (rc-core, NEC) zlúčilo s držaním – ide ďalej ako stlačenie (je
+                // v `klavesy`); opakovanie toho klávesu pri držaní chvíľu nie (krok by bol dvakrát)
+                for k in &zlucene {
+                    opakovanie_klavesov.zlucene(*k, Instant::now());
+                    zlucenych_ir += 1;
+                    if posledne_hlasenie_ir.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(10)) {
+                        posledne_hlasenie_ir = Some(Instant::now());
+                        hlas(&format!(
+                            "TV vstup (IR): rýchle opakované stlačenie {k} – jadro (rc-core, NEC) ho zlúčilo s \
+                             predošlým, KLÍČ ho posiela ako nové (H70; od štartu {zlucenych_ir}×)"
+                        ));
+                    }
+                }
                 // H27: čakanie stlačenia v jadre (časť odozvy pred Domovom) – do záznamu po 10 a pri pomalom
                 if let Some(ms) = cakanie
                     && tv_domov.bezi()
@@ -5823,5 +5872,15 @@ mod skusky_strazcu_hybridu {
         );
         let r = riadok_strazcu_hybridu(30, None, &u, None, None, false);
         assert!(r.ends_with("takt 600 / – MHz · jadrá 1 · vyťaženie –"), "{r}");
+    }
+
+    /// H70: prijímač IR (rc-core) podľa cesty zariadenia v sysfs – vstup pod triedou `rc`; klávesnica USB nie.
+    #[test]
+    fn h70_prijimac_ir_podla_cesty() {
+        assert!(je_cesta_rc("/sys/devices/platform/soc/ff800000.bus/ff808000.ir/rc/rc0/input0"));
+        assert!(je_cesta_rc("/sys/devices/virtual/rc/rc1/input5"));
+        assert!(!je_cesta_rc("/sys/devices/platform/soc/usb/1-1/1-1:1.0/0003:046D:C31C.0001/input/input2"));
+        assert!(!je_cesta_rc("/sys/devices/platform/gpio-keys/input/input1"));
+        assert!(!je_cesta_rc("/sys/devices/virtual/input/input3"));
     }
 }

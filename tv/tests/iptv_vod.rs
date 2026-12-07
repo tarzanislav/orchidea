@@ -176,6 +176,28 @@ fn skok_na_pismeno_v_mriezke() {
     assert_eq!(k(&mut o, Kluc::Znak('x')), OdozvaVod::default());
 }
 
+/// H70 (vlastník 7. 12. 21:01): v hľadaní VOD ◀ na ľavom okraji klávesnice zavrie hľadanie – zameranie na Hľadať
+/// v stĺpci kategórií.
+#[test]
+fn h70_hladanie_vlavo_do_kategorii() {
+    let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);
+    k(&mut o, Kluc::Vlavo);
+    while o.zameranie().1 != Some(PolozkaKategorii::Hladat) {
+        k(&mut o, Kluc::Hore);
+    }
+    k(&mut o, Kluc::Ok);
+    assert!(o.hladanie().is_some());
+    k(&mut o, Kluc::Znak('t'));
+    let mut n = 0;
+    while o.hladanie().is_some() && n < 20 {
+        k(&mut o, Kluc::Vlavo);
+        n += 1;
+    }
+    assert!(o.hladanie().is_none());
+    let (zona, kat, _) = o.zameranie();
+    assert_eq!((zona, kat), (ZonaVod::Kategorie, Some(PolozkaKategorii::Hladat)));
+}
+
 #[test]
 fn chyba_a_nove_nacitanie_hladanie() {
     let mut o = KniznicaVod::nova(StupnicaTv::REFERENCNA, udaje(), DruhVod::Filmy);

@@ -4311,8 +4311,10 @@ impl RelaciaS3 {
                 return v;
             }
         };
-        // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel
-        if s_panelom && k == Kluc::Vlavo && a == orchidea_tv::s3::AkciaS3::Nic {
+        // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel; H70 (vlastník 7. 12. 21:01
+        // na 02: „aby sa dalo šípkou doľava presunúť späť do ľavého menu“): aj v Hľadať – z prvého stĺpca klávesnice
+        // alebo zo záložiek (pri písaní sa ◀ inak nikam nepohne)
+        if self.s_menu() && k == Kluc::Vlavo && a == orchidea_tv::s3::AkciaS3::Nic {
             self.otvor_panel(&mut v);
             return v;
         }
@@ -7072,6 +7074,84 @@ mod skusky {
             x.pridaj(s(b.clone()));
             assert_eq!(x.krok, c, "{a:?} + {b:?}");
         }
+    }
+
+    /// H70 (vlastník 7. 12. 21:01 a 21:10 na 02): v poli Hľadať ◀ z prvého stĺpca klávesnice aj zo záložiek presunie
+    /// zameranie do ľavého menu (predtým pri písaní nikam); Späť ovládača vráti z klávesnice na záložky; Domov zavrie
+    /// celú reláciu z každej hĺbky – detail filmu nad knižnicou, knižnica, menu, písanie.
+    #[test]
+    fn h70_hladanie_vlavo_do_menu_a_domov_z_hlbky() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostDetailuS3, UdalostDomovaS3, UdalostKniznice};
+        let st = stupnica();
+        let novy = || {
+            let (mut r, _) = RelaciaS3::nova(st, 1.0);
+            let domov = lyra_s3::typy::rozober_domov(
+                br#"{"blocks":[{"id":"b1","type":"row","layout":"poster","item_ids":["m1"]}],
+                    "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+            )
+            .unwrap();
+            r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov))));
+            r
+        };
+        // menu → Hľadať → OK: písanie, zameranie na klávesnici
+        let do_hladania = |r: &mut RelaciaS3| {
+            r.kluc(Kluc::Ponuka);
+            for _ in 0..10 {
+                if r.menu.zamerana() == Some(P::Hladat) {
+                    break;
+                }
+                r.kluc(Kluc::Dole);
+            }
+            assert_eq!(r.menu.zamerana(), Some(P::Hladat));
+            r.kluc(Kluc::Ok);
+            assert!(r.pise_text() && !r.menu.v_menu());
+        };
+        let mut r = novy();
+        do_hladania(&mut r);
+        // napísané písmeno a ◀ z prvého stĺpca klávesnice → ľavé menu
+        r.kluc(Kluc::Znak('m'));
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu(), "◀ z klávesnice do menu");
+        assert_eq!(v.krok, KrokS3::Kresli);
+        // ▶ späť do obsahu (písanie ostáva), Späť ovládača: z klávesnice na záložky, ◀ zo záložiek do menu
+        r.kluc(Kluc::Vpravo);
+        assert!(!r.menu.v_menu() && r.pise_text());
+        r.kluc(Kluc::Spat);
+        assert!(!r.menu.v_menu());
+        for _ in 0..3 {
+            r.kluc(Kluc::Vlavo);
+        }
+        assert!(r.menu.v_menu(), "◀ zo záložiek do menu");
+        // Domov z písania zavrie reláciu
+        r.kluc(Kluc::Vpravo);
+        assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
+        // Domov z detailu filmu (knižnica → detail, zásobník 2)
+        let mut r = novy();
+        r.kluc(Kluc::Ponuka);
+        r.kluc(Kluc::Dole);
+        let v = r.kluc(Kluc::Ok);
+        let f = match v.prikazy.as_slice() {
+            [PrikazS3::Polozky(f), ..] => f.clone(),
+            x => panic!("{x:?}"),
+        };
+        let strana = lyra_s3::typy::rozober_stranu(
+            br#"{"items":[{"id":"k1","kind":"movie","title":"K","images":{"poster":"/i/k1"}}],"next_cursor":null}"#,
+        )
+        .unwrap();
+        r.sprava(SpravaS3::Kniznica(UdalostKniznice::Strana(f, Box::new(strana))));
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Ok);
+        let d = lyra_s3::typy::rozober_detail(br#"{"id":"k1","kind":"movie","title":"K"}"#).unwrap();
+        r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d))));
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Detail(_)) && r.spat.len() == 2);
+        assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
+        assert!(r.spat.is_empty() && !r.kresli_sa());
+        // Domov zo zameraného ľavého menu
+        let mut r = novy();
+        r.kluc(Kluc::Ponuka);
+        assert!(r.menu.v_menu());
+        assert_eq!(r.kluc(Kluc::Domov).krok, KrokS3::Zavriet);
     }
 
     #[test]
