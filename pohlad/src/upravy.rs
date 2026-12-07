@@ -8,10 +8,11 @@
 //! Sýtosť (V2) tiež s kódovanými hodnotami: luma Y′ = 0,2126 R′ + 0,7152 G′ + 0,0722 B′ (koeficienty ITU-R BT.709)
 //! ostane, farebný rozdiel sa násobí: C′ = Y′ + s · (C′ − Y′); mimo 0–1 sa rozdiel zmenší, aby farba ostala v rozsahu
 //! (odtieň a luma sa nezmenia).
-//! Teplota (V2) – vyváženie bielej v lineárnom svetle: hodnoty sa dekódujú krivkou sRGB (plávajúce sa berú ako
-//! lineárne), v lineárnom sRGB sa použije matica `farba::teplota::vyvazenie_bielej` (Bradford) a zakódujú späť.
-//! Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom Obnoviť). [H] Fotky v inom priestore
-//! ako sRGB sa upravia, akoby boli v sRGB.
+//! Teplota (V2) – vyváženie bielej v lineárnom svetle **farebného priestoru súboru** (`formaty::priestor`: základné
+//! farby a prenosová krivka – sRGB, Display P3, BT.2020, ProPhoto, lineárne …): posun je definovaný okolo D65
+//! (biely bod denného svetla CIE pri teplote zdroja → D65, Bradford) a do priestoru s inou bielou sa prenesie
+//! adaptáciou Bradford tam aj späť. Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom
+//! Obnoviť). [H] Súbor s profilom ICC (alebo bez opisu farby) sa upraví, akoby bol v sRGB.
 
 use crate::{nahlady, zmensenie};
 use orchidea_formaty::jpeg::bezstratovo::{self, Transformacia, Vyrez};
@@ -309,22 +310,45 @@ pub fn teplota_zdroja(poloha: f32) -> f64 {
 
 /// Matica teploty v lineárnom sRGB (Bradford); pri polohe 0 `None` (bez zmeny).
 pub fn matica_teploty(poloha: f32) -> Option<[[f64; 3]; 3]> {
+    matica_teploty_v(&orchidea_farba::primarne::SRGB, poloha)
+}
+
+/// Matica teploty v lineárnom RGB priestoru `p`: posun okolo D65 (biely bod denného svetla CIE pri teplote zdroja
+/// → D65), v priestore s inou bielou cez adaptáciu Bradford biela priestoru → D65 a späť.
+pub fn matica_teploty_v(p: &orchidea_farba::Primarne, poloha: f32) -> Option<[[f64; 3]; 3]> {
+    use orchidea_farba::matica::nasob;
+    use orchidea_farba::primarne::{Adaptacia, D65, adaptacia, xy_na_xyz};
     if poloha.abs() < 1e-6 {
         return None;
     }
     let xy = orchidea_farba::teplota::denne_svetlo(teplota_zdroja(poloha))?;
-    Some(orchidea_farba::teplota::vyvazenie_bielej(&orchidea_farba::primarne::SRGB, xy))
+    let posun = adaptacia(xy_na_xyz(xy), xy_na_xyz(D65), Adaptacia::Bradford);
+    let do_d65 = adaptacia(xy_na_xyz(p.biely), xy_na_xyz(D65), Adaptacia::Bradford);
+    let z_d65 = adaptacia(xy_na_xyz(D65), xy_na_xyz(p.biely), Adaptacia::Bradford);
+    let xyz = nasob(&z_d65, &nasob(&posun, &do_d65));
+    Some(nasob(&p.z_xyz(), &nasob(&xyz, &p.na_xyz())))
+}
+
+/// Základné farby a prenosová krivka obrazu pre teplotu (bez opisu farby a pri profile ICC sRGB, plávajúce lineárne).
+fn priestor_teploty(o: &Obraz) -> (orchidea_farba::Primarne, orchidea_farba::Prenos) {
+    match orchidea_formaty::priestor::priestor(o) {
+        Some(orchidea_farba::Priestor::Rgb { primarne, prenos }) => (primarne, prenos),
+        _ if matches!(o.vzorky, Vzorky::F32(_)) => {
+            (orchidea_farba::primarne::SRGB, orchidea_farba::Prenos::Linearny)
+        }
+        _ => (orchidea_farba::primarne::SRGB, orchidea_farba::Prenos::Srgb),
+    }
 }
 
 /// Teplota celého obrazu (vyváženie bielej v lineárnom svetle; sivé obrazy a alfa bez zmeny).
 pub fn teplota(o: &Obraz, poloha: f32) -> Obraz {
     let k = o.kanaly();
     let mut r = o.clone();
-    let Some(m) = matica_teploty(poloha) else { return r };
     if k < 3 {
         return r;
     }
-    let srgb = orchidea_farba::Prenos::Srgb;
+    let (zakladne, srgb) = priestor_teploty(o);
+    let Some(m) = matica_teploty_v(&zakladne, poloha) else { return r };
     let nasob = |c: [f64; 3]| -> [f64; 3] {
         [
             m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2],
@@ -352,11 +376,13 @@ pub fn teplota(o: &Obraz, poloha: f32) -> Obraz {
             }
         }
         Vzorky::F32(d) => {
-            // plávajúce hodnoty (HDR, OpenEXR) sú lineárne – bez orezania
+            // plávajúce hodnoty (HDR, OpenEXR) zvyčajne lineárne – bez orezania; s krivkou dekódovať a zakódovať
+            let linearne = srgb == orchidea_farba::Prenos::Linearny;
             for p in d.chunks_exact_mut(k) {
-                let c = nasob([p[0] as f64, p[1] as f64, p[2] as f64]);
+                let l = |v: f32| if linearne { v as f64 } else { srgb.do_linearneho(v.max(0.0) as f64) };
+                let c = nasob([l(p[0]), l(p[1]), l(p[2])]);
                 for i in 0..3 {
-                    p[i] = c[i] as f32;
+                    p[i] = if linearne { c[i] as f32 } else { srgb.z_linearneho(c[i].max(0.0)) as f32 };
                 }
             }
         }
@@ -590,6 +616,29 @@ mod skusky {
         assert_eq!(teplota(&o, 0.0).vzorky, o.vzorky);
         let siva = Obraz::novy(2, 1, Model::Siva, false, Vzorky::U8(vec![10, 200])).unwrap();
         assert_eq!(teplota(&siva, 0.7).vzorky, siva.vzorky);
+        // priestor súboru: v priestoroch s bielou D65 rovnaký posun v XYZ ako v sRGB; ProPhoto (D50): sivá ostane
+        // pri polohe 0, pri kladnej teplejšia
+        use orchidea_farba::matica::{aplikuj, nasob};
+        use orchidea_farba::primarne::{BT2020, PROPHOTO, SRGB};
+        let c = [0.3, 0.5, 0.2];
+        let x_srgb = aplikuj(
+            &nasob(&SRGB.na_xyz(), &matica_teploty_v(&SRGB, 0.6).unwrap()),
+            aplikuj(&SRGB.z_xyz(), c),
+        );
+        let x_2020 = aplikuj(
+            &nasob(&BT2020.na_xyz(), &matica_teploty_v(&BT2020, 0.6).unwrap()),
+            aplikuj(&BT2020.z_xyz(), c),
+        );
+        assert!((0..3).all(|i| (x_srgb[i] - x_2020[i]).abs() < 1e-9), "{x_srgb:?} {x_2020:?}");
+        let pp = aplikuj(&matica_teploty_v(&PROPHOTO, 0.5).unwrap(), [0.5, 0.5, 0.5]);
+        assert!(pp[0] > pp[2], "ProPhoto teplejšie: {pp:?}");
+        // obraz s cICP BT.2020 + lineárny prenos: použije sa priestor súboru
+        let mut o2020 = Obraz::novy(1, 1, Model::Rgb, false, Vzorky::F32(vec![0.3, 0.5, 0.2])).unwrap();
+        o2020.farba.cicp =
+            Some(orchidea_formaty::obraz::Cicp { zakladne: 9, prenos: 8, matica: 0, plny_rozsah: true });
+        let Vzorky::F32(v) = teplota(&o2020, 0.6).vzorky else { panic!() };
+        let ocak = aplikuj(&matica_teploty_v(&BT2020, 0.6).unwrap(), [0.3, 0.5, 0.2]);
+        assert!((0..3).all(|i| (v[i] as f64 - ocak[i]).abs() < 1e-6), "{v:?} {ocak:?}");
         // stav: platí posledná; Obnoviť zruší
         let mut h = Historia::default();
         h.pridaj(Uprava::Teplota { poloha: 0.3 });
