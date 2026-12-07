@@ -98,6 +98,28 @@
 //!   sa len pri údržbe). Počty od predošlej údržby sú v `STAV.TXT` (zapíšu sa s najbližším zápisom na kartu – bez
 //!   pripojenia navyše), v riadku údržby raz za deň a potom od nuly: `…; zásahy z karty podľa veku: ≤1 d A, ≤7 d B,
 //!   ≤30 d C, ≤60 d D, ≤120 d E; znova stiahnuté po zmazaní F`.
+//!
+//! **H64 – malé plagáty z TMDB len v jazykoch CZ/SK/EN** (vlákno A, 7. 12. 2026; vlastník: „určite brať menší …
+//! pozor, aby sa nebrali postery z jazykových verzií RU, Čína a iné … chcem regulérne názvy CZ/SK/EN“; „ak film je
+//! v japončine, čínštine … hľadať poster, kde je názov v EN, ak nie je, až potom v originálnom jazyku“; „plagát bez
+//! textu nechceme vôbec“):
+//! - **kľúč TMDB vlastníka** (bezplatný) zadá vlastník v okne zberača (Sledovanie pozretého…) – na krabičku ide
+//!   v nastavení služby sledovania ([`crate::pozrete::kluc_tmdb`]); bez kľúča všetko ako pred H64;
+//! - titul so známym TMDB id (S3 cez register titulov, Moje zoznamy, IPTV VOD, doplnky) dostane **iný kľúč pamäte**
+//!   ([`TITUL_JAZYK`] – plagáty spred H64 mohli byť v inom jazyku) a plagát sa vyberie **podľa jazyka**
+//!   ([`vyber_plagatu`]): **cs → sk → en → pôvodný jazyk titulu**; bez textu ani iný jazyk **nikdy**;
+//! - **najviac jedna otázka na API na titul** (dve len pri titule, ktorého jediný vhodný plagát je v pôvodnom jazyku
+//!   mimo cs/sk/en): výsledok (cesta súboru TMDB a jazyk, alebo „žiadny“ s dňom) ide do **registra titulov**
+//!   ([`PamatVyberu`] – `TITULY.TXT` na karte), potom už len obrázkový server v najmenšej postačujúcej šírke (`w154`,
+//!   `w185`, `w342` …) a karta – aj po reštarte;
+//! - API len pre tituly **na obrazovke** (predčítanie sa nepýta), tempo procesu **≤ 4/s** ([`crate::tempo`]), 429 →
+//!   `Retry-After` pre celý proces; súbežné vlákna s tým istým titulom počkajú na jednu otázku;
+//! - **náhrada:** TMDB nemá vhodný plagát → adresy aplikácie ako doteraz (S3 – `folder.jpg` vlastníka, ostatné –
+//!   plagát poskytovateľa); vybraný plagát TMDB má pred sebou len vlastné adresy aplikácie (nie neoverené adresy
+//!   TMDB); API teraz nejde → adresy aplikácie len do RAM (nabudúce sa spýta znova); kľúč odmietnutý (401) → do
+//!   nového kľúča ako pred H64;
+//! - **súkromie:** kľúč TMDB ani adresy API nikdy do záznamu ani `Debug` – v riadku dávky len počty
+//!   (`jazyk TMDB: otázky API 3 – cs 1, sk 0, en 1, originál 0, bez vhodného 1; z registra 12`).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -107,8 +129,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use orchidea_formaty::obraz::{Limity, Model, Obraz, Vzorky};
+use orchidea_media::json::Json;
 use orchidea_tv::s3::Plagat;
+use sklenik_korene::sledovanie::Tajne;
 
+use crate::register_titulov::PlagatTitulu;
 use crate::s3::MiestoS3;
 
 /// Súbežné sťahovania (a dekódovania) – 3 zo 4 jadier X96; jedno ostáva slučke obrazovky.
@@ -737,6 +762,193 @@ fn dekoduj_druh_s_casmi(data: &[u8], druh: Druh, sirka: usize) -> Option<(Plagat
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// H64: výber plagátu podľa jazyka (API TMDB)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H64: API TMDB v3 (bezplatné – kľúč vlastníka).
+const API_TMDB: &str = "https://api.themoviedb.org/3";
+/// H64: predpona kľúča titulu, ktorého plagát sa vyberá podľa jazyka (`tmdb-jazyk:film:603`) – iný kľúč pamäte ako
+/// `tmdb:` ([`titul_tmdb`]): plagáty spred H64 v RAM a na karte mohli byť v inom jazyku, nepoužijú sa.
+pub const TITUL_JAZYK: &str = "tmdb-jazyk:";
+/// H64: jazyky plagátu v poradí; za nimi už len pôvodný jazyk titulu. Bez textu (`null`) ani iný jazyk nikdy.
+pub const JAZYKY_PLAGATU: [&str; 3] = ["cs", "sk", "en"];
+/// H64: najväčšia odpoveď API (detail s plagátmi troch jazykov má desiatky kB).
+const NAJVIAC_BAJTOV_API: usize = 2 << 20;
+/// H64: „žiadny vhodný plagát“ platí toľko dní – potom jedna nová otázka (plagát môže pribudnúť).
+pub const ZIADNY_PLATI_DNI: u64 = 30;
+/// H64: pomer strán plagátu 2:3 (šírka / výška) s toleranciou – od, do.
+const POMER_OD: f64 = 0.64;
+const POMER_DO: f64 = 0.69;
+
+/// H64: titul s výberom plagátu podľa jazyka (`tmdb-jazyk:film:603`) → (seriál, id TMDB).
+pub fn titul_jazyk(t: &str) -> Option<(bool, u64)> {
+    let (druh, id) = t.strip_prefix(TITUL_JAZYK)?.split_once(':')?;
+    let platne = !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit());
+    let id: u64 = if platne { id.parse().ok().filter(|&i| i > 0)? } else { return None };
+    match druh {
+        "film" => Some((false, id)),
+        "tv" => Some((true, id)),
+        _ => None,
+    }
+}
+
+/// H64: titul TMDB (`tmdb:film:603`) → titul s výberom jazyka (`tmdb-jazyk:film:603`); iné (IMDb, bez titulu) ostanú.
+fn s_jazykom(mut z: Ziadost) -> Ziadost {
+    if let Some(x) = z.titul.as_deref().and_then(|t| t.strip_prefix("tmdb:")) {
+        z.titul = Some(format!("{TITUL_JAZYK}{x}"));
+    }
+    z
+}
+
+/// H64: odtlačok kľúča TMDB (FNV-1a) – len na porovnanie „ten istý kľúč“, nikdy do záznamu.
+fn odtlacok_kluca(k: &str) -> u64 {
+    k.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3))
+}
+
+/// H64: plagát zo zoznamu API TMDB (`posters`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlagatApi {
+    /// cesta súboru na obrázkovom serveri (`/abc.jpg`)
+    pub cesta: String,
+    /// ISO 639-1 malými písmenami; `None` = bez textu
+    pub jazyk: Option<String>,
+    pub sirka: u64,
+    pub vyska: u64,
+    /// priemerné hodnotenie a počet hlasov (TMDB)
+    pub hodnotenie: f64,
+    pub hlasov: u64,
+}
+
+impl PlagatApi {
+    /// Pomer strán 2:3 (šírka / výška ≈ 0,667).
+    fn pomer_2_3(&self) -> bool {
+        self.vyska > 0 && (POMER_OD..=POMER_DO).contains(&(self.sirka as f64 / self.vyska as f64))
+    }
+}
+
+/// H64: plagáty z odpovede API – `posters` (`/images`) alebo `images.posters` (detail s `append_to_response=images`).
+/// Cesta mimo tvaru `/meno.jpg` sa vynechá.
+pub fn plagaty_z_json(j: &Json) -> Vec<PlagatApi> {
+    let zoznam = j.kluc("posters").or_else(|| j.kluc("images").and_then(|i| i.kluc("posters")));
+    zoznam
+        .map(Json::prvky)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let cesta = p.kluc("file_path")?.neprazdny_text()?;
+            crate::register_titulov::je_cesta_tmdb(&cesta).then(|| PlagatApi {
+                cesta,
+                jazyk: p.kluc("iso_639_1").and_then(Json::neprazdny_text).map(|j| j.to_ascii_lowercase()),
+                sirka: p.kluc("width").and_then(Json::cele).unwrap_or(0),
+                vyska: p.kluc("height").and_then(Json::cele).unwrap_or(0),
+                hodnotenie: p.kluc("vote_average").and_then(Json::desatinne).unwrap_or(0.0),
+                hlasov: p.kluc("vote_count").and_then(Json::cele).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// **H64: výber plagátu podľa jazyka** – poradie **cs → sk → en → pôvodný jazyk titulu** (`original`); plagát bez
+/// textu (`null`) ani iný jazyk **nikdy** (vlastník 7. 12.: „regulérne názvy CZ/SK/EN“, film v písme mimo latinky
+/// najprv EN a až potom originál, „plagát bez textu nechceme vôbec“). V rámci jazyka pomer 2:3 pred iným, potom
+/// vyššie hodnotenie, viac hlasov, väčšia šírka. `None` = žiadny vhodný.
+pub fn vyber_plagatu<'a>(plagaty: &'a [PlagatApi], original: Option<&str>) -> Option<&'a PlagatApi> {
+    let original = original.filter(|o| crate::register_titulov::je_jazyk(o));
+    JAZYKY_PLAGATU.into_iter().chain(original).find_map(|jazyk| {
+        plagaty.iter().filter(|p| p.jazyk.as_deref() == Some(jazyk)).max_by(|a, b| {
+            a.pomer_2_3()
+                .cmp(&b.pomer_2_3())
+                .then(a.hodnotenie.total_cmp(&b.hodnotenie))
+                .then(a.hlasov.cmp(&b.hlasov))
+                .then(a.sirka.cmp(&b.sirka))
+                .then(b.cesta.cmp(&a.cesta))
+        })
+    })
+}
+
+/// H64: adresa API a hodnota poľa `Authorization` (token na čítanie v4); kľúč API v3 ide parametrom `api_key`.
+/// `detail` = detail titulu s plagátmi (aj pôvodný jazyk titulu), inak len plagáty. Adresa aj pole nesú kľúč – nikdy
+/// do záznamu.
+fn ziadost_api(t: (bool, u64), jazyky: &[String], detail: bool, kluc: &str) -> (String, Option<String>) {
+    let druh = if t.0 { "tv" } else { "movie" };
+    let jazyky = jazyky.join(",");
+    let mut a = if detail {
+        format!("{API_TMDB}/{druh}/{}?append_to_response=images&include_image_language={jazyky}", t.1)
+    } else {
+        format!("{API_TMDB}/{druh}/{}/images?include_image_language={jazyky}", t.1)
+    };
+    if sklenik_korene::sledovanie::je_token_tmdb(kluc) {
+        return (a, Some(format!("Bearer {kluc}")));
+    }
+    a += "&api_key=";
+    a += kluc;
+    (a, None)
+}
+
+/// H64: adresa plagátu TMDB `cesta` v najmenšej štandardnej šírke, ktorá stačí na `sirka` bodov (inak `original`).
+fn adresa_plagatu_tmdb(cesta: &str, sirka: usize) -> String {
+    match TMDB_SIRKY.into_iter().find(|&w| w >= sirka) {
+        Some(w) => format!("{TMDB}w{w}{cesta}"),
+        None => format!("{TMDB}original{cesta}"),
+    }
+}
+
+/// **H64:** výber plagátu podľa jazyka – kľúč TMDB vlastníka a pamäť výberu (register titulov).
+pub struct VyberJazyka {
+    /// kľúč TMDB (zberač → nastavenie služby sledovania → proces TV); `None` = plagáty ako pred H64
+    pub kluc: Box<dyn Fn() -> Option<Tajne> + Send + Sync>,
+    /// pamäť výberu – v prevádzke register titulov ([`PamatRegistra`])
+    pub pamat: Box<dyn PamatVyberu>,
+}
+
+impl std::fmt::Debug for VyberJazyka {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VyberJazyka")
+    }
+}
+
+/// **H64:** pamäť výberu plagátu titulu TMDB (v prevádzke register titulov na karte – prežije reštart).
+pub trait PamatVyberu: Send + Sync {
+    /// výber a pôvodný jazyk titulu (`None` = nepozná)
+    fn daj(&self, serial: bool, id: u64) -> (Option<PlagatTitulu>, Option<String>);
+    /// zapamätá výber (a pôvodný jazyk) titulu
+    fn zapamataj(&self, serial: bool, id: u64, plagat: PlagatTitulu, jazyk: Option<String>);
+    /// súbor vybraného plagátu na serveri TMDB už nie je – nabudúce sa spýta znova
+    fn zabudni(&self, serial: bool, id: u64);
+    /// uloží zmeny (na kartu) – riadok do záznamu (len počty)
+    fn uloz(&self) -> Option<String>;
+}
+
+/// **H64:** pamäť výberu v registri titulov procesu (2. oddiel karty, `ORCHIDEA/REGISTER/TITULY.TXT`; bez 2. oddielu
+/// len v pamäti procesu).
+#[derive(Debug)]
+pub struct PamatRegistra;
+
+impl PamatVyberu for PamatRegistra {
+    fn daj(&self, serial: bool, id: u64) -> (Option<PlagatTitulu>, Option<String>) {
+        crate::register_titulov::plagat_titulu(serial, id)
+    }
+
+    fn zapamataj(&self, serial: bool, id: u64, plagat: PlagatTitulu, jazyk: Option<String>) {
+        crate::register_titulov::zapamataj_plagat(serial, id, plagat, jazyk);
+    }
+
+    fn zabudni(&self, serial: bool, id: u64) {
+        crate::register_titulov::zabudni_plagat(serial, id);
+    }
+
+    fn uloz(&self) -> Option<String> {
+        match crate::register_titulov::uloz() {
+            Ok(Some(n)) => {
+                Some(format!("plagáty: register titulov uložený ({n} titulov) – výber plagátov podľa jazyka"))
+            }
+            Ok(None) => None,
+            Err(e) => Some(format!("plagáty: register titulov sa nedá uložiť ({:?})", e.kind())),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Sťahovanie
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -764,6 +976,17 @@ pub trait Stahovac {
     /// H58: časti času posledného [`Stahovac::stiahni`] (aj cez presmerovania) a stav HTTP poslednej odpovede.
     fn casy(&mut self) -> CasySiete {
         CasySiete::default()
+    }
+
+    /// **H64:** `GET` na API (JSON) s poľami hlavičky, bez presmerovaní – adresa a polia nesú kľúč, nikdy do
+    /// záznamu; stav HTTP a `Retry-After` v [`Stahovac::casy`]. Bez API → chyba.
+    fn ziadaj_api(
+        &mut self,
+        _adresa: &str,
+        _polia: &[(&str, &str)],
+        _najviac: usize,
+    ) -> Result<Vec<u8>, &'static str> {
+        Err("API")
     }
 }
 
@@ -809,12 +1032,16 @@ const PRESMEROVANI: usize = 3;
 /// H54: najväčší zvyšok tela presmerovania alebo chybovej stránky, ktorý sa dočíta, aby spojenie ostalo v bazéne.
 const ZVYSOK_TELA: u64 = 16 << 10;
 
-impl Stahovac for StahovacSiete {
-    fn stiahni(
+impl StahovacSiete {
+    /// `GET` s poľami hlavičky a najviac `presmerovani` presmerovaniami (H64: API – žiadne, kľúč v poli
+    /// `Authorization` nesmie ísť inému serveru).
+    fn ziadaj(
         &mut self,
         adresa: &str,
+        polia: &[(&str, &str)],
         najviac: usize,
         povolena: Option<fn(&str) -> bool>,
+        presmerovani: usize,
     ) -> Result<Vec<u8>, &'static str> {
         use orchidea_siet::dns::ChybaPrekladu;
         use orchidea_siet::http;
@@ -829,7 +1056,7 @@ impl Stahovac for StahovacSiete {
             dns.set(dns.get() + t.elapsed());
             r
         };
-        for _ in 0..=PRESMEROVANI {
+        for _ in 0..=presmerovani {
             if povolena.is_some_and(|f| !f(&url.to_string())) {
                 return Err("adresa");
             }
@@ -852,9 +1079,7 @@ impl Stahovac for StahovacSiete {
                 orchidea_siet::bazen::spolocny(),
                 http::Metoda::Get,
                 &url,
-                // JPEG najprv (RFC 9110 12.5.1): server, ktorý vie ten istý obrázok dať aj ako WebP/AVIF, pošle JPEG –
-                // ten sa zmenší už pri dekódovaní (DCT 1/2–1/8, H42/H58), WebP/AVIF by sa dekódoval celý
-                &[("Accept", PRIJIMA_OBRAZKY)],
+                polia,
                 None,
                 &mut preloz,
                 &n,
@@ -905,6 +1130,30 @@ impl Stahovac for StahovacSiete {
             }
         }
         Err("presmerovanie")
+    }
+}
+
+impl Stahovac for StahovacSiete {
+    fn stiahni(
+        &mut self,
+        adresa: &str,
+        najviac: usize,
+        povolena: Option<fn(&str) -> bool>,
+    ) -> Result<Vec<u8>, &'static str> {
+        // JPEG najprv (RFC 9110 12.5.1): server, ktorý vie ten istý obrázok dať aj ako WebP/AVIF, pošle JPEG – ten sa
+        // zmenší už pri dekódovaní (DCT 1/2–1/8, H42/H58), WebP/AVIF by sa dekódoval celý
+        self.ziadaj(adresa, &[("Accept", PRIJIMA_OBRAZKY)], najviac, povolena, PRESMEROVANI)
+    }
+
+    fn ziadaj_api(
+        &mut self,
+        adresa: &str,
+        polia: &[(&str, &str)],
+        najviac: usize,
+    ) -> Result<Vec<u8>, &'static str> {
+        let mut p = vec![("Accept", "application/json")];
+        p.extend_from_slice(polia);
+        self.ziadaj(adresa, &p, najviac, None, 0)
     }
 
     fn spojenia(&mut self) -> (usize, usize) {
@@ -1128,6 +1377,12 @@ struct Statistika {
     ina_sirka: usize,
     /// H60: odložené (server žiada odstup – 429, 503); skúsia sa, keď ich obrazovka znova zažiada
     odlozene: usize,
+    /// H64: otázky na API TMDB, výsledky titulov (cs, sk, en, originál), bez vhodného plagátu, API nejde, z registra
+    api: usize,
+    api_jazyk: [usize; 4],
+    api_ziadny: usize,
+    api_nejde: usize,
+    z_registra: usize,
 }
 
 impl Statistika {
@@ -1143,7 +1398,7 @@ impl Statistika {
 
     fn riadok(&self) -> Option<String> {
         let n = self.pocet();
-        (n + self.chyby + self.predcitane + self.odlozene > 0).then(|| {
+        (n + self.chyby + self.predcitane + self.odlozene + self.api > 0).then(|| {
             let mut r = format!(
                 "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms{}{}",
                 self.siet,
@@ -1182,6 +1437,18 @@ impl Statistika {
             }
             if self.prva_nejde > 0 {
                 r += &format!("; zmenšené zo servera nejdú {} ({})", self.prva_nejde, self.prva_dovod);
+            }
+            // H64: výber plagátu podľa jazyka – len počty
+            if self.api + self.api_nejde + self.z_registra > 0 {
+                let [cs, sk, en, orig] = self.api_jazyk;
+                r += &format!(
+                    "; jazyk TMDB: otázky API {} – cs {cs}, sk {sk}, en {en}, originál {orig}, bez vhodného {}{}; \
+                     z registra {}",
+                    self.api,
+                    self.api_ziadny,
+                    if self.api_nejde > 0 { format!("; API nejde {}", self.api_nejde) } else { String::new() },
+                    self.z_registra
+                );
             }
             if let Some(t) = self.rozpis.text() {
                 r += "; ";
@@ -1355,6 +1622,12 @@ struct Stav {
     odstup: HashMap<u64, (Instant, Duration)>,
     /// H58: posledná prečítaná teplota (kedy, °C)
     teplota: Option<(Instant, Option<f64>)>,
+    /// H64: tituly, na ktoré sa práve pýta API (súbežné vlákno s tým istým titulom počká – jedna otázka na titul)
+    api_bezi: HashSet<(bool, u64)>,
+    /// H64: odtlačok kľúča TMDB, ktorý API odmietlo (401) – do nového kľúča plagáty ako pred H64
+    api_neplatny: Option<u64>,
+    /// H64: výber zapísaný do pamäte výberu – uloží sa na konci dávky
+    vyber_zmeneny: bool,
     koniec: bool,
 }
 
@@ -1408,6 +1681,8 @@ struct Vnutro {
     oddiel: MiestoOddielu,
     /// H60: zmaže starý `PLAGATY/` na 1. oddiele (pri údržbe po prechode na 2. oddiel) – počet zmazaných súborov
     stary: Option<ZmazStary>,
+    /// H64: výber plagátu podľa jazyka (kľúč TMDB, register) – nastaví sa raz po spustení
+    vyber: OnceLock<VyberJazyka>,
 }
 
 /// H60: zmazanie starej pamäte plagátov na inom oddiele – počet zmazaných súborov.
@@ -1566,6 +1841,11 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
             Box::new(|r| println!("TV {r}")),
             Teplo::krabicky(),
         )
+        // H64: kľúč TMDB vlastníka (od zberača) a register titulov – plagáty podľa jazyka
+        .s_vyberom_jazyka(VyberJazyka {
+            kluc: Box::new(crate::pozrete::kluc_tmdb),
+            pamat: Box::new(PamatRegistra),
+        })
     });
 }
 
@@ -1643,6 +1923,9 @@ impl Stav {
             prva: HashMap::new(),
             odstup: HashMap::new(),
             teplota: None,
+            api_bezi: HashSet::new(),
+            api_neplatny: None,
+            vyber_zmeneny: false,
             koniec: false,
         }
     }
@@ -1710,6 +1993,7 @@ impl Plagaty {
             hodiny,
             stary,
             oddiel,
+            vyber: OnceLock::new(),
         });
         for i in 0..vlakien {
             let v = Arc::clone(&v);
@@ -1720,6 +2004,20 @@ impl Plagaty {
             });
         }
         Plagaty { v }
+    }
+
+    /// **H64:** výber plagátu podľa jazyka (kľúč TMDB, pamäť výberu) – raz po spustení (ďalšie volanie nič).
+    pub fn s_vyberom_jazyka(self, v: VyberJazyka) -> Plagaty {
+        let _ = self.v.vyber.set(v);
+        self
+    }
+
+    /// H64: plagáty titulov TMDB sa vyberajú podľa jazyka – kľúč TMDB je a API ho neodmietlo.
+    fn jazyk_aktivny(&self, druh: Druh) -> bool {
+        let Some(k) = self.v.vyber.get().filter(|_| !druh.je_logo()).and_then(|vj| (vj.kluc)()) else {
+            return false;
+        };
+        self.v.stav().api_neplatny != Some(odtlacok_kluca(k.odhal()))
     }
 
     /// Nový zoznam chýbajúcich plagátov skupiny (v poradí priority – viditeľné najprv). Nahradí starý zoznam
@@ -1733,6 +2031,8 @@ impl Plagaty {
     /// `Ziadost::sirka × vyska`, alfa). Skupina má jeden druh.
     pub fn nastav_druh(&self, skupina: Skupina, dorucenie: Dorucenie, druh: Druh, ziadosti: Vec<Ziadost>) {
         let mut hned = Vec::new();
+        // H64: s kľúčom TMDB majú tituly TMDB plagát podľa jazyka (iný kľúč pamäte)
+        let jazyk = self.jazyk_aktivny(druh);
         {
             let mut s = self.v.stav();
             s.dorucenie.insert(skupina, dorucenie.clone());
@@ -1741,6 +2041,7 @@ impl Plagaty {
             let teraz = Instant::now();
             let mut v_zozname = HashSet::new();
             for z in ziadosti {
+                let z = if jazyk { s_jazykom(z) } else { z };
                 let pamat = z.pamat_druhu(druh);
                 if !v_zozname.insert((pamat.clone(), z.kluc.clone())) || s.zlyhane.contains(&z.zlyhanie(druh))
                 {
@@ -1775,6 +2076,7 @@ impl Plagaty {
     /// (čo v ňom nie je, sa nestiahne; rozbehnuté dobehne); najviac [`NAJVIAC_PREDCITANIA`]. Prázdny zoznam =
     /// koniec predčítania skupiny (obrazovka sa zavrela).
     pub fn predcitaj(&self, skupina: Skupina, druh: Druh, ziadosti: Vec<Ziadost>) {
+        let jazyk = self.jazyk_aktivny(druh);
         let mut s = self.v.stav();
         let ostatne: VecDeque<Uloha> =
             std::mem::take(&mut s.predcitanie).into_iter().filter(|u| u.skupina != skupina).collect();
@@ -1782,6 +2084,7 @@ impl Plagaty {
         let mut v_zozname = HashSet::new();
         let mut nove = Vec::new();
         for z in ziadosti {
+            let z = if jazyk { s_jazykom(z) } else { z };
             let pamat = z.pamat_druhu(druh);
             // H60: aj ten istý obrázok v inej šírke v RAM – zmenší sa, až keď ho obrazovka zažiada
             let netreba = s.ram(druh).ma(&pamat)
@@ -1920,8 +2223,10 @@ fn pracuj(v: &Vnutro) {
                         }
                         match r {
                             Vysledok::Plagat(p) => hotovo(v, &u, Some(p), Zdroj::Siet),
+                            Vysledok::PlagatLenRam(p) => hotovo(v, &u, Some(p), Zdroj::SietLenRam),
                             Vysledok::Zlyhanie => hotovo(v, &u, None, Zdroj::Siet),
                             Vysledok::Odlozene => odlozene(v, &u),
+                            Vysledok::Preskocene => preskocene(v, &u),
                         }
                     }
                 }
@@ -1929,6 +2234,7 @@ fn pracuj(v: &Vnutro) {
         }
         let mut s = v.stav();
         s.pracuje -= 1;
+        let mut ulozit_vyber = false;
         if s.pracuje == 0 && s.fronta.is_empty() && s.predcitanie.is_empty() {
             if let Some(r) = s.stat.riadok() {
                 (v.zaznam)(r);
@@ -1938,6 +2244,8 @@ fn pracuj(v: &Vnutro) {
             if treba_udrzbu(v, &s) {
                 s.karta.udrzba_caka = true;
             }
+            // H64: výber plagátov podľa jazyka do registra na karte – raz za dávku
+            ulozit_vyber = std::mem::take(&mut s.vyber_zmeneny);
         }
         // ďalšie vlákno smie pracovať (teplo), alebo zápis na kartu, alebo údržba
         if !s.fronta.is_empty()
@@ -1946,6 +2254,10 @@ fn pracuj(v: &Vnutro) {
             || s.karta.udrzba_caka
         {
             v.zmena.notify_all();
+        }
+        drop(s);
+        if ulozit_vyber && let Some(r) = v.vyber.get().and_then(|vj| vj.pamat.uloz()) {
+            (v.zaznam)(r);
         }
     }
 }
@@ -2014,7 +2326,7 @@ fn zacni(v: &Vnutro, u: &Uloha) -> Option<Vec<Uloha>> {
 }
 
 /// H60: meno súboru úlohy na karte, ak tam je: táto šírka, ten istý obrázok v inej šírke ([`najlepsia_sirka`];
-/// `true`), meno spred H60.
+/// `true`), meno spred H60 (H64: nie pri plagáte podľa jazyka).
 fn na_karte(
     u: &Uloha,
     ix: &HashMap<String, (u64, SystemTime)>,
@@ -2034,8 +2346,9 @@ fn na_karte(
             return Some((m, true));
         }
     }
+    // H64: plagát podľa jazyka nikdy zo súboru podľa adresy spred H60 (jazyk neoverený)
     let stara = u.z.stara_pamat(u.druh);
-    if stara != u.pamat {
+    if stara != u.pamat && !u.z.titul.as_deref().is_some_and(|t| titul_jazyk(t).is_some()) {
         let m = odtlacok_druhu(&stara, u.druh);
         if ix.contains_key(&m) {
             return Some((m, false));
@@ -2052,11 +2365,17 @@ enum Zdroj {
     /// H60: z RAM v inej šírke
     RamIna,
     Siet,
+    /// H64: zo siete, ale len do RAM (API TMDB teraz nejde – nabudúce sa jazyk overí)
+    SietLenRam,
 }
 
 /// H60: výsledok sťahovania.
 enum Vysledok {
     Plagat(Plagat),
+    /// H64: plagát len do RAM (nie na kartu)
+    PlagatLenRam(Plagat),
+    /// H64: predčítanie titulu bez výberu jazyka – nič (API len pre tituly na obrazovke)
+    Preskocene,
     /// nejde (zapamätá sa – v tomto behu sa neskúša znova)
     Zlyhanie,
     /// server žiada odstup (429, 503) – skúsi sa, až ho obrazovka znova zažiada
@@ -2090,18 +2409,225 @@ fn jednoznacny_stav(stav: u16) -> bool {
     (400..500).contains(&stav) && !matches!(stav, 408 | 429)
 }
 
+/// **H64:** plán adries plagátu podľa jazyka.
+enum PlanJazyka {
+    /// bez výberu jazyka (bez kľúča, nie titul TMDB, logo) alebo TMDB nemá plagát v cs/sk/en/originále: adresy
+    /// aplikácie ako doteraz (S3 `folder.jpg`, plagát poskytovateľa)
+    Doteraz,
+    /// overený plagát TMDB v najmenšej postačujúcej šírke, za ním len vlastné adresy aplikácie (nie adresy TMDB –
+    /// tie jazyk overený nemajú)
+    Tmdb { adresa: String, titul: (bool, u64) },
+    /// API teraz nejde (sieť, odstup, kľúč chýba alebo odmietnutý) – adresy aplikácie, ale len do RAM
+    Docasne,
+    /// predčítanie titulu, ktorého výber ešte nie je – nič (API len pre tituly na obrazovke)
+    Preskoc,
+}
+
+/// H64: chyba otázky na API.
+enum ChybaApi {
+    /// kľúč odmietnutý (HTTP 401)
+    Neplatny(u16),
+    /// sieť, 5xx, 429 (odstup), poškodená odpoveď – nabudúce znova
+    Docasne,
+}
+
+/// H64: dnešný deň (dni od 1970) podľa hodín služby (čas zo siete); `None` = čas nie je.
+fn dnes(v: &Vnutro) -> Option<u64> {
+    (v.hodiny)().map(|t| sekundy(t) / 86_400)
+}
+
+/// **H64:** plán plagátu titulu s výberom jazyka: pamäť výberu (register) → inak jedna otázka na API (len titul na
+/// obrazovke). Súbežné vlákno s tým istým titulom počká, kým prvé dopýta (jedna otázka na titul).
+fn plan_jazyka(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> PlanJazyka {
+    let titul = if u.druh.je_logo() { None } else { u.z.titul.as_deref().and_then(titul_jazyk) };
+    let (Some(t), Some(vj)) = (titul, v.vyber.get()) else { return PlanJazyka::Doteraz };
+    {
+        let mut s = v.stav();
+        while s.api_bezi.contains(&t) {
+            if s.koniec {
+                return PlanJazyka::Docasne;
+            }
+            s = v.zmena.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+        s.api_bezi.insert(t);
+    }
+    let plan = plan_titulu(v, st, u, t, vj);
+    v.stav().api_bezi.remove(&t);
+    v.zmena.notify_all();
+    plan
+}
+
+fn plan_titulu(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha, t: (bool, u64), vj: &VyberJazyka) -> PlanJazyka {
+    let (ulozeny, original) = vj.pamat.daj(t.0, t.1);
+    match ulozeny {
+        Some(PlagatTitulu::Vybrany { cesta, .. }) => {
+            v.stav().stat.z_registra += 1;
+            return PlanJazyka::Tmdb { adresa: adresa_plagatu_tmdb(&cesta, u.z.sirka), titul: t };
+        }
+        Some(PlagatTitulu::Ziadny { den }) if dnes(v).is_none_or(|d| d < den + ZIADNY_PLATI_DNI) => {
+            v.stav().stat.z_registra += 1;
+            return PlanJazyka::Doteraz;
+        }
+        _ => {}
+    }
+    if u.predcitanie {
+        return PlanJazyka::Preskoc;
+    }
+    let Some(kluc) = (vj.kluc)() else { return PlanJazyka::Docasne };
+    let odtlacok = odtlacok_kluca(kluc.odhal());
+    if v.stav().api_neplatny == Some(odtlacok) {
+        return PlanJazyka::Docasne;
+    }
+    match otazka_api(v, st, t, kluc.odhal(), original) {
+        Ok((plagat, jazyk)) => {
+            {
+                let mut s = v.stav();
+                match &plagat {
+                    PlagatTitulu::Vybrany { jazyk: j, .. } => {
+                        s.stat.api_jazyk[JAZYKY_PLAGATU.iter().position(|x| x == j).unwrap_or(3)] += 1
+                    }
+                    PlagatTitulu::Ziadny { .. } => s.stat.api_ziadny += 1,
+                }
+                s.vyber_zmeneny = true;
+            }
+            vj.pamat.zapamataj(t.0, t.1, plagat.clone(), jazyk);
+            match plagat {
+                PlagatTitulu::Vybrany { cesta, .. } => {
+                    PlanJazyka::Tmdb { adresa: adresa_plagatu_tmdb(&cesta, u.z.sirka), titul: t }
+                }
+                PlagatTitulu::Ziadny { .. } => PlanJazyka::Doteraz,
+            }
+        }
+        Err(ChybaApi::Neplatny(stav)) => {
+            let prvy = {
+                let mut s = v.stav();
+                s.stat.api_nejde += 1;
+                s.api_neplatny.replace(odtlacok) != Some(odtlacok)
+            };
+            if prvy {
+                (v.zaznam)(format!(
+                    "plagáty: API TMDB kľúč odmietlo (HTTP {stav}) – plagáty ako pred H64, kým zberač neprinesie nový \
+                     kľúč"
+                ));
+            }
+            PlanJazyka::Docasne
+        }
+        Err(ChybaApi::Docasne) => {
+            v.stav().stat.api_nejde += 1;
+            PlanJazyka::Docasne
+        }
+    }
+}
+
+/// **H64:** otázka(y) na API pre titul: pôvodný jazyk neznámy → detail titulu s plagátmi `cs,sk,en` (jedna otázka:
+/// jazyk aj plagáty); známy → len plagáty `cs,sk,en,<originál>`. Keď vhodný je len v pôvodnom jazyku mimo cs/sk/en,
+/// ktorý prvá otázka nezahŕňala, druhá otázka len na ten jazyk. Vráti výber a pôvodný jazyk.
+fn otazka_api(
+    v: &Vnutro,
+    st: &mut dyn Stahovac,
+    t: (bool, u64),
+    kluc: &str,
+    original: Option<String>,
+) -> Result<(PlagatTitulu, Option<String>), ChybaApi> {
+    let den = dnes(v).unwrap_or_else(|| sekundy(SystemTime::now()) / 86_400);
+    let ziadny = PlagatTitulu::Ziadny { den };
+    let original = original.filter(|o| crate::register_titulov::je_jazyk(o));
+    let mut jazyky: Vec<String> = JAZYKY_PLAGATU.iter().map(|j| j.to_string()).collect();
+    if let Some(o) = original.as_ref().filter(|o| !jazyky.contains(o)) {
+        jazyky.push(o.clone());
+    }
+    let Some(j) = ziadaj_json(v, st, t, &jazyky, original.is_none(), kluc)? else {
+        // TMDB titul nepozná (404)
+        return Ok((ziadny, original));
+    };
+    let original = original.or_else(|| {
+        j.kluc("original_language")
+            .and_then(Json::neprazdny_text)
+            .map(|o| o.to_ascii_lowercase())
+            .filter(|o| crate::register_titulov::je_jazyk(o))
+    });
+    let vybrany = |p: &PlagatApi| PlagatTitulu::Vybrany {
+        jazyk: p.jazyk.clone().unwrap_or_default(),
+        cesta: p.cesta.clone(),
+    };
+    if let Some(p) = vyber_plagatu(&plagaty_z_json(&j), original.as_deref()) {
+        return Ok((vybrany(p), original));
+    }
+    match original.as_ref() {
+        Some(o) if !jazyky.contains(o) => {
+            let plagaty = ziadaj_json(v, st, t, std::slice::from_ref(o), false, kluc)?
+                .map(|j| plagaty_z_json(&j))
+                .unwrap_or_default();
+            let vyber = vyber_plagatu(&plagaty, Some(o)).map_or(ziadny, vybrany);
+            Ok((vyber, original))
+        }
+        _ => Ok((ziadny, original)),
+    }
+}
+
+/// H64: jedna otázka na API TMDB v tempe procesu (≤ 4/s; odstup po 429/503 pre všetkých). `Ok(None)` = TMDB titul
+/// nepozná (404). Do záznamu len kód a odstup – nikdy adresa ani kľúč.
+fn ziadaj_json(
+    v: &Vnutro,
+    st: &mut dyn Stahovac,
+    t: (bool, u64),
+    jazyky: &[String],
+    detail: bool,
+    kluc: &str,
+) -> Result<Option<Json>, ChybaApi> {
+    use crate::tempo::{self, Sluzba};
+    if tempo::cakaj(Sluzba::ApiTmdb, NAJDLHSIE_CAKANIE_TEMPA).is_err() {
+        return Err(ChybaApi::Docasne);
+    }
+    let (adresa, autorizacia) = ziadost_api(t, jazyky, detail, kluc);
+    let polia: Vec<(&str, &str)> = autorizacia.as_deref().map(|a| ("Authorization", a)).into_iter().collect();
+    v.stav().stat.api += 1;
+    let r = st.ziadaj_api(&adresa, &polia, NAJVIAC_BAJTOV_API);
+    let c = st.casy();
+    match c.stav {
+        200..=299 => {
+            tempo::uspech(Sluzba::ApiTmdb);
+            let b = r.map_err(|_| ChybaApi::Docasne)?;
+            orchidea_media::json::rozober(&b).map(Some).map_err(|_| ChybaApi::Docasne)
+        }
+        404 => Ok(None),
+        401 => Err(ChybaApi::Neplatny(c.stav)),
+        429 | 503 => {
+            let d = tempo::odstup(Sluzba::ApiTmdb, c.opakovat_po);
+            (v.zaznam)(format!(
+                "plagáty: API TMDB žiada odstup (HTTP {}) – {} s bez otázok, plagáty aplikácií len do RAM",
+                c.stav,
+                d.as_secs()
+            ));
+            Err(ChybaApi::Docasne)
+        }
+        _ => Err(ChybaApi::Docasne),
+    }
+}
+
 /// Stiahne a dekóduje plagát (logo): adresy v poradí, prvá, ktorá sa stiahne aj dekóduje. **H58:** pred adresou
 /// TMDB s väčšou veľkosťou sa skúsi menšia ([`tmdb_mensia`]); prvá adresa skupiny, ktorá nejde (a ďalšia áno), sa
 /// preskakuje; časti času do rozpisu. **H60:** jednoznačné zlyhanie prvej stačí raz; obrázky TMDB v spoločnom tempe
-/// procesu; server s odstupom (429, 503) sa nežiada – plagát sa odloží.
+/// procesu; server s odstupom (429, 503) sa nežiada – plagát sa odloží. **H64:** titul s výberom jazyka – najprv
+/// vybraný plagát TMDB ([`plan_jazyka`]), potom len vlastné adresy aplikácie.
 fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
     let z = &u.z;
+    // H64: plagát podľa jazyka – overený plagát TMDB najprv; neoverené adresy TMDB nie
+    let plan = plan_jazyka(v, st, u);
+    let zaklad: Vec<&String> = match &plan {
+        PlanJazyka::Preskoc => return Vysledok::Preskocene,
+        PlanJazyka::Tmdb { .. } => z.adresy.iter().filter(|a| !je_tmdb(a)).collect(),
+        PlanJazyka::Doteraz | PlanJazyka::Docasne => z.adresy.iter().collect(),
+    };
     let najviac = if u.druh.je_logo() { NAJVIAC_BAJTOV_LOGA } else { NAJVIAC_BAJTOV };
-    let kluc = kluc_prvej(u.skupina, z.prva_adresa());
-    let preskocit = z.adresy.len() > 1 && v.stav().prva.get(&kluc).is_some_and(|p| p.preskocit);
+    let kluc = kluc_prvej(u.skupina, zaklad.first().map_or("", |a| a.as_str()));
+    let preskocit = zaklad.len() > 1 && v.stav().prva.get(&kluc).is_some_and(|p| p.preskocit);
     // (adresa, je to prvá adresa hostiteľa)
     let mut adresy: Vec<(String, bool)> = Vec::new();
-    for (i, a) in z.adresy.iter().enumerate() {
+    if let PlanJazyka::Tmdb { adresa, .. } = &plan {
+        adresy.push((adresa.clone(), false));
+    }
+    for (i, a) in zaklad.iter().enumerate() {
         if i == 0 && preskocit {
             continue;
         }
@@ -2110,11 +2636,11 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
         {
             adresy.push((m, false));
         }
-        adresy.push((a.clone(), i == 0 && z.adresy.len() > 1));
+        adresy.push(((*a).clone(), i == 0 && zaklad.len() > 1));
     }
     let mut dovod_prvej: Option<(String, bool)> = None;
     let mut odlozit = false;
-    for (a, prva) in &adresy {
+    for (poradie, (a, prva)) in adresy.iter().enumerate() {
         let server = odtlacok_servera(a);
         let tmdb = je_tmdb(a);
         // H60: server žiada odstup – nič sa neposiela
@@ -2162,7 +2688,19 @@ fn stiahni(v: &Vnutro, st: &mut dyn Stahovac, u: &Uloha) -> Vysledok {
         match r {
             Ok(p) => {
                 prva_adresa(v, u.skupina, kluc, *prva, dovod_prvej);
-                return Vysledok::Plagat(p);
+                // H64: API nejde – plagát aplikácie len do RAM (nabudúce sa jazyk overí)
+                return if matches!(plan, PlanJazyka::Docasne) {
+                    Vysledok::PlagatLenRam(p)
+                } else {
+                    Vysledok::Plagat(p)
+                };
+            }
+            // H64: vybraný súbor na serveri TMDB už nie je – register ho zabudne (nabudúce nová otázka)
+            Err((_, true)) if poradie == 0 && matches!(plan, PlanJazyka::Tmdb { .. }) => {
+                if let (PlanJazyka::Tmdb { titul, .. }, Some(vj)) = (&plan, v.vyber.get()) {
+                    vj.pamat.zabudni(titul.0, titul.1);
+                    v.stav().vyber_zmeneny = true;
+                }
             }
             Err(d) if *prva => dovod_prvej = Some(d),
             Err(_) => {}
@@ -2237,7 +2775,7 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     for (_, _, od) in &cakatelia {
         match zdroj {
             Zdroj::Karta | Zdroj::KartaIna => s.stat.karta += 1,
-            Zdroj::Siet => s.stat.siet += 1,
+            Zdroj::Siet | Zdroj::SietLenRam => s.stat.siet += 1,
             Zdroj::RamIna => s.stat.ram += 1,
         }
         s.stat.loga += u.druh.je_logo() as usize;
@@ -2288,6 +2826,28 @@ fn odlozene(v: &Vnutro, u: &Uloha) {
     let mut s = v.stav();
     s.bezi.remove(&u.pamat);
     s.stat.odlozene += 1;
+}
+
+/// H64: predčítanie titulu bez výberu jazyka sa nestiahlo; ak ho obrazovka medzitým zažiadala (čakateľ), ide do
+/// fronty ako viditeľný – na začiatok (API sa spýta).
+fn preskocene(v: &Vnutro, u: &Uloha) {
+    let mut s = v.stav();
+    let cakatelia = s.bezi.remove(&u.pamat).unwrap_or_default();
+    if cakatelia.is_empty() {
+        return;
+    }
+    for (skupina, kluc, od) in cakatelia.into_iter().rev() {
+        let z = Ziadost { kluc, ..u.z.clone() };
+        s.fronta.push_front(Uloha {
+            skupina,
+            z,
+            druh: u.druh,
+            pamat: u.pamat.clone(),
+            od,
+            predcitanie: false,
+        });
+    }
+    v.zmena.notify_all();
 }
 
 /// Cesta súboru pamäte na karte (H60: na 2. oddiele v podpriečinku podľa prvého znaku mena).
@@ -2834,7 +3394,15 @@ mod skusky {
         /// H60: stav chýbajúcej adresy (0 = 404) a `Retry-After`
         stav_chyby: std::sync::atomic::AtomicU16,
         retry_after: Option<Duration>,
+        /// H64: falošné API TMDB – titul → (pôvodný jazyk, plagáty (jazyk, cesta, hodnotenie)); žiadosti; stav, ktorým
+        /// API odpovie na všetko (0 = normálne)
+        api: Mutex<HashMap<(bool, u64), ApiTitul>>,
+        api_ziadosti: Mutex<Vec<String>>,
+        api_stav: std::sync::atomic::AtomicU16,
     }
+
+    /// H64: titul falošného API – pôvodný jazyk a plagáty (jazyk, cesta, hodnotenie).
+    type ApiTitul = (Option<&'static str>, Vec<(Option<&'static str>, &'static str, f64)>);
 
     /// Sťahovač zo servera v pamäti; H58: časti času (server = oneskorenie, stav 200 alebo 404).
     struct StahovacServera(Arc<Server>, CasySiete);
@@ -2878,6 +3446,63 @@ mod skusky {
 
         fn casy(&mut self) -> CasySiete {
             std::mem::take(&mut self.1)
+        }
+
+        /// H64: falošné API TMDB – kľúč v3 v `api_key` alebo token v4 v `Authorization`, inak 401; plagáty len
+        /// v jazykoch `include_image_language` (ako TMDB); detail s `original_language`.
+        fn ziadaj_api(&mut self, a: &str, polia: &[(&str, &str)], _: usize) -> Result<Vec<u8>, &'static str> {
+            let s = &self.0;
+            s.api_ziadosti.lock().unwrap().push(a.to_string());
+            let (cesta, dotaz) = a.split_once('?').expect("dotaz");
+            let casti: Vec<&str> =
+                cesta.strip_prefix("https://api.themoviedb.org/3/").expect("API").split('/').collect();
+            let (serial, id, detail) = (casti[0] == "tv", casti[1].parse::<u64>().unwrap(), casti.len() == 2);
+            let jazyky: Vec<&str> = dotaz
+                .split('&')
+                .find_map(|p| p.strip_prefix("include_image_language="))
+                .expect("jazyky")
+                .split(',')
+                .collect();
+            let kluc_ok = dotaz.split('&').any(|p| p == format!("api_key={KLUC_V3}"))
+                || polia
+                    .iter()
+                    .any(|(k, v)| *k == "Authorization" && v.strip_prefix("Bearer ") == Some(TOKEN_V4));
+            let vynutene = s.api_stav.load(Ordering::SeqCst);
+            let titul = s.api.lock().unwrap().get(&(serial, id)).cloned();
+            let (stav, telo) = match (vynutene, kluc_ok, titul) {
+                (x, _, _) if x != 0 => (x, String::new()),
+                (_, false, _) => (401, r#"{"status_code":7}"#.to_string()),
+                (_, _, None) => (404, r#"{"status_code":34}"#.to_string()),
+                (_, _, Some((original, plagaty))) => {
+                    let p: Vec<String> = plagaty
+                        .iter()
+                        .filter(|(j, _, _)| jazyky.contains(&j.unwrap_or("null")))
+                        .map(|(j, c, h)| {
+                            format!(
+                                r#"{{"aspect_ratio":0.667,"height":1500,"iso_639_1":{},"file_path":"{c}","vote_average":{h},"vote_count":3,"width":1000}}"#,
+                                j.map_or("null".to_string(), |j| format!("\"{j}\""))
+                            )
+                        })
+                        .collect();
+                    let posters = format!(r#"{{"backdrops":[],"posters":[{}]}}"#, p.join(","));
+                    let telo = if detail {
+                        format!(
+                            r#"{{"id":{id},"original_language":"{}","title":"X","images":{posters}}}"#,
+                            original.unwrap_or("")
+                        )
+                    } else {
+                        format!(r#"{{"id":{id},{}"#, &posters[1..])
+                    };
+                    (200, telo)
+                }
+            };
+            self.1 = CasySiete {
+                stav,
+                opakovat_po: (stav == 429).then_some(Duration::ZERO),
+                bajtov: telo.len(),
+                ..Default::default()
+            };
+            if (200..300).contains(&stav) { Ok(telo.into_bytes()) } else { Err("HTTP") }
         }
     }
 
@@ -4458,5 +5083,502 @@ mod skusky {
         pl.nastav("iptv", d, vec![Ziadost { adresy: vec!["http://t/p0.png".into()], ..z(0) }]);
         assert_eq!(prijmi(&rx, 1), ["k0"]);
         pl.skonci();
+    }
+
+    // ------------------------------------------------------------------------------------------------ H64
+
+    /// H64: skúšobný kľúč API v3 a token v4 (nie skutočné).
+    const KLUC_V3: &str = "0123456789abcdef0123456789abcdef";
+    const TOKEN_V4: &str =
+        "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJza3VzYmEtc2t1c2thLXNrdXNrYSJ9.podpis_skusky-1234567890";
+
+    fn api_plagat(jazyk: Option<&str>, cesta: &str, hodnotenie: f64) -> PlagatApi {
+        PlagatApi {
+            cesta: cesta.into(),
+            jazyk: jazyk.map(String::from),
+            sirka: 1000,
+            vyska: 1500,
+            hodnotenie,
+            hlasov: 3,
+        }
+    }
+
+    /// H64: poradie cs → sk → en → pôvodný jazyk; bez textu a iný jazyk nikdy (ani s vyšším hodnotením); japonský
+    /// film ja + en → en, ja + zh → ja (originál), zh nikdy; v rámci jazyka pomer 2:3, hodnotenie, hlasy.
+    #[test]
+    fn h64_poradie_jazykov_cs_sk_en_original_nikdy_bez_textu() {
+        let p = |v: &[(Option<&str>, &str, f64)]| {
+            v.iter().map(|(j, c, h)| api_plagat(*j, c, *h)).collect::<Vec<_>>()
+        };
+        let vyber = |v: &[PlagatApi], o: Option<&str>| vyber_plagatu(v, o).map(|x| x.cesta.clone());
+        let v = p(&[
+            (None, "/null.jpg", 9.9),
+            (Some("ru"), "/ru.jpg", 9.0),
+            (Some("en"), "/en.jpg", 8.0),
+            (Some("sk"), "/sk.jpg", 1.0),
+            (Some("cs"), "/cs.jpg", 0.5),
+        ]);
+        assert_eq!(vyber(&v, Some("en")).as_deref(), Some("/cs.jpg"));
+        assert_eq!(vyber(&v[..4], Some("en")).as_deref(), Some("/sk.jpg"));
+        assert_eq!(vyber(&v[..3], Some("en")).as_deref(), Some("/en.jpg"));
+        assert_eq!(vyber(&v[..2], Some("en")), None, "ru pri anglickom filme nikdy");
+        assert_eq!(vyber(&v[..1], None), None, "bez textu nikdy");
+        assert_eq!(vyber(&v[..2], Some("ru")).as_deref(), Some("/ru.jpg"), "ruský film – originál");
+        // japonský film
+        let ja =
+            p(&[(Some("ja"), "/ja.jpg", 9.0), (Some("en"), "/en.jpg", 1.0), (Some("zh"), "/zh.jpg", 9.5)]);
+        assert_eq!(vyber(&ja, Some("ja")).as_deref(), Some("/en.jpg"));
+        let bez_en = [ja[0].clone(), ja[2].clone()];
+        assert_eq!(vyber(&bez_en, Some("ja")).as_deref(), Some("/ja.jpg"));
+        assert_eq!(vyber(&bez_en[1..], Some("ja")), None, "zh nikdy");
+        assert_eq!(vyber(&bez_en, None), None, "pôvodný jazyk neznámy – nič");
+        assert_eq!(vyber(&bez_en, Some("JAP")), None, "zlý kód jazyka");
+        // v rámci jazyka: pomer 2:3 pred hodnotením, potom hodnotenie, potom hlasy
+        let mut siroky = api_plagat(Some("cs"), "/siroky.jpg", 9.9);
+        siroky.vyska = 1000;
+        let cs = vec![siroky, api_plagat(Some("cs"), "/a.jpg", 5.0), api_plagat(Some("cs"), "/b.jpg", 6.0)];
+        assert_eq!(vyber(&cs, None).as_deref(), Some("/b.jpg"));
+        let mut viac = api_plagat(Some("cs"), "/c.jpg", 6.0);
+        viac.hlasov = 10;
+        assert_eq!(vyber(&[cs[2].clone(), viac], None).as_deref(), Some("/c.jpg"));
+    }
+
+    /// H64: odpoveď API (detail s plagátmi aj samotné plagáty), adresa API (bez `null`; kľúč v3 parametrom, token
+    /// v4 v poli), najmenšia postačujúca šírka, kľúč titulu s výberom jazyka.
+    #[test]
+    fn h64_odpoved_api_adresy_a_kluc_titulu() {
+        let detail = br#"{"id":603,"original_language":"en","images":{"backdrops":[],"posters":[
+            {"iso_639_1":"cs","file_path":"/a.jpg","width":1000,"height":1500,"vote_average":5.3,"vote_count":2},
+            {"iso_639_1":null,"file_path":"/b.jpg","width":500,"height":750,"vote_average":5,"vote_count":1},
+            {"iso_639_1":"en","file_path":"../zle.jpg"},{"iso_639_1":"en"}]}}"#;
+        let p = plagaty_z_json(&orchidea_media::json::rozober(detail).unwrap());
+        assert_eq!(p.len(), 2);
+        let a = PlagatApi { hodnotenie: 5.3, hlasov: 2, ..api_plagat(Some("cs"), "/a.jpg", 0.0) };
+        assert_eq!(p[0], a);
+        assert_eq!(p[1].jazyk, None);
+        let j =
+            orchidea_media::json::rozober(br#"{"id":1,"posters":[{"iso_639_1":"JA","file_path":"/j.jpg"}]}"#);
+        assert_eq!(plagaty_z_json(&j.unwrap())[0].jazyk.as_deref(), Some("ja"));
+        let jazyky: Vec<String> = JAZYKY_PLAGATU.iter().map(|j| j.to_string()).collect();
+        let (a, pole) = ziadost_api((false, 603), &jazyky, true, KLUC_V3);
+        assert_eq!(
+            a,
+            format!(
+                "https://api.themoviedb.org/3/movie/603?append_to_response=images&include_image_language=cs,sk,en\
+                 &api_key={KLUC_V3}"
+            )
+        );
+        assert_eq!(pole, None);
+        let (a, pole) = ziadost_api((true, 1399), &["ja".to_string()], false, TOKEN_V4);
+        assert_eq!(a, "https://api.themoviedb.org/3/tv/1399/images?include_image_language=ja");
+        assert_eq!(pole, Some(format!("Bearer {TOKEN_V4}")));
+        assert_eq!(adresa_plagatu_tmdb("/a.jpg", 30), "https://image.tmdb.org/t/p/w92/a.jpg");
+        assert_eq!(adresa_plagatu_tmdb("/a.jpg", 160), "https://image.tmdb.org/t/p/w185/a.jpg");
+        assert_eq!(adresa_plagatu_tmdb("/a.jpg", 240), "https://image.tmdb.org/t/p/w342/a.jpg");
+        assert_eq!(adresa_plagatu_tmdb("/a.jpg", 900), "https://image.tmdb.org/t/p/original/a.jpg");
+        let zj = s_jazykom(Ziadost { titul: titul_tmdb(false, "603"), ..z(0) });
+        assert_eq!(zj.titul.as_deref(), Some("tmdb-jazyk:film:603"));
+        assert_ne!(
+            zj.pamat(),
+            Ziadost { titul: titul_tmdb(false, "603"), ..z(0) }.pamat(),
+            "iný kľúč pamäte"
+        );
+        assert_eq!(titul_jazyk("tmdb-jazyk:film:603"), Some((false, 603)));
+        assert_eq!(titul_jazyk("tmdb-jazyk:tv:7"), Some((true, 7)));
+        assert_eq!(titul_jazyk("tmdb:film:603"), None);
+        assert_eq!(titul_jazyk("tmdb-jazyk:film:0"), None);
+        let imdb = s_jazykom(Ziadost { titul: titul_imdb("tt0133093"), ..z(0) });
+        assert_eq!(imdb.titul.as_deref(), Some("imdb:tt0133093"));
+        assert_eq!(s_jazykom(z(0)).titul, None);
+    }
+
+    /// H64: pamäť výberu v skúške – register titulov v súbore (nový objekt = reštart procesu).
+    struct PamatSkusky {
+        subor: PathBuf,
+        r: Mutex<crate::register_titulov::Register>,
+    }
+
+    impl PamatSkusky {
+        fn nova(subor: &Path) -> Arc<PamatSkusky> {
+            let t = fs::read_to_string(subor).unwrap_or_default();
+            Arc::new(PamatSkusky {
+                subor: subor.to_path_buf(),
+                r: Mutex::new(crate::register_titulov::Register::z_textu(&t)),
+            })
+        }
+    }
+
+    impl PamatVyberu for Arc<PamatSkusky> {
+        fn daj(&self, serial: bool, id: u64) -> (Option<PlagatTitulu>, Option<String>) {
+            self.r.lock().unwrap().plagat_tmdb(serial, id)
+        }
+
+        fn zapamataj(&self, serial: bool, id: u64, plagat: PlagatTitulu, jazyk: Option<String>) {
+            self.r.lock().unwrap().zapamataj_plagat(serial, id, plagat, jazyk, 20_000);
+        }
+
+        fn zabudni(&self, serial: bool, id: u64) {
+            self.r.lock().unwrap().zabudni_plagat(serial, id);
+        }
+
+        fn uloz(&self) -> Option<String> {
+            fs::write(&self.subor, self.r.lock().unwrap().text()).unwrap();
+            Some("plagáty: register uložený (skúška)".into())
+        }
+    }
+
+    /// H64: kľúč TMDB služby v skúške (dá sa zmeniť).
+    type KlucSkusky = Arc<Mutex<Option<&'static str>>>;
+
+    /// H64: služba (2 vlákna) s výberom jazyka a záznamom (záznam bez adries – `sluzba_so_zaznamom`).
+    fn sluzba_s_jazykom(
+        s: &Arc<Server>,
+        kluc: &KlucSkusky,
+        pamat: Arc<PamatSkusky>,
+    ) -> (Plagaty, Arc<Mutex<Vec<String>>>) {
+        let (pl, riadky) = sluzba_so_zaznamom(s, 2, Teplo::ziadne());
+        let k = Arc::clone(kluc);
+        let pl = pl.s_vyberom_jazyka(VyberJazyka {
+            kluc: Box::new(move || {
+                (*k.lock().unwrap()).and_then(|k| sklenik_korene::sledovanie::over_kluc_tmdb(k).ok())
+            }),
+            pamat: Box::new(pamat),
+        });
+        (pl, riadky)
+    }
+
+    /// H64: server s obrázkami aplikácie (`http://s/p{i}.png?sig=x{i}` – ako S3) a falošným API TMDB: film 603
+    /// (bez textu, ru, en, sk, cs), japonský film 900 (ja, en), japonský 901 (ja, zh, bez textu), seriál 902 (ru,
+    /// bez textu – originál anglický); všetky plagáty TMDB aj v šírkach w92 a w154.
+    fn server_h64() -> Arc<Server> {
+        let s = server(4, 0);
+        let b = png(60, 90);
+        let tituly: [((bool, u64), ApiTitul); 4] = [
+            (
+                (false, 603),
+                (
+                    Some("en"),
+                    vec![
+                        (None, "/null603.jpg", 9.9),
+                        (Some("ru"), "/ru603.jpg", 9.0),
+                        (Some("en"), "/en603.jpg", 7.0),
+                        (Some("sk"), "/sk603.jpg", 2.0),
+                        (Some("cs"), "/cs603.jpg", 1.0),
+                    ],
+                ),
+            ),
+            (
+                (false, 900),
+                (Some("ja"), vec![(Some("ja"), "/ja900.jpg", 9.0), (Some("en"), "/en900.jpg", 1.0)]),
+            ),
+            (
+                (false, 901),
+                (
+                    Some("ja"),
+                    vec![
+                        (Some("ja"), "/ja901.jpg", 5.0),
+                        (Some("zh"), "/zh901.jpg", 9.0),
+                        (None, "/null901.jpg", 9.9),
+                    ],
+                ),
+            ),
+            ((true, 902), (Some("en"), vec![(Some("ru"), "/ru902.jpg", 9.0), (None, "/null902.jpg", 9.0)])),
+        ];
+        for (k, t) in tituly {
+            for (_, c, _) in &t.1 {
+                for w in ["w92", "w154"] {
+                    s.obrazky.lock().unwrap().insert(format!("https://image.tmdb.org/t/p/{w}{c}"), b.clone());
+                }
+            }
+            s.api.lock().unwrap().insert(k, t);
+        }
+        s
+    }
+
+    /// H64: žiadosti obrazovky: S3 titul 603 so známym TMDB id (vlastná adresa S3), IPTV 900 a Moje zoznamy 901
+    /// (len neoverená adresa TMDB), S3 seriál 902, S3 film 999 (TMDB ho nepozná) a 603 ešte raz v inej šírke.
+    fn ziadosti_h64() -> Vec<Ziadost> {
+        let t = |i: usize, serial: bool, id: u64, adresa: &str, sirka: usize| Ziadost {
+            kluc: format!("t{i}"),
+            adresy: vec![adresa.to_string()],
+            sirka,
+            povolena: None,
+            titul: titul_tmdb(serial, &id.to_string()),
+        };
+        vec![
+            t(0, false, 603, "http://s/p0.png?sig=x0", 30),
+            t(1, false, 900, "https://image.tmdb.org/t/p/w600_and_h900_bestv2/ja900.jpg", 30),
+            t(2, false, 901, "https://image.tmdb.org/t/p/w342/zh901.jpg", 30),
+            t(3, true, 902, "http://s/p3.png?sig=x3", 30),
+            t(4, false, 999, "http://s/p2.png?sig=x2", 30),
+            t(5, false, 603, "http://s/p0.png?sig=x0", 120),
+        ]
+    }
+
+    /// **H64:** s kľúčom – plagát podľa jazyka: S3 titul s TMDB id → plagát TMDB `cs` (nie originál S3), japonský
+    /// film ja + en → en, ja + zh → ja (dve otázky), bez vhodného → adresa aplikácie (S3); neoverené adresy TMDB sa
+    /// nesťahujú; jedna otázka na titul aj pri dvoch šírkach naraz; po reštarte (register) žiadna otázka; bez kľúča
+    /// ako pred H64. Kľúč ani adresy nie sú v zázname.
+    #[test]
+    fn h64_vyber_jazyka_jedna_otazka_na_titul_aj_po_restarte() {
+        let dir = priecinok("h64-register");
+        fs::create_dir_all(&dir).unwrap();
+        let subor = dir.join("TITULY.TXT");
+        let s = server_h64();
+        let kluc: KlucSkusky = Arc::new(Mutex::new(Some(KLUC_V3)));
+        let (pl, riadky) = sluzba_s_jazykom(&s, &kluc, PamatSkusky::nova(&subor));
+        let (d, rx) = kanal();
+        pl.nastav("s3", d.clone(), ziadosti_h64());
+        let mut k = prijmi(&rx, 6);
+        k.sort();
+        assert_eq!(k, ["t0", "t1", "t2", "t3", "t4", "t5"]);
+        let r = cakaj_riadok(&riadky, "jazyk TMDB");
+        assert!(
+            r.contains("jazyk TMDB: otázky API 6 – cs 1, sk 0, en 1, originál 1, bez vhodného 2; z registra"),
+            "{r}"
+        );
+        cakaj_riadok(&riadky, "register uložený");
+        // API: 603, 900, 902 a 999 raz, 901 dvakrát (originál ja mimo cs/sk/en); nikdy `null`
+        let api = s.api_ziadosti.lock().unwrap().clone();
+        assert_eq!(api.len(), 6, "{api:?}");
+        assert_eq!(
+            api.iter().filter(|a| a.contains("/movie/603")).count(),
+            1,
+            "jedna otázka aj pri dvoch šírkach"
+        );
+        assert!(api.iter().all(|a| !a.contains("null")), "{api:?}");
+        assert_eq!(api.iter().filter(|a| a.contains("include_image_language=cs,sk,en&")).count(), 5);
+        assert!(api.iter().any(|a| a.contains("/movie/901/images?include_image_language=ja&")), "{api:?}");
+        // obrázky: vybrané plagáty TMDB v najmenšej šírke; S3 len pri titule bez vhodného; neoverené TMDB nikdy
+        let obr = s.ziadosti.lock().unwrap().clone();
+        for a in [
+            "https://image.tmdb.org/t/p/w92/cs603.jpg",
+            "https://image.tmdb.org/t/p/w154/cs603.jpg",
+            "https://image.tmdb.org/t/p/w92/en900.jpg",
+            "https://image.tmdb.org/t/p/w92/ja901.jpg",
+            "http://s/p3.png?sig=x3",
+            "http://s/p2.png?sig=x2",
+        ] {
+            assert!(obr.iter().any(|x| x == a), "{a}: {obr:?}");
+        }
+        assert_eq!(obr.len(), 6, "{obr:?}");
+        for zle in ["p0.png", "ru", "zh", "null", "ja900", "w600", "w342"] {
+            assert!(obr.iter().all(|x| !x.contains(zle)), "{zle}: {obr:?}");
+        }
+        // register na karte: výber, jazyk, žiadny vhodný
+        let t = fs::read_to_string(&subor).unwrap();
+        for c in ["\ten\tcs:/cs603.jpg\t", "\tja\ten:/en900.jpg\t", "\tja\tja:/ja901.jpg\t", "\ten\tziadny:"]
+        {
+            assert!(t.contains(c), "{c}: {t}");
+        }
+        pl.skonci();
+        // reštart: nová služba, register zo súboru – žiadna otázka na API, rovno vybrané plagáty
+        let (pl, riadky) = sluzba_s_jazykom(&s, &kluc, PamatSkusky::nova(&subor));
+        let (d, rx) = kanal();
+        pl.nastav("s3", d, ziadosti_h64());
+        assert_eq!(prijmi(&rx, 6).len(), 6);
+        let r = cakaj_riadok(&riadky, "jazyk TMDB");
+        assert!(
+            r.contains("otázky API 0 – cs 0, sk 0, en 0, originál 0, bez vhodného 0; z registra 6"),
+            "{r}"
+        );
+        assert_eq!(s.api_ziadosti.lock().unwrap().len(), 6, "po reštarte bez otázky");
+        let obr2 = s.ziadosti.lock().unwrap()[6..].to_vec();
+        assert!(obr2.iter().all(|x| obr.contains(x)), "tie isté overené adresy: {obr2:?}");
+        pl.skonci();
+        // bez kľúča: ako pred H64 – adresy aplikácie (aj neoverené TMDB), bez API
+        *kluc.lock().unwrap() = None;
+        let (pl, riadky) = sluzba_s_jazykom(&s, &kluc, PamatSkusky::nova(&subor));
+        let (d, rx) = kanal();
+        pl.nastav("s3", d, ziadosti_h64());
+        assert_eq!(prijmi(&rx, 6).len(), 6);
+        let r = cakaj_riadok(&riadky, "plagáty:");
+        assert!(!r.contains("jazyk TMDB"), "{r}");
+        assert_eq!(s.api_ziadosti.lock().unwrap().len(), 6);
+        let obr3 = s.ziadosti.lock().unwrap().clone();
+        assert!(obr3.iter().any(|x| x == "https://image.tmdb.org/t/p/w92/ja900.jpg"), "{obr3:?}");
+        assert!(obr3.iter().any(|x| x == "http://s/p0.png?sig=x0"), "{obr3:?}");
+        pl.skonci();
+        for r in riadky.lock().unwrap().iter() {
+            assert!(!r.contains(KLUC_V3), "{r}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// **H64:** predčítanie sa API nepýta (a nič nestiahne), titul na obrazovke áno; token v4 ide v poli
+    /// `Authorization`; API žiada odstup (429) → plagát aplikácie len do RAM a nabudúce znova; kľúč odmietnutý (401)
+    /// → raz do záznamu a ďalej ako pred H64 (bez otázok), kým nepríde iný kľúč.
+    #[test]
+    fn h64_predcitanie_bez_api_odstup_a_odmietnuty_kluc() {
+        let dir = priecinok("h64-predcitanie");
+        fs::create_dir_all(&dir).unwrap();
+        let subor = dir.join("TITULY.TXT");
+        let s = server_h64();
+        let kluc: KlucSkusky = Arc::new(Mutex::new(Some(TOKEN_V4)));
+        let (pl, riadky) = sluzba_s_jazykom(&s, &kluc, PamatSkusky::nova(&subor));
+        let z0 = ziadosti_h64().remove(0);
+        pl.predcitaj("s3", Druh::Plagat, vec![z0.clone()]);
+        let od = Instant::now();
+        loop {
+            let necinna = {
+                let st = pl.v.stav();
+                st.pracuje == 0 && st.predcitanie.is_empty()
+            };
+            if necinna {
+                break;
+            }
+            assert!(od.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(s.api_ziadosti.lock().unwrap().is_empty() && s.ziadosti.lock().unwrap().is_empty());
+        // na obrazovke: otázka s tokenom v4 (nie v adrese)
+        let (d, rx) = kanal();
+        pl.nastav("s3", d.clone(), vec![z0.clone()]);
+        assert_eq!(prijmi(&rx, 1), ["t0"]);
+        assert!(
+            s.api_ziadosti.lock().unwrap().iter().all(|a| !a.contains(TOKEN_V4) && !a.contains("api_key"))
+        );
+        assert_eq!(s.ziadosti.lock().unwrap().as_slice(), ["https://image.tmdb.org/t/p/w92/cs603.jpg"]);
+        // 429: plagát aplikácie (S3) len do RAM, výber sa nezapíše
+        s.api_stav.store(429, Ordering::SeqCst);
+        let z3 = ziadosti_h64().remove(3);
+        pl.nastav("s3", d.clone(), vec![z3.clone()]);
+        assert_eq!(prijmi(&rx, 1), ["t3"]);
+        cakaj_riadok(&riadky, "žiada odstup (HTTP 429)");
+        cakaj_riadok(&riadky, "API nejde 1");
+        assert_eq!(PamatSkusky::nova(&subor).daj(true, 902), (None, None), "nezapísané");
+        assert!(s.ziadosti.lock().unwrap().iter().any(|a| a == "http://s/p3.png?sig=x3"));
+        // 401: kľúč odmietnutý – raz do záznamu, potom bez otázok (kľúče pamäte ako pred H64)
+        s.api_stav.store(0, Ordering::SeqCst);
+        *kluc.lock().unwrap() = Some("ffffffffffffffffffffffffffffffff");
+        let z4 = ziadosti_h64().remove(4);
+        pl.nastav("s3", d.clone(), vec![z4]);
+        assert_eq!(prijmi(&rx, 1), ["t4"]);
+        cakaj_riadok(&riadky, "API TMDB kľúč odmietlo (HTTP 401)");
+        let n = s.api_ziadosti.lock().unwrap().len();
+        assert!(!pl.jazyk_aktivny(Druh::Plagat));
+        let z1 = ziadosti_h64().remove(1);
+        pl.nastav("s3", d.clone(), vec![z1]);
+        assert_eq!(prijmi(&rx, 1), ["t1"]);
+        assert_eq!(s.api_ziadosti.lock().unwrap().len(), n, "odmietnutý kľúč sa už nepýta");
+        // nový kľúč – výber jazyka znova
+        *kluc.lock().unwrap() = Some(KLUC_V3);
+        assert!(pl.jazyk_aktivny(Druh::Plagat));
+        pl.skonci();
+        for r in riadky.lock().unwrap().iter() {
+            assert!(!r.contains(TOKEN_V4) && !r.contains("ffffffff"), "{r}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// H64: syntetický „plagát“ `w × h` (nikdy obrázok vlastníka): hladký prechod, šum (zrno), svetlé a tmavé pásy
+    /// ako písmo názvu a ostré hrany – JPEG s kvalitou `q`.
+    fn synteticky_plagat(w: usize, h: usize, q: u8) -> Vec<u8> {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut sum = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % 41) as i32 - 20
+        };
+        let v: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let (c, r) = (i % w, i / w);
+                let (fx, fy) = (c as f64 / w as f64, r as f64 / h as f64);
+                let mut px = [
+                    (40.0 + 150.0 * fy + 40.0 * (fx * 9.0).sin()) as i32,
+                    (30.0 + 90.0 * (1.0 - fy) + 30.0 * (fy * 13.0).cos()) as i32,
+                    (70.0 + 120.0 * fx * fy) as i32,
+                ];
+                // „písmo“ názvu dole a hore: pruhy znakov
+                let pismo =
+                    (fy > 0.78 && fy < 0.86 || fy > 0.06 && fy < 0.1) && (c * 12 / w).is_multiple_of(2);
+                if pismo && c % 9 < 6 && r % 7 < 5 {
+                    px = [240, 236, 220];
+                }
+                let n = sum();
+                px.map(|p| (p + n).clamp(0, 255) as u8)
+            })
+            .collect();
+        let o = Obraz::novy(w, h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+        orchidea_formaty::jpeg::zapis(
+            &o,
+            &orchidea_formaty::jpeg::NastavenieJpeg { kvalita: q, ..Default::default() },
+        )
+        .unwrap()
+    }
+
+    /// H64: PSNR (dB) dvoch plagátov rovnakého rozmeru.
+    fn psnr(a: &Plagat, b: &Plagat) -> f64 {
+        let se: f64 = a
+            .body
+            .iter()
+            .zip(&b.body)
+            .map(|(x, y)| {
+                (0..3)
+                    .map(|i| ((x >> (8 * i) & 0xFF) as f64 - (y >> (8 * i) & 0xFF) as f64).powi(2))
+                    .sum::<f64>()
+            })
+            .sum();
+        let mse = se / (a.body.len() as f64 * 3.0);
+        if mse == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / mse).log10() }
+    }
+
+    /// **Meranie H64** (ručne: `cargo test -p sklenik-klic h64_meranie -- --ignored --nocapture`): syntetické
+    /// plagáty – (1) zdroj zo siete: originál S3 1000 × 1500 q90 a TMDB w185/w342 – bajty, dekódovanie na kartu 240 a
+    /// 160 bodov; (2) súbor na karte pri kvalite 75–90: bajty, kódovanie, čítanie z karty (dekódovanie), PSNR voči
+    /// nezakódovanému. Najlepší z 15 behov, jedno vlákno.
+    #[test]
+    #[ignore]
+    fn h64_meranie_kvality_karty() {
+        let najlepsi = |f: &mut dyn FnMut()| {
+            orchidea_jadro::paralel::v_jednom_vlakne(|| {
+                (0..15)
+                    .map(|_| {
+                        let t = Instant::now();
+                        f();
+                        t.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .fold(f64::MAX, f64::min)
+            })
+        };
+        for (meno, w, h, q) in
+            [("S3 folder.jpg", 1000, 1500, 90), ("TMDB w342", 342, 513, 85), ("TMDB w185", 185, 278, 85)]
+        {
+            let b = synteticky_plagat(w, h, q);
+            for sirka in [240, 160] {
+                let t = najlepsi(&mut || {
+                    std::hint::black_box(dekoduj(&b, sirka));
+                });
+                println!(
+                    "zdroj {meno:14} {:4} kB → {sirka}: dekódovanie a zmenšenie {t:5.1} ms",
+                    b.len() / 1024
+                );
+            }
+        }
+        let p = dekoduj(&synteticky_plagat(342, 513, 85), 240).unwrap();
+        for q in [75u8, 80, 85, 90] {
+            let n = orchidea_formaty::jpeg::NastavenieJpeg { kvalita: q, ..Default::default() };
+            let kod = || {
+                let v: Vec<u8> =
+                    p.body.iter().flat_map(|b| [(b >> 16) as u8, (b >> 8) as u8, *b as u8]).collect();
+                let o = Obraz::novy(p.w, p.h, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+                orchidea_formaty::jpeg::zapis(&o, &n).unwrap()
+            };
+            let karta = kod();
+            let t_kod = najlepsi(&mut || {
+                std::hint::black_box(kod());
+            });
+            let t_cit = najlepsi(&mut || {
+                std::hint::black_box(dekoduj(&karta, 240));
+            });
+            let spat = dekoduj(&karta, 240).unwrap();
+            println!(
+                "karta q{q}: {:5.1} kB, kódovanie {t_kod:4.1} ms, čítanie (dekódovanie) {t_cit:4.1} ms, PSNR {:4.1} dB",
+                karta.len() as f64 / 1024.0,
+                psnr(&p, &spat)
+            );
+        }
     }
 }

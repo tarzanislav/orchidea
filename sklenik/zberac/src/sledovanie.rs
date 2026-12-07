@@ -16,6 +16,11 @@
 //! - **Overenie v okne** ([`over`]): `GET /api/v1/auth/me` cez `lyra-pozrete` – výsledok len platný / neplatný /
 //!   sieť; nič z odpovede sa neukazuje ani neukladá.
 //!
+//! **H64 – kľúč TMDB** (7. 12. 2026): v tom istom okne voliteľné pole **Kľúč TMDB** (bezplatný kľúč vlastníka zo
+//! stránky TMDB) – ide v tom istom nastavení ([`Nastavenie::tmdb`]) a tou istou cestou na krabičky; tie si s ním
+//! vyberú malý plagát s názvom v češtine, slovenčine, angličtine (alebo v pôvodnom jazyku titulu). Prázdne pole
+//! ponechá uložený kľúč; kľúč platí aj bez služby sledovania; **Odobrať** zmaže token aj kľúč TMDB.
+//!
 //! **Token ani adresa služby sa nikde nevypíšu** – riadky do okna a denníka majú len verziu a stav
 //! ([`Nastavenie::popis`]); chyby sú pevné texty. Meno služby sa nepíše.
 
@@ -80,27 +85,42 @@ fn teraz_s() -> u64 {
 }
 
 /// Okno zberača – **Uložiť**: nová verzia s adresou a tokenom. Prázdny `token` = ponechať uložený (len iná adresa).
-/// Chyba je text pre vlastníka bez adresy a tokenu.
+/// **H64:** `tmdb` = kľúč TMDB (prázdny = ponechať uložený); bez adresy a tokenu (a bez uloženej služby) sa uloží len
+/// kľúč TMDB. Chyba je text pre vlastníka bez adresy, tokenu a kľúča.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn uloz_platne(p: &Path, adresa: &str, token: &str) -> Result<Nastavenie, String> {
+pub fn uloz_platne(p: &Path, adresa: &str, token: &str, tmdb: &str) -> Result<Nastavenie, String> {
     let stare = nacitaj(p).unwrap_or(None);
-    let token = match (token.trim(), stare.as_ref().and_then(Nastavenie::sluzba)) {
-        ("", Some((_, t))) => t.to_string(),
-        ("", None) => return Err("Zadajte osobný token zo stránky služby.".into()),
-        (t, _) => t.to_string(),
+    let tmdb = match tmdb.trim() {
+        "" => stare.as_ref().and_then(|n| n.tmdb.clone()),
+        k => Some(ks::over_kluc_tmdb(k).map_err(|e| format!("Nastavenie sa neuložilo: {e}."))?),
     };
-    let verzia = ks::nova_verzia(stare.map_or(0, |n| n.verzia), teraz_s());
-    let n =
-        Nastavenie::platne(verzia, adresa, &token).map_err(|e| format!("Nastavenie sa neuložilo: {e}."))?;
+    let verzia = ks::nova_verzia(stare.as_ref().map_or(0, |n| n.verzia), teraz_s());
+    let sluzba = stare.as_ref().and_then(Nastavenie::sluzba);
+    let n = if adresa.trim().is_empty() && token.trim().is_empty() && sluzba.is_none() {
+        // H64: len kľúč TMDB (služba sledovania nie je)
+        if tmdb.is_none() {
+            return Err("Zadajte adresu a osobný token služby alebo kľúč TMDB.".into());
+        }
+        Nastavenie::odobrate(verzia)
+    } else {
+        let token = match (token.trim(), sluzba) {
+            ("", Some((_, t))) => t.to_string(),
+            ("", None) => return Err("Zadajte osobný token zo stránky služby.".into()),
+            (t, _) => t.to_string(),
+        };
+        Nastavenie::platne(verzia, adresa, &token).map_err(|e| format!("Nastavenie sa neuložilo: {e}."))?
+    }
+    .s_tmdb(tmdb);
     uloz(p, &n).map_err(|e| format!("Nastavenie sa neuložilo ({}).", e.kind()))?;
     Ok(n)
 }
 
-/// Okno zberača – **Odobrať**: nová verzia „odobraté“ (krabičky token zmažú). Nič uložené → `Ok(None)`.
+/// Okno zberača – **Odobrať**: nová verzia „odobraté“ (krabičky token zmažú; H64: aj kľúč TMDB). Nič uložené →
+/// `Ok(None)`.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn odober(p: &Path) -> Result<Option<Nastavenie>, String> {
     let stare = nacitaj(p).unwrap_or(None);
-    if stare.as_ref().is_none_or(|n| n.sluzba().is_none()) {
+    if stare.as_ref().is_none_or(|n| n.sluzba().is_none() && n.tmdb.is_none()) {
         return Ok(None);
     }
     let n = Nastavenie::odobrate(ks::nova_verzia(stare.map_or(0, |n| n.verzia), teraz_s()));
@@ -259,8 +279,8 @@ mod skusky {
         let d = docasny("pc");
         let p = d.join(SUBOR);
         assert_eq!(nacitaj(&p).unwrap(), None);
-        assert!(uloz_platne(&p, "sluzba.example", "").is_err(), "prvý raz treba token");
-        let n = uloz_platne(&p, "sluzba.example", TOKEN).unwrap();
+        assert!(uloz_platne(&p, "sluzba.example", "", "").is_err(), "prvý raz treba token");
+        let n = uloz_platne(&p, "sluzba.example", TOKEN, "").unwrap();
         assert_eq!(nacitaj(&p).unwrap(), Some(n.clone()));
         assert_eq!(n.sluzba(), Some(("https://sluzba.example", TOKEN)));
         #[cfg(unix)]
@@ -269,7 +289,7 @@ mod skusky {
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
         // iná adresa bez nového tokenu: token ostane, verzia vyššia
-        let n2 = uloz_platne(&p, "https://sluzba.example/v2", " ").unwrap();
+        let n2 = uloz_platne(&p, "https://sluzba.example/v2", " ", "").unwrap();
         assert!(n2.verzia > n.verzia && n2.sluzba().unwrap().1 == TOKEN);
         let o = odober(&p).unwrap().unwrap();
         assert!(o.verzia > n2.verzia && o.sluzba().is_none());
@@ -280,6 +300,39 @@ mod skusky {
         std::fs::write(&p, format!("verzia=x\ntoken={TOKEN}\n")).unwrap();
         let e = nacitaj(&p).unwrap_err();
         assert!(!e.contains(TOKEN), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// H64: kľúč TMDB v okne – uloží sa s tokenom, prázdne pole ho ponechá, aj bez služby; zlý tvar sa neuloží;
+    /// Odobrať zmaže token aj kľúč; v súbore je (súkromné nastavenie), v texte pre okno nie.
+    #[test]
+    fn kluc_tmdb_v_okne_ulozenie_a_odobratie() {
+        const KLUC: &str = "0123456789abcdef0123456789abcdef";
+        let d = docasny("tmdb");
+        let p = d.join(SUBOR);
+        assert!(uloz_platne(&p, "", "", "").is_err(), "bez služby aj kľúča nič");
+        let e = uloz_platne(&p, "", "", "zly kluc").unwrap_err();
+        assert!(!e.contains("zly"), "{e}");
+        assert_eq!(nacitaj(&p).unwrap(), None);
+        // len kľúč TMDB (služba sledovania nie je)
+        let n = uloz_platne(&p, "", "", KLUC).unwrap();
+        assert_eq!((n.sluzba(), n.kluc_tmdb()), (None, Some(KLUC)));
+        assert!(!n.popis().contains(KLUC));
+        // služba neskôr – kľúč ostane (prázdne pole), verzia vyššia
+        let n2 = uloz_platne(&p, "sluzba.example", TOKEN, " ").unwrap();
+        assert!(n2.verzia > n.verzia);
+        assert_eq!((n2.sluzba().map(|s| s.1), n2.kluc_tmdb()), (Some(TOKEN), Some(KLUC)));
+        assert_eq!(nacitaj(&p).unwrap(), Some(n2.clone()));
+        // krabička dostane kľúč v tom istom nastavení
+        let s = Sprava::nova().s("ziadost", ks::ZIADOST);
+        let (b, _) = odpoved_krabicke(Some(&p), &s);
+        assert_eq!(ks::rozober_odpoved(&b).unwrap(), ks::Prijate::Nove(n2.clone()));
+        // Odobrať: token aj kľúč preč zo súboru
+        let o = odober(&p).unwrap().unwrap();
+        assert_eq!((o.sluzba(), o.tmdb.as_ref()), (None, None));
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(!t.contains(KLUC) && !t.contains(TOKEN), "{t}");
+        assert_eq!(odober(&p).unwrap(), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -4,7 +4,8 @@
 //! - **Jedno tempo na službu pre celý proces** `klic --tv` – všetky vlákna (S3 – Moje zoznamy, sledovanie
 //!   pozretého, služba plagátov) idú cez to isté počítadlo: služba sledovania najviac **2 požiadavky za sekundu**
 //!   ([`Sluzba::Sledovanie`]), obrázkový server TMDB najviac **8 začatých za sekundu** ([`Sluzba::ObrazkyTmdb`];
-//!   súbežne najviac toľko, koľko má vlákien služba plagátov – ≤ 3).
+//!   súbežne najviac toľko, koľko má vlákien služba plagátov – ≤ 3). **H64:** API TMDB (výber plagátu podľa
+//!   jazyka – len pre tituly na obrazovke, raz na titul) najviac **4 za sekundu** ([`Sluzba::ApiTmdb`]).
 //! - **Len proces TV** sa pýta týchto služieb (proces 1 – zberač – nastavenie len prenesie na kartu, plagáty
 //!   a zoznamy nečíta), preto stačí tempo v procese; keby sa raz pýtal aj iný proces, tempo sa presunie do súboru
 //!   v `/run/sklenik` (ako spoločná pamäť prekladov H55).
@@ -23,6 +24,8 @@ pub enum Sluzba {
     Sledovanie,
     /// obrázkový server TMDB (plagáty) – najviac 8 začatých za sekundu
     ObrazkyTmdb,
+    /// H64: API TMDB (zoznam plagátov titulu s jazykmi) – najviac 4 za sekundu
+    ApiTmdb,
 }
 
 impl Sluzba {
@@ -31,6 +34,7 @@ impl Sluzba {
         match self {
             Sluzba::Sledovanie => Duration::from_millis(500),
             Sluzba::ObrazkyTmdb => Duration::from_millis(125),
+            Sluzba::ApiTmdb => Duration::from_millis(250),
         }
     }
 
@@ -54,7 +58,8 @@ struct Stav {
     dalsi_odstup: Option<Duration>,
 }
 
-static STAVY: [Mutex<Stav>; 2] = [
+static STAVY: [Mutex<Stav>; 3] = [
+    Mutex::new(Stav { dalsia: None, odstup_do: None, dalsi_odstup: None }),
     Mutex::new(Stav { dalsia: None, odstup_do: None, dalsi_odstup: None }),
     Mutex::new(Stav { dalsia: None, odstup_do: None, dalsi_odstup: None }),
 ];

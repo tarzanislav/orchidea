@@ -1336,7 +1336,7 @@ mod skusky {
         // server zatiaľ nič nemá
         assert_eq!(krabicka(server, 0, kluc).unwrap(), Prijate::Nezname);
         // PC: okno uloží nastavenie, synchronizácia ho odovzdá serveru (druhý raz už nič)
-        let v1 = sledovanie::uloz_platne(&subor_pc, "sluzba.example", TOKEN).unwrap();
+        let v1 = sledovanie::uloz_platne(&subor_pc, "sluzba.example", TOKEN, "").unwrap();
         let mut sv =
             synchronizacia::SietovyServer { adresa: server, kluc, nonce: synchronizacia::Nonce::default() };
         assert_eq!(sledovanie::posli_serveru(&mut sv, &subor_pc).unwrap(), Some(v1.popis()));
