@@ -2351,13 +2351,20 @@ fn vykonaj_s3(
                 o.meno = "S3, menu";
                 o.prenes_body(p, x0, y0);
                 o.domov_na_obrazovke = false;
-            } else if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
+            } else if let Some(r) = relacia.as_mut()
+                && let Some(k) = r.kresli(vz)
+            {
                 o.prenes(&k);
+                // H62: obraz na televízore si drží relácia (výrezy, návrat zo zásobníka)
+                r.vrat_kreslic(k);
             }
         }
         crate::s3::KrokS3::Kresli => {
-            if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
+            if let Some(r) = relacia.as_mut()
+                && let Some(k) = r.kresli(vz)
+            {
                 o.prenes(&k);
+                r.vrat_kreslic(k);
             }
         }
         // H57-3: pohyb na domove a v knižnici – len zmenené časti (meranie „TV vstup (S3, oblasť)“); keď ich
@@ -2366,7 +2373,7 @@ fn vykonaj_s3(
             let casti = if o.domov_na_obrazovke {
                 None
             } else {
-                relacia.as_ref().and_then(|r| r.kresli_casti(vz, &casti))
+                relacia.as_mut().and_then(|r| r.kresli_casti(vz, &casti))
             };
             if let Some(casti) = casti {
                 o.meno = "S3, oblasť";
@@ -2375,8 +2382,12 @@ fn vykonaj_s3(
                     let y0 = (c.y * o.mierka).round().max(0.0) as usize;
                     o.prenes_body(p, x0, y0);
                 }
-            } else if let Some(k) = relacia.as_mut().and_then(|r| r.kresli(vz)) {
+            } else if let Some(r) = relacia.as_mut()
+                && let Some(k) = r.kresli(vz)
+            {
                 o.prenes(&k);
+                // H62: obraz na televízore si drží relácia (výrezy, návrat zo zásobníka)
+                r.vrat_kreslic(k);
             }
         }
         crate::s3::KrokS3::Zavriet => {
@@ -3984,9 +3995,11 @@ fn beh(
                     s3_plagaty = None;
                     kreslenie_plagatov = std::time::Instant::now();
                     if o.prenosov == n
-                        && let Some(k) = s3.as_mut().and_then(|r| r.kresli(&v))
+                        && let Some(r) = s3.as_mut()
+                        && let Some(k) = r.kresli(&v)
                     {
                         o.prenes(&k);
+                        r.vrat_kreslic(k);
                     }
                 }
             }

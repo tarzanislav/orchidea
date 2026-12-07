@@ -3540,6 +3540,24 @@ pub enum KrokS3 {
 /// H57-3: tieň podložiek ľavého menu za jeho šírkou (body; C 1235af3 – `LaveMenu::oblast` pri názvoch).
 const TIEN_MENU: f32 = 40.0;
 
+/// H62: najviac obrazov obrazoviek v zásobníku (8 MB každý pri 1080p).
+const OBRAZOV_V_ZASOBNIKU: usize = 2;
+
+/// H62: obraz obrazovky v zásobníku – verzia obrazovky (C 5020d9f), vzhľad a šírka menu, pre ktoré platí.
+struct UlozenyObraz {
+    verzia: u64,
+    vzhlad: String,
+    menu_sirka: f32,
+    k: orchidea_vzhlad::kreslic::Kreslic,
+    obsah_pod_menu: Option<(usize, usize, Vec<u32>)>,
+}
+
+/// H62: vzhľad, od ktorého závisí obraz (téma, pozadie, jazyk) – C: „kľúč: verzia + vzhľad + mierka“ (mierka je
+/// relácie).
+fn kluc_vzhladu(v: &orchidea_tv::kreslenie::Vzhlad) -> String {
+    format!("{:p} {:?} {:?}", v.tema, v.pozadie, v.jazyk)
+}
+
 /// R440: hľadanie sa pošle až po tejto pauze v písaní (C: „napr. 0,6 s bez klávesu“).
 const PAUZA_HLADANIA: Duration = Duration::from_millis(600);
 
@@ -3577,6 +3595,19 @@ pub struct RelaciaS3 {
     /// plátna, výška, body po riadkoch); časť, ktorá pod pás siaha, sa smie preniesť len za ním, ak sa obsah
     /// pod pásom nezmenil
     obsah_pod_menu: Option<(usize, usize, Vec<u32>)>,
+    /// H57-6 (C c3e3007): kreslič na celé kreslenie a výrezy – plátno aj písmo sa znova použijú
+    kreslic: Option<orchidea_vzhlad::kreslic::Kreslic>,
+    /// H62: obraz na televízore (po celom kreslení ho hostiteľ vráti – [`RelaciaS3::vrat_kreslic`]; výrezy a pás
+    /// menu sa doň dopĺňajú) a (verzia obrazovky, vzhľad, šírka menu), pre ktoré platí
+    obraz: Option<orchidea_vzhlad::kreslic::Kreslic>,
+    obraz_meta: Option<(u64, String, f32)>,
+    /// H62: meta posledného celého kreslenia, kým hostiteľ obraz nevráti
+    cakajuci_meta: Option<(u64, String, f32)>,
+    /// H62 (A 7488953200, C 5020d9f): obrazy obrazoviek v zásobníku (najviac [`OBRAZOV_V_ZASOBNIKU`]) – pri návrate
+    /// s rovnakou verziou sa len prenesú (Späť okamžite)
+    obrazy: Vec<UlozenyObraz>,
+    /// H62: návrat na obrazovku so zhodným obrazom – najbližšie kreslenie ho len vráti
+    navrat: Option<UlozenyObraz>,
 }
 
 /// Výsledok kroku relácie.
@@ -3640,6 +3671,12 @@ impl RelaciaS3 {
                 cakaju_nastavenia: false,
                 pas_menu: None,
                 obsah_pod_menu: None,
+                kreslic: None,
+                obraz: None,
+                obraz_meta: None,
+                cakajuci_meta: None,
+                obrazy: Vec::new(),
+                navrat: None,
                 stupnica,
                 mierka,
             },
@@ -3664,7 +3701,36 @@ impl RelaciaS3 {
         &mut self,
         v: &orchidea_tv::kreslenie::Vzhlad,
     ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
-        let mut k = self.kresli_obrazovku(v)?;
+        let vzhlad = kluc_vzhladu(v);
+        // H62: návrat zo zásobníka s nezmeneným obrazom – len ho vrátiť (bez kreslenia)
+        if let Some(u) = self.navrat.take()
+            && u.vzhlad == vzhlad
+            && let Some(verzia) = self.verzia_obrazovky()
+        {
+            self.obsah_pod_menu = u.obsah_pod_menu;
+            self.pas_menu = None;
+            if let Some(stary) = self.obraz.take() {
+                self.kreslic.get_or_insert(stary);
+            }
+            self.cakajuci_meta = Some((verzia, vzhlad, self.menu.sirka()));
+            return Some(u.k);
+        }
+        // H57-6: domov, knižnica a zoznamy do znova použitého kresliča; predošlý obraz ostane, kým hostiteľ nevráti nový
+        let mut k = match &self.obrazovka {
+            ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Zoznamy(_) => {
+                let mut k = self.kreslic.take().unwrap_or_else(|| {
+                    orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, self.mierka, 0)
+                });
+                match &self.obrazovka {
+                    ObrazovkaS3::Domov(d) => d.kresli_do(&mut k, v),
+                    ObrazovkaS3::Kniznica(kn) => kn.kresli_do(&mut k, v),
+                    ObrazovkaS3::Zoznamy(z) => z.kresli_do(&mut k, v),
+                    _ => {}
+                }
+                k
+            }
+            _ => self.kresli_obrazovku(v)?,
+        };
         // ľavé menu (C 35cf3f7) – po obsahu, len pri domove a knižnici (detail a nastavenia na celú obrazovku)
         let s_menu = self.s_menu();
         // H57-3: obsah pod pásom menu pre výrezy (domov, knižnica, Moje zoznamy) – skopíruje sa len pás
@@ -3688,7 +3754,50 @@ impl RelaciaS3 {
         if s_menu {
             self.menu.kresli_na(&mut k, v);
         }
+        // H62: nový obraz platí, keď ho hostiteľ vráti; dovtedy žiadny (výrezy by sa dopĺňali do starého)
+        if let Some(stary) = self.obraz.take() {
+            self.kreslic.get_or_insert(stary);
+        }
+        self.obraz_meta = None;
+        self.cakajuci_meta = self.verzia_obrazovky().map(|x| (x, vzhlad, self.menu.sirka()));
         Some(k)
+    }
+
+    /// H62: hostiteľ vráti kreslič z [`RelaciaS3::kresli`] po prenose – relácia si ho drží ako obraz na
+    /// televízore (výrezy a pás menu sa doň dopĺňajú; pri odchode do zásobníka sa uloží), predošlý obraz je
+    /// kreslič na ďalšie kreslenie (H57-6).
+    pub fn vrat_kreslic(&mut self, k: orchidea_vzhlad::kreslic::Kreslic) {
+        if let Some(stary) = self.obraz.replace(k) {
+            self.kreslic = Some(stary);
+        }
+        self.obraz_meta = self.cakajuci_meta.take();
+    }
+
+    /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
+    fn verzia_obrazovky(&self) -> Option<u64> {
+        match &self.obrazovka {
+            ObrazovkaS3::Domov(d) => Some(d.verzia_obrazu()),
+            ObrazovkaS3::Kniznica(k) => Some(k.verzia_obrazu()),
+            ObrazovkaS3::Zoznamy(z) => Some(z.verzia_obrazu()),
+            ObrazovkaS3::Detail(d) => Some(d.verzia_obrazu()),
+            ObrazovkaS3::Nastavenia(n) => Some(n.verzia_obrazu()),
+            _ => None,
+        }
+    }
+
+    /// H62: výrez alebo pás menu aj do obrazu na televízore (verzia obrazovky po kroku).
+    fn dopln_obraz(&mut self, x0: usize, y0: usize, p: &orchidea_pismo::Platno) {
+        let Some(k) = self.obraz.as_mut() else { return };
+        let (pw, ph) = (k.p.sirka, k.p.vyska);
+        if x0 + p.sirka > pw || y0 + p.vyska > ph {
+            self.obraz = None;
+            self.obraz_meta = None;
+            return;
+        }
+        for y in 0..p.vyska {
+            let i = (y0 + y) * pw + x0;
+            k.p.body[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+        }
     }
 
     /// H57-3 (C 424bb0f, e2b4f43): po kroku [`KrokS3::KresliOblast`] len zmenené časti domova, knižnice alebo
@@ -3696,7 +3805,7 @@ impl RelaciaS3 {
     /// v bodoch, obraz) bod po bode ako tie isté kusy celého kreslenia. Zamerané menu, menu nad obsahom alebo
     /// časť karty pod pásom menu → `None` (celé kreslenie).
     pub fn kresli_casti(
-        &self,
+        &mut self,
         v: &orchidea_tv::kreslenie::Vzhlad,
         casti: &[orchidea_tv::navigacia::Obdlznik],
     ) -> Option<Vec<(orchidea_tv::navigacia::Obdlznik, orchidea_pismo::Platno)>> {
@@ -3708,8 +3817,7 @@ impl RelaciaS3 {
         // ľavého okraja; ak sa jej obsah pod pásom nezmenil (porovnanie s obsahom z posledného celého kreslenia),
         // prenesie sa len za pásom, inak celé kreslenie (skúška `h57_3_casti_s3_ako_cele_kreslenie` bod po bode)
         let m = self.mierka;
-        let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
-        let za_menu = *za as f32 / m;
+        let za_menu = self.obsah_pod_menu.as_ref()?.0 as f32 / m;
         let rozsirene: Vec<_> = casti
             .iter()
             .map(|c| {
@@ -3720,12 +3828,19 @@ impl RelaciaS3 {
                 }
             })
             .collect();
+        // H57-6: do znova použitého kresliča (plátno a písmo)
+        let mut kr = self
+            .kreslic
+            .take()
+            .unwrap_or_else(|| orchidea_vzhlad::kreslic::Kreslic::novy(1920.0, 1080.0, m, 0));
         let vyrezy = match &self.obrazovka {
-            ObrazovkaS3::Domov(d) => d.kresli_casti(v, m, &rozsirene),
-            ObrazovkaS3::Kniznica(k) => k.kresli_casti(v, m, &rozsirene),
-            ObrazovkaS3::Zoznamy(z) => z.kresli_casti(v, m, &rozsirene),
-            _ => return None,
+            ObrazovkaS3::Domov(d) => d.kresli_casti_do(&mut kr, v, &rozsirene),
+            ObrazovkaS3::Kniznica(k) => k.kresli_casti_do(&mut kr, v, &rozsirene),
+            ObrazovkaS3::Zoznamy(z) => z.kresli_casti_do(&mut kr, v, &rozsirene),
+            _ => Vec::new(),
         };
+        self.kreslic = Some(kr);
+        let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
         let mut vysledok = Vec::with_capacity(vyrezy.len());
         for (r, p) in vyrezy {
             let x0 = (r.x * m).round().max(0.0) as usize;
@@ -3758,6 +3873,17 @@ impl RelaciaS3 {
             let r2 = orchidea_tv::navigacia::Obdlznik::novy((x0 + pod) as f32 / m, r.y, w as f32 / m, r.h);
             vysledok.push((r2, o));
         }
+        // H62: výrezy aj do obrazu na televízore – ten potom zodpovedá aktuálnej verzii obrazovky
+        if self.obraz_meta.is_some() {
+            for (r, p) in &vysledok {
+                self.dopln_obraz((r.x * m).round().max(0.0) as usize, (r.y * m).round().max(0.0) as usize, p);
+            }
+            let verzia = self.verzia_obrazovky();
+            match (&mut self.obraz_meta, verzia) {
+                (Some(meta), Some(x)) if self.obraz.is_some() => meta.0 = x,
+                _ => self.obraz_meta = None,
+            }
+        }
         Some(vysledok)
     }
 
@@ -3771,7 +3897,21 @@ impl RelaciaS3 {
         if !(self.s_menu() && self.menu.v_menu()) {
             return None;
         }
-        self.pas_menu.as_mut()?.kresli(&self.menu, v)
+        let (p, x0, y0) = self.pas_menu.as_mut()?.kresli(&self.menu, v)?;
+        // H62: pás menu aj do obrazu na televízore (pohyb v menu obsah nemení)
+        if let Some(k) = self.obraz.as_mut() {
+            let (pw, ph) = (k.p.sirka, k.p.vyska);
+            if x0 + p.sirka <= pw && y0 + p.vyska <= ph {
+                for y in 0..p.vyska {
+                    let i = (y0 + y) * pw + x0;
+                    k.p.body[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                }
+            } else {
+                self.obraz = None;
+                self.obraz_meta = None;
+            }
+        }
+        Some((p, x0, y0))
     }
 
     fn kresli_obrazovku(
@@ -3825,6 +3965,20 @@ impl RelaciaS3 {
 
     /// Otvorí obrazovku nad aktuálnou (zásobník pre Späť).
     fn otvor(&mut self, o: ObrazovkaS3, v: &mut VysledokS3) {
+        // H62: obraz odchádzajúcej obrazovky, ak zodpovedá jej verzii – pre okamžitý návrat
+        let verzia = self.verzia_obrazovky();
+        let obsah_pod_menu = self.obsah_pod_menu.take();
+        if let (Some(k), Some((ver, vzhlad, menu_sirka))) = (self.obraz.take(), self.obraz_meta.take()) {
+            if verzia == Some(ver) {
+                if self.obrazy.len() >= OBRAZOV_V_ZASOBNIKU {
+                    let u = self.obrazy.remove(0);
+                    self.kreslic.get_or_insert(u.k);
+                }
+                self.obrazy.push(UlozenyObraz { verzia: ver, vzhlad, menu_sirka, k, obsah_pod_menu });
+            } else {
+                self.kreslic.get_or_insert(k);
+            }
+        }
         let stara = std::mem::replace(&mut self.obrazovka, o);
         if !matches!(stara, ObrazovkaS3::Ziadna) {
             self.spat.push(stara);
@@ -4051,6 +4205,27 @@ impl RelaciaS3 {
 
     /// Kláves ovládača.
     pub fn kluc(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
+        // H62: návrat platí len pre kreslenie hneď po ňom
+        self.navrat = None;
+        let pred = self.verzia_obrazovky();
+        let druh = std::mem::discriminant(&self.obrazovka);
+        let zasobnik = self.spat.len();
+        let v = self.kluc_obrazovky(k);
+        // H62: kláves bez kreslenia (napr. OK otvorí detail) obraz nezmenil, hoci obrazovka zmenila verziu –
+        // obraz na televízore platí ďalej (inak by sa pri odchode do zásobníka neuložil)
+        let teraz = self.verzia_obrazovky();
+        if v.krok == KrokS3::Nic
+            && druh == std::mem::discriminant(&self.obrazovka)
+            && zasobnik == self.spat.len()
+            && let (Some(meta), Some(pred), Some(teraz)) = (self.obraz_meta.as_mut(), pred, teraz)
+            && meta.0 == pred
+        {
+            meta.0 = teraz;
+        }
+        v
+    }
+
+    fn kluc_obrazovky(&mut self, k: orchidea_tv::Kluc) -> VysledokS3 {
         use orchidea_tv::Kluc;
         let mut v = VysledokS3::nic();
         // Domov na ovládači vždy späť na Domov TV
@@ -4218,6 +4393,14 @@ impl RelaciaS3 {
 
     /// Ľavý okraj obsahu za menu a aktívna položka menu – po každej zmene obrazovky alebo šírky menu.
     fn okraj_obrazovky(&mut self) {
+        // H62: návrat na obrazovku, ktorej obraz je v zásobníku s tou istou verziou (a šírkou menu) – pred
+        // zmenou okraja (aj rovnaký okraj mení verziu)
+        if let Some(ver) = self.verzia_obrazovky()
+            && let Some(i) =
+                self.obrazy.iter().position(|u| u.verzia == ver && u.menu_sirka == self.menu.sirka())
+        {
+            self.navrat = Some(self.obrazy.remove(i));
+        }
         let x = self.menu.sirka();
         match &mut self.obrazovka {
             ObrazovkaS3::Domov(d) => d.nastav_lavy_okraj(x),
@@ -4332,6 +4515,7 @@ impl RelaciaS3 {
 
     /// Správa z vlákna S3.
     pub fn sprava(&mut self, s: SpravaS3) -> VysledokS3 {
+        self.navrat = None;
         let mut v = VysledokS3::nic();
         // H57: obsah sa mohol zmeniť (plagát, údaje) – aj keď hostiteľ kreslenie odloží (plagáty), pás menu z pamäte
         // by mal starý obsah; ďalší pohyb v menu nakreslí celú obrazovku
@@ -6693,6 +6877,99 @@ mod skusky {
             // karta v prvom stĺpci siaha tieňom pod pás menu – tam celé kreslenie (obsah pod menu sa mení)
             assert!(s_castami >= 1, "{mierka}: krokov len s časťami {s_castami}");
         }
+    }
+
+    /// H62: domov → (pohyb výrezmi) → detail → Späť: obraz domova z pamäte relácie bez kreslenia, bod po bode ako
+    /// nové kreslenie; iný vzhľad alebo zmena domova v zásobníku → celé kreslenie.
+    #[test]
+    fn h62_navrat_zo_zasobnika_z_pamate() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{UdalostDetailuS3, UdalostDomovaS3};
+        let v = vzhlad();
+        let st = stupnica();
+        let polozky: Vec<String> =
+            (0..12).map(|i| format!(r#""m{i}":{{"id":"m{i}","kind":"movie","title":"Film {i}"}}"#)).collect();
+        let ids: Vec<String> = (0..12).map(|i| format!(r#""m{i}""#)).collect();
+        let domov = lyra_s3::typy::rozober_domov(
+            format!(
+                r#"{{"blocks":[{{"id":"b1","type":"row","item_ids":[{}]}}],"items":{{{}}}}}"#,
+                ids.join(","),
+                polozky.join(",")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        // hostiteľ: celé kreslenie (kreslič späť relácii), výrezy do obrazu
+        let nakresli = |r: &mut RelaciaS3| {
+            let k = r.kresli(&v).unwrap();
+            let body = k.p.body.clone();
+            r.vrat_kreslic(k);
+            body
+        };
+        let kroky = [Kluc::Vpravo, Kluc::Vpravo, Kluc::Vpravo];
+        let nova = || {
+            let (mut r, _) = RelaciaS3::nova(st, 1.0);
+            r.sprava(SpravaS3::Domov(UdalostDomovaS3::Udaje(Box::new(domov.clone()))));
+            r
+        };
+        let (mut r, mut vzor) = (nova(), nova());
+        let mut tv = nakresli(&mut r);
+        let sirka = 1920;
+        for kl in kroky {
+            vzor.kluc(kl);
+            match r.kluc(kl).krok {
+                KrokS3::KresliOblast { casti } => match r.kresli_casti(&v, &casti) {
+                    Some(c) => {
+                        for (o, p) in &c {
+                            let (x0, y0) = (o.x.round() as usize, o.y.round() as usize);
+                            for y in 0..p.vyska {
+                                let i = (y0 + y) * sirka + x0;
+                                tv[i..i + p.sirka].copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                            }
+                        }
+                    }
+                    None => tv = nakresli(&mut r),
+                },
+                KrokS3::Kresli => tv = nakresli(&mut r),
+                KrokS3::Nic => {}
+                x => panic!("{x:?}"),
+            }
+        }
+        // OK na karte → detail od vlákna (domov ide do zásobníka aj s obrazom)
+        let ok = r.kluc(Kluc::Ok);
+        let Some(PrikazS3::Polozka(id)) = ok.prikazy.first().cloned() else { panic!("{:?}", ok.prikazy) };
+        let d = lyra_s3::typy::rozober_detail(
+            format!(r#"{{"id":"{id}","kind":"movie","title":"F"}}"#).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d.clone())))).krok,
+            KrokS3::Kresli
+        );
+        assert_eq!(r.obrazy.len(), 1, "obraz domova v zásobníku");
+        nakresli(&mut r);
+        // Späť → obraz domova z pamäte (bez kreslenia), bod po bode ako nové kreslenie
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        assert!(r.navrat.is_some(), "návrat z pamäte");
+        let z_pamate = nakresli(&mut r);
+        let cele = vzor.kresli(&v).unwrap().p.body;
+        assert_eq!(
+            z_pamate.iter().zip(cele.iter()).filter(|(a, b)| a != b).count(),
+            0,
+            "obraz z pamäte = celé"
+        );
+        assert_eq!(z_pamate, tv, "to isté, čo bolo na televízore");
+        // druhý raz: domov → detail → iný vzhľad → Späť kreslí celé
+        r.kluc(Kluc::Ok);
+        r.sprava(SpravaS3::Detail(UdalostDetailuS3::Udaje(Box::new(d.clone()))));
+        nakresli(&mut r);
+        assert_eq!(r.kluc(Kluc::Spat).krok, KrokS3::Kresli);
+        let tema2 = orchidea_tv::kreslenie::Vzhlad { tema: orchidea_vzhlad::tema::TEMY[1], ..vzhlad() };
+        assert!(r.navrat.is_some());
+        let k = r.kresli(&tema2).unwrap();
+        assert!(r.navrat.is_none());
+        let cele2 = vzor.kresli(&tema2).unwrap().p.body;
+        assert_eq!(k.p.body, cele2, "iný vzhľad – nové kreslenie");
     }
 
     #[test]
