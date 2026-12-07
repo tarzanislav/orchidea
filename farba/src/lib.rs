@@ -24,6 +24,7 @@ pub mod prekladanie;
 pub mod prenos;
 pub mod prevod;
 pub mod primarne;
+pub mod teplota;
 
 pub use icc::{Profil, Zamer};
 pub use prenos::{Krivka, Prenos};

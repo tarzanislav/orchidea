@@ -4,11 +4,13 @@
 //! `rozhodca prenos <meno> <do|z>` – jednotlivé hodnoty
 //! `rozhodca matica <zdroj> <ciel>` – matica lineárne RGB → RGB (Bradford), 9 čísel
 //! `rozhodca icc <zdroj.icc|srgb> <ciel.icc|srgb> <zamer> <kanalov_vstup>` – 8-bitové bajty zo vstupu → výstup
+//! `rozhodca teplota` – teploty (K) zo vstupu → pre každú x y bieleho bodu denného svetla a 9 čísel matice
+//! vyváženia bielej v lineárnom sRGB (Bradford)
 //! `rozhodca bob <sirka> <vyska> <tff|bff>` – prekladané snímky yuv420p (8 b) zo vstupu → dvojnásobok progresívnych
 //! snímok yuv420p (odstránenie prekladania, bob)
 
 use orchidea_farba::prekladanie::{Rovina, bob_snimky};
-use orchidea_farba::{Adaptacia, Prenos, Prevod, Priestor, Zamer, aces, primarne};
+use orchidea_farba::{Adaptacia, Prenos, Prevod, Priestor, Zamer, aces, primarne, teplota};
 use std::io::{Read, Write};
 
 fn prenos(m: &str) -> Prenos {
@@ -67,6 +69,17 @@ fn main() {
             for v in cisla() {
                 let r = if a[2] == "do" { p.do_linearneho(v) } else { p.z_linearneho(v) };
                 writeln!(von, "{r:.12e}").unwrap();
+            }
+        }
+        "teplota" => {
+            for t in cisla() {
+                let xy = teplota::denne_svetlo(t).expect("teplota mimo 4000–25 000 K");
+                let m = teplota::vyvazenie_bielej(&primarne::SRGB, xy);
+                write!(von, "{:.12e} {:.12e}", xy.0, xy.1).unwrap();
+                for r in m {
+                    write!(von, " {:.12e} {:.12e} {:.12e}", r[0], r[1], r[2]).unwrap();
+                }
+                writeln!(von).unwrap();
             }
         }
         "matica" => {

@@ -87,6 +87,24 @@ def matice():
         porovnaj(f"matica {z} → {c} (Bradford)", nase, ich, 1e-9)
 
 
+def teplota():
+    """Teplota farby (V2): biely bod denného svetla CIE a vyváženie bielej (Bradford) v lineárnom sRGB."""
+    import colour
+
+    teploty = np.array([4000.0, 4500.0, 5003.0, 5500.0, 6504.0, 7000.0, 7000.5, 7504.0, 9300.0, 12000.0, 25000.0])
+    nase = cisla(["teplota"], teploty).reshape(-1, 11)
+    xy_ich = np.array([colour.temperature.CCT_to_xy_CIE_D(t) for t in teploty])
+    porovnaj("teplota: biely bod denného svetla CIE (x, y)", nase[:, :2], xy_ich, 1e-12)
+    cs = colour.RGB_COLOURSPACES["sRGB"].copy()
+    cs.use_derived_transformation_matrices(True)
+    w_ciel = colour.xy_to_XYZ(cs.whitepoint)
+    ich = []
+    for xy in xy_ich:
+        cat = colour.adaptation.matrix_chromatic_adaptation_VonKries(colour.xy_to_XYZ(xy), w_ciel, transform="Bradford")
+        ich.append((cs.matrix_XYZ_to_RGB @ cat @ cs.matrix_RGB_to_XYZ).ravel())
+    porovnaj("teplota: matica vyváženia bielej sRGB (Bradford)", nase[:, 2:], np.array(ich), 1e-9)
+
+
 def aces():
     import PyOpenColorIO as ocio
 
@@ -288,7 +306,7 @@ def prekladanie():
                 zlyhania.append(f"bob {poradie} yadif")
 
 
-for cast in (prenosy, matice, aces, icc, prekladanie):
+for cast in (prenosy, matice, teplota, aces, icc, prekladanie):
     try:
         cast()
     except RuntimeError as e:
