@@ -8,7 +8,8 @@
 //!   interpoláciou), PCS XYZ aj Lab, zápis profilu v4 s maticou a krivkami;
 //! - **prevod** (`prevod`): ľubovoľný priestor → ľubovoľný cez XYZ D50, rýchle cesty pre 8/16 bitov, paralelne;
 //!   voliteľne s kompenzáciou čierneho bodu (ISO 18619, postup Adobe);
-//! - **ACES 1.3** (`aces`): AP0 ↔ AP1, RRT a ODT pre sRGB a BT.709 (100 cd/m², šero).
+//! - **ACES 1.3** (`aces`): AP0 ↔ AP1, RRT a ODT pre sRGB a BT.709 (100 cd/m², šero);
+//! - **odstránenie prekladania** (`prekladanie`): bob – z prekladanej snímky dve progresívne v poradí polí.
 //!
 //! Žiadne cudzie knižnice; matematika z `orchidea-jadro` (deterministická na všetkých systémoch).
 //! Nezávislí rozhodcovia (len v CI): colour-science, Little CMS (cez Pillow), OpenColorIO.
@@ -19,6 +20,7 @@ pub mod aces;
 pub mod hdr;
 pub mod icc;
 pub mod matica;
+pub mod prekladanie;
 pub mod prenos;
 pub mod prevod;
 pub mod primarne;
