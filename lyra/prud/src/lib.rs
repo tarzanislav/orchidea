@@ -34,7 +34,7 @@ pub mod uloha;
 pub mod vlakno;
 pub mod zivy;
 
-pub use hls::{KontajnerHls, PosunMimo, Stahovac, VolbyHls};
+pub use hls::{Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, Stahovac, VolbyHls};
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
 pub use rozsah::{

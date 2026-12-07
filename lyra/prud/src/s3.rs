@@ -79,6 +79,8 @@ pub fn otvor_ulohu(
     if u.hls {
         let st: Arc<dyn hls::Stahovac> = Arc::new(KlientHttp::novy(overenie));
         let volby_hls = VolbyHls {
+            // H75: rastúci zoznam prekladu S3 nie je živé vysielanie – chyba po opakovaniach ukončí prehrávanie
+            zivy_bez_konca: false,
             trvanie_ns: volby_hls.trvanie_ns.or_else(|| {
                 let posun = u.posun_prudu_ms.unwrap_or(0);
                 u.dlzka_ms

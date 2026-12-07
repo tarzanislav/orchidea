@@ -26,6 +26,14 @@
 //!   znova od posledného bajtu (`EXT-X-BYTERANGE` cez `Range`, inak celé s preskočením toho, čo už prešlo – segment
 //!   sa podľa RFC 8216 §3 nemení) a zoznam celý ([`VolbyHls::opakovani`], [`VolbyHls::prvy_odstup`]). Až potom
 //!   chyba. Po dlhšom výpadku živého zoznamu pokračuje aktuálne okno ako nespojitosť (H47).
+//! - **H75 – živý prúd nikdy neskončí sám** ([`VolbyHls::zivy_bez_konca`]): zoznam bez `EXT-X-ENDLIST` (IPTV)
+//!   po chybe siete alebo servera neskončí – skúša znova donekonečna s odstupom 0,5 s, 1 s, 2 s, 4 s a potom stále
+//!   4 s (vlákno medzi pokusmi spí, čítačka dostáva „čakám na údaje“). Pri každom pokuse sa najprv znova stiahne
+//!   mediálny zoznam; ak segment z okna vypadol (404/410 alebo číslo pod `EXT-X-MEDIA-SEQUENCE`), skočí sa na
+//!   živý okraj (RFC 8216 §6.3.3 – segment aspoň tri cieľové trvania od konca) ako nespojitosťou – čítačka
+//!   nadviaže časovú os. Koniec len zvonka (Stop, prepnutie stanice = zahodenie kontajnera). Každý pokus sa
+//!   ohlási ([`VolbyHls::hlasenie_obnovy`], riadok `FILM_OBNOVA`). Zoznam s `EXT-X-ENDLIST` (VOD, S3) má limit
+//!   ako doteraz.
 //!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
@@ -70,19 +78,59 @@ pub struct VolbyHls {
     pub opakovani: u32,
     /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
     pub prvy_odstup: Duration,
+    /// H75: živý zoznam (bez `EXT-X-ENDLIST`) po chybe siete skúša znova donekonečna (odstupy od
+    /// [`VolbyHls::prvy_odstup`] do 8-násobku, potom stále 8-násobok); `false` = chyba ukončí prúd (S3 – rastúci
+    /// zoznam prekladu)
+    pub zivy_bez_konca: bool,
+    /// H75: hlásenie každého pokusu o obnovu živého prúdu (prehrávač ho zapíše ako `FILM_OBNOVA`)
+    pub hlasenie_obnovy: Option<HlasenieObnovy>,
+    /// H75: ďalšie riadky do záznamu prehrávača (napr. `HLS: zvukových vydaní …`) – len počty a jazyky, nikdy
+    /// adresy
+    pub hlasenie: Option<Hlasenie>,
 }
+
+/// H75: riadok do záznamu prehrávača.
+pub type Hlasenie = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// H75: jeden pokus o obnovu živého prúdu po chybe siete – len počty (bez adresy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Obnova {
+    /// poradie pokusu od posledného úspešne stiahnutého segmentu (od 1)
+    pub pokus: u32,
+    /// koľko sa pred pokusom čakalo (ms)
+    pub cakanie_ms: u64,
+    /// segment vypadol z okna – skok na živý okraj (nespojitosť)
+    pub skok_na_okraj: bool,
+}
+
+impl Obnova {
+    /// Riadok záznamu prehrávača: `FILM_OBNOVA pokus=N cakanie_ms=… skok_na_okraj=ano|nie`.
+    pub fn riadok(&self) -> String {
+        format!(
+            "FILM_OBNOVA pokus={} cakanie_ms={} skok_na_okraj={}",
+            self.pokus,
+            self.cakanie_ms,
+            if self.skok_na_okraj { "ano" } else { "nie" }
+        )
+    }
+}
+
+/// H75: volanie pri každom pokuse o obnovu (z vlákna sťahovania).
+pub type HlasenieObnovy = Arc<dyn Fn(&Obnova) + Send + Sync>;
 
 impl std::fmt::Debug for VolbyHls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "VolbyHls(trvanie {:?}, okno {} B, čakanie {:?}, otázka {}, posun mimo {}, opakovaní {})",
+            "VolbyHls(trvanie {:?}, okno {} B, čakanie {:?}, otázka {}, posun mimo {}, opakovaní {}, živý bez \
+             konca {})",
             self.trvanie_ns,
             self.okno,
             self.cakanie_na_segment,
             self.doplnit_otazku,
             self.posun_mimo.is_some(),
-            self.opakovani
+            self.opakovani,
+            self.zivy_bez_konca
         )
     }
 }
@@ -98,6 +146,9 @@ impl Default for VolbyHls {
             posun_mimo: None,
             opakovani: 4,
             prvy_odstup: Duration::from_millis(500),
+            zivy_bez_konca: true,
+            hlasenie_obnovy: None,
+            hlasenie: None,
         }
     }
 }
@@ -113,6 +164,17 @@ const NA_OTVORENIE: usize = 1 << 20;
 
 fn chyba_io(e: std::io::Error) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {e}"))
+}
+
+/// H75: najdlhšie súvislé spanie vlákna počas čakania na ďalší pokus obnovy – potom sa vráti „čakám na údaje“,
+/// aby vlákno videlo Stop (zahodenie kontajnera) aj posun.
+const NAJDLHSIE_SPANIE: Duration = Duration::from_millis(250);
+
+/// H75: server segment (alebo zoznam) už nemá – 404 Not Found, 410 Gone (RFC 9110 §15.5.5, §15.5.11). Chyby
+/// klienta ([`crate::http::KlientHttp`]) nesú len stav, nie adresu.
+fn mimo_okna(e: &Chyba) -> bool {
+    let t = e.to_string();
+    ["(404)", "(410)", " 404", " 410"].iter().any(|k| t.contains(k))
 }
 
 /// H52: opakovanie po prerušenom tele (zoznam, segment) – odstupy `prvy`, 2×, 4×, 8× …
@@ -503,6 +565,14 @@ pub struct KontajnerHls {
     zaciatok_ns: Option<i64>,
     caka: bool,
     dalsie_nacitanie: Option<Instant>,
+    /// H75: živý prúd po chybe – čas ďalšieho pokusu o obnovu
+    obnova_o: Option<Instant>,
+    /// H75: čakanie pred týmto pokusom (do hlásenia)
+    obnova_cakanie: Duration,
+    /// H75: pokusov od posledných bajtov segmentu (odstup 1×, 2×, 4×, potom stále 8× prvého)
+    pokusov_obnovy: u32,
+    /// H75: posledná chyba bola 404/410 – segment už server nemá
+    obnova_mimo_okna: bool,
 }
 
 impl std::fmt::Debug for KontajnerHls {
@@ -586,6 +656,10 @@ impl KontajnerHls {
             zaciatok_ns: None,
             caka: false,
             dalsie_nacitanie: None,
+            obnova_o: None,
+            obnova_cakanie: Duration::ZERO,
+            pokusov_obnovy: 0,
+            obnova_mimo_okna: false,
         })
     }
 
@@ -641,6 +715,134 @@ impl KontajnerHls {
         self.caka = false;
         Ok(())
     }
+
+    /// Čítačka čaká na bajty – podávať, kým sa okno nenaplní alebo segmenty nedôjdu. Vráti (pridané bajty, pokrok).
+    fn podavaj(&mut self) -> Vysledok<(usize, bool)> {
+        let mut pridane = 0usize;
+        let mut pokrok = false;
+        loop {
+            match self.p.podaj(&self.st, &self.zoznam, self.otazka.as_deref())? {
+                Podanie::Pridane(n) => pridane += n,
+                Podanie::Pokrok => pokrok = true,
+                Podanie::Plne => break,
+                Podanie::NovaInicializacia => {
+                    // iná inicializácia (napr. iné rozlíšenie) – nová čítačka od tohto segmentu, časy z tfdt
+                    let dalsi = self.p.dalsi;
+                    let i = self.zoznam.segmenty.iter().position(|x| x.cislo == dalsi);
+                    self.prestav(i.unwrap_or(self.zoznam.segmenty.len()))?;
+                    pokrok = true;
+                    break;
+                }
+                Podanie::Nic if self.zoznam.koniec => {
+                    if !self.p.zivy.skonceny() {
+                        self.p.zivy.ukonci();
+                        pokrok = true;
+                    }
+                    break;
+                }
+                Podanie::Nic => {
+                    if self.obnov_zoznam(false)? {
+                        pokrok = true;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        Ok((pridane, pokrok))
+    }
+
+    /// H75: živý zoznam, ktorý po chybe nekončí.
+    fn bez_konca(&self) -> bool {
+        self.volby.zivy_bez_konca && !self.zoznam.koniec
+    }
+
+    /// H75: chyba živého prúdu – naplánuje ďalší pokus (odstup 1×, 2×, 4×, potom stále 8× prvého). Rozpracovaný
+    /// segment sa zahodí; ďalšie bajty začnú nespojitosťou (čítačka nadviaže časovú os).
+    fn zacni_obnovu(&mut self, e: &Chyba) {
+        self.pokusov_obnovy = self.pokusov_obnovy.saturating_add(1);
+        self.obnova_mimo_okna |= mimo_okna(e);
+        let d = self.volby.prvy_odstup * (1u32 << (self.pokusov_obnovy - 1).min(3));
+        self.obnova_cakanie = d;
+        self.obnova_o = Some(Instant::now() + d);
+        // nedočítaný kus (pri chybe čítania aj nevyplnený) sa nesmie dostať do okna
+        self.p.kus.clear();
+        self.p.kus_od = 0;
+        if self.p.citany.take().is_some() {
+            self.p.zivy.nespojitost();
+        }
+    }
+
+    /// H75: pokus o obnovu; `false` = ešte čakať (vlákno spí najviac [`NAJDLHSIE_SPANIE`] naraz), `true` = podávať.
+    fn skus_obnovu(&mut self) -> bool {
+        let Some(o) = self.obnova_o else { return true };
+        let teraz = Instant::now();
+        if teraz < o {
+            std::thread::sleep((o - teraz).min(NAJDLHSIE_SPANIE));
+            if Instant::now() < o {
+                return false;
+            }
+        }
+        self.obnova_o = None;
+        orchidea_siet::odolnost::zapocitaj_opakovanie();
+        let mut hlasenie = Obnova {
+            pokus: self.pokusov_obnovy,
+            cakanie_ms: self.obnova_cakanie.as_millis().min(u128::from(u64::MAX)) as u64,
+            skok_na_okraj: false,
+        };
+        // pri každom pokuse najprv znova mediálny zoznam (okno sa medzitým posunulo)
+        if let Err(e) = self.obnov_zoznam(true) {
+            self.hlas(&hlasenie);
+            self.zacni_obnovu(&e);
+            return false;
+        }
+        let z = &self.zoznam;
+        let (prvy, posledny) = match (z.segmenty.first(), z.segmenty.last()) {
+            (Some(a), Some(b)) => (a.cislo, b.cislo),
+            _ => {
+                self.hlas(&hlasenie);
+                return true;
+            }
+        };
+        let dalsi = self.p.dalsi;
+        // segment vypadol z okna (alebo server začal číslovať znova) → živý okraj (RFC 8216 §6.3.3)
+        let ciel = if dalsi < prvy || dalsi > posledny.saturating_add(1) {
+            Some(zivy_okraj(z).unwrap_or(prvy))
+        } else if self.obnova_mimo_okna {
+            // 404/410 na segment, ktorý zoznam ešte uvádza: aspoň okraj, inak ďalší za chýbajúcim
+            Some(zivy_okraj(z).unwrap_or(prvy).max(dalsi.saturating_add(1)))
+        } else {
+            None
+        };
+        self.obnova_mimo_okna = false;
+        if let Some(c) = ciel {
+            self.p.dalsi = c;
+            self.p.zivy.nespojitost();
+            hlasenie.skok_na_okraj = true;
+        }
+        self.hlas(&hlasenie);
+        true
+    }
+
+    fn hlas(&self, o: &Obnova) {
+        if let Some(h) = &self.volby.hlasenie_obnovy {
+            h(o);
+        }
+    }
+}
+
+/// H75: číslo segmentu na živom okraji – posledný, ktorý začína aspoň tri cieľové trvania pred koncom zoznamu
+/// (RFC 8216 §6.3.3; `EXT-X-START` sa tu neberie – ide o návrat k živému vysielaniu).
+fn zivy_okraj(z: &MedialnyZoznam) -> Option<u64> {
+    let rezerva = z.cielove_trvanie_s.max(1).saturating_mul(3_000_000_000);
+    let mut do_konca = 0u64;
+    for s in z.segmenty.iter().rev() {
+        do_konca = do_konca.saturating_add(s.trvanie_ns);
+        if do_konca >= rezerva {
+            return Some(s.cislo);
+        }
+    }
+    z.segmenty.first().map(|s| s.cislo)
 }
 
 /// Podá inicializáciu a prvý segment (alebo aspoň 1 MiB) a otvorí čítačku.
@@ -695,37 +897,24 @@ impl Kontajner for KontajnerHls {
             if !self.k.caka_na_udaje() {
                 return Ok(None);
             }
-            // čítačka čaká na bajty – podávať, kým sa okno nenaplní alebo segmenty nedôjdu
-            let mut pridane = 0usize;
-            let mut pokrok = false;
-            loop {
-                match self.p.podaj(&self.st, &self.zoznam, self.otazka.as_deref())? {
-                    Podanie::Pridane(n) => pridane += n,
-                    Podanie::Pokrok => pokrok = true,
-                    Podanie::Plne => break,
-                    Podanie::NovaInicializacia => {
-                        // iná inicializácia (napr. iné rozlíšenie) – nová čítačka od tohto segmentu, časy z tfdt
-                        let dalsi = self.p.dalsi;
-                        let i = self.zoznam.segmenty.iter().position(|x| x.cislo == dalsi);
-                        self.prestav(i.unwrap_or(self.zoznam.segmenty.len()))?;
-                        pokrok = true;
-                        break;
-                    }
-                    Podanie::Nic if self.zoznam.koniec => {
-                        if !self.p.zivy.skonceny() {
-                            self.p.zivy.ukonci();
-                            pokrok = true;
-                        }
-                        break;
-                    }
-                    Podanie::Nic => {
-                        if self.obnov_zoznam(false)? {
-                            pokrok = true;
-                            continue;
-                        }
-                        break;
-                    }
+            // H75: živý prúd po chybe – najprv čakanie na ďalší pokus, potom zoznam znova (prípadne skok na okraj)
+            if self.obnova_o.is_some() {
+                if !self.skus_obnovu() {
+                    self.caka = true;
+                    return Ok(None);
                 }
+                continue;
+            }
+            let (pridane, pokrok) = match self.podavaj() {
+                Ok(v) => v,
+                Err(e) if self.bez_konca() => {
+                    self.zacni_obnovu(&e);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if pridane > 0 {
+                self.pokusov_obnovy = 0;
             }
             if pridane > 0 || pokrok {
                 continue;
