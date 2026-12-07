@@ -612,14 +612,14 @@ impl Domov {
                 // H36: čo sa zmenilo – čas a dátum majú kusy obrazu v kľúči, počasie má vlastnú verziu
                 let mut nove = nove;
                 let pocasie_ine = nove.pocasie != self.udaje.pocasie;
-                let vymen = |n: &mut UdajeDomova, u: &mut UdajeDomova| {
-                    std::mem::swap(&mut n.cas, &mut u.cas);
-                    std::mem::swap(&mut n.datum, &mut u.datum);
-                    std::mem::swap(&mut n.pocasie, &mut u.pocasie);
-                };
-                vymen(&mut nove, &mut self.udaje);
+                // H62 (A, 7. 12. 2026): porovnanie bez času, dátumu a počasia – nové údaje dočasne s nimi zo starých
+                // (výmena medzi novými a starými dávala obom stranám skrížené hodnoty, takže každá iná minúta alebo
+                // nové počasie zmenili verziu a zahodili všetky uložené kusy)
+                let (cas, datum) = (nove.cas, nove.datum);
+                (nove.cas, nove.datum) = (self.udaje.cas, self.udaje.datum);
+                let pocasie = std::mem::replace(&mut nove.pocasie, self.udaje.pocasie.clone());
                 let ostatne_ine = *nove != self.udaje;
-                vymen(&mut nove, &mut self.udaje);
+                (nove.cas, nove.datum, nove.pocasie) = (cas, datum, pocasie);
                 if ostatne_ine {
                     self.verzia = nova_verzia();
                 }
@@ -880,6 +880,28 @@ mod skusky {
         u2.zdroje[0].1 = false;
         assert!(matches!(d.udalost(Udalost::Udaje(Box::new(u2))), Akcia::Prekresli(_)));
         assert_eq!(d.zamerany(), z);
+    }
+
+    /// H62 (A): údaje, v ktorých sa zmenil len čas, dátum alebo počasie, nemenia verziu obsahu (uložené kusy obrazu
+    /// platia ďalej); počasie mení len verziu počasia; iný obsah (zdroj) verziu zmení.
+    #[test]
+    fn verzia_obsahu_bez_casu_a_pocasia_h62() {
+        let mut d = Domov::novy(udaje());
+        let (v, vp) = (d.verzia(), d.verzia_pocasia());
+        let mut u = d.udaje().clone();
+        u.cas = Cas { hodina: 3, minuta: 7 };
+        u.datum.den = if u.datum.den == 1 { 2 } else { 1 };
+        assert!(matches!(d.udalost(Udalost::Udaje(Box::new(u.clone()))), Akcia::Prekresli(_)));
+        assert_eq!((d.verzia(), d.verzia_pocasia()), (v, vp), "čas a dátum");
+        assert_eq!((d.udaje().cas, d.udaje().datum), (u.cas, u.datum), "nové údaje platia");
+        u.pocasie = crate::udalosti::PocasieDomova::Caka("Obec".into());
+        let _ = d.udalost(Udalost::Udaje(Box::new(u.clone())));
+        assert_eq!(d.verzia(), v, "počasie");
+        assert_ne!(d.verzia_pocasia(), vp, "počasie má vlastnú verziu");
+        assert_eq!(d.udaje().pocasie, u.pocasie);
+        u.zdroje[0].1 = !u.zdroje[0].1;
+        let _ = d.udalost(Udalost::Udaje(Box::new(u)));
+        assert_ne!(d.verzia(), v, "iný obsah");
     }
 
     /// H34 (A): Filmy a seriály (doplnky LÝRY) ako aplikácia Domova – zoznam ako v `klic --tv`; dosiahnuteľná

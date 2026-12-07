@@ -835,6 +835,21 @@ fn clona_a_okno_pocasia(k: &mut Kreslic, d: &Domov, v: &Vzhlad) {
     k.obdlznik(x, y, w, h, R_VELKE, t.plocha_vyssia);
 }
 
+/// H62 (A, 7. 12. 2026): Domov bez počasia – obsah pod clonou okna Počasia ([`podklad_pocasia`]).
+pub fn bez_pocasia(d: &Domov) -> Domov {
+    let mut bez = d.clone();
+    bez.zrus_pocasie();
+    bez
+}
+
+/// H62 (A, 7. 12. 2026): podklad okna Počasia na **hotovom obraze** Domova bez počasia `k` (plátno celej obrazovky
+/// z [`bez_pocasia`] s pozadím Farebne) – clona, tieň a plocha okna; bod po bode ako [`podklad_pocasia`].
+/// (C 236b835 má rovnaký cieľ cez [`podklad_pocasia_z`] z podkladu H36.)
+pub fn podklad_pocasia_na(mut k: Kreslic, d: &Domov, v: &Vzhlad) -> Kreslic {
+    clona_a_okno_pocasia(&mut k, d, v);
+    k
+}
+
 /// H27: obsah okna Počasia (symbol, nadpis, text o súkromí, zoznamy, tlačidlá) na podklade z [`podklad_pocasia`].
 pub fn pocasie_na_podklade(podklad: Kreslic, d: &Domov, v: &Vzhlad, okno: &OknoPocasia) -> Kreslic {
     let (t, st, j) = (v.tema, d.stupnica(), v.jazyk);
