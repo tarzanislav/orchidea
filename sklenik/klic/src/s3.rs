@@ -17,7 +17,7 @@
 //!   **zisteného za behu** – jedno miesto `prehravac::hardverove_kodeky`, to isté ako výber stopy v prehrávači:
 //!   bcm2835-codec → H.264, meson-vdec → H.264 a HEVC (vlastný kodek jadra, len 8 b), najviac 1080p 8 b a rozmery
 //!   dekodéra. Bez dekodéra (staré jadro) profil bez videa a Prehrať povie [`BEZ_VIDEA`]. Softvérový HEVC podľa
-//!   triedy dosky (vlákno B, limity #20 7374411633) až keď ho prehrávač zapojí (`prehravac::SOFTVEROVY_HEVC`, D).
+//!   triedy dosky (vlákno B, limity #20 7374411633), odkedy ho prehrávač má (`prehravac::SOFTVEROVY_HEVC`, H50).
 //!   4K nikde, HDR a Dolby Vision nie (tone mapping zatiaľ nie je), VP9 nie. Zvuk: naše dekodéry (AAC aj HE-AAC,
 //!   AC-3, FLAC, MP3, MP2, Opus); priechod zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (záznam).
 //! - **R431 meranie siete → `max_bitrate`** – dva spôsoby, oba bez ďalšieho servera: **pasívny odhad** počas
@@ -933,8 +933,8 @@ fn hardver(ovladac: &str, fourcc: u32) -> OverenyKodek {
     OverenyKodek { kodek, sirka: 1920, vyska: 1080, bitov: 8, zdroj }
 }
 
-/// R430: **softvérový HEVC** podľa triedy dosky (vlákno B, limity #20 7374411633) – platí, až keď ho prehrávač
-/// použije (`prehravac::SOFTVEROVY_HEVC`). RPi 3 B+: Main 10 1080p ≈ 21 obr./s (< 24) → len 8 bitov.
+/// R430: **softvérový HEVC** podľa triedy dosky (vlákno B, limity #20 7374411633) – platí, keď ho prehrávač
+/// použije (`prehravac::SOFTVEROVY_HEVC`, zapojený H50). RPi 3 B+: Main 10 1080p ≈ 21 obr./s (< 24) → len 8 bitov.
 fn softver_hevc(t: TriedaDosky) -> OverenyKodek {
     match t {
         TriedaDosky::Rpi3 => {
