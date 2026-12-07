@@ -519,6 +519,7 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
     ("Ctrl+O", "otvoriť obrázok (otvorí sa celý jeho priečinok)"),
     ("", "Hodnotenie a kľúčové slová – do súboru XMP vedľa fotky (foto.jpg.xmp), fotka sa nemení"),
     ("Ctrl+1 … Ctrl+5, Ctrl+0", "hviezdičky (aj kliknutím); Ctrl+0 zruší hodnotenie"),
+    ("Ctrl+−", "odmietnuť fotku (hodnotenie −1); v katalógu hľadať „odmietnute“"),
     ("Ctrl+K", "pridať kľúčové slovo (Enter uloží, Esc zruší); × slovo odoberie"),
     ("", "Katalóg fotografií (Herbár) – bez importu, fotky ostanú na mieste"),
     ("F3 alebo Katalóg", "otvoriť a zavrieť katalóg; písanie hneď hľadá"),
@@ -650,6 +651,10 @@ pub fn rozloz_meta(
         v.push(UmiestnenieMeta { prvok: PrvokMeta::Hviezda(n), x, sirka: HVIEZDA, text: String::new() });
         x += HVIEZDA;
     }
+    // odmietnuť fotku (hodnotenie −1)
+    x += 6.0;
+    v.push(UmiestnenieMeta { prvok: PrvokMeta::Hviezda(-1), x, sirka: HVIEZDA, text: String::new() });
+    x += HVIEZDA;
     x += 18.0 + pismo.sirka("Kľúčové slová", VELKOST, 1.0) + 8.0;
     // pole na písanie alebo „+ Pridať“ má prednosť pred ďalšími slovami
     let koncove = match vstup {
@@ -694,6 +699,12 @@ pub fn na_bode_meta(u: &[UmiestnenieMeta], x: f32) -> Option<PrvokMeta> {
 /// Bublina k prvku riadku hodnotenia.
 pub fn tip_meta(p: PrvokMeta, hodnotenie: Option<i8>) -> String {
     match p {
+        PrvokMeta::Hviezda(-1) if hodnotenie == Some(-1) => {
+            "Zrušiť odmietnutie (Ctrl+0) – zapíše sa do súboru XMP vedľa fotky".to_string()
+        }
+        PrvokMeta::Hviezda(-1) => {
+            "Odmietnuť fotku (Ctrl+−) – hodnotenie −1 do súboru XMP vedľa fotky, fotka sa nemení".to_string()
+        }
         PrvokMeta::Hviezda(n) if hodnotenie == Some(n) => {
             "Zrušiť hodnotenie (Ctrl+0) – zapíše sa do súboru XMP vedľa fotky".to_string()
         }
@@ -738,6 +749,30 @@ pub fn hviezda(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
     }
 }
 
+/// Znak odmietnutej fotky – kruh a priečka zľava hore doprava dole (hrúbka 1,6 bodu, okraje vyhladené).
+pub fn odmietnut(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
+    let h = 1.6f32;
+    let (x0, x1) =
+        ((cx - r - 1.0).floor().max(0.0) as i32, (cx + r + 1.0).ceil().min(p.sirka as f32 - 1.0) as i32);
+    let (y0, y1) =
+        ((cy - r - 1.0).floor().max(0.0) as i32, (cy + r + 1.0).ceil().min(p.vyska as f32 - 1.0) as i32);
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let d = (dx * dx + dy * dy).sqrt();
+            // vzdialenosť od kružnice a od priečky (len vo vnútri kruhu)
+            let kruh = (d - (r - h / 2.0)).abs();
+            let priecka = if d <= r { ((dx - dy) * k).abs() } else { f32::MAX };
+            let pokrytie = (h / 2.0 + 0.5 - kruh.min(priecka)).clamp(0.0, 1.0);
+            if pokrytie > 0.0 {
+                let i = y as usize * p.sirka + x as usize;
+                p.body[i] = orchidea_pismo::zmiesaj(p.body[i], farba, (pokrytie * 255.0) as u8);
+            }
+        }
+    }
+}
+
 /// Nakreslí riadok hodnotenia na výšku `y0`.
 #[allow(clippy::too_many_arguments)]
 pub fn kresli_meta(
@@ -763,6 +798,18 @@ pub fn kresli_meta(
     for m in u {
         koniec = koniec.max(m.x + m.sirka);
         match m.prvok {
+            PrvokMeta::Hviezda(-1) => {
+                let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
+                let zapnute = nahlad.map_or(hodnotenie == Some(-1), |h| h == -1);
+                let f = match (zapnute, nahlad.is_some()) {
+                    (true, false) => chyba,
+                    (true, true) => orchidea_pismo::zmiesaj(chyba, 0xFFFFFF, 70),
+                    _ => t.okraj_silny,
+                };
+                odmietnut(p, cx, cy, 7.5, f);
+                let x = m.x + HVIEZDA + 18.0;
+                p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, popis);
+            }
             PrvokMeta::Hviezda(n) => {
                 let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
                 let plna = nahlad.map_or(hodnotenie.unwrap_or(0) >= n, |h| h >= n);
@@ -771,10 +818,6 @@ pub fn kresli_meta(
                 } else {
                     hviezda(p, cx, cy, 8.0, t.okraj_silny);
                     hviezda(p, cx, cy, 6.2, pozadie);
-                }
-                if n == 1 {
-                    let x = m.x + 5.0 * HVIEZDA + 18.0;
-                    p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, popis);
                 }
             }
             PrvokMeta::Kluc(usize::MAX) => {

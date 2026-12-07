@@ -748,7 +748,10 @@ impl Dotaz {
             let porovnanie = [">=", "<=", ">", "<", "="]
                 .into_iter()
                 .find_map(|op| n.split_once(op).map(|(a, b)| (op, a, b)));
-            let p = if let Some((pole, hodnota)) = n.split_once(':') {
+            let p = if n == "odmietnute" || n == "odmietnuta" {
+                // odmietnuté fotky (hodnotenie −1 podľa normy XMP); „-odmietnute“ ich vynechá
+                Podmienka::Cislo("hodnotenie".into(), "=".into(), -1.0)
+            } else if let Some((pole, hodnota)) = n.split_once(':') {
                 if pole == "datum" {
                     let (od, po) = hodnota.split_once("..").unwrap_or((hodnota, hodnota));
                     Podmienka::Datum(od.to_string(), po.to_string())
@@ -882,6 +885,36 @@ mod skusky {
         let _ = std::fs::remove_file(&c);
         assert_eq!(n.priecinky, h.priecinky);
         assert_eq!(n.zaznamy, vec![z]);
+    }
+
+    /// Odmietnutá fotka: hodnotenie −1 (norma XMP) do súboru XMP vedľa fotky; v katalógu „odmietnute“
+    /// a „-odmietnute“.
+    #[test]
+    fn odmietnuta_fotka_v_xmp_a_v_katalogu() {
+        use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
+        let koren = if cfg!(target_family = "wasm") { PathBuf::from(".") } else { std::env::temp_dir() };
+        let cas = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let p = koren.join(format!("herbar_odmietnut_{cas}"));
+        std::fs::create_dir_all(&p).unwrap();
+        let l = Limity::default();
+        for meno in ["a.png", "b.png"] {
+            let o = Obraz::novy(4, 4, Model::Rgb, false, Vzorky::U8(vec![60; 48])).unwrap();
+            std::fs::write(p.join(meno), orchidea_formaty::zapis(&o, Format::Png).unwrap()).unwrap();
+        }
+        let z = zapis_xmp(&p.join("a.png"), &ZmenaFotky::Hodnotenie(-1), &l).unwrap();
+        assert_eq!(z.hodnotenie, Some(-1));
+        let xmp_text = String::from_utf8(std::fs::read(subor_xmp(&p.join("a.png"))).unwrap()).unwrap();
+        assert!(xmp_text.contains("-1"), "{xmp_text}");
+        let mut h = Herbar::novy();
+        h.pridaj_priecinok(&p, false);
+        h.obnov(1, &l);
+        assert_eq!(h.hladaj("odmietnute").len(), 1);
+        assert_eq!(h.hladaj("-odmietnute").len(), 1);
+        assert_eq!(h.hladaj("hodnotenie=-1").len(), 1);
+        // zrušenie odmietnutia
+        let z = zapis_xmp(&p.join("a.png"), &ZmenaFotky::Hodnotenie(0), &l).unwrap();
+        assert_eq!(z.hodnotenie, Some(0));
+        let _ = std::fs::remove_dir_all(&p);
     }
 
     #[test]

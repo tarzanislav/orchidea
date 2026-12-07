@@ -67,12 +67,14 @@ pub enum Ikona {
     Historia,
     /// rozbaliť ľavé menu (ikony s názvami) – »
     Rozbalit,
+    /// odmietnutá fotka (hodnotenie −1, norma XMP) – kruh s priečkou
+    Odmietnut,
     /// zbaliť ľavé menu (len ikony) – «
     Zbalit,
 }
 
 /// Všetky ikony (na list dizajnového systému a skúšky).
-pub const VSETKY: [Ikona; 55] = [
+pub const VSETKY: [Ikona; 56] = [
     Ikona::Otvorit,
     Ikona::OtocVlavo,
     Ikona::OtocVpravo,
@@ -128,6 +130,7 @@ pub const VSETKY: [Ikona; 55] = [
     Ikona::Historia,
     Ikona::Rozbalit,
     Ikona::Zbalit,
+    Ikona::Odmietnut,
 ];
 
 /// Lomená čiara – body na mriežke 20 × 20.
@@ -221,6 +224,7 @@ impl Ikona {
             Ikona::Historia => "História",
             Ikona::Rozbalit => "Rozbaliť menu",
             Ikona::Zbalit => "Zbaliť menu",
+            Ikona::Odmietnut => "Odmietnuť fotku",
             Ikona::Tema => "Téma vzhľadu",
             Ikona::Hviezda => "Hodnotenie",
             Ikona::HviezdaPrazdna => "Bez hodnotenia",
@@ -409,6 +413,8 @@ impl Ikona {
                 vec![(4.5, 5.0), (9.5, 10.0), (4.5, 15.0)],
                 vec![(10.5, 5.0), (15.5, 10.0), (10.5, 15.0)],
             ],
+            // kruh a priečka zľava hore doprava dole (znak zákazu)
+            Ikona::Odmietnut => vec![obluk(10.0, 10.0, 7.0, 0.0, 360.0), vec![(5.0, 5.0), (15.0, 15.0)]],
             Ikona::Zbalit => vec![
                 vec![(9.5, 5.0), (4.5, 10.0), (9.5, 15.0)],
                 vec![(15.5, 5.0), (10.5, 10.0), (15.5, 15.0)],

@@ -852,13 +852,15 @@ impl Okno {
             return false;
         }
         let f = |n: u32| kl::F1 + n - 1;
-        // Ctrl+0 … Ctrl+5 – hodnotenie (číselný rad a numerická klávesnica podľa polohy klávesu)
+        // Ctrl+0 … Ctrl+5 – hodnotenie, Ctrl+− odmietnuť (číselný rad a numerická klávesnica podľa polohy klávesu)
         let cislica = match kod {
             2..=6 => Some(kod as i8 - 1),
             11 => Some(0),
             82 => Some(0),
             79..=81 => Some(kod as i8 - 78),
             75 | 76 => Some(kod as i8 - 71),
+            // Ctrl+− (rad aj numerická klávesnica) – odmietnuť fotku
+            12 | 74 => Some(-1),
             _ => None,
         };
         if s == kl::ESCAPE {

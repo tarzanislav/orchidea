@@ -617,11 +617,13 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
                 .then(|| match wp {
                     0x30..=0x35 => Some((wp - 0x30) as i8),
                     0x60..=0x65 => Some((wp - 0x60) as i8),
+                    // Ctrl+− (rad aj numerická klávesnica) – odmietnuť fotku
+                    0xBD | 0x6D => Some(-1),
                     _ => None,
                 })
                 .flatten()
             {
-                // Ctrl+0 … Ctrl+5 – hodnotenie (do súboru XMP vedľa fotky)
+                // Ctrl+0 … Ctrl+5 – hodnotenie, Ctrl+− odmietnuť (do súboru XMP vedľa fotky)
                 s_stavom(|s| vstup(s, Vstup::Povel(Povel::Hodnotenie(n))));
             } else if wp == 0x74 || wp == 0x7A {
                 // F5 / F11 – prezentácia na celú obrazovku

@@ -186,6 +186,7 @@ impl PrvokPanela {
             PrvokPanela::Rozmer(Strana::Sirka) => "rozmer_sirka",
             PrvokPanela::Rozmer(Strana::Vyska) => "rozmer_vyska",
             PrvokPanela::Retaz => "retaz",
+            PrvokPanela::Hviezda(-1) => "odmietnut",
             PrvokPanela::Hviezda(_) => "hviezda",
             PrvokPanela::Kluc(_) => "kluc",
             PrvokPanela::Odober(_) => "odober",
@@ -389,6 +390,9 @@ fn rozloz_s(
                 [sx + (n - 1) as f32 * HVIEZDA - 4.0, yy - 4.0, HVIEZDA, HVIEZDA],
             ));
         }
+        // odmietnuť fotku (hodnotenie −1) – za hviezdičkami s medzerou
+        r.prvky
+            .push((PrvokPanela::Hviezda(-1), [sx + 5.0 * HVIEZDA + 12.0 - 4.0, yy - 4.0, HVIEZDA, HVIEZDA]));
         yy += 20.0 + 16.0;
         r.nadpisy.push(("Kľúčové slová", yy));
         yy = po_nadpise(yy);
@@ -698,6 +702,16 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
             }
             PrvokPanela::OrezZrus => {
                 prvky::tlacidlo(k, t, Druh::Druhe, stav(true), false, x, y, ph, None, Some("Zrušiť"));
+            }
+            PrvokPanela::Hviezda(-1) => {
+                // odmietnutá: znak zákazu vo farbe chyby (pod myšou svetlejší), inak obrys ako neobsadená hviezda
+                let zapnute = nahlad.map_or(s.hodnotenie == Some(-1), |h| h == -1);
+                let f = match (zapnute, nahlad.is_some()) {
+                    (true, false) => t.chyba,
+                    (true, true) => orchidea_pismo::zmiesaj(t.chyba, 0xFFFFFF, 70),
+                    _ => t.okraj_silny,
+                };
+                k.ikona(Ikona::Odmietnut, x + 4.0, y + 4.0, 20.0, f);
             }
             PrvokPanela::Hviezda(n) => {
                 let plna = nahlad.map_or(s.hodnotenie.unwrap_or(0) >= n, |h| h >= n);
