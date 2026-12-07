@@ -586,8 +586,10 @@ impl Displej {
         if k.stav == StavObrazu::Zapnuty {
             CITANIE_OBRAZU.store(kr.citanie_mb_s(r.obnova).round() as u32, Ordering::Relaxed);
         }
+        // H66: či sa režim menil (televízor sa znova synchronizuje) – po Domove v rovnakom režime nie
+        let modeset = k.posledne_nastavenie().map(|n| format!(" · {}", n.popis())).unwrap_or_default();
         hlas(&format!(
-            "obraz: vlastný ovládač KMS – {}, kreslí {}×{} v {} bitoch{}, z pamäte {:.0} MB/s (pôvodne 1080p60 32 b: 498 MB/s); rovina videa NV12: {video}",
+            "obraz: vlastný ovládač KMS – {}, kreslí {}×{} v {} bitoch{}, z pamäte {:.0} MB/s (pôvodne 1080p60 32 b: 498 MB/s); rovina videa NV12: {video}{modeset}",
             r.popis(),
             kr.sirka,
             kr.vyska,

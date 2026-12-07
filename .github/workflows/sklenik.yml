@@ -336,19 +336,21 @@ jobs:
           cmp /tmp/vid/dek.gop.yuv /tmp/vid/gop.yuv && echo "- ✅ skúšobný tok HEVC so skupinami (P cez referenciu): FFmpeg dekóduje presne (bit po bite)" | tee -a "$GITHUB_STEP_SUMMARY"
       # H28 (6. 12. 2026, žiadosť D): snímka NV12 v pamäti obrazu (hlúpy buffer KMS) pre softvérový dekodér HEVC –
       # virtuálna obrazovka vkms behúňa (jadro Azure ju má, F7 b); prvé behy len hlásia (continue-on-error)
-      - name: H28 – snímka NV12 v pamäti obrazu na virtuálnej obrazovke vkms
+      # H66 (7. 12. 2026): na tej istej obrazovke aj otvorenie bez zmeny režimu (rovnaký režim bez ALLOW_MODESET, aj
+      # v druhom otvorení karty); skúšky idú po jednej (karta má jedného vlastníka obrazu)
+      - name: H28, H66 – snímka NV12 v pamäti a obrazovka bez zmeny režimu na virtuálnej obrazovke vkms
         if: matrix.id == 'v8'
         continue-on-error: true
         run: |
           if ! sudo modprobe vkms enable_overlay=1 2>/dev/null || ! ls /dev/dri/card* >/dev/null 2>&1; then
-            echo "- ℹ️ H28: modul vkms nie je – skúška snímky NV12 v pamäti preskočená" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "- ℹ️ H28, H66: modul vkms nie je – skúšky na virtuálnej obrazovke preskočené" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           sudo chmod a+rw /dev/dri/card*
           set -o pipefail
           SKLENIK_VKMS=1 cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} \
-            -- --ignored --nocapture h28_snimka_nv12_v_pamati_na_vkms | grep -E "^H28_VKMS|test result" | sed 's/^/- /' \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            -- --ignored --nocapture --test-threads=1 _na_vkms | grep -E "^H28_VKMS|^H66_VKMS|test result" \
+            | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
       # A18 (4. 12. 2026): skúšobné médiá (toky HEVC a H.264, film A6, zvuk) zapisuje jeden skript a CI ich drží v pamäti
       # (actions/cache) – pri rovnakých skriptoch a kodéroch sú bajty rovnaké, takže odtlačky BLAKE3 sa nemenia a krabičky
       # si ich nesťahujú pri každej verzii (Matroska a Ogg majú pri každom zápise iné náhodné čísla – zmerané 4. 12.).

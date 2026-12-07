@@ -64,6 +64,11 @@
 //!   1920 × 1080, po prečítaní zmazaný). Riadky `TV návrat (Domov): obraz z pamäte N ms, dokreslenie M ms` a pri
 //!   štarte `TV štart Domova: obrazovka K ms, prvý obraz L ms`.
 //!
+//! - **Obrazovka bez zmeny režimu** (H66, 7. 12. 2026): keď CRTC beží v rovnakom režime (iný proces KLÍČA ho tak
+//!   nechal – H38 – alebo ten istý proces po prehrávaní), `Kms::nastav` nastaví len rovinu bez ALLOW_MODESET –
+//!   televízor sa znova nesynchronizuje. Riadky `TV obrazovka …`, `TV štart Domova …` a `TV návrat (Domov) … po
+//!   hybride` končia `karta N ms · modeset nie · commit M ms` alebo `modeset áno (<dôvod>) · commit M ms`.
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
@@ -547,6 +552,15 @@ struct Obrazovka {
     prenosov: u64,
     /// H43: Domov má obrazovku (živé potvrdenie pre poistku správcu systému – [`Potvrdenie`])
     _ziva: ZivaObrazovka,
+    /// H66: meranie otvorenia – „karta N ms · modeset áno (dôvod)|nie · commit M ms“ (riadky `TV obrazovka`,
+    /// `TV štart Domova`)
+    otvorenie: String,
+}
+
+/// H66: časť riadku merania o otvorení obrazovky – otvorenie karty (zisťovanie výstupov, EDID) a nastavenie obrazu.
+fn popis_otvorenia(karta: std::time::Duration, nastavenie: Option<crate::kms::NastavenieObrazu>) -> String {
+    let nastavenie = nastavenie.map_or_else(|| "bez nastavenia".to_string(), |n| n.popis());
+    format!("karta {} ms · {nastavenie}", karta.as_millis())
 }
 
 /// H43 (6. 12. 2026): živé potvrdenie Domova pre poistku správcu systému. KLÍČ po tlačidle Domov (alebo po konci
@@ -662,8 +676,14 @@ fn nastav_s_rozhranim(
 impl Obrazovka {
     /// Otvorí KMS a nastaví režim: potvrdený režim z Nastavení (H26), ak ho televízor ponúka a dá sa nastaviť, inak
     /// režim Domova – Full HD s najnižšou obnovou od 49 Hz (A8 – odozva ovládača).
+    ///
+    /// H66: keď CRTC beží v rovnakom režime (Domov po aplikácii, po filme v rovnakom režime, po hybride), `Kms::nastav`
+    /// nastaví len rovinu – bez zmeny režimu; riadok `TV obrazovka …` hlási `karta N ms · modeset áno (dôvod)|nie ·
+    /// commit M ms`.
     fn otvor() -> Result<Obrazovka, String> {
+        let zaciatok = std::time::Instant::now();
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
+        let karta = zaciatok.elapsed();
         let rezimy = kms.rezimy();
         let doska_4k = doska_4k();
         let ostrost = ostrost_tv();
@@ -697,9 +717,14 @@ impl Obrazovka {
             }
         };
         let r = rezimy[ri];
+        let otvorenie = popis_otvorenia(karta, kms.posledne_nastavenie());
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
-        println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {}", r.popis(), rozhranie.popis(&r));
+        println!(
+            "TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {} · {otvorenie}",
+            r.popis(),
+            rozhranie.popis(&r)
+        );
         // H62: pamäť Domova z obrazovky zatvorenej kvôli prehrávaniu – platí pre rovnakú mierku (rozmer plátna)
         let odlozena = ODLOZENA_PAMAT.with(|o| o.borrow_mut().take());
         let (pamat, po_prehravani) = PamatDomova::prevezmi(odlozena, rozhranie.mierka);
@@ -719,6 +744,7 @@ impl Obrazovka {
             platno_pocasia: None,
             posledny_domov: None,
             _ziva: ZivaObrazovka::nova(),
+            otvorenie,
         };
         // H43: obrazovka je späť (po filme) – čakajúca otázka správcu systému dostane odpoveď
         if POTVRDENIE.skus() {
@@ -739,7 +765,9 @@ impl Obrazovka {
     fn nastav_rezim(&mut self, ri: usize) -> Result<(), String> {
         let r = *self.rezimy.get(ri).ok_or("neznámy režim")?;
         let roz = nastav_s_rozhranim(&mut self.kms, ri, &r, ostrost_tv()).map_err(|e| e.to_string())?;
-        println!("TV obrazovka {} · {}", r.popis(), roz.popis(&r));
+        // H66: rovnaký režim s inou ostrosťou = len nová snímka na rovine (modeset nie)
+        let n = self.kms.posledne_nastavenie().map(|n| format!(" · {}", n.popis())).unwrap_or_default();
+        println!("TV obrazovka {} · {}{n}", r.popis(), roz.popis(&r));
         self.rezim = ri;
         self.mierka = roz.mierka;
         // H62: nová snímka KMS – podklad aj obraz Domova z pamäte neplatia
@@ -3403,17 +3431,20 @@ fn beh(
     let mut doplnky_vlakno: Option<mpsc::Sender<crate::doplnky_tv::PrikazVlakna>> = None;
     o.kresli(&d, &v);
     // H62: čas štartu – po otvorenie obrazovky (KMS) a po prvý obraz Domova; po hybride obraz z `/run`
+    // H66: na konci otvorenie karty, modeset áno (dôvod)|nie a čas commitu
     match obraz_run {
         Some((z, t)) => println!(
-            "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms · po hybride (štart → obrazovka {} ms)",
+            "TV návrat (Domov): obraz z pamäte {} ms, dokreslenie {} ms · po hybride (štart → obrazovka {} ms) · {}",
             t.saturating_duration_since(z).as_millis(),
             t.elapsed().as_millis(),
-            obrazovka_po.as_millis()
+            obrazovka_po.as_millis(),
+            o.otvorenie
         ),
         None => println!(
-            "TV štart Domova: obrazovka {} ms, prvý obraz {} ms",
+            "TV štart Domova: obrazovka {} ms, prvý obraz {} ms · {}",
             obrazovka_po.as_millis(),
-            start.elapsed().as_millis()
+            start.elapsed().as_millis(),
+            o.otvorenie
         ),
     }
     // A 3. 12. 2026: po štarte raz skúsi spojenie so serverom S3 (uložená, inak posledná neoverená adresa) – dôvod
