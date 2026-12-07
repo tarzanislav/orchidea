@@ -8,6 +8,8 @@
 //! - **Výstup:** riadok `FILM` so `subor=prud` (adresa nikdy); pri zmene názvu skladby (ICY)
 //!   `PRUD_SKLADBA nazov=<text>` (zakódovaný ako v odkaze).
 //! - Obrazovka (KMS) ostáva medzi stanicami (fáza 2, 237666b).
+//! - **H51:** stanica skončila sama (chyba, koniec prúdu) a ďalšia úloha nečaká → proces skončí (nespí na kanáli
+//!   úloh); `STOP` aj ďalšia úloha prerušia aj otváranie stanice ([`PRERUSENE`]).
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
@@ -33,6 +35,8 @@ const OSD_H: u32 = 1080;
 const OTVORENIE: Duration = Duration::from_secs(30);
 /// Ako často sa pozrieť na názov skladby.
 const KOLO: Duration = Duration::from_millis(500);
+/// H51: otváranie stanice prerušil hostiteľ (Stop alebo ďalšia stanica) – nie chyba stanice, `FILM_CHYBA` sa nepíše.
+pub const PRERUSENE: &str = "prúd: otváranie prerušené (Stop alebo ďalšia stanica)";
 
 /// Stanica v prehrávači: otvorenie zdroja a názov skladby (ICY).
 pub struct StanicaPrudu {
@@ -49,8 +53,10 @@ impl StanicaPrudu {
     }
 
     /// Otvorí kontajner (vo vlákne `lyra-prud`; tu sa čaká na prvé bajty). Druhé volanie (výstup zvuku sa nedal
-    /// otvoriť) zavrie predošlé spojenie.
-    pub fn otvor(&self) -> Result<Box<dyn Kontajner>, String> {
+    /// otvoriť) zavrie predošlé spojenie. H51: `prerusit` sa pýta v každom kole čakania (20 ms) – `true` (Stop alebo
+    /// ďalšia stanica od hostiteľa) skončí čakanie hneď chybou [`PRERUSENE`]; vlákno siete (DNS, spojenie) skončí
+    /// samo, nikto naň nečaká.
+    pub fn otvor(&self, prerusit: &dyn Fn() -> bool) -> Result<Box<dyn Kontajner>, String> {
         self.zastav();
         let overenie = crate::prehravac_s3::overenie(&self.uloha.adresa)?;
         let vlakno = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };
@@ -60,6 +66,10 @@ impl StanicaPrudu {
         let k = loop {
             if let Some(r) = o.otvaranie.hotove() {
                 break r.map_err(|e| format!("prúd: {e}"))?;
+            }
+            if prerusit() {
+                o.zastav();
+                return Err(PRERUSENE.into());
             }
             if zaciatok.elapsed() >= OTVORENIE {
                 o.zastav();
@@ -246,7 +256,7 @@ mod skusky {
             vec![("User-Agent".into(), "Stanica/2".into())],
         );
         let st = StanicaPrudu::nova(u).unwrap();
-        let mut k = st.otvor().unwrap();
+        let mut k = st.otvor(&|| false).unwrap();
         assert_eq!(k.stopy()[0].kodek, orchidea_media::stopa::Kodek::Aac);
         let zaciatok = Instant::now();
         let mut paketov = 0;
@@ -258,7 +268,7 @@ mod skusky {
             assert!(zaciatok.elapsed() < Duration::from_secs(20));
         }
         // druhé otvorenie (napr. bez zvuku) zavrie prvé spojenie
-        let _k2 = st.otvor().unwrap();
+        let _k2 = st.otvor(&|| false).unwrap();
         st.zastav();
         let z = ziadosti.lock().unwrap();
         assert_eq!(z.len(), 2);
@@ -271,7 +281,7 @@ mod skusky {
     fn nedostupna_stanica_je_chyba() {
         // zlá adresa: chyba pri otvorení, nie pád
         let st = StanicaPrudu::nova(UlohaPrudu::nova("http://127.0.0.1:1/x.ts", Vec::new())).unwrap();
-        assert!(st.otvor().is_err());
+        assert!(st.otvor(&|| false).is_err());
     }
 
     #[test]
