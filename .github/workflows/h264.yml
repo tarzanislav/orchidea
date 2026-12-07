@@ -245,24 +245,38 @@ jobs:
           echo "### H.264 – toky normy JVT – ${{ matrix.meno }}" >> "$GITHUB_STEP_SUMMARY"
           zhoda=0; opak=0; nezhoda=0; nepodp=0; chyba=0; ine=0; kok=0; kzle=0
           touch kluce.md
-          # režim len kľúčových obrazov (najvyšší stupeň chladu prehrávača): výstup musí byť bitovo presná
-          # podmnožina referencie v poradí; argumenty: meno, tok, referencia
+          # režim len kľúčových obrazov (najvyšší stupeň chladu prehrávača): každý vydaný obraz sa musí v poradí
+          # bitovo zhodovať s obrazom referencie celý, alebo aspoň jedným poľom (druhé pole P sa doplní z poľa I);
+          # argumenty: meno, tok, referencia
           kluce() {
-            if vk=$(ORCHIDEA_H264_LEN_KLUCOVE=1 timeout 120 "$d" "$2" kluc.yuv 2>&1) && python3 - "$vk" kluc.yuv "$3" <<'PY'
-          import hashlib, re, sys
+            if vk=$(ORCHIDEA_H264_LEN_KLUCOVE=1 timeout 120 "$d" "$2" kluc.yuv 2>&1) && kv=$(python3 - "$vk" kluc.yuv "$3" <<'PY'
+          import re, sys
           m = re.search(r'(\d+) obrazov (\d+)x(\d+)', sys.argv[1])
           if not m or m[1] == '0': sys.exit(1)
-          fs = int(m[2]) * int(m[3]) * 3 // 2
-          def hashe(cesta):
-              with open(cesta, 'rb') as f:
-                  return [hashlib.sha1(b).digest() for b in iter(lambda: f.read(fs), b'') if len(b) == fs]
-          a, b = hashe(sys.argv[2]), iter(hashe(sys.argv[3]))
-          sys.exit(0 if all(any(x == y for y in b) for x in a) else 1)
+          w, h = int(m[2]), int(m[3]); fs = w * h * 3 // 2
+          def obrazy(cesta):
+              d = open(cesta, 'rb').read()
+              return [d[i:i + fs] for i in range(0, len(d) - fs + 1, fs)]
+          def pole(o, p):
+              c, z = w // 2, w * h
+              r = [o[y * w:(y + 1) * w] for y in range(p, h, 2)]
+              r += [o[z + y * c:z + (y + 1) * c] for y in range(p, h // 2, 2)]
+              r += [o[z * 5 // 4 + y * c:z * 5 // 4 + (y + 1) * c] for y in range(p, h // 2, 2)]
+              return b''.join(r)
+          a, b = obrazy(sys.argv[2]), obrazy(sys.argv[3]); j = cele = polia = 0
+          for x in a:
+              while j < len(b):
+                  y = b[j]; j += 1
+                  if x == y: cele += 1; break
+                  if pole(x, 0) == pole(y, 0) or pole(x, 1) == pole(y, 1): polia += 1; break
+              else:
+                  print(f'{cele + polia} z {len(a)} v poradí'); sys.exit(1)
+          print(f'{cele} celých, {polia} jedným poľom' if polia else 'celé')
           PY
-            then
-              kok=$((kok + 1)); echo "| $1 | $vk | podmnožina |" >> kluce.md
+            ); then
+              kok=$((kok + 1)); echo "| $1 | $vk | podmnožina ($kv) |" >> kluce.md
             else
-              kzle=$((kzle + 1)); echo "| $1 | $(echo "$vk" | tail -1 | cut -c1-100) | **nie je podmnožinou** |" >> kluce.md
+              kzle=$((kzle + 1)); echo "| $1 | $(echo "$vk" | tail -1 | cut -c1-100) | **nie je podmnožinou** $kv |" >> kluce.md
             fi
             rm -f kluc.yuv
           }
@@ -389,7 +403,7 @@ jobs:
           echo "**len kľúčové obrazy (zhodné toky): podmnožina referencie $kok · nie $kzle**" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "| tok | výstup | len kľúčové |" >> "$GITHUB_STEP_SUMMARY"
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          sort kluce.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| podmnožina |" || true
+          sort kluce.md | tee -a "$GITHUB_STEP_SUMMARY" | grep -v "| podmnožina (celé) |" || true
       - name: Rýchlosť dekódovania (informatívne)
         shell: bash
         run: |
