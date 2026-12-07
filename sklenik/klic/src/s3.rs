@@ -3667,20 +3667,19 @@ impl RelaciaS3 {
         let mut k = self.kresli_obrazovku(v)?;
         // ľavé menu (C 35cf3f7) – po obsahu, len pri domove a knižnici (detail a nastavenia na celú obrazovku)
         let s_menu = self.s_menu();
-        // H57-3: obsah pod pásom menu pre výrezy (domov a knižnica) – skopíruje sa len pás
-        self.obsah_pod_menu =
-            if s_menu && matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_)) {
-                let (pw, ph) = (k.p.sirka, k.p.vyska);
-                let za = (((self.menu.sirka() + TIEN_MENU) * k.mierka).ceil() as usize).min(pw);
-                let mut body = self.obsah_pod_menu.take().map(|(_, _, b)| b).unwrap_or_default();
-                body.clear();
-                for y in 0..ph {
-                    body.extend_from_slice(&k.p.body[y * pw..y * pw + za]);
-                }
-                Some((za, ph, body))
-            } else {
-                None
-            };
+        // H57-3: obsah pod pásom menu pre výrezy (domov, knižnica, Moje zoznamy) – skopíruje sa len pás
+        self.obsah_pod_menu = if s_menu {
+            let (pw, ph) = (k.p.sirka, k.p.vyska);
+            let za = (((self.menu.sirka() + TIEN_MENU) * k.mierka).ceil() as usize).min(pw);
+            let mut body = self.obsah_pod_menu.take().map(|(_, _, b)| b).unwrap_or_default();
+            body.clear();
+            for y in 0..ph {
+                body.extend_from_slice(&k.p.body[y * pw..y * pw + za]);
+            }
+            Some((za, ph, body))
+        } else {
+            None
+        };
         self.pas_menu = if s_menu && self.menu.v_menu() {
             crate::pas_menu::PasMenu::z_obrazovky(&k, self.menu.oblast(), self.pas_menu.take())
         } else {
@@ -3692,7 +3691,8 @@ impl RelaciaS3 {
         Some(k)
     }
 
-    /// H57-3 (C 424bb0f): po kroku [`KrokS3::KresliOblast`] len zmenené časti domova alebo knižnice – (obdĺžnik
+    /// H57-3 (C 424bb0f, e2b4f43): po kroku [`KrokS3::KresliOblast`] len zmenené časti domova, knižnice alebo
+    /// Moje zoznamy – (obdĺžnik
     /// v bodoch, obraz) bod po bode ako tie isté kusy celého kreslenia. Zamerané menu, menu nad obsahom alebo
     /// časť karty pod pásom menu → `None` (celé kreslenie).
     pub fn kresli_casti(
@@ -3723,6 +3723,7 @@ impl RelaciaS3 {
         let vyrezy = match &self.obrazovka {
             ObrazovkaS3::Domov(d) => d.kresli_casti(v, m, &rozsirene),
             ObrazovkaS3::Kniznica(k) => k.kresli_casti(v, m, &rozsirene),
+            ObrazovkaS3::Zoznamy(z) => z.kresli_casti(v, m, &rozsirene),
             _ => return None,
         };
         let mut vysledok = Vec::with_capacity(vyrezy.len());
@@ -4124,6 +4125,10 @@ impl RelaciaS3 {
                 // ◀ na ľavom okraji (nič sa nepohlo) = ľavé menu
                 if s_panelom && k == Kluc::Vlavo && o == orchidea_tv::s3::OdozvaZoznamov::default() {
                     self.otvor_panel(&mut v);
+                } else if let (None, Some(p)) = (&o.prikaz, o.prekresli) {
+                    // H57-3 (C e2b4f43): pohyb medzi kartami zoznamov – len časti
+                    let c = z.casti_prekreslenia();
+                    v.krok = KrokS3::KresliOblast { casti: if c.is_empty() { vec![p] } else { c.to_vec() } };
                 } else {
                     self.odozva_zoznamov(o, &mut v);
                 }
@@ -6627,6 +6632,67 @@ mod skusky {
         let mut a = s(KrokS3::Kresli);
         a.pridaj(s(KrokS3::KresliOblast { casti: vec![o] }));
         assert_eq!(a.krok, KrokS3::Kresli);
+    }
+
+    /// H57-3 (C e2b4f43): pohyb medzi kartami Moje zoznamy prenesie len zmenené časti – bod po bode ako celé.
+    #[test]
+    fn h57_3_casti_mojich_zoznamov_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostZoznamov, ZoznamTitulov};
+        let v = vzhlad();
+        let st = stupnica();
+        for mierka in [2.0 / 3.0, 1.0] {
+            let nova = || {
+                let (mut r, _) = RelaciaS3::nova(st, mierka);
+                let mut x = VysledokS3::nic();
+                r.otvor_z_panela(P::MojeZoznamy, &mut x);
+                let z = (0..9)
+                    .map(|i| ZoznamTitulov {
+                        id: format!("z{i}"),
+                        meno: format!("Zoznam {i}"),
+                        pocet: Some(i),
+                        ..Default::default()
+                    })
+                    .collect();
+                r.sprava(SpravaS3::Zoznamy(UdalostZoznamov::Zoznamy(z)));
+                r
+            };
+            let (mut r, mut vzor) = (nova(), nova());
+            let k = r.kresli(&v).unwrap();
+            let sirka = k.p.sirka;
+            let mut tv = k.p.body;
+            let mut s_castami = 0;
+            for kl in [Kluc::Vpravo, Kluc::Dole, Kluc::Vlavo, Kluc::Dole, Kluc::Hore, Kluc::Hore, Kluc::Dole]
+            {
+                let krok = r.kluc(kl).krok;
+                vzor.kluc(kl);
+                match krok {
+                    KrokS3::Nic => continue,
+                    KrokS3::KresliOblast { casti } => match r.kresli_casti(&v, &casti) {
+                        Some(c) => {
+                            s_castami += 1;
+                            for (o, p) in &c {
+                                let (x0, y0) =
+                                    ((o.x * mierka).round() as usize, (o.y * mierka).round() as usize);
+                                for y in 0..p.vyska {
+                                    let i = (y0 + y) * sirka + x0;
+                                    tv[i..i + p.sirka]
+                                        .copy_from_slice(&p.body[y * p.sirka..(y + 1) * p.sirka]);
+                                }
+                            }
+                        }
+                        None => tv = r.kresli(&v).unwrap().p.body,
+                    },
+                    KrokS3::Kresli => tv = r.kresli(&v).unwrap().p.body,
+                    x => panic!("{mierka} {kl:?}: {x:?}"),
+                }
+                let cele = vzor.kresli(&v).unwrap().p.body;
+                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{mierka} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+            }
+            // karta v prvom stĺpci siaha tieňom pod pás menu – tam celé kreslenie (obsah pod menu sa mení)
+            assert!(s_castami >= 1, "{mierka}: krokov len s časťami {s_castami}");
+        }
     }
 
     #[test]

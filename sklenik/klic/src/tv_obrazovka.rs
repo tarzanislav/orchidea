@@ -1915,8 +1915,8 @@ fn relacia_iptv(
         let mut kresli = false;
         // H57-4: len ľavé menu Živej TV (pohyb v ňom) – pás menu na uloženom obsahu
         let mut kresli_menu = false;
-        // H57-3: len oblasti Živej TV (spoločný obdĺžnik, počet krokov)
-        let mut oblast: Option<(orchidea_tv::navigacia::Obdlznik, usize)> = None;
+        // H57-3: len časti Živej TV alebo knižnice VOD (všetkých krokov)
+        let mut oblast: Option<Vec<orchidea_tv::navigacia::Obdlznik>> = None;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -1928,12 +1928,7 @@ fn relacia_iptv(
                 KrokIptv::Nic => {}
                 KrokIptv::Kresli => kresli = true,
                 KrokIptv::KresliMenu => kresli_menu = true,
-                KrokIptv::KresliOblast(p) => {
-                    oblast = Some(match oblast {
-                        Some((a, n)) => (a.spoj(&p), n + 1),
-                        None => (p, 1),
-                    });
-                }
+                KrokIptv::KresliOblast(c) => oblast.get_or_insert_with(Vec::new).extend(c),
                 KrokIptv::Zavriet => return Ok((o, KoniecIptv::Domov)),
                 KrokIptv::Prehraj(u) => {
                     drop(o);
@@ -2009,8 +2004,8 @@ fn relacia_iptv(
             }
         }
         // H57-3: oblasť len vtedy, keď nič iné nekreslí (menu aj oblasť naraz → celé)
-        let casti = match oblast {
-            Some((a, n)) if !kresli && !kresli_menu => r.kresli_casti(v, a, n == 1),
+        let casti = match &oblast {
+            Some(c) if !kresli && !kresli_menu && !o.domov_na_obrazovke => r.kresli_casti(v, c),
             _ => None,
         };
         if oblast.is_some() && casti.is_none() {
