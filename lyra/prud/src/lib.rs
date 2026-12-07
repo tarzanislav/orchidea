@@ -20,6 +20,7 @@
 //!   Slučka KLÍČA tak nikdy nečaká na sieť.
 //! - [`s3`] – **prehrávanie podľa plánu S3**: otvorenie podľa metódy plánu, kedy hlásiť priebeh, preskočenie
 //!   úvodu a ďalší diel (bez siete – hlásenia posiela hostiteľ).
+//! - [`volba_zvuku`] – **H80: jazyk zvuku živej stanice za behu** (HLS vydania aj MPEG-TS s viacerými PID).
 //! - [`rozpocet`] – veľkosť vyrovnávacej pamäte podľa pamäte krabičky (RPi 3 B+ 64 MiB, nie stovky MiB).
 //!
 //! Súkromie: adresa servera ani podpísaná adresa sa nikde nevypíše (`Debug` ukazuje len dĺžky a počty).
@@ -32,10 +33,12 @@ pub mod rozsah;
 pub mod s3;
 pub mod uloha;
 pub mod vlakno;
+pub mod volba_zvuku;
 pub mod zivy;
 
 pub use hls::{
     Hlasenie, HlasenieObnovy, KontajnerHls, Obnova, PosunMimo, Stahovac, VolbyHls, riadok_zvuku, vyber_zvuk,
+    vyber_zvuk_s,
 };
 pub use http::{KlientHttp, OtvaracHttp};
 pub use rozpocet::{pamat_systemu, predvoleny_rozpocet, rozpocet_podla_pamate};
@@ -49,5 +52,6 @@ pub use s3::{
 };
 pub use uloha::{CisloPrudu, cislo_z_riadku, riadok_cisla};
 pub use uloha::{CitacUloh, OtvorenyPrud, RiadokUlohy, UlohaPrudu, otvor_prud};
-pub use vlakno::{KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna};
+pub use vlakno::{FrontaZvuku, KontajnerVoVlakne, Otvaranie, StavFronty, VolbyVlakna, ZasahFronty};
+pub use volba_zvuku::{JedenZvuk, VolbaZvuku, ZvukoveVydanie, poradie_jazyka};
 pub use zivy::{VolbyZiveho, ZivyPrud};
