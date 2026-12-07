@@ -1243,7 +1243,8 @@ mod skusky {
     }
 
     fn prijmi(rx: &std::sync::mpsc::Receiver<(String, Plagat)>, n: usize) -> Vec<String> {
-        (0..n).map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("plagát").0).collect()
+        // lehota len zhora – pri plnej záťaži stroja (súbežné preklady) 5 s nestačilo, skúška bola nestála
+        (0..n).map(|_| rx.recv_timeout(Duration::from_secs(30)).expect("plagát").0).collect()
     }
 
     #[test]
