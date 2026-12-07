@@ -3835,6 +3835,11 @@ pub fn spusti() {
                     hlas(&t);
                     crate::zber::hlasenie(&t);
                 }
+                // H37: dlaždica aplikácie hybridu na Domove – Domov skončil, hybrid sa spustí v kroku nižšie (R410);
+                // po jeho konci je hybrid znova „hotovo“ a Domov sa spustí sám
+                if let Some(jazyk) = tv_domov.vezmi_hybrid() {
+                    hybrid.spusti_z_domova(&jazyk);
+                }
                 match krok {
                     crate::prehravac::Krok::UvolniObrazovku => {
                         drop(displej.take());

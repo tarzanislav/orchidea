@@ -69,6 +69,9 @@
 //!   Dozor (F7 i): „aplikácia nereaguje“ (po stlačení 60 s bez práce procesora – len riadok), dekodér videa v práci.
 //! - **R424** písanie číslicami ovládača TV ako SMS: Modré (F1) prepne režim, rovnaká číslica do 1 s mení znak
 //!   (zmaže predošlý), Späť maže; len ASCII (rozloženie US) – prihlásenie v aplikácii bez USB klávesnice.
+//! - **H37** (vlákno A, 6. 12.) dlaždica aplikácie na Domove: [`Riadenie::spusti_z_domova`] – tá istá príprava
+//!   ako pri `HYBRID.TXT` (bez neho predvolené hodnoty a jazyk Domova), po konci hybridu späť na Domov; pomocník po
+//!   rozbalení doplnkov uloží meno a ikonu aplikácie do `HYBRID/aplikacia/` (`aplikacia_hybridu.rs`).
 
 use crate::sys;
 use std::ffi::{c_int, c_ulong};
@@ -636,6 +639,11 @@ fn pripravene_a_spustene(n: &Nastavenie, vstup: &mut File, dns: &Dns) -> io::Res
                     posli(&Sprava::Krok(format!("súkromné doplnky: rozbalené {r}, odstránené {o} (R419)")))
                 }
                 Err(e) => posli(&Sprava::Pozor(format!("súkromné doplnky: {e} – ostávajú predošlé"))),
+            }
+            // H37: meno a ikona aplikácie pre dlaždicu Domova do vyrovnávacej pamäte na nosiči (bez mena v zázname)
+            if let Some(r) = crate::aplikacia_hybridu::uloz_po_rozbaleni(dp, &z("data"), n.doplnok.as_deref())
+            {
+                posli(&Sprava::Krok(r));
             }
         }
         let doplnky = vrstvy_doplnkov(&z("data"));
@@ -2389,6 +2397,10 @@ pub struct Riadenie {
     preposielanie: Option<Preposielanie>,
     /// H30: modul grafického procesora V3D (RPi 4, 400, 5) – nahratý pred hybridom, uvoľnený po ňom
     grafika: crate::moduly_jadra::Grafika,
+    /// H37: dlaždica aplikácie na Domove – žiadosť o spustenie (kód jazyka Domova); vybaví ju ďalší krok
+    z_domova: Option<String>,
+    /// H37: bežiaci hybrid je z Domova (riadky záznamu)
+    spusteny_z_domova: bool,
 }
 
 impl Riadenie {
@@ -2400,7 +2412,17 @@ impl Riadenie {
     // Domov TV je len na 64-bitových krabičkách (linux.rs) – na 32-bitových sa nepoužíva
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn hotovo(&self) -> bool {
-        matches!(self.faza, Faza::Hotovo)
+        matches!(self.faza, Faza::Hotovo) && self.z_domova.is_none()
+    }
+
+    /// H37: dlaždica aplikácie na Domove (OK) – spustiť hybrid rovnakou cestou ako pri HYBRID.TXT (R410: až keď
+    /// smie); po jeho konci je fáza znova „hotovo“ a hlavná slučka spustí Domov. `jazyk` = kód jazyka Domova (`cs`,
+    /// `sk`, `en`) – jazyk aplikácie, ak HYBRID.TXT nemá `jazyk=`.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    pub fn spusti_z_domova(&mut self, jazyk: &str) {
+        if matches!(self.faza, Faza::Hotovo) {
+            self.z_domova = Some(jazyk.to_string());
+        }
     }
 
     /// Obrazovka a vstupy patria hybridu – hlavná slučka obrazovku neotvára, vstupy nesleduje a sieť nechá bdieť.
@@ -2450,10 +2472,8 @@ impl Riadenie {
                     (Faza::Hotovo, Krok::Nic)
                 }
                 Ok(Ok(Some(n))) => {
-                    h.push((
-                        "hybrid: spúšťam aplikáciu z HYBRID.TXT (obrazovku preberá Weston)".to_string(),
-                        false,
-                    ));
+                    let odkial = if self.spusteny_z_domova { "z Domova" } else { "z HYBRID.TXT" };
+                    h.push((format!("hybrid: spúšťam aplikáciu {odkial} (obrazovku preberá Weston)"), false));
                     (Faza::Spusta(Box::new(n)), Krok::UvolniObrazovku)
                 }
                 Ok(Err(e)) => {
@@ -2550,7 +2570,28 @@ impl Riadenie {
                     None => (Faza::Bezi(b), Krok::Nic),
                 }
             }
-            Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
+            // H37: dlaždica aplikácie na Domove – príprava ako pri HYBRID.TXT, bez neho s predvolenými hodnotami
+            Faza::Hotovo => match (self.z_domova.take(), spustaci) {
+                (Some(j), Some(z)) if smie => {
+                    let (p, z) = (self.priebeh.clone(), z.to_string());
+                    self.spusteny_z_domova = true;
+                    let vlakno = std::thread::Builder::new()
+                        .name("hybrid-priprava".into())
+                        .spawn(move || priprav_pre_domov(&z, &j, &p).map(Some));
+                    match vlakno {
+                        Ok(v) => (Faza::Pripravuje(v), Krok::Nic),
+                        Err(_) => (Faza::Hotovo, Krok::Nic),
+                    }
+                }
+                (Some(_), _) => {
+                    h.push((
+                        "hybrid: z Domova nespustený – beží meranie alebo skúška (R410)".to_string(),
+                        true,
+                    ));
+                    (Faza::Hotovo, Krok::Nic)
+                }
+                (None, _) => (Faza::Hotovo, Krok::Nic),
+            },
         };
         self.faza = faza;
         // H30: mimo hybridu GPU nebeží – nahraté moduly sa uvoľnia (kým ich procesy hybridu držia, skúša sa ďalej)
@@ -3042,7 +3083,7 @@ fn program_z_doplnku(
 /// R421: riadok `Exec` zo skupiny `[Desktop Entry]` (Desktop Entry Specification 1.5): len `Type=Application`,
 /// nie `NoDisplay`/`Hidden`; najprv všeobecné úniky reťazca (`\s`, `\n`, `\t`, `\r`, `\\`), potom delenie na
 /// argumenty s úvodzovkami (v nich `\"`, `` \` ``, `\$`, `\\`); kódy polí (`%f`, `%U` …) preč, `%%` → `%`.
-fn exec_z_desktop(text: &str) -> Option<Vec<String>> {
+pub(crate) fn exec_z_desktop(text: &str) -> Option<Vec<String>> {
     let mut v_skupine = false;
     let (mut exec, mut aplikacia, mut skryta) = (None, false, false);
     for r in text.lines() {
@@ -3153,7 +3194,7 @@ fn kluc_doplnku(meno: &str, velkost: u64, cas: i64) -> String {
 }
 
 /// R416/R419: balíky `.deb` v priečinku doplnkov (zoradené podľa mena) s kľúčmi.
-fn doplnky_v_priecinku(priecinok: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+pub(crate) fn doplnky_v_priecinku(priecinok: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     let mut balicky: Vec<PathBuf> = fs::read_dir(priecinok)?
         .flatten()
         .map(|e| e.path())
@@ -3887,7 +3928,40 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
     let mut f = File::open(spustaci).map_err(|e| format!("{spustaci}: {e}"))?;
     let Ok(text) = sklenik_karta::citaj_subor(&mut f, SUBOR_HYBRID) else { return Ok(None) };
     drop(f);
-    let mut n = nastavenie_z_hybrid_txt(&String::from_utf8_lossy(&text))?;
+    let n = nastavenie_z_hybrid_txt(&String::from_utf8_lossy(&text))?;
+    priprav_na_nosici(spustaci, n, priebeh).map(Some)
+}
+
+/// H37: príprava pre dlaždicu aplikácie na Domove – nastavenie z HYBRID.TXT, ak je (bez `jazyk=` jazyk Domova),
+/// inak predvolené: program z doplnku (R421), obrazovka 1920×1080, jazyk Domova, prehrávač Debian.
+fn priprav_pre_domov(spustaci: &str, jazyk: &str, priebeh: &Priebeh) -> Result<Nastavenie, String> {
+    let text = File::open(spustaci)
+        .ok()
+        .and_then(|mut f| sklenik_karta::citaj_subor(&mut f, SUBOR_HYBRID).ok())
+        .map(|t| String::from_utf8_lossy(&t).into_owned());
+    let n = nastavenie_pre_domov(text.as_deref(), jazyk)?;
+    priprav_na_nosici(spustaci, n, priebeh)
+}
+
+/// H37: nastavenie hybridu pre spustenie z Domova (`text` = obsah HYBRID.TXT, ak je).
+fn nastavenie_pre_domov(text: Option<&str>, jazyk: &str) -> Result<Nastavenie, String> {
+    let jazyk_txt = text.is_some_and(|t| {
+        t.lines().any(|r| {
+            r.trim().trim_start_matches('\u{feff}').split_once('=').is_some_and(|(k, _)| k.trim() == "jazyk")
+        })
+    });
+    let mut n = match text {
+        Some(t) => nastavenie_z_hybrid_txt(t)?,
+        None => Nastavenie::novy("", vec![PROGRAM_Z_DOPLNKU.to_string()]),
+    };
+    if !jazyk_txt {
+        n.jazyk = format!("{}.UTF-8", crate::aplikacia_hybridu::locale_jazyka(jazyk));
+    }
+    Ok(n)
+}
+
+/// Pripojenie nosiča s `HYBRID/` (R420), dátový obraz (R415), doplnky (R416) a knižnica prehrávača (R426–R428).
+fn priprav_na_nosici(spustaci: &str, mut n: Nastavenie, priebeh: &Priebeh) -> Result<Nastavenie, String> {
     let disk = spustaci.trim_start_matches("/dev/");
     // len spúšťací nosič (na X96 USB kľúč) – nikdy iný disk, napr. vnútorná pamäť TV krabičky
     let nosic = crate::zaznam::najdi_nosice(Some(disk))
@@ -3964,7 +4038,7 @@ fn priprav_z_nosica(spustaci: &str, priebeh: &Priebeh) -> Result<Option<Nastaven
             }
         }
     }
-    Ok(Some(n))
+    Ok(n)
 }
 
 /// R420: oddiely spúšťacieho disku, kde sa hľadá `HYBRID/` – (zariadenie, popis pre obrazovku). Najprv 2.–4.
@@ -4623,6 +4697,75 @@ mod skusky {
         assert!(matches!(r.faza, Faza::Hotovo));
         assert!(kroky.iter().all(|(k, h)| *k == Krok::Nic && h.is_empty()), "{kroky:?}");
         let _ = fs::remove_file(&cesta);
+    }
+
+    /// H37: falošný bežiaci hybrid – pomocník je `true`, správy dodá skúška.
+    fn falosny_beh() -> (Beh, mpsc::Sender<Sprava>) {
+        let (tx, spravy) = mpsc::channel();
+        let pomocnik = Command::new("true").stdin(Stdio::null()).spawn().unwrap();
+        (Beh { pomocnik, riadenie: None, spravy }, tx)
+    }
+
+    /// H37: Domov → hybrid → Domov – dlaždica aplikácie spúšťa hybrid len keď smie (R410), po konci (aj po chybe
+    /// prípravy) je riadenie znova „hotovo“ a Domov sa spustí; bez skutočného hybridu (falošný `Beh`).
+    #[test]
+    fn domov_hybrid_domov() {
+        let mut r = Riadenie::nove();
+        r.krok(false, None); // riadok o jadre
+        r.faza = Faza::Hotovo; // HYBRID.TXT nebol – beží Domov
+        assert!(r.hotovo());
+        // meranie alebo skúška – nespustí sa, Domov ostáva
+        r.spusti_z_domova("sk");
+        assert!(!r.hotovo(), "žiadosť čaká – Domov sa ešte nespúšťa");
+        let (k, h) = r.krok(false, Some("/dev/neexistuje-h37"));
+        assert_eq!(k, Krok::Nic);
+        assert!(h.iter().any(|(t, obr)| *obr && t.contains("z Domova nespustený")), "{h:?}");
+        assert!(r.hotovo());
+        // smie, ale nosič nie je – príprava skončí chybou a riadenie je znova „hotovo“ (Domov sa vráti)
+        r.spusti_z_domova("sk");
+        assert_eq!(r.krok(true, Some("/dev/neexistuje-h37")).0, Krok::Nic);
+        assert!(!r.hotovo() && !r.bezi());
+        let mut hlasenia = Vec::new();
+        for _ in 0..400 {
+            hlasenia.extend(r.krok(true, Some("/dev/neexistuje-h37")).1);
+            if r.hotovo() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(r.hotovo(), "{hlasenia:?}");
+        assert!(hlasenia.iter().any(|(t, obr)| *obr && t.starts_with("hybrid: nespustený")), "{hlasenia:?}");
+        // bežiaci hybrid (z Domova): žiadosť sa ignoruje, Domov sa nespúšťa; koniec → obnoviť obrazovku → hotovo
+        let (b, tx) = falosny_beh();
+        r.faza = Faza::Bezi(b);
+        r.spusti_z_domova("cs");
+        assert!(r.bezi() && !r.hotovo() && r.z_domova.is_none());
+        assert_eq!(r.krok(true, None).0, Krok::Nic);
+        r.tlacidlo_cec(CEC_DOMOV);
+        tx.send(Sprava::Aplikacia { kod: 0, poziadane: false }).unwrap();
+        tx.send(Sprava::Koniec { kod: 0, dovod: "aplikácia skončila".into() }).unwrap();
+        let (k, h) = r.krok(true, None);
+        assert_eq!(k, Krok::ObnovObrazovku);
+        assert!(h.iter().any(|(t, obr)| *obr && t.starts_with("hybrid skončil")), "{h:?}");
+        assert!(r.hotovo() && !r.bezi(), "Domov sa spustí znova");
+        crate::aktualizacia::hybrid_bezi(false);
+    }
+
+    #[test]
+    fn nastavenie_pre_domov_bez_a_s_hybrid_txt() {
+        let n = nastavenie_pre_domov(None, "sk").unwrap();
+        assert_eq!(n.program, [PROGRAM_Z_DOPLNKU]);
+        assert_eq!((n.jazyk.as_str(), n.lyra.as_ref()), ("sk_SK.UTF-8", None));
+        assert_eq!(n.obrazovka, Obrazovka::Drm { sirka: 1920, vyska: 1080 });
+        assert_eq!(nastavenie_pre_domov(None, "en").unwrap().jazyk, "en_GB.UTF-8");
+        // HYBRID.TXT: jeho nastavenia (prehrávač, obrazovka); jazyk z neho, ak ho má, inak jazyk Domova
+        let n = nastavenie_pre_domov(Some("program=doplnok\nprehravac=lyra\nobrazovka=1280x720\n"), "sk")
+            .unwrap();
+        assert_eq!((n.jazyk.as_str(), n.lyra.as_deref()), ("sk_SK.UTF-8", Some(Path::new(LYRA_NA_NOSICI))));
+        assert_eq!(n.obrazovka, Obrazovka::Drm { sirka: 1280, vyska: 720 });
+        let n = nastavenie_pre_domov(Some("program=doplnok\njazyk=cs_CZ.UTF-8\n"), "sk").unwrap();
+        assert_eq!(n.jazyk, "cs_CZ.UTF-8");
+        assert!(nastavenie_pre_domov(Some("program=zla\n"), "sk").is_err());
     }
 
     #[test]

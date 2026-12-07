@@ -40,6 +40,13 @@
 //!   obrazovku a jeho slučka čaká na vstup ([`Potvrdenie`]). Bez odpovede v lehote KLÍČ skupinu ukončí (SIGTERM,
 //!   po 2 s SIGKILL, proces v stave D opustí) a Domov spustí znova ([`PoistkaDomova`], [`Ukoncenie`]).
 //!
+//! - **Aplikácia hybridu** (H37, 6. 12. 2026 – `aplikacia_hybridu.rs`; zlúčenie H48): dlaždica súkromného doplnku
+//!   (S2) v poradí LÝRA → Server médií → S2 s menom a ikonou z jeho balíka na karte (vyrovnávacia pamäť
+//!   `HYBRID/aplikacia/`, inak balík vo vlákne) – kreslí ju Domov rovnako ako vlastnú dlaždicu servera médií
+//!   (`Domov::nastav_dlazdicu`). OK pošle správcovi systému `HYBRID <jazyk>` a Domov skončí – KLÍČ spustí hybrid
+//!   a po jeho konci Domov znova (`--po-hybride` = zameranie na dlaždicu). Poistka H43 počas hybridu nebeží (Domov
+//!   nebeží – `RiadenieTv` čaká na koniec hybridu). Meno ani ikona nejdú do záznamu.
+//!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
@@ -82,6 +89,8 @@ enum Vstup {
     Pocasie(Option<Pocasie>),
     /// A8 (4. 12. 2026): stav obrazu od správcu systému (`OBRAZ …`) – zhasínanie ako pri stavovej obrazovke
     Obraz(StavObrazu),
+    /// H37: dlaždica aplikácie hybridu po prečítaní balíka vo vlákne (`None` = dlaždica nie je)
+    AplikaciaHybridu(Option<crate::aplikacia_hybridu::Dlazdica>),
 }
 
 /// A8 (4. 12. 2026): stav obrazu v riadku `OBRAZ <slovo>` medzi správcom systému a Domovom.
@@ -381,6 +390,53 @@ fn prostredie_prehravaca() -> Vec<(&'static str, String)> {
     PROSTREDIE_PREHRAVACA.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// H37 (A, 6. 12. 2026): dlaždica aplikácie hybridného obrazu (S2) – meno a ikona z balíka na karte
+/// (`aplikacia_hybridu.rs`); `None` = dlaždica nie je (bez hybridného obrazu alebo balíka).
+static APLIKACIA_HYBRIDU: Mutex<Option<crate::aplikacia_hybridu::Dlazdica>> = Mutex::new(None);
+/// H37: čítanie balíka `.deb` vo vlákne – zastaví sa pri konci Domova (oddiel karty sa odpojí).
+static ZRUSIT_BALIK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static VLAKNO_BALIKA: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+/// H37: dlaždica aplikácie pri štarte Domova – z vyrovnávacej pamäte na karte hneď; keď nie je platná, balík sa
+/// prečíta vo vlákne a výsledok príde ako [`Vstup::AplikaciaHybridu`]. Do záznamu len áno/nie a rozmer ikony.
+/// Meno a ikonu dá Domovu [`nastav_dlazdicu_hybridu`] (po vytvorení Domova).
+fn aplikacia_hybridu_pri_starte(jazyk: &'static str, odosli: &mpsc::Sender<Vstup>) {
+    use crate::aplikacia_hybridu as ah;
+    let Some(disk) = crate::s3::disk_karty() else { return };
+    let p = ah::pre_domov(&disk, jazyk, false, &ZRUSIT_BALIK);
+    println!("TV {}", p.zaznam);
+    *APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()) = p.dlazdica;
+    if p.treba_balik {
+        let tx = odosli.clone();
+        let v = std::thread::Builder::new().name("aplikacia-hybridu".into()).spawn(move || {
+            let p = ah::pre_domov(&disk, jazyk, true, &ZRUSIT_BALIK);
+            println!("TV {}", p.zaznam);
+            let _ = tx.send(Vstup::AplikaciaHybridu(p.dlazdica));
+        });
+        *VLAKNO_BALIKA.lock().unwrap_or_else(|e| e.into_inner()) = v.ok();
+    }
+}
+
+/// H48: meno a ikona dlaždice aplikácie hybridu do Domova – rovnaký mechanizmus ako vlastná dlaždica servera médií
+/// (C `Domov::nastav_dlazdicu`: PNG s alfou na podklade dlaždice). Bez mena a ikony naše meno a ikona doplnku.
+fn nastav_dlazdicu_hybridu(d: &mut Domov) -> Akcia {
+    let a = APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    d.nastav_dlazdicu(Aplikacia::Doplnok, a.meno.as_deref(), a.ikona.as_deref())
+}
+
+/// H48: je na Domove dlaždica aplikácie hybridu (na karte hybridný obraz aj balík)?
+fn je_aplikacia_hybridu() -> bool {
+    APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// H37: koniec Domova – čítanie balíka zastaviť a počkať naň (oddiel karty sa odpojí, nič neostane pripojené).
+fn zastav_citanie_balika() {
+    ZRUSIT_BALIK.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(v) = VLAKNO_BALIKA.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = v.join();
+    }
+}
+
 /// Meniny dňa pre Domov v poradí voľby kalendára (R9): kód krajiny „CZ“, „SK“, mená v pôvodnom tvare. Bez údajov
 /// kalendára (súbory len s hlavičkou) prázdne – Domov meniny nezobrazí.
 fn meniny_domova(t: &TabulkyMien, datum: Datum, kalendar: KalendarMien) -> Vec<Meniny> {
@@ -400,6 +456,20 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
     let usb = !oddiely_usb().is_empty();
     let kalendar =
         KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(KalendarMien::CeskePrednostne);
+    // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
+    // = doplnky LÝRY; vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU (poradie robí Domov – C 4e8b695)
+    let mut aplikacie = vec![
+        Aplikacia::Lyra,
+        Aplikacia::MedialnyServer,
+        Aplikacia::ZivaTv,
+        Aplikacia::FilmySerialy,
+        Aplikacia::Nastavenia,
+        Aplikacia::StavKrabicky,
+    ];
+    // H37: dlaždica aplikácie hybridu (S2) – poradie LÝRA → S3 → S2 (rozhodnutie vlastníka 6. 12. 10:49)
+    if je_aplikacia_hybridu() {
+        crate::aplikacia_hybridu::zarad_dlazdicu(&mut aplikacie);
+    }
     // Domáca sieť (S3, R434) sa dá otvoriť vždy – bez siete alebo servera ukáže obrazovka S3 vlastnú chybu
     // (vlastník 3. 12. 22:02 na 05 RPi 400: zdroj bol tlmený, zameranie ho preskočilo – nedal sa otvoriť)
     UdajeDomova {
@@ -410,17 +480,7 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
         pocasie,
         pokracovanie: Vec::new(),
         zdroje: vec![(DruhZdroja::UsbKluc, usb), (DruhZdroja::Karta, false), (DruhZdroja::DomacaSiet, true)],
-        // I4 (F, návrh C #27 7433416118): Živá TV = IPTV (zdroje M3U a Xtream na karte); H34 (A): Filmy a seriály
-        // = doplnky LÝRY
-        // vlastník 6. 12.: server médií ako aplikácia hneď za LÝROU (poradie robí Domov – C 4e8b695)
-        aplikacie: vec![
-            Aplikacia::Lyra,
-            Aplikacia::MedialnyServer,
-            Aplikacia::ZivaTv,
-            Aplikacia::FilmySerialy,
-            Aplikacia::Nastavenia,
-            Aplikacia::StavKrabicky,
-        ],
+        aplikacie,
     }
 }
 
@@ -933,13 +993,16 @@ pub fn prikaz() -> i32 {
         }
         let _ = tx.send(Vstup::Koniec);
     });
-    match beh(&rx, &tx_s3) {
+    let kod = match beh(&rx, &tx_s3) {
         Ok(()) => 0,
         Err(e) => {
             println!("TV CHYBA {e}");
             1
         }
-    }
+    };
+    // H37: čítanie balíka aplikácie hybridu (oddiel karty pripojený) – zastaviť pred koncom procesu
+    zastav_citanie_balika();
+    kod
 }
 
 /// R434: spustí vlákno S3 – karta s nastavením ORCHIDEA (proces TV ju nájde sám), profil tejto krabičky, klient
@@ -1691,7 +1754,13 @@ fn prehraj_s3(
                 zastavit_od.get_or_insert_with(std::time::Instant::now);
             }
             Ok(Vstup::S3(sprava)) => odlozene.push(sprava),
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
+            Ok(
+                x @ (Vstup::Pocasie(_)
+                | Vstup::Obraz(_)
+                | Vstup::Iptv(_)
+                | Vstup::Doplnky(_)
+                | Vstup::AplikaciaHybridu(_)),
+            ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
                 koniec_vstupu = true;
@@ -2392,7 +2461,16 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
             None
         }
     };
+    // H37: dlaždica aplikácie hybridu (S2) – meno a ikona z balíka na karte
+    aplikacia_hybridu_pri_starte(jazyk.kod(), odosli);
     let mut d = Domov::so_stupnicou(udaje(pocasie.clone()), st);
+    if je_aplikacia_hybridu() {
+        let _ = nastav_dlazdicu_hybridu(&mut d);
+    }
+    // H37: po návrate z aplikácie hybridu zameranie na jej dlaždicu
+    if std::env::args().any(|a| a == ARG_PO_HYBRIDE) {
+        d.zamer(orchidea_tv::PrvokDomova::Aplikacia(Aplikacia::Doplnok));
+    }
     // S3-6 (d, F – R434): server médií S3 – vlákno siete (raz za beh procesu) a relácia obrazoviek
     let mut s3_vlakno: Option<mpsc::Sender<crate::s3::PrikazS3>> = None;
     let mut s3: Option<crate::s3::RelaciaS3> = None;
@@ -2577,6 +2655,17 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                     if zmena && obraz == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
                         o.kresli(&d, &v);
                     }
+                }
+            }
+            // H37: meno a ikona aplikácie hybridu z balíka – Domov sa prekreslí, keď je navrchu (dlaždica sa môže
+            // aj objaviť alebo zmiznúť – nové údaje, potom meno a ikona ako pri dlaždici servera médií)
+            Ok(Vstup::AplikaciaHybridu(a)) => {
+                *APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()) = a;
+                let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+                let _ = nastav_dlazdicu_hybridu(&mut d);
+                o.podklad_pocasia = None;
+                if obraz == StavObrazu::Zapnuty && s3.is_none() && okno.is_none() {
+                    o.kresli(&d, &v);
                 }
             }
             // vlastník 6. 12.: vlastné meno a ikona dlaždice servera médií (z karty) – Domov ich nakreslí hneď
@@ -2872,6 +2961,13 @@ fn beh(vstup: &mpsc::Receiver<Vstup>, odosli: &mpsc::Sender<Vstup>) -> Result<()
                         o.kresli_pocasie(&d, &v, &w);
                         okno = Some(w);
                     }
+                    // H37: dlaždica aplikácie hybridu – správca systému spustí hybrid (Domov skončí a uvoľní obrazovku,
+                    // po konci aplikácie ho správca systému spustí znova)
+                    Akcia::Spusti(Aplikacia::Doplnok) if je_aplikacia_hybridu() => {
+                        println!("TV aplikácia hybridu: spúšťam (Domov sa po jej konci vráti)");
+                        println!("{RIADOK_HYBRID} {}", volby.jazyk().kod());
+                        return Ok(());
+                    }
                     a => {
                         println!("TV akcia {a:?} – zatiaľ nie je (A8 ďalej)");
                         o.kresli(&d, &v);
@@ -2932,7 +3028,13 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
             }
             // počas filmu z USB relácia S3 nebeží – správa sa zahodí
             Ok(Vstup::S3(_) | Vstup::Prehravac(_) | Vstup::PrehravacKoniec) => {}
-            Ok(x @ (Vstup::Pocasie(_) | Vstup::Obraz(_) | Vstup::Iptv(_) | Vstup::Doplnky(_))) => ine.push(x),
+            Ok(
+                x @ (Vstup::Pocasie(_)
+                | Vstup::Obraz(_)
+                | Vstup::Iptv(_)
+                | Vstup::Doplnky(_)
+                | Vstup::AplikaciaHybridu(_)),
+            ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
             Err(_) => return None,
@@ -3022,6 +3124,9 @@ const ROZBEH_DOMOVA: Duration = Duration::from_secs(10);
 const LEHOTA_SIGNALU: Duration = Duration::from_secs(2);
 /// H43: ako často sa počas ukončovania pozrie, či procesy skončili.
 const KONTROLA_UKONCENIA: Duration = Duration::from_millis(250);
+/// H48: Domov po riadku `HYBRID` končí sám (zastaví čítanie balíka, zatvorí obrazovku) – keby do 5 s neskončil,
+/// KLÍČ jeho skupinu procesov ukončí (ako poistka H43) a hybrid sa spustí po nej.
+const LEHOTA_KONCA_PRED_HYBRIDOM: Duration = Duration::from_secs(5);
 /// H43: Domov po obnove znova o 2 s (príčina je známa – nie je to pád, ktorý by sa mohol hneď opakovať).
 const OBNOVA_PO_POISTKE: Duration = Duration::from_secs(2);
 
@@ -3213,7 +3318,19 @@ pub struct RiadenieTv {
     prehrava: bool,
     /// H43: riadky záznamu mimo kroku (tlačidlo Domov po vzdaní) – vyberie ich najbližší krok
     hlasenia: Vec<String>,
+    /// H37: Domov poslal `HYBRID <jazyk>` a končí (kedy) – po jeho konci spustiť hybrid ([`RiadenieTv::vezmi_hybrid`]);
+    /// H48: medzitým poistka H43 nič nepýta (Domov končí zámerne), po [`LEHOTA_KONCA_PRED_HYBRIDOM`] ho KLÍČ ukončí
+    hybrid: Option<(String, Instant)>,
+    /// H37: hybrid hotový – Domov po ňom spustiť bez čakania so zameraním na dlaždicu aplikácie
+    po_hybride: bool,
+    /// H37: žiadosť o hybrid pre hlavnú slučku (Domov už skončil, obrazovka je voľná)
+    hybrid_pre_slucku: Option<String>,
 }
+
+/// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
+const RIADOK_HYBRID: &str = "HYBRID";
+/// H37: argument `klic --tv` po návrate z hybridu – zameranie na dlaždicu aplikácie.
+const ARG_PO_HYBRIDE: &str = "--po-hybride";
 
 /// A8 (4. 12. 2026): riadok výstupu procesu Domova pre správcu systému.
 #[derive(Debug, PartialEq, Eq)]
@@ -3224,6 +3341,8 @@ enum RiadokDomova<'a> {
     Prehravanie(bool),
     /// H43: odpoveď na `ZIJES` (nejde do záznamu)
     Zijem,
+    /// H37: dlaždica aplikácie hybridu – Domov končí, spustiť hybrid (jazyk Domova)
+    Hybrid(&'a str),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -3234,7 +3353,10 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         ODPOVED_ZIJEM => RiadokDomova::Zijem,
         "PREHRAVANIE 1" => RiadokDomova::Prehravanie(true),
         "PREHRAVANIE 0" => RiadokDomova::Prehravanie(false),
-        _ => RiadokDomova::Zaznam(r),
+        t => match t.strip_prefix(RIADOK_HYBRID).and_then(|j| j.strip_prefix(' ')) {
+            Some(j) if !j.trim().is_empty() => RiadokDomova::Hybrid(j.trim()),
+            _ => RiadokDomova::Zaznam(r),
+        },
     }
 }
 
@@ -3274,7 +3396,7 @@ impl RiadenieTv {
                 h.push("TV (A8): domovská obrazovka – obrazovku preberá Domov".into());
                 (FazaTv::Uvolnena, Krok::UvolniObrazovku)
             }
-            FazaTv::Uvolnena => match spusti_tv() {
+            FazaTv::Uvolnena => match spusti_tv(std::mem::take(&mut self.po_hybride)) {
                 Ok((riadky, vstup, pid)) => {
                     // nový proces Domova – stav obrazu dostane znova
                     self.obraz = None;
@@ -3298,6 +3420,7 @@ impl RiadenieTv {
                                 RiadokDomova::Vypnut => self.vypnut = true,
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,
                                 RiadokDomova::Zijem => {}
+                                RiadokDomova::Hybrid(j) => self.hybrid = Some((j.to_string(), teraz)),
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
                         }
@@ -3308,9 +3431,30 @@ impl RiadenieTv {
                         }
                     }
                 }
+                // H48: Domov poslal `HYBRID` a končí zámerne – poistka H43 sa nepýta; keby neskončil včas (zaseknuté
+                // ukončenie), KLÍČ jeho skupinu ukončí ako pri poistke a hybrid sa spustí po nej
+                let hybrid_neskoncil = self
+                    .hybrid
+                    .as_ref()
+                    .map(|(_, od)| teraz.saturating_duration_since(*od) >= LEHOTA_KONCA_PRED_HYBRIDOM);
                 if koniec {
                     self.prehrava = false;
                     (FazaTv::Konci { od: Instant::now(), skupina: pid }, Krok::Nic)
+                } else if hybrid_neskoncil == Some(true) {
+                    h.push(format!(
+                        "TV (A8): Domov po žiadosti o aplikáciu hybridu neskončil do {} s – ukončujem",
+                        LEHOTA_KONCA_PRED_HYBRIDOM.as_secs()
+                    ));
+                    self.prehrava = false;
+                    drop(vstup);
+                    drop(riadky);
+                    let (ukoncenie, prvy) = Ukoncenie::zacni(teraz);
+                    if let KrokUkoncenia::Signal(s) = prvy {
+                        signal_skupine(pid, s);
+                    }
+                    (FazaTv::Ukoncuje { skupina: pid, ukoncenie }, Krok::Nic)
+                } else if hybrid_neskoncil.is_some() {
+                    (FazaTv::Bezi { riadky, vstup, pid, poistka }, Krok::Nic)
                 } else if let Some(z) = poistka.krok(teraz) {
                     // H43: Domov neodpovedal – celá skupina (Domov aj prehrávač) sa ukončí, Domov sa spustí znova
                     h.push(format!("TV (A8): Domov neodpovedal {} s – obnovujem ({})", z.sekund, z.dovod));
@@ -3349,8 +3493,11 @@ impl RiadenieTv {
                                 "TV (A8): procesy Domova neskončili ani po SIGKILL (stav {stavy}) – opúšťam ich"
                             ));
                         }
-                        h.push(format!("TV (A8): Domov znova o {} s", OBNOVA_PO_POISTKE.as_secs()));
-                        self.dalsi_pokus = Some(Instant::now() + OBNOVA_PO_POISTKE);
+                        // H48: Domov končil kvôli aplikácii hybridu – hybrid sa spustí (Domov až po ňom)
+                        if !self.odovzdaj_hybridu(&mut h) {
+                            h.push(format!("TV (A8): Domov znova o {} s", OBNOVA_PO_POISTKE.as_secs()));
+                            self.dalsi_pokus = Some(Instant::now() + OBNOVA_PO_POISTKE);
+                        }
                         (FazaTv::Caka, Krok::ObnovObrazovku)
                     }
                 }
@@ -3365,14 +3512,22 @@ impl RiadenieTv {
                     signal_skupine(skupina, crate::sys::SIGKILL);
                     h.push(format!("TV (A8): po Domove ostali jeho procesy ({}) – SIGKILL", zive.len()));
                 }
-                self.pokusov += 1;
-                if self.pokusov >= NAJVIAC_POKUSOV {
-                    h.push(format!("TV (A8): Domov skončil {}× – ostáva stavová obrazovka", self.pokusov));
-                    (FazaTv::Vzdane, Krok::ObnovObrazovku)
-                } else {
-                    h.push("TV (A8): Domov skončil – znova o 10 s".into());
-                    self.dalsi_pokus = Some(Instant::now() + Duration::from_secs(10));
+                // H37: Domov skončil kvôli aplikácii hybridu – nie pád; stavová obrazovka ukáže prípravu hybridu
+                if self.odovzdaj_hybridu(&mut h) {
                     (FazaTv::Caka, Krok::ObnovObrazovku)
+                } else {
+                    self.pokusov += 1;
+                    if self.pokusov >= NAJVIAC_POKUSOV {
+                        h.push(format!(
+                            "TV (A8): Domov skončil {}× – ostáva stavová obrazovka",
+                            self.pokusov
+                        ));
+                        (FazaTv::Vzdane, Krok::ObnovObrazovku)
+                    } else {
+                        h.push("TV (A8): Domov skončil – znova o 10 s".into());
+                        self.dalsi_pokus = Some(Instant::now() + Duration::from_secs(10));
+                        (FazaTv::Caka, Krok::ObnovObrazovku)
+                    }
                 }
             }
             FazaTv::Vzdane => (FazaTv::Vzdane, Krok::Nic),
@@ -3388,6 +3543,8 @@ impl RiadenieTv {
             return;
         }
         match &mut self.faza {
+            // H48: Domov po `HYBRID` končí zámerne – otázka `ZIJES` by nemala odpoveď (nie je to zaseknutie)
+            FazaTv::Bezi { .. } if self.hybrid.is_some() => {}
             FazaTv::Bezi { vstup, poistka, .. } => {
                 if poistka.tlacidlo(Instant::now(), self.prehrava) {
                     use std::io::Write;
@@ -3408,6 +3565,8 @@ impl RiadenieTv {
     /// = poistka nič nečaká (bez periodického budenia).
     pub fn termin(&self) -> Option<Instant> {
         match &self.faza {
+            // H48: Domov končí kvôli hybridu – prebudiť sa po lehote konca
+            FazaTv::Bezi { .. } if let Some((_, od)) = &self.hybrid => Some(*od + LEHOTA_KONCA_PRED_HYBRIDOM),
             FazaTv::Bezi { poistka, .. } => poistka.termin(),
             FazaTv::Ukoncuje { .. } => Some(Instant::now() + KONTROLA_UKONCENIA),
             _ => None,
@@ -3437,6 +3596,23 @@ impl RiadenieTv {
         std::mem::take(&mut self.vypnut)
     }
 
+    /// H37/H48: Domov skončil (sám alebo ukončený) po žiadosti `HYBRID` – žiadosť pre hlavnú slučku, Domov po
+    /// hybride so zameraním na dlaždicu; nie je to pád (počet pokusov sa nemení). `false` = žiadosť nebola.
+    fn odovzdaj_hybridu(&mut self, h: &mut Vec<String>) -> bool {
+        let Some((jazyk, _)) = self.hybrid.take() else { return false };
+        self.hybrid_pre_slucku = Some(jazyk);
+        self.po_hybride = true;
+        self.dalsi_pokus = None;
+        h.push("TV (A8): Domov odovzdal obrazovku aplikácii hybridu (H37)".into());
+        true
+    }
+
+    /// H37: Domov skončil kvôli dlaždici aplikácie hybridu – kód jazyka Domova pre [`crate::hybrid::Riadenie`]
+    /// (`spusti_z_domova`); po konci hybridu sa Domov spustí znova sám (`hybrid.hotovo()`).
+    pub fn vezmi_hybrid(&mut self) -> Option<String> {
+        self.hybrid_pre_slucku.take()
+    }
+
     /// A8 (4. 12. 2026): Domov prehráva film – pre správcu systému činnosť (nezhasína obraz ani televízor).
     pub fn prehrava(&self) -> bool {
         self.prehrava && matches!(self.faza, FazaTv::Bezi { .. })
@@ -3452,12 +3628,13 @@ impl RiadenieTv {
 
 type Tv = (mpsc::Receiver<String>, std::process::ChildStdin, i32);
 
-fn spusti_tv() -> std::io::Result<Tv> {
+fn spusti_tv(po_hybride: bool) -> std::io::Result<Tv> {
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut dieta = Command::new("/proc/self/exe")
         .arg("--tv")
+        .args(po_hybride.then_some(ARG_PO_HYBRIDE))
         // H43: vlastná skupina procesov – poistka ukončí Domov aj jeho prehrávač jedným signálom
         .process_group(0)
         .stdin(Stdio::piped())
@@ -3755,6 +3932,87 @@ mod skusky {
         r.obraz(StavObrazu::Vypnuty);
         assert_eq!(r.obraz, None, "Domov nebeží – stav sa neposiela ani nepamätá");
         assert!(!r.vezmi_vypnut() && !r.prehrava());
+        assert_eq!(r.vezmi_hybrid(), None);
+    }
+
+    /// H37/H48: falošný Domov – `cat` vo vlastnej skupine procesov (ako Domov po H43), len kvôli rúre vstupu.
+    fn falosny_domov() -> (std::process::Child, RiadenieTv, mpsc::Sender<String>) {
+        use std::os::unix::process::CommandExt;
+        let mut dieta = std::process::Command::new("cat")
+            .process_group(0)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let vstup = dieta.stdin.take().unwrap();
+        let pid = dieta.id() as i32;
+        let (tx, riadky) = mpsc::channel();
+        let mut r = RiadenieTv::nove();
+        r.faza = FazaTv::Bezi { riadky, vstup, pid, poistka: PoistkaDomova::nova(Instant::now()) };
+        (dieta, r, tx)
+    }
+
+    /// H37: Domov → hybrid → Domov na strane riadenia Domova – riadok `HYBRID sk`, Domov skončí: nie pád (žiadny
+    /// pokus ani čakanie 10 s), stavová obrazovka (príprava hybridu), žiadosť pre hlavnú slučku; Domov po hybride
+    /// so zameraním na dlaždicu aplikácie. H48: kým Domov končí, poistka H43 sa nepýta (`ZIJES`).
+    #[test]
+    fn riadenie_tv_odovzda_obrazovku_hybridu() {
+        assert_eq!(riadok_domova("HYBRID sk"), RiadokDomova::Hybrid("sk"));
+        assert_eq!(riadok_domova("HYBRID"), RiadokDomova::Zaznam("HYBRID"));
+        assert_eq!(riadok_domova("HYBRIDNY obraz"), RiadokDomova::Zaznam("HYBRIDNY obraz"));
+        let (mut dieta, mut r, tx) = falosny_domov();
+        tx.send("TV aplikácia hybridu: spúšťam".to_string()).unwrap();
+        tx.send(format!("{RIADOK_HYBRID} sk")).unwrap();
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert_eq!(h, ["TV (A8): TV aplikácia hybridu: spúšťam"]);
+        // Domov končí zámerne: tlačidlo Domov nevyvolá otázku poistky, termín je koniec lehoty pred hybridom
+        r.tlacidlo_poistky(Some(Tlacidlo::Domov), false);
+        assert!(matches!(&r.faza, FazaTv::Bezi { poistka, .. } if poistka.termin().is_none()));
+        assert!(r.termin().is_some_and(|t| t > Instant::now() + Duration::from_secs(4)));
+        let _ = dieta.kill();
+        let _ = dieta.wait();
+        drop(tx); // Domov skončil
+        assert_eq!(r.krok(true).0, Krok::Nic);
+        assert!(r.bezi(), "Domov ešte končí (0,5 s)");
+        assert_eq!(r.vezmi_hybrid(), None, "obrazovka ešte nie je voľná");
+        if let FazaTv::Konci { od, .. } = &mut r.faza {
+            *od -= Duration::from_secs(1);
+        }
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::ObnovObrazovku);
+        assert_eq!(h, ["TV (A8): Domov odovzdal obrazovku aplikácii hybridu (H37)"]);
+        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None), "nie pád Domova");
+        assert!(!r.bezi() && r.po_hybride);
+        assert_eq!(r.vezmi_hybrid().as_deref(), Some("sk"));
+        assert_eq!(r.vezmi_hybrid(), None);
+        // hybrid beží (smie = false) – Domov čaká, poistka nič nečaká; po hybride (smie) uvoľní obrazovku
+        assert_eq!(r.krok(false), (Krok::Nic, Vec::new()));
+        assert_eq!(r.termin(), None);
+        assert_eq!(r.krok(true).0, Krok::UvolniObrazovku);
+    }
+
+    /// H48: Domov po `HYBRID` neskončil do 5 s – KLÍČ ukončí jeho skupinu procesov (SIGTERM ako poistka H43) a
+    /// hybrid sa spustí po nej (nie obnova Domova o 2 s ani pád).
+    #[test]
+    fn riadenie_tv_hybrid_domov_neskoncil() {
+        let (mut dieta, mut r, tx) = falosny_domov();
+        tx.send(format!("{RIADOK_HYBRID} cs")).unwrap();
+        assert_eq!(r.krok(true).0, Krok::Nic);
+        if let Some((_, od)) = &mut r.hybrid {
+            *od -= LEHOTA_KONCA_PRED_HYBRIDOM + Duration::from_millis(10);
+        }
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::Nic);
+        assert!(h.iter().any(|t| t.contains("neskončil do 5 s")), "{h:?}");
+        assert!(matches!(r.faza, FazaTv::Ukoncuje { .. }));
+        let _ = dieta.wait(); // SIGTERM skupine – `cat` skončí
+        let (k, h) = r.krok(true);
+        assert_eq!(k, Krok::ObnovObrazovku);
+        assert!(h.iter().any(|t| t.contains("aplikácii hybridu")), "{h:?}");
+        assert_eq!((r.pokusov, r.dalsi_pokus), (0, None));
+        assert_eq!(r.vezmi_hybrid().as_deref(), Some("cs"));
+        drop(tx);
     }
 
     /// H43: falošný čas – Domov spustený dávno (po rozbehu).
