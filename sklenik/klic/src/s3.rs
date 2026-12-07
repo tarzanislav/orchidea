@@ -4616,27 +4616,31 @@ impl RelaciaS3 {
         };
         self.kreslic = Some(kr);
         let (za, vyska, pod_menu) = self.obsah_pod_menu.as_ref()?;
-        // H71: odtiaľ `None` = časť pod pásom menu sa zmenila (posun radu, tieň prvej karty)
-        self.dovod_celeho.set(Some("S3, celé – iný obsah pod menu"));
+        let za = *za;
+        // H71: odtiaľ `None` = časť siaha pod spodok plátna
+        self.dovod_celeho.set(Some("S3, celé – časť mimo plátna"));
         let mut vysledok = Vec::with_capacity(vyrezy.len());
+        // H71: časti, pod ktorými sa obsah pod pásom menu zmenil (posun radu, tieň prvej karty) – (časť, x0, y0, obraz)
+        let mut zmenene = Vec::new();
         for (r, p) in vyrezy {
             let x0 = (r.x * m).round().max(0.0) as usize;
             let y0 = (r.y * m).round().max(0.0) as usize;
-            if x0 >= *za {
+            if x0 >= za {
                 vysledok.push((r, p));
                 continue;
             }
+            if y0 + p.vyska > *vyska {
+                return None;
+            }
             // stĺpce pod pásom menu: obsah ten istý ako pri poslednom celom kreslení?
-            let pod = (*za - x0).min(p.sirka);
-            for y in 0..p.vyska {
-                if y0 + y >= *vyska {
-                    return None;
-                }
-                let nove = &p.body[y * p.sirka..y * p.sirka + pod];
-                let stare = &pod_menu[(y0 + y) * za + x0..(y0 + y) * za + x0 + pod];
-                if nove != stare {
-                    return None;
-                }
+            let pod = (za - x0).min(p.sirka);
+            let rovnake = (0..p.vyska).all(|y| {
+                p.body[y * p.sirka..y * p.sirka + pod]
+                    == pod_menu[(y0 + y) * za + x0..(y0 + y) * za + x0 + pod]
+            });
+            if !rovnake {
+                zmenene.push((r, x0, y0, p));
+                continue;
             }
             if pod == p.sirka {
                 continue;
@@ -4649,6 +4653,26 @@ impl RelaciaS3 {
             }
             let r2 = orchidea_tv::navigacia::Obdlznik::novy((x0 + pod) as f32 / m, r.y, w as f32 / m, r.h);
             vysledok.push((r2, o));
+        }
+        // H71 (pohyb v S3 bez celej obrazovky): obsah pod pásom menu sa zmenil – predtým celé kreslenie (02:
+        // 150–210 ms). Teraz: nový obsah do pamäte pod menu, menu (podložky s tieňom a položky – skladá sa bod po
+        // bode na obsah pod ním) na kreslič s práve nakreslenými časťami a časť sa vyreže aj s menu – bod po bode
+        // ako celé kreslenie (skúška `h57_3_casti_s3_ako_cele_kreslenie`)
+        if !zmenene.is_empty() {
+            let (_, _, pod_menu) = self.obsah_pod_menu.as_mut()?;
+            for (_, x0, y0, p) in &zmenene {
+                let pod = (za - x0).min(p.sirka);
+                for y in 0..p.vyska {
+                    let i = (y0 + y) * za + x0;
+                    pod_menu[i..i + pod].copy_from_slice(&p.body[y * p.sirka..y * p.sirka + pod]);
+                }
+            }
+            let mut kr = self.kreslic.take()?;
+            self.menu.kresli_na(&mut kr, v);
+            for (r, ..) in zmenene {
+                vysledok.push(orchidea_tv::kreslenie::vyrez(&kr, r));
+            }
+            self.kreslic = Some(kr);
         }
         self.dovod_celeho.set(None);
         // H62: výrezy aj do obrazu na televízore – ten potom zodpovedá aktuálnej verzii obrazovky
@@ -7631,7 +7655,12 @@ mod skusky {
                     }
                 };
             let mut s_castami = 0;
-            for kl in [Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo, Kluc::Hore, Kluc::Vpravo] {
+            // H71: aj posun radu doprava (obsah pod pásom menu sa mení) – časti s menu, nie celé kreslenie
+            let mut klavesy =
+                vec![Kluc::Vpravo, Kluc::Vpravo, Kluc::Dole, Kluc::Vpravo, Kluc::Hore, Kluc::Vpravo];
+            klavesy.extend([Kluc::Vpravo; 9]);
+            klavesy.extend([Kluc::Vlavo; 9]);
+            for kl in klavesy {
                 let krok = r.kluc(kl).krok;
                 assert_eq!(vzor.kluc(kl).krok, krok, "{meno} {kl:?}");
                 match krok {
@@ -7641,7 +7670,7 @@ mod skusky {
                             s_castami += 1;
                             prenes(&mut tv, &c);
                         }
-                        None => tv = r.kresli(&v).unwrap().p.body,
+                        None => panic!("{meno} {kl:?}: celé kreslenie ({:?})", r.vezmi_dovod_celeho()),
                     },
                     KrokS3::Kresli => tv = r.kresli(&v).unwrap().p.body,
                     x => panic!("{meno} {kl:?}: {x:?}"),
@@ -7650,7 +7679,7 @@ mod skusky {
                 let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
                 assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
             }
-            assert!(s_castami >= 3, "{meno}: krokov len s časťami {s_castami}");
+            assert!(s_castami >= 20, "{meno}: krokov len s časťami {s_castami}");
             // dva kroky naraz (podržaná šípka) – časti oboch klávesov; aj od prvej karty (tieň pod menu → celé)
             for zaciatok in [false, true] {
                 if zaciatok {
