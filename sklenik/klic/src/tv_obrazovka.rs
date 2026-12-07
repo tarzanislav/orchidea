@@ -1456,7 +1456,9 @@ fn relacia_iptv(
             };
             // H57: čakajúce smerové klávesy (podržaná šípka) do toho istého kreslenia – kým krok len kreslí
             if klaves {
-                while k.iter().all(|x| matches!(x.krok, KrokIptv::Nic | KrokIptv::Kresli))
+                while k
+                    .iter()
+                    .all(|x| matches!(x.krok, KrokIptv::Nic | KrokIptv::Kresli | KrokIptv::KresliMenu))
                     && !r.pise_text()
                     && let Some(kl) = dalsi_smerovy_kluc(vstup, &mut navyse)
                 {
@@ -1467,6 +1469,8 @@ fn relacia_iptv(
         }
         // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
         let mut kresli = false;
+        // H57-4: len ľavé menu Živej TV (pohyb v ňom) – pás menu na uloženom obsahu
+        let mut kresli_menu = false;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -1477,6 +1481,7 @@ fn relacia_iptv(
             match krok.krok {
                 KrokIptv::Nic => {}
                 KrokIptv::Kresli => kresli = true,
+                KrokIptv::KresliMenu => kresli_menu = true,
                 KrokIptv::Zavriet => return Ok((o, KoniecIptv::Domov)),
                 KrokIptv::Prehraj(u) => {
                     drop(o);
@@ -1551,8 +1556,21 @@ fn relacia_iptv(
                 }
             }
         }
-        if kresli && let Some(k) = r.kresli(v) {
-            o.prenes(&k);
+        if kresli {
+            if let Some(k) = r.kresli(v) {
+                o.prenes(&k);
+            }
+        } else if kresli_menu {
+            // meranie „TV vstup (IPTV, menu)“; bez uloženého pásu celé kreslenie
+            if let Some((p, x0, y0)) = r.kresli_menu(v) {
+                let meno = o.meno;
+                o.meno = "IPTV, menu";
+                o.prenes_body(p, x0, y0);
+                o.domov_na_obrazovke = false;
+                o.meno = meno;
+            } else if let Some(k) = r.kresli(v) {
+                o.prenes(&k);
+            }
         }
     }
 }
@@ -1644,7 +1662,8 @@ fn prehraj_prud(
                         for p in k.prikazy {
                             let _ = vlakno.send(p);
                         }
-                        if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                        if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
+                            (&mut obraz_radia, &k.krok)
                             && let Some(kr) = r.kresli(v)
                         {
                             o.prenes(&kr);
@@ -1711,7 +1730,8 @@ fn prehraj_prud(
                 for p in k.prikazy {
                     let _ = vlakno.send(p);
                 }
-                if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
+                    (&mut obraz_radia, &k.krok)
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);
@@ -1740,7 +1760,8 @@ fn prehraj_prud(
                     let _ = vlakno.send(p);
                 }
                 // pri rádiu je rozpísané číslo v hlavičke zoznamu
-                if let (Some(o), crate::iptv::KrokIptv::Kresli) = (&mut obraz_radia, &k.krok)
+                if let (Some(o), crate::iptv::KrokIptv::Kresli | crate::iptv::KrokIptv::KresliMenu) =
+                    (&mut obraz_radia, &k.krok)
                     && let Some(kr) = r.kresli(v)
                 {
                     o.prenes(&kr);

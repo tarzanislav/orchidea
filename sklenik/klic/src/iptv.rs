@@ -1342,6 +1342,9 @@ pub enum ObrazovkaIptv {
 pub enum KrokIptv {
     Nic,
     Kresli,
+    /// H57-4: len ľavé menu Živej TV sa pohlo – pás menu na uloženom obsahu ([`RelaciaIptv::kresli_menu`]); keď
+    /// ho relácia nedá, celé kreslenie
+    KresliMenu,
     /// živá stanica – prehrávač (`klic --prehraj --prud`), alebo ďalšia úloha bežiacemu prehrávaču
     Prehraj(Box<lyra_prud::UlohaPrudu>),
     /// VOD – film alebo diel v prehrávači S3 (`klic --prehraj --s3`) a titul pre hlásenie pozretého
@@ -1384,6 +1387,9 @@ pub struct RelaciaIptv {
     vod_druh: orchidea_tv::iptv::DruhVod,
     /// id zdrojov v poradí obrazovky správy zdrojov
     id_zdrojov: Vec<String>,
+    /// H57-4 (C 1faeb5e): obsah Živej TV pod pásom ľavého menu a podložky menu – len kým je menu zamerané
+    /// (`crate::pas_menu`, ako S3 a Doplnky)
+    pas_menu: Option<crate::pas_menu::PasMenu>,
     /// H42: plagáty VOD poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
     poslane_plagaty: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
     /// H58: predčítanie VOD poslané vláknu
@@ -1413,21 +1419,54 @@ impl RelaciaIptv {
             poslane_loga: Vec::new(),
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
             id_zdrojov: Vec::new(),
+            pas_menu: None,
         };
         (r, vec![PrikazIptv::Otvor])
     }
 
-    /// Obraz obrazovky (`None` = čaká sa na vlákno – ostáva Domov).
-    pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+    /// Obraz obrazovky (`None` = čaká sa na vlákno – ostáva Domov). H57-4: Živá TV bez menu (C
+    /// `kresli_bez_menu`), menu nakreslí relácia; keď je menu zamerané, uloží obsah pod jeho pásom pre
+    /// [`RelaciaIptv::kresli_menu`].
+    pub fn kresli(
+        &mut self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+    ) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
+        if !matches!(self.obrazovka, ObrazovkaIptv::Stanice(_)) {
+            self.pas_menu = None;
+        }
         match &self.obrazovka {
             ObrazovkaIptv::Ziadna => None,
             ObrazovkaIptv::Pridanie(p) => Some(p.kresli(v, self.mierka)),
-            ObrazovkaIptv::Stanice(z) => Some(z.kresli(v, self.mierka)),
+            ObrazovkaIptv::Stanice(z) => {
+                let mut k = z.kresli_bez_menu(v, self.mierka);
+                let menu = z.menu();
+                self.pas_menu = if menu.v_menu() {
+                    crate::pas_menu::PasMenu::z_obrazovky(&k, menu.oblast(), self.pas_menu.take())
+                } else {
+                    None
+                };
+                menu.kresli_na(&mut k, v);
+                Some(k)
+            }
             ObrazovkaIptv::Chyba(c) => Some(c.kresli(v, self.mierka)),
             ObrazovkaIptv::Vod(k) => Some(k.kresli(v, self.mierka)),
             ObrazovkaIptv::DetailVod(d) => Some(d.kresli(v, self.mierka)),
             ObrazovkaIptv::Zdroje(z) => Some(z.kresli(v, self.mierka)),
         }
+    }
+
+    /// H57-4: po pohybe v zameranom ľavom menu Živej TV (obsah sa nezmenil) – menu na uloženom obsahu, len pás
+    /// menu, podložky s tieňom z pamäte. Bod po bode rovnaké ako ten istý kus z [`RelaciaIptv::kresli`]. `None` =
+    /// treba celé kreslenie.
+    pub fn kresli_menu(
+        &mut self,
+        v: &orchidea_tv::kreslenie::Vzhlad,
+    ) -> Option<(&orchidea_pismo::Platno, usize, usize)> {
+        let ObrazovkaIptv::Stanice(z) = &self.obrazovka else { return None };
+        if !z.menu().v_menu() {
+            return None;
+        }
+        self.pas_menu.as_mut()?.kresli(z.menu(), v)
     }
 
     /// Píše sa text (pole zdroja alebo hľadanie) – kláves je znak, číslica ako v SMS.
@@ -1586,9 +1625,16 @@ impl RelaciaIptv {
                 {
                     return self.cislica(c, std::time::Instant::now());
                 }
+                // H57-4: ▲/▼ v zameranom menu mení len menu (výber položky OK, ◀/▶ a ostatné kreslia celé)
+                let len_menu =
+                    z.menu().v_menu() && matches!(k, orchidea_tv::Kluc::Hore | orchidea_tv::Kluc::Dole);
                 let o = z.udalost(UdalostStanic::Kluc(k));
                 if o.prekresli.is_some() {
-                    v.krok = KrokIptv::Kresli;
+                    v.krok = if len_menu && o.prikaz.is_none() && z.menu().v_menu() {
+                        KrokIptv::KresliMenu
+                    } else {
+                        KrokIptv::Kresli
+                    };
                 }
                 let prikaz = o.prikaz;
                 self.ziadosti(&mut v);
@@ -1720,6 +1766,8 @@ impl RelaciaIptv {
 
     /// Čas raz za minútu (s od 1970, UTC; posun miestneho času v s) – „teraz“ v zozname staníc.
     pub fn minuta(&mut self, teraz: i64, posun_s: i32) -> VysledokIptv {
+        // H57-4: obsah sa mohol zmeniť (teraz/ďalej) – pás menu z pamäte už nie, najbližšie celé kreslenie
+        self.pas_menu = None;
         self.cas = Some((teraz, posun_s));
         let mut v = VysledokIptv::nic();
         if let ObrazovkaIptv::Stanice(z) = &mut self.obrazovka
@@ -1734,6 +1782,7 @@ impl RelaciaIptv {
     /// Číslica čísla stanice (zoznam aj prehrávanie). Po [`NAJVIAC_CISLIC`] sa stanica vyberie hneď, inak po
     /// [`PAUZA_CISLA`] ([`RelaciaIptv::termin`], [`RelaciaIptv::cas_vyprsal`]).
     pub fn cislica(&mut self, c: u8, teraz: std::time::Instant) -> VysledokIptv {
+        self.pas_menu = None;
         let c = u32::from(c.min(9));
         let (n, pocet) = match self.cislo {
             Some((n, p, _)) => (n.saturating_mul(10).saturating_add(c), p + 1),
@@ -1773,6 +1822,7 @@ impl RelaciaIptv {
 
     /// Čas prešiel – rozpísané číslo stanice sa vyberie.
     pub fn cas_vyprsal(&mut self, teraz: std::time::Instant) -> VysledokIptv {
+        self.pas_menu = None;
         match self.cislo {
             Some((n, _, t)) if teraz >= t + PAUZA_CISLA => {
                 self.cislo = None;
@@ -1810,6 +1860,8 @@ impl RelaciaIptv {
     /// Správa z vlákna IPTV.
     pub fn sprava(&mut self, s: SpravaIptv) -> VysledokIptv {
         use orchidea_tv::iptv::{UdalostStanic, UdalostZdroja};
+        // H57-4: správa vlákna (logo, program, stanice) mení obsah – pás menu z pamäte už nie
+        self.pas_menu = None;
         let mut v = VysledokIptv::nic();
         match s {
             SpravaIptv::Zaznam(t) => v.zaznam.push(t),
@@ -2441,6 +2493,61 @@ mod testy {
             vod: false,
             menu_rozbalene: false,
             historia: Vec::new(),
+        }
+    }
+
+    /// H57-4: pohyb v zameranom ľavom menu Živej TV kreslí len pás menu na uloženom obsahu – bod po bode rovnako
+    /// ako celé kreslenie; po správe vlákna (logo, program) a po návrate do obsahu celé kreslenie.
+    #[test]
+    fn h57_4_pas_menu_zivej_tv_ako_cele_kreslenie() {
+        use orchidea_tv::Kluc;
+        let v = vzhlad();
+        for mierka in [2.0 / 3.0, 1.0] {
+            let nova = || {
+                let (mut r, _) = RelaciaIptv::nova(stupnica(), mierka);
+                r.minuta(1_800_000_000, 3600);
+                r.sprava(SpravaIptv::Stanice(Box::new(udaje(12))));
+                r
+            };
+            let (mut r, mut vzor) = (nova(), nova());
+            // do menu: ◀ do kategórií, ◀ do menu (celé kreslenie)
+            for kl in [Kluc::Vlavo, Kluc::Vlavo, Kluc::Vlavo] {
+                let (a, b) = (r.kluc(kl), vzor.kluc(kl));
+                assert!(!matches!(a.krok, KrokIptv::KresliMenu) && !matches!(b.krok, KrokIptv::KresliMenu));
+            }
+            let ObrazovkaIptv::Stanice(z) = &r.obrazovka else { panic!("Živá TV") };
+            assert!(z.menu().v_menu(), "menu zamerané");
+            let k = r.kresli(&v).unwrap();
+            let sirka = k.p.sirka;
+            let mut tv = k.p.body;
+            let mut pasov = 0;
+            for kl in [Kluc::Dole, Kluc::Dole, Kluc::Hore, Kluc::Dole] {
+                let krok = r.kluc(kl).krok;
+                vzor.kluc(kl);
+                match krok {
+                    KrokIptv::Nic => continue,
+                    KrokIptv::KresliMenu => {}
+                    x => panic!("{mierka} {kl:?}: pohyb v menu {x:?}"),
+                }
+                let (pas, x0, y0) = r.kresli_menu(&v).expect("pás menu z pamäte");
+                assert_eq!((x0, y0), (0, 0));
+                for y in 0..pas.vyska {
+                    let i = (y0 + y) * sirka + x0;
+                    tv[i..i + pas.sirka].copy_from_slice(&pas.body[y * pas.sirka..(y + 1) * pas.sirka]);
+                }
+                pasov += 1;
+                let cele = vzor.kresli(&v).unwrap().p.body;
+                let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "{mierka} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+            }
+            assert!(pasov >= 2, "{mierka}: pohybov v menu {pasov}");
+            // správa vlákna mení obsah – pás z pamäte už nie
+            r.sprava(SpravaIptv::Zaznam("x".into()));
+            assert!(r.kresli_menu(&v).is_none());
+            assert!(r.kresli(&v).is_some() && r.kresli_menu(&v).is_some());
+            // ▶ späť do obsahu – celé kreslenie, pás sa zahodí
+            assert!(matches!(r.kluc(Kluc::Vpravo).krok, KrokIptv::Kresli));
+            assert!(r.kresli(&v).is_some() && r.kresli_menu(&v).is_none() && r.pas_menu.is_none());
         }
     }
 
