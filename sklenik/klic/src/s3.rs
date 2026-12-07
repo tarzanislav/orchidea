@@ -1221,6 +1221,10 @@ pub enum PrikazS3 {
     Pozrete { polozka: String, pozrete: bool },
     /// C 35cf3f7: uložiť voľbu ľavého menu (ikony s názvami / len ikony) – spoločná pre všetky aplikácie
     LaveMenu(bool),
+    /// Moje zoznamy (vlastník 7. 12.: zoznamy zo služby sledovania, S3 ich len zobrazuje) → `SpravaS3::Zoznamy`
+    Zoznamy,
+    /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::Kniznica`
+    PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
     Prehravac(String),
     /// R437: prehrávač skončil (koniec relácie HLS)
@@ -1498,6 +1502,8 @@ fn zmena_z_riadku(r: &str) -> Option<(u64, VolbyFilmu)> {
 pub enum SpravaS3 {
     /// vlastník 6. 12.: meno a ikona dlaždice servera médií z karty (pre Domov, nie pre reláciu)
     Dlazdica(DlazdicaKarty),
+    /// Moje zoznamy: zoznamy zo služby sledovania alebo chyba (obrazovka C)
+    Zoznamy(orchidea_tv::s3::UdalostZoznamov),
     Stav {
         server: bool,
         sparovane: bool,
@@ -1740,12 +1746,269 @@ pub fn teraz_ms() -> u64 {
     (sys::monotonny_ns() / 1_000_000).max(0) as u64
 }
 
+// ------------------------------------------------------------------------- Moje zoznamy (služba sledovania)
+
+/// Index knižnice servera S3 na spárovanie titulov zoznamov platí 15 min.
+const PLATNOST_INDEXU: Duration = Duration::from_secs(15 * 60);
+/// Tituly zoznamu v pamäti a klient služby sledovania platia 15 min (A 7475778111: obnova ~15 min alebo pri otvorení).
+const PLATNOST_ZOZNAMU: Duration = Duration::from_secs(15 * 60);
+/// Najviac titulov jedného zoznamu (2 strany).
+const NAJVIAC_V_ZOZNAME: usize = 1000;
+/// Strana zoznamu služby (A 7475778111: `limit=500`).
+const STRANA_ZOZNAMU: u32 = 500;
+/// Najviac položiek indexu knižnice na druh (filmy, seriály) a veľkosť strany servera S3 pri indexe.
+const NAJVIAC_INDEXU: usize = 10_000;
+const STRANA_INDEXU: u32 = 200;
+/// Tempo služby sledovania – najviac 2 požiadavky za sekundu (A 7475778111).
+const ODSTUP_SLEDOVANIA: Duration = Duration::from_millis(500);
+/// Obrázkový server TMDB (bezplatný) – plagáty titulov mimo knižnice; odkaz = predpona + `/súbor`, veľkosť
+/// (`w154`, `w342`, `w500`) doplní [`adresa_tmdb`] podľa šírky karty.
+const OBRAZKY_TMDB: &str = "https://image.tmdb.org/t/p";
+/// Id titulu zo zoznamu, ktorý server S3 nemá (stlmená karta – neotvára sa).
+const PREDPONA_MIMO_KNIZNICE: &str = "mimo-kniznice:";
+/// Najviac zoznamov s titulmi v pamäti.
+const NAJVIAC_ZOZNAMOV_V_PAMATI: usize = 8;
+
+/// Zoznamy služby → karty obrazovky Moje zoznamy (C). Meno služby sa nikde nepíše; bez mena zoznamu jeho id.
+fn zoznamy_titulov(z: Vec<lyra_pozrete::Zoznam>) -> Vec<orchidea_tv::s3::ZoznamTitulov> {
+    z.into_iter()
+        .map(|z| orchidea_tv::s3::ZoznamTitulov {
+            meno: z.nazov.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| z.id.clone()),
+            pocet: z.pocet,
+            id: z.id,
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Druh chyby služby sledovania do záznamu – nikdy adresa ani token.
+fn druh_chyby_sledovania(e: &lyra_pozrete::Chyba) -> String {
+    use lyra_pozrete::Chyba as C;
+    match e {
+        C::Adresa(_) => "adresa".into(),
+        C::Token => "token".into(),
+        C::Vstup(_) => "vstup".into(),
+        C::Siet { .. } => "sieť".into(),
+        C::Server(p) => format!("stav {}", p.stav),
+        C::Odpoved(_) => "odpoveď".into(),
+        C::Odlozene(d) => format!("odstup {} s", d.as_secs()),
+        C::Ulozenie(_) => "karta".into(),
+    }
+}
+
+/// Kľúč názvu na spárovanie: malé písmená bez diakritiky, len písmená a číslice oddelené jednou medzerou.
+fn kluc_nazvu(t: &str) -> String {
+    let t = lyra_iptv::bez_diakritiky(t);
+    let mut v = String::with_capacity(t.len());
+    for slovo in t.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()) {
+        if !v.is_empty() {
+            v.push(' ');
+        }
+        v.push_str(slovo);
+    }
+    v
+}
+
+/// Knižnica servera S3 (filmy a seriály) na spárovanie titulov zo služby sledovania. Server S3 v zozname
+/// položiek externé id (TMDB, IMDb) nedáva, preto sa páruje **podľa názvu a roku** – aj pôvodného názvu, rok
+/// presne, inak ±1 (databázy sa v roku niekedy líšia) **\[H\]**. Keď záznam „S3: detail – polia“ ukáže externé
+/// id servera, párovanie sa spresní.
+#[derive(Default)]
+struct IndexKniznice {
+    /// (seriál?, kľúč názvu) → položky servera
+    tituly: std::collections::HashMap<(bool, String), Vec<lyra_s3::SuhrnPolozky>>,
+}
+
+impl IndexKniznice {
+    /// Všetky filmy a seriály servera po stranách; zlyhanie → `None` (tituly zoznamu potom všetky stlmené).
+    fn zo_servera(k: &mut lyra_s3::Klient) -> Option<IndexKniznice> {
+        let mut i = IndexKniznice::default();
+        for druh in ["movie", "series"] {
+            let (mut kurzor, mut n) = (None, 0);
+            loop {
+                let f = lyra_s3::FilterPoloziek {
+                    druh: Some(druh.into()),
+                    limit: Some(STRANA_INDEXU),
+                    kurzor,
+                    ..Default::default()
+                };
+                let s = k.polozky(&f).ok()?;
+                n += s.polozky.len();
+                for p in s.polozky {
+                    i.pridaj(p);
+                }
+                match s.dalsi_kurzor {
+                    Some(c) if n < NAJVIAC_INDEXU => kurzor = Some(c),
+                    _ => break,
+                }
+            }
+        }
+        Some(i)
+    }
+
+    fn pridaj(&mut self, p: lyra_s3::SuhrnPolozky) {
+        let serial = match p.druh {
+            lyra_s3::DruhPolozky::Film => false,
+            lyra_s3::DruhPolozky::Serial => true,
+            _ => return,
+        };
+        let mut kluce = vec![kluc_nazvu(&p.nazov)];
+        if let Some(k) = p.povodny_nazov.as_deref().map(kluc_nazvu)
+            && !kluce.contains(&k)
+        {
+            kluce.push(k);
+        }
+        for k in kluce.into_iter().filter(|k| !k.is_empty()) {
+            // tá istá položka druhý raz (strany sa môžu prekryť) nerobí názov nejednoznačným
+            let v = self.tituly.entry((serial, k)).or_default();
+            if !v.iter().any(|x| x.id == p.id) {
+                v.push(p.clone());
+            }
+        }
+    }
+
+    /// Položka servera pre titul zoznamu: rovnaký druh a názov (alebo pôvodný); rok presne, inak ±1; bez roku
+    /// (na ktorejkoľvek strane) len jednoznačný názov.
+    fn najdi(&self, t: &lyra_pozrete::Polozka) -> Option<&lyra_s3::SuhrnPolozky> {
+        let serial = match t.druh {
+            Some(lyra_pozrete::DruhMedia::Film) => false,
+            Some(lyra_pozrete::DruhMedia::Serial) => true,
+            _ => return None,
+        };
+        for nazov in [t.nazov.as_deref(), t.povodny_nazov.as_deref()].into_iter().flatten() {
+            let Some(v) = self.tituly.get(&(serial, kluc_nazvu(nazov))) else { continue };
+            let jediny = if v.len() == 1 { v.first() } else { None };
+            let najdeny = match t.rok {
+                Some(r) => v
+                    .iter()
+                    .find(|p| p.rok == Some(r))
+                    .or_else(|| v.iter().find(|p| p.rok.is_some_and(|x| x.abs_diff(r) == 1)))
+                    .or_else(|| jediny.filter(|p| p.rok.is_none())),
+                None => jediny,
+            };
+            if najdeny.is_some() {
+                return najdeny;
+            }
+        }
+        None
+    }
+}
+
+/// Tituly zoznamu → položky knižnice: spárované z knižnice servera (dajú sa prehrať), ostatné stlmené.
+fn polozky_zo_zoznamu(
+    zoznam: &str,
+    tituly: &[lyra_pozrete::Polozka],
+    index: &IndexKniznice,
+) -> Vec<lyra_s3::SuhrnPolozky> {
+    tituly
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match index.najdi(t) {
+            Some(p) => p.clone(),
+            None => titul_mimo_kniznice(zoznam, i, t),
+        })
+        .collect()
+}
+
+/// Titul, ktorý server S3 nemá: stlmená karta s plagátom TMDB. Id je jedinečné aj medzi zoznamami (TMDB, IMDb,
+/// inak zoznam a poradie) – plagát nedorazí na cudziu kartu.
+fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyra_s3::SuhrnPolozky {
+    use lyra_pozrete::DruhMedia as M;
+    use lyra_s3::DruhPolozky as D;
+    let druh = match t.druh {
+        Some(M::Serial) => D::Serial,
+        Some(M::Sezona) => D::Sezona,
+        Some(M::Diel) => D::Diel,
+        _ => D::Film,
+    };
+    let kluc = match (t.ids.tmdb, t.ids.imdb.as_deref()) {
+        (Some(x), _) => format!("tmdb-{}-{x}", druh.text()),
+        (None, Some(x)) => format!("imdb-{x}"),
+        _ => format!("{zoznam}-{i}"),
+    };
+    lyra_s3::SuhrnPolozky {
+        id: format!("{PREDPONA_MIMO_KNIZNICE}{kluc}"),
+        druh,
+        nazov: t.nazov.clone().or_else(|| t.povodny_nazov.clone()).unwrap_or_default(),
+        povodny_nazov: t.povodny_nazov.clone(),
+        rok: t.rok,
+        popis: t.popis.clone(),
+        hodnotenie: None,
+        obrazky: lyra_s3::Obrazky { plagat: t.plagat.as_deref().and_then(plagat_tmdb), ..Default::default() },
+        dostupne: false,
+        odznaky: Vec::new(),
+        zamknute: false,
+        serial_id: None,
+        serial_nazov: None,
+        cislo_sezony: t.sezona.or(t.diel.as_ref().and_then(|d| d.sezona)),
+        cislo_dielu: t.diel.as_ref().and_then(|d| d.cislo),
+        cislo_dielu_do: None,
+        pocet_verzii: None,
+        pouzivatel: Default::default(),
+    }
+}
+
+/// Plagát titulu mimo knižnice: cesta TMDB (`/abc.jpg`) alebo celá adresa obrázkového servera TMDB → odkaz
+/// [`OBRAZKY_TMDB`] + `/abc.jpg`. Iné adresy zo služby nie – sťahuje sa len z bezplatného obrázkového servera.
+fn plagat_tmdb(t: &str) -> Option<String> {
+    let t = t.trim();
+    let subor = match t.strip_prefix(OBRAZKY_TMDB) {
+        // `/w342/abc.jpg`, `/original/abc.jpg` → `abc.jpg`
+        Some(zvysok) => {
+            let (velkost, subor) = zvysok.strip_prefix('/')?.split_once('/')?;
+            let w = velkost
+                .strip_prefix('w')
+                .is_some_and(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()));
+            if !(w || velkost == "original") {
+                return None;
+            }
+            subor
+        }
+        None if t.contains(':') => return None,
+        None => t.strip_prefix('/').unwrap_or(t),
+    };
+    let platny = !subor.is_empty()
+        && subor.len() <= 100
+        && !subor.starts_with('.')
+        && subor.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    platny.then(|| format!("{OBRAZKY_TMDB}/{subor}"))
+}
+
+/// Adresa plagátu TMDB pre šírku karty v pixeloch – najmenšia veľkosť servera, ktorá stačí (A 7475778111:
+/// `w154`, `w342`; väčšia karta `w500`). Odkaz iný ako z [`plagat_tmdb`] → `None`.
+fn adresa_tmdb(odkaz: &str, sirka: usize) -> Option<String> {
+    let subor = odkaz.strip_prefix(OBRAZKY_TMDB)?.strip_prefix('/')?;
+    if subor.contains('/') {
+        return None;
+    }
+    let velkost = match sirka {
+        0..=154 => "w154",
+        155..=342 => "w342",
+        _ => "w500",
+    };
+    Some(format!("{OBRAZKY_TMDB}/{velkost}/{subor}"))
+}
+
 /// R433: spustí vlákno S3. `profil` = profil krabičky (v prevádzke `profil_krabicky(m).0`), `posli` = vloží
 /// správu do kanála hostiteľa. Vlákno skončí, keď hostiteľ zahodí odosielač príkazov.
 pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
     miesto: M,
     profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
     vytvor: VytvorKlienta,
+    posli: Box<dyn Fn(SpravaS3) + Send>,
+) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
+    spusti_vlakno_so_sledovanim(miesto, profil, vytvor, Box::new(crate::pozrete::klient_na_citanie), posli)
+}
+
+/// Klient služby sledovania na čítanie zoznamov (v prevádzke z karty – [`crate::pozrete::klient_na_citanie`]).
+pub type VytvorSledovanie = Box<dyn FnMut() -> Option<lyra_pozrete::Klient> + Send>;
+
+/// [`spusti_vlakno`] s vlastným klientom služby sledovania (skúšky: falošný server).
+pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
+    miesto: M,
+    profil: Box<dyn Fn(&M) -> lyra_s3::Schopnosti + Send>,
+    vytvor: VytvorKlienta,
+    vytvor_sledovanie: VytvorSledovanie,
     posli: Box<dyn Fn(SpravaS3) + Send>,
 ) -> io::Result<std::sync::mpsc::Sender<PrikazS3>> {
     let (tx, rx) = std::sync::mpsc::channel::<PrikazS3>();
@@ -1770,6 +2033,11 @@ pub fn spusti_vlakno<M: MiestoS3 + Clone + Send + 'static>(
             meranie_filmu: MeranieFilmu::default(),
             domov_opisany: false,
             detail_opisany: false,
+            index_kniznice: None,
+            vytvor_sledovanie,
+            klient_sledovania: None,
+            posledna_sledovania: None,
+            pamat_zoznamov: std::collections::HashMap::new(),
             originaly_obrazkov: false,
             pamat_obrazkov: PamatObrazkov::default(),
         };
@@ -1845,6 +2113,15 @@ struct VlaknoS3<M> {
     domov_opisany: bool,
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
+    /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
+    index_kniznice: Option<(Instant, IndexKniznice)>,
+    /// klient služby sledovania na čítanie zoznamov (z karty; skúšky falošný server)
+    vytvor_sledovanie: VytvorSledovanie,
+    klient_sledovania: Option<(lyra_pozrete::Klient, Instant)>,
+    /// čas poslednej požiadavky do služby sledovania (tempo)
+    posledna_sledovania: Option<Instant>,
+    /// tituly zoznamov v pamäti: id zoznamu → (kedy, položky)
+    pamat_zoznamov: std::collections::HashMap<String, (Instant, Vec<lyra_s3::SuhrnPolozky>)>,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
@@ -1901,6 +2178,15 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             .into_iter()
             .filter_map(|z| {
                 let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
+                // Moje zoznamy: titul mimo knižnice – plagát priamo z obrázkového servera TMDB (bezplatný)
+                if let Some(u) = adresa_tmdb(&z.odkaz, sirka) {
+                    return Some(crate::plagaty::Ziadost {
+                        kluc: z.id,
+                        adresy: vec![u],
+                        sirka,
+                        povolena: None,
+                    });
+                }
                 let w = u32::try_from(sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA).ok();
                 let original = k.adresa_obrazka(&z.odkaz, None).ok()?.to_string();
                 let mut adresy = Vec::new();
@@ -1912,6 +2198,132 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
             })
             .collect();
         sl.nastav("s3", d, z);
+    }
+
+    /// Klient služby sledovania z karty (po 15 min alebo po odmietnutom tokene znova – nastavenie sa mohlo zmeniť).
+    fn sledovanie(&mut self) -> Option<&mut lyra_pozrete::Klient> {
+        if self.klient_sledovania.as_ref().is_some_and(|(_, t)| t.elapsed() >= PLATNOST_ZOZNAMU) {
+            self.klient_sledovania = None;
+        }
+        if self.klient_sledovania.is_none() {
+            self.klient_sledovania = (self.vytvor_sledovanie)().map(|k| (k, Instant::now()));
+        }
+        self.klient_sledovania.as_mut().map(|(k, _)| k)
+    }
+
+    /// Tempo služby sledovania: najviac 2 požiadavky za sekundu (A 7475778111) – pred každou požiadavkou.
+    fn tempo_sledovania(&mut self) {
+        if let Some(t) = self.posledna_sledovania {
+            let d = ODSTUP_SLEDOVANIA.saturating_sub(t.elapsed());
+            if !d.is_zero() {
+                std::thread::sleep(d);
+            }
+        }
+        self.posledna_sledovania = Some(Instant::now());
+    }
+
+    /// Odmietnutý token alebo adresa → klienta zabudnúť (ďalší sa vytvorí z karty). Pri 429 a odstupe klient
+    /// ostáva – pamätá si, dokedy nesmie nič poslať.
+    fn chyba_sledovania(&mut self, e: &lyra_pozrete::Chyba) -> String {
+        use lyra_pozrete::Chyba as C;
+        if matches!(e, C::Token | C::Adresa(_)) || e.stav().is_some_and(|s| s == 401 || s == 403) {
+            self.klient_sledovania = None;
+        }
+        druh_chyby_sledovania(e)
+    }
+
+    /// Moje zoznamy: zoznamy zo služby sledovania (jedna požiadavka pri každom otvorení obrazovky).
+    fn zoznamy(&mut self) {
+        self.tempo_sledovania();
+        let r = self.sledovanie().map(|k| k.zoznamy());
+        let (riadok, u) = match r {
+            Some(Ok(z)) => (
+                format!("S3: Moje zoznamy – zoznamov {}", z.len()),
+                orchidea_tv::s3::UdalostZoznamov::Zoznamy(zoznamy_titulov(z)),
+            ),
+            Some(Err(e)) => (
+                format!("S3: Moje zoznamy – služba sledovania: chyba ({})", self.chyba_sledovania(&e)),
+                orchidea_tv::s3::UdalostZoznamov::Chyba,
+            ),
+            None => (
+                "S3: Moje zoznamy – služba sledovania nie je nastavená (token v zberači na PC)".into(),
+                orchidea_tv::s3::UdalostZoznamov::Chyba,
+            ),
+        };
+        (self.posli)(SpravaS3::Zaznam(riadok));
+        (self.posli)(SpravaS3::Zoznamy(u));
+    }
+
+    /// Moje zoznamy: tituly zoznamu služby sledovania → strana knižnice. Titul, ktorý server S3 má, sa dá
+    /// prehrať; ostatné sú stlmené (nie sú v knižnici) s plagátom z obrázkového servera TMDB. Tituly sú 15 min
+    /// v pamäti (návrat do zoznamu bez požiadavky). Do záznamu len počty.
+    fn polozky_zoznamu(&mut self, zoznam: &str, f: Box<lyra_s3::FilterPoloziek>) {
+        let v_pamati = self
+            .pamat_zoznamov
+            .get(zoznam)
+            .filter(|(t, _)| t.elapsed() < PLATNOST_ZOZNAMU)
+            .map(|(_, p)| p.clone());
+        let polozky = match v_pamati {
+            Some(p) => Ok(p),
+            None => self.nacitaj_zoznam(zoznam),
+        };
+        let u = match polozky {
+            Ok(polozky) => {
+                let v_kniznici = polozky.iter().filter(|p| p.dostupne).count();
+                (self.posli)(SpravaS3::Zaznam(format!(
+                    "S3: Moje zoznamy – titulov {}, v knižnici {v_kniznici}",
+                    polozky.len()
+                )));
+                if self.pamat_zoznamov.len() >= NAJVIAC_ZOZNAMOV_V_PAMATI {
+                    self.pamat_zoznamov.clear();
+                }
+                self.pamat_zoznamov.insert(zoznam.to_string(), (Instant::now(), polozky.clone()));
+                let strana = lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None };
+                orchidea_tv::s3::UdalostKniznice::Strana(f, Box::new(strana))
+            }
+            Err(d) => {
+                (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – zoznam: chyba ({d})")));
+                orchidea_tv::s3::UdalostKniznice::Chyba(f)
+            }
+        };
+        (self.posli)(SpravaS3::Kniznica(u));
+    }
+
+    /// Tituly zoznamu po stranách (`limit=500`, koniec podľa `item_count`) a spárovanie s knižnicou servera S3.
+    fn nacitaj_zoznam(&mut self, zoznam: &str) -> Result<Vec<lyra_s3::SuhrnPolozky>, String> {
+        if self.index_kniznice.as_ref().is_none_or(|(t, _)| t.elapsed() >= PLATNOST_INDEXU) {
+            let i = self.klient().and_then(IndexKniznice::zo_servera);
+            self.index_kniznice = i.map(|i| (Instant::now(), i));
+        }
+        let mut tituly: Vec<lyra_pozrete::Polozka> = Vec::new();
+        loop {
+            self.tempo_sledovania();
+            let strana = lyra_pozrete::Strana {
+                limit: Some(STRANA_ZOZNAMU),
+                offset: u32::try_from(tituly.len()).unwrap_or(u32::MAX),
+                uplne: true,
+            };
+            let Some(k) = self.sledovanie() else {
+                return Err("služba sledovania nie je nastavená".into());
+            };
+            let d = match k.zoznam(zoznam, &strana) {
+                Ok(d) => d,
+                Err(e) => return Err(self.chyba_sledovania(&e)),
+            };
+            let n = d.polozky.len();
+            tituly.extend(d.polozky);
+            let koniec = match d.zoznam.pocet {
+                Some(celkom) => tituly.len() >= celkom as usize,
+                None => n < STRANA_ZOZNAMU as usize,
+            };
+            if koniec || n == 0 || tituly.len() >= NAJVIAC_V_ZOZNAME {
+                break;
+            }
+        }
+        tituly.truncate(NAJVIAC_V_ZOZNAME);
+        let prazdny = IndexKniznice::default();
+        let index = self.index_kniznice.as_ref().map_or(&prazdny, |(_, i)| i);
+        Ok(polozky_zo_zoznamu(zoznam, &tituly, index))
     }
 
     /// Klient z adresy na karte (raz; po zmene adresy, zabudnutí alebo po hodine pri `https://` znova).
@@ -2171,6 +2583,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let volby = self.volby_z_detailu(&polozka, subor, zvuk, titulky);
                 self.plan(polozka, od_zaciatku, volby)
             }
+            PrikazS3::Zoznamy => self.zoznamy(),
+            PrikazS3::PolozkyZoznamu { zoznam, filter } => self.polozky_zoznamu(&zoznam, filter),
             PrikazS3::LaveMenu(b) => {
                 let ok = uloz_lave_menu(b).is_ok();
                 (self.posli)(SpravaS3::Zaznam(format!(
@@ -2718,6 +3132,8 @@ enum ObrazovkaS3 {
     Nastavenia(Box<orchidea_tv::s3::NastaveniaS3>),
     /// R444: prepojenie služby kódom (C) a skupina služby pre nový kód
     Prepojenie(Box<orchidea_tv::s3::ObrazovkaPrepojenia>, String),
+    /// Moje zoznamy (C `ZoznamyS3`) – zoznamy zo služby sledovania
+    Zoznamy(Box<orchidea_tv::s3::ZoznamyS3>),
 }
 
 /// Čo má hostiteľ urobiť po kroku relácie.
@@ -2849,6 +3265,7 @@ impl RelaciaS3 {
             ObrazovkaS3::Detail(d) => Some(d.kresli(v, self.mierka)),
             ObrazovkaS3::Nastavenia(n) => Some(n.kresli(v, self.mierka)),
             ObrazovkaS3::Prepojenie(o, _) => Some(o.kresli(v, self.mierka)),
+            ObrazovkaS3::Zoznamy(z) => Some(z.kresli(v, self.mierka)),
         }
     }
 
@@ -2931,6 +3348,10 @@ impl RelaciaS3 {
                     self.zavri(v);
                 }
             },
+            // Moje zoznamy: titul mimo knižnice servera sa neotvára (stlmený – nie je čo prehrať)
+            A::Otvor(id) if id.starts_with(PREDPONA_MIMO_KNIZNICE) => {
+                v.zaznam.push("S3: Moje zoznamy – titul nie je v knižnici servera".into())
+            }
             A::Otvor(id) => {
                 self.novy_detail = true;
                 v.prikazy.push(PrikazS3::Polozka(id));
@@ -3073,7 +3494,10 @@ impl RelaciaS3 {
             ObrazovkaS3::Kniznica(k) => {
                 k.zabudni_ziadosti();
                 if let Some(f) = k.potrebna_strana() {
-                    if pauza {
+                    if let Some(z) = k.zoznam() {
+                        v.prikazy
+                            .push(PrikazS3::PolozkyZoznamu { zoznam: z.to_string(), filter: Box::new(f) });
+                    } else if pauza {
                         // novšia nahradí staršiu
                         self.hladanie = Some((f, Instant::now() + PAUZA_HLADANIA));
                     } else {
@@ -3155,6 +3579,16 @@ impl RelaciaS3 {
             }
             ObrazovkaS3::Detail(detail) => detail.udalost(orchidea_tv::s3::UdalostDetailuS3::Kluc(k)),
             ObrazovkaS3::Prepojenie(o, _) => o.udalost(orchidea_tv::s3::UdalostPrepojenia::Kluc(k)),
+            ObrazovkaS3::Zoznamy(z) => {
+                let o = z.udalost(orchidea_tv::s3::UdalostZoznamov::Kluc(k));
+                // ◀ na ľavom okraji (nič sa nepohlo) = ľavé menu
+                if s_panelom && k == Kluc::Vlavo && o == orchidea_tv::s3::OdozvaZoznamov::default() {
+                    self.otvor_panel(&mut v);
+                } else {
+                    self.odozva_zoznamov(o, &mut v);
+                }
+                return v;
+            }
         };
         // ◀ na ľavom okraji domova alebo knižnice (obrazovka sa nepohla) = bočný panel
         if s_panelom && k == Kluc::Vlavo && a == orchidea_tv::s3::AkciaS3::Nic {
@@ -3164,6 +3598,36 @@ impl RelaciaS3 {
         self.akcia(a, &mut v);
         self.ziadosti(&mut v, pauza);
         v
+    }
+
+    /// Odozva obrazovky Moje zoznamy → krok a príkazy. Nový zoznam sa nevytvára – služba sledovania je len na
+    /// čítanie (rozhodnutie vlastníka 28. 10.).
+    fn odozva_zoznamov(&mut self, o: orchidea_tv::s3::OdozvaZoznamov, v: &mut VysledokS3) {
+        use orchidea_tv::s3::PrikazZoznamov as P;
+        if o.prekresli.is_some() {
+            v.krok = KrokS3::Kresli;
+        }
+        match o.prikaz {
+            Some(P::Otvor(id)) if !id.is_empty() => {
+                let meno = match &self.obrazovka {
+                    ObrazovkaS3::Zoznamy(z) => {
+                        z.zoznamy().and_then(|x| x.iter().find(|x| x.id == id)).map(|x| x.meno.clone())
+                    }
+                    _ => None,
+                };
+                v.zaznam.push("S3: Moje zoznamy – otvoriť zoznam".into());
+                self.hladanie = None;
+                let k = orchidea_tv::s3::KniznicaS3::zoznamu(self.stupnica, &id, &meno.unwrap_or_default());
+                self.otvor(ObrazovkaS3::Kniznica(Box::new(k)), v);
+                self.ziadosti(v, false);
+            }
+            Some(P::Novy) => v.zaznam.push(
+                "S3: Moje zoznamy – nový zoznam sa nevytvára (služba sledovania len na čítanie)".into(),
+            ),
+            Some(P::Znova) => v.prikazy.push(PrikazS3::Zoznamy),
+            Some(P::Zavriet) => self.akcia(orchidea_tv::s3::AkciaS3::Zavriet, v),
+            Some(P::Otvor(_)) | None => {}
+        }
     }
 
     /// Položka panela pre otvorenú obrazovku.
@@ -3177,13 +3641,14 @@ impl RelaciaS3 {
                 Zalozka::Hladat => P::Hladat,
             },
             ObrazovkaS3::Nastavenia(_) | ObrazovkaS3::Prepojenie(..) => P::Nastavenia,
+            ObrazovkaS3::Zoznamy(_) => P::MojeZoznamy,
             _ => P::Domov,
         }
     }
 
     /// Obrazovka s ľavým menu (domov a knižnica; detail, nastavenia, zadanie adresy a párovanie bez neho).
     fn s_menu(&self) -> bool {
-        matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_))
+        matches!(self.obrazovka, ObrazovkaS3::Domov(_) | ObrazovkaS3::Kniznica(_) | ObrazovkaS3::Zoznamy(_))
     }
 
     /// Ľavý okraj obsahu za menu a aktívna položka menu – po každej zmene obrazovky alebo šírky menu.
@@ -3192,6 +3657,7 @@ impl RelaciaS3 {
         match &mut self.obrazovka {
             ObrazovkaS3::Domov(d) => d.nastav_lavy_okraj(x),
             ObrazovkaS3::Kniznica(k) => k.nastav_lavy_okraj(x),
+            ObrazovkaS3::Zoznamy(z) => z.nastav_lavy_okraj(x),
             _ => return,
         }
         let a = self.aktivna_polozka();
@@ -3242,8 +3708,20 @@ impl RelaciaS3 {
                 self.cakaju_nastavenia = true;
                 v.prikazy.push(PrikazS3::Nastavenia);
             }
-            // klient zoznamov servera (D) ešte nie je – zatiaľ len riadok záznamu
-            P::MojeZoznamy => v.zaznam.push("S3: Moje zoznamy – čaká na klienta zoznamov servera (D)".into()),
+            // vlastník 7. 12.: zoznamy zo služby sledovania (S3 ich len zobrazuje)
+            // (z titulov zoznamu späť na zoznamy v zásobníku; vždy načítať znova – obnova pri otvorení)
+            P::MojeZoznamy => {
+                self.hladanie = None;
+                if let Some(i) = self.spat.iter().position(|o| matches!(o, ObrazovkaS3::Zoznamy(_))) {
+                    self.obrazovka = self.spat.remove(i);
+                    self.spat.truncate(i);
+                    self.okraj_obrazovky();
+                } else if !matches!(self.obrazovka, ObrazovkaS3::Zoznamy(_)) {
+                    let z = orchidea_tv::s3::ZoznamyS3::nova(self.stupnica);
+                    self.otvor(ObrazovkaS3::Zoznamy(Box::new(z)), v);
+                }
+                v.prikazy.push(PrikazS3::Zoznamy);
+            }
         }
     }
 
@@ -3381,6 +3859,12 @@ impl RelaciaS3 {
                     let a = kn.udalost(u);
                     self.akcia(a, &mut v);
                     self.ziadosti(&mut v, false);
+                }
+            }
+            SpravaS3::Zoznamy(u) => {
+                if let ObrazovkaS3::Zoznamy(z) = &mut self.obrazovka {
+                    let o = z.udalost(u);
+                    self.odozva_zoznamov(o, &mut v);
                 }
             }
             // R447: titulky mimo filmu (prehrávač už skončil) – zahodiť
@@ -5327,13 +5811,14 @@ mod skusky {
         r.kluc(Kluc::Hore);
         let v = r.kluc(Kluc::Ok);
         assert!(matches!(r.obrazovka, ObrazovkaS3::Domov(_)) && r.spat.is_empty() && v.prikazy.is_empty());
-        // Moje zoznamy: kým nie je klient zoznamov, len záznam
+        // Moje zoznamy: obrazovka zoznamov a žiadosť vláknu (zoznamy zo služby sledovania)
         r.kluc(Kluc::Ponuka);
         for _ in 0..3 {
             r.kluc(Kluc::Dole);
         }
         let v = r.kluc(Kluc::Ok);
-        assert!(v.zaznam.iter().any(|z| z.contains("Moje zoznamy")), "{:?}", v.zaznam);
+        assert_eq!(v.prikazy, vec![PrikazS3::Zoznamy]);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
         // prepínač ikony / názvy na konci menu → voľba vláknu (uloží ju na kartu pre všetky aplikácie)
         r.kluc(Kluc::Ponuka);
         assert!(r.menu.v_menu());
@@ -5840,5 +6325,287 @@ mod skusky {
         assert!(over_adresu("http://:80").is_err());
         assert!(over_adresu("čšť.sk").is_err());
         assert!(over_adresu(&"a".repeat(300)).is_err());
+    }
+
+    // ---------------------------------------------------------------------- Moje zoznamy (služba sledovania)
+
+    fn titul(druh: lyra_pozrete::DruhMedia, nazov: &str, rok: Option<u32>) -> lyra_pozrete::Polozka {
+        let j = orchidea_media::json::rozober(br#"{"type":"movie","title":"x"}"#).unwrap();
+        let mut p = lyra_pozrete::typy::rozober_polozku(&j).unwrap();
+        p.druh = Some(druh);
+        p.nazov = Some(nazov.into());
+        p.rok = rok;
+        p
+    }
+
+    fn suhrn_s3(id: &str, druh: &str, nazov: &str, rok: Option<u32>) -> lyra_s3::SuhrnPolozky {
+        let rok = rok.map(|r| format!(r#","year":{r}"#)).unwrap_or_default();
+        let t = format!(r#"{{"id":"{id}","kind":"{druh}","title":"{nazov}"{rok}}}"#);
+        lyra_s3::typy::rozober_suhrn(&rozober_json(t.as_bytes()).unwrap()).unwrap()
+    }
+
+    /// Párovanie titulov zoznamu s knižnicou servera: názov bez diakritiky a interpunkcie, rok presne alebo ±1,
+    /// pôvodný názov, druh (film ≠ seriál); bez roku len jednoznačný názov.
+    #[test]
+    fn moje_zoznamy_parovanie_s_kniznicou() {
+        use lyra_pozrete::DruhMedia as M;
+        assert_eq!(kluc_nazvu("  Pelíšky: Návrat!  "), "pelisky navrat");
+        let mut i = IndexKniznice::default();
+        i.pridaj(suhrn_s3("f1", "movie", "Pelíšky", Some(1999)));
+        i.pridaj(suhrn_s3("f2", "movie", "Matrix", Some(1999)));
+        i.pridaj(suhrn_s3("f3", "movie", "Matrix", Some(2021)));
+        i.pridaj(suhrn_s3("s1", "series", "Pelíšky", Some(2005)));
+        i.pridaj(suhrn_s3("s1", "series", "Pelíšky", Some(2005)));
+        let mut povodny = suhrn_s3("f4", "movie", "Vzdušný zámok", Some(2010));
+        povodny.povodny_nazov = Some("Castle in the Air".into());
+        i.pridaj(povodny);
+        let najdi = |t: &lyra_pozrete::Polozka| i.najdi(t).map(|p| p.id.clone());
+        assert_eq!(najdi(&titul(M::Film, "pelisky", Some(1999))).as_deref(), Some("f1"));
+        assert_eq!(najdi(&titul(M::Film, "Pelíšky", Some(1998))).as_deref(), Some("f1"), "rok ±1");
+        assert_eq!(najdi(&titul(M::Film, "Pelíšky", Some(1990))), None);
+        assert_eq!(najdi(&titul(M::Serial, "Pelíšky", Some(2005))).as_deref(), Some("s1"), "seriál nie film");
+        assert_eq!(najdi(&titul(M::Film, "Matrix", Some(2021))).as_deref(), Some("f3"));
+        assert_eq!(najdi(&titul(M::Film, "Matrix", None)), None, "bez roku nejednoznačné");
+        assert_eq!(najdi(&titul(M::Film, "castle in the air", Some(2010))).as_deref(), Some("f4"));
+        let mut t = titul(M::Film, "Hrad vo vzduchu", Some(2010));
+        t.povodny_nazov = Some("Castle in the Air".into());
+        assert_eq!(najdi(&t).as_deref(), Some("f4"), "pôvodný názov titulu");
+        assert_eq!(najdi(&titul(M::Diel, "Pelíšky", Some(2005))), None);
+        assert_eq!(
+            najdi(&titul(M::Serial, "Pelíšky", None)).as_deref(),
+            Some("s1"),
+            "dvakrát tá istá položka"
+        );
+        // titul mimo knižnice: stlmený, id s predponou (neotvára sa), plagát TMDB
+        let mut t = titul(M::Film, "Iný film", Some(2001));
+        t.ids.tmdb = Some(7);
+        t.plagat = Some("/abc.jpg".into());
+        let v = polozky_zo_zoznamu("z1", &[titul(M::Film, "Matrix", Some(1999)), t], &i);
+        assert_eq!(v[0].id, "f2");
+        assert!(
+            !v[1].dostupne && v[1].id == format!("{PREDPONA_MIMO_KNIZNICE}tmdb-movie-7"),
+            "{:?}",
+            v[1].id
+        );
+        assert_eq!(v[1].obrazky.plagat.as_deref(), Some("https://image.tmdb.org/t/p/abc.jpg"));
+        let bez_id = polozky_zo_zoznamu("z1", &[titul(M::Film, "X", None)], &i);
+        assert_eq!(bez_id[0].id, format!("{PREDPONA_MIMO_KNIZNICE}z1-0"));
+    }
+
+    /// Plagáty mimo knižnice len z obrázkového servera TMDB; veľkosť podľa šírky karty.
+    #[test]
+    fn moje_zoznamy_plagaty_tmdb() {
+        let t = "https://image.tmdb.org/t/p";
+        assert_eq!(plagat_tmdb("/abc.jpg").as_deref(), Some("https://image.tmdb.org/t/p/abc.jpg"));
+        assert_eq!(plagat_tmdb("abc.jpg").as_deref(), Some("https://image.tmdb.org/t/p/abc.jpg"));
+        assert_eq!(
+            plagat_tmdb(&format!("{t}/w500/abc.jpg")).as_deref(),
+            Some("https://image.tmdb.org/t/p/abc.jpg")
+        );
+        assert_eq!(
+            plagat_tmdb(&format!("{t}/original/abc.jpg")).as_deref(),
+            Some("https://image.tmdb.org/t/p/abc.jpg")
+        );
+        for zly in [
+            "https://cudzi.example/abc.jpg",
+            "/../x.jpg",
+            "/a/b.jpg",
+            "",
+            "/.jpg",
+            &format!("{t}/xx/abc.jpg"),
+        ] {
+            assert_eq!(plagat_tmdb(zly), None, "{zly}");
+        }
+        let o = "https://image.tmdb.org/t/p/abc.jpg";
+        assert_eq!(adresa_tmdb(o, 120).as_deref(), Some("https://image.tmdb.org/t/p/w154/abc.jpg"));
+        assert_eq!(adresa_tmdb(o, 300).as_deref(), Some("https://image.tmdb.org/t/p/w342/abc.jpg"));
+        assert_eq!(adresa_tmdb(o, 400).as_deref(), Some("https://image.tmdb.org/t/p/w500/abc.jpg"));
+        assert_eq!(adresa_tmdb("/api/v1/images/p1", 300), None, "plagát servera S3 ide cez server");
+    }
+
+    /// Relácia: ľavé menu → Moje zoznamy → zoznamy z vlákna → OK = tituly zoznamu (knižnica so žetónom strany pre
+    /// službu) → Späť na zoznamy; nový zoznam sa nevytvára (len čítanie); ◀ na okraji = menu.
+    #[test]
+    fn relacia_moje_zoznamy() {
+        use orchidea_tv::Kluc;
+        use orchidea_tv::s3::{PolozkaNavigacie as P, UdalostZoznamov, ZoznamTitulov};
+        let st = stupnica();
+        let (mut r, _) = RelaciaS3::nova(st, 1.0);
+        r.otvor(
+            ObrazovkaS3::Kniznica(Box::new(orchidea_tv::s3::KniznicaS3::nova(
+                st,
+                orchidea_tv::s3::Zalozka::Filmy,
+            ))),
+            &mut VysledokS3::nic(),
+        );
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::MojeZoznamy, &mut v);
+        assert_eq!(v.prikazy, vec![PrikazS3::Zoznamy]);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+        assert_eq!(r.aktivna_polozka(), P::MojeZoznamy);
+        let z = vec![
+            ZoznamTitulov {
+                id: "z1".into(), meno: "Na víkend".into(), pocet: Some(2), ..Default::default()
+            },
+            ZoznamTitulov { id: "z2".into(), meno: "Klasika".into(), ..Default::default() },
+        ];
+        assert_eq!(r.sprava(SpravaS3::Zoznamy(UdalostZoznamov::Zoznamy(z))).krok, KrokS3::Kresli);
+        // ◀ na prvej karte = ľavé menu
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        r.kluc(Kluc::Vpravo);
+        assert!(!r.menu.v_menu());
+        let v = r.kluc(Kluc::Ok);
+        let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("tituly zoznamu") };
+        assert_eq!(k.zoznam(), Some("z1"));
+        assert_eq!(r.aktivna_polozka(), P::MojeZoznamy);
+        assert!(
+            matches!(v.prikazy.as_slice(), [PrikazS3::PolozkyZoznamu { zoznam, .. }, ..] if zoznam == "z1"),
+            "{:?}",
+            v.prikazy
+        );
+        // titul mimo knižnice sa neotvára
+        let mut v = VysledokS3::nic();
+        r.akcia(orchidea_tv::s3::AkciaS3::Otvor(format!("{PREDPONA_MIMO_KNIZNICE}tmdb-movie-7")), &mut v);
+        assert!(v.prikazy.is_empty() && v.zaznam.iter().any(|z| z.contains("nie je v knižnici")));
+        // Späť → zoznamy; Moje zoznamy z menu ich načíta znova
+        r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaS3::Zoznamy(_)));
+        let mut v = VysledokS3::nic();
+        r.otvor_z_panela(P::MojeZoznamy, &mut v);
+        assert_eq!(v.prikazy, vec![PrikazS3::Zoznamy]);
+        // chyba služby → OK = znova
+        r.sprava(SpravaS3::Zoznamy(UdalostZoznamov::Chyba));
+        assert_eq!(r.kluc(Kluc::Ok).prikazy, vec![PrikazS3::Zoznamy]);
+        // nový zoznam: nič sa nezapisuje
+        let mut v = VysledokS3::nic();
+        r.odozva_zoznamov(
+            orchidea_tv::s3::OdozvaZoznamov {
+                prikaz: Some(orchidea_tv::s3::PrikazZoznamov::Novy),
+                prekresli: None,
+            },
+            &mut v,
+        );
+        assert!(v.prikazy.is_empty() && v.zaznam.iter().any(|z| z.contains("len na čítanie")));
+    }
+
+    /// Falošná služba sledovania (nikdy skutočná – A 7475778111): zoznamy, tituly zoznamu; čas každej požiadavky.
+    #[derive(Clone, Default)]
+    struct FalosneSledovanie {
+        ziadosti: std::sync::Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
+    }
+
+    impl lyra_pozrete::Prenos for FalosneSledovanie {
+        fn posli(
+            &mut self,
+            metoda: orchidea_siet::http::Metoda,
+            url: &orchidea_siet::http::Url,
+            polia: &[(&str, &str)],
+            _: Option<&[u8]>,
+        ) -> Result<lyra_pozrete::Odpoved, lyra_pozrete::Chyba> {
+            assert!(polia.iter().any(|(k, v)| *k == "Authorization" && *v == "Bearer skuska"));
+            self.ziadosti.lock().unwrap().push((Instant::now(), format!("{metoda:?} {}", url.cesta)));
+            let telo = if url.cesta.starts_with("/api/v1/lists/z1") {
+                r#"{"id":"z1","name":"Na víkend","item_count":2,"items":[
+                    {"type":"movie","movie":{"title":"K","year":2020,"ids":{"tmdb":5}}},
+                    {"type":"movie","movie":{"title":"Iný film","year":2001,"ids":{"tmdb":7},"poster_path":"/abc.jpg"}}]}"#
+            } else if url.cesta.starts_with("/api/v1/lists") {
+                r#"[{"id":"z1","name":"Na víkend","item_count":2},{"id":"z2","name":" ","item_count":0}]"#
+            } else {
+                "{}"
+            };
+            Ok(lyra_pozrete::Odpoved {
+                hlavicka: orchidea_siet::http::Hlavicka {
+                    stav: 200,
+                    dovod: "OK".into(),
+                    polia: vec![("content-type".into(), "application/json".into())],
+                },
+                telo: Box::new(io::Cursor::new(telo.as_bytes().to_vec())),
+            })
+        }
+    }
+
+    /// Vlákno: zoznamy zo služby (len počet do záznamu), tituly zoznamu spárované s knižnicou servera S3, druhé
+    /// otvorenie z pamäte; do služby len GET a najviac 2 požiadavky za sekundu.
+    #[test]
+    fn vlakno_s3_moje_zoznamy() {
+        let d = docasny("moje-zoznamy");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let sl = FalosneSledovanie::default();
+        let ziadosti = sl.ziadosti.clone();
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_so_sledovanim(
+            m,
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(move || {
+                lyra_pozrete::Klient::novy("https://sledovanie.test", Some("skuska"), Box::new(sl.clone()))
+                    .ok()
+            }),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Zoznamy).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – zoznamov 2"));
+        match dalsia() {
+            SpravaS3::Zoznamy(orchidea_tv::s3::UdalostZoznamov::Zoznamy(v)) => {
+                assert_eq!((v[0].id.as_str(), v[0].meno.as_str(), v[0].pocet), ("z1", "Na víkend", Some(2)));
+                assert_eq!(v[1].meno, "z2", "bez mena id");
+            }
+            x => panic!("{x:?}"),
+        }
+        let f = lyra_s3::FilterPoloziek { limit: Some(40), ..Default::default() };
+        let ziadost = || PrikazS3::PolozkyZoznamu { zoznam: "z1".into(), filter: Box::new(f.clone()) };
+        for kolo in 0..2 {
+            tx.send(ziadost()).unwrap();
+            let z = dalsia();
+            assert!(
+                matches!(&z, SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – titulov 2, v knižnici 1"),
+                "kolo {kolo}: {z:?}"
+            );
+            match dalsia() {
+                SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(f2, s)) => {
+                    assert_eq!(*f2, f, "ten istý žetón strany späť");
+                    assert!(s.dalsi_kurzor.is_none());
+                    assert!(s.polozky[0].id == "k1" && s.polozky[0].dostupne, "{:?}", s.polozky[0].id);
+                    let p = &s.polozky[1];
+                    assert!(!p.dostupne && p.id.starts_with(PREDPONA_MIMO_KNIZNICE));
+                    assert_eq!(p.obrazky.plagat.as_deref(), Some("https://image.tmdb.org/t/p/abc.jpg"));
+                }
+                x => panic!("{x:?}"),
+            }
+        }
+        let z = ziadosti.lock().unwrap();
+        assert_eq!(z.len(), 2, "druhé otvorenie z pamäte: {:?}", z.iter().map(|x| &x.1).collect::<Vec<_>>());
+        assert!(z.iter().all(|(_, c)| c.starts_with("Get ")), "len čítanie");
+        assert!(z[1].1.contains("limit=500") && z[1].1.contains("extended=full"), "{}", z[1].1);
+        assert!(
+            z[1].0.duration_since(z[0].0) >= Duration::from_millis(490),
+            "najviac 2 požiadavky za sekundu"
+        );
+        assert!(
+            log.lock().unwrap().iter().any(|x| x.1.starts_with("/api/v1/items?") && x.1.contains("movie"))
+        );
+        let _ = fs::remove_dir_all(d);
     }
 }

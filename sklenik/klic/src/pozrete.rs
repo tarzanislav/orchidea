@@ -721,6 +721,30 @@ pub fn klient_siete(adresa: &str, token: &str) -> Result<Klient, Chyba> {
     Klient::novy(adresa, Some(token), Box::new(prenos))
 }
 
+/// F (7. 12. – Moje zoznamy, vlastník: zoznamy sú zo služby sledovania): klient **len na čítanie** zoznamov
+/// s nastavením z karty `SLEDOVANIE/` (to isté, čo prenesie zberač z PC – adresa a token nikde inde). Bez nastavenia
+/// alebo karty `None`. Texty v češtine (`cs-CZ` – slovenčinu služba nemá).
+pub fn klient_na_citanie() -> Option<Klient> {
+    let disk = crate::s3::disk_karty()?;
+    let o = OddielKarty::spustacieho_disku(&disk).ok()?;
+    let n = nastavenie_na_karte(&KartaSledovania(o)).ok()??;
+    let (adresa, token) = n.sluzba()?;
+    let mut k = klient_siete(adresa, token).ok()?;
+    k.jazyk = Some("cs-CZ".into());
+    k.najviac_bajtov = NAJVIAC_BAJTOV_ZOZNAMOV;
+    k.najviac_opakovani = OPAKOVANI_ZOZNAMOV;
+    k.najdlhsie_cakanie = NAJDLHSIE_CAKANIE_ZOZNAMOV;
+    Some(k)
+}
+
+/// Odpoveď služby pri zoznamoch najviac 4 MiB (A 7475778111).
+const NAJVIAC_BAJTOV_ZOZNAMOV: usize = 4 << 20;
+/// Opakovania po 429 (najviac 4) a 503 (5xx najviac 2) – klient ich počíta spolu, preto 2: spĺňa obe hranice.
+/// Ostatné 5xx sa neopakujú; chyba siete raz (len čítanie).
+const OPAKOVANI_ZOZNAMOV: u32 = 2;
+/// Dlhší odstup (`Retry-After`) klient nečaká – vlákno servera médií by stálo; skúsi sa pri ďalšom otvorení.
+const NAJDLHSIE_CAKANIE_ZOZNAMOV: Duration = Duration::from_secs(10);
+
 /// Hlásič – rozhranie pre hostiteľa prehrávača. Nikdy neblokuje (kanál do vlákna `sledovanie`).
 #[derive(Debug, Clone)]
 pub struct Hlasic(mpsc::Sender<Prikaz>);
