@@ -12,9 +12,11 @@
 //! farby a prenosová krivka – sRGB, Display P3, BT.2020, ProPhoto, lineárne …): posun po Planckovej krivke (bod pri
 //! teplote zdroja 2500–20 000 K → bod pri 6504 K, Bradford, `farba::teplota::planckova_krivka`), definovaný okolo D65
 //! a do priestoru s inou bielou prenesený adaptáciou Bradford tam aj späť. Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom
-//! Obnoviť). [H] Súbor s profilom ICC (alebo bez opisu farby) sa upraví, akoby bol v sRGB.
+//! Obnoviť). Súbor s profilom ICC RGB: s maticou a krivkami v lineárnom priestore profilu, s tabuľkami cez spojovací
+//! priestor XYZ D50 (relatívny kolorimetrický zámer); bez opisu farby (alebo profil bez spätného smeru) ako sRGB.
 
 use crate::{nahlady, zmensenie};
+use orchidea_farba::matica::M3;
 use orchidea_formaty::jpeg::bezstratovo::{self, Transformacia, Vyrez};
 use orchidea_formaty::obraz::{Limity, Obraz, Vzorky};
 use orchidea_formaty::{Format, jpeg};
@@ -314,10 +316,10 @@ pub fn matica_teploty(poloha: f32) -> Option<[[f64; 3]; 3]> {
     matica_teploty_v(&orchidea_farba::primarne::SRGB, poloha)
 }
 
-/// Matica teploty v lineárnom RGB priestoru `p`: posun po Planckovej krivke – adaptácia Bradford z bodu krivky pri
-/// teplote zdroja na bod krivky pri 6504 K (v strede bez zmeny, bez skoku odtieňa), definovaný okolo D65; v priestore
-/// s inou bielou cez adaptáciu Bradford biela priestoru → D65 a späť.
-pub fn matica_teploty_v(p: &orchidea_farba::Primarne, poloha: f32) -> Option<[[f64; 3]; 3]> {
+/// Matica teploty v CIE XYZ pri bielej `biely`: posun po Planckovej krivke – adaptácia Bradford z bodu krivky pri
+/// teplote zdroja na bod krivky pri 6504 K (v strede bez zmeny, bez skoku odtieňa), definovaný okolo D65; pri inej
+/// bielej cez adaptáciu Bradford biela → D65 a späť.
+fn matica_teploty_xyz(biely: orchidea_farba::primarne::Xy, poloha: f32) -> Option<M3> {
     use orchidea_farba::matica::nasob;
     use orchidea_farba::primarne::{Adaptacia, D65, adaptacia, xy_na_xyz};
     use orchidea_farba::teplota::planckova_krivka;
@@ -326,20 +328,60 @@ pub fn matica_teploty_v(p: &orchidea_farba::Primarne, poloha: f32) -> Option<[[f
     }
     let (zdroj, stred) = (planckova_krivka(teplota_zdroja(poloha))?, planckova_krivka(6504.0)?);
     let posun = adaptacia(xy_na_xyz(zdroj), xy_na_xyz(stred), Adaptacia::Bradford);
-    let do_d65 = adaptacia(xy_na_xyz(p.biely), xy_na_xyz(D65), Adaptacia::Bradford);
-    let z_d65 = adaptacia(xy_na_xyz(D65), xy_na_xyz(p.biely), Adaptacia::Bradford);
-    let xyz = nasob(&z_d65, &nasob(&posun, &do_d65));
+    let do_d65 = adaptacia(xy_na_xyz(biely), xy_na_xyz(D65), Adaptacia::Bradford);
+    let z_d65 = adaptacia(xy_na_xyz(D65), xy_na_xyz(biely), Adaptacia::Bradford);
+    Some(nasob(&z_d65, &nasob(&posun, &do_d65)))
+}
+
+/// Matica teploty v lineárnom RGB priestoru `p` (posun v XYZ pri bielej priestoru, `matica_teploty_xyz`).
+pub fn matica_teploty_v(p: &orchidea_farba::Primarne, poloha: f32) -> Option<M3> {
+    use orchidea_farba::matica::nasob;
+    let xyz = matica_teploty_xyz(p.biely, poloha)?;
     Some(nasob(&p.z_xyz(), &nasob(&xyz, &p.na_xyz())))
 }
 
-/// Základné farby a prenosová krivka obrazu pre teplotu (bez opisu farby a pri profile ICC sRGB, plávajúce lineárne).
-fn priestor_teploty(o: &Obraz) -> (orchidea_farba::Primarne, orchidea_farba::Prenos) {
+/// Ako sa teplota počíta pre daný obraz.
+enum CestaTeploty {
+    /// Matica v lineárnom priestore zariadenia a prenosové krivky kanálov (zabudované priestory, profil ICC
+    /// s maticou a krivkami).
+    Matica { m: M3, krivky: [orchidea_farba::Prenos; 3] },
+    /// Profil ICC s tabuľkami: zariadenie → XYZ D50 (spojovací priestor profilu) → matica → späť do zariadenia.
+    Pcs { profil: std::sync::Arc<orchidea_farba::Profil>, m: M3 },
+}
+
+/// Cesta teploty podľa farebného priestoru súboru (`formaty::priestor`): základné farby a krivka; profil ICC RGB
+/// s oboma smermi pri relatívnom kolorimetrickom zámere – posun v spojovacom priestore (biela D50, prenesená
+/// Bradfordom ako pri priestoroch s bielou D50); bez opisu farby (alebo profil bez spätného smeru) sRGB, plávajúce
+/// vzorky lineárne.
+fn cesta_teploty(o: &Obraz, poloha: f32) -> Option<CestaTeploty> {
+    use orchidea_farba::matica::{inverzna, nasob};
+    use orchidea_farba::primarne::{D50, SRGB};
+    use orchidea_farba::{Prenos, Priestor, Zamer};
+    let rel = Zamer::RelativnyKolorimetricky;
+    let rovnake = |p: Prenos| [p.clone(), p.clone(), p];
     match orchidea_formaty::priestor::priestor(o) {
-        Some(orchidea_farba::Priestor::Rgb { primarne, prenos }) => (primarne, prenos),
-        _ if matches!(o.vzorky, Vzorky::F32(_)) => {
-            (orchidea_farba::primarne::SRGB, orchidea_farba::Prenos::Linearny)
+        Some(Priestor::Rgb { primarne, prenos }) => {
+            Some(CestaTeploty::Matica { m: matica_teploty_v(&primarne, poloha)?, krivky: rovnake(prenos) })
         }
-        _ => (orchidea_farba::primarne::SRGB, orchidea_farba::Prenos::Srgb),
+        Some(Priestor::Icc(p)) if p.kanalov() == 3 && p.ma_do_pcs(rel) && p.ma_z_pcs(rel) => {
+            let t = matica_teploty_xyz(D50, poloha)?;
+            let bez_tabuliek = !p.ma_tabulku_do_pcs(rel) && !p.ma_tabulku_z_pcs(rel);
+            if bez_tabuliek
+                && let (Some(mm), Some(k)) = (p.matica(), p.krivky())
+                && let (Some(inv), Ok([r, g, b])) = (inverzna(&mm), <[_; 3]>::try_from(k))
+            {
+                let krivky = [Prenos::Krivka(r), Prenos::Krivka(g), Prenos::Krivka(b)];
+                return Some(CestaTeploty::Matica { m: nasob(&inv, &nasob(&t, &mm)), krivky });
+            }
+            Some(CestaTeploty::Pcs { profil: p, m: t })
+        }
+        _ if matches!(o.vzorky, Vzorky::F32(_)) => Some(CestaTeploty::Matica {
+            m: matica_teploty_v(&SRGB, poloha)?,
+            krivky: rovnake(Prenos::Linearny),
+        }),
+        _ => {
+            Some(CestaTeploty::Matica { m: matica_teploty_v(&SRGB, poloha)?, krivky: rovnake(Prenos::Srgb) })
+        }
     }
 }
 
@@ -350,8 +392,25 @@ pub fn teplota(o: &Obraz, poloha: f32) -> Obraz {
     if k < 3 {
         return r;
     }
-    let (zakladne, srgb) = priestor_teploty(o);
-    let Some(m) = matica_teploty_v(&zakladne, poloha) else { return r };
+    match cesta_teploty(o, poloha) {
+        None => {}
+        Some(CestaTeploty::Matica { m, krivky }) => teplota_maticou(&mut r, k, &m, &krivky),
+        Some(CestaTeploty::Pcs { profil, m }) => {
+            if !teplota_cez_pcs(&mut r, k, profil, &m)
+                && let Some(m) = matica_teploty(poloha)
+            {
+                // prevod sa nedal zostaviť – ako sRGB
+                let s = orchidea_farba::Prenos::Srgb;
+                teplota_maticou(&mut r, k, &m, &[s.clone(), s.clone(), s]);
+            }
+        }
+    }
+    r
+}
+
+/// Teplota maticou v lineárnom priestore zariadenia s prenosovou krivkou každého kanála.
+fn teplota_maticou(r: &mut Obraz, k: usize, m: &M3, krivky: &[orchidea_farba::Prenos; 3]) {
+    use orchidea_farba::Prenos;
     let nasob = |c: [f64; 3]| -> [f64; 3] {
         [
             m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2],
@@ -361,36 +420,78 @@ pub fn teplota(o: &Obraz, poloha: f32) -> Obraz {
     };
     match &mut r.vzorky {
         Vzorky::U8(d) => {
-            let lin: Vec<f64> = (0..256).map(|i| srgb.do_linearneho(i as f64 / 255.0)).collect();
+            let lin: Vec<Vec<f64>> = krivky
+                .iter()
+                .map(|p| (0..256).map(|i| p.do_linearneho(i as f64 / 255.0)).collect())
+                .collect();
             for p in d.chunks_exact_mut(k) {
-                let c = nasob([lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]]);
+                let c = nasob([lin[0][p[0] as usize], lin[1][p[1] as usize], lin[2][p[2] as usize]]);
                 for i in 0..3 {
-                    p[i] = (srgb.z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8;
+                    p[i] = (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8;
                 }
             }
         }
         Vzorky::U16(d) => {
             for p in d.chunks_exact_mut(k) {
-                let l = |v: u16| srgb.do_linearneho(v as f64 / 65535.0);
-                let c = nasob([l(p[0]), l(p[1]), l(p[2])]);
+                let c = nasob([0, 1, 2].map(|i| krivky[i].do_linearneho(p[i] as f64 / 65535.0)));
                 for i in 0..3 {
-                    p[i] = (srgb.z_linearneho(c[i].clamp(0.0, 1.0)) * 65535.0).round() as u16;
+                    p[i] = (krivky[i].z_linearneho(c[i].clamp(0.0, 1.0)) * 65535.0).round() as u16;
                 }
             }
         }
         Vzorky::F32(d) => {
             // plávajúce hodnoty (HDR, OpenEXR) zvyčajne lineárne – bez orezania; s krivkou dekódovať a zakódovať
-            let linearne = srgb == orchidea_farba::Prenos::Linearny;
+            let lin = [0, 1, 2].map(|i| krivky[i] == Prenos::Linearny);
             for p in d.chunks_exact_mut(k) {
-                let l = |v: f32| if linearne { v as f64 } else { srgb.do_linearneho(v.max(0.0) as f64) };
-                let c = nasob([l(p[0]), l(p[1]), l(p[2])]);
+                let c = nasob([0, 1, 2].map(|i| {
+                    if lin[i] { p[i] as f64 } else { krivky[i].do_linearneho(p[i].max(0.0) as f64) }
+                }));
                 for i in 0..3 {
-                    p[i] = if linearne { c[i] as f32 } else { srgb.z_linearneho(c[i].max(0.0)) as f32 };
+                    p[i] = if lin[i] { c[i] as f32 } else { krivky[i].z_linearneho(c[i].max(0.0)) as f32 };
                 }
             }
         }
     }
-    r
+}
+
+/// Teplota cez spojovací priestor profilu ICC (relatívny kolorimetrický zámer): zariadenie → XYZ D50 → matica →
+/// späť; `false`, keď sa prevod nedá zostaviť (obraz sa nezmení).
+fn teplota_cez_pcs(r: &mut Obraz, k: usize, profil: std::sync::Arc<orchidea_farba::Profil>, m: &M3) -> bool {
+    use orchidea_farba::{Prevod, Priestor, Zamer};
+    let rel = Zamer::RelativnyKolorimetricky;
+    let icc = Priestor::Icc(profil);
+    let (Ok(tam), Ok(spat)) =
+        (Prevod::novy(&icc, &Priestor::XyzD50, rel), Prevod::novy(&Priestor::XyzD50, &icc, rel))
+    else {
+        return false;
+    };
+    let vstup: Vec<f32> = match &r.vzorky {
+        Vzorky::U8(d) => d.iter().map(|&v| v as f32 / 255.0).collect(),
+        Vzorky::U16(d) => d.iter().map(|&v| v as f32 / 65535.0).collect(),
+        Vzorky::F32(d) => d.clone(),
+    };
+    let Ok(mut xyz) = tam.preved_f32(&vstup, k, k) else { return false };
+    for p in xyz.chunks_exact_mut(k) {
+        let c = [p[0] as f64, p[1] as f64, p[2] as f64];
+        for i in 0..3 {
+            p[i] = (m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]) as f32;
+        }
+    }
+    let Ok(von) = spat.preved_f32(&xyz, k, k) else { return false };
+    match &mut r.vzorky {
+        Vzorky::U8(d) => {
+            for (v, n) in d.iter_mut().zip(&von) {
+                *v = (n.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+        Vzorky::U16(d) => {
+            for (v, n) in d.iter_mut().zip(&von) {
+                *v = (n.clamp(0.0, 1.0) * 65535.0).round() as u16;
+            }
+        }
+        Vzorky::F32(d) => d.copy_from_slice(&von),
+    }
+    true
 }
 
 /// Sýtosť celého obrazu (sivé obrazy ostanú; alfa sa nemení).
@@ -653,6 +754,44 @@ mod skusky {
         h.pridaj(Uprava::ObnovSvetlo);
         assert_eq!(h.teplota(), 0.0);
         assert!(h.ucinne().is_empty());
+    }
+
+    /// Teplota pri fotke s profilom ICC: profil sRGB (matica a krivky) ako fotka označená sRGB, profil Display P3 ako
+    /// cICP Display P3 (v oboch do 1/255); cesta cez spojovací priestor (profily s tabuľkami) dá to isté ako maticou.
+    #[test]
+    fn teplota_pri_profile_icc() {
+        use orchidea_farba::icc::zapis_rgb;
+        use orchidea_farba::primarne::{D50, DISPLAY_P3, SRGB};
+        use orchidea_farba::{Prenos, Profil};
+        use orchidea_formaty::obraz::{Cicp, Model};
+        let body: Vec<u8> =
+            (0..343u32).flat_map(|i| [i % 7, i / 7 % 7, i / 49].map(|v| (v * 42) as u8)).collect();
+        let zaklad = Obraz::novy(343, 1, Model::Rgb, false, Vzorky::U8(body)).unwrap();
+        let rozdiel = |a: &Obraz, b: &Obraz| -> i32 {
+            let (Vzorky::U8(x), Vzorky::U8(y)) = (&a.vzorky, &b.vzorky) else { panic!() };
+            x.iter().zip(y).map(|(&p, &q)| (p as i32 - q as i32).abs()).max().unwrap()
+        };
+        let mut srgb = zaklad.clone();
+        srgb.farba.srgb = Some(0);
+        let mut icc = zaklad.clone();
+        icc.farba.icc = Some(zapis_rgb(&SRGB, &Prenos::Srgb, "sRGB"));
+        let mut p3_cicp = zaklad.clone();
+        p3_cicp.farba.cicp = Some(Cicp { zakladne: 12, prenos: 13, matica: 0, plny_rozsah: true });
+        let mut p3_icc = zaklad.clone();
+        p3_icc.farba.icc = Some(zapis_rgb(&DISPLAY_P3, &Prenos::Srgb, "Display P3"));
+        for poloha in [-1.0, -0.4, 0.6, 1.0] {
+            let a = teplota(&srgb, poloha);
+            assert!(rozdiel(&a, &zaklad) > 10, "poloha {poloha}: niečo sa zmení");
+            assert!(rozdiel(&a, &teplota(&icc, poloha)) <= 1, "poloha {poloha}: profil sRGB");
+            let p3 = teplota(&p3_icc, poloha);
+            assert!(rozdiel(&teplota(&p3_cicp, poloha), &p3) <= 1, "poloha {poloha}: profil Display P3");
+            assert!(rozdiel(&a, &p3) > 1, "poloha {poloha}: priestor súboru sa použije");
+        }
+        assert!(matches!(cesta_teploty(&icc, 0.6), Some(CestaTeploty::Matica { .. })), "profil s maticou");
+        let profil = std::sync::Arc::new(Profil::citaj(p3_icc.farba.icc.as_ref().unwrap()).unwrap());
+        let mut cez_pcs = p3_icc.clone();
+        assert!(teplota_cez_pcs(&mut cez_pcs, 3, profil, &matica_teploty_xyz(D50, -0.7).unwrap()));
+        assert!(rozdiel(&cez_pcs, &teplota(&p3_icc, -0.7)) <= 1, "cez spojovací priestor ako maticou");
     }
 
     /// Posuvníky Svetla: súhrn, ťahanie ako jeden krok, Obnoviť presne (bodové úpravy pred ním sa nepoužijú).
