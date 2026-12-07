@@ -2358,7 +2358,8 @@ fn relacia_doplnkov(
     use crate::doplnky_tv::{KrokDoplnkov, RelaciaDoplnkov};
     // H27: meno obrazovky v riadku merania odozvy „TV vstup (Doplnky): kláves → obraz …“
     o.meno = "Doplnky";
-    let (mut r, prikazy) = RelaciaDoplnkov::nova(st, o.mierka, v.jazyk);
+    // H53: ľavé menu Doplnkov – voľba ikony / názvy spoločná s S3 a IPTV (karta `DOMOV/MENU`)
+    let (mut r, prikazy) = RelaciaDoplnkov::nova(st, o.mierka, v.jazyk, crate::s3::lave_menu_rozbalene());
     for p in prikazy {
         let _ = vlakno.send(p);
     }
@@ -2418,6 +2419,8 @@ fn relacia_doplnkov(
         };
         // H42: viac krokov (plagáty) – kreslí sa raz, po všetkých
         let mut kresli = false;
+        // H53: len ľavé menu (pohyb v ňom) – pás menu na uloženom obsahu
+        let mut kresli_menu = false;
         for krok in kroky {
             for z in &krok.zaznam {
                 println!("TV {z}");
@@ -2428,6 +2431,7 @@ fn relacia_doplnkov(
             match krok.krok {
                 KrokDoplnkov::Nic => {}
                 KrokDoplnkov::Kresli => kresli = true,
+                KrokDoplnkov::KresliMenu => kresli_menu = true,
                 KrokDoplnkov::Zavriet => {
                     println!("TV Doplnky: zatvorené");
                     return Ok((o, false));
@@ -2489,10 +2493,23 @@ fn relacia_doplnkov(
                         o.prenes(&k);
                     }
                     kresli = false;
+                    kresli_menu = false;
                 }
             }
         }
-        if kresli && let Some(k) = r.kresli(v) {
+        // H53: pohyb v ľavom menu – len pás menu na uloženom obsahu (meranie „TV vstup (Doplnky, menu)“); prvé
+        // zameranie menu a všetko ostatné celá obrazovka
+        if kresli_menu
+            && !kresli
+            && let Some((p, x0, y0)) = r.kresli_menu(v)
+        {
+            o.meno = "Doplnky, menu";
+            o.prenes_body(p, x0, y0);
+            kresli_menu = false;
+        }
+        if (kresli || kresli_menu)
+            && let Some(k) = r.kresli(v)
+        {
             o.meno = "Doplnky";
             o.prenes(&k);
         }
