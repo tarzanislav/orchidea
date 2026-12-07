@@ -2,9 +2,15 @@
 //! [`Prenos`] – na krabičke a počítači [`PrenosSiete`] (vlastné HTTP/1.1 a TLS 1.3 z `orchidea-siet`), v skúškach
 //! pamäťový prenos bez siete. Rovnaký vzor ako klient S3 (`lyra-s3`) a sledovania pozretého (`lyra-pozrete`).
 //!
-//! **Chladne:** jedna požiadavka = jedno spojenie (`Connection: close`), nič nebeží na pozadí, nič sa neopakuje
-//! samo; presmerovania (301, 302, 303, 307, 308) najviac 5, nikdy z `https://` na `http://`
-//! ([`orchidea_siet::http::Url::spoj`]). Každé telo má limit ([`Limity`]).
+//! **Chladne:** nič nebeží na pozadí, nič sa neopakuje samo; presmerovania (301, 302, 303, 307, 308) najviac 5,
+//! nikdy z `https://` na `http://` ([`orchidea_siet::http::Url::spoj`]). Každé telo má limit ([`Limity`]).
+//!
+//! **H59 – trvalé spojenia:** [`PrenosSiete`] posiela požiadavky cez bazén spojení procesu
+//! (`orchidea_siet::bazen`, RFC 9112 9.3) – účet, kategórie, zoznamy a krátky program Xtream, M3U aj XMLTV idú na
+//! ten istý server bez nového TCP a výmeny TLS. Veľké telo (M3U, XMLTV) ide prúdom ako doteraz; spojenie sa vráti
+//! až po dočítaní. Krátke telo (do 64 KiB – presmerovanie, chyba, kategórie) sa prečíta hneď, aby spojenie
+//! ostalo, aj keď ho klient zahodí neprečítané.
+//! Počty spojení: [`Klient::spojenia`] (len čísla).
 
 use std::io::{self, Read};
 use std::net::IpAddr;
@@ -12,6 +18,7 @@ use std::time::Duration;
 
 use orchidea_media::m3u::{self, DruhZoznamu, Stanica, ZoznamStanic};
 use orchidea_media::xtream::{self as mx, KategoriaXtream, PrihlasenieXtream, StanicaXtream, UcetXtream};
+use orchidea_siet::bazen::{self, Bazen};
 use orchidea_siet::http::{self, Hlavicka, Url};
 use orchidea_siet::tls::Overovac;
 
@@ -61,13 +68,24 @@ pub trait Prenos {
     /// Pošle požiadavku a vráti odpoveď (aj chybový stav a presmerovanie – rozhodne klient). Chyba siete je
     /// [`Chyba::Siet`] alebo [`Chyba::Adresa`] **bez hesla** ([`Chyba::zo_siete`]).
     fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba>;
+
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného volania – len čísla; prenos bez bazéna
+    /// (skúšky, bez siete) `(0, 0)`.
+    fn spojenia(&mut self) -> (usize, usize) {
+        (0, 0)
+    }
 }
 
 /// Preklad mena servera na adresy.
 pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + Send>;
 
+/// H59: najväčšie telo odpovede, ktoré sa prečíta hneď do pamäte (spojenie ostane v bazéne, aj keď ho klient
+/// nečíta); dlhšie ide prúdom.
+const KRATKE_TELO: u64 = 64 << 10;
+
 /// Prenos cez sieť: vlastné HTTP/1.1 (`orchidea_siet::http`) a pri `https://` TLS 1.3 s overením servera. Mená
-/// prekladá systém ([`http::preloz_systemom`]) alebo prekladač volajúceho (KLÍČ – vlastné DNS).
+/// prekladá systém ([`http::preloz_systemom`]) alebo prekladač volajúceho (KLÍČ – vlastné DNS). H59: spojenia
+/// z bazéna procesu (`orchidea_siet::bazen::spolocny`) – preklad mena a výmena TLS len pri novom spojení.
 pub struct PrenosSiete {
     /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
     pub cakanie: Duration,
@@ -75,6 +93,10 @@ pub struct PrenosSiete {
     pub necinnost: Duration,
     overenie: Option<Box<dyn Overovac + Send + Sync>>,
     preloz: Prekladac,
+    /// H59: bazén trvalých spojení (predvolený spoločný bazén procesu)
+    bazen: &'static Bazen,
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného [`Prenos::spojenia`]
+    spojenia: (usize, usize),
 }
 
 impl std::fmt::Debug for PrenosSiete {
@@ -98,6 +120,8 @@ impl PrenosSiete {
             necinnost: Duration::from_secs(30),
             overenie,
             preloz: Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie)),
+            bazen: bazen::spolocny(),
+            spojenia: (0, 0),
         }
     }
 
@@ -105,6 +129,11 @@ impl PrenosSiete {
     pub fn s_prekladom(mut self, preloz: Prekladac) -> PrenosSiete {
         self.preloz = preloz;
         self
+    }
+
+    /// H59: iný bazén spojení (skúšky – vlastné počty; `Bazen::novy(0, 0, …)` = vždy nové spojenie).
+    pub fn s_bazenom(self, bazen: &'static Bazen) -> PrenosSiete {
+        PrenosSiete { bazen, ..self }
     }
 
     /// Nové overenie servera (napr. s novým časom zo siete).
@@ -121,9 +150,23 @@ impl Prenos for PrenosSiete {
             presmerovani: 0,
             overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
         };
-        let prud = http::otvor(url, &mut *self.preloz, &n).map_err(Chyba::zo_siete)?;
-        let o = http::ziadaj(prud, url, polia).map_err(Chyba::zo_siete)?;
-        Ok(Odpoved { hlavicka: o.hlavicka, telo: Box::new(o.telo) })
+        // H59: GET z bazéna (živé nečinné spojenie, inak nové; po zavretom raz znova na novom)
+        let o = bazen::ziadaj(self.bazen, http::Metoda::Get, url, polia, None, &mut *self.preloz, &n)
+            .map_err(|z| Chyba::zo_siete(z.chyba))?;
+        if o.znova {
+            self.spojenia.1 += 1;
+        } else {
+            self.spojenia.0 += 1;
+        }
+        // krátke telo hneď do pamäte – spojenie sa vráti, aj keď klient odpoveď (presmerovanie, chybu) zahodí
+        // neprečítanú; dlhé (M3U, XMLTV) ide prúdom a spojenie sa vráti až po dočítaní
+        let telo =
+            o.telo.kratke_do_pamate(KRATKE_TELO).map_err(|e| Chyba::zo_siete(http::Chyba::Spojenie(e)))?;
+        Ok(Odpoved { hlavicka: o.hlavicka, telo })
+    }
+
+    fn spojenia(&mut self) -> (usize, usize) {
+        std::mem::take(&mut self.spojenia)
     }
 }
 
@@ -174,6 +217,11 @@ impl Klient {
     /// Klient cez sieť ([`PrenosSiete`]).
     pub fn cez_siet(overenie: Option<Box<dyn Overovac + Send + Sync>>) -> Klient {
         Klient::novy(Box::new(PrenosSiete::novy(overenie)))
+    }
+
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného volania ([`Prenos::spojenia`]).
+    pub fn spojenia(&mut self) -> (usize, usize) {
+        self.prenos.spojenia()
     }
 
     /// GET s presmerovaniami; vráti úspešnú odpoveď (2xx) a adresu, z ktorej prišla. Chybový stav → [`Chyba::Stav`].

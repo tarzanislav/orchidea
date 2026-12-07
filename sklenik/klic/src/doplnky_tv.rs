@@ -35,6 +35,10 @@
 //!   katalógy, na nich Domov KLÍČA. Načítané strany katalógov sa pamätajú – prepnutie časti bez siete. Pohyb v menu
 //!   prekreslí len pás menu na uloženom obsahu ([`RelaciaDoplnkov::kresli_menu`]); zoznam prúdov je bez menu (ako
 //!   detail S3).
+//! - **H59 – trvalé spojenia:** prenos doplnkov ide cez bazén spojení procesu (`orchidea_siet::bazen`) – strany
+//!   katalógov, hľadanie, podrobnosti a prúdy z toho istého doplnku bez nového TCP a výmeny TLS. Keď vláknu
+//!   dôjdu príkazy, jeden riadok „doplnky: prehľad – strany katalógov N, chýb M, spojenia nové X, znova Y“;
+//!   riadky hľadania a prúdov končia tiež „spojenia nové X, znova Y“ (len čísla).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -532,6 +536,8 @@ struct VlaknoDoplnkov {
     dorucenie: Option<crate::plagaty::Dorucenie>,
     /// H53: zápis voľby ľavého menu na kartu (`None` = nezapisuje sa)
     uloz_menu: Option<UlozenieMenu>,
+    /// H59: strany katalógov od poslednej prázdnej fronty príkazov – strán, chýb, spojenia (nové, znova)
+    davka: (usize, usize, (usize, usize)),
 }
 
 /// H42: kľúč plagátu pre službu plagátov – verzia, výsledky, riadok a id karty (id posledné, môže mať čokoľvek).
@@ -574,12 +580,35 @@ impl VlaknoDoplnkov {
             prenos: None,
             dorucenie: None,
             uloz_menu: None,
+            davka: (0, 0, (0, 0)),
         }
     }
 
     fn slucka(&mut self, rx: &Receiver<PrikazVlakna>) {
         while let Ok(p) = rx.recv() {
             self.prikaz(p);
+            // H59: čo už čaká, hneď; pri prázdnej fronte jeden súhrnný riadok strán katalógov (spojenia)
+            while let Ok(p) = rx.try_recv() {
+                self.prikaz(p);
+            }
+            self.suhrn_davky();
+        }
+    }
+
+    /// H59: odpovede na (novom, znovu použitom) spojení klienta od posledného volania.
+    fn spojenia(&mut self) -> (usize, usize) {
+        self.klient.as_mut().map_or((0, 0), |k| k.t.spojenia())
+    }
+
+    /// H59: súhrn strán katalógov dávky (prehľad, žánre, ďalšie strany) – len čísla; prenos bez počítadiel
+    /// (skúšky) riadok nemá.
+    fn suhrn_davky(&mut self) {
+        let (stran, chyb, spojenia) = std::mem::take(&mut self.davka);
+        if stran > 0 && spojenia.0 + spojenia.1 > 0 {
+            self.zaznam(format!(
+                "doplnky: prehľad – strany katalógov {stran}, chýb {chyb}{}",
+                crate::doplnky::text_spojeni(spojenia)
+            ));
         }
     }
 
@@ -825,7 +854,12 @@ impl VlaknoDoplnkov {
         zk.zanre = ziadost.zaner.iter().cloned().collect();
         zk.preskoc = (ziadost.od > 0).then_some(ziadost.od as u64);
         let https = d.adresa().zabezpecena();
+        let _ = self.spojenia();
         let v = self.klient(https).map_err(|_| None).and_then(|kl| kl.katalog(d, &zk).map_err(Some));
+        let spojenia = self.spojenia();
+        self.davka.0 += 1;
+        self.davka.1 += usize::from(v.is_err());
+        self.davka.2 = (self.davka.2.0 + spojenia.0, self.davka.2.1 + spojenia.1);
         let koniec = v.as_ref().map_or(true, |s| zk.dalsia(k, s).is_none());
         let meno = d.manifest.nazov.clone();
         self.z = z;
@@ -867,7 +901,9 @@ impl VlaknoDoplnkov {
         self.vysledky.clear();
         let https = crate::doplnky::potrebuje_https(&self.z);
         let z = std::mem::replace(&mut self.z, Zbierka::nova());
+        let _ = self.spojenia();
         let v = self.klient(https).map(|k| k.hladaj(&z, text, None));
+        let spojenia = self.spojenia();
         self.z = z;
         let mut riadky = Vec::new();
         match v {
@@ -903,7 +939,12 @@ impl VlaknoDoplnkov {
                     }
                     riadky.push((riadok, karty));
                 }
-                self.zaznam(format!("doplnky: hľadanie – riadkov {}, chýb {}", riadky.len(), v.chyby.len()));
+                self.zaznam(format!(
+                    "doplnky: hľadanie – riadkov {}, chýb {}{}",
+                    riadky.len(),
+                    v.chyby.len(),
+                    crate::doplnky::text_spojeni(spojenia)
+                ));
             }
             Err(e) => self.zaznam(format!("doplnky: hľadanie – {e}")),
         }
@@ -1002,6 +1043,8 @@ impl VlaknoDoplnkov {
         match pouzity.as_mut().map(|p| &mut p.t) {
             None => {}
             Some(k) => {
+                // H59: počty spojení len za podrobnosti a prúdy titulu
+                let _ = k.spojenia();
                 // H34: podrobnosti titulu (seriál – diel; aj dĺžka na percentá pozretého)
                 let mut meta = None;
                 let id_videa = if typ == "movie" {
@@ -1055,8 +1098,9 @@ impl VlaknoDoplnkov {
                         }
                         let prehratelnych = najdene.iter().filter(|p| do_prehravaca(p)).count();
                         zaznam.push(format!(
-                            "doplnky: prúdy – {} (do prehrávača {prehratelnych}), chýb {chyb}",
-                            najdene.len()
+                            "doplnky: prúdy – {} (do prehrávača {prehratelnych}), chýb {chyb}{}",
+                            najdene.len(),
+                            crate::doplnky::text_spojeni(k.spojenia())
                         ));
                         // zoznam prúdov je hotový hneď (záznam pred ním ako doteraz) – podrobnosti filmu až potom
                         for t in zaznam.drain(..) {
@@ -2104,6 +2148,78 @@ mod skusky {
             matches!(&v[0], SpravaVlakna::Zoznam { doplnky, obrazovke: false, .. } if doplnky.is_empty())
         );
         // obsah súborov na karte nemá adresu v čitateľnom texte mimo slotu – a nikdy v správach (overené v `po`)
+        let _ = std::fs::remove_dir_all(&p.0);
+    }
+
+    /// H59: prenos s počítadlom spojení ako bazén – prvá odpoveď na novom spojení, ďalšie na znovu použitom.
+    struct SBazenom(Pamat, usize, (usize, usize));
+
+    impl Prenos for SBazenom {
+        fn posli(&mut self, url: &Url, polia: &[(&str, &str)]) -> Result<Odpoved, Chyba> {
+            let o = self.0.posli(url, polia)?;
+            if self.1 == 0 {
+                self.2.0 += 1;
+            } else {
+                self.2.1 += 1;
+            }
+            self.1 += 1;
+            Ok(o)
+        }
+
+        fn spojenia(&mut self) -> (usize, usize) {
+            std::mem::take(&mut self.2)
+        }
+    }
+
+    #[test]
+    fn suhrn_stran_katalogov_a_hladania_so_spojeniami() {
+        // H59: strany katalógov dávky v jednom riadku (keď vláknu dôjdu príkazy); hľadanie s počtami spojení
+        let p = priecinok("h59");
+        let s = server();
+        let spravy = Arc::new(Mutex::new(Vec::new()));
+        let sp = spravy.clone();
+        let mut v = VlaknoDoplnkov::nove(
+            Box::new(crate::doplnky::SuborDoplnkov::nove(p.clone())),
+            Box::new(move |_| Ok(Box::new(SBazenom(s.clone(), 0, (0, 0))) as Box<dyn Prenos + Send>)),
+            Box::new(move |m| sp.lock().unwrap().push(m)),
+        );
+        let zaznam = || -> Vec<String> {
+            let mut z = Vec::new();
+            for m in spravy.lock().unwrap().drain(..) {
+                assert!(!format!("{m:?}").contains(TAJNE), "{m:?}");
+                if let SpravaVlakna::Zaznam(t) = m {
+                    z.push(t);
+                }
+            }
+            z
+        };
+        v.prikaz(PrikazVlakna::Nacitaj);
+        v.prikaz(PrikazVlakna::Pridaj(MANIFEST_URL.into()));
+        v.suhrn_davky();
+        assert!(
+            !zaznam().iter().any(|t| t.contains("strany katalógov")),
+            "bez strán katalógov riadok nie je"
+        );
+        let verzia = v.verzia;
+        let riadok =
+            |r| PrikazVlakna::Katalog { verzia, ziadost: ZiadostRiadku { riadok: r, zaner: None, od: 0 } };
+        v.prikaz(riadok(0));
+        v.prikaz(riadok(0));
+        v.prikaz(riadok(1));
+        v.suhrn_davky();
+        let z = zaznam();
+        assert!(
+            z.iter().any(|t| t == "doplnky: prehľad – strany katalógov 3, chýb 1, spojenia nové 0, znova 3"),
+            "{z:?}"
+        );
+        v.suhrn_davky();
+        assert!(zaznam().is_empty(), "súhrn raz za dávku");
+        v.prikaz(PrikazVlakna::Hladaj { verzia, text: "matrix".into() });
+        let z = zaznam();
+        assert!(
+            z.iter().any(|t| t == "doplnky: hľadanie – riadkov 1, chýb 0, spojenia nové 0, znova 1"),
+            "{z:?}"
+        );
         let _ = std::fs::remove_dir_all(&p.0);
     }
 

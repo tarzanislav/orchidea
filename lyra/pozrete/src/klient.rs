@@ -1,12 +1,19 @@
 //! Klient služby sledovania pozretého: odoslanie požiadaviek ([`crate::ziadosti`]) s osobným tokenom, šetrné
 //! opakovanie a rozbor odpovedí ([`crate::typy`]). Sieť je za rozhraním [`Prenos`] – na krabičke a počítači
 //! [`PrenosSiete`] (vlastné HTTP/1.1 a TLS 1.3 z `orchidea-siet`), v skúškach čokoľvek iné.
+//!
+//! **H59 – trvalé spojenia:** [`PrenosSiete`] ide cez bazén spojení procesu (`orchidea_siet::bazen`, RFC 9112
+//! 9.3): GET (zoznamy, strany, stav) na znovu použitom spojení bez novej výmeny TLS; POST, PUT a DELETE vždy na
+//! novom spojení, takže `odoslane: false` ostáva pravdivé (hlásenie prehrávania sa po zlyhaní pred odoslaním
+//! smie zopakovať). Spojenie sa vráti po celom prečítanom tele; krátke telo (do 64 KiB) sa prečíta hneď, aj keď
+//! ho klient nepotrebuje.
 
 use std::io::Read;
 use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orchidea_media::json::Json;
+use orchidea_siet::bazen::{self, Bazen};
 use orchidea_siet::http::{self, Hlavicka, Metoda, Url};
 use orchidea_siet::tls::Overovac;
 
@@ -31,6 +38,9 @@ pub const PREDPONA: &str = "/api/v1";
 pub const NAJVIAC_BAJTOV_JSON: usize = 8 << 20;
 /// Najväčšie čítané telo chybovej odpovede.
 const NAJVIAC_BAJTOV_CHYBY: usize = 64 << 10;
+/// H59: najväčšie telo odpovede, ktoré sa prečíta hneď do pamäte (spojenie ostane v bazéne, aj keď ho klient
+/// nečíta); dlhšie ide prúdom.
+const KRATKE_TELO: u64 = 64 << 10;
 /// Prvý odstup po 429 bez `Retry-After` (potom dvojnásobok).
 const PRVY_ODKLAD: Duration = Duration::from_secs(2);
 /// Najdlhší odstup bez `Retry-After`.
@@ -135,12 +145,19 @@ pub trait Prenos {
         polia: &[(&str, &str)],
         telo: Option<&[u8]>,
     ) -> Result<Odpoved, Chyba>;
+
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného volania – len čísla; prenos bez bazéna
+    /// (skúšky) `(0, 0)`.
+    fn spojenia(&mut self) -> (usize, usize) {
+        (0, 0)
+    }
 }
 
 /// Preklad mena na adresy.
 pub type Prekladac = Box<dyn FnMut(&str) -> Result<Vec<IpAddr>, http::Chyba> + Send>;
 
 /// Prenos cez sieť: vlastné HTTP/1.1 (`orchidea_siet::http`) a pri `https://` TLS 1.3 s overením servera.
+/// H59: spojenia z bazéna procesu (`orchidea_siet::bazen::spolocny`) – preklad a výmena TLS len pri novom.
 pub struct PrenosSiete {
     /// najdlhšie čakanie na spojenie (TCP, výmena TLS)
     pub cakanie: Duration,
@@ -148,6 +165,10 @@ pub struct PrenosSiete {
     pub necinnost: Duration,
     overenie: Option<Box<dyn Overovac + Send + Sync>>,
     preloz: Prekladac,
+    /// H59: bazén trvalých spojení (predvolený spoločný bazén procesu)
+    bazen: &'static Bazen,
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného [`Prenos::spojenia`]
+    spojenia: (usize, usize),
 }
 
 impl std::fmt::Debug for PrenosSiete {
@@ -171,6 +192,8 @@ impl PrenosSiete {
             necinnost: Duration::from_secs(20),
             overenie,
             preloz: Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie)),
+            bazen: bazen::spolocny(),
+            spojenia: (0, 0),
         }
     }
 
@@ -178,6 +201,11 @@ impl PrenosSiete {
     pub fn s_prekladom(mut self, preloz: Prekladac) -> PrenosSiete {
         self.preloz = preloz;
         self
+    }
+
+    /// H59: iný bazén spojení (skúšky – vlastné počty; `Bazen::novy(0, 0, …)` = vždy nové spojenie).
+    pub fn s_bazenom(self, bazen: &'static Bazen) -> PrenosSiete {
+        PrenosSiete { bazen, ..self }
     }
 
     /// Nové overenie servera (napr. s novým časom zo siete).
@@ -200,12 +228,25 @@ impl Prenos for PrenosSiete {
             presmerovani: 0,
             overenie: self.overenie.as_deref().map(|o| o as &dyn Overovac),
         };
-        // kým sa spojenie nenadviaže, z požiadavky nič neodišlo
-        let prud = http::otvor(url, &mut *self.preloz, &n)
-            .map_err(|chyba| Chyba::Siet { chyba, odoslane: false })?;
-        let o = http::ziadaj_s(prud, metoda, url, polia, telo)
-            .map_err(|chyba| Chyba::Siet { chyba, odoslane: true })?;
-        Ok(Odpoved { hlavicka: o.hlavicka, telo: Box::new(o.telo) })
+        // H59: z bazéna (GET znovu použité spojenie, ostatné metódy nové); kým sa spojenie nenadviaže, z požiadavky
+        // nič neodišlo – bazén to povie v `odoslane`
+        let o = bazen::ziadaj(self.bazen, metoda, url, polia, telo, &mut *self.preloz, &n)
+            .map_err(|z| Chyba::Siet { chyba: z.chyba, odoslane: z.odoslane })?;
+        if o.znova {
+            self.spojenia.1 += 1;
+        } else {
+            self.spojenia.0 += 1;
+        }
+        // krátke telo hneď do pamäte – spojenie sa vráti, aj keď klient odpoveď (stav služby, zmena) nečíta
+        let telo = o
+            .telo
+            .kratke_do_pamate(KRATKE_TELO)
+            .map_err(|e| Chyba::Siet { chyba: http::Chyba::Spojenie(e), odoslane: true })?;
+        Ok(Odpoved { hlavicka: o.hlavicka, telo })
+    }
+
+    fn spojenia(&mut self) -> (usize, usize) {
+        std::mem::take(&mut self.spojenia)
     }
 }
 
@@ -238,7 +279,7 @@ pub fn vsetky_strany<T>(
 /// **Adresu služby a osobný token dáva volajúci** (nastavenia krabičky; token prenesie zberač z PC) – nič nie je
 /// napísané v kóde. `Debug` nevypíše adresu ani token; token ide len v poli `Authorization: Bearer`.
 ///
-/// **Šetrne:** jedna požiadavka naraz (`&mut self`, jedno spojenie na požiadavku); na 429 klient počká podľa
+/// **Šetrne:** jedna požiadavka naraz (`&mut self`; H59 spojenie z bazéna procesu); na 429 klient počká podľa
 /// `Retry-After` (alebo 2 s, 4 s, 8 s …) a skúsi znova najviac [`Klient::najviac_opakovani`]-krát; dlhší odstup
 /// ako [`Klient::najdlhsie_cakanie`] nečaká – vráti chybu a do uplynutia odstupu nič neposiela
 /// ([`Chyba::Odlozene`]). Po chybe siete zopakuje raz len čítanie a idempotentné zmeny; prehrávanie (scrobble)
@@ -324,6 +365,11 @@ impl Klient {
         overenie: Option<Box<dyn Overovac + Send + Sync>>,
     ) -> Result<Klient, Chyba> {
         Klient::novy(zaklad, token, Box::new(PrenosSiete::novy(overenie)))
+    }
+
+    /// H59: odpovede na (novom, znovu použitom) spojení od posledného volania ([`Prenos::spojenia`]).
+    pub fn spojenia(&mut self) -> (usize, usize) {
+        self.prenos.spojenia()
     }
 
     /// Iné čakanie pri odstupe (skúšky – bez skutočného spánku; hostiteľ – prerušiteľné čakanie).
