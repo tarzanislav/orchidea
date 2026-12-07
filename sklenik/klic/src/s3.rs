@@ -1853,8 +1853,14 @@ pub fn teraz_ms() -> u64 {
 
 // ------------------------------------------------------------------------- Moje zoznamy (služba sledovania)
 
-/// Index knižnice servera S3 na spárovanie titulov zoznamov platí 15 min.
+/// Index knižnice servera S3 na spárovanie titulov zoznamov: po 15 min sa **doplní** (len nové – strany podľa
+/// pridania, kým nepríde známa položka; A 7484329885 bod 4: nie všetky strany každých 15 min), celý znova po dni
+/// (zmazané a premenované tituly).
 const PLATNOST_INDEXU: Duration = Duration::from_secs(15 * 60);
+const PLATNOST_CELEHO_INDEXU: Duration = Duration::from_secs(24 * 3600);
+/// Tituly zoznamu, ktorého verzia (`updated_at` a počet zo služby) sa nezmenila, platia v pamäti deň – bez novej
+/// požiadavky do služby (A 7484329885 bod 4); bez verzie (Obľúbené, Chcem vidieť, služba ju nedá) 15 min.
+const PLATNOST_ZOZNAMU_S_VERZIOU: Duration = Duration::from_secs(24 * 3600);
 /// Tituly zoznamu v pamäti a klient služby sledovania platia 15 min (A 7475778111: obnova ~15 min alebo pri otvorení).
 const PLATNOST_ZOZNAMU: Duration = Duration::from_secs(15 * 60);
 /// Najviac titulov jedného zoznamu (2 strany).
@@ -1922,6 +1928,8 @@ fn kluc_nazvu(t: &str) -> String {
 struct IndexKniznice {
     /// (seriál?, kľúč názvu) → položky servera
     tituly: std::collections::HashMap<(bool, String), Vec<lyra_s3::SuhrnPolozky>>,
+    /// id položiek v indexe (doplnenie končí pri prvej známej)
+    zname: std::collections::HashSet<String>,
 }
 
 impl IndexKniznice {
@@ -1951,7 +1959,38 @@ impl IndexKniznice {
         Some(i)
     }
 
+    /// Doplní len nové filmy a seriály: strany podľa pridania (najnovšie prvé), kým strana nemá známu položku.
+    /// Vráti počet nových; zlyhanie → `None` (index ostane, ako bol).
+    fn doplni(&mut self, k: &mut lyra_s3::Klient) -> Option<usize> {
+        let pred = self.zname.len();
+        for druh in ["movie", "series"] {
+            let (mut kurzor, mut n) = (None, 0);
+            loop {
+                let f = lyra_s3::FilterPoloziek {
+                    druh: Some(druh.into()),
+                    triedenie: Some("added".into()),
+                    poradie: Some("desc".into()),
+                    limit: Some(STRANA_INDEXU),
+                    kurzor,
+                    ..Default::default()
+                };
+                let s = k.polozky(&f).ok()?;
+                n += s.polozky.len();
+                let znama = s.polozky.iter().any(|p| self.zname.contains(&p.id));
+                for p in s.polozky {
+                    self.pridaj(p);
+                }
+                match s.dalsi_kurzor {
+                    Some(c) if !znama && n < NAJVIAC_INDEXU => kurzor = Some(c),
+                    _ => break,
+                }
+            }
+        }
+        Some(self.zname.len() - pred)
+    }
+
     fn pridaj(&mut self, p: lyra_s3::SuhrnPolozky) {
+        self.zname.insert(p.id.clone());
         let serial = match p.druh {
             lyra_s3::DruhPolozky::Film => false,
             lyra_s3::DruhPolozky::Serial => true,
@@ -1996,6 +2035,40 @@ impl IndexKniznice {
             }
         }
         None
+    }
+}
+
+/// Tituly zoznamu v pamäti vlákna.
+struct TitulyVPamati {
+    od: Instant,
+    /// verzia zoznamu pri načítaní ([`verzia_zoznamu`]); `None` = služba ju nedala
+    verzia: Option<String>,
+    polozky: Vec<lyra_s3::SuhrnPolozky>,
+}
+
+impl TitulyVPamati {
+    /// Platia ešte? Rovnaká verzia zo služby → deň, inak 15 min.
+    fn platne(&self, verzia: Option<&str>) -> bool {
+        match (self.verzia.as_deref(), verzia) {
+            (Some(a), Some(b)) if a == b => self.od.elapsed() < PLATNOST_ZOZNAMU_S_VERZIOU,
+            (Some(_), Some(_)) => false,
+            _ => self.od.elapsed() < PLATNOST_ZOZNAMU,
+        }
+    }
+}
+
+/// Verzia zoznamu služby: čas zmeny (`updated_at`) a počet titulov **\[H\]** – služba podobná Trakt `updated_at`
+/// posiela; bez neho `None` (tituly potom platia 15 min).
+fn verzia_zoznamu(z: &lyra_pozrete::Zoznam) -> Option<String> {
+    let surovy = match &z.surovy {
+        orchidea_media::json::Json::Objekt(_) => z.surovy.kluc("list").unwrap_or(&z.surovy),
+        _ => return None,
+    };
+    match surovy.kluc("updated_at") {
+        Some(orchidea_media::json::Json::Text(t)) if !t.trim().is_empty() => {
+            Some(format!("{t}|{}", z.pocet.map_or(String::new(), |p| p.to_string())))
+        }
+        _ => None,
     }
 }
 
@@ -2180,6 +2253,7 @@ pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
             domov_opisany: false,
             detail_opisany: false,
             index_kniznice: None,
+            verzie_zoznamov: std::collections::HashMap::new(),
             vytvor_sledovanie,
             klient_sledovania: None,
             posledna_sledovania: None,
@@ -2260,14 +2334,17 @@ struct VlaknoS3<M> {
     /// polia detailu už v zázname (raz za beh vlákna)
     detail_opisany: bool,
     /// Moje zoznamy: knižnica servera na spárovanie titulov zoznamov (obnova po [`PLATNOST_INDEXU`])
-    index_kniznice: Option<(Instant, IndexKniznice)>,
+    /// (posledné doplnenie, posledné celé načítanie, index)
+    index_kniznice: Option<(Instant, Instant, IndexKniznice)>,
+    /// verzia zoznamu služby (`updated_at` a počet) z posledného `GET /lists` – id zoznamu → verzia
+    verzie_zoznamov: std::collections::HashMap<String, String>,
     /// klient služby sledovania na čítanie zoznamov (z karty; skúšky falošný server)
     vytvor_sledovanie: VytvorSledovanie,
     klient_sledovania: Option<(lyra_pozrete::Klient, Instant)>,
     /// čas poslednej požiadavky do služby sledovania (tempo)
     posledna_sledovania: Option<Instant>,
     /// tituly zoznamov v pamäti: id zoznamu → (kedy, položky)
-    pamat_zoznamov: std::collections::HashMap<String, (Instant, Vec<lyra_s3::SuhrnPolozky>)>,
+    pamat_zoznamov: std::collections::HashMap<String, TitulyVPamati>,
     /// zmenšené obrázky zo servera (`?w=`) nešli – len originály
     originaly_obrazkov: bool,
     /// stiahnuté obrázky (bajty) – ten istý plagát sa znova nesťahuje
@@ -2410,6 +2487,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         let _ = self.spojenia_sledovania();
         let r = self.sledovanie().map(|k| k.zoznamy());
         let spojenia = self.spojenia_sledovania();
+        if let Some(Ok(z)) = &r {
+            self.verzie_zoznamov =
+                z.iter().filter_map(|z| Some((z.id.clone(), verzia_zoznamu(z)?))).collect();
+        }
         let (riadok, u) = match r {
             Some(Ok(z)) => (
                 format!("S3: Moje zoznamy – zoznamov {}{}", z.len(), crate::doplnky::text_spojeni(spojenia)),
@@ -2432,11 +2513,12 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     /// prehrať; ostatné sú stlmené (nie sú v knižnici) s plagátom z obrázkového servera TMDB. Tituly sú 15 min
     /// v pamäti (návrat do zoznamu bez požiadavky). Do záznamu len počty.
     fn polozky_zoznamu(&mut self, zoznam: &str, f: Box<lyra_s3::FilterPoloziek>) {
+        let verzia = self.verzie_zoznamov.get(zoznam).cloned();
         let v_pamati = self
             .pamat_zoznamov
             .get(zoznam)
-            .filter(|(t, _)| t.elapsed() < PLATNOST_ZOZNAMU)
-            .map(|(_, p)| p.clone());
+            .filter(|t| t.platne(verzia.as_deref()))
+            .map(|t| t.polozky.clone());
         let polozky = match v_pamati {
             Some(p) => Ok(p),
             None => {
@@ -2456,7 +2538,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 if self.pamat_zoznamov.len() >= NAJVIAC_ZOZNAMOV_V_PAMATI {
                     self.pamat_zoznamov.clear();
                 }
-                self.pamat_zoznamov.insert(zoznam.to_string(), (Instant::now(), polozky.clone()));
+                let t = TitulyVPamati { od: Instant::now(), verzia, polozky: polozky.clone() };
+                self.pamat_zoznamov.insert(zoznam.to_string(), t);
                 let strana = lyra_s3::StranaPoloziek { polozky, dalsi_kurzor: None };
                 orchidea_tv::s3::UdalostKniznice::Strana(f, Box::new(strana))
             }
@@ -2468,12 +2551,41 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         (self.posli)(SpravaS3::Kniznica(u));
     }
 
+    /// Index knižnice servera S3: prvý raz a po dni celý, po 15 min len doplniť nové (zvyčajne 2 požiadavky).
+    /// Do záznamu len počty.
+    fn obnov_index(&mut self) {
+        let teraz = Instant::now();
+        let riadok = match self.index_kniznice.take() {
+            Some((doplneny, cely, mut i)) if cely.elapsed() < PLATNOST_CELEHO_INDEXU => {
+                if doplneny.elapsed() < PLATNOST_INDEXU {
+                    self.index_kniznice = Some((doplneny, cely, i));
+                    return;
+                }
+                let novych = self.klient().and_then(|k| i.doplni(k));
+                // zlyhanie: starý index ostane, skúsi sa pri ďalšom otvorení
+                let kedy = if novych.is_some() { teraz } else { doplneny };
+                let r = match novych {
+                    Some(n) => format!("doplnený +{n}, spolu {}", i.zname.len()),
+                    None => "doplnenie zlyhalo – ostáva starý".into(),
+                };
+                self.index_kniznice = Some((kedy, cely, i));
+                r
+            }
+            _ => match self.klient().and_then(IndexKniznice::zo_servera) {
+                Some(i) => {
+                    let r = format!("celý, položiek {}", i.zname.len());
+                    self.index_kniznice = Some((teraz, teraz, i));
+                    r
+                }
+                None => "nenačítaný (server)".into(),
+            },
+        };
+        (self.posli)(SpravaS3::Zaznam(format!("S3: Moje zoznamy – index knižnice {riadok}")));
+    }
+
     /// Tituly zoznamu po stranách (`limit=500`, koniec podľa `item_count`) a spárovanie s knižnicou servera S3.
     fn nacitaj_zoznam(&mut self, zoznam: &str) -> Result<Vec<lyra_s3::SuhrnPolozky>, String> {
-        if self.index_kniznice.as_ref().is_none_or(|(t, _)| t.elapsed() >= PLATNOST_INDEXU) {
-            let i = self.klient().and_then(IndexKniznice::zo_servera);
-            self.index_kniznice = i.map(|i| (Instant::now(), i));
-        }
+        self.obnov_index();
         let mut tituly: Vec<lyra_pozrete::Polozka> = Vec::new();
         loop {
             self.tempo_sledovania();
@@ -2501,7 +2613,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }
         tituly.truncate(NAJVIAC_V_ZOZNAME);
         let prazdny = IndexKniznice::default();
-        let index = self.index_kniznice.as_ref().map_or(&prazdny, |(_, i)| i);
+        let index = self.index_kniznice.as_ref().map_or(&prazdny, |(_, _, i)| i);
         // H60: párovanie do registra titulov – jeden záznam na film (TMDB, IMDb, id v S3, id v službe); nič sa
         // nepýta navyše, uloží sa len pri zmene (najviac raz za deň na titul)
         let dnes = crate::register_titulov::dnes();
@@ -6907,6 +7019,89 @@ mod skusky {
         assert!(v.prikazy.is_empty() && v.zaznam.iter().any(|z| z.contains("len na čítanie")));
     }
 
+    /// Doplnenie indexu knižnice: strany podľa pridania, kým nepríde známa položka (A 7484329885 bod 4).
+    #[test]
+    fn moje_zoznamy_index_doplnenie() {
+        #[derive(Clone)]
+        struct Stranky(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+        impl lyra_s3::Prenos for Stranky {
+            fn posli(
+                &mut self,
+                _: orchidea_siet::http::Metoda,
+                url: &orchidea_siet::http::Url,
+                _: &[(&str, &str)],
+                _: Option<&[u8]>,
+            ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+                self.0.lock().unwrap().push(url.cesta.clone());
+                let film = |id: &str| format!(r#"{{"id":"{id}","kind":"movie","title":"T {id}"}}"#);
+                let telo = if !url.cesta.contains("movie") {
+                    r#"{"items":[],"next_cursor":null}"#.to_string()
+                } else if url.cesta.contains("cursor=c2") {
+                    format!(r#"{{"items":[{},{}],"next_cursor":"c3"}}"#, film("stary1"), film("stary0"))
+                } else if url.cesta.contains("cursor=c3") {
+                    panic!("za známou položkou sa už nečíta");
+                } else {
+                    format!(r#"{{"items":[{},{}],"next_cursor":"c2"}}"#, film("novy2"), film("novy1"))
+                };
+                Ok(lyra_s3::Odpoved {
+                    hlavicka: orchidea_siet::http::Hlavicka {
+                        stav: 200,
+                        dovod: "OK".into(),
+                        polia: vec![("content-type".into(), "application/json".into())],
+                    },
+                    telo: Box::new(io::Cursor::new(telo.into_bytes())),
+                })
+            }
+        }
+        let cesty = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let t = Tokeny {
+            pristupovy: "p".into(),
+            obnovovaci: "o".into(),
+            plati_s: Some(3600),
+            zariadenie: Some("z".into()),
+            druh: Some("Bearer".into()),
+            obnova_odoslana: false,
+        };
+        let mut k = lyra_s3::Klient::novy(
+            "http://10.0.0.5:8096",
+            Box::new(Stranky(cesty.clone())),
+            Box::new(lyra_s3::PametTokenov::s_tokenmi(t)),
+        )
+        .unwrap();
+        let mut i = IndexKniznice::default();
+        i.pridaj(suhrn_s3("stary1", "movie", "T stary1", None));
+        i.pridaj(suhrn_s3("stary0", "movie", "T stary0", None));
+        assert_eq!(i.doplni(&mut k), Some(2));
+        assert!(i.zname.contains("novy2") && i.zname.contains("novy1") && i.zname.len() == 4);
+        let c = cesty.lock().unwrap();
+        assert_eq!(c.len(), 3, "filmy 2 strany, seriály 1: {c:?}");
+        assert!(c[0].contains("sort=added") || c[0].contains("added"), "{}", c[0]);
+    }
+
+    /// Verzia zoznamu (`updated_at` a počet): rovnaká → tituly z pamäte deň, iná → znova; bez verzie 15 min.
+    #[test]
+    fn moje_zoznamy_verzia_zoznamu() {
+        let zoznam = |t: &str| {
+            let j = orchidea_media::json::rozober(t.as_bytes()).unwrap();
+            lyra_pozrete::typy::rozober_zoznam(&j).unwrap()
+        };
+        let v = verzia_zoznamu(&zoznam(r#"{"id":"z1","item_count":3,"updated_at":"2026-12-07T10:00:00Z"}"#));
+        assert_eq!(v.as_deref(), Some("2026-12-07T10:00:00Z|3"));
+        assert_eq!(verzia_zoznamu(&zoznam(r#"{"id":"z1","item_count":3}"#)), None);
+        assert_eq!(
+            verzia_zoznamu(&zoznam(r#"{"list":{"id":"z1","updated_at":"x"}}"#)).as_deref(),
+            Some("x|"),
+            "vnorený objekt list"
+        );
+        let stare = Instant::now() - Duration::from_secs(3600);
+        let t = TitulyVPamati { od: stare, verzia: Some("a|3".into()), polozky: Vec::new() };
+        assert!(t.platne(Some("a|3")), "rovnaká verzia – hodinu staré platia");
+        assert!(!t.platne(Some("b|3")), "zmenený zoznam");
+        assert!(!t.platne(None), "bez verzie len 15 min");
+        let t = TitulyVPamati { od: Instant::now(), verzia: None, polozky: Vec::new() };
+        assert!(t.platne(None) && t.platne(Some("a|3")));
+    }
+
     /// Falošná služba sledovania (nikdy skutočná – A 7475778111): zoznamy, tituly zoznamu; čas každej požiadavky.
     #[derive(Clone, Default)]
     struct FalosneSledovanie {
@@ -6996,6 +7191,14 @@ mod skusky {
         let ziadost = || PrikazS3::PolozkyZoznamu { zoznam: "z1".into(), filter: Box::new(f.clone()) };
         for kolo in 0..2 {
             tx.send(ziadost()).unwrap();
+            // prvý raz index knižnice celý (falošný server: jedna položka); druhý raz tituly z pamäte bez indexu
+            if kolo == 0 {
+                let z = dalsia();
+                assert!(
+                    matches!(&z, SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – index knižnice celý, položiek 1"),
+                    "{z:?}"
+                );
+            }
             let z = dalsia();
             assert!(
                 matches!(&z, SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – titulov 2, v knižnici 1"),
