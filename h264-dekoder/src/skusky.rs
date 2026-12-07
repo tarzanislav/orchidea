@@ -225,13 +225,29 @@ fn poskodene_bez_padu() {
         x ^= x << 17;
         x
     };
-    for k in 0..1800 {
+    for k in 0..2700 {
         let mut t = [MINI, MINI_P, MINI_D, MINI_B, MINI_H, MINI_O, MINI_C, MINI_M, MINI_MB][k % 9].to_vec();
         for _ in 0..1 + nahoda() % 6 {
             let i = 4 + (nahoda() as usize) % (t.len() - 4);
             t[i] ^= 1 << (nahoda() % 8);
         }
-        let _ = dekoduj(&t);
+        if k % 3 != 2 {
+            let _ = dekoduj(&t);
+            continue;
+        }
+        // prehrávacie rozhranie s prepínaním stupňov chladu uprostred toku
+        let mut d = Dekoder::novy();
+        for j in jednotky_annex_b(&t) {
+            match nahoda() % 8 {
+                0 => d.len_klucove(true),
+                1 => d.len_klucove(false),
+                2 => d.preskakuj_nereferencne(nahoda() % 2 == 0),
+                _ => {}
+            }
+            let _ = d.nal(j);
+        }
+        let _ = d.koniec();
+        let _ = d.statistika_teraz();
     }
 }
 
