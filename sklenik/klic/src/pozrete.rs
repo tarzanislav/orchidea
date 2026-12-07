@@ -718,7 +718,8 @@ pub fn klient_siete(adresa: &str, token: &str) -> Result<Klient, Chyba> {
             None
         };
     let prenos = lyra_pozrete::PrenosSiete::novy(overenie).s_prekladom(crate::doplnky::prekladac_klica());
-    Klient::novy(adresa, Some(token), Box::new(prenos))
+    // H60: jedno tempo služby pre celý proces (Moje zoznamy aj hlásenia pozretého) – najviac 2/s, odstup po 429/503
+    Klient::novy(adresa, Some(token), Box::new(crate::tempo::PrenosSTempom(prenos)))
 }
 
 /// F (7. 12. – Moje zoznamy, vlastník: zoznamy sú zo služby sledovania): klient **len na čítanie** zoznamov

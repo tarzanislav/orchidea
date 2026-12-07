@@ -371,6 +371,106 @@ impl OddielKarty {
         }
         Ok(Otvorene { priecinok: p, bod: Some(BOD_PRIPOJENIA.into()), _zamok: Some(zamok) })
     }
+
+    /// H60: karta má dátový oddiel (2. – 4. oddiel FAT32 pred prvým v zozname).
+    pub fn ma_datovy(&self) -> bool {
+        self.oddiely.len() > 1
+    }
+
+    /// **H60:** priečinok `cesta` (napr. `ORCHIDEA/PAMAT/PLAGATY`) **vždy na dátovom oddiele** (2. oddiel FAT32;
+    /// ten, na ktorom už je `ORCHIDEA/`, inak prvý pripojiteľný) – nikdy na malom 1. oddiele. Spoločný priečinok
+    /// dostane pri prvom použití opis štruktúry (`CITAJ.TXT`) a verziu (`VERZIA.TXT`). Bez dátového oddielu chyba.
+    pub fn otvor_na_datovom(&self, cesta: &str) -> io::Result<Otvorene> {
+        let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
+        let (mut vybrany, mut pripojeny) = (None, false);
+        let mut chyba = io::Error::new(io::ErrorKind::NotFound, "karta nemá 2. oddiel FAT32");
+        for o in datove {
+            match Self::pripoj(o) {
+                // oddiel so spoločným priečinkom ostane pripojený (nie znova – jedno pripojenie na dávku)
+                Ok(()) if Path::new(BOD_PRIPOJENIA).join(KOREN_ORCHIDEA).is_dir() => {
+                    (vybrany, pripojeny) = (Some(o), true);
+                    break;
+                }
+                Ok(()) => {
+                    let _ = sys::odpoj(BOD_PRIPOJENIA);
+                    vybrany.get_or_insert(o);
+                }
+                Err(e) => chyba = e,
+            }
+        }
+        let Some(o) = vybrany else { return Err(chyba) };
+        if !pripojeny {
+            Self::pripoj(o)?;
+        }
+        let otvorene = Otvorene {
+            priecinok: Path::new(BOD_PRIPOJENIA).join(cesta),
+            bod: Some(BOD_PRIPOJENIA.into()),
+            _zamok: Some(zamok),
+        };
+        priprav_koren(Path::new(BOD_PRIPOJENIA))?;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(otvorene.priecinok())?;
+        Ok(otvorene)
+    }
+
+    /// **H60:** zmaže na 1. oddiele v priečinku `meno` súbory, ktoré prejdú `je_nas` (len naše – nič iné), a prázdny
+    /// priečinok. Vráti počet zmazaných súborov; bez priečinka 0. Karta bez dátového oddielu – nič (1. oddiel je
+    /// jediné miesto).
+    pub fn zmaz_na_prvom(&self, meno: &str, je_nas: fn(&str) -> bool) -> io::Result<usize> {
+        if !self.ma_datovy() {
+            return Ok(0);
+        }
+        let Some(prvy) = self.oddiely.last() else { return Ok(0) };
+        let _zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(BOD_PRIPOJENIA)?;
+        Self::pripoj(prvy)?;
+        let p = Path::new(BOD_PRIPOJENIA).join(meno);
+        let mut n = 0;
+        if let Ok(rd) = fs::read_dir(&p) {
+            for e in rd.flatten() {
+                let m = e.file_name().to_string_lossy().into_owned();
+                if je_nas(&m) && e.file_type().is_ok_and(|t| t.is_file()) && fs::remove_file(e.path()).is_ok()
+                {
+                    n += 1;
+                }
+            }
+            let _ = fs::remove_dir(&p);
+        }
+        let _ = sys::odpoj(BOD_PRIPOJENIA);
+        Ok(n)
+    }
+}
+
+/// H60: spoločný priečinok krabičky na 2. oddiele karty.
+pub const KOREN_ORCHIDEA: &str = "ORCHIDEA";
+/// H60: verzia štruktúry spoločného priečinka (`ORCHIDEA/VERZIA.TXT`).
+pub const VERZIA_ORCHIDEA: &str = "1";
+/// H60: opis štruktúry spoločného priečinka (`ORCHIDEA/CITAJ.TXT`, CR LF – Poznámkový blok vo Windows).
+pub const CITAJ_ORCHIDEA: &str = "ORCHIDEA – spoločný priečinok krabičky (2. oddiel karty)\r
+Verzia štruktúry: VERZIA.TXT\r
+\r
+PAMAT\\           vyrovnávacia pamäť – dá sa kedykoľvek zmazať, krabička si ju stiahne znova\r
+  PLAGATY\\       plagáty a logá zmenšené na veľkosť karty (JPEG, PNG) v podpriečinkoch 0 až f;\r
+                 STAV.TXT – šírky kariet a zmenšenia serverov, ktoré nejdú (bez adries)\r
+                 najviac 1 GiB plagátov a 64 MiB log, na oddiele ostane vždy aspoň 2 GiB voľných;\r
+                 mažú sa najmenej nedávno použité a všetko nepoužité 120 dní\r
+REGISTER\\        register titulov – TITULY.TXT: jeden riadok na film alebo seriál (TMDB, IMDb, id v S3,\r
+                 id v službe sledovania, rok, názov); zdieľajú ho S3, Moje zoznamy, IPTV a doplnky\r
+NASTAVENIA\\      (pripravuje sa) nastavenia aplikácií a inštalácií krabičky\r
+\r
+Súbory píše a maže len krabička. Mená počítačov ani adresy serverov sa sem nezapisujú.\r
+";
+
+/// H60: v spoločnom priečinku (pripojený oddiel `koren`) vytvorí `ORCHIDEA/` s opisom a verziou, ak ešte nie sú.
+fn priprav_koren(koren: &Path) -> io::Result<()> {
+    let k = koren.join(KOREN_ORCHIDEA);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&k)?;
+    if !k.join("VERZIA.TXT").is_file() {
+        fs::write(k.join("CITAJ.TXT"), CITAJ_ORCHIDEA)?;
+        fs::write(k.join("VERZIA.TXT"), format!("{VERZIA_ORCHIDEA}\r\n"))?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1953,6 +2053,47 @@ fn titul_mimo_kniznice(zoznam: &str, i: usize, t: &lyra_pozrete::Polozka) -> lyr
     }
 }
 
+/// H60: kľúč plagátu titulu mimo knižnice z jeho id ([`titul_mimo_kniznice`]): TMDB filmu alebo seriálu, inak IMDb
+/// (register titulov ho preloží na TMDB, ak ho pozná). Sezóna a diel nie (iný plagát).
+fn kluc_plagatu_mimo_kniznice(id: &str) -> Option<String> {
+    let k = id.strip_prefix(PREDPONA_MIMO_KNIZNICE)?;
+    if let Some(x) = k.strip_prefix("tmdb-movie-") {
+        return crate::plagaty::titul_tmdb(false, x);
+    }
+    if let Some(x) = k.strip_prefix("tmdb-series-") {
+        return crate::plagaty::titul_tmdb(true, x);
+    }
+    k.strip_prefix("imdb-")
+        .filter(|x| crate::plagaty::titul_imdb(x).is_some())
+        .and_then(crate::register_titulov::kluc_plagatu_imdb)
+}
+
+/// H60: záznam registra titulov z titulu zoznamu a jeho spárovanej položky S3 (len film a seriál s TMDB alebo
+/// IMDb). Cesta plagátu S3 bez podpisu – plagát S3 sa zdieľa len vtedy, keď je to tento obrázok.
+fn zaznam_registra(
+    t: &lyra_pozrete::Polozka,
+    s3: Option<&lyra_s3::SuhrnPolozky>,
+    dnes: u64,
+) -> Option<crate::register_titulov::Titul> {
+    let serial = match t.druh {
+        Some(lyra_pozrete::DruhMedia::Film) => false,
+        Some(lyra_pozrete::DruhMedia::Serial) => true,
+        _ => return None,
+    };
+    Some(crate::register_titulov::Titul {
+        tmdb: t.ids.tmdb.filter(|&x| x > 0).map(|x| (serial, x)),
+        imdb: t.ids.imdb.clone().filter(|i| crate::plagaty::titul_imdb(i).is_some()),
+        s3: s3.map(|p| p.id.clone()),
+        s3_plagat: s3
+            .and_then(|p| p.obrazky.plagat.as_deref())
+            .map(|o| o.split('?').next().unwrap_or(o).to_string()),
+        sledovanie: t.ids.id.clone().or_else(|| t.ids.trakt.map(|x| x.to_string())),
+        nazov: t.nazov.clone().or_else(|| t.povodny_nazov.clone()).unwrap_or_default(),
+        rok: t.rok,
+        videne: dnes,
+    })
+}
+
 /// Plagát titulu mimo knižnice: cesta TMDB (`/abc.jpg`) alebo celá adresa obrázkového servera TMDB → odkaz
 /// [`OBRAZKY_TMDB`] + `/abc.jpg`. Iné adresy zo služby nie – sťahuje sa len z bezplatného obrázkového servera.
 fn plagat_tmdb(t: &str) -> Option<String> {
@@ -2201,11 +2342,14 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
                 // Moje zoznamy: titul mimo knižnice – plagát priamo z obrázkového servera TMDB (bezplatný)
                 if let Some(u) = adresa_tmdb(&z.odkaz, sirka) {
+                    // H60: spoločný kľúč titulu (ten istý film z IPTV či doplnkov sa nesťahuje znova)
+                    let titul = kluc_plagatu_mimo_kniznice(&z.id);
                     return Some(crate::plagaty::Ziadost {
                         kluc: z.id,
                         adresy: vec![u],
                         sirka,
                         povolena: None,
+                        titul,
                     });
                 }
                 let w = u32::try_from(sirka.div_ceil(KROK_SIRKY_OBRAZKA) * KROK_SIRKY_OBRAZKA).ok();
@@ -2215,7 +2359,10 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                     adresy.push(u.to_string());
                 }
                 adresy.push(original);
-                Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None })
+                // H60: plagát položky, ktorú register titulov pozná (spárovaná v Mojich zoznamoch) – spoločný kľúč
+                // titulu; pozadie, záber ani fotka herca nie (kľúč len pre spárovaný obrázok plagátu)
+                let titul = crate::register_titulov::kluc_plagatu_s3(&z.id, &z.odkaz);
+                Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None, titul })
             })
             .collect()
     }
@@ -2343,6 +2490,27 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         tituly.truncate(NAJVIAC_V_ZOZNAME);
         let prazdny = IndexKniznice::default();
         let index = self.index_kniznice.as_ref().map_or(&prazdny, |(_, i)| i);
+        // H60: párovanie do registra titulov – jeden záznam na film (TMDB, IMDb, id v S3, id v službe); nič sa
+        // nepýta navyše, uloží sa len pri zmene (najviac raz za deň na titul)
+        let dnes = crate::register_titulov::dnes();
+        let novych = crate::register_titulov::s_registrom(|r| {
+            tituly
+                .iter()
+                .filter_map(|t| zaznam_registra(t, index.najdi(t), dnes))
+                .filter(|z| r.zapamataj(z.clone()))
+                .count()
+        });
+        // bez 2. oddielu je register len v pamäti procesu – do záznamu len uloženie na kartu
+        let riadok = match crate::register_titulov::uloz() {
+            Ok(Some(n)) => {
+                Some(format!("S3: Moje zoznamy – register titulov: zmenených {novych}, spolu {n}"))
+            }
+            Ok(None) => None,
+            Err(e) => Some(format!("S3: Moje zoznamy – register titulov sa neuložil ({:?})", e.kind())),
+        };
+        if let Some(r) = riadok.filter(|_| novych > 0) {
+            (self.posli)(SpravaS3::Zaznam(r));
+        }
         Ok(polozky_zo_zoznamu(zoznam, &tituly, index))
     }
 
@@ -6447,6 +6615,44 @@ mod skusky {
         assert_eq!(v[1].obrazky.plagat.as_deref(), Some("https://image.tmdb.org/t/p/abc.jpg"));
         let bez_id = polozky_zo_zoznamu("z1", &[titul(M::Film, "X", None)], &i);
         assert_eq!(bez_id[0].id, format!("{PREDPONA_MIMO_KNIZNICE}z1-0"));
+    }
+
+    /// H60: záznam registra titulov z párovania (jeden záznam na film – TMDB, IMDb, id a plagát v S3) a spoločný
+    /// kľúč plagátu titulu mimo knižnice.
+    #[test]
+    fn moje_zoznamy_register_a_kluc_plagatu() {
+        use lyra_pozrete::DruhMedia as M;
+        let mut t = titul(M::Film, "Matrix", Some(1999));
+        t.ids.tmdb = Some(603);
+        t.ids.imdb = Some("tt0133093".into());
+        let mut p = suhrn_s3("f2", "movie", "Matrix", Some(1999));
+        p.obrazky.plagat = Some("/api/v1/images/f2/poster?uid=u&sig=s".into());
+        let z = zaznam_registra(&t, Some(&p), 20_429).unwrap();
+        assert_eq!(
+            (z.tmdb, z.imdb.as_deref(), z.s3.as_deref()),
+            (Some((false, 603)), Some("tt0133093"), Some("f2"))
+        );
+        assert_eq!(z.s3_plagat.as_deref(), Some("/api/v1/images/f2/poster"), "bez podpisu");
+        assert_eq!((z.nazov.as_str(), z.rok, z.videne), ("Matrix", Some(1999), 20_429));
+        let mut r = crate::register_titulov::Register::default();
+        r.zapamataj(z);
+        assert_eq!(
+            r.kluc_plagatu_s3("f2", "/api/v1/images/f2/poster?uid=u&sig=iny").as_deref(),
+            Some("tmdb:film:603")
+        );
+        // diel ani titul bez TMDB a IMDb sa nezapíše
+        assert!(zaznam_registra(&titul(M::Diel, "X", None), None, 1).is_none());
+        let mut s = titul(M::Serial, "Seriál", None);
+        s.ids.tmdb = Some(1399);
+        assert_eq!(zaznam_registra(&s, None, 1).unwrap().tmdb, Some((true, 1399)));
+        // kľúč plagátu titulu mimo knižnice: TMDB filmu a seriálu, IMDb; sezóna a zoznam s poradím nie
+        let k = |x: &str| kluc_plagatu_mimo_kniznice(&format!("{PREDPONA_MIMO_KNIZNICE}{x}"));
+        assert_eq!(k("tmdb-movie-603").as_deref(), Some("tmdb:film:603"));
+        assert_eq!(k("tmdb-series-1399").as_deref(), Some("tmdb:tv:1399"));
+        assert_eq!(k("tmdb-season-1399"), None);
+        assert_eq!(k("z1-0"), None);
+        assert!(k("imdb-tt0944947").is_some_and(|x| x == "imdb:tt0944947" || x.starts_with("tmdb:")));
+        assert_eq!(kluc_plagatu_mimo_kniznice("f2"), None, "položka S3 nie je mimo knižnice");
     }
 
     /// Plagáty mimo knižnice len z obrázkového servera TMDB; veľkosť podľa šírky karty.

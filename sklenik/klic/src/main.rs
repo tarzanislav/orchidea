@@ -142,6 +142,14 @@ mod doplnky_tv;
 // dekódovanie na veľkosť karty, pamäť RAM a `PLAGATY/` na karte)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod plagaty;
+// H60 (A, 7. 12. 2026): register titulov na 2. oddiele karty (`ORCHIDEA/REGISTER/`) – jeden záznam na film a seriál
+// (TMDB, IMDb, id v S3 a v službe sledovania), zdieľaný S3, Mojimi zoznamami, IPTV a doplnkami
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod register_titulov;
+// H60 (A, 7. 12. 2026): spoločné tempo požiadaviek na služby s informáciami (služba sledovania 2/s, obrázky TMDB
+// 8/s, odstup po 429/503 pre celý proces)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod tempo;
 // A8: diaľkový ovládač – tlačidlá CEC a IR (kódy KEY_*) pre Domov a prehrávač
 #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 mod ovladac;
