@@ -719,6 +719,48 @@ pub fn tip_meta(p: PrvokMeta, hodnotenie: Option<i8>) -> String {
     }
 }
 
+/// Plátno v pixeloch s kreslením v bodoch rozhrania (mierka prostredia, HiDPI) – pre kreslenie priamo do plátna
+/// (riadok hodnotenia, riadok údajov). Pri mierke 1 bod po bode rovnaké ako kreslenie priamo.
+#[derive(Debug)]
+pub struct PlatnoVMierke<'a> {
+    pub p: &'a mut Platno,
+    /// Pixelov na bod.
+    pub m: f32,
+}
+
+impl PlatnoVMierke<'_> {
+    /// Súradnica v bodoch → pixel.
+    pub fn px(&self, v: i32) -> i32 {
+        (v as f32 * self.m).round() as i32
+    }
+
+    /// Šírka plátna v bodoch.
+    pub fn sirka(&self) -> f32 {
+        self.p.sirka as f32 / self.m
+    }
+
+    /// Obdĺžnik v bodoch (okraje zaokrúhlené na pixely – susedné obdĺžniky sa nestretnú medzerou).
+    pub fn vypln(&mut self, x: i32, y: i32, w: i32, h: i32, f: Farba) {
+        let (x0, y0) = (self.px(x), self.px(y));
+        let (x1, y1) = (self.px(x + w), self.px(y + h));
+        self.p.vypln(x0, y0, x1 - x0, y1 - y0, f);
+    }
+
+    /// Pás cez celú šírku plátna (aj posledné pixely za celým bodom).
+    pub fn vypln_riadok(&mut self, y: i32, h: i32, f: Farba) {
+        let (y0, y1) = (self.px(y), self.px(y + h));
+        let w = self.p.sirka as i32;
+        self.p.vypln(0, y0, w, y1 - y0, f);
+    }
+
+    /// Text v bodoch (x, základná čiara, veľkosť a hrúbka písma).
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(&mut self, pismo: &Pismo, t: &str, x: f32, z: f32, velkost: f32, hrubka: f32, f: Farba) {
+        let m = self.m;
+        self.p.text(pismo, t, x * m, z * m, velkost * m, hrubka * m, f);
+    }
+}
+
 /// Nakreslí hviezdu (päť cípov) so stredom (cx, cy) a polomerom r – vyplnený mnohouholník po riadkoch.
 pub fn hviezda(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
     let body: Vec<(f32, f32)> = (0..10)
@@ -750,9 +792,9 @@ pub fn hviezda(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
     }
 }
 
-/// Znak odmietnutej fotky – kruh a priečka zľava hore doprava dole (hrúbka 1,6 bodu, okraje vyhladené).
-pub fn odmietnut(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
-    let h = 1.6f32;
+/// Znak odmietnutej fotky – kruh a priečka zľava hore doprava dole (hrúbka `h` pixelov – 1,6 bodu, okraje
+/// vyhladené).
+pub fn odmietnut(p: &mut Platno, cx: f32, cy: f32, r: f32, h: f32, farba: Farba) {
     let (x0, x1) =
         ((cx - r - 1.0).floor().max(0.0) as i32, (cx + r + 1.0).ceil().min(p.sirka as f32 - 1.0) as i32);
     let (y0, y1) =
@@ -777,7 +819,7 @@ pub fn odmietnut(p: &mut Platno, cx: f32, cy: f32, r: f32, farba: Farba) {
 /// Nakreslí riadok hodnotenia na výšku `y0`.
 #[allow(clippy::too_many_arguments)]
 pub fn kresli_meta(
-    p: &mut Platno,
+    p: &mut PlatnoVMierke,
     pismo: &Pismo,
     t: &Tema,
     y0: i32,
@@ -788,7 +830,7 @@ pub fn kresli_meta(
 ) {
     let (pozadie, popis, text, chyba) = (t.plocha, t.text_druhy, t.text, t.chyba);
     let (zlata, zlata_svetla) = (t.hviezda, orchidea_pismo::zmiesaj(t.hviezda, 0xFFFFFF, 70));
-    p.vypln(0, y0, p.sirka as i32, VYSKA_META as i32, pozadie);
+    p.vypln_riadok(y0, VYSKA_META as i32, pozadie);
     let z = y0 as f32 + VYSKA_META as f32 / 2.0 + VELKOST * 0.36;
     p.text(pismo, "Hodnotenie", 10.0, z, VELKOST, 1.0, popis);
     let mut koniec = 0.0f32;
@@ -807,18 +849,20 @@ pub fn kresli_meta(
                     (true, true) => orchidea_pismo::zmiesaj(chyba, 0xFFFFFF, 70),
                     _ => t.okraj_silny,
                 };
-                odmietnut(p, cx, cy, 7.5, f);
+                let k = p.m;
+                odmietnut(p.p, cx * k, cy * k, 7.5 * k, 1.6 * k, f);
                 let x = m.x + HVIEZDA + 18.0;
                 p.text(pismo, "Kľúčové slová", x, z, VELKOST, 1.0, popis);
             }
             PrvokMeta::Hviezda(n) => {
                 let (cx, cy) = (m.x + HVIEZDA / 2.0, y0 as f32 + VYSKA_META as f32 / 2.0);
                 let plna = nahlad.map_or(hodnotenie.unwrap_or(0) >= n, |h| h >= n);
+                let (k, (cx, cy)) = (p.m, (cx * p.m, cy * p.m));
                 if plna {
-                    hviezda(p, cx, cy, 8.0, if nahlad.is_some() { zlata_svetla } else { zlata });
+                    hviezda(p.p, cx, cy, 8.0 * k, if nahlad.is_some() { zlata_svetla } else { zlata });
                 } else {
-                    hviezda(p, cx, cy, 8.0, t.okraj_silny);
-                    hviezda(p, cx, cy, 6.2, pozadie);
+                    hviezda(p.p, cx, cy, 8.0 * k, t.okraj_silny);
+                    hviezda(p.p, cx, cy, 6.2 * k, pozadie);
                 }
             }
             PrvokMeta::Kluc(usize::MAX) => {
@@ -846,15 +890,15 @@ pub fn kresli_meta(
     }
     if let Some(t) = sprava {
         let w = pismo.sirka(t, VELKOST, 1.0);
-        let x = (p.sirka as f32 - w - 10.0).max(koniec + 12.0);
-        let t = pismo.skrat(t, p.sirka as f32 - x - 6.0, VELKOST, 1.0);
+        let x = (p.sirka() - w - 10.0).max(koniec + 12.0);
+        let t = pismo.skrat(t, p.sirka() - x - 6.0, VELKOST, 1.0);
         p.text(pismo, &t, x, z, VELKOST, 1.0, chyba);
     }
 }
 
 /// Bublina nad riadkom hodnotenia.
 pub fn kresli_tip_meta(
-    p: &mut Platno,
+    p: &mut PlatnoVMierke,
     pismo: &Pismo,
     t: &Tema,
     u: &[UmiestnenieMeta],
@@ -864,7 +908,7 @@ pub fn kresli_tip_meta(
 ) {
     let Some(m) = u.iter().find(|m| m.prvok == prvok) else { return };
     let w = pismo.sirka(text, VELKOST, 1.0) + 16.0;
-    let x = m.x.min(p.sirka as f32 - w - 4.0).max(4.0);
+    let x = m.x.min(p.sirka() - w - 4.0).max(4.0);
     let y = y0 - 28;
     p.vypln(x as i32, y, w as i32, 24, t.plocha_vyssia);
     p.text(pismo, text, x + 8.0, y as f32 + 16.5, VELKOST, 1.0, t.text);

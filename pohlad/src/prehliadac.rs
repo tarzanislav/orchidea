@@ -122,7 +122,8 @@ pub enum ZiadostOkna {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Vstup {
     Povel(Povel),
-    /// Nová veľkosť plochy okna v bodoch.
+    /// Nová veľkosť plochy okna v **pixeloch** (fyzických bodoch obrazovky). Ostatné súradnice vstupov sú
+    /// v bodoch rozhrania (pixely / [`Vstup::Mierka`]).
     Velkost {
         sirka: usize,
         vyska: usize,
@@ -165,6 +166,9 @@ pub enum Vstup {
         x: f32,
         y: f32,
     },
+    /// Mierka prostredia (HiDPI): pixelov na bod rozhrania – 1 = 100 %, 1,5 = 150 %, 2 = 200 %. Ovládacie prvky
+    /// sa kreslia v tejto mierke ostro, fotka vo fyzických pixeloch (priblíženie 100 % = 1 bod fotky na 1 pixel).
+    Mierka(f32),
 }
 
 /// Režim zobrazenia.
@@ -350,8 +354,13 @@ const SIRKA_PRIBLIZENIA: f32 = 236.0;
 pub struct Prehliadac {
     polozky: Vec<Polozka>,
     aktualny: usize,
+    /// Rozmer okna v bodoch rozhrania (pixely / `mierka_ui`, nadol) – rozloženie a súradnice vstupov.
     sirka: usize,
     vyska: usize,
+    /// Rozmer okna v pixeloch (plátno, fotka).
+    px: (usize, usize),
+    /// Mierka prostredia – pixelov na bod rozhrania (HiDPI).
+    mierka_ui: f32,
     /// Priblíženie (bodov obrazovky na bod obrazu); `None` = zmestiť do okna.
     priblizenie: Option<f32>,
     /// Posun stredu obrazu od stredu plochy (v bodoch obrazovky).
@@ -616,6 +625,8 @@ impl Prehliadac {
             aktualny: 0,
             sirka: 1,
             vyska: 1,
+            px: (1, 1),
+            mierka_ui: 1.0,
             priblizenie: None,
             posun: (0.0, 0.0),
             rezim: Rezim::Jeden,
@@ -703,6 +714,36 @@ impl Prehliadac {
         self.sprava = None;
         self.prisposob();
         self.naplanuj();
+    }
+
+    /// Rozmer okna v pixeloch a mierka prostredia → rozmer v bodoch rozhrania. Vráti, či sa niečo zmenilo.
+    fn nastav_rozmer(&mut self, px: (usize, usize), mierka: f32) -> bool {
+        let m = if mierka.is_finite() { mierka.clamp(0.5, 4.0) } else { 1.0 };
+        let px = (px.0.max(1), px.1.max(1));
+        if px == self.px && m == self.mierka_ui {
+            return false;
+        }
+        // priblíženie 100 % ostane 1 bod fotky na 1 pixel aj po zmene mierky
+        if let Some(z) = self.priblizenie.as_mut() {
+            *z *= self.mierka_ui / m;
+        }
+        self.px = px;
+        self.mierka_ui = m;
+        self.sirka = ((px.0 as f32 / m).floor() as usize).max(1);
+        self.vyska = ((px.1 as f32 / m).floor() as usize).max(1);
+        self.zmena = true;
+        self.naplanuj();
+        true
+    }
+
+    /// Pixelov na bod rozhrania (HiDPI).
+    pub fn mierka_rozhrania(&self) -> f32 {
+        self.mierka_ui
+    }
+
+    /// Priblíženie v percentách pixelov obrazovky na bod fotky (100 % = 1 : 1).
+    fn percenta(&self, s: &Snimka) -> f32 {
+        self.mierka(s) * self.mierka_ui * 100.0
     }
 
     fn prisposob(&mut self) {
@@ -2005,8 +2046,9 @@ impl Prehliadac {
 
     fn mierka(&self, s: &Snimka) -> f32 {
         let (w, h) = self.plocha();
-        self.priblizenie
-            .unwrap_or_else(|| (w as f32 / s.sirka as f32).min(h as f32 / s.vyska as f32).min(1.0))
+        self.priblizenie.unwrap_or_else(|| {
+            (w as f32 / s.sirka as f32).min(h as f32 / s.vyska as f32).min(1.0 / self.mierka_ui)
+        })
     }
 
     fn aktualna(&self) -> Option<Arc<Snimka>> {
@@ -2245,6 +2287,9 @@ impl Prehliadac {
 
     /// Spracuje vstup; vráti, či treba prekresliť.
     pub fn vstup(&mut self, v: Vstup) -> bool {
+        if let Vstup::Mierka(m) = v {
+            return self.nastav_rozmer(self.px, m);
+        }
         let pred = self.polozky.get(self.aktualny).map(|p| p.cesta.clone());
         let mut prekreslit = false;
         if let Vstup::Mys { y, .. } = &v
@@ -2291,7 +2336,8 @@ impl Prehliadac {
         let n = self.polozky.len();
         let povodny = self.aktualny;
         match v {
-            Vstup::Znak(_) => return false,
+            // mierku vybaví `vstup` skôr
+            Vstup::Znak(_) | Vstup::Mierka(_) => return false,
             Vstup::Otvor(c) => {
                 self.predosle = None;
                 self.zaznamy_vysledkov.clear();
@@ -2315,13 +2361,9 @@ impl Prehliadac {
                 self.aktualny = (self.aktualny + 1) % n;
             }
             Vstup::Velkost { sirka, vyska } => {
-                if (sirka, vyska) == (self.sirka, self.vyska) {
+                if !self.nastav_rozmer((sirka, vyska), self.mierka_ui) {
                     return false;
                 }
-                self.sirka = sirka.max(1);
-                self.vyska = vyska.max(1);
-                self.zmena = true;
-                self.naplanuj();
             }
             Vstup::Povel(p) => match p {
                 Povel::Dalsi if n > 0 => self.aktualny = (self.aktualny + 1) % n,
@@ -2335,7 +2377,7 @@ impl Prehliadac {
                 }
                 Povel::Prisposobit => self.prisposob(),
                 Povel::Skutocna => {
-                    self.priblizenie = Some(1.0);
+                    self.priblizenie = Some(1.0 / self.mierka_ui);
                     self.posun = (0.0, 0.0);
                     self.zmena = true;
                 }
@@ -2569,6 +2611,7 @@ impl Prehliadac {
         let (x0, y0, stlpcov, riadkov) = self.mriezka();
         let povodny = (self.aktualny, self.prvy_riadok);
         match v {
+            Vstup::Mierka(_) => return false,
             Vstup::Znak(c) => {
                 match c {
                     '\u{8}' => {
@@ -2601,14 +2644,10 @@ impl Prehliadac {
                 return true;
             }
             Vstup::Velkost { sirka, vyska } => {
-                if (sirka, vyska) == (self.sirka, self.vyska) {
+                if !self.nastav_rozmer((sirka, vyska), self.mierka_ui) {
                     return false;
                 }
-                self.sirka = sirka.max(1);
-                self.vyska = vyska.max(1);
                 self.ukaz_vyber();
-                self.zmena = true;
-                self.naplanuj();
                 return true;
             }
             Vstup::Povel(p) => match p {
@@ -2745,18 +2784,20 @@ impl Prehliadac {
         }
     }
 
-    /// Vykreslí stav do plátna (veľkosť plátna = veľkosť okna).
+    /// Vykreslí stav do plátna (veľkosť plátna = veľkosť okna v pixeloch). Ovládacie prvky sa kreslia v mierke
+    /// prostredia, fotka a náhľady vo fyzických pixeloch.
     pub fn vykresli(&mut self, p: &mut Platno) {
         self.vykresleni += 1;
         self.zmena = false;
         let pozadie = if self.prezentacia.is_some() { 0 } else { self.tema().okolie };
-        if p.sirka != self.sirka || p.vyska != self.vyska {
-            *p = Platno::nove(self.sirka, self.vyska, pozadie);
+        if (p.sirka, p.vyska) != self.px {
+            *p = Platno::nove(self.px.0, self.px.1, pozadie);
         } else {
             p.body.fill(pozadie);
         }
         // plátno okna sa len vymení s kresličom (bez kopírovania)
         let mut k = self.kreslic.take().unwrap_or_else(|| Kreslic::novy(0.0, 0.0, 1.0, 0));
+        k.mierka = self.mierka_ui;
         std::mem::swap(&mut k.p, p);
         if self.katalog {
             self.kresli_katalog(&mut k);
@@ -2800,6 +2841,11 @@ impl Prehliadac {
     fn kresli_prehliadac(&self, p: &mut Platno) {
         let (w, h) = self.plocha();
         let hore = self.hore();
+        let m = self.mierka_ui;
+        // plocha fotky v pixeloch (body rozhrania × mierka)
+        let px_hore = ((hore as f32 * m).round() as usize).min(self.px.1);
+        let px_w = ((w as f32 * m).round() as usize).min(self.px.0);
+        let px_h = (((hore + h) as f32 * m).round() as usize).min(self.px.1) - px_hore;
         let b = self.aktualna();
         let a = self.oznaceny.and_then(|i| self.snimky.get(&i)).and_then(|r| r.as_ref().ok().cloned());
         if let Some(b) = &b {
@@ -2807,15 +2853,17 @@ impl Prehliadac {
             // ľavý horný roh obrazu na obrazovke
             let ox = w as f32 / 2.0 + self.posun.0 - b.sirka as f32 * z / 2.0;
             let oy = h as f32 / 2.0 + self.posun.1 - b.vyska as f32 * z / 2.0;
-            let delic = (self.delic * w as f32) as usize;
+            let delic = (self.delic * w as f32 * m) as usize;
             let rezim = if a.is_some() { self.rezim } else { Rezim::Jeden };
             let (a_ref, b_ref) = (a.as_deref(), b.as_ref());
+            // pixelov obrazovky na bod fotky (výber úrovne pyramídy a ostrých bodov)
+            let zp = z * m;
             // riadky plátna majú šírku okna, kreslí sa len plocha fotky vľavo od panela úprav
-            let sw = self.sirka;
-            paralel::pre_kusy(&mut p.body[hore * sw..(hore + h) * sw], sw, |y, riadok| {
-                let iy = (y as f32 + 0.5 - oy) / z;
-                for (x, o) in riadok[..w].iter_mut().enumerate() {
-                    let ix = (x as f32 + 0.5 - ox) / z;
+            let sw = self.px.0;
+            paralel::pre_kusy(&mut p.body[px_hore * sw..(px_hore + px_h) * sw], sw, |y, riadok| {
+                let iy = ((y as f32 + 0.5) / m - oy) / z;
+                for (x, o) in riadok[..px_w].iter_mut().enumerate() {
+                    let ix = ((x as f32 + 0.5) / m - ox) / z;
                     if ix < 0.0 || iy < 0.0 || ix >= b_ref.sirka as f32 || iy >= b_ref.vyska as f32 {
                         continue;
                     }
@@ -2824,20 +2872,20 @@ impl Prehliadac {
                         s.bod(
                             ix * s.sirka as f32 / b_ref.sirka as f32,
                             iy * s.vyska as f32 / b_ref.vyska as f32,
-                            z,
+                            zp,
                         )
                     };
                     let bod = match (rezim, a_ref) {
                         (Rezim::Deleny, Some(sa)) if x < delic => z_a(sa),
                         (Rezim::Rozdiel, Some(sa)) => {
-                            let (u, v) = (z_a(sa), b_ref.bod(ix, iy, z));
+                            let (u, v) = (z_a(sa), b_ref.bod(ix, iy, zp));
                             let r =
                                 |c: usize| ((u[c] as i32 - v[c] as i32).unsigned_abs() * 8).min(255) as u8;
                             [r(0), r(1), r(2), 255]
                         }
-                        _ => b_ref.bod(ix, iy, z),
+                        _ => b_ref.bod(ix, iy, zp),
                     };
-                    *o = na_pozadi(bod, x, y + hore);
+                    *o = na_pozadi(bod, x, y + px_hore, m);
                 }
             });
             // deliaca čiara a štítky A, B kreslí `kresli_porovnanie` v dizajnovom systéme
@@ -2846,8 +2894,10 @@ impl Prehliadac {
             }
         } else if let Some(Err(e)) = self.snimky.get(&self.aktualny) {
             let t = format!("Obrázok sa nedá zobraziť: {e}");
+            let mut p = panel::PlatnoVMierke { p: &mut *p, m };
             p.text(&self.pismo, &t, 16.0, (hore + h / 2) as f32, 15.0, 1.0, self.tema().text);
         } else if self.polozky.is_empty() {
+            let mut p = panel::PlatnoVMierke { p: &mut *p, m };
             let t = "Pretiahnite sem obrázok alebo priečinok";
             let x = (w as f32 - self.pismo.sirka(t, 18.0, 1.0)) / 2.0;
             p.text(&self.pismo, t, x, (hore + h / 2) as f32, 18.0, 1.0, self.tema().text);
@@ -2863,6 +2913,7 @@ impl Prehliadac {
         }
         // riadok s údajmi
         if self.udaje_viditelne() {
+            let mut p = panel::PlatnoVMierke { p: &mut *p, m };
             p.vypln(0, y as i32, w as i32, 24, self.tema().plocha);
             p.vypln(0, y as i32, w as i32, 1, self.tema().okraj);
             let t = self.text_udajov(b.as_deref(), a.as_deref());
@@ -2925,7 +2976,7 @@ impl Prehliadac {
             let cy = (y + PAS as f32 / 2.0).round();
             let (nw, nh) = match self.nahlady.get(&i) {
                 Some(Some(n)) => {
-                    kresli_nahlad(&mut k.p, n, cx as i32, cy as i32);
+                    kresli_nahlad(k, n, cx as i32, cy as i32);
                     (n.sirka as f32, n.vyska as f32)
                 }
                 _ => {
@@ -2995,7 +3046,7 @@ impl Prehliadac {
                 }
             }
         }
-        let pct = format!("{:.0} %", self.mierka(&s) * 100.0);
+        let pct = format!("{:.0} %", self.percenta(&s));
         let rez = orchidea_vzhlad::miery::TEXT_SILNY;
         let pw = k.sirka_cisel(&pct, rez);
         k.cisla(&pct, x + 32.0 + (62.0 - pw) / 2.0, z, rez, t.text);
@@ -3093,7 +3144,7 @@ impl Prehliadac {
             }
             let (cx, cy) = (x + DLAZDICA_W as f32 / 2.0, y + 8.0 + NAHLAD as f32 / 2.0);
             match self.nahlady.get(&i) {
-                Some(Some(nh)) => kresli_nahlad(&mut k.p, nh, cx as i32, cy as i32),
+                Some(Some(nh)) => kresli_nahlad(k, nh, cx as i32, cy as i32),
                 Some(None) => k.text_v_strede("?", x, DLAZDICA_W as f32, cy + 6.0, TEXT_SILNY, t.text_druhy),
                 None => k.obdlznik(cx - 40.0, y + 8.0, 80.0, NAHLAD as f32, R_MALE, t.prvok),
             }
@@ -3115,12 +3166,13 @@ impl Prehliadac {
             {
                 // plné hviezdy (polomer 6 bodov) vo farbe hviezdičiek témy
                 let sx = cx - (h as f32 - 1.0) * 7.0;
+                let m = k.mierka;
                 for q in 0..h {
                     panel::hviezda(
                         &mut k.p,
-                        sx + q as f32 * 14.0,
-                        y + 8.0 + NAHLAD as f32 + 29.0,
-                        6.0,
+                        (sx + q as f32 * 14.0) * m,
+                        (y + 8.0 + NAHLAD as f32 + 29.0) * m,
+                        6.0 * m,
                         t.hviezda,
                     );
                 }
@@ -3181,6 +3233,7 @@ impl Prehliadac {
     }
 
     fn kresli_meta(&self, p: &mut Platno, y: usize) {
+        let p = &mut panel::PlatnoVMierke { p, m: self.mierka_ui };
         let u = self.rozlozenie_meta();
         let hodnotenie = self.hodnotenie_a_kluce().and_then(|m| m.0);
         panel::kresli_meta(
@@ -3217,7 +3270,15 @@ impl Prehliadac {
         (hore, h): (usize, usize),
     ) {
         let (x, y, w, vy) = o.vysledok();
-        let na_obrazovku = |bx: f32, by: f32| ((ox + bx * z).round() as i32, (oy + by * z).round() as i32);
+        // body rozhrania → pixely; čiary hrubé 1 bod
+        let m = self.mierka_ui;
+        let na_obrazovku =
+            |bx: f32, by: f32| (((ox + bx * z) * m).round() as i32, ((oy + by * z) * m).round() as i32);
+        let t = (m.round() as i32).max(1);
+        let (hore, h) = {
+            let h0 = (hore as f32 * m).round() as usize;
+            (h0, ((hore + h) as f32 * m).round() as usize - h0)
+        };
         let (ix0, iy0) = na_obrazovku(0.0, 0.0);
         let (ix1, iy1) = na_obrazovku(s.sirka as f32, s.vyska as f32);
         let (sx0, sy0) = na_obrazovku(x as f32, y as f32);
@@ -3246,13 +3307,13 @@ impl Prehliadac {
         for k in 1..3 {
             let tx = sx0 + (sx1 - sx0) * k / 3;
             let ty = sy0 + (sy1 - sy0) * k / 3;
-            ciara(p, tx, sy0, 1, sy1 - sy0, 0xFFFFFF, 70);
-            ciara(p, sx0, ty, sx1 - sx0, 1, 0xFFFFFF, 70);
+            ciara(p, tx, sy0, t, sy1 - sy0, 0xFFFFFF, 70);
+            ciara(p, sx0, ty, sx1 - sx0, t, 0xFFFFFF, 70);
         }
-        ciara(p, sx0, sy0, sx1 - sx0, 1, 0xFFFFFF, 255);
-        ciara(p, sx0, sy1 - 1, sx1 - sx0, 1, 0xFFFFFF, 255);
-        ciara(p, sx0, sy0, 1, sy1 - sy0, 0xFFFFFF, 255);
-        ciara(p, sx1 - 1, sy0, 1, sy1 - sy0, 0xFFFFFF, 255);
+        ciara(p, sx0, sy0, sx1 - sx0, t, 0xFFFFFF, 255);
+        ciara(p, sx0, sy1 - t, sx1 - sx0, t, 0xFFFFFF, 255);
+        ciara(p, sx0, sy0, t, sy1 - sy0, 0xFFFFFF, 255);
+        ciara(p, sx1 - t, sy0, t, sy1 - sy0, 0xFFFFFF, 255);
         // úchopy a rozmer kreslí `kresli_uchopy` v dizajnovom systéme
     }
 
@@ -3394,7 +3455,7 @@ impl Prehliadac {
         };
         let mut t = String::new();
         if let Some(b) = b {
-            t = format!("{} · {} · {:.0} %", meno(self.aktualny), b.popis, self.mierka(b) * 100.0);
+            t = format!("{} · {} · {:.0} %", meno(self.aktualny), b.popis, self.percenta(b));
         }
         if let (Some(ia), Some(b)) = (self.oznaceny, a.and(b)) {
             // písmo STONKA nemá „|“ ani „−“ – použijú sa „/“ a „-“
@@ -3403,12 +3464,7 @@ impl Prehliadac {
                 Rezim::Deleny => "delený A / B",
                 Rezim::Rozdiel => "rozdiel A-B × 8",
             };
-            t = format!(
-                "A: {} · B: {} · {:.0} % · {rezim}",
-                meno(ia),
-                meno(self.aktualny),
-                self.mierka(b) * 100.0
-            );
+            t = format!("A: {} · B: {} · {:.0} % · {rezim}", meno(ia), meno(self.aktualny), self.percenta(b));
             match &self.miery {
                 Some((x, y, Ok(m))) if (*x, *y) == (ia, self.aktualny) => {
                     let ssim = m.ssim.map_or("–".into(), |s| format!("{s:.4}"));
@@ -3448,25 +3504,202 @@ impl Prehliadac {
     }
 }
 
-/// Nakreslí náhľad so stredom v (cx, cy).
-fn kresli_nahlad(p: &mut Platno, n: &Snimka, cx: i32, cy: i32) {
+/// Nakreslí náhľad so stredom v (cx, cy) bodoch rozhrania; bod náhľadu má rozmer jedného bodu rozhrania (pri
+/// mierke prostredia nad 1 sa zväčší z pyramídy náhľadu).
+fn kresli_nahlad(k: &mut Kreslic, n: &Snimka, cx: i32, cy: i32) {
+    let m = k.mierka;
+    let p = &mut k.p;
     let (nx, ny) = (cx - n.sirka as i32 / 2, cy - n.vyska as i32 / 2);
-    let d = &n.urovne[0].2;
-    for r in 0..n.vyska {
-        for s in 0..n.sirka {
-            let (px, py) = (nx + s as i32, ny + r as i32);
-            if px >= 0 && (px as usize) < p.sirka && py >= 0 && (py as usize) < p.vyska {
-                p.body[py as usize * p.sirka + px as usize] =
-                    na_pozadi(d[r * n.sirka + s], px as usize, py as usize);
+    if m == 1.0 {
+        let d = &n.urovne[0].2;
+        for r in 0..n.vyska {
+            for s in 0..n.sirka {
+                let (px, py) = (nx + s as i32, ny + r as i32);
+                if px >= 0 && (px as usize) < p.sirka && py >= 0 && (py as usize) < p.vyska {
+                    p.body[py as usize * p.sirka + px as usize] =
+                        na_pozadi(d[r * n.sirka + s], px as usize, py as usize, 1.0);
+                }
             }
+        }
+        return;
+    }
+    let na_px = |v: i32| (v as f32 * m).round() as i32;
+    let (x0, y0) = (na_px(nx), na_px(ny));
+    let (x1, y1) = (na_px(nx + n.sirka as i32), na_px(ny + n.vyska as i32));
+    let (sx, sy) = (n.sirka as f32 / (x1 - x0).max(1) as f32, n.vyska as f32 / (y1 - y0).max(1) as f32);
+    for py in y0.max(0)..y1.min(p.vyska as i32) {
+        for px in x0.max(0)..x1.min(p.sirka as i32) {
+            let b = n.bod((px - x0) as f32 * sx + sx / 2.0, (py - y0) as f32 * sy + sy / 2.0, m);
+            p.body[py as usize * p.sirka + px as usize] = na_pozadi(b, px as usize, py as usize, m);
         }
     }
 }
 
-/// Zloží bod s alfou na šachovnicu (8 × 8).
-fn na_pozadi(b: [u8; 4], x: usize, y: usize) -> Farba {
-    let s = if ((x / 8) + (y / 8)).is_multiple_of(2) { 0x3A } else { 0x2E };
+/// Zloží bod s alfou na šachovnicu (políčka 8 × 8 bodov rozhrania; `x`, `y` a `m` v pixeloch).
+fn na_pozadi(b: [u8; 4], x: usize, y: usize, m: f32) -> Farba {
+    let bunka = ((8.0 * m).round() as usize).max(1);
+    let s = if ((x / bunka) + (y / bunka)).is_multiple_of(2) { 0x3A } else { 0x2E };
     let a = b[3] as u32;
     let c = |v: u8| (v as u32 * a + s * (255 - a) + 127) / 255;
     (c(b[0]) << 16) | (c(b[1]) << 8) | c(b[2])
+}
+
+#[cfg(test)]
+mod skusky_mierky {
+    //! Mierka prostredia (HiDPI): rozloženie v bodoch rozhrania, fotka v pixeloch, 100 % = 1 : 1.
+    use super::*;
+    use orchidea_formaty::{Model, Obraz, Vzorky};
+
+    fn fotky(meno: &str) -> PathBuf {
+        let koren = std::env::temp_dir().join(format!("pohlad_mierka_{meno}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&koren);
+        std::fs::create_dir_all(&koren).unwrap();
+        for (i, m) in ["a.png", "b.png", "c.png"].iter().enumerate() {
+            let mut v = Vec::with_capacity(96 * 64 * 3);
+            for y in 0..64u32 {
+                for x in 0..96u32 {
+                    v.extend_from_slice(&[(x * 2) as u8, (y * 3) as u8, 60 * i as u8 + 30]);
+                }
+            }
+            let o = Obraz::novy(96, 64, Model::Rgb, false, Vzorky::U8(v)).unwrap();
+            std::fs::write(
+                koren.join(m),
+                orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap(),
+            )
+            .unwrap();
+        }
+        koren
+    }
+
+    fn cakaj(p: &mut Prehliadac) {
+        let start = std::time::Instant::now();
+        while p.pracuje() && start.elapsed() < std::time::Duration::from_secs(30) {
+            p.spracuj_pozadie();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        p.spracuj_pozadie();
+    }
+
+    fn prehliadac(koren: &Path, px: (usize, usize), m: f32) -> Prehliadac {
+        let mut p = Prehliadac::novy(Arc::new(|| {}));
+        p.vstup(Vstup::Mierka(m));
+        p.vstup(Vstup::Velkost { sirka: px.0, vyska: px.1 });
+        p.vstup(Vstup::Otvor(koren.join("b.png")));
+        cakaj(&mut p);
+        p
+    }
+
+    fn snimka(p: &mut Prehliadac) -> Platno {
+        let mut pl = Platno::nove(1, 1, 0);
+        p.vykresli(&mut pl);
+        pl
+    }
+
+    /// Priemerný rozdiel zložiek medzi snímkou pri mierke 1 a snímkou pri mierke 2 zmenšenou priemerom 2 × 2.
+    fn rozdiel_po_zmenseni(a: &Platno, b: &Platno) -> f64 {
+        assert_eq!((b.sirka, b.vyska), (a.sirka * 2, a.vyska * 2));
+        let mut sucet = 0u64;
+        for y in 0..a.vyska {
+            for x in 0..a.sirka {
+                for c in [16, 8, 0] {
+                    let z = |dx: usize, dy: usize| (b.body[(2 * y + dy) * b.sirka + 2 * x + dx] >> c) & 0xFF;
+                    let priemer = (z(0, 0) + z(1, 0) + z(0, 1) + z(1, 1) + 2) / 4;
+                    sucet += (priemer as i64 - ((a.body[y * a.sirka + x] >> c) & 0xFF) as i64).unsigned_abs();
+                }
+            }
+        }
+        sucet as f64 / (a.sirka * a.vyska * 3) as f64
+    }
+
+    #[test]
+    fn mierka_2_je_ostrejsia_kopia_mierky_1() {
+        let koren = fotky("dva");
+        for povely in [vec![], vec![Povel::Pas, Povel::Udaje], vec![Povel::Orezat], vec![Povel::Napoveda]] {
+            let mut p1 = prehliadac(&koren, (1000, 700), 1.0);
+            let mut p2 = prehliadac(&koren, (2000, 1400), 2.0);
+            for v in &povely {
+                p1.vstup(Vstup::Povel(*v));
+                p2.vstup(Vstup::Povel(*v));
+                cakaj(&mut p1);
+                cakaj(&mut p2);
+            }
+            assert_eq!((p2.sirka, p2.vyska), (1000, 700), "rozloženie v bodoch rovnaké");
+            let (a, b) = (snimka(&mut p1), snimka(&mut p2));
+            assert_eq!((b.sirka, b.vyska), (2000, 1400), "plátno v pixeloch");
+            let r = rozdiel_po_zmenseni(&a, &b);
+            assert!(r < 3.0, "{povely:?}: mierka 2 zmenšená sa líši od mierky 1 priemerne o {r:.2}");
+        }
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    #[test]
+    fn zasahy_mysou_v_bodoch() {
+        // tie isté body rozhrania zvýraznia to isté pri mierke 1 aj 2 (lišta a pravý panel)
+        let koren = fotky("mys");
+        let zmeny = |m: f32| {
+            let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+            let zaklad = snimka(&mut p).body;
+            let body = (0..150)
+                .map(|i| (i as f32 * 8.0 + 4.0, 20.0))
+                .chain((0..120).map(|j| (1050.0, j as f32 * 6.0 + 60.0)));
+            body.filter(|&(x, y)| {
+                let mut q = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
+                q.vstup(Vstup::Mys { x, y });
+                snimka(&mut q).body != zaklad
+            })
+            .collect::<Vec<_>>()
+        };
+        let (z1, z2) = (zmeny(1.0), zmeny(2.0));
+        assert!(z1.len() > 20, "myš niečo zvýrazní: {}", z1.len());
+        assert_eq!(z1, z2);
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    #[test]
+    fn sto_percent_je_pixel_na_bod_fotky() {
+        let koren = fotky("sto");
+        let mut p = prehliadac(&koren, (1000, 700), 2.0);
+        p.vstup(Vstup::Povel(Povel::Skutocna));
+        let s = p.aktualna().unwrap();
+        assert_eq!(p.percenta(&s), 100.0);
+        assert_eq!(p.mierka(&s), 0.5, "bodov rozhrania na bod fotky");
+        // fotka 96 × 64 zaberie na plátne 96 × 64 pixelov
+        let pl = snimka(&mut p);
+        let (w, h) = p.plocha();
+        let hore = (p.hore() as f32 * 2.0) as usize;
+        let stred = (w, hore + h);
+        let riadok = stred.1;
+        let farebne = pl.body[riadok * pl.sirka..(riadok + 1) * pl.sirka]
+            .iter()
+            .take(w * 2)
+            .filter(|&&b| b & 0xFF == 90)
+            .count();
+        assert_eq!(farebne, 96, "šírka fotky v pixeloch pri 100 %");
+        // zmena mierky prostredia nechá 100 % = 1 : 1
+        p.vstup(Vstup::Mierka(1.0));
+        assert_eq!(p.percenta(&s), 100.0);
+        // prispôsobenie oknu malú fotku nezväčší nad 100 %
+        let p = prehliadac(&koren, (3000, 2000), 1.5);
+        let s = p.aktualna().unwrap();
+        assert!((p.percenta(&s) - 100.0).abs() < 1e-3, "{}", p.percenta(&s));
+        let _ = std::fs::remove_dir_all(&koren);
+    }
+
+    #[test]
+    fn zlomkova_mierka_a_neparne_rozmery() {
+        let koren = fotky("zlomok");
+        for m in [1.25f32, 1.5, 1.75, 3.0] {
+            for (w, h) in [(1001usize, 701usize), (640, 480), (1923, 1081)] {
+                let mut p = prehliadac(&koren, (w, h), m);
+                for v in [Povel::Pas, Povel::Udaje, Povel::Orezat, Povel::Katalog] {
+                    p.vstup(Vstup::Povel(v));
+                    cakaj(&mut p);
+                    let pl = snimka(&mut p);
+                    assert_eq!((pl.sirka, pl.vyska), (w, h), "plátno = okno v pixeloch ({m}, {v:?})");
+                }
+                assert_eq!(p.sirka, (w as f32 / m) as usize);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&koren);
+    }
 }
