@@ -103,6 +103,11 @@ def teplota():
         cat = colour.adaptation.matrix_chromatic_adaptation_VonKries(colour.xy_to_XYZ(xy), w_ciel, transform="Bradford")
         ich.append((cs.matrix_XYZ_to_RGB @ cat @ cs.matrix_RGB_to_XYZ).ravel())
     porovnaj("teplota: matica vyváženia bielej sRGB (Bradford)", nase[:, 2:], np.array(ich), 1e-9)
+    # Planckova krivka (Kang a kol. 2002) – náš druhý člen podľa textu patentu US 7024034 (0,2343580; článok 0,2343589)
+    teploty = np.array([1667.0, 2000.0, 2222.0, 2500.0, 2856.0, 3500.0, 4000.0, 4000.5, 5000.0, 6504.0, 10000.0, 25000.0])
+    nase = cisla(["planck"], teploty).reshape(-1, 2)
+    ich = np.array([colour.temperature.CCT_to_xy_Kang2002(t) for t in teploty])
+    porovnaj("teplota: Planckova krivka (Kang 2002)", nase, ich, 1e-6)
 
 
 def aces():

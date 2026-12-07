@@ -9,9 +9,9 @@
 //! ostane, farebný rozdiel sa násobí: C′ = Y′ + s · (C′ − Y′); mimo 0–1 sa rozdiel zmenší, aby farba ostala v rozsahu
 //! (odtieň a luma sa nezmenia).
 //! Teplota (V2) – vyváženie bielej v lineárnom svetle **farebného priestoru súboru** (`formaty::priestor`: základné
-//! farby a prenosová krivka – sRGB, Display P3, BT.2020, ProPhoto, lineárne …): posun je definovaný okolo D65
-//! (biely bod denného svetla CIE pri teplote zdroja → D65, Bradford) a do priestoru s inou bielou sa prenesie
-//! adaptáciou Bradford tam aj späť. Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom
+//! farby a prenosová krivka – sRGB, Display P3, BT.2020, ProPhoto, lineárne …): posun po Planckovej krivke (bod pri
+//! teplote zdroja 2500–20 000 K → bod pri 6504 K, Bradford, `farba::teplota::planckova_krivka`), definovaný okolo D65
+//! a do priestoru s inou bielou prenesený adaptáciou Bradford tam aj späť. Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom
 //! Obnoviť). [H] Súbor s profilom ICC (alebo bez opisu farby) sa upraví, akoby bol v sRGB.
 
 use crate::{nahlady, zmensenie};
@@ -299,12 +299,13 @@ pub fn sytost_bodu(r: f32, g: f32, b: f32, s: f32) -> [f32; 3] {
 /// Mired (10⁶ / K) bieleho bodu D65 (6504 K) – stred posuvníka Teplota.
 const MIRED_D65: f64 = 1e6 / 6504.0;
 
-/// Teplota svetla pri snímaní (K), z ktorého sa obraz vyváži na D65, pre polohu posuvníka −1…1: lineárne v mired
-/// (rovnomernejšie pre oko ako v kelvinoch) od 4000 K (−1, obraz chladnejší) po 20 000 K (+1, obraz teplejší).
+/// Teplota svetla pri snímaní (K) pre polohu posuvníka −1…1: lineárne v mired (rovnomernejšie pre oko ako
+/// v kelvinoch) od 2500 K (−1, žiarovka – obraz sa ochladí) cez 6504 K (0, bez zmeny) po 20 000 K (+1, obraz
+/// teplejší).
 pub fn teplota_zdroja(poloha: f32) -> f64 {
     let v = poloha.clamp(-1.0, 1.0) as f64;
     let mired =
-        if v >= 0.0 { MIRED_D65 - v * (MIRED_D65 - 50.0) } else { MIRED_D65 - v * (250.0 - MIRED_D65) };
+        if v >= 0.0 { MIRED_D65 - v * (MIRED_D65 - 50.0) } else { MIRED_D65 - v * (400.0 - MIRED_D65) };
     1e6 / mired
 }
 
@@ -313,16 +314,18 @@ pub fn matica_teploty(poloha: f32) -> Option<[[f64; 3]; 3]> {
     matica_teploty_v(&orchidea_farba::primarne::SRGB, poloha)
 }
 
-/// Matica teploty v lineárnom RGB priestoru `p`: posun okolo D65 (biely bod denného svetla CIE pri teplote zdroja
-/// → D65), v priestore s inou bielou cez adaptáciu Bradford biela priestoru → D65 a späť.
+/// Matica teploty v lineárnom RGB priestoru `p`: posun po Planckovej krivke – adaptácia Bradford z bodu krivky pri
+/// teplote zdroja na bod krivky pri 6504 K (v strede bez zmeny, bez skoku odtieňa), definovaný okolo D65; v priestore
+/// s inou bielou cez adaptáciu Bradford biela priestoru → D65 a späť.
 pub fn matica_teploty_v(p: &orchidea_farba::Primarne, poloha: f32) -> Option<[[f64; 3]; 3]> {
     use orchidea_farba::matica::nasob;
     use orchidea_farba::primarne::{Adaptacia, D65, adaptacia, xy_na_xyz};
+    use orchidea_farba::teplota::planckova_krivka;
     if poloha.abs() < 1e-6 {
         return None;
     }
-    let xy = orchidea_farba::teplota::denne_svetlo(teplota_zdroja(poloha))?;
-    let posun = adaptacia(xy_na_xyz(xy), xy_na_xyz(D65), Adaptacia::Bradford);
+    let (zdroj, stred) = (planckova_krivka(teplota_zdroja(poloha))?, planckova_krivka(6504.0)?);
+    let posun = adaptacia(xy_na_xyz(zdroj), xy_na_xyz(stred), Adaptacia::Bradford);
     let do_d65 = adaptacia(xy_na_xyz(p.biely), xy_na_xyz(D65), Adaptacia::Bradford);
     let z_d65 = adaptacia(xy_na_xyz(D65), xy_na_xyz(p.biely), Adaptacia::Bradford);
     let xyz = nasob(&z_d65, &nasob(&posun, &do_d65));
@@ -593,14 +596,14 @@ mod skusky {
         assert!(h.ucinne().is_empty());
     }
 
-    /// V2 – teplota: poloha 0 = 6504 K (D65, bez zmeny), +1 = 20 000 K (teplejší obraz), −1 = 4000 K; stav – platí
+    /// V2 – teplota: poloha 0 = 6504 K (bez zmeny), +1 = 20 000 K (teplejší obraz), −1 = 2500 K; stav – platí
     /// posledná; Obnoviť ju zruší; sivá ostane sivou (biela sa nemení len pri polohe 0), alfa a sivé obrazy bez zmeny.
     #[test]
     fn teplota_stav_a_smer() {
         use orchidea_formaty::obraz::Model;
         assert!((teplota_zdroja(0.0) - 6504.0).abs() < 1e-6);
         assert!(
-            (teplota_zdroja(1.0) - 20_000.0).abs() < 1e-6 && (teplota_zdroja(-1.0) - 4000.0).abs() < 1e-6
+            (teplota_zdroja(1.0) - 20_000.0).abs() < 1e-6 && (teplota_zdroja(-1.0) - 2500.0).abs() < 1e-6
         );
         assert!(teplota_zdroja(0.5) > 6504.0 && teplota_zdroja(-0.5) < 6504.0);
         assert!(matica_teploty(0.0).is_none() && matica_teploty(0.3).is_some());

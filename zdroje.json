@@ -236,7 +236,7 @@
       "trieda": "B",
       "licencia": "BSD-3-Clause (colour-science, OpenColorIO, NumPy), MIT (Little CMS), MIT-CMU (Pillow), FFmpeg LGPL-2.1-or-later / GPL-2.0-or-later (podľa zostavenia Ubuntu)",
       "kde": "len CI – farba/nastroje/over_farbu.py (inštalácia cez pip a apt pri behu), nie je v repozitári ani v programe",
-      "ucel": "nezávislé overenie balíka farba: prenosové funkcie, matice a teplota farby – biely bod denného svetla CIE a vyváženie bielej Bradford (colour-science), prevody ICC (Little CMS), výstup ACES 1.x RRT + ODT (vstavaná transformácia OpenColorIO), odstránenie prekladania bob – polia a ich poradie (FFmpeg separatefields) a časové zarovnanie (FFmpeg yadif send_field)",
+      "ucel": "nezávislé overenie balíka farba: prenosové funkcie, matice a teplota farby – biely bod denného svetla CIE, Planckova krivka (Kang 2002) a vyváženie bielej Bradford (colour-science), prevody ICC (Little CMS), výstup ACES 1.x RRT + ODT (vstavaná transformácia OpenColorIO), odstránenie prekladania bob – polia a ich poradie (FFmpeg separatefields) a časové zarovnanie (FFmpeg yadif send_field)",
       "posudenie_charty": "slobodné knižnice bez vojenského účelu; použité len ako rozhodcovia správnosti, žiadny ich kód nie je v ORCHIDEI"
     },
     {

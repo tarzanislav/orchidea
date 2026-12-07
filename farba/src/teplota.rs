@@ -11,6 +11,16 @@
 //! T sa berie, ako je (bez prepočtu konštanty c₂ – normované svetlá D50, D65, D75 zodpovedajú 5003, 6504
 //! a 7504 K).
 //!
+//! **Planckova krivka** (žiarič čierneho telesa – žiarovky, 1667–25 000 K) aproximáciou Kanga a kol. (2002), ako je
+//! uverejnená v texte patentu US 7024034 (rovnice 8 a 9 a tri prípady pre y):
+//!
+//! - 1667 K ≤ T ≤ 4000 K: x = −0,2661239·10⁹/T³ − 0,2343580·10⁶/T² + 0,8776956·10³/T + 0,179910
+//! - 4000 K < T ≤ 25 000 K: x = −3,0258469·10⁹/T³ + 2,1070379·10⁶/T² + 0,2226347·10³/T + 0,240390
+//! - y: T ≤ 2222 K: −1,1063814 x³ − 1,34811020 x² + 2,18555832 x − 0,20219683; 2222–4000 K: −0,9549476 x³
+//!   − 1,37418593 x² + 2,09137015 x − 0,16748867; nad 4000 K: 3,0817580 x³ − 5,8733867 x² + 3,75112997 x − 0,37001483
+//!
+//! (Článok Kanga a kol. uvádza v druhom člene 0,2343589 – rozdiel v x je pod 10⁻⁷.)
+//!
 //! **Vyváženie bielej:** obraz nasnímaný pri svetle s bielym bodom `zdroj` sa v lineárnom RGB danej sady základných
 //! farieb prevedie tak, aby sa táto biela stala bielym bodom priestoru – chromatická adaptácia (Bradford) v XYZ:
 //! `RGB ← XYZ · A(zdroj → biely priestoru) · XYZ ← RGB`. Teplejší zdroj (nižšie T) dá chladnejší obraz a naopak.
@@ -33,6 +43,32 @@ pub fn denne_svetlo(t: f64) -> Option<Xy> {
         -2.0064e9 / t3 + 1.9018e6 / t2 + 0.24748e3 / t + 0.237040
     };
     Some((x, -3.000 * x * x + 2.870 * x - 0.275))
+}
+
+/// Najnižšia a najvyššia teplota aproximácie Planckovej krivky.
+pub const ROZSAH_PLANCKOVEJ_KRIVKY: (f64, f64) = (1667.0, 25_000.0);
+
+/// Biely bod žiariča čierneho telesa (x, y) pri teplote `t` v kelvinoch (Kang a kol. 2002); mimo 1667–25 000 K
+/// `None`.
+pub fn planckova_krivka(t: f64) -> Option<Xy> {
+    if !(ROZSAH_PLANCKOVEJ_KRIVKY.0..=ROZSAH_PLANCKOVEJ_KRIVKY.1).contains(&t) {
+        return None;
+    }
+    let (t2, t3) = (t * t, t * t * t);
+    let x = if t <= 4000.0 {
+        -0.2661239e9 / t3 - 0.2343580e6 / t2 + 0.8776956e3 / t + 0.179910
+    } else {
+        -3.0258469e9 / t3 + 2.1070379e6 / t2 + 0.2226347e3 / t + 0.240390
+    };
+    let (x2, x3) = (x * x, x * x * x);
+    let y = if t <= 2222.0 {
+        -1.1063814 * x3 - 1.34811020 * x2 + 2.18555832 * x - 0.20219683
+    } else if t <= 4000.0 {
+        -0.9549476 * x3 - 1.37418593 * x2 + 2.09137015 * x - 0.16748867
+    } else {
+        3.0817580 * x3 - 5.8733867 * x2 + 3.75112997 * x - 0.37001483
+    };
+    Some((x, y))
 }
 
 /// Matica vyváženia bielej v lineárnom RGB priestoru `p`: biela `zdroj` (biely bod svetla pri snímaní) → biely bod
@@ -59,6 +95,18 @@ mod skusky {
         // spojitosť na hranici 7000 K
         let (a, b) = (denne_svetlo(7000.0).unwrap(), denne_svetlo(7000.0 + 1e-6).unwrap());
         assert!((a.0 - b.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn planckova_krivka_ako_kang() {
+        // príklad z dokumentácie colour-science (CCT_to_xy_Kang2002): 6504,38938305 K → (0,313426…, 0,3235959…)
+        let (x, y) = planckova_krivka(6_504.389_383_05).unwrap();
+        assert!((x - 0.313426).abs() < 1e-6 && (y - 0.3235959).abs() < 1e-6, "({x}, {y})");
+        // svetlo A (žiarovka, 2856 K) leží na Planckovej krivke: (0,44757, 0,40745) podľa CIE
+        let (x, y) = planckova_krivka(2856.0).unwrap();
+        assert!((x - 0.44757).abs() < 1e-3 && (y - 0.40745).abs() < 1e-3, "({x}, {y})");
+        assert_eq!(planckova_krivka(1666.0), None);
+        assert_eq!(planckova_krivka(25_001.0), None);
     }
 
     #[test]

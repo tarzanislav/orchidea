@@ -4,6 +4,7 @@
 //! `rozhodca prenos <meno> <do|z>` – jednotlivé hodnoty
 //! `rozhodca matica <zdroj> <ciel>` – matica lineárne RGB → RGB (Bradford), 9 čísel
 //! `rozhodca icc <zdroj.icc|srgb> <ciel.icc|srgb> <zamer> <kanalov_vstup>` – 8-bitové bajty zo vstupu → výstup
+//! `rozhodca planck` – teploty (K) zo vstupu → x y bodu Planckovej krivky (Kang a kol. 2002)
 //! `rozhodca teplota` – teploty (K) zo vstupu → pre každú x y bieleho bodu denného svetla a 9 čísel matice
 //! vyváženia bielej v lineárnom sRGB (Bradford)
 //! `rozhodca bob <sirka> <vyska> <tff|bff>` – prekladané snímky yuv420p (8 b) zo vstupu → dvojnásobok progresívnych
@@ -69,6 +70,12 @@ fn main() {
             for v in cisla() {
                 let r = if a[2] == "do" { p.do_linearneho(v) } else { p.z_linearneho(v) };
                 writeln!(von, "{r:.12e}").unwrap();
+            }
+        }
+        "planck" => {
+            for t in cisla() {
+                let xy = teplota::planckova_krivka(t).expect("teplota mimo 1667–25 000 K");
+                writeln!(von, "{:.12e} {:.12e}", xy.0, xy.1).unwrap();
             }
         }
         "teplota" => {
