@@ -929,6 +929,8 @@ pub fn otvor(
         let mut zasoba = nahoda_jadra(crate::tls::NAHODA_NAJVIAC)?.into_iter();
         let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
         let t = crate::tls::nadviaz(s, &url.hostitel, overenie, &mut nahoda).map_err(Chyba::Tls)?;
+        // H56: ktorú sadu server zvolil (len počet – do FILM_SIET)
+        crate::odolnost::zapocitaj_sadu(t.sada);
         Prud::Tls(Box::new(t))
     } else {
         Prud::Tcp(s)

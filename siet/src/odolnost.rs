@@ -36,6 +36,10 @@
 //!   vyprázdni), inde v čase UNIX. Súbor obsahuje mená a adresy – **nikdy nejde do záznamu**.
 //! - Počítadlá rozlišujú **vlastný prekladač** a **knižnicu C** (`dns_vlastny`, `dns_c`) a preklady prevzaté zo
 //!   spoločnej pamäte (`dns_spolocne`).
+//!
+//! **H56** (7. 12. 2026): počítadlá **zvolenej šifrovacej sady** nových spojení TLS (`tls_chacha`, `tls_aes`) –
+//! klient ponúka ChaCha20-Poly1305 prvú, ale server volí podľa seba; zo záznamu krabičky (riadok `FILM_SIET`
+//! a riadok dávky plagátov) je tak vidno, koľko spojení ide cez AES-GCM. Len počty, bez mien serverov.
 
 use std::io;
 use std::io::{Read as _, Write as _};
@@ -182,6 +186,9 @@ struct Pocitadla {
     vlastny: AtomicU64,
     c: AtomicU64,
     spolocne: AtomicU64,
+    // H56
+    tls_chacha: AtomicU64,
+    tls_aes: AtomicU64,
 }
 
 impl Pocitadla {
@@ -194,6 +201,8 @@ impl Pocitadla {
             vlastny: AtomicU64::new(0),
             c: AtomicU64::new(0),
             spolocne: AtomicU64::new(0),
+            tls_chacha: AtomicU64::new(0),
+            tls_aes: AtomicU64::new(0),
         }
     }
 
@@ -206,6 +215,8 @@ impl Pocitadla {
             dns_vlastny: self.vlastny.load(Ordering::Relaxed),
             dns_c: self.c.load(Ordering::Relaxed),
             dns_spolocne: self.spolocne.load(Ordering::Relaxed),
+            tls_chacha: self.tls_chacha.load(Ordering::Relaxed),
+            tls_aes: self.tls_aes.load(Ordering::Relaxed),
             spojenia: crate::bazen::StavBazena::default(),
         }
     }
@@ -228,6 +239,10 @@ pub struct StavSiete {
     pub dns_c: u64,
     /// H55: platné preklady prevzaté zo spoločnej pamäte procesov (napr. prehrávač od procesu Domova)
     pub dns_spolocne: u64,
+    /// H56: nové spojenia TLS, pre ktoré server zvolil ChaCha20-Poly1305
+    pub tls_chacha: u64,
+    /// H56: nové spojenia TLS, pre ktoré server zvolil AES-GCM (128 alebo 256)
+    pub tls_aes: u64,
     /// H54: spojenia spoločného bazéna procesu ([`crate::bazen::spolocny`]) – nové, znovu použité, zahodené
     pub spojenia: crate::bazen::StavBazena,
 }
@@ -243,6 +258,8 @@ impl StavSiete {
             dns_vlastny: self.dns_vlastny.saturating_sub(zaciatok.dns_vlastny),
             dns_c: self.dns_c.saturating_sub(zaciatok.dns_c),
             dns_spolocne: self.dns_spolocne.saturating_sub(zaciatok.dns_spolocne),
+            tls_chacha: self.tls_chacha.saturating_sub(zaciatok.tls_chacha),
+            tls_aes: self.tls_aes.saturating_sub(zaciatok.tls_aes),
             spojenia: self.spojenia.od(&zaciatok.spojenia),
         }
     }
@@ -269,6 +286,12 @@ pub(crate) fn zapocitaj_vlastny() {
 /// H55: meno preložila knižnica C (alebo mDNS).
 pub(crate) fn zapocitaj_c() {
     POCITADLA.c.fetch_add(1, Ordering::Relaxed);
+}
+
+/// H56: nové spojenie TLS s dohodnutou sadou (raz za spojenie).
+pub(crate) fn zapocitaj_sadu(sada: crate::tls::Sada) {
+    let p = if sada.je_chacha() { &POCITADLA.tls_chacha } else { &POCITADLA.tls_aes };
+    p.fetch_add(1, Ordering::Relaxed);
 }
 
 fn zamkni(p: &Mutex<PamatPrekladov>) -> MutexGuard<'_, PamatPrekladov> {
@@ -867,6 +890,23 @@ mod skusky {
             preloz_odolne("::1", &mut nikdy, &docasna).unwrap(),
             vec![IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1])]
         );
+    }
+
+    #[test]
+    fn pocitadla_zvolenych_sad_tls() {
+        use crate::tls::Sada;
+        // skúšky bežia súbežne v jednom procese – len „aspoň“
+        let pred = pocitadla();
+        for s in [Sada::Chacha20Poly1305, Sada::EcdsaChacha20Poly1305, Sada::RsaChacha20Poly1305] {
+            assert!(s.je_chacha(), "{s:?}");
+            zapocitaj_sadu(s);
+        }
+        for s in [Sada::Aes128Gcm, Sada::Aes256Gcm, Sada::EcdsaAes128Gcm, Sada::RsaAes256Gcm] {
+            assert!(!s.je_chacha(), "{s:?}");
+            zapocitaj_sadu(s);
+        }
+        let d = pocitadla().od(&pred);
+        assert!(d.tls_chacha >= 3 && d.tls_aes >= 4, "{d:?}");
     }
 
     // --- H55 ---

@@ -18,7 +18,7 @@
 mod citac;
 
 use citac::{Ocakavane, Pocty, Subor, Vektor, cislo, kladne_cislo, text};
-use orchidea_kryptografia::aes::AesGcm;
+use orchidea_kryptografia::aes::{AesGcm, Cesta};
 use orchidea_kryptografia::hmac::Hmac;
 use orchidea_kryptografia::rsa::Kluc;
 use orchidea_kryptografia::sha2::{Sha256, Sha384, Sha512};
@@ -32,8 +32,19 @@ macro_rules! vektory {
 
 // ---- AES-GCM (FIPS 197, SP 800-38D) ----
 
+/// H56: všetky cesty, ktoré tento procesor vie (softvér vždy, na x86-64 a aarch64 s inštrukciami aj hardvér) –
+/// každá musí prejsť tými istými vektormi.
 #[test]
 fn wycheproof_aes_gcm() {
+    let cesty: Vec<Cesta> = Cesta::VSETKY.into_iter().filter(|c| c.dostupna()).collect();
+    assert!(cesty.contains(&Cesta::Softver));
+    for c in cesty {
+        println!("AES-GCM cesta {}:", c.meno());
+        wycheproof_aes_gcm_cestou(c);
+    }
+}
+
+fn wycheproof_aes_gcm_cestou(cesta: Cesta) {
     let (meno, obsah) = vektory!("aes_gcm_test.json");
     let s = Subor::nacitaj(meno, obsah, "AES-GCM", "aead_test_schema_v1.json");
     let mut p = Pocty::novy(&s);
@@ -41,7 +52,7 @@ fn wycheproof_aes_gcm() {
         let (kluc, iv, aad) = (v.hex("key"), v.hex("iv"), v.hex("aad"));
         let (msg, ct, tag) = (v.hex("msg"), v.hex("ct"), v.hex("tag"));
         assert_eq!(cislo(v.skupina, "tagSize"), 128, "{meno}: značky sú 16 B");
-        let Some(gcm) = AesGcm::novy(&kluc) else {
+        let Some(gcm) = AesGcm::s_cestou(&kluc, cesta) else {
             // rozhranie musí iný kľúč ako 16 alebo 32 B odmietnuť (TLS AES-192 nemá)
             assert_eq!(kluc.len(), 24, "{meno}: {} – odmietnutý kľúč", v.popis());
             p.preskoc("AES-192 – rozhranie kľúč 24 B odmietne (TLS ho nemá)");

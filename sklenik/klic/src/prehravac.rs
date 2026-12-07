@@ -28,7 +28,7 @@
 //! FILM_UPOZORNENIE <text>        (H51b: prehrávanie pokračuje – len do záznamu: OSD, titulky, riadok od hostiteľa)
 //! FILM_OTVARA najviac_s=<n>      (H51b: prúd – stanica sa otvára najviac n s; poistka KLÍČA počká)
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
-//! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n>   (H52, H54, H55: S3 a stanica, pred FILM_VYSLEDOK)
+//! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n> tls_chacha=<n> tls_aes=<n> aes_hw=0|1   (H52, H54, H55, H56: S3 a stanica, pred FILM_VYSLEDOK)
 //! ```
 //!
 //! H52 (A, 7. 12. 2026): `FILM_SIET` – za film (S3, stanica IPTV) počet opakovaní po dočasnej chybe siete (preklad
@@ -39,6 +39,9 @@
 //! H54: `spojeni_nove` / `spojeni_znova` – nové spojenia (TCP, pri `https://` s výmenou TLS) a požiadavky na znovu
 //! použitom spojení z bazéna (`orchidea_siet::bazen`); pri HLS má `spojeni_znova` rásť so segmentmi a `spojeni_nove`
 //! ostať malé.
+//! H56: `tls_chacha` / `tls_aes` – nové spojenia TLS podľa sady, ktorú zvolil server (ChaCha20-Poly1305 alebo
+//! AES-GCM); `aes_hw=1`, keď AES-GCM počítajú inštrukcie procesora (ARMv8 Crypto – X96, Odroid C4, RPi 5),
+//! `aes_hw=0` softvér v konštantnom čase (RPi 3, RPi 4/400).
 //!
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
@@ -470,7 +473,7 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
 fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
     let d = orchidea_siet::odolnost::pocitadla().od(od);
     format!(
-        "FILM_SIET opakovani={} dns_z_pamate={} dns_zastarane={} dns_chyb={} dns_vlastny={} dns_c={} dns_spolocne={} spojeni_nove={} spojeni_znova={}",
+        "FILM_SIET opakovani={} dns_z_pamate={} dns_zastarane={} dns_chyb={} dns_vlastny={} dns_c={} dns_spolocne={} spojeni_nove={} spojeni_znova={} tls_chacha={} tls_aes={} aes_hw={}",
         d.opakovani,
         d.dns_z_pamate,
         d.dns_zastarane,
@@ -479,7 +482,10 @@ fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
         d.dns_c,
         d.dns_spolocne,
         d.spojenia.nove,
-        d.spojenia.znova
+        d.spojenia.znova,
+        d.tls_chacha,
+        d.tls_aes,
+        u8::from(orchidea_kryptografia::aes::Cesta::zistena().hardver())
     )
 }
 
@@ -1661,7 +1667,10 @@ mod skusky {
                 "dns_c",
                 "dns_spolocne",
                 "spojeni_nove",
-                "spojeni_znova"
+                "spojeni_znova",
+                "tls_chacha",
+                "tls_aes",
+                "aes_hw"
             ]
         );
         assert!(r.split(' ').skip(1).all(|p| p.split('=').nth(1).is_some_and(|c| c.parse::<u64>().is_ok())));
