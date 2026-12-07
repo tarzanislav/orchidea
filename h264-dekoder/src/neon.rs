@@ -9,7 +9,7 @@
 //! overenom `assert!` pred ním. Aritmetické funkcie NEON sú v `unsafe`, aby kód prešiel prekladom bez ohľadu na to,
 //! či sú v danej verzii Rustu bezpečné.
 
-#![allow(unsafe_code, unused_unsafe)]
+#![allow(unsafe_code, unused_unsafe, clippy::needless_range_loop)]
 
 use core::arch::aarch64::*;
 
