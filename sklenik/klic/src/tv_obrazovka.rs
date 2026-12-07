@@ -118,6 +118,17 @@ enum Vstup {
     Obraz(StavObrazu),
     /// H37: dlaždica aplikácie hybridu po prečítaní balíka vo vlákne (`None` = dlaždica nie je)
     AplikaciaHybridu(Option<crate::aplikacia_hybridu::Dlazdica>),
+    /// H68: API tokeny – udalosť servera v domácej sieti alebo výsledok uloženia zadaného ovládačom
+    Api(SpravaApi),
+}
+
+/// H68: správa pre obrazovky API tokenov.
+#[derive(Debug)]
+enum SpravaApi {
+    /// server v domácej sieti (stránka, aplikácia)
+    Server(crate::api_tokeny::UdalostServera),
+    /// výsledok overenia a uloženia zadaného ovládačom (číslo úlohy – po Späť sa starý výsledok zahodí)
+    Ulozene(u64, Result<Vec<crate::api_tokeny::VysledokPola>, Vec<crate::api_tokeny::VysledokPola>>),
 }
 
 /// A8 (4. 12. 2026): stav obrazu v riadku `OBRAZ <slovo>` medzi správcom systému a Domovom.
@@ -2658,7 +2669,8 @@ fn prehraj_s3(
                 | Vstup::Obraz(_)
                 | Vstup::Iptv(_)
                 | Vstup::Doplnky(_)
-                | Vstup::AplikaciaHybridu(_)),
+                | Vstup::AplikaciaHybridu(_)
+                | Vstup::Api(_)),
             ) => ine.push(x),
             // správca systému zavrel vstup – film sa zastaví, Domov potom skončí
             Ok(Vstup::Koniec) => {
@@ -2884,6 +2896,11 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         krabicka: nt::krabicka(&model),
         ..UdajeSystemu::default()
     };
+    // H68: API tokeny – len maska z procesu TV (celý kľúč obrazovka nikdy nedostane), meno služby z karty
+    let api = crate::pozrete::stav_tokenov();
+    u.api_tmdb = api.tmdb;
+    u.api_sledovanie = api.sluzba;
+    u.meno_sledovania = api.meno_sluzby;
     zive_udaje(volby, &mut u);
     (u, z.kms, karty)
 }
@@ -2900,6 +2917,10 @@ enum KoniecNastaveni {
     Doplnky,
     /// vlastník 6. 12.: Server médií – Nastavenia sa zavrú, otvorí sa relácia S3 na nastaveniach S3
     ServerMedii,
+    /// H68: API tokeny – zadanie z telefónu alebo PC (potom späť do Nastavení)
+    ApiSparovanie,
+    /// H68: API token ovládačom (potom späť do Nastavení)
+    ApiZadaj(orchidea_tv::api_tokeny::DruhApi),
 }
 
 /// H26: relácia Nastavení nad Domovom – vlastná slučka (klávesy, stav obrazu, obnova teploty a siete raz za 3 s,
@@ -3146,7 +3167,294 @@ fn relacia_nastaveni(
             PrikazSystemu::ZdrojeIptv => return KoniecNastaveni::ZdrojeIptv,
             // C 6. 12.: riadok „Server médií“ v Nastaveniach → relácia S3 rovno na nastaveniach S3 (F)
             PrikazSystemu::ServerMedii => return KoniecNastaveni::ServerMedii,
+            // H68: API tokeny
+            PrikazSystemu::ApiSparovanie => return KoniecNastaveni::ApiSparovanie,
+            PrikazSystemu::ApiZadaj(d) => return KoniecNastaveni::ApiZadaj(d),
+            PrikazSystemu::ApiOdober(d) => {
+                use orchidea_tv::api_tokeny::DruhApi;
+                use sklenik_korene::sledovanie::Zmena;
+                let z = match d {
+                    DruhApi::Tmdb => Zmena::Tmdb(None),
+                    DruhApi::Sledovanie => Zmena::Sluzba(None),
+                };
+                let popis = z.popis();
+                match crate::pozrete::zmen_v_krabicke(z) {
+                    Ok(()) => println!("TV nastavenia: {popis}"),
+                    Err(e) => println!("TV nastavenia: {popis} – nepodarilo sa ({e})"),
+                }
+                obnov_udaje!();
+            }
             PrikazSystemu::Zavriet => return KoniecNastaveni::Domov,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// H68 (A): API tokeny – zadanie z telefónu alebo PC (server v domácej sieti) a ovládačom
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H68: kláves z ovládača alebo klávesnice (pri písaní textu znak – `znaky`); `None` = nič.
+fn kluce_vstupu(x: &Vstup, pise: bool, znaky: Option<&mut crate::s3::VstupZnakov>) -> Vec<Kluc> {
+    match (x, znaky) {
+        (Vstup::Klaves(kod), Some(z)) if pise => z.klaves(*kod).into_iter().collect(),
+        (Vstup::Klaves(kod), _) => kluc_klavesu(*kod).into_iter().collect(),
+        (Vstup::Tlacidlo(Tlacidlo::Cislo(c)), Some(z)) if pise => z.cislica(*c, std::time::Instant::now()),
+        (Vstup::Tlacidlo(t), _) => kluc_domova(*t).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// **H68:** Nastavenia → API tokeny → **Zadať z telefónu alebo PC**: server nastavení v domácej sieti
+/// ([`crate::api_tokeny::spusti`]) len kým je obrazovka otvorená, jednorazový kód 10 min; po uložení sa server vypne.
+/// Do záznamu len stav (nikdy adresa IP, kód ani tokeny). Vráti `true`, keď správca systému zavrel vstup.
+fn relacia_sparovania(
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    v: &Vzhlad,
+    ine: &mut Vec<Vstup>,
+) -> bool {
+    use crate::api_tokeny as at;
+    use orchidea_tv::api_tokeny::{ObrazovkaSparovania, PrikazSparovania, StavSparovania, UdalostSparovania};
+    use std::time::Instant;
+    o.meno = "API tokeny – telefón alebo PC";
+    let mut s = ObrazovkaSparovania::nova(st);
+    let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
+    let meno = nt::krabicka(&model);
+    let jazyk = v.jazyk;
+    let spusti = |s: &mut ObrazovkaSparovania| -> Option<(at::ServerNastaveni, at::Kod)> {
+        let ip = nt::stav_siete(Path::new("/"), None).rozhranie.and_then(|r| nt::adresa_ipv4(&r));
+        let kod = at::Kod::novy(at::PLATNOST_KODU);
+        let (Some(ip), Ok(kod)) = (ip, kod) else {
+            println!("TV API tokeny: krabička nemá adresu v domácej sieti – stránka sa nespustila");
+            s.udalost(UdalostSparovania::Stav(StavSparovania::BezSiete));
+            return None;
+        };
+        let tx = odosli.clone();
+        let ns = at::NastavenieServera {
+            porty: at::PORTY_HTTP.to_vec(),
+            port_objavenia: Some(at::PORT_OBJAVENIA),
+            meno: meno.clone(),
+            jazyk,
+        };
+        let posli = Box::new(move |u| {
+            let _ = tx.send(Vstup::Api(SpravaApi::Server(u)));
+        });
+        match at::spusti(ns, kod.clone(), Box::new(at::TokenyKrabicky::v_prevadzke()), posli) {
+            Ok(srv) => {
+                println!(
+                    "TV API tokeny: stránka v domácej sieti beží (port {}, objavenie {}) – kód platí {} min",
+                    srv.port(),
+                    if srv.port_objavenia().is_some() { "áno" } else { "nie" },
+                    at::PLATNOST_KODU.as_secs() / 60
+                );
+                s.udalost(UdalostSparovania::Kod {
+                    adresa: at::adresa_na_obrazovku(ip, srv.port()),
+                    kod: kod.na_obrazovku(),
+                    minut: kod.zostava_min(Instant::now()),
+                });
+                Some((srv, kod))
+            }
+            Err(e) => {
+                println!("TV API tokeny: stránka v domácej sieti sa nespustila ({:?})", e.kind());
+                s.udalost(UdalostSparovania::Stav(StavSparovania::BezSiete));
+                None
+            }
+        }
+    };
+    let mut server = spusti(&mut s);
+    o.prenes(&s.kresli(v, o.mierka));
+    let mut obraz = StavObrazu::Zapnuty;
+    loop {
+        // budenie len pri zmene minúty odpočtu alebo konci platnosti kódu (chladný systém)
+        let cakaj = server.as_ref().map_or(Duration::from_secs(3600), |(_, k)| {
+            let z = k.zostava(Instant::now());
+            let do_minuty = Duration::from_millis((z.as_millis() % 60_000) as u64);
+            if do_minuty.is_zero() { z.min(Duration::from_secs(60)) } else { do_minuty }
+        });
+        let prijate = if obraz == StavObrazu::Zapnuty {
+            prijmi_do(vstup, cakaj.max(Duration::from_millis(20)))
+        } else {
+            prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        };
+        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            o.prenes(&s.kresli(v, o.mierka));
+            let _ = o.stav(StavObrazu::Zapnuty);
+            obraz = StavObrazu::Zapnuty;
+            continue;
+        }
+        let odozva = match prijate {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let teraz = Instant::now();
+                match &server {
+                    Some((_, k)) if k.vyprsal(teraz) => {
+                        server = None;
+                        println!("TV API tokeny: kód vypršal – stránka v domácej sieti vypnutá");
+                        s.udalost(UdalostSparovania::Stav(StavSparovania::Vyprsal))
+                    }
+                    Some((_, k)) => s.udalost(UdalostSparovania::Minut(k.zostava_min(teraz))),
+                    None => continue,
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => return true,
+            Ok(Vstup::Api(SpravaApi::Server(u))) => {
+                use crate::api_tokeny::UdalostServera as U;
+                let stav = match u {
+                    U::Prijate => StavSparovania::Overuje,
+                    U::Odmietnute => StavSparovania::Caka,
+                    U::ZlyKod(n) => StavSparovania::ZlyKod(n),
+                    U::Ulozene | U::Zablokovane | U::Vyprsal => {
+                        server = None;
+                        println!("TV API tokeny: stránka v domácej sieti vypnutá ({u:?})");
+                        match u {
+                            U::Ulozene => StavSparovania::Ulozene,
+                            U::Zablokovane => StavSparovania::Zablokovane,
+                            _ => StavSparovania::Vyprsal,
+                        }
+                    }
+                };
+                s.udalost(UdalostSparovania::Stav(stav))
+            }
+            Ok(Vstup::Api(_)) => continue,
+            Ok(Vstup::Obraz(z)) => {
+                if z == StavObrazu::Zapnuty && obraz != z {
+                    o.prenes(&s.kresli(v, o.mierka));
+                }
+                if o.stav(z) {
+                    obraz = z;
+                }
+                continue;
+            }
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+                let k = kluce_vstupu(&x, false, None);
+                match k.first() {
+                    Some(Kluc::Domov) => return false,
+                    Some(&k) => s.udalost(UdalostSparovania::Kluc(k)),
+                    None => continue,
+                }
+            }
+            Ok(x) => {
+                ine.push(x);
+                continue;
+            }
+        };
+        match odozva.prikaz {
+            Some(PrikazSparovania::Zavriet) => {
+                drop(server);
+                println!("TV API tokeny: zadanie z telefónu alebo PC zatvorené");
+                return false;
+            }
+            Some(PrikazSparovania::NovyKod) => {
+                // starý server (ak ešte beží) sa vypne skôr, než sa spustí nový (ten istý port)
+                drop(server.take());
+                server = spusti(&mut s);
+                o.prenes(&s.kresli(v, o.mierka));
+            }
+            None if odozva.prekresli.is_some() => o.prenes(&s.kresli(v, o.mierka)),
+            None => {}
+        }
+    }
+}
+
+/// **H68:** Nastavenia → TMDB / služba sledovania → **Zadať ovládačom** (obrazovka C `ZadanieApi`, klávesnica USB
+/// aj číslice ovládača ako SMS): overenie a uloženie vo vlákne (ako zo stránky – [`crate::api_tokeny::TokenyKrabicky`]),
+/// chyba sa ukáže pri poli. Vráti `true`, keď správca systému zavrel vstup.
+#[allow(clippy::too_many_arguments)]
+fn relacia_zadania_api(
+    o: &mut Obrazovka,
+    st: StupnicaTv,
+    vstup: &mpsc::Receiver<Vstup>,
+    odosli: &mpsc::Sender<Vstup>,
+    v: &Vzhlad,
+    znaky: &mut crate::s3::VstupZnakov,
+    ine: &mut Vec<Vstup>,
+    druh: orchidea_tv::api_tokeny::DruhApi,
+) -> bool {
+    use crate::api_tokeny as at;
+    use crate::api_tokeny::Nastavenia;
+    use orchidea_tv::api_tokeny::{OdozvaApi, PrikazApi, UdalostApi, ZadanieApi};
+    o.meno = "API tokeny – ovládač";
+    let mut z = ZadanieApi::nove(st, druh);
+    o.prenes(&z.kresli(v, o.mierka));
+    let mut uloha = 0u64;
+    let mut obraz = StavObrazu::Zapnuty;
+    loop {
+        let prijate = prijmi(vstup);
+        if obraz != StavObrazu::Zapnuty && matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
+            o.prenes(&z.kresli(v, o.mierka));
+            let _ = o.stav(StavObrazu::Zapnuty);
+            obraz = StavObrazu::Zapnuty;
+            continue;
+        }
+        let odozvy: Vec<OdozvaApi> = match prijate {
+            Err(_) | Ok(Vstup::Koniec) => return true,
+            Ok(Vstup::Api(SpravaApi::Ulozene(id, vysledok))) if id == uloha => match vysledok {
+                Ok(r) => {
+                    let stavy: Vec<String> =
+                        r.iter().map(|x| at::text_vysledku(orchidea_tv::texty::Jazyk::Sk, x)).collect();
+                    println!("TV API tokeny: ovládač – {}", stavy.join(", "));
+                    return false;
+                }
+                Err(r) => {
+                    let (pole, kl) = r
+                        .iter()
+                        .find_map(at::chyba_na_obrazovku)
+                        .unwrap_or((0, "nastavenia.api.chyba.ulozenie"));
+                    let stavy: Vec<String> =
+                        r.iter().map(|x| at::text_vysledku(orchidea_tv::texty::Jazyk::Sk, x)).collect();
+                    println!("TV API tokeny: ovládač – neuložené ({})", stavy.join(", "));
+                    vec![z.udalost(UdalostApi::Chyba(pole, kl))]
+                }
+            },
+            Ok(Vstup::Api(_)) => continue,
+            Ok(Vstup::Obraz(s)) => {
+                if s == StavObrazu::Zapnuty && obraz != s {
+                    o.prenes(&z.kresli(v, o.mierka));
+                }
+                if o.stav(s) {
+                    obraz = s;
+                }
+                continue;
+            }
+            Ok(x @ (Vstup::Tlacidlo(_) | Vstup::Klaves(_))) => {
+                let k = kluce_vstupu(&x, z.pise_text(), Some(znaky));
+                if k.contains(&Kluc::Domov) {
+                    return false;
+                }
+                k.into_iter().map(|k| z.udalost(UdalostApi::Kluc(k))).collect()
+            }
+            Ok(x) => {
+                ine.push(x);
+                continue;
+            }
+        };
+        let mut kresli = false;
+        for odozva in odozvy {
+            kresli |= odozva.prekresli.is_some();
+            match odozva.prikaz {
+                Some(PrikazApi::Uloz(zadane)) => {
+                    uloha += 1;
+                    let (id, tx) = (uloha, odosli.clone());
+                    let ziadost = at::ziadost_z_obrazovky(&zadane);
+                    let r = std::thread::Builder::new().name("api-tokeny".into()).spawn(move || {
+                        let _ = crate::sys::nizka_priorita();
+                        let r = at::TokenyKrabicky::v_prevadzke().uloz(&ziadost);
+                        let _ = tx.send(Vstup::Api(SpravaApi::Ulozene(id, r)));
+                    });
+                    if r.is_err() {
+                        let o2 = z.udalost(UdalostApi::Chyba(0, "nastavenia.api.chyba.ulozenie"));
+                        kresli |= o2.prekresli.is_some();
+                    }
+                }
+                // výsledok overenia sa zahodí (uložiť sa môže aj tak – ako pri zdroji IPTV)
+                Some(PrikazApi::ZrusOverenie) => uloha += 1,
+                Some(PrikazApi::Zavriet) => return false,
+                None => {}
+            }
+        }
+        if kresli {
+            o.prenes(&z.kresli(v, o.mierka));
         }
     }
 }
@@ -3673,6 +3981,8 @@ fn beh(
             }
             // H37: meno a ikona aplikácie hybridu z balíka – Domov sa prekreslí, keď je navrchu (dlaždica sa môže
             // aj objaviť alebo zmiznúť – nové údaje, potom meno a ikona ako pri dlaždici servera médií)
+            // H68: neskorá správa obrazovky API tokenov (obrazovka je už zatvorená) – nič
+            Ok(Vstup::Api(_)) => {}
             Ok(Vstup::AplikaciaHybridu(a)) => {
                 *APLIKACIA_HYBRIDU.lock().unwrap_or_else(|e| e.into_inner()) = a;
                 let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
@@ -3973,6 +4283,19 @@ fn beh(
                                     s3_nastavenia = true;
                                     break;
                                 }
+                                // H68: API tokeny – z telefónu alebo PC, ovládačom; potom späť do Nastavení
+                                KoniecNastaveni::ApiSparovanie => {
+                                    if relacia_sparovania(&mut o, st, vstup, odosli, &v, &mut ine) {
+                                        return Ok(());
+                                    }
+                                }
+                                KoniecNastaveni::ApiZadaj(druh) => {
+                                    if relacia_zadania_api(
+                                        &mut o, st, vstup, odosli, &v, &mut znaky, &mut ine, druh,
+                                    ) {
+                                        return Ok(());
+                                    }
+                                }
                                 KoniecNastaveni::ZdrojeIptv => {
                                     let Some(t) = vlakno_iptv(&mut iptv_vlakno, odosli) else { continue };
                                     let (o2, koniec) = relacia_iptv(
@@ -4109,7 +4432,8 @@ fn prehraj_film(subor: &Path, tlacidla: &mpsc::Receiver<Vstup>, ine: &mut Vec<Vs
                 | Vstup::Obraz(_)
                 | Vstup::Iptv(_)
                 | Vstup::Doplnky(_)
-                | Vstup::AplikaciaHybridu(_)),
+                | Vstup::AplikaciaHybridu(_)
+                | Vstup::Api(_)),
             ) => ine.push(x),
             // ako predtým: film dobehne, Domov potom skončí
             Ok(Vstup::Koniec) => koniec.set(true),
