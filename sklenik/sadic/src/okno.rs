@@ -419,8 +419,8 @@ const POSUN: i32 = 36;
 const VYSKA: i32 = 600 + POSUN;
 /// Rozšírený režim je o kúsok vyšší (sekcia Možnosti).
 const VYSKA_ROZSIRENA: i32 = 650 + POSUN;
-/// Karta Setup (H69).
-const VYSKA_SETUP: i32 = 712;
+/// Karta Setup (H69) – rovnako vysoká ako jednoduchý zápis (zmestí sa aj na 1280 × 720 pri 150 %).
+const VYSKA_SETUP: i32 = VYSKA;
 const HLAVICKA: i32 = 92;
 
 /// Úlohy rozšíreného režimu.
@@ -527,26 +527,31 @@ fn rozlozenie_okna(s: &Stav) -> Vec<(i32, i32, i32, i32, i32)> {
 
 /// Rozloženie karty Setup (H69): 1 spôsob, 2 krabička alebo karta, 3 čo nastaviť (najviac 5 polí), Uložiť.
 fn rozlozenie_setup(s: &Stav) -> Vec<(i32, i32, i32, i32, i32)> {
-    let mut r = vec![(421, 24, 136, 552, 24), (ID_S_KARTA, 24, 164, 552, 24), (ID_S_SIET, 24, 190, 552, 24)];
-    r.push((422, 24, 226, 552, 24));
+    let mut r = vec![(421, 24, 134, 552, 24), (ID_S_KARTA, 24, 160, 552, 22), (ID_S_SIET, 24, 184, 552, 22)];
+    r.push((422, 24, 214, 552, 24));
     if s.sposob_siet {
         r.extend([
-            (ID_S_KRABICKY, 24, 254, 300, 220),
-            (ID_S_HLADAJ, 332, 252, 110, 30),
-            (ID_S_KOD, 452, 254, 124, 28),
-            (ID_S_NACITAJ, 24, 290, 180, 34),
-            (ID_S_INFO, 212, 290, 364, 42),
+            (ID_S_KRABICKY, 24, 240, 300, 220),
+            (ID_S_HLADAJ, 332, 238, 110, 30),
+            (ID_S_KOD, 452, 240, 124, 28),
+            (ID_S_NACITAJ, 24, 274, 180, 34),
+            (ID_S_INFO, 212, 274, 364, 40),
         ]);
     } else {
-        r.push((ID_S_INFO, 24, 254, 552, 78));
+        r.push((ID_S_INFO, 24, 240, 552, 72));
     }
-    r.extend([(423, 24, 342, 170, 24), (ID_S_SEKCIA, 200, 338, 376, 300), (ID_S_POPIS, 24, 372, 552, 34)]);
+    r.extend([
+        (423, 24, 322, 170, 24),
+        (ID_S_SEKCIA, 200, 318, 376, 300),
+        (ID_S_POPIS, 24, 350, 400, 34),
+        (ID_S_UKAZ, 432, 352, 144, 22),
+    ]);
     for (k, i) in nk::polia_sekcie(s.sekcia).into_iter().enumerate() {
-        let y = 410 + 34 * k as i32;
+        let y = 386 + 32 * k as i32;
         r.push((ID_S_MENO_POLA + i as i32, 24, y + 4, 172, 24));
         r.push((ID_S_POLE + i as i32, 200, y, 376, 28));
     }
-    r.extend([(ID_S_UKAZ, 24, 584, 340, 24), (ID_S_ULOZ, 24, 614, 552, 46), (ID_S_STAV, 24, 666, 552, 42)]);
+    r.extend([(ID_S_ULOZ, 24, 552, 552, 40), (ID_S_STAV, 24, 597, 552, 38)]);
     r
 }
 
@@ -806,7 +811,7 @@ fn rozloz(s: &mut Stav) {
         let font = match id {
             201..=203 | 301..=304 | 421..=423 => s.fonty[1],
             ID_ZAPIS | ID_S_ULOZ => s.fonty[2],
-            ID_PATA | ID_ROZBOR | ID_S_POPIS => s.fonty[3],
+            ID_PATA | ID_ROZBOR | ID_S_POPIS | ID_S_STAV => s.fonty[3],
             _ => s.fonty[0],
         };
         let d = s.dpi;
@@ -1893,12 +1898,12 @@ fn siet_hotovo(hwnd: Hwnd) {
                 if s.krabicky.is_empty() {
                     (
                         j.t([
-                            "Žádná krabička se neozvala. Je na TV otevřená obrazovka Zadat z telefonu nebo PC? \
-                             Adresu z TV můžete napsat i sem (např. 192.168.1.23).",
-                            "Žiadna krabička sa neozvala. Je na TV otvorená obrazovka Zadať z telefónu alebo PC? \
-                             Adresu z TV môžete napísať aj sem (napr. 192.168.1.23).",
-                            "No box answered. Is the screen Enter from phone or PC open on the TV? You can also \
-                             type the address from the TV (e.g. 192.168.1.23).",
+                            "Žádná krabička se neozvala. Je na TV otevřená obrazovka Zadat z telefonu nebo PC? Adresu z TV \
+                             můžete napsat i sem.",
+                            "Žiadna krabička sa neozvala. Je na TV otvorená obrazovka Zadať z telefónu alebo PC? Adresu z \
+                             TV môžete napísať aj sem.",
+                            "No box answered. Is the screen Enter from phone or PC open on the TV? You can also type \
+                             the address from the TV here.",
                         ])
                         .to_string(),
                         FARBA_POZOR,
@@ -2871,7 +2876,7 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         prvok_novy(
             hwnd,
             "BUTTON",
-            j.t(["Ukázat tokeny a hesla", "Ukázať tokeny a heslá", "Show tokens and passwords"]),
+            j.t(["Ukázat hesla", "Ukázať heslá", "Show secrets"]),
             WS_TABSTOP | BS_AUTOCHECKBOX,
             0,
             ID_S_UKAZ,
