@@ -35,10 +35,11 @@ pub trait Rovina {
     fn vyska(&self) -> usize;
     /// Riadok `y` (0 ≤ y < výška) – pri zdieľanom obraze počká na zverejnenie pásu.
     fn riadok(&self, y: usize) -> &[u8];
-    /// Súvislý úsek riadkov obsahujúci riadok `y`: (vzorky po riadkoch so šírkou `sirka()`, prvý riadok, počet
-    /// riadkov) – načítanie okna tak hľadá pás raz, nie pri každom riadku. Predvolene jeden riadok.
-    fn usek(&self, y: usize) -> (&[u8], usize, usize) {
-        (self.riadok(y), y, 1)
+    /// Úsek riadkov obsahujúci riadok `y`: (vzorky, prvý riadok, počet riadkov, krok riadkov vo vzorkách) – riadok
+    /// `prvý + i` začína na `i · krok` a má `sirka()` vzoriek; načítanie okna tak hľadá pás raz, nie pri každom
+    /// riadku. Predvolene jeden riadok.
+    fn usek(&self, y: usize) -> (&[u8], usize, usize, usize) {
+        (self.riadok(y), y, 1, self.sirka())
     }
 }
 
@@ -59,6 +60,15 @@ impl<P: Rovina> Rovina for PoleRoviny<P> {
     }
     fn riadok(&self, y: usize) -> &[u8] {
         self.r.riadok(2 * y + self.parita)
+    }
+
+    /// Riadky tejto parity z úseku snímky (s dvojnásobným krokom).
+    #[inline]
+    fn usek(&self, y: usize) -> (&[u8], usize, usize, usize) {
+        let (d, y0, n, k) = self.r.usek(2 * y + self.parita);
+        // prvý riadok úseku s paritou poľa (úsek obsahuje riadok 2y + parita, teda aspoň jeden)
+        let j0 = (y0 + self.parita) % 2;
+        (&d[j0 * k..], (y0 + j0) / 2, (n - j0).div_ceil(2), 2 * k)
     }
 }
 
@@ -92,7 +102,7 @@ impl Rovina for RovinaObrazu<'_> {
 
     /// Celý pás (16 riadkov jasu alebo 8 riadkov farby).
     #[inline]
-    fn usek(&self, y: usize) -> (&[u8], usize, usize) {
+    fn usek(&self, y: usize) -> (&[u8], usize, usize, usize) {
         let r = if self.k == 0 { 16 } else { 8 };
         let p = self.obraz.pas(y / r);
         let d = match self.k {
@@ -100,7 +110,7 @@ impl Rovina for RovinaObrazu<'_> {
             1 => &p.cb,
             _ => &p.cr,
         };
-        (d, y / r * r, r)
+        (d, y / r * r, r, self.sirka())
     }
 }
 
@@ -133,13 +143,13 @@ impl Rovina for RovinaSnimky<'_> {
 
     /// Celá rovina je jeden súvislý úsek.
     #[inline]
-    fn usek(&self, _y: usize) -> (&[u8], usize, usize) {
+    fn usek(&self, _y: usize) -> (&[u8], usize, usize, usize) {
         let d = match self.k {
             0 => &self.snimka.y,
             1 => &self.snimka.cb,
             _ => &self.snimka.cr,
         };
-        (d, 0, self.vyska())
+        (d, 0, self.vyska(), self.sirka())
     }
 }
 
