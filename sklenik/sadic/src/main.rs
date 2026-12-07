@@ -35,6 +35,9 @@ mod hybrid_karta;
 mod iso;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod kontrola;
+/// H69: karta „Nastavenie krabičky (Setup)“ – API tokeny a ďalšie nastavenia na kartu alebo cez sieť (JSON API H68).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod nastavenie_krabicky;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ntfs;
 #[cfg_attr(not(windows), allow(dead_code))]
