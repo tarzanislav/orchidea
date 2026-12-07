@@ -18,6 +18,30 @@ pub trait TypVzorky: Copy + Send + Sync + 'static {
     fn do_8_bitov(d: &[Self], hlbka: u32, ciel: &mut [u8]);
     /// Ako [`TypVzorky::do_8_bitov`], ale Cb a Cr striedavo (NV12): `ciel[2i] = Cb[i]`, `ciel[2i + 1] = Cr[i]`.
     fn do_8_bitov_striedavo(cb: &[Self], cr: &[Self], hlbka: u32, ciel: &mut [u8]);
+    /// Na zobrazenie: ako [`TypVzorky::do_8_bitov`], ale pri 10 bitoch s **usporiadaným rozptylom 2 × 2** (dither):
+    /// `(v + t) >> 2`, prah `t = ROZPTYL[y & 1][x & 1]` ∈ {0, 1, 2, 3} podľa polohy vzorky (x = `x0` + i, riadok
+    /// `y`) – priemer každého štvorca 2 × 2 je presne v / 4, plochy prechodov bez pásov. Iné hĺbky ako
+    /// [`TypVzorky::do_8_bitov`].
+    fn do_8_bitov_rozptyl(d: &[Self], hlbka: u32, ciel: &mut [u8], x0: usize, y: usize);
+    /// Ako [`TypVzorky::do_8_bitov_rozptyl`], ale Cb a Cr striedavo (NV12), poloha vo vzorkách farby.
+    fn do_8_bitov_striedavo_rozptyl(
+        cb: &[Self],
+        cr: &[Self],
+        hlbka: u32,
+        ciel: &mut [u8],
+        x0: usize,
+        y: usize,
+    );
+}
+
+/// Prahy usporiadaného rozptylu 2 × 2 (Bayerova matica) pre zníženie o 2 bity: [riadok & 1][stĺpec & 1].
+const ROZPTYL: [[u16; 2]; 2] = [[0, 2], [3, 1]];
+
+/// Prahy pre párne a nepárne i od polohy `x0` v riadku `y`.
+#[inline]
+fn prahy_rozptylu(x0: usize, y: usize) -> [u16; 2] {
+    let r = ROZPTYL[y & 1];
+    [r[x0 & 1], r[(x0 + 1) & 1]]
 }
 
 /// Jedna vzorka hĺbky `hlbka` (8 … 16) na 8 bitov so zaokrúhlením a nasýtením.
@@ -51,6 +75,19 @@ impl TypVzorky for u8 {
             c[0] = b;
             c[1] = r;
         }
+    }
+    fn do_8_bitov_rozptyl(d: &[u8], hlbka: u32, ciel: &mut [u8], _x0: usize, _y: usize) {
+        Self::do_8_bitov(d, hlbka, ciel);
+    }
+    fn do_8_bitov_striedavo_rozptyl(
+        cb: &[u8],
+        cr: &[u8],
+        hlbka: u32,
+        ciel: &mut [u8],
+        _x0: usize,
+        _y: usize,
+    ) {
+        Self::do_8_bitov_striedavo(cb, cr, hlbka, ciel);
     }
 }
 
@@ -134,6 +171,40 @@ impl TypVzorky for u16 {
             c[1] = na_8_bitov(r, hlbka);
         }
     }
+    fn do_8_bitov_rozptyl(d: &[u16], hlbka: u32, ciel: &mut [u8], x0: usize, y: usize) {
+        if hlbka != 10 {
+            return Self::do_8_bitov(d, hlbka, ciel);
+        }
+        // dvojice vzoriek s prahmi [t0, t1] (10 b: v ≤ 1023, v + 3 ≤ 1026 → nasýtenie na 255)
+        let t = prahy_rozptylu(x0, y);
+        let mut c2 = ciel.chunks_exact_mut(2);
+        let mut d2 = d.chunks_exact(2);
+        for (c, v) in (&mut c2).zip(&mut d2) {
+            c[0] = ((v[0] + t[0]) >> 2).min(255) as u8;
+            c[1] = ((v[1] + t[1]) >> 2).min(255) as u8;
+        }
+        if let ([c], [v]) = (c2.into_remainder(), d2.remainder()) {
+            *c = ((*v + t[0]) >> 2).min(255) as u8;
+        }
+    }
+    fn do_8_bitov_striedavo_rozptyl(
+        cb: &[u16],
+        cr: &[u16],
+        hlbka: u32,
+        ciel: &mut [u8],
+        x0: usize,
+        y: usize,
+    ) {
+        if hlbka != 10 {
+            return Self::do_8_bitov_striedavo(cb, cr, hlbka, ciel);
+        }
+        let t = prahy_rozptylu(x0, y);
+        for (i, ((c, &b), &r)) in ciel.chunks_exact_mut(2).zip(cb).zip(cr).enumerate() {
+            let p = t[i & 1];
+            c[0] = ((b + p) >> 2).min(255) as u8;
+            c[1] = ((r + p) >> 2).min(255) as u8;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +226,39 @@ mod testy {
         let mut b = [0u8; 4];
         u8::do_8_bitov_striedavo(&[1, 2], &[3, 4], 8, &mut b);
         assert_eq!(b, [1, 3, 2, 4]);
+    }
+
+    /// Rozptyl 2 × 2 pri 10 bitoch: priemer štvorca 2 × 2 je presne v / 4, poloha (x0, y) posúva vzor, nasýtenie
+    /// na 255, nepárna dĺžka, 8-bitové vzorky bez zmeny.
+    #[test]
+    fn rozptyl_desat_bitov() {
+        for v in [0u16, 1, 2, 3, 513, 514, 515, 940, 1021, 1022, 1023] {
+            let mut suma = 0u32;
+            for y in 0..2 {
+                let mut c = [0u8; 2];
+                u16::do_8_bitov_rozptyl(&[v, v], 10, &mut c, 0, y);
+                suma += c.iter().map(|&x| u32::from(x)).sum::<u32>();
+            }
+            if v < 1021 {
+                assert_eq!(suma, u32::from(v), "v = {v}: súčet štvorca 2 × 2 = 4 · v / 4");
+            } else {
+                assert!(suma <= 4 * 255);
+            }
+        }
+        // poloha: prahy [0, 2] / [3, 1]; nepárny začiatok x0 vymení poradie
+        let mut c = [0u8; 3];
+        u16::do_8_bitov_rozptyl(&[2, 2, 2], 10, &mut c, 0, 0);
+        assert_eq!(c, [0, 1, 0]);
+        u16::do_8_bitov_rozptyl(&[2, 2, 2], 10, &mut c, 1, 0);
+        assert_eq!(c, [1, 0, 1]);
+        u16::do_8_bitov_rozptyl(&[1, 1, 1], 10, &mut c, 0, 1);
+        assert_eq!(c, [1, 0, 1]);
+        let mut s = [0u8; 4];
+        u16::do_8_bitov_striedavo_rozptyl(&[2, 2], &[1023, 1], 10, &mut s, 0, 1);
+        assert_eq!(s, [1, 255, 0, 0]);
+        let mut b = [0u8; 3];
+        u8::do_8_bitov_rozptyl(&[7, 8, 9], 8, &mut b, 1, 1);
+        assert_eq!(b, [7, 8, 9]);
     }
 
     /// 16-bitové odtlačky pri hĺbke 8 sa rovnajú 8-bitovým (rovnaké bajty).

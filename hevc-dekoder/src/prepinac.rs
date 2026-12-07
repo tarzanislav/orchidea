@@ -80,8 +80,8 @@ impl Vystup {
     }
 
     /// Orezaný obraz ako NV12 (8 bitov, Cb a Cr striedavo) priamo do pamäte cieľa s krokmi – pozri
-    /// [`b8::syntax::DekodovanyObraz::zapis_nv12`]; 10 bitov sa zníži na 8 so zaokrúhlením. Počká na nehotové
-    /// riadky.
+    /// [`b8::syntax::DekodovanyObraz::zapis_nv12`]; 10 bitov sa zníži na 8 s usporiadaným rozptylom 2 × 2. Počká na
+    /// nehotové riadky.
     pub fn zapis_nv12(
         &self,
         y: &mut [u8],
@@ -131,9 +131,11 @@ pub struct Dekoder {
     cakat_na_irap: bool,
     /// nedekódovať obrazy bez odkazov ([`Dekoder::preskakuj_nereferencne`])
     preskakovat_nereferencne: bool,
+    /// dekódovať len obrazy IRAP ([`Dekoder::len_irap`])
+    len_irap: bool,
     /// overovať odtlačky obrazov zo SEI (skúšky); pri prehrávaní sa vypne
     pub overovat_odtlacky: bool,
-    /// výsledky overenia – úplné po [`Dekoder::koniec`]
+    /// výsledky overenia – úplné po [`Dekoder::koniec`]; priebežne [`Dekoder::statistika_teraz`]
     pub statistika: Statistika,
 }
 
@@ -155,6 +157,7 @@ impl Dekoder {
             id_paketu: None,
             cakat_na_irap: false,
             preskakovat_nereferencne: false,
+            len_irap: false,
             overovat_odtlacky: true,
             statistika: Statistika::default(),
         }
@@ -185,6 +188,33 @@ impl Dekoder {
             Some(Vnutorny::B16(d)) => d.preskakuj_nereferencne(ano),
             None => {}
         }
+    }
+
+    /// Najvyšší stupeň chladu: dekódujú sa len obrazy IRAP a každý sa vydá hneď, ako príde začiatok ďalšieho
+    /// obrazu – pozri [`b8::dekoder::Dekoder::len_irap`]. Posielať všetky pakety (ostatné obrazy sa zahodia už po
+    /// hlavičke NAL). Po vypnutí sa čaká na ďalší IRAP. Zapnúť a vypnúť kedykoľvek.
+    pub fn len_irap(&mut self, ano: bool) {
+        self.len_irap = ano;
+        match self.vnutorny.as_mut() {
+            Some(Vnutorny::B8(d)) => d.len_irap(ano),
+            #[cfg(not(test))]
+            Some(Vnutorny::B16(d)) => d.len_irap(ano),
+            None => {}
+        }
+    }
+
+    /// Kópia štatistiky aj počas dekódovania (aj predošlých vnútorných dekodérov pri zmene hĺbky alebo posune) –
+    /// chyby, preskočené obrazy (`preskocene`, `preskocene_nereferencne`, `preskocene_len_irap`). Úplná je až po
+    /// [`Dekoder::koniec`].
+    pub fn statistika_teraz(&self) -> Statistika {
+        let mut s = self.predosla.clone();
+        match self.vnutorny.as_ref() {
+            Some(Vnutorny::B8(d)) => s.pridaj(d.statistika_teraz()),
+            #[cfg(not(test))]
+            Some(Vnutorny::B16(d)) => s.pridaj(d.statistika_teraz()),
+            None => {}
+        }
+        s
     }
 
     /// Posun v toku: zahodí pamäť obrazov (DPB) a rozpracované obrazy bez výstupu; sady parametrov ostávajú.
@@ -338,6 +368,7 @@ impl Dekoder {
                     d = d.s_vlaknami(n);
                 }
                 d.preskakuj_nereferencne(self.preskakovat_nereferencne);
+                d.len_irap(self.len_irap);
                 d.s_cakanim_na_irap(self.cakat_na_irap)
             }};
         }

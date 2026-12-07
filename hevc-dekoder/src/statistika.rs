@@ -13,8 +13,12 @@ pub struct Statistika {
     pub bez_odtlacku: usize,
     /// chyby dekódovania (poškodený tok, nepodporovaná vlastnosť)
     pub chyby: Vec<String>,
-    /// preskočené obrazy RASL po náhodnom prístupe
+    /// preskočené obrazy RASL po náhodnom prístupe a obrazy pred prvým IRAP
     pub preskocene: usize,
+    /// obrazy bez odkazov preskočené pri [`crate::Dekoder::preskakuj_nereferencne`]
+    pub preskocene_nereferencne: usize,
+    /// obrazy, ktoré nie sú IRAP, preskočené v režime [`crate::Dekoder::len_irap`]
+    pub preskocene_len_irap: usize,
     /// opis rezov prvých obrazov s nezhodou (ladenie na diaľku – záznam CI)
     pub opis_nezhody: Vec<String>,
 }
@@ -28,6 +32,8 @@ impl Statistika {
         self.bez_odtlacku += s.bez_odtlacku;
         self.chyby.extend(s.chyby);
         self.preskocene += s.preskocene;
+        self.preskocene_nereferencne += s.preskocene_nereferencne;
+        self.preskocene_len_irap += s.preskocene_len_irap;
         self.opis_nezhody.extend(s.opis_nezhody);
     }
 }
