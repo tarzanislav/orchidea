@@ -7837,4 +7837,68 @@ mod skusky {
         assert!(k[..4].iter().all(|x| x.starts_with('l')), "v teple logá prvé: {k:?}");
         pl.skonci();
     }
+
+    /// **Meranie H72 – logo** (ručne: `cargo test -p sklenik-klic --bin klic h72_meranie_loga -- --ignored
+    /// --nocapture`): syntetické logo PNG s alfou (prechod, šum, priehľadný okraj) → obdĺžnik 128 × 72 – časti
+    /// dekódovania (PNG, prevod na zobrazenie, zmenšenie s alfou) a kódovanie PNG pre kartu; najlepší z 9, jedno vlákno.
+    #[test]
+    #[ignore]
+    fn h72_meranie_loga() {
+        let najlepsi = |f: &mut dyn FnMut()| {
+            (0..9)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        for (w, h) in [(400, 225), (1000, 562), (2000, 1125)] {
+            let mut x: u32 = 0x9e37_79b9;
+            let v: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    let (px, py) = (i % w, i / w);
+                    let a = if px < w / 10 || px > w * 9 / 10 { 0 } else { 255 };
+                    let n = (x % 24) as usize;
+                    [(px * 255 / w + n).min(255) as u8, (py * 255 / h) as u8, ((px + py) % 256) as u8, a]
+                })
+                .collect();
+            let o = Obraz::novy(w, h, Model::Rgb, true, Vzorky::U8(v)).unwrap();
+            let b = orchidea_formaty::png::zapis(&o, &Default::default()).unwrap();
+            let png = najlepsi(&mut || {
+                orchidea_formaty::citaj(&b, &limity()).unwrap();
+            });
+            let o = orchidea_formaty::citaj(&b, &limity()).unwrap();
+            let zobr = najlepsi(&mut || {
+                orchidea_formaty::nahlad::na_zobrazenie(o.clone()).unwrap();
+            });
+            let z = orchidea_formaty::nahlad::na_zobrazenie(o).unwrap();
+            let (tw, th) = rozmer_loga(w, h, 128, 72);
+            let zm = najlepsi(&mut || {
+                zmensi_s_alfou(&z, tw, th).unwrap();
+            });
+            let spolu = najlepsi(&mut || {
+                dekoduj_logo(&b, 128, 72).unwrap();
+            });
+            let p = dekoduj_logo(&b, 128, 72).unwrap();
+            let kod = najlepsi(&mut || {
+                logo_na_png(&p).unwrap();
+            });
+            println!(
+                "logo {w} × {h} PNG {} kB: spolu {:.1} ms (PNG {:.1}, prevod {:.1}, zmenšenie s alfou {:.1}); \
+                 PNG pre kartu {:.2} ms",
+                b.len() / 1024,
+                ms(spolu),
+                ms(png),
+                ms(zobr),
+                ms(zm),
+                ms(kod)
+            );
+        }
+    }
 }
