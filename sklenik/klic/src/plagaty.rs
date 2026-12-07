@@ -14,7 +14,8 @@
 //! - **súbežne** [`VLAKIEN`] spojenia; každé vlákno má vlastný sťahovač (overovač `https://` raz za hodinu, nie pre
 //!   každý obrázok). **H54:** spojenia sú trvalé (keep-alive, bazén procesu `orchidea_siet::bazen`) – ďalší plagát
 //!   z toho istého servera ide po tom istom spojení bez nového TCP a bez novej výmeny TLS; riadok dávky v zázname
-//!   hovorí `spojenia nové X, znova Y`.
+//!   hovorí `spojenia nové X, znova Y`. **H56:** a sadu, ktorú servery pri nových spojeniach zvolili, s cestou AES
+//!   (`TLS chacha X, aes Y (AES hw|soft)` – AES-GCM na doske bez inštrukcií AES ide softvérom v bitových rezoch).
 //! - **dekódovanie priamo na veľkosť karty** ([`dekoduj`]): JPEG zmenšený už v DCT (1/2, 1/4, 1/8 – najmenší, ktorý
 //!   je ešte aspoň veľkosti karty), potom jedno **plošné priemerovanie** v lineárnom svetle (celé čísla a tabuľky).
 //! - **pamäť** dekódovaných plagátov v RAM (LRU, [`NAJVIAC_RAM`]) a **na karte** (`PLAGATY/` – zmenšené JPEG,
@@ -564,6 +565,12 @@ pub trait Stahovac {
         (0, 0)
     }
 
+    /// H56: nové spojenia TLS od posledného volania podľa sady, ktorú zvolil server – (ChaCha20-Poly1305,
+    /// AES-GCM); potom od nuly.
+    fn sady_tls(&mut self) -> (usize, usize) {
+        (0, 0)
+    }
+
     /// H58: časti času posledného [`Stahovac::stiahni`] (aj cez presmerovania) a stav HTTP poslednej odpovede.
     fn casy(&mut self) -> CasySiete {
         CasySiete::default()
@@ -599,6 +606,8 @@ pub struct StahovacSiete {
     overenie: Option<(orchidea_siet::x509::Overenie, Instant)>,
     /// H54: (nové, znovu použité) spojenia od posledného [`Stahovac::spojenia`]
     spojenia: (usize, usize),
+    /// H56: nové spojenia TLS (ChaCha20, AES-GCM) od posledného [`Stahovac::sady_tls`]
+    sady: (usize, usize),
     /// H58: časti času posledného sťahovania
     casy: CasySiete,
 }
@@ -669,6 +678,12 @@ impl Stahovac for StahovacSiete {
                 self.spojenia.1 += 1;
             } else {
                 self.spojenia.0 += 1;
+                // H56: sada nového spojenia TLS
+                match o.sada {
+                    Some(s) if s.je_chacha() => self.sady.0 += 1,
+                    Some(_) => self.sady.1 += 1,
+                    None => {}
+                }
             }
             match (o.hlavicka.stav, o.hlavicka.pole("location")) {
                 (200..=299, _) => {
@@ -698,6 +713,10 @@ impl Stahovac for StahovacSiete {
 
     fn spojenia(&mut self) -> (usize, usize) {
         std::mem::take(&mut self.spojenia)
+    }
+
+    fn sady_tls(&mut self) -> (usize, usize) {
+        std::mem::take(&mut self.sady)
     }
 
     fn casy(&mut self) -> CasySiete {
@@ -870,6 +889,9 @@ struct Statistika {
     /// H54: spojenia sťahovačov – nové a znovu použité z bazéna
     spojenia_nove: usize,
     spojenia_znova: usize,
+    /// H56: nové spojenia TLS podľa sady zvolenej serverom
+    tls_chacha: usize,
+    tls_aes: usize,
     /// H58: predčítané (len do pamäte)
     predcitane: usize,
     /// H58: prvá adresa (zmenšený obrázok servera) nešla, ďalšia áno – počet a posledný dôvod
@@ -894,7 +916,7 @@ impl Statistika {
         let n = self.pocet();
         (n + self.chyby + self.predcitane > 0).then(|| {
             let mut r = format!(
-                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms{}",
+                "plagáty: {n} ks (sieť {}, karta {}, pamäť {}{}{}), priemer {} ms, najdlhšie {} ms{}{}",
                 self.siet,
                 self.karta,
                 self.ram,
@@ -905,6 +927,17 @@ impl Statistika {
                 // H54: účinok trvalých spojení (len počty)
                 if self.spojenia_nove + self.spojenia_znova > 0 {
                     format!("; spojenia nové {}, znova {}", self.spojenia_nove, self.spojenia_znova)
+                } else {
+                    String::new()
+                },
+                // H56: sady TLS, ktoré zvolili servery, a cesta AES-GCM (inštrukcie procesora alebo softvér)
+                if self.tls_chacha + self.tls_aes > 0 {
+                    format!(
+                        "; TLS chacha {}, aes {} (AES {})",
+                        self.tls_chacha,
+                        self.tls_aes,
+                        if orchidea_kryptografia::aes::Cesta::zistena().hardver() { "hw" } else { "soft" }
+                    )
                 } else {
                     String::new()
                 }
@@ -1317,12 +1350,15 @@ fn pracuj(v: &Vnutro) {
                     None => {
                         let s = stahovac.get_or_insert_with(|| (v.stahovac)());
                         let p = stiahni(v, s.as_mut(), &u);
-                        // H54: spojenia do riadku dávky
+                        // H54: spojenia do riadku dávky; H56: sady TLS nových spojení
                         let (nove, znova) = s.spojenia();
-                        if nove + znova > 0 {
+                        let (chacha, aes) = s.sady_tls();
+                        if nove + znova + chacha + aes > 0 {
                             let mut st = v.stav();
                             st.stat.spojenia_nove += nove;
                             st.stat.spojenia_znova += znova;
+                            st.stat.tls_chacha += chacha;
+                            st.stat.tls_aes += aes;
                         }
                         (p, Zdroj::Siet)
                     }
@@ -1843,6 +1879,25 @@ mod skusky {
     fn prijmi(rx: &std::sync::mpsc::Receiver<(String, Plagat)>, n: usize) -> Vec<String> {
         // lehota len zhora – pri plnej záťaži stroja (súbežné preklady) 5 s nestačilo, skúška bola nestála
         (0..n).map(|_| rx.recv_timeout(Duration::from_secs(30)).expect("plagát").0).collect()
+    }
+
+    /// H56: riadok dávky so sadami TLS nových spojení a cestou AES – len počty.
+    #[test]
+    fn riadok_davky_so_sadami_tls() {
+        let s = Statistika { siet: 2, spojenia_nove: 2, tls_chacha: 1, tls_aes: 1, ..Default::default() };
+        let r = s.riadok().unwrap();
+        assert!(r.contains("; spojenia nové 2, znova 0; TLS chacha 1, aes 1 (AES "), "{r}");
+        assert!(r.ends_with("hw)") || r.ends_with("soft)"), "{r}");
+        let bez = Statistika { siet: 1, ..Default::default() }.riadok().unwrap();
+        assert!(!bez.contains("TLS"), "{bez}");
+        // H56 × H58: spojenia; TLS; predčítané; rozpis – v tomto poradí
+        let mut s = Statistika { siet: 1, spojenia_nove: 1, tls_aes: 1, predcitane: 2, ..Default::default() };
+        s.rozpis.fronta.pridaj(Duration::from_millis(3));
+        let r = s.riadok().unwrap();
+        let (a, b) =
+            (r.find("; TLS chacha 0, aes 1 (AES ").unwrap(), r.find("; predčítané 2; rozpis ms").unwrap());
+        assert!(r.find("; spojenia nové 1").unwrap() < a && a < b, "{r}");
+        assert!(r.ends_with("rozpis ms (priemer/najdlhšie): fronta 3/3"), "{r}");
     }
 
     #[test]

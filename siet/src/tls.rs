@@ -315,6 +315,10 @@ impl Sada {
             Sada::RsaAes256Gcm => "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
         }
     }
+    /// H56: sada so šifrou ChaCha20-Poly1305 (inak AES-GCM) – do počítadiel zvolených sád.
+    pub fn je_chacha(self) -> bool {
+        matches!(self, Sada::Chacha20Poly1305 | Sada::EcdsaChacha20Poly1305 | Sada::RsaChacha20Poly1305)
+    }
     /// Sada dohodnutá v TLS 1.2 (nie TLS 1.3).
     pub fn je_tls12(self) -> bool {
         (self as u16) >> 8 != 0x13

@@ -1,173 +1,214 @@
 //! Bloková šifra AES-128 a AES-256 podľa **FIPS 197** (šifrovanie aj dešifrovanie), autentizované šifrovanie GCM podľa
 //! **NIST SP 800-38D** a dešifrovanie CBC s výplňou PKCS #7 (**NIST SP 800-38A**, RFC 5652 – segmenty HLS).
 //!
-//! **Konštantný čas:** žiadna tabuľka indexovaná tajným bajtom (útok cez vyrovnávaciu pamäť procesora). Substitučný
-//! box sa počíta: inverzia v GF(2⁸) umocnením na 254 (FIPS 197 5.1.1 – x⁻¹ = x²⁵⁴, 0 ↦ 0) a afinná transformácia;
-//! násobenie v GF(2⁸) aj GF(2¹²⁸) (GHASH) je bez vetvenia podľa údajov – len masky. Je to pomalšie ako tabuľky,
-//! preto TLS ponúka na doskách bez inštrukcií AES (RPi 3, 4) najprv ChaCha20-Poly1305; inštrukcie ARMv8 (RPi 5,
-//! Amlogic S905X3) prídu ako zrýchlenie s rovnakými skúškami.
+//! **H56 – tri cesty výpočtu ([`Cesta`]), rovnaké výsledky (skúšky na tých istých vektoroch):**
+//! - **softvér** všade (aj 32-bitové ARM a WASM): bitslicing (bitové rezy) štyroch blokov naraz s vynechaným
+//!   ShiftRows (Käsper–Schwabe CHES 2009, Adomnicai–Peyrin TCHES 2021, S-box obvodom Boyara a Peraltu – modul
+//!   `rezy`) a GHASH násobením bez prenosu cez celočíselné násobenie s medzerami (modul `ghash`);
+//! - **ARMv8 Crypto** (AESE/AESMC, AESD/AESIMC, PMULL) na aarch64, keď ich jadro hlási (Amlogic S905X3 – Cortex-A55,
+//!   BCM2712 – RPi 5 Cortex-A76); RPi 3 (BCM2837) a RPi 4/400 (BCM2711) ich nemajú → softvér. Rozšírenie je pri
+//!   Cortex-A53/A55/A72/A76 voliteľné (licencia výrobcu čipu); prehľad dosiek: sbc-bench „ARMv8 Crypto
+//!   Extensions“ (T. Kaiser), Raspberry Pi „Security architecture“ (BCM2712 má zrýchlenie AES, pre BCM2837 odporúča
+//!   Adiantum). Rozhoduje vždy jadro za behu (`HWCAP_AES`, `HWCAP_PMULL`); na krabičke to ukáže `aes_hw` v riadku
+//!   `FILM_SIET`;
+//! - **AES-NI a PCLMULQDQ** na x86-64 (PC, CI, zberač).
+//!
+//! **Konštantný čas:** žiadna tabuľka indexovaná tajným bajtom (útok cez vyrovnávaciu pamäť procesora), žiadna
+//! vetva podľa kľúča či údajov. Pôvodná pomalá implementácia (S-box umocnením po bajtoch, GHASH po bitoch) ostala
+//! len ako nezávislá referencia v skúškach (`referencia`).
 
 use crate::rovnake;
 
-/// Násobenie v GF(2⁸) s polynómom x⁸ + x⁴ + x³ + x + 1 (FIPS 197 4.2) – bez vetvenia.
-fn gf_nasob(mut a: u8, mut b: u8) -> u8 {
-    let mut r = 0u8;
-    for _ in 0..8 {
-        r ^= a & 0u8.wrapping_sub(b & 1);
-        let hore = 0u8.wrapping_sub(a >> 7);
-        a = (a << 1) ^ (0x1b & hore);
-        b >>= 1;
+#[cfg(target_arch = "aarch64")]
+mod arm;
+mod ghash;
+#[cfg(test)]
+mod referencia;
+mod rezy;
+mod schopnosti;
+#[cfg(target_arch = "x86_64")]
+mod x86;
+
+/// Cesta výpočtu AES a GHASH (H56).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cesta {
+    /// softvér v konštantnom čase (bitové rezy, GHASH násobením s medzerami) – všade
+    Softver,
+    /// inštrukcie ARMv8 Cryptographic Extension (AESE/AESMC, AESD/AESIMC, PMULL) – aarch64
+    Arm,
+    /// AES-NI a PCLMULQDQ – x86-64
+    X86,
+}
+
+impl Cesta {
+    /// Všetky cesty (na skúšky a meranie – dostupnosť [`Cesta::dostupna`]).
+    pub const VSETKY: [Cesta; 3] = [Cesta::Softver, Cesta::Arm, Cesta::X86];
+
+    /// Najrýchlejšia cesta tohto procesora (zistená raz za proces).
+    pub fn zistena() -> Cesta {
+        schopnosti::zistena()
     }
-    r
+
+    /// Dá sa cesta na tomto procesore použiť? Softvér vždy.
+    pub fn dostupna(self) -> bool {
+        self == Cesta::Softver || self == Cesta::zistena()
+    }
+
+    /// Krátke meno do záznamov: `soft`, `arm`, `x86`.
+    pub fn meno(self) -> &'static str {
+        match self {
+            Cesta::Softver => "soft",
+            Cesta::Arm => "arm",
+            Cesta::X86 => "x86",
+        }
+    }
+
+    /// Ide o inštrukcie procesora (nie softvér)?
+    pub fn hardver(self) -> bool {
+        self != Cesta::Softver
+    }
 }
 
-/// Substitučný box: x⁻¹ (x²⁵⁴) a afinná transformácia s konštantou 0x63 (FIPS 197 5.1.1).
-fn sbox(x: u8) -> u8 {
-    // x^254 = x^(2+4+8+16+32+64+128): x2, x4, … a súčin
-    let x2 = gf_nasob(x, x);
-    let x3 = gf_nasob(x2, x);
-    let x6 = gf_nasob(x3, x3);
-    let x12 = gf_nasob(x6, x6);
-    let x15 = gf_nasob(x12, x3);
-    let x30 = gf_nasob(x15, x15);
-    let x60 = gf_nasob(x30, x30);
-    let x120 = gf_nasob(x60, x60);
-    let x126 = gf_nasob(x120, x6);
-    let x127 = gf_nasob(x126, x);
-    let inv = gf_nasob(x127, x127); // x^254
-    inv ^ inv.rotate_left(1) ^ inv.rotate_left(2) ^ inv.rotate_left(3) ^ inv.rotate_left(4) ^ 0x63
+/// Kľúče kôl podľa cesty (hardvérové vznikajú len na procesore, ktorý inštrukcie má).
+#[derive(Clone)]
+enum Jadro {
+    Soft(Box<rezy::Kluce>),
+    #[cfg(target_arch = "aarch64")]
+    Arm(Box<arm::Kluce>),
+    #[cfg(target_arch = "x86_64")]
+    X86(Box<x86::Kluce>),
 }
 
-/// Inverzný substitučný box (FIPS 197 5.3.2): inverzná afinná transformácia, potom x⁻¹ (x²⁵⁴) – bez tabuľky.
-fn inv_sbox(y: u8) -> u8 {
-    let b = y.rotate_left(1) ^ y.rotate_left(3) ^ y.rotate_left(6) ^ 0x05;
-    let x2 = gf_nasob(b, b);
-    let x3 = gf_nasob(x2, b);
-    let x6 = gf_nasob(x3, x3);
-    let x12 = gf_nasob(x6, x6);
-    let x15 = gf_nasob(x12, x3);
-    let x30 = gf_nasob(x15, x15);
-    let x60 = gf_nasob(x30, x30);
-    let x120 = gf_nasob(x60, x60);
-    let x126 = gf_nasob(x120, x6);
-    let x127 = gf_nasob(x126, b);
-    gf_nasob(x127, x127)
+/// Konštanty kôl Rcon[i] = xⁱ⁻¹ v GF(2⁸) (FIPS 197 5.2) – verejné, nezávisia od kľúča.
+const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+/// Rozvrh kľúčov (FIPS 197 5.2, KeyExpansion): kľúče kôl 0 … nr ako bloky 16 B. SubWord v konštantnom čase
+/// (obvod S-boxu v bitových rezoch).
+fn rozvrh(kluc: &[u8]) -> Option<([[u8; 16]; 15], usize)> {
+    let nk = match kluc.len() {
+        16 => 4,
+        32 => 8,
+        _ => return None,
+    };
+    let nr = nk + 6;
+    let mut w = [[0u8; 4]; 60];
+    for (i, c) in kluc.chunks_exact(4).enumerate() {
+        w[i] = [c[0], c[1], c[2], c[3]];
+    }
+    for i in nk..4 * (nr + 1) {
+        let mut t = w[i - 1];
+        if i % nk == 0 {
+            // RotWord, SubWord, ⊕ Rcon
+            let s = rezy::sub_word([t[1], t[2], t[3], t[0]]);
+            t = [s[0] ^ RCON[i / nk - 1], s[1], s[2], s[3]];
+        } else if nk > 6 && i % nk == 4 {
+            t = rezy::sub_word(t);
+        }
+        let p = w[i - nk];
+        w[i] = [p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]];
+    }
+    let mut kola = [[0u8; 16]; 15];
+    for (j, k) in kola.iter_mut().enumerate().take(nr + 1) {
+        for c in 0..4 {
+            k[4 * c..4 * c + 4].copy_from_slice(&w[4 * j + c]);
+        }
+    }
+    w.iter_mut().for_each(|x| *x = [0; 4]);
+    Some((kola, nr))
 }
 
-/// Rozvrh kľúčov AES (FIPS 197 5.2) – 11 alebo 15 kľúčov kôl.
+/// Bloková šifra AES s rozvrhnutým kľúčom (11 alebo 15 kľúčov kôl) a zvolenou [`Cesta`].
 #[derive(Clone)]
 pub struct Aes {
-    kola: Vec<[u8; 16]>,
+    nr: usize,
+    jadro: Jadro,
 }
 
 impl std::fmt::Debug for Aes {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Aes({} kôl, kľúč skrytý)", self.kola.len() - 1)
+        write!(f, "Aes({} kôl, {}, kľúč skrytý)", self.nr, self.cesta().meno())
+    }
+}
+
+/// Po najviac štyroch blokoch cez bitové rezy (posledná neúplná štvorica cez dočasné pole).
+fn po_stvoriciach(bloky: &mut [[u8; 16]], f: impl Fn(&mut [[u8; 16]; 4])) {
+    let mut kusy = bloky.chunks_exact_mut(4);
+    for kus in &mut kusy {
+        let mut s = [kus[0], kus[1], kus[2], kus[3]];
+        f(&mut s);
+        kus.copy_from_slice(&s);
+    }
+    let zvysok = kusy.into_remainder();
+    if !zvysok.is_empty() {
+        let mut s = [[0u8; 16]; 4];
+        s[..zvysok.len()].copy_from_slice(zvysok);
+        f(&mut s);
+        zvysok.copy_from_slice(&s[..zvysok.len()]);
     }
 }
 
 impl Aes {
-    /// Kľúč 16 B (AES-128) alebo 32 B (AES-256); iná dĺžka = `None`.
+    /// Kľúč 16 B (AES-128) alebo 32 B (AES-256); iná dĺžka = `None`. Cesta [`Cesta::zistena`].
     pub fn novy(kluc: &[u8]) -> Option<Aes> {
-        let nk = match kluc.len() {
-            16 => 4,
-            32 => 8,
-            _ => return None,
+        Aes::s_cestou(kluc, Cesta::zistena())
+    }
+
+    /// Ako [`Aes::novy`], ale so zvolenou cestou (skúšky, meranie); nedostupná cesta = `None`.
+    pub fn s_cestou(kluc: &[u8], cesta: Cesta) -> Option<Aes> {
+        let (mut kola, nr) = rozvrh(kluc)?;
+        let jadro = match cesta {
+            #[cfg(target_arch = "aarch64")]
+            Cesta::Arm => arm::Kluce::nove(&kola, nr).map(|k| Jadro::Arm(Box::new(k))),
+            #[cfg(target_arch = "x86_64")]
+            Cesta::X86 => x86::Kluce::nove(&kola, nr).map(|k| Jadro::X86(Box::new(k))),
+            Cesta::Softver => Some(Jadro::Soft(Box::new(rezy::Kluce::nove(&kola, nr)))),
+            #[allow(unreachable_patterns)]
+            _ => None,
         };
-        let nr = nk + 6;
-        let mut w: Vec<[u8; 4]> = kluc.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-        let mut rcon = 1u8;
-        for i in nk..4 * (nr + 1) {
-            let mut t = w[i - 1];
-            if i % nk == 0 {
-                t = [sbox(t[1]) ^ rcon, sbox(t[2]), sbox(t[3]), sbox(t[0])];
-                rcon = gf_nasob(rcon, 2);
-            } else if nk > 6 && i % nk == 4 {
-                t = [sbox(t[0]), sbox(t[1]), sbox(t[2]), sbox(t[3])];
-            }
-            let p = w[i - nk];
-            w.push([p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]]);
-        }
-        let kola = w
-            .chunks_exact(4)
-            .map(|c| {
-                let mut k = [0u8; 16];
-                for (j, s) in c.iter().enumerate() {
-                    k[4 * j..4 * j + 4].copy_from_slice(s);
-                }
-                k
-            })
-            .collect();
-        Some(Aes { kola })
+        kola.iter_mut().for_each(|k| *k = [0; 16]);
+        Some(Aes { nr, jadro: jadro? })
     }
 
-    /// Zašifruje jeden blok (FIPS 197 5.1): stav po stĺpcoch, SubBytes, ShiftRows, MixColumns, AddRoundKey.
+    /// Cesta výpočtu tohto kľúča.
+    pub fn cesta(&self) -> Cesta {
+        match self.jadro {
+            Jadro::Soft(_) => Cesta::Softver,
+            #[cfg(target_arch = "aarch64")]
+            Jadro::Arm(_) => Cesta::Arm,
+            #[cfg(target_arch = "x86_64")]
+            Jadro::X86(_) => Cesta::X86,
+        }
+    }
+
+    /// Zašifruje jeden blok (FIPS 197 5.1).
     pub fn blok(&self, b: &mut [u8; 16]) {
-        let nr = self.kola.len() - 1;
-        for (x, k) in b.iter_mut().zip(&self.kola[0]) {
-            *x ^= k;
-        }
-        for kolo in 1..=nr {
-            for x in b.iter_mut() {
-                *x = sbox(*x);
-            }
-            // ShiftRows: riadok r (bajty r, r+4, r+8, r+12) posunutý o r doľava
-            let s = *b;
-            for c in 0..4 {
-                for r in 0..4 {
-                    b[4 * c + r] = s[4 * ((c + r) % 4) + r];
-                }
-            }
-            if kolo != nr {
-                for c in 0..4 {
-                    let a = [b[4 * c], b[4 * c + 1], b[4 * c + 2], b[4 * c + 3]];
-                    let d = |x: u8| gf_nasob(x, 2);
-                    b[4 * c] = d(a[0]) ^ d(a[1]) ^ a[1] ^ a[2] ^ a[3];
-                    b[4 * c + 1] = a[0] ^ d(a[1]) ^ d(a[2]) ^ a[2] ^ a[3];
-                    b[4 * c + 2] = a[0] ^ a[1] ^ d(a[2]) ^ d(a[3]) ^ a[3];
-                    b[4 * c + 3] = d(a[0]) ^ a[0] ^ a[1] ^ a[2] ^ d(a[3]);
-                }
-            }
-            for (x, k) in b.iter_mut().zip(&self.kola[kolo]) {
-                *x ^= k;
-            }
+        self.zasifruj_bloky(std::slice::from_mut(b));
+    }
+
+    /// Dešifruje jeden blok (FIPS 197 5.3, InvCipher).
+    pub fn desifruj_blok(&self, b: &mut [u8; 16]) {
+        self.desifruj_bloky(std::slice::from_mut(b));
+    }
+
+    /// Zašifruje nezávislé bloky (ECB – stavebný kameň CTR) naraz.
+    pub fn zasifruj_bloky(&self, bloky: &mut [[u8; 16]]) {
+        match &self.jadro {
+            Jadro::Soft(k) => po_stvoriciach(bloky, |s| rezy::zasifruj4(k, s)),
+            #[cfg(target_arch = "aarch64")]
+            Jadro::Arm(k) => k.zasifruj(bloky),
+            #[cfg(target_arch = "x86_64")]
+            Jadro::X86(k) => k.zasifruj(bloky),
         }
     }
 
-    /// Dešifruje jeden blok (FIPS 197 5.3, InvCipher): AddRoundKey, potom kolá InvShiftRows, InvSubBytes,
-    /// AddRoundKey, InvMixColumns (posledné bez InvMixColumns) – bez tabuliek ako `blok`.
-    pub fn desifruj_blok(&self, b: &mut [u8; 16]) {
-        let nr = self.kola.len() - 1;
-        for (x, k) in b.iter_mut().zip(&self.kola[nr]) {
-            *x ^= k;
-        }
-        for kolo in (0..nr).rev() {
-            // InvShiftRows: riadok r posunutý o r doprava
-            let s = *b;
-            for c in 0..4 {
-                for r in 0..4 {
-                    b[4 * c + r] = s[4 * ((c + 4 - r) % 4) + r];
-                }
-            }
-            for x in b.iter_mut() {
-                *x = inv_sbox(*x);
-            }
-            for (x, k) in b.iter_mut().zip(&self.kola[kolo]) {
-                *x ^= k;
-            }
-            if kolo != 0 {
-                // InvMixColumns: stĺpec × {0e, 0b, 0d, 09} (FIPS 197 5.3.3)
-                for c in 0..4 {
-                    let a = [b[4 * c], b[4 * c + 1], b[4 * c + 2], b[4 * c + 3]];
-                    let m = |x: u8, k: u8| gf_nasob(x, k);
-                    for r in 0..4 {
-                        b[4 * c + r] = m(a[r], 0x0e)
-                            ^ m(a[(r + 1) % 4], 0x0b)
-                            ^ m(a[(r + 2) % 4], 0x0d)
-                            ^ m(a[(r + 3) % 4], 0x09);
-                    }
-                }
-            }
+    /// Dešifruje nezávislé bloky naraz (CBC ich potom zreťazí).
+    pub fn desifruj_bloky(&self, bloky: &mut [[u8; 16]]) {
+        match &self.jadro {
+            Jadro::Soft(k) => po_stvoriciach(bloky, |s| rezy::desifruj4(k, s)),
+            #[cfg(target_arch = "aarch64")]
+            Jadro::Arm(k) => k.desifruj(bloky),
+            #[cfg(target_arch = "x86_64")]
+            Jadro::X86(k) => k.desifruj(bloky),
         }
     }
 }
@@ -192,6 +233,9 @@ impl std::fmt::Display for ChybaCbc {
 
 impl std::error::Error for ChybaCbc {}
 
+/// Blokov v jednej dávke CTR a CBC (256 B na zásobníku).
+const DAVKA: usize = 16;
+
 /// Dešifrovanie AES-CBC po kúskoch (NIST SP 800-38A 6.2) – napr. segment HLS `METHOD=AES-128` (RFC 8216 5.2),
 /// ktorý prichádza zo siete postupne. Stav medzi kúskami je posledný blok šifry.
 #[derive(Debug, Clone)]
@@ -206,19 +250,27 @@ impl DesifrovanieCbc {
         Some(DesifrovanieCbc { aes: Aes::novy(kluc)?, predosly: *iv })
     }
 
-    /// Dešifruje na mieste celé bloky; dĺžka musí byť násobkom 16 B (inak sa nič nezmení).
+    /// Dešifruje na mieste celé bloky; dĺžka musí byť násobkom 16 B (inak sa nič nezmení). Bloky sa dešifrujú
+    /// naraz po dávkach (Pᵢ = D(Cᵢ) ⊕ Cᵢ₋₁ – dešifrovanie blokov od seba nezávisí).
     pub fn desifruj(&mut self, data: &mut [u8]) -> Result<(), ChybaCbc> {
         if !data.len().is_multiple_of(16) {
             return Err(ChybaCbc::Dlzka);
         }
-        for kus in data.chunks_exact_mut(16) {
-            let sifra: [u8; 16] = (&*kus).try_into().expect("16 B");
-            let mut b = sifra;
-            self.aes.desifruj_blok(&mut b);
-            for ((x, d), p) in kus.iter_mut().zip(b).zip(self.predosly) {
-                *x = d ^ p;
+        for kus in data.chunks_mut(16 * DAVKA) {
+            let n = kus.len() / 16;
+            let mut sifra = [[0u8; 16]; DAVKA];
+            for (s, c) in sifra.iter_mut().zip(kus.chunks_exact(16)) {
+                s.copy_from_slice(c);
             }
-            self.predosly = sifra;
+            let mut d = sifra;
+            self.aes.desifruj_bloky(&mut d[..n]);
+            for (i, c) in kus.chunks_exact_mut(16).enumerate() {
+                let p = if i == 0 { self.predosly } else { sifra[i - 1] };
+                for ((x, y), z) in c.iter_mut().zip(d[i]).zip(p) {
+                    *x = y ^ z;
+                }
+            }
+            self.predosly = sifra[n - 1];
         }
         Ok(())
     }
@@ -245,25 +297,40 @@ pub fn cbc_desifruj(kluc: &[u8], iv: &[u8; 16], data: &mut Vec<u8>) -> Result<()
     Ok(())
 }
 
-/// Násobenie v GF(2¹²⁸) pre GHASH (NIST SP 800-38D 6.3, algoritmus 1) – bez vetvenia podľa údajov.
-fn gf128_nasob(x: u128, y: u128) -> u128 {
-    const R: u128 = 0xe1 << 120;
-    let mut z = 0u128;
-    let mut v = y;
-    for i in 0..128 {
-        let bit = (x >> (127 - i)) & 1;
-        z ^= v & 0u128.wrapping_sub(bit);
-        let lsb = v & 1;
-        v = (v >> 1) ^ (R & 0u128.wrapping_sub(lsb));
-    }
-    z
+/// Násobenie hodnotou H pre GHASH podľa cesty kľúča.
+#[derive(Clone)]
+enum Ghash {
+    Soft(Box<ghash::Soft>),
+    #[cfg(target_arch = "aarch64")]
+    Arm(arm::Ghash),
+    #[cfg(target_arch = "x86_64")]
+    X86(x86::Ghash),
 }
 
-/// Autentizované šifrovanie AES-GCM s 12-bajtovým nonce a 16-bajtovou značkou (TLS 1.3).
-#[derive(Debug, Clone)]
+impl Ghash {
+    /// Y ← (Y ⊕ Bᵢ) · H pre bloky údajov (posledný doplnený nulami).
+    fn pridaj(&self, y: &mut u128, data: &[u8]) {
+        match self {
+            Ghash::Soft(s) => s.pridaj(y, data),
+            #[cfg(target_arch = "aarch64")]
+            Ghash::Arm(g) => g.pridaj(y, data),
+            #[cfg(target_arch = "x86_64")]
+            Ghash::X86(g) => g.pridaj(y, data),
+        }
+    }
+}
+
+/// Autentizované šifrovanie AES-GCM s 12-bajtovým nonce a 16-bajtovou značkou (TLS 1.3 a 1.2).
+#[derive(Clone)]
 pub struct AesGcm {
     aes: Aes,
-    h: u128,
+    ghash: Ghash,
+}
+
+impl std::fmt::Debug for AesGcm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AesGcm({:?})", self.aes)
+    }
 }
 
 /// Značka nesedí – údaje boli zmenené alebo zlý kľúč.
@@ -271,38 +338,63 @@ pub struct AesGcm {
 pub struct ZlaZnacka;
 
 impl AesGcm {
+    /// Kľúč 16 alebo 32 B; cesta [`Cesta::zistena`].
     pub fn novy(kluc: &[u8]) -> Option<AesGcm> {
-        let aes = Aes::novy(kluc)?;
+        AesGcm::s_cestou(kluc, Cesta::zistena())
+    }
+
+    /// Ako [`AesGcm::novy`], ale so zvolenou cestou (skúšky, meranie); nedostupná cesta = `None`.
+    pub fn s_cestou(kluc: &[u8], cesta: Cesta) -> Option<AesGcm> {
+        let aes = Aes::s_cestou(kluc, cesta)?;
+        // H = E_K(0¹²⁸) (SP 800-38D 7.1)
         let mut h = [0u8; 16];
         aes.blok(&mut h);
-        Some(AesGcm { aes, h: u128::from_be_bytes(h) })
+        let h = u128::from_be_bytes(h);
+        let ghash = match &aes.jadro {
+            Jadro::Soft(_) => Ghash::Soft(Box::new(ghash::Soft::novy(h))),
+            #[cfg(target_arch = "aarch64")]
+            Jadro::Arm(k) => Ghash::Arm(k.ghash(h)),
+            #[cfg(target_arch = "x86_64")]
+            Jadro::X86(k) => Ghash::X86(k.ghash(h)),
+        };
+        Some(AesGcm { aes, ghash })
     }
 
+    /// Cesta výpočtu (softvér alebo inštrukcie procesora).
+    pub fn cesta(&self) -> Cesta {
+        self.aes.cesta()
+    }
+
+    /// GHASH_H(A ‖ 0* ‖ C ‖ 0* ‖ [len(A)]₆₄ ‖ [len(C)]₆₄) (SP 800-38D 7.1, krok 5).
     fn ghash(&self, aad: &[u8], sifra: &[u8]) -> u128 {
         let mut y = 0u128;
-        for cast in [aad, sifra] {
-            for kus in cast.chunks(16) {
-                let mut b = [0u8; 16];
-                b[..kus.len()].copy_from_slice(kus);
-                y = gf128_nasob(y ^ u128::from_be_bytes(b), self.h);
-            }
-        }
+        self.ghash.pridaj(&mut y, aad);
+        self.ghash.pridaj(&mut y, sifra);
         let dlzky = ((aad.len() as u128 * 8) << 64) | (sifra.len() as u128 * 8);
-        gf128_nasob(y ^ dlzky, self.h)
+        self.ghash.pridaj(&mut y, &dlzky.to_be_bytes());
+        y
     }
 
-    /// CTR so začiatkom J0 + 1 (J0 = nonce ‖ 0x00000001); `od` = prvé počítadlo.
+    /// CTR so začiatkom J0 + 1 (J0 = nonce ‖ 0x00000001, SP 800-38D 7.1); `od` = prvé počítadlo; bloky počítadla
+    /// sa šifrujú po dávkach (bitové rezy po štyroch, inštrukcie procesora prekryté).
     fn ctr(&self, nonce: &[u8; 12], od: u32, data: &mut [u8]) {
         let mut pocitadlo = od;
-        for kus in data.chunks_mut(16) {
-            let mut b = [0u8; 16];
-            b[..12].copy_from_slice(nonce);
-            b[12..].copy_from_slice(&pocitadlo.to_be_bytes());
-            self.aes.blok(&mut b);
-            for (x, k) in kus.iter_mut().zip(b) {
-                *x ^= k;
+        for kus in data.chunks_mut(16 * DAVKA) {
+            let n = kus.len().div_ceil(16);
+            let mut bloky = [[0u8; 16]; DAVKA];
+            for b in bloky.iter_mut().take(n) {
+                b[..12].copy_from_slice(nonce);
+                b[12..].copy_from_slice(&pocitadlo.to_be_bytes());
+                // inc₃₂ (SP 800-38D 6.2)
+                pocitadlo = pocitadlo.wrapping_add(1);
             }
-            pocitadlo = pocitadlo.wrapping_add(1);
+            self.aes.zasifruj_bloky(&mut bloky[..n]);
+            // po blokoch po 16 B (kompilátor ich spracuje celé naraz)
+            for (c, k) in kus.chunks_mut(16).zip(&bloky) {
+                for (x, y) in c.iter_mut().zip(k) {
+                    *x ^= y;
+                }
+            }
         }
     }
 
@@ -341,47 +433,140 @@ mod testy {
     use super::*;
     use crate::sha2::z_hex;
 
+    /// Cesty, ktoré tento procesor vie (softvér vždy; na x86-64 a aarch64 s inštrukciami aj hardvér).
+    fn cesty() -> Vec<Cesta> {
+        Cesta::VSETKY.into_iter().filter(|c| c.dostupna()).collect()
+    }
+
+    /// xorshift64* – len skúšobné hodnoty
+    fn nahodne(s: &mut u64) -> u64 {
+        *s ^= *s >> 12;
+        *s ^= *s << 25;
+        *s ^= *s >> 27;
+        s.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn nahodne_bajty(s: &mut u64, n: usize) -> Vec<u8> {
+        (0..n).map(|_| nahodne(s) as u8).collect()
+    }
+
+    #[test]
+    fn zistena_cesta() {
+        let c = Cesta::zistena();
+        assert!(c.dostupna() && Cesta::Softver.dostupna());
+        assert_eq!(Cesta::VSETKY.iter().filter(|c| c.dostupna()).count(), if c.hardver() { 2 } else { 1 });
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        assert_eq!(c, Cesta::Softver, "32-bitové ciele a WASM – softvér");
+        let a = Aes::novy(&[0; 16]).unwrap();
+        assert_eq!(a.cesta(), c);
+        assert!(format!("{a:?}").contains("kľúč skrytý"));
+        assert!(!format!("{:?}", AesGcm::novy(&[7; 16]).unwrap()).contains('7'), "Debug bez kľúča a H");
+        println!("cesta AES na tomto procesore: {}", c.meno());
+    }
+
+    #[test]
+    fn rozvrh_kluca_ako_referencia() {
+        let mut s = 11u64;
+        for n in [16, 32] {
+            for _ in 0..50 {
+                let k = nahodne_bajty(&mut s, n);
+                let (kola, nr) = rozvrh(&k).unwrap();
+                let r = referencia::kola(&k);
+                assert_eq!(nr + 1, r.len());
+                assert_eq!(&kola[..=nr], &r[..]);
+            }
+        }
+        assert!(rozvrh(&[0; 24]).is_none() && rozvrh(&[]).is_none());
+    }
+
     #[test]
     fn substitucny_box_podla_fips197() {
         // FIPS 197 obr. 7: S(0x00) = 0x63, S(0x53) = 0xed, S(0xff) = 0x16, S(0x01) = 0x7c
-        assert_eq!([sbox(0x00), sbox(0x53), sbox(0xff), sbox(0x01)], [0x63, 0xed, 0x16, 0x7c]);
+        assert_eq!(rezy::sub_word([0x00, 0x53, 0xff, 0x01]), [0x63, 0xed, 0x16, 0x7c]);
+        assert_eq!(
+            [referencia::sbox(0x00), referencia::sbox(0x53), referencia::sbox(0xff), referencia::sbox(0x01)],
+            [0x63, 0xed, 0x16, 0x7c]
+        );
         let mut videne = [false; 256];
         for x in 0..=255u8 {
-            videne[sbox(x) as usize] = true;
+            videne[rezy::sub_word([x; 4])[0] as usize] = true;
+            assert_eq!(referencia::inv_sbox(referencia::sbox(x)), x);
         }
         assert!(videne.iter().all(|&v| v), "permutácia");
     }
 
     #[test]
-    fn inverzny_box_a_desifrovanie_bloku() {
-        for x in 0..=255u8 {
-            assert_eq!(inv_sbox(sbox(x)), x, "InvSubBytes(SubBytes({x:#04x}))");
-        }
-        // FIPS 197 príloha C – InvCipher vráti otvorený text
-        for (k, c) in [
-            ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
-            (
-                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-                "8ea2b7ca516745bfeafc49904b496089",
-            ),
-        ] {
-            let mut b: [u8; 16] = z_hex(c).try_into().unwrap();
-            Aes::novy(&z_hex(k)).unwrap().desifruj_blok(&mut b);
-            assert_eq!(b.to_vec(), z_hex("00112233445566778899aabbccddeeff"), "kľúč {k}");
-        }
-        // náhodné bloky tam a späť
-        let aes = Aes::novy(&z_hex("2b7e151628aed2a6abf7158809cf4f3c")).unwrap();
-        let mut x = 7u8;
-        for _ in 0..64 {
-            let mut b = [0u8; 16];
-            for v in b.iter_mut() {
-                x = x.wrapping_mul(37).wrapping_add(11);
-                *v = x;
+    fn fips197_priloha_c_vsetky_cesty() {
+        for c in cesty() {
+            let pt: [u8; 16] = z_hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+            for (k, ct) in [
+                ("000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a"),
+                (
+                    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+                    "8ea2b7ca516745bfeafc49904b496089",
+                ),
+            ] {
+                let aes = Aes::s_cestou(&z_hex(k), c).unwrap();
+                let mut b = pt;
+                aes.blok(&mut b);
+                assert_eq!(b.to_vec(), z_hex(ct), "C.1/C.3 {c:?}");
+                aes.desifruj_blok(&mut b);
+                assert_eq!(b, pt, "InvCipher {c:?}");
             }
-            let povodny = b;
-            aes.blok(&mut b);
-            aes.desifruj_blok(&mut b);
-            assert_eq!(b, povodny);
+            // príloha B: kľúč 2b7e…, vstup 3243f6a8…
+            let mut b: [u8; 16] = z_hex("3243f6a8885a308d313198a2e0370734").try_into().unwrap();
+            Aes::s_cestou(&z_hex("2b7e151628aed2a6abf7158809cf4f3c"), c).unwrap().blok(&mut b);
+            assert_eq!(b.to_vec(), z_hex("3925841d02dc09fbdc118597196a0b32"), "{c:?}");
+            assert!(Aes::s_cestou(&[0; 24], c).is_none(), "AES-192 TLS 1.3 nepotrebuje");
+        }
+    }
+
+    #[test]
+    fn nahodne_bloky_vsetky_cesty_ako_referencia() {
+        let mut s = 0x5eed_u64;
+        for n in [16usize, 32] {
+            for pokus in 0..40 {
+                let k = nahodne_bajty(&mut s, n);
+                let kola = referencia::kola(&k);
+                // 1 až 23 blokov – neúplné štvorice aj dávky
+                let pocet = 1 + pokus % 23;
+                let bloky: Vec<[u8; 16]> =
+                    (0..pocet).map(|_| nahodne_bajty(&mut s, 16).try_into().unwrap()).collect();
+                let mut cakane = bloky.clone();
+                cakane.iter_mut().for_each(|b| referencia::blok(&kola, b));
+                let mut cakane_d = bloky.clone();
+                cakane_d.iter_mut().for_each(|b| referencia::desifruj_blok(&kola, b));
+                for c in cesty() {
+                    let aes = Aes::s_cestou(&k, c).unwrap();
+                    let mut v = bloky.clone();
+                    aes.zasifruj_bloky(&mut v);
+                    assert_eq!(v, cakane, "šifrovanie {c:?} AES-{} {pocet} blokov", n * 8);
+                    let mut d = bloky.clone();
+                    aes.desifruj_bloky(&mut d);
+                    assert_eq!(d, cakane_d, "dešifrovanie {c:?}");
+                    let mut b = bloky[0];
+                    aes.blok(&mut b);
+                    assert_eq!(b, cakane[0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hardverove_nasobenie_bez_prenosu() {
+        let mut s = 99u64;
+        for _ in 0..1000 {
+            let (a, b) = (nahodne(&mut s), nahodne(&mut s));
+            let soft = ghash::nasob64_soft(a, b);
+            #[cfg(target_arch = "x86_64")]
+            if let Some(hw) = x86::nasob64_hw(a, b) {
+                assert_eq!(hw, soft, "PCLMULQDQ {a:#x} · {b:#x}");
+            }
+            #[cfg(target_arch = "aarch64")]
+            if let Some(hw) = arm::nasob64_hw(a, b) {
+                assert_eq!(hw, soft, "PMULL {a:#x} · {b:#x}");
+            }
+            let _ = soft;
         }
     }
 
@@ -431,40 +616,58 @@ mod testy {
     }
 
     #[test]
-    fn fips197_priloha_c() {
-        let pt: [u8; 16] = z_hex("00112233445566778899aabbccddeeff").try_into().unwrap();
-        let mut b = pt;
-        Aes::novy(&z_hex("000102030405060708090a0b0c0d0e0f")).unwrap().blok(&mut b);
-        assert_eq!(b.to_vec(), z_hex("69c4e0d86a7b0430d8cdb78070b4c55a"), "C.1 AES-128");
-        let mut b = pt;
-        Aes::novy(&z_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"))
-            .unwrap()
-            .blok(&mut b);
-        assert_eq!(b.to_vec(), z_hex("8ea2b7ca516745bfeafc49904b496089"), "C.3 AES-256");
-        // príloha B: kľúč 2b7e…, vstup 3243f6a8…
-        let mut b: [u8; 16] = z_hex("3243f6a8885a308d313198a2e0370734").try_into().unwrap();
-        Aes::novy(&z_hex("2b7e151628aed2a6abf7158809cf4f3c")).unwrap().blok(&mut b);
-        assert_eq!(b.to_vec(), z_hex("3925841d02dc09fbdc118597196a0b32"));
-        assert!(Aes::novy(&[0; 24]).is_none(), "AES-192 TLS 1.3 nepotrebuje");
+    fn cbc_dlhe_po_kuskoch_vsetky_cesty() {
+        // 1000 blokov (viac dávok) zašifrovaných referenciou, dešifrovanie každou cestou naraz aj po nerovných kúskoch
+        let mut s = 4242u64;
+        let k = nahodne_bajty(&mut s, 16);
+        let kola = referencia::kola(&k);
+        let iv: [u8; 16] = nahodne_bajty(&mut s, 16).try_into().unwrap();
+        let otvoreny = nahodne_bajty(&mut s, 16 * 1000);
+        let mut sifra = otvoreny.clone();
+        let mut p = iv;
+        for kus in sifra.chunks_exact_mut(16) {
+            let mut b: [u8; 16] = std::array::from_fn(|i| kus[i] ^ p[i]);
+            referencia::blok(&kola, &mut b);
+            kus.copy_from_slice(&b);
+            p = b;
+        }
+        for c in cesty() {
+            let aes = Aes::s_cestou(&k, c).unwrap();
+            let mut d = DesifrovanieCbc { aes: aes.clone(), predosly: iv };
+            let mut v = sifra.clone();
+            let mut od = 0;
+            for (i, n) in [1usize, 15, 16, 17, 300, 5, 646].iter().enumerate() {
+                assert!(od + n <= 1000, "{i}");
+                d.desifruj(&mut v[16 * od..16 * (od + n)]).unwrap();
+                od += n;
+            }
+            assert_eq!(od, 1000);
+            assert_eq!(v, otvoreny, "{c:?}");
+        }
     }
 
     fn gcm(kluc: &str, iv: &str, pt: &str, aad: &str, ct: &str, tag: &str) {
-        let g = AesGcm::novy(&z_hex(kluc)).unwrap();
-        let nonce: [u8; 12] = z_hex(iv).try_into().unwrap();
-        let mut d = z_hex(pt);
-        let t = g.zasifruj(&nonce, &z_hex(aad), &mut d);
-        assert_eq!(d, z_hex(ct), "šifrový text");
-        assert_eq!(t.to_vec(), z_hex(tag), "značka");
-        assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut d, &t), Ok(()));
-        assert_eq!(d, z_hex(pt));
-        let mut zmenene = z_hex(ct);
-        if let Some(b) = zmenene.first_mut() {
-            *b ^= 1;
-            assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut zmenene, &t), Err(ZlaZnacka));
+        for c in cesty() {
+            let g = AesGcm::s_cestou(&z_hex(kluc), c).unwrap();
+            assert_eq!(g.cesta(), c);
+            let nonce: [u8; 12] = z_hex(iv).try_into().unwrap();
+            let mut d = z_hex(pt);
+            let t = g.zasifruj(&nonce, &z_hex(aad), &mut d);
+            assert_eq!(d, z_hex(ct), "šifrový text {c:?}");
+            assert_eq!(t.to_vec(), z_hex(tag), "značka {c:?}");
+            assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut d, &t), Ok(()));
+            assert_eq!(d, z_hex(pt));
+            let mut zmenene = z_hex(ct);
+            if let Some(b) = zmenene.first_mut() {
+                *b ^= 1;
+                assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut zmenene, &t), Err(ZlaZnacka));
+            }
+            let mut zla = t;
+            zla[15] ^= 0x80;
+            let mut nezmenene = z_hex(ct);
+            assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut nezmenene, &zla), Err(ZlaZnacka));
+            assert_eq!(nezmenene, z_hex(ct), "pri zlej značke sa nič nedešifruje");
         }
-        let mut zla = t;
-        zla[15] ^= 0x80;
-        assert_eq!(g.desifruj(&nonce, &z_hex(aad), &mut z_hex(ct), &zla), Err(ZlaZnacka));
     }
 
     #[test]
@@ -537,5 +740,130 @@ mod testy {
              c5f61e6393ba7a0abcc9f662",
             "76fc6ece0f4e1768cddf8853bb2d551b",
         );
+    }
+
+    #[test]
+    fn gcm_nahodne_vsetky_cesty_ako_referencia() {
+        // dĺžky okolo hraníc bloku, štvorice a dávky; záznam TLS 16 KB + typ
+        let mut s = 0xa5a5_1234u64;
+        let dlzky = [0usize, 1, 15, 16, 17, 31, 63, 64, 65, 255, 256, 257, 1000, 4096, 16385];
+        for (i, &n) in dlzky.iter().enumerate() {
+            let k = nahodne_bajty(&mut s, if i % 2 == 0 { 16 } else { 32 });
+            let nonce: [u8; 12] = nahodne_bajty(&mut s, 12).try_into().unwrap();
+            let aad = nahodne_bajty(&mut s, i * 3 % 37);
+            let pt = nahodne_bajty(&mut s, n);
+            let (ct, tag) = referencia::gcm(&k, &nonce, &aad, &pt);
+            for c in cesty() {
+                let g = AesGcm::s_cestou(&k, c).unwrap();
+                let mut d = pt.clone();
+                assert_eq!(g.zasifruj(&nonce, &aad, &mut d), tag, "značka {c:?} n={n}");
+                assert_eq!(d, ct, "šifra {c:?} n={n}");
+                assert_eq!(g.desifruj(&nonce, &aad, &mut d, &tag), Ok(()));
+                assert_eq!(d, pt);
+            }
+        }
+    }
+
+    #[test]
+    fn gcm_pocitadlo_pretecie_mod_2_32() {
+        // inc₃₂ (SP 800-38D 6.2): počítadlo od 0xffff_fffe – priamo cez CTR proti referencii
+        let mut s = 7u64;
+        let k = nahodne_bajty(&mut s, 16);
+        let kola = referencia::kola(&k);
+        let nonce = [9u8; 12];
+        for c in cesty() {
+            let g = AesGcm::s_cestou(&k, c).unwrap();
+            let mut d = vec![0u8; 16 * 5];
+            g.ctr(&nonce, 0xffff_fffe, &mut d);
+            for (i, kus) in d.chunks_exact(16).enumerate() {
+                let mut b = [0u8; 16];
+                b[..12].copy_from_slice(&nonce);
+                b[12..].copy_from_slice(&0xffff_fffeu32.wrapping_add(i as u32).to_be_bytes());
+                referencia::blok(&kola, &mut b);
+                assert_eq!(kus, b, "{c:?} blok {i}");
+            }
+        }
+    }
+
+    /// H56: mikromeranie ciest (ručne): `cargo test --release -p orchidea-kryptografia meranie_aes -- --ignored
+    /// --nocapture`. Pôvodná implementácia (`referencia`) pre porovnanie len na 16 KB (je veľmi pomalá).
+    #[test]
+    #[ignore]
+    fn meranie_aes() {
+        use std::time::Instant;
+        let cas_us = |f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            let mut n = 0u32;
+            while n == 0 || t.elapsed().as_secs_f64() < 0.3 {
+                f();
+                n += 1;
+            }
+            t.elapsed().as_secs_f64() * 1e6 / n as f64
+        };
+        let nonce = [7u8; 12];
+        let aad = [0x17u8, 3, 3, 0x40, 0x11];
+        for n in [16usize << 10, 1 << 20] {
+            for dlzka_kluca in [16usize, 32] {
+                let k = vec![1u8; dlzka_kluca];
+                for c in Cesta::VSETKY.into_iter().filter(|c| c.dostupna()) {
+                    let g = AesGcm::s_cestou(&k, c).unwrap();
+                    let mut d = vec![0x5au8; n];
+                    let zas = cas_us(&mut || {
+                        g.zasifruj(&nonce, &aad, &mut d);
+                    });
+                    let mut sifra = vec![0x5au8; n];
+                    let t = g.zasifruj(&nonce, &aad, &mut sifra);
+                    let des = cas_us(&mut || {
+                        let mut x = sifra.clone();
+                        assert!(g.desifruj(&nonce, &aad, &mut x, &t).is_ok());
+                    });
+                    // zložky: samotné AES (bloky počítadla) a samotný GHASH
+                    let mut bloky = vec![[0u8; 16]; n / 16];
+                    let aes_us = cas_us(&mut || g.aes.zasifruj_bloky(&mut bloky));
+                    let gh_us = cas_us(&mut || {
+                        let mut y = 0u128;
+                        g.ghash.pridaj(&mut y, &d);
+                        std::hint::black_box(y);
+                    });
+                    println!(
+                        "  zložky {:<4} AES {:>9.1} µs ({:>6.1} MB/s), GHASH {:>9.1} µs ({:>6.1} MB/s)",
+                        c.meno(),
+                        aes_us,
+                        n as f64 / aes_us,
+                        gh_us,
+                        n as f64 / gh_us
+                    );
+                    let mut cbc = DesifrovanieCbc { aes: Aes::s_cestou(&k, c).unwrap(), predosly: [0; 16] };
+                    let cbc_us = cas_us(&mut || {
+                        cbc.desifruj(&mut d).unwrap();
+                    });
+                    println!(
+                        "AES-{}-GCM {:<4} {:>5} KB  zašifruj {:>9.1} µs ({:>6.1} MB/s)  dešifruj {:>9.1} µs ({:>6.1} MB/s)  | CBC dešifruj {:>9.1} µs ({:>6.1} MB/s)",
+                        dlzka_kluca * 8,
+                        c.meno(),
+                        n >> 10,
+                        zas,
+                        n as f64 / zas,
+                        des,
+                        n as f64 / des,
+                        cbc_us,
+                        n as f64 / cbc_us
+                    );
+                }
+                if n <= 16 << 10 {
+                    let pt = vec![0x5au8; n];
+                    let us = cas_us(&mut || {
+                        referencia::gcm(&k, &nonce, &aad, &pt);
+                    });
+                    println!(
+                        "AES-{}-GCM pôvodná {:>5} KB  zašifruj {:>9.1} µs ({:>6.1} MB/s)",
+                        dlzka_kluca * 8,
+                        n >> 10,
+                        us,
+                        n as f64 / us
+                    );
+                }
+            }
+        }
     }
 }

@@ -10,14 +10,17 @@
 //! | [`p384`] | dohoda o kľúči ECDH na P-384 (secp384r1) v konštantnom čase, úplné vzorce | FIPS 186-5 A.2.1, SEC 1, SP 800-56A, RFC 8446, RFC 8422 |
 //! | [`rsa`] | overenie podpisu RSA (PKCS #1 v1.5, PSS) | RFC 8017 |
 //! | [`velke`] | veľké čísla, Montgomeryho násobenie (RSA, ECDSA – len verejné údaje) | Montgomery 1985 |
-//! | [`aes`] | bloková šifra AES-128/256 (aj dešifrovanie), GCM a dešifrovanie CBC (HLS), v konštantnom čase | FIPS 197, NIST SP 800-38D, SP 800-38A |
+//! | [`aes`] | bloková šifra AES-128/256 (aj dešifrovanie), GCM a dešifrovanie CBC (HLS), v konštantnom čase – softvér (bitslicing, GHASH násobením s medzerami), ARMv8 Crypto, AES-NI (H56) | FIPS 197, NIST SP 800-38D, SP 800-38A |
 //!
 //! Každý modul má skúšky s vektormi z noriem (nezávislý rozhodca); okrajové prípady (zlé body, zmenené značky a podpisy,
 //! BER, dĺžky) skúšajú vektory Wycheproof (C2SP) v `tests/wycheproof.rs` (A12-W). Overenie podpisov (ECDSA, RSA)
 //! pracuje len s verejnými údajmi. X25519 a ChaCha20-Poly1305 sú zatiaľ v balíku
 //! zabezpečeného spojenia zariadení (KORENE) a presunú sa sem.
+//!
+//! **Nebezpečný kód** (`unsafe`) je len v `aes/arm.rs` a `aes/x86.rs`: vnútorné funkcie procesora
+//! (`core::arch`) pre AES a polynomické násobenie, volané až po overení schopností procesora za behu (H56).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod aes;
 pub mod ec;

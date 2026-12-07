@@ -95,7 +95,13 @@ fn proces_klica_vlastny_prekladac_a_spolocna_pamat() {
     let d = odolnost::pocitadla().od(&pred);
     assert_eq!((d.dns_vlastny, d.dns_c), (0, 1));
 
-    // proces B (prehrávač): prázdna pamäť procesu, server DNS nedostupný – adresa zo spoločnej pamäte
+    // proces B (prehrávač): prázdna pamäť procesu, server DNS nedostupný – adresa zo spoločnej pamäte.
+    // 32-bitový ARM v CI beží pod qemu-arm (`-L` sysroot len pre rodiča); dieťa spustené cez binfmt knižnice
+    // nenájde („Could not open /lib/ld-linux-armhf.so.3“) – proces B overujú 64-bitové ciele (logika je rovnaká).
+    if cfg!(target_arch = "arm") {
+        let _ = std::fs::remove_dir_all(&pr);
+        return;
+    }
     let vysledok = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "proces_b_prehravac", "--test-threads=1", "--nocapture"])
         .env(PROCES_B, &spolocna)

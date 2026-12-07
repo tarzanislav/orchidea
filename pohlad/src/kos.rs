@@ -43,7 +43,10 @@ pub fn do_kosa(cesta: &Path) -> io::Result<()> {
         return windows::do_kosa(cesta);
     }
     #[allow(unreachable_code)]
-    Err(io::Error::new(io::ErrorKind::Unsupported, "kôš na tomto systéme nie je"))
+    {
+        let _ = cesta;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "kôš na tomto systéme nie je"))
+    }
 }
 
 /// Domovský kôš: `$XDG_DATA_HOME/Trash`, inak `~/.local/share/Trash`.
@@ -169,7 +172,9 @@ pub(crate) mod unix {
     }
 }
 
+// Volania kôša systému Windows (shell32, kernel32) – bez nich sa kôš nedá použiť; balík inak `unsafe` zakazuje.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod windows {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
@@ -218,6 +223,7 @@ mod windows {
             .encode_wide()
             .chain([0])
             .collect();
+        // SAFETY: `koren` je reťazec UTF-16 ukončený nulou, platný počas volania.
         if unsafe { GetDriveTypeW(koren.as_ptr()) } != DRIVE_FIXED {
             return Err(io::Error::other("kôš je len na pevnom disku – súbor ostal"));
         }
@@ -233,6 +239,8 @@ mod windows {
             h_name_mappings: core::ptr::null_mut(),
             lpsz_progress_title: core::ptr::null(),
         };
+        // SAFETY: `op` je platná štruktúra SHFILEOPSTRUCTW, `od` (zoznam ciest ukončený dvoma nulami) žije dlhšie
+        // ako volanie; ostatné ukazovatele sú nulové, ako dovoľuje dokumentácia funkcie.
         let r = unsafe { SHFileOperationW(&mut op) };
         if r != 0 || op.f_any_operations_aborted != 0 {
             return Err(io::Error::other(format!("kôš systému odmietol presun (kód {r})")));

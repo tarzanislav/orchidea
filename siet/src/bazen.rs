@@ -259,6 +259,10 @@ impl Bazen {
             self.znova.fetch_add(1, Ordering::Relaxed);
         }
         let vratit = trvale_po(verzia, &hlavicka, ramec, self.necinnost).map(|p| (kluc, p));
+        let sada = match r.get_ref() {
+            Prud::Tls(t) => Some(t.sada),
+            Prud::Tcp(_) => None,
+        };
         Ok(Odpoved {
             hlavicka,
             telo: Telo {
@@ -270,6 +274,7 @@ impl Bazen {
             },
             url: url.clone(),
             znova,
+            sada,
         })
     }
 }
@@ -402,6 +407,8 @@ pub struct Odpoved {
     pub url: Url,
     /// spojenie bolo znovu použité z bazéna
     pub znova: bool,
+    /// H56: dohodnutá šifrovacia sada spojenia `https://` (`None` pri `http://`)
+    pub sada: Option<crate::tls::Sada>,
 }
 
 impl std::fmt::Debug for Odpoved {
