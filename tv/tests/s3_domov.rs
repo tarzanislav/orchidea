@@ -482,3 +482,80 @@ fn kresli_casti_ako_kusy_celeho() {
         assert!(male >= 3, "časti menšie ako oblasť ({male}×)");
     }
 }
+
+/// H71 (A): obnova údajov domova na pozadí (domov z pamäte, čerstvé údaje zo servera) – rovnaký obsah s novým
+/// podpisom adries nič nekreslí (nové adresy sa len prevezmú), zmenená karta len svoje časti (výrezy bod po bode
+/// ako celé kreslenie, zmenené body len v nich), nová položka v rade celú obrazovku; zameranie ostane.
+#[test]
+fn obnova_udajov_len_zmenene_h71() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let m = 1.0;
+    let mut d = s_obrazkami(StupnicaTv::REFERENCNA);
+    d.udalost(UdalostDomovaS3::Kluc(Kluc::Vpravo));
+    let zamerana = d.zamerana().map(str::to_string);
+    let pred = d.kresli(&v, m).p;
+    let povodne = ukazka::domov_s3();
+    // rovnaký obsah – nič
+    assert_eq!(d.obnov_udaje(povodne.clone()), AkciaS3::Nic);
+    // iný podpis adries obrázkov (tá istá cesta) – nič, obrázky ostanú, nové adresy platia
+    let mut podpis = povodne.clone();
+    for p in podpis.polozky.values_mut() {
+        if let Some(x) = p.obrazky.plagat.as_mut() {
+            x.push_str("?sig=novy");
+        }
+    }
+    assert_eq!(d.obnov_udaje(podpis.clone()), AkciaS3::Nic);
+    assert_eq!(d.zmien_pri_obnove(), 0, "nový podpis nie je zmena");
+    assert!(d.kresli(&v, m).p == pred, "obraz sa nezmenil");
+    // zmenený názov a priebeh jednej viditeľnej karty – len jej časti
+    let mut zmena = podpis.clone();
+    let id = zamerana.clone().unwrap();
+    zmena.polozky.get_mut(&id).unwrap().nazov = "Celkom iný názov".into();
+    zmena.polozky.get_mut(&id).unwrap().pouzivatel.priebeh = Some(0.5);
+    let a = d.obnov_udaje(zmena.clone());
+    let AkciaS3::Prekresli(oblast) = a else { panic!("zmenená karta → časti, nie {a:?}") };
+    assert_eq!(d.zmien_pri_obnove(), 1);
+    let casti = d.casti_prekreslenia().to_vec();
+    assert!(
+        !casti.is_empty() && casti.iter().map(|c| c.w * c.h).sum::<f32>() < 1920.0 * 1080.0 * 0.5,
+        "{casti:?}"
+    );
+    assert!(oblast.w * oblast.h < 1920.0 * 1080.0);
+    assert_eq!(d.zamerana(), zamerana.as_deref(), "zameranie ostane");
+    let cele = d.kresli(&v, m);
+    for (i, (x, y)) in pred.body.iter().zip(&cele.p.body).enumerate() {
+        if x != y {
+            let (bx, by) = ((i % cele.p.sirka) as f32, (i / cele.p.sirka) as f32);
+            assert!(
+                casti.iter().any(|c| bx >= c.x.floor()
+                    && bx < (c.x + c.w).ceil()
+                    && by >= c.y.floor()
+                    && by < (c.y + c.h).ceil()),
+                "zmenený bod ({bx}, {by}) mimo {casti:?}"
+            );
+        }
+    }
+    for ((sk, vy), c) in d.kresli_casti(&v, m, &casti).into_iter().zip(&casti) {
+        let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, *c);
+        assert!(sk == sk2 && vy == vz, "časť {c:?} iná ako v celom kreslení");
+    }
+    // nový plagát (iná cesta) – obrázok sa vypýta znova
+    let mut plagat = zmena.clone();
+    plagat.polozky.get_mut(&id).unwrap().obrazky.plagat = Some("/p/iny".into());
+    assert!(matches!(d.obnov_udaje(plagat.clone()), AkciaS3::Prekresli(_)));
+    d.zabudni_ziadosti();
+    assert!(d.potrebne_obrazky().iter().any(|z| z.id == id), "obrázok s inou cestou sa vypýta znova");
+    // nová položka v rade – celá obrazovka, zameranie na tej istej položke
+    let mut nova = plagat.clone();
+    let mut s = nova.polozky[&id].clone();
+    s.id = "novy-film".into();
+    nova.polozky.insert(s.id.clone(), s);
+    let b = nova.bloky.iter_mut().find(|b| b.polozky.contains(&id)).unwrap();
+    b.polozky.insert(0, "novy-film".into());
+    assert_eq!(
+        d.obnov_udaje(nova),
+        AkciaS3::Prekresli(orchidea_tv::navigacia::Obdlznik::novy(0.0, 0.0, 1920.0, 1080.0))
+    );
+    assert_eq!(d.zmien_pri_obnove(), 1, "jedna nová položka");
+    assert_eq!(d.zamerana(), zamerana.as_deref(), "zameranie ostane na tej istej položke");
+}

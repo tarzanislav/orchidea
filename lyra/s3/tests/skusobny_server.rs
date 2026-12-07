@@ -370,6 +370,10 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             );
             json_odpoved(&mut s, 200, &t)
         }
+        // H71: podmienená požiadavka – rovnaký ETag → 304 bez tela
+        ("GET", "/home") if z.pole("if-none-match") == Some("\"d1\"") => {
+            s.write_all(b"HTTP/1.1 304 Not Modified\r\nETag: \"d1\"\r\nContent-Length: 0\r\n\r\n")
+        }
         ("GET", "/home") => {
             // kúsky „chunked“ (RFC 9112 7.1) – po 100 bajtoch
             let mut telo = Vec::new();
@@ -380,7 +384,7 @@ fn obsluz(spojenie: TcpStream, stav: &Mutex<Stav>) -> io::Result<()> {
             }
             telo.extend_from_slice(b"0\r\n\r\n");
             s.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"d1\"\r\nTransfer-Encoding: chunked\r\n\r\n",
             )?;
             s.write_all(&telo)
         }
@@ -976,6 +980,21 @@ fn domov_kniznica_detail_deti_a_chyba() {
     assert_eq!((p.chyby[0].pole.as_str(), p.chyby[0].sprava.as_str()), ("id", "nezname id"));
     let st = server.stav();
     assert!(st.log.contains(&"GET /api/v1/items?sort=title&limit=2&cursor=c2".to_string()), "{:?}", st.log);
+}
+
+/// H71: domov podmienene – prvý raz telo a `ETag`, s ním 304 (nezmenený, bez tela); 401 → obnova → zopakovanie.
+#[test]
+fn domov_podmienene_etag_h71() {
+    let server = spusti();
+    let p = PametTokenov::s_tokenmi(tokeny("STARY-A", "R0"));
+    let mut k = Klient::cez_siet(&server.adresa, None, Box::new(p.clone())).unwrap();
+    let (telo, etag) = k.domov_podmienene(None).unwrap().expect("telo domova");
+    assert_eq!(etag.as_deref(), Some("\"d1\""));
+    assert_eq!(lyra_s3::typy::rozober_domov(&telo).unwrap(), k.domov().unwrap());
+    assert_eq!(k.domov_podmienene(etag.as_deref()).unwrap(), None, "304 – nezmenený");
+    assert_eq!(k.domov_podmienene(Some("\"iny\"")).unwrap().map(|x| x.1), Some(etag));
+    let st = server.stav();
+    assert_eq!(st.prijate_obnovovacie, ["R0"], "401 → jedna obnova");
 }
 
 #[test]

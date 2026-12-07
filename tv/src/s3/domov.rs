@@ -91,6 +91,8 @@ pub struct DomovS3 {
     aktivny: bool,
     /// H57: časti poslednej oblasti `Prekresli` (prázdne = celá oblasť) – [`DomovS3::casti_prekreslenia`]
     casti: Vec<Obdlznik>,
+    /// H71: počet zmenených položiek pri poslednej obnove údajov ([`DomovS3::zmien_pri_obnove`])
+    zmien: usize,
 }
 
 /// H57: najviac toľko pripravených obrázkov bannerov (napr. 2 bannery × bez zamerania a zväčšený).
@@ -98,6 +100,35 @@ const BANNEROV_V_PAMATI: usize = 4;
 
 fn medzera(st: &StupnicaTv) -> f32 {
     st.rozmer(18.0)
+}
+
+/// H71: blok v kostre domova – (id, druh, nadpis, text, položky s príznakom „diel“).
+type KostraBloku = (String, String, Option<String>, Option<String>, Vec<(String, bool)>);
+
+/// H71: položka záchranných radov v kostre – (id, druh, názov, rok).
+type ZachrannaPolozka = (String, String, String, Option<u32>);
+
+/// H71: kostra domova – všetko, od čoho závisia rady obrazovky ([`DomovS3::rozloz`]): bloky (id, druh, nadpis,
+/// text, položky a či sú diely – karty na šírku) a pri záchranných radoch (žiaden blok s kartami) všetky položky
+/// s druhom, názvom a rokom (poradie radov podľa názvu). Rovnaká kostra = tie isté rady s tými istými kartami.
+fn kostra_domova(d: &Domov) -> (Vec<KostraBloku>, Vec<ZachrannaPolozka>) {
+    let bloky = d
+        .bloky
+        .iter()
+        .map(|b| {
+            let polozky = d.polozky_bloku(b).map(|p| (p.id.clone(), p.druh == DruhPolozky::Diel)).collect();
+            (b.id.clone(), b.druh.text().to_string(), b.nazov.clone(), b.text.clone(), polozky)
+        })
+        .collect();
+    let zachranne = if d.ma_karty() {
+        Vec::new()
+    } else {
+        d.polozky
+            .values()
+            .map(|p| (p.id.clone(), p.druh.text().to_string(), p.nazov.clone(), p.rok))
+            .collect()
+    };
+    (bloky, zachranne)
 }
 
 impl DomovS3 {
@@ -122,6 +153,7 @@ impl DomovS3 {
             lavy: TV_OKRAJ_X,
             aktivny: true,
             casti: Vec::new(),
+            zmien: 0,
         };
         d.rozloz(None);
         d
@@ -428,6 +460,96 @@ impl DomovS3 {
             }
             UdalostDomovaS3::Kluc(k) => self.kluc(k),
         }
+    }
+
+    /// **H71 (A, 7. 12. 2026 – server médií sa otvorí okamžite):** obnova údajov na pozadí – domov sa ukázal
+    /// z pamäte a server poslal čerstvé údaje. Zameranie a posun ostanú. Vráti, čo prekresliť:
+    /// - **nič** – obsah rovnaký; adresy obrázkov s novým podpisom (tá istá cesta) sa len prevezmú – obrázky, ktoré
+    ///   ešte nie sú, sa ďalej pýtajú s novými adresami;
+    /// - **len zmenené karty** ([`Self::casti_prekreslenia`], len na obrazovke) – tie isté rady s tými istými
+    ///   položkami (iný názov, priebeh, odznak, nový plagát – ten sa vypýta znova);
+    /// - **celú obrazovku** – iné rady (nová alebo chýbajúca položka, iné poradie, iný nadpis).
+    pub fn obnov_udaje(&mut self, d: Domov) -> AkciaS3 {
+        self.zmien = 0;
+        if d == self.domov {
+            return AkciaS3::Nic;
+        }
+        let zmenene = self.zabudni_zmenene_obrazky(&d);
+        // zmenené + nové + odobraté položky (do záznamu – „zmien Z“)
+        let nove = d.polozky.keys().filter(|id| !self.domov.polozky.contains_key(*id)).count();
+        let odobrate = self.domov.polozky.keys().filter(|id| !d.polozky.contains_key(*id)).count();
+        self.zmien = zmenene.len() + nove + odobrate;
+        if kostra_domova(&d) != kostra_domova(&self.domov) {
+            self.zmien = self.zmien.max(1);
+            self.verzia = crate::domov::nova_verzia();
+            self.casti.clear();
+            let predtym = self.zamerana().map(String::from);
+            self.domov = d;
+            self.rozloz(predtym);
+            return Self::cela();
+        }
+        self.domov = d;
+        if zmenene.is_empty() {
+            return AkciaS3::Nic;
+        }
+        self.verzia = crate::domov::nova_verzia();
+        self.casti.clear();
+        let obrazovka = Obdlznik::novy(0.0, 0.0, W, H);
+        let mut oblast: Option<Obdlznik> = None;
+        for ri in 0..self.rady.len() {
+            for c in 0..self.rady[ri].polozky.len() {
+                if !zmenene.contains(&self.rady[ri].polozky[c]) {
+                    continue;
+                }
+                // karta (banner celý pás); pás nadpisu radu len pri zameranej karte (celý jej názov v ňom)
+                let mut kusy = vec![self.rozsah_bez_nadpisu(ri, c)];
+                if self.zameranie == Some((ri, c)) && self.rady[ri].druh != DruhRadu::Banner {
+                    kusy.push(self.pas_nadpisu(ri));
+                }
+                for o in kusy.into_iter().filter(|o| o.prekryva(&obrazovka)) {
+                    if !self.casti.contains(&o) {
+                        self.casti.push(o);
+                    }
+                    oblast = Some(oblast.map_or(o, |a| a.spoj(&o)));
+                }
+            }
+        }
+        oblast.map_or(AkciaS3::Nic, AkciaS3::Prekresli)
+    }
+
+    /// **H71:** počet zmenených položiek pri poslednej [`Self::obnov_udaje`] (zmenený súhrn okrem podpisu adries,
+    /// nové a odobraté); 0 = obsah rovnaký. Iné rady bez zmeny položky (poradie, nadpis) sa rátajú ako 1.
+    pub fn zmien_pri_obnove(&self) -> usize {
+        self.zmien
+    }
+
+    /// H71: položky, ktorých súhrn sa v `d` zmenil (okrem podpisu adries obrázkov); obrázok s inou cestou sa
+    /// zabudne (vypýta sa znova).
+    fn zabudni_zmenene_obrazky(&mut self, d: &Domov) -> BTreeSet<String> {
+        let cesta = |a: &Option<String>| a.as_deref().map(|x| x.split('?').next().unwrap_or(x).to_string());
+        let mut zmenene = BTreeSet::new();
+        for (id, nova) in &d.polozky {
+            let Some(stara) = self.domov.polozky.get(id) else { continue };
+            if stara == nova {
+                continue;
+            }
+            let (a, b) = (&stara.obrazky, &nova.obrazky);
+            let iny_obrazok =
+                [(&a.plagat, &b.plagat), (&a.pozadie, &b.pozadie), (&a.zaber, &b.zaber), (&a.logo, &b.logo)]
+                    .iter()
+                    .any(|(x, y)| cesta(x) != cesta(y));
+            let mut bez_adries = stara.clone();
+            bez_adries.obrazky = nova.obrazky.clone();
+            if iny_obrazok {
+                self.obrazky.remove(id);
+                self.pripravene.borrow_mut().remove(id);
+                self.pripravene_bannery.borrow_mut().retain(|(i, _)| i != id);
+            }
+            if iny_obrazok || bez_adries != *nova {
+                zmenene.insert(id.clone());
+            }
+        }
+        zmenene
     }
 
     fn kluc(&mut self, k: Kluc) -> AkciaS3 {
