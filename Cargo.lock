@@ -245,6 +245,7 @@ dependencies = [
  "orchidea-formaty",
  "orchidea-hevc",
  "orchidea-hevc-dekoder",
+ "orchidea-jadro",
  "orchidea-kryptografia",
  "orchidea-lokalizacia",
  "orchidea-media",

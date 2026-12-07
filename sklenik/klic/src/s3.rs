@@ -1189,8 +1189,13 @@ pub enum PrikazS3 {
     /// obrázok pre domov alebo detail (C `potrebne_obrazky`); `mierka` = šírka výstupu / 1920
     Obrazok { ziadost: orchidea_tv::s3::ZiadostObrazka, mierka: f32 },
     /// H42: **celý** zoznam chýbajúcich obrázkov obrazovky v poradí priority (nahradí predošlý – čo v ňom nie je,
-    /// sa zruší); s bežiacou službou plagátov ([`crate::plagaty`]) ich sťahuje ona, inak vlákno po jednom
-    Obrazky { ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>, mierka: f32 },
+    /// sa zruší); s bežiacou službou plagátov ([`crate::plagaty`]) ich sťahuje ona, inak vlákno po jednom.
+    /// H58: `predcitanie` – susedné karty a rady (C `predcitanie_obrazkov`) s nižšou prioritou, len do pamäte služby
+    Obrazky {
+        ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>,
+        mierka: f32,
+        predcitanie: Vec<orchidea_tv::s3::ZiadostObrazka>,
+    },
     /// detail položky (`GET /items/{id}`)
     Polozka(String),
     /// deti položky – sezóny seriálu alebo diely sezóny (`GET /items/{id}/children`)
@@ -2067,9 +2072,9 @@ pub fn spusti_vlakno_so_sledovanim<M: MiestoS3 + Clone + Send + 'static>(
                 continue;
             }
             // H42: nový zoznam obrazovky – službe plagátov, inak do fronty vlákna (nepotrebné z nej preč)
-            if let PrikazS3::Obrazky { ziadosti, mierka } = p {
+            if let PrikazS3::Obrazky { ziadosti, mierka, predcitanie } = p {
                 match crate::plagaty::sluzba() {
-                    Some(sl) => v.obrazky_sluzbe(sl, ziadosti, mierka),
+                    Some(sl) => v.obrazky_sluzbe(sl, ziadosti, mierka, predcitanie),
                     None => {
                         obrazky.retain(|x| {
                             matches!(x, PrikazS3::Obrazok { ziadost, .. } if ziadosti.iter().any(|z| z.id == ziadost.id))
@@ -2164,17 +2169,33 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
     }
 
     /// H42: zoznam obrázkov obrazovky → služba plagátov: adresa zmenšeného obrázka servera (`?w=`), potom originál.
-    /// Adresy ostávajú vo vláknach (nikdy do záznamu).
+    /// Adresy ostávajú vo vláknach (nikdy do záznamu). H58: aj predčítanie (nižšia priorita, len do pamäte).
     fn obrazky_sluzbe(
         &mut self,
         sl: &crate::plagaty::Plagaty,
         ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>,
         mierka: f32,
+        predcitanie: Vec<orchidea_tv::s3::ZiadostObrazka>,
     ) {
         let d = std::sync::Arc::clone(&self.dorucenie);
+        let z = self.ziadosti_sluzby(ziadosti, mierka);
+        let p = self.ziadosti_sluzby(predcitanie, mierka);
+        sl.nastav("s3", d, z);
+        sl.predcitaj("s3", crate::plagaty::Druh::Plagat, p);
+    }
+
+    /// Žiadosti služby plagátov z obrázkov obrazovky (šírka × mierka).
+    fn ziadosti_sluzby(
+        &mut self,
+        ziadosti: Vec<orchidea_tv::s3::ZiadostObrazka>,
+        mierka: f32,
+    ) -> Vec<crate::plagaty::Ziadost> {
+        if ziadosti.is_empty() {
+            return Vec::new();
+        }
         let len_originaly = self.originaly_obrazkov;
-        let Some(k) = self.klient() else { return };
-        let z: Vec<crate::plagaty::Ziadost> = ziadosti
+        let Some(k) = self.klient() else { return Vec::new() };
+        ziadosti
             .into_iter()
             .filter_map(|z| {
                 let sirka = ((z.sirka as f32 * mierka).ceil() as usize).max(1);
@@ -2196,8 +2217,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 adresy.push(original);
                 Some(crate::plagaty::Ziadost { kluc: z.id, adresy, sirka, povolena: None })
             })
-            .collect();
-        sl.nastav("s3", d, z);
+            .collect()
     }
 
     /// Klient služby sledovania z karty (po 15 min alebo po odmietnutom tokene znova – nastavenie sa mohlo zmeniť).
@@ -3174,6 +3194,8 @@ pub struct RelaciaS3 {
     mena_sluzieb: Vec<(String, String)>,
     /// H42: posledný zoznam obrázkov poslaný vláknu (nový sa pošle len pri zmene)
     poslane_obrazky: Vec<orchidea_tv::s3::ZiadostObrazka>,
+    /// H58: posledný zoznam predčítania poslaný vláknu
+    poslane_predcitanie: Vec<orchidea_tv::s3::ZiadostObrazka>,
     /// vlastník 6. 12.: otvorené z Nastavení → Server médií – po spojení rovno nastavenia S3 (nie domov servera)
     na_nastavenia: bool,
     /// ľavé menu S3 (C 35cf3f7) pri domove a knižnici – Ponuka alebo ◀ na ľavom okraji ho zameria
@@ -3224,6 +3246,7 @@ impl RelaciaS3 {
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
                 poslane_obrazky: Vec::new(),
+                poslane_predcitanie: Vec::new(),
                 na_nastavenia: false,
                 menu: orchidea_tv::s3::menu_s3(
                     stupnica,
@@ -3497,10 +3520,15 @@ impl RelaciaS3 {
         self.obrazovka = ObrazovkaS3::Ziadna;
         self.spat.clear();
         self.hladanie = None;
-        // H42: čakajúce plagáty preč (chladne)
-        if !self.poslane_obrazky.is_empty() {
+        // H42: čakajúce plagáty preč (chladne); H58: aj predčítanie
+        if !self.poslane_obrazky.is_empty() || !self.poslane_predcitanie.is_empty() {
             self.poslane_obrazky.clear();
-            v.prikazy.push(PrikazS3::Obrazky { ziadosti: Vec::new(), mierka: self.mierka });
+            self.poslane_predcitanie.clear();
+            v.prikazy.push(PrikazS3::Obrazky {
+                ziadosti: Vec::new(),
+                mierka: self.mierka,
+                predcitanie: Vec::new(),
+            });
         }
         v.prikazy.push(PrikazS3::Stav);
         v.krok = KrokS3::Zavriet;
@@ -3540,9 +3568,16 @@ impl RelaciaS3 {
             }
             _ => Vec::new(),
         };
-        if self.poslane_obrazky != obrazky {
+        // H58: predčítanie susedných kariet a radov (nižšia priorita, len do pamäte služby plagátov)
+        let predcitanie = match &self.obrazovka {
+            ObrazovkaS3::Domov(d) => d.predcitanie_obrazkov(),
+            ObrazovkaS3::Kniznica(k) => k.predcitanie_obrazkov(),
+            _ => Vec::new(),
+        };
+        if self.poslane_obrazky != obrazky || self.poslane_predcitanie != predcitanie {
             self.poslane_obrazky.clone_from(&obrazky);
-            v.prikazy.push(PrikazS3::Obrazky { ziadosti: obrazky, mierka });
+            self.poslane_predcitanie.clone_from(&predcitanie);
+            v.prikazy.push(PrikazS3::Obrazky { ziadosti: obrazky, mierka, predcitanie });
         }
     }
 

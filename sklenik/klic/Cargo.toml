@@ -18,6 +18,8 @@ name = "klic"
 path = "src/main.rs"
 
 [dependencies]
+# H58 (A): paralel – dekódovanie plagátov v službe plagátov bez ďalších vlákien (`paralel::v_jednom_vlakne`)
+orchidea-jadro.workspace = true
 orchidea-pismo.workspace = true
 orchidea-siet.workspace = true
 orchidea-teplo.workspace = true

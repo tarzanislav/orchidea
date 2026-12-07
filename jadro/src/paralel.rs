@@ -14,8 +14,26 @@ pub fn obmedz_vlakna(pocet: usize) {
     OBMEDZENIE.store(pocet, Ordering::Relaxed);
 }
 
+thread_local! {
+    /// H58: v tomto vlákne bez ďalších vlákien ([`v_jednom_vlakne`]).
+    static JEDNO_VLAKNO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// H58: vykoná `f` tak, že paralelné spracovanie v ňom (v tomto vlákne) beží postupne, bez nových vlákien – pre
+/// prácu, ktorá už sama beží vo viacerých vláknach (každé vlákno má svoju úlohu; ďalšie vlákna by len pribudli
+/// na tých istých jadrách a stáli by ich vytvorenie). Výsledok sa nezmení.
+pub fn v_jednom_vlakne<R>(f: impl FnOnce() -> R) -> R {
+    let predtym = JEDNO_VLAKNO.with(|j| j.replace(true));
+    let r = f();
+    JEDNO_VLAKNO.with(|j| j.set(predtym));
+    r
+}
+
 /// Počet vlákien, ktoré sa použijú.
 pub fn pocet_vlakien() -> usize {
+    if JEDNO_VLAKNO.with(std::cell::Cell::get) {
+        return 1;
+    }
     static ZISTENE: OnceLock<usize> = OnceLock::new();
     let zistene = *ZISTENE.get_or_init(|| {
         if cfg!(target_family = "wasm") {
@@ -91,5 +109,16 @@ mod testy {
         assert_eq!(a, b);
         let sucty = mapuj_rozsah(10_001, 100, |r| r.sum::<usize>());
         assert_eq!(sucty.iter().sum::<usize>(), 10_000 * 10_001 / 2);
+        // H58: v jednom vlákne – ten istý výsledok, bez nových vlákien
+        let mut c: Vec<u64> = (0..100_003).collect();
+        let hlavne = std::thread::current().id();
+        v_jednom_vlakne(|| {
+            assert_eq!(pocet_vlakien(), 1);
+            pre_kusy(&mut c, 1000, |i, k| {
+                assert_eq!(std::thread::current().id(), hlavne);
+                k.iter_mut().for_each(|x| *x = *x * 3 + i as u64)
+            });
+        });
+        assert_eq!(a, c);
     }
 }

@@ -19,16 +19,21 @@ pub struct Hlavicka {
     pub progresivny: bool,
 }
 
-/// Huffmanova tabuľka dekodéra: rýchla tabuľka pre kódy do 9 bitov, dlhšie kódy kanonicky po dĺžkach.
+/// Huffmanova tabuľka dekodéra: rýchla tabuľka pre kódy do [`RYCHLE_BITY`] bitov, dlhšie kódy kanonicky po
+/// dĺžkach. **H58:** `rychla_ac` – pre koeficient AC, ktorého kód aj doplnkové bity (F.2.2.1) sa zmestia do
+/// [`RYCHLE_BITY`], jedným pohľadom beh núl, hodnotu aj počet bitov (výsledok rovnaký – len menej krokov).
 #[derive(Clone)]
 struct Huffman {
     rychla: Vec<u16>,
+    /// H58: `hodnota << 16 | beh << 8 | bitov spolu`; 0 = pomalá cesta (dlhý kód, koniec bloku, ZRL)
+    rychla_ac: Vec<i32>,
     max_kod: [i32; 18],
     posun: [i32; 17],
     hodnoty: Vec<u8>,
 }
 
-const RYCHLE_BITY: u32 = 9;
+/// H58: 10 bitov (predtým 9) – viac kódov AC spolu s doplnkovými bitmi v rýchlej tabuľke.
+const RYCHLE_BITY: u32 = 10;
 
 impl Huffman {
     fn nova(pocty: &[u8; 16], hodnoty: &[u8]) -> Vysledok<Huffman> {
@@ -38,6 +43,7 @@ impl Huffman {
         }
         let mut h = Huffman {
             rychla: vec![0u16; 1 << RYCHLE_BITY],
+            rychla_ac: Vec::new(),
             max_kod: [-1; 18],
             posun: [0; 17],
             hodnoty: hodnoty.to_vec(),
@@ -66,8 +72,30 @@ impl Huffman {
             kod <<= 1;
         }
         h.max_kod[17] = i32::MAX;
+        // H58: rýchla tabuľka AC – kód (RS: beh R, veľkosť S) a S doplnkových bitov v prvých RYCHLE_BITY bitoch
+        h.rychla_ac = h
+            .rychla
+            .iter()
+            .enumerate()
+            .map(|(i, &e)| {
+                let (dlzka, rs) = ((e >> 8) as u32, (e & 0xFF) as u32);
+                let (beh, velkost) = (rs >> 4, rs & 15);
+                if e == 0 || velkost == 0 || dlzka + velkost > RYCHLE_BITY {
+                    return 0;
+                }
+                let v = ((i as u32) >> (RYCHLE_BITY - dlzka - velkost)) & ((1 << velkost) - 1);
+                let hodnota = rozsir_hodnotu(v as i32, velkost);
+                (hodnota << 16) | (beh << 8) as i32 | (dlzka + velkost) as i32
+            })
+            .collect();
         Ok(h)
     }
+}
+
+/// Rozšírenie `s` bitov na číslo so znamienkom (F.2.2.1 normy, postup EXTEND).
+#[inline]
+fn rozsir_hodnotu(v: i32, s: u32) -> i32 {
+    if v < 1 << (s - 1) { v - (1 << s) + 1 } else { v }
 }
 
 /// Čítač entropicky kódovaných údajov: bity od najvyššieho, vynechá vložené nuly za 0xFF, zastaví na značke.
@@ -164,8 +192,22 @@ impl<'a> Citac<'a> {
         if s == 0 {
             return 0;
         }
-        let v = self.bity(s) as i32;
-        if v < 1 << (s - 1) { v - (1 << s) + 1 } else { v }
+        rozsir_hodnotu(self.bity(s) as i32, s)
+    }
+
+    /// H58: rýchla cesta koeficientu AC – `(beh, hodnota)`, keď sa kód aj doplnkové bity zmestia do rýchlej
+    /// tabuľky (bity sa spotrebujú); inak `None` a nič sa nespotrebuje.
+    #[inline]
+    fn rychly_ac(&mut self, h: &Huffman) -> Option<(usize, i32)> {
+        if self.bitov < 16 {
+            self.dopln();
+        }
+        let e = h.rychla_ac[(self.akum >> (64 - RYCHLE_BITY)) as usize];
+        if e == 0 {
+            return None;
+        }
+        self.zahod((e & 0xFF) as u32);
+        Some((((e >> 8) & 0xFF) as usize, e >> 16))
     }
 
     #[inline]
@@ -758,6 +800,16 @@ fn blok_sekvencny(
     blok[0] = *dc as i16;
     let mut k = 1;
     while k < 64 {
+        // H58: kód a hodnota jedným pohľadom
+        if let Some((r, hodnota)) = c.rychly_ac(ha) {
+            k += r;
+            if k > 63 {
+                return Err(chyba("koeficient za koncom bloku"));
+            }
+            blok[CIK_CAK[k]] = hodnota as i16;
+            k += 1;
+            continue;
+        }
         let rs = c.znak(ha)?;
         let (r, s) = ((rs >> 4) as usize, (rs & 15) as u32);
         if s == 0 {
@@ -793,6 +845,16 @@ fn ac_prvy(
     }
     let mut k = ss;
     while k <= se {
+        // H58: kód a hodnota jedným pohľadom
+        if let Some((r, hodnota)) = c.rychly_ac(h) {
+            k += r;
+            if k > 63 {
+                return Err(chyba("koeficient za koncom bloku"));
+            }
+            blok[CIK_CAK[k]] = (hodnota << al) as i16;
+            k += 1;
+            continue;
+        }
         let rs = c.znak(h)?;
         let (r, s) = ((rs >> 4) as u32, (rs & 15) as u32);
         if s == 0 {
@@ -882,14 +944,24 @@ fn rovina(z: &Zlozka, n: usize, presnost: u8) -> Vec<u16> {
     let sirka = z.bw * n;
     let stred = if presnost > 8 { 2048.0 } else { 128.0 };
     let max = if presnost > 8 { 4095.0 } else { 255.0 };
+    // H58: zmenšená inverzia číta len nízke frekvencie (n × n v ľavom hornom rohu) – len tie sa dekvantujú
+    // (pri 1/8 len DC); výsledok je bitovo rovnaký
+    let pozicie: Vec<usize> = (0..n).flat_map(|v| (0..n).map(move |u| v * 8 + u)).collect();
     let riadky = paralel::mapuj_rozsah(z.bh, 1.max(z.bh / (4 * paralel::pocet_vlakien())), |rozsah| {
         let mut von = vec![0u16; rozsah.len() * n * sirka];
         let (mut k, mut s) = ([0f32; 64], [0f32; 64]);
         for (j, by) in rozsah.enumerate() {
             for bx in 0..z.bw {
                 let b = (by * z.bw + bx) * 64;
-                for i in 0..64 {
-                    k[i] = z.koef[b + i] as f32 * kvant[i] as f32;
+                let blok = &z.koef[b..b + 64];
+                if n == 8 {
+                    for i in 0..64 {
+                        k[i] = blok[i] as f32 * kvant[i] as f32;
+                    }
+                } else {
+                    for &i in &pozicie {
+                        k[i] = blok[i] as f32 * kvant[i] as f32;
+                    }
                 }
                 if n == 8 {
                     dct::inverzia(&k, &mut s);

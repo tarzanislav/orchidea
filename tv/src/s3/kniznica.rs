@@ -546,6 +546,24 @@ impl KniznicaS3 {
         self.ziadane.clear();
     }
 
+    /// H58 (A): obrázky na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – ďalšia obrazovka radov
+    /// pod tými z [`Self::potrebne_obrazky`], potom rad nad obrazovkou. Bez tých, čo už sú alebo sú vypýtané.
+    pub fn predcitanie_obrazkov(&self) -> Vec<ZiadostObrazka> {
+        let (n, radov) = (self.roz.stlpcov, self.radov_na_obrazovke());
+        let dalej = (self.prvy_rad + radov + 1) * n..(self.prvy_rad + 2 * radov + 1) * n;
+        let nad = self.prvy_rad.saturating_sub(1) * n..self.prvy_rad * n;
+        let obrazky = self.obrazky.borrow();
+        dalej
+            .chain(nad)
+            .filter_map(|i| self.polozky.get(i))
+            .filter(|p| !obrazky.contains_key(&p.id) && !self.ziadane.contains(&p.id))
+            .filter_map(|p| {
+                let odkaz = p.obrazky.plagat.clone()?;
+                Some(ZiadostObrazka { id: p.id.clone(), odkaz, sirka: self.roz.karta_w.ceil() as u32 })
+            })
+            .collect()
+    }
+
     /// Karty na obrazovke (id a obdĺžnik) – pre skúšky a hostiteľa.
     pub fn karty_na_obrazovke(&self) -> Vec<(String, Obdlznik)> {
         let n = self.roz.stlpcov;
