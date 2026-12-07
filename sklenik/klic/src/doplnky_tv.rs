@@ -27,6 +27,14 @@
 //!   obrazovka C, každé raz); klient (overenie servera) sa používa znova najviac 10 min.
 //! - **H42:** plagáty prehľadu v procese TV sťahuje spoločná služba plagátov ([`crate::plagaty`]) – len verejné
 //!   adresy (aj po presmerovaní), nikdy z `https://` na `http://`.
+//! - **H53 – ľavé menu Doplnkov** (vlastník 6. 12.: „ľavé menu je zvyk“; C `menu_doplnkov`, 1fa560f): pri prehľade
+//!   a zozname správy **Domov · Hľadať | Filmy · Seriály | Spravovať doplnky** a prepínač ikony / ikony s názvami
+//!   (jedna voľba pre všetky aplikácie – `DOMOV/MENU`, zápis vo vlákne doplnkov). ◀ na ľavom okraji obsahu = menu;
+//!   v menu ▲ ▼, OK otvorí časť, ▶ alebo Späť späť do obsahu. **Filmy / Seriály** = prehľad len s katalógmi typu
+//!   `movie` / `series` (filter v KLÍČi – riadky prehľadu sa prečíslujú na riadky vlákna); **Domov** = všetky
+//!   katalógy, na nich Domov KLÍČA. Načítané strany katalógov sa pamätajú – prepnutie časti bez siete. Pohyb v menu
+//!   prekreslí len pás menu na uloženom obsahu ([`RelaciaDoplnkov::kresli_menu`]); zoznam prúdov je bez menu (ako
+//!   detail S3).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -37,15 +45,19 @@ use lyra_doplnky::{
     Zbierka, ZiadostKatalogu,
 };
 use lyra_pozrete::{Ciel, Identifikatory};
+use orchidea_pismo::Platno;
 use orchidea_siet::http::Url;
 use orchidea_tv::Kluc;
 use orchidea_tv::doplnky::{
-    ChybaDoplnku, DoplnokZoznamu, DovodPrudu, KartaDoplnku, PrehladDoplnkov, PrikazDoplnkov, PrikazPrehladu,
-    PrikazPrudov, PrudZoznamu, RiadokKatalogu, SpravaDoplnkov, UdalostDoplnkov, UdalostPrehladu,
-    UdalostPrudov, ZiadostRiadku, ZoznamPrudov,
+    CastDoplnkov, ChybaDoplnku, DoplnokZoznamu, DovodPrudu, KartaDoplnku, OdozvaDoplnkov, OdozvaPrehladu,
+    PrehladDoplnkov, PrikazDoplnkov, PrikazPrehladu, PrikazPrudov, PrudZoznamu, RiadokKatalogu,
+    SpravaDoplnkov, StavDoplnkov, UdalostDoplnkov, UdalostPrehladu, UdalostPrudov, ZameraniePrehladu,
+    ZiadostRiadku, ZoznamPrudov, menu_doplnkov,
 };
+use orchidea_tv::lave_menu::{LaveMenu, PrikazMenu, UdalostMenu};
 use orchidea_tv::s3::Plagat;
 use orchidea_tv::texty::Jazyk;
+use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::StupnicaTv;
 
 /// Klient (overenie servera s časom zo siete) sa používa znova najviac takto dlho.
@@ -338,6 +350,8 @@ pub enum PrikazVlakna {
         poradie: u64,
         index: usize,
     },
+    /// H53: uložiť voľbu ľavého menu (`true` = ikony s názvami) – jedna pre všetky aplikácie (`DOMOV/MENU`)
+    LaveMenu(bool),
 }
 
 impl std::fmt::Debug for PrikazVlakna {
@@ -361,6 +375,7 @@ impl std::fmt::Debug for PrikazVlakna {
                 write!(f, "Prudy({poradie}, {verzia}, {vysledky}, {riadok})")
             }
             PrikazVlakna::Prehraj { poradie, index } => write!(f, "Prehraj({poradie}, {index})"),
+            PrikazVlakna::LaveMenu(b) => write!(f, "LaveMenu({b})"),
         }
     }
 }
@@ -374,6 +389,8 @@ pub enum SpravaVlakna {
         verzia: u64,
         doplnky: Vec<DoplnokZoznamu>,
         katalogy: Vec<RiadokKatalogu>,
+        /// H53: typ katalógu každého riadku (`movie`, `series` …) – Filmy a Seriály v ľavom menu
+        typy: Vec<String>,
         obrazovke: bool,
     },
     /// uložená zbierka je poškodená
@@ -434,11 +451,25 @@ pub fn prenos_siete(https: bool) -> Result<Box<dyn Prenos + Send>, &'static str>
     crate::doplnky::prenos_siete(https).map(|p| Box::new(p) as Box<dyn Prenos + Send>)
 }
 
-/// Spustí vlákno doplnkov; správy idú cez `posli` (hostiteľ ich vloží do svojho jediného kanála).
+/// H53: zápis voľby ľavého menu na kartu (`true` = ikony s názvami) – v skúškach náhrada bez karty.
+pub type UlozenieMenu = Box<dyn FnMut(bool) -> std::io::Result<()> + Send>;
+
+/// Spustí vlákno doplnkov; správy idú cez `posli` (hostiteľ ich vloží do svojho jediného kanála). Voľbu ľavého
+/// menu ukladá spoločne s S3 a IPTV ([`crate::s3::uloz_lave_menu`]).
 pub fn spusti_vlakno(
     u: Box<dyn UlozenieDoplnkov + Send>,
     vytvor: VytvorPrenos,
     posli: Box<dyn Fn(SpravaVlakna) + Send>,
+) -> std::io::Result<Sender<PrikazVlakna>> {
+    spusti_vlakno_s_menu(u, vytvor, posli, Box::new(crate::s3::uloz_lave_menu))
+}
+
+/// Ako [`spusti_vlakno`], s vlastným zápisom voľby ľavého menu (H53 – skúšky bez karty).
+pub fn spusti_vlakno_s_menu(
+    u: Box<dyn UlozenieDoplnkov + Send>,
+    vytvor: VytvorPrenos,
+    posli: Box<dyn Fn(SpravaVlakna) + Send>,
+    uloz_menu: UlozenieMenu,
 ) -> std::io::Result<Sender<PrikazVlakna>> {
     let (tx, rx) = std::sync::mpsc::channel();
     // H42: plagáty doručuje služba plagátov z vlastných vlákien – posielanie je spoločné
@@ -455,6 +486,7 @@ pub fn spusti_vlakno(
     std::thread::Builder::new().name("doplnky".into()).spawn(move || {
         let mut v = VlaknoDoplnkov::nove(u, vytvor, posli);
         v.dorucenie = Some(dorucenie);
+        v.uloz_menu = Some(uloz_menu);
         v.slucka(&rx);
     })?;
     Ok(tx)
@@ -497,6 +529,8 @@ struct VlaknoDoplnkov {
     prenos: Option<Pouzity<Box<dyn Prenos + Send>>>,
     /// H42: doručenie plagátov zo služby plagátov (`None` = skúšky – sťahuje vlákno po jednom)
     dorucenie: Option<crate::plagaty::Dorucenie>,
+    /// H53: zápis voľby ľavého menu na kartu (`None` = nezapisuje sa)
+    uloz_menu: Option<UlozenieMenu>,
 }
 
 /// H42: kľúč plagátu pre službu plagátov – verzia, výsledky, riadok a id karty (id posledné, môže mať čokoľvek).
@@ -538,6 +572,7 @@ impl VlaknoDoplnkov {
             klient: None,
             prenos: None,
             dorucenie: None,
+            uloz_menu: None,
         }
     }
 
@@ -588,8 +623,9 @@ impl VlaknoDoplnkov {
                 (i, k.typ.clone(), k.id.clone())
             })
             .collect();
+        let typy = self.riadky.iter().map(|r| r.1.clone()).collect();
         let doplnky = self.z.doplnky().iter().map(doplnok_zoznamu).collect();
-        (self.posli)(SpravaVlakna::Zoznam { verzia: self.verzia, doplnky, katalogy, obrazovke });
+        (self.posli)(SpravaVlakna::Zoznam { verzia: self.verzia, doplnky, katalogy, typy, obrazovke });
     }
 
     /// Uloží zbierku na kartu; chyba → hlásenie a zbierka znova z karty (obrazovka dostane uložený stav).
@@ -661,6 +697,15 @@ impl VlaknoDoplnkov {
             // staršia verzia prehľadu – zoznam prúdov aj tak prázdny a hotový (obrazovka nečaká naveky)
             PrikazVlakna::Prudy { poradie, .. } => (self.posli)(SpravaVlakna::PrudyHotovo { poradie }),
             PrikazVlakna::Prehraj { poradie, index } => self.prehraj(poradie, index),
+            // H53: voľba ľavého menu na kartu (spoločná pre S3, IPTV a doplnky) – tu, nie v slučke obrazovky
+            PrikazVlakna::LaveMenu(b) => {
+                let ok = self.uloz_menu.as_mut().is_some_and(|u| u(b).is_ok());
+                self.zaznam(format!(
+                    "doplnky: ľavé menu – {}{}",
+                    if b { "ikony s názvami" } else { "len ikony" },
+                    if ok { "" } else { " (na kartu sa neuložilo)" }
+                ));
+            }
             // staršia verzia prehľadu – odpoveď by patrila inému riadku
             PrikazVlakna::Katalog { .. } | PrikazVlakna::Hladaj { .. } | PrikazVlakna::Plagaty { .. } => {}
         }
@@ -1105,6 +1150,8 @@ pub enum ObrazovkaDoplnkov {
 pub enum KrokDoplnkov {
     Nic,
     Kresli,
+    /// H53: zmenilo sa len ľavé menu (pohyb, zameranie) – [`RelaciaDoplnkov::kresli_menu`], obsah ostáva
+    KresliMenu,
     /// prúd v prehrávači S3 (`klic --prehraj --s3`) s úlohou bez servera; H34: pozreté (štart a koniec s percentami)
     Prehraj(Box<lyra_prud::UlohaS3>, Option<PozreteDoplnku>),
     /// späť (do Nastavení alebo na Domov – odkiaľ sa doplnky otvorili)
@@ -1125,10 +1172,48 @@ impl VysledokDoplnkov {
     }
 
     fn kresli(&mut self) {
-        if matches!(self.krok, KrokDoplnkov::Nic) {
+        if matches!(self.krok, KrokDoplnkov::Nic | KrokDoplnkov::KresliMenu) {
             self.krok = KrokDoplnkov::Kresli;
         }
     }
+
+    /// H53: prekresliť len ľavé menu (ak už nie je iný krok).
+    fn kresli_menu(&mut self) {
+        if matches!(self.krok, KrokDoplnkov::Nic) {
+            self.krok = KrokDoplnkov::KresliMenu;
+        }
+    }
+}
+
+/// H53: typ katalógov časti ľavého menu – Filmy `movie`, Seriály `series` (typy protokolu doplnkov); Domov = všetky.
+fn typ_casti(c: CastDoplnkov) -> Option<&'static str> {
+    match c {
+        CastDoplnkov::Filmy => Some("movie"),
+        CastDoplnkov::Serialy => Some("series"),
+        _ => None,
+    }
+}
+
+/// H53: Hľadať z ľavého menu = doterajšie hľadanie prehľadu (tlačidlo Hľadať v hlavičke). Obrazovka C na to volanie
+/// nemá – zameranie sa presunie klávesmi (▲ z riadkov, ◀ v hlavičke, Späť z okna žánrov) na Hľadať a OK. Vráti, či
+/// sa pole hľadania otvorilo.
+fn otvor_hladanie(p: &mut PrehladDoplnkov) -> bool {
+    // každý krok zameranie posunie (riadok vyššie, hlavička, zavretie okna) – najviac toľko krokov ako riadkov + 2
+    for _ in 0..10_000 {
+        let k = match p.zameranie() {
+            ZameraniePrehladu::Hlavicka(0) => {
+                p.udalost(UdalostPrehladu::Kluc(Kluc::Ok));
+                return p.hladanie().is_some();
+            }
+            ZameraniePrehladu::Hlavicka(_) => Kluc::Vlavo,
+            ZameraniePrehladu::Zanre(..) => Kluc::Spat,
+            ZameraniePrehladu::Karta(..) => Kluc::Hore,
+        };
+        if p.udalost(UdalostPrehladu::Kluc(k)) == OdozvaPrehladu::default() {
+            return false;
+        }
+    }
+    false
 }
 
 /// Relácia doplnkov: obrazovky C, posledný stav zbierky od vlákna, prehľad pod zoznamom prúdov.
@@ -1143,19 +1228,94 @@ pub struct RelaciaDoplnkov {
     katalogy: Vec<RiadokKatalogu>,
     /// prehľad pod zoznamom prúdov (Späť sa vráti)
     pod: Option<Box<PrehladDoplnkov>>,
-    /// mená kariet (výsledky?, riadok, id) – nadpis zoznamu prúdov
+    /// mená kariet (výsledky?, riadok vlákna, id) – nadpis zoznamu prúdov
     mena: HashMap<(bool, usize, String), String>,
     /// poradie otvoreného zoznamu prúdov
     poradie: u64,
     /// nadpis otvoreného zoznamu prúdov
     nadpis: String,
-    /// H42: plagáty poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
+    /// H42: plagáty poslané vláknu (riadky vlákna), ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
     poslane_plagaty: (u64, Vec<(bool, usize, String)>),
+    /// H53: ľavé menu Doplnkov (C 1fa560f) – pri prehľade a zozname správy
+    menu: LaveMenu<CastDoplnkov>,
+    /// H53: časť prehľadu z menu – Domov (všetky katalógy), Filmy alebo Seriály
+    cast: CastDoplnkov,
+    /// H53: typ katalógu riadku vlákna (`movie`, `series` …)
+    typy: Vec<String>,
+    /// H53: riadok prehľadu → riadok vlákna (pri Filmoch a Seriáloch len katalógy toho typu)
+    mapa: Vec<usize>,
+    /// H53: načítané strany riadkov vlákna bez žánru (karty, koniec) – prepnutie časti bez siete
+    strany: HashMap<usize, (Vec<KartaDoplnku>, bool)>,
+    /// H53: obsah pod pásom menu (podklad) a plátno pásu – len kým je menu zamerané
+    podklad: Option<PodkladMenu>,
+}
+
+/// H53: pás ľavého menu (`LaveMenu::oblast` – vždy od ľavého horného rohu) v bodoch plátna: obsah obrazovky bez menu
+/// (podklad) a plátno pásu, na ktoré sa pri pohybe v menu kreslí len menu. Len pás, nie celá obrazovka – menej
+/// kopírovania a pamäte; plátno ostáva (aj pamäť znakov písma).
+#[derive(Debug)]
+struct PodkladMenu {
+    /// pás `[0, sirka) × [0, vyska)` v bodoch plátna; `plna` = rozmer celej obrazovky v bodoch
+    sirka: usize,
+    vyska: usize,
+    plna: (usize, usize),
+    /// obsah obrazovky (bez menu) v páse, body po riadkoch
+    obsah: Vec<u32>,
+    k: Kreslic,
+}
+
+/// H53: pás menu (`LaveMenu::oblast`, body 1920 × 1080) v bodoch plátna `sirka × vyska` v mierke `m` – zaokrúhlený
+/// von, orezaný na plátno. `None` = nezačína v ľavom hornom rohu (pás by sa nedal kresliť na vlastné plátno).
+fn pas_menu(
+    o: orchidea_tv::navigacia::Obdlznik,
+    m: f32,
+    sirka: usize,
+    vyska: usize,
+) -> Option<(usize, usize)> {
+    let x0 = (o.x * m).floor().max(0.0) as usize;
+    let y0 = (o.y * m).floor().max(0.0) as usize;
+    let x1 = (((o.x + o.w) * m).ceil().max(0.0) as usize).min(sirka);
+    let y1 = (((o.y + o.h) * m).ceil().max(0.0) as usize).min(vyska);
+    (x0 == 0 && y0 == 0 && x1 > 0 && y1 > 0).then_some((x1, y1))
+}
+
+impl PodkladMenu {
+    /// Obsah pod pásom menu z celej obrazovky `k` (pred kreslením menu); `stary` = plátno pásu na znovupoužitie.
+    fn z_obrazovky(
+        k: &Kreslic,
+        o: orchidea_tv::navigacia::Obdlznik,
+        stary: Option<PodkladMenu>,
+    ) -> Option<Self> {
+        let plna = (k.p.sirka, k.p.vyska);
+        let (sirka, vyska) = pas_menu(o, k.mierka, plna.0, plna.1)?;
+        let mut p = match stary {
+            Some(p) if (p.sirka, p.vyska, p.plna) == (sirka, vyska, plna) => p,
+            _ => {
+                let m = k.mierka;
+                let kp = Kreslic::novy(sirka as f32 / m, vyska as f32 / m, m, 0);
+                if (kp.p.sirka, kp.p.vyska) != (sirka, vyska) {
+                    return None;
+                }
+                PodkladMenu { sirka, vyska, plna, obsah: Vec::with_capacity(sirka * vyska), k: kp }
+            }
+        };
+        p.obsah.clear();
+        for y in 0..vyska {
+            p.obsah.extend_from_slice(&k.p.body[y * plna.0..y * plna.0 + sirka]);
+        }
+        Some(p)
+    }
 }
 
 impl RelaciaDoplnkov {
-    /// Nová relácia – vlákno načíta zbierku z karty.
-    pub fn nova(st: StupnicaTv, mierka: f32, jazyk: Jazyk) -> (RelaciaDoplnkov, Vec<PrikazVlakna>) {
+    /// Nová relácia – vlákno načíta zbierku z karty. `menu_rozbalene` = uložená voľba ľavého menu (ikony s názvami,
+    /// [`crate::s3::lave_menu_rozbalene`]).
+    pub fn nova(
+        st: StupnicaTv,
+        mierka: f32,
+        jazyk: Jazyk,
+        menu_rozbalene: bool,
+    ) -> (RelaciaDoplnkov, Vec<PrikazVlakna>) {
         let r = RelaciaDoplnkov {
             obrazovka: ObrazovkaDoplnkov::Ziadna,
             stupnica: st,
@@ -1169,18 +1329,109 @@ impl RelaciaDoplnkov {
             poradie: 0,
             nadpis: String::new(),
             poslane_plagaty: (0, Vec::new()),
+            menu: menu_doplnkov(st, CastDoplnkov::Domov, menu_rozbalene),
+            cast: CastDoplnkov::Domov,
+            typy: Vec::new(),
+            mapa: Vec::new(),
+            strany: HashMap::new(),
+            podklad: None,
         };
         (r, vec![PrikazVlakna::Nacitaj])
     }
 
-    /// Obraz obrazovky (`None` = čaká sa na vlákno – ostávajú Nastavenia).
-    pub fn kresli(&self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<orchidea_vzhlad::kreslic::Kreslic> {
-        match &self.obrazovka {
-            ObrazovkaDoplnkov::Ziadna => None,
-            ObrazovkaDoplnkov::Sprava(s) => Some(s.kresli(v, self.mierka)),
-            ObrazovkaDoplnkov::Prehlad(p) => Some(p.kresli(v, self.mierka)),
-            ObrazovkaDoplnkov::Prudy(p) => Some(p.kresli(v, self.mierka)),
+    /// Obraz obrazovky (`None` = čaká sa na vlákno – ostávajú Nastavenia). H53: pri prehľade a zozname správy
+    /// s ľavým menu; keď je menu zamerané, obsah pod pásom menu sa uloží pre [`RelaciaDoplnkov::kresli_menu`]
+    /// (inak nie – pohyb v obsahu nič nekopíruje).
+    pub fn kresli(&mut self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<Kreslic> {
+        let mut k = match &self.obrazovka {
+            ObrazovkaDoplnkov::Ziadna => return None,
+            ObrazovkaDoplnkov::Sprava(s) => s.kresli(v, self.mierka),
+            ObrazovkaDoplnkov::Prehlad(p) => p.kresli(v, self.mierka),
+            ObrazovkaDoplnkov::Prudy(p) => p.kresli(v, self.mierka),
+        };
+        let s_menu = self.s_menu();
+        self.podklad = if s_menu && self.menu.v_menu() {
+            PodkladMenu::z_obrazovky(&k, self.menu.oblast(), self.podklad.take())
+        } else {
+            None
+        };
+        if s_menu {
+            self.menu.kresli_na(&mut k, v);
         }
+        Some(k)
+    }
+
+    /// H53: po pohybe v zameranom ľavom menu (obsah sa nezmenil) – menu na uloženom obsahu, len v páse menu
+    /// (`LaveMenu::oblast`; pri málo miesta a názvoch celá obrazovka). Vráti obraz pásu a jeho ľavý horný bod
+    /// v bodoch plátna – bod po bode rovnaký ako ten istý kus z [`RelaciaDoplnkov::kresli`]. `None` = treba celé
+    /// kreslenie (prvé zameranie menu – obsah pod pásom sa vtedy uloží; iná šírka menu).
+    pub fn kresli_menu(&mut self, v: &orchidea_tv::kreslenie::Vzhlad) -> Option<(&Platno, usize, usize)> {
+        if !self.s_menu() {
+            return None;
+        }
+        let o = self.menu.oblast();
+        let p = self.podklad.as_mut()?;
+        if pas_menu(o, p.k.mierka, p.plna.0, p.plna.1) != Some((p.sirka, p.vyska)) {
+            return None;
+        }
+        p.k.p.body.copy_from_slice(&p.obsah);
+        self.menu.kresli_na(&mut p.k, v);
+        Some((&p.k.p, 0, 0))
+    }
+
+    /// H53: obrazovka s ľavým menu – prehľad (nie pri písaní hľadaného textu) a zoznam správy (nie okno ani písanie
+    /// adresy – okno v strede by menu prekrylo); zoznam prúdov bez menu (ako detail S3).
+    fn s_menu(&self) -> bool {
+        match &self.obrazovka {
+            ObrazovkaDoplnkov::Prehlad(p) => p.hladanie().is_none(),
+            ObrazovkaDoplnkov::Sprava(s) => matches!(s.stav(), StavDoplnkov::Zoznam(_)),
+            ObrazovkaDoplnkov::Ziadna | ObrazovkaDoplnkov::Prudy(_) => false,
+        }
+    }
+
+    /// H53: časť menu otvorenej obrazovky.
+    fn aktivna_cast(&self) -> Option<CastDoplnkov> {
+        match &self.obrazovka {
+            ObrazovkaDoplnkov::Sprava(_) => Some(CastDoplnkov::Spravovat),
+            ObrazovkaDoplnkov::Prehlad(p) if p.hladanie().is_some() || p.vysledky() => {
+                Some(CastDoplnkov::Hladat)
+            }
+            ObrazovkaDoplnkov::Prehlad(_) => Some(self.cast),
+            ObrazovkaDoplnkov::Ziadna | ObrazovkaDoplnkov::Prudy(_) => None,
+        }
+    }
+
+    /// H53: menu po kroku – aktívna časť podľa obrazovky; obrazovka bez menu ho nemá zamerané.
+    fn obnov_menu(&mut self) {
+        if let Some(c) = self.aktivna_cast() {
+            self.menu.nastav_aktivnu(c);
+        }
+        if !self.s_menu() {
+            self.menu.zameraj(false);
+        }
+    }
+
+    /// H53: ľavý okraj obsahu za menu (po otvorení obrazovky a po prepnutí ikony / názvy).
+    fn okraj(&mut self) {
+        let x = self.menu.sirka();
+        match &mut self.obrazovka {
+            ObrazovkaDoplnkov::Prehlad(p) => p.nastav_lavy_okraj(x),
+            ObrazovkaDoplnkov::Sprava(s) => s.nastav_lavy_okraj(x),
+            ObrazovkaDoplnkov::Ziadna | ObrazovkaDoplnkov::Prudy(_) => {}
+        }
+        if let Some(p) = self.pod.as_deref_mut() {
+            p.nastav_lavy_okraj(x);
+        }
+    }
+
+    /// H53: riadok prehľadu → riadok vlákna.
+    fn riadok_vlakna(&self, riadok: usize) -> usize {
+        self.mapa.get(riadok).copied().unwrap_or(riadok)
+    }
+
+    /// H53: riadok vlákna → riadok prehľadu (pri Filmoch a Seriáloch katalóg iného typu v prehľade nie je).
+    fn riadok_prehladu(&self, riadok: usize) -> Option<usize> {
+        self.mapa.iter().position(|&i| i == riadok)
     }
 
     /// Píše sa text (adresa doplnku, hľadanie) – kláves je znak, číslica ako v SMS.
@@ -1192,35 +1443,68 @@ impl RelaciaDoplnkov {
         }
     }
 
-    /// Otvorí prehľad (zo stavu zbierky) a vypýta prvé riadky a plagáty.
+    /// Otvorí prehľad (zo stavu zbierky) a vypýta prvé riadky a plagáty. H53: časť z menu – Domov všetky katalógy,
+    /// Filmy a Seriály len katalógy toho typu; už načítané strany hneď z pamäte (bez siete).
     fn otvor_prehlad(&mut self, v: &mut VysledokDoplnkov) {
-        self.mena.clear();
+        // mená kariet ostanú len pre riadky so stranami v pamäti (ich karty sa ukážu hneď)
+        let strany = &self.strany;
+        self.mena.retain(|(vysledky, riadok, _), _| !*vysledky && strany.contains_key(riadok));
         self.pod = None;
-        self.obrazovka =
-            ObrazovkaDoplnkov::Prehlad(Box::new(PrehladDoplnkov::novy(self.stupnica, self.katalogy.clone())));
-        v.zaznam.push(format!("Doplnky: prehľad ({} katalógov)", self.katalogy.len()));
+        let typ = typ_casti(self.cast);
+        self.mapa = (0..self.katalogy.len())
+            .filter(|&i| typ.is_none_or(|t| self.typy.get(i).is_some_and(|x| x == t)))
+            .collect();
+        let riadky = self.mapa.iter().map(|&i| self.katalogy[i].clone()).collect();
+        let mut p = PrehladDoplnkov::novy(self.stupnica, riadky);
+        p.nastav_lavy_okraj(self.menu.sirka());
+        let mut z_pamate = 0;
+        for (riadok, i) in self.mapa.iter().enumerate() {
+            if let Some((polozky, koniec)) = self.strany.get(i) {
+                let ziadost = ZiadostRiadku { riadok, zaner: None, od: 0 };
+                p.udalost(UdalostPrehladu::Polozky { ziadost, polozky: polozky.clone(), koniec: *koniec });
+                z_pamate += 1;
+            }
+        }
+        self.obrazovka = ObrazovkaDoplnkov::Prehlad(Box::new(p));
+        let pamat = if z_pamate > 0 { format!(", z pamäte {z_pamate}") } else { String::new() };
+        v.zaznam.push(match self.cast {
+            CastDoplnkov::Filmy | CastDoplnkov::Serialy => format!(
+                "Doplnky: prehľad – {} ({} z {} katalógov{pamat})",
+                if self.cast == CastDoplnkov::Filmy { "Filmy" } else { "Seriály" },
+                self.mapa.len(),
+                self.katalogy.len()
+            ),
+            _ => format!("Doplnky: prehľad ({} katalógov{pamat})", self.katalogy.len()),
+        });
         self.ziadosti(v);
         v.kresli();
     }
 
     fn otvor_spravu(&mut self, v: &mut VysledokDoplnkov) {
         self.pod = None;
-        self.obrazovka =
-            ObrazovkaDoplnkov::Sprava(Box::new(SpravaDoplnkov::nova(self.stupnica, self.doplnky.clone())));
+        let mut s = SpravaDoplnkov::nova(self.stupnica, self.doplnky.clone());
+        s.nastav_lavy_okraj(self.menu.sirka());
+        self.obrazovka = ObrazovkaDoplnkov::Sprava(Box::new(s));
         v.zaznam.push(format!("Doplnky: správa ({} doplnkov)", self.doplnky.len()));
         v.kresli();
     }
 
-    /// Riadky a plagáty, ktoré si prehľad pýta (viditeľné, každé raz).
+    /// Riadky a plagáty, ktoré si prehľad pýta (viditeľné, každé raz). H53: riadky prehľadu → riadky vlákna.
     fn ziadosti(&mut self, v: &mut VysledokDoplnkov) {
         let ObrazovkaDoplnkov::Prehlad(p) = &mut self.obrazovka else { return };
-        let verzia = self.verzia;
-        for ziadost in p.potrebne_riadky() {
+        let (verzia, mapa) = (self.verzia, &self.mapa);
+        let do_vlakna = |riadok: usize| mapa.get(riadok).copied().unwrap_or(riadok);
+        for mut ziadost in p.potrebne_riadky() {
+            ziadost.riadok = do_vlakna(ziadost.riadok);
             v.prikazy.push(PrikazVlakna::Katalog { verzia, ziadost });
         }
         // H42: celý zoznam chýbajúcich plagátov v poradí obrazovky (služba plagátov nahradí predošlý); len pri zmene
         p.zabudni_ziadosti();
-        let karty = p.potrebne_plagaty();
+        let karty: Vec<(bool, usize, String)> = p
+            .potrebne_plagaty()
+            .into_iter()
+            .map(|(vysledky, riadok, id)| (vysledky, if vysledky { riadok } else { do_vlakna(riadok) }, id))
+            .collect();
         if (verzia, &karty) != (self.poslane_plagaty.0, &self.poslane_plagaty.1) {
             self.poslane_plagaty = (verzia, karty.clone());
             v.prikazy.push(PrikazVlakna::Plagaty { verzia, karty, sirka: SIRKA_PLAGATU });
@@ -1230,6 +1514,17 @@ impl RelaciaDoplnkov {
     /// Kláves ovládača alebo klávesnice.
     pub fn kluc(&mut self, k: Kluc) -> VysledokDoplnkov {
         let mut v = VysledokDoplnkov::nic();
+        self.kluc_do(k, &mut v);
+        self.obnov_menu();
+        v
+    }
+
+    fn kluc_do(&mut self, k: Kluc, v: &mut VysledokDoplnkov) {
+        // H53: zamerané ľavé menu – klávesy patria jemu (Domov na ovládači ako doteraz)
+        if k != Kluc::Domov && self.s_menu() && self.menu.v_menu() {
+            return self.kluc_menu(k, v);
+        }
+        let s_menu = self.s_menu();
         match &mut self.obrazovka {
             // čaká sa na vlákno – Späť a Domov odídu
             ObrazovkaDoplnkov::Ziadna => {
@@ -1240,6 +1535,10 @@ impl RelaciaDoplnkov {
             _ if k == Kluc::Domov => v.krok = KrokDoplnkov::Zavriet,
             ObrazovkaDoplnkov::Sprava(s) => {
                 let o = s.udalost(UdalostDoplnkov::Kluc(k));
+                // H53: ◀ na ľavom okraji zoznamu (obrazovka sa nepohla) = ľavé menu
+                if s_menu && k == Kluc::Vlavo && o == OdozvaDoplnkov::default() {
+                    return self.do_menu(v);
+                }
                 if o.prekresli.is_some() {
                     v.kresli();
                 }
@@ -1256,36 +1555,47 @@ impl RelaciaDoplnkov {
                         if self.katalogy.is_empty() {
                             v.krok = KrokDoplnkov::Zavriet;
                         } else {
-                            self.otvor_prehlad(&mut v);
+                            self.otvor_prehlad(v);
                         }
                     }
                 }
             }
             ObrazovkaDoplnkov::Prehlad(p) => {
+                let pred = p.zameranie();
                 let o = p.udalost(UdalostPrehladu::Kluc(k));
+                // H53: ◀ na ľavom okraji prehľadu (prvá karta, Hľadať; nie v okne žánrov) = ľavé menu
+                if s_menu
+                    && k == Kluc::Vlavo
+                    && o == OdozvaPrehladu::default()
+                    && !matches!(pred, ZameraniePrehladu::Zanre(..))
+                {
+                    return self.do_menu(v);
+                }
                 if o.prekresli.is_some() {
                     v.kresli();
                 }
                 match o.prikaz {
                     None => {}
                     Some(PrikazPrehladu::Otvor { vysledky, riadok, id }) => {
-                        self.otvor_prudy(vysledky, riadok, id, &mut v);
-                        return v;
+                        let riadok = if vysledky { riadok } else { self.riadok_vlakna(riadok) };
+                        return self.otvor_prudy(vysledky, riadok, id, v);
                     }
                     Some(PrikazPrehladu::Hladaj(text)) => {
                         self.mena.retain(|k, _| !k.0);
                         v.prikazy.push(PrikazVlakna::Hladaj { verzia: self.verzia, text });
                     }
-                    Some(PrikazPrehladu::Sprava) => {
-                        self.otvor_spravu(&mut v);
-                        return v;
+                    Some(PrikazPrehladu::Sprava) => return self.otvor_spravu(v),
+                    // H53: Späť z Filmov alebo Seriálov – všetky katalógy; z nich koniec
+                    Some(PrikazPrehladu::Zavriet) if self.cast != CastDoplnkov::Domov => {
+                        self.cast = CastDoplnkov::Domov;
+                        return self.otvor_prehlad(v);
                     }
                     Some(PrikazPrehladu::Zavriet) => {
                         v.krok = KrokDoplnkov::Zavriet;
-                        return v;
+                        return;
                     }
                 }
-                self.ziadosti(&mut v);
+                self.ziadosti(v);
             }
             ObrazovkaDoplnkov::Prudy(p) => {
                 let o = p.udalost(UdalostPrudov::Kluc(k));
@@ -1302,7 +1612,7 @@ impl RelaciaDoplnkov {
                         match self.pod.take() {
                             Some(p) => {
                                 self.obrazovka = ObrazovkaDoplnkov::Prehlad(p);
-                                self.ziadosti(&mut v);
+                                self.ziadosti(v);
                                 v.kresli();
                             }
                             None => v.krok = KrokDoplnkov::Zavriet,
@@ -1311,10 +1621,81 @@ impl RelaciaDoplnkov {
                 }
             }
         }
-        v
     }
 
-    /// Zoznam prúdov titulu (prehľad ostane pod ním).
+    /// H53: zameranie do ľavého menu (◀ na ľavom okraji obsahu) – na otvorenú časť. Krok `KresliMenu`: hostiteľ
+    /// skúsi pás menu, pri prvom zameraní ešte nie je obsah pod pásom v pamäti – kreslí celé a obsah sa uloží.
+    fn do_menu(&mut self, v: &mut VysledokDoplnkov) {
+        if let Some(c) = self.aktivna_cast() {
+            self.menu.nastav_aktivnu(c);
+        }
+        if self.menu.zameraj(true).is_some() {
+            v.zaznam.push("Doplnky: ľavé menu".into());
+            v.kresli_menu();
+        }
+    }
+
+    /// H53: kláves v zameranom ľavom menu – ▲ ▼ (skok na písmeno, strana) len menu; OK otvorí časť; ▶ a Späť
+    /// späť do obsahu; prepínač ikony / názvy posunie obsah a voľbu uloží vlákno.
+    fn kluc_menu(&mut self, k: Kluc, v: &mut VysledokDoplnkov) {
+        let o = self.menu.udalost(UdalostMenu::Kluc(k));
+        match o.prikaz {
+            None if o.prekresli.is_some() => v.kresli_menu(),
+            None => {}
+            Some(PrikazMenu::DoObsahu) => v.kresli_menu(),
+            Some(PrikazMenu::Spat) => {
+                self.menu.zameraj(false);
+                v.kresli_menu();
+            }
+            Some(PrikazMenu::Rozbalene(b)) => {
+                self.okraj();
+                v.prikazy.push(PrikazVlakna::LaveMenu(b));
+                // iný ľavý okraj = iný počet kariet v riadku – iné plagáty
+                self.ziadosti(v);
+                v.kresli();
+            }
+            Some(PrikazMenu::Otvor(c)) => {
+                self.menu.zameraj(false);
+                self.otvor_cast(c, v);
+            }
+        }
+    }
+
+    /// H53: časť z ľavého menu. Domov: všetky katalógy (na nich Domov KLÍČA – ako kláves Domov); Filmy, Seriály:
+    /// prehľad len s katalógmi toho typu; Hľadať: doterajšie hľadanie prehľadu; Spravovať doplnky: správa.
+    fn otvor_cast(&mut self, c: CastDoplnkov, v: &mut VysledokDoplnkov) {
+        v.kresli();
+        let prehlad = matches!(&self.obrazovka, ObrazovkaDoplnkov::Prehlad(p) if !p.vysledky());
+        match c {
+            CastDoplnkov::Domov if prehlad && self.cast == CastDoplnkov::Domov => {
+                v.zaznam.push("Doplnky: ľavé menu – Domov".into());
+                v.krok = KrokDoplnkov::Zavriet;
+            }
+            CastDoplnkov::Domov | CastDoplnkov::Filmy | CastDoplnkov::Serialy => {
+                if !(prehlad && self.cast == c) {
+                    self.cast = c;
+                    self.otvor_prehlad(v);
+                }
+            }
+            CastDoplnkov::Hladat => {
+                if !matches!(self.obrazovka, ObrazovkaDoplnkov::Prehlad(_)) {
+                    self.otvor_prehlad(v);
+                }
+                if let ObrazovkaDoplnkov::Prehlad(p) = &mut self.obrazovka
+                    && !otvor_hladanie(p)
+                {
+                    v.zaznam.push("Doplnky: ľavé menu – hľadanie sa neotvorilo".into());
+                }
+            }
+            CastDoplnkov::Spravovat => {
+                if !matches!(self.obrazovka, ObrazovkaDoplnkov::Sprava(_)) {
+                    self.otvor_spravu(v);
+                }
+            }
+        }
+    }
+
+    /// Zoznam prúdov titulu (prehľad ostane pod ním); `riadok` = riadok vlákna (výsledky: riadok výsledkov).
     fn otvor_prudy(&mut self, vysledky: bool, riadok: usize, id: String, v: &mut VysledokDoplnkov) {
         let nadpis = self.mena.get(&(vysledky, riadok, id.clone())).cloned().unwrap_or_default();
         self.poradie += 1;
@@ -1363,10 +1744,15 @@ impl RelaciaDoplnkov {
         let mut v = VysledokDoplnkov::nic();
         match s {
             SpravaVlakna::Zaznam(t) => v.zaznam.push(t),
-            SpravaVlakna::Zoznam { verzia, doplnky, katalogy, obrazovke } => {
+            SpravaVlakna::Zoznam { verzia, doplnky, katalogy, typy, obrazovke } => {
+                // H53: strany v pamäti patria riadkom staršej verzie
+                if verzia != self.verzia {
+                    self.strany.clear();
+                }
                 self.verzia = verzia;
                 self.doplnky = doplnky;
                 self.katalogy = katalogy;
+                self.typy = typy;
                 match &mut self.obrazovka {
                     ObrazovkaDoplnkov::Ziadna if self.katalogy.is_empty() => self.otvor_spravu(&mut v),
                     ObrazovkaDoplnkov::Ziadna => self.otvor_prehlad(&mut v),
@@ -1393,10 +1779,25 @@ impl RelaciaDoplnkov {
                 for k in &polozky {
                     self.mena.insert((false, ziadost.riadok, k.id.clone()), k.nazov.clone());
                 }
-                self.do_prehladu(UdalostPrehladu::Polozky { ziadost, polozky, koniec }, &mut v);
+                // H53: strany bez žánru do pamäte (za sebou) – iná časť menu ich ukáže bez siete
+                if ziadost.zaner.is_none() {
+                    let s = self.strany.entry(ziadost.riadok).or_default();
+                    if ziadost.od == 0 {
+                        *s = (polozky.clone(), koniec);
+                    } else if ziadost.od == s.0.len() {
+                        s.0.extend(polozky.iter().cloned());
+                        s.1 = koniec;
+                    }
+                }
+                if let Some(riadok) = self.riadok_prehladu(ziadost.riadok) {
+                    let ziadost = ZiadostRiadku { riadok, ..ziadost };
+                    self.do_prehladu(UdalostPrehladu::Polozky { ziadost, polozky, koniec }, &mut v);
+                }
             }
             SpravaVlakna::ChybaRiadku { verzia, ziadost } if verzia == self.verzia => {
-                self.do_prehladu(UdalostPrehladu::Chyba(ziadost), &mut v);
+                if let Some(riadok) = self.riadok_prehladu(ziadost.riadok) {
+                    self.do_prehladu(UdalostPrehladu::Chyba(ZiadostRiadku { riadok, ..ziadost }), &mut v);
+                }
             }
             SpravaVlakna::Vysledky { verzia, riadky } if verzia == self.verzia => {
                 self.mena.retain(|k, _| !k.0);
@@ -1409,7 +1810,10 @@ impl RelaciaDoplnkov {
             }
             SpravaVlakna::Plagat { verzia, vysledky, riadok, id, plagat } if verzia == self.verzia => {
                 self.poslane_plagaty.1.retain(|(v, r, i)| (*v, *r, i) != (vysledky, riadok, &id));
-                self.do_prehladu(UdalostPrehladu::Plagat { vysledky, riadok, id, plagat }, &mut v);
+                let riadok = if vysledky { Some(riadok) } else { self.riadok_prehladu(riadok) };
+                if let Some(riadok) = riadok {
+                    self.do_prehladu(UdalostPrehladu::Plagat { vysledky, riadok, id, plagat }, &mut v);
+                }
             }
             SpravaVlakna::Prudy { poradie, prudy } if poradie == self.poradie => {
                 if let ObrazovkaDoplnkov::Prudy(p) = &mut self.obrazovka {
@@ -1457,6 +1861,8 @@ impl RelaciaDoplnkov {
             | SpravaVlakna::BezDielu { .. }
             | SpravaVlakna::Uloha { .. } => {}
         }
+        // H53: okno alebo písanie adresy v správe (chyba, pridávanie) – menu nezamerané, aktívna časť podľa obrazovky
+        self.obnov_menu();
         v
     }
 }
@@ -1689,7 +2095,7 @@ mod skusky {
         // pridanie: manifest zo siete, uloženie do slotu, zoznam s katalógmi
         tx.send(PrikazVlakna::Pridaj(MANIFEST_URL.into())).unwrap();
         let (v, z) = po(&rx, je_zoznam);
-        let SpravaVlakna::Zoznam { verzia, doplnky, katalogy, obrazovke: true } = &v[0] else {
+        let SpravaVlakna::Zoznam { verzia, doplnky, katalogy, typy, obrazovke: true } = &v[0] else {
             panic!("{v:?}")
         };
         assert_eq!(doplnky.len(), 1);
@@ -1698,6 +2104,8 @@ mod skusky {
         assert_eq!(katalogy.len(), 2);
         assert_eq!(katalogy[0].nazov, "Top · Filmy");
         assert_eq!(katalogy[0].zanre, ["Dráma", "Komédia"]);
+        // H53: typ katalógu každého riadku (Filmy a Seriály v ľavom menu)
+        assert_eq!(typy, &["movie", "series"]);
         assert!(*verzia >= 2);
         assert!(z.iter().any(|t| t.contains("uložené")), "{z:?}");
         assert!(p.0.join("zbierka-1").exists());
@@ -1934,6 +2342,8 @@ mod skusky {
             katalogy: (0..katalogov)
                 .map(|i| RiadokKatalogu { nazov: format!("K{i}"), ..Default::default() })
                 .collect(),
+            // H53: párne riadky filmy, nepárne seriály
+            typy: (0..katalogov).map(|i| if i % 2 == 0 { "movie" } else { "series" }.to_string()).collect(),
             obrazovke,
         }
     }
@@ -1946,7 +2356,7 @@ mod skusky {
 
     #[test]
     fn relacia_prazdna_zbierka_sprava_a_pridanie() {
-        let (mut r, p) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        let (mut r, p) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk, true);
         assert_eq!(p, vec![PrikazVlakna::Nacitaj]);
         assert!(r.kresli(&vzhlad()).is_none(), "čaká na vlákno");
         let v = r.sprava(zoznam(1, 0, 0, true));
@@ -1986,7 +2396,7 @@ mod skusky {
 
     #[test]
     fn relacia_sprava_prikazy_a_poskodeny() {
-        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk, true);
         r.sprava(zoznam(1, 0, 0, true));
         r.sprava(SpravaVlakna::Poskodeny);
         let v = r.kluc(Kluc::Ok);
@@ -2010,7 +2420,7 @@ mod skusky {
 
     #[test]
     fn relacia_prehlad_prudy_prehratie() {
-        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk, true);
         let v = r.sprava(zoznam(4, 1, 2, true));
         assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Prehlad(_)), "s katalógmi najprv prehľad");
         let ziadosti: Vec<ZiadostRiadku> = v
@@ -2111,7 +2521,7 @@ mod skusky {
 
     #[test]
     fn relacia_hladanie() {
-        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk, true);
         r.sprava(zoznam(1, 1, 1, true));
         r.kluc(Kluc::Hore);
         r.kluc(Kluc::Ok);
@@ -2347,7 +2757,7 @@ mod skusky {
 
     #[test]
     fn relacia_prehraj_s_pozretym() {
-        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk);
+        let (mut r, _) = RelaciaDoplnkov::nova(stupnica(), 1.0, Jazyk::Sk, true);
         r.sprava(zoznam(1, 1, 1, true));
         r.sprava(SpravaVlakna::Polozky {
             verzia: 1,
@@ -2379,6 +2789,409 @@ mod skusky {
         // krok ani správa v `Debug` titul neukážu
         let d = format!("{:?}", KrokDoplnkov::Prehraj(Box::new(u), Some(pz)));
         assert!(!d.contains("tt0133093"), "{d}");
+    }
+
+    // ------------------------------------------------------------------------------------- H53: ľavé menu
+
+    /// Karty riadku vlákna `r` (id a meno podľa riadku).
+    fn karty_riadku(r: usize, n: usize) -> Vec<KartaDoplnku> {
+        (0..n)
+            .map(|i| KartaDoplnku {
+                id: format!("r{r}-{i}"),
+                nazov: format!("Titul {r}.{i}"),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Relácia s prehľadom troch katalógov (riadky vlákna 0 a 2 filmy, 1 seriály), všetky riadky načítané.
+    fn relacia_s_menu(st: StupnicaTv, mierka: f32, rozbalene: bool) -> RelaciaDoplnkov {
+        let (mut r, _) = RelaciaDoplnkov::nova(st, mierka, Jazyk::Sk, rozbalene);
+        r.sprava(zoznam(1, 1, 3, true));
+        for riadok in 0..3 {
+            let ziadost = ZiadostRiadku { riadok, zaner: None, od: 0 };
+            r.sprava(SpravaVlakna::Polozky {
+                verzia: 1,
+                ziadost,
+                polozky: karty_riadku(riadok, 12),
+                koniec: true,
+            });
+        }
+        r
+    }
+
+    /// Texty nakreslené pri celom kreslení relácie (meranie kontrastu zapnuté len na toto kreslenie).
+    fn texty_obrazu(r: &mut RelaciaDoplnkov) -> Vec<orchidea_vzhlad::kreslic::Meranie> {
+        orchidea_vzhlad::kreslic::merat_kontrast(true);
+        let m = r.kresli(&vzhlad()).and_then(|k| k.merania).unwrap_or_default();
+        orchidea_vzhlad::kreslic::merat_kontrast(false);
+        m.into_iter().filter(|m| !m.ikona && !m.co.trim().is_empty()).collect()
+    }
+
+    fn katalogy_v_prikazoch(v: &VysledokDoplnkov) -> Vec<usize> {
+        v.prikazy
+            .iter()
+            .filter_map(|p| match p {
+                PrikazVlakna::Katalog { ziadost, .. } => Some(ziadost.riadok),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Menu sa kreslí naľavo (obsah za ním); ◀ na ľavom okraji obsahu ho zameria (len pás menu), ▲ ▼ v ňom, ▶
+    /// a Späť späť do obsahu; ◀ inde v obsahu je pohyb obsahu. Zoznam správy rovnako; zoznam prúdov menu nemá.
+    #[test]
+    fn h53_menu_kresli_a_ovladanie() {
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        let j = vzhlad().jazyk;
+        let texty = texty_obrazu(&mut r);
+        let sirka = r.menu.sirka();
+        let serialy = orchidea_tv::texty::text(j, "menu.serialy");
+        assert!(texty.iter().any(|t| t.co == serialy && t.x + t.w <= sirka), "menu s názvami vľavo");
+        let obsah: Vec<_> =
+            texty.iter().filter(|t| t.co.starts_with("K") || t.co.starts_with("Titul")).collect();
+        assert!(!obsah.is_empty());
+        assert!(obsah.iter().all(|t| t.x >= sirka - 0.5), "obsah za menu");
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Domov);
+        // ◀ v riadku (nie na okraji) = pohyb obsahu
+        r.kluc(Kluc::Vpravo);
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli) && !r.menu.v_menu());
+        // ◀ na prvej karte = menu (zameraná aktívna časť), krok „len menu“
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(matches!(v.krok, KrokDoplnkov::KresliMenu), "{:?}", v.krok);
+        assert!(r.menu.v_menu() && r.menu.zamerana() == Some(CastDoplnkov::Domov));
+        assert!(v.zaznam.iter().any(|z| z == "Doplnky: ľavé menu"));
+        // prvé zameranie: obsah pod pásom ešte nie je v pamäti – hostiteľ kreslí celé (a obsah pod pásom sa uloží)
+        assert!(r.kresli_menu(&vzhlad()).is_none());
+        r.kresli(&vzhlad());
+        let (pas, x0, y0) = r.kresli_menu(&vzhlad()).expect("pás menu");
+        assert_eq!((x0, y0, pas.vyska), (0, 0, 1080));
+        assert!(
+            pas.sirka < 1920 && pas.sirka as f32 >= sirka,
+            "len pás menu, nie celá obrazovka ({})",
+            pas.sirka
+        );
+        // ▼ v menu – len menu; ▶ späť do obsahu; znova ◀ a Späť – tiež do obsahu
+        let v = r.kluc(Kluc::Dole);
+        assert!(
+            matches!(v.krok, KrokDoplnkov::KresliMenu) && r.menu.zamerana() == Some(CastDoplnkov::Hladat)
+        );
+        assert!(v.prikazy.is_empty());
+        let v = r.kluc(Kluc::Vpravo);
+        assert!(matches!(v.krok, KrokDoplnkov::KresliMenu) && !r.menu.v_menu());
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        let v = r.kluc(Kluc::Spat);
+        assert!(matches!(v.krok, KrokDoplnkov::KresliMenu) && !r.menu.v_menu());
+        // Hľadať v hlavičke je tiež ľavý okraj
+        r.kluc(Kluc::Hore);
+        assert!(
+            matches!(&r.obrazovka, ObrazovkaDoplnkov::Prehlad(p) if p.zameranie() == ZameraniePrehladu::Hlavicka(0))
+        );
+        assert!(matches!(r.kluc(Kluc::Vlavo).krok, KrokDoplnkov::KresliMenu) && r.menu.v_menu());
+        r.kluc(Kluc::Vpravo);
+        // zoznam prúdov: bez menu, ◀ nič nezameria
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Prudy(_)));
+        r.kluc(Kluc::Vlavo);
+        assert!(!r.menu.v_menu());
+        assert!(r.kresli_menu(&vzhlad()).is_none(), "bez menu celé kreslenie");
+        let texty = texty_obrazu(&mut r);
+        assert!(!texty.iter().any(|t| t.co == serialy), "zoznam prúdov bez menu");
+        // Spravovať doplnky z menu → správa s menu; ◀ v zozname = menu; Späť zo správy → prehľad
+        r.kluc(Kluc::Spat);
+        r.kluc(Kluc::Hore);
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Koniec);
+        r.kluc(Kluc::Hore);
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Spravovat));
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli));
+        assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Sprava(_)) && !r.menu.v_menu());
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Spravovat);
+        let texty = texty_obrazu(&mut r);
+        assert!(texty.iter().any(|t| t.co == serialy), "správa s menu");
+        let pridat = orchidea_tv::texty::text(j, "doplnky.pridat");
+        assert!(texty.iter().any(|t| t.co == pridat && t.x >= r.menu.sirka() - 0.5), "zoznam správy za menu");
+        let v = r.kluc(Kluc::Vlavo);
+        assert!(matches!(v.krok, KrokDoplnkov::KresliMenu) && r.menu.v_menu());
+        r.kluc(Kluc::Spat);
+        // okno akcií doplnku v strede – bez menu; ◀ v ňom menu nezameria
+        r.kluc(Kluc::Ok);
+        assert!(!texty_obrazu(&mut r).iter().any(|t| t.co == serialy), "okno správy bez menu");
+        r.kluc(Kluc::Vlavo);
+        assert!(!r.menu.v_menu());
+        r.kluc(Kluc::Spat);
+        r.kluc(Kluc::Spat);
+        assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Prehlad(_)));
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Domov);
+        // Domov na ovládači aj v menu – Domov KLÍČA ako doteraz
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Hore);
+        assert!(matches!(r.kluc(Kluc::Domov).krok, KrokDoplnkov::Zavriet));
+    }
+
+    /// Filmy a Seriály: prehľad len s katalógmi toho typu – riadky prehľadu ↔ riadky vlákna (katalógy, plagáty,
+    /// prúdy), strany z pamäte bez siete; Späť a Domov späť na všetky katalógy, z nich Domov KLÍČA. Hľadať z menu.
+    #[test]
+    fn h53_filmy_serialy_a_hladat() {
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        // menu: Domov, Hľadať, Filmy, Seriály, Spravovať doplnky, prepínač
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Dole);
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Filmy));
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli) && !r.menu.v_menu());
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Filmy);
+        assert_eq!(r.mapa, [0, 2], "len filmy");
+        assert!(katalogy_v_prikazoch(&v).is_empty(), "strany z pamäte – bez siete: {:?}", v.prikazy);
+        assert!(
+            v.zaznam.iter().any(|z| z == "Doplnky: prehľad – Filmy (2 z 3 katalógov, z pamäte 2)"),
+            "{:?}",
+            v.zaznam
+        );
+        // druhý riadok prehľadu = riadok vlákna 2: prúdy titulu z neho s menom
+        r.kluc(Kluc::Dole);
+        let v = r.kluc(Kluc::Ok);
+        assert!(
+            matches!(&v.prikazy[..], [PrikazVlakna::Prudy { vysledky: false, riadok: 2, id, .. }] if id == "r2-0"),
+            "{:?}",
+            v.prikazy
+        );
+        assert_eq!(r.nadpis, "Titul 2.0");
+        // plagát riadku vlákna 2 ide do prehľadu (pod prúdmi), riadku 1 (seriály) nie
+        let plagat = |riadok: usize, id: &str| SpravaVlakna::Plagat {
+            verzia: 1,
+            vysledky: false,
+            riadok,
+            id: id.into(),
+            plagat: Plagat { body: vec![0; 4], w: 2, h: 2 },
+        };
+        r.sprava(plagat(2, "r2-0"));
+        r.sprava(plagat(1, "r1-0"));
+        assert_eq!(r.pod.as_ref().unwrap().pocet_plagatov(), 1);
+        r.kluc(Kluc::Spat);
+        // ďalšia strana seriálov (riadok vlákna 1) sa len zapamätá; ďalšia strana filmu ide do prehľadu
+        let dalsia = |riadok: usize| SpravaVlakna::Polozky {
+            verzia: 1,
+            ziadost: ZiadostRiadku { riadok, zaner: None, od: 12 },
+            polozky: karty_riadku(riadok + 10, 3),
+            koniec: true,
+        };
+        assert!(matches!(r.sprava(dalsia(1)).krok, KrokDoplnkov::Nic));
+        assert_eq!(r.strany[&1].0.len(), 15);
+        // Späť z Filmov → všetky katalógy (z pamäte), znova Späť → koniec
+        let v = r.kluc(Kluc::Spat);
+        assert_eq!(r.mapa, [0, 1, 2]);
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Domov);
+        assert!(katalogy_v_prikazoch(&v).is_empty(), "{:?}", v.prikazy);
+        // Seriály: riadok prehľadu 0 = riadok vlákna 1 (aj s ďalšou stranou z pamäte)
+        r.kluc(Kluc::Vlavo);
+        for _ in 0..3 {
+            r.kluc(Kluc::Dole);
+        }
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Serialy));
+        r.kluc(Kluc::Ok);
+        assert_eq!(r.mapa, [1]);
+        for _ in 0..14 {
+            r.kluc(Kluc::Vpravo);
+        }
+        assert!(matches!(&r.obrazovka, ObrazovkaDoplnkov::Prehlad(p)
+            if p.zameranie() == ZameraniePrehladu::Karta(0, Some("r11-2".into()))));
+        // chyba riadku filmu sa do prehľadu seriálov nedostane
+        let v = r.sprava(SpravaVlakna::ChybaRiadku {
+            verzia: 1,
+            ziadost: ZiadostRiadku { riadok: 0, zaner: None, od: 0 },
+        });
+        assert!(matches!(v.krok, KrokDoplnkov::Nic));
+        // Hľadať z menu → pole hľadania (aktívne Hľadať), text → príkaz vláknu
+        r.kluc(Kluc::Zaciatok);
+        r.kluc(Kluc::Vlavo);
+        assert!(r.menu.v_menu());
+        r.kluc(Kluc::Zaciatok);
+        r.kluc(Kluc::Dole);
+        assert_eq!(r.menu.zamerana(), Some(CastDoplnkov::Hladat));
+        r.kluc(Kluc::Ok);
+        assert!(r.pise_text() && !r.menu.v_menu());
+        assert_eq!(r.menu.aktivna(), CastDoplnkov::Hladat);
+        assert!(r.kresli_menu(&vzhlad()).is_none(), "pri písaní bez menu");
+        for z in "mat".chars() {
+            r.kluc(Kluc::Znak(z));
+        }
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.prikazy, vec![PrikazVlakna::Hladaj { verzia: 1, text: "mat".into() }]);
+        // výsledky: karta výsledkov sa neprečísluje
+        let riadok = RiadokKatalogu { nazov: "Top · D".into(), ..Default::default() };
+        r.sprava(SpravaVlakna::Vysledky { verzia: 1, riadky: vec![(riadok, karty(2))] });
+        let v = r.kluc(Kluc::Ok);
+        assert!(
+            matches!(&v.prikazy[..], [PrikazVlakna::Prudy { vysledky: true, riadok: 0, .. }]),
+            "{:?}",
+            v.prikazy
+        );
+        r.kluc(Kluc::Spat);
+        // Domov z menu pri výsledkoch → všetky katalógy; na nich Domov z menu → Domov KLÍČA
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Zaciatok);
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli));
+        assert_eq!((r.mapa.as_slice(), r.menu.aktivna()), (&[0, 1, 2][..], CastDoplnkov::Domov));
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Zaciatok);
+        let v = r.kluc(Kluc::Ok);
+        assert!(matches!(v.krok, KrokDoplnkov::Zavriet), "{:?}", v.krok);
+    }
+
+    /// Nový zoznam od vlákna (iná verzia) zahodí strany v pamäti – prehľad sa pýta riadky znova.
+    #[test]
+    fn h53_nova_verzia_bez_starych_stran() {
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        assert_eq!(r.strany.len(), 3);
+        r.kluc(Kluc::Vlavo);
+        r.kluc(Kluc::Koniec);
+        r.kluc(Kluc::Hore);
+        r.kluc(Kluc::Ok);
+        assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Sprava(_)));
+        r.sprava(zoznam(2, 1, 3, true));
+        assert!(r.strany.is_empty());
+        let v = r.kluc(Kluc::Spat);
+        assert!(!katalogy_v_prikazoch(&v).is_empty(), "{:?}", v.prikazy);
+        assert!(v.prikazy.iter().all(|p| !matches!(p, PrikazVlakna::Katalog { verzia: 1, .. })));
+    }
+
+    /// Prepínač ikony / názvy (posledná položka menu): menu zmení šírku, obsah sa posunie, celé prekreslenie
+    /// a voľba vláknu na uloženie; vlákno ju zapíše oddeleným zápisom (v skúške náhrada bez karty).
+    #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "dočasný priečinok")]
+    fn h53_prepinac_sirka_a_ulozenie() {
+        let mut r = relacia_s_menu(stupnica(), 1.0, true);
+        let s_nazvami = r.menu.sirka();
+        r.kluc(Kluc::Vlavo);
+        let v = r.kluc(Kluc::Koniec);
+        assert!(matches!(v.krok, KrokDoplnkov::KresliMenu) && r.menu.zamerana().is_none(), "prepínač");
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.prikazy.first(), Some(&PrikazVlakna::LaveMenu(false)), "{:?}", v.prikazy);
+        assert!(matches!(v.krok, KrokDoplnkov::Kresli));
+        assert!(r.menu.v_menu() && !r.menu.rozbalene());
+        let ikony = r.menu.sirka();
+        assert!(ikony + 40.0 < s_nazvami, "{ikony} < {s_nazvami}");
+        let texty = texty_obrazu(&mut r);
+        let obsah: Vec<_> = texty.iter().filter(|t| t.co.starts_with("Titul")).collect();
+        assert!(obsah.iter().all(|t| t.x >= ikony - 0.5));
+        assert!(obsah.iter().any(|t| t.x < s_nazvami - 0.5), "obsah sa posunul doľava");
+        // pri len ikonách bublina s menom zameranej položky – v páse menu
+        let (pas, _, _) = r.kresli_menu(&vzhlad()).unwrap();
+        assert!(pas.sirka < 1920 / 2, "{}", pas.sirka);
+        let v = r.kluc(Kluc::Ok);
+        assert_eq!(v.prikazy.first(), Some(&PrikazVlakna::LaveMenu(true)));
+        assert_eq!(r.menu.sirka(), s_nazvami);
+        // zápis vo vlákne: náhrada karty dostane voľbu; chyba zápisu do záznamu
+        let p = priecinok("menu");
+        let zapisane = Arc::new(Mutex::new(Vec::new()));
+        let z2 = Arc::clone(&zapisane);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = spusti_vlakno_s_menu(
+            Box::new(crate::doplnky::SuborDoplnkov::nove(p.clone())),
+            Box::new(|_| Err(crate::doplnky::BEZ_CASU)),
+            Box::new(move |m| {
+                let _ = tx.send(m);
+            }),
+            Box::new(move |b| {
+                z2.lock().unwrap().push(b);
+                if b { Err(std::io::Error::other("karta")) } else { Ok(()) }
+            }),
+        )
+        .unwrap();
+        t.send(PrikazVlakna::LaveMenu(false)).unwrap();
+        let (_, z) = po(&rx, |m| matches!(m, SpravaVlakna::Zaznam(_)));
+        assert_eq!(z, ["doplnky: ľavé menu – len ikony"]);
+        t.send(PrikazVlakna::LaveMenu(true)).unwrap();
+        let (_, z) = po(&rx, |m| matches!(m, SpravaVlakna::Zaznam(_)));
+        assert_eq!(z, ["doplnky: ľavé menu – ikony s názvami (na kartu sa neuložilo)"]);
+        assert_eq!(*zapisane.lock().unwrap(), [false, true]);
+        assert!(!p.0.exists(), "zbierka sa nezapisovala");
+    }
+
+    /// Pás menu z pamäte (podklad) je bod po bode rovnaký ako celé kreslenie – 720p, 1080p, 4K, všetky 4 veľkosti
+    /// písma, ikony aj názvy (pri málo miesta menu s názvami nad obsahom – celá obrazovka); prehľad aj správa.
+    #[test]
+    fn h53_pas_menu_ako_cele_kreslenie() {
+        use orchidea_vzhlad::miery::{MeraniaObrazovky, VelkostPisma};
+        let v = vzhlad();
+        for (rezim, mierka) in [("720p", 2.0 / 3.0), ("1080p", 1.0), ("4K", 2.0)] {
+            for vp in VelkostPisma::VSETKY {
+                let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp));
+                for rozbalene in [true, false] {
+                    let meno = format!("{rezim} {vp:?} názvy {rozbalene}");
+                    let mut r = relacia_s_menu(st, mierka, rozbalene);
+                    // správa len pri 1080p (prehľad pri všetkých)
+                    let obrazovky: &[bool] = if mierka == 1.0 { &[false, true] } else { &[false] };
+                    for &sprava in obrazovky {
+                        if sprava {
+                            r.kluc(Kluc::Vlavo);
+                            r.kluc(Kluc::Koniec);
+                            r.kluc(Kluc::Hore);
+                            r.kluc(Kluc::Ok);
+                            assert!(matches!(r.obrazovka, ObrazovkaDoplnkov::Sprava(_)), "{meno}");
+                        }
+                        let k = r.kresli(&v).unwrap();
+                        let (sirka, vyska) = (k.p.sirka, k.p.vyska);
+                        let ocakavane =
+                            ((1920.0 * mierka).round() as usize, (1080.0 * mierka).round() as usize);
+                        assert_eq!((sirka, vyska), ocakavane, "{meno}");
+                        // obraz na TV ako v hostiteľovi: pás menu, ak ho relácia dá, inak celá obrazovka
+                        let mut tv = k.p.body;
+                        let na_tv = |r: &mut RelaciaDoplnkov, tv: &mut Vec<u32>| match (
+                            r.menu.oblast().w < 1920.0,
+                            r.kresli_menu(&v),
+                        ) {
+                            (uzky, Some((pas, x0, y0))) => {
+                                if uzky {
+                                    assert!(pas.sirka < sirka, "{meno}: pás {} z {sirka}", pas.sirka);
+                                }
+                                for y in 0..pas.vyska {
+                                    let z = (y0 + y) * sirka + x0;
+                                    tv[z..z + pas.sirka]
+                                        .copy_from_slice(&pas.body[y * pas.sirka..(y + 1) * pas.sirka]);
+                                }
+                                true
+                            }
+                            (_, None) => {
+                                *tv = r.kresli(&v).unwrap().p.body;
+                                false
+                            }
+                        };
+                        // do menu, ▼ ▲ (prehľad: Domov ↔ Hľadať, správa: Spravovať ↔ prepínač), späť do obsahu –
+                        // po každom kroku porovnanie s celým kreslením
+                        let klucy = [Kluc::Vlavo, Kluc::Dole, Kluc::Hore, Kluc::Vpravo];
+                        for kl in klucy {
+                            let krok = r.kluc(kl).krok;
+                            assert!(matches!(krok, KrokDoplnkov::KresliMenu), "{meno} {kl:?}: {krok:?}");
+                            let pas = na_tv(&mut r, &mut tv);
+                            assert!(
+                                pas || kl == Kluc::Vlavo,
+                                "{meno} {kl:?}: celé kreslenie len pri zameraní"
+                            );
+                            let cele = r.kresli(&v).unwrap().p.body;
+                            let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                            assert_eq!(rozdiel, 0, "{meno} {kl:?}: {rozdiel} bodov iných ako celé kreslenie");
+                        }
+                        // ten istý pohyb bez celého kreslenia medzi krokmi (ako na TV) – porovnanie na konci
+                        tv = r.kresli(&v).unwrap().p.body;
+                        for kl in klucy {
+                            r.kluc(kl);
+                            na_tv(&mut r, &mut tv);
+                        }
+                        let cele = r.kresli(&v).unwrap().p.body;
+                        let rozdiel = tv.iter().zip(cele.iter()).filter(|(a, b)| a != b).count();
+                        assert_eq!(rozdiel, 0, "{meno}: bez celého kreslenia {rozdiel} bodov iných");
+                    }
+                }
+            }
+        }
     }
 
     fn vzhlad() -> orchidea_tv::kreslenie::Vzhlad<'static> {
