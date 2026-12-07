@@ -99,6 +99,8 @@ pub(super) fn ocisti(t: &str) -> String {
 /// Zoznam prúdov.
 #[derive(Debug, Clone)]
 pub struct ZoznamPrudov {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`ZoznamPrudov::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     /// nadpis: film alebo „seriál · S1 · D3 · názov“
     nadpis: String,
@@ -110,9 +112,16 @@ pub struct ZoznamPrudov {
 }
 
 impl ZoznamPrudov {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nová obrazovka; prúdy prídu postupne (`Dalsie`), `Hotovo` = všetky doplnky odpovedali.
     pub fn novy(st: StupnicaTv, nadpis: &str) -> ZoznamPrudov {
         ZoznamPrudov {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             nadpis: ocisti(nadpis),
             prudy: Vec::new(),
@@ -171,6 +180,7 @@ impl ZoznamPrudov {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostPrudov) -> OdozvaPrudov {
+        self.verzia = crate::domov::nova_verzia();
         let nic = OdozvaPrudov::default();
         match u {
             UdalostPrudov::Dalsie(v) => {

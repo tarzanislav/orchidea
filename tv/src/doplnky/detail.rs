@@ -88,6 +88,11 @@ pub struct DetailDoplnku {
 }
 
 impl DetailDoplnku {
+    /// H62: verzia obrazu (detail doplnku kreslí detail VOD – jeho verzia).
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.d.verzia_obrazu()
+    }
+
     /// Nový detail; seriál je zameraný na prvom diele prvej série, film na tlačidle Prehrať.
     pub fn novy(st: StupnicaTv, u: UdajeDetailuDoplnku) -> DetailDoplnku {
         let zoznam = |v: &[String]| {

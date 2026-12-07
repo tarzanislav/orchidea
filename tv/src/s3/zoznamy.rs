@@ -116,6 +116,8 @@ struct Rozlozenie {
 /// Obrazovka Moje zoznamy.
 #[derive(Debug, Clone)]
 pub struct ZoznamyS3 {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`ZoznamyS3::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     zoznamy: Option<Vec<ZoznamTitulov>>,
     chyba: bool,
@@ -154,9 +156,16 @@ fn text_poctu(j: Jazyk, n: u32) -> String {
 }
 
 impl ZoznamyS3 {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nová obrazovka – zoznamy sa načítavajú (pošle ich hostiteľ).
     pub fn nova(st: StupnicaTv) -> ZoznamyS3 {
         ZoznamyS3 {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             zoznamy: None,
             chyba: false,
@@ -174,6 +183,7 @@ impl ZoznamyS3 {
     /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
     /// či sa stav zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
@@ -181,6 +191,7 @@ impl ZoznamyS3 {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.verzia = crate::domov::nova_verzia();
         self.lavy = x.max(TV_OKRAJ_X);
         self.roz = Self::rozloz(&self.stupnica, self.lavy);
         self.prvy_rad = self.prvy_rad.min(self.radov().saturating_sub(1));
@@ -360,6 +371,7 @@ impl ZoznamyS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostZoznamov) -> OdozvaZoznamov {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         match u {
             UdalostZoznamov::Zoznamy(v) => {

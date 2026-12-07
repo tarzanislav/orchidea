@@ -182,6 +182,8 @@ struct KlucPozadia {
 /// Detail položky servera S3 – stav a rozloženie.
 #[derive(Debug, Clone)]
 pub struct DetailS3 {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`DetailS3::verzia_obrazu`])
+    verzia: u64,
     detail: Box<DetailPolozky>,
     stupnica: StupnicaTv,
     roz: Rozlozenie,
@@ -474,8 +476,15 @@ enum StopaOkna {
 }
 
 impl DetailS3 {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     pub fn novy(detail: DetailPolozky, st: StupnicaTv) -> DetailS3 {
         let mut d = DetailS3 {
+            verzia: crate::domov::nova_verzia(),
             detail: Box::new(detail),
             stupnica: st,
             roz: Rozlozenie::default(),
@@ -1320,6 +1329,7 @@ impl DetailS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostDetailuS3) -> AkciaS3 {
+        self.verzia = crate::domov::nova_verzia();
         match u {
             UdalostDetailuS3::Udaje(d) => {
                 if *d == *self.detail {
@@ -1801,11 +1811,13 @@ impl DetailS3 {
     /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
     /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
     pub fn zabudni_ziadosti(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.ziadane.clear();
     }
 
     /// Obrázky, ktoré ešte chýbajú (pozadie, plagát, zábery viditeľných dielov, fotky hercov); každý raz.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
+        self.verzia = crate::domov::nova_verzia();
         let mut v = Vec::new();
         let s = &self.detail.suhrn;
         let o = &s.obrazky;
@@ -1861,6 +1873,7 @@ impl DetailS3 {
 
     /// Deti, ktoré treba načítať (`GET /items/{id}/children`): sezóny seriálu, potom diely vybranej sezóny; každé raz.
     pub fn potrebne_deti(&mut self) -> Vec<String> {
+        self.verzia = crate::domov::nova_verzia();
         if !self.je_serial() {
             return Vec::new();
         }

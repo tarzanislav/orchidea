@@ -169,6 +169,8 @@ fn bez_riadiacich(t: &str) -> String {
 /// Správa doplnkov.
 #[derive(Clone)]
 pub struct SpravaDoplnkov {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`SpravaDoplnkov::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     doplnky: Vec<DoplnokZoznamu>,
     stav: Stav,
@@ -192,10 +194,17 @@ impl std::fmt::Debug for SpravaDoplnkov {
 }
 
 impl SpravaDoplnkov {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nová obrazovka so zoznamom od hostiteľa (zameraný prvý doplnok, inak Pridať doplnok).
     pub fn nova(st: StupnicaTv, doplnky: Vec<DoplnokZoznamu>) -> SpravaDoplnkov {
         let riadok = usize::from(!doplnky.is_empty());
         SpravaDoplnkov {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             doplnky: Self::ocisti(doplnky),
             stav: Stav::Zoznam,
@@ -314,6 +323,7 @@ impl SpravaDoplnkov {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostDoplnkov) -> OdozvaDoplnkov {
+        self.verzia = crate::domov::nova_verzia();
         let nic = OdozvaDoplnkov::default();
         match u {
             UdalostDoplnkov::Zoznam(v) => {
@@ -625,6 +635,7 @@ impl SpravaDoplnkov {
     /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
     /// či sa stav zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
@@ -632,6 +643,7 @@ impl SpravaDoplnkov {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.verzia = crate::domov::nova_verzia();
         self.lavy = x.max(TV_OKRAJ_X);
     }
 

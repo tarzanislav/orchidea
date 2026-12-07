@@ -125,6 +125,8 @@ struct Mriezka {
 /// Živá TV – ľavé menu, kategórie, mriežka staníc.
 #[derive(Debug, Clone)]
 pub struct ZivaTv {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`ZivaTv::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     u: UdajeStanic,
     oblubene: Vec<usize>,
@@ -151,6 +153,12 @@ pub struct ZivaTv {
 }
 
 impl ZivaTv {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nová obrazovka: aktívne Obľúbené (ak nejaké sú), inak Všetky; zameraná posledná pozeraná stanica.
     pub fn nova(st: StupnicaTv, u: UdajeStanic) -> ZivaTv {
         let n = u.stanice.len();
@@ -167,6 +175,7 @@ impl ZivaTv {
         let stlpec =
             StlpecKategorii::novy(st, menu.sirka(), StlpecKategorii::odporucana_sirka(&st), "", Vec::new());
         let mut z = ZivaTv {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             oblubene,
             historia,
@@ -369,6 +378,7 @@ impl ZivaTv {
 
     /// Stanice, ktorým treba program (viditeľné bez programu alebo s reláciou, ktorá skončila) – každá raz.
     pub fn potrebny_program(&mut self) -> Vec<usize> {
+        self.verzia = crate::domov::nova_verzia();
         let v: Vec<usize> = self
             .viditelne()
             .into_iter()
@@ -386,6 +396,7 @@ impl ZivaTv {
 
     /// Stanice s logom, ktoré treba (viditeľné, ešte nie sú) – každá raz.
     pub fn potrebne_loga(&mut self) -> Vec<usize> {
+        self.verzia = crate::domov::nova_verzia();
         let v: Vec<usize> = self
             .viditelne()
             .into_iter()
@@ -400,6 +411,7 @@ impl ZivaTv {
     /// H45 (A): zabudne, ktoré logá si už vypýtala – ďalšie [`potrebne_loga`](Self::potrebne_loga) vráti všetky
     /// chýbajúce viditeľné v poradí obrazovky (služba plagátov KLÍČA dostane celý zoznam s prioritou).
     pub fn zabudni_ziadosti_log(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.vyziadane_loga.clear();
     }
 
@@ -491,6 +503,7 @@ impl ZivaTv {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostStanic) -> OdozvaStanic {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         let nic = OdozvaStanic::default();
         match u {
@@ -771,6 +784,7 @@ impl ZivaTv {
 
     /// Myš (H39): menu, stĺpec a karty staníc – kurzor zameria, klik = OK, koliesko posunie.
     pub fn mys(&mut self, m: Mys) -> OdozvaStanic {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         if self.hladanie.is_some() {
             return OdozvaStanic::default();

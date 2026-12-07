@@ -180,6 +180,8 @@ type Nacitane = Result<Vec<PolozkaVod>, ()>;
 /// Knižnica filmov a seriálov IPTV.
 #[derive(Debug, Clone)]
 pub struct KniznicaVod {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`KniznicaVod::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     roz: Rozlozenie,
     u: UdajeVod,
@@ -207,9 +209,16 @@ pub struct KniznicaVod {
 }
 
 impl KniznicaVod {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nová knižnica na záložke `druh`, kategória Všetky, zameraná prvá karta.
     pub fn nova(st: StupnicaTv, u: UdajeVod, druh: DruhVod) -> KniznicaVod {
         KniznicaVod {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             roz: rozloz(&st),
             u,
@@ -317,6 +326,7 @@ impl KniznicaVod {
 
     /// Položky, ktoré treba načítať (aktívna kategória) – každá raz.
     pub fn potrebne_polozky(&mut self) -> Option<ZiadostVod> {
+        self.verzia = crate::domov::nova_verzia();
         let z = self.ziadost(self.aktivna_kategoria())?;
         if self.nacitane.contains_key(&z) || self.ziadane.contains(&z) {
             return None;
@@ -347,6 +357,7 @@ impl KniznicaVod {
     /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
     /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
     pub fn zabudni_ziadosti(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.ziadane_plagaty.clear();
     }
 
@@ -372,6 +383,7 @@ impl KniznicaVod {
 
     /// Plagáty viditeľných kariet, ktoré ešte nie sú – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(DruhVod, u64)> {
+        self.verzia = crate::domov::nova_verzia();
         let Some(p) = self.polozky() else { return Vec::new() };
         let v: Vec<(DruhVod, u64)> = p[self.viditelne_indexy()]
             .iter()
@@ -515,6 +527,7 @@ impl KniznicaVod {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostVod) -> OdozvaVod {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         let nic = OdozvaVod::default();
         match u {

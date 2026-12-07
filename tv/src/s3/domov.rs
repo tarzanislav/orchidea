@@ -69,6 +69,8 @@ struct Rad {
 /// Domov servera S3 – stav a rozloženie.
 #[derive(Debug, Clone)]
 pub struct DomovS3 {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`DomovS3::verzia_obrazu`])
+    verzia: u64,
     domov: Domov,
     stupnica: StupnicaTv,
     rady: Vec<Rad>,
@@ -99,8 +101,15 @@ fn medzera(st: &StupnicaTv) -> f32 {
 }
 
 impl DomovS3 {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     pub fn novy(domov: Domov, st: StupnicaTv) -> DomovS3 {
         let mut d = DomovS3 {
+            verzia: crate::domov::nova_verzia(),
             domov,
             stupnica: st,
             rady: Vec::new(),
@@ -136,6 +145,7 @@ impl DomovS3 {
     /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
     /// či sa stav zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
@@ -143,6 +153,7 @@ impl DomovS3 {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.verzia = crate::domov::nova_verzia();
         self.lavy = x.max(TV_OKRAJ_X);
         let id = self.zamerana().map(str::to_string);
         self.rozloz(id);
@@ -369,6 +380,7 @@ impl DomovS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostDomovaS3) -> AkciaS3 {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         match u {
             UdalostDomovaS3::Udaje(d) => {
@@ -510,6 +522,7 @@ impl DomovS3 {
     /// Obrázky, ktoré ešte chýbajú: karty na obrazovke a dve za okrajom riadku; každý sa pýta raz. `sirka` je
     /// v bodoch – hostiteľ ju vynásobí mierkou obrazovky.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
+        self.verzia = crate::domov::nova_verzia();
         let mut v = Vec::new();
         for ri in 0..self.rady.len() {
             let pas = self.pas(ri);
@@ -546,6 +559,7 @@ impl DomovS3 {
     /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
     /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
     pub fn zabudni_ziadosti(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.ziadane.clear();
     }
 

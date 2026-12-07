@@ -127,6 +127,8 @@ pub(crate) enum Udaj {
 /// Detail filmu alebo seriálu IPTV.
 #[derive(Debug, Clone)]
 pub struct DetailVod {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`DetailVod::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     roz: Rozlozenie,
     u: UdajeDetailuVod,
@@ -143,10 +145,17 @@ pub struct DetailVod {
 }
 
 impl DetailVod {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Nový detail; seriál je zameraný na prvom diele prvej sezóny, film na tlačidle Prehrať.
     pub fn novy(st: StupnicaTv, u: UdajeDetailuVod) -> DetailVod {
         let serial = !u.sezony.is_empty();
         DetailVod {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             roz: rozloz(&st, serial),
             u,
@@ -197,6 +206,7 @@ impl DetailVod {
     }
 
     pub fn potrebny_plagat(&mut self) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         if !self.u.plagat || self.plagat.is_some() || self.plagat_ziadany || self.roz.plagat.is_none() {
             return false;
         }
@@ -236,6 +246,7 @@ impl DetailVod {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostDetailuVod) -> OdozvaDetailuVod {
+        self.verzia = crate::domov::nova_verzia();
         let nic = OdozvaDetailuVod::default();
         match u {
             UdalostDetailuVod::Plagat(p) => {

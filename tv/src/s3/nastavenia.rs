@@ -140,6 +140,8 @@ pub enum OknoNastaveni {
 /// Obrazovka nastavení.
 #[derive(Debug, Clone)]
 pub struct NastaveniaS3 {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`NastaveniaS3::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     udaje: UdajeNastaveni,
     prvky: Vec<Prvok>,
@@ -150,8 +152,15 @@ pub struct NastaveniaS3 {
 }
 
 impl NastaveniaS3 {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     pub fn nove(st: StupnicaTv, u: UdajeNastaveni) -> NastaveniaS3 {
         let mut n = NastaveniaS3 {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             udaje: u,
             prvky: Vec::new(),
@@ -324,6 +333,7 @@ impl NastaveniaS3 {
     // ------------------------------------------------------------------------------------------ udalosti
 
     pub fn udalost(&mut self, u: UdalostNastaveni) -> OdozvaNastaveni {
+        self.verzia = crate::domov::nova_verzia();
         match u {
             UdalostNastaveni::Udaje(u) => {
                 let predtym = self.zameranie();

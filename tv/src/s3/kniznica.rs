@@ -152,6 +152,8 @@ struct Rozlozenie {
 /// Knižnica servera S3.
 #[derive(Debug, Clone)]
 pub struct KniznicaS3 {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`KniznicaS3::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     zalozka: Zalozka,
     /// ľavý okraj obsahu (za ľavým menu – `nastav_lavy_okraj`)
@@ -215,9 +217,16 @@ pub(crate) fn medzera(st: &StupnicaTv) -> f32 {
 const KARTA_PLAGATU: f32 = 130.0;
 
 impl KniznicaS3 {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Knižnica na záložke `zalozka` (Filmy alebo Seriály z Domova TV, Hľadať z tlačidla hľadania).
     pub fn nova(st: StupnicaTv, zalozka: Zalozka) -> KniznicaS3 {
         let mut k = KniznicaS3 {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             zalozka,
             lavy: TV_OKRAJ_X,
@@ -275,6 +284,7 @@ impl KniznicaS3 {
     /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
     /// či sa stav zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
@@ -282,6 +292,7 @@ impl KniznicaS3 {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.verzia = crate::domov::nova_verzia();
         self.lavy = x.max(TV_OKRAJ_X);
         self.rozloz();
         if let ZonaKniznice::Mriezka(i) = self.zona {
@@ -505,6 +516,7 @@ impl KniznicaS3 {
     /// Žiadosť pre server (`Klient::polozky`), ak treba prvú alebo ďalšiu stranu; každá sa vráti raz. Pri hľadaní
     /// ju hostiteľ pošle, keď sa písanie na chvíľu zastaví (staršiu nahradí novšia).
     pub fn potrebna_strana(&mut self) -> Option<FilterPoloziek> {
+        self.verzia = crate::domov::nova_verzia();
         if self.pripravena.is_none() && self.caka.is_none() && !self.koniec && !self.chyba {
             // ďalšia strana, keď je zameranie v posledných dvoch radoch načítaných
             let posledny = self.polozky.len().saturating_sub(1) / self.roz.stlpcov;
@@ -524,6 +536,7 @@ impl KniznicaS3 {
 
     /// Obrázky, ktoré ešte chýbajú: karty na obrazovke a rad pod nimi; každý sa pýta raz. `sirka` je v bodoch.
     pub fn potrebne_obrazky(&mut self) -> Vec<ZiadostObrazka> {
+        self.verzia = crate::domov::nova_verzia();
         let n = self.roz.stlpcov;
         let od = self.prvy_rad * n;
         let po = ((self.prvy_rad + self.radov_na_obrazovke() + 1) * n).min(self.polozky.len());
@@ -546,6 +559,7 @@ impl KniznicaS3 {
     /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
     /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
     pub fn zabudni_ziadosti(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.ziadane.clear();
     }
 
@@ -579,6 +593,7 @@ impl KniznicaS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostKniznice) -> AkciaS3 {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         match u {
             UdalostKniznice::Strana(f, s) => {

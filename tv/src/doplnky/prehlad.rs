@@ -195,6 +195,8 @@ const POLE_HLADANIA: Pole = Pole {
 /// Prehľad katalógov doplnkov.
 #[derive(Debug, Clone)]
 pub struct PrehladDoplnkov {
+    /// H62: verzia obrazu – nová pri každej zmene, ktorá môže zmeniť obraz ([`PrehladDoplnkov::verzia_obrazu`])
+    verzia: u64,
     stupnica: StupnicaTv,
     katalogy: Vec<Riadok>,
     vysledky: Option<(String, Vec<Riadok>)>,
@@ -216,6 +218,12 @@ pub struct PrehladDoplnkov {
 }
 
 impl PrehladDoplnkov {
+    /// H62 (A 7488953200): verzia obrazu – mení sa pri každej udalosti a nastavení, ktoré môžu zmeniť obraz.
+    /// Hostiteľ si pri odchode do zásobníka uloží obraz s verziou; pri návrate s rovnakou verziou ho len prenesie.
+    pub fn verzia_obrazu(&self) -> u64 {
+        self.verzia
+    }
+
     /// Hľadať a Spravovať doplnky sú v ľavom menu – hlavička bez tlačidiel ([`Self::nastav_tlacidla_hlavicky`]).
     fn s_menu(&self) -> bool {
         !self.tlacidla_hlavicky
@@ -224,6 +232,7 @@ impl PrehladDoplnkov {
     /// Tlačidlá Hľadať · Spravovať doplnky v hlavičke (predvolene áno). Hostiteľ s ľavým menu ich vypne – v menu
     /// sú tie isté položky (žiadosť A 7. 12., H53); hľadanie potom otvorí [`Self::otvor_hladanie`].
     pub fn nastav_tlacidla_hlavicky(&mut self, ano: bool) {
+        self.verzia = crate::domov::nova_verzia();
         self.tlacidla_hlavicky = ano;
         if !ano && matches!(self.zona, Zona::Hlavicka(_)) && !self.riadky().is_empty() {
             self.zona = Zona::Riadky;
@@ -234,6 +243,7 @@ impl PrehladDoplnkov {
     /// Otvorí hľadanie (položka Hľadať v ľavom menu – žiadosť A 7. 12., H53); zameranie v obsahu ostane, takže po
     /// zrušení je obrazovka ako predtým.
     pub fn otvor_hladanie(&mut self) -> OdozvaPrehladu {
+        self.verzia = crate::domov::nova_verzia();
         self.hladanie = Some(Box::new(ZadanieTextu::nove(self.stupnica, POLE_HLADANIA, None)));
         OdozvaPrehladu { prikaz: None, prekresli: Self::cela() }
     }
@@ -242,6 +252,7 @@ impl PrehladDoplnkov {
     /// a akcentovej plochy zamerania (na obrazovke je len jedno zameranie, v menu – žiadosť A 7. 12., H53). Vracia,
     /// či sa stav zmenil (vtedy prekresliť celý obsah).
     pub fn nastav_aktivny(&mut self, aktivny: bool) -> bool {
+        self.verzia = crate::domov::nova_verzia();
         let zmena = self.aktivny != aktivny;
         self.aktivny = aktivny;
         zmena
@@ -249,6 +260,7 @@ impl PrehladDoplnkov {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        self.verzia = crate::domov::nova_verzia();
         self.lavy = x.max(TV_OKRAJ_X);
         self.posun();
     }
@@ -267,6 +279,7 @@ impl PrehladDoplnkov {
             .collect();
         let zona = if katalogy.is_empty() { Zona::Hlavicka(0) } else { Zona::Riadky };
         PrehladDoplnkov {
+            verzia: crate::domov::nova_verzia(),
             stupnica: st,
             katalogy,
             vysledky: None,
@@ -422,6 +435,7 @@ impl PrehladDoplnkov {
 
     /// Riadky katalógov, ktoré treba načítať (viditeľné, prvá strana alebo ďalšia pri konci) – každý raz.
     pub fn potrebne_riadky(&mut self) -> Vec<ZiadostRiadku> {
+        self.verzia = crate::domov::nova_verzia();
         if self.vysledky.is_some() {
             return Vec::new();
         }
@@ -448,11 +462,13 @@ impl PrehladDoplnkov {
     /// (a najbližšie) v poradí obrazovky; hostiteľ (služba plagátov KLÍČA) tak dostane celý zoznam s prioritou
     /// a zruší, čo už nie je potrebné. Obrázky, ktoré už má, ostanú.
     pub fn zabudni_ziadosti(&mut self) {
+        self.verzia = crate::domov::nova_verzia();
         self.ziadane_plagaty.clear();
     }
 
     /// Plagáty viditeľných kariet – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(bool, usize, String)> {
+        self.verzia = crate::domov::nova_verzia();
         let vys = self.vysledky.is_some();
         let mut v = Vec::new();
         for i in self.riadky_s_naznakom() {
@@ -475,6 +491,7 @@ impl PrehladDoplnkov {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostPrehladu) -> OdozvaPrehladu {
+        self.verzia = crate::domov::nova_verzia();
         self.casti.clear();
         let nic = OdozvaPrehladu::default();
         match u {

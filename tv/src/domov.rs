@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// H36: počítadlo verzií obsahu Domova (údaje, stupnica) – kreslenie podľa nej vie, kedy uložené kusy obrazu neplatia.
 static VERZIE: AtomicU64 = AtomicU64::new(1);
 
-fn nova_verzia() -> u64 {
+pub(crate) fn nova_verzia() -> u64 {
     VERZIE.fetch_add(1, Ordering::Relaxed)
 }
 
