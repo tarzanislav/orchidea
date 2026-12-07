@@ -901,6 +901,7 @@ fn main() {
             rezim(1280, 720, 60000, false),
         ],
         rezim: 1,
+        ostrost_4k: Some(orchidea_tv::nastavenia::OstrostRozhrania::Usporna),
         televizor: Some("Televízor v obývačke".into()),
         vystupy_zvuku: vec![
             VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() },

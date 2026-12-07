@@ -403,6 +403,40 @@ impl Kreslenie {
     }
 }
 
+/// H49 (7. 12. 2026): obdĺžniky hlavnej roviny – snímka `buffer` (šírka, výška) celá na celý režim `rezim`:
+/// `SRC_X, SRC_Y, SRC_W, SRC_H` (pevná čiarka 16.16, ako ich chce KMS) a `CRTC_X, CRTC_Y, CRTC_W, CRTC_H` (body
+/// režimu). Menšia snímka ako režim = zväčšenie obvodom obrazu (napr. rozhranie 1920 × 1080 na 3840 × 2160).
+pub fn obdlznik_roviny(buffer: (u32, u32), rezim: (u32, u32)) -> ([u64; 4], [u64; 4]) {
+    ([0, 0, (buffer.0 as u64) << 16, (buffer.1 as u64) << 16], [0, 0, rezim.0 as u64, rezim.1 as u64])
+}
+
+/// H49: dovolí ovládač jadra zväčšiť hlavnú rovinu zo `src` na `dst` (body)? Podľa kódu jadra Linux (verejný,
+/// `drm_atomic_helper_check_plane_state` v kontrole roviny):
+/// - **meson-drm** (Amlogic, `drivers/gpu/drm/meson/meson_plane.c`, `meson_plane_atomic_check`): najmenšia mierka
+///   `FRAC_16_16(1, 5)`, najväčšia `DRM_PLANE_NO_SCALING` – rovina OSD1 sa smie **zväčšiť najviac 5×** v každom
+///   smere, zmenšiť nie (zväčšuje zväčšovač OSD – `osd_sc_*` v `meson_plane_atomic_update`);
+/// - **vc4-drm** (Raspberry Pi, `drivers/gpu/drm/vc4/vc4_plane.c`, `vc4_plane_atomic_check`): mierka `1` až
+///   `INT_MAX` – zväčšenie aj zmenšenie (zväčšovač HVS na každej rovine).
+///
+/// `None` = ovládač neznámy (rozhodne skúška nanečisto – TEST_ONLY). Rovnaká veľkosť je vždy v poriadku.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn zvacsenie_roviny(ovladac: &str, src: (u32, u32), dst: (u32, u32)) -> Option<bool> {
+    if src == dst {
+        return Some(true);
+    }
+    if src.0 == 0 || src.1 == 0 {
+        return Some(false);
+    }
+    match ovladac {
+        "meson-drm" => {
+            let os = |s: u32, d: u32| d >= s && d as u64 <= 5 * s as u64;
+            Some(os(src.0, dst.0) && os(src.1, dst.1))
+        }
+        "vc4-drm" => Some(true),
+        _ => None,
+    }
+}
+
 struct Buffer {
     rukovat: u32,
     snimka: u32,
@@ -790,18 +824,19 @@ impl Kms {
     /// Hlavná rovina so snímkou (id, šírka, výška) roztiahnutou na celý režim.
     fn rovina_z(&self, (snimka, sirka, vyska): (u32, u32, u32), r: &ModeInfo) -> Vec<(u32, u64)> {
         let i = &self.ids;
-        vec![
-            (i.fb_id, snimka as u64),
-            (i.crtc_id, self.crtc as u64),
-            (i.src[0], 0),
-            (i.src[1], 0),
-            (i.src[2], (sirka as u64) << 16),
-            (i.src[3], (vyska as u64) << 16),
-            (i.dst[0], 0),
-            (i.dst[1], 0),
-            (i.dst[2], r.hdisplay as u64),
-            (i.dst[3], r.vdisplay as u64),
-        ]
+        let (src, dst) = obdlznik_roviny((sirka, vyska), (r.hdisplay as u32, r.vdisplay as u32));
+        let mut v = vec![(i.fb_id, snimka as u64), (i.crtc_id, self.crtc as u64)];
+        v.extend(i.src.iter().copied().zip(src));
+        v.extend(i.dst.iter().copied().zip(dst));
+        v
+    }
+
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    /// H49: meno ovládača karty (`/sys/class/drm/cardN/device/driver` – `meson-drm`, `vc4-drm`); `None` = neznáme.
+    pub fn ovladac(&self) -> Option<String> {
+        let karta = self.cesta.rsplit('/').next().filter(|k| k.starts_with("card"))?;
+        let c = fs::read_link(format!("/sys/class/drm/{karta}/device/driver")).ok()?;
+        c.file_name().map(|m| m.to_string_lossy().into_owned())
     }
 
     /// Nastaví režim a kreslenie (nový buffer; starý sa zruší až po úspešnej zmene). Obraz sa zapne.
@@ -1903,6 +1938,51 @@ impl Kms {
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    #[test]
+    fn h49_rovina_so_zvacsenim_a_ovladace() {
+        // Úsporná pri 4K: snímka 1920 × 1080 → celý režim 3840 × 2160 (SRC v 16.16, CRTC v bodoch)
+        assert_eq!(
+            obdlznik_roviny((1920, 1080), (3840, 2160)),
+            ([0, 0, 1920 << 16, 1080 << 16], [0, 0, 3840, 2160])
+        );
+        // Ostrá: bez zväčšenia
+        assert_eq!(obdlznik_roviny((3840, 2160), (3840, 2160)).0[2], 3840 << 16);
+        // meson-drm: zväčšenie najviac 5×, zmenšenie nie (meson_plane_atomic_check)
+        assert_eq!(zvacsenie_roviny("meson-drm", (1920, 1080), (3840, 2160)), Some(true));
+        assert_eq!(zvacsenie_roviny("meson-drm", (768, 432), (3840, 2160)), Some(true), "presne 5×");
+        assert_eq!(zvacsenie_roviny("meson-drm", (640, 360), (3840, 2160)), Some(false), "6×");
+        assert_eq!(zvacsenie_roviny("meson-drm", (3840, 2160), (1920, 1080)), Some(false), "zmenšenie");
+        // vc4-drm: zväčšenie aj zmenšenie (vc4_plane_atomic_check, mierka 1 až INT_MAX)
+        assert_eq!(zvacsenie_roviny("vc4-drm", (1920, 1080), (3840, 2160)), Some(true));
+        assert_eq!(zvacsenie_roviny("vc4-drm", (3840, 2160), (1920, 1080)), Some(true));
+        // neznámy ovládač – rozhodne skúška nanečisto; rovnaká veľkosť vždy
+        assert_eq!(zvacsenie_roviny("sun4i-drm", (1920, 1080), (3840, 2160)), None);
+        assert_eq!(zvacsenie_roviny("sun4i-drm", (3840, 2160), (3840, 2160)), Some(true));
+        assert_eq!(zvacsenie_roviny("vc4-drm", (0, 1080), (3840, 2160)), Some(false));
+    }
+
+    /// H49: video pri 4K režime Domova – prehrávač si režim vyberie sám (`rezim_pre_video`, nikdy 4K) a cieľ
+    /// obdĺžnika videa (`ciel=` v riadku FILM) počíta z nastaveného režimu; aj v 4K by sedel na celý obraz.
+    #[test]
+    fn h49_ciel_videa_pri_4k() {
+        let r = |sirka, vyska, obnova: f64, takt_khz| Rezim {
+            sirka,
+            vyska,
+            obnova,
+            takt_khz,
+            prekladany: false,
+            preferovany: false,
+        };
+        let rezimy =
+            [r(3840, 2160, 60.0, 594_000), r(3840, 2160, 23.976, 296_703), r(1920, 1080, 23.976, 74_176)];
+        assert_eq!(rezim_pre_video(&rezimy, Some(23.976)), Some(2), "film ide v 1080p, nie v 4K");
+        // keby bol režim 4K: video Full HD na celú plochu, širokouhlé 2,39 : 1 s pruhmi, párne čísla
+        assert_eq!(umiestnenie((1920, 1080), None, (3840, 2160)), (0, 0, 3840, 2160));
+        assert_eq!(umiestnenie((1920, 804), None, (3840, 2160)), (0, 276, 3840, 1608));
+        let (x, y, w, h) = umiestnenie((720, 576), Some((1024, 576)), (3840, 2160));
+        assert_eq!((x, y, w, h), (0, 0, 3840, 2160));
+    }
 
     #[test]
     fn a20_poradie_rovin_osd() {

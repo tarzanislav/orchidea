@@ -7,8 +7,8 @@ use orchidea_lokalizacia::KalendarMien;
 use orchidea_tv::Kluc;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::nastavenia::{
-    DruhVystupu, NastaveniaSystemu, OknoSystemu, PrikazSystemu, Pripojenie, RezimObrazu, RiadokSystemu,
-    UdajeSystemu, UdalostSystemu, VystupZvuku,
+    DruhVystupu, NastaveniaSystemu, OknoSystemu, OstrostRozhrania, PrikazSystemu, Pripojenie, RezimObrazu,
+    RiadokSystemu, UdajeSystemu, UdalostSystemu, VystupZvuku,
 };
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
@@ -36,6 +36,7 @@ fn udaje(plne: bool) -> UdajeSystemu {
             Vec::new()
         },
         rezim: 1,
+        ostrost_4k: plne.then_some(OstrostRozhrania::Usporna),
         televizor: plne.then(|| "Televízor v obývačke s veľmi dlhým menom z EDID".to_string()),
         vystupy_zvuku: if plne {
             vec![
@@ -140,6 +141,7 @@ fn pohyb_vyber_a_prikazy() {
             R::KalendarMien,
             R::Format,
             R::Rezim,
+            R::Ostrost4k,
             R::VelkostPisma,
             R::Televizor,
             R::VystupZvuku,
@@ -180,6 +182,14 @@ fn pohyb_vyber_a_prikazy() {
     k(&mut n, Kluc::Ok);
     k(&mut n, Kluc::Hore);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Rezim(0)));
+    // H49: ostrosť rozhrania pri 4K – vybraná Úsporná, dole Ostrá
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::Ostrost4k));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::Ostrost4k, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Ostrost4k(OstrostRozhrania::Ostra)));
+    assert_eq!(n.udaje().ostrost_4k, Some(OstrostRozhrania::Ostra));
     // veľkosť písma
     k(&mut n, Kluc::Dole);
     k(&mut n, Kluc::Ok);
@@ -209,6 +219,7 @@ fn pohyb_vyber_a_prikazy() {
     n.udalost(UdalostSystemu::Udaje(Box::new(udaje(false))));
     assert_eq!(n.zameranie(), Some(R::Jazyk));
     assert!(!n.riadky().contains(&R::Rezim) && !n.riadky().contains(&R::Teplota));
+    assert!(!n.riadky().contains(&R::Ostrost4k), "bez 4K (doska alebo televízor) riadok ostrosti nie je");
     na(&mut n, R::VystupZvuku);
     assert_eq!(k(&mut n, Kluc::Ok), None);
     assert_eq!(n.okno(), OknoSystemu::Ziadne);

@@ -16,6 +16,11 @@
 //! „Ponechať toto rozlíšenie?“ – **predvolene je zamerané Vrátiť** (pri čiernej obrazovke náhodné OK nesmie
 //! potvrdiť; A 7441147745), ◀▶ prepína; OK na Ponechať vráti [`PrikazSystemu::PonechajRezim`], OK na Vrátiť alebo
 //! Späť [`PrikazSystemu::VratRezim`]; keď čas vyprší, vráti režim hostiteľ a okno zavrie (`PotvrdRezim(None)`).
+//!
+//! **Ostrosť rozhrania pri 4K** (H49, vlastník 6. 12. 16:47 – rozhranie dynamické pre FHD aj 4K): riadok v skupine
+//! Obraz, len keď ho hostiteľ ponúkne ([`UdajeSystemu::ostrost_4k`] – doska zvládne 4K a televízor ho ponúka).
+//! **Úsporná (1080p)** – rozhranie sa kreslí v 1920 × 1080 a na 3840 × 2160 ho zväčší obvod obrazu (4× menej bodov
+//! na kreslenie aj čítanie z pamäte – chladnejšie); **Ostrá (4K)** – kreslí sa v plnom rozlíšení (mierka 2).
 
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
@@ -40,6 +45,27 @@ pub struct RezimObrazu {
     pub obnovovanie_mhz: u32,
     /// odporúčaný režim televízora (prvý podrobný časovač EDID)
     pub odporucany: bool,
+}
+
+/// H49: ako ostro sa kreslí rozhranie v režime 4K (3840 × 2160).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OstrostRozhrania {
+    /// rozhranie v 1920 × 1080, zväčší ho obvod obrazu (predvolené – chladný systém)
+    #[default]
+    Usporna,
+    /// rozhranie v plnom rozlíšení režimu
+    Ostra,
+}
+
+impl OstrostRozhrania {
+    pub const VSETKY: [OstrostRozhrania; 2] = [OstrostRozhrania::Usporna, OstrostRozhrania::Ostra];
+
+    fn kluc(self) -> &'static str {
+        match self {
+            OstrostRozhrania::Usporna => "nastavenia.ostrost.usporna",
+            OstrostRozhrania::Ostra => "nastavenia.ostrost.ostra",
+        }
+    }
 }
 
 /// Druh výstupu zvuku.
@@ -83,6 +109,8 @@ pub struct UdajeSystemu {
     pub rezimy: Vec<RezimObrazu>,
     /// poradie aktuálneho režimu v `rezimy`
     pub rezim: usize,
+    /// H49: ostrosť rozhrania pri 4K; `None` = riadok sa neukáže (doska alebo televízor 4K nemá)
+    pub ostrost_4k: Option<OstrostRozhrania>,
     /// meno televízora z EDID
     pub televizor: Option<String>,
     pub vystupy_zvuku: Vec<VystupZvuku>,
@@ -105,6 +133,7 @@ impl Default for UdajeSystemu {
             velkost_pisma: VelkostPisma::Bezne,
             rezimy: Vec::new(),
             rezim: 0,
+            ostrost_4k: None,
             televizor: None,
             vystupy_zvuku: Vec::new(),
             vystup_zvuku: 0,
@@ -125,6 +154,8 @@ pub enum PrikazSystemu {
     VelkostPisma(VelkostPisma),
     /// poradie režimu v `UdajeSystemu::rezimy`
     Rezim(usize),
+    /// H49: ostrosť rozhrania pri 4K
+    Ostrost4k(OstrostRozhrania),
     /// poradie výstupu v `UdajeSystemu::vystupy_zvuku`
     VystupZvuku(usize),
     /// otvoriť správu doplnkov LÝRY
@@ -165,6 +196,8 @@ pub enum RiadokSystemu {
     KalendarMien,
     Format,
     Rezim,
+    /// H49: ostrosť rozhrania pri 4K
+    Ostrost4k,
     VelkostPisma,
     Televizor,
     VystupZvuku,
@@ -185,6 +218,7 @@ impl RiadokSystemu {
             RiadokSystemu::KalendarMien => "nastavenia.kalendar",
             RiadokSystemu::Format => "nastavenia.format",
             RiadokSystemu::Rezim => "nastavenia.rezim",
+            RiadokSystemu::Ostrost4k => "nastavenia.ostrost_4k",
             RiadokSystemu::VelkostPisma => "nastavenia.velkost_pisma",
             RiadokSystemu::Televizor => "nastavenia.televizor",
             RiadokSystemu::VystupZvuku => "nastavenia.vystup_zvuku",
@@ -324,6 +358,9 @@ impl NastaveniaSystemu {
         if !u.rezimy.is_empty() {
             p.push(Prvok::Riadok(R::Rezim));
         }
+        if u.ostrost_4k.is_some() {
+            p.push(Prvok::Riadok(R::Ostrost4k));
+        }
         p.push(Prvok::Riadok(R::VelkostPisma));
         if u.televizor.is_some() {
             p.push(Prvok::Riadok(R::Televizor));
@@ -458,6 +495,13 @@ impl NastaveniaSystemu {
             RiadokSystemu::Rezim => {
                 (u.rezimy.iter().map(|r| text_rezimu(j, r)).collect(), u.rezim.min(u.rezimy.len().max(1) - 1))
             }
+            RiadokSystemu::Ostrost4k => match u.ostrost_4k {
+                Some(o) => (
+                    OstrostRozhrania::VSETKY.iter().map(|x| texty::text(j, x.kluc()).to_string()).collect(),
+                    OstrostRozhrania::VSETKY.iter().position(|x| *x == o).unwrap_or(0),
+                ),
+                None => (Vec::new(), 0),
+            },
             RiadokSystemu::VystupZvuku if u.vystupy_zvuku.len() > 1 => (
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
@@ -616,6 +660,11 @@ impl NastaveniaSystemu {
             RiadokSystemu::Rezim => {
                 u.rezim = i;
                 PrikazSystemu::Rezim(i)
+            }
+            RiadokSystemu::Ostrost4k => {
+                let o = OstrostRozhrania::VSETKY[i.min(1)];
+                u.ostrost_4k = Some(o);
+                PrikazSystemu::Ostrost4k(o)
             }
             _ => {
                 u.vystup_zvuku = i;
