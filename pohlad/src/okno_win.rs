@@ -128,6 +128,7 @@ unsafe extern "system" {
     fn ReleaseCapture() -> i32;
     fn ScreenToClient(h: Hwnd, p: *mut [i32; 2]) -> i32;
     fn SetProcessDpiAwarenessContext(k: isize) -> i32;
+    fn GetDpiForWindow(h: Hwnd) -> u32;
     fn GetWindowLongPtrW(h: Hwnd, index: i32) -> isize;
     fn SetWindowLongPtrW(h: Hwnd, index: i32, hodnota: isize) -> isize;
     fn SetWindowPos(h: Hwnd, za: Hwnd, x: i32, y: i32, w: i32, v: i32, priznaky: u32) -> i32;
@@ -378,6 +379,10 @@ const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
 const SWP_FRAMECHANGED: u32 = 0x0020;
 const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOACTIVATE: u32 = 0x0010;
+/// Okno sa presunulo na monitor s inou mierkou (DPI) – wParam: nové DPI, lParam: navrhnutý obdĺžnik okna.
+const WM_DPICHANGED: u32 = 0x02E0;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const CASOVAC_PREZENTACIE: usize = 1;
 const WM_HOTOVE: u32 = 0x8001;
@@ -406,6 +411,8 @@ struct Stav {
     cela_obrazovka: Option<(isize, Rect)>,
     /// Bežiaci časovač prezentácie (ms).
     casovac: Option<u32>,
+    /// Mierka prostredia (HiDPI): pixelov na bod rozhrania = DPI monitora / 96.
+    mierka: f32,
 }
 
 thread_local! {
@@ -418,6 +425,21 @@ fn s_stavom<R>(f: impl FnOnce(&mut Stav) -> R) -> Option<R> {
 
 fn xy(l: isize) -> (i32, i32) {
     ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32)
+}
+
+/// Pixely okna → body rozhrania jadra (mierka prostredia, HiDPI).
+fn body(s: &Stav, px: i32) -> f32 {
+    px as f32 / s.mierka
+}
+
+/// Mierka prostredia z DPI okna (96 = 100 %); `ORCHIDEA_POHLAD_MIERKA` ju prepíše (skúšky, samotest).
+fn mierka_okna(hwnd: Hwnd) -> f32 {
+    if let Some(m) = std::env::var("ORCHIDEA_POHLAD_MIERKA").ok().and_then(|v| v.parse::<f32>().ok()) {
+        return m.clamp(0.5, 4.0);
+    }
+    // SAFETY: hwnd je platné okno tohto vlákna
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
 /// Celá obrazovka a časovač podľa jadra (časovač beží len počas prezentácie).
@@ -654,7 +676,25 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
             let krokov = ((wp >> 16) as u16 as i16) as f32 / 120.0;
             let mut bod = [xy(lp).0, xy(lp).1];
             unsafe { ScreenToClient(hwnd, &mut bod) };
-            s_stavom(|s| vstup(s, Vstup::Koliesko { krokov, x: bod[0] as f32, y: bod[1] as f32 }));
+            s_stavom(|s| {
+                let (x, y) = (body(s, bod[0]), body(s, bod[1]));
+                vstup(s, Vstup::Koliesko { krokov, x, y })
+            });
+            0
+        }
+        WM_DPICHANGED => {
+            // presun na monitor s inou mierkou: nová mierka jadru, potom navrhnutý rozmer okna (WM_SIZE)
+            let dpi = (wp & 0xFFFF) as u32;
+            s_stavom(|s| {
+                if std::env::var_os("ORCHIDEA_POHLAD_MIERKA").is_none() && dpi > 0 {
+                    s.mierka = dpi as f32 / 96.0;
+                    let m = s.mierka;
+                    vstup(s, Vstup::Mierka(m));
+                }
+            });
+            // SAFETY: lParam WM_DPICHANGED je ukazovateľ na RECT platný počas spracovania správy
+            let r = unsafe { &*(lp as *const Rect) };
+            unsafe { SetWindowPos(hwnd, 0, r.l, r.t, r.r - r.l, r.b - r.t, SWP_NOZORDER | SWP_NOACTIVATE) };
             0
         }
         WM_LBUTTONDOWN => {
@@ -662,7 +702,8 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
             unsafe { SetCapture(hwnd) };
             s_stavom(|s| {
                 s.tahanie = Some((x, y));
-                vstup(s, Vstup::Klik { x: x as f32, y: y as f32 });
+                let (bx, by) = (body(s, x), body(s, y));
+                vstup(s, Vstup::Klik { x: bx, y: by });
             });
             0
         }
@@ -681,7 +722,8 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
             s_stavom(|s| {
                 s.delenie = true;
                 s.posun = Some((x, y, true));
-                vstup(s, Vstup::Delic { x: x as f32 });
+                let bx = body(s, x);
+                vstup(s, Vstup::Delic { x: bx });
             });
             0
         }
@@ -697,16 +739,20 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
             s_stavom(|s| {
                 if let Some((px, py)) = s.tahanie {
                     s.tahanie = Some((x, y));
-                    vstup(s, Vstup::Tahaj { dx: (x - px) as f32, dy: (y - py) as f32 });
+                    let (dx, dy) = (body(s, x - px), body(s, y - py));
+                    vstup(s, Vstup::Tahaj { dx, dy });
                 } else if let Some((px, py, pravym)) = s.posun {
                     // pravé tlačidlo: deliaca čiara pri porovnaní aj posun obrazu (jadro vyberie)
                     s.posun = Some((x, y, pravym));
                     if s.delenie {
-                        vstup(s, Vstup::Delic { x: x as f32 });
+                        let bx = body(s, x);
+                        vstup(s, Vstup::Delic { x: bx });
                     }
-                    vstup(s, Vstup::Posun { dx: (x - px) as f32, dy: (y - py) as f32, pravym });
+                    let (dx, dy) = (body(s, x - px), body(s, y - py));
+                    vstup(s, Vstup::Posun { dx, dy, pravym });
                 } else {
-                    vstup(s, Vstup::Mys { x: x as f32, y: y as f32 });
+                    let (bx, by) = (body(s, x), body(s, y));
+                    vstup(s, Vstup::Mys { x: bx, y: by });
                 }
             });
             0
@@ -776,6 +822,19 @@ pub fn spusti(argumenty: &[String]) -> i32 {
             eprintln!("prehliadač a editor fotografií (Pohľad): okno sa nepodarilo vytvoriť");
             return 1;
         }
+        // HiDPI: mierka monitora; počiatočná veľkosť okna 1280 × 860 bodov (pixely × mierka)
+        let mierka = mierka_okna(hwnd);
+        if mierka != 1.0 {
+            SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                (1280.0 * mierka).round() as i32,
+                (860.0 * mierka).round() as i32,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
         let ciel = hwnd;
         // pracovné vlákno zobudí okno správou (žiadny časovač)
         let zobud = Arc::new(move || {
@@ -803,6 +862,7 @@ pub fn spusti(argumenty: &[String]) -> i32 {
         if let Some(n) = nastavenia {
             jadro.nastav_subor_nastaveni(n);
         }
+        jadro.vstup(Vstup::Mierka(mierka));
         jadro
             .vstup(Vstup::Velkost { sirka: (r.r - r.l).max(1) as usize, vyska: (r.b - r.t).max(1) as usize });
         if let Some(c) = &cesta {
@@ -822,6 +882,7 @@ pub fn spusti(argumenty: &[String]) -> i32 {
                 samotest,
                 cela_obrazovka: None,
                 casovac: None,
+                mierka,
             })
         });
         s_stavom(|s| po_zmene(s, true));
