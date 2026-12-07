@@ -26,6 +26,8 @@ pub fn povel_znaku(c: char) -> Option<Povel> {
         'K' => Povel::KontrastMenej,
         'g' => Povel::GamaViac,
         'G' => Povel::GamaMenej,
+        's' => Povel::SytostViac,
+        'S' => Povel::SytostMenej,
         'z' => Povel::Zmensit,
         'p' | 'P' => Povel::Pauza,
         '?' => Povel::Napoveda,

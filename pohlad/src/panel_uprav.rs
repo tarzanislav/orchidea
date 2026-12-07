@@ -264,7 +264,9 @@ impl PrvokPanela {
                 ("Kontrast – ťahajte alebo kliknite", Some("K, Shift+K"))
             }
             PrvokPanela::Posuvnik(Svetlo::Gama) => ("Gama – stredné tóny", Some("G, Shift+G")),
-            PrvokPanela::Posuvnik(Svetlo::Sytost) => ("Sýtosť farieb – vľavo sivá, vpravo 2×", None),
+            PrvokPanela::Posuvnik(Svetlo::Sytost) => {
+                ("Sýtosť farieb – vľavo sivá, vpravo 2×", Some("S, Shift+S"))
+            }
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
             PrvokPanela::Rozmer(_) => ("Napíšte menší rozmer – Enter zmenší, Esc zruší", None),
             PrvokPanela::Retaz => ("Pomer strán ostáva zachovaný", None),

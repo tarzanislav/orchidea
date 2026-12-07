@@ -512,7 +512,10 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
     ("", "Úpravy (originál sa neprepíše)"),
     ("R  /  Shift+R", "otočiť vpravo  /  vľavo"),
     ("F  /  X", "zrkadliť  /  orezať: rámik celého obrazu – ťahať rohy a okraje, vnútri posun"),
-    ("J  K  G  (Shift = menej)", "jas, kontrast, gama – aj posuvníky v pravom paneli (Obnoviť vráti)"),
+    (
+        "J  K  G  S  (Shift = menej)",
+        "jas, kontrast, gama, sýtosť – aj posuvníky v pravom paneli (Obnoviť vráti)",
+    ),
     ("Z", "zmenšiť na polovicu"),
     ("Ctrl+Z  /  Ctrl+Y", "späť  /  znova"),
     ("Ctrl+S", "uložiť vedľa originálu (JPEG s otočením a orezaním bezstratovo)"),

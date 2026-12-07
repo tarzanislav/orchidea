@@ -565,6 +565,23 @@ def upravy(rng):
     ref = np.round(v * 255)
     d = np.abs(nase - ref).max() if nase is not None else 999
     vysledok("úpravy: jas, kontrast, gama", d <= 1, f"najviac {d:.0f}/255 voči vzorcu")
+    # sýtosť (V2): luma s koeficientmi BT.709 ostane, farebný rozdiel × 1,1; mimo 0–1 sa rozdiel zmenší (odtieň ostane)
+    Image.fromarray(a).save(os.path.join(pr, "q.png"))
+    snimka("q.png", "sytost", "ulozit")
+    nase = ulozene("q_upravene.png")
+    v = a.astype(float) / 255
+    y = 0.2126 * v[..., 0] + 0.7152 * v[..., 1] + 0.0722 * v[..., 2]
+    dr = v - y[..., None]
+    s = 1.1
+    k = np.full(y.shape, s)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for c in range(3):
+            hore = np.where((y + s * dr[..., c] > 1) & (dr[..., c] > 0), (1 - y) / dr[..., c], np.inf)
+            dole = np.where((y + s * dr[..., c] < 0) & (dr[..., c] < 0), -y / dr[..., c], np.inf)
+            k = np.minimum(k, np.minimum(hore, dole))
+    ref = np.round(np.clip(y[..., None] + k[..., None] * dr, 0, 1) * 255)
+    d = np.abs(nase - ref).max() if nase is not None else 999
+    vysledok("úpravy: sýtosť (luma BT.709)", d <= 1, f"najviac {d:.0f}/255 voči vzorcu")
     # PNG 1600 × 1200: 1:1 a orezať na zobrazený výrez 800 × 600 v strede
     velky = obraz(rng, 1200, 1600, 3, foto=True)
     Image.fromarray(velky).save(os.path.join(pr, "v.png"))

@@ -188,6 +188,7 @@ fn spusti(a: &[String]) -> Result<(), String> {
                     ("jas", _) => Vstup::Povel(Povel::JasViac),
                     ("kontrast", _) => Vstup::Povel(Povel::KontrastViac),
                     ("gama", _) => Vstup::Povel(Povel::GamaViac),
+                    ("sytost", _) => Vstup::Povel(Povel::SytostViac),
                     ("zmensit", _) => Vstup::Povel(Povel::Zmensit),
                     ("spat", _) => Vstup::Povel(Povel::Spat),
                     ("znova", _) => Vstup::Povel(Povel::Znova),

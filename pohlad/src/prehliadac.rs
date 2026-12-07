@@ -75,6 +75,9 @@ pub enum Povel {
     KontrastMenej,
     GamaViac,
     GamaMenej,
+    /// V2: sýtosť × 1,1 / ÷ 1,1 (kláves S, Shift+S)
+    SytostViac,
+    SytostMenej,
     /// Kvalitné zmenšenie na polovicu.
     Zmensit,
     Spat,
@@ -2680,6 +2683,8 @@ impl Prehliadac {
                 | Povel::KontrastMenej
                 | Povel::GamaViac
                 | Povel::GamaMenej
+                | Povel::SytostViac
+                | Povel::SytostMenej
                 | Povel::Zmensit => {
                     let Some(s) = self.aktualna() else { return false };
                     let b = |jas: f32, kontrast: f32, gama: f32| Uprava::Bodova { jas, kontrast, gama };
@@ -2697,6 +2702,8 @@ impl Prehliadac {
                         Povel::KontrastMenej => b(0.0, 1.0 / 1.1, 1.0),
                         Povel::GamaViac => b(0.0, 1.0, 1.1),
                         Povel::GamaMenej => b(0.0, 1.0, 1.0 / 1.1),
+                        Povel::SytostViac => Uprava::Sytost { nasobok: 1.1 },
+                        Povel::SytostMenej => Uprava::Sytost { nasobok: 1.0 / 1.1 },
                         _ => Uprava::Zmensi { max: (s.sirka.max(s.vyska) / 2).max(1) },
                     };
                     self.historie.entry(self.aktualny).or_default().pridaj(u);
