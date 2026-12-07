@@ -234,12 +234,21 @@ pub fn servery_dns(resolv: &str) -> Vec<IpAddr> {
 }
 
 /// Prekladač mien KLÍČA: vlastné DNS (`dns::Prekladac`, otázky A cez UDP) so servermi z `/etc/resolv.conf`.
+/// H52: cez spoločnú pamäť procesu (`orchidea_siet::odolnost`) – posledná známa adresa po dočasnom zlyhaní,
+/// opakovanie bez nej; meno, ktoré neexistuje (NXDOMAIN), hneď chyba.
 pub fn prekladac_klica() -> lyra_doplnky::klient::Prekladac {
     let mut prekladac =
         dns::Prekladac::novy(servery_dns(&fs::read_to_string("/etc/resolv.conf").unwrap_or_default()));
     let od = Instant::now();
     Box::new(move |meno: &str| {
-        crate::internet::preloz(&mut prekladac, meno, od).map_err(http::Chyba::Preklad)
+        orchidea_siet::odolnost::preloz_odolne(
+            meno,
+            &mut |m| crate::internet::preloz(&mut prekladac, m, od),
+            &|e: &dns::ChybaPrekladu| {
+                !matches!(e, dns::ChybaPrekladu::Neexistuje(_) | dns::ChybaPrekladu::ZleMeno(_))
+            },
+        )
+        .map_err(http::Chyba::Preklad)
     })
 }
 

@@ -5,6 +5,12 @@
 //! - [`OtvaracHttp`] – požiadavky od pozície na jeden súbor pre [`crate::rozsah::ZdrojRozsahu`],
 //! - [`KlientHttp`] – celé zdroje (zoznamy a segmenty HLS) pre [`crate::hls`].
 //!
+//! H52: zoznam alebo segment HLS ([`Stahovac::stiahni`]) sa po **dočasnej** chybe (preklad mena, spojenie
+//! odmietnuté alebo prerušené, čas vypršal, stav 408, 429, 5xx) zopakuje s odstupom 0,5 s, 1 s, 2 s, 4 s
+//! ([`KlientHttp::opakovani`], [`KlientHttp::prvy_odstup`]) – krátky výpadok siete neukončí prehrávanie. Trvalé
+//! chyby (meno neexistuje, certifikát, 4xx) idú von hneď. Živý prúd ([`KlientHttp::otvor_prud`]) a súbor po
+//! rozsahoch ([`OtvaracHttp`]) majú opakovanie vo svojej vrstve (`zivy`, `rozsah`) – tu jeden pokus.
+//!
 //! Adresa (pri S3 podpísaná, s menom servera) sa nikde nevypíše – `Debug` ani chyby ju neobsahujú.
 
 use std::io::{BufReader, Read};
@@ -46,6 +52,10 @@ pub struct KlientHttp {
     pub cakanie: Duration,
     /// najdlhšia nečinnosť pri čítaní (žiadny bajt)
     pub necinnost: Duration,
+    /// H52: koľkokrát zopakovať stiahnutie zoznamu alebo segmentu HLS po dočasnej chybe
+    pub opakovani: u32,
+    /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
+    pub prvy_odstup: Duration,
     overenie: Option<Arc<dyn Overovac + Send + Sync>>,
     preloz: Mutex<Prekladac>,
 }
@@ -54,10 +64,11 @@ impl std::fmt::Debug for KlientHttp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "KlientHttp({} polí, spojenie {:?}, nečinnosť {:?}, overenie {})",
+            "KlientHttp({} polí, spojenie {:?}, nečinnosť {:?}, opakovaní {}, overenie {})",
             self.hlavicky.len(),
             self.cakanie,
             self.necinnost,
+            self.opakovani,
             self.overenie.is_some()
         )
     }
@@ -72,6 +83,8 @@ impl KlientHttp {
             hlavicky: Vec::new(),
             cakanie: Duration::from_secs(10),
             necinnost: Duration::from_secs(20),
+            opakovani: 4,
+            prvy_odstup: Duration::from_millis(500),
             overenie,
             preloz: Mutex::new(Box::new(|m: &str| http::preloz_systemom(m).map_err(http::Chyba::Spojenie))),
         }
@@ -90,6 +103,15 @@ impl KlientHttp {
 
     /// Požiadavka GET s poliami navyše; presmerovania sa nasledujú.
     fn ziadaj(&self, url: &Url, navyse: &[(&str, &str)]) -> Vysledok<http::Odpoved<BufReader<Prud>>> {
+        self.ziadaj_http(url, navyse).map_err(chyba_siete)
+    }
+
+    /// Ako [`KlientHttp::ziadaj`], ale chyba ostane chybou siete (druh pre opakovanie, H52).
+    fn ziadaj_http(
+        &self,
+        url: &Url,
+        navyse: &[(&str, &str)],
+    ) -> Result<http::Odpoved<BufReader<Prud>>, http::Chyba> {
         let mut polia: Vec<(&str, &str)> =
             self.hlavicky.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         polia.extend_from_slice(navyse);
@@ -103,19 +125,53 @@ impl KlientHttp {
         for _ in 0..=NAJVIAC_PRESMEROVANI {
             let spojenie = {
                 let mut p = self.preloz.lock().unwrap_or_else(|e| e.into_inner());
-                http::otvor(&url, &mut **p, &n).map_err(chyba_siete)?
+                http::otvor(&url, &mut **p, &n)?
             };
-            let o = http::ziadaj(spojenie, &url, &polia).map_err(chyba_siete)?;
+            let o = http::ziadaj(spojenie, &url, &polia)?;
             if matches!(o.hlavicka.stav, 301 | 302 | 303 | 307 | 308)
                 && let Some(kam) = o.hlavicka.pole("location")
             {
-                url = url.spoj(kam).map_err(chyba_siete)?;
+                url = url.spoj(kam)?;
                 continue;
             }
             return Ok(o);
         }
-        Err(Chyba::VstupVystup("sieť: príliš veľa presmerovaní".into()))
+        Err(http::Chyba::PrilisVelaPresmerovani)
     }
+
+    /// H52: požiadavka GET s opakovaním po dočasnej chybe siete alebo prechodnom stave servera (408, 429, 5xx) –
+    /// najviac [`KlientHttp::opakovani`]-krát, odstup od [`KlientHttp::prvy_odstup`] dvojnásobne (0,5 s, 1 s, 2 s,
+    /// 4 s). Chladne: medzi pokusmi vlákno spí.
+    fn ziadaj_s_opakovanim(
+        &self,
+        url: &Url,
+        navyse: &[(&str, &str)],
+    ) -> Vysledok<http::Odpoved<BufReader<Prud>>> {
+        let mut odstup = self.prvy_odstup;
+        let mut pokus = 0;
+        loop {
+            let chyba = match self.ziadaj_http(url, navyse) {
+                Ok(o) if prechodna(o.hlavicka.stav) => {
+                    Chyba::VstupVystup(format!("sieť: server odpovedal {}", o.hlavicka.stav))
+                }
+                Ok(o) => return Ok(o),
+                Err(e) if orchidea_siet::odolnost::docasna_chyba_http(&e) => chyba_siete(e),
+                Err(e) => return Err(chyba_siete(e)),
+            };
+            if pokus >= self.opakovani {
+                return Err(chyba);
+            }
+            pokus += 1;
+            orchidea_siet::odolnost::zapocitaj_opakovanie();
+            std::thread::sleep(odstup);
+            odstup = (odstup * 2).min(self.prvy_odstup * 8);
+        }
+    }
+}
+
+/// Prechodný stav servera – oplatí sa zopakovať (RFC 9110 15.5.9 408, RFC 6585 4 429, 15.6 5xx).
+fn prechodna(stav: u16) -> bool {
+    matches!(stav, 408 | 429) || (500..600).contains(&stav)
 }
 
 impl KlientHttp {
@@ -149,7 +205,7 @@ impl Stahovac for KlientHttp {
         let rozsah = rozsah.filter(|(d, _)| *d > 0);
         let r = rozsah.map(|(d, p)| format!("bytes={p}-{}", p + d - 1));
         let polia: Vec<(&str, &str)> = r.as_deref().map(|r| ("Range", r)).into_iter().collect();
-        let o = self.ziadaj(&url, &polia)?;
+        let o = self.ziadaj_s_opakovanim(&url, &polia)?;
         match (o.hlavicka.stav, rozsah) {
             (200, None) | (206, Some(_)) => Ok(Box::new(o.telo)),
             // server nečíta od pozície: preskočiť začiatok a vziať len úsek
