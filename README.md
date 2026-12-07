@@ -59,7 +59,7 @@ nájde svoje jadro a svoj systém; klávesnica, myš, USB a Ethernet fungujú hn
 | Balík | Obsah |
 |---|---|
 | `sklenik/klic` | správca systému (KLÍČ) – prvý proces systému; grafická stavová obrazovka (sk/cs/en), meno zariadenia zo Zapisovača, inventár periférií (SÚPIS) a zapnutie siete; tepelný regulátor (strážca) drží Raspberry Pi chladné aj bez chladiča (cieľ 60 °C, strop 70 °C na RPi 3), ventilátor zapne až vtedy, keď treba |
-| `sklenik/sadic` | **ORCHIDEA Zapisovač** (SADIČ) pre Windows 11: **dvojklik otvorí okno** (obraz → karta → nastavenie → Zapísať), obraz vezme aj priamo zo stiahnutého ZIP; zapíše a overí kartu, pripraví meno, Wi-Fi a jazyk, zálohuje a obnovuje; ponúkne len SD karty a USB disky, nikdy disk so systémom |
+| `sklenik/sadic` | **ORCHIDEA Zapisovač** (SADIČ) pre Windows 11: **dvojklik otvorí okno** (obraz → karta → nastavenie → Zapísať), obraz vezme aj priamo zo stiahnutého ZIP; zapíše a overí kartu, pripraví meno, Wi-Fi a jazyk, zálohuje a obnovuje; ponúkne len SD karty a USB disky, nikdy disk so systémom; záložka **Nastavenie krabičky (Setup)** – API tokeny a ďalšie nastavenia na kartu (`API-TOKENY.TXT`) alebo cez domácu sieť do zapnutej krabičky (kód z TV) |
 | `sklenik/karta` | spoločný kód karty: oddiel FAT32 a nastavenie `SKLENIK.TXT` (meno, Wi-Fi, jazyk) – Zapisovač ho zapíše, správca systému prečíta |
 | `sklenik/korene` | zabezpečené spojenie zariadení (KORENE) – sieť ORCHIDEE; zatiaľ vlastná kryptografia X25519 a ChaCha20-Poly1305 overená testovacími vektormi RFC 7748 a RFC 8439 |
 | `pismo` | vlastné ťahové písmo (STONKA) s diakritikou (slovenčina, čeština), ľubovoľná veľkosť, vyhladené kreslenie |

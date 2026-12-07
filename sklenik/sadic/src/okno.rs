@@ -2194,14 +2194,24 @@ fn hotovo(hwnd: Hwnd) {
     }
     match r {
         Some(Ok(t)) if druh != 0 => sprava(hwnd, &format!("Hotovo.\n\n{t}"), MB_ICONINFORMATION),
-        Some(Ok(_)) => sprava(
-            hwnd,
-            &format!(
-                "Hotovo – karta je zapísaná a overená.\nMôžete ju vybrať a vložiť do Raspberry Pi.\n\n{}",
-                sklenik_karta::RADA_UMIESTNENIE
-            ),
-            MB_ICONINFORMATION,
-        ),
+        Some(Ok(_)) => {
+            // H69: API tokeny sa zapisujú, kým je táto správa otvorená (časovač beží aj v modálnom okne)
+            let tokeny = s_stavom(|s| s.tokeny_po_zapise > 0).unwrap_or(false);
+            sprava(
+                hwnd,
+                &format!(
+                    "Hotovo – karta je zapísaná a overená.\n{}\n\n{}",
+                    if tokeny {
+                        "API tokeny zo záložky Nastavenie krabičky sa zapisujú na kartu – kartu vyberte, až keď \
+                         okno ukáže „✓ API tokeny sú na karte“."
+                    } else {
+                        "Môžete ju vybrať a vložiť do Raspberry Pi."
+                    },
+                    sklenik_karta::RADA_UMIESTNENIE
+                ),
+                MB_ICONINFORMATION,
+            )
+        }
         Some(Err(e)) => sprava(hwnd, &e, MB_ICONERROR),
         None => 0,
     };
