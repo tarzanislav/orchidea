@@ -260,6 +260,45 @@ fn filtruj(s: &mut [u8], i: usize, krok: usize, bs: u8, alfa: i32, beta: i32, tc
     }
 }
 
+/// Skalárny filter jasu pre skúšku NEON.
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) fn filtruj_pre_skusky(
+    s: &mut [u8],
+    i: usize,
+    krok: usize,
+    bs: u8,
+    alfa: i32,
+    beta: i32,
+    tc0: i32,
+) {
+    filtruj(s, i, krok, bs, alfa, beta, tc0, false);
+}
+
+/// Úsek 4 vzoriek hrany jasu s rovnakým bS: `i` = q0 prvej línie, `riadok` = dĺžka riadka roviny. Zvislá hrana –
+/// línie sú riadky, vodorovná – stĺpce. Na AArch64 NEON (`neon::odblokuj_jas_4`), inak po vzorkách.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn filtruj_jas_4(
+    s: &mut [u8],
+    i: usize,
+    riadok: usize,
+    zvisla: bool,
+    bs: u8,
+    alfa: i32,
+    beta: i32,
+    tc0: i32,
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::neon::odblokuj_jas_4(s, i, riadok, zvisla, bs, alfa, beta, tc0);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for k in 0..4 {
+        let (idx, krok) = if zvisla { (i + k * riadok, 1) } else { (i + k, riadok) };
+        filtruj(s, idx, krok, bs, alfa, beta, tc0, false);
+    }
+}
+
 /// Prahy α, β a tC0 pre bS 1–3.
 type Prahy = (i32, i32, [i32; 3]);
 
@@ -336,20 +375,19 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
                 if bs == [0; 4] {
                     continue;
                 }
-                // jas
+                // jas po úsekoch 4 vzoriek s rovnakým bS
                 let (alfa, beta, tc0) = prahy(p.qp, q.qp, par);
-                for i in 0..16 {
-                    let b = bs[i / 4];
+                for (u, &b) in bs.iter().enumerate() {
                     if b == 0 {
                         continue;
                     }
-                    let (idx, krok) = if zvisla {
-                        ((my * 16 + i) * w + mx * 16 + e * 4, 1)
+                    let i0 = if zvisla {
+                        (my * 16 + 4 * u) * w + mx * 16 + e * 4
                     } else {
-                        ((my * 16 + e * 4) * w + mx * 16 + i, w)
+                        (my * 16 + e * 4) * w + mx * 16 + 4 * u
                     };
                     let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
-                    filtruj(&mut s.y, idx, krok, b, alfa, beta, t, false);
+                    filtruj_jas_4(&mut s.y, i0, w, zvisla, b, alfa, beta, t);
                 }
                 // farba 4:2:0: hrany jasu 0 a 8 zodpovedajú hranám farby 0 a 4
                 if e % 2 == 1 {

@@ -15,6 +15,8 @@ pub mod entropia;
 pub mod inter;
 pub mod intra;
 pub mod makroblok;
+#[cfg(target_arch = "aarch64")]
+mod neon;
 pub mod obraz;
 pub mod odblokovanie;
 pub mod pohyb;
