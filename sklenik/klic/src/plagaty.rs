@@ -95,9 +95,9 @@ pub const NAJVIAC_RAM: usize = 32 << 20;
 pub const NAJVIAC_KARTA: u64 = 64 << 20;
 /// Priečinok pamäte plagátov na oddiele karty (vedľa `S3/`, `IPTV/`).
 pub const PRIECINOK_PLAGATOV: &str = "PLAGATY";
-/// Najväčší stiahnutý obrázok (originál plagátu má stovky kB až jednotky MB).
 /// Pole `Accept` žiadosti o plagát: JPEG prednostne, PNG a WebP ako náhrada (iné formáty služba nečíta).
 const PRIJIMA_OBRAZKY: &str = "image/jpeg, image/png;q=0.9, image/webp;q=0.8";
+/// Najväčší stiahnutý obrázok (originál plagátu má stovky kB až jednotky MB).
 const NAJVIAC_BAJTOV: usize = 8 << 20;
 /// Zápis na kartu po toľkých nových plagátoch, aj keď fronta ešte nie je prázdna.
 const ZAPIS_PO: usize = 12;
