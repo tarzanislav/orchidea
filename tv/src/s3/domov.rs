@@ -487,6 +487,48 @@ impl DomovS3 {
         self.ziadane.clear();
     }
 
+    /// H58 (A): obrázky na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – v radoch na obrazovke
+    /// ďalšie karty za tými z [`Self::potrebne_obrazky`] (o šírku obrazovky), potom prvé karty dvoch radov pod
+    /// obrazovkou. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
+    pub fn predcitanie_obrazkov(&self) -> Vec<ZiadostObrazka> {
+        let mut v = Vec::new();
+        let mut pod = 0;
+        for ri in 0..self.rady.len() {
+            let pas = self.pas(ri);
+            if pas.y + pas.h < 0.0 {
+                continue;
+            }
+            let rad = &self.rady[ri];
+            let krok = rad.karta_w + medzera(&self.stupnica);
+            let kariet = ((W - TV_OKRAJ_X - self.lavy) / krok).ceil() as usize + 2;
+            let (od, n) = if pas.y > H {
+                pod += 1;
+                if pod > 2 {
+                    break;
+                }
+                ((rad.posun_x / krok).floor() as usize, kariet)
+            } else {
+                ((rad.posun_x / krok).floor() as usize + kariet, kariet)
+            };
+            for id in rad.polozky.iter().skip(od).take(n) {
+                if self.obrazky.contains_key(id) || self.ziadane.contains(id) {
+                    continue;
+                }
+                let Some(p) = self.domov.polozky.get(id) else { continue };
+                let o = &p.obrazky;
+                let odkaz = match rad.druh {
+                    DruhRadu::Banner => o.pozadie.clone().or_else(|| o.plagat.clone()),
+                    DruhRadu::Karty { na_sirku: true } => o.zaber.clone().or_else(|| o.pozadie.clone()),
+                    _ => o.plagat.clone(),
+                };
+                if let Some(odkaz) = odkaz {
+                    v.push(ZiadostObrazka { id: id.clone(), odkaz, sirka: rad.karta_w.ceil() as u32 });
+                }
+            }
+        }
+        v
+    }
+
     /// Prvky na obrazovke (karty a banner) – pre skúšky a hostiteľa.
     pub fn karty_na_obrazovke(&self) -> Vec<(String, Obdlznik)> {
         let mut v = Vec::new();

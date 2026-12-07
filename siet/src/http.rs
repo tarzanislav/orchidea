@@ -906,6 +906,8 @@ pub fn otvor(
         Ok(a) => vec![a],
         Err(_) => preloz(&url.hostitel)?,
     };
+    // H58: čas TCP a výmeny TLS do [`casy_spojenia`] (rozpis času plagátu)
+    let od = std::time::Instant::now();
     let mut posledna = io::Error::new(io::ErrorKind::NotFound, "bez adresy");
     let mut spojenie = None;
     for a in adresy {
@@ -920,6 +922,8 @@ pub fn otvor(
     let s = spojenie.ok_or(Chyba::Spojenie(posledna))?;
     s.set_read_timeout(Some(nastavenie.cakanie))?;
     s.set_write_timeout(Some(nastavenie.cakanie))?;
+    let cas_tcp = od.elapsed();
+    CASY_SPOJENIA.with(|c| c.set((cas_tcp, Duration::ZERO)));
     let prud = if url.zabezpecene {
         let overenie = nastavenie.overenie.ok_or_else(|| Chyba::Zabezpecene(url.to_string()))?;
         // ClientHello potrebuje 3 × 32 B: tajný kľúč X25519, náhodná hodnota, legacy_session_id; keď server zvolí
@@ -929,6 +933,7 @@ pub fn otvor(
         let mut zasoba = nahoda_jadra(crate::tls::NAHODA_NAJVIAC)?.into_iter();
         let mut nahoda = |b: &mut [u8]| b.iter_mut().for_each(|x| *x = zasoba.next().unwrap_or(0));
         let t = crate::tls::nadviaz(s, &url.hostitel, overenie, &mut nahoda).map_err(Chyba::Tls)?;
+        CASY_SPOJENIA.with(|c| c.set((cas_tcp, od.elapsed().saturating_sub(cas_tcp))));
         Prud::Tls(Box::new(t))
     } else {
         Prud::Tcp(s)
@@ -938,6 +943,18 @@ pub fn otvor(
     tcp.set_read_timeout(Some(nastavenie.necinnost))?;
     tcp.set_write_timeout(Some(nastavenie.necinnost))?;
     Ok(prud)
+}
+
+/// H58: časy posledného nového spojenia tohto vlákna ([`otvor`]) – (TCP, výmena TLS); len čísla. Po prečítaní
+/// sú nuly – ďalšie volanie bez nového spojenia vráti nuly.
+pub fn casy_spojenia() -> (Duration, Duration) {
+    CASY_SPOJENIA.with(|c| c.replace((Duration::ZERO, Duration::ZERO)))
+}
+
+thread_local! {
+    /// H58: (TCP, TLS) posledného [`otvor`] vo vlákne.
+    static CASY_SPOJENIA: std::cell::Cell<(Duration, Duration)> =
+        const { std::cell::Cell::new((Duration::ZERO, Duration::ZERO)) };
 }
 
 #[cfg(test)]

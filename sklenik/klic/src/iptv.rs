@@ -317,8 +317,13 @@ pub enum PrikazIptv {
     VodPolozky(orchidea_tv::iptv::ZiadostVod),
     /// VOD: hľadanie v menách celého druhu
     VodHladaj(orchidea_tv::iptv::DruhVod, String),
-    /// VOD: plagáty položiek, šírka výstupu v pixeloch
-    VodPlagaty { polozky: Vec<(orchidea_tv::iptv::DruhVod, u64)>, sirka: usize },
+    /// VOD: plagáty položiek, šírka výstupu v pixeloch; H58: `predcitanie` – ďalšie rady (C
+    /// `predcitanie_plagatov`) s nižšou prioritou, len do pamäte služby plagátov
+    VodPlagaty {
+        polozky: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
+        sirka: usize,
+        predcitanie: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
+    },
     /// VOD: detail filmu alebo seriálu
     VodDetail(orchidea_tv::iptv::DruhVod, u64),
     /// VOD: plagát otvoreného detailu
@@ -677,7 +682,13 @@ impl VlaknoIptv {
                 self.zaznam(format!("IPTV: stanica {} ({})", s.cislo, if u.hls { "HLS" } else { "prúd" }));
                 (self.posli)(SpravaIptv::Uloha(Box::new(u)));
             }
-            PrikazIptv::Odchod => self.uloz_stav(),
+            PrikazIptv::Odchod => {
+                // H58: obrazovka zavretá – predčítanie plagátov VOD preč (chladne)
+                if let Some(sl) = crate::plagaty::sluzba() {
+                    sl.predcitaj("iptv", crate::plagaty::Druh::Plagat, Vec::new());
+                }
+                self.uloz_stav()
+            }
             PrikazIptv::LaveMenu(b) => {
                 let ok = crate::s3::uloz_lave_menu(b).is_ok();
                 self.zaznam(format!(
@@ -717,7 +728,9 @@ impl VlaknoIptv {
                     .collect();
                 (self.posli)(SpravaIptv::VodVysledky(druh, v));
             }
-            PrikazIptv::VodPlagaty { polozky, sirka } => self.vod_plagaty(&polozky, sirka),
+            PrikazIptv::VodPlagaty { polozky, sirka, predcitanie } => {
+                self.vod_plagaty(&polozky, sirka, &predcitanie)
+            }
             PrikazIptv::VodDetail(druh, id) => self.vod_detail(druh, id),
             PrikazIptv::VodPrehraj(diel) => match self.uloha_vod(diel.as_deref()) {
                 Some((u, titul)) => {
@@ -841,7 +854,12 @@ impl VlaknoIptv {
     }
 
     /// VOD: plagáty položiek (adresa z niektorého zoznamu v pamäti); chyby spočítané do jedného riadka.
-    fn vod_plagaty(&mut self, polozky: &[(orchidea_tv::iptv::DruhVod, u64)], sirka: usize) {
+    fn vod_plagaty(
+        &mut self,
+        polozky: &[(orchidea_tv::iptv::DruhVod, u64)],
+        sirka: usize,
+        predcitanie: &[(orchidea_tv::iptv::DruhVod, u64)],
+    ) {
         use orchidea_tv::iptv::DruhVod;
         let adresa = |druh, id| match druh {
             DruhVod::Filmy => {
@@ -853,15 +871,20 @@ impl VlaknoIptv {
         };
         // H42: celý zoznam obrazovky službe plagátov (priorita, súbežne, pamäť; nepotrebné zruší)
         if let (Some(sl), Some(d)) = (crate::plagaty::sluzba(), &self.dorucenie) {
-            let z = polozky
-                .iter()
-                .filter_map(|&(druh, id)| {
-                    let a = adresa(druh, id)?;
-                    let k = format!("{}{id}", if druh == DruhVod::Filmy { 'f' } else { 's' });
-                    Some(crate::plagaty::Ziadost { kluc: k, adresy: vec![a], sirka, povolena: None })
-                })
-                .collect();
-            return sl.nastav("iptv", std::sync::Arc::clone(d), z);
+            let ziadosti = |polozky: &[(DruhVod, u64)]| -> Vec<crate::plagaty::Ziadost> {
+                polozky
+                    .iter()
+                    .filter_map(|&(druh, id)| {
+                        let a = adresa(druh, id)?;
+                        let k = format!("{}{id}", if druh == DruhVod::Filmy { 'f' } else { 's' });
+                        Some(crate::plagaty::Ziadost { kluc: k, adresy: vec![a], sirka, povolena: None })
+                    })
+                    .collect()
+            };
+            sl.nastav("iptv", std::sync::Arc::clone(d), ziadosti(polozky));
+            // H58: predčítanie ďalších radov – len do pamäte služby
+            sl.predcitaj("iptv", crate::plagaty::Druh::Plagat, ziadosti(predcitanie));
+            return;
         }
         let mut chyb = 0usize;
         for &(druh, id) in polozky {
@@ -1327,6 +1350,8 @@ pub struct RelaciaIptv {
     id_zdrojov: Vec<String>,
     /// H42: plagáty VOD poslané vláknu, ktoré ešte neprišli (nový zoznam sa pošle len pri zmene)
     poslane_plagaty: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
+    /// H58: predčítanie VOD poslané vláknu
+    poslane_predcitanie: Vec<(orchidea_tv::iptv::DruhVod, u64)>,
     /// H45: logá cez službu plagátov (celý zoznam s prioritou, len pri zmene); `false` = po starom (každé raz)
     loga_sluzbou: bool,
     /// H45: logá poslané službe, ktoré ešte neprišli
@@ -1347,6 +1372,7 @@ impl RelaciaIptv {
             cislo: None,
             spat: Vec::new(),
             poslane_plagaty: Vec::new(),
+            poslane_predcitanie: Vec::new(),
             loga_sluzbou: crate::plagaty::sluzba().is_some(),
             poslane_loga: Vec::new(),
             vod_druh: orchidea_tv::iptv::DruhVod::Filmy,
@@ -1638,11 +1664,14 @@ impl RelaciaIptv {
         // zruší); pošle sa len pri zmene
         k.zabudni_ziadosti();
         let plagaty = k.potrebne_plagaty();
-        if plagaty != self.poslane_plagaty {
+        // H58: predčítanie ďalších radov (nižšia priorita, len do pamäte služby)
+        let predcitanie = if self.loga_sluzbou { k.predcitanie_plagatov() } else { Vec::new() };
+        if plagaty != self.poslane_plagaty || predcitanie != self.poslane_predcitanie {
             self.poslane_plagaty.clone_from(&plagaty);
+            self.poslane_predcitanie.clone_from(&predcitanie);
             // C 4cb644a: presná šírka karty (mení sa s písmom a menu) × mierka režimu – nie viac bodov, než sa kreslí
             let sirka = (k.sirka_karty() as f32 * self.mierka).ceil().max(1.0) as usize;
-            v.prikazy.push(PrikazIptv::VodPlagaty { polozky: plagaty, sirka });
+            v.prikazy.push(PrikazIptv::VodPlagaty { polozky: plagaty, sirka, predcitanie });
         }
     }
 
@@ -1876,9 +1905,14 @@ impl RelaciaIptv {
             SpravaIptv::VodDetail(Some(u)) => {
                 if matches!(self.obrazovka, ObrazovkaIptv::Vod(_)) {
                     // H42: plagáty mriežky, ktoré ešte neprišli, sa zrušia (po návrate sa vypýtajú znova)
-                    if !self.poslane_plagaty.is_empty() {
+                    if !self.poslane_plagaty.is_empty() || !self.poslane_predcitanie.is_empty() {
                         self.poslane_plagaty.clear();
-                        v.prikazy.push(PrikazIptv::VodPlagaty { polozky: Vec::new(), sirka: 1 });
+                        self.poslane_predcitanie.clear();
+                        v.prikazy.push(PrikazIptv::VodPlagaty {
+                            polozky: Vec::new(),
+                            sirka: 1,
+                            predcitanie: Vec::new(),
+                        });
                     }
                     let mut d = orchidea_tv::iptv::DetailVod::novy(self.stupnica, *u);
                     // C 4cb644a: šírka plagátu detailu × mierka; pri veľkom písme sa plagát nekreslí – nesťahovať
@@ -2113,6 +2147,7 @@ mod testy {
         tx.send(PrikazIptv::VodPlagaty {
             polozky: vec![(DruhVod::Filmy, 101), (DruhVod::Filmy, 102)],
             sirka: 50,
+            predcitanie: Vec::new(),
         })
         .unwrap();
         assert!(matches!(dalsia(), SpravaIptv::VodPlagat(DruhVod::Filmy, 101, _)));

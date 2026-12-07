@@ -357,6 +357,26 @@ fn obrazky_raz_a_prekreslenie_karty() {
     assert!(o.w < 400.0 && o.h < 700.0, "len karta s textami pod ňou: {o:?}");
 }
 
+/// H58 (A): predčítanie – ďalšia obrazovka radov pod viditeľnými (a rad nad nimi), bez viditeľných, bez tých, čo
+/// už sú; nič nemení (viditeľné sa pýtajú ďalej, každé raz).
+#[test]
+fn predcitanie_obrazkov_dalsie_rady() {
+    let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
+    odpovedz(&mut s, 60, Some("k2"));
+    let p = s.predcitanie_obrazkov();
+    let viditelne: BTreeSet<String> = s.potrebne_obrazky().into_iter().map(|z| z.id).collect();
+    let (st, rd) = s.rozmer_mriezky();
+    assert!(!p.is_empty() && p.len() <= st * rd, "najviac obrazovka radov: {} ({st} × {rd})", p.len());
+    assert!(p.iter().all(|z| !viditelne.contains(&z.id)), "bez viditeľných");
+    let ids: BTreeSet<String> = p.iter().map(|z| z.id.clone()).collect();
+    assert_eq!(ids.len(), p.len(), "každý raz");
+    assert_eq!(s.predcitanie_obrazkov(), p, "nič nemení");
+    // plagát, ktorý už je, sa nepredčítava
+    let prvy = p[0].id.clone();
+    s.udalost(UdalostKniznice::Obrazok(prvy.clone(), ukazka::obrazok_s3(1, 210, 315)));
+    assert!(s.predcitanie_obrazkov().iter().all(|z| z.id != prvy));
+}
+
 /// Stavy na kreslenie: Filmy so zameranou kartou v treťom rade, hlavička, hľadanie s výsledkami, prázdne hľadanie.
 fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let mut mriezka = s_filmami(st);

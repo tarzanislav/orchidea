@@ -347,6 +347,26 @@ impl KniznicaVod {
         self.ziadane_plagaty.clear();
     }
 
+    /// H58 (A): plagáty na **predčítanie** (nižšia priorita, len do pamäte hostiteľa) – ďalšia obrazovka radov pod
+    /// viditeľnými, potom rad nad nimi. Bez tých, čo už sú alebo sú vypýtané; nič nemení.
+    pub fn predcitanie_plagatov(&self) -> Vec<(DruhVod, u64)> {
+        let Some(p) = self.polozky() else { return Vec::new() };
+        let viditelne = self.viditelne_indexy();
+        if viditelne.is_empty() {
+            return Vec::new();
+        }
+        let (n, radov) = (self.roz.stlpcov, self.radov_na_obrazovke());
+        let dalej = viditelne.end..(viditelne.end + radov * n).min(p.len());
+        let nad = viditelne.start.saturating_sub(n)..viditelne.start;
+        dalej
+            .chain(nad)
+            .map(|i| &p[i])
+            .filter(|x| x.plagat)
+            .map(|x| (self.druh, x.id))
+            .filter(|k| !self.plagaty.contains_key(k) && !self.ziadane_plagaty.contains(k))
+            .collect()
+    }
+
     /// Plagáty viditeľných kariet, ktoré ešte nie sú – každý raz.
     pub fn potrebne_plagaty(&mut self) -> Vec<(DruhVod, u64)> {
         let Some(p) = self.polozky() else { return Vec::new() };
