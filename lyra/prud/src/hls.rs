@@ -734,7 +734,14 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
         match otvor_zvuk(st, a, otazka, &volby) {
             Ok(z) => {
                 s.zvuk_od = s.stopy.len();
-                s.stopy.extend(z.stopy.iter().cloned());
+                for t in &z.stopy {
+                    // obraz aj zvuk fMP4 mávajú obe `track_id` 1 – číslo stopy v spojenom prúde musí byť jedinečné
+                    let mut t = t.clone();
+                    while s.stopy.iter().any(|x| x.cislo == t.cislo) {
+                        t.cislo = t.cislo.saturating_add(1 << 16);
+                    }
+                    s.stopy.push(t);
+                }
                 s.zvuk = Some(Box::new(z));
             }
             // obraz bez zvuku je lepší ako nič (chyba bez adresy)
