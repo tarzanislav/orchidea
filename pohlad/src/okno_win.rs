@@ -120,6 +120,7 @@ unsafe extern "system" {
     fn DestroyWindow(h: Hwnd) -> i32;
     fn SetWindowTextW(h: Hwnd, text: *const u16) -> i32;
     fn LoadCursorW(inst: isize, meno: *const u16) -> isize;
+    fn SetCursor(kurzor: isize) -> isize;
     fn BeginPaint(h: Hwnd, ps: *mut PaintStruct) -> isize;
     fn EndPaint(h: Hwnd, ps: *const PaintStruct) -> i32;
     fn GetClientRect(h: Hwnd, r: *mut Rect) -> i32;
@@ -390,6 +391,30 @@ const WM_SAMOTEST: u32 = 0x8002;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const CW_USEDEFAULT: i32 = 0x8000_0000_u32 as i32;
 const IDC_ARROW: usize = 32512;
+const IDC_CROSS: usize = 32515;
+const IDC_SIZENWSE: usize = 32642;
+const IDC_SIZENESW: usize = 32643;
+const IDC_SIZEWE: usize = 32644;
+const IDC_SIZENS: usize = 32645;
+const IDC_SIZEALL: usize = 32646;
+const WM_SETCURSOR: u32 = 0x0020;
+const HTCLIENT: isize = 1;
+
+/// Systémový kurzor pre kurzor jadra (úchopy orezania – okraj, roh, posun, nový výber).
+fn kurzor_systemu(k: crate::prehliadac::Kurzor) -> isize {
+    use crate::prehliadac::Kurzor as K;
+    let id = match k {
+        K::Sipka => IDC_ARROW,
+        K::Kriz => IDC_CROSS,
+        K::Posun => IDC_SIZEALL,
+        K::VodorovneZmena => IDC_SIZEWE,
+        K::ZvisleZmena => IDC_SIZENS,
+        K::ZmenaSzJv => IDC_SIZENWSE,
+        K::ZmenaSvJz => IDC_SIZENESW,
+    };
+    // systémové kurzory sa nenačítavajú zo súboru ani neuvoľňujú (zdieľané)
+    unsafe { LoadCursorW(0, id as *const u16) }
+}
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -753,9 +778,21 @@ unsafe fn spracuj_spravu(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
                 } else {
                     let (bx, by) = (body(s, x), body(s, y));
                     vstup(s, Vstup::Mys { x: bx, y: by });
+                    // WM_SETCURSOR prišlo pred týmto pohybom – tvar podľa novej polohy hneď
+                    unsafe { SetCursor(kurzor_systemu(s.jadro.kurzor())) };
                 }
             });
             0
+        }
+        WM_SETCURSOR if (lp & 0xFFFF) == HTCLIENT => {
+            // v ploche okna tvar podľa jadra (inak by Windows vrátil kurzor triedy – šípku)
+            match s_stavom(|s| s.jadro.kurzor()) {
+                Some(k) => {
+                    unsafe { SetCursor(kurzor_systemu(k)) };
+                    1
+                }
+                None => unsafe { DefWindowProcW(hwnd, m, wp, lp) },
+            }
         }
         WM_DROPFILES => {
             let mut buf = vec![0u16; 32768];

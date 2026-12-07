@@ -854,11 +854,14 @@ impl Okno {
                     self.pod_mysou = t;
                     self.prekreslit = true;
                 }
-                let tvar = self.okraj(x, y).map_or(1, |o| o.1);
+                self.vstup(Vstup::Mys { x: x as f32, y: (y - lista) as f32 });
+                // okraj okna (zmena veľkosti), inak tvar podľa jadra (úchopy orezania) – mimo lišty
+                let tvar = self
+                    .okraj(x, y)
+                    .map_or_else(|| if y < lista { 1 } else { tvar_kurzora(self.jadro.kurzor()) }, |o| o.1);
                 if tvar != self.tvar_kurzora {
                     self.nastav_kurzor(tvar);
                 }
-                self.vstup(Vstup::Mys { x: x as f32, y: (y - lista) as f32 });
             }
             3 => {
                 let (serial, cas, tlacidlo, stav) = (c.u(), c.u(), c.u(), c.u());
@@ -1285,6 +1288,21 @@ impl Okno {
             }
         }
         self.samotest = Some(t);
+    }
+}
+
+/// Tvar kurzora `wp_cursor_shape_device_v1` pre kurzor jadra (čísla podľa cursor-shape-v1: default 1, crosshair 8,
+/// move 13, ew-resize 26, ns-resize 27, nesw-resize 28, nwse-resize 29).
+fn tvar_kurzora(k: crate::prehliadac::Kurzor) -> u32 {
+    use crate::prehliadac::Kurzor as K;
+    match k {
+        K::Sipka => 1,
+        K::Kriz => 8,
+        K::Posun => 13,
+        K::VodorovneZmena => 26,
+        K::ZvisleZmena => 27,
+        K::ZmenaSvJz => 28,
+        K::ZmenaSzJv => 29,
     }
 }
 

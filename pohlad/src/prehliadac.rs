@@ -109,6 +109,41 @@ pub enum Povel {
     DoKosa,
 }
 
+/// Tvar kurzora myši, ktorý jadro žiada od okna ([`Prehliadac::kurzor`]) – pri orezaní ukazuje, čo ťahanie urobí.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kurzor {
+    /// bežná šípka
+    #[default]
+    Sipka,
+    /// posun celého výberu
+    Posun,
+    /// nový výber ťahaním (mimo výberu na obraze)
+    Kriz,
+    /// ľavý alebo pravý okraj – vodorovne
+    VodorovneZmena,
+    /// horný alebo dolný okraj – zvisle
+    ZvisleZmena,
+    /// ľavý horný alebo pravý dolný roh
+    ZmenaSzJv,
+    /// pravý horný alebo ľavý dolný roh
+    ZmenaSvJz,
+}
+
+impl Kurzor {
+    /// Kurzor pre časť výberu orezania pod myšou.
+    fn pre_uchop(u: Option<crate::orezanie::Uchop>) -> Kurzor {
+        use crate::orezanie::Uchop as U;
+        match u {
+            None | Some(U::Novy) => Kurzor::Kriz,
+            Some(U::Stred) => Kurzor::Posun,
+            Some(U::Lavy | U::Pravy) => Kurzor::VodorovneZmena,
+            Some(U::Horny | U::Dolny) => Kurzor::ZvisleZmena,
+            Some(U::LavyHorny | U::PravyDolny) => Kurzor::ZmenaSzJv,
+            Some(U::PravyHorny | U::LavyDolny) => Kurzor::ZmenaSvJz,
+        }
+    }
+}
+
 /// Žiadosť jadra na okno – systémový dialóg (jadro ho nevie ukázať samo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ZiadostOkna {
@@ -417,6 +452,8 @@ pub struct Prehliadac {
     orezanie: Option<Orezanie>,
     /// Poloha kurzora pri ťahaní výberu (body okna).
     orez_kurzor: (f32, f32),
+    /// kurzor pri orezaní podľa poslednej polohy myši (mimo orezania vždy šípka)
+    kurzor_orezania: Kurzor,
     /// Ľavé tlačidlo stlačené na obraze: odtiaľ sa ťahaním nakreslí nový výber (body okna).
     vyber_od: Option<(f32, f32)>,
     /// Súbor katalógu fotografií (Herbár).
@@ -666,6 +703,7 @@ impl Prehliadac {
             klik_v_paneli: false,
             orezanie: None,
             orez_kurzor: (0.0, 0.0),
+            kurzor_orezania: Kurzor::Sipka,
             vyber_od: None,
             katalog_subor: None,
             herbar: None,
@@ -1896,6 +1934,16 @@ impl Prehliadac {
         self.karta_kosa.is_some()
     }
 
+    /// Tvar kurzora myši, ktorý má okno ukázať: pri orezaní podľa časti výberu pod myšou (okraj, roh, posun, nový
+    /// výber), inak šípka. Mení sa len pri vstupe `Mys` – okno sa pýta po ňom.
+    pub fn kurzor(&self) -> Kurzor {
+        if self.orezanie.is_some() && self.karta_kosa.is_none() {
+            self.kurzor_orezania
+        } else {
+            Kurzor::Sipka
+        }
+    }
+
     /// Kôš na skúšky a samotest (inak kôš systému).
     #[cfg(all(unix, not(target_os = "android")))]
     pub fn nastav_kos(&mut self, priecinok: PathBuf) {
@@ -2268,6 +2316,7 @@ impl Prehliadac {
                 } else {
                     None
                 };
+                self.kurzor_orezania = if v_ploche(*y) { Kurzor::pre_uchop(nove) } else { Kurzor::Sipka };
                 let o = self.orezanie.as_mut()?;
                 o.pusti();
                 if nove != o.pod_mysou {
@@ -3609,6 +3658,61 @@ mod skusky_mierky {
             }
         }
         sucet as f64 / (a.sirka * a.vyska * 3) as f64
+    }
+
+    /// Kurzor pri orezaní (plán V1 – kurzory pri úchopoch): okraj vodorovne / zvisle, rohy šikmo, vnútri posun, mimo
+    /// výberu na obraze kríž (nový výber), na lište šípka; bez orezania vždy šípka. Rovnako pri mierke 1 aj 2.
+    #[test]
+    #[cfg_attr(target_family = "wasm", ignore = "WASI nemá dočasný priečinok (std::env::temp_dir)")]
+    fn kurzor_pri_uchopoch_orezania() {
+        let koren = fotky("kurzor");
+        for m in [1.0, 2.0] {
+            let mut p = prehliadac(&koren, ((1000.0 * m) as usize, (700.0 * m) as usize), m);
+            let na = |p: &mut Prehliadac, x: f32, y: f32| {
+                p.vstup(Vstup::Mys { x, y });
+                p.kurzor()
+            };
+            assert_eq!(na(&mut p, 500.0, 350.0), Kurzor::Sipka, "bez orezania šípka");
+            p.vstup(Vstup::Povel(Povel::Orezat));
+            cakaj(&mut p);
+            // vodorovne cez stred: kríž, ľavý okraj, posun, pravý okraj, kríž
+            let y = p.hore() as f32 + p.plocha().1 as f32 / 2.0;
+            let riadok: Vec<(f32, Kurzor)> =
+                (0..p.sirka).map(|x| (x as f32, na(&mut p, x as f32, y))).collect();
+            let mut usek: Vec<(Kurzor, f32, f32)> = Vec::new();
+            for &(x, k) in &riadok {
+                match usek.last_mut() {
+                    Some(u) if u.0 == k => u.2 = x,
+                    _ => usek.push((k, x, x)),
+                }
+            }
+            let druhy: Vec<Kurzor> = usek.iter().map(|u| u.0).filter(|k| *k != Kurzor::Sipka).collect();
+            assert_eq!(
+                druhy,
+                [Kurzor::Kriz, Kurzor::VodorovneZmena, Kurzor::Posun, Kurzor::VodorovneZmena, Kurzor::Kriz],
+                "mierka {m}: {usek:?}"
+            );
+            let lavy =
+                usek.iter().find(|u| u.0 == Kurzor::VodorovneZmena).map(|u| (u.1 + u.2) / 2.0).unwrap();
+            let pravy =
+                usek.iter().rfind(|u| u.0 == Kurzor::VodorovneZmena).map(|u| (u.1 + u.2) / 2.0).unwrap();
+            // zvisle cez stred výberu: horný a dolný okraj
+            let x = (lavy + pravy) / 2.0;
+            let stlpec: Vec<(f32, Kurzor)> =
+                (p.hore()..p.hore() + p.plocha().1).map(|y| (y as f32, na(&mut p, x, y as f32))).collect();
+            let zvisle: Vec<f32> =
+                stlpec.iter().filter(|u| u.1 == Kurzor::ZvisleZmena).map(|u| u.0).collect();
+            assert!(!zvisle.is_empty(), "mierka {m}: horný a dolný okraj");
+            let (horny, dolny) = (zvisle[0] + 1.0, zvisle[zvisle.len() - 1] - 1.0);
+            assert_eq!(na(&mut p, lavy, horny), Kurzor::ZmenaSzJv, "mierka {m}: ľavý horný roh");
+            assert_eq!(na(&mut p, pravy, dolny), Kurzor::ZmenaSzJv, "mierka {m}: pravý dolný roh");
+            assert_eq!(na(&mut p, pravy, horny), Kurzor::ZmenaSvJz, "mierka {m}: pravý horný roh");
+            assert_eq!(na(&mut p, lavy, dolny), Kurzor::ZmenaSvJz, "mierka {m}: ľavý dolný roh");
+            assert_eq!(na(&mut p, x, 5.0), Kurzor::Sipka, "mierka {m}: na lište šípka");
+            p.vstup(Vstup::Povel(Povel::OrezZrus));
+            assert_eq!(p.kurzor(), Kurzor::Sipka, "mierka {m}: po zrušení orezania šípka");
+        }
+        let _ = std::fs::remove_dir_all(&koren);
     }
 
     #[test]
