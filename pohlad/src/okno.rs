@@ -28,6 +28,8 @@ pub fn povel_znaku(c: char) -> Option<Povel> {
         'G' => Povel::GamaMenej,
         's' => Povel::SytostViac,
         'S' => Povel::SytostMenej,
+        'w' => Povel::TeplotaViac,
+        'W' => Povel::TeplotaMenej,
         'z' => Povel::Zmensit,
         'p' | 'P' => Povel::Pauza,
         '?' => Povel::Napoveda,

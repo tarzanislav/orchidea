@@ -516,6 +516,7 @@ pub const NAPOVEDA: &[(&str, &str)] = &[
         "J  K  G  S  (Shift = menej)",
         "jas, kontrast, gama, sýtosť – aj posuvníky v pravom paneli (Obnoviť vráti)",
     ),
+    ("W  (Shift = chladnejšie)", "teplota farby – vyváženie bielej, teplejšie"),
     ("Z", "zmenšiť na polovicu"),
     ("Ctrl+Z  /  Ctrl+Y", "späť  /  znova"),
     ("Ctrl+S", "uložiť vedľa originálu (JPEG s otočením a orezaním bezstratovo)"),

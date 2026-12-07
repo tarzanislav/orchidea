@@ -80,7 +80,7 @@ Prehliadanie
                  4:3, 3:2, 16:9; znova kliknúť = na výšku). Enter alebo Orezať oreže, Esc zruší. Pri JPEG sa ľavý a horný okraj prichytí na mriežku
                  bodov (16 × 16), aby sa dalo uložiť bezstratovo – rámik ukazuje presne to, čo sa uloží.
   J / Shift+J    jas +/-      K / Shift+K  kontrast +/-      G / Shift+G  gama +/-
-  S / Shift+S    sýtosť +/-
+  S / Shift+S    sýtosť +/-   W / Shift+W  teplota farby (vyváženie bielej) teplejšie / chladnejšie
   Z              zmenšiť na polovicu (kvalitné zmenšenie)
   Ctrl+Z / Ctrl+Y   späť / znova
   Pri JPEG bez zmeny bodov (len otočenie, zrkadlenie, orezanie) sa ukladá bezstratovo – kvalita sa nestratí.

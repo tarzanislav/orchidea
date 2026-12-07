@@ -78,6 +78,9 @@ pub enum Povel {
     /// V2: sýtosť × 1,1 / ÷ 1,1 (kláves S, Shift+S)
     SytostViac,
     SytostMenej,
+    /// V2: teplota o 0,1 teplejšie / chladnejšie (kláves W, Shift+W – vyváženie bielej)
+    TeplotaViac,
+    TeplotaMenej,
     /// Kvalitné zmenšenie na polovicu.
     Zmensit,
     Spat,
@@ -1199,6 +1202,12 @@ impl Prehliadac {
     }
 
     /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
+    /// Svetlo aj teplota bez úprav (Obnoviť nemá čo vrátiť).
+    fn svetlo_neutralne(&self) -> bool {
+        self.svetlo() == SVETLO_NEUTRALNE
+            && self.historie.get(&self.aktualny).is_none_or(|h| h.teplota().abs() < 1e-6)
+    }
+
     fn svetlo(&self) -> SuhrnSvetla {
         self.historie.get(&self.aktualny).map_or(SVETLO_NEUTRALNE, |h| {
             let (j, k, g) = h.svetlo();
@@ -1483,7 +1492,7 @@ impl Prehliadac {
                 }
                 match prvok {
                     Some(PrvokPanela::Obnovit) => {
-                        if self.svetlo() == SVETLO_NEUTRALNE {
+                        if self.svetlo_neutralne() {
                             return Some(false);
                         }
                         self.historie.entry(self.aktualny).or_default().pridaj(Uprava::ObnovSvetlo);
@@ -1577,7 +1586,7 @@ impl Prehliadac {
             PrvokPanela::OrezPotvrd => o.is_some_and(|o| !o.cely_obraz()),
             PrvokPanela::Kluc(usize::MAX) => false,
             p if p.ako_meta().is_some() => self.meta_viditelna(),
-            PrvokPanela::Obnovit => self.panel_uprav_aktivny() && self.svetlo() != SVETLO_NEUTRALNE,
+            PrvokPanela::Obnovit => self.panel_uprav_aktivny() && !self.svetlo_neutralne(),
             _ => self.panel_uprav_aktivny(),
         }
     }
@@ -2685,6 +2694,8 @@ impl Prehliadac {
                 | Povel::GamaMenej
                 | Povel::SytostViac
                 | Povel::SytostMenej
+                | Povel::TeplotaViac
+                | Povel::TeplotaMenej
                 | Povel::Zmensit => {
                     let Some(s) = self.aktualna() else { return false };
                     let b = |jas: f32, kontrast: f32, gama: f32| Uprava::Bodova { jas, kontrast, gama };
@@ -2704,6 +2715,12 @@ impl Prehliadac {
                         Povel::GamaMenej => b(0.0, 1.0, 1.0 / 1.1),
                         Povel::SytostViac => Uprava::Sytost { nasobok: 1.1 },
                         Povel::SytostMenej => Uprava::Sytost { nasobok: 1.0 / 1.1 },
+                        Povel::TeplotaViac | Povel::TeplotaMenej => {
+                            // teplota je stav: nová poloha = doterajšia ± 0,1
+                            let t = self.historie.get(&self.aktualny).map_or(0.0, Historia::teplota);
+                            let d = if p == Povel::TeplotaViac { 0.1 } else { -0.1 };
+                            Uprava::Teplota { poloha: ((t + d) * 100.0).round().clamp(-100.0, 100.0) / 100.0 }
+                        }
                         _ => Uprava::Zmensi { max: (s.sirka.max(s.vyska) / 2).max(1) },
                     };
                     self.historie.entry(self.aktualny).or_default().pridaj(u);

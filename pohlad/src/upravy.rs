@@ -8,6 +8,10 @@
 //! Sýtosť (V2) tiež s kódovanými hodnotami: luma Y′ = 0,2126 R′ + 0,7152 G′ + 0,0722 B′ (koeficienty ITU-R BT.709)
 //! ostane, farebný rozdiel sa násobí: C′ = Y′ + s · (C′ − Y′); mimo 0–1 sa rozdiel zmenší, aby farba ostala v rozsahu
 //! (odtieň a luma sa nezmenia).
+//! Teplota (V2) – vyváženie bielej v lineárnom svetle: hodnoty sa dekódujú krivkou sRGB (plávajúce sa berú ako
+//! lineárne), v lineárnom sRGB sa použije matica `farba::teplota::vyvazenie_bielej` (Bradford) a zakódujú späť.
+//! Teplota je **stav**, nie prírastok: platí posledný krok Teplota (po poslednom Obnoviť). [H] Fotky v inom priestore
+//! ako sRGB sa upravia, akoby boli v sRGB.
 
 use crate::{nahlady, zmensenie};
 use orchidea_formaty::jpeg::bezstratovo::{self, Transformacia, Vyrez};
@@ -37,6 +41,10 @@ pub enum Uprava {
     /// Sýtosť – násobok farebného rozdielu od lumy (0 = sivá, 1 = bez zmeny, 2 = dvojnásobná).
     Sytost {
         nasobok: f32,
+    },
+    /// Teplota – poloha −1…1 (0 = bez zmeny, kladná = teplejší obraz); stav, platí posledná ([`teplota_zdroja`]).
+    Teplota {
+        poloha: f32,
     },
     /// Kvalitné zmenšenie (Lanczos v lineárnom svetle) na najdlhšiu stranu.
     Zmensi {
@@ -104,11 +112,14 @@ impl Historia {
     pub fn ucinne(&self) -> Vec<Uprava> {
         let a = self.aktivne();
         let od = a.iter().rposition(|u| *u == Uprava::ObnovSvetlo).map_or(0, |i| i + 1);
+        // teplota je stav: platí len posledná (po Obnoviť)
+        let teplota = a.iter().rposition(|u| matches!(u, Uprava::Teplota { .. }));
         a.iter()
             .enumerate()
             .filter(|&(i, u)| match u {
                 Uprava::ObnovSvetlo => false,
                 Uprava::Bodova { .. } | Uprava::Sytost { .. } => i >= od,
+                Uprava::Teplota { .. } => i >= od && Some(i) == teplota,
                 _ => true,
             })
             .map(|(_, u)| u.clone())
@@ -121,6 +132,18 @@ impl Historia {
             Uprava::Bodova { jas, kontrast, gama } => (j + jas, k * kontrast, g * gama),
             _ => (j, k, g),
         })
+    }
+
+    /// Teplota pre posuvník: poloha poslednej účinnej úpravy Teplota (inak 0).
+    pub fn teplota(&self) -> f32 {
+        self.ucinne()
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                Uprava::Teplota { poloha } => Some(*poloha),
+                _ => None,
+            })
+            .unwrap_or(0.0)
     }
 
     /// Súhrn sýtosti pre posuvník: súčin násobkov účinných úprav sýtosti.
@@ -250,6 +273,7 @@ pub fn neutralna(u: &Uprava) -> bool {
             jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6
         }
         Uprava::Sytost { nasobok } => (nasobok - 1.0).abs() < 1e-6,
+        Uprava::Teplota { poloha } => poloha.abs() < 1e-6,
         _ => false,
     }
 }
@@ -269,6 +293,75 @@ pub fn sytost_bodu(r: f32, g: f32, b: f32, s: f32) -> [f32; 3] {
         }
     }
     [y + k * d[0], y + k * d[1], y + k * d[2]]
+}
+
+/// Mired (10⁶ / K) bieleho bodu D65 (6504 K) – stred posuvníka Teplota.
+const MIRED_D65: f64 = 1e6 / 6504.0;
+
+/// Teplota svetla pri snímaní (K), z ktorého sa obraz vyváži na D65, pre polohu posuvníka −1…1: lineárne v mired
+/// (rovnomernejšie pre oko ako v kelvinoch) od 4000 K (−1, obraz chladnejší) po 20 000 K (+1, obraz teplejší).
+pub fn teplota_zdroja(poloha: f32) -> f64 {
+    let v = poloha.clamp(-1.0, 1.0) as f64;
+    let mired =
+        if v >= 0.0 { MIRED_D65 - v * (MIRED_D65 - 50.0) } else { MIRED_D65 - v * (250.0 - MIRED_D65) };
+    1e6 / mired
+}
+
+/// Matica teploty v lineárnom sRGB (Bradford); pri polohe 0 `None` (bez zmeny).
+pub fn matica_teploty(poloha: f32) -> Option<[[f64; 3]; 3]> {
+    if poloha.abs() < 1e-6 {
+        return None;
+    }
+    let xy = orchidea_farba::teplota::denne_svetlo(teplota_zdroja(poloha))?;
+    Some(orchidea_farba::teplota::vyvazenie_bielej(&orchidea_farba::primarne::SRGB, xy))
+}
+
+/// Teplota celého obrazu (vyváženie bielej v lineárnom svetle; sivé obrazy a alfa bez zmeny).
+pub fn teplota(o: &Obraz, poloha: f32) -> Obraz {
+    let k = o.kanaly();
+    let mut r = o.clone();
+    let Some(m) = matica_teploty(poloha) else { return r };
+    if k < 3 {
+        return r;
+    }
+    let srgb = orchidea_farba::Prenos::Srgb;
+    let nasob = |c: [f64; 3]| -> [f64; 3] {
+        [
+            m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2],
+            m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2],
+            m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2],
+        ]
+    };
+    match &mut r.vzorky {
+        Vzorky::U8(d) => {
+            let lin: Vec<f64> = (0..256).map(|i| srgb.do_linearneho(i as f64 / 255.0)).collect();
+            for p in d.chunks_exact_mut(k) {
+                let c = nasob([lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]]);
+                for i in 0..3 {
+                    p[i] = (srgb.z_linearneho(c[i].clamp(0.0, 1.0)) * 255.0).round() as u8;
+                }
+            }
+        }
+        Vzorky::U16(d) => {
+            for p in d.chunks_exact_mut(k) {
+                let l = |v: u16| srgb.do_linearneho(v as f64 / 65535.0);
+                let c = nasob([l(p[0]), l(p[1]), l(p[2])]);
+                for i in 0..3 {
+                    p[i] = (srgb.z_linearneho(c[i].clamp(0.0, 1.0)) * 65535.0).round() as u16;
+                }
+            }
+        }
+        Vzorky::F32(d) => {
+            // plávajúce hodnoty (HDR, OpenEXR) sú lineárne – bez orezania
+            for p in d.chunks_exact_mut(k) {
+                let c = nasob([p[0] as f64, p[1] as f64, p[2] as f64]);
+                for i in 0..3 {
+                    p[i] = c[i] as f32;
+                }
+            }
+        }
+    }
+    r
 }
 
 /// Sýtosť celého obrazu (sivé obrazy ostanú; alfa sa nemení).
@@ -315,6 +408,7 @@ pub fn aplikuj(o: &Obraz, u: &Uprava) -> Vysledok<Obraz> {
         Uprava::Orez { x, y, sirka, vyska } => orez(o, *x, *y, *sirka, *vyska),
         Uprava::Bodova { jas, kontrast, gama } => Ok(bodova(o, *jas, *kontrast, *gama)),
         Uprava::Sytost { nasobok } => Ok(sytost(o, *nasobok)),
+        Uprava::Teplota { poloha } => Ok(teplota(o, *poloha)),
         Uprava::Zmensi { max } => {
             let (w, h) = zmensenie::rozmer_do(o.sirka, o.vyska, *max);
             zmensenie::zmensi(o, w, h)
@@ -470,6 +564,42 @@ mod skusky {
         assert!((h.sytost() - 0.75).abs() < 1e-6);
         h.pridaj(Uprava::ObnovSvetlo);
         assert_eq!(h.sytost(), 1.0);
+        assert!(h.ucinne().is_empty());
+    }
+
+    /// V2 – teplota: poloha 0 = 6504 K (D65, bez zmeny), +1 = 20 000 K (teplejší obraz), −1 = 4000 K; stav – platí
+    /// posledná; Obnoviť ju zruší; sivá ostane sivou (biela sa nemení len pri polohe 0), alfa a sivé obrazy bez zmeny.
+    #[test]
+    fn teplota_stav_a_smer() {
+        use orchidea_formaty::obraz::Model;
+        assert!((teplota_zdroja(0.0) - 6504.0).abs() < 1e-6);
+        assert!(
+            (teplota_zdroja(1.0) - 20_000.0).abs() < 1e-6 && (teplota_zdroja(-1.0) - 4000.0).abs() < 1e-6
+        );
+        assert!(teplota_zdroja(0.5) > 6504.0 && teplota_zdroja(-0.5) < 6504.0);
+        assert!(matica_teploty(0.0).is_none() && matica_teploty(0.3).is_some());
+        let o = Obraz::novy(2, 1, Model::Rgb, true, Vzorky::U8(vec![128, 128, 128, 77, 200, 100, 50, 255]))
+            .unwrap();
+        let tepla = teplota(&o, 0.5);
+        let Vzorky::U8(d) = &tepla.vzorky else { panic!() };
+        assert!(d[0] > d[2], "teplejšie: R > B pri sivej ({}, {}, {})", d[0], d[1], d[2]);
+        assert_eq!((d[3], d[7]), (77, 255), "alfa ostane");
+        let chladna = teplota(&o, -0.5);
+        let Vzorky::U8(c) = &chladna.vzorky else { panic!() };
+        assert!(c[2] > c[0], "chladnejšie: B > R");
+        assert_eq!(teplota(&o, 0.0).vzorky, o.vzorky);
+        let siva = Obraz::novy(2, 1, Model::Siva, false, Vzorky::U8(vec![10, 200])).unwrap();
+        assert_eq!(teplota(&siva, 0.7).vzorky, siva.vzorky);
+        // stav: platí posledná; Obnoviť zruší
+        let mut h = Historia::default();
+        h.pridaj(Uprava::Teplota { poloha: 0.3 });
+        h.pridaj(Uprava::Bodova { jas: 0.05, kontrast: 1.0, gama: 1.0 });
+        h.pridaj(Uprava::Teplota { poloha: -0.2 });
+        assert_eq!(h.teplota(), -0.2);
+        let t: Vec<_> = h.ucinne().into_iter().filter(|u| matches!(u, Uprava::Teplota { .. })).collect();
+        assert_eq!(t, vec![Uprava::Teplota { poloha: -0.2 }]);
+        h.pridaj(Uprava::ObnovSvetlo);
+        assert_eq!(h.teplota(), 0.0);
         assert!(h.ucinne().is_empty());
     }
 

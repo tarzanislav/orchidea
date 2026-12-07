@@ -582,6 +582,33 @@ def upravy(rng):
     ref = np.round(np.clip(y[..., None] + k[..., None] * dr, 0, 1) * 255)
     d = np.abs(nase - ref).max() if nase is not None else 999
     vysledok("úpravy: sýtosť (luma BT.709)", d <= 1, f"najviac {d:.0f}/255 voči vzorcu")
+    # teplota (V2): vyváženie bielej v lineárnom sRGB – biely bod denného svetla CIE pri teplote zdroja (poloha 0,1:
+    # lineárne v mired od D65 k 20 000 K), adaptácia Bradford na D65 (nezávislý výpočet v numpy)
+    Image.fromarray(a).save(os.path.join(pr, "t.png"))
+    snimka("t.png", "teplota", "ulozit")
+    nase = ulozene("t_upravene.png")
+    mired_d65 = 1e6 / 6504.0
+    tk = 1e6 / (mired_d65 - 0.1 * (mired_d65 - 50.0))
+    if tk <= 7000:
+        x = -4.6070e9 / tk ** 3 + 2.9678e6 / tk ** 2 + 0.09911e3 / tk + 0.244063
+    else:
+        x = -2.0064e9 / tk ** 3 + 1.9018e6 / tk ** 2 + 0.24748e3 / tk + 0.237040
+    y = -3.0 * x * x + 2.87 * x - 0.275
+
+    def xyz(cx, cy):
+        return np.array([cx / cy, 1.0, (1.0 - cx - cy) / cy])
+
+    zakl = np.column_stack([xyz(0.64, 0.33), xyz(0.30, 0.60), xyz(0.15, 0.06)])
+    rgb_xyz = zakl * np.linalg.solve(zakl, xyz(0.3127, 0.3290))
+    brad = np.array([[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]])
+    adapt = np.linalg.inv(brad) @ np.diag((brad @ xyz(0.3127, 0.3290)) / (brad @ xyz(x, y))) @ brad
+    mat = np.linalg.inv(rgb_xyz) @ adapt @ rgb_xyz
+    v = a.astype(float) / 255
+    lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    o = np.clip(lin @ mat.T, 0, 1)
+    ref = np.round(np.where(o <= 0.0031308, 12.92 * o, 1.055 * o ** (1 / 2.4) - 0.055) * 255)
+    d = np.abs(nase - ref).max() if nase is not None else 999
+    vysledok("úpravy: teplota (denné svetlo CIE, Bradford)", d <= 1, f"najviac {d:.0f}/255 voči vzorcu")
     # PNG 1600 × 1200: 1:1 a orezať na zobrazený výrez 800 × 600 v strede
     velky = obraz(rng, 1200, 1600, 3, foto=True)
     Image.fromarray(velky).save(os.path.join(pr, "v.png"))

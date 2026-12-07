@@ -258,7 +258,7 @@ impl PrvokPanela {
             | PrvokPanela::Odober(_)
             | PrvokPanela::Pridaj
             | PrvokPanela::Vstup => ("", None),
-            PrvokPanela::Obnovit => ("Vrátiť jas, kontrast, gamu a sýtosť na pôvodné", None),
+            PrvokPanela::Obnovit => ("Vrátiť jas, kontrast, gamu, sýtosť a teplotu na pôvodné", None),
             PrvokPanela::Posuvnik(Svetlo::Jas) => ("Jas – ťahajte alebo kliknite", Some("J, Shift+J")),
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => {
                 ("Kontrast – ťahajte alebo kliknite", Some("K, Shift+K"))
