@@ -23,7 +23,7 @@ pub const SIRKA: usize = PANEL as usize;
 /// Okraj obsahu panela.
 const OKRAJ: f32 = 20.0;
 /// Výška riadku posuvníka (posuvník má 36 bodov).
-const RIADOK: f32 = 44.0;
+const RIADOK: f32 = 42.0;
 /// Najväčší jas na posuvníku (posun kódovanej hodnoty 0–1).
 const JAS_MAX: f32 = 0.5;
 /// Výška histogramu.
@@ -41,32 +41,44 @@ pub enum Svetlo {
     Jas,
     Kontrast,
     Gama,
+    /// V2: sýtosť farieb (0 = sivá … 2×)
+    Sytost,
 }
 
+/// Súhrn posuvníkov Svetla: (jas, kontrast, gama, sýtosť); neutrálny je [`SVETLO_NEUTRALNE`].
+pub type SuhrnSvetla = (f32, f32, f32, f32);
+
+/// Súhrn bez úprav.
+pub const SVETLO_NEUTRALNE: SuhrnSvetla = (0.0, 1.0, 1.0, 1.0);
+
 impl Svetlo {
-    pub const VSETKY: [Svetlo; 3] = [Svetlo::Jas, Svetlo::Kontrast, Svetlo::Gama];
+    pub const VSETKY: [Svetlo; 4] = [Svetlo::Jas, Svetlo::Kontrast, Svetlo::Gama, Svetlo::Sytost];
 
     pub fn meno(self) -> &'static str {
         match self {
             Svetlo::Jas => "Jas",
             Svetlo::Kontrast => "Kontrast",
             Svetlo::Gama => "Gama",
+            Svetlo::Sytost => "Sýtosť",
         }
     }
 
-    /// Hodnota súhrnu `(jas, kontrast, gama)`.
-    pub fn z(self, s: (f32, f32, f32)) -> f32 {
+    /// Hodnota súhrnu `(jas, kontrast, gama, sýtosť)`.
+    pub fn z(self, s: SuhrnSvetla) -> f32 {
         match self {
             Svetlo::Jas => s.0,
             Svetlo::Kontrast => s.1,
             Svetlo::Gama => s.2,
+            Svetlo::Sytost => s.3,
         }
     }
 
-    /// Poloha posuvníka −1…1 pre hodnotu (jas lineárne, kontrast a gama v dvojkovom logaritme: 0,5× … 2×).
+    /// Poloha posuvníka −1…1 pre hodnotu (jas lineárne, kontrast a gama v dvojkovom logaritme: 0,5× … 2×,
+    /// sýtosť lineárne 0 … 2×).
     pub fn poloha(self, h: f32) -> f32 {
         match self {
             Svetlo::Jas => h / JAS_MAX,
+            Svetlo::Sytost => h - 1.0,
             _ => h.max(1e-6).log2(),
         }
         .clamp(-1.0, 1.0)
@@ -77,6 +89,7 @@ impl Svetlo {
         let v = v.clamp(-1.0, 1.0);
         match self {
             Svetlo::Jas => (v * JAS_MAX * 100.0).round() / 100.0,
+            Svetlo::Sytost => ((1.0 + v) * 100.0).round() / 100.0,
             _ => (v.exp2() * 100.0).round() / 100.0,
         }
     }
@@ -99,17 +112,23 @@ impl Svetlo {
         match (self, viac) {
             (Svetlo::Jas, true) => h + 0.05,
             (Svetlo::Jas, false) => h - 0.05,
+            (Svetlo::Sytost, true) => h + 0.1,
+            (Svetlo::Sytost, false) => (h - 0.1).max(0.0),
             (_, true) => h * 1.1,
             (_, false) => h / 1.1,
         }
     }
 
-    /// Bodová úprava, ktorá zmení hodnotu `od` na `na` (ostatné zložky ostanú).
-    pub fn rozdiel(self, od: f32, na: f32) -> (f32, f32, f32) {
+    /// Úprava, ktorá zmení hodnotu `od` na `na` (ostatné zložky ostanú): bodová pre jas, kontrast a gamu, sýtosť
+    /// násobkom (zo sivej – sýtosť 0 – sa farba vrátiť nedá, len krokom späť alebo Obnoviť).
+    pub fn rozdiel(self, od: f32, na: f32) -> crate::upravy::Uprava {
+        use crate::upravy::Uprava;
+        let b = |jas, kontrast, gama| Uprava::Bodova { jas, kontrast, gama };
         match self {
-            Svetlo::Jas => (na - od, 1.0, 1.0),
-            Svetlo::Kontrast => (0.0, na / od.max(1e-6), 1.0),
-            Svetlo::Gama => (0.0, 1.0, na / od.max(1e-6)),
+            Svetlo::Jas => b(na - od, 1.0, 1.0),
+            Svetlo::Kontrast => b(0.0, na / od.max(1e-6), 1.0),
+            Svetlo::Gama => b(0.0, 1.0, na / od.max(1e-6)),
+            Svetlo::Sytost => Uprava::Sytost { nasobok: if od > 1e-3 { na / od } else { 1.0 } },
         }
     }
 }
@@ -182,6 +201,7 @@ impl PrvokPanela {
             PrvokPanela::Posuvnik(Svetlo::Jas) => "jas",
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => "kontrast",
             PrvokPanela::Posuvnik(Svetlo::Gama) => "gama",
+            PrvokPanela::Posuvnik(Svetlo::Sytost) => "sytost",
             PrvokPanela::Zmensit => "zmensit",
             PrvokPanela::Rozmer(Strana::Sirka) => "rozmer_sirka",
             PrvokPanela::Rozmer(Strana::Vyska) => "rozmer_vyska",
@@ -238,12 +258,13 @@ impl PrvokPanela {
             | PrvokPanela::Odober(_)
             | PrvokPanela::Pridaj
             | PrvokPanela::Vstup => ("", None),
-            PrvokPanela::Obnovit => ("Vrátiť jas, kontrast a gamu na pôvodné", None),
+            PrvokPanela::Obnovit => ("Vrátiť jas, kontrast, gamu a sýtosť na pôvodné", None),
             PrvokPanela::Posuvnik(Svetlo::Jas) => ("Jas – ťahajte alebo kliknite", Some("J, Shift+J")),
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => {
                 ("Kontrast – ťahajte alebo kliknite", Some("K, Shift+K"))
             }
             PrvokPanela::Posuvnik(Svetlo::Gama) => ("Gama – stredné tóny", Some("G, Shift+G")),
+            PrvokPanela::Posuvnik(Svetlo::Sytost) => ("Sýtosť farieb – vľavo sivá, vpravo 2×", None),
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
             PrvokPanela::Rozmer(_) => ("Napíšte menší rozmer – Enter zmenší, Esc zruší", None),
             PrvokPanela::Retaz => ("Pomer strán ostáva zachovaný", None),
@@ -565,8 +586,8 @@ impl Rozlozenie {
 /// Stav panela na kreslenie.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StavPanela<'a> {
-    /// Súhrn svetla (jas, kontrast, gama).
-    pub svetlo: (f32, f32, f32),
+    /// Súhrn svetla (jas, kontrast, gama, sýtosť).
+    pub svetlo: SuhrnSvetla,
     /// Je čo upravovať (obraz načítaný, nie je orezanie).
     pub aktivny: bool,
     pub rozmer: Option<(usize, usize)>,
@@ -670,7 +691,7 @@ pub fn kresli(k: &mut Kreslic, t: &Tema, r: &Rozlozenie, s: &StavPanela) {
     for &y in &r.oddelovace {
         k.obdlznik(sx, y, w, 1.0, 0.0, t.okraj);
     }
-    let neutralne = s.svetlo == (0.0, 1.0, 1.0);
+    let neutralne = s.svetlo == SVETLO_NEUTRALNE;
     for &(p, [x, y, pw, ph]) in &r.prvky {
         let stav = |aktivny: bool| {
             if !aktivny {
@@ -841,8 +862,15 @@ mod skusky {
         assert_eq!(k.text(1.0), "0");
         assert!((k.poloha(2.0) - 1.0).abs() < 1e-6 && (k.poloha(0.5) + 1.0).abs() < 1e-6);
         assert_eq!(k.hodnota(k.poloha(1.1)), 1.1);
-        assert_eq!(k.rozdiel(1.1, 1.21).1, 1.21 / 1.1);
-        assert_eq!(j.rozdiel(0.05, 0.1), (0.05, 1.0, 1.0));
+        use crate::upravy::Uprava;
+        assert_eq!(k.rozdiel(1.1, 1.21), Uprava::Bodova { jas: 0.0, kontrast: 1.21 / 1.1, gama: 1.0 });
+        assert_eq!(j.rozdiel(0.05, 0.1), Uprava::Bodova { jas: 0.05, kontrast: 1.0, gama: 1.0 });
+        // sýtosť: lineárne 0 … 2×, násobok voči hodnote pred ťahaním
+        let s = Svetlo::Sytost;
+        assert_eq!((s.poloha(0.0), s.poloha(1.0), s.poloha(2.0)), (-1.0, 0.0, 1.0));
+        assert_eq!(s.hodnota(s.poloha(1.3)), 1.3);
+        assert_eq!(s.text(1.3), "+30");
+        assert_eq!(s.rozdiel(0.5, 1.0), Uprava::Sytost { nasobok: 2.0 });
     }
 
     #[test]

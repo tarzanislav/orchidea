@@ -5,6 +5,9 @@
 //! vždy uloží postavený a natočenie v Exif sa nastaví na 1. Pôvodný súbor sa neprepisuje.
 //!
 //! Bodová úprava pracuje s kódovanými hodnotami 0–1 (ako ich vidí oko): v' = (v^(1/γ) − ½) · kontrast + ½ + jas.
+//! Sýtosť (V2) tiež s kódovanými hodnotami: luma Y′ = 0,2126 R′ + 0,7152 G′ + 0,0722 B′ (koeficienty ITU-R BT.709)
+//! ostane, farebný rozdiel sa násobí: C′ = Y′ + s · (C′ − Y′); mimo 0–1 sa rozdiel zmenší, aby farba ostala v rozsahu
+//! (odtieň a luma sa nezmenia).
 
 use crate::{nahlady, zmensenie};
 use orchidea_formaty::jpeg::bezstratovo::{self, Transformacia, Vyrez};
@@ -30,6 +33,10 @@ pub enum Uprava {
         jas: f32,
         kontrast: f32,
         gama: f32,
+    },
+    /// Sýtosť – násobok farebného rozdielu od lumy (0 = sivá, 1 = bez zmeny, 2 = dvojnásobná).
+    Sytost {
+        nasobok: f32,
     },
     /// Kvalitné zmenšenie (Lanczos v lineárnom svetle) na najdlhšiu stranu.
     Zmensi {
@@ -101,7 +108,7 @@ impl Historia {
             .enumerate()
             .filter(|&(i, u)| match u {
                 Uprava::ObnovSvetlo => false,
-                Uprava::Bodova { .. } => i >= od,
+                Uprava::Bodova { .. } | Uprava::Sytost { .. } => i >= od,
                 _ => true,
             })
             .map(|(_, u)| u.clone())
@@ -113,6 +120,14 @@ impl Historia {
         self.ucinne().iter().fold((0.0, 1.0, 1.0), |(j, k, g), u| match u {
             Uprava::Bodova { jas, kontrast, gama } => (j + jas, k * kontrast, g * gama),
             _ => (j, k, g),
+        })
+    }
+
+    /// Súhrn sýtosti pre posuvník: súčin násobkov účinných úprav sýtosti.
+    pub fn sytost(&self) -> f32 {
+        self.ucinne().iter().fold(1.0, |s, u| match u {
+            Uprava::Sytost { nasobok } => s * nasobok,
+            _ => s,
         })
     }
 
@@ -228,12 +243,78 @@ pub fn bodova(o: &Obraz, jas: f32, kontrast: f32, gama: f32) -> Obraz {
     r
 }
 
+/// Úprava je bez účinku (neutrálny krok ťahania posuvníka).
+pub fn neutralna(u: &Uprava) -> bool {
+    match u {
+        Uprava::Bodova { jas, kontrast, gama } => {
+            jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6
+        }
+        Uprava::Sytost { nasobok } => (nasobok - 1.0).abs() < 1e-6,
+        _ => false,
+    }
+}
+
+/// Sýtosť jedného bodu (kódované hodnoty 0–1): luma podľa BT.709 ostane, farebný rozdiel × `s`; ak by zložka
+/// vyšla mimo 0–1, rozdiel sa zmenší tak, aby najkrajnejšia zložka bola práve na okraji (odtieň aj luma ostanú).
+pub fn sytost_bodu(r: f32, g: f32, b: f32, s: f32) -> [f32; 3] {
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let d = [r - y, g - y, b - y];
+    let mut k = s.max(0.0);
+    for x in d {
+        let v = y + k * x;
+        if v > 1.0 && x > 0.0 {
+            k = k.min((1.0 - y) / x);
+        } else if v < 0.0 && x < 0.0 {
+            k = k.min(-y / x);
+        }
+    }
+    [y + k * d[0], y + k * d[1], y + k * d[2]]
+}
+
+/// Sýtosť celého obrazu (sivé obrazy ostanú; alfa sa nemení).
+pub fn sytost(o: &Obraz, s: f32) -> Obraz {
+    let k = o.kanaly();
+    let mut r = o.clone();
+    if k < 3 {
+        return r;
+    }
+    match &mut r.vzorky {
+        Vzorky::U8(d) => {
+            for p in d.chunks_exact_mut(k) {
+                let c = sytost_bodu(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, s);
+                for i in 0..3 {
+                    p[i] = (c[i].clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        Vzorky::U16(d) => {
+            for p in d.chunks_exact_mut(k) {
+                let c = sytost_bodu(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0, s);
+                for i in 0..3 {
+                    p[i] = (c[i].clamp(0.0, 1.0) * 65535.0).round() as u16;
+                }
+            }
+        }
+        Vzorky::F32(d) => {
+            // plávajúce hodnoty (HDR) bez orezania na 0–1: len násobok rozdielu od lumy
+            for p in d.chunks_exact_mut(k) {
+                let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                for x in p.iter_mut().take(3) {
+                    *x = y + s * (*x - y);
+                }
+            }
+        }
+    }
+    r
+}
+
 /// Použije jednu úpravu.
 pub fn aplikuj(o: &Obraz, u: &Uprava) -> Vysledok<Obraz> {
     match u {
         Uprava::Transformacia(t) => transformuj(o, *t),
         Uprava::Orez { x, y, sirka, vyska } => orez(o, *x, *y, *sirka, *vyska),
         Uprava::Bodova { jas, kontrast, gama } => Ok(bodova(o, *jas, *kontrast, *gama)),
+        Uprava::Sytost { nasobok } => Ok(sytost(o, *nasobok)),
         Uprava::Zmensi { max } => {
             let (w, h) = zmensenie::rozmer_do(o.sirka, o.vyska, *max);
             zmensenie::zmensi(o, w, h)
@@ -347,6 +428,49 @@ mod skusky {
         assert!(!h.znova());
         assert_eq!(h.bezstratova(), None);
         assert!(h.spat() && h.spat() && !h.spat());
+    }
+
+    /// V2 – sýtosť: luma BT.709 ostane, farebný rozdiel × s; 0 = sivá; mimo rozsahu sa rozdiel zmenší (odtieň
+    /// ostane); sivé obrazy a alfa bez zmeny; Obnoviť ju zruší ako bodové úpravy.
+    #[test]
+    fn sytost_luma_a_rozsah() {
+        use orchidea_formaty::obraz::Model;
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (c, s) in
+            [([0.8, 0.3, 0.2], 1.5), ([0.1, 0.6, 0.9], 0.5), ([0.9, 0.9, 0.1], 2.0), ([0.5, 0.5, 0.5], 2.0)]
+        {
+            let o = sytost_bodu(c[0], c[1], c[2], s);
+            assert!((luma(o) - luma(c)).abs() < 1e-5, "luma ostane: {c:?} × {s} → {o:?}");
+            assert!(o.iter().all(|v| (-1e-6..=1.0 + 1e-6).contains(v)), "v rozsahu: {o:?}");
+            // ten istý odtieň: rozdiely od lumy sú rovnobežné s pôvodnými
+            let (y, yo) = (luma(c), luma(o));
+            let k = (0..3).map(|i| (o[i] - yo) * (c[i] - y)).sum::<f32>()
+                / (0..3).map(|i| (c[i] - y).powi(2)).sum::<f32>().max(1e-9);
+            for i in 0..3 {
+                assert!(((o[i] - yo) - k * (c[i] - y)).abs() < 1e-5, "odtieň ostane: {c:?} → {o:?}");
+            }
+            if s <= 1.0 {
+                assert!((k - s).abs() < 1e-5, "pri znížení presne × s");
+            }
+        }
+        assert_eq!(sytost_bodu(0.8, 0.3, 0.2, 0.0), [luma([0.8, 0.3, 0.2]); 3]);
+        // obraz: RGBA 8 b – alfa ostane; sivý obraz bez zmeny
+        let o =
+            Obraz::novy(2, 1, Model::Rgb, true, Vzorky::U8(vec![200, 80, 40, 128, 10, 20, 30, 255])).unwrap();
+        let r = sytost(&o, 0.0);
+        let Vzorky::U8(d) = &r.vzorky else { panic!() };
+        let y0 = luma([200.0, 80.0, 40.0]).round() as u8;
+        assert_eq!((d[0], d[1], d[2], d[3]), (y0, y0, y0, 128));
+        assert_eq!(d[7], 255);
+        let siva = Obraz::novy(2, 1, Model::Siva, false, Vzorky::U8(vec![10, 200])).unwrap();
+        assert_eq!(sytost(&siva, 2.0).vzorky, siva.vzorky);
+        let mut h = Historia::default();
+        h.pridaj(Uprava::Sytost { nasobok: 0.5 });
+        h.pridaj(Uprava::Sytost { nasobok: 1.5 });
+        assert!((h.sytost() - 0.75).abs() < 1e-6);
+        h.pridaj(Uprava::ObnovSvetlo);
+        assert_eq!(h.sytost(), 1.0);
+        assert!(h.ucinne().is_empty());
     }
 
     /// Posuvníky Svetla: súhrn, ťahanie ako jeden krok, Obnoviť presne (bodové úpravy pred ním sa nepoužijú).

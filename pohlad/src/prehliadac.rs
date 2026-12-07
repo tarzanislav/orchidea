@@ -18,7 +18,7 @@ use crate::nahlady::{self, Polozka};
 use crate::nastavenia::{self, Nastavenia, Volba};
 use crate::orezanie::{Orezanie, Pomer, Uchop};
 use crate::panel::{self, PrvokMeta};
-use crate::panel_uprav::{self, PrvokPanela, Strana, Svetlo};
+use crate::panel_uprav::{self, PrvokPanela, SVETLO_NEUTRALNE, Strana, SuhrnSvetla, Svetlo};
 use crate::porovnanie;
 use crate::upravy::{self, Historia, Uprava};
 use orchidea_formaty::jpeg::bezstratovo::{self, Mriezka, Transformacia};
@@ -312,6 +312,44 @@ impl Snimka {
         l
     }
 
+    /// V2 – živý náhľad sýtosti (ako [`Self::s_bodovou`]): `upravy::sytost_bodu` na úrovniach pyramídy, z ktorých
+    /// sa pri mierke `z` kreslí.
+    fn so_sytostou(&self, z: f32, s: f32) -> Snimka {
+        let l = self.uroven(z);
+        let urovne = self
+            .urovne
+            .iter()
+            .enumerate()
+            .map(|(k, u)| {
+                if k < l {
+                    return u.clone();
+                }
+                let (w, h, d) = &**u;
+                let d = d
+                    .iter()
+                    .map(|p| {
+                        let c = upravy::sytost_bodu(
+                            p[0] as f32 / 255.0,
+                            p[1] as f32 / 255.0,
+                            p[2] as f32 / 255.0,
+                            s,
+                        );
+                        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        [b(c[0]), b(c[1]), b(c[2]), p[3]]
+                    })
+                    .collect();
+                Arc::new((*w, *h, d))
+            })
+            .collect();
+        Snimka {
+            sirka: self.sirka,
+            vyska: self.vyska,
+            urovne,
+            obraz: self.obraz.clone(),
+            popis: self.popis.clone(),
+        }
+    }
+
     /// V2 – živý náhľad bodovej úpravy (posuvník Svetlo počas ťahania): tabuľka 8-bitových hodnôt len na úrovniach
     /// pyramídy, z ktorých sa pri mierke `z` kreslí (od [`Self::uroven`] po najhrubšiu); jemnejšie úrovne
     /// a pôvodný obraz sa zdieľajú. Plný výpočet príde po pustení posuvníka.
@@ -557,7 +595,7 @@ struct TahPosuvnika {
     /// Poloha kurzora (body okna).
     x: f32,
     /// Súhrn svetla pred ťahaním.
-    zaklad: (f32, f32, f32),
+    zaklad: SuhrnSvetla,
     /// Krok už je v histórii.
     pridany: bool,
 }
@@ -1158,8 +1196,11 @@ impl Prehliadac {
     }
 
     /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
-    fn svetlo(&self) -> (f32, f32, f32) {
-        self.historie.get(&self.aktualny).map_or((0.0, 1.0, 1.0), Historia::svetlo)
+    fn svetlo(&self) -> SuhrnSvetla {
+        self.historie.get(&self.aktualny).map_or(SVETLO_NEUTRALNE, |h| {
+            let (j, k, g) = h.svetlo();
+            (j, k, g, h.sytost())
+        })
     }
 
     /// Panel úprav sa dá použiť (obraz načítaný, nie je orezanie).
@@ -1439,7 +1480,7 @@ impl Prehliadac {
                 }
                 match prvok {
                     Some(PrvokPanela::Obnovit) => {
-                        if self.svetlo() == (0.0, 1.0, 1.0) {
+                        if self.svetlo() == SVETLO_NEUTRALNE {
                             return Some(false);
                         }
                         self.historie.entry(self.aktualny).or_default().pridaj(Uprava::ObnovSvetlo);
@@ -1533,7 +1574,7 @@ impl Prehliadac {
             PrvokPanela::OrezPotvrd => o.is_some_and(|o| !o.cely_obraz()),
             PrvokPanela::Kluc(usize::MAX) => false,
             p if p.ako_meta().is_some() => self.meta_viditelna(),
-            PrvokPanela::Obnovit => self.panel_uprav_aktivny() && self.svetlo() != (0.0, 1.0, 1.0),
+            PrvokPanela::Obnovit => self.panel_uprav_aktivny() && self.svetlo() != SVETLO_NEUTRALNE,
             _ => self.panel_uprav_aktivny(),
         }
     }
@@ -1619,20 +1660,19 @@ impl Prehliadac {
         let (Some(r), Some(t)) = (self.rozlozenie_uprav(), self.tah_posuvnika) else { return false };
         let s = t.svetlo;
         let nova = s.hodnota(r.poloha_z_x(s, t.x));
-        let (jas, kontrast, gama) = s.rozdiel(s.z(t.zaklad), nova);
-        let neutralny = jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6;
+        let u = s.rozdiel(s.z(t.zaklad), nova);
+        let neutralny = upravy::neutralna(&u);
         if neutralny && !t.pridany {
             return false;
         }
-        let u = Uprava::Bodova { jas, kontrast, gama };
         let h = self.historie.entry(self.aktualny).or_default();
         if t.pridany {
             if h.aktivne().last() == Some(&u) {
                 return false;
             }
-            h.nahrad_posledny(u);
+            h.nahrad_posledny(u.clone());
         } else {
-            h.pridaj(u);
+            h.pridaj(u.clone());
         }
         if let Some(t) = self.tah_posuvnika.as_mut() {
             t.pridany = true;
@@ -1640,16 +1680,16 @@ impl Prehliadac {
         // V2: počas ťahania len náhľad z obrazu pred ťahaním (úrovne pyramídy na obrazovke), plný výpočet po pustení
         let z = self.nahlad_tahu.as_ref().filter(|n| n.i == self.aktualny).map(|n| self.mierka(&n.zaklad));
         if let (Some(z), Some(n)) = (z, self.nahlad_tahu.as_mut()) {
-            let neutralna = jas.abs() < 1e-6 && (kontrast - 1.0).abs() < 1e-6 && (gama - 1.0).abs() < 1e-6;
             let zp = z * self.mierka_ui;
-            n.nahlad = Some((
-                if neutralna {
-                    n.zaklad.clone()
-                } else {
+            let nahlad = match u {
+                _ if neutralny => n.zaklad.clone(),
+                Uprava::Bodova { jas, kontrast, gama } => {
                     Arc::new(n.zaklad.s_bodovou(zp, jas, kontrast, gama))
-                },
-                zp,
-            ));
+                }
+                Uprava::Sytost { nasobok } => Arc::new(n.zaklad.so_sytostou(zp, nasobok)),
+                _ => n.zaklad.clone(),
+            };
+            n.nahlad = Some((nahlad, zp));
             self.sprava = None;
             self.zmena = true;
             return true;
@@ -3809,19 +3849,34 @@ mod skusky_mierky {
             orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap(),
         )
         .unwrap();
-        for m in [1.0f32, 2.0] {
+        for (m, sv) in
+            [(1.0f32, Svetlo::Jas), (2.0, Svetlo::Jas), (1.0, Svetlo::Sytost), (2.0, Svetlo::Sytost)]
+        {
             let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
             let pred = snimka(&mut p);
             let r = p.rozlozenie_uprav().expect("panel úprav");
-            let (x0, y) = r.bod_polohy(Svetlo::Jas, 0.0).unwrap();
-            let (x1, _) = r.bod_polohy(Svetlo::Jas, 0.5).unwrap();
+            let (x0, y) = r.bod_polohy(sv, 0.0).unwrap();
+            let (x1, _) = r.bod_polohy(sv, 0.5).unwrap();
             p.vstup(Vstup::Klik { x: x0, y });
             p.vstup(Vstup::Tahaj { dx: x1 - x0, dy: 0.0 });
             let nic_na_pozadi = !p.cakajuce.iter().any(|z| matches!(z, Ziadost::Uprav(..)));
             assert!(nic_na_pozadi, "mierka {m}: počas ťahania sa plný výpočet nespúšťa");
             let nahlad = snimka(&mut p);
             let jas = |pl: &Platno| pl.body.iter().map(|b| ((b >> 8) & 0xFF) as u64).sum::<u64>();
-            assert!(jas(&nahlad) > jas(&pred), "mierka {m}: náhľad je hneď svetlejší");
+            // pestrosť: rozdiely zložiek bodu
+            let pestrost = |pl: &Platno| {
+                pl.body
+                    .iter()
+                    .map(|b| {
+                        let (r, g, bl) = ((b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF);
+                        (r.abs_diff(g) + g.abs_diff(bl)) as u64
+                    })
+                    .sum::<u64>()
+            };
+            match sv {
+                Svetlo::Jas => assert!(jas(&nahlad) > jas(&pred), "mierka {m}: náhľad je hneď svetlejší"),
+                _ => assert!(pestrost(&nahlad) > pestrost(&pred), "mierka {m}: náhľad je hneď sýtejší"),
+            }
             // pustenie: pohyb bez tlačidla → plný výpočet, kým nepríde, ostáva náhľad
             p.vstup(Vstup::Mys { x: x1, y });
             assert!(
@@ -3860,7 +3915,7 @@ mod skusky_mierky {
                 }
             }
             let r = sucet / n;
-            assert!(r < 1.5, "mierka {m}: náhľad sa od plného výpočtu líši priemerne o {r:.2}");
+            assert!(r < 1.5, "{sv:?}, mierka {m}: náhľad sa od plného výpočtu líši priemerne o {r:.2}");
         }
         let _ = std::fs::remove_dir_all(&koren);
     }
