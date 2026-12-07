@@ -856,8 +856,14 @@ fn spusti_skusku_videa(
                 Some(Err(e)) => pridaj(format!("poistka na karte sa nezapísala ({e}) – skúška beží bez nej")),
                 None => pridaj("karta s FAT nenájdená – skúška beží bez poistky".into()),
             }
+            // H67: kláves počas merania pri nečinnosti (krabička s Domovom) – ďalšie toky až pri ďalšej nečinnosti;
+            // poistka sa zmaže (skúška nezamrzla)
+            let prerusena = crate::odklad_merania::prerusene;
             // 320×240 a 720×576 (šírka nie je násobkom 32 – overí aj zarovnanie riadkov NV12)
             for (sirka, vyska) in [(320, 240), (720, 576)] {
+                if prerusena() {
+                    break;
+                }
                 let snimky: Vec<video::Obraz> = (0..8).map(|n| video::vzor(sirka, vyska, n)).collect();
                 // R202: H.264 aj bez PCM (Intra 16×16 s DC) – hlavné jadro I_PCM nevie, overí sa bežná cesta
                 let (dc_toky, dc_cakane) = video::h264_dc(sirka, vyska, 8);
@@ -917,6 +923,9 @@ fn spusti_skusku_videa(
                         }
                         continue;
                     }
+                    if prerusena() {
+                        break;
+                    }
                     pridaj(format!(
                         "{meno} {sirka}×{vyska}: skúška – {} snímok ({druh}, presne známy obraz)",
                         cakane.len()
@@ -945,13 +954,16 @@ fn spusti_skusku_videa(
             }
             // A13 (žiadosť B, #20): skutočné toky x264 (High, B-snímky, CABAC, odblokovanie) – každá snímka proti
             // odtlačku z dekódovania nezávislým dekodérom v CI; ukáže prvú chybnú snímku a rady makroblokov s rozdielom
-            if d.vie(v4l2::H264) {
+            if d.vie(v4l2::H264) && !prerusena() {
                 // A18: toky z pamäti (starší balík) alebo overené kópie z 2. oddielu karty; chýbajúce sa vynechajú
                 let h264 = crate::media::priecinok(TOKY_H264);
                 if let Some(t) = h264.popis_vynechanych() {
                     pridaj(format!("H.264 x264: {t}"));
                 }
                 for (tok, odt) in h264.cesta.as_deref().map(video::toky_x264).unwrap_or_default() {
+                    if prerusena() {
+                        break;
+                    }
                     let meno = tok.file_stem().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
                     let (Ok(data), Some(cakane)) = (
                         fs::read(&tok),
@@ -1001,7 +1013,7 @@ fn spusti_skusku_videa(
             // MDEC_PIC_DC_MUX_CTRL chybu nezmenili. Parameter jadra sklenik_zapisy ostáva na ďalšie pokusy.
             // R177: HEVC so skupinami snímok – P-snímky kopírujú predošlú snímku cez referenciu (RPS, zoznam L0,
             // kompenzácia pohybu, vektory, správa snímok); časovanie 25 snímok/s – dekodér znižuje takt
-            if d.vie(v4l2::HEVC) {
+            if d.vie(v4l2::HEVC) && !prerusena() {
                 let obrazy: Vec<video::Obraz> = (0..96).map(|n| video::vzor(320, 240, n)).collect();
                 let (toky, cakane) = video::hevc_gop(&obrazy, 8, Some(25));
                 pridaj(format!(
@@ -1016,6 +1028,9 @@ fn spusti_skusku_videa(
                 for r in jadro.as_mut().map(kmsg_nove).unwrap_or_default() {
                     pridaj(format!("  jadro: {r}"));
                 }
+            }
+            if prerusena() {
+                pridaj("skúška prerušená klávesom – zopakuje sa pri nečinnosti (H67)".into());
             }
             if let Some(n) = nosic.as_ref() {
                 match zaznam::poistka(n, POISTKA_VIDEA, zaznam::Poistka::Zmaz) {
@@ -1793,6 +1808,21 @@ fn ukaz_stav(model: &str, teplota: Option<f64>, r: &Regulator, cas_startu: Durat
     }
 }
 
+/// H67: kedy sa meria – Domov hneď a meranie pri nečinnosti len na TV krabičke s Domovom (`tv` = proces 1 na TV
+/// krabičke mimo skúšky; 64-bitový systém – Domov; nie len sledovanie, nie server zberača), inak po starom.
+fn rezim_merania(
+    tv: bool,
+    len_sledovanie: bool,
+    nastavenie: &Option<(String, NastavenieZariadenia)>,
+    hore: f64,
+) -> crate::odklad_merania::Rezim {
+    crate::odklad_merania::rezim(
+        cfg!(target_pointer_width = "64") && tv && !len_sledovanie,
+        nastavenie.as_ref().map(|(_, n)| (n.domov == Some(true), crate::server_zberaca::je_server(n))),
+        hore,
+    )
+}
+
 pub fn spusti() {
     let start = Instant::now();
     let pid1 = std::process::id() == 1;
@@ -2116,9 +2146,25 @@ pub fn spusti() {
     // až chvíľu po štarte KLÍČA, preto sa to skúša pri každej zmene periférií)
     let meranie = Arc::new(Mutex::new(MeranieKarty::Caka));
     let mut merana_karta = String::new();
+    // H67: Domov hneď po štarte, meranie až pri nečinnosti (TV krabička s `domov=ano`) – inak po starom; bez
+    // nastavenia sa rozhodne v slučke (najneskôr minútu po štarte)
+    let mut odklad = crate::odklad_merania::OdkladMerania::nove(Instant::now());
+    // riadok o odklade aj zberaču – až keď je zberač zapnutý (nastavenie s kľúčom domácnosti, prvý krok slučky)
+    let mut odklad_zberacu = odklad
+        .rozhodni(rezim_merania(tv, len_sledovanie, &nastavenie, uptime().unwrap_or(0.0)), Instant::now());
+    if let Some(t) = odklad_zberacu {
+        hlas(t);
+    }
+    // H67: pri odklade sa rýchlosť karty meria až pri nečinnosti (čítanie 64 MB by brzdilo štart Domova z tej istej
+    // karty)
+    let mut karta_odlozena: Option<Ulozisko> = None;
     if let Some(u) = vyber_kartu(&supis, &nastavenie) {
-        merana_karta = u.meno.clone();
-        spusti_meranie(u, meranie.clone());
+        if odklad.odlozene() {
+            karta_odlozena = Some(u);
+        } else {
+            merana_karta = u.meno.clone();
+            spusti_meranie(u, meranie.clone());
+        }
     }
     let mut zobrazene_meranie = MeranieKarty::Caka;
     let mut zmena_merania = Instant::now();
@@ -2328,19 +2374,21 @@ pub fn spusti() {
     let hevc_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     // A13, R6: samomeranie dekódovania zvuku (prúd D) – po meraní HEVC v tom istom vlákne
     let meranie_zvuku_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut hevc_spustene = false;
     let mut internet_spusteny = false;
     let mut server_spusteny = false;
     // R279: druhý oddiel karty na krabičkách – raz za štart, po dobehnutí merania
     let mut druhy_oddiel_skuseny = false;
-    // R244: vlákna skúšok (video, zvuk, HEVC) – záverečný záznam rýchlej skúšky počká, kým dobehnú
-    let mut skusky: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    // R244: vlákna skúšok (video, zvuk, HEVC) – záverečný záznam rýchlej skúšky počká, kým dobehnú; H67: pri odklade
+    // ich kláves preruší a zopakujú sa pri ďalšej nečinnosti
+    let mut skuska_videa = crate::odklad_merania::Skuska::default();
+    let mut skuska_zvuku = crate::odklad_merania::Skuska::default();
+    let mut skuska_hevc = crate::odklad_merania::Skuska::default();
     // R247: zberač meraní zapnutý (alebo ohlásené, že karta nemá kľúč)
     let mut zber_ohlaseny = false;
     // R226: skúšobný tón cez HDMI
     let zvuk_riadky: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut zvuk_spusteny = false;
-    let mut video_spustene = false;
+    // H67: stav obrazu TV podľa nečinnosti z posledného kroku správcu chladu (vypnutý obraz = nečinnosť pre meranie)
+    let mut stav_obrazu_tv: Option<StavObrazu> = None;
     let mut bez_teploty_hlasene = false;
     let mut teplota = hw.teplota();
     let mut posledny_krok = Instant::now();
@@ -2768,10 +2816,16 @@ pub fn spusti() {
                 // nosiče záznamov sa po zmene periférií zistia znova (na pozadí)
                 nosice = None;
                 if merana_karta.is_empty()
+                    && karta_odlozena.is_none()
                     && let Some(u) = vyber_kartu(&supis, &nastavenie)
                 {
-                    merana_karta = u.meno.clone();
-                    spusti_meranie(u, meranie.clone());
+                    // H67: pri odklade až pri nečinnosti
+                    if odklad.odlozene() && !odklad.bezi() {
+                        karta_odlozena = Some(u);
+                    } else {
+                        merana_karta = u.meno.clone();
+                        spusti_meranie(u, meranie.clone());
+                    }
                 }
             }
             kmsg.citaj();
@@ -2921,6 +2975,17 @@ pub fn spusti() {
                 None => hlas("zberač meraní (R247): karta nemá kľúč domácnosti – výsledky len na karte"),
             }
         }
+        // H67: Domov hneď, meranie pri nečinnosti – rozhodnutie (najneskôr minútu po štarte) a riadok aj zberaču
+        if !odklad.rozhodnute() {
+            let r = rezim_merania(tv, len_sledovanie, &nastavenie, hore);
+            odklad_zberacu = odklad.rozhodni(r, Instant::now());
+            if let Some(t) = odklad_zberacu {
+                hlas(t);
+            }
+        }
+        if zber_ohlaseny && let Some(t) = odklad_zberacu.take() {
+            crate::zber::hlasenie(t);
+        }
         // R231: blikajúce kontrolky (tep srdca) → trvalo svietia – raz, keď je známe nastavenie
         if pid1 && !kontrolky_hotove && hore >= 15.0 {
             kontrolky_hotove = true;
@@ -3014,27 +3079,33 @@ pub fn spusti() {
                 }
             }
         }
+        // H67: hodiny skúšok – po starom od štartu, pri odklade od začiatku merania pri nečinnosti (`None` = nie teraz)
+        let cas_skusok = odklad.cas_skusok(hore, Instant::now());
         // A11: server zberača skúšku videa nerobí (poistka VIDEO-BEZI.TXT by vznikla v priečinku zberača)
-        if pid1
+        let video_treba = pid1
             && !skuska
-            && !video_spustene
             && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n))
-            && novinka(&nastavenie, "dekoder")
-            && hore >= 20.0
+            && novinka(&nastavenie, "dekoder");
+        if video_treba
+            && !skuska_videa.spustena()
+            && cas_skusok.is_some_and(|t| t >= 20.0)
             && (nastavenie.is_some() || hore >= 60.0)
         {
-            video_spustene = true;
+            // H67: opakovanie po prerušení klávesom – výsledok len z celej skúšky
+            if let Ok(mut v) = video_riadky.lock() {
+                v.clear();
+            }
             let skusat = nastavenie.as_ref().and_then(|(_, n)| n.video) == Some(true)
                 || nastavenie.as_ref().and_then(|(_, n)| n.dlhy_test) == Some(true)
                 // R199: pri prvom (automatickom) pokuse na zariadení aj skúška videa
                 || (tv && !pokus_hotovy_tu && nastavenie.as_ref().is_some_and(|(_, n)| n.pokus.is_none()));
             let spustaci = nastavenie.as_ref().map(|(c, _)| c.trim_start_matches("/dev/").to_string());
-            skusky.push(spusti_skusku_videa(skusat, spustaci, video_riadky.clone()));
+            skuska_videa.spusti(Some(spusti_skusku_videa(skusat, spustaci, video_riadky.clone())));
         }
         // R226: zvuk cez HDMI – krátky tón (1,5 s, −20 dBFS) pri každom štarte, keď je obraz hore; v zázname,
         // čo zvuková karta prijala. Vlastné vlákno – zápis čaká na zvukovú kartu.
-        if pid1 && !skuska && !zvuk_spusteny && novinka(&nastavenie, "zvuk_hdmi") && hore >= 30.0 {
-            zvuk_spusteny = true;
+        let zvuk_treba = pid1 && !skuska && novinka(&nastavenie, "zvuk_hdmi");
+        if zvuk_treba && !skuska_zvuku.spustena() && cas_skusok.is_some_and(|t| t >= 30.0) {
             let riadky = zvuk_riadky.clone();
             let vlakno = std::thread::Builder::new().name("zvuk".into()).spawn(move || {
                 let mut v = Vec::new();
@@ -3054,6 +3125,11 @@ pub fn spusti() {
                 // R230: na každej karte len prvý výstup (jeden tón, nie tri)
                 let mut karty_hotove = std::collections::BTreeSet::new();
                 for (z, meno) in zariadenia {
+                    // H67: kláves počas merania pri nečinnosti – tón až pri ďalšej nečinnosti
+                    if crate::odklad_merania::prerusene() {
+                        v.push("skúška prerušená klávesom – zopakuje sa pri nečinnosti (H67)".into());
+                        break;
+                    }
                     let Some((karta, dev)) = z
                         .strip_prefix("pcmC")
                         .and_then(|x| x.strip_suffix('p'))
@@ -3089,7 +3165,10 @@ pub fn spusti() {
                             Ok(t) => break format!("{z} ({meno}): {t}"),
                             Err(e) if pokus < 5 && e.contains("sa nedá otvoriť") => {
                                 pokus += 1;
-                                std::thread::sleep(Duration::from_secs(60));
+                                // H67: čakanie preruší kláves (meranie pri nečinnosti)
+                                if !crate::odklad_merania::pockaj(Duration::from_secs(60)) {
+                                    break format!("{z} ({meno}): prerušené klávesom – zopakuje sa (H67)");
+                                }
                             }
                             Err(e) => break format!("{z} ({meno}): CHYBA – {e}"),
                         }
@@ -3102,36 +3181,43 @@ pub fn spusti() {
                     *r = v;
                 }
             });
-            if let Ok(h) = vlakno {
-                skusky.push(h);
-            }
+            skuska_zvuku.spusti(vlakno.ok());
         }
         // R223: meranie vlastného dekodéra HEVC – pri prvom pokuse na zariadení (alebo hevc=ano), po skúške videa
-        if pid1
+        let hevc_treba = pid1
             && !skuska
-            && !hevc_spustene
             && novinka(&nastavenie, "hevc_meranie")
-            && hore >= 90.0
             && nastavenie.is_some()
             && (Path::new(crate::hevc_meranie::PROGRAM).exists()
-                || Path::new(crate::media_meranie::PROGRAM).exists())
-        {
-            hevc_spustene = true;
+                || Path::new(crate::media_meranie::PROGRAM).exists());
+        if hevc_treba && !skuska_hevc.spustena() && cas_skusok.is_some_and(|t| t >= 90.0) {
             let n = nastavenie.as_ref().map(|(_, n)| n);
             let merat = n.and_then(|n| n.dlhy_test) == Some(true)
                 || n.and_then(|n| n.video) == Some(true)
                 || (!pokus_hotovy_tu && n.is_some_and(|n| n.pokus.is_none()))
                 || n.and_then(|n| n.pokus) == Some(true);
             if merat {
-                skusky.push(crate::hevc_meranie::spusti(
+                for r in [&hevc_riadky, &meranie_zvuku_riadky] {
+                    if let Ok(mut v) = r.lock() {
+                        v.clear();
+                    }
+                }
+            }
+            skuska_hevc.spusti(merat.then(|| {
+                crate::hevc_meranie::spusti(
                     profil.strop,
                     hevc_riadky.clone(),
                     meranie_zvuku_riadky.clone(),
                     hlas,
                     citanie_obrazu_mb_s,
-                ));
-            }
+                )
+            }));
         }
+        // H67: skúšky dobehli celé (alebo ich netreba); bežia ešte (aj prerušené, ktoré dobiehajú)?
+        let skusky_hotove = (!video_treba || skuska_videa.hotova())
+            && (!zvuk_treba || skuska_zvuku.hotova())
+            && (!hevc_treba || skuska_hevc.hotova());
+        let skusky_bezia = skuska_videa.bezi() | skuska_zvuku.bezi() | skuska_hevc.bezi();
 
         // R158–R161: správca chladu – obraz, periférie a fázy tepelného pokusu
         // bezpečnosť: pokus nesmie krabičku prehriať – pôvodný stav (fázy 1 a 6) v teplej izbe hreje nad
@@ -3261,6 +3347,16 @@ pub fn spusti() {
                     }
                 }
             }
+            // H67: skúška zvuku HDMI pri nečinnosti – obraz nie vypnutý, len čierny (linka HDMI beží; vc4 na RPi
+            // zvuk bez obrazu neotvorí – R229); po skúške zase vypnutý. Televízor sa kvôli tomu nebudí (CEC nie).
+            if r.faza.is_none()
+                && r.stav == StavObrazu::Vypnuty
+                && odklad.bezi()
+                && zvuk_treba
+                && !skuska_zvuku.hotova()
+            {
+                r.stav = StavObrazu::Cierny;
+            }
             match r.faza {
                 Some(f) => {
                     rusene[f] |= r.rusi;
@@ -3333,6 +3429,8 @@ pub fn spusti() {
             }
             // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`)
             tv_domov.obraz(r.stav);
+            // H67: vypnutý obraz TV (nečinnosť, Vypnúť, televízor zaspal) – meranie smie začať skôr
+            stav_obrazu_tv = Some(r.stav);
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním
             if let Some(c) = cec.as_mut()
                 && cec_obraz != Some(r.stav)
@@ -3677,9 +3775,6 @@ pub fn spusti() {
         }
         let nove_meranie = meranie_karty != zobrazene_meranie;
         let pamat_vysledok = test_pamate.lock().ok().and_then(|g| *g);
-        // v skúške sa počká aj na koniec merania karty (najviac 60 s)
-        let meranie_bezi =
-            matches!(meranie_karty, MeranieKarty::Caka | MeranieKarty::Bezi(_)) && !merana_karta.is_empty();
         // aj na skúšku pamäte (R120)
         let pamat_bezi = pamat_vysledok.is_none();
         // R122: samomeranie začne, keď je systém pripravený – skúška pamäte a meranie karty (ktoré procesor
@@ -3688,10 +3783,89 @@ pub fn spusti() {
         let vypnute = nastavenie
             .as_ref()
             .is_some_and(|(_, n)| n.meranie == Some(false) || crate::server_zberaca::je_server(n));
+        // H67: meranie pri nečinnosti (krabička s Domovom) – začiatok, prerušenie klávesom, koniec
+        let pokus_chce =
+            nastavenie.as_ref().and_then(|(_, n)| n.pokus).unwrap_or(TEPELNY_POKUS_KARTY && !pokus_hotovy_tu)
+                || dlhy;
+        let film_treba = cfg!(target_pointer_width = "64")
+            && tv
+            && !model.contains("ODROID-C4")
+            && novinka(&nastavenie, "dekoder")
+            && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+        let zaznam_hotovy = vypnute
+            || merania.as_ref().is_none_or(|m| matches!(m.stav(), obrazovka::Samomeranie::Hotove { .. }));
+        let pokus_aktivny = pokus && !pokus_zastaveny && pokus_hotovy_text.is_none();
+        let udalost_merania = odklad.krok(
+            &crate::odklad_merania::Necinnost {
+                bez_klavesu: posledna_aktivita.elapsed(),
+                obraz_vypnuty: stav_obrazu_tv == Some(StavObrazu::Vypnuty),
+                pouziva_sa: tv_domov.prehrava() || hybrid.bezi(),
+                chladno: teplota.is_none_or(|t| t < profil.ciel),
+                pripravene: hore >= 60.0 && !pamat_bezi && !skusky_bezia && !film.bezi(),
+                hotovo: zaznam_hotovy
+                    && skusky_hotove
+                    && !skusky_bezia
+                    && (!film_treba || film.hotovo())
+                    && !pokus_aktivny,
+            },
+            Instant::now(),
+        );
+        if let Some(u) = udalost_merania {
+            hlas_aj_zberacu(&u.riadok());
+            match u {
+                crate::odklad_merania::Udalost::Spustene { .. } => {
+                    crate::odklad_merania::nastav_prerusenie(false);
+                    if let Some(u) = karta_odlozena.take() {
+                        merana_karta = u.meno.clone();
+                        spusti_meranie(u, meranie.clone());
+                    }
+                    if let Some(m) = merania.as_mut() {
+                        m.skusky_spustene(Instant::now());
+                    }
+                }
+                crate::odklad_merania::Udalost::Prerusene { .. } => {
+                    // najprv čo sa zopakuje (vlákno, ktoré dobehlo celé, ostane hotové), potom príznak pre vlákna
+                    let mut co: Vec<&str> = Vec::new();
+                    if skuska_videa.prerus() {
+                        co.push("video");
+                    }
+                    if skuska_zvuku.prerus() {
+                        co.push("zvuk");
+                    }
+                    if skuska_hevc.prerus() {
+                        co.push("HEVC a zvuk (R6)");
+                    }
+                    crate::odklad_merania::nastav_prerusenie(true);
+                    if !co.is_empty() {
+                        hlas(&format!(
+                            "meranie (H67): skúšky na pozadí končia – {} (zopakujú sa)",
+                            co.join(", ")
+                        ));
+                    }
+                    if let Some(t) = film.prerus() {
+                        hlas_aj_zberacu(&t);
+                    }
+                    // tepelný pokus nikdy počas používania – ďalej chladný režim, obrazovku dostane Domov
+                    if pokus_aktivny {
+                        pokus_zastaveny = true;
+                        hlas_aj_zberacu(
+                            "tepelný pokus: zastavený klávesom (H67) – ďalej chladný režim, Domov",
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        // v skúške sa počká aj na koniec merania karty (najviac 60 s); H67: meranie karty mohlo práve začať (meranie
+        // pri nečinnosti) – samomeranie počká naň
+        let meranie_bezi =
+            matches!(meranie_karty, MeranieKarty::Caka | MeranieKarty::Bezi(_)) && !merana_karta.is_empty();
         // R160: na TV krabičke s vlastným ovládačom obrazu sa namiesto 30-minútového merania robí tepelný
         // pokus (9 fáz po 15 min); R199: sám raz na každom zariadení, `pokus=ano` vždy, `pokus=nie` nikdy
+        // H67: na krabičke s Domovom len pri nečinnosti
         if tv
             && !pokus
+            && (!odklad.odlozene() || odklad.bezi())
             && !vypnute
             && merania.as_ref().is_some_and(|m| m.zaciatok_s().is_none())
             && (nastavenie
@@ -3722,10 +3896,11 @@ pub fn spusti() {
                  30-minútové samomeranie",
             );
         }
-        // R244: rýchla skúška – záverečný záznam až po skúškach; R248: počas skúšok strážca naplno
-        let skusky_bezia = skusky.iter().any(|h| !h.is_finished());
+        // R244: rýchla skúška – záverečný záznam až po skúškach; R248: počas skúšok strážca naplno; H67: skúšky
+        // odložené do nečinnosti (alebo prerušené klávesom) – záverečný záznam (HOTOVÉ) počká na ne
         if let Some(m) = merania.as_mut() {
             m.skusky_bezia(skusky_bezia);
+            m.odlozene_skusky(odklad.odlozene() && !skusky_hotove && !skusky_bezia);
         }
         regulator.nastav_naplno(skusky_bezia);
         // vlákno F (R409–R411): hybridný obraz z HYBRID.TXT – až keď meranie a skúšky dobehli, nie počas tepelného
@@ -3747,9 +3922,36 @@ pub fn spusti() {
                 && !skusky_bezia
                 && !(pokus && faza_teraz.is_some())
                 && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+            // H67: na krabičke s Domovom nič z toho nečaká na meranie – Domov hneď, hybrid (HYBRID.TXT, dlaždica)
+            // hneď; meranie pri nečinnosti
+            let odlozene = odklad.odlozene();
+            let smie_bez_merania = pid1
+                && !skuska
+                && !len_sledovanie
+                && !(pokus && faza_teraz.is_some())
+                && !nastavenie.as_ref().is_some_and(|(_, n)| crate::server_zberaca::je_server(n));
+            // H67: tepelný pokus pri nečinnosti potrebuje obrazovku KLÍČA (fázy menia obraz) – Domov ju odovzdá a kým
+            // pokus beží, nevracia sa (kláves pokus zastaví)
+            let drzi_pokus = odlozene
+                && ((pokus && !pokus_zastaveny && pokus_hotovy_text.is_none())
+                    || (odklad.bezi()
+                        && pokus_chce
+                        && !pokus
+                        && merania.as_ref().is_some_and(|m| m.zaciatok_s().is_none())));
             // A6: skúška prehrávania filmu – na TV krabičkách, keď nebeží hybrid; obrazovku preberie prehrávač
             #[cfg(target_pointer_width = "64")]
             {
+                // H67: na krabičke s Domovom film len pri meraní pri nečinnosti – obrazovku mu najprv odovzdá Domov
+                // (obraz do `/run`, po skúške Domov z pamäte)
+                if odlozene
+                    && odklad.bezi()
+                    && smie_zaklad
+                    && film_treba
+                    && !hybrid.bezi()
+                    && film.chce_obrazovku()
+                {
+                    tv_domov.odovzdaj_meraniu(false);
+                }
                 // R273: na Odroide C4 zatiaľ nie – 29. 11. 2026 po HOTOVÉ merania (12:28, a77f37f – prvá verzia
                 // so skúškou filmu) sa Odroid odmlčal a do večera sa neozval (hypotéza: zamrznutie pri prehrávaní);
                 // X96 (ten istý čip) skúšku prešiel (15:27, stav=ok). Kým sa príčina nezmeria, film len na X96.
@@ -3757,10 +3959,17 @@ pub fn spusti() {
                     && tv
                     && !model.contains("ODROID-C4")
                     && !hybrid.bezi()
-                    && !tv_domov.bezi()
-                    && novinka(&nastavenie, "dekoder");
+                    && novinka(&nastavenie, "dekoder")
+                    && if odlozene {
+                        // bez dekodéra sa skúška vybaví hneď (riadok „nespustí sa“) – Domov ostáva
+                        odklad.bezi() && !(tv_domov.bezi() && film.chce_obrazovku())
+                    } else {
+                        !tv_domov.bezi()
+                    };
                 let (krok, hlasenia) = film.krok(smie_film);
-                if film.bezi() || krok == crate::prehravac::Krok::ObnovObrazovku {
+                // A8: film je činnosť – obraz ani televízor nezhasnú uprostred filmu; H67: skúška pri nečinnosti nie
+                // (kláves ju preruší, televízor sa kvôli nej nebudí cez CEC)
+                if !odlozene && (film.bezi() || krok == crate::prehravac::Krok::ObnovObrazovku) {
                     posledna_aktivita = Instant::now();
                 }
                 // výsledok skúšky prehráva až po HOTOVÉ merania – do záznamu sa nedostane, preto aj zberaču
@@ -3811,7 +4020,23 @@ pub fn spusti() {
             #[cfg(target_pointer_width = "64")]
             {
                 let domov = nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true);
-                let smie_tv = smie_zaklad && tv && domov && !film.bezi() && !hybrid.bezi() && hybrid.hotovo();
+                if drzi_pokus {
+                    tv_domov.odovzdaj_meraniu(true);
+                }
+                // H67: pri odklade Domov hneď – nečaká na meranie ani skúšky (tie čakajú na nečinnosť); HYBRID.TXT má
+                // prednosť ako doteraz
+                let smie_tv = crate::odklad_merania::smie_domov(
+                    odlozene,
+                    &crate::odklad_merania::BranaDomova {
+                        zaklad: smie_bez_merania,
+                        domov: tv && domov,
+                        meranie_dobehlo: smie_zaklad,
+                        film_bezi: film.bezi(),
+                        hybrid_bezi: hybrid.bezi(),
+                        hybrid_hotovo: hybrid.hotovo(),
+                        drzi_pokus,
+                    },
+                );
                 let (krok, hlasenia) = tv_domov.krok(smie_tv);
                 for t in hlasenia {
                     hlas(&t);
@@ -3859,7 +4084,11 @@ pub fn spusti() {
                     crate::prehravac::Krok::Nic => {}
                 }
             }
-            let smie = smie_zaklad && !film.bezi() && !tv_domov.bezi();
+            // H67: na krabičke s Domovom hybrid nečaká na meranie (HYBRID.TXT pri štarte pred Domovom ako doteraz,
+            // dlaždica na Domove hneď) – len nie počas merania pri nečinnosti
+            let smie = if odlozene { smie_bez_merania && !odklad.bezi() && !drzi_pokus } else { smie_zaklad }
+                && !film.bezi()
+                && !tv_domov.bezi();
             let (krok, hlasenia) = hybrid.krok(smie, nastavenie.as_ref().map(|(c, _)| c.as_str()));
             // vstupy počas hybridu číta aplikácia, nie KLÍČ – krabička je v činnosti (inak by zhasínanie po
             // nečinnosti vypínalo obraz cez CEC alebo celú krabičku uprostred filmu)
@@ -3936,8 +4165,18 @@ pub fn spusti() {
                     .unwrap_or(TEPELNY_POKUS_KARTY && !pokus_hotovy_tu)
                 && !displej.as_ref().is_some_and(|d| d.je_kms())
                 && !vystupy_hdmi().is_empty();
-            if !cakat_na_obraz
-                && ((!pamat_bezi && !meranie_bezi && (skuska || up >= 10.0)) || up >= 180.0)
+            // H67: pri odklade samomeranie až pri nečinnosti (strop 3 min od jej začiatku, nie od štartu); tepelný
+            // pokus počká, kým Domov odovzdá obrazovku KLÍČU (najviac 30 s – potom rýchla skúška)
+            let od_merania = odklad.od_zaciatku(Instant::now()).map_or(up, |d| d.as_secs_f64());
+            let cakat_na_obrazovku_pokusu = odklad.odlozene()
+                && pokus_chce
+                && !pokus
+                && !displej.as_ref().is_some_and(|d| d.je_kms())
+                && od_merania < 30.0;
+            if odklad.smie_merat()
+                && !cakat_na_obraz
+                && !cakat_na_obrazovku_pokusu
+                && ((!pamat_bezi && !meranie_bezi && (skuska || up >= 10.0)) || od_merania >= 180.0)
                 && m.zacni(up as u64)
             {
                 // R252: minúty záznamov podľa skutočného riadenia (rýchla skúška 0. a 3., pokus 0., 5., 10., 30.)
@@ -4456,7 +4695,16 @@ pub fn spusti() {
             };
             m.spusti(uloha, p);
         }
-        if vsetko || novy_cas {
+        // H67: pri štarte krabičky s Domovom sa stavová obrazovka merača neukáže – obrazovku hneď preberie Domov
+        // (po HYBRID.TXT); keby Domov do minúty nenabehol alebo sa vzdal, stavová obrazovka ako doteraz. Kým Domov
+        // beží (aj keď sa spúšťa alebo končí), KLÍČ nekreslí ani na textovú konzolu (tty1).
+        let domov_sa_spusta = odklad.odlozene()
+            && nastavenie.as_ref().and_then(|(_, n)| n.domov) == Some(true)
+            && !tv_domov.bezal()
+            && !tv_domov.vzdany()
+            && hore < 60.0;
+        let skryt_stav = domov_sa_spusta || (odklad.odlozene() && tv_domov.bezi());
+        if (vsetko || novy_cas) && !skryt_stav {
             match displej.as_mut() {
                 // R109: zmenili sa len hodiny – prekreslí sa len ich obdĺžnik (zlomok práce)
                 Some(d) if !vsetko && d.predosle.is_some() => {
@@ -4502,6 +4750,9 @@ pub fn spusti() {
         if pid1 && tep_posledny.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60)) {
             tep_posledny = Some(Instant::now());
             let zaznam_stav = merania.as_ref().map_or("–".to_string(), |m| match m.stav() {
+                obrazovka::Samomeranie::Pripravuje if odklad.odlozene() => {
+                    "odložené do nečinnosti (H67)".into()
+                }
                 obrazovka::Samomeranie::Pripravuje => "pripravuje sa".into(),
                 obrazovka::Samomeranie::Bezi { zaznamy, .. } => {
                     let z: Vec<String> =
@@ -4587,6 +4838,10 @@ pub fn spusti() {
         // spánok do ďalšieho kroku strážcu alebo do udalosti jadra; hodiny na obrazovke sa posunú pri
         // každom prebudení (v pokoji po 4 s – zbytočné prebúdzanie by doskou len hrialo)
         let cakat = dalsi_krok.saturating_duration_since(Instant::now());
+        // H67: kým Domov po štarte nenabehne (HYBRID.TXT, uvoľnenie obrazovky), slučka sa budí často – Domov hneď,
+        // nie až po kroku strážcu (v pokoji 4 s); koniec prehrávača skúšky A6 načas (kláves → Domov)
+        let cakat = if domov_sa_spusta { cakat.min(Duration::from_millis(100)) } else { cakat };
+        let cakat = film.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
         // H43: poistka Domova čaká na odpoveď alebo ukončuje jeho procesy – prebudiť sa načas (inak nič navyše)
         let cakat =
             tv_domov.termin().map_or(cakat, |t| cakat.min(t.saturating_duration_since(Instant::now())));
@@ -4726,6 +4981,19 @@ impl BezFilmu {
     fn tlacidlo_poistky(&mut self, _t: Option<crate::ovladac::Tlacidlo>, _opakovanie: bool) {}
     fn termin(&self) -> Option<Instant> {
         None
+    }
+    // H67: meranie pri nečinnosti je len na krabičke s Domovom (64-bitové dosky) – tu nikdy
+    fn hotovo(&self) -> bool {
+        true
+    }
+    fn prerus(&mut self) -> Option<String> {
+        None
+    }
+    fn bezal(&self) -> bool {
+        false
+    }
+    fn vzdany(&self) -> bool {
+        false
     }
 }
 

@@ -1433,6 +1433,10 @@ enum Faza {
 #[derive(Default)]
 pub struct Riadenie {
     faza: Faza,
+    /// H67: skúšku prerušil kláves (krabička s Domovom) – po konci prehrávača znova čaká na nečinnosť
+    opakovat: bool,
+    /// H67: má krabička čím prehrávať (dekodér H.264) – zistí sa raz, keď je skúška na rade
+    dekoder: std::cell::OnceCell<bool>,
 }
 
 impl Riadenie {
@@ -1508,21 +1512,80 @@ impl Riadenie {
                     (Faza::Bezi { pid, riadky, od, prikazy }, Krok::Nic)
                 }
             }
-            Faza::Konci { od } if od.elapsed() < Duration::from_millis(500) => {
-                (Faza::Konci { od }, Krok::Nic)
-            }
+            Faza::Konci { od } if od.elapsed() < KONIEC_PREHRAVACA => (Faza::Konci { od }, Krok::Nic),
             Faza::Konci { .. } => {
                 crate::aktualizacia::hybrid_bezi(false);
                 // A18: kópia filmu z karty v pamäti len počas skúšky
                 crate::media::uvolni(SKUSOBNY_FILM);
-                (Faza::Hotovo, Krok::ObnovObrazovku)
+                // H67: prerušená skúška sa zopakuje pri ďalšej nečinnosti
+                let dalej = if std::mem::take(&mut self.opakovat) { Faza::Caka } else { Faza::Hotovo };
+                (dalej, Krok::ObnovObrazovku)
             }
             Faza::Hotovo => (Faza::Hotovo, Krok::Nic),
         };
         self.faza = faza;
         (krok, h)
     }
+
+    /// H67: skúška je za nami (prehrala sa, alebo sa nespustí – bez dekodéra, bez filmu).
+    pub fn hotovo(&self) -> bool {
+        matches!(self.faza, Faza::Hotovo)
+    }
+
+    /// H67: skúška čaká na spustenie a krabička má čím prehrávať – na spustenie treba obrazovku (Domov ju odovzdá).
+    /// Bez dekodéra `false` – skúška sa vybaví hneď (riadok „nespustí sa“) a Domov ostáva.
+    pub fn chce_obrazovku(&self) -> bool {
+        matches!(self.faza, Faza::Caka) && *self.dekoder.get_or_init(|| pripravena_skuska().is_ok())
+    }
+
+    /// H67: kláves počas skúšky na krabičke s Domovom – prehrávač sa hneď zastaví (SIGKILL ako po `NAJDLHSIE`),
+    /// obrazovka sa uvoľní a skúška sa zopakuje pri ďalšej nečinnosti. Vráti riadok do záznamu, ak niečo prerušila.
+    pub fn prerus(&mut self) -> Option<String> {
+        let (faza, riadok) = match std::mem::take(&mut self.faza) {
+            Faza::Pripravuje { .. } => {
+                crate::media::uvolni(SKUSOBNY_FILM);
+                (
+                    Faza::Caka,
+                    Some("film (A6): príprava skúšky prerušená klávesom – zopakuje sa pri nečinnosti"),
+                )
+            }
+            Faza::Uvolnena => {
+                self.opakovat = true;
+                (
+                    Faza::Konci { od: Instant::now() },
+                    Some("film (A6): skúška prerušená klávesom pred spustením – obrazovka späť Domovu"),
+                )
+            }
+            Faza::Bezi { pid, .. } => {
+                let _ = sys::posli_signal(pid as i32, sys::SIGKILL);
+                self.opakovat = true;
+                (
+                    Faza::Konci { od: Instant::now() },
+                    Some("film (A6): skúška prerušená klávesom – prehrávač zastavený, obrazovka späť Domovu"),
+                )
+            }
+            Faza::Konci { od } => {
+                self.opakovat = true;
+                (Faza::Konci { od }, None)
+            }
+            f => (f, None),
+        };
+        self.faza = faza;
+        riadok.map(str::to_string)
+    }
+
+    /// H67: kedy sa má hlavná slučka prebudiť (koniec prehrávača – obrazovka späť načas, nie až po kroku strážcu).
+    pub fn termin(&self) -> Option<Instant> {
+        match self.faza {
+            Faza::Uvolnena => Some(Instant::now()),
+            Faza::Konci { od } => Some(od + KONIEC_PREHRAVACA),
+            _ => None,
+        }
+    }
 }
+
+/// Prehrávač skončil – obrazovka sa vezme späť po tejto chvíli (jadro ju uvoľní až po zavretí všetkých jeho súborov).
+const KONIEC_PREHRAVACA: Duration = Duration::from_millis(500);
 
 impl Riadenie {
     /// A8: tlačidlo ovládača televízora (CEC) počas filmu.
@@ -1618,6 +1681,27 @@ const NV12_V4L2: u32 = v4l2::NV12;
 #[cfg(test)]
 mod skusky {
     use super::*;
+
+    /// H67: kláves preruší skúšku A6 (pred spustením aj počas nej) – obrazovka späť Domovu po uvoľnení (500 ms),
+    /// skúška znova čaká na nečinnosť; bežný koniec prehrávača → hotovo.
+    #[test]
+    fn h67_prerusena_skuska_filmu_sa_zopakuje() {
+        let Some(davno) = Instant::now().checked_sub(KONIEC_PREHRAVACA) else { return };
+        let mut r = Riadenie { faza: Faza::Uvolnena, ..Riadenie::default() };
+        assert!(r.prerus().is_some_and(|t| t.contains("prerušená klávesom")));
+        assert!(r.bezi() && !r.hotovo() && r.termin().is_some(), "prehrávač končí – slučka sa prebudí načas");
+        assert_eq!(r.krok(false).0, Krok::Nic, "obrazovka ešte nie je uvoľnená");
+        r.faza = Faza::Konci { od: davno };
+        assert_eq!(r.krok(false).0, Krok::ObnovObrazovku);
+        assert!(matches!(r.faza, Faza::Caka) && !r.bezi() && !r.hotovo(), "čaká na ďalšiu nečinnosť");
+        assert!(r.prerus().is_none() && r.termin().is_none(), "nič nebeží");
+        r.faza = Faza::Pripravuje { od: Instant::now() };
+        assert!(r.prerus().is_some() && matches!(r.faza, Faza::Caka), "príprava filmu z karty sa zruší");
+        // bez klávesu: koniec prehrávača → skúška hotová
+        r.faza = Faza::Konci { od: davno };
+        assert_eq!(r.krok(false).0, Krok::ObnovObrazovku);
+        assert!(r.hotovo() && !r.bezi());
+    }
 
     /// H66: riadok `FILM_OBRAZOVKA` – nová karta s modesetom, bez neho, karta z predošlej stanice bez nastavenia.
     #[test]

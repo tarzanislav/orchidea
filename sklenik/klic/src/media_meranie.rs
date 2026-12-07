@@ -161,6 +161,11 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
         subory.len()
     ));
     for s in subory {
+        // H67: kláves počas merania pri nečinnosti – zvyšok až pri ďalšej nečinnosti
+        if crate::odklad_merania::prerusene() {
+            pridaj(format!("meranie zvuku {}", crate::hevc_meranie::PRERUSENE_KLAVESOM));
+            return;
+        }
         let subor = s.file_name().map(|m| m.to_string_lossy().to_string()).unwrap_or_default();
         ochlad();
         let b = spusti_beh(
@@ -172,6 +177,10 @@ pub fn meraj(strop_behu: f64, riadky: &Arc<Mutex<Vec<String>>>, hlas: fn(&str)) 
         for r in &b.vystup {
             pridaj(format!("    {r}"));
         }
+    }
+    if crate::odklad_merania::prerusene() {
+        pridaj(format!("meranie zvuku {}", crate::hevc_meranie::PRERUSENE_KLAVESOM));
+        return;
     }
     ochlad();
     let b = spusti_beh(

@@ -844,6 +844,10 @@ pub struct Riadenie {
     /// R244: rýchla skúška – záverečný záznam čaká, kým dobehnú skúšky (najdlhšie `RYCHLA_NAJDLHSIE_MIN`).
     drzat_koniec: bool,
     skusky_bezia: bool,
+    /// H67: skúšky odložené do nečinnosti alebo prerušené klávesom (Domov hneď) – záverečný záznam čaká bez stropu.
+    skusky_odlozene: bool,
+    /// H67: posledné spustenie skúšok (meranie pri nečinnosti) – od neho sa počíta strop `RYCHLA_NAJDLHSIE_MIN`.
+    skusky_od: Option<Instant>,
 }
 
 /// R244: minúty záznamov rýchlej skúšky – pri štarte a záverečný (najskôr v 3. minúte, keď dobehnú skúšky).
@@ -860,6 +864,17 @@ impl Riadenie {
     /// R244: bežia ešte skúšky? (hlavná slučka to nastaví v každom kroku)
     pub fn skusky_bezia(&mut self, bezia: bool) {
         self.skusky_bezia = bezia;
+    }
+
+    /// H67: sú skúšky odložené do nečinnosti (alebo prerušené klávesom a čakajú na ďalšiu)? Záverečný záznam
+    /// rýchlej skúšky potom čaká bez časového stropu – HOTOVÉ až s výsledkami skúšok.
+    pub fn odlozene_skusky(&mut self, odlozene: bool) {
+        self.skusky_odlozene = odlozene;
+    }
+
+    /// H67: skúšky sa (znova) spúšťajú pri nečinnosti – strop `RYCHLA_NAJDLHSIE_MIN` sa počíta od tejto chvíle.
+    pub fn skusky_spustene(&mut self, od: Instant) {
+        self.skusky_od = Some(od);
     }
 
     /// Meranie s vlastnými minútami záznamov (R160 – tepelný pokus).
@@ -931,11 +946,13 @@ impl Riadenie {
         }
         if let Some(&m) = self.milniky().get(self.dalsi) {
             let uplynulo = z.elapsed();
-            // R244: záverečný záznam rýchlej skúšky počká na skúšky (najdlhšie RYCHLA_NAJDLHSIE_MIN)
+            // R244: záverečný záznam rýchlej skúšky počká na skúšky (najdlhšie RYCHLA_NAJDLHSIE_MIN); H67: na odložené
+            // skúšky bez stropu, strop od ich posledného spustenia
+            let od_skusok = self.skusky_od.map_or(uplynulo, |t| t.elapsed());
             let cakat = self.drzat_koniec
-                && self.skusky_bezia
                 && self.dalsi + 1 == self.milniky().len()
-                && uplynulo < Duration::from_secs(RYCHLA_NAJDLHSIE_MIN * 60);
+                && (self.skusky_odlozene
+                    || (self.skusky_bezia && od_skusok < Duration::from_secs(RYCHLA_NAJDLHSIE_MIN * 60)));
             return (uplynulo >= Duration::from_secs(m as u64 * 60) && !cakat).then_some(Uloha::Zaznam(m));
         }
         (!self.fronta.is_empty() && self.dalsi_pokus.is_none_or(|t| Instant::now() >= t))
@@ -1275,5 +1292,30 @@ mod testy_r244 {
         let mut d = Riadenie { dalsi: 3, zaciatok: Some((t16, 10)), ..Riadenie::default() };
         d.skusky_bezia(true);
         assert!(d.na_rade().is_none(), "30. minúta ešte nie je");
+    }
+
+    /// H67: skúšky odložené do nečinnosti (Domov hneď) – záverečný záznam čaká aj po 15. minúte; strop 15 min sa
+    /// počíta od posledného spustenia skúšok pri nečinnosti.
+    #[test]
+    fn h67_zaverecny_zaznam_caka_na_odlozene_skusky() {
+        let teraz = Instant::now();
+        let pred = |s: u64| teraz.checked_sub(Duration::from_secs(s));
+        let (Some(t2), Some(t16), Some(t120)) = (pred(2 * 60), pred(16 * 60), pred(120 * 60)) else {
+            return; // hodiny systému bežia kratšie ako 2 h – nedá sa nastaviť začiatok v minulosti
+        };
+        let mut r = Riadenie::rychla();
+        r.dalsi = 1;
+        r.zaciatok = Some((t120, 600));
+        r.odlozene_skusky(true);
+        assert!(r.na_rade().is_none(), "skúšky odložené (kláves ich prerušil) – HOTOVÉ ešte nie, ani po 2 h");
+        r.odlozene_skusky(false);
+        r.skusky_bezia(true);
+        r.skusky_spustene(t2);
+        assert!(r.na_rade().is_none(), "skúšky bežia 2 min od nečinnosti – čaká (strop od ich spustenia)");
+        r.skusky_spustene(t16);
+        assert!(matches!(r.na_rade(), Some(Uloha::Zaznam(3))), "skúšky bežia 16 min – strop");
+        r.skusky_bezia(false);
+        r.skusky_spustene(t2);
+        assert!(matches!(r.na_rade(), Some(Uloha::Zaznam(3))), "skúšky dobehli – záverečný záznam");
     }
 }
