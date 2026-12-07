@@ -63,6 +63,18 @@ pub fn nazov(f: u32) -> String {
     f.to_le_bytes().iter().map(|&c| if c.is_ascii_graphic() { c as char } else { '?' }).collect()
 }
 
+/// H74 (A, 7. 12. 2026): ovládač, ktorý po novom štarte dekodéra (posun = `STREAMOFF` OUTPUT) potrebuje **všetky
+/// buffre snímok vo fronte v poradí indexov**, kým rozoberie prvú sadu parametrov. Zdroj – jadro Linux,
+/// `drivers/staging/media/meson/vdec`: `vdec_stop_streaming` pri bežiacom dekodéri vypne firmvér a uvoľní plátna;
+/// `amvdec_set_canvases` (volá ho `codec_h264_resume`) priradí plátna firmvéru podľa poradia buffrov vo fronte
+/// CAPTURE (`fw_idx_to_vb2_idx[i++] = vb2 index`) a vlákno recyklácie hlási firmvéru voľný buffer **indexom
+/// videobuf2** (`codec_h264_recycle` zapíše `buf_idx + 1` do `AV_SCRATCH_7/8`). Chýbajúci (zobrazený) alebo
+/// prehádzaný buffer = iné poradie plátien a indexov → firmvér píše do zlých snímok (sivé plochy, zastavenie).
+/// bcm2835-codec (RPi) mapuje buffre jednotlivo (MMAL) – poradie nepotrebuje.
+pub fn snimky_v_poradi_indexov(ovladac: &str) -> bool {
+    ovladac == "meson-vdec"
+}
+
 #[cfg(test)]
 mod skusky {
     use super::*;
@@ -77,5 +89,12 @@ mod skusky {
         assert_eq!(nazov(H264), "H264");
         assert_eq!(nazov(fourcc(b"VP90")), "VP90");
         assert_eq!(nazov(0x0031_3200), "?21?");
+    }
+
+    #[test]
+    fn poradie_snimok_len_meson_h74() {
+        assert!(snimky_v_poradi_indexov("meson-vdec"));
+        assert!(!snimky_v_poradi_indexov("bcm2835-codec"));
+        assert!(!snimky_v_poradi_indexov(""));
     }
 }

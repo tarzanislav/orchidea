@@ -52,8 +52,10 @@
 //! frekvencie – `rezim_pre_video` vyberie najnižšiu od 50 Hz), sa otvorí bez zmeny režimu – `Kms::nastav` nastaví
 //! len rovinu; `FILM_OBRAZOVKA` hlási čas otvorenia karty a `modeset=ano dovod=…|nie` s časom commitu.
 
+use crate::brana_dekodera::{Brana, StrazObrazu};
 use crate::kms::{self, Kms, SnimkaKms};
 use crate::ovladac::Prikaz;
+use crate::pretacanie::Pretacanie;
 use crate::sys;
 use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
@@ -831,6 +833,9 @@ fn prehraj_vnutro(
     }
     let mut snimky = Snimky { kms: Vec::new() };
     let mut stat = StatZvuku::default();
+    // H74: brána pred dekodérom (až od bodu prístupu so sadami parametrov) a strážca obrazu
+    let mut brana = Brana::nova(tok);
+    let mut straz = StrazObrazu::nova(Instant::now());
     let r = slucka(
         &mut p,
         &mut d,
@@ -846,7 +851,9 @@ fn prehraj_vnutro(
         najviac,
         start,
         v,
+        (&mut brana, &mut straz, v4l2::snimky_v_poradi_indexov(&dekoder.ovladac)),
     );
+    hlas(&straz.suhrn(&brana));
     // H47 (A, 6. 12. 2026): `FILM_CHYBA` so stavom dekodéra (beží fronta toku, buffre, snímky v dekodéri) a počtom
     // posunov – meno volania jadra a buffer dá chyba sama (`sklenik_v4l2`), číslo paketu `paketov` vo FILM_VYSLEDOK
     let r = r.map_err(|e| format!("{e} H47: {} posunov={} pauz={}", d.stav(), v.posunov, v.pauz));
@@ -1065,7 +1072,10 @@ fn slucka(
     najviac: Option<Duration>,
     start: Instant,
     v: &mut Vysledok,
+    (brana, straz, poradie): (&mut Brana, &mut StrazObrazu, bool),
 ) -> Result<(), String> {
+    // H74: stlačenia pretáčania sa zbierajú, posun ide raz po krátkom pokoji
+    let mut pret = Pretacanie::default();
     // id snímky (časová značka paketu) → index buffra CAPTURE, kým ju drží jadro prehrávania alebo obrazovka
     let mut drzane: HashMap<u64, u32> = HashMap::new();
     // pakety v dekodéri: (čas zobrazenia, id) a id → čas – na priradenie snímok s neznámou značkou (A6, X96)
@@ -1090,7 +1100,10 @@ fn slucka(
         }
         // S3 (D): hlásenie priebehu a obnova adresy – pri súbore nič
         kolo(p, u64::from(v.posunov), Some(&mut *obrazovka));
-        // 0. príkazy ovládača (A8)
+        // 0. príkazy ovládača (A8); H74: posun (pretáčanie) cez `pret` – od poslednej známej polohy, aj keď hodiny
+        // po predošlom posune ešte nebežia (predtým sa také stlačenie zahodilo)
+        pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
+        let mut posun_na: Option<(i64, u32)> = None;
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -1099,7 +1112,7 @@ fn slucka(
                 Prikaz::PauzaAleboPokracuj => Prikaz::Pauza,
                 x => x,
             };
-            let posun_na = match pr {
+            match pr {
                 Prikaz::Stop => return Ok(()),
                 Prikaz::Pauza if !st.pauza => {
                     p.pauza(t);
@@ -1109,41 +1122,69 @@ fn slucka(
                     {
                         pauza_bez_zvuku = st.cas_ns;
                     }
-                    None
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
                     match pauza_bez_zvuku.take() {
-                        Some(c) => Some(c),
+                        Some(c) => {
+                            pret.zrus();
+                            posun_na = Some((c, 0));
+                        }
                         None => {
                             if let Some(z) = zvuk.as_mut() {
                                 z.pauza(false);
                             }
-                            None
                         }
                     }
                 }
-                Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
-                _ => None,
-            };
-            if let Some(ciel_ns) = posun_na {
-                let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
-                v.posunov += 1;
-                for id in r.uvolni {
-                    if let Some(i) = drzane.remove(&id) {
-                        d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
-                    }
+                Prikaz::Posun(o) => {
+                    pret.stlacenie(o, Instant::now(), p.info().trvanie_ns);
                 }
-                d.vyprazdni().map_err(|e| format!("dekodér (posun): {e}"))?;
-                v_dekoderi.clear();
-                cas_paketu.clear();
-                if let Some(z) = zvuk.as_mut() {
-                    z.zahod();
-                }
-                cakajuci = None;
-                koniec_toku = false;
-                koniec_dekodera = false;
+                _ => {}
             }
+        }
+        if posun_na.is_none() {
+            posun_na = pret.hotovy(Instant::now());
+        }
+        if let Some((ciel_ns, stlaceni)) = posun_na {
+            let od = p.stav(sys::monotonny_ns()).cas_ns;
+            let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
+            v.posunov += 1;
+            pret.posunute(ciel_ns);
+            let zaradenych = dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, r.uvolni, poradie)?;
+            straz.zatvorena("posun", true, brana, Instant::now());
+            brana.novy_dekoder();
+            println!(
+                "FILM_POSUN ciel_ms={} od_ms={} stlaceni={stlaceni} snimok_znova={zaradenych}",
+                ciel_ns / 1_000_000,
+                od.map_or("-".into(), |c| (c / 1_000_000).to_string()),
+            );
+            v_dekoderi.clear();
+            cas_paketu.clear();
+            if let Some(z) = zvuk.as_mut() {
+                z.zahod();
+            }
+            cakajuci = None;
+            koniec_toku = false;
+            koniec_dekodera = false;
+        }
+        // H74: strážca – po (re)štarte bez obrazu a dekodér 3 s nič nevrátil, hoci pakety čaká → znova od ďalšieho
+        // bodu prístupu (IPTV 7. 12. 21:36: 16,5 s čierna obrazovka so zvukom, dekodovanych=8 zobrazenych=0)
+        if straz.treba_restart(Instant::now(), !v_dekoderi.is_empty(), p.stav(sys::monotonny_ns()).pauza) {
+            println!(
+                "FILM_BRANA dovod=bez_obrazu restart_dekodera=ano dekodovanych={} drzanych={} v_dekoderi={} {}",
+                v.dekodovanych,
+                drzane.len(),
+                v_dekoderi.len(),
+                d.stav()
+            );
+            let uvolni = p.znova_obraz();
+            dekoder_odznova(d, obrazovka, &mut drzane, &mut prepinana, uvolni, poradie)?;
+            straz.zatvorena("bez_obrazu", true, brana, Instant::now());
+            brana.novy_dekoder();
+            v_dekoderi.clear();
+            cas_paketu.clear();
+            koniec_dekodera = false;
         }
         // 1. pakety do dekodéra – kým má voľné buffre a čakajúcich je menej ako `najviac_v_dekoderi`
         // (X96 1. 12. 16:23: meson-vdec vráti buffer toku hneď po skopírovaní do vlastného kruhu → prehrávač mu
@@ -1161,7 +1202,18 @@ fn slucka(
             && let Some((i, pamat)) = d.volny_vstup()
         {
             match p.dalsi_paket_videa() {
-                Ok(Some(pv)) => {
+                Ok(Some(mut pv)) => {
+                    // H74: brána – do dekodéra až od bodu prístupu (po štarte, posune, nespojitosti)
+                    let otvorena = brana.otvorena();
+                    if otvorena && pv.prerusenie {
+                        straz.zatvorena("nespojitost", false, brana, Instant::now());
+                    }
+                    if !brana.posud(&mut pv.data, pv.pts_ns, pv.klucovy, pv.prerusenie) {
+                        continue;
+                    }
+                    if !otvorena || pv.prerusenie {
+                        println!("{}", straz.otvorena(brana, Instant::now()));
+                    }
                     if pv.data.len() > pamat.len() {
                         v.chybnych += 1;
                         continue;
@@ -1218,21 +1270,22 @@ fn slucka(
                 UdalostDekodera::Snimka { index, id } => {
                     v.dekodovanych += 1;
                     posledna_snimka = Instant::now();
+                    straz.snimka(posledna_snimka);
                     // A6 (1. 12.): značka paketu, za ktorý snímka ešte neprišla → ten; inak (značka už vrátená alebo
                     // neznáma – X96: zahodených 166 z 703, RPi 3: 0) patrí snímka najstaršiemu čakajúcemu paketu podľa
                     // času zobrazenia (stavový dekodér vracia snímky v poradí zobrazenia, jeden paket = jedna snímka)
                     // X96 (1. 12. 12:24): po prvej neznámej značke sú ďalšie značky meson-vdec nespoľahlivé (aj tie,
                     // čo náhodou patria čakajúcemu paketu – čistenie podľa nich odhodilo 159 paketov) → odvtedy každá
                     // snímka najstaršiemu čakajúcemu paketu bez ohľadu na značku
-                    let id = match cas_paketu.get(&id).copied().filter(|_| v.poradie_od.is_none()) {
+                    let (id, pts) = match cas_paketu.get(&id).copied().filter(|_| v.poradie_od.is_none()) {
                         Some(pts) => {
                             // bez čistenia starších paketov podľa značky – zlá značka by ich odhodila (X96 1. 12.)
                             cas_paketu.remove(&id);
                             v_dekoderi.remove(&(pts, id));
-                            id
+                            (id, Some(pts))
                         }
                         None => match v_dekoderi.pop_first() {
-                            Some((_, najstarsi)) => {
+                            Some((pts, najstarsi)) => {
                                 cas_paketu.remove(&najstarsi);
                                 v.poradie_od.get_or_insert(v.dekodovanych);
                                 if najstarsi != id {
@@ -1241,11 +1294,17 @@ fn slucka(
                                         v.priklady_neznamych.push(format!("{id}→{najstarsi}"));
                                     }
                                 }
-                                najstarsi
+                                (najstarsi, Some(pts))
                             }
-                            None => id,
+                            None => (id, None),
                         },
                     };
+                    // H74: vedúce obrazy otvoreného prístupu (H.264 obraz I bez IDR) sa dekódujú, ale nezobrazia
+                    if pts.is_some_and(|t| brana.skryt(t)) {
+                        v.zahodenych += 1;
+                        d.vrat(index).map_err(|e| format!("dekodér: {e}"))?;
+                        continue;
+                    }
                     match p.snimka(id) {
                         PrijatieSnimky::Caka => {
                             drzane.insert(id, index);
@@ -1275,6 +1334,7 @@ fn slucka(
                 && let Some((_, nahradena)) = prepinana.take()
             {
                 v.prvy_obraz_ms.get_or_insert(start.elapsed().as_millis() as u64);
+                straz.zobrazena();
                 if let Some(i) = nahradena.and_then(|n| drzane.remove(&n)) {
                     d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
                 }
@@ -1381,6 +1441,43 @@ fn slucka(
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// H74 (A, 7. 12. 2026): dekodér odznova – posun alebo reštart strážcom obrazu. `uvolni` = snímky, ktoré jadro
+/// prehrávania pustilo (čakajúce). `VIDIOC_STREAMOFF` na fronte toku (OUTPUT) – dev-decoder.rst, „Seek“.
+///
+/// meson-vdec (`poradie`, [`v4l2::snimky_v_poradi_indexov`]): `STREAMOFF` toku dekodér úplne zastaví (firmvér,
+/// plátna) a pri novom štarte priradí plátna buffrom snímok **v poradí, v akom sú vo fronte** CAPTURE, kým
+/// firmvér hlási voľné buffre indexom videobuf2 – chýbajúci (zobrazený) alebo prehádzaný buffer = firmvér píše do
+/// zlých snímok (postreh vlastníka 7. 12. 21:10: po posune a po zmene zvuku „veľké sivšie plochy“). Preto:
+/// rovina videa sa dočasne vypne (obvod obrazu nečíta žiadnu snímku, OSD ostáva), fronta snímok sa zastaví
+/// (`STREAMOFF` CAPTURE zahodí aj hotové, ešte nevybrané snímky spred posunu – inak by ich prehrávač pri
+/// priraďovaní podľa poradia ukázal ako nové), **všetky** buffre sa vrátia a zaradia v poradí indexov.
+/// Vráti počet znova zaradených buffrov snímok.
+fn dekoder_odznova(
+    d: &mut PrudDekodera,
+    obrazovka: &mut Kms,
+    drzane: &mut HashMap<u64, u32>,
+    prepinana: &mut Option<(u64, Option<u64>)>,
+    uvolni: Vec<u64>,
+    poradie: bool,
+) -> Result<usize, String> {
+    for id in uvolni {
+        if let Some(i) = drzane.remove(&id) {
+            d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
+        }
+    }
+    d.vyprazdni().map_err(|e| format!("dekodér (posun): {e}"))?;
+    if !poradie || d.snimky().is_none() {
+        return Ok(0);
+    }
+    obrazovka.docasne_vypni_video().map_err(|e| format!("rovina videa (posun): {e}"))?;
+    *prepinana = None;
+    d.zastav_snimky().map_err(|e| format!("dekodér (posun): {e}"))?;
+    for (_, i) in drzane.drain() {
+        d.vrat(i).map_err(|e| format!("dekodér: {e}"))?;
+    }
+    d.obnov_snimky().map_err(|e| format!("dekodér (posun): {e}"))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

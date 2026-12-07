@@ -6,7 +6,9 @@
 //! rovinu videa KMS. Tu ostáva len prepojenie skúšky dekodéra so skúšobným videom KLÍČA: čakaný výsledok
 //! (`Cakane`) z presne známych obrazov a z odtlačkov snímok od rozhodcu v CI.
 
-pub use sklenik_v4l2::{H264, HEVC, NV12, NV12M, PrudDekodera, UdalostDekodera, najdi, nazov, skus_s};
+pub use sklenik_v4l2::{
+    H264, HEVC, NV12, NV12M, PrudDekodera, UdalostDekodera, najdi, nazov, skus_s, snimky_v_poradi_indexov,
+};
 
 use crate::video::{Obraz, OdtlackyToku, porovnaj};
 use sklenik_v4l2::{Cakane, Porovnanie, Vysledok};

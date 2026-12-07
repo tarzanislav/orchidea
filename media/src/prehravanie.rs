@@ -762,6 +762,18 @@ impl Prehravanie {
         Ok(Posunute { cas_ns: cas, uvolni })
     }
 
+    /// H74 (A, 7. 12. 2026): obraz odznova **bez posunu kontajnera** – systém reštartuje dekodér videa (živý prúd
+    /// bez obrazu niekoľko sekúnd po štarte). Čakajúce snímky sa zahodia (vráti ich `id` – systém ich vráti
+    /// dekodéru), odoslané pakety sa zabudnú, prvá ďalšia snímka sa ukáže ako po štarte. Zobrazená snímka ostáva,
+    /// kým ju ďalšia nenahradí; hodiny a zvuk bežia ďalej.
+    pub fn znova_obraz(&mut self) -> Vec<u64> {
+        let Some(v) = self.video.as_mut() else { return Vec::new() };
+        v.odoslane.clear();
+        self.zaloha = None;
+        self.prva_snimka = true;
+        v.cakajuce.drain(..).map(|(_, id)| id).collect()
+    }
+
     /// Stav v okamihu `t` (monotónny čas systému, ns).
     pub fn stav(&self, t: i64) -> StavPrehravania {
         let mut s = self.stav;
