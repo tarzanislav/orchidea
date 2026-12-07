@@ -18,6 +18,7 @@
 //!   bcm2835-codec → H.264, meson-vdec → H.264 a HEVC (vlastný kodek jadra, len 8 b), najviac 1080p 8 b a rozmery
 //!   dekodéra. Bez dekodéra (staré jadro) profil bez videa a Prehrať povie [`BEZ_VIDEA`]. Softvérový HEVC podľa
 //!   triedy dosky (vlákno B, limity #20 7374411633), odkedy ho prehrávač má (`prehravac::SOFTVEROVY_HEVC`, H50).
+//!   H61: softvérový H.264 podľa triedy dosky tam, kde hardvér H.264 nedáva (06 RPi 5 – `prehravac::SOFTVEROVY_H264`).
 //!   4K nikde, HDR a Dolby Vision nie (tone mapping zatiaľ nie je), VP9 nie. Zvuk: naše dekodéry (AAC aj HE-AAC,
 //!   AC-3, FLAC, MP3, MP2, Opus); priechod zatiaľ nie. Každý riadok má zdroj: zmerané alebo hypotéza (záznam).
 //! - **R431 meranie siete → `max_bitrate`** – dva spôsoby, oba bez ďalšieho servera: **pasívny odhad** počas
@@ -1015,6 +1016,30 @@ const fn hevc(sirka: u32, vyska: u32, bitov: u32, zdroj: Zdroj) -> OverenyKodek 
     OverenyKodek { kodek: "hevc", sirka, vyska, bitov, zdroj }
 }
 
+/// H61: riadok profilu pre softvérový H.264 (dekodér B len 8 bitov 4:2:0 – High 10 a 4:2:2 nie).
+const fn h264(sirka: u32, vyska: u32, zdroj: Zdroj) -> OverenyKodek {
+    OverenyKodek { kodek: "h264", sirka, vyska, bitov: 8, zdroj }
+}
+
+/// H61: ktoré softvérové dekodéry prehrávač má (`prehravac::SOFTVEROVY_HEVC`, `prehravac::SOFTVEROVY_H264`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Softver {
+    pub hevc: bool,
+    pub h264: bool,
+}
+
+impl Softver {
+    /// Len hardvér (skúšky).
+    #[cfg(test)]
+    pub const ZIADNY: Softver = Softver { hevc: false, h264: false };
+    /// Oba softvérové dekodéry (HEVC H50, H.264 H61 – skúšky).
+    #[cfg(test)]
+    pub const OBA: Softver = Softver { hevc: true, h264: true };
+    /// Prehrávač tejto verzie.
+    pub const PREHRAVAC: Softver =
+        Softver { hevc: crate::prehravac::SOFTVEROVY_HEVC, h264: crate::prehravac::SOFTVEROVY_H264 };
+}
+
 /// Meno kodeku v profile (ako ffprobe) pre štvorznak V4L2.
 fn meno_kodeku_v4l2(fourcc: u32) -> &'static str {
     if fourcc == sklenik_v4l2::HEVC { "hevc" } else { "h264" }
@@ -1056,6 +1081,30 @@ fn softver_hevc(t: TriedaDosky) -> OverenyKodek {
     }
 }
 
+/// H61: **softvérový H.264** podľa triedy dosky (vlákno B, `orchidea_h264_dekoder`, 8 bitov) – len kde hardvér H.264
+/// nie je (06 RPi 5; inde len keď dekodér V4L2 H.264 chýba). Počet vlákien `prehravac_sw::Kodek::vlakien` (jadrá,
+/// najviac 4 – RPi 5: 4). Zatiaľ všetko hypotézy – na doskách nezmerané; [F] x86 (2 jadrá): softvérový H.264 1080p
+/// zhruba rovnako rýchly ako softvérový HEVC na rovnakom obsahu (cesta prehrávača 56–61 / 55 obr./s, ťažký tok
+/// 40–41 / 37–40), preto doska ako pri HEVC, len 03 (A53, pri HEVC 1080p tesne nad 24 obr./s) opatrne 720p.
+/// Overí `FILM_SW obr/s=` na 06.
+fn softver_h264(t: TriedaDosky) -> OverenyKodek {
+    match t {
+        TriedaDosky::Rpi5 => h264(1920, 1080, Zdroj::Hypoteza(SW_H264_RPI5)),
+        TriedaDosky::Rpi4 => h264(1920, 1080, Zdroj::Hypoteza("Cortex-A72; nezmerané (05 má hardvér H.264)")),
+        TriedaDosky::S905x3 => {
+            h264(1920, 1080, Zdroj::Hypoteza("Cortex-A55; nezmerané (01, 02 majú hardvér H.264)"))
+        }
+        TriedaDosky::Rpi3 => {
+            h264(1280, 720, Zdroj::Hypoteza("Cortex-A53 – opatrne; nezmerané (03 má hardvér H.264)"))
+        }
+        TriedaDosky::Ina => h264(1280, 720, Zdroj::Hypoteza("neznáma doska – opatrne")),
+    }
+}
+
+/// H61: zdroj riadku 06 (RPi 5) – meranie na x86 (len informatívne), A76 nezmerané.
+const SW_H264_RPI5: &str =
+    "Cortex-A76, 4 vlákna; x86 2 jadrá 1080p ≈ 70 obr./s, ťažký ≈ 47 (dekodér B) – na 06 nezmerané";
+
 /// Naše dekodéry zvuku (balík `media`) a najviac kanálov; LÝRA zmieša na toľko, koľko televízor prijme. AAC
 /// (aj HE-AAC – v profile je to ten istý kodek `aac`, HE-AAC je jeho profil) vlastným dekodérom D (`aac-dekoder`).
 const ZVUK: [(&str, u32); 6] = [("aac", 8), ("ac3", 6), ("flac", 8), ("mp3", 2), ("mp2", 2), ("opus", 8)];
@@ -1066,20 +1115,20 @@ pub const BEZ_VIDEA: &str =
 
 /// R430: profil schopností krabičky pre server S3 a súhrn do záznamu (bez adries a mien). Video **len podľa
 /// dekodérov zistených za behu** – to isté zistenie ako prehrávač filmu (`prehravac::hardverove_kodeky`), nie
-/// podľa tabuľky dosky; doska rozhoduje len o softvérovom HEVC, keď ho prehrávač bude mať.
+/// podľa tabuľky dosky; doska rozhoduje len o softvérovom HEVC a H.264 (H61) tam, kde hardvér kodek nedáva.
 /// `dekoder` = hardvérový dekodér V4L2 (`sklenik_v4l2::najdi()`), `max_bitrate` z merania siete.
 pub fn profil(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
-    profil_s(t, dekoder, crate::prehravac::SOFTVEROVY_HEVC, max_bitrate)
+    profil_s(t, dekoder, Softver::PREHRAVAC, max_bitrate)
 }
 
 fn profil_s(
     t: TriedaDosky,
     dekoder: Option<&sklenik_v4l2::Dekoder>,
-    sw_hevc: bool,
+    sw: Softver,
     max_bitrate: Option<u64>,
 ) -> (lyra_s3::Schopnosti, String) {
     let mut s =
@@ -1095,9 +1144,13 @@ fn profil_s(
             riadky.push((k, format!("hardvér {}", d.ovladac)));
         }
     }
-    // softvérový HEVC len tam, kde ho hardvér nedáva (hardvér je chladnejší)
-    if sw_hevc && !riadky.iter().any(|(k, _)| k.kodek == "hevc") {
+    // softvérový HEVC a H.264 (H61) len tam, kde ho hardvér nedáva (hardvér je chladnejší) – ten istý výber ako
+    // `prehravac::vyber_dekodera`
+    if sw.hevc && !riadky.iter().any(|(k, _)| k.kodek == "hevc") {
         riadky.insert(0, (softver_hevc(t), "náš softvér".to_string()));
+    }
+    if sw.h264 && !riadky.iter().any(|(k, _)| k.kodek == "h264") {
+        riadky.push((softver_h264(t), "náš softvér".to_string()));
     }
     let mut suhrn = Vec::new();
     for (k, cesta) in &riadky {
@@ -4871,7 +4924,7 @@ mod skusky {
         };
         // RPi 3 B+ s bcm2835-codec (H.264 do 1920×1920): dnes len H.264 1080p hardvérom (prehrávač nemá SW HEVC)
         let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1920)))]);
-        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), false, Some(40_000_000));
+        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), Softver::ZIADNY, Some(40_000_000));
         assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8)]);
         assert_eq!(s.max_bitrate, Some(40_000_000));
         assert!(
@@ -4881,34 +4934,57 @@ mod skusky {
         assert!(t.contains("tok 40.0 Mb/s") || t.contains("tok 40,0 Mb/s"), "{t}");
         // to isté pre RPi 400 (05) po novom jadre – rozhoduje dekodér zistený za behu, nie doska
         assert_eq!(
-            v(&profil_s(TriedaDosky::Rpi4, Some(&rpi), false, None).0),
+            v(&profil_s(TriedaDosky::Rpi4, Some(&rpi), Softver::ZIADNY, None).0),
             [("h264".into(), 1920, 1080, 8)]
         );
         // D zapne softvérový HEVC → HEVC podľa dosky pred H.264
-        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), true, None);
+        let (s, t) = profil_s(TriedaDosky::Rpi3, Some(&rpi), Softver::OBA, None);
         assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 8), ("h264".into(), 1920, 1080, 8)]);
         assert!(t.contains("hevc 1920×1080 8 b (náš softvér; zmerané"), "{t}");
         // bez dekodéra V4L2 (staré jadro) → bez videa, zrozumiteľný text
-        let (s, t) = profil_s(TriedaDosky::Rpi4, None, false, None);
+        let (s, t) = profil_s(TriedaDosky::Rpi4, None, Softver::ZIADNY, None);
         assert!(s.video.is_empty());
         assert!(
             t.contains("video žiadne – táto krabička zatiaľ nevie prehrávať video")
                 && t.contains("tok bez obmedzenia"),
             "{t}"
         );
-        assert_eq!(v(&profil_s(TriedaDosky::Rpi5, None, true, None).0), [("hevc".into(), 1920, 1080, 10)]);
-        assert_eq!(v(&profil_s(TriedaDosky::Ina, None, true, None).0), [("hevc".into(), 1280, 720, 8)]);
+        // H61: 06 RPi 5 nemá hardvér H.264 ani HEVC (klient V4L2 nič nenájde) – oba softvérom, H.264 do 1080p 8 b
+        let (s, t) = profil_s(TriedaDosky::Rpi5, None, Softver::OBA, None);
+        assert_eq!(v(&s), [("hevc".into(), 1920, 1080, 10), ("h264".into(), 1920, 1080, 8)]);
+        assert!(t.contains("h264 1920×1080 8 b (náš softvér; hypotéza"), "{t}");
+        assert!(!t.contains("žiadne") && !t.contains("hevc nie"), "{t}");
+        assert_eq!(
+            v(&profil_s(TriedaDosky::Rpi5, None, Softver { hevc: true, h264: false }, None).0),
+            [("hevc".into(), 1920, 1080, 10)]
+        );
+        assert_eq!(
+            v(&profil_s(TriedaDosky::Ina, None, Softver::OBA, None).0),
+            [("hevc".into(), 1280, 720, 8), ("h264".into(), 1280, 720, 8)]
+        );
+        // H61: hardvér H.264 má prednosť (bcm2835-codec, aj s menším maximom) – softvérový H.264 sa nepridá
+        assert_eq!(
+            v(&profil_s(TriedaDosky::Rpi4, Some(&rpi), Softver::OBA, None).0),
+            [("hevc".into(), 1920, 1080, 10), ("h264".into(), 1920, 1080, 8)]
+        );
+        assert!(
+            profil_s(TriedaDosky::Rpi4, Some(&rpi), Softver::OBA, None)
+                .1
+                .contains("h264 1920×1080 8 b (hardvér")
+        );
+        // prehrávač tejto verzie má oba (H50, H61)
+        assert_eq!(Softver::PREHRAVAC, Softver::OBA);
         // dekodér s menším maximom obmedzí rozmery
         let maly = dekoder("x", &[(sklenik_v4l2::H264, Some((1280, 720)))]);
         assert_eq!(
-            v(&profil_s(TriedaDosky::S905x3, Some(&maly), false, None).0),
+            v(&profil_s(TriedaDosky::S905x3, Some(&maly), Softver::ZIADNY, None).0),
             [("h264".into(), 1280, 720, 8)]
         );
         // S905X3 (meson-vdec): H.264 a HEVC hardvérom, HEVC len 8 b a 1080p (vlastný kodek jadra); so SW HEVC
         // ostáva hardvér (chladnejší)
         let meson =
             dekoder("meson-vdec", &[(sklenik_v4l2::H264, None), (sklenik_v4l2::HEVC, Some((3840, 2160)))]);
-        for sw in [false, true] {
+        for sw in [Softver::ZIADNY, Softver::OBA] {
             let (s, t) = profil_s(TriedaDosky::S905x3, Some(&meson), sw, None);
             assert_eq!(v(&s), [("h264".into(), 1920, 1080, 8), ("hevc".into(), 1920, 1080, 8)]);
             assert!(t.contains("hevc 1920×1080 8 b (hardvér meson-vdec; hypotéza"), "{t}");
@@ -4917,7 +4993,7 @@ mod skusky {
         for tr in
             [TriedaDosky::Rpi3, TriedaDosky::Rpi4, TriedaDosky::Rpi5, TriedaDosky::S905x3, TriedaDosky::Ina]
         {
-            let (s, t) = profil_s(tr, Some(&meson), true, None);
+            let (s, t) = profil_s(tr, Some(&meson), Softver::OBA, None);
             assert!(
                 s.video.iter().all(|x| x.max_sirka <= 1920 && x.hdr.is_empty() && x.dv_profily.is_empty())
             );
@@ -5363,7 +5439,7 @@ mod skusky {
         let d = docasny("presmerovanie");
         let m = Priecinok(d.clone());
         let rpi = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, Some((1920, 1088)))]);
-        let (s, _) = profil_s(TriedaDosky::Rpi3, Some(&rpi), false, None);
+        let (s, _) = profil_s(TriedaDosky::Rpi3, Some(&rpi), Softver::ZIADNY, None);
         assert_eq!(posli_profil(&mut k, &m, &s), Ok(true));
         let ps = profil_servera.lock().unwrap().clone();
         assert!(ps.contains("\"h264\"") && !ps.contains("\"hevc\"") && ps.contains("\"aac\""), "{ps}");
@@ -5377,7 +5453,7 @@ mod skusky {
         let u = lyra_prud::UlohaS3::z_planu(&plan, &url).unwrap();
         assert!(!u.hls);
         // bez dekodéra (staré jadro na 05) → profil bez videa → server by dal „unsupported“
-        let (s0, t0) = profil_s(TriedaDosky::Rpi4, None, false, None);
+        let (s0, t0) = profil_s(TriedaDosky::Rpi4, None, Softver::ZIADNY, None);
         assert!(s0.video.is_empty() && t0.contains(BEZ_VIDEA), "{t0}");
         let _ = fs::remove_dir_all(&d);
     }
@@ -5662,7 +5738,13 @@ mod skusky {
             m.clone(),
             Box::new(|m: &Priecinok| {
                 let d = dekoder("bcm2835-codec", &[(sklenik_v4l2::H264, None)]);
-                profil_s(TriedaDosky::Rpi3, Some(&d), false, max_bitrate(m, strop_toku(TriedaDosky::Rpi3))).0
+                profil_s(
+                    TriedaDosky::Rpi3,
+                    Some(&d),
+                    Softver::ZIADNY,
+                    max_bitrate(m, strop_toku(TriedaDosky::Rpi3)),
+                )
+                .0
             }),
             vytvor,
             Box::new(move |s| {

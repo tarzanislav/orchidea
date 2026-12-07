@@ -1,37 +1,46 @@
 //! H50 (A, 7. 12. 2026): **softvérový dekodér HEVC v prehrávači filmu** – dosky bez hardvérového HEVC (03 RPi 3 B+,
 //! 05 RPi 400 – bezstavový rpi-hevc-dec náš klient V4L2 nevie, 06 RPi 5).
+//! H61 (A, 7. 12. 2026): tá istá cesta aj pre **H.264** (vlastný dekodér B `orchidea_h264_dekoder`) – dosky bez
+//! hardvérového H.264 (06 RPi 5 – BCM2712 ho nemá; inde, keď dekodér V4L2 H.264 chýba). Kodek vyberá [`Kodek`];
+//! slučka, snímky v pamäti obrazu, spätný tlak, chlad a riadky sú spoločné – rozdiel je len vo vlákne dekodéra
+//! (malý enum `Dek` / `ObrazSw` okolo dvoch dekodérov B s rovnakým prehrávacím rozhraním).
 //!
 //! Cesta obrazu (z pohľadu slučky prehrávača rovnaká ako pri hardvéri V4L2 – pakety → snímky s časovou značkou →
 //! zobrazenie, hodiny zo zvuku, posun, pauza, koniec):
 //!
 //! ```text
-//! jadro prehrávania LÝRA ─pakety R5a (Annex B)─▶ vlákno „sw-hevc“: jednotky NAL → orchidea_hevc_dekoder (B, súbežne
-//!   po obrazoch/WPP, N vlákien) → obraz v poradí zobrazenia → zapis_nv12 priamo do snímky NV12 v pamäti obrazu
-//!   (H28, hlúpy buffer CMA, write-combine – len zápis po riadkoch) ─snímka + značka paketu─▶ slučka prehrávača →
-//!   jadro prehrávania (L6) vyberie snímku k obnoveniu displeja → rovina videa KMS (`zobraz_snimku`, dmabuf)
+//! jadro prehrávania LÝRA ─pakety R5a (Annex B)─▶ vlákno „sw-hevc“ / „sw-h264“: jednotky NAL → dekodér B
+//!   (orchidea_hevc_dekoder – súbežne po obrazoch/WPP; orchidea_h264_dekoder – súbežne po obrazoch; N vlákien) →
+//!   obraz v poradí zobrazenia → zapis_nv12 priamo do snímky NV12 v pamäti obrazu (H28, hlúpy buffer CMA,
+//!   write-combine – len zápis po riadkoch) ─snímka + značka paketu─▶ slučka prehrávača → jadro prehrávania (L6)
+//!   vyberie snímku k obnoveniu displeja → rovina videa KMS (`zobraz_snimku`, dmabuf)
 //! ```
 //!
 //! - **Snímky v pamäti obrazu** ([`SNIMOK`] kusov) putujú medzi vláknami ako vlastníctvo (kanály): voľné → vlákno
 //!   dekodéra (zápis), hotové → slučka (čaká / na obrazovke). Snímka sa vráti na zápis až po **udalosti prepnutia**
 //!   (nahradená snímka), pri vynechaní alebo po posune – do snímky na obrazovke ani v prepínaní sa nikdy nezapisuje.
-//! - **Posun:** nová generácia – vlákno zahodí rozpracované obrazy (`Dekoder::reset`, ďalší obraz až od IRAP),
-//!   snímky starej generácie sa vrátia bez zobrazenia.
+//! - **Posun:** nová generácia – vlákno zahodí rozpracované obrazy (`Dekoder::reset`, ďalší obraz až od IRAP, pri
+//!   H.264 od vstupného bodu – IDR alebo obraz I), snímky starej generácie sa vrátia bez zobrazenia.
 //! - **Chladný systém** ([`Chlad`]): tepelný strážca KLÍČA (proces 1) ostáva; prehrávač navyše pri vysokej teplote
-//!   **uberie prácu** – najprv obrazy bez odkazov (B `preskakuj_nereferencne`), pri strope len kľúčové obrazy –
-//!   radšej vynechané snímky ako prehriata krabička. To isté (obrazy bez odkazov), keď dekodér nestíha (jadro
-//!   prehrávania vynecháva snímky – dekódovať snímky, ktoré sa aj tak nezobrazia, je len teplo).
-//! - Riadky: `FILM … dekoder=sw-hevc vlakien=N` (v `prehravac.rs`) a priebežne každých [`HLASENIE_S`] s
-//!   `FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<plna|bez_nereferencnych|len_klucove>
-//!   zobrazenych=<n> dekodovanych=<n> chyb=<n> preskocene=<n> preskocene_nereferencne=<n>
-//!   preskocene_len_irap=<n> nestiha=<n>` (H50b: chyby a preskočené obrazy z `Dekoder::statistika_teraz`, B 5877e66).
-//!   Nové chyby dekodéra (poškodený tok – film hrá ďalej) ako `FILM_UPOZORNENIE sw-hevc: …` (H51b).
+//!   **uberie prácu** – najprv obrazy bez odkazov (B `preskakuj_nereferencne`), pri strope len kľúčové obrazy
+//!   (HEVC `len_irap`, H.264 `len_klucove`) – radšej vynechané snímky ako prehriata krabička. To isté (obrazy bez
+//!   odkazov), keď dekodér nestíha (jadro prehrávania vynecháva snímky – dekódovať snímky, ktoré sa aj tak
+//!   nezobrazia, je len teplo).
+//! - **H.264 prekladané (MBAFF, polia):** `zapis_nv12` zapíše celú snímku s oboma poliami preloženými (riadky polí
+//!   striedavo, ako ich dekodér zložil); `Obraz::polia` (poradie polí) prehrávač zatiaľ nepoužíva – odstránenie
+//!   prekladania nie je (H61).
+//! - Riadky: `FILM … dekoder=sw-hevc vlakien=N` / `dekoder=sw-h264 vlakien=N` (v `prehravac.rs`) a priebežne každých
+//!   [`HLASENIE_S`] s `FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<plna|bez_nereferencnych|len_klucove>
+//!   zobrazenych=<n> dekodovanych=<n> <počty B> nestiha=<n>` – počty B ([`StatDekodera::pocty`]): HEVC `chyb=<n>
+//!   preskocene=<n> preskocene_nereferencne=<n> preskocene_len_irap=<n>` (H50b, B 5877e66), H.264 `chyb=<n>
+//!   ukrytych_mb=<n> preskocene=<n> preskocene_nereferencne=<n> preskocene_len_klucove=<n>` (H61, B eccaf7a).
+//!   Nové chyby dekodéra (poškodený tok – film hrá ďalej) ako `FILM_UPOZORNENIE sw-hevc: …` / `sw-h264: …` (H51b).
 
 use crate::kms::{self, Kms, SnimkaVPamati, UdalostObrazu};
 use crate::ovladac::Prikaz;
 use crate::prehravac::{StatZvuku, Vysledok};
 use crate::sys;
 use crate::zvuk::film::PrudZvuku;
-use orchidea_hevc_dekoder::{Dekoder, Vystup};
 use orchidea_media::kontajner::Posun;
 use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky};
 use orchidea_media::r5::Obnova;
@@ -53,6 +62,159 @@ pub const SNIMOK: usize = 4;
 const PAKETOV_V_RADE: usize = 6;
 /// Ako často `FILM_SW` (s).
 pub const HLASENIE_S: u64 = 10;
+
+// ---------------------------------------------------------------------------------------------------------------
+// H61: kodek softvérového dekodéra – malé rozhranie okolo dvoch dekodérov B (rovnaké prehrávacie rozhranie)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// H61: ktorý vlastný softvérový dekodér (vlákno B) dekóduje video. Všetko ostatné (slučka, snímky, chlad,
+/// riadky) je spoločné.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kodek {
+    /// `orchidea_hevc_dekoder` (H50) – Main a Main 10.
+    Hevc,
+    /// `orchidea_h264_dekoder` (H61) – Baseline (bez FMO/ASO), Main, High; 8 bitov 4:2:0, aj MBAFF a polia.
+    H264,
+}
+
+impl Kodek {
+    /// Meno v riadkoch `FILM … dekoder=`, `FILM_UPOZORNENIE`, `FILM_DEKODER` a meno vlákna.
+    pub fn meno(self) -> &'static str {
+        match self {
+            Kodek::Hevc => "sw-hevc",
+            Kodek::H264 => "sw-h264",
+        }
+    }
+
+    /// Počet vlákien dekódovania podľa B:
+    /// - HEVC: `predvolene_vlakna` – **1,5 × jadrá, najviac 8** (RPi 3 B+ 6, zmerané 27. 11.: 6 a 8 v rámci šumu,
+    ///   6 chladnejšie).
+    /// - H.264 (H61): ako B `Dekoder::na_prehravanie` – **súbežne toľko obrazov, koľko je jadier, najviac 4** (RPi 5:
+    ///   4). Zmerané na x86 (2 jadrá, 7. 12., 1080p x264, dekodér B bez prehrávača): 1 / 2 / 3 / 4 / 6 vlákien =
+    ///   43 / **74,5** / 67,8 / 67,8 / 68,8 obr./s, ťažký tok 8 Mb/s so zrnom 28,5 / **48,7** / 46,3 / 45,6 / 45,5 –
+    ///   obrazov navyše nad počet jadier H.264 nepomáha (na rozdiel od HEVC), len viac pamäte. Na A76 **hypotéza** –
+    ///   overí `FILM_SW obr/s=` na 06.
+    pub fn vlakien(self) -> usize {
+        match self {
+            Kodek::Hevc => orchidea_hevc_dekoder::b8::dekoder::predvolene_vlakna(),
+            Kodek::H264 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(4),
+        }
+    }
+
+    /// Meno počtu obrazov preskočených pri najvyššom stupni chladu (ako v štatistike B).
+    fn meno_len_klucovych(self) -> &'static str {
+        match self {
+            Kodek::Hevc => "preskocene_len_irap",
+            Kodek::H264 => "preskocene_len_klucove",
+        }
+    }
+}
+
+/// H61: dekodér B vo vlákne dekodéra (prehrávacie rozhranie oboch je rovnaké – pozri `h264-dekoder/src/dekoder.rs`).
+/// Oba v krabici (stav HEVC ≈ 6 kB, H.264 ≈ 1,4 kB – jeden enum na vlákno, presúva sa len ukazovateľ).
+enum Dek {
+    Hevc(Box<orchidea_hevc_dekoder::Dekoder>),
+    H264(Box<orchidea_h264_dekoder::Dekoder>),
+}
+
+/// H61: obraz na výstupe dekodéra B v poradí zobrazenia (čítanie vzoriek počká na nehotové riadky).
+enum ObrazSw {
+    Hevc(orchidea_hevc_dekoder::Vystup),
+    H264(orchidea_h264_dekoder::Obraz),
+}
+
+impl Dek {
+    fn novy(kodek: Kodek, vlakien: usize) -> Dek {
+        match kodek {
+            Kodek::Hevc => {
+                Dek::Hevc(Box::new(orchidea_hevc_dekoder::Dekoder::na_prehravanie().s_vlaknami(vlakien)))
+            }
+            Kodek::H264 => {
+                Dek::H264(Box::new(orchidea_h264_dekoder::Dekoder::na_prehravanie().s_vlaknami(vlakien)))
+            }
+        }
+    }
+
+    fn nal_s_id(&mut self, nal: &[u8], id: u64) -> Vec<ObrazSw> {
+        match self {
+            Dek::Hevc(d) => d.nal_s_id(nal, id).into_iter().map(ObrazSw::Hevc).collect(),
+            Dek::H264(d) => d.nal_s_id(nal, id).into_iter().map(ObrazSw::H264).collect(),
+        }
+    }
+
+    /// Koniec toku: všetky obrazy von.
+    fn koniec(&mut self) -> Vec<ObrazSw> {
+        match self {
+            Dek::Hevc(d) => d.koniec().into_iter().map(ObrazSw::Hevc).collect(),
+            Dek::H264(d) => d.koniec().into_iter().map(ObrazSw::H264).collect(),
+        }
+    }
+
+    /// Nespojitosť živého prúdu: obrazy predošlého toku von, ďalej až od kľúčového obrazu. HEVC po `koniec` čaká
+    /// na IRAP sám (nový vnútorný dekodér na prehrávanie); H.264 po `koniec` pokračuje v sekvencii, preto ešte
+    /// `reset` (čakanie na vstupný bod – inak by obrazy B za nespojitosťou siahali na chýbajúce referencie).
+    fn prerusenie(&mut self) -> Vec<ObrazSw> {
+        let v = self.koniec();
+        if let Dek::H264(d) = self {
+            d.reset();
+        }
+        v
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Dek::Hevc(d) => d.reset(),
+            Dek::H264(d) => d.reset(),
+        }
+    }
+
+    fn preskakuj_nereferencne(&mut self, ano: bool) {
+        match self {
+            Dek::Hevc(d) => d.preskakuj_nereferencne(ano),
+            Dek::H264(d) => d.preskakuj_nereferencne(ano),
+        }
+    }
+
+    /// Najvyšší stupeň chladu: HEVC `len_irap`, H.264 `len_klucove`.
+    fn len_klucove(&mut self, ano: bool) {
+        match self {
+            Dek::Hevc(d) => d.len_irap(ano),
+            Dek::H264(d) => d.len_klucove(ano),
+        }
+    }
+
+    fn statistika(&self) -> StatDekodera {
+        match self {
+            Dek::Hevc(d) => StatDekodera::z_hevc(&d.statistika_teraz()),
+            Dek::H264(d) => StatDekodera::z_h264(d.statistika_teraz()),
+        }
+    }
+}
+
+impl ObrazSw {
+    /// Orezaný rozmer obrazu (okno SPS) – to, čo `zapis_nv12` zapíše.
+    fn rozmer(&self) -> (u32, u32) {
+        let (s, v, [l, p, h, d]) = match self {
+            ObrazSw::Hevc(o) => (o.sirka(), o.vyska(), o.okno()),
+            ObrazSw::H264(o) => (o.sirka(), o.vyska(), o.okno()),
+        };
+        (s.saturating_sub(l + p) as u32, v.saturating_sub(h + d) as u32)
+    }
+
+    fn id_paketu(&self) -> Option<u64> {
+        match self {
+            ObrazSw::Hevc(o) => o.id_paketu(),
+            ObrazSw::H264(o) => o.id_paketu(),
+        }
+    }
+
+    fn zapis_nv12(&self, y: &mut [u8], ky: usize, uv: &mut [u8], kuv: usize) -> Result<(), String> {
+        match self {
+            ObrazSw::Hevc(o) => o.zapis_nv12(y, ky, uv, kuv),
+            ObrazSw::H264(o) => o.zapis_nv12(y, ky, uv, kuv),
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Snímka NV12, do ktorej dekodér zapisuje (v prehrávači snímka v pamäti obrazu H28, v skúškach obyčajná pamäť)
@@ -86,12 +248,6 @@ fn zmesti(s: &impl SnimkaNv12, (w, h): (u32, u32)) -> bool {
     sw >= w && sh >= h
 }
 
-/// Orezaný rozmer obrazu (okno SPS) – to, čo `zapis_nv12` zapíše.
-fn rozmer_obrazu(o: &Vystup) -> (u32, u32) {
-    let [l, p, h, d] = o.okno();
-    (o.sirka().saturating_sub(l + p) as u32, o.vyska().saturating_sub(h + d) as u32)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Vlákno dekodéra
 // ---------------------------------------------------------------------------------------------------------------
@@ -111,8 +267,8 @@ enum Sprava<S> {
     Snimka(S),
     /// Nedekódovať obrazy bez odkazov (chlad, nestíha).
     Nereferencne(bool),
-    /// H50b: najvyšší stupeň chladu – len obrazy IRAP (B `len_irap`).
-    LenIrap(bool),
+    /// H50b, H61: najvyšší stupeň chladu – len kľúčové obrazy (HEVC `len_irap`, H.264 `len_klucove`).
+    LenKlucove(bool),
     /// H50b: priebežná štatistika dekodéra (`statistika_teraz`).
     Statistika,
 }
@@ -134,27 +290,65 @@ enum Odpoved<S> {
     Statistika(StatDekodera),
 }
 
-/// H50b: priebežná štatistika softvérového dekodéra (z `Dekoder::statistika_teraz`, B 5877e66).
+/// H50b, H61: priebežná štatistika softvérového dekodéra (`Dekoder::statistika_teraz` – HEVC B 5877e66, H.264 B
+/// eccaf7a).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatDekodera {
+    /// začaté (dekódované) obrazy
+    pub obrazov: usize,
     /// chyby dekódovania (poškodený tok) a posledná z nich
     pub chyb: usize,
     pub posledna_chyba: Option<String>,
-    /// RASL po náhodnom prístupe a obrazy pred prvým IRAP
+    /// H.264: makrobloky nahradené ukrývaním chýb (HEVC ich nepočíta – 0)
+    pub ukrytych_mb: u64,
+    /// obrazy pred prvým kľúčovým obrazom po štarte a po posune (HEVC aj RASL po náhodnom prístupe)
     pub preskocene: usize,
     pub preskocene_nereferencne: usize,
-    pub preskocene_len_irap: usize,
+    /// najvyšší stupeň chladu: HEVC `preskocene_len_irap`, H.264 `preskocene_len_klucove`
+    pub preskocene_len_klucove: usize,
 }
 
 impl StatDekodera {
-    fn z(s: &orchidea_hevc_dekoder::Statistika) -> StatDekodera {
+    fn z_hevc(s: &orchidea_hevc_dekoder::Statistika) -> StatDekodera {
         StatDekodera {
+            obrazov: s.obrazov,
             chyb: s.chyby.len(),
             posledna_chyba: s.chyby.last().cloned(),
+            ukrytych_mb: 0,
             preskocene: s.preskocene,
             preskocene_nereferencne: s.preskocene_nereferencne,
-            preskocene_len_irap: s.preskocene_len_irap,
+            preskocene_len_klucove: s.preskocene_len_irap,
         }
+    }
+
+    fn z_h264(s: orchidea_h264_dekoder::Statistika) -> StatDekodera {
+        StatDekodera {
+            obrazov: s.obrazov,
+            chyb: usize::try_from(s.chyb).unwrap_or(usize::MAX),
+            posledna_chyba: s.posledna_chyba,
+            ukrytych_mb: s.ukrytych_mb,
+            preskocene: s.preskocene,
+            preskocene_nereferencne: s.preskocene_nereferencne,
+            preskocene_len_klucove: s.preskocene_len_klucove,
+        }
+    }
+
+    /// Počty B do riadkov `FILM_SW` – mená ako v štatistike dekodéra: HEVC `chyb= preskocene=
+    /// preskocene_nereferencne= preskocene_len_irap=` (ako H50b), H.264 navyše `ukrytych_mb=` a
+    /// `preskocene_len_klucove=`.
+    pub fn pocty(&self, kodek: Kodek) -> String {
+        let ukryte = match kodek {
+            Kodek::Hevc => String::new(),
+            Kodek::H264 => format!(" ukrytych_mb={}", self.ukrytych_mb),
+        };
+        format!(
+            "chyb={}{ukryte} preskocene={} preskocene_nereferencne={} {}={}",
+            self.chyb,
+            self.preskocene,
+            self.preskocene_nereferencne,
+            kodek.meno_len_klucovych(),
+            self.preskocene_len_klucove
+        )
     }
 }
 
@@ -167,25 +361,27 @@ pub enum UdalostSw<S> {
     Statistika(StatDekodera),
 }
 
-/// Softvérový dekodér HEVC vo vlastnom vlákne – rozhranie pre slučku prehrávača (ako `PrudDekodera` pri V4L2):
-/// [`SwHevc::posli`] paket, [`SwHevc::udalosti`] hotové snímky, [`SwHevc::vrat`] snímku po zobrazení,
-/// [`SwHevc::reset`] pri posune, [`SwHevc::fd`] na čakanie (poll).
-pub struct SwHevc<S: SnimkaNv12> {
+/// Softvérový dekodér (HEVC alebo H.264, [`Kodek`]) vo vlastnom vlákne – rozhranie pre slučku prehrávača (ako
+/// `PrudDekodera` pri V4L2): [`SwVideo::posli`] paket, [`SwVideo::udalosti`] hotové snímky, [`SwVideo::vrat`]
+/// snímku po zobrazení, [`SwVideo::reset`] pri posune, [`SwVideo::fd`] na čakanie (poll).
+pub struct SwVideo<S: SnimkaNv12> {
     tx: Option<mpsc::Sender<(u64, Sprava<S>)>>,
     rx: mpsc::Receiver<(u64, Odpoved<S>)>,
     budic: UnixStream,
-    vlakno: Option<std::thread::JoinHandle<Vec<String>>>,
+    vlakno: Option<std::thread::JoinHandle<StatDekodera>>,
     generacia: u64,
     v_rade: usize,
     koniec_poslany: bool,
+    pub kodek: Kodek,
     pub vlakien: usize,
-    /// Chyby dekodéra z vlákna (po skončení).
-    pub chyby: Vec<String>,
+    /// H61: štatistika dekodéra po skončení vlákna (chyby, posledná chyba) – pred ním prázdna.
+    pub konecna: StatDekodera,
 }
 
-impl<S: SnimkaNv12> std::fmt::Debug for SwHevc<S> {
+impl<S: SnimkaNv12> std::fmt::Debug for SwVideo<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SwHevc")
+        f.debug_struct("SwVideo")
+            .field("kodek", &self.kodek)
             .field("generacia", &self.generacia)
             .field("v_rade", &self.v_rade)
             .field("vlakien", &self.vlakien)
@@ -193,9 +389,9 @@ impl<S: SnimkaNv12> std::fmt::Debug for SwHevc<S> {
     }
 }
 
-impl<S: SnimkaNv12> SwHevc<S> {
-    /// Spustí vlákno dekodéra s `vlakien` vláknami dekódovania a snímkami `snimky` na zápis.
-    pub fn spusti(vlakien: usize, snimky: Vec<S>) -> io::Result<SwHevc<S>> {
+impl<S: SnimkaNv12> SwVideo<S> {
+    /// Spustí vlákno dekodéra `kodek` s `vlakien` vláknami dekódovania a snímkami `snimky` na zápis.
+    pub fn spusti(kodek: Kodek, vlakien: usize, snimky: Vec<S>) -> io::Result<SwVideo<S>> {
         let (tx, rx_vlakna) = mpsc::channel::<(u64, Sprava<S>)>();
         let (tx_vlakna, rx) = mpsc::channel::<(u64, Odpoved<S>)>();
         let (budic, budic_vlakna) = UnixStream::pair()?;
@@ -205,9 +401,9 @@ impl<S: SnimkaNv12> SwHevc<S> {
             let _ = tx.send((0, Sprava::Snimka(s)));
         }
         let vlakno = std::thread::Builder::new()
-            .name("sw-hevc".into())
-            .spawn(move || vlakno_dekodera(vlakien, rx_vlakna, tx_vlakna, budic_vlakna))?;
-        Ok(SwHevc {
+            .name(kodek.meno().into())
+            .spawn(move || vlakno_dekodera(Dek::novy(kodek, vlakien), rx_vlakna, tx_vlakna, budic_vlakna))?;
+        Ok(SwVideo {
             tx: Some(tx),
             rx,
             budic,
@@ -215,15 +411,18 @@ impl<S: SnimkaNv12> SwHevc<S> {
             generacia: 0,
             v_rade: 0,
             koniec_poslany: false,
+            kodek,
             vlakien,
-            chyby: Vec::new(),
+            konecna: StatDekodera::default(),
         })
     }
 
     fn posli_spravu(&self, s: Sprava<S>) -> Result<(), String> {
         match self.tx.as_ref() {
-            Some(tx) => tx.send((self.generacia, s)).map_err(|_| "vlákno dekodéra HEVC skončilo".to_string()),
-            None => Err("dekodér HEVC je zastavený".into()),
+            Some(tx) => tx
+                .send((self.generacia, s))
+                .map_err(|_| format!("vlákno dekodéra {} skončilo", self.kodek.meno())),
+            None => Err(format!("dekodér {} je zastavený", self.kodek.meno())),
         }
     }
 
@@ -264,9 +463,10 @@ impl<S: SnimkaNv12> SwHevc<S> {
         self.posli_spravu(Sprava::Nereferencne(ano))
     }
 
-    /// H50b: len obrazy IRAP (najvyšší stupeň chladu); po vypnutí dekodér čaká na ďalší IRAP.
-    pub fn len_irap(&self, ano: bool) -> Result<(), String> {
-        self.posli_spravu(Sprava::LenIrap(ano))
+    /// H50b, H61: len kľúčové obrazy (najvyšší stupeň chladu – HEVC IRAP, H.264 IDR alebo obraz I); po vypnutí
+    /// dekodér čaká na ďalší kľúčový obraz.
+    pub fn len_klucove(&self, ano: bool) -> Result<(), String> {
+        self.posli_spravu(Sprava::LenKlucove(ano))
     }
 
     /// H50b: žiadosť o priebežnú štatistiku – príde ako [`UdalostSw::Statistika`].
@@ -305,43 +505,50 @@ impl<S: SnimkaNv12> SwHevc<S> {
                         return Ok(u);
                     }
                     self.zastav();
-                    return Err(format!("vlákno dekodéra HEVC skončilo {}", self.chyby.join("; ")));
+                    return Err(format!(
+                        "vlákno dekodéra {} skončilo (chyb {}, posledná: {})",
+                        self.kodek.meno(),
+                        self.konecna.chyb,
+                        self.konecna.posledna_chyba.as_deref().unwrap_or("-")
+                    ));
                 }
             }
         }
     }
 
-    /// Zastaví vlákno (snímky vo vlákne sa zahodia – nie sú na obrazovke) a pozbiera chyby dekodéra.
+    /// Zastaví vlákno (snímky vo vlákne sa zahodia – nie sú na obrazovke) a prevezme konečnú štatistiku dekodéra.
     pub fn zastav(&mut self) {
         drop(self.tx.take());
         if let Some(v) = self.vlakno.take() {
             match v.join() {
-                Ok(ch) => self.chyby.extend(ch),
-                Err(_) => self.chyby.push("panika vo vlákne dekodéra".into()),
+                Ok(s) => self.konecna = s,
+                Err(_) => {
+                    self.konecna.chyb += 1;
+                    self.konecna.posledna_chyba = Some("panika vo vlákne dekodéra".into());
+                }
             }
         }
     }
 }
 
-impl<S: SnimkaNv12> Drop for SwHevc<S> {
+impl<S: SnimkaNv12> Drop for SwVideo<S> {
     fn drop(&mut self) {
         self.zastav();
     }
 }
 
 /// Vlákno dekodéra: pakety → obrazy (v poradí zobrazenia) → zápis do voľných snímok. Nový paket sa dekóduje, až
-/// keď sú všetky doterajšie obrazy zapísané (spätný tlak – dekodér nebeží dopredu naprázdno). Vráti chyby
-/// dekodéra (najviac 16).
+/// keď sú všetky doterajšie obrazy zapísané (spätný tlak – dekodér nebeží dopredu naprázdno). Vráti konečnú
+/// štatistiku dekodéra (chyby).
 fn vlakno_dekodera<S: SnimkaNv12>(
-    vlakien: usize,
+    mut dek: Dek,
     rx: mpsc::Receiver<(u64, Sprava<S>)>,
     tx: mpsc::Sender<(u64, Odpoved<S>)>,
     budic: UnixStream,
-) -> Vec<String> {
-    let mut dek = Dekoder::na_prehravanie().s_vlaknami(vlakien);
+) -> StatDekodera {
     let mut generacia = 0u64;
     let mut volne: Vec<S> = Vec::new();
-    let mut vystupy: VecDeque<Vystup> = VecDeque::new();
+    let mut vystupy: VecDeque<ObrazSw> = VecDeque::new();
     let mut pakety: VecDeque<(Vec<u8>, u64, bool)> = VecDeque::new();
     let mut koniec_toku = false;
     // posledné obrazy po konci toku sa zapisujú – `Koniec` až po nich
@@ -357,7 +564,7 @@ fn vlakno_dekodera<S: SnimkaNv12>(
     loop {
         // 1. hotové obrazy do voľných snímok (zapis_nv12 počká na nehotové riadky)
         while let Some(o) = vystupy.front() {
-            let r = rozmer_obrazu(o);
+            let r = o.rozmer();
             let Some(i) = volne.iter().position(|s| zmesti(s, r)) else {
                 // snímky sú menšie ako obraz (iný rozmer ako v kontajneri) – malé preč, požiadať o nové; inak sú
                 // všetky snímky na obrazovke alebo čakajú – počkať, kým sa niektorá vráti
@@ -366,7 +573,7 @@ fn vlakno_dekodera<S: SnimkaNv12>(
                     volne.retain(|s| zmesti(s, r));
                     ziadost_rozmeru = Some(r);
                     if !posli(generacia, Odpoved::Rozmer(r)) {
-                        return dek.statistika.chyby;
+                        return dek.statistika();
                     }
                 }
                 break;
@@ -384,23 +591,24 @@ fn vlakno_dekodera<S: SnimkaNv12>(
                 }
             };
             if !posli(generacia, odpoved) {
-                return dek.statistika.chyby;
+                return dek.statistika();
             }
         }
         if vystupy.is_empty() {
             if std::mem::take(&mut ohlasit_koniec) && !posli(generacia, Odpoved::Koniec) {
-                return dek.statistika.chyby;
+                return dek.statistika();
             }
             // 2. ďalší paket (len keď je všetko zapísané)
             if let Some((data, id, prerusenie)) = pakety.pop_front() {
                 if prerusenie {
-                    vystupy.extend(dek.koniec());
+                    vystupy.extend(dek.prerusenie());
                 }
+                // jednotky NAL z Annex B – rovnaké pre HEVC aj H.264 (štartovací kód 00 00 01)
                 for nal in orchidea_hevc::jednotky_annex_b(&data) {
                     vystupy.extend(dek.nal_s_id(nal, id));
                 }
                 if !posli(generacia, Odpoved::Spracovany) {
-                    return dek.statistika.chyby;
+                    return dek.statistika();
                 }
                 continue;
             }
@@ -413,9 +621,7 @@ fn vlakno_dekodera<S: SnimkaNv12>(
         }
         // 4. čakanie na správu (paket, voľnú snímku, posun)
         let Ok((g, sprava)) = rx.recv() else {
-            let mut ch = dek.statistika.chyby;
-            ch.truncate(16);
-            return ch;
+            return dek.statistika();
         };
         match sprava {
             Sprava::Snimka(s) => {
@@ -437,10 +643,10 @@ fn vlakno_dekodera<S: SnimkaNv12>(
             Sprava::Paket { data, id, prerusenie } => pakety.push_back((data, id, prerusenie)),
             Sprava::KoniecToku => koniec_toku = true,
             Sprava::Nereferencne(a) => dek.preskakuj_nereferencne(a),
-            Sprava::LenIrap(a) => dek.len_irap(a),
+            Sprava::LenKlucove(a) => dek.len_klucove(a),
             Sprava::Statistika => {
-                if !posli(generacia, Odpoved::Statistika(StatDekodera::z(&dek.statistika_teraz()))) {
-                    return dek.statistika.chyby;
+                if !posli(generacia, Odpoved::Statistika(dek.statistika())) {
+                    return dek.statistika();
                 }
             }
         }
@@ -459,7 +665,8 @@ pub enum Uroven {
     /// Obrazy bez odkazov sa nedekódujú (B `preskakuj_nereferencne`) – pri filme s obrazmi B zhruba tretina až
     /// polovica práce menej, obraz ostáva správny (žiadny iný obraz z nich nečíta).
     BezNereferencnych,
-    /// Len obrazy IRAP (B `len_irap`, H50b) – obraz stojí do ďalšieho kľúčového, zvuk ide ďalej.
+    /// Len kľúčové obrazy – HEVC IRAP (B `len_irap`, H50b), H.264 IDR alebo obraz I (B `len_klucove`, H61) – obraz
+    /// stojí do ďalšieho kľúčového, zvuk ide ďalej.
     LenKlucove,
 }
 
@@ -530,11 +737,6 @@ impl Chlad {
 pub fn profil_dosky() -> crate::strazca::Profil {
     let model = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default();
     crate::strazca::Profil::pre_model(model.trim_end_matches('\0'))
-}
-
-/// Počet vlákien dekódovania podľa B (`predvolene_vlakna`: 1,5 × jadrá, najviac 8 – RPi 3 B+: 6, zmerané 27. 11.).
-pub fn vlakien() -> usize {
-    orchidea_hevc_dekoder::b8::dekoder::predvolene_vlakna()
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -615,8 +817,8 @@ pub struct ParametreObrazu {
     pub hlasenie: Duration,
 }
 
-/// Prehrá video softvérovým dekodérom: snímky v pamäti obrazu, vlákno dekodéra, slučka; na konci rovina videa
-/// preč a potom snímky (obvod obrazu ich nesmie čítať po zrušení).
+/// Prehrá video softvérovým dekodérom `kodek` (H50 HEVC, H61 H.264): snímky v pamäti obrazu, vlákno dekodéra,
+/// slučka; na konci rovina videa preč a potom snímky (obvod obrazu ich nesmie čítať po zrušení).
 #[allow(clippy::too_many_arguments)]
 pub fn prehraj<O: ObrazovkaSw>(
     p: &mut Prehravanie,
@@ -626,6 +828,7 @@ pub fn prehraj<O: ObrazovkaSw>(
     prikazy: &mut dyn FnMut() -> Option<Prikaz>,
     kolo: &mut dyn FnMut(&mut Prehravanie, u64, Option<&mut Kms>),
     par: ParametreObrazu,
+    kodek: Kodek,
     vlakien: usize,
     najviac: Option<Duration>,
     start: Instant,
@@ -639,9 +842,9 @@ pub fn prehraj<O: ObrazovkaSw>(
         Ok(s) => s,
         Err(e) => return (Err(format!("snímky NV12 v pamäti obrazu (H28): {e}")), sw),
     };
-    let mut d = match SwHevc::spusti(vlakien, snimky) {
+    let mut d = match SwVideo::spusti(kodek, vlakien, snimky) {
         Ok(d) => d,
-        Err(e) => return (Err(format!("vlákno dekodéra HEVC: {e}")), sw),
+        Err(e) => return (Err(format!("vlákno dekodéra {}: {e}", kodek.meno())), sw),
     };
     let mut drzane: HashMap<u64, Drzana<O::Snimka>> = HashMap::new();
     let r = slucka(
@@ -666,11 +869,12 @@ pub fn prehraj<O: ObrazovkaSw>(
     drop(drzane);
     d.zastav();
     // H51b: chyby dekodéra film nezastavili – len upozornenie (tie, ktoré ešte neboli v priebežnom hlásení)
-    if d.chyby.len() > sw.dekoder.chyb {
+    if d.konecna.chyb > sw.dekoder.chyb {
         hlas(&format!(
-            "FILM_UPOZORNENIE sw-hevc: chyby dekodéra spolu {}, posledná: {}",
-            d.chyby.len(),
-            d.chyby[d.chyby.len() - 1]
+            "FILM_UPOZORNENIE {}: chyby dekodéra spolu {}, posledná: {}",
+            kodek.meno(),
+            d.konecna.chyb,
+            d.konecna.posledna_chyba.as_deref().unwrap_or("-")
         ));
     }
     (r, sw)
@@ -679,7 +883,7 @@ pub fn prehraj<O: ObrazovkaSw>(
 #[allow(clippy::too_many_arguments)]
 fn slucka<O: ObrazovkaSw>(
     p: &mut Prehravanie,
-    d: &mut SwHevc<O::Snimka>,
+    d: &mut SwVideo<O::Snimka>,
     obrazovka: &mut O,
     drzane: &mut HashMap<u64, Drzana<O::Snimka>>,
     zvuk: &mut Option<PrudZvuku>,
@@ -706,7 +910,7 @@ fn slucka<O: ObrazovkaSw>(
     let mut chlad = Chlad::novy(profil_dosky());
     let mut uroven = Uroven::Plna;
     let mut nereferencne = false;
-    let mut len_irap = false;
+    let mut len_klucove = false;
     // H50b: hlásenie FILM_SW čaká na štatistiku z vlákna dekodéra (obr./s, teplota, úroveň v čase hlásenia)
     let mut cakajuce_hlasenie: Option<(f64, Option<f64>, Uroven)> = None;
     let mut nestiha_do: Option<Instant> = None;
@@ -717,7 +921,7 @@ fn slucka<O: ObrazovkaSw>(
     let mut dekodovanych_pri_hlaseni = v.dekodovanych;
     let mut hlasenie = Instant::now();
     // snímka zo slučky späť vláknu – menšia ako aktuálne snímky (po zmene rozmeru) sa zahodí
-    let vrat = |d: &SwHevc<O::Snimka>, s: O::Snimka, velkost: (u32, u32)| -> Result<(), String> {
+    let vrat = |d: &SwVideo<O::Snimka>, s: O::Snimka, velkost: (u32, u32)| -> Result<(), String> {
         if zmesti(&s, velkost) { d.vrat(s) } else { Ok(()) }
     };
     obrazovka.cakaj_na_obnovu().map_err(|e| format!("čakanie na obnovenie: {e}"))?;
@@ -788,7 +992,7 @@ fn slucka<O: ObrazovkaSw>(
             match p.dalsi_paket_videa() {
                 Ok(Some(pv)) => {
                     v.paketov += 1;
-                    // H50b: aj pri najvyššom stupni chladu všetky pakety – iné ako IRAP zahodí dekodér po hlavičke
+                    // H50b: aj pri najvyššom stupni chladu všetky pakety – iné ako kľúčové zahodí dekodér po hlavičke
                     d.posli(pv.data, pv.id, pv.prerusenie)?;
                 }
                 Ok(None) => {
@@ -829,7 +1033,13 @@ fn slucka<O: ObrazovkaSw>(
                 }
                 UdalostSw::Rozmer(r) => {
                     // obraz väčší ako snímky z rozmeru kontajnera – nové snímky; staré sa po vrátení zahodia
-                    println!("FILM_DEKODER zmena_zdroja={} sw-hevc {}x{}", v.zmien_zdroja + 1, r.0, r.1);
+                    println!(
+                        "FILM_DEKODER zmena_zdroja={} {} {}x{}",
+                        v.zmien_zdroja + 1,
+                        d.kodek.meno(),
+                        r.0,
+                        r.1
+                    );
                     velkost = r;
                     ciel = kms::umiestnenie(r, None, par.rezim);
                     for _ in 0..SNIMOK {
@@ -845,14 +1055,15 @@ fn slucka<O: ObrazovkaSw>(
                     // H51b: snímka sa nezapísala, film hrá ďalej – upozornenie, nie FILM_CHYBA
                     v.chybnych += 1;
                     if v.chybnych <= 3 {
-                        hlas(&format!("FILM_UPOZORNENIE sw-hevc: {e}"));
+                        hlas(&format!("FILM_UPOZORNENIE {}: {e}", d.kodek.meno()));
                     }
                 }
                 UdalostSw::Statistika(st) => {
                     // H50b: nové chyby dekodéra (poškodený tok) – film hrá ďalej (H51b)
                     if st.chyb > sw.dekoder.chyb {
                         hlas(&format!(
-                            "FILM_UPOZORNENIE sw-hevc: chyby dekodéra +{} (spolu {}), posledná: {}",
+                            "FILM_UPOZORNENIE {}: chyby dekodéra +{} (spolu {}), posledná: {}",
+                            d.kodek.meno(),
                             st.chyb - sw.dekoder.chyb,
                             st.chyb,
                             st.posledna_chyba.as_deref().unwrap_or("-")
@@ -861,7 +1072,7 @@ fn slucka<O: ObrazovkaSw>(
                     sw.dekoder = st;
                     if let Some((obr_s, teplota, u)) = cakajuce_hlasenie.take() {
                         sw.hlaseni += 1;
-                        hlas(&riadok_sw(obr_s, p, teplota, u, v, sw));
+                        hlas(&riadok_sw(d.kodek, obr_s, p, teplota, u, v, sw));
                     }
                 }
             }
@@ -976,11 +1187,12 @@ fn slucka<O: ObrazovkaSw>(
                 d.nereferencne(chce)?;
                 nereferencne = chce;
             }
-            // H50b: najvyšší stupeň – len obrazy IRAP (B `len_irap`); po návrate dekodér počká na ďalší IRAP
-            let irap = uroven == Uroven::LenKlucove;
-            if irap != len_irap {
-                d.len_irap(irap)?;
-                len_irap = irap;
+            // H50b, H61: najvyšší stupeň – len kľúčové obrazy (HEVC `len_irap`, H.264 `len_klucove`); po návrate
+            // dekodér počká na ďalší kľúčový obraz
+            let kluc = uroven == Uroven::LenKlucove;
+            if kluc != len_klucove {
+                d.len_klucove(kluc)?;
+                len_klucove = kluc;
             }
         }
         if hlasenie.elapsed() >= par.hlasenie {
@@ -1017,7 +1229,9 @@ fn okno_hlasenia(od: &mut u64, dekodovanych: u64, cas: Duration) -> f64 {
     n as f64 / cas.as_secs_f64().max(1e-3)
 }
 
+/// Priebežný riadok `FILM_SW` (H50b; H61: počty B podľa kodeku – [`StatDekodera::pocty`]).
 fn riadok_sw(
+    kodek: Kodek,
     obr_s: f64,
     p: &Prehravanie,
     teplota: Option<f64>,
@@ -1026,20 +1240,26 @@ fn riadok_sw(
     sw: &StatSw,
 ) -> String {
     let st = p.stav(sys::monotonny_ns()).synchronizacia;
-    let d = &sw.dekoder;
     format!(
-        "FILM_SW obr/s={obr_s:.1} vynechanych={} teplota={} uroven={} zobrazenych={} dekodovanych={} chyb={} \
-         preskocene={} preskocene_nereferencne={} preskocene_len_irap={} nestiha={}",
+        "FILM_SW obr/s={obr_s:.1} vynechanych={} teplota={} uroven={} zobrazenych={} dekodovanych={} {} nestiha={}",
         st.vynechanych,
         teplota.map_or("?".into(), |t| format!("{t:.1}")),
         uroven.meno(),
         st.zobrazenych,
         v.dekodovanych,
-        d.chyb,
-        d.preskocene,
-        d.preskocene_nereferencne,
-        d.preskocene_len_irap,
+        sw.dekoder.pocty(kodek),
         sw.nestiha,
+    )
+}
+
+/// H61: záverečný riadok `FILM_SW koniec …` (hostiteľ ho vypíše po skončení slučky) – počty B podľa kodeku.
+pub fn riadok_konca(kodek: Kodek, sw: &StatSw) -> String {
+    format!(
+        "FILM_SW koniec hlaseni={} najvyssia_uroven={} {} nestiha={}",
+        sw.hlaseni,
+        sw.najvyssia_uroven.map_or("-", |u| u.meno()),
+        sw.dekoder.pocty(kodek),
+        sw.nestiha
     )
 }
 
@@ -1077,26 +1297,40 @@ mod skusky {
             }
         }
 
-        /// MD5 orezaného obrazu `w` × `h` ako I420 (Y, Cb, Cr) – rovnaké bajty ako `zapis_yuv` pri 8 bitoch.
-        fn md5_i420(&self, rozmer: (u32, u32)) -> String {
+        /// Orezaný obraz `w` × `h` ako I420 (Y, Cb, Cr) – rovnaké bajty ako `zapis_yuv` pri 8 bitoch.
+        fn i420(&self, rozmer: (u32, u32)) -> Vec<u8> {
             let (y, uv) = self.data.split_at(self.krok * self.vyska as usize);
-            md5_nv12(y, self.krok, uv, self.krok, rozmer)
+            i420_z_nv12(y, self.krok, uv, self.krok, rozmer)
         }
     }
 
-    /// MD5 obrazu NV12 s krokmi ako I420 (Y, potom Cb a Cr zvlášť).
-    fn md5_nv12(y: &[u8], ky: usize, uv: &[u8], kuv: usize, (w, h): (u32, u32)) -> String {
+    /// Obraz NV12 s krokmi ako I420 bez zarovnania (Y, potom Cb a Cr zvlášť – ako `rawvideo yuv420p` z FFmpeg).
+    fn i420_z_nv12(y: &[u8], ky: usize, uv: &[u8], kuv: usize, (w, h): (u32, u32)) -> Vec<u8> {
         let (w, h) = (w as usize, h as usize);
         let (wc, hc) = (w.div_ceil(2), h.div_ceil(2));
-        let mut m = Md5::novy();
+        let mut v = Vec::with_capacity(w * h + 2 * wc * hc);
         for j in 0..h {
-            m.pridaj(&y[j * ky..][..w]);
+            v.extend_from_slice(&y[j * ky..][..w]);
         }
         for c in 0..2 {
-            let r: Vec<u8> = (0..hc).flat_map(|j| (0..wc).map(move |i| uv[j * kuv + 2 * i + c])).collect();
-            m.pridaj(&r);
+            v.extend((0..hc).flat_map(|j| (0..wc).map(move |i| uv[j * kuv + 2 * i + c])));
         }
+        v
+    }
+
+    /// MD5 (hex) – porovnanie s referenciou B.
+    fn md5(b: &[u8]) -> String {
+        let mut m = Md5::novy();
+        m.pridaj(b);
         hex(&m.vysledok())
+    }
+
+    /// H61: SHA-256 (hex) celého obrazu I420 – ako odtlačky FFmpeg (`nastroje/odtlacky_h264.py`, nezávislý rozhodca).
+    fn sha256(b: &[u8]) -> String {
+        use orchidea_kryptografia::Odtlacok;
+        let mut h = orchidea_kryptografia::sha2::Sha256::novy();
+        h.pridaj(b);
+        h.hotovo().iter().map(|x| format!("{x:02x}")).collect()
     }
 
     impl SnimkaNv12 for Pamat {
@@ -1115,10 +1349,10 @@ mod skusky {
         }
     }
 
-    /// Referencia B: `Dekoder::novy()` (overuje MD5 každého obrazu zo SEI – všetky sa musia zhodovať) a MD5 výstupu
-    /// `zapis_yuv` (8 bitov) každého obrazu v poradí zobrazenia.
-    fn referencia_b(tok: &[u8]) -> Vec<String> {
-        let mut d = Dekoder::novy();
+    /// Referencia B pre HEVC: `Dekoder::novy()` (overuje MD5 každého obrazu zo SEI – všetky sa musia zhodovať) a MD5
+    /// výstupu `zapis_yuv` (8 bitov) každého obrazu v poradí zobrazenia.
+    fn referencia_hevc(tok: &[u8]) -> Vec<String> {
+        let mut d = orchidea_hevc_dekoder::Dekoder::novy();
         let mut obrazy = Vec::new();
         for j in orchidea_hevc::jednotky_annex_b(tok) {
             obrazy.extend(d.nal(j));
@@ -1128,35 +1362,71 @@ mod skusky {
         assert!(s.nezhoda.is_empty() && s.chyby.is_empty(), "B: {s:?}");
         assert!(s.zhoda > 0 && s.zhoda == s.obrazov, "B: MD5 zo SEI pri každom obraze ({s:?})");
         obrazy
-            .iter()
+            .into_iter()
             .map(|o| {
-                let (w, h) = rozmer_obrazu(o);
+                let o = ObrazSw::Hevc(o);
+                let (w, h) = o.rozmer();
                 let kuv = (w.div_ceil(2) * 2) as usize;
                 let mut y = vec![0u8; (w * h) as usize];
                 let mut uv = vec![0u8; kuv * h.div_ceil(2) as usize];
                 o.zapis_nv12(&mut y, w as usize, &mut uv, kuv).unwrap();
-                md5_nv12(&y, w as usize, &uv, kuv, (w, h))
+                md5(&i420_z_nv12(&y, w as usize, &uv, kuv, (w, h)))
             })
             .collect()
     }
 
-    /// Tok cez vlákno dekodéra prehrávača: jednotky NAL po jednej ako „pakety“ (značka = poradie), [`SNIMOK`] snímok
-    /// v pamäti, slučka vracia snímky hneď po prečítaní. Vráti MD5 snímok v poradí príchodu.
-    fn cez_vlakno(tok: &[u8], vlakien: usize, rozmer: (u32, u32)) -> Vec<String> {
-        cez_vlakno_s(tok, vlakien, rozmer, false).0
+    /// H61: referencia B pre H.264 – **prísne rozhranie** `Dekoder::novy()` + `spracuj` (jedno vlákno, chyba rezu sa
+    /// vráti – žiadna nesmie byť) a odtlačok výstupu `zapis_yuv` (orezaný obraz I420, nie cez `zapis_nv12`) každého
+    /// obrazu v poradí zobrazenia. Bitovú zhodu B s normou overuje CI B (h264.yml: toky JVT, x264 proti FFmpeg).
+    fn referencia_h264(tok: &[u8], odtlacok: fn(&[u8]) -> String) -> Vec<String> {
+        let mut d = orchidea_h264_dekoder::Dekoder::novy();
+        let mut v = Vec::new();
+        let vydaj = |d: &mut orchidea_h264_dekoder::Dekoder, v: &mut Vec<String>| {
+            while let Some(o) = d.obraz() {
+                let mut b = Vec::new();
+                o.zapis_yuv(&mut b);
+                v.push(odtlacok(&b));
+            }
+        };
+        for (i, j) in orchidea_hevc::jednotky_annex_b(tok).into_iter().enumerate() {
+            d.spracuj(j).unwrap_or_else(|e| panic!("B: jednotka NAL {i}: {e}"));
+            vydaj(&mut d, &mut v);
+        }
+        d.dokonci_tok().unwrap();
+        vydaj(&mut d, &mut v);
+        assert_eq!(d.chyb(), 0, "B: {:?}", d.posledna_chyba());
+        assert!(!v.is_empty());
+        v
     }
 
-    /// Ako [`cez_vlakno`], `len_irap` = najvyšší stupeň chladu (B `len_irap`); vráti aj štatistiku dekodéra na konci.
+    fn referencia(kodek: Kodek, tok: &[u8]) -> Vec<String> {
+        match kodek {
+            Kodek::Hevc => referencia_hevc(tok),
+            Kodek::H264 => referencia_h264(tok, md5),
+        }
+    }
+
+    /// Tok cez vlákno dekodéra prehrávača: jednotky NAL po jednej ako „pakety“ (značka = poradie), [`SNIMOK`] snímok
+    /// v pamäti, slučka vracia snímky hneď po prečítaní. Vráti MD5 snímok v poradí príchodu.
+    fn cez_vlakno(kodek: Kodek, tok: &[u8], vlakien: usize, rozmer: (u32, u32)) -> Vec<String> {
+        cez_vlakno_s(kodek, tok, vlakien, rozmer, Uroven::Plna, md5).0
+    }
+
+    /// Ako [`cez_vlakno`] so stupňom chladu `uroven` (bez obrazov bez odkazov / len kľúčové – ako slučka) a
+    /// odtlačkom snímky `odtlacok` (z I420); vráti aj priebežnú štatistiku dekodéra na konci.
     fn cez_vlakno_s(
+        kodek: Kodek,
         tok: &[u8],
         vlakien: usize,
         rozmer: (u32, u32),
-        len_irap: bool,
+        uroven: Uroven,
+        odtlacok: fn(&[u8]) -> String,
     ) -> (Vec<String>, StatDekodera) {
         let por = Arc::new(AtomicUsize::new(0));
         let snimky = (0..SNIMOK as u32).map(|i| Pamat::nova(rozmer.0, rozmer.1, i, por.clone())).collect();
-        let mut d = SwHevc::spusti(vlakien, snimky).unwrap();
-        d.len_irap(len_irap).unwrap();
+        let mut d = SwVideo::spusti(kodek, vlakien, snimky).unwrap();
+        d.nereferencne(uroven >= Uroven::BezNereferencnych).unwrap();
+        d.len_klucove(uroven == Uroven::LenKlucove).unwrap();
         let mut pakety: VecDeque<&[u8]> = orchidea_hevc::jednotky_annex_b(tok).into();
         let mut id = 0u64;
         let mut md5 = Vec::new();
@@ -1179,7 +1449,7 @@ mod skusky {
                 match u {
                     UdalostSw::Snimka { snimka, id, rozmer } => {
                         assert!(id.is_some());
-                        md5.push(snimka.md5_i420(rozmer));
+                        md5.push(odtlacok(&snimka.i420(rozmer)));
                         d.vrat(snimka).unwrap();
                     }
                     UdalostSw::Rozmer(r) => {
@@ -1210,8 +1480,9 @@ mod skusky {
             }
         };
         d.zastav();
-        assert!(d.chyby.is_empty(), "{:?}", d.chyby);
+        assert_eq!(d.konecna.chyb, 0, "{:?}", d.konecna);
         assert_eq!(stat.chyb, 0);
+        assert_eq!(por.load(Ordering::SeqCst), 0);
         (md5, stat)
     }
 
@@ -1232,32 +1503,151 @@ mod skusky {
         assert!(!toky.is_empty(), "žiadny tok v {priecinok}");
         for (i, t) in toky.into_iter().enumerate() {
             let tok = std::fs::read(&t).unwrap();
-            let r = referencia_b(&tok);
+            let r = referencia(Kodek::Hevc, &tok);
             let meno = t.file_name().unwrap().to_string_lossy().into_owned();
             let start = Instant::now();
-            let n = vlakien();
-            assert_eq!(cez_vlakno(&tok, n, (16, 16)), r, "{meno}: {n} vlákien, malé snímky");
+            let n = Kodek::Hevc.vlakien();
+            assert_eq!(cez_vlakno(Kodek::Hevc, &tok, n, (16, 16)), r, "{meno}: {n} vlákien, malé snímky");
             let cas = start.elapsed().as_secs_f64();
             // jedno vlákno a snímky väčšie ako obraz len pri prvom toku (čas CI)
             if i == 0 {
-                assert_eq!(cez_vlakno(&tok, 1, (4096, 2304)), r, "{meno}: 1 vlákno, veľké snímky");
+                assert_eq!(
+                    cez_vlakno(Kodek::Hevc, &tok, 1, (4096, 2304)),
+                    r,
+                    "{meno}: 1 vlákno, veľké snímky"
+                );
             }
             // H50b: najvyšší stupeň chladu – len obrazy IRAP: podmnožina referencie v poradí, ostatné preskočené
-            let (irap, st) = cez_vlakno_s(&tok, n, (16, 16), true);
+            let (irap, st) = cez_vlakno_s(Kodek::Hevc, &tok, n, (16, 16), Uroven::LenKlucove, md5);
             assert!(!irap.is_empty(), "{meno}: aspoň prvý IRAP");
-            let mut zvysok = r.iter();
-            assert!(
-                irap.iter().all(|m| zvysok.any(|x| x == m)),
-                "{meno}: obrazy IRAP bitovo ako B a v poradí"
-            );
-            assert_eq!(st.preskocene_len_irap + irap.len(), r.len(), "{meno}: {st:?}");
+            assert!(podmnozina(&irap, &r), "{meno}: obrazy IRAP bitovo ako B a v poradí");
+            assert_eq!(st.preskocene_len_klucove + irap.len(), r.len(), "{meno}: {st:?}");
             println!(
                 "H50_IRAP tok={meno} irap={} preskocene_len_irap={}",
                 irap.len(),
-                st.preskocene_len_irap
+                st.preskocene_len_klucove
             );
             println!(
                 "H50_MD5 tok={meno} snimok={} zhoda=ano vlakien={n} obr/s={:.1} (x86/CI – len informatívne)",
+                r.len(),
+                r.len() as f64 / cas
+            );
+        }
+    }
+
+    /// Je `a` podmnožina `b` v tom istom poradí?
+    fn podmnozina(a: &[String], b: &[String]) -> bool {
+        let mut zvysok = b.iter();
+        a.iter().all(|m| zvysok.any(|x| x == m))
+    }
+
+    /// H61: malé toky B (`h264-dekoder/skusky`, x264 – odtlačky výstupu B overil FFmpeg): Baseline, Main s B
+    /// a váhami, High (8 × 8, matice), CABAC, otvorená skupina obrazov, MBAFF (prekladané páry makroblokov).
+    const MINI_H264: [(&str, &[u8]); 9] = [
+        ("mini_i", include_bytes!("../../../h264-dekoder/skusky/mini_i.264")),
+        ("mini_p", include_bytes!("../../../h264-dekoder/skusky/mini_p.264")),
+        ("mini_d", include_bytes!("../../../h264-dekoder/skusky/mini_d.264")),
+        ("mini_b", include_bytes!("../../../h264-dekoder/skusky/mini_b.264")),
+        ("mini_h", include_bytes!("../../../h264-dekoder/skusky/mini_h.264")),
+        ("mini_c", include_bytes!("../../../h264-dekoder/skusky/mini_c.264")),
+        ("mini_o", include_bytes!("../../../h264-dekoder/skusky/mini_o.264")),
+        ("mini_m", include_bytes!("../../../h264-dekoder/skusky/mini_m.264")),
+        ("mini_mb", include_bytes!("../../../h264-dekoder/skusky/mini_mb.264")),
+    ];
+
+    /// H61: cesta prehrávača s H.264 (vlákno dekodéra, snímky NV12 s krokom 64 B, spätný tlak) je **bitovo zhodná
+    /// s referenciou B** (MD5 každej snímky, prísne rozhranie B a `zapis_yuv`) – vo vláknach podľa B aj v jednom,
+    /// so snímkami menšími ako obraz (žiadosť o nový rozmer) aj väčšími; MBAFF ako celé snímky (polia preložené).
+    /// Chlad: bez obrazov bez odkazov a len kľúčové obrazy – podmnožina referencie v poradí, počty B sedia.
+    #[test]
+    fn h61_sw_h264_mini_md5_ako_b() {
+        let n = Kodek::H264.vlakien();
+        let mut nereferencnych = 0;
+        for (meno, tok) in MINI_H264 {
+            let r = referencia(Kodek::H264, tok);
+            assert_eq!(cez_vlakno(Kodek::H264, tok, n, (16, 16)), r, "{meno}: {n} vlákien, malé snímky");
+            assert_eq!(cez_vlakno(Kodek::H264, tok, 1, (128, 96)), r, "{meno}: 1 vlákno, veľké snímky");
+            assert_eq!(cez_vlakno(Kodek::H264, tok, 4, (64, 64)), r, "{meno}: 4 vlákna");
+            // chlad 1: obrazy bez odkazov (nal_ref_idc = 0) preč – ostatné bitovo ako B
+            let (bez, st) = cez_vlakno_s(Kodek::H264, tok, n, (16, 16), Uroven::BezNereferencnych, md5);
+            assert!(podmnozina(&bez, &r), "{meno}: bez nereferenčných bitovo ako B a v poradí");
+            assert_eq!(bez.len() + st.preskocene_nereferencne, r.len(), "{meno}: {st:?}");
+            nereferencnych += st.preskocene_nereferencne;
+            // chlad 2: len kľúčové obrazy (IDR, obraz I) – každý bitovo ako B, ostatné preskočené
+            let (kluc, st) = cez_vlakno_s(Kodek::H264, tok, n, (16, 16), Uroven::LenKlucove, md5);
+            assert!(!kluc.is_empty(), "{meno}: aspoň prvý kľúčový obraz");
+            assert!(podmnozina(&kluc, &r), "{meno}: kľúčové obrazy bitovo ako B a v poradí");
+            assert_eq!(kluc.len() + st.preskocene_len_klucove, r.len(), "{meno}: {st:?}");
+            assert_eq!(st.obrazov, kluc.len(), "{meno}: {st:?}");
+        }
+        assert!(nereferencnych > 0, "aspoň jeden tok má obrazy bez odkazov (B)");
+    }
+
+    /// H61: počty B v riadkoch `FILM_SW` podľa kodeku – HEVC presne ako H50b, H.264 s `ukrytych_mb` a
+    /// `preskocene_len_klucove`.
+    #[test]
+    fn h61_pocty_podla_kodeku() {
+        let st = StatDekodera {
+            obrazov: 9,
+            chyb: 1,
+            posledna_chyba: Some("x".into()),
+            ukrytych_mb: 7,
+            preskocene: 2,
+            preskocene_nereferencne: 3,
+            preskocene_len_klucove: 4,
+        };
+        assert_eq!(
+            st.pocty(Kodek::Hevc),
+            "chyb=1 preskocene=2 preskocene_nereferencne=3 preskocene_len_irap=4"
+        );
+        assert_eq!(
+            st.pocty(Kodek::H264),
+            "chyb=1 ukrytych_mb=7 preskocene=2 preskocene_nereferencne=3 preskocene_len_klucove=4"
+        );
+        let sw = StatSw {
+            dekoder: st,
+            nestiha: 1,
+            najvyssia_uroven: Some(Uroven::LenKlucove),
+            hlaseni: 5,
+            ..Default::default()
+        };
+        assert_eq!(
+            riadok_konca(Kodek::H264, &sw),
+            "FILM_SW koniec hlaseni=5 najvyssia_uroven=len_klucove chyb=1 ukrytych_mb=7 preskocene=2 \
+             preskocene_nereferencne=3 preskocene_len_klucove=4 nestiha=1"
+        );
+        assert_eq!((Kodek::Hevc.meno(), Kodek::H264.meno()), ("sw-hevc", "sw-h264"));
+        let jadier = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(Kodek::H264.vlakien(), jadier.min(4), "H.264 ako B na_prehravanie");
+        assert!((1..=8).contains(&Kodek::Hevc.vlakien()));
+    }
+
+    /// H61: skutočné toky x264 (CI: `SKLENIK_H264_TOKY` = skúšobné médiá `h264/*.h264` s odtlačkami snímok od FFmpeg
+    /// – `nastroje/odtlacky_h264.py`) cez vlákno dekodéra prehrávača: MD5 každej snímky = referencia B a SHA-256
+    /// každej snímky = **FFmpeg ako nezávislý rozhodca**; rýchlosť len informatívne (x86/CI).
+    #[test]
+    #[ignore]
+    fn h61_sw_h264_md5_ako_b() {
+        let Ok(priecinok) = std::env::var("SKLENIK_H264_TOKY") else { return };
+        let toky = crate::video::toky_x264(std::path::Path::new(&priecinok));
+        assert!(!toky.is_empty(), "žiadny tok s odtlačkami v {priecinok}");
+        let n = Kodek::H264.vlakien();
+        for (t, o) in toky {
+            let tok = std::fs::read(&t).unwrap();
+            let meno = t.file_name().unwrap().to_string_lossy().into_owned();
+            let r = referencia(Kodek::H264, &tok);
+            let start = Instant::now();
+            assert_eq!(cez_vlakno(Kodek::H264, &tok, n, (16, 16)), r, "{meno}: {n} vlákien");
+            let cas = start.elapsed().as_secs_f64();
+            // nezávislý rozhodca: SHA-256 celej snímky I420 ako FFmpeg (rawvideo yuv420p)
+            let ff = crate::video::OdtlackyToku::z_textu(&std::fs::read_to_string(&o).unwrap()).unwrap();
+            let ff: Vec<String> =
+                ff.snimky.iter().map(|s| s.cely.iter().map(|x| format!("{x:02x}")).collect()).collect();
+            let (sha, _) = cez_vlakno_s(Kodek::H264, &tok, n, (16, 16), Uroven::Plna, sha256);
+            assert_eq!(sha, ff, "{meno}: cesta prehrávača ≠ FFmpeg");
+            println!(
+                "H61_MD5 tok={meno} snimok={} zhoda_b=ano zhoda_ffmpeg=ano vlakien={n} obr/s={:.1} (x86/CI – len \
+                 informatívne)",
                 r.len(),
                 r.len() as f64 / cas
             );
@@ -1379,7 +1769,7 @@ mod skusky {
             z.na_obrazovke.store(true, Ordering::SeqCst);
             let data = z.pamat.lock().unwrap();
             let (y, uv) = data.split_at(z.krok * z.vyska as usize);
-            self.zobrazene_md5.push(md5_nv12(y, z.krok, uv, z.krok, zdroj));
+            self.zobrazene_md5.push(md5(&i420_z_nv12(y, z.krok, uv, z.krok, zdroj)));
             drop(data);
             self.prepinana = Some((fb, z.na_obrazovke.clone()));
             Ok(())
@@ -1422,22 +1812,37 @@ mod skusky {
     #[test]
     #[ignore]
     fn h50_slucka_sw_hevc_posun_a_koniec() {
+        let Ok(cesta) = std::env::var("SKLENIK_FILM_HEVC") else { return };
+        slucka_na_filme(Kodek::Hevc, &cesta);
+    }
+
+    /// H61: to isté pre H.264 (CI: `SKLENIK_FILM_H264` – Matroska H.264 High 640 × 360 s obrazmi B, kľúčový obraz
+    /// každú sekundu, `nastroje/skusobne_media.sh`): posun, koniec, bitovo presné snímky (MD5 ∈ referencia B),
+    /// riadky `FILM_SW` s počtami B pre H.264.
+    #[test]
+    #[ignore]
+    fn h61_slucka_sw_h264_posun_a_koniec() {
+        let Ok(cesta) = std::env::var("SKLENIK_FILM_H264") else { return };
+        slucka_na_filme(Kodek::H264, &cesta);
+    }
+
+    /// Slučka prehrávača s dekodérom `kodek` na súbore `cesta` – spoločné pre H50 a H61.
+    fn slucka_na_filme(kodek: Kodek, cesta: &str) {
         use orchidea_media::kontajner;
         use orchidea_media::limity::Limity;
         use orchidea_media::prehravanie::VolbyPrehravania;
         use orchidea_media::zdroj::SuborovyZdroj;
-        let Ok(cesta) = std::env::var("SKLENIK_FILM_HEVC") else { return };
         // referencia B: všetky obrazy filmu (pakety kontajnera → jednotky NAL)
         let referencia: std::collections::HashSet<String> = {
-            let k = kontajner::otvor(SuborovyZdroj::otvor(&cesta).unwrap(), Limity::default()).unwrap();
+            let k = kontajner::otvor(SuborovyZdroj::otvor(cesta).unwrap(), Limity::default()).unwrap();
             let mut p = Prehravanie::otvor(k, &bez_zvuku(), &VolbyPrehravania::default()).unwrap();
             let mut tok = Vec::new();
             while let Some(pv) = p.dalsi_paket_videa().unwrap() {
                 tok.extend_from_slice(&pv.data);
             }
-            referencia_b(&tok).into_iter().collect()
+            referencia(kodek, &tok).into_iter().collect()
         };
-        let k = kontajner::otvor(SuborovyZdroj::otvor(&cesta).unwrap(), Limity::default()).unwrap();
+        let k = kontajner::otvor(SuborovyZdroj::otvor(cesta).unwrap(), Limity::default()).unwrap();
         let mut p = Prehravanie::otvor(k, &bez_zvuku(), &VolbyPrehravania::default()).unwrap();
         let video = p.info().video.clone().unwrap().parametre.unwrap();
         let mut o = Falosna::nova(Duration::from_nanos(41_708_234));
@@ -1468,7 +1873,8 @@ mod skusky {
             &mut prikazy,
             &mut |_, _, _| {},
             par,
-            vlakien(),
+            kodek,
+            kodek.vlakien(),
             Some(Duration::from_secs(60)),
             start,
             &mut v,
@@ -1476,8 +1882,10 @@ mod skusky {
         );
         let st = p.stav(sys::monotonny_ns()).synchronizacia;
         println!(
-            "H50_SLUCKA cas_s={:.1} paketov={} dekodovanych={} zobrazenych={} vynechanych={} zahodenych={} \
-             posunov={} bez_snimky={} chybnych={} prvy_obraz_ms={:?} uroven={:?} hlaseni={}",
+            "{}_SLUCKA dekoder={} cas_s={:.1} paketov={} dekodovanych={} zobrazenych={} vynechanych={} \
+             zahodenych={} posunov={} bez_snimky={} chybnych={} prvy_obraz_ms={:?} uroven={:?} hlaseni={}",
+            if kodek == Kodek::Hevc { "H50" } else { "H61" },
+            kodek.meno(),
             start.elapsed().as_secs_f64(),
             v.paketov,
             v.dekodovanych,
@@ -1496,8 +1904,16 @@ mod skusky {
         for l in &riadky {
             println!("{l}");
         }
-        // H50b: FILM_SW každé 2 s so štatistikou dekodéra, žiadne upozornenie (tok je v poriadku)
-        assert!(riadky.iter().any(|l| l.starts_with("FILM_SW ") && l.contains(" chyb=0 ")), "{riadky:?}");
+        // H50b: FILM_SW každé 2 s so štatistikou dekodéra, žiadne upozornenie (tok je v poriadku); H61: počty B podľa
+        // kodeku (H.264 aj ukryté makrobloky a preskočené v režime len kľúčových)
+        let pocty = match kodek {
+            Kodek::Hevc => " preskocene_len_irap=",
+            Kodek::H264 => " ukrytych_mb=0 ",
+        };
+        assert!(
+            riadky.iter().any(|l| l.starts_with("FILM_SW ") && l.contains(" chyb=0 ") && l.contains(pocty)),
+            "{riadky:?}"
+        );
         assert!(riadky.iter().all(|l| !l.starts_with("FILM_UPOZORNENIE") && !l.starts_with("FILM_CHYBA")));
         assert!(start.elapsed() < Duration::from_secs(55), "film skončil sám (koniec), nie po limite");
         assert_eq!(v.posunov, 1);

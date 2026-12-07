@@ -54,6 +54,9 @@ lyra-pozrete.workspace = true
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 orchidea-hevc.workspace = true
 orchidea-hevc-dekoder.workspace = true
+# H61 (A, 7. 12. 2026): vlastný softvérový dekodér H.264 (vlákno B) v prehrávači filmu – dosky bez hardvérového
+# H.264 (06 RPi 5); rovnaká slučka ako HEVC (`prehravac_sw`), len 64-bitový Linux
+orchidea-h264-dekoder.workspace = true
 
 [lints]
 workspace = true

@@ -16,6 +16,10 @@ on:
       # R264: program merania HEVC je v systéme v pamäti – zmena dekodéra sa dostane do krabičiek aktualizáciou
       - "hevc/**"
       - "hevc-dekoder/**"
+      # H61: softvérový H.264 v prehrávači KLÍČA (06 RPi 5) – zmena dekodéra B sa dostane do krabičiek aktualizáciou
+      - "h264/**"
+      - "h264-dekoder/**"
+      - "nastroje/skusobne_media.sh"
       - "nastroje/kontrola_merania.py"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -419,6 +423,16 @@ jobs:
           SKLENIK_HEVC_TOKY="$PWD/klic-vystup/hevc" SKLENIK_FILM_HEVC="$PWD/klic-vystup/film/film_hevc.mkv" \
             cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h50_ \
             | grep -E "^H50|^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: H61 – softvérový H.264 v prehrávači (MD5 snímok proti B, SHA-256 proti FFmpeg, slučka s falošnou obrazovkou)
+        if: matrix.id == 'v8'
+        run: |
+          # toky A13 (x264, odtlačky snímok od FFmpeg – nezávislý rozhodca) cez vlákno dekodéra prehrávača: každá snímka
+          # bitovo zhodná s dekodérom B (MD5) aj s FFmpeg (SHA-256); film H.264 (nastroje/skusobne_media.sh) cez celú
+          # slučku prehrávača s falošnou obrazovkou: posun, koniec, počty B v FILM_SW
+          set -o pipefail
+          SKLENIK_H264_TOKY="$PWD/klic-vystup/h264" SKLENIK_FILM_H264="$PWD/klic-vystup/film/film_h264.mkv" \
+            cargo test --locked --release -p sklenik-klic --target ${{ matrix.ciel }} -- --ignored --nocapture h61_ \
+            | grep -E "^H61|^FILM|test result" | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: R271 – druhý oddiel karty servera zberača (MERANIA) na obraze karty, nezávislá kontrola
         if: matrix.id == 'v8'
         run: |

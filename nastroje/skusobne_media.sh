@@ -58,6 +58,13 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=2
   -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 10 \
   -c:v libx265 -preset fast -crf 28 -g 24 -pix_fmt yuv420p -x265-params "log-level=error:hash=1:pools=1:frame-threads=1" \
   -c:a flac -ac 2 "$ciel/film/film_hevc.mkv"
+# H61 (A, 7. 12. 2026): skúšobný film H.264 pre softvérový dekodér v prehrávači (06 RPi 5 – bez hardvérového H.264):
+# x264 High 640 × 360 23,976 snímok/s s obrazmi B (pyramída – aj obrazy bez odkazov pre chlad), kľúčový obraz každú
+# sekundu (posun), FLAC, Matroska; deterministicky (1 vlákno x264) – rovnaké bajty pri každom behu CI
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=640x360:rate=24000/1001" \
+  -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 10 \
+  -c:v libx264 -preset fast -profile:v high -crf 28 -g 24 -bf 3 -threads 1 -pix_fmt yuv420p \
+  -c:a flac -ac 2 "$ciel/film/film_h264.mkv"
 
 # A13, R6: skúšobné súbory zvuku (prúd D) – neutrálna prípona: prenos k zberaču (počítač vlastníka) menil súbory
 # .mp3 a .flac (E 28. 11., 7243280231); media_meranie rozpozná formát podľa obsahu, nie podľa mena.
