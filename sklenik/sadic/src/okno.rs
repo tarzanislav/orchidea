@@ -1115,11 +1115,15 @@ fn prepni_zalozku(s: &mut Stav, setup: bool) {
     }
     nastav_vysku(s);
     obnov_texty(s);
+    if s.pracuje {
+        // zápis beží ďalej: tlačidlo ostáva „Zrušiť“ a prvky zápisu zamknuté
+        zamkni(s, true);
+    }
     if setup {
         obnov_setup(s);
     }
     rozloz(s);
-    if !setup {
+    if !setup && !s.pracuje {
         nacitaj_disky(s);
     }
 }
