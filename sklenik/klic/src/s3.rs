@@ -380,7 +380,8 @@ impl OddielKarty {
 
     /// **H60:** priečinok `cesta` (napr. `ORCHIDEA/PAMAT/PLAGATY`) **vždy na dátovom oddiele** (2. oddiel FAT32;
     /// ten, na ktorom už je `ORCHIDEA/`, inak prvý pripojiteľný) – nikdy na malom 1. oddiele. Spoločný priečinok
-    /// dostane pri prvom použití opis štruktúry (`CITAJ.TXT`) a verziu (`VERZIA.TXT`). Bez dátového oddielu chyba.
+    /// dostane pri prvom použití opis štruktúry (`CITAJ.TXT`) a verziu (`VERZIA.TXT`); H63: zmenený opis sa raz za
+    /// beh prepíše. Bez dátového oddielu chyba.
     pub fn otvor_na_datovom(&self, cesta: &str) -> io::Result<Otvorene> {
         let zamok = crate::kontrola_karty::ZAPIS.lock().unwrap_or_else(|e| e.into_inner());
         let datove = &self.oddiely[..self.oddiely.len().saturating_sub(1)];
@@ -410,7 +411,10 @@ impl OddielKarty {
             bod: Some(BOD_PRIPOJENIA.into()),
             _zamok: Some(zamok),
         };
-        priprav_koren(Path::new(BOD_PRIPOJENIA))?;
+        priprav_koren(
+            Path::new(BOD_PRIPOJENIA),
+            !OPIS_OVERENY.swap(true, std::sync::atomic::Ordering::Relaxed),
+        )?;
         fs::DirBuilder::new().recursive(true).mode(0o700).create(otvorene.priecinok())?;
         Ok(otvorene)
     }
@@ -453,9 +457,12 @@ Verzia štruktúry: VERZIA.TXT\r
 \r
 PAMAT\\           vyrovnávacia pamäť – dá sa kedykoľvek zmazať, krabička si ju stiahne znova\r
   PLAGATY\\       plagáty a logá zmenšené na veľkosť karty (JPEG, PNG) v podpriečinkoch 0 až f;\r
-                 STAV.TXT – šírky kariet a zmenšenia serverov, ktoré nejdú (bez adries)\r
-                 najviac 1 GiB plagátov a 64 MiB log, na oddiele ostane vždy aspoň 2 GiB voľných;\r
-                 mažú sa najmenej nedávno použité a všetko nepoužité 120 dní\r
+                 STAV.TXT – šírky kariet, zmenšenia serverov, ktoré nejdú, a počty použití z karty\r
+                 podľa veku (bez adries); ZMAZANE.TXT – mená súborov zmazaných pre vek za 30 dní\r
+                 plagáty a logá spolu najviac 5 % veľkosti oddielu (aspoň 256 MiB, najviac 8 GiB;\r
+                 logá z toho najviac 1/16), na oddiele ostane vždy aspoň 10 % jeho veľkosti voľných\r
+                 (aspoň 1 GiB, najviac 8 GiB); mažú sa najmenej nedávno použité a všetko nepoužité\r
+                 120 dní\r
 REGISTER\\        register titulov – TITULY.TXT: jeden riadok na film alebo seriál (TMDB, IMDb, id v S3,\r
                  id v službe sledovania, rok, názov); zdieľajú ho S3, Moje zoznamy, IPTV a doplnky\r
 NASTAVENIA\\      (pripravuje sa) nastavenia aplikácií a inštalácií krabičky\r
@@ -463,13 +470,20 @@ NASTAVENIA\\      (pripravuje sa) nastavenia aplikácií a inštalácií krabič
 Súbory píše a maže len krabička. Mená počítačov ani adresy serverov sa sem nezapisujú.\r
 ";
 
+/// H63: opis `ORCHIDEA/CITAJ.TXT` už bol v tomto behu overený (raz za beh – nie pri každom pripojení).
+static OPIS_OVERENY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// H60: v spoločnom priečinku (pripojený oddiel `koren`) vytvorí `ORCHIDEA/` s opisom a verziou, ak ešte nie sú.
-fn priprav_koren(koren: &Path) -> io::Result<()> {
+/// H63: s `over_opis` (raz za beh) prepíše `CITAJ.TXT`, ak sa líši od opisu tejto verzie KLÍČA (opis sa mení aj bez
+/// zmeny štruktúry – limity pamäte plagátov H63); chyba prepisu nevadí.
+fn priprav_koren(koren: &Path, over_opis: bool) -> io::Result<()> {
     let k = koren.join(KOREN_ORCHIDEA);
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&k)?;
     if !k.join("VERZIA.TXT").is_file() {
         fs::write(k.join("CITAJ.TXT"), CITAJ_ORCHIDEA)?;
         fs::write(k.join("VERZIA.TXT"), format!("{VERZIA_ORCHIDEA}\r\n"))?;
+    } else if over_opis && fs::read(k.join("CITAJ.TXT")).map_or(true, |b| b != CITAJ_ORCHIDEA.as_bytes()) {
+        let _ = fs::write(k.join("CITAJ.TXT"), CITAJ_ORCHIDEA);
     }
     Ok(())
 }
@@ -4798,6 +4812,32 @@ mod skusky {
         let d = std::env::temp_dir().join(format!("s3-{meno}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    /// H63: `ORCHIDEA/CITAJ.TXT` – nový priečinok dostane opis a verziu; starý opis (napr. pevné limity H60) sa
+    /// prepíše len pri overení (raz za beh), verzia ostane.
+    #[test]
+    fn opis_spolocneho_priecinka_raz_za_beh() {
+        let d = docasny("opis");
+        priprav_koren(&d, false).unwrap();
+        let k = d.join(KOREN_ORCHIDEA);
+        assert_eq!(fs::read_to_string(k.join("CITAJ.TXT")).unwrap(), CITAJ_ORCHIDEA);
+        assert_eq!(fs::read_to_string(k.join("VERZIA.TXT")).unwrap(), "1\r\n");
+        assert!(
+            CITAJ_ORCHIDEA.contains("5 % veľkosti oddielu") && CITAJ_ORCHIDEA.contains("10 % jeho veľkosti")
+        );
+        let stary = "najviac 1 GiB plagátov a 64 MiB log\r\n";
+        fs::write(k.join("CITAJ.TXT"), stary).unwrap();
+        priprav_koren(&d, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(k.join("CITAJ.TXT")).unwrap(),
+            stary,
+            "bez overenia sa nečíta ani nepíše"
+        );
+        priprav_koren(&d, true).unwrap();
+        assert_eq!(fs::read_to_string(k.join("CITAJ.TXT")).unwrap(), CITAJ_ORCHIDEA);
+        assert_eq!(fs::read_to_string(k.join("VERZIA.TXT")).unwrap(), "1\r\n");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

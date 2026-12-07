@@ -64,9 +64,10 @@
 //!   formát, ktorý nevieme, a ďalšia adresa šla) – nie po troch; rozhodnutie platí **na karte 7 dní** (`STAV.TXT`),
 //!   po novom štarte sa už neskúša; dočasné chyby (sieť, 5xx) ďalej po [`PRAH_PRVEJ`];
 //! - **kde:** spoločný priečinok 2. oddielu karty `ORCHIDEA/PAMAT/PLAGATY/` (16 podpriečinkov `0`–`f` – FAT32 má
-//!   v jednom priečinku najviac 65 536 položiek), najviac 1 GiB plagátov a 64 MiB log, **vždy aspoň 2 GiB voľných**;
-//!   bez 2. oddielu ako doteraz (`PLAGATY/` na 1. oddiele, 64 + 16 MiB, aspoň 32 MiB voľných). Starý `PLAGATY/` na
-//!   1. oddiele sa po prechode raz zmaže (malý oddiel – na 03 bolo voľných 66 MB);
+//!   v jednom priečinku najviac 65 536 položiek), limity v percentách veľkosti oddielu (H63 nižšie; pevné 1 GiB
+//!   plagátov, 64 MiB log a aspoň 2 GiB voľných už len ako záloha, kým veľkosť nie je známa); bez 2. oddielu ako
+//!   doteraz (`PLAGATY/` na 1. oddiele, 64 + 16 MiB, aspoň 32 MiB voľných). Starý `PLAGATY/` na 1. oddiele sa po
+//!   prechode raz zmaže (malý oddiel – na 03 bolo voľných 66 MB);
 //! - **mazanie:** najmenej nedávno použité (čas použitia na karte – obnoví sa najviac raz za deň, zápis po dávkach)
 //!   a navyše všetko **nepoužité 120 dní**; kontrola pri zápise a **raz za deň pri nečinnosti** (keď je fronta
 //!   prázdna – bez časovača a bez vlákna naprázdno); vek sa posudzuje len s časom zo siete;
@@ -74,6 +75,29 @@
 //!   ktorý odpovie 429 alebo 503, dostane odstup podľa `Retry-After` (inak 30 s → 10 min) – jeho plagáty sa medzitým
 //!   **odložia** (nie zlyhanie: skúsia sa, až ich obrazovka znova zažiada – žiadne opakovanie v slučke); predčítanie
 //!   najviac [`NAJVIAC_PREDCITANIA`] kusov s nižšou prioritou.
+//!
+//! **H63 – limity pamäte na 2. oddiele v percentách podľa veľkosti karty** (vlákno A, 7. 12. 2026; vlastník: karty
+//! majú 16–256 GB, limity nech sú v percentách; rozhodnutie o číslach nechal na A) – [`limity_datoveho`]:
+//! - plagáty a logá **spolu najviac 5 % veľkosti 2. oddielu**, ale aspoň 256 MiB a najviac 8 GiB; logá z toho
+//!   najviac 1/16 (zvyšok plagáty);
+//! - na 2. oddiele vždy **aspoň 10 % jeho veľkosti voľných** (najmenej 1 GiB, najviac 8 GiB) – je na ňom aj dátový
+//!   obraz hybridu a archív meraní;
+//! - nepoužité 120 dní sa maže, pri nedostatku miesta najmenej nedávno použité (ako H60);
+//! - veľkosť oddielu (`f_frsize × f_blocks`) príde z **toho istého `statvfs`** ako voľné miesto pri zápise a údržbe
+//!   ([`crate::sys::velkost_a_volne`]) – nič navyše; kým nie je známa (prvé čítanie z karty, 32-bitový systém, chyba),
+//!   platia pevné limity H60 ako záloha. 16 GB karta: 762 MiB a aspoň 1525 MiB voľných; 128 GB: 6103 MiB a 8 GiB;
+//!   256 GB: 8 GiB a 8 GiB;
+//! - riadok údržby ukáže limit, ktorý platí: `…, voľné 9536 MiB; limit 762 MiB (5 % z 14,9 GiB), voľné aspoň
+//!   1525 MiB (10 %)` (pri hranici `…, najviac 8 GiB` / `…, aspoň 256 MiB`);
+//! - 1. oddiel (staršie karty bez 2. oddielu) ako doteraz: 64 + 16 MiB, aspoň 32 MiB voľných;
+//! - **štatistika veku zásahov z karty** (vlastník 7. 12. 16:35: „koľko dní stačí – tých 120 dní podľa mňa úplne
+//!   stačí, ak nie, nanovo sa stiahne“): plagát nájdený na karte sa započíta podľa dní od posledného použitia (čas
+//!   v indexe pred obnovou, len s časom zo siete) do košov ≤ 1, ≤ 7, ≤ 30, ≤ 60, ≤ 120 d (navyše „nad 120 d“, ak
+//!   údržba ešte nebola); **znova stiahnuté po zmazaní** = stiahnuté zo siete, hoci bolo (v niektorej šírke) zmazané
+//!   pre vek za posledných 30 dní (`ZMAZANE.TXT` – len mená súborov, odtlačky, najviac [`NAJVIAC_ZMAZANYCH`]; píše
+//!   sa len pri údržbe). Počty od predošlej údržby sú v `STAV.TXT` (zapíšu sa s najbližším zápisom na kartu – bez
+//!   pripojenia navyše), v riadku údržby raz za deň a potom od nuly: `…; zásahy z karty podľa veku: ≤1 d A, ≤7 d B,
+//!   ≤30 d C, ≤60 d D, ≤120 d E; znova stiahnuté po zmazaní F`.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -119,12 +143,28 @@ pub const PRAH_PRVEJ: u32 = 3;
 pub const NAJVIAC_PREDCITANIA: usize = 12;
 /// H60: spoločný priečinok 2. oddielu karty – vyrovnávacia pamäť plagátov a log (dá sa kedykoľvek zmazať).
 pub const PRIECINOK_NA_DATOVOM: &str = "ORCHIDEA/PAMAT/PLAGATY";
-/// H60: na 2. oddiele najviac 1 GiB plagátov (≈ 40 000 po 25 kB).
+/// H60: na 2. oddiele najviac 1 GiB plagátov (≈ 40 000 po 25 kB). H63: len záloha, kým veľkosť oddielu nie je
+/// známa ([`limity_datoveho`]).
 pub const NAJVIAC_KARTA_DATOVY: u64 = 1 << 30;
-/// H60: na 2. oddiele najviac 64 MiB log.
+/// H60: na 2. oddiele najviac 64 MiB log. H63: len záloha (ako [`NAJVIAC_KARTA_DATOVY`]).
 pub const NAJVIAC_KARTA_LOG_DATOVY: u64 = 64 << 20;
-/// H60: na 2. oddiele ostane vždy aspoň toľko voľných bajtov (archív meraní, dátový obraz hybridu).
+/// H60: na 2. oddiele ostane vždy aspoň toľko voľných bajtov (archív meraní, dátový obraz hybridu). H63: len záloha
+/// (ako [`NAJVIAC_KARTA_DATOVY`]).
 pub const VOLNE_ASPON_DATOVY: u64 = 2 << 30;
+/// H63: plagáty a logá na 2. oddiele spolu najviac toľko percent veľkosti oddielu …
+pub const PAMAT_PERCENT: u64 = 5;
+/// H63: … ale aspoň toľko bajtov (malý oddiel) …
+pub const PAMAT_ASPON: u64 = 256 << 20;
+/// H63: … a najviac toľko bajtov (veľká karta).
+pub const PAMAT_NAJVIAC: u64 = 8 << 30;
+/// H63: logá z pamäte 2. oddielu najviac 1/16 (zvyšok plagáty).
+pub const LOGA_DIEL: u64 = 16;
+/// H63: na 2. oddiele ostane vždy aspoň toľko percent jeho veľkosti voľných (dátový obraz hybridu, archív meraní) …
+pub const VOLNE_PERCENT: u64 = 10;
+/// H63: … najmenej toľko bajtov …
+pub const VOLNE_NAJMENEJ: u64 = 1 << 30;
+/// H63: … a najviac toľko bajtov.
+pub const VOLNE_NAJVIAC: u64 = 8 << 30;
 /// H60: na 1. oddiele (karta bez 2. oddielu) ostane vždy aspoň toľko voľných bajtov.
 pub const VOLNE_ASPON_PRVY: u64 = 32 << 20;
 /// H60: plagát (logo) nepoužitý dlhšie sa pri údržbe zmaže.
@@ -133,6 +173,16 @@ pub const NEPOUZITY_NAJDLHSIE: Duration = Duration::from_secs(120 * 86_400);
 const OBNOVA_POUZITIA: Duration = Duration::from_secs(86_400);
 /// H60: údržba karty (staré, limit, voľné miesto) najviac raz za tento čas – keď služba nemá prácu.
 const UDRZBA_PO: Duration = Duration::from_secs(86_400);
+/// H63: koše štatistiky veku zásahov z karty – dni od posledného použitia (≤ 1, ≤ 7 …); navyše kôš „nad 120 d“.
+pub const KOSE_VEKU_DNI: [u64; 5] = [1, 7, 30, 60, 120];
+/// H63: meno zmazané pre vek sa pamätá toľko (počet „znova stiahnuté po zmazaní“).
+const ZMAZANE_PAMATAJ: Duration = Duration::from_secs(30 * 86_400);
+/// H63: najviac mien v zozname zmazaných pre vek (najnovšie ostanú; ≈ 40 B na meno).
+const NAJVIAC_ZMAZANYCH: usize = 2048;
+/// H63: zoznam zmazaných pre vek (mená súborov – odtlačky, nikdy adresy) v priečinku plagátov.
+const SUBOR_ZMAZANYCH: &str = "ZMAZANE.TXT";
+/// H63: prvý riadok zoznamu zmazaných.
+const HLAVICKA_ZMAZANYCH: &str = "ORCHIDEA plagaty zmazane 1";
 /// H60: rozhodnutie „zmenšené zo servera nejdú“ platí na karte toľko – potom jeden nový pokus (server sa mohol
 /// zmeniť).
 pub const PLATNOST_PRVEJ: Duration = Duration::from_secs(7 * 86_400);
@@ -1168,6 +1218,111 @@ struct StavKarty {
     plna_hlasena: bool,
     /// H60: starý `PLAGATY/` na 1. oddiele už vybavený (raz za beh)
     stary_hotovo: bool,
+    /// H63: veľkosť oddielu v bajtoch (z toho istého `statvfs` ako voľné miesto pri zápise a údržbe – nič navyše);
+    /// `None` = ešte nezistená
+    velkost: Option<u64>,
+    /// H63: zásahy z karty od predošlej údržby podľa veku (koše [`KOSE_VEKU_DNI`], posledný nad 120 d) – v `STAV.TXT`
+    /// (zapíše sa s najbližším zápisom na kartu, bez pripojenia navyše)
+    vek_zasahov: [u64; 6],
+    /// H63: stiahnuté zo siete znova po zmazaní pre vek (od predošlej údržby)
+    znova_stiahnute: u64,
+    /// H63: mená súborov zmazaných pre vek za posledných 30 dní → kedy (`ZMAZANE.TXT`, píše sa len pri údržbe)
+    zmazane_pre_vek: HashMap<String, SystemTime>,
+    /// H63: zoznam zmazaných sa zmenil – zapíše sa pri údržbe
+    zmazane_zmenene: bool,
+}
+
+/// H63: kôš veku zásahu z karty: index v [`KOSE_VEKU_DNI`] (vek ≤ toľko dní), inak posledný (nad 120 d).
+fn kos_veku(vek: Duration) -> usize {
+    KOSE_VEKU_DNI.iter().position(|&d| vek <= Duration::from_secs(d * 86_400)).unwrap_or(KOSE_VEKU_DNI.len())
+}
+
+/// H63: štatistika veku zásahov do riadka údržby – len čísla.
+fn opis_zasahov(kose: &[u64; 6], znova: u64) -> String {
+    let mut t = String::from("zásahy z karty podľa veku: ");
+    for (i, d) in KOSE_VEKU_DNI.iter().enumerate() {
+        t += &format!("{}≤{d} d {}", if i > 0 { ", " } else { "" }, kose[i]);
+    }
+    if kose[KOSE_VEKU_DNI.len()] > 0 {
+        t += &format!(", nad {} d {}", KOSE_VEKU_DNI[KOSE_VEKU_DNI.len() - 1], kose[KOSE_VEKU_DNI.len()]);
+    }
+    t + &format!("; znova stiahnuté po zmazaní {znova}")
+}
+
+/// H63: zásah z karty – vek od posledného použitia (čas v indexe pred obnovou) do koša; len s časom zo siete.
+fn zasah_z_karty(k: &mut StavKarty, meno: &str, teraz: Option<SystemTime>) {
+    let Some(teraz) = teraz else { return };
+    if let Some((_, t)) = k.index.as_ref().and_then(|ix| ix.get(meno)) {
+        k.vek_zasahov[kos_veku(teraz.duration_since(*t).unwrap_or(Duration::ZERO))] += 1;
+        k.stav_zmeneny = true;
+    }
+}
+
+/// H63: obrázok úlohy stiahnutý zo siete – ak bol (v niektorej šírke) zmazaný pre vek, započíta sa „znova
+/// stiahnuté“ (raz). Odtlačky sa počítajú len keď zoznam nie je prázdny.
+fn stiahnuty_znova(k: &mut StavKarty, u: &Uloha) {
+    if k.zmazane_pre_vek.is_empty() {
+        return;
+    }
+    let mut mena = vec![u.meno()];
+    if !u.druh.je_logo() {
+        let obraz = u.z.obraz(u.druh);
+        mena.extend(k.sirky.iter().map(|&w| odtlacok_druhu(&kluc_pamate(&obraz, u.druh, w), u.druh)));
+    }
+    let mut bol = false;
+    for m in mena {
+        bol |= k.zmazane_pre_vek.remove(&m).is_some();
+    }
+    if bol {
+        k.znova_stiahnute += 1;
+        k.zmazane_zmenene = true;
+        k.stav_zmeneny = true;
+    }
+}
+
+/// H63: mená zmazané pre vek do zoznamu (čas zo siete); staršie ako [`ZMAZANE_PAMATAJ`] preč, najviac
+/// [`NAJVIAC_ZMAZANYCH`] najnovších.
+fn pridaj_zmazane(k: &mut StavKarty, mena: &[String], teraz: SystemTime) {
+    let pred = k.zmazane_pre_vek.len();
+    k.zmazane_pre_vek.retain(|_, t| teraz.duration_since(*t).map_or(true, |d| d <= ZMAZANE_PAMATAJ));
+    let mut zmena = k.zmazane_pre_vek.len() != pred;
+    for m in mena {
+        zmena |= k.zmazane_pre_vek.insert(m.clone(), teraz).is_none();
+    }
+    if k.zmazane_pre_vek.len() > NAJVIAC_ZMAZANYCH {
+        let mut podla_casu: Vec<(SystemTime, String)> =
+            k.zmazane_pre_vek.iter().map(|(m, t)| (*t, m.clone())).collect();
+        podla_casu.sort();
+        for (_, m) in &podla_casu[..podla_casu.len() - NAJVIAC_ZMAZANYCH] {
+            k.zmazane_pre_vek.remove(m);
+        }
+        zmena = true;
+    }
+    k.zmazane_zmenene |= zmena;
+}
+
+/// H63: prečíta `ZMAZANE.TXT` (iná verzia, cudzie alebo poškodené riadky sa preskočia).
+fn citaj_zmazane(p: &Path) -> HashMap<String, SystemTime> {
+    let Ok(t) = fs::read_to_string(p) else { return HashMap::new() };
+    let mut riadky = t.lines();
+    if riadky.next().map(str::trim) != Some(HLAVICKA_ZMAZANYCH) {
+        return HashMap::new();
+    }
+    riadky
+        .filter_map(|r| {
+            let (m, s) = r.trim().split_once(' ')?;
+            let s = s.parse::<u64>().ok()?;
+            je_odtlacok(m).then(|| (m.to_string(), SystemTime::UNIX_EPOCH + Duration::from_secs(s)))
+        })
+        .take(NAJVIAC_ZMAZANYCH)
+        .collect()
+}
+
+/// H63: text `ZMAZANE.TXT` (mená a čas zmazania, zoradené).
+fn text_zmazanych(z: &HashMap<String, SystemTime>) -> String {
+    let mut r: Vec<String> = z.iter().map(|(m, t)| format!("{m} {}\n", sekundy(*t))).collect();
+    r.sort();
+    format!("{HLAVICKA_ZMAZANYCH}\n{}", r.concat())
 }
 
 /// H58: prvá adresa skupiny – zlyhaní po sebe (a úspechov ďalšej) a či sa už preskakuje. H60: kedy sa rozhodlo
@@ -1240,14 +1395,17 @@ struct Vnutro {
     stahovac: VytvorStahovac,
     karta: Option<Box<dyn MiestoS3 + Send + Sync>>,
     zaznam: Box<dyn Fn(String) + Send + Sync>,
+    /// limity RAM a karty; H63: na 2. oddiele karta len záloha, kým veľkosť oddielu nie je známa ([`limity_karty`])
     limity: LimityPamate,
     /// H58: počet vlákien služby a teplota
     vlakien: usize,
     teplo: Teplo,
-    /// H60: súbory v 16 podpriečinkoch `0`–`f` (2. oddiel)
+    /// H60: 2. oddiel – súbory v 16 podpriečinkoch `0`–`f`; H63: limity karty v percentách veľkosti oddielu
     rozdelene: bool,
     /// H60: čas pre vek súborov na karte (v prevádzke len čas zo siete – inak sa vek neposudzuje)
     hodiny: fn() -> Option<SystemTime>,
+    /// H63: veľkosť a voľné miesto oddielu (`statvfs`; v skúškach falošný zdroj)
+    oddiel: MiestoOddielu,
     /// H60: zmaže starý `PLAGATY/` na 1. oddiele (pri údržbe po prechode na 2. oddiel) – počet zmazaných súborov
     stary: Option<ZmazStary>,
 }
@@ -1258,23 +1416,34 @@ pub type ZmazStary = Box<dyn Fn() -> io::Result<usize> + Send + Sync>;
 /// **H60:** miesto pamäte plagátov na karte.
 pub struct KartaPlagatov {
     pub miesto: Box<dyn MiestoS3 + Send + Sync>,
-    /// spoločný priečinok 2. oddielu ([`PRIECINOK_NA_DATOVOM`]): podpriečinky, veľké limity, sledované voľné miesto;
-    /// `false` = `PLAGATY/` na 1. oddiele ako doteraz
+    /// spoločný priečinok 2. oddielu ([`PRIECINOK_NA_DATOVOM`]): podpriečinky, limity v percentách veľkosti oddielu
+    /// (H63), sledované voľné miesto; `false` = `PLAGATY/` na 1. oddiele ako doteraz
     pub datovy: bool,
     /// zmazanie starého `PLAGATY/` na 1. oddiele (len pri `datovy`)
     pub stary: Option<ZmazStary>,
     /// čas pre vek súborov (v prevádzke [`cas_zo_siete`])
     pub hodiny: fn() -> Option<SystemTime>,
+    /// H63: veľkosť a voľné miesto oddielu (v prevádzke [`miesto_oddielu`] – `statvfs`)
+    pub oddiel: MiestoOddielu,
 }
 
 impl KartaPlagatov {
     /// Starý spôsob (1. oddiel, jeden priečinok, malé limity) – aj skúšky.
     pub fn prvy(miesto: Box<dyn MiestoS3 + Send + Sync>) -> KartaPlagatov {
-        KartaPlagatov { miesto, datovy: false, stary: None, hodiny: cas_zo_siete }
+        KartaPlagatov { miesto, datovy: false, stary: None, hodiny: cas_zo_siete, oddiel: miesto_oddielu }
     }
 }
 
-/// H60: limity pamäte podľa miesta (2. oddiel / 1. oddiel alebo bez karty).
+/// H63: (veľkosť oddielu, voľné bajty) pre cestu na pripojenom oddiele; `None` = nevie sa (32-bitový systém, chyba).
+pub type MiestoOddielu = fn(&Path) -> Option<(u64, u64)>;
+
+/// H63: veľkosť a voľné miesto oddielu jedným `statvfs` ([`crate::sys::velkost_a_volne`]).
+pub fn miesto_oddielu(p: &Path) -> Option<(u64, u64)> {
+    crate::sys::velkost_a_volne(&p.to_string_lossy()).ok()
+}
+
+/// H60: limity pamäte podľa miesta (2. oddiel / 1. oddiel alebo bez karty). H63: pre 2. oddiel len záloha, kým
+/// veľkosť oddielu nie je známa ([`limity_datoveho`]).
 fn limity_pre(datovy: bool) -> LimityPamate {
     let (karta, karta_log, volne_aspon) = if datovy {
         (NAJVIAC_KARTA_DATOVY, NAJVIAC_KARTA_LOG_DATOVY, VOLNE_ASPON_DATOVY)
@@ -1282,6 +1451,59 @@ fn limity_pre(datovy: bool) -> LimityPamate {
         (NAJVIAC_KARTA, NAJVIAC_KARTA_LOG, VOLNE_ASPON_PRVY)
     };
     LimityPamate { ram: NAJVIAC_RAM, karta, ram_log: NAJVIAC_RAM_LOG, karta_log, volne_aspon }
+}
+
+/// H63: `percent` % z `velkost`, ale v rozsahu `aspon..=najviac`; (bajty, `true` = platí hranica, nie percentá).
+fn percenta_v_rozsahu(velkost: u64, percent: u64, aspon: u64, najviac: u64) -> (u64, bool) {
+    // pri pretečení (nereálne veľký oddiel) je výsledok aj tak nad hornou hranicou
+    let x = velkost.saturating_mul(percent) / 100;
+    let y = x.clamp(aspon, najviac);
+    (y, y != x)
+}
+
+/// **H63 (rozhodnutie vlastníka 7. 12.):** limity karty pre 2. oddiel veľkosti `velkost` bajtov (karty 16–256 GB):
+/// plagáty a logá spolu [`PAMAT_PERCENT`] % oddielu ([`PAMAT_ASPON`] až [`PAMAT_NAJVIAC`]), logá z toho 1/[`LOGA_DIEL`];
+/// voľných vždy aspoň [`VOLNE_PERCENT`] % oddielu ([`VOLNE_NAJMENEJ`] až [`VOLNE_NAJVIAC`]). RAM ako doteraz.
+fn limity_datoveho(velkost: u64) -> LimityPamate {
+    let (spolu, _) = percenta_v_rozsahu(velkost, PAMAT_PERCENT, PAMAT_ASPON, PAMAT_NAJVIAC);
+    let (volne_aspon, _) = percenta_v_rozsahu(velkost, VOLNE_PERCENT, VOLNE_NAJMENEJ, VOLNE_NAJVIAC);
+    let karta_log = spolu / LOGA_DIEL;
+    LimityPamate { karta: spolu - karta_log, karta_log, volne_aspon, ..limity_pre(true) }
+}
+
+/// H63: opis limitov karty do riadka údržby: 2. oddiel so známou veľkosťou – percentá (a hranica, ak platí namiesto
+/// nich); inak pevné limity (1. oddiel, alebo 2. oddiel s neznámou veľkosťou – záloha).
+fn opis_limitov(l: &LimityPamate, datovy: bool, velkost: Option<u64>) -> String {
+    let spolu = l.karta + l.karta_log;
+    let Some(v) = velkost.filter(|_| datovy) else {
+        return format!(
+            "limit {} MiB ({} + {} MiB{}), voľné aspoň {} MiB",
+            spolu >> 20,
+            l.karta >> 20,
+            l.karta_log >> 20,
+            if datovy { " – veľkosť oddielu neznáma" } else { "" },
+            l.volne_aspon >> 20
+        );
+    };
+    let hranica = |b: u64| if b >= 1 << 30 { format!("{} GiB", b >> 30) } else { format!("{} MiB", b >> 20) };
+    // hranica, ktorá platí namiesto percent
+    let hranica_ak =
+        |percent: u64, x: u64, aspon: u64, najviac: u64| match percenta_v_rozsahu(v, percent, aspon, najviac)
+        {
+            (_, false) => String::new(),
+            _ if x == aspon => format!(", aspoň {}", hranica(aspon)),
+            _ => format!(", najviac {}", hranica(najviac)),
+        };
+    let desatiny_gib = (v >> 20) * 10 / 1024;
+    format!(
+        "limit {} MiB ({PAMAT_PERCENT} % z {},{} GiB{}), voľné aspoň {} MiB ({VOLNE_PERCENT} %{})",
+        spolu >> 20,
+        desatiny_gib / 10,
+        desatiny_gib % 10,
+        hranica_ak(PAMAT_PERCENT, spolu, PAMAT_ASPON, PAMAT_NAJVIAC),
+        l.volne_aspon >> 20,
+        hranica_ak(VOLNE_PERCENT, l.volne_aspon, VOLNE_NAJMENEJ, VOLNE_NAJVIAC)
+    )
 }
 
 /// H60: čas zo siete (R435) – vek súborov na karte sa bez neho neposudzuje (hodiny krabičky po štarte nemusia
@@ -1331,6 +1553,7 @@ pub fn spusti_spolocnu(karta: Option<crate::s3::OddielKarty>) {
                     datovy: true,
                     stary: Some(Box::new(move || o2.zmaz_na_prvom(PRIECINOK_PLAGATOV, je_subor_pamate))),
                     hodiny: cas_zo_siete,
+                    oddiel: miesto_oddielu,
                 }
             } else {
                 KartaPlagatov::prvy(Box::new(MiestoPlagatov::Prvy(o)))
@@ -1369,13 +1592,17 @@ impl MiestoS3 for MiestoPlagatov {
     }
 }
 
-/// H60: súbor pamäte plagátov (meno odtlačku `.jpg` / `.png`, alebo stav služby) – len tie sa zo starého miesta
-/// mažú.
+/// H60: súbor pamäte plagátov (meno odtlačku `.jpg` / `.png`, alebo stav služby; H63: aj zoznam zmazaných) – len
+/// tie sa zo starého miesta mažú.
 pub fn je_subor_pamate(meno: &str) -> bool {
-    meno == SUBOR_STAVU
-        || (meno.len() == 28
-            && (meno.ends_with(".jpg") || meno.ends_with(".png"))
-            && meno[..24].bytes().all(|b| b.is_ascii_hexdigit()))
+    meno == SUBOR_STAVU || meno == SUBOR_ZMAZANYCH || je_odtlacok(meno)
+}
+
+/// H63: meno súboru plagátu alebo loga (odtlačok `.jpg` / `.png`).
+fn je_odtlacok(meno: &str) -> bool {
+    meno.len() == 28
+        && (meno.ends_with(".jpg") || meno.ends_with(".png"))
+        && meno[..24].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Vnutro {
@@ -1460,9 +1687,15 @@ impl Plagaty {
         teplo: Teplo,
     ) -> Plagaty {
         let vlakien = vlakien.max(1);
-        let (karta, rozdelene, hodiny, stary) = match karta {
-            Some(k) => (Some(k.miesto), k.datovy, k.hodiny, k.stary),
-            None => (None, false, cas_zo_siete as fn() -> Option<SystemTime>, None),
+        let (karta, rozdelene, hodiny, stary, oddiel) = match karta {
+            Some(k) => (Some(k.miesto), k.datovy, k.hodiny, k.stary, k.oddiel),
+            None => (
+                None,
+                false,
+                cas_zo_siete as fn() -> Option<SystemTime>,
+                None,
+                miesto_oddielu as MiestoOddielu,
+            ),
         };
         let v = Arc::new(Vnutro {
             stav: Mutex::new(Stav::novy()),
@@ -1476,6 +1709,7 @@ impl Plagaty {
             rozdelene,
             hodiny,
             stary,
+            oddiel,
         });
         for i in 0..vlakien {
             let v = Arc::clone(&v);
@@ -2033,6 +2267,7 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     let subor = if u.druh.je_logo() { logo_na_png(&p) } else { na_jpeg(&p) };
     let mut s = v.stav();
     s.stat.rozpis.kodovanie.pridaj(t.elapsed());
+    stiahnuty_znova(&mut s.karta, u);
     if let Some(j) = subor
         && !s.karta.vypnuta
     {
@@ -2063,19 +2298,22 @@ fn cesta(v: &Vnutro, priecinok: &Path, meno: &str) -> PathBuf {
     }
 }
 
-/// H60: pri prvom pripojení karty: zoznam súborov a stav služby (šírky, prvé adresy, posledná údržba).
+/// H60: pri prvom pripojení karty: zoznam súborov a stav služby (šírky, prvé adresy, posledná údržba). H63: aj
+/// štatistika zásahov od predošlej údržby a zoznam zmazaných pre vek.
 fn nacitaj_kartu(v: &Vnutro, priecinok: &Path) {
     if v.stav().karta.index.is_some() {
         return;
     }
     let ix = citaj_index(priecinok, v.rozdelene);
     let st = citaj_stav(&priecinok.join(SUBOR_STAVU));
+    let zmazane = citaj_zmazane(&priecinok.join(SUBOR_ZMAZANYCH));
     let riadky = {
         let mut s = v.stav();
         if s.karta.index.is_some() {
             return;
         }
         s.karta.index = Some(ix);
+        s.karta.zmazane_pre_vek = zmazane;
         prijmi_stav(v, &mut s, st)
     };
     for r in riadky {
@@ -2175,7 +2413,10 @@ fn citaj_z_karty(v: &Vnutro, ulohy: &[Uloha]) -> Vec<Option<(Plagat, bool)>> {
             x.remove(&m);
         }
     }
+    // H63: vek zásahu (čas použitia pred obnovou) do štatistiky údržby
+    let teraz = (v.hodiny)();
     for m in precitane {
+        zasah_z_karty(&mut s.karta, &m, teraz);
         pouzity(v, &mut s.karta, &m);
     }
     vysledok
@@ -2263,14 +2504,30 @@ fn vyber_na_zmazanie(
     (zmaz, starych)
 }
 
-/// H60: voľné bajty na oddiele priečinka (len keď sa sleduje).
-fn volne_miesto(v: &Vnutro, priecinok: &Path) -> Option<u64> {
-    (v.limity.volne_aspon > 0).then(|| crate::sys::volne_bajty(&priecinok.to_string_lossy()).ok()).flatten()
+/// H60: voľné bajty na oddiele priečinka (len keď sa sleduje). H63: z toho istého `statvfs` aj veľkosť oddielu (do
+/// stavu – limity 2. oddielu v percentách); vráti (limity karty, voľné bajty).
+fn miesto_a_limity(v: &Vnutro, priecinok: &Path) -> (LimityPamate, Option<u64>) {
+    let m = if v.limity.volne_aspon > 0 { (v.oddiel)(priecinok) } else { None };
+    let mut s = v.stav();
+    if let Some((velkost, _)) = m.filter(|&(velkost, _)| velkost > 0) {
+        s.karta.velkost = Some(velkost);
+    }
+    (limity_karty(v, s.karta.velkost), m.map(|(_, volne)| volne))
+}
+
+/// H63: limity karty – na 2. oddiele so známou veľkosťou v percentách ([`limity_datoveho`]), inak pevné (záloha).
+fn limity_karty(v: &Vnutro, velkost: Option<u64>) -> LimityPamate {
+    match velkost {
+        Some(b) if v.rozdelene => {
+            LimityPamate { ram: v.limity.ram, ram_log: v.limity.ram_log, ..limity_datoveho(b) }
+        }
+        _ => v.limity,
+    }
 }
 
 /// Zapíše zmenšené plagáty na kartu (jedno pripojenie) a zmaže najmenej nedávno použité nad limit. H60: pred
 /// zápisom voľné miesto (vždy aspoň `volne_aspon`; keď sa nedá uvoľniť, nezapíše sa nič), čas použitia použitých
-/// súborov a stav služby, ak sa zmenil.
+/// súborov a stav služby, ak sa zmenil. H63: limity 2. oddielu podľa jeho veľkosti ([`miesto_a_limity`]).
 fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
     let Some(miesto) = v.karta.as_ref() else { return };
     let o = match miesto.otvor() {
@@ -2280,17 +2537,17 @@ fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
     nacitaj_kartu(v, o.priecinok());
     obnov_pouzitie(v, o.priecinok());
     let nove: u64 = zapis.iter().map(|(_, b)| b.len() as u64).sum();
-    let volne = volne_miesto(v, o.priecinok());
+    let (limity, volne) = miesto_a_limity(v, o.priecinok());
     let teraz = (v.hodiny)();
     // voľné miesto pred zápisom (s novými súbormi)
     let zmaz = {
         let mut s = v.stav();
         let ix = s.karta.index.get_or_insert_with(HashMap::new);
-        let bez_limitu = LimityPamate { karta: u64::MAX, karta_log: u64::MAX, ..v.limity };
+        let bez_limitu = LimityPamate { karta: u64::MAX, karta_log: u64::MAX, ..limity };
         vyber_na_zmazanie(ix, &bez_limitu, volne.map(|f| f.saturating_sub(nove)), None).0
     };
     let uvolnene = zmaz_subory(v, o.priecinok(), &zmaz);
-    let miesta_dost = volne.is_none_or(|f| (f + uvolnene).saturating_sub(nove) >= v.limity.volne_aspon);
+    let miesta_dost = volne.is_none_or(|f| (f + uvolnene).saturating_sub(nove) >= limity.volne_aspon);
     let mut zapisane = Vec::new();
     let mut chyba = None;
     let mut casy = Vec::new();
@@ -2319,7 +2576,7 @@ fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
         ix.insert(m, (n, cas_zapisu));
     }
     // limit: najmenej nedávno použité preč – plagáty a logá (H45) každé vo svojom diele karty
-    let (zmaz, _) = vyber_na_zmazanie(ix, &v.limity, None, None);
+    let (zmaz, _) = vyber_na_zmazanie(ix, &limity, None, None);
     let plna_prvykrat = !miesta_dost && !std::mem::replace(&mut s.karta.plna_hlasena, true);
     drop(s);
     zmaz_subory(v, o.priecinok(), &zmaz);
@@ -2328,7 +2585,7 @@ fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
     if plna_prvykrat {
         (v.zaznam)(format!(
             "plagáty: na oddiele je menej ako {} MiB voľných – nové plagáty len v RAM",
-            v.limity.volne_aspon >> 20
+            limity.volne_aspon >> 20
         ));
     }
     if let Some(e) = chyba {
@@ -2348,7 +2605,9 @@ fn zmaz_subory(v: &Vnutro, priecinok: &Path, mena: &[String]) -> u64 {
 }
 
 /// **H60: údržba karty** (raz za deň pri nečinnosti): nepoužité 120 dní preč, limit, voľné miesto, čas použitia,
-/// stav; po prechode na 2. oddiel raz zmaže starý `PLAGATY/` na 1. oddiele. Jeden riadok do záznamu – len počty.
+/// stav; po prechode na 2. oddiel raz zmaže starý `PLAGATY/` na 1. oddiele. Jeden riadok do záznamu – len počty;
+/// H63: aj limit a voľné miesto, ktoré platia (na 2. oddiele v percentách jeho veľkosti – [`opis_limitov`]),
+/// a zásahy z karty podľa veku a znova stiahnuté po zmazaní od predošlej údržby ([`opis_zasahov`]; potom od nuly).
 fn udrzba(v: &Vnutro) {
     let Some(miesto) = v.karta.as_ref() else { return };
     let o = match miesto.otvor() {
@@ -2357,33 +2616,49 @@ fn udrzba(v: &Vnutro) {
     };
     nacitaj_kartu(v, o.priecinok());
     obnov_pouzitie(v, o.priecinok());
-    let volne = volne_miesto(v, o.priecinok());
+    let (limity, volne) = miesto_a_limity(v, o.priecinok());
     let teraz = (v.hodiny)();
-    let (zmaz, starych, suborov, bajtov) = {
+    let (zmaz, starych, suborov, bajtov, velkost, zasahy, znova, zmazane) = {
         let mut s = v.stav();
+        let velkost = s.karta.velkost;
         let ix = s.karta.index.get_or_insert_with(HashMap::new);
-        let (z, st) = vyber_na_zmazanie(ix, &v.limity, volne, teraz);
+        let (z, st) = vyber_na_zmazanie(ix, &limity, volne, teraz);
         let bajtov: u64 = ix.values().map(|(n, _)| n).sum();
         let n = ix.len();
         if let Some(t) = teraz {
             s.karta.udrzba = Some(t);
             s.karta.stav_zmeneny = true;
+            // H63: zmazané pre vek do zoznamu (znova stiahnuté po zmazaní)
+            pridaj_zmazane(&mut s.karta, &z[..st], t);
         }
-        (z, st, n, bajtov)
+        // H63: štatistika zásahov od predošlej údržby do riadka, na karte od nuly
+        let zasahy = std::mem::take(&mut s.karta.vek_zasahov);
+        let znova = std::mem::take(&mut s.karta.znova_stiahnute);
+        s.karta.stav_zmeneny |= zasahy.iter().any(|&n| n > 0) || znova > 0;
+        let zmazane =
+            std::mem::take(&mut s.karta.zmazane_zmenene).then(|| text_zmazanych(&s.karta.zmazane_pre_vek));
+        (z, st, n, bajtov, velkost, zasahy, znova, zmazane)
     };
     zmaz_subory(v, o.priecinok(), &zmaz);
-    let volne = volne_miesto(v, o.priecinok());
+    let volne = if zmaz.is_empty() { volne } else { miesto_a_limity(v, o.priecinok()).1 };
     zapis_stav_ak_treba(v, o.priecinok());
+    if let Some(t) = zmazane
+        && fs::write(o.priecinok().join(SUBOR_ZMAZANYCH), t).is_err()
+    {
+        v.stav().karta.zmazane_zmenene = true;
+    }
     drop(o);
     let stary = match &v.stary {
         Some(f) if !std::mem::replace(&mut v.stav().karta.stary_hotovo, true) => f().ok(),
         _ => None,
     };
     (v.zaznam)(format!(
-        "plagáty: údržba karty – súborov {suborov} ({} MiB), zmazané nepoužité {starych}, nad limit {}{}{}",
+        "plagáty: údržba karty – súborov {suborov} ({} MiB), zmazané nepoužité {starych}, nad limit {}{}; {}; {}{}",
         bajtov >> 20,
         zmaz.len() - starych,
         volne.map_or(String::new(), |f| format!(", voľné {} MiB", f >> 20)),
+        opis_limitov(&limity, v.rozdelene, velkost),
+        opis_zasahov(&zasahy, znova),
         match stary {
             Some(n) if n > 0 => format!("; starý PLAGATY/ na 1. oddiele zmazaný ({n} súborov)"),
             _ => String::new(),
@@ -2398,6 +2673,9 @@ struct StavSuboru {
     sirky: BTreeSet<usize>,
     /// (kľúč prvej adresy, kedy, dôvod)
     prva: Vec<(String, SystemTime, String)>,
+    /// H63: zásahy z karty podľa veku a znova stiahnuté po zmazaní – od predošlej údržby
+    vek_zasahov: [u64; 6],
+    znova_stiahnute: u64,
 }
 
 fn sekundy(t: SystemTime) -> u64 {
@@ -2417,6 +2695,12 @@ fn citaj_stav(p: &Path) -> StavSuboru {
         let c: Vec<&str> = r.split_whitespace().collect();
         match c.as_slice() {
             ["udrzba", t] => st.udrzba = cas(t),
+            ["zasahy", n @ ..] => {
+                for (x, n) in st.vek_zasahov.iter_mut().zip(n) {
+                    *x = n.parse().unwrap_or(0);
+                }
+            }
+            ["znova", n] => st.znova_stiahnute = n.parse().unwrap_or(0),
             ["sirky", w @ ..] => {
                 st.sirky =
                     w.iter().filter_map(|x| x.parse().ok()).filter(|&x| x > 0).take(NAJVIAC_SIRIEK).collect()
@@ -2442,6 +2726,10 @@ fn prijmi_stav(v: &Vnutro, s: &mut Stav, st: StavSuboru) -> Vec<String> {
         }
     }
     s.karta.udrzba = s.karta.udrzba.or(st.udrzba);
+    for (x, n) in s.karta.vek_zasahov.iter_mut().zip(st.vek_zasahov) {
+        *x += n;
+    }
+    s.karta.znova_stiahnute += st.znova_stiahnute;
     let teraz = (v.hodiny)().unwrap_or_else(SystemTime::now);
     let mut riadky = Vec::new();
     for (kluc, od, dovod) in st.prva {
@@ -2468,6 +2756,13 @@ fn text_stavu(k: &StavKarty, prva: &HashMap<String, PrvaAdresa>) -> String {
     if !k.sirky.is_empty() {
         let w: Vec<String> = k.sirky.iter().map(|w| w.to_string()).collect();
         t += &format!("sirky {}\n", w.join(" "));
+    }
+    if k.vek_zasahov.iter().any(|&n| n > 0) {
+        let n: Vec<String> = k.vek_zasahov.iter().map(|n| n.to_string()).collect();
+        t += &format!("zasahy {}\n", n.join(" "));
+    }
+    if k.znova_stiahnute > 0 {
+        t += &format!("znova {}\n", k.znova_stiahnute);
     }
     let mut p: Vec<(&String, &PrvaAdresa)> =
         prva.iter().filter(|(_, p)| p.preskocit && p.od.is_some()).collect();
@@ -2618,6 +2913,7 @@ mod skusky {
             datovy: false,
             stary: None,
             hodiny: || Some(SystemTime::now()),
+            oddiel: miesto_oddielu,
         }
     }
 
@@ -3854,6 +4150,8 @@ mod skusky {
                 Ok(7)
             })),
             hodiny: || Some(SystemTime::now()),
+            // H63: falošný zdroj – 2. oddiel 16 GB karty, 10 GB voľných
+            oddiel: |_| Some((16_000_000_000, 10_000_000_000)),
         };
         // starý nepoužitý plagát (200 dní) v podpriečinku
         let stary = odtlacok("stary#30");
@@ -3862,16 +4160,27 @@ mod skusky {
         let f = fs::File::create(c.join(&stary)).unwrap();
         f.set_modified(SystemTime::now() - Duration::from_secs(200 * 86_400)).unwrap();
         drop(f);
-        let (pl, riadky) =
-            sluzba_s_kartou(&s, karta, limity_skusky(NAJVIAC_KARTA_DATOVY, NAJVIAC_KARTA_LOG_DATOVY));
+        // H63: pevné limity 2. oddielu (záloha) – po prvom statvfs platia percentá veľkosti oddielu
+        let (pl, riadky) = sluzba_s_kartou(&s, karta, limity_pre(true));
         let (d, rx) = kanal();
         pl.nastav("a", d, (0..4).map(z).collect());
         prijmi(&rx, 4);
         let r = cakaj_riadok(&riadky, "údržba karty");
         assert!(
             r.contains("zmazané nepoužité 1")
-                && r.contains("starý PLAGATY/ na 1. oddiele zmazaný (7 súborov)"),
+                && r.contains(
+                    ", voľné 9536 MiB; limit 762 MiB (5 % z 14,9 GiB), voľné aspoň 1525 MiB (10 %); "
+                )
+                && r.ends_with(
+                    "; znova stiahnuté po zmazaní 0; starý PLAGATY/ na 1. oddiele zmazaný (7 súborov)"
+                ),
             "{r}"
+        );
+        assert_eq!(pl.v.stav().karta.velkost, Some(16_000_000_000));
+        // H63: zmazaný pre vek je v zozname (len meno súboru)
+        assert_eq!(
+            fs::read_to_string(dir.join(SUBOR_ZMAZANYCH)).unwrap().lines().nth(1).unwrap().split(' ').next(),
+            Some(stary.as_str())
         );
         assert!(!c.join(&stary).exists());
         // súbory v podpriečinkoch podľa prvého znaku mena
@@ -3890,6 +4199,235 @@ mod skusky {
         assert_eq!(riadky.lock().unwrap().iter().filter(|r| r.contains("údržba karty")).count(), 1);
         assert_eq!(volania.load(Ordering::SeqCst), 1);
         assert!(fs::read_to_string(dir.join(SUBOR_STAVU)).unwrap().contains("\nudrzba "));
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// H63: limity 2. oddielu v percentách veľkosti (karty 16–256 GB, malý oddiel pod spodnou hranicou), opis do
+    /// riadka údržby; 1. oddiel a neznáma veľkosť pevne.
+    #[test]
+    fn limity_v_percentach_podla_velkosti_karty() {
+        let gb = 1_000_000_000u64;
+        let pripady = [
+            (16 * gb, "limit 762 MiB (5 % z 14,9 GiB), voľné aspoň 1525 MiB (10 %)"),
+            (32 * gb, "limit 1525 MiB (5 % z 29,8 GiB), voľné aspoň 3051 MiB (10 %)"),
+            (64 * gb, "limit 3051 MiB (5 % z 59,6 GiB), voľné aspoň 6103 MiB (10 %)"),
+            (128 * gb, "limit 6103 MiB (5 % z 119,2 GiB), voľné aspoň 8192 MiB (10 %, najviac 8 GiB)"),
+            (
+                256 * gb,
+                "limit 8192 MiB (5 % z 238,4 GiB, najviac 8 GiB), voľné aspoň 8192 MiB (10 %, najviac 8 GiB)",
+            ),
+            // presne na spodnej hranici plagátov (5 % z 5 GiB = 256 MiB) – ešte percentá
+            (5 << 30, "limit 256 MiB (5 % z 5,0 GiB), voľné aspoň 1024 MiB (10 %, aspoň 1 GiB)"),
+            // malý oddiel: 5 % < 256 MiB, 10 % < 1 GiB – platia hranice
+            (
+                2 << 30,
+                "limit 256 MiB (5 % z 2,0 GiB, aspoň 256 MiB), voľné aspoň 1024 MiB (10 %, aspoň 1 GiB)",
+            ),
+            // oddiel menší ako hranica voľného miesta – na kartu sa nezapíše nič (len RAM), nikdy nie plný oddiel
+            (
+                200 << 20,
+                "limit 256 MiB (5 % z 0,1 GiB, aspoň 256 MiB), voľné aspoň 1024 MiB (10 %, aspoň 1 GiB)",
+            ),
+        ];
+        for (velkost, opis) in pripady {
+            let l = limity_datoveho(velkost);
+            let spolu = (velkost * PAMAT_PERCENT / 100).clamp(PAMAT_ASPON, PAMAT_NAJVIAC);
+            assert_eq!(l.karta + l.karta_log, spolu, "{velkost}: plagáty a logá spolu");
+            assert_eq!(l.karta_log, spolu / LOGA_DIEL, "{velkost}: logá 1/16");
+            assert_eq!(l.volne_aspon, (velkost * VOLNE_PERCENT / 100).clamp(VOLNE_NAJMENEJ, VOLNE_NAJVIAC));
+            assert_eq!((l.ram, l.ram_log), (NAJVIAC_RAM, NAJVIAC_RAM_LOG), "RAM ako doteraz");
+            assert_eq!(opis_limitov(&l, true, Some(velkost)), opis);
+        }
+        // 16 GB presne: 800 000 000 B spolu, z toho logá 50 000 000 B
+        let l = limity_datoveho(16 * gb);
+        assert_eq!((l.karta, l.karta_log, l.volne_aspon), (750_000_000, 50_000_000, 1_600_000_000));
+        // 256 GB: 8 GiB spolu – logá 512 MiB, plagáty 7,5 GiB
+        let l = limity_datoveho(256 * gb);
+        assert_eq!((l.karta, l.karta_log, l.volne_aspon), (15 << 29, 512 << 20, 8 << 30));
+        // nereálne veľký oddiel nepretečie
+        assert_eq!(limity_datoveho(u64::MAX).karta + limity_datoveho(u64::MAX).karta_log, PAMAT_NAJVIAC);
+        // 1. oddiel (veľkosť sa nepoužije) a 2. oddiel s neznámou veľkosťou – pevné limity
+        assert_eq!(
+            opis_limitov(&limity_pre(false), false, Some(16 * gb)),
+            "limit 80 MiB (64 + 16 MiB), voľné aspoň 32 MiB"
+        );
+        assert_eq!(
+            opis_limitov(&limity_pre(true), true, None),
+            "limit 1088 MiB (1024 + 64 MiB – veľkosť oddielu neznáma), voľné aspoň 2048 MiB"
+        );
+    }
+
+    /// H63: pri zápise platí voľné miesto z veľkosti 2. oddielu (10 % zo 16 GB = 1525 MiB, nie pevné 2 GiB); na
+    /// 1. oddiele s tým istým zdrojom ako doteraz (aspoň 32 MiB).
+    #[test]
+    fn volne_miesto_z_velkosti_oddielu_pri_zapise() {
+        let s = server(4, 0);
+        // 2. oddiel 16 GB, voľných 1,5 GB < 1,6 GB – nezapíše sa nič, riadok s limitom z percent
+        let dir = priecinok("h63-datovy");
+        let karta = KartaPlagatov {
+            miesto: Box::new(crate::s3::Priecinok(dir.clone())),
+            datovy: true,
+            stary: None,
+            hodiny: || Some(SystemTime::now()),
+            oddiel: |_| Some((16_000_000_000, 1_500_000_000)),
+        };
+        let (pl, riadky) = sluzba_s_kartou(&s, karta, limity_pre(true));
+        let (d, rx) = kanal();
+        pl.nastav("a", d, (0..4).map(z).collect());
+        prijmi(&rx, 4);
+        let r = cakaj_riadok(&riadky, "voľných – nové plagáty len v RAM");
+        assert_eq!(r, "plagáty: na oddiele je menej ako 1525 MiB voľných – nové plagáty len v RAM");
+        let r = cakaj_riadok(&riadky, "údržba karty");
+        assert!(
+            r.contains(
+                ", voľné 1430 MiB; limit 762 MiB (5 % z 14,9 GiB), voľné aspoň 1525 MiB (10 %); zásahy"
+            ),
+            "{r}"
+        );
+        pl.skonci();
+        assert!(citaj_index(&dir, true).is_empty(), "na plný oddiel nič");
+        let _ = fs::remove_dir_all(&dir);
+        // 1. oddiel s tým istým zdrojom: veľkosť sa nepoužije, 1,5 GB voľných stačí (aspoň 32 MiB)
+        let dir = priecinok("h63-prvy");
+        let karta = KartaPlagatov { oddiel: |_| Some((16_000_000_000, 1_500_000_000)), ..karta_skusky(&dir) };
+        let (pl, riadky) = sluzba_s_kartou(&s, karta, limity_pre(false));
+        let (d, rx) = kanal();
+        pl.nastav("b", d, (0..4).map(|i| Ziadost { sirka: 20, ..z(i) }).collect());
+        prijmi(&rx, 4);
+        let r = cakaj_riadok(&riadky, "údržba karty");
+        assert!(r.contains("; limit 80 MiB (64 + 16 MiB), voľné aspoň 32 MiB; zásahy"), "{r}");
+        let od = Instant::now();
+        while citaj_index(&dir, false).len() < 4 {
+            assert!(od.elapsed() < Duration::from_secs(30), "zápis na 1. oddiel");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(riadky.lock().unwrap().iter().all(|r| !r.contains("len v RAM")));
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// H63: koše veku zásahov z karty, text do riadka údržby, zoznam zmazaných pre vek a počty v `STAV.TXT`.
+    #[test]
+    fn kose_veku_zasahov_a_zoznam_zmazanych() {
+        let d = |dni: u64, s: u64| Duration::from_secs(dni * 86_400 + s);
+        for (vek, kos) in [
+            (d(0, 0), 0),
+            (d(0, 3600), 0),
+            (d(1, 0), 0),
+            (d(1, 1), 1),
+            (d(7, 0), 1),
+            (d(7, 1), 2),
+            (d(30, 0), 2),
+            (d(45, 0), 3),
+            (d(60, 0), 3),
+            (d(61, 0), 4),
+            (d(120, 0), 4),
+            (d(120, 1), 5),
+            (d(400, 0), 5),
+        ] {
+            assert_eq!(kos_veku(vek), kos, "{vek:?}");
+        }
+        assert_eq!(
+            opis_zasahov(&[5, 4, 3, 2, 1, 0], 7),
+            "zásahy z karty podľa veku: ≤1 d 5, ≤7 d 4, ≤30 d 3, ≤60 d 2, ≤120 d 1; znova stiahnuté po zmazaní 7"
+        );
+        assert_eq!(
+            opis_zasahov(&[0, 0, 0, 0, 0, 2], 0),
+            "zásahy z karty podľa veku: ≤1 d 0, ≤7 d 0, ≤30 d 0, ≤60 d 0, ≤120 d 0, nad 120 d 2; znova stiahnuté \
+             po zmazaní 0"
+        );
+        // zásah: vek z času v indexe (pred obnovou); bez času zo siete a mimo indexu nič
+        let teraz = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let meno = |i: usize| format!("{i:024x}.jpg");
+        let mut k = StavKarty {
+            index: Some([(meno(1), (1, teraz - d(10, 0)))].into_iter().collect()),
+            ..Default::default()
+        };
+        zasah_z_karty(&mut k, &meno(1), Some(teraz));
+        zasah_z_karty(&mut k, &meno(1), None);
+        zasah_z_karty(&mut k, &meno(2), Some(teraz));
+        assert_eq!(k.vek_zasahov, [0, 0, 1, 0, 0, 0]);
+        // počty prežijú nový štart (STAV.TXT)
+        k.znova_stiahnute = 3;
+        let st = citaj_stav_z_textu(&text_stavu(&k, &HashMap::new()));
+        assert_eq!((st.vek_zasahov, st.znova_stiahnute), ([0, 0, 1, 0, 0, 0], 3));
+        // zoznam zmazaných: 30 dní, najviac NAJVIAC_ZMAZANYCH najnovších
+        let mut k = StavKarty::default();
+        pridaj_zmazane(&mut k, &[meno(1)], teraz - d(31, 0));
+        pridaj_zmazane(&mut k, &[meno(2)], teraz);
+        assert_eq!(k.zmazane_pre_vek.keys().collect::<Vec<_>>(), [&meno(2)], "starší ako 30 dní preč");
+        let vela: Vec<String> = (10..10 + NAJVIAC_ZMAZANYCH).map(meno).collect();
+        pridaj_zmazane(&mut k, &vela, teraz + d(0, 1));
+        assert_eq!(k.zmazane_pre_vek.len(), NAJVIAC_ZMAZANYCH);
+        assert!(!k.zmazane_pre_vek.contains_key(&meno(2)), "najstarší preč");
+        // súbor: len mená súborov – cudzie riadky (adresa) sa nenačítajú
+        let dir = priecinok("h63-zmazane");
+        let p = dir.join(SUBOR_ZMAZANYCH);
+        fs::write(&p, text_zmazanych(&k.zmazane_pre_vek) + "http://s/p1.png 1800000000\nzle\n").unwrap();
+        assert_eq!(citaj_zmazane(&p), k.zmazane_pre_vek);
+        assert!(je_subor_pamate(SUBOR_ZMAZANYCH) && !je_odtlacok(SUBOR_ZMAZANYCH));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `STAV.TXT` z textu (skúšky).
+    fn citaj_stav_z_textu(t: &str) -> StavSuboru {
+        let dir = priecinok("h63-stav");
+        fs::write(dir.join(SUBOR_STAVU), t).unwrap();
+        let st = citaj_stav(&dir.join(SUBOR_STAVU));
+        let _ = fs::remove_dir_all(&dir);
+        st
+    }
+
+    /// H63: služba – zásahy z karty podľa veku v riadku údržby (potom od nuly); plagát zmazaný pre vek a po novom
+    /// štarte znova stiahnutý sa započíta (zoznam zmazaných na karte).
+    #[test]
+    fn statistika_veku_a_znova_stiahnute_po_zmazani() {
+        let dir = priecinok("h63-vek");
+        let s = server(4, 0);
+        // na karte: p0 použitý pred 10 dňami, p1 pred 3 dňami, p2 pred 200 dňami (údržba ho zmaže)
+        for (i, dni) in [(0, 10), (1, 3), (2, 200)] {
+            let p = dir.join(odtlacok(&z(i).pamat()));
+            fs::write(&p, jpeg(30, 45, false)).unwrap();
+            let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(dni * 86_400)).unwrap();
+        }
+        let (pl, riadky) =
+            sluzba_s_kartou(&s, karta_skusky(&dir), limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG));
+        let (d, rx) = kanal();
+        pl.nastav("a", d, vec![z(0), z(1)]);
+        prijmi(&rx, 2);
+        let r = cakaj_riadok(&riadky, "údržba karty");
+        assert!(
+            r.contains("zmazané nepoužité 1")
+                && r.contains(
+                    "; zásahy z karty podľa veku: ≤1 d 0, ≤7 d 1, ≤30 d 1, ≤60 d 0, ≤120 d 0; znova stiahnuté po \
+                     zmazaní 0"
+                ),
+            "{r}"
+        );
+        assert!(s.ziadosti.lock().unwrap().is_empty(), "z karty");
+        pl.skonci();
+        let zmazane = fs::read_to_string(dir.join(SUBOR_ZMAZANYCH)).unwrap();
+        assert!(zmazane.contains(&odtlacok(&z(2).pamat())) && !zmazane.contains("http"), "{zmazane}");
+        // nový proces o 2 dni: p2 zo siete (znova po zmazaní), p0 z karty (použitý pred 2 dňami)
+        let karta = KartaPlagatov {
+            hodiny: || Some(SystemTime::now() + Duration::from_secs(2 * 86_400)),
+            ..karta_skusky(&dir)
+        };
+        let (pl, riadky) = sluzba_s_kartou(&s, karta, limity_skusky(NAJVIAC_KARTA, NAJVIAC_KARTA_LOG));
+        let (d, rx) = kanal();
+        pl.nastav("a", d, vec![z(2), z(0)]);
+        prijmi(&rx, 2);
+        let r = cakaj_riadok(&riadky, "údržba karty");
+        assert!(
+            r.contains(
+                "; zásahy z karty podľa veku: ≤1 d 0, ≤7 d 1, ≤30 d 0, ≤60 d 0, ≤120 d 0; znova stiahnuté po \
+                 zmazaní 1"
+            ),
+            "{r}"
+        );
+        assert_eq!(s.ziadosti.lock().unwrap().len(), 1, "len p2");
         pl.skonci();
         let _ = fs::remove_dir_all(&dir);
     }

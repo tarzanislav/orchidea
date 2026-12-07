@@ -1113,9 +1113,16 @@ pub fn cakaj_na_viac(fds: &[(c_int, i16)], ms: u64) -> io::Result<Vec<i16>> {
 }
 
 /// Hybrid (R415): voľné miesto pre bežného používateľa na súborovom systéme s cestou `cesta` (bajty) – `statvfs(3)`.
-/// Hybrid je len na 64-bitových krabičkách; tam majú glibc aj musl prvých päť polí `struct statvfs` po 8 B
-/// (f_bsize, f_frsize, f_blocks, f_bfree, f_bavail). Na 32-bitových systémoch `Unsupported`.
+/// Hybrid je len na 64-bitových krabičkách; na 32-bitových systémoch `Unsupported` ([`velkost_a_volne`]).
 pub fn volne_bajty(cesta: &str) -> io::Result<u64> {
+    velkost_a_volne(cesta).map(|(_, volne)| volne)
+}
+
+/// H63: veľkosť súborového systému s cestou `cesta` a voľné miesto pre bežného používateľa (bajty) – jedno volanie
+/// `statvfs(3)`: (`f_frsize × f_blocks`, `f_frsize × f_bavail`). Na 64-bitových systémoch majú glibc aj musl prvých
+/// päť polí `struct statvfs` po 8 B (f_bsize, f_frsize, f_blocks, f_bfree, f_bavail). Na 32-bitových systémoch
+/// `Unsupported`.
+pub fn velkost_a_volne(cesta: &str) -> io::Result<(u64, u64)> {
     #[cfg(target_pointer_width = "64")]
     {
         unsafe extern "C" {
@@ -1128,14 +1135,14 @@ pub fn volne_bajty(cesta: &str) -> io::Result<u64> {
         if unsafe { statvfs(c.as_ptr(), b.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(b[1].saturating_mul(b[4]))
+        Ok((b[1].saturating_mul(b[2]), b[1].saturating_mul(b[4])))
     }
     #[cfg(not(target_pointer_width = "64"))]
     {
         let _ = cesta;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "voľné miesto zisťuje hybrid len na 64-bitových systémoch",
+            "veľkosť a voľné miesto oddielu zisťuje KLÍČ len na 64-bitových systémoch",
         ))
     }
 }
@@ -1332,5 +1339,19 @@ mod skusky {
         let mut d = DavkaVstupu::default();
         d.pridaj(&udalost(1000, 0, 0, 0), teraz);
         assert_eq!(d, DavkaVstupu::default());
+    }
+
+    /// H63: veľkosť a voľné miesto súborového systému jedným `statvfs` (na 32-bitových systémoch `Unsupported`).
+    #[test]
+    fn velkost_a_volne_miesto_oddielu() {
+        let r = velkost_a_volne("/");
+        if cfg!(target_pointer_width = "64") {
+            let (velkost, volne) = r.unwrap();
+            assert!(velkost > 0 && volne <= velkost, "{velkost} {volne}");
+            assert!(volne_bajty("/").unwrap().abs_diff(volne) < 1 << 30, "to isté voľné miesto");
+            assert_eq!(velkost_a_volne("/neexistuje-h63").unwrap_err().kind(), io::ErrorKind::NotFound);
+        } else {
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        }
     }
 }
