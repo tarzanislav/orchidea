@@ -10,8 +10,9 @@ authors.workspace = true
 
 [package.metadata.orchidea]
 vrstva = 2
-# Výnimka R214: HEVC je patentovaný formát. Modul je oddelený od jadra aj ostatných schopností, nič od neho nezávisí
-# a pred zverejnením pre iných ľudí ho vlastník ešte raz posúdi (ORCHIDEA/hevc-na-rpi.md, časť 6).
+# Výnimka R214: HEVC je patentovaný formát. Modul je oddelený od jadra aj ostatných schopností; závisí od neho len
+# prehrávač KLÍČA (softvérové HEVC na 64-bitovom Linuxe, `sklenik/klic/src/prehravac_sw.rs`). Pred zverejnením pre
+# iných ľudí ho vlastník ešte raz posúdi (ORCHIDEA/hevc-na-rpi.md, časť 6).
 vynimka = "R214"
 
 [dependencies]

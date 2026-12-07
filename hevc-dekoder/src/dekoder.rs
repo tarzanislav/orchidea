@@ -120,6 +120,8 @@ pub struct Dekoder {
     id_paketu: Option<u64>,
     /// nedekódovať obrazy, na ktoré sa nič neodkazuje ([`Dekoder::preskakuj_nereferencne`])
     preskakovat_nereferencne: bool,
+    /// dekódovať len obrazy IRAP a každý hneď vydať ([`Dekoder::len_irap`])
+    len_irap: bool,
     vystup: Vec<Arc<DekodovanyObraz>>,
     geometria: Option<(Pps, Sps, Arc<Geometria>)>,
     faktory: Option<(Pps, Sps, Arc<FaktorySkalovania>)>,
@@ -133,7 +135,7 @@ pub struct Dekoder {
     hlbky: (u32, u32),
     /// overovať odtlačky MD5 zo SEI (skúšky); pri prehrávaní sa vypne a ušetrí sa práca
     pub overovat_odtlacky: bool,
-    /// výsledky overenia – úplné po [`Dekoder::koniec`]
+    /// výsledky overenia – úplné po [`Dekoder::koniec`]; priebežne [`Dekoder::statistika_teraz`]
     pub statistika: Statistika,
 }
 
@@ -216,6 +218,7 @@ impl Dekoder {
             cakat_na_irap: false,
             id_paketu: None,
             preskakovat_nereferencne: false,
+            len_irap: false,
             vystup: Vec::new(),
             geometria: None,
             faktory: None,
@@ -244,6 +247,23 @@ impl Dekoder {
     /// Dá sa zapnúť a vypnúť kedykoľvek (platí od ďalšieho obrazu).
     pub fn preskakuj_nereferencne(&mut self, ano: bool) {
         self.preskakovat_nereferencne = ano;
+    }
+
+    /// Najvyšší stupeň chladu: dekódujú sa **len obrazy IRAP** (IDR, CRA, BLA) a každý sa vydá hneď, ako príde
+    /// začiatok ďalšieho obrazu (koniec toku podľa 7.4.3.6 – ďalší IRAP začína s NoRaslOutputFlag = 1). Ostatné
+    /// obrazy sa zahodia už po hlavičke NAL. Po vypnutí sa ďalšie obrazy preskakujú až po nasledujúci IRAP (ich
+    /// referencie sa nedekódovali). Zapnúť a vypnúť kedykoľvek.
+    pub fn len_irap(&mut self, ano: bool) {
+        if self.len_irap && !ano {
+            self.cakat_na_irap = true;
+        }
+        self.len_irap = ano;
+    }
+
+    /// Kópia štatistiky aj počas dekódovania (chyby, preskočené obrazy, odtlačky dokončených obrazov) – úplná je
+    /// až po [`Dekoder::koniec`].
+    pub fn statistika_teraz(&self) -> Statistika {
+        zamkni(&self.spolocne.statistika).clone()
     }
 
     /// Preskakovať obrazy pred prvým IRAP (predvolene len [`Dekoder::na_prehravanie`]).
@@ -379,6 +399,16 @@ impl Dekoder {
         let prvy = data.first().is_some_and(|b| b & 0x80 != 0);
         if prvy {
             self.dokonci_obraz();
+            // režim len IRAP: predošlý obraz sa vydá hneď (koniec toku), ostatné ako IRAP sa zahodia
+            if self.len_irap {
+                let u = self.sprava.koniec_toku();
+                self.udalosti(&u, (0, 0));
+                if !h.je_irap() {
+                    self.preskakuje = true;
+                    zamkni(&self.spolocne.statistika).preskocene_len_irap += 1;
+                    return Ok(());
+                }
+            }
             // vstup do toku: obraz pred prvým IRAP nemá referencie – preskočiť celý (aj jeho ďalšie segmenty)
             if self.cakat_na_irap {
                 if !h.je_irap() {
@@ -405,7 +435,7 @@ impl Dekoder {
                 && u32::from(h.casova_vrstva) == sps.max_podvrstiev_minus1
             {
                 self.preskakuje = true;
-                zamkni(&self.spolocne.statistika).preskocene += 1;
+                zamkni(&self.spolocne.statistika).preskocene_nereferencne += 1;
                 return Ok(());
             }
             let z = self.sprava.zacni_obraz(&rez, &sps)?;
@@ -841,8 +871,9 @@ impl DekodovanyObraz {
     }
 
     /// Zapíše orezaný obraz (okno SPS) ako **NV12** (8 bitov: rovina Y, potom Cb a Cr striedavo) priamo do pamäte
-    /// cieľa s krokmi `krok_y` a `krok_uv` (napr. buffer roviny videa) – bez medzikópie. Vyššie hĺbky sa znížia na
-    /// 8 bitov so zaokrúhlením ([`TypVzorky::do_8_bitov`]). Počká na nehotové riadky. Chyba (nič sa nezapíše):
+    /// cieľa s krokmi `krok_y` a `krok_uv` (napr. buffer roviny videa) – bez medzikópie. 10 bitov sa zníži na 8
+    /// s usporiadaným rozptylom 2 × 2 podľa polohy vzorky v obraze ([`TypVzorky::do_8_bitov_rozptyl`]), iné vyššie
+    /// hĺbky so zaokrúhlením. Počká na nehotové riadky. Chyba (nič sa nezapíše):
     /// farba nie je 4:2:0, krok je menší ako šírka alebo pamäť je krátka.
     pub fn zapis_nv12(
         &self,
@@ -871,12 +902,12 @@ impl DekodovanyObraz {
         }
         let (hj, hf) = (self.obraz.bitova_hlbka, self.obraz.bitova_hlbka_farby);
         for j in 0..v {
-            Vzorka::do_8_bitov(&jas.riadok(h + j)[l..l + w], hj, &mut y[j * krok_y..][..w]);
+            Vzorka::do_8_bitov_rozptyl(&jas.riadok(h + j)[l..l + w], hj, &mut y[j * krok_y..][..w], l, h + j);
         }
         let (lc, hc) = (l / 2, h / 2);
         for j in 0..vc {
             let (b, r) = (&cb.riadok(hc + j)[lc..lc + wc], &cr.riadok(hc + j)[lc..lc + wc]);
-            Vzorka::do_8_bitov_striedavo(b, r, hf, &mut uv[j * krok_uv..][..2 * wc]);
+            Vzorka::do_8_bitov_striedavo_rozptyl(b, r, hf, &mut uv[j * krok_uv..][..2 * wc], lc, hc + j);
         }
         Ok(())
     }
@@ -914,6 +945,55 @@ mod testy {
         0xC7, 0x6C, 0x76, 0x40, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xD4, 0x30, 0xA4, 0xF2, 0x0B, 0x14, 0x19,
         0xC0, 0xF6, 0xF0,
     ];
+
+    /// Režim len IRAP: IDR a CRA sa dekódujú, každý sa vydá hneď pri začiatku ďalšieho obrazu (bez `koniec`),
+    /// RASL a TRAIL sa zahodia; priebežná štatistika ich počíta. To isté cez verejný dekodér (prepínač hĺbky).
+    #[test]
+    fn len_irap_vydava_hned() {
+        let mut d = Dekoder::novy();
+        d.len_irap(true);
+        let mut poc = Vec::new();
+        for j in orchidea_hevc::jednotky_annex_b(&TOK_EOB) {
+            poc.extend(d.nal(j).iter().map(|o| o.poc));
+        }
+        assert_eq!(poc, vec![0, 8], "IRAP sa vydá hneď pri začiatku ďalšieho obrazu");
+        let s = d.statistika_teraz();
+        assert_eq!((s.preskocene_len_irap, s.obrazov), (2, 2), "{s:?}");
+        assert!(d.koniec().is_empty());
+        assert!(d.statistika.chyby.is_empty(), "{:?}", d.statistika.chyby);
+
+        let mut v = crate::Dekoder::novy();
+        v.len_irap(true);
+        let mut poc = Vec::new();
+        for j in orchidea_hevc::jednotky_annex_b(&TOK_EOB) {
+            poc.extend(v.nal(j).iter().map(|o| o.poc()));
+        }
+        assert_eq!(poc, vec![0, 8]);
+        assert_eq!(v.statistika_teraz().preskocene_len_irap, 2);
+        assert!(v.koniec().is_empty());
+        assert_eq!(v.statistika.preskocene_len_irap, 2);
+    }
+
+    /// Po vypnutí režimu len IRAP sa obrazy preskakujú až po ďalší IRAP (ich referencie sa nedekódovali).
+    #[test]
+    fn len_irap_vypnutie_caka_na_irap() {
+        let mut d = Dekoder::novy();
+        d.len_irap(true);
+        let j = orchidea_hevc::jednotky_annex_b(&TOK_EOB);
+        let mut poc = Vec::new();
+        // parametre, IDR a EOB v režime len IRAP, potom vypnúť: CRA sa dekóduje, RASL nie (nový tok), TRAIL áno
+        let po_eob = j.iter().position(|n| (n[0] >> 1) & 0x3f == 37).expect("EOB") + 1;
+        for n in &j[..po_eob] {
+            poc.extend(d.nal(n).iter().map(|o| o.poc));
+        }
+        d.len_irap(false);
+        for n in &j[po_eob..] {
+            poc.extend(d.nal(n).iter().map(|o| o.poc));
+        }
+        poc.extend(d.koniec().iter().map(|o| o.poc));
+        assert!(d.statistika.chyby.is_empty(), "{:?}", d.statistika.chyby);
+        assert_eq!(poc, vec![0, 8, 12]);
+    }
 
     #[test]
     fn koniec_toku_a_novy_tok_s_cra() {
