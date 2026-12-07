@@ -172,6 +172,13 @@ mod prehravac_sw;
 // D (I2): režim `klic --prehraj --prud` – živá stanica IPTV, úloha len zo štandardného vstupu, prepnutie stanice
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prehravac_prud;
+// H74 (A, 7. 12. 2026): brána pred hardvérovým dekodérom (štart, posun, nespojitosť až od bodu prístupu so sadami
+// parametrov) a strážca obrazu (3 s bez snímky → reštart dekodéra)
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod brana_dekodera;
+// H74: pretáčanie klávesmi – stlačenia sa zbierajú, posun raz po krátkom pokoji
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod pretacanie;
 // A8: domovská obrazovka TV (Domov) s ovládačom – samostatný proces `klic --tv`
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tv_obrazovka;

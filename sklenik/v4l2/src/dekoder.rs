@@ -286,6 +286,9 @@ pub struct SnimkyDekodera {
     /// H47: buffer snímky je v dekodéri (zaradený `QBUF`, ešte nevybraný `DQBUF`) – druhé zaradenie toho istého
     /// buffra jadro odmietne `EINVAL` („buffer not in dequeued state“, videobuf2).
     vo_fronte: Vec<bool>,
+    /// H74: snímku drží volajúci (vybraná `DQBUF` ako `Snimka`, ešte nevrátená) – pri zastavenej fronte snímok
+    /// (`zastav_snimky`) sa podľa toho určí, ktoré buffre `obnov_snimky` zaradí.
+    u_volajuceho: Vec<bool>,
     /// Najmenej buffrov snímok podľa dekodéra (V4L2_CID_MIN_BUFFERS_FOR_CAPTURE).
     pub min_buffrov: u32,
 }
@@ -333,6 +336,8 @@ pub struct PrudDekodera {
     prud_vstupu: bool,
     vstup_od: Option<Instant>,
     snimky: Option<SnimkyDekodera>,
+    /// H74: fronta snímok (CAPTURE) je zastavená po posune (`zastav_snimky`), kým ju `obnov_snimky` nespustí.
+    snimky_stoja: bool,
     zastaveny: bool,
     /// Dekodér neohlásil zmenu zdroja do 1 s – snímky pripravené aj tak (R246).
     pub bez_udalosti: bool,
@@ -372,6 +377,7 @@ impl PrudDekodera {
             prud_vstupu: false,
             vstup_od: None,
             snimky: None,
+            snimky_stoja: false,
             zastaveny: false,
             bez_udalosti: false,
             zmien: 0,
@@ -418,7 +424,7 @@ impl PrudDekodera {
         if self.zastaveny {
             return true;
         }
-        if !self.prud_vstupu || self.snimky.is_none() {
+        if !self.prud_vstupu || self.snimky.is_none() || self.snimky_stoja {
             return false;
         }
         let mut p = PrikazDekodera { prikaz: PRIKAZ_STOP, ..Default::default() };
@@ -469,7 +475,8 @@ impl PrudDekodera {
                 self.volne.push(i);
             }
         }
-        if let Some(s) = self.snimky.as_mut() {
+        // H74: zastavená fronta snímok (po posune) – `DQBUF` by jadro odmietlo („streaming off“)
+        if let Some(s) = self.snimky.as_mut().filter(|_| !self.snimky_stoja) {
             while let Some((i, priznaky, pouzite, cas)) =
                 vyber(fd, VYSTUP, s.rovin).map_err(|e| s_volanim(format_args!("VIDIOC_DQBUF CAPTURE"), e))?
             {
@@ -478,6 +485,9 @@ impl PrudDekodera {
                 }
                 let posledny = priznaky & BUF_POSLEDNY != 0;
                 if pouzite[0] > 0 && priznaky & BUF_CHYBA == 0 {
+                    if let Some(u) = s.u_volajuceho.get_mut(i as usize) {
+                        *u = true;
+                    }
                     v.push(UdalostDekodera::Snimka { index: i, id: cas.max(0) as u64 });
                 } else if !posledny {
                     let d = s.dlzky.get(i as usize).ok_or_else(|| {
@@ -556,7 +566,9 @@ impl PrudDekodera {
                 .map_err(|e| s_volanim(format_args!("VIDIOC_QBUF CAPTURE index={i} (príprava)"), e))?;
         }
         prud(fd, VYSTUP, true).map_err(|e| s_volanim(format_args!("VIDIOC_STREAMON CAPTURE"), e))?;
+        self.snimky_stoja = false;
         let vo_fronte = vec![true; dlzky.len()];
+        let u_volajuceho = vec![false; dlzky.len()];
         self.snimky = Some(SnimkyDekodera {
             sirka: f.mp.sirka,
             vyska: f.mp.vyska,
@@ -566,6 +578,7 @@ impl PrudDekodera {
             dlzky,
             dmabuf,
             vo_fronte,
+            u_volajuceho,
             min_buffrov,
         });
         Ok(())
@@ -603,14 +616,65 @@ impl PrudDekodera {
         Ok(())
     }
 
+    /// H74: zastaví frontu snímok (`VIDIOC_STREAMOFF` CAPTURE) po posune – videobuf2 vráti všetky buffre
+    /// a zahodí hotové, ešte nevybrané snímky spred posunu (dev-decoder.rst, „Seek“: na okamžitý posun treba
+    /// zastaviť aj CAPTURE). Snímky, ktoré drží volajúci (obrazovka), ostávajú jeho; `vrat` ich počas zastavenia
+    /// len označí za voľné. Spustí ju znova [`PrudDekodera::obnov_snimky`].
+    pub fn zastav_snimky(&mut self) -> io::Result<()> {
+        let fd = self.fd();
+        let Some(s) = self.snimky.as_mut() else { return Ok(()) };
+        if self.snimky_stoja {
+            return Ok(());
+        }
+        prud(fd, VYSTUP, false).map_err(|e| s_volanim(format_args!("VIDIOC_STREAMOFF CAPTURE"), e))?;
+        self.snimky_stoja = true;
+        s.vo_fronte.iter_mut().for_each(|q| *q = false);
+        Ok(())
+    }
+
+    /// H74: zaradí **všetky voľné** buffre snímok v poradí indexov (tie, ktoré volajúci nedrží) a spustí frontu
+    /// (`VIDIOC_STREAMON` CAPTURE) – pri meson-vdec musí byť vo fronte každý buffer v poradí indexov skôr, ako
+    /// dekodér dostane prvý paket ([`crate::snimky_v_poradi_indexov`]). Vráti počet zaradených.
+    pub fn obnov_snimky(&mut self) -> io::Result<usize> {
+        let fd = self.fd();
+        let Some(s) = self.snimky.as_mut() else { return Ok(0) };
+        if !self.snimky_stoja {
+            return Ok(0);
+        }
+        let mut n = 0;
+        for i in 0..s.dlzky.len() {
+            if s.u_volajuceho[i] || s.vo_fronte[i] {
+                continue;
+            }
+            zarad_dlzky(fd, VYSTUP, i as u32, &s.dlzky[i], &[], 0)
+                .map_err(|e| s_volanim(format_args!("VIDIOC_QBUF CAPTURE index={i} (po posune)"), e))?;
+            s.vo_fronte[i] = true;
+            n += 1;
+        }
+        prud(fd, VYSTUP, true)
+            .map_err(|e| s_volanim(format_args!("VIDIOC_STREAMON CAPTURE (po posune)"), e))?;
+        self.snimky_stoja = false;
+        Ok(n)
+    }
+
+    /// H74: fronta snímok stojí (po `zastav_snimky`, pred `obnov_snimky`).
+    pub fn snimky_stoja(&self) -> bool {
+        self.snimky_stoja
+    }
+
     /// Vráti snímku `index` dekodéru (po zobrazení alebo vynechaní). H47: snímku, ktorá už v dekodéri je (druhé
     /// vrátenie), preskočí a započíta do `dvojitych_vrateni` – jadro by ju odmietlo `EINVAL` a film by skončil.
+    /// H74: pri zastavenej fronte snímok ju len označí za voľnú – zaradí ju `obnov_snimky` (v poradí indexov).
     pub fn vrat(&mut self, index: u32) -> io::Result<()> {
         let fd = self.fd();
         let Some(s) = self.snimky.as_mut() else { return Ok(()) };
         let Some(d) = s.dlzky.get(index as usize) else { return Ok(()) };
         if s.vo_fronte[index as usize] {
             self.dvojitych_vrateni += 1;
+            return Ok(());
+        }
+        s.u_volajuceho[index as usize] = false;
+        if self.snimky_stoja {
             return Ok(());
         }
         zarad_dlzky(fd, VYSTUP, index, d, &[], 0)
@@ -626,10 +690,11 @@ impl PrudDekodera {
             .as_ref()
             .map_or((0, 0), |s| (s.vo_fronte.iter().filter(|&&q| q).count(), s.vo_fronte.len()));
         format!(
-            "tok={} volnych_vstupov={}/{} snimok_v_dekoderi={v}/{n} zastaveny={} dvojitych_vrateni={}",
+            "tok={} volnych_vstupov={}/{} snimok_v_dekoderi={v}/{n} snimky={} zastaveny={} dvojitych_vrateni={}",
             if self.prud_vstupu { "bezi" } else { "stoji" },
             self.volne.len(),
             self.vstupy.len(),
+            if self.snimky_stoja { "stoja" } else { "bezia" },
             if self.zastaveny { "ano" } else { "nie" },
             self.dvojitych_vrateni
         )

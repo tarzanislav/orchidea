@@ -906,6 +906,8 @@ fn slucka<O: ObrazovkaSw>(
     let mut cakajuci: Option<(Vec<u8>, usize)> = None;
     let mut posledne_meranie = Instant::now();
     let mut pauza_bez_zvuku: Option<i64> = None;
+    // H74: pretáčanie – stlačenia sa zbierajú, posun ide raz po krátkom pokoji
+    let mut pret = crate::pretacanie::Pretacanie::default();
     // chladný systém
     let mut chlad = Chlad::novy(profil_dosky());
     let mut uroven = Uroven::Plna;
@@ -931,7 +933,10 @@ fn slucka<O: ObrazovkaSw>(
             return Ok(());
         }
         kolo(p, u64::from(v.posunov), obrazovka.kms());
-        // 0. príkazy ovládača (A8) – ako pri hardvérovom dekodéri
+        // 0. príkazy ovládača (A8) – ako pri hardvérovom dekodéri; H74: pretáčanie cez `pret` (stlačenia sa
+        // zbierajú od poslednej známej polohy, posun raz po pokoji)
+        pret.poloha(p.stav(sys::monotonny_ns()).cas_ns);
+        let mut posun_na: Option<i64> = None;
         while let Some(pr) = prikazy() {
             let t = sys::monotonny_ns();
             let st = p.stav(t);
@@ -940,7 +945,7 @@ fn slucka<O: ObrazovkaSw>(
                 Prikaz::PauzaAleboPokracuj => Prikaz::Pauza,
                 x => x,
             };
-            let posun_na = match pr {
+            match pr {
                 Prikaz::Stop => return Ok(()),
                 Prikaz::Pauza if !st.pauza => {
                     p.pauza(t);
@@ -950,42 +955,50 @@ fn slucka<O: ObrazovkaSw>(
                     {
                         pauza_bez_zvuku = st.cas_ns;
                     }
-                    None
                 }
                 Prikaz::Pokracuj if st.pauza => {
                     p.pokracuj(t);
                     match pauza_bez_zvuku.take() {
-                        Some(c) => Some(c),
+                        Some(c) => {
+                            pret.zrus();
+                            posun_na = Some(c);
+                        }
                         None => {
                             if let Some(z) = zvuk.as_mut() {
                                 z.pauza(false);
                             }
-                            None
                         }
                     }
                 }
-                Prikaz::Posun(o) => st.cas_ns.map(|c| (c + o).max(0)),
-                _ => None,
-            };
-            if let Some(ciel_ns) = posun_na {
-                let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
-                v.posunov += 1;
-                for id in r.uvolni {
-                    if let Some(s) = drzane.remove(&id) {
-                        vrat(d, s.snimka, velkost)?;
-                    }
+                Prikaz::Posun(o) => {
+                    pret.stlacenie(o, Instant::now(), p.info().trvanie_ns);
                 }
-                d.reset()?;
-                // vynechané snímky okolo posunu nie sú nestíhanie dekodéra
-                okno.0 = Instant::now();
-                okno.1 = p.stav(t).synchronizacia.vynechanych;
-                if let Some(z) = zvuk.as_mut() {
-                    z.zahod();
-                }
-                cakajuci = None;
-                koniec_toku = false;
-                koniec_dekodera = false;
+                _ => {}
             }
+        }
+        if posun_na.is_none() {
+            posun_na = pret.hotovy(Instant::now()).map(|(c, _)| c);
+        }
+        if let Some(ciel_ns) = posun_na {
+            let t = sys::monotonny_ns();
+            let r = p.posun(ciel_ns, Posun::Presny).map_err(|e| format!("posun: {e}"))?;
+            v.posunov += 1;
+            pret.posunute(ciel_ns);
+            for id in r.uvolni {
+                if let Some(s) = drzane.remove(&id) {
+                    vrat(d, s.snimka, velkost)?;
+                }
+            }
+            d.reset()?;
+            // vynechané snímky okolo posunu nie sú nestíhanie dekodéra
+            okno.0 = Instant::now();
+            okno.1 = p.stav(t).synchronizacia.vynechanych;
+            if let Some(z) = zvuk.as_mut() {
+                z.zahod();
+            }
+            cakajuci = None;
+            koniec_toku = false;
+            koniec_dekodera = false;
         }
         // 1. pakety do vlákna dekodéra (najviac PAKETOV_V_RADE nespracovaných)
         while !koniec_toku && d.miesto() {

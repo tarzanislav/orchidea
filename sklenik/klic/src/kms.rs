@@ -672,6 +672,10 @@ pub struct Kms {
     /// A6: prvá snímka videa už je na rovine (ďalšie menia len snímku).
     #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     video_zapnute: bool,
+    /// H74: rovina videa je dočasne vypnutá (posun pri meson-vdec – `docasne_vypni_video`); ďalšia snímka ju zapne
+    /// celú (CRTC, zdroj, cieľ) bez zmeny hlavnej roviny (OSD na nej ostáva).
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+    video_docasne_vypnute: bool,
     /// A20: prekryvné roviny s ARGB8888 (okrem roviny videa) – kandidáti pre OSD nad videom.
     #[allow(dead_code)]
     osd_kandidati: Vec<u32>,
@@ -844,6 +848,7 @@ impl Kms {
                 ids_videa: None,
                 priehladny: None,
                 video_zapnute: false,
+                video_docasne_vypnute: false,
                 osd_kandidati: Vec::new(),
                 osd: None,
                 posledne: None,
@@ -1582,6 +1587,7 @@ impl Kms {
         let k =
             Kreslenie { sirka: (r.sirka as u32).div_ceil(4), vyska: (r.vyska as u32).div_ceil(4), bitov: 16 };
         self.video_zapnute = false;
+        self.video_docasne_vypnute = false;
         self.nastav(rezim, k)
     }
 
@@ -1608,6 +1614,12 @@ impl Kms {
             (v.dst[2], ciel.2 as u64),
             (v.dst[3], ciel.3 as u64),
         ];
+        if self.video_zapnute && self.video_docasne_vypnute {
+            // H74: po dočasnom vypnutí celá rovina videa znova (hlavná rovina – OSD – sa nemení)
+            self.uplatni_s(&[(video, rovina_videa)], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT)?;
+            self.video_docasne_vypnute = false;
+            return Ok(());
+        }
         if self.video_zapnute {
             return self.uplatni_s(&[(video, vec![(v.fb_id, fb as u64)])], ATOMIC_NONBLOCK | PAGE_FLIP_EVENT);
         }
@@ -1792,7 +1804,22 @@ impl Kms {
     pub fn vypni_video(&mut self) -> io::Result<()> {
         let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
         self.video_zapnute = false;
+        self.video_docasne_vypnute = false;
         self.uplatni_s(&[(video, vec![(v.fb_id, 0), (v.crtc_id, 0)])], 0)
+    }
+
+    /// H74: dočasne vypne len rovinu videa (posun pri meson-vdec: všetky snímky musia späť do dekodéra) – čaká,
+    /// kým jadro nastavenie uplatní (bez `ATOMIC_NONBLOCK`; prípadné prebiehajúce prepnutie sa dokončí skôr), takže
+    /// po návrate obvod obrazu žiadnu snímku dekodéra nečíta. Hlavná rovina (OSD nad videom) ostáva; ďalšia
+    /// `zobraz_snimku` zapne rovinu videa celú.
+    pub fn docasne_vypni_video(&mut self) -> io::Result<()> {
+        let (Some(v), Some(video)) = (self.ids_videa, self.video) else { return Ok(()) };
+        if !self.video_zapnute || self.video_docasne_vypnute {
+            return Ok(());
+        }
+        self.uplatni_s(&[(video, vec![(v.fb_id, 0), (v.crtc_id, 0)])], 0)?;
+        self.video_docasne_vypnute = true;
+        Ok(())
     }
 
     /// Požiada o udalosť pri najbližšom obnovení displeja (keď sa snímka nemení, iné hodiny prehrávanie nemá).
