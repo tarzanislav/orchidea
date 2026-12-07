@@ -571,6 +571,15 @@ const KATALOG: &[(&str, &str, &str, &str)] = &[
     ("nastavenia.format", "Formát", "Formát", "Format"),
     ("nastavenia.rezim", "Rozlišení", "Rozlíšenie", "Resolution"),
     ("nastavenia.odporucany", "doporučené", "odporúčané", "recommended"),
+    // H49: ostrosť rozhrania pri 4K
+    (
+        "nastavenia.ostrost_4k",
+        "Ostrost rozhraní při 4K",
+        "Ostrosť rozhrania pri 4K",
+        "Interface sharpness at 4K",
+    ),
+    ("nastavenia.ostrost.usporna", "Úsporná (1080p)", "Úsporná (1080p)", "Economy (1080p)"),
+    ("nastavenia.ostrost.ostra", "Ostrá (4K)", "Ostrá (4K)", "Sharp (4K)"),
     ("nastavenia.velkost_pisma", "Velikost písma", "Veľkosť písma", "Text size"),
     ("nastavenia.pismo.mensie", "Menší", "Menšie", "Smaller"),
     ("nastavenia.pismo.bezne", "Běžné", "Bežné", "Normal"),

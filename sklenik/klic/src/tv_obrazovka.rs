@@ -29,6 +29,9 @@
 //!   Domov → Systém → Nastavenia; jazyk, kalendár mien a veľkosť písma platia hneď, výstup zvuku pri ďalšom
 //!   prehrávaní, rozlíšenie sa nastaví hneď a na kartu (`DOMOV/nastavenia`) sa uloží až po potvrdení – bez neho sa
 //!   o 15 s vráti pôvodné. Teplota a sieť sa obnovujú len pri otvorených Nastaveniach (raz za 3 s).
+//!   H49 (vlastník 6. 12. 16:47): na doske so 4K (`nastavenia_tv::doska_4k`) aj režimy 3840 × 2160 zo zoznamu
+//!   konektora a voľba **Ostrosť rozhrania pri 4K** – Úsporná (rozhranie 1920 × 1080 zväčšené rovinou KMS, ak to
+//!   ovládač dovolí, inak natívne) alebo Ostrá (natívne 3840 × 2160, mierka 2); platí hneď (nová snímka KMS).
 //! - **Doplnky LÝRY** (H31, 6. 12. 2026 – `doplnky_tv.rs`): Nastavenia → Doplnky LÝRY → obrazovky C (prehľad
 //!   katalógov, správa doplnkov, zoznam prúdov); sieť a karta (`DOPLNKY/`) vo vlákne `doplnky`, prúd hrá prehrávač
 //!   S3 s úlohou bez servera. Adresy doplnkov ani prúdov nejdú do záznamu.
@@ -43,14 +46,16 @@
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
 use crate::chlad::StavObrazu;
-use crate::kms::{Kms, Kreslenie};
+use crate::kms::Kms;
 use crate::nastavenia_tv as nt;
 use crate::ovladac::{self, Tlacidlo};
 use crate::pocasie_domova::{self as pd, PrikazPocasia, VolbaPocasia};
 use crate::sys;
 use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
-use orchidea_tv::nastavenia::{NastaveniaSystemu, PrikazSystemu, UdajeSystemu, UdalostSystemu};
+use orchidea_tv::nastavenia::{
+    NastaveniaSystemu, OstrostRozhrania, PrikazSystemu, UdajeSystemu, UdalostSystemu,
+};
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
 use orchidea_vzhlad::ikony_aplikacii::Aplikacia;
@@ -374,6 +379,19 @@ static KALENDAR_MIEN: Mutex<Option<KalendarMien>> = Mutex::new(None);
 /// ponúka (aj po filme); inak režim Domova (`kms::vyber_rezim_domov`).
 static REZIM_TV: Mutex<Option<nt::UlozenyRezim>> = Mutex::new(None);
 
+/// H49: ostrosť rozhrania pri 4K z Nastavení (uložená na karte) – [`Obrazovka`] podľa nej kreslí rozhranie v 4K
+/// režime v 1080p so zväčšením rovinou (Úsporná, predvolené) alebo natívne (Ostrá).
+static OSTROST_TV: Mutex<OstrostRozhrania> = Mutex::new(OstrostRozhrania::Usporna);
+
+fn ostrost_tv() -> OstrostRozhrania {
+    *OSTROST_TV.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// H49: zvládne táto doska 4K (`/proc/device-tree/compatible`)?
+fn doska_4k() -> bool {
+    nt::doska_4k(&std::fs::read("/proc/device-tree/compatible").unwrap_or_default())
+}
+
 /// H26: prostredie pre proces prehrávača spustený z Domova – jazyk OSD a karta zvuku z Nastavení.
 static PROSTREDIE_PREHRAVACA: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
 
@@ -428,6 +446,8 @@ fn udaje(pocasie: PocasieDomova) -> UdajeDomova {
 struct Obrazovka {
     kms: Kms,
     mierka: f32,
+    /// H49: doska zvládne 4K – režimy 3840 × 2160 na výber
+    doska_4k: bool,
     /// H26: režimy televízora, nastavený režim (poradie v `rezimy`) a EDID (stupnica písma, meno televízora)
     rezimy: Vec<crate::kms::Rezim>,
     rezim: usize,
@@ -520,9 +540,42 @@ impl Drop for ZivaObrazovka {
 /// Plocha obrazovky TV v bodoch (obrazovky C kreslia 1920 × 1080 v mierke režimu).
 const PLOCHA: (f32, f32) = (1920.0, 1080.0);
 
-/// Domov v plnom rozlíšení režimu (text a ikony ostré), 32 bitov.
-fn kreslenie_domova(r: &crate::kms::Rezim) -> Kreslenie {
-    Kreslenie { sirka: r.sirka as u32, vyska: r.vyska as u32, bitov: 32 }
+/// H49: nastaví režim `ri` s rozhraním podľa ostrosti (Domov v plnom rozlíšení do Full HD, pri 4K podľa voľby) –
+/// keď ovládač zväčšenie roviny nedovolí (skúška nanečisto zlyhá), natívne 4K v mierke 2. Vráti nastavené rozhranie.
+fn nastav_s_rozhranim(
+    kms: &mut Kms,
+    ri: usize,
+    r: &crate::kms::Rezim,
+    ostrost: OstrostRozhrania,
+) -> std::io::Result<nt::Rozhranie> {
+    let mut chyba = std::io::Error::other("bez pokusu");
+    let ovladac = kms.ovladac();
+    let meno = ovladac.as_deref().unwrap_or("?");
+    for roz in nt::poradie_rozhrania(r, ostrost) {
+        if roz.zvacsene {
+            // ovládač, o ktorom vieme z kódu jadra, že zväčšenie nedovolí, sa ani neskúša
+            let (src, dst) = ((roz.kreslenie.sirka, roz.kreslenie.vyska), (r.sirka as u32, r.vyska as u32));
+            if ovladac.as_deref().and_then(|o| crate::kms::zvacsenie_roviny(o, src, dst)) == Some(false) {
+                println!(
+                    "TV obrazovka: ovládač {meno} rovinu nezväčší – rozhranie natívne {}×{}",
+                    r.sirka, r.vyska
+                );
+                continue;
+            }
+        }
+        match kms.nastav(ri, roz.kreslenie) {
+            Ok(()) => return Ok(roz),
+            Err(e) if roz.zvacsene => {
+                println!(
+                    "TV obrazovka: zväčšenie rozhrania rovinou ovládač {meno} nedovolil ({e}) – rozhranie natívne {}×{}",
+                    r.sirka, r.vyska
+                );
+                chyba = e;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(chyba)
 }
 
 impl Obrazovka {
@@ -531,36 +584,45 @@ impl Obrazovka {
     fn otvor() -> Result<Obrazovka, String> {
         let mut kms = Kms::otvor().map_err(|e| format!("obrazovka (KMS): {e}"))?;
         let rezimy = kms.rezimy();
+        let doska_4k = doska_4k();
+        let ostrost = ostrost_tv();
         let predvoleny = crate::kms::vyber_rezim_domov(&rezimy).ok_or("televízor bez režimu")?;
         let ulozeny = REZIM_TV
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .and_then(|u| nt::vyber_ulozeny(&rezimy, &u))
+            .and_then(|u| nt::vyber_ulozeny(&rezimy, &u, doska_4k))
             .filter(|&u| u != predvoleny);
         let mut ri = predvoleny;
         let mut odkial = "";
+        let mut rozhranie = None;
         if let Some(u) = ulozeny {
-            match kms.nastav(u, kreslenie_domova(&rezimy[u])) {
-                Ok(()) => {
+            match nastav_s_rozhranim(&mut kms, u, &rezimy[u], ostrost) {
+                Ok(roz) => {
                     ri = u;
                     odkial = " (z Nastavení)";
+                    rozhranie = Some(roz);
                 }
                 Err(e) => {
                     println!("TV obrazovka: režim z Nastavení {} sa nenastavil ({e})", rezimy[u].popis())
                 }
             }
         }
-        if ri == predvoleny {
-            let r = rezimy[ri];
-            kms.nastav(ri, kreslenie_domova(&r)).map_err(|e| format!("režim {}: {e}", r.popis()))?;
-        }
+        let rozhranie = match rozhranie {
+            Some(roz) => roz,
+            None => {
+                let r = rezimy[ri];
+                nastav_s_rozhranim(&mut kms, ri, &r, ostrost)
+                    .map_err(|e| format!("režim {}: {e}", r.popis()))?
+            }
+        };
         let r = rezimy[ri];
         let edid = kms.edid().unwrap_or_default();
         let (b21, b22) = (edid.get(21).copied().unwrap_or(0), edid.get(22).copied().unwrap_or(0));
-        println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm", r.popis());
+        println!("TV obrazovka {}{odkial} · EDID {b21}×{b22} cm · {}", r.popis(), rozhranie.popis(&r));
         let o = Obrazovka {
             kms,
-            mierka: r.vyska as f32 / 1080.0,
+            mierka: rozhranie.mierka,
+            doska_4k,
             rezimy,
             rezim: ri,
             edid,
@@ -586,12 +648,14 @@ impl Obrazovka {
         StupnicaTv::pre(&MeraniaObrazovky::z_edid(b21, b22, velkost))
     }
 
-    /// H26: nový režim obrazu (poradie v `rezimy`) – buffer v plnom rozlíšení; pri chybe ostáva doterajší.
+    /// H26: nový režim obrazu (poradie v `rezimy`) – snímka podľa rozhrania (H49: pri 4K podľa ostrosti); pri chybe
+    /// ostáva doterajší. Aj ten istý režim s inou ostrosťou (nová snímka KMS, režim sa nemení).
     fn nastav_rezim(&mut self, ri: usize) -> Result<(), String> {
         let r = *self.rezimy.get(ri).ok_or("neznámy režim")?;
-        self.kms.nastav(ri, kreslenie_domova(&r)).map_err(|e| e.to_string())?;
+        let roz = nastav_s_rozhranim(&mut self.kms, ri, &r, ostrost_tv()).map_err(|e| e.to_string())?;
+        println!("TV obrazovka {} · {}", r.popis(), roz.popis(&r));
         self.rezim = ri;
-        self.mierka = r.vyska as f32 / 1080.0;
+        self.mierka = roz.mierka;
         self.podklad = None;
         self.domov_na_obrazovke = false;
         self.podklad_pocasia = None;
@@ -1854,6 +1918,7 @@ impl VolbyTv {
     fn uplatni(&self) {
         *KALENDAR_MIEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.kalendar());
         *REZIM_TV.lock().unwrap_or_else(|e| e.into_inner()) = self.ulozene.rezim;
+        *OSTROST_TV.lock().unwrap_or_else(|e| e.into_inner()) = self.ulozene.ostrost_4k.unwrap_or_default();
         crate::zvuk::film::nastav_prednostny_vystup(self.ulozene.vystup_zvuku.clone());
         let mut p = vec![(nt::PREMENNA_JAZYK, self.jazyk().kod().to_string())];
         if let Some(z) = &self.ulozene.vystup_zvuku {
@@ -1884,7 +1949,10 @@ fn zive_udaje(volby: &VolbyTv, u: &mut UdajeSystemu) {
 
 /// Údaje pre obrazovku Nastavení, poradie režimov v KMS a mená kariet zvuku (podľa riadkov obrazovky).
 fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, Vec<String>) {
-    let z = nt::zoznam_rezimov(&o.rezimy, o.rezim);
+    let z = nt::zoznam_rezimov(&o.rezimy, o.rezim, o.doska_4k);
+    // H49: voľba ostrosti len keď doska zvládne 4K a televízor ho ponúka
+    let ostrost_4k = (o.doska_4k && o.rezimy.iter().any(nt::vhodny_rezim_4k))
+        .then(|| volby.ulozene.ostrost_4k.unwrap_or_default());
     let televizor = crate::samomeranie::rozloz_edid(&o.edid).and_then(|e| e.nazov);
     let (vystupy, karty) = nt::vystupy_zvuku(&crate::zvuk::zariadenia(), televizor.as_deref(), |m| {
         crate::linux::stav_portu_hdmi_vc4(m).is_none_or(|s| s == "connected")
@@ -1904,6 +1972,7 @@ fn udaje_systemu(volby: &VolbyTv, o: &Obrazovka) -> (UdajeSystemu, Vec<usize>, V
         velkost_pisma: volby.velkost(),
         rezimy: z.rezimy,
         rezim: z.aktualny,
+        ostrost_4k,
         televizor,
         vystupy_zvuku: vystupy,
         vystup_zvuku,
@@ -2108,6 +2177,21 @@ fn relacia_nastaveni(
                     n.udalost(UdalostSystemu::PotvrdRezim(Some(ohlasene_s)));
                     o.kresli_nastavenia(n, v);
                 }
+            }
+            // H49: ostrosť rozhrania pri 4K – platí hneď (v 4K režime nová snímka KMS, režim ostáva) a uloží sa
+            PrikazSystemu::Ostrost4k(ost) => {
+                volby.ulozene.ostrost_4k = Some(ost);
+                println!("TV nastavenia: ostrosť rozhrania pri 4K {}", nt::kod_ostrosti(ost));
+                volby.uloz();
+                volby.uplatni();
+                let vyska = o.rezimy[o.rezim].vyska;
+                if vyska > 1080
+                    && potvrdenie.is_none()
+                    && let Err(e) = o.nastav_rezim(o.rezim)
+                {
+                    println!("TV nastavenia: rozhranie sa nezmenilo ({e})");
+                }
+                obnov_udaje!();
             }
             PrikazSystemu::VystupZvuku(i) => {
                 if let Some(karta) = karty.get(i) {

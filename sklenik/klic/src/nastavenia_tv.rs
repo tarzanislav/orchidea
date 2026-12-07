@@ -6,11 +6,21 @@
 //!   kľúč, vnútorná pamäť nikdy), pripojený len na čas čítania alebo zápisu, **dva sloty** `nastavenia-1`
 //!   a `nastavenia-2` s poradovým číslom a CRC-32 ([`crate::s3::zapis_slot`]) – výpadok počas zápisu nechá
 //!   predošlé nastavenia celé. Obsah je krátky text s kľúčmi `jazyk=`, `kalendar_mien=`, `velkost_pisma=`,
-//!   `rezim=`, `vystup_zvuku=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
+//!   `rezim=`, `vystup_zvuku=`, `ostrost_4k=` ([`UlozeneNastavenia::text`]). Uložené sú len voľby, ktoré vlastník na TV naozaj
 //!   urobil – ostatné platia zo `SKLENIK.TXT` (jazyk, kalendár mien), inak predvolené.
 //! - **Režim obrazu** (rozlíšenie a obnovovanie) len z toho, čo televízor ponúka (KMS, EDID): progresívne, 720 až
-//!   1080 riadkov, 16 : 9, 49 – 61 Hz ([`vhodny_rezim`]) – 4K nie (meranie: +23 °C, chladný systém), 24 – 30 Hz nie
-//!   (Domov sa ovláda ovládačom, pri 24 Hz je odozva pomalá – A8). **Nový režim sa nastaví hneď, na kartu sa uloží až
+//!   1080 riadkov, 16 : 9, 49 – 61 Hz ([`vhodny_rezim`]); 24 – 30 Hz nie (Domov sa ovláda ovládačom, pri 24 Hz je
+//!   odozva pomalá – A8). **H49 (vlastník 6. 12. 16:47 – rozhranie dynamické pre FHD aj 4K):** aj **3840 × 2160**
+//!   s 24 – 60 Hz ([`vhodny_rezim_4k`]), ale **len na doske, ktorá 4K zvládne** ([`doska_4k`]: S905X3 a príbuzné
+//!   Amlogic G12, RPi 4/400/5 – nie RPi 3 a staršie) a len režimy, ktoré KMS v zozname konektora naozaj má (ovládač
+//!   jadra v ňom nechá len režimy, ktoré výstup HDMI zvládne – na RPi 4 bez `hdmi_enable_4kp60` len 4K do 30 Hz).
+//!   Predvolený režim Domova ostáva Full HD (meranie: 4K +23 °C, chladný systém) – 4K len na voľbu vlastníka.
+//! - **Ostrosť rozhrania pri 4K** (H49, [`rozhranie`]): **Úsporná (1080p)** – predvolená: Domov a obrazovky TV sa
+//!   kreslia do snímky 1920 × 1080 a na 3840 × 2160 ich zväčší obvod obrazu (rovina KMS so `SRC` 1920 × 1080 a
+//!   `CRTC` 3840 × 2160 – `kms::obdlznik_roviny`, ovládače `kms::zvacsenie_roviny`); keď ovládač zväčšenie
+//!   nedovolí, kreslí sa natívne v mierke 2 ([`poradie_rozhrania`]). **Ostrá (4K)** – natívne 3840 × 2160 v mierke 2:
+//!   4× viac bodov (snímka 33,2 MB namiesto 8,3 MB, rovnako podklady Domova a Počasia), plagáty v 2× širších bodoch.
+//!   **Nový režim sa nastaví hneď, na kartu sa uloží až
 //!   potvrdený** ([`PotvrdenieRezimu`]): okno „Ponechať toto rozlíšenie?“ so zameraním na **Vrátiť** – OK naslepo
 //!   (pri čiernej obrazovke) režim vráti; ponechať treba ◀/▶ na „Ponechať“ a OK. Bez potvrdenia do **15 s** sa vráti
 //!   pôvodný.
@@ -20,10 +30,10 @@
 //!   zo `SKLENIK.TXT`); krabička sa ukáže modelom dosky.
 //! - **Chladný systém:** teplota a sieť sa čítajú len kým je obrazovka otvorená, raz za [`OBNOVA_ZIVYCH`].
 
-use crate::kms::Rezim;
+use crate::kms::{Kreslenie, Rezim};
 use crate::s3::MiestoS3;
 use orchidea_lokalizacia::KalendarMien;
-use orchidea_tv::nastavenia::{DruhVystupu, Pripojenie, RezimObrazu, VystupZvuku};
+use orchidea_tv::nastavenia::{DruhVystupu, OstrostRozhrania, Pripojenie, RezimObrazu, VystupZvuku};
 use orchidea_tv::texty::Jazyk;
 use orchidea_vzhlad::miery::VelkostPisma;
 use std::io;
@@ -87,6 +97,20 @@ pub struct UlozeneNastavenia {
     pub rezim: Option<UlozenyRezim>,
     /// meno karty ALSA (`/proc/asound/cardN/id`)
     pub vystup_zvuku: Option<String>,
+    /// H49: ostrosť rozhrania pri 4K
+    pub ostrost_4k: Option<OstrostRozhrania>,
+}
+
+/// H49: kód ostrosti rozhrania na karte (`ostrost_4k=usporna|ostra`).
+pub fn kod_ostrosti(o: OstrostRozhrania) -> &'static str {
+    match o {
+        OstrostRozhrania::Usporna => "usporna",
+        OstrostRozhrania::Ostra => "ostra",
+    }
+}
+
+fn ostrost_z_kodu(k: &str) -> Option<OstrostRozhrania> {
+    OstrostRozhrania::VSETKY.into_iter().find(|o| kod_ostrosti(*o) == k.trim())
 }
 
 pub fn kod_velkosti(v: VelkostPisma) -> &'static str {
@@ -126,6 +150,9 @@ impl UlozeneNastavenia {
         if let Some(z) = &self.vystup_zvuku {
             t += &format!("vystup_zvuku={z}\n");
         }
+        if let Some(o) = self.ostrost_4k {
+            t += &format!("ostrost_4k={}\n", kod_ostrosti(o));
+        }
         t
     }
 
@@ -142,6 +169,7 @@ impl UlozeneNastavenia {
                 "velkost_pisma" => n.velkost_pisma = velkost_z_kodu(h),
                 "rezim" => n.rezim = UlozenyRezim::z_textu(h),
                 "vystup_zvuku" => n.vystup_zvuku = Some(h.to_string()).filter(|h| platne_meno_karty(h)),
+                "ostrost_4k" => n.ostrost_4k = ostrost_z_kodu(h),
                 _ => {}
             }
         }
@@ -165,6 +193,9 @@ impl UlozeneNastavenia {
         }
         if let Some(z) = &self.vystup_zvuku {
             v.push(format!("zvuk {z}"));
+        }
+        if let Some(o) = self.ostrost_4k {
+            v.push(format!("ostrosť 4K {}", kod_ostrosti(o)));
         }
         if v.is_empty() { "nič uložené (predvolené)".into() } else { v.join(", ") }
     }
@@ -198,6 +229,98 @@ pub fn vhodny_rezim(r: &Rezim) -> bool {
     !r.prekladany && (720..=1080).contains(&r.vyska) && pomer && (49.0..=61.0).contains(&r.obnova)
 }
 
+/// H49: režim 4K na výber – progresívny 3840 × 2160 (UHD, 16 : 9; nie DCI 4096 × 2160), 24 – 60 Hz (23,976 až 60 Hz
+/// zo zoznamu televízora – na RPi 4 bez `hdmi_enable_4kp60` dá KMS len 24 – 30 Hz).
+pub fn vhodny_rezim_4k(r: &Rezim) -> bool {
+    !r.prekladany && r.sirka == 3840 && r.vyska == 2160 && (23.0..=61.0).contains(&r.obnova)
+}
+
+/// H49: režim na výber podľa dosky – Full HD a menšie vždy ([`vhodny_rezim`]), 4K len na doske, ktorá ho zvládne.
+pub fn vhodny(r: &Rezim, doska_4k: bool) -> bool {
+    vhodny_rezim(r) || (doska_4k && vhodny_rezim_4k(r))
+}
+
+/// H49: zvládne doska 4K (3840 × 2160) na výstupe HDMI? Podľa `/proc/device-tree/compatible` (zoznam oddelený
+/// nulami) – len dosky s HDMI 2.0 a obvodom obrazu, ktorý 4K60 kreslí:
+/// - Amlogic **S905X3** (`amlogic,sm1` – X96 Max Plus, Odroid C4) a rodina G12 (`amlogic,g12a` S905X2/D2,
+///   `amlogic,g12b` S922X) – rovnaký obvod obrazu (VPU) a HDMI 2.0;
+/// - Raspberry Pi **4, 400, CM4** (`brcm,bcm2711` – HDMI0 až 4K60, HDMI1 4K30) a **5, 500, CM5** (`brcm,bcm2712`).
+///
+/// Nie: RPi 3 B+ a staršie (BCM2837/2836/2835 – výstup HDMI najviac 162 MHz, 1080p60), Allwinner a neznáme dosky.
+/// Ktoré obnovovanie 4K naozaj ide, rozhodne zoznam režimov konektora (ovládač jadra v ňom nechá len zvládnuteľné).
+pub fn doska_4k(compatible: &[u8]) -> bool {
+    const DOSKY_4K: [&[u8]; 5] =
+        [b"amlogic,sm1", b"amlogic,g12a", b"amlogic,g12b", b"brcm,bcm2711", b"brcm,bcm2712"];
+    compatible.split(|&b| b == 0).any(|c| DOSKY_4K.contains(&c))
+}
+
+/// H49: ako sa kreslí rozhranie TV v danom režime – snímka KMS a mierka kreslenia obrazoviek C (obrazovky sú
+/// v bodoch 1920 × 1080).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rozhranie {
+    pub kreslenie: Kreslenie,
+    /// mierka kreslenia (1 = 1920 × 1080, 2 = 4K natívne, 2/3 = 720p)
+    pub mierka: f32,
+    /// snímka je menšia ako režim – zväčší ju obvod obrazu (rovina KMS)
+    pub zvacsene: bool,
+}
+
+impl Rozhranie {
+    /// Veľkosť jednej snímky v bajtoch (32 bitov na bod).
+    pub fn bajtov(&self) -> usize {
+        self.kreslenie.sirka as usize * self.kreslenie.vyska as usize * (self.kreslenie.bitov as usize / 8)
+    }
+
+    /// Do záznamu: „1920×1080 zväčšené na 3840×2160 (Úsporná) · snímka 8,3 MB“.
+    pub fn popis(&self, r: &Rezim) -> String {
+        let mb = format!("{:.1}", self.bajtov() as f64 / 1e6).replace('.', ",");
+        let (w, h) = (self.kreslenie.sirka, self.kreslenie.vyska);
+        if self.zvacsene {
+            format!("rozhranie {w}×{h} zväčšené rovinou na {}×{} · snímka {mb} MB", r.sirka, r.vyska)
+        } else if self.mierka > 1.0 {
+            // H49: podklady Domova (H27), kusy obrazu (H36) a podklad Počasia v RAM rastú rovnako (mierka²)
+            let k = self.mierka * self.mierka;
+            format!(
+                "rozhranie {w}×{h} (mierka {:.2}) · snímka {mb} MB – {k:.0}× bodov oproti 1080p (aj podklady H27/H36 a Počasia)",
+                self.mierka
+            )
+        } else {
+            format!("rozhranie {w}×{h} (mierka {:.2}) · snímka {mb} MB", self.mierka)
+        }
+    }
+}
+
+/// H49: rozhranie pre režim `r` a voľbu ostrosti. Nad 1080 riadkov (4K) a pri voľbe Úsporná snímka s výškou 1080
+/// a rovnakým pomerom strán (3840 × 2160 → 1920 × 1080, mierka 1) – zväčší ju obvod obrazu; inak snímka v plnom
+/// rozlíšení režimu a mierka výška / 1080. Vždy 32 bitov (obrazovky C kreslia XRGB8888).
+pub fn rozhranie(r: &Rezim, ostrost: OstrostRozhrania) -> Rozhranie {
+    let (w, h) = (r.sirka as u32, r.vyska as u32);
+    if h > 1080 && ostrost == OstrostRozhrania::Usporna {
+        let sirka = (w * 1080).div_ceil(h);
+        return Rozhranie {
+            kreslenie: Kreslenie { sirka, vyska: 1080, bitov: 32 },
+            mierka: 1.0,
+            zvacsene: true,
+        };
+    }
+    Rozhranie {
+        kreslenie: Kreslenie { sirka: w, vyska: h, bitov: 32 },
+        mierka: h as f32 / 1080.0,
+        zvacsene: false,
+    }
+}
+
+/// H49: poradie pokusov o nastavenie režimu – najprv podľa voľby; keď je rozhranie zväčšené a ovládač zväčšenie
+/// roviny nedovolí (skúška nanečisto zlyhá), natívne v plnom rozlíšení (mierka 2 – obrazovky C to vedia).
+pub fn poradie_rozhrania(r: &Rezim, ostrost: OstrostRozhrania) -> Vec<Rozhranie> {
+    let prve = rozhranie(r, ostrost);
+    let mut v = vec![prve];
+    if prve.zvacsene {
+        v.push(rozhranie(r, OstrostRozhrania::Ostra));
+    }
+    v
+}
+
 /// Zoznam režimov pre obrazovku Nastavenia a poradie každého v zozname KMS.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZoznamRezimov {
@@ -208,14 +331,15 @@ pub struct ZoznamRezimov {
     pub aktualny: usize,
 }
 
-/// Režimy televízora → zoznam na výber: [`vhodny_rezim`], bez opakovaní (rovnaké rozmery a obnovovanie), od
-/// najväčšieho rozlíšenia a najvyššieho obnovovania. Aktuálny režim je v zozname vždy (aj keby nebol vhodný).
-/// Odporúčaný je preferovaný režim televízora (prvý podrobný časovač EDID); ak ten v zozname nie je (4K televízor),
-/// odporúčaný je režim, ktorý KLÍČ vyberá pre Domov sám (`kms::vyber_rezim_domov`).
-pub fn zoznam_rezimov(rezimy: &[Rezim], aktualny: usize) -> ZoznamRezimov {
+/// Režimy televízora → zoznam na výber: [`vhodny`] (H49: 4K len pri `doska_4k`), bez opakovaní (rovnaké rozmery
+/// a obnovovanie), od najväčšieho rozlíšenia a najvyššieho obnovovania. Aktuálny režim je v zozname vždy (aj keby
+/// nebol vhodný). Odporúčaný je preferovaný režim televízora (prvý podrobný časovač EDID), ak je do Full HD; ak nie
+/// (4K televízor – chladný systém odporúča Full HD aj pri 4K na výber), odporúčaný je režim, ktorý KLÍČ vyberá pre
+/// Domov sám (`kms::vyber_rezim_domov`).
+pub fn zoznam_rezimov(rezimy: &[Rezim], aktualny: usize, doska_4k: bool) -> ZoznamRezimov {
     let mut vybrane: Vec<usize> = Vec::new();
     for (i, r) in rezimy.iter().enumerate() {
-        if !(vhodny_rezim(r) || i == aktualny) {
+        if !(vhodny(r, doska_4k) || i == aktualny) {
             continue;
         }
         let rovnaky = vybrane.iter().position(|&j| {
@@ -255,12 +379,12 @@ pub fn zoznam_rezimov(rezimy: &[Rezim], aktualny: usize) -> ZoznamRezimov {
 }
 
 /// Uložený režim v zozname televízora: rovnaké rozmery, obnovovanie najviac o 0,05 Hz iné (najbližšie), len
-/// [`vhodny_rezim`] (ručne prepísaná karta nespustí 4K ani prekladaný režim).
-pub fn vyber_ulozeny(rezimy: &[Rezim], u: &UlozenyRezim) -> Option<usize> {
+/// [`vhodny`] (ručne prepísaná karta nespustí prekladaný režim ani 4K na doske, ktorá ho nezvládne – H49).
+pub fn vyber_ulozeny(rezimy: &[Rezim], u: &UlozenyRezim, doska_4k: bool) -> Option<usize> {
     rezimy
         .iter()
         .enumerate()
-        .filter(|(_, r)| vhodny_rezim(r) && r.sirka == u.sirka && r.vyska == u.vyska)
+        .filter(|(_, r)| vhodny(r, doska_4k) && r.sirka == u.sirka && r.vyska == u.vyska)
         .map(|(i, r)| (i, obnovovanie_mhz(r).abs_diff(u.obnovovanie_mhz)))
         .filter(|(_, d)| *d <= 50)
         .min_by_key(|(_, d)| *d)
@@ -463,9 +587,11 @@ mod skusky {
             velkost_pisma: Some(VelkostPisma::Najvacsie),
             rezim: Some(UlozenyRezim { sirka: 1920, vyska: 1080, obnovovanie_mhz: 59_940 }),
             vystup_zvuku: Some("vc4hdmi0".into()),
+            ostrost_4k: Some(OstrostRozhrania::Ostra),
         };
         let t = n.text();
         assert!(t.contains("rezim=1920x1080@59940\n") && t.contains("velkost_pisma=najvacsie\n"), "{t}");
+        assert!(t.contains("ostrost_4k=ostra\n") && n.popis().contains("ostrosť 4K ostra"), "{t}");
         assert_eq!(UlozeneNastavenia::z_textu(&t), n);
         // nič uložené = len hlavička
         assert_eq!(UlozeneNastavenia::default().text().lines().count(), 1);
@@ -479,7 +605,7 @@ mod skusky {
     #[test]
     fn zla_hodnota_neplati_ostatne_ostanu() {
         let n = UlozeneNastavenia::z_textu(
-            "# x\njazyk=de\nkalendar_mien=sk\nvelkost_pisma=obrovske\nrezim=1920x@50\nvystup_zvuku=a b\n\
+            "# x\njazyk=de\nkalendar_mien=sk\nvelkost_pisma=obrovske\nrezim=1920x@50\nvystup_zvuku=a b\nostrost_4k=rozmazana\n\
              neznamy=1\nbez rovnitka\n",
         );
         assert_eq!(
@@ -538,7 +664,7 @@ mod skusky {
             rezim(1920, 1080, 60.0, false), // opakovanie
             rezim(720, 576, 50.0, false),   // 4 : 3 a málo riadkov: nie
         ];
-        let z = zoznam_rezimov(&rezimy, 3);
+        let z = zoznam_rezimov(&rezimy, 3, false);
         let r: Vec<(u16, u32, bool)> =
             z.rezimy.iter().map(|r| (r.vyska, r.obnovovanie_mhz, r.odporucany)).collect();
         assert_eq!(
@@ -551,25 +677,183 @@ mod skusky {
         // preferovaný Full HD je odporúčaný; aktuálne opakovanie sa vyberie namiesto prvého
         let mut rezimy2 = rezimy.clone();
         rezimy2[0] = rezim(1920, 1080, 60.0, true);
-        let z = zoznam_rezimov(&rezimy2, 7);
+        let z = zoznam_rezimov(&rezimy2, 7, false);
         assert_eq!(z.kms[0], 7, "aktuálny z rovnakých");
         assert_eq!(z.aktualny, 0);
-        let z = zoznam_rezimov(&rezimy2, 3);
+        let z = zoznam_rezimov(&rezimy2, 3, false);
         assert_eq!(z.kms[0], 0, "preferovaný z rovnakých");
         assert!(z.rezimy[0].odporucany && z.rezimy.iter().filter(|r| r.odporucany).count() == 1);
         // aktuálny nevhodný (24 Hz) je v zozname tiež
-        let z = zoznam_rezimov(&rezimy, 4);
+        let z = zoznam_rezimov(&rezimy, 4, false);
         assert_eq!(z.rezimy[z.aktualny].obnovovanie_mhz, 24_000);
         // uložený režim: najbližšie obnovovanie, 4K ani iný televízor nie
         let u = UlozenyRezim { sirka: 1920, vyska: 1080, obnovovanie_mhz: 59_940 };
-        assert_eq!(vyber_ulozeny(&rezimy, &u), Some(2));
-        assert_eq!(vyber_ulozeny(&rezimy, &UlozenyRezim { obnovovanie_mhz: 59_990, ..u }), Some(1));
-        assert_eq!(vyber_ulozeny(&rezimy, &UlozenyRezim { obnovovanie_mhz: 55_000, ..u }), None);
+        assert_eq!(vyber_ulozeny(&rezimy, &u, false), Some(2));
+        assert_eq!(vyber_ulozeny(&rezimy, &UlozenyRezim { obnovovanie_mhz: 59_990, ..u }, false), Some(1));
+        assert_eq!(vyber_ulozeny(&rezimy, &UlozenyRezim { obnovovanie_mhz: 55_000, ..u }, false), None);
         assert_eq!(
-            vyber_ulozeny(&rezimy, &UlozenyRezim { sirka: 3840, vyska: 2160, obnovovanie_mhz: 60_000 }),
+            vyber_ulozeny(
+                &rezimy,
+                &UlozenyRezim { sirka: 3840, vyska: 2160, obnovovanie_mhz: 60_000 },
+                false
+            ),
             None
         );
         assert_eq!(UlozenyRezim::z_rezimu(&rezimy[2]), u);
+    }
+
+    /// H49: zoznam režimov konektora (falošný) – 4K televízor na HDMI 2.0 (X96, Odroid, RPi 5) a ten istý
+    /// televízor na RPi 4 bez `hdmi_enable_4kp60` (vc4 vyradí režimy nad 340 MHz – zostanú 4K 24 – 30 Hz).
+    fn rezimy_4k_televizora(do_30_hz: bool) -> Vec<Rezim> {
+        let mut prekladany = rezim(1920, 1080, 50.0, false);
+        prekladany.prekladany = true;
+        let mut v = vec![
+            rezim(3840, 2160, 60.0, true), // preferovaný EDID
+            rezim(3840, 2160, 50.0, false),
+            rezim(4096, 2160, 60.0, false), // DCI – nie
+            rezim(3840, 2160, 30.0, false),
+            rezim(3840, 2160, 25.0, false),
+            rezim(3840, 2160, 24.0, false),
+            rezim(3840, 2160, 23.976, false),
+            rezim(1920, 1080, 60.0, false),
+            rezim(1920, 1080, 50.0, false),
+            prekladany,
+            rezim(1280, 720, 50.0, false),
+        ];
+        if do_30_hz {
+            v.retain(|r| !(r.vyska == 2160 && r.obnova > 31.0));
+        }
+        v
+    }
+
+    #[test]
+    fn h49_doska_4k_podla_compatible() {
+        assert!(doska_4k(b"amediatech,x96-air-gbit\0amlogic,sm1\0"), "X96 Max Plus");
+        assert!(doska_4k(b"hardkernel,odroid-c4\0amlogic,sm1\0"), "Odroid C4");
+        assert!(doska_4k(b"raspberrypi,4-model-b\0brcm,bcm2711\0"));
+        assert!(doska_4k(b"raspberrypi,400\0brcm,bcm2711\0"));
+        assert!(doska_4k(b"raspberrypi,5-model-b\0brcm,bcm2712\0"));
+        assert!(!doska_4k(b"raspberrypi,3-model-b-plus\0brcm,bcm2837\0"), "RPi 3 B+ najviac 1080p");
+        assert!(!doska_4k(b"raspberrypi,model-zero-w\0brcm,bcm2835\0"));
+        assert!(!doska_4k(b"xunlong,orangepi-zero2\0allwinner,sun50i-h616\0"));
+        assert!(!doska_4k(b""), "neznáma doska");
+        assert!(!doska_4k(b"amlogic,sm1x\0"), "len celé meno");
+    }
+
+    #[test]
+    fn h49_rezimy_4k_podla_dosky_a_konektora() {
+        let rezimy = rezimy_4k_televizora(false);
+        // X96 / Odroid / RPi 5: 4K 60, 50, 30, 25, 24, 23,976 – nie DCI 4096, nie prekladaný; odporúčaný ostáva
+        // Full HD (režim Domova – chladný systém), hoci televízor preferuje 4K60
+        let z = zoznam_rezimov(&rezimy, 8, true);
+        let r: Vec<(u16, u16, u32, bool)> =
+            z.rezimy.iter().map(|r| (r.sirka, r.vyska, r.obnovovanie_mhz, r.odporucany)).collect();
+        assert_eq!(
+            r,
+            vec![
+                (3840, 2160, 60_000, false),
+                (3840, 2160, 50_000, false),
+                (3840, 2160, 30_000, false),
+                (3840, 2160, 25_000, false),
+                (3840, 2160, 24_000, false),
+                (3840, 2160, 23_976, false),
+                (1920, 1080, 60_000, false),
+                (1920, 1080, 50_000, true),
+                (1280, 720, 50_000, false),
+            ]
+        );
+        assert_eq!(z.kms[0], 0);
+        assert_eq!(z.rezimy[z.aktualny].obnovovanie_mhz, 50_000);
+        // RPi 4 bez hdmi_enable_4kp60: KMS 4K60 nemá – ponúkne sa len to, čo je v zozname konektora
+        let z = zoznam_rezimov(&rezimy_4k_televizora(true), 4, true);
+        let hz4k: Vec<u32> = z.rezimy.iter().filter(|r| r.vyska == 2160).map(|r| r.obnovovanie_mhz).collect();
+        assert_eq!(hz4k, vec![30_000, 25_000, 24_000, 23_976]);
+        // RPi 3 B+ (doska bez 4K): žiadne 4K, aj keby ho televízor ponúkal
+        let z = zoznam_rezimov(&rezimy, 8, false);
+        assert!(z.rezimy.iter().all(|r| r.vyska <= 1080));
+        // uložený 4K režim: na doske 4K áno (najbližšie obnovovanie), na doske bez 4K nie
+        let u = UlozenyRezim { sirka: 3840, vyska: 2160, obnovovanie_mhz: 30_000 };
+        assert_eq!(vyber_ulozeny(&rezimy, &u, true), Some(3));
+        assert_eq!(vyber_ulozeny(&rezimy, &u, false), None);
+        // televízor na inej doske 4K60 nemá – uložený 4K60 sa nepoužije (Domov ide v režime Domova)
+        let u60 = UlozenyRezim { obnovovanie_mhz: 60_000, ..u };
+        assert_eq!(vyber_ulozeny(&rezimy_4k_televizora(true), &u60, true), None);
+        assert!(
+            vhodny_rezim_4k(&rezim(3840, 2160, 23.976, false))
+                && !vhodny_rezim_4k(&rezim(3840, 2160, 120.0, false))
+        );
+    }
+
+    #[test]
+    fn h49_rozhranie_mierka_a_zvacsenie() {
+        let uhd = rezim(3840, 2160, 50.0, false);
+        let fhd = rezim(1920, 1080, 50.0, false);
+        let hd = rezim(1280, 720, 50.0, false);
+        // Úsporná pri 4K: snímka 1920 × 1080, mierka 1, zväčší obvod obrazu
+        let u = rozhranie(&uhd, OstrostRozhrania::Usporna);
+        assert_eq!(u.kreslenie, Kreslenie { sirka: 1920, vyska: 1080, bitov: 32 });
+        assert_eq!((u.mierka, u.zvacsene), (1.0, true));
+        assert_eq!(u.bajtov(), 8_294_400);
+        // Ostrá: natívne 3840 × 2160, mierka 2, 4× viac bodov (snímka 33,2 MB)
+        let o = rozhranie(&uhd, OstrostRozhrania::Ostra);
+        assert_eq!(o.kreslenie, Kreslenie { sirka: 3840, vyska: 2160, bitov: 32 });
+        assert_eq!((o.mierka, o.zvacsene), (2.0, false));
+        assert_eq!(o.bajtov(), 4 * u.bajtov());
+        assert!(
+            o.popis(&uhd).contains("33,2 MB – 4× bodov")
+                && u.popis(&uhd).contains("zväčšené rovinou na 3840×2160")
+        );
+        // Full HD a 720p: voľba ostrosti nemá vplyv (plné rozlíšenie režimu)
+        for ost in OstrostRozhrania::VSETKY {
+            assert_eq!(rozhranie(&fhd, ost).mierka, 1.0);
+            let r = rozhranie(&hd, ost);
+            assert_eq!((r.kreslenie.sirka, r.kreslenie.vyska, r.zvacsene), (1280, 720, false));
+            assert!((r.mierka - 2.0 / 3.0).abs() < 1e-6);
+        }
+        // poradie pokusov: zväčšenie, potom natívne 4K (ovládač bez zväčšenia roviny); bez zväčšenia jeden pokus
+        assert_eq!(poradie_rozhrania(&uhd, OstrostRozhrania::Usporna), vec![u, o]);
+        assert_eq!(poradie_rozhrania(&uhd, OstrostRozhrania::Ostra), vec![o]);
+        assert_eq!(poradie_rozhrania(&fhd, OstrostRozhrania::Usporna).len(), 1);
+        // rovina Úspornej: SRC 1920 × 1080 → CRTC 3840 × 2160 – meson-drm (≤ 5×) aj vc4-drm to dovolia
+        let (src, dst) = ((u.kreslenie.sirka, u.kreslenie.vyska), (3840, 2160));
+        assert_eq!(crate::kms::obdlznik_roviny(src, dst).1, [0, 0, 3840, 2160]);
+        assert_eq!(crate::kms::zvacsenie_roviny("meson-drm", src, dst), Some(true));
+        assert_eq!(crate::kms::zvacsenie_roviny("vc4-drm", src, dst), Some(true));
+        // H42 plagáty: karta 240 bodov obrazovky → body plagátu = šírka × mierka (Úsporná 240, Ostrá 480)
+        let karta = |m: f32| (240.0 * m).ceil() as usize;
+        assert_eq!((karta(u.mierka), karta(o.mierka)), (240, 480));
+    }
+
+    /// H49: plátno obrazovky C v mierke rozhrania má presne rozmer snímky KMS (prenos bez orezania aj bez
+    /// prázdneho okraja) – Úsporná 4K 1920 × 1080, 720p 1280 × 720, Ostrá 4K 3840 × 2160 (33 MB – len x86-64).
+    #[test]
+    fn h49_platno_obrazovky_ako_snimka_kms() {
+        use orchidea_tv::nastavenia::{NastaveniaSystemu, UdajeSystemu};
+        let u = UdajeSystemu { ostrost_4k: Some(OstrostRozhrania::Usporna), ..Default::default() };
+        let n = NastaveniaSystemu::nove(orchidea_vzhlad::miery::StupnicaTv::REFERENCNA, u);
+        let v = orchidea_tv::kreslenie::Vzhlad {
+            tema: &orchidea_vzhlad::tema::NOC,
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: Jazyk::Sk,
+        };
+        let mut pripady = vec![
+            (rezim(3840, 2160, 50.0, false), OstrostRozhrania::Usporna),
+            (rezim(1920, 1080, 50.0, false), OstrostRozhrania::Ostra),
+            (rezim(1280, 720, 50.0, false), OstrostRozhrania::Usporna),
+        ];
+        if cfg!(target_arch = "x86_64") {
+            pripady.push((rezim(3840, 2160, 50.0, false), OstrostRozhrania::Ostra));
+        }
+        for (r, ost) in pripady {
+            let roz = rozhranie(&r, ost);
+            let k = n.kresli(&v, roz.mierka);
+            assert_eq!(
+                (k.p.sirka, k.p.vyska),
+                (roz.kreslenie.sirka as usize, roz.kreslenie.vyska as usize),
+                "{} {ost:?}",
+                r.popis()
+            );
+        }
     }
 
     #[test]
