@@ -17,11 +17,18 @@
 //! potvrdiť; A 7441147745), ◀▶ prepína; OK na Ponechať vráti [`PrikazSystemu::PonechajRezim`], OK na Vrátiť alebo
 //! Späť [`PrikazSystemu::VratRezim`]; keď čas vyprší, vráti režim hostiteľ a okno zavrie (`PotvrdRezim(None)`).
 //!
+//! **API tokeny** (H68, vlákno A – vlastník 7. 12. 19:06): skupina s riadkami **Zadať z telefónu alebo PC** (otvorí
+//! obrazovku spárovania – [`crate::api_tokeny::ObrazovkaSparovania`]), **TMDB** a **služba sledovania** (meno z karty
+//! od hostiteľa, inak „Služba sledovania“) so stavom „zadaný (…posledné 4 znaky)“ / „nezadaný“; OK otvorí výber
+//! Zadať ovládačom / Odobrať. Pod skupinou poznámka o troch spôsoboch zadania (telefón alebo PC, súbor na karte,
+//! zberač). Celý kľúč ani token obrazovka nikdy nemá – len masku od hostiteľa.
+//!
 //! **Ostrosť rozhrania pri 4K** (H49, vlastník 6. 12. 16:47 – rozhranie dynamické pre FHD aj 4K): riadok v skupine
 //! Obraz, len keď ho hostiteľ ponúkne ([`UdajeSystemu::ostrost_4k`] – doska zvládne 4K a televízor ho ponúka).
 //! **Úsporná (1080p)** – rozhranie sa kreslí v 1920 × 1080 a na 3840 × 2160 ho zväčší obvod obrazu (4× menej bodov
 //! na kreslenie aj čítanie z pamäte – chladnejšie); **Ostrá (4K)** – kreslí sa v plnom rozlíšení (mierka 2).
 
+use crate::api_tokeny::DruhApi;
 use crate::kreslenie::Vzhlad;
 use crate::navigacia::Obdlznik;
 use crate::s3::detail::skrat;
@@ -123,6 +130,12 @@ pub struct UdajeSystemu {
     /// krabička podľa čísla („05 X96“)
     pub krabicka: String,
     pub teplota_c: Option<f32>,
+    /// H68: kľúč TMDB – maska od hostiteľa („…abcd“); `None` = nezadaný
+    pub api_tmdb: Option<String>,
+    /// H68: služba sledovania – maska tokenu; `None` = nenastavená
+    pub api_sledovanie: Option<String>,
+    /// H68: meno služby sledovania z karty (`SLEDOVANIE/APLIKACIA.TXT`); `None` = „Služba sledovania“
+    pub meno_sledovania: Option<String>,
 }
 
 impl Default for UdajeSystemu {
@@ -142,6 +155,9 @@ impl Default for UdajeSystemu {
             verzia: String::new(),
             krabicka: String::new(),
             teplota_c: None,
+            api_tmdb: None,
+            api_sledovanie: None,
+            meno_sledovania: None,
         }
     }
 }
@@ -164,6 +180,12 @@ pub enum PrikazSystemu {
     ZdrojeIptv,
     /// otvoriť nastavenia servera médií (adresa, odhlásenie, jazyky; bez adresy jej zadanie – F 7456956623)
     ServerMedii,
+    /// H68: zadať z telefónu alebo PC (obrazovka spárovania)
+    ApiSparovanie,
+    /// H68: zadať (zmeniť) token ovládačom
+    ApiZadaj(DruhApi),
+    /// H68: odobrať token
+    ApiOdober(DruhApi),
     /// nové rozlíšenie ponechať (potvrdené v čase)
     PonechajRezim,
     /// vrátiť predchádzajúce rozlíšenie
@@ -209,6 +231,12 @@ pub enum RiadokSystemu {
     Verzia,
     Krabicka,
     Teplota,
+    /// H68: zadať z telefónu alebo PC
+    ApiTelefon,
+    /// H68: kľúč TMDB
+    ApiTmdb,
+    /// H68: služba sledovania
+    ApiSledovanie,
 }
 
 impl RiadokSystemu {
@@ -230,6 +258,9 @@ impl RiadokSystemu {
             RiadokSystemu::Verzia => "nastavenia.verzia",
             RiadokSystemu::Krabicka => "nastavenia.krabicka",
             RiadokSystemu::Teplota => "nastavenia.teplota",
+            RiadokSystemu::ApiTelefon => "nastavenia.api.telefon",
+            RiadokSystemu::ApiTmdb => "nastavenia.api.tmdb",
+            RiadokSystemu::ApiSledovanie => "nastavenia.api.sledovanie",
         }
     }
 }
@@ -384,6 +415,12 @@ impl NastaveniaSystemu {
             Prvok::Riadok(R::ServerMedii),
             Prvok::Riadok(R::Doplnky),
             Prvok::Riadok(R::ZdrojeIptv),
+            // H68: API tokeny – zadanie z telefónu alebo PC, TMDB, služba sledovania; poznámka o troch spôsoboch
+            Prvok::Nadpis("nastavenia.skupina.api"),
+            Prvok::Riadok(R::ApiTelefon),
+            Prvok::Riadok(R::ApiTmdb),
+            Prvok::Riadok(R::ApiSledovanie),
+            Prvok::Poznamka("nastavenia.api.poznamka"),
             Prvok::Nadpis("nastavenia.skupina.o_systeme"),
             Prvok::Riadok(R::Verzia),
             Prvok::Riadok(R::Krabicka),
@@ -531,6 +568,21 @@ impl NastaveniaSystemu {
                 u.vystupy_zvuku.iter().map(|v| text_vystupu(j, v)).collect(),
                 u.vystup_zvuku.min(u.vystupy_zvuku.len() - 1),
             ),
+            // H68: úkony (nie voľby) – žiadna vybraná (`usize::MAX`), Odobrať len pri zadanom
+            RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
+                let zadany = if r == RiadokSystemu::ApiTmdb { &u.api_tmdb } else { &u.api_sledovanie };
+                let mut m = vec![
+                    texty::text(
+                        j,
+                        if zadany.is_some() { "nastavenia.api.zmenit" } else { "nastavenia.api.zadat" },
+                    )
+                    .to_string(),
+                ];
+                if zadany.is_some() {
+                    m.push(texty::text(j, "nastavenia.api.odobrat").to_string());
+                }
+                (m, usize::MAX)
+            }
             _ => (Vec::new(), 0),
         }
     }
@@ -573,7 +625,19 @@ impl NastaveniaSystemu {
             RiadokSystemu::Verzia => Some(u.verzia.clone()).filter(|v| !v.is_empty()),
             RiadokSystemu::Krabicka => Some(u.krabicka.clone()).filter(|v| !v.is_empty()),
             RiadokSystemu::Teplota => u.teplota_c.map(|t| format!("{}\u{a0}°C", cislo(t as f64, 0, j))),
+            RiadokSystemu::ApiTmdb => Some(crate::api_tokeny::text_stavu(j, u.api_tmdb.as_deref())),
+            RiadokSystemu::ApiSledovanie => {
+                Some(crate::api_tokeny::text_stavu(j, u.api_sledovanie.as_deref()))
+            }
             _ => None,
+        }
+    }
+
+    /// H68: meno riadka – služba sledovania s menom z karty, ostatné z katalógu.
+    fn nazov(&self, j: Jazyk, r: RiadokSystemu) -> &str {
+        match (r, &self.udaje.meno_sledovania) {
+            (RiadokSystemu::ApiSledovanie, Some(m)) if !m.trim().is_empty() => m.as_str(),
+            _ => texty::text(j, r.kluc()),
         }
     }
 
@@ -691,6 +755,11 @@ impl NastaveniaSystemu {
                 u.ostrost_4k = Some(o);
                 PrikazSystemu::Ostrost4k(o)
             }
+            // H68: Zadať (Zmeniť) ovládačom / Odobrať
+            RiadokSystemu::ApiTmdb | RiadokSystemu::ApiSledovanie => {
+                let d = if r == RiadokSystemu::ApiTmdb { DruhApi::Tmdb } else { DruhApi::Sledovanie };
+                if i == 0 { PrikazSystemu::ApiZadaj(d) } else { PrikazSystemu::ApiOdober(d) }
+            }
             _ => {
                 u.vystup_zvuku = i;
                 PrikazSystemu::VystupZvuku(i)
@@ -776,8 +845,13 @@ impl NastaveniaSystemu {
                     RiadokSystemu::ServerMedii => {
                         OdozvaSystemu { prikaz: Some(PrikazSystemu::ServerMedii), prekresli: None }
                     }
+                    RiadokSystemu::ApiTelefon => {
+                        OdozvaSystemu { prikaz: Some(PrikazSystemu::ApiSparovanie), prekresli: None }
+                    }
                     r if self.ma_vyber(r) => {
-                        let (_, i) = self.moznosti(Jazyk::Sk, r);
+                        let (m, i) = self.moznosti(Jazyk::Sk, r);
+                        // H68: úkony nemajú vybranú – zameraný prvý
+                        let i = if i < m.len() { i } else { 0 };
                         self.okno = OknoSystemu::Vyber(r, i);
                         // riadok stratí rámik a dostane zvýraznenie, vpravo sa otvorí výber
                         let o = self.na_obrazovke(self.zamerany);
@@ -807,7 +881,7 @@ impl NastaveniaSystemu {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, p)| match p {
-                        Prvok::Riadok(r) => Some((i, texty::text(j, r.kluc()))),
+                        Prvok::Riadok(r) => Some((i, self.nazov(j, *r))),
                         Prvok::Nadpis(_) | Prvok::Poznamka(_) => None,
                     })
                     .collect();
@@ -887,13 +961,14 @@ impl NastaveniaSystemu {
                         t.plocha_vyssia
                     };
                     k.obdlznik(o.x, o.y, o.w, o.h, R_VELKE, fill);
-                    let nazov = texty::text(j, rd.kluc());
+                    let nazov = self.nazov(j, *rd);
                     let z = zakladna_v_strede(o.y, o.h, st.text);
                     // odkaz na inú obrazovku má vpravo „Otvoriť“, hodnota dostane najviac 55 % šírky
                     let hodnota = match rd {
-                        RiadokSystemu::Doplnky | RiadokSystemu::ZdrojeIptv | RiadokSystemu::ServerMedii => {
-                            Some(texty::text(j, "nastavenia.otvorit").to_string())
-                        }
+                        RiadokSystemu::Doplnky
+                        | RiadokSystemu::ZdrojeIptv
+                        | RiadokSystemu::ServerMedii
+                        | RiadokSystemu::ApiTelefon => Some(texty::text(j, "nastavenia.otvorit").to_string()),
                         _ => self.hodnota(j, *rd).map(|h| skrat(&k, &h, (o.w - 2.0 * p) * 0.55, st.text)),
                     };
                     let w_h = hodnota.as_ref().map_or(0.0, |h| k.sirka(h, st.text) + r(24.0));

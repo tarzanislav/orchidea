@@ -182,6 +182,10 @@ mod nastavenia_tv;
 // hlásení a vlákno odosielania v procese `klic --tv`; rozhranie `pozrete::nahlas` pre hostiteľa prehrávača (F/D)
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pozrete;
+// H68 (A, 7. 12. 2026): API tokeny zadané v krabičke bez zberača – stránka v domácej sieti (jednorazový kód, JSON API),
+// súbor API-TOKENY.TXT na 1. oddiele karty, ovládač v Nastaveniach; uloženie cez vlákno sledovania
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod api_tokeny;
 
 /// Verzia SKLENÍKA (dátum a odtlačok zostavenia z CI) – na obrazovke, aby bolo vidieť, ktorá karta beží.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

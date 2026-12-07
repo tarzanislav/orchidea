@@ -1531,8 +1531,9 @@ pub const SUBORY_IKONY_DLAZDICE: [&str; 3] = ["IKONA.PNG", "IKONA.JPG", "IKONA.J
 /// Najväčšia ikona, ktorá sa číta (väčšia sa vynechá).
 const NAJVIAC_IKONA: u64 = 4 << 20;
 
-/// Meno z textu `APLIKACIA.TXT`: riadok `meno=…` (bez ohľadu na veľkosť písmen, BOM), najviac 120 znakov.
-fn meno_dlazdice(text: &str) -> Option<String> {
+/// Meno z textu `APLIKACIA.TXT`: riadok `meno=…` (bez ohľadu na veľkosť písmen, BOM), najviac 120 znakov. H68: aj
+/// meno služby sledovania (`SLEDOVANIE/APLIKACIA.TXT` – `pozrete::meno_z_karty`).
+pub(crate) fn meno_dlazdice(text: &str) -> Option<String> {
     text.lines().find_map(|r| {
         let (k, h) = r.trim().trim_start_matches('\u{feff}').split_once('=')?;
         let h = h.trim();

@@ -194,6 +194,9 @@ fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
             verzia: "7. 12. 2026".into(),
             krabicka: "05".into(),
             teplota_c: Some(48.0),
+            // H68: API tokeny (kľúč TMDB zadaný)
+            api_tmdb: Some("…cdef".into()),
+            ..UdajeSystemu::default()
         },
     );
     v.push(("Nastavenia systému", p, Box::new(move |m| ns.kresli(&vzhlad(), m))));

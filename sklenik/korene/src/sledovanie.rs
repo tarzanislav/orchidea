@@ -23,6 +23,13 @@
 //!   (verzia, len vyššia verzia, šifrovaný protokol zberača); je [`Tajne`] – `Debug` ani [`Nastavenie::popis`] ho
 //!   neukážu (popis len „kľúč TMDB“). Starší zberač či krabička riadok `tmdb=` prečíta ako neznámy a vynechá. Kľúč
 //!   platí aj bez služby sledovania (stav „odobraté“ s kľúčom TMDB); **Odobrať** zmaže token aj kľúč TMDB.
+//! - **H68 – zadanie v krabičke** (vlákno A, 7. 12. 2026): kľúč TMDB a službu sledovania môže používateľ zadať aj
+//!   priamo v krabičke (ovládač, stránka v domácej sieti, súbor na karte) – bez zberača. Aby sa zadané v krabičke
+//!   a poslané zo zberača neprepisovali nesprávne, má každá **časť** (služba, kľúč TMDB) vlastnú verziu zmeny
+//!   ([`Nastavenie::zmena_sluzby`], [`Nastavenie::zmena_tmdb`], riadky `zmena_sluzby=`, `zmena_tmdb=`; bez nich = celá
+//!   verzia – starší zápis). Krabička spája po častiach – **novšia zmena časti vyhrá** ([`Nastavenie::zluc`]);
+//!   zberač mení verziu časti len pri zmene jej hodnoty ([`Nastavenie::s_verziami_casti`]). Zberač ďalej posiela
+//!   celé nastavenie len pri vyššej verzii (krabička hlási verziu prijatú od zberača, nie zadanú v krabičke).
 
 /// Krabička → zberač: pole `verzia` (verzia, ktorú krabička má, 0 = žiadna); odpoveď bajtmi ([`odpoved_krabicke`]).
 pub const ZIADOST: &str = "sledovanie";
@@ -152,6 +159,43 @@ pub struct Nastavenie {
     pub stav: Stav,
     /// **H64:** kľúč TMDB vlastníka (plagáty v jazyku cs/sk/en/originál) – voliteľný, nezávislý od služby
     pub tmdb: Option<Tajne>,
+    /// **H68:** verzia poslednej zmeny služby (adresa, token, odobratie); `None` = [`Nastavenie::verzia`]
+    /// (starší zápis), 0 = služba sa tu nikdy nenastavovala
+    pub zmena_sluzby: Option<u64>,
+    /// **H68:** verzia poslednej zmeny kľúča TMDB; `None` = [`Nastavenie::verzia`], 0 = nikdy
+    pub zmena_tmdb: Option<u64>,
+}
+
+/// **H68:** časť nastavenia zmenená v krabičke (ovládač, stránka v domácej sieti, súbor na karte). `Debug` bez obsahu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Zmena {
+    /// kľúč TMDB; `None` = odobrať
+    Tmdb(Option<Tajne>),
+    /// služba sledovania – adresa a token; `None` = odobrať
+    Sluzba(Option<(Tajne, Tajne)>),
+}
+
+impl Zmena {
+    /// Do záznamu (bez obsahu): „kľúč TMDB zadaný v krabičke“ …
+    pub fn popis(&self) -> &'static str {
+        match self {
+            Zmena::Tmdb(Some(_)) => "kľúč TMDB zadaný v krabičke",
+            Zmena::Tmdb(None) => "kľúč TMDB odobratý v krabičke",
+            Zmena::Sluzba(Some(_)) => "nastavenie služby sledovania zadané v krabičke",
+            Zmena::Sluzba(None) => "služba sledovania odobratá v krabičke",
+        }
+    }
+}
+
+/// **H68:** maska tajného textu na obrazovku a stránku – „…“ a posledné 4 znaky; pri krátkom texte (menej ako 16
+/// znakov) len „…“ (4 znaky by prezradili priveľa).
+pub fn maska(t: &str) -> String {
+    let n = t.chars().count();
+    if n < 16 {
+        return "…".into();
+    }
+    let koniec: String = t.chars().skip(n - 4).collect();
+    format!("…{koniec}")
 }
 
 impl std::fmt::Debug for Nastavenie {
@@ -171,12 +215,93 @@ impl Nastavenie {
             verzia,
             stav: Stav::Platne { adresa: over_adresu(adresa)?, token: over_token(token)? },
             tmdb: None,
+            zmena_sluzby: None,
+            zmena_tmdb: None,
         })
     }
 
     /// Odobratá služba (krabička token zmaže).
     pub fn odobrate(verzia: u64) -> Nastavenie {
-        Nastavenie { verzia, stav: Stav::Odobrate, tmdb: None }
+        Nastavenie { verzia, stav: Stav::Odobrate, tmdb: None, zmena_sluzby: None, zmena_tmdb: None }
+    }
+
+    /// H68: verzia poslednej zmeny služby (bez riadku `zmena_sluzby=` celá verzia).
+    pub fn verzia_sluzby(&self) -> u64 {
+        self.zmena_sluzby.unwrap_or(self.verzia)
+    }
+
+    /// H68: verzia poslednej zmeny kľúča TMDB (bez riadku `zmena_tmdb=` celá verzia).
+    pub fn verzia_tmdb(&self) -> u64 {
+        self.zmena_tmdb.unwrap_or(self.verzia)
+    }
+
+    /// **H68:** verzie častí podľa predošlého nastavenia `stare`: časť, ktorej hodnota sa nezmenila, si nechá verziu
+    /// zo `stare`; zmenená dostane [`Nastavenie::verzia`]. Bez predošlého: nastavená časť verziu, nenastavená 0
+    /// (nikdy). Používa zberač (Uložiť, Odobrať) aj krabička ([`Nastavenie::so_zmenou`]).
+    pub fn s_verziami_casti(mut self, stare: Option<&Nastavenie>) -> Nastavenie {
+        let v = self.verzia;
+        let (vs, vt) = match stare {
+            Some(s) => (
+                if s.sluzba() == self.sluzba() { s.verzia_sluzby() } else { v },
+                if s.tmdb == self.tmdb { s.verzia_tmdb() } else { v },
+            ),
+            None => (if self.sluzba().is_some() { v } else { 0 }, if self.tmdb.is_some() { v } else { 0 }),
+        };
+        self.zmena_sluzby = Some(vs.min(v));
+        self.zmena_tmdb = Some(vt.min(v));
+        self
+    }
+
+    /// **H68:** nastavenie po zmene v krabičke: nová verzia ([`nova_verzia`] – čas zo siete, inak o 1 vyššia),
+    /// zmenená časť dostane novú verziu, druhá ostane, ako bola (aj s verziou).
+    pub fn so_zmenou(stare: Option<&Nastavenie>, z: &Zmena, teraz_s: u64) -> Nastavenie {
+        let verzia = nova_verzia(stare.map_or(0, |s| s.verzia), teraz_s);
+        let stav = stare.map_or(Stav::Odobrate, |s| s.stav.clone());
+        let tmdb = stare.and_then(|s| s.tmdb.clone());
+        let (stav, tmdb) = match z {
+            Zmena::Tmdb(k) => (stav, k.clone()),
+            Zmena::Sluzba(Some((adresa, token))) => {
+                (Stav::Platne { adresa: adresa.clone(), token: token.clone() }, tmdb)
+            }
+            Zmena::Sluzba(None) => (Stav::Odobrate, tmdb),
+        };
+        let n = Nastavenie { verzia, stav, tmdb, zmena_sluzby: None, zmena_tmdb: None };
+        match stare {
+            Some(s) => n.s_verziami_casti(Some(s)),
+            // prvé nastavenie v krabičke: zmenená časť verziu, druhá 0 (zberač ju smie nastaviť)
+            None => {
+                let mut n = n.s_verziami_casti(None);
+                match z {
+                    Zmena::Tmdb(_) => n.zmena_tmdb = Some(verzia),
+                    Zmena::Sluzba(_) => n.zmena_sluzby = Some(verzia),
+                }
+                n
+            }
+        }
+    }
+
+    /// **H68:** spojí toto (krabička) s nastavením `n` od zberača **po častiach – novšia zmena časti vyhrá** (rovnaká
+    /// verzia = ostáva toto). Nič novšie → nezmenená kópia. Verzia výsledku je vyššia z oboch.
+    pub fn zluc(&self, n: &Nastavenie) -> Nastavenie {
+        let sluzba = n.verzia_sluzby() > self.verzia_sluzby();
+        let tmdb = n.verzia_tmdb() > self.verzia_tmdb();
+        if !sluzba && !tmdb {
+            return self.clone();
+        }
+        let (stav, vs) = if sluzba {
+            (n.stav.clone(), n.verzia_sluzby())
+        } else {
+            (self.stav.clone(), self.verzia_sluzby())
+        };
+        let (k, vt) =
+            if tmdb { (n.tmdb.clone(), n.verzia_tmdb()) } else { (self.tmdb.clone(), self.verzia_tmdb()) };
+        Nastavenie {
+            verzia: self.verzia.max(n.verzia),
+            stav,
+            tmdb: k,
+            zmena_sluzby: Some(vs),
+            zmena_tmdb: Some(vt),
+        }
     }
 
     /// H64: s kľúčom TMDB (`None` = bez neho).
@@ -221,6 +346,13 @@ impl Nastavenie {
         if let Some(k) = &self.tmdb {
             t += &format!("tmdb={}\n", k.odhal());
         }
+        // H68: verzie častí (starší zápis ich nemá – platí celá verzia)
+        if let Some(v) = self.zmena_sluzby {
+            t += &format!("zmena_sluzby={v}\n");
+        }
+        if let Some(v) = self.zmena_tmdb {
+            t += &format!("zmena_tmdb={v}\n");
+        }
         t
     }
 
@@ -250,7 +382,12 @@ impl Nastavenie {
             Some("odobrate") => Nastavenie::odobrate(verzia),
             _ => return Err("zápis bez platného stavu"),
         };
-        Ok(n.s_tmdb(tmdb))
+        // H68: verzie častí – nie vyššie ako celá verzia; poškodené číslo = ako starší zápis
+        let cast = |k: &str| pole(k).and_then(|v| v.trim().parse::<u64>().ok()).map(|v| v.min(verzia));
+        let mut n = n.s_tmdb(tmdb);
+        n.zmena_sluzby = cast("zmena_sluzby");
+        n.zmena_tmdb = cast("zmena_tmdb");
+        Ok(n)
     }
 }
 
@@ -381,6 +518,76 @@ mod skusky {
         let b = odpoved_krabicke(Some(&n), 3);
         assert_eq!(rozober_odpoved(&b).unwrap(), Prijate::Nove(n.clone()));
         assert!(!String::from_utf8_lossy(&odpoved_krabicke(Some(&n), 9)).contains(V3));
+    }
+
+    /// **H68:** verzie častí – zápis tam a späť, starší zápis bez nich, zmena v krabičke a spojenie so zberačom po
+    /// častiach (novšia zmena časti vyhrá), maska.
+    #[test]
+    fn h68_verzie_casti_zmena_v_krabicke_a_zlucenie() {
+        const KLUC: &str = "0123456789abcdef0123456789abcdef";
+        const KLUC2: &str = "fedcba9876543210fedcba9876543210";
+        let tmdb = |k: &str| over_kluc_tmdb(k).ok();
+        // zberač: služba v 100 (kľúč TMDB nikdy)
+        let pc = Nastavenie::platne(100, "sluzba.example", TOKEN).unwrap().s_verziami_casti(None);
+        assert_eq!((pc.zmena_sluzby, pc.zmena_tmdb), (Some(100), Some(0)));
+        let t = pc.do_textu();
+        assert!(t.contains("\nzmena_sluzby=100\n") && t.contains("\nzmena_tmdb=0\n"), "{t}");
+        assert_eq!(Nastavenie::z_textu(&t).unwrap(), pc);
+        // starší zápis bez riadkov: časti majú celú verziu; vyššie číslo časti ako verzia sa zníži
+        let stary = Nastavenie::platne(7, "sluzba.example", TOKEN).unwrap();
+        assert_eq!((stary.verzia_sluzby(), stary.verzia_tmdb()), (7, 7));
+        let zly =
+            Nastavenie::z_textu(&format!("{}zmena_tmdb=99\nzmena_sluzby=x\n", stary.do_textu())).unwrap();
+        assert_eq!((zly.zmena_tmdb, zly.zmena_sluzby), (Some(7), None));
+        // krabička: kľúč TMDB v 200 (služba ostáva zo zberača aj s verziou 100)
+        let kr = Nastavenie::so_zmenou(Some(&pc), &Zmena::Tmdb(tmdb(KLUC)), 200);
+        assert_eq!((kr.verzia, kr.zmena_sluzby, kr.zmena_tmdb), (200, Some(100), Some(200)));
+        assert_eq!((kr.sluzba(), kr.kluc_tmdb()), (Some(("https://sluzba.example", TOKEN)), Some(KLUC)));
+        // zberač neskôr zmení len token (300) – kľúč TMDB z krabičky ostane
+        let pc2 =
+            Nastavenie::platne(300, "sluzba.example", "novy-token").unwrap().s_verziami_casti(Some(&pc));
+        assert_eq!((pc2.zmena_sluzby, pc2.zmena_tmdb), (Some(300), Some(0)));
+        let z = kr.zluc(&pc2);
+        assert_eq!((z.sluzba().unwrap().1, z.kluc_tmdb(), z.verzia), ("novy-token", Some(KLUC), 300));
+        // starší zberač (bez verzií častí) s vyššou verziou prepíše obe časti – ako pred H68
+        let z2 = kr.zluc(&Nastavenie::odobrate(250));
+        assert_eq!((z2.sluzba(), z2.kluc_tmdb()), (None, None));
+        // zberač s nižšou alebo rovnakou verziou nič nemení (rovnaká kópia)
+        assert_eq!(kr.zluc(&pc), kr);
+        assert_eq!(kr.zluc(&Nastavenie::odobrate(90)), kr);
+        // starší zápis vo verzii 150: služba (100) je staršia – odobratá; kľúč TMDB z krabičky (200) ostane
+        let z150 = kr.zluc(&Nastavenie::odobrate(150));
+        assert_eq!((z150.sluzba(), z150.kluc_tmdb(), z150.verzia), (None, Some(KLUC), 200));
+        // zmena v zberači, ktorú krabička ešte nemala (150 < 200), ale je novšia pre službu: služba sa prevezme
+        let pc150 =
+            Nastavenie::platne(150, "sluzba.example", "token-150").unwrap().s_verziami_casti(Some(&pc));
+        let z3 = kr.zluc(&pc150);
+        assert_eq!((z3.sluzba().unwrap().1, z3.kluc_tmdb(), z3.verzia), ("token-150", Some(KLUC), 200));
+        // zberač nastaví nový kľúč TMDB neskôr (400) – vyhrá; odobratie v krabičke potom (500) – vyhrá krabička
+        let pc4 = pc2.clone().s_tmdb(tmdb(KLUC2));
+        let pc4 = Nastavenie { verzia: 400, ..pc4 }.s_verziami_casti(Some(&pc2));
+        assert_eq!(pc4.zmena_tmdb, Some(400));
+        let z4 = z.zluc(&pc4);
+        assert_eq!(z4.kluc_tmdb(), Some(KLUC2));
+        let z5 = Nastavenie::so_zmenou(Some(&z4), &Zmena::Tmdb(None), 500);
+        assert_eq!((z5.kluc_tmdb(), z5.zmena_tmdb, z5.zmena_sluzby), (None, Some(500), Some(300)));
+        assert_eq!(z5.zluc(&pc4), z5, "starší kľúč zo zberača sa nevráti");
+        // služba zadaná v krabičke bez predošlého nastavenia; bez času zo siete verzia o 1 vyššia
+        let adresa = over_adresu("sluzba.example").unwrap();
+        let s = Nastavenie::so_zmenou(None, &Zmena::Sluzba(Some((adresa, over_token(TOKEN).unwrap()))), 0);
+        assert_eq!((s.verzia, s.zmena_sluzby, s.zmena_tmdb), (1, Some(1), Some(0)));
+        let o = Nastavenie::so_zmenou(Some(&s), &Zmena::Sluzba(None), 0);
+        assert_eq!((o.verzia, o.sluzba(), o.zmena_sluzby), (2, None, Some(2)));
+        // popis a Debug zmeny bez obsahu; maska
+        for v in [
+            format!("{:?}", Zmena::Tmdb(tmdb(KLUC))),
+            Zmena::Tmdb(tmdb(KLUC)).popis().to_string(),
+            z5.popis(),
+        ] {
+            assert!(!v.contains(KLUC) && !v.contains("0123"), "{v}");
+        }
+        assert_eq!(maska(KLUC), "…cdef");
+        assert_eq!(maska("kratky-token"), "…");
     }
 
     #[test]

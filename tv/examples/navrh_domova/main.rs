@@ -913,6 +913,8 @@ fn main() {
         verzia: "5. 12. 2026 15:50".into(),
         krabicka: "05 X96".into(),
         teplota_c: Some(52.0),
+        // H68: API tokeny
+        ..UdajeSystemu::default()
     };
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {
         let v = vzhlad(PozadieDomova::Farebne, Jazyk::Sk);

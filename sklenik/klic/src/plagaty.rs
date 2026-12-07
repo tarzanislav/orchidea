@@ -3199,6 +3199,37 @@ fn ziadaj_json(
     }
 }
 
+/// **H68:** overenie kľúča TMDB jednou otázkou na API (`GET /3/authentication` – overenie kľúča) v tempe procesu,
+/// kľúč v3 v `api_key`, token v4 v `Authorization`: `Some(true)` platí, `Some(false)` odmietnutý (401), `None` =
+/// nevedno (sieť, odstup, čas zo siete). Do záznamu nič.
+pub fn over_kluc_tmdb_api(kluc: &str, st: &mut dyn Stahovac) -> Option<bool> {
+    use crate::tempo::{self, Sluzba};
+    tempo::cakaj(Sluzba::ApiTmdb, NAJDLHSIE_CAKANIE_TEMPA).ok()?;
+    let mut adresa = format!("{API_TMDB}/authentication");
+    let autorizacia = if sklenik_korene::sledovanie::je_token_tmdb(kluc) {
+        Some(format!("Bearer {kluc}"))
+    } else {
+        adresa += "?api_key=";
+        adresa += kluc;
+        None
+    };
+    let polia: Vec<(&str, &str)> = autorizacia.as_deref().map(|a| ("Authorization", a)).into_iter().collect();
+    let r = st.ziadaj_api(&adresa, &polia, 64 << 10);
+    let c = st.casy();
+    match c.stav {
+        200..=299 if r.is_ok() => {
+            tempo::uspech(Sluzba::ApiTmdb);
+            Some(true)
+        }
+        401 => Some(false),
+        429 | 503 => {
+            tempo::odstup(Sluzba::ApiTmdb, c.opakovat_po);
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Stiahne a dekóduje plagát (logo): adresy v poradí, prvá, ktorá sa stiahne aj dekóduje. **H58:** pred adresou
 /// TMDB s väčšou veľkosťou sa skúsi menšia ([`tmdb_mensia`]); prvá adresa skupiny, ktorá nejde (a ďalšia áno), sa
 /// preskakuje; časti času do rozpisu. **H60:** jednoznačné zlyhanie prvej stačí raz; obrázky TMDB v spoločnom tempe

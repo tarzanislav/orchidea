@@ -253,6 +253,8 @@ pub struct ZadanieTextu {
     posledny_viditelny: bool,
     /// „krok N z M“ vpravo od nadpisu
     krok: Option<(u8, u8)>,
+    /// H68: najviac znakov (predvolene [`NAJDLHSIA`]; kľúč TMDB a token služby sú dlhšie)
+    najdlhsia: usize,
 }
 
 impl fmt::Debug for ZadanieTextu {
@@ -285,7 +287,15 @@ impl ZadanieTextu {
             strana: Strana::Male,
             posledny_viditelny: false,
             krok: None,
+            najdlhsia: NAJDLHSIA,
         }
+    }
+
+    /// H68: dlhšie pole (kľúč TMDB, token služby – najviac `n` znakov); text na úpravu sa skráti na `n`.
+    pub fn s_najdlhsou(mut self, n: usize) -> ZadanieTextu {
+        self.najdlhsia = n.max(1);
+        self.text = self.text.chars().take(self.najdlhsia).collect();
+        self
     }
 
     /// Ukáže „N / M“ vpravo od nadpisu (keď sa zmestí).
@@ -422,9 +432,10 @@ impl ZadanieTextu {
 
     fn pridaj(&mut self, s: &str) -> OdozvaZadania {
         let druh = self.pole_def.klavesnica;
+        let najdlhsia = self.najdlhsia;
         let o = self.zmen(|t| {
             let pred = t.chars().count();
-            t.extend(s.chars().filter(|&c| povolene(druh, c)).take(NAJDLHSIA.saturating_sub(pred)));
+            t.extend(s.chars().filter(|&c| povolene(druh, c)).take(najdlhsia.saturating_sub(pred)));
             t.chars().count() != pred
         });
         if o != OdozvaZadania::Nic && self.pole_def.skryte {

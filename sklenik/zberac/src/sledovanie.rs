@@ -21,6 +21,10 @@
 //! vyberú malý plagát s názvom v češtine, slovenčine, angličtine (alebo v pôvodnom jazyku titulu). Prázdne pole
 //! ponechá uložený kľúč; kľúč platí aj bez služby sledovania; **Odobrať** zmaže token aj kľúč TMDB.
 //!
+//! **H68 – verzie častí** (7. 12. 2026): kľúč TMDB a službu môže používateľ zadať aj priamo v krabičke. Zberač preto
+//! pri Uložiť a Odobrať zapíše aj verziu zmeny každej časti ([`Nastavenie::s_verziami_casti`] – mení sa len pri
+//! zmene hodnoty) a krabička spája po častiach: novšia zmena časti vyhrá.
+//!
 //! **Token ani adresa služby sa nikde nevypíšu** – riadky do okna a denníka majú len verziu a stav
 //! ([`Nastavenie::popis`]); chyby sú pevné texty. Meno služby sa nepíše.
 
@@ -110,7 +114,9 @@ pub fn uloz_platne(p: &Path, adresa: &str, token: &str, tmdb: &str) -> Result<Na
         };
         Nastavenie::platne(verzia, adresa, &token).map_err(|e| format!("Nastavenie sa neuložilo: {e}."))?
     }
-    .s_tmdb(tmdb);
+    .s_tmdb(tmdb)
+    // H68: verzia časti len pri zmene jej hodnoty (nezmenená časť neprepíše zadané v krabičke)
+    .s_verziami_casti(stare.as_ref());
     uloz(p, &n).map_err(|e| format!("Nastavenie sa neuložilo ({}).", e.kind()))?;
     Ok(n)
 }
@@ -123,7 +129,8 @@ pub fn odober(p: &Path) -> Result<Option<Nastavenie>, String> {
     if stare.as_ref().is_none_or(|n| n.sluzba().is_none() && n.tmdb.is_none()) {
         return Ok(None);
     }
-    let n = Nastavenie::odobrate(ks::nova_verzia(stare.map_or(0, |n| n.verzia), teraz_s()));
+    let n = Nastavenie::odobrate(ks::nova_verzia(stare.as_ref().map_or(0, |n| n.verzia), teraz_s()))
+        .s_verziami_casti(stare.as_ref());
     uloz(p, &n).map_err(|e| format!("Odobratie sa neuložilo ({}).", e.kind()))?;
     Ok(Some(n))
 }
@@ -166,6 +173,9 @@ pub fn posli_serveru<S: crate::synchronizacia::Server>(
         return Ok(None);
     }
     if na_serveri > n.verzia {
+        // H68: verzie častí ostanú (starší zápis bez nich – pôvodná verzia, nie nová)
+        n.zmena_sluzby = Some(n.verzia_sluzby());
+        n.zmena_tmdb = Some(n.verzia_tmdb());
         n.verzia = ks::nova_verzia(na_serveri, teraz_s());
         uloz(p, &n).map_err(|e| format!("nastavenie sa nedá uložiť ({})", e.kind()))?;
     }
@@ -323,13 +333,19 @@ mod skusky {
         assert!(n2.verzia > n.verzia);
         assert_eq!((n2.sluzba().map(|s| s.1), n2.kluc_tmdb()), (Some(TOKEN), Some(KLUC)));
         assert_eq!(nacitaj(&p).unwrap(), Some(n2.clone()));
+        // H68: verzia časti len pri zmene hodnoty – služba nikdy (0) a potom n2; kľúč TMDB ostáva z n
+        assert_eq!((n.zmena_sluzby, n.zmena_tmdb), (Some(0), Some(n.verzia)));
+        assert_eq!((n2.zmena_sluzby, n2.zmena_tmdb), (Some(n2.verzia), Some(n.verzia)));
+        let n3 = uloz_platne(&p, "sluzba.example", "", "").unwrap();
+        assert_eq!((n3.zmena_sluzby, n3.zmena_tmdb), (Some(n2.verzia), Some(n.verzia)), "nič sa nezmenilo");
         // krabička dostane kľúč v tom istom nastavení
         let s = Sprava::nova().s("ziadost", ks::ZIADOST);
         let (b, _) = odpoved_krabicke(Some(&p), &s);
-        assert_eq!(ks::rozober_odpoved(&b).unwrap(), ks::Prijate::Nove(n2.clone()));
+        assert_eq!(ks::rozober_odpoved(&b).unwrap(), ks::Prijate::Nove(n3.clone()));
         // Odobrať: token aj kľúč preč zo súboru
         let o = odober(&p).unwrap().unwrap();
         assert_eq!((o.sluzba(), o.tmdb.as_ref()), (None, None));
+        assert_eq!((o.zmena_sluzby, o.zmena_tmdb), (Some(o.verzia), Some(o.verzia)));
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(!t.contains(KLUC) && !t.contains(TOKEN), "{t}");
         assert_eq!(odober(&p).unwrap(), None);
@@ -352,6 +368,10 @@ mod skusky {
         assert_eq!(popis.as_deref(), Some("verzia 5, platné"));
         let (b, popis) = odpoved_krabicke(Some(&p), &s.clone().s(POLE_VERZIE, "5"));
         assert_eq!((ks::rozober_odpoved(&b).unwrap(), popis), (ks::Prijate::BezZmeny(5), None));
+        // H68: verzie častí prejdú serverom bez zmeny
+        let n6 = Nastavenie { verzia: 6, ..n5.clone() }.s_verziami_casti(Some(&n5));
+        assert_eq!(prijmi_od_pc(&p, n6.do_textu().as_bytes()).unwrap().0, 6);
+        assert_eq!(nacitaj(&p).unwrap().map(|n| (n.zmena_sluzby, n.zmena_tmdb)), Some((Some(5), Some(5))));
         let (b, _) = odpoved_krabicke(Some(&d.join("iny.txt")), &s);
         assert_eq!(ks::rozober_odpoved(&b).unwrap(), ks::Prijate::Nezname);
         let _ = std::fs::remove_dir_all(&d);

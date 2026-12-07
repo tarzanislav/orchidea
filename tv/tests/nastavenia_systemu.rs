@@ -5,6 +5,7 @@
 
 use orchidea_lokalizacia::KalendarMien;
 use orchidea_tv::Kluc;
+use orchidea_tv::api_tokeny::DruhApi;
 use orchidea_tv::kreslenie::Vzhlad;
 use orchidea_tv::nastavenia::{
     DruhVystupu, NastaveniaSystemu, OknoSystemu, OstrostRozhrania, PrikazSystemu, Pripojenie, RezimObrazu,
@@ -56,6 +57,10 @@ fn udaje(plne: bool) -> UdajeSystemu {
         verzia: "5. 12. 2026 15:50 (c5feeaa)".into(),
         krabicka: "05 X96".into(),
         teplota_c: plne.then_some(52.4),
+        // H68: API tokeny – maska od hostiteľa, meno služby z karty
+        api_tmdb: plne.then(|| "…cdef".to_string()),
+        api_sledovanie: None,
+        meno_sledovania: plne.then(|| "Moja služba sledovania z karty s dlhým menom".to_string()),
     }
 }
 
@@ -150,6 +155,9 @@ fn pohyb_vyber_a_prikazy() {
             R::ServerMedii,
             R::Doplnky,
             R::ZdrojeIptv,
+            R::ApiTelefon,
+            R::ApiTmdb,
+            R::ApiSledovanie,
             R::Verzia,
             R::Krabicka,
             R::Teplota
@@ -210,6 +218,22 @@ fn pohyb_vyber_a_prikazy() {
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::Doplnky));
     k(&mut n, Kluc::Dole);
     assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ZdrojeIptv));
+    // H68: API tokeny – telefón alebo PC; TMDB zadaný (Zmeniť, Odobrať); služba nezadaná (len Zadať)
+    k(&mut n, Kluc::Dole);
+    assert_eq!(n.zameranie(), Some(R::ApiTelefon));
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ApiSparovanie));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), None);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::ApiTmdb, 0));
+    k(&mut n, Kluc::Dole);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ApiOdober(DruhApi::Tmdb)));
+    k(&mut n, Kluc::Ok);
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ApiZadaj(DruhApi::Tmdb)));
+    k(&mut n, Kluc::Dole);
+    k(&mut n, Kluc::Ok);
+    assert_eq!(n.okno(), OknoSystemu::Vyber(R::ApiSledovanie, 0));
+    assert_eq!(k(&mut n, Kluc::Dole), None, "služba nezadaná – len Zadať");
+    assert_eq!(k(&mut n, Kluc::Ok), Some(PrikazSystemu::ApiZadaj(DruhApi::Sledovanie)));
     // o systéme – len informácie, na konci zoznamu ďalej nejde
     na(&mut n, R::Teplota);
     assert_eq!(k(&mut n, Kluc::Ok), None);
@@ -311,6 +335,14 @@ fn obraz_citatelny_pri_kazdej_velkosti_a_jazyku() {
         let mut d = NastaveniaSystemu::nove(st, udaje(false));
         na(&mut d, RiadokSystemu::Krabicka);
         stavy.push(("málo údajov", d));
+        // H68: API tokeny – riadok služby (meno z karty) a výber pri kľúči TMDB
+        let mut a1 = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut a1, RiadokSystemu::ApiSledovanie);
+        stavy.push(("API tokeny", a1));
+        let mut a2 = NastaveniaSystemu::nove(st, udaje(true));
+        na(&mut a2, RiadokSystemu::ApiTmdb);
+        k(&mut a2, Kluc::Ok);
+        stavy.push(("výber TMDB", a2));
         for (s, ponechat) in [(15, true), (8, false)] {
             let mut e = NastaveniaSystemu::nove(st, udaje(true));
             na(&mut e, RiadokSystemu::Rezim);
