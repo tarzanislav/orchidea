@@ -459,7 +459,7 @@ impl FilmS3 {
         if !s.osd.viditelne() && !s.tit_viditelne {
             if s.zapnute {
                 if let Err(e) = kms.skry_osd() {
-                    println!("FILM_CHYBA OSD: {e}");
+                    println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
                 }
                 s.zapnute = false;
             }
@@ -479,7 +479,7 @@ impl FilmS3 {
                 Ok(()) => s.zapnute = true,
                 Err(e) => {
                     // karta rovinu nad videom nemá: ďalej bez OSD
-                    println!("FILM_CHYBA OSD: {e}");
+                    println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: film hrá ďalej
                     *stav = None;
                     self.bez_osd.set(true);
                 }
@@ -612,7 +612,7 @@ impl FilmS3 {
                         ovl.vymen(Arc::new(o));
                         self.ohlasena_adresa.set(false);
                     }
-                    Err(e) => println!("FILM_CHYBA S3: nová adresa: {e}"),
+                    Err(e) => println!("FILM_UPOZORNENIE S3: nová adresa: {e}"), // H51b: hrá sa so starou
                 }
             }
         }

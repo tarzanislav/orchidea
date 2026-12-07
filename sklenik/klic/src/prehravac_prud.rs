@@ -10,6 +10,8 @@
 //! - Obrazovka (KMS) ostáva medzi stanicami (fáza 2, 237666b).
 //! - **H51:** stanica skončila sama (chyba, koniec prúdu) a ďalšia úloha nečaká → proces skončí (nespí na kanáli
 //!   úloh); `STOP` aj ďalšia úloha prerušia aj otváranie stanice ([`PRERUSENE`]).
+//! - **H51b:** pred každou stanicou riadok `FILM_OTVARA najviac_s=30` ([`riadok_otvarania`]) – poistka KLÍČA po
+//!   prepnutí počká na otvorenie; nefatálne chyby (OSD) ako `FILM_UPOZORNENIE` – stanica hrá ďalej.
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
@@ -31,8 +33,15 @@ use crate::kms::Kms;
 const OSD_W: u32 = 1920;
 const OSD_H: u32 = 1080;
 
-/// Najdlhšie čakanie na otvorenie stanice (prvé bajty, formát).
-const OTVORENIE: Duration = Duration::from_secs(30);
+/// Najdlhšie čakanie na otvorenie stanice (prvé bajty, formát). H51b: verejné – poistka KLÍČA po `FILM_OTVARA`
+/// počká najviac toľko a rezervu.
+pub const OTVORENIE: Duration = Duration::from_secs(30);
+
+/// H51b: riadok pred otvorením stanice – hostiteľ (Domov) ho prepošle KLÍČU, ktorého poistka po konci prehrávania
+/// (`FILM_VYSLEDOK … stav=ok` pri prepnutí) počká na otvorenie ďalšej stanice, nie len 20 s.
+pub fn riadok_otvarania() -> String {
+    format!("FILM_OTVARA najviac_s={}", OTVORENIE.as_secs())
+}
 /// Ako často sa pozrieť na názov skladby.
 const KOLO: Duration = Duration::from_millis(500);
 /// H51: otváranie stanice prerušil hostiteľ (Stop alebo ďalšia stanica) – nie chyba stanice, `FILM_CHYBA` sa nepíše.
@@ -156,7 +165,7 @@ impl OsdCisla {
         if self.cislo.cislo().is_none() {
             if self.zapnute {
                 if let Err(e) = kms.skry_osd() {
-                    println!("FILM_CHYBA OSD: {e}");
+                    println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: stanica hrá ďalej bez čísla nad obrazom
                 }
                 self.zapnute = false;
             }
@@ -172,7 +181,7 @@ impl OsdCisla {
         match kms.zobraz_osd(&bajty, OSD_W, OSD_H, zmena) {
             Ok(()) => self.zapnute = true,
             Err(e) => {
-                println!("FILM_CHYBA OSD: {e}");
+                println!("FILM_UPOZORNENIE OSD: {e}"); // H51b: stanica hrá ďalej bez čísla nad obrazom
                 self.bez_osd = true;
             }
         }
