@@ -19,14 +19,14 @@ use orchidea_tv::iptv::{
 };
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::nastavenia::{
-    DruhVystupu, NastaveniaSystemu, Pripojenie, RezimObrazu, UdajeSystemu, VystupZvuku,
+    DruhVystupu, NastaveniaSystemu, OstrostRozhrania, Pripojenie, RezimObrazu, UdajeSystemu, VystupZvuku,
 };
 use orchidea_tv::s3::{
     DetailS3, DomovS3, DruhZoznamu, KniznicaS3, PolozkaNavigacie, UdalostDetailuS3, UdalostDomovaS3,
     UdalostKniznice, UdalostZoznamov, Zalozka, ZoznamTitulov, ZoznamyS3, menu_s3,
 };
 use orchidea_tv::texty::Jazyk;
-use orchidea_tv::{Domov, Kluc};
+use orchidea_tv::{Domov, Kluc, Udalost};
 use orchidea_vzhlad::kontrast::pozadovany_kontrast;
 use orchidea_vzhlad::kreslic::{Kreslic, Meranie, merat_kontrast};
 use orchidea_vzhlad::miery::{MeraniaObrazovky, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y, VelkostPisma};
@@ -36,8 +36,8 @@ use orchidea_vzhlad::tema::NOC;
 /// Režimy obrazovky: (meno, mierka kreslenia).
 const REZIMY: [(&str, f32); 3] = [("1280×720", 2.0 / 3.0), ("1920×1080", 1.0), ("3840×2160", 2.0)];
 
-fn stupnica() -> StupnicaTv {
-    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, VelkostPisma::Bezne))
+fn stupnica(vp: VelkostPisma) -> StupnicaTv {
+    StupnicaTv::pre(&MeraniaObrazovky::z_edid(95, 54, vp))
 }
 
 fn vzhlad() -> Vzhlad<'static> {
@@ -48,15 +48,19 @@ fn vzhlad() -> Vzhlad<'static> {
 type Kreslenie = Box<dyn Fn(f32) -> Kreslic>;
 
 /// Obrazovky na skúšku: meno, najmenší povolený text (popis jej stupnice) a kreslenie v mierke.
-fn obrazovky() -> Vec<(&'static str, f32, Kreslenie)> {
-    let st = stupnica();
+fn obrazovky(vp: VelkostPisma) -> Vec<(&'static str, f32, Kreslenie)> {
+    let st = stupnica(vp);
     let p = st.popis.velkost;
     let mut v: Vec<(&'static str, f32, Kreslenie)> = Vec::new();
-    // Domov TV (vlastná stupnica – referenčná; obrázky Pokračovať v mierke režimu)
+    // Domov TV (stupnica udalosťou Obrazovka; obrázky Pokračovať v mierke režimu)
     v.push((
         "Domov",
-        StupnicaTv::REFERENCNA.popis.velkost,
-        Box::new(|m| kreslenie::domov(&Domov::novy(ukazka::udaje(Jazyk::Sk, true, m)), &vzhlad(), m)),
+        p,
+        Box::new(move |m| {
+            let mut d = Domov::novy(ukazka::udaje(Jazyk::Sk, true, m));
+            d.udalost(Udalost::Obrazovka(st));
+            kreslenie::domov(&d, &vzhlad(), m)
+        }),
     ));
     // domov servera médií s ľavým menu
     let d = ukazka::domov_s3();
@@ -173,14 +177,15 @@ fn obrazovky() -> Vec<(&'static str, f32, Kreslenie)> {
         UdajeSystemu {
             jazyk: Jazyk::Sk,
             kalendar_mien: None,
-            velkost_pisma: VelkostPisma::Bezne,
+            velkost_pisma: vp,
             rezimy: vec![
                 rezim(3840, 2160, 60000, false),
                 rezim(1920, 1080, 60000, true),
                 rezim(1280, 720, 60000, false),
             ],
             rezim: 1,
-            ostrost_4k: None,
+            // H49: riadok „Ostrosť rozhrania pri 4K“ (doska aj televízor 4K zvládnu)
+            ostrost_4k: Some(OstrostRozhrania::Ostra),
             televizor: Some("Televízor".into()),
             vystupy_zvuku: vec![VystupZvuku { druh: DruhVystupu::Hdmi, meno: String::new() }],
             vystup_zvuku: 0,
@@ -236,47 +241,53 @@ fn obrazovky_pri_720p_1080p_a_4k() {
         return;
     }
     let mut chyby = Vec::new();
-    for (meno, popis, kresli) in obrazovky() {
-        let mut obraz_1080 = None;
-        for (rezim, m) in REZIMY {
-            let n = format!("{meno} {rezim}");
-            merat_kontrast(true);
-            let mut k = kresli(m);
-            merat_kontrast(false);
-            assert_eq!(
-                (k.p.sirka, k.p.vyska),
-                ((1920.0 * m).round() as usize, (1080.0 * m).round() as usize),
-                "{n}: rozmer obrazu"
-            );
-            assert_eq!(ramiky(&k.p, NOC.zameranie, (40.0 * m) as usize), 1, "{n}: rámikov zamerania");
-            let merania = k.merania.take().unwrap_or_default();
-            for mm in merania.iter().filter(|mm| !mm.ikona && !mm.co.trim().is_empty()) {
-                if !v_bezpecnej_ploche(mm) {
-                    chyby.push(format!("{n}: „{}“ mimo bezpečnej plochy", mm.co));
+    // H49 (A 7. 12.): každá veľkosť písma aj pri mierke 2 (Ostrá – 3840 × 2160)
+    for vp in VelkostPisma::VSETKY {
+        for (meno, popis, kresli) in obrazovky(vp) {
+            let mut obraz_1080 = None;
+            for (rezim, m) in REZIMY {
+                let n = format!("{meno} {} {rezim}", vp.text());
+                merat_kontrast(true);
+                let mut k = kresli(m);
+                merat_kontrast(false);
+                assert_eq!(
+                    (k.p.sirka, k.p.vyska),
+                    ((1920.0 * m).round() as usize, (1080.0 * m).round() as usize),
+                    "{n}: rozmer obrazu"
+                );
+                assert_eq!(ramiky(&k.p, NOC.zameranie, (40.0 * m) as usize), 1, "{n}: rámikov zamerania");
+                let merania = k.merania.take().unwrap_or_default();
+                for mm in merania.iter().filter(|mm| !mm.ikona && !mm.co.trim().is_empty()) {
+                    if !v_bezpecnej_ploche(mm) {
+                        chyby.push(format!("{n}: „{}“ mimo bezpečnej plochy", mm.co));
+                    }
+                    if mm.velkost + 1e-3 < popis {
+                        chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
+                    }
                 }
-                if mm.velkost + 1e-3 < popis {
-                    chyby.push(format!("{n}: „{}“ menší ako popis", mm.co));
+                for mm in &merania {
+                    if let Some(min) = pozadovany_kontrast(&NOC, mm, true)
+                        && mm.najmensi + 1e-6 < min
+                    {
+                        chyby.push(format!("{n}: „{}“ {:.2} : 1, treba {min}", mm.co, mm.najmensi));
+                    }
                 }
-            }
-            for mm in &merania {
-                if let Some(min) = pozadovany_kontrast(&NOC, mm, true)
-                    && mm.najmensi + 1e-6 < min
-                {
-                    chyby.push(format!("{n}: „{}“ {:.2} : 1, treba {min}", mm.co, mm.najmensi));
-                }
-            }
-            if m == 1.0 {
-                obraz_1080 = Some(k.p);
-            } else if m == 2.0 {
-                let p1 = obraz_1080.as_ref().expect("1080p pred 4K");
-                let (rozdiel_zmensene, rozdiel_zvacsene) = porovnaj_4k(&k.p, p1);
-                // rovnaké rozloženie: 4K zmenšené 2 × 2 sa líši od 1080p len vyhladením hrán
-                if rozdiel_zmensene > 2.5 {
-                    chyby.push(format!("{n}: 4K zmenšené sa líši od 1080p (priemer {rozdiel_zmensene:.2})"));
-                }
-                // kreslené v plnom rozlíšení: 4K nie je zväčšenina 1080p (ostrejšie hrany textu)
-                if rozdiel_zvacsene < 0.3 {
-                    chyby.push(format!("{n}: 4K je len zväčšenina 1080p (rozdiel {rozdiel_zvacsene:.2})"));
+                if m == 1.0 {
+                    obraz_1080 = Some(k.p);
+                } else if m == 2.0 {
+                    let p1 = obraz_1080.as_ref().expect("1080p pred 4K");
+                    let (rozdiel_zmensene, rozdiel_zvacsene) = porovnaj_4k(&k.p, p1);
+                    // rovnaké rozloženie: 4K zmenšené 2 × 2 sa líši od 1080p len vyhladením hrán
+                    if rozdiel_zmensene > 2.5 {
+                        chyby.push(format!(
+                            "{n}: 4K zmenšené sa líši od 1080p (priemer {rozdiel_zmensene:.2})"
+                        ));
+                    }
+                    // kreslené v plnom rozlíšení: 4K nie je zväčšenina 1080p (ostrejšie hrany textu)
+                    if rozdiel_zvacsene < 0.3 {
+                        chyby
+                            .push(format!("{n}: 4K je len zväčšenina 1080p (rozdiel {rozdiel_zvacsene:.2})"));
+                    }
                 }
             }
         }
@@ -313,7 +324,7 @@ fn porovnaj_4k(p4: &orchidea_pismo::Platno, p1: &orchidea_pismo::Platno) -> (f64
 #[test]
 #[ignore]
 fn cas_kreslenia() {
-    for (meno, _, kresli) in obrazovky() {
+    for (meno, _, kresli) in obrazovky(VelkostPisma::Bezne) {
         let mut riadok = format!("{meno}:");
         for (rezim, m) in REZIMY {
             let _ = kresli(m);

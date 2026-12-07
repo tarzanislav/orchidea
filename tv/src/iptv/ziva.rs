@@ -1001,7 +1001,9 @@ impl ZivaTv {
                     x + (w - cw) / 2.0,
                     ly + lhh / 2.0 + st.nadpis.velkost * 0.35,
                     st.nadpis,
-                    t.text_druhy,
+                    // na zameranej karte (akcentová plocha) plnou farbou – druhá má pri menšom písme málo
+                    // kontrastu (3,84 : 1, skúška rezimy_obrazovky pri Menšom písme)
+                    if zamerana { t.text } else { t.text_druhy },
                 );
             }
         }

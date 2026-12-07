@@ -2123,7 +2123,8 @@ impl DetailS3 {
             k.ikona(Ikona::Hviezda, x, z - st.text.velkost / 2.0 - s_ikony / 2.0, s_ikony, t.hviezda);
             let w = k.sirka(&cislo, st.text);
             k.text(&cislo, x + s_ikony + medzera, z, st.text, t.text);
-            x += s_ikony + medzera + w;
+            // + 1 obrazový bod: pri 720p presahuje vyhladený posledný ťah šírku textu a ďalší kus by ležal na ňom
+            x += s_ikony + medzera + w + 1.0 / k.mierka;
             prve = false;
         }
         let mut casti: Vec<String> = Vec::new();
@@ -2136,15 +2137,17 @@ impl DetailS3 {
         if let Some(vh) = d.vekova_hranica.as_ref().filter(|v| !v.trim().is_empty()) {
             casti.push(vh.clone());
         }
+        // rok · dĺžka · veková hranica jedným textom (rovnaká farba) – kusy kreslené zvlášť by sa pri 720p dotýkali
+        let mut txt = String::new();
         for c in casti {
-            let txt = if prve { c } else { format!("{bodka}{c}") };
-            let w = k.sirka(&txt, st.text);
-            if x + w > koniec {
-                return;
+            let dalsi = if prve && txt.is_empty() { c } else { format!("{txt}{bodka}{c}") };
+            if x + k.sirka(&dalsi, st.text) > koniec {
+                break;
             }
+            txt = dalsi;
+        }
+        if !txt.is_empty() {
             k.text(&txt, x, z, st.text, t.text_druhy);
-            x += w;
-            prve = false;
         }
     }
 
