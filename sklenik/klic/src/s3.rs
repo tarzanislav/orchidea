@@ -3532,13 +3532,19 @@ impl RelaciaS3 {
                 v.krok = KrokS3::Kresli;
             }
             match o.prikaz {
+                // C 1235af3: zameranie späť do obsahu – obsah znova s rámikom (aj ten, ktorý pôjde do zásobníka)
                 Some(PrikazMenu::Otvor(p)) => {
                     self.menu.zameraj(false);
+                    self.obsah_aktivny(true);
                     self.otvor_z_panela(p, &mut v);
                 }
-                Some(PrikazMenu::DoObsahu) => v.krok = KrokS3::Kresli,
+                Some(PrikazMenu::DoObsahu) => {
+                    self.obsah_aktivny(true);
+                    v.krok = KrokS3::Kresli;
+                }
                 Some(PrikazMenu::Spat) => {
                     self.menu.zameraj(false);
+                    self.obsah_aktivny(true);
                     v.krok = KrokS3::Kresli;
                 }
                 // ikony / názvy – obsah sa posunie (celé prekreslenie), voľba na kartu (spoločná)
@@ -3669,7 +3675,20 @@ impl RelaciaS3 {
         let a = self.aktivna_polozka();
         self.menu.nastav_aktivnu(a);
         self.menu.zameraj(true);
+        // C 1235af3 (H53): na obrazovke jedno zameranie – obsah bez rámika, kým je zamerané menu
+        self.obsah_aktivny(false);
         v.krok = KrokS3::Kresli;
+    }
+
+    /// C 1235af3 (H53): obsah so zameraním (`true`) alebo bez neho (zamerané ľavé menu). Vracia, či sa stav
+    /// zmenil – relácia potom kreslí celú obrazovku (krok `Kresli`).
+    fn obsah_aktivny(&mut self, aktivny: bool) -> bool {
+        match &mut self.obrazovka {
+            ObrazovkaS3::Domov(d) => d.nastav_aktivny(aktivny),
+            ObrazovkaS3::Kniznica(k) => k.nastav_aktivny(aktivny),
+            ObrazovkaS3::Zoznamy(z) => z.nastav_aktivny(aktivny),
+            _ => false,
+        }
     }
 
     /// Položka bočného panela → obrazovka. Domov: späť na domov servera v zásobníku (inak nový); Filmy, Seriály,
@@ -5806,6 +5825,9 @@ mod skusky {
         assert!(
             matches!(&r.obrazovka, ObrazovkaS3::Kniznica(k) if k.zalozka() == orchidea_tv::s3::Zalozka::Serialy)
         );
+        // C 1235af3: domov v zásobníku má zameranie späť (menu ho počas výberu stlmilo)
+        let Some(ObrazovkaS3::Domov(d)) = r.spat.last_mut() else { panic!("domov v zásobníku") };
+        assert!(!d.nastav_aktivny(true));
         r.kluc(Kluc::Ponuka);
         r.kluc(Kluc::Hore);
         r.kluc(Kluc::Hore);
@@ -6450,11 +6472,13 @@ mod skusky {
             ZoznamTitulov { id: "z2".into(), meno: "Klasika".into(), ..Default::default() },
         ];
         assert_eq!(r.sprava(SpravaS3::Zoznamy(UdalostZoznamov::Zoznamy(z))).krok, KrokS3::Kresli);
-        // ◀ na prvej karte = ľavé menu
+        // ◀ na prvej karte = ľavé menu; obsah bez zamerania (C 1235af3: jedno zameranie), ▶ späť so zameraním
         r.kluc(Kluc::Vlavo);
         assert!(r.menu.v_menu());
+        assert!(!r.obsah_aktivny(false), "obsah už bez zamerania");
         r.kluc(Kluc::Vpravo);
         assert!(!r.menu.v_menu());
+        assert!(!r.obsah_aktivny(true), "obsah znova so zameraním");
         let v = r.kluc(Kluc::Ok);
         let ObrazovkaS3::Kniznica(k) = &r.obrazovka else { panic!("tituly zoznamu") };
         assert_eq!(k.zoznam(), Some("z1"));
