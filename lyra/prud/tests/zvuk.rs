@@ -37,15 +37,16 @@ fn segment_obrazu(k: u64) -> Vec<u8> {
     z.data
 }
 
-/// Segment zvuku `k`: rámce ADTS, ktoré začínajú v sekunde `k`, každý vo vlastnom PES; výplň `v` (jazyk).
+/// Segment zvuku `k`: rámce ADTS, ktoré začínajú v sekunde `k`, každý vo vlastnom PES; výplň `v` (jazyk). PID 0x100
+/// ako obraz – samostatné vydanie mávajú rovnaké číslo stopy (PID, fMP4 `track_ID` 1), spojený prúd ho musí zmeniť.
 fn segment_zvuku(k: u64, v: u8) -> Vec<u8> {
     let mut z = ts::Zapisovac::novy(188);
     z.pat(&[(1, 0x1000)]);
-    z.pmt(0x1000, 1, &[], &[(0x0F, 0x101, vec![])]);
+    z.pmt(0x1000, 1, &[], &[(0x0F, 0x100, vec![])]);
     let od = (k * 48_000).div_ceil(1024);
     let po = ((k + 1) * 48_000).div_ceil(1024).min(RAMCOV);
     for f in od..po {
-        z.pes(0x101, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, v), true);
+        z.pes(0x100, 0xC0, Some(ZACIATOK + f * 1920), None, true, &ts::adts(200, v), true);
     }
     z.data
 }
@@ -119,6 +120,7 @@ fn rfc8216_8_6_samostatny_zvuk_spojeny_podla_pts() {
             None => break,
         }
     }
+    assert_ne!(stopy[obraz].cislo, stopy[zvuk].cislo, "čísla stôp jedinečné");
     let obrazu: Vec<_> = pakety.iter().filter(|p| p.stopa == obraz).collect();
     let zvuku: Vec<_> = pakety.iter().filter(|p| p.stopa == zvuk).collect();
     assert_eq!(obrazu.len() as u64, 25 * SEGMENTOV);
