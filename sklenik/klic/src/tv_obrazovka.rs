@@ -1857,6 +1857,8 @@ fn relacia_iptv(
     o.meno = "IPTV";
     // H65: prvé viditeľné plagáty IPTV sú úvod (rozohriatie po štarte)
     crate::plagaty::otvorena("iptv");
+    // H72: pri odchode z IPTV (každou cestou) riadok dávky plagátov hneď
+    let _zatvorena = ZatvorenaPlagatom("iptv");
     let mut r = if sprava_zdrojov {
         let (mut r, _) = crate::iptv::RelaciaIptv::nova(st, o.mierka);
         for p in r.otvor_spravu_zdrojov().prikazy {
@@ -2365,6 +2367,15 @@ fn otvor_s3(
     vykonaj_s3(krok, s3_vlakno.as_ref(), s3, o, d, v);
 }
 
+/// H72: koniec relácie (IPTV, doplnky) pre službu plagátov – pri každom odchode z funkcie relácie (aj `?`).
+struct ZatvorenaPlagatom(crate::plagaty::Skupina);
+
+impl Drop for ZatvorenaPlagatom {
+    fn drop(&mut self) {
+        crate::plagaty::zatvorena(self.0);
+    }
+}
+
 /// Skúška 6. 12. (vlastník: plagáty sa načítavajú dlho, „ťažko sa v tom pohybuje“): plagát neprekreslí obrazovku
 /// S3 hneď – celá obrazovka trvá na 02 X96 270–300 ms a každý plagát by zdržal ďalší kláves. Odložené plagáty sa
 /// nakreslia s nasledujúcim klávesom (jeho obraz ich už má), inak po [`PLAGATY_PO_KLAVESE`] od posledného klávesu,
@@ -2445,6 +2456,8 @@ fn vykonaj_s3(
         }
         crate::s3::KrokS3::Zavriet => {
             *relacia = None;
+            // H72: riadok dávky plagátov hneď (aj plagáty len z RAM)
+            crate::plagaty::zatvorena("s3");
             o.kresli(d, vz);
         }
         // R437: film – obrazovku uvoľní a prehrávač spustí volajúci (`prehraj_s3`)
@@ -3221,6 +3234,8 @@ fn relacia_doplnkov(
     println!("TV Doplnky: otvorené ({odkial})");
     // H65: prvé viditeľné plagáty doplnkov sú úvod (rozohriatie po štarte)
     crate::plagaty::otvorena("doplnky");
+    // H72: pri odchode z doplnkov (každou cestou) riadok dávky plagátov hneď
+    let _zatvorena = ZatvorenaPlagatom("doplnky");
     // správy vlákna, ktoré prišli počas prehrávania – vybavia sa pred ďalším čakaním
     let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
     // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
@@ -3692,6 +3707,28 @@ fn beh(
                             if let Vstup::S3(s) = x {
                                 krok.pridaj(r.sprava(s));
                             }
+                        }
+                    }
+                    // H72: plagáty domova a knižnice menia len svoje karty – výrezy hneď (na x86 karta 0,7 ms proti
+                    // 30 ms celého kreslenia; 02 celé 150–210 ms). Celé kreslenie len keď výrez nejde (menu, Domov TV
+                    // na obraze) alebo keď už čaká odložené celé – potom ako doteraz (odklad nižšie)
+                    if plagat && let crate::s3::KrokS3::KresliOblast { casti } = &krok.krok {
+                        let vyrezy = if s3_plagaty.is_none() && !o.domov_na_obrazovke {
+                            r.kresli_casti(&v, casti)
+                        } else {
+                            None
+                        };
+                        match vyrezy {
+                            Some(c) => {
+                                o.meno = "S3, plagáty";
+                                for (c, p) in &c {
+                                    let x0 = (c.x * o.mierka).round().max(0.0) as usize;
+                                    let y0 = (c.y * o.mierka).round().max(0.0) as usize;
+                                    o.prenes_body(p, x0, y0);
+                                }
+                                krok.krok = crate::s3::KrokS3::Nic;
+                            }
+                            None => krok.krok = crate::s3::KrokS3::Kresli,
                         }
                     }
                     // skúška 6. 12.: plagát – kreslenie odložiť (kláves má prednosť), najčastejšie raz za 800 ms

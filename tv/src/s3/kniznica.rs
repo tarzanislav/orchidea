@@ -659,7 +659,10 @@ impl KniznicaS3 {
                 let p = if self.polozky[i].zamknute { rozmaz(&p) } else { p };
                 self.obrazky.borrow_mut().insert(id, p);
                 let n = self.roz.stlpcov;
-                if i / n >= self.prvy_rad && i / n < self.prvy_rad + self.radov_na_obrazovke() {
+                // H72 (A; vlastník 7. 12.: „v poslednom riadku sa nenačítali, až keď som stlačil tlačidlo“): aj
+                // naznačený rad pod celými – kreslí sa (`kresli_s_do`, `vidno + 1` radov) a jeho plagáty sa pýtajú
+                // (`potrebne_obrazky`); bez prekreslenia čakal jeho plagát na ďalší kláves
+                if i / n >= self.prvy_rad && i / n <= self.prvy_rad + self.radov_na_obrazovke() {
                     AkciaS3::Prekresli(self.rozsah_karty(i))
                 } else {
                     AkciaS3::Nic

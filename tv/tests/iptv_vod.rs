@@ -417,6 +417,61 @@ fn prekreslenie_len_zmien() {
     }
 }
 
+/// **H72** (A; vlastník 7. 12.: v S3 sa plagáty posledného radu nenačítali bez klávesu – overenie aj pre VOD):
+/// každý plagát doručený **bez klávesu**, ktorý zmení obraz, si vyžiada prekreslenie oblasti so všetkými zmenenými
+/// bodmi – aj v naznačenom rade pod celými; pri každej veľkosti písma, na začiatku aj po posune mriežky.
+#[test]
+fn h72_dorucenie_plagatu_prekresli_aj_naznaceny_rad() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Cs };
+    let velkosti: &[VelkostPisma] = if PLNE { &VelkostPisma::VSETKY } else { &[VelkostPisma::Bezne] };
+    let polozky_bez_plagatov = |o: &mut KniznicaVod| {
+        while let Some(z) = o.potrebne_polozky() {
+            let p = polozky(&z);
+            o.udalost(UdalostVod::Polozky { ziadost: z, polozky: p });
+        }
+    };
+    let mut zmien = 0;
+    for &vp in velkosti {
+        for posun in [0, 4] {
+            let mut o = KniznicaVod::nova(stupnica(vp), udaje(), DruhVod::Filmy);
+            polozky_bez_plagatov(&mut o);
+            k(&mut o, Kluc::Vpravo);
+            for _ in 0..posun {
+                k(&mut o, Kluc::Dole);
+            }
+            polozky_bez_plagatov(&mut o);
+            o.zabudni_ziadosti();
+            let mut pred = o.kresli(&v, 1.0).p;
+            for (d, id) in o.potrebne_plagaty() {
+                let a = o.udalost(UdalostVod::Plagat(d, id, plagat(id)));
+                let po = o.kresli(&v, 1.0).p;
+                if po.body == pred.body {
+                    continue;
+                }
+                zmien += 1;
+                let Some(ob) = a.prekresli else {
+                    panic!("{} posun {posun}: plagát {id} bez prekreslenia", vp.text())
+                };
+                for (i, (x, y)) in pred.body.iter().zip(&po.body).enumerate() {
+                    if x != y {
+                        let (bx, by) = ((i % po.sirka) as f32, (i / po.sirka) as f32);
+                        assert!(
+                            bx >= ob.x.floor()
+                                && bx < (ob.x + ob.w).ceil()
+                                && by >= ob.y.floor()
+                                && by < (ob.y + ob.h).ceil(),
+                            "{} posun {posun}: plagát {id} – bod ({bx}, {by}) mimo {ob:?}",
+                            vp.text()
+                        );
+                    }
+                }
+                pred = po;
+            }
+        }
+    }
+    assert!(zmien > 0);
+}
+
 /// Záložka Živé (vstup zo zoznamu staníc, I4): ◀ z Filmov ju zameria, OK = Zavrieť; bez nej ◀ ostane na Filmoch.
 #[test]
 fn zalozka_zive_vrati_do_stanic() {
