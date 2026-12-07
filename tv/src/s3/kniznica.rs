@@ -313,8 +313,13 @@ impl KniznicaS3 {
 
     /// Ľavý okraj obsahu – za ľavým menu (`LaveMenu::sirka`); predvolene okraj bezpečnej plochy.
     pub fn nastav_lavy_okraj(&mut self, x: f32) {
+        // rovnaký okraj: obraz aj verzia ostanú (hostiteľ ho volá po každej zmene obrazovky – F 7490904498)
+        let x = x.max(TV_OKRAJ_X);
+        if x == self.lavy {
+            return;
+        }
         self.verzia = crate::domov::nova_verzia();
-        self.lavy = x.max(TV_OKRAJ_X);
+        self.lavy = x;
         self.rozloz();
         if let ZonaKniznice::Mriezka(i) = self.zona {
             self.zameraj_kartu(i);
