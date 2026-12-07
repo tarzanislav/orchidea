@@ -37,9 +37,10 @@ Lišta nástrojov (hore v okne)
 
 Panel úprav (vpravo, v okne širokom aspoň 760 bodov)
   Histogram (R, G, B) zobrazeného obrazu.
-  Svetlo: posuvníky Jas, Kontrast, Gama a Sýtosť – kliknutie alebo ťahanie; počas ťahania sa obraz mení hneď
-  (náhľad), presne sa prepočíta po pustení; jedno ťahanie je jeden krok Späť. Sýtosť vľavo = sivá, vpravo 2×.
-  Obnoviť vráti jas, kontrast, gamu aj sýtosť na pôvodné (aj to sa dá vrátiť cez Späť).
+  Svetlo: posuvníky Jas, Kontrast, Gama, Sýtosť a Teplota – kliknutie alebo ťahanie; počas ťahania sa obraz mení
+  hneď (náhľad), presne sa prepočíta po pustení; jedno ťahanie je jeden krok Späť. Sýtosť vľavo = sivá, vpravo 2×;
+  Teplota (vyváženie bielej) vľavo chladnejšie, vpravo teplejšie. V nízkom okne sú Sýtosť a Teplota len na
+  klávesoch S a W. Obnoviť vráti jas, kontrast, gamu, sýtosť aj teplotu na pôvodné (aj to sa dá vrátiť cez Späť).
   Veľkosť: šírka a výška – kliknite do poľa, napíšte menší rozmer, Enter zmenší (pomer strán ostáva, kvalitné
   zmenšenie), Esc zruší; Zmenšiť na polovicu.
   Hodnotenie (hviezdičky) a Kľúčové slová (× odoberie, + pridať) – zapíšu sa do súboru XMP vedľa fotky.

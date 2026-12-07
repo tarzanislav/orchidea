@@ -43,16 +43,21 @@ pub enum Svetlo {
     Gama,
     /// V2: sýtosť farieb (0 = sivá … 2×)
     Sytost,
+    /// V2: teplota farby – vyváženie bielej (−1 chladnejšie … +1 teplejšie), stav
+    Teplota,
 }
 
-/// Súhrn posuvníkov Svetla: (jas, kontrast, gama, sýtosť); neutrálny je [`SVETLO_NEUTRALNE`].
-pub type SuhrnSvetla = (f32, f32, f32, f32);
+/// Súhrn posuvníkov Svetla: (jas, kontrast, gama, sýtosť, teplota); neutrálny je [`SVETLO_NEUTRALNE`].
+pub type SuhrnSvetla = (f32, f32, f32, f32, f32);
 
 /// Súhrn bez úprav.
-pub const SVETLO_NEUTRALNE: SuhrnSvetla = (0.0, 1.0, 1.0, 1.0);
+pub const SVETLO_NEUTRALNE: SuhrnSvetla = (0.0, 1.0, 1.0, 1.0, 0.0);
 
 impl Svetlo {
-    pub const VSETKY: [Svetlo; 4] = [Svetlo::Jas, Svetlo::Kontrast, Svetlo::Gama, Svetlo::Sytost];
+    pub const VSETKY: [Svetlo; 5] =
+        [Svetlo::Jas, Svetlo::Kontrast, Svetlo::Gama, Svetlo::Sytost, Svetlo::Teplota];
+    /// Posuvníky v najnižšom okne (farba – Sýtosť a Teplota – len klávesmi S a W).
+    pub const ZAKLADNE: [Svetlo; 3] = [Svetlo::Jas, Svetlo::Kontrast, Svetlo::Gama];
 
     pub fn meno(self) -> &'static str {
         match self {
@@ -60,16 +65,18 @@ impl Svetlo {
             Svetlo::Kontrast => "Kontrast",
             Svetlo::Gama => "Gama",
             Svetlo::Sytost => "Sýtosť",
+            Svetlo::Teplota => "Teplota",
         }
     }
 
-    /// Hodnota súhrnu `(jas, kontrast, gama, sýtosť)`.
+    /// Hodnota súhrnu `(jas, kontrast, gama, sýtosť, teplota)`.
     pub fn z(self, s: SuhrnSvetla) -> f32 {
         match self {
             Svetlo::Jas => s.0,
             Svetlo::Kontrast => s.1,
             Svetlo::Gama => s.2,
             Svetlo::Sytost => s.3,
+            Svetlo::Teplota => s.4,
         }
     }
 
@@ -79,6 +86,7 @@ impl Svetlo {
         match self {
             Svetlo::Jas => h / JAS_MAX,
             Svetlo::Sytost => h - 1.0,
+            Svetlo::Teplota => h,
             _ => h.max(1e-6).log2(),
         }
         .clamp(-1.0, 1.0)
@@ -90,6 +98,7 @@ impl Svetlo {
         match self {
             Svetlo::Jas => (v * JAS_MAX * 100.0).round() / 100.0,
             Svetlo::Sytost => ((1.0 + v) * 100.0).round() / 100.0,
+            Svetlo::Teplota => (v * 100.0).round() / 100.0,
             _ => (v.exp2() * 100.0).round() / 100.0,
         }
     }
@@ -97,7 +106,7 @@ impl Svetlo {
     /// Text hodnoty v percentách so znamienkom (mínus U+2212).
     pub fn text(self, h: f32) -> String {
         let n = match self {
-            Svetlo::Jas => (h * 100.0).round(),
+            Svetlo::Jas | Svetlo::Teplota => (h * 100.0).round(),
             _ => ((h - 1.0) * 100.0).round(),
         } as i32;
         match n {
@@ -114,6 +123,8 @@ impl Svetlo {
             (Svetlo::Jas, false) => h - 0.05,
             (Svetlo::Sytost, true) => h + 0.1,
             (Svetlo::Sytost, false) => (h - 0.1).max(0.0),
+            (Svetlo::Teplota, true) => (h + 0.1).min(1.0),
+            (Svetlo::Teplota, false) => (h - 0.1).max(-1.0),
             (_, true) => h * 1.1,
             (_, false) => h / 1.1,
         }
@@ -129,6 +140,8 @@ impl Svetlo {
             Svetlo::Kontrast => b(0.0, na / od.max(1e-6), 1.0),
             Svetlo::Gama => b(0.0, 1.0, na / od.max(1e-6)),
             Svetlo::Sytost => Uprava::Sytost { nasobok: if od > 1e-3 { na / od } else { 1.0 } },
+            // teplota je stav – nová poloha, nie rozdiel
+            Svetlo::Teplota => Uprava::Teplota { poloha: na },
         }
     }
 }
@@ -202,6 +215,7 @@ impl PrvokPanela {
             PrvokPanela::Posuvnik(Svetlo::Kontrast) => "kontrast",
             PrvokPanela::Posuvnik(Svetlo::Gama) => "gama",
             PrvokPanela::Posuvnik(Svetlo::Sytost) => "sytost",
+            PrvokPanela::Posuvnik(Svetlo::Teplota) => "teplota",
             PrvokPanela::Zmensit => "zmensit",
             PrvokPanela::Rozmer(Strana::Sirka) => "rozmer_sirka",
             PrvokPanela::Rozmer(Strana::Vyska) => "rozmer_vyska",
@@ -266,6 +280,9 @@ impl PrvokPanela {
             PrvokPanela::Posuvnik(Svetlo::Gama) => ("Gama – stredné tóny", Some("G, Shift+G")),
             PrvokPanela::Posuvnik(Svetlo::Sytost) => {
                 ("Sýtosť farieb – vľavo sivá, vpravo 2×", Some("S, Shift+S"))
+            }
+            PrvokPanela::Posuvnik(Svetlo::Teplota) => {
+                ("Teplota farby – vľavo chladnejšie, vpravo teplejšie", Some("W, Shift+W"))
             }
             PrvokPanela::Zmensit => ("Zmenšiť na polovicu – kvalitné zmenšenie", Some("Z")),
             PrvokPanela::Rozmer(_) => ("Napíšte menší rozmer – Enter zmenší, Esc zruší", None),
@@ -332,12 +349,19 @@ fn sirka_stitku(pismo: &Pismo, t: &str) -> f32 {
 
 /// Rozloží panel s ľavým horným rohom (`x`, `y`) a výškou `vyska`. V nízkom okne vypadnú Údaje, potom Histogram.
 pub fn rozloz(pismo: &Pismo, x: f32, y: f32, vyska: f32, o: &Obsah) -> Rozlozenie {
-    let mut r = rozloz_s(pismo, x, y, vyska, o, true, true, true);
-    for (h, u, p) in [(true, false, true), (false, false, true), (false, false, false)] {
+    let mut r = rozloz_s(pismo, x, y, vyska, o, true, true, true, true);
+    // v nízkom okne vypadnú Údaje, Histogram, posuvníky farby (Sýtosť, Teplota – ostanú klávesy S, W), napokon polia
+    // rozmeru (ostane Zmenšiť na polovicu)
+    for (h, u, p, f) in [
+        (true, false, true, true),
+        (false, false, true, true),
+        (false, false, true, false),
+        (false, false, false, false),
+    ] {
         if r.dolu() <= y + vyska - OKRAJ {
             break;
         }
-        r = rozloz_s(pismo, x, y, vyska, o, h, u, p);
+        r = rozloz_s(pismo, x, y, vyska, o, h, u, p, f);
     }
     r
 }
@@ -353,6 +377,7 @@ fn rozloz_s(
     histogram: bool,
     udaje: bool,
     polia: bool,
+    farba: bool,
 ) -> Rozlozenie {
     let (sx, w) = (x + OKRAJ, PANEL - 2.0 * OKRAJ);
     let mut r = Rozlozenie {
@@ -384,7 +409,8 @@ fn rozloz_s(
     let ow = pismo.sirka("Obnoviť", TEXT.velkost, TEXT.hrubka);
     r.prvky.push((PrvokPanela::Obnovit, [sx + w - ow - 6.0, yy - 4.0, ow + 6.0, NADPIS.velkost + 10.0]));
     yy = po_nadpise(yy);
-    for s in Svetlo::VSETKY {
+    let posuvniky: &[Svetlo] = if farba { &Svetlo::VSETKY } else { &Svetlo::ZAKLADNE };
+    for &s in posuvniky {
         r.prvky.push((PrvokPanela::Posuvnik(s), [sx, yy, w, 36.0]));
         yy += RIADOK;
     }
@@ -873,6 +899,11 @@ mod skusky {
         assert_eq!(s.hodnota(s.poloha(1.3)), 1.3);
         assert_eq!(s.text(1.3), "+30");
         assert_eq!(s.rozdiel(0.5, 1.0), Uprava::Sytost { nasobok: 2.0 });
+        // teplota: stav −1 … 1, nová poloha (nie rozdiel)
+        let t = Svetlo::Teplota;
+        assert_eq!((t.poloha(-1.0), t.poloha(0.0), t.poloha(0.4)), (-1.0, 0.0, 0.4));
+        assert_eq!(t.text(0.25), "+25");
+        assert_eq!(t.rozdiel(0.3, 0.0), Uprava::Teplota { poloha: 0.0 });
     }
 
     #[test]

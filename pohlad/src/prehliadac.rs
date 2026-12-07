@@ -356,6 +356,48 @@ impl Snimka {
         }
     }
 
+    /// V2 – živý náhľad teploty: matica `m` v lineárnom sRGB (krivka sRGB tabuľkami) na úrovniach pyramídy, z ktorých
+    /// sa pri mierke `z` kreslí.
+    fn s_maticou(&self, z: f32, m: &[[f64; 3]; 3]) -> Snimka {
+        let srgb = orchidea_farba::Prenos::Srgb;
+        let lin: Vec<f32> = (0..256).map(|i| srgb.do_linearneho(i as f64 / 255.0) as f32).collect();
+        // späť do sRGB tabuľkou 4096 hodnôt lineárneho svetla (náhľad)
+        let kod: Vec<u8> =
+            (0..4096).map(|i| (srgb.z_linearneho(i as f64 / 4095.0) * 255.0).round() as u8).collect();
+        let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
+        let l = self.uroven(z);
+        let urovne = self
+            .urovne
+            .iter()
+            .enumerate()
+            .map(|(k, u)| {
+                if k < l {
+                    return u.clone();
+                }
+                let (w, h, d) = &**u;
+                let d = d
+                    .iter()
+                    .map(|p| {
+                        let c = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
+                        let b = |r: [f32; 3]| {
+                            let v = r[0] * c[0] + r[1] * c[1] + r[2] * c[2];
+                            kod[(v.clamp(0.0, 1.0) * 4095.0).round() as usize]
+                        };
+                        [b(m[0]), b(m[1]), b(m[2]), p[3]]
+                    })
+                    .collect();
+                Arc::new((*w, *h, d))
+            })
+            .collect();
+        Snimka {
+            sirka: self.sirka,
+            vyska: self.vyska,
+            urovne,
+            obraz: self.obraz.clone(),
+            popis: self.popis.clone(),
+        }
+    }
+
     /// V2 – živý náhľad bodovej úpravy (posuvník Svetlo počas ťahania): tabuľka 8-bitových hodnôt len na úrovniach
     /// pyramídy, z ktorých sa pri mierke `z` kreslí (od [`Self::uroven`] po najhrubšiu); jemnejšie úrovne
     /// a pôvodný obraz sa zdieľajú. Plný výpočet príde po pustení posuvníka.
@@ -1202,16 +1244,15 @@ impl Prehliadac {
     }
 
     /// Súhrn svetla aktuálneho obrazu (jas, kontrast, gama).
-    /// Svetlo aj teplota bez úprav (Obnoviť nemá čo vrátiť).
+    /// Svetlo aj farba bez úprav (Obnoviť nemá čo vrátiť).
     fn svetlo_neutralne(&self) -> bool {
         self.svetlo() == SVETLO_NEUTRALNE
-            && self.historie.get(&self.aktualny).is_none_or(|h| h.teplota().abs() < 1e-6)
     }
 
     fn svetlo(&self) -> SuhrnSvetla {
         self.historie.get(&self.aktualny).map_or(SVETLO_NEUTRALNE, |h| {
             let (j, k, g) = h.svetlo();
-            (j, k, g, h.sytost())
+            (j, k, g, h.sytost(), h.teplota())
         })
     }
 
@@ -1673,7 +1714,8 @@ impl Prehliadac {
         let s = t.svetlo;
         let nova = s.hodnota(r.poloha_z_x(s, t.x));
         let u = s.rozdiel(s.z(t.zaklad), nova);
-        let neutralny = upravy::neutralna(&u);
+        // bez zmeny hodnoty posuvníka voči stavu pred ťahaním (teplota je stav – poloha 0 nemusí byť bez zmeny)
+        let neutralny = (nova - s.z(t.zaklad)).abs() < 1e-6;
         if neutralny && !t.pridany {
             return false;
         }
@@ -1699,6 +1741,14 @@ impl Prehliadac {
                     Arc::new(n.zaklad.s_bodovou(zp, jas, kontrast, gama))
                 }
                 Uprava::Sytost { nasobok } => Arc::new(n.zaklad.so_sytostou(zp, nasobok)),
+                Uprava::Teplota { poloha } => {
+                    // obraz pred ťahaním už má starú teplotu: náhľad = nová · stará⁻¹ (približne – presne po pustení)
+                    let m = upravy::matica_teploty(poloha).unwrap_or(orchidea_farba::matica::JEDNOTKOVA);
+                    let stara = upravy::matica_teploty(t.zaklad.4)
+                        .and_then(|s| orchidea_farba::matica::inverzna(&s))
+                        .unwrap_or(orchidea_farba::matica::JEDNOTKOVA);
+                    Arc::new(n.zaklad.s_maticou(zp, &orchidea_farba::matica::nasob(&m, &stara)))
+                }
                 _ => n.zaklad.clone(),
             };
             n.nahlad = Some((nahlad, zp));
@@ -3873,9 +3923,13 @@ mod skusky_mierky {
             orchidea_formaty::zapis(&o, orchidea_formaty::Format::Png).unwrap(),
         )
         .unwrap();
-        for (m, sv) in
-            [(1.0f32, Svetlo::Jas), (2.0, Svetlo::Jas), (1.0, Svetlo::Sytost), (2.0, Svetlo::Sytost)]
-        {
+        for (m, sv) in [
+            (1.0f32, Svetlo::Jas),
+            (2.0, Svetlo::Jas),
+            (1.0, Svetlo::Sytost),
+            (2.0, Svetlo::Sytost),
+            (1.0, Svetlo::Teplota),
+        ] {
             let mut p = prehliadac(&koren, ((1200.0 * m) as usize, (800.0 * m) as usize), m);
             let pred = snimka(&mut p);
             let r = p.rozlozenie_uprav().expect("panel úprav");
@@ -3897,8 +3951,15 @@ mod skusky_mierky {
                     })
                     .sum::<u64>()
             };
+            // teplejšie: červená voči modrej rastie
+            let tepla = |pl: &Platno| {
+                pl.body.iter().map(|b| ((b >> 16) & 0xFF) as i64 - (b & 0xFF) as i64).sum::<i64>()
+            };
             match sv {
                 Svetlo::Jas => assert!(jas(&nahlad) > jas(&pred), "mierka {m}: náhľad je hneď svetlejší"),
+                Svetlo::Teplota => {
+                    assert!(tepla(&nahlad) > tepla(&pred), "mierka {m}: náhľad je hneď teplejší")
+                }
                 _ => assert!(pestrost(&nahlad) > pestrost(&pred), "mierka {m}: náhľad je hneď sýtejší"),
             }
             // pustenie: pohyb bez tlačidla → plný výpočet, kým nepríde, ostáva náhľad
