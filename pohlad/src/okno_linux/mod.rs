@@ -91,6 +91,8 @@ enum Druh {
     Dekoracia,
     TvarManager,
     TvarZariadenie,
+    /// wl_output – mierka obrazovky pre kompozitory bez `preferred_buffer_scale` (wl_compositor < v6)
+    Vystup,
 }
 
 /// Obraz v zdieľanej pamäti.
@@ -149,6 +151,14 @@ struct Okno {
     snimkov: u64,
     prekreslit: bool,
     chce_celu: bool,
+    /// HiDPI: mierka buffra (celé číslo – `wl_surface.preferred_buffer_scale`, wl_compositor v6); buffer má
+    /// logický rozmer × mierka, jadro kreslí v tejto mierke prostredia
+    mierka: u32,
+    /// mierka poslaná kompozitoru (`wl_surface.set_buffer_scale`)
+    poslana_mierka: u32,
+    /// obrazovky (wl_output v2+): id → mierka; a tie, na ktorých okno leží (wl_surface.enter/leave)
+    vystupy: HashMap<u32, u32>,
+    na_vystupoch: Vec<u32>,
 
     // myš
     mys: (f64, f64),
@@ -303,6 +313,39 @@ impl Okno {
         (id, v)
     }
 
+    /// HiDPI: nová celočíselná mierka buffra (1–4) – jadro dostane mierku aj rozmer v pixeloch.
+    fn nastav_mierku(&mut self, n: i32) {
+        let n = n.clamp(1, 4) as u32;
+        if n != self.mierka {
+            self.mierka = n;
+            self.vstup(Vstup::Mierka(n as f32));
+            if self.nakonfigurovane {
+                self.posli_velkost();
+            }
+            self.prekreslit = true;
+        }
+    }
+
+    /// Kompozitor bez `preferred_buffer_scale` (wl_compositor < v6): najväčšia mierka obrazoviek, na ktorých
+    /// okno leží (ostrejšie na tej s vyšším rozlíšením; druhú kompozitor zmenší).
+    fn mierka_z_vystupov(&mut self) {
+        if self.verzia_compositor >= 6 || self.na_vystupoch.is_empty() {
+            return;
+        }
+        let n =
+            self.na_vystupoch.iter().map(|v| self.vystupy.get(v).copied().unwrap_or(1)).max().unwrap_or(1);
+        self.nastav_mierku(n as i32);
+    }
+
+    fn pripoj_vystup(&mut self, meno: u32, verzia: u32) {
+        if self.verzia_compositor >= 6 || verzia < 2 {
+            return;
+        }
+        let id = self.nove(Druh::Vystup);
+        self.posli(Ziadost::nova(2, 0).u(meno).s("wl_output").u(2).u(id));
+        self.vystupy.insert(id, 1);
+    }
+
     fn vyska_listy(&self) -> usize {
         if self.server_dekoruje || self.cela { 0 } else { LISTA }
     }
@@ -398,17 +441,19 @@ impl Okno {
         Some(Vyrovnavac { id, subor, sirka: w, vyska: h, obsadeny: false })
     }
 
+    /// Vlastná lišta šírky `w` bodov v mierke buffra (plátno `w × LISTA` bodov × mierka).
     fn kresli_listu(&mut self, w: usize) {
-        if self.lista.sirka != w || self.lista.vyska != LISTA {
-            self.lista = Platno::nove(w, LISTA, 0);
+        let n = self.mierka as usize;
+        if self.lista.sirka != w * n || self.lista.vyska != LISTA * n {
+            self.lista = Platno::nove(w * n, LISTA * n, 0);
         }
         // rám vo farbách témy Pohľadu: aktívne okno má lištu jednoliatu s lištou nástrojov (plocha témy),
         // neaktívne okolie témy a tlmený text
         let tema = self.jadro.tema();
         let (pozadie, text) =
             if self.aktivne { (tema.plocha, tema.text) } else { (tema.okolie, tema.text_druhy) };
-        let p = &mut self.lista;
-        p.body.fill(pozadie);
+        self.lista.body.fill(pozadie);
+        let p = &mut crate::panel::PlatnoVMierke { p: &mut self.lista, m: n as f32 };
         let tlacidla = [TlacidloListy::Minimalizovat, TlacidloListy::Maximalizovat, TlacidloListy::Zavriet];
         let x0 = w as i32 - (TLACIDLO * 3) as i32;
         for (i, t) in tlacidla.iter().enumerate() {
@@ -426,7 +471,7 @@ impl Okno {
             match t {
                 TlacidloListy::Minimalizovat => p.vypln(cx - 5, cy, 10, 1, f),
                 TlacidloListy::Maximalizovat => {
-                    let ram = |p: &mut Platno, x: i32, y: i32, s: i32| {
+                    let ram = |p: &mut crate::panel::PlatnoVMierke, x: i32, y: i32, s: i32| {
                         p.vypln(x, y, s, 1, f);
                         p.vypln(x, y + s - 1, s, 1, f);
                         p.vypln(x, y, 1, s, f);
@@ -465,8 +510,11 @@ impl Okno {
         if !self.nakonfigurovane || self.snimok_caka || !self.prekreslit || self.koniec {
             return;
         }
-        let (w, h) = (self.sirka.max(1), self.vyska.max(1));
-        let lista = self.vyska_listy().min(h - 1);
+        // logický rozmer (body kompozitora) a buffer v pixeloch (× mierka, HiDPI)
+        let n = self.mierka as usize;
+        let (lw, lh) = (self.sirka.max(1), self.vyska.max(1));
+        let (w, h) = (lw * n, lh * n);
+        let lista = self.vyska_listy().min(lh - 1) * n;
         if self.jadro.potrebuje_prekreslit() || self.platno.sirka != w || self.platno.vyska != h - lista {
             self.jadro.vykresli(&mut self.platno);
         }
@@ -475,7 +523,7 @@ impl Okno {
             return;
         }
         if lista > 0 {
-            self.kresli_listu(w);
+            self.kresli_listu(lw);
         }
         let Some(i) = self.volny_vyrovnavac(w, h) else { return };
         self.obraz_okna.clear();
@@ -492,10 +540,15 @@ impl Okno {
         self.vyrovnavace[i].obsadeny = true;
         let s = self.surface;
         self.posli(Ziadost::nova(s, 1).u(id).i(0).i(0));
+        if self.mierka != self.poslana_mierka && self.verzia_compositor >= 3 {
+            // wl_surface.set_buffer_scale – platí s týmto buffrom pri commit
+            self.posli(Ziadost::nova(s, 8).i(self.mierka as i32));
+            self.poslana_mierka = self.mierka;
+        }
         if self.verzia_compositor >= 4 {
             self.posli(Ziadost::nova(s, 9).i(0).i(0).i(w as i32).i(h as i32));
         } else {
-            self.posli(Ziadost::nova(s, 2).i(0).i(0).i(w as i32).i(h as i32));
+            self.posli(Ziadost::nova(s, 2).i(0).i(0).i(lw as i32).i(lh as i32));
         }
         let cb = self.nove(Druh::Snimok);
         self.posli(Ziadost::nova(s, 3).u(cb));
@@ -586,7 +639,12 @@ impl Okno {
             }
             (Druh::Registry, 0) => {
                 let (meno, rozhranie, verzia) = (c.u(), c.s(), c.u());
+                let nova_obrazovka = rozhranie == "wl_output" && self.surface != 0;
                 self.globaly.push((meno, rozhranie, verzia));
+                if nova_obrazovka {
+                    // obrazovka pripojená za behu
+                    self.pripoj_vystup(meno, verzia);
+                }
             }
             (Druh::Synchronizacia, 0) => self.synchronizovane = true,
             (Druh::Snimok, 0) => {
@@ -630,6 +688,28 @@ impl Okno {
                     self.posli(Ziadost::nova(self.seat, 1).u(self.keyboard));
                 }
             }
+            (Druh::Surface, 2) if u.objekt == self.surface => {
+                // HiDPI: kompozitor odporúča mierku buffra (napr. 2 pri zväčšení prostredia 200 %)
+                let n = c.i();
+                self.nastav_mierku(n);
+            }
+            (Druh::Surface, n @ (0 | 1)) if u.objekt == self.surface => {
+                // enter / leave obrazovky – mierka z wl_output (starší kompozitor bez v6)
+                let id = c.u();
+                self.na_vystupoch.retain(|&v| v != id);
+                if n == 0 {
+                    self.na_vystupoch.push(id);
+                }
+                self.mierka_z_vystupov();
+            }
+            (Druh::Vystup, 3) => {
+                // wl_output.scale (v2)
+                let n = c.i().clamp(1, 4) as u32;
+                self.vystupy.insert(u.objekt, n);
+                if self.na_vystupoch.contains(&u.objekt) {
+                    self.mierka_z_vystupov();
+                }
+            }
             (Druh::Pointer, n) => self.mys_udalost(n, &mut c),
             (Druh::Keyboard, n) => self.klavesnica_udalost(n, &mut c),
             (Druh::DataDevice, n) => self.pretiahnutie(n, &mut c),
@@ -659,7 +739,14 @@ impl Okno {
         self.vyska = self.vyska.max(lista + 1);
         self.nakonfigurovane = true;
         self.prekreslit = true;
-        let (sirka, vyska) = (self.sirka, self.vyska - lista);
+        self.posli_velkost();
+    }
+
+    /// Rozmer plochy jadra v pixeloch buffra (logický rozmer bez lišty × mierka).
+    fn posli_velkost(&mut self) {
+        let n = self.mierka as usize;
+        let lista = self.vyska_listy();
+        let (sirka, vyska) = (self.sirka * n, self.vyska.saturating_sub(lista).max(1) * n);
         self.vstup(Vstup::Velkost { sirka, vyska });
     }
 
@@ -1104,9 +1191,9 @@ impl Okno {
             Dalej::Koniec => {
                 let kod = t.dokonci(&mut self.jadro, &mut self.platno);
                 // aj celé okno tak, ako išlo do kompozitora (s lištou)
-                let lista = self.vyska_listy();
+                let lista = self.vyska_listy() * self.mierka as usize;
                 if self.lista.sirka == self.platno.sirka && lista > 0 {
-                    self.kresli_listu(self.platno.sirka);
+                    self.kresli_listu(self.sirka.max(1));
                 }
                 let mut cele = Platno::nove(self.platno.sirka, self.platno.vyska + lista, 0);
                 if lista > 0 && self.lista.body.len() >= self.platno.sirka * lista {
@@ -1118,10 +1205,12 @@ impl Okno {
                 c.push(".okno.png");
                 okno::uloz_png(&cele, &PathBuf::from(c));
                 println!(
-                    "SAMOTEST Wayland: snímkov {}, okno {}×{}, rám {}",
+                    "SAMOTEST Wayland: snímkov {}, okno {}×{} bodov, mierka {} ({}), rám {}",
                     self.snimkov,
                     self.sirka,
                     self.vyska,
+                    self.mierka,
+                    if self.verzia_compositor >= 6 { "preferred_buffer_scale" } else { "wl_output.scale" },
                     if self.server_dekoruje { "kompozitora" } else { "vlastný" }
                 );
                 self.kod = kod;
@@ -1271,6 +1360,10 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
         snimkov: 0,
         prekreslit: true,
         chce_celu: false,
+        mierka: 1,
+        poslana_mierka: 1,
+        vystupy: HashMap::new(),
+        na_vystupoch: Vec::new(),
         mys: (0.0, 0.0),
         mys_serial: 0,
         tahanie: None,
@@ -1323,7 +1416,8 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
             Err(_) => o.zlyhanie(chyba("kompozitor neodpovedá")),
         }
     }
-    (o.compositor, o.verzia_compositor) = o.bind("wl_compositor", 4, Druh::Compositor);
+    // v6: udalosť wl_surface.preferred_buffer_scale (HiDPI)
+    (o.compositor, o.verzia_compositor) = o.bind("wl_compositor", 6, Druh::Compositor);
     o.shm = o.bind("wl_shm", 1, Druh::Shm).0;
     o.wm_base = o.bind("xdg_wm_base", 5, Druh::WmBase).0;
     if o.compositor == 0 || o.shm == 0 || o.wm_base == 0 {
@@ -1333,6 +1427,12 @@ fn spusti_na(z: std::os::unix::net::UnixStream, argumenty: &[String], katalog: O
     o.data_manager = o.bind("wl_data_device_manager", 3, Druh::DataManager).0;
     o.dekor_manager = o.bind("zxdg_decoration_manager_v1", 1, Druh::DekorManager).0;
     o.tvar_manager = o.bind("wp_cursor_shape_manager_v1", 1, Druh::TvarManager).0;
+    // obrazovky – mierka len pre kompozitory bez preferred_buffer_scale
+    let obrazovky: Vec<(u32, u32)> =
+        o.globaly.iter().filter(|g| g.1 == "wl_output").map(|g| (g.0, g.2)).collect();
+    for (meno, verzia) in obrazovky {
+        o.pripoj_vystup(meno, verzia);
+    }
     if !o.koniec {
         o.surface = o.nove(Druh::Surface);
         o.posli(Ziadost::nova(o.compositor, 0).u(o.surface));

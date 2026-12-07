@@ -1141,6 +1141,13 @@ jobs:
         run: |
           HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne panel.png stlac:otoc_vpravo napoveda
           python3 -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('panel.png').convert('RGB')).astype(int); ram=np.all(o==[0x24,0x27,0x2C],axis=-1).sum(); tl=np.all(o[:52]==[0x1B,0x1D,0x21],axis=-1).sum(); print('karta nápovedy', ram, 'lišta', tl); assert ram > 50000 and tl > 1000"
+      - name: Samotest okna pri mierke obrazovky 200 % (HiDPI – druhý weston so --scale=2, buffer × 2, lišta 64 riadkov)
+        run: |
+          weston --backend=headless --renderer=pixman --socket=wayland-ci2 --idle-time=0 --width=1280 --height=900 --scale=2 > "$RUNNER_TEMP/weston2.log" 2>&1 &
+          for i in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/wayland-ci2" ] && break; sleep 0.2; done
+          WAYLAND_DISPLAY=wayland-ci2 HOME="$HOME_POHLAD" timeout 60 target/release/pohlad --samotest skusobne panel2.png stlac:otoc_vpravo | tee mierka2.txt
+          grep -q "mierka 2" mierka2.txt
+          python3 -c "from PIL import Image; import numpy as np; o=np.asarray(Image.open('panel2.png').convert('RGB')).astype(int); c=np.asarray(Image.open('panel2.png.okno.png').convert('RGB')).astype(int); r=np.all(o[:200]==[0x1B,0x1D,0x21],axis=-1).mean(1); n=int((r>0.5).sum()); od=np.all(c[62:64]==[0x2C,0x30,0x37],axis=-1).mean(); print('snímka', o.shape, 'okno', c.shape, 'riadkov lišty nástrojov', n, 'oddeľovač rámu', round(od,3)); assert o.shape[1] >= 1200 and c.shape[0] == o.shape[0] + 64 and 80 <= n <= 130 and od > 0.99"
       - name: Samotest katalógu fotografií (Herbár) v okne – hľadanie písaním, mriežka náhľadov, žiadosti o dialógy
         run: |
           target/release/examples/prikazy herbar katalog_skuska.txt pridaj skusobne
@@ -1174,6 +1181,7 @@ jobs:
             snimka.png.okno.png
             prezentacia.png
             panel.png
+            panel2.png
             katalog.png
             xmp.png
             nastavenia.png

@@ -57,6 +57,23 @@ fn cervene(b: &[u32], w: usize) -> Option<(usize, usize)> {
 
 #[test]
 fn okno_so_zdanlivym_kompozitorom() {
+    skuska_okna(1, false);
+}
+
+/// HiDPI (krok 3): kompozitor s wl_compositor v6 odporučí mierku buffra 2 – okno pošle buffer 1600 × 1200
+/// s `set_buffer_scale(2)`, lišta má 64 riadkov, myš (logické body) trafí „zavrieť“ rovnako.
+#[test]
+fn okno_v_mierke_2() {
+    skuska_okna(2, false);
+}
+
+/// Starší kompozitor (wl_compositor v4): mierka z obrazovky – wl_output.scale 2 a wl_surface.enter.
+#[test]
+fn okno_v_mierke_obrazovky() {
+    skuska_okna(2, true);
+}
+
+fn skuska_okna(mierka: usize, cez_obrazovku: bool) {
     use orchidea_formaty::obraz::{Model, Obraz, Vzorky};
     let cas = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let priecinok = std::env::temp_dir().join(format!("pohlad_wayland_{cas}"));
@@ -94,6 +111,10 @@ fn okno_so_zdanlivym_kompozitorom() {
     let mut pred_otocenim = None;
     let zaciatok = Instant::now();
     let mut koniec_spojenia = false;
+    let mut poslana_mierka = 1;
+    let mut obrazovka = 0;
+    let v6 = mierka > 1 && !cez_obrazovku;
+    let (sw, sh, lista) = (800 * mierka, 600 * mierka, super::LISTA * mierka);
 
     while zaciatok.elapsed() < Duration::from_secs(30) && !koniec_spojenia {
         let mut prijate = Vec::new();
@@ -115,11 +136,12 @@ fn okno_so_zdanlivym_kompozitorom() {
                     let id = c.u();
                     rozhrania.insert(id, "wl_registry".into());
                     for (meno, (i, v)) in [
-                        ("wl_compositor", (1, 4)),
+                        ("wl_compositor", (1, if v6 { 6 } else { 4 })),
                         ("wl_shm", (2, 1)),
                         ("xdg_wm_base", (3, 2)),
                         ("wl_seat", (4, 7)),
                         ("wl_data_device_manager", (5, 3)),
+                        ("wl_output", (6, 3)),
                     ] {
                         s.posli(Sprava::nova(id, 0).u(i).s(meno).u(v));
                     }
@@ -133,6 +155,13 @@ fn okno_so_zdanlivym_kompozitorom() {
                     let (_meno, rozhranie, _v, id) = (c.u(), c.s(), c.u(), c.u());
                     if rozhranie == "wl_seat" {
                         s.posli(Sprava::nova(id, 0).u(3));
+                    }
+                    if rozhranie == "wl_output" {
+                        assert!(!v6, "s wl_compositor v6 netreba wl_output");
+                        obrazovka = id;
+                        // scale (v2) a done
+                        s.posli(Sprava::nova(id, 3).i(mierka as i32));
+                        s.posli(Sprava::nova(id, 2));
                     }
                     rozhrania.insert(id, rozhranie);
                 }
@@ -180,6 +209,7 @@ fn okno_so_zdanlivym_kompozitorom() {
                     s.posli(Sprava::nova(keyboard, 1).u(sr).u(okno_surface).a(&[]));
                 }
                 ("wl_surface", 1) if u.objekt == okno_surface => pripojeny = c.u(),
+                ("wl_surface", 8) if u.objekt == okno_surface => poslana_mierka = c.i(),
                 ("wl_surface", 3) if u.objekt == okno_surface => {
                     snimok = c.u();
                     rozhrania.insert(snimok, "wl_callback".into());
@@ -187,13 +217,32 @@ fn okno_so_zdanlivym_kompozitorom() {
                 ("wl_surface", 6) if u.objekt == okno_surface => {
                     if !nakonfigurovane {
                         nakonfigurovane = true;
+                        if cez_obrazovku {
+                            // wl_surface.enter
+                            assert_ne!(obrazovka, 0, "okno si nepripojilo wl_output");
+                            s.posli(Sprava::nova(okno_surface, 0).u(obrazovka));
+                        } else if mierka > 1 {
+                            // wl_surface.preferred_buffer_scale (v6)
+                            s.posli(Sprava::nova(okno_surface, 2).i(mierka as i32));
+                        }
                         s.posli(Sprava::nova(toplevel, 0).i(800).i(600).a(&4u32.to_ne_bytes()));
                         s.posli(Sprava::nova(xdg_surface, 0).u(77));
                         continue;
                     }
                     assert!(ack, "okno kreslí pred potvrdením configure");
                     let Some(&(pool, posun, w, h, riadok)) = obrazy.get(&pripojeny) else { continue };
-                    assert_eq!((w, h), (800, 600));
+                    if (w, h) != (sw, sh) {
+                        // prvé snímky ešte pred mierkou – buffer musí sedieť s poslanou mierkou
+                        assert_eq!((w, h), (800 * poslana_mierka as usize, 600 * poslana_mierka as usize));
+                        s.posli(Sprava::nova(pripojeny, 0));
+                        if snimok != 0 {
+                            snimkov += 1;
+                            s.posli(Sprava::nova(snimok, 0).u(snimkov));
+                            snimok = 0;
+                        }
+                        continue;
+                    }
+                    assert_eq!(poslana_mierka as usize, mierka, "set_buffer_scale s buffrom v mierke");
                     let mut b = vec![0u8; riadok * h];
                     zasobniky[&pool].read_exact_at(&mut b, posun as u64).unwrap();
                     let body: Vec<u32> =
@@ -204,7 +253,7 @@ fn okno_so_zdanlivym_kompozitorom() {
                         s.posli(Sprava::nova(snimok, 0).u(snimkov));
                         snimok = 0;
                     }
-                    let obdlznik = cervene(&body[800 * super::LISTA..], 800);
+                    let obdlznik = cervene(&body[sw * lista..], sw);
                     match krok {
                         0 if obdlznik.is_some_and(|(w, h)| w > h) => {
                             pred_otocenim = obdlznik;
@@ -222,7 +271,7 @@ fn okno_so_zdanlivym_kompozitorom() {
                             s.posli(Sprava::nova(pointer, 5));
                             krok = 2;
                         }
-                        2 if body[..800 * super::LISTA].contains(&super::ZAVRIET_POD_MYSOU) => {
+                        2 if body[..sw * lista].contains(&super::ZAVRIET_POD_MYSOU) => {
                             let sr = s.serial();
                             s.posli(Sprava::nova(pointer, 3).u(sr).u(11).u(super::BTN_LAVE).u(1));
                             krok = 3;
@@ -239,7 +288,7 @@ fn okno_so_zdanlivym_kompozitorom() {
     }
     let kod = okno.join().unwrap();
     let _ = std::fs::remove_dir_all(&priecinok);
-    assert_eq!(krok, 3, "kroky: obrázok {pred_otocenim:?}, snímkov {snimkov}");
+    assert_eq!(krok, 3, "mierka {mierka}, kroky: obrázok {pred_otocenim:?}, snímkov {snimkov}");
     assert_eq!(kod, 0);
     assert!(
         titulky
