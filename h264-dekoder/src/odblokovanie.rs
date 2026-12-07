@@ -274,6 +274,50 @@ pub(crate) fn filtruj_pre_skusky(
     filtruj(s, i, krok, bs, alfa, beta, tc0, false);
 }
 
+/// Skalárny filter farby pre skúšku NEON.
+#[cfg(all(test, target_arch = "aarch64"))]
+pub(crate) fn filtruj_farbu_pre_skusky(
+    s: &mut [u8],
+    i: usize,
+    krok: usize,
+    bs: u8,
+    alfa: i32,
+    beta: i32,
+    tc0: i32,
+) {
+    filtruj(s, i, krok, bs, alfa, beta, tc0, true);
+}
+
+/// Hrana farby makrobloku 4:2:0 (8 vzoriek, bS po dvojiciach): `i` = q0 prvej línie, `riadok` = dĺžka riadka roviny
+/// farby. Na AArch64 NEON (`neon::odblokuj_farbu_8`), inak po vzorkách.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn filtruj_farbu_8(
+    s: &mut [u8],
+    i: usize,
+    riadok: usize,
+    zvisla: bool,
+    bs: [u8; 4],
+    alfa: i32,
+    beta: i32,
+    tc0: [i32; 3],
+) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::neon::odblokuj_farbu_8(s, i, riadok, zvisla, bs, alfa, beta, tc0);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    for k in 0..8 {
+        let b = bs[k / 2];
+        if b == 0 {
+            continue;
+        }
+        let (idx, krok) = if zvisla { (i + k * riadok, 1) } else { (i + k, riadok) };
+        let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
+        filtruj(s, idx, krok, b, alfa, beta, t, true);
+    }
+}
+
 /// Úsek 4 vzoriek hrany jasu s rovnakým bS: `i` = q0 prvej línie, `riadok` = dĺžka riadka roviny. Zvislá hrana –
 /// línie sú riadky, vodorovná – stĺpce. Na AArch64 NEON (`neon::odblokuj_jas_4`), inak po vzorkách.
 #[allow(clippy::too_many_arguments)]
@@ -397,19 +441,9 @@ pub fn odblokuj_riadok(s: &mut Snimka, mapa: &[InfoMb], rezy: &[ParametreRezu], 
                     let qc = |qp: i32| qp_farby((qp + par.posun_qp_farby[k]).clamp(0, 51));
                     let (alfa, beta, tc0) = prahy(qc(p.qp), qc(q.qp), par);
                     let rov = if k == 0 { &mut s.cb } else { &mut s.cr };
-                    for i in 0..8 {
-                        let b = bs[i / 2];
-                        if b == 0 {
-                            continue;
-                        }
-                        let (idx, krok) = if zvisla {
-                            ((my * 8 + i) * wc + mx * 8 + e * 2, 1)
-                        } else {
-                            ((my * 8 + e * 2) * wc + mx * 8 + i, wc)
-                        };
-                        let t = if b < 4 { tc0[b as usize - 1] } else { 0 };
-                        filtruj(rov, idx, krok, b, alfa, beta, t, true);
-                    }
+                    let i0 =
+                        if zvisla { (my * 8) * wc + mx * 8 + e * 2 } else { (my * 8 + e * 2) * wc + mx * 8 };
+                    filtruj_farbu_8(rov, i0, wc, zvisla, bs, alfa, beta, tc0);
                 }
             }
         }
