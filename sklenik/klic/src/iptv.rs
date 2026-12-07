@@ -24,7 +24,9 @@
 //!   diely). Film a diel hrá prehrávač S3 (`klic --prehraj --s3`) s úlohou bez servera (D #27 7437586592): priama
 //!   adresa, názov, dĺžka z detailu. Pozreté: štart a koniec s percentami z dĺžky (`pozrete::nahlas`, titul podľa
 //!   `tmdb` filmu alebo seriálu, sezóny a dielu); bez `tmdb` alebo dĺžky sa nehlási.
-//! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3.
+//! - Mená prekladá systémový prekladač (`/etc/resolv.conf`, ktorý pripraví KLÍČ) – ako klient S3; H52: cez
+//!   spoločnú pamäť prekladov procesu (posledná známa adresa po dočasnom zlyhaní servera DNS), v zázname
+//!   „DNS dočasne“ alebo „DNS trvalo“.
 //! - **H42:** plagáty VOD (mriežka, detail) v procese TV sťahuje spoločná služba plagátov ([`crate::plagaty`] –
 //!   priorita viditeľných, súbežne, pamäť RAM a karta); relácia posiela celý zoznam mriežky len pri zmene.
 //! - **H45:** logá staníc tiež cez službu plagátov (druh `Logo` – obdĺžnik riadka C, alfa ostane): relácia pošle
@@ -210,8 +212,12 @@ fn druh_siete(t: &str) -> &'static str {
     } else if t.contains("preklad zlyhal")
         || t.contains("neexistuje alebo nemá adresu")
         || t.contains("neplatné meno")
+        || t.contains("lookup address")
+        || t.contains("name resolution")
     {
-        "DNS – meno servera sa nepreložilo"
+        // H52: dočasne (server DNS neodpovedal) a trvalo (meno neexistuje) – ako pri S3; systémový prekladač
+        // (`ToSocketAddrs`) predtým padol do „sieť – spojenie zlyhalo“
+        if orchidea_siet::odolnost::trvaly_text(t) { crate::s3::DNS_TRVALO } else { crate::s3::DNS_DOCASNE }
     } else if t.contains("ešte neplatí") || t.contains("platnosť skončila") {
         "TLS – certifikát mimo platnosti (čas krabičky?)"
     } else if t.contains("nepatrí menu") {
@@ -2186,7 +2192,14 @@ mod testy {
     fn druh_chyby_siete_iptv() {
         let d = |t: &str| druh_chyby(&Chyba::Siet(t.into()));
         assert_eq!(d("nie je známy server DNS"), "DNS – krabička nemá server DNS (DHCP)");
-        assert_eq!(d("preklad zlyhal: tv.test"), "DNS – meno servera sa nepreložilo");
+        assert_eq!(d("preklad zlyhal: tv.test"), crate::s3::DNS_DOCASNE);
+        // H52: systémový prekladač (musl EAI_AGAIN, EAI_NONAME) a vlastné DNS (NXDOMAIN)
+        assert_eq!(d("spojenie: failed to lookup address information: Try again"), crate::s3::DNS_DOCASNE);
+        assert_eq!(
+            d("spojenie: failed to lookup address information: Name does not resolve"),
+            crate::s3::DNS_TRVALO
+        );
+        assert_eq!(d("meno tv.test neexistuje alebo nemá adresu"), crate::s3::DNS_TRVALO);
         assert_eq!(
             d("spojenie: Connection refused (os error 111)"),
             "sieť – spojenie odmietnuté (port, server nebeží)"

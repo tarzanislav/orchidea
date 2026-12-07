@@ -319,7 +319,7 @@ fn citaj_riadok<R: BufRead>(r: &mut R, spolu: &mut usize) -> Result<String, Chyb
     loop {
         let b = r.fill_buf()?;
         if b.is_empty() {
-            return Err(Chyba::Poskodena("spojenie skončilo uprostred hlavičky"));
+            return Err(Chyba::Poskodena(crate::odolnost::KONIEC_V_HLAVICKE));
         }
         let (kus, nasiel) = match b.iter().position(|&x| x == b'\n') {
             Some(i) => (i + 1, true),
@@ -693,7 +693,22 @@ pub fn nahoda_jadra(n: usize) -> io::Result<Vec<u8>> {
 /// Preklad mena prekladačom systému (knižnica C: `/etc/resolv.conf`, vo Windows služba DNS) – pre programy mimo
 /// správcu systému (zberač meraní na PC a na serveri). Meno `.local`, ktoré systém nepreloží (knižnica C v
 /// ORCHIDEA OS mDNS nepozná), sa skúsi ešte jednorazovou otázkou mDNS ([`preloz_mdns`]).
+///
+/// H52: cez **spoločnú pamäť procesu** ([`crate::odolnost`]) – platný preklad bez otázky, po dočasnej chybe
+/// (`EAI_AGAIN`, čas vypršal) posledná známa adresa, bez nej ešte 2 pokusy (0,3 s a 1 s); meno, ktoré
+/// neexistuje, hneď chyba.
 pub fn preloz_systemom(meno: &str) -> io::Result<Vec<IpAddr>> {
+    // WebAssembly bez systému (wasm32-unknown-unknown) nemá hodiny ani prekladač – len jeden pokus (chyba)
+    if cfg!(all(target_family = "wasm", target_os = "unknown")) {
+        return preloz_systemom_raz(meno);
+    }
+    crate::odolnost::preloz_odolne(meno, &mut preloz_systemom_raz, &|e: &io::Error| {
+        !crate::odolnost::trvala_chyba_systemu(e)
+    })
+}
+
+/// Jeden pokus prekladu systémom (a mDNS pre `.local`) – bez pamäte.
+fn preloz_systemom_raz(meno: &str) -> io::Result<Vec<IpAddr>> {
     use std::net::ToSocketAddrs as _;
     match (meno, 0).to_socket_addrs() {
         Ok(a) => Ok(a.map(|a| a.ip()).collect()),

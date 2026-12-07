@@ -26,7 +26,12 @@
 //! FILM_VYSLEDOK cas_s=<x.x> prvy_obraz_ms=<n> paketov=<n> dekodovanych=<n> zobrazenych=<n> vynechanych=<n> opakovanych=<n> skratenych=<n> odchylka_ms=<priemer>/<najviac> chybnych=<n> zmien_zdroja=<n> teplota=<od>-<do> zahodenych=<n> obnoveni=<n> bez_snimky=<n> dvojitych=<n> neznamych=<n> preskocenych=<n> priklady=<vrátená→najstaršia,…> neprijatych=<n> poradie_od=<n|-> stav=ok|chyba
 //! FILM_CHYBA <text>
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50: softvérový HEVC, každých 10 s – `prehravac_sw`)
+//! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n>   (H52: S3 a stanica, pred FILM_VYSLEDOK)
 //! ```
+//!
+//! H52 (A, 7. 12. 2026): `FILM_SIET` – za film (S3, stanica IPTV) počet opakovaní po dočasnej chybe siete (preklad
+//! mena, požiadavka, segment HLS, nové spojenie), prekladov z pamäte procesu, prekladov poslednou známou adresou
+//! po zlyhaní servera DNS a neúspešných prekladov ([`riadok_siete`]); len čísla – nikdy mená serverov ani adresy.
 //!
 //! H50 (A, 7. 12. 2026): HEVC na doske bez hardvérového HEVC (03, 05, 06) dekóduje vlastný softvérový dekodér
 //! (vlákno B) – `dekoder=sw-hevc vlakien=<n>` v riadku `FILM`; výber v [`vyber_dekodera`], slučka v `prehravac_sw`.
@@ -416,6 +421,8 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
     if let Some(u) = uloha_prudu {
         return prehraj_stanice(u, &rx_ulohy, &rx, &rx_cisla, najviac, &|riadok| println!("{riadok}"));
     }
+    // H52: počítadlá siete od začiatku filmu zo siete (S3)
+    let siet_od = s3.then(orchidea_siet::odolnost::pocitadla);
     let mut prikazy = || rx.try_recv().ok();
     let vysledok = match uloha {
         Some(u) => match crate::prehravac_s3::FilmS3::novy(u, rx_adresy, rx_tlacidla, rx_titulky) {
@@ -429,17 +436,34 @@ pub fn prikaz(argumenty: &[String]) -> i32 {
         },
         None => prehraj(Path::new(subor), najviac, &|riadok| println!("{riadok}"), &mut prikazy),
     };
+    let siet = || {
+        if let Some(od) = &siet_od {
+            println!("{}", riadok_siete(od));
+        }
+    };
     match vysledok {
         (v, Ok(())) => {
+            siet();
             println!("{}", v.riadok("ok"));
             0
         }
         (v, Err(e)) => {
             println!("FILM_CHYBA {e}");
+            siet();
             println!("{}", v.riadok("chyba"));
             1
         }
     }
+}
+
+/// H52: súhrn siete za film od stavu `od` – len počty (riadok ide do záznamu krabičky). Pred `FILM_VYSLEDOK`:
+/// po ňom hostiteľ prehrávač stanice smie ukončiť.
+fn riadok_siete(od: &orchidea_siet::odolnost::StavSiete) -> String {
+    let d = orchidea_siet::odolnost::pocitadla().od(od);
+    format!(
+        "FILM_SIET opakovani={} dns_z_pamate={} dns_zastarane={} dns_chyb={}",
+        d.opakovani, d.dns_z_pamate, d.dns_zastarane, d.dns_chyb
+    )
 }
 
 /// I2: stanice za sebou v jednom procese. Nová úloha na vstupe ukončí hranie stanice (príkaz `Stop`) a otvorí
@@ -484,6 +508,7 @@ fn prehraj_stanice(
             }
             p
         };
+        let siet_od = orchidea_siet::odolnost::pocitadla();
         let vysledok = match crate::prehravac_prud::StanicaPrudu::nova(u) {
             Ok(st) => {
                 let prerusit = || match pokyn() {
@@ -515,16 +540,19 @@ fn prehraj_stanice(
         };
         let kod = match vysledok {
             (v, Ok(())) => {
+                vypis(&riadok_siete(&siet_od));
                 vypis(&v.riadok("ok"));
                 0
             }
             // H51: otváranie prerušil Stop alebo ďalšia stanica – nie chyba (Domov by po FILM_CHYBA zastavil aj ďalšiu)
             (v, Err(e)) if e == crate::prehravac_prud::PRERUSENE => {
+                vypis(&riadok_siete(&siet_od));
                 vypis(&v.riadok("ok"));
                 0
             }
             (v, Err(e)) => {
                 vypis(&format!("FILM_CHYBA {e}"));
+                vypis(&riadok_siete(&siet_od));
                 vypis(&v.riadok("chyba"));
                 1
             }
@@ -1592,6 +1620,19 @@ mod skusky {
         assert!(Vysledok::default().riadok("chyba").contains("prvy_obraz_ms=- "));
     }
 
+    /// H52: riadok `FILM_SIET` – len počty od začiatku filmu (bez mien a adries).
+    #[test]
+    fn riadok_siete_len_pocty() {
+        let od = orchidea_siet::odolnost::pocitadla();
+        let r = riadok_siete(&od);
+        assert!(r.starts_with("FILM_SIET opakovani="), "{r}");
+        let polia: Vec<&str> = r.split(' ').skip(1).map(|p| p.split('=').next().unwrap()).collect();
+        assert_eq!(polia, ["opakovani", "dns_z_pamate", "dns_zastarane", "dns_chyb"]);
+        assert!(r.split(' ').skip(1).all(|p| p.split('=').nth(1).is_some_and(|c| c.parse::<u64>().is_ok())));
+        orchidea_siet::odolnost::zapocitaj_opakovanie();
+        assert!(!riadok_siete(&od).contains("opakovani=0 "), "rozdiel od začiatku filmu");
+    }
+
     /// Skutočný súbor (CI: `SKLENIK_FILM=…/film_a6.mkv`) cez jadro prehrávania LÝRA so simulovaným dekodérom
     /// (4 buffre toku, výstup v poradí zobrazenia s oneskorením 3 snímok, najviac 8 snímok naraz ako CAPTURE)
     /// a displejom 1080p 23,976 Hz – overí kontajner, pakety R5a a výber snímok bez hardvéru.
@@ -1806,8 +1847,12 @@ mod skusky {
         let prva = lyra_prud::UlohaPrudu::nova(prva, Vec::new());
         std::thread::spawn(move || {
             let riadky = std::cell::RefCell::new(Vec::new());
-            let kod =
-                prehraj_stanice(prva, &ru, &rp, &rc, None, &|r| riadky.borrow_mut().push(r.to_string()));
+            let kod = prehraj_stanice(prva, &ru, &rp, &rc, None, &|r| {
+                // H52: súhrn siete (`FILM_SIET`) skúšky H51 nepočítajú – overuje ho `riadok_siete_len_pocty`
+                if !r.starts_with("FILM_SIET ") {
+                    riadky.borrow_mut().push(r.to_string())
+                }
+            });
             let _ = tv.send((kod, riadky.into_inner()));
         });
         (tu, tp, tc, rv)
@@ -1836,7 +1881,7 @@ mod skusky {
     fn stanica_s_chybou_skonci_bez_cakania_na_ulohu() {
         let (_ulohy, _prikazy, _cisla, koniec) = stanice_vo_vlakne(ODMIETNUTA);
         let (kod, riadky) =
-            koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač po chybe stanice skončil sám");
+            koniec.recv_timeout(Duration::from_secs(20)).expect("prehrávač po chybe stanice skončil sám");
         assert_eq!(kod, 1);
         assert_eq!(riadky.len(), 2, "{riadky:?}");
         assert!(riadky[0].starts_with("FILM_CHYBA prúd: "), "{riadky:?}");
@@ -1869,7 +1914,7 @@ mod skusky {
         let (ulohy, _prikazy, _cisla, koniec) = stanice_vo_vlakne(&format!("http://127.0.0.1:{port}/a.m3u8"));
         std::thread::sleep(Duration::from_millis(300));
         ulohy.send(lyra_prud::UlohaPrudu::nova(ODMIETNUTA, Vec::new())).unwrap();
-        let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(10)).expect("prehrávač skončil");
+        let (kod, riadky) = koniec.recv_timeout(Duration::from_secs(20)).expect("prehrávač skončil");
         assert_eq!(kod, 1);
         assert_eq!(riadky.len(), 3, "{riadky:?}");
         assert!(riadky[0].starts_with("FILM_VYSLEDOK ") && riadky[0].ends_with(" stav=ok"), "{riadky:?}");

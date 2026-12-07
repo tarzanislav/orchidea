@@ -183,6 +183,7 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
                 if zlyhani > v.pokusov {
                     return koniec(e.to_string());
                 }
+                orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52: do riadku FILM_SIET
                 std::thread::sleep(prestavka);
                 prestavka = (prestavka * 2).min(NAJDLHSIA_PRESTAVKA);
                 continue;
@@ -223,6 +224,7 @@ fn stahuj(klient: &KlientHttp, adresa: &str, v: &VolbyZiveho, z: &Arc<ZivyZdroj>
         if zlyhani > v.pokusov {
             return koniec("spojenie sa opakovane prerušilo".into());
         }
+        orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52: do riadku FILM_SIET
         std::thread::sleep(prestavka);
         prestavka = (prestavka * 2).min(NAJDLHSIA_PRESTAVKA);
     }

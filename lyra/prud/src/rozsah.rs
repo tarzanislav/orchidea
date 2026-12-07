@@ -237,6 +237,7 @@ impl ZdrojRozsahu {
                 Err(_) => {}
             }
             sp.opakovani.fetch_add(1, Ordering::Relaxed);
+            orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52
             std::thread::sleep(volby.prestavka * (1 << pokus.min(4)));
             pokus += 1;
         };
@@ -353,6 +354,7 @@ impl ZdrojRozsahu {
                 return Err(chyba);
             }
             self.sp.opakovani.fetch_add(1, Ordering::Relaxed);
+            orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52
             std::thread::sleep(self.volby.prestavka * (1 << (pokus - 1).min(4)));
         }
     }
@@ -394,6 +396,7 @@ impl ZdrojRozsahu {
                 return Err(chyba);
             }
             self.sp.opakovani.fetch_add(1, Ordering::Relaxed);
+            orchidea_siet::odolnost::zapocitaj_opakovanie(); // H52
             std::thread::sleep(self.volby.prestavka * (1 << (zlyhani - 1).min(4)));
         }
         let d: Arc<[u8]> = d.into();

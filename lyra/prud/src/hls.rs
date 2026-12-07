@@ -21,6 +21,12 @@
 //!   nevypíšu.** Inicializácia `EXT-X-MAP` sa berie ako nešifrovaná \[H\]. `SAMPLE-AES` a iný `KEYFORMAT` než
 //!   `identity` → chyba, nie ticho zlé prehrávanie.
 //!
+//! - **H52 – krátky výpadok siete:** zlyhané stiahnutie zoznamu alebo segmentu zopakuje klient
+//!   ([`crate::http::KlientHttp`], 0,5 s, 1 s, 2 s, 4 s); prerušené telo segmentu (`TeloSegmentu`) sa stiahne
+//!   znova od posledného bajtu (`EXT-X-BYTERANGE` cez `Range`, inak celé s preskočením toho, čo už prešlo – segment
+//!   sa podľa RFC 8216 §3 nemení) a zoznam celý ([`VolbyHls::opakovani`], [`VolbyHls::prvy_odstup`]). Až potom
+//!   chyba. Po dlhšom výpadku živého zoznamu pokračuje aktuálne okno ako nespojitosť (H47).
+//!
 //! Všetko beží vo vlákne [`crate::vlakno`] – sťahovanie smie čakať na sieť. Adresy sa nikde nevypíšu.
 //!
 //! Hypotézy o S3 (\[H\], overí skúšobné pripojenie vlastníka): či adresy segmentov v zozname nesú podpis
@@ -60,18 +66,23 @@ pub struct VolbyHls {
     /// adresám segmentov bez otázky pridať otázku adresy zoznamu (podpis) – \[H\] S3
     pub doplnit_otazku: bool,
     pub posun_mimo: Option<PosunMimo>,
+    /// H52: koľkokrát stiahnuť znova prerušené telo zoznamu alebo segmentu
+    pub opakovani: u32,
+    /// H52: odstup pred prvým opakovaním (ďalšie dvojnásobné, najviac 8-násobok)
+    pub prvy_odstup: Duration,
 }
 
 impl std::fmt::Debug for VolbyHls {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "VolbyHls(trvanie {:?}, okno {} B, čakanie {:?}, otázka {}, posun mimo {})",
+            "VolbyHls(trvanie {:?}, okno {} B, čakanie {:?}, otázka {}, posun mimo {}, opakovaní {})",
             self.trvanie_ns,
             self.okno,
             self.cakanie_na_segment,
             self.doplnit_otazku,
-            self.posun_mimo.is_some()
+            self.posun_mimo.is_some(),
+            self.opakovani
         )
     }
 }
@@ -85,6 +96,8 @@ impl Default for VolbyHls {
             cakanie_na_segment: Duration::from_secs(60),
             doplnit_otazku: false,
             posun_mimo: None,
+            opakovani: 4,
+            prvy_odstup: Duration::from_millis(500),
         }
     }
 }
@@ -102,23 +115,135 @@ fn chyba_io(e: std::io::Error) -> Chyba {
     Chyba::VstupVystup(format!("sieť: {e}"))
 }
 
+/// H52: opakovanie po prerušenom tele (zoznam, segment) – odstupy `prvy`, 2×, 4×, 8× …
+#[derive(Debug, Clone, Copy)]
+struct Opakovanie {
+    pokusov: u32,
+    prvy: Duration,
+}
+
+impl Opakovanie {
+    fn z(v: &VolbyHls) -> Opakovanie {
+        Opakovanie { pokusov: v.opakovani, prvy: v.prvy_odstup }
+    }
+
+    /// Odstup pred `n`-tým opakovaním (od 1); `None` = pokusy minuté.
+    fn odstup(&self, n: u32) -> Option<Duration> {
+        (1..=self.pokusov).contains(&n).then(|| self.prvy * (1 << (n - 1).min(3)))
+    }
+
+    /// Opakovanie č. `n`: do počítadla siete a chladne počkať.
+    fn pockaj(&self, n: u32) -> bool {
+        let Some(d) = self.odstup(n) else { return false };
+        orchidea_siet::odolnost::zapocitaj_opakovanie();
+        std::thread::sleep(d);
+        true
+    }
+}
+
 fn stiahni_cele(
     st: &dyn Stahovac,
     adresa: &str,
     rozsah: Option<(u64, u64)>,
     najviac: usize,
+    op: Opakovanie,
 ) -> Vysledok<Vec<u8>> {
-    let mut v = Vec::new();
-    st.stiahni(adresa, rozsah)?.take(najviac as u64 + 1).read_to_end(&mut v).map_err(chyba_io)?;
-    if v.len() > najviac {
-        return Err(Chyba::Limit(format!("HLS: zdroj má viac ako {najviac} B")));
+    let mut zlyhani = 0;
+    loop {
+        let mut v = Vec::new();
+        match st.stiahni(adresa, rozsah)?.take(najviac as u64 + 1).read_to_end(&mut v) {
+            Ok(_) if v.len() > najviac => {
+                return Err(Chyba::Limit(format!("HLS: zdroj má viac ako {najviac} B")));
+            }
+            Ok(_) => return Ok(v),
+            // H52: telo prerušené – celé znova (zoznam a kľúč sú malé)
+            Err(e) if orchidea_siet::odolnost::docasna_io(&e) => {
+                zlyhani += 1;
+                if !op.pockaj(zlyhani) {
+                    return Err(chyba_io(e));
+                }
+            }
+            Err(e) => return Err(chyba_io(e)),
+        }
     }
-    Ok(v)
 }
 
-fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str) -> Vysledok<Hls> {
-    let b = stiahni_cele(st, adresa, None, NAJVIAC_ZOZNAM)?;
+fn nacitaj_zoznam(st: &dyn Stahovac, adresa: &str, op: Opakovanie) -> Vysledok<Hls> {
+    let b = stiahni_cele(st, adresa, None, NAJVIAC_ZOZNAM, op)?;
     hls::rozober(&orchidea_media::m3u::dekoduj(&b)?.text, adresa)
+}
+
+/// H52: telo segmentu, ktoré po prerušení spojenia (reset, čas vypršal, telo kratšie ako `Content-Length`)
+/// stiahne zvyšok znova: s rozsahom (`EXT-X-BYTERANGE`) od posledného bajtu, inak celý segment a preskočí, čo už
+/// prešlo (segment sa nemení – RFC 8216 §3). Pod dešifrovaním AES-128 – to dostane bajty bez medzery.
+struct TeloSegmentu {
+    st: Arc<dyn Stahovac>,
+    /// adresa segmentu (s podpisom – nikdy do výpisu)
+    adresa: String,
+    rozsah: Option<(u64, u64)>,
+    telo: Option<Box<dyn Read + Send>>,
+    precitane: u64,
+    zlyhani: u32,
+    op: Opakovanie,
+}
+
+impl TeloSegmentu {
+    /// Rozsah zvyšku a koľko bajtov preskočiť v novom tele.
+    fn zvysok(&self) -> (Option<(u64, u64)>, u64) {
+        match self.rozsah {
+            Some((d, p)) => (Some((d.saturating_sub(self.precitane), p + self.precitane)), 0),
+            None => (None, self.precitane),
+        }
+    }
+}
+
+impl Read for TeloSegmentu {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let chyba = match self.telo.as_mut() {
+                Some(t) => match t.read(buf) {
+                    Ok(n) => {
+                        self.precitane += n as u64;
+                        if n > 0 {
+                            self.zlyhani = 0;
+                        }
+                        return Ok(n);
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) if orchidea_siet::odolnost::docasna_io(&e) => e,
+                    Err(e) => return Err(e),
+                },
+                None => {
+                    let (rozsah, preskocit) = self.zvysok();
+                    if rozsah.is_some_and(|(d, _)| d == 0) {
+                        return Ok(0);
+                    }
+                    // stiahnutie samo opakuje dočasné chyby (KlientHttp) – jeho chyba je konečná
+                    let mut t = self
+                        .st
+                        .stiahni(&self.adresa, rozsah)
+                        .map_err(|e| std::io::Error::other(e.to_string()))?;
+                    match std::io::copy(&mut (&mut t).take(preskocit), &mut std::io::sink()) {
+                        Ok(n) if n == preskocit => {
+                            self.telo = Some(t);
+                            continue;
+                        }
+                        Ok(_) => std::io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "segment kratší ako pred prerušením",
+                        ),
+                        Err(e) if orchidea_siet::odolnost::docasna_io(&e) => e,
+                        Err(e) => return Err(e),
+                    }
+                }
+            };
+            self.telo = None;
+            self.zlyhani += 1;
+            if !self.op.pockaj(self.zlyhani) {
+                return Err(chyba);
+            }
+        }
+    }
 }
 
 fn s_otazkou(otazka: Option<&str>, adresa: &str) -> String {
@@ -239,10 +364,11 @@ struct Podavac {
     dalsi: u64,
     prvy: u64,
     init: Option<Inicializacia>,
+    op: Opakovanie,
 }
 
 impl Podavac {
-    fn novy(okno: usize, od: u64) -> Podavac {
+    fn novy(okno: usize, od: u64, op: Opakovanie) -> Podavac {
         Podavac {
             kluc: None,
             zivy: ZivyZdroj::novy(okno),
@@ -252,6 +378,7 @@ impl Podavac {
             dalsi: od,
             prvy: od,
             init: None,
+            op,
         }
     }
 
@@ -266,7 +393,12 @@ impl Podavac {
         self.dalsi > self.prvy && self.citany.is_none() && self.kus_od >= self.kus.len()
     }
 
-    fn podaj(&mut self, st: &dyn Stahovac, z: &MedialnyZoznam, otazka: Option<&str>) -> Vysledok<Podanie> {
+    fn podaj(
+        &mut self,
+        st: &Arc<dyn Stahovac>,
+        z: &MedialnyZoznam,
+        otazka: Option<&str>,
+    ) -> Vysledok<Podanie> {
         if self.kus_od < self.kus.len() {
             let n = self.zivy.pridaj(&self.kus[self.kus_od..]);
             self.kus_od += n;
@@ -305,7 +437,7 @@ impl Podavac {
                 let kluc = match &self.kluc {
                     Some((k, kluc)) if *k == a => *kluc,
                     _ => {
-                        let b = stiahni_cele(st, &a, None, 16)?;
+                        let b = stiahni_cele(&**st, &a, None, 16, self.op)?;
                         let kluc: [u8; 16] = b
                             .try_into()
                             .map_err(|_| Chyba::PoskodeneData("HLS: kľúč AES-128 nemá 16 B".into()))?;
@@ -326,7 +458,8 @@ impl Podavac {
                 return Ok(Podanie::NovaInicializacia);
             }
             if let Some(i) = &seg.inicializacia {
-                self.kus = stiahni_cele(st, &s_otazkou(otazka, &i.adresa), i.rozsah, NAJVIAC_INICIALIZACIA)?;
+                let a = s_otazkou(otazka, &i.adresa);
+                self.kus = stiahni_cele(&**st, &a, i.rozsah, NAJVIAC_INICIALIZACIA, self.op)?;
                 self.kus_od = 0;
             }
             self.init = seg.inicializacia.clone();
@@ -335,7 +468,17 @@ impl Podavac {
         if seg.nespojitost && self.dalsi > self.prvy {
             self.zivy.nespojitost();
         }
-        let telo = st.stiahni(&s_otazkou(otazka, &seg.adresa), seg.rozsah)?;
+        let adresa = s_otazkou(otazka, &seg.adresa);
+        let telo = st.stiahni(&adresa, seg.rozsah)?;
+        let telo: Box<dyn Read + Send> = Box::new(TeloSegmentu {
+            st: st.clone(),
+            adresa,
+            rozsah: seg.rozsah,
+            telo: Some(telo),
+            precitane: 0,
+            zlyhani: 0,
+            op: self.op,
+        });
         self.citany = Some(match desifrovanie {
             Some((kluc, iv)) => Box::new(Desifrovany::nove(telo, &kluc, &iv)),
             None => telo,
@@ -382,13 +525,14 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     } else {
         None
     };
-    let (adresa, zoznam) = match nacitaj_zoznam(&*st, adresa)? {
+    let op = Opakovanie::z(&volby);
+    let (adresa, zoznam) = match nacitaj_zoznam(&*st, adresa, op)? {
         Hls::Medialny(m) => (adresa.to_string(), m),
         Hls::Hlavny(h) => {
             let i = hls::vyber_variant(&h, &volby.moznosti)
                 .ok_or_else(|| Chyba::Chybajuce("HLS: hlavný zoznam nemá variant".into()))?;
             let a = s_otazkou(otazka.as_deref(), &h.varianty[i].adresa);
-            match nacitaj_zoznam(&*st, &a)? {
+            match nacitaj_zoznam(&*st, &a, op)? {
                 Hls::Medialny(m) => (a, m),
                 Hls::Hlavny(_) => {
                     return Err(Chyba::PoskodeneData("HLS: variant odkazuje na hlavný zoznam".into()));
@@ -418,7 +562,7 @@ impl KontajnerHls {
                 return Err(Chyba::VstupVystup("HLS: zoznam je stále prázdny".into()));
             }
             std::thread::sleep(Duration::from_millis(500));
-            match nacitaj_zoznam(&*st, &adresa)? {
+            match nacitaj_zoznam(&*st, &adresa, Opakovanie::z(&volby))? {
                 Hls::Medialny(m) => zoznam = m,
                 Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
             }
@@ -428,7 +572,7 @@ impl KontajnerHls {
             .get(zoznam.prvy_segment())
             .map(|s| s.cislo)
             .ok_or_else(|| Chyba::Chybajuce("HLS: zoznam nemá segmenty".into()))?;
-        let (p, k) = otvor_od(&*st, &zoznam, otazka.as_deref(), &volby, prvy)?;
+        let (p, k) = otvor_od(&st, &zoznam, otazka.as_deref(), &volby, prvy)?;
         Ok(KontajnerHls {
             st,
             adresa,
@@ -451,7 +595,7 @@ impl KontajnerHls {
         if !hned && self.dalsie_nacitanie.is_some_and(|t| teraz < t) {
             return Ok(false);
         }
-        let z = match nacitaj_zoznam(&*self.st, &self.adresa)? {
+        let z = match nacitaj_zoznam(&*self.st, &self.adresa, Opakovanie::z(&self.volby))? {
             Hls::Medialny(m) => m,
             Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zoznam sa zmenil na hlavný".into())),
         };
@@ -491,7 +635,7 @@ impl KontajnerHls {
         let cislo = self.zoznam.segmenty.get(i).map(|s| s.cislo).ok_or_else(|| {
             Chyba::MimoRozsahu(format!("HLS: segment {i} nie je v zozname ({})", self.zoznam.segmenty.len()))
         })?;
-        let (p, k) = otvor_od(&*self.st, &self.zoznam, self.otazka.as_deref(), &self.volby, cislo)?;
+        let (p, k) = otvor_od(&self.st, &self.zoznam, self.otazka.as_deref(), &self.volby, cislo)?;
         self.p = p;
         self.k = k;
         self.caka = false;
@@ -501,13 +645,13 @@ impl KontajnerHls {
 
 /// Podá inicializáciu a prvý segment (alebo aspoň 1 MiB) a otvorí čítačku.
 fn otvor_od(
-    st: &dyn Stahovac,
+    st: &Arc<dyn Stahovac>,
     z: &MedialnyZoznam,
     otazka: Option<&str>,
     volby: &VolbyHls,
     cislo: u64,
 ) -> Vysledok<(Podavac, Box<dyn Kontajner>)> {
-    let mut p = Podavac::novy(volby.okno, cislo);
+    let mut p = Podavac::novy(volby.okno, cislo, Opakovanie::z(volby));
     while !p.prvy_hotovy() && p.zivy.v_okne() < NA_OTVORENIE.min(volby.okno) {
         match p.podaj(st, z, otazka)? {
             Podanie::Pridane(_) | Podanie::Pokrok => {}
@@ -555,7 +699,7 @@ impl Kontajner for KontajnerHls {
             let mut pridane = 0usize;
             let mut pokrok = false;
             loop {
-                match self.p.podaj(&*self.st, &self.zoznam, self.otazka.as_deref())? {
+                match self.p.podaj(&self.st, &self.zoznam, self.otazka.as_deref())? {
                     Podanie::Pridane(n) => pridane += n,
                     Podanie::Pokrok => pokrok = true,
                     Podanie::Plne => break,

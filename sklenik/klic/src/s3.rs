@@ -60,6 +60,9 @@
 //!   s dôvodom certifikátu, HTTP kód; 3. 12. bolo všetko „sieť“), meno `.local` cez mDNS (RFC 6762,
 //!   `http::preloz_systemom`), presmerovanie `/health` (http → https, iná cesta) a stránka HTML / 404 pri ceste
 //!   z prehliadača ([`over_server`]) – uloží sa konečná adresa.
+//!   **H52 (7. 12. 2026):** meno servera cez spoločnú pamäť prekladov procesu (`orchidea_siet::odolnost` – po
+//!   dočasnom zlyhaní servera DNS posledná známa adresa), druh „DNS dočasne“ / „DNS trvalo“ ([`DNS_DOCASNE`],
+//!   [`DNS_TRVALO`]) a požiadavky s opakovaním po dočasnej chybe spojenia (`PrenosSOpakovanim`).
 //! - **R437 Prehrať** – z detailu: vlákno S3 vypýta plán (`POST /playback/plan`, od začiatku alebo od uloženej
 //!   pozície), z neho úlohu prehrávača (`lyra_prud::UlohaS3`, D) a hostiteľ spustí `klic --prehraj --s3` s úlohou
 //!   **ako prvou** na štandardnom vstupe. Riadky prehrávača `S3_PRIEBEH` idú vláknu → `Klient::priebeh`,
@@ -1559,7 +1562,9 @@ pub fn druh_siete(c: &orchidea_siet::http::Chyba) -> &'static str {
         H::Preklad(ChybaPrekladu::Zlyhanie(t)) if t.contains(".local") => {
             "DNS – meno .local nepreložené (mDNS), zadaj adresu IP servera"
         }
-        H::Preklad(_) => "DNS – meno servera sa nepreložilo",
+        // H52: dočasne (server DNS neodpovedal – EAI_AGAIN, čas vypršal) a trvalo (meno neexistuje – NXDOMAIN)
+        H::Preklad(ChybaPrekladu::Zlyhanie(t)) if !orchidea_siet::odolnost::trvaly_text(t) => DNS_DOCASNE,
+        H::Preklad(_) => DNS_TRVALO,
         H::Spojenie(e) | H::Tls(T::Spojenie(e)) => druh_io(e),
         H::Tls(T::Overenie(t)) if t.contains("ešte neplatí") || t.contains("platnosť skončila") => {
             "TLS – certifikát mimo platnosti (čas krabičky?)"
@@ -1592,11 +1597,21 @@ fn druh_io(e: &io::Error) -> &'static str {
         }
         _ if t.contains(".local") => "DNS – meno .local nepreložené (mDNS), zadaj adresu IP servera",
         _ if t.contains("lookup address") || t.contains("name resolution") => {
-            "DNS – meno servera sa nepreložilo"
+            if orchidea_siet::odolnost::trvaly_text(&t) {
+                DNS_TRVALO
+            } else {
+                DNS_DOCASNE
+            }
         }
         _ => "sieť – iná chyba",
     }
 }
+
+/// H52: preklad mena zlyhal dočasne – server DNS neodpovedal (`EAI_AGAIN`, čas vypršal) a krabička adresu servera
+/// ešte nepoznala (inak by použila poslednú známu, `orchidea_siet::odolnost`). Bez mena servera.
+pub const DNS_DOCASNE: &str = "DNS dočasne – server DNS neodpovedal";
+/// H52: preklad mena zlyhal trvalo – meno servera neexistuje (NXDOMAIN) alebo nemá adresu. Bez mena servera.
+pub const DNS_TRVALO: &str = "DNS trvalo – meno servera neexistuje";
 
 /// Klient servera S3 cez sieť KLÍČA (6. 12. 2026): mená prekladá systém (`/etc/resolv.conf` z DHCP) a `.local`
 /// mDNS (`http::preloz_systemom`); chyba prekladu je [`orchidea_siet::http::Chyba::Preklad`], nie „spojenie“ –
@@ -1612,7 +1627,71 @@ pub fn klient_siete(
         http::preloz_systemom(meno).map_err(|e| http::Chyba::Preklad(ChybaPrekladu::Zlyhanie(e.to_string())))
     });
     let prenos = lyra_s3::PrenosSiete::novy(overenie).s_prekladom(preloz);
+    // H52: plán, titulky, obrázky a priebeh s opakovaním po dočasnej chybe siete
+    let prenos = PrenosSOpakovanim { vnutri: prenos, spi: std::thread::sleep };
     lyra_s3::Klient::novy(adresa, Box::new(prenos), ulozenie)
+}
+
+/// H52: odstupy pred opakovaním požiadavky S3 (spolu 3 pokusy – obrazovka čaká, preto krátko).
+const ODSTUPY_S3: [std::time::Duration; 2] =
+    [std::time::Duration::from_millis(500), std::time::Duration::from_millis(1000)];
+
+/// H52: prenos S3 s opakovaním po **dočasnej** chybe spojenia (`orchidea_siet::odolnost::docasna_chyba_http` –
+/// spojenie odmietnuté, prerušené, čas nadviazania vypršal, sieť nedostupná): ešte 2 pokusy s odstupom 0,5 s
+/// a 1 s. Zopakuje sa len to, čo server ešte nedostal (`odoslane: false` – nadviazanie spojenia, aj POST plánu),
+/// alebo GET a HEAD (RFC 9110 9.2.2 – idempotentné: titulky, obrázky) po spojení prerušenom pred odpoveďou. Nie po
+/// vypršaní čakania na odpoveď: server mohol žiadosť ešte spracúvať (titulky z MKV) a ďalšie čakanie by držalo
+/// vlákno S3. Preklad mena sa tu neopakuje – opakoval ho už prekladač s pamäťou procesu a poslednou známou
+/// adresou (`http::preloz_systemom`); znova by sa len násobilo čakanie (musl 5 s na pokus).
+struct PrenosSOpakovanim<P> {
+    vnutri: P,
+    spi: fn(std::time::Duration),
+}
+
+/// Oplatí sa požiadavku S3 zopakovať?
+fn opakovat_s3(metoda: orchidea_siet::http::Metoda, e: &lyra_s3::Chyba) -> bool {
+    use orchidea_siet::http::{Chyba as H, Metoda as M};
+    let lyra_s3::Chyba::Siet { chyba, odoslane } = e else { return false };
+    if matches!(chyba, H::Preklad(_)) || !orchidea_siet::odolnost::docasna_chyba_http(chyba) {
+        return false;
+    }
+    if !odoslane {
+        return true;
+    }
+    let prerusene = match chyba {
+        H::Spojenie(e) | H::Tls(orchidea_siet::tls::Chyba::Spojenie(e)) => matches!(
+            e.kind(),
+            io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::BrokenPipe
+        ),
+        H::Poskodena(_) => true,
+        _ => false,
+    };
+    prerusene && matches!(metoda, M::Get | M::Head)
+}
+
+impl<P: lyra_s3::Prenos> lyra_s3::Prenos for PrenosSOpakovanim<P> {
+    fn posli(
+        &mut self,
+        metoda: orchidea_siet::http::Metoda,
+        url: &orchidea_siet::http::Url,
+        polia: &[(&str, &str)],
+        telo: Option<&[u8]>,
+    ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+        let mut odstupy = ODSTUPY_S3.iter();
+        loop {
+            match self.vnutri.posli(metoda, url, polia, telo) {
+                Err(e) if opakovat_s3(metoda, &e) => {
+                    let Some(&d) = odstupy.next() else { return Err(e) };
+                    orchidea_siet::odolnost::zapocitaj_opakovanie();
+                    (self.spi)(d);
+                }
+                r => return r,
+            }
+        }
+    }
 }
 
 /// Overovač servera pre `https://` (R435).
@@ -4264,6 +4343,23 @@ mod skusky {
         assert!(
             siet(H::Preklad(P::Zlyhanie("failed to lookup address information".into()))).starts_with("DNS")
         );
+        // H52: dočasne / trvalo (musl EAI_AGAIN a EAI_NONAME) – bez mena servera
+        assert_eq!(
+            siet(H::Preklad(P::Zlyhanie("failed to lookup address information: Try again".into()))),
+            DNS_DOCASNE
+        );
+        assert_eq!(
+            siet(H::Preklad(P::Zlyhanie(
+                "failed to lookup address information: Name does not resolve".into()
+            ))),
+            DNS_TRVALO
+        );
+        assert_eq!(siet(H::Preklad(P::Neexistuje("s3.test".into()))), DNS_TRVALO);
+        assert_eq!(
+            siet(H::Spojenie(io(io::ErrorKind::Other, "failed to lookup address information: Try again"))),
+            DNS_DOCASNE
+        );
+        assert!(!DNS_DOCASNE.contains("s3.test") && !DNS_TRVALO.contains("s3.test"));
         assert!(
             siet(H::Spojenie(io(io::ErrorKind::Other, "failed to lookup address information: x")))
                 .starts_with("DNS")
@@ -4283,6 +4379,82 @@ mod skusky {
         assert!(siet(H::Tls(T::Upozornenie(40))).starts_with("TLS"));
         assert!(siet(H::Zabezpecene("x".into())).contains("https:// na http://"));
         assert_eq!(siet(H::Poskodena("riadok")), "zlá odpoveď HTTP");
+    }
+
+    /// H52: prenos S3 opakuje len dočasné chyby – a len to, čo server ešte nedostal, alebo GET po prerušení.
+    #[test]
+    fn prenos_s3_opakuje_len_docasne() {
+        use orchidea_siet::dns::ChybaPrekladu;
+        use orchidea_siet::http::{Chyba as H, Metoda, Url};
+        struct Falosny {
+            chyby: Vec<lyra_s3::Chyba>,
+            pokusov: usize,
+        }
+        impl lyra_s3::Prenos for Falosny {
+            fn posli(
+                &mut self,
+                _: Metoda,
+                _: &Url,
+                _: &[(&str, &str)],
+                _: Option<&[u8]>,
+            ) -> Result<lyra_s3::Odpoved, lyra_s3::Chyba> {
+                self.pokusov += 1;
+                if self.chyby.is_empty() {
+                    return Ok(lyra_s3::Odpoved {
+                        hlavicka: orchidea_siet::http::Hlavicka {
+                            stav: 200,
+                            dovod: String::new(),
+                            polia: vec![],
+                        },
+                        telo: Box::new(std::io::Cursor::new(Vec::new())),
+                    });
+                }
+                Err(self.chyby.remove(0))
+            }
+        }
+        let url = Url::rozober("https://s3.test/api/v1/playback/plan").unwrap();
+        let eai = |t: &str| lyra_s3::Chyba::Siet {
+            chyba: H::Preklad(ChybaPrekladu::Zlyhanie(format!("failed to lookup address information: {t}"))),
+            odoslane: false,
+        };
+        let io_chyba = |k: io::ErrorKind, odoslane: bool| lyra_s3::Chyba::Siet {
+            chyba: H::Spojenie(io::Error::from(k)),
+            odoslane,
+        };
+        let p = |chyby: Vec<lyra_s3::Chyba>| PrenosSOpakovanim {
+            vnutri: Falosny { chyby, pokusov: 0 },
+            spi: |_: std::time::Duration| {},
+        };
+        // plán (POST): spojenie raz odmietnuté (nič neodišlo) → druhý pokus prejde
+        let mut x = p(vec![io_chyba(io::ErrorKind::ConnectionRefused, false)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Post, &url, &[], Some(b"{}")).is_ok());
+        assert_eq!(x.vnutri.pokusov, 2);
+        // preklad mena tu nie – dočasný aj trvalý už vyriešil prekladač s pamäťou procesu
+        for t in ["Try again", "Name does not resolve"] {
+            let mut x = p(vec![eai(t)]);
+            assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Post, &url, &[], None).is_err());
+            assert_eq!(x.vnutri.pokusov, 1, "{t}");
+        }
+        // tri dočasné za sebou: chyba po 3 pokusoch (prvý a 2 opakovania)
+        let mut x = p(vec![
+            io_chyba(io::ErrorKind::ConnectionRefused, false),
+            io_chyba(io::ErrorKind::HostUnreachable, false),
+            io_chyba(io::ErrorKind::ConnectionReset, false),
+        ]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_err());
+        assert_eq!(x.vnutri.pokusov, 3);
+        // titulky a obrázky (GET) po spojení prerušenom pred odpoveďou áno; POST po odoslaní nie
+        let mut x = p(vec![io_chyba(io::ErrorKind::ConnectionReset, true)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_ok());
+        let mut x = p(vec![io_chyba(io::ErrorKind::ConnectionReset, true)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Post, &url, &[], None).is_err());
+        assert_eq!(x.vnutri.pokusov, 1);
+        // vypršané čakanie na odpoveď (server ešte pracuje) nie; vypršané nadviazanie spojenia áno
+        let mut x = p(vec![io_chyba(io::ErrorKind::TimedOut, true)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_err());
+        assert_eq!(x.vnutri.pokusov, 1);
+        let mut x = p(vec![io_chyba(io::ErrorKind::TimedOut, false)]);
+        assert!(lyra_s3::Prenos::posli(&mut x, Metoda::Get, &url, &[], None).is_ok());
     }
 
     #[test]
