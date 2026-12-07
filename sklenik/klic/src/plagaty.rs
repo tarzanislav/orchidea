@@ -1743,6 +1743,9 @@ struct StavKarty {
     index: Option<HashMap<String, (u64, SystemTime)>>,
     /// zmenšené JPEG na zápis (meno, bajty)
     na_zapis: Vec<(String, Vec<u8>)>,
+    /// **H72:** stiahnuté obrázky na kódovanie pre kartu (meno, logo, body) – kóduje sa až pri zápise (fronta
+    /// prázdna), nie medzi dvoma viditeľnými plagátmi; najviac [`ZAPIS_PO`], potom hneď ako doteraz
+    na_kodovanie: Vec<(String, bool, Plagat)>,
     /// karta nejde – do konca behu bez nej
     vypnuta: bool,
     /// H60: šírky plagátov, ktoré sú (boli) na karte – na hľadanie toho istého obrázka v inej šírke
@@ -2896,7 +2899,7 @@ fn dalsia_praca(v: &Vnutro) -> Option<Praca> {
             s.vyber_zmeneny |= koniec_davky(v, &mut s);
         }
         // H72: aj len nové chýbajúce logá (stav na kartu bez súboru)
-        if (!s.karta.na_zapis.is_empty() || s.karta.neexistuju_zapisat)
+        if (!s.karta.na_zapis.is_empty() || !s.karta.na_kodovanie.is_empty() || s.karta.neexistuju_zapisat)
             && s.pracuje == 0
             && s.fronta.is_empty()
         {
@@ -3177,6 +3180,7 @@ fn koniec_prace(v: &Vnutro) {
     if !s.fronta.is_empty()
         || !s.predcitanie.is_empty()
         || !s.karta.na_zapis.is_empty()
+        || !s.karta.na_kodovanie.is_empty()
         || s.karta.udrzba_caka
         || !s.vopred.is_empty()
         || s.rozohriatie.is_some()
@@ -3835,25 +3839,36 @@ fn hotovo(v: &Vnutro, u: &Uloha, p: Option<Plagat>, zdroj: Zdroj) {
     if zdroj != Zdroj::Siet || v.karta.is_none() {
         return;
     }
-    // H72: kódovanie pre kartu je práca CPU – v teple po jednom
-    let brana = brana_cpu(v);
-    let t = Instant::now();
-    let subor = if u.druh.je_logo() { logo_na_png(&p) } else { na_jpeg(&p) };
-    drop(brana);
+    // H72: kódovanie pre kartu (JPEG q90 – x86 9 ms, A55 odhad 50 ms) až pri zápise, keď je fronta prázdna –
+    // ďalší viditeľný plagát nečaká; po ZAPIS_PO kódovanie a zápis hneď (pamäť RAM ohraničená)
     let mut s = v.stav();
-    s.stat.rozpis.kodovanie.pridaj(t.elapsed());
     stiahnuty_znova(&mut s.karta, u);
-    if let Some(j) = subor
-        && !s.karta.vypnuta
-    {
-        s.karta.na_zapis.push((u.meno(), j));
-        if !u.druh.je_logo() && s.karta.sirky.len() < NAJVIAC_SIRIEK && s.karta.sirky.insert(u.z.sirka) {
-            s.karta.stav_zmeneny = true;
-        }
-        if s.karta.na_zapis.len() >= ZAPIS_PO {
-            let z = std::mem::take(&mut s.karta.na_zapis);
-            drop(s);
-            zapis_na_kartu(v, z);
+    if s.karta.vypnuta {
+        return;
+    }
+    s.karta.na_kodovanie.push((u.meno(), u.druh.je_logo(), p));
+    if !u.druh.je_logo() && s.karta.sirky.len() < NAJVIAC_SIRIEK && s.karta.sirky.insert(u.z.sirka) {
+        s.karta.stav_zmeneny = true;
+    }
+    if s.karta.na_zapis.len() + s.karta.na_kodovanie.len() >= ZAPIS_PO {
+        let z = std::mem::take(&mut s.karta.na_zapis);
+        drop(s);
+        zapis_na_kartu(v, z);
+    }
+}
+
+/// **H72:** zakóduje odložené obrázky pre kartu (JPEG, logá PNG) – práca CPU cez bránu ([`brana_cpu`]); pridá ich
+/// k `zapis`.
+fn zakoduj_odlozene(v: &Vnutro, zapis: &mut Vec<(String, Vec<u8>)>) {
+    let odlozene = std::mem::take(&mut v.stav().karta.na_kodovanie);
+    for (meno, logo, p) in odlozene {
+        let brana = brana_cpu(v);
+        let t = Instant::now();
+        let subor = if logo { logo_na_png(&p) } else { na_jpeg(&p) };
+        drop(brana);
+        v.stav().stat.rozpis.kodovanie.pridaj(t.elapsed());
+        if let Some(j) = subor {
+            zapis.push((meno, j));
         }
     }
 }
@@ -4310,8 +4325,10 @@ fn limity_karty(v: &Vnutro, velkost: Option<u64>) -> LimityPamate {
 /// Zapíše zmenšené plagáty na kartu (jedno pripojenie) a zmaže najmenej nedávno použité nad limit. H60: pred
 /// zápisom voľné miesto (vždy aspoň `volne_aspon`; keď sa nedá uvoľniť, nezapíše sa nič), čas použitia použitých
 /// súborov a stav služby, ak sa zmenil. H63: limity 2. oddielu podľa jeho veľkosti ([`miesto_a_limity`]).
-fn zapis_na_kartu(v: &Vnutro, zapis: Vec<(String, Vec<u8>)>) {
+fn zapis_na_kartu(v: &Vnutro, mut zapis: Vec<(String, Vec<u8>)>) {
     let Some(miesto) = v.karta.as_ref() else { return };
+    // H72: odložené kódovanie (fronta je prázdna alebo ich je ZAPIS_PO)
+    zakoduj_odlozene(v, &mut zapis);
     let o = match miesto.otvor() {
         Ok(o) => o,
         Err(e) => return vypni_kartu(v, &e),
@@ -4631,6 +4648,7 @@ fn vypni_kartu(v: &Vnutro, e: &io::Error) {
     if !s.karta.vypnuta {
         s.karta.vypnuta = true;
         s.karta.na_zapis.clear();
+        s.karta.na_kodovanie.clear();
         drop(s);
         (v.zaznam)(format!("plagáty: karta nejde ({:?}) – len pamäť RAM", e.kind()));
     }
@@ -7091,6 +7109,7 @@ mod skusky {
         while citaj_index(dir, false).len() < n
             || !fs::read_to_string(dir.join(SUBOR_STAVU)).is_ok_and(|t| t.contains("udrzba "))
             || !pl.v.stav().karta.na_zapis.is_empty()
+            || !pl.v.stav().karta.na_kodovanie.is_empty()
         {
             assert!(od.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(5));
