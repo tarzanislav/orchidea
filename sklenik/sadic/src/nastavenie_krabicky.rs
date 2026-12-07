@@ -786,9 +786,31 @@ pub fn mimo_krabicky(h: &Hodnoty, f: &Formular) -> Vec<&'static str> {
     h.vyplnene().into_iter().filter(|id| f.pole(id).is_none()).collect()
 }
 
-/// Ciele objavenia: obmedzené vysielanie `255.255.255.255` a meno hostiteľa (skúšky: adresa servera).
+/// Adresa počítača v domácej sieti (rozhranie s predvolenou trasou): UDP `connect` na verejnú adresu nič
+/// neposiela, len vyberie trasu (RFC 768 – spojenie UDP je len lokálny záznam).
+fn adresa_pocitaca() -> Option<Ipv4Addr> {
+    let u = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    u.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match u.local_addr().ok()?.ip() {
+        IpAddr::V4(a) if a.is_private() => Some(a),
+        _ => None,
+    }
+}
+
+/// Vysielanie podsiete /24 k adrese (domáce routery: 192.168.x.0/24).
+pub fn vysielanie_24(a: Ipv4Addr) -> Ipv4Addr {
+    let o = a.octets();
+    Ipv4Addr::new(o[0], o[1], o[2], 255)
+}
+
+/// Ciele objavenia: obmedzené vysielanie `255.255.255.255`, vysielanie podsiete /24 rozhrania s predvolenou
+/// trasou (Windows posiela obmedzené vysielanie len jedným rozhraním – pri VPN alebo virtuálnych sieťových
+/// kartách nemusí byť to domáce) a ďalšie adresy (skúšky: adresa servera).
 pub fn ciele_objavenia(dalsie: &[&str]) -> Vec<SocketAddr> {
     let mut c = vec![SocketAddr::from((Ipv4Addr::BROADCAST, PORT_OBJAVENIA))];
+    if let Some(a) = adresa_pocitaca() {
+        c.push(SocketAddr::from((vysielanie_24(a), PORT_OBJAVENIA)));
+    }
     for d in dalsie {
         if let Ok(a) = d.to_socket_addrs() {
             c.extend(a.filter(|a| je_lan(a.ip())));
@@ -1193,6 +1215,8 @@ mod skusky {
                 .is_none()
         );
         assert_eq!(ciele_objavenia(&[])[0], SocketAddr::from((Ipv4Addr::BROADCAST, PORT_OBJAVENIA)));
+        assert!(ciele_objavenia(&["127.0.0.1:47474"]).contains(&"127.0.0.1:47474".parse().unwrap()));
+        assert_eq!(vysielanie_24(Ipv4Addr::new(192, 168, 1, 23)), Ipv4Addr::new(192, 168, 1, 255));
     }
 
     /// Prečíta žiadosť skúšobného servera (hlavička + telo podľa Content-Length).

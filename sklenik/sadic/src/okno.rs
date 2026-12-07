@@ -19,7 +19,7 @@ use sklenik_karta::{Nastavenie, navrhni_meno};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -200,6 +200,7 @@ unsafe extern "system" {
     fn KillTimer(h: Hwnd, id: usize) -> i32;
     fn GetSysColorBrush(index: i32) -> isize;
     fn GetSysColor(index: i32) -> u32;
+    fn FillRect(hdc: isize, r: *const Rect, stetec: isize) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -237,6 +238,31 @@ unsafe extern "system" {
     ) -> i32;
     fn SetTextColor(hdc: isize, farba: u32) -> u32;
     fn SetBkColor(hdc: isize, farba: u32) -> u32;
+    fn CreateSolidBrush(farba: u32) -> isize;
+}
+
+// H69: tmavý režim (Windows: Nastavenia – Prispôsobenie – Farby – Tmavý)
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        kluc: isize,
+        podkluc: *const u16,
+        hodnota: *const u16,
+        priznaky: u32,
+        typ: *mut u32,
+        data: *mut c_void,
+        velkost: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmSetWindowAttribute(h: Hwnd, atribut: u32, hodnota: *const c_void, velkost: u32) -> i32;
+}
+
+#[link(name = "uxtheme")]
+unsafe extern "system" {
+    fn SetWindowTheme(h: Hwnd, aplikacia: *const u16, zoznam: *const u16) -> i32;
 }
 
 #[link(name = "comctl32")]
@@ -285,6 +311,9 @@ const SS_PATHELLIPSIS: u32 = 0x8000;
 const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
 const WM_DESTROY: u32 = 0x2;
 const WM_PAINT: u32 = 0xF;
+const WM_ERASEBKGND: u32 = 0x14;
+const WM_CTLCOLOREDIT: u32 = 0x133;
+const WM_CTLCOLORLISTBOX: u32 = 0x134;
 const WM_CLOSE: u32 = 0x10;
 const WM_SETFONT: u32 = 0x30;
 const WM_COMMAND: u32 = 0x111;
@@ -1373,6 +1402,92 @@ const FARBA_CHYBA: u32 = 0x0020_20C8;
 const FARBA_POZOR: u32 = 0x0050_6070;
 const FARBA_BEZNA: u32 = 0x0030_3030;
 
+// ---- H69: tmavý režim (podľa Windows „Režim aplikácií: Tmavý“, zisťuje sa pri štarte) ----
+
+static TMAVY: AtomicBool = AtomicBool::new(false);
+static STETEC_POZADIA: AtomicIsize = AtomicIsize::new(0);
+static STETEC_POLA: AtomicIsize = AtomicIsize::new(0);
+/// Pozadie okna v tmavom režime (COLORREF 0x00BBGGRR).
+const TMAVE_POZADIE: u32 = 0x0020_2020;
+/// Pozadie polí na písanie v tmavom režime.
+const TMAVE_POLE: u32 = 0x002C_2C2C;
+const TMAVY_TEXT: u32 = 0x00F0_F0F0;
+const TMAVY_SIVY: u32 = 0x00B0_B0B0;
+
+/// Windows používa pre aplikácie tmavý režim (`AppsUseLightTheme` = 0 v HKCU …\Themes\Personalize).
+fn tmavy_rezim() -> bool {
+    let (podkluc, hodnota) =
+        (w("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w("AppsUseLightTheme"));
+    let (mut v, mut n) = (1u32, 4u32);
+    // SAFETY: reťazce sú ukončené nulou; v a n žijú počas volania (RRF_RT_REG_DWORD = 4 bajty).
+    let r = unsafe {
+        RegGetValueW(
+            0x8000_0001u32 as i32 as isize,
+            podkluc.as_ptr(),
+            hodnota.as_ptr(),
+            0x10,
+            std::ptr::null_mut(),
+            &mut v as *mut u32 as *mut c_void,
+            &mut n,
+        )
+    };
+    r == 0 && v == 0
+}
+
+/// Farba textu podľa režimu: v tmavom svetlejšie odtiene farieb stavu, inak svetlý text.
+fn farba_textu(f: u32) -> u32 {
+    if !TMAVY.load(Ordering::Relaxed) {
+        return f;
+    }
+    match f {
+        FARBA_OK => 0x0078_D878,
+        FARBA_CHYBA => 0x0070_70FF,
+        FARBA_POZOR => 0x0060_C8E8,
+        _ => TMAVY_TEXT,
+    }
+}
+
+/// Zapne tmavý režim okna: tmavý pruh s názvom (DWM), štetce a tmavé témy prvkov (Windows 10 1809+, 11).
+fn zapni_tmavy_rezim(hwnd: Hwnd) {
+    TMAVY.store(true, Ordering::Relaxed);
+    let ano: i32 = 1;
+    // SAFETY: platné okno a prvky; reťazce ukončené nulou žijú počas volaní; štetce žijú do konca programu.
+    unsafe {
+        STETEC_POZADIA.store(CreateSolidBrush(TMAVE_POZADIE), Ordering::Relaxed);
+        STETEC_POLA.store(CreateSolidBrush(TMAVE_POLE), Ordering::Relaxed);
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (staršie Windows 10: 19)
+        if DwmSetWindowAttribute(hwnd, 20, &ano as *const i32 as *const c_void, 4) != 0 {
+            DwmSetWindowAttribute(hwnd, 19, &ano as *const i32 as *const c_void, 4);
+        }
+        let (explorer, cfd, prazdne) = (w("DarkMode_Explorer"), w("DarkMode_CFD"), w(""));
+        let zaskrtavacie = [ID_ZBERAC, ID_UPLNE, ID_S_KARTA, ID_S_SIET, ID_S_UKAZ];
+        let zoznamy = [ID_KARTA, ID_JAZYK, ID_ULOHA, ID_SYSTEM, ID_SCHEMA, ID_S_KRABICKY, ID_S_SEKCIA];
+        let tlacidla = [
+            ID_VYBER,
+            ID_OBNOV,
+            ID_ZAPIS,
+            ID_HYBRID,
+            ID_ROZSIRENE,
+            ID_ISO_VYBER,
+            ID_S_HLADAJ,
+            ID_S_NACITAJ,
+            ID_S_ULOZ,
+        ];
+        let mut polia = vec![ID_MENO, ID_WIFI, ID_HESLO, ID_MENOVKA, ID_SUCET, ID_S_KOD];
+        polia.extend((0..nk::POLIA.len() as i32).map(|i| ID_S_POLE + i));
+        for id in zaskrtavacie {
+            // bez témy: text kreslí okno farbou z WM_CTLCOLORSTATIC (téma by ho nechala čierny)
+            SetWindowTheme(prvok(hwnd, id), prazdne.as_ptr(), prazdne.as_ptr());
+        }
+        for id in zoznamy.into_iter().chain(polia) {
+            SetWindowTheme(prvok(hwnd, id), cfd.as_ptr(), std::ptr::null());
+        }
+        for id in tlacidla {
+            SetWindowTheme(prvok(hwnd, id), explorer.as_ptr(), std::ptr::null());
+        }
+    }
+}
+
 /// Koreňové priečinky diskov s písmenom (vymeniteľné a pevné – čítačky kariet).
 fn korene_diskov() -> Vec<PathBuf> {
     (b'C'..=b'Z')
@@ -2089,6 +2204,23 @@ fn hotovo(hwnd: Hwnd) {
 
 extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize {
     match m {
+        WM_ERASEBKGND if TMAVY.load(Ordering::Relaxed) => {
+            let mut r = Rect::default();
+            // SAFETY: wp je kontext kreslenia zo správy; štetec žije do konca programu.
+            unsafe {
+                GetClientRect(hwnd, &mut r);
+                FillRect(wp as isize, &r, STETEC_POZADIA.load(Ordering::Relaxed));
+            }
+            1
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if TMAVY.load(Ordering::Relaxed) => {
+            // SAFETY: hdc patrí kresleniu prvku; štetec žije do konca programu.
+            unsafe {
+                SetTextColor(wp as isize, TMAVY_TEXT);
+                SetBkColor(wp as isize, TMAVE_POLE);
+            }
+            STETEC_POLA.load(Ordering::Relaxed)
+        }
         WM_PAINT => {
             let mut ps = PaintStruct {
                 hdc: 0,
@@ -2139,26 +2271,34 @@ extern "system" fn okno_proc(hwnd: Hwnd, m: u32, wp: usize, lp: isize) -> isize 
         }
         WM_CTLCOLORSTATIC => {
             let hdc = wp as isize;
+            let tmavy = TMAVY.load(Ordering::Relaxed);
             let farba = if lp == prvok(hwnd, ID_STAV) {
-                Some(FARBA_STAVU.load(Ordering::Relaxed))
+                Some(farba_textu(FARBA_STAVU.load(Ordering::Relaxed)))
             } else if lp == prvok(hwnd, ID_S_STAV) {
-                Some(FARBA_STAVU_SETUP.load(Ordering::Relaxed))
+                Some(farba_textu(FARBA_STAVU_SETUP.load(Ordering::Relaxed)))
             } else if lp == prvok(hwnd, ID_PATA)
                 || lp == prvok(hwnd, ID_S_POPIS)
                 || lp == prvok(hwnd, ID_S_INFO)
             {
                 // SAFETY: systémová farba.
-                Some(unsafe { GetSysColor(COLOR_GRAYTEXT) })
+                Some(if tmavy { TMAVY_SIVY } else { unsafe { GetSysColor(COLOR_GRAYTEXT) } })
+            } else if tmavy {
+                Some(TMAVY_TEXT)
             } else {
                 None
             };
-            // SAFETY: hdc patrí kresleniu prvku; vrátime systémový štetec (netreba ho uvoľniť).
+            // SAFETY: hdc patrí kresleniu prvku; vrátime systémový štetec alebo náš (žije do konca programu).
             unsafe {
                 if let Some(f) = farba {
                     SetTextColor(hdc, f);
                 }
-                SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
-                GetSysColorBrush(COLOR_WINDOW)
+                if tmavy {
+                    SetBkColor(hdc, TMAVE_POZADIE);
+                    STETEC_POZADIA.load(Ordering::Relaxed)
+                } else {
+                    SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
+                    GetSysColorBrush(COLOR_WINDOW)
+                }
             }
         }
         WM_COMMAND => {
@@ -2738,6 +2878,9 @@ pub fn spusti(dovol_virtualny: bool) -> i32 {
         );
         prvok_novy(hwnd, "BUTTON", "", WS_TABSTOP, 0, ID_S_ULOZ);
         prvok_novy(hwnd, "STATIC", "", SS_NOPREFIX, 0, ID_S_STAV);
+        if tmavy_rezim() {
+            zapni_tmavy_rezim(hwnd);
+        }
         DragAcceptFiles(hwnd, 1);
 
         STAV.with(|s| {
