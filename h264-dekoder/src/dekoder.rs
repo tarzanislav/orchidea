@@ -230,6 +230,8 @@ pub struct Statistika {
     pub preskocene: usize,
     /// nereferenčné obrazy preskočené pri [`Dekoder::preskakuj_nereferencne`] (polia zvlášť ako pri `preskocene`)
     pub preskocene_nereferencne: usize,
+    /// obrazy preskočené v režime [`Dekoder::len_klucove`] (polia zvlášť ako pri `preskocene`)
+    pub preskocene_len_klucove: usize,
 }
 
 /// Dekódovanie jedného obrazu (v hlavnom vlákne alebo vo vlákne obrazu).
@@ -429,8 +431,14 @@ pub struct Dekoder {
     /// POC vstupného obrazu I bez IDR: obrazy s menším POC (vedúce, odkazujú na chýbajúce obrazy) sa nevydajú
     vstup_poc: Option<i32>,
     preskakovat_nereferencne: bool,
-    /// počty pre [`Dekoder::statistika_teraz`]: začaté obrazy, preskočené pred vstupom, nereferenčné
-    pocty: [usize; 3],
+    /// počty pre [`Dekoder::statistika_teraz`]: začaté obrazy, preskočené pred vstupom, nereferenčné, len kľúčové
+    pocty: [usize; 4],
+    /// režim len kľúčových obrazov ([`Dekoder::len_klucove`])
+    len_klucove: bool,
+    /// režim len kľúčových obrazov sa práve vypol: pri ďalšom obraze vydať kľúčový obraz a čakať na vstupný bod
+    po_klucovych: bool,
+    /// v režime len kľúčových obrazov sa dekóduje (alebo čaká na výstup) kľúčový obraz
+    kluc_bezi: bool,
     /// ladiaci výpis štruktúry obrazov a zoznamov referencií na stderr (premenná ORCHIDEA_H264_LADENIE)
     ladenie: bool,
     id_paketu: Option<u64>,
@@ -510,7 +518,10 @@ impl Dekoder {
             cakat_na_vstup: false,
             vstup_poc: None,
             preskakovat_nereferencne: false,
-            pocty: [0; 3],
+            pocty: [0; 4],
+            len_klucove: false,
+            po_klucovych: false,
+            kluc_bezi: false,
             ladenie: std::env::var_os("ORCHIDEA_H264_LADENIE").is_some(),
             id_paketu: None,
             chyby: Arc::new(Mutex::new(Chyby::default())),
@@ -573,6 +584,19 @@ impl Dekoder {
         self.vstup_poc = None;
     }
 
+    /// Najvyšší stupeň chladu: dekódujú sa **len kľúčové obrazy** (vstupné body: IDR alebo obraz, ktorého prvý rez
+    /// je I) a každý sa vydá hneď, ako príde začiatok ďalšieho obrazu (pamäť obrazov sa vyprázdni ako na konci
+    /// toku a ďalší kľúčový obraz začína ako po [`Dekoder::reset`], no bez straty výstupu). Pri kódovaní polami sa
+    /// s kľúčovým poľom dekóduje aj druhé pole tej istej snímky (pár I + P). Ostatné obrazy sa zahodia už po
+    /// hlavičke rezu. Po vypnutí sa ďalšie obrazy preskakujú až po nasledujúci vstupný bod. Zapnúť a vypnúť
+    /// kedykoľvek (platí od ďalšieho obrazu). Obdoba `len_irap` dekodéra HEVC.
+    pub fn len_klucove(&mut self, ano: bool) {
+        if self.len_klucove && !ano {
+            self.po_klucovych = true;
+        }
+        self.len_klucove = ano;
+    }
+
     /// Prehrávač nestíha: nereferenčné obrazy (nal_ref_idc = 0) sa nedekódujú ani nevydajú. Kedykoľvek.
     pub fn preskakuj_nereferencne(&mut self, ano: bool) {
         self.preskakovat_nereferencne = ano;
@@ -589,6 +613,7 @@ impl Dekoder {
             ukrytych_mb,
             preskocene: self.pocty[1],
             preskocene_nereferencne: self.pocty[2],
+            preskocene_len_klucove: self.pocty[3],
         }
     }
 
@@ -669,12 +694,23 @@ impl Dekoder {
             self.dokonci();
         }
         if self.aktivny.is_none() {
+            // režim len kľúčových obrazov: na začiatku každého obrazu (okrem druhého poľa kľúčovej snímky) sa
+            // predošlý kľúčový obraz vydá a pamäť obrazov začne odznova; prejdú len vstupné body
+            if (self.len_klucove || self.po_klucovych) && !self.sprava.bude_druhe_pole(&hl) {
+                if std::mem::take(&mut self.kluc_bezi) {
+                    self.dokonci_tok()?;
+                    self.obrazy.clear();
+                    self.sprava = SpravaObrazov::nova();
+                }
+                self.po_klucovych = false;
+                self.cakat_na_vstup = true;
+            }
             let vstup = self.cakat_na_vstup;
             if vstup {
                 // vstupný bod: IDR alebo obraz, ktorého prvý rez (od začiatku obrazu) je I – otvorená skupina obrazov
                 if !(hl.nal.je_idr() || (hl.prvy_mb == 0 && matches!(hl.typ, TypRezu::I | TypRezu::Si))) {
                     // počíta sa obraz (prvý rez), nie každý rez
-                    self.pocty[1] += usize::from(hl.prvy_mb == 0);
+                    self.pocty[if self.len_klucove { 3 } else { 1 }] += usize::from(hl.prvy_mb == 0);
                     return Ok(());
                 }
                 self.cakat_na_vstup = false;
@@ -715,6 +751,7 @@ impl Dekoder {
                     self.vstup_poc = Some(z.poc_snimky());
                 }
                 self.pocty[0] += 1;
+                self.kluc_bezi = self.len_klucove;
                 self.zacni(z.id, z.poc_snimky(), z.poc, &sps, &hl);
             }
         }
