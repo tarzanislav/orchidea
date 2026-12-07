@@ -598,3 +598,71 @@ fn cely_nazov_zameranej_karty_v_hlavicke() {
     assert!(o.y <= TV_OKRAJ_Y && o.w > 1000.0, "prekreslenie s pásom hlavičky: {o:?}");
     assert!(texty(&s).iter().any(|t| t == "Mesto nad jazerom · 1991"));
 }
+
+/// H57 bod 3: pri pohybe v mriežke sa menia len časti (stará a nová karta, pás hlavičky s celým názvom);
+/// `kresli_casti` a `kresli_oblast` dajú výrezy bod po bode rovnaké ako tie isté kusy z celého kreslenia.
+#[test]
+fn kresli_casti_ako_kusy_celeho() {
+    let v = Vzhlad { tema: &NOC, pozadie: PozadieDomova::Farebne, jazyk: Jazyk::Sk };
+    let mierky: &[f32] = if PLNE { &[2.0 / 3.0, 1.0] } else { &[1.0] };
+    let kroky = [
+        Kluc::Dole,
+        Kluc::Vpravo,
+        Kluc::Vpravo,
+        Kluc::Dole,
+        Kluc::Vlavo,
+        Kluc::Dole,
+        Kluc::Dole,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Hore,
+        Kluc::Vpravo,
+        Kluc::Dole,
+    ];
+    for &m in mierky {
+        let mut s = s_filmami(stupnica(VelkostPisma::Bezne));
+        let mut pred = s.kresli(&v, m).p;
+        let mut male = 0;
+        for (n, &kl) in kroky.iter().enumerate() {
+            let a = k(&mut s, kl);
+            for z in s.potrebne_obrazky() {
+                let i: usize = z.id.trim_start_matches(char::is_alphabetic).parse().unwrap_or(0);
+                s.udalost(UdalostKniznice::Obrazok(z.id, ukazka::obrazok_s3(i + 1, 210, 315)));
+            }
+            let cele = s.kresli(&v, m);
+            let AkciaS3::Prekresli(oblast) = a else {
+                continue;
+            };
+            let casti = if s.casti_prekreslenia().is_empty() {
+                vec![oblast]
+            } else {
+                s.casti_prekreslenia().to_vec()
+            };
+            if casti.iter().map(|c| c.w * c.h).sum::<f32>() < oblast.w * oblast.h * 0.8 {
+                male += 1;
+            }
+            for (i, (x, y)) in pred.body.iter().zip(&cele.p.body).enumerate() {
+                if x != y {
+                    let (bx, by) = ((i % cele.p.sirka) as f32, (i / cele.p.sirka) as f32);
+                    assert!(
+                        casti.iter().any(|c| bx >= (c.x * m).floor()
+                            && bx < ((c.x + c.w) * m).ceil()
+                            && by >= (c.y * m).floor()
+                            && by < ((c.y + c.h) * m).ceil()),
+                        "krok {n} {kl:?} (mierka {m}): zmenený bod ({bx}, {by}) mimo {casti:?}"
+                    );
+                }
+            }
+            let (sk, vy) = s.kresli_oblast(&v, m, oblast);
+            let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, oblast);
+            assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): výrez oblasti iný");
+            for ((sk, vy), c) in s.kresli_casti(&v, m, &casti).into_iter().zip(&casti) {
+                let (sk2, vz) = orchidea_tv::kreslenie::vyrez(&cele, *c);
+                assert!(sk == sk2 && vy == vz, "krok {n} {kl:?} (mierka {m}): časť {c:?} iná");
+            }
+            pred = cele.p;
+        }
+        assert!(male >= 3, "časti menšie ako oblasť ({male}×)");
+    }
+}

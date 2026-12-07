@@ -14,6 +14,7 @@ use crate::navigacia::Obdlznik;
 use crate::texty::{self, Jazyk};
 use crate::udalosti::Kluc;
 use lyra_s3::typy::{Blok, Domov, DruhBloku, DruhPolozky, SuhrnPolozky};
+use orchidea_pismo::Platno;
 use orchidea_vzhlad::kreslic::Kreslic;
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
@@ -86,6 +87,8 @@ pub struct DomovS3 {
     lavy: f32,
     /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
     aktivny: bool,
+    /// H57: časti poslednej oblasti `Prekresli` (prázdne = celá oblasť) – [`DomovS3::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
 }
 
 /// H57: najviac toľko pripravených obrázkov bannerov (napr. 2 bannery × bez zamerania a zväčšený).
@@ -109,6 +112,7 @@ impl DomovS3 {
             ziadane: BTreeSet::new(),
             lavy: TV_OKRAJ_X,
             aktivny: true,
+            casti: Vec::new(),
         };
         d.rozloz(None);
         d
@@ -365,6 +369,7 @@ impl DomovS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostDomovaS3) -> AkciaS3 {
+        self.casti.clear();
         match u {
             UdalostDomovaS3::Udaje(d) => {
                 if *d == self.domov {
@@ -450,7 +455,56 @@ impl DomovS3 {
             return Self::cela();
         }
         let nova = if posunuty_riadok { self.pas(nr) } else { self.rozsah(nr, nc) };
+        // H57: časti – karty (s rezervou na zväčšenie a tieň) a pásy nadpisov radov (celý názov zameranej karty)
+        self.casti = vec![self.rozsah_bez_nadpisu(ri, c), self.pas_nadpisu(ri)];
+        let nove = [
+            if posunuty_riadok { self.pas(nr) } else { self.rozsah_bez_nadpisu(nr, nc) },
+            self.pas_nadpisu(nr),
+        ];
+        for o in nove {
+            if !self.casti.contains(&o) {
+                self.casti.push(o);
+            }
+        }
         AkciaS3::Prekresli(stara.spoj(&nova))
+    }
+
+    /// Rozsah karty bez pásu nadpisu (banner = celý pás radu).
+    fn rozsah_bez_nadpisu(&self, ri: usize, c: usize) -> Obdlznik {
+        let r = &self.rady[ri];
+        if r.druh == DruhRadu::Banner {
+            return self.pas(ri);
+        }
+        let o = self.na_obrazovke(self.karta(ri, c));
+        let d = 56.0;
+        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
+    }
+
+    /// Kam karta stĺpca `c` radu `ri` naozaj kreslí (s textami pod ňou): zameraná so zväčšením a tieňom.
+    fn kresba_karty(&self, ri: usize, c: usize, zamerana: bool) -> Obdlznik {
+        let r = &self.rady[ri];
+        let o = self.na_obrazovke(self.karta(ri, c));
+        let d = if zamerana { 56.0 } else { 4.0 };
+        Obdlznik::novy(o.x - d, o.y - d, o.w + 2.0 * d, (r.dole - r.karty_y) + 2.0 * d)
+    }
+
+    /// H57: časti poslednej oblasti `Prekresli` – zmenené body ležia len v nich (pri pohybe stará a nová karta
+    /// a pásy nadpisov radov). Prázdne = celá oblasť. Platí do ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` – výrez bod po bode rovnaký ako ten istý kus z
+    /// [`Self::kresli`] (vráti skutočný obdĺžnik na celých obrazových bodoch a obraz).
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
     /// Obrázky, ktoré ešte chýbajú: karty na obrazovke a dve za okrajom riadku; každý sa pýta raz. `sirka` je
@@ -561,11 +615,17 @@ impl DomovS3 {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, None)
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
         let (yh, yd) = (TV_OKRAJ_Y, H - TV_OKRAJ_Y);
-        if self.posun_y == 0.0 {
+        if self.posun_y == 0.0 && dnu(Obdlznik::novy(0.0, 0.0, W, yh + st.nadpis.velkost * 1.6)) {
             k.text(texty::text(j, "s3.domov.nadpis"), self.lavy, yh + st.nadpis.velkost, st.nadpis, t.text);
         }
         // zameranie na obrazovke – bez neho, keď je zamerané ľavé menu
@@ -582,14 +642,16 @@ impl DomovS3 {
             }
             match &rad.druh {
                 DruhRadu::Oznam(text) => {
-                    if cely {
+                    if cely && dnu(self.pas(ri)) {
                         oznam(&mut k, v, st, text, Obdlznik::novy(self.lavy, hore, rad.karta_w, rad.karta_h));
                     }
                 }
                 DruhRadu::Banner => {
                     let id = &rad.polozky[0];
                     let o = self.na_obrazovke(self.karta(ri, 0));
-                    self.banner(&mut k, v, id, o, cely && zameranie == Some((ri, 0)), !cely);
+                    if dnu(self.pas(ri)) {
+                        self.banner(&mut k, v, id, o, cely && zameranie == Some((ri, 0)), !cely);
+                    }
                 }
                 DruhRadu::Karty { .. } => {
                     let nazov = rad.nazov.as_deref().or(rad.kluc_nazvu.map(|kl| texty::text(j, kl)));
@@ -598,12 +660,16 @@ impl DomovS3 {
                     let z = hore + st.text.velkost;
                     let nadpis_vidno = z - orchidea_pismo::DOLE * st.text.velkost <= yd + 0.5;
                     let mut volne_od = self.lavy;
+                    let v_nadpise = dnu(self.pas_nadpisu(ri));
                     if nadpis_vidno && let Some(n) = nazov {
-                        k.text(n, self.lavy, z, st.text, t.text);
+                        if v_nadpise {
+                            k.text(n, self.lavy, z, st.text, t.text);
+                        }
                         volne_od += k.sirka(n, st.text) + st.rozmer(32.0);
                     }
                     // celý názov a rok zameranej karty vpravo v pase nadpisu (pod kompaktnou kartou býva skrátený)
                     if cely
+                        && v_nadpise
                         && let Some((zr, zc)) = zameranie
                         && zr == ri
                         && let Some(p) = rad.polozky.get(zc).and_then(|id| self.polozka(id))
@@ -628,14 +694,16 @@ impl DomovS3 {
                         // karta za okrajom bezpečnej plochy – len obrázok
                         let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
                         let z = cely && zameranie == Some((ri, c));
-                        self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
+                        if dnu(self.kresba_karty(ri, c, z)) {
+                            self.karta_polozky(&mut k, v, j, id, o, z, !(cely && cela_karta));
+                        }
                     }
                     if self.stlpcov(ri) > rad.polozky.len() {
                         let c = rad.polozky.len();
                         let o = self.na_obrazovke(self.karta(ri, c));
-                        if o.x + o.w >= 0.0 && o.x <= W {
+                        let z = cely && zameranie == Some((ri, c));
+                        if o.x + o.w >= 0.0 && o.x <= W && dnu(self.kresba_karty(ri, c, z)) {
                             let cela_karta = o.x >= self.lavy - 0.5 && o.x + o.w <= W - TV_OKRAJ_X + 0.5;
-                            let z = cely && zameranie == Some((ri, c));
                             karta_vsetko(&mut k, v, st, o, z, !(cely && cela_karta));
                         }
                     }

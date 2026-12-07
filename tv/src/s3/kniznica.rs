@@ -22,7 +22,7 @@ use crate::texty;
 use crate::udalosti::Kluc;
 use lyra_s3::typy::{DruhPolozky, StranaPoloziek, SuhrnPolozky};
 use lyra_s3::ziadosti::FilterPoloziek;
-use orchidea_pismo::{DOLE, zmiesaj};
+use orchidea_pismo::{DOLE, Platno, zmiesaj};
 use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
 use orchidea_vzhlad::miery::{Rez, StupnicaTv, TV_OKRAJ_X, TV_OKRAJ_Y};
 use orchidea_vzhlad::prvky_tv::{self, KartaPlagatu, PozadieDomova};
@@ -158,6 +158,8 @@ pub struct KniznicaS3 {
     lavy: f32,
     /// zameranie v obsahu (nie v ľavom menu) – [`Self::nastav_aktivny`]
     aktivny: bool,
+    /// H57: časti poslednej oblasti `Prekresli` (prázdne = celá oblasť) – [`KniznicaS3::casti_prekreslenia`]
+    casti: Vec<Obdlznik>,
     triedenie: Triedenie,
     hladaj: String,
     polozky: Vec<SuhrnPolozky>,
@@ -220,6 +222,7 @@ impl KniznicaS3 {
             zalozka,
             lavy: TV_OKRAJ_X,
             aktivny: true,
+            casti: Vec::new(),
             triedenie: Triedenie::Nazov,
             hladaj: String::new(),
             polozky: Vec::new(),
@@ -576,6 +579,7 @@ impl KniznicaS3 {
 
     /// Odozva na udalosť.
     pub fn udalost(&mut self, u: UdalostKniznice) -> AkciaS3 {
+        self.casti.clear();
         match u {
             UdalostKniznice::Strana(f, s) => {
                 if self.caka.as_ref() != Some(&*f) {
@@ -666,7 +670,7 @@ impl KniznicaS3 {
     }
 
     /// Prekreslenie po presune zameranie z `stara` (posun mriežky = celá obrazovka).
-    fn presun(&self, stara: ZonaKniznice, prvy_rad: usize) -> AkciaS3 {
+    fn presun(&mut self, stara: ZonaKniznice, prvy_rad: usize) -> AkciaS3 {
         if prvy_rad != self.prvy_rad {
             // posun mriežky: len mriežka a jej posuvník (hlavička a klávesnica ostanú – A 7444298962); pri prechode
             // z hlavičky alebo klávesnice aj ich oblasť
@@ -683,7 +687,42 @@ impl KniznicaS3 {
             ZonaKniznice::Klavesnica(..) => self.oblast_klavesnice(),
             ZonaKniznice::Mriezka(i) => self.rozsah_karty(i).spoj(&self.pas_hlavicky()),
         };
-        AkciaS3::Prekresli(oblast(stara).spoj(&oblast(self.zona)))
+        // H57: časti – karty (s rezervou), pás hlavičky, klávesnica (nie spoločný obdĺžnik cez celú mriežku)
+        let mut casti: Vec<Obdlznik> = Vec::new();
+        for z in [stara, self.zona] {
+            let c = match z {
+                ZonaKniznice::Hlavicka(_) => vec![self.pas_hlavicky()],
+                ZonaKniznice::Klavesnica(..) => vec![self.oblast_klavesnice()],
+                ZonaKniznice::Mriezka(i) => vec![self.rozsah_karty(i), self.pas_hlavicky()],
+            };
+            for o in c {
+                if !casti.contains(&o) {
+                    casti.push(o);
+                }
+            }
+        }
+        let spolu = oblast(stara).spoj(&oblast(self.zona));
+        self.casti = casti;
+        AkciaS3::Prekresli(spolu)
+    }
+
+    /// H57: časti poslednej oblasti `Prekresli` – zmenené body ležia len v nich (pri pohybe stará a nová karta
+    /// a pás hlavičky). Prázdne = celá oblasť. Platí do ďalšej udalosti.
+    pub fn casti_prekreslenia(&self) -> &[Obdlznik] {
+        &self.casti
+    }
+
+    /// H57 (A 7483156962 bod 3): nakreslí len oblasť `o` – výrez bod po bode rovnaký ako ten istý kus z
+    /// [`Self::kresli`] (vráti skutočný obdĺžnik na celých obrazových bodoch a obraz).
+    pub fn kresli_oblast(&self, v: &Vzhlad, mierka: f32, o: Obdlznik) -> (Obdlznik, Platno) {
+        let k = self.kresli_s(v, mierka, Some(&[o]));
+        crate::kreslenie::vyrez(&k, o)
+    }
+
+    /// H57: nakreslí naraz len časti `casti` a vráti výrez každej (ako [`Self::kresli_oblast`]).
+    pub fn kresli_casti(&self, v: &Vzhlad, mierka: f32, casti: &[Obdlznik]) -> Vec<(Obdlznik, Platno)> {
+        let k = self.kresli_s(v, mierka, Some(casti));
+        casti.iter().map(|&o| crate::kreslenie::vyrez(&k, o)).collect()
     }
 
     /// Zameria kartu `i` a posunie mriežku, aby bol jej rad celý na obrazovke.
@@ -900,13 +939,21 @@ impl KniznicaS3 {
 
     /// Nakreslí obrazovku v mierke `mierka`.
     pub fn kresli(&self, v: &Vzhlad, mierka: f32) -> Kreslic {
+        self.kresli_s(v, mierka, None)
+    }
+
+    /// `oblast` = kresliť len prvky, ktoré do nej zasahujú (zvyšok plátna je len pozadie).
+    fn kresli_s(&self, v: &Vzhlad, mierka: f32, oblast: Option<&[Obdlznik]>) -> Kreslic {
+        let dnu = |r: Obdlznik| oblast.is_none_or(|o| o.iter().any(|o| o.prekryva(&r)));
         let (t, st, j) = (v.tema, &self.stupnica, v.jazyk);
         let r = |b: f32| st.rozmer(b);
         let ro = &self.roz;
         let mut k = Kreslic::novy(W, H, mierka, t.okolie);
         prvky_tv::pozadie_domova(&mut k, t, PozadieDomova::Farebne, None);
-        self.kresli_hlavicku(&mut k, v);
-        if self.zalozka == Zalozka::Hladat {
+        if dnu(self.pas_hlavicky()) {
+            self.kresli_hlavicku(&mut k, v);
+        }
+        if self.zalozka == Zalozka::Hladat && dnu(self.oblast_klavesnice()) {
             self.kresli_klavesnicu(&mut k, v);
         }
         // mriežka
@@ -915,9 +962,20 @@ impl KniznicaS3 {
         let vidno = self.radov_na_obrazovke();
         let mut obrazky = self.obrazky.borrow_mut();
         for i in od..((self.prvy_rad + vidno + 1) * n).min(self.polozky.len()) {
+            let cely = i / n < self.prvy_rad + vidno;
+            let zamerana = cely && self.aktivny && self.zona == ZonaKniznice::Mriezka(i);
+            // kam karta naozaj kreslí: zameraná so zväčšením, tieňom a textami, inak karta a texty pod ňou
+            let kresba = if zamerana {
+                self.rozsah_karty(i)
+            } else {
+                let o = self.karta(i);
+                Obdlznik::novy(o.x - 4.0, o.y - 4.0, o.w + 8.0, self.roz.rad_h + 8.0)
+            };
+            if !dnu(kresba) {
+                continue;
+            }
             // karta na celé obrazové body a plagát presne na jej rozmer – vnútro sa len kopíruje
             let o = karta_na_body(&mut obrazky, &self.polozky[i].id, self.karta(i), mierka);
-            let cely = i / n < self.prvy_rad + vidno;
             let p = &self.polozky[i];
             let st_ = stitky(j, p);
             let (nazov, podnazov) = nazov_a_podnazov(&k, j, p, o.w, st.popis);
@@ -931,7 +989,6 @@ impl KniznicaS3 {
                 stitky: [st_.first().map(|s| s.as_str()), st_.get(1).map(|s| s.as_str())],
                 tlmena: !p.dostupne,
             };
-            let zamerana = cely && self.aktivny && self.zona == ZonaKniznice::Mriezka(i);
             if !cely && o.y > H - TV_OKRAJ_Y {
                 continue;
             }
@@ -940,19 +997,22 @@ impl KniznicaS3 {
         // posuvník: načítané rady (a jeden navyše, keď server má ďalšiu stranu)
         let w = r(prvky_tv::SIRKA_POSUVNIKA);
         let radov = self.polozky.len().div_ceil(n) + usize::from(self.kurzor.is_some());
-        prvky_tv::posuvnik(
-            &mut k,
-            t,
-            W - TV_OKRAJ_X - w,
-            ro.mriezka.y,
-            w,
-            (vidno as f32 * ro.rad_h).min(ro.mriezka.h),
-            self.prvy_rad as f32,
-            vidno as f32,
-            radov as f32,
-        );
+        let vyska = (vidno as f32 * ro.rad_h).min(ro.mriezka.h);
+        if dnu(Obdlznik::novy(W - TV_OKRAJ_X - w - 4.0, ro.mriezka.y - 4.0, w + 8.0, vyska + 8.0)) {
+            prvky_tv::posuvnik(
+                &mut k,
+                t,
+                W - TV_OKRAJ_X - w,
+                ro.mriezka.y,
+                w,
+                vyska,
+                self.prvy_rad as f32,
+                vidno as f32,
+                radov as f32,
+            );
+        }
         // stav mriežky: načítava sa, nič, chyba, napíšte
-        if self.polozky.is_empty() {
+        if self.polozky.is_empty() && dnu(self.oblast_mriezky()) {
             let kluc = if self.chyba {
                 "s3.kniznica.chyba"
             } else if self.zalozka == Zalozka::Hladat && self.hladaj.trim().is_empty() {
