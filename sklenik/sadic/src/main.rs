@@ -78,6 +78,10 @@ const POMOC: &str = "ORCHIDEA Zapisovač (SADIČ) – zápis kariet ORCHIDEA OS,
   sadic skrat-obraz <obraz.img>                  skráti obraz za posledný použitý klaster (voľné sa nezapisujú)
   sadic skusobny-obraz <súbor.img> [MB] [skrateny]  malý obraz na skúšky (skrateny = len použitá časť oddielu)
 
+  NASTAVENIE KRABIČKY (na TV: Nastavenia → API tokeny → Zadať z telefónu alebo PC)
+  sadic krabicka hladaj                          nájde krabičky v domácej sieti
+  sadic krabicka nacitaj <adresa> <kód z TV>     čo krabička dovolí nastaviť (len mená polí, bez hodnôt)
+
   ROZŠÍRENÉ
   sadic skumaj <obraz.iso|.img> [subory] [sha256|sucet=…]  rozbor: druh, systém, štart BIOS/UEFI
   sadic napal <obraz.iso|.img|.zip> <disk> [mbr|gpt] [sucet=…]  napáli ISO (Linux, Windows …) a overí ho
@@ -171,6 +175,8 @@ fn spusti() -> Vysledok<()> {
             Ok(())
         }
         ["skrat-obraz", cesta] => skrat_obraz(cesta),
+        ["krabicka", "hladaj"] => krabicka_hladaj(),
+        ["krabicka", "nacitaj", adresa, kod] => krabicka_nacitaj(adresa, kod),
         // bez príkazu (dvojklik): okno
         #[cfg(windows)]
         [] => std::process::exit(okno::spusti(a.dovol_virtualny)),
@@ -203,6 +209,31 @@ fn spusti() -> Vysledok<()> {
             Ok(())
         }
     }
+}
+
+/// H69: krabičky v domácej sieti (objavenie UDP ako karta Setup v okne).
+fn krabicka_hladaj() -> Vysledok<()> {
+    let ciele = nastavenie_krabicky::ciele_objavenia(&[]);
+    let najdene = nastavenie_krabicky::najdi_krabicky(&ciele, std::time::Duration::from_millis(1500))?;
+    if najdene.is_empty() {
+        println!("žiadna krabička sa neozvala – je na TV otvorená obrazovka Zadať z telefónu alebo PC?");
+    }
+    for k in najdene {
+        println!("{}", k.popis());
+    }
+    Ok(())
+}
+
+/// H69: formulár krabičky (GET /api/nastavenia) – len mená polí a či sú zadané, nikdy hodnoty ani masky.
+fn krabicka_nacitaj(adresa: &str, kod: &str) -> Vysledok<()> {
+    use nastavenie_krabicky::{ChybaApi, Jazyk, adresa_z_textu, nacitaj, text_chyby};
+    let a = adresa_z_textu(adresa).ok_or_else(|| Chyba(1, text_chyby(Jazyk::Sk, &ChybaApi::MimoSiete)))?;
+    let f = nacitaj(a, kod).map_err(|e| Chyba(1, text_chyby(Jazyk::Sk, &e)))?;
+    println!("krabička „{}“ – kód platí ešte {} min", f.krabicka, f.plati_s.div_ceil(60));
+    for p in &f.polia {
+        println!("  {} ({}) – {}", p.nazov, p.id, if p.zadane { "zadané" } else { "nezadané" });
+    }
+    Ok(())
 }
 
 /// Voľba `sucet=…` (SHA-256 zo stránky distribúcie).
@@ -1127,6 +1158,13 @@ mod platforma {
 mod skusky {
     use super::*;
     use std::io::Cursor;
+
+    /// H69: príkaz `krabicka nacitaj` – adresa mimo domácej siete sa odmietne bez spojenia.
+    #[test]
+    fn h69_krabicka_nacitaj_len_domaca_siet() {
+        let e = krabicka_nacitaj("8.8.8.8", "123456").err().map(|c| c.1).unwrap_or_default();
+        assert!(e.contains("domácej siete"), "{e}");
+    }
 
     /// A19: obraz karty z CI (prvý oddiel 1 GiB od 4 MiB, klaster 4 KiB) – CI ho skráti za posledný použitý
     /// klaster; Zapisovač zapíše presne súbor a odmietne neúplný obraz (chyba 1) aj malú kartu (chyba 2).
