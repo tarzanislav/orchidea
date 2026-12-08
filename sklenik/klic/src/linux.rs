@@ -3368,9 +3368,10 @@ pub fn spusti() {
             {
                 max_teplota_zataze = Some(max_teplota_zataze.map_or(t, |m: f64| m.max(t)));
             }
-            // R181: televízor zaspal (CEC) – krabička vypne obraz hneď, nečaká na nečinnosť (ak ho vypínať smie)
-            if tv_spi && r.faza.is_none() && zh.vypnuty_po_s.is_some() {
-                r.stav = StavObrazu::Vypnuty;
+            // R181: televízor zaspal (CEC) – krabička vypne obraz hneď, nečaká na nečinnosť (ak ho vypínať smie);
+            // H101 (nález 5): pri `vypni=0` aspoň čierny – šetrič do spiaceho televízora nekreslí
+            if tv_spi && r.faza.is_none() {
+                r.stav = chlad::obraz_pri_spiacom_tv(&zh);
             }
             // A8 (4. 12. 2026): tlačidlo Vypnúť na Domove – to isté ako nečinnosť: vypnutý obraz a CEC nižšie podľa
             // `cec=` (Standby nie pri `cec=zapni` ani `cec=nie` a len keď televízor ukazuje krabičku); platí do prvej
@@ -3523,8 +3524,9 @@ pub fn spusti() {
                 }
             }
             // A8 (4. 12. 2026): obraz patrí Domovu (vlastný proces) – zhasne a rozsvieti sa rovnako (`OBRAZ …`);
-            // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164) a skúške zvuku (H67) zhasne rovina
-            tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate));
+            // H101: šetrič len pri „čiernom“ z nečinnosti – pri ochrane pamäte (R164), skúške zvuku (H67) a spiacom
+            // televízore (R181) zhasne rovina
+            tv_domov.obraz(r.stav, chlad::cierny_je_setric(&r, &zh, necinnost, ochrana_pamate, tv_spi));
             // H67: vypnutý obraz TV (nečinnosť, Vypnúť, televízor zaspal) – meranie smie začať skôr
             stav_obrazu_tv = Some(r.stav);
             // R181: televízor ide s obrazom krabičky – zapne sa s ním a zaspí s ním

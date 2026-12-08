@@ -491,14 +491,28 @@ pub fn rozhodni(
 
 /// **H101 (nález kontroly 1):** „čierny“ obraz TV smie Domov ukázať ako šetrič (`OBRAZ setric`) len vtedy, keď
 /// prišiel zo zhasínania pri nečinnosti (`z` – so šetričom, [`Zhasinanie::so_setricom`]) a obraz nezhasína nič iné:
-/// ochrana pamäte DDR (R164 – pamäť sa nemá čítať, šetrič by ju čítal ďalej), skúška zvuku pri nečinnosti (H67)
-/// ani fáza tepelného pokusu. Inak `OBRAZ cierny` – rovina zhasne. Volá sa aj na 32-bitových doskách (Domov tam
-/// nie je – `BezFilmu::obraz` ho zahodí).
-pub fn cierny_je_setric(r: &Rozhodnutie, z: &Zhasinanie, necinnost_s: u64, ochrana_pamate: bool) -> bool {
+/// ochrana pamäte DDR (R164 – pamäť sa nemá čítať, šetrič by ju čítal ďalej), spiaci televízor (`tv_spi` – R181,
+/// nález 5: nikto ho nevidí), skúška zvuku pri nečinnosti (H67) ani fáza tepelného pokusu. Inak `OBRAZ cierny` –
+/// rovina zhasne. Volá sa aj na 32-bitových doskách (Domov tam nie je – `BezFilmu::obraz` ho zahodí).
+pub fn cierny_je_setric(
+    r: &Rozhodnutie,
+    z: &Zhasinanie,
+    necinnost_s: u64,
+    ochrana_pamate: bool,
+    tv_spi: bool,
+) -> bool {
     r.faza.is_none()
         && r.stav == StavObrazu::Cierny
         && z.stav(necinnost_s) == StavObrazu::Cierny
         && !ochrana_pamate
+        && !tv_spi
+}
+
+/// **R181, H101 (nález kontroly 5):** televízor zaspal (CEC) – obraz hneď vypnutý, ak ho vypínať smie (`vypni=`);
+/// pri `vypni=0` (nikdy nevypnúť) aspoň čierny: rovina zhasne, signál HDMI beží (prebudenie okamžité) – šetrič do
+/// spiaceho televízora nekreslí (predtým pri `vypni=0` kreslil navždy). Strop šetriča nie je (rozhodne vlastník).
+pub fn obraz_pri_spiacom_tv(z: &Zhasinanie) -> StavObrazu {
+    if z.vypnuty_po_s.is_some() { StavObrazu::Vypnuty } else { StavObrazu::Cierny }
 }
 
 /// Odhad ustálenej teploty fázy z jej krivky.
@@ -971,23 +985,45 @@ mod skusky {
         let mut horuca = r(120);
         assert_eq!(horuca.stav, StavObrazu::Zapnuty);
         horuca.stav = StavObrazu::Cierny;
-        assert!(!cierny_je_setric(&horuca, &z, 120, true), "R164 pred časom šetriča – rovina zhasne");
+        assert!(!cierny_je_setric(&horuca, &z, 120, true, false), "R164 pred časom šetriča – rovina zhasne");
         // čas šetriča: bez ochrany šetrič, s ochranou čierny
         let necinny = r(600);
         assert_eq!(necinny.stav, StavObrazu::Cierny);
-        assert!(cierny_je_setric(&necinny, &z, 600, false));
-        assert!(!cierny_je_setric(&necinny, &z, 600, true), "horúca pamäť – šetrič nie");
+        assert!(cierny_je_setric(&necinny, &z, 600, false, false));
+        assert!(!cierny_je_setric(&necinny, &z, 600, true, false), "horúca pamäť – šetrič nie");
         // zapnutý a vypnutý obraz nie je šetrič
-        assert!(!cierny_je_setric(&r(30), &z, 30, false));
-        assert!(!cierny_je_setric(&r(2400), &z, 2400, false));
+        assert!(!cierny_je_setric(&r(30), &z, 30, false, false));
+        assert!(!cierny_je_setric(&r(2400), &z, 2400, false, false));
         // H67: skúška zvuku – vypnutý obraz len čierny (linka HDMI beží) – nie šetrič
         let mut skuska = r(2400);
         skuska.stav = StavObrazu::Cierny;
-        assert!(!cierny_je_setric(&skuska, &z, 2400, false));
+        assert!(!cierny_je_setric(&skuska, &z, 2400, false, false));
         // fáza tepelného pokusu so zhasnutým obrazom – nie šetrič
         let mut pokus = rozhodni(Some(FAZA_S * 4 + 10), ZAKLADNE_FAZY, &FAZY, 10_000, Ciel::Chladny, &z);
         pokus.stav = StavObrazu::Cierny;
-        assert!(!cierny_je_setric(&pokus, &z, 600, false));
+        assert!(!cierny_je_setric(&pokus, &z, 600, false, false));
+    }
+
+    /// H101 (nález kontroly 5): televízor zaspal (CEC) pri `vypni=0` – šetrič končí, obraz čierny (rovina zhasne);
+    /// predtým sa obraz menil len pri `vypni=` > 0 a šetrič kreslil do spiaceho televízora navždy. S `vypni=` vypnutý
+    /// ako doteraz (R181).
+    #[test]
+    fn h101_spiaci_televizor_ukonci_setric() {
+        let nikdy = Zhasinanie::pre_tv(None, Some(0)).so_setricom(Some(10));
+        // ako `linux.rs`: televízor zaspal – obraz podľa `obraz_pri_spiacom_tv`, šetrič len ak nespí
+        let spi = |z: &Zhasinanie, necinnost: u64| {
+            let mut r = rozhodni(None, ZAKLADNE_FAZY, &FAZY, necinnost, Ciel::Chladny, z);
+            r.stav = obraz_pri_spiacom_tv(z);
+            (r.stav, cierny_je_setric(&r, z, necinnost, false, true))
+        };
+        assert_eq!(spi(&nikdy, 5000), (StavObrazu::Cierny, false), "šetrič končí, rovina zhasne");
+        assert_eq!(spi(&nikdy, 30), (StavObrazu::Cierny, false), "zhasne hneď, ako R181");
+        // bdelý televízor pri vypni=0: šetrič navždy (strop rozhodne vlastník)
+        let r = rozhodni(None, ZAKLADNE_FAZY, &FAZY, 5000, Ciel::Chladny, &nikdy);
+        assert!(cierny_je_setric(&r, &nikdy, 5000, false, false));
+        // vypni= > 0: vypnutý ako doteraz
+        let z = Zhasinanie::pre_tv(None, None).so_setricom(Some(10));
+        assert_eq!(spi(&z, 30), (StavObrazu::Vypnuty, false));
     }
 
     #[test]
