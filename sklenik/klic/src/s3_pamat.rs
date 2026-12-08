@@ -141,10 +141,13 @@ struct Vnutro {
     karta_citana: bool,
     /// odtlačky obsahu strán na karte (kľúč, obsah) – zapisuje sa len pri zmene
     na_karte: Vec<(String, u64)>,
+    /// Moje zoznamy (len RAM)
+    zoznamy: PamatZoznamov,
 }
 
 /// **H99:** pamäť strán knižnice – spoločná pre vlákno S3 (zapisuje po odpovedi servera, číta kartu) a reláciu
-/// (číta pri otvorení Filmov či Seriálov **bez čakania na vlákno**). Len RAM procesu `klic --tv`.
+/// (číta pri otvorení Filmov či Seriálov **bez čakania na vlákno**). Len RAM procesu `klic --tv`. Aj Moje zoznamy
+/// relácie ([`PamatKniznicS3::zoznamy`]) – ďalšie otvorenie S3 ich ukáže hneď.
 #[derive(Clone, Default)]
 pub struct PamatKniznicS3(std::sync::Arc<std::sync::Mutex<Vnutro>>);
 
@@ -194,12 +197,37 @@ impl PamatKniznicS3 {
         zmena
     }
 
-    /// Zabudne všetko v RAM (odhlásenie, iný server); karta sa potom už nečíta (zmaže ju [`zmaz_z_karty`]).
+    /// Zabudne všetko v RAM (odhlásenie, iný server) aj Moje zoznamy; karta sa potom už nečíta (zmaže ju
+    /// [`zmaz_z_karty`]).
     pub fn zabudni(&self) {
         let mut v = self.vnutro();
         v.strany.clear();
         v.na_karte.clear();
         v.karta_citana = true;
+        v.zoznamy = PamatZoznamov::default();
+    }
+
+    /// Moje zoznamy, kým platia ([`PLATNOST`]) – kópia a vek.
+    pub fn zoznamy(&self) -> Option<(Duration, Vec<orchidea_tv::s3::ZoznamTitulov>)> {
+        self.vnutro().zoznamy.zoznamy().map(|(vek, z)| (vek, z.to_vec()))
+    }
+
+    pub fn uloz_zoznamy(&self, z: Vec<orchidea_tv::s3::ZoznamTitulov>) {
+        self.vnutro().zoznamy.uloz_zoznamy(z);
+    }
+
+    /// Zabudne Moje zoznamy (chyba služby – ďalšie otvorenie sa pýta znova).
+    pub fn zabudni_zoznamy(&self) {
+        self.vnutro().zoznamy.zabudni_zoznamy();
+    }
+
+    /// Tituly zoznamu `id`, kým platia – kópia a vek.
+    pub fn tituly(&self, id: &str) -> Option<(Duration, lyra_s3::StranaPoloziek)> {
+        self.vnutro().zoznamy.tituly(id).map(|(vek, s)| (vek, s.clone()))
+    }
+
+    pub fn uloz_tituly(&self, id: &str, s: lyra_s3::StranaPoloziek) {
+        self.vnutro().zoznamy.uloz_tituly(id, s);
     }
 
     /// Karta → RAM, raz za beh procesu (predohrev, prvý stav alebo prvá strana knižnice): strany, ktoré RAM ešte
@@ -308,43 +336,43 @@ pub fn rovnaky_obsah(a: &lyra_s3::StranaPoloziek, b: &lyra_s3::StranaPoloziek) -
 
 // -------------------------------------------------------------------------------------------- Moje zoznamy
 
-/// **H99:** Moje zoznamy v pamäti relácie – zoznamy (karty obrazovky) a tituly zoznamov (strana knižnice) s časom;
-/// platia [`PLATNOST`] – dovtedy náhľad ani OK nič nesťahuje. Len RAM (na kartu nie – mená zoznamov by boli osobné
-/// údaje navyše a čítanie zo služby je lacné).
+/// **H99:** Moje zoznamy v pamäti procesu (časť [`PamatKniznicS3`]) – zoznamy (karty obrazovky) a tituly zoznamov
+/// (strana knižnice) s časom; platia [`PLATNOST`] – dovtedy náhľad ani OK nič nesťahuje. Len RAM (na kartu nie –
+/// čítanie zo služby je lacné a vlákno ich má tiež 15 min).
 #[derive(Default)]
-pub struct PamatZoznamov {
+struct PamatZoznamov {
     zoznamy: Option<(Instant, Vec<orchidea_tv::s3::ZoznamTitulov>)>,
     /// id zoznamu → (kedy, strana titulov)
     tituly: Vec<(String, Instant, lyra_s3::StranaPoloziek)>,
 }
 
-/// Ako dlho platia Moje zoznamy v pamäti relácie (rovnako ako tituly zoznamu vo vlákne – 15 min).
+/// Ako dlho platia Moje zoznamy v pamäti (rovnako ako tituly zoznamu vo vlákne – 15 min).
 pub const PLATNOST: Duration = Duration::from_secs(15 * 60);
-/// Najviac zoznamov s titulmi v pamäti relácie.
+/// Najviac zoznamov s titulmi v pamäti.
 const NAJVIAC_TITULOV: usize = 8;
 
 impl PamatZoznamov {
     /// Platné zoznamy a ich vek.
-    pub fn zoznamy(&self) -> Option<(Duration, &[orchidea_tv::s3::ZoznamTitulov])> {
+    fn zoznamy(&self) -> Option<(Duration, &[orchidea_tv::s3::ZoznamTitulov])> {
         let (od, z) = self.zoznamy.as_ref()?;
         (od.elapsed() < PLATNOST).then(|| (od.elapsed(), z.as_slice()))
     }
 
-    pub fn uloz_zoznamy(&mut self, z: Vec<orchidea_tv::s3::ZoznamTitulov>) {
+    fn uloz_zoznamy(&mut self, z: Vec<orchidea_tv::s3::ZoznamTitulov>) {
         self.zoznamy = Some((Instant::now(), z));
     }
 
     /// Zabudne zoznamy (chyba služby – ďalšie otvorenie sa pýta znova).
-    pub fn zabudni_zoznamy(&mut self) {
+    fn zabudni_zoznamy(&mut self) {
         self.zoznamy = None;
     }
 
     /// Platné tituly zoznamu `id` a ich vek.
-    pub fn tituly(&self, id: &str) -> Option<(Duration, &lyra_s3::StranaPoloziek)> {
+    fn tituly(&self, id: &str) -> Option<(Duration, &lyra_s3::StranaPoloziek)> {
         self.tituly.iter().find(|t| t.0 == id && t.1.elapsed() < PLATNOST).map(|t| (t.1.elapsed(), &t.2))
     }
 
-    pub fn uloz_tituly(&mut self, id: &str, s: lyra_s3::StranaPoloziek) {
+    fn uloz_tituly(&mut self, id: &str, s: lyra_s3::StranaPoloziek) {
         self.tituly.retain(|t| t.0 != id);
         self.tituly.push((id.to_string(), Instant::now(), s));
         while self.tituly.len() > NAJVIAC_TITULOV {

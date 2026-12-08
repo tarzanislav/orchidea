@@ -5046,8 +5046,6 @@ pub struct RelaciaS3 {
     /// H99: plagáty knižnice z pamäte, kým čaká na overenie (len vtedy – po ňom preč) – obnovená knižnica ich
     /// dostane hneď
     plagaty_overenia: Vec<(String, orchidea_tv::s3::Plagat)>,
-    /// **H99:** Moje zoznamy a tituly zoznamov v pamäti relácie (náhľad ani OK nič nesťahujú, kým platia)
-    zoznamy: crate::s3_pamat::PamatZoznamov,
 }
 
 /// H71: časť obdĺžnika na obrazovke 1920 × 1080 (body návrhu); celá mimo → `None`.
@@ -5155,7 +5153,6 @@ impl RelaciaS3 {
                 nahrada_kurzora: None,
                 cakajuca_nahrada: None,
                 plagaty_overenia: Vec::new(),
-                zoznamy: Default::default(),
                 stupnica,
                 mierka,
             },
@@ -5898,10 +5895,9 @@ impl RelaciaS3 {
                 k.zabudni_ziadosti();
                 if let Some(f) = k.potrebna_strana() {
                     if let Some(z) = k.zoznam().map(str::to_string) {
-                        // H99: tituly zoznamu z pamäte relácie (kým platia) – bez príkazu vláknu
-                        match self.zoznamy.tituly(&z).filter(|_| f.kurzor.is_none()) {
+                        // H99: tituly zoznamu z pamäte (kým platia) – bez príkazu vláknu
+                        match self.pamat_kniznic.tituly(&z).filter(|_| f.kurzor.is_none()) {
                             Some((vek, strana)) => {
-                                let strana = strana.clone();
                                 v.zaznam.push(format!(
                                     "S3: Moje zoznamy – tituly z pamäte (vek {} s)",
                                     vek.as_secs()
@@ -6277,8 +6273,8 @@ impl RelaciaS3 {
                     let z = orchidea_tv::s3::ZoznamyS3::nova(self.stupnica);
                     self.otvor(ObrazovkaS3::Zoznamy(Box::new(z)), v);
                 }
-                // H99: zoznamy z pamäte relácie, kým platia (náhľad ani OK nesťahujú znova)
-                let ulozene = self.zoznamy.zoznamy().map(|(vek, z)| (vek, z.to_vec()));
+                // H99: zoznamy z pamäte (aj z minulého otvorenia S3), kým platia – náhľad ani OK nesťahujú znova
+                let ulozene = self.pamat_kniznic.zoznamy();
                 match (ulozene, &mut self.obrazovka) {
                     (Some((vek, z)), ObrazovkaS3::Zoznamy(o)) => {
                         v.zaznam.push(format!("S3: Moje zoznamy z pamäte (vek {} s)", vek.as_secs()));
@@ -6478,7 +6474,7 @@ impl RelaciaS3 {
                 self.ziadosti(&mut v, false);
             }
             SpravaS3::Kniznica(u) => {
-                // H99: overenie strany z pamäte, tituly zoznamu do pamäte relácie, nový kurzor
+                // H99: overenie strany z pamäte, nový kurzor
                 if let Some(u) = self.kniznica_z_vlakna(u, &mut v)
                     && let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
                 {
@@ -6488,11 +6484,11 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::TitulyZoznamu { zoznam, udalost } => {
-                // H99: prvá strana titulov do pamäte relácie; knižnici len toho istého zoznamu
+                // H99: prvá strana titulov do pamäte; knižnici len toho istého zoznamu
                 if let orchidea_tv::s3::UdalostKniznice::Strana(f, s) = &udalost
                     && f.kurzor.is_none()
                 {
-                    self.zoznamy.uloz_tituly(&zoznam, (**s).clone());
+                    self.pamat_kniznic.uloz_tituly(&zoznam, (**s).clone());
                 }
                 if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
                     && kn.zoznam() == Some(zoznam.as_str())
@@ -6503,10 +6499,12 @@ impl RelaciaS3 {
                 }
             }
             SpravaS3::Zoznamy(u) => {
-                // H99: zoznamy do pamäte relácie (chyba – ďalšie otvorenie sa pýta znova)
+                // H99: zoznamy do pamäte (chyba – ďalšie otvorenie sa pýta znova)
                 match &u {
-                    orchidea_tv::s3::UdalostZoznamov::Zoznamy(z) => self.zoznamy.uloz_zoznamy(z.clone()),
-                    orchidea_tv::s3::UdalostZoznamov::Chyba => self.zoznamy.zabudni_zoznamy(),
+                    orchidea_tv::s3::UdalostZoznamov::Zoznamy(z) => {
+                        self.pamat_kniznic.uloz_zoznamy(z.clone())
+                    }
+                    orchidea_tv::s3::UdalostZoznamov::Chyba => self.pamat_kniznic.zabudni_zoznamy(),
                     _ => {}
                 }
                 if let ObrazovkaS3::Zoznamy(z) = &mut self.obrazovka {
@@ -12017,7 +12015,8 @@ mod skusky {
         )
         .unwrap();
         let vl = (tx, srx);
-        let mut r = relacia_h99(&PamatDomovaS3::default());
+        let pamat = PamatDomovaS3::default();
+        let mut r = relacia_h99(&pamat);
 
         // (1) prvý náhľad: zoznamy zo služby (jedna požiadavka)
         let v = otvor_h99(&mut r, P::MojeZoznamy);
@@ -12033,7 +12032,15 @@ mod skusky {
             ObrazovkaS3::Zoznamy(z) => assert_eq!(z.zoznamy().map(<[_]>::len), Some(4)),
             _ => panic!("Moje zoznamy nie sú na obrazovke"),
         }
-        // (3) nová relácia (ďalšie otvorenie S3): príkaz ide, vlákno odpovie z pamäte – služba nič
+        // (3) ďalšie otvorenie S3 (nová relácia, tá istá pamäť procesu): zoznamy hneď, bez príkazu
+        let mut r3 = relacia_h99(&pamat);
+        let v = otvor_h99(&mut r3, P::MojeZoznamy);
+        assert!(v.prikazy.is_empty(), "{:?}", v.prikazy);
+        match &r3.obrazovka {
+            ObrazovkaS3::Zoznamy(z) => assert_eq!(z.zoznamy().map(<[_]>::len), Some(4)),
+            _ => panic!("Moje zoznamy nie sú na obrazovke"),
+        }
+        // relácia bez pamäte procesu (skúška vlákna): príkaz ide, vlákno odpovie z pamäte – služba nič
         let mut r2 = relacia_h99(&PamatDomovaS3::default());
         let v = otvor_h99(&mut r2, P::MojeZoznamy);
         let (_, z, _) = h99_hostitel(&mut r2, v, &vl);
