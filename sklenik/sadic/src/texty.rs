@@ -1391,6 +1391,22 @@ mod skusky {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Trojice údajov karty Setup (sekcie a polia v nastavenie_krabicky.rs) majú všetky tri jazyky neprázdne.
+    #[test]
+    fn trojice_karty_setup_su_uplne() {
+        use crate::nastavenie_krabicky::{POLIA, SEKCIE};
+        for s in &SEKCIE {
+            for t in s.nazov.iter().chain(&s.popis) {
+                assert!(!t.trim().is_empty(), "sekcia {}: prázdny text", s.id);
+            }
+        }
+        for p in &POLIA {
+            for t in p.nazov.iter().chain(&p.napoveda) {
+                assert!(!t.trim().is_empty(), "pole {}: prázdny text", p.id);
+            }
+        }
+    }
+
     #[test]
     fn trojica_textov_setup() {
         let t = ["cs", "sk", "en"];
