@@ -3270,41 +3270,44 @@ fn vykonaj(v: &Vnutro, p: Praca, stahovac: &mut Option<Box<dyn Stahovac>>) {
     let mut ulohy = vec![u];
     ulohy.extend(dalsie);
     // **H78:** pod zámkom karty len čítanie bajtov; dekódovanie a doručenie po jednom mimo zámku – prvý (viditeľný)
-    // plagát nečaká na dekódovanie celej dávky. Mimo tepla zvyšok dávky môžu dekódovať aj ostatné voľné vlákna.
-    let (z_karty, zo_siete) = citaj_z_karty(v, ulohy);
+    // plagát nečaká na dekódovanie celej dávky. Mimo tepla zvyšok dávky môžu dekódovať aj ostatné voľné vlákna;
+    // v teple (H72) a pri jednom vlákne dekóduje toto vlákno po jednom v poradí obrazovky.
+    let rozdelit = !v.stav().cpu_po_jednom && v.vlakien > 1;
+    // daj ďalšiemu voľnému vláknu (úloha prejde na to vlákno – panika ju uvoľní tam)
+    let daj_inym = |x: ZKarty| {
+        dobehnuta(&x.u.pamat);
+        v.stav().z_karty.push_back(x);
+        v.zmena.notify_one();
+    };
+    // držaný oddiel (bez zámku): každý plagát hneď po prečítaní – prvý dekóduje toto vlákno, ďalšie (mimo tepla)
+    // ostatné vlákna, kým toto číta ďalej
+    let mut prvy_hned = true;
+    let (z_karty, zo_siete) = citaj_z_karty(v, ulohy, &mut |x| {
+        if rozdelit && !std::mem::replace(&mut prvy_hned, false) {
+            daj_inym(x);
+        } else {
+            prvy_hned = false;
+            dekoduj_z_karty(v, x, stahovac);
+        }
+    });
+    // pod zámkom prečítaná dávka: zvyšok ostatným, prvý toto vlákno
     let mut z_karty = z_karty.into_iter();
     let prvy = z_karty.next();
-    let zvysok: Vec<ZKarty> = z_karty.collect();
-    if !zvysok.is_empty() {
-        let mut s = v.stav();
-        if s.cpu_po_jednom || v.vlakien == 1 {
-            // v teple (H72) dekódovanie po jednom v tomto vlákne – ako doteraz, len mimo zámku karty
-            drop(s);
-            if let Some(x) = prvy {
-                dekoduj_z_karty(v, x, stahovac);
-            }
-            for x in zvysok {
-                dekoduj_z_karty(v, x, stahovac);
-            }
-        } else {
-            for x in &zvysok {
-                dobehnuta(&x.u.pamat);
-            }
-            s.z_karty.extend(zvysok);
-            v.zmena.notify_all();
-            drop(s);
-            if let Some(x) = prvy {
-                dekoduj_z_karty(v, x, stahovac);
-            }
-            // pomoc s ďalšími plagátmi z karty (aj iných dávok), kým nejaké čakajú
-            loop {
-                let Some(x) = v.stav().z_karty.pop_front() else { break };
-                rozbehnuta(&x.u);
-                dekoduj_z_karty(v, x, stahovac);
-            }
+    if rozdelit {
+        z_karty.for_each(&daj_inym);
+        if let Some(x) = prvy {
+            dekoduj_z_karty(v, x, stahovac);
         }
-    } else if let Some(x) = prvy {
-        dekoduj_z_karty(v, x, stahovac);
+        // pomoc s ďalšími plagátmi z karty (aj iných dávok), kým nejaké čakajú
+        loop {
+            let Some(x) = v.stav().z_karty.pop_front() else { break };
+            rozbehnuta(&x.u);
+            dekoduj_z_karty(v, x, stahovac);
+        }
+    } else {
+        for x in prvy.into_iter().chain(z_karty) {
+            dekoduj_z_karty(v, x, stahovac);
+        }
     }
     for u in zo_siete {
         stiahni_a_hotovo(v, u, stahovac);
@@ -4502,8 +4505,9 @@ fn obnov_pouzitie(v: &Vnutro, priecinok: &Path) {
 /// ktoré na karte nie sú alebo sa nedali prečítať (sieť). Predtým sa pod zámkom aj dekódovalo (02 [H] 13–20 ms na
 /// plagát) a prvý plagát čakal na celú dávku. Súbory, ktoré sa predtým nedali dekódovať, sa tu zmažú. Viditeľná
 /// dávka pri obrazovke oddiel podrží ([`DrzanaKarta`]) – ďalšie dávky čítajú bez zámku a bez pripájania
-/// ([`citaj_z_drzanej`]).
-fn citaj_z_karty(v: &Vnutro, ulohy: Vec<Uloha>) -> (Vec<ZKarty>, Vec<Uloha>) {
+/// ([`citaj_z_drzanej`]) a každý prečítaný plagát odovzdajú hneď (`hotovy` – dekódovanie a doručenie, kým sa číta
+/// ďalší); vrátia potom len to, čo sa prečítalo pod zámkom (po chybe držania).
+fn citaj_z_karty(v: &Vnutro, ulohy: Vec<Uloha>, hotovy: &mut dyn FnMut(ZKarty)) -> (Vec<ZKarty>, Vec<Uloha>) {
     if v.karta.is_none() {
         return (Vec::new(), ulohy);
     }
@@ -4525,7 +4529,7 @@ fn citaj_z_karty(v: &Vnutro, ulohy: Vec<Uloha>) -> (Vec<ZKarty>, Vec<Uloha>) {
     }
     let davka = Arc::new(DavkaKarty { od: Instant::now(), prvy: std::sync::atomic::AtomicBool::new(false) });
     if let (Some(d), Some(mena)) = (drzana, mena.as_ref()) {
-        return citaj_z_drzanej(v, d, ulohy, mena.clone(), davka);
+        return citaj_z_drzanej(v, d, ulohy, mena.clone(), davka, hotovy);
     }
     let viditelna = ulohy.iter().any(|u| !u.predcitanie);
     let t = Instant::now();
@@ -4619,10 +4623,10 @@ fn citaj_z_drzanej(
     ulohy: Vec<Uloha>,
     mena: Vec<Option<(String, bool)>>,
     davka: Arc<DavkaKarty>,
+    hotovy: &mut dyn FnMut(ZKarty),
 ) -> (Vec<ZKarty>, Vec<Uloha>) {
     let mut casy = Vec::new();
     let mut chybne = Vec::new();
-    let mut precitane = Vec::new();
     let mut zo_siete = Vec::new();
     let mut znova = Vec::new();
     for (u, m) in ulohy.into_iter().zip(mena) {
@@ -4638,7 +4642,8 @@ fn citaj_z_drzanej(
         match fs::read(cesta(v, &d.koren, &m)) {
             Ok(data) if !data.is_empty() => {
                 casy.push(t.elapsed());
-                precitane.push(ZKarty { u, meno: m, ina, data, davka: Arc::clone(&davka) });
+                // bez zámku – hneď ďalej (dekódovanie a doručenie, kým sa číta ďalší)
+                hotovy(ZKarty { u, meno: m, ina, data, davka: Arc::clone(&davka) });
             }
             // zmazaný (údržba, limit) alebo prázdny – zmaže sa pod zámkom pri ďalšom otvorení karty
             Ok(_) => {
@@ -4670,12 +4675,12 @@ fn citaj_z_drzanej(
         }
     }
     drop(d);
-    if !znova.is_empty() {
-        // H78: chyba karty počas držania – ako doteraz (nové pripojenie pod zámkom; vytiahnutá karta → len RAM)
-        let (p, z) = citaj_z_karty(v, znova);
-        precitane.extend(p);
-        zo_siete.extend(z);
+    if znova.is_empty() {
+        return (Vec::new(), zo_siete);
     }
+    // H78: chyba karty počas držania – ako doteraz (nové pripojenie pod zámkom; vytiahnutá karta → len RAM)
+    let (precitane, z) = citaj_z_karty(v, znova, hotovy);
+    zo_siete.extend(z);
     (precitane, zo_siete)
 }
 
@@ -8641,7 +8646,8 @@ mod skusky {
             x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (x >> 24) as u8
         };
-        let ziadosti: Vec<Ziadost> = (0..16).map(|i| Ziadost { sirka: 240, ..z(i) }).collect();
+        // 16 pod zámkom (prvá dávka obrazovky) a 16 cez držaný oddiel (ďalšia strana)
+        let ziadosti: Vec<Ziadost> = (0..32).map(|i| Ziadost { sirka: 240, ..z(i) }).collect();
         let mut bajtov = 0;
         for zi in &ziadosti {
             let v: Vec<u8> = (0..240 * 360)
@@ -8657,7 +8663,7 @@ mod skusky {
             fs::write(dir.join(odtlacok(&zi.pamat())), b).unwrap();
         }
         // pred H78: čítanie a dekódovanie celej dávky, až potom prvé doručenie
-        let mena: Vec<PathBuf> = ziadosti.iter().map(|zi| dir.join(odtlacok(&zi.pamat()))).collect();
+        let mena: Vec<PathBuf> = ziadosti[..16].iter().map(|zi| dir.join(odtlacok(&zi.pamat()))).collect();
         let stary: f64 = orchidea_jadro::paralel::v_jednom_vlakne(|| {
             (0..5)
                 .map(|_| {
@@ -8669,28 +8675,32 @@ mod skusky {
                 })
                 .fold(f64::MAX, f64::min)
         });
-        let mut prvy = f64::MAX;
-        let mut posledny = f64::MAX;
+        // (prvý, posledný) – pod zámkom, cez držaný oddiel
+        let mut casy = [(f64::MAX, f64::MAX); 2];
         for _ in 0..5 {
             let s = server(0, 0);
             let (pl, _r) = sluzba_h78(&s, 1, karta_skusky(&dir));
             // zoznam súborov karty už načítaný (ako pri obrazovke po prvej dávke)
             pl.v.stav().karta.index = Some(citaj_index(&dir, false));
-            let (d, rx) = kanal();
-            let t = Instant::now();
-            pl.nastav("a", d, ziadosti.clone());
-            rx.recv_timeout(Duration::from_secs(30)).unwrap();
-            prvy = prvy.min(t.elapsed().as_secs_f64() * 1000.0);
-            for _ in 1..16 {
+            for (i, c) in casy.iter_mut().enumerate() {
+                let (d, rx) = kanal();
+                let t = Instant::now();
+                pl.nastav("a", d, ziadosti[i * 16..(i + 1) * 16].to_vec());
                 rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                c.0 = c.0.min(t.elapsed().as_secs_f64() * 1000.0);
+                for _ in 1..16 {
+                    rx.recv_timeout(Duration::from_secs(30)).unwrap();
+                }
+                c.1 = c.1.min(t.elapsed().as_secs_f64() * 1000.0);
             }
-            posledny = posledny.min(t.elapsed().as_secs_f64() * 1000.0);
             pl.skonci();
         }
+        let [(p1, k1), (p2, k2)] = casy;
         println!(
-            "H78 meranie: 16 plagátov 240 × 360 z karty ({} kB priemer): prvý doručený {prvy:.1} ms, posledný \
-             {posledny:.1} ms; pred H78 prvý až po celej dávke ≈ {stary:.1} ms",
-            bajtov / 16 / 1024
+            "H78 meranie: 16 plagátov 240 × 360 z karty ({} kB priemer): pod zámkom prvý doručený {p1:.1} ms, \
+             posledný {k1:.1} ms; cez držaný oddiel prvý {p2:.1} ms, posledný {k2:.1} ms; pred H78 prvý až po celej \
+             dávke ≈ {stary:.1} ms",
+            bajtov / 32 / 1024
         );
         let _ = fs::remove_dir_all(&dir);
     }
