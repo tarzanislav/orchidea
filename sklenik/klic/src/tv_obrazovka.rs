@@ -74,10 +74,16 @@
 //!
 //! - **Šetrič – rodinný album** (H89, 8. 12. 2026 – nápad vlastníka 7. 12.; obrazovka C `orchidea_tv::album`,
 //!   služba `setric_album.rs`): voľba v Nastaveniach (`PrikazSystemu::Setric` – slot `nastavenia` Domova,
-//!   `/api/nastavenia`, `API-TOKENY.TXT`, Zapisovač). Domov povie správcovi systému `SETRIC_ALBUM <min>` – ten potom
-//!   pošle `OBRAZ cierny` po „Zapnúť po“ (`chlad::Zhasinanie::s_albumom`) a Domov namiesto čierneho obrazu ukáže
+//!   `/api/nastavenia`, `API-TOKENY.TXT`, Zapisovač). Domov povie správcovi systému `SETRIC <min>` (H94) – ten potom
+//!   pošle `OBRAZ cierny` po „Zapnúť po“ (`chlad::Zhasinanie::so_setricom`) a Domov namiesto čierneho obrazu ukáže
 //!   fotky z karty (`ORCHIDEA/ALBUM/`); fotka každých N s, hodiny raz za minútu, snímky len počas prelínania, inak
-//!   slučka spí. Ľubovoľný kláves šetrič ukončí a nevykoná sa (H70); bez fotiek čierny obraz ako doteraz.
+//!   slučka spí. Ľubovoľný kláves šetrič ukončí a nevykoná sa (H70); bez fotiek šetrič Nočná orchidea (H94).
+//!
+//! - **Šetrič – Nočná orchidea** (H94, 8. 12. 2026; obrazovka C `kreslenie::setric`): predvolený druh šetriča. Domov
+//!   povie správcovi `SETRIC <min>` ([`setric_po_min`] – „Zapnúť po“, inak `zhasni=` zo `SKLENIK.TXT`, inak 10 min);
+//!   po `OBRAZ cierny` nad Domovom ukáže Nočnú orchideu, prekreslí ju raz za minútu (hodiny a posun proti vypáleniu
+//!   OLED), inak slučka spí. Kláves šetrič ukončí a nevykoná sa (H70). Obraz sa vypne najskôr 30 min po začiatku
+//!   šetriča – to isté pravidlo ako pri albume (`chlad::SETRIC_NAJMENEJ_S`).
 //!
 //! Riadky na štandardnom výstupe idú do záznamu (`TV …`, a pri filme `FILM …` ako pri skúške prehrávania).
 
@@ -90,7 +96,8 @@ use crate::sys;
 use orchidea_lokalizacia::{KalendarMien, TabulkyMien};
 use orchidea_tv::kreslenie::{self, Vzhlad};
 use orchidea_tv::nastavenia::{
-    NastaveniaSystemu, OstrostRozhrania, PrikazSystemu, UdajeSystemu, UdalostSystemu,
+    DruhSetrica, NastaveniaSetrica, NastaveniaSystemu, OstrostRozhrania, PrikazSystemu, UdajeSystemu,
+    UdalostSystemu,
 };
 use orchidea_tv::udalosti::{Cas, Datum, DruhZdroja, Meniny, Pocasie};
 use orchidea_tv::{Akcia, Domov, Kluc, PocasieDomova, UdajeDomova, Udalost};
@@ -712,6 +719,12 @@ enum KrokObrazu {
     Nic,
 }
 
+/// **H89, H94:** stav obrazu pre slučky – počas šetriča (album, Nočná orchidea) „čierny“, hoci rovina svieti so
+/// šetričom: kláves len prebudí a nevykoná sa (H70), Domov sa pod šetričom nekreslí.
+fn obraz_slucky(setric: bool, stav: StavObrazu) -> StavObrazu {
+    if setric { StavObrazu::Cierny } else { stav }
+}
+
 /// H70: krok pre vstup `x` pri stave roviny `obraz` ([`KrokObrazu`]). Stav drží obrazovka (nie slučka) – predtým
 /// mal Domov vlastnú premennú a po odchode z IPTV či Doplnkov klávesom pri zhasnutom obraze si myslel, že svieti:
 /// `OBRAZ zapnuty` od správcu systému potom ignoroval a obraz ostal čierny.
@@ -1138,26 +1151,34 @@ impl Obrazovka {
         }
     }
 
-    /// H70: stav roviny obrazu ([`Obrazovka::stav`]); H89: počas šetriča album „čierny“ (rovina svieti so šetričom).
+    /// H70: stav roviny obrazu ([`Obrazovka::stav`]); H89, H94: počas šetriča (album, Nočná orchidea) „čierny“
+    /// (rovina svieti so šetričom – [`obraz_slucky`]).
     fn obraz(&self) -> StavObrazu {
-        if self.setric { StavObrazu::Cierny } else { self.stav_obrazu }
+        obraz_slucky(self.setric, self.stav_obrazu)
     }
 
-    /// H70: krok pre vstup `x` podľa stavu tejto obrazovky ([`krok_obrazu`]); H89: počas šetriča album ako pri
+    /// H70: krok pre vstup `x` podľa stavu tejto obrazovky ([`krok_obrazu`]); H89, H94: počas šetriča ako pri
     /// čiernom obraze – kláves len prebudí, `OBRAZ zapnuty` prebudí, `OBRAZ vypnuty` vypne.
     fn krok_obrazu(&self, x: &Result<Vstup, impl Sized>) -> KrokObrazu {
         x.as_ref().map_or(KrokObrazu::Spracuj, |x| krok_obrazu(self.obraz(), x))
     }
 
-    /// **H89:** obraz šetriča album do buffra (iné kreslenie počas šetriča do buffra nejde – [`Obrazovka::setric`]).
+    /// **H89:** obraz šetriča (album, H94 aj Nočná orchidea) do buffra (iné kreslenie počas šetriča do buffra nejde –
+    /// [`Obrazovka::setric`]). H94: rovina bola vypnutá alebo čierna (napr. televízor sa zobudil z pohotovosti
+    /// a správca systému poslal `OBRAZ cierny` po `vypnuty`) – po prvom obraze šetriča sa zapne, inak by ho nebolo
+    /// vidieť.
     fn prenes_setric(&mut self, k: &orchidea_vzhlad::kreslic::Kreslic) {
         let s = std::mem::replace(&mut self.setric, false);
         self.meno = "Šetrič";
         self.prenes(k);
         self.setric = s;
+        if self.stav_obrazu != StavObrazu::Zapnuty && self.stav(StavObrazu::Zapnuty) {
+            println!("TV obraz: zapnutý pre šetrič");
+        }
     }
 
-    /// **H89:** šetrič album skončil – v buffri nie je Domov (ďalšie kreslenie Domova celé alebo z pamäte).
+    /// **H89:** šetrič (album, H94 aj Nočná orchidea) skončil – v buffri nie je Domov (ďalšie kreslenie Domova celé
+    /// alebo z pamäte).
     fn koniec_setrica(&mut self) {
         self.setric = false;
         self.domov_na_obrazovke = false;
@@ -4292,7 +4313,7 @@ fn relacia_doplnkov(
 // ---------------------------------------------------------------------------------------------------------------
 
 /// **H89:** bežiaci šetrič – rodinný album nad Domovom. Začne pri `OBRAZ cierny` (správca systému po „Zapnúť po“ –
-/// `SETRIC_ALBUM`), fotky dáva vlákno albumu ([`crate::setric_album::SluzbaAlbumu`]); slučka sa budí len na ďalšiu
+/// `SETRIC`), fotky dáva vlákno albumu ([`crate::setric_album::SluzbaAlbumu`]); slučka sa budí len na ďalšiu
 /// fotku (interval), na hodiny raz za minútu a počas prelínania na snímky – inak spí (chladný systém).
 struct AlbumDomova {
     setric: orchidea_tv::album::SetricAlbum,
@@ -4374,7 +4395,7 @@ impl AlbumDomova {
 /// H89: vlákno albumu (pri prvom šetriči) – karta tohto procesu, teplota a cieľ strážcu; fotky idú do kanála slučky.
 fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::SluzbaAlbumu> {
     let Some(karta) = pd::karta() else {
-        println!("TV šetrič: album – karta nedostupná – čierny obraz");
+        println!("TV šetrič: album – karta nedostupná – Nočná orchidea");
         return None;
     };
     let tx = odosli.clone();
@@ -4394,9 +4415,179 @@ fn spusti_album(odosli: &mpsc::Sender<Vstup>) -> Option<crate::setric_album::Slu
     }
 }
 
-/// H89: šetrič album pri zvolenom druhu: `Some(po_min)` – riadok `SETRIC_ALBUM` pre správcu systému.
-fn album_po_min(n: &orchidea_tv::nastavenia::NastaveniaSetrica) -> Option<u16> {
-    (n.druh == orchidea_tv::nastavenia::DruhSetrica::Album).then_some(n.po_min)
+// ---------------------------------------------------------------------------------------------------------------
+// H94 (A, 8. 12. 2026): šetrič „Nočná orchidea“ (obrazovka C `kreslenie::setric`) a spoločné pravidlá šetriča
+// (album aj Nočná orchidea – kedy začne, kedy sa obraz vypne, kláves ho ukončí)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// **H94:** po koľkých minútach nečinnosti začne šetrič Domova – riadok `SETRIC N` pre správcu systému (0 = žiadny
+/// šetrič: `zhasni=` a `vypni=` ako doteraz). Ako sa kombinuje „Zapnúť po“ so `zhasni=` zo `SKLENIK.TXT`:
+/// - **šetrič uložený** (Nastavenia na TV, `/api/nastavenia`, Setup) → jeho „Zapnúť po“ – novšia výslovná voľba
+///   vlastníka má prednosť pred `zhasni=` (album aj Nočná orchidea rovnako; tak už H89 pri albume);
+/// - **nič uložené:** `zhasni=N` → Nočná orchidea po N min (výslovné nastavenie karty má prednosť pred predvoleným);
+///   `zhasni=0` (nikdy nezhasnúť) → žiadny šetrič, obraz nezhasne ako doteraz; bez `zhasni=` → predvolené
+///   [`NastaveniaSetrica::default`] – Nočná orchidea po 10 min (to isté ukazujú Nastavenia na TV).
+///
+/// Obraz sa potom vypne podľa `vypni=`, ale najskôr 30 min po začiatku šetriča
+/// ([`crate::chlad::Zhasinanie::so_setricom`] – jedno pravidlo pre oba druhy); `vypni=0` = nikdy.
+fn setric_po_min(ulozeny: Option<NastaveniaSetrica>, zhasni_min: Option<u32>) -> u16 {
+    match (ulozeny, zhasni_min) {
+        (Some(n), _) => n.po_min,
+        (None, Some(m)) => u16::try_from(m).unwrap_or(u16::MAX),
+        (None, None) => NastaveniaSetrica::default().po_min,
+    }
+}
+
+/// H94: odkiaľ je čas šetriča (do denníka – pri skúške je jasné, prečo začal vtedy).
+fn zdroj_po_min(ulozeny: Option<NastaveniaSetrica>, zhasni_min: Option<u32>) -> &'static str {
+    match (ulozeny, zhasni_min) {
+        (Some(_), _) => "Zapnúť po",
+        (None, Some(_)) => "zhasni= zo SKLENIK.TXT",
+        (None, None) => "predvolené",
+    }
+}
+
+/// **H94:** čo Domov urobí pri `OBRAZ cierny|vypnuty` od správcu systému.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zhasnutie {
+    /// šetrič – rodinný album (H89)
+    Album,
+    /// šetrič „Nočná orchidea“ (H94)
+    NocnaOrchidea,
+    /// čierny alebo vypnutý obraz (bežiaci šetrič končí)
+    Obraz(StavObrazu),
+}
+
+/// **H94:** `OBRAZ cierny` nad Domovom pri šetriči (`po_min` > 0) = šetrič zvoleného druhu; nad S3 a oknom Počasia
+/// čierny obraz (ako H89); bez šetriča (`zhasni=0`, nič uložené) čierny ako doteraz; `OBRAZ vypnuty` = vypnutý.
+fn zhasnutie_domova(s: StavObrazu, druh: DruhSetrica, po_min: u16, nad_domovom: bool) -> Zhasnutie {
+    match (s, druh) {
+        (StavObrazu::Cierny, _) if po_min == 0 || !nad_domovom => Zhasnutie::Obraz(s),
+        (StavObrazu::Cierny, DruhSetrica::Album) => Zhasnutie::Album,
+        (StavObrazu::Cierny, DruhSetrica::NocnaOrchidea) => Zhasnutie::NocnaOrchidea,
+        _ => Zhasnutie::Obraz(s),
+    }
+}
+
+/// **H94:** bežiaci šetrič „Nočná orchidea“ nad Domovom (C `kreslenie::setric`: čierna plocha, tlmený kvet, hodiny,
+/// dátum, meniny). Hodiny aj posun proti vypáleniu OLED (C `kreslenie::posun_setrica` – 9 polôh ±8 bodov, mení sa
+/// **každú minútu**) sa menia raz za minútu: slučka sa budí len na celú minútu ([`do_dalsej_minuty`]) a kreslí len
+/// pri novej minúte – inak spí (chladný systém). Do denníka len počty a časy.
+struct NocnaOrchideaDomova {
+    zaciatok: std::time::Instant,
+    /// minúta (dátum a čas) na obrazovke šetriča; `None` = ešte nenakreslený
+    na_obrazovke: Option<(Datum, Cas)>,
+    prekresleni: u32,
+    spolu: Duration,
+    najdlhsie: Duration,
+}
+
+impl NocnaOrchideaDomova {
+    fn novy() -> NocnaOrchideaDomova {
+        NocnaOrchideaDomova {
+            zaciatok: std::time::Instant::now(),
+            na_obrazovke: None,
+            prekresleni: 0,
+            spolu: Duration::ZERO,
+            najdlhsie: Duration::ZERO,
+        }
+    }
+
+    /// Treba prekresliť – na obrazovke je iná minúta (hodiny a posun proti vypáleniu); v tej istej minúte nič.
+    fn treba_kreslit(&self, datum: Datum, cas: Cas) -> bool {
+        self.na_obrazovke != Some((datum, cas))
+    }
+
+    /// Prvé kreslenie alebo nový deň – dátum a meniny z celých údajov Domova (minúta Domova mení len čas a dátum).
+    fn treba_udaje(&self, datum: Datum) -> bool {
+        self.na_obrazovke.is_none_or(|(d, _)| d != datum)
+    }
+
+    fn nakreslene(&mut self, datum: Datum, cas: Cas, trvanie: Duration) {
+        self.na_obrazovke = Some((datum, cas));
+        self.prekresleni += 1;
+        self.spolu += trvanie;
+        self.najdlhsie = self.najdlhsie.max(trvanie);
+    }
+
+    /// Riadok denníka na konci šetriča (`preco` – kláves, správca systému, vypnutý obraz).
+    fn koniec(&self, preco: &str) -> String {
+        format!(
+            "TV obraz: šetrič – nočná orchidea koniec ({preco}) po {} min, prekreslení {}, kreslenie priemer {} ms, \
+             najdlhšie {} ms",
+            self.zaciatok.elapsed().as_secs() / 60,
+            self.prekresleni,
+            (self.spolu / self.prekresleni.max(1)).as_millis(),
+            self.najdlhsie.as_millis()
+        )
+    }
+}
+
+/// **H94:** krok šetriča Nočná orchidea: pri novej minúte čerstvý čas (pri prvom kreslení a o polnoci aj dátum
+/// a meniny) do modelu Domova a celý šetrič do buffra; v tej istej minúte nič. Vráti čas kreslenia (`None` = nič).
+fn krok_nocnej(
+    n: &mut NocnaOrchideaDomova,
+    o: &mut Obrazovka,
+    d: &mut Domov,
+    v: &Vzhlad,
+    pocasie: &PocasieDomova,
+) -> Option<Duration> {
+    let (datum, cas) = miestny_cas(teraz_unix_ms().div_euclid(1000));
+    if !n.treba_kreslit(datum, cas) {
+        return None;
+    }
+    if n.treba_udaje(datum) {
+        let _ = d.udalost(Udalost::Udaje(Box::new(udaje(pocasie.clone()))));
+    }
+    let _ = d.udalost(Udalost::Minuta(cas, datum));
+    let t = std::time::Instant::now();
+    let k = kreslenie::setric(d, v, o.mierka);
+    o.prenes_setric(&k);
+    let trvanie = t.elapsed();
+    n.nakreslene(datum, cas, trvanie);
+    Some(trvanie)
+}
+
+/// **H94:** šetrič Nočná orchidea začína – rovina ostáva zapnutá so šetričom, pre slučky je obraz „čierny“
+/// ([`obraz_slucky`]); prvý obraz hneď. `preco` – čas šetriča a jeho zdroj, alebo prečo nie album.
+fn zacni_nocnu(
+    o: &mut Obrazovka,
+    d: &mut Domov,
+    v: &Vzhlad,
+    pocasie: &PocasieDomova,
+    preco: &str,
+) -> NocnaOrchideaDomova {
+    let mut n = NocnaOrchideaDomova::novy();
+    o.setric = true;
+    let t = krok_nocnej(&mut n, o, d, v, pocasie);
+    println!(
+        "TV obraz: šetrič – nočná orchidea ({preco}; kreslenie {} ms)",
+        t.unwrap_or_default().as_millis()
+    );
+    n
+}
+
+/// **H89, H94:** bežiaci šetrič (album alebo Nočná orchidea) končí – kláves (nevykoná sa, H70), `OBRAZ zapnuty` alebo
+/// vypnutý obraz; riadok do denníka. V buffri potom nie je Domov (nakreslí sa celý).
+fn skonci_setric(
+    album: &mut Option<AlbumDomova>,
+    nocna: &mut Option<NocnaOrchideaDomova>,
+    sluzba: Option<&crate::setric_album::SluzbaAlbumu>,
+    o: &mut Obrazovka,
+    preco: &str,
+) {
+    if album.take().is_some() {
+        if let Some(s) = sluzba {
+            s.posli(crate::setric_album::PrikazAlbumu::Koniec);
+        }
+        println!("TV obraz: šetrič album skončil ({preco})");
+    }
+    if let Some(n) = nocna.take() {
+        println!("{}", n.koniec(preco));
+    }
+    if o.setric {
+        o.koniec_setrica();
+    }
 }
 
 fn beh(
@@ -4571,17 +4762,24 @@ fn beh(
     // H89: šetrič – rodinný album (vlákno albumu sa spustí pri prvom šetriči); čo vie správca systému
     let mut album: Option<AlbumDomova> = None;
     let mut sluzba_albumu: Option<crate::setric_album::SluzbaAlbumu> = None;
-    let mut ohlaseny_setric: Option<Option<u16>> = None;
+    let mut ohlaseny_setric: Option<u16> = None;
+    // H94: šetrič „Nočná orchidea“ (C `kreslenie::setric`)
+    let mut nocna: Option<NocnaOrchideaDomova> = None;
     loop {
-        // H89: správca systému zhasína podľa šetriča (album po „Zapnúť po“) – riadok pri štarte a pri zmene
-        let po = album_po_min(&nt::setric());
-        if ohlaseny_setric != Some(po) {
-            ohlaseny_setric = Some(po);
-            println!("{RIADOK_SETRIC} {}", po.unwrap_or(0));
+        // H89, H94: správca systému zhasína podľa šetriča (album aj Nočná orchidea po „Zapnúť po“, inak `zhasni=`
+        // alebo predvolené – `setric_po_min`) – riadok pri štarte a pri zmene
+        let setric_po = setric_po_min(nt::setric_ulozeny(), nastavenie.zhasni_min);
+        if ohlaseny_setric != Some(setric_po) {
+            ohlaseny_setric = Some(setric_po);
+            println!("{RIADOK_SETRIC} {setric_po}");
         }
         // H89: šetrič album – ďalšia fotka, snímok prelínania, hodiny
         if let Some(a) = album.as_mut() {
             a.krok(&mut o, &v, sluzba_albumu.as_ref());
+        }
+        // H94: šetrič Nočná orchidea – nová minúta (hodiny a posun proti vypáleniu), inak nič
+        if let Some(n) = nocna.as_mut() {
+            krok_nocnej(n, &mut o, &mut d, &v, &pocasie);
         }
         // hodiny raz za minútu (Domov nemá vlastný časovač – chladný systém); pri zhasnutom obraze nič – po
         // prebudení sa prekreslí celý Domov s čerstvými hodinami
@@ -4617,6 +4815,9 @@ fn beh(
                 t.saturating_duration_since(std::time::Instant::now())
             });
             prijmi_do(vstup, cakaj)
+        } else if nocna.is_some() {
+            // H94: šetrič Nočná orchidea – spánok do ďalšej celej minúty (hodiny a posun proti vypáleniu)
+            prijmi_do(vstup, do_dalsej_minuty(teraz_unix_ms()))
         } else if o.obraz() == StavObrazu::Zapnuty {
             // R440: čakajúce hľadanie S3 (pauza v písaní) skráti spánok
             let mut cakaj = do_dalsej_minuty(teraz_unix_ms());
@@ -4637,16 +4838,16 @@ fn beh(
             KrokObrazu::Spracuj => {}
             KrokObrazu::Nic => continue,
             KrokObrazu::Prebud => {
-                // H89: šetrič album končí – kláves sa nevykoná (H70), Domov sa nakreslí celý
-                if album.take().is_some() {
-                    o.koniec_setrica();
-                    if let Some(s) = sluzba_albumu.as_ref() {
-                        s.posli(crate::setric_album::PrikazAlbumu::Koniec);
-                    }
-                    println!("TV obraz: šetrič album skončil");
-                }
                 let po = std::mem::take(&mut po_vypnuti);
                 let klaves = matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_)));
+                // H89, H94: šetrič (album, Nočná orchidea) končí – kláves sa nevykoná (H70), Domov sa nakreslí celý
+                skonci_setric(
+                    &mut album,
+                    &mut nocna,
+                    sluzba_albumu.as_ref(),
+                    &mut o,
+                    if klaves { "kláves – nevykonal sa" } else { "obraz zapnutý správcom systému" },
+                );
                 minuta = prebud(
                     &mut o,
                     &mut d,
@@ -4661,31 +4862,42 @@ fn beh(
                 continue;
             }
             KrokObrazu::Zhasni(s) => {
-                // H89: šetrič – rodinný album namiesto čierneho obrazu (nad Domovom; nad S3 a oknom Počasia čierny)
+                // H89, H94: šetrič namiesto čierneho obrazu – rodinný album alebo Nočná orchidea (nad Domovom; nad S3
+                // a oknom Počasia čierny); bežiaci šetrič tu nie je (`OBRAZ cierny` pri ňom = `KrokObrazu::Nic`)
                 let n = nt::setric();
-                let chce_album = s == StavObrazu::Cierny
-                    && album.is_none()
-                    && s3.is_none()
-                    && okno.is_none()
-                    && album_po_min(&n).is_some();
-                if chce_album && sluzba_albumu.is_none() {
+                let ulozeny = nt::setric_ulozeny();
+                let mut z = zhasnutie_domova(s, n.druh, setric_po, s3.is_none() && okno.is_none());
+                if z == Zhasnutie::Album && sluzba_albumu.is_none() {
                     sluzba_albumu = spusti_album(odosli);
                 }
-                if chce_album && let Some(sl) = sluzba_albumu.as_ref() {
-                    let (w, h) = o.rozmer_bodov();
-                    sl.posli(crate::setric_album::PrikazAlbumu::Zacni { sirka: w, vyska: h });
-                    album = Some(AlbumDomova::novy(st, n));
-                    o.setric = true;
-                    println!("TV obraz: šetrič – rodinný album ({})", nt::popis_setrica(&n));
-                    continue;
-                }
-                // vypnutý obraz (nečinnosť, televízor zaspal) – šetrič album končí
-                if album.take().is_some() {
-                    o.koniec_setrica();
-                    if let Some(sl) = sluzba_albumu.as_ref() {
-                        sl.posli(crate::setric_album::PrikazAlbumu::Koniec);
+                if z == Zhasnutie::Album {
+                    match sluzba_albumu.as_ref() {
+                        Some(sl) => {
+                            let (w, h) = o.rozmer_bodov();
+                            sl.posli(crate::setric_album::PrikazAlbumu::Zacni { sirka: w, vyska: h });
+                            album = Some(AlbumDomova::novy(st, n));
+                            o.setric = true;
+                            println!("TV obraz: šetrič – rodinný album ({})", nt::popis_setrica(&n));
+                            continue;
+                        }
+                        // bez karty alebo vlákna albumu – Nočná orchidea (C `album`: bez fotky Nočná orchidea)
+                        None => z = Zhasnutie::NocnaOrchidea,
                     }
                 }
+                if z == Zhasnutie::NocnaOrchidea {
+                    let preco = if n.druh == DruhSetrica::Album {
+                        format!("po {setric_po} min nečinnosti, album nedostupný")
+                    } else {
+                        format!(
+                            "po {setric_po} min nečinnosti – {}",
+                            zdroj_po_min(ulozeny, nastavenie.zhasni_min)
+                        )
+                    };
+                    nocna = Some(zacni_nocnu(&mut o, &mut d, &v, &pocasie, &preco));
+                    continue;
+                }
+                // vypnutý obraz (nečinnosť, televízor zaspal) – šetrič končí
+                skonci_setric(&mut album, &mut nocna, sluzba_albumu.as_ref(), &mut o, "vypnutý obraz");
                 if o.stav(s) {
                     println!("TV obraz: {}", if s == StavObrazu::Cierny { "čierny" } else { "vypnutý" });
                 }
@@ -4771,15 +4983,13 @@ fn beh(
             // aj objaviť alebo zmiznúť – nové údaje, potom meno a ikona ako pri dlaždici servera médií)
             // H68: neskorá správa obrazovky API tokenov (obrazovka je už zatvorená) – nič
             Ok(Vstup::Api(_)) => {}
-            // H89: fotka šetriča album; bez fotky na karte doterajší šetrič (čierny obraz); po konci šetriča nič
+            // H89: fotka šetriča album; H94: bez fotky na karte šetrič Nočná orchidea (C `album`: „bez fotky hostiteľ
+            // ukáže šetrič Nočná orchidea“) – ten istý šetrič, čas vypnutia obrazu od jeho začiatku sa nemení
             Ok(Vstup::Album(sprava)) => match (album.as_mut(), sprava) {
                 (Some(a), crate::setric_album::SpravaAlbumu::Fotka(f)) => a.fotka(&mut o, &v, f),
                 (Some(_), crate::setric_album::SpravaAlbumu::Ziadna) => {
                     album = None;
-                    o.koniec_setrica();
-                    if o.stav(StavObrazu::Cierny) {
-                        println!("TV obraz: čierny (album bez fotiek)");
-                    }
+                    nocna = Some(zacni_nocnu(&mut o, &mut d, &v, &pocasie, "album bez fotiek"));
                 }
                 (None, _) => {}
             },
@@ -5644,15 +5854,17 @@ pub struct RiadenieTv {
     po_merani: bool,
     /// H67: Domov už bežal (pri štarte sa stavová obrazovka KLÍČA neukáže, kým Domov nenabehne)
     bezal: bool,
-    /// **H89:** Domov má šetrič rodinný album po toľkých minútach (`SETRIC_ALBUM`) – zhasínanie podľa neho
-    setric_album: Option<u16>,
+    /// **H89, H94:** Domov má šetrič (rodinný album alebo Nočná orchidea) po toľkých minútach (`SETRIC`) –
+    /// zhasínanie podľa neho
+    setric: Option<u16>,
 }
 
 /// H37: riadok Domova „spusti aplikáciu hybridu“ (`HYBRID <kód jazyka Domova>`) – Domov potom sám skončí.
 const RIADOK_HYBRID: &str = "HYBRID";
-/// **H89:** riadok Domova pre správcu systému – šetrič rodinný album po N minútach (`SETRIC_ALBUM N`, 0 = nie):
-/// „čierny“ obraz (`OBRAZ cierny`) je potom album v Domove ([`crate::chlad::Zhasinanie::s_albumom`]).
-const RIADOK_SETRIC: &str = "SETRIC_ALBUM";
+/// **H89, H94:** riadok Domova pre správcu systému – šetrič po N minútach (`SETRIC N`, 0 = žiadny – `zhasni=`
+/// a `vypni=` ako doteraz; [`setric_po_min`]): „čierny“ obraz (`OBRAZ cierny`) je potom šetrič v Domove – rodinný
+/// album alebo Nočná orchidea ([`crate::chlad::Zhasinanie::so_setricom`]).
+const RIADOK_SETRIC: &str = "SETRIC";
 /// H37: argument `klic --tv` po návrate z hybridu – zameranie na dlaždicu aplikácie.
 const ARG_PO_HYBRIDE: &str = "--po-hybride";
 /// H67: argument `klic --tv` po meraní pri nečinnosti – obraz Domova z `/run` hneď (H62), bez zmeny zamerania.
@@ -5671,8 +5883,8 @@ enum RiadokDomova<'a> {
     LenPoistke,
     /// H37: dlaždica aplikácie hybridu – Domov končí, spustiť hybrid (jazyk Domova)
     Hybrid(&'a str),
-    /// H89: šetrič – rodinný album po N minútach nečinnosti (`SETRIC_ALBUM N`; 0 = album nie je zvolený)
-    SetricAlbum(u16),
+    /// H89, H94: šetrič (album alebo Nočná orchidea) po N minútach nečinnosti (`SETRIC N`; 0 = žiadny šetrič)
+    Setric(u16),
     /// ostatné – do záznamu
     Zaznam(&'a str),
 }
@@ -5687,7 +5899,7 @@ fn riadok_domova(r: &str) -> RiadokDomova<'_> {
         t if let Some(n) = t.strip_prefix(RIADOK_SETRIC).and_then(|x| x.strip_prefix(' '))
             && let Ok(n) = n.trim().parse::<u16>() =>
         {
-            RiadokDomova::SetricAlbum(n)
+            RiadokDomova::Setric(n)
         }
         t => match t.strip_prefix(RIADOK_HYBRID).and_then(|j| j.strip_prefix(' ')) {
             Some(j) if !j.trim().is_empty() => RiadokDomova::Hybrid(j.trim()),
@@ -5798,7 +6010,7 @@ impl RiadenieTv {
                                 RiadokDomova::Prehravanie(p) => self.prehrava = p,
                                 RiadokDomova::Zijem | RiadokDomova::LenPoistke => {}
                                 RiadokDomova::Hybrid(j) => self.hybrid = Some((j.to_string(), teraz)),
-                                RiadokDomova::SetricAlbum(n) => self.setric_album = (n > 0).then_some(n),
+                                RiadokDomova::Setric(n) => self.setric = (n > 0).then_some(n),
                                 RiadokDomova::Zaznam(r) => h.push(format!("TV (A8): {r}")),
                             }
                         }
@@ -6028,10 +6240,11 @@ impl RiadenieTv {
         }
     }
 
-    /// **H89:** zhasínanie TV so šetričom Domova: pri rodinnom albume „čierny“ obraz = album po zvolených minútach
-    /// ([`crate::chlad::Zhasinanie::s_albumom`]); bez albumu `zhasni=` a `vypni=` ako doteraz.
+    /// **H89, H94:** zhasínanie TV so šetričom Domova: „čierny“ obraz = šetrič (rodinný album alebo Nočná orchidea)
+    /// po minútach z riadku `SETRIC` ([`crate::chlad::Zhasinanie::so_setricom`] – vypnutý najskôr 30 min po začiatku
+    /// šetriča); bez šetriča (`SETRIC 0`) `zhasni=` a `vypni=` ako doteraz.
     pub fn zhasinanie(&self, z: crate::chlad::Zhasinanie) -> crate::chlad::Zhasinanie {
-        z.s_albumom(self.setric_album)
+        z.so_setricom(self.setric)
     }
 
     /// A8 (4. 12. 2026): Domov poslal `VYPNUT` od posledného volania.
@@ -6747,10 +6960,11 @@ mod skusky {
         assert_eq!(riadok_domova("VYPNUT"), RiadokDomova::Vypnut);
         assert_eq!(riadok_domova("PREHRAVANIE 1\r"), RiadokDomova::Prehravanie(true));
         assert_eq!(riadok_domova("PREHRAVANIE 0"), RiadokDomova::Prehravanie(false));
-        // H89: šetrič album – nejde do záznamu
-        assert_eq!(riadok_domova("SETRIC_ALBUM 10\r"), RiadokDomova::SetricAlbum(10));
-        assert_eq!(riadok_domova("SETRIC_ALBUM 0"), RiadokDomova::SetricAlbum(0));
-        assert_eq!(riadok_domova("SETRIC_ALBUM x"), RiadokDomova::Zaznam("SETRIC_ALBUM x"));
+        // H89, H94: šetrič (album aj Nočná orchidea) – nejde do záznamu
+        assert_eq!(riadok_domova("SETRIC 10\r"), RiadokDomova::Setric(10));
+        assert_eq!(riadok_domova("SETRIC 0"), RiadokDomova::Setric(0));
+        assert_eq!(riadok_domova("SETRIC x"), RiadokDomova::Zaznam("SETRIC x"));
+        assert_eq!(riadok_domova("SETRIC_ALBUM 10"), RiadokDomova::Zaznam("SETRIC_ALBUM 10"));
         assert_eq!(
             riadok_domova("TV počasie: údaje obnovené (3 dni)"),
             RiadokDomova::Zaznam("TV počasie: údaje obnovené (3 dni)")
@@ -7915,6 +8129,218 @@ mod skusky {
                     }
                 }
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // H94: šetrič „Nočná orchidea“ a spoločné pravidlá šetriča
+    // -----------------------------------------------------------------------------------------------------------
+
+    fn nocna(po_min: u16) -> NastaveniaSetrica {
+        NastaveniaSetrica { druh: DruhSetrica::NocnaOrchidea, po_min, ..NastaveniaSetrica::default() }
+    }
+
+    fn album(po_min: u16) -> NastaveniaSetrica {
+        NastaveniaSetrica { druh: DruhSetrica::Album, po_min, ..NastaveniaSetrica::default() }
+    }
+
+    /// Zhasínanie u správcu systému tak, ako ho nastaví riadok Domova `SETRIC N` (cez [`riadok_domova`]).
+    fn zhasinanie_spravcu(
+        ulozeny: Option<NastaveniaSetrica>,
+        zhasni: Option<u32>,
+        vypni: Option<u32>,
+    ) -> crate::chlad::Zhasinanie {
+        let mut r = RiadenieTv::default();
+        let riadok = format!("{RIADOK_SETRIC} {}", setric_po_min(ulozeny, zhasni));
+        match riadok_domova(&riadok) {
+            RiadokDomova::Setric(n) => r.setric = (n > 0).then_some(n),
+            x => panic!("{riadok}: {x:?}"),
+        }
+        r.zhasinanie(crate::chlad::Zhasinanie::pre_tv(zhasni, vypni))
+    }
+
+    /// (uložený šetrič, `zhasni=`, `vypni=`) → (šetrič po s, vypnutý po s, zdroj času)
+    type Pripad =
+        (Option<NastaveniaSetrica>, Option<u32>, Option<u32>, Option<u64>, Option<u64>, &'static str);
+
+    /// H94: ako sa kombinuje „Zapnúť po“ (uložený šetrič) so `zhasni=` a `vypni=` zo `SKLENIK.TXT` – kedy začne
+    /// šetrič („čierny“ u správcu systému) a kedy sa obraz vypne (najskôr 30 min po začiatku šetriča, `vypni=0`
+    /// nikdy); bez šetriča (`zhasni=0`, nič uložené) ako doteraz.
+    #[test]
+    fn h94_setric_po_case_a_zhasni() {
+        assert_eq!(NastaveniaSetrica::default().druh, DruhSetrica::NocnaOrchidea);
+        let pripady: [Pripad; 9] = [
+            // nič uložené, nič v SKLENIK.TXT: predvolené – Nočná orchidea po 10 min, vypnutý po 40 min (predtým
+            // čierny po 3 a vypnutý po 10 min)
+            (None, None, None, Some(600), Some(2400), "predvolené"),
+            // nič uložené, zhasni=5: Nočná orchidea po 5 min (zhasni= má prednosť pred predvoleným)
+            (None, Some(5), None, Some(300), Some(2100), "zhasni= zo SKLENIK.TXT"),
+            (None, Some(5), Some(120), Some(300), Some(7200), "zhasni= zo SKLENIK.TXT"),
+            // nič uložené, zhasni=0 (nikdy): žiadny šetrič, ako doteraz (vypnutý podľa vypni=)
+            (None, Some(0), None, None, Some(600), "zhasni= zo SKLENIK.TXT"),
+            (None, Some(0), Some(0), None, None, "zhasni= zo SKLENIK.TXT"),
+            // uložený šetrič: „Zapnúť po“ má prednosť pred zhasni= (aj pred zhasni=0)
+            (Some(nocna(15)), Some(3), Some(120), Some(900), Some(7200), "Zapnúť po"),
+            (Some(nocna(5)), Some(0), None, Some(300), Some(2100), "Zapnúť po"),
+            (Some(nocna(60)), None, None, Some(3600), Some(5400), "Zapnúť po"),
+            // album rovnako (jedna spoločná funkcia); vypni=0 = nikdy
+            (Some(album(10)), None, Some(0), Some(600), None, "Zapnúť po"),
+        ];
+        for (ulozeny, zhasni, vypni, cierny, vypnuty, zdroj) in pripady {
+            let z = zhasinanie_spravcu(ulozeny, zhasni, vypni);
+            assert_eq!(
+                (z.cierny_po_s, z.vypnuty_po_s),
+                (cierny, vypnuty),
+                "{ulozeny:?} {zhasni:?} {vypni:?}"
+            );
+            assert_eq!(zdroj_po_min(ulozeny, zhasni), zdroj);
+        }
+        assert_eq!(setric_po_min(None, Some(100_000)), u16::MAX, "veľké číslo sa nepreteká");
+    }
+
+    /// H94: zapnutie po čase – správca systému pošle `OBRAZ cierny` po „Zapnúť po“, Domov nad sebou ukáže Nočnú
+    /// orchideu (zvolený album album; nad S3 a oknom Počasia čierny obraz); `OBRAZ vypnuty` po 30 min šetrič ukončí.
+    #[test]
+    fn h94_nocna_orchidea_zapne_po_case() {
+        let z = zhasinanie_spravcu(None, None, None);
+        let po = setric_po_min(None, None);
+        let mut ukazane = Vec::new();
+        let mut setric = false;
+        let mut stav = StavObrazu::Zapnuty;
+        for necinnost_s in (0..3000).step_by(30) {
+            let od_spravcu = Vstup::Obraz(z.stav(necinnost_s));
+            match krok_obrazu(obraz_slucky(setric, stav), &od_spravcu) {
+                KrokObrazu::Nic => {}
+                KrokObrazu::Zhasni(s) => match zhasnutie_domova(s, DruhSetrica::NocnaOrchidea, po, true) {
+                    Zhasnutie::NocnaOrchidea => {
+                        setric = true;
+                        ukazane.push((necinnost_s, "nočná orchidea"));
+                    }
+                    Zhasnutie::Obraz(s) => {
+                        setric = false;
+                        stav = s;
+                        ukazane.push((necinnost_s, slovo_obrazu(s)));
+                    }
+                    Zhasnutie::Album => panic!("album nie je zvolený"),
+                },
+                k => panic!("{necinnost_s} s: {k:?}"),
+            }
+        }
+        assert_eq!(ukazane, [(600, "nočná orchidea"), (2400, "vypnuty")]);
+        // nad S3 a oknom Počasia čierny obraz; album pri zvolenom albume; bez šetriča (zhasni=0) čierny
+        let cierny = StavObrazu::Cierny;
+        assert_eq!(zhasnutie_domova(cierny, DruhSetrica::NocnaOrchidea, 10, false), Zhasnutie::Obraz(cierny));
+        assert_eq!(zhasnutie_domova(cierny, DruhSetrica::Album, 10, true), Zhasnutie::Album);
+        assert_eq!(zhasnutie_domova(cierny, DruhSetrica::Album, 10, false), Zhasnutie::Obraz(cierny));
+        assert_eq!(zhasnutie_domova(cierny, DruhSetrica::NocnaOrchidea, 0, true), Zhasnutie::Obraz(cierny));
+        let vypnuty = StavObrazu::Vypnuty;
+        for druh in [DruhSetrica::NocnaOrchidea, DruhSetrica::Album] {
+            assert_eq!(zhasnutie_domova(vypnuty, druh, 10, true), Zhasnutie::Obraz(vypnuty));
+        }
+    }
+
+    /// H94: Nočná orchidea sa prekreslí len raz za minútu (hodiny a posun proti vypáleniu OLED – C ho mení každú
+    /// minútu), aj keď slučku medzitým prebudia iné správy; slučka sa budí na celú minútu; o polnoci nový dátum.
+    #[test]
+    fn h94_nocna_orchidea_prekresli_raz_za_minutu() {
+        let mut n = NocnaOrchideaDomova::novy();
+        let mut t_ms: i64 = 1_796_764_407_500; // 8. 12. 2026 22:13:27,5 SEČ
+        let koniec = t_ms + 60 * 60_000;
+        let (mut budenia, mut celych_udajov, mut posuny) = (0, 0, Vec::new());
+        let mut i = 0u64;
+        while t_ms < koniec {
+            budenia += 1;
+            let (datum, cas) = miestny_cas(t_ms.div_euclid(1000));
+            if n.treba_kreslit(datum, cas) {
+                celych_udajov += usize::from(n.treba_udaje(datum));
+                n.nakreslene(datum, cas, Duration::from_millis(40));
+                posuny.push(kreslenie::posun_setrica(cas));
+            }
+            // spánok do celej minúty; každé tretie budenie skôr (počasie, sieť – iná správa pre slučku)
+            let spanok = do_dalsej_minuty(t_ms);
+            assert!(spanok > Duration::ZERO && spanok <= Duration::from_millis(60_020));
+            i += 1;
+            t_ms +=
+                if i.is_multiple_of(3) { (spanok.as_millis() / 2) as i64 } else { spanok.as_millis() as i64 };
+        }
+        assert_eq!(n.prekresleni, 61, "prvý obraz a potom raz za minútu");
+        assert!(budenia <= 2 * 61, "slučka spí do celej minúty: budení {budenia}");
+        assert_eq!(celych_udajov, 1, "celé údaje (meniny) len pri prvom obraze");
+        // posun proti vypáleniu: každá minúta iná poloha (z 9), po 9 minútach dookola
+        assert!(posuny.windows(2).all(|w| w[0] != w[1]), "{posuny:?}");
+        assert_eq!(posuny[0], posuny[9]);
+        assert!(n.koniec("kláves – nevykonal sa").starts_with(
+            "TV obraz: šetrič – nočná orchidea koniec (kláves – nevykonal sa) po 0 min, prekreslení 61, \
+             kreslenie priemer 40 ms, najdlhšie 40 ms"
+        ));
+        // polnoc: nový dátum – meniny z celých údajov Domova
+        let mut n = NocnaOrchideaDomova::novy();
+        let (mut t_ms, mut celych_udajov) = (1_796_770_710_000_i64, 0); // 8. 12. 2026 23:58:30 SEČ
+        for _ in 0..4 {
+            let (datum, cas) = miestny_cas(t_ms.div_euclid(1000));
+            if n.treba_kreslit(datum, cas) {
+                celych_udajov += usize::from(n.treba_udaje(datum));
+                n.nakreslene(datum, cas, Duration::ZERO);
+            }
+            t_ms += do_dalsej_minuty(t_ms).as_millis() as i64;
+        }
+        assert_eq!((n.prekresleni, celych_udajov), (4, 2), "prvý obraz a polnoc");
+        assert_eq!(n.na_obrazovke.map(|(d, c)| (d.den, c.hodina, c.minuta)), Some((9, 0, 1)));
+    }
+
+    /// H94: počas šetriča (Nočná orchidea aj album) ľubovoľný kláves šetrič ukončí a **nevykoná sa** (H70);
+    /// `OBRAZ zapnuty` ho ukončí, `OBRAZ cierny` nič, `OBRAZ vypnuty` vypne; iné správy šetrič neukončia.
+    #[test]
+    fn h94_klaves_ukonci_setric_bez_vykonania() {
+        let pri_setrici = obraz_slucky(true, StavObrazu::Zapnuty);
+        assert_eq!(pri_setrici, StavObrazu::Cierny);
+        for s in [StavObrazu::Zapnuty, StavObrazu::Cierny, StavObrazu::Vypnuty] {
+            assert_eq!(obraz_slucky(false, s), s, "bez šetriča stav roviny");
+        }
+        let mut klavesy: Vec<Vstup> = [
+            Tlacidlo::Ok,
+            Tlacidlo::Spat,
+            Tlacidlo::Domov,
+            Tlacidlo::Cislo(5),
+            Tlacidlo::Ponuka,
+            Tlacidlo::Ticho,
+        ]
+        .into_iter()
+        .map(Vstup::Tlacidlo)
+        .collect();
+        klavesy.extend([103u16, 28, 30, 0x18e, 9999].map(Vstup::Klaves));
+        for (i, x) in klavesy.iter().enumerate() {
+            assert_eq!(krok_obrazu(pri_setrici, x), KrokObrazu::Prebud, "kláves {i}");
+        }
+        assert_eq!(krok_obrazu(pri_setrici, &Vstup::Obraz(StavObrazu::Zapnuty)), KrokObrazu::Prebud);
+        assert_eq!(krok_obrazu(pri_setrici, &Vstup::Obraz(StavObrazu::Cierny)), KrokObrazu::Nic);
+        assert_eq!(
+            krok_obrazu(pri_setrici, &Vstup::Obraz(StavObrazu::Vypnuty)),
+            KrokObrazu::Zhasni(StavObrazu::Vypnuty)
+        );
+        assert_eq!(krok_obrazu(pri_setrici, &Vstup::Pocasie(None)), KrokObrazu::Spracuj);
+    }
+
+    /// H94: meranie kreslenia Nočnej orchidey (C `kreslenie::setric`) v 1080p a v polovičnom rozlíšení – len ručne
+    /// (`klic h94_meranie --ignored --nocapture`; na krabičke čas v riadku `TV obraz: šetrič – nočná orchidea`).
+    #[test]
+    #[ignore = "meranie – len ručne"]
+    fn h94_meranie_kreslenia_nocnej_orchidey() {
+        let v = Vzhlad {
+            tema: orchidea_vzhlad::tema::TEMY[0],
+            pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+            jazyk: orchidea_tv::texty::Jazyk::Sk,
+        };
+        let d = Domov::so_stupnicou(udaje(PocasieDomova::Bez), StupnicaTv::REFERENCNA);
+        for mierka in [1.0f32, 0.5] {
+            let mut casy = Vec::new();
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                let k = kreslenie::setric(&d, &v, mierka);
+                casy.push(t.elapsed().as_millis());
+                assert!(k.p.body.iter().any(|b| *b != 0), "kvet a hodiny");
+            }
+            println!("H94 meranie: Nočná orchidea mierka {mierka}: {casy:?} ms");
         }
     }
 }
