@@ -8596,6 +8596,38 @@ mod skusky {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// **H78 – ručne, ako root v súkromnom mennom priestore pripojení** (`unshare -m --propagation private <skúšky>
+    /// --ignored h78_drzanie_naozaj`): skutočné držanie – bind na [`BOD_DRZANIA`], lenivé odpojenie, čítanie cez
+    /// `/proc/self/fd/N`; v zozname pripojení nič neostane; po uvoľnení je priečinok zatvorený.
+    #[test]
+    #[ignore]
+    fn h78_drzanie_naozaj_pripojene() {
+        let dir = priecinok("h78-naozaj");
+        let s = server(20, 0);
+        karta_s_plagatmi(&s, &dir, 20);
+        let pred = s.ziadosti.lock().unwrap().len();
+        let (pl, riadky) = sluzba_h78(&s, 1, KartaPlagatov { drzat: true, ..karta_skusky(&dir) });
+        pl.v.stav().karta.udrzba_v_behu = Some(Instant::now());
+        let (d, dorucene) = kanal_h78(&pl);
+        pl.nastav("a", Arc::clone(&d), (0..10).map(z).collect());
+        cakaj_dorucene(&dorucene, 10);
+        cakaj_na(&pl, "držaný oddiel", |st| st.drzana.is_some());
+        let koren = pl.v.stav().drzana.as_ref().unwrap().koren.clone();
+        assert!(koren.starts_with("/proc/self/fd/"), "{koren:?}");
+        let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+        assert!(!mounts.contains(BOD_DRZANIA), "bod držania ostal pripojený");
+        pl.nastav("a", Arc::clone(&d), (10..20).map(z).collect());
+        cakaj_dorucene(&dorucene, 20);
+        assert_eq!(s.ziadosti.lock().unwrap().len(), pred, "všetko z karty");
+        pl.zatvorena("a");
+        cakaj_na(&pl, "uvoľnenie", |st| st.drzana.is_none());
+        assert!(!koren.join(odtlacok(&z(0).pamat())).exists(), "priečinok po uvoľnení zatvorený");
+        let r = cakaj_riadok(&riadky, "karta držaná");
+        println!("H78 naozaj: {koren:?}; {r}");
+        pl.skonci();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// **H78 – meranie (x86, ručne):** prvý plagát z karty – 16 plagátov 240 × 360 (JPEG so šumom, ~ako skutočné
     /// zmenšené plagáty) na karte, nová služba (prázdna RAM, jedno vlákno): čas od zoznamu obrazovky po prvý a po
     /// posledný doručený; pre porovnanie spôsob pred H78 (prečítať a dekódovať celú dávku, až potom doručiť).
