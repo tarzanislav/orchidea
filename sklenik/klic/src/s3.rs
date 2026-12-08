@@ -2582,6 +2582,90 @@ impl OdlozenePriebehy {
     }
 }
 
+/// H117: posielanie správ relácii zdieľané medzi vláknami (vlákno S3, sťahovanie titulkov).
+pub type PosliZdielane = std::sync::Arc<dyn Fn(SpravaS3) + Send + Sync>;
+
+/// **H117:** ako dlho čakať na odpoveď servera pri titulkoch. Denník 02 X96 8. 12. (20:29:15, 20:35:52): vložené
+/// titulky filmu (`emb_…`) server vyťahuje zo súboru až na žiadosť – `titulky – chyba (čas vypršal)` po 30 s
+/// nečinnosti spojenia S3; vlákno S3 medzitým stálo (priebeh, detail čakali). Teraz samostatné vlákno a 2 min.
+const CAKANIE_TITULKOV: Duration = Duration::from_secs(120);
+/// H117: po vypršaní čakania ešte jeden pokus po tomto odstupe (server mohol titulky medzitým vytiahnuť a uložiť).
+const TITULKY_ZNOVA_PO: Duration = Duration::from_secs(20);
+/// H117: najviac súčasných sťahovaní titulkov (rýchle prepínanie v OSD – ďalšie počkajú na ďalšiu zmenu).
+const NAJVIAC_STAHOVANI_TITULKOV: usize = 2;
+static STAHOVANIA_TITULKOV: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// **H117:** stiahne súbor titulkov (podpísaná adresa – bez tokenu) cez bazén spojení procesu s čakaním
+/// [`CAKANIE_TITULKOV`]; `https://` s autoritami Mozilla a časom zo siete ako klient S3. Chyba = druh (bez adresy).
+fn stiahni_titulky(url: &orchidea_siet::http::Url) -> Result<Vec<u8>, &'static str> {
+    use orchidea_siet::http;
+    let overenie = if url.zabezpecene {
+        let teraz = cakaj_na_cas().ok_or("čas zo siete ešte nie je")?;
+        Some(orchidea_siet::x509::Overenie::mozilla(teraz).0)
+    } else {
+        None
+    };
+    let n = http::Nastavenie {
+        cakanie: Duration::from_secs(10),
+        necinnost: CAKANIE_TITULKOV,
+        presmerovani: 0,
+        overenie: overenie.as_ref().map(|o| o as &dyn orchidea_siet::tls::Overovac),
+    };
+    let mut preloz = |meno: &str| {
+        http::preloz_systemom(meno)
+            .map_err(|e| http::Chyba::Preklad(orchidea_siet::dns::ChybaPrekladu::Zlyhanie(e.to_string())))
+    };
+    let bazen = orchidea_siet::bazen::spolocny();
+    let mut o = orchidea_siet::bazen::ziadaj(bazen, http::Metoda::Get, url, &[], None, &mut preloz, &n)
+        .map_err(|z| druh_siete(&z.chyba))?;
+    if !(200..300).contains(&o.hlavicka.stav) {
+        return Err("server odmietol (stav HTTP)");
+    }
+    o.telo.cele(lyra_prud::s3::NAJVIAC_TITULKOV).map_err(|e| druh_io(&e))
+}
+
+/// **H117:** titulky `id` z adresy `url` vo vlastnom vlákne → `SpravaS3::Titulky` (a riadok do záznamu); po vypršaní
+/// čakania ešte raz po [`TITULKY_ZNOVA_PO`]. Najviac [`NAJVIAC_STAHOVANI_TITULKOV`] naraz.
+fn titulky_vo_vlakne(id: String, url: orchidea_siet::http::Url, posli: PosliZdielane) {
+    use std::sync::atomic::Ordering;
+    if STAHOVANIA_TITULKOV.fetch_add(1, Ordering::SeqCst) >= NAJVIAC_STAHOVANI_TITULKOV {
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        posli(SpravaS3::Zaznam(format!("S3: titulky {id} – priveľa sťahovaní naraz, vynechané")));
+        return;
+    }
+    let p = posli.clone();
+    let i = id.clone();
+    let r = std::thread::Builder::new().name("s3-titulky".into()).spawn(move || {
+        let t = Instant::now();
+        let mut r = stiahni_titulky(&url);
+        if r.as_ref().is_err_and(|d| d.starts_with("čas vypršal")) {
+            posli(SpravaS3::Zaznam(format!(
+                "S3: titulky {id} – server neodpovedal za {} s, ešte raz o {} s",
+                t.elapsed().as_secs(),
+                TITULKY_ZNOVA_PO.as_secs()
+            )));
+            std::thread::sleep(TITULKY_ZNOVA_PO);
+            r = stiahni_titulky(&url);
+        }
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        match r {
+            Ok(bajty) => {
+                posli(SpravaS3::Zaznam(format!(
+                    "S3: titulky {id} – {} kB za {} ms",
+                    bajty.len().div_ceil(1024),
+                    t.elapsed().as_millis()
+                )));
+                posli(SpravaS3::Titulky(SuborTitulkov { id, bajty }));
+            }
+            Err(d) => posli(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})"))),
+        }
+    });
+    if r.is_err() {
+        STAHOVANIA_TITULKOV.fetch_sub(1, Ordering::SeqCst);
+        p(SpravaS3::Zaznam(format!("S3: titulky {i} – vlákno sa nespustilo")));
+    }
+}
+
 /// H52: odstupy pred opakovaním požiadavky S3 (spolu 3 pokusy – obrazovka čaká, preto krátko).
 const ODSTUPY_S3: [std::time::Duration; 2] =
     [std::time::Duration::from_millis(500), std::time::Duration::from_millis(1000)];
@@ -3420,6 +3504,10 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
     let dorucenie: crate::plagaty::Dorucenie = std::sync::Arc::new(move |id: &str, p| {
         (posli_plagatov.lock().unwrap_or_else(|e| e.into_inner()))(SpravaS3::Obrazok(id.to_string(), p))
     });
+    // H117: titulky sťahuje vlastné vlákno (server ich môže vyťahovať zo súboru aj minúty) – posielanie spoločné
+    let posli_titulkov = std::sync::Arc::clone(&posli);
+    let posli_titulkov: PosliZdielane =
+        std::sync::Arc::new(move |s| (posli_titulkov.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let posli: Box<dyn Fn(SpravaS3) + Send> =
         Box::new(move |s| (posli.lock().unwrap_or_else(|e| e.into_inner()))(s));
     let pamat_kniznic = pamat_domova.kniznice();
@@ -3430,6 +3518,7 @@ fn spusti_vlakno_cele<M: MiestoS3 + Clone + Send + 'static>(
             vytvor,
             posli,
             dorucenie,
+            posli_titulkov: (!cfg!(test)).then_some(posli_titulkov),
             klient: None,
             overenie_od: None,
             film: None,
@@ -3552,6 +3641,9 @@ struct VlaknoS3<M> {
     posli: Box<dyn Fn(SpravaS3) + Send>,
     /// H42: doručenie plagátu zo služby plagátov (to isté posielanie)
     dorucenie: crate::plagaty::Dorucenie,
+    /// **H117:** titulky sťahuje samostatné vlákno s dlhším čakaním ([`stiahni_titulky`]); `None` (skúšky) = vo
+    /// vlákne S3 cez klienta
+    posli_titulkov: Option<PosliZdielane>,
     klient: Option<lyra_s3::Klient>,
     /// kedy vznikol overovač `https://` (čas v ňom) – po [`OVERENIE_PLATI`] nový klient
     overenie_od: Option<Instant>,
@@ -4921,7 +5013,19 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         }) else {
             return;
         };
+        let posli_titulkov = self.posli_titulkov.clone();
         let Some(k) = self.klient() else { return };
+        // H117: vo vlastnom vlákne – vlákno S3 (priebeh, detail, ďalšie príkazy) nečaká na server
+        if let Some(posli) = posli_titulkov {
+            match k.adresa(&odkaz) {
+                Ok(url) => titulky_vo_vlakne(id, url, posli),
+                Err(e) => {
+                    let d = druh_chyby(&e);
+                    (self.posli)(SpravaS3::Zaznam(format!("S3: titulky {id} – chyba ({d})")));
+                }
+            }
+            return;
+        }
         let stiahnute = k
             .adresa(&odkaz)
             .and_then(|url| k.otvor(&url, orchidea_siet::http::Metoda::Get, None))
@@ -12550,6 +12654,52 @@ mod skusky {
             "{:?}",
             v.zaznam
         );
+    }
+
+    /// **H117:** titulky vo vlastnom vlákne – súbor zo skúšobného servera (http, lokálne), chybový stav ako chyba.
+    #[test]
+    fn h117_titulky_vo_vlastnom_vlakne() {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = io::BufReader::new(s.try_clone().unwrap());
+                let mut s = s;
+                let mut prvy = String::new();
+                r.read_line(&mut prvy).unwrap();
+                loop {
+                    let mut x = String::new();
+                    if r.read_line(&mut x).unwrap_or(0) == 0 || x.trim().is_empty() {
+                        break;
+                    }
+                }
+                let telo = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nAhoj\n";
+                let o = if prvy.contains("/t.vtt") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{telo}",
+                        telo.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = s.write_all(o.as_bytes());
+            }
+        });
+        let url =
+            |c: &str| orchidea_siet::http::Url::rozober(&format!("http://127.0.0.1:{port}{c}")).unwrap();
+        assert!(stiahni_titulky(&url("/t.vtt?sig=x")).unwrap().starts_with(b"WEBVTT"));
+        assert_eq!(stiahni_titulky(&url("/nie.vtt")), Err("server odmietol (stav HTTP)"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let posli: PosliZdielane = std::sync::Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        });
+        titulky_vo_vlakne("ext_1".into(), url("/t.vtt"), posli);
+        let z = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(&z, SpravaS3::Zaznam(z) if z.starts_with("S3: titulky ext_1 – 1 kB za ")), "{z:?}");
+        let t = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(&t, SpravaS3::Titulky(t) if t.id == "ext_1" && t.bajty.starts_with(b"WEBVTT")));
     }
 
     /// **H117:** hlásenie priebehu, ktoré neprešlo pre sieť (po Stop dlhého filmu), sa pošle znova po 3, 10, 30 s;
