@@ -17,6 +17,9 @@
 //! - **Kreslenie roviny (H84, `RovinaArgb`):** trvalá pamäť roviny, prekreslí sa len zmenený výrez (riadok času,
 //!   panel, titulky) a pozadie OSD (clona a panel) sa len kopíruje; do KMS ide len ten výrez. Bez novej pamäte
 //!   v slučke – rovina vznikne raz na začiatku filmu (prvé kolo s OSD).
+//! - **Kreslenie po pásoch (H87):** veľkú zmenu (otvorenie a zatvorenie zoznamu stôp, prvé zobrazenie OSD s pozadím)
+//!   kreslí kolo slučky len [`ROZPOCET_KOLA`] (pásy po [`RIADKOV_PASU`] riadkov), zvyšok v ďalších kolách – snímky a
+//!   obnovenie displeja medzitým idú ďalej. Do KMS ide až celá zmena naraz (žiadny polovičný panel na obrazovke).
 //! - **Titulky (C, `TitulkyS3`) na tej istej rovine** (R446): súbor vybranej stopy pošle hostiteľ na vstup
 //!   (`S3_TITULKY_SUBOR`, adresa ostáva u neho); prehrávač ho ukáže, len kým je stopa vybraná, veľkosť z úlohy
 //!   (`S3_VELKOST_TITULKOV`). Čas titulkom ide len pri ich ďalšej zmene alebo po posune (bez časovača).
@@ -91,6 +94,60 @@ struct StavOsd {
     rovina: Option<RovinaArgb>,
     /// H84: výrez nakreslený do roviny, ktorý ešte nešiel do KMS (rovina bola vypnutá) – pošle sa pri zapnutí
     neodoslane: Option<(u32, u32, u32, u32)>,
+    /// H87: zvyšok zmeny, ktorý sa do roviny ešte nenakreslil (veľká zmena sa kreslí po pásoch vo viacerých kolách)
+    /// a odkedy čaká
+    dlh: Option<(u32, u32, u32, u32)>,
+    dlh_od: Option<Instant>,
+}
+
+/// H87: najviac toľko obrazových riadkov roviny v jednom páse kreslenia (1/9 výšky 1080p).
+const RIADKOV_PASU: usize = 120;
+/// H87: čas kreslenia roviny v jednom kole slučky – po ňom sa zvyšok zmeny nakreslí v ďalších kolách (najmenej jeden
+/// pás za kolo). Obnovenie displeja pri 60 Hz je 16,7 ms a slučka potrebuje čas aj na snímky a zvuk.
+const ROZPOCET_KOLA: Duration = Duration::from_millis(6);
+/// H87: zvyšok zmeny nečaká dlhšie – potom sa dokreslí celý v jednom kole (OSD nezamrzne ani pri zmene v každom
+/// kole).
+const NAJDLHSI_DLH: Duration = Duration::from_millis(200);
+
+impl StavOsd {
+    /// H87: nakreslí zmenu `zmena` (výrez v obrazových bodoch roviny) spolu so zvyškom z minulých kôl do trvalej
+    /// roviny po pásoch ([`RovinaArgb::prekresli_cast`]), kým neminie `rozpocet` (najmenej jeden pás); nakreslené
+    /// pridá k `neodoslane`, nenakreslené odloží do `dlh`. Pozadie OSD (clona a panel) rovina drží odložené, kreslí
+    /// sa len popredie; najprv OSD, potom titulky (clona OSD by ich stmavila).
+    fn kresli_zmenu(&mut self, zmena: Option<(u32, u32, u32, u32)>, rozpocet: Duration) {
+        let mut zmena = zmena.filter(|z| z.2 > 0 && z.3 > 0);
+        if let Some(d) = self.dlh.take() {
+            zjednot_px(&mut zmena, d);
+        }
+        let (Some(z), Some(rovina)) = (zmena, self.rovina.as_mut()) else {
+            self.dlh_od = None;
+            return;
+        };
+        let teraz = Instant::now();
+        let dlh_od = *self.dlh_od.get_or_insert(teraz);
+        let rozpocet = if teraz.duration_since(dlh_od) >= NAJDLHSI_DLH { Duration::MAX } else { rozpocet };
+        let (osd, tit, vzhlad) = (&self.osd, &self.tit, &self.vzhlad);
+        let pozadie = |k: &mut Kreslic| osd.kresli_pozadie(k, vzhlad);
+        let oblast = osd.oblast_pozadia().map(|o| (o, &pozadie as &dyn Fn(&mut Kreslic)));
+        let mut zvysok = Some((z.0 as usize, z.1 as usize, z.2 as usize, z.3 as usize));
+        while let Some(v) = zvysok {
+            let c = rovina.prekresli_cast(v, RIADKOV_PASU, oblast, |k| {
+                osd.kresli_popredie(k, vzhlad);
+                tit.kresli_do(k, vzhlad);
+            });
+            if let Some(n) = c.nakreslene {
+                zjednot_px(&mut self.neodoslane, (n.0 as u32, n.1 as u32, n.2 as u32, n.3 as u32));
+            }
+            zvysok = c.zvysok;
+            if teraz.elapsed() >= rozpocet {
+                break;
+            }
+        }
+        self.dlh = zvysok.map(|v| (v.0 as u32, v.1 as u32, v.2 as u32, v.3 as u32));
+        if self.dlh.is_none() {
+            self.dlh_od = None;
+        }
+    }
 }
 
 /// Súbor titulkov od hostiteľa (`S3_TITULKY_SUBOR`), už rozložený.
@@ -375,6 +432,8 @@ impl FilmS3 {
                 // H84: pamäť roviny hneď na začiatku filmu (prvé kolo), nie až pri prvom OSD či titulku uprostred
                 rovina: Some(RovinaArgb::nova(1.0)),
                 neodoslane: None,
+                dlh: None,
+                dlh_od: None,
             });
         }
         // súbory titulkov: drží sa posledný (hostiteľ posiela len vybranú stopu)
@@ -478,22 +537,10 @@ impl FilmS3 {
         if s.rovina.is_none() && viditelna {
             s.rovina = Some(RovinaArgb::nova(1.0));
         }
-        if let (Some(z), Some(rovina)) = (zmena.filter(|z| z.2 > 0 && z.3 > 0), s.rovina.as_mut()) {
-            let (osd, tit, vzhlad) = (&s.osd, &s.tit, &s.vzhlad);
-            // pozadie OSD (clona a panel) sa nemení – rovina ho drží nakreslené, kreslí sa len popredie; najprv OSD,
-            // potom titulky (clona OSD by ich stmavila)
-            let pozadie = |k: &mut Kreslic| osd.kresli_pozadie(k, vzhlad);
-            let oblast = osd.oblast_pozadia().map(|o| (o, &pozadie as &dyn Fn(&mut Kreslic)));
-            rovina.prekresli_s_pozadim(
-                (z.0 as usize, z.1 as usize, z.2 as usize, z.3 as usize),
-                oblast,
-                |k| {
-                    osd.kresli_popredie(k, vzhlad);
-                    tit.kresli_do(k, vzhlad);
-                },
-            );
-            zjednot_px(&mut s.neodoslane, z);
-        }
+        // H87: veľká zmena (otvorenie zoznamu stôp, prvé zobrazenie OSD) po pásoch – najviac `ROZPOCET_KOLA` za kolo,
+        // zvyšok v ďalších kolách (slučka medzitým obslúži snímky a obnovenie displeja); pri pauze nie je čo zmeškať
+        // (a kolá chodia len raz za 100 ms) – celá zmena naraz
+        s.kresli_zmenu(zmena, if st.pauza { Duration::MAX } else { ROZPOCET_KOLA });
         // rovina bez OSD aj titulkov sa vypne (číta pamäť stále – chladný systém)
         if !viditelna {
             if s.zapnute {
@@ -502,6 +549,11 @@ impl FilmS3 {
                 }
                 s.zapnute = false;
             }
+            return;
+        }
+        // H87: kým sa zmena dokresľuje po pásoch, do KMS nejde nič – obrazovka ukazuje celý predošlý stav (nie
+        // polovicu panela) a nový ide naraz
+        if s.dlh.is_some() {
             return;
         }
         // do KMS len nakreslený výrez (pri zapnutí aj to, čo sa nakreslilo počas vypnutej roviny)
@@ -837,6 +889,8 @@ mod skusky {
             pgs_index: None,
             rovina: None,
             neodoslane: None,
+            dlh: None,
+            dlh_od: None,
         };
         tx.send(subor("ext_1")).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -947,6 +1001,8 @@ mod skusky {
             pgs_index: None,
             rovina: None,
             neodoslane: None,
+            dlh: None,
+            dlh_od: None,
         };
         tx.send(SuborTitulkov { id: "pgs_1".into(), obsah }).unwrap();
         *film.subor_titulkov.borrow_mut() = film.subory_titulkov.try_iter().last();
@@ -960,6 +1016,85 @@ mod skusky {
         // posun späť na 3 s → od 0 s po 5 s
         film.kolo_titulkov(&mut s, 3_000, &mut zmena);
         assert_eq!(s.pgs_index, Some(6));
+    }
+
+    /// H87: veľká zmena (prvé zobrazenie OSD s pozadím) sa pri nulovom rozpočte kreslí po jednom páse za kolo;
+    /// kým zvyšok čaká, do KMS nejde nič; po dokreslení je rovina bod po bode rovnaká ako celé kreslenie a výrez pre
+    /// KMS pokrýva celú zmenu. Zvyšok nečaká dlhšie ako `NAJDLHSI_DLH`.
+    #[test]
+    fn h87_zmena_po_pasoch() {
+        let t = "S3_ULOHA verzia=1 hls=0 dlzka_ms=5400000 pokracovat_ms=- posun_prudu_ms=- dalsi=0\n\
+                 S3_NAZOV nazov=Film podnazov=S1%20E2\n\
+                 S3_ZVUK index=2 jazyk=slk nazov=- kodek=ac3 kanaly=6 znaky=v\n\
+                 S3_ZVUK index=3 jazyk=eng nazov=- kodek=- kanaly=- znaky=-\n\
+                 S3_ADRESA http://a/b?sig=x\nS3_KONIEC\n";
+        let u = UlohaS3::citaj(&mut std::io::Cursor::new(t.as_bytes().to_vec())).unwrap();
+        let st = orchidea_vzhlad::miery::StupnicaTv::REFERENCNA;
+        let mut s = StavOsd {
+            osd: OsdS3::z_udajov(st, udaje_osd(&u)),
+            vzhlad: Vzhlad {
+                tema: orchidea_vzhlad::tema::TEMY[0],
+                pozadie: orchidea_vzhlad::prvky_tv::PozadieDomova::Farebne,
+                jazyk: orchidea_tv::texty::Jazyk::Sk,
+            },
+            zapnute: false,
+            zvuk: None,
+            titulky: None,
+            tit: TitulkyS3::nove(st),
+            tit_viditelne: false,
+            tit_nacitane: false,
+            tit_cas: None,
+            tit_zmena: None,
+            pgs_index: None,
+            rovina: Some(RovinaArgb::nova(1.0)),
+            neodoslane: None,
+            dlh: None,
+            dlh_od: None,
+        };
+        let porovnaj = |s: &StavOsd| {
+            let cela = orchidea_tv::s3::argb_roviny(1.0, |k| {
+                if s.osd.viditelne() {
+                    s.osd.kresli_do(k, &s.vzhlad);
+                }
+            });
+            let r = s.rovina.as_ref().unwrap();
+            (0..cela.len()).filter(|&i| r.bod(i % 1920, i / 1920) != cela[i]).count()
+        };
+        let mut zmena = None;
+        // zobrazenie OSD a hneď otvorenie zoznamu zvuku (Zvuk je 2 vpravo od Prehrať)
+        for k in [Kluc::Dole, Kluc::Vpravo, Kluc::Vpravo] {
+            if let Some(r) = s.osd.udalost(UdalostOsd::Kluc(k)).prekresli {
+                zjednot(&mut zmena, r);
+            }
+        }
+        s.kresli_zmenu(zmena, Duration::ZERO);
+        let prvy = s.neodoslane.expect("prvý pás");
+        assert_eq!(prvy.3 as usize, RIADKOV_PASU, "jeden pás za kolo");
+        assert!(s.dlh.is_some() && s.dlh_od.is_some(), "zvyšok čaká");
+        // počas dokresľovania príde ďalšia zmena (otvorenie zoznamu)
+        let mut zmena = None;
+        zjednot(&mut zmena, s.osd.udalost(UdalostOsd::Kluc(Kluc::Ok)).prekresli.expect("zoznam"));
+        let mut kol = 1;
+        s.kresli_zmenu(zmena, Duration::ZERO);
+        while s.dlh.is_some() {
+            s.kresli_zmenu(None, Duration::ZERO);
+            kol += 1;
+            assert!(kol < 50);
+        }
+        assert!(kol >= 3, "po pásoch ({kol} kôl)");
+        assert_eq!(s.dlh_od, None);
+        assert_eq!(porovnaj(&s), 0, "rovina po dokreslení");
+        let z = s.neodoslane.take().expect("výrez pre KMS");
+        assert!(z.1 <= prvy.1 && z.1 + z.3 >= 1080 - 60, "výrez pre KMS pokrýva celú zmenu: {z:?}");
+        // zvyšok čaká dlhšie ako NAJDLHSI_DLH → dokreslí sa naraz
+        let mut zmena = None;
+        zjednot(&mut zmena, s.osd.udalost(UdalostOsd::Kluc(Kluc::Spat)).prekresli.expect("zatvorenie"));
+        s.kresli_zmenu(zmena, Duration::ZERO);
+        assert!(s.dlh.is_some());
+        s.dlh_od = Some(Instant::now() - NAJDLHSI_DLH);
+        s.kresli_zmenu(None, Duration::ZERO);
+        assert_eq!((s.dlh, s.dlh_od), (None, None), "dokreslené naraz");
+        assert_eq!(porovnaj(&s), 0, "rovina po zatvorení zoznamu");
     }
 
     #[test]
