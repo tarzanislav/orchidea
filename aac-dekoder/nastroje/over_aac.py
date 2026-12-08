@@ -432,20 +432,33 @@ def prirad(nas, ref, n0, r0, m):
     return poradie
 
 
-def porovnaj(nas, ref, ref16=None, zaokruhli_na=None, okno=8192, najviac=3072):
-    """Zarovnanie, priradenie kanálov a presnosť (RMS a max v LSB pri 16 bitoch, K, s16)."""
+def porovnaj(nas, ref, ref16=None, zaokruhli_na=None, okno=8192, najviac=3072, orez=False):
+    """Zarovnanie, priradenie kanálov a presnosť (RMS a max v LSB pri 16 bitoch, K, s16).
+
+    Posun z korelácie začiatku sa pri rozdiele od 0 porovná aj s posunom 0 a ostane ten s menším RMS (B, 8. 12.:
+    gh_44_1 – korelácia prvých 16 384 vzoriek našla −8192, hoci pri posune 0 je korelácia 1,000). `orez` = vzor je
+    celočíselné PCM (ISO, 24 b): náš výstup sa pred porovnaním oreže na rozsah vzoru [−1, 1 − 2⁻²³] ako každý
+    výstup PCM (cm_96_5: vzor −1,000000, náš −1,0288 v špičke)."""
     if len(nas) != len(ref) or not nas:
         return {"chyba": f"kanálov náš {len(nas)} ≠ rozhodca {len(ref)}"}
-    posun = zarovnaj(nas, ref, okno, najviac)
+    zarovnany = zarovnaj(nas, ref, okno, najviac)
+    kandidati = [pre_posun(nas, ref, ref16, zaokruhli_na, orez, p) for p in dict.fromkeys((zarovnany, 0))]
+    return min(kandidati, key=lambda v: v["rms"])
+
+
+def pre_posun(nas, ref, ref16, zaokruhli_na, orez, posun):
     n0, r0 = (posun, 0) if posun >= 0 else (0, -posun)
     n = max(0, min(len(nas[0]) - n0, len(ref[0]) - r0))
     poradie = prirad(nas, ref, n0, r0, min(n, 16384 if len(nas) <= 8 else 4096))
     stvorce, mx, roznych, mx16 = 0.0, 0.0, 0, 0
+    horna = 8388607 / 8388608
     for c, j in enumerate(poradie):
         a = nas[c][n0:n0 + n]
         if zaokruhli_na:
             q = 2.0 ** (zaokruhli_na - 1)
             a = [min(q - 1, max(-q, round(x * q))) / q for x in a]
+        elif orez:
+            a = [min(horna, max(-1.0, x)) for x in a]
         d = [x - y for x, y in zip(a, ref[j][r0:r0 + n])]
         stvorce += math.fsum(x * x for x in d)
         mx = max(mx, max(map(abs, d), default=0.0))
@@ -1075,7 +1088,7 @@ def iso_he(adresar):
                 # mono HE-AAC: implicitné PS bez údajov dá 2 rovnaké kanály, vzor ISO je mono
                 nas = nas[:1]
             v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and vzor is not ff else None, okno=16384,
-                         najviac=8192)
+                         najviac=8192, orez=vzor is not ff)
             varianty.append((variant, v, nas, aac, zvuk))
         prvy = varianty[0]
         if prvy[1] is None:
@@ -1110,7 +1123,8 @@ def iso_he(adresar):
         if zaklad and zaklad[1] + "_ur" in vzory:
             try:
                 ur, _, bitov_ur = nacitaj_wav(vzory[zaklad[1] + "_ur"])
-                vu = porovnaj(nas, ur, zaokruhli_na=16 if bitov_ur <= 16 else None, okno=16384, najviac=8192)
+                vu = porovnaj(nas, ur, zaokruhli_na=16 if bitov_ur <= 16 else None, okno=16384, najviac=8192,
+                              orez=True)
                 proti_ff += "; _ur: " + ("–" if "chyba" in vu else f"{vu['k']} ({vu['posun']})")
             except (OSError, ValueError) as e:
                 proti_ff += f"; _ur: {str(e)[:40]}"
@@ -1230,7 +1244,7 @@ def iso(adresar):
         nas = nacitaj(z + ".nas.f32", zvuk.get("kanalov", kanalov)) if rc == 0 else []
         iso_vzor_je = vzor is not ff
         v = porovnaj(nas, vzor, zaokruhli_na=16 if bitov <= 16 and iso_vzor_je else None, okno=16384,
-                     najviac=8192) if rc == 0 else {}
+                     najviac=8192, orez=iso_vzor_je) if rc == 0 else {}
         zle = [] if rc == 0 else [f"kód {rc}: {err[-120:]}"]
         if v and "chyba" not in v and aac.get("pns", 0) > 0:
             # PNS: náhodný šum (aj FFmpeg má proti vzoru K ≈ 4) – energia pásiem zarovnaného výstupu proti vzoru
