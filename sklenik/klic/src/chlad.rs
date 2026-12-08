@@ -38,6 +38,8 @@ pub enum StavObrazu {
 /// **H89, H94:** šetrič Domova (rodinný album aj Nočná orchidea – C `kreslenie::setric`: „po 30 min TV do
 /// pohotovosti“) beží aspoň toľko sekúnd, kým sa obraz vypne (predvolené `vypni=` 10 min by ho inak nepustilo vôbec –
 /// „Zapnúť po“ je 5 – 60 min). [H] návrh A – rozhodne vlastník.
+/// Šetrič je len v Domove na 64-bitových doskách – na 32-bitových sa nepoužije.
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
 pub const SETRIC_NAJMENEJ_S: u64 = 30 * 60;
 
 /// Zhasínanie obrazu v pokoji (bez stlačenia na vstupe).
@@ -65,7 +67,8 @@ impl Zhasinanie {
     /// Domov ukazuje šetrič namiesto čierneho obrazu – „čierny“ (`OBRAZ cierny`, Domov ho premení na šetrič) po
     /// `setric_po_min` minútach nečinnosti (`tv_obrazovka::setric_po_min` – „Zapnúť po“, `zhasni=` alebo predvolené);
     /// vypnutý (a televízor do pohotovosti cez CEC) najskôr [`SETRIC_NAJMENEJ_S`] po začiatku šetriča. `vypni=0`
-    /// (nikdy) ostáva nikdy. Bez šetriča (`None`, 0) bez zmeny.
+    /// (nikdy) ostáva nikdy. Bez šetriča (`None`, 0) bez zmeny. Len Domov na 64-bitových doskách.
+    #[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
     pub fn so_setricom(self, setric_po_min: Option<u16>) -> Zhasinanie {
         let Some(p) = setric_po_min.filter(|p| *p > 0) else { return self };
         let zaciatok = u64::from(p) * 60;
