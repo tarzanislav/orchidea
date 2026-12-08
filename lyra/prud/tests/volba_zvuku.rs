@@ -311,3 +311,84 @@ fn riadky_hostitel_prehravac() {
     assert_eq!(volba_z_riadku("PRUD_ZVUK_VOLBA jazyk=;/"), None, "len písmená");
     assert_eq!(volba_z_riadku("PRUD_ZVUK dalsi"), None);
 }
+
+/// Živý zoznam (bez `EXT-X-ENDLIST`, IPTV) vo vlákne: čítačka stojí na živom okraji (vlákno sa pýta každých
+/// 20 ms) – prepnutie prebehne aj tak, zvuk nadviaže rámec za rámcom a obraz nečaká.
+#[test]
+fn zivy_zoznam_vo_vlakne_prepnutie() {
+    let s = server(false);
+    let volba = VolbaZvuku::nova(None);
+    let volby = VolbyHls { volba_zvuku: Some(volba.clone()), ..VolbyHls::default() };
+    let a = format!("{ZAKLAD}hlavny.m3u8");
+    let st: Arc<dyn Stahovac> = s.clone();
+    let mut k = Otvaranie::spusti(
+        move || Ok(Box::new(hls::otvor(st, &a, volby)?) as Box<dyn Kontajner>),
+        VolbyVlakna::default(),
+    )
+    .unwrap()
+    .cakaj(Duration::from_secs(10))
+    .unwrap();
+    volba.nastav_frontu(Arc::new(k.zasah_fronty()));
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 30, &mut p);
+    // živý okraj: 3 cieľové trvania od konca = segment 3; vlákno už prečítalo všetko, čo zoznam má
+    assert_eq!(p[0].pts, Some((ZACIATOK + 3 * 25 * 3600) as i64));
+    assert_eq!(volba.dalsie(1), Some(2), "nemčina");
+    // posledná snímka čaká na ďalší segment (čítačka TS) – 74 snímok
+    citaj(&mut k, obraz, 74, &mut p);
+    let zaciatok = Instant::now();
+    while volba.aktualne() != Some(2) {
+        assert!(zaciatok.elapsed() < Duration::from_secs(10), "prepnutie neprebehlo");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // zvyšok zvuku, ktorý vlákno ešte podáva
+    std::thread::sleep(Duration::from_millis(100));
+    while let Some(x) = k.dalsi_paket().unwrap() {
+        p.push(x);
+    }
+    let obrazu: Vec<i64> = p.iter().filter(|x| x.stopa == obraz).map(|x| x.pts.unwrap()).collect();
+    assert_eq!(obrazu.len(), 74);
+    assert!(obrazu.windows(2).all(|w| w[1] - w[0] == 3600), "obraz bez medzery");
+    let zvuku: Vec<&Paket> = p.iter().filter(|x| x.stopa == zvuk).collect();
+    for w in zvuku.windows(2) {
+        assert_eq!(w[1].pts.unwrap() - w[0].pts.unwrap(), RAMEC, "zvuk bez medzery a prekrytia");
+    }
+    let jazyky: Vec<u8> = zvuku.iter().map(|x| x.data[199]).collect();
+    let zmena = jazyky.iter().position(|&v| v != 0xC5).expect("prepnuté");
+    assert!(jazyky[zmena..].iter().all(|&v| v == 0xDE));
+    // zvuk do konca zoznamu (rámce sekúnd 3 až 5)
+    assert_eq!(zvuku.last().unwrap().pts, Some((ZACIATOK + (RAMCOV - 1) * RAMEC as u64) as i64));
+    assert!(volba.hlasenia()[0].starts_with("HLS: zvuk prepnutý na de (3/3), segment "));
+}
+
+/// Živé vydania s iným číslovaním segmentov (`EXT-X-MEDIA-SEQUENCE` nemčiny od 100): segment sa nájde podľa
+/// vzdialenosti od konca zoznamu – zvuk nadviaže bez medzery.
+#[test]
+fn zivy_iny_cislovanie_podla_konca_zoznamu() {
+    let mut s = Arc::into_inner(server(false)).unwrap();
+    let t = medialny("z", false).replace("MEDIA-SEQUENCE:0", "MEDIA-SEQUENCE:100");
+    s.subory.insert(format!("{ZAKLAD}de/zvuk.m3u8"), t.into_bytes());
+    let s = Arc::new(s);
+    let volba = VolbaZvuku::nova(None);
+    let volby = VolbyHls { volba_zvuku: Some(volba.clone()), ..VolbyHls::default() };
+    let mut k = hls::otvor(s.clone(), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    let (obraz, zvuk) = (0, 1);
+    assert_eq!(stopy[zvuk].druh, DruhStopy::Zvuk);
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 40, &mut p);
+    assert_eq!(volba.dalsie(1), Some(2));
+    citaj(&mut k, obraz, 74, &mut p);
+    let zvuku: Vec<&Paket> = p.iter().filter(|x| x.stopa == zvuk).collect();
+    for w in zvuku.windows(2) {
+        assert_eq!(w[1].pts.unwrap() - w[0].pts.unwrap(), RAMEC, "zvuk bez medzery a prekrytia");
+    }
+    assert!(zvuku.iter().any(|x| x.data[199] == 0xDE), "prepnuté");
+    // poloha 4,6 s = segment 4 starého zvuku = 2 segmenty od konca → nemecký segment 104 (súbor z4.ts)
+    assert!(volba.hlasenia()[0].starts_with("HLS: zvuk prepnutý na de (3/3), segment 104,"));
+    let poz = s.poziadavky.lock().unwrap();
+    assert!(!poz.iter().any(|a| a.ends_with("de/z3.ts")), "{poz:?}");
+}

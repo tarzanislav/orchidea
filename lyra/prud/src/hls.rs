@@ -45,7 +45,7 @@
 //! - **H80 – prepnutie zvukového vydania za behu** ([`VolbyHls::volba_zvuku`], [`crate::volba_zvuku`]): zoznam
 //!   vydaní skupiny s vlastným zoznamom ide prehrávaču; na žiadosť sa zistí poloha prehrávania zvuku T (fronta
 //!   vlákna), otvorí sa nový zvukový zoznam od segmentu, v ktorom je T (rovnaké číslo segmentu – Media Sequence
-//!   Number; VOD podľa času; inak živý okraj), a ak má nový zvuk rovnaký kodek a parametre, starý zvuk sa zahodí
+//!   Number; VOD podľa času; živý zoznam s iným číslovaním – rovnaká vzdialenosť od konca zoznamu), a ak má nový zvuk rovnaký kodek a parametre, starý zvuk sa zahodí
 //!   (z fronty aj sťahovanie) a nový nadviaže: pakety s časom do T sa zahodia, časová os sa zladí ako pri štarte
 //!   (prvý paket voči začiatku segmentu). Obraz sa nezastaví. Jazyk pri otvorení: zapamätaný jazyk stanice, potom
 //!   cs → sk → en.
@@ -1347,7 +1347,7 @@ impl KontajnerHls {
 
     /// H80: prepnutie na zvukové vydanie `i` za behu. Poloha prehrávania zvuku T (fronta vlákna, inak posledný
     /// odovzdaný paket) → segment starého zvuku, v ktorom je T → nový zoznam od segmentu s tým istým číslom (VOD:
-    /// podľa času, inak živý okraj). Nový zvuk s iným kodekom alebo parametrami sa nepoužije (jadro má jeden
+    /// podľa času, živý s iným číslovaním: rovnaká vzdialenosť od konca zoznamu, inak živý okraj). Nový zvuk s iným kodekom alebo parametrami sa nepoužije (jadro má jeden
     /// dekodér) – prehrávač stanicu otvorí znova ([`VolbaZvuku::znova`]). Chyba otvorenia: hrá doterajší zvuk.
     fn prepni_zvuk(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
         let popisy = v.vydania();
@@ -1364,6 +1364,12 @@ impl KontajnerHls {
             .and_then(|t| self.zvuk_segmenty.iter().rev().find(|(_, z)| *z <= t).copied())
             .or_else(|| self.zvuk_segmenty.front().copied());
         let zaciatok = self.zaciatok_ns.unwrap_or(0);
+        // živý zoznam s iným číslovaním segmentov: rovnaká vzdialenosť od konca zoznamu
+        let od_konca = seg.and_then(|(c, _)| {
+            let z = &self.zvuk.as_ref()?.zoznam;
+            let i = z.segmenty.iter().position(|s| s.cislo == c)?;
+            Some(z.segmenty[i..].iter().map(|s| s.trvanie_ns).sum::<u64>())
+        });
         let novy = otvor_zvuk_od(self.st.clone(), adresa, self.otazka.clone(), &self.volby, |m| {
             if let Some((c, _)) = seg
                 && Podavac::segment(m, c).is_some()
@@ -1377,7 +1383,15 @@ impl KontajnerHls {
                 let k = z.partition_point(|&x| x <= t.saturating_sub(zaciatok)).saturating_sub(1);
                 return m.segmenty.get(k).map(|s| s.cislo);
             }
-            None
+            let d = od_konca?;
+            let mut sucet = 0u64;
+            for s in m.segmenty.iter().rev() {
+                sucet = sucet.saturating_add(s.trvanie_ns);
+                if sucet + 1_000_000 >= d {
+                    return Some(s.cislo);
+                }
+            }
+            m.segmenty.first().map(|s| s.cislo)
         });
         let novy = match novy {
             Ok(z) => z,
