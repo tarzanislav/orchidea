@@ -1933,7 +1933,7 @@ pub enum PrikazS3 {
     /// `<záložka> <text C>` (`filmy …`, `serialy …` – [`zluc_nastavenie_kniznice`]); vlákno ich zlúči s uloženými
     /// (ostatné záložky ostanú) a zapíše celé
     UlozKniznicu(String),
-    /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::Kniznica`
+    /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::TitulyZoznamu`
     PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
     Prehravac(String),
@@ -2298,6 +2298,12 @@ pub enum SpravaS3 {
     Detail(orchidea_tv::s3::UdalostDetailuS3),
     /// R440: pre `KniznicaS3` (strana alebo chyba s tým istým filtrom)
     Kniznica(orchidea_tv::s3::UdalostKniznice),
+    /// **H99:** tituly zoznamu `zoznam` (odpoveď na `PrikazS3::PolozkyZoznamu`; žetón strany je pre všetky zoznamy
+    /// rovnaký) – relácia ich zapamätá a dá len knižnici toho zoznamu
+    TitulyZoznamu {
+        zoznam: String,
+        udalost: orchidea_tv::s3::UdalostKniznice,
+    },
     /// R441: údaje pre `NastaveniaS3`
     Nastavenia(Box<orchidea_tv::s3::UdajeNastaveni>),
     /// R447: súbor externých titulkov pre bežiaci (alebo práve spúšťaný) prehrávač
@@ -3588,7 +3594,7 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 orchidea_tv::s3::UdalostKniznice::Chyba(f)
             }
         };
-        (self.posli)(SpravaS3::Kniznica(u));
+        (self.posli)(SpravaS3::TitulyZoznamu { zoznam: zoznam.to_string(), udalost: u });
     }
 
     /// Index knižnice servera S3: prvý raz a po dni celý, po 15 min len doplniť nové (zvyčajne 2 požiadavky).
@@ -5042,9 +5048,6 @@ pub struct RelaciaS3 {
     plagaty_overenia: Vec<(String, orchidea_tv::s3::Plagat)>,
     /// **H99:** Moje zoznamy a tituly zoznamov v pamäti relácie (náhľad ani OK nič nesťahujú, kým platia)
     zoznamy: crate::s3_pamat::PamatZoznamov,
-    /// H99: id zoznamov, ktorých tituly sa pýtali vlákna (v poradí – vlákno odpovedá po rade); odpoveď tak patrí
-    /// svojmu zoznamu (žetón strany je pre všetky zoznamy rovnaký)
-    cakajuce_zoznamy: std::collections::VecDeque<String>,
 }
 
 /// H71: časť obdĺžnika na obrazovke 1920 × 1080 (body návrhu); celá mimo → `None`.
@@ -5153,7 +5156,6 @@ impl RelaciaS3 {
                 cakajuca_nahrada: None,
                 plagaty_overenia: Vec::new(),
                 zoznamy: Default::default(),
-                cakajuce_zoznamy: Default::default(),
                 stupnica,
                 mierka,
             },
@@ -5910,8 +5912,7 @@ impl RelaciaS3 {
                                 ));
                             }
                             None => {
-                                self.cakajuce_zoznamy.push_back(z.clone());
-                                v.prikazy.push(PrikazS3::PolozkyZoznamu { zoznam: z, filter: Box::new(f) });
+                                v.prikazy.push(PrikazS3::PolozkyZoznamu { zoznam: z, filter: Box::new(f) })
                             }
                         }
                     } else if pauza {
@@ -5946,6 +5947,8 @@ impl RelaciaS3 {
                             self.overenie_kniznic.retain(|(x, _)| *x != f);
                             self.overenie_kniznic.push((f, u.strana));
                             self.nahrada_kurzora = None;
+                            // plagáty predošlej knižnice z pamäte tejto nepatria
+                            self.plagaty_overenia.clear();
                         }
                         v.prikazy.push(PrikazS3::Polozky(Box::new(poslat)));
                     }
@@ -6484,6 +6487,21 @@ impl RelaciaS3 {
                     self.ziadosti(&mut v, false);
                 }
             }
+            SpravaS3::TitulyZoznamu { zoznam, udalost } => {
+                // H99: prvá strana titulov do pamäte relácie; knižnici len toho istého zoznamu
+                if let orchidea_tv::s3::UdalostKniznice::Strana(f, s) = &udalost
+                    && f.kurzor.is_none()
+                {
+                    self.zoznamy.uloz_tituly(&zoznam, (**s).clone());
+                }
+                if let ObrazovkaS3::Kniznica(kn) = &mut self.obrazovka
+                    && kn.zoznam() == Some(zoznam.as_str())
+                {
+                    let a = kn.udalost(udalost);
+                    self.akcia(a, &mut v);
+                    self.ziadosti(&mut v, false);
+                }
+            }
             SpravaS3::Zoznamy(u) => {
                 // H99: zoznamy do pamäte relácie (chyba – ďalšie otvorenie sa pýta znova)
                 match &u {
@@ -6731,9 +6749,8 @@ impl RelaciaS3 {
 
 impl RelaciaS3 {
     /// **H99:** strana knižnice z vlákna: (1) ďalšia strana poslaná s novým kurzorom → späť na filter knižnice;
-    /// (2) tituly zoznamu → do pamäte relácie a len knižnici toho zoznamu; (3) overenie strany ukázanej z pamäte →
-    /// obnova bez straty zamerania ([`RelaciaS3::obnov_kniznicu`]), knižnici nič. Vráti udalosť pre knižnicu na
-    /// obrazovke (`None` = nič).
+    /// (2) overenie strany ukázanej z pamäte → obnova bez straty zamerania ([`RelaciaS3::obnov_kniznicu`]), knižnici
+    /// nič. Vráti udalosť pre knižnicu na obrazovke (`None` = nič).
     fn kniznica_z_vlakna(
         &mut self,
         u: orchidea_tv::s3::UdalostKniznice,
@@ -6745,7 +6762,7 @@ impl RelaciaS3 {
             _ => None,
         };
         let mut u = u;
-        let f = filter(&u)?;
+        let Some(f) = filter(&u) else { return Some(u) };
         if let Some((poslany, kniznice)) = self.cakajuca_nahrada.take() {
             if poslany == f {
                 u = match u {
@@ -6756,22 +6773,7 @@ impl RelaciaS3 {
                 self.cakajuca_nahrada = Some((poslany, kniznice));
             }
         }
-        // tituly zoznamu (žetón strany – bez druhu a hľadania): odpoveď patrí najstaršej čakajúcej žiadosti
-        if f.druh.is_none() && f.hladaj.is_none() {
-            let id = self.cakajuce_zoznamy.pop_front();
-            if let (Some(id), U::Strana(f, s)) = (&id, &u)
-                && f.kurzor.is_none()
-            {
-                self.zoznamy.uloz_tituly(id, (**s).clone());
-            }
-            let jeho = match (&id, &self.obrazovka) {
-                (None, _) => true,
-                (Some(id), ObrazovkaS3::Kniznica(k)) => k.zoznam() == Some(id.as_str()),
-                _ => false,
-            };
-            return jeho.then_some(u);
-        }
-        let f = filter(&u)?;
+        let Some(f) = filter(&u) else { return Some(u) };
         let Some(i) = self.overenie_kniznic.iter().position(|(x, _)| *x == f) else { return Some(u) };
         let (f, ukazana) = self.overenie_kniznic.remove(i);
         let plagaty = if self.overenie_kniznic.is_empty() {
@@ -10336,7 +10338,11 @@ mod skusky {
                 "kolo {kolo}: {z:?}"
             );
             match dalsia() {
-                SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(f2, s)) => {
+                SpravaS3::TitulyZoznamu {
+                    zoznam,
+                    udalost: orchidea_tv::s3::UdalostKniznice::Strana(f2, s),
+                } => {
+                    assert_eq!(zoznam, "z1");
                     assert_eq!(*f2, f, "ten istý žetón strany späť");
                     assert!(s.dalsi_kurzor.is_none());
                     assert!(s.polozky[0].id == "k1" && s.polozky[0].dostupne, "{:?}", s.polozky[0].id);
@@ -10352,7 +10358,7 @@ mod skusky {
             .unwrap();
         assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: Moje zoznamy – titulov 1, v knižnici 1"));
         assert!(
-            matches!(dalsia(), SpravaS3::Kniznica(orchidea_tv::s3::UdalostKniznice::Strana(_, s)) if s.polozky[0].id == "k1")
+            matches!(dalsia(), SpravaS3::TitulyZoznamu { udalost: orchidea_tv::s3::UdalostKniznice::Strana(_, s), .. } if s.polozky[0].id == "k1")
         );
         let z = ziadosti.lock().unwrap();
         assert_eq!(z.len(), 3, "druhé otvorenie z pamäte: {:?}", z.iter().map(|x| &x.1).collect::<Vec<_>>());
@@ -11769,7 +11775,8 @@ mod skusky {
         loop {
             let cakat = if krok.is_some() { 300 } else { 10_000 };
             let Ok(s) = vl.1.recv_timeout(Duration::from_millis(cakat)) else { break };
-            let strana = matches!(s, SpravaS3::Kniznica(_) | SpravaS3::Zoznamy(_));
+            let strana =
+                matches!(s, SpravaS3::Kniznica(_) | SpravaS3::Zoznamy(_) | SpravaS3::TitulyZoznamu { .. });
             let x = r.sprava(s);
             zaznam.extend(x.zaznam);
             prikazy.extend(x.prikazy);
