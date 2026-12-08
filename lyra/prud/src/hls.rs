@@ -800,6 +800,8 @@ pub struct KontajnerHls {
     zvuk_zladit_s: Option<i64>,
     /// H106: odkedy obraz čaká na zvuk z vlákna (prázdna fronta)
     zvuk_caka_od: Option<Instant>,
+    /// H106: obraz ide sám (zvuk z vlákna nejde) – ohlásené do záznamu, pri návrate zvuku sa ohlási jeho čas
+    zvuk_sam: bool,
     /// H106: zmena jazyka živého zvuku – nové vydanie sa otvára vo vlákne
     prepinanie: Option<Prepinanie>,
     /// H106: zoznam sa od poslednej otázky zmenil ([`KontajnerHls::zoznam_zmeneny`])
@@ -885,8 +887,9 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     };
     // H106: živý prúd – zvuk vo vlastnom vlákne, otvára sa súbežne s obrazom
     let zivy = volby.zivy_bez_konca && !zoznam.koniec;
+    // (vlákno sa nedá spustiť – WASI – zvuk ako doteraz v tomto vlákne)
     let vo_vlakne = match &adresa_zvuku {
-        Some(a) if zivy => Some(spusti_zvuk(&st, a.clone(), otazka.clone(), &volby, |_| None)),
+        Some(a) if zivy => spusti_zvuk(&st, a.clone(), otazka.clone(), &volby, |_| None).ok(),
         _ => None,
     };
     let mut s = KontajnerHls::novy(st.clone(), adresa, otazka.clone(), zoznam, volby.clone())?;
@@ -894,7 +897,7 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
     s.zaciatok_ns = s.k.zaciatok_ns();
     let zvuk = match (adresa_zvuku, vo_vlakne) {
         (None, _) => None,
-        (Some(_), Some(Ok(mut v))) => Some(match v.cakaj_na_otvorenie(volby.cakanie_na_zvuk) {
+        (Some(_), Some(mut v)) => Some(match v.cakaj_na_otvorenie(volby.cakanie_na_zvuk) {
             Some(Ok(o)) => Ok((Zvuk::Vlakno(v), o.stopy)),
             Some(Err(e)) => Err(e),
             None => {
@@ -908,7 +911,6 @@ pub fn otvor(st: Arc<dyn Stahovac>, adresa: &str, volby: VolbyHls) -> Vysledok<K
                 Err(Chyba::VstupVystup("HLS: zvuk neodpovedá".into()))
             }
         }),
-        (Some(_), Some(Err(e))) => Some(Err(e)),
         (Some(a), None) => Some(otvor_zvuk(st, a, otazka, &volby).map(|z| {
             let stopy = z.stopy.clone();
             (Zvuk::Priamo(Box::new(z)), stopy)
@@ -1144,6 +1146,7 @@ impl KontajnerHls {
             zvuk_prah: None,
             zvuk_zladit_s: None,
             zvuk_caka_od: None,
+            zvuk_sam: false,
             prepinanie: None,
             zoznam_zmena: true,
         })
@@ -1429,6 +1432,7 @@ impl Kontajner for KontajnerHls {
         self.spoj_skonceny = [false, self.zvuk.is_none()];
         self.spoj_caka = false;
         self.zvuk_caka_od = None;
+        self.zvuk_sam = false;
         self.prepinanie = None;
         match self.zvuk.as_mut() {
             Some(Zvuk::Priamo(z)) => {
@@ -1620,7 +1624,14 @@ impl KontajnerHls {
             };
             match r {
                 Ok(Some(mut p)) => {
-                    self.zvuk_caka_od = None;
+                    if let Some(t) = self.zvuk_caka_od.take()
+                        && std::mem::take(&mut self.zvuk_sam)
+                    {
+                        hlas_text(
+                            &self.volby,
+                            &format!("HLS: zvuk sa pripojil po {} ms", t.elapsed().as_millis()),
+                        );
+                    }
                     p.stopa += od;
                     if let Some(s) = self.zvuk_zladit_s.take() {
                         self.zlad_novy_zvuk(&p, s);
@@ -1670,6 +1681,19 @@ impl KontajnerHls {
             (None, Some(_)) => self.moze_bez(0).then_some(1),
             (None, None) => None,
         };
+        // H106: obraz ide sám, lebo zvuk z vlákna nejde (visiace spojenie) – raz do záznamu
+        if vyber == Some(0)
+            && self.spoj_cakajuci[1].is_none()
+            && !self.spoj_skonceny[1]
+            && !self.zvuk_sam
+            && self.zvuk_caka_od.is_some_and(|t| t.elapsed() >= CAKANIE_NA_ZVUK)
+        {
+            self.zvuk_sam = true;
+            hlas_text(
+                &self.volby,
+                &format!("HLS: zvuk nejde {} ms – obraz ide sám", CAKANIE_NA_ZVUK.as_millis()),
+            );
+        }
         if let Some(i) = vyber {
             let p = self.spoj_cakajuci[i].take();
             if let Some(t) = cas(&p) {
@@ -1869,6 +1893,7 @@ impl KontajnerHls {
         self.zvuk_zladit_s = zladit;
         self.zvuk_segmenty.clear();
         self.zvuk_caka_od = None;
+        self.zvuk_sam = false;
         let zaciatok = self.zaciatok_ns.unwrap_or(0);
         v.hotovo(
             p.i,

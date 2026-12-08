@@ -191,6 +191,13 @@ fn citaj(k: &mut dyn Kontajner, obraz: usize, n: usize, najdlhsie: Duration, v: 
     }
 }
 
+/// Voľby s riadkami záznamu (`HLS: …`).
+fn s_riadkami(v: VolbyHls) -> (VolbyHls, Arc<Mutex<Vec<String>>>) {
+    let riadky = Arc::new(Mutex::new(Vec::<String>::new()));
+    let r = riadky.clone();
+    (VolbyHls { hlasenie: Some(Arc::new(move |t: &str| r.lock().unwrap().push(t.into()))), ..v }, riadky)
+}
+
 fn obrazu(p: &[Paket], obraz: usize) -> usize {
     p.iter().filter(|x| x.stopa == obraz).count()
 }
@@ -204,7 +211,8 @@ fn h106_zvuk_visi_obraz_ide_plynulo() {
     let (port, poz) = server_tcp(subory(8, true), |c| segment_jazyka(c, "cs").is_some_and(|k| k >= 1));
     let klient = Arc::new(KlientHttp::novy(None));
     let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
-    let mut k = otvor_vo_vlakne(klient.clone(), a, VolbyHls::default());
+    let (volby, riadky) = s_riadkami(VolbyHls::default());
+    let mut k = otvor_vo_vlakne(klient.clone(), a, volby);
     let stopy = k.stopy().to_vec();
     let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
     let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).expect("stopa zvuku");
@@ -219,12 +227,55 @@ fn h106_zvuk_visi_obraz_ide_plynulo() {
     assert!(zvuku >= 46, "{zvuku}");
     // obraz išiel ďalej, kým zvuk visí v sťahovaní segmentu 1 (jedna požiadavka – nič sa neopakuje)
     assert_eq!(pocet(&poz, |c| segment_jazyka(c, "cs") == Some(1)), 1);
+    let r = riadky.lock().unwrap().clone();
+    assert_eq!(r.iter().filter(|x| *x == "HLS: zvuk nejde 1000 ms – obraz ide sám").count(), 1, "{r:?}");
     // Stop: vlákno zvuku (visí v čítaní) už nepošle nič
     drop(k);
     let stop = Instant::now();
     std::thread::sleep(Duration::from_millis(1500));
     let po = poz.lock().unwrap().iter().filter(|(_, t)| *t > stop + Duration::from_millis(50)).count();
     assert_eq!(po, 0, "po Stop požiadavky: {:?}", poz.lock().unwrap());
+}
+
+/// Prvé spojenie na zvukový segment 1 visí; po nečinnosti (1,5 s) obnova stiahne segment znova – obraz medzitým
+/// ide sám a zvuk sa pripojí bez straty (rámec za rámcom).
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h106_zvuk_sa_pripoji_ked_pride() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static POKUSOV: AtomicUsize = AtomicUsize::new(0);
+    let (port, _) = server_tcp(subory(8, true), |c| {
+        segment_jazyka(c, "cs") == Some(1) && POKUSOV.fetch_add(1, Ordering::Relaxed) == 0
+    });
+    let mut klient = KlientHttp::novy(None);
+    klient.necinnost = Duration::from_millis(1500);
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let (volby, riadky) = s_riadkami(VolbyHls::default());
+    let mut k = otvor_vo_vlakne(Arc::new(klient), a, volby);
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let mut p = Vec::new();
+    let zaciatok = Instant::now();
+    // všetok obraz skôr, ako zvuk po nečinnosti a obnove príde (≈ 2 s)
+    citaj(&mut k, obraz, 199, Duration::from_secs(5), &mut p);
+    assert_eq!(obrazu(&p, obraz), 199);
+    assert!(zaciatok.elapsed() < Duration::from_millis(1900), "{:?}", zaciatok.elapsed());
+    // zvuk do konca (374 rámcov; posledný čaká na ďalší segment)
+    let celkom = ramce(7).end as usize - 1;
+    while p.iter().filter(|x| x.stopa == zvuk).count() < celkom {
+        citaj(&mut k, obraz, usize::MAX, Duration::from_millis(20), &mut p);
+        assert!(
+            zaciatok.elapsed() < Duration::from_secs(8),
+            "zvuk sa nepripojil: {:?}",
+            riadky.lock().unwrap()
+        );
+    }
+    let casy: Vec<i64> = p.iter().filter(|x| x.stopa == zvuk).map(|x| x.pts.unwrap()).collect();
+    assert!(casy.windows(2).all(|w| w[1] - w[0] == RAMEC as i64), "zvuk bez medzery");
+    let r = riadky.lock().unwrap().clone();
+    assert!(r.iter().any(|x| x == "HLS: zvuk nejde 1000 ms – obraz ide sám"), "{r:?}");
+    assert!(r.iter().any(|x| x.starts_with("HLS: zvuk sa pripojil po ")), "{r:?}");
 }
 
 /// Stop počas visiaceho spojenia zvuku a medzi pokusmi obnovy: vlákno zvuku sa ukončí (visiace čítanie skončí
