@@ -7,7 +7,8 @@
 //! 2. **bitovo presné PCM** – celé vzorky (PCM, FLAC) sa len preložia do poradia CTA-861; hĺbka sa nezaokrúhľuje,
 //! 3. **PCM s prevodom** – vzorky `f32` (stratové kodeky) sa zaokrúhlia na hĺbku výstupu; ak sa hĺbka zdroja
 //!    nezmestí, zaokrúhli sa; ak rozloženie nejde do HDMI alebo televízor nemá dosť kanálov, **zmieša sa na stereo**
-//!    (ITU-R BS.775, LFE sa vynechá, koeficienty sa normujú, aby nevzniklo orezanie).
+//!    (ITU-R BS.775, LFE sa vynechá; H118: koeficienty normované na výkon – pri 5.1 −3 dB – a špičky nad plný
+//!    rozsah stlmí obmedzovač, takže nevznikne orezanie).
 //!
 //! Frekvencia sa **neprevzorkúva** (R305): ak ju televízor nevie, prevodník vráti chybu a voľbu urobí volajúci.
 //!
@@ -141,8 +142,15 @@ pub fn sloty_cta(r: RozlozenieKanalov) -> Option<(u8, Vec<Option<usize>>)> {
     Some((ca, s))
 }
 
-/// Koeficienty zmiešania na stereo (ITU-R BS.775: stred a obvod −3 dB, LFE sa vynechá) – pre každý kanál zdroja
-/// (ľavý, pravý), normované tak, aby súčet koeficientov výstupu bol najviac 1 (bez orezania).
+/// Koeficienty zmiešania na stereo (ITU-R BS.775-3, tabuľka 2: `L = L + 0,7071·C + 0,7071·Ls`, stred a obvod
+/// −3 dB, LFE sa vynechá) – pre každý kanál zdroja (ľavý, pravý).
+///
+/// H118 (bod 14, 02 X96 8. 12.: „5.1 → stereo zbytočne tiché“): strana sa normuje na **výkon** (súčet štvorcov
+/// koeficientov najviac 1 – nezávislé kanály rovnakej úrovne dajú stereo rovnako hlasné ako jeden kanál zdroja),
+/// nie na súčet koeficientov. Pri 5.1: L 0,707 · C 0,5 · Ls 0,5 (doteraz 0,414 · 0,293 · 0,293 = −7,7 dB, dialóg
+/// v strede −10,7 dB) – o 4,6 dB hlasnejšie. Súčet koeficientov strany potom môže byť nad 1 (5.1: 1,707), ale
+/// najviac 2 (inak sa strana zmenší viac) – špičky nad plný rozsah stlmí obmedzovač v [`PrevodnikZvuku`]
+/// (bez orezania), fixný bod má rezervu ([`FIXNY_BOD_DO_BITOV`]).
 pub fn zmiesanie_stereo(r: RozlozenieKanalov) -> Vec<[f64; 2]> {
     const C: f64 = std::f64::consts::FRAC_1_SQRT_2;
     let mut k: Vec<[f64; 2]> = (0..32)
@@ -174,13 +182,115 @@ pub fn zmiesanie_stereo(r: RozlozenieKanalov) -> Vec<[f64; 2]> {
     }
     for strana in 0..2 {
         let sucet: f64 = k.iter().map(|x| x[strana]).sum();
-        if sucet > 1.0 {
+        let vykon: f64 = k.iter().map(|x| x[strana] * x[strana]).sum::<f64>().sqrt();
+        let delitel = vykon.max(sucet / NAJVIAC_SUCET_KOEFICIENTOV);
+        if delitel > 1.0 {
             for x in &mut k {
-                x[strana] /= sucet;
+                x[strana] /= delitel;
             }
         }
     }
     k
+}
+
+/// H118: najväčší súčet koeficientov strany po normovaní na výkon – špička zmiešania najviac 2× plný rozsah
+/// (obmedzovač stlmí najviac o 6 dB; fixný bod: súčet ≤ 2^61).
+const NAJVIAC_SUCET_KOEFICIENTOV: f64 = 2.0;
+
+/// H118: čas návratu obmedzovača zmiešania (zosilnenie sa vracia k 1 exponenciálne s touto časovou konštantou).
+const NAVRAT_OBMEDZOVACA_S: f64 = 0.2;
+
+/// H118: nábeh obmedzovača – zisk klesá pred špičkou lineárne najviac o celý rozsah (1 → 0) za tento čas, aby
+/// nevznikol skok zosilnenia (klik); 1 ms – pokles o 6 dB trvá 0,5 ms.
+const NABEH_OBMEDZOVACA_S: f64 = 0.001;
+
+/// H118: držanie obmedzovača – zisk špičky platí už tento čas pred ňou (celý vzostup vlny nad plný rozsah sa
+/// zmenší rovnako – tvar vlny ostane; inak by zisk presne sledoval potrebný a vrchol by bol plochý ako pri orezaní).
+/// 10 ms pokryje vzostup nad plný rozsah pri 2× prebytku od ~20 Hz.
+const DRZANIE_OBMEDZOVACA_S: f64 = 0.01;
+
+/// H118: obmedzovač špičiek po zmiešaní na stereo – zisk (≤ 1) spoločný pre obe strany, počítaný **po bloku**
+/// (blok dekodéra je celý naraz – dopredu sa vidí bez oneskorenia zvuku):
+/// 1. potrebný zisk rámca `r = min(1, plný rozsah / špička rámca)`,
+/// 2. odzadu držanie a nábeh: najmenší potrebný zisk platí [`DRZANIE_OBMEDZOVACA_S`] dozadu, potom
+///    `a[i] = min(r[i], a[i+1] + krok)` – zisk klesá k špičke postupne (bez skoku) a vrchol ostane oblý,
+/// 3. odpredu návrat `g[i] = min(a[i], 1 − (1 − g[i−1])·navrat)`.
+///
+/// `g ≤ r` vždy – **nič sa neoreže**. Pri zisku 1 a vzorkách v rozsahu je výstup bit po bite ten istý ako bez
+/// obmedzovača. Dopredu sa vidí len do konca bloku (špička na začiatku ďalšieho bloku → zisk tam klesne skokom,
+/// ale bez orezania).
+#[derive(Debug, Clone)]
+struct Obmedzovac {
+    zisk: f64,
+    navrat: f64,
+    krok: f64,
+    drzanie: usize,
+    /// potrebný a nábehový zisk rámcov bloku (pamäť sa používa znova – bez alokácie v slučke)
+    potrebny: Vec<f64>,
+    /// rámce, pri ktorých zisk bol pod 1 (štatistika)
+    obmedzenych: u64,
+}
+
+impl Obmedzovac {
+    fn novy(frekvencia: u32) -> Obmedzovac {
+        let f = frekvencia.max(1) as f64;
+        Obmedzovac {
+            zisk: 1.0,
+            navrat: (-1.0 / (NAVRAT_OBMEDZOVACA_S * f)).exp(),
+            krok: 1.0 / (NABEH_OBMEDZOVACA_S * f).max(1.0),
+            drzanie: (DRZANIE_OBMEDZOVACA_S * f) as usize,
+            potrebny: Vec::new(),
+            obmedzenych: 0,
+        }
+    }
+
+    /// Blok (ľavá, pravá strana v jednotkách výstupu pred orezaním) → v mieste hodnoty v `hranice` výstupu.
+    fn blok(&mut self, lave: &mut [i64], prave: &mut [i64], hranice: (i64, i64)) {
+        let max = hranice.1 as f64;
+        let n = lave.len();
+        self.potrebny.clear();
+        let mut nad = false;
+        for (l, r) in lave.iter().zip(prave.iter()) {
+            let spicka = l.unsigned_abs().max(r.unsigned_abs()) as f64;
+            let potrebny = if spicka > max { max / spicka } else { 1.0 };
+            nad |= potrebny < 1.0;
+            self.potrebny.push(potrebny);
+        }
+        if !nad && self.zisk >= 1.0 {
+            // bežný blok: nič nad plným rozsahom, zisk 1 – bez zmeny
+            for x in lave.iter_mut().chain(prave.iter_mut()) {
+                *x = (*x).clamp(hranice.0, hranice.1);
+            }
+            return;
+        }
+        // odzadu: držanie najmenšieho potrebného zisku (hodnota, koľko rámcov ešte), potom nábeh
+        let mut drz = (1.0f64, 0usize);
+        let mut a = 1.0f64;
+        for p in self.potrebny.iter_mut().rev() {
+            if *p <= drz.0 || drz.1 == 0 {
+                drz = (*p, self.drzanie);
+            } else {
+                drz.1 -= 1;
+            }
+            a = drz.0.min(a + self.krok);
+            *p = a;
+        }
+        for i in 0..n {
+            let g = self.potrebny[i].min(self.zisk);
+            if g >= 1.0 {
+                lave[i] = lave[i].clamp(hranice.0, hranice.1);
+                prave[i] = prave[i].clamp(hranice.0, hranice.1);
+                continue;
+            }
+            self.obmedzenych += 1;
+            lave[i] = zaokruhli(lave[i] as f64 * g, hranice.0, hranice.1);
+            prave[i] = zaokruhli(prave[i] as f64 * g, hranice.0, hranice.1);
+            self.zisk = 1.0 - (1.0 - g) * self.navrat;
+            if self.zisk > 1.0 - 1e-9 {
+                self.zisk = 1.0;
+            }
+        }
+    }
 }
 
 /// Kód frekvencie v bajte 3 stavu kanála IEC 60958-3 (bity 24–27, prvý prenášaný bit je najnižší).
@@ -235,7 +345,8 @@ fn zaokruhli(z: f64, od: i64, po: i64) -> i64 {
 const KUS_ZMIESANIA: usize = 256;
 
 /// H81: fixný bod pre celé vzorky do 24 bitov – koeficient má `61 − bitov` desatinných bitov. Súčin s vzorkou
-/// (najviac 2^(bitov−1)) a súčet koeficientov strany ≤ 1 (normované) sa zmestia do i64 (≤ 2^60). Chyba
+/// (najviac 2^(bitov−1)) a súčet koeficientov strany ≤ 2 (H118: [`NAJVIAC_SUCET_KOEFICIENTOV`]) sa zmestia do i64
+/// (≤ 2^61). Chyba
 /// koeficientov je pod 2^−10 najnižšieho bitu výstupu – výsledok sa od výpočtu v `f64` líši najviac o 1 najnižší
 /// bit, a to len tesne pri hranici zaokrúhlenia (skúška `media/tests/zmiesanie.rs`).
 const FIXNY_BOD_DO_BITOV: u8 = 24;
@@ -289,6 +400,7 @@ fn strana_f64<T: Copy>(
 
 /// H81: tá istá strana pre celé vzorky do 24 bitov vo fixnom bode ([`FIXNY_BOD_DO_BITOV`]). Vzorka mimo rozsahu
 /// `bitov` sa oreže (ako pri `cele_na`).
+#[allow(clippy::too_many_arguments)]
 fn strana_cela(
     cleny: &[(usize, f64)],
     bitov: u32,
@@ -297,6 +409,7 @@ fn strana_cela(
     n: usize,
     od: usize,
     vystup: &mut [i64],
+    hranice: (i64, i64),
 ) {
     let m = vystup.len();
     let q = 61 - bitov;
@@ -312,9 +425,8 @@ fn strana_cela(
     // hodnota = súčet / 2^(q + bitov − 1) plného rozsahu; výstup = hodnota · 2^(na − 1) → posun o q + bitov − na
     let posun = q + bitov - na;
     let polovica = 1i64 << (posun - 1);
-    let (od_v, po_v) = (-(1i64 << (na - 1)), (1i64 << (na - 1)) - 1);
     for (v, &s) in vystup.iter_mut().zip(sucet.iter()) {
-        *v = ((s + polovica) >> posun).clamp(od_v, po_v);
+        *v = ((s + polovica) >> posun).clamp(hranice.0, hranice.1);
     }
 }
 
@@ -349,6 +461,9 @@ pub struct PrevodnikZvuku {
     zmiesanie: Vec<[f64; 2]>,
     /// H81: nenulové členy zmiešania po stranách (výpočet po blokoch).
     cleny: ClenyZmiesania,
+    /// H118: obmedzovač špičiek zmiešania (stav medzi blokmi) a súčty strán bloku pred ním (pamäť sa používa znova)
+    obmedzovac: Obmedzovac,
+    surove: [Vec<i64>; 2],
     /// Účinné bity zvuku a bajty kontajnera vzorky (2 alebo 4).
     bitov: u32,
     bajtov: usize,
@@ -381,6 +496,8 @@ impl PrevodnikZvuku {
             sloty: Vec::new(),
             zmiesanie: Vec::new(),
             cleny: ClenyZmiesania::default(),
+            obmedzovac: Obmedzovac::novy(z.frekvencia),
+            surove: [Vec::new(), Vec::new()],
             bitov: 16,
             bajtov: 2,
             zakladna: stopa.zakladna,
@@ -480,9 +597,15 @@ impl PrevodnikZvuku {
         self.bajtov * self.nastavenie.kanalov as usize
     }
 
-    /// Po posune v súbore: rozpracovaná dávka priechodu sa zahodí.
+    /// Po posune v súbore: rozpracovaná dávka priechodu sa zahodí (H118: obmedzovač zmiešania začne odznova).
     pub fn prerusenie(&mut self) {
         self.davka = Davka::default();
+        self.obmedzovac.zisk = 1.0;
+    }
+
+    /// H118: rámce, pri ktorých obmedzovač zmiešania na stereo stlmil zvuk (špička by inak bola orezaná).
+    pub fn obmedzenych_ramcov(&self) -> u64 {
+        self.obmedzovac.obmedzenych
     }
 
     fn zapis(&self, v: i64, ciel: &mut Vec<u8>) {
@@ -540,37 +663,48 @@ impl PrevodnikZvuku {
     /// člen strany sa prejde súvislý úsek kanála (planárne vzorky – bez vetvenia pri vzorke), sčítače na zásobníku,
     /// potom zaokrúhlenie a zápis prekladaných rámcov naraz za kúsok. Celé vzorky do 24 bitov vo fixnom bode
     /// (bez prevodu na `f64` a delenia pri každej vzorke), `f32` a celé nad 24 bitov v `f64` bit po bite ako predtým.
-    fn zmiesaj(&self, blok: &BlokZvuku, ciel: &mut Vec<u8>) {
+    /// H118: súčet ide najprv do širších hraníc (špička zmiešania najviac 2× plný rozsah, rezerva 4×) pre celý
+    /// blok, potom [`Obmedzovac`] a zápis – výstup bez orezania.
+    fn zmiesaj(&mut self, blok: &BlokZvuku, ciel: &mut Vec<u8>) {
         let n = blok.ramcov;
         let na = self.bitov;
         let hranice = (-(1i64 << (na - 1)), (1i64 << (na - 1)) - 1);
+        let siroke = (-(1i64 << (na + 1)), (1i64 << (na + 1)) - 1);
         let mierka_vystupu = (1u64 << (na - 1)) as f64;
+        let [lave, prave] = &mut self.surove;
+        lave.resize(n, 0);
+        prave.resize(n, 0);
         let mut od = 0;
         while od < n {
             let m = (n - od).min(KUS_ZMIESANIA);
-            let mut lr = [[0i64; KUS_ZMIESANIA]; 2];
-            for (strana, vystup) in lr.iter_mut().enumerate() {
+            for (strana, vystup) in [&mut *lave, &mut *prave].into_iter().enumerate() {
                 let cleny = &self.cleny.strany[strana];
-                let vystup = &mut vystup[..m];
+                let vystup = &mut vystup[od..od + m];
                 match &blok.vzorky {
                     VzorkyZvuku::Cele { bitov, data } if *bitov <= FIXNY_BOD_DO_BITOV => {
-                        strana_cela(cleny, *bitov as u32, na, data, n, od, vystup)
+                        strana_cela(cleny, *bitov as u32, na, data, n, od, vystup, siroke)
                     }
                     VzorkyZvuku::Cele { bitov, data } => {
                         let mierka = mierka_vystupu / (1u64 << (*bitov - 1)) as f64;
-                        strana_f64(cleny, mierka, data, n, od, vystup, hranice, |x: i32| x as f64)
+                        strana_f64(cleny, mierka, data, n, od, vystup, siroke, |x: i32| x as f64)
                     }
                     VzorkyZvuku::F32(d) => {
-                        strana_f64(cleny, mierka_vystupu, d, n, od, vystup, hranice, |x: f32| x as f64)
+                        strana_f64(cleny, mierka_vystupu, d, n, od, vystup, siroke, |x: f32| x as f64)
                     }
                 }
             }
-            // prekladané rámce kúska naraz (2 strany × najviac 4 bajty)
+            od += m;
+        }
+        // H118: obmedzovač špičiek (pri zisku 1 a vzorkách v rozsahu bez zmeny)
+        self.obmedzovac.blok(lave, prave, hranice);
+        // prekladané rámce po kúskoch (2 strany × najviac 4 bajty)
+        let mut od = 0;
+        while od < n {
+            let m = (n - od).min(KUS_ZMIESANIA);
             let mut bajty = [0u8; KUS_ZMIESANIA * 2 * 4];
             let mut k = 0;
-            for i in 0..m {
-                for strana in &lr {
-                    let v = strana[i];
+            for i in od..od + m {
+                for v in [lave[i], prave[i]] {
                     if self.bajtov == 2 {
                         bajty[k..k + 2].copy_from_slice(&(v as i16).to_le_bytes());
                         k += 2;
@@ -811,10 +945,11 @@ mod skusky {
         assert_eq!((p.cesta(), p.nastavenie().kanalov), (CestaZvuku::ZmiesanieNaStereo, 2));
         let mut b = BlokZvuku::cele(48_000, R::S5_1_ZADNE, 16);
         b.ramcov = 1;
-        // plný rozsah na všetkých kanáloch: normovanie zabráni orezaniu (L = R = 32767·(1 + 2·0,707)/2,414)
+        // plný rozsah na všetkých kanáloch: H118 – súčet 32767·(0,707 + 2·0,5) stlmí obmedzovač presne na plný rozsah
         b.vzorky = VzorkyZvuku::Cele { bitov: 16, data: vec![32_767; 6] };
         let z = p.pcm(&b).unwrap();
         assert_eq!(z.data, [0xFF, 0x7F, 0xFF, 0x7F]);
+        assert_eq!(p.obmedzenych_ramcov(), 1);
         // iný blok ako stopa → chyba
         let b2 = BlokZvuku::cele(44_100, R::S5_1_ZADNE, 16);
         assert!(p.pcm(&b2).is_err());
@@ -845,6 +980,69 @@ mod skusky {
         let v: Vec<i32> =
             p.pcm(&b).unwrap().data.chunks(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
         assert_eq!(v, [0x4000_0000, i32::MIN]);
+    }
+
+    /// **H118 (bod 14):** 5.1 → stereo normované na výkon (−3 dB): L 0,707, C a Ls 0,5 (doteraz súčet ≤ 1: 0,414
+    /// a 0,293 – o 4,6 dB tichšie); stereo a mono bez zmeny; súčet koeficientov strany najviac 2.
+    #[test]
+    fn h118_zmiesanie_normovane_na_vykon() {
+        let k = zmiesanie_stereo(R::S5_1);
+        let blizko = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        // S5_1: FL FR FC LFE SL SR (poradie bitov rozloženia)
+        let lave: Vec<f64> = k.iter().map(|x| x[0]).collect();
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        assert!(blizko(lave.iter().map(|x| x * x).sum::<f64>(), 1.0), "{lave:?}");
+        assert!(lave.iter().any(|&x| blizko(x, c)) && lave.iter().filter(|&&x| blizko(x, 0.5)).count() == 2);
+        assert_eq!(zmiesanie_stereo(R::STEREO), vec![[1.0, 0.0], [0.0, 1.0]]);
+        assert_eq!(zmiesanie_stereo(RozlozenieKanalov(R::PREDNY_STRED)), vec![[1.0, 1.0]]);
+        for r in [R::S5_1, R::S5_1_ZADNE, R::S7_1, RozlozenieKanalov(u32::MAX)] {
+            for strana in 0..2 {
+                let s: f64 = zmiesanie_stereo(r).iter().map(|x| x[strana]).sum();
+                assert!(s <= 2.0 + 1e-12, "{:#x}: súčet {s}", r.0);
+            }
+        }
+    }
+
+    /// **H118:** obmedzovač – hlasný 5.1 (všetky kanály ±0,9 naraz) sa neoreže: výstup v rozsahu a nie plochý
+    /// (pomer zachovaný – obe strany rovnako), potom tichý zvuk: zisk sa vráti k 1 a výstup je presne ako bez
+    /// obmedzovača; dialóg v strede 0,5 → 0,25 na každej strane (doteraz 0,146).
+    #[test]
+    fn h118_obmedzovac_bez_orezania() {
+        let s = stopa(Kodek::Opus, 48_000, R::S5_1, None);
+        let mut p =
+            PrevodnikZvuku::novy(&s, &tv(&[FormatVzoriekHdmi::S16Le], 2), VolbyZvuku::default()).unwrap();
+        let n = 48_000;
+        let mut b = BlokZvuku::f32(48_000, R::S5_1);
+        b.ramcov = n;
+        // sínus 100 Hz s amplitúdou 0,9 vo všetkých kanáloch: súčet strany 0,9·1,707 = 1,54 plného rozsahu
+        let sinus: Vec<f32> = (0..n)
+            .map(|i| 0.9 * (2.0 * std::f64::consts::PI * 100.0 * i as f64 / 48_000.0).sin() as f32)
+            .collect();
+        b.vzorky = VzorkyZvuku::F32((0..6).flat_map(|_| sinus.iter().copied()).collect());
+        let z = p.pcm(&b).unwrap();
+        let v: Vec<i16> = z.data.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        let najviac = v.iter().map(|x| x.unsigned_abs()).max().unwrap();
+        assert!(najviac <= 32_767 && najviac > 30_000, "špička {najviac}");
+        // orezanie by dalo dlhé plochy na plnom rozsahu – obmedzovač najviac pár rámcov za sebou
+        let mut plocha = 0;
+        let mut najdlhsia = 0;
+        for w in v.chunks(2) {
+            plocha = if w[0].unsigned_abs() >= 32_760 { plocha + 1 } else { 0 };
+            najdlhsia = najdlhsia.max(plocha);
+        }
+        // orezaný sínus by bol na plnom rozsahu ~40 % periódy (~190 rámcov)
+        assert!(najdlhsia <= 5, "plochý vrchol {najdlhsia} rámcov – orezanie");
+        assert!(p.obmedzenych_ramcov() > 0);
+        // tichý dialóg v strede po 2 s ticha: zisk späť na 1 → 0,5·0,5 = 0,25 plného rozsahu
+        let mut ticho = BlokZvuku::f32(48_000, R::S5_1);
+        ticho.ramcov = 2 * n;
+        ticho.vzorky = VzorkyZvuku::F32(vec![0.0; 6 * 2 * n]);
+        p.pcm(&ticho).unwrap();
+        let mut d = BlokZvuku::f32(48_000, R::S5_1);
+        d.ramcov = 1;
+        d.vzorky = VzorkyZvuku::F32(vec![0.0, 0.0, 0.5, 0.0, 0.0, 0.0]);
+        let z = p.pcm(&d).unwrap();
+        assert_eq!(z.data, (8192i16).to_le_bytes().repeat(2));
     }
 
     /// Doterajšie `f_na_cele` (do H81) – vzor pre skúšku zaokrúhlenia bez vetvenia.
