@@ -21,6 +21,20 @@ on:
       - "h264-dekoder/**"
       - "nastroje/skusobne_media.sh"
       - "nastroje/kontrola_merania.py"
+      # A 8. 12. 2026: všetky priečinky, od ktorých KLÍČ závisí (cargo metadata) – zmena v nich mení systém v pamäti,
+      # preto musí dať novú aktualizáciu krabičiek (predtým sa zmena len v tv/, lyra/, media/ … do krabičiek nedostala,
+      # kým sa nezmenil aj sklenik/)
+      - "aac-dekoder/**"
+      - "dlazdice/**"
+      - "farba/**"
+      - "formaty/**"
+      - "kryptografia/**"
+      - "lokalizacia/**"
+      - "lyra/**"
+      - "media/**"
+      - "siet/**"
+      - "tv/**"
+      - "vzhlad/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/sklenik.yml"
