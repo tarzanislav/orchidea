@@ -21,6 +21,7 @@ orchidea-jadro.workspace = true
 sklenik-karta.workspace = true
 sklenik-korene.workspace = true
 orchidea-pismo.workspace = true
+orchidea-lokalizacia.workspace = true
 
 [lints]
 workspace = true
