@@ -163,16 +163,20 @@ pub struct Obnova {
     pub cakanie_ms: u64,
     /// segment vypadol z okna – skok na živý okraj (nespojitosť)
     pub skok_na_okraj: bool,
+    /// **H114 (H112 nález 2):** pokus samostatného zvukového vydania (`EXT-X-MEDIA`), nie obrazu – obraz aj zvuk
+    /// počítajú pokusy každý sám, zberač ich nesmie miešať
+    pub zvuk: bool,
 }
 
 impl Obnova {
-    /// Riadok záznamu prehrávača: `FILM_OBNOVA pokus=N cakanie_ms=… skok_na_okraj=ano|nie`.
+    /// Riadok záznamu prehrávača: `FILM_OBNOVA pokus=N cakanie_ms=… skok_na_okraj=ano|nie prud=obraz|zvuk`.
     pub fn riadok(&self) -> String {
         format!(
-            "FILM_OBNOVA pokus={} cakanie_ms={} skok_na_okraj={}",
+            "FILM_OBNOVA pokus={} cakanie_ms={} skok_na_okraj={} prud={}",
             self.pokus,
             self.cakanie_ms,
-            if self.skok_na_okraj { "ano" } else { "nie" }
+            if self.skok_na_okraj { "ano" } else { "nie" },
+            if self.zvuk { "zvuk" } else { "obraz" }
         )
     }
 }
@@ -187,10 +191,12 @@ pub const RIEDENIE_OBNOVY: Duration = Duration::from_secs(60);
 /// 4 s donekonečna – do záznamu ide 1., 2., 5. a 10. pokus, potom najviac raz za [`RIEDENIE_OBNOVY`] (~64 riadkov
 /// za hodinu namiesto ~900). Nový výpadok (počítadlo pokusov od 1) začína odznova. Číslo pokusu v riadku ukazuje,
 /// koľko ich medzitým bolo. Pokusy samé (a počítadlo siete `FILM_SIET`) sa nemenia. **H108 nález 4:** pokus so
-/// skokom na živý okraj (`skok_na_okraj=ano`) sa zapíše vždy.
+/// skokom na živý okraj (`skok_na_okraj=ano`) sa zapíše vždy. **H114:** obraz a samostatný zvuk ([`Obnova::zvuk`])
+/// sa riedia každý sám – pokus jedného nezahladí riadok druhého.
 #[derive(Debug, Default)]
 pub struct RiedenieObnovy {
-    posledny: std::sync::Mutex<Option<Instant>>,
+    /// posledný zapísaný riadok: [obraz, zvuk]
+    posledny: std::sync::Mutex<[Option<Instant>; 2]>,
 }
 
 impl RiedenieObnovy {
@@ -201,7 +207,8 @@ impl RiedenieObnovy {
 
     /// Ako [`RiedenieObnovy::zapisat`] v čase `teraz` (skúšky).
     pub fn zapisat_v(&self, o: &Obnova, teraz: Instant) -> bool {
-        let mut p = self.posledny.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = self.posledny.lock().unwrap_or_else(|e| e.into_inner());
+        let p = &mut v[usize::from(o.zvuk)];
         let zapisat = match o.pokus {
             // H108 nález 4: skok na živý okraj vždy (zberač z neho počíta skoky)
             _ if o.skok_na_okraj => true,
@@ -1005,7 +1012,12 @@ fn otvor_zvuk_od(
         Hls::Medialny(m) => m,
         Hls::Hlavny(_) => return Err(Chyba::PoskodeneData("HLS: zvukové vydanie je hlavný zoznam".into())),
     };
-    let volby = VolbyHls { posun_mimo: None, volba_zvuku: None, ..volby.clone() };
+    // H114 (H112 nález 2): pokusy obnovy zvuku sa hlásia ako zvuk (`prud=zvuk`) – obraz počíta svoje
+    let hlasenie_obnovy = volby
+        .hlasenie_obnovy
+        .clone()
+        .map(|h| -> HlasenieObnovy { Arc::new(move |o: &Obnova| h(&Obnova { zvuk: true, ..*o })) });
+    let volby = VolbyHls { posun_mimo: None, volba_zvuku: None, hlasenie_obnovy, ..volby.clone() };
     let zivy = volby.zivy_bez_konca && !m.koniec;
     let cislo = od(&m);
     // H108 nález 1: otvorenie (prvý segment, kľúč AES, inicializácia, čakanie na prázdny zoznam) s opakovaním
@@ -1321,6 +1333,7 @@ impl KontajnerHls {
             pokus: self.pokusov_obnovy,
             cakanie_ms: self.obnova_cakanie.as_millis().min(u128::from(u64::MAX)) as u64,
             skok_na_okraj: false,
+            zvuk: false,
         };
         // pri každom pokuse najprv znova mediálny zoznam (okno sa medzitým posunulo)
         if let Err(e) = self.obnov_zoznam(true) {

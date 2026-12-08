@@ -9,8 +9,9 @@
 //!   `PRUD_SKLADBA nazov=<text>` (zakódovaný ako v odkaze).
 //! - **H75 – živá stanica neskončí sama:** po výpadku siete HLS aj MPEG-TS cez HTTP skúšajú znova donekonečna
 //!   (0,5 s → 1 s → 2 s → 4 s, potom stále 4 s); pokus ide do záznamu ako
-//!   `FILM_OBNOVA pokus=<n> cakanie_ms=<n> skok_na_okraj=ano|nie` (`lyra_prud::Obnova::riadok` – len počty, bez
-//!   adresy; H104: len 1., 2., 5., 10. pokus, potom raz za minútu – `lyra_prud::RiedenieObnovy`). Koniec len Stop alebo
+//!   `FILM_OBNOVA pokus=<n> cakanie_ms=<n> skok_na_okraj=ano|nie prud=obraz|zvuk` (`lyra_prud::Obnova::riadok` – len
+//!   počty, bez adresy; H104: len 1., 2., 5., 10. pokus, potom raz za minútu – `lyra_prud::RiedenieObnovy`; H114: obraz
+//!   a samostatný zvuk HLS každý so svojím číslom pokusu a riedením). Koniec len Stop alebo
 //!   prepnutie stanice. Ďalšie riadky z HLS (`HLS: zvukových vydaní …`) idú do záznamu tak, ako ich pošle
 //!   `lyra_prud::VolbyHls::hlasenie` (len počty a jazyky, nikdy adresa).
 //! - Obrazovka (KMS) ostáva medzi stanicami (fáza 2, 237666b).
@@ -105,7 +106,8 @@ impl StanicaPrudu {
         let overenie = crate::prehravac_s3::overenie(&self.uloha.adresa)?;
         let vlakno = VolbyVlakna { najviac_bajtov: predvoleny_rozpocet(), ..VolbyVlakna::default() };
         // H75: obnova po výpadku do záznamu (z vlákna siete – riadok je celý, println! zamyká výstup); H104: len
-        // 1., 2., 5., 10. pokus, potom raz za minútu (trvalý výpadok skúša každé 4 s – ~900 riadkov za hodinu)
+        // 1., 2., 5., 10. pokus, potom raz za minútu (trvalý výpadok skúša každé 4 s – ~900 riadkov za hodinu);
+        // H114: obraz a samostatný zvuk sa riedia zvlášť (`prud=obraz|zvuk`)
         let riedenie = Arc::new(RiedenieObnovy::default());
         let hlasenie: HlasenieObnovy = Arc::new(move |o: &Obnova| {
             if riedenie.zapisat(o) {

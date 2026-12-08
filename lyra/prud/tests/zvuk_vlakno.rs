@@ -335,6 +335,34 @@ fn h106_stop_ukonci_vlakno_zvuku() {
     assert!(po.is_empty(), "po Stop požiadavky: {po:?}");
 }
 
+/// **H114 (H112 nález 2):** pokusy obnovy samostatného zvuku idú do záznamu ako `prud=zvuk` (obraz sa
+/// neobnovuje) – zberač aj riedenie ich počítajú zvlášť od obrazu (predtým rovnaký riadok ako obraz).
+#[test]
+#[cfg_attr(target_os = "wasi", ignore = "WASI nemá sokety TCP ani vlákna")]
+fn h114_obnova_zvuku_sa_hlasi_ako_zvuk() {
+    let (port, _) = server_tcp(subory(8, true), |c| segment_jazyka(c, "cs").is_some_and(|k| k >= 1));
+    let mut klient = KlientHttp::novy(None);
+    klient.necinnost = Duration::from_millis(600);
+    let obnovy = Arc::new(Mutex::new(Vec::<lyra_prud::Obnova>::new()));
+    let o2 = obnovy.clone();
+    let volby = VolbyHls {
+        hlasenie_obnovy: Some(Arc::new(move |o: &lyra_prud::Obnova| o2.lock().unwrap().push(*o))),
+        ..VolbyHls::default()
+    };
+    let a = format!("http://127.0.0.1:{port}/kanal/hlavny.m3u8");
+    let mut k = otvor_vo_vlakne(Arc::new(klient), a, volby);
+    let mut p = Vec::new();
+    let zaciatok = Instant::now();
+    while obnovy.lock().unwrap().len() < 2 {
+        citaj(&mut k, 0, usize::MAX, Duration::from_millis(20), &mut p);
+        assert!(zaciatok.elapsed() < Duration::from_secs(8), "zvuk sa neobnovuje");
+    }
+    let o = obnovy.lock().unwrap().clone();
+    assert!(o.iter().all(|x| x.zvuk), "{o:?}");
+    assert_eq!(o[0].riadok().split(' ').next_back(), Some("prud=zvuk"));
+    assert_eq!((o[0].pokus, o[1].pokus), (1, 2));
+}
+
 /// Stop, keď vlákno „lyra-prud“ samo visí v sťahovaní obrazu (segment 2 – TCP prijme a nič nepošle): vlákno
 /// zvuku (na živom okraji obnovuje zoznam každých 0,5 s) sa zastaví hneď s ním – nečaká, kým „lyra-prud“ dovisí.
 #[test]
