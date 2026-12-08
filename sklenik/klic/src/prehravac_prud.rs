@@ -603,8 +603,8 @@ mod skusky {
         assert_eq!(spoj_obdlzniky((10, 10, 10, 10), (30, 5, 10, 10)), (10, 5, 30, 15));
     }
 
-    /// Výrez roviny 1080p pre oblasť v bodoch návrhu: zaokrúhlený navonok, orezaný na rovinu (H85: `RovinaArgb::vyrez`
-    /// namiesto vlastného prevodu).
+    /// Výrez roviny 1080p pre oblasť v bodoch návrhu: zaokrúhlený navonok, orezaný na rovinu (H85:
+    /// `RovinaArgb::vyrez` namiesto vlastného prevodu).
     #[test]
     fn vyrez_roviny_navonok_a_orezany() {
         let r = RovinaArgb::nova(1.0);
@@ -616,8 +616,8 @@ mod skusky {
 
     /// H85: rovina čísla stanice a správy o zvuku – prekreslenie len zmeneného výrezu do trvalej roviny je bod po
     /// bode rovnaké ako kreslenie celej roviny (`argb_roviny`, doterajší spôsob) – v mierke 1 (1080p) aj 2/3 (720p).
-    /// Kroky: číslo, správa o zvuku, iné číslo (iná šírka), dlhšia správa, skrytie čísla, koniec správy po čase,
-    /// nová rovina pri zadanom čísle (číslo zadané skôr, ako sa dalo kresliť).
+    /// Kroky: číslo, správa o zvuku, iné číslo (iná šírka), dlhšia a kratšia správa, skrytie čísla, koniec správy
+    /// po čase, nová rovina pri zadanom čísle (číslo zadané skôr, ako sa dalo kresliť).
     #[test]
     fn h85_vyrez_ako_cela_rovina() {
         let cislo = |n: u32, cislic: u8, meno: Option<&str>| CisloPrudu {
@@ -652,6 +652,7 @@ mod skusky {
             krok(&mut osd, None, Some("Zvuk: Čeština (2/3)"), t0, "správa o zvuku");
             krok(&mut osd, Some(Some(cislo(123, 3, None))), None, t0, "iné číslo");
             krok(&mut osd, None, Some("Zvuk: Slovenčina, pôvodné vydanie (3/3)"), t0, "dlhšia správa");
+            krok(&mut osd, None, Some("Zvuk: EN (1/3)"), t0, "kratšia správa");
             krok(&mut osd, Some(None), None, t0, "skrytie čísla");
             assert!(osd.zmeny(None, t0 + ZVUK_OSD / 2).is_none(), "správa ešte ostáva");
             krok(&mut osd, None, None, t0 + ZVUK_OSD, "koniec správy");
