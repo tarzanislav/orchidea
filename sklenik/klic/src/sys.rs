@@ -1104,6 +1104,8 @@ pub fn odpoj_s(ciel: &str, lenivo: bool) -> io::Result<()> {
 
 /// **H78:** zapíše na nosič všetko, čo čaká v pamäti pre súborový systém otvoreného súboru `f` (`syncfs(2)`) –
 /// plagáty držia oddiel karty počas obrazovky (`plagaty::DrzanaKarta`) a odpojenie bodu S3 vtedy nič nezapíše.
+/// Plagáty sú len na 64-bitovom Linuxe – inde sa funkcia nepoužije.
+#[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(dead_code))]
 pub fn zapis_suborovy_system(f: &std::fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     unsafe extern "C" {
