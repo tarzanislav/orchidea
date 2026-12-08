@@ -161,6 +161,14 @@ name = "orchidea-lokalizacia"
 version = "0.1.0"
 
 [[package]]
+name = "orchidea-lupen"
+version = "0.1.0"
+dependencies = [
+ "orchidea-pismo",
+ "orchidea-vzhlad",
+]
+
+[[package]]
 name = "orchidea-media"
 version = "0.1.0"
 dependencies = [

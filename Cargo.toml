@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv"]
+members = ["jadro", "gpu", "neuron", "pismo", "zariadenie", "teplo", "dlazdice", "farba", "formaty", "pohlad", "vzhlad", "lupen", "tv", "hevc", "hevc-dekoder", "h264", "h264-dekoder", "aac-dekoder", "media", "siet", "kryptografia", "lokalizacia", "sklenik/karta", "sklenik/klic", "sklenik/korene", "sklenik/sadic", "sklenik/v4l2", "sklenik/zberac", "sklenik/kreslenie", "lyra/mpv", "lyra/sledovanie", "lyra/zvuk", "lyra/s3", "lyra/pozrete", "lyra/prud", "lyra/doplnky", "lyra/iptv"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +23,7 @@ orchidea-farba = { path = "farba" }
 orchidea-formaty = { path = "formaty" }
 orchidea-pohlad = { path = "pohlad" }
 orchidea-vzhlad = { path = "vzhlad" }
+orchidea-lupen = { path = "lupen" }
 orchidea-tv = { path = "tv" }
 orchidea-hevc = { path = "hevc" }
 orchidea-hevc-dekoder = { path = "hevc-dekoder" }

@@ -1,0 +1,19 @@
+[package]
+name = "orchidea-lupen"
+description = "Grafické používateľské rozhranie (Lupeň) – spoločné prvky rozhrania suity ORCHIDEA so stavom, rozložením, zameraním klávesnicou a chladným prekreslením len zmenených oblastí"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[package.metadata.orchidea]
+vrstva = 2
+
+[dependencies]
+orchidea-pismo.workspace = true
+orchidea-vzhlad.workspace = true
+
+[lints]
+workspace = true

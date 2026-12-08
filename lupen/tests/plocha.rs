@@ -1,0 +1,338 @@
+//! Skúšky Lupeňa: správanie prvkov (myš, klávesnica, zameranie, vypnutý prvok), chladné prekreslenie (oblasti zmien
+//! bod po bode rovnaké ako celé kreslenie, nečinnosť bez zmien) a kontrast nakreslených prvkov vo všetkých témach.
+
+use orchidea_lupen::{
+    Akcia, Klaves, Kurzor, Modifikatory, Obdlznik, Plocha, Pozadie, Prvok, TlacidloMysi, Vstup,
+};
+use orchidea_vzhlad::Ikona;
+use orchidea_vzhlad::kreslic::{Kreslic, merat_kontrast};
+use orchidea_vzhlad::tema::{NOC, TEMY};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum P {
+    Nadpis,
+    Orez,
+    Otoc,
+    Ulozit,
+    Jas,
+    Teplota,
+    Mriezka,
+    Sirka,
+    Kvet,
+    Strom,
+}
+
+/// Panel ako v Pohľade: nadpis, tlačidlá s ikonou, posuvníky, prepínač, pole, štítky, hlavná akcia.
+fn panel(mierka: f32) -> Plocha<P> {
+    let mut p = Plocha::nova(Obdlznik::novy(0.0, 0.0, 320.0, 420.0), Pozadie::PlochaVyssia, mierka);
+    let mut s = p.stlpec(20.0, 20.0, 280.0);
+    s.prvok(P::Nadpis, Prvok::Nadpis("Svetlo".into()));
+    s.riadok(vec![
+        (P::Orez, Prvok::ikona(Ikona::Orezat, "Orezať", Some("X"))),
+        (P::Otoc, Prvok::ikona(Ikona::OtocVpravo, "Otočiť vpravo", Some("R"))),
+    ]);
+    s.prvok(P::Jas, Prvok::posuvnik("Jas", 0.0, -100.0, 100.0, 1.0));
+    let mut teplota = Prvok::posuvnik("Teplota", 6500.0, 2500.0, 20_000.0, 100.0);
+    if let Prvok::Posuvnik { jednotka, .. } = &mut teplota {
+        *jednotka = "K".into();
+    }
+    s.prvok(P::Teplota, teplota);
+    s.prvok(P::Mriezka, Prvok::prepinac("Mriežka", false));
+    s.prvok(P::Sirka, Prvok::pole_cisla("Šírka", "4000", "bodov"));
+    s.riadok(vec![(P::Kvet, Prvok::stitok("kvet", true)), (P::Strom, Prvok::stitok("strom", false))]);
+    s.prvok(P::Ulozit, Prvok::tlacidlo("Uložiť", true));
+    p
+}
+
+fn stred(p: &Plocha<P>, id: P) -> (f32, f32) {
+    let r = p.obdlznik(id).unwrap();
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn klik(p: &mut Plocha<P>, x: f32, y: f32) -> Vec<Akcia<P>> {
+    let mut a = p.spracuj(Vstup::Pohyb { x, y }).akcie;
+    a.extend(p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave }).akcie);
+    a.extend(p.spracuj(Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave }).akcie);
+    a
+}
+
+fn kl(p: &mut Plocha<P>, k: Klaves, shift: bool) -> Vec<Akcia<P>> {
+    p.spracuj(Vstup::Klaves { klaves: k, mod_: Modifikatory { shift, ..Default::default() } }).akcie
+}
+
+#[test]
+fn tlacidlo_mysou_a_klavesnicou() {
+    let mut p = panel(1.0);
+    let (x, y) = stred(&p, P::Ulozit);
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Klik(P::Ulozit)]);
+    // stlačenie, odchod myšou a pustenie mimo = nič (rozmyslel si to)
+    p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave });
+    p.spracuj(Vstup::Pohyb { x: 5.0, y: 5.0 });
+    assert!(p.spracuj(Vstup::Pusti { x: 5.0, y: 5.0, tlacidlo: TlacidloMysi::Lave }).akcie.is_empty());
+    // Enter a medzera na zameranom tlačidle
+    p.zamer(Some(P::Orez));
+    assert_eq!(kl(&mut p, Klaves::Enter, false), vec![Akcia::Klik(P::Orez)]);
+    assert_eq!(kl(&mut p, Klaves::Medzera, false), vec![Akcia::Klik(P::Orez)]);
+    // pravé tlačidlo myši tlačidlo nestlačí, ale nad plochou je vstup jej
+    let o = p.spracuj(Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Prave });
+    assert!(o.akcie.is_empty() && o.spracovane);
+}
+
+#[test]
+fn vypnuty_prvok_nic_neurobi_a_tab_ho_preskoci() {
+    let mut p = panel(1.0);
+    p.vypni(P::Ulozit, true);
+    let (x, y) = stred(&p, P::Ulozit);
+    assert!(klik(&mut p, x, y).is_empty());
+    p.vypni(P::Otoc, true);
+    p.zamer(Some(P::Orez));
+    kl(&mut p, Klaves::Tab, false);
+    assert_eq!(p.zamerany(), Some(P::Jas), "Otočiť je vypnuté");
+    // vypnutie zameraného prvku zameranie zruší
+    p.vypni(P::Jas, true);
+    assert_eq!(p.zamerany(), None);
+    p.vypni(P::Ulozit, false);
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Klik(P::Ulozit)]);
+}
+
+#[test]
+fn posuvnik_tahanim_klavesmi_a_rozsah() {
+    let mut p = panel(1.0);
+    let r = p.obdlznik(P::Jas).unwrap();
+    let y = r.y + 26.0;
+    // kliknutie na stopu: hodnota z polohy, počas ťahania náhľad (koniec false), pustenie = koniec
+    let a = p.spracuj(Vstup::Stlac { x: r.x + r.w * 0.75, y, tlacidlo: TlacidloMysi::Lave }).akcie;
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 50.0, koniec: false }]);
+    assert_eq!(p.kurzor(0.0, 0.0), Kurzor::Vodorovne);
+    // ťahanie aj mimo prvku (aj mimo plochy) – hodnota orezaná na rozsah
+    let a = p.spracuj(Vstup::Pohyb { x: r.x + r.w + 500.0, y: 900.0 }).akcie;
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 100.0, koniec: false }]);
+    assert!(p.spracuj(Vstup::Pohyb { x: r.x + r.w + 600.0, y }).akcie.is_empty(), "bez zmeny nič");
+    let a = p.spracuj(Vstup::Pusti { x: 0.0, y: 0.0, tlacidlo: TlacidloMysi::Lave }).akcie;
+    assert_eq!(a, vec![Akcia::Hodnota { id: P::Jas, hodnota: 100.0, koniec: true }]);
+    // klávesy na zameranom posuvníku: krok, Shift = 10 krokov, Home, End
+    p.zamer(Some(P::Jas));
+    assert_eq!(
+        kl(&mut p, Klaves::Vlavo, false),
+        vec![Akcia::Hodnota { id: P::Jas, hodnota: 99.0, koniec: true }]
+    );
+    assert_eq!(
+        kl(&mut p, Klaves::Vlavo, true),
+        vec![Akcia::Hodnota { id: P::Jas, hodnota: 89.0, koniec: true }]
+    );
+    assert_eq!(
+        kl(&mut p, Klaves::Home, false),
+        vec![Akcia::Hodnota { id: P::Jas, hodnota: -100.0, koniec: true }]
+    );
+    assert_eq!(
+        kl(&mut p, Klaves::End, false),
+        vec![Akcia::Hodnota { id: P::Jas, hodnota: 100.0, koniec: true }]
+    );
+    // ateliér nastaví hodnotu (napr. Obnoviť) – orezaná
+    p.nastav_hodnotu(P::Teplota, 50_000.0);
+    assert_eq!(p.hodnota(P::Teplota), Some(20_000.0));
+    // Hore a Dole posúvajú zameranie aj z posuvníka
+    kl(&mut p, Klaves::Dole, false);
+    assert_eq!(p.zamerany(), Some(P::Teplota));
+}
+
+#[test]
+fn zameranie_klavesnicou_a_von_z_plochy() {
+    let mut p = panel(1.0);
+    let mut poradie = Vec::new();
+    loop {
+        let a = kl(&mut p, Klaves::Tab, false);
+        if a == vec![Akcia::ZameranieVon { dopredu: true }] {
+            break;
+        }
+        poradie.push(p.zamerany().unwrap());
+    }
+    assert_eq!(
+        poradie,
+        [P::Orez, P::Otoc, P::Jas, P::Teplota, P::Mriezka, P::Sirka, P::Kvet, P::Strom, P::Ulozit],
+        "nadpis sa nezameria"
+    );
+    assert_eq!(p.zamerany(), None);
+    // Shift+Tab od konca
+    assert!(kl(&mut p, Klaves::Tab, true).is_empty());
+    assert_eq!(p.zamerany(), Some(P::Ulozit));
+    p.zamer_kraj(true);
+    assert_eq!(p.zamerany(), Some(P::Orez));
+    assert_eq!(kl(&mut p, Klaves::Tab, true), vec![Akcia::ZameranieVon { dopredu: false }]);
+    // bez zamerania šípky nepatria ploche (ateliér ich použije na svoje povely)
+    assert!(!p.spracuj(Vstup::Klaves { klaves: Klaves::Vpravo, mod_: Modifikatory::default() }).spracovane);
+}
+
+#[test]
+fn prepinac_a_stitky() {
+    let mut p = panel(1.0);
+    let (x, y) = stred(&p, P::Mriezka);
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Prepnute(P::Mriezka, true)]);
+    assert_eq!(kl(&mut p, Klaves::Medzera, false), vec![Akcia::Prepnute(P::Mriezka, false)]);
+    let (x, y) = stred(&p, P::Kvet);
+    assert_eq!(klik(&mut p, x, y), vec![Akcia::Prepnute(P::Kvet, false)]);
+    p.nastav_zapnute(P::Strom, true);
+    assert_eq!(p.prvok(P::Strom), Some(&Prvok::stitok("strom", true)));
+}
+
+#[test]
+fn pole_pisanie_potvrdenie_a_zrusenie() {
+    let mut p = panel(1.0);
+    let (x, y) = stred(&p, P::Sirka);
+    assert!(klik(&mut p, x, y).is_empty());
+    assert_eq!(p.kurzor(x, y), Kurzor::Text);
+    kl(&mut p, Klaves::Backspace, false);
+    for c in ['2', 'a', '5', '-'] {
+        p.spracuj(Vstup::Znak(c));
+    }
+    // Backspace zmaže poslednú číslicu, písmeno sa nepridá, mínus sa zapíše ako znamienko mínus U+2212
+    assert_eq!(kl(&mut p, Klaves::Enter, false), vec![Akcia::Text(P::Sirka, "40025\u{2212}".into())]);
+    // ateliér počas písania hodnotu neprepíše
+    kl(&mut p, Klaves::Enter, false);
+    p.spracuj(Vstup::Znak('9'));
+    p.nastav_text(P::Sirka, "1");
+    assert!(matches!(p.prvok(P::Sirka), Some(Prvok::Pole { text, .. }) if text.ends_with('9')));
+    // Esc vráti pôvodný text
+    kl(&mut p, Klaves::Esc, false);
+    assert!(matches!(p.prvok(P::Sirka), Some(Prvok::Pole { text, .. }) if text == "40025\u{2212}"));
+    // kliknutie mimo počas písania potvrdí
+    kl(&mut p, Klaves::Enter, false);
+    p.spracuj(Vstup::Znak('0'));
+    let (x, y) = stred(&p, P::Ulozit);
+    assert_eq!(
+        klik(&mut p, x, y),
+        vec![Akcia::Text(P::Sirka, "40025\u{2212}0".into()), Akcia::Klik(P::Ulozit)]
+    );
+    // Tab počas písania potvrdí a posunie zameranie
+    p.zamer(Some(P::Sirka));
+    kl(&mut p, Klaves::Enter, false);
+    assert_eq!(kl(&mut p, Klaves::Tab, false), vec![Akcia::Text(P::Sirka, "40025\u{2212}0".into())]);
+    assert_eq!(p.zamerany(), Some(P::Kvet));
+}
+
+#[test]
+fn necinnost_a_zmeny_len_pri_zmene() {
+    let mut p = panel(1.0);
+    assert_eq!(p.zmeny(), vec![p.hranice()], "prvé kreslenie celé");
+    assert!(p.zmeny().is_empty(), "nič sa nezmenilo");
+    let (x, y) = stred(&p, P::Ulozit);
+    p.spracuj(Vstup::Pohyb { x, y });
+    let z = p.zmeny();
+    assert!(!z.is_empty() && z.iter().all(|o| o.h < 100.0), "len okolie tlačidla: {z:?}");
+    // pohyb po tom istom prvku, po nadpise a po prázdnom mieste nič nemení
+    p.spracuj(Vstup::Pohyb { x: x + 1.0, y });
+    assert!(p.zmeny().is_empty());
+    let (nx, ny) = stred(&p, P::Nadpis);
+    p.spracuj(Vstup::Pohyb { x: nx, y: ny });
+    assert!(!p.zmeny().is_empty(), "odchod z tlačidla");
+    p.spracuj(Vstup::Pohyb { x: nx + 3.0, y: ny });
+    p.spracuj(Vstup::Pohyb { x: 2.0, y: 2.0 });
+    assert!(p.zmeny().is_empty());
+    // rovnaká hodnota od ateliéru = nič
+    p.nastav_hodnotu(P::Jas, 0.0);
+    p.nastav_zapnute(P::Kvet, true);
+    p.nastav_text(P::Sirka, "4000");
+    assert!(p.zmeny().is_empty());
+}
+
+#[test]
+fn bublina_ostane_v_hraniciach() {
+    let mut p: Plocha<P> = Plocha::nova(Obdlznik::novy(0.0, 0.0, 200.0, 100.0), Pozadie::Plocha, 1.0);
+    let mut s = p.stlpec(16.0, 16.0, 168.0);
+    s.prvok(P::Orez, Prvok::ikona(Ikona::Orezat, "Orezať výberom (pomer strán podľa voľby)", Some("X")));
+    let (x, y) = stred(&p, P::Orez);
+    p.zmeny();
+    p.spracuj(Vstup::Pohyb { x, y });
+    let z = p.zmeny();
+    let h = p.hranice();
+    assert!(z.iter().all(|o| h.prienik(o) == Some(*o)), "{z:?}");
+    assert!(
+        z.iter().any(|o| o.y >= 46.0 && o.y + o.h > 80.0),
+        "bublina pod tlačidlom (nad ním nie je miesto): {z:?}"
+    );
+}
+
+/// Pozmení stav plochy krokom `krok` (pohyb, stlačenie, kláves, hodnota od ateliéru).
+fn krok(p: &mut Plocha<P>, krok: usize) {
+    let (ox, oy) = stred(p, P::Otoc);
+    let r = p.obdlznik(P::Teplota).unwrap();
+    match krok {
+        0 => drop(p.spracuj(Vstup::Pohyb { x: ox, y: oy })),
+        1 => drop(p.spracuj(Vstup::Stlac { x: r.x + 40.0, y: r.y + 26.0, tlacidlo: TlacidloMysi::Lave })),
+        2 => drop(p.spracuj(Vstup::Pohyb { x: r.x + 200.0, y: r.y + 30.0 })),
+        3 => drop(p.spracuj(Vstup::Pusti { x: r.x + 200.0, y: r.y + 30.0, tlacidlo: TlacidloMysi::Lave })),
+        4 => drop(kl(p, Klaves::Tab, false)),
+        5 => drop(kl(p, Klaves::Medzera, false)),
+        6 => p.vypni(P::Ulozit, true),
+        7 => p.nastav_hodnotu(P::Jas, -40.0),
+        8 => {
+            p.zamer(Some(P::Sirka));
+            kl(p, Klaves::Enter, false);
+            p.spracuj(Vstup::Znak('7'));
+        }
+        _ => drop(p.spracuj(Vstup::Opustila)),
+    }
+}
+
+/// Chladné prekreslenie: po každom kroku nakreslené len oblasti zmien = celé kreslenie bod po bode (3 mierky,
+/// 2 témy). Mimo oblastí zmien sa nič nezmenilo – inak by sa obraz rozišiel.
+#[test]
+fn oblasti_zmien_su_bod_po_bode_ako_cele_kreslenie() {
+    for mierka in [1.0, 1.5, 2.0] {
+        for t in [&NOC, TEMY[1]] {
+            let mut p = panel(mierka);
+            let h = p.hranice();
+            let mut postupne = Kreslic::novy(h.w, h.h, mierka, 0);
+            p.kresli(&mut postupne, t);
+            p.zmeny();
+            for k in 0..10 {
+                krok(&mut p, k);
+                for o in p.zmeny() {
+                    p.kresli_oblast(&mut postupne, t, o);
+                }
+                let mut cele = Kreslic::novy(h.w, h.h, mierka, 0);
+                p.kresli(&mut cele, t);
+                let rozdiel = postupne.p.body.iter().zip(&cele.p.body).filter(|(a, b)| a != b).count();
+                assert_eq!(rozdiel, 0, "mierka {mierka}, téma {}, krok {k}: {rozdiel} bodov", t.meno);
+            }
+        }
+    }
+}
+
+/// Kontrast textu a ikôn nakreslených prvkov voči tomu, čo je pod nimi, vo všetkých 6 témach a stavoch.
+#[test]
+fn kontrast_vo_vsetkych_temach() {
+    let mut zle = Vec::new();
+    for t in TEMY {
+        for k in 0..10 {
+            let mut p = panel(1.0);
+            for j in 0..=k {
+                krok(&mut p, j);
+            }
+            merat_kontrast(true);
+            let h = p.hranice();
+            let mut kr = Kreslic::novy(h.w, h.h, 1.0, 0);
+            merat_kontrast(false);
+            p.kresli(&mut kr, t);
+            for m in kr.merania.unwrap() {
+                if let Some(min) = orchidea_vzhlad::kontrast::pozadovany_kontrast(t, &m, false)
+                    && m.najmensi + 1e-9 < min
+                {
+                    zle.push(format!("{} krok {k}: „{}“ {:.2} < {min}", t.meno, m.co, m.najmensi));
+                }
+            }
+        }
+    }
+    assert!(zle.is_empty(), "{}", zle.join("\n"));
+}
+
+#[test]
+fn kreslenie_v_mierke_2_je_dvojnasobne() {
+    let p = panel(2.0);
+    let h = p.hranice();
+    let mut k = Kreslic::novy(h.w, h.h, 2.0, 0);
+    p.kresli(&mut k, &NOC);
+    assert_eq!((k.p.sirka, k.p.vyska), (640, 840));
+    // pozadie plochy vyplnené celé (roh mimo prvkov)
+    assert_eq!(k.p.body[0], NOC.plocha_vyssia);
+}

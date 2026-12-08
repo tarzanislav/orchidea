@@ -1,0 +1,119 @@
+//! Prvky rozhrania – čo ukazujú a aké hodnoty nesú. Stav pod myšou, stlačenia a zamerania drží [`crate::Plocha`].
+
+use orchidea_vzhlad::Ikona;
+use orchidea_vzhlad::prvky::Druh;
+
+/// Prvok rozhrania.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prvok {
+    /// Tlačidlo s ikonou a/alebo textom; `tip` a `klaves` ukáže bublina pod myšou; `vybrane` = zapnutý nástroj
+    /// (pásik dole); `male` = výška 28 namiesto 36 bodov.
+    Tlacidlo {
+        druh: Druh,
+        ikona: Option<Ikona>,
+        text: Option<String>,
+        tip: Option<String>,
+        klaves: Option<String>,
+        vybrane: bool,
+        male: bool,
+    },
+    /// Posuvník s menom a hodnotou; `krok` pre šípky (Shift = desaťnásobok), `od_stredu` = výplň od stredu (−…+),
+    /// hodnota sa ukáže s `desatinne` miestami a jednotkou.
+    Posuvnik {
+        meno: String,
+        hodnota: f32,
+        min: f32,
+        max: f32,
+        krok: f32,
+        od_stredu: bool,
+        desatinne: usize,
+        jednotka: String,
+    },
+    /// Prepínač zapnuté / vypnuté s menom vľavo.
+    Prepinac { meno: String, zapnute: bool },
+    /// Pole s textom (pri `len_cisla` len číslice, mínus, čiarka a bodka) a jednotkou; meno vľavo, ak nie je prázdne.
+    Pole { meno: String, text: String, jednotka: String, len_cisla: bool, najviac_znakov: usize },
+    /// Štítok – voľba, ktorá sa prepína (kľúčové slovo, formát).
+    Stitok { text: String, vybrany: bool },
+    /// Nadpis skupiny (nedá sa zamerať).
+    Nadpis(String),
+}
+
+impl Prvok {
+    /// Tlačidlo len s ikonou a bublinou (lišta nástrojov).
+    pub fn ikona(ikona: Ikona, tip: &str, klaves: Option<&str>) -> Prvok {
+        Prvok::Tlacidlo {
+            druh: Druh::Ikona,
+            ikona: Some(ikona),
+            text: None,
+            tip: Some(tip.to_string()),
+            klaves: klaves.map(str::to_string),
+            vybrane: false,
+            male: false,
+        }
+    }
+
+    /// Tlačidlo s textom (`hlavne` = hlavná akcia v akcente).
+    pub fn tlacidlo(text: &str, hlavne: bool) -> Prvok {
+        Prvok::Tlacidlo {
+            druh: if hlavne { Druh::Hlavne } else { Druh::Druhe },
+            ikona: None,
+            text: Some(text.to_string()),
+            tip: None,
+            klaves: None,
+            vybrane: false,
+            male: false,
+        }
+    }
+
+    /// Posuvník od `min` po `max`.
+    pub fn posuvnik(meno: &str, hodnota: f32, min: f32, max: f32, krok: f32) -> Prvok {
+        Prvok::Posuvnik {
+            meno: meno.to_string(),
+            hodnota,
+            min,
+            max,
+            krok,
+            od_stredu: min < 0.0 && max > 0.0,
+            desatinne: 0,
+            jednotka: String::new(),
+        }
+    }
+
+    /// Prepínač.
+    pub fn prepinac(meno: &str, zapnute: bool) -> Prvok {
+        Prvok::Prepinac { meno: meno.to_string(), zapnute }
+    }
+
+    /// Pole na číslo s jednotkou.
+    pub fn pole_cisla(meno: &str, hodnota: &str, jednotka: &str) -> Prvok {
+        Prvok::Pole {
+            meno: meno.to_string(),
+            text: hodnota.to_string(),
+            jednotka: jednotka.to_string(),
+            len_cisla: true,
+            najviac_znakov: 12,
+        }
+    }
+
+    /// Štítok.
+    pub fn stitok(text: &str, vybrany: bool) -> Prvok {
+        Prvok::Stitok { text: text.to_string(), vybrany }
+    }
+
+    /// Dá sa zamerať a ovládať (nadpis nie).
+    pub fn interaktivny(&self) -> bool {
+        !matches!(self, Prvok::Nadpis(_))
+    }
+
+    /// Text hodnoty posuvníka (čísla s desatinnou čiarkou podľa slovenského zápisu, mínus U+2212).
+    pub(crate) fn text_hodnoty(hodnota: f32, desatinne: usize, jednotka: &str) -> String {
+        let s = format!("{:.*}", desatinne, hodnota).replace('.', ",").replace('-', "\u{2212}");
+        let s = if s.trim_start_matches('\u{2212}').chars().all(|c| c == '0' || c == ',') {
+            s.trim_start_matches('\u{2212}').to_string()
+        } else {
+            s
+        };
+        if jednotka.is_empty() { s } else { format!("{s} {jednotka}") }
+    }
+}

@@ -1,0 +1,789 @@
+//! Plocha – prvky s rozložením, stav pod myšou / stlačenia / zamerania, spracovanie vstupu a chladné prekreslenie.
+
+use crate::prvok::Prvok;
+use crate::vstup::{Akcia, Klaves, TlacidloMysi, Vstup};
+use orchidea_pismo::Pismo;
+use orchidea_vzhlad::kreslic::{Kreslic, zakladna_v_strede};
+use orchidea_vzhlad::miery::{
+    IKONA, NADPIS, POLE, POPIS, Rez, STITOK, TEXT, TLACIDLO, TLACIDLO_MALE, TLACIDLO_REZ, UCHOP,
+    ZAMERANIE_HRUBKA, ZAMERANIE_ODSTUP,
+};
+use orchidea_vzhlad::prvky::{self, Stav};
+use orchidea_vzhlad::tema::Tema;
+
+/// Medzera medzi riadkami stĺpca a prvkami riadku (mriežka 4 bodov).
+const MEDZERA: f32 = 8.0;
+/// Výška riadku s prepínačom.
+const RIADOK_PREPINACA: f32 = 32.0;
+/// Výška posuvníka (meno a hodnota nad stopou).
+const VYSKA_POSUVNIKA: f32 = 36.0;
+/// Šírka posuvníka, poľa a prepínača v riadku s inými prvkami.
+const SIRKA_V_RIADKU: f32 = 160.0;
+/// Výška bubliny s popisom.
+const VYSKA_BUBLINY: f32 = 28.0;
+/// Presah kreslenia mimo prvku: rámik zamerania a vyhladenie; pri posuvníku úchop so svätožiarou.
+const PRESAH: f32 = ZAMERANIE_ODSTUP + ZAMERANIE_HRUBKA + 2.0;
+const PRESAH_POSUVNIKA: f32 = 16.0;
+/// Presah bubliny: tieň siaha 6 bodov do strán a 9 nadol (je posunutý o polovicu rozsahu) + vyhladenie.
+const PRESAH_BUBLINY: f32 = 12.0;
+
+/// Obdĺžnik v bodoch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Obdlznik {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Obdlznik {
+    pub fn novy(x: f32, y: f32, w: f32, h: f32) -> Obdlznik {
+        Obdlznik { x, y, w, h }
+    }
+
+    /// Bod (x, y) leží vnútri (ľavý a horný okraj áno, pravý a dolný nie).
+    pub fn obsahuje(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// Obdĺžnik zväčšený o `d` na každú stranu.
+    pub fn rozsireny(&self, d: f32) -> Obdlznik {
+        Obdlznik { x: self.x - d, y: self.y - d, w: self.w + 2.0 * d, h: self.h + 2.0 * d }
+    }
+
+    /// Spoločná časť (žiadna, ak sa nepretínajú).
+    pub fn prienik(&self, o: &Obdlznik) -> Option<Obdlznik> {
+        let (x0, y0) = (self.x.max(o.x), self.y.max(o.y));
+        let (x1, y1) = ((self.x + self.w).min(o.x + o.w), (self.y + self.h).min(o.y + o.h));
+        (x1 > x0 && y1 > y0).then_some(Obdlznik { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+    }
+
+    /// Najmenší obdĺžnik, ktorý obsahuje oba.
+    pub fn zjednotenie(&self, o: &Obdlznik) -> Obdlznik {
+        let (x0, y0) = (self.x.min(o.x), self.y.min(o.y));
+        let (x1, y1) = ((self.x + self.w).max(o.x + o.w), (self.y + self.h).max(o.y + o.h));
+        Obdlznik { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+
+    /// V obrazových bodoch plátna `sirka × vyska` pri mierke (x0, y0, x1, y1; zaokrúhlené smerom von).
+    pub fn v_bodoch(&self, mierka: f32, sirka: usize, vyska: usize) -> (usize, usize, usize, usize) {
+        let k = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+        (
+            k((self.x * mierka).floor(), sirka),
+            k((self.y * mierka).floor(), vyska),
+            k(((self.x + self.w) * mierka).ceil(), sirka),
+            k(((self.y + self.h) * mierka).ceil(), vyska),
+        )
+    }
+}
+
+/// Čím plocha vyplní svoje hranice pred kreslením prvkov. Pri [`Pozadie::Ziadne`] kreslí pozadie ateliér – pred
+/// [`Plocha::kresli_oblast`] musí obnoviť pozadie v tej istej oblasti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pozadie {
+    Ziadne,
+    /// `Tema::plocha` – hlavná plocha okna
+    Plocha,
+    /// `Tema::plocha_vyssia` – panel, ponuka, karta
+    PlochaVyssia,
+}
+
+/// Kurzor myši, ktorý má okno ukázať.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kurzor {
+    Sipka,
+    /// textový kurzor nad poľom
+    Text,
+    /// ťahanie posuvníka
+    Vodorovne,
+}
+
+/// Odozva na vstup.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Odozva<I> {
+    /// čo sa stalo (najčastejšie nič alebo jedna akcia)
+    pub akcie: Vec<Akcia<I>>,
+    /// vstup patril ploche (myš nad ňou alebo ťahanie, kláves pri zameranom prvku) – ateliér ho už nespracuje
+    pub spracovane: bool,
+}
+
+#[derive(Debug)]
+struct Zaznam<I> {
+    id: I,
+    prvok: Prvok,
+    vypnuty: bool,
+    /// plocha prvku na myš a rozloženie
+    r: Obdlznik,
+}
+
+/// Skupina prvkov rozhrania so stavom. Všetko v bodoch; `mierka` musí byť tá istá ako v kresliči (meria sa ňou
+/// šírka textu tak ako pri kreslení).
+#[derive(Debug)]
+pub struct Plocha<I> {
+    hranice: Obdlznik,
+    pozadie: Pozadie,
+    mierka: f32,
+    pismo: Pismo,
+    prvky: Vec<Zaznam<I>>,
+    pod_mysou: Option<usize>,
+    stlaceny: Option<usize>,
+    zamerany: Option<usize>,
+    /// rámik zamerania len po klávesnici (po kliknutí myšou nie)
+    zameranie_viditelne: bool,
+    tahanie: bool,
+    /// pôvodný text poľa, ktoré sa práve upravuje (zamerané pole)
+    uprava: Option<String>,
+    zmeny: Vec<Obdlznik>,
+}
+
+/// Rozloženie prvkov do stĺpca (riadky pod sebou) – vytvorí [`Plocha::stlpec`].
+#[derive(Debug)]
+pub struct Stlpec<'a, I> {
+    plocha: &'a mut Plocha<I>,
+    x: f32,
+    y: f32,
+    w: f32,
+}
+
+impl<I: Copy + PartialEq + std::fmt::Debug> Stlpec<'_, I> {
+    /// Prvok na celý riadok (tlačidlo a štítok vo svojej šírke). Vráti jeho obdĺžnik.
+    pub fn prvok(&mut self, id: I, prvok: Prvok) -> Obdlznik {
+        let (w, h) = self.plocha.rozmer(&prvok, self.w);
+        let r = Obdlznik::novy(self.x, self.y, w, h);
+        self.plocha.pridaj(id, prvok, r);
+        self.y += h + MEDZERA;
+        r
+    }
+
+    /// Prvky vedľa seba (tlačidlá, štítky) s medzerou 8 bodov; čo sa nezmestí, ide do ďalšieho riadku.
+    /// Vráti obdĺžnik celej skupiny.
+    pub fn riadok(&mut self, polozky: Vec<(I, Prvok)>) -> Obdlznik {
+        let (zaciatok, mut x, mut vyska) = (self.y, self.x, 0.0f32);
+        for (id, prvok) in polozky {
+            let (w, h) = self.plocha.rozmer_v_riadku(&prvok);
+            if x > self.x && x + w > self.x + self.w {
+                self.y += vyska + MEDZERA;
+                (x, vyska) = (self.x, 0.0);
+            }
+            self.plocha.pridaj(id, prvok, Obdlznik::novy(x, self.y, w, h));
+            x += w + MEDZERA;
+            vyska = vyska.max(h);
+        }
+        self.y += vyska + MEDZERA;
+        Obdlznik::novy(self.x, zaciatok, self.w, self.y - MEDZERA - zaciatok)
+    }
+
+    /// Voľné miesto.
+    pub fn medzera(&mut self, h: f32) {
+        self.y += h;
+    }
+
+    /// Kde začne ďalší riadok.
+    pub fn y(&self) -> f32 {
+        self.y
+    }
+}
+
+impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
+    /// Prázdna plocha v hranici `hranice` (body). Prvky nech majú od hranice aspoň 16 bodov (rámik zamerania
+    /// a úchop posuvníka sa kreslia mimo prvku, ale nikdy mimo hranice).
+    pub fn nova(hranice: Obdlznik, pozadie: Pozadie, mierka: f32) -> Plocha<I> {
+        Plocha {
+            hranice,
+            pozadie,
+            mierka,
+            pismo: Pismo::stonka(),
+            prvky: Vec::new(),
+            pod_mysou: None,
+            stlaceny: None,
+            zamerany: None,
+            zameranie_viditelne: false,
+            tahanie: false,
+            uprava: None,
+            zmeny: vec![hranice],
+        }
+    }
+
+    /// Hranice plochy.
+    pub fn hranice(&self) -> Obdlznik {
+        self.hranice
+    }
+
+    /// Rozloženie do stĺpca so ľavým horným rohom (x, y) a šírkou `w`.
+    pub fn stlpec(&mut self, x: f32, y: f32, w: f32) -> Stlpec<'_, I> {
+        Stlpec { plocha: self, x, y, w }
+    }
+
+    /// Odstráni všetky prvky (nové rozloženie – iná veľkosť okna, iná mierka); zameranie sa zachová podľa
+    /// označenia prvku pri ďalšom [`Plocha::zamer`].
+    pub fn vyprazdni(&mut self) {
+        self.prvky.clear();
+        (self.pod_mysou, self.stlaceny, self.zamerany, self.tahanie, self.uprava) =
+            (None, None, None, false, None);
+        self.zmeny.push(self.hranice);
+    }
+
+    /// Zmení hranice a mierku (okno inej veľkosti, iná obrazovka); prvky treba rozložiť znova.
+    pub fn nastav_hranice(&mut self, hranice: Obdlznik, mierka: f32) {
+        (self.hranice, self.mierka) = (hranice, mierka);
+        self.vyprazdni();
+    }
+
+    fn pridaj(&mut self, id: I, prvok: Prvok, r: Obdlznik) {
+        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r });
+        self.zmena(self.prvky.len() - 1);
+    }
+
+    /// Šírka textu v bodoch – rovnako ako pri kreslení (`Kreslic::sirka` v tej istej mierke).
+    fn sirka(&self, t: &str, rez: Rez) -> f32 {
+        self.pismo.sirka(t, rez.velkost * self.mierka, rez.hrubka * self.mierka) / self.mierka
+    }
+
+    fn sirka_tlacidla(&self, ikona: bool, text: Option<&str>, h: f32) -> f32 {
+        let ik = if h >= 32.0 { IKONA } else { 16.0 };
+        match (ikona, text) {
+            (true, None) | (false, None) => h,
+            (false, Some(s)) => self.sirka(s, TLACIDLO_REZ) + 2.0 * 16.0,
+            (true, Some(s)) => self.sirka(s, TLACIDLO_REZ) + ik + 8.0 + 2.0 * 14.0,
+        }
+    }
+
+    /// Rozmer prvku na riadok stĺpca šírky `w`.
+    fn rozmer(&self, p: &Prvok, w: f32) -> (f32, f32) {
+        match p {
+            Prvok::Tlacidlo { .. } | Prvok::Stitok { .. } => self.rozmer_v_riadku(p),
+            Prvok::Posuvnik { .. } => (w, VYSKA_POSUVNIKA),
+            Prvok::Prepinac { .. } => (w, RIADOK_PREPINACA),
+            Prvok::Pole { .. } => (w, POLE),
+            Prvok::Nadpis(_) => (w, NADPIS.velkost + 12.0 - MEDZERA),
+        }
+    }
+
+    fn rozmer_v_riadku(&self, p: &Prvok) -> (f32, f32) {
+        match p {
+            Prvok::Tlacidlo { ikona, text, male, .. } => {
+                let h = if *male { TLACIDLO_MALE } else { TLACIDLO };
+                (self.sirka_tlacidla(ikona.is_some(), text.as_deref(), h), h)
+            }
+            Prvok::Stitok { text, .. } => (self.sirka(text, TEXT) + 24.0, STITOK),
+            _ => self.rozmer(p, SIRKA_V_RIADKU),
+        }
+    }
+
+    // ── hodnoty od ateliéru ─────────────────────────────────────────────────────────────────────────────────
+
+    fn index(&self, id: I) -> Option<usize> {
+        self.prvky.iter().position(|z| z.id == id)
+    }
+
+    /// Obdĺžnik prvku.
+    pub fn obdlznik(&self, id: I) -> Option<Obdlznik> {
+        self.index(id).map(|i| self.prvky[i].r)
+    }
+
+    /// Prvok (aj s hodnotou, ako ju vidí človek).
+    pub fn prvok(&self, id: I) -> Option<&Prvok> {
+        self.index(id).map(|i| &self.prvky[i].prvok)
+    }
+
+    /// Hodnota posuvníka.
+    pub fn hodnota(&self, id: I) -> Option<f32> {
+        match self.prvok(id)? {
+            Prvok::Posuvnik { hodnota, .. } => Some(*hodnota),
+            _ => None,
+        }
+    }
+
+    /// Nastaví hodnotu posuvníka (orezanú na rozsah); prekreslí sa len pri zmene.
+    pub fn nastav_hodnotu(&mut self, id: I, v: f32) {
+        let Some(i) = self.index(id) else { return };
+        if let Prvok::Posuvnik { hodnota, min, max, .. } = &mut self.prvky[i].prvok {
+            let v = v.clamp(*min, *max);
+            if *hodnota != v {
+                *hodnota = v;
+                self.zmena(i);
+            }
+        }
+    }
+
+    /// Zapne či vypne prepínač, štítok alebo nástroj (vybrané tlačidlo).
+    pub fn nastav_zapnute(&mut self, id: I, z: bool) {
+        let Some(i) = self.index(id) else { return };
+        let stare = match &mut self.prvky[i].prvok {
+            Prvok::Prepinac { zapnute: v, .. }
+            | Prvok::Stitok { vybrany: v, .. }
+            | Prvok::Tlacidlo { vybrane: v, .. } => std::mem::replace(v, z),
+            _ => return,
+        };
+        if stare != z {
+            self.zmena(i);
+        }
+    }
+
+    /// Text poľa – počas písania do poľa sa nemení (človek má prednosť).
+    pub fn nastav_text(&mut self, id: I, t: &str) {
+        let Some(i) = self.index(id) else { return };
+        if self.uprava.is_some() && self.zamerany == Some(i) {
+            return;
+        }
+        if let Prvok::Pole { text, .. } = &mut self.prvky[i].prvok
+            && text != t
+        {
+            *text = t.to_string();
+            self.zmena(i);
+        }
+    }
+
+    /// Vypne (sivý, nereaguje) alebo zapne prvok. Vypnutý prvok stratí zameranie aj stlačenie.
+    pub fn vypni(&mut self, id: I, vypnuty: bool) {
+        let Some(i) = self.index(id) else { return };
+        if self.prvky[i].vypnuty == vypnuty {
+            return;
+        }
+        if vypnuty {
+            if self.zamerany == Some(i) {
+                (self.zamerany, self.uprava) = (None, None);
+            }
+            if self.stlaceny == Some(i) {
+                (self.stlaceny, self.tahanie) = (None, false);
+            }
+            if self.pod_mysou == Some(i) {
+                self.zmena_bubliny();
+                self.pod_mysou = None;
+            }
+        }
+        self.prvky[i].vypnuty = vypnuty;
+        self.zmena(i);
+    }
+
+    /// Zameraný prvok.
+    pub fn zamerany(&self) -> Option<I> {
+        self.zamerany.map(|i| self.prvky[i].id)
+    }
+
+    /// Zameria prvok (s rámikom – ako po klávesnici); pri `None` zameranie zruší.
+    pub fn zamer(&mut self, id: Option<I>) {
+        let novy = id.and_then(|id| self.index(id)).filter(|&i| self.da_sa_zamerat(i));
+        self.zmen_zameranie(novy, true);
+    }
+
+    /// Zameria prvý (`dopredu`) alebo posledný prvok – keď sem zameranie prišlo z inej časti okna.
+    pub fn zamer_kraj(&mut self, dopredu: bool) {
+        let mut k = (0..self.prvky.len()).filter(|&i| self.da_sa_zamerat(i));
+        let novy = if dopredu { k.next() } else { k.next_back() };
+        self.zmen_zameranie(novy, true);
+    }
+
+    fn da_sa_zamerat(&self, i: usize) -> bool {
+        self.prvky[i].prvok.interaktivny() && !self.prvky[i].vypnuty
+    }
+
+    /// Oblasti, ktoré treba prekresliť ([`Plocha::kresli_oblast`]), od posledného volania; prázdne = nič sa
+    /// nezmenilo (chladný systém – okno nekreslí).
+    pub fn zmeny(&mut self) -> Vec<Obdlznik> {
+        let mut v: Vec<Obdlznik> = Vec::new();
+        for o in self.zmeny.drain(..) {
+            if let Some(o) = o.prienik(&self.hranice)
+                && !v.iter().any(|u| u.prienik(&o) == Some(o))
+            {
+                v.retain(|u| o.prienik(u) != Some(*u));
+                v.push(o);
+            }
+        }
+        v
+    }
+
+    fn zmena(&mut self, i: usize) {
+        let o = self.oblast(i);
+        self.zmeny.push(o);
+    }
+
+    fn zmena_bubliny(&mut self) {
+        if let Some((o, ..)) = self.bublina() {
+            self.zmeny.push(o);
+        }
+    }
+
+    /// Kde sa prvok kreslí (s rámikom zamerania, úchopom a vyhladením).
+    fn oblast(&self, i: usize) -> Obdlznik {
+        let z = &self.prvky[i];
+        z.r.rozsireny(if matches!(z.prvok, Prvok::Posuvnik { .. }) { PRESAH_POSUVNIKA } else { PRESAH })
+    }
+
+    /// Plocha prvku na myš – pri posuvníku aj pol úchopu za koncami stopy.
+    fn plocha_mysi(&self, i: usize) -> Obdlznik {
+        let z = &self.prvky[i];
+        match z.prvok {
+            Prvok::Posuvnik { .. } => Obdlznik::novy(z.r.x - UCHOP / 2.0, z.r.y, z.r.w + UCHOP, z.r.h),
+            _ => z.r,
+        }
+    }
+
+    fn index_na(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.hranice.obsahuje(x, y) {
+            return None;
+        }
+        (0..self.prvky.len()).rev().find(|&i| self.da_sa_zamerat(i) && self.plocha_mysi(i).obsahuje(x, y))
+    }
+
+    /// Kurzor myši v bode (x, y).
+    pub fn kurzor(&self, x: f32, y: f32) -> Kurzor {
+        if self.tahanie {
+            return Kurzor::Vodorovne;
+        }
+        match self.index_na(x, y).map(|i| &self.prvky[i].prvok) {
+            Some(Prvok::Pole { .. }) => Kurzor::Text,
+            _ => Kurzor::Sipka,
+        }
+    }
+
+    // ── vstup ───────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// Spracuje vstup od okna.
+    pub fn spracuj(&mut self, v: Vstup) -> Odozva<I> {
+        let mut akcie = Vec::new();
+        let spracovane = match v {
+            Vstup::Pohyb { x, y } => self.pohyb(x, y, &mut akcie),
+            Vstup::Stlac { x, y, tlacidlo: TlacidloMysi::Lave } => self.stlac(x, y, &mut akcie),
+            Vstup::Pusti { x, y, tlacidlo: TlacidloMysi::Lave } => self.pusti(x, y, &mut akcie),
+            Vstup::Stlac { x, y, .. } | Vstup::Pusti { x, y, .. } => self.index_na(x, y).is_some(),
+            Vstup::Opustila => {
+                if !self.tahanie {
+                    self.nastav_pod_mysou(None);
+                }
+                false
+            }
+            Vstup::Klaves { klaves, mod_ } => self.klaves(klaves, mod_.shift, &mut akcie),
+            Vstup::Znak(c) => self.znak(c),
+        };
+        Odozva { akcie, spracovane }
+    }
+
+    fn nastav_pod_mysou(&mut self, novy: Option<usize>) {
+        if novy == self.pod_mysou {
+            return;
+        }
+        self.zmena_bubliny();
+        if let Some(i) = self.pod_mysou {
+            self.zmena(i);
+        }
+        self.pod_mysou = novy;
+        if let Some(i) = novy {
+            self.zmena(i);
+        }
+        self.zmena_bubliny();
+    }
+
+    fn zmen_zameranie(&mut self, novy: Option<usize>, viditelne: bool) {
+        if novy == self.zamerany && viditelne == self.zameranie_viditelne {
+            return;
+        }
+        if let Some(i) = self.zamerany {
+            self.zmena(i);
+        }
+        (self.zamerany, self.zameranie_viditelne) = (novy, viditelne);
+        if let Some(i) = novy {
+            self.zmena(i);
+        }
+    }
+
+    /// Hodnota posuvníka `i` z polohy myši.
+    fn hodnota_z_x(&self, i: usize, x: f32) -> f32 {
+        let z = &self.prvky[i];
+        match z.prvok {
+            Prvok::Posuvnik { min, max, .. } => {
+                let t = ((x - z.r.x) / z.r.w.max(1.0)).clamp(0.0, 1.0);
+                min + t * (max - min)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Nastaví hodnotu posuvníka `i`; vráti akciu, ak sa zmenila (alebo vždy pri `koniec`).
+    fn posuvnik_na(&mut self, i: usize, v: f32, koniec: bool) -> Option<Akcia<I>> {
+        let id = self.prvky[i].id;
+        let Prvok::Posuvnik { hodnota, min, max, .. } = &mut self.prvky[i].prvok else { return None };
+        let v = v.clamp(*min, *max);
+        let zmenene = *hodnota != v;
+        *hodnota = v;
+        if zmenene {
+            self.zmena(i);
+        }
+        (zmenene || koniec).then_some(Akcia::Hodnota { id, hodnota: v, koniec })
+    }
+
+    fn pohyb(&mut self, x: f32, y: f32, akcie: &mut Vec<Akcia<I>>) -> bool {
+        if self.tahanie
+            && let Some(i) = self.stlaceny
+        {
+            let v = self.hodnota_z_x(i, x);
+            akcie.extend(self.posuvnik_na(i, v, false));
+            return true;
+        }
+        let novy = self.index_na(x, y);
+        self.nastav_pod_mysou(novy);
+        self.hranice.obsahuje(x, y) || self.stlaceny.is_some()
+    }
+
+    fn stlac(&mut self, x: f32, y: f32, akcie: &mut Vec<Akcia<I>>) -> bool {
+        let i = self.index_na(x, y);
+        if self.uprava.is_some() && self.zamerany != i {
+            akcie.extend(self.potvrd_pole());
+        }
+        let Some(i) = i else {
+            self.zmen_zameranie(None, false);
+            return self.hranice.obsahuje(x, y);
+        };
+        self.nastav_pod_mysou(Some(i));
+        self.stlaceny = Some(i);
+        self.zmen_zameranie(Some(i), false);
+        self.zmena(i);
+        match &self.prvky[i].prvok {
+            Prvok::Posuvnik { .. } => {
+                self.tahanie = true;
+                let v = self.hodnota_z_x(i, x);
+                akcie.extend(self.posuvnik_na(i, v, false));
+            }
+            Prvok::Pole { text, .. } if self.uprava.is_none() => self.uprava = Some(text.clone()),
+            _ => {}
+        }
+        true
+    }
+
+    fn pusti(&mut self, x: f32, y: f32, akcie: &mut Vec<Akcia<I>>) -> bool {
+        let Some(i) = self.stlaceny.take() else { return self.hranice.obsahuje(x, y) };
+        self.zmena(i);
+        if std::mem::take(&mut self.tahanie) {
+            let v = match self.prvky[i].prvok {
+                Prvok::Posuvnik { hodnota, .. } => hodnota,
+                _ => 0.0,
+            };
+            akcie.extend(self.posuvnik_na(i, v, true));
+        } else if self.index_na(x, y) == Some(i) {
+            akcie.extend(self.aktivuj(i));
+        }
+        let novy = self.index_na(x, y);
+        self.nastav_pod_mysou(novy);
+        true
+    }
+
+    /// Kliknutie alebo Enter / medzera na prvku.
+    fn aktivuj(&mut self, i: usize) -> Option<Akcia<I>> {
+        let id = self.prvky[i].id;
+        let a = match &mut self.prvky[i].prvok {
+            Prvok::Tlacidlo { .. } => Akcia::Klik(id),
+            Prvok::Prepinac { zapnute: v, .. } | Prvok::Stitok { vybrany: v, .. } => {
+                *v = !*v;
+                Akcia::Prepnute(id, *v)
+            }
+            _ => return None,
+        };
+        self.zmena(i);
+        Some(a)
+    }
+
+    /// Potvrdí upravované pole – vráti nový text (aj nezmenený: ateliér ho overí a prípadne vráti správny).
+    fn potvrd_pole(&mut self) -> Option<Akcia<I>> {
+        self.uprava.take()?;
+        let i = self.zamerany?;
+        self.zmena(i);
+        match &self.prvky[i].prvok {
+            Prvok::Pole { text, .. } => Some(Akcia::Text(self.prvky[i].id, text.clone())),
+            _ => None,
+        }
+    }
+
+    /// Posunie zameranie na ďalší (dopredu) alebo predošlý prvok; za krajom vráti [`Akcia::ZameranieVon`].
+    fn posun_zamerania(&mut self, dopredu: bool) -> Option<Akcia<I>> {
+        let n = self.prvky.len();
+        let dalsi = match self.zamerany {
+            None if dopredu => (0..n).find(|&i| self.da_sa_zamerat(i)),
+            None => (0..n).rev().find(|&i| self.da_sa_zamerat(i)),
+            Some(z) if dopredu => (z + 1..n).find(|&i| self.da_sa_zamerat(i)),
+            Some(z) => (0..z).rev().find(|&i| self.da_sa_zamerat(i)),
+        };
+        self.zmen_zameranie(dalsi, true);
+        dalsi.is_none().then_some(Akcia::ZameranieVon { dopredu })
+    }
+
+    fn klaves(&mut self, k: Klaves, shift: bool, akcie: &mut Vec<Akcia<I>>) -> bool {
+        // písanie do poľa
+        if self.uprava.is_some()
+            && let Some(i) = self.zamerany
+        {
+            match k {
+                Klaves::Enter => akcie.extend(self.potvrd_pole()),
+                Klaves::Tab => {
+                    akcie.extend(self.potvrd_pole());
+                    akcie.extend(self.posun_zamerania(!shift));
+                }
+                Klaves::Esc => {
+                    if let (Some(povodny), Prvok::Pole { text, .. }) =
+                        (self.uprava.take(), &mut self.prvky[i].prvok)
+                    {
+                        *text = povodny;
+                    }
+                    self.zmena(i);
+                }
+                Klaves::Backspace => {
+                    if let Prvok::Pole { text, .. } = &mut self.prvky[i].prvok {
+                        text.pop();
+                    }
+                    self.zmena(i);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if k == Klaves::Tab {
+            akcie.extend(self.posun_zamerania(!shift));
+            return true;
+        }
+        let Some(i) = self.zamerany else { return false };
+        if !self.zameranie_viditelne {
+            self.zmen_zameranie(Some(i), true);
+        }
+        let posuvnik = match self.prvky[i].prvok {
+            Prvok::Posuvnik { hodnota, min, max, krok, .. } => Some((hodnota, min, max, krok)),
+            _ => None,
+        };
+        match (k, posuvnik) {
+            (Klaves::Vlavo | Klaves::Vpravo, Some((h, _, _, krok))) => {
+                let d = if shift { 10.0 * krok } else { krok } * if k == Klaves::Vpravo { 1.0 } else { -1.0 };
+                akcie.extend(self.posuvnik_na(i, h + d, true));
+            }
+            (Klaves::Home, Some((_, min, _, _))) => akcie.extend(self.posuvnik_na(i, min, true)),
+            (Klaves::End, Some((_, _, max, _))) => akcie.extend(self.posuvnik_na(i, max, true)),
+            (Klaves::Hore | Klaves::Vlavo, _) => akcie.extend(self.posun_zamerania(false)),
+            (Klaves::Dole | Klaves::Vpravo, _) => akcie.extend(self.posun_zamerania(true)),
+            (Klaves::Enter, _) if matches!(self.prvky[i].prvok, Prvok::Pole { .. }) => {
+                if let Prvok::Pole { text, .. } = &self.prvky[i].prvok {
+                    self.uprava = Some(text.clone());
+                }
+                self.zmena(i);
+            }
+            (Klaves::Enter | Klaves::Medzera, _) => akcie.extend(self.aktivuj(i)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn znak(&mut self, c: char) -> bool {
+        let (Some(i), Some(_)) = (self.zamerany, &self.uprava) else { return false };
+        if let Prvok::Pole { text, len_cisla, najviac_znakov, .. } = &mut self.prvky[i].prvok {
+            let dovolene =
+                !c.is_control() && (!*len_cisla || c.is_ascii_digit() || "-\u{2212},.".contains(c));
+            if dovolene && text.chars().count() < *najviac_znakov {
+                text.push(if c == '-' && *len_cisla { '\u{2212}' } else { c });
+                self.zmena(i);
+            }
+        }
+        true
+    }
+
+    // ── kreslenie ───────────────────────────────────────────────────────────────────────────────────────────
+
+    fn stav(&self, i: usize) -> Stav {
+        let z = &self.prvky[i];
+        if z.vypnuty {
+            Stav::Vypnuty
+        } else if self.stlaceny == Some(i) && (self.pod_mysou == Some(i) || self.tahanie) {
+            Stav::Stlaceny
+        } else if self.zamerany == Some(i) && (self.zameranie_viditelne || self.uprava.is_some()) {
+            Stav::Zamerany
+        } else if self.pod_mysou == Some(i) {
+            Stav::PodMysou
+        } else {
+            Stav::Bezny
+        }
+    }
+
+    /// Bublina pod myšou: oblasť (s tieňom), stred, spodok, text, kláves. Vždy vnútri hraníc – nad tlačidlom, ak
+    /// sa tam zmestí, inak pod ním.
+    fn bublina(&self) -> Option<(Obdlznik, f32, f32, &str, Option<&str>)> {
+        let i = self.pod_mysou?;
+        if self.stlaceny.is_some() || self.prvky[i].vypnuty {
+            return None;
+        }
+        let Prvok::Tlacidlo { tip: Some(tip), klaves, .. } = &self.prvky[i].prvok else { return None };
+        let kw = klaves.as_deref().map(|s| self.sirka(s, POPIS) + 12.0);
+        let w = self.sirka(tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0);
+        let (r, h) = (self.prvky[i].r, &self.hranice);
+        let mut spodok = r.y - 6.0;
+        if spodok - VYSKA_BUBLINY - PRESAH_BUBLINY < h.y {
+            spodok = r.y + r.h + 6.0 + VYSKA_BUBLINY;
+        }
+        let (lavo, pravo) = (h.x + w / 2.0 + PRESAH_BUBLINY, h.x + h.w - w / 2.0 - PRESAH_BUBLINY);
+        let cx = (r.x + r.w / 2.0).min(pravo).max(lavo);
+        let o =
+            Obdlznik::novy(cx - w / 2.0, spodok - VYSKA_BUBLINY, w, VYSKA_BUBLINY).rozsireny(PRESAH_BUBLINY);
+        Some((o, cx, spodok, tip, klaves.as_deref()))
+    }
+
+    /// Nakreslí celú plochu (v jej hraniciach).
+    pub fn kresli(&self, k: &mut Kreslic, t: &Tema) {
+        self.kresli_oblast(k, t, self.hranice);
+    }
+
+    /// Nakreslí len oblasť `o` (body) – každý bod vnútri rovnako ako [`Plocha::kresli`], body mimo ostanú.
+    pub fn kresli_oblast(&self, k: &mut Kreslic, t: &Tema, o: Obdlznik) {
+        debug_assert!((k.mierka - self.mierka).abs() < 1e-6, "mierka plochy a kresliča sa líši");
+        let Some(o) = o.prienik(&self.hranice) else { return };
+        k.nastav_orez(Some(o.v_bodoch(k.mierka, k.p.sirka, k.p.vyska)));
+        let h = self.hranice;
+        match self.pozadie {
+            Pozadie::Ziadne => {}
+            Pozadie::Plocha => k.obdlznik(h.x, h.y, h.w, h.h, 0.0, t.plocha),
+            Pozadie::PlochaVyssia => k.obdlznik(h.x, h.y, h.w, h.h, 0.0, t.plocha_vyssia),
+        }
+        for i in 0..self.prvky.len() {
+            if self.oblast(i).prienik(&o).is_some() {
+                self.kresli_prvok(k, t, i);
+            }
+        }
+        if let Some((b, cx, spodok, tip, klaves)) = self.bublina()
+            && b.prienik(&o).is_some()
+        {
+            prvky::bublina(k, t, cx, spodok, tip, klaves);
+        }
+        k.nastav_orez(None);
+    }
+
+    fn kresli_prvok(&self, k: &mut Kreslic, t: &Tema, i: usize) {
+        let (z, stav) = (&self.prvky[i], self.stav(i));
+        let (r, vyp) = (z.r, stav == Stav::Vypnuty);
+        let farba_mena = if vyp { t.text_vypnuty } else { t.text };
+        match &z.prvok {
+            Prvok::Tlacidlo { druh, ikona, text, vybrane, .. } => {
+                prvky::tlacidlo(k, t, *druh, stav, *vybrane, r.x, r.y, r.h, *ikona, text.as_deref());
+            }
+            Prvok::Posuvnik { meno, hodnota, min, max, od_stredu, desatinne, jednotka, .. } => {
+                let rozsah = (max - min).max(f32::EPSILON);
+                let poloha = if *od_stredu {
+                    (hodnota - (min + max) / 2.0) / (rozsah / 2.0)
+                } else {
+                    (hodnota - min) / rozsah
+                };
+                let text = Prvok::text_hodnoty(*hodnota, *desatinne, jednotka);
+                prvky::posuvnik(k, t, stav, r.x, r.y, r.w, meno, &text, poloha, *od_stredu);
+            }
+            Prvok::Prepinac { meno, zapnute } => {
+                k.text(meno, r.x, zakladna_v_strede(r.y, r.h, TEXT), TEXT, farba_mena);
+                prvky::prepinac(k, t, stav, r.x + r.w - 40.0, r.y + (r.h - 24.0) / 2.0, *zapnute);
+            }
+            Prvok::Pole { meno, text, jednotka, .. } => {
+                let pw = if meno.is_empty() { r.w } else { (r.w * 0.5).max(96.0).min(r.w) };
+                if !meno.is_empty() {
+                    k.text(meno, r.x, zakladna_v_strede(r.y, r.h, TEXT), TEXT, farba_mena);
+                }
+                prvky::pole(k, t, stav, r.x + r.w - pw, r.y, pw, text, jednotka);
+            }
+            Prvok::Stitok { text, vybrany } => {
+                prvky::stitok(k, t, stav, r.x, r.y, text, *vybrany, r.h);
+            }
+            Prvok::Nadpis(s) => {
+                prvky::nadpis(k, t, s, r.x, r.y);
+            }
+        }
+    }
+}
