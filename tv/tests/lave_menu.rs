@@ -330,3 +330,35 @@ fn pas_menu_pokryje_zmenu_pri_pohybe() {
         }
     }
 }
+
+/// Menu bez OK (vlastník 7. 12.): po pohybe v zameranom menu chce pokoj 300 ms (raz po každom pohybe); Pokoj
+/// vráti náhľad časti a zameranie ostane v menu; dolná skupina (Zdroje) a prepínač len cez OK; bez zamerania nič.
+#[test]
+fn menu_bez_ok_nahlad_po_pokoji() {
+    use orchidea_tv::iptv::{CastIptv, menu_iptv};
+    use orchidea_tv::lave_menu::POKOJ_MENU_MS;
+    let mut m = menu_iptv(stupnica(VelkostPisma::Bezne), CastIptv::ZivaTv, true);
+    assert_eq!(m.potrebny_pokoj(), None, "menu nie je zamerané");
+    m.zameraj(true);
+    assert_eq!(m.potrebny_pokoj(), None, "zameraná je aktívna časť");
+    m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+    assert_eq!(m.zamerana(), Some(CastIptv::Filmy));
+    assert_eq!(m.potrebny_pokoj(), Some(POKOJ_MENU_MS));
+    let o = m.udalost(UdalostMenu::Pokoj);
+    assert_eq!(o.prikaz, Some(PrikazMenu::Nahlad(CastIptv::Filmy)));
+    assert!(o.prekresli.is_some() && m.v_menu(), "zameranie ostáva v menu");
+    assert_eq!(m.potrebny_pokoj(), None, "raz po pohybe");
+    assert_eq!(m.udalost(UdalostMenu::Pokoj).prikaz, None);
+    m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+    assert_eq!(m.potrebny_pokoj(), Some(POKOJ_MENU_MS), "po ďalšom pohybe znova");
+    // dolná skupina (Zdroje) a prepínač len cez OK
+    while m.zamerana() != Some(CastIptv::Zdroje) {
+        m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+    }
+    assert_eq!(m.potrebny_pokoj(), None);
+    m.udalost(UdalostMenu::Kluc(Kluc::Dole));
+    assert_eq!(m.zamerana(), None, "prepínač");
+    assert_eq!(m.potrebny_pokoj(), None);
+    m.zameraj(false);
+    assert_eq!(m.udalost(UdalostMenu::Pokoj).prikaz, None);
+}

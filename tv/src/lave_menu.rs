@@ -37,11 +37,17 @@ pub struct PolozkaMenu<T> {
     pub dole: bool,
 }
 
+/// Pokoj po poslednom pohybe v menu, po ktorom sa obsah prepne na zameranú časť sám (vlastník 7. 12.: menu bez OK,
+/// 250–400 ms).
+pub const POKOJ_MENU_MS: u32 = 300;
+
 /// Udalosť od hostiteľa.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UdalostMenu {
     Kluc(Kluc),
     Mys(Mys),
+    /// hostiteľ: od posledného klávesu uplynulo [`LaveMenu::potrebny_pokoj`] bez ďalšieho klávesu
+    Pokoj,
 }
 
 /// Príkaz pre hostiteľa.
@@ -55,6 +61,9 @@ pub enum PrikazMenu<T> {
     Rozbalene(bool),
     /// Späť v menu
     Spat,
+    /// náhľad časti po pokoji ([`UdalostMenu::Pokoj`]): obsah prepnúť na časť, **zameranie ostáva v menu**
+    /// (do obsahu až ▶ alebo OK)
+    Nahlad(T),
 }
 
 /// Odozva menu.
@@ -87,6 +96,8 @@ pub struct LaveMenu<T> {
     sirka_mien: f32,
     /// obsahu by ostalo málo miesta (veľké písmo, malý TV): menu s názvami len pri zameraní – nad obsahom
     uzke: bool,
+    /// náhľad po poslednom pohybe už bol (ďalší až po ďalšom pohybe)
+    nahlad_bol: bool,
 }
 
 impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
@@ -102,9 +113,19 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
             v_menu: false,
             sirka_mien: 0.0,
             uzke: false,
+            nahlad_bol: true,
         };
         m.sirka_mien = m.zmeraj_sirku_mien();
         m
+    }
+
+    /// Menu bez OK (vlastník 7. 12.): `Some(ms)`, keď má hostiteľ po `ms` bez ďalšieho klávesu poslať
+    /// [`UdalostMenu::Pokoj`] – menu je zamerané, zameraná je iná časť ako aktívna a nie je v dolnej skupine
+    /// (Nastavenia, Odhlásiť, Zdroje, Spravovať – tie len cez OK) ani prepínač; raz po každom pohybe. Obrazovka nemá
+    /// časovač (chladný systém) – čaká hostiteľ.
+    pub fn potrebny_pokoj(&self) -> Option<u32> {
+        let p = self.polozky.get(self.zamerana)?;
+        (self.v_menu && !self.nahlad_bol && !p.dole && p.id != self.aktivna).then_some(POKOJ_MENU_MS)
     }
 
     fn texty_prepinaca() -> [&'static str; 2] {
@@ -352,6 +373,15 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         let n = self.pocet();
         let pred = (self.zamerana, self.v_menu);
         match u {
+            UdalostMenu::Pokoj => {
+                if self.potrebny_pokoj().is_none() {
+                    return OdozvaMenu::default();
+                }
+                self.nahlad_bol = true;
+                let id = self.polozky[self.zamerana].id;
+                self.aktivna = id;
+                return OdozvaMenu { prikaz: Some(PrikazMenu::Nahlad(id)), prekresli: Some(self.oblast()) };
+            }
             UdalostMenu::Kluc(k) => {
                 if !self.v_menu {
                     return OdozvaMenu::default();
@@ -411,6 +441,8 @@ impl<T: Copy + Eq + std::fmt::Debug> LaveMenu<T> {
         if (self.zamerana, self.v_menu) == pred {
             return OdozvaMenu::default();
         }
+        // nový pohyb: po pokoji znova náhľad
+        self.nahlad_bol = false;
         OdozvaMenu { prikaz: None, prekresli: Some(self.oblast()) }
     }
 

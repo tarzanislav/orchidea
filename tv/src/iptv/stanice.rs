@@ -98,6 +98,8 @@ pub enum UdalostStanic {
     Vysledky(Vec<usize>),
     /// rozpísané číslo stanice z ovládača (číslo, počet číslic) – zbiera a vyberá hostiteľ; `None` = skryť
     Cislo(Option<(u32, u8)>),
+    /// menu bez OK: pokoj po pohybe v ľavom menu ([`super::ZivaTv::potrebny_pokoj`])
+    Pokoj,
 }
 
 /// Príkaz pre hostiteľa.
@@ -551,6 +553,8 @@ impl ZoznamStanic {
     pub fn udalost(&mut self, u: UdalostStanic) -> OdozvaStanic {
         let nic = OdozvaStanic::default();
         match u {
+            // starý zoznam staníc nemá ľavé menu
+            UdalostStanic::Pokoj => nic,
             UdalostStanic::Kluc(k) if self.hladanie.is_some() => {
                 let z = self.hladanie.as_mut().expect("hľadanie");
                 match z.udalost(UdalostZadania::Kluc(k)) {

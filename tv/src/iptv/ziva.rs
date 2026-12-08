@@ -608,6 +608,16 @@ impl ZivaTv {
         self.casti.clear();
         let nic = OdozvaStanic::default();
         match u {
+            UdalostStanic::Pokoj => {
+                if self.potrebny_pokoj().is_none() {
+                    return nic;
+                }
+                let o = self.menu.udalost(UdalostMenu::Pokoj);
+                match o.prikaz {
+                    Some(p) => self.prikaz_menu(p, o.prekresli),
+                    None => nic,
+                }
+            }
             UdalostStanic::Kluc(k) if self.hladanie.is_some() => {
                 let z = self.hladanie.as_mut().expect("hľadanie");
                 match z.udalost(UdalostZadania::Kluc(k)) {
@@ -765,7 +775,40 @@ impl ZivaTv {
                 OdozvaStanic { prikaz: Some(PrikazStanic::MenuRozbalene(b)), prekresli: Self::cela() }
             }
             PrikazMenu::Spat => OdozvaStanic { prikaz: Some(PrikazStanic::Zavriet), prekresli: None },
+            // menu bez OK: časť tejto obrazovky sa ukáže hneď, zameranie ostane v menu; Hľadať (klávesnica by
+            // vzala klávesy) len cez OK; Filmy a Seriály otvorí hostiteľ (A: zameranie ponechať v menu)
+            PrikazMenu::Nahlad(c) => {
+                let k = match c {
+                    CastIptv::Oblubene => KategoriaStanic::Oblubene,
+                    CastIptv::Historia => KategoriaStanic::Historia,
+                    CastIptv::ZivaTv => KategoriaStanic::Vsetky,
+                    CastIptv::Filmy | CastIptv::Serialy => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        let druh = if c == CastIptv::Filmy { DruhVod::Filmy } else { DruhVod::Serialy };
+                        return OdozvaStanic {
+                            prikaz: Some(PrikazStanic::Vod(druh)),
+                            prekresli: Self::cela(),
+                        };
+                    }
+                    CastIptv::Hladat | CastIptv::Zdroje => {
+                        self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                        return OdozvaStanic { prikaz: None, prekresli };
+                    }
+                };
+                self.menu.nastav_aktivnu(CastIptv::ZivaTv);
+                let p = self.otvor_kategoriu(k, false);
+                OdozvaStanic { prikaz: None, prekresli: Self::spoj(p, prekresli) }
+            }
         }
+    }
+
+    /// Menu bez OK: `Some(ms)` – hostiteľ po `ms` bez ďalšieho klávesu pošle [`UdalostStanic::Pokoj`]
+    /// ([`LaveMenu::potrebny_pokoj`]).
+    pub fn potrebny_pokoj(&self) -> Option<u32> {
+        if self.zona != ZonaZivej::Menu || self.hladanie.is_some() {
+            return None;
+        }
+        self.menu.potrebny_pokoj()
     }
 
     /// Príkaz stĺpca kategórií.

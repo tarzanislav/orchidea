@@ -5471,6 +5471,8 @@ impl RelaciaS3 {
                     v.prikazy.push(PrikazS3::LaveMenu(b));
                     v.krok = KrokS3::Kresli;
                 }
+                // C: menu bez OK – náhľad časti po pokoji (UdalostMenu::Pokoj); hostiteľ ho zatiaľ neposiela (A)
+                Some(PrikazMenu::Nahlad(_)) => {}
                 None => {}
             }
             return v;

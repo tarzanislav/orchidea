@@ -694,3 +694,34 @@ fn vymena_zoznamu_zachova_miesto() {
     assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Vsetky);
     assert_eq!(o.zameranie().1, Some(10), "zameraná stanica ostala");
 }
+
+/// Menu bez OK v Živej TV: po pokoji sa kategória (Obľúbené, História, Živá TV) ukáže hneď a zameranie ostane
+/// v menu; Filmy pošlú hostiteľovi príkaz VOD; Hľadať len cez OK (klávesnica by vzala klávesy).
+#[test]
+fn menu_bez_ok_v_zivej_tv() {
+    let mut o = ZivaTv::nova(stupnica(VelkostPisma::Bezne), UdajeStanic { historia: vec![2, 5], ..udaje() });
+    odpovedz(&mut o);
+    assert_eq!(o.potrebny_pokoj(), None, "zameranie v obsahu");
+    do_zony(&mut o, ZonaZivej::Menu);
+    while o.menu().zamerana() != Some(CastIptv::Historia) {
+        k(&mut o, Kluc::Hore);
+    }
+    assert!(o.potrebny_pokoj().is_some());
+    let r = o.udalost(UdalostStanic::Pokoj);
+    assert!(r.prekresli.is_some() && r.prikaz.is_none());
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Historia);
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu, "zameranie ostáva v menu");
+    assert_eq!(o.potrebny_pokoj(), None);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Oblubene));
+    o.udalost(UdalostStanic::Pokoj);
+    assert_eq!(o.aktivna_kategoria(), KategoriaStanic::Oblubene);
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.menu().zamerana(), Some(CastIptv::Hladat));
+    assert_eq!(o.udalost(UdalostStanic::Pokoj).prikaz, None);
+    assert_eq!(o.zameranie().0, ZonaZivej::Menu, "Hľadať len cez OK");
+    while o.menu().zamerana() != Some(CastIptv::Filmy) {
+        k(&mut o, Kluc::Dole);
+    }
+    assert_eq!(o.udalost(UdalostStanic::Pokoj).prikaz, Some(PrikazStanic::Vod(DruhVod::Filmy)));
+}

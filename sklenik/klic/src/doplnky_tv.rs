@@ -1681,6 +1681,8 @@ impl RelaciaDoplnkov {
                 self.menu.zameraj(false);
                 self.otvor_cast(c, v);
             }
+            // C: menu bez OK – náhľad časti po pokoji (UdalostMenu::Pokoj); hostiteľ ho zatiaľ neposiela (zapojí A)
+            Some(PrikazMenu::Nahlad(_)) => {}
         }
     }
 
