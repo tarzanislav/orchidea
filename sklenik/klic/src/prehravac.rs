@@ -31,6 +31,8 @@
 //! FILM_SW obr/s=<x.x> vynechanych=<n> teplota=<t> uroven=<…> …   (H50, H61: softvérový HEVC a H.264, každých 10 s – `prehravac_sw`)
 //! FILM_SIET opakovani=<n> dns_z_pamate=<n> dns_zastarane=<n> dns_chyb=<n> dns_vlastny=<n> dns_c=<n> dns_spolocne=<n> spojeni_nove=<n> spojeni_znova=<n> tls_chacha=<n> tls_aes=<n> aes_hw=0|1   (H52, H54, H55, H56: S3 a stanica, pred FILM_VYSLEDOK)
 //! FILM_TEPLO cast=usek|celok cas_s=<s> teplota=… takt_mhz=<min>/<priemer>/<max> strop_mhz=… strazca=ano|nie cpu_pct=… …   (H81: `meranie_filmu`)
+//! FILM_ZVUK_HLADUJE ms=<fronta zvuku prázdna> cas_ms=<poloha> diera=ano|nie   (H111: zariadenie dohralo, zvuk nejde – obraz ide ďalej)
+//! FILM_ZVUK_OBNOVENY po_ms=<hladovanie> zahodene_ms=<zvuk pred hodinami> stalo_ms=<hodiny stáli – nebol ani obraz> odchylka_ms=<zvuk − hodiny pri prevzatí>   (H111)
 //! ```
 //!
 //! H81 (A, 8. 12. 2026): `FILM_TEPLO` každých 30 s počas filmu (slučka hardvérového dekodéra) a `cast=celok` za celý
@@ -67,7 +69,7 @@ use crate::v4l2::{self, PrudDekodera, UdalostDekodera};
 use crate::zvuk::film::{PrudZvuku, VystupZvuku};
 use orchidea_media::kontajner::{self, Kontajner, Posun};
 use orchidea_media::limity::Limity;
-use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, VolbyPrehravania};
+use orchidea_media::prehravanie::{Prehravanie, PrijatieSnimky, UdalostZvuku, VolbyPrehravania};
 use orchidea_media::r5::{Obnova, SchopnostiHdmi, TokVidea};
 use orchidea_media::stopa::DruhStopy;
 use orchidea_media::zdroj::SuborovyZdroj;
@@ -131,6 +133,45 @@ pub struct Vysledok {
     pub poradie_od: Option<u64>,
     /// H81: takt jadier, zásah strážcu a čas procesora za film (`meranie_filmu`) – polia pred `stav=`.
     pub zataz: Option<crate::meranie_filmu::SuhrnZataze>,
+    /// H111: hladovania zvuku za film (riadky `FILM_ZVUK_HLADUJE` – najviac [`NAJVIAC_RIADKOV_HLADU`]).
+    pub hladovani: u32,
+}
+
+/// H111: najviac hladovaní zvuku za film s riadkami `FILM_ZVUK_HLADUJE` / `FILM_ZVUK_OBNOVENY` (zvuk, ktorý ide len
+/// po kúskoch, nezahltí denník).
+pub const NAJVIAC_RIADKOV_HLADU: u32 = 20;
+
+/// H111: riadok denníka pri prechode hladovania zvuku (jadro prehrávania – `Prehravanie::udalosti_zvuku`).
+pub fn riadok_hladu(u: UdalostZvuku) -> String {
+    let ms = |ns: i64| ns.div_euclid(1_000_000);
+    match u {
+        UdalostZvuku::Hladuje { prazdna_ns, cas_ns } => format!(
+            "FILM_ZVUK_HLADUJE ms={} cas_ms={} diera={}",
+            ms(prazdna_ns),
+            ms(cas_ns),
+            if prazdna_ns == 0 { "ano" } else { "nie" }
+        ),
+        UdalostZvuku::Obnoveny { po_ns, zahodene_ns, stalo_ns, odchylka_ns } => format!(
+            "FILM_ZVUK_OBNOVENY po_ms={} zahodene_ms={} stalo_ms={} odchylka_ms={}",
+            ms(po_ns),
+            ms(zahodene_ns),
+            ms(stalo_ns),
+            ms(odchylka_ns)
+        ),
+    }
+}
+
+/// H111: riadky prechodov hladovania zvuku od posledného kola (slučka hardvérového aj softvérového dekodéra) – raz
+/// na prechod, najviac [`NAJVIAC_RIADKOV_HLADU`] hladovaní za film.
+pub(crate) fn hlas_hladu(p: &mut Prehravanie, v: &mut Vysledok) {
+    for u in p.udalosti_zvuku() {
+        if matches!(u, UdalostZvuku::Hladuje { .. }) {
+            v.hladovani = v.hladovani.saturating_add(1);
+        }
+        if v.hladovani <= NAJVIAC_RIADKOV_HLADU {
+            println!("{}", riadok_hladu(u));
+        }
+    }
 }
 
 impl Vysledok {
@@ -1499,6 +1540,8 @@ fn slucka(
                 p.meranie_zvuku(m);
                 posledne_meranie = Instant::now();
             }
+            // H111: zvuk hladuje / znova ide – riadok denníka pri prechode (obraz ide ďalej, hodiny v jadre)
+            hlas_hladu(p, v);
         }
         // 5. koniec: dekodér vydal poslednú snímku, obrazovka ukazuje poslednú (drží len ju) a zvuk je odovzdaný;
         // potom sa zvuk v zariadení dohrá (najviac 3 s)
@@ -1932,6 +1975,28 @@ mod skusky {
         };
         let s = schopnosti_vystupu(Some(&tv), &hdmi, None).unwrap();
         assert_eq!((s.max_kanalov, s.frekvencie), (2, vec![48_000]));
+    }
+
+    /// H111: riadky prechodov hladovania zvuku – pevný tvar, ms celé (záporná odchýlka nadol).
+    #[test]
+    fn h111_riadky_hladu() {
+        assert_eq!(
+            riadok_hladu(UdalostZvuku::Hladuje { prazdna_ns: 512_300_000, cas_ns: 63_017_035_869 }),
+            "FILM_ZVUK_HLADUJE ms=512 cas_ms=63017 diera=nie"
+        );
+        assert_eq!(
+            riadok_hladu(UdalostZvuku::Hladuje { prazdna_ns: 0, cas_ns: 3_000_000_000 }),
+            "FILM_ZVUK_HLADUJE ms=0 cas_ms=3000 diera=ano"
+        );
+        assert_eq!(
+            riadok_hladu(UdalostZvuku::Obnoveny {
+                po_ns: 3_184_524_206,
+                zahodene_ns: 1_942_499_999,
+                stalo_ns: 1_250_000_000,
+                odchylka_ns: -14_606_281
+            }),
+            "FILM_ZVUK_OBNOVENY po_ms=3184 zahodene_ms=1942 stalo_ms=1250 odchylka_ms=-15"
+        );
     }
 
     #[test]
