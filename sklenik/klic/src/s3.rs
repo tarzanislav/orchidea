@@ -108,6 +108,11 @@
 //!   (RFC 8446 4.1.2) s ponukou TLS 1.3 **aj** 1.2 (sady ECDHE/AES-GCM/ChaCha20, skupiny X25519, P-256, P-384) len na
 //!   čítanie odpovede – verzia, sada, skupina (aj HelloRetryRequest) alebo upozornenie servera. Výmena sa nedokončí,
 //!   nič sa neoverí ani nepošle ďalej. Do záznamu len čísla a mená algoritmov, bez mena servera a adries IP.
+//! - **H95 Filmy** (vlastník 7. 12.: zoradenie, filtre, náhodný výber; C 2dd992b, F b573a73): žánre `GET /genres`
+//!   raz za reláciu (`KniznicaS3::potrebne_zanre` → `PrikazS3::Zanre`), náhodný titul podľa filtra knižnice
+//!   (`AkciaS3::Nahodny` → `PrikazS3::Nahodny` → detail, nič → hlásenie v knižnici), zoradenie a filtre Filmov
+//!   a Seriálov zvlášť na karte (slot `KNIZNICA`, riadky `filmy …` / `serialy …`) – uložia sa po zatvorení panela,
+//!   ďalšie otvorenie ich obnoví (`KniznicaS3::s_nastavenim`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -4056,6 +4061,8 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
         if sparovane {
             // profil schopností raz po štarte (V4L2, karta) – otvorenie S3 ho potom má v pamäti vlákna
             self.profil_prikaz();
+            // H95: aj nastavenie knižníc (karta raz) – stav pri otvorení S3 ho potom pošle z pamäte
+            let _ = self.nastavenie_kniznice();
             self.domov(true);
         }
     }
