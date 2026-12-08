@@ -50,6 +50,15 @@ const ROZ_INHIBIT_ANY: u8 = 54;
 
 /// Najdlhšia cesta (list + sprostredkujúce), ktorú klient skúsi.
 const NAJVIAC_CESTA: usize = 8;
+/// Najviac sprostredkujúcich certifikátov z odpovede servera, ktoré sa pri hľadaní cesty zvážia (ďalšie sa
+/// ignorujú; skutočné servery posielajú 1–4).
+const NAJVIAC_SPROSTREDKUJUCICH: usize = 10;
+/// Najviac overení podpisu certifikátu na jedno hľadanie cesty (bežná reťaz potrebuje 2–4).
+const NAJVIAC_OVERENI: u32 = 32;
+/// Najviac krokov hľadania do hĺbky na jedno hľadanie cesty.
+const NAJVIAC_KROKOV: u32 = 256;
+/// Chyba pri vyčerpanom rozpočte – hľadanie sa hneď končí (nehľadá sa ďalšia vetva).
+const VYCERPANE: &str = "príliš veľa možností pri hľadaní cesty certifikátov (rozpočet overení vyčerpaný)";
 
 // ---- DER (X.690) ----
 
@@ -683,6 +692,36 @@ fn meno_sedi(server: &str, vzor: &str) -> bool {
     !vzor.contains('*') && server == vzor
 }
 
+/// Stav jedného hľadania cesty: sprostredkujúce od servera, počítadlá rozpočtu a pamäť overených podpisov.
+struct Hladanie {
+    sprostredkujuce: Vec<Certifikat>,
+    overeni: u32,
+    krokov: u32,
+    /// (kľúč vydavateľa, DER certifikátu) → výsledok overenia podpisu
+    pamat: Vec<(VerejnyKluc, Vec<u8>, Result<(), String>)>,
+}
+
+impl Hladanie {
+    fn nove(sprostredkujuce: Vec<Certifikat>) -> Hladanie {
+        Hladanie { sprostredkujuce, overeni: 0, krokov: 0, pamat: Vec::new() }
+    }
+
+    /// Overí podpis certifikátu `c` kľúčom `kluc` (z pamäte, ak už bol overený). Vonkajšia chyba = vyčerpaný
+    /// rozpočet (hľadanie končí), vnútorná = podpis nesedí.
+    fn over(&mut self, kluc: &VerejnyKluc, c: &Certifikat) -> Result<Result<(), String>, String> {
+        if let Some((_, _, v)) = self.pamat.iter().find(|(k, d, _)| k == kluc && *d == c.der) {
+            return Ok(v.clone());
+        }
+        if self.overeni >= NAJVIAC_OVERENI {
+            return Err(VYCERPANE.into());
+        }
+        self.overeni += 1;
+        let v = over_podpis_certifikatu(kluc, c.algoritmus, c.tbs(), &c.podpis);
+        self.pamat.push((kluc.clone(), c.der.clone(), v.clone()));
+        Ok(v)
+    }
+}
+
 /// Overovač servera: dôveryhodné koreňové autority a aktuálny čas.
 pub struct Overenie {
     korene: Vec<Certifikat>,
@@ -743,8 +782,18 @@ impl Overenie {
         Ok(())
     }
 
-    /// Hľadá cestu od `cesta.last()` ku koreňu; `sprostredkujuce` = ďalšie certifikáty od servera.
-    fn cesta(&self, cesta: &mut Vec<Certifikat>, sprostredkujuce: &[Certifikat]) -> Result<(), String> {
+    /// Hľadá cestu od `cesta.last()` ku koreňu do hĺbky (sprostredkujúce = ďalšie certifikáty od servera).
+    ///
+    /// Obrana proti útoku hľadaním (H113): server pošle veľa autorít s rovnakým menom a kľúčom (napr. samopodpísané
+    /// „slučky“) a skúšanie všetkých poradí by trvalo hodiny. Preto (a) najviac [`NAJVIAC_OVERENI`] overení podpisu
+    /// na jedno hľadanie, potom chyba; (b) výsledok overenia (kľúč vydavateľa, certifikát) sa pamätá; (c) kandidát
+    /// s (subjekt, kľúč), ktorý už v ceste je, sa preskočí – v správnej ceste sa autorita nikdy neopakuje
+    /// (RFC 5280 6.1: cesta je postupnosť rôznych autorít; prehliadače to riešia rovnako).
+    fn cesta(&self, h: &mut Hladanie, cesta: &mut Vec<Certifikat>) -> Result<(), String> {
+        h.krokov += 1;
+        if h.krokov > NAJVIAC_KROKOV {
+            return Err(VYCERPANE.into());
+        }
         let posledny = cesta.last().ok_or("prázdna cesta")?.clone();
         // koreň, ktorý ho vydal (alebo je ním samotný)
         let mut chyba = String::from("chýba dôveryhodná autorita vydavateľa");
@@ -753,12 +802,7 @@ impl Overenie {
                 return self.skontroluj_cestu(cesta, None, self.po[i]);
             }
             if koren.subjekt == posledny.vydavatel {
-                match over_podpis_certifikatu(
-                    &koren.kluc,
-                    posledny.algoritmus,
-                    posledny.tbs(),
-                    &posledny.podpis,
-                ) {
+                match h.over(&koren.kluc, &posledny)? {
                     Ok(()) => match self.skontroluj_cestu(cesta, Some(koren), self.po[i]) {
                         Ok(()) => return Ok(()),
                         Err(e) => chyba = e,
@@ -770,18 +814,21 @@ impl Overenie {
         if cesta.len() >= NAJVIAC_CESTA {
             return Err("príliš dlhá cesta certifikátov".into());
         }
-        for s in sprostredkujuce {
-            if s.subjekt != posledny.vydavatel || cesta.iter().any(|c| c.der == s.der) {
-                continue;
-            }
-            if over_podpis_certifikatu(&s.kluc, posledny.algoritmus, posledny.tbs(), &posledny.podpis)
-                .is_err()
+        for j in 0..h.sprostredkujuce.len() {
+            let s = &h.sprostredkujuce[j];
+            if s.subjekt != posledny.vydavatel
+                || cesta.iter().any(|c| c.der == s.der || (c.subjekt == s.subjekt && c.kluc == s.kluc))
             {
                 continue;
             }
-            cesta.push(s.clone());
-            match self.cesta(cesta, sprostredkujuce) {
+            let s = s.clone();
+            if h.over(&s.kluc, &posledny)?.is_err() {
+                continue;
+            }
+            cesta.push(s);
+            match self.cesta(h, cesta) {
                 Ok(()) => return Ok(()),
+                Err(e) if e == VYCERPANE => return Err(e),
                 Err(e) => chyba = e,
             }
             cesta.pop();
@@ -858,11 +905,14 @@ impl Overovac for Overenie {
         if !sedi {
             return Err(format!("certifikát nepatrí menu {meno} (má {})", list.dns.join(", ")));
         }
-        let ostatne: Vec<Certifikat> =
-            retaz[1..].iter().filter_map(|d| Certifikat::precitaj(d).ok()).collect();
+        let ostatne: Vec<Certifikat> = retaz[1..]
+            .iter()
+            .take(NAJVIAC_SPROSTREDKUJUCICH)
+            .filter_map(|d| Certifikat::precitaj(d).ok())
+            .collect();
         let kluc = list.kluc.clone();
         let mut cesta = vec![list];
-        self.cesta(&mut cesta, &ostatne)?;
+        self.cesta(&mut Hladanie::nove(ostatne), &mut cesta)?;
         Ok(kluc)
     }
 
@@ -1024,6 +1074,37 @@ mod skusky {
         let mut zly = list.podpis.clone();
         zly[7] ^= 1;
         assert!(o.over_podpis_tls12(&medzi.kluc, 0x0401, list.tbs(), &zly).is_err());
+    }
+
+    /// H113/H115: 12 samopodpísaných autorít „Slucka“ s jedným kľúčom (útočník ich vyrobí bez akejkoľvek dôveryhodnej
+    /// autority). Hľadanie cesty skúšalo všetky poradia do dĺžky 8 – N!/(N−7)! overení podpisu (N = 7 → 20 s,
+    /// N = 12 → hodiny). Teraz skončí chybou hneď (do 100 ms) pre každé N.
+    #[test]
+    fn slucka_sprostredkujucich() {
+        let o = overenie();
+        let slucka: Vec<Vec<u8>> = vec![
+            der!("slucka-00"),
+            der!("slucka-01"),
+            der!("slucka-02"),
+            der!("slucka-03"),
+            der!("slucka-04"),
+            der!("slucka-05"),
+            der!("slucka-06"),
+            der!("slucka-07"),
+            der!("slucka-08"),
+            der!("slucka-09"),
+            der!("slucka-10"),
+            der!("slucka-11"),
+        ];
+        let n_max = std::env::var("H115_SLUCKA").ok().and_then(|n| n.parse().ok()).unwrap_or(slucka.len());
+        for n in 1..=n_max {
+            let mut retaz = vec![der!("slucka-list")];
+            retaz.extend(slucka[..n].iter().cloned());
+            let t = std::time::Instant::now();
+            let e = o.over_retaz(&retaz, "skuska.orchidea").unwrap_err();
+            let ms = t.elapsed().as_millis();
+            assert!(ms < 100, "N = {n}: {ms} ms ({e})");
+        }
     }
 
     #[test]
