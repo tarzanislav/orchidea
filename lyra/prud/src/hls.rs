@@ -1453,10 +1453,12 @@ impl KontajnerHls {
     fn prepni_zvuk(&mut self, v: &Arc<VolbaZvuku>, i: usize) {
         let popisy = v.vydania();
         let popis = volba_zvuku::popis(&popisy, i);
-        let Some(a) = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone()) else { return };
-        if self.zvuk.is_none() {
+        // H104: každý neúspech ohlásiť voľbe – prehrávač vráti OSD na skutočný jazyk
+        let a = self.vydania_zvuku.get(i).and_then(|x| x.adresa.clone());
+        let Some(a) = a.filter(|_| self.zvuk.is_some()) else {
+            v.nepodarilo(i, format!("HLS: zvuk {popis} nie je – hrá doterajší"));
             return;
-        }
+        };
         let adresa = s_otazkou(self.otazka.as_deref(), &a);
         let stopy_zvuku: Vec<usize> = (self.zvuk_od..self.stopy.len()).collect();
         let fronta = v.fronta();
@@ -1497,7 +1499,7 @@ impl KontajnerHls {
         let novy = match novy {
             Ok(z) => z,
             Err(_) => {
-                hlas_text(&self.volby, &format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší"));
+                v.nepodarilo(i, format!("HLS: zvuk {popis} sa neotvoril – hrá doterajší"));
                 return;
             }
         };

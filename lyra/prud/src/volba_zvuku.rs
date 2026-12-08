@@ -129,6 +129,8 @@ struct StavVolby {
     fronta: Option<Arc<dyn FrontaZvuku>>,
     /// prepnutie bez prerušenia nejde (iný kodek) – prehrávač otvorí stanicu znova s týmto vydaním
     znova: Option<usize>,
+    /// H104: prepnutie na toto vydanie sa nepodarilo (zvukový zoznam sa neotvoril) – hrá doterajšie
+    neuspech: Option<usize>,
     /// riadky do záznamu prehrávača (len jazyky a počty)
     hlasenia: Vec<String>,
 }
@@ -227,6 +229,12 @@ impl VolbaZvuku {
         self.zamkni().znova.take()
     }
 
+    /// **H104:** žiadané vydanie, na ktoré sa prepnúť nepodarilo (od posledného volania) – hrá ďalej
+    /// [`VolbaZvuku::aktualne`]; prehrávač vráti OSD na skutočný jazyk.
+    pub fn neuspech(&self) -> Option<usize> {
+        self.zamkni().neuspech.take()
+    }
+
     /// Riadky do záznamu od posledného volania.
     pub fn hlasenia(&self) -> Vec<String> {
         std::mem::take(&mut self.zamkni().hlasenia)
@@ -264,6 +272,13 @@ impl VolbaZvuku {
     pub(crate) fn nejde(&self, i: usize, riadok: String) {
         let mut s = self.zamkni();
         s.znova = Some(i);
+        s.hlasenia.push(riadok);
+    }
+
+    /// H104: prepnutie na `i` sa nepodarilo, hrá doterajšie vydanie.
+    pub(crate) fn nepodarilo(&self, i: usize, riadok: String) {
+        let mut s = self.zamkni();
+        s.neuspech = Some(i);
         s.hlasenia.push(riadok);
     }
 }
@@ -410,7 +425,10 @@ impl JedenZvuk {
 
     fn prepni(&mut self, i: usize) {
         let vydania = self.volba.vydania();
-        let Some(&nova) = self.zvukove.get(i) else { return };
+        let Some(&nova) = self.zvukove.get(i) else {
+            self.volba.nepodarilo(i, format!("TS: zvuk {} nie je – hrá doterajší", popis(&vydania, i)));
+            return;
+        };
         if !zhodny_zvuk(&self.stopy[self.zvuk], &self.k.stopy()[nova]) {
             self.volba.nejde(
                 i,

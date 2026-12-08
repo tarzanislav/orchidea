@@ -399,3 +399,29 @@ fn zivy_iny_cislovanie_podla_konca_zoznamu() {
     let poz = s.poziadavky.lock().unwrap();
     assert!(!poz.iter().any(|a| a.ends_with("de/z3.ts")), "{poz:?}");
 }
+
+/// H103 nález 6: prepnutie na vydanie, ktorého zoznam sa neotvorí – voľba to ohlási ([`VolbaZvuku::neuspech`];
+/// prehrávač vráti správu na obrazovke na skutočný jazyk), hrá doterajší zvuk.
+#[test]
+fn h104_neuspesne_prepnutie_ohlasi_volbe() {
+    let mut s = Arc::into_inner(server(true)).unwrap();
+    s.subory.remove(&format!("{ZAKLAD}de/zvuk.m3u8"));
+    let volba = VolbaZvuku::nova(None);
+    let volby = VolbyHls { volba_zvuku: Some(volba.clone()), ..VolbyHls::default() };
+    let mut k = hls::otvor(Arc::new(s), &format!("{ZAKLAD}hlavny.m3u8"), volby).unwrap();
+    let stopy = k.stopy().to_vec();
+    let obraz = stopy.iter().position(|t| t.druh == DruhStopy::Video).unwrap();
+    let zvuk = stopy.iter().position(|t| t.druh == DruhStopy::Zvuk).unwrap();
+    let mut p = Vec::new();
+    citaj(&mut k, obraz, 30, &mut p);
+    assert_eq!(volba.neuspech(), None);
+    // ▶ – nemčina, ktorej zoznam server nemá
+    assert_eq!(volba.dalsie(1), Some(2));
+    citaj(&mut k, obraz, usize::MAX, &mut p);
+    assert_eq!(volba.neuspech(), Some(2));
+    assert_eq!(volba.neuspech(), None, "ohlási sa raz");
+    assert_eq!(volba.aktualne(), Some(1), "hrá čeština");
+    assert_eq!(volba.hlasenia(), ["HLS: zvuk de (3/3) sa neotvoril – hrá doterajší"]);
+    assert!(p.iter().filter(|x| x.stopa == zvuk).all(|x| x.data[199] == 0xC5));
+    assert_eq!(p.iter().filter(|x| x.stopa == zvuk).count() as u64, RAMCOV, "zvuk bez prerušenia");
+}

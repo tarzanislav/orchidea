@@ -22,7 +22,8 @@
 //!   `IPTV: zvukov N, hrá <jazyk> (i/N)` po otvorení a `IPTV: zvuk <jazyk> (i/N)` po prepnutí; hostiteľovi
 //!   `PRUD_ZVUK_VOLBA jazyk=<jazyk>` (zapamätá si ho pre stanicu). Zapamätaný jazyk prichádza v úlohe
 //!   (`PRUD_JAZYK_ZVUKU`). Nový zvuk s iným kodekom sa bez prerušenia prepnúť nedá – stanica sa otvorí znova
-//!   s novým jazykom ([`StanicaPrudu::znova_s_jazykom`]).
+//!   s novým jazykom ([`StanicaPrudu::znova_s_jazykom`]). **H104:** prepnutie, ktoré sa nepodarilo (zvukový zoznam
+//!   sa neotvoril), vráti správu na obrazovke na jazyk, ktorý naozaj hrá, a do záznamu `IPTV: zvuk ostáva <jazyk>`.
 //! - **Rozpísané číslo stanice nad obrazom** (I4, návrh F): riadky `PRUD_CISLO` od hostiteľa ([`lyra_prud::cislo_z_riadku`])
 //!   → panel C `tv::iptv::CisloStanice` v rovine OSD ([`OsdCisla`]); prekreslí sa len pri zmene, skrytie rovinu
 //!   vypne. Bez obrazovky (rádio) kreslí zoznam staníc hostiteľ.
@@ -176,11 +177,19 @@ impl StanicaPrudu {
         Some(text_zvuku(&v, i, j))
     }
 
-    /// H80: hlásenia voľby zvuku a hotové prepnutie (v každom kole – jeden zámok, nič nečaká).
+    /// H80: hlásenia voľby zvuku a hotové prepnutie (v každom kole – jeden zámok, nič nečaká). H104: neúspešné
+    /// prepnutie vráti správu na obrazovke na jazyk, ktorý naozaj hrá (OSD ukázalo žiadaný hneď pri stlačení).
     fn kolo_zvuku(&self) {
         let Some(v) = self.volba.borrow().clone() else { return };
         for r in v.hlasenia() {
             println!("{r}");
+        }
+        if v.neuspech().is_some()
+            && let Some(i) = v.aktualne()
+        {
+            let vydania = v.vydania();
+            println!("IPTV: zvuk ostáva {}", volba_zvuku::popis(&vydania, i));
+            *self.osd.borrow_mut() = Some((vydania, i));
         }
         let a = v.aktualne();
         if a == self.ohlasene.get() {
@@ -568,6 +577,101 @@ mod skusky {
         assert!(
             z.iter().all(|h| h.contains("User-Agent: Stanica/2\r\n") && h.contains("Icy-MetaData: 1\r\n"))
         );
+    }
+
+    /// H104: server súborov (HTTP/1.1, `Connection: close`); cesta, ktorú nemá, → 404.
+    fn server_suborov(subory: std::collections::HashMap<String, Vec<u8>>) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let subory = Arc::new(subory);
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let d = subory.clone();
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let mut prvy = String::new();
+                    let mut riadok = String::new();
+                    while r.read_line(&mut riadok).is_ok_and(|n| n > 2) {
+                        if prvy.is_empty() {
+                            prvy = riadok.clone();
+                        }
+                        riadok.clear();
+                    }
+                    let cesta = prvy.split(' ').nth(1).unwrap_or("/");
+                    let mut s = s;
+                    let _ = match d.get(cesta) {
+                        Some(t) => s
+                            .write_all(
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    t.len()
+                                )
+                                .as_bytes(),
+                            )
+                            .and_then(|_| s.write_all(t)),
+                        None => s.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        ),
+                    };
+                });
+            }
+        });
+        port
+    }
+
+    /// H103 nález 6: prepnutie zvuku sa nepodarí (anglický zvukový zoznam server nemá) – správa na obrazovke sa
+    /// vráti na jazyk, ktorý naozaj hrá (predtým ostala na žiadanom, hoci hrala čeština).
+    #[test]
+    fn h104_neuspesne_prepnutie_zvuku_osd_spat() {
+        let zoznam = |p: &str| {
+            let mut t = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n");
+            for k in 0..3 {
+                t += &format!("#EXTINF:1.0,\n{p}{k}.aac\n");
+            }
+            t.into_bytes()
+        };
+        let mut subory = std::collections::HashMap::from([
+            (
+                "/k/hlavny.m3u8".to_string(),
+                "#EXTM3U\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"en\",NAME=\"English\",DEFAULT=YES,URI=\"en.m3u8\"\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"cs\",NAME=\"Cesky\",URI=\"cs.m3u8\"\n\
+                 #EXT-X-STREAM-INF:BANDWIDTH=200000,CODECS=\"mp4a.40.2\",AUDIO=\"a\"\nv.m3u8\n"
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            ("/k/v.m3u8".to_string(), zoznam("v")),
+            ("/k/cs.m3u8".to_string(), zoznam("cs")),
+        ]);
+        for k in 0..3 {
+            subory.insert(format!("/k/v{k}.aac"), adts(43));
+            subory.insert(format!("/k/cs{k}.aac"), adts(43));
+        }
+        let port = server_suborov(subory);
+        let u = UlohaPrudu::nova(&format!("http://127.0.0.1:{port}/k/hlavny.m3u8"), Vec::new());
+        let st = StanicaPrudu::nova(u).unwrap();
+        let mut k = st.otvor(&|| false).unwrap();
+        let sk = orchidea_tv::texty::Jazyk::Sk;
+        let volba = st.volba.borrow().clone().unwrap();
+        assert_eq!(volba.aktualne(), Some(1), "čeština (cs → sk → en)");
+        st.kolo_zvuku();
+        assert_eq!(st.osd_zvuku(sk), None);
+        // ▶ – angličtina: správa hneď (prepnutie trvá zlomok sekundy)
+        st.zvuk(1);
+        assert_eq!(st.osd_zvuku(sk).as_deref(), Some("Zvuk: English (1/2)"));
+        let zaciatok = Instant::now();
+        let osd = loop {
+            let _ = k.dalsi_paket();
+            st.kolo_zvuku();
+            if let Some(t) = st.osd_zvuku(sk) {
+                break t;
+            }
+            assert!(zaciatok.elapsed() < Duration::from_secs(10), "správa ostala na angličtine");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(osd, "Zvuk: Čeština (2/2)", "hrá ďalej čeština");
+        assert_eq!(volba.aktualne(), Some(1));
+        st.zastav();
     }
 
     #[test]
