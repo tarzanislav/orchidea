@@ -100,8 +100,10 @@ struct StavOsd {
     dlh_od: Option<Instant>,
 }
 
-/// H87: najviac toľko obrazových riadkov roviny v jednom páse kreslenia (1/9 výšky 1080p).
-const RIADKOV_PASU: usize = 120;
+/// H87: najviac toľko obrazových riadkov roviny v jednom páse kreslenia (1/17 výšky 1080p). x86 (`h87_meranie_x86`,
+/// `H87_PAS`): 64 riadkov – najdlhší pás prvého zobrazenia OSD 1,8 ms (120 riadkov 2,7 ms, naraz 8,6 ms), pásy
+/// spolu toľko ako naraz; menej ako 64 už najdlhší pás neskráti.
+const RIADKOV_PASU: usize = 64;
 /// H87: čas kreslenia roviny v jednom kole slučky – po ňom sa zvyšok zmeny nakreslí v ďalších kolách (najmenej jeden
 /// pás za kolo). Obnovenie displeja pri 60 Hz je 16,7 ms a slučka potrebuje čas aj na snímky a zvuk.
 const ROZPOCET_KOLA: Duration = Duration::from_millis(6);

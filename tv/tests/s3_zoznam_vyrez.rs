@@ -391,12 +391,15 @@ fn h87_pas_a_zvysok() {
 
 /// Ručná skúška (x86): `cargo test -p orchidea-tv --test s3_zoznam_vyrez -- --ignored --nocapture` – najkratší čas
 /// z `H87_OPAKOVANI` (20) pokusov: otvorenie a zatvorenie zoznamu zvuku doteraz (celá rovina, H84) a po H87 (len
-/// oblasť panelov), pohyb v zozname doteraz (celý stĺpec zoznamu) a po H87 (dva riadky) a najdlhší pás otvorenia
-/// pri páse 120 riadkov (kreslenie po pásoch).
+/// oblasť panelov), pohyb v zozname doteraz (celý stĺpec zoznamu) a po H87 (dva riadky), najdlhší pás otvorenia
+/// pri páse `H87_PAS` riadkov (64 ako `RIADKOV_PASU` v prehrávači) a prvé zobrazenie OSD (nové pozadie) naraz,
+/// najdlhší pás a pásy spolu.
 #[test]
 #[ignore]
 fn h87_meranie_x86() {
     let opakovani: usize = std::env::var("H87_OPAKOVANI").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    // výška pásu (riadky) – ako `RIADKOV_PASU` v prehrávači
+    let pas_riadkov: usize = std::env::var("H87_PAS").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
     let mut s = Scena::nova();
     s_osd(&mut s);
     s.kluce(&[Kluc::Vpravo; 3]);
@@ -434,7 +437,7 @@ fn h87_meranie_x86() {
         let mut najviac: f64 = 0.0;
         pasov = 0;
         while let Some(v) = z {
-            najviac = najviac.max(cas(&mut || z = s.prekresli_cast(&mut r, v, 120)));
+            najviac = najviac.max(cas(&mut || z = s.prekresli_cast(&mut r, v, pas_riadkov)));
             pasov += 1;
         }
         let z = r.vyrez(spolu(&s.kluce(&[Kluc::Spat])).expect("oblasť"));
@@ -468,8 +471,30 @@ fn h87_meranie_x86() {
             s.prekresli(&mut r, z);
         })
     });
+    // prvé zobrazenie OSD (nové pozadie – clona a panel): naraz a najdlhší pás 120 riadkov (pozadie po pásoch)
+    let prve = |po_pasoch: bool| {
+        let mut s = Scena::nova();
+        s.stav(700_000);
+        let mut r = RovinaArgb::nova(1.0);
+        let z = r.vyrez(spolu(&s.kluce(&[Kluc::Dole])).expect("oblasť"));
+        let mut zvysok = Some(z);
+        let (mut najviac, mut spolu): (f64, f64) = (0.0, 0.0);
+        while let Some(v) = zvysok {
+            let t = cas(&mut || {
+                zvysok = s.prekresli_cast(&mut r, v, if po_pasoch { pas_riadkov } else { usize::MAX })
+            });
+            najviac = najviac.max(t);
+            spolu += t;
+        }
+        (najviac, spolu)
+    };
+    let prve_naraz = najmenej(&mut || prve(false).0);
+    let prve_pas = najmenej(&mut || prve(true).0);
+    let prve_pasy_spolu = najmenej(&mut || prve(true).1);
     println!(
         "H87_MERANIE otvor_zatvor_pred_ms={pred:.2} otvor_zatvor_po_ms={po:.2} pas_najviac_ms={pas:.2} \
-         pasov={pasov} pohyb_pred_ms={pohyb_pred:.3} pohyb_po_ms={pohyb_po:.3}"
+         pasov={pasov} pohyb_pred_ms={pohyb_pred:.3} pohyb_po_ms={pohyb_po:.3} \
+         prve_zobrazenie_ms={prve_naraz:.2} prve_zobrazenie_pas_najviac_ms={prve_pas:.2} \
+         prve_zobrazenie_pasy_spolu_ms={prve_pasy_spolu:.2} pas_riadkov={pas_riadkov}"
     );
 }
