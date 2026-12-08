@@ -5142,6 +5142,10 @@ impl BezFilmu {
     fn vzdany(&self) -> bool {
         false
     }
+    // H89: šetrič (album, Nočná orchidea) je len v Domove na 64-bitových doskách – tu zhasínanie ostane
+    fn zhasinanie(&self, z: Zhasinanie) -> Zhasinanie {
+        z
+    }
 }
 
 /// Čo ukazujú kontrolky klávesnice v slepom režime (R119).
