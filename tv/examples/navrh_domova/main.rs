@@ -1012,6 +1012,46 @@ fn main() {
         let mut k = kn.kresli(&v, 1.0);
         m.kresli_na(&mut k, &v);
         uloz(&k.p, &var, &format!("s3_kniznica_menu{pripona}.png"));
+        // postreh vlastníka 7. 12.: Filmy bez záložiek, panel Zoradiť, panel Filtre a výber žánru
+        kn.udalost(UdalostKniznice::Zanre(
+            [
+                "Akčný",
+                "Animovaný",
+                "Dobrodružný",
+                "Dokumentárny",
+                "Dráma",
+                "Fantasy",
+                "Komédia",
+                "Krimi",
+                "Rodinný",
+            ]
+            .iter()
+            .map(|z| z.to_string())
+            .collect(),
+        ));
+        let panel = |kn: &KniznicaS3, klavesy: &[Kluc], meno: &str| {
+            let mut kn = kn.clone();
+            for k in klavesy {
+                kn.udalost(UdalostKniznice::Kluc(*k));
+            }
+            let mut k = kn.kresli(&v, 1.0);
+            m.kresli_na(&mut k, &v);
+            uloz(&k.p, &var, &format!("{meno}{pripona}.png"));
+        };
+        let hore = [Kluc::Hore, Kluc::Hore];
+        panel(&kn, &[hore.as_slice(), &[Kluc::Ok]].concat(), "s3_kniznica_zoradenie");
+        let filtre = [
+            hore.as_slice(),
+            &[Kluc::Vpravo, Kluc::Ok, Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole, Kluc::Dole],
+        ]
+        .concat();
+        panel(&kn, &filtre, "s3_kniznica_zaner");
+        panel(
+            &kn,
+            &[filtre.as_slice(), &[Kluc::Ok, Kluc::Dole, Kluc::Dole, Kluc::Ok, Kluc::Dole, Kluc::Ok]]
+                .concat(),
+            "s3_kniznica_filtre",
+        );
     }
     // Doplnky s ľavým menu (vymyslené katalógy a tituly)
     for (st, pripona) in [(StupnicaTv::REFERENCNA, ""), (najvacsie, "_najvacsie_pismo")] {

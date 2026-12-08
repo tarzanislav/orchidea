@@ -5300,6 +5300,8 @@ impl RelaciaS3 {
                 v.zaznam.push(format!("S3: označiť {co:?} = {zapnut} – čaká na klienta servera (D)"))
             }
             A::DoZoznamu(_) => v.zaznam.push("S3: do zoznamu – zatiaľ nezapojené".into()),
+            // C (dohoda s F/A 7494692826): náhodný výber v knižnici – zapojí A (`Klient`, otvorenie detailu)
+            A::Nahodny(_) => v.zaznam.push("S3: náhodný výber – zatiaľ nezapojené".into()),
         }
     }
 

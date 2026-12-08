@@ -25,7 +25,7 @@ pub mod zoznamy;
 pub use adresa::{AdresaServera, ObrazovkaAdresy, UdalostAdresy};
 pub use detail::{DetailS3, OknoDetailu, UdalostDetailuS3, Zona as ZonaDetailu};
 pub use domov::{DomovS3, UdalostDomovaS3};
-pub use kniznica::{KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
+pub use kniznica::{Filter, FiltreKniznice, KniznicaS3, Triedenie, UdalostKniznice, Zalozka, ZonaKniznice};
 pub use nastavenia::{
     NastaveniaS3, OdozvaNastaveni, OknoNastaveni, PrikazNastaveni, RiadokNastaveni, SluzbaNastaveni,
     UdajeNastaveni, UdalostNastaveni, VelkostTitulkov,
@@ -86,6 +86,9 @@ pub enum AkciaS3 {
     Oznac { id: String, co: Oznacenie, zapnut: bool },
     /// pridať položku do zoznamu (detail – Do zoznamu): hostiteľ otvorí výber zoznamu (Moje zoznamy)
     DoZoznamu(String),
+    /// náhodný výber v knižnici (Filmy, Seriály): hostiteľ vyberie náhodný titul podľa filtra (druh a filtre – bez
+    /// zoradenia a strany) a otvorí jeho detail; nič → [`UdalostKniznice::NahodnyNic`]
+    Nahodny(Box<lyra_s3::ziadosti::FilterPoloziek>),
 }
 
 /// Čo sa na položke označuje (detail – okrúhle tlačidlá).

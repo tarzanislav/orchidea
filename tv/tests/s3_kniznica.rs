@@ -148,7 +148,11 @@ fn strany_cez_kurzor_a_stara_odpoved() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
     let f = s.potrebna_strana().expect("prvá strana");
     assert_eq!(f.druh.as_deref(), Some("movie"));
-    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("title"), Some("asc")));
+    assert_eq!(
+        (f.triedenie.as_deref(), f.poradie.as_deref()),
+        (Some("added"), Some("desc")),
+        "predvolene pridané"
+    );
     assert_eq!((f.limit, f.kurzor.as_deref()), (Some(60), None));
     assert_eq!(s.potrebna_strana(), None, "každá žiadosť raz");
     // stará odpoveď (iný filter) sa zahodí
@@ -178,7 +182,7 @@ fn strany_cez_kurzor_a_stara_odpoved() {
         k(&mut s, Kluc::Dole);
         assert_eq!(s.potrebna_strana(), None, "posledná strana");
     }
-    // chyba servera: OK na vybranej záložke skúsi znova
+    // chyba servera: OK na hlavičke skúsi znova
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Serialy);
     let f = s.potrebna_strana().unwrap();
     assert_eq!(f.druh.as_deref(), Some("series"));
@@ -188,28 +192,111 @@ fn strany_cez_kurzor_a_stara_odpoved() {
     assert!(s.potrebna_strana().is_some(), "nový pokus");
 }
 
+/// Postreh vlastníka 7. 12.: Filmy len s filmami (bez záložiek – prepína ľavé menu), v hlavičke Zoradiť, Filtre
+/// a Náhodný výber; panel zoradenia a filtrov, žánre od hostiteľa raz, uloženie nastavenia (dohoda C/F/A).
 #[test]
-fn zalozky_a_triedenie() {
+fn hlavicka_zoradenie_filtre_a_nahodny_vyber() {
     let mut s = KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Filmy);
-    let filmy = s.potrebna_strana().unwrap();
+    assert!(s.potrebne_zanre() && !s.potrebne_zanre(), "žánre raz");
+    assert!(!KniznicaS3::nova(StupnicaTv::REFERENCNA, Zalozka::Hladat).potrebne_zanre());
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!(f.druh.as_deref(), Some("movie"));
     assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(0));
     k(&mut s, Kluc::Vpravo);
-    k(&mut s, Kluc::Ok);
-    assert_eq!(s.zalozka(), Zalozka::Serialy);
-    // odpoveď pre filmy po prepnutí sa zahodí
-    let o = ukazka::strana_s3("m", 0, 10, None);
-    assert_eq!(s.udalost(UdalostKniznice::Strana(Box::new(filmy), Box::new(o))), AkciaS3::Nic);
-    assert_eq!(s.potrebna_strana().unwrap().druh.as_deref(), Some("series"));
-    // triedenie vpravo: pridané, rok, hodnotenie, názov
     k(&mut s, Kluc::Vpravo);
-    k(&mut s, Kluc::Vpravo);
-    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(3));
-    for (sort, order) in [("added", "desc"), ("year", "desc"), ("rating", "desc"), ("title", "asc")] {
-        k(&mut s, Kluc::Ok);
-        let f = s.potrebna_strana().unwrap();
-        assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some(sort), Some(order)));
-    }
+    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(2));
     assert_eq!(k(&mut s, Kluc::Vpravo), AkciaS3::Nic, "na kraji");
+    k(&mut s, Kluc::Vlavo);
+    k(&mut s, Kluc::Vlavo);
+    // Zoradiť: 8 možností, OK vyberie a pýta prvú stranu
+    k(&mut s, Kluc::Ok);
+    assert!(s.panel_otvoreny());
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    assert!(!s.panel_otvoreny());
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("year"), Some("desc")));
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!((f.triedenie.as_deref(), f.poradie.as_deref()), (Some("year"), Some("asc")));
+    assert_eq!((s.triedenie(), s.opacne()), (Triedenie::Rok, true));
+    // tá istá voľba znova: nič sa nepýta
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Ok);
+    assert!(s.potrebna_strana().is_none());
+    // Filtre: žáner (žánre prídu od hostiteľa), rozlíšenie, HDR, zrušiť
+    k(&mut s, Kluc::Vpravo);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Ok);
+    assert!(s.panel_otvoreny());
+    assert!(matches!(
+        s.udalost(UdalostKniznice::Zanre(vec!["Akčný".into(), "Dráma".into(), " ".into()])),
+        AkciaS3::Prekresli(_)
+    ));
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.filtre().zaner.as_deref(), Some("Akčný"));
+    assert_eq!(s.potrebna_strana().unwrap().zaner.as_deref(), Some("Akčný"));
+    assert!(s.panel_otvoreny(), "späť v paneli Filtre");
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    k(&mut s, Kluc::Dole);
+    k(&mut s, Kluc::Ok);
+    let f = s.potrebna_strana().unwrap();
+    assert_eq!((f.rozlisenie.as_deref(), f.hdr), (Some("4k"), Some(true)));
+    assert_eq!(s.filtre().pocet(), 3);
+    // Náhodný výber s filtrom: druh a filtre, bez zoradenia a strany
+    k(&mut s, Kluc::Spat);
+    assert!(!s.panel_otvoreny());
+    k(&mut s, Kluc::Vpravo);
+    let AkciaS3::Nahodny(f) = k(&mut s, Kluc::Ok) else { panic!("náhodný výber") };
+    assert_eq!(
+        (f.druh.as_deref(), f.zaner.as_deref(), f.rozlisenie.as_deref()),
+        (Some("movie"), Some("Akčný"), Some("4k"))
+    );
+    assert_eq!((f.triedenie.as_deref(), f.limit, f.kurzor.as_deref()), (None, None, None));
+    assert!(matches!(s.udalost(UdalostKniznice::NahodnyNic), AkciaS3::Prekresli(_)));
+    assert!(matches!(k(&mut s, Kluc::Hore), AkciaS3::Prekresli(_)), "hlásenie zmizne pri ďalšom klávese");
+    // uloženie a obnova nastavenia (aj žáner so znakmi ; = %)
+    let mut ulozena = s.clone();
+    ulozena.udalost(UdalostKniznice::Zanre(vec!["Sci-Fi; Fantasy = 100%".into()]));
+    k(&mut ulozena, Kluc::Vlavo);
+    k(&mut ulozena, Kluc::Ok);
+    k(&mut ulozena, Kluc::Ok);
+    // Všetky, Sci-Fi…, Akčný (zvolený, server ho už nevracia – ostane v zozname)
+    k(&mut ulozena, Kluc::Hore);
+    k(&mut ulozena, Kluc::Ok);
+    assert_eq!(ulozena.filtre().zaner.as_deref(), Some("Sci-Fi; Fantasy = 100%"));
+    let n = ulozena.nastavenie_kniznice();
+    assert!(n.starts_with("v1;t=year;o=1;") && !n.contains('\n'), "{n}");
+    let mut obnovena = KniznicaS3::s_nastavenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, &n);
+    assert_eq!(obnovena.filtre(), ulozena.filtre());
+    assert_eq!((obnovena.triedenie(), obnovena.opacne()), (Triedenie::Rok, true));
+    let f = obnovena.potrebna_strana().unwrap();
+    assert_eq!(
+        (f.zaner.as_deref(), f.hdr, f.poradie.as_deref()),
+        (Some("Sci-Fi; Fantasy = 100%"), Some(true), Some("asc"))
+    );
+    let zla = KniznicaS3::s_nastavenim(StupnicaTv::REFERENCNA, Zalozka::Filmy, "v9;t=year");
+    assert_eq!((zla.triedenie(), zla.filtre().pocet()), (Triedenie::Pridane, 0));
+    // Zrušiť filtre
+    k(&mut s, Kluc::Vlavo);
+    k(&mut s, Kluc::Ok);
+    for _ in 0..7 {
+        k(&mut s, Kluc::Dole);
+    }
+    k(&mut s, Kluc::Ok);
+    assert_eq!(s.filtre().pocet(), 0);
+    assert!(s.potrebna_strana().unwrap().zaner.is_none());
+    k(&mut s, Kluc::Spat);
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
 }
 
@@ -278,8 +365,11 @@ fn hladanie() {
         "{:?}",
         s.zameranie()
     );
-    k(&mut s, Kluc::Spat);
-    assert_eq!(s.zameranie(), ZonaKniznice::Hlavicka(2));
+    for _ in 0..8 {
+        k(&mut s, Kluc::Hore);
+    }
+    assert!(matches!(s.zameranie(), ZonaKniznice::Klavesnica(0, _)));
+    assert_eq!(k(&mut s, Kluc::Hore), AkciaS3::Nic, "Hľadať nemá prvky hlavičky");
     assert_eq!(k(&mut s, Kluc::Spat), AkciaS3::Zavriet);
 }
 
@@ -315,7 +405,7 @@ fn kazda_karta_a_klaves_dosiahnutelne() {
         for i in 0..60 {
             assert!(videne.contains(&format!("Mriezka({i})")), "{}: karta {i}", vp.text());
         }
-        for h in 0..4 {
+        for h in 0..3 {
             assert!(videne.contains(&format!("Hlavicka({h})")));
         }
     }
@@ -403,9 +493,36 @@ fn stavy(st: StupnicaTv) -> Vec<(&'static str, KniznicaS3)> {
     let mut zoznam =
         KniznicaS3::zoznamu(st, "z7", "Zoznam s veľmi dlhým menom, ktorý sa do nadpisu ani náhodou nezmestí");
     odpovedz(&mut zoznam, 30, None);
+    // panely: zoradenie, filtre s hodnotami, dlhý zoznam rokov, žánre; hlásenie náhodného výberu
+    let mut zoradenie = s_filmami(st);
+    k(&mut zoradenie, Kluc::Ok);
+    let mut filtre = s_filmami(st);
+    filtre.udalost(UdalostKniznice::Zanre(vec!["Dobrodružný a rodinný animovaný film".into()]));
+    k(&mut filtre, Kluc::Vpravo);
+    k(&mut filtre, Kluc::Ok);
+    k(&mut filtre, Kluc::Ok);
+    k(&mut filtre, Kluc::Dole);
+    k(&mut filtre, Kluc::Ok);
+    let mut roky = filtre.clone();
+    k(&mut roky, Kluc::Dole);
+    k(&mut roky, Kluc::Ok);
+    for _ in 0..12 {
+        k(&mut roky, Kluc::Dole);
+    }
+    let mut zanre = s_filmami(st);
+    k(&mut zanre, Kluc::Vpravo);
+    k(&mut zanre, Kluc::Ok);
+    k(&mut zanre, Kluc::Ok);
+    let mut nahodne = s_filmami(st);
+    nahodne.udalost(UdalostKniznice::NahodnyNic);
     vec![
         ("mriežka", mriezka),
         ("hlavička", hlavicka),
+        ("panel zoradenia", zoradenie),
+        ("panel filtrov", filtre),
+        ("roky", roky),
+        ("žánre – načítavam", zanre),
+        ("náhodne nič", nahodne),
         ("hľadanie", hladanie),
         ("prázdne", prazdne),
         ("nič", nic),
