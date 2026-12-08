@@ -1892,6 +1892,11 @@ fn odozva() -> std::sync::MutexGuard<'static, SledovanieOdozvy> {
     ODOZVA.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// H96: kláves prijatý vláknom vstupu, ktorý slučka ešte nespracovala (v kanáli alebo odložený pri zlučovaní).
+fn kluc_caka() -> bool {
+    !odozva().prijate.is_empty()
+}
+
 /// H27: slučka obrazovky vybrala z kanála správu – pri klávese začína meranie odozvy. H57: iná správa (sieť,
 /// vlákno) po klávese bez obrazu sa poznačí (obraz čakal na údaje).
 fn zaznac_vstup<E>(prijate: &Result<Vstup, E>) {
@@ -2288,6 +2293,12 @@ fn relacia_iptv(
     let blokovanie = BlokovanieIptv(otvorene, std::cell::Cell::new(Duration::ZERO));
     let mut kategorie_ms: Option<u128> = None;
     let mut nacitanie_vypisane = false;
+    // H96: menu bez OK – termín náhľadu (po klávese), kláves od posledného spýtania relácie, čakanie skončilo
+    // časovačom, náhľad v tomto kole (pokoj, prenosov pred ním) pre riadok merania
+    let mut pokoj = PokojMenu::default();
+    let mut kluc_bol = false;
+    let mut po_casovaci = false;
+    let mut nahlad: Option<(std::time::Instant, u64)> = None;
     loop {
         let teraz_s = teraz_unix_ms().div_euclid(1000);
         let mut kroky = Vec::new();
@@ -2296,6 +2307,18 @@ fn relacia_iptv(
         if teraz_s.div_euclid(60) != minuta {
             minuta = teraz_s.div_euclid(60);
             kroky.push(r.minuta(teraz_s, posun_miestneho_casu(teraz_s)));
+        }
+        // H96: po klávese termín náhľadu z relácie (ďalší kláves ho posunie alebo zruší); po pokoji náhľad časti
+        if std::mem::take(&mut kluc_bol) {
+            pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+        }
+        if kroky.is_empty()
+            && o.obraz() == StavObrazu::Zapnuty
+            && let Some(t) = pokoj.nahlad(std::time::Instant::now(), po_casovaci)
+            && r.potrebny_pokoj().is_some()
+        {
+            nahlad = Some((t, o.prenosov));
+            kroky.push(r.pokoj());
         }
         if kroky.is_empty() {
             // čaká do ďalšej minúty, alebo kým sa nevyberie rozpísané číslo stanice
@@ -2307,10 +2330,15 @@ fn relacia_iptv(
             if let Some(t) = datove {
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
+            // H96: náhľad menu po pokoji (pri zhasnutom obraze nie)
+            if o.obraz() == StavObrazu::Zapnuty {
+                cakaj = pokoj.cakaj(cakaj, std::time::Instant::now());
+            }
             let prijate = match z_odlozenych(&mut navyse) {
                 Some(x) => Ok(x),
                 None => prijmi_do(vstup, cakaj),
             };
+            po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
             zaciatok = std::time::Instant::now();
             let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
             if klaves {
@@ -2330,10 +2358,13 @@ fn relacia_iptv(
                     continue;
                 }
                 KrokObrazu::Zhasni(s) => {
+                    pokoj.zrus();
                     let _ = o.stav(s);
                     continue;
                 }
             }
+            // H96: kláves (aj zlúčené nižšie) – termín náhľadu sa nastaví po jeho spracovaní a kreslení
+            kluc_bol |= klaves;
             // H70: Domov z ktorejkoľvek obrazovky IPTV (aj z písania, pridania zdroja, detailu VOD) – hostiteľ pred
             // obrazovkou: relácia sa zavrie celá a ide sa na Domov (aj keď sa otvorila z Nastavení)
             if prijate.as_ref().is_ok_and(je_domov) {
@@ -2561,6 +2592,10 @@ fn relacia_iptv(
                 o.prenes(&k);
                 r.vrat_kreslic(k);
             }
+        }
+        // H96: riadok merania náhľadu menu (pokoj → obraz)
+        if let Some((t, n)) = nahlad.take() {
+            println!("{}", riadok_nahladu("IPTV", t, o.prenosov != n));
         }
         // H82: blokovaný vstup (najdlhšie spracovanie a kreslenie) a riadok načítania, keď sú stanice na obrazovke
         blokovanie.1.set(blokovanie.1.get().max(zaciatok.elapsed()));
@@ -2940,6 +2975,63 @@ const PLAGATY_NAJCASTEJSIE: std::time::Duration = std::time::Duration::from_mill
 /// Kedy smú odložené plagáty S3 na obrazovku (po poslednom klávese a poslednom kreslení plagátov).
 fn termin_plagatov(posledny_vstup: std::time::Instant, posledne: std::time::Instant) -> std::time::Instant {
     (posledny_vstup + PLAGATY_PO_KLAVESE).max(posledne + PLAGATY_NAJCASTEJSIE)
+}
+
+/// **H96 – ľavé menu bez OK** (vlastník 7. 12. 21:01: „pri pohybe na Filmy/Domov/Seriály sa má kategória ukázať
+/// sama“; C 745fcec): termín náhľadu časti ľavého menu v hostiteľovi (S3, IPTV, Doplnky). Po **každom** klávese sa
+/// hostiteľ spýta relácie (`potrebny_pokoj`) a termín nastaví od klávesu alebo zruší – ďalší kláves ho tak posunie
+/// (rýchly pohyb cez viac položiek nevyvolá náhľad pre každú). Slučka spí presne do termínu (ako odložené plagáty –
+/// [`termin_plagatov`]); obrazovka časovač nemá (chladný systém).
+#[derive(Debug, Default)]
+struct PokojMenu(Option<std::time::Instant>);
+
+impl PokojMenu {
+    /// Po klávese (čas `kluc`): `Some(ms)` od relácie = nový termín, `None` = bez termínu.
+    fn po_klavese(&mut self, kluc: std::time::Instant, ms: Option<u32>) {
+        self.0 = ms.map(|ms| kluc + Duration::from_millis(u64::from(ms)));
+    }
+
+    fn termin(&self) -> Option<std::time::Instant> {
+        self.0
+    }
+
+    /// Čakanie slučky skrátené na termín.
+    fn cakaj(&self, cakaj: Duration, teraz: std::time::Instant) -> Duration {
+        self.0.map_or(cakaj, |t| cakaj.min(t.saturating_duration_since(teraz)))
+    }
+
+    /// Termín uplynul – vráti ho (od neho sa meria obraz) a zruší; inak `None`.
+    fn uplynul(&mut self, teraz: std::time::Instant) -> Option<std::time::Instant> {
+        match self.0 {
+            Some(t) if teraz >= t => self.0.take(),
+            _ => None,
+        }
+    }
+
+    /// Náhľad teraz? Termín uplynul a kláves nečaká na spracovanie – slučka mohla byť po termíne zaneprázdnená
+    /// (správy siete) a kláves prijatý vláknom vstupu je ešte v kanáli. `po_casovaci` = čakanie skončilo časovačom
+    /// (kanál bol prázdny – kláves určite nie; aj keby záznam prijatých klávesov nesedel).
+    fn nahlad(&mut self, teraz: std::time::Instant, po_casovaci: bool) -> Option<std::time::Instant> {
+        if !po_casovaci && kluc_caka() {
+            return None;
+        }
+        self.uplynul(teraz)
+    }
+
+    fn zrus(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// H96: riadok merania náhľadu menu – od pokoja (termín) po obraz v buffri; bez obrazu (časť čaká na údaje) len čas
+/// spracovania.
+fn riadok_nahladu(kto: &str, pokoj: std::time::Instant, obraz: bool) -> String {
+    let ms = pokoj.elapsed().as_millis();
+    if obraz {
+        format!("TV vstup ({kto}, náhľad menu): pokoj → obraz {ms} ms")
+    } else {
+        format!("TV vstup ({kto}, náhľad menu): pokoj → bez obrazu ({ms} ms; čaká na údaje alebo bez zmeny)")
+    }
 }
 
 /// R434: vykoná krok relácie S3 – riadky do záznamu, príkazy vláknu, kreslenie alebo návrat na Domov.
@@ -4127,14 +4219,36 @@ fn relacia_doplnkov(
     let mut odlozene: std::collections::VecDeque<crate::doplnky_tv::SpravaVlakna> = Default::default();
     // H42: správa vybratá spolu s plagátmi – spracuje sa hneď po ich kreslení
     let mut navyse: Option<Vstup> = None;
+    // H96: menu bez OK – termín náhľadu (po klávese), kláves od posledného spýtania relácie, čakanie skončilo
+    // časovačom, náhľad v tomto kole (pokoj, prenosov pred ním) pre riadok merania
+    let mut pokoj = PokojMenu::default();
+    let mut kluc_bol = false;
+    let mut po_casovaci = false;
+    let mut nahlad: Option<(std::time::Instant, u64)> = None;
     loop {
+        // H96: po klávese termín náhľadu z relácie (ďalší kláves ho posunie alebo zruší)
+        if std::mem::take(&mut kluc_bol) {
+            pokoj.po_klavese(std::time::Instant::now(), r.potrebny_pokoj());
+        }
         let kroky = if let Some(s) = odlozene.pop_front() {
             vec![r.sprava(s)]
+        } else if o.obraz() == StavObrazu::Zapnuty
+            && let Some(t) = pokoj.nahlad(std::time::Instant::now(), po_casovaci)
+            && r.potrebny_pokoj().is_some()
+        {
+            // H96: pokoj po pohybe v ľavom menu – náhľad zameranej časti
+            nahlad = Some((t, o.prenosov));
+            vec![r.pokoj()]
         } else {
+            // bez termínu náhľadu spánok bez časovača (prebudí ho kláves alebo správa)
             let prijate = match z_odlozenych(&mut navyse) {
                 Some(x) => Ok(x),
-                None => prijmi(vstup),
+                None => match pokoj.termin().filter(|_| o.obraz() == StavObrazu::Zapnuty) {
+                    Some(_) => prijmi_do(vstup, pokoj.cakaj(Duration::MAX, std::time::Instant::now())),
+                    None => prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                },
             };
+            po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
             let klaves = matches!(prijate, Ok(Vstup::Klaves(_) | Vstup::Tlacidlo(_)));
             // H70: kláves pri zhasnutom obraze len prebudí (predtým sa v Doplnkoch aj vykonal)
             match o.krok_obrazu(&prijate) {
@@ -4149,6 +4263,7 @@ fn relacia_doplnkov(
                     continue;
                 }
                 KrokObrazu::Zhasni(s) => {
+                    pokoj.zrus();
                     let _ = o.stav(s);
                     continue;
                 }
@@ -4158,8 +4273,14 @@ fn relacia_doplnkov(
                 println!("TV Doplnky: zatvorené – Domov");
                 return Ok((o, KoniecRelacie::Domov));
             }
+            // H96: kláves (aj zlúčené nižšie) – termín náhľadu sa nastaví po jeho spracovaní a kreslení
+            kluc_bol |= klaves;
             let mut k = match prijate {
-                Err(_) | Ok(Vstup::Koniec) => return Ok((o, KoniecRelacie::KoniecVstupu)),
+                // H96: termín náhľadu – vybaví sa na začiatku slučky
+                Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+                Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Vstup::Koniec) => {
+                    return Ok((o, KoniecRelacie::KoniecVstupu));
+                }
                 // H42: plagát – aj ďalšie čakajúce, jedno kreslenie
                 Ok(x @ Vstup::Doplnky(_)) if je_plagat_doplnkov(&x) => {
                     let (dalsie, ina) = dalsie_plagaty(vstup, je_plagat_doplnkov);
@@ -4304,6 +4425,10 @@ fn relacia_doplnkov(
         {
             o.meno = "Doplnky";
             o.prenes(&k);
+        }
+        // H96: riadok merania náhľadu menu (pokoj → obraz)
+        if let Some((t, n)) = nahlad.take() {
+            println!("{}", riadok_nahladu("Doplnky", t, o.prenosov != n));
         }
     }
 }
@@ -4759,6 +4884,11 @@ fn beh(
     let mut s3_plagaty: Option<u64> = None;
     let mut posledny_vstup = std::time::Instant::now();
     let mut kreslenie_plagatov = std::time::Instant::now();
+    // H96: menu bez OK v S3 – termín náhľadu (po klávese), kláves od posledného spýtania relácie, čakanie skončilo
+    // časovačom
+    let mut pokoj_s3 = PokojMenu::default();
+    let mut kluc_s3 = false;
+    let mut po_casovaci = false;
     // H89: šetrič – rodinný album (vlákno albumu sa spustí pri prvom šetriči); čo vie správca systému
     let mut album: Option<AlbumDomova> = None;
     let mut sluzba_albumu: Option<crate::setric_album::SluzbaAlbumu> = None;
@@ -4805,6 +4935,21 @@ fn beh(
                 }
             }
         }
+        // H96: menu bez OK – po klávese termín náhľadu z relácie S3 (ďalší kláves ho posunie alebo zruší); po pokoji
+        // náhľad zameranej časti ľavého menu
+        if std::mem::take(&mut kluc_s3) {
+            pokoj_s3.po_klavese(std::time::Instant::now(), s3.as_ref().and_then(|r| r.potrebny_pokoj()));
+        }
+        if o.obraz() == StavObrazu::Zapnuty
+            && let Some(t) = pokoj_s3.nahlad(std::time::Instant::now(), po_casovaci)
+            && let Some(r) = s3.as_mut()
+            && r.potrebny_pokoj().is_some()
+        {
+            let krok = r.pokoj();
+            let n = o.prenosov;
+            vykonaj_s3(krok, s3_vlakno.as_ref(), &mut s3, &mut o, &d, &v);
+            println!("{}", riadok_nahladu("S3", t, o.prenosov != n));
+        }
         // A8 (4. 12. 2026): spánok do najbližšej celej minúty, tlačidla alebo správy; pri zhasnutom obraze bez
         // časovača (prebudí ho tlačidlo alebo správca systému)
         let prijate = if let Some(x) = z_odlozenych(&mut navyse) {
@@ -4828,10 +4973,13 @@ fn beh(
                 let t = termin_plagatov(posledny_vstup, kreslenie_plagatov);
                 cakaj = cakaj.min(t.saturating_duration_since(std::time::Instant::now()));
             }
+            // H96: náhľad menu po pokoji
+            cakaj = pokoj_s3.cakaj(cakaj, std::time::Instant::now());
             prijmi_do(vstup, cakaj)
         } else {
             prijmi(vstup).map_err(|_| mpsc::RecvTimeoutError::Disconnected)
         };
+        po_casovaci = matches!(prijate, Err(mpsc::RecvTimeoutError::Timeout));
         // A8: tlačidlo pri zhasnutom obraze Domov len prebudí – nevykoná sa (OK na „Vypnúť“ by inak vyplo znova);
         // H70: akýkoľvek kláves, aj nad S3 a v okne Počasia; `OBRAZ zapnuty` od správcu systému rovnako
         match o.krok_obrazu(&prijate) {
@@ -4862,6 +5010,8 @@ fn beh(
                 continue;
             }
             KrokObrazu::Zhasni(s) => {
+                // H96: náhľad menu po zhasnutí nie
+                pokoj_s3.zrus();
                 // H89, H94: šetrič namiesto čierneho obrazu – rodinný album alebo Nočná orchidea (nad Domovom; nad S3
                 // a oknom Počasia čierny); bežiaci šetrič tu nie je (`OBRAZ cierny` pri ňom = `KrokObrazu::Nic`)
                 let n = nt::setric();
@@ -4906,6 +5056,7 @@ fn beh(
         }
         if matches!(prijate, Ok(Vstup::Tlacidlo(_) | Vstup::Klaves(_))) {
             posledny_vstup = std::time::Instant::now();
+            kluc_s3 = true;
         }
         let prijate = match prijate {
             // R436: pri písaní adresy servera je kláves znak, inak bežné tlačidlo
@@ -6430,6 +6581,87 @@ mod skusky {
         // kláves práve stlačený → plagáty až o 400 ms; plagáty práve kreslené → najskôr o 800 ms
         assert_eq!(termin_plagatov(t0, t0 - ms(5000)), t0 + ms(400));
         assert_eq!(termin_plagatov(t0 - ms(5000), t0), t0 + ms(800));
+    }
+
+    /// H96: termín náhľadu ľavého menu v hostiteľovi – po každom klávese z relácie, ďalší kláves ho posunie alebo
+    /// zruší; náhľad až po 300 ms bez klávesu (rýchly pohyb ho medzi klávesmi nevyvolá); slučka spí presne do
+    /// termínu, bez termínu sa nebudí kvôli nemu; zhasnutie termín zruší.
+    #[test]
+    fn h96_termin_pokoja_menu() {
+        let t0 = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let minuta = ms(60_000);
+        let mut p = PokojMenu::default();
+        assert_eq!((p.termin(), p.cakaj(minuta, t0)), (None, minuta), "bez termínu spánok do minúty");
+        // rýchly pohyb – klávesy po 100 ms: termín sa posúva, náhľad medzi nimi nie
+        for i in 0..3 {
+            p.po_klavese(t0 + ms(100 * i), Some(300));
+            assert_eq!(p.nahlad(t0 + ms(100 * i + 99), true), None);
+        }
+        assert_eq!(p.termin(), Some(t0 + ms(500)));
+        assert_eq!(p.cakaj(minuta, t0 + ms(250)), ms(250), "slučka spí presne do termínu");
+        assert_eq!(p.cakaj(ms(100), t0 + ms(250)), ms(100), "skorší termín (minúta, plagáty) ostáva");
+        assert_eq!(p.nahlad(t0 + ms(499), true), None);
+        assert_eq!(p.nahlad(t0 + ms(500), true), Some(t0 + ms(500)), "po 300 ms pokoja");
+        assert_eq!((p.termin(), p.cakaj(minuta, t0 + ms(600))), (None, minuta), "raz – potom bez budenia");
+        // kláves bez pokoja (dolná skupina, obsah, ▶) termín zruší
+        p.po_klavese(t0, Some(300));
+        p.po_klavese(t0 + ms(100), None);
+        assert_eq!(p.nahlad(t0 + ms(10_000), true), None);
+        p.po_klavese(t0, Some(300));
+        p.zrus();
+        assert_eq!(p.termin(), None, "zhasnutý obraz");
+        assert!(riadok_nahladu("S3", t0, true).starts_with("TV vstup (S3, náhľad menu): pokoj → obraz "));
+    }
+
+    /// H96: hostiteľ S3 s reláciou – klávesy v menu každých 100 ms (Filmy, Seriály, Moje zoznamy) nevyvolajú náhľad
+    /// ani žiadosť servera; po 300 ms pokoja jeden náhľad poslednej časti (zameranie ostáva v menu); dolná skupina
+    /// bez termínu; ▶ po náhľade do obsahu bez ďalšieho termínu.
+    #[test]
+    fn h96_s3_rychly_pohyb_jeden_nahlad() {
+        use orchidea_tv::Kluc;
+        let t0 = Instant::now();
+        let ms = std::time::Duration::from_millis;
+        let st = StupnicaTv::pre(&MeraniaObrazovky::z_edid(111, 62, VelkostPisma::Bezne));
+        let (mut r, _) = crate::s3::RelaciaS3::nova(st, 1.0);
+        let domov = lyra_s3::typy::rozober_domov(
+            br#"{"blocks":[{"id":"b1","type":"row","item_ids":["m1"]}],
+                "items":{"m1":{"id":"m1","kind":"movie","title":"A","images":{"poster":"/i/1"}}}}"#,
+        )
+        .unwrap();
+        r.sprava(crate::s3::SpravaS3::Domov(orchidea_tv::s3::UdalostDomovaS3::Udaje(Box::new(domov))));
+        let mut p = PokojMenu::default();
+        // hostiteľ: kláves → relácia → termín z relácie
+        let kluc = |r: &mut crate::s3::RelaciaS3, p: &mut PokojMenu, k: Kluc, t: Instant| {
+            let v = r.kluc(k);
+            p.po_klavese(t, r.potrebny_pokoj());
+            v
+        };
+        kluc(&mut r, &mut p, Kluc::Ponuka, t0);
+        assert_eq!(p.termin(), None, "menu na otvorenej časti");
+        for i in 1..=3 {
+            let v = kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(100 * i));
+            assert!(v.prikazy.is_empty(), "pohyb bez siete: {:?}", v.prikazy);
+            assert_eq!(p.nahlad(t0 + ms(100 * i + 99), true), None, "bez pokoja náhľad nie");
+        }
+        let t = p.nahlad(t0 + ms(600), true).expect("náhľad po pokoji");
+        assert_eq!(t, t0 + ms(600));
+        let v = r.pokoj();
+        assert_eq!(v.prikazy, vec![crate::s3::PrikazS3::Zoznamy], "len posledná časť (Moje zoznamy)");
+        assert!(r.potrebny_pokoj().is_none() && p.termin().is_none());
+        // Hľadať a dolná skupina bez termínu
+        for i in 0..3 {
+            kluc(&mut r, &mut p, Kluc::Dole, t0 + ms(700 + i));
+            assert_eq!(p.termin(), None);
+        }
+        // späť na Filmy a ▶ – náhľad a do obsahu, termín zrušený
+        for i in 0..5 {
+            kluc(&mut r, &mut p, Kluc::Hore, t0 + ms(800 + i));
+        }
+        assert!(p.termin().is_some());
+        let v = kluc(&mut r, &mut p, Kluc::Vpravo, t0 + ms(900));
+        assert!(v.prikazy.iter().any(|x| matches!(x, crate::s3::PrikazS3::Polozky(_))), "{:?}", v.prikazy);
+        assert_eq!(p.termin(), None, "zameranie v obsahu");
     }
 
     #[test]
