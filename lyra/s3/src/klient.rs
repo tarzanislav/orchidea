@@ -872,6 +872,12 @@ impl Klient {
         rozober_overenie_sluzby(&b)
     }
 
+    /// Žánre knižnice (`GET /genres`) – mená tak, ako ich dá server (filter Filmov).
+    pub fn zanre(&mut self) -> Result<Vec<String>, Chyba> {
+        let b = self.telo(&ziadosti::zanre())?;
+        crate::typy::rozober_zanre(&b)
+    }
+
     /// Strana knižnice podľa filtra; ďalšia strana s [`StranaPoloziek::dalsi_kurzor`] vo [`FilterPoloziek::kurzor`].
     pub fn polozky(&mut self, f: &FilterPoloziek) -> Result<StranaPoloziek, Chyba> {
         let b = self.telo(&ziadosti::polozky(f))?;

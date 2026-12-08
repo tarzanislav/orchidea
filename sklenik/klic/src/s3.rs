@@ -1797,6 +1797,18 @@ pub enum PrikazS3 {
     LaveMenu(bool),
     /// Moje zoznamy (vlastník 7. 12.: zoznamy zo služby sledovania, S3 ich len zobrazuje) → `SpravaS3::Zoznamy`
     Zoznamy,
+    /// Filmy (skúška 7. 12., dohoda C/F #27 7494692826): žánre knižnice `GET /genres` → `SpravaS3::Zanre`
+    // zapojí sa s rozhraním C (KniznicaS3::potrebne_zanre, AkciaS3::Nahodny, nastavenie_kniznice – #27 7494692826)
+    #[cfg_attr(not(test), allow(dead_code))]
+    Zanre,
+    /// Filmy: náhodný titul podľa filtra (jednoduchý = len druh) → `SpravaS3::Nahodny`
+    // zapojí sa s rozhraním C (KniznicaS3::potrebne_zanre, AkciaS3::Nahodny, nastavenie_kniznice – #27 7494692826)
+    #[cfg_attr(not(test), allow(dead_code))]
+    Nahodny(Box<lyra_s3::FilterPoloziek>),
+    /// Filmy: posledná voľba zoradenia a filtrov (text obrazovky C) na kartu – `NASTAVENIA/S3/` slot `KNIZNICA`
+    // zapojí sa s rozhraním C (KniznicaS3::potrebne_zanre, AkciaS3::Nahodny, nastavenie_kniznice – #27 7494692826)
+    #[cfg_attr(not(test), allow(dead_code))]
+    UlozKniznicu(String),
     /// tituly zoznamu služby sledovania ako strana knižnice (žiadosť obrazovky = žeton) → `SpravaS3::Kniznica`
     PolozkyZoznamu { zoznam: String, filter: Box<lyra_s3::FilterPoloziek> },
     /// R437: riadok výstupu prehrávača (`S3_PRIEBEH`, `S3_NOVA_ADRESA`) – len čísla
@@ -2141,6 +2153,10 @@ pub enum SpravaS3 {
     Dlazdica(DlazdicaKarty),
     /// Moje zoznamy: zoznamy zo služby sledovania alebo chyba (obrazovka C)
     Zoznamy(orchidea_tv::s3::UdalostZoznamov),
+    /// Filmy: žánre knižnice (prázdne = server ich nedal)
+    Zanre(Vec<String>),
+    /// Filmy: id náhodného titulu (`None` = nič nenájdené) – relácia otvorí detail ako OK na karte
+    Nahodny(Option<String>),
     Stav {
         server: bool,
         sparovane: bool,
@@ -2429,6 +2445,109 @@ fn zoznamy_titulov(z: Vec<lyra_pozrete::Zoznam>) -> Vec<orchidea_tv::s3::ZoznamT
             ..Default::default()
         })
         .collect()
+}
+
+// --------------------------------------------------------------- Filmy: žánre, náhodný výber, nastavenie
+
+/// Náhodný výber podľa filtra: najviac toľko strán po 200 – nikdy celá knižnica na krabičku (A 7494294049).
+const NAHODNY_STRAN: usize = 5;
+/// Slot nastavenia knižnice (zoradenie a filtre – text obrazovky C) v `NASTAVENIA/S3/`; najviac 1 KiB.
+const SLOT_KNIZNICA: &str = "KNIZNICA";
+const NAJVIAC_NASTAVENIA_KNIZNICE: usize = 1024;
+
+/// Náhodné číslo bez cudzej knižnice: čas (ns) a počítadlo cez SplitMix64 (Steele, Lea, Flood 2014).
+fn nahodne_cislo() -> u64 {
+    static POCITADLO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ns =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    zamiesaj(ns ^ POCITADLO.fetch_add(0x9e37_79b9_7f4a_7c15, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// SplitMix64 – zamiešanie 64-bitového čísla.
+fn zamiesaj(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Jednoduchý náhodný výber = filter len s druhom (zoradenie, strana a kurzor sa nerátajú).
+fn jednoduchy_nahodny(f: &lyra_s3::FilterPoloziek) -> bool {
+    let holy = lyra_s3::FilterPoloziek {
+        triedenie: None,
+        poradie: None,
+        limit: None,
+        kurzor: None,
+        druh: None,
+        ..f.clone()
+    };
+    holy == lyra_s3::FilterPoloziek::default()
+}
+
+/// Jednoduchý náhodný výber z indexu knižnice (už v pamäti pre Moje zoznamy) – rovnomerne zo všetkých dostupných
+/// titulov druhu, bez požiadavky na server.
+fn nahodny_z_indexu(i: &IndexKniznice, druh: Option<&str>, nahoda: u64) -> Option<String> {
+    let mut ids: Vec<&str> = i
+        .tituly
+        .values()
+        .flatten()
+        .filter(|p| p.dostupne && druh.is_none_or(|d| p.druh.text() == d))
+        .map(|p| p.id.as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    (!ids.is_empty()).then(|| ids[(nahoda % ids.len() as u64) as usize].to_string())
+}
+
+/// Náhodný dostupný titul podľa filtra: najviac [`NAHODNY_STRAN`] strán po 200 → (id, počet kandidátov). Bez
+/// zoradenia vo filtri náhodné zoradenie z (názov, rok, pridané, hodnotenie) × (vzostupne, zostupne) – pri knižnici
+/// väčšej ako 1000 titulov tak výber nie je vždy z toho istého začiatku abecedy **\[H\]** (server náhodné
+/// zoradenie podľa protokolu nemá).
+fn nahodny_titul(
+    k: &mut lyra_s3::Klient,
+    f: &lyra_s3::FilterPoloziek,
+    nahoda: u64,
+) -> Result<(Option<String>, usize), lyra_s3::Chyba> {
+    const ZORADENIA: [&str; 4] = ["title", "year", "added", "rating"];
+    let mut f = f.clone();
+    f.limit = Some(200);
+    f.kurzor = None;
+    if f.triedenie.is_none() {
+        f.triedenie = Some(ZORADENIA[(nahoda % 4) as usize].into());
+        f.poradie = Some(if (nahoda >> 2) & 1 == 0 { "asc" } else { "desc" }.into());
+    }
+    let mut kandidati = Vec::new();
+    for _ in 0..NAHODNY_STRAN {
+        let s = k.polozky(&f)?;
+        kandidati.extend(s.polozky.into_iter().filter(|p| p.dostupne).map(|p| p.id));
+        match s.dalsi_kurzor {
+            Some(c) => f.kurzor = Some(c),
+            None => break,
+        }
+    }
+    let n = kandidati.len();
+    if n == 0 {
+        return Ok((None, 0));
+    }
+    Ok((Some(kandidati.swap_remove((zamiesaj(nahoda) % n as u64) as usize)), n))
+}
+
+/// Uloží nastavenie knižnice (text obrazovky C – zoradenie a filtre) do priečinka S3 na karte (od H76
+/// `ORCHIDEA/NASTAVENIA/S3/`) slot `KNIZNICA` (dva sloty + CRC ako ostatné nastavenia).
+pub fn uloz_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M, t: &str) -> io::Result<()> {
+    if t.len() > NAJVIAC_NASTAVENIA_KNIZNICE {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nastavenie knižnice je dlhé"));
+    }
+    let ot = m.otvor()?;
+    zapis_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, t.as_bytes(), NAJVIAC_NASTAVENIA_KNIZNICE).map(|_| ())
+}
+
+/// Nastavenie knižnice z karty (`None` = nie je alebo je poškodené) – pre `KniznicaS3::s_nastavenim` (C).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn nacitaj_nastavenie_kniznice<M: MiestoS3 + ?Sized>(m: &M) -> Option<String> {
+    let ot = m.otvor().ok()?;
+    let b = citaj_slot_najviac(ot.priecinok(), SLOT_KNIZNICA, NAJVIAC_NASTAVENIA_KNIZNICE).ok()??;
+    String::from_utf8(b).ok()
 }
 
 /// Druh chyby služby sledovania do záznamu – nikdy adresa ani token.
@@ -3764,6 +3883,43 @@ impl<M: MiestoS3 + Clone + Send + 'static> VlaknoS3<M> {
                 self.plan(polozka, od_zaciatku, volby)
             }
             PrikazS3::Zoznamy => self.zoznamy(),
+            PrikazS3::Zanre => {
+                let (zanre, riadok) = match self.klient().map(|k| k.zanre()) {
+                    Some(Ok(z)) => {
+                        let n = z.len();
+                        (z, format!("S3: žánre {n}"))
+                    }
+                    Some(Err(e)) => (Vec::new(), format!("S3: žánre – chyba ({})", druh_chyby(&e))),
+                    None => (Vec::new(), "S3: žánre – bez spojenia".into()),
+                };
+                (self.posli)(SpravaS3::Zaznam(riadok));
+                (self.posli)(SpravaS3::Zanre(zanre));
+            }
+            PrikazS3::Nahodny(f) => {
+                let nahoda = nahodne_cislo();
+                let z_indexu = self.index_kniznice.as_ref().and_then(|(_, cely, i)| {
+                    (jednoduchy_nahodny(&f) && cely.elapsed() < PLATNOST_CELEHO_INDEXU)
+                        .then(|| nahodny_z_indexu(i, f.druh.as_deref(), nahoda))
+                });
+                let (id, riadok) = match z_indexu {
+                    Some(id) => (id, "S3: náhodný výber – z indexu knižnice".to_string()),
+                    None => match self.klient().map(|k| nahodny_titul(k, &f, nahoda)) {
+                        Some(Ok((id, n))) => (id, format!("S3: náhodný výber – z {n} titulov")),
+                        Some(Err(e)) => (None, format!("S3: náhodný výber – chyba ({})", druh_chyby(&e))),
+                        None => (None, "S3: náhodný výber – bez spojenia".into()),
+                    },
+                };
+                (self.posli)(SpravaS3::Zaznam(riadok));
+                (self.posli)(SpravaS3::Nahodny(id));
+            }
+            PrikazS3::UlozKniznicu(t) => {
+                if let Err(e) = uloz_nastavenie_kniznice(&self.m, &t) {
+                    (self.posli)(SpravaS3::Zaznam(format!(
+                        "S3: nastavenie knižnice – neuložené ({})",
+                        e.kind()
+                    )));
+                }
+            }
             PrikazS3::PolozkyZoznamu { zoznam, filter } => self.polozky_zoznamu(&zoznam, filter),
             PrikazS3::LaveMenu(b) => {
                 let ok = uloz_lave_menu(b).is_ok();
@@ -4408,6 +4564,8 @@ pub struct RelaciaS3 {
     film: Option<String>,
     /// R440: otvoriť nový detail (Otvor), nie obnoviť zobrazený (po filme)
     novy_detail: bool,
+    /// Filmy: žánre knižnice zo servera (raz za reláciu) – pre panel filtrov C
+    zanre: Option<Vec<String>>,
     /// R440: hľadanie čakajúce na pauzu v písaní
     hladanie: Option<(lyra_s3::FilterPoloziek, Instant)>,
     /// R440: po filme je riadok „Pokračovať“ na domove servera starý – pri návrate na domov ho obnoviť
@@ -4527,6 +4685,7 @@ impl RelaciaS3 {
                 spat: Vec::new(),
                 film: None,
                 novy_detail: false,
+                zanre: None,
                 hladanie: None,
                 domov_zastaraly: false,
                 mena_sluzieb: Vec::new(),
@@ -4773,6 +4932,13 @@ impl RelaciaS3 {
     /// ešte kreslia celé a prečo.
     pub fn vezmi_dovod_celeho(&self) -> Option<&'static str> {
         self.dovod_celeho.take()
+    }
+
+    /// Filmy: žánre knižnice zo servera (po `PrikazS3::Zanre`) – pre panel filtrov C.
+    // zapojí sa s rozhraním C (KniznicaS3::potrebne_zanre, AkciaS3::Nahodny, nastavenie_kniznice – #27 7494692826)
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn zanre(&self) -> Option<&[String]> {
+        self.zanre.as_deref()
     }
 
     /// H62: verzia obrazu aktuálnej obrazovky (C 5020d9f); `None` = obrazovka ju nemá (obraz sa neukladá).
@@ -5732,6 +5898,15 @@ impl RelaciaS3 {
                     self.odozva_zoznamov(o, &mut v);
                 }
             }
+            // Filmy (dohoda C/F): žánre pre panel filtrov – odovzdá ich obrazovke knižnice, keď C dá
+            // `UdalostKniznice::Zanre` (zatiaľ len v relácii)
+            SpravaS3::Zanre(z) => self.zanre = Some(z),
+            // Filmy: náhodný titul → detail ako OK na karte; nič → hlásenie (C: `UdalostKniznice::NahodnyNic`)
+            SpravaS3::Nahodny(Some(id)) => {
+                self.novy_detail = true;
+                v.prikazy.push(PrikazS3::Polozka(id));
+            }
+            SpravaS3::Nahodny(None) => v.zaznam.push("S3: náhodný výber – nič nenájdené".into()),
             // R447: titulky mimo filmu (prehrávač už skončil) – zahodiť
             SpravaS3::Titulky(_) => {}
             SpravaS3::Prepojenie(u) => {
@@ -7090,6 +7265,7 @@ mod skusky {
                         "next_cursor":null}"#
                         .to_vec(),
                 ),
+                "/api/v1/genres" => ("application/json", br#"[{"name":"Akcia"},"Drama"]"#.to_vec()),
                 // R442: detail pre názov v OSD – film1 je film, e2 diel seriálu
                 "/api/v1/items/film1" => (
                     "application/json",
@@ -10114,5 +10290,111 @@ mod skusky {
         assert_eq!(stopy_podla_poradia(&plan("jpn", vybrane), &p), (None, None));
         // zvuk eng servera je v poradí (en) → titulky netreba
         assert_eq!(stopy_podla_poradia(&plan("eng", tit), &p), (None, None));
+    }
+
+    /// Filmy (dohoda C/F 7. 12.): žánre zo servera, náhodný titul podľa filtra (najviac 5 strán, len dostupné)
+    /// a z indexu knižnice, nastavenie knižnice na karte; relácia otvorí náhodný titul ako OK na karte.
+    #[test]
+    fn filmy_zanre_nahodny_a_nastavenie() {
+        // jednoduchý = len druh (zoradenie, strana a kurzor sa nerátajú)
+        let f = |druh: &str| lyra_s3::FilterPoloziek { druh: Some(druh.into()), ..Default::default() };
+        assert!(jednoduchy_nahodny(&lyra_s3::FilterPoloziek {
+            limit: Some(40),
+            triedenie: Some("year".into()),
+            ..f("movie")
+        }));
+        assert!(!jednoduchy_nahodny(&lyra_s3::FilterPoloziek { zaner: Some("Akcia".into()), ..f("movie") }));
+        // z indexu: rovnomerne z dostupných titulov druhu
+        let mut i = IndexKniznice::default();
+        i.pridaj(suhrn_s3("f1", "movie", "A", None));
+        i.pridaj(suhrn_s3("f2", "movie", "B", None));
+        i.pridaj(suhrn_s3("s1", "series", "C", None));
+        let mut videne = std::collections::BTreeSet::new();
+        for n in 0..64 {
+            let id = nahodny_z_indexu(&i, Some("movie"), zamiesaj(n)).unwrap();
+            assert!(id.starts_with('f'), "{id}");
+            videne.insert(id);
+        }
+        assert_eq!(videne.len(), 2, "oba filmy");
+        assert_eq!(nahodny_z_indexu(&i, Some("series"), 7).as_deref(), Some("s1"));
+        assert_eq!(nahodny_z_indexu(&IndexKniznice::default(), Some("movie"), 7), None);
+        // nastavenie knižnice na karte
+        let d = docasny("nastavenie-kniznice");
+        let m = Priecinok(d.clone());
+        assert_eq!(nacitaj_nastavenie_kniznice(&m), None);
+        uloz_nastavenie_kniznice(&m, "v1 added desc zaner=Akcia").unwrap();
+        assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("v1 added desc zaner=Akcia"));
+        assert!(uloz_nastavenie_kniznice(&m, &"x".repeat(2000)).is_err(), "najviac 1 KiB");
+        let _ = fs::remove_dir_all(&d);
+        // relácia: náhodný titul → detail ako OK na karte; nič → riadok
+        let (mut r, _) = RelaciaS3::nova(stupnica(), 1.0);
+        let v = r.sprava(SpravaS3::Nahodny(Some("k7".into())));
+        assert_eq!(v.prikazy, vec![PrikazS3::Polozka("k7".into())]);
+        assert!(r.novy_detail);
+        let v = r.sprava(SpravaS3::Nahodny(None));
+        assert!(v.prikazy.is_empty() && v.zaznam.iter().any(|z| z.contains("nič")));
+        r.sprava(SpravaS3::Zanre(vec!["Akcia".into()]));
+        assert_eq!(r.zanre(), Some(&["Akcia".to_string()][..]));
+    }
+
+    /// Vlákno: `GET /genres` a náhodný výber cez falošný server (najviac 5 strán, len dostupné tituly).
+    #[test]
+    fn vlakno_s3_zanre_a_nahodny() {
+        let d = docasny("zanre-nahodny");
+        let m = Priecinok(d.clone());
+        uloz_adresu_servera(&m, "10.0.0.5:8096").unwrap();
+        TokenyNaKarte::nove(m.clone())
+            .uloz(&Tokeny {
+                pristupovy: "p".into(),
+                obnovovaci: "o".into(),
+                plati_s: Some(3600),
+                zariadenie: Some("zar-7".into()),
+                druh: Some("Bearer".into()),
+                obnova_odoslana: false,
+            })
+            .unwrap();
+        let log: Ziadosti = Default::default();
+        let l = log.clone();
+        let vytvor: VytvorKlienta = Box::new(move |adresa, _, ulozenie| {
+            let otazok = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            lyra_s3::Klient::novy(adresa, Box::new(ServerVlakna { otazok, log: l.clone() }), ulozenie)
+        });
+        let (stx, srx) = std::sync::mpsc::channel::<SpravaS3>();
+        let tx = spusti_vlakno_so_sledovanim(
+            m.clone(),
+            Box::new(|_: &Priecinok| lyra_s3::Schopnosti::nove().video("h264", 1920, 1080, 8)),
+            vytvor,
+            Box::new(|| None),
+            Box::new(move |s| {
+                let _ = stx.send(s);
+            }),
+        )
+        .unwrap();
+        let dalsia = || srx.recv_timeout(Duration::from_secs(10)).expect("správa z vlákna S3");
+        tx.send(PrikazS3::Zanre).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: žánre 2"));
+        assert!(matches!(dalsia(), SpravaS3::Zanre(z) if z == ["Akcia", "Drama"]));
+        let f = lyra_s3::FilterPoloziek {
+            druh: Some("movie".into()),
+            zaner: Some("Akcia".into()),
+            ..Default::default()
+        };
+        tx.send(PrikazS3::Nahodny(Box::new(f))).unwrap();
+        assert!(matches!(dalsia(), SpravaS3::Zaznam(z) if z == "S3: náhodný výber – z 1 titulov"));
+        assert!(matches!(dalsia(), SpravaS3::Nahodny(Some(id)) if id == "k1"));
+        let c = log.lock().unwrap();
+        let polozky: Vec<_> = c.iter().filter(|x| x.1.starts_with("/api/v1/items?")).collect();
+        assert_eq!(polozky.len(), 1, "jedna strana – server nedal ďalší kurzor");
+        assert!(
+            polozky[0].1.contains("genre=Akcia") && polozky[0].1.contains("limit=200"),
+            "{}",
+            polozky[0].1
+        );
+        drop(c);
+        tx.send(PrikazS3::UlozKniznicu("v1 title asc".into())).unwrap();
+        drop(tx);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(nacitaj_nastavenie_kniznice(&m).as_deref(), Some("v1 title asc"));
+        let _ = fs::remove_dir_all(d);
     }
 }

@@ -338,6 +338,11 @@ pub struct FilterPoloziek {
     pub kurzor: Option<String>,
 }
 
+/// `GET /genres` – žánre knižnice (filter Filmov, dohoda C/F 7. 12.).
+pub fn zanre() -> Ziadost {
+    Ziadost::nova(Metoda::Get, "/genres".into(), None, true)
+}
+
 /// `GET /items` s filtrom a kurzorom.
 pub fn polozky(f: &FilterPoloziek) -> Ziadost {
     let ano_nie = |b: bool| if b { "true" } else { "false" }.to_string();

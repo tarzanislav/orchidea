@@ -478,6 +478,34 @@ pub struct StranaPoloziek {
     pub dalsi_kurzor: Option<String>,
 }
 
+/// Rozloží `GET /genres` – tvar protokol neurčuje, preto tolerantne: pole textov alebo objektov (`name`, `title`,
+/// `label`, `id`), aj vnorené v `genres` / `items`. Prázdne a opakované mená vynechá, najviac [`NAJVIAC_ZANROV`].
+pub fn rozober_zanre(telo: &[u8]) -> Result<Vec<String>, Chyba> {
+    let j = rozober_json(telo)?;
+    let polozky = match &j {
+        Json::Pole(p) => p.as_slice(),
+        _ => ["genres", "items"].iter().map(|k| pole(&j, k)).find(|p| !p.is_empty()).unwrap_or(&[]),
+    };
+    let mut v: Vec<String> = Vec::new();
+    for p in polozky {
+        let meno = match p {
+            Json::Text(t) => Some(t.clone()),
+            _ => ["name", "title", "label", "id"].iter().find_map(|k| text(p, k)),
+        };
+        if let Some(m) = meno.map(|m| m.trim().to_string())
+            && !m.is_empty()
+            && !v.contains(&m)
+            && v.len() < NAJVIAC_ZANROV
+        {
+            v.push(m);
+        }
+    }
+    Ok(v)
+}
+
+/// Najviac žánrov z `GET /genres` (obrana proti obrovskej odpovedi).
+pub const NAJVIAC_ZANROV: usize = 200;
+
 /// Rozloží `GET /items`.
 pub fn rozober_stranu(telo: &[u8]) -> Result<StranaPoloziek, Chyba> {
     let j = rozober_json(telo)?;
@@ -2010,5 +2038,21 @@ mod skusky {
             r#"{"values":{"api_key":"","url":"http://x"},"reset":["sync"]}"#
         );
         assert_eq!(nastavenia_sluzby_json(&Json::Null, &[]).zapis(), r#"{"values":{},"reset":[]}"#);
+    }
+
+    /// Žánre (`GET /genres`): pole textov alebo objektov, aj vnorené; prázdne a opakované vynechá.
+    #[test]
+    fn zanre_tolerantne() {
+        assert_eq!(rozober_zanre(r#"["Akcia","Dráma"," ","Akcia"]"#.as_bytes()).unwrap(), ["Akcia", "Dráma"]);
+        assert_eq!(
+            rozober_zanre(r#"[{"id":"g1","name":"Komédia"},{"title":"Horor"},{"id":"scifi"}]"#.as_bytes())
+                .unwrap(),
+            ["Komédia", "Horor", "scifi"]
+        );
+        assert_eq!(rozober_zanre(br#"{"genres":[{"name":"Dokument"}]}"#).unwrap(), ["Dokument"]);
+        assert_eq!(rozober_zanre(r#"{"items":["Rodinný"]}"#.as_bytes()).unwrap(), ["Rodinný"]);
+        assert!(rozober_zanre(br#"{}"#).unwrap().is_empty());
+        let vela = format!("[{}]", (0..300).map(|i| format!(r#""z{i}""#)).collect::<Vec<_>>().join(","));
+        assert_eq!(rozober_zanre(vela.as_bytes()).unwrap().len(), NAJVIAC_ZANROV);
     }
 }
