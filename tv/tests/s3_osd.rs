@@ -89,17 +89,76 @@ fn skryte_osd_klavesy() {
     let mut o = osd(StupnicaTv::REFERENCNA);
     stav(&mut o, 5_000, false);
     assert_eq!(k(&mut o, Kluc::Vlavo), Some(PrikazOsd::Posun(0)), "späť nie pred začiatok");
+    // H119 (vlastník 8. 12., bod 10): OK, ▲ a ◀ ▶ ukážu OSD so zameraním na časovej osi (◀ ▶ potom pretáča, OK =
+    // Prehrať/Pozastaviť); ▼ a Ponuka pás tlačidiel (predtým vždy pás tlačidiel na Prehrať/Pozastaviť)
     let mut o = osd(StupnicaTv::REFERENCNA);
     assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PauzaPrepni));
     assert!(o.viditelne());
-    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
+    assert_eq!(o.zameranie(), (ZonaOsd::Os, TlacidloOsd::PrehratPauza));
     let mut o = osd(StupnicaTv::REFERENCNA);
     assert_eq!(k(&mut o, Kluc::Dole), None);
     assert!(o.viditelne());
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza));
     // dopredu nie za koniec (najviac sekundu pred ním)
     let mut o = osd(StupnicaTv::REFERENCNA);
     stav(&mut o, 2_815_000, false);
     assert_eq!(k(&mut o, Kluc::Vpravo), Some(PrikazOsd::Posun(2_819_000)));
+}
+
+/// **H119 (vlastník 8. 12. na 02, bod 10):** ◀ ▶ počas prehrávania → OSD so zameraním na časovej osi, OK =
+/// Prehrať/Pozastaviť, ▼ = pás tlačidiel (Zvuk, Titulky, Kapitoly …), ▲ späť na os. Pretáčanie hostiteľa
+/// (`pretacanie`) ukáže zbieraný cieľ na osi (bod a bublina), OSD sa medzitým neskryje; po posune cieľ zmizne.
+#[test]
+fn h119_zameranie_osi_a_pretacanie() {
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    stav(&mut o, 600_000, false);
+    assert_eq!(k(&mut o, Kluc::Vpravo), Some(PrikazOsd::Posun(610_000)));
+    assert_eq!(o.zameranie().0, ZonaOsd::Os, "◀ ▶ = časová os");
+    assert_eq!(k(&mut o, Kluc::Ok), Some(PrikazOsd::PauzaPrepni), "OK na osi = Prehrať/Pozastaviť");
+    k(&mut o, Kluc::Dole);
+    assert_eq!(o.zameranie(), (ZonaOsd::Tlacidla, TlacidloOsd::PrehratPauza), "▼ = pás tlačidiel");
+    while o.zameranie().1 != TlacidloOsd::Zvuk {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Hore);
+    assert_eq!(o.zameranie().0, ZonaOsd::Os, "▲ späť na os");
+    k(&mut o, Kluc::Spat);
+    assert!(!o.viditelne());
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    k(&mut o, Kluc::Hore);
+    assert_eq!((o.viditelne(), o.zameranie().0), (true, ZonaOsd::Os));
+    // pretáčanie hostiteľa: skryté OSD sa ukáže na osi s cieľom
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    o.udalost(UdalostOsd::Cas(1_000));
+    stav(&mut o, 600_000, false);
+    let r = o.pretacanie(Some(640_000)).expect("ukáže sa – prekresliť");
+    assert!(r.w > 0.0 && r.h > 0.0);
+    assert_eq!((o.viditelne(), o.zameranie().0, o.ciel_ms()), (true, ZonaOsd::Os, Some(640_000)));
+    assert_eq!(o.pretacanie(Some(640_000)), None, "bez zmeny nič");
+    assert!(o.pretacanie(Some(700_000)).is_some(), "ďalší krok – os sa prekreslí");
+    stav(&mut o, 601_000, false);
+    assert_eq!(o.ciel_ms(), Some(700_000), "film hrá – cieľ ostáva");
+    o.udalost(UdalostOsd::Cas(30_000));
+    assert!(o.viditelne(), "kým sa zbiera, OSD sa neskryje");
+    assert!(o.pretacanie(None).is_some(), "posun – cieľ preč");
+    assert_eq!(o.ciel_ms(), None);
+    assert_eq!(o.pretacanie(None), None);
+    o.udalost(UdalostOsd::Cas(36_000));
+    assert!(!o.viditelne(), "5 s po poslednom kroku sa skryje");
+    // z pásu tlačidiel ide pretáčanie (⏩) na os; otvorený zoznam ostáva
+    let mut o = osd(StupnicaTv::REFERENCNA);
+    k(&mut o, Kluc::Dole);
+    assert!(o.pretacanie(Some(10_000)).is_some());
+    assert_eq!(o.zameranie().0, ZonaOsd::Os);
+    o.pretacanie(None);
+    k(&mut o, Kluc::Dole);
+    while o.zameranie().1 != TlacidloOsd::Zvuk {
+        k(&mut o, Kluc::Vpravo);
+    }
+    k(&mut o, Kluc::Ok);
+    assert_eq!(o.zameranie().0, ZonaOsd::Zvuk);
+    assert_eq!(o.pretacanie(Some(20_000)), None);
+    assert_eq!((o.zameranie().0, o.ciel_ms()), (ZonaOsd::Zvuk, None));
 }
 
 #[test]

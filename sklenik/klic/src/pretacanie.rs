@@ -157,6 +157,11 @@ impl Pretacanie {
         }
     }
 
+    /// **H119:** zozbieraný posun hneď, bez čakania na pokoj (OK počas pretáčania): (cieľ v ns, počet stlačení).
+    pub fn hned(&mut self) -> Option<(i64, u32)> {
+        self.seria.take().map(|s| (s.ciel, s.spolu))
+    }
+
     /// Po [`POKOJ`] od posledného stlačenia: (cieľ v ns, počet stlačení) – posun treba vykonať teraz.
     pub fn hotovy(&mut self, teraz: Instant) -> Option<(i64, u32)> {
         let s = self.seria.filter(|s| teraz.saturating_duration_since(s.posledne) >= POKOJ)?;

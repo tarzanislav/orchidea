@@ -5008,17 +5008,21 @@ pub fn spusti() {
                             tv_domov.klaves(42);
                         }
                         tv_domov.klaves(k);
+                    } else if tv_domov.prehrava() || film.bezi() {
+                        // H119: počas filmu len podržané ◀ ▶, najviac raz za 200 ms a ako ⏪ ⏩ – zberač pretáčania
+                        // prehrávača z nich urobí súvislé pretáčanie so zrýchľovaním (predtým film opakovanie
+                        // nedostal vôbec: držanie = jedno stlačenie); živá stanica IPTV ⏪ ⏩ ignoruje (podržaná
+                        // šípka tam nie je ďalší jazyk zvuku); ▲ ▼ OK Späť sa vo filme neopakujú
+                        if opakovanie_klavesov.opakovanie_vo_filme(k, teraz)
+                            && let Some(p) = crate::ovladac::pretacanie_drzanim(k)
+                        {
+                            film.klaves(p);
+                            tv_domov.klaves(p);
+                        }
                     } else if opakovanie_klavesov.opakovanie(k, teraz) {
-                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie pre zoznamy Domova; OK, Späť,
-                        // Domov opakovanie nedostanú. H119: počas filmu len ◀ ▶ – zberač pretáčania prehrávača z nich
-                        // urobí súvislé pretáčanie so zrýchľovaním (predtým film opakovanie nedostal vôbec)
-                        let vo_filme = crate::ovladac::opakuje_sa_vo_filme(k);
-                        if !tv_domov.prehrava() || vo_filme {
-                            tv_domov.klaves(k);
-                        }
-                        if vo_filme {
-                            film.klaves(k);
-                        }
+                        // H35: podržaná šípka (autorepeat jadra) = ďalšie stlačenie – len pre zoznamy Domova; OK,
+                        // Späť, Domov opakovanie nedostanú
+                        tv_domov.klaves(k);
                     }
                 }
                 // H73: pustené podržané + / − – televízoru (AV prijímaču) `<User Control Released>`
@@ -5060,9 +5064,19 @@ pub fn spusti() {
                                 hybrid.tlacidlo_cec(*k);
                                 // H43: podržané Späť (Exit) – poistka Domova
                                 tv_domov.tlacidlo_poistky(crate::ovladac::z_cec(*k), true);
-                                if crate::ovladac::opakuje_sa_cec(*k) {
-                                    film.tlacidlo_cec(*k);
-                                    tv_domov.tlacidlo_cec(*k);
+                                // H119: počas filmu podržaná ◀ ▶ = ⏪ ⏩ (pretáčanie; IPTV ich ignoruje – nie ďalší
+                                // a ďalší jazyk zvuku)
+                                let vo_filme = tv_domov.prehrava() || film.bezi();
+                                match crate::ovladac::pretacanie_drzanim_cec(*k).filter(|_| vo_filme) {
+                                    Some(p) => {
+                                        film.tlacidlo_cec(p);
+                                        tv_domov.tlacidlo_cec(p);
+                                    }
+                                    None if crate::ovladac::opakuje_sa_cec(*k) => {
+                                        film.tlacidlo_cec(*k);
+                                        tv_domov.tlacidlo_cec(*k);
+                                    }
+                                    None => {}
                                 }
                             }
                             cec::Udalost::TvSpi => hybrid.tv_spi(),

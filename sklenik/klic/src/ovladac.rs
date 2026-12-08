@@ -128,6 +128,33 @@ pub fn opakuje_sa_vo_filme(kod: u16) -> bool {
     matches!(kod, 105 | 106)
 }
 
+/// **H119:** podržaná ◀ ▶ počas filmu ide ďalej ako ⏪ ⏩ (`KEY_REWIND` 168, `KEY_FASTFORWARD` 208): prehrávač
+/// filmu (S3, súbor, VOD) z nich pretáča rovnako ako zo šípok, ale živá stanica IPTV ich ignoruje – podržaná šípka
+/// tam nie je ďalší a ďalší jazyk zvuku (◀ ▶ = jazyk, každé prepnutie reštartuje zvuk; bod 27 skúšky 8. 12.).
+pub fn pretacanie_drzanim(kod: u16) -> Option<u16> {
+    match kod {
+        105 => Some(168),
+        106 => Some(208),
+        _ => None,
+    }
+}
+
+/// **H119:** ako [`pretacanie_drzanim`] pre ovládač TV – opakované `<User Control Pressed>` Left / Right (0x03,
+/// 0x04) počas filmu = Rewind / Fast forward (0x48, 0x49; HDMI 1.4b CEC, tabuľka 27).
+pub fn pretacanie_drzanim_cec(kod: u8) -> Option<u8> {
+    match kod {
+        0x03 => Some(0x48),
+        0x04 => Some(0x49),
+        _ => None,
+    }
+}
+
+/// **H119:** najkratšia medzera medzi dvoma preposlanými opakovaniami ◀ ▶ počas filmu – každé je krok pretáčania
+/// (zberač `crate::pretacanie` krok zväčšuje 10 s → 30 s → 1 min → 2 min → 5 min). 200 ms = 5 krokov za sekundu
+/// z ovládača IR (rc-core opakuje po 125 ms) aj z klávesnice (33 ms) – rovnako rýchlo ako ovládač TV cez CEC
+/// (televízor opakuje `<User Control Pressed>` po 200–450 ms); 2 s držania ≈ 10 krokov (≈ 3 min filmu).
+pub const MEDZERA_OPAKOVANIA_FILMU: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// H35: tlačidlo CEC, ktorého opakované `<User Control Pressed>` (televízor ho pri podržaní posiela znova) ide do
 /// Domova a prehrávača ako ďalšie stlačenie – šípky a Channel Up/Down (HDMI 1.4b CEC, tabuľka 27).
 pub fn opakuje_sa_cec(kod: u8) -> bool {
@@ -171,16 +198,21 @@ impl OpakovanieKlavesov {
 
     /// Opakovanie klávesu (hodnota 2): `true` = poslať ako ďalšie stlačenie.
     pub fn opakovanie(&mut self, kod: u16, teraz: std::time::Instant) -> bool {
-        if !opakuje_sa_klaves(kod) {
-            return false;
-        }
+        opakuje_sa_klaves(kod) && self.pusti(kod, teraz, MEDZERA_OPAKOVANIA)
+    }
+
+    /// **H119:** opakovanie klávesu počas filmu – ďalej len ◀ ▶ ([`opakuje_sa_vo_filme`]) a najviac raz za
+    /// [`MEDZERA_OPAKOVANIA_FILMU`] (súvislé pretáčanie rovnakou rýchlosťou z IR, klávesnice aj CEC).
+    pub fn opakovanie_vo_filme(&mut self, kod: u16, teraz: std::time::Instant) -> bool {
+        opakuje_sa_vo_filme(kod) && self.pusti(kod, teraz, MEDZERA_OPAKOVANIA_FILMU)
+    }
+
+    /// Opakovanie `kod` ide ďalej: nie hneď po zlúčenom stlačení (H70) a nie skôr ako `medzera` po poslednom.
+    fn pusti(&mut self, kod: u16, teraz: std::time::Instant, medzera: std::time::Duration) -> bool {
         if self.zlucene.is_some_and(|(k, do_)| k == kod && teraz < do_) {
             return false;
         }
-        if self
-            .posledny
-            .is_some_and(|(k, t)| k == kod && teraz.saturating_duration_since(t) < MEDZERA_OPAKOVANIA)
-        {
+        if self.posledny.is_some_and(|(k, t)| k == kod && teraz.saturating_duration_since(t) < medzera) {
             return false;
         }
         self.posledny = Some((kod, teraz));
@@ -404,6 +436,41 @@ mod skusky {
         }
         // každý kláves opakovaný vo filme sa opakuje aj v zoznamoch Domova (H35)
         assert!((0..0x300).filter(|&k| opakuje_sa_vo_filme(k)).all(opakuje_sa_klaves));
+    }
+
+    /// H119: držanie ▶ 2 s počas filmu – IR (rc-core: stlačenie, opakovanie po 500 ms každých 125 ms) aj klávesnica
+    /// (po 250 ms každých 33 ms) dajú súvislé kroky najviac raz za 200 ms; ▼ sa vo filme neopakuje; po zlúčenom
+    /// stlačení IR (H70) opakovanie chvíľu nie.
+    #[test]
+    fn h119_drzanie_vo_filme_po_200_ms() {
+        let t0 = std::time::Instant::now();
+        let t = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        for (oneskorenie, perioda) in [(500u64, 125u64), (250, 33)] {
+            let mut o = OpakovanieKlavesov::default();
+            o.stlacenie(106, t(0));
+            let mut kroky = vec![0u64];
+            let mut ms = oneskorenie;
+            while ms <= 2000 {
+                if o.opakovanie_vo_filme(106, t(ms)) {
+                    kroky.push(ms);
+                }
+                assert!(!o.opakovanie_vo_filme(108, t(ms)), "▼ vo filme nie");
+                ms += perioda;
+            }
+            assert!(kroky.len() >= 7, "súvislé kroky ({oneskorenie}/{perioda}): {kroky:?}");
+            assert!(kroky.windows(2).all(|w| w[1] - w[0] >= 200), "najviac raz za 200 ms: {kroky:?}");
+        }
+        let mut o = OpakovanieKlavesov::default();
+        o.zlucene(105, t(0));
+        assert!(!o.opakovanie_vo_filme(105, t(300)), "po zlúčenom stlačení nie hneď");
+        assert!(o.opakovanie_vo_filme(105, t(460)));
+        // podržaná ◀ ▶ = ⏪ ⏩ (film pretáča, živá stanica IPTV nie je ďalší jazyk zvuku)
+        assert_eq!(z_klavesu(pretacanie_drzanim(106).unwrap()), Some(Tlacidlo::Dopredu));
+        assert_eq!(z_klavesu(pretacanie_drzanim(105).unwrap()), Some(Tlacidlo::Dozadu));
+        assert_eq!(z_cec(pretacanie_drzanim_cec(0x04).unwrap()), Some(Tlacidlo::Dopredu));
+        assert_eq!(z_cec(pretacanie_drzanim_cec(0x03).unwrap()), Some(Tlacidlo::Dozadu));
+        assert_eq!((pretacanie_drzanim(108), pretacanie_drzanim_cec(0x02)), (None, None));
+        assert_eq!(prikaz_filmu(Tlacidlo::Dopredu), prikaz_filmu(Tlacidlo::Vpravo));
     }
 
     #[test]

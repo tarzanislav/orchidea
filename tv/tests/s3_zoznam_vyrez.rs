@@ -326,7 +326,8 @@ fn h87_po_pasoch() {
         ("titulky", |s| s.tit.udalost(UdalostTitulkov::Cas(2_000)).into_iter().collect(), 1),
         ("zobraz OSD", |s| s.kluce(&[Kluc::Dole]), 2),
         ("skry OSD uprostred pozadia", |s| s.kluce(&[Kluc::Spat]), 1),
-        ("zobraz znova", |s| s.kluce(&[Kluc::Ok]), 0),
+        // H119: OK ukáže OSD so zameraním na osi – na pás tlačidiel (zvuk, titulky) ide ▼
+        ("zobraz znova", |s| s.kluce(&[Kluc::Dole]), 0),
         ("sekunda", |s| s.stav(701_000), 1),
         ("na zvuk", |s| s.kluce(&[Kluc::Vpravo; 3]), 0),
         ("otvor zvuk", |s| s.kluce(&[Kluc::Ok]), 1),
