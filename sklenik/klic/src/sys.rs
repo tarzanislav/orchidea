@@ -44,6 +44,28 @@ unsafe extern "C" {
     fn fcntl(fd: c_int, prikaz: c_int, ...) -> c_int;
     fn setsockopt(fd: c_int, uroven: c_int, volba: c_int, hodnota: *const c_void, dlzka: u32) -> c_int;
     fn posix_fadvise(fd: c_int, posun: i64, dlzka: i64, rada: c_int) -> c_int;
+    fn sendmsg(fd: c_int, sprava: *const Msghdr, priznaky: c_int) -> isize;
+}
+
+/// `struct iovec`
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[repr(C)]
+struct Iovec {
+    zaciatok: *const c_void,
+    dlzka: usize,
+}
+
+/// `struct msghdr` (glibc aj musl: na 64-bitových little-endian doskách `int msg_iovlen, __pad1` = `size_t`)
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[repr(C)]
+struct Msghdr {
+    meno: *const c_void,
+    dlzka_mena: u32,
+    iov: *const Iovec,
+    pocet_iov: usize,
+    riadenie: *const c_void,
+    dlzka_riadenia: usize,
+    priznaky: c_int,
 }
 
 /// `struct pollfd`
@@ -959,6 +981,70 @@ pub fn ioctl_raz<T: Copy>(fd: c_int, poziadavka: c_ulong, s: &mut T) -> io::Resu
     }
 }
 
+/// `SOL_IP` a `IP_PKTINFO` (ip(7)) – H101: len objavenie v Nastaveniach Domova (64-bitové dosky).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const SOL_IP: c_int = 0;
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+const IP_PKTINFO: c_int = 8;
+
+/// **H101 (nález kontroly 9):** riadiaca správa `IP_PKTINFO` (`struct cmsghdr` + `struct in_pktinfo`) s adresou
+/// odosielateľa `zdroj` (`ipi_spec_dst`, rozhranie 0) – dĺžky ako `CMSG_LEN` a `CMSG_SPACE` (zarovnanie na `size_t`).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+fn riadenie_pktinfo(zdroj: std::net::Ipv4Addr) -> ([u64; 4], usize) {
+    let w = std::mem::size_of::<usize>();
+    let hlavicka = (w + 8).div_ceil(w) * w;
+    let dlzka = hlavicka + 12;
+    let miesto = hlavicka + 12usize.div_ceil(w) * w;
+    let mut b = [0u8; 32];
+    b[..w].copy_from_slice(&dlzka.to_ne_bytes()[..w]);
+    b[w..w + 4].copy_from_slice(&SOL_IP.to_ne_bytes());
+    b[w + 4..w + 8].copy_from_slice(&IP_PKTINFO.to_ne_bytes());
+    // in_pktinfo: ipi_ifindex 0, ipi_spec_dst = zdroj (sieťové poradie), ipi_addr 0
+    b[hlavicka + 4..hlavicka + 8].copy_from_slice(&zdroj.octets());
+    let mut z = [0u64; 4];
+    for (i, k) in b.chunks_exact(8).enumerate() {
+        z[i] = u64::from_ne_bytes(k.try_into().unwrap_or_default());
+    }
+    (z, miesto)
+}
+
+/// **H101 (nález kontroly 9):** datagram UDP zo zásuvky `u` (z jej portu) na `komu` s adresou odosielateľa `zdroj`
+/// (`IP_PKTINFO`, ip(7): `ipi_spec_dst` – adresa odosielateľa pri hľadaní cesty). Objavenie tak odpovedá z portu, na
+/// ktorý prišla otázka (Windows Firewall pustí odpoveď na otázku na konkrétnu adresu len z adresy a portu, kam
+/// otázka išla), a z adresy, ktorú ukazuje TV (H92), hoci zásuvka prijíma na všetkých adresách (vysielanie).
+/// Len objavenie v Nastaveniach Domova (64-bitové dosky).
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+pub fn posli_z_adresy(
+    u: &std::net::UdpSocket,
+    data: &[u8],
+    komu: std::net::SocketAddrV4,
+    zdroj: std::net::Ipv4Addr,
+) -> io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    // struct sockaddr_in: rodina (poradie stroja), port a adresa (sieťové poradie), 8 B nuly
+    let mut adresa = [0u8; 16];
+    adresa[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+    adresa[2..4].copy_from_slice(&komu.port().to_be_bytes());
+    adresa[4..8].copy_from_slice(&komu.ip().octets());
+    let iov = Iovec { zaciatok: data.as_ptr() as *const c_void, dlzka: data.len() };
+    let (riadenie, dlzka_riadenia) = riadenie_pktinfo(zdroj);
+    let sprava = Msghdr {
+        meno: adresa.as_ptr() as *const c_void,
+        dlzka_mena: 16,
+        iov: &iov,
+        pocet_iov: 1,
+        riadenie: riadenie.as_ptr() as *const c_void,
+        dlzka_riadenia,
+        priznaky: 0,
+    };
+    // SAFETY: sprava, adresa, iov, údaje a riadiaca správa sú platné a žijú počas volania; jadro z nich len číta.
+    let n = unsafe { sendmsg(u.as_raw_fd(), &sprava, 0) };
+    if n < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(n as usize)
+}
+
 /// R268 (A9): zásuvka bude posielať a prijímať len cez rozhranie `meno` – klient DHCP pred pridelením adresy
 /// (správy na 255.255.255.255 musia ísť cez káblové rozhranie, nie inam).
 pub fn viaz_na_rozhranie(fd: c_int, meno: &str) -> io::Result<()> {
@@ -1466,6 +1552,21 @@ mod skusky {
         let mut v = udalost_ms(ms, 1, kod, 0);
         v.extend(udalost_ms(ms, 0, 0, 0));
         v
+    }
+
+    /// **H101 (nález kontroly 9):** riadiaca správa `IP_PKTINFO` ako `CMSG_LEN`/`CMSG_SPACE` (64-bit: hlavička 16 B,
+    /// `in_pktinfo` 12 B → dĺžka 28, miesto 32) – `ipi_spec_dst` na mieste adresy odosielateľa.
+    #[test]
+    fn h101_riadenie_pktinfo() {
+        let (z, miesto) = riadenie_pktinfo(std::net::Ipv4Addr::new(192, 168, 1, 23));
+        let b: Vec<u8> = z.iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let w = std::mem::size_of::<usize>();
+        let h = if w == 8 { 16 } else { 12 };
+        assert_eq!(miesto, h + if w == 8 { 16 } else { 12 });
+        assert_eq!(usize::from_ne_bytes(b[..w].try_into().unwrap()), h + 12);
+        assert_eq!(i32::from_ne_bytes(b[w..w + 4].try_into().unwrap()), 0, "SOL_IP");
+        assert_eq!(i32::from_ne_bytes(b[w + 4..w + 8].try_into().unwrap()), 8, "IP_PKTINFO");
+        assert_eq!(&b[h..h + 12], &[0, 0, 0, 0, 192, 168, 1, 23, 0, 0, 0, 0], "ifindex 0, spec_dst, addr 0");
     }
 
     /// H70 (vlastník 7. 12. na 02: „občas musím dvakrát kliknúť“): ovládač X96 (NEC) – rýchle druhé stlačenie toho
