@@ -446,3 +446,59 @@ fn klik_pri_stlaceni() {
     let (x, y) = stred(&p, P::Ulozit);
     assert_eq!(p.prvok_na(x, y), None, "vypnutý prvok myš neovláda");
 }
+
+/// Skupiny volieb (karta nastavení): Tab a šípky hore a dole idú po skupinách na vybranú voľbu, vľavo a vpravo
+/// vyberajú v skupine (na kraji nič), myš ako doteraz.
+#[test]
+fn skupiny_volieb() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum V {
+        Tema(u8),
+        Cas(u8),
+        Zavriet,
+    }
+    let pismo = Pismo::stonka();
+    let zloz = |tema: u8, cas: u8| {
+        let mut p: Plocha<V> = Plocha::nova(Obdlznik::novy(0.0, 0.0, 400.0, 200.0), Pozadie::Plocha, 1.0);
+        let mut s = p.stlpec(&pismo, 16.0, 16.0, 368.0);
+        s.riadok((0..3).map(|i| (V::Tema(i), Prvok::stitok(&format!("téma {i}"), i == tema))).collect());
+        s.riadok((0..4).map(|i| (V::Cas(i), Prvok::stitok(&format!("{} s", 3 + i), i == cas))).collect());
+        s.prvok(V::Zavriet, Prvok::tlacidlo("Zavrieť", false));
+        for i in 0..3 {
+            p.nastav_skupinu(V::Tema(i), 1);
+        }
+        for i in 0..4 {
+            p.nastav_skupinu(V::Cas(i), 2);
+        }
+        p
+    };
+    let mut p = zloz(1, 2);
+    let tab = |p: &mut Plocha<V>, shift| {
+        p.spracuj(Vstup::Klaves { klaves: Klaves::Tab, mod_: Modifikatory { shift, ..Default::default() } })
+            .akcie
+    };
+    let kl =
+        |p: &mut Plocha<V>, k| p.spracuj(Vstup::Klaves { klaves: k, mod_: Modifikatory::default() }).akcie;
+    tab(&mut p, false);
+    assert_eq!(p.zamerany(), Some(V::Tema(1)), "vstup do skupiny na vybranú voľbu");
+    tab(&mut p, false);
+    assert_eq!(p.zamerany(), Some(V::Cas(2)));
+    tab(&mut p, false);
+    assert_eq!(p.zamerany(), Some(V::Zavriet));
+    assert_eq!(tab(&mut p, false), vec![Akcia::ZameranieVon { dopredu: true }]);
+    p.zamer_kraj(false);
+    kl(&mut p, Klaves::Hore);
+    assert_eq!(p.zamerany(), Some(V::Cas(2)), "hore z tlačidla na vybranú voľbu skupiny");
+    // vľavo a vpravo vyberajú v skupine
+    assert_eq!(kl(&mut p, Klaves::Vpravo), vec![Akcia::Prepnute(V::Cas(3), true)]);
+    assert_eq!(p.zamerany(), Some(V::Cas(3)));
+    assert!(kl(&mut p, Klaves::Vpravo).is_empty(), "na kraji skupiny nič");
+    assert_eq!(p.zamerany(), Some(V::Cas(3)));
+    // ateliér zloží plochu znova so stavom a novou voľbou
+    let stav = p.stav();
+    let mut p = zloz(1, 3);
+    p.obnov_stav(stav);
+    kl(&mut p, Klaves::Hore);
+    assert_eq!(p.zamerany(), Some(V::Tema(1)));
+    assert_eq!(kl(&mut p, Klaves::Vlavo), vec![Akcia::Prepnute(V::Tema(0), true)]);
+}

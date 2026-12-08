@@ -118,6 +118,8 @@ struct Zaznam<I> {
     r: Obdlznik,
     /// šírka bubliny (0 = prvok bublinu nemá) – zmeraná pri rozložení
     sirka_bubliny: f32,
+    /// skupina volieb (štítky, prepínače, tlačidlá s jednou voľbou) – pre klávesnicu jedna zastávka
+    skupina: Option<u32>,
 }
 
 /// Stav plochy podľa označení prvkov – pre ateliér, ktorý plochu skladá znova pri každom kreslení a vstupe
@@ -256,6 +258,15 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
         self.bublina_pod = odstup;
     }
 
+    /// Zaradí prvok do skupiny volieb `skupina` (napr. riadok štítkov, z ktorých platí jeden): pre klávesnicu je
+    /// skupina jedna zastávka – Tab, hore a dole prídu na jej vybraný prvok (inak prvý), vľavo a vpravo sa vyberá
+    /// v nej (vybraný prvok sa hneď prepne – akcia ako pri kliknutí).
+    pub fn nastav_skupinu(&mut self, id: I, skupina: u32) {
+        if let Some(i) = self.index(id) {
+            self.prvky[i].skupina = Some(skupina);
+        }
+    }
+
     /// Prvok, ktorý by myš v bode (x, y) ovládala (zapnutý, nie nadpis).
     pub fn prvok_na(&self, x: f32, y: f32) -> Option<I> {
         self.index_na(x, y).map(|i| self.prvky[i].id)
@@ -292,7 +303,7 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             let kw = klaves.map(|s| sirka(pismo, self.mierka, s, POPIS) + 12.0);
             sirka(pismo, self.mierka, tip, TEXT) + 20.0 + kw.map_or(0.0, |k| k + 8.0)
         });
-        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r, sirka_bubliny });
+        self.prvky.push(Zaznam { id, prvok, vypnuty: false, r, sirka_bubliny, skupina: None });
         self.zmena(self.prvky.len() - 1);
     }
 
@@ -715,14 +726,55 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
     /// Posunie zameranie na ďalší (dopredu) alebo predošlý prvok; za krajom vráti [`Akcia::ZameranieVon`].
     fn posun_zamerania(&mut self, dopredu: bool) -> Option<Akcia<I>> {
         let n = self.prvky.len();
+        // skupina volieb je jedna zastávka: jej ďalšie prvky sa preskočia
+        let sk = self.zamerany.and_then(|z| self.prvky[z].skupina);
+        let mimo = |i: usize| self.da_sa_zamerat(i) && (sk.is_none() || self.prvky[i].skupina != sk);
         let dalsi = match self.zamerany {
             None if dopredu => (0..n).find(|&i| self.da_sa_zamerat(i)),
             None => (0..n).rev().find(|&i| self.da_sa_zamerat(i)),
-            Some(z) if dopredu => (z + 1..n).find(|&i| self.da_sa_zamerat(i)),
-            Some(z) => (0..z).rev().find(|&i| self.da_sa_zamerat(i)),
+            Some(z) if dopredu => (z + 1..n).find(|&i| mimo(i)),
+            Some(z) => (0..z).rev().find(|&i| mimo(i)),
         };
+        // do skupiny sa vstúpi na jej vybraný prvok (inak na prvý)
+        let dalsi = dalsi.map(|i| match self.prvky[i].skupina {
+            Some(s) => {
+                let clen = |j: usize| self.prvky[j].skupina == Some(s) && self.da_sa_zamerat(j);
+                (0..n)
+                    .find(|&j| clen(j) && self.vybrany(j))
+                    .or_else(|| (0..n).find(|&j| clen(j)))
+                    .unwrap_or(i)
+            }
+            None => i,
+        });
         self.zmen_zameranie(dalsi, true);
         dalsi.is_none().then_some(Akcia::ZameranieVon { dopredu })
+    }
+
+    /// Prvok je vybraný (štítok, prepínač, zapnutý nástroj).
+    fn vybrany(&self, i: usize) -> bool {
+        matches!(
+            self.prvky[i].prvok,
+            Prvok::Stitok { vybrany: true, .. }
+                | Prvok::Prepinac { zapnute: true, .. }
+                | Prvok::Tlacidlo { vybrane: true, .. }
+        )
+    }
+
+    /// Vľavo / vpravo v skupine volieb: zameria a vyberie predošlý / ďalší prvok skupiny (na kraji nič).
+    fn vyber_v_skupine(&mut self, i: usize, dopredu: bool, akcie: &mut Vec<Akcia<I>>) {
+        let s = self.prvky[i].skupina;
+        let clen = |j: usize| self.prvky[j].skupina == s && self.da_sa_zamerat(j);
+        let dalsi = if dopredu {
+            (i + 1..self.prvky.len()).find(|&j| clen(j))
+        } else {
+            (0..i).rev().find(|&j| clen(j))
+        };
+        if let Some(j) = dalsi {
+            self.zmen_zameranie(Some(j), true);
+            if !self.vybrany(j) {
+                akcie.extend(self.aktivuj(j));
+            }
+        }
     }
 
     fn klaves(&mut self, k: Klaves, shift: bool, akcie: &mut Vec<Akcia<I>>) -> bool {
@@ -773,6 +825,9 @@ impl<I: Copy + PartialEq + std::fmt::Debug> Plocha<I> {
             }
             (Klaves::Home, Some((_, min, _, _))) => akcie.extend(self.posuvnik_na(i, min, true)),
             (Klaves::End, Some((_, _, max, _))) => akcie.extend(self.posuvnik_na(i, max, true)),
+            (Klaves::Vlavo | Klaves::Vpravo, _) if self.prvky[i].skupina.is_some() => {
+                self.vyber_v_skupine(i, k == Klaves::Vpravo, akcie);
+            }
             (Klaves::Hore | Klaves::Vlavo, _) => akcie.extend(self.posun_zamerania(false)),
             (Klaves::Dole | Klaves::Vpravo, _) => akcie.extend(self.posun_zamerania(true)),
             (Klaves::Enter, _) if matches!(self.prvky[i].prvok, Prvok::Pole { .. }) => {
